@@ -109,9 +109,7 @@ module internal ParserExpr =
         | Token.Keyword x -> x = k
         | _ -> false
 
-    /// 未対応の集合演算。
-    /// `UNION` は `UNION ALL` だけ受理する
-    /// （`UNION` 単独・`INTERSECT` / `EXCEPT` は明示エラー）。
+    /// 集合演算の語。
     /// これらは予約語ではないため、テーブル別名として飲み込むと
     /// 後続の SELECT が別の文として実行されてしまう。
     let SetOperationWords = Set.ofList [ "UNION"; "INTERSECT"; "EXCEPT" ]
@@ -140,7 +138,7 @@ module internal ParserExpr =
         match word with
         | "UNION"
         | "INTERSECT"
-        | "EXCEPT" -> sprintf "%s は未対応です（集合演算は UNION ALL のみ対応。別名にする場合は AS を付けてください）" word
+        | "EXCEPT" -> sprintf "%s は集合演算として解釈されます（列や表の別名にする場合は AS を付けてください）" word
         | "RIGHT"
         | "FULL"
         | "CROSS"
@@ -756,7 +754,7 @@ module internal ParserExpr =
             else
                 parseExprListC afterParen (fun (xs, st) -> k (Expr.InList(left, xs, negated), st))
 
-    /// SELECT 文（`UNION ALL` の複合文を含む）。
+    /// SELECT 文（集合演算の複合文を含む）。
     /// 先頭の SELECT（コア）→ 集合演算の枝 → ORDER BY / LIMIT / OFFSET の順に読む。
     /// ORDER BY / LIMIT は複合文全体に掛かる（枝の後ろには書けない）。
     and [<TailCall>] private parseSelectStatementC (st: PState) (k: SelectStatement * PState -> Result<'r, DbError>) =
@@ -800,8 +798,10 @@ module internal ParserExpr =
                     else
                         parseSelectCoreTailC distinct items None st k)
 
-    /// `UNION ALL` の枝（0個以上）を読む。
-    /// `UNION`（ALL なし）と `INTERSECT` / `EXCEPT` は未対応なので明示エラーにする。
+    /// 集合演算の枝（0個以上）を読む。
+    /// `UNION [ALL]` / `INTERSECT` / `EXCEPT` を受理する。
+    /// `INTERSECT ALL` / `EXCEPT ALL` は未対応なので明示エラーにする
+    /// （`ALL` を読み飛ばすと次の SELECT の解釈がずれる）。
     and [<TailCall>] private parseSetOperationsC
         (acc: SetOperation list)
         (st: PState)
@@ -810,22 +810,44 @@ module internal ParserExpr =
         if isIdentName "UNION" st then
             let afterUnion = advance st
 
-            if isIdentName "ALL" afterUnion then
-                parseSelectCoreC (advance afterUnion) (fun (core, st) ->
+            let kind, afterKind =
+                if isIdentName "ALL" afterUnion then
+                    SetOperationKind.UnionAll, advance afterUnion
+                else
+                    SetOperationKind.Union, afterUnion
+
+            parseSelectCoreC afterKind (fun (core, st) ->
+                parseSetOperationsC ({ Kind = kind; Statement = core } :: acc) st k)
+        elif isIdentName "INTERSECT" st then
+            let after = advance st
+
+            if isIdentName "ALL" after then
+                fail "INTERSECT ALL は未対応です" st
+            else
+                parseSelectCoreC after (fun (core, st) ->
                     parseSetOperationsC
                         ({
-                            Kind = SetOperationKind.UnionAll
+                            Kind = SetOperationKind.Intersect
                             Statement = core
                          }
                          :: acc)
                         st
                         k)
-            else
-                fail "UNION（重複を除く集合演算）は未対応です（UNION ALL を使ってください）" st
-        elif isIdentName "INTERSECT" st then
-            fail "INTERSECT は未対応です（集合演算は UNION ALL のみ対応）" st
         elif isIdentName "EXCEPT" st then
-            fail "EXCEPT は未対応です（集合演算は UNION ALL のみ対応）" st
+            let after = advance st
+
+            if isIdentName "ALL" after then
+                fail "EXCEPT ALL は未対応です" st
+            else
+                parseSelectCoreC after (fun (core, st) ->
+                    parseSetOperationsC
+                        ({
+                            Kind = SetOperationKind.Except
+                            Statement = core
+                         }
+                         :: acc)
+                        st
+                        k)
         else
             k (List.rev acc, st)
 

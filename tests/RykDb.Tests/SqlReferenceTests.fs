@@ -2382,16 +2382,120 @@ let ``SqlReference: セミコロンなしの複数文はエラー`` () =
         expectError "セミコロンなしの複数文が OK になっています" (execSql db1 "SELECT id FROM t SELECT id FROM t"))
 
 [<Fact>]
-let ``SqlReference: UNION はエラーになり 2 文として実行されない`` () =
-    withSession "p0-union" (fun db0 ->
-        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
-        let db2 = exec db1 "INSERT INTO t VALUES (1), (2)"
+let ``SqlReference: UNION は重複を除いて連結する`` () =
+    withSession "union" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, v TEXT)"
+        let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, v TEXT)"
+        let db3 = exec db2 "INSERT INTO a VALUES (1, 'x'), (2, 'y')"
+        let db4 = exec db3 "INSERT INTO b VALUES (2, 'y'), (3, 'z')"
 
-        expectError "UNION がエラーになっていません" (execSql db2 "SELECT id FROM t UNION SELECT id FROM t")
+        let _, res =
+            ok (execSql db4 "SELECT id, v FROM a UNION SELECT id, v FROM b ORDER BY id")
 
-        // 2 文として実行されていれば RowsAffected の合計などが返るが、ここではエラーになる。
-        let _, res = ok (execSql db2 "SELECT COUNT(*) FROM t")
-        Assert.Equal<int64>(2L, asInt res.Rows.[0].[0]))
+        // 列名は先頭の SELECT のもの。重複する (2, 'y') は 1 行になる。
+        Assert.Equal<string array>([| "id"; "v" |], res.Columns)
+        Assert.Equal<int64 list>([ 1L; 2L; 3L ], res.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.toList)
+
+        // 重複の判定は DISTINCT と同じ（INTEGER の 1 と DECIMAL の 1.0 は同じ行）
+        let _, mixed = ok (execSql db4 "SELECT 1 UNION SELECT 1.0")
+        Assert.Equal<int>(1, mixed.Rows.Length)
+
+        // LIMIT は重複除去の後の結果全体に掛かる
+        let _, limited = ok (execSql db4 "SELECT id FROM a UNION SELECT id FROM b LIMIT 2")
+        Assert.Equal<int>(2, limited.Rows.Length))
+
+[<Fact>]
+let ``SqlReference: INTERSECT と EXCEPT は共通部分と差を重複なしで返す`` () =
+    withSession "intersect-except" (fun db0 ->
+        // v は一意でない（主キーは id）。左の重複をまとめることを確かめる。
+        let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db3 = exec db2 "INSERT INTO a VALUES (1, 1), (2, 2), (3, 2), (4, 3)"
+        let db4 = exec db3 "INSERT INTO b VALUES (1, 2), (2, 3), (3, 4)"
+
+        let _, inter =
+            ok (execSql db4 "SELECT v FROM a INTERSECT SELECT v FROM b ORDER BY v")
+
+        Assert.Equal<int64 list>([ 2L; 3L ], inter.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.toList)
+
+        let _, diff = ok (execSql db4 "SELECT v FROM a EXCEPT SELECT v FROM b ORDER BY v")
+        Assert.Equal<int64 list>([ 1L ], diff.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.toList)
+
+        // 左の重複もまとめる（1,2,2,3 − 2,3 = {1}）
+        let _, selfDiff = ok (execSql db4 "SELECT v FROM a EXCEPT SELECT v FROM a")
+        Assert.Empty selfDiff.Rows)
+
+[<Fact>]
+let ``SqlReference: INTERSECT は UNION / EXCEPT より強く結合する`` () =
+    withSession "setop-precedence" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+        let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY)"
+        let db3 = exec db2 "CREATE TABLE c (id INTEGER PRIMARY KEY)"
+        let db4 = exec db3 "INSERT INTO a VALUES (1), (2)"
+        let db5 = exec db4 "INSERT INTO b VALUES (2), (3)"
+        let db6 = exec db5 "INSERT INTO c VALUES (2), (4)"
+
+        // a UNION (b INTERSECT c) = {1,2} ∪ {2} = {1,2}。
+        // 左から順に評価すると (a UNION b) INTERSECT c = {2} になり区別できる。
+        let _, unionRes =
+            ok (execSql db6 "SELECT id FROM a UNION SELECT id FROM b INTERSECT SELECT id FROM c ORDER BY id")
+
+        Assert.Equal<int64 list>([ 1L; 2L ], unionRes.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.toList)
+
+        // a EXCEPT (b INTERSECT c) = {1,2} − {2} = {1}。
+        // 左から順に評価すると (a EXCEPT b) INTERSECT c = {} になり区別できる。
+        let _, exceptRes =
+            ok (execSql db6 "SELECT id FROM a EXCEPT SELECT id FROM b INTERSECT SELECT id FROM c ORDER BY id")
+
+        Assert.Equal<int64 list>([ 1L ], exceptRes.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.toList))
+
+[<Fact>]
+let ``SqlReference: 集合演算では NULL どうしを同じ行として扱う`` () =
+    withSession "setop-null" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, v TEXT)"
+        let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, v TEXT)"
+        let db3 = exec db2 "INSERT INTO a VALUES (1, NULL), (2, 'x')"
+        let db4 = exec db3 "INSERT INTO b VALUES (1, NULL)"
+
+        let _, unionRows =
+            ok (execSql db4 "SELECT id, v FROM a UNION SELECT id, v FROM b ORDER BY id")
+
+        Assert.Equal<int64 list>([ 1L; 2L ], unionRows.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.toList)
+
+        let _, interRows =
+            ok (execSql db4 "SELECT id, v FROM a INTERSECT SELECT id, v FROM b")
+
+        Assert.Equal<int>(1, interRows.Rows.Length)
+        Assert.Equal<int64>(1L, asInt interRows.Rows.[0].[0]))
+
+[<Fact>]
+let ``SqlReference: 集合演算の列数が違うとエラー`` () =
+    withSession "setop-cols" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, v TEXT)"
+        let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY)"
+        let db3 = exec db2 "INSERT INTO a VALUES (1, 'x')"
+        let db4 = exec db3 "INSERT INTO b VALUES (1)"
+        expectMessage "UNION の列数が一致しません" "SELECT id, v FROM a UNION SELECT id FROM b" db4
+        expectMessage "INTERSECT の列数が一致しません" "SELECT id, v FROM a INTERSECT SELECT id FROM b" db4
+        expectMessage "EXCEPT の列数が一致しません" "SELECT id, v FROM a EXCEPT SELECT id FROM b" db4)
+
+[<Fact>]
+let ``SqlReference: UNION は派生テーブルと INSERT ... SELECT でも使える`` () =
+    withSession "union-ctx" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+        let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY)"
+        let db3 = exec db2 "CREATE TABLE c (id INTEGER PRIMARY KEY)"
+        let db4 = exec db3 "INSERT INTO a VALUES (1), (2)"
+        let db5 = exec db4 "INSERT INTO b VALUES (2), (3)"
+
+        let _, derived =
+            ok (execSql db5 "SELECT COUNT(*) FROM (SELECT id FROM a UNION SELECT id FROM b) AS u")
+
+        Assert.Equal<int64>(3L, asInt derived.Rows.[0].[0])
+
+        let db6 = exec db5 "INSERT INTO c SELECT id FROM a UNION SELECT id FROM b"
+        let _, count = ok (execSql db6 "SELECT COUNT(*) FROM c")
+        Assert.Equal<int64>(3L, asInt count.Rows.[0].[0]))
 
 [<Fact>]
 let ``SqlReference: UNION ALL は両方の行を連結する`` () =
@@ -2443,14 +2547,22 @@ let ``SqlReference: UNION ALL は派生テーブルと INSERT ... SELECT でも�
         Assert.Equal<int64>(3L, asInt count.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: EXPLAIN に UnionAll が出る`` () =
-    withSession "union-all-explain" (fun db0 ->
+let ``SqlReference: EXPLAIN に集合演算のノードが出る`` () =
+    withSession "setop-explain" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO a VALUES (1)"
 
-        let _, plan = ok (execSql db2 "EXPLAIN SELECT id FROM a UNION ALL SELECT id FROM a")
-        let lines = plan.Rows |> Array.map (fun r -> asText r.[0])
-        Assert.Contains(lines, fun line -> line.Contains "UnionAll"))
+        let planLines (sql: string) =
+            let _, plan = ok (execSql db2 sql)
+            plan.Rows |> Array.map (fun r -> asText r.[0])
+
+        let hasNode (node: string) (sql: string) =
+            planLines sql |> Array.exists (fun line -> line.Trim() = node)
+
+        Assert.True(hasNode "UnionAll" "EXPLAIN SELECT id FROM a UNION ALL SELECT id FROM a")
+        Assert.True(hasNode "Union" "EXPLAIN SELECT id FROM a UNION SELECT id FROM a")
+        Assert.True(hasNode "Intersect" "EXPLAIN SELECT id FROM a INTERSECT SELECT id FROM a")
+        Assert.True(hasNode "Except" "EXPLAIN SELECT id FROM a EXCEPT SELECT id FROM a"))
 
 [<Fact>]
 let ``SqlReference: RIGHT JOIN はエラーになり INNER JOIN として実行されない`` () =
@@ -3666,7 +3778,20 @@ let ``SqlReference: UNION ALL の枝を持つ相関サブクエリは枝ごと�
             ids
                 "SELECT o.id FROM t AS o WHERE EXISTS (SELECT 1 FROM u AS x WHERE x.id = o.id UNION ALL SELECT 1 FROM u AS o WHERE o.id = 100) ORDER BY o.id"
 
-        Assert.Equal<int64 array>([| 1L; 2L |], existsRows))
+        Assert.Equal<int64 array>([| 1L; 2L |], existsRows)
+
+        // UNION / INTERSECT の項（優先順位で入れ子になる）でも枝ごとの入力スキーマで判定する。
+        let unionRows =
+            ids
+                "SELECT o.id FROM t AS o WHERE o.id IN (SELECT x.id FROM u AS x WHERE x.id = o.id UNION SELECT o.id FROM u AS o WHERE o.id = 2) ORDER BY o.id"
+
+        Assert.Equal<int64 array>([| 1L; 2L |], unionRows)
+
+        let intersectRows =
+            ids
+                "SELECT o.id FROM t AS o WHERE o.id IN (SELECT x.id FROM u AS x WHERE x.id = o.id INTERSECT SELECT o.id FROM u AS o WHERE o.id = 2) ORDER BY o.id"
+
+        Assert.Equal<int64 array>([| 2L |], intersectRows))
 
 [<Fact>]
 let ``SqlReference: 相関サブクエリの未対応形`` () =

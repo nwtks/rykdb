@@ -89,8 +89,8 @@ module internal Optimizer =
         | JoinIndexLeftFrame of JoinFrame
         /// 右部分木も評価し終えた Join。左 Op を保持している。
         | JoinApplyFrame of JoinFrame * Op
-        /// UNION ALL の枝を評価中（外側の文脈・外側の入力スキーマ・完了した枝の Op（逆順）・残りの枝）。
-        | UnionFrame of ExecContext * Schema * Op list * PlannedQuery list
+        /// 集合演算の枝を評価中（演算の種類・外側の文脈・外側の入力スキーマ・完了した枝の Op（逆順）・残りの枝）。
+        | SetOpFrame of SetOperationKind * ExecContext * Schema * Op list * PlannedQuery list
 
     /// 評価機の状態。
     /// 木を 1つ降りるか、Op が上がってきたか。
@@ -156,8 +156,8 @@ module internal Optimizer =
     let private baseSchemaOf (ctx: ExecContext) (inSchema: Schema) =
         function
         | Logical.Aggregate(groupBy, aggs, _) -> aggregateSchema groupBy aggs
-        | Logical.Derived plan -> plan.Output
-        | Logical.UnionAll(plan :: _) -> plan.Output
+        | Logical.Derived plan
+        | Logical.SetOp(_, plan :: _) -> plan.Output
         | Logical.Scan(name, _) -> Schema.ofTable name None (defaultSchema ctx name)
         | Logical.Values _ -> Schema.Empty
         | _ -> inSchema
@@ -229,7 +229,7 @@ module internal Optimizer =
             | Logical.Values _
             | Logical.Aggregate _
             | Logical.Derived _
-            | Logical.UnionAll _ ->
+            | Logical.SetOp _ ->
                 memo.Add(node, baseSchemaOf ctx inSchema node)
                 rest
             | Logical.Filter(_, child)
@@ -392,8 +392,8 @@ module internal Optimizer =
             Tree = plan.Tree
         }
 
-    /// UNION ALL の各枝の作業項目を作る（各枝は全列を必要とする）。
-    let private scanNeedsUnionJobs (memo: OutputSchemaMemo) (plans: PlannedQuery list) =
+    /// 集合演算の各枝の作業項目を作る（各枝は全列を必要とする）。
+    let private scanNeedsSetOpJobs (memo: OutputSchemaMemo) (plans: PlannedQuery list) =
         plans
         |> List.map (fun plan ->
             {
@@ -458,7 +458,7 @@ module internal Optimizer =
         | Logical.Limit(_, _, child) -> masks, scanNeedsChild item item.Needed child :: rest
         | Logical.Join(_, _, on, left, right) -> masks, scanNeedsJoinJobs memo item on left right @ rest
         | Logical.Derived plan -> masks, scanNeedsDerivedJob memo item plan :: rest
-        | Logical.UnionAll plans -> masks, scanNeedsUnionJobs memo plans @ rest
+        | Logical.SetOp(_, plans) -> masks, scanNeedsSetOpJobs memo plans @ rest
         | Logical.Values _ -> masks, rest
 
     /// 必要列を後方伝播する作業を末尾再帰で処理する。
@@ -923,8 +923,8 @@ module internal Optimizer =
                     memo
                     (DerivedFrame(ctx, root) :: frames)
                     (EvalNode(plan.Tree, plan.Input, None, None))
-            | Logical.UnionAll [] -> run ctx root memo frames (ApplyOp Op.Empty)
-            | Logical.UnionAll(plan :: rest) ->
+            | Logical.SetOp(_, []) -> run ctx root memo frames (ApplyOp Op.Empty)
+            | Logical.SetOp(kind, plan :: rest) ->
                 let innerCtx =
                     { plan.Context with
                         ScanNeeds = ctx.ScanNeeds
@@ -934,7 +934,7 @@ module internal Optimizer =
                     innerCtx
                     plan.Input
                     memo
-                    (UnionFrame(ctx, root, [], rest) :: frames)
+                    (SetOpFrame(kind, ctx, root, [], rest) :: frames)
                     (EvalNode(plan.Tree, plan.Input, None, None))
             | Logical.Scan(name, method) ->
                 match execScan node ctx name method preFilter hint with
@@ -1069,10 +1069,13 @@ module internal Optimizer =
                     match execJoin ctx frame leftOp op with
                     | Ok joined -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node joined))
                     | Error e -> err e
-                | UnionFrame(outerCtx, outerRoot, doneOps, []) ->
-                    let combined = List.foldBack Op.append (List.rev (op :: doneOps)) Op.Empty
-                    run outerCtx outerRoot memo rest (ApplyOp combined)
-                | UnionFrame(outer, outerRoot, doneOps, plan :: plans) ->
+                | SetOpFrame(kind, outerCtx, outerRoot, doneOps, []) ->
+                    let branches = List.rev (op :: doneOps)
+
+                    match OpsSetOp.combine outerCtx.Budget kind branches with
+                    | Ok combined -> run outerCtx outerRoot memo rest (ApplyOp combined)
+                    | Error e -> err e
+                | SetOpFrame(kind, outer, outerRoot, doneOps, plan :: plans) ->
                     let innerCtx =
                         { plan.Context with
                             ScanNeeds = outer.ScanNeeds
@@ -1082,7 +1085,7 @@ module internal Optimizer =
                         innerCtx
                         plan.Input
                         memo
-                        (UnionFrame(outer, outerRoot, op :: doneOps, plans) :: rest)
+                        (SetOpFrame(kind, outer, outerRoot, op :: doneOps, plans) :: rest)
                         (EvalNode(plan.Tree, plan.Input, None, None))
 
     /// 論理代数を Op に変換する。
@@ -1372,6 +1375,14 @@ module internal Optimizer =
 
         text, [ explainChildOf item left leftSchema; explainChildOf item right rightSchema ]
 
+    /// 集合演算の EXPLAIN 表記。
+    let private explainSetOperationText =
+        function
+        | SetOperationKind.UnionAll -> "UnionAll"
+        | SetOperationKind.Union -> "Union"
+        | SetOperationKind.Intersect -> "Intersect"
+        | SetOperationKind.Except -> "Except"
+
     /// 1ノードを EXPLAIN の行と子項目へ変換する。
     let private explainDescribe (memo: OutputSchemaMemo) (item: ExplainItem) =
         match item.Tree with
@@ -1411,8 +1422,8 @@ module internal Optimizer =
 
             text, [ explainChildOf item child item.Schema ]
         | Logical.Derived plan -> "Derived", [ explainChildItem (item.Indent + 1) plan.Tree plan.Input plan.Context ]
-        | Logical.UnionAll plans ->
-            "UnionAll",
+        | Logical.SetOp(kind, plans) ->
+            explainSetOperationText kind,
             plans
             |> List.map (fun plan -> explainChildItem (item.Indent + 1) plan.Tree plan.Input plan.Context)
 

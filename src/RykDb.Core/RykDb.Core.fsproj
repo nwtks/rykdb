@@ -51,6 +51,7 @@
     <Compile Include="OpsShared.fs" />
     <Compile Include="OpsSort.fs" />
     <Compile Include="OpsDistinct.fs" />
+    <Compile Include="OpsSetOp.fs" />
     <Compile Include="OpsAggregate.fs" />
     <Compile Include="Ops.fs" />
     <Compile Include="Dml.fs" />

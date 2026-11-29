@@ -55,7 +55,7 @@ module internal Plan =
         | Logical.Scan _
         | Logical.Values _
         | Logical.Derived _
-        | Logical.UnionAll _ -> [], []
+        | Logical.SetOp _ -> [], []
 
     /// 論理木が相関している外側スコープの位置（0 = 直近の外側）を集める。
     /// 入れ子の相関サブクエリは、その `Depths` のうち深さ 2 以上
@@ -87,7 +87,7 @@ module internal Plan =
         | [] -> acc
         | (scopeSchema, t) :: rest ->
             match t with
-            | Logical.UnionAll plans ->
+            | Logical.SetOp(_, plans) ->
                 let branches = plans |> List.map (fun p -> p.Input, p.Tree)
                 outerRefsCollect addExpr acc (branches @ rest)
             | _ ->
@@ -292,20 +292,26 @@ module internal Plan =
 
         substituteStatementLoop (substituteFields scopes) [] (Visit(stmt, coreSchema, setOpSchemas))
 
+    /// 複合計画の枝（PlannedQuery）を左から順に集める。
+    /// 集合演算は優先順位で入れ子になるので、葉を平坦化する。
+    /// `Sort` / `Limit` は複合文全体に掛かるラッパなので剥がす。
     [<TailCall>]
-    let rec private branchesOf =
+    let rec private branchLeaves (acc: PlannedQuery list) =
         function
-        | Logical.UnionAll plans -> plans
-        | Logical.Sort(_, child) -> branchesOf child
-        | Logical.Limit(_, _, child) -> branchesOf child
-        | _ -> []
+        | [] -> List.rev acc
+        | plan :: rest ->
+            match plan.Tree with
+            | Logical.SetOp(_, plans) -> branchLeaves acc (plans @ rest)
+            | Logical.Sort(_, child) -> branchLeaves acc ({ plan with Tree = child } :: rest)
+            | Logical.Limit(_, _, child) -> branchLeaves acc ({ plan with Tree = child } :: rest)
+            | _ -> branchLeaves (plan :: acc) rest
 
-    /// 相関サブクエリの枝ごとの入力スキーマ（コア → `UNION ALL` の順）。
+    /// 相関サブクエリの枝ごとの入力スキーマ（コア → 集合演算の枝の順）。
     /// 複合文の枝は入力スキーマが違う。全体を連結したスキーマで外側参照を判定すると、
     /// 枝 2 に同名の表があるだけで枝 1 の外側参照を内側と誤判定する。
     /// 枝の数が文と合わないときは全体の入力（保守的）で埋める。
     let private branchSchemasOf (plan: PlannedQuery) (stmt: SelectStatement) =
-        let branches = branchesOf plan.Tree
+        let branches = branchLeaves [] [ plan ]
 
         List.init (1 + stmt.SetOperations.Length) (fun i ->
             List.tryItem i branches
@@ -373,6 +379,66 @@ module internal Plan =
             Offset = None
             SetOperations = []
         }
+
+    /// 集合演算の項。
+    /// `INTERSECT` は `UNION` / `EXCEPT` より強く結合するので、
+    /// 連続する `INTERSECT` を 1つの項としてまとめる。
+    type private SetTerm =
+        {
+            /// この項の直前の集合演算（先頭の項だけ None）。
+            Kind: SetOperationKind option
+            /// 項の先頭の SELECT。
+            Head: SelectStatement
+            /// 項に続く `INTERSECT` の SELECT（出現順）。
+            Intersects: SelectStatement list
+        }
+
+    /// 集合演算の枝を `INTERSECT` > `UNION` / `EXCEPT` の優先順位で項にまとめる。
+    /// 同じ優先順位の `UNION` / `EXCEPT` は左結合なので、出現順のまま項を並べる。
+    [<TailCall>]
+    let rec private groupSetTermsLoop (current: SetTerm) (done': SetTerm list) =
+        function
+        | [] ->
+            List.rev (
+                { current with
+                    Intersects = List.rev current.Intersects
+                }
+                :: done'
+            )
+        | op: SetOperation :: rest ->
+            match op.Kind with
+            | SetOperationKind.Intersect ->
+                groupSetTermsLoop
+                    { current with
+                        Intersects = op.Statement :: current.Intersects
+                    }
+                    done'
+                    rest
+            | kind ->
+                let closed =
+                    { current with
+                        Intersects = List.rev current.Intersects
+                    }
+
+                groupSetTermsLoop
+                    {
+                        Kind = Some kind
+                        Head = op.Statement
+                        Intersects = []
+                    }
+                    (closed :: done')
+                    rest
+
+    /// 集合演算の枝を項にまとめる（先頭の項は `Kind = None`）。
+    let private groupSetTerms (stmt: SelectStatement) =
+        groupSetTermsLoop
+            {
+                Kind = None
+                Head = stmt
+                Intersects = []
+            }
+            []
+            stmt.SetOperations
 
     /// 文の入力（FROM / JOIN）を実テーブルとして登録する。
     /// 派生テーブルはスキーマだけを連結する（カタログにも ctx.Schemas にも登録しない）。
@@ -478,6 +544,42 @@ module internal Plan =
                 membership.Release()
                 result
 
+    /// 集合演算の枝を 1つの計画へまとめる。
+    /// 列数は全枝で一致させる（列名・値の型は先頭の枝に従う）。
+    let private combineSetOp (kind: SetOperationKind) (ctx: ExecContext) =
+        function
+        | [] -> DbError.internalError "集合演算の枝が計画されていません" |> err
+        | first :: _ as plans ->
+            let expected = first.Header.Columns.Length
+
+            let mismatch =
+                plans
+                |> List.indexed
+                |> List.tryFind (fun (_, plan) -> plan.Header.Columns.Length <> expected)
+
+            match mismatch with
+            | Some(index, plan) ->
+                sprintf "%s の列数が一致しません（1番目: %d列、%d番目: %d列）" kind.Name expected (index + 1) plan.Header.Columns.Length
+                |> DbError.create ErrorKind.SyntaxError
+                |> err
+            | None ->
+                ret
+                    {
+                        Output = first.Output
+                        Header = first.Header
+                        Input = plans |> List.map _.Input |> Schema.concatAll
+                        Context = ctx
+                        Tree = Logical.SetOp(kind, plans)
+                    }
+
+    /// 集合演算の枝を 1つ追加する。
+    /// 直前のノードが同じ種類なら枝を連結して木を浅くする
+    /// （`(A UNION ALL B) UNION ALL C` は `A UNION ALL B UNION ALL C` と同じ）。
+    let private appendSetBranch (kind: SetOperationKind) (ctx: ExecContext) (acc: PlannedQuery) (plan: PlannedQuery) =
+        match acc.Tree with
+        | Logical.SetOp(prev, plans) when prev = kind -> combineSetOp kind ctx (plans @ [ plan ])
+        | _ -> combineSetOp kind ctx [ acc; plan ]
+
     /// FROM / JOIN の派生テーブルを計画する（CPS、実行はしない）。
     /// AST の `Derived` は実テーブル参照（別名）へ書き換え、
     /// 計画結果は別名の小文字をキーにした Map で返す。
@@ -558,9 +660,9 @@ module internal Plan =
                 sel
 
     /// 外側スコープ付きで SELECT を計画する（CPS）。実行はしない。
-    /// `UNION ALL` の複合文は `planCompoundCWith` へ、
+    /// 集合演算を含む複合文は `planCompoundCWith` へ、
     /// 通常の SELECT は `planSimpleCWith` へ振り分ける。
-    and private planCoreCWith
+    and [<TailCall>] private planCoreCWith
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (outer: OuterScope list)
         (k: PlannedQuery -> Result<'r, DbError>)
@@ -572,10 +674,28 @@ module internal Plan =
         else
             planCompoundCWith runner outer k ctx stmt
 
-    /// `UNION ALL` の複合 SELECT を計画する（CPS）。
-    /// 枝ごとに通常の SELECT として計画し、`Logical.UnionAll` で連結する。
-    /// 列数は全枝で一致が必要（列名は先頭の SELECT に従う）。
-    /// `ORDER BY` / `LIMIT` / `OFFSET` は連結後の結果全体へ掛ける
+    /// 集合演算の項を計画する（`INTERSECT` の連なりは 1つの `SetOp` へまとめる）。
+    and private planSetTerm
+        (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
+        (outer: OuterScope list)
+        (k: PlannedQuery -> Result<'r, DbError>)
+        (ctx: ExecContext)
+        (term: SetTerm)
+        =
+        match term.Intersects with
+        | [] -> planCoreCWith runner outer k ctx (clearSetOperations term.Head)
+        | branches ->
+            mapC
+                (fun (b: SelectStatement) contn -> planCoreCWith runner outer contn ctx (clearSetOperations b))
+                (term.Head :: branches)
+                []
+                (fun plans -> combineSetOp SetOperationKind.Intersect ctx plans >>= k)
+
+    /// 集合演算を含む複合 SELECT を計画する（CPS）。
+    /// 枝を `INTERSECT` > `UNION` / `EXCEPT` の優先順位で項にまとめ、
+    /// 項ごとに計画してから左から順に `Logical.SetOp` で結合する。
+    /// 列数は全枝で一致が必要（列名・値の型は先頭の SELECT に従う）。
+    /// `ORDER BY` / `LIMIT` / `OFFSET` は結合後の結果全体へ掛ける
     /// （列名・別名・序数は先頭の SELECT の出力列で解決する）。
     and private planCompoundCWith
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
@@ -584,68 +704,53 @@ module internal Plan =
         (ctx: ExecContext)
         (stmt: SelectStatement)
         =
-        let branches = stmt :: (stmt.SetOperations |> List.map _.Statement)
-
         mapC
-            (fun (b: SelectStatement) contn -> planCoreCWith runner outer contn ctx (clearSetOperations b))
-            branches
+            (fun (term: SetTerm) contn -> planSetTerm runner outer (fun plan -> contn (term.Kind, plan)) ctx term)
+            (groupSetTerms stmt)
             []
-            (finishCompound runner outer k ctx stmt)
+            (fun planned ->
+                match planned with
+                | [] -> DbError.internalError "集合演算の枝が計画されていません" |> err
+                | (_, first) :: rest ->
+                    foldOk
+                        (fun acc (kind, plan) ->
+                            match kind with
+                            | Some kind -> appendSetBranch kind ctx acc plan
+                            | None -> ret acc)
+                        first
+                        rest
+                    >>= fun combined -> finishCompound runner outer k ctx stmt combined)
 
-    /// 複合 SELECT の枝を検証して連結し、末尾の ORDER BY などを解決する。
-    and private finishCompound
+    /// 複合 SELECT の `ORDER BY` / `LIMIT` / `OFFSET` を解決し、結合済みの計画へ適用する。
+    and [<TailCall>] private finishCompound
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (outer: OuterScope list)
         (k: PlannedQuery -> Result<'r, DbError>)
         (ctx: ExecContext)
         (stmt: SelectStatement)
-        (plans: PlannedQuery list)
+        (combined: PlannedQuery)
         =
-        match plans with
-        | [] -> DbError.internalError "UNION ALL の枝が計画されていません" |> err
-        | first :: _ ->
-            let expected = first.Header.Columns.Length
+        let tailStmt =
+            { stmt with
+                Items = []
+                From = None
+                Joins = []
+                Where = None
+                GroupBy = []
+                Having = None
+                SetOperations = []
+            }
 
-            let mismatch =
-                plans
-                |> List.indexed
-                |> List.tryFind (fun (_, plan) -> plan.Header.Columns.Length <> expected)
+        let scopes = { Schema = combined.Output; Row = None } :: outer
 
-            match mismatch with
-            | Some(index, plan) ->
-                sprintf "UNION ALL の列数が一致しません（1番目: %d列、%d番目: %d列）" expected (index + 1) plan.Header.Columns.Length
-                |> DbError.create ErrorKind.SyntaxError
-                |> err
-            | None ->
-                let tailStmt =
-                    { stmt with
-                        Items = []
-                        From = None
-                        Joins = []
-                        Where = None
-                        GroupBy = []
-                        Having = None
-                        SetOperations = []
-                    }
-
-                let scopes = { Schema = first.Output; Row = None } :: outer
-
-                resolveSelectC
-                    runner
-                    scopes
-                    (fun tail ->
-                        PlanBuilder.applySetOperationTail first.Output tail (Logical.UnionAll plans)
-                        >>= fun tree ->
-                            k
-                                {
-                                    Output = first.Output
-                                    Header = first.Header
-                                    Input = plans |> List.map _.Input |> Schema.concatAll
-                                    Context = ctx
-                                    Tree = tree
-                                })
-                    ctx
-                    tailStmt
+        resolveSelectC
+            runner
+            scopes
+            (fun tail ->
+                PlanBuilder.applySetOperationTail combined.Output tail combined.Tree
+                >>= fun tree -> k { combined with Tree = tree })
+            ctx
+            tailStmt
 
     /// 外側スコープ付きで通常の SELECT を計画する（CPS）。実行はしない。
     /// `outer` は「この SELECT の外側」のスコープ列（先頭が直近）。

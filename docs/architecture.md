@@ -10,6 +10,7 @@ RykDbは.NET 10とF# 10で実装した組込みRDBMSである。
 - [開発ガイド](development.md)
 - [不変条件](invariants.md)
 - [既知の落とし穴と対策](gotchas.md)
+- [クラッシュ整合性](crash-consistency.md)
 
 ## 目次
 
@@ -89,28 +90,28 @@ flowchart TB
 
 ### 設計原則
 
-1. **不変性を基本にする**
+1. **不変性を基本にする**。
    `StorageEngine`、`Version`、`Memtable`、`Catalog`などのロジック層は
    不変値を受け取り新しい値を返す。
    可変状態は接続・ホスト・バックグラウンドワーカーの境界に閉じ込める。
 
-2. **状態とロジックを分離する**
+2. **状態とロジックを分離する**。
    入力と状態が同じなら、計画・実行・ストレージの決定はスレッドのスケジュールに依存しない。
 
-3. **失敗を値として扱う**
+3. **失敗を値として扱う**。
    例外で制御せず、失敗は`Result<'T, DbError>`または内部ホットパス用の`DbResult<'T>`で返す。
 
-4. **末尾再帰を用いる**
+4. **末尾再帰を用いる**。
    要素数に比例する反復、式の走査、パーサー、合成はスタックフレームを積まない。
 
-5. **論理keyspaceを物理LSMツリー上で分離する**
+5. **論理keyspaceを物理LSMツリー上で分離する**。
    テーブル・索引・カタログは論理キー空間を分け、物理キーに接頭辞を付ける。
    複数keyspaceへの書き込みは1回のWALバッチと1回のストレージバッチで原子的にコミットする。
 
-6. **符号化バイト列の順序をSQL比較順に合わせる**
+6. **符号化バイト列の順序をSQL比較順に合わせる**。
    型タグ、整数、浮動小数点数、文字列、タプルの符号化がLSMのキー比較と範囲走査の前提になる。
 
-7. **単一プロセスでの利用を前提にする**
+7. **単一プロセスでの利用を前提にする**。
    同じDBディレクトリを同時に開けるプロセスは1つだけとする。
    プロセス間排他は`.rykdb.format`で実装する。
 
@@ -135,7 +136,7 @@ flowchart TB
 | 実行                 | 不変`Op`によるpull型演算子。列マスクで不要列を復号しない                  |
 | 結合                 | インデックス入れ子ループ、マージ、ハッシュ、入れ子ループ                  |
 | ソート               | 外部マージソート。runへの退避とfan-in 32のmulti-pass k-way merge          |
-| 外部処理             | JOIN・DISTINCT・GROUP BY・INをSpillとValueSetへ退避                       |
+| 外部処理             | JOIN・DISTINCT・GROUP BY・IN・INTERSECT / EXCEPTをSpillとValueSetへ退避   |
 | 式評価               | 3値論理、計画時の準備値、CPS、手書きLIKE照合                              |
 | 構文解析             | 手書きLexerと再帰下降Parser。式はPratt、SELECTはCPS                       |
 | エラー処理           | `Result`／`DbResult`と`protect`。失敗を値として扱う                       |
@@ -175,23 +176,23 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 ### 主要モジュール
 
-| モジュール                                                                | 役割                                          |
-| ------------------------------------------------------------------------- | --------------------------------------------- |
-| `Errors`、`Types`                                                         | `DbError`、`SqlValue`、型、3値論理            |
-| `Writer`、`Cursor`、`Serialization`、`KeyCodec`                           | 不変書き込み、カーソル、順序保持符号化        |
-| `Memtable`、`Wal`                                                         | 永続Treapと論理ログ                           |
-| `SstScan`、`SstableFormat`、`SstableWriter`、`SstableReader`              | SSTable形式、書き出し、部分読み、ブロック走査 |
-| `VersionSet`、`Compaction`                                                | レベル構成、版履歴、圧縮                      |
-| `StorageEngine`                                                           | LSMツリーの公開層                             |
-| `Ast`、`Lexer`、`Parser`                                                  | SQL構文木、字句解析、構文解析                 |
-| `Transactions`、`ProcessLock`                                             | MVCC、プロセス間排他                          |
-| `RowStore`、`TableSchema`、`Catalog`、`Schema`                            | 行、スキーマ、論理keyspace                    |
-| `Eval`、`Scalar`                                                          | 式評価とスカラー関数                          |
-| `Op`、`Ops`、`OpsSort`、`OpsDistinct`、`OpsAggregate`、`ExtSort`、`Spill` | pull演算子、ソート、集約、退避                |
-| `OpsJoin`、`OpsJoinHash`、`OpsJoinMerge`、`OpsJoinShared`                 | 結合                                          |
-| `Binder`、`Analyzer`、`JoinOrder`、`PlanBuilder`、`Optimizer`、`Plan`     | 名前解決、結合順、論理代数、物理計画          |
-| `Dml`、`ForeignKey`、`ExecContext`、`DmlOps`                              | DMLと参照整合性                               |
-| `Engine`、`DatabaseHost`、`Session`                                       | 文実行、共有状態、接続API                     |
+| モジュール                                                                            | 役割                                          |
+| ------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `Errors`、`Types`                                                                     | `DbError`、`SqlValue`、型、3値論理            |
+| `Writer`、`Cursor`、`Serialization`、`KeyCodec`                                       | 不変書き込み、カーソル、順序保持符号化        |
+| `Memtable`、`Wal`                                                                     | 永続Treapと論理ログ                           |
+| `SstScan`、`SstableFormat`、`SstableWriter`、`SstableReader`                          | SSTable形式、書き出し、部分読み、ブロック走査 |
+| `VersionSet`、`Compaction`                                                            | レベル構成、版履歴、圧縮                      |
+| `StorageEngine`                                                                       | LSMツリーの公開層                             |
+| `Ast`、`Lexer`、`Parser`                                                              | SQL構文木、字句解析、構文解析                 |
+| `Transactions`、`ProcessLock`                                                         | MVCC、プロセス間排他                          |
+| `RowStore`、`TableSchema`、`Catalog`、`Schema`                                        | 行、スキーマ、論理keyspace                    |
+| `Eval`、`Scalar`                                                                      | 式評価とスカラー関数                          |
+| `Op`、`Ops`、`OpsSort`、`OpsDistinct`、`OpsSetOp`、`OpsAggregate`、`ExtSort`、`Spill` | pull演算子、ソート、集約、退避                |
+| `OpsJoin`、`OpsJoinHash`、`OpsJoinMerge`、`OpsJoinShared`                             | 結合                                          |
+| `Binder`、`Analyzer`、`JoinOrder`、`PlanBuilder`、`Optimizer`、`Plan`                 | 名前解決、結合順、論理代数、物理計画          |
+| `Dml`、`ForeignKey`、`ExecContext`、`DmlOps`                                          | DMLと参照整合性                               |
+| `Engine`、`DatabaseHost`、`Session`                                                   | 文実行、共有状態、接続API                     |
 
 ### F#コンパイル順
 
@@ -205,7 +206,7 @@ Errors -> Types -> Writer -> Cursor -> Serialization -> KeyCodec -> Memtable -> 
     -> Transactions -> ProcessLock -> VersionCoordinator -> RowStore
     -> TableSchema -> Catalog -> Schema -> Scalar -> Eval -> Op -> Spill -> ExtSort
     -> OpsJoinShared -> OpsJoinMerge -> OpsJoinHash -> OpsJoin
-    -> OpsShared -> OpsSort -> OpsDistinct -> OpsAggregate -> Ops
+    -> OpsShared -> OpsSort -> OpsDistinct -> OpsSetOp -> OpsAggregate -> Ops
     -> Dml -> ForeignKey -> ExecContext -> DmlOps -> Binder
     -> Analyzer -> JoinOrder -> PlanBuilder -> Optimizer -> ValueSet -> Plan
     -> DropCleanup -> EngineState -> EngineAnalyze -> EngineDdl -> Engine
@@ -396,16 +397,23 @@ LATERALは構文エラーである。
 解決後は列名を示す式が定数になるためである。
 DMLの式も`Plan.resolveDmlExprWith`で同じ方法を使う。
 
-#### 派生テーブルとUNION ALL
+#### 派生テーブルと集合演算
 
 FROM/JOINのサブクエリは派生テーブルとして計画し、
 各枝は独立した入力スキーマと`ExecContext`で実行する。
 派生テーブルは参照名（別名があれば別名）で引き当て、実表名とは独立させる。
 実表名で引くと、実表に別名を付けても同じ名前の派生の計画を使う。
 
-`UNION ALL`は枝ごとにSELECTを計画して`Logical.UnionAll`で連結する。
-列数は全枝で一致させ、出力スキーマは先頭枝を基準にする。
-`UNION`・`INTERSECT`・`EXCEPT`は未対応である。
+集合演算は枝ごとにSELECTを計画し、`Logical.SetOp`（演算の種類 + 枝の`PlannedQuery`）でまとめる。
+列数は全枝で一致させ、出力スキーマ・列名・値の型は先頭枝を基準にする。
+`INTERSECT`は`UNION` / `EXCEPT`より強く結合し、同じ優先順位の演算は左から順に適用する。
+`Plan`は平坦な枝の列を項（連続する`INTERSECT`）にまとめ、項を左から`Logical.SetOp`へ畳み込む。
+同じ種類の演算は1ノードにまとめて木を浅くする。
+
+実行は`UNION ALL`が枝の連結、`UNION`が連結後の重複除去（`OpsDistinct`）である。
+`INTERSECT` / `EXCEPT`は`OpsSetOp`が両入力を符号化キーで整列し、
+重複を落としてから1行ずつ突き合わせる（`ExtSort`が上限超過を退避する）。
+行の等値はDISTINCTと同じ`SqlValue.keyNormalize`の符号化キーで判定する。
 
 #### 論理代数
 
@@ -487,6 +495,12 @@ WHERE述語の配置は参照範囲で決まる。
 
 主キー・索引は宣言型とリテラル型が一致する場合だけ使う。
 型が一致しない述語は`SeqScan`へ落とし、式評価時に型エラーにする。
+
+非被覆索引のヒット行は主キーlookupで値を取得する。
+`Logical.Filter`のconjunctのうち索引列と主キーだけを参照するものは
+`Optimizer.execIndexScan`がfetchの前に適用し、捨てられる行のlookupを避ける。
+DMLの候補走査（`Engine.indexCandidateScan`）も同じ規則を使う。
+WHERE全体は呼び出し側で再評価する。
 
 #### 結合アルゴリズム
 
@@ -720,6 +734,7 @@ F#の`seq { }`は列挙子を内部状態として持つため使わず、
 | `Ops.sortBy`          | 外部マージソート                      |
 | `Ops.aggregate`       | グループとアキュムレータを更新        |
 | `Ops.distinct`        | SQLの等値に揃えた符号化キーで重複排除 |
+| `OpsSetOp`            | UNION / INTERSECT / EXCEPTをまとめる  |
 | `OpsJoin`             | 結合戦略を実行                        |
 
 演算子はエラーを即時に伝播して列挙を終了する。
@@ -861,7 +876,7 @@ JOINのONは並べ替え用の解析で修飾に失敗しても述語を落と�
 外側行に存在しない列（結合途中の行から後続テーブルを参照した場合）は`SqlValue.Unloaded`で埋め、
 外側参照として解決しない（評価時の`NameError`になる）。
 
-相関サブクエリが`UNION ALL`の枝を持つときは、外側参照を枝ごとの入力スキーマで判定する
+相関サブクエリが集合演算の枝を持つときは、外側参照を枝ごとの入力スキーマで判定する
 （`Plan.branchSchemasOf`）。
 全枝を連結したスキーマで判定すると、枝2に外側と同じ名前の表があるだけで枝1の外側参照を内側と誤判定し、
 実行時に`NameError`になる。
@@ -1582,6 +1597,7 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 使用例は[README](../README.md)の「ライブラリAPI」を参照する。
 
 - `SessionOptions`で結果上限・作業メモリ・ソートバッファ・退避先を指定できる（既定値は§5.3）。
+  `ANALYZE`の進捗通知（`OnAnalyzeProgress`）とキャンセル（`CancelAnalysis`）も指定する。
 - `TryOpenReader`は単一SELECTを1行ずつ読み、結果上限を適用しない。
 - `Execute`は複数文を順に実行する。結果を返す文が1つだけならその結果、それ以外は`RowsAffected`の合計を返す。
 
@@ -1638,54 +1654,43 @@ dotnet run --project src/RykDb.Server -- -p 7090 ./mydata
 
 #### 12.2.1 性能と資源
 
-- background compactionは1DB1workerで、周期実行はしない。
-- VersionのpinはVersion単位の参照数で管理する。
-  同じVersionへの並行leaseはO(1)だが、最初のleaseはファイル数に比例する。
+- background compactionは1DB:1workerで、周期実行はしない。
+- 同じVersionへの並行leaseはO(1)だが、最初のleaseはファイル数に比例する。
 - JOINの右側・DISTINCT・GROUP BYは上限までメモリへ保持し、超過分を退避する。
 - 相関サブクエリは外側行ごとに内側を再計画するため、外側行数と内側走査コストの積がかかる。
 - `ANALYZE`を実行していないテーブルは統計が無く、走査方法から得る粗い見積りになる。
 - 統計は行数・列NDV・NULL数・数値min/max・等頻度ヒストグラム・頻出値・索引prefix NDV・平均行幅で、
   列間の相関とI/Oは見積もらない。
-- `ANALYZE`の進捗通知とキャンセルは`SessionOptions`経由で行う。
 - 統計はDMLで自動更新しない（`SAMPLE n`も含め手動`ANALYZE`のみ）。
   COMMITしたDMLの行数を`TableStats.Changes`に積み、`EXPLAIN`が古いことを示す。
   `ALTER TABLE`は対象テーブルの統計を削除する。
 - MVCCの古い版はactive snapshotがある間はcompactionで回収されない。
 - 非被覆索引はヒット行ごとに主キーlookupを行う。
-  `Logical.Filter`のconjunctのうち索引列 + 主キーだけを参照するものは`Optimizer.execIndexScan`がfetchの前に適用し、
-  捨てられる行の主キーlookupを避ける。
-  DMLの候補走査（`Engine.indexCandidateScan`）も同じ規則を使う。
-  WHERE全体は呼び出し側で再評価する。
 - ORDER BYのSort省略は主キー全列の単一テーブル昇順だけを対象とする。
 
 #### 12.2.2 読み取りと破損検出
 
 - 部分読みのため、`LIMIT`で到達しない後続ファイルやブロックの破損は検出しない。
 - 全体チェックサムは持たない。
-- Footerと実際に読んだブロックだけを検証する。
 - 通常の`Execute`は最終結果を配列へmaterializeする。
 - 結果上限を超えると部分結果を返さず`CapacityError`になる。
-- `TryOpenReader`は最終結果上限を適用せず、単一SELECTだけを対象とする。
+- ストリーミング読み取りは単一SELECTの`TryOpenReader`だけが対象で、
+  最終結果上限を適用しない。
 
 #### 12.2.3 並行性とトランザクション
 
 - 分離レベルはSnapshot Isolationに固定する。
 - Snapshot Isolationは直列化可能ではない。
   同じ行を読んでから別の行を更新する2つのtransactionはwrite skewを起こし得る。
-- `SAVEPOINT`、分離レベル指定、読み取り専用transactionは未対応である。
+- `SAVEPOINT`、分離レベル指定、読み取り専用transactionは未対応。
 - 複数スレッドで1つのSessionと1つのtransactionを共有しない。
 - DDL中は通常の文とBEGINをブロックする。
 - 文を跨ぐ明示transaction（BEGINのまま）がある場合、DDLは`ConflictError`になる。
-  読み取り中の`RowReader`や暗黙transactionは待つだけで拒否しない。
-- Closeされずに捨てられた接続のtransactionは、GC後の次の書き込み時に回収する（§7.10）。
 - マルチプロセスでの同時更新はサポートしない。
 - transactionとleaseはプロセス内だけに保持する。
 
 #### 12.2.4 耐久性
 
-- WALフレーム、SSTableブロック、MANIFESTレコードはチェックサムで保護する。
-- CURRENTは`CURRENT.A`/`CURRENT.B`の二世代で管理し、renameの耐久性に依存しない。
-- クラッシュ整合性の保証レベル・復旧手順・検証方法は[`crash-consistency.md`](crash-consistency.md)を参照する。
-- ディレクトリfsyncは標準機能だけでは実行できないため、新規ファイル作成やrotateの削除は電源故障で欠ける可能性がある。
-- プロセスのクラッシュ後は再作成・再生成で吸収できる。
-- 完全なディレクトリ同期にはプラットフォーム固有のディレクトリ操作が必要である。
+- ディレクトリfsyncは標準機能だけでは実行できないため、
+  新規ファイル作成やrotateの削除は電源故障で欠ける可能性がある。
+- 完全なディレクトリ同期にはプラットフォーム固有のディレクトリ操作が必要。

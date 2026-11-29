@@ -1409,7 +1409,7 @@ module internal PlanBuilder =
                     }
         | e -> ret { k with Expression = e }
 
-    /// 集合演算（`UNION ALL`）全体に掛かる ORDER BY / LIMIT / OFFSET を論理木へ適用する。
+    /// 集合演算全体に掛かる ORDER BY / LIMIT / OFFSET を論理木へ適用する。
     /// ORDER BY は先頭の SELECT の出力列（列名・別名・序数）で解決する。
     /// 枝単位の ORDER BY / LIMIT は持てない（構文上も全体に掛かる）。
     let applySetOperationTail (output: Schema) (stmt: SelectStatement) (tree: Logical) =

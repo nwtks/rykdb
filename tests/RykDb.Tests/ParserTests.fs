@@ -571,17 +571,43 @@ let ``Parser.parseExpression: 余分なトークンのエラーに位置が付�
     expectErrorKind ErrorKind.SyntaxError "エラーになるべき" (parseStatement "SELCT * FROM t")
 
 [<Fact>]
-let ``Parser: 未対応の集合演算は明示エラー`` () =
-    // UNION（ALL なし）・INTERSECT・EXCEPT は未対応。UNION ALL だけが受理される。
-    expectErrorKind ErrorKind.SyntaxError "UNION" (parseStatement "SELECT a FROM t UNION SELECT a FROM t")
-    expectErrorKind ErrorKind.SyntaxError "INTERSECT" (parseStatement "SELECT a FROM t INTERSECT SELECT a FROM t")
-    expectErrorKind ErrorKind.SyntaxError "EXCEPT" (parseStatement "SELECT a FROM t EXCEPT SELECT a FROM t")
+let ``Parser: UNION / INTERSECT / EXCEPT は集合演算としてパースされる`` () =
+    let kindsOf (sql: string) =
+        (parseSelectOk sql).SetOperations |> List.map _.Kind
 
-    // 句の後ろに来る場合も見逃さない
+    Assert.Equal<SetOperationKind list>([ SetOperationKind.Union ], kindsOf "SELECT a FROM t UNION SELECT a FROM t")
+
+    Assert.Equal<SetOperationKind list>(
+        [ SetOperationKind.Intersect ],
+        kindsOf "SELECT a FROM t INTERSECT SELECT a FROM t"
+    )
+
+    Assert.Equal<SetOperationKind list>([ SetOperationKind.Except ], kindsOf "SELECT a FROM t EXCEPT SELECT a FROM t")
+
+    // AST は出現順に並ぶ（優先順位は計画時に解釈する）
+    Assert.Equal<SetOperationKind list>(
+        [ SetOperationKind.Intersect; SetOperationKind.Union; SetOperationKind.Except ],
+        kindsOf "SELECT a FROM t INTERSECT SELECT b FROM u UNION SELECT c FROM v EXCEPT SELECT d FROM w"
+    )
+
+    // WHERE の後に来ても集合演算として読む
+    Assert.Equal<SetOperationKind list>(
+        [ SetOperationKind.Union ],
+        kindsOf "SELECT a FROM t WHERE a = 1 UNION SELECT a FROM t"
+    )
+
+    // ALL を受け付けるのは UNION だけ
+    Assert.Equal<SetOperationKind list>(
+        [ SetOperationKind.UnionAll ],
+        kindsOf "SELECT a FROM t UNION ALL SELECT a FROM t"
+    )
+
     expectErrorKind
         ErrorKind.SyntaxError
-        "WHERE の後の UNION"
-        (parseStatement "SELECT a FROM t WHERE a = 1 UNION SELECT a FROM t")
+        "INTERSECT ALL"
+        (parseStatement "SELECT a FROM t INTERSECT ALL SELECT a FROM t")
+
+    expectErrorKind ErrorKind.SyntaxError "EXCEPT ALL" (parseStatement "SELECT a FROM t EXCEPT ALL SELECT a FROM t")
 
     // ORDER BY / LIMIT は複合文全体に掛かるので、集合演算より後ろにしか書けない
     expectErrorKind
@@ -624,7 +650,8 @@ let ``Parser: UNION ALL は集合演算としてパースされる`` () =
 [<Fact>]
 let ``Parser: 列別名が集合演算を飲み込まない`` () =
     // `UNION` は別名ではなく集合演算として読む。
-    expectErrorKind ErrorKind.SyntaxError "UNION" (parseStatement "SELECT 1 UNION SELECT 2")
+    let united = parseSelectOk "SELECT 1 UNION SELECT 2"
+    Assert.Equal(SetOperationKind.Union, united.SetOperations.Head.Kind)
 
     // UNION ALL は集合演算としてパースされ、2 つ目の SELECT が別の文にならない
     let sel = parseSelectOk "SELECT 1 UNION ALL SELECT 2"

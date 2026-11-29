@@ -81,10 +81,10 @@ type internal Logical =
     /// FROM / JOIN のサブクエリ（派生テーブル）。
     /// 内側の論理木を自前の入力スキーマ・実行文脈で 1回だけ実行する。
     | Derived of PlannedQuery
-    /// `UNION ALL`（各枝を順に実行して行を連結する）。
+    /// 集合演算（`UNION ALL` / `UNION` / `INTERSECT` / `EXCEPT`）。
     /// 枝ごとに入力スキーマ・実行文脈が異なるので `PlannedQuery` をそのまま持つ。
     /// 出力スキーマは先頭の枝のもの（列名も先頭の SELECT に従う）。
-    | UnionAll of PlannedQuery list
+    | SetOp of SetOperationKind * PlannedQuery list
 
 /// 派生テーブル（FROM / JOIN のサブクエリ）の計画結果。
 /// 計画時には実行せず、外側のオペレータ木がこのノードに到達した時点で実行する。

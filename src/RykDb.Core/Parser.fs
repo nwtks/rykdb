@@ -684,7 +684,7 @@ module internal Parser =
         | Token.Keyword "END" -> parseEnd st
         | Token.Keyword "ROLLBACK" -> parseRollback st
         | Token.Ident name when Set.contains (name.ToUpperInvariant()) SetOperationWords ->
-            fail "集合演算は UNION ALL のみ対応しています" st
+            fail "集合演算の前には SELECT が必要です" st
         | _ -> fail "文の開始として解釈できません" st
 
     /// `Token.Param` の個数。

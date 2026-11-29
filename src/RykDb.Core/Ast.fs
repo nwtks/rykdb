@@ -326,11 +326,27 @@ and internal UpdateStatement =
 and internal DeleteStatement = { Table: TableRef; Where: Expr option }
 
 /// 集合演算の種類。
+/// `INTERSECT` は `UNION` / `EXCEPT` より強く結合し、
+/// 同じ優先順位の演算は左から順に適用する。
 and [<RequireQualifiedAccess>] internal SetOperationKind =
     /// `UNION ALL`（重複を除かずに連結する）。
     | UnionAll
+    /// `UNION`（重複を除いて連結する）。
+    | Union
+    /// `INTERSECT`（両方に現れる行を返す）。
+    | Intersect
+    /// `EXCEPT`（左にだけ現れる行を返す）。
+    | Except
 
-/// `UNION ALL` で連結する枝。
+    /// SQL の表記（`UNION ALL` など）。エラーメッセージに使う。
+    member this.Name =
+        match this with
+        | UnionAll -> "UNION ALL"
+        | Union -> "UNION"
+        | Intersect -> "INTERSECT"
+        | Except -> "EXCEPT"
+
+/// 集合演算で連結する枝。
 and internal SetOperation =
     {
         Kind: SetOperationKind
@@ -349,7 +365,7 @@ and internal SelectStatement =
         OrderBy: SortKey list
         Limit: Expr option
         Offset: Expr option
-        /// `UNION ALL` で連結する後続の SELECT（空なら通常の SELECT）。
+        /// 集合演算で連結する後続の SELECT（空なら通常の SELECT）。
         SetOperations: SetOperation list
     }
 

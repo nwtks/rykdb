@@ -1009,17 +1009,18 @@ bushyは先頭INNER区間（3～6表）の木を組み、使わなかった述�
   `SstableReader.openPartial: FooterのMaxSeqNoが負ならCorruptionError` /
   `SstableReader.openPartial: エントリ数と索引の有無が食い違えばCorruptionError`。
 
-### INV-65: 相関サブクエリの外側参照は枝（UNION ALL）ごとの入力スキーマで判定する
+### INV-65: 相関サブクエリの外側参照は集合演算の枝ごとの入力スキーマで判定する
 
-相関サブクエリが`UNION ALL`の枝を持つとき、枝ごとに入力スキーマが違う。
+相関サブクエリが集合演算の枝を持つとき、枝ごとに入力スキーマが違う。
 全枝を連結したスキーマで「内側で解決できるか」を判定すると、枝2に外側と同じ別名があるだけで
 枝1の外側参照を内側と誤判定し、実行時に`NameError`になる。
 
-- `Plan.branchSchemasOf`が複合計画の枝（コア → `UNION ALL`の順）の`Input`を取り出す。
-  `Sort` / `Limit`のラッパは剥がして`Logical.UnionAll`を探す。
+- `Plan.branchSchemasOf`が複合計画の葉（コア → 枝の順）の`Input`を取り出す。
+  `Plan.branchLeaves`が`Sort` / `Limit`のラッパを剥がし、`Logical.SetOp`の枝を左から平坦化する。
+  優先順位で入れ子になった項（`INTERSECT`）も、葉の出現順は文の枝の順と一致する。
 - `Plan.substituteStatement`は枝ごとのスキーマで置換し、
   枝の数が文と合わないときは全体の入力（保守的）で埋める。
-- 回帰: `SqlReference: UNION ALLの枝を持つ相関サブクエリは枝ごとに外側参照を判定する`。
+- 回帰: `SqlReference: UNION ALL の枝を持つ相関サブクエリは枝ごとに外側参照を判定する`。
 
 ### INV-66: DROPの後始末は失わず、失敗でopenを止めない
 

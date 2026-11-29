@@ -37,9 +37,11 @@ select_core ::= SELECT [DISTINCT | ALL] select_item { "," select_item }
                 [ GROUP BY expr { "," expr } ]
                 [ HAVING expr ]
 
-select ::= select_core { UNION ALL select_core }
+select ::= select_intersect { ( UNION [ALL] | EXCEPT ) select_intersect }
            [ ORDER BY sort_key { "," sort_key } ]
            [ LIMIT expr ] [ OFFSET expr ]
+
+select_intersect ::= select_core { INTERSECT select_core }
 
 table_ref  ::= ident [ [AS] ident ]
              | "(" select ")" [AS] ident
@@ -498,7 +500,7 @@ FROM table_ref [ [AS] alias ]
 [WHERE expr]
 [GROUP BY expr [, ...]]
 [HAVING expr]
-[UNION ALL select_core ...]
+[{ UNION [ALL] | INTERSECT | EXCEPT } select_core ...]
 [ORDER BY expr [ASC | DESC] [, ...]]
 [LIMIT expr]
 [OFFSET expr]
@@ -719,6 +721,7 @@ SELECT id FROM t WHERE EXISTS (
 
 - 非相関サブクエリは出現ごとに計画時に評価する。
   値の使い回しは同一文の非相関`IN`の`ValueSet`だけ。
+  `IN`の値集合は作業メモリを超えると退避し、Bloom filterで候補を絞る。
 - 相関サブクエリは外側の行ごとに計算する。
 - 内側で解決できない列だけ外側へフォールバックする。
   内側に同じ修飾子のテーブルがあれば、列が無くても外側へフォールバックしない。
@@ -834,27 +837,51 @@ plan
 | `Values`    | `FROM`なしの入力                                                    |
 | `Derived`   | 派生テーブル                                                        |
 | `UnionAll`  | UNION ALL                                                           |
+| `Union`     | UNION                                                               |
+| `Intersect` | INTERSECT                                                           |
+| `Except`    | EXCEPT                                                              |
 
-### 7.11 UNION ALL
+### 7.11 集合演算（UNION / INTERSECT / EXCEPT）
 
 ```sql
-SELECT ... UNION ALL SELECT ... [UNION ALL SELECT ...]
+SELECT ... { UNION [ALL] | INTERSECT | EXCEPT } SELECT ...
+[{ UNION [ALL] | INTERSECT | EXCEPT } SELECT ...]
 [ORDER BY ...] [LIMIT ...] [OFFSET ...];
 ```
 
-全枝の列数は一致させる必要がある。
-列名は先頭の`SELECT`のもの。
-値は型変換せず連結する。
+全枝の列数は一致させる必要がある（不一致は`SyntaxError`）。
+列名と値の型は先頭の`SELECT`のもの。
+値は型変換せず、行の重複判定は`DISTINCT`と同じSQLの等値（符号化キー）で行う。
+
+| 演算        | 結果                                           |
+| ----------- | ---------------------------------------------- |
+| `UNION ALL` | すべての行を連結する（重複を除かない）         |
+| `UNION`     | 連結して重複を除く                             |
+| `INTERSECT` | 両方に現れる行を返す                           |
+| `EXCEPT`    | 左にだけ現れる行を返す（右にも現れる行は除く） |
+
+`INTERSECT`は`UNION` / `EXCEPT`より強く結合する。
+同じ優先順位の`UNION` / `EXCEPT`は左から順に適用する（標準SQLと同じ）。
+`INTERSECT ALL` / `EXCEPT ALL`は未対応（`SyntaxError`）。
 
 ```sql
 SELECT id, name FROM people WHERE age >= 30
 UNION ALL
 SELECT id, name FROM people WHERE age < 30
 ORDER BY id;
+
+SELECT id FROM a INTERSECT SELECT id FROM b;
+
+-- a UNION (b INTERSECT c) と解釈する
+SELECT id FROM a UNION SELECT id FROM b INTERSECT SELECT id FROM c;
 ```
 
-枝ごとの`ORDER BY`と`LIMIT`は使えない。
-`UNION` / `INTERSECT` / `EXCEPT`は未対応。
+`NULL`どうしは集合演算では同じ行として扱う
+（`SELECT NULL UNION SELECT NULL`は1行）。
+`ORDER BY` / `LIMIT` / `OFFSET`は複合文全体に掛かり、枝ごとには書けない
+（枝の後ろに書くと`SyntaxError`）。
+`INTERSECT` / `EXCEPT`は両入力を符号化キーで整列して突き合わせ、
+作業メモリを超えた整列は一時ファイルへ退避する。
 
 ### 7.12 DISTINCT
 
@@ -1334,7 +1361,7 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 | 0除算                      | `0 での除算は定義されていません`                                                                  |
 | BOOLEANとINTEGERの比較     | `型 'BOOLEAN' と 'INTEGER' は比較できません`                                                      |
 | スカラーサブクエリが複数行 | `スカラーサブクエリが 2行以上を返しました`                                                        |
-| 列数の違うUNION ALL        | `UNION ALL の列数が一致しません`                                                                  |
+| 列数の違う集合演算         | `UNION ALL の列数が一致しません`（種類名が入る）                                                  |
 | テーブル別名付きDML        | `INSERT / UPDATE / DELETE の対象テーブルに別名は使えません（別名を外してください）`               |
 | 逆向きの`IF`句             | `CREATE TABLE では IF NOT EXISTS を使ってください` / `DROP TABLE では IF EXISTS を使ってください` |
 | 数値直後の識別子           | `numeric literal is followed by an identifier: 0x`                                                |
@@ -1362,17 +1389,22 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 ### 未対応構文
 
 - 相関派生テーブル（LATERAL）
-- `UNION` / `INTERSECT` / `EXCEPT`
+- `INTERSECT ALL` / `EXCEPT ALL`
 - CTE、再帰クエリ
 - ウィンドウ関数、`FILTER`句
-- 単純CASE（`CASE 式 WHEN 値 THEN ...`。`CASE WHEN 条件 THEN ...`を使う）
+- 単純CASE
+  （`CASE 式 WHEN 値 THEN ...`。`CASE WHEN 条件 THEN ...`を使う）
 - `CHECK` / `COLLATE` / `GENERATED` / `TABLESAMPLE`
+- 式索引・部分索引・降順/`INCLUDE`列（`CREATE INDEX`の列は識別子のみ）
 - `IS DISTINCT FROM`
 - `RIGHT JOIN` / `FULL JOIN` / `CROSS JOIN`
 - 自然結合、`JOIN ... USING`、カンマ結合
 - `ON CONFLICT`、upsert
 - 外部キーの参照アクション、MATCH、DEFERRABLE、名前付き制約
 - `UPDATE ... FROM`、`UPDATE / DELETE`のLIMIT、`DELETE ... USING`
+- DMLの対象テーブル別名
+  （`INSERT INTO t AS x` / `UPDATE t AS x` / `DELETE FROM t AS x`）
+- DMLの対象テーブルへのサブクエリ
 - `SAVEPOINT`
 - 分離レベル指定と読み取り専用transaction
 - テーブル名の変更と列型の変更
@@ -1383,22 +1415,18 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 
 ### 実装上の制約
 
-| 項目               | 制約                                                         |
-| ------------------ | ------------------------------------------------------------ |
-| 索引               | 単一列・複合索引、複合索引の前置等値、`LIKE 'prefix%'`       |
-| `LIMIT` / `OFFSET` | 0以上の定数式のみ                                            |
-| 型引数             | `DECIMAL(p, s)`の桁数は検証しない                            |
-| ソート             | 外部マージソート。既定メモリ64MiB                            |
-| DISTINCT           | 作業メモリ256MiBを超えると退避                               |
-| 結合               | 作業メモリ256MiBを超えると退避                               |
-| GROUP BY           | グループを一時ファイルへ退避                                 |
-| INサブクエリ       | メモリ上限を超えたら値集合を退避し、Bloom filterで絞る       |
-| 最終結果           | 既定で100万行・256MiB。超過時は`CapacityError`               |
-| TryOpenReader      | 単一SELECTのみ。行数・バイト数ともに最終結果上限を適用しない |
-| UPDATE / DELETE    | FROM、USING、LIMIT句なし                                     |
-| 外部キー           | 親の主キーだけ。即時RESTRICT                                 |
-| DML別名            | 対象テーブル別名なし                                         |
-| DDL                | 明示transaction中に実行不可                                  |
+| 項目               | 制約                                           |
+| ------------------ | ---------------------------------------------- |
+| `LIMIT` / `OFFSET` | 0以上の定数式のみ                              |
+| 型引数             | `DECIMAL(p, s)`の桁数は検証しない              |
+| ソート             | 既定メモリ64MiB。超過分は退避                  |
+| DISTINCT           | 作業メモリ既定256MiB。超過分は退避             |
+| 結合               | 作業メモリ既定256MiB。超過分は退避             |
+| GROUP BY           | 作業メモリ既定256MiB。超過分は退避             |
+| INサブクエリ       | 作業メモリ既定256MiB。超過分は退避             |
+| 最終結果           | 既定で100万行・256MiB。超過時は`CapacityError` |
+| 外部キー           | 親の主キーだけ。即時RESTRICT                   |
+| DDL                | 明示transaction中に実行不可                    |
 
 `SessionOptions.MaxResultRows` / `MaxResultBytes`で最終結果の上限を、
 `WorkMemBytes` / `SortBufferBytes` / `SpillDirectory`で作業領域を変更できる。
@@ -1416,7 +1444,8 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 - 有限の`REAL`から`NaN` / `±Infinity`を作る演算（`1e308 * 10`など）と、
   `SUM` / `AVG`の途中結果が`REAL`の範囲を超える場合は`ConstraintViolation`。
 - `1e999`のようなREALリテラルは`±Infinity`として受理する。
-  非有限のREALリテラルは`DEFAULT`に使えないが、式で作った非有限値（`CAST('NaN' AS REAL)`など）は保存できる。
+  非有限のREALリテラルは`DEFAULT`に使えないが、
+  式で作った非有限値（`CAST('NaN' AS REAL)`など）は保存できる。
   `1e-9999`のようなアンダーフローは`0.0`になる。
 - `-0.0`と`+0.0`は同じ値として扱う。
   主キーとUNIQUE索引も同じキーになる。
