@@ -134,6 +134,8 @@ type internal CompareOp =
 type internal JoinKind =
     | Inner
     | Left
+    /// `CROSS JOIN`。`INNER JOIN ... ON TRUE` と同じ（`ON` は書けない）。
+    | Cross
 
 type internal TableRef = { Name: string; Alias: string option }
 

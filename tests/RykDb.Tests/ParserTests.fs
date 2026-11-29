@@ -673,7 +673,6 @@ let ``Parser: 未対応の JOIN は明示エラー`` () =
         (parseStatement "SELECT * FROM t AS x RIGHT JOIN u ON x.id = u.id")
 
     expectErrorKind ErrorKind.SyntaxError "FULL JOIN" (parseStatement "SELECT * FROM t FULL JOIN u ON t.id = u.id")
-    expectErrorKind ErrorKind.SyntaxError "CROSS JOIN" (parseStatement "SELECT * FROM t CROSS JOIN u")
     expectErrorKind ErrorKind.SyntaxError "NATURAL JOIN" (parseStatement "SELECT * FROM t NATURAL JOIN u")
     expectErrorKind ErrorKind.SyntaxError "USING" (parseStatement "SELECT * FROM t JOIN u USING (id)")
 
@@ -692,6 +691,7 @@ let ``Parser: JOIN の種類だけで JOIN が無い入力はエラー`` () =
     expectErrorKind ErrorKind.SyntaxError "FROM の後の LEFT" (parseStatement "SELECT * FROM t LEFT")
     expectErrorKind ErrorKind.SyntaxError "FROM の後の INNER" (parseStatement "SELECT * FROM t INNER")
     expectErrorKind ErrorKind.SyntaxError "FROM の後の LEFT OUTER" (parseStatement "SELECT * FROM t LEFT OUTER")
+    expectErrorKind ErrorKind.SyntaxError "FROM の後の CROSS" (parseStatement "SELECT * FROM t CROSS")
     expectErrorKind ErrorKind.SyntaxError "LEFT の後の WHERE" (parseStatement "SELECT * FROM t LEFT WHERE 1 = 1")
     expectErrorKind ErrorKind.SyntaxError "INNER の後の ORDER BY" (parseStatement "SELECT * FROM t INNER ORDER BY 1")
 
@@ -699,6 +699,34 @@ let ``Parser: JOIN の種類だけで JOIN が無い入力はエラー`` () =
         ErrorKind.SyntaxError
         "既存 JOIN の後の LEFT"
         (parseStatement "SELECT * FROM t JOIN u ON 1 = 1 LEFT WHERE 1 = 1")
+
+
+[<Fact>]
+let ``Parser: CROSS JOIN`` () =
+    let sel = parseSelectOk "SELECT * FROM a CROSS JOIN b CROSS JOIN c"
+    Assert.Equal<int>(2, sel.Joins.Length)
+    Assert.Equal<JoinKind>(JoinKind.Cross, sel.Joins.[0].Kind)
+    Assert.Equal<JoinKind>(JoinKind.Cross, sel.Joins.[1].Kind)
+
+    // CROSS JOIN は ON を取らない（INNER JOIN ... ON TRUE と同じ意味）。
+    match sel.Joins.[0].On with
+    | Expr.Literal(Literal.Bool true) -> ()
+    | other -> failActual "CROSS JOIN の ON が TRUE ではない" other
+
+    // CROSS JOIN に ON / USING は書けない。
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "CROSS JOIN の ON"
+        (parseStatement "SELECT * FROM a CROSS JOIN b ON a.id = b.id")
+
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "CROSS JOIN の USING"
+        (parseStatement "SELECT * FROM a CROSS JOIN b USING (id)")
+
+    // CROSS は裸の別名にできない（AS を付ければ別名にできる）。
+    expectErrorKind ErrorKind.SyntaxError "裸の CROSS 別名" (parseStatement "SELECT a FROM t cross")
+    parseOneOk "SELECT a FROM t AS cross" |> ignore
 
 [<Fact>]
 let ``Parser: 未対応語でも列名と明示 AS の別名には使える`` () =

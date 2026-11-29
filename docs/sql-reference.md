@@ -46,6 +46,7 @@ select_intersect ::= select_core { INTERSECT select_core }
 table_ref  ::= ident [ [AS] ident ]
              | "(" select ")" [AS] ident
 join_clause ::= [ INNER | LEFT [OUTER] ] JOIN table_ref ON expr
+             | CROSS JOIN table_ref
 sort_key   ::= expr [ ASC | DESC ]
 
 explain    ::= EXPLAIN [ANALYZE] SELECT ...
@@ -525,10 +526,14 @@ INNER JOIN table ON expr
 JOIN table ON expr
 LEFT JOIN table ON expr
 LEFT OUTER JOIN table ON expr
+CROSS JOIN table
 ```
 
-`ON`は省略できない。
-`RIGHT` / `FULL` / `CROSS` / `NATURAL` / `USING` / `LATERAL`、カンマ結合は未対応で、
+`CROSS JOIN`以外は`ON`を省略できない。
+`CROSS JOIN`は`INNER JOIN ... ON TRUE`と同じ直積で、`ON` / `USING`は書けない
+（`CROSS JOIN ... ON`は`SyntaxError`）。
+内部では`INNER JOIN ... ON TRUE`として計画するため、`EXPLAIN`では`INNER`と表示される。
+`RIGHT` / `FULL` / `NATURAL` / `USING` / `LATERAL`、カンマ結合は未対応で、
 いずれも明示的な`SyntaxError`（`AS`を付ければ同じ語を別名として使える）。
 
 ### 7.2 評価順
@@ -606,6 +611,9 @@ SELECT * FROM t WHERE a = 1 AND b = 2; -- IndexLookup
 | 等値結合キーがあるが上記でない                       | Hash Join         |
 | 等値結合キーがない                                   | Nested Loop       |
 
+`CROSS JOIN`は等値キーを持たないので`Nested Loop`（直積）になる。
+結合順の並べ替えは`INNER JOIN`と同じ扱いで、`LEFT JOIN`を境界にした区間の内側でだけ動かす。
+
 右部分木が`PkLookup` / `IndexLookup`の場合は、走査が吸収した等値をresidualへ戻してINLを使う。
 再構成できない場合はINLにしない。
 
@@ -614,13 +622,15 @@ SELECT * FROM t WHERE a = 1 AND b = 2; -- IndexLookup
 比較可能な型違い（数値同士など）はNested Loopになる。
 
 等値キー以外のON句（residual）は、結合キーが一致した候補ペアにだけ評価する。
-そのため静的には型が決まらない比較（演算結果どうしなど）の型エラーは、候補ペアが0組なら報告せず0行になる。
+そのため静的には型が決まらない比較（演算結果どうしなど）の型エラーは、
+候補ペアが0組なら報告せず0行になる。
 列参照どうしの比較など型が静的に決まる比較は、行の有無に関係なく計画時に`TypeError`。
 
 `NULL`は`=`で一致しない。
 `LEFT JOIN`では一致しない左行へ`NULL`を補う。
 
-ハッシュ結合は`INNER JOIN`では推定行数の小さい側をbuildする（`EXPLAIN`では`HashJoin(left)`と表示）。
+ハッシュ結合は`INNER JOIN`では推定行数の小さい側をbuildする
+（`EXPLAIN`では`HashJoin(left)`と表示）。
 `LEFT JOIN`は常に右をbuildする。
 
 結合順はSelinger DP（左深）で決める。
@@ -1369,7 +1379,8 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 | SAMPLEに整数以外           | `SAMPLE には正の整数が必要です`                                                                   |
 | REALの結果が無限大         | `数値演算の結果が表現可能な範囲を超えました` / `SUM の結果が REAL の範囲を超えました`             |
 | LATERAL                    | `LATERAL は未対応です（LATERAL JOIN は使えません。別名にする場合は AS を付けてください）`         |
-| カンマ結合                 | `カンマ結合は未対応です（JOIN ... ON を使ってください）`                                          |
+| CROSS JOINのON             | `CROSS JOIN に ON は書けません（条件を付けるなら INNER JOIN ... ON を使ってください）`            |
+| カンマ結合                 | `カンマ結合は未対応です（JOIN ... ON または CROSS JOIN を使ってください）`                        |
 | 単純CASE                   | `単純 CASE（CASE 式 WHEN ...）は未対応です（CASE WHEN 条件 THEN ... を使ってください）`           |
 | 集約の引数が2個以上        | `SUM の引数は 1個です（2個渡されました）`                                                         |
 | 引用した`"cast"`           | `未知のスカラー関数 'CAST' です`（引用識別子はCAST構文にならない）                                |
@@ -1397,7 +1408,7 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 - `CHECK` / `COLLATE` / `GENERATED` / `TABLESAMPLE`
 - 式索引・部分索引・降順/`INCLUDE`列（`CREATE INDEX`の列は識別子のみ）
 - `IS DISTINCT FROM`
-- `RIGHT JOIN` / `FULL JOIN` / `CROSS JOIN`
+- `RIGHT JOIN` / `FULL JOIN`
 - 自然結合、`JOIN ... USING`、カンマ結合
 - `ON CONFLICT`、upsert
 - 外部キーの参照アクション、MATCH、DEFERRABLE、名前付き制約

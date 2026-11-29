@@ -21,7 +21,7 @@ module internal Optimizer =
         (right: Logical)
         =
         match algorithm, kind with
-        | JoinAlgorithm.HashJoin, JoinKind.Inner ->
+        | JoinAlgorithm.HashJoin, (JoinKind.Inner | JoinKind.Cross) ->
             if Analyzer.estimateRowsWith statsOf left < Analyzer.estimateRowsWith statsOf right then
                 HashBuildLeft
             else
@@ -574,7 +574,8 @@ module internal Optimizer =
     /// 入れ子ループ結合を実行する。
     let private execNestedLoopJoin (ctx: ExecContext) (frame: JoinFrame) (left: Op) (right: Op) =
         match frame.Kind with
-        | JoinKind.Inner -> OpsJoin.innerJoin ctx.Budget frame.LeftSchema left frame.RightSchema right frame.On
+        | JoinKind.Inner
+        | JoinKind.Cross -> OpsJoin.innerJoin ctx.Budget frame.LeftSchema left frame.RightSchema right frame.On
         | JoinKind.Left -> OpsJoin.leftJoin ctx.Budget frame.LeftSchema left frame.RightSchema right frame.On
 
     /// ハッシュ結合を実行する（build 側と INNER/LEFT の組み合わせを振り分ける）。
@@ -583,7 +584,8 @@ module internal Optimizer =
         | None -> err (DbError.internalError "ハッシュ結合に結合キーがありません")
         | Some keys ->
             match frame.Kind with
-            | JoinKind.Inner ->
+            | JoinKind.Inner
+            | JoinKind.Cross ->
                 match frame.BuildSide with
                 | HashBuildLeft ->
                     OpsJoinHash.innerJoinHashBuildLeft
@@ -622,7 +624,8 @@ module internal Optimizer =
         | None -> err (DbError.internalError "マージ結合に結合キーがありません")
         | Some keys ->
             match frame.Kind with
-            | JoinKind.Inner ->
+            | JoinKind.Inner
+            | JoinKind.Cross ->
                 OpsJoinMerge.innerJoinMerge
                     ctx.Budget
                     frame.LeftSchema
@@ -775,7 +778,8 @@ module internal Optimizer =
         (lookupRows: SqlValue array -> Result<Op, DbError>)
         =
         match frame.Kind with
-        | JoinKind.Inner ->
+        | JoinKind.Inner
+        | JoinKind.Cross ->
             OpsJoin.innerJoinIndexed
                 frame.LeftSchema
                 left
@@ -1256,6 +1260,7 @@ module internal Optimizer =
         function
         | JoinKind.Inner -> "INNER"
         | JoinKind.Left -> "LEFT"
+        | JoinKind.Cross -> "CROSS"
 
     /// 集約呼び出しの表示を作る。
     let private explainAggText (f: AggFunc, star: bool, distinct: bool, arg: Expr) =

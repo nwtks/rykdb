@@ -551,10 +551,18 @@ module internal PlanBuilder =
     /// 束縛の参照名（小文字）。
     let private nameOfBinding (bindings: SourceBinding list) (i: int) = lowerName bindings.[i]
 
+    /// 結合順を並べ替えてよい Join か。
+    /// `CROSS JOIN` は `ON TRUE` の INNER と同じなので INNER と一緒に扱う。
+    let private isReorderableJoin =
+        function
+        | JoinKind.Inner
+        | JoinKind.Cross -> true
+        | JoinKind.Left -> false
+
     /// LEFT JOIN より前の INNER JOIN に、後続の INNER JOIN の ON から移せる述語を前倒しする。
     let private hoistAcrossLeft (bindings: SourceBinding list) (steps: (int * JoinClause) list) =
-        let leading = steps |> List.takeWhile (fun (_, j) -> j.Kind = JoinKind.Inner)
-        let rest = steps |> List.skipWhile (fun (_, j) -> j.Kind = JoinKind.Inner)
+        let leading = steps |> List.takeWhile (fun (_, j) -> isReorderableJoin j.Kind)
+        let rest = steps |> List.skipWhile (fun (_, j) -> isReorderableJoin j.Kind)
 
         if List.isEmpty rest || List.isEmpty bindings then
             steps
@@ -563,7 +571,7 @@ module internal PlanBuilder =
                 rest
                 |> List.choose (fun (i, j) ->
                     match referencedTables j.On with
-                    | Some refs when j.Kind = JoinKind.Inner -> Some((i, j), refs)
+                    | Some refs when isReorderableJoin j.Kind -> Some((i, j), refs)
                     | _ -> None)
                 |> growAccepted
                     (nameOfBinding bindings)
@@ -950,8 +958,8 @@ module internal PlanBuilder =
                 buildSteps node schema (Set.add (lowerName input.Bindings.[index]) joined) used rest false input
             | Error e -> err e
         | _ ->
-            let inner = steps |> List.takeWhile (fun (_, j) -> j.Kind = JoinKind.Inner)
-            let restSteps = steps |> List.skipWhile (fun (_, j) -> j.Kind = JoinKind.Inner)
+            let inner = steps |> List.takeWhile (fun (_, j) -> isReorderableJoin j.Kind)
+            let restSteps = steps |> List.skipWhile (fun (_, j) -> isReorderableJoin j.Kind)
 
             match planInnerSegment acc accSchema joined used inner allowFirstRelax input with
             | Ok(node, schema, used') ->
@@ -1300,7 +1308,7 @@ module internal PlanBuilder =
                 |> List.map (fun (i, j) -> i + 1, j)
                 |> hoistAcrossLeft bindings
 
-            let allowFirstRelax = stmt.Joins |> List.forall (fun j -> j.Kind = JoinKind.Inner)
+            let allowFirstRelax = stmt.Joins |> List.forall (fun j -> isReorderableJoin j.Kind)
 
             buildSteps
                 scans.[0]

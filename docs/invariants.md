@@ -788,8 +788,8 @@ fsyncが失敗してもcommitは適用済みである
 
 ### INV-49: LEFTを跨ぐINNERはONの参照が閉じるときだけ繰り上げる
 
-`LEFT JOIN`より後ろのINNERを前へ動かしてよいのは、ONの参照がその`LEFT JOIN`より前の表だけで
-閉じているときだけである。
+`LEFT JOIN`より後ろのINNER（`CROSS JOIN`を含む）を前へ動かしてよいのは、
+ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだけである。
 `LEFT`の右（NULL拡張される表）を見るONを動かすと一致判定が変わる。
 
 - `PlanBuilder.hoistAcrossLeft`が先頭INNER区間を種にして参照の閉じたINNERだけを繰り上げる。

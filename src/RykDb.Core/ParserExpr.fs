@@ -117,11 +117,17 @@ module internal ParserExpr =
     /// 未対応の JOIN 系の語。
     /// テーブル別名として飲み込むと、RIGHT JOIN などが INNER JOIN として静かに実行される。
     let private UnsupportedJoinWords =
-        Set.ofList [ "RIGHT"; "FULL"; "CROSS"; "NATURAL"; "OUTER"; "LATERAL" ]
+        Set.ofList [ "RIGHT"; "FULL"; "NATURAL"; "OUTER"; "LATERAL" ]
+
+    /// 対応済みの JOIN の語。
+    /// 裸の別名として飲み込むと `FROM t CROSS JOIN u` が `FROM t AS CROSS JOIN u` になるため、
+    /// テーブル別名の位置では消費しない（`parseJoinsLoop` が JOIN として読む）。
+    let private SupportedJoinWords = Set.ofList [ "CROSS" ]
 
     /// 裸の別名として飲み込んではいけない語。
     /// 集合演算の語はここでは消費せず、後続の構文規則（集合演算・文の境界）に判定を委ねる。
-    let private ReservedAliasWords = Set.union SetOperationWords UnsupportedJoinWords
+    let private ReservedAliasWords =
+        Set.union (Set.union SetOperationWords UnsupportedJoinWords) SupportedJoinWords
 
     /// 現在位置が指定した識別子（大文字小文字を無視）か。
     let isIdentName (name: string) (st: PState) =
@@ -141,9 +147,8 @@ module internal ParserExpr =
         | "EXCEPT" -> sprintf "%s は集合演算として解釈されます（列や表の別名にする場合は AS を付けてください）" word
         | "RIGHT"
         | "FULL"
-        | "CROSS"
         | "NATURAL"
-        | "OUTER" -> sprintf "%s は未対応です（INNER JOIN / LEFT JOIN のみ対応。別名にする場合は AS を付けてください）" word
+        | "OUTER" -> sprintf "%s は未対応です（INNER JOIN / LEFT JOIN / CROSS JOIN に対応。別名にする場合は AS を付けてください）" word
         | "LATERAL" -> sprintf "%s は未対応です（LATERAL JOIN は使えません。別名にする場合は AS を付けてください）" word
         | _ -> sprintf "%s は未対応です" word
 
@@ -159,7 +164,7 @@ module internal ParserExpr =
     /// テーブルに `AS` で別名を付けた場合（`FROM t AS x RIGHT JOIN u`）もここで拾う。
     let private rejectUnsupportedClause (st: PState) =
         match peek st with
-        | Token.Symbol "," -> fail "カンマ結合は未対応です（JOIN ... ON を使ってください）" st
+        | Token.Symbol "," -> fail "カンマ結合は未対応です（JOIN ... ON または CROSS JOIN を使ってください）" st
         | Token.Ident s when Set.contains (s.ToUpperInvariant()) UnsupportedJoinWords ->
             fail (unsupportedAliasMessage (s.ToUpperInvariant())) st
         | _ -> ret ()
@@ -265,6 +270,7 @@ module internal ParserExpr =
             match peek st with
             | Token.Ident s when s.ToUpperInvariant() = "USING" -> ret (None, st)
             | Token.Ident s when Set.contains (s.ToUpperInvariant()) SetOperationWords -> ret (None, st)
+            | Token.Ident s when Set.contains (s.ToUpperInvariant()) SupportedJoinWords -> ret (None, st)
             | Token.Ident s when Set.contains (s.ToUpperInvariant()) UnsupportedJoinWords ->
                 fail (unsupportedAliasMessage (s.ToUpperInvariant())) st
             | Token.Ident s -> ret (Some s, advance st)
@@ -442,14 +448,16 @@ module internal ParserExpr =
         | Token.Symbol symbol -> symbolInfix symbol
         | _ -> None
 
-    /// JOIN の種類（INNER / LEFT [OUTER]）を読む。
+    /// JOIN の種類（INNER / LEFT [OUTER] / CROSS）を読む。
     /// 語を消費した後の状態と種類を返す。
-    /// どちらの語も無ければ None。
+    /// どの語も無ければ None。
     let private parseJoinKind (st: PState) =
         if isKeyword "INNER" st then
             Some(JoinKind.Inner, advance st)
         elif isKeyword "LEFT" st then
             Some(JoinKind.Left, advance st |> eatIdentName "OUTER")
+        elif isIdentName "CROSS" st then
+            Some(JoinKind.Cross, advance st)
         else
             None
 
@@ -793,7 +801,12 @@ module internal ParserExpr =
                     if isKeyword "FROM" st then
                         parseSourceC (advance st) (fun (fromRef, st) ->
                             parseSelectCoreTailC distinct items (Some fromRef) st k)
-                    elif isKeyword "JOIN" st || isKeyword "INNER" st || isKeyword "LEFT" st then
+                    elif
+                        isKeyword "JOIN" st
+                        || isKeyword "INNER" st
+                        || isKeyword "LEFT" st
+                        || isIdentName "CROSS" st
+                    then
                         fail "JOIN には FROM が必要です" st
                     else
                         parseSelectCoreTailC distinct items None st k)
@@ -951,6 +964,12 @@ module internal ParserExpr =
         (st: PState)
         (k: JoinClause list * PState -> Result<'r, DbError>)
         =
+        let kindName =
+            function
+            | JoinKind.Inner -> "INNER"
+            | JoinKind.Left -> "LEFT"
+            | JoinKind.Cross -> "CROSS"
+
         match rejectUnsupportedClause st with
         | Error e -> err e
         | Ok() ->
@@ -965,7 +984,7 @@ module internal ParserExpr =
                         if isKeyword "JOIN" afterKind then
                             ret (kind, afterKind)
                         else
-                            fail "LEFT / INNER の後ろには JOIN が必要です" afterKind
+                            fail (sprintf "%s の後ろには JOIN が必要です" (kindName kind)) afterKind
                     | None -> ret (JoinKind.Inner, st)
 
             match kindAnswer with
@@ -975,6 +994,19 @@ module internal ParserExpr =
                     parseSourceC (advance atJoin) (fun (tbl, st) ->
                         if isIdentName "USING" st then
                             fail "USING は未対応です（JOIN では ON を使ってください）" st
+                        elif kind = JoinKind.Cross then
+                            if isKeyword "ON" st then
+                                fail "CROSS JOIN に ON は書けません（条件を付けるなら INNER JOIN ... ON を使ってください）" st
+                            else
+                                parseJoinsLoop
+                                    ({
+                                        Kind = kind
+                                        Table = tbl
+                                        On = Expr.Literal(Literal.Bool true)
+                                     }
+                                     :: acc)
+                                    st
+                                    k
                         else
                             match expectKeyword "ON" st with
                             | Error e -> err e

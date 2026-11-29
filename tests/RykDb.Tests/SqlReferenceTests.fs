@@ -1942,6 +1942,58 @@ let ``SqlReference: クロス名の等値結合は行を取りこぼさない`` 
         Assert.Equal<int64>(0L, asInt none.Rows.[0].[0]))
 
 [<Fact>]
+let ``SqlReference: CROSS JOIN は直積を返す`` () =
+    withSession "cross-join" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE a (aid INTEGER PRIMARY KEY, av TEXT)"
+        let db2 = exec db1 "CREATE TABLE b (bid INTEGER PRIMARY KEY, bv TEXT)"
+        let db3 = exec db2 "INSERT INTO a VALUES (1,'A'),(2,'B')"
+        let db4 = exec db3 "INSERT INTO b VALUES (10,'X'),(20,'Y'),(30,'Z')"
+
+        // 2 行 × 3 行 = 6 行。
+        let _, rows =
+            ok (execSql db4 "SELECT a.aid, b.bid FROM a CROSS JOIN b ORDER BY a.aid, b.bid")
+
+        Assert.Equal<int>(6, rows.Rows.Length)
+
+        // CROSS JOIN は INNER JOIN ... ON TRUE と同じ。
+        let _, same =
+            ok (execSql db4 "SELECT a.aid, b.bid FROM a JOIN b ON TRUE ORDER BY a.aid, b.bid")
+
+        Assert.Equal<int64 list>(
+            rows.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.toList,
+            same.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.toList
+        )
+
+        // SELECT * は FROM 順の列を返す。
+        let _, star =
+            ok (execSql db4 "SELECT * FROM a CROSS JOIN b WHERE a.aid = 1 ORDER BY b.bid")
+
+        Assert.Equal<string array>([| "aid"; "av"; "bid"; "bv" |], star.Columns)
+        Assert.Equal<int>(3, star.Rows.Length)
+
+        // 派生テーブルとも結合できる。
+        let _, derived =
+            ok (execSql db4 "SELECT d.bid FROM a CROSS JOIN (SELECT bid FROM b WHERE bid > 10) AS d")
+
+        Assert.Equal<int>(4, derived.Rows.Length)
+
+        // LEFT JOIN の後に書いた CROSS JOIN は LEFT の NULL 拡張を崩さない。
+        let db5 = exec db4 "CREATE TABLE c (cid INTEGER PRIMARY KEY)"
+        let db6 = exec db5 "INSERT INTO c VALUES (1)"
+
+        let _, leftRows =
+            ok (
+                execSql
+                    db6
+                    "SELECT a.aid, c.cid FROM a LEFT JOIN c ON a.aid = c.cid CROSS JOIN b ORDER BY a.aid, b.bid"
+            )
+
+        // (a1-c1, a2-NULL) の 2 行 × b の 3 行 = 6 行。
+        Assert.Equal<int>(6, leftRows.Rows.Length)
+        Assert.Equal<int64>(1L, asInt leftRows.Rows.[0].[1])
+        Assert.True(SqlValue.isNull leftRows.Rows.[3].[1]))
+
+[<Fact>]
 let ``SqlReference: WHERE の真偽と NOT / CASE WHEN / IS UNKNOWN が一致する`` () =
     // 以前は WHERE 5 が TRUE なのに NOT 5 も TRUE、CASE WHEN 1 は ELSE 側だった。
     withSession "truth-consistency" (fun db0 ->

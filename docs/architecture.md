@@ -531,7 +531,8 @@ LEFTは左行を保存するため常に右をbuildする。
 
 結合順序はSelinger DP（左深）で決める。
 
-- LEFT JOINを境界として、INNER JOINの連続区間だけ並べ替える。
+- LEFT JOINを境界として、INNER JOIN（CROSS JOINを含む）の連続区間だけ並べ替える。
+- `CROSS JOIN`は`ON TRUE`のINNERとして計画する（結合順の並べ替え対象になる）。
 - LEFT JOINが無い問い合わせではINNER区間の先頭テーブルもDPで選ぶ。
   ON述語は参照先が揃った結合へ昇格する（述語を落とさない）。
 - ONの参照先が判明しない場合は結合順を並べ替えずFROM順に固定する。

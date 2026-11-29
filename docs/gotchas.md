@@ -194,11 +194,16 @@ FROMなしの`*`、未知の`t.*`は成功させずエラーにする。
 未知の修飾列、未知の`t.*`、重複する識別名は`NameError`または`SyntaxError`にする。
 識別子比較は`SqlName.equal`を共通利用する。
 
-未対応の`RIGHT`、`FULL`、`CROSS`、`NATURAL`、`OUTER`、`LATERAL`を別名として読まない。
+未対応の`RIGHT`、`FULL`、`NATURAL`、`OUTER`、`LATERAL`を別名として読まない。
+`CROSS`は`CROSS JOIN`として扱うため、これも裸の別名にはしない
+（`AS`を付ければ別名にできる）。
 集合演算の語（`UNION` / `INTERSECT` / `EXCEPT`）も裸の別名として読まない。
 
 - 未対応構文は明示エラーにする。
-- 集合演算は文の区切り規則へ通す（`INTERSECT ALL` / `EXCEPT ALL`は未対応の明示エラー）。
+- `CROSS JOIN`の`ON` / `USING`は受理しない
+  （条件を付けるなら`INNER JOIN ... ON`へ案内する）。
+- 集合演算は文の区切り規則へ通す
+  （`INTERSECT ALL` / `EXCEPT ALL`は未対応の明示エラー）。
 - `LATERAL`は`parseSourceC`と`JOIN LATERAL`の入口で拾う。
 - カンマ結合は`parseJoinsLoop`で専用エラーにする。
 
