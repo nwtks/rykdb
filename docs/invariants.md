@@ -1037,6 +1037,21 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
   `DropCleanupRecovery: 後始末に失敗してもジャーナルを残して続行する` /
   `StorageEngine.openDatabaseWith: 検疫済みの孤児は保持期間を過ぎたら削除する`。
 
+### INV-67: EXISTSの等値相関はValueSetでNULLを保つ
+
+`EXISTS`の相関が単一の`内側式 = 外側式`等値で、内側の投影に集約を含まず、
+`GROUP BY`・`HAVING`・`LIMIT`/`OFFSET`・集合演算を持たないとき、
+`Plan.tryExtractExistsCorrelation`は内側キーの`ValueSet`を計画時に1回構築する。
+
+- 外側式が`FROM`の先頭テーブルだけで閉じる場合に限る。
+  後続JOINを参照する`ON`の`EXISTS`を先へ持ち上げると、評価位置が変わって`NameError`が消える。
+- `EXISTS`は`COALESCE(外側式 IN (集合), FALSE)`、`NOT EXISTS`はその否定にする。
+  `IN`の`UNKNOWN`（外側NULL、または内側NULLを含む集合で不一致）を`FALSE`へ畳む。
+- 回帰: `SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ`。
+- 深さ1の相関は外側行をキーに結果を最大1024件メモ化する
+  （`Plan.CorrelatedResultCache`）。
+  深さ2以上は外側行だけでは結果が決まらないのでメモ化しない。
+
 ## 既知の未対応
 
 ### 番号の統一

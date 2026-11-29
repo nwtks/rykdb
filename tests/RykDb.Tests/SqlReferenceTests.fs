@@ -3807,6 +3807,111 @@ let ``SqlReference: 相関サブクエリ`` () =
         Assert.Equal<int64 array>([| 2L; 3L |], remaining.Rows |> Array.map (fun r -> asInt r.[0])))
 
 [<Fact>]
+let ``SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ`` () =
+    withSession "exists-decorrelation" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1,1,10),(2,2,NULL),(3,NULL,30),(4,4,3)"
+
+        let idsOf db sql =
+            let _, rows = ok (execSql db sql)
+            rows.Rows |> Array.map (fun r -> asInt r.[0])
+
+        let ids = idsOf db2
+
+        // 内側に NULL があり、外側に一致する値が無い → EXISTS は FALSE
+        Assert.Equal<int64 array>(
+            [||],
+            ids "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.v)"
+        )
+
+        // NOT EXISTS は TRUE（IN の UNKNOWN を COALESCE で FALSE にしている）
+        Assert.Equal<int64 array>(
+            [| 1L; 2L; 3L; 4L |],
+            ids "SELECT id FROM t AS o WHERE NOT EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.v)"
+        )
+
+        // 外側が NULL でも NOT EXISTS は TRUE
+        Assert.Equal<int64 array>(
+            [| 3L |],
+            ids "SELECT id FROM t AS o WHERE o.k IS NULL AND NOT EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k)"
+        )
+
+        // 内側の式をキーにできる
+        Assert.Equal<int64 array>(
+            [| 4L |],
+            ids "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k + 1 = o.v)"
+        )
+
+        // 外側の式をキーにできる
+        Assert.Equal<int64 array>(
+            [| 4L |],
+            ids "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.v - 1)"
+        )
+
+        // SELECT 句でも EXISTS は BOOLEAN（NULL ではない）
+        let _, sel =
+            ok (execSql db2 "SELECT id, EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k) FROM t AS o ORDER BY id")
+
+        let boolAt i =
+            match sel.Rows.[i].[1] with
+            | SqlValue.Bool b -> b
+            | other -> failwithf "BOOLEAN ではない: %A" other
+
+        Assert.True(boolAt 0)
+        Assert.True(boolAt 1)
+        Assert.False(boolAt 2)
+        Assert.True(boolAt 3)
+
+        // 複数の相関等値は現行の Apply にフォールバックする
+        Assert.Equal<int64 array>(
+            [| 1L; 4L |],
+            ids "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k AND x.v = o.v)"
+        )
+
+        // 投影に集約がある EXISTS は常に1行返るので、キー集合へ置き換えない
+        Assert.Equal<int64 array>(
+            [| 1L; 2L; 3L; 4L |],
+            ids "SELECT id FROM t AS o WHERE EXISTS (SELECT COUNT(*) FROM t AS x WHERE x.k = o.k AND 1 = 0)"
+        )
+
+        Assert.Equal<int64 array>(
+            [||],
+            ids "SELECT id FROM t AS o WHERE NOT EXISTS (SELECT COUNT(*) FROM t AS x WHERE x.k = o.k AND 1 = 0)"
+        )
+
+        // 投影の未知の列は、EXISTS が投影を評価しなくてもエラーにする
+        expectErrorKind
+            ErrorKind.NameError
+            "EXISTS の未知の投影列"
+            (execSql db2 "SELECT id FROM t AS o WHERE EXISTS (SELECT nope FROM t AS x WHERE x.k = o.k)")
+
+        // 数値型が違っても SQL の等値で一致する
+        let db3 = exec db2 "CREATE TABLE d (id INTEGER PRIMARY KEY, x DECIMAL)"
+        let db4 = exec db3 "CREATE TABLE i (id INTEGER PRIMARY KEY, y INTEGER)"
+        let db5 = exec db4 "INSERT INTO d VALUES (1, 1.0)"
+        let db6 = exec db5 "INSERT INTO i VALUES (1, 1)"
+
+        Assert.Equal<int64 array>(
+            [| 1L |],
+            idsOf db6 "SELECT id FROM d WHERE EXISTS (SELECT 1 FROM i WHERE i.y = d.x)"
+        )
+
+        // 内側の LEFT JOIN と NULL も保つ
+        let db7 = exec db6 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
+        let db8 = exec db7 "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
+        let db9 = exec db8 "INSERT INTO a VALUES (1,1),(2,2)"
+        let db10 = exec db9 "INSERT INTO b VALUES (1,1)"
+
+        let _, leftRows =
+            ok (
+                execSql
+                    db10
+                    "SELECT id FROM a WHERE EXISTS (SELECT 1 FROM a AS x LEFT JOIN b AS y ON y.id = x.id WHERE y.k = a.k) ORDER BY id"
+            )
+
+        Assert.Equal<int64 array>([| 1L |], leftRows.Rows |> Array.map (fun r -> asInt r.[0])))
+
+[<Fact>]
 let ``SqlReference: UNION ALL の枝を持つ相関サブクエリは枝ごとに外側参照を判定する`` () =
     // 枝 2 に外側と同じ名前の別名（o）があると、全枝の入力を連結したスキーマでは
     // 枝 1 の o.id を「内側」と誤判定し、実行時に NameError になっていた。

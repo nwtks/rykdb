@@ -12,6 +12,10 @@ module internal Plan =
             Schema: Schema
             /// 実行時に行が確定していないスコープ（計画中のクエリ自身）は None。
             Row: SqlValue array option
+            /// 外側クエリが行ごとに DB を変更し得るか（DML の式は false）。
+            /// false の間は EXISTS の ValueSet 書き換えと結果メモ化を行わない
+            /// （同じ外側行でも、先行する行の更新でサブクエリの結果が変わり得る）。
+            Stable: bool
         }
 
     /// 修飾子が内側スコープのテーブルを指しているか。
@@ -326,6 +330,210 @@ module internal Plan =
 
     /// 相関サブクエリの依存深さ（1 = 直近の外側行）。
     let private depthsOf = List.map ((+) 1) >> List.sort
+
+    /// 相関サブクエリの結果キャッシュ。
+    /// 直近の外側行だけに依存するサブクエリで、同じ外側行が繰り返し現れる場合に再利用する。
+    type private CorrelatedResultCache() =
+        let table =
+            System.Collections.Generic.Dictionary<byte array, Result<SqlValue, DbError>> HashIdentity.Structural
+
+        member _.TryGet(key: byte array) =
+            match table.TryGetValue key with
+            | true, value -> Some value
+            | false, _ -> None
+
+        member _.Add(key: byte array, value: Result<SqlValue, DbError>) =
+            if table.Count < 1024 then
+                table.[key] <- value
+
+    /// 直近の外側行だけに依存する相関サブクエリの結果キャッシュを作る。
+    /// 深さ 2以上（外側の外側）に依存する場合は、外側行だけでは結果が決まらないので使わない。
+    /// DML の式は、先行する行の更新で結果が変わり得るのでメモ化しない。
+    let private correlatedCacheFor (scopes: OuterScope list) (refs: int list) =
+        if
+            scopes |> List.forall (fun s -> s.Stable)
+            && not refs.IsEmpty
+            && List.forall ((=) 0) refs
+        then
+            Some(CorrelatedResultCache())
+        else
+            None
+
+    /// 外側行の全体をキーにして相関サブクエリの結果を再利用する。
+    let private memoizeCorrelated
+        (cache: CorrelatedResultCache option)
+        (run: SqlValue array -> Result<SqlValue, DbError>)
+        (row: SqlValue array)
+        =
+        match cache with
+        | None -> run row
+        | Some c ->
+            match KeyBuilder.ofValues row with
+            | Error _ -> run row
+            | Ok key ->
+                match c.TryGet key with
+                | Some value -> value
+                | None ->
+                    let value = run row
+                    c.Add(key, value)
+                    value
+
+    /// 式の列参照が内側スコープ・直近の外側スコープ・その他のどれを指すか。
+    type private RefSide =
+        | InnerSide
+        | OuterSide
+        | OtherSide
+
+    /// 列参照のスコープを判定する。
+    /// 内側に同名のテーブルがある場合は、列が無くても内側（SQL のスコープ規則）。
+    let private refSideOf (inner: Schema) (scopes: OuterScope list) (r: ColumnRef) =
+        if Schema.resolve r inner |> Result.isOk || shadowedByInner inner r then
+            InnerSide
+        else
+            match outerScopeIndex inner scopes r with
+            | Some 0 -> OuterSide
+            | _ -> OtherSide
+
+    /// 式が内側だけ / 直近の外側だけを参照するかを判定する。
+    /// 列参照が無い式、サブクエリを含む式、両方が混ざる式は対象外。
+    let private exprSideOf (inner: Schema) (scopes: OuterScope list) (e: Expr) =
+        if Expr.hasAnySubquery e then
+            None
+        else
+            let refs =
+                Expr.fold
+                    (fun acc x ->
+                        match x with
+                        | Expr.Column c -> c :: acc
+                        | Expr.Name n -> { Qualifier = None; Name = n } :: acc
+                        | _ -> acc)
+                    []
+                    e
+
+            match refs |> List.map (refSideOf inner scopes) with
+            | [] -> None
+            | sides when List.forall ((=) InnerSide) sides -> Some InnerSide
+            | sides when List.forall ((=) OuterSide) sides -> Some OuterSide
+            | _ -> None
+
+    /// 式に、内側にも直近の外側にも解決できない列参照が含まれるか。
+    /// EXISTS の投影を置き換えるときに、未知の列のエラーを隠さないために使う。
+    let private hasUnknownRef (inner: Schema) (scopes: OuterScope list) (e: Expr) =
+        Expr.fold
+            (fun found x ->
+                found
+                || match x with
+                   | Expr.Column c ->
+                       Schema.resolve c inner |> Result.isError && shadowedByInner inner c
+                       || refSideOf inner scopes c = OtherSide
+                   | Expr.Name n -> refSideOf inner scopes { Qualifier = None; Name = n } = OtherSide
+                   | _ -> false)
+            false
+            e
+
+    /// 式に直近の外側スコープへの参照が含まれるか。
+    let private hasOuterRef (inner: Schema) (scopes: OuterScope list) (e: Expr) =
+        Expr.fold
+            (fun found x ->
+                found
+                || match x with
+                   | Expr.Column c -> refSideOf inner scopes c = OuterSide
+                   | Expr.Name n -> refSideOf inner scopes { Qualifier = None; Name = n } = OuterSide
+                   | _ -> false)
+            false
+            e
+
+    /// 直近の外側スコープの先頭テーブル（FROM の先頭）だけのスキーマ。
+    let private firstTableSchema (s: Schema) =
+        match s.Tables with
+        | [] -> None
+        | first :: _ ->
+            let columns =
+                s.Columns
+                |> Array.filter (fun c ->
+                    match c.Qualifier with
+                    | Some q -> SqlName.equal q first
+                    | None -> false)
+
+            Some
+                {
+                    Columns = columns
+                    Tables = [ first ]
+                }
+
+    /// 式が直近の外側スコープの先頭テーブルだけを参照するか。
+    /// FROM の先頭テーブルは ON / WHERE のどの位置でも利用できるので、
+    /// 後続 JOIN を参照する EXISTS を ON の先頭へ持ち上げてしまう事故を防ぐ。
+    let private exprUsesOnlyFirstTable (scopes: OuterScope list) (e: Expr) =
+        match scopes with
+        | [] -> false
+        | s :: _ ->
+            match firstTableSchema s.Schema with
+            | None -> false
+            | Some first ->
+                let refs =
+                    Expr.fold
+                        (fun acc x ->
+                            match x with
+                            | Expr.Column c -> c :: acc
+                            | Expr.Name n -> { Qualifier = None; Name = n } :: acc
+                            | _ -> acc)
+                        []
+                        e
+
+                not refs.IsEmpty
+                && refs |> List.forall (fun r -> Schema.resolve r first |> Result.isOk)
+
+    /// EXISTS の相関等値から (外側式, 内側キー式, 残りの WHERE) を取り出す。
+    /// 対象は単一の `内側式 = 外側式` conjunct だけ。
+    /// 残りの conjunct や JOIN の ON に外側参照が残る場合は None（呼び出し側は現行の Apply にフォールバックする）。
+    let private tryExtractExistsCorrelation (inner: Schema) (scopes: OuterScope list) (sel: SelectStatement) =
+        if
+            not (scopes |> List.forall (fun s -> s.Stable))
+            || not sel.SetOperations.IsEmpty
+            || not sel.GroupBy.IsEmpty
+            || sel.Having.IsSome
+            || sel.Limit.IsSome
+            || sel.Offset.IsSome
+            || not sel.OrderBy.IsEmpty
+            || sel.Items |> List.exists (fun i -> Expr.isAggregate i.Expression)
+            || sel.Items |> List.exists (fun i -> hasUnknownRef inner scopes i.Expression)
+        then
+            None
+        else
+            match sel.Where with
+            | None -> None
+            | Some w ->
+                let conjuncts = Predicate.splitConjuncts w
+
+                let candidates =
+                    conjuncts
+                    |> List.indexed
+                    |> List.choose (fun (i, c) ->
+                        match c with
+                        | Expr.Binary(BinaryOp.Eq, a, b) ->
+                            match exprSideOf inner scopes a, exprSideOf inner scopes b with
+                            | Some OuterSide, Some InnerSide -> Some(i, a, b)
+                            | Some InnerSide, Some OuterSide -> Some(i, b, a)
+                            | _ -> None
+                        | _ -> None)
+
+                match candidates with
+                | [ i, outerExpr, innerExpr ] ->
+                    let remaining =
+                        conjuncts
+                        |> List.indexed
+                        |> List.choose (fun (j, c) -> if j = i then None else Some c)
+
+                    if not (exprUsesOnlyFirstTable scopes outerExpr) then
+                        None
+                    elif remaining |> List.exists (hasOuterRef inner scopes) then
+                        None
+                    elif sel.Joins |> List.exists (fun j -> hasOuterRef inner scopes j.On) then
+                        None
+                    else
+                        Some(outerExpr, innerExpr, Predicate.joinConjuncts remaining)
+                | _ -> None
 
     /// CPS のリスト走査。
     /// 1件ずつ `f` に渡し、書き換え結果を積み直して最後に継続 `k` へ渡す。
@@ -741,7 +949,13 @@ module internal Plan =
                 SetOperations = []
             }
 
-        let scopes = { Schema = combined.Output; Row = None } :: outer
+        let scopes =
+            {
+                Schema = combined.Output
+                Row = None
+                Stable = outer |> List.forall (fun s -> s.Stable)
+            }
+            :: outer
 
         resolveSelectC
             runner
@@ -787,7 +1001,13 @@ module internal Plan =
                 | None ->
                     registerSources ctx derived sources
                     >>= fun (ctx2, inputSchema) ->
-                        let scopes = { Schema = inputSchema; Row = None } :: outer
+                        let scopes =
+                            {
+                                Schema = inputSchema
+                                Row = None
+                                Stable = outer |> List.forall (fun s -> s.Stable)
+                            }
+                            :: outer
 
                         resolveSelectC
                             runner
@@ -964,8 +1184,13 @@ module internal Plan =
                                     | OpStep.OpDone -> k (Expr.Value row.[0])
                                     | OpStep.OpRow _ -> DbError.constraintViolation "スカラーサブクエリが 2行以上を返しました" |> err
                         | refs ->
+                            let cache = correlatedCacheFor scopes refs
+
                             let run row =
-                                runScalarCorrelatedSubquery runner ctx scopes sel plan row
+                                memoizeCorrelated
+                                    cache
+                                    (fun row -> runScalarCorrelatedSubquery runner ctx scopes sel plan row)
+                                    row
 
                             k (Expr.CorrelatedSubquery { Run = run; Depths = depthsOf refs }))
                 ctx
@@ -984,10 +1209,61 @@ module internal Plan =
                             | OpStep.OpDone -> k (Expr.Literal(Literal.Bool false))
                             | OpStep.OpRow _ -> k (Expr.Literal(Literal.Bool true))
                     | refs ->
-                        let run row =
-                            runExistsCorrelatedSubquery runner ctx scopes sel plan row
+                        let cache = correlatedCacheFor scopes refs
 
-                        k (Expr.CorrelatedSubquery { Run = run; Depths = depthsOf refs }))
+                        let correlated () =
+                            let run row =
+                                memoizeCorrelated
+                                    cache
+                                    (fun row -> runExistsCorrelatedSubquery runner ctx scopes sel plan row)
+                                    row
+
+                            k (Expr.CorrelatedSubquery { Run = run; Depths = depthsOf refs })
+
+                        match tryExtractExistsCorrelation plan.Input scopes sel with
+                        | None -> correlated ()
+                        | Some(outerExpr, innerExpr, remainingWhere) ->
+                            let innerSel =
+                                { sel with
+                                    Distinct = false
+                                    Items = [ { Expression = innerExpr; Alias = None } ]
+                                    Where = remainingWhere
+                                    GroupBy = []
+                                    Having = None
+                                    OrderBy = []
+                                    Limit = None
+                                    Offset = None
+                                    SetOperations = []
+                                }
+
+                            planCoreCWith
+                                runner
+                                scopes
+                                (fun innerPlan ->
+                                    match outerRefs innerPlan.Input scopes innerPlan.Tree with
+                                    | [] when innerPlan.Header.Columns.Length = 1 ->
+                                        Optimizer.exec innerPlan.Context innerPlan.Tree innerPlan.Input
+                                        >>= fun op ->
+                                            ValueSet.build innerPlan.Context.Budget op
+                                            >>= fun set ->
+                                                let membership =
+                                                    {
+                                                        Id = SubqueryKey.ofStatement sel
+                                                        Contains = set.Contains
+                                                        Release = fun () -> (set :> System.IDisposable).Dispose()
+                                                    }
+
+                                                let inSet = Expr.InSet(outerExpr, membership, false)
+
+                                                k (
+                                                    Expr.FuncCall(
+                                                        "COALESCE",
+                                                        [ inSet; Expr.Literal(Literal.Bool false) ]
+                                                    )
+                                                )
+                                    | _ -> correlated ())
+                                ctx
+                                innerSel)
                 ctx
                 sel
         | Expr.InSubquery(left, sel, negated) ->
@@ -1019,17 +1295,22 @@ module internal Plan =
                                 | [] -> Schema.Empty
 
                             let resolve = Eval.prepare currentSchema [ left ]
+                            let cache = correlatedCacheFor scopes refs
 
                             let run row =
-                                runInCorrelatedSubquery
-                                    runner
-                                    ctx
-                                    scopes
-                                    sel
-                                    plan
-                                    (fun expr currentRow -> Eval.evalWith resolve currentRow expr)
-                                    left
-                                    negated
+                                memoizeCorrelated
+                                    cache
+                                    (fun row ->
+                                        runInCorrelatedSubquery
+                                            runner
+                                            ctx
+                                            scopes
+                                            sel
+                                            plan
+                                            (fun expr currentRow -> Eval.evalWith resolve currentRow expr)
+                                            left
+                                            negated
+                                            row)
                                     row
 
                             match Eval.checkPrepared resolve with
@@ -1070,7 +1351,17 @@ module internal Plan =
     /// `schema` は行ごとに評価するときの対象行のスキーマ
     /// （INSERT のように行がない文は `Schema.empty`）。
     let resolveDmlExprWith (schema: Schema) (ctx: ExecContext) =
-        resolveExprC runSubquery [ { Schema = schema; Row = None } ] ret ctx
+        resolveExprC
+            runSubquery
+            [
+                {
+                    Schema = schema
+                    Row = None
+                    Stable = false
+                }
+            ]
+            ret
+            ctx
 
     /// DML の式に含まれるサブクエリを解決する（対象行のスキーマなし）。
     let resolveDmlExpr = resolveDmlExprWith Schema.Empty
