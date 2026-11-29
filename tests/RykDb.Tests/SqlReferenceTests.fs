@@ -4314,6 +4314,18 @@ let ``SqlReference: 派生テーブルの別名は実表名と衝突しない`` 
                 "SELECT d.id, f.w FROM (SELECT id FROM foo WHERE id = 1) AS foo JOIN foo AS f ON f.id = foo.id"))
 
 [<Fact>]
+let ``SqlReference: EXPLAIN は EXISTS の ValueSet 書き換えを示す`` () =
+    withSession "explain-exists-set" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1,1),(2,2)"
+
+        let _, r =
+            ok (execSql db2 "EXPLAIN SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.v = o.v)")
+
+        let lines = r.Rows |> Array.map (fun row -> asText row.[0])
+        Assert.True(lines |> Array.exists (fun line -> line.Contains "EXISTS->IN-SET"), sprintf "plan: %A" lines))
+
+[<Fact>]
 let ``SqlReference: EXPLAIN は実行せずに計画を返す`` () =
     withSession "explain" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"

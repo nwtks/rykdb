@@ -17,11 +17,12 @@ module internal Engine =
             ret (ExecContext.withSchema t.Name withIndexes ctx)
 
     /// 確定カタログの全テーブルを登録した実行文脈を作る。
-    let private contextOf (budget: MemoryBudget) (state: ExecState) (txn: Transaction) =
+    let private contextOf (budget: MemoryBudget) (decorrelate: bool) (state: ExecState) (txn: Transaction) =
         let baseCtx =
             ExecContext.create state.Store (Snapshot.toVisible txn.Snapshot)
             |> ExecContext.withTransaction txn
             |> ExecContext.withCatalog state.Catalog
+            |> ExecContext.withDecorrelate decorrelate
 
         let ctx =
             ExecContext.withBudget
@@ -34,7 +35,7 @@ module internal Engine =
 
     /// SELECT を実行して結果を materialize する。
     let private runSelect (limits: ResultLimits) (state: ExecState) (txn: Transaction) (stmt: SelectStatement) =
-        contextOf limits.Budget state txn
+        contextOf limits.Budget limits.Decorrelate state txn
         >>= fun ctx ->
             try
                 Plan.runSelect ctx stmt
@@ -64,7 +65,7 @@ module internal Engine =
     /// EXPLAIN: 実行計画を組み立て、木を 1行 1ノードの文字列にして返す。
     /// クエリ本体は実行しない（ただしサブクエリは計画時に評価される）。
     let private runExplain (limits: ResultLimits) (state: ExecState) (txn: Transaction) (stmt: SelectStatement) =
-        contextOf limits.Budget state txn
+        contextOf limits.Budget limits.Decorrelate state txn
         >>= fun ctx ->
             try
                 Plan.explainSelect ctx stmt
@@ -94,7 +95,7 @@ module internal Engine =
     /// EXPLAIN ANALYZE: クエリを実行し、走査と結合の実測行数を推定に添える。
     /// 結果は materialize するが返さない（末尾に件数と経過時間の 1行を足す）。
     let private runExplainAnalyze (limits: ResultLimits) (state: ExecState) (txn: Transaction) (stmt: SelectStatement) =
-        contextOf limits.Budget state txn
+        contextOf limits.Budget limits.Decorrelate state txn
         >>= fun ctx ->
             try
                 Plan.explainSelect ctx stmt
@@ -149,7 +150,7 @@ module internal Engine =
             }
 
         Transaction.create 0UL<txnId> snapshot
-        |> contextOf MemoryBudget.Default state
+        |> contextOf MemoryBudget.Default true state
         |> Result.map (ExecContext.withJoinOrder strategy)
         >>= fun ctx ->
             match Plan.explainSelect ctx stmt with
@@ -169,13 +170,14 @@ module internal Engine =
     /// ストリーミング SELECT を開く（読み取りはDDLの排他を取らない）。
     let private openSelectRun
         (budget: MemoryBudget)
+        (decorrelate: bool)
         (state: ExecState)
         (startState: ExecState)
         (txn: Transaction)
         (registration: ActiveRegistration)
         (stmt: SelectStatement)
         =
-        match contextOf budget startState txn with
+        match contextOf budget decorrelate startState txn with
         | Error e ->
             state.Store.Runtime.Unregister registration
             err e
@@ -199,7 +201,7 @@ module internal Engine =
 
     /// SELECT を materialize せずにストリーミング用の Op として開く。
     /// 呼び出し側は返された `Cleanup` を必ず呼び、snapshot 登録と走査を解放する。
-    let openSelect (budget: MemoryBudget) (state: ExecState) (stmt: SelectStatement) =
+    let openSelect (budget: MemoryBudget) (decorrelate: bool) (state: ExecState) (stmt: SelectStatement) =
         if state.Active.IsSome then
             err (DbError.internalError "transaction 中の SELECT は RowReader で開けません")
         else
@@ -215,7 +217,7 @@ module internal Engine =
                 }
 
             try
-                openSelectRun budget state startState txn registration stmt
+                openSelectRun budget decorrelate state startState txn registration stmt
             with _ ->
                 state.Store.Runtime.Unregister registration
                 reraise ()
@@ -400,7 +402,7 @@ module internal Engine =
         (table: string)
         (run: ExecContext -> Result<(Transaction * int), DbError>)
         =
-        contextOf limits.Budget state txn
+        contextOf limits.Budget limits.Decorrelate state txn
         >>= fun ctx ->
             try
                 result {

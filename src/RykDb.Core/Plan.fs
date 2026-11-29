@@ -18,6 +18,31 @@ module internal Plan =
             Stable: bool
         }
 
+    /// 相関サブクエリの種類（後段の decorrelation 用）。
+    [<RequireQualifiedAccess>]
+    type internal CorrelatedKind =
+        | Scalar
+        | Exists
+        | InSubquery of negated: bool
+
+    /// 計画時の相関サブクエリのメタデータ。
+    /// `CorrelatedSubquery.Id` から `ExecContext.CorrelatedPlans` 経由で引く。
+    type internal CorrelatedPlanInfo =
+        {
+            Statement: SelectStatement
+            Plan: PlannedQuery
+            Kind: CorrelatedKind
+            /// 外側参照のスコープ位置（0 = 直近の外側）。
+            OuterRefs: int list
+            /// 1始まりの依存深さ。
+            Depths: int list
+        }
+
+    /// 論理木の後段 decorrelation パス。
+    /// 現在は木をそのまま返す骨組みで、Semi/Anti Join への書き換えをここへ追加する。
+    module internal Decorrelate =
+        let rewrite (_ctx: ExecContext) (tree: Logical) = ret tree
+
     /// 修飾子が内側スコープのテーブルを指しているか。
     /// 内側に同名のテーブルがあるなら、列が無くても外側へはフォールバックしない（SQL のスコープ規則）。
     let private shadowedByInner (inner: Schema) (r: ColumnRef) =
@@ -349,9 +374,10 @@ module internal Plan =
     /// 直近の外側行だけに依存する相関サブクエリの結果キャッシュを作る。
     /// 深さ 2以上（外側の外側）に依存する場合は、外側行だけでは結果が決まらないので使わない。
     /// DML の式は、先行する行の更新で結果が変わり得るのでメモ化しない。
-    let private correlatedCacheFor (scopes: OuterScope list) (refs: int list) =
+    let private correlatedCacheFor (ctx: ExecContext) (scopes: OuterScope list) (refs: int list) =
         if
-            scopes |> List.forall (fun s -> s.Stable)
+            ctx.Decorrelate
+            && scopes |> List.forall (fun s -> s.Stable)
             && not refs.IsEmpty
             && List.forall ((=) 0) refs
         then
@@ -487,9 +513,15 @@ module internal Plan =
     /// EXISTS の相関等値から (外側式, 内側キー式, 残りの WHERE) を取り出す。
     /// 対象は単一の `内側式 = 外側式` conjunct だけ。
     /// 残りの conjunct や JOIN の ON に外側参照が残る場合は None（呼び出し側は現行の Apply にフォールバックする）。
-    let private tryExtractExistsCorrelation (inner: Schema) (scopes: OuterScope list) (sel: SelectStatement) =
+    let private tryExtractExistsCorrelation
+        (decorrelate: bool)
+        (inner: Schema)
+        (scopes: OuterScope list)
+        (sel: SelectStatement)
+        =
         if
-            not (scopes |> List.forall (fun s -> s.Stable))
+            not decorrelate
+            || not (scopes |> List.forall (fun s -> s.Stable))
             || not sel.SetOperations.IsEmpty
             || not sel.GroupBy.IsEmpty
             || sel.Having.IsSome
@@ -1014,6 +1046,7 @@ module internal Plan =
                             scopes
                             (fun resolved ->
                                 PlanBuilder.buildLogicalWith ctx2 resolved derived
+                                >>= fun tree -> Decorrelate.rewrite ctx2 tree
                                 >>= fun tree ->
                                     let projection = SelectProjection.create inputSchema originalItems
 
@@ -1184,7 +1217,7 @@ module internal Plan =
                                     | OpStep.OpDone -> k (Expr.Value row.[0])
                                     | OpStep.OpRow _ -> DbError.constraintViolation "スカラーサブクエリが 2行以上を返しました" |> err
                         | refs ->
-                            let cache = correlatedCacheFor scopes refs
+                            let cache = correlatedCacheFor ctx scopes refs
 
                             let run row =
                                 memoizeCorrelated
@@ -1192,7 +1225,20 @@ module internal Plan =
                                     (fun row -> runScalarCorrelatedSubquery runner ctx scopes sel plan row)
                                     row
 
-                            k (Expr.CorrelatedSubquery { Run = run; Depths = depthsOf refs }))
+                            let id = System.Guid.NewGuid().ToString "N"
+                            let depths = depthsOf refs
+
+                            ctx.CorrelatedPlans.[id] <-
+                                box
+                                    {
+                                        Statement = sel
+                                        Plan = plan
+                                        Kind = CorrelatedKind.Scalar
+                                        OuterRefs = refs
+                                        Depths = depths
+                                    }
+
+                            k (Expr.CorrelatedSubquery { Id = id; Run = run; Depths = depths }))
                 ctx
                 sel
         | Expr.Exists sel ->
@@ -1209,7 +1255,7 @@ module internal Plan =
                             | OpStep.OpDone -> k (Expr.Literal(Literal.Bool false))
                             | OpStep.OpRow _ -> k (Expr.Literal(Literal.Bool true))
                     | refs ->
-                        let cache = correlatedCacheFor scopes refs
+                        let cache = correlatedCacheFor ctx scopes refs
 
                         let correlated () =
                             let run row =
@@ -1218,9 +1264,22 @@ module internal Plan =
                                     (fun row -> runExistsCorrelatedSubquery runner ctx scopes sel plan row)
                                     row
 
-                            k (Expr.CorrelatedSubquery { Run = run; Depths = depthsOf refs })
+                            let id = System.Guid.NewGuid().ToString "N"
+                            let depths = depthsOf refs
 
-                        match tryExtractExistsCorrelation plan.Input scopes sel with
+                            ctx.CorrelatedPlans.[id] <-
+                                box
+                                    {
+                                        Statement = sel
+                                        Plan = plan
+                                        Kind = CorrelatedKind.Exists
+                                        OuterRefs = refs
+                                        Depths = depths
+                                    }
+
+                            k (Expr.CorrelatedSubquery { Id = id; Run = run; Depths = depths })
+
+                        match tryExtractExistsCorrelation ctx.Decorrelate plan.Input scopes sel with
                         | None -> correlated ()
                         | Some(outerExpr, innerExpr, remainingWhere) ->
                             let innerSel =
@@ -1248,7 +1307,7 @@ module internal Plan =
                                             >>= fun set ->
                                                 let membership =
                                                     {
-                                                        Id = SubqueryKey.ofStatement sel
+                                                        Id = "exists:" + SubqueryKey.ofStatement sel
                                                         Contains = set.Contains
                                                         Release = fun () -> (set :> System.IDisposable).Dispose()
                                                     }
@@ -1295,7 +1354,7 @@ module internal Plan =
                                 | [] -> Schema.Empty
 
                             let resolve = Eval.prepare currentSchema [ left ]
-                            let cache = correlatedCacheFor scopes refs
+                            let cache = correlatedCacheFor ctx scopes refs
 
                             let run row =
                                 memoizeCorrelated
@@ -1315,7 +1374,21 @@ module internal Plan =
 
                             match Eval.checkPrepared resolve with
                             | Error e -> err e
-                            | Ok() -> k (Expr.CorrelatedSubquery { Run = run; Depths = depthsOf refs }))
+                            | Ok() ->
+                                let id = System.Guid.NewGuid().ToString "N"
+                                let depths = depthsOf refs
+
+                                ctx.CorrelatedPlans.[id] <-
+                                    box
+                                        {
+                                            Statement = sel
+                                            Plan = plan
+                                            Kind = CorrelatedKind.InSubquery negated
+                                            OuterRefs = refs
+                                            Depths = depths
+                                        }
+
+                                k (Expr.CorrelatedSubquery { Id = id; Run = run; Depths = depths }))
                 ctx
                 sel
         | other -> k other

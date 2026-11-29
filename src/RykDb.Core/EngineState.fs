@@ -59,6 +59,8 @@ type internal ResultLimits =
         MaxBytes: int64
         /// 演算子が使ってよいメモリ作業領域とスピル先。
         Budget: MemoryBudget
+        /// 相関サブクエリの decorrelation を有効にする。
+        Decorrelate: bool
         /// ANALYZE など長時間処理のキャンセル。
         Cancel: System.Threading.CancellationToken
         /// 長時間処理の進捗（処理名, 処理済み行数）。
@@ -72,6 +74,7 @@ module internal ResultLimits =
             MaxRows = System.Int64.MaxValue
             MaxBytes = System.Int64.MaxValue
             Budget = MemoryBudget.Default
+            Decorrelate = true
             Cancel = System.Threading.CancellationToken.None
             Progress = None
         }

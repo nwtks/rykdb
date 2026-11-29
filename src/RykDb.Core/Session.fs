@@ -31,6 +31,8 @@ type SessionOptions =
         SortBufferBytes: int64
         /// 一時ファイルの置き場所（`None` は OS の一時ディレクトリ）。
         SpillDirectory: string option
+        /// 相関サブクエリの decorrelation を有効にする（診断・A/B 用。既定は true）。
+        Decorrelate: bool
         /// ANALYZE のキャンセル。
         CancelAnalysis: System.Threading.CancellationToken
         /// ANALYZE の進捗（処理名, 処理済み行数）。
@@ -45,6 +47,7 @@ type SessionOptions =
             WorkMemBytes = 256L * 1024L * 1024L
             SortBufferBytes = 64L * 1024L * 1024L
             SpillDirectory = None
+            Decorrelate = true
             CancelAnalysis = System.Threading.CancellationToken.None
             OnAnalyzeProgress = None
         }
@@ -205,6 +208,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
                     Directory = options.SpillDirectory
                     Scope = None
                 }
+            Decorrelate = options.Decorrelate
             Cancel = options.CancelAnalysis
             Progress = options.OnAnalyzeProgress
         }
@@ -222,6 +226,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
             MaxRows = max 0L budget.RowsLeft
             MaxBytes = max 0L budget.BytesLeft
             Budget = limits.Budget
+            Decorrelate = limits.Decorrelate
             Cancel = limits.Cancel
             Progress = limits.Progress
         }
@@ -412,7 +417,11 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
                         | Ok(Some(readState, lease)) ->
                             let opened =
                                 protect (fun () ->
-                                    Engine.openSelect limits.Budget (ExecState.ofCommitted readState) stmt)
+                                    Engine.openSelect
+                                        limits.Budget
+                                        limits.Decorrelate
+                                        (ExecState.ofCommitted readState)
+                                        stmt)
                                 >>= id
 
                             match opened with

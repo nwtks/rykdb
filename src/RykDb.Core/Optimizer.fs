@@ -1388,6 +1388,17 @@ module internal Optimizer =
         | SetOperationKind.Intersect -> "Intersect"
         | SetOperationKind.Except -> "Except"
 
+    /// `Plan` が EXISTS を ValueSet へ置き換えた印（`Membership.Id` の接頭辞）を含む式か。
+    let private hasExistsInSetRewrite (e: Expr) =
+        Expr.fold
+            (fun found x ->
+                found
+                || match x with
+                   | Expr.InSet(_, set, false) -> set.Id.StartsWith("exists:", System.StringComparison.Ordinal)
+                   | _ -> false)
+            false
+            e
+
     /// 1ノードを EXPLAIN の行と子項目へ変換する。
     let private explainDescribe (memo: OutputSchemaMemo) (item: ExplainItem) =
         match item.Tree with
@@ -1399,7 +1410,13 @@ module internal Optimizer =
             else
                 sprintf "Values(%s)" (explainValuesText values), []
         | Logical.Filter(predicate, child) ->
-            sprintf "Filter(%s)" (Expr.toDisplayString predicate), [ explainChildOf item child item.Schema ]
+            let rewrite =
+                if hasExistsInSetRewrite predicate then
+                    " [EXISTS->IN-SET]"
+                else
+                    ""
+
+            sprintf "Filter(%s)%s" (Expr.toDisplayString predicate) rewrite, [ explainChildOf item child item.Schema ]
         | Logical.Project(items, child) ->
             let text = items |> List.map explainItemText |> String.concat ", "
             sprintf "Project(%s)" text, [ explainChildOf item child item.Schema ]

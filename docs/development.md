@@ -312,6 +312,9 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
   `Insert100Rows`、`Insert10kRows`、`Join3Tables`、
   `MergeJoin2Tables`、`IndexNestedLoop2Tables`、
   `JoinWithResidual`、`NestedLoopNoMatch`
+- 相関サブクエリ:
+  `CorrelatedExistsValueSet`、`CorrelatedExistsApply`
+  （`SessionOptions.Decorrelate`の有効/無効の A/B）
 - 結合順と統計:
   `Join4TablesSparse` / `Dense`、
   `Join4TablesSparseDp` / `DenseDp`、

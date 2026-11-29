@@ -18,6 +18,8 @@ type SessionOptions =
         SortBufferBytes: int64
         /// 一時ファイルの置き場所（`None` は OS の一時ディレクトリ）。
         SpillDirectory: string option
+        /// 相関サブクエリの decorrelation を有効にする（診断・A/B 用。既定は true）。
+        Decorrelate: bool
         /// ANALYZE のキャンセル。
         CancelAnalysis: System.Threading.CancellationToken
         /// ANALYZE の進捗（処理名, 処理済み行数）。

@@ -1628,6 +1628,8 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 使用例は[README](../README.md)の「ライブラリAPI」を参照する。
 
 - `SessionOptions`で結果上限・作業メモリ・ソートバッファ・退避先を指定できる（既定値は§5.3）。
+  `Decorrelate = false`で相関サブクエリの decorrelation を無効化できる
+  （診断・A/B 用。結果は変わらない）。
   `ANALYZE`の進捗通知（`OnAnalyzeProgress`）とキャンセル（`CancelAnalysis`）も指定する。
 - `TryOpenReader`は単一SELECTを1行ずつ読み、結果上限を適用しない。
 - `Execute`は複数文を順に実行する。結果を返す文が1つだけならその結果、それ以外は`RowsAffected`の合計を返す。

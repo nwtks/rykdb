@@ -818,6 +818,33 @@ let ``SessionOptions: 0 行上限でも 0 行の SELECT は成功する`` () =
         expectErrorKind ErrorKind.CapacityError "1行でも上限超過" (session.Execute "SELECT 1"))
 
 [<Fact>]
+let ``SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`` () =
+    let options =
+        { SessionOptions.Default with
+            Decorrelate = false
+        }
+
+    withDiskSessionOptions options "session-decorrelate-off" (fun session ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, k INTEGER)")
+        |> ignore
+
+        ok (session.Execute "INSERT INTO t VALUES (1,1),(2,1),(3,NULL)") |> ignore
+
+        let count sql =
+            let result = ok (session.Execute sql)
+            asInt result.Rows.[0].[0]
+
+        Assert.Equal<int64>(
+            2L,
+            count "SELECT COUNT(*) FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k)"
+        )
+
+        Assert.Equal<int64>(
+            1L,
+            count "SELECT COUNT(*) FROM t AS o WHERE NOT EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k)"
+        ))
+
+[<Fact>]
 let ``SessionOptions: -1 は無制限、-2 以下は開くときに CapacityError`` () =
     let dir = newDir "session-invalid-options"
 

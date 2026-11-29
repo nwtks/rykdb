@@ -148,6 +148,8 @@ type internal SortDirection =
 /// 外側の行を受け取り、外側参照をその行の値で束縛して実行した結果を返す。
 type internal CorrelatedSubquery =
     {
+        /// 計画時のメタデータ（`ExecContext.CorrelatedPlans`）を引くための識別子。
+        Id: string
         /// 外側の行（深さ 1）を受け取ってサブクエリの結果を返す。
         Run: SqlValue array -> Result<SqlValue, DbError>
         /// 依存する外側スコープの深さ（1 = 直近の外側行、2 = その外側 …）。

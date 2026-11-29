@@ -41,6 +41,12 @@ type internal ExecContext =
         Budget: MemoryBudget
         /// 結合順の戦略（A/B・診断用。既定は DP）。
         JoinOrder: JoinOrderStrategy
+        /// 相関サブクエリの decorrelation を有効にする（診断・A/B 用。既定は true）。
+        Decorrelate: bool
+        /// 計画時の相関サブクエリのメタデータ（Id -> `Plan.CorrelatedPlanInfo` を box）。
+        /// `Ast` は `PlannedQuery` を参照できないため、`Plan` が計画時に登録する。
+        /// 後段の decorrelation パスと診断が読む。
+        CorrelatedPlans: System.Collections.Generic.Dictionary<string, obj>
         /// EXPLAIN ANALYZE の実測行数（`Logical` のノード参照 -> 出力行数）。
         /// None のときは計測しない（通常の実行経路）。
         /// クエリごとに作る可変の台帳で、`Optimizer.execWithCounts` だけが入れる。
@@ -61,11 +67,16 @@ module internal ExecContext =
             JoinPlans = System.Collections.Immutable.ImmutableDictionary.Create<obj, obj> HashIdentity.Reference
             Budget = MemoryBudget.Default
             JoinOrder = JoinOrderStrategy.Dp
+            Decorrelate = true
+            CorrelatedPlans = System.Collections.Generic.Dictionary<string, obj>()
             RowCounts = None
         }
 
     /// 結合順の戦略を差し替える（A/B・診断用）。
     let withJoinOrder (strategy: JoinOrderStrategy) (ctx: ExecContext) = { ctx with JoinOrder = strategy }
+
+    /// decorrelation の有無を差し替える（診断・A/B 用）。
+    let withDecorrelate (enabled: bool) (ctx: ExecContext) = { ctx with Decorrelate = enabled }
 
     /// メモリ作業領域の上限を差し替える。
     let withBudget (budget: MemoryBudget) (ctx: ExecContext) = { ctx with Budget = budget }

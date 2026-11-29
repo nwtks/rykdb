@@ -64,6 +64,9 @@ type QueryBenchmarks() =
     let mutable join4SparseGreedy = Unchecked.defaultof<PlannedQuery>
     let mutable join4DenseDp = Unchecked.defaultof<PlannedQuery>
     let mutable join4DenseGreedy = Unchecked.defaultof<PlannedQuery>
+    /// 相関 EXISTS の decorrelation 無効の A/B 用（同じデータを別 root に持つ）。
+    let mutable offSession = Unchecked.defaultof<Session>
+    let mutable offRoot = ""
     /// `SELECT b` が復号する列（id, a, b の b だけ）。PkLookup が使うマスクと同じ。
     let lookupMask = [| false; false; true |]
     let pointSql = "SELECT b FROM t WHERE id = 50000"
@@ -97,6 +100,9 @@ type QueryBenchmarks() =
         "SELECT COUNT(*) FROM a JOIN b ON a.id = b.id AND a.v + b.v > 190"
     // 結果は 0行。ON 句だけを 200 × 20,000回評価する（出力行の割当を除く）。
     let nestedLoopSql = "SELECT COUNT(*) FROM c JOIN b ON c.v = b.v + 1000"
+    // EXISTS の等値相関の A/B（500行 / 50種類のキー）。
+    let correlatedSql =
+        "SELECT COUNT(*) FROM ct AS o WHERE EXISTS (SELECT 1 FROM ct AS x WHERE x.v = o.v)"
 
     let insertSql =
         let values = [ for i in 0..99 -> sprintf "(%d, 'payload')" i ] |> String.concat ", "
@@ -220,6 +226,46 @@ type QueryBenchmarks() =
         if plannedRows <> 1 || storageRows <> 1 then
             failwithf "PointLookup の低レベルシナリオが 1行を返しません（planned=%d, storage=%d）" plannedRows storageRows
 
+        this.Exec "CREATE TABLE ct (id INTEGER PRIMARY KEY, v INTEGER)"
+        this.Seed("ct", 100, 499, fun i -> sprintf "(%d, %d)" i (i % 50))
+
+        offRoot <- BenchEnv.newTempDir "query-off"
+
+        offSession <-
+            Session.OpenWithSync(
+                offRoot,
+                { SessionOptions.Default with
+                    Decorrelate = false
+                }
+            )
+            |> Check.ok
+
+        let execOff sql =
+            offSession.Execute sql |> Check.ok |> ignore
+
+        execOff "CREATE TABLE ct (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        for block in 0..4 do
+            let start = block * 100
+            let stop = start + 99
+            execOff "BEGIN"
+
+            let values =
+                [ for i in start..stop -> sprintf "(%d, %d)" i (i % 50) ] |> String.concat ", "
+
+            execOff (sprintf "INSERT INTO ct VALUES %s" values)
+            execOff "COMMIT"
+
+        let countOf (s: Session) =
+            let r = s.Execute correlatedSql |> Check.ok
+
+            match r.Rows with
+            | [| [| SqlValue.Int n |] |] -> n
+            | _ -> failwith "Correlated EXISTS の COUNT(*) が想定外の形です"
+
+        if countOf session <> 500L || countOf offSession <> 500L then
+            failwith "Correlated EXISTS の A/B で件数が一致しません"
+
     [<GlobalCleanup>]
     member _.Cleanup() =
         try
@@ -228,7 +274,14 @@ type QueryBenchmarks() =
         with _ ->
             ()
 
+        try
+            if not (isNull (box offSession)) then
+                offSession.Close() |> ignore
+        with _ ->
+            ()
+
         BenchEnv.deleteDir root
+        BenchEnv.deleteDir offRoot
 
     /// 主キーのポイント検索（SSTable の Bloom + 部分読み）。
     [<Benchmark>]
@@ -357,6 +410,16 @@ type QueryBenchmarks() =
     /// 非等値の入れ子ループ（結果 0行）。ON 句の評価だけを測る。
     [<Benchmark>]
     member this.NestedLoopNoMatch() = this.Exec nestedLoopSql
+
+    /// EXISTS の等値相関を ValueSet へ置き換える経路（decorrelation 有効）。
+    [<Benchmark>]
+    member _.CorrelatedExistsValueSet() =
+        session.Execute correlatedSql |> Check.ok |> ignore
+
+    /// 同じクエリを現行の Apply（外側行ごとの再計画）で実行する。
+    [<Benchmark>]
+    member _.CorrelatedExistsApply() =
+        offSession.Execute correlatedSql |> Check.ok |> ignore
 
     /// 100行の INSERT + ROLLBACK（parse / plan / 制約検査 / transaction バッファ）。
     [<Benchmark>]

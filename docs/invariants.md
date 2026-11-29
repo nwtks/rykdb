@@ -1076,6 +1076,8 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
 - 深さ1の相関は外側行をキーに結果を最大1024件メモ化する
   （`Plan.CorrelatedResultCache`）。
   深さ2以上は外側行だけでは結果が決まらないのでメモ化しない。
+- `SessionOptions.Decorrelate = false`で書き換えとメモ化を無効にしても結果は同じ
+  （回帰: `SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`）。
 
 ### INV-68: 読み取りのVersion pinは捕捉したsnapshotと整合させる
 

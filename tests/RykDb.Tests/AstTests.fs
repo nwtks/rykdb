@@ -54,6 +54,7 @@ let private allNodeKinds =
         Expr.Exists emptySelect
         Expr.CorrelatedSubquery
             {
+                Id = "test"
                 Run = fun _ -> ret SqlValue.Null
                 Depths = [ 1 ]
             }

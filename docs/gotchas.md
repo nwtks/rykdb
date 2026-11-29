@@ -194,6 +194,7 @@ FROM/JOIN
 `IN`の`UNKNOWN`（外側NULL、または内側NULLを含む集合で不一致）を`FALSE`に畳むことで、
 `EXISTS`の真偽と一致する。
 回帰は`SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ`。
+`SessionOptions.Decorrelate = false`で書き換えとメモ化を無効にできる（A/B・差分テスト用）。
 
 ### 3.8 FROMなしのSELECT
 
