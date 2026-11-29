@@ -1,382 +1,371 @@
 # 開発ガイド
 
-RykDb のビルド、テスト、品質ゲートを説明する。
+RykDbのビルド、テスト、品質監査、性能ベンチマークの手順を示す。
 設計は [`architecture.md`](architecture.md)、
 コーディング規約は [`coding-conventions.md`](coding-conventions.md)、
-既知の落とし穴は [`gotchas.md`](gotchas.md) を参照する。
-
----
-
-## 目次
-
-1. [ビルドと品質ゲート](#1-ビルドと品質ゲート)
-2. [tail call 監査](#2-tail-call-監査)
-3. [テスト構成](#3-テスト構成)
-4. [性能ベンチ](#4-性能ベンチ)
-5. [変更後のチェックリスト](#5-変更後のチェックリスト)
-
----
+落とし穴は [`gotchas.md`](gotchas.md) を参照する。
 
 ## 1. ビルドと品質ゲート
 
+### 復元
+
+SDKと依存パッケージのバージョンはリポジトリで固定する。
+
+- `global.json`: SDKバージョン
+- 各プロジェクトの`packages.lock.json`: NuGetパッケージバージョン
+- `dotnet-tools.json`: Fantomasなどのローカルツールバージョン
+
+開発環境を初期化する。
+
 ```bash
-dotnet build -t:Rebuild
-dotnet test
 dotnet tool restore
-dotnet fantomas src/ tests/ tools/
-dotnet run --project tools/UnusedAudit
-
-# CI と同じゲート。行カバレッジ 90%以上が必要。
-dotnet restore --locked-mode
-dotnet test -p:CollectCoverage=true -p:Threshold=90 -p:ThresholdType=line -p:ThresholdStat=total
+dotnet restore
 ```
 
-SDK とパッケージを固定する。
+ロックされた依存だけを復元する場合は次を使う。
 
-- `global.json` が SDK を固定する。
-- `packages.lock.json` がパッケージのバージョンを固定する。
-- パッケージを追加または更新したら `dotnet restore` で lock ファイルを更新してコミットする。
+```bash
+dotnet restore --locked-mode
+```
 
-`FSharp.Core` は SDK 同梱の `library-packs` ではなく nuget.org から復元する。
-設定は `Directory.Build.props` の `DisableImplicitLibraryPacksFolder` にある。
-SDK のビルドごとにパッケージ内容が変わる場合があり、
-同じバージョンでも `--locked-mode` が NU1403（contentHash 不一致）で失敗する
-（[`gotchas.md`](gotchas.md) §9.15）。
+パッケージを追加または更新した場合は、`dotnet restore`でlockファイルを更新してコミットする。
 
-lock ファイルを作り直す場合は、`~/.nuget/packages/fsharp.core/<ver>/` を削除してから
-`dotnet restore --force-evaluate` を実行する。
+`FSharp.Core`はSDK同梱のlibrary-packsではなくNuGetから復元する。
+`Directory.Build.props`の`DisableImplicitLibraryPacksFolder=true`がこの設定を有効にする。
+SDK更新後に復元内容とlockファイルが一致しない場合は、
+利用中の環境のNuGetキャッシュから古い`FSharp.Core`を削除し、
+lockファイルを再評価する。
 
-主要なビルド設定は次のとおり。
+```bash
+dotnet restore --force-evaluate
+```
 
-| 項目                    | 設定                                                |
-| ----------------------- | --------------------------------------------------- |
-| `TreatWarningsAsErrors` | 有効                                                |
-| `LangVersion`           | `10.0`                                              |
-| `WarningLevel`          | `3`                                                 |
-| `OtherFlags`            | `--warnon:1182`（未使用ローカル変数をエラーにする） |
-| 依存の再現性            | `global.json` / `packages.lock.json`                |
+具体的なキャッシュパスと復元時の注意は [`gotchas.md`](gotchas.md) のSDK・復元に関する節を参照する。
 
-ロジック層では原則として `mutable`、`while`、`ref` を使わない。
-例外的に可変状態を使う箇所は次のとおり。
+### ビルドと検査
 
-- `Session.fs` / `DatabaseHost.fs` の状態 DU（lifecycle・`SyncState`・`RowReaderState`）
-- `ValueSet.IndexedValues` の reader と 1ブロックキャッシュ
-- `BloomFilter.BloomBuilder` の件数カウンタ
-
-fantomas の整形後は、必ず次のコマンドで FS0020 を確認する。
+ローカルでは次のコマンドを逐次実行する。
 
 ```bash
 dotnet build -t:Rebuild
+dotnet fantomas --check src/ tests/ tools/
+dotnet test
+dotnet run --project tools/TailAudit
+dotnet run --project tools/UnusedAudit
 ```
 
-この確認が必要な理由は [`gotchas.md`](gotchas.md) §10.9 にある。
+特に`dotnet build`と`dotnet test`は並行して実行しない。
+incremental buildの状態とファイルロックが競合し、ソースが正しい場合でも検査が失敗する。
 
-`dotnet build` と `dotnet test` は並行して実行しない。
-並行実行時の見かけ上のエラーは [`gotchas.md`](gotchas.md) §9.13 にある。
+Fantomasを適用した後は、必ず再ビルドする。
+整形で改行や括弧が変わり、F# コンパイラのFS0020が表面化する場合がある。
 
-### 未使用 private 宣言の監査
+### ビルド設定
 
-F# コンパイラは未使用のローカル束縛（FS1182）しか検出しない。
-`let private`・private 型・private メンバーは検出しないため、
-`tools/UnusedAudit` が `src/` を監査する。
+主要な設定を次に示す。
+
+| 設定                     | 内容            |
+| ------------------------ | --------------- |
+| `TargetFramework`        | `net10.0`       |
+| `LangVersion`            | `10.0`          |
+| `WarningLevel`           | `3`             |
+| `TreatWarningsAsErrors`  | 有効            |
+| `OtherFlags`             | `--warnon:1182` |
+| `Tailcalls`              | `true`          |
+| `InvariantGlobalization` | `true`          |
+
+未使用のローカル束縛はFS1182でエラーになる。
+`<Tailcalls>true</Tailcalls>`は末尾呼び出しのコード生成を有効にする。
+
+ロジック層では原則として`mutable`、`while`、`ref`を使わない。
+可変状態はライフサイクル、同期、readerキャッシュ、構築中のカウンタなど、使用箇所ごとに閉じ込む。
+具体的な許容例は [`coding-conventions.md`](coding-conventions.md) を参照する。
+
+### 未使用private宣言の監査
+
+F# コンパイラは未使用のローカル束縛だけを検出する。
+`let private`、private型、privateメンバーは検出しないため、`tools/UnusedAudit`が監査する。
 
 ```bash
-dotnet run --project tools/UnusedAudit              # 新規 0 件なら exit 0
-dotnet run --project tools/UnusedAudit -- --all     # 既知分も含めて全件表示
-dotnet run --project tools/UnusedAudit -- --update  # 内容確認後にベースラインを更新
+dotnet run --project tools/UnusedAudit
+dotnet run --project tools/UnusedAudit -- --all
+dotnet run --project tools/UnusedAudit -- --update
 ```
 
-検出対象は次のとおり。
+監査対象は次の宣言である。
 
-- module 直下の `let private`（値・関数）
+- module直下の`let private`
 - `module private`
-- `type private`（DU はケース名、レコードはフィールド名の使用も型の使用とみなす）
-- `member private`、`member val private`、`val private`
+- `type private`
+- `member private`
+- `member val private`
+- `val private`
 
-class 内の `let` は FS1182 が担当するため対象外（`--warnon:1182` で検出済み）。
-判定は同じファイル内の識別子トークンとの名前一致で行う。
-同名の別宣言が使われていれば「使用済み」とみなす（偽陽性を避ける）。
+class内の`let`はFS1182、
+`.fsi`、演算子、アクティブパターン、private union case、privateレコードフィールド、`tests/`は対象外である。
 
-リフレクション・シリアライズ等で意図的に残す宣言は、
-内容を確認してからベースライン（`tools/UnusedAudit/UnusedAudit.baseline`）へ追認する。
-演算子・アクティブパターン・private な union case / レコードフィールド・`.fsi`・`tests/` は対象外。
+監査は同じファイル内の識別子トークンとの名前一致で判定する。
+同名の別宣言があれば誤検出を避けるため使用済みとみなす。
 
-## 2. tail call 監査
+リフレクションやシリアライズで意図的に残す宣言は、
+内容を確認した上で`tools/UnusedAudit/UnusedAudit.baseline`に追認する。
+ベースライン更新前に新規項目を確認する。
 
-再帰呼び出しの後に処理が残る非末尾再帰は、入力が大きいとスタックオーバーフローを起こす。
-次の 3層で検出する。
+## 2. tail call監査
 
-1. **ビルド**
+要素数に比例する再帰で末尾位置に処理が残ると、入力が大きい場合にスタックオーバーフローになる。
+末尾性は次の3層で確認する。
 
-   `[<TailCall>]` を付けた関数の非末尾再帰を FS3569 として検出する。
-   `TreatWarningsAsErrors` により警告はエラーになる。
+### 1. ビルド
 
-2. **TailAudit**
+自己再帰がすべて末尾位置にある関数には`[<TailCall>]`を付ける。
+末尾でない再帰が1箇所でもあるとFS3569が発生し、
+`TreatWarningsAsErrors=true`によりビルドエラーになる。
 
-   次のコマンドで構文木を調べる。
+属性は検査だけを担い、コード生成は`<Tailcalls>true</Tailcalls>`が担う。
+両方を維持する。
 
-   ```bash
-   dotnet run --project tools/TailAudit
-   ```
+### 2. TailAudit
 
-   属性を付けていない関数を含め、ローカルの `let rec` も検査する。
-   検出結果は `tools/TailAudit/TailAudit.baseline` と比較する。
-   新しい項目がある場合は exit 1 になる。
+```bash
+dotnet run --project tools/TailAudit
+dotnet run --project tools/TailAudit -- --all
+dotnet run --project tools/TailAudit -- --update
+```
 
-   ベースラインは次のコマンドで更新する。
+TailAuditはF# コンパイラサービスの構文木を調べ、属性の有無にかかわらず再帰呼び出しを検査する。
+ローカルの`let rec`も対象である。
 
-   ```bash
-   dotnet run --project tools/TailAudit -- --update
-   ```
+検出結果は`tools/TailAudit/TailAudit.baseline`と比較する。
+新規項目があれば終了コード1になる。
+ベースライン更新前に項目を確認する。
 
-   ベースライン未生成の場合も全項目を新規とみなして exit 1 になる。
-   更新前に検出内容を確認する。
+ラムダや継続内の再帰は保守的に非末尾として数える。
+実行時には末尾位置になる項目はベースラインへ追認する。
+分類だけが変わって差分にならないよう、ベースラインのキーには分類を含めない。
 
-   監査では非末尾再帰を次の 2種類に分類する。
-   - ラムダ内
-     `Compute`、`pull` の継続、CPS 継続、Pratt の右辺降下などにある。
-     Parser の CPS 継続呼び出しは構文上は `bare` と数えるが、実行時は `tail.` になる。
-     この項目はベースラインに含める。
-   - 直接
-     監査処理や引数の評価など、結果を使ってから再帰する型である。
-     本来は末尾再帰へ直せる候補になる。
-     分類が変わっても差分にならないよう、ベースラインのキーには含めない。
+SDKを更新した場合は、ソリューション外のTailAuditを個別にリビルドする。
 
-   pipe の関数側（`x |> f a`）は末尾として数える。
-   値側は非末尾のまま扱う。
+```bash
+dotnet build tools/TailAudit/TailAudit.fsproj -t:Rebuild
+```
 
-3. **テスト**
+### 3. テスト
 
-   テスト名が「末尾再帰:」で始まるテストで実際のスタック使用量を確認する。
+テスト名に`末尾再帰:`を含むテストで、深い括弧、深いサブクエリ、長い式、多数の行やファイルを処理する。
+テストでもスタック安全性を確認する。
 
-`[<TailCall>]` は構文検査だけで、コード生成は `Directory.Build.props` の
-`<Tailcalls>true</Tailcalls>` が担う。
-この設定を外すと、Plan のサブクエリ解決や式の再帰でスタックオーバーフローが発生する
-（[`gotchas.md`](gotchas.md) §9.9）。
-再帰の書き方は [`coding-conventions.md`](coding-conventions.md) §3 を参照する。
+pipeは関数側を末尾位置として継承する。
+値側は末尾位置として扱わない。
+実装パターンは [`coding-conventions.md`](coding-conventions.md) の末尾再帰の節を参照する。
 
-## 3. テスト構成
+## 3. テスト
 
-テストフレームワークは xUnit を使う。
+テストフレームワークはxUnitを使う。
 
-原則として、テスト対象のソースファイルごとに対応するテストファイルを1つ用意する。
+原則として、ソースファイルごとに対応するテストファイルを1つ用意する。
 モジュール名は対象名に合わせる。
-たとえば `Dml.fs` に対応するテストモジュールは `module RykDb.DmlTests` とする。
+たとえば`Dml.fs`のテストモジュールは`RykDb.DmlTests`、テストファイルは`DmlTests.fs`とする。
 
-| 対象                    | テスト                          |
+| 対象                    | テストファイル                  |
 | ----------------------- | ------------------------------- |
 | `src/RykDb.Core/Dml.fs` | `tests/RykDb.Tests/DmlTests.fs` |
-| `Session.fs` 公開 API   | `SessionTests.fs`               |
-| `DatabaseHost.fs`       | `DatabaseHostTests.fs`          |
+| `Session`公開API        | `SessionTests.fs`               |
+| `DatabaseHost`          | `DatabaseHostTests.fs`          |
 
-例外的なテスト構成は次のとおり。
+次のテストはソースファイルとの1対1対応ではない。
 
-- `DatabaseTests.fs` はソースファイルに対応せず、`Session` / `SessionPool` 経由の DB 全体の通し経路を検証する。
-- `CrashConsistencyTests.fs` はソースファイルに対応せず、CURRENT スロット・WAL 名・SSTable 名の
-  消失からの復旧（[`crash-consistency.md`](crash-consistency.md) の C1/C2）を検証する。
-- `ProcessLock.fs` は専用ファイルを持たず、`RowStoreTests` / `DatabaseTests` で間接的に検証する。
-- `EngineAnalyze.fs` / `EngineDdl.fs` は専用ファイルを持たず、`DatabaseTests` / `SqlReferenceTests` の E2E で検証する。
-- `CommitDurability:` と `SerializationTests` の「順序保持:」は横断的な性質を検証する。
-- `CliTests` は CLI 全体を検証する。
-- SQL の構文と意味論は [`sql-reference.md`](sql-reference.md) に対応する `SqlReferenceTests.fs` に書く。
+- `DatabaseTests`: `Session` / `SessionPool`経由のDB全体の通し経路
+- `CrashConsistencyTests`: CURRENTスロット、WAL、SSTable、compaction復旧
+- `RowStoreTests` / `DatabaseTests`: `ProcessLock`
+- `DatabaseTests` / `SqlReferenceTests`: `EngineAnalyze` / `EngineDdl`
+- `SerializationTests`: 横断的なシリアライズ順序
+- `CliTests`: CLI全体
+- `ServerTests`: サーバの接続とプロトコル全体
 
-全テストと個別テストは次のコマンドで実行する。
+SQLの構文と意味論は`SqlReferenceTests.fs`にまとめ、テスト名には`SqlReference:`を付ける。
+
+全テストまたは個別テストを実行する。
 
 ```bash
 dotnet test
 dotnet test --filter "FullyQualifiedName~RykDb.ServerTests"
 ```
 
+CIではLinux上だけ行カバレッジ90%以上を要求する。
+
+```bash
+dotnet test --no-build --blame-hang --blame-hang-timeout 120s \
+  -p:CollectCoverage=true \
+  -p:Threshold=90 \
+  -p:ThresholdType=line \
+  -p:ThresholdStat=total
+```
+
+カバレッジ形式は`tests/RykDb.Tests/RykDb.Tests.fsproj`の`CoverletOutputFormat=cobertura`とする。
+
 ### 通し経路
 
 - `SqlReferenceTests`
-  - SQL の文、句、式、リテラル、識別子の受理と拒否を検証する。
-  - 評価結果が仕様どおりか確認する。
-  - テスト名には `SqlReference:` を付ける。
+  - 文、句、式、リテラル、識別子の受理・拒否と評価結果を検証する。
 - `DatabaseTests`
-  - MVCC、WAL、プロセスロック、索引の backfill と後始末、永続性、末尾再帰を検証する。
-  - Parser、Analyzer、Plan、PlanBuilder、ExecContext、Catalog の連携も検証する。
+  - MVCC、WAL、プロセスロック、索引のbackfill・後始末、永続性、
+    末尾再帰、ParserからCatalogまでの連携を検証する。
 - `CrashConsistencyTests`
-  - CURRENT の A/B スロット、WAL / SSTable のファイル名消失、compaction 出力の消失、
-    WAL v2 のフレームヘッダー破損を検証する。
-  - 復旧を 2 回繰り返しても同じ manifest を指すこと（冪等性）を検証する。
+  - CURRENTのA/Bスロット、WAL / SSTable名、compaction出力、
+    WAL v2フレームヘッダーの破損から復旧できることを検証する。
+  - 復旧を繰り返しても同じmanifestを指す冪等性を検証する。
 
 ### テストの書き方
 
-- 1テストは 1関数とする。
-- 関数名は `let ``説明`` () = ...` の形にする。
-- FS0842 により、値として定義したテストは認識されない。
+テストは1関数を1テストとして次の形式で定義する。
 
-共通ヘルパーは `TestHelpers.fs` に置く。
-このファイルは `.fsproj` の先頭に登録する。
-ファイル固有のヘルパーや fixture は各テストファイル内で private として置く。
-同じ実装を 2ファイル以上で使うヘルパーは重複させず、`TestHelpers.fs` に集約する。
+```fsharp
+let ``説明を示すテスト名`` () =
+    // Arrange / Act / Assert
+```
 
-失敗時の検証方法は用途に合わせて選ぶ。
+値として定義したテストはxUnitに認識されない。
+F# のFS0842に注意する。
 
-- variant の不一致や想定外の unit 腕は `failActual "ラベル" 実値` を使う。
-  メッセージではなく実値を `%A` で必ず表示する。
-- エラーになるべき処理は `expectError` または `expectErrorKind` を使う。
-- 値を返すヘルパーは `failwithf` を使う。
-- 値を返すヘルパーで `Assert.Fail` と `Unchecked.defaultof<'T>` の組み合わせを使わない。
-  xUnit が例外を失敗として扱う。
+共通ヘルパーは`TestHelpers.fs`に置き、テストプロジェクトのCompile項目では先頭に登録する。
+ファイル固有のヘルパーやfixtureは各テストファイル内でprivateにする。
 
-`withStore` と `withSession` はメモリ上の `IStorageEngine` を使う。
-WAL、MANIFEST、永続化などディスク固有の挙動は `withDir` と `RowStore.openStore`
-または `Session.OpenWithSync` を直接使って検証する。
+失敗の検証は次のヘルパーを使う。
 
-新しいテストファイルは `.fsproj` の Compile 順に登録する。
-原則として、ソースファイルと同じコンパイル順にする。
-一時ディレクトリは `Path.GetTempPath()`、`Ticks`、GUID で衝突しない名前にする。
-`try/finally` で必ず削除する。
+- variantの不一致や想定外のunitケース: `failActual "ラベル" 実値`
+- エラーになる処理: `expectError`または`expectErrorKind`
+- 値を返すヘルパー: `ok`または`failwithf`
+- 値を返すヘルパーで`Assert.Fail`と`Unchecked.defaultof<'T>`を組み合わせない。
 
-`TestHealthTests.fs` は、Fact を持たないテストモジュールがないことをリフレクションで検査する。
-F# 10 の FS0842 に対策するためである（[`gotchas.md`](gotchas.md) §9.1）。
-テストファイルを追加したら、下限件数のアサートも更新する。
+メモリ上のストレージを使うテストは`withStore` / `withSession`を使う。
+WAL、MANIFEST、永続化などディスク固有の挙動は`withDir`と
+`RowStore.openStore`または`Session.OpenWithSync`を使って直接検証する。
 
-### 並び順
+テストファイルは`.fsproj`のCompile順に登録する。
+原則としてソースファイルと同じ順序にする。
+一時ディレクトリは衝突しない名前を付け、`try/finally`で必ず削除する。
 
-テストは、テスト対象のソースファイルにある関数の定義順に並べる。
-対象ファイルで A、B、C の順に定義している場合、テストファイルでも A、B、C のテストの順にする。
+`TestHealthTests.fs`はリフレクションでテストモジュールにFactがあるか、
+モジュール数が下限を満たすか検査する。
+テストファイルを追加した場合は、モジュール数の下限アサートを更新する。
 
-同じ関数のテストは次の順に並べる。
+### テストの並び順
+
+ソースファイルにある関数の定義順にテストを並べる。
+同じ関数のテストは次の順にする。
 
 1. 正常系
-2. 境界値、空入力、NULL、並行実行などの特殊状況
+2. 境界値、空入力、NULL、並行実行などの特殊条件
 3. エラー系
 
 ヘルパー定義はテストブロックの間に置かず、ファイル先頭にまとめる。
-テストの並び替えで参照順が壊れるのを防ぐ。
+利用者に見える操作の流れを優先する例外は次のとおり。
 
-例外として、次のファイルはソースの定義順ではなく利用者に見える流れを優先する。
-
-- `SqlReferenceTests` は [`sql-reference.md`](sql-reference.md) の節順に並べる。
-- `DatabaseTests`、`ServerTests`、`CliTests` は操作とプロトコルの流れに並べる。
-- `SessionTests` は主要な公開 API の順に並べる。
-  `Session`、`SessionOptions`、`RowReader`、`SessionPool` の順を基本とする。
+- `SqlReferenceTests`: [`sql-reference.md`](sql-reference.md) の節順
+- `DatabaseTests` / `ServerTests` / `CliTests`: 操作とプロトコルの流れ
+- `SessionTests`: `Session`、`SessionOptions`、`RowReader`、`SessionPool`
 
 乱数を使うテストはシードを固定し、失敗を再現できるようにする。
 
-## 4. 性能ベンチ
+## 4. 性能ベンチマーク
 
-性能に影響する変更は `tools/RykDb.Bench` で前後を測定する。
-ベンチマークの数値はマシン依存なので、同じマシンでの比較だけに使う。
+性能に影響する変更はReleaseビルドで`tools/RykDb.Bench`を測定する。
+数値はマシン依存なので、同じマシンでの変更前後だけを比較する。
+CIはベンチマークを実行せず、ビルドとテストだけを実行する。
 
 ```bash
 # 全シナリオ
 dotnet run -c Release --project tools/RykDb.Bench
 
-# compaction
+# 分類別
+dotnet run -c Release --project tools/RykDb.Bench -- --class query
+dotnet run -c Release --project tools/RykDb.Bench -- --class spill
 dotnet run -c Release --project tools/RykDb.Bench -- --class compaction
-
-# 索引の読み書きとサイズ
 dotnet run -c Release --project tools/RykDb.Bench -- --class index
-
-# 式評価器
 dotnet run -c Release --project tools/RykDb.Bench -- --class eval
-
-# Op（pull 層）
 dotnet run -c Release --project tools/RykDb.Bench -- --class op
-
-# ストレージ層のポイント検索（Version lease の有無）
 dotnet run -c Release --project tools/RykDb.Bench -- --class storage
 
 # 短いジョブ
 dotnet run -c Release --project tools/RykDb.Bench -- --quick
 
-# 1回だけ実行して正しさを確認
+# 設定だけ検証する1回実行
 dotnet run -c Release --project tools/RykDb.Bench -- --dry
 
-# BenchmarkDotNet のフィルターでシナリオを絞る
-dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick --filter "*QueryBenchmarks.PointLookup" --filter "*PointLookupParsed*"
+# シナリオを絞る
+dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
+  --filter "*QueryBenchmarks.PointLookup" --filter "*PointLookupParsed*"
 ```
 
-- CI はビルドだけを実行する。ベンチマークは手元で実行する。
-- 結果は実行時のカレントディレクトリにある `BenchmarkDotNet.Artifacts/` に保存される（git 対象外）。
+出力は実行時のカレントディレクトリにある`BenchmarkDotNet.Artifacts/`に保存される。
 
 主なシナリオは次のとおり。
 
-- `PointLookup`、`PointLookup500`、`CountStar`、`RangeScan`、`FilterSeqScan`、`SelectConstant`、`CountConstantWhere`
-- `ParsePoint`: 字句解析と構文解析だけを測定する。
-- `PointLookupParsed`、`PointLookupPlanned`、`PointLookupStorage`:
-  同じポイント検索を、構文解析済み、計画済み、ストレージ直呼び出しで測定する。
-  `PkLookup` が実行する `byPrimaryKeyMasked` のオーバーヘッドを分離できる。
-- `StorageBenchmarks` の `RowStorePointLookup` と `EnginePointLookup`:
-  `RowStore.getAtMasked`（Version lease あり）と `IStorageEngine.GetAtMasked`（なし）を比べる。
-  計画や実行の変更はこの3シナリオで確認する。
-  `PointLookup` は計画が支配的なため、ストレージの変化が埋もれる。
-- `Insert100Rows`、`Insert10kRows`: INSERT のスループットを測定する。
-- `Join3Tables`、`MergeJoin2Tables`、`IndexNestedLoop2Tables`、`JoinWithResidual`、`NestedLoopNoMatch`:
-  結合を測定する。
-  4つのアルゴリズム（Hash / Merge / INL / NL）を同じデータで比べられる。
-- `Join4TablesSparse`、`Join4TablesDense`:
-  4テーブル結合の結合順を測定する。
-  前者は直積を含む疎なグラフ、後者は全テーブルが結合述語で繋がる密なグラフ。
-- `Join4TablesSparseDp`、`Join4TablesSparseGreedy`、`Join4TablesDenseDp`、`Join4TablesDenseGreedy`:
-  parse / plan を除き、DP と貪欲の計画を実行して比べる。
-  `Session.PrepareSelectWith(JoinOrderStrategy.Greedy, stmt)` で貪欲計画を作る。
-- `Join4TablesSparseNoStats`、`Join4TablesDenseNoStats`:
-  同じ形・同じ行数で `ANALYZE` していないテーブル（`k1..k4`）を使い、統計ありとの差を測る。
-- `DistinctSpill`、`GroupBySpill`、`Join3TablesSpill`、`JoinByValueSpill`、`SortSpill`:
-  作業メモリを1バイトにして退避経路を強制する（`--class spill`）。
-  通常経路の同名シナリオと比較する。
-  正常経路と退避経路のバジェットを照合し、誤った退避判定を検出する。
-- `MatchesLiteralV`、`MatchesColumnV`、`MatchesBinaryV`、`MatchesComplexV`:
-  式評価器を DB なしで測定する。
-- `MatchesComplexJoinedV`: JOIN の ON 句の式評価を測定する。
-- `CompareValuesV`: `SqlValue.compareValuesV` の割当を測定する。
-- `OpMaterialize`、`OpFilterMapTake`、`NextStep`: `Op` の pull 層を DB なしで測定する。
-- `IndexCoveredLookup`、`IndexFetchLookup`、`IndexCoveredCount`、`IndexFetchRange`:
-  被覆読み、非被覆読み、件数読み取りを測定する。
-- `InsertWithIndex100Rows`、`InsertNoIndex100Rows`: 索引あり・なしで100行 INSERT を比較する。
-- `CompactL0`: L0 の4ファイルを1回 compaction する。
+- クエリ:
+  `PointLookup`、`PointLookup500`、`CountStar`、`RangeScan`、
+  `FilterSeqScan`、`SelectConstant`、`CountConstantWhere`
+- 構文解析・計画・実行:
+  `ParsePoint`、`PointLookupParsed`、`PointLookupPlanned`、
+  `PointLookupStorage`
+- DML・結合:
+  `Insert100Rows`、`Insert10kRows`、`Join3Tables`、
+  `MergeJoin2Tables`、`IndexNestedLoop2Tables`、
+  `JoinWithResidual`、`NestedLoopNoMatch`
+- 結合順と統計:
+  `Join4TablesSparse` / `Dense`、
+  `Join4TablesSparseDp` / `DenseDp`、
+  `Join4TablesSparseGreedy` / `DenseGreedy`、
+  `Join4TablesSparseNoStats` / `DenseNoStats`
+- スピル:
+  `DistinctSpill`、`GroupBySpill`、`Join3TablesSpill`、
+  `JoinByValueSpill`、`SortSpill`
+- 式評価・演算子:
+  `MatchesLiteralV`、`MatchesColumnV`、`MatchesBinaryV`、
+  `MatchesComplexV`、`MatchesComplexJoinedV`、
+  `CompareValuesV`、`OpMaterialize`、`OpFilterMapTake`、`NextStep`
+- 索引・ストレージ:
+  `IndexCoveredLookup`、`IndexFetchLookup`、
+  `IndexCoveredCount`、`IndexFetchRange`、
+  `InsertWithIndex100Rows`、`InsertNoIndex100Rows`、
+  `RowStorePointLookup`、`EnginePointLookup`
+- compaction:
+  `CompactL0`
 
-計画と実行の測定では、`Session.PrepareSelect`（internal）で計画だけを組み、
-`Optimizer.exec` と `Op.toArrayLimited` を繰り返す。
-実行ごとに `Scope.DisposeAll()` を呼ぶ。
+クエリ系ベンチマークは`Session.OpenWithSync`で初期化する。
+データ投入後にCloseして再度開き、stored SSTableを含む状態で計測する。
+これによりバックグラウンドcompactionのタイミングを測定結果から除く。
 
-割当の見方には注意する。
+計画と実行を分けるシナリオでは、`Session.PrepareSelect`（internal）で計画だけを作り、
+`Optimizer.exec`と`Op.toArrayLimited`を繰り返す。
+実行ごとに`Scope.DisposeAll()`を呼ぶ。
 
-- `EvalBenchmarks` の `Allocated` は `Result` の `Ok` を反映しない。
-- Release の JIT が式評価の `Ok` をスタック割当または除去する。
-- `DbResult` 化の前後で592Bのままになる場合がある。
-- `Result` の割当は `OpBenchmarks` とクエリ系で確認する。
-- 実測値は [`gotchas.md`](gotchas.md) §7.10 にある。
+割当値はReleaseビルドの最適化と割当除去の影響を受ける。
+たとえば`EvalBenchmarks`の`Allocated`は構造体化された`Result`の`Ok`を反映しない場合がある。
+`DbResult`の割当は`OpBenchmarks`とクエリ系ベンチマークで確認する。
 
-性能スモークは次の流れで確認する。
+性能スモークは次の手順で確認する。
 
-1. 10,000行を INSERTする。
-2. point lookup を500回実行する。
-3. `COUNT(*)` を実行する。
+1. 10,000行をINSERTする。
+2. 主キー検索を500回実行する。
+3. `COUNT(*)`を実行する。
 
-実時間の上限でテストを落とさない。
-マシン依存になるため、ベンチマークの前後比較で確認する。
-
-クエリ系ベンチマークは次の手順で初期化する。
-
-1. `Session.OpenWithSync`（同期 compaction）で開く。
-2. シード後に一度 Closeする。
-3. memtable を SSTableへflushしてから測定する。
-
-この手順で背景 compaction のタイミングによる揺らぎを避ける。
-compaction の出力削除は `IterationCleanup` の外側で行う。
-
-変更前後で `--quick` の結果が大きく変わった場合は、最初に `--dry` で正しさを確認する。
-確認後に通常ジョブで再測定する。
+スモークテストに実時間の上限を持ち込まない。
+マシンごとの差を避けるため、ベンチマークで変更前後を比較する。
+`--quick`の結果が大きく変わった場合は、まず`--dry`で正しさを確認し、通常ジョブを再実行する。
 
 ## 5. 変更後のチェックリスト
 
-- [ ] `dotnet build -t:Rebuild` が 0 error / 0 warning
-- [ ] `dotnet test` が全件成功（逐次実行）
-- [ ] `dotnet run --project tools/TailAudit` が exit 0
-  - 新規の非末尾再帰がないこと。
-  - ベースラインに追認する項目は、更新前に内容を確認する。
-- [ ] `dotnet run --project tools/UnusedAudit` が exit 0
-  - 新規の未使用 private 宣言がないこと。
-  - ベースラインに追認する項目は、更新前に内容を確認する。
-- [ ] 不変条件を追加または変更した場合は、[`invariants.md`](invariants.md) と対応テストを更新した
-- [ ] 構築に不変条件がある型は `.fsi` で表現を隠した
-  - `[<Struct>]` レコードは不可（[`gotchas.md`](gotchas.md) §9.11）。
-- [ ] 性能に影響する変更は `tools/RykDb.Bench` で前後を測定した
-  - 測定できない場合は理由を記録した。
-- [ ] 再発する落とし穴は [`gotchas.md`](gotchas.md) に追記した
+- [ ] `dotnet build -t:Rebuild`が0error / 0warning
+- [ ] `dotnet test`が逐次実行で全件成功
+- [ ] `dotnet fantomas --check src/ tests/ tools/`が成功
+- [ ] Fantomas適用後にリビルドしてFS0020を確認した
+- [ ] `dotnet run --project tools/TailAudit`がexit0
+- [ ] 新規の非末尾再帰はベースライン更新前に内容を確認した
+- [ ] SDK更新時はTailAuditを個別にリビルドした
+- [ ] `dotnet run --project tools/UnusedAudit`がexit0
+- [ ] 新規private宣言はベースライン更新前に内容を確認した
+- [ ] 不変条件を変更した場合は [`invariants.md`](invariants.md) と対応テストを更新した
+- [ ] 不変条件を型で表せない箇所は`.fsi`で公開表現を制限した
+- [ ] 性能に影響する変更はベンチマークの変更前後を測定した
+- [ ] 再発防止の知見を [`gotchas.md`](gotchas.md) に追記した

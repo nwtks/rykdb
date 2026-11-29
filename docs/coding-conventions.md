@@ -1,282 +1,239 @@
 # コーディング規約
 
-RykDb の実装で守る規約。
+RykDbの実装で守る規約を示す。
 設計は [`architecture.md`](architecture.md)、
-落とし穴は [`gotchas.md`](gotchas.md) を参照。
+不変条件は [`invariants.md`](invariants.md)、
+落とし穴は [`gotchas.md`](gotchas.md) を参照する。
 
-## 目次
+## 1. 失敗を値として扱う
 
-1. [例外ではなく `Result` を使う](#1-例外ではなく-result-を使う)
-2. [可変状態を局所化する](#2-可変状態を局所化する)
-3. [末尾再帰とスタック安全性を保つ](#3-末尾再帰とスタック安全性を保つ)
-4. [予約語に注意する](#4-予約語に注意する)
-5. [クロスプラットフォームにする](#5-クロスプラットフォームにする)
-6. [型と所有権の境界を守る](#6-型と所有権の境界を守る)
+制御フローに例外を使わない。
+失敗は原則として`Result<'T, DbError>`を返し、例外型を定義しない。
+本番経路では`failwith`を使わない。
 
----
+### Resultの合成
 
-## 1. 例外ではなく `Result` を使う
+合成関数は`Errors.fs`の`ResultOps`に集約する。
 
-このプロジェクトでは、例外を制御フローに使わない。
-失敗は原則として `Result<'T, DbError>` を返す。例外定義はない。
+| 構文・関数       | 用途                               |
+| ---------------- | ---------------------------------- |
+| `(>>=)`          | `Result`を連結する                 |
+| `ret` / `err`    | 成功値・エラーを作る               |
+| `all` / `foldOk` | 複数項目を短絡評価する             |
+| `result { ... }` | `DbResultBuilder`の計算式          |
+| `protect`        | 外部I/Oの例外を`DbError`に変換する |
 
-合成関数は `Errors.fs` の `[<AutoOpen>] module ResultOps` に集約する。
+`all`は列を1回列挙し、最初の`Error`を返す。
+`foldOk`は状態付きの走査で、最初の`Error`で終了する。
+いずれも複数のエラーを集約せず、発生順で先のエラーだけを返す。
 
-| 構文・関数       | 用途                           |
-| ---------------- | ------------------------------ |
-| `( >>= )`        | `Result` の連結                |
-| `ret` / `err`    | 成功値・エラーの作成           |
-| `all` / `foldOk` | 複数項目の短絡評価             |
-| `result { ... }` | `DbResultBuilder` による計算式 |
-| `protect`        | .NET I/O API 境界での例外捕捉  |
+要素数に比例する反復では`result { ... }`を使わない。
+計算式の`Delay`がクロージャを作るため、長い反復ではスタック安全性を担保しにくい。
+末尾再帰または`all` / `foldOk`のような既存の短絡処理を使う。
 
-`all` と `foldOk` は最初の `Error` で処理を終了し、残りの項目を評価しない。
-複数の失敗があっても、先に発生したエラーだけを返す。
+### 例外境界
 
-`protect` は主な例外変換経路。
+例外は外部APIとリソース管理の境界に限定する。
+`protect`は次の例外を`DbError`に変換する。
 
-- `IOException` / `UnauthorizedAccessException` → `IoError`
-- `InvalidDataException` / `FormatException` / `OverflowException` → `CorruptionError`
-- ファイル内容の不整合は `InternalError` にせず、データ破損として扱う
+| 例外                                                           | 変換先            |
+| -------------------------------------------------------------- | ----------------- |
+| `IOException`、`UnauthorizedAccessException`                   | `IoError`         |
+| `InvalidDataException`、`FormatException`、`OverflowException` | `CorruptionError` |
+| その他の例外                                                   | `InternalError`   |
 
-例外境界は次の用途だけに限定する。
+`try ... with`を使う箇所は、`protect`、Manifestの追記失敗時の切り詰め、
+base64等の外部形式の復号、workerループ・シャットダウン、`RowReader`の解放などに限定する。
+`try ... finally`はリソース解放に使う。
 
-- `try` / `with`:
-  `protect`、`Manifest.decodeRecord` の base64 解析、`Manifest.append` の追記失敗時の切り詰め、
-  `VersionCoordinator` の worker ループと `Shutdown`、`Session.fs` の `RowReader` 解放
-- `try` / `finally`:
-  `Engine`、`Compaction`、`VersionCoordinator`、`SstScan`、`Session`、
-  `ProcessLock`、`StorageEngine`、`Transactions` のリソース解放
-
-例外は外へ伝播させず、`DbError` に変換するか、解放処理では例外を限定的に処理する。
+ファイル内容の不整合は`InternalError`にせず、原則として`CorruptionError`にする。
+壊れた形式やチェックサム不一致を検出できない層では、検証可能な`Result`と対応する`DbError`を返す。
 
 ### エラー分類
 
-`DbError.Kind`（`ErrorKind`）で失敗を分類する。
+`DbError.Kind`は失敗の種類と回復方法を表す。
 
-| `ErrorKind`                                          | 意味                                 |
-| ---------------------------------------------------- | ------------------------------------ |
-| `SyntaxError` / `NameError` / `TypeError`            | 字句・構文、名前解決、型の失敗       |
-| `ConstraintViolation` / `NotFound` / `AlreadyExists` | DML・DDL の失敗                      |
-| `CapacityError`                                      | memtable・バッファのメモリ上限       |
-| `CorruptionError`                                    | チェックサム不一致などのファイル破損 |
-| `ConflictError`                                      | MVCC の write-write 競合             |
-| `IoError` / `InternalError`                          | I/O 失敗 / 内部不整合                |
+| 種類                  | 用途                                               |
+| --------------------- | -------------------------------------------------- |
+| `SyntaxError`         | 字句・構文エラー                                   |
+| `NameError`           | 名前解決の失敗                                     |
+| `TypeError`           | 型の不一致・不正な変換                             |
+| `ConstraintViolation` | NOT NULL、UNIQUE、PRIMARY KEY等の制約違反          |
+| `NotFound`            | 対象が存在しない                                   |
+| `AlreadyExists`       | 同名の対象が既に存在する                           |
+| `CapacityError`       | memtable、バッファ、結果件数の上限                 |
+| `CorruptionError`     | チェックサム不一致、壊れた形式、範囲外のエンコード |
+| `ConflictError`       | MVCCのwrite-write競合                              |
+| `IoError`             | ファイルI/Oの失敗                                  |
+| `InternalError`       | 内部不整合・実装のバグ                             |
 
----
+分類の目的は、呼び出し側がエラーを表示するか再試行するか判断できる粒度に揃えること。
 
-## 2. 可変状態を局所化する
+## 2. 可変状態を境界に閉じ込める
 
-ロジック層（型、字句解析、構文解析、計画、実行、ストレージ）では、
-原則として `mutable`、`while`、`ref` を使わない。
+ロジック層では不変値と純粋関数を基本とし、可変状態を使用箇所ごとに閉じ込める。
+完全に禁止するものではなく、ライフサイクル、同期、readerキャッシュ、構築中の状態に限定する。
 
-可変状態は完全に廃止するものではなく、使用箇所を明示して閉じ込める。
+### 可変状態の置き場所
 
-### 許可する mutable 状態
+既存の可変状態は次の境界に配置する。
 
-- `ValueSet.IndexedValues`
-  - 複数ブロックをまたぐ reader、直近 1ブロックのキャッシュ、`disposed`
-  - 1つの評価スレッドから順に使用する
-- `BloomFilter.BloomBuilder`
-  - 構築中の追加済みハッシュ数
-- `DatabaseHost.lifecycle`
-  - `HostLifecycle = Running | Closed`
-- `Session.local` / `Session.readers`
-  - 接続ごとの `LocalSession = Open | Closed` と実行中の読み取り数
-- `SessionPool.lifecycle`
-  - `PoolLifecycle = Open | Closed`
-- `RowReader.state`
-  - `RowReaderState = Reading | Exhausted | Closed`
-- `CommitDurability.state`
-  - `SyncState = Idle | Leading | Failed`
-- `DatabaseHost.abandoned`
-  - 放棄された接続の `TxnId`。finalizer が積み、`writeGate` の内側で回収する
+| 境界                       | 状態                                                     |
+| -------------------------- | -------------------------------------------------------- |
+| `Session`                  | 接続の`LocalSession`、実行中のreader数、`RowReaderState` |
+| `SessionPool`              | `PoolLifecycle`                                          |
+| `DatabaseHost`             | `HostLifecycle`、確定状態、放棄されたtransaction         |
+| `CommitDurability`         | グループfsyncの`SyncState`                               |
+| `ValueSet.IndexedValues`   | reader、直近ブロックのキャッシュ、破棄状態               |
+| `BloomFilter.BloomBuilder` | 追加済みハッシュ件数                                     |
 
-公開セッション層以外の可変状態は、原則として次の抽象で表現する。
+可変フィールドには判別共用体を使う。
+たとえば、`RowReader`は別々の`bool`を持たず、`Reading`、`Exhausted`、`Closed`の`RowReaderState`を使う。
 
-| 用途               | 使用する型                                     |
-| ------------------ | ---------------------------------------------- |
-| 書き込み           | 不変チャンク列の `Writer`                      |
-| 読み取り位置       | 値として保持する `Cursor` / `PState`           |
-| 走査・畳み込み     | `Result` を返す末尾再帰                        |
-| ホットパスの成功値 | `[<Struct>] DbResult<'T>`（`DbOk` / `DbErr`）  |
-| 平衡木の再構築     | `list` を明示スタックとして使用                |
-| 行ごとの列解決     | 計画時に準備する不変値と `ImmutableDictionary` |
-| 遅延列挙           | `Op` と `OpStep`                               |
+状態遷移は副作用を1回だけ起こす関数に閉じる。
+たとえば`RowReader.releaseTo`は`Reading`からの遷移だけリソースを解放し、解放済みの状態で再度呼ばれても何もしない。
 
-`DbResult` はホットパス専用。公開境界では `Result` を返すラップ関数を使う。
-関数名末尾の `V` は、`Result` ではなく `DbResult` を扱う値ベース版を示す。
+### 実装パターン
 
-### 同期とコレクション
+ロジック層では、次の表現を優先する。
 
-共有状態は短い `lock` または非同期プリミティブで保護する。
+| 用途               | 表現                                      |
+| ------------------ | ----------------------------------------- |
+| 書き込み           | 不変チャンク列を受け取る`Writer`          |
+| 読み取り位置       | 値として保持する`Cursor`、`PState`        |
+| 走査・畳み込み     | `Result`を返す末尾再帰                    |
+| ホットパスの成功値 | `[<Struct>] DbResult<'T>`                 |
+| 平衡木の再構築     | `list`を明示スタックとして使う            |
+| 行ごとの列解決     | 計画時に作る不変値、`ImmutableDictionary` |
+| 遅延列挙           | `Op`、`OpStep`、`SstScan`                 |
 
-- `stateGate`: `Session` の状態・読み取り数、`DatabaseHost` のライフサイクル
-- `writeGate`: バッチ、`Begin`、`Commit`、`Rollback`、`Close` の直列化
-- `gate`: `ValueSet.IndexedValues` の reader と 1ブロックキャッシュ
-- `Monitor.Wait` / `PulseAll`: 読み取りの終了待ち、グループコミット
+`DbResult`は行単位や式評価などのホットパス専用とする。
+公開境界では`DbResult.toResult`またはラップ関数を通して`Result`を返す。
 
-Core の可変コレクションは用途を限定する。
-`ResizeArray` は使わず、行・キー・アキュムレータには `list` / `array` を使う。
+関数名の末尾が`V`の場合は、参照型DUの`Result`ではなく、`[<Struct>] DbResult`を扱う値ベース版である。
+ホットパスで参照型DUの`Ok`を行ごとに確保しない。
 
-- `Ops.aggregate`: グループ表
-- `Ops.distinct`: `HashSet<byte array>`
-- `OpsJoin.innerJoinHash` / `leftJoinHash`: 右側ハッシュ表
-- `VersionCoordinator`: 公開状態、ファイル refcount、worker 状態
-- `StorageEngine`、`ProcessLock`、`Transactions`: 同期・登録台帳
-- `DatabaseHost`: 放棄された transaction の受け渡し（`ConcurrentQueue`）
+### 同期と可変コレクション
 
-演算子の作業用コレクションは、演算子の構築時に作り、返した `Op` の中だけで保持する。
-モジュールスコープに置くと実行ごとの状態が共有され、2回目以降の結果が壊れる。
+共有状態は短い`lock`または非同期プリミティブで保護する。
 
-回帰テスト:
+- `stateGate`: `Session`の接続状態・reader数、`DatabaseHost`のlifecycle
+- `writeGate`: batch、BEGIN、COMMIT、ROLLBACK、Close
+- `gate`: `ValueSet.IndexedValues`のreaderとブロックキャッシュ
+- `Monitor.Wait` / `PulseAll`: reader終了待ち、グループfsync
+- `ConcurrentQueue`: `DatabaseHost`が放棄されたtransactionの`TxnId`を回収する
 
-- `SqlReference: DISTINCT を続けて実行しても毎回全行が返る`
-- `SqlReference: GROUP BY とハッシュ結合を続けて実行しても毎回同じ結果になる`
+可変コレクションは、演算子、解析、統計、退避処理、同期台帳の作業領域に限定する。
+一般的な蓄積には`list` / `array`を優先し、必要な可変コレクションだけを使う。
 
----
+- `Dictionary` / `HashSet`: GROUP BY、DISTINCT、ハッシュ結合、ANALYZE
+- `ResizeArray`: ハッシュ結合のバケット、退避ブロック、CLIの出力断片
+- `ConcurrentDictionary`: 共有の実行・参照・ファイル台帳
+- `ImmutableDictionary`: 計画時に確定した列マスクやJOIN計画
+
+作業用コレクションは演算子の構築時に作り、その`Op`または局所的な処理だけで保持する。
+モジュールスコープに置くと、連続実行や並行セッションで状態が共有される。
+
+回帰テストでは、DISTINCT、GROUP BY、ハッシュ結合を繰り返し実行しても
+前回の状態が残らないことを検査する。
 
 ## 3. 末尾再帰とスタック安全性を保つ
 
-末尾再帰は、要素数に比例する処理でスタックフレームの蓄積を防ぐ。
+要素数や式の深さに比例する反復は、スタックフレームを積まない形で実装する。
+深さの上限や深さカウンタでスタックオーバーフローを防ぐ設計にしない。
+深い式、括弧、サブクエリ、IN、CASE、長いAND/ORは継続またはヒープ上のフレームで処理する。
 
-`Directory.Build.props` の `<Tailcalls>true</Tailcalls>` により、
-Debug ビルドでも F# コンパイラが `tail.` を生成する。
-`[<TailCall>]` は構文上の末尾性を検査し、コード生成は切り替えない。
-両方を組み合わせて、末尾性の検査と実行時のスタック安全性を確保する。
+### ビルド設定
 
-### 基本方針
+`Directory.Build.props`の`Tailcalls=true`を維持する。
+これにより、Debugビルドを含めて末尾呼び出しが`tail.`命令として生成される。
 
-- 要素数に比例する反復は `match` と末尾再帰で実装する
-- ローカルの頻繁な再帰は避け、モジュールレベルの `let rec` にする
-- `result { ... }` をループ内で使わない
-- 式やサブクエリの深さに上限を設けない
-- 深さカウンタでスタック増加を止める設計にしない
-- 継続と走査フレームはヒープ上の値・リストに保持する
+自己再帰がすべて末尾位置にある関数には`[<TailCall>]`を付ける。
+属性は末尾性の検査だけを担い、コード生成の切り替えは`Tailcalls`が担う。
+末尾でない再帰が1箇所でもあるとFS3569になり、`TreatWarningsAsErrors=true`によりビルドエラーになる。
 
-`result { ... }` は `Delay` によりクロージャを生成し、末尾最適化が効かない。
-500000トークンのループで `StackOverflow` が発生したため、ループ関数では使用しない。
+構造上末尾再帰にできない箇所には属性を付けず、呼び出し直前に理由をコメントする。
+主な例は、継続ラムダ内で次段を組み立てる演算子、遅延ブロック読取りを行うスキャン、
+別の関数をrunnerとして渡すサブクエリ。
+
+ローカルの頻繁な再帰は避け、モジュールレベルの`let rec`にする。
+継続や走査フレームは関数値だけでなく、ヒープ上の値・リストとして保持する。
 
 ### 実装パターン
 
 **パーサーと式評価**
 
-- 式と SELECT の構文解析は CPS（継続渡し）で実装する
-- `parseExprC`、`parseExprBpC`、`parseExprLoopC` などが例
-- Pratt parser では、中置演算子をループで処理し、右辺だけ結合強度で再帰する
-- 左結合の右辺は `lbp + 1`、比較・述語の右辺は `PredicateRightBp` を使う
-- 比較・述語は非結合とし、2つ目が来たら `SyntaxError` にする
-- 前置演算子は、それ以上に結合する式の右辺だけで受理する
-- CPS で自己再帰がすべて末尾位置の関数には `[<TailCall>]` を付ける
-- 継続ラムダ内の相互再帰など、属性検査が失敗する箇所には付けない
+- パーサーの状態は`PState`等の値で保持する。
+- 式とSELECTはCPS（継続渡し）で実装し、継続は末尾位置で呼ぶ。
+- Pratt parserの中置演算子はループで処理し、右結合が必要な右辺だけ再帰する。
+- 式の書き換えは再帰でなく、`RewriteFrame`を積む反復処理にする。
+- 式評価はタグ付きの`Kont`継続を使い、自己再帰だけを末尾再帰にする。
+- `Eval.step`はホットパスで`DbResult`を返し、公開境界で`Result`に変換する。
 
-深い括弧とサブクエリは、`ParserExprTests` の次のテストで確認する。
+**走査と演算子**
 
-- `末尾再帰: 1000000段の深い括弧の入れ子もスタックを食わない`
-- `末尾再帰: 5000段の深いサブクエリの入れ子も解析できる`
+- INの候補リストとCASEのWHEN節は`match`による末尾再帰で処理する。
+- 行を返す遅延走査は継続を`Op.compute`内で遅延させる。
+- `Op.next`は参照型DUの`Result`を返さず、`[<Struct>] OpStep`を返す。
+- 左偏ヒープのマージは右スパインを明示的な`list`に移し、組み直す。
+- 論理演算子木の実行は`ExecFrame` / `ExecStep`に分解して反復処理する。
 
-**式の書き換えと評価**
+品質ゲートとテストの確認方法は [`development.md`](development.md) のtail call監査を参照する。
 
-- 葉の書き換えは `Expr.rewriteWithC` または `Expr.rewriteWith` を使う
-- `Expr.rewrite` は `RewriteFrame` に未処理ノードを積み、ローカル再帰で組み直す
-- `Eval.step` はタグ付きの継続 `Kont` を使い、自己再帰だけを末尾再帰にする
-- ホットパスは `[<Struct>] DbResult<'T>` を返し、公開境界で `Result` に変換する
-- `Op.next` は `[<Struct>] OpStep`（`OpDone` / `OpError` / `OpRow`）を返す
-- 行ループの継続は `Op.emit` に直接渡さず、
-  `Op.compute (fun () -> OpStep.OpRow(row, next))` として遅延する
-- `Optimizer.exec` は `ExecFrame` と `ExecStep` に分解し、論理木を反復処理する
+## 4. 予約語との衝突を避ける
 
-`Result` の参照型 DU を行ごとに生成しないこと、深い式、深い IN、長い WHEN 節、
-大量の行読み出しではスタックを一定に保つことが重要。
+`key`、`base`、`begin`、`default`、`new`、`old`、`type`、`value`は
+文脈によってF# の予約語または予約語候補と衝突する。
+レコード、anonymous record、識別子として使わない。
 
-**繰り返し処理**
+衝突を避けられない名前はバッククォートで逃がさず、意味が明確な別名にする。
+具体例は [`gotchas.md`](gotchas.md) の予約語に関する節を参照する。
 
-- IN の候補リストと CASE の WHEN 節は `match` による末尾再帰で処理する
-- カーソルからの項目読み出しは `Reader.readItems` に集約する
-- WHERE の AND は `Predicate.flattenLoop` で平坦化する
-- 左偏ヒープのマージは右スパインを `picked` リストへ移し、`List.fold` で組み直す
+## 5. クロスプラットフォームのAPIを使う
 
-`Plan.runSubquery` と `StorageEngine.scanAtWith.pull` など、
-継続を関数値として渡す処理は TailAudit では保守的に非末尾として数えられる。
-実行時は実呼び出しが末尾位置になるため、これらは TailAudit のベースラインで承認する。
+特定のOSに依存する実装を避ける。
+パス操作、ファイルI/O、プロセス間排他には、
+`System.IO.Path`、`Environment`、`FileShare`等のクロスプラットフォームAPIを使う。
 
-### `[<TailCall>]` の基準
-
-関数本体の自己再帰がすべて末尾位置の場合だけ属性を付ける。
-1箇所でも末尾でなければ FS3569になり、`TreatWarningsAsErrors` によりビルドエラーになる。
-
-構造上末尾再帰にできない箇所は、属性を付けず、呼び出し直前に理由をコメントする。
-
-- `Op.map` / `Op.take`: 再帰が `Compute` 内にある
-- `Sstable.rangeScanPartial` の `scanEntries` / `loadBlock`: ブロック読みが後続処理へ遅延する
-- `SstScan.emit`: 続きの組み立てがラムダ内にある
-- `Plan.runSubquery`: 自分自身を runner として渡す
-
-逆に、要素数に比例する反復は末尾再帰へ変更する。
-
-### 回帰テスト
-
-- `SstMerge: 多数のソースをまとめてマージできる`
-- `StorageEngine.scanAtValues: 多数のファイルをキー昇順にマージする`
-- `Compaction.compact: 多数の入力ファイルをストリーミングでマージする`
-- `Analyzer.chooseScanMethod: 20000段の AND を chooseScanMethod してもスタックを食わない`
-- `Binder.qualify: 全ノード種を qualify しても構造が保たれる`
-- `末尾再帰: 50000段の式を havingFilter してもスタックを食わない`
-
-さらに詳しい検査内容は [`development.md`](development.md) の tail call 監査を参照。
-
----
-
-## 4. 予約語に注意する
-
-`key`、`base`、`begin`、`new`、`old`、`type`、`value` は F# の予約語。
-匿名レコードのフィールド名にも使えない。
-
-衝突例と回避策は [`gotchas.md`](gotchas.md) §9.5 を参照。
-
----
-
-## 5. クロスプラットフォームにする
-
-特定の OS に依存する実装を避ける。
-
-パス操作、ファイル I/O、プロセス間排他には、`System.IO.Path`、`Environment`、`FileShare`
-などのクロスプラットフォーム API を使用する。
-OS 固有の区切り文字、コマンド、API を直接呼ばない。
-
-CI では Linux、Windows、macOS の3環境で検証する。
-
----
+OS固有の区切り文字、シェルコマンド、レジストリ、ネイティブAPIを直接呼ばない。
+Linux、Windows、macOSのCIが成功することをクロスプラットフォーム性の確認条件にする。
 
 ## 6. 型と所有権の境界を守る
 
-一覧と根拠は [`invariants.md`](invariants.md)、
-具体的な書き方は [`gotchas.md`](gotchas.md) を参照。
+不変条件の一覧と根拠は [`invariants.md`](invariants.md) を参照する。
 
 ### 異なる意味の番号を型で区別する
 
-同じ素の型でも意味が異なる番号は、単位付き型で分ける（INV-04）。
+素の型が同じでも意味が異なる番号は型またはunits of measureで区別する。
 
-- `FileNumber` と `ManifestNumber`
-- `SeqNo` と `TxnId`
+- `ManifestNumber`と`FileNumber`
+- `TxnId`と`SeqNo`
 
-型略記と単位は `Types.fs` に定義する。
-`Wal.fs` より前にコンパイルされる必要がある。
-直列化の境界だけで `uint64 x` または `LanguagePrimitives.Int64WithMeasure` に変換する。
+型略記とunits of measureは`Types.fs`に集約する。
+`ManifestNumber`は`int64<manifestNo>`、`TxnId`は`uint64<txnId>`で表す。
+`FileNumber`と`SeqNo`は名前付きの型エイリアスとして表す。
+
+直列化境界だけで素の型に変換する。
+たとえば`ManifestNumber`は`int64`、`TxnId`は`uint64`に変換する。
 
 ### 配列の所有権を明確にする
 
-保持する側は、渡された配列を複製してから保持する（INV-19）。
+保持する側は、渡された配列を複製してから保持する。
 
-- `Memtable.insert`: `Entry.takeOwnership`
-- `Transaction.put` / `remove`: `setSlot`
+- `Memtable.insert`は`Entry.takeOwnership`でキーと行を複製する。
+- `Transaction.put` / `remove`は`setSlot`でキーと行を複製する。
+- `Session.Execute(sql, parameters)` / `TryOpenReader(sql, parameters)`は、
+  パラメータ配列とBlobを複製してASTに埋め込む。
 
-読み取り専用のビューである `SstEntry` は複製しない。
-公開する行は `SqlValue.copyRow` により呼び出し側と切り離す（INV-02）。
+保持してはいけない参照ビューは所有権を持たない。
+`SstEntry`はSSTable読取り中の参照ビューとして扱う。
+公開する行は`SqlValue.copyRow`で呼び出し側と切り離す。
 
-### 状態は bool ではなく DU で表現する
+### 状態遷移を判別共用体で表す
 
-状態遷移を2つの `bool` で表現しない（INV-15）。
-状態が増えると、両方 `true` の組み合わせや判定順序への依存が生じる。
+状態を複数の`bool`で表さず、取りうる状態を判別共用体で列挙する。
 
-代わりに判別共用体を使用し、解放など副作用が1回だけ起こる遷移は状態関数内に閉じ込める。
+たとえば`RowReader`は`Reading`、`Exhausted`、`Closed`のいずれかを持つ。
+別々のフラグで終端後、Dispose後、エラー後を管理すると、二重解放や不正な遷移を防ぎにくい。
+
+状態遷移を関数に閉じ込み、副作用は遷移関数から1回だけ行う。

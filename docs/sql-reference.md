@@ -1,11 +1,11 @@
-# SQL リファレンス
+# SQLリファレンス
 
 RykDbが受け付けるSQLの文法と意味を示す。
 標準SQLとの主な相違点も併記する。
 
-実装は [`invariants.md`](invariants.md)、
-設計は [`architecture.md`](architecture.md)、
-既知の落とし穴は [`gotchas.md`](gotchas.md) を参照する。
+実装は[`invariants.md`](invariants.md)、
+設計は[`architecture.md`](architecture.md)、
+既知の落とし穴は[`gotchas.md`](gotchas.md)を参照する。
 
 ## 目次
 
@@ -65,30 +65,28 @@ ddl        ::= CREATE TABLE [IF NOT EXISTS] ident "(" table_element { "," table_
              | ANALYZE [TABLE] [ident] [SAMPLE n]
 
 transaction ::= BEGIN [TRANSACTION] | START TRANSACTION
-              | COMMIT [WORK | TRANSACTION] | END
-              | ROLLBACK [WORK | TRANSACTION]
+              | COMMIT [WORK] [TRANSACTION] | END
+              | ROLLBACK [WORK] [TRANSACTION]
 ```
 
-複数の文は `;`で区切る。
-末尾の `;`は省略できる。
-区切りなしは `SyntaxError`になる。
+複数の文は`;`で区切る。
+末尾の`;`は省略でき、区切りなしは`SyntaxError`になる。
 
-`Session.Execute` は複数文を順に実行する。
+`Session.Execute`は複数文を順に実行する。
 
-- 結果を返す文が1つだけの場合は、その文の結果を返す。
-- 結果を返す文が複数、または結果を返さない場合は、`RowsAffected`の合計を返す。
-- `SELECT`以外で `Columns`と `Rows`は空になる。
+- 結果を返す文（`SELECT` / `EXPLAIN` / `EXPLAIN ANALYZE`）が1つだけなら、その結果を返す。
+- 結果を返す文が複数、または0なら、`RowsAffected`の合計を返す。
+- 結果を返さない文では`Columns`と`Rows`が空になる。
 
-`EXPLAIN`と `EXPLAIN ANALYZE`は `SELECT`だけを受け付ける。
+`EXPLAIN`と`EXPLAIN ANALYZE`は`SELECT`だけを受け付ける。
 `EXPLAIN ANALYZE`は実行を伴うが、`SELECT`なので読み取り専用として扱う。
 
 ## 2. 字句
 
 ### コメント
 
-- `--` は行末までコメントになる。
-- `/* ... */` はブロックコメントになる。
-- ブロックコメントは入れ子にできる。
+- `--`は行末までコメントになる。
+- `/* ... */`はブロックコメントになる。入れ子にできる。
 
 ```sql
 /* 外側 /* 内側 */ 外側もコメント */
@@ -96,13 +94,12 @@ transaction ::= BEGIN [TRANSACTION] | START TRANSACTION
 
 ### 識別子
 
-通常の識別子は、先頭が文字または `_`、以降が文字・数字・ `_`で構成される。
+通常の識別子は先頭が文字または`_`、以降が文字・数字・`_`で構成される。
 
-- Unicodeの文字は識別子に使える。
-- 数字から始めることはできない。
-- テーブル名と索引名はUTF-8で128バイト以内である必要がある。
-- 識別子名の大小文字は区別しない。
-- 引用識別子は `"..."`で囲む。`""`で `"`を表現する。
+- Unicode文字を使える。数字から始めることはできない。
+- テーブル名と索引名はUTF-8で128バイト以内。
+- 大小文字は区別しない。
+- 引用識別子は`"..."`で囲む。`""`で`"`を表現する。
 
 ```sql
 SELECT "Order Id" FROM "My Table";
@@ -120,10 +117,10 @@ BEGIN   COMMIT  ROLLBACK PRIMARY KEY     UNIQUE  DEFAULT CASE    WHEN
 THEN    ELSE    END      EXISTS  IF      TRUE    FALSE
 ```
 
-予約語（`ORDER` など）を別名にするには、二重引用符の引用識別子を使う。
-`AS` を付けても予約語は識別子にならない（`SELECT 1 AS order` は `SyntaxError`）。
-予約語でない語は `AS` を付ければ別名にできる。
-`RIGHT` / `UNION` などは FROM / JOIN の表別名の位置で特別扱いされるため、`AS` が必要。
+予約語（`ORDER`など）を別名にするには引用識別子を使う。
+`AS`を付けても予約語は識別子にならない（`SELECT 1 AS order`は`SyntaxError`）。
+予約語でない語は`AS`を付けば別名にできる。
+`RIGHT` / `UNION`などはFROM / JOINの表別名の位置で特別扱いされるため、`AS`が必要。
 
 ```sql
 SELECT 1 AS right FROM t AS union;
@@ -138,20 +135,21 @@ SELECT 1 AS "order" FROM t;
 <>   !=   <=   >=   ||   =   <   >   +   -   *   /   %   ;   ,   .   (   )
 ```
 
-整数は `INTEGER`、小数点または指数部を持つ数値は `REAL`になる。
-数値の直後に識別子を続けることはできない（`0x1F` / `1_000` / `1e5x` は `SyntaxError`）。
+整数は`INTEGER`、小数点または指数部を持つ数値は`REAL`になる。
+数値の直後に識別子を続けることはできない
+（`0x1F` / `1_000` / `1e5x`は`SyntaxError`）。
 
 ```sql
 0 42 -7       -- INTEGER
 1.5 .5 1e3    -- REAL
 ```
 
-`DECIMAL`のリテラルはない。
-厳密な小数を渡す場合は、文字列リテラルを列の型へ変換する。
+`DECIMAL`リテラルはない。
+厳密な小数は文字列リテラルを列の型へ変換して渡す。
 
 ### 文字列とバイナリ
 
-文字列リテラルはシングルクォートで囲み、`'`は `''`で表す。
+文字列リテラルはシングルクォートで囲み、`'`は`''`で表す。
 
 ```sql
 'abc'
@@ -169,7 +167,7 @@ x'0a1b'
 
 ## 3. データ型
 
-| 型          | 宣言に使える名前           | 内部表現              | 表示                                   |
+| 型          | 宣言名                     | 内部表現              | 表示                                   |
 | ----------- | -------------------------- | --------------------- | -------------------------------------- |
 | `BOOLEAN`   | `BOOLEAN`、`BOOL`          | 真偽値                | `TRUE` / `FALSE`                       |
 | `INTEGER`   | `INTEGER`、`INT`、`BIGINT` | 64ビット符号付き整数  | `42`                                   |
@@ -185,33 +183,33 @@ x'0a1b'
 
 ### 型引数
 
-`DECIMAL(10, 2)`の型引数は読まれるだけで、丸めや桁数検証は行わない。
+`DECIMAL(10, 2)`の型引数は構文上読まれるだけ。
+丸めも桁数検証も行わない。
 
 ```sql
 CREATE TABLE t (v DECIMAL(3, 1));
-INSERT INTO t VALUES (12345.6789);
+INSERT INTO t VALUES (12345.6789); -- 丸めずに保持
 ```
-
-保存時に丸めることなく、値を保持する。
 
 ### 型への自動変換
 
-`INSERT`と `UPDATE`は値を列の型へ変換する。
-変換できない場合は `TypeError`になる。
+`INSERT`と`UPDATE`は値を列の型へ変換する。
+変換できない場合は`TypeError`になる。
 
-| 目標型      | 受け付ける値                                                      |
-| ----------- | ----------------------------------------------------------------- |
-| `INTEGER`   | `INTEGER`、`BOOLEAN`、小数部が0でint64範囲内の `REAL` / `DECIMAL` |
-| `REAL`      | `REAL`、`INTEGER`、`BOOLEAN`、`DECIMAL`                           |
-| `DECIMAL`   | `DECIMAL`、`INTEGER`、`REAL`、`BOOLEAN`                           |
-| `BOOLEAN`   | `BOOLEAN`、0または1の `INTEGER` / `REAL`                          |
-| `TEXT`      | すべての値                                                        |
-| `BLOB`      | `BLOB`、UTF-8へ変換できる `TEXT`                                  |
-| `DATE`      | `DATE`、`TIMESTAMP`、`yyyy-MM-dd`形式の `TEXT`                    |
-| `TIMESTAMP` | `TIMESTAMP`、`DATE`、解析できる `TEXT`                            |
-| `UUID`      | `UUID`、`Guid.TryParse`が通る `TEXT`                              |
+| 目標型      | 受け付ける値                                                     |
+| ----------- | ---------------------------------------------------------------- |
+| `INTEGER`   | `INTEGER`、`BOOLEAN`、小数部が0でint64範囲内の`REAL` / `DECIMAL` |
+| `REAL`      | `REAL`、`INTEGER`、`BOOLEAN`、`DECIMAL`                          |
+| `DECIMAL`   | `DECIMAL`、`INTEGER`、`REAL`、`BOOLEAN`                          |
+| `BOOLEAN`   | `BOOLEAN`、0または1の`INTEGER` / `REAL`                          |
+| `TEXT`      | すべての値                                                       |
+| `BLOB`      | `BLOB`、UTF-8へ変換できる`TEXT`                                  |
+| `DATE`      | `DATE`、`TIMESTAMP`、`yyyy-MM-dd`形式の`TEXT`                    |
+| `TIMESTAMP` | `TIMESTAMP`、`DATE`、解析できる`TEXT`                            |
+| `UUID`      | `UUID`、`Guid.TryParse`が通る`TEXT`                              |
 
-`DECIMAL`への変換では、`NaN`、無限大、decimal範囲外を拒否する。
+`DECIMAL`への変換では`NaN`、無限大、decimal範囲外を拒否する。
+`REAL`が`7.9e28`を超える場合も拒否する。
 
 ```sql
 CREATE TABLE t (id INTEGER PRIMARY KEY, hired DATE, uid UUID);
@@ -220,45 +218,44 @@ INSERT INTO t VALUES (1, '2024-01-15', '0f8fad5b-d9cb-469f-a165-70867728950e');
 
 ### 比較規則
 
-| 型                   | 比較規則                                                                   |
-| -------------------- | -------------------------------------------------------------------------- |
-| 数値                 | `INTEGER`と `DECIMAL`はdecimalで比較する。`REAL`同士は浮動小数点で比較する |
-| `REAL`の `NaN`       | `REAL`同士では最大値として扱う。`NaN = NaN`は真                            |
-| `TEXT`               | UTF-8バイト列の辞書順（Unicodeコードポイント順）                           |
-| `BLOB`               | バイト列の辞書順。短い方が先                                               |
-| `DATE` / `TIMESTAMP` | 相互比較可。`DATE`はUTC午前0時として扱う                                   |
-| `UUID`               | GUIDの比較規則                                                             |
-| `BOOLEAN`            | `FALSE < TRUE`                                                             |
+| 型                   | 比較規則                                                      |
+| -------------------- | ------------------------------------------------------------- |
+| 数値                 | `INTEGER`と`DECIMAL`はdecimal比較。`REAL`同士は浮動小数点比較 |
+| `REAL`の`NaN`        | `REAL`同士では最大値。`NaN = NaN`は真                         |
+| `TEXT`               | UTF-8バイト列の辞書順（Unicodeコードポイント順）              |
+| `BLOB`               | バイト列の辞書順。短い方が先                                  |
+| `DATE` / `TIMESTAMP` | 相互比較可。`DATE`はUTC午前0時として扱う                      |
+| `UUID`               | GUIDの比較規則                                                |
+| `BOOLEAN`            | `FALSE < TRUE`                                                |
 
-`INTEGER`、`REAL`、`DECIMAL`をまたぐ比較は、値がdecimalで表せる範囲にある場合はdecimalで比較する。
-範囲外または極小値はfloatで比較する。
-異なる型の組み合わせや、`NaN`と整数・decimalの比較は `TypeError`になる。
-`BOOLEAN`と `INTEGER`は比較できない。
+`INTEGER` / `REAL` / `DECIMAL`をまたぐ比較は、値がdecimalで表せる範囲ならdecimalで比較し、
+範囲外の有限値はfloatで比較する。
+異なる型の組み合わせ、`NaN`または`±Infinity`と整数・`DECIMAL`の比較は`TypeError`。
+`BOOLEAN`と`INTEGER`は比較できない。
 
 ## 4. リテラルとパラメータ
 
 ### リテラル
 
-リテラルには次の表記がある。
+| 値       | 書き方                                   |
+| -------- | ---------------------------------------- |
+| NULL     | `NULL`                                   |
+| 真偽     | `TRUE` / `FALSE`                         |
+| 整数     | `42`                                     |
+| 実数     | `1.5` `1e3`                              |
+| 文字列   | `'abc'`                                  |
+| バイナリ | `X'0A1B'`                                |
+| 日付     | `'2024-01-15'`（`DATE`列へ入れると変換） |
+| 時刻     | `'2024-01-15T10:30:00Z'`                 |
+| UUID     | `'0f8fad5b-…'`                           |
 
-| 値       | 書き方                                          |
-| -------- | ----------------------------------------------- |
-| NULL     | `NULL`                                          |
-| 真偽     | `TRUE` / `FALSE`                                |
-| 整数     | `42`                                            |
-| 実数     | `1.5` `1e3`                                     |
-| 文字列   | `'abc'`                                         |
-| バイナリ | `X'0A1B'`                                       |
-| 日付     | `'2024-01-15'`（`DATE` 列に入れると変換される） |
-| 時刻     | `'2024-01-15T10:30:00Z'`                        |
-| UUID     | `'0f8fad5b-…'`                                  |
-
-`DECIMAL`、`DATE`、`TIMESTAMP`、`UUID`の専用リテラルはない。
-文字列リテラルを列の型へ変換するか、値をパラメータで渡す。
+`DECIMAL` / `DATE` / `TIMESTAMP` / `UUID`の専用リテラルはない。
+文字列リテラルを列の型へ変換するか、パラメータで渡す。
 
 ### 位置パラメータ
 
-`?`は位置パラメータである。出現順が引数配列の添字になる。
+`?`は位置パラメータ。
+出現順が引数配列の添字になる。
 
 ```fsharp
 let sql = "SELECT id FROM people WHERE age >= ? AND name LIKE ? LIMIT ?"
@@ -271,8 +268,8 @@ session.Execute(sql, parameters)
 ```
 
 - `VALUES`、述語、`HAVING`、`LIMIT`、`OFFSET`、`LIKE`パターンなどに使える。
-- SQL文字列へ値を連結しないため、SQLインジェクションを防ぐ。
-- 個数が一致しない場合と `SqlValue.Unloaded`は `TypeError`になる。
+- 値をSQL文字列へ連結しないため、SQLインジェクションを防ぐ。
+- 個数不一致、`SqlValue.Unloaded`、nullの`TEXT` / `BLOB`、null配列は`TypeError`。
 - 名前付きパラメータは未対応。
 - `EXPLAIN`でも定数パラメータを計画に使える。
 
@@ -281,10 +278,10 @@ session.Execute(sql, parameters)
 文字数はUnicodeコードポイント単位で数える。
 
 - `LENGTH`はコードポイント数を返す。
-- `LIKE`の `_`はコードポイント1個に一致する。
+- `LIKE`の`_`はコードポイント1個に一致する。
 - `ESCAPE`文字はコードポイント1個で指定する。
 
-サロゲートペアは1文字として数える。結合文字は別々のコードポイントとして数える。
+サロゲートペアは1文字、結合文字は別々のコードポイントとして数える。
 
 ## 5. 識別子と名前解決
 
@@ -295,11 +292,12 @@ SELECT people.id FROM people;
 SELECT "Order Id" FROM "My Table";
 ```
 
-- 修飾なしの列名は `FROM`に現れるテーブルの順に解決する。
-- 結合で同名の列が複数ある場合は修飾が必要になる。
+- 修飾なしの列名は`FROM`に現れるテーブルの順に解決する。
+- 同名の列が複数ある場合は修飾が必要。
 - 別名を付けた場合は別名で修飾する（実名では解決しない）。
-- 名前の比較は大文字小文字を区別しない。
-- 重複したテーブル名・別名は大小文字違いでも `NameError` になる（同じテーブルの自己結合には別名が必要）。
+- 名前の比較は大小文字を区別しない。
+- 重複したテーブル名・別名は大小文字違いでも`NameError`
+  （同じテーブルの自己結合には別名が必要）。
 
 ## 6. 式
 
@@ -307,23 +305,23 @@ SELECT "Order Id" FROM "My Table";
 
 優先順位が高いものから示す。
 
-| 優先順位 | 演算子                                                                                            | 意味                                         |
-| -------: | ------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-|        1 | `.`                                                                                               | 修飾                                         |
-|        2 | `()`                                                                                              | 関数呼び出し・グループ化                     |
-|        3 | `-` `+`                                                                                           | 単項符号（`+x` はそのまま、`-x` は符号反転） |
-|        4 | `*` `/` `%`                                                                                       | 乗除算                                       |
-|        5 | `+` `-` `\|\|`                                                                                    | 加減算・文字列連結                           |
-|        6 | `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS [NOT] NULL`, `[NOT] IN`, `[NOT] BETWEEN`, `[NOT] LIKE` | 述語                                         |
-|        7 | `NOT`                                                                                             | 論理否定                                     |
-|        8 | `AND`                                                                                             | 論理積                                       |
-|        9 | `OR`                                                                                              | 論理和                                       |
+| 優先順位 | 演算子                                                                                            | 意味                                       |
+| -------: | ------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+|        1 | `.`                                                                                               | 修飾                                       |
+|        2 | `()`                                                                                              | 関数呼び出し・グループ化                   |
+|        3 | `-` `+`                                                                                           | 単項符号（`+x`はそのまま、`-x`は符号反転） |
+|        4 | `*` `/` `%`                                                                                       | 乗除算                                     |
+|        5 | `+` `-` `\|\|`                                                                                    | 加減算・文字列連結                         |
+|        6 | `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IS [NOT] NULL`, `[NOT] IN`, `[NOT] BETWEEN`, `[NOT] LIKE` | 述語                                       |
+|        7 | `NOT`                                                                                             | 論理否定                                   |
+|        8 | `AND`                                                                                             | 論理積                                     |
+|        9 | `OR`                                                                                              | 論理和                                     |
 
 算術演算と文字列連結は左結合する。
 
 ### 6.2 3値論理
 
-述語の結果は `TRUE`、`FALSE`、`UNKNOWN`のいずれかになる。
+述語の結果は`TRUE` / `FALSE` / `UNKNOWN`のいずれかになる。
 
 | 式                                        | 結果      |
 | ----------------------------------------- | --------- |
@@ -334,26 +332,27 @@ SELECT "Order Id" FROM "My Table";
 | `NOT NULL`                                | `UNKNOWN` |
 | `x IS NULL`、`x IS NOT NULL`              | 常に真偽  |
 
-`WHERE`と `HAVING`では `UNKNOWN`を偽として扱う。
-算術、`ABS`、`CASE`では `NULL`が伝播する。
+`WHERE`と`HAVING`では`UNKNOWN`を偽として扱う。
+算術と`ABS`では`NULL`が伝播する。
+`CASE`の条件も3値論理で判定し、`NULL` / `UNKNOWN`は偽として扱う。
 
 ### 6.3 算術
 
-| 式              | 結果                            |
-| --------------- | ------------------------------- |
-| `1 + 2`         | `3`                             |
-| `10 / 4`        | `2`。整数同士の除算は切り捨てる |
-| `10 % 4`        | `2`                             |
-| `1 + NULL`      | `NULL`                          |
-| `1 / 0`         | `0 での除算`エラー              |
-| `1.5 + 1`       | `REAL`                          |
-| `'a' \|\| 'b'`  | `'ab'`                          |
-| `'a' \|\| NULL` | `NULL`                          |
+| 式              | 結果                          |
+| --------------- | ----------------------------- |
+| `1 + 2`         | `3`                           |
+| `10 / 4`        | `2`。整数同士の除算は切り捨て |
+| `10 % 4`        | `2`                           |
+| `1 + NULL`      | `NULL`                        |
+| `1 / 0`         | `0 での除算`エラー            |
+| `1.5 + 1`       | `REAL`                        |
+| `'a' \|\| 'b'`  | `'ab'`                        |
+| `'a' \|\| NULL` | `NULL`                        |
 
-計算に `REAL`が含まれれば `REAL`になる。
-`INTEGER`同士は `INTEGER`、`DECIMAL`同士は `DECIMAL`、`INTEGER`と `DECIMAL`の混合は `DECIMAL`になる。
-片方が `NULL`なら結果も `NULL`になる。
-実数除算には `10 / 4.0`のように小数を使う。
+`REAL`が含まれれば結果は`REAL`。
+`INTEGER`同士は`INTEGER`、`DECIMAL`同士は`DECIMAL`、混合は`DECIMAL`。
+片方が`NULL`なら結果も`NULL`。
+実数除算には`10 / 4.0`のように小数を使う。
 
 ### 6.4 述語
 
@@ -375,7 +374,7 @@ name NOT LIKE 'a%'
 `BETWEEN`は両端を含む。
 `IN`には式のリストまたはサブクエリを指定できる。
 
-`LIKE`は次のワイルドカードを使う。
+`LIKE`のワイルドカードは次のとおり。
 
 | 記号 | 意味            |
 | ---- | --------------- |
@@ -388,28 +387,27 @@ name NOT LIKE 'a%'
 name LIKE 'a!%' ESCAPE '!'
 ```
 
-`!%`の `!`をエスケープとして解釈し、末尾の `%`をリテラルとして扱う。
+`!%`の`!`をエスケープとして解釈し、末尾の`%`をリテラルとして扱う。
 
-- パターン末尾にエスケープ文字だけが残る場合は `TypeError`になる。
-  定数パターンの `ESCAPE` 検証とコンパイルは計画時に行うため、対象が0行でもエラーになる。
-- `ILIKE`や既定の `\`エスケープはない。
-- `NULL`に対する `LIKE`の結果は `NULL`になる。
+- パターン末尾にエスケープ文字だけが残る場合は`TypeError`。
+  定数パターンの検証とコンパイルは計画時に行うため、対象が0行でもエラーになる。
+- `ILIKE`や既定の`\`エスケープはない。
+- `NULL`に対する`LIKE`の結果は`NULL`。
 
-`IS TRUE`、`IS FALSE`、`IS UNKNOWN`は、`WHERE`と同じ規則で真偽を判定する。
-`BOOLEAN`はそのまま、`INTEGER`は`0`が`FALSE`・非`0`が`TRUE`、
-それ以外の型は`UNKNOWN`として扱う。
-`NOT`、`AND`、`OR`、`CASE WHEN`も同じ規則を使う。
+`IS TRUE` / `IS FALSE` / `IS UNKNOWN`は`WHERE`と同じ規則で真偽を判定する。
+`BOOLEAN`はそのまま、`INTEGER`は`0`が`FALSE`・非`0`が`TRUE`、それ以外は`UNKNOWN`。
+`NOT` / `AND` / `OR` / `CASE WHEN`も同じ規則を使う。
 
 ### 6.5 集約関数
 
-| 関数       | 戻り値                 | 空のグループ | `NULL`   |
-| ---------- | ---------------------- | ------------ | -------- |
-| `COUNT(*)` | `INTEGER`              | `0`          | 数える   |
-| `COUNT(x)` | `INTEGER`              | `0`          | 数えない |
-| `SUM(x)`   | `DECIMAL`または `REAL` | `NULL`       | 無視     |
-| `AVG(x)`   | 常に `REAL`            | `NULL`       | 無視     |
-| `MIN(x)`   | 入力と同じ型           | `NULL`       | 無視     |
-| `MAX(x)`   | 入力と同じ型           | `NULL`       | 無視     |
+| 関数       | 戻り値                | 空のグループ | `NULL`   |
+| ---------- | --------------------- | ------------ | -------- |
+| `COUNT(*)` | `INTEGER`             | `0`          | 数える   |
+| `COUNT(x)` | `INTEGER`             | `0`          | 数えない |
+| `SUM(x)`   | `DECIMAL`または`REAL` | `NULL`       | 無視     |
+| `AVG(x)`   | 常に`REAL`            | `NULL`       | 無視     |
+| `MIN(x)`   | 入力と同じ型          | `NULL`       | 無視     |
+| `MAX(x)`   | 入力と同じ型          | `NULL`       | 無視     |
 
 ```sql
 SELECT dept_id,
@@ -424,37 +422,37 @@ HAVING COUNT(*) > 1
 ORDER BY dept_id;
 ```
 
-- `GROUP BY`を省略した集約は、表全体を1グループとして計算する。
-- `FROM`がない集約は1行を入力として計算する。
-- `SUM`と `AVG`に数値以外を渡すと `TypeError`になる。
-- 集約引数には `DISTINCT`を指定できる。
-- `*` を使えるのは `COUNT(*)` だけ。
-  `MIN(*)` / `SUM(*)` / `COUNT(t.*)` は `SyntaxError` になる。
-- 集約と `GROUP BY`を使うクエリでは `SELECT *`を使えない。
-- 集約も `GROUP BY`もない `HAVING`は構文エラーになる。
-- 集約呼び出しは `WHERE` / `JOIN ... ON` / `GROUP BY` / `UPDATE` の `SET` に書けない。
-  行が 1行も無くても計画時に `NameError` になる。
-- 集約後の `SELECT` / `HAVING` / `ORDER BY` の参照は、識別子の大小文字を区別しない。
-  リテラルは型で区別する（`1` と `1e0` は別の式）。
+- `GROUP BY`を省略した集約は表全体を1グループとして計算する。
+  `FROM`がない集約は1行を入力とする。
+- `SUM`と`AVG`に数値以外を渡すと`TypeError`。
+- 集約引数には`DISTINCT`を指定できる。
+- `*`を使えるのは`COUNT(*)`だけ。
+  `MIN(*)` / `SUM(*)` / `COUNT(t.*)`は`SyntaxError`。
+- 集約と`GROUP BY`を使うクエリでは`SELECT *`を使えない。
+  集約も`GROUP BY`もない`HAVING`は構文エラー。
+- 集約呼び出しは`WHERE` / `JOIN ... ON` / `GROUP BY` / `UPDATE`の`SET`に書けない。
+  行が0行でも計画時に`NameError`。
+- 集約後の`SELECT` / `HAVING` / `ORDER BY`の参照は識別子の大小文字を区別しない。
+  リテラルは型で区別する（`1`と`1e0`は別の式）。
 
 ### 6.6 スカラー関数
 
 関数名の大小文字は区別しない。
 
-| 関数                  |  引数 | 戻り値              | `NULL`                 |
-| --------------------- | ----: | ------------------- | ---------------------- |
-| `UPPER(x)`            |     1 | `TEXT`              | `NULL`                 |
-| `LOWER(x)`            |     1 | `TEXT`              | `NULL`                 |
-| `TRIM(x)`             |     1 | `TEXT`              | `NULL`                 |
-| `LENGTH(x)`           |     1 | `INTEGER`           | `NULL`                 |
-| `ABS(x)`              |     1 | 入力と同じ数値型    | `NULL`                 |
-| `ROUND(x)`            |     1 | 入力と同じ数値型    | `NULL`                 |
-| `COALESCE(a, b, ...)` | 1以上 | 最初の非 `NULL`の型 | 全て `NULL`なら `NULL` |
-| `CAST(x AS type)`     |     1 | 変換後の型          | `NULL`                 |
+| 関数                  |  引数 | 戻り値             | `NULL`                 |
+| --------------------- | ----: | ------------------ | ---------------------- |
+| `UPPER(x)`            |     1 | `TEXT`             | `NULL`                 |
+| `LOWER(x)`            |     1 | `TEXT`             | `NULL`                 |
+| `TRIM(x)`             |     1 | `TEXT`             | `NULL`                 |
+| `LENGTH(x)`           |     1 | `INTEGER`          | `NULL`                 |
+| `ABS(x)`              |     1 | 入力と同じ数値型   | `NULL`                 |
+| `ROUND(x)`            |     1 | 入力と同じ数値型   | `NULL`                 |
+| `COALESCE(a, b, ...)` | 1以上 | 最初の非`NULL`の型 | すべて`NULL`なら`NULL` |
+| `CAST(x AS type)`     |     1 | 変換後の型         | `NULL`                 |
 
 `CAST`は型引数を無視して変換する。
 `TEXT`から数値・真偽値への変換もできる。
-`COALESCE`は最初の非 `NULL`が見つかった時点で残りの引数を評価しない（`CASE`と等価）。
+`COALESCE`は最初の非`NULL`が見つかった時点で残りの引数を評価しない（`CASE`と等価）。
 
 ```sql
 CAST('42' AS INTEGER)
@@ -462,8 +460,8 @@ CAST('TRUE' AS BOOLEAN)
 CAST(3.14 AS TEXT)
 ```
 
-未知の関数、引数不足、引数過多はエラーになる。
-空の引数リストは構文エラーになる。
+未知の関数、引数不足、引数過多はエラー。
+空の引数リストは構文エラー。
 
 ### 6.7 CASE式
 
@@ -475,8 +473,9 @@ CASE
 END
 ```
 
-条件は上から順に評価し、最初に真となった `THEN`を返す。
-`ELSE`を省略し、真となる条件がない場合は `NULL`になる。
+条件を上から順に評価し、最初に真となった`THEN`を返す。
+`ELSE`を省略し、真となる条件がない場合は`NULL`。
+条件が`NULL` / `UNKNOWN`のときは次の分岐へ進む。
 
 ```sql
 CASE WHEN age > 30 THEN 'senior'
@@ -485,6 +484,7 @@ CASE WHEN age > 30 THEN 'senior'
 END
 ```
 
+単純`CASE`（`CASE 式 WHEN 値 THEN ...`）は未対応で`SyntaxError`。
 式とサブクエリの入れ子には深さ制限を設けない。
 
 ## 7. SELECT
@@ -506,14 +506,14 @@ FROM table_ref [ [AS] alias ]
 
 `FROM`は省略できる。
 `SELECT 1`は1行1列を返し、列名は式の表示文字列になる。
-`FROM`がないクエリでは `*`と `t.*`は使えない。
+`FROM`がないクエリでは`*`と`t.*`を使えない。
 
-`ALL`は既定と同じで、重複を残す（`DISTINCT`の逆）。
-`ALL`は予約語ではないが、`SELECT`直後の `ALL`はこの綴りとして消費される
-（`ALL`という列名は `"ALL"`で参照する）。
-`DISTINCT` と `ALL` は同時に書けない（`SELECT DISTINCT ALL` は `SyntaxError`）。
+`ALL`は既定と同じく重複を残す。
+`ALL`は予約語ではないが、`SELECT`直後ではこの綴りとして消費される
+（`ALL`という列名は`"ALL"`で参照する）。
+`DISTINCT`と`ALL`は同時に書けない（`SELECT DISTINCT ALL`は`SyntaxError`）。
 
-`GROUP BY`の整数リテラルは序数ではなく定数式になる（`GROUP BY 1`は全行を1グループにする）。
+`GROUP BY`の整数リテラルは序数ではなく定数式（`GROUP BY 1`は全行を1グループ）。
 序数を使えるのは`ORDER BY`だけ。
 
 `JOIN`は次の形式を受け付ける。
@@ -526,20 +526,17 @@ LEFT OUTER JOIN table ON expr
 ```
 
 `ON`は省略できない。
-`RIGHT`、`FULL`、`CROSS`、`NATURAL`、`USING`、`LATERAL`、カンマ結合は未対応で、
-いずれも明示的な`SyntaxError`になる
-（`AS`を付ければ同じ語を別名として使える）。
+`RIGHT` / `FULL` / `CROSS` / `NATURAL` / `USING` / `LATERAL`、カンマ結合は未対応で、
+いずれも明示的な`SyntaxError`（`AS`を付ければ同じ語を別名として使える）。
 
 ### 7.2 評価順
-
-実行順は概ね次のとおり。
 
 ```text
 FROM → JOIN → WHERE → GROUP BY → 集約 → HAVING → ORDER BY
 → 射影 → DISTINCT → LIMIT / OFFSET
 ```
 
-`OFFSET`の後に `LIMIT`を適用する。
+`OFFSET`の後に`LIMIT`を適用する。
 
 ### 7.3 結果の列名
 
@@ -551,16 +548,16 @@ FROM → JOIN → WHERE → GROUP BY → 集約 → HAVING → ORDER BY
 | `SELECT *`       | 各列名       |
 | `SELECT t.*`     | 修飾付き列名 |
 
-クライアントで列名を参照する場合は `AS`を付ける。
+クライアントで列名を参照する場合は`AS`を付ける。
 
-`ORDER BY`、`GROUP BY`、`HAVING`では `SELECT`項目の別名を参照できる。
+`ORDER BY` / `GROUP BY` / `HAVING`では`SELECT`項目の別名を参照できる。
 入力に同名の列がある場合は列が優先される。
-入力で曖昧な名前（複数のテーブルに同名の列）は列として解決できないため、別名が優先される。
-`SELECT` の別名が重複した場合（`SELECT a AS x, b AS x`）はエラーにせず、後ろの項目の別名を優先する。
+入力で曖昧な名前（複数テーブルに同名の列）は列として解決できないため、別名が優先される。
+別名が重複した場合（`SELECT a AS x, b AS x`）はエラーにせず、後ろの項目を優先する。
 
 ### 7.4 索引と走査
 
-`WHERE`の列比較が索引に使える場合は、実行計画で索引走査を選ぶ。
+`WHERE`の列比較が索引に使える場合は索引走査を選ぶ。
 
 | 条件                                             | 走査                                   |
 | ------------------------------------------------ | -------------------------------------- |
@@ -571,7 +568,7 @@ FROM → JOIN → WHERE → GROUP BY → 集約 → HAVING → ORDER BY
 | 単一主キー列の下限を含む範囲                     | `RangeScan`                            |
 | 使用可能な条件がない                             | `SeqScan`                              |
 
-複合索引では、先頭列から順に条件が必要になる。
+複合索引では先頭列から順に条件が必要になる。
 
 ```sql
 CREATE INDEX ix_pair ON t (a, b);
@@ -583,22 +580,22 @@ SELECT * FROM t WHERE a = 1;           -- IndexLookup
 SELECT * FROM t WHERE a = 1 AND b = 2; -- IndexLookup
 ```
 
-走査方法に使う等値・範囲は、列の宣言型と定数の型が一致する場合だけ選ぶ。
-型が異なる述語は `SeqScan` で評価する（評価自体は数値同士や `DATE` / `TIMESTAMP` 間でも可能）。
+走査に使う等値・範囲は列の宣言型と定数の型が一致する場合だけ選ぶ。
+型が異なる述語は`SeqScan`で評価する
+（評価自体は数値同士や`DATE` / `TIMESTAMP`間でも可能）。
 
-範囲走査には下限が必要で、`<`、`<=`だけでは索引を使わない。
-`LIKE 'prefix%'`は末尾の `%`だけで `_`を含まない場合に範囲へ変換する。
+範囲走査には下限が必要。
+`<` / `<=`だけでは索引を使わない。
+`LIKE 'prefix%'`は末尾の`%`だけで`_`を含まない場合に範囲へ変換する。
 
-`UPDATE` / `DELETE`の`WHERE`も同じ規則で候補行の走査を選ぶ。
+`UPDATE` / `DELETE`の`WHERE`も同じ規則で候補行を選ぶ。
 走査は候補の十分条件にだけ使い、行の可否は`WHERE`の再評価で決まる
 （範囲の閉区間など、候補が広めでも結果は変わらない）。
 
-索引エントリの値は空で、キーは索引列と主キーから復元する。
-被覆していない列は主キーlookupで取得する。
+索引エントリの値は空。
+キーは索引列と主キーから復元し、被覆していない列は主キーlookupで取得する。
 
 ### 7.5 結合
-
-結合アルゴリズムは次の規則で選ぶ。
 
 | 条件                                                 | アルゴリズム      |
 | ---------------------------------------------------- | ----------------- |
@@ -611,37 +608,36 @@ SELECT * FROM t WHERE a = 1 AND b = 2; -- IndexLookup
 再構成できない場合はINLにしない。
 
 等値キーは列の型が一致する場合だけ使う。
-型が異なる場合はNested Loopになる。
+比較できない型の等値（`INTEGER` = `TEXT`など）は計画時に`TypeError`。
+比較可能な型違い（数値同士など）はNested Loopになる。
 
 等値キー以外のON句（residual）は、結合キーが一致した候補ペアにだけ評価する。
-そのため、静的には型が決まらない比較（演算結果どうしの比較など）の型エラーは、
-候補ペアが1つも無ければ報告せず0行になる。
-列参照どうしの比較など型が静的に決まる比較は、行の有無に関係なく計画時に`TypeError`になる。
+そのため静的には型が決まらない比較（演算結果どうしなど）の型エラーは、候補ペアが0組なら報告せず0行になる。
+列参照どうしの比較など型が静的に決まる比較は、行の有無に関係なく計画時に`TypeError`。
 
-`NULL`は `=`で一致しない。
-`LEFT JOIN`では一致しない左行へ `NULL`を補う。
+`NULL`は`=`で一致しない。
+`LEFT JOIN`では一致しない左行へ`NULL`を補う。
 
-ハッシュ結合は、`INNER JOIN`では推定行数の小さい側をbuildする（`EXPLAIN`では`HashJoin(left)`と表示する）。
+ハッシュ結合は`INNER JOIN`では推定行数の小さい側をbuildする（`EXPLAIN`では`HashJoin(left)`と表示）。
 `LEFT JOIN`は常に右をbuildする。
 
 結合順はSelinger DP（左深）で決める。
-
-1. 中間結果の推定行数が小さい候補を優先する
-2. 同点なら `FROM`で先に書かれたテーブルを優先する
+コストはbuild行数 + probe行数 + 新しい行数 + build行数×0.1 + スピルペナルティ。
+同点なら`FROM`で先に書かれたテーブルを優先し、同じ出力順の状態は最大8個残す。
+DPが使えない場合は貪欲法に落とす。
 
 `LEFT JOIN`を境界にINNER区間だけを並べ替える。
-ただし`LEFT JOIN`より後ろに書いたINNERでも、ONの参照がそれより前の表だけで
-閉じているものは`LEFT JOIN`の前へ繰り上げる（結果は変わらない）。
-`LEFT JOIN`が無い問い合わせでは、`FROM`の先頭テーブルもDPで選ぶ。
-このときON述語は、参照先が揃った結合へ昇格して評価する。
-`ANALYZE` の統計があれば行数・列NDV・NULL率・ヒストグラムを使う。
-統計が無い場合は結合述語1本ごとに選択性を1/10と見積もり、
-述語で繋がらない候補は直積として見積もる。
-結合順の見積りも、実行時と同じ条件でアルゴリズムを選ぶ。
-型が違う等値は結合キーにせず（入れ子ループ）、右が走査でない INL と、
-左が走査でないマージ結合は候補にしない。
+ただし`LEFT JOIN`より後ろに書いたINNERでも、ONの参照がそれより前の表だけで閉じているものは
+`LEFT JOIN`の前へ繰り上げる（結果は変わらない）。
+`LEFT JOIN`が無いクエリでは`FROM`の先頭テーブルもDPで選ぶ。
+このときON述語は参照先が揃った結合へ昇格して評価する。
 
-`SELECT *`の列順は結合順を並べ替えても、`FROM`に書いた論理順を維持する。
+`ANALYZE`の統計があれば行数・列NDV・NULL率・ヒストグラムを使う。
+統計が無い場合は結合述語1本ごとに選択性を1/10と見積もり、述語で繋がらない候補は直積として見積もる。
+結合順の見積りも実行時と同じ条件でアルゴリズムを選ぶ。
+型が違う等値は結合キーにせず（入れ子ループ）、右が走査でないINLと、左が走査でないマージ結合は候補にしない。
+
+`SELECT *`の列順は結合順を並べ替えても`FROM`に書いた論理順を維持する。
 
 ```sql
 SELECT p.id, p.name, d.dname
@@ -659,19 +655,18 @@ LEFT JOIN depts d ON p.dept_id = d.id;
 ソートは外部マージソートを使う。
 既定の管理メモリ64MiBを超える入力は一時ファイルへ退避する。
 
-- `NULL`は `ASC`で先頭、`DESC`で末尾になる。
-- `NULLS FIRST`、`NULLS LAST`は未対応。
+- `NULL`は`ASC`で先頭、`DESC`で末尾。
+  `NULLS FIRST` / `NULLS LAST`は未対応。
 - 同値行の順序は保証しない。
 - 列参照、式、序数（1始まり）を指定できる。
-  序数として扱うのは **1以上の整数リテラル**だけ（`ORDER BY 2`）。
-  `ORDER BY 0` は範囲外エラー、`ORDER BY -1` / `ORDER BY 1.0` は序数ではなく定数式
-  （全行同値なので並び替えは起きない）。
-- 列参照の修飾子は実際のテーブル名・別名に一致する必要がある。
-  存在しない修飾付きの列（`ORDER BY u.v` で `u` はあるが `u.v` が無い）を、
-  裸の名前（別テーブルの `v`）に落として解決しない。
-- 比較できない型（`INTEGER`と`TEXT`、非有限`REAL`と他型など）が同じキーに混ざると`TypeError`になる。
-- 集約クエリ（`GROUP BY` / 集約関数）の`ORDER BY`では、`GROUP BY`の式と集約呼び出しを参照できる。
+  序数として扱うのは1以上の整数リテラルだけ（`ORDER BY 2`）。
+  `ORDER BY 0`は範囲外エラー、`ORDER BY -1` / `ORDER BY 1.0`は定数式（全行同値で並び替えは起きない）。
+- 列参照の修飾子は実際のテーブル名・別名に一致させる。
+  存在しない修飾付きの列（`ORDER BY u.v`で`u`はあるが`u.v`が無い）を裸の名前に落として解決しない。
+- 比較できない型（`INTEGER`と`TEXT`、非有限`REAL`と他型など）が同じキーに混ざると`TypeError`。
+- 集約クエリ（`GROUP BY` / 集約関数）の`ORDER BY`では`GROUP BY`の式と集約呼び出しを参照できる。
   集約の別名・序数（集約の選択項目を指すもの）も同じ規則で解決する。
+  集約していない列を書くと`NameError`。
 
 ```sql
 SELECT dept_id, COUNT(*) FROM people GROUP BY dept_id ORDER BY COUNT(*) DESC;
@@ -679,19 +674,17 @@ SELECT dept_id, COUNT(*) AS c FROM people GROUP BY dept_id ORDER BY c;
 SELECT age / 10, COUNT(*) FROM people GROUP BY age / 10 ORDER BY age / 10;
 ```
 
-集約していない列を`ORDER BY`に書くと`NameError`になる。
-
-主キー順に走査する単一テーブル（集約・`DISTINCT`・`JOIN`なし）で、
-`ORDER BY`の先頭が主キー全列を定義順・昇順に並べる場合はソートを省略する。
+主キー順に走査する単一テーブル（集約・`DISTINCT`・`JOIN`なし）で、すべての`ORDER BY`キーが列参照であり、
+キー数が主キー列数以上、先頭が主キー全列を定義順・昇順に並べる場合はソートを省略する。
 
 ### 7.7 LIMITとOFFSET
 
-- 値は0以上の定数式である必要がある。
-- リテラル、パラメータ、定数式を受け付ける。
-  整数として評価される必要があり、`LIMIT 1.0` のような REAL / DECIMAL はエラーになる。
-- 負数、列参照、範囲外の値はエラーになる。
+- 値は0以上の定数式。
+  リテラル、パラメータ、定数式を受け付ける。
+  整数として評価され、`LIMIT 1.0`のような`REAL` / `DECIMAL`はエラー。
+- 負数、列参照、範囲外の値はエラー。
 - `OFFSET`単独、`LIMIT`単独を指定できる。
-- `OFFSET`を先に、次に `LIMIT`を適用する。
+  `OFFSET`を先に、次に`LIMIT`を適用する。
 - `LIMIT 0`はスキャンを実行せず0行を返す。
 
 ```sql
@@ -699,19 +692,18 @@ SELECT id FROM people ORDER BY id LIMIT 2;
 SELECT id FROM people ORDER BY id LIMIT 2 OFFSET 1;
 ```
 
-単純な全走査では `OFFSET + LIMIT`をストレージへ渡せる。
-`WHERE`、`GROUP BY`、`DISTINCT`、結合がある場合はヒントを使わない。
+単純な全走査では`OFFSET + LIMIT`をストレージへ渡せる。
+`WHERE` / `GROUP BY` / `DISTINCT` / 結合、または`ORDER BY`がソートを必要とする場合はヒントを使わない
+（主キー順でソートを省略した場合は渡る）。
 
 ### 7.8 サブクエリ
 
-式には次のサブクエリを使える。
-
-| 形                        | 結果                                      |
-| ------------------------- | ----------------------------------------- |
-| `(SELECT ...)`            | スカラー値。0行は `NULL`、2行以上はエラー |
-| `x IN (SELECT ...)`       | 1列の値を含むか判定                       |
-| `EXISTS (SELECT ...)`     | 1行以上なら `TRUE`                        |
-| `NOT EXISTS (SELECT ...)` | 1行もなければ `TRUE`                      |
+| 形                        | 結果                                     |
+| ------------------------- | ---------------------------------------- |
+| `(SELECT ...)`            | スカラー値。0行は`NULL`、2行以上はエラー |
+| `x IN (SELECT ...)`       | 1列の値を含むか判定                      |
+| `EXISTS (SELECT ...)`     | 1行以上なら`TRUE`                        |
+| `NOT EXISTS (SELECT ...)` | 1行もなければ`TRUE`                      |
 
 ```sql
 SELECT id, (SELECT MAX(v) FROM t) AS mx FROM t;
@@ -725,32 +717,34 @@ SELECT id FROM t WHERE EXISTS (
 
 サブクエリは相関、または非相関にできる。
 
-- 非相関サブクエリは外側のクエリの前に1回だけ計算して使い回す。
+- 非相関サブクエリは出現ごとに計画時に評価する。
+  値の使い回しは同一文の非相関`IN`の`ValueSet`だけ。
 - 相関サブクエリは外側の行ごとに計算する。
-- 内側のスコープで解決できない列だけ、外側へフォールバックする。
-- サブクエリの列数が1ではない場合は `TypeError`になる。
+- 内側で解決できない列だけ外側へフォールバックする。
+  内側に同じ修飾子のテーブルがあれば、列が無くても外側へフォールバックしない。
+- 1列制約はスカラーと`IN`のみ。`EXISTS`は列数自由。
 
 相関サブクエリは次の場所で使える。
 
 - `WHERE`
-- `JOIN`の `ON`
-- 集約を使わない `SELECT`項目
+- `JOIN`の`ON`
+- 集約を使わない`SELECT`項目
 - `ORDER BY`
-- `UPDATE`の `SET`
-- `UPDATE`と `DELETE`の `WHERE`
+- `UPDATE`の`SET`
+- `UPDATE`と`DELETE`の`WHERE`
 
-`GROUP BY`または集約関数を使うクエリの `SELECT`・`HAVING`・`ORDER BY`、`LIMIT`・`OFFSET`、
+`GROUP BY`または集約関数を使うクエリの`SELECT` / `HAVING` / `ORDER BY`、`LIMIT` / `OFFSET`、
 派生テーブルでは相関サブクエリを使えない。
-`GROUP BY` の式そのものにも相関サブクエリは使えない（`SyntaxError`）。
-非相関の `IN (SELECT ...)` は `GROUP BY` の式にも書ける。
-`SELECT`・`HAVING`・`ORDER BY` と `GROUP BY` に同じ構文で書いたサブクエリは同じグループキーになる。
+`GROUP BY`の式そのものにも相関サブクエリは使えない（`SyntaxError`）。
+非相関の`IN (SELECT ...)`は`GROUP BY`の式にも書ける。
+`SELECT` / `HAVING` / `ORDER BY`と`GROUP BY`に同じ構文で書いたサブクエリは同じグループキーになる。
 
 サブクエリの入れ子には深さ制限を設けない。
 
 ### 7.9 派生テーブル
 
-`FROM`と `JOIN`にはサブクエリを使える。
-別名は必須である。
+`FROM`と`JOIN`にはサブクエリを使える。
+別名は必須。
 
 ```sql
 SELECT x.id, x.v
@@ -761,11 +755,11 @@ SELECT t.id, d.w
 FROM t JOIN (SELECT id, w FROM u) AS d ON d.id = t.id;
 ```
 
-派生テーブルの列名は内側の射影から決まる。
+派生テーブルの列名は内側の射影の参照名（修飾付き列参照は修飾子を落とした名前）。
 別名を付けない式の列名は式の表示名になる。
 派生テーブルの別名は参照名として扱い、実表名とは独立する
 （実表に別名を付ければ、同じ名前の派生と同時に使える）。
-列別名リスト `AS x(a, b)`、相関派生テーブル、カンマ結合は未対応。
+列別名リスト`AS x(a, b)`、相関派生テーブル、カンマ結合は未対応。
 
 ### 7.10 EXPLAIN
 
@@ -774,7 +768,7 @@ EXPLAIN SELECT id FROM t WHERE id = 2;
 ```
 
 実行計画を表示する。
-クエリ本体は実行しない。
+クエリ本体は実行しないが、非相関サブクエリは計画時に評価され、エラーも伝播する。
 
 ```text
 plan
@@ -785,28 +779,28 @@ plan
 
 `PkLookup`が吸収した等値述語は`Filter`に残らない。
 
-`ANALYZE`の統計がある場合、各ノードの行末に推定行数`rows=`が付く。
-結合ノードには等値結合の選択性`sel=`も付く。
-統計が無いとき、`rows=`と`sel=`は表示しない。
+カタログに1つでも`ANALYZE`の統計があれば、各ノードの行末に推定行数`rows=`を付ける（未解析テーブルも対象）。
+結合ノードには等値結合の選択性`sel=`も付くが、両側に列統計がある場合だけ。
+統計が全く無いときは`rows=` / `sel=`を表示しない。
 
 ```text
   Join(INNER, HashJoin, right=u, on=(t.k = u.k)) rows=3 sel=0.3333
 ```
 
-`ANALYZE` の後にコミットした DML があるテーブルは、推定が古いことを末尾の 1行で示す。
-`ANALYZE` を実行し直すと消える。
+`ANALYZE`の後にコミットしたDMLがあるテーブルは、推定が古いことを末尾の1行で示す。
+`ANALYZE`を実行し直すと消える。
 
 ```text
   Scan(t, SeqScan) rows=3
   Stats stale: t(+2)
 ```
 
-ハッシュ結合の build 側が推定で作業メモリを超えるときは `HashJoin(spill=…KB)` になる。
+ハッシュ結合のbuild側が推定で作業メモリを超えるときは`HashJoin(spill=…KB)`になる。
 数値は作業メモリを超えた分（退避する推定バイト数）で、結合順のコストと同じ式で出す。
-小さい側（左）を build するときは `HashJoin(left)`。
+小さい側（左）をbuildするときは`HashJoin(left)`。
 
-`EXPLAIN ANALYZE` はクエリを実行し、走査と結合に実際の出力行数を `actual=` で添える。
-最後に `Execution: rows=<結果行数> elapsed=<経過時間>` の 1行を返す。
+`EXPLAIN ANALYZE`はクエリを実行し、走査と結合に実際の出力行数を`actual=`で添える。
+最後に`Execution: rows=<結果行数> elapsed=<経過時間>`の1行を返す。
 
 ```text
 plan
@@ -818,11 +812,11 @@ plan
   Execution: rows=2 elapsed=0.412ms
 ```
 
-- 実測行数は `Scan` と `Join` だけに付く（他のノードは推定 `rows=` のみ）。
-- `IndexNestedLoop` は右部分木を実行しないため、右の `Scan` に `actual=` は付かない。
-- `LIMIT` などで途中終了した場合は、実際に取り出された行数になる。
-- 結果は materialize するが返さず、件数だけを `Execution` 行に出す。
-  `SessionOptions` の結果上限は通常の `SELECT` と同じように効く。
+- 実測行数は`Scan`と`Join`だけに付く（他のノードは推定`rows=`のみ）。
+- `IndexNestedLoop`は右部分木を実行しないため、右の`Scan`に`actual=`は付かない。
+- `LIMIT`などで途中終了した場合は、実際に取り出された行数になる。
+- 結果はmaterializeするが返さず、件数だけを`Execution`行に出す。
+  `SessionOptions`の結果上限は通常の`SELECT`と同じように効く。
 
 主なノードは次のとおり。
 
@@ -849,7 +843,7 @@ SELECT ... UNION ALL SELECT ... [UNION ALL SELECT ...]
 ```
 
 全枝の列数は一致させる必要がある。
-列名は先頭の `SELECT`のものになる。
+列名は先頭の`SELECT`のもの。
 値は型変換せず連結する。
 
 ```sql
@@ -859,22 +853,21 @@ SELECT id, name FROM people WHERE age < 30
 ORDER BY id;
 ```
 
-枝ごとの `ORDER BY`と `LIMIT`は使えない。
-`UNION`、`INTERSECT`、`EXCEPT`は未対応。
+枝ごとの`ORDER BY`と`LIMIT`は使えない。
+`UNION` / `INTERSECT` / `EXCEPT`は未対応。
 
 ### 7.12 DISTINCT
 
 `DISTINCT`は射影後の行に適用する。
-`SELECT ALL`は既定（重複を残す）の明示で、`DISTINCT`と逆になる。
-等値の判定は SQL の比較に従う
-（`DECIMAL`の`1.0`と`1.00`は同じ値、`REAL`の`-0.0`と`0.0`も同じ）。
-`COUNT(DISTINCT)`と`GROUP BY`、ハッシュ結合のキーも同じ等値を使う。
+`SELECT ALL`は既定（重複を残す）の明示で、`DISTINCT`と逆。
+等値の判定はSQLの比較に従う（`DECIMAL`の`1.0`と`1.00`は同じ値、`REAL`の`-0.0`と`0.0`も同じ）。
+`COUNT(DISTINCT)` / `GROUP BY` / ハッシュ結合のキーも同じ等値を使う。
 
 ```sql
 SELECT DISTINCT dept_id, name FROM people;
 ```
 
-結果は `(dept_id, name)`の組で重複を除去する。
+結果は`(dept_id, name)`の組で重複を除去する。
 
 ## 8. INSERT
 
@@ -887,11 +880,11 @@ INSERT INTO table DEFAULT VALUES;
 ```
 
 - 列リストを省略するとテーブル定義順に値を並べる。
-- 列リストにない列には `DEFAULT`、または `NULL`を使用する。
+- 列リストにない列には`DEFAULT`、または`NULL`を入れる。
 - `VALUES`の要素には定数式とサブクエリを使える。
-- 列参照は使えない。
+  列参照は使えない。
 - 値は列の型へ変換する。
-- `NOT NULL`違反や型変換失敗は文全体を取り消す。
+  `NOT NULL`違反や型変換失敗は文全体を取り消す。
 
 ```sql
 INSERT INTO people VALUES
@@ -903,17 +896,12 @@ INSERT INTO people (name, id) VALUES ('carol', 3);
 
 ### 主キーとUNIQUE
 
-主キーの重複はエラーになる。
-複合主キーも値の組で重複を判定する。
+主キーの重複はエラー。複合主キーも値の組で判定する。
+`UNIQUE`制約と索引は重複を検査し、`NULL`を含む場合は重複とみなさない。
 
-`UNIQUE`制約と索引は重複を検査する。
-`NULL`を含む場合は重複とみなさない。
-
-複数行の更新は文全体の最終状態で一意性を検査する。
-そのため、一意値の交換は成功する。
-
-同時実行では、別々のtransactionが同じUNIQUE値を挿入すると、先にcommitした側が成功し、
-後の側は `ConflictError`になる。
+複数行の更新は文全体の最終状態で一意性を検査するため、一意値の交換は成功する。
+同時実行では、別々のtransactionが同じ`UNIQUE`値を挿入すると、
+先にcommitした側が成功し、後の側は`ConflictError`になる。
 
 ### INSERT ... SELECT
 
@@ -934,8 +922,7 @@ GROUP BY name;
 ```
 
 `INSERT INTO t SELECT * FROM t`は開始時点の行だけを複製し、無限に増殖しない。
-
-`ON CONFLICT`と `ON DUPLICATE KEY UPDATE`は未対応。
+`ON CONFLICT`と`ON DUPLICATE KEY UPDATE`は未対応。
 
 ## 9. UPDATEとDELETE
 
@@ -946,18 +933,16 @@ UPDATE table SET column = expr [, ...] [WHERE expr];
 ```
 
 - 式は更新前の行に対して評価する。
-- サブクエリと外側の列参照を使える。
+  サブクエリと外側の列参照を使える。
 - `WHERE`を省略すると全行を更新する。
-- テーブル別名は使えない。
-
-主キーの変更はできない。
+  テーブル別名は使えない。
+- 主キーの変更はできない。
+  同じ値を代入する場合は成功する。
 
 ```sql
 UPDATE people SET age = age + 1 WHERE id = 1;
 UPDATE people SET salary = salary * 1.1;
 ```
-
-主キーへ同じ値を代入する場合は成功する。
 
 索引のあるテーブルでは、更新した行の索引エントリだけを更新する
 （変わらない索引はそのまま）。
@@ -969,7 +954,7 @@ DELETE FROM table [WHERE expr];
 ```
 
 - `WHERE`を省略すると全行を削除する。
-- テーブル別名は使えない。
+  テーブル別名は使えない。
 - 対象が0行でもエラーにはならない。
 - 主キーとすべての索引へ墓標を追加する。
 
@@ -978,7 +963,7 @@ DELETE FROM people WHERE age < 18;
 DELETE FROM people;
 ```
 
-`UPDATE ... FROM`、`UPDATE ... LIMIT`、`DELETE ... USING`、`DELETE ... LIMIT`は未対応。
+`UPDATE ... FROM` / `UPDATE ... LIMIT` / `DELETE ... USING` / `DELETE ... LIMIT`は未対応。
 
 ## 10. DDL
 
@@ -1006,29 +991,30 @@ CREATE TABLE people (
 
 #### 制約
 
-| 制約          | 効果                                                      |
-| ------------- | --------------------------------------------------------- |
-| `NOT NULL`    | `NULL`の挿入を拒否する                                    |
-| `PRIMARY KEY` | 主キーを定義する。テーブルに1つだけ、各列をNOT NULLにする |
-| `UNIQUE`      | 重複を拒否する。`NULL`は重複とみなさない                  |
-| `DEFAULT`     | 値省略時に定数式を使用する                                |
-| `REFERENCES`  | 外部キーを定義する                                        |
-| `FOREIGN KEY` | 複合外部キーを定義する                                    |
+| 制約          | 効果                                                    |
+| ------------- | ------------------------------------------------------- |
+| `NOT NULL`    | `NULL`の挿入を拒否                                      |
+| `PRIMARY KEY` | 主キーを定義。テーブルに1つだけ。各列を`NOT NULL`にする |
+| `UNIQUE`      | 重複を拒否。`NULL`は重複とみなさない                    |
+| `DEFAULT`     | 値省略時に定数式を使う                                  |
+| `REFERENCES`  | 外部キーを定義                                          |
+| `FOREIGN KEY` | 複合外部キーを定義                                      |
 
 主キーは省略できない。
 列レベルとテーブルレベルの併用、複数の主キー定義は拒否する。
-列制約は任意の順序で書ける（`DEFAULT 0 NOT NULL` も `NOT NULL DEFAULT 0` も同じ）。
-`DEFAULT` に非有限の `REAL` リテラル（`1e999` / `-1e999`）は指定できない
-（既定式は表示文字列で保存するため、再オープン後に式を復元できない）。
-`CAST('NaN' AS REAL)` のような式で書けば保存できる。
+列制約は任意の順序で書ける（`DEFAULT 0 NOT NULL`も`NOT NULL DEFAULT 0`も同じ）。
 
-列名の重複、テーブルレベル制約の存在しない列、重複列はエラーになる。
-型を省略できるのは制約だけを書いた列（`name NOT NULL`）で、その場合は `TEXT` になる。
-型も制約もない列（`CREATE TABLE t (v)`）は型名が必要でエラーになる。
-同じ列に `DEFAULT` を 2回書くと `SyntaxError`。
+`DEFAULT`に非有限の`REAL`リテラル（`1e999` / `-1e999`）は指定できない。
+既定式は表示文字列で保存するため、再オープン後に式を復元できない。
+`CAST('NaN' AS REAL)`のような式なら保存できる。
 
-`IF NOT EXISTS`は`IF NOT EXISTS`の綴りだけを受理する。
-`IF EXISTS`は`SyntaxError`になる（`CREATE`と`DROP`の取り違えを防ぐ）。
+列名の重複、テーブルレベル制約の存在しない列、重複列はエラー。
+型を省略できるのは制約だけを書いた列（`name NOT NULL`）で、その場合は`TEXT`。
+型も制約もない列（`CREATE TABLE t (v)`）は型名が必要でエラー。
+同じ列に`DEFAULT`を2回書くと`SyntaxError`。
+
+`IF NOT EXISTS`はこの綴りだけを受理する。
+`IF EXISTS`は`SyntaxError`（`CREATE`と`DROP`の取り違えを防ぐ）。
 
 ```sql
 CREATE TABLE t (id INTEGER PRIMARY KEY, name NOT NULL);
@@ -1042,18 +1028,19 @@ ON table_name (column [, ...]);
 ```
 
 - 既存行を索引へ投入する。
-- 索引エントリのキーは索引列と主キー、値は空である。
-- 被覆しない列は主キーlookupで取得する。
-- `UNIQUE`は重複を検査する。`NULL`は除外する。
+- 索引エントリのキーは索引列と主キー、値は空。
+  被覆しない列は主キーlookupで取得する。
+- `UNIQUE`は重複を検査する。
+  `NULL`は除外する。
 - バックフィル中はプロセス内で排他する。
-- 明示transaction中の索引作成は拒否する。
+  明示transaction中の索引作成は拒否する。
 
 ```sql
 CREATE INDEX idx_dept ON people (dept_id);
 CREATE UNIQUE INDEX idx_email ON people (email);
 ```
 
-`__unique_`で始まる索引名はUNIQUE制約用に予約される。
+`__unique_`で始まる索引名は`UNIQUE`制約用に予約される。
 
 ### 10.3 DROP
 
@@ -1064,11 +1051,10 @@ DROP INDEX [IF EXISTS] index_name;
 
 テーブルと索引の削除は論理定義を先に外し、エントリへ順次tombstoneを追加する。
 失敗時の後始末は再オープン時に再開する。
+暗黙の`UNIQUE`索引は個別に`DROP`できない。
 
-暗黙の `UNIQUE`索引は個別に `DROP`できない。
-
-`IF EXISTS`は`IF EXISTS`の綴りだけを受理する。
-`DROP TABLE IF NOT EXISTS`は`SyntaxError`になる（削除を実行しない）。
+`IF EXISTS`はこの綴りだけを受理する。
+`DROP TABLE IF NOT EXISTS`は`SyntaxError`（削除を実行しない）。
 
 ### 10.4 ALTER TABLE
 
@@ -1081,25 +1067,24 @@ ALTER TABLE table RENAME [COLUMN] old_name TO new_name;
 #### ADD COLUMN
 
 - 列を末尾へ追加する。
-- 既存行には `DEFAULT`、または `NULL`を設定する。
-- `NOT NULL`には `DEFAULT`が必要になる。
-- 主キー、UNIQUE、外部キー制約の追加はできない。
+  既存行には`DEFAULT`、または`NULL`を設定する。
+- `NOT NULL`には`DEFAULT`が必要。
+  主キー、UNIQUE、外部キー制約の追加はできない。
 
 #### DROP COLUMN
 
 - 既存行から列を削除する。
 - 主キー列、索引列、外部キー列は削除できない。
+  子テーブルから参照されている親側の列も削除できない。
 - 削除列が索引列でない場合は索引keyspaceを書き換えない。
 
 #### RENAME COLUMN
 
-- 列名を変更する。
-- 主キー、索引、外部キーの定義へ変更を反映する。
-- 新しい名前が既存列と重複する場合はエラーになる。
+- 列名を変更し、主キー、索引、外部キーの定義へ反映する。
+- 新しい名前が既存列と重複する場合はエラー。
 
-ALTER TABLEの行変更は 1 transactionで行い、失敗時はカタログと行を巻き戻す。
+ALTER TABLEの行変更は1 transactionで行い、失敗時はカタログと行を巻き戻す。
 明示transaction中はDDLを実行できない。
-
 テーブル名の変更と列型の変更は未対応。
 
 ### 10.5 ANALYZE
@@ -1108,41 +1093,44 @@ ALTER TABLEの行変更は 1 transactionで行い、失敗時はカタログと�
 ANALYZE [TABLE] [table_name] [SAMPLE n];
 ```
 
-テーブルの行数、列ごとの異なり値数（NDV）、NULL 数、数値列の最小/最大、
-索引の prefix NDV を収集し、カタログへ保存する。
-テーブル名を省略すると全テーブルを対象にする。
+テーブルの行数、列ごとの異なり値数（NDV）、`NULL`数、数値列の最小/最大、索引のprefix NDVを収集し、
+カタログへ保存する。
+テーブル名を省略すると全テーブルが対象。
 `SAMPLE n`だけを書いてテーブル名を省略できる（全テーブルが対象）。
-`SAMPLE`の直後が整数なら節として扱うため、`sample`という名前のテーブルは
-`ANALYZE TABLE sample`か`ANALYZE "sample"`で指定する
-（`ANALYZE SAMPLE`のように整数が続かなければテーブル名のまま）。
 
-- 結合順、結合アルゴリズム、走査基数、Filter 選択性の見積りに使う。
-- 結果は `table` / `rows` / `columns` / `ndv` / `nulls` / `ranges` / `indexes` / `histograms` /
-  `mcv` / `row_bytes` / `analyzed_at` の 1行（全テーブルならテーブルごとに 1行）。
-  - `ndv` は `列=異なり値数` の並び、`nulls` は `列=NULL数` の並び。
-  - `ranges` は数値列の `列=[最小,最大]`、`indexes` は `索引名=[prefix NDV…]`。
-  - `histograms` は数値列の等頻度ヒストグラムの `列:境界数`（標本を持たない列は出さない）。
-  - `mcv` は頻出値の `列:件数`（2回以上現れた値を多い順に最大 32個）。
-  - `row_bytes` は 1行の管理メモリ概算の平均（バイト）。
-  - `analyzed_at` は収集した UTC 時刻（ISO 8601）。
-- `SAMPLE n` は reservoir sampling で最大 n 行を標本にする。
-  行数は全体を数え、NDV・範囲・NULL 率・数値ヒストグラムは標本から推定する。
-- 数値列のヒストグラムは最大 1024 標本から 32個の等頻度境界（標本が少なければ全標本）を作る。
+`SAMPLE`の直後が整数・実数リテラル・`-`なら節として扱うため、
+`sample`という名前のテーブルは`ANALYZE TABLE sample`か`ANALYZE "sample"`で指定する
+（`ANALYZE SAMPLE`のように整数が続かなければテーブル名のまま）。
+実数や負数を`SAMPLE`に渡すと`SyntaxError`。
+
+- 結合順、結合アルゴリズム、走査基数、Filter選択性の見積りに使う。
+- 結果は`table` / `rows` / `columns` / `ndv` / `nulls` / `ranges` / `indexes` / `histograms` / `mcv` / `row_bytes` / `analyzed_at`の1行
+  （全テーブルならテーブルごとに1行）。
+  - `ndv`は`列=異なり値数`、`nulls`は`列=NULL数`の並び。
+  - `ranges`は数値列の`列=[最小,最大]`、`indexes`は`索引名=[prefix NDV…]`。
+  - `histograms`は数値列の等頻度ヒストグラムの`列:境界数`（標本を持たない列は出さない）。
+  - `mcv`は頻出値の`列:件数`（2回以上現れた値を多い順に最大32個）。
+  - `row_bytes`は1行の管理メモリ概算の平均（バイト）。
+  - `analyzed_at`は収集したUTC時刻（ISO 8601）。
+- `SAMPLE n`はreservoir samplingで最大n行を標本にする。
+  nは100,000で打ち切られる。
+  行数は全体を数え、NDV・範囲・NULL率・数値ヒストグラム・索引prefix NDV・MCVを標本から推定する
+  （MCVの件数は全体へスケール）。
+- 数値列のヒストグラムは最大1024標本から33個の等頻度境界（0..32。標本が少なければ全標本）を作る。
   値の分布が偏っていても範囲の行数を見積もりやすい。
-- 頻出値（MCV）は 2 回以上現れた値を多い順に最大 32個残す。
-  等値の選択性は MCV を優先し、MCV に無い値は残りの行を均等に割る。
-- `row_bytes` は行ごとの管理メモリ概算の平均で、`SAMPLE` のときは標本の平均になる。
+- 頻出値（MCV）は2回以上現れた値を多い順に最大32個残す。
+  等値の選択性はMCVを優先し、MCVに無い値は残りの行を均等に割る。
+- `row_bytes`は行ごとの管理メモリ概算の平均で、`SAMPLE`のときは標本の平均。
   結合順のコスト（スピル判定）はこの値を使う。
-- 進捗は `SessionOptions.OnAnalyzeProgress`、キャンセルは `SessionOptions.CancelAnalysis` で扱う。
-  コールバックはテーブルごとに開始（0行）と終了（全行）で呼ばれる。
+- 進捗は`SessionOptions.OnAnalyzeProgress`、キャンセルは`SessionOptions.CancelAnalysis`で扱う。
+  コールバックはテーブルごとに開始（0行）と終了（全行）で呼ばれ、8192行ごとにも中間通知する
+  （0行は2回呼ばれる）。
 - 統計はDML（`INSERT` / `UPDATE` / `DELETE`）では自動更新しない。
-  更新後は必要に応じて再度 `ANALYZE` を実行する。
-- 代わりに、COMMIT した DML が触った行数を統計に積む
-  （`ROLLBACK` した分は数えない）。
-  `EXPLAIN` は推定が古いテーブルを `Stats stale: t(+12)` のように示す。
-  `ANALYZE` でそのテーブルの行数は 0 に戻る。
-- `ALTER TABLE` は対象テーブルの統計を削除する。
-- 明示transaction中は実行できない（DDLと同じ扱い）。
+  代わりに、COMMITしたDMLが触った行数を統計に積む（`ROLLBACK`した分は数えない）。
+  `EXPLAIN`は推定が古いテーブルを`Stats stale: t(+12)`のように示す。
+  `ANALYZE`でそのテーブルの行数は0に戻る。
+- `ALTER TABLE`は対象テーブルの統計を削除する。
+  明示transaction中は実行できない（DDLと同じ扱い）。
 
 統計が無いテーブルは、走査方法から得る粗い定数で見積もる。
 
@@ -1163,31 +1151,30 @@ CREATE TABLE order_lines (
 );
 ```
 
-参照先は親テーブルの主キーだけに制限する。
+参照先は親テーブルの主キーだけ。
 親の列を省略すると主キー全列を参照する。
-列を指定する場合は、主キーと同じ列数・列順で指定する。
+列を指定する場合は主キーと同じ列数・列順で、子と親の列の型も一致させる（不一致は`TypeError`）。
 
 検査は即時RESTRICTで行う。
 
-- 子の `INSERT`または `UPDATE`で親行がない場合は `ConstraintViolation`になる。
-- 外部キーに `NULL`を含む行は参照検査をスキップする。
-- 親の `DELETE`で参照中の子がある場合は拒否する。
+- 子の`INSERT`または`UPDATE`で親行がない場合は`ConstraintViolation`。
+- 外部キーに`NULL`を含む行は参照検査をスキップする。
+- 親の`DELETE`で参照中の子がある場合は拒否する。
 - 親の主キーは更新できない。
 
 参照アクション、MATCH、DEFERRABLE、名前付き制約は未対応。
-
-参照されている親テーブルは `DROP TABLE`できない。
-外部キー列は `DROP COLUMN`できない。
+参照されている親テーブルは`DROP TABLE`できない。
+外部キー列は`DROP COLUMN`できない。
 
 自己参照も可能。
 ただし参照する行が残る間は親行を削除できない。
 
-参照検査は**行を書いた後**の状態で行う。
+参照検査は行を書いた後の状態で行う。
 
-- 自分自身の主キーを参照する行は `INSERT` / `UPDATE` できる（`(1, 1)` / `SET mgr = id`）。
+- 自分自身の主キーを参照する行は`INSERT` / `UPDATE`できる（`(1, 1)` / `SET mgr = id`）。
 - 同じ文の先行行は参照できるが、後続行はまだ書かれていないので参照できない
-  （`VALUES (2, 1), (1, NULL)` は `(2, 1)` の時点で違反）。
-- 複数行の `UPDATE` も行の順に検査するので、別の行の新しい値を親にする更新は順序によっては失敗する。
+  （`VALUES (2, 1), (1, NULL)`は`(2, 1)`の時点で違反）。
+- 複数行の`UPDATE`も行の順に検査するので、別の行の新しい値を親にする更新は順序によっては失敗する。
 
 ## 11. トランザクション
 
@@ -1204,26 +1191,26 @@ DELETE FROM t WHERE id = 1;
 ROLLBACK;
 ```
 
-次の別綴りを受け付ける。
+別綴りは次のとおり。
 
 - `BEGIN TRANSACTION`、`START TRANSACTION`
-- `COMMIT WORK`、`COMMIT TRANSACTION`、`END`
-- `ROLLBACK WORK`、`ROLLBACK TRANSACTION`
+- `COMMIT WORK`、`COMMIT TRANSACTION`、`END`（`COMMIT WORK TRANSACTION`も受理）
+- `ROLLBACK WORK`、`ROLLBACK TRANSACTION`（`ROLLBACK WORK TRANSACTION`も受理）
 
 `BEGIN`を重ねても新しいtransactionは開始しない。
-明示transaction中にはDDLを実行できない。
+明示transaction中にはDDLを実行できない（同一接続では`SyntaxError`）。
 
-transaction が無い状態の `ROLLBACK` は何もしない（成功する）。
-`COMMIT` は `InternalError` になる。
+transactionが無い状態の`ROLLBACK`は何もしない（成功する）。
+`COMMIT`は`InternalError`になる。
 
-1 transactionの書き込みバッファ上限は256MiBである。
-`UPDATE` / `DELETE` は対象行を溜め込む作業メモリも同じ上限へ計上する。
-`DELETE` は外部キーの親検査をまとめるため候補を全件揃えてから消すので、収集の段階で上限を検査する。
-超過時は `CapacityError`になる（行は書き換えない）。
+1 transactionの書き込みバッファ上限は256MiB。
+`UPDATE` / `DELETE`の対象行を溜め込む作業メモリも同じ上限へ計上する。
+`DELETE`は外部キーの親検査をまとめるため候補を全件揃えてから消すので、収集の段階で上限を検査する。
+超過時は`CapacityError`（行は書き換えない）。
 
 ### 11.2 暗黙のtransaction
 
-`Begin`を呼ばない `Execute`は、文ごとにtransactionを開始し、自動commitする。
+`Begin`を呼ばない`Execute`は文ごとにtransactionを開始し、自動commitする。
 複数文を渡した場合も、明示transaction中でなければ文ごとにcommitする。
 
 ### 11.3 ライブラリAPI
@@ -1236,36 +1223,38 @@ ok (session.Commit())
 ok (session.Close())
 ```
 
-破棄する場合は `Rollback()`を呼ぶ。
+破棄する場合は`Rollback()`を呼ぶ。
 
-- `Close()`後の操作は `InternalError`になる。
+- `Close()`後の操作は`InternalError`。
 - `Close()`は進行中のtransactionをrollbackする。
-- `Close()`せずに参照を失った `Session`のtransactionは、GC後の次の書き込み時に破棄される
+- `Close()`せずに参照を失った`Session`のtransactionは、GC後の次の書き込み時に破棄される
   （二度とcommitできない。放置すると古いsnapshotがGC境界を止め続けるため）。
-- `Session`は `IDisposable`で、`Dispose()`と `Close()`は同じ経路になる。
+- `Session`は`IDisposable`で、`Dispose()`と`Close()`は同じ経路。
 - 複数スレッドで同じtransactionを共有しない。
 
 ### 11.4 SessionとSessionPool
 
 同じDBを別プロセスから開くことはできない。
 同じプロセスで同じrootを二度開くこともできない。
-複数接続では `SessionPool.OpenWith`と `pool.CreateSession()`を使う。
+複数接続では`SessionPool.OpenWith`と`pool.CreateSession()`を使う。
 
 ```fsharp
 let pool = ok (SessionPool.OpenWith "./mydata")
 let session = ok (pool.CreateSession())
 ```
 
-明示transactionは接続ごとに独立する。
-未commitの変更を別の接続からは見られない。
+明示transactionは接続ごとに独立し、未commitの変更を別の接続からは見られない。
 
 読み取りだけのSELECTは複数接続・スレッドから並行実行できる。
 書き込み、BEGIN、COMMIT、ROLLBACK、CloseはDB全体で直列化する。
 
-読み取りは呼び出し開始時点のsnapshotを見る。
-実行中の書き込みを待たない。
-書き込みも実行中の読み取りを待たない。
-Closeだけは読み取り完了を待つ。
+- 読み取りは呼び出し開始時点のsnapshotを見る。
+  実行中の書き込みを待たない。
+  ただし明示transaction中のSELECTは排他経路で直列化され、自transactionの未commit書き込みが見える。
+- DMLは実行中の読み取りを待たない。
+  DDL（CREATE / DROP / ALTER / ANALYZE）は実行中の文の完了を待つ。
+- 読み取り完了を待つのは`Session.Close()`だけ。
+  `SessionPool.Close()` / `DatabaseHost.Close()`は待たない。
 
 ### 11.5 隔離レベル
 
@@ -1273,13 +1262,12 @@ Closeだけは読み取り完了を待つ。
 
 - 他のtransactionの未commit変更は見えない。
 - transaction内で同じ行を読み直すと、後続のcommitは見えない。
-- snapshot取得後に別transactionが先に同じキーをcommitした場合、
-  自分のcommitは `ConflictError`になる。
+- snapshot取得後に別transactionが先に同じキーをcommitした場合、自分のcommitは`ConflictError`。
 - UNIQUEの予約はtransaction内の最終状態だけを対象にする。
   値を挿入後に別の値へ更新・削除した場合、その値は競合検査から外れる。
-- 競合または書き込みバッファの上限超過で COMMIT が失敗した transaction は自動的に rollback され、
+- 競合または書き込みバッファ上限超過でCOMMITが失敗したtransactionは自動的にrollbackされ、
   接続は自動コミット状態へ戻る。
-  同じ snapshot では再試行しても永久に競合し、上限は減らないため、transaction 全体を最初からやり直す。
+  同じsnapshotでは再試行しても永久に競合し、上限は減らないため、transaction全体を最初からやり直す。
 
 Snapshot Isolationは直列化可能ではない。
 2つのtransactionが同じ行を読み、それぞれ別の行を更新すると、
@@ -1288,42 +1276,45 @@ Snapshot Isolationは直列化可能ではない。
 競合以外の理由（WALのI/Oなど）でCOMMITが失敗した場合、transactionは開いたまま残る。
 WALは書きかけの末尾を切り捨ててから再追記するため、同じtransactionをそのまま再COMMITできる。
 
-WALへの追記が成功してもfsyncが失敗した場合、COMMITは**適用済み**だが永続化は保証されない。
+WALへの追記が成功してもfsyncが失敗した場合、COMMITは適用済みだが永続化は保証されない。
 この場合もtransactionは閉じ、`IoError`を返す
 （メッセージは「COMMIT は適用されましたが、WAL の fsync に失敗しました…」）。
 適用済みなのに失敗だけを返すと接続の状態が壊れるため、適用済みであることを結果で伝える。
-fsyncの失敗後は以後のすべての操作が同じエラーで失敗する
-（SQL の `ROLLBACK` だけは transaction を閉じるために受け付ける）。
+
+fsyncの失敗後はSQLの`Execute` / `TryOpenReader`が同じエラーで拒否される
+（SQLの`ROLLBACK`だけはtransactionを閉じるために受け付ける）。
+ライブラリAPIの`Begin()` / `Commit()` / `Rollback()` / `TableNames()` / `Close()`はこのゲートを受けない。
 autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー」になり得るため、
 エラーを受け取ってもその文が適用されていないとは限らない。
 
-`BEGIN ISOLATION LEVEL`、`SET TRANSACTION`、`SAVEPOINT`、読み取り専用transactionは未対応。
+`BEGIN ISOLATION LEVEL` / `SET TRANSACTION` / `SAVEPOINT` / 読み取り専用transactionは未対応。
 
 ### 11.6 複数文の実行
 
-複数文を `Session.Execute`へ渡した場合、途中の文でエラーになっても、成功した文は確定済みのまま残る。
-明示transaction中のエラーはtransactionを開いたままにするので、必要に応じて `Rollback()`する。
+複数文を`Session.Execute`へ渡した場合、途中の文でエラーになっても、成功した文は確定済みのまま残る。
+明示transaction中のエラーはtransactionを開いたままにするので、必要に応じて`Rollback()`する。
 
-ただし COMMIT 自体が競合で失敗した場合は例外で、その transaction は閉じる（§11.5）。
+ただしCOMMIT自体が競合または書き込みバッファ上限超過（`CapacityError`）で失敗した場合は例外で、
+そのtransactionは閉じる（§11.5）。
 バッチはそこで止まる。
 
 ## 12. エラー
 
-失敗は例外ではなく `DbError`で返す。
+失敗は例外ではなく`DbError`で返す。
 
-| 分類                  | 意味                                  |
-| --------------------- | ------------------------------------- |
-| `SyntaxError`         | 文法エラー                            |
-| `NameError`           | 名前解決・未知の関数                  |
-| `TypeError`           | 型不一致・変換失敗                    |
-| `ConstraintViolation` | NOT NULL、主キー、外部キー、0除算など |
-| `NotFound`            | テーブル・索引・列の不在              |
-| `AlreadyExists`       | 重複作成                              |
-| `CapacityError`       | memtable、バッファ、結果件数の上限    |
-| `CorruptionError`     | チェックサム不一致やデータ破損        |
-| `ConflictError`       | MVCCのwrite-write競合、DDLとの競合    |
-| `IoError`             | ファイルI/O失敗                       |
-| `InternalError`       | 内部不整合                            |
+| 分類                  | 意味                                                |
+| --------------------- | --------------------------------------------------- |
+| `SyntaxError`         | 文法エラー。同一接続のtransaction中DDLもこれになる  |
+| `NameError`           | 名前解決・未知の関数・SELECTのテーブル/列参照の不在 |
+| `TypeError`           | 型不一致・変換失敗                                  |
+| `ConstraintViolation` | NOT NULL、主キー、外部キー、0除算など               |
+| `NotFound`            | DDL対象のテーブル・索引の不在                       |
+| `AlreadyExists`       | 重複作成                                            |
+| `CapacityError`       | memtable、バッファ、結果件数の上限                  |
+| `CorruptionError`     | チェックサム不一致やデータ破損                      |
+| `ConflictError`       | MVCCのwrite-write競合、他接続のDDLとの競合          |
+| `IoError`             | ファイルI/O失敗                                     |
+| `InternalError`       | 内部不整合                                          |
 
 字句・構文解析エラーには行・列の位置を付ける。
 
@@ -1347,37 +1338,37 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 | テーブル別名付きDML        | `INSERT / UPDATE / DELETE の対象テーブルに別名は使えません（別名を外してください）`               |
 | 逆向きの`IF`句             | `CREATE TABLE では IF NOT EXISTS を使ってください` / `DROP TABLE では IF EXISTS を使ってください` |
 | 数値直後の識別子           | `numeric literal is followed by an identifier: 0x`                                                |
-| COUNT 以外の集約の `*`     | `MIN に * は使えません（* を使えるのは COUNT(*) だけです）`                                       |
-| SAMPLE に整数以外          | `SAMPLE には正の整数が必要です`                                                                   |
-| REAL の結果が無限大        | `数値演算の結果が表現可能な範囲を超えました` / `SUM の結果が REAL の範囲を超えました`             |
+| COUNT以外の集約の`*`       | `MIN に * は使えません（* を使えるのは COUNT(*) だけです）`                                       |
+| SAMPLEに整数以外           | `SAMPLE には正の整数が必要です`                                                                   |
+| REALの結果が無限大         | `数値演算の結果が表現可能な範囲を超えました` / `SUM の結果が REAL の範囲を超えました`             |
 | LATERAL                    | `LATERAL は未対応です（LATERAL JOIN は使えません。別名にする場合は AS を付けてください）`         |
 | カンマ結合                 | `カンマ結合は未対応です（JOIN ... ON を使ってください）`                                          |
-| 単純 CASE                  | `単純 CASE（CASE 式 WHEN ...）は未対応です（CASE WHEN 条件 THEN ... を使ってください）`           |
-| 集約の引数が 2個以上       | `SUM の引数は 1個です（2個渡されました）`                                                         |
-| 引用した `"cast"`          | `未知のスカラー関数 'CAST' です`（引用識別子は CAST 構文にならない）                              |
-| 3 部名（`a.b.c`）          | `3部名（a.b.c）は未対応です（テーブル別名または列の別名を使ってください）`                        |
-| ORDER BY の `*`            | `'*' はここでは使えません`                                                                        |
-| `DEFAULT` の重複           | `DEFAULT は 1回だけ指定できます`                                                                  |
+| 単純CASE                   | `単純 CASE（CASE 式 WHEN ...）は未対応です（CASE WHEN 条件 THEN ... を使ってください）`           |
+| 集約の引数が2個以上        | `SUM の引数は 1個です（2個渡されました）`                                                         |
+| 引用した`"cast"`           | `未知のスカラー関数 'CAST' です`（引用識別子はCAST構文にならない）                                |
+| 3部名（`a.b.c`）           | `3部名（a.b.c）は未対応です（テーブル別名または列の別名を使ってください）`                        |
+| ORDER BYの`*`              | `'*' はここでは使えません`                                                                        |
+| `DEFAULT`の重複            | `DEFAULT は 1回だけ指定できます`                                                                  |
 | `DISTINCT ALL`             | `SELECT に DISTINCT と ALL は同時に書けません`                                                    |
 
 未対応の後置句は専用エラーにならず、文の区切りエラーとして報告される場合がある。
-`TEXT`値の変換エラーは、値を引用符付きで表示するため引用符が二重になる。
-未知の列は、対象テーブルが0行でも実行前に `NameError` になる（列解決は実行演算子の構築時に行う）。
-比較できない型（`INTEGER` と `TEXT` など）も、対象が0行でも計画時に `TypeError` になる
-（演算・関数・集約の結果は型を決めないため実行時の判定になる）。
+`TEXT`値の変換エラーは値を引用符付きで表示するため引用符が二重になる。
+未知の列は対象テーブルが0行でも実行前に`NameError`（列解決は実行演算子の構築時）。
+比較できない型（`INTEGER`と`TEXT`など）も対象が0行でも計画時に`TypeError`
+（演算・関数・集約の結果は型を決めないため実行時の判定）。
 
 ## 13. 既知の制限
 
 ### 未対応構文
 
 - 相関派生テーブル（LATERAL）
-- `UNION`、`INTERSECT`、`EXCEPT`
+- `UNION` / `INTERSECT` / `EXCEPT`
 - CTE、再帰クエリ
 - ウィンドウ関数、`FILTER`句
-- 単純 CASE（`CASE 式 WHEN 値 THEN ...`。`CASE WHEN 条件 THEN ...` を使う）
-- `CHECK`、`COLLATE`、`GENERATED`、`TABLESAMPLE`
+- 単純CASE（`CASE 式 WHEN 値 THEN ...`。`CASE WHEN 条件 THEN ...`を使う）
+- `CHECK` / `COLLATE` / `GENERATED` / `TABLESAMPLE`
 - `IS DISTINCT FROM`
-- `RIGHT JOIN`、`FULL JOIN`、`CROSS JOIN`
+- `RIGHT JOIN` / `FULL JOIN` / `CROSS JOIN`
 - 自然結合、`JOIN ... USING`、カンマ結合
 - `ON CONFLICT`、upsert
 - 外部キーの参照アクション、MATCH、DEFERRABLE、名前付き制約
@@ -1392,42 +1383,43 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 
 ### 実装上の制約
 
-| 項目               | 制約                                                   |
-| ------------------ | ------------------------------------------------------ |
-| 索引               | 単一列・複合索引、複合索引の前置等値、`LIKE 'prefix%'` |
-| `LIMIT` / `OFFSET` | 0以上の定数式のみ                                      |
-| 型引数             | `DECIMAL(p, s)`の桁数は検証しない                      |
-| ソート             | 外部マージソート。既定メモリ64MiB                      |
-| DISTINCT           | 作業メモリ256MiBを超えると退避                         |
-| 結合               | 作業メモリ256MiBを超えると退避                         |
-| GROUP BY           | グループを一時ファイルへ退避                           |
-| INサブクエリ       | メモリ上限を超えたら値集合を退避し、Bloom filterで絞る |
-| 最終結果           | 既定で100万行・256MiB。超過時は `CapacityError`        |
-| TryOpenReader      | 単一SELECTのみ。行数上限を適用しない                   |
-| UPDATE / DELETE    | FROM、USING、LIMIT句なし                               |
-| 外部キー           | 親の主キーだけ。即時RESTRICT                           |
-| DML別名            | 対象テーブル別名なし                                   |
-| DDL                | 明示transaction中に実行不可                            |
+| 項目               | 制約                                                         |
+| ------------------ | ------------------------------------------------------------ |
+| 索引               | 単一列・複合索引、複合索引の前置等値、`LIKE 'prefix%'`       |
+| `LIMIT` / `OFFSET` | 0以上の定数式のみ                                            |
+| 型引数             | `DECIMAL(p, s)`の桁数は検証しない                            |
+| ソート             | 外部マージソート。既定メモリ64MiB                            |
+| DISTINCT           | 作業メモリ256MiBを超えると退避                               |
+| 結合               | 作業メモリ256MiBを超えると退避                               |
+| GROUP BY           | グループを一時ファイルへ退避                                 |
+| INサブクエリ       | メモリ上限を超えたら値集合を退避し、Bloom filterで絞る       |
+| 最終結果           | 既定で100万行・256MiB。超過時は`CapacityError`               |
+| TryOpenReader      | 単一SELECTのみ。行数・バイト数ともに最終結果上限を適用しない |
+| UPDATE / DELETE    | FROM、USING、LIMIT句なし                                     |
+| 外部キー           | 親の主キーだけ。即時RESTRICT                                 |
+| DML別名            | 対象テーブル別名なし                                         |
+| DDL                | 明示transaction中に実行不可                                  |
 
 `SessionOptions.MaxResultRows` / `MaxResultBytes`で最終結果の上限を、
 `WorkMemBytes` / `SortBufferBytes` / `SpillDirectory`で作業領域を変更できる。
-数値上限は `-1`で無制限になる。
+数値上限は`-1`で無制限。
 
 旧形式のデータベースは開けない。
-形式マーカーがないデータや、行全体を索引値に保持する旧形式は `CorruptionError`になる。
+形式マーカーがないデータや、行全体を索引値に保持する旧形式は`CorruptionError`。
 
 ### 演算の注意
 
 - 整数除算は切り捨てる。
-- `DATE`と `TIMESTAMP`は相互比較できる。
-- `REAL`の `NaN`は `REAL`同士でのみ最大値として扱う。
-- `NaN`と整数・decimalの比較、無限大とdecimalへの変換はエラーになる。
-- 有限の `REAL` から `NaN` / `±Infinity` を作る演算（`1e308 * 10` など）と、
-  `SUM` / `AVG` の途中結果が `REAL` の範囲を超える場合は `ConstraintViolation` になる。
-- `1e999` のような REAL リテラルは `±Infinity` として受理する。
-  `DEFAULT` には使えない（非有限の REAL は保存できない）。
-  `1e-9999` のようなアンダーフローは `0.0` になる。
-- `-0.0`と `+0.0`は同じ値として扱う。主キーとUNIQUE索引も同じキーになる。
+- `DATE`と`TIMESTAMP`は相互比較できる。
+- `REAL`の`NaN`は`REAL`同士でのみ最大値として扱う。
+- `NaN` / `±Infinity`と整数・decimalの比較、無限大とdecimalへの変換はエラー。
+- 有限の`REAL`から`NaN` / `±Infinity`を作る演算（`1e308 * 10`など）と、
+  `SUM` / `AVG`の途中結果が`REAL`の範囲を超える場合は`ConstraintViolation`。
+- `1e999`のようなREALリテラルは`±Infinity`として受理する。
+  非有限のREALリテラルは`DEFAULT`に使えないが、式で作った非有限値（`CAST('NaN' AS REAL)`など）は保存できる。
+  `1e-9999`のようなアンダーフローは`0.0`になる。
+- `-0.0`と`+0.0`は同じ値として扱う。
+  主キーとUNIQUE索引も同じキーになる。
 
 ## 14. 例
 

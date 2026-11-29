@@ -1,9 +1,9 @@
 # アーキテクチャ
 
-RykDbは、.NET 10とF# 10で実装した組込みRDBMSである。
-ストレージにはLSM-Tree、並行制御にはMVCC、障害回復にはWALとMANIFESTを使用する。
+RykDbは.NET 10とF# 10で実装した組込みRDBMSである。
+ストレージにLSM-Tree、並行制御にMVCC、障害回復にWALとMANIFESTを使う。
 
-実装上の背景は次の文書を併せて参照する。
+実装上の背景は次の文書を参照する。
 
 - [SQL対応範囲](sql-reference.md)
 - [コーディング規約](coding-conventions.md)
@@ -25,8 +25,6 @@ RykDbは、.NET 10とF# 10で実装した組込みRDBMSである。
 10. [ファイルレイアウト](#10-ファイルレイアウト)
 11. [インターフェース層](#11-インターフェース層)
 12. [設計判断と既知の制約](#12-設計判断と既知の制約)
-
----
 
 ## 1. 全体像
 
@@ -92,28 +90,29 @@ flowchart TB
 ### 設計原則
 
 1. **不変性を基本にする**
-   `StorageEngine`、`Version`、`Memtable`、`Catalog`などのロジック層は、不変値を受け取って新しい値を返す。
-   可変状態は、接続、ホスト、バックグラウンドワーカーの境界に閉じ込める。
+   `StorageEngine`、`Version`、`Memtable`、`Catalog`などのロジック層は
+   不変値を受け取り新しい値を返す。
+   可変状態は接続・ホスト・バックグラウンドワーカーの境界に閉じ込める。
 
 2. **状態とロジックを分離する**
    入力と状態が同じなら、計画・実行・ストレージの決定はスレッドのスケジュールに依存しない。
 
 3. **失敗を値として扱う**
-   制御フローに例外を使わず、失敗は原則として`Result<'T, DbError>`または内部ホットパス用の`DbResult<'T>`で返す。
+   例外で制御せず、失敗は`Result<'T, DbError>`または内部ホットパス用の`DbResult<'T>`で返す。
 
 4. **末尾再帰を用いる**
-   要素数に比例する反復、式の走査、パーサー、合成はスタックフレームを積まない形で実装する。
+   要素数に比例する反復、式の走査、パーサー、合成はスタックフレームを積まない。
 
 5. **論理keyspaceを物理LSMツリー上で分離する**
-   テーブル、索引、カタログは論理キー空間を分け、物理キーに接頭辞を付ける。
+   テーブル・索引・カタログは論理キー空間を分け、物理キーに接頭辞を付ける。
    複数keyspaceへの書き込みは1回のWALバッチと1回のストレージバッチで原子的にコミットする。
 
 6. **符号化バイト列の順序をSQL比較順に合わせる**
-   型タグ、整数、浮動小数点数、文字列、タプルの符号化が、LSMのキー比較と範囲走査の前提になる。
+   型タグ、整数、浮動小数点数、文字列、タプルの符号化がLSMのキー比較と範囲走査の前提になる。
 
 7. **単一プロセスでの利用を前提にする**
    同じDBディレクトリを同時に開けるプロセスは1つだけとする。
-   プロセス間のファイル排他は`.rykdb.format`で実装する。
+   プロセス間排他は`.rykdb.format`で実装する。
 
 ### 採用している手法
 
@@ -154,19 +153,20 @@ flowchart TB
 | ストレージ       | `StorageEngine`と配下                                 | Types、Serialization、Errors                        |
 | SQL              | Lexer、Parser、Ast                                    | Types、Errors                                       |
 
-特に、`Transactions`は`RowStore`を参照しない。
+`Transactions`は`RowStore`を参照しない。
 依存方向は`Dml / RowStore -> Transactions -> Memtable.Entry`である。
-`Dml`が行と索引を`Transaction`へ積み、`Engine`がコミット時に`TransactionManager.commit`の結果を`RowStore.commitToStoreWith`へ渡す。
+`Dml`が行と索引を`Transaction`へ積み、
+`Engine`がコミット時に`TransactionManager.commit`の結果を
+`RowStore.commitToStoreWith`へ渡す。
 
 ### 不変性の役割
 
-不変レコードは読み取り時のロックを不要にし、MVCCスナップショットを自然に固定する。
-公開される接続の入口は`Session`と`SessionPool`だけとし、storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
-
-使用可能な可変状態は用途ごとに限定する。
-集約、DISTINCT、ハッシュ結合などの作業領域には、演算子の構築時に作ったコレクションだけを保持する。
-
----
+不変レコードは読み取り時のロックを不要にし、
+MVCCスナップショットを自然に固定する。
+接続の入口は`Session`と`SessionPool`だけとし、
+storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
+可変状態は用途ごとに限定し、集約・DISTINCT・ハッシュ結合などの作業領域には
+演算子の構築時に作ったコレクションだけを保持する。
 
 ## 2. プロジェクト構成
 
@@ -212,8 +212,6 @@ Errors -> Types -> Writer -> Cursor -> Serialization -> KeyCodec -> Memtable -> 
     -> DatabaseHost -> Session
 ```
 
----
-
 ## 3. SQL層
 
 SQL処理は次のパイプラインで進む。
@@ -225,32 +223,33 @@ Ast -> Lexer -> ParserExpr -> Parser -> Binder
 
 ### 3.1 Lexer
 
-`LexState`は`{ Index; Line; Column }`の不変レコードである。
-前進操作は新しい状態を返し、スキャン中の可変インデックスを持たない。
-`Position`と`TokenItem`はstruct DUとして、トークンごとのヒープ確保を抑える。
+`LexState`は`{ Index; Line; Column }`の不変レコードで、前進操作は新しい状態を返す。
+スキャン中の可変インデックスは持たない。
+`Position`と`TokenItem`はstruct DUで、トークンごとのヒープ確保を抑える。
 
 予約語は`KeywordSpellings`に限定し、`FrozenDictionary<string, string>`で引く。
-比較は大文字小文字を区別しない。ASCII識別子は直接引けるが、非ASCII識別子は互換経路で大文字化して引く。
+比較は大文字小文字を区別しない。
+ASCII識別子は直接引き、非ASCII識別子は互換経路で大文字化して引く。
 
 型名は予約語にしない。
-Lexerは型名を識別子として返し、パーサーの型テーブルが型を解釈する。
-このため、列名や別名として`INTEGER`などを使える。
+Lexerは型名を識別子として返し、パーサーの型テーブルが解釈する。
+このため列名や別名に`INTEGER`などを使える。
 
-識別子、数値、文字列、引用識別子、バイナリリテラルは終端までスキャンしてから切り出す。
+識別子・数値・文字列・引用識別子・バイナリリテラルは終端までスキャンしてから切り出す。
 文字列は二重区切り`''`または`""`を畳む。
-コメントは行コメント`--`と入れ子可能なブロックコメント`/* ... */`をサポートする。
+コメントは行コメント`--`と入れ子可能なブロックコメント`/* ... */`に対応する。
 
-スキャンの再帰はモジュールレベルの`let rec`と`[<TailCall>]`で実装する。
-ローカルクロージャをトークンごとに作らない。
+スキャンの再帰はモジュールレベルの`let rec`と`[<TailCall>]`で実装し、
+トークンごとにローカルクロージャを作らない。
 
 ### 3.2 Parser
 
 式とSELECTは継続渡しの再帰下降パーサーで読む。
-文やDMLの大部分は通常の値を返す関数で実装する。
+文やDMLの大部分は値を返す関数で実装する。
 
-式の優先順位はPratt方式、またはprecedence climbingで処理する。
+式の優先順位はPratt方式（precedence climbing）で処理する。
 継続は`Expr * PState -> Result<'r, DbError>`として渡し、必ず末尾位置で呼ぶ。
-継続はヒープ上の値として保持するため、式やサブクエリの深さにスタックを依存させない。
+継続をヒープ上の値として保持するため、式やサブクエリの深さにスタックを依存させない。
 深さ上限は設けない。
 
 - 中置演算子は左結合でループ処理する。
@@ -259,18 +258,20 @@ Lexerは型名を識別子として返し、パーサーの型テーブルが型
 - サブクエリと式の相互再帰は継続を末尾で呼ぶ。
 - `?`は字句解析時に出現順の`Token.Param`になる。
   `parseStatementsWith`が引数の値へ置換し、以後はリテラルと同じ経路で実行する。
-- `*`と`t.*`は別名を取らない。修飾子には列名または`*`だけが許可される。
+- `*`と`t.*`は別名を取らない。
+  修飾子には列名または`*`だけが許可される。
 
 トークン分類には、予約語判定用の通常関数とゼロ割当のアクティブパターンを使う。
 リテラルと識別子の分解には`LiteralExpr`と`NameToken`を使う。
 
 ### 3.3 AST
 
-式は`Expr`判別共用体、文は`Statement`判別共用体で表す。
+式は`Expr`、文は`Statement`の判別共用体で表す。
 式は束縛前の修飾子を保持し、`Binder.qualify`で解決する。
 
 列参照の収集と集約判定は明示スタックで走査する。
-`Expr.rewrite`は葉の書き換え関数と内部ノードの再構築を分離し、深い式でもスタックを増やさない。
+`Expr.rewrite`は葉の書き換えと内部ノードの再構築を分離し、
+深い式でもスタックを増やさない。
 子ノードの列挙と再構築は`Expr.mapChildrenState`に集約する。
 
 サブクエリは次の形で表す。
@@ -280,16 +281,15 @@ Lexerは型名を識別子として返し、パーサーの型テーブルが型
 - `Expr.InSubquery`
 - `Expr.CorrelatedSubquery`
 
-外側の束縛や集約がサブクエリ内部へ混入しないよう、子ノードの列挙は構文上のスコープに従って制御する。
-計画時に`Plan`がサブクエリを定数、値集合、相関実行へ置き換える。
-
----
+子ノードの列挙は構文上のスコープに従い、
+外側の束縛や集約がサブクエリ内部へ混入しないようにする。
+計画時に`Plan`がサブクエリを定数・値集合・相関実行へ置き換える。
 
 ## 4. 型と順序保持エンコーディング
 
 ### 4.1 型
 
-RykDbが扱う型は次のとおりである。
+型は次の10種類である。
 
 - `NULL`
 - `BOOLEAN`
@@ -303,12 +303,12 @@ RykDbが扱う型は次のとおりである。
 - `UUID`
 
 実行時の値は`SqlValue`で表す。
-`NULL`は型を持たず、式評価では`TruthValue`の`Unknown`へ結び付ける。
+`NULL`は型を持たず、式評価では`TruthValue.Unknown`に対応する。
 
 ### 4.2 順序保持符号化
 
-LSMはキーをバイト列として比較する。
-したがって、符号化後のバイト列の順序をSQLの比較順と一致させる必要がある。
+LSMはキーをバイト列として比較するため、
+符号化後の順序をSQLの比較順と一致させる必要がある。
 
 型タグはSQLの照合順に単調になるよう割り当てる。
 
@@ -340,18 +340,17 @@ LSMはキーをバイト列として比較する。
 | `UUID`      | RFC 4122の16バイトBE                                |
 
 `TEXT`と`BLOB`は埋め込みの`0x00`を`0x00 0xFF`へ変換し、末尾にも`0x00`を置く。
-この終端方式により、前方一致とテキスト比較を正しく表現できる。
+この終端方式で前方一致とテキスト比較を正しく表現できる。
 
 複合キーは型ごとの値をタプルとして連結する。
-たとえば`("a","bc") < ("ab","c")`がバイト列上でも成り立つ。
+たとえば`("a","bc") < ("ab","c")`はバイト列上でも成り立つ。
 
 `TEXT`の比較はUTF-8の符号化順（Unicodeコードポイント順）に合わせる。
-.NETの`StringComparer.Ordinal`はUTF-16コード単位順で補助文字の扱いが逆転するため、比較キーに使わない。
+.NETの`StringComparer.Ordinal`はUTF-16コード単位順で
+補助文字の扱いが逆転するので比較キーに使わない。
 
 書き込みには不変の`Writer`、読み込みには値として保持する`Cursor`を使う。
-ハッシュにはFNV-1a 64bitとsplitmix64を使う。
-
----
+ハッシュはFNV-1a 64bitとsplitmix64である。
 
 ## 5. 実行層
 
@@ -361,7 +360,7 @@ LSMはキーをバイト列として比較する。
 flowchart LR
     AST["AST"] --> BIND["Binder: 名前束縛"]
     BIND --> LOGICAL["PlanBuilder: 論理代数"]
-    LOGICAL --> ORDER["JoinOrder: INNER 区間の結合順"]
+    LOGICAL --> ORDER["JoinOrder: INNER区間の結合順"]
     ORDER --> PHYSICAL["Analyzer / Optimizer: 走査と結合"]
     PHYSICAL --> OP["Op"]
 ```
@@ -369,15 +368,17 @@ flowchart LR
 計画は次の段階で進む。
 
 1. `Analyzer.bindTable`がFROM/JOINのテーブルを`TableBinding`へ束縛する。
-2. `Binder.qualify`が列参照を解決し、WHEREは`Predicate.splitConjuncts`でANDごとに分解する。
+2. `Binder.qualify`が列参照を解決し、
+   WHEREは`Predicate.splitConjuncts`でANDごとに分解する。
 3. `Analyzer.chooseScanMethod`が主キー・索引・範囲走査を選択する。
-4. `PlanBuilder.buildLogicalWith`が論理代数を組み立て、INNER区間は`JoinOrder`が並べ替える。
+4. `PlanBuilder.buildLogicalWith`が論理代数を組み立て、
+   INNER区間は`JoinOrder`が並べ替える。
 5. `Optimizer.exec`が論理代数を`Op`へ変換する。
 
 #### サブクエリ
 
-式中のサブクエリは原則として論理計画の前に解決する。
-同じ`ExecContext`、同じsnapshot、同じtransactionを使用する。
+式中のサブクエリは原則として論理計画の前に解決し、
+同じ`ExecContext`・snapshot・transactionを使う。
 
 - `(SELECT ...)`は1列だけを受け付ける。
   0行は`NULL`、1行は定数、複数行はエラーになる。
@@ -386,25 +387,25 @@ flowchart LR
 - 相関サブクエリは外側の行ごとに内側の計画を再実行する。
   外側スコープの列は実行時に定数へ置換する。
 
-相関サブクエリを含む述語は、WHEREの下位へ押し下げない。
+相関サブクエリを含む述語はWHEREの下位へ押し下げない。
 GROUP BYまたは集約関数を使うクエリのSELECT・HAVING・ORDER BY、LIMIT・OFFSET、
-および派生テーブル（LATERAL）は相関サブクエリを受け付けない。
+派生テーブルは相関サブクエリを受け付けない。
+LATERALは構文エラーである。
 
-サブクエリを解決する前の式からヘッダーを作る。
-解決後は列名を示す式ではなく定数になるためである。
-DMLの式は`Plan.resolveDmlExprWith`で同じ方法を使う。
+ヘッダーはサブクエリを解決する前の式から作る。
+解決後は列名を示す式が定数になるためである。
+DMLの式も`Plan.resolveDmlExprWith`で同じ方法を使う。
 
 #### 派生テーブルとUNION ALL
 
-FROM/JOINのサブクエリは派生テーブルとして計画する。
+FROM/JOINのサブクエリは派生テーブルとして計画し、
 各枝は独立した入力スキーマと`ExecContext`で実行する。
-派生テーブルの引き当ては参照名（別名があれば別名）で行い、実表名とは独立させる。
+派生テーブルは参照名（別名があれば別名）で引き当て、実表名とは独立させる。
 実表名で引くと、実表に別名を付けても同じ名前の派生の計画を使う。
 
-`UNION ALL`は枝ごとにSELECTを計画し、`Logical.UnionAll`として連結する。
-列数は全枝で一致させる。
-出力スキーマは先頭枝を基準にする。
-`UNION`、`INTERSECT`、`EXCEPT`は未対応である。
+`UNION ALL`は枝ごとにSELECTを計画して`Logical.UnionAll`で連結する。
+列数は全枝で一致させ、出力スキーマは先頭枝を基準にする。
+`UNION`・`INTERSECT`・`EXCEPT`は未対応である。
 
 #### 論理代数
 
@@ -421,21 +422,24 @@ FROM/JOINのサブクエリは派生テーブルとして計画する。
 9. LIMIT
 10. OFFSET
 
-FROMを省略した場合でも、式評価の基準になる1行を用意する。
+FROMを省略しても式評価の基準になる1行を用意する。
 JOINを使う場合はFROMが必要である。
 
-集約はSELECT項目、ORDER BY、HAVINGから検出する。
-GROUP BYがあるか集約呼び出しがある場合に`Aggregate`を作り、HAVINGがあればその上に`Having`を置く。
-ORDER BYは列参照、式、1始まりの序数を受け付ける。
-ORDER BYの列参照は実際の修飾子で解決する（存在しない修飾付きの列を裸の名前に落とさない）。
-集約を評価できない位置（`WHERE`・`JOIN ... ON`・`GROUP BY`・`UPDATE`の`SET`）に `AggCall`が現れたら、
+集約はSELECT項目・ORDER BY・HAVINGから検出する。
+GROUP BYまたは集約呼び出しがあれば`Aggregate`を作り、
+HAVINGがあればその上に`Having`を置く。
+ORDER BYは列参照・式・1始まりの序数を受け付ける。
+列参照は実際の修飾子で解決し、存在しない修飾付きの列を裸の名前に落とさない。
+集約を評価できない位置（`WHERE`・`JOIN ... ON`・`GROUP BY`・`UPDATE`の`SET`）に`AggCall`があれば、
 `Eval.prepare`が行を評価する前に`NameError`にする。
 
-単一テーブルで集約・DISTINCT・JOINがなく、走査が主キー順（`SeqScan` / `PkLookup` / `RangeScan`）で、
-ORDER BYの先頭が主キー全列の定義順・昇順と一致する場合は`Sort`を省略する。
+単一テーブルで集約・DISTINCT・JOINがなく、
+走査が主キー順（`SeqScan` / `PkLookup` / `RangeScan`）で、
+ORDER BYの先頭が主キー全列を定義順・昇順で含む場合は`Sort`を省略する。
 
-LIMITとOFFSETは定数式で、負数はエラーになる。
-OFFSETを先に適用し、LIMITを後に適用する。
+LIMITとOFFSETは0以上の定数式で、整数として評価される。
+負数や`REAL` / `DECIMAL`はエラーになる。
+OFFSETを先に、LIMITを後に適用する。
 
 #### 最適化ルール
 
@@ -447,8 +451,8 @@ OFFSETを先に適用し、LIMITを後に適用する。
 | 評価順固定       | 集約、Sort、射影、DISTINCT、LIMITの順を維持             |
 | LIMIT伝播        | OFFSETとLIMITを走査へ件数ヒントとして渡す               |
 
-`DISTINCT`を射影より前に置くと、選択式ではなく元の列の組を重複排除してしまう。
-したがって`DISTINCT`は射影後に適用する。
+`DISTINCT`を射影より前に置くと選択式ではなく元の列の組を重複排除するため、
+射影後に適用する。
 
 WHERE述語の配置は参照範囲で決まる。
 
@@ -462,7 +466,7 @@ WHERE述語の配置は参照範囲で決まる。
 
 #### 走査方法
 
-走査方法はWHEREの等価・範囲述語から決定する。
+走査方法はWHEREの等価・範囲述語から決める。
 
 1. 主キー全列が型一致の等値条件を満たす場合は`PkLookup`。
 2. 単一列索引または複合索引の先頭連続列が型一致の等値条件を満たす場合は`IndexLookup`。
@@ -470,20 +474,19 @@ WHERE述語の配置は参照範囲で決まる。
 4. 索引の先頭列、または先頭連続列の等値の次の列に下限付き範囲がある場合は`IndexRangeScan`。
 5. それ以外は`SeqScan`。
 
-定数側にはリテラルだけを使える。
-式と関数は走査条件に使えない。
+定数側にはリテラルだけを使え、式と関数は走査条件に使えない。
 
-`LIKE 'prefix%'`で末尾以外に`%`と`_`がない場合は`[prefix, prefix+1)`の範囲走査へ変換する。
-`%`を含む他のLIKEは`SeqScan`とFilterで評価する。
+`LIKE 'prefix%'`で末尾以外に`%`と`_`がなければ`[prefix, prefix+1)`の範囲走査へ変換する。
+それ以外のLIKEは`SeqScan`とFilterで評価する。
 
-索引の等値走査は索引列の符号化`prefix`に対して`[prefix, prefix ++ 0xFF)`を使う。
+索引の等値走査は符号化`prefix`に対して`[prefix, prefix ++ 0xFF)`を使う。
 `TEXT`/`BLOB`はNULを`0x00 0xFF`へエスケープするため、
-生の接頭辞一致だけでは`v`の検索が`v + NUL + 続き`の行まで含んでしまう。
+生の接頭辞一致だけでは`v`の検索が`v + NUL + 続き`の行まで含む。
 索引キーの`prefix`の後ろには主キーの型タグ（`0xFF`未満）が続くので、
 `0xFF`が次に来るキーを除外すれば等値になる。
 
-主キーまたは索引は、宣言型とリテラル型が一致する場合だけ使用する。
-型が一致しない述語は`SeqScan`へ落とし、式評価時に型エラーへする。
+主キー・索引は宣言型とリテラル型が一致する場合だけ使う。
+型が一致しない述語は`SeqScan`へ落とし、式評価時に型エラーにする。
 
 #### 結合アルゴリズム
 
@@ -496,174 +499,178 @@ WHERE述語の配置は参照範囲で決まる。
 |      3 | ハッシュ結合             | 等値キーがあるが、マージ結合条件を満たさない                   |
 |      4 | 入れ子ループ             | 等値キーがない                                                 |
 
-キー列の型が一致する等値だけを結合キーにする。
-NULLキーは一致しない。
+キー列の型が一致する等値だけを結合キーにし、NULLキーは一致させない。
 等値以外のON述語は結合時のresidualとして評価する。
+
 インデックス入れ子ループは右部分木を実行しない。
-右が`PkLookup` / `IndexLookup`のときは、走査が吸収した等値を`Expr`に再構成してresidualへ戻す。
-再構成できないとき（索引定義が見つからないなど）はINLを選ばず、ハッシュ / マージ / 入れ子ループへ回す。
+右が`PkLookup` / `IndexLookup`のときは、走査が吸収した等値を`Expr`へ再構成してresidualに戻す。
+再構成できないとき（索引定義が見つからないなど）はINLを選ばず、
+ハッシュ・マージ・入れ子ループへ回す。
 再構成した述語の列は右側の列マスクへ追加する（`Unloaded`と比較しないため）。
 
 ハッシュ結合は結合キーの順序保持符号化バイト列をキーにする。
-符号化により、`compareValuesV`と同じ等値比較を使える。
-たとえば、`INTEGER 1`と`DECIMAL 1.0`は同じキーになる。
+符号化により`compareValuesV`と同じ等値比較を使え、
+たとえば`INTEGER 1`と`DECIMAL 1.0`は同じキーになる。
 INNERでは推定行数の小さい側をbuildし、大きい側を1回だけ流す。
-左をbuildした場合に左が退避したときは、右をbuildする通常の経路へフォールバックする。
-LEFTは左行を保存する必要があるため常に右をbuildする。
+左をbuildしたときに左が退避した場合は右をbuildする通常の経路へフォールバックする。
+LEFTは左行を保存するため常に右をbuildする。
 
 結合順序はSelinger DP（左深）で決める。
 
 - LEFT JOINを境界として、INNER JOINの連続区間だけ並べ替える。
-- LEFT JOINが無い問い合わせでは、INNER区間の先頭テーブルもDPで選ぶ。
+- LEFT JOINが無い問い合わせではINNER区間の先頭テーブルもDPで選ぶ。
   ON述語は参照先が揃った結合へ昇格する（述語を落とさない）。
-- 区間のテーブル数が12以下ならDP、超える場合・ONの依存先が不明な場合・推定が無限の場合は
-  従来の貪欲法へフォールバックする。
-- 状態は部分集合ごとの `(cost, rows, order)`。
-  中間行数は `rows * rows_t * 0.1^結合述語本数`（統計なし）で、直積は `rows * rows_t`。
-- コストは等値結合を `build*1.0 + probe*1.0 + 出力`、直積を `左 * 右 + 出力` の行訪問で見積もる。
-- 出力順の違う計画は部分集合ごとに最大8件まで残す（interesting orders）。
-  - `INL` は左の走査順を保ち、`マージ結合` は結合キー順に揃え、`ハッシュ結合` は順序を保証しない。
-  - 後続のマージ結合のために、一時的に高い計画を残せる。
+- ONの参照先が判明しない場合は結合順を並べ替えずFROM順に固定する。
+  区間のテーブル数が12超、または推定が非有限なら貪欲法へフォールバックする。
+- 状態は部分集合ごとの`(cost, rows, order)`。
+  中間行数は`rows * rows_t * 0.1^結合述語本数`（統計なし）で、直積は`rows * rows_t`。
+- コストは等値結合を`build*1.0 + probe*1.0 + 出力`、
+  直積を`左 * 右 + 出力`の行訪問で見積もる。
+- 出力順の違う計画は部分集合ごとに最大8件残す（interesting orders）。
+  - `INL`は左の走査順を保ち、`マージ結合`は結合キー順に揃え、
+    `ハッシュ結合`は順序を保証しない。
+  - 後続のマージ結合のために一時的に高い計画を残せる。
 - 同点はFROMで先に現れたテーブルを優先する。
 
-`ANALYZE [TABLE] [テーブル名] [SAMPLE n]` は行数、列NDV、NULL数、数値列の最小/最大、
-索引のprefix NDVをカタログへ保存する。
-テーブル名を省略すると全テーブルを対象にする。
-`SAMPLE n` はreservoir samplingで最大n行を標本にする（行数は全体を数える）。
-統計がある場合、`Analyzer.estimateRowsWith` は次の値を使う。
+`ANALYZE [TABLE] [テーブル名] [SAMPLE n]`は
+行数・列NDV・NULL数・数値列の最小/最大・索引prefix NDVをカタログへ保存する。
+テーブル名を省略すると全テーブルが対象になる。
+`SAMPLE n`はreservoir samplingで最大n行（上限10万行）を標本にし、行数は全体を数える。
+統計がある場合、`Analyzer.estimateRowsWith`は次の値を使う。
 
-- `SeqScan` は実測行数。
-- `PkLookup` は1。`IndexLookup` は索引prefix NDVの逆数、範囲走査は数値範囲または1/3。
-- 等値結合は `(1 - NULL率_左) * (1 - NULL率_右) / max(NDV_左, NDV_右)`。
+- `SeqScan`は実測行数。
+- `PkLookup`は1。`IndexLookup`は索引prefix NDVの逆数、範囲走査は数値範囲または1/3。
+- 等値結合は`(1 - NULL率_左) * (1 - NULL率_右) / max(NDV_左, NDV_右)`。
   同じテーブル対の複合等値で索引prefixがあれば、そのprefix NDVを使う。
-  統計が揃わない部分は既定の0.1で穴埋めし、全体が不明なら従来の `min(左, 右)`。
-- `Filter` は等値なら MCV（頻出値の実測割合、無ければ NDV）、
-  数値範囲なら min/max と等頻度ヒストグラム、`BETWEEN`/`IN`/`LIKE`/`IS NULL` を見る。
-  ヒストグラムは `ANALYZE` が最大 1024標本から選ぶ 32個の等頻度境界で、保存形は並びのまま
-  （値以下の境界の割合を CDF とする）。
-  MCV は 2回以上現れた値を多い順に最大 32個残し、
-  MCV に無い値は NULL と MCV の割合を除いた残りを均等に割る。
+  統計が揃わない部分は既定の0.1で穴埋めし、全体が不明なら従来の`min(左, 右)`。
+- `Filter`は等値ならMCV（頻出値の実測割合、無ければNDV）、
+  数値範囲ならmin/maxと等頻度ヒストグラム、`BETWEEN`/`IN`/`LIKE`/`IS NULL`を見る。
+  ヒストグラムは`ANALYZE`が最大1024標本から選ぶ32個の等頻度境界で、保存形は並びのまま
+  （値以下の境界の割合をCDFとする）。
+  MCVは2回以上現れた値を多い順に最大32個残し、
+  MCVに無い値はNULLとMCVの割合を除いた残りを均等に割る。
 
-統計はDMLで自動更新しない（手動 `ANALYZE` のみ）。
-代わりに、COMMIT した DML が触った行数を `TableStats.Changes` に積む。
+統計はDMLで自動更新しない（手動`ANALYZE`のみ）。
+代わりにCOMMITしたDMLが触った行数を`TableStats.Changes`に積む。
 
-- 実行中の行数は `TxnState.StatsDeltas`（接続ローカル）に持ち、
-  明示 transaction でも COMMIT まで文を跨いで残る。
-  `ExecState.commitTransaction` が同じ transaction に `Catalog.putStatsInTxn` で畳み込む。
-  ROLLBACK した分は捨てる
-  （統計の書き込みもロールバックされる）。
-- 統計の書き込みは `Transaction.putAdvisory` を使い、write-write 競合と `LastCommitted` の対象外にする
-  （同じ表の別行を更新する 2 つの transaction が偽の競合にならないようにする）。
-  commit は書き込みロックで直列なので、統計は最新カタログへ畳み込めば正しい。
-- `ANALYZE` は `Changes = 0` で統計を作り直し、未反映の行数も捨てる。
-- `EXPLAIN` は 0 より大きいテーブルを `Stats stale: t(+12)` として示す。
-- 保存形は tag 4（従来の末尾に `Changes` と平均行幅を追加）。
-  tag 1〜3 は `Changes` / `RowBytes` を 0 として読む。
+- 実行中の行数は`TxnState.StatsDeltas`（接続ローカル）に持ち、
+  明示transactionでもCOMMITまで文を跨いで残る。
+  `ExecState.commitTransaction`が同じtransactionに`Catalog.putStatsInTxn`で畳み込む。
+  ROLLBACKした分は捨てる（統計の書き込みもロールバックされる）。
+- 統計の書き込みは`Transaction.putAdvisory`を使い、
+  write-write競合と`LastCommitted`の対象外にする
+  （同じ表の別行を更新する2つのtransactionが偽の競合にならないようにする）。
+  commitは書き込みロックで直列なので、統計は最新カタログへ畳み込めば正しい。
+- `ANALYZE`は`Changes = 0`で統計を作り直し、未反映の行数も捨てる。
+- `EXPLAIN`は0より大きいテーブルを`Stats stale: t(+12)`として示す。
+- 保存形はtag 5（末尾に`AnalyzedAt`・`Changes`・`RowBytes`・MCVを追加）。
+  tag 1〜4は欠けるフィールドを0として読む。
 
-`ALTER TABLE` はテーブルの統計を削除する。
-`ANALYZE` はテーブル名を省略すると全テーブルを対象にする。
-`TableStats.AnalyzedAt` に収集時刻（UTC）を保持する。
+`ALTER TABLE`は対象テーブルの統計を削除する。
+`TableStats.AnalyzedAt`に収集時刻（UTC）を保持する。
 
-カタログの統計は「旧 prefix + 末尾の tag 付き extras」で保存する。
+カタログの統計は「旧prefix + 末尾のtag付きextras」で保存する。
 
-- 旧 prefix だけで終わる形式は、NULL 数 0・範囲なし・ヒストグラムなしとして読む。
-- tag 1 は列 extras（NULL数・min/max・ヒストグラム）と索引 prefix NDV。
-- tag 2 は tag 1 に `AnalyzedAt`（UTC ticks、0 は不明）を加えたもの。
-- tag 3 は tag 2 に `Changes`（ANALYZE 以降の更新行数）、
-  tag 4 は tag 3 に `RowBytes`（平均行幅）、
-  tag 5 は tag 4 に列ごとの頻出値（MCV）を加えたもの。
-- 未知の tag は `CorruptionError`。
+- 旧prefixだけで終わる形式はNULL数0・範囲なし・ヒストグラムなしとして読む。
+- tag 1は列extras（NULL数・min/max・ヒストグラム）と索引prefix NDV。
+- tag 2はtag 1に`AnalyzedAt`（UTC ticks、0は不明）を加えたもの。
+- tag 3はtag 2に`Changes`（ANALYZE以降の更新行数）、
+  tag 4はtag 3に`RowBytes`（平均行幅）、
+  tag 5はtag 4に列ごとの頻出値（MCV）を加えたもの。
+- 未知のtagは`CorruptionError`。
 
-統計がない場合は `PkLookup`を1、`IndexLookup`を2、範囲走査を100、全走査を1000とする。
+統計がない場合は`PkLookup`を1、`IndexLookup`を2、範囲走査を100、全走査を1000とする。
 
 結合順のDPは辺ごとの選択性（NDV）、`IndexColumns`、行幅、走査順も見る。
 
 同じ列どうしの等値（`t.a = t.a`）は独立な2列として1/NDVにせず、`1 - NULL率`で見積もる
-（NULLでない行すべてで真になる）。
+（NULLでない行すべてで真になるため）。
 
-- 結合キーにするのは、両側が同じ型の列参照である等値だけ
-  （`Analyzer.isJoinKeyEquality`。実行時の `chooseJoinAlgorithmWith` の `tryPair` と同じ）。
-  型が違う等値は residual としてだけ評価し、入れ子ループとして見積もる。
-- 左が32行以下で右が走査（`Scan` か `Filter` の連なり）で、
+- 結合キーにするのは両側が同じ型の列参照である等値だけ
+  （`Analyzer.isJoinKeyEquality`。実行時の`chooseJoinAlgorithmWith`の`tryPair`と同じ）。
+  型が違う等値はresidualとしてだけ評価し、入れ子ループとして見積もる。
+- 左が32行以下で右が走査（`Scan`か`Filter`の連なり）で、
   右の索引（主キーを含む）の先頭列が結合キーならINLのコストを使う。
-  `JoinOrderItem.Lookupable` が偽なら INL にしない
+  `JoinOrderItem.Lookupable`が偽ならINLにしない
   （実行時は右部分木を実行しないため）。
-  `IndexStats.PrefixNDV` が小さい索引を選び、一意索引はprobe単価を下げる。
+  `IndexStats.PrefixNDV`が小さい索引を選び、一意索引はprobe単価を下げる。
 - 左右の走査順が結合キーで揃っていればマージ結合のコストを使う。
   右の走査順の先頭から結合辺がある限り一致する複合キーも対象にする。
   ただし左が走査のときだけ候補にする
-  （実行時は左部分木の `scanOrder` を使うため、結合を重ねた左ではマージ結合を選ばない。
-  `PlanState.ScanInput`）。
-- 等値キーが 1本も無い辺だけなら、ハッシュ結合ではなく入れ子ループとして見積もる。
-- 行幅は `ANALYZE` の `TableStats.RowBytes`（行ごとの管理メモリ概算の平均）を使う。
+  （実行時は左部分木の`scanOrder`を使うため、結合を重ねた左ではマージ結合を選ばない。`PlanState.ScanInput`）。
+- 等値キーが1本も無い辺だけなら、ハッシュ結合ではなく入れ子ループとして見積もる。
+- 行幅は`ANALYZE`の`TableStats.RowBytes`（行ごとの管理メモリ概算の平均）を使う。
   統計が無いときは列の型別サイズで見積もる。
 - ハッシュ結合はbuild側の行数×行幅が作業メモリを超えると、
-  `Analyzer.spilledBuildRows`（はみ出した割合 × build 行数）を書き出し・読み直しの 2回とし、
-  `Spill.Partitions` 本のパーティション固定費を加えたスピルペナルティを加える。
-  bushy の分割コストも同じ式を使う。
-- 複数索引の選択は prefix NDV が小さい索引を優先する。
-- `PlanBuilder` は左深木を基本に組み立てる（`Bushy` のときは1段の分割木）。
-  `Logical.Join` の右は結合の部分木も許容し、`Optimizer` は `outputOf` で
-  部分木の出力スキーマを作業リストで求め、INL を無効化して実行する（bushy の土台）。
+  `Analyzer.spilledBuildRows`（はみ出した割合×build行数）を書き出し・読み直しの2回とし、
+  `Spill.Partitions`本のパーティション固定費を加えたスピルペナルティを加える。
+  bushyの分割コストも同じ式を使う。
+- 複数索引の選択はprefix NDVが小さい索引を優先する。
+- `PlanBuilder`は左深木を基本に組み立てる（`Bushy`のときは1段の分割木）。
+  `Logical.Join`の右は結合の部分木も許容し、
+  `Optimizer`は`outputOf`で部分木の出力スキーマを作業リストで求め、
+  INLを無効化して実行する（bushyの土台）。
 
 コストの単位は時間ではなく行訪問数である。
-ハッシュは build 1.0・probe 1.0・出力行数に build 側の 0.1倍を加え、
-マージは両入力の走査と出力行数の和、INL は左行数 × probe 単価（一意 0.5 / 非一意 0.8）と出力行数で見積もる。
-係数は実測で較正する前提のヒューリスティックで、`EXPLAIN ANALYZE` の `actual=` が検証手段になる。
-回帰テスト `SqlReference: EXPLAIN の推定行数は EXPLAIN ANALYZE の実測と近い` が
-統計ありの推定と実測が 2倍以内に収まることを固定する。
-ベンチ（`--class query`）では左を主キー 1行に絞った INL が 37ms 程度で、
-同じデータのマージ結合が 293ms 程度（Dry・参考値）となり、小さい左での INL 優先は妥当だった。
-一方 DP と貪欲の実行差は Sparse / Dense で方向が一定せず、係数変更の根拠は得られなかったため据え置く。
+ハッシュはbuild 1.0・probe 1.0・出力行数にbuild側の0.1倍を加え、
+マージは両入力の走査と出力行数の和、
+INLは左行数 × probe単価（一意0.5 / 非一意0.8）と出力行数で見積もる。
+係数は実測で較正する前提のヒューリスティックで、
+`EXPLAIN ANALYZE`の`actual=`が検証手段になる。
+回帰テスト`SqlReference: EXPLAIN の推定行数は EXPLAIN ANALYZE の実測と近い`が、
+統計ありの推定と実測が2倍以内に収まることを固定する。
+ベンチ（`--class query`）では左を主キー1行に絞ったINLが37ms程度、
+同じデータのマージ結合が293ms程度（Dry・参考値）となり、小さい左でのINL優先は妥当だった。
+一方DPと貪欲の実行差はSparse / Denseで方向が一定せず、係数変更の根拠は得られなかったため据え置く。
 
-診断・A/B用に `ExecContext.JoinOrder`（`Dp` / `Greedy` / `Bushy`）で戦略を切り替えられる。
-`Session.PrepareSelectWith(JoinOrderStrategy.Greedy, stmt)` は貪欲計画を、
-`Bushy` は1段の分割計画を返し、結果はDPと同じになる（回帰テストで固定）。
+診断・A/B用に`ExecContext.JoinOrder`（`Dp` / `Greedy` / `Bushy`）で戦略を切り替えられる。
+`Session.PrepareSelectWith(JoinOrderStrategy.Greedy, stmt)`は貪欲計画、
+`Bushy`は1段の分割計画を返し、結果はDPと同じになる（回帰テストで固定）。
 
-`Bushy` の範囲は次のとおり。
+`Bushy`の範囲は次のとおり。
 
-- `FROM` 先頭から始まる INNER 区間で、テーブル数 3〜6 のときだけ使う。
-- 全分割 `S = L ⊎ R` を試し、両側が依存関係で閉じていて結合述語が跨るときだけ候補にする。
-- 両側はそれぞれ左深の最良計画（先頭テーブル候補ごとに DP を回して求める）。
-- 分割の方が安いときだけ `Branch` を作り、右（または左）が部分木になる。
-- 使わなかった述語のうち、区間内のテーブルだけを参照するものは区間木の上に `Filter` として残す。
-  区間外（LEFT の右や後続の INNER 区間）を参照する述語は区間木に載せず、
-  未使用のまま外側の `Filter`（`leftoverPredicates`）で評価する。
+- `FROM`先頭から始まるINNER区間で、テーブル数3〜6のときだけ使う。
+- 全分割`S = L ⊎ R`を試し、両側が依存関係で閉じていて結合述語が跨るときだけ候補にする。
+- 両側はそれぞれ左深の最良計画（先頭テーブル候補ごとにDPを回して求める）。
+- 分割の方が安いときだけ`Branch`を作り、右（または左）が部分木になる。
+- 使わなかった述語のうち区間内のテーブルだけを参照するものは区間木の上に`Filter`として残す。
+  区間外（LEFTの右や後続のINNER区間）を参照する述語は区間木に載せず、
+  未使用のまま外側の`Filter`（`leftoverPredicates`）で評価する。
 
-#### LEFT JOIN を跨ぐ繰り上げ
+#### LEFT JOINを跨ぐ繰り上げ
 
-`PlanBuilder` は、`LEFT JOIN` より後ろに書かれた INNER を、
-先頭の INNER 区間へ繰り上げてから結合順を決める。
+`PlanBuilder`は、`LEFT JOIN`より後ろに書かれたINNERを先頭のINNER区間へ繰り上げてから結合順を決める。
 繰り上げる条件は次のとおり。
 
-- INNER の ON が修飾名だけで書かれ、参照が先頭 INNER 区間（と繰り上げ済みの INNER）で閉じている。
-- 先頭区間の表を少なくとも 1 つ参照する（直積になる INNER は繰り上げない）。
+- INNERのONが修飾名だけで書かれ、参照が先頭INNER区間（と繰り上げ済みのINNER）で閉じている。
+- 先頭区間の表を少なくとも1つ参照する（直積になるINNERは繰り上げない）。
 
-参照が閉じていない INNER（`LEFT` の右の表を見るもの）はその場に残り、
-次の INNER 区間として並べ直す。
-繰り上げても各表の出現回数は変わらない（`A ⟕ B` の行ごとに INNER が掛かるだけ）ので、
+参照が閉じていないINNER（`LEFT`の右の表を見るもの）はその場に残り、
+次のINNER区間として並べ直す。
+繰り上げても各表の出現回数は変わらない（`A ⟕ B`の行ごとにINNERが掛かるだけ）ため、
 意味を保ったまま結合順の探索範囲を広げる目的で常に行う。
 
 #### 論理代数からOpへ
 
-`Scan`は走査方法に応じて、主キー、索引、範囲、全走査の実行関数へ振り分ける。
+`Scan`は走査方法に応じて主キー・索引・範囲・全走査の実行関数へ振り分ける。
 結合は実際の出力レイアウトと右テーブルのスキーマを別々に扱う。
 
-`EXPLAIN ANALYZE` は `ExecContext.RowCounts`（ノード参照 -> 出力行数）を有効にし、
-`Optimizer.countOutput` が `Scan` と `Join` の `Op` を `Op.map` で包んで数える。
-計測しない通常の実行では `RowCounts = None` なので包まない。
-推定は `EXPLAIN` と同じ規則で出すため、`explainWithCounts` が実測だけを差し込む。
+`EXPLAIN ANALYZE`は`ExecContext.RowCounts`（ノード参照→出力行数）を有効にし、
+`Optimizer.countOutput`が`Scan`と`Join`の`Op`を`Op.map`で包んで数える。
+通常の実行では`RowCounts = None`なので包まない。
+推定は`EXPLAIN`と同じ規則で出し、`explainWithCounts`が実測だけを差し込む。
 
 `Filter`と`Sort`は子の出力スキーマで列位置を解決する。
 `Project`は`*`の展開にFROM順の論理スキーマ、列位置の解決に実際の行レイアウトを使う。
 JOINを並べ替えても`SELECT *`の列順はFROM順を保つ。
 集約後の行は「GROUP BY値 + 集約結果」のレイアウトになる。
-集約後の式（`SELECT`・`HAVING`・`ORDER BY`）は、GROUP BY式と集約呼び出しを
-スロット参照へ**計画時に1回だけ**置き換えてから評価する（行ごとに式を書き換えない）。
+集約後の式（`SELECT`・`HAVING`・`ORDER BY`）はGROUP BY式と集約呼び出しを
+スロット参照へ計画時に1回だけ置き換えてから評価する
+（行ごとに式を書き換えない）。
 `ORDER BY COUNT(*)`・集約の別名・序数・`GROUP BY`式（`ORDER BY age + 1`）も同じ経路で解決する。
 置換後に残った列参照は専用スキーマで解決できず、構築時に`NameError`になる。
 対応付けは表示文字列ではなく、識別子を大小無視に畳み、リテラルに型タグを付けた正規化キーで行う。
-表示が同じでも型が違う式（`1` と `1e0`）を取り違えない。
+表示が同じでも型が違う式（`1`と`1e0`）を取り違えない。
 
 `UPDATE` / `DELETE`も`SELECT`と同じ規則で`WHERE`から候補行の走査方法を選ぶ
 （主キー・索引・範囲）。
@@ -671,14 +678,16 @@ JOINを並べ替えても`SELECT *`の列順はFROM順を保つ。
 （範囲の閉区間など、広めに返しても結果は変わらない）。
 
 各ノードの出力スキーマは`OutputSchemaMemo`で1回の実行につき1パスだけ求める
-（左深い結合木でもスキーマ計算が O(n²) にならない）。
+（左深い結合木でもスキーマ計算がO(n²)にならない）。
 
-プラン中に変わらない実行情報は`ExecContext`へ持たせ、同じプランを繰り返し実行するときに再利用する。
+プラン中に変わらない実行情報は`ExecContext`へ持たせ、同じプランの再実行で再利用する。
 
-- `ScanNeeds`（各`Logical.Scan`の列マスク）と`JoinPlans`（各`Logical.Join`のアルゴリズム・結合キー・build 側）を
-  `Optimizer.prepareContext`が計画時に 1回だけ求める。
-- `Optimizer.exec`は空なら求める（通常の 1回実行の経路）。
-  `Engine.prepareSelect`は計画時に埋めるので、`Optimizer.exec`を繰り返しても再計算しない。
+- `ScanNeeds`（各`Logical.Scan`の列マスク）と
+  `JoinPlans`（各`Logical.Join`のアルゴリズム・結合キー・build側）を
+  `Optimizer.prepareContext`が計画時に1回だけ求める。
+- `Optimizer.exec`は空なら求める（通常の1回実行の経路）。
+  `Engine.prepareSelect`は計画時に埋めるので、
+  `Optimizer.exec`を繰り返しても再計算しない。
 - `JoinPlans`は`Logical`ノードの参照をキーにした`obj`辞書として持つ
   （`JoinFrame`は`Optimizer`の内部型で、`ExecContext`より後にコンパイルされるため）。
 
@@ -703,30 +712,30 @@ F#の`seq { }`は列挙子を内部状態として持つため使わず、
 
 演算子の代表例は次のとおりである。
 
-| 演算子                | 動作                                   |
-| --------------------- | -------------------------------------- |
-| `Op.ofArray`          | 材料化済み配列を行として返す           |
-| `Op.map`、`Op.filter` | 1対1または1対0の変換                   |
-| `Ops.project`         | 列参照、`*`、`t.*`を展開               |
-| `Ops.sortBy`          | 外部マージソート                       |
-| `Ops.aggregate`       | グループとアキュムレータを更新         |
-| `Ops.distinct`        | SQL の等値に揃えた符号化キーで重複排除 |
-| `OpsJoin`             | 結合戦略を実行                         |
+| 演算子                | 動作                                  |
+| --------------------- | ------------------------------------- |
+| `Op.ofArray`          | 材料化済み配列を行として返す          |
+| `Op.map`、`Op.filter` | 1対1または1対0の変換                  |
+| `Ops.project`         | 列参照、`*`、`t.*`を展開              |
+| `Ops.sortBy`          | 外部マージソート                      |
+| `Ops.aggregate`       | グループとアキュムレータを更新        |
+| `Ops.distinct`        | SQLの等値に揃えた符号化キーで重複排除 |
+| `OpsJoin`             | 結合戦略を実行                        |
 
-演算子はエラーを即時に伝播し、列挙を終了する。
-構築時に作る作業用コレクションだけを演算子の中に保持する。
+演算子はエラーを即時に伝播して列挙を終了する。
+構築時に作った作業用コレクションだけを演算子の中に保持する。
 
 #### DMLと制約検査
 
 INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時にまとめて反映する。
 制約検査は文単位で準備し、行ごとにカタログを引き直さない。
 
-- 外部キーの子側検査は`ForeignKey.prepareChildChecks`で子スキーマと列位置、maskを1回だけ作る。
-  検査は**行を書いた後**の状態で行うので、自分自身を参照する行を挿入できる
+- 外部キーの子側検査は`ForeignKey.prepareChildChecks`で子スキーマ・列位置・maskを1回だけ作る。
+  検査は行を書いた後の状態で行うので、自分自身を参照する行を挿入できる
   （同一文の後続行はまだ見えない）。
 - 親の削除検査は`ForeignKey.prepareParentDeleteChecks`で準備する。
-- INSERTのUNIQUE検査は文の開始時に`DmlOps.UniqueGuard`を 1つ作る。
-  `BaseSlots`は文開始時の索引スロットを 1回だけ`Transaction.slotsOf`で変換したもので、
+- INSERTのUNIQUE検査は文の開始時に`DmlOps.UniqueGuard`を1つ作る。
+  `BaseSlots`は文開始時の索引スロットを1回だけ`Transaction.slotsOf`で変換したもので、
   行ごとの`Map.toList`＋再ソート（`O(txn log txn)`）を避ける。
   `Added`は文内で確定した「UNIQUEキー→主キー」の不変`Map`で、後続行との重複を`O(log n)`で見つける。
   ストア側のprefix走査は`Dml.scanByIndexPrefixWithSlots`に`BaseSlots`を渡す。
@@ -734,7 +743,7 @@ INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時�
   代入対象に索引列が無い索引は検査しない。
   同一文で同じ値になる行は、値が変わらない行も含めた集合で検出する。
   全索引を1回走査する方式は、統計が無く小さい更新で大きい索引を読む退行を避けられないため採らない。
-  検査に使う文開始時のスロットは、代入対象の列を含むUNIQUE索引についてだけ1回変換し、
+  検査に使う文開始時のスロットは代入対象の列を含むUNIQUE索引についてだけ1回変換し、
   変更行ごとの`Transaction.slotsOf`（`Map.toList`＋再ソート）を呼ばない。
   索引列を代入しないUPDATEではスロットを作らない。
 - UPDATEとDELETEは対象行を溜め込むメモリをtransactionの上限（`Transaction.LimitBytes`）へ計上する。
@@ -745,81 +754,80 @@ INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時�
 
 作業メモリの既定値は次のとおりである。
 
-| 項目                                     |  既定値 |
-| ---------------------------------------- | ------: |
-| 結果行数                                 | 100万行 |
-| 結果バイト数                             |  256MiB |
-| JOIN / DISTINCT / GROUP BY / IN 作業領域 |  256MiB |
-| ソートバッファ                           |   64MiB |
+| 項目                                    |  既定値 |
+| --------------------------------------- | ------: |
+| 結果行数                                | 100万行 |
+| 結果バイト数                            |  256MiB |
+| JOIN / DISTINCT / GROUP BY / IN作業領域 |  256MiB |
+| ソートバッファ                          |   64MiB |
 
 上限を超える処理は一時ファイルへ退避する。
 
 - JOINの入力はハッシュテーブルまたはrunへ退避する
   （INNERハッシュ結合は小さい側をbuildする）。
 - ハッシュ結合は結合キーのハッシュでパーティション分割し、必要なら再分割する。
-  読み終えたパーティションのrunはその場で削除する（早期終了時は`ScanScope`が後始末する）。
+  読み終えたパーティションのrunはその場で削除し、早期終了時は`ScanScope`が後始末する。
   パーティションは1本ずつ遅延処理し、先頭の1行を返す前に全パーティションのハッシュ表を作らない
   （LIMITで残りを構築しない）。
-  収容判定は `Op.toArrayLimited` で直接読み、収まらないときだけ再分割する
-  （判定のために spool して捨てない）。
-  退避済みパーティションは書き出し時に記録した管理メモリ概算（`Spill.spoolBytes`）から、
-  読み切る前に再分割を決める（スキュー時の読み 2回を避ける）。
-  ハッシュ表は `ResizeArray` のバケットを 1段で構築し、probe 時にコピーしない
+  収容判定は`Op.toArrayLimited`で直接読み、収まらないときだけ再分割する
+  （判定のためにspoolして捨てない）。
+  退避済みパーティションは書き出し時に記録した管理メモリ概算（`Spill.spoolBytes`）から読み切る前に再分割を決める
+  （スキュー時の読み2回を避ける）。
+  ハッシュ表は`ResizeArray`のバケットを1段で構築し、probe時にコピーしない
   （`Op.ofResizeArray`）。
-  左側はまずメモリ上の16バケットへ溜め、作業メモリに収まれば run を作らない
-  （`hashPartitionLeft`）。
+  左側はまずメモリ上の16バケットへ溜め、作業メモリに収まればrunを作らない（
+  `hashPartitionLeft`）。
   溢れた時点で溜めた行を書き出して既存のディスク分割へ合流する。
-  再分割では左右とも同じ salt で16本に分け、`Array.map2` の対応を保つ。
+  再分割では左右とも同じsaltで16本に分け、`Array.map2`の対応を保つ。
 - マージ結合は両側を行単位で流し、同じキーのグループだけ保持する。
-  グループが退避したときは、メモリに収まっている側を内側にして、退避した側を外側に 1回だけ流す
-  （`LEFT` は左行の一致フラグを持ち、一致しない左行を最後に NULL 拡張する）。
-- 右が退避した入れ子ループは左を64行のブロックに溜め、右をブロックごとに 1回だけ流す
-  （`spilledBlockLoad`）。
-  I/O は O((左行数 / 64) × 右行数) に減る。
+  グループが退避したときはメモリに収まっている側を内側にして、退避した側を外側に1回だけ流す
+  （`LEFT`は左行の一致フラグを持ち、一致しない左行を最後にNULL拡張する）。
+- 右が退避した入れ子ループは左を64行のブロックに溜め、右をブロックごとに1回だけ流す（`spilledBlockLoad`）。
+  I/OはO((左行数 / 64) × 右行数)に減る。
   1右行に対してブロック内の左を回すため出力順は右行優先で、
-  `LEFT` の未一致行はブロック末尾で NULL 拡張する。
-  `ORDER BY` が無い限り SQL は行順を保証しない。
+  `LEFT`の未一致行はブロック末尾でNULL拡張する。
+  `ORDER BY`が無い限りSQLは行順を保証しない。
 - DISTINCTは符号化キーを退避し、初出連番を保持して元の順序へ戻す。
-  キーは `KeyBuilder` で作り、DECIMAL の末尾 0 と REAL の -0.0 / NaN を正規化する
+  キーは`KeyBuilder`で作り、DECIMALの末尾0とREALの-0.0 / NaNを正規化する
   （ハッシュ結合のキーと同じ等値）。
 - GROUP BYはアキュムレータを退避し、グループごとに再集約する。
-  退避時のグループキーも `KeyBuilder` で符号化し、メモリ経路（構造的等価）と揃える。
-  退避後の畳み込みでも、既存グループの `Seen` などの状態増分を毎行計上する。
+  退避時のグループキーも`KeyBuilder`で符号化し、メモリ経路（構造的等価）と揃える。
+  退避後の畳み込みでも既存グループの`Seen`などの状態増分を毎行計上する。
   出力はパーティションを1本ずつ畳んで遅延して返し、全グループを配列にmaterializeしない。
-- 集約内の`COUNT(DISTINCT)`や`SUM(DISTINCT)`は、`Seen` に「正規化キー→元の値」を持ち、
+- 集約内の`COUNT(DISTINCT)`や`SUM(DISTINCT)`は`Seen`に「正規化キー→元の値」を持ち、
   runには元の値を書いて外部ソートで重複を除く（型・スケールを保って再集計する）。
-  `Seen` の使用量はバケット横断で作業メモリに計上し、1 run あたり最低 64 値をまとめる。
-  run は1本のストリームとして順に読み、全runを同時にopenしない。
+  `Seen`の使用量はバケット横断で作業メモリに計上し、1runあたり最低64値をまとめる。
+  runは1本のストリームとして順に読み、全runを同時にopenしない。
 - `IN (SELECT ...)`はソート済み配列、超過時は退避ファイルとブロック索引を使う。
   OnDiskの索引はDisposeで`ScanScope`から登録を外す。
 
-インデックス入れ子ループは検索結果をmaterializeしない。
-左行ごとに右テーブルを検索し、必要な行だけを返す。
+インデックス入れ子ループは検索結果をmaterializeせず、
+左行ごとに右テーブルを検索して必要な行だけを返す。
 
 開いたrunと退避ファイルは`MemoryBudget.Scope`へ登録する。
-LIMITで途中終了した場合、エラー、または`RowReader.Dispose`で、登録された資源をまとめて閉じる。
+LIMITでの途中終了・エラー・`RowReader.Dispose`で登録された資源をまとめて閉じる。
 
 ソートは全入力を消費してから行を返す。
 呼び出し時に比較不能な型などを検出する。
-run の k-way merge は開いた run を配列で持ち、選んだ run の先頭行だけを差し替える
+runのk-way mergeは開いたrunを配列で持ち、選んだrunの先頭行だけを差し替える
 （行ごとにリストを分割・連結しない）。
 
 ### 5.4 式評価
 
-`Eval`が算術、比較、CASE、CAST、スカラー関数を評価する。
-集約呼び出しは`Eval`ではなく`Ops.aggregate`で計算し、集約後の行へ定数として読み替える。
+`Eval`は算術・比較・CASE・CAST・スカラー関数を評価する。
+集約呼び出しは`Ops.aggregate`が計算し、集約後の行では定数として読み替える。
 
 列参照は演算子の構築時に`Eval.prepare`で解決する。
-準備済みの不変値は、列位置とリテラルLIKEのトークン列を保持する。
+準備済みの不変値は列位置とリテラルLIKEのトークン列を保持する。
 解決できなかった参照は`Prepared`が保持し、演算子の構築時に`Eval.checkPrepared`で検査する。
-行を1つも評価しない入力（0行）でも`NameError`になり、ヘッダだけを出してエラーになることもない。
-集約後の射影・HAVING・ORDER BYは、GROUP BY列と集約呼び出しをスロット参照へ
-置き換えた後の式で検査・評価する。
-置換は計画時に1回だけで、評価は行の列位置を引くだけになる。
+入力が0行でも`NameError`になり、ヘッダだけを出して成功することはない。
+集約後の射影・HAVING・ORDER BYはGROUP BY列と集約呼び出しを
+スロット参照へ置き換えた後の式で検査・評価する。
+置換は計画時に1回だけで、評価は行の列位置を引くだけである。
 
 `DISTINCT`と`GROUP BY`の同一性は符号化キーの一致で判定する。
-キーは`SqlValue.keyNormalize`でSQL等値の表現差（整数値のDECIMAL・往復可能なREAL・
-深夜0時UTCのTIMESTAMP）を揃えてから符号化する。
+キーは`SqlValue.keyNormalize`でSQL等値の表現差（整数値のDECIMAL・往復可能なREAL・深夜0時UTCのTIMESTAMP）を
+揃えてから符号化する。
 REALの丸めが絡む値はREALのまま残す（等値が推移的でなくなるのを避ける）。
 GROUP BYの出力値は先頭出現の元の値を使い、型とスケールを保つ。
 DISTINCTの件数はアキュムレータ（`Acc.SeenCount`）が持ち、行ごとに`Map.count`で木を走査しない。
@@ -828,15 +836,14 @@ DISTINCT集約の退避runは「正規化キー」と「元の値」の2列を�
 
 比較述語の型も計画時に検査する。
 列の宣言型・リテラル・`Expr.Value`・`CAST`から型が決まる比較だけを見て、
-`compareValuesV`が型エラーにする組み合わせ（INTEGERとTEXTなど）を
+`compareValuesV`が型エラーにする組み合わせ（INTEGERとTEXTなど）を、
 行の有無に関係なく`TypeError`にする。
 
 `IN (SELECT ...)`は集合と行の値を直接比べる`InSet`として保持する。
-`InSet`の式キーは計画時に作るサブクエリの構文キー（`Ast.SubqueryKey`）で決める。
-集合インスタンス（`Membership`）は関数を持つので、
-表示や等値では同じ構文のサブクエリを一致させられない。
-入れ子のサブクエリを含む文は式の表示で区別できないため、毎回一意な印を付け、
-照合では一致させない（静かな誤答ではなく`NameError`にする）。
+式キーは計画時に作るサブクエリの構文キー（`Ast.SubqueryKey`）で決める。
+集合インスタンス（`Membership`）は関数を持つため、表示や等値では同じ構文のサブクエリを一致させられない。
+入れ子のサブクエリを含む文は式の表示で区別できないので毎回一意な印を付け、照合では一致させない
+（静かな誤答ではなく`NameError`にする）。
 
 `LIKE`の定数パターンは計画時にコンパイルし、`ESCAPE`の誤りも0行でエラーにする。
 `COALESCE`は`CASE`と同じ遅延評価で、最初の非`NULL`が見つかった後の引数を評価しない。
@@ -846,22 +853,22 @@ DISTINCT集約の退避runは「正規化キー」と「元の値」の2列を�
 JOINのONは並べ替え用の解析で修飾に失敗しても述語を落とさない。
 実行時の`buildJoin`がもう一度修飾して同じエラーを返す（無言の直積にしない）。
 
-相関サブクエリの外側行は、式を評価する演算子の行（結合順を並べ替えた物理順）
-ではなく、クエリの入力スキーマ（FROM順）へ詰め替えて渡す
+相関サブクエリの外側行は、式を評価する演算子の行（結合順を並べ替えた物理順）ではなく
+クエリの入力スキーマ（FROM順）へ詰め替えて渡す
 （`Optimizer.rowRemap` / `adaptCorrelated`）。
 結合順を変えても外側参照が別の列を読まない。
 詰め替えは相関サブクエリを含む式にだけ行い、含まない式では行を複製しない。
-外側行に存在しない列（結合途中の行から後続テーブルを参照した場合）は
-`SqlValue.Unloaded`で埋め、外側参照として解決しない（評価時の`NameError`になる）。
+外側行に存在しない列（結合途中の行から後続テーブルを参照した場合）は`SqlValue.Unloaded`で埋め、
+外側参照として解決しない（評価時の`NameError`になる）。
 
-相関サブクエリが`UNION ALL`の枝を持つとき、外側参照の判定は枝ごとの入力スキーマで行う
+相関サブクエリが`UNION ALL`の枝を持つときは、外側参照を枝ごとの入力スキーマで判定する
 （`Plan.branchSchemasOf`）。
-全枝の入力を連結したスキーマで判定すると、枝2に外側と同じ名前の表があるだけで
-枝1の外側参照を内側と誤判定し、実行時に`NameError`になる。
+全枝を連結したスキーマで判定すると、枝2に外側と同じ名前の表があるだけで枝1の外側参照を内側と誤判定し、
+実行時に`NameError`になる。
 枝の数と文が合わないときは全体の入力（保守的）で埋める。
 
 評価機は継続を明示的なスタックとして保持する。
-状態にはstruct DUを使い、ホットパスでは`DbResult<'T>`を使う。
+状態にはstruct DU、ホットパスには`DbResult<'T>`を使い、
 公開境界で`Result<'T, DbError>`へ変換する。
 
 列マスクにより、不要な列は復号しない。
@@ -879,7 +886,7 @@ JOINのONは並べ替え用の解析で修飾に失敗しても述語を落と�
 - WHEREとHAVINGは`Unknown`を偽として扱う。
 - 真偽の解釈は`Eval.truthOfValue`に一本化する。
   `BOOLEAN`はそのまま、`INTEGER`は`0`が`FALSE`・非`0`が`TRUE`、それ以外の型は`Unknown`。
-  `NOT` / `AND` / `OR` / `CASE WHEN` / `IS [NOT] TRUE/FALSE/UNKNOWN` も同じ規則を使う。
+  `NOT` / `AND` / `OR` / `CASE WHEN` / `IS [NOT] TRUE/FALSE/UNKNOWN`も同じ規則を使う。
 - `BETWEEN`は`>=`と`<=`のANDとして評価する。
 - `IN`は一致があれば真、一致なしで`NULL`があれば未知、それ以外は偽になる。
 - `CASE`は`TRUE`になったWHENだけを選ぶ。
@@ -888,24 +895,22 @@ JOINのONは並べ替え用の解析で修飾に失敗しても述語を落と�
 ゼロ除算は`ConstraintViolation`になる。
 整数同士の演算は整数、片方がREALならREAL、小数同士はDECIMALになる。
 
-`LIKE`は手書き照合で、`%`と`_`、`ESCAPE`をサポートする。
+`LIKE`は手書き照合で、`%`と`_`、`ESCAPE`に対応する。
 最後の`%`だけを覚える貪欲法で、指数的なバックトラックをしない。
 パターンを使い切ってテキストが残ったときは、末尾が`%`なら一致、
 そうでなければ覚えた`%`の位置を1文字ずつ進めて再照合する。
-列パターン（`a LIKE b`）は計画時に決まらないので、演算子ごとの上限付きスクラッチ
-（`Prepared.LikeCache`、1024件）にコンパイル結果を覚える。
+列パターン（`a LIKE b`）は計画時に決まらないので、
+演算子ごとの上限付きスクラッチ（`Prepared.LikeCache`、1024件）にコンパイル結果を覚える。
 このキャッシュは演算子の寿命だけで、DBやプロセスへ持ち越さない。
 
 スカラー関数には`UPPER`、`LOWER`、`LENGTH`、`ABS`、`COALESCE`、`TRIM`、`ROUND`がある。
 集約エラーは呼び出し元へ伝播する。
 
----
-
 ## 6. 行ストア層
 
 ### 6.1 keyspaceの接頭辞分離
 
-テーブル、索引、カタログを論理keyspaceで分けるが、物理LSMツリーはDBごとに1本だけである。
+テーブル・索引・カタログは論理keyspaceを分けるが、物理LSMツリーはDBごとに1本である。
 
 物理キーは`[keyspaceのUTF-8長さ][keyspace][論理キー]`で構成する。
 
@@ -915,21 +920,21 @@ JOINのONは並べ替え用の解析で修飾に失敗しても述語を落と�
 | `i:<index>`   | 索引エントリ | 索引列と主キー                  | 空                     |
 | `__catalog__` | スキーマ定義 | `table:<name>` / `index:<name>` | テーブルまたは索引定義 |
 
-索引エントリの値を空にし、行全体を複製しない。
-索引スキャンはキーから索引列と主キーを復号し、必要な列だけ主キーlookupで取得する。
+索引エントリの値は空で、行全体を複製しない。
+索引スキャンはキーから索引列と主キーを復号し、必要な列だけを主キーlookupで取得する。
 
-長さを接頭辞に含めることで、`t:a`と`t:ab`のような前方一致する名前を混同しない。
-走査は接頭辞境界で停止し、論理キーだけを呼び出し元へ返す。
+長さを接頭辞に含めることで`t:a`と`t:ab`のような前方一致する名前を混同しない。
+走査は接頭辞境界で停止し、論理キーだけを返す。
 
-索引キーの構築では、列名から位置への解決を文単位で1回だけ行う
+索引キーの構築では列名から位置への解決を文単位で1回だけ行う
 （`Dml.prepareIndexAccess`）。
-`INSERT` / `UPDATE` / `DELETE` はこの準備済み `IndexAccess` を共有し、
-行ごとの `TableSchema.requireIndexOf` を避ける。
+`INSERT` / `UPDATE` / `DELETE`は準備済み`IndexAccess`を共有し、
+行ごとの`TableSchema.requireIndexOf`を避ける。
 
 ### 6.2 行の削除
 
 削除は物理キーへtombstoneを付ける。
-更新は旧行の削除と新行の追加として表現できる。
+更新は旧行の削除と新行の追加として表せる。
 
 テーブル本体の削除では主キーのtombstoneを作り、索引ごとに旧索引キーのtombstoneを作る。
 compactionはtombstoneを最下位レベルで回収する。
@@ -940,30 +945,28 @@ compactionはtombstoneを最下位レベルで回収する。
 スキーマ変更後の値は新しい`Catalog`として返し、読み取りは不変スナップショットから行う。
 
 カタログは`__catalog__`keyspaceへ永続化する。
-起動時はカタログをロードし、テーブル定義、主キー、索引、外部キーを再構築する。
+起動時にロードし、テーブル定義・主キー・索引・外部キーを再構築する。
 
 保存は変更のあった定義と消えた定義の差分だけを書く。
-変わっていない定義は書き直さない（エンコード後のバイト列で比較する）。
+変わっていない定義はエンコード後のバイト列で比較して書き直さず、
 消えた定義はtombstoneで落とす。
 
 外部キーは即時RESTRICTで検査する。
 
-- 子のINSERT、INSERT SELECT、UPDATEは外部キーの親行を確認する。
+- 子のINSERT・INSERT SELECT・UPDATEは外部キーの親行を確認する。
 - 親のDELETEは参照中の子行を確認する。
 - 親の主キー更新は未対応である。
 
-検査は**行を書いた後**のtransaction状態で行う。
+検査は行を書いた後のtransaction状態で行う。
 自身の主キーを参照する行を挿入でき、同一文の先行行は参照できるが、
 後続行はまだ書かれていないので参照できない。
-子スキーマ、列位置、maskは文単位で1回だけ準備する（`ForeignKey.prepareChildChecks`）。
+子スキーマ・列位置・maskは文単位で1回だけ準備する（`ForeignKey.prepareChildChecks`）。
 
-親の`DELETE`が複数行に渡るときは、子を索引（または主キー）で引ける場合に限り
-親が 16行（`ForeignKey.MaxParentLookups`）以下なら 1行ずつ索引プレフィックス + `LIMIT 1` で検査する
+親の`DELETE`が複数行に渡るときは、子を索引（または主キー）で引ける場合に限り、
+親が16行（`ForeignKey.MaxParentLookups`）以下なら1行ずつ索引prefix + `LIMIT 1`で検査する
 （`ForeignKey.checkParentDeletes`）。
-索引を持たない子や 16行超は、削除対象の親キーを集合にして子を1回だけ走査する。
-UNIQUE の更新後検査も、一致行を全件配列化せず先頭の更新対象外行で打ち切る。
-
----
+索引を持たない子や16行超は、削除対象の親キーを集合にして子を1回だけ走査する。
+UNIQUEの更新後検査も、一致行を全件配列化せず先頭の更新対象外行で打ち切る。
 
 ## 7. トランザクション
 
@@ -974,32 +977,32 @@ UNIQUE の更新後検査も、一致行を全件配列化せず先頭の更新�
 コミット済みの論理時計がDBの時刻になる。
 `TransactionManager.NextSeqNo`が採番を一元管理する。
 
-COMMIT時にtransaction内の各エントリへ順番にSeqNoを割り当てる。
-最後に割り当てた番号が`LastCommitSeqNo`となり、次のsnapshotの基準になる。
+COMMIT時にtransaction内の各エントリへ順番にSeqNoを割り当て、
+最後の番号を`LastCommitSeqNo`として次のsnapshotの基準にする。
 
 起動時はストレージから復元した最大SeqNoから採番を再開する。
 巻き戻すと古い書き込みを新しい番号で隠す可能性があるため、採番を巻き戻さない。
 
 カタログの保存はTransactionを介さずengineの`NextSeqNo`から直接採番する。
 失敗したDDLの後始末もManagerを経由せずengineへ書くことがある。
-そのため書き込みの前に`TransactionManager`をengineの高水位へ合わせる
+このため書き込みの前に`TransactionManager`をengineの高水位へ合わせる
 （`TransactionManager.synchronize`）。
 合わせないと次の採番が過去のSeqNoを再利用し、同じキーに同じSeqNoの版ができる。
 
 ### 7.2 可視性
 
 snapshotは「SeqNoがS以下の版だけを可視とする」不変な状態である。
-
-`visible = None`は制限なし、`Some s`は`s`以下のSeqNoだけを見る意味になる。
+`visible = None`は制限なし、`Some s`は`s`以下のSeqNoだけを見る。
 永続データ構造自体に書き換え履歴を持たせず、検索時のSeqNoフィルタで可視性を決める。
 
 明示transactionのsnapshotはBEGIN時に固定する。
-ストアが新しいcommitted stateへrebaseされた後も、同じSeqNoで読んでrepeatable readを保つ。
+ストアが新しいcommitted stateへrebaseされた後も同じSeqNoで読み、
+repeatable readを保つ。
 
 ### 7.3 競合検出
 
-同じ物理キーを複数transactionが更新した場合、後からコミットした方を`ConflictError`にする。
-これはfirst-committer-wins方式である。
+同じ物理キーを複数transactionが更新した場合、後からコミットした方を`ConflictError`にする
+（first-committer-wins）。
 
 競合キーは`keyspace + ":" + base64(キー)`で表す。
 UNIQUE索引は論理予約キー`@unique:<索引名>:<base64(索引値)>`を使う。
@@ -1010,7 +1013,7 @@ commitの競合検査には最終状態に残る予約だけを使うため、
 INSERT後に別の値へ更新・削除した値は競合しない。
 `NULL`を含むUNIQUE値は予約しない。
 
-競合時の`ConflictError`は、競合したキーの件数と先頭3件の内訳を示す。
+競合時の`ConflictError`は競合キーの件数と先頭3件の内訳を示す。
 物理キーはkeyspace（`t:<表>`、`i:<索引>`）、UNIQUEの予約は`UNIQUE <索引名>`と表示する。
 
 ### 7.4 書き込みの状態
@@ -1032,58 +1035,58 @@ COMMIT
 ```
 
 実行中はtransactionのバッファを優先するため、未コミットの自分の更新を読み取れる。
-COMMITが成功するまで、更新はストレージへ見えない。
+COMMITが成功するまで更新はストレージへ見えない。
 
 ### 7.5 コミットの原子性
 
 物理LSMツリーは1本である。
-テーブル、索引、カタログのエントリを接頭辞付きの単一配列へまとめ、
+テーブル・索引・カタログのエントリを接頭辞付きの単一配列へまとめ、
 `StorageEngine.writeBatch`へ1回渡す。
 
-WALは`Begin / Batch / Commit`を1回の追記呼び出しで記録し、最後にfsyncする
-（フレームは個別に書く）。
-したがって、テーブルだけがコミットされ索引だけが残らないという中間状態を作らない。
+WALは`Begin / Batch / Commit`を1回の追記呼び出しで記録し、最後にfsyncする（フレームは個別に書く）。
+このためテーブルだけがコミットされ索引だけが残る中間状態は作れない。
 
-DDL（カタログ保存・backfill・DROP後の消去）も deferred 書き込みにし、
-`DatabaseHost.serialized` のグループコミットが WAL 位置ごとに1回だけ fsync する。
-カタログ保存が独自に fsync すると同じ位置をもう一度 fsync することになるため、
-`Catalog.saveWith` の `deferDurability` はホスト経由では true にする。
+DDL（カタログ保存・backfill・DROP後の消去）もdeferred書き込みにし、
+`DatabaseHost.serialized`のグループコミットがWAL位置ごとに1回だけfsyncする。
+カタログ保存が独自にfsyncすると同じ位置を再fsyncするため、
+`Catalog.saveWith`の`deferDurability`はホスト経由ではtrueにする。
 
 WAL追記が成功した時点でCOMMIT成立とする。
-その後のmemtable flushが失敗しても、WALから再生できるため`Error`にはせず、
+その後のmemtable flushが失敗してもWALから再生できるため`Error`にせず、
 memtableを保持して次回再試行する。
 
 WAL追記が失敗した場合、engineの状態は進めない。
 次の追記は`WalState.Size`で書きかけの末尾を切り捨ててから書くため、
 同じtransactionを再COMMITできる。
 
-WAL追記が成功してもfsyncが失敗した場合、commitは**適用済み**だが永続化は保証されない。
+WAL追記が成功してもfsyncが失敗した場合、commitは適用済みだが永続化は保証されない。
 `DatabaseHost.serialized`はrunの結果を捨てずに`(値, 永続化エラー)`として返し、
 `Commit`は`CommitOutcome.CommittedUnsynced`へ変換する。
 `Session`は接続をtransaction外へ進めてからエラーを返す
 （適用済みを捨ててErrorだけ返すと、接続ローカルが「transaction中」のままhostと分断する）。
 fsyncの失敗は`CommitDurability`が記憶し、以後のすべての操作が同じエラーで失敗する
-（SQL の `ROLLBACK` だけは transaction を閉じるために受け付ける）。
+（SQLの`ROLLBACK`だけはtransactionを閉じるために受け付ける）。
 BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たない。
 
 ### 7.6 Sessionのtransactionモデル
 
-`Session.Execute`は明示transactionがない場合、各文を暗黙transactionとして自動コミットする。
-`Begin()`以降は、明示の`Commit()`または`Rollback()`まで同じtransactionを使う。
+`Session.Execute`は明示transactionがなければ各文を暗黙transactionとして自動コミットする。
+`Begin()`以降は明示の`Commit()`または`Rollback()`まで同じtransactionを使う。
 
-接続ごとの状態は`TxnState`に保持する。
-共通のcommitted stateは`DatabaseHost.Committed`に保持する。
-文の実行時だけ、両者を`ExecState`へ合成する。
+接続ごとの状態は`TxnState`、共通のcommitted stateは`DatabaseHost.Committed`に保持する。
+文の実行時だけ両者を`ExecState`へ合成する。
 
 - BEGINは共有のTransactionManagerでtransactionを作る。
 - COMMITは競合検査と採番を行う。
 - ROLLBACKはバッファと予約だけを破棄する。
-- COMMITがwrite-write競合または書き込みバッファの上限超過で失敗した場合、
+- COMMITがwrite-write競合または書き込みバッファの上限超過で失敗した場合は
   transactionをabortして接続をtransaction外へ戻す
   （再試行してもcommitできないため。`CommitOutcome.RolledBack`）。
 - COMMITのfsyncが失敗した場合も接続をtransaction外へ戻す。
-  commitは適用済みなので、`CommitOutcome.CommittedUnsynced`で適用済みを伝えてからエラーを返す。
-- ROLLBACKはtransactionが無ければ何もしない（自動rollback済みでも後始末を失敗させない）。
+  commitは適用済みなので、
+  `CommitOutcome.CommittedUnsynced`で適用済みを伝えてからエラーを返す。
+- ROLLBACKはtransactionが無ければ何もしない
+  （自動rollback済みでも後始末を失敗させない）。
 - 複数文のバッチは文ごとに実行し、成功した文の状態だけを残す。
 
 途中の文が失敗しても、それ以前に成功した文と明示transactionは失われない。
@@ -1102,16 +1105,15 @@ BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たな�
 | keyspace       | 論理空間を接頭辞で分離                      |
 
 SELECTだけのバッチは接続間で並行実行できる。
-`Begin`、書き込み、COMMIT、ROLLBACK、Closeは直列化する。
+`Begin`・書き込み・COMMIT・ROLLBACK・Closeは直列化する。
 
 読み取り時はcommitted stateとVersion pinを1回で取得する。
-stateの取得とpinの取得を分けると、間にcompactionが入り必要な版が回収されるためである。
+取得を分けると間にcompactionが入り必要な版が回収されるためである。
 
 ### 7.8 DDLの排他
 
 CREATE INDEXはテーブルを走査して索引エントリを作る。
-backfill中に通常の書き込みが入ると、索引の追加漏れや削除漏れが起きる。
-
+backfill中に通常の書き込みが入ると索引の追加漏れや削除漏れが起きるため、
 DDLはDBごとの`RootRuntime`で排他する。
 
 1. 排他ゲートを取得する。
@@ -1124,13 +1126,13 @@ snapshotの登録は種別（明示transaction / 文の実行中）を持つ。
 DDLの可否は`TransactionExists`で明示transactionの登録だけを見て決める。
 読み取り中の`RowReader`や暗黙transactionの登録は共有ロックを保持しているので、
 DDLはその完了を待ってから実行する（拒否しない）。
-GC境界は従来どおり種別を問わずすべての登録の最小snapshotを使う。
+GC境界は種別を問わずすべての登録の最小snapshotを使う。
 
-SELECTのみのバッチは`DatabaseHost.AcquireReadSnapshot`がバッチのsnapshotも
-`Statement`種別で登録し、`Session.exitRead`まで維持する。
-文ごとの登録はその文の実行中しか無いため、文と文の間にcommit + compactionが入ると
-バッチ開始時の版がGCされ得る。
-バッチの登録も`Statement`種別なので、`RowReader`と同じくDDLはその完了を待つだけで拒否しない。
+SELECTのみのバッチは`DatabaseHost.AcquireReadSnapshot`がバッチのsnapshotも`Statement`種別で登録し、
+`Session.exitRead`まで維持する。
+文ごとの登録はその文の実行中しかないため、
+文と文の間にcommit + compactionが入るとバッチ開始時の版がGCされ得る。
+バッチの登録も`Statement`種別なので、`RowReader`と同じくDDLは完了を待つだけで拒否しない。
 
 排他中は新しい文とBEGINがブロックする。
 DDL完了後に始まるtransactionは必ず新しいカタログを見る。
@@ -1140,7 +1142,7 @@ DDL完了後に始まるtransactionは必ず新しいカタログを見る。
 表示が式として読み戻せない既定値（非有限`REAL`のリテラル）は
 `CREATE TABLE` / `ALTER TABLE ... ADD COLUMN`の時点で拒否する。
 `CAST('NaN' AS REAL)`のような式は表示も式なので保存できる。
-既定式の評価は従来どおり行を埋めるとき（INSERT / ALTER）に行う。
+既定式の評価は行を埋めるとき（INSERT / ALTER）に行う。
 
 ### 7.9 プロセス間排他
 
@@ -1148,37 +1150,32 @@ DDL完了後に始まるtransactionは必ず新しいカタログを見る。
 1つのDBディレクトリを開けるプロセスは同時に1つだけとする。
 
 `RowStore.openStore`は`.rykdb.format`を`FileShare.None`で開いたまま保持する。
-別プロセスから開く場合も同じプロセスから二重に開く場合も、`IoError`になる。
+別プロセスから開く場合も同じプロセスから二重に開く場合も`IoError`になる。
 
 WALとMANIFESTはプロセス間排他を持たない。
-排他がないと、複数プロセスのmemtableとWALが競合し、データを壊し得る。
+排他がなければ複数プロセスのmemtableとWALが競合し、データを壊し得る。
 
-クラッシュ再現テストだけは、internalの再取得APIを使って二重オープンを再現する。
+クラッシュ再現テストだけはinternalの再取得APIで二重オープンを再現する。
 
-### 7.10 放棄された transaction の回収
+### 7.10 放棄されたtransactionの回収
 
-接続がCloseされずに捨てられた場合、そのtransactionは二度とcommitできない。
+接続がCloseされずに捨てられたtransactionは二度とcommitできない。
 放置すると`TransactionManager.Active`に残り、
-`activeSnapshot`が下がって `LastCommitted`が以後のcommitのキーを保持し続ける
+`activeSnapshot`が下がって`LastCommitted`が以後のcommitのキーを保持し続ける
 （メモリリーク）。
 
-- `RegistrationLease`のfinalizerはsnapshot登録を外し、未解放なら`DatabaseHost`へ`TxnId`を通知する。
+- `RegistrationLease`のfinalizerはsnapshot登録を外し、
+  未解放なら`DatabaseHost`へ`TxnId`を通知する。
 - finalizerはキューに積むだけで、`writeGate`などのロックを取らない。
 - 次の書き込み（`DatabaseHost.serialized`）が`writeGate`の内側でキューを回収し、
   `TransactionManager.abortId`で`Active`から外してmanagerを公開する。
 - `abortId`は冪等で、既にcommit/abort済みのTxnIdは無視される。
 - 明示的に解放済み（commit / rollback / Close）のリースは通知しない。
 
-回帰: `DatabaseHost: 放棄された transaction は次の書き込みで manager から回収される` /
-`DatabaseHost: commit せずに捨てた transaction も GC されれば登録が外れる`。
-
----
-
 ## 8. ストレージ層
 
 `StorageEngine`がLSMツリー1本を公開する。
-`RowStore`は`IStorageEngine`経由で、
-memtable、SSTable、WAL、Version、compactionへアクセスする。
+`RowStore`は`IStorageEngine`経由でmemtable・SSTable・WAL・Version・compactionへアクセスする。
 
 既定値は次のとおりである。
 
@@ -1193,15 +1190,13 @@ memtable、SSTable、WAL、Version、compactionへアクセスする。
 memtableは永続Treapである。
 全順序は「キー昇順、同一キーはSeqNo降順」である。
 
-スキップリストではなくTreapを使う理由は、永続スキップリストの挿入パスをコピーする場合、
-level 0の鎖とheadの更新を正しく処理しづらいためである。
+永続スキップリストは挿入パスをコピーする際にlevel 0の鎖とheadの更新を正しく処理しづらいため、Treapを使う。
 Treapは挿入パスのノードを明示スタックに積み、引き返しながら再構築する。
 
 優先度は乱数ではなく、キーとSeqNoをハッシュした決定的な値で決める。
 
-走査は左→自身→右を作業リストへ積む遅延`Seq`で行う。
-余分なメモリは木の高さ分だけである。
-ポイント検索は`rangeScan`ではなく、`getVisible`でO(log n)とする。
+走査は左→自身→右を作業リストへ積む遅延`Seq`で行い、余分なメモリは木の高さ分だけである。
+ポイント検索は`rangeScan`ではなく`getVisible`でO(log n)とする。
 
 ### 8.2 SSTable
 
@@ -1230,12 +1225,12 @@ entry =
 ```
 
 ブロックは128エントリを目安に分割する。
-チェックサムはCRC32Cで、slicing-by-8を使う。
+チェックサムはCRC32C（slicing-by-8）である。
 
 書き出し（`SstableWriter.writeTo`）は入力の`seq`を1回だけ列挙し、
 ブロックとBloom filterを同時に構築する（キー列を溜めない）。
 Bloom filterのビット数は`expectedEntries`の見積りから決める。
-実件数がこれを超えてもfalse negativeは出ない（誤検出率が上がるだけ）。
+実件数がこれを超えてもfalse negativeは出ず、誤検出率が上がるだけである。
 
 | 項目         | 内容                                                           |
 | ------------ | -------------------------------------------------------------- |
@@ -1245,11 +1240,13 @@ Bloom filterのビット数は`expectedEntries`の見積りから決める。
 | Meta         | 最小キー、最大キー                                             |
 | ポイント検索 | Bloom filter、Indexの二分探索、該当ブロック                    |
 
-`Sstable.openPartial`はFooter、Meta、Bloom filter、Indexだけを読み込む。
+`Sstable.openPartial`はFooter・Meta・Bloom filter・Indexだけを読み込み、
 データブロックは必要になったときだけ開く。
+
 IndexはmetadataChecksumで守られるが、チェックサムごと作り直されたファイルに備え、
 open時に「各ブロックの範囲がfooterStart以内・重なりなし・`LastKey`が昇順」と
-「`MaxSeqNo`非負・`EntryCount`と索引の有無の一致」を検証し、違反は`CorruptionError`にする。
+「`MaxSeqNo`非負・`EntryCount`と索引の有無の一致」を検証し、
+違反は`CorruptionError`にする。
 ブロックを読むときは「ブロック内のキーが昇順・先頭キーが前ブロックの`LastKey`以上」も検査する
 （同一キーの複数版は許す）。
 ポイント検索の走査も同じ順序検査をする
@@ -1267,9 +1264,9 @@ open時に「各ブロックの範囲がfooterStart以内・重なりなし・`L
 4. 可視版がブロック末尾にない場合のみ、同じキーを含む次のブロックを読む。
 
 SSTable全体のチェックサムは持たない。
-実際に読んだブロックとFooter、Meta、Bloom filter、Indexのチェックサムだけ検証する。
+実際に読んだブロックとFooter・Meta・Bloom filter・Indexのチェックサムだけを検証する。
 
-`StorageEngine.openDatabaseWith`はSSTableのデータブロックを起動時に読まない。
+`StorageEngine.openDatabaseWith`は起動時にSSTableのデータブロックを読まない。
 次のSeqNoはFooterの`maxSeqNo`から復元する。
 
 `limit > 0`の走査は可視かつ非tombstoneのエントリをlimit件返した時点で終了する。
@@ -1278,12 +1275,11 @@ limitの終端はマージの途中で打ち切るため、`StorageEngine`がそ
 （`ScanScope`を持たない呼び出しでもFileStreamを残さない）。
 
 走査はtombstoneを返さない。
-ポイント検索は最新版が削除なら `Value = None`を返し、
-`RowStore.getAtMasked`がNoneにする（INV-34）。
+ポイント検索は最新版が削除なら`Value = None`を返し、`RowStore.getAtMasked`がNoneにする。
 
 ### 8.3 VersionSet
 
-`Version`は各レベルのファイル集合を不変スナップショットとして保持する。
+`Version`は各レベルのファイル集合を不変スナップショットとして保持し、
 ファイル追加・削除は新しい`Version`を返す。
 
 `FileMetaData.mightContain`は最小キーと最大キーで粗く枝刈りする。
@@ -1292,7 +1288,7 @@ L1以降は最小キーの二分探索で候補を絞る。
 
 `VersionEdit`は変更履歴で、MANIFESTへ直列化する。
 復旧時は`NextFileNumber`をディスク上の最大番号+1へ進める。
-巻き戻すとファイル名とSSTableを再利用し、データを上書きする可能性がある。
+巻き戻すとファイル名とSSTableを再利用してデータを上書きする可能性がある。
 
 レベル容量は次のとおりである。
 
@@ -1308,7 +1304,7 @@ L1以降は最小キーの二分探索で候補を絞る。
 
 ### 8.4 MANIFEST
 
-MANIFESTには、`CURRENT`の二世代スロットと世代ごとの`MANIFEST-xxxxx`がある。
+MANIFESTは`CURRENT`の二世代スロットと世代ごとの`MANIFEST-xxxxx`からなる。
 
 ```text
 CURRENT.A         有効なMANIFEST名 + CRC
@@ -1317,33 +1313,33 @@ MANIFEST-000001   VersionEditの履歴
 ```
 
 `CURRENT.A`と`CURRENT.B`のうち、CRCが正しく新しいMANIFESTを指す方を有効とする。
-一方が壊れていても、もう一方から復旧できる。
+一方が壊れていても他方から復旧できる。
 
 MANIFESTレコードはCRC32Cと`VersionEdit`本体をBase64化した1行で構成する。
 途中の壊れたレコードは`CorruptionError`になる。
-末尾の不完全な行だけはクラッシュ時の追記とみなし、読み飛ばす。
+末尾の不完全な行だけはクラッシュ時の追記として読み飛ばす。
 
-MANIFESTが4MiBを超える場合は、現在のVersion全体を新しいMANIFESTへスナップショットする。
-成功してから、現在有効でない方の`CURRENT`スロットへ新しいMANIFEST名とCRCを書いてfsyncする。
-renameを使わないため、CURRENTの耐久性がrenameに依存しない。
+MANIFESTが4MiBを超える場合は現在のVersion全体を新しいMANIFESTへスナップショットする。
+成功してから有効でない方の`CURRENT`スロットへ新しいMANIFEST名とCRCを書いてfsyncする。
+renameを使わないため、CURRENTの耐久性はrenameに依存しない。
 ディレクトリのfsyncは行わない。
 
 古いMANIFESTはすぐには削除しない。
-起動時に最新4世代を残し、それより古いMANIFESTと、
-そのMANIFESTだけが参照しているSSTableを回収する（`Manifest.collectGarbage`）。
+起動時に最新4世代を残し、それより古いMANIFESTとそのMANIFESTだけが参照するSSTableを回収する
+（`Manifest.collectGarbage`）。
 どのMANIFESTからも参照されないSSTableは削除せず`.orphans/`へ退避する。
 退避時にmtimeを退避時刻へ更新し、7日を過ぎたものは起動時に回収する（`sweepOrphans`）。
 
 通常追記では、末尾が改行で終わっていない場合は最後の完全な行まで切り詰めてから追記する。
 
 MANIFESTローテーションは追記前に行う。
-失敗時は元のMANIFESTが有効なまま残るため、進行中の変更が反映されていないと判断できる。
+失敗時は元のMANIFESTが有効なまま残り、進行中の変更が反映されていないと判断できる。
 
-ローテーションが成功した後でWALの切り替えが失敗した場合も、新しいMANIFEST番号をengineへ返す。
-古い番号のまま次の追記へ進むと、`CURRENT`の指さないMANIFESTへ書いてしまい、
+ローテーション成功後にWALの切り替えが失敗しても、新しいMANIFEST番号をengineへ返す。
+古い番号のまま次の追記へ進むと`CURRENT`の指さないMANIFESTへ書いてしまい、
 再オープンでそのSSTableがVersionから消える（データ損失）。
-`Manifest.append`は対象ファイルが存在しない場合、空ファイルを作り直さず
-`NotApplied`として返す（番号の陳腐化を検出する）。
+`Manifest.append`は対象ファイルが存在しない場合、
+空ファイルを作り直さず`NotApplied`を返す（番号の陳腐化を検出する）。
 
 ### 8.5 WAL
 
@@ -1356,8 +1352,8 @@ Commit(txnId)
 Abort(txnId)
 ```
 
-WAL v2のファイルは、先頭に16バイトのヘッダー（magic・version・header CRC）を持つ。
-各フレームは`payloadLength`、payload CRC、ヘッダーCRC、payloadで構成する。
+WAL v2のファイルは先頭に16バイトのヘッダー（magic・version・header CRC）を持つ。
+各フレームは`payloadLength`・payload CRC・ヘッダーCRC・payloadで構成する。
 
 - ファイルヘッダーが途中で切れている → 書きかけのWALとして扱い、フレームを読まない。
 - ファイルヘッダーのCRC不一致 → `CorruptionError`。
@@ -1367,17 +1363,18 @@ WAL v2のファイルは、先頭に16バイトのヘッダー（magic・version
 - payloadのCRC不一致、未知タグ、破損payload → `CorruptionError`。
 
 追記はフレームごとに行う。
-メモリ上で全フレームを結合しないことで、大きなtransactionのピークメモリを抑える。
+全フレームをメモリ上で結合しないことで、大きなtransactionのピークメモリを抑える。
 
 起動時はWALをストリーミングで読み、`Commit`まで到達したBatchだけをmemtableへ再生する。
 `Abort`と未コミットのBatchは捨てる。
 
 複数keyspaceにまたがる更新も1つのBatchへ入れる。
-commitのfsyncはグループ化する。
-待機中のcommitは最大WAL位置まで登録し、先頭の待機者が1回だけ`Flush(true)`する。
+commitのfsyncはグループ化し、待機中のcommitは最大WAL位置まで登録して
+先頭の待機者が1回だけ`Flush(true)`する。
 
-flush後のWAL rotateは、新しいWALを作成するだけで旧WALを削除しない。
-旧WALは、新しいWALやSSTableの名前が失われたときの復旧元として残す。
+flush後のWAL rotateは新しいWALを作成するだけで旧WALを削除しない。
+旧WALは新しいWALやSSTableの名前が失われたときの復旧元として残す。
+
 起動時は残っているWALをすべてファイル番号順に再生し、
 復旧済みVersionのSSTableに含まれるSeqNo以下のエントリは適用しない。
 最新3本を残し、SSTableに反映済みの古いWALを起動時に回収する。
@@ -1390,7 +1387,7 @@ compactionは次の手順で行う。
 
 1. 超過レベル`L`を選ぶ。
    L0はファイル数、L1以降はバイト数の超過度（比）が最大のレベルを選ぶ（同点なら小さいレベル）。
-   最小レベル固定だとL0が常に閾値超えのときL1以降が飢餓するため。
+   最小レベル固定だとL0が常に閾値超えのときL1以降が飢餓するためである。
 2. `L`の先頭から最大32ファイルをseedにする。
 3. `L`と`L+1`でキー域が重なるファイルを閉包で追加する。
 4. 部分読みの`SstScan`でブロックをk-way mergeする。
@@ -1401,12 +1398,12 @@ compactionは次の手順で行う。
 8. MANIFESTへ出力を記録する。
    入力ファイルはすぐには削除せず、次の起動時の検証後に回収する。
 
-入力の削除を遅らせるのは、出力のファイル名が電源断で失われたときに、
-前のVersionへロールバックして入力から復旧するためである。
-古いMANIFESTが入力を参照している間は、`.orphans/`へも退避しない。
+入力の削除を遅らせるのは、
+出力のファイル名が電源断で失われたときに前のVersionへロールバックして入力から復旧するためである。
+古いMANIFESTが入力を参照している間は`.orphans/`へも退避しない。
 
 L0はキー域が重なるが、L1以降は1ファイル=1キー域である。
-出力は入力外のキー域と重ならないため、最下位レベルでのtombstone回収が安全になる。
+出力は入力外のキー域と重ならないため、最下位レベルでのtombstone回収が安全である。
 
 GCはエントリ単位で行う。
 ファイル単位の最大SeqNoだけを基準に古い版を捨てない。
@@ -1419,48 +1416,45 @@ GCはエントリ単位で行う。
 | 最新版が`ActiveSnapshot`以下      | より古い版は全て捨てる                    |
 | tombstone                         | 最下位レベルに到達したときだけ捨てる      |
 
-MANIFESTへ反映する前にクラッシュして残った出力ファイルは孤児として扱い、
-削除せず`.orphans/`へ退避する。
+MANIFESTへ反映する前にクラッシュして残った出力ファイルは孤児として扱い、削除せず`.orphans/`へ退避する。
 
 ### 8.7 バックグラウンドcompaction
 
 `Session.OpenWith`はフラッシュ後のcompactionをバックグラウンドworkerで行う。
 テスト用の`Session.OpenWithSync`は同期compactionを使う。
 
-バックグラウンド化の目的は、ユーザースレッドがcompactionの完了を待たないことにある。
-バックグラウンド化してもディスク処理の合計量は減らないが、p95とtail latencyを抑える。
+バックグラウンド化の目的はユーザースレッドがcompactionの完了を待たないことにある。
+ディスク処理の合計量は減らないが、p95とtail latencyを抑える。
 
-`VersionCoordinator`はMANIFEST反映済みの`PublishedState`、
-ファイルごとのpin/retired状態、worker状態を保持する。
+`VersionCoordinator`はMANIFEST反映済みの`PublishedState`、ファイルごとのpin/retired状態、worker状態を保持する。
 
-MANIFEST追記とVersion公開は`installGate`で直列化する。
-ファイル番号は単一セルのCASで予約する。
+MANIFEST追記とVersion公開は`installGate`で直列化し、ファイル番号は単一セルのCASで予約する。
 
 SELECTのみのバッチごとにVersionをpinする。
 pinはVersion単位の参照数で管理し、同じVersionへの複数leaseはファイル数に比例しない。
-走査は`SstScan`自身がVersionのleaseを持ち、Sessionのread leaseより長く保持しても
-compactionにファイルを消されない。
+
+走査は`SstScan`自身がVersionのleaseを持ち、Sessionのread leaseより長く保持してもcompactionにファイルを消されない。
 正常終了時は`ScanScope`から登録が外れる。
-`SstScan.withResource`は返す続き（continuation）すべてに同じ後始末を付け、
+`SstScan.withResource`は返す継続すべてに同じ後始末を付け、
 自然終端・破棄・エラーのどこで止まってもleaseを1回だけ解放する。
 point lookupは`RowStore.getAtMasked`が短いVersion leaseを取り、ファイル削除と競合しない。
-leaseの pin / release は CAS だけで完結し、MANIFEST 追記の `installGate` を取らないため、
-index lookup が行ごとに走ってもロック競合しない。
+
+leaseのpin / releaseはCASだけで完結し、MANIFEST追記の`installGate`を取らないため、
+index lookupが行ごとに走ってもロック競合しない。
 SELECTバッチの`AcquireCall`も`installGate`を取らない。
 状態を読んでpinし、同じ状態のままか（参照等価）を確かめてから使う。
 installは「publish → retire」の順なので、pin後に状態が変わらなければファイルは消えない。
 変わっていれば解放してやり直す（flushは`installGate`を保持するが、SELECTは待たない）。
 
-書き込み文（DML / DDL / BEGIN / COMMIT）も、実行前に`RowStore.acquireSnapshot`で
-最新Versionへ載せ替え、文の実行中はleaseでpinする。
-`install`はcoordinatorのVersionだけを進め、確定状態の`RowStore`は最後のcommit時点の
-Versionを指したまま残る。
-載せ替えないと、次のDMLの走査がcompactionの`retire`と`sweep`で削除済みのファイルを開いてしまう
+書き込み文（DML / DDL / BEGIN / COMMIT）も実行前に`RowStore.acquireSnapshot`で最新Versionへ載せ替え、
+文の実行中はleaseでpinする。
+`install`はcoordinatorのVersionだけを進め、確定状態の`RowStore`は最後のcommit時点のVersionを指したまま残る。
+載せ替えないと次のDMLの走査がcompactionの`retire`と`sweep`で削除済みのファイルを開いてしまう
 （`DatabaseHost.serialized`が防ぐ）。
 workerはinstall後に入力ファイルをretireし、refcountが0になったファイルだけ削除する。
 
-compactionの失敗は`LastCompactionError`に残し、次のwrite（flushが起きなくても）または
-明示的な`Signal`で再試行する。
+compactionの失敗は`LastCompactionError`に残し、
+次のwrite（flushが起きなくても）または明示的な`Signal`で再試行する。
 失敗してもMANIFESTの状態とファイル番号は巻き戻さない。
 
 Closeは次の順で行う。
@@ -1476,8 +1470,6 @@ Closeは次の順で行う。
 
 キャンセルは出力ファイル境界で確認する。
 巨大な出力ファイルや長いブロック読み取り中のcloseは待つ可能性がある。
-
----
 
 ## 9. データフロー
 
@@ -1512,7 +1504,7 @@ Bloom filterと最小キー・最大キーの比較で候補ファイルを枝�
 ```
 
 memtableが上限未満ならflushしない。
-バックグラウンドcompactionを使う場合は、flush後にworkerへシグナルを送る。
+バックグラウンドcompactionを使う場合はflush後にworkerへシグナルを送る。
 
 flushやcompactionの失敗はCOMMIT自体を失敗させない。
 memtableを保持して次回再試行するか、flush後のengineとcompactionエラーを別々に返す。
@@ -1537,18 +1529,17 @@ Session.OpenWith
 ```
 
 MANIFESTに載っていないSSTableは孤児として`.orphans/`へ退避する。
-MANIFESTに載っているSSTableが欠落している場合は`CorruptionError`になる。
+MANIFESTに載っているSSTableが欠落していれば`CorruptionError`になる。
 
 ### 9.4 DBを閉じるとき
 
 `Session.Close`は実行中の読み取りが終わるまで待ち、接続のtransactionをrollbackする。
-所有者のSessionは続けて`DatabaseHost.Close`を呼び、compaction workerの停止、
-memtableのflush、WALのfsyncと削除、ProcessLockの解放を行う（詳細は§8.7）。
+所有者のSessionは続けて`DatabaseHost.Close`を呼び、
+compaction workerの停止・memtableのflush・WALのfsync・ProcessLockの解放を行う
+（WALの削除は次回起動時。詳細は§8.7）。
 
-Close後のExecute、BEGIN、COMMIT、ROLLBACKはエラーになる。
+Close後のExecute・BEGIN・COMMIT・ROLLBACKはエラーになる。
 二重Closeはno-opである。
-
----
 
 ## 10. ファイルレイアウト
 
@@ -1580,8 +1571,6 @@ Close後のExecute、BEGIN、COMMIT、ROLLBACKはエラーになる。
 復旧時の後始末に失敗してもopenは止めず、ジャーナルを残して次のopenで再試行する
 （壊れたジャーナルを読めない場合も同じ）。
 
----
-
 ## 11. インターフェース層
 
 CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`を経由する。
@@ -1589,14 +1578,12 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 
 ### 11.1 ライブラリAPI
 
-公開APIは`Session`、`SessionPool`、`SessionOptions`、`RowReader`。
-使用例は[README](../README.md)の「ライブラリ API」を参照する。
+公開APIは`Session`、`SessionPool`、`SessionOptions`、`RowReader`である。
+使用例は[README](../README.md)の「ライブラリAPI」を参照する。
 
-- `SessionOptions`で結果上限、作業メモリ、ソートバッファ、退避先を指定できる
-  （既定値は§5.3）。
+- `SessionOptions`で結果上限・作業メモリ・ソートバッファ・退避先を指定できる（既定値は§5.3）。
 - `TryOpenReader`は単一SELECTを1行ずつ読み、結果上限を適用しない。
-- `Execute`は複数文を順に実行する。結果を返す文が1つだけならその結果、
-  それ以外は`RowsAffected`の合計を返す。
+- `Execute`は複数文を順に実行する。結果を返す文が1つだけならその結果、それ以外は`RowsAffected`の合計を返す。
 
 ### 11.2 CLI REPL
 
@@ -1605,7 +1592,7 @@ dotnet run --project src/RykDb.Cli -- ./mydata
 dotnet run --project src/RykDb.Cli -- -f script.sql ./mydata
 ```
 
-対話モードには`.tables`、`.begin`、`.commit`、`.rollback`、`.help`、`.exit`、`.quit`がある。
+対話モードには`.tables`・`.begin`・`.commit`・`.rollback`・`.help`・`.exit`・`.quit`がある。
 通常のSELECTは`TryOpenReader`で1行ずつ表示する。
 ファイル実行は最初のエラーで終了する。
 
@@ -1629,12 +1616,10 @@ dotnet run --project src/RykDb.Server -- -p 7090 ./mydata
 | `HALT`                 | 接続終了（`.exit` / `.quit`） |
 
 `.stream <SQL>`は単一SELECTを`TryOpenReader`で開き、行を蓄積せずに返す。
-複数文、非SELECT、明示transaction中は通常の`OK`または`ERR`へフォールバックする。
+複数文・非SELECT・明示transaction中は通常の`OK`または`ERR`へフォールバックする。
 
 列名はカンマや改行を含んでも壊れないようパーセントエンコードする。
-データの改行、CR、バックスラッシュはエスケープして1行応答を維持する。
-
----
+データの改行・CR・バックスラッシュはエスケープして1行応答を維持する。
 
 ## 12. 設計判断と既知の制約
 
@@ -1656,21 +1641,21 @@ dotnet run --project src/RykDb.Server -- -p 7090 ./mydata
 - background compactionは1DB1workerで、周期実行はしない。
 - VersionのpinはVersion単位の参照数で管理する。
   同じVersionへの並行leaseはO(1)だが、最初のleaseはファイル数に比例する。
-- JOINの右側、DISTINCT、GROUP BYは上限までメモリへ保持し、超過分を退避する。
+- JOINの右側・DISTINCT・GROUP BYは上限までメモリへ保持し、超過分を退避する。
 - 相関サブクエリは外側行ごとに内側を再計画するため、外側行数と内側走査コストの積がかかる。
-- `ANALYZE` を実行していないテーブルは統計が無く、走査方法から得る粗い見積りになる。
+- `ANALYZE`を実行していないテーブルは統計が無く、走査方法から得る粗い見積りになる。
 - 統計は行数・列NDV・NULL数・数値min/max・等頻度ヒストグラム・頻出値・索引prefix NDV・平均行幅で、
   列間の相関とI/Oは見積もらない。
-- `ANALYZE` の進捗通知とキャンセルは `SessionOptions` 経由で行う。
-- 統計はDMLで自動更新しない（`SAMPLE n` も含め手動 `ANALYZE` のみ）。
-  COMMIT した DML の行数を `TableStats.Changes` に積み、`EXPLAIN` が古いことを示す。
-  `ALTER TABLE` は対象テーブルの統計を削除する。
+- `ANALYZE`の進捗通知とキャンセルは`SessionOptions`経由で行う。
+- 統計はDMLで自動更新しない（`SAMPLE n`も含め手動`ANALYZE`のみ）。
+  COMMITしたDMLの行数を`TableStats.Changes`に積み、`EXPLAIN`が古いことを示す。
+  `ALTER TABLE`は対象テーブルの統計を削除する。
 - MVCCの古い版はactive snapshotがある間はcompactionで回収されない。
 - 非被覆索引はヒット行ごとに主キーlookupを行う。
-  `Logical.Filter` の conjunct のうち、索引列 + 主キーだけを参照するものは
-  `Optimizer.execIndexScan` が fetch の前に適用し、捨てられる行の主キー lookup を避ける。
-  DML の候補走査（`Engine.indexCandidateScan`）も同じ規則を使う。
-  WHERE 全体は呼び出し側で再評価する（INV-48）。
+  `Logical.Filter`のconjunctのうち索引列 + 主キーだけを参照するものは`Optimizer.execIndexScan`がfetchの前に適用し、
+  捨てられる行の主キーlookupを避ける。
+  DMLの候補走査（`Engine.indexCandidateScan`）も同じ規則を使う。
+  WHERE全体は呼び出し側で再評価する。
 - ORDER BYのSort省略は主キー全列の単一テーブル昇順だけを対象とする。
 
 #### 12.2.2 読み取りと破損検出
@@ -1701,7 +1686,6 @@ dotnet run --project src/RykDb.Server -- -p 7090 ./mydata
 - WALフレーム、SSTableブロック、MANIFESTレコードはチェックサムで保護する。
 - CURRENTは`CURRENT.A`/`CURRENT.B`の二世代で管理し、renameの耐久性に依存しない。
 - クラッシュ整合性の保証レベル・復旧手順・検証方法は[`crash-consistency.md`](crash-consistency.md)を参照する。
-- ディレクトリfsyncは標準機能だけでは実行できないため、
-  新規ファイル作成やrotateの削除は電源故障で欠ける可能性がある。
+- ディレクトリfsyncは標準機能だけでは実行できないため、新規ファイル作成やrotateの削除は電源故障で欠ける可能性がある。
 - プロセスのクラッシュ後は再作成・再生成で吸収できる。
 - 完全なディレクトリ同期にはプラットフォーム固有のディレクトリ操作が必要である。

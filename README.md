@@ -1,36 +1,25 @@
 # RykDb
 
-**.NET 10 / F# 10** で書かれた、**LSM-Tree ストレージ + MVCC + WAL** を備えた組込み RDBMS。
+.NET 10 / F# 10で書かれた、LSM-Treeストレージ + MVCC + WALを備えた組込みRDBMS。
 
-テーブル本体も索引も、B-Tree ではなく DB ごとの単一 **LSM ツリー** に keyspace 接頭辞付きで保持する。
-ライブラリ API・SQL REPL・TCP サーバの3つのインターフェースを提供する。
+テーブル本体も索引もB-Treeではなく、DBごとの単一LSMツリーにkeyspace接頭辞付きで保持する。
+ライブラリAPI・SQL REPL・TCPサーバの3つのインターフェースを提供する。
 
-1つの DB ディレクトリを開けるのは同時に **1プロセスだけ**。
-マルチプロセスでの同時更新は目標とせず、DB を開いている間は `.rykdb.format` を
-`FileShare.None` でロックして他プロセスからの更新を拒否する
-（[`architecture.md`](docs/architecture.md) §7.9）。
-
----
-
-## 目次
-
-- [クイックスタート](#クイックスタート)
-- [性能](#性能)
-- [付属ドキュメント](#付属ドキュメント)
-
----
+1つのDBディレクトリを開けるのは同時に1プロセスだけ。
+マルチプロセスでの同時更新は目標としない。
+DBを開いている間は`.rykdb.format`を`FileShare.None`でロックし、他プロセスからの更新を拒否する。
 
 ## クイックスタート
 
 ### 必要なもの
 
-- **.NET 10 SDK**
+- .NET 10 SDK
 
 ### ビルドとテスト
 
-ビルド・テスト・品質ゲートの手順は [`development.md`](docs/development.md) を参照。
+ビルド・テスト・品質ゲートの手順は[`development.md`](docs/development.md)を参照。
 
-### SQL REPL を起動
+### SQL REPLを起動
 
 ```bash
 dotnet run --project src/RykDb.Cli -- ./mydata
@@ -62,13 +51,13 @@ db> .exit
 
 - ドットコマンド:
 
-| コマンド                | 説明                                        |
-| ----------------------- | ------------------------------------------- |
-| `.tables`               | テーブル一覧                                |
-| `.begin`                | transaction を開始                          |
-| `.commit` / `.rollback` | 開いている transaction を確定／ロールバック |
-| `.help`                 | コマンド一覧                                |
-| `.exit` / `.quit`       | 終了（`Close` して memtable を flush する） |
+| コマンド                | 説明                                      |
+| ----------------------- | ----------------------------------------- |
+| `.tables`               | テーブル一覧                              |
+| `.begin`                | transactionを開始                         |
+| `.commit` / `.rollback` | 開いているtransactionを確定／ロールバック |
+| `.help`                 | コマンド一覧                              |
+| `.exit` / `.quit`       | 終了（`Close`してmemtableをflushする）    |
 
 - スクリプト実行:
 
@@ -76,9 +65,9 @@ db> .exit
 dotnet run --project src/RykDb.Cli -- -f schema.sql ./mydata
 ```
 
-スクリプト実行の SELECT も結果セットを保持せず 1行ずつ表示し、最初のエラーで停止する。
+スクリプト実行のSELECTも結果セットを保持せず1行ずつ表示し、最初のエラーで停止する。
 
-### TCP サーバを起動
+### TCPサーバを起動
 
 ```bash
 dotnet run --project src/RykDb.Server -- -p 7090 ./mydata
@@ -90,19 +79,19 @@ DB: ./mydata
 Ctrl+C で終了します。
 ```
 
-複数のクライアントが同時に接続でき、SELECT は接続間で並行に実行される。
-**明示 transaction（`BEGIN` / `COMMIT` / `ROLLBACK`）は接続ごとに独立**しており、
-他接続の未 commit の行は見えず、切断時はその接続の transaction だけが rollback される。
-commit の採番・競合検出（first-committer-wins）・WAL・memtable は全接続で共有される。
-大きな SELECT は `.stream <SQL>` で `STREAM` 応答（`END` 終端）を要求でき、
-`RykDb.Client` のクライアント型 `RykDbClient` の `SendStream` で行ごとに受け取れる。
+複数のクライアントが同時に接続でき、SELECTは接続間で並行に実行される。
+明示transaction（`BEGIN` / `COMMIT` / `ROLLBACK`）は接続ごとに独立しており、他接続の未commitの行は見えない。
+切断時はその接続のtransactionだけがrollbackされる。
+commitの採番・競合検出（first-committer-wins）・WAL・memtableは全接続で共有される。
+大きなSELECTは`.stream <SQL>`で`STREAM`応答（`END`終端）を要求でき、
+`RykDb.Client`のクライアント型`RykDbClient`の`SendStream`で行ごとに受け取れる。
 
-### ライブラリ API
+### ライブラリAPI
 
 ```fsharp
 open RykDb.Core
 
-// Result から値を取り出すための説明用ヘルパー。
+// Resultから値を取り出すための説明用ヘルパー。
 let ok =
     function
     | Ok v -> v
@@ -121,34 +110,30 @@ printfn "%A" result.RowsAffected  // 2
 result.ToDisplayLines()           // [ "id | v"; "------"; "  1, 10"; "  2, 20" ]
 ok (session.TableNames())         // [ "t" ]
 
-// パラメータ化クエリ: SQL 中の ? は、出現順に渡した値へ置き換えられる。
+// パラメータ化クエリ: SQL中の?は出現順に渡した値へ置き換えられる。
 let filtered = ok (session.Execute("SELECT id, v FROM t WHERE v > ?", [| SqlValue.Int 10L |]))
 printfn "%A" filtered.Rows        // [|[|Int 2L; Int 20L|]|]
 
-// 単一 SELECT を1行ずつ読む場合は TryOpenReader を使う（結果上限の対象外）。
-// TryOpenReader(sql, parameters) も同じように ? を使える。
-// 複数文・非 SELECT・transaction 中は None が返る。
+// 単一SELECTを1行ずつ読む場合はTryOpenReaderを使う（結果上限の対象外）。
+// TryOpenReader(sql, parameters)も同じように?を使える。
+// 複数文・非SELECT・transaction中はNoneが返る。
 match ok (session.TryOpenReader "SELECT id, v FROM t ORDER BY id") with
 | Some reader ->
     use reader = reader
-    // reader.TryRead() が Ok(Some row) / Ok None / Error を返す。
+    // reader.TryRead()がOk(Some row) / Ok None / Errorを返す。
     ()
 | None -> ()
 
-// SELECT だけの Execute は複数スレッドから並行に呼べる（書き込みは直列化される）。
+// SELECTだけのExecuteは複数スレッドから並行に呼べる（書き込みは直列化される）。
 ok (session.Close())
 ```
 
----
-
 ## 性能
 
-性能は [`tools/RykDb.Bench`](tools/RykDb.Bench) で測定する
-（手順は [`development.md`](docs/development.md) §4）。
+性能は[`tools/RykDb.Bench`](tools/RykDb.Bench)で測定する
+（手順は[`development.md`](docs/development.md)を参照）。
 数値はマシン・ビルド構成・データ量に依存する。
-Bloom filter の誤検出率（1%）と LSM のレベル容量比（10倍）は固定値で、ワークロード向けの調整はしていない。
-
----
+Bloom filterの誤検出率とLSMのレベル容量比は固定値で、ワークロード向けの調整はしていない。
 
 ## 付属ドキュメント
 
@@ -159,6 +144,6 @@ Bloom filter の誤検出率（1%）と LSM のレベル容量比（10倍）は�
 | [`coding-conventions.md`](docs/coding-conventions.md) | コーディング規約（例外・不変・末尾再帰）                  |
 | [`development.md`](docs/development.md)               | ビルド・テスト・品質ゲート                                |
 | [`invariants.md`](docs/invariants.md)                 | 型で守れない不変条件の一覧と担保方法                      |
-| [`sql-reference.md`](docs/sql-reference.md)           | 対応 SQL の文法一覧・型・関数・エラー・既知の制限         |
+| [`sql-reference.md`](docs/sql-reference.md)           | 対応SQLの文法一覧・型・関数・エラー・既知の制限           |
 | [`gotchas.md`](docs/gotchas.md)                       | 実際に踏んだ落とし穴と対策                                |
 | [`AGENTS.md`](AGENTS.md)                              | 開発指針（各ドキュメントへの案内）                        |
