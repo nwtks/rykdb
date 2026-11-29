@@ -852,7 +852,7 @@ DPが実行されないアルゴリズムのコストで順序を決めてしま
   （助言情報のため。commitは直列なので最新カタログから畳み込めば正しい）。
 - 統計の無いテーブルは数えない（鮮度を示す相手が無い）。
 - `ANALYZE`は収集開始時のカタログとの差分だけを`Changes`に残す。
-  収集前の未反映行数は0に戻り、収集開始後にcommitされた分は残る（INV-69）。
+  収集前の未反映行数は0に戻り、収集開始後にcommitされた分は残る（INV-70）。
 - 保存形はtag5（tag2に解析時刻、tag3に変更行数、tag4に行幅、tag5に頻出値）。
   古いtagでは未保存のフィールドを既定値（0 / 空）として読む。
 - 回帰: `Catalog: 統計の旧形式はChanges0として読む` /
@@ -951,23 +951,31 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
   `Expr.toPersistentString`が一致することを`EngineDdl.validateDefaultPersistable`で検査する。
 - 非有限`REAL`のリテラルは`Infinity` / `NaN`と表示され、式として復元できないため拒否する。
 - `CAST('NaN' AS REAL)`のような式は表示も式なので保存できる。
-- 既定式の評価はINSERT / ALTERの行埋めのとき（CREATEでは評価しない）。
+- 既定式は`CREATE TABLE` / `ALTER TABLE ... ADD COLUMN`の時点で`Eval`と`SqlValue.coerce`で一度評価し、
+  評価エラー・型エラー・`NOT NULL`違反をDDL時に返す（値は保存しない）。
+  実際の値はINSERT / ALTERの行埋めで再評価する。
 - 回帰: `SqlReference: DEFAULTに非有限のREALは指定できない` /
   `SqlReference: 非有限REALでも式で書いたDEFAULTは再オープン後も使える` /
   `SqlReference: DEFAULTのREAL式は再オープン後も同じ値になる` /
   `SqlReference: DEFAULTにサブクエリは指定できない` /
+  `SqlReference: DEFAULTの評価エラーはDDL時に拒否する` /
+  `SqlReference: DEFAULTは列型へ暗黙変換される` /
   `Catalog.save / load: DEFAULT式は保存・再読込しても復元される`。
 
-### INV-69: ALTER ADD COLUMNの既定値はNOT NULLを満たす
+### INV-69: 既定値がNULLのNOT NULL列は作れない
 
-`ALTER TABLE ... ADD COLUMN ... NOT NULL`は既存行を既定値で埋める。
-評価後の値が`NULL`なら、既存行に`NOT NULL`違反を作ってしまう。
+`NOT NULL`列の`DEFAULT`が`NULL`になる場合、行を埋めると`NOT NULL`違反を作ってしまう。
 
-- `DEFAULT`は`Eval`と`SqlValue.coerce`で評価・型強制し、
-  `NotNull`なら`SqlValue.Null`を`EngineDdl.alterAddColumn`で拒否する。
-- 行の書き換えは`Transaction.put`を直接使うため、DMLの`TableSchema.validateRow`は通らない。
+- `EngineDdl.validateColumnDefault`が`CREATE TABLE`と`ALTER TABLE ... ADD COLUMN`の共通検査として
+  `DEFAULT`を評価・型強制し、`NotNull`なら`SqlValue.Null`を拒否する。
+- `ALTER`の行の書き換えは`Transaction.put`を直接使うため、DMLの`TableSchema.validateRow`は通らない。
   この検査が唯一の防壁になる。
-- 回帰: `SqlReference: ALTER TABLE ADD COLUMNのNOT NULL既定値はNULLを拒否する`。
+- `ALTER TABLE`のADD / DROP COLUMNは全行を1 transactionで書き換えるため、
+  `ANALYZE`の統計（`RowCount * RowBytes`）が上限以上なら走査前に`CapacityError`を返す
+  （`EngineDdl.alterEstimateExceedsLimit`）。RENAME COLUMNは対象外。
+- 回帰: `SqlReference: ALTER TABLE ADD COLUMNのNOT NULL既定値はNULLを拒否する` /
+  `SqlReference: NOT NULL列のDEFAULT NULLはCREATE TABLEでも拒否する` /
+  `SqlReference: ALTERは統計からtransaction上限の超過を見積もって拒否する`。
 
 ### INV-59: 派生テーブルは参照名で引き当てる
 
@@ -989,8 +997,12 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
   Version pinと同じleaseで`Session.exitRead`まで維持する。
 - 捕捉とpinのずれはINV-68で再検証する。
 - 種別は`Statement`なのでDDLは拒否せず、DDLも読み取りを待たない。
+- 逆に読み取りもDDLの排他を待たない。`Engine.executeStatementWithLimits`は
+  `Select` / `Explain` / `ExplainAnalyze`を`RootRuntime.WithShared`の外で実行する。
+  一貫性は捕捉済みのCatalog・snapshot・Version pinで保つ。
 - 例外で抜ける経路はSessionの`finally`がleaseを返す。
-- 回帰: `DatabaseHost: AcquireReadSnapshotはバッチのsnapshotをGC境界に固定する`。
+- 回帰: `DatabaseHost: AcquireReadSnapshotはバッチのsnapshotをGC境界に固定する` /
+  `Session: 実行中のDDL中でも他接続のSELECTは完了する`。
 
 ### INV-61: 同じ列どうしの等値の選択性はNULL率だけを掛ける
 
@@ -1097,7 +1109,7 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
 - 回帰: `DatabaseHost: 読み取り snapshot は capture 後の commit を検出して取り直す` /
   `DatabaseHostHelpers.snapshotNeedsRetry: capture より後の commit だけを取り直す`。
 
-### INV-69: ANALYZEは走査と適用を分け、適用時にカタログを再検証する
+### INV-70: ANALYZEは走査と適用を分け、適用時にカタログを再検証する
 
 ANALYZEの全表走査をホストの`writeGate`の内側で行うと、書き込みとDDLが走査中ずっと止まる。
 走査を外へ出し、適用だけを短い排他の内側にする。
@@ -1112,6 +1124,18 @@ ANALYZEの全表走査をホストの`writeGate`の内側で行うと、書き�
 - 明示transaction中のANALYZEは従来どおり`SyntaxError`。
 - 回帰: `Session: ANALYZE の走査中でも他接続は書き込める` /
   `Session: ANALYZE の収集中に列が変わったら統計を適用しない`。
+
+### INV-71: 採番の高水位は公開済みVersionのファイルを含む
+
+失敗したDDLのチャンクはflushでVersionを進めるが、ホストのManagerは保存されない。
+engineの`NextSeqNo`だけを高水位にすると、次のcommitがflush済みのSeqNoを再利用し、
+索引エントリやtombstoneが同じキーで新しい書き込みに勝る。
+
+- `RowStore.lastSeqNo`はengineの`NextSeqNo - 1`と
+  公開済みVersionの全ファイルの`MaxSeqNo`の大きい方を返す。
+- `TransactionManager.synchronize`と`commitToStoreWith`はこの値を使う。
+- 回帰: `RowStore.lastSeqNo: 公開済みVersionのファイルのSeqNoを含める` /
+  `Session: 失敗したUNIQUE backfillの後でも索引は古いエントリを復活させない`。
 
 ## 既知の未対応
 

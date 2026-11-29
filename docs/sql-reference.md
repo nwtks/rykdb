@@ -1057,8 +1057,10 @@ CREATE TABLE people (
 非有限の`REAL`リテラル（`1e999` / `-1e999`）は指定できない。
 既定式は保存後に式として読み戻せることを検査し、
 `CAST('NaN' AS REAL)`のような式なら保存できる。
-`NOT NULL`列を`ALTER TABLE ... ADD COLUMN`で追加するとき、
-既定値が`NULL`になる式は拒否する。
+`DEFAULT`は`CREATE TABLE` / `ALTER TABLE ... ADD COLUMN`の時点で一度評価し、
+評価エラー・列型へ変換できない値・`NOT NULL`列の`NULL`を拒否する。
+実際の値は挿入時に再評価する。
+`NOT NULL`列（主キーを含む）の既定値が`NULL`になる場合は拒否する。
 
 列名の重複、テーブルレベル制約の存在しない列、重複列はエラー。
 型を省略できるのは制約だけを書いた列（`name NOT NULL`）で、その場合は`TEXT`。
@@ -1138,6 +1140,9 @@ ALTER TABLE table RENAME [COLUMN] old_name TO new_name;
 - 新しい名前が既存列と重複する場合はエラー。
 
 ALTER TABLEの行変更は1 transactionで行い、失敗時はカタログと行を巻き戻す。
+`ANALYZE`の統計から見積もった行数と行幅が1 transactionの上限（256MiB）以上なら、
+走査を始めずに`CapacityError`を返す。
+RENAME COLUMNは行を書き換えないためこの判定の対象外。
 明示transaction中はDDLを実行できない。
 テーブル名の変更と列型の変更は未対応。
 
@@ -1264,6 +1269,8 @@ transactionが無い状態の`ROLLBACK`は何もしない（成功する）。
 
 1 transactionの書き込みバッファ上限は256MiB。
 `UPDATE` / `DELETE`の対象行を溜め込む作業メモリも同じ上限へ計上する。
+`ALTER TABLE`のADD / DROP COLUMNも全行を同じ上限へ溜めるので、
+`ANALYZE`の統計が上限超過を示すときは事前に`CapacityError`になる。
 `DELETE`は外部キーの親検査をまとめるため候補を全件揃えてから消すので、収集の段階で上限を検査する。
 超過時は`CapacityError`（行は書き換えない）。
 

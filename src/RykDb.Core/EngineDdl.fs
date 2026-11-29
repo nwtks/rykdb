@@ -67,6 +67,45 @@ module internal EngineDdl =
                         |> DbError.constraintViolation
                         |> err
 
+    /// 既定値を評価し、列型へ変換でき、NOT NULL を満たすことを確かめる。
+    /// 評価結果は保存せず、実際の値は INSERT / ALTER の行埋めで再評価する。
+    let private validateDefaultValue (col: ColumnDefinition) =
+        match col.Constraint.Default with
+        | None -> ret ()
+        | Some d ->
+            result {
+                let! value = Eval.eval Schema.Empty [||] d
+                let! coerced = SqlValue.coerce col.DataType value
+
+                do!
+                    if col.Constraint.NotNull && SqlValue.isNull coerced then
+                        err (DbError.constraintViolation (sprintf "NOT NULL 列 %s の DEFAULT が NULL です" col.Name))
+                    else
+                        ret ()
+
+                return ()
+            }
+
+    /// 既定値の保存形と評価結果を検証する。
+    let private validateColumnDefault (col: ColumnDefinition) =
+        validateDefaultPersistable col >>= fun () -> validateDefaultValue col
+
+    /// ALTER の行書き換えが 1 transaction の上限を超える見込みか。
+    /// 統計（ANALYZE）があるときだけ判定する。
+    let private alterEstimateExceedsLimit =
+        function
+        | Some s when s.RowCount > 0L && s.RowBytes > 0.0 ->
+            float s.RowCount * s.RowBytes >= float Transaction.DefaultLimitBytes
+        | _ -> false
+
+    /// ALTER の上限超過メッセージ。
+    let private alterCapacityError (tableName: string) =
+        sprintf
+            "ALTER TABLE は全行を 1 つの transaction で書き換えます。テーブル %s は上限（%d MiB）を超える見込みです（ANALYZE の統計による見積り）"
+            tableName
+            (Transaction.DefaultLimitBytes / (1024L * 1024L))
+        |> DbError.capacity
+
     /// CREATE TABLE 本体（排他は呼び出し側で取る）。
     let private createTableCore (c: CreateTable) (state: ExecState) =
         let existing = Catalog.findTable c.Name state.Catalog
@@ -77,8 +116,8 @@ module internal EngineDdl =
         | None, _ ->
             result {
                 do! Keyspace.validateName "テーブル" c.Name
-                do! c.Columns |> List.map validateDefaultPersistable |> all |> Result.map ignore
                 let! schema = TableSchema.ofCreateTable c
+                do! schema.Columns |> List.map validateColumnDefault |> all |> Result.map ignore
                 let! foreignKeys = ForeignKey.resolveCreatedTable state.Catalog schema c
 
                 let implicitUniqueCols =
@@ -408,6 +447,17 @@ module internal EngineDdl =
                     mgr
                     txn2
                     state.Store
+                |> Result.mapError (fun e ->
+                    if e.Kind = ErrorKind.CapacityError then
+                        { e with
+                            Message =
+                                sprintf
+                                    "ALTER TABLE は全行を 1 つの transaction で書き換えます（上限 %d MiB）。%s"
+                                    (Transaction.DefaultLimitBytes / (1024L * 1024L))
+                                    e.Message
+                        }
+                    else
+                        e)
 
             return
                 { state with
@@ -520,7 +570,7 @@ module internal EngineDdl =
     /// ADD COLUMN の制約を検証する。
     let private validateAddedColumn (schema: TableSchema) (col: ColumnDefinition) =
         result {
-            do! validateDefaultPersistable col
+            do! validateColumnDefault col
 
             do!
                 if (TableSchema.indexOf schema col.Name).IsSome then
@@ -568,15 +618,6 @@ module internal EngineDdl =
             do! validateAddedColumn schema col
 
             let! pad = addedColumnValue col
-
-            do!
-                if col.Constraint.NotNull && SqlValue.isNull pad then
-                    sprintf "NOT NULL 列 %s の DEFAULT が NULL です" col.Name
-                    |> DbError.constraintViolation
-                    |> err
-                else
-                    ret ()
-
             let oldWidth = schema.Columns.Length
             let newWidth = oldWidth + 1
 
@@ -762,6 +803,13 @@ module internal EngineDdl =
                     { schema with
                         Indexes = Catalog.indexSchemasOf defn.Name state.Catalog
                     }
+
+                do!
+                    match a.Action with
+                    | AlterTableAction.RenameColumn _ -> ret ()
+                    | _ when alterEstimateExceedsLimit (Catalog.findStats a.Table state.Catalog) ->
+                        err (alterCapacityError a.Table)
+                    | _ -> ret ()
 
                 match a.Action with
                 | AlterTableAction.AddColumn col -> return! alterAddColumn state defn schema withIndexes col

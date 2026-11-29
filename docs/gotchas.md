@@ -533,21 +533,39 @@ backfill中の他の書き込みを防ぐ。
 
 ### 5.8b 既定値のNULLと保存形
 
-`ALTER TABLE ... ADD COLUMN ... NOT NULL DEFAULT NULL`は、既存行をNULLで埋めてしまう。
-`validateAddedColumn`が見ていたのは「DEFAULTがあるか」だけで、
-`addedColumnValue`の評価結果がNULLでも通り、行の書き換えは`TableSchema.validateRow`を通らない。
-`NOT NULL`では評価後の`pad`がNULLなら拒否する。
+`NOT NULL`列の`DEFAULT`がNULLになると、行を埋めた時点で`NOT NULL`違反を作る。
+`CREATE TABLE`と`ALTER ... ADD COLUMN`の両方を`validateColumnDefault`で検査し、
+評価結果がNULLなら拒否する。
+ALTERの行の書き換えは`Transaction.put`を直接使うので、
+DMLの`TableSchema.validateRow`は通らない。
+この検査が唯一の防壁になる。
+
+`DEFAULT`をDDLで評価するのは検査のためだけで、保存はしない。
+実際の値はINSERT / ALTERの行埋めで再評価する。
 
 `DEFAULT`の保存に`Expr.toDisplayString`を使うと、`DEFAULT 1.0 / 2`が`(1 / 2)`になり、
 再オープン後に整数除算の0へ変わる。REALは小数点付きで保存する。
 サブクエリは`(subquery)`と表示されて復元できないため、DEFAULTでは拒否する。
 
+### 5.8c ALTERの上限は統計で事前に見る
+
+ALTERのADD / DROP COLUMNは全行を1 transactionに溜めるため、256MiBを超えると途中で落ちる。
+`ANALYZE`の`RowCount * RowBytes`が上限以上なら走査を始めずに`CapacityError`を返す。
+統計が無い・古い場合だけ従来どおり書込みの途中で上限に当たる。
+RENAME COLUMNは行を書き換えないので事前判定の対象外。
+
 ### 5.9 DDL後の採番
 
 カタログ保存と失敗したDDLの後始末はTransactionを介さずengineの`NextSeqNo`から採番する。
-書き込み前に`TransactionManager.synchronize`でmanagerをengineの高水位へ合わせる。
+書き込み前に`TransactionManager.synchronize`でmanagerを高水位へ合わせる。
 
 合わせないと過去のSeqNoを再利用し、同じキーに同じSeqNoの版ができる。
+
+高水位は`RowStore.lastSeqNo`がengineの`NextSeqNo`と公開済みVersionの`MaxSeqNo`の
+大きい方として求める。
+失敗したDDLのチャンクflushはVersionを進めるが、ホストのManagerは保存されない。
+engineだけを見ると、次のcommitがflush済みの索引エントリやtombstoneを下回るSeqNoを振り、
+後の索引再作成で古いエントリが勝ってしまう。
 
 ### 5.10 放棄されたtransaction
 

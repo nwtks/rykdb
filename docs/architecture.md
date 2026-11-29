@@ -1021,9 +1021,14 @@ COMMIT時にtransaction内の各エントリへ順番にSeqNoを割り当て、
 
 カタログの保存はTransactionを介さずengineの`NextSeqNo`から直接採番する。
 失敗したDDLの後始末もManagerを経由せずengineへ書くことがある。
-このため書き込みの前に`TransactionManager`をengineの高水位へ合わせる
+このため書き込みの前に`TransactionManager`を高水位へ合わせる
 （`TransactionManager.synchronize`）。
 合わせないと次の採番が過去のSeqNoを再利用し、同じキーに同じSeqNoの版ができる。
+
+高水位は`RowStore.lastSeqNo`が求める。
+engineの`NextSeqNo`だけでなく、公開済みVersionのファイルが持つ`MaxSeqNo`も含める。
+失敗したDDLのチャンクはflushでVersionを進めるが、ホストのManagerは保存しない。
+Versionを見ないと次のcommitがそのSeqNoを再利用し、flush済みの索引エントリやtombstoneと衝突する。
 
 ### 7.2 可視性
 
@@ -1201,8 +1206,14 @@ DDL完了後に始まるtransactionは必ず新しいカタログを見る。
 サブクエリ・実行時値・再パースで意味が変わる式、
 非有限`REAL`のリテラルは`CREATE TABLE` / `ALTER TABLE ... ADD COLUMN`の時点で拒否する。
 `CAST('NaN' AS REAL)`のような式は保存できる。
-既定式の評価は行を埋めるとき（INSERT / ALTER）に行う。
-`ALTER TABLE ... ADD COLUMN ... NOT NULL`では、評価後の既定値が`NULL`なら拒否する。
+既定式は`CREATE TABLE` / `ALTER TABLE ... ADD COLUMN`の時点で一度評価し、
+列型への変換と`NOT NULL`を満たすことを検査する（値は保存しない）。
+実際の値は行を埋めるとき（INSERT / ALTER）に再評価する。
+
+`ALTER TABLE`のADD / DROP COLUMNは全行を1つのtransactionで書き換える。
+`ANALYZE`の統計（`RowCount * RowBytes`）が1 transactionの上限以上なら、
+走査を始めずに`CapacityError`を返す。
+RENAME COLUMNは行を書き換えないため対象外。
 
 ### 7.9 プロセス間排他
 

@@ -108,9 +108,21 @@ module internal RowStore =
     let ensure (store: RowStore) = ret store.Engine
 
     /// 保存済みの SeqNo（= 次に採番する値 - 1）。
+    /// <remarks>
+    /// engine の NextSeqNo だけでなく、公開済み Version のファイルが持つ最大 SeqNo も含める。
+    /// 失敗した DDL のチャンク flush は Version を進めるが、Manager は進まない。
+    /// engine の値だけを見ると、次の commit が既にディスクに書かれた SeqNo を再利用し、
+    /// 同じキーの索引エントリや tombstone が新しい書き込みに勝ってしまう。
+    /// </remarks>
     let lastSeqNo (store: RowStore) =
         let next = store.Engine.NextSeqNo
-        if next = 0UL then 0UL else next - 1UL
+        let own = if next = 0UL then 0UL else next - 1UL
+
+        match store.Host with
+        | None -> own
+        | Some host ->
+            host.Current.Version.Files
+            |> Array.fold (fun acc files -> files |> Array.fold (fun best f -> max best f.MaxSeqNo) acc) own
 
     /// 書き込み後の状態を flush して公開する（GC 境界を明示的に受け取る）。
     let private flushAndPublish (activeSnapshot: uint64) (bumped: IStorageEngine) (host: VersionCoordinator) =

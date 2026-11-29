@@ -793,6 +793,38 @@ let ``Session: ANALYZE の収集中に列が変わったら統計を適用しな
         | Error e -> Assert.Fail(sprintf "ANALYZE が失敗しました: %s" (DbError.toDisplayString e)))
 
 [<Fact>]
+let ``Session: 実行中の DDL 中でも他接続の SELECT は完了する`` () =
+    withGatedHost "session-ddl-read" (fun _host first second gates ->
+        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (first.Execute "INSERT INTO t VALUES (1, 10), (2, 20)") |> ignore
+        gates.BlockWrites()
+
+        let created =
+            startDedicated (fun () -> first.Execute "CREATE TABLE u (id INTEGER PRIMARY KEY)")
+
+        Assert.True(gates.WriteEntered.Wait 5000, "DDL の書き込みが始まりません")
+
+        // DDL が書き込みで止まっている間でも、他接続の読み取りは DDL の排他を待たない。
+        let selected = startDedicated (fun () -> second.Execute "SELECT COUNT(*) FROM t")
+
+        try
+            Assert.True(selected.Wait 5000, "DDL が読み取りを止めています")
+        finally
+            gates.ResumeWrites()
+
+        Assert.True(created.Wait 10000, "DDL が完了しません")
+
+        match selected.Result with
+        | Ok result -> Assert.Equal<int64>(2L, asInt result.Rows.[0].[0])
+        | Error e -> Assert.Fail(sprintf "読み取りが失敗しました: %s" (DbError.toDisplayString e))
+
+        match created.Result with
+        | Ok _ -> ()
+        | Error e -> Assert.Fail(sprintf "DDL が失敗しました: %s" (DbError.toDisplayString e)))
+
+[<Fact>]
 let ``Session: 並行読み取りは commit 済みの一貫した snapshot を見る`` () =
     withDiskSession "session-parallel-read" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore

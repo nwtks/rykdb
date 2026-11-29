@@ -174,12 +174,12 @@ let ``SqlReference: LIMIT の定数式と負数`` () =
         Assert.Empty none.Rows)
 
 [<Fact>]
-let ``SqlReference: DEFAULT の評価エラーは NULL にしない`` () =
+let ``SqlReference: DEFAULT の評価エラーは DDL 時に拒否する`` () =
     withSession "default-error" (fun db0 ->
-        let db1 =
-            exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER DEFAULT (1 / 0))"
-
-        expectError "壊れた DEFAULT はエラーになる" (execSql db1 "INSERT INTO t (id) VALUES (1)"))
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "0 除算の DEFAULT"
+            (execSql db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER DEFAULT (1 / 0))"))
 
 [<Fact>]
 let ``SqlReference: DEFAULT は列型へ暗黙変換される`` () =
@@ -190,11 +190,11 @@ let ``SqlReference: DEFAULT は列型へ暗黙変換される`` () =
         let _, rows = ok (execSql db2 "SELECT v FROM t")
         Assert.Equal<string>("42", asText rows.Rows.[0].[0])
 
-        // 変換できない既定値は型エラー（TEXT のまま保存しない）
-        let db3 =
-            exec db2 "CREATE TABLE u (id INTEGER PRIMARY KEY, v INTEGER DEFAULT 'oops')"
-
-        expectErrorKind ErrorKind.TypeError "INTEGER 列の変換できない DEFAULT" (execSql db3 "INSERT INTO u (id) VALUES (1)"))
+        // 変換できない既定値は DDL の時点で型エラーになる。
+        expectErrorKind
+            ErrorKind.TypeError
+            "INTEGER 列の変換できない DEFAULT"
+            (execSql db2 "CREATE TABLE u (id INTEGER PRIMARY KEY, v INTEGER DEFAULT 'oops')"))
 
 [<Fact>]
 let ``SqlReference: DEFAULT は制約の順序に依存しない`` () =
@@ -565,6 +565,20 @@ let ``SqlReference: ALTER TABLE ADD COLUMN の NOT NULL 既定値は NULL を拒
         | other -> failActual "NULL" other)
 
 [<Fact>]
+let ``SqlReference: NOT NULL 列の DEFAULT NULL は CREATE TABLE でも拒否する`` () =
+    withSession "create-null-default" (fun db0 ->
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "NOT NULL + DEFAULT NULL"
+            (execSql db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER NOT NULL DEFAULT NULL)")
+
+        // 主キー列も NOT NULL 扱いになる。
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "主キー + DEFAULT NULL"
+            (execSql db0 "CREATE TABLE u (id INTEGER PRIMARY KEY DEFAULT NULL)"))
+
+[<Fact>]
 let ``SqlReference: DEFAULT の REAL 式は再オープン後も同じ値になる`` () =
     withDir "default-real-roundtrip" (fun dir ->
         let db1 = openDb dir
@@ -604,6 +618,50 @@ let ``SqlReference: DEFAULT にサブクエリは指定できない`` () =
             ErrorKind.ConstraintViolation
             "ALTER のサブクエリ"
             (execSql db2 "ALTER TABLE t ADD COLUMN w INTEGER DEFAULT (SELECT 1)"))
+
+[<Fact>]
+let ``SqlReference: ALTER は統計から transaction 上限の超過を見積もって拒否する`` () =
+    withDir "alter-capacity" (fun dir ->
+        let defn =
+            {
+                Name = "t"
+                Columns = [ pkCol "id" DataType.Integer ]
+                PrimaryKeyColumns = [ "id" ]
+                ForeignKeys = []
+            }
+
+        let stats =
+            { tableStats "t" 10_000_000L [] [] with
+                RowBytes = 1024.0
+            }
+
+        // 小さなデータでも、ANALYZE の統計が上限超過を示せば書き換えを始めない。
+        let store = ok (RowStore.openStore dir)
+
+        let store =
+            ok (
+                Catalog.saveWith
+                    false
+                    store
+                    Catalog.Empty
+                    (Catalog.addStats stats (Catalog.addTable defn Catalog.Empty))
+            )
+
+        ok (RowStore.close store)
+
+        let session = ok (Session.OpenWithSync(dir, SessionOptions.Default))
+
+        match execSql session "ALTER TABLE t ADD COLUMN v INTEGER" with
+        | Ok _ -> Assert.Fail "上限を超える ALTER が成功しています"
+        | Error e ->
+            Assert.Equal<ErrorKind>(ErrorKind.CapacityError, e.Kind)
+            Assert.True(e.Message.Contains "上限", e.Message)
+
+        // 行を書き換えない RENAME は統計が大きくても実行できる。
+        let session = exec session "ALTER TABLE t RENAME COLUMN id TO tid"
+        let _, rows = ok (execSql session "SELECT * FROM t")
+        Assert.Equal<string list>([ "tid" ], rows.Columns |> Array.toList)
+        ok (session.Close()))
 
 [<Fact>]
 let ``SqlReference: ALTER TABLE DROP COLUMN は行と索引から列を除く`` () =
