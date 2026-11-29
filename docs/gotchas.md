@@ -860,9 +860,13 @@ closed状態を先に確定し、実行中のreaderが0になるまで待って�
 
 ### 8.4 read snapshotとファイルpin
 
-committed stateを取得して別にpinすると、state取得とpinの間に必要な版がGCされる。
+committed stateを捕捉してから別にpinすると、捕捉とpinの間にcommitが入り、
+pinしたVersionが捕捉時のsnapshotより後のGC境界を持ち得る。
+そのVersionでは、そのsnapshotで見えていた版が既に落ちている。
 
-`AcquireReadSnapshot`でstateと全ファイルのleaseを一度に取得する。
+`AcquireReadSnapshot`はcommitted stateを捕捉し、現在のVersionをpinし、
+`PublishedState.ActiveSnapshot`が捕捉したsnapshot + 1を超えていなければ採用する。
+超えていればleaseを返して取り直す（`DatabaseHostHelpers.snapshotNeedsRetry`）。
 文ごとのsnapshot登録は実行中だけではなく、バッチ全体の実行中をregistryへ固定する。
 
 文の終端でsnapshot登録とVersion pinを解放する。
@@ -931,6 +935,25 @@ flushが起きなくても再試行する。
 
 snapshot登録も`try/finally`で解除する。
 解除漏れはGC境界を固定し、以後の版を捨てられなくする。
+
+### 8.13 DDLと読み取り
+
+SELECT / EXPLAIN / EXPLAIN ANALYZEとストリーミングSELECTは`RootRuntime`の共有ロックを取らない。
+DDLの排他は書き込みとBEGINだけを待つ。
+
+読み取りは捕捉済みのCatalogとsnapshot、Version pinで一貫性を保つ。
+DDLが書く新しい版はsnapshotより後のSeqNoなので見えず、
+DDLが不要にした版はSnapshotRegistryのGC境界が残す。
+DDLの可否は`TransactionExists`（文を跨ぐ明示transaction）だけで決める。
+
+### 8.14 transaction内の文
+
+明示transaction内のSELECT / DMLは接続ローカルの`TxnState`だけを更新する。
+ホストの`writeGate`を取らないので、他接続の書き込みを待たない。
+
+BEGIN / COMMIT / ROLLBACKはホストの`writeGate`を通る。
+文を跨ぐtransactionがある間は`TransactionExists`がDDLを拒否するため、
+transaction内の文とDDLは同時に走らない。
 
 ## 9. F#とビルド
 
@@ -1205,7 +1228,9 @@ FSIで相対パス参照を確認し、コピーしたDLLではなくプロジ�
 - [ ] 内部へ格納する配列と結果へ返す配列を複製しているか
 - [ ] `Unloaded`をNULLとして扱っていないか
 - [ ] 必要な列だけを復号しているか
-- [ ] read snapshotとファイルpinを一度に取得しているか
+- [ ] read snapshotの捕捉とVersion pinのGC境界を再検証しているか
+- [ ] 明示transaction内の文がDatabaseHost.writeGateを取っていないか
+- [ ] 読み取りがDDLの共有ロックを取っていないか
 - [ ] 切断時に接続ごとのtransactionだけrollbackしているか
 - [ ] STREAMを`END`または`ERR`まで読み切っているか
 - [ ] fsync失敗を全Sessionへ伝播しているか

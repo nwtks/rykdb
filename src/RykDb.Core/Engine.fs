@@ -123,7 +123,7 @@ module internal Engine =
                             sprintf "Execution: rows=%d elapsed=%.3fms" rows.Length clock.Elapsed.TotalMilliseconds
 
                         let loaded =
-                            (lines @ stale @ [ summary ])
+                            lines @ stale @ [ summary ]
                             |> List.map (fun line -> LoadedRow.create [| SqlValue.Text line |])
 
                         match all loaded with
@@ -166,7 +166,7 @@ module internal Engine =
     let prepareSelect (state: ExecState) (stmt: SelectStatement) =
         prepareSelectWith JoinOrderStrategy.Dp state stmt
 
-    /// ストリーミング SELECT を共有ロックの内側で開く。
+    /// ストリーミング SELECT を開く（読み取りはDDLの排他を取らない）。
     let private openSelectRun
         (budget: MemoryBudget)
         (state: ExecState)
@@ -215,7 +215,7 @@ module internal Engine =
                 }
 
             try
-                state.Store.Runtime.WithShared(fun () -> openSelectRun budget state startState txn registration stmt)
+                openSelectRun budget state startState txn registration stmt
             with _ ->
                 state.Store.Runtime.Unregister registration
                 reraise ()
@@ -609,7 +609,10 @@ module internal Engine =
                 finally
                     state.Store.Runtime.Unregister registration
 
-            if isDdl then run () else state.Store.Runtime.WithShared run
+            if isDdl || isReadOnly then
+                run ()
+            else
+                state.Store.Runtime.WithShared run
 
     /// 接続の transaction を commit し、接続ローカルを確定状態へ進める。
     let executeCommit (state: ExecState) =

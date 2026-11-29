@@ -43,6 +43,16 @@ let private collectGarbage () =
     System.GC.WaitForPendingFinalizers()
     System.GC.Collect()
 
+/// background compaction を有効にしたディスクの host を一時ディレクトリで開く。
+let private withBackgroundHost (tag: string) (f: DatabaseHost -> unit) =
+    withDir tag (fun dir ->
+        let host = ok (DatabaseHost.OpenWithBackground dir)
+
+        try
+            f host
+        finally
+            host.Close() |> ignore)
+
 [<Fact>]
 let ``CommitDurability: 複数登録を 1回の fsync にまとめる`` () =
     let mutable syncs = 0
@@ -465,6 +475,62 @@ let ``DatabaseHost: AcquireReadSnapshot はバッチの snapshot を GC 境界�
             readLease.Dispose()
 
         Assert.True((runtime.OldestExcept(root, None)).IsNone))
+
+[<Fact>]
+let ``DatabaseHost: 読み取り snapshot は capture 後の commit を検出して取り直す`` () =
+    withBackgroundHost "host-snapshot-retry" (fun host ->
+        let first = Session.Create(host, SessionOptions.Default, false)
+        let second = Session.Create(host, SessionOptions.Default, false)
+
+        try
+            ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+            ok (first.Execute "INSERT INTO t VALUES (1)") |> ignore
+            let before = host.Committed.Manager.LastCommitSeqNo
+            let entered = new System.Threading.ManualResetEventSlim false
+            let release = new System.Threading.ManualResetEventSlim false
+            let mutable hookOnce = true
+
+            let hook () =
+                if hookOnce then
+                    hookOnce <- false
+                    entered.Set()
+                    release.Wait()
+
+            let acquiring =
+                System.Threading.Tasks.Task.Factory.StartNew(
+                    (fun () -> host.AcquireReadSnapshotWith(beforePin = hook)),
+                    System.Threading.Tasks.TaskCreationOptions.LongRunning
+                )
+
+            try
+                Assert.True(entered.Wait 5000, "snapshot の捕捉前に止まりません")
+                ok (second.Execute "INSERT INTO t VALUES (2)") |> ignore
+                Assert.True(host.Committed.Manager.LastCommitSeqNo > before, "commit が進んでいません")
+            finally
+                release.Set()
+
+            Assert.True(acquiring.Wait 10000, "snapshot の取得が完了しません")
+
+            match acquiring.Result with
+            | Error e -> Assert.Fail(sprintf "snapshot を取得できません: %s" (DbError.toDisplayString e))
+            | Ok(readState, lease) ->
+                use _ = lease
+                Assert.Equal<uint64>(host.Committed.Manager.LastCommitSeqNo, readState.Manager.LastCommitSeqNo)
+
+                let published = readState.Store.Engine.PublishedState
+
+                Assert.True(
+                    published.ActiveSnapshot = 0UL
+                    || readState.Manager.LastCommitSeqNo = System.UInt64.MaxValue
+                    || published.ActiveSnapshot <= readState.Manager.LastCommitSeqNo + 1UL,
+                    sprintf
+                        "pin した Version の GC 境界が snapshot より進んでいます（ActiveSnapshot=%d, snapshot=%d）"
+                        published.ActiveSnapshot
+                        readState.Manager.LastCommitSeqNo
+                )
+        finally
+            first.Close() |> ignore
+            second.Close() |> ignore)
 
 [<Fact>]
 let ``DatabaseHost: DDL の可否は文を跨ぐ明示 transaction の登録だけで決まる`` () =

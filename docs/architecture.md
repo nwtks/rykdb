@@ -126,8 +126,8 @@ flowchart TB
 | 障害回復             | 論理WAL、MANIFEST、二世代CURRENT(A/B)                                     |
 | 耐久性               | WAL追記とグループコミットfsync。複数keyspaceを1バッチで原子コミット       |
 | ガベージコレクション | エントリ単位のSeqNo判定。tombstoneは最下位レベルで回収                    |
-| 並行制御             | Sessionで読み取りを並行化、書き込みを直列化、MVCCとfirst-committer-wins   |
-| 排他                 | DDLはRootRuntime、DBは`.rykdb.format`のFileShare.None（プロセス間）       |
+| 並行制御             | SELECTとtransaction内の文を並行化、書き込みを直列化、MVCC                 |
+| 排他                 | DDLはRootRuntime（書き込みとBEGINだけ）、DBはFileShare.None（プロセス間） |
 | compaction           | バックグラウンドworker。MANIFEST追記は排他ゲート、ファイル番号はCASで予約 |
 | 符号化               | 型タグ、escape付きタプル、varint、順序保持エンコーディング                |
 | ハッシュ             | FNV-1a 64bitとsplitmix64（Bloom filter・Treapの優先度）                   |
@@ -1110,6 +1110,8 @@ BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たな�
 - BEGINは共有のTransactionManagerでtransactionを作る。
 - COMMITは競合検査と採番を行う。
 - ROLLBACKはバッファと予約だけを破棄する。
+- BEGIN以降のSELECT / DMLは接続ローカルの`TxnState`だけを更新し、
+  ホストの`writeGate`を取らない（他の接続の書き込みを待たない）。
 - COMMITがwrite-write競合または書き込みバッファの上限超過で失敗した場合は
   transactionをabortして接続をtransaction外へ戻す
   （再試行してもcommitできないため。`CommitOutcome.RolledBack`）。
@@ -1125,21 +1127,28 @@ BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たな�
 ### 7.7 同時実行制御
 
 読み取りは不変snapshotを掴むだけなのでロックを取らない。
-書き込みはホストのgateで直列化する。
+transaction外の書き込みはホストのgateで直列化する。
 
-| レイヤー       | 制御                                        |
-| -------------- | ------------------------------------------- |
-| 不変レコード   | snapshot参照はロック不要                    |
-| `Session`      | transaction状態と読み取り数を接続ごとに管理 |
-| `DatabaseHost` | 複数Session間で書き込みを直列化             |
-| MVCC           | snapshot可視性と競合検査                    |
-| keyspace       | 論理空間を接頭辞で分離                      |
+| レイヤー       | 制御                                                                 |
+| -------------- | -------------------------------------------------------------------- |
+| 不変レコード   | snapshot参照はロック不要                                             |
+| `Session`      | transaction状態と読み取り数を接続ごとに管理                          |
+| `DatabaseHost` | 複数Session間で書き込み・BEGIN・COMMIT・ROLLBACK・DDL・Closeを直列化 |
+| `RootRuntime`  | DDLの排他と、書き込み・BEGINの共有ロック（読み取りは取らない）       |
+| MVCC           | snapshot可視性と競合検査                                             |
+| keyspace       | 論理空間を接頭辞で分離                                               |
 
 SELECTだけのバッチは接続間で並行実行できる。
-`Begin`・書き込み・COMMIT・ROLLBACK・Closeは直列化する。
+明示transaction内のSELECT / DMLも、ホストの`writeGate`を取らずに接続内で直列化して実行する。
+更新は接続ローカルの`TxnState`（`Pending` / `StatsDeltas`）だけであり、
+共有するManagerを進めないため、他の接続の書き込みを待つ必要がない。
+BEGIN・COMMIT・ROLLBACK・DDL・Closeはホストの`writeGate`で直列化する。
 
-読み取り時はcommitted stateとVersion pinを1回で取得する。
-取得を分けると間にcompactionが入り必要な版が回収されるためである。
+読み取り時はcommitted stateとVersion pinを取得する。
+状態の捕捉とpinの間にcommitが入ると、pinしたVersionのGC境界が捕捉時のsnapshotより先へ進み得る。
+`AcquireReadSnapshot`はpinした`PublishedState.ActiveSnapshot`が`snapshot + 1`を超えていれば、
+leaseを返してcommitted stateを取り直す。
+取得を分けたままにすると間にcompactionが入り、必要な版が回収されるためである。
 
 ### 7.8 DDLの排他
 
@@ -1155,17 +1164,21 @@ DDLはDBごとの`RootRuntime`で排他する。
 
 snapshotの登録は種別（明示transaction / 文の実行中）を持つ。
 DDLの可否は`TransactionExists`で明示transactionの登録だけを見て決める。
-読み取り中の`RowReader`や暗黙transactionの登録は共有ロックを保持しているので、
-DDLはその完了を待ってから実行する（拒否しない）。
+読み取り（`RowReader`・暗黙transaction・SELECTのみのバッチ）は`RootRuntime`の共有ロックを取らない。
+DDLは読み取りを待たずに実行する。
+読み取りは捕捉済みのCatalogとsnapshot、Version pinで一貫性を保つ。
+DDLが書き込む新しい版はsnapshotより後のSeqNoなので見えず、
+DDLが不要にした版は`SnapshotRegistry`のGC境界が残す。
 GC境界は種別を問わずすべての登録の最小snapshotを使う。
 
 SELECTのみのバッチは`DatabaseHost.AcquireReadSnapshot`がバッチのsnapshotも`Statement`種別で登録し、
 `Session.exitRead`まで維持する。
 文ごとの登録はその文の実行中しかないため、
 文と文の間にcommit + compactionが入るとバッチ開始時の版がGCされ得る。
-バッチの登録も`Statement`種別なので、`RowReader`と同じくDDLは完了を待つだけで拒否しない。
+バッチの登録は`Statement`種別なので、DDLは拒否せず、読み取りもDDLを待たない。
 
-排他中は新しい文とBEGINがブロックする。
+排他中は新しい書き込みとBEGINがブロックする。
+読み取りはブロックしない。
 DDL完了後に始まるtransactionは必ず新しいカタログを見る。
 
 列の`DEFAULT`はカタログへ`Expr.toDisplayString`の文字列で保存し、
@@ -1700,7 +1713,8 @@ dotnet run --project src/RykDb.Server -- -p 7090 ./mydata
   同じ行を読んでから別の行を更新する2つのtransactionはwrite skewを起こし得る。
 - `SAVEPOINT`、分離レベル指定、読み取り専用transactionは未対応。
 - 複数スレッドで1つのSessionと1つのtransactionを共有しない。
-- DDL中は通常の文とBEGINをブロックする。
+- DDL中は書き込みとBEGINをブロックする（読み取りは並行できる）。
+- 明示transaction内のSELECT / DMLは接続内で直列化され、他接続の書き込みを待たない。
 - 文を跨ぐ明示transaction（BEGINのまま）がある場合、DDLは`ConflictError`になる。
 - マルチプロセスでの同時更新はサポートしない。
 - transactionとleaseはプロセス内だけに保持する。

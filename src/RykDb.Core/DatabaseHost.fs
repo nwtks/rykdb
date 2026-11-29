@@ -155,56 +155,12 @@ type internal CommitOutcome =
 /// 各 `Session` は自分だけの transaction を持つ。
 /// - 確定状態（`Committed`）はここが唯一の持ち主。
 /// - 書き込み・BEGIN / COMMIT / ROLLBACK・DDL は `writeGate` で直列化する。
+/// - 明示 transaction 内の SELECT / DML は接続ローカルの状態だけを更新し、`writeGate` を取らない。
 /// - 読み取りは `writeGate` を取らず、確定状態のスナップショットを見る。
 /// - WAL の fsync はホスト単位で 1回にまとめる（`CommitDurability`）。
 /// - ストアを開くのも閉じるのもこの型（`OpenWithBackground` / `Close`）。
 /// - 閉じるのは所有者だけ（`SessionPool.Close` / 単独の `Session.Close`）。
 /// </remarks>
-module internal DatabaseHostHelpers =
-    /// 放棄された transaction を manager から外すループ。
-    let rec drainAbandoned
-        (abandoned: System.Collections.Concurrent.ConcurrentQueue<TxnId>)
-        (changed: bool)
-        (manager: TransactionManager)
-        =
-        match abandoned.TryDequeue() with
-        | true, txnId -> drainAbandoned abandoned true (TransactionManager.abortId txnId manager)
-        | _ -> manager, changed
-
-    /// BEGIN の本体（接続ローカルの状態を作る）。
-    let beginRun
-        (root: string)
-        (abandoned: System.Collections.Concurrent.ConcurrentQueue<TxnId>)
-        (publish: Committed -> unit)
-        (current: Committed)
-        =
-        current.Store.Runtime.WithShared(fun () ->
-            let mgr, txn = TransactionManager.beginTxn current.Manager
-
-            let registration =
-                current.Store.Runtime.Register(root, txn.Snapshot.SeqNo, ActiveRegistrationKind.Transaction)
-
-            match Catalog.load current.Store with
-            | Error e ->
-                current.Store.Runtime.Unregister registration
-                err e
-            | Ok fresh ->
-                let lease = RegistrationLease(registration, (fun () -> abandoned.Enqueue txn.TxnId))
-
-                let next = { current with Manager = mgr }
-                publish next
-
-                let nextLocal: TxnState =
-                    {
-                        CatalogAtBegin = fresh
-                        Active = Some txn
-                        Pending = None
-                        Lease = Some lease
-                        StatsDeltas = Map.empty
-                    }
-
-                ret (next, (nextLocal, StatementResult.Empty)))
-
 type internal DatabaseHost(root: string, state: Committed, ?commitDurability: CommitDurability) =
     /// ライフサイクル（確定状態と Close 状態）を保護する短いロック。
     let stateGate = obj ()
@@ -246,6 +202,50 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     /// Close 後の操作のエラー。
     let closedError () = DbError.internalError "データベースは閉じられています"
 
+    /// BEGIN の本体（接続ローカルの状態を作る）。
+    let beginRun
+        (root: string)
+        (abandoned: System.Collections.Concurrent.ConcurrentQueue<TxnId>)
+        (publish: Committed -> unit)
+        (current: Committed)
+        =
+        current.Store.Runtime.WithShared(fun () ->
+            let mgr, txn = TransactionManager.beginTxn current.Manager
+
+            let registration =
+                current.Store.Runtime.Register(root, txn.Snapshot.SeqNo, ActiveRegistrationKind.Transaction)
+
+            match Catalog.load current.Store with
+            | Error e ->
+                current.Store.Runtime.Unregister registration
+                err e
+            | Ok fresh ->
+                let lease = RegistrationLease(registration, (fun () -> abandoned.Enqueue txn.TxnId))
+                let next = { current with Manager = mgr }
+                publish next
+
+                let nextLocal: TxnState =
+                    {
+                        CatalogAtBegin = fresh
+                        Active = Some txn
+                        Pending = None
+                        Lease = Some lease
+                        StatsDeltas = Map.empty
+                    }
+
+                ret (next, (nextLocal, StatementResult.Empty)))
+
+    /// 放棄された transaction を manager から外すループ。
+    [<TailCall>]
+    let rec drainAbandoned
+        (abandoned: System.Collections.Concurrent.ConcurrentQueue<TxnId>)
+        (changed: bool)
+        (manager: TransactionManager)
+        =
+        match abandoned.TryDequeue() with
+        | true, txnId -> drainAbandoned abandoned true (TransactionManager.abortId txnId manager)
+        | _ -> manager, changed
+
     /// 放棄された接続の transaction を manager から外す（`writeGate` の内側で呼ぶ）。
     /// <remarks>
     /// 接続が Close されずに GC されるとその transaction は二度と commit できない。
@@ -253,7 +253,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     /// finalizer はキューに積むだけなので gate で止まらない。`abortId` は冪等。
     /// </remarks>
     let reclaimAbandoned (current: Committed) =
-        match DatabaseHostHelpers.drainAbandoned abandoned false current.Manager with
+        match drainAbandoned abandoned false current.Manager with
         | manager, true ->
             let next = { current with Manager = manager }
             publish next
@@ -303,6 +303,56 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
             match durability.Await pos with
             | Ok() -> ret (value, None)
             | Error e -> ret (value, Some e)
+
+    /// pin した Version の GC 境界が、捕捉した snapshot より後の commit を示すか。
+    /// <remarks>
+    /// commit は `ActiveSnapshot = commitSeq + 1` 以上を公開する。
+    /// capture の後に commit が公開された場合だけ、その Version は捕捉時の snapshot に
+    /// 必要な版を GC で落としている可能性がある。
+    /// 0 は「全版を残す」なので常に安全側とする。
+    /// </remarks>
+    let snapshotNeedsRetry (capturedSeq: uint64) (published: PublishedState) =
+        published.ActiveSnapshot <> 0UL
+        && capturedSeq <> System.UInt64.MaxValue
+        && published.ActiveSnapshot > capturedSeq + 1UL
+
+    [<TailCall>]
+    let rec acquire (beforePin: (unit -> unit) option) =
+        match snapshot () with
+        | HostLifecycle.Closed _ -> err (closedError ())
+        | HostLifecycle.Running state ->
+            beforePin |> Option.iter (fun hook -> hook ())
+
+            let store, versionLease = RowStore.acquireSnapshot state.Store
+
+            if snapshotNeedsRetry state.Manager.LastCommitSeqNo store.Engine.PublishedState then
+                versionLease.Dispose()
+                System.Threading.Thread.Yield() |> ignore
+                acquire beforePin
+            else
+                let readState =
+                    if obj.ReferenceEquals(store, state.Store) then
+                        state
+                    else
+                        { state with Store = store }
+
+                let registration =
+                    readState.Store.Runtime.Register(
+                        root,
+                        readState.Manager.LastCommitSeqNo,
+                        ActiveRegistrationKind.Statement
+                    )
+
+                let registrationLease = RegistrationLease registration
+
+                let lease =
+                    { new System.IDisposable with
+                        member _.Dispose() =
+                            registrationLease.Release()
+                            versionLease.Dispose()
+                    }
+
+                ret (readState, lease)
 
     /// 与えたストアで DB を開く。
     /// カタログ読込・DROP 後始末・background worker の開始まで行う。
@@ -382,43 +432,49 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     /// 文と文の間に commit + compaction が入ると、
     /// バッチ開始時に固定した snapshot の版が GC され得る。
     /// 登録は Version の pin と同じ lease で解放する。
+    /// また state の捕捉と pin の間に commit が入ると、
+    /// pin した Version は捕捉時の snapshot より後の GC 境界を持つ。
+    /// その場合は新しい committed state を取り直す。
     /// </remarks>
-    member _.AcquireReadSnapshot() =
-        match snapshot () with
-        | HostLifecycle.Closed _ -> err (closedError ())
-        | HostLifecycle.Running state ->
-            let store, versionLease = RowStore.acquireSnapshot state.Store
+    member _.AcquireReadSnapshotWith(?beforePin: unit -> unit) = acquire beforePin
 
-            let readState =
-                if obj.ReferenceEquals(store, state.Store) then
-                    state
-                else
-                    { state with Store = store }
+    /// 読み取り用の committed state と Version pin を返す。
+    member this.AcquireReadSnapshot() = this.AcquireReadSnapshotWith()
 
-            let registration =
-                readState.Store.Runtime.Register(
-                    root,
-                    readState.Manager.LastCommitSeqNo,
-                    ActiveRegistrationKind.Statement
-                )
+    /// 明示 transaction の中の文（SELECT / DML）を、ホストの `writeGate` を取らずに実行する。
+    /// <remarks>
+    /// transaction の変更は接続ローカルの `TxnState` にしかなく、共有する Manager を進めない。
+    /// そのため他の接続の書き込みを待つ必要がない。
+    /// 読み取りは `AcquireReadSnapshot` の snapshot と Version pin で一貫性を保ち、
+    /// transaction の snapshot と未 commit のバッファは `local` から与える。
+    /// DDL は Engine が transaction 中として拒否する。
+    /// 文を跨ぐ transaction がある間は、他の接続の DDL も `TransactionExists` で拒否される。
+    /// </remarks>
+    member this.ExecuteLocal (local: TxnState) (limits: ResultLimits) (stmt: Statement) =
+        match local.Active with
+        | None -> err (DbError.internalError "transaction がありません")
+        | Some _ ->
+            this.AcquireReadSnapshot()
+            >>= fun (readState, lease) ->
+                try
+                    let state =
+                        {
+                            Committed = readState
+                            Txn = local
+                            Registration = local.Lease |> Option.map _.Registration
+                        }
 
-            let registrationLease = RegistrationLease registration
-
-            let lease =
-                { new System.IDisposable with
-                    member _.Dispose() =
-                        registrationLease.Release()
-                        versionLease.Dispose()
-                }
-
-            ret (readState, lease)
+                    Engine.executeStatementWithLimits limits state stmt
+                    |> Result.map (fun (next, result) -> next.Txn, result)
+                finally
+                    lease.Dispose()
 
     /// 明示 transaction を始める（接続ローカルの状態を返す）。
     member _.Begin(local: TxnState) =
         if TxnState.inTransaction local then
             ret local
         else
-            serialized (DatabaseHostHelpers.beginRun root abandoned publish)
+            serialized (beginRun root abandoned publish)
             |> Result.map (fun ((nextLocal, _), _) -> nextLocal)
 
     /// COMMIT。接続の transaction を共有の Manager で確定する。
@@ -455,9 +511,8 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
                     match outcome with
                     | CommitOutcome.Committed next ->
                         let unsynced =
-                            DbError.create
-                                e.Kind
-                                (sprintf "COMMIT は適用されましたが、WAL の fsync に失敗しました（再起動すると失われる可能性があります）: %s" e.Message)
+                            sprintf "COMMIT は適用されましたが、WAL の fsync に失敗しました（再起動すると失われる可能性があります）: %s" e.Message
+                            |> DbError.create e.Kind
 
                         ret (CommitOutcome.CommittedUnsynced(next, unsynced), result)
                     | CommitOutcome.CommittedUnsynced _
@@ -484,7 +539,6 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         serialized (fun current ->
             Engine.executeStatementWithLimits limits (execStateOf current local) stmt
             >>= fun (next, result) ->
-                // 登録が残っている間だけ、接続が持つリースを引き継ぐ。
                 let nextLocal =
                     { next.Txn with
                         Lease = if next.Registration.IsSome then local.Lease else None
@@ -494,7 +548,6 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
                     publish next.Committed
                     ret (next.Committed, (nextLocal, result))
                 else
-                    // transaction 内: 共有するのは Manager の変化だけ
                     let committed = { current with Manager = next.Manager }
                     publish committed
                     ret (committed, (nextLocal, result)))

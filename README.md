@@ -124,7 +124,7 @@ match ok (session.TryOpenReader "SELECT id, v FROM t ORDER BY id") with
     ()
 | None -> ()
 
-// SELECTだけのExecuteは複数スレッドから並行に呼べる（書き込みは直列化される）。
+// SELECTだけのExecuteは複数スレッドから並行に呼べる（transaction外の書き込みは直列化される）。
 ok (session.Close())
 ```
 

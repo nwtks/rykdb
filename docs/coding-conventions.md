@@ -118,7 +118,8 @@ base64等の外部形式の復号、workerループ・シャットダウン、`R
 共有状態は短い`lock`または非同期プリミティブで保護する。
 
 - `stateGate`: `Session`の接続状態・reader数、`DatabaseHost`のlifecycle
-- `writeGate`: batch、BEGIN、COMMIT、ROLLBACK、Close
+- `writeGate`: transaction外のbatch、BEGIN、COMMIT、ROLLBACK、DDL、Close
+  （明示transaction内のSELECT / DMLは接続ローカルの状態だけを更新するため取らない）
 - `gate`: `ValueSet.IndexedValues`のreaderとブロックキャッシュ
 - `Monitor.Wait` / `PulseAll`: reader終了待ち、グループfsync
 - `ConcurrentQueue`: `DatabaseHost`が放棄されたtransactionの`TxnId`を回収する

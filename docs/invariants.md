@@ -258,14 +258,21 @@ Bits.Length = BitCount / 8
 状態ロックとDB全体の書き込みロックを役割ごとに分離する。
 
 - `Session.stateGate`は`local`と`readers`、`DatabaseHost.stateGate`は`lifecycle`を保護する。
-- `Session.writeGate`は接続内の操作を、
-  `DatabaseHost.writeGate`は書き込み・BEGIN・COMMIT・ROLLBACK・DDL・Closeを直列化する。
+- `Session.writeGate`は接続内の操作を、`DatabaseHost.writeGate`はtransaction外の書き込み・
+  BEGIN・COMMIT・ROLLBACK・DDL・Closeを直列化する。
 - SELECTのみのバッチは`writeGate`を取らず、`AcquireReadSnapshot`で並行する。
+- 明示transaction内のSELECT / DMLは`DatabaseHost.writeGate`を取らず、
+  接続ローカルの`TxnState`（`Pending` / `StatsDeltas`）だけを更新する。
+- 読み取りは`RootRuntime`の共有ロックを取らない。
+  DDLの排他は書き込みとBEGINだけを待ち、
+  文を跨ぐ明示transactionがあれば`TransactionExists`で拒否する。
 - snapshot登録は`Transaction` / `Statement`の種別を持つ。
   DDLの可否は`TransactionExists`（明示transactionだけ）で判定し、
-  読み取り・暗黙transactionは共有ロックで完了を待つ。
+  読み取り・暗黙transactionはGC境界にだけ寄与する。
 
-回帰テストは読み取り中の書き込み・書き込み中の読み取り・Close待ち・並行snapshot・同一Sessionの並行使用・
+回帰テストは読み取り中の書き込み・書き込み中の読み取り・
+明示transaction中のSELECT / DMLが他の接続の書き込みを待たないこと・
+DDL排他中のSELECTとストリーミングSELECT・Close待ち・並行snapshot・同一Sessionの並行使用・
 BEGINが書き込みを待ちSELECTを待たないことを検査する。
 ロック規約は決定的テストで検査し、ランダムなストレステストは行わない。
 
@@ -960,7 +967,8 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 
 - `DatabaseHost.AcquireReadSnapshot`が`ActiveRegistrationKind.Statement`で登録し、
   Version pinと同じleaseで`Session.exitRead`まで維持する。
-- 種別は`Statement`なのでDDLは拒否しない（共有ロックで文の完了を待つだけ）。
+- 捕捉とpinのずれはINV-68で再検証する。
+- 種別は`Statement`なのでDDLは拒否せず、DDLも読み取りを待たない。
 - 例外で抜ける経路はSessionの`finally`がleaseを返す。
 - 回帰: `DatabaseHost: AcquireReadSnapshotはバッチのsnapshotをGC境界に固定する`。
 
@@ -1051,6 +1059,21 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
 - 深さ1の相関は外側行をキーに結果を最大1024件メモ化する
   （`Plan.CorrelatedResultCache`）。
   深さ2以上は外側行だけでは結果が決まらないのでメモ化しない。
+
+### INV-68: 読み取りのVersion pinは捕捉したsnapshotと整合させる
+
+`AcquireReadSnapshot`はcommitted stateを捕捉してから現在のVersionをpinする。
+間にcommitが入ると、pinしたVersionは捕捉時のsnapshotより後のGC境界を持ち、
+そのsnapshotで見える版が既に落ちている可能性がある。
+
+- `DatabaseHostHelpers.snapshotNeedsRetry`は、pinした`PublishedState.ActiveSnapshot`が
+  `captured + 1`を超えるときだけ再取得する。
+  commitは`commitSeq + 1`以上の境界を公開する。
+  `ActiveSnapshot = 0`は全版を残すため対象外。
+- `AcquireReadSnapshotWith`はleaseを返してcommitted stateを取り直し、
+  整合するVersionをpinしてから`Statement`登録を作る。
+- 回帰: `DatabaseHost: 読み取り snapshot は capture 後の commit を検出して取り直す` /
+  `DatabaseHostHelpers.snapshotNeedsRetry: capture より後の commit だけを取り直す`。
 
 ## 既知の未対応
 

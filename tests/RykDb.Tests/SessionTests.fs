@@ -119,6 +119,24 @@ let private withGatedSession (_tag: string) (f: Session -> EngineGates -> unit) 
         gates.ResumeWrites()
         session.Close() |> ignore
 
+/// 1つの host を共有する 2接続を、ゲート付きメモリエンジンの上に組み立てる。
+let private withGatedHost (_tag: string) (f: DatabaseHost -> Session -> Session -> EngineGates -> unit) =
+    let gates = EngineGates()
+    let root = "mem:" + System.Guid.NewGuid().ToString "N"
+    let store = openStoreWith "" (GatedEngine(gates, memoryEngine ()) :> IStorageEngine)
+    let host = ok (DatabaseHost.OpenWithStore(root, store))
+    let first = Session.Create(host, SessionOptions.Default, false)
+    let second = Session.Create(host, SessionOptions.Default, false)
+
+    try
+        f host first second gates
+    finally
+        gates.ResumeScans()
+        gates.ResumeWrites()
+        first.Close() |> ignore
+        second.Close() |> ignore
+        host.Close() |> ignore
+
 /// 例外を投げるかどうかのフラグ（書き込みで差し替わる engine を跨いで共有する）。
 type private ThrowingGate() =
     member val Armed = false with get, set
@@ -448,6 +466,192 @@ let ``Session: BEGIN は writeGate を取るので実行中の書き込みを待
         Assert.True(begun.Wait 10000, "BEGIN が完了しません")
 
         ok (session.Rollback()))
+
+[<Fact>]
+let ``Session: transaction 中の SELECT は他の接続の書き込みを待たない`` () =
+    withGatedHost "session-txn-select" (fun _host first second gates ->
+        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (first.Execute "INSERT INTO t VALUES (1)") |> ignore
+        ok (first.Begin())
+        gates.BlockWrites()
+
+        let writer = startDedicated (fun () -> second.Execute "INSERT INTO t VALUES (2)")
+
+        try
+            Assert.True(gates.WriteEntered.Wait 5000, "書き込みが始まりません")
+
+            let selected = startDedicated (fun () -> first.Execute "SELECT COUNT(*) FROM t")
+
+            try
+                Assert.True(selected.Wait 2000, "transaction 中の SELECT が他の接続の書き込みを待っています")
+            finally
+                gates.ResumeWrites()
+
+            Assert.True(writer.Wait 10000, "書き込みが完了しません")
+
+            match writer.Result with
+            | Ok _ -> ()
+            | Error e -> Assert.Fail(sprintf "書き込みが失敗しました: %s" (DbError.toDisplayString e))
+
+            // transaction の snapshot は BEGIN 時のまま（repeatable read）。
+            match selected.Result with
+            | Ok result -> Assert.Equal<int64>(1L, asInt result.Rows.[0].[0])
+            | Error e -> Assert.Fail(sprintf "SELECT が失敗しました: %s" (DbError.toDisplayString e))
+        finally
+            gates.ResumeWrites()
+            writer.Wait(10000) |> ignore
+
+        ok (first.Rollback()))
+
+[<Fact>]
+let ``Session: transaction 中の DML は他の接続の書き込みを待たない`` () =
+    withGatedHost "session-txn-dml" (fun _host first second gates ->
+        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (first.Execute "INSERT INTO t VALUES (1)") |> ignore
+        ok (first.Begin())
+        gates.BlockWrites()
+
+        let writer = startDedicated (fun () -> second.Execute "INSERT INTO t VALUES (2)")
+
+        try
+            Assert.True(gates.WriteEntered.Wait 5000, "書き込みが始まりません")
+
+            let inserted = startDedicated (fun () -> first.Execute "INSERT INTO t VALUES (3)")
+
+            try
+                Assert.True(inserted.Wait 2000, "transaction 中の DML が他の接続の書き込みを待っています")
+            finally
+                gates.ResumeWrites()
+
+            Assert.True(writer.Wait 10000, "書き込みが完了しません")
+            Assert.True(inserted.Wait 10000, "transaction 中の DML が完了しません")
+
+            match inserted.Result with
+            | Ok result -> Assert.Equal<int>(1, result.RowsAffected)
+            | Error e -> Assert.Fail(sprintf "DML が失敗しました: %s" (DbError.toDisplayString e))
+        finally
+            gates.ResumeWrites()
+            writer.Wait(10000) |> ignore
+
+        ok (first.Commit())
+        Assert.Equal<int64>(3L, scalar first "SELECT COUNT(*) FROM t"))
+
+[<Fact>]
+let ``Session: SELECT は DDL の排他中でも進む`` () =
+    withDbHost "session-read-during-ddl" (fun host session ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (session.Execute "INSERT INTO t VALUES (1)") |> ignore
+        let runtime = host.Committed.Store.Runtime
+        let entered = new System.Threading.ManualResetEventSlim false
+        let release = new System.Threading.ManualResetEventSlim false
+
+        let holder =
+            startDedicated (fun () ->
+                runtime.WithExclusive(fun () ->
+                    entered.Set()
+                    release.Wait()))
+
+        try
+            Assert.True(entered.Wait 5000, "DDL の排他を取得できません")
+
+            let selected = startDedicated (fun () -> session.Execute "SELECT COUNT(*) FROM t")
+
+            try
+                Assert.True(selected.Wait 2000, "SELECT が DDL の排他を待っています")
+            finally
+                release.Set()
+
+            Assert.True(holder.Wait 10000, "DDL の排他が完了しません")
+
+            match selected.Result with
+            | Ok result -> Assert.Equal<int64>(1L, asInt result.Rows.[0].[0])
+            | Error e -> Assert.Fail(sprintf "SELECT が失敗しました: %s" (DbError.toDisplayString e))
+        finally
+            release.Set()
+            holder.Wait(10000) |> ignore
+
+        // 書き込みは従来どおり DDL の排他を待つ。
+        let enteredWrite = new System.Threading.ManualResetEventSlim false
+        let releaseWrite = new System.Threading.ManualResetEventSlim false
+
+        let writeHolder =
+            startDedicated (fun () ->
+                runtime.WithExclusive(fun () ->
+                    enteredWrite.Set()
+                    releaseWrite.Wait()))
+
+        try
+            Assert.True(enteredWrite.Wait 5000, "DDL の排他を取得できません")
+            let started = new System.Threading.ManualResetEventSlim false
+
+            let writer =
+                startDedicated (fun () ->
+                    started.Set()
+                    session.Execute "INSERT INTO t VALUES (2)")
+
+            Assert.True(started.Wait 5000, "書き込みが開始しません")
+
+            try
+                Assert.False(writer.Wait 300, "書き込みが DDL の排他を待たずに進みました")
+            finally
+                releaseWrite.Set()
+
+            Assert.True(writer.Wait 10000, "書き込みが完了しません")
+
+            match writer.Result with
+            | Ok _ -> ()
+            | Error e -> Assert.Fail(sprintf "書き込みが失敗しました: %s" (DbError.toDisplayString e))
+        finally
+            releaseWrite.Set()
+            writeHolder.Wait(10000) |> ignore)
+
+[<Fact>]
+let ``Session: ストリーミング SELECT は DDL の排他中でも開ける`` () =
+    withDbHost "session-stream-during-ddl" (fun host session ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (session.Execute "INSERT INTO t VALUES (1)") |> ignore
+        let runtime = host.Committed.Store.Runtime
+        let entered = new System.Threading.ManualResetEventSlim false
+        let release = new System.Threading.ManualResetEventSlim false
+
+        let holder =
+            startDedicated (fun () ->
+                runtime.WithExclusive(fun () ->
+                    entered.Set()
+                    release.Wait()))
+
+        let opened =
+            lazy (startDedicated (fun () -> session.TryOpenReader "SELECT id FROM t"))
+
+        try
+            Assert.True(entered.Wait 5000, "DDL の排他を取得できません")
+            let reading = opened.Force()
+
+            try
+                Assert.True(reading.Wait 2000, "ストリーミング SELECT が DDL の排他を待っています")
+
+                match reading.Result with
+                | Error e -> Assert.Fail(sprintf "RowReader を開けません: %s" (DbError.toDisplayString e))
+                | Ok None -> Assert.Fail "RowReader を開けませんでした"
+                | Ok(Some reader) ->
+                    use _ = reader
+                    let rows = drainReader reader
+                    Assert.Equal<int>(1, rows.Length)
+            finally
+                release.Set()
+
+            Assert.True(holder.Wait 10000, "DDL の排他が完了しません")
+        finally
+            release.Set()
+            holder.Wait(10000) |> ignore
+
+            if opened.IsValueCreated then
+                let reading = opened.Value
+
+                if reading.Wait 10000 then
+                    match reading.Result with
+                    | Ok(Some reader) -> (reader :> System.IDisposable).Dispose()
+                    | _ -> ())
 
 [<Fact>]
 let ``Session: 書き込みは実行中の読み取りを待たない`` () =

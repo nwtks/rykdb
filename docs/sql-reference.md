@@ -1077,7 +1077,8 @@ ON table_name (column [, ...]);
   被覆しない列は主キーlookupで取得する。
 - `UNIQUE`は重複を検査する。
   `NULL`は除外する。
-- バックフィル中はプロセス内で排他する。
+- バックフィル中は書き込みとBEGINをプロセス内で排他する。
+  読み取りは並行できる。
   明示transaction中の索引作成は拒否する。
 
 ```sql
@@ -1291,13 +1292,17 @@ let session = ok (pool.CreateSession())
 明示transactionは接続ごとに独立し、未commitの変更を別の接続からは見られない。
 
 読み取りだけのSELECTは複数接続・スレッドから並行実行できる。
-書き込み、BEGIN、COMMIT、ROLLBACK、CloseはDB全体で直列化する。
+transaction外の書き込み、BEGIN、COMMIT、ROLLBACK、CloseはDB全体で直列化する。
+明示transaction内のSELECT / DMLは接続内で直列化され、他接続の書き込みを待たない。
 
 - 読み取りは呼び出し開始時点のsnapshotを見る。
   実行中の書き込みを待たない。
-  ただし明示transaction中のSELECTは排他経路で直列化され、自transactionの未commit書き込みが見える。
+  明示transaction中のSELECTは自transactionの未commit書き込みが見え、
+  他接続の書き込みを待たない。
 - DMLは実行中の読み取りを待たない。
-  DDL（CREATE / DROP / ALTER / ANALYZE）は実行中の文の完了を待つ。
+  DDL（CREATE / DROP / ALTER / ANALYZE）は書き込みとBEGINの完了を待ち、
+  明示transactionがあれば`ConflictError`になる。
+  読み取りは待たない。
 - 読み取り完了を待つのは`Session.Close()`だけ。
   `SessionPool.Close()` / `DatabaseHost.Close()`は待たない。
 
