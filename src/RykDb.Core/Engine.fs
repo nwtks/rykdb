@@ -521,7 +521,7 @@ module internal Engine =
         |]
 
     /// ANALYZE の結果（見出しと 1テーブル 1行）を作る。
-    let private analyzeResultRows (stats: TableStats list) =
+    let internal analyzeResultRows (stats: TableStats list) =
         StatementResult.OfRows(0, analyzeColumns, stats |> List.map analyzeRow |> Array.ofList)
 
     /// 1文を transaction 付きで実行する。
@@ -538,10 +538,8 @@ module internal Engine =
         | Statement.CreateIndex ci -> EngineDdl.createIndex ci |> runDdl state
         | Statement.DropIndex(n, ifE) -> EngineDdl.dropIndex n ifE |> runDdl state
         | Statement.AlterTable a -> EngineDdl.alterTable a |> runDdl state
-        | Statement.Analyze(name, sample) ->
-            runDdlWithState state (fun st ->
-                EngineAnalyze.analyze (name, sample) limits.Cancel limits.Progress st
-                >>= fun (next, stats) -> analyzeResultRows stats |> Result.map (fun result -> next, result))
+        | Statement.Analyze _ ->
+            runDdlWithState state (fun _ -> err (DbError.internalError "ANALYZE は DatabaseHost 経由で実行してください"))
         | Statement.Begin
         | Statement.Commit
         | Statement.Rollback -> ret state |> noRows

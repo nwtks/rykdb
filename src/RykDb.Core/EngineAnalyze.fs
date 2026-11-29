@@ -404,42 +404,71 @@ module internal EngineAnalyze =
                 }
         }
 
-    /// テーブルの統計を再収集する。名前が None なら全テーブル。
-    /// 統計はカタログに 1回で保存する。
-    let private analyzeCore
+    /// テーブルの列名が収集時と一致するか（大文字小文字は区別しない）。
+    let private sameColumns (stats: TableStats) (defn: TableDefinition) =
+        let current = defn.Columns |> List.map (fun c -> c.Name.ToLowerInvariant())
+        let analyzed = stats.Columns |> List.map (fun c -> c.Name.ToLowerInvariant())
+        current = analyzed
+
+    let private changesAtCollect (table: string) (c: Catalog) =
+        Catalog.findStats table c |> Option.map _.Changes |> Option.defaultValue 0L
+
+    /// 収集済みの統計を最新のカタログへ適用して保存する（短い writeGate の内側で実行する）。
+    /// <remarks>
+    /// 収集のあいだに DDL が入り得る。テーブルが消えた場合と、
+    /// 列が変わった場合（ALTER）は、その統計を破棄する
+    /// （古い列名の統計を残すと、最適化が誤った列を参照する）。
+    /// `Changes` は収集開始後の commit 分だけを残す
+    /// （`baseline` は収集を始めた時点のカタログ。収集前の古い行数は 0 に戻る）。
+    /// </remarks>
+    let apply (baseline: Catalog) (stats: TableStats list) (state: ExecState) =
+        let applicable =
+            stats
+            |> List.choose (fun s ->
+                match Catalog.findTable s.Table state.Catalog with
+                | Some defn when sameColumns s defn ->
+                    let liveIndexes =
+                        Catalog.indexesOf s.Table state.Catalog |> List.map _.IndexName |> Set.ofList
+
+                    let changesNow = changesAtCollect s.Table state.Catalog
+
+                    let changesSinceCollect =
+                        let before = changesAtCollect s.Table baseline
+
+                        if changesNow < before then
+                            changesNow
+                        else
+                            changesNow - before
+
+                    Some
+                        { s with
+                            Changes = changesSinceCollect
+                            Indexes = s.Indexes |> List.filter (fun i -> Set.contains i.Name liveIndexes)
+                        }
+                | _ -> None)
+
+        let nextCatalog =
+            applicable
+            |> List.fold (fun catalog s -> Catalog.addStats s catalog) state.Catalog
+
+        ExecState.saved nextCatalog state
+        |> Result.map (ExecState.clearStatsDeltas (applicable |> List.map _.Table))
+
+    /// 統計を収集する（保存しない）。名前が None なら全テーブル。
+    let collect
         (table: string option)
         (sample: int option)
         (cancel: System.Threading.CancellationToken)
         (progress: (string * int64 -> unit) option)
         (state: ExecState)
         =
-        result {
-            let! defns =
-                match table with
-                | Some name ->
-                    match Catalog.findTable name state.Catalog with
-                    | Some defn -> ret [ defn ]
-                    | None -> err (sprintf "テーブル %s が存在しません" name |> DbError.notFound)
-                | None -> ret state.Catalog.Tables
-
-            let! stats =
-                defns
-                |> List.map (fun defn -> collectStats defn state sample cancel progress)
-                |> all
-
-            let nextCatalog =
-                stats |> List.fold (fun catalog s -> Catalog.addStats s catalog) state.Catalog
-
-            let! next = ExecState.saved nextCatalog state
-            let next = ExecState.clearStatsDeltas (stats |> List.map (fun s -> s.Table)) next
-            return next, stats
-        }
-
-    /// ANALYZE: 統計を取り直してカタログへ保存する（排他 DDL）。
-    let analyze
-        (table: string option, sample: int option)
-        (cancel: System.Threading.CancellationToken)
-        (progress: (string * int64 -> unit) option)
-        (state: ExecState)
-        =
-        ExecState.exclusiveDdlWith state (analyzeCore table sample cancel progress)
+        (match table with
+         | Some name ->
+             match Catalog.findTable name state.Catalog with
+             | Some defn -> ret [ defn ]
+             | None -> err (sprintf "テーブル %s が存在しません" name |> DbError.notFound)
+         | None -> ret state.Catalog.Tables)
+        >>= fun defns ->
+            defns
+            |> List.map (fun defn -> collectStats defn state sample cancel progress)
+            |> all

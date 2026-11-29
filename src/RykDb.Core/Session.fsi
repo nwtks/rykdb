@@ -94,6 +94,8 @@ type Session =
     /// ROLLBACK。transaction が無ければ何もしない（成功）。
     member Rollback: unit -> Result<unit, DbError>
     /// このセッションを閉じる。
+    /// この接続の実行中の読み取りを待つ。
+    /// DB を所有するセッション（`OpenWith`）は、全接続の読み取りが終わるまで待ってから DB を閉じる。
     member Close: unit -> Result<unit, DbError>
     interface System.IDisposable
 
@@ -106,6 +108,6 @@ type SessionPool =
     static member OpenWith: root: string * options: SessionOptions -> Result<SessionPool, DbError>
     /// 接続用の Session を作る。
     member CreateSession: unit -> Result<Session, DbError>
-    /// DB 全体を閉じる。
+    /// DB 全体を閉じる。全接続の実行中の読み取りが終わるまで待つ。
     member Close: unit -> Result<unit, DbError>
     interface System.IDisposable

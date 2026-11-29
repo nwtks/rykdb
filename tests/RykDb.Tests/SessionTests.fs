@@ -699,6 +699,100 @@ let ``Session: Close は実行中の読み取りの完了を待つ`` () =
         expectErrorKind ErrorKind.InternalError "Close 後の Execute が成功しました" (session.Execute "SELECT 1"))
 
 [<Fact>]
+let ``SessionPool: Close は他接続の読み取りが終わるまで待つ`` () =
+    withGatedHost "session-host-close-drain" (fun host first _second gates ->
+        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (first.Execute "INSERT INTO t VALUES (1)") |> ignore
+        gates.BlockScans()
+
+        let reader = startDedicated (fun () -> first.Execute "SELECT COUNT(*) FROM t")
+        Assert.True(gates.ScanEntered.Wait 5000, "読み取りが始まりません")
+
+        // 接続の Session.Close ではなく host を閉じても、他接続の読み取りを待つ。
+        let closing = startDedicated (fun () -> host.Close())
+        System.Threading.Thread.Sleep 200
+        Assert.False(closing.IsCompleted, "host の Close が他接続の読み取りを待っていません")
+
+        gates.ResumeScans()
+        Assert.True(reader.Wait 10000, "読み取りが完了しません")
+        Assert.True(closing.Wait 10000, "Close が完了しません")
+
+        match reader.Result with
+        | Ok selected -> Assert.Equal<int64>(1L, asInt selected.Rows.[0].[0])
+        | Error e -> Assert.Fail(sprintf "読み取りが失敗しました: %s" (DbError.toDisplayString e))
+
+        match closing.Result with
+        | Ok() -> ()
+        | Error e -> Assert.Fail(sprintf "Close が失敗しました: %s" (DbError.toDisplayString e)))
+
+[<Fact>]
+let ``Session: ANALYZE の走査中でも他接続は書き込める`` () =
+    withGatedHost "session-analyze-write" (fun _host first second gates ->
+        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (first.Execute "INSERT INTO t VALUES (1, 10), (2, 20)") |> ignore
+        gates.BlockScans()
+
+        let analyzed = startDedicated (fun () -> first.Execute "ANALYZE t")
+        Assert.True(gates.ScanEntered.Wait 5000, "ANALYZE の走査が始まりません")
+
+        // ANALYZE が走査で止まっている間でも、他接続の書き込みはホストの gate を待たない。
+        let inserted =
+            startDedicated (fun () -> second.Execute "INSERT INTO t VALUES (3, 30)")
+
+        try
+            Assert.True(inserted.Wait 2000, "ANALYZE が他の接続の書き込みを止めています")
+        finally
+            gates.ResumeScans()
+
+        Assert.True(analyzed.Wait 10000, "ANALYZE が完了しません")
+
+        match inserted.Result with
+        | Ok result -> Assert.Equal<int>(1, result.RowsAffected)
+        | Error e -> Assert.Fail(sprintf "書き込みが失敗しました: %s" (DbError.toDisplayString e))
+
+        match analyzed.Result with
+        | Ok result -> Assert.Equal<int>(1, result.Rows.Length)
+        | Error e -> Assert.Fail(sprintf "ANALYZE が失敗しました: %s" (DbError.toDisplayString e)))
+
+[<Fact>]
+let ``Session: ANALYZE の収集中に列が変わったら統計を適用しない`` () =
+    withGatedHost "session-analyze-alter" (fun host first second gates ->
+        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (first.Execute "INSERT INTO t VALUES (1, 10), (2, 20)") |> ignore
+        ok (first.Execute "ANALYZE t") |> ignore
+        Assert.False(host.Committed.Catalog.Stats.IsEmpty, "最初の ANALYZE で統計が入っていません")
+        gates.BlockScans()
+
+        let analyzed = startDedicated (fun () -> first.Execute "ANALYZE t")
+        Assert.True(gates.ScanEntered.Wait 5000, "ANALYZE の走査が始まりません")
+
+        // 走査中に列名を変える（カタログのみで行の書き換えはない）。
+        let altered =
+            startDedicated (fun () -> second.Execute "ALTER TABLE t RENAME COLUMN v TO w")
+
+        try
+            Assert.True(altered.Wait 2000, "ANALYZE が DDL を止めています")
+        finally
+            gates.ResumeScans()
+
+        Assert.True(analyzed.Wait 10000, "ANALYZE が完了しません")
+
+        match altered.Result with
+        | Ok _ -> ()
+        | Error e -> Assert.Fail(sprintf "ALTER が失敗しました: %s" (DbError.toDisplayString e))
+
+        // 収集済みの統計は古い列名（v）を持つ。ALTER が消した統計をそれで上書きしない。
+        Assert.True(host.Committed.Catalog.Stats.IsEmpty, "古い列名の統計が適用されています")
+
+        match analyzed.Result with
+        | Ok result -> Assert.Equal<int>(1, result.Rows.Length)
+        | Error e -> Assert.Fail(sprintf "ANALYZE が失敗しました: %s" (DbError.toDisplayString e)))
+
+[<Fact>]
 let ``Session: 並行読み取りは commit 済みの一貫した snapshot を見る`` () =
     withDiskSession "session-parallel-read" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore

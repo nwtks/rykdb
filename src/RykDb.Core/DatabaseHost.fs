@@ -160,6 +160,7 @@ type internal CommitOutcome =
 /// - WAL の fsync はホスト単位で 1回にまとめる（`CommitDurability`）。
 /// - ストアを開くのも閉じるのもこの型（`OpenWithBackground` / `Close`）。
 /// - 閉じるのは所有者だけ（`SessionPool.Close` / 単独の `Session.Close`）。
+/// - `Close` は他接続の読み取りが終わるまで待ってからストアを閉じる。
 /// </remarks>
 type internal DatabaseHost(root: string, state: Committed, ?commitDurability: CommitDurability) =
     /// ライフサイクル（確定状態と Close 状態）を保護する短いロック。
@@ -170,6 +171,11 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
 
     /// 放棄された接続の transaction の TxnId（finalizer が積む）。
     let abandoned = System.Collections.Concurrent.ConcurrentQueue<TxnId>()
+
+    /// 進行中の読み取り（`AcquireReadSnapshot` の lease）数。
+    /// `Close` は 0 になるまで待ってからストアを閉じる。
+    /// 接続ごとの `Session.readers` と違い、他接続の読み取りも含めて数える。
+    let mutable readers = 0
 
     /// WAL のグループコミット。
     let durability =
@@ -316,17 +322,48 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         && capturedSeq <> System.UInt64.MaxValue
         && published.ActiveSnapshot > capturedSeq + 1UL
 
+    /// 読み取りの終了を記録し、0 になったら `Close` の drain を起こす。
+    let releaseRead () =
+        lock stateGate (fun () ->
+            readers <- readers - 1
+
+            if readers = 0 then
+                System.Threading.Monitor.PulseAll stateGate)
+
+    /// 二重 Dispose で読み取り数を 2回減らさないための 1回限りの解放。
+    let once (release: unit -> unit) =
+        let guard = System.Collections.Concurrent.ConcurrentDictionary<string, bool>()
+
+        { new System.IDisposable with
+            member _.Dispose() =
+                if guard.TryAdd("done", true) then
+                    release ()
+        }
+
     [<TailCall>]
     let rec acquire (beforePin: (unit -> unit) option) =
-        match snapshot () with
-        | HostLifecycle.Closed _ -> err (closedError ())
-        | HostLifecycle.Running state ->
-            beforePin |> Option.iter (fun hook -> hook ())
+        let entered =
+            lock stateGate (fun () ->
+                match lifecycle with
+                | HostLifecycle.Closed _ -> Error(closedError ())
+                | HostLifecycle.Running state ->
+                    readers <- readers + 1
+                    Ok state)
 
-            let store, versionLease = RowStore.acquireSnapshot state.Store
+        match entered with
+        | Error e -> err e
+        | Ok state ->
+            let store, versionLease =
+                try
+                    beforePin |> Option.iter (fun hook -> hook ())
+                    RowStore.acquireSnapshot state.Store
+                with _ ->
+                    releaseRead ()
+                    reraise ()
 
             if snapshotNeedsRetry state.Manager.LastCommitSeqNo store.Engine.PublishedState then
                 versionLease.Dispose()
+                releaseRead ()
                 System.Threading.Thread.Yield() |> ignore
                 acquire beforePin
             else
@@ -346,11 +383,10 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
                 let registrationLease = RegistrationLease registration
 
                 let lease =
-                    { new System.IDisposable with
-                        member _.Dispose() =
-                            registrationLease.Release()
-                            versionLease.Dispose()
-                    }
+                    once (fun () ->
+                        registrationLease.Release()
+                        versionLease.Dispose()
+                        releaseRead ())
 
                 ret (readState, lease)
 
@@ -469,6 +505,44 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
                 finally
                     lease.Dispose()
 
+    /// ANALYZE を二相で実行する。
+    /// <remarks>
+    /// 1. 読み取り snapshot 上で統計を収集する（ホストの `writeGate` を取らない）。
+    ///    書き込みと DDL は並行できる。
+    /// 2. 最新のカタログへ統計を適用する（短い `writeGate`）。
+    ///    収集の間にテーブルが消えた、または列が変わった統計は適用しない。
+    /// </remarks>
+    member this.Analyze (local: TxnState) (limits: ResultLimits) (table: string option, sample: int option) =
+        match local.Active with
+        | Some _ -> err (DbError.internalError "transaction 中の ANALYZE は Engine が拒否します")
+        | None ->
+            this.AcquireReadSnapshot()
+            >>= fun (readState, lease) ->
+                let stats =
+                    try
+                        EngineAnalyze.collect
+                            table
+                            sample
+                            limits.Cancel
+                            limits.Progress
+                            (ExecState.ofCommitted readState)
+                    finally
+                        lease.Dispose()
+
+                stats
+                >>= fun stats ->
+                    Engine.analyzeResultRows stats
+                    >>= fun result ->
+                        serialized (fun current ->
+                            EngineAnalyze.apply readState.Catalog stats (execStateOf current local)
+                            >>= fun next ->
+                                publish next.Committed
+                                ret (next.Committed, (next.Txn, result)))
+                        >>= fun (value, durability) ->
+                            match durability with
+                            | None -> ret value
+                            | Some e -> err e
+
     /// 明示 transaction を始める（接続ローカルの状態を返す）。
     member _.Begin(local: TxnState) =
         if TxnState.inTransaction local then
@@ -558,6 +632,8 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
 
     /// DB 全体を閉じる（memtable を flush し、WAL を削除し、プロセスロックを解放する）。
     /// <remarks>
+    /// 他接続の読み取りが終わるまで待ってからストアを閉じる
+    /// （閉じたストアを読み続けると、走査中の SSTable が消え得る）。
     /// 残っている transaction は manager から外してから閉じる
     /// （正常経路では `Session.Close` が先に rollback している）。
     /// </remarks>
@@ -573,6 +649,10 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         match captured with
         | None -> ret ()
         | Some state ->
+            lock stateGate (fun () ->
+                while readers > 0 do
+                    System.Threading.Monitor.Wait stateGate |> ignore)
+
             let syncError =
                 match state.Store.Engine.WalState with
                 | Some pos ->

@@ -1182,7 +1182,12 @@ ANALYZE [TABLE] [table_name] [SAMPLE n];
 - 統計はDML（`INSERT` / `UPDATE` / `DELETE`）では自動更新しない。
   代わりに、COMMITしたDMLが触った行数を統計に積む（`ROLLBACK`した分は数えない）。
   `EXPLAIN`は推定が古いテーブルを`Stats stale: t(+12)`のように示す。
-  `ANALYZE`でそのテーブルの行数は0に戻る。
+  `ANALYZE`でそのテーブルの行数は0に戻る（収集開始後にcommitされた分だけは残る）。
+- `ANALYZE`は二相で動く。
+  走査は読み取りsnapshot上で行い、その間の書き込みとDDLを待たない。
+  統計の適用だけが短い書き込み排他の内側になる。
+  収集の間にテーブルが消えた、または列が変わった統計は適用しない
+  （古い列名の統計で最適化を誤らせない）。
 - `ALTER TABLE`は対象テーブルの統計を削除する。
   明示transaction中は実行できない（DDLと同じ扱い）。
 
@@ -1311,8 +1316,9 @@ transaction外の書き込み、BEGIN、COMMIT、ROLLBACK、CloseはDB全体で�
   DDL（CREATE / DROP / ALTER / ANALYZE）は書き込みとBEGINの完了を待ち、
   明示transactionがあれば`ConflictError`になる。
   読み取りは待たない。
-- 読み取り完了を待つのは`Session.Close()`だけ。
-  `SessionPool.Close()` / `DatabaseHost.Close()`は待たない。
+- 読み取り完了を待つのは`Session.Close()`と`SessionPool.Close()` / `DatabaseHost.Close()`。
+  接続の`Session.Close()`はその接続の読み取りを、
+  `SessionPool.Close()` / `DatabaseHost.Close()`は全接続の読み取りを待つ。
 
 ### 11.5 隔離レベル
 

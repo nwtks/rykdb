@@ -276,7 +276,8 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
     /// 接続内で文を 1つずつ直列化して実行する（末尾再帰）。
     /// transaction 中の SELECT / DML はホストの writeGate を取らず、
     /// 接続ローカルの `Pending` だけを更新する。
-    /// BEGIN / COMMIT / ROLLBACK と transaction 外の文はホストの writeGate を通る。
+    /// ANALYZE は全表走査をホストの writeGate の外で行う。
+    /// BEGIN / COMMIT / ROLLBACK と transaction 外の他の文はホストの writeGate を通る。
     [<TailCall>]
     let rec runExclusiveLoop
         (host: DatabaseHost)
@@ -303,6 +304,8 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
                             setState next
                             err e
                 | Statement.Rollback -> host.Rollback state
+                | Statement.Analyze(name, sample) when not (TxnState.inTransaction state) ->
+                    host.Analyze state (limitsOfBudget limits budget) (name, sample)
                 | _ when TxnState.inTransaction state -> host.ExecuteLocal state (limitsOfBudget limits budget) stmt
                 | _ -> host.ExecuteNonTransaction state (limitsOfBudget limits budget) stmt
 

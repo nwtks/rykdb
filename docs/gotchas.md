@@ -870,6 +870,11 @@ SessionごとにRowStoreを開くと二重オープンやcommitの非可視が�
 closed状態を先に確定し、実行中のreaderが0になるまで待ってからrollbackとcloseを行う。
 読取り側のtransactionはローカルtransactionへ書き戻さない。
 
+接続ごとの`Session.readers`だけでは他接続の読み取りを守れない。
+`DatabaseHost`も読み取りleaseを数え、`DatabaseHost.Close` / `SessionPool.Close`は
+全接続の読み取りが終わるまで待ってからストアを閉じる。
+待たずに閉じると、走査中のSSTableが消え得る。
+
 ### 8.4 read snapshotとファイルpin
 
 committed stateを捕捉してから別にpinすると、捕捉とpinの間にcommitが入り、
@@ -966,6 +971,15 @@ DDLの可否は`TransactionExists`（文を跨ぐ明示transaction）だけで�
 BEGIN / COMMIT / ROLLBACKはホストの`writeGate`を通る。
 文を跨ぐtransactionがある間は`TransactionExists`がDDLを拒否するため、
 transaction内の文とDDLは同時に走らない。
+
+### 8.15 ANALYZEの二相化
+
+ANALYZEは読取りsnapshotで統計を収集し、適用だけを短い`writeGate`で行う。
+収集中に書き込みとDDLを止めない。
+
+収集と適用の間でカタログが変わり得る。
+テーブルが消えた、または列名が変わった（ALTER）統計は適用しない。
+`Changes`は収集開始時のカタログとの差分だけを残し、ANALYZE前の未反映行数は0に戻す。
 
 ## 9. F#とビルド
 
@@ -1243,6 +1257,8 @@ FSIで相対パス参照を確認し、コピーしたDLLではなくプロジ�
 - [ ] read snapshotの捕捉とVersion pinのGC境界を再検証しているか
 - [ ] 明示transaction内の文がDatabaseHost.writeGateを取っていないか
 - [ ] 読み取りがDDLの共有ロックを取っていないか
+- [ ] hostのCloseが全接続の読み取りを待っているか
+- [ ] ANALYZEの適用が収集後のカタログ変更を検証しているか
 - [ ] 切断時に接続ごとのtransactionだけrollbackしているか
 - [ ] STREAMを`END`または`ERR`まで読み切っているか
 - [ ] fsync失敗を全Sessionへ伝播しているか

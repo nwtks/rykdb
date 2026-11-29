@@ -269,10 +269,12 @@ Bits.Length = BitCount / 8
 - snapshot登録は`Transaction` / `Statement`の種別を持つ。
   DDLの可否は`TransactionExists`（明示transactionだけ）で判定し、
   読み取り・暗黙transactionはGC境界にだけ寄与する。
+- `DatabaseHost`は読み取りleaseの数を数え、`Close`は0になるまで待ってからストアを閉じる。
+  `Session.readers`は接続分だけで、他接続は見えない。
 
 回帰テストは読み取り中の書き込み・書き込み中の読み取り・
 明示transaction中のSELECT / DMLが他の接続の書き込みを待たないこと・
-DDL排他中のSELECTとストリーミングSELECT・Close待ち・並行snapshot・同一Sessionの並行使用・
+DDL排他中のSELECTとストリーミングSELECT・Close待ち（接続/host）・並行snapshot・同一Sessionの並行使用・
 BEGINが書き込みを待ちSELECTを待たないことを検査する。
 ロック規約は決定的テストで検査し、ランダムなストレステストは行わない。
 
@@ -849,7 +851,8 @@ DPが実行されないアルゴリズムのコストで順序を決めてしま
 - 統計の書き込みは`Transaction.putAdvisory`で積み、write-write競合と`LastCommitted`から外す
   （助言情報のため。commitは直列なので最新カタログから畳み込めば正しい）。
 - 統計の無いテーブルは数えない（鮮度を示す相手が無い）。
-- `ANALYZE`は`Changes = 0`で作り直し、未反映の行数も捨てる。
+- `ANALYZE`は収集開始時のカタログとの差分だけを`Changes`に残す。
+  収集前の未反映行数は0に戻り、収集開始後にcommitされた分は残る（INV-69）。
 - 保存形はtag5（tag2に解析時刻、tag3に変更行数、tag4に行幅、tag5に頻出値）。
   古いtagでは未保存のフィールドを既定値（0 / 空）として読む。
 - 回帰: `Catalog: 統計の旧形式はChanges0として読む` /
@@ -1093,6 +1096,22 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
   整合するVersionをpinしてから`Statement`登録を作る。
 - 回帰: `DatabaseHost: 読み取り snapshot は capture 後の commit を検出して取り直す` /
   `DatabaseHostHelpers.snapshotNeedsRetry: capture より後の commit だけを取り直す`。
+
+### INV-69: ANALYZEは走査と適用を分け、適用時にカタログを再検証する
+
+ANALYZEの全表走査をホストの`writeGate`の内側で行うと、書き込みとDDLが走査中ずっと止まる。
+走査を外へ出し、適用だけを短い排他の内側にする。
+
+- `DatabaseHost.Analyze`は`AcquireReadSnapshot`のsnapshotで`EngineAnalyze.collect`を回し、
+  その後`serialized`の内側で`EngineAnalyze.apply`を実行する。
+- `EngineAnalyze.apply`は最新カタログのテーブル定義と列名を比べ、
+  消えたテーブル・列が変わったテーブルの統計を破棄する。
+- 索引prefix NDVは現在も存在する索引の分だけ残す。
+- `Changes`は収集開始時のカタログとの差分（収集開始後のcommit分）だけを残す。
+  収集前の未反映行数は0に戻る。
+- 明示transaction中のANALYZEは従来どおり`SyntaxError`。
+- 回帰: `Session: ANALYZE の走査中でも他接続は書き込める` /
+  `Session: ANALYZE の収集中に列が変わったら統計を適用しない`。
 
 ## 既知の未対応
 

@@ -576,7 +576,12 @@ LEFTは左行を保存するため常に右をbuildする。
   write-write競合と`LastCommitted`の対象外にする
   （同じ表の別行を更新する2つのtransactionが偽の競合にならないようにする）。
   commitは書き込みロックで直列なので、統計は最新カタログへ畳み込めば正しい。
-- `ANALYZE`は`Changes = 0`で統計を作り直し、未反映の行数も捨てる。
+- `ANALYZE`は二相で実行する。
+  1. 読み取りsnapshot上で統計を収集する（ホストの`writeGate`を取らない。書き込みとDDLは並行できる）。
+  2. 最新カタログへ統計を適用する（短い`writeGate`）。
+     収集の間にテーブルが消えた、または列が変わった統計は適用しない。
+     `Changes`は収集開始後のcommit分だけを残し（収集を始めたカタログとの差分）、
+     収集前の未反映行数は0に戻す。
 - `EXPLAIN`は0より大きいテーブルを`Stats stale: t(+12)`として示す。
 - 保存形はtag 5（末尾に`AnalyzedAt`・`Changes`・`RowBytes`・MCVを追加）。
   tag 1〜4は欠けるフィールドを0として読む。
@@ -1150,6 +1155,11 @@ BEGIN・COMMIT・ROLLBACK・DDL・Closeはホストの`writeGate`で直列化す
 leaseを返してcommitted stateを取り直す。
 取得を分けたままにすると間にcompactionが入り、必要な版が回収されるためである。
 
+`DatabaseHost`は読み取りleaseの数を数え、`Close`は0になるまで待ってからストアを閉じる。
+接続ごとの`Session.readers`は自分の読み取りしか見ないため、
+他の接続が読み取り中に`SessionPool.Close` / `DatabaseHost.Close`を呼んでも
+走査中のSSTableが消えないようにする。
+
 ### 7.8 DDLの排他
 
 CREATE INDEXはテーブルを走査して索引エントリを作る。
@@ -1180,6 +1190,10 @@ SELECTのみのバッチは`DatabaseHost.AcquireReadSnapshot`がバッチのsnap
 排他中は新しい書き込みとBEGINがブロックする。
 読み取りはブロックしない。
 DDL完了後に始まるtransactionは必ず新しいカタログを見る。
+
+`ANALYZE`はDDLの1つだが、全表走査を排他の外で行う。
+収集は読み取りsnapshot上で行い、統計の適用だけを短い`writeGate`の内側で行う（§5.1）。
+そのため`ANALYZE`の走査中も、他の接続の書き込みとDDLは進める。
 
 列の`DEFAULT`はカタログへ`Expr.toPersistentString`の文字列で保存し、
 再オープン時に`Parser.parseExpression`で復元する。
@@ -1580,6 +1594,7 @@ MANIFESTに載っているSSTableが欠落していれば`CorruptionError`にな
 ### 9.4 DBを閉じるとき
 
 `Session.Close`は実行中の読み取りが終わるまで待ち、接続のtransactionをrollbackする。
+`SessionPool.Close` / `DatabaseHost.Close`も、全接続の読み取りleaseが0になるまで待ってから閉じる。
 所有者のSessionは続けて`DatabaseHost.Close`を呼び、
 compaction workerの停止・memtableのflush・WALのfsync・ProcessLockの解放を行う
 （WALの削除は次回起動時。詳細は§8.7）。
