@@ -269,7 +269,7 @@ module internal Catalog =
 
                     match c.Constraint.Default with
                     | None -> Writer.lengthPrefixed [||] w
-                    | Some e -> Writer.str (Expr.toDisplayString e) w)
+                    | Some e -> Writer.str (Expr.toPersistentString e) w)
                 w0
             |> Writer.varint (uint64 t.PrimaryKeyColumns.Length)
 

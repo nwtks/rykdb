@@ -203,6 +203,10 @@ let ``Catalog.save / load: DEFAULT 式は保存・再読込しても復元され
                         pkCol "id" DataType.Integer
                         defaultCol "v" DataType.Integer (Expr.Literal(Literal.Int 42L))
                         defaultCol "s" DataType.Text (Expr.Literal(Literal.String "it's"))
+                        defaultCol
+                            "r"
+                            DataType.Real
+                            (Expr.Binary(BinaryOp.Div, Expr.Literal(Literal.Real 1.0), Expr.Literal(Literal.Int 2L)))
                     ]
                 PrimaryKeyColumns = [ "id" ]
                 ForeignKeys = []
@@ -218,11 +222,12 @@ let ``Catalog.save / load: DEFAULT 式は保存・再読込しても復元され
         | Some t ->
             let defaults =
                 t.Columns
-                |> List.map (fun c -> Option.map Expr.toDisplayString c.Constraint.Default)
+                |> List.map (fun c -> Option.map Expr.toPersistentString c.Constraint.Default)
                 |> List.tail
 
             Assert.Equal<string option>(Some "42", defaults.[0])
-            Assert.Equal<string option>(Some "'it''s'", defaults.[1]))
+            Assert.Equal<string option>(Some "'it''s'", defaults.[1])
+            Assert.Equal<string option>(Some "(1.0 / 2)", defaults.[2]))
 
 [<Fact>]
 let ``Catalog.save: 消えた定義は差分から tombstone で落ちる`` () =

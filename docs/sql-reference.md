@@ -1049,9 +1049,14 @@ CREATE TABLE people (
 列レベルとテーブルレベルの併用、複数の主キー定義は拒否する。
 列制約は任意の順序で書ける（`DEFAULT 0 NOT NULL`も`NOT NULL DEFAULT 0`も同じ）。
 
-`DEFAULT`に非有限の`REAL`リテラル（`1e999` / `-1e999`）は指定できない。
-既定式は表示文字列で保存するため、再オープン後に式を復元できない。
+`DEFAULT`に指定できるのは定数式だけとする。
+サブクエリ・`EXISTS`・実行時値は指定できない。
+`DEFAULT`の`REAL`リテラルは型を保つ形（`1.0`など）で保存する。
+非有限の`REAL`リテラル（`1e999` / `-1e999`）は指定できない。
+既定式は保存後に式として読み戻せることを検査し、
 `CAST('NaN' AS REAL)`のような式なら保存できる。
+`NOT NULL`列を`ALTER TABLE ... ADD COLUMN`で追加するとき、
+既定値が`NULL`になる式は拒否する。
 
 列名の重複、テーブルレベル制約の存在しない列、重複列はエラー。
 型を省略できるのは制約だけを書いた列（`name NOT NULL`）で、その場合は`TEXT`。
@@ -1115,6 +1120,7 @@ ALTER TABLE table RENAME [COLUMN] old_name TO new_name;
 - 列を末尾へ追加する。
   既存行には`DEFAULT`、または`NULL`を設定する。
 - `NOT NULL`には`DEFAULT`が必要。
+  既定値の評価結果が`NULL`になる場合は拒否する。
   主キー、UNIQUE、外部キー制約の追加はできない。
 
 #### DROP COLUMN

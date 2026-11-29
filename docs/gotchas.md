@@ -530,6 +530,17 @@ DDLと索引backfillは明示transactionへ含めない。
 CREATE INDEXは排他ロックを取り、backfill成功後にカタログへ登録する。
 backfill中の他の書き込みを防ぐ。
 
+### 5.8b 既定値のNULLと保存形
+
+`ALTER TABLE ... ADD COLUMN ... NOT NULL DEFAULT NULL`は、既存行をNULLで埋めてしまう。
+`validateAddedColumn`が見ていたのは「DEFAULTがあるか」だけで、
+`addedColumnValue`の評価結果がNULLでも通り、行の書き換えは`TableSchema.validateRow`を通らない。
+`NOT NULL`では評価後の`pad`がNULLなら拒否する。
+
+`DEFAULT`の保存に`Expr.toDisplayString`を使うと、`DEFAULT 1.0 / 2`が`(1 / 2)`になり、
+再オープン後に整数除算の0へ変わる。REALは小数点付きで保存する。
+サブクエリは`(subquery)`と表示されて復元できないため、DEFAULTでは拒否する。
+
 ### 5.9 DDL後の採番
 
 カタログ保存と失敗したDDLの後始末はTransactionを介さずengineの`NextSeqNo`から採番する。

@@ -938,16 +938,33 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 
 ### INV-58: 既定式は保存後に再パースできる形にする
 
-`ColumnDefinition.Default`はカタログへ`Expr.toDisplayString`の文字列で保存し、
+`ColumnDefinition.Default`はカタログへ`Expr.toPersistentString`の文字列で保存し、
 再オープン時に`Parser.parseExpression`で復元する。式として読み戻せない値は永続化した時点で壊れる。
 
-- 非有限`REAL`のリテラルは`Infinity` / `NaN`と表示され、式として復元できない。
-  `CREATE TABLE` / `ALTER TABLE ... ADD COLUMN`の`DEFAULT`では拒否する
-  （`EngineDdl.validateDefaultPersistable`）。
+- `Expr.toPersistentString`は`REAL`を小数点付きで書き、`1.0 / 2`が`(1 / 2)`に化けないようにする。
+- サブクエリ（`Subquery` / `Exists` / `InSubquery` / `CorrelatedSubquery` / `InSet`）と
+  `SqlValue.Unloaded`を含む式は保存できないため、`DEFAULT`では拒否する。
+- `CREATE TABLE` / `ALTER TABLE ... ADD COLUMN`は、保存形を`Parser.parseExpression`で読み戻し、
+  `Expr.toPersistentString`が一致することを`EngineDdl.validateDefaultPersistable`で検査する。
+- 非有限`REAL`のリテラルは`Infinity` / `NaN`と表示され、式として復元できないため拒否する。
 - `CAST('NaN' AS REAL)`のような式は表示も式なので保存できる。
 - 既定式の評価はINSERT / ALTERの行埋めのとき（CREATEでは評価しない）。
 - 回帰: `SqlReference: DEFAULTに非有限のREALは指定できない` /
-  `SqlReference: 非有限REALでも式で書いたDEFAULTは再オープン後も使える`。
+  `SqlReference: 非有限REALでも式で書いたDEFAULTは再オープン後も使える` /
+  `SqlReference: DEFAULTのREAL式は再オープン後も同じ値になる` /
+  `SqlReference: DEFAULTにサブクエリは指定できない` /
+  `Catalog.save / load: DEFAULT式は保存・再読込しても復元される`。
+
+### INV-69: ALTER ADD COLUMNの既定値はNOT NULLを満たす
+
+`ALTER TABLE ... ADD COLUMN ... NOT NULL`は既存行を既定値で埋める。
+評価後の値が`NULL`なら、既存行に`NOT NULL`違反を作ってしまう。
+
+- `DEFAULT`は`Eval`と`SqlValue.coerce`で評価・型強制し、
+  `NotNull`なら`SqlValue.Null`を`EngineDdl.alterAddColumn`で拒否する。
+- 行の書き換えは`Transaction.put`を直接使うため、DMLの`TableSchema.validateRow`は通らない。
+  この検査が唯一の防壁になる。
+- 回帰: `SqlReference: ALTER TABLE ADD COLUMNのNOT NULL既定値はNULLを拒否する`。
 
 ### INV-59: 派生テーブルは参照名で引き当てる
 

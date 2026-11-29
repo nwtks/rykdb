@@ -22,14 +22,50 @@ module internal EngineDdl =
                 false
                 d
 
+    /// カタログへ保存できない（または再パースで意味が変わる）ノードを含むか。
+    let private hasNonPersistableDefaultNode (d: Expr) =
+        Expr.fold
+            (fun found node ->
+                found
+                || match node with
+                   | Expr.Subquery _
+                   | Expr.Exists _
+                   | Expr.InSubquery _
+                   | Expr.CorrelatedSubquery _
+                   | Expr.InSet(_, _, _)
+                   | Expr.Value _ -> true
+                   | _ -> false)
+            false
+            d
+
     /// 既定値が永続化できることを確かめる。
     let private validateDefaultPersistable (col: ColumnDefinition) =
-        if hasNonFiniteRealDefault col then
-            sprintf "列 %s の DEFAULT に非有限の REAL は指定できません" col.Name
-            |> DbError.constraintViolation
-            |> err
-        else
-            ret ()
+        match col.Constraint.Default with
+        | None -> ret ()
+        | Some d ->
+            if hasNonFiniteRealDefault col then
+                sprintf "列 %s の DEFAULT に非有限の REAL は指定できません" col.Name
+                |> DbError.constraintViolation
+                |> err
+            elif hasNonPersistableDefaultNode d then
+                sprintf "列 %s の DEFAULT にサブクエリや実行時の値は指定できません" col.Name
+                |> DbError.constraintViolation
+                |> err
+            else
+                let text = Expr.toPersistentString d
+
+                match Parser.parseExpression text with
+                | Error e ->
+                    sprintf "列 %s の DEFAULT を保存できません: %s" col.Name e.Message
+                    |> DbError.constraintViolation
+                    |> err
+                | Ok reparsed ->
+                    if Expr.toPersistentString reparsed = text then
+                        ret ()
+                    else
+                        sprintf "列 %s の DEFAULT を保存できません（式が往復しません）" col.Name
+                        |> DbError.constraintViolation
+                        |> err
 
     /// CREATE TABLE 本体（排他は呼び出し側で取る）。
     let private createTableCore (c: CreateTable) (state: ExecState) =
@@ -532,6 +568,15 @@ module internal EngineDdl =
             do! validateAddedColumn schema col
 
             let! pad = addedColumnValue col
+
+            do!
+                if col.Constraint.NotNull && SqlValue.isNull pad then
+                    sprintf "NOT NULL 列 %s の DEFAULT が NULL です" col.Name
+                    |> DbError.constraintViolation
+                    |> err
+                else
+                    ret ()
+
             let oldWidth = schema.Columns.Length
             let newWidth = oldWidth + 1
 

@@ -1181,12 +1181,14 @@ SELECTのみのバッチは`DatabaseHost.AcquireReadSnapshot`がバッチのsnap
 読み取りはブロックしない。
 DDL完了後に始まるtransactionは必ず新しいカタログを見る。
 
-列の`DEFAULT`はカタログへ`Expr.toDisplayString`の文字列で保存し、
+列の`DEFAULT`はカタログへ`Expr.toPersistentString`の文字列で保存し、
 再オープン時に`Parser.parseExpression`で復元する。
-表示が式として読み戻せない既定値（非有限`REAL`のリテラル）は
-`CREATE TABLE` / `ALTER TABLE ... ADD COLUMN`の時点で拒否する。
-`CAST('NaN' AS REAL)`のような式は表示も式なので保存できる。
+`toPersistentString`は`REAL`を小数点付きで書き、`1.0 / 2`が`(1 / 2)`に化けないようにする。
+サブクエリ・実行時値・再パースで意味が変わる式、
+非有限`REAL`のリテラルは`CREATE TABLE` / `ALTER TABLE ... ADD COLUMN`の時点で拒否する。
+`CAST('NaN' AS REAL)`のような式は保存できる。
 既定式の評価は行を埋めるとき（INSERT / ALTER）に行う。
+`ALTER TABLE ... ADD COLUMN ... NOT NULL`では、評価後の既定値が`NULL`なら拒否する。
 
 ### 7.9 プロセス間排他
 

@@ -536,6 +536,76 @@ let ``SqlReference: ALTER TABLE ADD COLUMN の制約`` () =
         Assert.Equal<string list>([ "id"; "v" ], rows.Columns |> Array.toList))
 
 [<Fact>]
+let ``SqlReference: ALTER TABLE ADD COLUMN の NOT NULL 既定値は NULL を拒否する`` () =
+    withSession "alter-add-null-default" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 10)"
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "DEFAULT NULL"
+            (execSql db2 "ALTER TABLE t ADD COLUMN n INTEGER NOT NULL DEFAULT NULL")
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "CAST(NULL)"
+            (execSql db2 "ALTER TABLE t ADD COLUMN n INTEGER NOT NULL DEFAULT CAST(NULL AS INTEGER)")
+
+        // 失敗しても列は増えない。
+        let _, rows = ok (execSql db2 "SELECT * FROM t")
+        Assert.Equal<string list>([ "id"; "v" ], rows.Columns |> Array.toList)
+        Assert.Equal<int64>(10L, asInt rows.Rows.[0].[1])
+
+        // nullable の DEFAULT NULL は許可する。
+        let db3 = exec db2 "ALTER TABLE t ADD COLUMN z INTEGER DEFAULT NULL"
+        let _, nullable = ok (execSql db3 "SELECT z FROM t WHERE id = 1")
+
+        match nullable.Rows.[0].[0] with
+        | SqlValue.Null -> ()
+        | other -> failActual "NULL" other)
+
+[<Fact>]
+let ``SqlReference: DEFAULT の REAL 式は再オープン後も同じ値になる`` () =
+    withDir "default-real-roundtrip" (fun dir ->
+        let db1 = openDb dir
+
+        let db2 =
+            exec db1 "CREATE TABLE t (id INTEGER PRIMARY KEY, v REAL DEFAULT (1.0 / 2))"
+
+        let db3 = exec db2 "INSERT INTO t (id) VALUES (1)"
+        let _, first = ok (execSql db3 "SELECT v FROM t WHERE id = 1")
+        Assert.Equal(0.5, asReal first.Rows.[0].[0])
+        ok (db3.Close())
+
+        let db4 = openDb dir
+        let db5 = exec db4 "INSERT INTO t (id) VALUES (2)"
+        let _, second = ok (execSql db5 "SELECT v FROM t WHERE id = 2")
+        Assert.Equal(0.5, asReal second.Rows.[0].[0])
+        ok (db5.Close()))
+
+[<Fact>]
+let ``SqlReference: DEFAULT にサブクエリは指定できない`` () =
+    withSession "default-subquery" (fun db0 ->
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "スカラーサブクエリ"
+            (execSql db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER DEFAULT (SELECT 1))")
+
+        // EXISTS は構文として受理される場合だけ DEFAULT 検査で拒否する。
+        expectError
+            "EXISTS の DEFAULT"
+            (execSql db0 "CREATE TABLE u (id INTEGER PRIMARY KEY, v INTEGER DEFAULT EXISTS (SELECT 1))")
+
+        // どちらもテーブルを作らない。
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE TABLE u (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "ALTER のサブクエリ"
+            (execSql db2 "ALTER TABLE t ADD COLUMN w INTEGER DEFAULT (SELECT 1)"))
+
+[<Fact>]
 let ``SqlReference: ALTER TABLE DROP COLUMN は行と索引から列を除く`` () =
     withSession "alter-drop" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b TEXT)"

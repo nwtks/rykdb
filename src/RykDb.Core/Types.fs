@@ -82,6 +82,49 @@ module SqlLiteral =
         | SqlValue.Uuid g -> g.ToString("D", System.Globalization.CultureInfo.InvariantCulture)
         | SqlValue.Unloaded -> "<unloaded>"
 
+    /// 再パースしても REAL のままになる文字列にする。
+    /// `1` のような整数表記は IntLit として読まれ、除算などの型が変わるため、
+    /// 有限値は小数点か指数を必ず含める。
+    let private formatRealPersistable (f: double) =
+        if System.Double.IsNaN f then
+            "CAST('NaN' AS REAL)"
+        elif System.Double.IsPositiveInfinity f then
+            "CAST('Infinity' AS REAL)"
+        elif System.Double.IsNegativeInfinity f then
+            "CAST('-Infinity' AS REAL)"
+        else
+            let s = f.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+
+            if s.Contains '.' || s.Contains 'E' || s.Contains 'e' then
+                s
+            else
+                s + ".0"
+
+    /// カタログへ保存する式のリテラル。
+    /// `toSqlLiteral` と違い、REAL の型と日時・UUID の型を保つ。
+    let toPersistentLiteral =
+        function
+        | SqlValue.Null -> "NULL"
+        | SqlValue.Bool b -> if b then "TRUE" else "FALSE"
+        | SqlValue.Int i -> i.ToString System.Globalization.CultureInfo.InvariantCulture
+        | SqlValue.Real f -> formatRealPersistable f
+        | SqlValue.Text s -> "'" + s.Replace("'", "''") + "'"
+        | SqlValue.Blob b -> formatBlob b
+        | SqlValue.Date d ->
+            sprintf "CAST('%s' AS DATE)" (d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))
+        | SqlValue.Timestamp t ->
+            sprintf
+                "CAST('%s' AS TIMESTAMP)"
+                (t.UtcDateTime.ToString(
+                    "yyyy-MM-ddTHH:mm:ss.fffffffZ",
+                    System.Globalization.CultureInfo.InvariantCulture
+                ))
+        | SqlValue.Decimal d ->
+            sprintf "CAST('%s' AS DECIMAL)" (d.ToString System.Globalization.CultureInfo.InvariantCulture)
+        | SqlValue.Uuid g ->
+            sprintf "CAST('%s' AS UUID)" (g.ToString("D", System.Globalization.CultureInfo.InvariantCulture))
+        | SqlValue.Unloaded -> "<unloaded>"
+
 /// バイト列のユーティリティ。
 module internal Bytes =
     /// 2配列を先頭から比較する（共通長を超えたら長さで決める）。

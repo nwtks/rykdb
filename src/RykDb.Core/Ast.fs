@@ -713,6 +713,8 @@ module internal Expr =
     type private PrintStep =
         /// そのまま出力する文字列
         | Text of string
+        /// リテラル値（表示用と保存用で書式を変える）
+        | LiteralValue of SqlValue
         /// 式と、その後に出力する項目
         | Sub of Expr * PrintStep list
 
@@ -774,7 +776,7 @@ module internal Expr =
     /// 式 1つ分の表示手順を、後続の手順の前に展開する。
     let private exprSteps (e: Expr) (next: PrintStep list) : PrintStep list =
         match e with
-        | Expr.Literal l -> Text(SqlLiteral.toSqlLiteral l.ToSqlValue) :: next
+        | Expr.Literal l -> LiteralValue(l.ToSqlValue) :: next
         | Expr.Column c -> Text c.Display :: next
         | Expr.Name n -> Text n :: next
         | Expr.Star -> Text "*" :: next
@@ -806,7 +808,7 @@ module internal Expr =
             Text f.Name
             :: Text "("
             :: ((if distinct then [ Text "DISTINCT " ] else []) @ (Sub(x, [ Text ")" ]) :: next))
-        | Expr.Value v -> Text(SqlLiteral.toSqlLiteral v) :: next
+        | Expr.Value v -> LiteralValue v :: next
         | Expr.Subquery _ -> Text "(subquery)" :: next
         | Expr.Exists _ -> Text "EXISTS (subquery)" :: next
         | Expr.CorrelatedSubquery _ -> Text "(subquery)" :: next
@@ -827,13 +829,36 @@ module internal Expr =
         | Text s :: rest ->
             put s
             writeSteps put rest
+        | LiteralValue v :: rest ->
+            put (SqlLiteral.toSqlLiteral v)
+            writeSteps put rest
         | Sub(e, closer) :: rest -> writeSteps put (exprSteps e (closer @ rest))
+
+    /// 保存用の表示項目を末尾再帰で書き出す。
+    [<TailCall>]
+    let rec private writePersistentSteps (put: string -> unit) =
+        function
+        | [] -> ()
+        | Text s :: rest ->
+            put s
+            writePersistentSteps put rest
+        | LiteralValue v :: rest ->
+            put (SqlLiteral.toPersistentLiteral v)
+            writePersistentSteps put rest
+        | Sub(e, closer) :: rest -> writePersistentSteps put (exprSteps e (closer @ rest))
 
     /// 式をテキストへ戻す（EXPLAIN やエラーメッセージ用）。
     /// 「式」と「その式を出したあとに吐く文字列」を 1本のスタックで表現し、末尾再帰で処理する。
     let toDisplayString (e: Expr) =
         let sb = System.Text.StringBuilder()
         writeSteps (displayPut sb) [ Sub(e, []) ]
+        sb.ToString()
+
+    /// カタログへ保存する式の文字列。
+    /// リテラルは再パースで型が変わらない形（REAL は小数点付き）で書く。
+    let toPersistentString (e: Expr) =
+        let sb = System.Text.StringBuilder()
+        writePersistentSteps (displayPut sb) [ Sub(e, []) ]
         sb.ToString()
 
 /// サブクエリ式（`IN (SELECT ...)`）の同一性キー。
