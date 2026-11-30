@@ -1163,8 +1163,20 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済
 右が作業メモリを超えて退避したときは、左ブロック（64行）×右ストリームの入れ子ループへ落とす。
 マージ結合はセミ/アンチ用の実行器を持たないのでハッシュ結合で代替する。
 
+スカラー相関集約（単一の集約呼び出しを投影し、`GROUP BY`・`HAVING`・`LIMIT`/`OFFSET`・
+`DISTINCT`・集合演算を持たず、相関が1つの等値だけの形）は、
+`Aggregate(groupBy = 相関キー)` + `LeftJoin` へ置き換える。
+
+- 相関キーが GROUP BY キーなので合致するグループは高々1つ（2行以上のエラーは起きない）。
+- `COUNT`は`COALESCE(結果, 0)`、`SUM`/`AVG`/`MIN`/`MAX`は`NULL`のまま。
+- 生成列名は出現順（`__corr<n>_key` / `__corr<n>_val`）で一意にする。
+- 正の相関`IN`は投影1列と左辺の等値・内側WHEREを`ON`にしたセミ結合へ置き換える。
+  `NOT IN`は置き換えない（内側NULLで不一致が`UNKNOWN`になるため）。
+
 - 回帰: `SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる` /
   `SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す` /
+  `SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き換えられる` /
+  `SqlReference: 正の相関 IN はセミ結合へ書き換えられ NOT IN はそのまま` /
   `SqlReference: 相関サブクエリ`（既存の意味論） /
   `SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`。
 

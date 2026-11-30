@@ -984,7 +984,18 @@ let ``SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`` () 
         Assert.Equal<int64>(
             2L,
             count "SELECT COUNT(*) FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k >= o.k)"
+        )
+        // スカラー集約と正の IN も decorrelation の有無で結果が変わらない。
+        Assert.Equal<int64>(
+            2L,
+            count "SELECT COUNT(*) FROM t AS o WHERE (SELECT MAX(x.k) FROM t AS x WHERE x.k = o.k) >= 1"
+        )
+
+        Assert.Equal<int64>(
+            2L,
+            count "SELECT COUNT(*) FROM t AS o WHERE o.k IN (SELECT x.k FROM t AS x WHERE x.id <= o.id)"
         ))
+
 
 [<Fact>]
 let ``SessionOptions: -1 は無制限、-2 以下は開くときに CapacityError`` () =

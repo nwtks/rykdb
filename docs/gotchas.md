@@ -213,6 +213,24 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Plan.Decorrelate.rew
 回帰は`SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる` /
 `SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す`。
 
+### 3.7d スカラー相関集約と正の IN の decorrelation
+
+- **`COUNT`は一致なしで`NULL`ではなく`0`**。
+  `LeftJoin` + `Aggregate`ではグループが無いと右側が`NULL`になるので、
+  `COUNT`だけ`COALESCE(結果, 0)`で包む。
+  `SUM`/`AVG`/`MIN`/`MAX`は`NULL`のままが正しい。
+- 生成列は`__corr<n>_key` / `__corr<n>_val`と**出現順で一意**にする。
+  表示名（`MAX(x.v)`）を使うと同じ文に同じ形のサブクエリが2つあるとき列名が衝突する。
+- 内側に`GROUP BY` / `HAVING` / `LIMIT` / `OFFSET` / `DISTINCT` / 集合演算があると書き換えない
+  （グループが複数になり得る・評価位置が変わる）。
+- 集約結果の型は分かる範囲で埋める。
+  型が無いと相関キーの等値がハッシュ結合のキーにならず、入れ子ループに落ちる（正しいが遅い）。
+- 正の`IN`だけをセミ結合にする。
+  **`NOT IN`は内側にNULLがあると不一致が`FALSE`ではなく`UNKNOWN`**になるため、アンチ結合へは置き換えない。
+
+回帰は`SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き換えられる` /
+`SqlReference: 正の相関 IN はセミ結合へ書き換えられ NOT IN はそのまま`。
+
 ### 3.8 FROMなしのSELECT
 
 `SELECT 1`は`Logical.Values [||]`、つまり1行0列を入力にする。

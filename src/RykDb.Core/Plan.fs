@@ -18,6 +18,9 @@ type private CorrelatedPlanInfo =
         Statement: SelectStatement
         Plan: PlannedQuery
         Kind: CorrelatedKind
+        /// `IN` の左辺（`Kind = InSubquery` のときだけ `Some`）。
+        /// 相関 IN は左辺の式をメタデータへ移す（`CorrelatedSubquery` は左辺を持たない）。
+        Left: Expr option
         /// 外側参照のスコープ位置（0 = 直近の外側）。
         OuterRefs: int list
         /// 1始まりの依存深さ。
@@ -76,18 +79,63 @@ module internal Decorrelate =
     /// 内側の木に外側参照が残っている（または入れ子の相関がある）なら置き換えない。
     let private treeResolvable (schema: Schema) (tree: Logical) = treeResolvableLoop schema [ tree ]
 
+    /// 集約サブクエリの木から `Project` / `Sort` / `Distinct` を剥がして集約ノードを取り出す。
+    /// 集約の (GROUP BY, 集約呼び出し) と、集約へ入る木を返す。
     [<TailCall>]
-    let rec private peel (wrappers: Expr list) (tree: Logical) =
-        match tree with
-        | Logical.Project(items, c) -> peel ((items |> List.map _.Expression) @ wrappers) c
-        | Logical.Sort(keys, c) -> peel ((keys |> List.map _.Expression) @ wrappers) c
-        | Logical.Distinct c -> peel wrappers c
-        | Logical.Filter(pred, child) -> Some(pred, child, wrappers)
+    let rec private peelToAggregate =
+        function
+        | Logical.Project(_, c)
+        | Logical.Sort(_, c)
+        | Logical.Distinct c -> peelToAggregate c
+        | Logical.Aggregate(groupBy, aggs, child) -> Some(groupBy, aggs, child)
         | _ -> None
+
+    /// 内側の木から `Project` / `Sort` / `Distinct` を剥がし、
+    /// 先頭の `Filter`（無ければ `None`）と残りの木、剥がした式を返す。
+    [<TailCall>]
+    let rec private peelNode (wrappers: Expr list) =
+        function
+        | Logical.Project(items, c) -> peelNode ((items |> List.map _.Expression) @ wrappers) c
+        | Logical.Sort(keys, c) -> peelNode ((keys |> List.map _.Expression) @ wrappers) c
+        | Logical.Distinct c -> peelNode wrappers c
+        | Logical.Filter(pred, child) -> Some(Some pred, child, wrappers)
+        | tree -> Some(None, tree, wrappers)
+
+    /// 式の列参照のスコープ（decorrelation 用）。
+    type private ExprSide =
+        | ExprInner
+        | ExprOuter
+
+    /// 式が内側だけ / 外側だけを参照するかを判定する。
+    /// 定数式は内側（内側の Filter に残してよい）。サブクエリを含む式と混在する式は対象外。
+    let private sideOf (inner: Schema) (outer: Schema) (e: Expr) =
+        if Expr.hasAnySubquery e then
+            None
+        else
+            let refs =
+                Expr.fold
+                    (fun acc x ->
+                        match x with
+                        | Expr.Column c -> c :: acc
+                        | Expr.Name n -> { Qualifier = None; Name = n } :: acc
+                        | _ -> acc)
+                    []
+                    e
+
+            let innerHit (r: ColumnRef) = Schema.resolve r inner |> Result.isOk
+
+            let outerHit (r: ColumnRef) =
+                not (innerHit r) && Schema.resolve r outer |> Result.isOk
+
+            match refs with
+            | [] -> Some ExprInner
+            | _ when refs |> List.forall innerHit -> Some ExprInner
+            | _ when refs |> List.forall outerHit -> Some ExprOuter
+            | _ -> None
 
     /// 相関 EXISTS のメタデータから、セミ/アンチ結合の (述語, 右の計画) を作る。
     /// 内側の木から最上位の Filter を剥がし、その述語を結合述語にする。
-    let private semiSourceOf (ctx: ExecContext) (leftSchema: Schema) (id: string) =
+    let private semiExistsSourceOf (ctx: ExecContext) (leftSchema: Schema) (id: string) =
         match ctx.CorrelatedPlans.TryGetValue id with
         | false, _ -> None
         | true, (:? CorrelatedPlanInfo as info) ->
@@ -95,9 +143,8 @@ module internal Decorrelate =
             | CorrelatedKind.Exists, [ 1 ] ->
                 let plan = info.Plan
 
-                match peel [] plan.Tree with
-                | None -> None
-                | Some(on, child, wrappers) ->
+                match peelNode [] plan.Tree with
+                | Some(Some on, child, wrappers) ->
                     let childSchema = Optimizer.outputOfTree plan.Context plan.Input child
 
                     if Expr.hasAnySubquery on then
@@ -117,18 +164,279 @@ module internal Decorrelate =
                             }
 
                         Some(on, right)
+                | _ -> None
             | _ -> None
         | _ -> None
+
+    /// 正の相関 IN のメタデータから、セミ結合の (述語, 右の計画) を作る。
+    /// 内側の投影 1 列と左辺の等値、内側の WHERE を結合述語にする。
+    /// `NOT IN` は NULL の三値論理が変わるので対象外（Apply に残す）。
+    let private semiInSourceOf (ctx: ExecContext) (leftSchema: Schema) (id: string) =
+        match ctx.CorrelatedPlans.TryGetValue id with
+        | false, _ -> None
+        | true, (:? CorrelatedPlanInfo as info) ->
+            match info.Kind, info.Depths, info.Left with
+            | CorrelatedKind.InSubquery false, [ 1 ], Some leftExpr ->
+                let plan = info.Plan
+
+                match peelNode [] plan.Tree with
+                | Some(whereOpt, child, [ innerKey ]) ->
+                    let childSchema = Optimizer.outputOfTree plan.Context plan.Input child
+
+                    let whereConjuncts =
+                        match whereOpt with
+                        | None -> []
+                        | Some w -> Predicate.splitConjuncts w
+
+                    let on =
+                        Predicate.joinConjuncts (whereConjuncts @ [ Expr.Binary(BinaryOp.Eq, leftExpr, innerKey) ])
+
+                    let whereHasSubquery = whereConjuncts |> List.exists Expr.hasAnySubquery
+
+                    if Expr.hasAnySubquery innerKey then
+                        None
+                    elif whereHasSubquery then
+                        None
+                    elif not (treeResolvable childSchema child) then
+                        None
+                    elif not (exprResolvable childSchema innerKey) then
+                        None
+                    elif not (exprResolvable leftSchema leftExpr) then
+                        None
+                    else
+                        match on with
+                        | Some on when exprResolvable (Schema.concat leftSchema childSchema) on ->
+                            let right =
+                                { plan with
+                                    Tree = child
+                                    Output = childSchema
+                                    Header = childSchema
+                                }
+
+                            Some(on, right)
+                        | _ -> None
+                | _ -> None
+            | _ -> None
+        | _ -> None
+
+    /// 集約結果の型（分かる範囲で）。結合キーの型判定に使う。
+    let private aggregateResultType (argType: DataType option) =
+        function
+        | AggFunc.Count -> Some DataType.Integer
+        | AggFunc.Avg -> Some DataType.Real
+        | AggFunc.Sum ->
+            match argType with
+            | Some DataType.Real -> Some DataType.Real
+            | Some DataType.Integer
+            | Some DataType.Decimal -> Some DataType.Decimal
+            | _ -> None
+        | AggFunc.Min
+        | AggFunc.Max -> argType
+
+    /// 式が単一の列参照なら、スキーマでの型を返す。
+    let private columnTypeOf (schema: Schema) =
+        function
+        | Expr.Column c ->
+            match Schema.resolve c schema with
+            | Ok i -> schema.Columns.[i].DataType
+            | Error _ -> None
+        | _ -> None
+
+    /// スカラー相関集約から、(結合述語, 右の計画, 集約値の置換式) を作る。
+    /// 対象は `GROUP BY` / `HAVING` / `LIMIT` / `OFFSET` / 集合演算 / `DISTINCT` を持たず、
+    /// 投影が単一の集約呼び出しで、相関が 1 つの等値だけの形。
+    /// 集約の GROUP BY は相関キーなので、合致するグループは高々 1 つ
+    /// （スカラーサブクエリの「2 行以上でエラー」は起こらない）。
+    let private scalarSourceOf (ctx: ExecContext) (leftSchema: Schema) (id: string) (slot: int) =
+        match ctx.CorrelatedPlans.TryGetValue id with
+        | false, _ -> None
+        | true, (:? CorrelatedPlanInfo as info) ->
+            match info.Kind, info.Depths with
+            | CorrelatedKind.Scalar, [ 1 ] ->
+                let stmt = info.Statement
+                let plan = info.Plan
+
+                if
+                    not stmt.GroupBy.IsEmpty
+                    || stmt.Having.IsSome
+                    || stmt.Limit.IsSome
+                    || stmt.Offset.IsSome
+                    || not stmt.SetOperations.IsEmpty
+                    || stmt.Distinct
+                then
+                    None
+                else
+                    match peelToAggregate plan.Tree with
+                    | Some([], [ f, star, distinct, arg ], aggChild) ->
+                        match peelNode [] aggChild with
+                        | Some(whereOpt, child, wrappers) when wrappers.IsEmpty ->
+                            let childSchema = Optimizer.outputOfTree plan.Context plan.Input child
+
+                            let conjuncts =
+                                match whereOpt with
+                                | None -> []
+                                | Some w -> Predicate.splitConjuncts w
+
+                            let correlations =
+                                conjuncts
+                                |> List.indexed
+                                |> List.choose (fun (i, c) ->
+                                    match c with
+                                    | Expr.Binary(BinaryOp.Eq, a, b) ->
+                                        match sideOf childSchema leftSchema a, sideOf childSchema leftSchema b with
+                                        | Some ExprInner, Some ExprOuter -> Some(i, a, b)
+                                        | Some ExprOuter, Some ExprInner -> Some(i, b, a)
+                                        | _ -> None
+                                    | _ -> None)
+
+                            match correlations with
+                            | [ ci, innerKey, outerKey ] ->
+                                let others =
+                                    conjuncts
+                                    |> List.indexed
+                                    |> List.choose (fun (j, c) -> if j = ci then None else Some c)
+
+                                let othersInner =
+                                    others
+                                    |> List.forall (fun c -> sideOf childSchema leftSchema c = Some ExprInner)
+
+                                let argSide =
+                                    match arg with
+                                    | Expr.Star -> Some ExprInner
+                                    | _ -> sideOf childSchema leftSchema arg
+
+                                if not othersInner then
+                                    None
+                                elif argSide <> Some ExprInner then
+                                    None
+                                elif not (treeResolvable childSchema child) then
+                                    None
+                                elif not (exprResolvable leftSchema outerKey) then
+                                    None
+                                else
+                                    let keyName = sprintf "__corr%d_key" slot
+                                    let valName = sprintf "__corr%d_val" slot
+
+                                    let output: Schema =
+                                        { Schema.Empty with
+                                            Columns =
+                                                [|
+                                                    {
+                                                        Name = keyName
+                                                        Qualifier = None
+                                                        DataType = columnTypeOf childSchema innerKey
+                                                    }
+                                                    {
+                                                        Name = valName
+                                                        Qualifier = None
+                                                        DataType = aggregateResultType (columnTypeOf childSchema arg) f
+                                                    }
+                                                |]
+                                        }
+
+                                    let innerTree =
+                                        match Predicate.joinConjuncts others with
+                                        | None -> child
+                                        | Some p -> Logical.Filter(p, child)
+
+                                    let aggNode =
+                                        Logical.Aggregate([ innerKey ], [ (f, star, distinct, arg) ], innerTree)
+
+                                    let right =
+                                        { plan with
+                                            Tree = aggNode
+                                            Output = output
+                                            Header = output
+                                        }
+
+                                    let keyRef: Expr = Expr.Column { Qualifier = None; Name = keyName }
+                                    let valueRef: Expr = Expr.Column { Qualifier = None; Name = valName }
+                                    let on = Expr.Binary(BinaryOp.Eq, outerKey, keyRef)
+
+                                    let value =
+                                        match f with
+                                        | AggFunc.Count ->
+                                            Expr.FuncCall("COALESCE", [ valueRef; Expr.Literal(Literal.Int 0L) ])
+                                        | _ -> valueRef
+
+                                    Some(on, right, value)
+                            | _ -> None
+                        | _ -> None
+                    | _ -> None
+            | _ -> None
+        | _ -> None
+
+    /// 式の葉にある相関サブクエリの Id を出現順に集める（重複は除く）。
+    let private correlatedLeafIds =
+        List.collect (
+            Expr.fold
+                (fun acc x ->
+                    match x with
+                    | Expr.CorrelatedSubquery info -> info.Id :: acc
+                    | _ -> acc)
+                []
+            >> List.rev
+        )
+        >> List.distinct
+
+    let private replaceScalarExprs (ids: string list) (sources: (Expr * PlannedQuery * Expr) list) (e: Expr) =
+        let rewritten =
+            Expr.rewrite
+                (fun x ->
+                    match x with
+                    | Expr.CorrelatedSubquery info ->
+                        match ids |> List.tryFindIndex (fun rid -> rid = info.Id) with
+                        | Some i ->
+                            let _, _, value = sources.[i]
+                            value
+                        | None -> x
+                    | _ -> x)
+                e
+
+        match rewritten with
+        | Ok e' -> e'
+        | Error _ -> e
+
+
+    /// 式に含まれるスカラー相関集約を LeftJoin + 列参照へ置き換える。
+    /// 1つでも置き換えられないものがあれば全体を諦める（部分置換を避ける）。
+    /// 戻り値は (結合を積んだ木, 置換後の式)。
+    let private rewriteScalarExprs (ctx: ExecContext) (leftSchema: Schema) (tree: Logical) (exprs: Expr list) =
+        let ids = correlatedLeafIds exprs
+
+        let sources =
+            ids
+            |> List.indexed
+            |> List.map (fun (i, id) -> scalarSourceOf ctx leftSchema id i)
+
+        if ids.IsEmpty then
+            Some(tree, exprs)
+        elif sources |> List.exists Option.isNone then
+            None
+        else
+            let sources' = sources |> List.choose id
+
+            let tree' =
+                sources'
+                |> List.fold
+                    (fun t (on, right, _) -> Logical.Join(JoinKind.Left, "__corr", on, t, Logical.Derived right))
+                    tree
+
+            Some(tree', List.map (replaceScalarExprs ids sources') exprs)
 
     /// 述語の conjunct 1つをセミ/アンチ結合へ置き換える候補に変換する。
     let private conjunctJoin (ctx: ExecContext) (leftSchema: Schema) =
         function
         | Expr.CorrelatedSubquery info ->
-            semiSourceOf ctx leftSchema info.Id
-            |> Option.map (fun (on, right) -> false, on, right)
+            match semiExistsSourceOf ctx leftSchema info.Id with
+            | Some(on, right) -> Some(false, on, right)
+            | None ->
+                semiInSourceOf ctx leftSchema info.Id
+                |> Option.map (fun (on, right) -> false, on, right)
         | Expr.Unary(UnaryOp.Not, Expr.CorrelatedSubquery info) ->
-            semiSourceOf ctx leftSchema info.Id
-            |> Option.map (fun (on, right) -> true, on, right)
+            match semiExistsSourceOf ctx leftSchema info.Id with
+            | Some(on, right) -> Some(true, on, right)
+            | None -> None
         | _ -> None
 
     [<TailCall>]
@@ -172,9 +480,14 @@ module internal Decorrelate =
                     let tree', leftover =
                         buildConjuncts ctx childSchema child' [] (Predicate.splitConjuncts pred)
 
-                    match Predicate.joinConjuncts (List.rev leftover) with
+                    let filterPred = Predicate.joinConjuncts (List.rev leftover)
+
+                    match filterPred with
                     | None -> k tree'
-                    | Some p -> k (Logical.Filter(p, tree')))
+                    | Some p ->
+                        match rewriteScalarExprs ctx childSchema tree' [ p ] with
+                        | Some(tree'', [ p' ]) -> k (Logical.Filter(p', tree''))
+                        | _ -> k (Logical.Filter(p, tree')))
                 child
         | Logical.Join(kind, name, on, left, right) ->
             rewriteNode
@@ -186,13 +499,45 @@ module internal Decorrelate =
             rewriteNode ctx input (fun l -> rewriteNode ctx input (fun r -> k (Logical.SemiJoin(on, l, r))) right) left
         | Logical.AntiJoin(on, left, right) ->
             rewriteNode ctx input (fun l -> rewriteNode ctx input (fun r -> k (Logical.AntiJoin(on, l, r))) right) left
-        | Logical.Project(items, child) -> rewriteNode ctx input (fun c -> k (Logical.Project(items, c))) child
+        | Logical.Project(items, child) ->
+            rewriteNode
+                ctx
+                input
+                (fun c ->
+                    let childSchema = Optimizer.outputOfTree ctx input c
+
+                    match rewriteScalarExprs ctx childSchema c (items |> List.map _.Expression) with
+                    | Some(tree', exprs) ->
+                        k (
+                            Logical.Project(
+                                List.map2 (fun (i: SelectItem) e -> { i with Expression = e }) items exprs,
+                                tree'
+                            )
+                        )
+                    | None -> k (Logical.Project(items, c)))
+                child
         | Logical.Aggregate(groupBy, aggs, child) ->
             rewriteNode ctx input (fun c -> k (Logical.Aggregate(groupBy, aggs, c))) child
         | Logical.Having(h, aggs, groupBy, child) ->
             rewriteNode ctx input (fun c -> k (Logical.Having(h, aggs, groupBy, c))) child
         | Logical.Distinct child -> rewriteNode ctx input (fun c -> k (Logical.Distinct c)) child
-        | Logical.Sort(keys, child) -> rewriteNode ctx input (fun c -> k (Logical.Sort(keys, c))) child
+        | Logical.Sort(keys, child) ->
+            rewriteNode
+                ctx
+                input
+                (fun c ->
+                    let childSchema = Optimizer.outputOfTree ctx input c
+
+                    match rewriteScalarExprs ctx childSchema c (keys |> List.map _.Expression) with
+                    | Some(tree', exprs) ->
+                        k (
+                            Logical.Sort(
+                                List.map2 (fun (key: SortKey) e -> { key with Expression = e }) keys exprs,
+                                tree'
+                            )
+                        )
+                    | None -> k (Logical.Sort(keys, c)))
+                child
         | Logical.Limit(offset, limit, child) ->
             rewriteNode ctx input (fun c -> k (Logical.Limit(offset, limit, c))) child
         | Logical.Scan _
@@ -1414,6 +1759,7 @@ module internal Plan =
                                         Statement = sel
                                         Plan = plan
                                         Kind = CorrelatedKind.Scalar
+                                        Left = None
                                         OuterRefs = refs
                                         Depths = depths
                                     }
@@ -1453,6 +1799,7 @@ module internal Plan =
                                         Statement = sel
                                         Plan = plan
                                         Kind = CorrelatedKind.Exists
+                                        Left = None
                                         OuterRefs = refs
                                         Depths = depths
                                     }
@@ -1564,6 +1911,7 @@ module internal Plan =
                                             Statement = sel
                                             Plan = plan
                                             Kind = CorrelatedKind.InSubquery negated
+                                            Left = Some left
                                             OuterRefs = refs
                                             Depths = depths
                                         }

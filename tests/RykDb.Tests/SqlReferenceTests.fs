@@ -4102,6 +4102,116 @@ let ``SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書
         Assert.Equal<int64 array>([| 1L |], leftRows.Rows |> Array.map (fun r -> asInt r.[0])))
 
 [<Fact>]
+let ``SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き換えられる`` () =
+    withSession "scalar-agg-decorrelation" (fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, dept TEXT, salary INTEGER)"
+
+        let db2 = exec db1 "CREATE TABLE dept (name TEXT PRIMARY KEY)"
+        let db3 = exec db2 "INSERT INTO emp VALUES (1,'a',10),(2,'a',20),(3,'b',30)"
+        let db4 = exec db3 "INSERT INTO dept VALUES ('a'),('b'),('c')"
+
+        let planOf sql =
+            let _, r = ok (execSql db4 ("EXPLAIN " + sql))
+            r.Rows |> Array.map (fun row -> asText row.[0])
+
+        let maxSql =
+            "SELECT d.name, (SELECT MAX(e.salary) FROM emp AS e WHERE e.dept = d.name) AS mx FROM dept AS d ORDER BY d.name"
+
+        let plan = planOf maxSql
+        Assert.True(plan |> Array.exists (fun l -> l.Trim().StartsWith "Join(LEFT"), sprintf "plan: %A" plan)
+        Assert.True(plan |> Array.exists (fun l -> l.Contains "Aggregate"), sprintf "plan: %A" plan)
+
+        let _, rows = ok (execSql db4 maxSql)
+        Assert.Equal<int64>(20L, asInt rows.Rows.[0].[1])
+        Assert.Equal<int64>(30L, asInt rows.Rows.[1].[1])
+
+        match rows.Rows.[2].[1] with
+        | SqlValue.Null -> ()
+        | other -> failwithf "一致なしのスカラーは NULL であるべきです: %A" other
+
+        // COUNT は一致なしで 0（NULL ではない）
+        let _, counts =
+            ok (
+                execSql
+                    db4
+                    "SELECT d.name, (SELECT COUNT(*) FROM emp AS e WHERE e.dept = d.name) AS c FROM dept AS d ORDER BY d.name"
+            )
+
+        Assert.Equal<int64>(0L, asInt counts.Rows.[2].[1])
+
+        // 同じ文に複数のスカラー集約（名前の衝突をしない）
+        let _, multi =
+            ok (
+                execSql
+                    db4
+                    "SELECT d.name, (SELECT MAX(e.salary) FROM emp AS e WHERE e.dept = d.name) AS mx, (SELECT COUNT(*) FROM emp AS e WHERE e.dept = d.name) AS c FROM dept AS d ORDER BY d.name"
+            )
+
+        Assert.Equal<int64>(20L, asInt multi.Rows.[0].[1])
+        Assert.Equal<int64>(2L, asInt multi.Rows.[0].[2])
+        Assert.Equal<int64>(0L, asInt multi.Rows.[2].[2])
+
+        // WHERE の中のスカラー集約も同じ
+        let _, whereRows =
+            ok (
+                execSql
+                    db4
+                    "SELECT id FROM emp AS e WHERE e.salary > (SELECT AVG(x.salary) FROM emp AS x WHERE x.dept = e.dept) ORDER BY id"
+            )
+
+        Assert.Equal<int64 array>([| 2L |], whereRows.Rows |> Array.map (fun r -> asInt r.[0]))
+
+        // 内側に HAVING がある形は従来の Apply にフォールバックし、結果は同じ
+        let _, havingRows =
+            ok (
+                execSql
+                    db4
+                    "SELECT COUNT(*) FROM dept AS d WHERE (SELECT MAX(e.salary) FROM emp AS e WHERE e.dept = d.name HAVING MAX(e.salary) > 100) IS NULL"
+            )
+
+        Assert.Equal<int64>(3L, asInt havingRows.Rows.[0].[0]))
+
+[<Fact>]
+let ``SqlReference: 正の相関 IN はセミ結合へ書き換えられ NOT IN はそのまま`` () =
+    withSession "in-semi-join" (fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, dept TEXT, salary INTEGER)"
+
+        let db2 = exec db1 "INSERT INTO emp VALUES (1,'a',10),(2,'a',20),(3,'b',30)"
+
+        let planOf sql =
+            let _, r = ok (execSql db2 ("EXPLAIN " + sql))
+            r.Rows |> Array.map (fun row -> asText row.[0])
+
+        let inSql =
+            "SELECT id FROM emp AS e WHERE e.dept IN (SELECT x.dept FROM emp AS x WHERE x.salary > e.salary)"
+
+        let plan = planOf inSql
+        Assert.True(plan |> Array.exists (fun l -> l.Trim().StartsWith "SemiJoin"), sprintf "plan: %A" plan)
+
+        let _, rows = ok (execSql db2 (inSql + " ORDER BY id"))
+        Assert.Equal<int64 array>([| 1L |], rows.Rows |> Array.map (fun r -> asInt r.[0]))
+
+        // NOT IN は Apply のまま（EXPLAIN に SemiJoin が出ない）
+        let notInSql =
+            "SELECT COUNT(*) FROM emp AS e WHERE e.dept NOT IN (SELECT x.dept FROM emp AS x WHERE x.salary > e.salary)"
+
+        let notInPlan = planOf notInSql
+        Assert.False(notInPlan |> Array.exists (fun l -> l.Contains "SemiJoin"), sprintf "plan: %A" notInPlan)
+
+        let _, cnt = ok (execSql db2 notInSql)
+        Assert.Equal<int64>(2L, asInt cnt.Rows.[0].[0])
+
+        // 内側に NULL を含む NOT IN は UNKNOWN になり 0 行（三値論理を保つ）
+        let db3 = exec db2 "INSERT INTO emp VALUES (4, NULL, 40)"
+
+        let _, nullCnt =
+            ok (execSql db3 "SELECT COUNT(*) FROM emp AS e WHERE e.dept NOT IN (SELECT x.dept FROM emp AS x)")
+
+        Assert.Equal<int64>(0L, asInt nullCnt.Rows.[0].[0]))
+
+[<Fact>]
 let ``SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す`` () =
     withTightMemory "exists-semi-spill" (fun session ->
         ok (session.Execute "CREATE TABLE big (id INTEGER PRIMARY KEY, k INTEGER)")

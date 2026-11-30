@@ -749,6 +749,11 @@ SELECT id FROM t WHERE EXISTS (
   内側の木が相関参照を含まない（入れ子の相関が残らない）場合に限り、
   セミ結合 / アンチ結合（右は派生テーブル）として実行する。
   `EXPLAIN`では`SemiJoin(HashJoin, on=...)` / `AntiJoin(...)`として表示される。
+- 単一の集約呼び出しを投影するスカラー相関サブクエリは、`Aggregate` + `LeftJoin`として実行する
+  （`EXPLAIN`では`Join(LEFT, ...)` と `Aggregate` が出る）。
+  一致するグループが無いとき、`COUNT`は`0`、`SUM`/`AVG`/`MIN`/`MAX`は`NULL`になる。
+- 正の相関`IN`はセミ結合として実行する。`NOT IN`は内側のNULLで結果が変わるため、
+  外側の行ごとに評価する（`EXPLAIN`に`SemiJoin`は出ない）。
 - `SessionOptions.Decorrelate = false`でこの書き換えと結果メモ化を無効にできる
   （結果は変わらない。A/B・差分テスト用）。
 - 内側で解決できない列だけ外側へフォールバックする。
