@@ -761,8 +761,17 @@ SELECT id FROM t WHERE EXISTS (
 - 単一の集約呼び出しを投影するスカラー相関サブクエリは、`Aggregate` + `LeftJoin`として実行する
   （`EXPLAIN`では`Join(LEFT, ...)` と `Aggregate` が出る）。
   一致するグループが無いとき、`COUNT`は`0`、`SUM`/`AVG`/`MIN`/`MAX`は`NULL`になる。
-- 正の相関`IN`はセミ結合として実行する。`NOT IN`は内側のNULLで結果が変わるため、
-  外側の行ごとに評価する（`EXPLAIN`に`SemiJoin`は出ない）。
+- 正の相関`IN`はセミ結合として実行する。
+- 相関`NOT IN`はNULL-awareなアンチ結合として実行する。`ON`は
+  `内側WHERE AND (左辺 IS NULL OR 内側列 IS NULL OR 左辺 = 内側列)`で、
+  アンチ結合が「一致が1つも無い」行を残す性質で三値論理を再現する。
+  `EXPLAIN`では`AntiJoin(...)`として表示される。
+  外側行ごとに次の意味になる。
+  - 内側の集合が空: `TRUE`（左辺がNULLでも残る）
+  - 左辺がNULLで集合が空でない: `UNKNOWN`（落ちる）
+  - 集合にNULLがあり一致しない: `UNKNOWN`（落ちる）
+  - NULLを含まず一致しない: `TRUE`（残る）
+  - 一致する: `FALSE`（落ちる）
 - `SessionOptions.Decorrelate = false`でこの書き換えと結果メモ化を無効にできる
   （結果は変わらない。A/B・差分テスト用）。
 - 内側で解決できない列だけ外側へフォールバックする。

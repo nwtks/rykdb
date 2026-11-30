@@ -201,8 +201,8 @@ FROM/JOIN
 ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Plan.Decorrelate.rewrite`が
 `Logical.SemiJoin` / `Logical.AntiJoin`へ置き換える。踏んだ落とし穴：
 
-- **ハッシュ表のキーは`byte array`なので`HashIdentity.Structural`で作る**。
-  既定の配列比較は参照等価で、同じキーでも一致せず**静かに 0 行になる**。
+- ハッシュ表のキーは`byte array`なので`HashIdentity.Structural`で作る。
+  既定の配列比較は参照等価で、同じキーでも一致せず静かに0行になる。
 - 剥がした射影（`SELECT nope ...`）の未知の列も検査する。
   置き換えると投影を評価しないので、検査しないと`NameError`が消える。
 - 結合述語にサブクエリ（入れ子の相関）が残る形は置き換えない。
@@ -215,21 +215,30 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Plan.Decorrelate.rew
 
 ### 3.7d スカラー相関集約と正の IN の decorrelation
 
-- **`COUNT`は一致なしで`NULL`ではなく`0`**。
+- `COUNT`は一致なしで`NULL`ではなく`0`。
   `LeftJoin` + `Aggregate`ではグループが無いと右側が`NULL`になるので、
   `COUNT`だけ`COALESCE(結果, 0)`で包む。
   `SUM`/`AVG`/`MIN`/`MAX`は`NULL`のままが正しい。
-- 生成列は`__corr<n>_key` / `__corr<n>_val`と**出現順で一意**にする。
+- 生成列は`__corr<n>_key` / `__corr<n>_val`と出現順で一意にする。
   表示名（`MAX(x.v)`）を使うと同じ文に同じ形のサブクエリが2つあるとき列名が衝突する。
 - 内側に`GROUP BY` / `HAVING` / `LIMIT` / `OFFSET` / `DISTINCT` / 集合演算があると書き換えない
   （グループが複数になり得る・評価位置が変わる）。
 - 集約結果の型は分かる範囲で埋める。
   型が無いと相関キーの等値がハッシュ結合のキーにならず、入れ子ループに落ちる（正しいが遅い）。
-- 正の`IN`だけをセミ結合にする。
-  **`NOT IN`は内側にNULLがあると不一致が`FALSE`ではなく`UNKNOWN`**になるため、アンチ結合へは置き換えない。
+- 正の`IN`はセミ結合にする。
+- `NOT IN`は内側にNULLがあると不一致が`FALSE`ではなく`UNKNOWN`になる。
+  単純なアンチ結合では意味が変わるので、`ON`に
+  `左辺 IS NULL OR 内側列 IS NULL OR 左辺 = 内側列`を足したNULL-awareアンチ結合にする。
+  - 「左辺がNULLのときは、内側の集合が空なら`TRUE`（残す）」を忘れない。
+    アンチ結合は「ONがTRUEになる内側行が無い」ときに行を残すので、
+    左辺NULLをONへ入れると集合が空のときだけ残る。
+  - 内側の相関がNULLのときは内側WHEREが`UNKNOWN`になって集合が空になる。
+    ハッシュ結合がNULLキーを一致させない性質とそのまま揃う。
+- 相関が等値でない`NOT IN`は入れ子ループのアンチ結合になる（正しいが O(N×M)）。
 
 回帰は`SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き換えられる` /
-`SqlReference: 正の相関 IN はセミ結合へ書き換えられ NOT IN はそのまま`。
+`SqlReference: 正の相関 IN はセミ結合へ、NOT IN は NULL-aware アンチ結合へ書き換えられる` /
+`SqlReference: 相関 NOT IN は NULL-aware アンチ結合へ書き換えられる`。
 
 ### 3.8 FROMなしのSELECT
 

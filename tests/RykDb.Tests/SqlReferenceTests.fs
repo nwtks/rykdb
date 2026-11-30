@@ -4299,9 +4299,20 @@ let ``SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き�
         let maxSql =
             "SELECT d.name, (SELECT MAX(e.salary) FROM emp AS e WHERE e.dept = d.name) AS mx FROM dept AS d ORDER BY d.name"
 
+        // 生成列は `__corr<n>_key` / `__corr<n>_val`（内部名）で、派生テーブルの集約と結合する。
         let plan = planOf maxSql
         Assert.True(plan |> Array.exists (fun l -> l.Trim().StartsWith "Join(LEFT"), sprintf "plan: %A" plan)
+        Assert.True(plan |> Array.exists (fun l -> l.Contains "__corr0_key"), sprintf "plan: %A" plan)
+        Assert.True(plan |> Array.exists (fun l -> l.Contains "__corr0_val"), sprintf "plan: %A" plan)
+        Assert.True(plan |> Array.exists (fun l -> l.Trim() = "Derived"), sprintf "plan: %A" plan)
         Assert.True(plan |> Array.exists (fun l -> l.Contains "Aggregate"), sprintf "plan: %A" plan)
+
+        // 2 つ目のスカラーは別名（__corr1_*）になる。
+        let multiPlan =
+            planOf
+                "SELECT d.name, (SELECT MAX(e.salary) FROM emp AS e WHERE e.dept = d.name) AS mx, (SELECT COUNT(*) FROM emp AS e WHERE e.dept = d.name) AS c FROM dept AS d"
+
+        Assert.True(multiPlan |> Array.exists (fun l -> l.Contains "__corr1_val"), sprintf "plan: %A" multiPlan)
 
         let _, rows = ok (execSql db4 maxSql)
         Assert.Equal<int64>(20L, asInt rows.Rows.[0].[1])
@@ -4354,7 +4365,168 @@ let ``SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き�
         Assert.Equal<int64>(3L, asInt havingRows.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: 正の相関 IN はセミ結合へ書き換えられ NOT IN はそのまま`` () =
+let ``SqlReference: 相関 NOT IN は NULL-aware アンチ結合へ書き換えられる`` () =
+    withSession "correlated-not-in" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, dept TEXT)"
+        let db2 = exec db1 "INSERT INTO emp VALUES (1,'a'),(2,'a'),(3,'b'),(4,NULL),(5,'z')"
+
+        let planOf sql =
+            let _, r = ok (execSql db2 ("EXPLAIN " + sql))
+            r.Rows |> Array.map (fun row -> asText row.[0])
+
+        let ids sql =
+            let _, rows = ok (execSql db2 (sql + " ORDER BY id"))
+            rows.Rows |> Array.map (fun r -> asInt r.[0])
+
+        // 相関 NOT IN はアンチ結合になり、NULL の三値論理を保つ。
+        let notInSql =
+            "SELECT id FROM emp AS e WHERE e.dept NOT IN (SELECT x.dept FROM emp AS x WHERE x.id < e.id)"
+
+        let plan = planOf notInSql
+        Assert.True(plan |> Array.exists (fun l -> l.Trim().StartsWith "AntiJoin"), sprintf "plan: %A" plan)
+        // e=1 は空集合で TRUE、e=2 は一致で FALSE、e=3 は NULL を含まない不一致で TRUE、
+        // e=4（左が NULL）と e=5（内側に NULL を含む）は UNKNOWN で落ちる。
+        Assert.Equal<int64 array>([| 1L; 3L |], ids notInSql)
+
+        // 内側が空になる外側行は、左が NULL でも TRUE（`NULL NOT IN (空集合)`）。
+        Assert.Equal<int64 array>(
+            [| 5L |],
+            ids "SELECT id FROM emp AS e WHERE e.dept NOT IN (SELECT x.dept FROM emp AS x WHERE x.id > e.id)"
+        )
+
+        // 内側から NULL を除けば、左が NULL の行だけが落ちる。
+        Assert.Equal<int64 array>(
+            [| 3L; 5L |],
+            ids
+                "SELECT id FROM emp AS e WHERE e.dept NOT IN (SELECT x.dept FROM emp AS x WHERE x.id <> e.id AND x.dept IS NOT NULL)"
+        )
+
+        // `NOT (x IN (...))` も `x NOT IN (...)` と同じアンチ結合になる。
+        Assert.Equal<int64 array>(
+            [| 1L; 3L |],
+            ids "SELECT id FROM emp AS e WHERE NOT (e.dept IN (SELECT x.dept FROM emp AS x WHERE x.id < e.id))"
+        )
+
+        // 相関が等値でない形もアンチ結合（入れ子ループ）で意味が同じ。
+        Assert.Equal<int64 array>(
+            [| 2L; 5L |],
+            ids
+                "SELECT id FROM emp AS e WHERE e.dept NOT IN (SELECT x.dept FROM emp AS x WHERE x.id > e.id AND x.id < e.id + 2)"
+        ))
+
+[<Fact>]
+let ``SqlReference: decorrelation の有無で相関サブクエリの結果が一致する`` () =
+    let queries =
+        [
+            // EXISTS / NOT EXISTS（内側が空・全 NULL・複合キー）
+            "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM e AS x WHERE x.k = o.k) ORDER BY id"
+            "SELECT id FROM t AS o WHERE NOT EXISTS (SELECT 1 FROM n AS x WHERE x.k = o.k) ORDER BY id"
+            "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM c AS x WHERE x.k1 = o.k1 AND x.k2 = o.k2) ORDER BY id"
+            "SELECT id FROM t AS o WHERE NOT EXISTS (SELECT 1 FROM c AS x WHERE x.k1 = o.k1) ORDER BY id"
+            // 型違い（INTEGER と DECIMAL）の等値
+            "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM d AS x WHERE x.v = o.v) ORDER BY id"
+            // スカラー集約（空グループの NULL / COUNT の 0）
+            "SELECT id, (SELECT MAX(x.v) FROM c AS x WHERE x.k1 = o.k1) AS mx FROM t AS o ORDER BY id"
+            "SELECT id, (SELECT COUNT(*) FROM c AS x WHERE x.k1 = o.k1) AS c FROM t AS o ORDER BY id"
+            "SELECT id, (SELECT SUM(x.v) FROM c AS x WHERE x.k1 = o.k1) AS s FROM t AS o ORDER BY id"
+            // 正の IN と NOT IN
+            "SELECT id FROM t AS o WHERE o.k IN (SELECT x.k FROM c AS x WHERE x.k1 = o.k1) ORDER BY id"
+            "SELECT id FROM t AS o WHERE o.k NOT IN (SELECT x.k FROM c AS x WHERE x.k1 = o.k1) ORDER BY id"
+            "SELECT id FROM t AS o WHERE o.k NOT IN (SELECT x.k FROM c AS x WHERE x.k1 = o.k1 AND x.k IS NOT NULL) ORDER BY id"
+            // WHERE / ORDER BY の中のスカラー
+            "SELECT id FROM t AS o WHERE (SELECT MAX(x.v) FROM c AS x WHERE x.k1 = o.k1) > 15 ORDER BY id"
+            "SELECT id FROM t AS o ORDER BY (SELECT COUNT(*) FROM c AS x WHERE x.k1 = o.k1), id"
+        ]
+
+    withDbHost "decorrelation-diff" (fun host owner ->
+        let onSession = Session.Create(host, SessionOptions.Default, false)
+
+        let offSession =
+            Session.Create(
+                host,
+                { SessionOptions.Default with
+                    Decorrelate = false
+                },
+                false
+            )
+
+        try
+            let seed =
+                [
+                    "CREATE TABLE t (id INTEGER PRIMARY KEY, k INTEGER, k1 INTEGER, k2 TEXT, v INTEGER)"
+                    "INSERT INTO t VALUES (1,1,1,'a',10),(2,2,1,'b',20),(3,NULL,2,'a',30),(4,4,3,'c',NULL),(5,5,9,'z',50)"
+                    "CREATE TABLE e (id INTEGER PRIMARY KEY, k INTEGER)"
+                    "CREATE TABLE n (id INTEGER PRIMARY KEY, k INTEGER)"
+                    "INSERT INTO n VALUES (1,NULL),(2,NULL)"
+                    "CREATE TABLE c (id INTEGER PRIMARY KEY, k1 INTEGER, k2 TEXT, k INTEGER, v INTEGER)"
+                    "INSERT INTO c VALUES (1,1,'a',1,15),(2,1,'a',NULL,25),(3,2,'b',2,NULL),(4,2,'b',4,35)"
+                    "CREATE TABLE d (id INTEGER PRIMARY KEY, v DECIMAL)"
+                    "INSERT INTO d VALUES (1, CAST(10 AS DECIMAL)),(2, CAST(20 AS DECIMAL)),(3, CAST(NULL AS DECIMAL))"
+                    "CREATE INDEX ix_c_k1 ON c (k1)"
+                    "CREATE INDEX ix_c_v ON c (v)"
+                ]
+
+            for sql in seed do
+                ok (onSession.Execute sql) |> ignore
+
+            let rowsOf (s: Session) (sql: string) =
+                (ok (s.Execute sql)).Rows
+                |> Array.map (fun row -> SqlLiteral.toSqlLiteral row.[0])
+
+            // 行を丸ごと比べる（列数・順序も含む）。
+            let shapeOf (s: Session) (sql: string) =
+                let r = ok (s.Execute sql)
+
+                Array.append [| sprintf "cols=%d" r.Columns.Length |] r.Columns
+                |> Array.append [| r.Rows.Length |> sprintf "rows=%d" |]
+
+            let textOf (s: Session) (sql: string) =
+                let r = ok (s.Execute sql)
+
+                [|
+                    yield "cols=" + String.concat "," r.Columns
+                    yield "rows=" + string r.Rows.Length
+                    for row in r.Rows do
+                        yield row |> Array.map SqlLiteral.toSqlLiteral |> String.concat ","
+                |]
+
+            // どちらのセッションも同じデータを見ていることを確かめる
+            // （両方 0 行で一致しても意味がない）。
+            Assert.Equal<string array>([| "cols=COUNT(*)"; "rows=1"; "5" |], textOf onSession "SELECT COUNT(*) FROM t")
+
+            Assert.Equal<string array>(
+                textOf onSession "SELECT COUNT(*) FROM t",
+                textOf offSession "SELECT COUNT(*) FROM t"
+            )
+
+            for sql in queries do
+                Assert.Equal<string array>(textOf onSession sql, textOf offSession sql)
+                ignore (shapeOf onSession sql)
+                ignore (rowsOf offSession sql)
+
+            // 索引の有無でも結果は変わらない（同じ文を索引なしの別スキーマで比べる）。
+            ok (
+                onSession.Execute "CREATE TABLE c2 (id INTEGER PRIMARY KEY, k1 INTEGER, k2 TEXT, k INTEGER, v INTEGER)"
+            )
+            |> ignore
+
+            ok (onSession.Execute "INSERT INTO c2 SELECT id, k1, k2, k, v FROM c") |> ignore
+
+            Assert.Equal<string array>(
+                textOf
+                    onSession
+                    "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM c AS x WHERE x.k1 = o.k1) ORDER BY id",
+                textOf
+                    onSession
+                    "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM c2 AS x WHERE x.k1 = o.k1) ORDER BY id"
+            )
+        finally
+            offSession.Close() |> ignore
+            onSession.Close() |> ignore
+            owner |> ignore)
+
+[<Fact>]
+let ``SqlReference: 正の相関 IN はセミ結合へ、NOT IN は NULL-aware アンチ結合へ書き換えられる`` () =
     withSession "in-semi-join" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, dept TEXT, salary INTEGER)"
@@ -4374,12 +4546,13 @@ let ``SqlReference: 正の相関 IN はセミ結合へ書き換えられ NOT IN 
         let _, rows = ok (execSql db2 (inSql + " ORDER BY id"))
         Assert.Equal<int64 array>([| 1L |], rows.Rows |> Array.map (fun r -> asInt r.[0]))
 
-        // NOT IN は Apply のまま（EXPLAIN に SemiJoin が出ない）
+        // NOT IN は SemiJoin ではなく NULL-aware な AntiJoin になる
         let notInSql =
             "SELECT COUNT(*) FROM emp AS e WHERE e.dept NOT IN (SELECT x.dept FROM emp AS x WHERE x.salary > e.salary)"
 
         let notInPlan = planOf notInSql
         Assert.False(notInPlan |> Array.exists (fun l -> l.Contains "SemiJoin"), sprintf "plan: %A" notInPlan)
+        Assert.True(notInPlan |> Array.exists (fun l -> l.Contains "AntiJoin"), sprintf "plan: %A" notInPlan)
 
         let _, cnt = ok (execSql db2 notInSql)
         Assert.Equal<int64>(2L, asInt cnt.Rows.[0].[0])

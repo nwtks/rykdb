@@ -317,7 +317,8 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
   （`SessionOptions.Decorrelate`の有効/無効の A/B）
 - 相関サブクエリ（`CorrelatedBenchmarks`）:
   `ExistsSemiJoin`、`NotExistsAntiJoin`、`ScalarMaxJoin`、`InSemiJoin`、
-  `ExistsApply`、`ScalarMaxApply`
+  `NotInAntiJoin`、`NotInNestedAntiJoin`、`ExistsApply`、`ScalarMaxApply`、
+  `NotInApply`、`NotInNestedApply`
   （セミ/アンチ結合・集約の decorrelation と Apply の A/B）
 - 結合順と統計:
   `Join4TablesSparse` / `Dense`、

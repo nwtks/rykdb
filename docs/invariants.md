@@ -1185,11 +1185,17 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済
 - `COUNT`は`COALESCE(結果, 0)`、`SUM`/`AVG`/`MIN`/`MAX`は`NULL`のまま。
 - 生成列名は出現順（`__corr<n>_key` / `__corr<n>_val`）で一意にする。
 - 正の相関`IN`は投影1列と左辺の等値・内側WHEREを`ON`にしたセミ結合へ置き換える。
-  `NOT IN`は置き換えない（内側NULLで不一致が`UNKNOWN`になるため）。
+- 相関`NOT IN`はNULL-awareアンチ結合へ置き換える。
+  `ON`は`内側WHERE AND (左辺 IS NULL OR 内側列 IS NULL OR 左辺 = 内側列)`。
+  アンチ結合が「ONがTRUEになる内側行が無い」行を残すので、
+  集合が空なら左辺NULLでも`TRUE`、左辺NULLで集合が空でなければ`UNKNOWN`、
+  集合にNULLがあり不一致なら`UNKNOWN`、NULLを含まず不一致なら`TRUE`になる。
 - 回帰: `SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる` /
   `SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す` /
   `SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き換えられる` /
-  `SqlReference: 正の相関 IN はセミ結合へ書き換えられ NOT IN はそのまま` /
+  `SqlReference: 正の相関 IN はセミ結合へ、NOT IN は NULL-aware アンチ結合へ書き換えられる` /
+  `SqlReference: 相関 NOT IN は NULL-aware アンチ結合へ書き換えられる` /
+  `SqlReference: decorrelation の有無で相関サブクエリの結果が一致する` /
   `SqlReference: 相関サブクエリ`（既存の意味論） /
   `SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`。
 

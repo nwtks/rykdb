@@ -61,11 +61,20 @@ type CorrelatedBenchmarks() =
     let inSql =
         "SELECT COUNT(*) FROM ct AS o WHERE o.v IN (SELECT x.v FROM ct AS x WHERE x.id <> o.id)"
 
+    /// 相関 NOT IN（非等値の相関 → 入れ子ループの NULL-aware アンチ結合）。
+    let notInNestedSql =
+        "SELECT COUNT(*) FROM ck AS o WHERE o.v NOT IN (SELECT x.v FROM ck AS x WHERE x.id <> o.id)"
+
+    /// 相関 NOT IN（等値の相関 → ハッシュの NULL-aware アンチ結合）。
+    let notInSql =
+        "SELECT COUNT(*) FROM ck AS o WHERE o.v NOT IN (SELECT x.v FROM ck AS x WHERE x.k = o.k)"
+
     member private _.Exec(sql: string) =
         session.Execute sql |> CheckCorr.ok |> ignore
 
     member private this.Seed() =
         this.Exec "CREATE TABLE ct (id INTEGER PRIMARY KEY, v INTEGER)"
+        this.Exec "CREATE TABLE ck (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
 
         for block in 0..4 do
             let start = block * 100
@@ -76,6 +85,12 @@ type CorrelatedBenchmarks() =
                 [ for i in start..stop -> sprintf "(%d, %d)" i (i % 50) ] |> String.concat ", "
 
             this.Exec(sprintf "INSERT INTO ct VALUES %s" values)
+
+            let ckValues =
+                [ for i in start..stop -> sprintf "(%d, %d, %d)" i (i % 50) (i % 50) ]
+                |> String.concat ", "
+
+            this.Exec(sprintf "INSERT INTO ck VALUES %s" ckValues)
             this.Exec "COMMIT"
 
     [<GlobalSetup>]
@@ -101,6 +116,10 @@ type CorrelatedBenchmarks() =
         |> CheckCorr.ok
         |> ignore
 
+        offSession.Execute "CREATE TABLE ck (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
+        |> CheckCorr.ok
+        |> ignore
+
         for block in 0..4 do
             let start = block * 100
             let stop = start + 99
@@ -110,6 +129,14 @@ type CorrelatedBenchmarks() =
                 [ for i in start..stop -> sprintf "(%d, %d)" i (i % 50) ] |> String.concat ", "
 
             offSession.Execute(sprintf "INSERT INTO ct VALUES %s" values)
+            |> CheckCorr.ok
+            |> ignore
+
+            let ckValues =
+                [ for i in start..stop -> sprintf "(%d, %d, %d)" i (i % 50) (i % 50) ]
+                |> String.concat ", "
+
+            offSession.Execute(sprintf "INSERT INTO ck VALUES %s" ckValues)
             |> CheckCorr.ok
             |> ignore
 
@@ -123,7 +150,15 @@ type CorrelatedBenchmarks() =
             | [| [| SqlValue.Int n |] |] -> n
             | _ -> failwithf "COUNT(*) が想定外の形です: %s" sql
 
-        for sql in [ existsMultiKeySql; notExistsSql; scalarMaxSql; inSql ] do
+        for sql in
+            [
+                existsMultiKeySql
+                notExistsSql
+                scalarMaxSql
+                inSql
+                notInSql
+                notInNestedSql
+            ] do
             if countWith session sql <> countWith offSession sql then
                 failwithf "相関サブクエリの A/B で件数が一致しません: %s" sql
 
@@ -164,6 +199,16 @@ type CorrelatedBenchmarks() =
     member _.InSemiJoin() =
         session.Execute inSql |> CheckCorr.ok |> ignore
 
+    /// 相関 NOT IN（等値相関 → ハッシュの NULL-aware アンチ結合）。
+    [<Benchmark>]
+    member _.NotInAntiJoin() =
+        session.Execute notInSql |> CheckCorr.ok |> ignore
+
+    /// 相関 NOT IN（非等値相関 → 入れ子ループの NULL-aware アンチ結合）。
+    [<Benchmark>]
+    member _.NotInNestedAntiJoin() =
+        session.Execute notInNestedSql |> CheckCorr.ok |> ignore
+
     /// 同じ EXISTS を decorrelation なし（Apply）で実行する。
     [<Benchmark>]
     member _.ExistsApply() =
@@ -173,3 +218,13 @@ type CorrelatedBenchmarks() =
     [<Benchmark>]
     member _.ScalarMaxApply() =
         offSession.Execute scalarMaxSql |> CheckCorr.ok |> ignore
+
+    /// 同じ NOT IN を decorrelation なし（Apply）で実行する。
+    [<Benchmark>]
+    member _.NotInApply() =
+        offSession.Execute notInSql |> CheckCorr.ok |> ignore
+
+    /// 同じ非等値 NOT IN を decorrelation なし（Apply）で実行する。
+    [<Benchmark>]
+    member _.NotInNestedApply() =
+        offSession.Execute notInNestedSql |> CheckCorr.ok |> ignore

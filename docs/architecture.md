@@ -931,7 +931,18 @@ NULLキーは一致しない（ハッシュ結合のキーから外す）ので�
 正の相関`IN`（`x IN (SELECT ...)`）は、内側の投影1列と左辺の等値、
 内側のWHEREをセミ結合の`ON`にして置き換える（`Plan.Decorrelate.semiInSourceOf`）。
 `WHERE`では`UNKNOWN`と`FALSE`の区別が不要なので、セミ結合で意味が保たれる。
-`NOT IN`は内側のNULLで結果が`UNKNOWN`になるため対象外（Applyに残す）。
+
+相関`NOT IN`はNULL-awareなアンチ結合へ置き換える（`Plan.Decorrelate.antiInSourceOf`）。
+`ON`は`内側WHERE AND (左辺 IS NULL OR 内側列 IS NULL OR 左辺 = 内側列)`。
+アンチ結合は「`ON`がTRUEになる内側行が1つも無い」行を残すので、
+集合が空なら左辺がNULLでも`TRUE`、左辺NULLで集合が空でなければ`UNKNOWN`、
+内側にNULLがあり不一致なら`UNKNOWN`、NULLを含まず不一致なら`TRUE`になる。
+相関が等値ならアンチ結合のハッシュキーになり、非等値なら入れ子ループになる。
+
+`decorrelation`の有無で結果が変わらないことは、
+同一ホストの2セッション（`Decorrelate = true/false`）を使った差分テストで固定する
+（`SqlReference: decorrelation の有無で相関サブクエリの結果が一致する`）。
+内側が空・全NULL・複合キー・型違い（INTEGER と DECIMAL）・索引あり/なしを含む。
 
 相関サブクエリが集合演算の枝を持つときは、外側参照を枝ごとの入力スキーマで判定する
 （`Plan.branchSchemasOf`）。

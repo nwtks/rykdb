@@ -219,6 +219,72 @@ module internal Decorrelate =
             | _ -> None
         | _ -> None
 
+    /// 相関 NOT IN のメタデータから、NULL-aware アンチ結合の (述語, 右の計画) を作る。
+    /// <remarks>
+    /// 外側行 t・左辺 v・内側の集合 S = { u.x : 内側 WHERE(t) } に対して、
+    /// `v NOT IN S` が TRUE（行を残す）になるのは
+    /// 「t は NULL ではなく、S が空」または「t は NULL ではなく、S に NULL が無く、v が S に無い」とき。
+    /// アンチ結合は「ON が TRUE になる内側行が 1 つも無い」ときに行を残すので、
+    /// ON を `内側 WHERE AND (v IS NULL OR u.x IS NULL OR v = u.x)` にすると意味が一致する。
+    ///   * v が NULL で S が空でない → 先頭の内側行で ON が TRUE になり落ちる（UNKNOWN）。
+    ///   * S に NULL がある → その行で ON が TRUE になり落ちる（UNKNOWN または FALSE）。
+    ///   * v が S にある → 一致で落ちる（FALSE）。
+    /// 内側の相関が NULL のときは内側 WHERE が UNKNOWN になり S が空になるので、
+    /// ハッシュ結合が NULL キーを一致させない性質とそのまま揃う。
+    /// </remarks>
+    let private antiInSourceOf (ctx: ExecContext) (leftSchema: Schema) (negated: bool) (id: string) =
+        match ctx.CorrelatedPlans.TryGetValue id with
+        | false, _ -> None
+        | true, (:? CorrelatedPlanInfo as info) ->
+            match info.Kind, info.Depths, info.Left with
+            | CorrelatedKind.InSubquery n, [ 1 ], Some leftExpr when n = negated ->
+                let plan = info.Plan
+
+                match peelNode [] plan.Tree with
+                | Some(whereOpt, child, [ innerExpr ]) ->
+                    let childSchema = Optimizer.outputOfTree plan.Context plan.Input child
+
+                    let whereConjuncts =
+                        match whereOpt with
+                        | None -> []
+                        | Some w -> Predicate.splitConjuncts w
+
+                    let nullAware =
+                        Expr.Binary(
+                            BinaryOp.Or,
+                            Expr.Binary(BinaryOp.Or, Expr.IsNull(leftExpr, false), Expr.IsNull(innerExpr, false)),
+                            Expr.Binary(BinaryOp.Eq, leftExpr, innerExpr)
+                        )
+
+                    let on = Predicate.joinConjuncts (whereConjuncts @ [ nullAware ])
+                    let whereHasSubquery = whereConjuncts |> List.exists Expr.hasAnySubquery
+
+                    if Expr.hasAnySubquery innerExpr then
+                        None
+                    elif whereHasSubquery then
+                        None
+                    elif not (treeResolvable childSchema child) then
+                        None
+                    elif not (exprResolvable childSchema innerExpr) then
+                        None
+                    elif not (exprResolvable leftSchema leftExpr) then
+                        None
+                    else
+                        match on with
+                        | Some on when exprResolvable (Schema.concat leftSchema childSchema) on ->
+                            let right =
+                                { plan with
+                                    Tree = child
+                                    Output = childSchema
+                                    Header = childSchema
+                                }
+
+                            Some(on, right)
+                        | _ -> None
+                | _ -> None
+            | _ -> None
+        | _ -> None
+
     /// 集約結果の型（分かる範囲で）。結合キーの型判定に使う。
     let private aggregateResultType (argType: DataType option) =
         function
@@ -425,18 +491,24 @@ module internal Decorrelate =
             Some(tree', List.map (replaceScalarExprs ids sources') exprs)
 
     /// 述語の conjunct 1つをセミ/アンチ結合へ置き換える候補に変換する。
+    /// 相関サブクエリは種類をメタデータで見分ける（式の形だけでは区別できない）。
     let private conjunctJoin (ctx: ExecContext) (leftSchema: Schema) =
         function
         | Expr.CorrelatedSubquery info ->
             match semiExistsSourceOf ctx leftSchema info.Id with
             | Some(on, right) -> Some(false, on, right)
             | None ->
-                semiInSourceOf ctx leftSchema info.Id
-                |> Option.map (fun (on, right) -> false, on, right)
+                match semiInSourceOf ctx leftSchema info.Id with
+                | Some(on, right) -> Some(false, on, right)
+                | None ->
+                    antiInSourceOf ctx leftSchema true info.Id
+                    |> Option.map (fun (on, right) -> true, on, right)
         | Expr.Unary(UnaryOp.Not, Expr.CorrelatedSubquery info) ->
             match semiExistsSourceOf ctx leftSchema info.Id with
             | Some(on, right) -> Some(true, on, right)
-            | None -> None
+            | None ->
+                antiInSourceOf ctx leftSchema false info.Id
+                |> Option.map (fun (on, right) -> true, on, right)
         | _ -> None
 
     [<TailCall>]
