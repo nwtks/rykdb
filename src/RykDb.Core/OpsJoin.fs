@@ -636,7 +636,7 @@ module internal OpsJoin =
                 if hasNullKey lrow leftKeys then
                     semiHashResult isAnti leftKeys table resolve residual false lrow lnext
                 else
-                    match encodeKey lrow leftKeys with
+                    match encodeNormalizedKey lrow leftKeys with
                     | Error e -> OpStep.OpError e
                     | Ok key ->
                         match table.TryGetValue key with
@@ -687,7 +687,7 @@ module internal OpsJoin =
             Spill.spool budget right
             >>= function
                 | Spill.RowSpool.Memory rightRows ->
-                    semiHashBuild encodeKey rightRows rightKeys
+                    semiHashBuild encodeNormalizedKey rightRows rightKeys
                     |> Result.map (fun table ->
                         let resolve =
                             Eval.prepare (Schema.concat leftSchema rightSchema) (residualExprs residual)
@@ -1329,7 +1329,7 @@ module internal OpsJoin =
                         markHashRows leftKeys table resolve residual keyOn nullKey lnext
                     )
                 else
-                    match encodeKey lrow leftKeys with
+                    match encodeNormalizedKey lrow leftKeys with
                     | Error e -> OpStep.OpError e
                     | Ok key ->
                         match table.TryGetValue key with
@@ -1379,7 +1379,7 @@ module internal OpsJoin =
             Spill.spool budget right
             >>= function
                 | Spill.RowSpool.Memory rightRows ->
-                    semiHashBuild encodeKey rightRows rightKeys
+                    semiHashBuild encodeNormalizedKey rightRows rightKeys
                     |> Result.map (fun table ->
                         let resolve =
                             Eval.prepare (Schema.concat leftSchema rightSchema) (residualExprs residual)

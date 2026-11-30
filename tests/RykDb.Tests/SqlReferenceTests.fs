@@ -4828,6 +4828,74 @@ let ``SqlReference: 型が違う IN マーカーもキーで引く`` () =
         Assert.Equal<string array>([| "NULL"; "TRUE"; "FALSE"; "NULL"; "FALSE" |], markers inSql))
 
 [<Fact>]
+let ``SqlReference: 型が違う相関 IN はセミ結合でハッシュになる`` () =
+    withSession "semi-mixed-types" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE o (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE TABLE d (id INTEGER PRIMARY KEY, k INTEGER, v DECIMAL)"
+        let db3 = exec db2 "INSERT INTO o VALUES (0,9),(1,10),(2,20),(3,30),(4,40)"
+
+        let db4 =
+            exec
+                db3
+                "INSERT INTO d VALUES (1,10,CAST(100 AS DECIMAL)),(2,5,CAST(10 AS DECIMAL)),(3,2,NULL),(4,0,CAST(200 AS DECIMAL))"
+
+        let sql =
+            "SELECT o.id FROM o WHERE o.v IN (SELECT d.v FROM d WHERE d.k <> o.id) ORDER BY o.id"
+
+        let _, plan = ok (execSql db4 ("EXPLAIN " + sql))
+        let planText = plan.Rows |> Array.map (fun row -> asText row.[0])
+        // 相関は非等値で、キーの型は INTEGER と DECIMAL。
+        // 同型でなくても正規化キーでハッシュ結合にする。
+        Assert.True(planText |> Array.exists (fun l -> l.Contains "SemiJoin(HashJoin"), sprintf "plan: %A" planText)
+
+        let _, rows = ok (execSql db4 sql)
+        Assert.Equal<int64 array>([| 1L |], rows.Rows |> Array.map (fun row -> asInt row.[0])))
+
+[<Fact>]
+let ``SqlReference: 統計がある相関セミ結合は索引で引く`` () =
+    withSession "semi-index-nested-loop" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE o (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE TABLE d (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
+        let db3 = exec db2 "INSERT INTO o VALUES (0,9),(1,10),(2,20),(3,30),(4,40)"
+        let db4 = exec db3 "INSERT INTO d VALUES (1,10,5),(2,10,0),(3,2,7),(4,30,1)"
+
+        let sql =
+            "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM d WHERE d.k = o.id AND d.id < o.v) ORDER BY o.id"
+
+        let planOf (s: Session) =
+            let _, r = ok (execSql s ("EXPLAIN " + sql))
+            r.Rows |> Array.map (fun row -> asText row.[0])
+
+        let idsOf (s: Session) =
+            let _, r = ok (execSql s sql)
+            r.Rows |> Array.map (fun row -> asInt row.[0])
+
+        // 索引が無ければ右を build するハッシュ結合。
+        Assert.True(
+            planOf db4 |> Array.exists (fun l -> l.Contains "SemiJoin(HashJoin"),
+            sprintf "plan: %A" (planOf db4)
+        )
+
+        Assert.Equal<int64 array>([| 2L |], idsOf db4)
+
+        let db5 = exec db4 "CREATE INDEX ix_d_k ON d (k)"
+        let db6 = exec db5 "ANALYZE"
+
+        // 索引と統計があれば、相関キーで 1行ずつ引く（右を build しない）。
+        Assert.True(
+            planOf db6
+            |> Array.exists (fun l -> l.Contains "SemiJoin(IndexNestedLoop(ix_d_k)"),
+            sprintf "plan: %A" (planOf db6)
+        )
+
+        let indexed = idsOf db6
+        Assert.Equal<int64 array>([| 2L |], indexed)
+
+        // 索引を落とすとハッシュへ戻り、結果は同じ。
+        let db7 = exec db6 "DROP INDEX ix_d_k"
+        Assert.Equal<int64 array>(indexed, idsOf db7))
+
+[<Fact>]
 let ``SqlReference: 退避した右を持つマーク結合も同じ結果を返す`` () =
     withTightMemory "mark-join-spill" (fun session ->
         ok (session.Execute "CREATE TABLE big (id INTEGER PRIMARY KEY, k INTEGER)")

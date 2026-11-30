@@ -976,7 +976,8 @@ module internal Analyzer =
                 }
 
     /// ON から同型の等値キーと残差を取り出す。
-    let private joinKeyPairs = joinKeyPairsWith false
+    let joinKeyPairs (leftSchema: Schema) (rightSchema: Schema) (on: Expr) =
+        joinKeyPairsWith false leftSchema rightSchema on
 
     /// ON から等値キーと残差を取り出す（型が違っても比較可能ならキーにする）。
     /// キーの等値は `keyNormalize` で判定する呼び出し側（マーク結合の `IN`）専用。
@@ -1177,13 +1178,11 @@ module internal Analyzer =
                     }
             | _ -> None)
 
-    /// 結合アルゴリズムを選ぶ。
-    /// - 等値キーなし: 入れ子ループ
-    /// - 左が小さい（上限 32行）かつ右を主キー / 索引の前置で引ける: インデックス入れ子ループ
-    ///   （右の `Filter` の述語と、走査が吸収した等値を residual として評価する）
-    /// - 両入力が結合キー順に走査できる: マージ結合
-    /// - それ以外の等値結合: ハッシュ結合
-    let chooseJoinAlgorithmWith
+    /// 結合アルゴリズムを選ぶ共通処理。
+    /// `mixed` が true なら型が違っても比較可能な等値キーを認め、ハッシュ結合だけにする
+    /// （索引キーは型タグ付きで符号化するので INL には使えない）。
+    let private chooseJoinAlgorithmCore
+        (mixed: bool)
         (statsOf: string -> TableStats option)
         (tableOf: string -> TableSchema option)
         (leftSchema: Schema)
@@ -1193,8 +1192,15 @@ module internal Analyzer =
         (rightTree: Logical)
         (on: Expr)
         =
-        match joinKeyPairs leftSchema rightSchema on with
+        let keyPairs =
+            if mixed then
+                joinKeyPairsComparable leftSchema rightSchema on
+            else
+                joinKeyPairs leftSchema rightSchema on
+
+        match keyPairs with
         | None -> JoinAlgorithm.NestedLoop, None, None
+        | Some keys when mixed -> JoinAlgorithm.HashJoin, Some keys, None
         | Some keys ->
             let lookup =
                 match scanOfRight rightTree, rightTable with
@@ -1213,6 +1219,39 @@ module internal Analyzer =
                 match joinMergeKeys tableOf leftTree rightTree leftSchema rightSchema keys with
                 | Some aligned -> JoinAlgorithm.MergeJoin, Some aligned, None
                 | None -> JoinAlgorithm.HashJoin, Some keys, None
+
+    /// 結合アルゴリズムを選ぶ。
+    /// - 等値キーなし: 入れ子ループ
+    /// - 左が小さい（上限 32行）かつ右を主キー / 索引の前置で引ける: インデックス入れ子ループ
+    ///   （右の `Filter` の述語と、走査が吸収した等値を residual として評価する）
+    /// - 両入力が結合キー順に走査できる: マージ結合
+    /// - それ以外の等値結合: ハッシュ結合
+    let chooseJoinAlgorithmWith = chooseJoinAlgorithmCore false
+
+    /// セミ/アンチ結合のアルゴリズムを選ぶ。
+    /// 型が違っても比較可能な等値ならキーにする（キーの等値は `keyNormalize` で判定する）。
+    let chooseSemiAntiAlgorithmWith = chooseJoinAlgorithmCore true
+
+    /// 右の部分木（`Filter` を重ねた `Scan`）を索引で引けるかを調べる。
+    /// 返り値は走査名・引く方法・左キー位置・右へ回す residual
+    /// （内側の `Filter` と、走査が吸収した等値）。
+    /// 索引キーは型タグ付きで符号化するので、型が違うキーは引けない（同型キーだけ渡す）。
+    let joinRightLookupFor
+        (statsOf: string -> TableStats option)
+        (tableOf: string -> TableSchema option)
+        (rightSchema: Schema)
+        (rightTree: Logical)
+        (keys: JoinKeys)
+        =
+        match scanOfRight rightTree with
+        | Some(rightName, method, rightPreds) ->
+            tableOf rightName
+            |> Option.bind (fun table ->
+                absorbedPredicates table rightName method
+                |> Option.bind (fun absorbed ->
+                    joinRightLookup statsOf rightName rightSchema table keys
+                    |> Option.map (fun (target, leftIndices) -> rightName, target, leftIndices, rightPreds @ absorbed)))
+        | None -> None
 
     /// テーブル名から列定義を引く関数を作る。
     let private colOf (tn: string) =

@@ -70,6 +70,18 @@ module internal Optimizer =
             BuildSide: HashBuildSide
         }
 
+    /// セミ/アンチ結合の実行方法（アルゴリズム・キー・索引引きの素材）。
+    type private SemiAntiPlan =
+        {
+            Algorithm: JoinAlgorithm
+            Keys: JoinKeys option
+            LeftKeyIndices: int array
+            RightName: string option
+            RightScan: Logical option
+            /// 右の内側の文脈（索引と別名の解決に使う）。
+            RightContext: ExecContext option
+        }
+
     /// セミ / アンチ結合の実行プラン。
     /// 出力スキーマは左のみ（右の行は出力しない）。
     type private SemiAntiFrame =
@@ -86,6 +98,12 @@ module internal Optimizer =
             Keys: JoinKeys option
             /// インデックス列順の左キー位置
             LeftKeyIndices: int array
+            /// 索引引きの対象（右の内側のテーブル名）。
+            RightName: string option
+            /// 索引引きで列マスクを引くための、右の内側の `Scan`。
+            RightScan: Logical option
+            /// 右の内側の文脈（索引と別名の解決に使う）。
+            RightContext: ExecContext option
         }
 
     /// マーク結合の実行プラン。
@@ -884,18 +902,17 @@ module internal Optimizer =
     /// 索引で右行を引き、必要なら非被覆列を fetch する。
     let private lookupIndexRows
         (ctx: ExecContext)
-        (frame: JoinFrame)
+        (rightName: string)
         (indexName: string)
         (scanMask: bool array)
         (fetchMask: bool array)
         (keyValues: SqlValue array)
         =
         result {
-            let! op =
-                ExecContext.byIndexMasked ctx frame.RightName indexName keyValues 0 scanMask
+            let! op = ExecContext.byIndexMasked ctx rightName indexName keyValues 0 scanMask
 
             if fetchMask |> Array.exists id then
-                return! ExecContext.fetchMissing ctx frame.RightName fetchMask op
+                return! ExecContext.fetchMissing ctx rightName fetchMask op
             else
                 return op
         }
@@ -906,6 +923,16 @@ module internal Optimizer =
         function
         | Logical.Scan _ as scan -> Some scan
         | Logical.Filter(_, child) -> rightScanOf child
+        | _ -> None
+
+    /// セミ/アンチ結合の右（派生テーブル）の内側の `Scan`。
+    /// 索引引きの列マスクは、内側の走査が要求するマスクから作る。
+    [<TailCall>]
+    let rec private innerScanOf =
+        function
+        | Logical.Scan _ as scan -> Some scan
+        | Logical.Filter(_, child) -> innerScanOf child
+        | Logical.Derived plan -> innerScanOf plan.Tree
         | _ -> None
 
     /// 索引検索の結果を左行と結合する。
@@ -971,14 +998,73 @@ module internal Optimizer =
                     let! scanMask, fetchMask =
                         ExecContext.indexAccessMasks ctx frame.RightName indexName rightMask
 
-                    return! joinWithLookup frame left keys (lookupIndexRows ctx frame indexName scanMask fetchMask)
+                    return!
+                        joinWithLookup
+                            frame
+                            left
+                            keys
+                            (lookupIndexRows ctx frame.RightName indexName scanMask fetchMask)
                 }
             | _ -> err (DbError.internalError "index nested loop ではありません")
 
     /// セミ/アンチ結合を実行する。
+    /// 索引引きで右へ要求する列マスク（走査のマスク + residual の参照列）。
+    let private semiRightMask (ctx: ExecContext) (frame: SemiAntiFrame) (keys: JoinKeys) =
+        let baseMask =
+            match frame.RightScan with
+            | Some scan ->
+                match ctx.ScanNeeds.TryGetValue(box scan) with
+                | true, mask -> mask
+                | _ -> Array.create frame.RightSchema.Columns.Length true
+            | None -> Array.create frame.RightSchema.Columns.Length true
+
+        let residualColumns =
+            match keys.Residual with
+            | None -> Set.empty
+            | Some p ->
+                Expr.columnRefs p
+                |> List.choose (fun c ->
+                    match Schema.resolve c frame.RightSchema with
+                    | Ok i -> Some i
+                    | Error _ -> None)
+                |> Set.ofList
+
+        Array.init frame.RightSchema.Columns.Length (fun i ->
+            (i < baseMask.Length && baseMask.[i]) || Set.contains i residualColumns)
+
     let private execSemiAntiJoin (ctx: ExecContext) (frame: SemiAntiFrame) (left: Op) (right: Op) =
-        match frame.Algorithm, frame.Keys with
-        | JoinAlgorithm.HashJoin, Some keys ->
+        let rightCtx = defaultArg frame.RightContext ctx
+
+        match frame.Algorithm, frame.Keys, frame.RightName with
+        | JoinAlgorithm.IndexNestedLoop JoinLookup.PrimaryKey, Some keys, Some rightName ->
+            let mask = semiRightMask ctx frame keys
+
+            let lookup keyValues =
+                ExecContext.byPrimaryKeyMasked rightCtx rightName keyValues mask
+
+            OpsJoin.semiJoinIndexed
+                frame.IsAnti
+                frame.LeftSchema
+                left
+                frame.LeftKeyIndices
+                frame.RightSchema
+                keys.Residual
+                lookup
+        | JoinAlgorithm.IndexNestedLoop(JoinLookup.Index indexName), Some keys, Some rightName ->
+            let mask = semiRightMask ctx frame keys
+
+            match ExecContext.indexAccessMasks rightCtx rightName indexName mask with
+            | Error e -> err e
+            | Ok(scanMask, fetchMask) ->
+                OpsJoin.semiJoinIndexed
+                    frame.IsAnti
+                    frame.LeftSchema
+                    left
+                    frame.LeftKeyIndices
+                    frame.RightSchema
+                    keys.Residual
+                    (lookupIndexRows rightCtx rightName indexName scanMask fetchMask)
+        | JoinAlgorithm.HashJoin, Some keys, _ ->
             OpsJoin.semiJoinHash
                 ctx.Budget
                 frame.IsAnti
@@ -1031,6 +1117,67 @@ module internal Optimizer =
                 frame.KeyOn
                 frame.NullKey
 
+    /// セミ/アンチ結合の実行方法（アルゴリズム・キー・索引引きの素材）。
+    let private semiAntiPlan
+        (ctx: ExecContext)
+        (leftSchema: Schema)
+        (rightSchema: Schema)
+        (left: Logical)
+        (right: Logical)
+        (on: Expr)
+        =
+        let stats = statsOfContext ctx
+        let tables = tableOf ctx
+
+        let algorithm, keys, leftKeyIndices =
+            Analyzer.chooseSemiAntiAlgorithmWith stats tables leftSchema rightSchema None left right on
+
+        let indexed =
+            match right, keys with
+            | Logical.Derived plan, Some _ ->
+                match Analyzer.joinKeyPairs leftSchema rightSchema on with
+                | Some strict ->
+                    let leftRows = Analyzer.estimateRowsWith stats left
+
+                    if leftRows > 32.0 then
+                        None
+                    else
+                        let innerStats = statsOfContext plan.Context
+                        let innerTable = tableOf plan.Context
+
+                        match Analyzer.joinRightLookupFor innerStats innerTable rightSchema plan.Tree strict with
+                        | Some(rightName, lookup, lefts, extra) ->
+                            let residual = Option.toList strict.Residual @ extra |> Predicate.joinConjuncts
+                            Some(plan.Context, rightName, lookup, lefts, strict, residual)
+                        | None -> None
+                | None -> None
+            | _ -> None
+
+        match indexed with
+        | Some(rightContext, rightName, lookup, lefts, strict, residual) ->
+            {
+                Algorithm = JoinAlgorithm.IndexNestedLoop lookup
+                Keys = Some { strict with Residual = residual }
+                LeftKeyIndices = lefts
+                RightName = Some rightName
+                RightScan = innerScanOf right
+                RightContext = Some rightContext
+            }
+        | None ->
+            let algorithm =
+                match algorithm with
+                | JoinAlgorithm.MergeJoin -> JoinAlgorithm.HashJoin
+                | other -> other
+
+            {
+                Algorithm = algorithm
+                Keys = keys
+                LeftKeyIndices = defaultArg leftKeyIndices [||]
+                RightName = None
+                RightScan = None
+                RightContext = None
+            }
+
     /// セミ/アンチ結合の実行フレームを組み立てる。
     /// 右は派生テーブル（decorrelation が作る）を想定し、マージ結合はハッシュ結合へ落とす。
     let private buildSemiAntiFrame
@@ -1046,16 +1193,7 @@ module internal Optimizer =
         =
         let leftSchema = outputOfMemo ctx inSchema memo left
         let rightSchema = outputOfMemo ctx inSchema memo right
-        let statsOf = statsOfContext ctx
-
-        let algorithm, keys, leftKeyIndices =
-            Analyzer.chooseJoinAlgorithmWith statsOf (tableOf ctx) leftSchema rightSchema None left right on
-
-        let algorithm =
-            match algorithm with
-            | JoinAlgorithm.MergeJoin -> JoinAlgorithm.HashJoin
-            | other -> other
-
+        let plan = semiAntiPlan ctx leftSchema rightSchema left right on
         let on = adaptCorrelated root (Schema.concat leftSchema rightSchema) on
 
         {
@@ -1065,9 +1203,12 @@ module internal Optimizer =
             Right = right
             LeftSchema = leftSchema
             RightSchema = rightSchema
-            Algorithm = algorithm
-            Keys = keys
-            LeftKeyIndices = defaultArg leftKeyIndices [||]
+            Algorithm = plan.Algorithm
+            Keys = plan.Keys
+            LeftKeyIndices = plan.LeftKeyIndices
+            RightName = plan.RightName
+            RightScan = plan.RightScan
+            RightContext = plan.RightContext
         },
         leftSchema
 
@@ -1730,15 +1871,7 @@ module internal Optimizer =
         =
         let leftSchema = outputOfMemo item.Context item.Schema memo left
         let rightSchema = outputOfMemo item.Context item.Schema memo right
-        let statsOf = statsOfContext item.Context
-
-        let algorithm, _, _ =
-            Analyzer.chooseJoinAlgorithmWith statsOf (tableOf item.Context) leftSchema rightSchema None left right on
-
-        let algorithm =
-            match algorithm with
-            | JoinAlgorithm.MergeJoin -> JoinAlgorithm.HashJoin
-            | other -> other
+        let plan = semiAntiPlan item.Context leftSchema rightSchema left right on
 
         let kindText =
             match item.Tree with
@@ -1746,7 +1879,7 @@ module internal Optimizer =
             | _ -> "SemiJoin"
 
         let text =
-            sprintf "%s(%s, on=%s)" kindText (explainAlgorithmText algorithm) (Expr.toDisplayString on)
+            sprintf "%s(%s, on=%s)" kindText (explainAlgorithmText plan.Algorithm) (Expr.toDisplayString on)
 
         text, [ explainChildOf item left leftSchema; explainChildOf item right rightSchema ]
 

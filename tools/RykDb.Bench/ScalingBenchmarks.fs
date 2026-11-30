@@ -106,6 +106,9 @@ type ScalingBenchmarks() =
         if this.Indexed then
             this.Exec "CREATE INDEX ix_si_k ON si (k)"
 
+        // 統計を入れておく（運用時の状態。結合アルゴリズムの選択が統計に依存する）。
+        this.Exec "ANALYZE"
+
         session.Close() |> CheckScale.ok |> ignore
         session <- Session.OpenWithSync(root, SessionOptions.Default) |> CheckScale.ok
 

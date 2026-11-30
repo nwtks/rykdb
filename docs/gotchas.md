@@ -210,8 +210,23 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Plan.Decorrelate.rew
 - 内側の木に外側参照が残る（後続 JOIN を参照する等）場合も置き換えない。
   従来どおり Apply が`NameError`を返す。
 
+現行の落とし穴：
+
+- キーの等値は`keyNormalize`で判定する。素の`KeyBuilder`は型タグを持つので、
+  `INTEGER 1`と`DECIMAL 1.0`をそのまま積むと静かに0行になる。
+- 索引引き（INL）は外側が32行以下のときだけ選ぶ。
+  1行ずつの lookup は固定費が大きく、外側1,000行×内側10,000行では
+  索引引き304ms / 204MBに対しハッシュ結合32ms / 35MBだった。
+  内側が巨大なときの逆転は未計測なので、条件を緩めるときは必ず実測する。
+- INL の別名・索引・統計は内側の文脈（`plan.Context`）で引く。
+  外側の文脈には内側の別名が無く、`tableOf`が`None`になって INL が選ばれない。
+- INL の右マスクには residual の参照列を足す（`d.id > o.v` の `d.id` など）。
+  足さないと`Unloaded`と比較することになる。
+
 回帰は`SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる` /
-`SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す`。
+`SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す` /
+`SqlReference: 型が違う相関 IN はセミ結合でハッシュになる` /
+`SqlReference: 統計がある相関セミ結合は索引で引く`。
 
 ### 3.7d スカラー相関集約と正の IN の decorrelation
 

@@ -1176,8 +1176,13 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済
 
 実行は、等値キーがあれば右をbuildするハッシュ結合、なければ入れ子ループ。
 ハッシュ表は`byte array`キーなので`HashIdentity.Structural`で作る（参照等価では一致しない）。
+キーの等値は`SqlValue.keyNormalize`で符号化する（`DISTINCT` / `ValueSet`と同じ。
+`INTEGER`と`DECIMAL`が混ざっても同じ値なら一致する）。
 右が作業メモリを超えて退避したときは、左ブロック（64行）×右ストリームの入れ子ループへ落とす。
 マージ結合はセミ/アンチ用の実行器を持たないのでハッシュ結合で代替する。
+外側の推定行数が32行以下で、右（派生テーブル）の内側を相関キーの索引で引けるときは
+インデックス入れ子ループにする（一致が1行見つかった時点で残りを読まない）。
+外側が32行を超えるときはハッシュ結合のまま（実測で索引引きの方が遅い）。
 
 スカラー相関集約（単一の集約呼び出しを投影し、`GROUP BY`・`HAVING`・`LIMIT`/`OFFSET`・
 `DISTINCT`・集合演算を持たず、相関が1つの等値だけの形）は、
@@ -1214,6 +1219,8 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済
   `SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き換えられる` /
   `SqlReference: 正の相関 IN はセミ結合へ、NOT IN は NULL-aware アンチ結合へ書き換えられる` /
   `SqlReference: 相関 NOT IN は NULL-aware アンチ結合へ書き換えられる` /
+  `SqlReference: 型が違う相関 IN はセミ結合でハッシュになる` /
+  `SqlReference: 統計がある相関セミ結合は索引で引く` /
   `SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク結合になる` /
   `SqlReference: 非等値相関の IN マーカーはキーで引く` /
   `SqlReference: 型が違う IN マーカーもキーで引く` /

@@ -764,6 +764,10 @@ SELECT id FROM t WHERE EXISTS (
   （`EXPLAIN`では`Join(LEFT, ...)` と `Aggregate` が出る）。
   一致するグループが無いとき、`COUNT`は`0`、`SUM`/`AVG`/`MIN`/`MAX`は`NULL`になる。
 - 正の相関`IN`はセミ結合として実行する。
+  キーの等値は`DISTINCT`と同じ正規化（`INTEGER 1`と`DECIMAL 1.0`は一致）で、
+  型が違ってもハッシュ結合になる。
+  外側の推定行数が32行以下で内側の相関キーに索引があれば、索引で1行ずつ引く
+  （`EXPLAIN`では`SemiJoin(IndexNestedLoop(ix_...), ...)`）。
 - 相関`NOT IN`はNULL-awareなアンチ結合として実行する。`ON`は
   `内側WHERE AND (左辺 IS NULL OR 内側列 IS NULL OR 左辺 = 内側列)`で、
   アンチ結合が「一致が1つも無い」行を残す性質で三値論理を再現する。
