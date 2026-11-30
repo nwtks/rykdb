@@ -757,6 +757,57 @@ module internal Decorrelate =
         else
             rewriteNode ctx input ret tree
 
+    /// 述語の連言のうち、相関 `EXISTS` / `IN` をセミ/アンチ結合へ置き換えられるものを返す。
+    /// DML の候補走査を絞るのに使う（`WHERE` は呼び出し側が必ず再評価する）。
+    let private candidateSources (ctx: ExecContext) (leftSchema: Schema) (pred: Expr) =
+        if not ctx.Decorrelate then
+            []
+        else
+            pred
+            |> Predicate.splitConjuncts
+            |> List.choose (fun c ->
+                conjunctJoin ctx leftSchema c
+                |> Option.map (fun (isAnti, on, right, _) -> isAnti, on, right))
+
+    let private resolvesToTarget (target: string) (plan: PlannedQuery) (refName: string) =
+        match ExecContext.schemaOf refName plan.Context with
+        | Ok schema -> Catalog.eqName schema.Name target
+        | Error _ -> true
+
+    [<TailCall>]
+    let rec private hasNested =
+        function
+        | [] -> false
+        | node :: rest ->
+            match node with
+            | Logical.Derived _
+            | Logical.SetOp _ -> true
+            | Logical.Filter(_, child)
+            | Logical.Project(_, child)
+            | Logical.Aggregate(_, _, child)
+            | Logical.Having(_, _, _, child)
+            | Logical.Distinct child
+            | Logical.Sort(_, child)
+            | Logical.Limit(_, _, child) -> hasNested (child :: rest)
+            | Logical.Join(_, _, _, left, right)
+            | Logical.SemiJoin(_, left, right)
+            | Logical.AntiJoin(_, left, right)
+            | Logical.MarkJoin(_, _, _, _, left, right) -> hasNested (left :: right :: rest)
+            | Logical.Scan _
+            | Logical.Values _ -> hasNested rest
+
+    /// 相関サブクエリの内側が対象テーブルを読むか。
+    /// 自己参照は文内の先行行の更新が見えるので、候補走査を絞ると意味が変わる。
+    /// 入れ子の派生テーブル・集合演算は名前の帰属が追いにくいので保守的に「読む」とみなす。
+    let private innerReadsTarget (target: string) (plan: PlannedQuery) =
+        hasNested [ plan.Tree ]
+        || plan.Input.Tables |> List.exists (resolvesToTarget target plan)
+
+    /// 絞り込みに使える素材だけを残す（対象テーブルを読む内側は除く）。
+    let candidateSourcesFor (ctx: ExecContext) (target: string) (leftSchema: Schema) (pred: Expr) =
+        candidateSources ctx leftSchema pred
+        |> List.filter (fun (_, _, right) -> not (innerReadsTarget target right))
+
 module internal Plan =
     /// 相関サブクエリの外側スコープ。
     /// 先頭が直近の外側（式を含むクエリの入力）で、後ろへ行くほど外側。

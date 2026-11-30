@@ -291,6 +291,27 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Plan.Decorrelate.rew
 `SqlReference: 退避した右を持つマーク結合も同じ結果を返す` /
 `OpsJoin: IN のキーで引くマーク結合は 3 値のマーカーを返す`。
 
+### 3.7f DML の候補絞り込み（相関 EXISTS / IN）
+
+`UPDATE` / `DELETE` の `WHERE` に相関 `EXISTS` / `IN` があると、
+`dmlCandidateScan` の Op をセミ/アンチ結合で包んで候補を絞る。
+
+- 自己参照は絞らない。
+  `UPDATE` / `DELETE` は候補を文の開始時点の状態で評価してから書き込むので現状は絞っても結果は変わらないが、
+  評価順（候補収集 → 適用）に依存しないよう保守的に外す。
+  内側の計画が対象テーブルを読むか（別名は `ExecContext.schemaOf` で実テーブル名に直す）で判定する。
+  入れ子の派生テーブル・集合演算は名前の帰属が追いにくいので保守的に「読む」とみなす。
+- 絞っても `WHERE` は必ず再評価する（INV-48）。
+  絞り込みは候補の十分条件にだけ使う。
+- `SET` 句の相関サブクエリは行ごとの評価のまま（絞り込みの対象外）。
+- 内側の計画は `Optimizer.exec right.Context right.Tree right.Input` で Op にする。
+  外側の文脈で `tableOf` を引くと別名が解決できない（セミ結合の INL と同じ罠）。
+- 効果の実測: 2000 行の `DELETE ... WHERE EXISTS` が 9.8 秒 → 6.1 秒（CLI・Debug）。
+
+回帰は `SqlReference: DML の相関サブクエリは decorrelation の有無で結果が変わらない`
+（同一データの 2 セッションで `Decorrelate` の有無を比較。自己参照・`SET` のスカラーも含む）/
+`SqlReference: DML は候補を集めてから適用するので文内の更新は見えない`。
+
 ### 3.8 FROMなしのSELECT
 
 `SELECT 1`は`Logical.Values [||]`、つまり1行0列を入力にする。

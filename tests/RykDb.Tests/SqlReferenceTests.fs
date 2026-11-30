@@ -4828,6 +4828,120 @@ let ``SqlReference: 型が違う IN マーカーもキーで引く`` () =
         Assert.Equal<string array>([| "NULL"; "TRUE"; "FALSE"; "NULL"; "FALSE" |], markers inSql))
 
 [<Fact>]
+let ``SqlReference: EXPLAIN は派生テーブルと集合演算の行数を内側の統計で見積る`` () =
+    withSession "derived-estimate" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
+        let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
+        let db3, _ = ok (execSql db2 "INSERT INTO a VALUES (1,1),(2,2),(3,3)")
+
+        let db4, _ =
+            ok (execSql db3 "INSERT INTO b VALUES (1,1),(2,2),(3,3),(4,4),(5,5),(6,6)")
+
+        let db5, _ = ok (execSql db4 "ANALYZE")
+
+        let planOf sql =
+            let _, r = ok (execSql db5 ("EXPLAIN " + sql))
+            r.Rows |> Array.map (fun row -> asText row.[0])
+
+        // 派生テーブルの行数は内側（別名の統計）で見積る。以前は `inf` だった。
+        let derived = planOf "SELECT q.id FROM (SELECT id FROM a) AS q"
+        Assert.True(derived |> Array.exists (fun l -> l.Contains "Derived rows=3"), sprintf "plan: %A" derived)
+
+        // 集合演算は枝の合計。
+        let unionPlan = planOf "SELECT COUNT(*) FROM a UNION ALL SELECT COUNT(*) FROM b"
+        Assert.True(unionPlan |> Array.exists (fun l -> l.Contains "UnionAll rows=2"), sprintf "plan: %A" unionPlan))
+
+[<Fact>]
+let ``SqlReference: DML は候補を集めてから適用するので文内の更新は見えない`` () =
+    // `UPDATE` / `DELETE` は候補行を文の開始時点の状態で評価してから書き込む。
+    // 自己参照のサブクエリも先行行の更新を見ない（候補絞り込みの前提）。
+    withSession "dml-self-reference" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1,5,0),(2,6,0)"
+
+        let _, r =
+            ok (
+                execSql
+                    db2
+                    "UPDATE t SET k = 6, v = 9 WHERE v = 0 AND EXISTS (SELECT 1 FROM t AS x WHERE x.k = 6 AND x.id <> t.id)"
+            )
+
+        Assert.Equal<int64>(1L, r.RowsAffected)
+
+        let _, rows = ok (execSql db2 "SELECT id, k, v FROM t ORDER BY id")
+        // id=1 は id=2 の k=6 に一致して更新される。
+        // id=2 の WHERE は文の開始時点で評価され、id=1 の更新後に見ることはない。
+        Assert.Equal<string array>(
+            [| "1,6,9"; "2,6,0" |],
+            rows.Rows
+            |> Array.map (fun row -> row |> Array.map SqlLiteral.toSqlLiteral |> String.concat ",")
+        ))
+
+[<Fact>]
+let ``SqlReference: DML の相関サブクエリは decorrelation の有無で結果が変わらない`` () =
+    // 候補走査をセミ/アンチ結合で絞っても、WHERE は行ごとに再評価される（INV-48）。
+    // 自己参照は文内の先行行の更新が見えるので絞らない。
+    let statements =
+        [
+            "DELETE FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.k)"
+            "UPDATE t SET v = 7 WHERE t.k IN (SELECT u.k FROM u)"
+            "UPDATE t SET v = 1 WHERE v = 0 AND EXISTS (SELECT 1 FROM t AS x WHERE x.k = t.k AND x.v = 1)"
+            "DELETE FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE u.k = t.k)"
+            "UPDATE t SET v = v + (SELECT MAX(u.k) FROM u WHERE u.k = t.k)"
+            "DELETE FROM t WHERE t.k IN (SELECT u.k FROM u) OR t.id = 5"
+        ]
+
+    let seed =
+        [
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
+            "CREATE TABLE u (id INTEGER PRIMARY KEY, k INTEGER)"
+            "INSERT INTO u VALUES (1,1),(2,3)"
+            "INSERT INTO t VALUES (1,1,1),(2,1,0),(3,2,0),(4,3,0),(5,NULL,0),(6,4,1)"
+        ]
+
+    let runOffline () =
+        let store = openStoreWith "" (memoryEngine ())
+
+        let session =
+            ok (Session.OpenWithStore("mem:" + System.Guid.NewGuid().ToString "N", SessionOptions.Default, store))
+
+        session
+
+    let sessionOn = runOffline ()
+
+    let sessionOff =
+        let store = openStoreWith "" (memoryEngine ())
+
+        ok (
+            Session.OpenWithStore(
+                "mem:" + System.Guid.NewGuid().ToString "N",
+                { SessionOptions.Default with
+                    Decorrelate = false
+                },
+                store
+            )
+        )
+
+    try
+        for sql in seed do
+            ok (sessionOn.Execute sql) |> ignore
+            ok (sessionOff.Execute sql) |> ignore
+
+        let state (s: Session) =
+            let r = ok (s.Execute "SELECT id, k, v FROM t ORDER BY id")
+
+            r.Rows
+            |> Array.map (fun row -> row |> Array.map SqlLiteral.toSqlLiteral |> String.concat ",")
+
+        for sql in statements do
+            ok (sessionOn.Execute sql) |> ignore
+            ok (sessionOff.Execute sql) |> ignore
+            Assert.Equal<string array>(state sessionOff, state sessionOn)
+    finally
+        ok (sessionOn.Close()) |> ignore
+        ok (sessionOff.Close()) |> ignore
+
+[<Fact>]
 let ``SqlReference: 型が違う相関 IN はセミ結合でハッシュになる`` () =
     withSession "semi-mixed-types" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE o (id INTEGER PRIMARY KEY, v INTEGER)"

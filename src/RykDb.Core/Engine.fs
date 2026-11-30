@@ -336,6 +336,40 @@ module internal Engine =
             indexCandidateScan ctx schema.Name mask indexName (preFilterOf indexName) (fun scanMask ->
                 ExecContext.byIndexRangeMasked ctx schema.Name indexName lower upper 0 scanMask)
 
+    /// 相関 EXISTS / IN をセミ/アンチ結合で評価し、DML の候補行を絞る。
+    /// `WHERE` は呼び出し側が行ごとに再評価するので、絞るだけなら意味は変わらない（INV-48）。
+    /// 対象テーブルを読む内側（自己参照）は、先行行の更新で結果が変わるため絞らない。
+    let private narrowDmlCandidates (ctx: ExecContext) (schema: TableSchema) (where: Expr option) (scan: Op) =
+        match where with
+        | None -> ret scan
+        | Some w ->
+            let leftSchema = Schema.ofTable schema.Name None schema
+
+            Decorrelate.candidateSourcesFor ctx schema.Name leftSchema w
+            |> List.fold
+                (fun acc (isAnti, on, right) ->
+                    acc
+                    >>= fun left ->
+                        Optimizer.exec right.Context right.Tree right.Input
+                        >>= fun rightOp ->
+                            let rightSchema = right.Output
+
+                            match Analyzer.joinKeyPairsComparable leftSchema rightSchema on with
+                            | Some keys ->
+                                OpsJoin.semiJoinHash
+                                    ctx.Budget
+                                    isAnti
+                                    leftSchema
+                                    left
+                                    keys.LeftIndices
+                                    rightSchema
+                                    rightOp
+                                    keys.RightIndices
+                                    on
+                                    keys.Residual
+                            | None -> OpsJoin.semiJoin ctx.Budget isAnti leftSchema left rightSchema rightOp on)
+                (ret scan)
+
     /// UPDATE / DELETE の候補行を、WHERE から選んだ走査方法で開く。
     /// WHERE は呼び出し側が行ごとに再評価するので、走査は候補の十分条件にだけ使う
     /// （範囲の閉区間など、走査が広めに返しても結果は変わらない）。
@@ -361,7 +395,8 @@ module internal Engine =
         let preFilterOf indexName =
             qualifiedWhere |> Option.bind (coveredPreFilter schema indexName)
 
-        dmlCandidateScanMasked ctx schema method preFilterOf, qualifiedWhere
+        let scan = dmlCandidateScanMasked ctx schema method preFilterOf
+        (fun mask -> scan mask >>= narrowDmlCandidates ctx schema where), qualifiedWhere
 
     /// INSERT を実行する。
     let private runInsert (stmt: InsertStatement) (ctx: ExecContext) =

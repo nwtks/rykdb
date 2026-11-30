@@ -471,8 +471,8 @@ module internal ForeignKey =
                             rows
                             |> List.map (valuesAt check.ParentPositions)
                             |> all
-                            |> Result.map (List.filter (fun values -> values |> Array.exists SqlValue.isNull |> not))
-                            |> Result.bind (List.map KeyBuilder.ofValues >> all)
+                            |> Result.map (List.filter (Array.exists SqlValue.isNull >> not))
+                            >>= (List.map KeyBuilder.ofValues >> all)
                             |> Result.map Set.ofList
 
                         if Set.isEmpty keys then

@@ -221,11 +221,11 @@ module internal Wal =
                             Ok header.Length
                         else
                             detectFormat fs
-                            |> Result.bind (fun complete ->
+                            >>= fun complete ->
                                 if complete then
                                     Ok 0
                                 else
-                                    err (DbError.corruption "Wal: ファイルヘッダーが不完全です"))
+                                    err (DbError.corruption "Wal: ファイルヘッダーが不完全です")
 
                     match headerBytes with
                     | Error e -> err e

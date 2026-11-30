@@ -725,9 +725,9 @@ module internal Parser =
     /// BEGIN [TRANSACTION] [READ ONLY]
     let private parseBegin (st: PState) =
         parseReadOnlySuffix (advance st |> eatIdentName "TRANSACTION")
-        |> Result.bind (fun (readOnly, st) ->
+        >>= fun (readOnly, st) ->
             eatOptionalSemicolon st
-            |> Result.map (fun (_, st) -> Statement.Begin readOnly, st))
+            |> Result.map (fun (_, st) -> Statement.Begin readOnly, st)
 
     /// START TRANSACTION [READ ONLY]
     let private parseStartTransaction (st: PState) =
@@ -735,9 +735,9 @@ module internal Parser =
 
         if isIdentName "TRANSACTION" st then
             parseReadOnlySuffix (advance st)
-            |> Result.bind (fun (readOnly, st) ->
+            >>= fun (readOnly, st) ->
                 eatOptionalSemicolon st
-                |> Result.map (fun (_, st) -> Statement.Begin readOnly, st))
+                |> Result.map (fun (_, st) -> Statement.Begin readOnly, st)
         else
             fail "START TRANSACTION が必要です" st
 

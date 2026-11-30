@@ -62,7 +62,7 @@ let private rowOf (id: int) (email: string) (age: int) =
 /// 1行を transaction に積む（まだ DB には入らない）。
 let private insertWithKey (key: byte array) (txn: Transaction) (schema: TableSchema) (row: SqlValue array) =
     Dml.prepareIndexAccess schema
-    |> Result.bind (fun accesses -> Dml.insertWithKeyPrepared key txn schema accesses row)
+    >>= fun accesses -> Dml.insertWithKeyPrepared key txn schema accesses row
 
 /// 主キーを計算して 1行を transaction に積む。
 let private insertRow (schema: TableSchema) (txn: Transaction) (row: SqlValue array) =
@@ -72,12 +72,12 @@ let private insertRow (schema: TableSchema) (txn: Transaction) (row: SqlValue ar
 /// 主キーは変更できない（DELETE + INSERT を使う）。
 let private updateRow (txn: Transaction) (schema: TableSchema) (oldRow: SqlValue array) (newRow: SqlValue array) =
     Dml.prepareIndexAccess schema
-    |> Result.bind (fun accesses -> Dml.updateRowPrepared txn schema accesses oldRow newRow)
+    >>= fun accesses -> Dml.updateRowPrepared txn schema accesses oldRow newRow
 
 /// 走査済みの行をそのまま使って削除する（主キー検索をやり直さない）。
 let private deleteRow (txn: Transaction) (schema: TableSchema) (oldRow: SqlValue array) =
     Dml.prepareIndexAccess schema
-    |> Result.bind (fun accesses -> Dml.deleteRowPrepared txn schema accesses oldRow)
+    >>= fun accesses -> Dml.deleteRowPrepared txn schema accesses oldRow
 
 /// transaction のバッファを DB に流し込む。
 let private commitInto (store: RowStore) (nextSeq: uint64) (txn: Transaction) =

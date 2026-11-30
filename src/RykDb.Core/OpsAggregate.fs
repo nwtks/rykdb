@@ -99,7 +99,7 @@ module internal OpsAggregate =
         |> Map.toList
         |> List.map (fun (k, v) ->
             aggSpillEncode k
-            |> Result.bind (fun key -> aggSpillEncode v |> Result.map (fun value -> [| key; value |])))
+            >>= fun key -> aggSpillEncode v |> Result.map (fun value -> [| key; value |]))
         |> all
         |> function
             | Error e -> DbErr e

@@ -284,10 +284,14 @@ module internal Analyzer =
     /// 見積りの作業項目（明示スタック。「深さ優先の後置評価」を末尾再帰で回す）。
     type private EstimateWork =
         | Visit of Logical
+        /// 内側の文脈（派生テーブル・集合演算の枝）の統計で部分木を評価する。
+        | VisitInContext of ExecContext * Logical
         | ApplyFilter of Expr
         | ApplyJoin of float option
         /// セミ / アンチ結合の適用（アンチなら true, 結合の選択性）。
         | ApplySemiJoin of bool * float option
+        /// 直近の n 個の値を合計して 1 つに置き換える（集合演算の枝の合計）。
+        | ApplySum of int
 
     /// 修飾付き列の異なり値数。
     /// 統計が無い・未修飾なら None。
@@ -827,6 +831,9 @@ module internal Analyzer =
         | _ -> System.Double.PositiveInfinity
 
     /// 見積りの作業項目を末尾再帰で畳み込む。
+    // 派生テーブル・集合演算の枝は `VisitInContext` を積んで文脈を切り替える。
+    // 文脈の引き直しを呼び出しではなく作業項目にしたので自己再帰だけになり、
+    // すべての再帰呼び出しが末尾位置になる。
     [<TailCall>]
     let rec private estimateRowsGo (statsOf: string -> TableStats option) (values: float list) =
         function
@@ -868,7 +875,16 @@ module internal Analyzer =
                      :: ApplySemiJoin(true, joinSelectivity statsOf on)
                      :: rest)
             | Logical.MarkJoin(_, _, _, _, left, _) -> estimateRowsGo statsOf values (Visit left :: rest)
+            | Logical.Derived plan -> estimateRowsGo statsOf values (VisitInContext(plan.Context, plan.Tree) :: rest)
+            | Logical.SetOp(_, branches) ->
+                let work =
+                    branches
+                    |> List.map (fun (branch: PlannedQuery) -> VisitInContext(branch.Context, branch.Tree))
+
+                estimateRowsGo statsOf values (work @ (ApplySum branches.Length :: rest))
             | leaf -> estimateRowsGo statsOf (estimateBaseRows statsOf leaf :: values) rest
+        | VisitInContext(ctx, tree) :: rest ->
+            estimateRowsGo (fun name -> ExecContext.statsOf name ctx) values (Visit tree :: rest)
         | ApplyFilter predicate :: rest ->
             match values with
             | v :: tail ->
@@ -903,6 +919,14 @@ module internal Analyzer =
                 let rows = if isAnti then max 0.0 (l - matched) else matched
                 estimateRowsGo statsOf (rows :: tail) rest
             | _ -> estimateRowsGo statsOf (System.Double.PositiveInfinity :: values) rest
+        | ApplySum n :: rest when n <= 0 -> estimateRowsGo statsOf (0.0 :: values) rest
+        | ApplySum n :: rest ->
+            let taken, remaining = List.splitAt n values
+
+            if List.length taken = n then
+                estimateRowsGo statsOf (List.sum taken :: remaining) rest
+            else
+                estimateRowsGo statsOf (System.Double.PositiveInfinity :: values) rest
 
     /// 統計から論理木の出力行数を見積る。
     let estimateRowsWith (statsOf: string -> TableStats option) (tree: Logical) =
