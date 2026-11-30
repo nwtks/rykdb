@@ -584,6 +584,32 @@ let ``Session: CREATE INDEX は残った索引エントリを消してから bac
         ok (db2.Close()))
 
 [<Fact>]
+let ``Session: カタログ保存前に落ちた CREATE INDEX の孤児を open 時に回収する`` () =
+    withDir "create-index-journal-orphan" (fun dir ->
+        // カタログ保存前に crash した CREATE INDEX の索引エントリとジャーナルを用意する。
+        let staleKey =
+            KeyBuilder.ofIndexAndPrimary [| SqlValue.Int 999L |] [| SqlValue.Int 999L |]
+            |> ok
+
+        let store = ok (RowStore.openStore dir)
+
+        let store =
+            ok (RowStore.writeBatches [ (Keyspace.index "ix_a", [| Entry.put staleKey 1UL Array.empty |]) ] store)
+
+        ok (DropCleanup.write store.Root [ Keyspace.index "ix_a" ])
+        ok (RowStore.close store)
+
+        let db0 = openDiskSession dir
+        // open でジャーナルが片付けられている。
+        Assert.Empty(ok (DropCleanup.pending dir))
+
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_a ON t (a)"
+        let _, rows = ok (execSql db2 "SELECT id FROM t WHERE a = 999")
+        Assert.Empty rows.Rows
+        ok (db2.Close()))
+
+[<Fact>]
 let ``Session: UNIQUE 索引の backfill は複数の NULL を許す`` () =
     withSession "unique-null-backfill" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"

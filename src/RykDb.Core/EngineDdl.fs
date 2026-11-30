@@ -158,8 +158,11 @@ module internal EngineDdl =
 
     /// CREATE TABLE。
     /// カタログ更新と後始末を排他で行う。
+    /// 既存の `IF NOT EXISTS` は何もしないので、排他を取る前に返す。
     let createTable (c: CreateTable) (state: ExecState) =
-        createTableCore c |> ExecState.exclusiveDdl state
+        match Catalog.findTable c.Name state.Catalog with
+        | Some _ when c.IfNotExists -> ret state
+        | _ -> createTableCore c |> ExecState.exclusiveDdl state
 
     /// DROP TABLE。
     /// 手順:
@@ -204,15 +207,18 @@ module internal EngineDdl =
 
                 match spaces |> foldOk (fun st sp -> ExecState.clearSpaceChunksResult sp st) next with
                 | Ok cleaned ->
-                    DropCleanup.clear state.Store.Root |> ignore
+                    DropCleanup.remove state.Store.Root spaces |> ignore
                     return cleaned
                 | Error _ -> return next
             }
 
     /// DROP TABLE
     /// （後始末をジャーナルに書いてからカタログを削除する）。
+    /// `IF EXISTS` で対象が無ければ排他を取る前に返す。
     let dropTable (name: string) (ifExists: bool) (state: ExecState) =
-        dropTableCore name ifExists |> ExecState.exclusiveDdl state
+        match Catalog.findTable name state.Catalog with
+        | None when ifExists -> ret state
+        | _ -> dropTableCore name ifExists |> ExecState.exclusiveDdl state
 
     /// 索引キーの重複を走査して検査する。
     [<TailCall>]
@@ -334,8 +340,12 @@ module internal EngineDdl =
 
                 let idxSchema = Catalog.toIndexSchema defn
                 let next = Catalog.addIndex defn state.Catalog
+                let space = Keyspace.index ci.Name
+                let! () = DropCleanup.add state.Store.Root [ space ]
                 let! filled = backfillIndex ci.Table idxSchema state
-                return! ExecState.saved next filled
+                let! saved = ExecState.saved next filled
+                DropCleanup.remove state.Store.Root [ space ] |> ignore
+                return saved
             }
 
     /// CREATE INDEX
@@ -366,14 +376,17 @@ module internal EngineDdl =
 
                 match ExecState.clearSpaceChunksResult space next with
                 | Ok cleaned ->
-                    DropCleanup.clear state.Store.Root |> ignore
+                    DropCleanup.remove state.Store.Root [ space ] |> ignore
                     return cleaned
                 | Error _ -> return next
             }
 
     /// DROP INDEX。
+    /// `IF EXISTS` で対象が無ければ排他を取る前に返す。
     let dropIndex (name: string) (ifExists: bool) (state: ExecState) =
-        dropIndexCore name ifExists |> ExecState.exclusiveDdl state
+        match Catalog.findIndex name state.Catalog with
+        | None when ifExists -> ret state
+        | _ -> dropIndexCore name ifExists |> ExecState.exclusiveDdl state
 
     /// 列を追加するときの既存行の値。
     /// DEFAULT を評価して列の型へ強制する（無ければ NULL）。
@@ -778,11 +791,128 @@ module internal EngineDdl =
                     (nextIndexes
                      |> List.fold
                          (fun cat i -> Catalog.addIndex i cat)
-                         (Catalog.addTable nextDefn (Catalog.removeStats defn.Name state.Catalog)))
+                         (Catalog.addTable nextDefn (Catalog.renameStatsColumn oldName newName defn.Name state.Catalog)))
 
             let build = renameColumnBuild defn.Name nextDefn nextIndexes referencing
 
             return! commitRewrite state nextCatalog build
+        }
+
+    /// 列定義を名前で置き換える。
+    let private mapColumnDefinition (name: string) (f: ColumnDefinition -> ColumnDefinition) (defn: TableDefinition) =
+        { defn with
+            Columns = defn.Columns |> List.map (fun c -> if SqlName.equal c.Name name then f c else c)
+        }
+
+    /// 走査で位置 `pos` の列値が NULL の行を見つけたらエラーにする。
+    [<TailCall>]
+    let rec private checkNoNullRows (pos: int) (name: string) (scan: SstScan) =
+        match SstScan.next scan with
+        | Ok None -> ret ()
+        | Ok(Some(e, rest)) ->
+            match e.Value with
+            | Some row when row.Length > pos && SqlValue.isNull row.[pos] ->
+                sprintf "列 %s に NULL の行があるため NOT NULL にできません" name
+                |> DbError.constraintViolation
+                |> err
+            | _ -> checkNoNullRows pos name rest
+        | Error e -> err e
+
+    /// 既存行の列位置 `pos` に NULL が無いことを確かめる（その列だけを復号する）。
+    let private checkNoNulls (state: ExecState) (schema: TableSchema) (pos: int) (name: string) =
+        let mask = Array.init schema.Columns.Length (fun i -> i = pos)
+
+        RowStore.scanAtRawMasked (Keyspace.table schema.Name) [||] 0 mask None None state.Store
+        >>= SstScan.withScan (checkNoNullRows pos name)
+
+    /// 列の制約だけをカタログで更新する（行は書き換えない）。
+    let private saveColumnDefinition (state: ExecState) (next: TableDefinition) =
+        ExecState.saved (Catalog.addTable next state.Catalog) state
+
+    /// `ALTER [COLUMN] 列 SET DEFAULT 式`。
+    let private alterSetDefault
+        (state: ExecState)
+        (defn: TableDefinition)
+        (schema: TableSchema)
+        (name: string)
+        (value: Expr)
+        =
+        result {
+            let! pos = TableSchema.requireIndexOf schema name
+            let col = schema.Columns.[pos]
+
+            let next =
+                { col with
+                    Constraint =
+                        { col.Constraint with
+                            Default = Some value
+                        }
+                }
+
+            do! validateColumnDefault next
+            return! saveColumnDefinition state (mapColumnDefinition name (fun _ -> next) defn)
+        }
+
+    /// `ALTER [COLUMN] 列 DROP DEFAULT`。
+    let private alterDropDefault (state: ExecState) (defn: TableDefinition) (schema: TableSchema) (name: string) =
+        result {
+            let! _ = TableSchema.requireIndexOf schema name
+
+            let next =
+                mapColumnDefinition
+                    name
+                    (fun c ->
+                        { c with
+                            Constraint = { c.Constraint with Default = None }
+                        })
+                    defn
+
+            return! saveColumnDefinition state next
+        }
+
+    /// `ALTER [COLUMN] 列 SET NOT NULL`（既存行の NULL と NULL を返す DEFAULT を拒否する）。
+    let private alterSetNotNull (state: ExecState) (defn: TableDefinition) (schema: TableSchema) (name: string) =
+        result {
+            let! pos = TableSchema.requireIndexOf schema name
+            let col = schema.Columns.[pos]
+
+            let next =
+                { col with
+                    Constraint = { col.Constraint with NotNull = true }
+                }
+
+            do! validateDefaultValue next
+
+            do!
+                if col.Constraint.NotNull then
+                    ret ()
+                else
+                    checkNoNulls state schema pos name
+
+            return! saveColumnDefinition state (mapColumnDefinition name (fun _ -> next) defn)
+        }
+
+    /// `ALTER [COLUMN] 列 DROP NOT NULL`（主キー列は拒否する）。
+    let private alterDropNotNull (state: ExecState) (defn: TableDefinition) (schema: TableSchema) (name: string) =
+        result {
+            let! pos = TableSchema.requireIndexOf schema name
+
+            do!
+                if schema.PrimaryKey |> List.contains pos then
+                    err (DbError.constraintViolation (sprintf "主キー列 %s の NOT NULL は外せません" name))
+                else
+                    ret ()
+
+            let next =
+                mapColumnDefinition
+                    name
+                    (fun c ->
+                        { c with
+                            Constraint = { c.Constraint with NotNull = false }
+                        })
+                    defn
+
+            return! saveColumnDefinition state next
         }
 
     /// `ALTER TABLE`。
@@ -806,7 +936,11 @@ module internal EngineDdl =
 
                 do!
                     match a.Action with
-                    | AlterTableAction.RenameColumn _ -> ret ()
+                    | AlterTableAction.RenameColumn _
+                    | AlterTableAction.SetDefault _
+                    | AlterTableAction.DropDefault _
+                    | AlterTableAction.SetNotNull _
+                    | AlterTableAction.DropNotNull _ -> ret ()
                     | _ when alterEstimateExceedsLimit (Catalog.findStats a.Table state.Catalog) ->
                         err (alterCapacityError a.Table)
                     | _ -> ret ()
@@ -816,6 +950,10 @@ module internal EngineDdl =
                 | AlterTableAction.DropColumn name -> return! alterDropColumn state defn schema withIndexes name
                 | AlterTableAction.RenameColumn(oldName, newName) ->
                     return! alterRenameColumn state defn schema oldName newName
+                | AlterTableAction.SetDefault(name, value) -> return! alterSetDefault state defn schema name value
+                | AlterTableAction.DropDefault name -> return! alterDropDefault state defn schema name
+                | AlterTableAction.SetNotNull name -> return! alterSetNotNull state defn schema name
+                | AlterTableAction.DropNotNull name -> return! alterDropNotNull state defn schema name
             }
 
     /// ALTER TABLE（ADD / DROP / RENAME COLUMN）。

@@ -962,6 +962,138 @@ let ``SqlReference: ALTER TABLE の変更は再オープン後も残る`` () =
         ok (db7.Close()))
 
 [<Fact>]
+let ``SqlReference: ALTER COLUMN で DEFAULT を設定・削除できる`` () =
+    withDir "alter-set-default" (fun dir ->
+        let db0 = openDb dir
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "ALTER TABLE t ALTER COLUMN v SET DEFAULT 7"
+        let db3 = exec db2 "INSERT INTO t (id) VALUES (1)"
+        let _, set = ok (execSql db3 "SELECT v FROM t WHERE id = 1")
+        Assert.Equal<int64>(7L, asInt set.Rows.[0].[0])
+
+        // 再オープン後も既定値が残る。
+        ok (db3.Close())
+        let db4 = openDb dir
+        let db5 = exec db4 "INSERT INTO t (id) VALUES (2)"
+        let _, reopened = ok (execSql db5 "SELECT v FROM t WHERE id = 2")
+        Assert.Equal<int64>(7L, asInt reopened.Rows.[0].[0])
+
+        // DROP DEFAULT で既定値が NULL に戻る。
+        let db6 = exec db5 "ALTER TABLE t ALTER COLUMN v DROP DEFAULT"
+        let db7 = exec db6 "INSERT INTO t (id) VALUES (3)"
+        let _, dropped = ok (execSql db7 "SELECT v FROM t WHERE id = 3")
+
+        match dropped.Rows.[0].[0] with
+        | SqlValue.Null -> ()
+        | other -> failActual "NULL" other
+
+        ok (db7.Close()))
+
+[<Fact>]
+let ``SqlReference: ALTER COLUMN SET NOT NULL は既存行の NULL を拒否する`` () =
+    withSession "alter-set-not-null" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 10), (2, NULL)"
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "NULL 行がある SET NOT NULL"
+            (execSql db2 "ALTER TABLE t ALTER COLUMN v SET NOT NULL")
+
+        // 列の制約は変わっていない。
+        let _, desc1 = ok (execSql db2 "DESCRIBE t")
+        let nullable1 = asBool desc1.Rows.[1].[2]
+        Assert.True nullable1
+
+        let db3 = exec db2 "DELETE FROM t WHERE id = 2"
+        let db4 = exec db3 "ALTER TABLE t ALTER COLUMN v SET NOT NULL"
+        let _, desc2 = ok (execSql db4 "DESCRIBE t")
+        Assert.False(asBool desc2.Rows.[1].[2])
+
+        // 以後の NULL 挿入は拒否される。
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "NOT NULL にした列の NULL"
+            (execSql db4 "INSERT INTO t VALUES (3, NULL)")
+
+        // 既に NOT NULL なら SET は no-op。
+        let _ = exec db4 "ALTER TABLE t ALTER COLUMN v SET NOT NULL"
+        ())
+
+[<Fact>]
+let ``SqlReference: ALTER COLUMN DROP NOT NULL は主キー列には使えない`` () =
+    withSession "alter-drop-not-null" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 10)"
+        let db3 = exec db2 "ALTER TABLE t ALTER COLUMN v DROP NOT NULL"
+        let db4 = exec db3 "INSERT INTO t VALUES (2, NULL)"
+        let _, rows = ok (execSql db4 "SELECT v FROM t WHERE id = 2")
+
+        match rows.Rows.[0].[0] with
+        | SqlValue.Null -> ()
+        | other -> failActual "NULL" other
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "主キー列の DROP NOT NULL"
+            (execSql db4 "ALTER TABLE t ALTER COLUMN id DROP NOT NULL"))
+
+[<Fact>]
+let ``SqlReference: SHOW / DESCRIBE がスキーマを返す`` () =
+    withSession "meta-show" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE b (id INTEGER PRIMARY KEY)"
+
+        let db2 =
+            exec db1 "CREATE TABLE a (id INTEGER PRIMARY KEY, v INTEGER NOT NULL DEFAULT 3, u TEXT UNIQUE)"
+
+        let db3 = exec db2 "CREATE INDEX ix_v ON a (v)"
+
+        // SHOW TABLES は名前順。
+        let _, tables = ok (execSql db3 "SHOW TABLES")
+        Assert.Equal<string list>([ "a"; "b" ], tables.Rows |> Array.map (fun r -> asText r.[0]) |> List.ofArray)
+
+        // SHOW INDEXES はテーブルの索引（暗黙 UNIQUE を含む）。
+        let _, indexes = ok (execSql db3 "SHOW INDEXES FROM a")
+        Assert.Equal<int>(2, indexes.Rows.Length)
+
+        let indexNames = indexes.Rows |> Array.map (fun r -> asText r.[0]) |> List.ofArray
+        Assert.Contains("ix_v", indexNames)
+
+        let uniqueIndex = indexes.Rows |> Array.find (fun r -> asText r.[0] <> "ix_v")
+        Assert.True(asBool uniqueIndex.[1])
+        Assert.Equal<string>("u", asText uniqueIndex.[2])
+
+        // DESCRIBE の列と制約。
+        let _, desc = ok (execSql db3 "DESCRIBE a")
+        Assert.Equal<int>(3, desc.Rows.Length)
+        Assert.Equal<string>("id", asText desc.Rows.[0].[0])
+        Assert.Equal<string>("INTEGER", asText desc.Rows.[0].[1])
+        Assert.False(asBool desc.Rows.[0].[2])
+        Assert.True(asBool desc.Rows.[0].[3])
+        Assert.Equal<string>("3", asText desc.Rows.[1].[5])
+
+        expectErrorKind ErrorKind.NotFound "存在しないテーブルの DESCRIBE" (execSql db3 "DESCRIBE nope")
+        expectErrorKind ErrorKind.NotFound "存在しないテーブルの SHOW INDEXES" (execSql db3 "SHOW INDEXES FROM nope"))
+
+[<Fact>]
+let ``SqlReference: SHOW CREATE TABLE の DDL で同じテーブルを作り直せる`` () =
+    withSession "meta-create" (fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE t (a INTEGER, b INTEGER, id INTEGER PRIMARY KEY, s TEXT NOT NULL DEFAULT 'x')"
+
+        let _, rows = ok (execSql db1 "SHOW CREATE TABLE t")
+        let ddl = asText rows.Rows.[0].[1]
+        let db2 = exec db1 "DROP TABLE t"
+        let db3 = exec db2 ddl
+        let _, desc = ok (execSql db3 "DESCRIBE t")
+        Assert.Equal<int>(4, desc.Rows.Length)
+        Assert.Equal<string>("id", asText desc.Rows.[2].[0])
+        Assert.True(asBool desc.Rows.[2].[3])
+        Assert.Equal<string>("'x'", asText desc.Rows.[3].[5])
+
+        expectErrorKind ErrorKind.NotFound "存在しないテーブルの SHOW CREATE TABLE" (execSql db3 "SHOW CREATE TABLE nope"))
+
+[<Fact>]
 let ``SqlReference: UNIQUE 制約は複数の NULL を許す`` () =
     withSession "unique-null" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT UNIQUE)"

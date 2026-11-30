@@ -470,7 +470,9 @@ engineがtombstoneを返すようになるとMVCCの可視性判定とoverlayの
 `ANALYZE`が保存する`stats:<table>`は、そのテーブル定義が存在する間だけ有効である。
 
 - `DROP TABLE`はテーブル・索引・統計を同じカタログ差分で消す。
-- `ALTER TABLE`は行の形が変わるため、統計をtransaction内でtombstoneにする。
+- `ALTER TABLE ... ADD COLUMN` / `DROP COLUMN`は行の形が変わるため、統計をtransaction内でtombstoneにする。
+- `RENAME COLUMN`と`ALTER COLUMN ... SET / DROP DEFAULT / NOT NULL`は行を書き換えないため統計を保持する。
+  `RENAME`は`Catalog.renameStatsColumn`が列統計と索引統計の列名を追随させる。
 - 統計が無い・古い場合は見積りが粗くなるだけで、クエリ結果は変わらない。
 - DMLでは統計を自動更新しない（手動`ANALYZE`のみ）。
 
@@ -1075,10 +1077,19 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
   （WALのcommitだけ成立した場合、再起動後のカタログは削除済みで後始末が必要）。
 - 復旧時の後始末に失敗してもopenは止めない。途中までのtombstoneを含む状態を返し
   （SeqNoを巻き戻さない）、ジャーナルを残して次のopenで再試行する。
+- ジャーナルはspace単位で解除する（`DropCleanup.remove`）。
+  完了したDROPが別の未完了DROPの対象を消さない。
+- `CREATE INDEX`もbackfillの前に索引keyspaceをジャーナルへ書く。
+  カタログ保存後に取り消すので、保存前に落ちた索引エントリはopen時に孤児として回収される。
+- 起動時はカタログにあるspace（保存済みのCREATE INDEX）と完了したspaceをジャーナルから外し、
+  失敗したspaceだけを残す。
 - ジャーナルを読めない場合もopenは続ける（対象を特定できないだけ）。
 - `.orphans/`の孤児は退避時にmtimeを更新し、7日を過ぎたものを起動時に回収する。
 - 回帰: `Session: カタログ保存に失敗したDROPは後始末ジャーナルを残す` /
   `Session: 壊れたDROPジャーナルでもopenは続く` /
+  `Session: カタログ保存前に落ちたCREATE INDEXの孤児をopen時に回収する` /
+  `DropCleanup: removeは完了したspaceだけを外す` /
+  `DropCleanupRecovery: カタログに現れたspaceは掃除せずジャーナルから外す` /
   `DropCleanupRecovery: 後始末に失敗してもジャーナルを残して続行する` /
   `StorageEngine.openDatabaseWith: 検疫済みの孤児は保持期間を過ぎたら削除する`。
 
@@ -1175,7 +1186,6 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済
 - 生成列名は出現順（`__corr<n>_key` / `__corr<n>_val`）で一意にする。
 - 正の相関`IN`は投影1列と左辺の等値・内側WHEREを`ON`にしたセミ結合へ置き換える。
   `NOT IN`は置き換えない（内側NULLで不一致が`UNKNOWN`になるため）。
-
 - 回帰: `SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる` /
   `SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す` /
   `SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き換えられる` /
@@ -1200,6 +1210,22 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済
   `SessionPool: 読み取り専用 transaction は repeatable read を保ち、DDL を止めない` /
   `SessionPool: 読み取り専用 transaction の COMMIT は他の接続の書き込みを待たない` /
   `DatabaseHost: 読み取り専用 transaction は Active にも DDL 判定にも入らない`。
+
+### INV-74: メタデータ参照は読み取り専用でカタログだけを見る
+
+`SHOW TABLES` / `SHOW INDEXES` / `DESCRIBE` / `SHOW CREATE TABLE`はカタログの不変値だけを読み、
+ストア・WAL・transactionを変更しない。
+
+- `EngineMeta`が`Catalog`を受け取って`StatementResult`を組み立てる。
+  `StatementResult.OfRows`が`Unloaded`の混入を検査する。
+- `Engine.isReadOnlyStatement`と`Session.isReadOnlyBatch`がこれらを読み取りとして扱う。
+  `BEGIN READ ONLY`の中でも実行でき、書き込みtransactionを開かない。
+- 存在しないテーブルは`DESCRIBE` / `SHOW INDEXES` / `SHOW CREATE TABLE`で`NotFound`。
+- `SHOW CREATE TABLE`は列制約とテーブル制約を再実行できるDDLに戻す。
+  型引数とユーザ索引は含まない。
+- 回帰: `SqlReference: SHOW / DESCRIBE がスキーマを返す` /
+  `SqlReference: SHOW CREATE TABLE の DDL で同じテーブルを作り直せる` /
+  `Parser: SHOW / DESCRIBE を受理する`。
 
 ## 既知の未対応
 

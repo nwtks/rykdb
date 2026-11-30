@@ -566,6 +566,18 @@ DDLと索引backfillは明示transactionへ含めない。
 CREATE INDEXは排他ロックを取り、backfill成功後にカタログへ登録する。
 backfill中の他の書き込みを防ぐ。
 
+後始末ジャーナル（`.drop-cleanup`）はspace単位で解除する。
+DROPの成功時に全体を消すと、別の未完了DROPの対象まで失う。
+
+CREATE INDEXもbackfillの前に索引keyspaceをジャーナルへ書き、
+カタログ保存後に取り消す。
+backfillで書いたエントリはカタログ保存前に落ちると孤児になる。
+ジャーナルがあればopen時に「カタログに無いkeyspace」として回収される。
+起動時はカタログに現れたspace（保存に成功したCREATE INDEX）を掃除せず外す。
+
+`CREATE TABLE ... IF NOT EXISTS` / `DROP ... IF EXISTS`のno-opは排他を取る前に返す。
+無関係なtransactionのDDL衝突で失敗させない。
+
 ### 5.8b 既定値のNULLと保存形
 
 `NOT NULL`列の`DEFAULT`がNULLになると、行を埋めた時点で`NOT NULL`違反を作る。
@@ -1294,8 +1306,13 @@ FSIで相対パス参照を確認し、コピーしたDLLではなくプロジ�
 - [ ] 索引の先頭から連続する等値列だけを選んでいるか
 - [ ] CatalogへIndexSchemaを載せているか
 - [ ] CREATE INDEXがbackfillと再試行を含むか
+- [ ] CREATE INDEXがbackfill前に索引keyspaceをジャーナルへ書き、保存後に取り消すか
 - [ ] DELETEが主キーと全索引へtombstoneを書くか
 - [ ] DROPのカタログと後始末ジャーナルを正しい順序で更新するか
+- [ ] 後始末ジャーナルをspace単位で解除しているか（別のDROPを巻き込まないか）
+- [ ] `IF NOT EXISTS` / `IF EXISTS`のno-opが排他を取らずに返るか
+- [ ] 行を書き換えないALTER（RENAME / ALTER COLUMN）で統計を捨てていないか
+- [ ] `SHOW` / `DESCRIBE`が読み取りとして扱われ、WALを書かないか
 - [ ] `IN`と`LIKE`が3値論理と進捗を守るか
 - [ ] 相関サブクエリへ外側行をFROM順で詰め替えているか
 - [ ] 集約呼び出しをWHERE、ON、GROUP BYへ置かず検査しているか
@@ -1312,6 +1329,7 @@ FSIで相対パス参照を確認し、コピーしたDLLではなくプロジ�
 - [ ] 真偽の解釈を同じ関数へ統一しているか
 - [ ] 外部キーを参照先の主キーへ解決し、型と列順を検証しているか
 - [ ] 統計とJOIN順の見積りが実行時アルゴリズムと一致するか
+- [ ] `SET NOT NULL`が既存行のNULLを実際の列位置で検査しているか
 
 ### 11.5 メモリ・並行・通信
 

@@ -503,8 +503,72 @@ module internal Parser =
                             },
                         st
                 }
+        elif isIdentName "ALTER" st then
+            let st = advance st |> optionalColumnKeyword
+
+            result {
+                let! column, st = parseIdent st
+
+                if isKeyword "SET" st then
+                    let st = advance st
+
+                    if isKeyword "DEFAULT" st then
+                        let! value, st = parseExprValue { advance st with InDefault = true }
+                        let! _, st = eatOptionalSemicolon st
+
+                        return
+                            Statement.AlterTable
+                                {
+                                    Table = name
+                                    Action = AlterTableAction.SetDefault(column, value)
+                                },
+                            st
+                    elif isKeyword "NOT" st then
+                        let! _, st = expectKeyword "NULL" (advance st)
+                        let! _, st = eatOptionalSemicolon st
+
+                        return
+                            Statement.AlterTable
+                                {
+                                    Table = name
+                                    Action = AlterTableAction.SetNotNull column
+                                },
+                            st
+                    else
+                        return! fail "SET の後ろには DEFAULT か NOT NULL が必要です" st
+                elif isKeyword "DROP" st then
+                    let st = advance st
+
+                    if isKeyword "DEFAULT" st then
+                        let! _, st = eatOptionalSemicolon (advance st)
+
+                        return
+                            Statement.AlterTable
+                                {
+                                    Table = name
+                                    Action = AlterTableAction.DropDefault column
+                                },
+                            st
+                    elif isKeyword "NOT" st then
+                        let! _, st = expectKeyword "NULL" (advance st)
+                        let! _, st = eatOptionalSemicolon st
+
+                        return
+                            Statement.AlterTable
+                                {
+                                    Table = name
+                                    Action = AlterTableAction.DropNotNull column
+                                },
+                            st
+                    else
+                        return! fail "DROP の後ろには DEFAULT か NOT NULL が必要です" st
+                elif isIdentName "TYPE" st then
+                    return! fail "ALTER TABLE ... ALTER COLUMN ... TYPE（列型の変更）は未対応です" st
+                else
+                    return! fail "ALTER COLUMN では SET / DROP DEFAULT または SET / DROP NOT NULL を指定してください" st
+            }
         else
-            fail "ALTER TABLE では ADD COLUMN / DROP COLUMN / RENAME COLUMN を指定してください" st
+            fail "ALTER TABLE では ADD COLUMN / DROP COLUMN / RENAME COLUMN / ALTER COLUMN を指定してください" st
 
     /// `ALTER TABLE`。
     /// <remarks>
@@ -650,6 +714,39 @@ module internal Parser =
         else
             fail "DROP TABLE または DROP INDEX を指定してください" st
 
+    /// `SHOW TABLES` / `SHOW INDEXES FROM テーブル` / `SHOW CREATE TABLE テーブル`。
+    let private parseShow (st: PState) =
+        result {
+            if isIdentName "TABLES" st then
+                let! _, st = eatOptionalSemicolon (advance st)
+                return Statement.ShowTables, st
+            elif isIdentName "INDEXES" st then
+                let! _, st = expectKeyword "FROM" (advance st)
+                let! table, st = parseIdent st
+                let! _, st = eatOptionalSemicolon st
+                return Statement.ShowIndexes table, st
+            elif isKeyword "CREATE" st then
+                let! _, st = expectKeyword "TABLE" (advance st)
+                let! table, st = parseIdent st
+                let! _, st = eatOptionalSemicolon st
+                return Statement.ShowCreateTable table, st
+            else
+                return! fail "SHOW の後ろには TABLES / INDEXES FROM / CREATE TABLE が必要です" st
+        }
+
+    /// `DESCRIBE [TABLE] テーブル`。
+    let private parseDescribe (st: PState) =
+        let st =
+            match peek st with
+            | Token.Keyword "TABLE" -> advance st
+            | _ -> st
+
+        result {
+            let! table, st = parseIdent st
+            let! _, st = eatOptionalSemicolon st
+            return Statement.Describe table, st
+        }
+
     /// COMMIT [WORK|TRANSACTION]
     let private parseCommit (st: PState) =
         advance st
@@ -691,6 +788,8 @@ module internal Parser =
         | Token.Ident name when name.ToUpperInvariant() = "EXPLAIN" -> parseExplain st
         | Token.Ident name when name.ToUpperInvariant() = "ALTER" -> advance st |> parseAlterTable
         | Token.Ident name when name.ToUpperInvariant() = "ANALYZE" -> advance st |> parseAnalyze
+        | Token.Ident name when name.ToUpperInvariant() = "SHOW" -> advance st |> parseShow
+        | Token.Ident name when name.ToUpperInvariant() = "DESCRIBE" -> advance st |> parseDescribe
         | Token.Ident name when name.ToUpperInvariant() = "START" -> parseStartTransaction st
         | Token.Keyword "COMMIT" -> parseCommit st
         | Token.Keyword "END" -> parseEnd st

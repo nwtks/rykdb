@@ -317,12 +317,16 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
                 runExclusiveLoop host limits setState (consumeBudget result budget) (result :: acc) next tail
             | Error e -> err e
 
-    /// SELECT / EXPLAIN だけのバッチか。
+    /// SELECT / EXPLAIN / SHOW / DESCRIBE だけのバッチか。
     let isReadOnlyBatch =
         List.forall (function
             | Statement.Select _
             | Statement.Explain _ -> true
             | Statement.ExplainAnalyze _ -> true
+            | Statement.ShowTables
+            | Statement.ShowIndexes _
+            | Statement.Describe _
+            | Statement.ShowCreateTable _ -> true
             | _ -> false)
 
     /// パラメータ配列を先頭から検査する。

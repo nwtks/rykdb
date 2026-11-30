@@ -617,6 +617,12 @@ let asText (v: SqlValue) =
     | SqlValue.Text s -> s
     | _ -> failwithf "TEXT ではありません: %A" v
 
+/// BOOLEAN でなければテストを落とす。
+let asBool (v: SqlValue) =
+    match v with
+    | SqlValue.Bool b -> b
+    | _ -> failwithf "BOOLEAN ではありません: %A" v
+
 // ---------------------------------------------------------------------------
 // Parser テストの共通ヘルパー（ParserTests / ParserExprTests で同一実装が
 // 2 ファイル分あったものを集約。失敗は failwith 系で総和化する）

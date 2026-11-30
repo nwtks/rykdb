@@ -29,7 +29,7 @@ RykDbが受け付けるSQLの文法と意味を示す。
 文は次の形式を受け付ける。
 
 ```ebnf
-statement ::= select | explain | insert | update | delete | ddl | transaction
+statement ::= select | explain | insert | update | delete | ddl | transaction | show | describe
 
 select_core ::= SELECT [DISTINCT | ALL] select_item { "," select_item }
                 [ FROM table_ref { join_clause } ]
@@ -64,12 +64,21 @@ ddl        ::= CREATE TABLE [IF NOT EXISTS] ident "(" table_element { "," table_
              | DROP INDEX [IF EXISTS] ident
              | ALTER TABLE ident ( ADD [COLUMN] column_def
                                   | DROP [COLUMN] ident
-                                  | RENAME [COLUMN] ident TO ident )
+                                  | RENAME [COLUMN] ident TO ident
+                                  | ALTER [COLUMN] ident ( SET DEFAULT expr
+                                                        | DROP DEFAULT
+                                                        | SET NOT NULL
+                                                        | DROP NOT NULL ) )
              | ANALYZE [TABLE] [ident] [SAMPLE n]
 
 transaction ::= BEGIN [TRANSACTION] [READ ONLY] | START TRANSACTION [READ ONLY]
               | COMMIT [WORK] [TRANSACTION] | END
               | ROLLBACK [WORK] [TRANSACTION]
+
+show       ::= SHOW TABLES
+             | SHOW INDEXES FROM ident
+             | SHOW CREATE TABLE ident
+describe   ::= DESCRIBE [TABLE] ident
 ```
 
 複数の文は`;`で区切る。
@@ -1130,6 +1139,10 @@ DROP INDEX [IF EXISTS] index_name;
 ALTER TABLE table ADD [COLUMN] column_def;
 ALTER TABLE table DROP [COLUMN] column_name;
 ALTER TABLE table RENAME [COLUMN] old_name TO new_name;
+ALTER TABLE table ALTER [COLUMN] column_name SET DEFAULT expr;
+ALTER TABLE table ALTER [COLUMN] column_name DROP DEFAULT;
+ALTER TABLE table ALTER [COLUMN] column_name SET NOT NULL;
+ALTER TABLE table ALTER [COLUMN] column_name DROP NOT NULL;
 ```
 
 #### ADD COLUMN
@@ -1150,7 +1163,19 @@ ALTER TABLE table RENAME [COLUMN] old_name TO new_name;
 #### RENAME COLUMN
 
 - 列名を変更し、主キー、索引、外部キーの定義へ反映する。
+- 統計の列名も追随する（行の形は変わらないため統計を捨てない）。
 - 新しい名前が既存列と重複する場合はエラー。
+
+#### ALTER COLUMN
+
+行を書き換えず、カタログの列制約だけを更新する。
+
+- `SET DEFAULT`は既定値を設定する。
+  保存形・評価・型変換・`NOT NULL`を`CREATE TABLE`と同じ規則で検査する。
+- `DROP DEFAULT`は既定値を外す（以後の省略値は`NULL`）。
+- `SET NOT NULL`は既存行に`NULL`が無いことを1列だけの走査で確かめる。
+  `DEFAULT`が`NULL`になる列は拒否する。
+- `DROP NOT NULL`は主キー列には使えない。
 
 ALTER TABLEの行変更は1 transactionで行い、失敗時はカタログと行を巻き戻す。
 `ANALYZE`の統計から見積もった行数と行幅が1 transactionの上限（256MiB）以上なら、
@@ -1206,7 +1231,8 @@ ANALYZE [TABLE] [table_name] [SAMPLE n];
   統計の適用だけが短い書き込み排他の内側になる。
   収集の間にテーブルが消えた、または列が変わった統計は適用しない
   （古い列名の統計で最適化を誤らせない）。
-- `ALTER TABLE`は対象テーブルの統計を削除する。
+- `ALTER TABLE`の`ADD COLUMN` / `DROP COLUMN`は行の形が変わるため、対象テーブルの統計を削除する。
+  `RENAME COLUMN`と`ALTER COLUMN`は行を書き換えないため統計を保持する（`RENAME`は列名を追随）。
   明示transaction中は実行できない（DDLと同じ扱い）。
 
 統計が無いテーブルは、走査方法から得る粗い定数で見積もる。
@@ -1253,6 +1279,30 @@ CREATE TABLE order_lines (
   （`VALUES (2, 1), (1, NULL)`は`(2, 1)`の時点で違反）。
 - 複数行の`UPDATE`も行の順に検査するので、別の行の新しい値を親にする更新は順序によっては失敗する。
 
+### 10.7 メタデータ参照
+
+```sql
+SHOW TABLES;
+SHOW INDEXES FROM table_name;
+DESCRIBE [TABLE] table_name;
+SHOW CREATE TABLE table_name;
+```
+
+いずれも読み取り専用で、書き込みtransactionを開かない。
+`BEGIN READ ONLY`の中でも実行できる。
+
+- `SHOW TABLES`は`table`列にテーブル名を名前順で返す。
+- `SHOW INDEXES FROM t`は`index` / `unique`（BOOLEAN） / `columns`（カンマ区切り）を返す。
+  暗黙の`UNIQUE`索引も含む。存在しないテーブルは`NotFound`。
+- `DESCRIBE t`は`column` / `type` / `nullable` / `primary_key` / `unique` / `default`を列の宣言順で返す。
+  `default`は保存形の文字列（なければ`NULL`）。
+- `SHOW CREATE TABLE t`は`table` / `create`を1行返す。
+  `create`は再実行できる`CREATE TABLE`文で、
+  列制約（`NOT NULL` / `PRIMARY KEY` / `UNIQUE` / `DEFAULT` / `REFERENCES`）と
+  テーブル制約（複合主キー・テーブル`UNIQUE`・`FOREIGN KEY`）を含む。
+  型引数（`DECIMAL(10, 2)`など）は保存していないため省略される。
+  ユーザが作った索引は含まない（`SHOW INDEXES`を使う）。
+
 ## 11. トランザクション
 
 ### 11.1 SQLによる制御
@@ -1282,6 +1332,7 @@ ROLLBACK;
 - 開始時点のsnapshotを固定し、COMMIT / ROLLBACKまで同じ版を見る（repeatable read）。
 - 同一接続のDML（`INSERT` / `UPDATE` / `DELETE`）と`ANALYZE`は`SyntaxError`になる。
   DDLは通常のtransaction中と同じく`SyntaxError`。
+  `SELECT` / `EXPLAIN`とメタデータ参照（`SHOW` / `DESCRIBE`）は実行できる。
 - 書き込まないので、他の接続のDDLを拒否しない（`ConflictError`にならない）。
   長いレポート用のtransactionがDDLを止めない。
 - 他の接続の書き込みを待たず、COMMITも他の接続の書き込みを待たない。

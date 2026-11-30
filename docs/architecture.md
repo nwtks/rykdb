@@ -192,6 +192,7 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 | `OpsJoin`、`OpsJoinHash`、`OpsJoinMerge`、`OpsJoinShared`                             | 結合                                          |
 | `Binder`、`Analyzer`、`JoinOrder`、`PlanBuilder`、`Optimizer`、`Plan`                 | 名前解決、結合順、論理代数、物理計画          |
 | `Dml`、`ForeignKey`、`ExecContext`、`DmlOps`                                          | DMLと参照整合性                               |
+| `EngineDdl`、`EngineMeta`                                                             | DDL、`SHOW` / `DESCRIBE`のメタデータ          |
 | `Engine`、`DatabaseHost`、`Session`                                                   | 文実行、共有状態、接続API                     |
 
 ### F#コンパイル順
@@ -209,7 +210,7 @@ Errors -> Types -> Writer -> Cursor -> Serialization -> KeyCodec -> Memtable -> 
     -> OpsShared -> OpsSort -> OpsDistinct -> OpsSetOp -> OpsAggregate -> Ops
     -> Dml -> ForeignKey -> ExecContext -> DmlOps -> Binder
     -> Analyzer -> JoinOrder -> PlanBuilder -> Optimizer -> ValueSet -> Plan
-    -> DropCleanup -> EngineState -> EngineAnalyze -> EngineDdl -> Engine
+    -> DropCleanup -> EngineState -> EngineAnalyze -> EngineDdl -> EngineMeta -> Engine
     -> DatabaseHost -> Session
 ```
 
@@ -594,7 +595,9 @@ LEFTは左行を保存するため常に右をbuildする。
 - 保存形はtag 5（末尾に`AnalyzedAt`・`Changes`・`RowBytes`・MCVを追加）。
   tag 1〜4は欠けるフィールドを0として読む。
 
-`ALTER TABLE`は対象テーブルの統計を削除する。
+`ALTER TABLE`の`ADD COLUMN` / `DROP COLUMN`は行の形が変わるため統計を削除する。
+`RENAME COLUMN`と`ALTER COLUMN`は行を書き換えないため統計を保持する
+（`Catalog.renameStatsColumn`が列統計と索引統計の列名を追随させる）。
 `TableStats.AnalyzedAt`に収集時刻（UTC）を保持する。
 
 カタログの統計は「旧prefix + 末尾のtag付きextras」で保存する。
@@ -1214,9 +1217,16 @@ DDLはDBごとの`RootRuntime`で排他する。
 
 1. 排他ゲートを取得する。
 2. 文を跨いで残っている書き込み可能な明示transaction（BEGINのまま）があればDDLを拒否する。
-3. 古い索引エントリのtombstoneを作る。
-4. 8192行ずつbackfillをコミットする。
-5. カタログへ索引定義を保存する。
+3. 索引keyspaceを後始末ジャーナル（`.drop-cleanup`）へ書く。
+4. 古い索引エントリのtombstoneを作る。
+5. 8192行ずつbackfillをコミットする。
+6. カタログへ索引定義を保存し、ジャーナルから索引keyspaceを外す。
+
+ジャーナルはspace単位で解除する（`DropCleanup.remove`）。
+DROPが別のDROPの後始末を巻き込まないようにする。
+起動時はカタログに存在しないspaceだけを掃除し、
+カタログに現れたspace（CREATE INDEXの保存に成功したもの）と完了したspaceをジャーナルから外す。
+そのため、カタログ保存前にプロセスが落ちたCREATE INDEXの索引エントリも次回のopenで回収される。
 
 snapshotの登録は種別（書き込み可能な明示transaction / 読み取り専用transaction / 文の実行中）を持つ。
 DDLの可否は`TransactionExists`で書き込み可能な明示transactionの登録だけを見て決める。
@@ -1709,7 +1719,9 @@ dotnet run --project src/RykDb.Cli -- ./mydata
 dotnet run --project src/RykDb.Cli -- -f script.sql ./mydata
 ```
 
-対話モードには`.tables`・`.begin`・`.commit`・`.rollback`・`.help`・`.exit`・`.quit`がある。
+対話モードには`.tables`・`.schema`・`.indexes [テーブル]`・`.begin`・`.commit`・`.rollback`・
+`.help`・`.exit`・`.quit`がある。
+`.schema`は`SHOW CREATE TABLE`、`.indexes`は`SHOW INDEXES FROM`を実行する。
 通常のSELECTは`TryOpenReader`で1行ずつ表示する。
 ファイル実行は最初のエラーで終了する。
 
@@ -1764,7 +1776,7 @@ dotnet run --project src/RykDb.Server -- -p 7090 ./mydata
   列間の相関とI/Oは見積もらない。
 - 統計はDMLで自動更新しない（`SAMPLE n`も含め手動`ANALYZE`のみ）。
   COMMITしたDMLの行数を`TableStats.Changes`に積み、`EXPLAIN`が古いことを示す。
-  `ALTER TABLE`は対象テーブルの統計を削除する。
+  `ALTER TABLE`の`ADD` / `DROP COLUMN`は統計を削除し、`RENAME` / `ALTER COLUMN`は保持する。
 - MVCCの古い版はactive snapshotがある間はcompactionで回収されない。
 - 非被覆索引はヒット行ごとに主キーlookupを行う。
 - ORDER BYのSort省略は主キー全列の単一テーブル昇順だけを対象とする。

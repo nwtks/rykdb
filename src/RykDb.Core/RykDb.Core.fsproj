@@ -69,6 +69,7 @@
     <Compile Include="EngineState.fs" />
     <Compile Include="EngineAnalyze.fs" />
     <Compile Include="EngineDdl.fs" />
+    <Compile Include="EngineMeta.fs" />
     <Compile Include="Engine.fs" />
     <Compile Include="DatabaseHost.fs" />
     <Compile Include="Session.fsi" />

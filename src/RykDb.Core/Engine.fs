@@ -540,6 +540,16 @@ module internal Engine =
         | Statement.AlterTable a -> EngineDdl.alterTable a |> runDdl state
         | Statement.Analyze _ ->
             runDdlWithState state (fun _ -> err (DbError.internalError "ANALYZE は DatabaseHost 経由で実行してください"))
+        | Statement.ShowTables -> EngineMeta.showTables state.Catalog |> Result.map (fun result -> state, result)
+        | Statement.ShowIndexes table ->
+            EngineMeta.showIndexes state.Catalog table
+            |> Result.map (fun result -> state, result)
+        | Statement.Describe table ->
+            EngineMeta.describe state.Catalog table
+            |> Result.map (fun result -> state, result)
+        | Statement.ShowCreateTable table ->
+            EngineMeta.showCreateTable state.Catalog table
+            |> Result.map (fun result -> state, result)
         | Statement.Begin _
         | Statement.Commit
         | Statement.Rollback -> ret state |> noRows
@@ -571,12 +581,16 @@ module internal Engine =
                 return ExecState.ofCommitted committed, result
         }
 
-    /// 状態を変えない文か（SELECT / EXPLAIN）。
+    /// 状態を変えない文か（SELECT / EXPLAIN / SHOW / DESCRIBE）。
     let private isReadOnlyStatement =
         function
         | Statement.Select _
         | Statement.Explain _ -> true
         | Statement.ExplainAnalyze _ -> true
+        | Statement.ShowTables
+        | Statement.ShowIndexes _
+        | Statement.Describe _
+        | Statement.ShowCreateTable _ -> true
         | _ -> false
 
     /// 1文を実行する。

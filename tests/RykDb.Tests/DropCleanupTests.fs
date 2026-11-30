@@ -77,3 +77,41 @@ let ``DropCleanup: 未完了の後始末対象を追加・復元・消去でき�
         Assert.Equal<string list>([ "t:a"; "i:b" ], ok (DropCleanup.pending dir))
         ok (DropCleanup.clear dir)
         Assert.Empty(ok (DropCleanup.pending dir)))
+
+[<Fact>]
+let ``DropCleanup: remove は完了した space だけを外す`` () =
+    withDir "drop-cleanup-remove" (fun dir ->
+        ok (DropCleanup.write dir [ "t:a"; "i:b"; "t:c" ])
+        ok (DropCleanup.remove dir [ "i:b" ])
+        Assert.Equal<string list>([ "t:a"; "t:c" ], ok (DropCleanup.pending dir))
+        // 存在しない space を指定しても他の対象を巻き込まない。
+        ok (DropCleanup.remove dir [ "t:nope" ])
+        Assert.Equal<string list>([ "t:a"; "t:c" ], ok (DropCleanup.pending dir))
+        // 残りを外すとジャーナル自体が消える。
+        ok (DropCleanup.remove dir [ "t:a"; "t:c" ])
+        Assert.Empty(ok (DropCleanup.pending dir)))
+
+[<Fact>]
+let ``DropCleanupRecovery: カタログに現れた space は掃除せずジャーナルから外す`` () =
+    withDir "drop-cleanup-settled" (fun dir ->
+        let store = ok (RowStore.openStore dir)
+
+        let defn =
+            {
+                Name = "kept"
+                Columns = [ pkCol "id" DataType.Integer ]
+                PrimaryKeyColumns = [ "id" ]
+                ForeignKeys = []
+            }
+
+        let catalog = Catalog.addTable defn (ok (Catalog.load store))
+        // CREATE INDEX がカタログ保存後に取り消し損ねたジャーナルを模す。
+        ok (DropCleanup.write store.Root [ "t:kept" ])
+
+        let recovered =
+            DropCleanupRecovery.recover store catalog (TransactionManager.create ()) |> ok
+
+        // カタログにあるので掃除せず、ジャーナルからだけ外す。
+        Assert.Empty(ok (DropCleanup.pending dir))
+        Assert.Equal<string>(store.Root, (fst recovered).Root)
+        ok (RowStore.close store) |> ignore)

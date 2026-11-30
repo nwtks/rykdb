@@ -178,7 +178,7 @@ pipeは関数側を末尾位置として継承する。
 - `DatabaseTests`: `Session` / `SessionPool`経由のDB全体の通し経路
 - `CrashConsistencyTests`: CURRENTスロット、WAL、SSTable、compaction復旧
 - `RowStoreTests` / `DatabaseTests`: `ProcessLock`
-- `DatabaseTests` / `SqlReferenceTests`: `EngineAnalyze` / `EngineDdl`
+- `DatabaseTests` / `SqlReferenceTests`: `EngineAnalyze` / `EngineDdl` / `EngineMeta`
 - `SerializationTests`: 横断的なシリアライズ順序
 - `CliTests`: CLI全体
 - `ServerTests`: サーバの接続とプロトコル全体

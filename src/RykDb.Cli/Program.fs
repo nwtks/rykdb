@@ -27,6 +27,8 @@ let private dotCommand (session: Session) (line: string) =
     | [| ".help" |] ->
         printfn "コマンド:"
         printfn "  .tables             テーブル一覧"
+        printfn "  .schema             CREATE TABLE 文の一覧"
+        printfn "  .indexes [テーブル] 索引一覧（省略時は全テーブル）"
         printfn "  .begin              transaction を開始"
         printfn "  .commit             現在の transaction を commit"
         printfn "  .rollback           現在の transaction を破棄"
@@ -42,6 +44,42 @@ let private dotCommand (session: Session) (line: string) =
                 printfn "(テーブルはありません)"
             else
                 names |> List.iter (fun n -> printfn "  %s" n)
+
+        true
+    | [| ".schema" |] ->
+        match session.TableNames() with
+        | Error e -> printError e
+        | Ok [] -> printfn "(テーブルはありません)"
+        | Ok names ->
+            names
+            |> List.iter (fun name ->
+                match session.Execute(sprintf "SHOW CREATE TABLE %s" name) with
+                | Ok result ->
+                    result.Rows
+                    |> Array.iter (fun row ->
+                        match row.[1] with
+                        | SqlValue.Text sql -> printfn "%s;" sql
+                        | other -> printfn "%A" other)
+
+                    printfn ""
+                | Error e -> printError e)
+
+        true
+    | [| ".indexes" |] ->
+        match session.TableNames() with
+        | Error e -> printError e
+        | Ok names ->
+            names
+            |> List.iter (fun name ->
+                match executeSql System.Console.Out session (sprintf "SHOW INDEXES FROM %s" name) with
+                | Ok() -> ()
+                | Error e -> printError e)
+
+        true
+    | [| ".indexes"; table |] ->
+        match executeSql System.Console.Out session (sprintf "SHOW INDEXES FROM %s" table) with
+        | Ok() -> ()
+        | Error e -> printError e
 
         true
     | [| ".begin" |] ->

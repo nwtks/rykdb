@@ -15,6 +15,12 @@ let private fromTable (sel: SelectStatement) =
     | Some(TableSource.Named r) -> Some r
     | _ -> None
 
+/// 全ての文をパースする（1 文でも複数文でも使う）。
+let private parseStatementsOk (sql: string) =
+    match Parser.parseStatements sql with
+    | Ok statements -> statements
+    | Error e -> failwithf "パースできません: %s" (DbError.toDisplayString e)
+
 let private parseInsertOk (sql: string) : InsertStatement =
     expectVariant
         "INSERT"
@@ -46,6 +52,56 @@ let private parseCreateTableOk (sql: string) : CreateTable =
         | Statement.CreateTable c -> Some c
         | _ -> None)
         sql
+
+[<Fact>]
+let ``Parser: SHOW / DESCRIBE を受理する`` () =
+    match parseStatementsOk "SHOW TABLES" with
+    | [ Statement.ShowTables ] -> ()
+    | other -> failActual "SHOW TABLES" other
+
+    match parseStatementsOk "SHOW INDEXES FROM t" with
+    | [ Statement.ShowIndexes "t" ] -> ()
+    | other -> failActual "SHOW INDEXES FROM t" other
+
+    match parseStatementsOk "SHOW CREATE TABLE t" with
+    | [ Statement.ShowCreateTable "t" ] -> ()
+    | other -> failActual "SHOW CREATE TABLE t" other
+
+    match parseStatementsOk "DESCRIBE t" with
+    | [ Statement.Describe "t" ] -> ()
+    | other -> failActual "DESCRIBE t" other
+
+    match parseStatementsOk "DESCRIBE TABLE t" with
+    | [ Statement.Describe "t" ] -> ()
+    | other -> failActual "DESCRIBE TABLE t" other
+
+    expectErrorKind ErrorKind.SyntaxError "SHOW の未知の対象" (Parser.parseStatements "SHOW NOPE")
+    expectErrorKind ErrorKind.SyntaxError "SHOW INDEXES の FROM 不足" (Parser.parseStatements "SHOW INDEXES t")
+
+[<Fact>]
+let ``Parser: ALTER COLUMN の SET / DROP DEFAULT と NOT NULL を受理する`` () =
+    let action sql =
+        match parseStatementsOk sql with
+        | [ Statement.AlterTable a ] -> a.Action
+        | other -> failwithf "ALTER TABLE ではありません: %A" other
+
+    match action "ALTER TABLE t ALTER COLUMN v SET DEFAULT 7" with
+    | AlterTableAction.SetDefault("v", e) -> Assert.Equal<string>("7", Expr.toDisplayString e)
+    | other -> failActual "SET DEFAULT" other
+
+    match action "ALTER TABLE t ALTER v DROP DEFAULT" with
+    | AlterTableAction.DropDefault "v" -> ()
+    | other -> failActual "DROP DEFAULT" other
+
+    match action "ALTER TABLE t ALTER COLUMN v SET NOT NULL" with
+    | AlterTableAction.SetNotNull "v" -> ()
+    | other -> failActual "SET NOT NULL" other
+
+    match action "ALTER TABLE t ALTER COLUMN v DROP NOT NULL" with
+    | AlterTableAction.DropNotNull "v" -> ()
+    | other -> failActual "DROP NOT NULL" other
+
+    expectErrorKind ErrorKind.SyntaxError "SET の未知の対象" (Parser.parseStatements "ALTER TABLE t ALTER COLUMN v SET NOPE")
 
 let private parseCreateIndexOk (sql: string) : CreateIndex =
     expectVariant

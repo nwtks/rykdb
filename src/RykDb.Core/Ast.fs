@@ -400,6 +400,14 @@ and [<RequireQualifiedAccess>] internal AlterTableAction =
     | DropColumn of string
     /// `RENAME [COLUMN] 旧名 TO 新名`。カタログの名前だけを書き換える。
     | RenameColumn of string * string
+    /// `ALTER [COLUMN] 列 SET DEFAULT 式`。カタログの既定値だけを書き換える。
+    | SetDefault of column: string * value: Expr
+    /// `ALTER [COLUMN] 列 DROP DEFAULT`。
+    | DropDefault of string
+    /// `ALTER [COLUMN] 列 SET NOT NULL`。既存行に NULL が無いことを検査する。
+    | SetNotNull of string
+    /// `ALTER [COLUMN] 列 DROP NOT NULL`。主キー列には使えない。
+    | DropNotNull of string
 
 and internal AlterTable =
     {
@@ -420,6 +428,14 @@ and [<RequireQualifiedAccess; NoComparison; NoEquality>] internal Statement =
     | DropTable of string * bool
     | CreateIndex of CreateIndex
     | DropIndex of string * bool
+    /// `SHOW TABLES`。
+    | ShowTables
+    /// `SHOW INDEXES FROM テーブル`。
+    | ShowIndexes of string
+    /// `DESCRIBE テーブル`。
+    | Describe of string
+    /// `SHOW CREATE TABLE テーブル`。
+    | ShowCreateTable of string
     | AlterTable of AlterTable
     | Analyze of string option * int option
     /// `BEGIN [TRANSACTION] [READ ONLY]`。

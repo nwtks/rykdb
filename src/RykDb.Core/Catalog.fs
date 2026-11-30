@@ -142,6 +142,36 @@ module internal Catalog =
             Stats = c.Stats |> List.filter (fun s -> not (eqName s.Table table))
         }
 
+    /// テーブル統計の列名を変更する（RENAME COLUMN 用）。
+    /// 列名が変わるだけで行の形は変わらないため、統計はそのまま使える。
+    let renameStatsColumn (oldName: string) (newName: string) (table: string) (c: Catalog) =
+        let rename name =
+            if eqName name oldName then newName else name
+
+        { c with
+            Stats =
+                c.Stats
+                |> List.map (fun s ->
+                    if not (eqName s.Table table) then
+                        s
+                    else
+                        { s with
+                            Columns =
+                                s.Columns
+                                |> List.map (fun col ->
+                                    if eqName col.Name oldName then
+                                        { col with Name = newName }
+                                    else
+                                        col)
+                            Indexes =
+                                s.Indexes
+                                |> List.map (fun idx ->
+                                    { idx with
+                                        Columns = idx.Columns |> List.map rename
+                                    })
+                        })
+        }
+
     /// テーブルを追加（同名があれば置き換える）。
     let addTable (t: TableDefinition) (c: Catalog) =
         { c with

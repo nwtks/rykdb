@@ -785,8 +785,14 @@ let ``Session: ANALYZE の収集中に列が変わったら統計を適用しな
         | Ok _ -> ()
         | Error e -> Assert.Fail(sprintf "ALTER が失敗しました: %s" (DbError.toDisplayString e))
 
-        // 収集済みの統計は古い列名（v）を持つ。ALTER が消した統計をそれで上書きしない。
-        Assert.True(host.Committed.Catalog.Stats.IsEmpty, "古い列名の統計が適用されています")
+        // 収集済みの統計は古い列名（v）を持つ。ALTER 後のカタログ（w）と合わないので適用しない。
+        // RENAME は行を書き換えないため、元の統計は残り、列名だけ w へ追随している。
+        let stats =
+            expectSome "RENAME 後も残る統計" (Catalog.findStats "t" host.Committed.Catalog)
+
+        let columnNames = stats.Columns |> List.map (fun c -> c.Name)
+        Assert.Contains("w", columnNames)
+        Assert.DoesNotContain("v", columnNames)
 
         match analyzed.Result with
         | Ok result -> Assert.Equal<int>(1, result.Rows.Length)

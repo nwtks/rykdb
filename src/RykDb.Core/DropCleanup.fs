@@ -78,6 +78,18 @@ module internal DropCleanup =
                 if System.IO.File.Exists tmp then
                     System.IO.File.Delete tmp)
 
+    /// 完了した対象だけをジャーナルから外す（別の未完了の DROP を残す）。
+    /// 空になったらジャーナル自体を消す。
+    let remove (root: string) (spaces: string list) =
+        if System.String.IsNullOrEmpty root || List.isEmpty spaces then
+            ret ()
+        else
+            pending root
+            >>= fun existing ->
+                let drop = Set.ofList spaces
+                let kept = existing |> List.filter (fun space -> not (Set.contains space drop))
+                if List.isEmpty kept then clear root else write root kept
+
 /// 中断した DROP の keyspace 後始末を open 時に再開する。
 module internal DropCleanupRecovery =
     /// カタログに存在しない keyspace だけを対象にする。
@@ -104,17 +116,23 @@ module internal DropCleanupRecovery =
     /// <remarks>
     /// 後始末の失敗で open を止めない。
     /// 対象は既にカタログから消えた keyspace で、読めなくても他のデータは使える。
-    /// 失敗したらジャーナルを残し、次の open で再試行する。
+    /// 失敗したら失敗分だけジャーナルに残し、次の open で再試行する。
+    /// カタログに現れた keyspace（CREATE INDEX のジャーナルの取り消し）と
+    /// 完了した keyspace は、その場でジャーナルから外す。
     /// ジャーナル自体を読めないときだけ Error を返す（呼び出し側は無視してよい）。
     /// </remarks>
     let recover (store: RowStore) (catalog: Catalog) (mgr: TransactionManager) =
         DropCleanup.pending store.Root
         >>= fun spaces ->
             let targets = spaces |> List.filter (shouldClean catalog)
+            let settled = spaces |> List.filter (fun space -> not (shouldClean catalog space))
 
             clear (store, mgr) targets
             >>= fun (ready, remaining) ->
-                if remaining = 0 then
-                    DropCleanup.clear store.Root |> ignore
+                let processed = List.length targets - remaining
+                let finished = settled @ (targets |> List.take processed)
+
+                if not (List.isEmpty finished) then
+                    DropCleanup.remove store.Root finished |> ignore
 
                 ret ready
