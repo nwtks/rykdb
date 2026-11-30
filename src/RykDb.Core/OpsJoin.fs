@@ -552,7 +552,12 @@ module internal OpsJoin =
     /// 右行をキーでハッシュ表へ積む（NULL キーは登録しない）。
     /// キーは符号化したバイト列なので、配列の中身で比較する `HashIdentity.Structural` を使う
     /// （既定の配列比較は参照等価で、同じキーでも一致しなくなる）。
-    let private semiHashBuild (rightRows: SqlValue array array) (rightKeys: int array) =
+    /// `encode` は左右で同じものを使う（型が違うキーは `encodeNormalizedKey`）。
+    let private semiHashBuild
+        (encode: SqlValue array -> int array -> Result<byte array, DbError>)
+        (rightRows: SqlValue array array)
+        (rightKeys: int array)
+        =
         let table =
             System.Collections.Generic.Dictionary<byte array, ResizeArray<SqlValue array>> HashIdentity.Structural
 
@@ -562,7 +567,7 @@ module internal OpsJoin =
                 if hasNullKey rrow rightKeys then
                     OkUnit
                 else
-                    match encodeKey rrow rightKeys with
+                    match encode rrow rightKeys with
                     | Error e -> err e
                     | Ok key ->
                         match table.TryGetValue key with
@@ -682,7 +687,7 @@ module internal OpsJoin =
             Spill.spool budget right
             >>= function
                 | Spill.RowSpool.Memory rightRows ->
-                    semiHashBuild rightRows rightKeys
+                    semiHashBuild encodeKey rightRows rightKeys
                     |> Result.map (fun table ->
                         let resolve =
                             Eval.prepare (Schema.concat leftSchema rightSchema) (residualExprs residual)
@@ -1374,7 +1379,7 @@ module internal OpsJoin =
             Spill.spool budget right
             >>= function
                 | Spill.RowSpool.Memory rightRows ->
-                    semiHashBuild rightRows rightKeys
+                    semiHashBuild encodeKey rightRows rightKeys
                     |> Result.map (fun table ->
                         let resolve =
                             Eval.prepare (Schema.concat leftSchema rightSchema) (residualExprs residual)
@@ -1455,7 +1460,7 @@ module internal OpsJoin =
                         | DbErr e -> Error e
                         | DbOk hit -> Ok(markValue false hit)
                     else
-                        match encodeKey lrow leftKeys with
+                        match encodeNormalizedKey lrow leftKeys with
                         | Error e -> Error e
                         | Ok key ->
                             let matched =
@@ -1503,7 +1508,7 @@ module internal OpsJoin =
             Spill.spool budget right
             >>= function
                 | Spill.RowSpool.Memory rightRows ->
-                    semiHashBuild rightRows rightKeys
+                    semiHashBuild encodeNormalizedKey rightRows rightKeys
                     |> Result.map (fun table ->
                         let nullRows = rightRows |> Array.filter (fun rrow -> hasNullKey rrow rightKeys)
                         let resolve = Eval.prepare joined [ whereOn ]

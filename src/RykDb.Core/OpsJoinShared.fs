@@ -22,6 +22,11 @@ module internal OpsJoinShared =
     /// パーティション分割も同じ符号化を使うので、等しいキーは必ず同じパーティションに入る。
     let encodeKey (row: SqlValue array) (keys: int array) = KeyBuilder.ofValues (keyOf row keys)
 
+    /// 結合キーを SQL の等値（`DISTINCT` / `ValueSet` と同じ `keyNormalize`）で符号化する。
+    /// 型が違うキー（INTEGER と DECIMAL）でも同じ値なら同じキーになる。
+    let encodeNormalizedKey (row: SqlValue array) (keys: int array) =
+        KeyBuilder.ofValues (keys |> Array.map (fun i -> SqlValue.keyNormalize row.[i]))
+
     /// 等値結合のキーが NULL を含むか（SQL では NULL は一致しない）。
     let hasNullKey (row: SqlValue array) =
         Array.exists (fun i -> SqlValue.isNull row.[i])

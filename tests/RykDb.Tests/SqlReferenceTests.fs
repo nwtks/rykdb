@@ -4633,6 +4633,8 @@ let ``SqlReference: decorrelation の有無で相関サブクエリの結果が�
             // 非等値相関のマーク結合（IN のキーでハッシュを引く経路）
             "SELECT id, o.k IN (SELECT x.k FROM c AS x WHERE x.k1 <> o.k1) AS m FROM t AS o ORDER BY id"
             "SELECT id, EXISTS (SELECT 1 FROM c AS x WHERE x.v <> o.v) AS m FROM t AS o ORDER BY id"
+            // 型違い（INTEGER と DECIMAL）の IN マーカー
+            "SELECT id, o.v IN (SELECT x.v FROM d AS x WHERE x.id > o.id) AS m FROM t AS o ORDER BY id"
         ]
 
     withDbHost "decorrelation-diff" (fun host owner ->
@@ -4789,6 +4791,41 @@ let ``SqlReference: 退避した右を持つセミ・アンチ結合も同じ結
             count
                 "SELECT COUNT(*) FROM big AS o WHERE NOT EXISTS (SELECT 1 FROM big AS x WHERE x.k = o.k AND x.id <> o.id)"
         ))
+
+[<Fact>]
+let ``SqlReference: 型が違う IN マーカーもキーで引く`` () =
+    withSession "mark-join-mixed-types" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE o (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE TABLE d (id INTEGER PRIMARY KEY, k INTEGER, v DECIMAL)"
+        let db3 = exec db2 "INSERT INTO o VALUES (0,999),(1,10),(2,20),(3,NULL),(4,30)"
+
+        let db4 =
+            exec
+                db3
+                "INSERT INTO d VALUES (1,10,CAST(100 AS DECIMAL)),(2,5,CAST(10 AS DECIMAL)),(3,2,NULL),(4,0,CAST(200 AS DECIMAL))"
+
+        let planOf sql =
+            let _, r = ok (execSql db4 ("EXPLAIN " + sql))
+            r.Rows |> Array.map (fun row -> asText row.[0])
+
+        let markers sql =
+            let _, r = ok (execSql db4 sql)
+
+            r.Rows
+            |> Array.map (fun row ->
+                match row.[1] with
+                | SqlValue.Bool true -> "TRUE"
+                | SqlValue.Bool false -> "FALSE"
+                | SqlValue.Null -> "NULL"
+                | other -> failwithf "BOOLEAN ではありません: %A" other)
+
+        let inSql =
+            "SELECT o.id, o.v IN (SELECT d.v FROM d WHERE d.k > o.id) AS m FROM o ORDER BY o.id"
+
+        // INTEGER と DECIMAL が混ざっても、正規化キー（`keyNormalize`）でハッシュを引く。
+        let plan = planOf inSql
+        Assert.True(plan |> Array.exists (fun l -> l.Contains "HashJoin(in)"), sprintf "plan: %A" plan)
+        Assert.Equal<string array>([| "NULL"; "TRUE"; "FALSE"; "NULL"; "FALSE" |], markers inSql))
 
 [<Fact>]
 let ``SqlReference: 退避した右を持つマーク結合も同じ結果を返す`` () =

@@ -77,7 +77,7 @@ module internal JoinOrder =
             let candidates =
                 item.Indexes
                 |> List.map (fun index ->
-                    let candidate: Analyzer.JoinLookupCandidate =
+                    let candidate =
                         {
                             Lookup =
                                 if index.IndexName = "__pk" then

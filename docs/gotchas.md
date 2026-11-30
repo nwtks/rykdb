@@ -249,8 +249,9 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Plan.Decorrelate.rew
   `IN`のキー等値まで混ぜると、相関が非等値のときにキーが作れず入れ子ループへ落ちる
   （1000×1000で464ms → 42ms）。
 - 相関が非等値のときは`IN`のキー（`keyOn`）で内側を引く（`HashJoin(in)`）。
-  左右のキー列が同じ型の等値のときだけ使う。
-  型が違うと符号化が一致せず（`INTEGER 1`と`DECIMAL 1.0`）、静かに0行になる。
+  キーの符号化は`SqlValue.keyNormalize`（`DISTINCT` / `ValueSet`と同じ）なので、
+  `INTEGER 1`と`DECIMAL 1.0`は同じキーになる。
+  `KeyBuilder`の素の符号化は型タグを持つため、そのまま使うと型違いが静かに0行になる。
   `IN`のNULLはキーがNULLの行を別に持ち、`whereOn`を通るかで判定する。
 - `IN`のキー等値とNULL条件は残差として候補ごとに評価する。
   マーカーの値は「一致 = `TRUE`」「一致なし & NULL条件 = `NULL`」「それ以外 = `FALSE`」。
@@ -271,6 +272,7 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Plan.Decorrelate.rew
 
 回帰は`SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク結合になる` /
 `SqlReference: 非等値相関の IN マーカーはキーで引く` /
+`SqlReference: 型が違う IN マーカーもキーで引く` /
 `SqlReference: 退避した右を持つマーク結合も同じ結果を返す` /
 `OpsJoin: IN のキーで引くマーク結合は 3 値のマーカーを返す`。
 

@@ -1113,7 +1113,7 @@ module internal Optimizer =
 
         let inKeys =
             match keys, keyOn with
-            | None, Some k -> Analyzer.joinKeyPairs leftSchema rightSchema k
+            | None, Some k -> Analyzer.joinKeyPairsComparable leftSchema rightSchema k
             | _ -> None
 
         {
@@ -1784,7 +1784,7 @@ module internal Optimizer =
 
         let keyed =
             match algorithm, keyOn with
-            | JoinAlgorithm.NestedLoop, Some k -> (Analyzer.joinKeyPairs leftSchema rightSchema k).IsSome
+            | JoinAlgorithm.NestedLoop, Some k -> (Analyzer.joinKeyPairsComparable leftSchema rightSchema k).IsSome
             | _ -> false
 
         let keyText =

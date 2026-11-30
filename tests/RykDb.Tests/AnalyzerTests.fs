@@ -1046,14 +1046,14 @@ let ``Analyzer.spilledBuildRows: 収まらなければはみ出した割合だ�
 [<Fact>]
 let ``Analyzer.joinLookupFor: 主キーが被覆すれば prefix NDV の小さい索引より優先する`` () =
     // 実行側 (chooseJoinAlgorithmWith) と計画側 (JoinOrder.bestIndexFor) が同じ判定を使う。
-    let pk: Analyzer.JoinLookupCandidate =
+    let pk: JoinLookupCandidate =
         {
             Lookup = JoinLookup.PrimaryKey
             Columns = [ "k" ]
             PrefixNDV = []
         }
 
-    let ix: Analyzer.JoinLookupCandidate =
+    let ix: JoinLookupCandidate =
         {
             Lookup = JoinLookup.Index "ix_k"
             Columns = [ "k" ]
@@ -1066,7 +1066,7 @@ let ``Analyzer.joinLookupFor: 主キーが被覆すれば prefix NDV の小さ�
 
 [<Fact>]
 let ``Analyzer.joinLookupFor: 結合キーを被覆しない索引は候補にしない`` () =
-    let ix: Analyzer.JoinLookupCandidate =
+    let ix: JoinLookupCandidate =
         {
             Lookup = JoinLookup.Index "ix_ab"
             Columns = [ "a"; "b" ]
@@ -1077,14 +1077,14 @@ let ``Analyzer.joinLookupFor: 結合キーを被覆しない索引は候補に�
 
 [<Fact>]
 let ``Analyzer.joinLookupFor: prefix NDV が小さい索引を選ぶ`` () =
-    let large: Analyzer.JoinLookupCandidate =
+    let large: JoinLookupCandidate =
         {
             Lookup = JoinLookup.Index "ix_large"
             Columns = [ "k" ]
             PrefixNDV = [ 100L ]
         }
 
-    let small: Analyzer.JoinLookupCandidate =
+    let small: JoinLookupCandidate =
         {
             Lookup = JoinLookup.Index "ix_small"
             Columns = [ "k" ]
@@ -1100,13 +1100,13 @@ let ``Analyzer.mergeKeyOrderFor: 走査順の先頭が結合キーなら対応�
     let aligned =
         Analyzer.mergeKeyOrderFor (Some [ "k"; "x" ]) (Some [ "k"; "y" ]) [ ("k", "k") ]
 
-    let expected: Analyzer.MergeKeyOrder =
+    let expected: MergeKeyOrder =
         {
             LeftKeys = [ "k" ]
             RightKeys = [ "k" ]
         }
 
-    Assert.Equal<Analyzer.MergeKeyOrder option>(Some expected, aligned)
+    Assert.Equal<MergeKeyOrder option>(Some expected, aligned)
 
 [<Fact>]
 let ``Analyzer.mergeKeyOrderFor: 走査順の先頭が結合キーでなければマージしない`` () =
@@ -1117,13 +1117,13 @@ let ``Analyzer.mergeKeyOrderFor: 走査順の先頭が結合キーでなけれ�
 let ``Analyzer.mergeKeyOrderFor: 片側が単一行走査ならもう片側のキー順に合わせる`` () =
     let aligned = Analyzer.mergeKeyOrderFor (Some []) (Some [ "j"; "x" ]) [ ("k", "j") ]
 
-    let expected: Analyzer.MergeKeyOrder =
+    let expected: MergeKeyOrder =
         {
             LeftKeys = [ "k" ]
             RightKeys = [ "j" ]
         }
 
-    Assert.Equal<Analyzer.MergeKeyOrder option>(Some expected, aligned)
+    Assert.Equal<MergeKeyOrder option>(Some expected, aligned)
 
 [<Fact>]
 let ``Analyzer.mergeKeyOrderFor: 走査順が不明ならマージしない`` () =

@@ -130,6 +130,21 @@ type internal TableBinding =
         Schema: TableSchema
     }
 
+/// 右を引く方法の候補（計画と実行で共通の形）。
+type internal JoinLookupCandidate =
+    {
+        Lookup: JoinLookup
+        Columns: string list
+        PrefixNDV: int64 list
+    }
+
+/// マージ結合のキー対応（両側の走査順の列名）。
+type internal MergeKeyOrder =
+    {
+        LeftKeys: string list
+        RightKeys: string list
+    }
+
 module internal Analyzer =
     /// テーブル参照を解決してバインディングを作る。
     let bindTable (ctx: ExecContext) (r: TableRef) =
@@ -917,17 +932,19 @@ module internal Analyzer =
             | [| i, _ |] -> Some i
             | _ -> None
 
-    /// 左右の同型な列参照を結合キー位置の対にする。
-    let private joinTryPair (leftSchema: Schema) (rightSchema: Schema) (l: Expr, r: Expr) =
+    /// 左右の列参照を結合キー位置の対にする。
+    /// `mixed` が false なら型が一致するときだけ、true なら比較できる型ならキーにする。
+    let private joinTryPairWith (mixed: bool) (leftSchema: Schema) (rightSchema: Schema) (l: Expr, r: Expr) =
         match joinColumnIndex leftSchema l, joinColumnIndex rightSchema r with
         | Some li, Some ri ->
             match leftSchema.Columns.[li].DataType, rightSchema.Columns.[ri].DataType with
-            | Some lt, Some rt when lt = rt -> Some(li, ri)
+            | Some lt, Some rt when (if mixed then SqlValue.typesComparable lt rt else lt = rt) -> Some(li, ri)
             | _ -> None
         | _ -> None
 
-    /// ON から同型の等値キーと残差を抽出する。
-    let joinKeyPairs (leftSchema: Schema) (rightSchema: Schema) (on: Expr) =
+    /// ON から等値キーと残差を抽出する。
+    /// `mixed` が true なら型が違っても比較可能ならキーにする。
+    let private joinKeyPairsWith (mixed: bool) (leftSchema: Schema) (rightSchema: Schema) (on: Expr) =
         let keyPairs, residual =
             on
             |> Predicate.splitConjuncts
@@ -936,9 +953,9 @@ module internal Analyzer =
                     match conjunct with
                     | Expr.Binary(BinaryOp.Eq, a, b) ->
                         let pair =
-                            match joinTryPair leftSchema rightSchema (a, b) with
+                            match joinTryPairWith mixed leftSchema rightSchema (a, b) with
                             | Some p -> Some p
-                            | None -> joinTryPair leftSchema rightSchema (b, a)
+                            | None -> joinTryPairWith mixed leftSchema rightSchema (b, a)
 
                         match pair with
                         | Some(li, ri) -> (li, ri) :: keys, residual
@@ -958,13 +975,12 @@ module internal Analyzer =
                     Residual = Predicate.joinConjuncts (List.rev residual)
                 }
 
-    /// 右を引く方法の候補（計画と実行で共通の形）。
-    type internal JoinLookupCandidate =
-        {
-            Lookup: JoinLookup
-            Columns: string list
-            PrefixNDV: int64 list
-        }
+    /// ON から同型の等値キーと残差を取り出す。
+    let private joinKeyPairs = joinKeyPairsWith false
+
+    /// ON から等値キーと残差を取り出す（型が違っても比較可能ならキーにする）。
+    /// キーの等値は `keyNormalize` で判定する呼び出し側（マーク結合の `IN`）専用。
+    let joinKeyPairsComparable = joinKeyPairsWith true
 
     let private joinLookupCovers (keyNames: string list) (cols: string list) =
         List.length cols = List.length keyNames
@@ -1056,13 +1072,6 @@ module internal Analyzer =
         joinLookupFor candidates keyNames
         |> Option.bind (fun (lookup, cols) ->
             joinLeftIndices rightSchema keys cols |> Option.map (fun lefts -> lookup, lefts))
-
-    /// マージ結合のキー対応（両側の走査順の列名）。
-    type internal MergeKeyOrder =
-        {
-            LeftKeys: string list
-            RightKeys: string list
-        }
 
     /// 走査順と等値キー対からマージ結合のキー対応を求める。
     /// 計画側の `JoinOrder.mergeKeyOrder` と実行側の `chooseJoinAlgorithmWith` が同じ判定を使う。
