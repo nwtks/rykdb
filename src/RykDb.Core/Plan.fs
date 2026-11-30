@@ -757,56 +757,25 @@ module internal Decorrelate =
         else
             rewriteNode ctx input ret tree
 
-    /// 述語の連言のうち、相関 `EXISTS` / `IN` をセミ/アンチ結合へ置き換えられるものを返す。
-    /// DML の候補走査を絞るのに使う（`WHERE` は呼び出し側が必ず再評価する）。
-    let private candidateSources (ctx: ExecContext) (leftSchema: Schema) (pred: Expr) =
+    /// 述語の連言のうち、相関 `EXISTS` / `IN` をセミ/アンチ結合へ置き換えられるものを取り出す。
+    /// 返り値は「絞り込みに使わなかった連言（残りの `WHERE`）」と、
+    /// 結合の素材（反転・ON・右の計画）のリスト。
+    /// 取り出した連言は結合の結果と厳密に一致するので、再評価から外せる。
+    let candidateSourcesFor (ctx: ExecContext) (leftSchema: Schema) (pred: Expr) =
         if not ctx.Decorrelate then
-            []
+            Some pred, []
         else
-            pred
-            |> Predicate.splitConjuncts
-            |> List.choose (fun c ->
-                conjunctJoin ctx leftSchema c
-                |> Option.map (fun (isAnti, on, right, _) -> isAnti, on, right))
+            let sources, remaining =
+                pred
+                |> Predicate.splitConjuncts
+                |> List.fold
+                    (fun (sources, remaining) c ->
+                        match conjunctJoin ctx leftSchema c with
+                        | Some(isAnti, on, right, _) -> (isAnti, on, right) :: sources, remaining
+                        | None -> sources, c :: remaining)
+                    ([], [])
 
-    let private resolvesToTarget (target: string) (plan: PlannedQuery) (refName: string) =
-        match ExecContext.schemaOf refName plan.Context with
-        | Ok schema -> Catalog.eqName schema.Name target
-        | Error _ -> true
-
-    [<TailCall>]
-    let rec private hasNested =
-        function
-        | [] -> false
-        | node :: rest ->
-            match node with
-            | Logical.Derived _
-            | Logical.SetOp _ -> true
-            | Logical.Filter(_, child)
-            | Logical.Project(_, child)
-            | Logical.Aggregate(_, _, child)
-            | Logical.Having(_, _, _, child)
-            | Logical.Distinct child
-            | Logical.Sort(_, child)
-            | Logical.Limit(_, _, child) -> hasNested (child :: rest)
-            | Logical.Join(_, _, _, left, right)
-            | Logical.SemiJoin(_, left, right)
-            | Logical.AntiJoin(_, left, right)
-            | Logical.MarkJoin(_, _, _, _, left, right) -> hasNested (left :: right :: rest)
-            | Logical.Scan _
-            | Logical.Values _ -> hasNested rest
-
-    /// 相関サブクエリの内側が対象テーブルを読むか。
-    /// 自己参照は文内の先行行の更新が見えるので、候補走査を絞ると意味が変わる。
-    /// 入れ子の派生テーブル・集合演算は名前の帰属が追いにくいので保守的に「読む」とみなす。
-    let private innerReadsTarget (target: string) (plan: PlannedQuery) =
-        hasNested [ plan.Tree ]
-        || plan.Input.Tables |> List.exists (resolvesToTarget target plan)
-
-    /// 絞り込みに使える素材だけを残す（対象テーブルを読む内側は除く）。
-    let candidateSourcesFor (ctx: ExecContext) (target: string) (leftSchema: Schema) (pred: Expr) =
-        candidateSources ctx leftSchema pred
-        |> List.filter (fun (_, _, right) -> not (innerReadsTarget target right))
+            Predicate.joinConjuncts (List.rev remaining), List.rev sources
 
 module internal Plan =
     /// 相関サブクエリの外側スコープ。

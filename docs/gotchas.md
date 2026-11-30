@@ -294,19 +294,26 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Plan.Decorrelate.rew
 ### 3.7f DML の候補絞り込み（相関 EXISTS / IN）
 
 `UPDATE` / `DELETE` の `WHERE` に相関 `EXISTS` / `IN` があると、
-`dmlCandidateScan` の Op をセミ/アンチ結合で包んで候補を絞る。
+`dmlCandidateScan` の Op をセミ/アンチ結合で包んで候補を絞り、
+その連言は行ごとの再評価から外す（セミ/アンチ結合と厳密に同じ判定になるため）。
 
-- 自己参照は絞らない。
-  `UPDATE` / `DELETE` は候補を文の開始時点の状態で評価してから書き込むので現状は絞っても結果は変わらないが、
-  評価順（候補収集 → 適用）に依存しないよう保守的に外す。
-  内側の計画が対象テーブルを読むか（別名は `ExecContext.schemaOf` で実テーブル名に直す）で判定する。
-  入れ子の派生テーブル・集合演算は名前の帰属が追いにくいので保守的に「読む」とみなす。
-- 絞っても `WHERE` は必ず再評価する（INV-48）。
-  絞り込みは候補の十分条件にだけ使う。
+- 自己参照も絞る。
+  `UPDATE` / `DELETE` は候補を文の開始時点の状態で評価してから書き込むので、
+  文内の先行行の更新は見えない
+  （`SqlReference: DML は候補を集めてから適用するので文内の更新は見えない` で固定）。
+  この評価順が変わると、絞り込みも再評価の打ち切りも意味を変える。
+- 列マスクは元の `WHERE` から作る。
+  絞った `WHERE` から作ると、相関キーの列がマスクから落ちて
+  `SqlValue.Unloaded は符号化できません` になる
+  （`deleteMaskFor` は `Expr.hasAnySubquery` も見るため）。
+  `DmlOps.updateWith` / `deleteWith` は「元の `WHERE`（型検査と列マスク）」と
+  「評価する `WHERE`」を別に受ける。
 - `SET` 句の相関サブクエリは行ごとの評価のまま（絞り込みの対象外）。
 - 内側の計画は `Optimizer.exec right.Context right.Tree right.Input` で Op にする。
   外側の文脈で `tableOf` を引くと別名が解決できない（セミ結合の INL と同じ罠）。
-- 効果の実測: 2000 行の `DELETE ... WHERE EXISTS` が 9.8 秒 → 6.1 秒（CLI・Debug）。
+- 効果の実測（Release・CLI 起動込み、2000 行の `DELETE ... WHERE EXISTS`）:
+  絞らない 3.56 秒 → 絞って再評価しない 1.90 秒（全行一致）。
+  400 行一致では 3.34 秒 → 1.90 秒。
 
 回帰は `SqlReference: DML の相関サブクエリは decorrelation の有無で結果が変わらない`
 （同一データの 2 セッションで `Decorrelate` の有無を比較。自己参照・`SET` のスカラーも含む）/

@@ -54,6 +54,7 @@ let private update (ctx: ExecContext) (schema: TableSchema) (assignments: (strin
         schema
         assignments
         where
+        where
         None
 
 let private delete (ctx: ExecContext) (schema: TableSchema) (where: Expr option) =
@@ -61,6 +62,7 @@ let private delete (ctx: ExecContext) (schema: TableSchema) (where: Expr option)
         (fun mask -> Dml.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn)
         ctx
         schema
+        where
         where
         None
 

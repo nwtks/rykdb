@@ -337,43 +337,57 @@ module internal Engine =
                 ExecContext.byIndexRangeMasked ctx schema.Name indexName lower upper 0 scanMask)
 
     /// 相関 EXISTS / IN をセミ/アンチ結合で評価し、DML の候補行を絞る。
-    /// `WHERE` は呼び出し側が行ごとに再評価するので、絞るだけなら意味は変わらない（INV-48）。
-    /// 対象テーブルを読む内側（自己参照）は、先行行の更新で結果が変わるため絞らない。
-    let private narrowDmlCandidates (ctx: ExecContext) (schema: TableSchema) (where: Expr option) (scan: Op) =
-        match where with
-        | None -> ret scan
-        | Some w ->
-            let leftSchema = Schema.ofTable schema.Name None schema
+    /// 結合の結果は元の連言と厳密に一致するので、呼び出し側はその連言を
+    /// `WHERE` の再評価から外せる（`dmlDecorrelate`）。
+    let private narrowDmlCandidates
+        (ctx: ExecContext)
+        (schema: TableSchema)
+        (sources: (bool * Expr * PlannedQuery) list)
+        (scan: Op)
+        =
+        let leftSchema = Schema.ofTable schema.Name None schema
 
-            Decorrelate.candidateSourcesFor ctx schema.Name leftSchema w
-            |> List.fold
-                (fun acc (isAnti, on, right) ->
-                    acc
-                    >>= fun left ->
-                        Optimizer.exec right.Context right.Tree right.Input
-                        >>= fun rightOp ->
-                            let rightSchema = right.Output
+        sources
+        |> List.fold
+            (fun acc (isAnti, on, right) ->
+                acc
+                >>= fun left ->
+                    Optimizer.exec right.Context right.Tree right.Input
+                    >>= fun rightOp ->
+                        let rightSchema = right.Output
 
-                            match Analyzer.joinKeyPairsComparable leftSchema rightSchema on with
-                            | Some keys ->
-                                OpsJoin.semiJoinHash
-                                    ctx.Budget
-                                    isAnti
-                                    leftSchema
-                                    left
-                                    keys.LeftIndices
-                                    rightSchema
-                                    rightOp
-                                    keys.RightIndices
-                                    on
-                                    keys.Residual
-                            | None -> OpsJoin.semiJoin ctx.Budget isAnti leftSchema left rightSchema rightOp on)
-                (ret scan)
+                        match Analyzer.joinKeyPairsComparable leftSchema rightSchema on with
+                        | Some keys ->
+                            OpsJoin.semiJoinHash
+                                ctx.Budget
+                                isAnti
+                                leftSchema
+                                left
+                                keys.LeftIndices
+                                rightSchema
+                                rightOp
+                                keys.RightIndices
+                                on
+                                keys.Residual
+                        | None -> OpsJoin.semiJoin ctx.Budget isAnti leftSchema left rightSchema rightOp on)
+            (ret scan)
+
+    /// `WHERE` から絞り込みに使う連言を取り出し、残りの `WHERE` と対にする。
+    /// 絞り込みに使った連言は再評価しない（セミ/アンチ結合と同じ判定になるため）。
+    let private dmlDecorrelate (ctx: ExecContext) (schema: TableSchema) =
+        function
+        | None -> None, []
+        | Some w -> Decorrelate.candidateSourcesFor ctx (Schema.ofTable schema.Name None schema) w
 
     /// UPDATE / DELETE の候補行を、WHERE から選んだ走査方法で開く。
     /// WHERE は呼び出し側が行ごとに再評価するので、走査は候補の十分条件にだけ使う
     /// （範囲の閉区間など、走査が広めに返しても結果は変わらない）。
-    let private dmlCandidateScan (ctx: ExecContext) (schema: TableSchema) (where: Expr option) =
+    let private dmlCandidateScan
+        (ctx: ExecContext)
+        (schema: TableSchema)
+        (where: Expr option)
+        (sources: (bool * Expr * PlannedQuery) list)
+        =
         let method, qualifiedWhere =
             match where with
             | None -> ScanMethod.SeqScan, None
@@ -396,7 +410,7 @@ module internal Engine =
             qualifiedWhere |> Option.bind (coveredPreFilter schema indexName)
 
         let scan = dmlCandidateScanMasked ctx schema method preFilterOf
-        (fun mask -> scan mask >>= narrowDmlCandidates ctx schema where), qualifiedWhere
+        (fun mask -> scan mask >>= narrowDmlCandidates ctx schema sources), qualifiedWhere
 
     /// INSERT を実行する。
     let private runInsert (stmt: InsertStatement) (ctx: ExecContext) =
@@ -433,8 +447,9 @@ module internal Engine =
                 |> all
 
             let! whereE = resolveWhere target ctx stmt.Where
-            let scan, qualifiedWhere = dmlCandidateScan ctx schema whereE
-            return! DmlOps.updateWith scan ctx schema assignments whereE qualifiedWhere
+            let evalWhere, sources = dmlDecorrelate ctx schema whereE
+            let scan, qualifiedWhere = dmlCandidateScan ctx schema evalWhere sources
+            return! DmlOps.updateWith scan ctx schema assignments whereE evalWhere qualifiedWhere
         }
 
     /// DELETE を実行する。
@@ -443,8 +458,9 @@ module internal Engine =
             let! schema = ExecContext.schemaOf stmt.Table.Name ctx
             let target = Schema.ofTable schema.Name None schema
             let! whereE = resolveWhere target ctx stmt.Where
-            let scan, qualifiedWhere = dmlCandidateScan ctx schema whereE
-            return! DmlOps.deleteWith scan ctx schema whereE qualifiedWhere
+            let evalWhere, sources = dmlDecorrelate ctx schema whereE
+            let scan, qualifiedWhere = dmlCandidateScan ctx schema evalWhere sources
+            return! DmlOps.deleteWith scan ctx schema whereE evalWhere qualifiedWhere
         }
 
     /// DML の共通部分: 文脈を作り、変更を pending transaction に畳んで影響行数を返す。

@@ -604,11 +604,12 @@ module internal DmlOps =
         (schema: TableSchema)
         (assignments: (string * Expr) list)
         (where: Expr option)
+        (evalWhere: Expr option)
         (qualifiedWhere: Expr option)
         =
         let targetSchema = targetSchemaOf schema
         let assignExprs = List.map snd assignments
-        let resolve = Eval.prepare targetSchema (assignExprs @ Option.toList where)
+        let resolve = Eval.prepare targetSchema (assignExprs @ Option.toList evalWhere)
 
         match assignments |> List.map fst |> SqlName.duplicate with
         | Some name -> err (DbError.name (sprintf "UPDATE の列 %s が重複しています" name))
@@ -642,7 +643,7 @@ module internal DmlOps =
 
                     let! accesses = Dml.prepareIndexAccess schema
                     let! checks = ForeignKey.prepareChildChecks ctx.Catalog schema
-                    let! updates = collectUpdates scan ctx schema resolve assignExprs where targets
+                    let! updates = collectUpdates scan ctx schema resolve assignExprs evalWhere targets
                     do! validateUniqueUpdates ctx schema uniqueSlots targets updates
 
                     let! txn2 =
@@ -766,10 +767,11 @@ module internal DmlOps =
         (ctx: ExecContext)
         (schema: TableSchema)
         (where: Expr option)
+        (evalWhere: Expr option)
         (qualifiedWhere: Expr option)
         =
         let targetSchema = targetSchemaOf schema
-        let resolve = Eval.prepare targetSchema (Option.toList where)
+        let resolve = Eval.prepare targetSchema (Option.toList evalWhere)
 
         result {
             do! Eval.checkPrepared resolve
@@ -787,7 +789,7 @@ module internal DmlOps =
             let mask = deleteMaskFor targetSchema schema where checks
 
             let! rows =
-                collectDeleteRows scan ctx.Txn.LimitBytes mask (fun row -> matchesWhere resolve row where)
+                collectDeleteRows scan ctx.Txn.LimitBytes mask (fun row -> matchesWhere resolve row evalWhere)
 
             do! ForeignKey.checkParentDeletes ctx.Store ctx.Visible ctx.Scope ctx.Txn schema checks rows
 

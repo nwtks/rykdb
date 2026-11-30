@@ -4889,6 +4889,10 @@ let ``SqlReference: DML の相関サブクエリは decorrelation の有無で�
             "DELETE FROM t WHERE NOT EXISTS (SELECT 1 FROM u WHERE u.k = t.k)"
             "UPDATE t SET v = v + (SELECT MAX(u.k) FROM u WHERE u.k = t.k)"
             "DELETE FROM t WHERE t.k IN (SELECT u.k FROM u) OR t.id = 5"
+            // 自己参照（候補を集めてから適用するので絞ってよい）
+            "UPDATE t SET v = v + 1 WHERE v = 0 AND EXISTS (SELECT 1 FROM t AS x WHERE x.k = t.k AND x.id <> t.id)"
+            // 絞る連言と行ごとに評価する連言が混ざる
+            "DELETE FROM t WHERE v = 0 AND NOT EXISTS (SELECT 1 FROM u WHERE u.k = t.k)"
         ]
 
     let seed =
