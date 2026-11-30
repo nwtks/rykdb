@@ -293,14 +293,16 @@ Close後の再openを検査する。
 
 ### INV-22: mutable状態は許可されたスロットだけに残す
 
-`Session.fs`と`DatabaseHost.fs`に残すmutableは、状態discriminated unionを保持するスロットと
-`readers`カウンタだけに制限する。
+`Session.fs`・`DatabaseHost.fs`・`Transactions.fs`（`RootRuntime`）に残すmutableは、
+状態discriminated unionを保持するスロット、`readers`カウンタ、SeqNoの高水位だけに制限する。
 
 - `CommitDurability.SyncState`: `Idle` / `Leading` / `Failed`
 - `DatabaseHost.HostLifecycle`: `Running of Committed` / `Closed of Committed`
 - `Session.LocalSession`: `Open of TxnState` / `Closed`
 - `SessionPool.PoolLifecycle`: `Open` / `Closed`
 - `RowReader.RowReaderState`: `Reading` / `Exhausted` / `Closed`
+- `RootRuntime.SeqNoHighWater`: 書込みに成功したSeqNoの単調増加の最大値（INV-71）。
+  `Interlocked.CompareExchange`のCASで後退させない。
 
 クエリ局所の例外は`ValueSet.IndexedValues`と`BloomFilter.BloomBuilder`だけにする。
 bool・option・カウンタを別々に保持すると成立してはいけない組み合わせが作れる。
@@ -1125,16 +1127,20 @@ ANALYZEの全表走査をホストの`writeGate`の内側で行うと、書き�
 - 回帰: `Session: ANALYZE の走査中でも他接続は書き込める` /
   `Session: ANALYZE の収集中に列が変わったら統計を適用しない`。
 
-### INV-71: 採番の高水位は公開済みVersionのファイルを含む
+### INV-71: 採番の高水位は書込み済みのSeqNoを巻き戻さない
 
-失敗したDDLのチャンクはflushでVersionを進めるが、ホストのManagerは保存されない。
-engineの`NextSeqNo`だけを高水位にすると、次のcommitがflush済みのSeqNoを再利用し、
+失敗したDDLのチャンクはflushでディスクへ書かれるが、ホストのManagerは保存されない。
+engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済みのSeqNoを再利用し、
 索引エントリやtombstoneが同じキーで新しい書き込みに勝る。
 
-- `RowStore.lastSeqNo`はengineの`NextSeqNo - 1`と
-  公開済みVersionの全ファイルの`MaxSeqNo`の大きい方を返す。
+- `RowStore.writeBatchesWithSnapshotWith`は書込みに成功するたびに
+  `RootRuntime.AdvanceSeqNoHighWater`で最大SeqNoを記録する。
+  同期ストアはVersionを公開しないため、この記録が唯一の防壁になる。
+- `RowStore.lastSeqNo`はengineの`NextSeqNo - 1`、
+  `RootRuntime.SeqNoHighWater`、公開済みVersionの全ファイルの`MaxSeqNo`の最大値を返す。
 - `TransactionManager.synchronize`と`commitToStoreWith`はこの値を使う。
-- 回帰: `RowStore.lastSeqNo: 公開済みVersionのファイルのSeqNoを含める` /
+- 高水位は`RootRuntime`（DB1つ分）だけに残し、プロセス全体には共有しない。
+- 回帰: `RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`（同期・Backgroundの両方） /
   `Session: 失敗したUNIQUE backfillの後でも索引は古いエントリを復活させない`。
 
 ### INV-72: 相関EXISTSは計画後のSemi/Anti Joinへ書き換え、意味が保存できる形だけを対象にする

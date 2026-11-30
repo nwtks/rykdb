@@ -109,20 +109,26 @@ module internal RowStore =
 
     /// 保存済みの SeqNo（= 次に採番する値 - 1）。
     /// <remarks>
-    /// engine の NextSeqNo だけでなく、公開済み Version のファイルが持つ最大 SeqNo も含める。
+    /// engine の NextSeqNo だけでなく、書込みに成功した SeqNo の高水位
+    /// （`RootRuntime.SeqNoHighWater`）と、公開済み Version のファイルが持つ最大 SeqNo も含める。
     /// 失敗した DDL のチャンク flush は Version を進めるが、Manager は進まない。
     /// engine の値だけを見ると、次の commit が既にディスクに書かれた SeqNo を再利用し、
     /// 同じキーの索引エントリや tombstone が新しい書き込みに勝ってしまう。
+    /// 同期ストアは Version を公開しないので、高水位がその役目を担う。
     /// </remarks>
     let lastSeqNo (store: RowStore) =
         let next = store.Engine.NextSeqNo
         let own = if next = 0UL then 0UL else next - 1UL
 
         match store.Host with
-        | None -> own
+        | None -> 0UL
         | Some host ->
             host.Current.Version.Files
-            |> Array.fold (fun acc files -> files |> Array.fold (fun best f -> max best f.MaxSeqNo) acc) own
+            |> Array.fold
+                (fun acc files -> files |> Array.fold (fun best (f: FileMetaData) -> max best f.MaxSeqNo) acc)
+                0UL
+        |> max store.Runtime.SeqNoHighWater
+        |> max own
 
     /// 書き込み後の状態を flush して公開する（GC 境界を明示的に受け取る）。
     let private flushAndPublish (activeSnapshot: uint64) (bumped: IStorageEngine) (host: VersionCoordinator) =
@@ -181,6 +187,7 @@ module internal RowStore =
             written
             >>= fun updated ->
                 let maxSeq = Entry.maxSeqNo physicalEntries
+                store.Runtime.AdvanceSeqNoHighWater maxSeq
                 let bumped = updated.WithNextSeqNo(max updated.NextSeqNo (maxSeq + 1UL))
 
                 match store.Host with

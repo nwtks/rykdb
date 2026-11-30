@@ -748,6 +748,26 @@ type internal RootRuntime() =
     /// 進行中 transaction の snapshot 登録。
     let snapshots = SnapshotRegistry()
 
+    /// 書込みに成功した SeqNo の高水位。
+    /// 失敗した DDL で `ExecState` が捨てられても、flush 済みの SeqNo を再利用しないために残す。
+    /// 同期ストアは Version を公開しないため、これが唯一の記録になる。
+    let mutable seqNoHighWater = 0UL
+
+    let rec advanceSeqNoHighWaterLoop (seq: uint64) (current: uint64) =
+        if seq > current then
+            let seen =
+                System.Threading.Interlocked.CompareExchange(&seqNoHighWater, seq, current)
+
+            if seen <> current then
+                advanceSeqNoHighWaterLoop seq seen
+
+    /// 書込みに成功した SeqNo の高水位。
+    member _.SeqNoHighWater = System.Threading.Volatile.Read(&seqNoHighWater)
+
+    /// SeqNo の高水位を後退させずに進める。
+    member _.AdvanceSeqNoHighWater(seq: uint64) =
+        advanceSeqNoHighWaterLoop seq (System.Threading.Volatile.Read(&seqNoHighWater))
+
     /// 書き込み系（文の実行と commit）の共有ロック。
     /// 既にこのスレッドがロックを持っていれば何もしない
     /// （DDL の内部 commit・入れ子の commit）。

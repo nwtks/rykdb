@@ -1044,9 +1044,12 @@ COMMIT時にtransaction内の各エントリへ順番にSeqNoを割り当て、
 合わせないと次の採番が過去のSeqNoを再利用し、同じキーに同じSeqNoの版ができる。
 
 高水位は`RowStore.lastSeqNo`が求める。
-engineの`NextSeqNo`だけでなく、公開済みVersionのファイルが持つ`MaxSeqNo`も含める。
-失敗したDDLのチャンクはflushでVersionを進めるが、ホストのManagerは保存しない。
-Versionを見ないと次のcommitがそのSeqNoを再利用し、flush済みの索引エントリやtombstoneと衝突する。
+engineの`NextSeqNo`、`RootRuntime.SeqNoHighWater`（書込みに成功した最大SeqNo）、
+公開済みVersionのファイルが持つ`MaxSeqNo`の最大値を取る。
+失敗したDDLのチャンクはflushでディスクに書かれるが、ホストのManagerは保存しない。
+書込み済みのSeqNoを高水位に含めないと、次のcommitがそれを再利用し、
+索引エントリやtombstoneと衝突する。
+同期ストアはVersionを公開しないため、`RootRuntime.SeqNoHighWater`がその役目を担う。
 
 ### 7.2 可視性
 

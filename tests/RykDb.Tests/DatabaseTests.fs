@@ -450,84 +450,80 @@ let ``Session: UNIQUE 索引の backfill は重複値を拒否する`` () =
         Assert.Equal<int>(2, found.Rows.Length))
 
 [<Fact>]
-let ``RowStore.lastSeqNo: 公開済み Version のファイルの SeqNo を含める`` () =
-    withDir "last-seq-version" (fun dir ->
-        let store =
-            ok (
-                RowStore.openStoreWithOptions
-                    { RowStoreOptions.Background with
-                        MemLimitBytes = Some 1
-                    }
-                    dir
-            )
+let ``RowStore.lastSeqNo: 書込み済みの SeqNo を巻き戻さない`` () =
+    let check (tag: string) (options: RowStoreOptions) =
+        withDir tag (fun dir ->
+            let store =
+                ok (RowStore.openStoreWithOptions { options with MemLimitBytes = Some 1 } dir)
 
-        let key = ok (KeyBuilder.ofValues [| SqlValue.Int 1L |])
-        let entry = Entry.put key 500UL [| SqlValue.Int 7L |]
-        let store = ok (RowStore.writeBatches [ (Keyspace.table "t", [| entry |]) ] store)
+            let key = ok (KeyBuilder.ofValues [| SqlValue.Int 1L |])
+            let entry = Entry.put key 500UL [| SqlValue.Int 7L |]
+            let store = ok (RowStore.writeBatches [ (Keyspace.table "t", [| entry |]) ] store)
 
-        // engine の NextSeqNo が戻った状態（失敗した DDL でホストが保存しない状態）でも、
-        // 公開済み Version のファイルが持つ SeqNo を下回らない。
-        let stale =
-            { store with
-                Engine = store.Engine.WithNextSeqNo(1UL)
-            }
+            // engine の NextSeqNo が戻った状態（失敗した DDL でホストが保存しない状態）でも、
+            // 書込み済みの SeqNo を下回らない。
+            let stale =
+                { store with
+                    Engine = store.Engine.WithNextSeqNo(1UL)
+                }
 
-        Assert.True(RowStore.lastSeqNo stale >= 500UL, sprintf "lastSeqNo=%d" (RowStore.lastSeqNo stale))
-        ok (RowStore.close store))
+            Assert.True(RowStore.lastSeqNo stale >= 500UL, sprintf "lastSeqNo=%d" (RowStore.lastSeqNo stale))
+            ok (RowStore.close store))
+
+    check "last-seq-sync" RowStoreOptions.Default
+    check "last-seq-version" RowStoreOptions.Background
 
 [<Fact>]
 let ``Session: 失敗した UNIQUE backfill の後でも索引は古いエントリを復活させない`` () =
-    withDir "ddl-failed-backfill-seq" (fun dir ->
-        // 各チャンクがすぐ flush されるよう memtable を極小にする。
-        let store =
-            ok (
-                RowStore.openStoreWithOptions
-                    { RowStoreOptions.Background with
-                        MemLimitBytes = Some 1
-                    }
-                    dir
-            )
+    let check (tag: string) (options: RowStoreOptions) =
+        withDir tag (fun dir ->
+            // 各チャンクがすぐ flush されるよう memtable を極小にする。
+            let store =
+                ok (RowStore.openStoreWithOptions { options with MemLimitBytes = Some 1 } dir)
 
-        let session = ok (Session.OpenWithStore(dir, SessionOptions.Default, store))
-        let session = exec session "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
+            let session = ok (Session.OpenWithStore(dir, SessionOptions.Default, store))
+            let session = exec session "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
 
-        // 8192 行を超えて複数チャンクにし、先頭の 2 行を重複させる。
-        let session =
-            [ 1..8 ]
-            |> List.fold
-                (fun s block ->
-                    let start' = (block - 1) * 1000 + 1
-                    let stop' = block * 1000
+            // 8192 行を超えて複数チャンクにし、先頭の 2 行を重複させる。
+            let session =
+                [ 1..8 ]
+                |> List.fold
+                    (fun s block ->
+                        let start' = (block - 1) * 1000 + 1
+                        let stop' = block * 1000
 
-                    let values =
-                        [ start'..stop' ]
-                        |> List.map (fun i -> sprintf "(%d, %d)" i (if i <= 2 then 1 else i))
-                        |> String.concat ","
+                        let values =
+                            [ start'..stop' ]
+                            |> List.map (fun i -> sprintf "(%d, %d)" i (if i <= 2 then 1 else i))
+                            |> String.concat ","
 
-                    exec s (sprintf "INSERT INTO t VALUES %s" values))
-                session
+                        exec s (sprintf "INSERT INTO t VALUES %s" values))
+                    session
 
-        expectErrorKind
-            ErrorKind.ConstraintViolation
-            "重複値を含む UNIQUE 索引"
-            (execSql session "CREATE UNIQUE INDEX ix_a ON t (a)")
+            expectErrorKind
+                ErrorKind.ConstraintViolation
+                "重複値を含む UNIQUE 索引"
+                (execSql session "CREATE UNIQUE INDEX ix_a ON t (a)")
 
-        // 失敗した backfill のエントリ/後始末を残したまま削除する。
-        let session = exec session "DELETE FROM t WHERE id = 1"
+            // 失敗した backfill のエントリ/後始末を残したまま削除する。
+            let session = exec session "DELETE FROM t WHERE id = 1"
 
-        // 同じ名前で作り直す。被覆列だけの検索は fetch せず索引キーから行を作る。
-        let session = exec session "CREATE INDEX ix_a ON t (a)"
+            // 同じ名前で作り直す。被覆列だけの検索は fetch せず索引キーから行を作る。
+            let session = exec session "CREATE INDEX ix_a ON t (a)"
 
-        let ids s =
-            let _, rows = ok (execSql s "SELECT id FROM t WHERE a = 1")
-            rows.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.sort |> List.ofArray
+            let ids s =
+                let _, rows = ok (execSql s "SELECT id FROM t WHERE a = 1")
+                rows.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.sort |> List.ofArray
 
-        Assert.Equal<int64 list>([ 2L ], ids session)
-        ok (session.Close())
+            Assert.Equal<int64 list>([ 2L ], ids session)
+            ok (session.Close())
 
-        let session = ok (Session.OpenWithSync(dir, SessionOptions.Default))
-        Assert.Equal<int64 list>([ 2L ], ids session)
-        ok (session.Close()))
+            let session = ok (Session.OpenWithSync(dir, SessionOptions.Default))
+            Assert.Equal<int64 list>([ 2L ], ids session)
+            ok (session.Close()))
+
+    check "ddl-failed-backfill-sync" RowStoreOptions.Default
+    check "ddl-failed-backfill-bg" RowStoreOptions.Background
 
 [<Fact>]
 let ``Session: 大量行で CREATE INDEX・UNIQUE INDEX・DROP TABLE が正しく通る`` () =

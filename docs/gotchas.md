@@ -578,11 +578,13 @@ RENAME COLUMNは行を書き換えないので事前判定の対象外。
 
 合わせないと過去のSeqNoを再利用し、同じキーに同じSeqNoの版ができる。
 
-高水位は`RowStore.lastSeqNo`がengineの`NextSeqNo`と公開済みVersionの`MaxSeqNo`の
-大きい方として求める。
-失敗したDDLのチャンクflushはVersionを進めるが、ホストのManagerは保存されない。
+高水位は`RowStore.lastSeqNo`がengineの`NextSeqNo`、
+書込みに成功した最大SeqNo（`RootRuntime.SeqNoHighWater`）、
+公開済みVersionの`MaxSeqNo`の最大値として求める。
+失敗したDDLのチャンクflushはディスクに書かれるが、ホストのManagerは保存されない。
 engineだけを見ると、次のcommitがflush済みの索引エントリやtombstoneを下回るSeqNoを振り、
 後の索引再作成で古いエントリが勝ってしまう。
+同期ストアはVersionを公開しないため、`SeqNoHighWater`が唯一の記録になる。
 
 ### 5.10 放棄されたtransaction
 
