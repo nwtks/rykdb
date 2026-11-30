@@ -1426,6 +1426,12 @@ transaction外の書き込み、BEGIN、COMMIT、ROLLBACK、CloseはDB全体で�
 - 競合または書き込みバッファ上限超過でCOMMITが失敗したtransactionは自動的にrollbackされ、
   接続は自動コミット状態へ戻る。
   同じsnapshotでは再試行しても永久に競合し、上限は減らないため、transaction全体を最初からやり直す。
+- `LastCommitted`の履歴は上限（既定 65,536 キー）で有界にする。
+  上限を超えると古い履歴を捨て、その境界（`ConflictFloor`）より古いsnapshotの
+  書き込みtransactionは`ConflictError`になる。
+  長く開いたままの書き込みtransactionは、多くのcommitを挟むとcommitできなくなるので、
+  必要なら新しいtransactionでやり直す。
+  読み取り専用transactionは書き込まないので影響を受けない。
 
 Snapshot Isolationは直列化可能ではない。
 2つのtransactionが同じ行を読み、それぞれ別の行を更新すると、

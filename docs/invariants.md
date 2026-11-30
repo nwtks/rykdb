@@ -107,6 +107,8 @@ transaction managerは次の関係を常に満たす。
 - `Active`の`TxnId`はmapのキーと一致し、`NextTxnId`より小さい
 - `Active`のsnapshotは`LastCommitSeqNo`以下
 - `LastCommitted.SeqNo`は`0 < seq <= LastCommitSeqNo`かつ`seq < NextSeqNo`
+- `ConflictFloor <= LastCommitSeqNo`で、`ConflictFloor > 0`なら`LastCommitted`はfloor以降だけを持つ
+- `ActiveSnapshotCounts`は`Active`のsnapshotの多重集合と一致する
 - 書き込みの採番はengineの高水位（`RowStore.lastSeqNo`）より後ろから行う
   （カタログ保存や失敗したDDLの後始末はManagerを経由せずengineへ書くため）
 
@@ -1232,6 +1234,24 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済
 - 回帰: `SqlReference: SHOW / DESCRIBE がスキーマを返す` /
   `SqlReference: SHOW CREATE TABLE の DDL で同じテーブルを作り直せる` /
   `Parser: SHOW / DESCRIBE を受理する`。
+
+### INV-75: 競合履歴は有界にし、古いsnapshotの書き込みを拒否する
+
+`LastCommitted`は最古のactive snapshotより前の履歴をcommitごとに捨てるが、
+長い書き込みtransactionが居ると履歴はその間のcommit数に比例して伸びる。
+
+- `MaxLastCommittedKeys`（既定65,536）を超えたcommitは、そのcommitのキーだけを残し、
+  `ConflictFloor`を`commitSeq`へ進める。
+- `ConflictFloor`より古いsnapshotのtransactionが書き込みをcommitしようとすると`ConflictError`になる
+  （破棄した履歴と競合し得るため。偽陽性は安全側）。
+  読み取り専用transactionとfloor以降に始まったtransactionは影響を受けない。
+- `ActiveSnapshotCounts`（SeqNo -> 件数）は`Active`と同時に更新し、
+  `activeSnapshot`は最小キーを`O(log n)`で求める。
+- `TransactionsTests.validate`が「floor <= LastCommitSeqNo」「floor以降だけの履歴」
+  「ActiveSnapshotCountsとActiveの一致」を検査する。
+- 回帰: `TransactionManager.commit: 履歴の上限を超えると古い snapshot の書き込みを拒否する` /
+  `TransactionManager.abortId: snapshot の多重集合からも外れる` /
+  `TransactionManager.commit: 最後の active を commit すると境界が進む`。
 
 ## 既知の未対応
 

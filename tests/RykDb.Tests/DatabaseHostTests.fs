@@ -465,7 +465,7 @@ let ``DatabaseHost: AcquireReadSnapshot はバッチの snapshot を GC 境界�
         let root = host.Committed.Root
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
 
-        let readState, readLease = ok (host.AcquireReadSnapshot())
+        let readState, _registration, readLease = ok (host.AcquireReadSnapshot())
 
         try
             let batchSnapshot = readState.Manager.LastCommitSeqNo
@@ -514,7 +514,7 @@ let ``DatabaseHost: 読み取り snapshot は capture 後の commit を検出し
 
             match acquiring.Result with
             | Error e -> Assert.Fail(sprintf "snapshot を取得できません: %s" (DbError.toDisplayString e))
-            | Ok(readState, lease) ->
+            | Ok(readState, _registration, lease) ->
                 use _ = lease
                 Assert.Equal<uint64>(host.Committed.Manager.LastCommitSeqNo, readState.Manager.LastCommitSeqNo)
 

@@ -831,6 +831,27 @@ let ``Session: 実行中の DDL 中でも他接続の SELECT は完了する`` (
         | Error e -> Assert.Fail(sprintf "DDL が失敗しました: %s" (DbError.toDisplayString e)))
 
 [<Fact>]
+let ``Session: 読み取り中の snapshot 登録はバッチの1つだけ`` () =
+    // 文ごとに登録すると、バッチの登録と合わせて 2つになる（登録・解除のコストが倍）。
+    withGatedHost "session-single-registration" (fun host first _second gates ->
+        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (first.Execute "INSERT INTO t VALUES (1)") |> ignore
+        let runtime = host.Committed.Store.Runtime
+        let root = host.Committed.Root
+        gates.BlockScans()
+
+        let reader = startDedicated (fun () -> first.Execute "SELECT COUNT(*) FROM t")
+
+        try
+            Assert.True(gates.ScanEntered.Wait 5000, "読み取りが始まりません")
+            Assert.Equal(1, runtime.SnapshotCount root)
+        finally
+            gates.ResumeScans()
+
+        Assert.True(reader.Wait 10000, "読み取りが完了しません")
+        Assert.Equal(0, runtime.SnapshotCount root))
+
+[<Fact>]
 let ``Session: 並行読み取りは commit 済みの一貫した snapshot を見る`` () =
     withDiskSession "session-parallel-read" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore

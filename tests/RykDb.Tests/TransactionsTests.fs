@@ -20,6 +20,13 @@ let private snapshot (mgr: TransactionManager) : Snapshot =
 
 let private activeCount (mgr: TransactionManager) = mgr.Active.Count
 
+/// テスト側で多重集合の期待値を作る（実装の private 関数は使わない）。
+let private addSnapshotCountForTest (snapshot: SeqNo) (counts: Map<SeqNo, int>) =
+    counts
+    |> Map.change snapshot (function
+        | Some n -> Some(n + 1)
+        | None -> Some 1)
+
 let private validate (m: TransactionManager) =
     let fail msg =
         err (DbError.internalError ("TransactionManager: " + msg))
@@ -63,6 +70,31 @@ let private validate (m: TransactionManager) =
                 ret ()
             else
                 fail "NextSeqNo が LastCommitted 以下"
+
+        do!
+            if m.ConflictFloor <= m.LastCommitSeqNo then
+                ret ()
+            else
+                fail "ConflictFloor が LastCommitSeqNo より未来"
+
+        do!
+            if
+                m.ConflictFloor = 0UL
+                || m.LastCommitted |> Map.forall (fun _ seq -> seq >= m.ConflictFloor)
+            then
+                ret ()
+            else
+                fail "ConflictFloor より古い履歴が残っている"
+
+        do!
+            let expected =
+                m.Active
+                |> Map.fold (fun acc _ txn -> addSnapshotCountForTest txn.Snapshot.SeqNo acc) Map.empty
+
+            if expected = m.ActiveSnapshotCounts then
+                ret ()
+            else
+                fail "ActiveSnapshotCounts が Active と一致しない"
 
         return ()
     }
@@ -399,6 +431,71 @@ let ``TransactionManager.commit: 別 keyspace の同じキーは衝突しない`
     let t2 = Transaction.put "i:x" [| 1uy |] [| SqlValue.Int 2L |] t2
     let _, seq2, _ = TransactionManager.commit t2 mgr |> ok
     Assert.True(seq2 > seq1)
+
+[<Fact>]
+let ``TransactionManager.commit: 履歴の上限を超えると古い snapshot の書き込みを拒否する`` () =
+    // `LastCommitted` を有界にするため、上限を超えたら履歴を捨てて `ConflictFloor` を進める。
+    // floor より古い snapshot の transaction は、破棄した履歴と競合し得るので commit できない。
+    let mgr =
+        { TransactionManager.create () with
+            MaxLastCommittedKeys = 3
+        }
+
+    let mgr, old = TransactionManager.beginTxn mgr
+
+    let commitKey i (mgr: TransactionManager) =
+        let mgr, t = TransactionManager.beginTxn mgr
+        let t = Transaction.put "t:x" [| byte i |] [| SqlValue.Int(int64 i) |] t
+        let mgr, _, _ = ok (TransactionManager.commit t mgr)
+        mgr
+
+    let mgr = [ 1..4 ] |> List.fold (fun m i -> commitKey i m) mgr
+    Assert.True(mgr.ConflictFloor > 0UL)
+    Assert.True(mgr.LastCommitted.Count <= 3)
+    validate mgr |> ok
+
+    let old = Transaction.put "t:x" [| 9uy |] [| SqlValue.Int 9L |] old
+
+    match TransactionManager.commit old mgr with
+    | Ok _ -> Assert.Fail "古い snapshot の commit が通った"
+    | Error e -> Assert.Equal<ErrorKind>(ErrorKind.ConflictError, e.Kind)
+
+    // floor を超えた新しい transaction は通常どおり commit できる。
+    let mgr, t = TransactionManager.beginTxn mgr
+    let t = Transaction.put "t:x" [| 10uy |] [| SqlValue.Int 10L |] t
+    TransactionManager.commit t mgr |> ok |> ignore
+
+[<Fact>]
+let ``TransactionManager.abortId: snapshot の多重集合からも外れる`` () =
+    let mgr = TransactionManager.create ()
+    let mgr, a = TransactionManager.beginTxn mgr
+    let mgr, b = TransactionManager.beginTxn mgr
+    Assert.Equal<uint64>(a.Snapshot.SeqNo, (TransactionManager.status mgr).OldestActiveSnapshot)
+    validate mgr |> ok
+
+    // 同じ snapshot の transaction が残っている間は境界が変わらない。
+    let mgr = TransactionManager.abortId a.TxnId mgr
+    Assert.Equal<uint64>(b.Snapshot.SeqNo, (TransactionManager.status mgr).OldestActiveSnapshot)
+    validate mgr |> ok
+
+    let mgr = TransactionManager.abort b mgr
+    Assert.Equal<uint64>(mgr.LastCommitSeqNo + 1UL, (TransactionManager.status mgr).OldestActiveSnapshot)
+    validate mgr |> ok
+
+[<Fact>]
+let ``TransactionManager.commit: 最後の active を commit すると境界が進む`` () =
+    let mgr = TransactionManager.create ()
+    let mgr, a = TransactionManager.beginTxn mgr
+    let mgr, b = TransactionManager.beginTxn mgr
+    let w = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] a
+    let mgr, _, _ = ok (TransactionManager.commit w mgr)
+    // b は同じ snapshot のままなので境界は変わらない。
+    Assert.Equal<uint64>(b.Snapshot.SeqNo, (TransactionManager.status mgr).OldestActiveSnapshot)
+    validate mgr |> ok
+
+    let mgr = TransactionManager.abort b mgr
+    Assert.Equal<uint64>(mgr.LastCommitSeqNo + 1UL, (TransactionManager.status mgr).OldestActiveSnapshot)
+    validate mgr |> ok
 
 [<Fact>]
 let ``TransactionManager.commit: active が無ければ commit 直後に LastCommitted を捨てる`` () =

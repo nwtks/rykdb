@@ -1069,6 +1069,22 @@ ANALYZEは読取りsnapshotで統計を収集し、適用だけを短い`writeGa
 - COMMIT / ROLLBACKはsnapshot登録を外すだけにする。
   `serialized`を通すと他の接続の書き込み待ちが入る（レポートの終了が書き込みに引きずられる）。
 
+### 8.17 競合履歴の上限とsnapshot登録の再利用
+
+`LastCommitted`はactive snapshotが古い間は伸び続ける。
+長い書き込みtransactionが居ると、その間の全commitのキーが残る。
+
+- `MaxLastCommittedKeys`を超えたcommitは今回のキーだけを残し、`ConflictFloor`を進める。
+  floorより古いsnapshotの書き込みは`ConflictError`になる（読み取り専用は対象外）。
+  floorを進めても、floor以降に始まったtransactionの競合判定は変わらない。
+- `activeSnapshot`は`Active`全件を畳まず、`ActiveSnapshotCounts`の最小キーで求める。
+  `beginTxn`・`commit`・`abortId`で必ず同時に更新する。
+
+読み取りバッチはsnapshot登録を1つだけ持ち、文の実行はそれを再利用する。
+`ExecState.Registration`があればEngineは登録を作らない。
+バッチの登録を文ごとに作り直すと、登録・解除のコストが倍になる。
+`SnapshotRegistry`はbucketを削除しないので、登録・解除にロックを取らない。
+
 ## 9. F#とビルド
 
 ### 9.1 主コンストラクタ
@@ -1354,6 +1370,8 @@ FSIで相対パス参照を確認し、コピーしたDLLではなくプロジ�
 - [ ] hostのCloseが全接続の読み取りを待っているか
 - [ ] ANALYZEの適用が収集後のカタログ変更を検証しているか
 - [ ] 読み取り専用transactionがDDL判定と`Active`から外れているか
+- [ ] 競合履歴の上限で`ConflictFloor`を進め、古いsnapshotの書き込みを拒否しているか
+- [ ] snapshot登録を文ごとに作り直していないか
 - [ ] 切断時に接続ごとのtransactionだけrollbackしているか
 - [ ] STREAMを`END`または`ERR`まで読み切っているか
 - [ ] fsync失敗を全Sessionへ伝播しているか

@@ -404,7 +404,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
                         versionLease.Dispose()
                         releaseRead ())
 
-                ret (readState, lease)
+                ret (readState, registration, lease)
 
     /// 与えたストアで DB を開く。
     /// カタログ読込・DROP 後始末・background worker の開始まで行う。
@@ -490,7 +490,9 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     /// </remarks>
     member _.AcquireReadSnapshotWith(?beforePin: unit -> unit) = acquire beforePin
 
-    /// 読み取り用の committed state と Version pin を返す。
+    /// 読み取り用の committed state と Version pin、バッチの登録を返す。
+    /// 登録は文の実行でも再利用し、文ごとの二重登録を避ける
+    /// （エンジンは`ExecState.Registration`があれば自分の登録を作らない）。
     member this.AcquireReadSnapshot() = this.AcquireReadSnapshotWith()
 
     /// 明示 transaction の中の文（SELECT / DML）を、ホストの `writeGate` を取らずに実行する。
@@ -507,7 +509,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         | None -> err (DbError.internalError "transaction がありません")
         | Some _ ->
             this.AcquireReadSnapshot()
-            >>= fun (readState, lease) ->
+            >>= fun (readState, _registration, lease) ->
                 try
                     let state =
                         {
@@ -533,7 +535,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         | Some _ -> err (DbError.internalError "transaction 中の ANALYZE は Engine が拒否します")
         | None ->
             this.AcquireReadSnapshot()
-            >>= fun (readState, lease) ->
+            >>= fun (readState, _registration, lease) ->
                 let stats =
                     try
                         EngineAnalyze.collect

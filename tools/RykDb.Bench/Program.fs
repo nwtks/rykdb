@@ -37,7 +37,7 @@ type private Options =
 
 let private usage () =
     printfn
-        "使い方: dotnet run -c Release --project tools/RykDb.Bench -- [--class query|spill|compaction|index|eval|op|storage] [--quick|--dry] [--filter <pattern>]"
+        "使い方: dotnet run -c Release --project tools/RykDb.Bench -- [--class query|spill|compaction|index|eval|op|storage|concurrency] [--quick|--dry] [--filter <pattern>]"
 
     printfn "  --class query       クエリ系のみ"
     printfn "  --class spill       スピル強制（DISTINCT / GROUP BY / JOIN / ORDER BY）のみ"
@@ -46,6 +46,7 @@ let private usage () =
     printfn "  --class eval        式評価器のマイクロベンチのみ"
     printfn "  --class op          Op（pull 演算子）のマイクロベンチのみ"
     printfn "  --class storage     RowStore / エンジンのポイント検索のみ"
+    printfn "  --class concurrency 並行読み取りと長い transaction の commit のみ"
     printfn "  --quick             短いジョブ（既定より速いが精度は低い）"
     printfn "  --dry               1回だけ実行して設定を検証する"
     printfn "  --filter <pattern>  シナリオ名で絞る（例: *QueryBenchmarks.PointLookup）"
@@ -99,9 +100,11 @@ let main argv =
     | Some "index"
     | Some "eval"
     | Some "op"
-    | Some "storage" -> ()
+    | Some "storage"
+    | Some "concurrency" -> ()
     | Some other ->
-        eprintfn "不明な --class です: %s（query / spill / compaction / index / eval / op / storage）" other
+        eprintfn "不明な --class です: %s（query / spill / compaction / index / eval / op / storage / concurrency）" other
+
         exit 2
 
     let job =
@@ -161,6 +164,11 @@ let main argv =
         | Some "storage" -> true
         | _ -> false
 
+    let runConcurrency =
+        match options.Class with
+        | Some "concurrency" -> true
+        | _ -> false
+
     printfn "RykDb benchmarks（CI ではビルドのみ。実行は手元で -c Release）"
 
     // `--filter` は BenchmarkDotNet の引数としてそのまま渡す。
@@ -191,5 +199,8 @@ let main argv =
 
     if runStorage then
         BenchmarkRunner.Run<StorageBenchmarks>(config, filterArgs) |> ignore
+
+    if runConcurrency then
+        BenchmarkRunner.Run<ConcurrencyBenchmarks>(config, filterArgs) |> ignore
 
     0

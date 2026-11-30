@@ -1107,6 +1107,17 @@ INSERT後に別の値へ更新・削除した値は競合しない。
 競合時の`ConflictError`は競合キーの件数と先頭3件の内訳を示す。
 物理キーはkeyspace（`t:<表>`、`i:<索引>`）、UNIQUEの予約は`UNIQUE <索引名>`と表示する。
 
+`LastCommitted`は最古のactive snapshotより前の履歴をcommitごとに捨てるが、
+長いtransactionが居ると履歴が伸び続ける。
+そこで保持するキー数に上限（`MaxLastCommittedKeys`、既定 65,536）を置く。
+
+- 上限を超えたcommitは、そのcommitのキーだけを残して古い履歴を捨て、
+  `ConflictFloor = commitSeq`を進める。
+- `ConflictFloor`より古いsnapshotのtransactionが書き込みをcommitしようとすると
+  `ConflictError`になる（履歴を失ったので競合を証明できないため）。
+  読み取り専用transactionと、floor以降に始まったtransactionは影響を受けない。
+- `activeSnapshot`は`ActiveSnapshotCounts`（SeqNo -> 件数の多重集合）の最小キーで求める。
+
 ### 7.4 書き込みの状態
 
 transactionは、行と索引の更新をバッファに保持する。
@@ -1254,6 +1265,13 @@ SELECTのみのバッチは`DatabaseHost.AcquireReadSnapshot`がバッチのsnap
 文ごとの登録はその文の実行中しかないため、
 文と文の間にcommit + compactionが入るとバッチ開始時の版がGCされ得る。
 バッチの登録は`Statement`種別なので、DDLは拒否せず、読み取りもDDLを待たない。
+
+文の実行はバッチの登録を再利用する
+（`ExecState.Registration`があれば`Engine`は登録を作らない）。
+登録・解除が1文につき1回で済み、ストリーミングSELECT（`RowReader`）も同じ登録を引き継ぐ。
+`SnapshotRegistry`はrootごとのbucketを削除しないため、
+登録・解除・最小値の走査にロックを取らない。
+rootの正規化は`RootKey.normalize`がプロセス内でキャッシュする。
 
 排他中は新しい書き込みとBEGINがブロックする。
 読み取りはブロックしない。

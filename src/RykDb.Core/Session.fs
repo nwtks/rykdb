@@ -257,20 +257,26 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
         | _ -> StatementResult.Affected(results |> List.sumBy _.RowsAffected)
 
     /// 読み取り経路の文を順に実行する。
+    /// バッチの登録を渡して、文ごとの登録を作らない。
     [<TailCall>]
     let rec runReadLoop
         (limits: ResultLimits)
         (readState: Committed)
+        (registration: ActiveRegistration)
         (budget: ResultBudget)
         (acc: StatementResult list)
         =
         function
         | [] -> ret (List.rev acc)
         | stmt :: tail ->
-            match
-                Engine.executeStatementWithLimits (limitsOfBudget limits budget) (ExecState.ofCommitted readState) stmt
-            with
-            | Ok(_, result) -> runReadLoop limits readState (consumeBudget result budget) (result :: acc) tail
+            let state =
+                { ExecState.ofCommitted readState with
+                    Registration = Some registration
+                }
+
+            match Engine.executeStatementWithLimits (limitsOfBudget limits budget) state stmt with
+            | Ok(_, result) ->
+                runReadLoop limits readState registration (consumeBudget result budget) (result :: acc) tail
             | Error e -> err e
 
     /// 接続内で文を 1つずつ直列化して実行する（末尾再帰）。
@@ -403,7 +409,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
         (isClosed: unit -> bool)
         (host: DatabaseHost)
         (validateParameters: SqlValue array -> Result<unit, DbError>)
-        (tryEnterRead: unit -> Result<(Committed * System.IDisposable) option, DbError>)
+        (tryEnterRead: unit -> Result<(Committed * ActiveRegistration * System.IDisposable) option, DbError>)
         (exitRead: System.IDisposable -> unit)
         (limits: ResultLimits)
         (sql: string)
@@ -423,14 +429,15 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
                     | Ok [ Statement.Select stmt ] ->
                         match tryEnterRead () with
                         | Ok None -> ret None
-                        | Ok(Some(readState, lease)) ->
+                        | Ok(Some(readState, registration, lease)) ->
                             let opened =
                                 protect (fun () ->
                                     Engine.openSelect
                                         limits.Budget
                                         limits.Decorrelate
                                         (ExecState.ofCommitted readState)
-                                        stmt)
+                                        stmt
+                                        (Some registration))
                                 >>= id
 
                             match opened with
@@ -506,9 +513,9 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
             | LocalSession.Open state when TxnState.inTransaction state -> ret None
             | LocalSession.Open _ ->
                 host.AcquireReadSnapshot()
-                >>= fun (readState, lease) ->
+                >>= fun (readState, registration, lease) ->
                     readers <- readers + 1
-                    ret (Some(readState, lease)))
+                    ret (Some(readState, registration, lease)))
 
     /// 読み取りの出口。
     /// lease を返して readers を減らす。
@@ -526,9 +533,9 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
     let runRead (statements: Statement list) =
         match tryEnterRead () with
         | Ok None -> runExclusive statements
-        | Ok(Some(readState, lease)) ->
+        | Ok(Some(readState, registration, lease)) ->
             try
-                runReadLoop limits readState initialBudget [] statements
+                runReadLoop limits readState registration initialBudget [] statements
                 >>= fun results -> ret (summarize results, SessionTransactionChange.NoChange)
             finally
                 exitRead lease

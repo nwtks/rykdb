@@ -286,6 +286,7 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class index
 dotnet run -c Release --project tools/RykDb.Bench -- --class eval
 dotnet run -c Release --project tools/RykDb.Bench -- --class op
 dotnet run -c Release --project tools/RykDb.Bench -- --class storage
+dotnet run -c Release --project tools/RykDb.Bench -- --class concurrency
 
 # 短いジョブ
 dotnet run -c Release --project tools/RykDb.Bench -- --quick
@@ -328,6 +329,10 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
 - スピル:
   `DistinctSpill`、`GroupBySpill`、`Join3TablesSpill`、
   `JoinByValueSpill`、`SortSpill`
+- 並行性（`ConcurrencyBenchmarks`）:
+  `ParallelConstantSelect`、`ParallelSelect`、`ReadOnlyTxnSelect`、
+  `CommitWithoutLongTxn`、`CommitWithLongReadOnlyTxn`、`CommitWithManyActive`
+  （4接続の並行SELECT、長い読み取り専用transaction下のcommit、active 64件下のcommit）
 - 式評価・演算子:
   `MatchesLiteralV`、`MatchesColumnV`、`MatchesBinaryV`、
   `MatchesComplexV`、`MatchesComplexJoinedV`、

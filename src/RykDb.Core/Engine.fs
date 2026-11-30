@@ -168,6 +168,7 @@ module internal Engine =
         prepareSelectWith JoinOrderStrategy.Dp state stmt
 
     /// ストリーミング SELECT を開く（読み取りはDDLの排他を取らない）。
+    /// registration は呼び出し側が既に持っているバッチの登録（None なら自分で作る）。
     let private openSelectRun
         (budget: MemoryBudget)
         (decorrelate: bool)
@@ -175,17 +176,25 @@ module internal Engine =
         (startState: ExecState)
         (txn: Transaction)
         (registration: ActiveRegistration)
+        (ownsRegistration: bool)
         (stmt: SelectStatement)
         =
+        let cleanupScope (ctx: ExecContext) =
+            ctx.Scope.DisposeAll()
+
+            if ownsRegistration then
+                state.Store.Runtime.Unregister registration
+
         match contextOf budget decorrelate startState txn with
         | Error e ->
-            state.Store.Runtime.Unregister registration
+            if ownsRegistration then
+                state.Store.Runtime.Unregister registration
+
             err e
         | Ok ctx ->
             match Plan.runSelect ctx stmt with
             | Error e ->
-                ctx.Scope.DisposeAll()
-                state.Store.Runtime.Unregister registration
+                cleanupScope ctx
                 err e
             | Ok(columns, op) ->
                 ret
@@ -193,22 +202,29 @@ module internal Engine =
                         Columns = columns
                         Op = op
                         Scope = ctx.Scope
-                        Cleanup =
-                            fun () ->
-                                ctx.Scope.DisposeAll()
-                                state.Store.Runtime.Unregister registration
+                        Cleanup = fun () -> cleanupScope ctx
                     }
 
     /// SELECT を materialize せずにストリーミング用の Op として開く。
     /// 呼び出し側は返された `Cleanup` を必ず呼び、snapshot 登録と走査を解放する。
-    let openSelect (budget: MemoryBudget) (decorrelate: bool) (state: ExecState) (stmt: SelectStatement) =
+    /// `existing` にバッチの登録を渡すと、文ごとの重複登録を作らない（解放もしない）。
+    let openSelect
+        (budget: MemoryBudget)
+        (decorrelate: bool)
+        (state: ExecState)
+        (stmt: SelectStatement)
+        (existing: ActiveRegistration option)
+        =
         if state.Active.IsSome then
             err (DbError.internalError "transaction 中の SELECT は RowReader で開けません")
         else
             let mgr, txn = TransactionManager.beginTxn state.Manager
 
-            let registration =
-                state.Store.Runtime.Register(state.Root, txn.Snapshot.SeqNo, ActiveRegistrationKind.Statement)
+            let registration, owns =
+                match existing with
+                | Some r -> r, false
+                | None ->
+                    state.Store.Runtime.Register(state.Root, txn.Snapshot.SeqNo, ActiveRegistrationKind.Statement), true
 
             let startState =
                 { state with
@@ -217,9 +233,11 @@ module internal Engine =
                 }
 
             try
-                openSelectRun budget decorrelate state startState txn registration stmt
+                openSelectRun budget decorrelate state startState txn registration owns stmt
             with _ ->
-                state.Store.Runtime.Unregister registration
+                if owns then
+                    state.Store.Runtime.Unregister registration
+
                 reraise ()
 
     /// WHERE の式を対象 schema で解決する。
@@ -622,13 +640,16 @@ module internal Engine =
                 | _ -> false
 
             let run () =
-                let registration =
-                    state.Store.Runtime.Register(state.Root, txn.Snapshot.SeqNo, ActiveRegistrationKind.Statement)
+                match state.Registration with
+                | Some registration -> executeStatementRun limits state txn stmt mgr registration isReadOnly
+                | None ->
+                    let registration =
+                        state.Store.Runtime.Register(state.Root, txn.Snapshot.SeqNo, ActiveRegistrationKind.Statement)
 
-                try
-                    executeStatementRun limits state txn stmt mgr registration isReadOnly
-                finally
-                    state.Store.Runtime.Unregister registration
+                    try
+                        executeStatementRun limits state txn stmt mgr registration isReadOnly
+                    finally
+                        state.Store.Runtime.Unregister registration
 
             if isDdl || isReadOnly then
                 run ()

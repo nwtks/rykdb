@@ -274,6 +274,7 @@ type internal TransactionStatus =
         ActiveCount: int
         OldestActiveSnapshot: uint64
         LastCommittedKeys: int
+        ConflictFloor: SeqNo
     }
 
 /// transaction を管理し、commit order の一意性と write-write 競合を保証する。
@@ -295,9 +296,23 @@ type internal TransactionManager =
         LastCommitSeqNo: SeqNo
         /// 1 transaction のバッファ上限（バイト）。
         MaxTransactionBytes: int64
+        /// active な transaction の snapshot の多重集合（SeqNo -> 件数）。
+        /// 最古の active snapshot を O(log n) で求めるために `Active` と一緒に更新する。
+        ActiveSnapshotCounts: Map<SeqNo, int>
+        /// 競合検査に使う履歴を破棄した境界（0 は未設定）。
+        /// これより古い snapshot の transaction は、破棄済みの履歴と競合し得るので
+        /// 書き込みを commit できない（`ConflictError`）。
+        ConflictFloor: SeqNo
+        /// `LastCommitted` に保持するキー数の上限。
+        /// 超えたら今回の commit のキーだけを残し、`ConflictFloor` を進める。
+        MaxLastCommittedKeys: int
     }
 
 module internal TransactionManager =
+    /// `LastCommitted` に保持するキー数の既定上限。
+    [<Literal>]
+    let DefaultMaxLastCommittedKeys = 65_536
+
     /// 初期状態の manager を作る。
     let create () =
         {
@@ -307,7 +322,24 @@ module internal TransactionManager =
             Active = Map.empty
             LastCommitSeqNo = 0UL
             MaxTransactionBytes = Transaction.DefaultLimitBytes
+            ActiveSnapshotCounts = Map.empty
+            ConflictFloor = 0UL
+            MaxLastCommittedKeys = DefaultMaxLastCommittedKeys
         }
+
+    /// snapshot の多重集合に 1件加える。
+    let private addSnapshotCount (snapshot: SeqNo) (counts: Map<SeqNo, int>) =
+        counts
+        |> Map.change snapshot (function
+            | Some n -> Some(n + 1)
+            | None -> Some 1)
+
+    /// snapshot の多重集合から 1件減らす（0 なら削除）。
+    let private removeSnapshotCount (snapshot: SeqNo) (counts: Map<SeqNo, int>) =
+        counts
+        |> Map.change snapshot (function
+            | Some n when n > 1 -> Some(n - 1)
+            | _ -> None)
 
     /// engine の高水位（最後に採番された SeqNo）に Manager を合わせる。
     /// <remarks>
@@ -343,6 +375,7 @@ module internal TransactionManager =
             { manager with
                 NextTxnId = manager.NextTxnId + 1UL<txnId>
                 Active = Map.add manager.NextTxnId txn manager.Active
+                ActiveSnapshotCounts = addSnapshotCount snap.SeqNo manager.ActiveSnapshotCounts
             }
 
         updated, txn
@@ -373,17 +406,13 @@ module internal TransactionManager =
     /// active な transaction が無ければ「次の commit で採番される SeqNo」を返す
     /// （現在の最後の commit までは誰も見ないので、古い版を捨てられる）。
     let activeSnapshot (manager: TransactionManager) =
-        let oldest =
-            manager.Active
-            |> Map.fold (fun acc _ txn -> min acc txn.Snapshot.SeqNo) System.UInt64.MaxValue
-
-        if oldest = System.UInt64.MaxValue then
-            if manager.LastCommitSeqNo = System.UInt64.MaxValue then
-                manager.LastCommitSeqNo
-            else
-                manager.LastCommitSeqNo + 1UL
-        else
+        if not (Map.isEmpty manager.ActiveSnapshotCounts) then
+            let oldest, _ = Map.minKeyValue manager.ActiveSnapshotCounts
             oldest
+        else if manager.LastCommitSeqNo = System.UInt64.MaxValue then
+            manager.LastCommitSeqNo
+        else
+            manager.LastCommitSeqNo + 1UL
 
     /// 診断用のスナップショット（テスト・診断用。挙動には影響しない）。
     /// <remarks>
@@ -399,6 +428,7 @@ module internal TransactionManager =
             ActiveCount = manager.Active.Count
             OldestActiveSnapshot = activeSnapshot manager
             LastCommittedKeys = manager.LastCommitted.Count
+            ConflictFloor = manager.ConflictFloor
         }
 
     /// snapshot より後に同じキーへ書かれた履歴を競合キーとして列挙する。
@@ -483,7 +513,17 @@ module internal TransactionManager =
         else
             let conflicting = findWriteConflicts manager.LastCommitted txn.Snapshot.SeqNo txn
 
-            if not (List.isEmpty conflicting) then
+            let staleSnapshot =
+                txn.Snapshot.SeqNo < manager.ConflictFloor
+                && not (Set.isEmpty (Transaction.writeKeys txn))
+
+            if staleSnapshot then
+                sprintf
+                    "Transaction %d の snapshot は競合履歴の保持上限を超えて古いため、commit できません（新しい transaction でやり直してください）"
+                    txn.TxnId
+                |> DbError.conflict
+                |> err
+            elif not (List.isEmpty conflicting) then
                 let examples =
                     conflicting
                     |> List.truncate 3
@@ -514,6 +554,7 @@ module internal TransactionManager =
                 let staged =
                     { manager with
                         Active = Map.remove txn.TxnId manager.Active
+                        ActiveSnapshotCounts = removeSnapshotCount txn.Snapshot.SeqNo manager.ActiveSnapshotCounts
                     }
 
                 let gcThreshold =
@@ -522,18 +563,25 @@ module internal TransactionManager =
                             LastCommitSeqNo = commitSeq
                         }
 
-                let lastCommitted =
+                let unbounded =
                     if gcThreshold > commitSeq then
                         Map.empty
                     else
                         updateLastCommittedWith manager.LastCommitted commitSeq batches txn
                         |> Map.filter (fun _ seq -> seq >= gcThreshold)
 
+                let lastCommitted, conflictFloor =
+                    if unbounded.Count > manager.MaxLastCommittedKeys then
+                        updateLastCommittedWith Map.empty commitSeq batches txn, max manager.ConflictFloor commitSeq
+                    else
+                        unbounded, manager.ConflictFloor
+
                 let updated =
                     { staged with
                         NextSeqNo = nextSeq
                         LastCommitted = lastCommitted
                         LastCommitSeqNo = commitSeq
+                        ConflictFloor = conflictFloor
                     }
 
                 ret (updated, commitSeq, batches)
@@ -545,9 +593,13 @@ module internal TransactionManager =
     /// 存在しない TxnId は何もしない（既に commit / abort 済みでも安全）。
     /// </remarks>
     let abortId (txnId: TxnId) (manager: TransactionManager) =
-        { manager with
-            Active = Map.remove txnId manager.Active
-        }
+        match Map.tryFind txnId manager.Active with
+        | Some txn ->
+            { manager with
+                Active = Map.remove txnId manager.Active
+                ActiveSnapshotCounts = removeSnapshotCount txn.Snapshot.SeqNo manager.ActiveSnapshotCounts
+            }
+        | None -> manager
 
     /// transaction を破棄する（abort）。
     /// バッファは捨てられるので DB には何も残らない。
@@ -555,14 +607,26 @@ module internal TransactionManager =
 
 /// 同じ DB を指す root 表記の揺れ（相対・絶対・末尾の /）を吸収する。
 module internal RootKey =
+    /// 正規化済みのroot（プロセス内で開いたDBの数だけ増える）。
+    let private cache =
+        System.Collections.Concurrent.ConcurrentDictionary<string, string> System.StringComparer.Ordinal
+
     /// root の表記揺れ（相対・絶対・末尾の /）を吸収する。
+    /// 登録・解除のたびに`Path.GetFullPath`を呼ばないよう、結果を覚える。
     let normalize (root: string) =
         if System.String.IsNullOrEmpty root then
             ""
         else
-            match protect (fun () -> System.IO.Path.GetFullPath root) with
-            | Ok full -> System.IO.Path.TrimEndingDirectorySeparator full
-            | Error _ -> root
+            match cache.TryGetValue root with
+            | true, key -> key
+            | _ ->
+                let key =
+                    match protect (fun () -> System.IO.Path.GetFullPath root) with
+                    | Ok full -> System.IO.Path.TrimEndingDirectorySeparator full
+                    | Error _ -> root
+
+                cache.TryAdd(root, key) |> ignore
+                key
 
 /// snapshot 登録の種別。
 /// <remarks>
@@ -628,6 +692,8 @@ type internal ActiveRegistration
 /// </remarks>
 type private SnapshotRegistry() =
     /// 正規化した root -> (登録 -> snapshot)。
+    /// 空になった bucket も残す（削除との競合で登録が消えるのを避ける。
+    /// 数はプロセス内で開いたDBの数だけ）。
     let byRoot =
         System.Collections.Concurrent.ConcurrentDictionary<
             string,
@@ -635,72 +701,51 @@ type private SnapshotRegistry() =
          >
             System.StringComparer.Ordinal
 
-    /// 全操作を直列化する。
-    /// <remarks>
-    /// `Register` が bucket を `GetOrAdd` してから登録を追加する前に、
-    /// 別スレッドの `Unregister` が空の bucket を削除すると、
-    /// 登録が削除済みの bucket に書かれて消える。
-    /// 登録・解除・最古値の走査を 1本の Gate に通して競合をなくす。
-    /// </remarks>
-    let gate = new System.Threading.SemaphoreSlim(1, 1)
-
-    let withGate (f: unit -> 'T) =
-        gate.Wait()
-
-        try
-            f ()
-        finally
-            gate.Release() |> ignore
-
-    /// 正規化済み key の bucket を取る（呼び出しは Gate の内側）。
+    /// 正規化済み key の bucket を取る。
     let snapshotBucket (key: string) =
         byRoot.GetOrAdd(key, fun _ -> System.Collections.Concurrent.ConcurrentDictionary<ActiveRegistration, uint64>())
 
     /// snapshot を登録し、解除に使う登録を返す。
+    /// <remarks>
+    /// bucket を削除しないので gate は不要である（登録・解除は ConcurrentDictionary で競合しない）。
+    /// 列挙中に見落とした登録は自分より新しい snapshot なので、GC 境界は古い側（安全側）に倒れる。
+    /// </remarks>
     member this.Register(root: string, snapshot: uint64, kind: ActiveRegistrationKind) =
         let key = RootKey.normalize root
-
-        withGate (fun () ->
-            let registration = ActiveRegistration(key, kind, fun reg -> this.Unregister reg)
-            (snapshotBucket key).[registration] <- snapshot
-            registration)
+        let registration = ActiveRegistration(key, kind, fun reg -> this.Unregister reg)
+        (snapshotBucket key).[registration] <- snapshot
+        registration
 
     /// 登録を解除する（commit 成功・rollback・Close・最後の接続の GC）。
     /// 解除し忘れても「版を余分に残す」側にしか倒れない（安全側）。
     member _.Unregister(registration: ActiveRegistration) =
-        withGate (fun () ->
-            match byRoot.TryGetValue registration.Root with
-            | true, inner ->
-                inner.TryRemove registration |> ignore
-
-                if inner.IsEmpty then
-                    byRoot.TryRemove registration.Root |> ignore
-            | _ -> ())
+        match byRoot.TryGetValue registration.Root with
+        | true, inner -> inner.TryRemove registration |> ignore
+        | _ -> ()
 
     /// その root で active な snapshot の最小値。
     /// registration に自分の登録を渡すと、これから commit する transaction 自身を除外できる。
     member _.OldestExcept(root: string, registration: ActiveRegistration option) =
         let key = RootKey.normalize root
 
-        withGate (fun () ->
-            match byRoot.TryGetValue key with
-            | true, inner ->
-                inner
-                |> Seq.fold
-                    (fun acc pair ->
-                        let isSelf =
-                            match registration with
-                            | Some reg -> System.Object.ReferenceEquals(reg, pair.Key)
-                            | None -> false
+        match byRoot.TryGetValue key with
+        | true, inner ->
+            inner
+            |> Seq.fold
+                (fun acc pair ->
+                    let isSelf =
+                        match registration with
+                        | Some reg -> System.Object.ReferenceEquals(reg, pair.Key)
+                        | None -> false
 
-                        if isSelf then
-                            acc
-                        else
-                            match acc with
-                            | Some current -> Some(min current pair.Value)
-                            | None -> Some pair.Value)
-                    None
-            | _ -> None)
+                    if isSelf then
+                        acc
+                    else
+                        match acc with
+                        | Some current -> Some(min current pair.Value)
+                        | None -> Some pair.Value)
+                None
+        | _ -> None
 
     /// その root に明示 transaction の登録が残っているか（DDL の可否判定）。
     /// registration に自分の登録を渡すと除外できる。
@@ -714,18 +759,25 @@ type private SnapshotRegistry() =
     member _.TransactionExists(root: string, registration: ActiveRegistration option) =
         let key = RootKey.normalize root
 
-        withGate (fun () ->
-            match byRoot.TryGetValue key with
-            | true, inner ->
-                inner
-                |> Seq.exists (fun pair ->
-                    let isSelf =
-                        match registration with
-                        | Some reg -> System.Object.ReferenceEquals(reg, pair.Key)
-                        | None -> false
+        match byRoot.TryGetValue key with
+        | true, inner ->
+            inner
+            |> Seq.exists (fun pair ->
+                let isSelf =
+                    match registration with
+                    | Some reg -> System.Object.ReferenceEquals(reg, pair.Key)
+                    | None -> false
 
-                    not isSelf && pair.Key.Kind = ActiveRegistrationKind.Transaction)
-            | _ -> false)
+                not isSelf && pair.Key.Kind = ActiveRegistrationKind.Transaction)
+        | _ -> false
+
+    /// その root の登録数（診断・テスト用）。
+    member _.Count(root: string) =
+        let key = RootKey.normalize root
+
+        match byRoot.TryGetValue key with
+        | true, inner -> inner.Count
+        | _ -> 0
 
 /// 進行中 transaction の登録の生存に結び付いたリース。
 /// <remarks>
@@ -827,6 +879,9 @@ type internal RootRuntime() =
 
     member _.OldestExcept(root: string, registration: ActiveRegistration option) =
         snapshots.OldestExcept(root, registration)
+
+    /// その root の active snapshot 登録数（診断・テスト用）。
+    member _.SnapshotCount(root: string) = snapshots.Count root
 
     /// 文を跨ぐ明示 transaction の登録が残っているか（DDL の可否判定）。
     member _.TransactionExists(root: string, registration: ActiveRegistration option) =
