@@ -768,3 +768,612 @@ module internal OpsJoin =
                 Eval.prepare (Schema.concat leftSchema rightSchema) (residualExprs residual)
 
             ret (semiIndexedLoop isAnti leftKeys resolve residual lookupRows left)
+
+    // -----------------------------------------------------------------------
+    // マーク結合（真偽値として使う EXISTS / IN）
+    //
+    // 出力は「左の行 + マーカー列 1個」。
+    // マーカーは 一致 = TRUE、一致なし & NULL 条件 = NULL、それ以外 = FALSE。
+    // EXISTS はキー等値も NULL 条件も持たない（2値）、IN は両方持つ（3値）。
+    // -----------------------------------------------------------------------
+
+    /// マーク結合のマーカー値。
+    let private markValue (matched: bool) (hasUnknown: bool) =
+        if matched then SqlValue.ofBool true
+        elif hasUnknown then SqlValue.Null
+        else SqlValue.ofBool false
+
+    /// 左ブロック 1行分のマーカーを求める素材。
+    type private MarkProbe =
+        {
+            WhereResolve: Prepared
+            WhereOn: Expr
+            KeyResolve: Prepared option
+            KeyOn: Expr option
+            NullResolve: Prepared option
+            NullKey: Expr option
+            RightRows: SqlValue array array
+        }
+
+    /// 右の 1行を読んで、左 1行の一致 / NULL フラグを更新する（配列版の走査）。
+    [<TailCall>]
+    let rec private markScanRow (probe: MarkProbe) (lrow: SqlValue array) (i: int) (matched: bool) (hasUnknown: bool) =
+        if matched then
+            DbOk(true, hasUnknown)
+        elif i >= probe.RightRows.Length then
+            DbOk(matched, hasUnknown)
+        else
+            let rrow = probe.RightRows.[i]
+
+            match Eval.matchesJoinedV probe.WhereResolve lrow rrow probe.WhereOn with
+            | DbErr e -> DbErr e
+            | DbOk false -> markScanRow probe lrow (i + 1) matched hasUnknown
+            | DbOk true ->
+                let keyHit =
+                    match probe.KeyResolve, probe.KeyOn with
+                    | Some resolve, Some pred ->
+                        match Eval.matchesJoinedV resolve lrow rrow pred with
+                        | DbErr e -> Error e
+                        | DbOk b -> Ok b
+                    | _ -> Ok true
+
+                match keyHit with
+                | Error e -> DbErr e
+                | Ok true -> markScanRow probe lrow (i + 1) true hasUnknown
+                | Ok false ->
+                    let nullHit =
+                        match probe.NullResolve, probe.NullKey with
+                        | Some resolve, Some pred ->
+                            match Eval.matchesJoinedV resolve lrow rrow pred with
+                            | DbErr e -> Error e
+                            | DbOk b -> Ok b
+                        | _ -> Ok false
+
+                    match nullHit with
+                    | Error e -> DbErr e
+                    | Ok true -> markScanRow probe lrow (i + 1) matched true
+                    | Ok false -> markScanRow probe lrow (i + 1) matched hasUnknown
+
+    /// マーク結合の本体（右はメモリ上の配列）。
+    /// 自己再帰は `OpStep.OpRow` の引数なので TailAudit は非末尾と数える（1行ずつ遅延される）。
+    let rec private markJoinRows (probe: MarkProbe) (cur: Op) =
+        Op.pull
+            (fun lrow lnext ->
+                match markScanRow probe lrow 0 false false with
+                | DbErr e -> OpStep.OpError e
+                | DbOk(matched, hasUnknown) ->
+                    OpStep.OpRow(Array.append lrow [| markValue matched hasUnknown |], markJoinRows probe lnext))
+            cur
+
+    /// 右行 1 つ分、左ブロックのフラグを立てる（退避版）。
+    [<TailCall>]
+    let rec private markMarkBlock
+        (whereResolve: Prepared)
+        (whereOn: Expr)
+        (keyResolve: Prepared option)
+        (keyOn: Expr option)
+        (nullResolve: Prepared option)
+        (nullKey: Expr option)
+        (leftRows: SqlValue array array)
+        (matched: bool array)
+        (hasUnknown: bool array)
+        (rrow: SqlValue array)
+        (i: int)
+        =
+        if i >= leftRows.Length then
+            DbOk()
+        else
+            match Eval.matchesJoinedV whereResolve leftRows.[i] rrow whereOn with
+            | DbErr e -> DbErr e
+            | DbOk false ->
+                markMarkBlock
+                    whereResolve
+                    whereOn
+                    keyResolve
+                    keyOn
+                    nullResolve
+                    nullKey
+                    leftRows
+                    matched
+                    hasUnknown
+                    rrow
+                    (i + 1)
+            | DbOk true ->
+                let keyHit =
+                    match keyResolve, keyOn with
+                    | Some resolve, Some pred ->
+                        match Eval.matchesJoinedV resolve leftRows.[i] rrow pred with
+                        | DbErr e -> Error e
+                        | DbOk b -> Ok b
+                    | _ -> Ok true
+
+                match keyHit with
+                | Error e -> DbErr e
+                | Ok true ->
+                    matched.[i] <- true
+
+                    markMarkBlock
+                        whereResolve
+                        whereOn
+                        keyResolve
+                        keyOn
+                        nullResolve
+                        nullKey
+                        leftRows
+                        matched
+                        hasUnknown
+                        rrow
+                        (i + 1)
+                | Ok false ->
+                    let nullHit =
+                        match nullResolve, nullKey with
+                        | Some resolve, Some pred ->
+                            match Eval.matchesJoinedV resolve leftRows.[i] rrow pred with
+                            | DbErr e -> Error e
+                            | DbOk b -> Ok b
+                        | _ -> Ok false
+
+                    match nullHit with
+                    | Error e -> DbErr e
+                    | Ok true ->
+                        hasUnknown.[i] <- true
+
+                        markMarkBlock
+                            whereResolve
+                            whereOn
+                            keyResolve
+                            keyOn
+                            nullResolve
+                            nullKey
+                            leftRows
+                            matched
+                            hasUnknown
+                            rrow
+                            (i + 1)
+                    | Ok false ->
+                        markMarkBlock
+                            whereResolve
+                            whereOn
+                            keyResolve
+                            keyOn
+                            nullResolve
+                            nullKey
+                            leftRows
+                            matched
+                            hasUnknown
+                            rrow
+                            (i + 1)
+
+    /// 退避版: 左ブロックの出力（マーカー付き）。
+    let rec private markBlockEmit
+        (budget: MemoryBudget)
+        (spool: Spill.RowSpool)
+        (whereResolve: Prepared)
+        (whereOn: Expr)
+        (keyResolve: Prepared option)
+        (keyOn: Expr option)
+        (nullResolve: Prepared option)
+        (nullKey: Expr option)
+        (leftRows: SqlValue array array)
+        (lnext: Op)
+        (matched: bool array)
+        (hasUnknown: bool array)
+        (i: int)
+        =
+        if i >= leftRows.Length then
+            markBlockLoad
+                budget
+                spool
+                whereResolve
+                whereOn
+                keyResolve
+                keyOn
+                nullResolve
+                nullKey
+                (ResizeArray<SqlValue array>())
+                lnext
+        else
+            let row = Array.append leftRows.[i] [| markValue matched.[i] hasUnknown.[i] |]
+
+            Op.emit
+                row
+                (markBlockEmit
+                    budget
+                    spool
+                    whereResolve
+                    whereOn
+                    keyResolve
+                    keyOn
+                    nullResolve
+                    nullKey
+                    leftRows
+                    lnext
+                    matched
+                    hasUnknown
+                    (i + 1))
+
+    /// 退避版: 右の 1 行を読む。
+    and private markBlockScan
+        (budget: MemoryBudget)
+        (spool: Spill.RowSpool)
+        (whereResolve: Prepared)
+        (whereOn: Expr)
+        (keyResolve: Prepared option)
+        (keyOn: Expr option)
+        (nullResolve: Prepared option)
+        (nullKey: Expr option)
+        (leftRows: SqlValue array array)
+        (lnext: Op)
+        (matched: bool array)
+        (hasUnknown: bool array)
+        (rows: Op)
+        =
+        Op.compute (fun () ->
+            match Op.next rows with
+            | OpStep.OpError e -> OpStep.OpError e
+            | OpStep.OpDone ->
+                Op.next (
+                    markBlockEmit
+                        budget
+                        spool
+                        whereResolve
+                        whereOn
+                        keyResolve
+                        keyOn
+                        nullResolve
+                        nullKey
+                        leftRows
+                        lnext
+                        matched
+                        hasUnknown
+                        0
+                )
+            | OpStep.OpRow(rrow, rest) ->
+                match
+                    markMarkBlock
+                        whereResolve
+                        whereOn
+                        keyResolve
+                        keyOn
+                        nullResolve
+                        nullKey
+                        leftRows
+                        matched
+                        hasUnknown
+                        rrow
+                        0
+                with
+                | DbErr e -> OpStep.OpError e
+                | DbOk() ->
+                    Op.next (
+                        markBlockScan
+                            budget
+                            spool
+                            whereResolve
+                            whereOn
+                            keyResolve
+                            keyOn
+                            nullResolve
+                            nullKey
+                            leftRows
+                            lnext
+                            matched
+                            hasUnknown
+                            rest
+                    ))
+
+    /// 退避版: 左ブロックを 1 つ取り、右を先頭から 1 回だけ流す。
+    and private markBlockStart
+        (budget: MemoryBudget)
+        (spool: Spill.RowSpool)
+        (whereResolve: Prepared)
+        (whereOn: Expr)
+        (keyResolve: Prepared option)
+        (keyOn: Expr option)
+        (nullResolve: Prepared option)
+        (nullKey: Expr option)
+        (leftRows: SqlValue array array)
+        (lnext: Op)
+        =
+        match Spill.reopenKeep budget.Scope spool with
+        | Error e -> Op.compute (fun () -> OpStep.OpError e)
+        | Ok rows ->
+            let matched = Array.create leftRows.Length false
+            let hasUnknown = Array.create leftRows.Length false
+
+            Op.compute (fun () ->
+                Op.next (
+                    markBlockScan
+                        budget
+                        spool
+                        whereResolve
+                        whereOn
+                        keyResolve
+                        keyOn
+                        nullResolve
+                        nullKey
+                        leftRows
+                        lnext
+                        matched
+                        hasUnknown
+                        rows
+                ))
+
+    /// 退避版: 左を 64 行ずつのブロックに溜める。
+    and private markBlockLoad
+        (budget: MemoryBudget)
+        (spool: Spill.RowSpool)
+        (whereResolve: Prepared)
+        (whereOn: Expr)
+        (keyResolve: Prepared option)
+        (keyOn: Expr option)
+        (nullResolve: Prepared option)
+        (nullKey: Expr option)
+        (acc: ResizeArray<SqlValue array>)
+        (cur: Op)
+        =
+        if acc.Count >= SpilledBlockRows then
+            markBlockStart budget spool whereResolve whereOn keyResolve keyOn nullResolve nullKey (acc.ToArray()) cur
+        else
+            Op.compute (fun () ->
+                match Op.next cur with
+                | OpStep.OpError e -> OpStep.OpError e
+                | OpStep.OpDone ->
+                    if acc.Count = 0 then
+                        Spill.forgetSpool budget.Scope spool
+                        Spill.deleteSpool spool
+                        OpStep.OpDone
+                    else
+                        Op.next (
+                            markBlockStart
+                                budget
+                                spool
+                                whereResolve
+                                whereOn
+                                keyResolve
+                                keyOn
+                                nullResolve
+                                nullKey
+                                (acc.ToArray())
+                                cur
+                        )
+                | OpStep.OpRow(lrow, nxt) ->
+                    acc.Add lrow
+
+                    Op.next (
+                        markBlockLoad budget spool whereResolve whereOn keyResolve keyOn nullResolve nullKey acc nxt
+                    ))
+
+    /// マーク結合（入れ子ループ。右が退避したらブロック単位で流す）。
+    let markJoin
+        (budget: MemoryBudget)
+        (leftSchema: Schema)
+        (left: Op)
+        (rightSchema: Schema)
+        (right: Op)
+        (whereOn: Expr)
+        (keyOn: Expr option)
+        (nullKey: Expr option)
+        =
+        let exprs = whereOn :: (Option.toList keyOn @ Option.toList nullKey)
+
+        match checkExprs leftSchema rightSchema exprs with
+        | Error e -> err e
+        | Ok() ->
+            let joined = Schema.concat leftSchema rightSchema
+            let whereResolve = Eval.prepare joined [ whereOn ]
+            let keyResolve = keyOn |> Option.map (fun p -> Eval.prepare joined [ p ])
+            let nullResolve = nullKey |> Option.map (fun p -> Eval.prepare joined [ p ])
+
+            Spill.spool budget right
+            >>= function
+                | Spill.RowSpool.Memory rightRows ->
+                    let probe =
+                        {
+                            WhereResolve = whereResolve
+                            WhereOn = whereOn
+                            KeyResolve = keyResolve
+                            KeyOn = keyOn
+                            NullResolve = nullResolve
+                            NullKey = nullKey
+                            RightRows = rightRows
+                        }
+
+                    ret (markJoinRows probe left)
+                | spool ->
+                    ret (
+                        markBlockLoad
+                            budget
+                            spool
+                            whereResolve
+                            whereOn
+                            keyResolve
+                            keyOn
+                            nullResolve
+                            nullKey
+                            (ResizeArray<SqlValue array>())
+                            left
+                    )
+
+    /// ハッシュ表から候補を引き、残差（WHERE の残り）で一致を確かめる。
+    let rec private markHashProbe
+        (leftKeys: int array)
+        (table: SemiHashTable)
+        (resolve: Prepared)
+        (residual: Expr option)
+        (keyOn: Expr option)
+        (nullKey: Expr option)
+        (lrow: SqlValue array)
+        (lnext: Op)
+        (bucket: ResizeArray<SqlValue array>)
+        (i: int)
+        (matched: bool)
+        (hasUnknown: bool)
+        =
+        Op.compute (fun () ->
+            if matched || i >= bucket.Count then
+                OpStep.OpRow(
+                    Array.append lrow [| markValue matched hasUnknown |],
+                    markHashRows leftKeys table resolve residual keyOn nullKey lnext
+                )
+            else
+                let rrow = bucket.[i]
+
+                match residualMatches resolve lrow rrow residual with
+                | DbErr e -> OpStep.OpError e
+                | DbOk false ->
+                    Op.next (
+                        markHashProbe
+                            leftKeys
+                            table
+                            resolve
+                            residual
+                            keyOn
+                            nullKey
+                            lrow
+                            lnext
+                            bucket
+                            (i + 1)
+                            matched
+                            hasUnknown
+                    )
+                | DbOk true ->
+                    let evaluate (pred: Expr option) =
+                        match pred with
+                        | None -> Ok false
+                        | Some(Expr.Literal _) -> Ok false
+                        | Some p ->
+                            match Eval.matchesJoinedV resolve lrow rrow p with
+                            | DbErr e -> Error e
+                            | DbOk b -> Ok b
+
+                    let keyHit =
+                        match keyOn with
+                        | None -> Ok true
+                        | Some _ -> evaluate keyOn
+
+                    match keyHit with
+                    | Error e -> OpStep.OpError e
+                    | Ok true ->
+                        Op.next (
+                            markHashProbe
+                                leftKeys
+                                table
+                                resolve
+                                residual
+                                keyOn
+                                nullKey
+                                lrow
+                                lnext
+                                bucket
+                                (i + 1)
+                                true
+                                hasUnknown
+                        )
+                    | Ok false ->
+                        match if hasUnknown then Ok false else evaluate nullKey with
+                        | Error e -> OpStep.OpError e
+                        | Ok true ->
+                            Op.next (
+                                markHashProbe
+                                    leftKeys
+                                    table
+                                    resolve
+                                    residual
+                                    keyOn
+                                    nullKey
+                                    lrow
+                                    lnext
+                                    bucket
+                                    (i + 1)
+                                    matched
+                                    true
+                            )
+                        | Ok false ->
+                            Op.next (
+                                markHashProbe
+                                    leftKeys
+                                    table
+                                    resolve
+                                    residual
+                                    keyOn
+                                    nullKey
+                                    lrow
+                                    lnext
+                                    bucket
+                                    (i + 1)
+                                    matched
+                                    hasUnknown
+                            ))
+
+    /// ハッシュ版の本体。
+    and private markHashRows
+        (leftKeys: int array)
+        (table: SemiHashTable)
+        (resolve: Prepared)
+        (residual: Expr option)
+        (keyOn: Expr option)
+        (nullKey: Expr option)
+        (cur: Op)
+        =
+        Op.pull
+            (fun lrow lnext ->
+                if hasNullKey lrow leftKeys then
+                    OpStep.OpRow(
+                        Array.append lrow [| markValue false false |],
+                        markHashRows leftKeys table resolve residual keyOn nullKey lnext
+                    )
+                else
+                    match encodeKey lrow leftKeys with
+                    | Error e -> OpStep.OpError e
+                    | Ok key ->
+                        match table.TryGetValue key with
+                        | true, bucket ->
+                            Op.next (
+                                markHashProbe
+                                    leftKeys
+                                    table
+                                    resolve
+                                    residual
+                                    keyOn
+                                    nullKey
+                                    lrow
+                                    lnext
+                                    bucket
+                                    0
+                                    false
+                                    false
+                            )
+                        | _ ->
+                            OpStep.OpRow(
+                                Array.append lrow [| markValue false false |],
+                                markHashRows leftKeys table resolve residual keyOn nullKey lnext
+                            ))
+            cur
+
+    /// マーク結合（ハッシュ。右を build し、相関キーで引く）。
+    let markJoinHash
+        (budget: MemoryBudget)
+        (leftSchema: Schema)
+        (left: Op)
+        (leftKeys: int array)
+        (rightSchema: Schema)
+        (right: Op)
+        (rightKeys: int array)
+        (residual: Expr option)
+        (keyOn: Expr option)
+        (nullKey: Expr option)
+        =
+        match checkResidual leftSchema rightSchema residual with
+        | Error e -> err e
+        | Ok() ->
+            Spill.spool budget right
+            >>= function
+                | Spill.RowSpool.Memory rightRows ->
+                    semiHashBuild rightRows rightKeys
+                    |> Result.map (fun table ->
+                        let resolve =
+                            Eval.prepare (Schema.concat leftSchema rightSchema) (residualExprs residual)
+
+                        markHashRows leftKeys table resolve residual keyOn nullKey left)
+                | Spill.RowSpool.Disk _ -> err (DbError.internalError "mark join: 右が退避したためハッシュ表を作れません")

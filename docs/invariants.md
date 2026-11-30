@@ -1192,11 +1192,20 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済
   アンチ結合が「ONがTRUEになる内側行が無い」行を残すので、
   集合が空なら左辺NULLでも`TRUE`、左辺NULLで集合が空でなければ`UNKNOWN`、
   集合にNULLがあり不一致なら`UNKNOWN`、NULLを含まず不一致なら`TRUE`になる。
+- `WHERE`の述語をセミ/アンチ結合へ潰せない位置（`SELECT`項目・`OR`配下・`CASE`の条件）の
+  相関`EXISTS` / `IN`は`Logical.MarkJoin(marker, whereOn, keyOn, nullKey, left, right)`へ置き換える。
+  - 左の行にマーカー列を1列足し、サブクエリの位置はマーカー列の参照にする。
+  - マーカーは「一致 = `TRUE`」「一致なし & `nullKey`成立 = `NULL`」「それ以外 = `FALSE`」。
+    `EXISTS`は2値なので`keyOn` / `nullKey`を持たない。
+  - ハッシュキーは`whereOn`（内側WHERE）からだけ取る。
+    `keyOn` / `nullKey`は候補行ごとの残差として評価する（`IN`の3値性を保つため）。
+  - 出力は「左の行 + マーカー列1個」で、行数は左と同じ。
 - 回帰: `SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる` /
   `SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す` /
   `SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き換えられる` /
   `SqlReference: 正の相関 IN はセミ結合へ、NOT IN は NULL-aware アンチ結合へ書き換えられる` /
   `SqlReference: 相関 NOT IN は NULL-aware アンチ結合へ書き換えられる` /
+  `SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク結合になる` /
   `SqlReference: decorrelation の有無で相関サブクエリの結果が一致する` /
   `SqlReference: 相関サブクエリ`（既存の意味論） /
   `SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`。

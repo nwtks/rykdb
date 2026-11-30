@@ -4415,6 +4415,94 @@ let ``SqlReference: 相関 NOT IN は NULL-aware アンチ結合へ書き換え�
         ))
 
 [<Fact>]
+let ``SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク結合になる`` () =
+    withSession "mark-join" (fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, dept TEXT, salary INTEGER)"
+
+        let db2 =
+            exec db1 "INSERT INTO emp VALUES (1,'a',10),(2,'a',20),(3,'b',30),(4,NULL,40),(5,'z',50)"
+
+        let planOf sql =
+            let _, r = ok (execSql db2 ("EXPLAIN " + sql))
+            r.Rows |> Array.map (fun row -> asText row.[0])
+
+        let textOf (v: SqlValue) =
+            match v with
+            | SqlValue.Bool true -> "TRUE"
+            | SqlValue.Bool false -> "FALSE"
+            | SqlValue.Null -> "NULL"
+            | other -> failwithf "BOOLEAN ではありません: %A" other
+
+        // SELECT 句の IN は MarkJoin になる。
+        let inSql =
+            "SELECT id, e.dept IN (SELECT x.dept FROM emp AS x WHERE x.id <> e.id) AS m FROM emp AS e ORDER BY id"
+
+        let plan = planOf inSql
+        Assert.True(plan |> Array.exists (fun l -> l.Trim().StartsWith "MarkJoin"), sprintf "plan: %A" plan)
+
+        let _, rows = ok (execSql db2 inSql)
+
+        Assert.Equal<string list>(
+            [ "TRUE"; "TRUE"; "NULL"; "NULL"; "NULL" ],
+            rows.Rows |> Array.map (fun r -> textOf r.[1]) |> Array.toList
+        )
+
+        // NOT (x IN (...)) はマーカーの否定（NULL は NULL のまま）。
+        let _, negated =
+            ok (
+                execSql
+                    db2
+                    "SELECT id, NOT (e.dept IN (SELECT x.dept FROM emp AS x WHERE x.id <> e.id)) AS m FROM emp AS e ORDER BY id"
+            )
+
+        Assert.Equal<string list>(
+            [ "FALSE"; "FALSE"; "NULL"; "NULL"; "NULL" ],
+            negated.Rows |> Array.map (fun r -> textOf r.[1]) |> Array.toList
+        )
+
+        // 非等値の EXISTS は 2 値マーカー（NULL にはならない）。
+        let existsSql =
+            "SELECT id, EXISTS (SELECT 1 FROM emp AS x WHERE x.salary > e.salary) AS m FROM emp AS e ORDER BY id"
+
+        let existsPlan = planOf existsSql
+
+        Assert.True(
+            existsPlan |> Array.exists (fun l -> l.Trim().StartsWith "MarkJoin"),
+            sprintf "plan: %A" existsPlan
+        )
+
+        let _, existsRows = ok (execSql db2 existsSql)
+
+        Assert.Equal<string list>(
+            [ "TRUE"; "TRUE"; "TRUE"; "TRUE"; "FALSE" ],
+            existsRows.Rows |> Array.map (fun r -> textOf r.[1]) |> Array.toList
+        )
+
+        // WHERE の OR 配下でもマーク結合になり、行は落ちない。
+        let _, orRows =
+            ok (
+                execSql
+                    db2
+                    "SELECT id FROM emp AS e WHERE e.id = 5 OR EXISTS (SELECT 1 FROM emp AS x WHERE x.dept = e.dept AND x.id = 99) ORDER BY id"
+            )
+
+        Assert.Equal<int64 array>([| 5L |], orRows.Rows |> Array.map (fun r -> asInt r.[0]))
+
+        // CASE の中でも使える。
+        let _, caseRows =
+            ok (
+                execSql
+                    db2
+                    "SELECT id, CASE WHEN EXISTS (SELECT 1 FROM emp AS x WHERE x.salary > e.salary) THEN 1 ELSE 0 END AS f FROM emp AS e ORDER BY id"
+            )
+
+        Assert.Equal<int64 list>(
+            [ 1L; 1L; 1L; 1L; 0L ],
+            caseRows.Rows |> Array.map (fun r -> asInt r.[1]) |> Array.toList
+        ))
+
+[<Fact>]
 let ``SqlReference: decorrelation の有無で相関サブクエリの結果が一致する`` () =
     let queries =
         [
@@ -4436,6 +4524,11 @@ let ``SqlReference: decorrelation の有無で相関サブクエリの結果が�
             // WHERE / ORDER BY の中のスカラー
             "SELECT id FROM t AS o WHERE (SELECT MAX(x.v) FROM c AS x WHERE x.k1 = o.k1) > 15 ORDER BY id"
             "SELECT id FROM t AS o ORDER BY (SELECT COUNT(*) FROM c AS x WHERE x.k1 = o.k1), id"
+            // SELECT 句・OR 配下のマーク結合（IN と EXISTS）
+            "SELECT id, o.k IN (SELECT x.k FROM c AS x WHERE x.k1 = o.k1) AS m FROM t AS o ORDER BY id"
+            "SELECT id, NOT (o.k IN (SELECT x.k FROM c AS x WHERE x.k1 = o.k1)) AS m FROM t AS o ORDER BY id"
+            "SELECT id, EXISTS (SELECT 1 FROM c AS x WHERE x.v > o.v) AS m FROM t AS o ORDER BY id"
+            "SELECT id FROM t AS o WHERE o.id = 1 OR EXISTS (SELECT 1 FROM c AS x WHERE x.k1 = o.k1) ORDER BY id"
         ]
 
     withDbHost "decorrelation-diff" (fun host owner ->

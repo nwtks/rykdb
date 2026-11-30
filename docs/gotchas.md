@@ -240,6 +240,31 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Plan.Decorrelate.rew
 `SqlReference: 正の相関 IN はセミ結合へ、NOT IN は NULL-aware アンチ結合へ書き換えられる` /
 `SqlReference: 相関 NOT IN は NULL-aware アンチ結合へ書き換えられる`。
 
+### 3.7e マーク結合（SELECT 句・OR 配下の相関）
+
+`WHERE`をセミ/アンチ結合へ潰せない位置の相関`EXISTS` / `IN`は`Logical.MarkJoin`にする。
+踏んだ落とし穴：
+
+- ハッシュキーは内側`WHERE`（`whereOn`）からだけ取る。
+  `IN`のキー等値まで混ぜると、相関が非等値のときにキーが作れず入れ子ループへ落ちる
+  （1000×1000で464ms → 42ms）。
+- `IN`のキー等値とNULL条件は残差として候補ごとに評価する。
+  マーカーの値は「一致 = `TRUE`」「一致なし & NULL条件 = `NULL`」「それ以外 = `FALSE`」。
+- NULL条件に「左辺が`NULL`」を忘れると、`IN`が`NULL`ではなく`FALSE`になる。
+  内側が空でない限り`NULL`なので、`内側 IS NULL OR 左辺 IS NULL`を候補行ごとに見る。
+- 内外のスキーマが同じ列名を持つと、無修飾の外側列が内側へ吸われる。
+  ベンチやテストで相関を意図するときは別名を付ける（付け忘れると相関なしと判定される）。
+- 集合演算や派生テーブルを枝に持つ内側は、外側参照をその枝の入力スキーマで判定する。
+  ここを「解決可能」と誤判定すると、外側参照がマーク結合の書き換えへ漏れて
+  `列 'x' が存在しません`になる。
+
+`EXPLAIN`は`MarkJoin(HashJoin, as __mark0, where=..., in=..., null=...) [EXISTS/IN->MARK]`を出す。
+`EXPLAIN ANALYZE`は各ノードの実測行数を`actual=`で出し、
+書き換えで作ったノードには`[EXISTS->SEMI]` / `[IN->SEMI]` / `[NOT-IN->ANTI]` /
+`[NOT-EXISTS->ANTI]` / `[SCALAR->LEFT]` / `[EXISTS/IN->MARK]`を付ける。
+
+回帰は`SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク結合になる`。
+
 ### 3.8 FROMなしのSELECT
 
 `SELECT 1`は`Logical.Values [||]`、つまり1行0列を入力にする。

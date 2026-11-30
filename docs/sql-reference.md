@@ -772,6 +772,14 @@ SELECT id FROM t WHERE EXISTS (
   - 集合にNULLがあり一致しない: `UNKNOWN`（落ちる）
   - NULLを含まず一致しない: `TRUE`（残る）
   - 一致する: `FALSE`（落ちる）
+- `WHERE`をセミ/アンチ結合へ潰せない位置（`SELECT`項目、`OR`配下、`CASE`の条件）の
+  相関`EXISTS` / `IN`は、マーク結合として実行する。
+  サブクエリの位置はマーカー列の参照に置き換わり、`EXPLAIN`では
+  `MarkJoin(HashJoin, as __mark0, where=..., in=..., null=...)`として表示される。
+  - `EXISTS`: 一致すれば`TRUE`、無ければ`FALSE`（`NULL`にはならない）
+  - `IN`: 一致すれば`TRUE`、一致せず内側に`NULL`があるか左辺が`NULL`なら`UNKNOWN`、
+    それ以外は`FALSE`
+  - `NOT (x IN (...))`はマーカーの否定なので、`UNKNOWN`は`UNKNOWN`のまま
 - `SessionOptions.Decorrelate = false`でこの書き換えと結果メモ化を無効にできる
   （結果は変わらない。A/B・差分テスト用）。
 - 内側で解決できない列だけ外側へフォールバックする。

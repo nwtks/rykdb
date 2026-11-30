@@ -88,11 +88,34 @@ module internal Optimizer =
             LeftKeyIndices: int array
         }
 
+    /// マーク結合の実行プラン。
+    /// 出力は「左 + マーカー列」。
+    type private MarkJoinFrame =
+        {
+            /// このノード（EXPLAIN ANALYZE の実測行数のキー）。
+            Node: Logical
+            MarkerName: string
+            /// 内側 WHERE（相関を含む）。
+            WhereOn: Expr
+            /// `IN` のキー等値（`EXISTS` では None）。
+            KeyOn: Expr option
+            /// NULL になる条件（`EXISTS` では None）。
+            NullKey: Expr option
+            Right: Logical
+            LeftSchema: Schema
+            RightSchema: Schema
+            Algorithm: JoinAlgorithm
+            Keys: JoinKeys option
+            /// インデックス列順の左キー位置
+            LeftKeyIndices: int array
+        }
+
     /// 評価待ちの処理。
     /// Result を消費してから次へ進む処理をクロージャではなく値として積む。
     type private ExecFrame =
         | FilterFrame of Expr * Schema
-        | AggregateFrame of Expr list * (AggFunc * bool * bool * Expr) list * Schema
+        /// 集約。`Logical` は EXPLAIN ANALYZE の実測行数（グループ数）のキー。
+        | AggregateFrame of Logical * Expr list * (AggFunc * bool * bool * Expr) list * Schema
         | HavingFrame of Expr * (AggFunc * bool * bool * Expr) list * Expr list
         | DistinctFrame
         | SortFrame of SortKey list * Schema * Expr list * (AggFunc * bool * bool * Expr) list
@@ -111,6 +134,10 @@ module internal Optimizer =
         | SemiJoinRightFrame of SemiAntiFrame
         /// セミ/アンチ結合の右部分木も評価し終えた。左 Op を保持している。
         | SemiJoinApplyFrame of SemiAntiFrame * Op
+        /// マーク結合の左部分木を評価し終えた（右を評価する）。
+        | MarkJoinRightFrame of MarkJoinFrame
+        /// マーク結合の右部分木も評価し終えた。左 Op を保持している。
+        | MarkJoinApplyFrame of MarkJoinFrame * Op
         /// 集合演算の枝を評価中（演算の種類・外側の文脈・外側の入力スキーマ・完了した枝の Op（逆順）・残りの枝）。
         | SetOpFrame of SetOperationKind * ExecContext * Schema * Op list * PlannedQuery list
 
@@ -174,6 +201,19 @@ module internal Optimizer =
             Columns = Array.append (List.toArray groupColumns) (List.toArray aggColumns)
         }
 
+    /// マーク結合が足すマーカー列（TRUE / FALSE / NULL）。
+    let private markerSchema (name: string) =
+        { Schema.Empty with
+            Columns =
+                [|
+                    {
+                        Name = name
+                        Qualifier = None
+                        DataType = Some DataType.Boolean
+                    }
+                |]
+        }
+
     /// 結合を含まないノードの出力スキーマ。
     let private baseSchemaOf (ctx: ExecContext) (inSchema: Schema) =
         function
@@ -192,6 +232,8 @@ module internal Optimizer =
         | SchemaOf of Logical
         /// 右部分木のスキーマを求めて連結する（結合の部分木なら中を左からたどり直す）。
         | RightSchemaOf of string * Logical
+        /// 直前に連結したスキーマへマーカー列を足す（MarkJoin 用）。
+        | AppendMarker of string
 
     /// 結合木を左から深さ優先でたどり、各ノードのスキーマを連結する。
     /// 右部分木（bushy）は作業リストに積むので、木の深さに依存せずスタックは一定。
@@ -205,15 +247,18 @@ module internal Optimizer =
                 outputSchema ctx inSchema acc (SchemaOf left :: RightSchemaOf(name, right) :: rest)
             | Logical.SemiJoin(_, left, _)
             | Logical.AntiJoin(_, left, _) -> outputSchema ctx inSchema acc (SchemaOf left :: rest)
+            | Logical.MarkJoin(name, _, _, _, left, _) ->
+                outputSchema ctx inSchema acc (SchemaOf left :: AppendMarker name :: rest)
             | leaf -> outputSchema ctx inSchema (Schema.concat acc (baseSchemaOf ctx inSchema leaf)) rest
         | RightSchemaOf(name, right) :: rest ->
             match stripWrappers right with
             | Logical.Derived plan -> outputSchema ctx inSchema (Schema.concat acc plan.Output) rest
             | Logical.Join _ as subtree -> outputSchema ctx inSchema acc (SchemaOf subtree :: rest)
-            | (Logical.SemiJoin _ | Logical.AntiJoin _) as subtree ->
-                outputSchema ctx inSchema acc (SchemaOf subtree :: rest)
+            | Logical.SemiJoin _
+            | Logical.AntiJoin _ as subtree -> outputSchema ctx inSchema acc (SchemaOf subtree :: rest)
             | _ ->
                 outputSchema ctx inSchema (Schema.concat acc (Schema.ofTable name None (defaultSchema ctx name))) rest
+        | AppendMarker name :: rest -> outputSchema ctx inSchema (Schema.concat acc (markerSchema name)) rest
 
     /// 論理木の出力スキーマを求める。
     let private outputOf (ctx: ExecContext) (inSchema: Schema) (tree: Logical) =
@@ -240,6 +285,8 @@ module internal Optimizer =
         | PutJoin of Logical * Logical * Logical
         /// セミ/アンチ結合の出力スキーマは左部分木と同じ。
         | PutLeftSchemaOf of Logical * Logical
+        /// マーク結合の出力スキーマは「左 + マーカー列」。
+        | PutMarkSchema of Logical * Logical * string
 
     /// NeedNode 作業項目を処理する（子ノードを積むか、スキーマを確定する）。
     let private processNeedNode
@@ -270,6 +317,8 @@ module internal Optimizer =
                 NeedNode left :: NeedNode right :: PutJoin(node, left, right) :: rest
             | Logical.SemiJoin(_, left, right)
             | Logical.AntiJoin(_, left, right) -> NeedNode left :: NeedNode right :: PutLeftSchemaOf(node, left) :: rest
+            | Logical.MarkJoin(name, _, _, _, left, right) ->
+                NeedNode left :: NeedNode right :: PutMarkSchema(node, left, name) :: rest
 
     /// 作業項目 1つを処理し、残りの作業リストを返す。
     let private processOutputJob (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (rest: OutputJob list) =
@@ -290,6 +339,12 @@ module internal Optimizer =
         | PutLeftSchemaOf(parent, left) ->
             match memo.TryFind left with
             | Some leftSchema -> memo.Add(parent, leftSchema)
+            | None -> ()
+
+            rest
+        | PutMarkSchema(parent, left, name) ->
+            match memo.TryFind left with
+            | Some leftSchema -> memo.Add(parent, Schema.concat leftSchema (markerSchema name))
             | None -> ()
 
             rest
@@ -416,17 +471,18 @@ module internal Optimizer =
 
     /// セミ/アンチ結合の左右へ必要列を分割し、子の作業項目を作る。
     /// 出力は左のみなので、`Needed` はすべて左に渡す。ON の右側は右部分木へ渡す。
+    /// マーク結合は同じ形で、述語が 2 つ（一致・NULL）になる。
     let private scanNeedsSemiJobs
         (memo: OutputSchemaMemo)
         (item: ScanNeedsJob)
-        (on: Expr)
+        (on: Expr list)
         (left: Logical)
         (right: Logical)
         =
         let leftSchema = outputOfMemo item.Context item.Input memo left
         let rightSchema = outputOfMemo item.Context item.Input memo right
         let joined = Schema.concat leftSchema rightSchema
-        let onRefs = scanRefsOf joined on
+        let onRefs = scanRefsOfAll joined on
         let leftWidth = leftSchema.Columns.Length
 
         let leftNeeded =
@@ -530,7 +586,11 @@ module internal Optimizer =
         | Logical.Limit(_, _, child) -> masks, scanNeedsChild item item.Needed child :: rest
         | Logical.Join(_, _, on, left, right) -> masks, scanNeedsJoinJobs memo item on left right @ rest
         | Logical.SemiJoin(on, left, right)
-        | Logical.AntiJoin(on, left, right) -> masks, scanNeedsSemiJobs memo item on left right @ rest
+        | Logical.AntiJoin(on, left, right) -> masks, scanNeedsSemiJobs memo item [ on ] left right @ rest
+        | Logical.MarkJoin(_, whereOn, keyOn, nullKey, left, right) ->
+            masks,
+            scanNeedsSemiJobs memo item (whereOn :: (Option.toList keyOn @ Option.toList nullKey)) left right
+            @ rest
         | Logical.Derived plan -> masks, scanNeedsDerivedJob memo item plan :: rest
         | Logical.SetOp(_, plans) -> masks, scanNeedsSetOpJobs memo plans @ rest
         | Logical.Values _ -> masks, rest
@@ -928,6 +988,32 @@ module internal Optimizer =
                 keys.Residual
         | _ -> OpsJoin.semiJoin ctx.Budget frame.IsAnti frame.LeftSchema left frame.RightSchema right frame.On
 
+    /// マーク結合を実行する。
+    let private execMarkJoin (ctx: ExecContext) (frame: MarkJoinFrame) (left: Op) (right: Op) =
+        match frame.Algorithm, frame.Keys with
+        | JoinAlgorithm.HashJoin, Some keys ->
+            OpsJoin.markJoinHash
+                ctx.Budget
+                frame.LeftSchema
+                left
+                keys.LeftIndices
+                frame.RightSchema
+                right
+                keys.RightIndices
+                keys.Residual
+                frame.KeyOn
+                frame.NullKey
+        | _ ->
+            OpsJoin.markJoin
+                ctx.Budget
+                frame.LeftSchema
+                left
+                frame.RightSchema
+                right
+                frame.WhereOn
+                frame.KeyOn
+                frame.NullKey
+
     /// セミ/アンチ結合の実行フレームを組み立てる。
     /// 右は派生テーブル（decorrelation が作る）を想定し、マージ結合はハッシュ結合へ落とす。
     let private buildSemiAntiFrame
@@ -965,6 +1051,61 @@ module internal Optimizer =
             Algorithm = algorithm
             Keys = keys
             LeftKeyIndices = defaultArg leftKeyIndices [||]
+        },
+        leftSchema
+
+    /// マーク結合の実行フレームを組み立てる。
+    /// ハッシュキーは内側 WHERE の相関等値だけにする（`IN` キーの等値は残差で評価する）。
+    let private buildMarkFrame
+        (ctx: ExecContext)
+        (root: Schema)
+        (memo: OutputSchemaMemo)
+        (inSchema: Schema)
+        (node: Logical)
+        (markerName: string)
+        (whereOn: Expr)
+        (keyOn: Expr option)
+        (nullKey: Expr option)
+        (left: Logical)
+        (right: Logical)
+        =
+        let leftSchema = outputOfMemo ctx inSchema memo left
+        let rightSchema = outputOfMemo ctx inSchema memo right
+        let statsOf = statsOfContext ctx
+
+        let algorithm, keys, _ =
+            Analyzer.chooseJoinAlgorithmWith statsOf (tableOf ctx) leftSchema rightSchema None left right whereOn
+
+        let algorithm, keys =
+            match algorithm with
+            | JoinAlgorithm.MergeJoin -> JoinAlgorithm.HashJoin, keys
+            | JoinAlgorithm.IndexNestedLoop _ -> JoinAlgorithm.NestedLoop, None
+            | other -> other, keys
+
+        let joined = Schema.concat leftSchema rightSchema
+        let whereOn = adaptCorrelated root joined whereOn
+        let keyOn = keyOn |> Option.map (adaptCorrelated root joined)
+        let nullKey = nullKey |> Option.map (adaptCorrelated root joined)
+
+        let keys =
+            keys
+            |> Option.map (fun k ->
+                { k with
+                    Residual = k.Residual |> Option.map (adaptCorrelated root joined)
+                })
+
+        {
+            Node = node
+            MarkerName = markerName
+            WhereOn = whereOn
+            KeyOn = keyOn
+            NullKey = nullKey
+            Right = right
+            LeftSchema = leftSchema
+            RightSchema = rightSchema
+            Algorithm = algorithm
+            Keys = keys
+            LeftKeyIndices = [||]
         },
         leftSchema
 
@@ -1056,11 +1197,17 @@ module internal Optimizer =
                     buildSemiAntiFrame ctx root memo inSchema node isAnti on lTree rTree
 
                 run ctx root memo (SemiJoinRightFrame frame :: frames) (EvalNode(lTree, leftSchema, None, None))
+            | Logical.MarkJoin(markerName, whereOn, keyOn, nullKey, lTree, rTree) ->
+                let frame, leftSchema =
+                    buildMarkFrame ctx root memo inSchema node markerName whereOn keyOn nullKey lTree rTree
+
+                run ctx root memo (MarkJoinRightFrame frame :: frames) (EvalNode(lTree, leftSchema, None, None))
             | Logical.Values values -> run ctx root memo frames (ApplyOp(Op.ofRow values))
             | Logical.Derived plan ->
                 let innerCtx =
                     { plan.Context with
                         ScanNeeds = ctx.ScanNeeds
+                        RowCounts = ctx.RowCounts
                     }
 
                 run
@@ -1074,6 +1221,7 @@ module internal Optimizer =
                 let innerCtx =
                     { plan.Context with
                         ScanNeeds = ctx.ScanNeeds
+                        RowCounts = ctx.RowCounts
                     }
 
                 run
@@ -1121,7 +1269,7 @@ module internal Optimizer =
                     ctx
                     root
                     memo
-                    (AggregateFrame(groupBy, aggs, childSchema) :: frames)
+                    (AggregateFrame(node, groupBy, aggs, childSchema) :: frames)
                     (EvalNode(child, inSchema, None, None))
             | Logical.Having(h, aggs, groupBy, child) ->
                 run ctx root memo (HavingFrame(h, aggs, groupBy) :: frames) (EvalNode(child, inSchema, None, None))
@@ -1179,9 +1327,9 @@ module internal Optimizer =
                     match Ops.filter childSchema p op with
                     | Ok filtered -> run ctx root memo rest (ApplyOp filtered)
                     | Error e -> err e
-                | AggregateFrame(groupBy, aggs, inSchema) ->
+                | AggregateFrame(node, groupBy, aggs, inSchema) ->
                     match OpsAggregate.aggregate ctx.Budget inSchema groupBy aggs op with
-                    | Ok aggregated -> run ctx root memo rest (ApplyOp aggregated)
+                    | Ok aggregated -> run ctx root memo rest (ApplyOp(countOutput ctx node aggregated))
                     | Error e -> err e
                 | HavingFrame(h, aggs, groupBy) ->
                     match OpsAggregate.havingFilter groupBy aggs h with
@@ -1226,6 +1374,17 @@ module internal Optimizer =
                     match execSemiAntiJoin ctx frame leftOp op with
                     | Ok filtered -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node filtered))
                     | Error e -> err e
+                | MarkJoinRightFrame frame ->
+                    run
+                        ctx
+                        root
+                        memo
+                        (MarkJoinApplyFrame(frame, op) :: rest)
+                        (EvalNode(frame.Right, frame.RightSchema, None, None))
+                | MarkJoinApplyFrame(frame, leftOp) ->
+                    match execMarkJoin ctx frame leftOp op with
+                    | Ok marked -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node marked))
+                    | Error e -> err e
                 | SetOpFrame(kind, outerCtx, outerRoot, doneOps, []) ->
                     let branches = List.rev (op :: doneOps)
 
@@ -1236,6 +1395,7 @@ module internal Optimizer =
                     let innerCtx =
                         { plan.Context with
                             ScanNeeds = outer.ScanNeeds
+                            RowCounts = outer.RowCounts
                         }
 
                     run
@@ -1289,6 +1449,8 @@ module internal Optimizer =
                                                                                                                                                                                                   child)),
                     inSchema) -> acc, VisitNode(child, inSchema) :: frames
         | VisitNode((Logical.SemiJoin(_, left, _) | Logical.AntiJoin(_, left, _)), inSchema) ->
+            acc, VisitNode(left, outputOfMemo baseCtx inSchema memo left) :: frames
+        | VisitNode(Logical.MarkJoin(_, _, _, _, left, _), inSchema) ->
             acc, VisitNode(left, outputOfMemo baseCtx inSchema memo left) :: frames
         | VisitNode(_, _) -> acc, frames
         | PutJoinPlan(Logical.Join(kind, name, on, left, right) as node, inSchema) ->
@@ -1565,6 +1727,59 @@ module internal Optimizer =
 
         text, [ explainChildOf item left leftSchema; explainChildOf item right rightSchema ]
 
+    /// マーク結合の EXPLAIN 表示と子項目を作る。
+    let private explainMarkNode
+        (memo: OutputSchemaMemo)
+        (item: ExplainItem)
+        (name: string)
+        (whereOn: Expr)
+        (keyOn: Expr option)
+        (nullKey: Expr option)
+        (left: Logical)
+        (right: Logical)
+        =
+        let leftSchema = outputOfMemo item.Context item.Schema memo left
+        let rightSchema = outputOfMemo item.Context item.Schema memo right
+        let statsOf = statsOfContext item.Context
+
+        let algorithm, _, _ =
+            Analyzer.chooseJoinAlgorithmWith
+                statsOf
+                (tableOf item.Context)
+                leftSchema
+                rightSchema
+                None
+                left
+                right
+                whereOn
+
+        let algorithm =
+            match algorithm with
+            | JoinAlgorithm.MergeJoin -> JoinAlgorithm.HashJoin
+            | JoinAlgorithm.IndexNestedLoop _ -> JoinAlgorithm.NestedLoop
+            | other -> other
+
+        let keyText =
+            match keyOn with
+            | None -> ""
+            | Some k -> sprintf ", in=%s" (Expr.toDisplayString k)
+
+        let nullText =
+            match nullKey with
+            | None -> ""
+            | Some p -> sprintf ", null=%s" (Expr.toDisplayString p)
+
+        let text =
+            sprintf
+                "MarkJoin(%s, as %s, where=%s%s%s)"
+                (explainAlgorithmText algorithm)
+                name
+                (Expr.toDisplayString whereOn)
+                keyText
+                nullText
+
+        text, [ explainChildOf item left leftSchema; explainChildOf item right rightSchema ]
+
     /// 集合演算の EXPLAIN 表記。
     let private explainSetOperationText =
         function
@@ -1608,6 +1823,8 @@ module internal Optimizer =
         | Logical.Join(kind, name, on, left, right) -> explainJoinNode memo item kind name on left right
         | Logical.SemiJoin(on, left, right)
         | Logical.AntiJoin(on, left, right) -> explainSemiAntiNode memo item on left right
+        | Logical.MarkJoin(name, whereOn, keyOn, nullKey, left, right) ->
+            explainMarkNode memo item name whereOn keyOn nullKey left right
         | Logical.Aggregate(groupBy, aggs, child) ->
             let text =
                 sprintf
@@ -1674,7 +1891,18 @@ module internal Optimizer =
                 |> Option.map (fun rows -> sprintf " actual=%d" rows)
                 |> Option.defaultValue ""
 
-            let line = String.replicate item.Indent "  " + text + rowSuffix + actualSuffix
+            let originSuffix =
+                match item.Context.Origins.TryGetValue(box item.Tree) with
+                | true, label -> sprintf " [%s]" label
+                | false, _ -> ""
+
+            let line =
+                String.replicate item.Indent "  "
+                + text
+                + originSuffix
+                + rowSuffix
+                + actualSuffix
+
             explainEmit actual memo (line :: acc) (children @ rest)
 
     /// 論理木を EXPLAIN 用の行にする（実行しない）。

@@ -525,6 +525,18 @@ decorrelation が作る。出力は左のみなので結合順の並べ替え対
 ブロックごとに右を1回流す（段数は左行数/64）。
 NULLキーは一致しないので、アンチ結合でも左のNULLキー行はそのまま残る。
 
+マーク結合（`Logical.MarkJoin(marker, whereOn, keyOn, nullKey, left, right)`）は
+`SELECT`句や`OR`配下など、セミ結合へ潰せない位置の相関`EXISTS` / `IN`が作る。
+左の行にマーカー列を1列足して返し、式の中ではその列を参照する。
+マーカーは「一致 = `TRUE`」「一致なし & `NULL`条件成立 = `NULL`」「それ以外 = `FALSE`」。
+
+- `whereOn`: 内側の`WHERE`（相関を含む）。ハッシュキーはここから取り、残りはresidualにする。
+- `keyOn`: `IN`の左辺と内側投影の等値（`EXISTS`では`None`）。
+- `nullKey`: マーカーが`NULL`になる条件（`IN`では「内側がNULL」または「左辺がNULL」）。
+
+`IN`のキー等値は相関ではないのでハッシュキーにせず、候補ごとの残差として評価する。
+キーに混ぜると非等値の相関でハッシュ表を引けなくなり、入れ子ループへ落ちる。
+
 インデックス入れ子ループは右部分木を実行しない。
 右が`PkLookup` / `IndexLookup`のときは、走査が吸収した等値を`Expr`へ再構成してresidualに戻す。
 再構成できないとき（索引定義が見つからないなど）はINLを選ばず、
@@ -938,6 +950,13 @@ NULLキーは一致しない（ハッシュ結合のキーから外す）ので�
 集合が空なら左辺がNULLでも`TRUE`、左辺NULLで集合が空でなければ`UNKNOWN`、
 内側にNULLがあり不一致なら`UNKNOWN`、NULLを含まず不一致なら`TRUE`になる。
 相関が等値ならアンチ結合のハッシュキーになり、非等値なら入れ子ループになる。
+
+`SELECT`句や`OR`配下など、`WHERE`をセミ/アンチ結合へ潰せない位置の相関`EXISTS` / `IN`は、
+`Logical.MarkJoin`へ置き換える（`Plan.Decorrelate.markSourceOf`）。
+サブクエリの位置にマーカー列（`__mark<n>`）を参照する式を埋め、
+木の同じ位置にマーク結合を差し込む。
+`IN`は両辺が3値なので、`NULL`条件を`nullKey`に分けて残差で評価する。
+`EXISTS`は2値なので`nullKey`を持たない。
 
 `decorrelation`の有無で結果が変わらないことは、
 同一ホストの2セッション（`Decorrelate = true/false`）を使った差分テストで固定する

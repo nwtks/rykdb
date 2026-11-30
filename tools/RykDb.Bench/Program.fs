@@ -181,6 +181,7 @@ let main argv =
     if runQuery then
         BenchmarkRunner.Run<QueryBenchmarks>(config, filterArgs) |> ignore
         BenchmarkRunner.Run<CorrelatedBenchmarks>(config, filterArgs) |> ignore
+        BenchmarkRunner.Run<ScalingBenchmarks>(config, filterArgs) |> ignore
 
     if runCompaction then
         BenchmarkRunner.Run<CompactionBenchmarks>(config, filterArgs) |> ignore

@@ -70,6 +70,13 @@ type internal Logical =
     | SemiJoin of Expr * Logical * Logical
     /// アンチ結合（`NOT EXISTS`）。出力は左のみで、一致しない左行を返す。
     | AntiJoin of Expr * Logical * Logical
+    /// マーク結合（真偽値として使う `EXISTS` / `IN`）。
+    /// 左の行にマーカー列（TRUE / FALSE / NULL）を 1列足して返す。
+    /// 引数: マーカー名, 内側の WHERE（相関を含む）, キー等値（`EXISTS` では None）,
+    /// NULL 条件（`EXISTS` では None）, 左, 右。
+    /// ハッシュ結合は WHERE の相関キーだけで引き、キー等値と NULL 条件は残差で評価する
+    /// （IN キーの等値をハッシュキーにすると NULL 行が候補から消えて UNKNOWN が FALSE になる）。
+    | MarkJoin of string * Expr * Expr option * Expr option * Logical * Logical
     /// 集約（groupBy + 集約リスト）
     | Aggregate of Expr list * (AggFunc * bool * bool * Expr) list * Logical
     /// HAVING（集約後の述語）。第 3 引数は集約呼び出しの一覧
@@ -845,6 +852,7 @@ module internal Analyzer =
                      :: Visit right
                      :: ApplySemiJoin(true, joinSelectivity statsOf on)
                      :: rest)
+            | Logical.MarkJoin(_, _, _, _, left, _) -> estimateRowsGo statsOf values (Visit left :: rest)
             | leaf -> estimateRowsGo statsOf (estimateBaseRows statsOf leaf :: values) rest
         | ApplyFilter predicate :: rest ->
             match values with

@@ -47,6 +47,9 @@ type internal ExecContext =
         /// `Ast` は `PlannedQuery` を参照できないため、`Plan` が計画時に登録する。
         /// 後段の decorrelation パスと診断が読む。
         CorrelatedPlans: System.Collections.Generic.Dictionary<string, obj>
+        /// decorrelation が作ったノードの書き換え元（`Logical` のノード参照 -> 表示ラベル）。
+        /// `EXPLAIN` が「何を何へ置き換えたか」を出すのに使う。
+        Origins: System.Collections.Generic.Dictionary<obj, string>
         /// EXPLAIN ANALYZE の実測行数（`Logical` のノード参照 -> 出力行数）。
         /// None のときは計測しない（通常の実行経路）。
         /// クエリごとに作る可変の台帳で、`Optimizer.execWithCounts` だけが入れる。
@@ -69,6 +72,7 @@ module internal ExecContext =
             JoinOrder = JoinOrderStrategy.Dp
             Decorrelate = true
             CorrelatedPlans = System.Collections.Generic.Dictionary<string, obj>()
+            Origins = System.Collections.Generic.Dictionary<obj, string> HashIdentity.Reference
             RowCounts = None
         }
 
