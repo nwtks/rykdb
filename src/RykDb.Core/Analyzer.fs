@@ -927,7 +927,7 @@ module internal Analyzer =
         | _ -> None
 
     /// ON から同型の等値キーと残差を抽出する。
-    let private joinKeyPairs (leftSchema: Schema) (rightSchema: Schema) (on: Expr) =
+    let joinKeyPairs (leftSchema: Schema) (rightSchema: Schema) (on: Expr) =
         let keyPairs, residual =
             on
             |> Predicate.splitConjuncts

@@ -72,6 +72,10 @@ type ScalingBenchmarks() =
     member val MarkSql =
         "SELECT COUNT(*) FROM (SELECT o.id, o.v IN (SELECT x.v FROM si AS x WHERE x.k = o.k) AS m FROM st AS o) AS q WHERE m" with get, set
 
+    /// マーク結合（相関が非等値。IN のキーで内側を引く）。
+    member val MarkNestedSql =
+        "SELECT COUNT(*) FROM (SELECT o.id, o.v IN (SELECT x.v FROM si AS x WHERE x.k <> o.k) AS m FROM st AS o) AS q WHERE m" with get, set
+
     member private _.Exec(sql: string) =
         session.Execute sql |> CheckScale.ok |> ignore
 
@@ -106,7 +110,15 @@ type ScalingBenchmarks() =
         session <- Session.OpenWithSync(root, SessionOptions.Default) |> CheckScale.ok
 
         // どの形も 0 行でないことを確かめる（計画だけが速い状態を避ける）。
-        for sql in [ this.ExistsSql; this.InSql; this.NotInSql; this.ScalarSql; this.MarkSql ] do
+        for sql in
+            [
+                this.ExistsSql
+                this.InSql
+                this.NotInSql
+                this.ScalarSql
+                this.MarkSql
+                this.MarkNestedSql
+            ] do
             let r = session.Execute sql |> CheckScale.ok
 
             match r.Rows with
@@ -143,3 +155,7 @@ type ScalingBenchmarks() =
     /// マーク結合（SELECT 句の IN）。
     [<Benchmark>]
     member this.InMarkJoin() = this.Exec this.MarkSql
+
+    /// マーク結合（相関が非等値。IN のキーで内側を引く）。
+    [<Benchmark>]
+    member this.InMarkJoinNested() = this.Exec this.MarkNestedSql

@@ -106,6 +106,9 @@ module internal Optimizer =
             RightSchema: Schema
             Algorithm: JoinAlgorithm
             Keys: JoinKeys option
+            /// `IN` のキー（`keyOn`）から取ったハッシュキー。
+            /// 相関（`whereOn`）に等値キーが無いときだけ入り、`IN` のキーで内側を引く。
+            InKeys: JoinKeys option
             /// インデックス列順の左キー位置
             LeftKeyIndices: int array
         }
@@ -991,8 +994,8 @@ module internal Optimizer =
 
     /// マーク結合を実行する。
     let private execMarkJoin (ctx: ExecContext) (frame: MarkJoinFrame) (left: Op) (right: Op) =
-        match frame.Algorithm, frame.Keys with
-        | JoinAlgorithm.HashJoin, Some keys ->
+        match frame.Algorithm, frame.Keys, frame.InKeys, frame.KeyOn, frame.NullKey with
+        | JoinAlgorithm.HashJoin, Some keys, _, _, _ ->
             OpsJoin.markJoinHash
                 ctx.Budget
                 frame.LeftSchema
@@ -1001,9 +1004,22 @@ module internal Optimizer =
                 frame.RightSchema
                 right
                 keys.RightIndices
+                frame.WhereOn
                 keys.Residual
                 frame.KeyOn
                 frame.NullKey
+        | _, None, Some inKeys, Some keyOn, Some nullKey ->
+            OpsJoin.markJoinKeyed
+                ctx.Budget
+                frame.LeftSchema
+                left
+                inKeys.LeftIndices
+                frame.RightSchema
+                right
+                inKeys.RightIndices
+                frame.WhereOn
+                keyOn
+                nullKey
         | _ ->
             OpsJoin.markJoin
                 ctx.Budget
@@ -1095,6 +1111,11 @@ module internal Optimizer =
                     Residual = k.Residual |> Option.map (adaptCorrelated root joined)
                 })
 
+        let inKeys =
+            match keys, keyOn with
+            | None, Some k -> Analyzer.joinKeyPairs leftSchema rightSchema k
+            | _ -> None
+
         {
             Node = node
             MarkerName = markerName
@@ -1106,6 +1127,7 @@ module internal Optimizer =
             RightSchema = rightSchema
             Algorithm = algorithm
             Keys = keys
+            InKeys = inKeys
             LeftKeyIndices = [||]
         },
         leftSchema
@@ -1760,6 +1782,11 @@ module internal Optimizer =
             | JoinAlgorithm.IndexNestedLoop _ -> JoinAlgorithm.NestedLoop
             | other -> other
 
+        let keyed =
+            match algorithm, keyOn with
+            | JoinAlgorithm.NestedLoop, Some k -> (Analyzer.joinKeyPairs leftSchema rightSchema k).IsSome
+            | _ -> false
+
         let keyText =
             match keyOn with
             | None -> ""
@@ -1770,10 +1797,16 @@ module internal Optimizer =
             | None -> ""
             | Some p -> sprintf ", null=%s" (Expr.toDisplayString p)
 
+        let algorithmText =
+            if keyed then
+                "HashJoin(in)"
+            else
+                explainAlgorithmText algorithm
+
         let text =
             sprintf
                 "MarkJoin(%s, as %s, where=%s%s%s)"
-                (explainAlgorithmText algorithm)
+                algorithmText
                 name
                 (Expr.toDisplayString whereOn)
                 keyText

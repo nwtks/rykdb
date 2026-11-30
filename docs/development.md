@@ -322,9 +322,11 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
   `NotInApply`、`NotInNestedApply`
   （セミ/アンチ結合・集約の decorrelation と Apply の A/B）
 - 相関サブクエリのスケール（`ScalingBenchmarks`）:
-  `ExistsSemiJoin`、`InSemiJoin`、`NotInAntiJoin`、`ScalarMaxJoin`、`InMarkJoin`
+  `ExistsSemiJoin`、`InSemiJoin`、`NotInAntiJoin`、`ScalarMaxJoin`、
+  `InMarkJoin`、`InMarkJoinNested`
   （`InnerRows` = 1000 / 10000 と `Indexed` = false / true の直積。
-  外側1000行の固定で、内側の行数と索引の有無による伸び方を見る）
+  外側1000行の固定で、内側の行数と索引の有無による伸び方を見る。
+  `InMarkJoinNested` は相関が非等値のマーク結合で、`IN`のキーで内側を引く経路）
 - 結合順と統計:
   `Join4TablesSparse` / `Dense`、
   `Join4TablesSparseDp` / `DenseDp`、

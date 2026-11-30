@@ -33,6 +33,7 @@ src/RykDb.Core/OpsJoin.fs|markBlockEmit/markBlockScan/markBlockStart/markBlockLo
 src/RykDb.Core/OpsJoin.fs|markHashProbe/markHashRows|markHashProbe|call
 src/RykDb.Core/OpsJoin.fs|markHashProbe/markHashRows|markHashRows|call
 src/RykDb.Core/OpsJoin.fs|markJoinRows|markJoinRows|call
+src/RykDb.Core/OpsJoin.fs|markKeyedRows|markKeyedRows|call
 src/RykDb.Core/OpsJoin.fs|semiBlockEmit/semiBlockFinishLoad/semiBlockScan/semiBlockStart/semiBlockLoad|semiBlockEmit|call
 src/RykDb.Core/OpsJoin.fs|semiBlockEmit/semiBlockFinishLoad/semiBlockScan/semiBlockStart/semiBlockLoad|semiBlockFinishLoad|call
 src/RykDb.Core/OpsJoin.fs|semiBlockEmit/semiBlockFinishLoad/semiBlockScan/semiBlockStart/semiBlockLoad|semiBlockLoad|call

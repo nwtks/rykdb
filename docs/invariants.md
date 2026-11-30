@@ -1199,6 +1199,14 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済
     `EXISTS`は2値なので`keyOn` / `nullKey`を持たない。
   - ハッシュキーは`whereOn`（内側WHERE）からだけ取る。
     `keyOn` / `nullKey`は候補行ごとの残差として評価する（`IN`の3値性を保つため）。
+  - `whereOn`に等値キーが無いときは、`IN`のキー（`keyOn`）が同型の列どうしの等値なら
+    そのキーで内側を引く（`EXPLAIN`は`HashJoin(in)`）。
+    - 一致は「同じキーで`whereOn`を通る行がある」こと。
+    - `NULL`は「一致せず、キーがNULLの行が`whereOn`を通る」こと
+      （左辺がNULLなら全行が対象。集合が空なら`FALSE`）。
+    - 型が違うと符号化の等値がSQLの等値と一致しないので、この経路は選ばない。
+  - 右が作業メモリを超えたときは、セミ/アンチ結合と同じく
+    左64行ブロック×右ストリームの入れ子ループへ落とす（ハッシュ表は作らない）。
   - 出力は「左の行 + マーカー列1個」で、行数は左と同じ。
 - 回帰: `SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる` /
   `SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す` /
@@ -1206,6 +1214,9 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済
   `SqlReference: 正の相関 IN はセミ結合へ、NOT IN は NULL-aware アンチ結合へ書き換えられる` /
   `SqlReference: 相関 NOT IN は NULL-aware アンチ結合へ書き換えられる` /
   `SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク結合になる` /
+  `SqlReference: 非等値相関の IN マーカーはキーで引く` /
+  `SqlReference: 退避した右を持つマーク結合も同じ結果を返す` /
+  `OpsJoin: IN のキーで引くマーク結合は 3 値のマーカーを返す` /
   `SqlReference: decorrelation の有無で相関サブクエリの結果が一致する` /
   `SqlReference: 相関サブクエリ`（既存の意味論） /
   `SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`。

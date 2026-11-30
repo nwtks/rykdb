@@ -248,8 +248,14 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Plan.Decorrelate.rew
 - ハッシュキーは内側`WHERE`（`whereOn`）からだけ取る。
   `IN`のキー等値まで混ぜると、相関が非等値のときにキーが作れず入れ子ループへ落ちる
   （1000×1000で464ms → 42ms）。
+- 相関が非等値のときは`IN`のキー（`keyOn`）で内側を引く（`HashJoin(in)`）。
+  左右のキー列が同じ型の等値のときだけ使う。
+  型が違うと符号化が一致せず（`INTEGER 1`と`DECIMAL 1.0`）、静かに0行になる。
+  `IN`のNULLはキーがNULLの行を別に持ち、`whereOn`を通るかで判定する。
 - `IN`のキー等値とNULL条件は残差として候補ごとに評価する。
   マーカーの値は「一致 = `TRUE`」「一致なし & NULL条件 = `NULL`」「それ以外 = `FALSE`」。
+- 右が作業メモリを超えたら、セミ/アンチ結合と同じく左64行ブロック×右ストリームへ落とす。
+  ハッシュ表は作れないので、ここで`InternalError`を返さないこと。
 - NULL条件に「左辺が`NULL`」を忘れると、`IN`が`NULL`ではなく`FALSE`になる。
   内側が空でない限り`NULL`なので、`内側 IS NULL OR 左辺 IS NULL`を候補行ごとに見る。
 - 内外のスキーマが同じ列名を持つと、無修飾の外側列が内側へ吸われる。
@@ -263,7 +269,10 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Plan.Decorrelate.rew
 書き換えで作ったノードには`[EXISTS->SEMI]` / `[IN->SEMI]` / `[NOT-IN->ANTI]` /
 `[NOT-EXISTS->ANTI]` / `[SCALAR->LEFT]` / `[EXISTS/IN->MARK]`を付ける。
 
-回帰は`SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク結合になる`。
+回帰は`SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク結合になる` /
+`SqlReference: 非等値相関の IN マーカーはキーで引く` /
+`SqlReference: 退避した右を持つマーク結合も同じ結果を返す` /
+`OpsJoin: IN のキーで引くマーク結合は 3 値のマーカーを返す`。
 
 ### 3.8 FROMなしのSELECT
 

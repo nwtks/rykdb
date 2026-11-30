@@ -778,6 +778,8 @@ SELECT id FROM t WHERE EXISTS (
   相関`EXISTS` / `IN`は、マーク結合として実行する。
   サブクエリの位置はマーカー列の参照に置き換わり、`EXPLAIN`では
   `MarkJoin(HashJoin, as __mark0, where=..., in=..., null=...)`として表示される。
+  相関が非等値でも`IN`のキーが同型の列どうしの等値なら、
+  `MarkJoin(HashJoin(in), ...)`としてキーで内側を引く。
   - `EXISTS`: 一致すれば`TRUE`、無ければ`FALSE`（`NULL`にはならない）
   - `IN`: 一致すれば`TRUE`、一致せず内側に`NULL`があるか左辺が`NULL`なら`UNKNOWN`、
     それ以外は`FALSE`

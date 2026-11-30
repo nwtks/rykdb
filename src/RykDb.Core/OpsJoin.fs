@@ -1352,6 +1352,7 @@ module internal OpsJoin =
             cur
 
     /// マーク結合（ハッシュ。右を build し、相関キーで引く）。
+    /// `whereOn` は分割前の内側 WHERE で、右が退避したときの入れ子ループに使う。
     let markJoinHash
         (budget: MemoryBudget)
         (leftSchema: Schema)
@@ -1360,11 +1361,14 @@ module internal OpsJoin =
         (rightSchema: Schema)
         (right: Op)
         (rightKeys: int array)
+        (whereOn: Expr)
         (residual: Expr option)
         (keyOn: Expr option)
         (nullKey: Expr option)
         =
-        match checkResidual leftSchema rightSchema residual with
+        let exprs = whereOn :: (Option.toList keyOn @ Option.toList nullKey)
+
+        match checkExprs leftSchema rightSchema exprs with
         | Error e -> err e
         | Ok() ->
             Spill.spool budget right
@@ -1376,4 +1380,149 @@ module internal OpsJoin =
                             Eval.prepare (Schema.concat leftSchema rightSchema) (residualExprs residual)
 
                         markHashRows leftKeys table resolve residual keyOn nullKey left)
-                | Spill.RowSpool.Disk _ -> err (DbError.internalError "mark join: 右が退避したためハッシュ表を作れません")
+                | spool ->
+                    let joined = Schema.concat leftSchema rightSchema
+                    let whereResolve = Eval.prepare joined [ whereOn ]
+                    let keyResolve = keyOn |> Option.map (fun p -> Eval.prepare joined [ p ])
+                    let nullResolve = nullKey |> Option.map (fun p -> Eval.prepare joined [ p ])
+
+                    ret (
+                        markBlockLoad
+                            budget
+                            spool
+                            whereResolve
+                            whereOn
+                            keyResolve
+                            keyOn
+                            nullResolve
+                            nullKey
+                            (ResizeArray<SqlValue array>())
+                            left
+                    )
+
+    /// 内側の行のうち、`whereOn` を通るものがあるかを調べる。
+    /// `IN` のマーカーが `NULL` になるか（内側に NULL があるか・集合が空か）の判定に使う。
+    [<TailCall>]
+    let rec private markAnyRow
+        (resolve: Prepared)
+        (whereOn: Expr)
+        (lrow: SqlValue array)
+        (rows: SqlValue array array)
+        (i: int)
+        =
+        if i >= rows.Length then
+            DbOk false
+        else
+            match Eval.matchesJoinedV resolve lrow rows.[i] whereOn with
+            | DbErr e -> DbErr e
+            | DbOk true -> DbOk true
+            | DbOk false -> markAnyRow resolve whereOn lrow rows (i + 1)
+
+    /// バケットの中に `whereOn` を通る行があるかを調べる。
+    [<TailCall>]
+    let rec private markAnyBucket
+        (resolve: Prepared)
+        (whereOn: Expr)
+        (lrow: SqlValue array)
+        (bucket: ResizeArray<SqlValue array>)
+        (i: int)
+        =
+        if i >= bucket.Count then
+            DbOk false
+        else
+            match Eval.matchesJoinedV resolve lrow bucket.[i] whereOn with
+            | DbErr e -> DbErr e
+            | DbOk true -> DbOk true
+            | DbOk false -> markAnyBucket resolve whereOn lrow bucket (i + 1)
+
+    /// キーで引くマーク結合の本体。
+    /// 一致は「同じキーで `whereOn` を通る行がある」こと、`NULL` は
+    /// 「一致せず、キーが NULL の行が `whereOn` を通る」こと（左辺が NULL なら全行が対象）。
+    let rec private markKeyedRows
+        (leftKeys: int array)
+        (table: SemiHashTable)
+        (nullRows: SqlValue array array)
+        (allRows: SqlValue array array)
+        (resolve: Prepared)
+        (whereOn: Expr)
+        (cur: Op)
+        =
+        Op.pull
+            (fun lrow lnext ->
+                let decided =
+                    if hasNullKey lrow leftKeys then
+                        match markAnyRow resolve whereOn lrow allRows 0 with
+                        | DbErr e -> Error e
+                        | DbOk hit -> Ok(markValue false hit)
+                    else
+                        match encodeKey lrow leftKeys with
+                        | Error e -> Error e
+                        | Ok key ->
+                            let matched =
+                                match table.TryGetValue key with
+                                | true, bucket -> markAnyBucket resolve whereOn lrow bucket 0
+                                | _ -> DbOk false
+
+                            match matched with
+                            | DbErr e -> Error e
+                            | DbOk true -> Ok(markValue true false)
+                            | DbOk false ->
+                                match markAnyRow resolve whereOn lrow nullRows 0 with
+                                | DbErr e -> Error e
+                                | DbOk hit -> Ok(markValue false hit)
+
+                match decided with
+                | Error e -> OpStep.OpError e
+                | Ok marker ->
+                    OpStep.OpRow(
+                        Array.append lrow [| marker |],
+                        markKeyedRows leftKeys table nullRows allRows resolve whereOn lnext
+                    ))
+            cur
+
+    /// マーク結合（`IN` のキーでハッシュ。相関に等値キーが無いときの経路）。
+    /// 左右のキー列の型が同じときだけ選ばれる（符号化の等値が SQL の等値と一致するため）。
+    /// 右が作業メモリを超えたら、`markJoin` と同じブロック単位の入れ子ループへ落とす。
+    let markJoinKeyed
+        (budget: MemoryBudget)
+        (leftSchema: Schema)
+        (left: Op)
+        (leftKeys: int array)
+        (rightSchema: Schema)
+        (right: Op)
+        (rightKeys: int array)
+        (whereOn: Expr)
+        (keyOn: Expr)
+        (nullKey: Expr)
+        =
+        match checkExprs leftSchema rightSchema [ whereOn; keyOn; nullKey ] with
+        | Error e -> err e
+        | Ok() ->
+            let joined = Schema.concat leftSchema rightSchema
+
+            Spill.spool budget right
+            >>= function
+                | Spill.RowSpool.Memory rightRows ->
+                    semiHashBuild rightRows rightKeys
+                    |> Result.map (fun table ->
+                        let nullRows = rightRows |> Array.filter (fun rrow -> hasNullKey rrow rightKeys)
+                        let resolve = Eval.prepare joined [ whereOn ]
+                        markKeyedRows leftKeys table nullRows rightRows resolve whereOn left)
+                | spool ->
+                    let whereResolve = Eval.prepare joined [ whereOn ]
+                    let keyResolve = Eval.prepare joined [ keyOn ]
+                    let nullResolve = Eval.prepare joined [ nullKey ]
+
+                    ret (
+                        markBlockLoad
+                            budget
+                            spool
+                            whereResolve
+                            whereOn
+                            (Some keyResolve)
+                            (Some keyOn)
+                            (Some nullResolve)
+                            (Some nullKey)
+                            (ResizeArray<SqlValue array>())
+                            left
+                    )

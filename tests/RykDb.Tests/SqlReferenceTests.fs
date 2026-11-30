@@ -4630,6 +4630,9 @@ let ``SqlReference: decorrelation の有無で相関サブクエリの結果が�
             "SELECT id, NOT (o.k IN (SELECT x.k FROM c AS x WHERE x.k1 = o.k1)) AS m FROM t AS o ORDER BY id"
             "SELECT id, EXISTS (SELECT 1 FROM c AS x WHERE x.v > o.v) AS m FROM t AS o ORDER BY id"
             "SELECT id FROM t AS o WHERE o.id = 1 OR EXISTS (SELECT 1 FROM c AS x WHERE x.k1 = o.k1) ORDER BY id"
+            // 非等値相関のマーク結合（IN のキーでハッシュを引く経路）
+            "SELECT id, o.k IN (SELECT x.k FROM c AS x WHERE x.k1 <> o.k1) AS m FROM t AS o ORDER BY id"
+            "SELECT id, EXISTS (SELECT 1 FROM c AS x WHERE x.v <> o.v) AS m FROM t AS o ORDER BY id"
         ]
 
     withDbHost "decorrelation-diff" (fun host owner ->
@@ -4785,6 +4788,85 @@ let ``SqlReference: 退避した右を持つセミ・アンチ結合も同じ結
             0L,
             count
                 "SELECT COUNT(*) FROM big AS o WHERE NOT EXISTS (SELECT 1 FROM big AS x WHERE x.k = o.k AND x.id <> o.id)"
+        ))
+
+[<Fact>]
+let ``SqlReference: 退避した右を持つマーク結合も同じ結果を返す`` () =
+    withTightMemory "mark-join-spill" (fun session ->
+        ok (session.Execute "CREATE TABLE big (id INTEGER PRIMARY KEY, k INTEGER)")
+        |> ignore
+
+        let values =
+            [ for i in 1..200 -> sprintf "(%d, %d)" i (i % 7) ] |> String.concat ", "
+
+        ok (session.Execute(sprintf "INSERT INTO big VALUES %s" values)) |> ignore
+
+        let markers sql =
+            let r = ok (session.Execute sql)
+
+            r.Rows
+            |> Array.map (fun row ->
+                match row.[1] with
+                | SqlValue.Bool true -> "TRUE"
+                | SqlValue.Bool false -> "FALSE"
+                | SqlValue.Null -> "NULL"
+                | other -> failwithf "BOOLEAN ではありません: %A" other)
+
+        // 右（同表）が作業メモリを超えて退避しても、ブロック単位の走査で同じマーカーになる。
+        Assert.Equal<string array>(
+            [| for _ in 1..200 -> "TRUE" |],
+            markers "SELECT o.id, o.k IN (SELECT x.k FROM big AS x WHERE x.id = o.id) AS m FROM big AS o ORDER BY o.id"
+        )
+
+        // 相関が非等値（キー引きの経路）でも、退避した右は同じ結果になる。
+        Assert.Equal<string array>(
+            [| for _ in 1..200 -> "FALSE" |],
+            markers
+                "SELECT o.id, o.k IN (SELECT x.k FROM big AS x WHERE x.id = o.id + 1000) AS m FROM big AS o ORDER BY o.id"
+        ))
+
+[<Fact>]
+let ``SqlReference: 非等値相関の IN マーカーはキーで引く`` () =
+    withSession "mark-join-keyed" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE o (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE TABLE i (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
+        let db3 = exec db2 "INSERT INTO o VALUES (0,999),(1,10),(2,20),(3,NULL),(4,30)"
+        let db4 = exec db3 "INSERT INTO i VALUES (1,10,100),(2,5,10),(3,2,NULL),(4,0,200)"
+
+        let planOf sql =
+            let _, r = ok (execSql db4 ("EXPLAIN " + sql))
+            r.Rows |> Array.map (fun row -> asText row.[0])
+
+        let markers sql =
+            let _, r = ok (execSql db4 sql)
+
+            r.Rows
+            |> Array.map (fun row ->
+                match row.[1] with
+                | SqlValue.Bool true -> "TRUE"
+                | SqlValue.Bool false -> "FALSE"
+                | SqlValue.Null -> "NULL"
+                | other -> failwithf "BOOLEAN ではありません: %A" other)
+
+        let inSql =
+            "SELECT o.id, o.v IN (SELECT i.v FROM i WHERE i.k > o.id) AS m FROM o ORDER BY o.id"
+
+        // 相関（i.k > o.id）は非等値だが、IN のキー（o.v = i.v）が同型なのでハッシュで引く。
+        let plan = planOf inSql
+        Assert.True(plan |> Array.exists (fun l -> l.Contains "HashJoin(in)"), sprintf "plan: %A" plan)
+        // 内側に NULL がある不一致は NULL、左辺が NULL で集合が空でなければ NULL。
+        Assert.Equal<string array>([| "NULL"; "TRUE"; "FALSE"; "NULL"; "FALSE" |], markers inSql)
+
+        // 内側が空なら左辺が NULL でも FALSE。
+        Assert.Equal<string array>(
+            [| "FALSE"; "FALSE"; "FALSE"; "FALSE"; "FALSE" |],
+            markers "SELECT o.id, o.v IN (SELECT i.v FROM i WHERE i.k > o.id + 100) AS m FROM o ORDER BY o.id"
+        )
+
+        // 否定はマーカーの否定（NULL は NULL のまま）。
+        Assert.Equal<string array>(
+            [| "NULL"; "FALSE"; "TRUE"; "NULL"; "TRUE" |],
+            markers "SELECT o.id, NOT (o.v IN (SELECT i.v FROM i WHERE i.k > o.id)) AS m FROM o ORDER BY o.id"
         ))
 
 [<Fact>]
