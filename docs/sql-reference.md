@@ -67,7 +67,7 @@ ddl        ::= CREATE TABLE [IF NOT EXISTS] ident "(" table_element { "," table_
                                   | RENAME [COLUMN] ident TO ident )
              | ANALYZE [TABLE] [ident] [SAMPLE n]
 
-transaction ::= BEGIN [TRANSACTION] | START TRANSACTION
+transaction ::= BEGIN [TRANSACTION] [READ ONLY] | START TRANSACTION [READ ONLY]
               | COMMIT [WORK] [TRANSACTION] | END
               | ROLLBACK [WORK] [TRANSACTION]
 ```
@@ -1277,6 +1277,17 @@ ROLLBACK;
 `BEGIN`を重ねても新しいtransactionは開始しない。
 明示transaction中にはDDLを実行できない（同一接続では`SyntaxError`）。
 
+`BEGIN READ ONLY`（および`START TRANSACTION READ ONLY`）は読み取り専用のtransactionを開始する。
+
+- 開始時点のsnapshotを固定し、COMMIT / ROLLBACKまで同じ版を見る（repeatable read）。
+- 同一接続のDML（`INSERT` / `UPDATE` / `DELETE`）と`ANALYZE`は`SyntaxError`になる。
+  DDLは通常のtransaction中と同じく`SyntaxError`。
+- 書き込まないので、他の接続のDDLを拒否しない（`ConflictError`にならない）。
+  長いレポート用のtransactionがDDLを止めない。
+- 他の接続の書き込みを待たず、COMMITも他の接続の書き込みを待たない。
+- `READ WRITE` / 修飾なしの`READ`は`SyntaxError`。
+  `END`と`COMMIT WORK`は読み取り専用でも使える。
+
 transactionが無い状態の`ROLLBACK`は何もしない（成功する）。
 `COMMIT`は`InternalError`になる。
 
@@ -1301,6 +1312,9 @@ ok (session.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
 ok (session.Commit())
 ok (session.Close())
 ```
+
+読み取り専用のtransactionは`session.Begin(true)`で始める
+（SQLの`BEGIN READ ONLY`と同じ）。
 
 破棄する場合は`Rollback()`を呼ぶ。
 
@@ -1334,8 +1348,8 @@ transaction外の書き込み、BEGIN、COMMIT、ROLLBACK、CloseはDB全体で�
   他接続の書き込みを待たない。
 - DMLは実行中の読み取りを待たない。
   DDL（CREATE / DROP / ALTER / ANALYZE）は書き込みとBEGINの完了を待ち、
-  明示transactionがあれば`ConflictError`になる。
-  読み取りは待たない。
+  書き込み可能な明示transactionがあれば`ConflictError`になる。
+  読み取り専用transactionは拒否しない。読み取りは待たない。
 - 読み取り完了を待つのは`Session.Close()`と`SessionPool.Close()` / `DatabaseHost.Close()`。
   接続の`Session.Close()`はその接続の読み取りを、
   `SessionPool.Close()` / `DatabaseHost.Close()`は全接続の読み取りを待つ。
@@ -1371,7 +1385,7 @@ fsyncの失敗後はSQLの`Execute` / `TryOpenReader`が同じエラーで拒否
 autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー」になり得るため、
 エラーを受け取ってもその文が適用されていないとは限らない。
 
-`BEGIN ISOLATION LEVEL` / `SET TRANSACTION` / `SAVEPOINT` / 読み取り専用transactionは未対応。
+`BEGIN ISOLATION LEVEL` / `SET TRANSACTION` / `SAVEPOINT`は未対応。
 
 ### 11.6 複数文の実行
 
@@ -1408,33 +1422,34 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 
 主なエラー例を示す。
 
-| SQLまたは操作              | メッセージ                                                                                        |
-| -------------------------- | ------------------------------------------------------------------------------------------------- |
-| 存在しないテーブルの参照   | `テーブル 'nosuch' が存在しません`                                                                |
-| 主キーなしのCREATE TABLE   | `テーブル t に主キーがありません`                                                                 |
-| 重複したテーブル名         | `テーブル t は既に存在します`                                                                     |
-| NOT NULL違反               | `NOT NULL 制約に違反: t.n`                                                                        |
-| 型変換失敗                 | `''abc'' は 'INTEGER' に変換できません`                                                           |
-| 0除算                      | `0 での除算は定義されていません`                                                                  |
-| BOOLEANとINTEGERの比較     | `型 'BOOLEAN' と 'INTEGER' は比較できません`                                                      |
-| スカラーサブクエリが複数行 | `スカラーサブクエリが 2行以上を返しました`                                                        |
-| 列数の違う集合演算         | `UNION ALL の列数が一致しません`（種類名が入る）                                                  |
-| テーブル別名付きDML        | `INSERT / UPDATE / DELETE の対象テーブルに別名は使えません（別名を外してください）`               |
-| 逆向きの`IF`句             | `CREATE TABLE では IF NOT EXISTS を使ってください` / `DROP TABLE では IF EXISTS を使ってください` |
-| 数値直後の識別子           | `numeric literal is followed by an identifier: 0x`                                                |
-| COUNT以外の集約の`*`       | `MIN に * は使えません（* を使えるのは COUNT(*) だけです）`                                       |
-| SAMPLEに整数以外           | `SAMPLE には正の整数が必要です`                                                                   |
-| REALの結果が無限大         | `数値演算の結果が表現可能な範囲を超えました` / `SUM の結果が REAL の範囲を超えました`             |
-| LATERAL                    | `LATERAL は未対応です（LATERAL JOIN は使えません。別名にする場合は AS を付けてください）`         |
-| CROSS JOINのON             | `CROSS JOIN に ON は書けません（条件を付けるなら INNER JOIN ... ON を使ってください）`            |
-| カンマ結合                 | `カンマ結合は未対応です（JOIN ... ON または CROSS JOIN を使ってください）`                        |
-| 単純CASE                   | `単純 CASE（CASE 式 WHEN ...）は未対応です（CASE WHEN 条件 THEN ... を使ってください）`           |
-| 集約の引数が2個以上        | `SUM の引数は 1個です（2個渡されました）`                                                         |
-| 引用した`"cast"`           | `未知のスカラー関数 'CAST' です`（引用識別子はCAST構文にならない）                                |
-| 3部名（`a.b.c`）           | `3部名（a.b.c）は未対応です（テーブル別名または列の別名を使ってください）`                        |
-| ORDER BYの`*`              | `'*' はここでは使えません`                                                                        |
-| `DEFAULT`の重複            | `DEFAULT は 1回だけ指定できます`                                                                  |
-| `DISTINCT ALL`             | `SELECT に DISTINCT と ALL は同時に書けません`                                                    |
+| SQLまたは操作                  | メッセージ                                                                                           |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| 存在しないテーブルの参照       | `テーブル 'nosuch' が存在しません`                                                                   |
+| 主キーなしのCREATE TABLE       | `テーブル t に主キーがありません`                                                                    |
+| 重複したテーブル名             | `テーブル t は既に存在します`                                                                        |
+| NOT NULL違反                   | `NOT NULL 制約に違反: t.n`                                                                           |
+| 型変換失敗                     | `''abc'' は 'INTEGER' に変換できません`                                                              |
+| 0除算                          | `0 での除算は定義されていません`                                                                     |
+| BOOLEANとINTEGERの比較         | `型 'BOOLEAN' と 'INTEGER' は比較できません`                                                         |
+| スカラーサブクエリが複数行     | `スカラーサブクエリが 2行以上を返しました`                                                           |
+| 列数の違う集合演算             | `UNION ALL の列数が一致しません`（種類名が入る）                                                     |
+| テーブル別名付きDML            | `INSERT / UPDATE / DELETE の対象テーブルに別名は使えません（別名を外してください）`                  |
+| 逆向きの`IF`句                 | `CREATE TABLE では IF NOT EXISTS を使ってください` / `DROP TABLE では IF EXISTS を使ってください`    |
+| 数値直後の識別子               | `numeric literal is followed by an identifier: 0x`                                                   |
+| COUNT以外の集約の`*`           | `MIN に * は使えません（* を使えるのは COUNT(*) だけです）`                                          |
+| SAMPLEに整数以外               | `SAMPLE には正の整数が必要です`                                                                      |
+| REALの結果が無限大             | `数値演算の結果が表現可能な範囲を超えました` / `SUM の結果が REAL の範囲を超えました`                |
+| LATERAL                        | `LATERAL は未対応です（LATERAL JOIN は使えません。別名にする場合は AS を付けてください）`            |
+| CROSS JOINのON                 | `CROSS JOIN に ON は書けません（条件を付けるなら INNER JOIN ... ON を使ってください）`               |
+| カンマ結合                     | `カンマ結合は未対応です（JOIN ... ON または CROSS JOIN を使ってください）`                           |
+| 単純CASE                       | `単純 CASE（CASE 式 WHEN ...）は未対応です（CASE WHEN 条件 THEN ... を使ってください）`              |
+| 集約の引数が2個以上            | `SUM の引数は 1個です（2個渡されました）`                                                            |
+| 引用した`"cast"`               | `未知のスカラー関数 'CAST' です`（引用識別子はCAST構文にならない）                                   |
+| 3部名（`a.b.c`）               | `3部名（a.b.c）は未対応です（テーブル別名または列の別名を使ってください）`                           |
+| ORDER BYの`*`                  | `'*' はここでは使えません`                                                                           |
+| `DEFAULT`の重複                | `DEFAULT は 1回だけ指定できます`                                                                     |
+| `DISTINCT ALL`                 | `SELECT に DISTINCT と ALL は同時に書けません`                                                       |
+| 読み取り専用transaction中のDML | `読み取り専用の transaction では書き込みできません。COMMIT または ROLLBACK してから実行してください` |
 
 未対応の後置句は専用エラーにならず、文の区切りエラーとして報告される場合がある。
 `TEXT`値の変換エラーは値を引用符付きで表示するため引用符が二重になる。
@@ -1464,7 +1479,7 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
   （`INSERT INTO t AS x` / `UPDATE t AS x` / `DELETE FROM t AS x`）
 - DMLの対象テーブルへのサブクエリ
 - `SAVEPOINT`
-- 分離レベル指定と読み取り専用transaction
+- 分離レベル指定
 - テーブル名の変更と列型の変更
 - `TRUNCATE`、`RETURNING`
 - ユーザ定義関数、トリガー、ビュー、ストアドプロシージャ

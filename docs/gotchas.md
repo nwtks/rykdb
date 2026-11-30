@@ -1016,7 +1016,8 @@ DDLの排他は書き込みとBEGINだけを待つ。
 読み取りは捕捉済みのCatalogとsnapshot、Version pinで一貫性を保つ。
 DDLが書く新しい版はsnapshotより後のSeqNoなので見えず、
 DDLが不要にした版はSnapshotRegistryのGC境界が残す。
-DDLの可否は`TransactionExists`（文を跨ぐ明示transaction）だけで決める。
+DDLの可否は`TransactionExists`（文を跨ぐ書き込み可能な明示transaction）だけで決める。
+読み取り専用transactionは書き込まないので拒否しない。
 
 ### 8.14 transaction内の文
 
@@ -1024,7 +1025,7 @@ DDLの可否は`TransactionExists`（文を跨ぐ明示transaction）だけで�
 ホストの`writeGate`を取らないので、他接続の書き込みを待たない。
 
 BEGIN / COMMIT / ROLLBACKはホストの`writeGate`を通る。
-文を跨ぐtransactionがある間は`TransactionExists`がDDLを拒否するため、
+文を跨ぐ書き込み可能なtransactionがある間は`TransactionExists`がDDLを拒否するため、
 transaction内の文とDDLは同時に走らない。
 
 ### 8.15 ANALYZEの二相化
@@ -1035,6 +1036,17 @@ ANALYZEは読取りsnapshotで統計を収集し、適用だけを短い`writeGa
 収集と適用の間でカタログが変わり得る。
 テーブルが消えた、または列名が変わった（ALTER）統計は適用しない。
 `Changes`は収集開始時のカタログとの差分だけを残し、ANALYZE前の未反映行数は0に戻す。
+
+### 8.16 読み取り専用transaction
+
+`BEGIN READ ONLY`はsnapshot登録の種別を`ReadOnlyTransaction`にし、
+`TransactionManager.Active`には入れない。
+
+- 登録種別でDDLの可否を判定するので、`ReadOnlyTransaction`を`Transaction`と同じにすると
+  長いレポートがDDLを`ConflictError`で止める。
+- `Active`に入れるとcomit対象のtransactionとして扱われ、不要な採番と競合検査が走る。
+- COMMIT / ROLLBACKはsnapshot登録を外すだけにする。
+  `serialized`を通すと他の接続の書き込み待ちが入る（レポートの終了が書き込みに引きずられる）。
 
 ## 9. F#とビルド
 
@@ -1314,6 +1326,7 @@ FSIで相対パス参照を確認し、コピーしたDLLではなくプロジ�
 - [ ] 読み取りがDDLの共有ロックを取っていないか
 - [ ] hostのCloseが全接続の読み取りを待っているか
 - [ ] ANALYZEの適用が収集後のカタログ変更を検証しているか
+- [ ] 読み取り専用transactionがDDL判定と`Active`から外れているか
 - [ ] 切断時に接続ごとのtransactionだけrollbackしているか
 - [ ] STREAMを`END`または`ERR`まで読み切っているか
 - [ ] fsync失敗を全Sessionへ伝播しているか

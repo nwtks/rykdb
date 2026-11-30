@@ -338,6 +338,55 @@ let ``SqlReference: SQL の BEGIN / COMMIT / ROLLBACK は受理される`` () =
         Assert.Equal<int>(1, after.Rows.Length))
 
 [<Fact>]
+let ``SqlReference: BEGIN READ ONLY は DML と DDL を拒否し、COMMIT で終われる`` () =
+    withSession "tx-read-only" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 10), (2, 20)"
+        let db3 = exec db2 "BEGIN READ ONLY"
+        Assert.True db3.InTransaction
+
+        // 読み取りは通常どおり。
+        let _, selected = ok (execSql db3 "SELECT COUNT(*) FROM t")
+        Assert.Equal<int64>(2L, asInt selected.Rows.[0].[0])
+
+        let message = "読み取り専用の transaction では書き込みできません。COMMIT または ROLLBACK してから実行してください"
+
+        match execSql db3 "INSERT INTO t VALUES (3, 30)" with
+        | Error e ->
+            Assert.Equal<ErrorKind>(ErrorKind.SyntaxError, e.Kind)
+            Assert.Equal<string>(message, e.Message)
+        | Ok _ -> Assert.Fail "読み取り専用の INSERT が通った"
+
+        expectErrorKind ErrorKind.SyntaxError "読み取り専用の DELETE" (execSql db3 "DELETE FROM t")
+        expectErrorKind ErrorKind.SyntaxError "読み取り専用の UPDATE" (execSql db3 "UPDATE t SET v = 0")
+        // DDL は transaction 中として拒否される。
+        expectErrorKind
+            ErrorKind.SyntaxError
+            "読み取り専用の CREATE TABLE"
+            (execSql db3 "CREATE TABLE u (id INTEGER PRIMARY KEY)")
+
+        expectErrorKind ErrorKind.SyntaxError "読み取り専用の ANALYZE" (execSql db3 "ANALYZE t")
+
+        // COMMIT で閉じれば書き込める（COMMIT 自体は成功する）。
+        let db4 = exec db3 "COMMIT"
+        Assert.False db4.InTransaction
+        let db5 = exec db4 "INSERT INTO t VALUES (3, 30)"
+        let _, after = ok (execSql db5 "SELECT COUNT(*) FROM t")
+        Assert.Equal<int64>(3L, asInt after.Rows.[0].[0]))
+
+[<Fact>]
+let ``SqlReference: START TRANSACTION READ ONLY は変更を拒否する`` () =
+    withSession "tx-start-read-only" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
+        let db2 = exec db1 "START TRANSACTION READ ONLY"
+        Assert.True db2.InTransaction
+        expectErrorKind ErrorKind.SyntaxError "読み取り専用の INSERT" (execSql db2 "INSERT INTO t VALUES (1)")
+        // ROLLBACK でも終われる。
+        let db3 = exec db2 "ROLLBACK"
+        Assert.False db3.InTransaction
+        exec db3 "INSERT INTO t VALUES (1)" |> ignore)
+
+[<Fact>]
 let ``SqlReference: CREATE TABLE でテーブルができる`` () =
     withSession "ddl1" (fun db0 ->
         let db =

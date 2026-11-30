@@ -209,17 +209,32 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     let closedError () = DbError.internalError "データベースは閉じられています"
 
     /// BEGIN の本体（接続ローカルの状態を作る）。
+    /// <remarks>
+    /// 読み取り専用の transaction は `Active` に入れず、登録種別も `ReadOnlyTransaction` にする。
+    /// 書き込みをしないので commit の競合検査が不要で、DDL を拒否する必要もない。
+    /// snapshot 登録が repeatable read と GC 境界を担う。
+    /// </remarks>
     let beginRun
         (root: string)
         (abandoned: System.Collections.Concurrent.ConcurrentQueue<TxnId>)
         (publish: Committed -> unit)
+        (readOnly: bool)
         (current: Committed)
         =
         current.Store.Runtime.WithShared(fun () ->
-            let mgr, txn = TransactionManager.beginTxn current.Manager
+            let mgr, txn =
+                if readOnly then
+                    TransactionManager.beginReadOnly current.Manager
+                else
+                    TransactionManager.beginTxn current.Manager
 
-            let registration =
-                current.Store.Runtime.Register(root, txn.Snapshot.SeqNo, ActiveRegistrationKind.Transaction)
+            let kind =
+                if readOnly then
+                    ActiveRegistrationKind.ReadOnlyTransaction
+                else
+                    ActiveRegistrationKind.Transaction
+
+            let registration = current.Store.Runtime.Register(root, txn.Snapshot.SeqNo, kind)
 
             match Catalog.load current.Store with
             | Error e ->
@@ -237,6 +252,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
                         Pending = None
                         Lease = Some lease
                         StatsDeltas = Map.empty
+                        ReadOnly = readOnly
                     }
 
                 ret (next, (nextLocal, StatementResult.Empty)))
@@ -544,11 +560,12 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
                             | Some e -> err e
 
     /// 明示 transaction を始める（接続ローカルの状態を返す）。
-    member _.Begin(local: TxnState) =
+    /// 既に transaction 中なら何もしない。
+    member _.Begin(local: TxnState, readOnly: bool) =
         if TxnState.inTransaction local then
             ret local
         else
-            serialized (beginRun root abandoned publish)
+            serialized (beginRun root abandoned publish readOnly)
             |> Result.map (fun ((nextLocal, _), _) -> nextLocal)
 
     /// COMMIT。接続の transaction を共有の Manager で確定する。
@@ -565,6 +582,9 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     member _.Commit(local: TxnState) =
         match local.Active with
         | None -> err (DbError.internalError "コミットする transaction がありません")
+        | Some _ when local.ReadOnly ->
+            local.Lease |> Option.iter _.Release()
+            ret (CommitOutcome.Committed TxnState.none, StatementResult.Empty)
         | Some _ ->
             serialized (fun current ->
                 match Engine.executeCommit (execStateOf current local) with
@@ -600,6 +620,9 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     member _.Rollback(local: TxnState) =
         match local.Active with
         | None -> ret (local, StatementResult.Empty)
+        | Some _ when local.ReadOnly ->
+            local.Lease |> Option.iter _.Release()
+            ret (TxnState.none, StatementResult.Empty)
         | Some _ ->
             serialized (fun current ->
                 let next = Engine.executeRollback (execStateOf current local)

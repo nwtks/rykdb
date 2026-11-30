@@ -422,7 +422,9 @@ and [<RequireQualifiedAccess; NoComparison; NoEquality>] internal Statement =
     | DropIndex of string * bool
     | AlterTable of AlterTable
     | Analyze of string option * int option
-    | Begin
+    /// `BEGIN [TRANSACTION] [READ ONLY]`。
+    /// 読み取り専用なら DML と DDL を拒否し、DDL の可否判定（`TransactionExists`）でも数えない。
+    | Begin of readOnly: bool
     | Commit
     | Rollback
 

@@ -1548,6 +1548,56 @@ let ``SessionPool: 同じ表の別行を更新する 2 つの transaction は両
             b.Close() |> ignore)
 
 [<Fact>]
+let ``SessionPool: 読み取り専用 transaction は repeatable read を保ち、DDL を止めない`` () =
+    withPool "pool-read-only" (fun pool ->
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (1)") |> ignore
+            ok (a.Begin(true)) |> ignore
+            Assert.Equal(1L, scalar a "SELECT COUNT(*) FROM t")
+
+            // 読み取り専用 transaction は書き込みも DDL も拒否しない（DDL の可否判定で数えない）。
+            ok (b.Execute "INSERT INTO t VALUES (2)") |> ignore
+            ok (b.Execute "CREATE INDEX ix ON t (id)") |> ignore
+            // 開始時の snapshot を見る。
+            Assert.Equal(1L, scalar a "SELECT COUNT(*) FROM t")
+            ok (a.Commit()) |> ignore
+            Assert.Equal(2L, scalar a "SELECT COUNT(*) FROM t")
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: 読み取り専用 transaction の COMMIT は他の接続の書き込みを待たない`` () =
+    withGatedHost "pool-read-only-commit" (fun _host first second gates ->
+        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (first.Begin(true)) |> ignore
+        gates.BlockWrites()
+
+        let writer = startDedicated (fun () -> second.Execute "INSERT INTO t VALUES (1)")
+
+        try
+            Assert.True(gates.WriteEntered.Wait 5000, "書き込みが始まりません")
+            let committed = startDedicated (fun () -> first.Commit())
+
+            try
+                Assert.True(committed.Wait 2000, "読み取り専用の COMMIT が他の接続の書き込みを待っています")
+            finally
+                gates.ResumeWrites()
+
+            Assert.True(writer.Wait 10000, "書き込みが完了しません")
+
+            match committed.Result with
+            | Ok() -> ()
+            | Error e -> Assert.Fail(sprintf "COMMIT が失敗しました: %s" (DbError.toDisplayString e))
+        finally
+            gates.ResumeWrites()
+            writer.Wait 10000 |> ignore)
+
+[<Fact>]
 let ``SessionPool: 接続を閉じるとその transaction だけ rollback される`` () =
     withDir "pool-close-rollback" (fun dir ->
         let pool = ok (SessionPool.OpenWith dir)

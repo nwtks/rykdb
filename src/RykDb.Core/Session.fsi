@@ -87,6 +87,9 @@ type Session =
 
     /// トランザクションを始める。
     member Begin: unit -> Result<unit, DbError>
+    /// トランザクションを始める。
+    /// `readOnly` が true なら DML と DDL を拒否する（DDL の実行可否判定では数えない）。
+    member Begin: readOnly: bool -> Result<unit, DbError>
     /// COMMIT。
     /// write-write 競合で失敗した場合、その transaction は自動的に rollback され、
     /// 接続は transaction 外へ戻る（`ConflictError` が返る）。

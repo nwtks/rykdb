@@ -601,22 +601,34 @@ module internal Parser =
             }
         | _ -> fail "EXPLAIN は SELECT 文だけに対応しています" st
 
-    /// BEGIN [TRANSACTION]
-    let private parseBegin (st: PState) =
-        advance st
-        |> eatIdentName "TRANSACTION"
-        |> eatOptionalSemicolon
-        |> Result.map (fun (_, st) -> Statement.Begin, st)
+    /// `[READ ONLY]`（BEGIN / START TRANSACTION の後ろに付く任意の修飾）。
+    let private parseReadOnlySuffix (st: PState) =
+        if not (isIdentName "READ" st) then
+            ret (false, st)
+        else
+            let st = advance st
 
-    /// START TRANSACTION
+            if isIdentName "ONLY" st then
+                ret (true, advance st)
+            else
+                fail "READ の後ろには ONLY が必要です" st
+
+    /// BEGIN [TRANSACTION] [READ ONLY]
+    let private parseBegin (st: PState) =
+        parseReadOnlySuffix (advance st |> eatIdentName "TRANSACTION")
+        |> Result.bind (fun (readOnly, st) ->
+            eatOptionalSemicolon st
+            |> Result.map (fun (_, st) -> Statement.Begin readOnly, st))
+
+    /// START TRANSACTION [READ ONLY]
     let private parseStartTransaction (st: PState) =
         let st = advance st
 
         if isIdentName "TRANSACTION" st then
-            st
-            |> advance
-            |> eatOptionalSemicolon
-            |> Result.map (fun (_, st) -> Statement.Begin, st)
+            parseReadOnlySuffix (advance st)
+            |> Result.bind (fun (readOnly, st) ->
+                eatOptionalSemicolon st
+                |> Result.map (fun (_, st) -> Statement.Begin readOnly, st))
         else
             fail "START TRANSACTION が必要です" st
 

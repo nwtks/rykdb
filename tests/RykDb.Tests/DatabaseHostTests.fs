@@ -229,7 +229,7 @@ let ``DatabaseHost: fsync 失敗の COMMIT は適用済みを CommittedUnsynced 
             ok (execute TxnState.none "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
             |> ignore
 
-            let local = ok (host.Begin TxnState.none)
+            let local = ok (host.Begin(TxnState.none, false))
             let local2, _ = ok (execute local "INSERT INTO t VALUES (1, 10)")
             failSync <- true
 
@@ -275,7 +275,7 @@ let ``DatabaseHost: fsync 失敗後も BEGIN と ROLLBACK は成功する`` () =
 
             // BEGIN / ROLLBACK は WAL を書かないので成功する
             // （修正前は fsync 待ちで失敗し、manager に ghost transaction が残った）。
-            let local = ok (host.Begin TxnState.none)
+            let local = ok (host.Begin(TxnState.none, false))
             Assert.True(TxnState.inTransaction local)
             ok (host.Rollback local) |> ignore
             Assert.True host.Committed.Manager.Active.IsEmpty
@@ -408,6 +408,7 @@ let ``DatabaseHost: 上限を超えた transaction の COMMIT も自動で rollb
                 Pending = None
                 Lease = None
                 StatsDeltas = Map.empty
+                ReadOnly = false
             }
 
         // 上限は減らないので、何度 COMMIT しても成功しない。競合と同じく abort する。
@@ -551,6 +552,28 @@ let ``DatabaseHost: DDL の可否は文を跨ぐ明示 transaction の登録だ�
         Assert.False(runtime.TransactionExists(root, Some txn))
         runtime.Unregister txn
         Assert.False(runtime.TransactionExists(root, None)))
+
+[<Fact>]
+let ``DatabaseHost: 読み取り専用 transaction は Active にも DDL 判定にも入らない`` () =
+    withDbHost "reg-read-only" (fun host session ->
+        let runtime = host.Committed.Store.Runtime
+        let root = host.Committed.Root
+        ok (session.Begin(true))
+        // GC 境界には効くが、DDL の可否判定と manager の Active には入らない。
+        Assert.True((runtime.OldestExcept(root, None)).IsSome)
+        Assert.False(runtime.TransactionExists(root, None))
+        Assert.True host.Committed.Manager.Active.IsEmpty
+
+        ok (session.Commit())
+        Assert.True((runtime.OldestExcept(root, None)).IsNone)
+        Assert.True host.Committed.Manager.Active.IsEmpty
+
+        // 書き込み可能な BEGIN は従来どおり DDL を拒否する。
+        ok (session.Begin())
+        Assert.True(runtime.TransactionExists(root, None))
+        Assert.False host.Committed.Manager.Active.IsEmpty
+        ok (session.Rollback())
+        Assert.True host.Committed.Manager.Active.IsEmpty)
 
 [<Fact>]
 let ``DatabaseHost: commit せずに捨てた transaction も GC されれば登録が外れる`` () =

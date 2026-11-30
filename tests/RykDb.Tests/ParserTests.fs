@@ -289,26 +289,41 @@ let ``末尾再帰: 大量の文を分解できる`` () =
 let ``Parser: トランザクション制御`` () =
     // xUnit の IsType は F# のオーバーロード解決が噛み合わないため、
     // パターンマッチで検証する。
-    match parseOneOk "BEGIN" with
-    | Statement.Begin -> ()
-    | other -> failActual "BEGIN ではない" other
+    (match parseOneOk "BEGIN" with
+     | Statement.Begin false -> ()
+     | other -> failActual "BEGIN ではない" other)
 
-    match parseOneOk "COMMIT" with
-    | Statement.Commit -> ()
-    | other -> failActual "COMMIT ではない" other
+    (match parseOneOk "COMMIT" with
+     | Statement.Commit -> ()
+     | other -> failActual "COMMIT ではない" other)
 
     match parseOneOk "ROLLBACK" with
     | Statement.Rollback -> ()
     | other -> failActual "ROLLBACK ではない" other
 
 [<Fact>]
+let ``Parser: BEGIN READ ONLY は読み取り専用の transaction になる`` () =
+    for sql in
+        [
+            "BEGIN READ ONLY"
+            "BEGIN TRANSACTION READ ONLY"
+            "START TRANSACTION READ ONLY"
+        ] do
+        match parseOneOk sql with
+        | Statement.Begin true -> ()
+        | other -> failActual (sprintf "%s が読み取り専用になっていない" sql) other
+
+    for sql in [ "BEGIN READ WRITE"; "BEGIN READ"; "START TRANSACTION READ" ] do
+        expectErrorKind ErrorKind.SyntaxError (sprintf "%s が通った" sql) (parseStatement sql)
+
+[<Fact>]
 let ``Parser: トランザクションの別綴り`` () =
     (match parseOneOk "BEGIN TRANSACTION" with
-     | Statement.Begin -> ()
+     | Statement.Begin false -> ()
      | other -> failActual "BEGIN ではない" other)
 
     (match parseOneOk "START TRANSACTION" with
-     | Statement.Begin -> ()
+     | Statement.Begin false -> ()
      | other -> failActual "START ではない" other)
 
     (match parseOneOk "COMMIT WORK" with

@@ -1154,6 +1154,11 @@ BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たな�
 文の実行時だけ両者を`ExecState`へ合成する。
 
 - BEGINは共有のTransactionManagerでtransactionを作る。
+- `BEGIN READ ONLY`（`Session.Begin(true)`）は読み取り専用にする。
+  `TransactionManager.Active`には入れず（commit・採番・競合検査の対象外）、
+  snapshot登録の種別を`ReadOnlyTransaction`にしてGC境界だけを固定する。
+  同一接続のDML・ANALYZEは`SyntaxError`、DDLはtransaction中として拒否する。
+  COMMIT / ROLLBACKはsnapshot登録を外すだけでmanagerに触れない。
 - COMMITは競合検査と採番を行う。
 - ROLLBACKはバッファと予約だけを破棄する。
 - BEGIN以降のSELECT / DMLは接続ローカルの`TxnState`だけを更新し、
@@ -1208,13 +1213,14 @@ backfill中に通常の書き込みが入ると索引の追加漏れや削除漏
 DDLはDBごとの`RootRuntime`で排他する。
 
 1. 排他ゲートを取得する。
-2. 文を跨いで残っている明示transaction（BEGINのまま）があればDDLを拒否する。
+2. 文を跨いで残っている書き込み可能な明示transaction（BEGINのまま）があればDDLを拒否する。
 3. 古い索引エントリのtombstoneを作る。
 4. 8192行ずつbackfillをコミットする。
 5. カタログへ索引定義を保存する。
 
-snapshotの登録は種別（明示transaction / 文の実行中）を持つ。
-DDLの可否は`TransactionExists`で明示transactionの登録だけを見て決める。
+snapshotの登録は種別（書き込み可能な明示transaction / 読み取り専用transaction / 文の実行中）を持つ。
+DDLの可否は`TransactionExists`で書き込み可能な明示transactionの登録だけを見て決める。
+読み取り専用transactionは書き込まないので拒否しない（GC境界には寄与する）。
 読み取り（`RowReader`・暗黙transaction・SELECTのみのバッチ）は`RootRuntime`の共有ロックを取らない。
 DDLは読み取りを待たずに実行する。
 読み取りは捕捉済みのCatalogとsnapshot、Version pinで一貫性を保つ。
@@ -1775,15 +1781,18 @@ dotnet run --project src/RykDb.Server -- -p 7090 ./mydata
 #### 12.2.3 並行性とトランザクション
 
 - 分離レベルはSnapshot Isolationに固定する。
-- Snapshot Isolationは直列化可能ではない。
+  Snapshot Isolationは直列化可能ではない。
   同じ行を読んでから別の行を更新する2つのtransactionはwrite skewを起こし得る。
-- `SAVEPOINT`、分離レベル指定、読み取り専用transactionは未対応。
-- 複数スレッドで1つのSessionと1つのtransactionを共有しない。
-- DDL中は書き込みとBEGINをブロックする（読み取りは並行できる）。
-- 明示transaction内のSELECT / DMLは接続内で直列化され、他接続の書き込みを待たない。
-- 文を跨ぐ明示transaction（BEGINのまま）がある場合、DDLは`ConflictError`になる。
+- `SAVEPOINT`、分離レベル指定、`READ WRITE`の指定は未対応。
 - マルチプロセスでの同時更新はサポートしない。
-- transactionとleaseはプロセス内だけに保持する。
+  transactionとleaseはプロセス内だけに保持する。
+- 1つのtransactionを複数スレッドで共有しない
+  （SELECTだけのExecuteは複数スレッドから並行に呼べる）。
+- transaction外の書き込みとBEGIN・COMMIT・ROLLBACK・DDL・CloseはDB全体で直列化する。
+  並行書き込みのスループットは1本に制限される。
+- 文を跨ぐ書き込み可能なtransactionが残っている間、DDLは待たずに`ConflictError`になる。
+- 長いtransaction（読み取り専用を含む）が残っている間、
+  そのsnapshotより古い版はcompactionで回収されない。
 
 #### 12.2.4 耐久性
 

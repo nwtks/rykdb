@@ -350,6 +350,25 @@ module internal TransactionManager =
     /// 現在の「DB の時刻」で transaction を始める。
     let beginTxn = beginTxnWithLimit None
 
+    /// 読み取り専用 transaction を始める（`BEGIN READ ONLY`）。
+    /// <remarks>
+    /// `Active` には入れない（書き込みもしないので commit の競合検査・採番の対象外）。
+    /// repeatable read は snapshot 登録が保つ（`ActiveRegistrationKind.ReadOnlyTransaction`）。
+    /// TxnId だけは消費する（診断とリースの識別用）。
+    /// </remarks>
+    let beginReadOnly (manager: TransactionManager) =
+        let snap =
+            {
+                Snapshot.SeqNo = manager.LastCommitSeqNo
+            }
+
+        let txn = Transaction.create manager.NextTxnId snap
+
+        { manager with
+            NextTxnId = manager.NextTxnId + 1UL<txnId>
+        },
+        txn
+
     /// GC の境界になる最古の active snapshot。
     /// active な transaction が無ければ「次の commit で採番される SeqNo」を返す
     /// （現在の最後の commit までは誰も見ないので、古い版を捨てられる）。
@@ -548,7 +567,8 @@ module internal RootKey =
 /// snapshot 登録の種別。
 /// <remarks>
 /// GC の境界（`OldestExcept`）にはすべての登録を使う。
-/// 一方、DDL の実行可否は文を跨いで残る明示 transaction だけで判定する（`TransactionExists`）。
+/// 一方、DDL の実行可否は文を跨いで残る書き込み可能な明示 transaction だけで判定する（`TransactionExists`）。
+/// 読み取り専用 transaction は書き込まないので DDL を拒否しない（長いレポートが DDL を止めない）。
 /// 文の実行中の登録は `RootRuntime` の共有ロックを保持しているので、
 /// DDL の排他（書き込みロック）はその完了を待てる。
 /// </remarks>
@@ -556,6 +576,9 @@ module internal RootKey =
 type internal ActiveRegistrationKind =
     /// BEGIN から COMMIT / ROLLBACK まで続く明示 transaction。
     | Transaction
+    /// 読み取り専用の明示 transaction（`BEGIN READ ONLY`）。
+    /// 書き込みも commit もしないので DDL を拒否しない。
+    | ReadOnlyTransaction
     /// 文の実行中（読み取り・暗黙 transaction）だけ存在する登録。
     | Statement
 
@@ -682,9 +705,11 @@ type private SnapshotRegistry() =
     /// その root に明示 transaction の登録が残っているか（DDL の可否判定）。
     /// registration に自分の登録を渡すと除外できる。
     /// <remarks>
-    /// GC 境界の `OldestExcept` と違い、文の実行中だけの登録（読み取り・暗黙 transaction）は数えない。
-    /// それらは `RootRuntime` の共有ロックを保持しているので、DDL の排他が完了を待てる。
-    /// 文を跨いで残る明示 transaction だけは待つと止まるため、拒否する対象にする。
+    /// GC 境界の `OldestExcept` と違い、文の実行中だけの登録（読み取り・暗黙 transaction）
+    /// と読み取り専用 transaction（`ReadOnlyTransaction`）は数えない。
+    /// それらは書き込まないか `RootRuntime` の共有ロックを保持しているので、
+    /// DDL が完了を待つか、読み取りは DDL と交差しない。
+    /// 文を跨いで残る書き込み可能な明示 transaction だけは待つと止まるため、拒否する対象にする。
     /// </remarks>
     member _.TransactionExists(root: string, registration: ActiveRegistration option) =
         let key = RootKey.normalize root

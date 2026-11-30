@@ -263,19 +263,22 @@ Bits.Length = BitCount / 8
 - SELECTのみのバッチは`writeGate`を取らず、`AcquireReadSnapshot`で並行する。
 - 明示transaction内のSELECT / DMLは`DatabaseHost.writeGate`を取らず、
   接続ローカルの`TxnState`（`Pending` / `StatsDeltas`）だけを更新する。
+- 読み取り専用transaction（`BEGIN READ ONLY`）は`ActiveRegistrationKind.ReadOnlyTransaction`で登録し、
+  `TransactionManager.Active`に入れない。DMLとDDLは`SyntaxError`になる。
+  DDLの可否は`TransactionExists`（書き込み可能な明示transactionだけ）で判定する。
 - 読み取りは`RootRuntime`の共有ロックを取らない。
   DDLの排他は書き込みとBEGINだけを待ち、
-  文を跨ぐ明示transactionがあれば`TransactionExists`で拒否する。
-- snapshot登録は`Transaction` / `Statement`の種別を持つ。
-  DDLの可否は`TransactionExists`（明示transactionだけ）で判定し、
-  読み取り・暗黙transactionはGC境界にだけ寄与する。
+  文を跨ぐ書き込み可能な明示transactionがあれば`TransactionExists`で拒否する。
+- snapshot登録は`Transaction` / `ReadOnlyTransaction` / `Statement`の種別を持つ。
+  DDLの可否は`TransactionExists`（書き込み可能な明示transactionだけ）で判定し、
+  読み取り・読み取り専用transaction・暗黙transactionはGC境界にだけ寄与する。
 - `DatabaseHost`は読み取りleaseの数を数え、`Close`は0になるまで待ってからストアを閉じる。
   `Session.readers`は接続分だけで、他接続は見えない。
 
 回帰テストは読み取り中の書き込み・書き込み中の読み取り・
 明示transaction中のSELECT / DMLが他の接続の書き込みを待たないこと・
 DDL排他中のSELECTとストリーミングSELECT・Close待ち（接続/host）・並行snapshot・同一Sessionの並行使用・
-BEGINが書き込みを待ちSELECTを待たないことを検査する。
+BEGINが書き込みを待ちSELECTを待たないこと・読み取り専用transactionがDDLを拒否しないことを検査する。
 ロック規約は決定的テストで検査し、ランダムなストレステストは行わない。
 
 ### INV-17: leaseの所有権
@@ -1179,6 +1182,24 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済
   `SqlReference: 正の相関 IN はセミ結合へ書き換えられ NOT IN はそのまま` /
   `SqlReference: 相関サブクエリ`（既存の意味論） /
   `SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`。
+
+### INV-73: 読み取り専用transactionは書き込みせず、DDLを拒否しない
+
+`BEGIN READ ONLY`（`Session.Begin(true)`）は開始時のsnapshotを固定して読み取るだけのtransactionである。
+
+- `TxnState.ReadOnly`が真の間、`Engine.executeStatementWithLimits`は
+  `SELECT` / `EXPLAIN` / `EXPLAIN ANALYZE`以外を`SyntaxError`にする
+  （メッセージは「読み取り専用の transaction では書き込みできません…」）。
+- `TransactionManager.beginReadOnly`は`NextTxnId`だけを進め、`Active`に入れない
+  （commitの競合検査・採番・`LastCommitted`の対象外）。
+- snapshot登録の種別は`ReadOnlyTransaction`。
+  GC境界には寄与するが、`TransactionExists`（DDLの可否）では数えない。
+- COMMIT / ROLLBACKはsnapshot登録を外すだけで、共有managerと`writeGate`に触れない。
+  他の接続の書き込み中でも完了する。
+- 回帰: `SqlReference: BEGIN READ ONLY は DML と DDL を拒否し、COMMIT で終われる` /
+  `SessionPool: 読み取り専用 transaction は repeatable read を保ち、DDL を止めない` /
+  `SessionPool: 読み取り専用 transaction の COMMIT は他の接続の書き込みを待たない` /
+  `DatabaseHost: 読み取り専用 transaction は Active にも DDL 判定にも入らない`。
 
 ## 既知の未対応
 

@@ -293,7 +293,9 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
         | stmt :: tail ->
             let outcome =
                 match stmt with
-                | Statement.Begin -> host.Begin state |> Result.map (fun next -> next, StatementResult.Empty)
+                | Statement.Begin readOnly ->
+                    host.Begin(state, readOnly)
+                    |> Result.map (fun next -> next, StatementResult.Empty)
                 | Statement.Commit ->
                     host.Commit state
                     >>= fun (outcome, result) ->
@@ -554,6 +556,17 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
     let tryOpenReaderCore (sql: string) (parameters: SqlValue array) =
         tryOpenReaderCore isClosed host validateParameters tryEnterRead exitRead limits sql parameters
 
+    /// トランザクションを始める（読み取り専用かどうかを指定する）。
+    let beginTransaction (readOnly: bool) =
+        lock writeGate (fun () ->
+            match lock stateGate (fun () -> local) with
+            | LocalSession.Closed -> err (closedError ())
+            | LocalSession.Open state ->
+                host.Begin(state, readOnly)
+                |> Result.map (fun next ->
+                    lock stateGate (fun () -> local <- LocalSession.Open next)
+                    ()))
+
     /// DB を開く（background compaction 有効、既定の上限）。
     static member OpenWith(root: string) =
         Session.OpenWith(root, SessionOptions.Default)
@@ -668,15 +681,11 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
         Engine.prepareSelectWith strategy (ExecState.ofCommitted host.Committed) stmt
 
     /// トランザクションを始める。
-    member _.Begin() =
-        lock writeGate (fun () ->
-            match lock stateGate (fun () -> local) with
-            | LocalSession.Closed -> err (closedError ())
-            | LocalSession.Open state ->
-                host.Begin state
-                |> Result.map (fun next ->
-                    lock stateGate (fun () -> local <- LocalSession.Open next)
-                    ()))
+    member _.Begin() = beginTransaction false
+
+    /// トランザクションを始める。
+    /// `readOnly` が true なら DML と DDL を拒否し、DDL の可否判定でも数えない。
+    member _.Begin(readOnly: bool) = beginTransaction readOnly
 
     /// COMMIT。
     /// <remarks>

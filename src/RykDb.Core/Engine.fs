@@ -540,7 +540,7 @@ module internal Engine =
         | Statement.AlterTable a -> EngineDdl.alterTable a |> runDdl state
         | Statement.Analyze _ ->
             runDdlWithState state (fun _ -> err (DbError.internalError "ANALYZE は DatabaseHost 経由で実行してください"))
-        | Statement.Begin
+        | Statement.Begin _
         | Statement.Commit
         | Statement.Rollback -> ret state |> noRows
 
@@ -571,24 +571,31 @@ module internal Engine =
                 return ExecState.ofCommitted committed, result
         }
 
+    /// 状態を変えない文か（SELECT / EXPLAIN）。
+    let private isReadOnlyStatement =
+        function
+        | Statement.Select _
+        | Statement.Explain _ -> true
+        | Statement.ExplainAnalyze _ -> true
+        | _ -> false
+
     /// 1文を実行する。
     /// transaction 中ならその中で、そうでなければ暗黙 transaction で実行する。
+    /// 読み取り専用 transaction では書き込みを拒否する。
     /// 暗黙 transaction の snapshot 登録は文の実行中だけ存在する
     /// （登録はロックの内側で作り、成功・失敗・例外のいずれでも外す）。
     let executeStatementWithLimits (limits: ResultLimits) (state: ExecState) (stmt: Statement) =
         match state.Active with
         | Some activeTxn ->
-            let running = state.Pending |> Option.defaultValue activeTxn
-            runStatement limits state running stmt
+            if state.Txn.ReadOnly && not (isReadOnlyStatement stmt) then
+                DbError.create ErrorKind.SyntaxError "読み取り専用の transaction では書き込みできません。COMMIT または ROLLBACK してから実行してください"
+                |> err
+            else
+                let running = state.Pending |> Option.defaultValue activeTxn
+                runStatement limits state running stmt
         | None ->
             let mgr, txn = TransactionManager.beginTxn state.Manager
-
-            let isReadOnly =
-                match stmt with
-                | Statement.Select _
-                | Statement.Explain _ -> true
-                | Statement.ExplainAnalyze _ -> true
-                | _ -> false
+            let isReadOnly = isReadOnlyStatement stmt
 
             let isDdl =
                 match stmt with

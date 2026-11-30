@@ -128,6 +128,9 @@ type internal TxnState =
         /// 接続ローカルに置くので、明示 transaction でも文を跨いで残る。
         /// COMMIT で統計の `Changes` に畳み込み、ROLLBACK で捨てる。
         StatsDeltas: Map<string, int64>
+        /// 読み取り専用の transaction（`BEGIN READ ONLY`）。
+        /// 書き込み・DDL を拒否し、`TransactionManager.Active` にも入らない。
+        ReadOnly: bool
     }
 
 module internal TxnState =
@@ -139,6 +142,7 @@ module internal TxnState =
             Pending = None
             Lease = None
             StatsDeltas = Map.empty
+            ReadOnly = false
         }
 
     /// transaction 中か。
