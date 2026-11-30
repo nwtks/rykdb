@@ -4,6 +4,8 @@ namespace RykDb.Core
 type internal IndexSchema =
     {
         Name: string
+        /// 物理 keyspace 名（RENAME 後も変わらない）。
+        Storage: string
         /// 索引を張る列
         Columns: string list
         /// 値が一意か（非 UNIQUE なら false）
@@ -14,6 +16,8 @@ type internal IndexSchema =
 type internal TableSchema =
     {
         Name: string
+        /// 物理 keyspace 名（RENAME 後も変わらない）。
+        Storage: string
         /// 列の定義（順序は行の並びと一致する）
         Columns: ColumnDefinition list
         /// 主キーになる列のインデックス（Columns 内の位置）
@@ -143,6 +147,7 @@ module internal TableSchema =
             return
                 {
                     Name = c.Name
+                    Storage = Keyspace.table c.Name
                     Columns = markPrimaryKeyColumns pkNames c.Columns
                     PrimaryKey = pk
                     Indexes = []

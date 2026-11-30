@@ -1022,6 +1022,12 @@ NULLキーは一致しない（ハッシュ結合のキーから外す）ので�
 | `i:<index>`   | 索引エントリ | 索引列と主キー                  | 空                     |
 | `__catalog__` | スキーマ定義 | `table:<name>` / `index:<name>` | テーブルまたは索引定義 |
 
+物理keyspace名は論理名から導出するが、カタログの`StorageName`で上書きできる。
+`ALTER TABLE RENAME TO` / `ALTER INDEX RENAME TO`は論理名だけを変え、
+物理名を`StorageName`に固定して行と索引エントリを移さない。
+派生名が既に使われているとき（旧名の再作成）は`#2`以降を付けて一意にする。
+カタログの保存形は末尾のtag 1に`StorageName`を持つ（無ければ旧形式）。
+
 索引エントリの値は空で、行全体を複製しない。
 索引スキャンはキーから索引列と主キーを復号し、必要な列だけを主キーlookupで取得する。
 
@@ -1260,8 +1266,14 @@ DDLはDBごとの`RootRuntime`で排他する。
 2. 文を跨いで残っている書き込み可能な明示transaction（BEGINのまま）があればDDLを拒否する。
 3. 索引keyspaceを後始末ジャーナル（`.drop-cleanup`）へ書く。
 4. 古い索引エントリのtombstoneを作る。
-5. 8192行ずつbackfillをコミットする。
+5. 8192行・目安8MiBずつbackfillをコミットする。
+   走査は索引列と主キーだけを復号する（`Dml.scanByPrimaryKeyMasked`）。
 6. カタログへ索引定義を保存し、ジャーナルから索引keyspaceを外す。
+
+`ALTER TABLE ... RENAME TO` / `ALTER INDEX ... RENAME TO`はカタログだけを更新する。
+テーブル改名では暗黙UNIQUE索引も新しいテーブル名の連番へ改名し、
+外部キーの`ParentTable`と統計の`Table`を追随させる。
+旧名を再作成しても物理keyspaceは一意に割り当てられる。
 
 ジャーナルはspace単位で解除する（`DropCleanup.remove`）。
 DROPが別のDROPの後始末を巻き込まないようにする。

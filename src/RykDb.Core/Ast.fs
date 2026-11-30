@@ -408,6 +408,10 @@ and [<RequireQualifiedAccess>] internal AlterTableAction =
     | SetNotNull of string
     /// `ALTER [COLUMN] 列 DROP NOT NULL`。主キー列には使えない。
     | DropNotNull of string
+    /// `RENAME TO 新名`。論理名だけを変え、物理 keyspace は変えない。
+    | RenameTable of string
+
+and internal AlterIndex = { Name: string; NewName: string }
 
 and internal AlterTable =
     {
@@ -428,6 +432,7 @@ and [<RequireQualifiedAccess; NoComparison; NoEquality>] internal Statement =
     | DropTable of string * bool
     | CreateIndex of CreateIndex
     | DropIndex of string * bool
+    | AlterIndex of AlterIndex
     /// `SHOW TABLES`。
     | ShowTables
     /// `SHOW INDEXES FROM テーブル`。

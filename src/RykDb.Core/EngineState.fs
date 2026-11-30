@@ -310,6 +310,10 @@ module internal ExecState =
     /// backfill を commit する 1チャンクの行数。
     let private BackfillChunkRows = 8192
 
+    /// 1チャンクの目安バイト数（行数上限と併用する）。
+    /// 巨大な BLOB 行が 8192 件集まっても一度に溜め込まない。
+    let private BackfillChunkBytes = 8L * 1024L * 1024L
+
     /// 1チャンク分を transaction にして commit する。
     let private commitChunk
         (apply: Transaction -> 'a -> Result<Transaction, DbError>)
@@ -335,35 +339,37 @@ module internal ExecState =
                 }
         }
 
-    /// 走査から最大 n 件を取り出す（エラー時は走査を解放する）。
+    /// 走査から最大 n 件・目安バイト数までを取り出す（エラー時は走査を解放する）。
     [<TailCall>]
-    let rec private takeScanChunkLoop (acc: SstEntry list) (n: int) (scan: SstScan) =
-        if n <= 0 then
+    let rec private takeScanChunkLoop (acc: SstEntry list) (bytes: int64) (n: int) (scan: SstScan) =
+        if n <= 0 || bytes >= BackfillChunkBytes then
             ret (List.rev acc, scan)
         else
             match SstScan.next scan with
             | Ok None -> ret (List.rev acc, SstScan.Empty)
-            | Ok(Some(e, rest)) -> takeScanChunkLoop (e :: acc) (n - 1) rest
+            | Ok(Some(e, rest)) ->
+                takeScanChunkLoop (e :: acc) (bytes + int64 (SstEntry.approximateBytes e)) (n - 1) rest
             | Error e ->
                 SstScan.dispose scan
                 err e
 
-    /// 走査から `size` 件までを取り出す。
-    let private takeScanChunk = takeScanChunkLoop []
+    /// 走査から最大 n 件・目安バイト数までを取り出す。
+    let private takeScanChunk = takeScanChunkLoop [] 0L
 
-    /// Op から最大 n 行を取り出す。
+    /// Op から最大 n 行・目安バイト数までを取り出す。
     [<TailCall>]
-    let rec private takeOpChunkLoop (acc: SqlValue array list) (n: int) (op: Op) =
-        if n <= 0 then
+    let rec private takeOpChunkLoop (acc: SqlValue array list) (bytes: int64) (n: int) (op: Op) =
+        if n <= 0 || bytes >= BackfillChunkBytes then
             ret (List.rev acc, op)
         else
             match Op.next op with
             | OpStep.OpError e -> err e
             | OpStep.OpDone -> ret (List.rev acc, Op.Empty)
-            | OpStep.OpRow(row, rest) -> takeOpChunkLoop (row :: acc) (n - 1) rest
+            | OpStep.OpRow(row, rest) ->
+                takeOpChunkLoop (row :: acc) (bytes + int64 (ValueCodec.managedRowBytes row)) (n - 1) rest
 
-    /// Op から `size` 行までを取り出す。
-    let private takeOpChunk = takeOpChunkLoop []
+    /// Op から最大 n 行・目安バイト数までを取り出す。
+    let private takeOpChunk = takeOpChunkLoop [] 0L
 
     /// Op をチャンク単位で消費する（全件を実体化しない）。
     [<TailCall>]

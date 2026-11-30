@@ -45,6 +45,7 @@ let ``Catalog.addIndex: 索引だけを追加して読み込める`` () =
                 TableName = "t"
                 Columns = [ "a"; "b" ]
                 Unique = true
+                StorageName = None
             }
 
         let c = Catalog.addIndex ix Catalog.Empty
@@ -125,6 +126,7 @@ let ``Catalog.removeIndex: removeIndex は指定した索引だけ消す`` () =
             TableName = "t"
             Columns = [ "a" ]
             Unique = false
+            StorageName = None
         }
 
     let ixB =
@@ -133,6 +135,7 @@ let ``Catalog.removeIndex: removeIndex は指定した索引だけ消す`` () =
             TableName = "t"
             Columns = [ "b" ]
             Unique = false
+            StorageName = None
         }
 
     let c =
@@ -166,6 +169,7 @@ let ``Catalog.toSchema: 主キー列が存在しない場合はエラー`` () =
             Columns = [ col "a" DataType.Integer ]
             PrimaryKeyColumns = [ "nope" ]
             ForeignKeys = []
+            StorageName = None
         }
 
     expectError "存在しない主キー列で復元できました" (Catalog.toSchema bad)
@@ -210,6 +214,7 @@ let ``Catalog.save / load: DEFAULT 式は保存・再読込しても復元され
                     ]
                 PrimaryKeyColumns = [ "id" ]
                 ForeignKeys = []
+                StorageName = None
             }
 
         let store =
@@ -228,6 +233,27 @@ let ``Catalog.save / load: DEFAULT 式は保存・再読込しても復元され
             Assert.Equal<string option>(Some "42", defaults.[0])
             Assert.Equal<string option>(Some "'it''s'", defaults.[1])
             Assert.Equal<string option>(Some "(1.0 / 2)", defaults.[2]))
+
+[<Fact>]
+let ``Catalog.save / load: StorageName を往復する`` () =
+    withStore "cat-storage" (fun store ->
+        let defn =
+            { Catalog.toDefinition peopleSchema with
+                StorageName = Some "t:people#2"
+            }
+
+        let idx =
+            { indexDefinition "people" peopleSchema.Indexes.[0] with
+                StorageName = Some "i:ix_people_age#2"
+            }
+
+        let c = Catalog.Empty |> Catalog.addTable defn |> Catalog.addIndex idx
+        let store = ok (Catalog.saveWith false store Catalog.Empty c)
+        let loaded = ok (Catalog.load store)
+        let t = expectSome "テーブル" (Catalog.findTable "people" loaded)
+        Assert.Equal<string option>(Some "t:people#2", t.StorageName)
+        let i = expectSome "索引" (Catalog.findIndex "ix_people_age" loaded)
+        Assert.Equal<string option>(Some "i:ix_people_age#2", i.StorageName))
 
 [<Fact>]
 let ``Catalog.save: 消えた定義は差分から tombstone で落ちる`` () =

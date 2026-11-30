@@ -479,7 +479,18 @@ module internal Parser =
             let st = advance st
 
             if isIdentName "TO" st then
-                fail "ALTER TABLE ... RENAME TO（テーブル名の変更）は未対応です" st
+                result {
+                    let! newName, st = parseIdent (advance st)
+                    let! _, st = eatOptionalSemicolon st
+
+                    return
+                        Statement.AlterTable
+                            {
+                                Table = name
+                                Action = AlterTableAction.RenameTable newName
+                            },
+                        st
+                }
             else
                 let st = if isIdentName "COLUMN" st then advance st else st
 
@@ -582,6 +593,40 @@ module internal Parser =
             let! name, st = parseIdent st
             return! alterTableAction name st
         }
+
+    /// `ALTER INDEX 旧名 RENAME TO 新名`。
+    let private parseAlterIndex (st: PState) =
+        result {
+            let! _, st = expectKeyword "INDEX" st
+            let! name, st = parseIdent st
+
+            do!
+                if isIdentName "RENAME" st then
+                    ret ()
+                else
+                    fail "ALTER INDEX の後ろには RENAME TO が必要です" st
+
+            let st = advance st
+
+            do!
+                if isIdentName "TO" st then
+                    ret ()
+                else
+                    fail "RENAME の後ろには TO が必要です" st
+
+            let! newName, st = parseIdent (advance st)
+            let! _, st = eatOptionalSemicolon st
+            return Statement.AlterIndex { Name = name; NewName = newName }, st
+        }
+
+    /// `ALTER TABLE ...` / `ALTER INDEX ...`。
+    let private parseAlter (nextToken: Token) (st: PState) =
+        if nextToken = Token.Keyword "TABLE" then
+            parseAlterTable st
+        elif nextToken = Token.Keyword "INDEX" then
+            parseAlterIndex st
+        else
+            fail "ALTER の後ろには TABLE または INDEX が必要です" st
 
     /// 現在位置が `SAMPLE` で、直後が数値（`SAMPLE n` の n）か。
     /// `SAMPLE` は予約語にしないので、表名と区別するために 1 トークン先を見る。
@@ -786,7 +831,7 @@ module internal Parser =
         | Token.Keyword "DROP" -> parseDrop nextToken st
         | Token.Keyword "BEGIN" -> parseBegin st
         | Token.Ident name when name.ToUpperInvariant() = "EXPLAIN" -> parseExplain st
-        | Token.Ident name when name.ToUpperInvariant() = "ALTER" -> advance st |> parseAlterTable
+        | Token.Ident name when name.ToUpperInvariant() = "ALTER" -> parseAlter nextToken (advance st)
         | Token.Ident name when name.ToUpperInvariant() = "ANALYZE" -> advance st |> parseAnalyze
         | Token.Ident name when name.ToUpperInvariant() = "SHOW" -> advance st |> parseShow
         | Token.Ident name when name.ToUpperInvariant() = "DESCRIBE" -> advance st |> parseDescribe

@@ -30,6 +30,9 @@ type internal TableDefinition =
         PrimaryKeyColumns: string list
         /// このテーブルが参照している外部キー
         ForeignKeys: ForeignKeyDefinition list
+        /// 物理 keyspace 名の上書き（RENAME 後も行の置き場所を変えない）。
+        /// None は論理名から導出する（`t:<Name>`）。
+        StorageName: string option
     }
 
 /// 索引の定義（永続化の対象）。
@@ -39,6 +42,9 @@ type internal IndexDefinition =
         TableName: string
         Columns: string list
         Unique: bool
+        /// 物理 keyspace 名の上書き（RENAME 後も索引エントリを同じ場所に残す）。
+        /// None は論理名から導出する（`i:<IndexName>`）。
+        StorageName: string option
     }
 
 /// 列の統計。
@@ -119,6 +125,14 @@ module internal Catalog =
     let indexesOf (table: string) (c: Catalog) =
         c.Indexes |> List.filter (fun i -> eqName i.TableName table)
 
+    /// テーブルの物理 keyspace 名。
+    let tableStorage (t: TableDefinition) =
+        defaultArg t.StorageName (Keyspace.table t.Name)
+
+    /// 索引の物理 keyspace 名。
+    let indexStorage (i: IndexDefinition) =
+        defaultArg i.StorageName (Keyspace.index i.IndexName)
+
     /// 同名（大文字小文字を無視）の要素を除いてから末尾へ足す、共通の upsert。
     /// addTable / addIndex / addStats は名前の取り出し方だけが違う。
     let private upsert (nameOf: 'a -> string) (item: 'a) (items: 'a list) =
@@ -140,6 +154,36 @@ module internal Catalog =
     let removeStats (table: string) (c: Catalog) =
         { c with
             Stats = c.Stats |> List.filter (fun s -> not (eqName s.Table table))
+        }
+
+    /// テーブル統計のキー（`Table`）を変更する（RENAME TABLE 用）。
+    /// 行の形は変わらないため、統計はそのまま使える。
+    let renameStatsTable (oldName: string) (newName: string) (c: Catalog) =
+        { c with
+            Stats =
+                c.Stats
+                |> List.map (fun s ->
+                    if eqName s.Table oldName then
+                        { s with Table = newName }
+                    else
+                        s)
+        }
+
+    /// 索引統計の名前を変更する（ALTER INDEX RENAME 用）。
+    let renameStatsIndex (oldName: string) (newName: string) (c: Catalog) =
+        { c with
+            Stats =
+                c.Stats
+                |> List.map (fun s ->
+                    { s with
+                        Indexes =
+                            s.Indexes
+                            |> List.map (fun i ->
+                                if eqName i.Name oldName then
+                                    { i with Name = newName }
+                                else
+                                    i)
+                    })
         }
 
     /// テーブル統計の列名を変更する（RENAME COLUMN 用）。
@@ -205,6 +249,11 @@ module internal Catalog =
             Columns = schema.Columns
             PrimaryKeyColumns = TableSchema.primaryKeyColumns schema |> List.ofArray
             ForeignKeys = []
+            StorageName =
+                if schema.Storage = Keyspace.table schema.Name then
+                    None
+                else
+                    Some schema.Storage
         }
 
     /// TableSchema と外部キー定義から永続化形を作る。
@@ -237,6 +286,7 @@ module internal Catalog =
         |> Result.map (fun idx ->
             {
                 Name = t.Name
+                Storage = tableStorage t
                 Columns = t.Columns
                 PrimaryKey = idx |> List.sort
                 Indexes = []
@@ -246,6 +296,7 @@ module internal Catalog =
     let toIndexSchema (i: IndexDefinition) =
         {
             Name = i.IndexName
+            Storage = indexStorage i
             Columns = i.Columns
             Unique = i.Unique
         }
@@ -308,16 +359,20 @@ module internal Catalog =
             |> List.fold (fun w name -> Writer.str name w) w2
             |> Writer.varint (uint64 t.ForeignKeys.Length)
 
-        t.ForeignKeys
-        |> List.fold
-            (fun w fk ->
-                let w = Writer.varint (uint64 fk.Columns.Length) w
-                let w = fk.Columns |> List.fold (fun w name -> Writer.str name w) w
-                let w = Writer.str fk.ParentTable w
-                let w = Writer.varint (uint64 fk.ParentColumns.Length) w
-                fk.ParentColumns |> List.fold (fun w name -> Writer.str name w) w)
-            w4
-        |> Writer.toArray
+        let body =
+            t.ForeignKeys
+            |> List.fold
+                (fun w fk ->
+                    let w = Writer.varint (uint64 fk.Columns.Length) w
+                    let w = fk.Columns |> List.fold (fun w name -> Writer.str name w) w
+                    let w = Writer.str fk.ParentTable w
+                    let w = Writer.varint (uint64 fk.ParentColumns.Length) w
+                    fk.ParentColumns |> List.fold (fun w name -> Writer.str name w) w)
+                w4
+
+        match t.StorageName with
+        | None -> Writer.toArray body
+        | Some storage -> body |> Writer.writeByte 1uy |> Writer.str storage |> Writer.toArray
 
     /// 外部キー定義を読む。
     let private readForeignKey (c: Cursor) =
@@ -380,12 +435,26 @@ module internal Catalog =
             let! pkCount, cur3 = Reader.readVarint cur2
             let! pks, cur4 = Reader.readItems Reader.readStr pkCount cur3
 
-            let! foreignKeys =
+            let! foreignKeys, afterFk =
                 if Cursor.atEnd cur4 then
-                    ret []
+                    ret ([], cur4)
                 else
                     Reader.readVarint cur4
-                    >>= fun (fkCount, cur5) -> Reader.readItems readForeignKey fkCount cur5 |> Result.map fst
+                    >>= fun (fkCount, cur5) -> Reader.readItems readForeignKey fkCount cur5
+
+            let! storageName =
+                if Cursor.atEnd afterFk then
+                    ret None
+                else
+                    result {
+                        let! tag, cur5 = Reader.readByte afterFk
+
+                        match tag with
+                        | 1uy ->
+                            let! storage, _ = Reader.readStr cur5
+                            return Some storage
+                        | other -> return! sprintf "カタログのテーブル拡張タグ %d は未知です" (int other) |> DbError.corruption |> err
+                    }
 
             return
                 {
@@ -393,6 +462,7 @@ module internal Catalog =
                     Columns = cols
                     PrimaryKeyColumns = pks
                     ForeignKeys = foreignKeys
+                    StorageName = storageName
                 }
         }
 
@@ -404,7 +474,11 @@ module internal Catalog =
             |> Writer.bool i.Unique
             |> Writer.varint (uint64 i.Columns.Length)
 
-        i.Columns |> List.fold (fun w c -> Writer.str c w) w2 |> Writer.toArray
+        let body = i.Columns |> List.fold (fun w c -> Writer.str c w) w2
+
+        match i.StorageName with
+        | None -> Writer.toArray body
+        | Some storage -> body |> Writer.writeByte 1uy |> Writer.str storage |> Writer.toArray
 
     /// バイト列から索引定義を復元する。
     let private decodeIndex (name: string) (bytes: byte array) =
@@ -412,7 +486,21 @@ module internal Catalog =
             let! table, cur1 = Cursor.create bytes |> Reader.readStr
             let! unique, cur2 = Reader.readBool cur1
             let! colCount, cur3 = Reader.readVarint cur2
-            let! cols, _ = Reader.readItems Reader.readStr colCount cur3
+            let! cols, afterCols = Reader.readItems Reader.readStr colCount cur3
+
+            let! storageName =
+                if Cursor.atEnd afterCols then
+                    ret None
+                else
+                    result {
+                        let! tag, cur4 = Reader.readByte afterCols
+
+                        match tag with
+                        | 1uy ->
+                            let! storage, _ = Reader.readStr cur4
+                            return Some storage
+                        | other -> return! sprintf "カタログの索引拡張タグ %d は未知です" (int other) |> DbError.corruption |> err
+                    }
 
             return
                 {
@@ -420,6 +508,7 @@ module internal Catalog =
                     TableName = table
                     Columns = cols
                     Unique = unique
+                    StorageName = storageName
                 }
         }
 
@@ -782,22 +871,32 @@ module internal Catalog =
     let private bytesEqual (a: byte array) (b: byte array) =
         a.Length = b.Length && Array.forall2 (=) a b
 
+    /// 名前の大文字小文字だけが違うか（カタログのキーは名前の完全一致）。
+    let private sameSpelling (a: string) (b: string) =
+        System.String.Equals(a, b, System.StringComparison.Ordinal)
+
     /// 保存形が前回から変わったテーブルか。
     let private changedTable (previous: Catalog) (t: TableDefinition) =
         match previous.Tables |> List.tryFind (fun p -> eqName p.Name t.Name) with
-        | Some p -> not (bytesEqual (encodeTable p) (encodeTable t))
+        | Some p ->
+            not (sameSpelling p.Name t.Name)
+            || not (bytesEqual (encodeTable p) (encodeTable t))
         | None -> true
 
     /// 保存形が前回から変わった索引か。
     let private changedIndex (previous: Catalog) (i: IndexDefinition) =
         match previous.Indexes |> List.tryFind (fun p -> eqName p.IndexName i.IndexName) with
-        | Some p -> not (bytesEqual (encodeIndex p) (encodeIndex i))
+        | Some p ->
+            not (sameSpelling p.IndexName i.IndexName)
+            || not (bytesEqual (encodeIndex p) (encodeIndex i))
         | None -> true
 
     /// 保存形が前回から変わった統計か。
     let private changedStats (previous: Catalog) (s: TableStats) =
         match previous.Stats |> List.tryFind (fun p -> eqName p.Table s.Table) with
-        | Some p -> not (bytesEqual (encodeStats p) (encodeStats s))
+        | Some p ->
+            not (sameSpelling p.Table s.Table)
+            || not (bytesEqual (encodeStats p) (encodeStats s))
         | None -> true
 
     /// カタログを保存する（消えた定義は tombstone で落とす）。

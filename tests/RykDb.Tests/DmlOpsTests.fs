@@ -308,6 +308,7 @@ let ``DmlOps.update: UNIQUE 検査は文開始時のスロットを 1回だけ�
                 [
                     {
                         Name = "ux_people_name"
+                        Storage = Keyspace.index "ux_people_name"
                         Columns = [ "name" ]
                         Unique = true
                     }

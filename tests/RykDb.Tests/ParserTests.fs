@@ -103,6 +103,23 @@ let ``Parser: ALTER COLUMN の SET / DROP DEFAULT と NOT NULL を受理する``
 
     expectErrorKind ErrorKind.SyntaxError "SET の未知の対象" (Parser.parseStatements "ALTER TABLE t ALTER COLUMN v SET NOPE")
 
+[<Fact>]
+let ``Parser: ALTER TABLE / ALTER INDEX の RENAME TO を受理する`` () =
+    match parseStatementsOk "ALTER TABLE t RENAME TO u" with
+    | [ Statement.AlterTable a ] ->
+        match a.Action with
+        | AlterTableAction.RenameTable "u" -> ()
+        | other -> failActual "RENAME TO" other
+    | other -> failActual "ALTER TABLE" other
+
+    match parseStatementsOk "ALTER INDEX ix RENAME TO iy" with
+    | [ Statement.AlterIndex a ] ->
+        Assert.Equal<string>("ix", a.Name)
+        Assert.Equal<string>("iy", a.NewName)
+    | other -> failActual "ALTER INDEX" other
+
+    expectErrorKind ErrorKind.SyntaxError "ALTER INDEX の RENAME 不足" (Parser.parseStatements "ALTER INDEX ix TO iy")
+
 let private parseCreateIndexOk (sql: string) : CreateIndex =
     expectVariant
         "CREATE INDEX"
@@ -293,8 +310,13 @@ let ``Parser: ALTER TABLE`` () =
         Assert.Equal("b", b)
     | other -> failActual "RENAME ではない" other
 
+    match parseOneOk "ALTER TABLE t RENAME TO u" with
+    | Statement.AlterTable {
+                               Action = AlterTableAction.RenameTable "u"
+                           } -> ()
+    | other -> failActual "RENAME TO" other
+
     // 未対応の操作は黙って無視せず SyntaxError
-    expectErrorKind ErrorKind.SyntaxError "RENAME TO" (parseStatement "ALTER TABLE t RENAME TO u")
     expectErrorKind ErrorKind.SyntaxError "型変更" (parseStatement "ALTER TABLE t ALTER COLUMN a TYPE INTEGER")
     expectErrorKind ErrorKind.SyntaxError "TO 忘れ" (parseStatement "ALTER TABLE t RENAME COLUMN a b")
     expectErrorKind ErrorKind.SyntaxError "操作なし" (parseStatement "ALTER TABLE t")

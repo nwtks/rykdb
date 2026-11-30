@@ -28,6 +28,7 @@ let ``Binder.qualify: 修飾子無しの列が曖昧なら付けない`` () =
     let s1 =
         {
             Name = "t1"
+            Storage = Keyspace.table "t1"
             Columns = [ col "a" DataType.Integer ]
             PrimaryKey = [ 0 ]
             Indexes = []
@@ -36,6 +37,7 @@ let ``Binder.qualify: 修飾子無しの列が曖昧なら付けない`` () =
     let s2 =
         {
             Name = "t2"
+            Storage = Keyspace.table "t2"
             Columns = [ col "a" DataType.Integer ]
             PrimaryKey = [ 0 ]
             Indexes = []

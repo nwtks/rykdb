@@ -522,6 +522,7 @@ let tableStats (table: string) (rows: int64) (columns: ColumnStats list) (indexe
 let peopleSchema: TableSchema =
     {
         Name = "people"
+        Storage = Keyspace.table "people"
         Columns =
             [
                 pkCol "id" DataType.Integer
@@ -533,6 +534,7 @@ let peopleSchema: TableSchema =
             [
                 {
                     Name = "ix_people_age"
+                    Storage = Keyspace.index "ix_people_age"
                     Columns = [ "age" ]
                     Unique = false
                 }
@@ -545,6 +547,7 @@ let peopleSchema: TableSchema =
 let plainPeopleSchema: TableSchema =
     {
         Name = "people"
+        Storage = Keyspace.table "people"
         Columns =
             [
                 col "id" DataType.Integer
@@ -558,6 +561,7 @@ let plainPeopleSchema: TableSchema =
 let ordersSchema: TableSchema =
     {
         Name = "orders"
+        Storage = Keyspace.table "orders"
         Columns =
             [
                 pkCol "oid" DataType.Integer
@@ -569,6 +573,7 @@ let ordersSchema: TableSchema =
             [
                 {
                     Name = "ix_orders_person"
+                    Storage = Keyspace.index "ix_orders_person"
                     Columns = [ "person_id" ]
                     Unique = false
                 }
@@ -816,6 +821,7 @@ let indexDefinition (table: string) (index: IndexSchema) : IndexDefinition =
         TableName = table
         Columns = index.Columns
         Unique = index.Unique
+        StorageName = None
     }
 
 /// エントリ列から SSTable のバイナリを作る。

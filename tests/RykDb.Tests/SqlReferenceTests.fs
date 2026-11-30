@@ -677,6 +677,7 @@ let ``SqlReference: ALTER は統計から transaction 上限の超過を見積�
                 Columns = [ pkCol "id" DataType.Integer ]
                 PrimaryKeyColumns = [ "id" ]
                 ForeignKeys = []
+                StorageName = None
             }
 
         let stats =
@@ -1092,6 +1093,106 @@ let ``SqlReference: SHOW CREATE TABLE の DDL で同じテーブルを作り直�
         Assert.Equal<string>("'x'", asText desc.Rows.[3].[5])
 
         expectErrorKind ErrorKind.NotFound "存在しないテーブルの SHOW CREATE TABLE" (execSql db3 "SHOW CREATE TABLE nope"))
+
+[<Fact>]
+let ``SqlReference: ALTER TABLE RENAME TO は行と索引を保持し旧名を作り直せる`` () =
+    withDir "alter-rename-table" (fun dir ->
+        let db0 = openDb dir
+
+        let db1 =
+            exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, u TEXT UNIQUE)"
+
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 10, 'a'), (2, 20, NULL)"
+        let db3 = exec db2 "CREATE INDEX ix_v ON t (v)"
+        let db4 = exec db3 "ALTER TABLE t RENAME TO u1"
+
+        // 索引経由でも読める。
+        let _, byIndex = ok (execSql db4 "SELECT id FROM u1 WHERE v = 20")
+        Assert.Equal<int64>(2L, asInt byIndex.Rows.[0].[0])
+
+        // 暗黙 UNIQUE 索引も新しいテーブルに付いてくる。
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "リネーム後も UNIQUE"
+            (execSql db4 "INSERT INTO u1 VALUES (3, 30, 'a')")
+
+        expectErrorKind ErrorKind.NameError "旧名の参照" (execSql db4 "SELECT * FROM t")
+
+        // 旧名を作り直しても物理 keyspace は衝突しない。
+        let db5 = exec db4 "CREATE TABLE t (id INTEGER PRIMARY KEY, u TEXT UNIQUE)"
+        let db6 = exec db5 "INSERT INTO t VALUES (1, 'a')"
+        let _, renamed = ok (execSql db6 "SELECT COUNT(*) FROM u1")
+        let _, recreated = ok (execSql db6 "SELECT COUNT(*) FROM t")
+        Assert.Equal<int64>(2L, asInt renamed.Rows.[0].[0])
+        Assert.Equal<int64>(1L, asInt recreated.Rows.[0].[0])
+
+        ok (db6.Close())
+
+        let db7 = openDb dir
+        let _, after = ok (execSql db7 "SELECT COUNT(*) FROM u1")
+        Assert.Equal<int64>(2L, asInt after.Rows.[0].[0])
+
+        // リネーム後の DROP は元の物理 keyspace を掃除し、新設した t は残る。
+        let db8 = exec db7 "DROP TABLE u1"
+        let _, kept = ok (execSql db8 "SELECT COUNT(*) FROM t")
+        Assert.Equal<int64>(1L, asInt kept.Rows.[0].[0])
+        ok (db8.Close())
+
+        let store = ok (RowStore.openStore dir)
+
+        let oldSpace =
+            ok (RowStore.scan (Keyspace.table "t") [||] 0 store) |> SstScan.toArray |> ok
+
+        Assert.Empty oldSpace
+        ok (RowStore.close store))
+
+[<Fact>]
+let ``SqlReference: ALTER INDEX RENAME TO は索引エントリを保持する`` () =
+    withSession "alter-rename-index" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 10), (2, 20)"
+        let db3 = exec db2 "CREATE INDEX ix_v ON t (v)"
+        let db4 = exec db3 "ALTER INDEX ix_v RENAME TO iy_v"
+        let _, rows = ok (execSql db4 "SELECT id FROM t WHERE v = 20")
+        Assert.Equal<int64>(2L, asInt rows.Rows.[0].[0])
+
+        // 新しい名前で DROP でき、旧名で作り直せる。
+        let db5 = exec db4 "DROP INDEX iy_v"
+        let db6 = exec db5 "CREATE INDEX ix_v ON t (v)"
+        let db7 = exec db6 "INSERT INTO t VALUES (3, 999)"
+        let _, fresh = ok (execSql db7 "SELECT id FROM t WHERE v = 999")
+        Assert.Equal<int64>(3L, asInt fresh.Rows.[0].[0]))
+
+[<Fact>]
+let ``SqlReference: RENAME TABLE は統計と外部キーの参照を追随する`` () =
+    withSession "rename-fk-stats" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE p (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        let db2 =
+            exec db1 "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (id))"
+
+        let db3 = exec db2 "INSERT INTO p VALUES (1, 10), (2, 20)"
+        let db4 = exec db3 "INSERT INTO c VALUES (1, 1)"
+        let db5 = exec db4 "ANALYZE p"
+        let db6 = exec db5 "ALTER TABLE p RENAME TO parent"
+        let db7 = exec db6 "INSERT INTO c VALUES (2, 2)"
+        expectErrorKind ErrorKind.ConstraintViolation "存在しない親" (execSql db7 "INSERT INTO c VALUES (3, 99)")
+
+        // 統計はリネーム後も残り、EXPLAIN が推定行数を出す。
+        let _, plan = ok (execSql db7 "EXPLAIN SELECT * FROM parent WHERE id = 1")
+        let text = plan.Rows |> Array.map (fun r -> asText r.[0]) |> String.concat "\n"
+        Assert.Contains("rows=", text))
+
+[<Fact>]
+let ``SqlReference: 自己参照外部キーを持つテーブルを RENAME できる`` () =
+    withSession "rename-self-fk" (fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, mgr INTEGER REFERENCES emp (id))"
+
+        let db2 = exec db1 "INSERT INTO emp VALUES (1, NULL)"
+        let db3 = exec db2 "ALTER TABLE emp RENAME TO staff"
+        let db4 = exec db3 "INSERT INTO staff VALUES (2, 1)"
+        expectErrorKind ErrorKind.ConstraintViolation "自己参照の親なし" (execSql db4 "INSERT INTO staff VALUES (3, 99)"))
 
 [<Fact>]
 let ``SqlReference: UNIQUE 制約は複数の NULL を許す`` () =
@@ -5140,8 +5241,7 @@ let ``SqlReference: 未対応の構文は明示的な SyntaxError`` () =
             (execSql db2 "SELECT id, ROW_NUMBER() OVER (ORDER BY id) FROM t")
 
         // DDL / 実行計画
-        // ALTER TABLE の ADD / DROP / RENAME COLUMN は対応済み。それ以外の操作は明示エラー。
-        expectErrorKind ErrorKind.SyntaxError "RENAME TO" (execSql db2 "ALTER TABLE t RENAME TO u")
+        // ALTER TABLE の ADD / DROP / RENAME は対応済み。列型の変更は明示エラー。
         expectErrorKind ErrorKind.SyntaxError "列の型変更" (execSql db2 "ALTER TABLE t ALTER COLUMN v TYPE INTEGER")
         expectErrorKind ErrorKind.SyntaxError "TRUNCATE" (execSql db2 "TRUNCATE TABLE t")
 

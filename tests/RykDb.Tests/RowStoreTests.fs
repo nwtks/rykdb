@@ -51,6 +51,7 @@ let private usersWithEmailIndex =
         usersSchema
         {
             Name = "users_email"
+            Storage = Keyspace.index "users_email"
             Columns = [ "email" ]
             Unique = true
         }

@@ -372,8 +372,7 @@ module internal EngineAnalyze =
             let acc = createStatsAccumulators schema state
             let histogramSamples = 1024
             let histogramBuckets = 32
-
-            let! scan = RowStore.scan (Keyspace.table schema.Name) [||] 0 state.Store
+            let! scan = RowStore.scan schema.Storage [||] 0 state.Store
             let accumulate = accumulateRow acc histogramSamples
 
             let! totalRows, sampleSize, rowBytesTotal =

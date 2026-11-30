@@ -1262,6 +1262,30 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済
   `TransactionManager.abortId: snapshot の多重集合からも外れる` /
   `TransactionManager.commit: 最後の active を commit すると境界が進む`。
 
+### INV-76: 論理名と物理keyspaceを分け、RENAMEは行を移さない
+
+`ALTER TABLE ... RENAME TO` / `ALTER INDEX ... RENAME TO`はカタログの論理名だけを変える。
+行と索引エントリは物理keyspaceに残すため、O(1)で終わり、大量行でも上限に当たらない。
+
+- `TableDefinition.StorageName` / `IndexDefinition.StorageName`が物理名の上書きを持つ。
+  Noneは`t:<Name>` / `i:<IndexName>`の派生。カタログの末尾tag 1で保存する。
+- `TableSchema.Storage` / `IndexSchema.Storage`が物理名を運び、
+  `Dml.tableSpace` / `Dml.indexSpace`はこれだけを使う。
+- `CREATE TABLE` / `CREATE INDEX`は使われていない物理名を割り当てる
+  （`EngineDdl.uniqueStorage`。派生名が使われていれば`#2`以降）。
+  RENAMEで旧名を空けたあと、同じ論理名を作り直しても行が混ざらない。
+- テーブル改名は暗黙UNIQUE索引を新しいテーブル名の連番へ改名し、
+  子テーブルの外部キー`ParentTable`と統計の`Table`を追随させる。
+  自己参照外部キーも同様。
+- カタログのキーは名前の完全一致なので、大文字小文字だけの改名も書き込み対象にする
+  （`Catalog.changedTable` / `changedIndex` / `changedStats`）。
+- 回帰: `SqlReference: ALTER TABLE RENAME TOは行と索引を保持し旧名を作り直せる` /
+  `SqlReference: ALTER INDEX RENAME TOは索引エントリを保持する` /
+  `SqlReference: RENAME TABLEは統計と外部キーの参照を追随する` /
+  `SqlReference: 自己参照外部キーを持つテーブルをRENAMEできる` /
+  `Catalog.save / load: StorageNameを往復する` /
+  `Parser: ALTER TABLE / ALTER INDEXのRENAME TOを受理する`。
+
 ## 既知の未対応
 
 ### 番号の統一

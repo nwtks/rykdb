@@ -34,6 +34,7 @@ let ``Analyzer.chooseJoinAlgorithm: 左が小さく右を引けるなら IndexNe
     let leftTable =
         {
             Name = "l"
+            Storage = Keyspace.table "l"
             Columns = [ col "a" DataType.Integer ]
             PrimaryKey = [ 0 ]
             Indexes = []
@@ -42,12 +43,14 @@ let ``Analyzer.chooseJoinAlgorithm: 左が小さく右を引けるなら IndexNe
     let rightTable =
         {
             Name = "r"
+            Storage = Keyspace.table "r"
             Columns = [ col "a" DataType.Integer ]
             PrimaryKey = [ 0 ]
             Indexes =
                 [
                     {
                         Name = "ix_r_a"
+                        Storage = Keyspace.index "ix_r_a"
                         Columns = [ "a" ]
                         Unique = false
                     }
@@ -113,6 +116,7 @@ let ``Analyzer.chooseJoinAlgorithm: 右の PkLookup / IndexLookup は吸収済�
     let leftTable =
         {
             Name = "l"
+            Storage = Keyspace.table "l"
             Columns = [ col "a" DataType.Integer ]
             PrimaryKey = [ 0 ]
             Indexes = []
@@ -121,12 +125,14 @@ let ``Analyzer.chooseJoinAlgorithm: 右の PkLookup / IndexLookup は吸収済�
     let rightTable =
         {
             Name = "r"
+            Storage = Keyspace.table "r"
             Columns = [ col "a" DataType.Integer ]
             PrimaryKey = [ 0 ]
             Indexes =
                 [
                     {
                         Name = "ix_r_a"
+                        Storage = Keyspace.index "ix_r_a"
                         Columns = [ "a" ]
                         Unique = false
                     }
@@ -193,6 +199,7 @@ let ``Analyzer.chooseJoinAlgorithm: 結合キーが走査順の先頭と一致�
     let leftTable =
         {
             Name = "l"
+            Storage = Keyspace.table "l"
             Columns = columns
             PrimaryKey = [ 0; 1 ]
             Indexes = []
@@ -201,6 +208,7 @@ let ``Analyzer.chooseJoinAlgorithm: 結合キーが走査順の先頭と一致�
     let rightTable =
         {
             Name = "r"
+            Storage = Keyspace.table "r"
             Columns = columns
             PrimaryKey = [ 0; 1 ]
             Indexes = []
@@ -249,6 +257,7 @@ let ``Analyzer.chooseJoinAlgorithm: 結合キーが走査順の先頭と一致�
     let rightReversed =
         {
             Name = "r"
+            Storage = Keyspace.table "r"
             Columns = columns
             PrimaryKey = [ 1; 0 ]
             Indexes = []
@@ -278,6 +287,7 @@ let ``Analyzer.chooseJoinAlgorithm: クロス名の等値はマージ結合に�
     let leftTable =
         {
             Name = "l"
+            Storage = Keyspace.table "l"
             Columns = columns
             PrimaryKey = [ 0; 1 ]
             Indexes = []
@@ -286,6 +296,7 @@ let ``Analyzer.chooseJoinAlgorithm: クロス名の等値はマージ結合に�
     let rightTable =
         {
             Name = "r"
+            Storage = Keyspace.table "r"
             Columns = columns
             PrimaryKey = [ 0; 1 ]
             Indexes = []
@@ -337,6 +348,7 @@ let ``Analyzer.chooseJoinAlgorithm: 複合索引の前置と右の Filter を扱
     let leftTable =
         {
             Name = "l"
+            Storage = Keyspace.table "l"
             Columns = [ col "a" DataType.Integer; col "b" DataType.Integer ]
             PrimaryKey = [ 0; 1 ]
             Indexes = []
@@ -345,6 +357,7 @@ let ``Analyzer.chooseJoinAlgorithm: 複合索引の前置と右の Filter を扱
     let rightTable =
         {
             Name = "r"
+            Storage = Keyspace.table "r"
             Columns =
                 [
                     col "a" DataType.Integer
@@ -356,6 +369,7 @@ let ``Analyzer.chooseJoinAlgorithm: 複合索引の前置と右の Filter を扱
                 [
                     {
                         Name = "ix_r_a_b"
+                        Storage = Keyspace.index "ix_r_a_b"
                         Columns = [ "a"; "b" ]
                         Unique = false
                     }
@@ -656,6 +670,7 @@ let ``Analyzer.chooseJoinAlgorithm: テーブルスキーマが無い右は Inde
     let leftTable =
         {
             Name = "l"
+            Storage = Keyspace.table "l"
             Columns = [ col "a" DataType.Integer ]
             PrimaryKey = [ 0 ]
             Indexes = []
@@ -664,12 +679,14 @@ let ``Analyzer.chooseJoinAlgorithm: テーブルスキーマが無い右は Inde
     let rightTable =
         {
             Name = "r"
+            Storage = Keyspace.table "r"
             Columns = [ col "a" DataType.Integer ]
             PrimaryKey = [ 0 ]
             Indexes =
                 [
                     {
                         Name = "ix_r_a"
+                        Storage = Keyspace.index "ix_r_a"
                         Columns = [ "a" ]
                         Unique = false
                     }
@@ -808,6 +825,7 @@ let ``Analyzer.chooseScanMethod: 複合主キーは全列一致のときだけ P
         let schema =
             {
                 Name = "pairs"
+                Storage = Keyspace.table "pairs"
                 Columns =
                     [
                         pkCol "a" DataType.Integer
@@ -858,12 +876,14 @@ let ``Analyzer.chooseScanMethod: 複合索引は前置等値 + 範囲で IndexRa
         let schema =
             {
                 Name = "pairs"
+                Storage = Keyspace.table "pairs"
                 Columns = [ col "a" DataType.Integer; col "b" DataType.Integer; col "v" DataType.Text ]
                 PrimaryKey = []
                 Indexes =
                     [
                         {
                             Name = "ix_pair"
+                            Storage = Keyspace.index "ix_pair"
                             Columns = [ "a"; "b" ]
                             Unique = false
                         }
@@ -942,12 +962,14 @@ let ``Analyzer.chooseScanMethod: LIKE 'prefix%' は索引の範囲走査にす�
         let schema =
             {
                 Name = "items"
+                Storage = Keyspace.table "items"
                 Columns = [ col "id" DataType.Integer; col "s" DataType.Text ]
                 PrimaryKey = [ 0 ]
                 Indexes =
                     [
                         {
                             Name = "ix_s"
+                            Storage = Keyspace.index "ix_s"
                             Columns = [ "s" ]
                             Unique = false
                         }

@@ -555,6 +555,7 @@ module internal Engine =
         | Statement.DropTable(n, ifE) -> EngineDdl.dropTable n ifE |> runDdl state
         | Statement.CreateIndex ci -> EngineDdl.createIndex ci |> runDdl state
         | Statement.DropIndex(n, ifE) -> EngineDdl.dropIndex n ifE |> runDdl state
+        | Statement.AlterIndex a -> EngineDdl.alterIndex a |> runDdl state
         | Statement.AlterTable a -> EngineDdl.alterTable a |> runDdl state
         | Statement.Analyze _ ->
             runDdlWithState state (fun _ -> err (DbError.internalError "ANALYZE は DatabaseHost 経由で実行してください"))
@@ -635,6 +636,7 @@ module internal Engine =
                 | Statement.DropTable _
                 | Statement.CreateIndex _
                 | Statement.DropIndex _
+                | Statement.AlterIndex _
                 | Statement.AlterTable _
                 | Statement.Analyze _ -> true
                 | _ -> false

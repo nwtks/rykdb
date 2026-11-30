@@ -65,10 +65,12 @@ ddl        ::= CREATE TABLE [IF NOT EXISTS] ident "(" table_element { "," table_
              | ALTER TABLE ident ( ADD [COLUMN] column_def
                                   | DROP [COLUMN] ident
                                   | RENAME [COLUMN] ident TO ident
+                                  | RENAME TO ident
                                   | ALTER [COLUMN] ident ( SET DEFAULT expr
                                                         | DROP DEFAULT
                                                         | SET NOT NULL
                                                         | DROP NOT NULL ) )
+             | ALTER INDEX ident RENAME TO ident
              | ANALYZE [TABLE] [ident] [SAMPLE n]
 
 transaction ::= BEGIN [TRANSACTION] [READ ONLY] | START TRANSACTION [READ ONLY]
@@ -1156,6 +1158,7 @@ DROP INDEX [IF EXISTS] index_name;
 ALTER TABLE table ADD [COLUMN] column_def;
 ALTER TABLE table DROP [COLUMN] column_name;
 ALTER TABLE table RENAME [COLUMN] old_name TO new_name;
+ALTER TABLE table RENAME TO new_table_name;
 ALTER TABLE table ALTER [COLUMN] column_name SET DEFAULT expr;
 ALTER TABLE table ALTER [COLUMN] column_name DROP DEFAULT;
 ALTER TABLE table ALTER [COLUMN] column_name SET NOT NULL;
@@ -1183,6 +1186,14 @@ ALTER TABLE table ALTER [COLUMN] column_name DROP NOT NULL;
 - 統計の列名も追随する（行の形は変わらないため統計を捨てない）。
 - 新しい名前が既存列と重複する場合はエラー。
 
+#### RENAME TO
+
+- テーブルの論理名を変更する。行と索引エントリは物理keyspaceごとそのまま使う。
+- 暗黙の`UNIQUE`索引は新しいテーブル名の連番へ改名する。
+- 外部キーの参照先と統計のキーが新しい名前に追随する。
+- 旧名は自由に再作成できる（物理keyspaceは衝突しない）。
+- 既存のテーブル名・索引名との重複はエラー。
+
 #### ALTER COLUMN
 
 行を書き換えず、カタログの列制約だけを更新する。
@@ -1197,9 +1208,19 @@ ALTER TABLE table ALTER [COLUMN] column_name DROP NOT NULL;
 ALTER TABLEの行変更は1 transactionで行い、失敗時はカタログと行を巻き戻す。
 `ANALYZE`の統計から見積もった行数と行幅が1 transactionの上限（256MiB）以上なら、
 走査を始めずに`CapacityError`を返す。
-RENAME COLUMNは行を書き換えないためこの判定の対象外。
+RENAME COLUMNとRENAME TOは行を書き換えないためこの判定の対象外。
 明示transaction中はDDLを実行できない。
-テーブル名の変更と列型の変更は未対応。
+列型の変更は未対応。
+
+### 10.4b ALTER INDEX
+
+```sql
+ALTER INDEX index_name RENAME TO new_index_name;
+```
+
+索引の論理名だけを変更する。索引エントリは物理keyspaceごとそのまま使う。
+暗黙の`UNIQUE`索引は名前を変更できない。
+既存の索引名との重複はエラー。
 
 ### 10.5 ANALYZE
 
@@ -1554,7 +1575,7 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 - DMLの対象テーブルへのサブクエリ
 - `SAVEPOINT`
 - 分離レベル指定
-- テーブル名の変更と列型の変更
+- 列型の変更（`ALTER TABLE ... ALTER COLUMN ... TYPE`）
 - `TRUNCATE`、`RETURNING`
 - ユーザ定義関数、トリガー、ビュー、ストアドプロシージャ
 - 名前付きパラメータ

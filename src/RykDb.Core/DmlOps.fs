@@ -20,7 +20,7 @@ module internal DmlOps =
     /// 呼ばないよう、文の開始時に 1回だけ変換して使い回す。
     let private baseSlotsOf (ctx: ExecContext) (indexes: IndexSchema list) =
         indexes
-        |> List.map (fun idx -> idx.Name, Transaction.slotsOf (Keyspace.index idx.Name) ctx.Txn)
+        |> List.map (fun idx -> idx.Name, Transaction.slotsOf idx.Storage ctx.Txn)
         |> Map.ofList
 
     /// 文の開始時にガードを作る

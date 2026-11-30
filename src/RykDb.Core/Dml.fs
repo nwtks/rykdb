@@ -36,11 +36,11 @@ module internal RowKey =
 /// 削除は主キー + 全索引に tombstone を書く
 /// （書き漏らすと索引経由で消えた行が復活する）。
 module internal Dml =
-    /// テーブルの keyspace 名（`t:<table>`）。
-    let private tableSpace (schema: TableSchema) = Keyspace.table schema.Name
+    /// テーブルの物理 keyspace 名（RENAME 後も変わらない）。
+    let private tableSpace (schema: TableSchema) = schema.Storage
 
-    /// 索引 schema を登録する。
-    let private indexSpace (index: IndexSchema) = Keyspace.index index.Name
+    /// 索引の物理 keyspace 名（RENAME 後も変わらない）。
+    let private indexSpace (index: IndexSchema) = index.Storage
 
     /// 索引エントリの値。
     /// 索引列 + 主キーはキーに埋め込んであるので、値は空にする
@@ -518,6 +518,17 @@ module internal Dml =
     /// 主キーで prefix 走査する（キー昇順、スコープなし・全列）。
     let scanByPrimaryKey (store: RowStore) (schema: TableSchema) (limit: int) (visible: uint64 option) =
         scanByPrimaryKeyScopedMask store schema limit (Array.create schema.Columns.Length true) visible None
+
+    /// 主キーで prefix 走査する（列マスク付き、スコープなし・txn なし）。
+    /// 索引 backfill のように一部の列しか使わない走査で復号を減らす。
+    let scanByPrimaryKeyMasked
+        (store: RowStore)
+        (schema: TableSchema)
+        (limit: int)
+        (mask: bool array)
+        (visible: uint64 option)
+        =
+        scanByPrimaryKeyScopedMask store schema limit mask visible None
 
     /// 主キーで prefix 走査する（txn の書き込みを含む）。
     /// 返り値は遅延の `Op`（1行ずつ引くまで store を読まない）。

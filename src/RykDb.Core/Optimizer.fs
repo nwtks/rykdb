@@ -156,6 +156,7 @@ module internal Optimizer =
         | Error _ ->
             {
                 Name = name
+                Storage = Keyspace.table name
                 Columns = []
                 PrimaryKey = []
                 Indexes = []
