@@ -3990,7 +3990,7 @@ let ``SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ`` ()
         Assert.False(boolAt 2)
         Assert.True(boolAt 3)
 
-        // 複数の相関等値は現行の Apply にフォールバックする
+        // 複数の相関等値はセミ結合（ハッシュ）で処理する
         Assert.Equal<int64 array>(
             [| 1L; 4L |],
             ids "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k AND x.v = o.v)"
@@ -4038,6 +4038,96 @@ let ``SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ`` ()
             )
 
         Assert.Equal<int64 array>([| 1L |], leftRows.Rows |> Array.map (fun r -> asInt r.[0])))
+
+[<Fact>]
+let ``SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる`` () =
+    withSession "exists-semi-anti" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1,1,10),(2,2,NULL),(3,NULL,30),(4,4,3)"
+
+        let ids sql =
+            let _, rows = ok (execSql db2 sql)
+            rows.Rows |> Array.map (fun r -> asInt r.[0])
+
+        let planOf sql =
+            let _, r = ok (execSql db2 ("EXPLAIN " + sql))
+            r.Rows |> Array.map (fun row -> asText row.[0])
+
+        let hasNode (prefix: string) (lines: string array) =
+            lines |> Array.exists (fun l -> l.Trim().StartsWith prefix)
+
+        // 複数等値の EXISTS はハッシュのセミ結合になる
+        let multiExists =
+            "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k AND x.v = o.v)"
+
+        let existsPlan = planOf multiExists
+        Assert.True(hasNode "SemiJoin" existsPlan, sprintf "SemiJoin が計画に出ません: %A" existsPlan)
+        Assert.Equal<int64 array>([| 1L; 4L |], ids multiExists)
+
+        // NOT EXISTS はアンチ結合になる
+        let multiNotExists =
+            "SELECT id FROM t AS o WHERE NOT EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k AND x.v = o.v)"
+
+        let antiPlan = planOf multiNotExists
+        Assert.True(hasNode "AntiJoin" antiPlan, sprintf "AntiJoin が計画に出ません: %A" antiPlan)
+        Assert.Equal<int64 array>([| 2L; 3L |], ids multiNotExists)
+
+        // 非等値の相関は入れ子ループのセミ結合になる
+        let rangeExists =
+            "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k > o.k)"
+
+        let rangePlan = planOf rangeExists
+        Assert.True(hasNode "SemiJoin(NestedLoop" rangePlan, sprintf "NestedLoop の SemiJoin が計画に出ません: %A" rangePlan)
+        Assert.Equal<int64 array>([| 1L; 2L |], ids rangeExists)
+
+        // 相関 IN は従来の集合経路のまま
+        Assert.Equal<int64 array>(
+            [| 1L; 4L |],
+            ids "SELECT id FROM t AS o WHERE o.k IN (SELECT x.k FROM t AS x WHERE x.v = o.v)"
+        )
+
+        // 内側の LEFT JOIN と複数等値（セミ結合）でも NULL 拡張の意味が変わらない
+        let db3 = exec db2 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
+        let db4 = exec db3 "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
+        let db5 = exec db4 "INSERT INTO a VALUES (1,1),(2,2),(3,3)"
+        let db6 = exec db5 "INSERT INTO b VALUES (1,1),(2,NULL)"
+
+        let _, leftRows =
+            ok (
+                execSql
+                    db6
+                    "SELECT id FROM a WHERE EXISTS (SELECT 1 FROM a AS x LEFT JOIN b AS y ON y.id = x.id WHERE y.k = a.k AND x.id >= a.id)"
+            )
+
+        Assert.Equal<int64 array>([| 1L |], leftRows.Rows |> Array.map (fun r -> asInt r.[0])))
+
+[<Fact>]
+let ``SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す`` () =
+    withTightMemory "exists-semi-spill" (fun session ->
+        ok (session.Execute "CREATE TABLE big (id INTEGER PRIMARY KEY, k INTEGER)")
+        |> ignore
+
+        let values =
+            [ for i in 1..200 -> sprintf "(%d, %d)" i (i % 7) ] |> String.concat ", "
+
+        ok (session.Execute(sprintf "INSERT INTO big VALUES %s" values)) |> ignore
+
+        let count sql =
+            let r = ok (session.Execute sql)
+            asInt r.Rows.[0].[0]
+
+        // 右（同表）が作業メモリを超えて退避しても、左ブロックごとの走査で同じ結果になる
+        Assert.Equal<int64>(
+            200L,
+            count
+                "SELECT COUNT(*) FROM big AS o WHERE EXISTS (SELECT 1 FROM big AS x WHERE x.k = o.k AND x.id <> o.id)"
+        )
+
+        Assert.Equal<int64>(
+            0L,
+            count
+                "SELECT COUNT(*) FROM big AS o WHERE NOT EXISTS (SELECT 1 FROM big AS x WHERE x.k = o.k AND x.id <> o.id)"
+        ))
 
 [<Fact>]
 let ``SqlReference: UNION ALL の枝を持つ相関サブクエリは枝ごとに外側参照を判定する`` () =

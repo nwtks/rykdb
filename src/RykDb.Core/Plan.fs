@@ -4,6 +4,209 @@
 
 namespace RykDb.Core
 
+/// 相関サブクエリの種類（後段の decorrelation 用）。
+[<RequireQualifiedAccess>]
+type private CorrelatedKind =
+    | Scalar
+    | Exists
+    | InSubquery of bool
+
+/// 計画時の相関サブクエリのメタデータ。
+/// `CorrelatedSubquery.Id` から `ExecContext.CorrelatedPlans` 経由で引く。
+type private CorrelatedPlanInfo =
+    {
+        Statement: SelectStatement
+        Plan: PlannedQuery
+        Kind: CorrelatedKind
+        /// 外側参照のスコープ位置（0 = 直近の外側）。
+        OuterRefs: int list
+        /// 1始まりの依存深さ。
+        Depths: int list
+    }
+
+/// 論理木の後段 decorrelation パス。
+/// `Filter` の述語に現れる相関 `EXISTS` / `NOT EXISTS` を
+/// セミ結合 / アンチ結合（右は派生テーブル）へ置き換える。
+/// 置き換えられない形はそのまま残す（実行時に `CorrelatedSubquery` の Apply が動く）。
+module internal Decorrelate =
+    /// 式の列参照がスキーマで解決できるか。
+    let private exprResolvable (schema: Schema) (e: Expr) =
+        Expr.fold
+            (fun ok x ->
+                ok
+                && match x with
+                   | Expr.Column c -> Schema.resolve c schema |> Result.isOk
+                   | Expr.Name n -> Schema.resolve { Qualifier = None; Name = n } schema |> Result.isOk
+                   | _ -> true)
+            true
+            e
+
+    [<TailCall>]
+    let rec private treeResolvableLoop schema (work: Logical list) =
+        match work with
+        | [] -> true
+        | t :: rest ->
+            let exprs, kids =
+                match t with
+                | Logical.Filter(e, c) -> [ e ], [ c ]
+                | Logical.Project(items, c) -> items |> List.map _.Expression, [ c ]
+                | Logical.Join(_, _, on, l, r) -> [ on ], [ l; r ]
+                | Logical.SemiJoin(on, l, r)
+                | Logical.AntiJoin(on, l, r) -> [ on ], [ l; r ]
+                | Logical.Aggregate(g, aggs, c) -> g @ (aggs |> List.map (fun (_, _, _, e) -> e)), [ c ]
+                | Logical.Having(h, aggs, g, c) -> h :: ((aggs |> List.map (fun (_, _, _, e) -> e)) @ g), [ c ]
+                | Logical.Sort(keys, c) -> keys |> List.map _.Expression, [ c ]
+                | Logical.Distinct c
+                | Logical.Limit(_, _, c) -> [], [ c ]
+                | Logical.Scan _
+                | Logical.Values _
+                | Logical.Derived _
+                | Logical.SetOp _ -> [], []
+
+            let ok =
+                exprs
+                |> List.forall (fun e -> not (Expr.hasAnySubquery e) && exprResolvable schema e)
+
+            if ok then
+                treeResolvableLoop schema (kids @ rest)
+            else
+                false
+
+    /// 木の各式がスキーマで解決できるか（サブクエリを含む式は置換対象外）。
+    /// 内側の木に外側参照が残っている（または入れ子の相関がある）なら置き換えない。
+    let private treeResolvable (schema: Schema) (tree: Logical) = treeResolvableLoop schema [ tree ]
+
+    [<TailCall>]
+    let rec private peel (wrappers: Expr list) (tree: Logical) =
+        match tree with
+        | Logical.Project(items, c) -> peel ((items |> List.map _.Expression) @ wrappers) c
+        | Logical.Sort(keys, c) -> peel ((keys |> List.map _.Expression) @ wrappers) c
+        | Logical.Distinct c -> peel wrappers c
+        | Logical.Filter(pred, child) -> Some(pred, child, wrappers)
+        | _ -> None
+
+    /// 相関 EXISTS のメタデータから、セミ/アンチ結合の (述語, 右の計画) を作る。
+    /// 内側の木から最上位の Filter を剥がし、その述語を結合述語にする。
+    let private semiSourceOf (ctx: ExecContext) (leftSchema: Schema) (id: string) =
+        match ctx.CorrelatedPlans.TryGetValue id with
+        | false, _ -> None
+        | true, (:? CorrelatedPlanInfo as info) ->
+            match info.Kind, info.Depths with
+            | CorrelatedKind.Exists, [ 1 ] ->
+                let plan = info.Plan
+
+                match peel [] plan.Tree with
+                | None -> None
+                | Some(on, child, wrappers) ->
+                    let childSchema = Optimizer.outputOfTree plan.Context plan.Input child
+
+                    if Expr.hasAnySubquery on then
+                        None
+                    elif not (treeResolvable childSchema child) then
+                        None
+                    elif not (wrappers |> List.forall (exprResolvable childSchema)) then
+                        None
+                    elif not (exprResolvable (Schema.concat leftSchema childSchema) on) then
+                        None
+                    else
+                        let right =
+                            { plan with
+                                Tree = child
+                                Output = childSchema
+                                Header = childSchema
+                            }
+
+                        Some(on, right)
+            | _ -> None
+        | _ -> None
+
+    /// 述語の conjunct 1つをセミ/アンチ結合へ置き換える候補に変換する。
+    let private conjunctJoin (ctx: ExecContext) (leftSchema: Schema) =
+        function
+        | Expr.CorrelatedSubquery info ->
+            semiSourceOf ctx leftSchema info.Id
+            |> Option.map (fun (on, right) -> false, on, right)
+        | Expr.Unary(UnaryOp.Not, Expr.CorrelatedSubquery info) ->
+            semiSourceOf ctx leftSchema info.Id
+            |> Option.map (fun (on, right) -> true, on, right)
+        | _ -> None
+
+    [<TailCall>]
+    let rec private buildConjuncts
+        (ctx: ExecContext)
+        (childSchema: Schema)
+        (tree: Logical)
+        (acc: Expr list)
+        (pending: Expr list)
+        =
+        match pending with
+        | [] -> tree, acc
+        | c :: rest ->
+            match conjunctJoin ctx childSchema c with
+            | Some(isAnti, on, right) ->
+                let joined =
+                    if isAnti then
+                        Logical.AntiJoin(on, tree, Logical.Derived right)
+                    else
+                        Logical.SemiJoin(on, tree, Logical.Derived right)
+
+                buildConjuncts ctx childSchema joined acc rest
+            | None -> buildConjuncts ctx childSchema tree (c :: acc) rest
+
+    /// 木を辿り、`Filter` の述語から相関 EXISTS をセミ/アンチ結合へ置き換える（CPS）。
+    [<TailCall>]
+    let rec private rewriteNode
+        (ctx: ExecContext)
+        (input: Schema)
+        (k: Logical -> Result<Logical, DbError>)
+        (node: Logical)
+        =
+        match node with
+        | Logical.Filter(pred, child) ->
+            rewriteNode
+                ctx
+                input
+                (fun child' ->
+                    let childSchema = Optimizer.outputOfTree ctx input child'
+
+                    let tree', leftover =
+                        buildConjuncts ctx childSchema child' [] (Predicate.splitConjuncts pred)
+
+                    match Predicate.joinConjuncts (List.rev leftover) with
+                    | None -> k tree'
+                    | Some p -> k (Logical.Filter(p, tree')))
+                child
+        | Logical.Join(kind, name, on, left, right) ->
+            rewriteNode
+                ctx
+                input
+                (fun l -> rewriteNode ctx input (fun r -> k (Logical.Join(kind, name, on, l, r))) right)
+                left
+        | Logical.SemiJoin(on, left, right) ->
+            rewriteNode ctx input (fun l -> rewriteNode ctx input (fun r -> k (Logical.SemiJoin(on, l, r))) right) left
+        | Logical.AntiJoin(on, left, right) ->
+            rewriteNode ctx input (fun l -> rewriteNode ctx input (fun r -> k (Logical.AntiJoin(on, l, r))) right) left
+        | Logical.Project(items, child) -> rewriteNode ctx input (fun c -> k (Logical.Project(items, c))) child
+        | Logical.Aggregate(groupBy, aggs, child) ->
+            rewriteNode ctx input (fun c -> k (Logical.Aggregate(groupBy, aggs, c))) child
+        | Logical.Having(h, aggs, groupBy, child) ->
+            rewriteNode ctx input (fun c -> k (Logical.Having(h, aggs, groupBy, c))) child
+        | Logical.Distinct child -> rewriteNode ctx input (fun c -> k (Logical.Distinct c)) child
+        | Logical.Sort(keys, child) -> rewriteNode ctx input (fun c -> k (Logical.Sort(keys, c))) child
+        | Logical.Limit(offset, limit, child) ->
+            rewriteNode ctx input (fun c -> k (Logical.Limit(offset, limit, c))) child
+        | Logical.Scan _
+        | Logical.Values _
+        | Logical.Derived _
+        | Logical.SetOp _ -> k node
+
+    /// 論理木の相関 EXISTS をセミ/アンチ結合へ置き換える。
+    let rewrite (ctx: ExecContext) (input: Schema) (tree: Logical) =
+        if not ctx.Decorrelate then
+            ret tree
+        else
+            rewriteNode ctx input ret tree
+
 module internal Plan =
     /// 相関サブクエリの外側スコープ。
     /// 先頭が直近の外側（式を含むクエリの入力）で、後ろへ行くほど外側。
@@ -17,31 +220,6 @@ module internal Plan =
             /// （同じ外側行でも、先行する行の更新でサブクエリの結果が変わり得る）。
             Stable: bool
         }
-
-    /// 相関サブクエリの種類（後段の decorrelation 用）。
-    [<RequireQualifiedAccess>]
-    type internal CorrelatedKind =
-        | Scalar
-        | Exists
-        | InSubquery of negated: bool
-
-    /// 計画時の相関サブクエリのメタデータ。
-    /// `CorrelatedSubquery.Id` から `ExecContext.CorrelatedPlans` 経由で引く。
-    type internal CorrelatedPlanInfo =
-        {
-            Statement: SelectStatement
-            Plan: PlannedQuery
-            Kind: CorrelatedKind
-            /// 外側参照のスコープ位置（0 = 直近の外側）。
-            OuterRefs: int list
-            /// 1始まりの依存深さ。
-            Depths: int list
-        }
-
-    /// 論理木の後段 decorrelation パス。
-    /// 現在は木をそのまま返す骨組みで、Semi/Anti Join への書き換えをここへ追加する。
-    module internal Decorrelate =
-        let rewrite (_ctx: ExecContext) (tree: Logical) = ret tree
 
     /// 修飾子が内側スコープのテーブルを指しているか。
     /// 内側に同名のテーブルがあるなら、列が無くても外側へはフォールバックしない（SQL のスコープ規則）。
@@ -75,6 +253,8 @@ module internal Plan =
         | Logical.Filter(e, child) -> [ e ], [ child ]
         | Logical.Project(items, child) -> items |> List.map _.Expression, [ child ]
         | Logical.Join(_, _, on, left, right) -> [ on ], [ left; right ]
+        | Logical.SemiJoin(on, left, right)
+        | Logical.AntiJoin(on, left, right) -> [ on ], [ left; right ]
         | Logical.Aggregate(groupBy, aggs, child) -> groupBy @ (aggs |> List.map (fun (_, _, _, e) -> e)), [ child ]
         | Logical.Having(h, aggs, groupBy, child) ->
             h :: (aggs |> List.map (fun (_, _, _, e) -> e)) @ groupBy, [ child ]
@@ -1046,7 +1226,7 @@ module internal Plan =
                             scopes
                             (fun resolved ->
                                 PlanBuilder.buildLogicalWith ctx2 resolved derived
-                                >>= fun tree -> Decorrelate.rewrite ctx2 tree
+                                >>= fun tree -> Decorrelate.rewrite ctx2 inputSchema tree
                                 >>= fun tree ->
                                     let projection = SelectProjection.create inputSchema originalItems
 

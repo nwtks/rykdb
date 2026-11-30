@@ -65,6 +65,11 @@ type internal Logical =
     | Project of SelectItem list * Logical
     /// 結合。右部分木に走査方法と WHERE の pushdown 結果（Filter）を含む
     | Join of JoinKind * string * Expr * Logical * Logical
+    /// セミ結合（`EXISTS`）。出力は左のみで、一致する左行を 1回ずつ返す。
+    /// 相関サブクエリの decorrelation（`Plan.Decorrelate`）だけが作る。
+    | SemiJoin of Expr * Logical * Logical
+    /// アンチ結合（`NOT EXISTS`）。出力は左のみで、一致しない左行を返す。
+    | AntiJoin of Expr * Logical * Logical
     /// 集約（groupBy + 集約リスト）
     | Aggregate of Expr list * (AggFunc * bool * bool * Expr) list * Logical
     /// HAVING（集約後の述語）。第 3 引数は集約呼び出しの一覧
@@ -259,6 +264,8 @@ module internal Analyzer =
         | Visit of Logical
         | ApplyFilter of Expr
         | ApplyJoin of float option
+        /// セミ / アンチ結合の適用（アンチなら true, 結合の選択性）。
+        | ApplySemiJoin of bool * float option
 
     /// 修飾付き列の異なり値数。
     /// 統計が無い・未修飾なら None。
@@ -822,6 +829,22 @@ module internal Analyzer =
                     statsOf
                     values
                     (Visit left :: Visit right :: ApplyJoin(joinSelectivity statsOf on) :: rest)
+            | Logical.SemiJoin(on, left, right) ->
+                estimateRowsGo
+                    statsOf
+                    values
+                    (Visit left
+                     :: Visit right
+                     :: ApplySemiJoin(false, joinSelectivity statsOf on)
+                     :: rest)
+            | Logical.AntiJoin(on, left, right) ->
+                estimateRowsGo
+                    statsOf
+                    values
+                    (Visit left
+                     :: Visit right
+                     :: ApplySemiJoin(true, joinSelectivity statsOf on)
+                     :: rest)
             | leaf -> estimateRowsGo statsOf (estimateBaseRows statsOf leaf :: values) rest
         | ApplyFilter predicate :: rest ->
             match values with
@@ -840,6 +863,22 @@ module internal Analyzer =
                     | _ -> min l r
 
                 estimateRowsGo statsOf (joined :: tail) rest
+            | _ -> estimateRowsGo statsOf (System.Double.PositiveInfinity :: values) rest
+        | ApplySemiJoin(isAnti, selectivity) :: rest ->
+            match values with
+            | r :: l :: tail ->
+                let matched =
+                    match selectivity with
+                    | Some sel when System.Double.IsFinite l && System.Double.IsFinite r ->
+                        if l <= 0.0 || r <= 0.0 then
+                            0.0
+                        else
+                            min l (max 0.0 (l * sel))
+                    | _ when System.Double.IsFinite l -> l
+                    | _ -> System.Double.PositiveInfinity
+
+                let rows = if isAnti then max 0.0 (l - matched) else matched
+                estimateRowsGo statsOf (rows :: tail) rest
             | _ -> estimateRowsGo statsOf (System.Double.PositiveInfinity :: values) rest
 
     /// 統計から論理木の出力行数を見積る。

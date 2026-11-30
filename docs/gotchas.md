@@ -196,6 +196,23 @@ FROM/JOIN
 回帰は`SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ`。
 `SessionOptions.Decorrelate = false`で書き換えとメモ化を無効にできる（A/B・差分テスト用）。
 
+### 3.7c セミ/アンチ結合（EXISTS の decorrelation）
+
+ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Plan.Decorrelate.rewrite`が
+`Logical.SemiJoin` / `Logical.AntiJoin`へ置き換える。踏んだ落とし穴：
+
+- **ハッシュ表のキーは`byte array`なので`HashIdentity.Structural`で作る**。
+  既定の配列比較は参照等価で、同じキーでも一致せず**静かに 0 行になる**。
+- 剥がした射影（`SELECT nope ...`）の未知の列も検査する。
+  置き換えると投影を評価しないので、検査しないと`NameError`が消える。
+- 結合述語にサブクエリ（入れ子の相関）が残る形は置き換えない。
+  内側の計画時に解決済みでなければ、`Run`が受け取る行の形が変わってしまう。
+- 内側の木に外側参照が残る（後続 JOIN を参照する等）場合も置き換えない。
+  従来どおり Apply が`NameError`を返す。
+
+回帰は`SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる` /
+`SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す`。
+
 ### 3.8 FROMなしのSELECT
 
 `SELECT 1`は`Logical.Values [||]`、つまり1行0列を入力にする。
@@ -1209,7 +1226,7 @@ FSIで相対パス参照を確認し、コピーしたDLLではなくプロジ�
 - [ ] GROUP BY式を木全体でスロットへ置換しているか
 - [ ] ORDER BYの修飾名・別名・序数を計画時に解決しているか
 - [ ] DISTINCTが射影の後、LIMIT/OFFSETが射影とDISTINCTの後か
-- [ ] 相関サブクエリの再計画・メモ化・EXISTSのValueSet書き換えの条件を確認しているか
+- [ ] 相関サブクエリの再計画・メモ化・EXISTSのValueSet/セミ結合書き換えの条件を確認しているか
 - [ ] 未対応SQL語を別名へ吸収していないか
 - [ ] 0行でも列数、名前解決、集約式、LIKEパターンを検査しているか
 - [ ] テーブル名と別名の重複を大小文字を区別せず検出しているか

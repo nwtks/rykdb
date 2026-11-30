@@ -968,6 +968,22 @@ let ``SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`` () 
         Assert.Equal<int64>(
             1L,
             count "SELECT COUNT(*) FROM t AS o WHERE NOT EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k)"
+        )
+
+        // セミ/アンチ結合へ書き換える形（複数等値・非等値）でも結果が変わらない
+        Assert.Equal<int64>(
+            2L,
+            count "SELECT COUNT(*) FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k AND x.id = o.id)"
+        )
+
+        Assert.Equal<int64>(
+            1L,
+            count "SELECT COUNT(*) FROM t AS o WHERE NOT EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k AND x.id = o.id)"
+        )
+
+        Assert.Equal<int64>(
+            2L,
+            count "SELECT COUNT(*) FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k >= o.k)"
         ))
 
 [<Fact>]

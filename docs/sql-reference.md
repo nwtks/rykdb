@@ -614,6 +614,10 @@ SELECT * FROM t WHERE a = 1 AND b = 2; -- IndexLookup
 `CROSS JOIN`は等値キーを持たないので`Nested Loop`（直積）になる。
 結合順の並べ替えは`INNER JOIN`と同じ扱いで、`LEFT JOIN`を境界にした区間の内側でだけ動かす。
 
+相関`EXISTS` / `NOT EXISTS`は、書き換えられる形ならセミ結合 / アンチ結合として実行する。
+`EXPLAIN`では`SemiJoin(HashJoin, on=...)` / `AntiJoin(HashJoin, on=...)`として現れる。
+セミ/アンチ結合は出力が左のみで、結合順の並べ替えの対象にはしない。
+
 右部分木が`PkLookup` / `IndexLookup`の場合は、走査が吸収した等値をresidualへ戻してINLを使う。
 再構成できない場合はINLにしない。
 
@@ -741,6 +745,10 @@ SELECT id FROM t WHERE EXISTS (
   `NOT EXISTS`はその否定（`TRUE`）になる。
 - 深さ1の相関サブクエリは、外側行をキーに結果を最大1024件メモ化する。
   深さ2以上（外側の外側を参照する）は外側行だけでは結果が決まらないためメモ化しない。
+- `EXISTS` / `NOT EXISTS`は、`GROUP BY`・`HAVING`・`LIMIT`/`OFFSET`・集合演算を持たず、
+  内側の木が相関参照を含まない（入れ子の相関が残らない）場合に限り、
+  セミ結合 / アンチ結合（右は派生テーブル）として実行する。
+  `EXPLAIN`では`SemiJoin(HashJoin, on=...)` / `AntiJoin(...)`として表示される。
 - `SessionOptions.Decorrelate = false`でこの書き換えと結果メモ化を無効にできる
   （結果は変わらない。A/B・差分テスト用）。
 - 内側で解決できない列だけ外側へフォールバックする。

@@ -1137,6 +1137,31 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitがflush済み�
 - 回帰: `RowStore.lastSeqNo: 公開済みVersionのファイルのSeqNoを含める` /
   `Session: 失敗したUNIQUE backfillの後でも索引は古いエントリを復活させない`。
 
+### INV-72: 相関EXISTSは計画後のSemi/Anti Joinへ書き換え、意味が保存できる形だけを対象にする
+
+`Plan.Decorrelate.rewrite`は`Logical.Filter`の述語にある相関`EXISTS` / `NOT EXISTS`を
+`Logical.SemiJoin` / `Logical.AntiJoin`（右は`Logical.Derived`）へ置き換える。
+セミは出力が左のみで一致左行を1回ずつ返し、アンチは一致しない左行を返す。
+
+対象は次の全てを満たす場合だけ。満たさない形は`CorrelatedSubquery`のApplyに残す。
+
+- `CorrelatedPlans`のメタデータが`Exists`で、深さが1のみ。
+- 内側の木を`Project` / `Sort` / `Distinct` / `Filter`の順に剥がすと先頭が`Filter`になり、
+  その述語（結合述語）にサブクエリを含まない（入れ子の相関は内側の計画時に解決済み）。
+- 残りの内側の木が内側スキーマで完全に解決でき、剥がした射影・ソートの式も解決できる。
+- 結合述語が左右の結合スキーマ（`concat 左 内側`）で解決できる。
+- `SessionOptions.Decorrelate = false`なら何もしない。
+
+実行は、等値キーがあれば右をbuildするハッシュ結合、なければ入れ子ループ。
+ハッシュ表は`byte array`キーなので`HashIdentity.Structural`で作る（参照等価では一致しない）。
+右が作業メモリを超えて退避したときは、左ブロック（64行）×右ストリームの入れ子ループへ落とす。
+マージ結合はセミ/アンチ用の実行器を持たないのでハッシュ結合で代替する。
+
+- 回帰: `SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる` /
+  `SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す` /
+  `SqlReference: 相関サブクエリ`（既存の意味論） /
+  `SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`。
+
 ## 既知の未対応
 
 ### 番号の統一
