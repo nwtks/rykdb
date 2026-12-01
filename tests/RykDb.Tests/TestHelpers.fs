@@ -1008,3 +1008,8 @@ module OpsFixtures =
                 |> String.concat " "
 
             Assert.Fail(sprintf "一時ファイルが残っています: %s" detail)
+
+/// 1行 1列の INTEGER を取り出す。
+let scalar (session: Session) (sql: string) =
+    let result = ok (session.Execute sql)
+    asInt result.Rows.[0].[0]

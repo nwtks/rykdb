@@ -1,15 +1,15 @@
 // ===========================================================================
-// Optimizer.fs のテスト（論理代数の実行と EXPLAIN）
+// OptimizerExec.fs のテスト（実行・列マスク・結合プラン）
 // ===========================================================================
 
-module RykDb.OptimizerTests
+module RykDb.OptimizerExecTests
 
 open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
 [<Fact>]
-let ``Optimizer.exec: 右が結合の部分木（bushy）でも実行できる`` () =
+let ``OptimizerExec.exec: 右が結合の部分木（bushy）でも実行できる`` () =
     withSession "bushy" (fun db ->
         let db = exec db "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
         let db = exec db "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
@@ -51,7 +51,7 @@ let ``Optimizer.exec: 右が結合の部分木（bushy）でも実行できる``
 
         let rows =
             try
-                let op = ok (Optimizer.exec plan.Context tree plan.Input)
+                let op = ok (OptimizerExec.exec plan.Context tree plan.Input)
                 ok (Op.toArray op) |> Array.map (fun row -> asInt row.[0])
             finally
                 plan.Context.Scope.DisposeAll()
@@ -60,7 +60,7 @@ let ``Optimizer.exec: 右が結合の部分木（bushy）でも実行できる``
         Assert.Equal<int64 list>([ 1L; 2L ], rows |> Array.sort |> Array.toList))
 
 [<Fact>]
-let ``Optimizer.exec: RangeScan は全走査へ落ちる`` () =
+let ``OptimizerExec.exec: RangeScan は全走査へ落ちる`` () =
     withStore "ex-range" (fun store ->
         let ctx = ctxOf store
         let schema = Schema.ofTable "people" None peopleSchema
@@ -72,11 +72,11 @@ let ``Optimizer.exec: RangeScan は全走査へ落ちる`` () =
                 ScanMethod.RangeScan("ix_people_age", [| SqlValue.Int 1L |], Some [| SqlValue.Int 9L |])
             )
 
-        let rows = ok (Op.toArray (ok (Optimizer.exec ctx tree schema)))
+        let rows = ok (Op.toArray (ok (OptimizerExec.exec ctx tree schema)))
         Assert.Empty rows)
 
 [<Fact>]
-let ``Optimizer.exec: Join 右側のスキーマが引けなくても空スキーマで続行する`` () =
+let ``OptimizerExec.exec: Join 右側のスキーマが引けなくても空スキーマで続行する`` () =
     withStore "ex-defschema" (fun store ->
         let ctx = ctxOf store
         let schema = Schema.ofTable "people" None peopleSchema
@@ -91,11 +91,11 @@ let ``Optimizer.exec: Join 右側のスキーマが引けなくても空スキ�
                 Logical.Scan("people", ScanMethod.SeqScan)
             )
 
-        let rows = ok (Op.toArray (ok (Optimizer.exec ctx tree schema)))
+        let rows = ok (Op.toArray (ok (OptimizerExec.exec ctx tree schema)))
         Assert.Empty rows)
 
 [<Fact>]
-let ``Optimizer.exec: Filter の下のラッパーを透過する`` () =
+let ``OptimizerExec.exec: Filter の下のラッパーを透過する`` () =
     withStore "ex-wrappers" (fun store ->
         let ctx = ctxOf store
         let schema = Schema.ofTable "people" None peopleSchema
@@ -121,11 +121,13 @@ let ``Optimizer.exec: Filter の下のラッパーを透過する`` () =
             ]
 
         for w in wrappers do
-            let rows = ok (Op.toArray (ok (Optimizer.exec ctx (Logical.Filter(p, w)) schema)))
+            let rows =
+                ok (Op.toArray (ok (OptimizerExec.exec ctx (Logical.Filter(p, w)) schema)))
+
             Assert.Empty rows)
 
 [<Fact>]
-let ``Optimizer.prepareContext: 列マスクを 1回だけ求め、exec は再利用する`` () =
+let ``OptimizerExec.prepareContext: 列マスクを 1回だけ求め、exec は再利用する`` () =
     withSession "prepare-mask" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b TEXT)"
         let db2 = exec db1 "CREATE INDEX ix_a ON t (a)"
@@ -145,14 +147,18 @@ let ``Optimizer.prepareContext: 列マスクを 1回だけ求め、exec は再�
                 |> Array.map (fun r -> r |> Array.map SqlLiteral.toSqlLiteral |> String.concat ",")
                 |> String.concat "|"
 
-            let first = ok (Op.toArray (ok (Optimizer.exec plan.Context plan.Tree plan.Input)))
-            let second = ok (Op.toArray (ok (Optimizer.exec plan.Context plan.Tree plan.Input)))
+            let first =
+                ok (Op.toArray (ok (OptimizerExec.exec plan.Context plan.Tree plan.Input)))
+
+            let second =
+                ok (Op.toArray (ok (OptimizerExec.exec plan.Context plan.Tree plan.Input)))
+
             Assert.Equal<string>(textOf first, textOf second)
             Assert.Equal<int>(2, first.Length)
             plan.Context.Scope.DisposeAll())
 
 [<Fact>]
-let ``Optimizer.prepareContext: 結合プランも計画時に決めて再利用する`` () =
+let ``OptimizerExec.prepareContext: 結合プランも計画時に決めて再利用する`` () =
     withSession "prepare-join" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
@@ -173,14 +179,18 @@ let ``Optimizer.prepareContext: 結合プランも計画時に決めて再利用
                 |> Array.map (fun r -> r |> Array.map SqlLiteral.toSqlLiteral |> String.concat ",")
                 |> String.concat "|"
 
-            let first = ok (Op.toArray (ok (Optimizer.exec plan.Context plan.Tree plan.Input)))
-            let second = ok (Op.toArray (ok (Optimizer.exec plan.Context plan.Tree plan.Input)))
+            let first =
+                ok (Op.toArray (ok (OptimizerExec.exec plan.Context plan.Tree plan.Input)))
+
+            let second =
+                ok (Op.toArray (ok (OptimizerExec.exec plan.Context plan.Tree plan.Input)))
+
             Assert.Equal<string>(textOf first, textOf second)
             Assert.Equal<int>(2, first.Length)
             plan.Context.Scope.DisposeAll())
 
 [<Fact>]
-let ``Optimizer.exec: Join の左右でエラーになった木は Error を返す`` () =
+let ``OptimizerExec.exec: Join の左右でエラーになった木は Error を返す`` () =
     withStore "ex-joinerr" (fun store ->
         let ctx = ctxOf store
         let schema = Schema.ofTable "people" None peopleSchema
@@ -196,7 +206,7 @@ let ``Optimizer.exec: Join の左右でエラーになった木は Error を返�
                 Logical.Scan("people", ScanMethod.SeqScan)
             )
 
-        expectError "左部分木の失敗が伝播していません" (Optimizer.exec ctx badLeft schema)
+        expectError "左部分木の失敗が伝播していません" (OptimizerExec.exec ctx badLeft schema)
 
         // 右部分木の実行が失敗する（unwind の Error 経路）
         let badRight =
@@ -208,7 +218,7 @@ let ``Optimizer.exec: Join の左右でエラーになった木は Error を返�
                 Logical.Scan("missing", ScanMethod.SeqScan)
             )
 
-        expectError "右部分木の失敗が伝播していません" (Optimizer.exec ctx badRight schema)
+        expectError "右部分木の失敗が伝播していません" (OptimizerExec.exec ctx badRight schema)
 
         // 右部分木の materialize が失敗する（join 実行時の Error 経路）。
         // 行がある Values にできない式を評価させる（行が無いと評価されない）。
@@ -218,56 +228,7 @@ let ``Optimizer.exec: Join の左右でエラーになった木は Error を返�
         let badJoin =
             Logical.Join(JoinKind.Inner, "people", on, Logical.Scan("people", ScanMethod.SeqScan), failingRight)
 
-        expectError "右の評価失敗が join で伝播していません" (Optimizer.exec ctx badJoin schema))
-
-[<Fact>]
-let ``Optimizer.explain: 論理木を 1行 1ノードで表示する`` () =
-    withStore "pl-explain" (fun store ->
-        let ctx = ctxOf store
-
-        let stmt =
-            selectOf
-                [ { Expression = Expr.Star; Alias = None } ]
-                (Some { Name = "people"; Alias = None })
-                []
-                (Some(Expr.Binary(BinaryOp.Gt, pCol "age", Expr.Literal(Literal.Int 30L))))
-
-        let tree = ok (PlanBuilder.buildLogicalWith ctx stmt Map.empty)
-
-        Assert.Equal<string list>(
-            [ "Project(*)"; "  Filter((people.age > 30))"; "    Scan(people, SeqScan)" ],
-            Optimizer.explain ctx tree Schema.Empty
-        ))
-
-[<Fact>]
-let ``Optimizer.explain: 結合アルゴリズムも表示する`` () =
-    withStore "pl-explain-join" (fun store ->
-        let ctx = ctxOf store
-
-        let stmt =
-            selectOf
-                [ { Expression = Expr.Star; Alias = None } ]
-                (Some { Name = "people"; Alias = None })
-                [
-                    {
-                        Kind = JoinKind.Inner
-                        Table = TableSource.Named { Name = "orders"; Alias = None }
-                        On = Expr.Binary(BinaryOp.Eq, pCol "id", oCol "person_id")
-                    }
-                ]
-                None
-
-        let tree = ok (PlanBuilder.buildLogicalWith ctx stmt Map.empty)
-
-        Assert.Equal<string list>(
-            [
-                "Project(*)"
-                "  Join(INNER, HashJoin, right=orders, on=(people.id = orders.person_id))"
-                "    Scan(people, SeqScan)"
-                "    Scan(orders, SeqScan)"
-            ],
-            Optimizer.explain ctx tree Schema.Empty
-        ))
+        expectError "右の評価失敗が join で伝播していません" (OptimizerExec.exec ctx badJoin schema))
 
 [<Fact>]
 let ``末尾再帰: 50000段の論理木でも列マスクを求められる`` () =
@@ -280,4 +241,4 @@ let ``末尾再帰: 50000段の論理木でも列マスクを求められる`` (
 
         // scanNeedsMasks が明示スタックで深い木をたどること。
         // 行の取り出しは Op の深さに比例するため行わず、演算子の組み立てまでを確かめる。
-        ok (Optimizer.exec ctx tree Schema.Empty) |> ignore)
+        ok (OptimizerExec.exec ctx tree Schema.Empty) |> ignore)

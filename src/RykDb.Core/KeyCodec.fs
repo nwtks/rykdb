@@ -237,6 +237,47 @@ module internal ValueCodec =
         | SqlValue.Uuid g -> writeTagged TagUuid w |> Writer.writeBytes (g.ToByteArray()) |> ret
         | SqlValue.Unloaded -> err (DbError.internalError "SqlValue.Unloaded は符号化できません")
 
+    /// DECIMAL の 32 バイトを復号する（スケールと flags を検証する）。
+    let private readDecimalValue (c: Cursor) =
+        Reader.readBytes 32 c
+        >>= fun (bs, c) ->
+            let bits =
+                [|
+                    for i in 0..3 do
+                        yield System.BitConverter.ToInt64(bs, i * 8) |> int
+                |]
+
+            let flags = uint32 bits.[3]
+            let scale = flags >>> 16 &&& 0xFFu
+
+            if scale > 28u || flags &&& 0x7F00FFFFu <> 0u then
+                err (DbError.corruption "ValueCodec: DECIMAL のビット列が不正です")
+            else
+                ret (System.Decimal bits |> SqlValue.Decimal, c)
+
+    /// DATE のティック数を復号する（DayNumber の範囲を検証する）。
+    let private readDateValue (c: Cursor) =
+        Reader.readInt64LE c
+        >>= fun (ticks, c) ->
+            let days = ticks / System.TimeSpan.TicksPerDay
+
+            if
+                days < int64 System.DateOnly.MinValue.DayNumber
+                || days > int64 System.DateOnly.MaxValue.DayNumber
+            then
+                err (DbError.corruption "ValueCodec: DATE の範囲が不正です")
+            else
+                ret (SqlValue.Date(System.DateOnly.FromDayNumber(int days)), c)
+
+    /// TIMESTAMP のティック数を復号する（範囲を検証する）。
+    let private readTimestampValue (c: Cursor) =
+        Reader.readInt64LE c
+        >>= fun (ticks, c) ->
+            if ticks < 0L || ticks > System.DateTimeOffset.MaxValue.Ticks then
+                err (DbError.corruption "ValueCodec: TIMESTAMP の範囲が不正です")
+            else
+                ret (System.DateTimeOffset(ticks, System.TimeSpan.Zero) |> SqlValue.Timestamp, c)
+
     /// 型タグを読んで 1値を復号する（高速経路に乗らない型）。
     /// `allowUnloaded` はスピルの退避行だけが true（永続化された行には現れない）。
     let private readValueSlow (allowUnloaded: bool) (c: Cursor) =
@@ -254,46 +295,15 @@ module internal ValueCodec =
             | TagReal ->
                 let! bits, c = Reader.readInt64LE c
                 return System.BitConverter.Int64BitsToDouble bits |> SqlValue.vReal, c
-            | TagDecimal ->
-                let! bs, c = Reader.readBytes 32 c
-
-                let bits =
-                    [|
-                        for i in 0..3 do
-                            yield System.BitConverter.ToInt64(bs, i * 8) |> int
-                    |]
-
-                let flags = uint32 bits.[3]
-                let scale = flags >>> 16 &&& 0xFFu
-
-                if scale > 28u || flags &&& 0x7F00FFFFu <> 0u then
-                    return! err (DbError.corruption "ValueCodec: DECIMAL のビット列が不正です")
-
-                return System.Decimal bits |> SqlValue.Decimal, c
+            | TagDecimal -> return! readDecimalValue c
             | TagText ->
                 let! bs, c = Reader.readLengthPrefixed c
                 return System.Text.Encoding.UTF8.GetString bs |> SqlValue.Text, c
             | TagBlob ->
                 let! bs, c = Reader.readLengthPrefixed c
                 return SqlValue.Blob bs, c
-            | TagDate ->
-                let! ticks, c = Reader.readInt64LE c
-                let days = ticks / System.TimeSpan.TicksPerDay
-
-                if
-                    days < int64 System.DateOnly.MinValue.DayNumber
-                    || days > int64 System.DateOnly.MaxValue.DayNumber
-                then
-                    return! err (DbError.corruption "ValueCodec: DATE の範囲が不正です")
-
-                return SqlValue.Date(System.DateOnly.FromDayNumber(int days)), c
-            | TagTimestamp ->
-                let! ticks, c = Reader.readInt64LE c
-
-                if ticks < 0L || ticks > System.DateTimeOffset.MaxValue.Ticks then
-                    return! err (DbError.corruption "ValueCodec: TIMESTAMP の範囲が不正です")
-
-                return System.DateTimeOffset(ticks, System.TimeSpan.Zero) |> SqlValue.Timestamp, c
+            | TagDate -> return! readDateValue c
+            | TagTimestamp -> return! readTimestampValue c
             | TagUuid ->
                 let! bs, c = Reader.readBytes 16 c
                 return System.Guid bs |> SqlValue.Uuid, c

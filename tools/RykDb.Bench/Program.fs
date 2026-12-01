@@ -88,11 +88,9 @@ let private parseArgs (argv: string array) =
             Filters = []
         }
 
-[<EntryPoint>]
-let main argv =
-    let options = parseArgs argv
-
-    match options.Class with
+/// `--class` の値を検証する（不正なら終了）。
+let private validateClass =
+    function
     | None
     | Some "query"
     | Some "spill"
@@ -104,104 +102,73 @@ let main argv =
     | Some "concurrency" -> ()
     | Some other ->
         eprintfn "不明な --class です: %s（query / spill / compaction / index / eval / op / storage / concurrency）" other
-
         exit 2
 
+/// ベンチのジョブと設定を作る。
+let private configOf (mode: string) =
     let job =
-        match options.Mode with
+        match mode with
         | "quick" -> Job.ShortRun
         | "dry" -> Job.Dry
         | _ -> Job.Default
 
-    let config =
-        ManualConfig
-            .CreateEmpty()
-            .AddColumnProvider(DefaultColumnProviders.Instance)
-            .AddLogger(ConsoleLogger.Default)
-            .AddExporter(JsonExporter.Full)
-            .AddDiagnoser(MemoryDiagnoser.Default)
-            .AddJob(job)
-            .WithArtifactsPath(Path.Combine(Environment.CurrentDirectory, "BenchmarkDotNet.Artifacts"))
+    ManualConfig
+        .CreateEmpty()
+        .AddColumnProvider(DefaultColumnProviders.Instance)
+        .AddLogger(ConsoleLogger.Default)
+        .AddExporter(JsonExporter.Full)
+        .AddDiagnoser(MemoryDiagnoser.Default)
+        .AddJob(job)
+        .WithArtifactsPath(Path.Combine(Environment.CurrentDirectory, "BenchmarkDotNet.Artifacts"))
 
-    let runQuery =
+/// BenchmarkDotNet の `--filter` 引数を作る（値は複数並べられる）。
+let private filterArgsOf =
+    function
+    | [] -> [||]
+    | patterns -> Array.append [| "--filter" |] (List.toArray patterns)
+
+/// 選択されたベンチを実行する。
+/// storage / concurrency は明示指定のときだけ実行する（既定の全実行には含めない）。
+let private runSelected (options: Options) (config: ManualConfig) (filterArgs: string array) =
+    let runDefaultOr c =
         match options.Class with
-        | None
-        | Some "query" -> true
-        | _ -> false
+        | None -> true
+        | Some selected -> selected = c
 
-    let runCompaction =
-        match options.Class with
-        | None
-        | Some "compaction" -> true
-        | _ -> false
+    let runOnly c = options.Class = Some c
 
-    let runSpill =
-        match options.Class with
-        | None
-        | Some "spill" -> true
-        | _ -> false
-
-    let runIndex =
-        match options.Class with
-        | None
-        | Some "index" -> true
-        | _ -> false
-
-    let runEval =
-        match options.Class with
-        | None
-        | Some "eval" -> true
-        | _ -> false
-
-    let runOp =
-        match options.Class with
-        | None
-        | Some "op" -> true
-        | _ -> false
-
-    let runStorage =
-        match options.Class with
-        | Some "storage" -> true
-        | _ -> false
-
-    let runConcurrency =
-        match options.Class with
-        | Some "concurrency" -> true
-        | _ -> false
-
-    printfn "RykDb benchmarks（CI ではビルドのみ。実行は手元で -c Release）"
-
-    // `--filter` は BenchmarkDotNet の引数としてそのまま渡す。
-    // BDN の `--filter` は値を複数並べられる（`--filter *A* *B*`）。
-    let filterArgs =
-        match options.Filters with
-        | [] -> [||]
-        | patterns -> Array.append [| "--filter" |] (List.toArray patterns)
-
-    if runQuery then
+    if runDefaultOr "query" then
         BenchmarkRunner.Run<QueryBenchmarks>(config, filterArgs) |> ignore
         BenchmarkRunner.Run<CorrelatedBenchmarks>(config, filterArgs) |> ignore
         BenchmarkRunner.Run<ScalingBenchmarks>(config, filterArgs) |> ignore
 
-    if runCompaction then
+    if runDefaultOr "compaction" then
         BenchmarkRunner.Run<CompactionBenchmarks>(config, filterArgs) |> ignore
 
-    if runSpill then
+    if runDefaultOr "spill" then
         BenchmarkRunner.Run<SpillBenchmarks>(config, filterArgs) |> ignore
 
-    if runIndex then
+    if runDefaultOr "index" then
         BenchmarkRunner.Run<IndexBenchmarks>(config, filterArgs) |> ignore
 
-    if runEval then
+    if runDefaultOr "eval" then
         BenchmarkRunner.Run<EvalBenchmarks>(config, filterArgs) |> ignore
 
-    if runOp then
+    if runDefaultOr "op" then
         BenchmarkRunner.Run<OpBenchmarks>(config, filterArgs) |> ignore
 
-    if runStorage then
+    if runOnly "storage" then
         BenchmarkRunner.Run<StorageBenchmarks>(config, filterArgs) |> ignore
 
-    if runConcurrency then
+    if runOnly "concurrency" then
         BenchmarkRunner.Run<ConcurrencyBenchmarks>(config, filterArgs) |> ignore
 
+[<EntryPoint>]
+let main argv =
+    let options = parseArgs argv
+    validateClass options.Class
+    let config = configOf options.Mode
+    let filterArgs = filterArgsOf options.Filters
+    printfn "RykDb benchmarks（CI ではビルドのみ。実行は手元で -c Release）"
+    runSelected options config filterArgs
     0

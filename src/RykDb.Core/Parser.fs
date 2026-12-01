@@ -5,6 +5,7 @@
 namespace RykDb.Core
 
 open ParserExpr
+open ParserShared
 
 /// SQL 文を AST に変換するパーサ（文は再帰下降、式は `ParserExpr` の Pratt / CPS）。
 /// 失敗はすべて Result<'T, DbError> として返し、例外は送らない。
@@ -55,58 +56,77 @@ module internal Parser =
             | Error e -> err e
         | Error e -> err e
 
+    /// `INSERT INTO t (列リスト)` の列リストを読む（無ければ None）。
+    let private parseInsertColumns (st: PState) =
+        if isSymbol "(" st then
+            parseParenIdentList st |> Result.map (fun (cols, st) -> Some cols, st)
+        else
+            ret (None, st)
+
+    /// `INSERT ... DEFAULT VALUES`。
+    let private parseInsertDefaultValues (tbl: TableRef) (columns: string list option) (st: PState) =
+        match columns with
+        | Some _ -> fail "INSERT ... DEFAULT VALUES では列リストを指定できません" st
+        | None ->
+            result {
+                let st = advance st
+                let! _, st = expectKeyword "VALUES" st
+                let! _, st = eatOptionalSemicolon st
+
+                return
+                    {
+                        Table = tbl
+                        Columns = None
+                        Source = InsertSource.Values [ [] ]
+                    },
+                    st
+            }
+
+    /// `INSERT ... SELECT ...`。
+    let private parseInsertSelect (tbl: TableRef) (columns: string list option) (st: PState) =
+        result {
+            let! sel, st = parseSelectStatementValue st
+            let! _, st = eatOptionalSemicolon st
+
+            return
+                {
+                    Table = tbl
+                    Columns = columns
+                    Source = InsertSource.Select sel
+                },
+                st
+        }
+
+    /// `INSERT ... VALUES (...), ...`。
+    let private parseInsertValues (tbl: TableRef) (columns: string list option) (st: PState) =
+        result {
+            let! _, st = expectKeyword "VALUES" st
+            let! rs, st = insertRows [] st
+            let! _, st = eatOptionalSemicolon st
+
+            return
+                {
+                    Table = tbl
+                    Columns = columns
+                    Source = InsertSource.Values rs
+                },
+                st
+        }
+
     /// INSERT 文を読む。
     let private parseInsert (st: PState) =
         result {
             let! _, st = expectKeyword "INSERT" st
             let! _, st = expectKeyword "INTO" st
             let! tbl, st = parseTableRef st
-            let hasColumns = isSymbol "(" st
-
-            let! columns, st =
-                if hasColumns then
-                    parseParenIdentList st |> Result.map (fun (cols, st) -> Some cols, st)
-                else
-                    ret (None, st)
+            let! columns, st = parseInsertColumns st
 
             if isKeyword "DEFAULT" st then
-                match columns with
-                | Some _ -> return! fail "INSERT ... DEFAULT VALUES では列リストを指定できません" st
-                | None ->
-                    let st = advance st
-                    let! _, st = expectKeyword "VALUES" st
-                    let! _, st = eatOptionalSemicolon st
-
-                    return
-                        {
-                            Table = tbl
-                            Columns = None
-                            Source = InsertSource.Values [ [] ]
-                        },
-                        st
+                return! parseInsertDefaultValues tbl columns st
             elif isKeyword "SELECT" st then
-                let! sel, st = parseSelectStatementValue st
-                let! _, st = eatOptionalSemicolon st
-
-                return
-                    {
-                        Table = tbl
-                        Columns = columns
-                        Source = InsertSource.Select sel
-                    },
-                    st
+                return! parseInsertSelect tbl columns st
             else
-                let! _, st = expectKeyword "VALUES" st
-                let! rs, st = insertRows [] st
-                let! _, st = eatOptionalSemicolon st
-
-                return
-                    {
-                        Table = tbl
-                        Columns = columns
-                        Source = InsertSource.Values rs
-                    },
-                    st
+                return! parseInsertValues tbl columns st
         }
 
     /// UPDATE の SET 代入リストを読む。
@@ -443,141 +463,189 @@ module internal Parser =
     let private optionalColumnKeyword (st: PState) =
         if isIdentName "COLUMN" st then advance st else st
 
+    /// `ALTER TABLE name ADD [COLUMN] 定義`。
+    let private alterAddColumn (name: string) (st: PState) =
+        let st = advance st |> optionalColumnKeyword
+
+        result {
+            let! col, st = parseColumnDefinition st
+            let! _, st = eatOptionalSemicolon st
+
+            return
+                Statement.AlterTable
+                    {
+                        Table = name
+                        Action = AlterTableAction.AddColumn col
+                    },
+                st
+        }
+
+    /// `ALTER TABLE name DROP [COLUMN] 列`。
+    let private alterDropColumn (name: string) (st: PState) =
+        let st = advance st |> optionalColumnKeyword
+
+        result {
+            let! column, st = parseIdent st
+            let! _, st = eatOptionalSemicolon st
+
+            return
+                Statement.AlterTable
+                    {
+                        Table = name
+                        Action = AlterTableAction.DropColumn column
+                    },
+                st
+        }
+
+    /// `ALTER TABLE 旧名 RENAME TO 新名`。
+    let private alterRenameTable (name: string) (st: PState) =
+        result {
+            let! newName, st = parseIdent (advance st)
+            let! _, st = eatOptionalSemicolon st
+
+            return
+                Statement.AlterTable
+                    {
+                        Table = name
+                        Action = AlterTableAction.RenameTable newName
+                    },
+                st
+        }
+
+    /// `ALTER TABLE t RENAME [COLUMN] 旧名 TO 新名`。
+    let private alterRenameColumn (name: string) (st: PState) =
+        let st = if isIdentName "COLUMN" st then advance st else st
+
+        result {
+            let! oldName, st = parseIdent st
+
+            do!
+                if isIdentName "TO" st then
+                    ret ()
+                else
+                    fail "RENAME COLUMN の後ろには TO が必要です" st
+
+            let! newName, st = parseIdent (advance st)
+            let! _, st = eatOptionalSemicolon st
+
+            return
+                Statement.AlterTable
+                    {
+                        Table = name
+                        Action = AlterTableAction.RenameColumn(oldName, newName)
+                    },
+                st
+        }
+
+    /// `ALTER TABLE t RENAME ...`（`TO` ならテーブル名、それ以外は列名の変更）。
+    let private alterRename (name: string) (st: PState) =
+        let st = advance st
+
+        if isIdentName "TO" st then
+            alterRenameTable name st
+        else
+            alterRenameColumn name st
+
+    /// `SET DEFAULT 値`。
+    let private alterColumnSetDefault (name: string) (column: string) (st: PState) =
+        result {
+            let! value, st = parseExprValue { advance st with InDefault = true }
+            let! _, st = eatOptionalSemicolon st
+
+            return
+                Statement.AlterTable
+                    {
+                        Table = name
+                        Action = AlterTableAction.SetDefault(column, value)
+                    },
+                st
+        }
+
+    /// `SET NOT NULL`。
+    let private alterColumnSetNotNull (name: string) (column: string) (st: PState) =
+        result {
+            let! _, st = expectKeyword "NULL" (advance st)
+            let! _, st = eatOptionalSemicolon st
+
+            return
+                Statement.AlterTable
+                    {
+                        Table = name
+                        Action = AlterTableAction.SetNotNull column
+                    },
+                st
+        }
+
+    /// `SET DEFAULT | NOT NULL`。
+    let private alterColumnSet (name: string) (column: string) (st: PState) =
+        let st = advance st
+
+        if isKeyword "DEFAULT" st then
+            alterColumnSetDefault name column st
+        elif isKeyword "NOT" st then
+            alterColumnSetNotNull name column st
+        else
+            fail "SET の後ろには DEFAULT か NOT NULL が必要です" st
+
+    /// `DROP DEFAULT | NOT NULL`。
+    let private alterColumnDrop (name: string) (column: string) (st: PState) =
+        let st = advance st
+
+        if isKeyword "DEFAULT" st then
+            result {
+                let! _, st = eatOptionalSemicolon (advance st)
+
+                return
+                    Statement.AlterTable
+                        {
+                            Table = name
+                            Action = AlterTableAction.DropDefault column
+                        },
+                    st
+            }
+        elif isKeyword "NOT" st then
+            result {
+                let! _, st = expectKeyword "NULL" (advance st)
+                let! _, st = eatOptionalSemicolon st
+
+                return
+                    Statement.AlterTable
+                        {
+                            Table = name
+                            Action = AlterTableAction.DropNotNull column
+                        },
+                    st
+            }
+        else
+            fail "DROP の後ろには DEFAULT か NOT NULL が必要です" st
+
+    /// `ALTER TABLE t ALTER [COLUMN] c SET | DROP ...`。
+    let private alterColumn (name: string) (st: PState) =
+        let st = advance st |> optionalColumnKeyword
+
+        result {
+            let! column, st = parseIdent st
+
+            if isKeyword "SET" st then
+                return! alterColumnSet name column st
+            elif isKeyword "DROP" st then
+                return! alterColumnDrop name column st
+            elif isIdentName "TYPE" st then
+                return! fail "ALTER TABLE ... ALTER COLUMN ... TYPE（列型の変更）は未対応です" st
+            else
+                return! fail "ALTER COLUMN では SET / DROP DEFAULT または SET / DROP NOT NULL を指定してください" st
+        }
+
     /// ALTER TABLE の操作を読む。
     let private alterTableAction (name: string) (st: PState) =
         if isIdentName "ADD" st then
-            let st = advance st |> optionalColumnKeyword
-
-            result {
-                let! col, st = parseColumnDefinition st
-                let! _, st = eatOptionalSemicolon st
-
-                return
-                    Statement.AlterTable
-                        {
-                            Table = name
-                            Action = AlterTableAction.AddColumn col
-                        },
-                    st
-            }
+            alterAddColumn name st
         elif isKeyword "DROP" st then
-            let st = advance st |> optionalColumnKeyword
-
-            result {
-                let! column, st = parseIdent st
-                let! _, st = eatOptionalSemicolon st
-
-                return
-                    Statement.AlterTable
-                        {
-                            Table = name
-                            Action = AlterTableAction.DropColumn column
-                        },
-                    st
-            }
+            alterDropColumn name st
         elif isIdentName "RENAME" st then
-            let st = advance st
-
-            if isIdentName "TO" st then
-                result {
-                    let! newName, st = parseIdent (advance st)
-                    let! _, st = eatOptionalSemicolon st
-
-                    return
-                        Statement.AlterTable
-                            {
-                                Table = name
-                                Action = AlterTableAction.RenameTable newName
-                            },
-                        st
-                }
-            else
-                let st = if isIdentName "COLUMN" st then advance st else st
-
-                result {
-                    let! oldName, st = parseIdent st
-
-                    do!
-                        if isIdentName "TO" st then
-                            ret ()
-                        else
-                            fail "RENAME COLUMN の後ろには TO が必要です" st
-
-                    let! newName, st = parseIdent (advance st)
-                    let! _, st = eatOptionalSemicolon st
-
-                    return
-                        Statement.AlterTable
-                            {
-                                Table = name
-                                Action = AlterTableAction.RenameColumn(oldName, newName)
-                            },
-                        st
-                }
+            alterRename name st
         elif isIdentName "ALTER" st then
-            let st = advance st |> optionalColumnKeyword
-
-            result {
-                let! column, st = parseIdent st
-
-                if isKeyword "SET" st then
-                    let st = advance st
-
-                    if isKeyword "DEFAULT" st then
-                        let! value, st = parseExprValue { advance st with InDefault = true }
-                        let! _, st = eatOptionalSemicolon st
-
-                        return
-                            Statement.AlterTable
-                                {
-                                    Table = name
-                                    Action = AlterTableAction.SetDefault(column, value)
-                                },
-                            st
-                    elif isKeyword "NOT" st then
-                        let! _, st = expectKeyword "NULL" (advance st)
-                        let! _, st = eatOptionalSemicolon st
-
-                        return
-                            Statement.AlterTable
-                                {
-                                    Table = name
-                                    Action = AlterTableAction.SetNotNull column
-                                },
-                            st
-                    else
-                        return! fail "SET の後ろには DEFAULT か NOT NULL が必要です" st
-                elif isKeyword "DROP" st then
-                    let st = advance st
-
-                    if isKeyword "DEFAULT" st then
-                        let! _, st = eatOptionalSemicolon (advance st)
-
-                        return
-                            Statement.AlterTable
-                                {
-                                    Table = name
-                                    Action = AlterTableAction.DropDefault column
-                                },
-                            st
-                    elif isKeyword "NOT" st then
-                        let! _, st = expectKeyword "NULL" (advance st)
-                        let! _, st = eatOptionalSemicolon st
-
-                        return
-                            Statement.AlterTable
-                                {
-                                    Table = name
-                                    Action = AlterTableAction.DropNotNull column
-                                },
-                            st
-                    else
-                        return! fail "DROP の後ろには DEFAULT か NOT NULL が必要です" st
-                elif isIdentName "TYPE" st then
-                    return! fail "ALTER TABLE ... ALTER COLUMN ... TYPE（列型の変更）は未対応です" st
-                else
-                    return! fail "ALTER COLUMN では SET / DROP DEFAULT または SET / DROP NOT NULL を指定してください" st
-            }
+            alterColumn name st
         else
             fail "ALTER TABLE では ADD COLUMN / DROP COLUMN / RENAME COLUMN / ALTER COLUMN を指定してください" st
 

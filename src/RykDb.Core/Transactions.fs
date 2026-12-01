@@ -495,6 +495,85 @@ module internal TransactionManager =
         manager.LastCommitSeqNo = System.UInt64.MaxValue
         || needed > System.UInt64.MaxValue - manager.NextSeqNo
 
+    /// commit の前提（transaction の存在・上限・SeqNo 枯渇）を検査する。
+    let private checkCommitPreconditions (txn: Transaction) (manager: TransactionManager) =
+        if not (Map.containsKey txn.TxnId manager.Active) then
+            err (sprintf "Transaction %d が存在しません" txn.TxnId |> DbError.internalError)
+        elif Transaction.isOverLimit txn then
+            err (Transaction.overLimitError txn)
+        elif seqNoOverflow manager txn then
+            err (DbError.capacity "SeqNo が上限（UInt64.MaxValue）に達したため、これ以上 commit できません")
+        else
+            ret ()
+
+    /// write-write 競合と、競合履歴を保持できないほど古い snapshot を検査する。
+    let private checkCommitConflicts (txn: Transaction) (manager: TransactionManager) =
+        let conflicting = findWriteConflicts manager.LastCommitted txn.Snapshot.SeqNo txn
+
+        let staleSnapshot =
+            txn.Snapshot.SeqNo < manager.ConflictFloor
+            && not (Set.isEmpty (Transaction.writeKeys txn))
+
+        if staleSnapshot then
+            sprintf "Transaction %d の snapshot は競合履歴の保持上限を超えて古いため、commit できません（新しい transaction でやり直してください）" txn.TxnId
+            |> DbError.conflict
+            |> err
+        elif not (List.isEmpty conflicting) then
+            let examples =
+                conflicting
+                |> List.truncate 3
+                |> List.map Transaction.describeConflictKey
+                |> String.concat ", "
+
+            let more = if conflicting.Length > 3 then ", ..." else ""
+
+            sprintf "Transaction %d が key %d 件と write-write 競合しました（例: %s%s）" txn.TxnId conflicting.Length examples more
+            |> DbError.conflict
+            |> err
+        else
+            ret ()
+
+    /// この commit に割り当てる SeqNo。
+    let private allocateCommitSeq (txn: Transaction) (manager: TransactionManager) (allocatedNext: SeqNo) =
+        if Map.isEmpty txn.Reservations then
+            allocatedNext - 1UL
+        else
+            max (allocatedNext - 1UL) (manager.LastCommitSeqNo + 1UL)
+
+    /// commit した transaction を active から外した manager。
+    let private withoutActive (txn: Transaction) (manager: TransactionManager) =
+        { manager with
+            Active = Map.remove txn.TxnId manager.Active
+            ActiveSnapshotCounts = removeSnapshotCount txn.Snapshot.SeqNo manager.ActiveSnapshotCounts
+        }
+
+    /// 今回の commit より後に必要な履歴だけを残す。
+    let private boundedHistory
+        (txn: Transaction)
+        (manager: TransactionManager)
+        (batches: (string * Entry array) list)
+        (commitSeq: SeqNo)
+        (gcThreshold: SeqNo)
+        =
+        if gcThreshold > commitSeq then
+            Map.empty
+        else
+            updateLastCommittedWith manager.LastCommitted commitSeq batches txn
+            |> Map.filter (fun _ seq -> seq >= gcThreshold)
+
+    /// 履歴が上限を超えたら今回分だけ残し、`ConflictFloor` を commitSeq へ進める。
+    let private cappedHistory
+        (txn: Transaction)
+        (manager: TransactionManager)
+        (batches: (string * Entry array) list)
+        (commitSeq: SeqNo)
+        (unbounded: Map<string, SeqNo>)
+        =
+        if unbounded.Count > manager.MaxLastCommittedKeys then
+            updateLastCommittedWith Map.empty commitSeq batches txn, max manager.ConflictFloor commitSeq
+        else
+            unbounded, manager.ConflictFloor
+
     /// commit する。
     /// 1. transaction 開始時の snapshot より後に、同じキーへの commit があれば競合とする。
     /// 2. 競合がなければ SeqNo を割り当て、今回の書き込みを `LastCommitted` に記録する。
@@ -504,58 +583,13 @@ module internal TransactionManager =
     ///    履歴を残し続けると、書き込まれたすべてのキーがメモリに蓄積する。
     /// 返り値の Entry 配列を StorageEngine に渡すと、書き込みが DB に反映される。
     let commit (txn: Transaction) (manager: TransactionManager) =
-        if not (Map.containsKey txn.TxnId manager.Active) then
-            err (sprintf "Transaction %d が存在しません" txn.TxnId |> DbError.internalError)
-        elif Transaction.isOverLimit txn then
-            err (Transaction.overLimitError txn)
-        elif seqNoOverflow manager txn then
-            err (DbError.capacity "SeqNo が上限（UInt64.MaxValue）に達したため、これ以上 commit できません")
-        else
-            let conflicting = findWriteConflicts manager.LastCommitted txn.Snapshot.SeqNo txn
-
-            let staleSnapshot =
-                txn.Snapshot.SeqNo < manager.ConflictFloor
-                && not (Set.isEmpty (Transaction.writeKeys txn))
-
-            if staleSnapshot then
-                sprintf
-                    "Transaction %d の snapshot は競合履歴の保持上限を超えて古いため、commit できません（新しい transaction でやり直してください）"
-                    txn.TxnId
-                |> DbError.conflict
-                |> err
-            elif not (List.isEmpty conflicting) then
-                let examples =
-                    conflicting
-                    |> List.truncate 3
-                    |> List.map Transaction.describeConflictKey
-                    |> String.concat ", "
-
-                let more = if conflicting.Length > 3 then ", ..." else ""
-
-                sprintf
-                    "Transaction %d が key %d 件と write-write 競合しました（例: %s%s）"
-                    txn.TxnId
-                    conflicting.Length
-                    examples
-                    more
-                |> DbError.conflict
-                |> err
-            else
+        checkCommitPreconditions txn manager
+        >>= fun () ->
+            checkCommitConflicts txn manager
+            >>= fun () ->
                 let batches, allocatedNext = Transaction.toEntries manager.NextSeqNo txn
-
-                let commitSeq =
-                    if Map.isEmpty txn.Reservations then
-                        allocatedNext - 1UL
-                    else
-                        max (allocatedNext - 1UL) (manager.LastCommitSeqNo + 1UL)
-
-                let nextSeq = commitSeq + 1UL
-
-                let staged =
-                    { manager with
-                        Active = Map.remove txn.TxnId manager.Active
-                        ActiveSnapshotCounts = removeSnapshotCount txn.Snapshot.SeqNo manager.ActiveSnapshotCounts
-                    }
+                let commitSeq = allocateCommitSeq txn manager allocatedNext
+                let staged = withoutActive txn manager
 
                 let gcThreshold =
                     activeSnapshot
@@ -563,22 +597,14 @@ module internal TransactionManager =
                             LastCommitSeqNo = commitSeq
                         }
 
-                let unbounded =
-                    if gcThreshold > commitSeq then
-                        Map.empty
-                    else
-                        updateLastCommittedWith manager.LastCommitted commitSeq batches txn
-                        |> Map.filter (fun _ seq -> seq >= gcThreshold)
+                let unbounded = boundedHistory txn manager batches commitSeq gcThreshold
 
                 let lastCommitted, conflictFloor =
-                    if unbounded.Count > manager.MaxLastCommittedKeys then
-                        updateLastCommittedWith Map.empty commitSeq batches txn, max manager.ConflictFloor commitSeq
-                    else
-                        unbounded, manager.ConflictFloor
+                    cappedHistory txn manager batches commitSeq unbounded
 
                 let updated =
                     { staged with
-                        NextSeqNo = nextSeq
+                        NextSeqNo = commitSeq + 1UL
                         LastCommitted = lastCommitted
                         LastCommitSeqNo = commitSeq
                         ConflictFloor = conflictFloor

@@ -154,6 +154,51 @@ module internal RowStore =
 
                 flushed, didFlush))
 
+    /// keyspace 接頭辞を付けた物理 Entry 列にする。
+    let private physicalEntriesOf (batches: (string * Entry array) list) =
+        batches
+        |> List.collect (fun (keyspace, entries) ->
+            entries
+            |> Array.toList
+            |> List.map (fun e ->
+                { e with
+                    Key = Keyspace.prefixedKey keyspace e.Key
+                }))
+        |> Array.ofList
+
+    /// 書き込み後の SeqNo を進め、書き込み済み高水位を記録する。
+    let private bumpEngineSeqNo (store: RowStore) (physicalEntries: Entry array) (updated: IStorageEngine) =
+        let maxSeq = Entry.maxSeqNo physicalEntries
+        store.Runtime.AdvanceSeqNoHighWater maxSeq
+        updated.WithNextSeqNo(max updated.NextSeqNo (maxSeq + 1UL))
+
+    /// 書き込み後の engine を flush し、必要ならホストへ公開する。
+    let private afterWrite (store: RowStore) (activeSnapshot: uint64) (bumped: IStorageEngine) =
+        match store.Host with
+        | None ->
+            match bumped.MaybeFlush() with
+            | Ok(flushed, _) -> { store with Engine = flushed }
+            | Error _ -> { store with Engine = bumped }
+        | Some host ->
+            match flushAndPublish activeSnapshot bumped host with
+            | Ok(flushed, didFlush) ->
+                if didFlush || host.LastCompactionError.IsSome then
+                    host.Signal()
+
+                { store with Engine = flushed }
+            | Error _ ->
+                host.Publish(fun current ->
+                    { current with
+                        ActiveSnapshot =
+                            if activeSnapshot = 0UL then
+                                current.ActiveSnapshot
+                            else
+                                activeSnapshot
+                    })
+                |> ignore
+
+                { store with Engine = bumped }
+
     /// Entry を論理 keyspace の接頭辞付きで書き込む。
     /// 複数 keyspace の書き込みも同じ WAL バッチに入るため、途中で分断されない。
     let writeBatchesWithSnapshotWith
@@ -162,16 +207,7 @@ module internal RowStore =
         (batches: (string * Entry array) list)
         (store: RowStore)
         =
-        let physicalEntries =
-            batches
-            |> List.collect (fun (keyspace, entries) ->
-                entries
-                |> Array.toList
-                |> List.map (fun e ->
-                    { e with
-                        Key = Keyspace.prefixedKey keyspace e.Key
-                    }))
-            |> Array.ofList
+        let physicalEntries = physicalEntriesOf batches
 
         if Array.isEmpty physicalEntries then
             ret store
@@ -186,34 +222,8 @@ module internal RowStore =
 
             written
             >>= fun updated ->
-                let maxSeq = Entry.maxSeqNo physicalEntries
-                store.Runtime.AdvanceSeqNoHighWater maxSeq
-                let bumped = updated.WithNextSeqNo(max updated.NextSeqNo (maxSeq + 1UL))
-
-                match store.Host with
-                | None ->
-                    match bumped.MaybeFlush() with
-                    | Ok(flushed, _) -> ret { store with Engine = flushed }
-                    | Error _ -> ret { store with Engine = bumped }
-                | Some host ->
-                    match flushAndPublish activeSnapshot bumped host with
-                    | Ok(flushed, didFlush) ->
-                        if didFlush || host.LastCompactionError.IsSome then
-                            host.Signal()
-
-                        ret { store with Engine = flushed }
-                    | Error _ ->
-                        host.Publish(fun current ->
-                            { current with
-                                ActiveSnapshot =
-                                    if activeSnapshot = 0UL then
-                                        current.ActiveSnapshot
-                                    else
-                                        activeSnapshot
-                            })
-                        |> ignore
-
-                        ret { store with Engine = bumped }
+                let bumped = bumpEngineSeqNo store physicalEntries updated
+                ret (afterWrite store activeSnapshot bumped)
 
     /// GC 境界を指定して書き込み、fsync まで行う。
     let writeBatchesWithSnapshot = writeBatchesWithSnapshotWith false

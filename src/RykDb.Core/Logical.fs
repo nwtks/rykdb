@@ -1,0 +1,141 @@
+// ===========================================================================
+// Logical — 論理代数のノードと計画情報。
+// ===========================================================================
+
+namespace RykDb.Core
+
+/// 走査方法。
+[<RequireQualifiedAccess>]
+type internal ScanMethod =
+    /// 全走査
+    | SeqScan
+    /// 主キーの等値検索
+    | PkLookup of SqlValue array
+    /// 索引の等値検索（単一列索引は 1値、複合索引は先頭から連続した等値列の値）
+    | IndexLookup of string * SqlValue array
+    /// 範囲走査（主キー / 索引の前方一致）
+    | RangeScan of string * SqlValue array * SqlValue array option
+    /// 索引の範囲走査（索引列の値が [lower, upper] の行）
+    | IndexRangeScan of string * SqlValue array * SqlValue array option
+
+/// インデックス入れ子ループで右テーブルを引く方法。
+[<RequireQualifiedAccess>]
+type internal JoinLookup =
+    /// 主キーの等値検索
+    | PrimaryKey
+    /// 索引による検索（索引名）
+    | Index of string
+
+/// 結合アルゴリズム。
+[<RequireQualifiedAccess>]
+type internal JoinAlgorithm =
+    /// 入れ子のループ（cross join + 述語）
+    | NestedLoop
+    /// ハッシュ結合（右側をハッシュ表にする）
+    | HashJoin
+    /// マージ結合（両入力がキー順）
+    | MergeJoin
+    /// インデックス入れ子ループ（右を索引 / 主キーで引く）
+    | IndexNestedLoop of JoinLookup
+
+/// 左×右の等値結合キー。
+type internal JoinKeys =
+    {
+        /// 左スキーマ内の列位置
+        LeftIndices: int array
+        /// 右スキーマ内の列位置
+        RightIndices: int array
+        /// 等値キー以外の ON 句
+        Residual: Expr option
+    }
+
+/// 論理代数（実行方法をまだ決めていない木）。
+[<RequireQualifiedAccess>]
+type internal Logical =
+    /// テーブル走査
+    | Scan of string * ScanMethod
+    /// 述語で弾く
+    | Filter of Expr * Logical
+    /// 射影
+    | Project of SelectItem list * Logical
+    /// 結合。右部分木に走査方法と WHERE の pushdown 結果（Filter）を含む
+    | Join of JoinKind * string * Expr * Logical * Logical
+    /// セミ結合（`EXISTS`）。出力は左のみで、一致する左行を 1回ずつ返す。
+    /// 相関サブクエリの decorrelation（`Plan.Decorrelate`）だけが作る。
+    | SemiJoin of Expr * Logical * Logical
+    /// アンチ結合（`NOT EXISTS`）。出力は左のみで、一致しない左行を返す。
+    | AntiJoin of Expr * Logical * Logical
+    /// マーク結合（真偽値として使う `EXISTS` / `IN`）。
+    /// 左の行にマーカー列（TRUE / FALSE / NULL）を 1列足して返す。
+    /// 引数: マーカー名, 内側の WHERE（相関を含む）, キー等値（`EXISTS` では None）,
+    /// NULL 条件（`EXISTS` では None）, 左, 右。
+    /// ハッシュ結合は WHERE の相関キーだけで引き、キー等値と NULL 条件は残差で評価する
+    /// （IN キーの等値をハッシュキーにすると NULL 行が候補から消えて UNKNOWN が FALSE になる）。
+    | MarkJoin of string * Expr * Expr option * Expr option * Logical * Logical
+    /// 集約（groupBy + 集約リスト）
+    | Aggregate of Expr list * (AggFunc * bool * bool * Expr) list * Logical
+    /// HAVING（集約後の述語）。第 3 引数は集約呼び出しの一覧
+    /// （評価時に havingFilter に渡すため）。
+    | Having of Expr * (AggFunc * bool * bool * Expr) list * Expr list * Logical
+    /// DISTINCT
+    | Distinct of Logical
+    /// 並び替え
+    | Sort of SortKey list * Logical
+    /// 読み飛ばし + 制限
+    | Limit of int * int * Logical
+    /// 定数 1行（FROM を省略した `SELECT 1` などの入力）
+    | Values of SqlValue array
+    /// FROM / JOIN のサブクエリ（派生テーブル）。
+    /// 内側の論理木を自前の入力スキーマ・実行文脈で 1回だけ実行する。
+    | Derived of PlannedQuery
+    /// 集合演算（`UNION ALL` / `UNION` / `INTERSECT` / `EXCEPT`）。
+    /// 枝ごとに入力スキーマ・実行文脈が異なるので `PlannedQuery` をそのまま持つ。
+    /// 出力スキーマは先頭の枝のもの（列名も先頭の SELECT に従う）。
+    | SetOp of SetOperationKind * PlannedQuery list
+
+/// 派生テーブル（FROM / JOIN のサブクエリ）の計画結果。
+/// 計画時には実行せず、外側のオペレータ木がこのノードに到達した時点で実行する。
+/// <remarks>
+/// `Input` と `Context` を別に持つのは、内側 SELECT が外側と違う入力スキーマ
+/// （FROM のテーブル構成）と、内側の別名スキーマを登録した文脈で走るため。
+/// 外側の ctx で内側を実行すると、内側のテーブル別名を引けない。
+/// </remarks>
+and internal PlannedQuery =
+    {
+        /// 外側から参照するときの出力スキーマ。
+        /// 列名は参照名（`SELECT t.id` なら `id`）、派生テーブルでは別名で修飾済み。
+        Output: Schema
+        /// 結果表示用のスキーマ（列名は式の表示名）。
+        Header: Schema
+        /// 内側 SELECT の入力スキーマ
+        Input: Schema
+        /// 内側 SELECT を実行する文脈（外側と同じ snapshot / transaction）
+        Context: ExecContext
+        /// 内側 SELECT の論理木
+        Tree: Logical
+    }
+
+/// 1つのテーブルが持つスキーマと、その識別名。
+type internal TableBinding =
+    {
+        /// SELECT 句での名前（別名があれば別名）
+        Ref: TableRef
+        /// 実際のテーブル名（keyspace 名に使う）
+        RealName: string
+        Schema: TableSchema
+    }
+
+/// 右を引く方法の候補（計画と実行で共通の形）。
+type internal JoinLookupCandidate =
+    {
+        Lookup: JoinLookup
+        Columns: string list
+        PrefixNDV: int64 list
+    }
+
+/// マージ結合のキー対応（両側の走査順の列名）。
+type internal MergeKeyOrder =
+    {
+        LeftKeys: string list
+        RightKeys: string list
+    }

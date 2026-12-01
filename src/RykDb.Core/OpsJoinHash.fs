@@ -270,6 +270,15 @@ module internal OpsJoinHash =
         spools.Add spool
         spool
 
+    /// 書き出したパーティションの spool を作業スコープへ登録する。
+    let private registerPartitionSpools
+        (budget: MemoryBudget)
+        (spools: System.Collections.Generic.List<Spill.RowSpool>)
+        (writer: Spill.PartitionWriter)
+        =
+        writer.Paths
+        |> Array.mapi (fun i p -> hashRegister budget spools (Spill.RowSpool.Disk([ p ], 0, writer.BytesWritten.[i])))
+
     /// 再分割の深さ上限。
     [<Literal>]
     let private MaxPartitionDepth = 4
@@ -298,11 +307,43 @@ module internal OpsJoinHash =
                 | Error e ->
                     writer.Abandon()
                     err e
-                | Ok() ->
-                    writer.Paths
-                    |> Array.mapi (fun i p ->
-                        hashRegister budget spools (Spill.RowSpool.Disk([ p ], 0, writer.BytesWritten.[i])))
-                    |> ret
+                | Ok() -> registerPartitionSpools budget spools writer |> ret
+
+    /// 作業メモリを超えた左のバケットをパーティションへ書き出し、残りを同じ分割へ流す。
+    let private spillLeftBuckets
+        (budget: MemoryBudget)
+        (stamp: string)
+        (spools: System.Collections.Generic.List<Spill.RowSpool>)
+        (keys: int array)
+        (buckets: SqlValue array list array)
+        (row: SqlValue array)
+        (nxt: Op)
+        =
+        Spill.openPartitions budget.Directory stamp 0 Spill.Partitions
+        >>= fun writer ->
+            let written =
+                buckets
+                |> Array.mapi (fun i rows ->
+                    rows
+                    |> List.rev
+                    |> List.fold (fun acc r -> acc >>= fun () -> writer.Write(i, r)) (ret ()))
+                |> Array.fold (fun acc step -> acc >>= fun () -> step) (ret ())
+
+            match written with
+            | Error e ->
+                writer.Abandon()
+                err e
+            | Ok() ->
+                match Spill.fillPartitions writer (hashKeyBytes keys) (fun _ row -> row) 0L (Op.emit row nxt) with
+                | Error e ->
+                    writer.Abandon()
+                    err e
+                | Ok _ ->
+                    match writer.Close() with
+                    | Error e ->
+                        writer.Abandon()
+                        err e
+                    | Ok() -> registerPartitionSpools budget spools writer |> ret
 
     [<TailCall>]
     let rec private hashPartitionLeftGather
@@ -327,40 +368,7 @@ module internal OpsJoinHash =
                 let size = int64 (ValueCodec.managedRowBytes row) + 32L
 
                 if MemoryBudget.exceeded (budget.Work, used + size) then
-                    Spill.openPartitions budget.Directory stamp 0 Spill.Partitions
-                    >>= fun writer ->
-                        let written =
-                            buckets
-                            |> Array.mapi (fun i rows ->
-                                rows
-                                |> List.rev
-                                |> List.fold (fun acc r -> acc >>= fun () -> writer.Write(i, r)) (ret ()))
-                            |> Array.fold (fun acc step -> acc >>= fun () -> step) (ret ())
-
-                        match written with
-                        | Error e ->
-                            writer.Abandon()
-                            err e
-                        | Ok() ->
-                            match
-                                Spill.fillPartitions writer (hashKeyBytes keys) (fun _ row -> row) 0L (Op.emit row nxt)
-                            with
-                            | Error e ->
-                                writer.Abandon()
-                                err e
-                            | Ok _ ->
-                                match writer.Close() with
-                                | Error e ->
-                                    writer.Abandon()
-                                    err e
-                                | Ok() ->
-                                    writer.Paths
-                                    |> Array.mapi (fun i p ->
-                                        hashRegister
-                                            budget
-                                            spools
-                                            (Spill.RowSpool.Disk([ p ], 0, writer.BytesWritten.[i])))
-                                    |> ret
+                    spillLeftBuckets budget stamp spools keys buckets row nxt
                 else
                     let p = Spill.partitionOfKey 0UL key
                     buckets.[p] <- row :: buckets.[p]

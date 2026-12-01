@@ -298,7 +298,7 @@ Close後の再openを検査する。
 
 ### INV-22: mutable状態は許可されたスロットだけに残す
 
-`Session.fs`・`DatabaseHost.fs`・`Transactions.fs`（`RootRuntime`）に残すmutableは、
+`Session.fs`・`SessionPool.fs`・`DatabaseHost.fs`・`CommitDurability.fs`・`Transactions.fs`（`RootRuntime`）に残すmutableは、
 状態discriminated unionを保持するスロット、`readers`カウンタ、SeqNoの高水位だけに制限する。
 
 - `CommitDurability.SyncState`: `Idle` / `Leading` / `Failed`
@@ -935,7 +935,7 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 `InSet`の`Membership`は`Contains` / `Release`関数を持ち、出現ごとに別インスタンスなので、
 表示や等値では同じ構文のサブクエリを一致させられない。
 
-- `Ast.SubqueryKey.ofStatement`がパース結果から構文キーを作り、`Membership.Id`に入れる。
+- `SubqueryKey.ofStatement`がパース結果から構文キーを作り、`Membership.Id`に入れる。
 - `OpsShared.exprKey`は`InSet`を「左辺 + 否定 + 構文キー」で表す。
   これで`SELECT`と`GROUP BY`に同じ構文で書いたサブクエリが同じ集約スロットに一致し、
   内容の違うサブクエリは別のキーになる。
@@ -1170,7 +1170,7 @@ engineの`NextSeqNo`だけを高水位にすると、次のcommitが書込み済
 
 ### INV-72: 相関EXISTSは計画後のSemi/Anti Joinへ書き換え、意味が保存できる形だけを対象にする
 
-`Plan.Decorrelate.rewrite`は`Logical.Filter`の述語にある相関`EXISTS` / `NOT EXISTS`を
+`Decorrelate.rewrite`は`Logical.Filter`の述語にある相関`EXISTS` / `NOT EXISTS`を
 `Logical.SemiJoin` / `Logical.AntiJoin`（右は`Logical.Derived`）へ置き換える。
 セミは出力が左のみで一致左行を1回ずつ返し、アンチは一致しない左行を返す。
 

@@ -880,6 +880,32 @@ module internal Spill =
             Emit: 'A -> Result<SqlValue array option, DbError>
         }
 
+    /// 畳んだ状態を出力行へ変換する（`None` は行を出さない）。
+    let private emitFoldedStates (ctx: FoldPartitionContext<'A>) (folded: (byte array * 'A) list) =
+        folded
+        |> List.map (fun (_, state) -> ctx.Emit state)
+        |> all
+        |> Result.map (fun emitted -> emitted |> List.choose id |> List.toArray)
+
+    /// 収まらなかったパーティションを再分割し、子の作業項目を作る。
+    let private repartitionChildren
+        (ctx: FoldPartitionContext<'A>)
+        (depth: int)
+        (entries: (byte array * 'A) list)
+        (path: string)
+        =
+        let salt = saltAt depth
+
+        repartitionRun ctx.Budget.Directory (sprintf "%s-d%d" ctx.Stamp (depth + 1)) 0 Partitions salt ctx.KeyOf path
+        |> Result.map (fun subs ->
+            let byPartition =
+                entries |> List.groupBy (fun (k, _) -> partitionOfKey salt k) |> Map.ofList
+
+            subs
+            |> List.mapi (fun i (sub, _) ->
+                let carried = byPartition |> Map.tryFind i |> Option.defaultValue []
+                depth + 1, carried, sub))
+
     /// `groupPartitions` の畳み込み（パーティションを 1本ずつ遅延処理する）。
     /// 全グループをメモリに集めず、畳んだパーティションの出力行を順に返す。
     /// 再分割もここで行う。再帰は `Op.compute` の継続内で 1パーティションずつ進む
@@ -906,40 +932,17 @@ module internal Spill =
                 | Ok(Some folded) ->
                     unlink path
 
-                    match folded |> List.map (fun (_, state) -> ctx.Emit state) |> all with
+                    match emitFoldedStates ctx folded with
                     | Error e ->
                         abandonPaths rest
                         OpStep.OpError e
-                    | Ok emitted ->
-                        let rows = emitted |> List.choose id |> List.toArray
-                        Op.next (Op.append (Op.ofArray rows) (foldPartitionOp ctx rest))
+                    | Ok rows -> Op.next (Op.append (Op.ofArray rows) (foldPartitionOp ctx rest))
                 | Ok None ->
-                    let salt = saltAt depth
-
-                    match
-                        repartitionRun
-                            ctx.Budget.Directory
-                            (sprintf "%s-d%d" ctx.Stamp (depth + 1))
-                            0
-                            Partitions
-                            salt
-                            ctx.KeyOf
-                            path
-                    with
+                    match repartitionChildren ctx depth entries path with
                     | Error e ->
                         abandonPaths rest
                         OpStep.OpError e
-                    | Ok subs ->
-                        let byPartition =
-                            entries |> List.groupBy (fun (k, _) -> partitionOfKey salt k) |> Map.ofList
-
-                        let children =
-                            subs
-                            |> List.mapi (fun i (sub, _) ->
-                                let carried = byPartition |> Map.tryFind i |> Option.defaultValue []
-                                depth + 1, carried, sub)
-
-                        Op.next (foldPartitionOp ctx (children @ rest)))
+                    | Ok children -> Op.next (foldPartitionOp ctx (children @ rest)))
 
     /// 退避した行をキーごとに畳み、結果行の Op を作る。
     /// <remarks>

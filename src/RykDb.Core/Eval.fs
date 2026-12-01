@@ -666,6 +666,24 @@ module internal Eval =
         | Some _ -> firstError
         | None -> Some e
 
+    /// リテラル LIKE パターンの文字列を取り出す（列パターンは対象外）。
+    let private likePatternText =
+        function
+        | Expr.Literal(Literal.String p) -> Some p
+        | Expr.Value(SqlValue.Text p) -> Some p
+        | _ -> None
+
+    /// ESCAPE 式から照合するコードポイントを求める（リテラル以外は計画時に決めない）。
+    let private likeEscapeCode (escape: Expr option) =
+        match escape with
+        | None -> Some Scalar.NoEscape, None
+        | Some(Expr.Literal(Literal.String s))
+        | Some(Expr.Value(SqlValue.Text s)) ->
+            match Scalar.escapeCodePoint s with
+            | Ok cp -> Some cp, None
+            | Error e -> None, Some e
+        | Some _ -> None, None
+
     /// リテラル LIKE パターンを 1つコンパイルして辞書へ加える。
     /// ESCAPE の検証エラーやパターンのコンパイルエラーは、行が 1つも流れなくても
     /// 検出できるよう `FirstError` にも載せる。
@@ -683,24 +701,10 @@ module internal Eval =
         =
         let dict, firstError = acc
 
-        let patternText =
-            match pattern with
-            | Expr.Literal(Literal.String p) -> Some p
-            | Expr.Value(SqlValue.Text p) -> Some p
-            | _ -> None
-
-        match patternText with
+        match likePatternText pattern with
         | None -> acc
         | Some p ->
-            let code, escapeError =
-                match escape with
-                | None -> Some Scalar.NoEscape, None
-                | Some(Expr.Literal(Literal.String s))
-                | Some(Expr.Value(SqlValue.Text s)) ->
-                    match Scalar.escapeCodePoint s with
-                    | Ok cp -> Some cp, None
-                    | Error e -> None, Some e
-                | Some _ -> None, None
+            let code, escapeError = likeEscapeCode escape
 
             let firstError' =
                 match escapeError with

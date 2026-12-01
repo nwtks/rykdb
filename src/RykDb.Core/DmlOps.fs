@@ -591,6 +591,52 @@ module internal DmlOps =
             return! collectUpdateRow resolve where schema assignExprs ctx.Txn.LimitBytes targets [] 0L scan
         }
 
+    /// 収集した更新を transaction へ適用する（行ごとに外部キーを検査する）。
+    let private applyUpdates
+        (ctx: ExecContext)
+        (schema: TableSchema)
+        (accesses: Dml.IndexAccess list)
+        (checks: ChildCheck list)
+        (updates: (SqlValue array * SqlValue array) list)
+        (txn: Transaction)
+        =
+        updates
+        |> foldOk
+            (fun current (oldRow, newRow) ->
+                Dml.updateRowPrepared current schema accesses oldRow newRow
+                >>= fun next ->
+                    ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks newRow
+                    |> Result.map (fun () -> next))
+            txn
+
+    /// UPDATE の代入対象を含む UNIQUE 索引の、文開始時のスロット。
+    let private uniqueSlotsForTargets (ctx: ExecContext) (schema: TableSchema) (targets: int list) =
+        let targetSet = Set.ofList targets
+
+        schema.Indexes
+        |> List.filter (fun idx ->
+            idx.Unique
+            && idx.Columns
+               |> List.exists (fun name ->
+                   match TableSchema.indexOf schema name with
+                   | Some i -> Set.contains i targetSet
+                   | None -> false))
+        |> baseSlotsOf ctx
+
+    /// UPDATE の代入式と WHERE の型を検査する
+    /// （WHERE が修飾済みなら比較型の検査はそこで済んでいる）。
+    let private checkUpdateTypes
+        (targetSchema: Schema)
+        (assignExprs: Expr list)
+        (where: Expr option)
+        (qualifiedWhere: Expr option)
+        =
+        match qualifiedWhere with
+        | Some _ -> ret ()
+        | None ->
+            assignExprs @ Option.toList where
+            |> foldOk (fun () e -> Eval.checkComparableTypes targetSchema e) ()
+
     /// UPDATE。
     /// assignments の右辺は現在行で評価する。
     /// 検索キーは更新前の行の主キー。
@@ -618,75 +664,48 @@ module internal DmlOps =
             |> List.map (fun (name, _) -> TableSchema.requireIndexOf schema name)
             |> all
             >>= fun targets ->
-                let targetSet = Set.ofList targets
-
-                let uniqueSlots =
-                    schema.Indexes
-                    |> List.filter (fun idx ->
-                        idx.Unique
-                        && idx.Columns
-                           |> List.exists (fun name ->
-                               match TableSchema.indexOf schema name with
-                               | Some i -> Set.contains i targetSet
-                               | None -> false))
-                    |> baseSlotsOf ctx
+                let uniqueSlots = uniqueSlotsForTargets ctx schema targets
 
                 result {
                     do! Eval.checkPrepared resolve
-
-                    do!
-                        match qualifiedWhere with
-                        | Some _ -> ret ()
-                        | None ->
-                            assignExprs @ Option.toList where
-                            |> foldOk (fun () e -> Eval.checkComparableTypes targetSchema e) ()
+                    do! checkUpdateTypes targetSchema assignExprs where qualifiedWhere
 
                     let! accesses = Dml.prepareIndexAccess schema
                     let! checks = ForeignKey.prepareChildChecks ctx.Catalog schema
                     let! updates = collectUpdates scan ctx schema resolve assignExprs evalWhere targets
                     do! validateUniqueUpdates ctx schema uniqueSlots targets updates
 
-                    let! txn2 =
-                        updates
-                        |> foldOk
-                            (fun current (oldRow, newRow) ->
-                                Dml.updateRowPrepared current schema accesses oldRow newRow
-                                >>= fun next ->
-                                    ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks newRow
-                                    |> Result.map (fun () -> next))
-                            ctx.Txn
-
+                    let! txn2 = applyUpdates ctx schema accesses checks updates ctx.Txn
                     return txn2, List.length updates
                 }
 
-    /// DELETE で読み直す必要のある列だけを残す列マスクを作る。
-    let private deleteMaskFor
-        (targetSchema: Schema)
-        (schema: TableSchema)
-        (where: Expr option)
-        (checks: ParentDeleteCheck list)
-        =
-        let width = schema.Columns.Length
-        let allColumns = Array.create width true
-        let mask = Array.create width false
-
+    /// 主キー列をマスクへ含める。
+    let private markPrimaryKeyColumns (schema: TableSchema) (mask: bool array) =
         for i in schema.PrimaryKey do
-            if i >= 0 && i < width then
+            if i >= 0 && i < mask.Length then
                 mask.[i] <- true
 
+    /// 索引列をマスクへ含める。
+    let private markIndexColumns (schema: TableSchema) (mask: bool array) =
         for idx in schema.Indexes do
             for name in idx.Columns do
                 match TableSchema.indexOf schema name with
-                | Some i when i >= 0 && i < width -> mask.[i] <- true
+                | Some i when i >= 0 && i < mask.Length -> mask.[i] <- true
                 | _ -> ()
 
+    /// 親削除検査で使う列をマスクへ含める。
+    let private markParentCheckColumns (checks: ParentDeleteCheck list) (mask: bool array) =
         for check in checks do
             for i in check.ParentPositions do
-                if i >= 0 && i < width then
+                if i >= 0 && i < mask.Length then
                     mask.[i] <- true
 
+    /// WHERE の参照列のマスクを作る（サブクエリ・解決不能な列は全列）。
+    let private whereColumnsMask (targetSchema: Schema) (width: int) (where: Expr option) =
+        let allColumns = Array.create width true
+
         match where with
-        | None -> mask
+        | None -> Array.create width false
         | Some w when Expr.hasAnySubquery w -> allColumns
         | Some w ->
             let refs =
@@ -712,11 +731,32 @@ module internal DmlOps =
             if List.exists Option.isNone resolved then
                 allColumns
             else
+                let mask = Array.create width false
+
                 for i in resolved |> List.choose id do
                     if i >= 0 && i < width then
                         mask.[i] <- true
 
                 mask
+
+    /// DELETE で読み直す必要のある列だけを残す列マスクを作る。
+    let private deleteMaskFor
+        (targetSchema: Schema)
+        (schema: TableSchema)
+        (where: Expr option)
+        (checks: ParentDeleteCheck list)
+        =
+        let width = schema.Columns.Length
+        let whereMask = whereColumnsMask targetSchema width where
+
+        if Array.forall id whereMask then
+            whereMask
+        else
+            let mask = Array.copy whereMask
+            markPrimaryKeyColumns schema mask
+            markIndexColumns schema mask
+            markParentCheckColumns checks mask
+            mask
 
     /// DELETE の候補行を集める再帰本体。
     /// 候補を溜め込むメモリを transaction の上限へ計上する

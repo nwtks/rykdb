@@ -5,6 +5,10 @@
 namespace RykDb.Core
 
 module internal OpsJoinShared =
+
+    /// 退避した右を左ブロックごとに流すときの左ブロック行数。
+    let internal SpilledBlockRows = 64
+
     /// 行の末尾に NULL を足した新しい行を作る。
     /// `Array.create` + `Array.append` の 2回の割当を避ける。
     let padWithNulls (row: SqlValue array) (width: int) =

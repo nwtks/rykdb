@@ -198,7 +198,7 @@ FROM/JOIN
 
 ### 3.7c セミ/アンチ結合（EXISTS の decorrelation）
 
-ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Plan.Decorrelate.rewrite`が
+ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Decorrelate.rewrite`が
 `Logical.SemiJoin` / `Logical.AntiJoin`へ置き換える。踏んだ落とし穴：
 
 - ハッシュ表のキーは`byte array`なので`HashIdentity.Structural`で作る。

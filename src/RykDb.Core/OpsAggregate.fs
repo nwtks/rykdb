@@ -199,6 +199,51 @@ module internal OpsAggregate =
                     else
                         DbOk updated
 
+    /// 集約に数える値（`*` は NULL 1 個、NULL は数えない）。
+    let private aggCountedValue (isStar: bool) (value: SqlValue option) =
+        if isStar then
+            Some SqlValue.Null
+        else
+            match value with
+            | Some v when not (SqlValue.isNull v) -> Some v
+            | _ -> None
+
+    /// DISTINCT の Seen を更新し、上限を超えたら退避する。
+    let private aggUpdateSeen
+        (budget: MemoryBudget)
+        (acc: Acc)
+        (distinct: bool)
+        (seenKey: SqlValue option)
+        (value: SqlValue option)
+        =
+        let newSeen, newSeenCount =
+            if distinct then
+                match seenKey, value with
+                | Some k, Some original when not (SqlValue.isNull original) ->
+                    let added = not (Map.containsKey k acc.Seen)
+
+                    Map.add k original acc.Seen, (if added then acc.SeenCount + 1 else acc.SeenCount)
+                | _ -> acc.Seen, acc.SeenCount
+            else
+                acc.Seen, acc.SeenCount
+
+        let seenLimit =
+            if budget.Work < 0L then
+                System.Int64.MaxValue
+            else
+                max 64L (budget.Work / 32L)
+
+        let updated =
+            { acc with
+                Seen = newSeen
+                SeenCount = newSeenCount
+            }
+
+        if distinct && int64 newSeenCount > seenLimit then
+            aggSpillSeen budget updated
+        else
+            DbOk updated
+
     /// 集約 1項目のアキュムレータ更新（DISTINCT 判定と退避を含む）。
     let private aggAddAcc (budget: MemoryBudget) (acc: Acc) (value: SqlValue option) (isStar: bool) (distinct: bool) =
         let seenKey =
@@ -207,55 +252,15 @@ module internal OpsAggregate =
             | _ -> None
 
         let alreadySeen =
-            distinct && seenKey |> Option.exists (fun k -> Map.containsKey k acc.Seen)
+            distinct && (seenKey |> Option.exists (fun k -> Map.containsKey k acc.Seen))
 
         if alreadySeen then
             DbOk acc
         else
-            let counted =
-                if isStar then
-                    Some SqlValue.Null
-                else
-                    match value with
-                    | Some v when not (SqlValue.isNull v) -> Some v
-                    | _ -> None
-
-            let newSeen, newSeenCount =
-                if distinct then
-                    match seenKey, value with
-                    | Some k, Some original when not (SqlValue.isNull original) ->
-                        let added = not (Map.containsKey k acc.Seen)
-
-                        Map.add k original acc.Seen, (if added then acc.SeenCount + 1 else acc.SeenCount)
-                    | _ -> acc.Seen, acc.SeenCount
-                else
-                    acc.Seen, acc.SeenCount
-
-            let withSeen =
-                let seenLimit =
-                    if budget.Work < 0L then
-                        System.Int64.MaxValue
-                    else
-                        max 64L (budget.Work / 32L)
-
-                if distinct && int64 newSeenCount > seenLimit then
-                    aggSpillSeen
-                        budget
-                        { acc with
-                            Seen = newSeen
-                            SeenCount = newSeenCount
-                        }
-                else
-                    DbOk
-                        { acc with
-                            Seen = newSeen
-                            SeenCount = newSeenCount
-                        }
-
-            match withSeen with
+            match aggUpdateSeen budget acc distinct seenKey value with
             | DbErr e -> DbErr e
             | DbOk a ->
-                match counted with
+                match aggCountedValue isStar value with
                 | None -> DbOk a
                 | Some v ->
                     let bump = { a with Count = a.Count + 1L }
@@ -540,28 +545,31 @@ module internal OpsAggregate =
                             ExtSort.sortRows ctx.Budget () (fun () _ -> DbOk()) aggCompareFirst rows
                             |> Result.map (Op.map (fun f -> DbOk(Array.sub f 1 (f.Length - 1))))
 
+    /// 全バケットを確定し、グループ出力の Op を作る。
+    let private aggFinish (ctx: AggContext) (order: SqlValue array list) =
+        ctx.Buckets
+        |> Seq.map (fun kv -> kv.Key, kv.Value)
+        |> List.ofSeq
+        |> List.map (fun (k, bucket) ->
+            bucket
+            |> List.map (aggFinalizeAcc ctx.Budget >> DbResult.toResult)
+            |> all
+            |> Result.map (fun final -> k, final))
+        |> all
+        >>= fun finalized ->
+            finalized |> List.iter (fun (k, bucket) -> ctx.Buckets.[k] <- bucket)
+
+            if List.isEmpty order && List.isEmpty ctx.GroupBy then
+                ret (Op.ofArray [| aggEmptyResult ctx.Aggs |])
+            else
+                ret (aggEmitGroups ctx.OutputKeys ctx.Buckets (List.rev order))
+
     /// 入力行をグループ表へ畳み込む（末尾再帰）。上限超過時は退避する。
     [<TailCall>]
     let rec private aggConsume (ctx: AggContext) (order: SqlValue array list) (used: int64) (seq: int64) (cur: Op) =
         match Op.next cur with
         | OpStep.OpError e -> err e
-        | OpStep.OpDone ->
-            ctx.Buckets
-            |> Seq.map (fun kv -> kv.Key, kv.Value)
-            |> List.ofSeq
-            |> List.map (fun (k, bucket) ->
-                bucket
-                |> List.map (aggFinalizeAcc ctx.Budget >> DbResult.toResult)
-                |> all
-                |> Result.map (fun final -> k, final))
-            |> all
-            >>= fun finalized ->
-                finalized |> List.iter (fun (k, bucket) -> ctx.Buckets.[k] <- bucket)
-
-                if List.isEmpty order && List.isEmpty ctx.GroupBy then
-                    ret (Op.ofArray [| aggEmptyResult ctx.Aggs |])
-                else
-                    ret (aggEmitGroups ctx.OutputKeys ctx.Buckets (List.rev order))
+        | OpStep.OpDone -> aggFinish ctx order
         | OpStep.OpRow(row, nxt) ->
             match aggKeyOfRow ctx.Resolve ctx.GroupBy row with
             | DbErr e -> err e
@@ -596,21 +604,12 @@ module internal OpsAggregate =
                             ctx.FirstSeen.[key] <- seq
                             aggConsume ctx (key :: order) (used + size) (seq + 1L) nxt
 
-    /// GROUP BY + 集約。
-    /// groupBy が空でも集約があれば 1グループだけ出す
-    /// （`SELECT COUNT(*) FROM 空のテーブル` が 1行を返す SQL の挙動）。
-    /// <remarks>
-    /// 入力行は**抱え込まない**。
-    /// メモリは「グループ数 × アキュムレータ」に比例し、行数には比例しない。
-    /// グループ数が上限を超えたら以降の行をグループキーでパーティションへ退避し、
-    /// パーティションごとに畳み込んでから最初の出現順に並べ直す（`CapacityError` にせず完走する）。
-    /// </remarks>
-    let aggregate
+    /// 集約の作業領域（辞書・正規化・見積り）を作る。
+    let private aggContextOf
         (budget: MemoryBudget)
         (schema: Schema)
         (groupBy: Expr list)
         (aggs: (AggFunc * bool * bool * Expr) list)
-        (src: Op)
         =
         let resolve =
             Eval.prepare schema (groupBy @ (aggs |> List.map (fun (_, _, _, e) -> e)))
@@ -633,19 +632,36 @@ module internal OpsAggregate =
                 HashIdentity.Structural: System.Collections.Generic.IEqualityComparer<SqlValue array>
             )
 
-        let ctx =
-            {
-                Budget = budget
-                Resolve = resolve
-                GroupBy = groupBy
-                Aggs = aggs
-                NormalizeKey = normalizeKey
-                SeenBytes = seenBytes
-                Buckets = buckets
-                OutputKeys = outputKeys
-                FirstSeen = firstSeen
-            }
+        {
+            Budget = budget
+            Resolve = resolve
+            GroupBy = groupBy
+            Aggs = aggs
+            NormalizeKey = normalizeKey
+            SeenBytes = seenBytes
+            Buckets = buckets
+            OutputKeys = outputKeys
+            FirstSeen = firstSeen
+        }
 
-        match Eval.checkPrepared resolve with
+    /// GROUP BY + 集約。
+    /// groupBy が空でも集約があれば 1グループだけ出す
+    /// （`SELECT COUNT(*) FROM 空のテーブル` が 1行を返す SQL の挙動）。
+    /// <remarks>
+    /// 入力行は**抱え込まない**。
+    /// メモリは「グループ数 × アキュムレータ」に比例し、行数には比例しない。
+    /// グループ数が上限を超えたら以降の行をグループキーでパーティションへ退避し、
+    /// パーティションごとに畳み込んでから最初の出現順に並べ直す（`CapacityError` にせず完走する）。
+    /// </remarks>
+    let aggregate
+        (budget: MemoryBudget)
+        (schema: Schema)
+        (groupBy: Expr list)
+        (aggs: (AggFunc * bool * bool * Expr) list)
+        (src: Op)
+        =
+        let ctx = aggContextOf budget schema groupBy aggs
+
+        match Eval.checkPrepared ctx.Resolve with
         | Error e -> err e
         | Ok() -> aggConsume ctx [] 0L 0L src

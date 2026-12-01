@@ -598,6 +598,16 @@ module internal SstableReader =
         Cursor.createSlice data valuePos valueLen
         >>= SstEntry.decodeMaskedValueAt mask keepsNothing valueLen
 
+    /// ブロック内の 1 エントリのヘッダを読み、キーと値の位置・長さを返す。
+    let private readLookupEntry (data: byte array) (payloadLen: int) (prev: byte array) (pos: int) =
+        readLookupHeader data payloadLen prev pos
+        >>= fun struct (sharedLength, tailLength, keyStart, valueLength) ->
+            let valuePos = keyStart + tailLength
+            let entryKey = Array.zeroCreate<byte>(sharedLength + tailLength)
+            Array.blit prev 0 entryKey 0 sharedLength
+            Array.blit data keyStart entryKey sharedLength tailLength
+            ret (entryKey, valuePos, valueLength)
+
     /// ブロック内を先頭から走査してキーを探す。
     [<TailCall>]
     let rec private scanLookupBlock
@@ -617,14 +627,9 @@ module internal SstableReader =
             else
                 ret None
         else
-            match readLookupHeader data payloadLen prev pos with
+            match readLookupEntry data payloadLen prev pos with
             | Error e -> err e
-            | Ok(struct (sharedLength, tailLength, keyStart, valueLength)) ->
-                let valuePos = keyStart + tailLength
-                let entryKey = Array.zeroCreate<byte>(sharedLength + tailLength)
-                Array.blit prev 0 entryKey 0 sharedLength
-                Array.blit data keyStart entryKey sharedLength tailLength
-
+            | Ok(entryKey, valuePos, valueLength) ->
                 if Bytes.compare prev entryKey > 0 then
                     err (DbError.corruption "Sstable: ブロック内のキーが昇順ではありません")
                 else

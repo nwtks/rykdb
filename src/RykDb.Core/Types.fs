@@ -872,35 +872,3 @@ module internal SqlValue =
             match v with
             | SqlValue.Text s -> castText target v s
             | _ -> coerce target v
-
-/// 復号済みの行。
-/// `SqlValue.Unloaded` を含まないことが構築時に保証される。
-/// <remarks>
-/// ケースは非公開で、構築は `LoadedRow.create` だけ。
-/// 結果の境界はこの型を経由するので、復号していない行が公開 API へ漏れる経路は型で塞がれている。
-/// `toArray` の配列は内部で共有する（書き換えないこと）。
-/// </remarks>
-[<Struct>]
-type LoadedRow =
-    private
-    | LoadedRow of SqlValue array
-
-    /// 列数。
-    member this.Length =
-        match this with
-        | LoadedRow row -> row.Length
-
-    /// 列の値。
-    member this.Item
-        with get index =
-            match this with
-            | LoadedRow row -> row.[index]
-
-[<RequireQualifiedAccess>]
-module LoadedRow =
-    /// 復号済みであることを検査して行を作る。
-    /// `SqlValue.Unloaded` が混ざっていれば `InternalError`。
-    let internal create = SqlValue.ensureLoaded >> Result.map LoadedRow
-
-    /// 内部配列を取り出す（コピーしない）。
-    let toArray (LoadedRow row) = row

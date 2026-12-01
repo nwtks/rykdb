@@ -189,6 +189,32 @@ module internal Wal =
                 writeAll fs (written + header.Length + payload.Length) rest
             | Error e -> err e
 
+    /// 記録済みサイズに合わせてファイル末尾を整える（書きかけの末尾は切り捨てる）。
+    let private alignWalLength (fs: System.IO.FileStream) (expected: int64) =
+        if fs.Length < expected then
+            err (DbError.corruption "Wal: 記録よりファイルが短くなっています")
+        else
+            if fs.Length > expected then
+                fs.SetLength expected
+                fs.Flush true
+
+            ret ()
+
+    /// ファイル先頭のヘッダーを用意し、追記で読み飛ばすヘッダー長を返す。
+    let private ensureWalHeader (fs: System.IO.FileStream) (expected: int64) =
+        if expected = 0L then
+            let bytes = header ()
+            fs.Seek(0L, System.IO.SeekOrigin.Begin) |> ignore
+            fs.Write(bytes, 0, bytes.Length)
+            Ok bytes.Length
+        else
+            detectFormat fs
+            >>= fun complete ->
+                if complete then
+                    Ok 0
+                else
+                    err (DbError.corruption "Wal: ファイルヘッダーが不完全です")
+
     /// 追記本体。
     /// フレーム単位で書き、書きかけの末尾は切り捨ててから追記する。
     let private appendCore (sync: bool) (dir: string) (records: WalRecord list) (state: WalState) =
@@ -206,28 +232,10 @@ module internal Wal =
 
                 let expected = int64 state.Size
 
-                if fs.Length < expected then
-                    err (DbError.corruption "Wal: 記録よりファイルが短くなっています")
-                else
-                    if fs.Length > expected then
-                        fs.SetLength expected
-                        fs.Flush true
-
-                    let headerBytes =
-                        if expected = 0L then
-                            let header = header ()
-                            fs.Seek(0L, System.IO.SeekOrigin.Begin) |> ignore
-                            fs.Write(header, 0, header.Length)
-                            Ok header.Length
-                        else
-                            detectFormat fs
-                            >>= fun complete ->
-                                if complete then
-                                    Ok 0
-                                else
-                                    err (DbError.corruption "Wal: ファイルヘッダーが不完全です")
-
-                    match headerBytes with
+                match alignWalLength fs expected with
+                | Error e -> err e
+                | Ok() ->
+                    match ensureWalHeader fs expected with
                     | Error e -> err e
                     | Ok headerBytes ->
                         let startPosition = if expected = 0L then int64 headerBytes else expected

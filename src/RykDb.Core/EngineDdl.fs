@@ -1,422 +1,17 @@
 // ===========================================================================
-// EngineDdl — テーブル・索引の DDL。
+// EngineDdl — ALTER TABLE / ALTER INDEX。
 // ===========================================================================
 
 namespace RykDb.Core
 
+open EngineDdlShared
+
 module internal EngineDdl =
-    /// 既定値の式に、カタログへ保存できない非有限の REAL が含まれるか。
-    /// 既定式は表示文字列で保存するため、`Infinity` / `NaN` へ表示される値は
-    /// 再オープン後に式として読み戻せない（`CAST('NaN' AS REAL)` のような式は保存できる）。
-    let private hasNonFiniteRealDefault (col: ColumnDefinition) =
-        match col.Constraint.Default with
-        | None -> false
-        | Some d ->
-            Expr.fold
-                (fun found node ->
-                    found
-                    || match node with
-                       | Expr.Literal(Literal.Real f) -> not (System.Double.IsFinite f)
-                       | Expr.Value(SqlValue.Real f) -> not (System.Double.IsFinite f)
-                       | _ -> false)
-                false
-                d
-
-    /// カタログへ保存できない（または再パースで意味が変わる）ノードを含むか。
-    let private hasNonPersistableDefaultNode (d: Expr) =
-        Expr.fold
-            (fun found node ->
-                found
-                || match node with
-                   | Expr.Subquery _
-                   | Expr.Exists _
-                   | Expr.InSubquery _
-                   | Expr.CorrelatedSubquery _
-                   | Expr.InSet(_, _, _)
-                   | Expr.Value _ -> true
-                   | _ -> false)
-            false
-            d
-
-    /// 既定値が永続化できることを確かめる。
-    let private validateDefaultPersistable (col: ColumnDefinition) =
-        match col.Constraint.Default with
-        | None -> ret ()
-        | Some d ->
-            if hasNonFiniteRealDefault col then
-                sprintf "列 %s の DEFAULT に非有限の REAL は指定できません" col.Name
-                |> DbError.constraintViolation
-                |> err
-            elif hasNonPersistableDefaultNode d then
-                sprintf "列 %s の DEFAULT にサブクエリや実行時の値は指定できません" col.Name
-                |> DbError.constraintViolation
-                |> err
-            else
-                let text = Expr.toPersistentString d
-
-                match Parser.parseExpression text with
-                | Error e ->
-                    sprintf "列 %s の DEFAULT を保存できません: %s" col.Name e.Message
-                    |> DbError.constraintViolation
-                    |> err
-                | Ok reparsed ->
-                    if Expr.toPersistentString reparsed = text then
-                        ret ()
-                    else
-                        sprintf "列 %s の DEFAULT を保存できません（式が往復しません）" col.Name
-                        |> DbError.constraintViolation
-                        |> err
-
-    /// 既定値を評価し、列型へ変換でき、NOT NULL を満たすことを確かめる。
-    /// 評価結果は保存せず、実際の値は INSERT / ALTER の行埋めで再評価する。
-    let private validateDefaultValue (col: ColumnDefinition) =
-        match col.Constraint.Default with
-        | None -> ret ()
-        | Some d ->
-            result {
-                let! value = Eval.eval Schema.Empty [||] d
-                let! coerced = SqlValue.coerce col.DataType value
-
-                do!
-                    if col.Constraint.NotNull && SqlValue.isNull coerced then
-                        err (DbError.constraintViolation (sprintf "NOT NULL 列 %s の DEFAULT が NULL です" col.Name))
-                    else
-                        ret ()
-
-                return ()
-            }
-
-    /// 既定値の保存形と評価結果を検証する。
-    let private validateColumnDefault (col: ColumnDefinition) =
-        validateDefaultPersistable col >>= fun () -> validateDefaultValue col
-
-    /// ALTER の行書き換えが 1 transaction の上限を超える見込みか。
-    /// 統計（ANALYZE）があるときだけ判定する。
-    let private alterEstimateExceedsLimit =
-        function
-        | Some s when s.RowCount > 0L && s.RowBytes > 0.0 ->
-            float s.RowCount * s.RowBytes >= float Transaction.DefaultLimitBytes
-        | _ -> false
-
-    /// 物理 keyspace 名が既に使われているか（RENAME で論理名から切り離されたものも含む）。
-    let private storageInUse (catalog: Catalog) (space: string) =
-        catalog.Tables |> List.exists (fun t -> Catalog.tableStorage t = space)
-        || catalog.Indexes |> List.exists (fun i -> Catalog.indexStorage i = space)
-
-    /// 使われていない物理 keyspace 名を割り当てる。
-    /// RENAME で旧名を空けたあと、同じ論理名を作り直すと派生名が衝突するため、`#2` 以降を付ける。
-    let private uniqueStorage (baseName: string) (catalog: Catalog) =
-        if not (storageInUse catalog baseName) then
-            baseName
-        else
-            Seq.initInfinite (fun i -> sprintf "%s#%d" baseName (i + 2))
-            |> Seq.find (fun space -> not (storageInUse catalog space))
-
-    /// ALTER の上限超過メッセージ。
-    let private alterCapacityError (tableName: string) =
-        sprintf
-            "ALTER TABLE は全行を 1 つの transaction で書き換えます。テーブル %s は上限（%d MiB）を超える見込みです（ANALYZE の統計による見積り）"
-            tableName
-            (Transaction.DefaultLimitBytes / (1024L * 1024L))
-        |> DbError.capacity
-
-    /// CREATE TABLE 本体（排他は呼び出し側で取る）。
-    let private createTableCore (c: CreateTable) (state: ExecState) =
-        let existing = Catalog.findTable c.Name state.Catalog
-
-        match existing, c.IfNotExists with
-        | Some _, true -> ret state
-        | Some _, false -> err (sprintf "テーブル %s は既に存在します" c.Name |> DbError.alreadyExists)
-        | None, _ ->
-            result {
-                do! Keyspace.validateName "テーブル" c.Name
-                let! schema = TableSchema.ofCreateTable c
-                do! schema.Columns |> List.map validateColumnDefault |> all |> Result.map ignore
-                let! foreignKeys = ForeignKey.resolveCreatedTable state.Catalog schema c
-
-                let implicitUniqueCols =
-                    (schema.Columns
-                     |> List.filter (fun col -> col.Constraint.Unique)
-                     |> List.map (fun col -> [ col.Name ]))
-                    @ (c.Constraints
-                       |> List.choose (fun tc ->
-                           match tc with
-                           | TableConstraint.UniqueColumns cols -> Some cols
-                           | _ -> None))
-
-                let tableStorage = uniqueStorage (Keyspace.table c.Name) state.Catalog
-
-                let implicitIndexes =
-                    implicitUniqueCols
-                    |> List.mapi (fun i cols ->
-                        let indexName = Catalog.implicitIndexName c.Name i
-
-                        {
-                            IndexName = indexName
-                            TableName = c.Name
-                            Columns = cols
-                            Unique = true
-                            StorageName = Some(uniqueStorage (Keyspace.index indexName) state.Catalog)
-                        })
-
-                let tableDefn =
-                    { Catalog.toDefinitionWithForeignKeys schema foreignKeys with
-                        StorageName = Some tableStorage
-                    }
-
-                let catalog1 = Catalog.addTable tableDefn state.Catalog
-
-                let catalog2 =
-                    implicitIndexes |> List.fold (fun cat idx -> Catalog.addIndex idx cat) catalog1
-
-                let spaces =
-                    tableStorage
-                    :: (implicitIndexes |> List.map (fun idx -> Catalog.indexStorage idx))
-
-                let! cleaned =
-                    spaces |> foldOk (fun st sp -> ExecState.clearSpaceChunksResult sp st) state
-
-                return! ExecState.saved catalog2 cleaned
-            }
-
-    /// CREATE TABLE。
-    /// カタログ更新と後始末を排他で行う。
-    /// 既存の `IF NOT EXISTS` は何もしないので、排他を取る前に返す。
-    let createTable (c: CreateTable) (state: ExecState) =
-        match Catalog.findTable c.Name state.Catalog with
-        | Some _ when c.IfNotExists -> ret state
-        | _ -> createTableCore c |> ExecState.exclusiveDdl state
-
-    /// DROP TABLE。
-    /// 手順:
-    ///   1. 先にカタログから定義を外してテーブルを見えなくする
-    ///   2. テーブルと全索引 keyspace の全エントリをチャンク単位で tombstone 消去する
-    /// 後始末が中断しても、次回の CREATE TABLE が同名 keyspace を空にしてから作る。
-    let private dropTableCore (name: string) (ifExists: bool) (state: ExecState) =
-        match Catalog.findTable name state.Catalog with
-        | None ->
-            if ifExists then
-                ret state
-            else
-                err (sprintf "テーブル %s が存在しません" name |> DbError.notFound)
-        | Some defn ->
-            result {
-                let! () =
-                    match
-                        state.Catalog.Tables
-                        |> List.filter (fun t -> not (Catalog.eqName t.Name defn.Name))
-                        |> List.tryFind (fun t ->
-                            t.ForeignKeys |> List.exists (fun fk -> Catalog.eqName fk.ParentTable defn.Name))
-                    with
-                    | Some child ->
-                        sprintf "テーブル %s は %s の外部キーから参照されているため削除できません" defn.Name child.Name
-                        |> DbError.constraintViolation
-                        |> err
-                    | None -> ret ()
-
-                let! schema = Catalog.toSchema defn
-
-                let withIndexes =
-                    { schema with
-                        Indexes = Catalog.indexSchemasOf schema.Name state.Catalog
-                    }
-
-                let spaces =
-                    Catalog.tableStorage defn
-                    :: (withIndexes.Indexes |> List.map (fun index -> index.Storage))
-
-                let! () = DropCleanup.add state.Store.Root spaces
-                let! next = ExecState.saved (Catalog.removeTable name state.Catalog) state
-
-                match spaces |> foldOk (fun st sp -> ExecState.clearSpaceChunksResult sp st) next with
-                | Ok cleaned ->
-                    DropCleanup.remove state.Store.Root spaces |> ignore
-                    return cleaned
-                | Error _ -> return next
-            }
-
-    /// DROP TABLE
-    /// （後始末をジャーナルに書いてからカタログを削除する）。
-    /// `IF EXISTS` で対象が無ければ排他を取る前に返す。
-    let dropTable (name: string) (ifExists: bool) (state: ExecState) =
-        match Catalog.findTable name state.Catalog with
-        | None when ifExists -> ret state
-        | _ -> dropTableCore name ifExists |> ExecState.exclusiveDdl state
-
-    /// 索引キーの重複を走査して検査する。
-    [<TailCall>]
-    let rec private checkUniqueEntries (idx: IndexSchema) (previous: byte array option) (scan: SstScan) =
-        match SstScan.next scan with
-        | Ok None -> ret ()
-        | Ok(Some(e, rest)) ->
-            match OrderPreserving.readValues idx.Columns.Length (Cursor.create e.Key) with
-            | Ok(values, _) ->
-                if values |> Array.exists SqlValue.isNull then
-                    checkUniqueEntries idx previous rest
-                else
-                    match KeyBuilder.ofValues values with
-                    | Ok prefix ->
-                        match previous with
-                        | Some before when Bytes.compare before prefix = 0 ->
-                            err (DbError.constraintViolation (sprintf "UNIQUE 制約に違反: %s" idx.Name))
-                        | _ -> checkUniqueEntries idx (Some prefix) rest
-                    | Error e -> err e
-            | Error e -> err e
-        | Error e -> err e
-
-    /// 索引 keyspace の UNIQUE 制約を検査する。
-    let private checkUniqueIndex (idx: IndexSchema) (store: RowStore) =
-        RowStore.scanKeys idx.Storage [||] 0 store
-        >>= SstScan.withScan (checkUniqueEntries idx None)
-
-    /// 後始末の失敗を無視して keyspace を空にする。
-    let private clearSpaceIgnoringError (state: ExecState) (space: string) =
-        match ExecState.clearSpaceChunksResult space state with
-        | Ok next -> next
-        | Error _ -> state
-
-    /// 索引 keyspace に全行の索引エントリを書き込む。
-    let private backfillIndex (tableName: string) (idx: IndexSchema) (state: ExecState) =
-        match Catalog.findTable tableName state.Catalog with
-        | None -> ret state
-        | Some defn ->
-            result {
-                let! schema = Catalog.toSchema defn
-
-                let withIndex =
-                    { schema with
-                        Indexes = idx :: schema.Indexes
-                    }
-
-                let space = idx.Storage
-                let! cleared = ExecState.clearSpaceChunksResult space state
-
-                let! indexPositions =
-                    idx.Columns |> List.map (TableSchema.requireIndexOf schema) |> all
-
-                let needed = Set.ofList (indexPositions @ schema.PrimaryKey)
-                let mask = Array.init schema.Columns.Length (fun i -> Set.contains i needed)
-                let! rows = Dml.scanByPrimaryKeyMasked cleared.Store withIndex 0 mask None
-
-                let! filled =
-                    ExecState.applyOpChunks
-                        (fun txn row ->
-                            RowKey.indexKey withIndex idx row
-                            |> Result.map (fun key -> Transaction.put space key Array.empty txn))
-                        rows
-                        cleared
-
-                if idx.Unique then
-                    match checkUniqueIndex idx filled.Store with
-                    | Ok() -> return filled
-                    | Error e ->
-                        clearSpaceIgnoringError filled space |> ignore
-                        return! err e
-                else
-                    return filled
-            }
-
-    /// CREATE INDEX 本体（排他は呼び出し側で取る）。
-    let private createIndexCore (ci: CreateIndex) (state: ExecState) =
-        match Catalog.findTable ci.Table state.Catalog with
-        | None -> err (sprintf "テーブル %s が存在しません" ci.Table |> DbError.notFound)
-        | Some tableDef ->
-            result {
-                do! Keyspace.validateName "索引" ci.Name
-
-                do!
-                    if Catalog.isReservedIndexName ci.Name then
-                        err (DbError.name (sprintf "索引名 %s は予約されています" ci.Name))
-                    else
-                        ret ()
-
-                let! () =
-                    match Catalog.findIndex ci.Name state.Catalog with
-                    | Some _ -> err (sprintf "索引 %s は既に存在します" ci.Name |> DbError.alreadyExists)
-                    | None -> ret ()
-
-                do!
-                    if List.isEmpty ci.Columns then
-                        err (DbError.constraintViolation (sprintf "索引 %s の列が空です" ci.Name))
-                    else
-                        ret ()
-
-                let! () =
-                    match SqlName.duplicate ci.Columns with
-                    | Some name -> err (DbError.name (sprintf "索引 %s の列 %s が重複しています" ci.Name name))
-                    | None -> ret ()
-
-                let missing =
-                    ci.Columns
-                    |> List.filter (fun n -> tableDef.Columns |> List.exists (fun c -> Catalog.eqName n c.Name) |> not)
-
-                do!
-                    if not (List.isEmpty missing) then
-                        err (
-                            sprintf "テーブル %s に列 %s がありません" ci.Table (System.String.Join(", ", missing))
-                            |> DbError.notFound
-                        )
-                    else
-                        ret ()
-
-                let defn =
-                    {
-                        IndexName = ci.Name
-                        TableName = ci.Table
-                        Columns = ci.Columns
-                        Unique = ci.Unique
-                        StorageName = Some(uniqueStorage (Keyspace.index ci.Name) state.Catalog)
-                    }
-
-                let idxSchema = Catalog.toIndexSchema defn
-                let next = Catalog.addIndex defn state.Catalog
-                let space = Catalog.indexStorage defn
-                let! () = DropCleanup.add state.Store.Root [ space ]
-                let! filled = backfillIndex ci.Table idxSchema state
-                let! saved = ExecState.saved next filled
-                DropCleanup.remove state.Store.Root [ space ] |> ignore
-                return saved
-            }
-
-    /// CREATE INDEX
-    /// （索引 keyspace を空にしてから backfill する）。
-    let createIndex (ci: CreateIndex) (state: ExecState) =
-        match Catalog.findIndex ci.Name state.Catalog with
-        | Some _ when ci.IfNotExists -> ret state
-        | _ -> createIndexCore ci |> ExecState.exclusiveDdl state
-
-    /// DROP INDEX。
-    /// 先にカタログから定義を外して索引を見えなくし、
-    /// その後で索引 keyspace をチャンク単位で tombstone 消去する。
-    /// 後始末が中断しても、次回の CREATE INDEX が同名 keyspace を空にしてから作る。
-    let private dropIndexCore (name: string) (ifExists: bool) (state: ExecState) =
-        match Catalog.findIndex name state.Catalog with
-        | None ->
-            if ifExists then
-                ret state
-            else
-                err (sprintf "索引 %s が存在しません" name |> DbError.notFound)
-        | Some defn when Catalog.isReservedIndexName defn.IndexName ->
-            err (DbError.constraintViolation (sprintf "索引 %s は UNIQUE 制約用のため DROP できません" defn.IndexName))
-        | Some defn ->
-            result {
-                let space = Catalog.indexStorage defn
-                let! () = DropCleanup.add state.Store.Root [ space ]
-                let! next = ExecState.saved (Catalog.removeIndex name state.Catalog) state
-
-                match ExecState.clearSpaceChunksResult space next with
-                | Ok cleaned ->
-                    DropCleanup.remove state.Store.Root [ space ] |> ignore
-                    return cleaned
-                | Error _ -> return next
-            }
-
-    /// DROP INDEX。
-    /// `IF EXISTS` で対象が無ければ排他を取る前に返す。
-    let dropIndex (name: string) (ifExists: bool) (state: ExecState) =
-        match Catalog.findIndex name state.Catalog with
-        | None when ifExists -> ret state
-        | _ -> dropIndexCore name ifExists |> ExecState.exclusiveDdl state
+    // CREATE / DROP は EngineDdlTable / EngineDdlIndex に分離済み（公開面は維持）。
+    let createTable = EngineDdlTable.createTable
+    let dropTable = EngineDdlTable.dropTable
+    let createIndex = EngineDdlIndex.createIndex
+    let dropIndex = EngineDdlIndex.dropIndex
 
     /// 列を追加するときの既存行の値。
     /// DEFAULT を評価して列の型へ強制する（無ければ NULL）。
@@ -773,6 +368,37 @@ module internal EngineDdl =
                 Some { t with ForeignKeys = renamed })
 
     /// 列名を変更し、主キー・外部キー・索引定義を追随させる。
+    /// 列名の変更に合わせて定義と索引を書き換える。
+    let private renamedColumnParts
+        (state: ExecState)
+        (defn: TableDefinition)
+        (schema: TableSchema)
+        (pos: int)
+        (oldName: string)
+        (newName: string)
+        =
+        let rename = renameColumn oldName newName
+        let renameLocal = renameForeignKeyLocal defn.Name rename
+
+        let nextDefn =
+            { defn with
+                Columns =
+                    schema.Columns
+                    |> List.mapi (fun i c -> if i = pos then { c with Name = newName } else c)
+                PrimaryKeyColumns = defn.PrimaryKeyColumns |> List.map rename
+                ForeignKeys = defn.ForeignKeys |> List.map renameLocal
+            }
+
+        let nextIndexes =
+            Catalog.indexesOf defn.Name state.Catalog
+            |> List.map (fun idx ->
+                { idx with
+                    Columns = idx.Columns |> List.map rename
+                })
+
+        nextDefn, nextIndexes
+
+    /// 列名を変更する（行は書き換えない）。
     let private alterRenameColumn
         (state: ExecState)
         (defn: TableDefinition)
@@ -793,25 +419,10 @@ module internal EngineDdl =
                 else
                     ret ()
 
-            let rename = renameColumn oldName newName
-            let renameLocal = renameForeignKeyLocal defn.Name rename
-            let referencing = renameReferencingTables state.Catalog defn.Name rename
+            let nextDefn, nextIndexes = renamedColumnParts state defn schema pos oldName newName
 
-            let nextDefn =
-                { defn with
-                    Columns =
-                        schema.Columns
-                        |> List.mapi (fun i c -> if i = pos then { c with Name = newName } else c)
-                    PrimaryKeyColumns = defn.PrimaryKeyColumns |> List.map rename
-                    ForeignKeys = defn.ForeignKeys |> List.map renameLocal
-                }
-
-            let nextIndexes =
-                Catalog.indexesOf defn.Name state.Catalog
-                |> List.map (fun idx ->
-                    { idx with
-                        Columns = idx.Columns |> List.map rename
-                    })
+            let referencing =
+                renameReferencingTables state.Catalog defn.Name (renameColumn oldName newName)
 
             let nextCatalog =
                 referencing
@@ -955,6 +566,76 @@ module internal EngineDdl =
             | true, n -> Some n
             | _ -> None
 
+    /// テーブル名の変更に合わせて定義を書き換える（自己参照 FK と物理名を含む）。
+    let private renamedTableDefinition (oldName: string) (newName: string) (storage: string) (defn: TableDefinition) =
+        { defn with
+            Name = newName
+            StorageName = Some storage
+            ForeignKeys =
+                defn.ForeignKeys
+                |> List.map (fun fk ->
+                    if Catalog.eqName fk.ParentTable oldName then
+                        { fk with ParentTable = newName }
+                    else
+                        fk)
+        }
+
+    /// テーブル名の変更に合わせて索引名を書き換える（暗黙 UNIQUE 索引は連番を振り直す）。
+    let private renamedIndexes (oldName: string) (newName: string) (state: ExecState) =
+        Catalog.indexesOf oldName state.Catalog
+        |> List.map (fun idx ->
+            let renamed =
+                if Catalog.isReservedIndexName idx.IndexName then
+                    match implicitOrdinal idx.IndexName with
+                    | Some ordinal -> Catalog.implicitIndexName newName ordinal
+                    | None -> idx.IndexName
+                else
+                    idx.IndexName
+
+            { idx with
+                IndexName = renamed
+                TableName = newName
+                StorageName = Some(Catalog.indexStorage idx)
+            })
+
+    /// 改名したテーブルを参照している他のテーブルの FK 定義を書き換える。
+    let private renamedReferencingTables (oldName: string) (newName: string) (state: ExecState) =
+        state.Catalog.Tables
+        |> List.filter (fun t -> not (Catalog.eqName t.Name oldName))
+        |> List.choose (fun t ->
+            let fks =
+                t.ForeignKeys
+                |> List.map (fun fk ->
+                    if Catalog.eqName fk.ParentTable oldName then
+                        { fk with ParentTable = newName }
+                    else
+                        fk)
+
+            if fks = t.ForeignKeys then
+                None
+            else
+                Some { t with ForeignKeys = fks })
+
+    /// 改名に合わせてカタログを組み直す（定義・索引・参照 FK・統計）。
+    let private catalogAfterRename
+        (oldName: string)
+        (newName: string)
+        (state: ExecState)
+        (nextDefn: TableDefinition)
+        (nextIndexes: IndexDefinition list)
+        (referencing: TableDefinition list)
+        =
+        let stats =
+            (Catalog.renameStatsTable oldName newName state.Catalog).Stats
+            |> List.filter (fun s -> Catalog.eqName s.Table newName)
+
+        state.Catalog
+        |> Catalog.removeTable oldName
+        |> Catalog.addTable nextDefn
+        |> fun c -> nextIndexes |> List.fold (fun c i -> Catalog.addIndex i c) c
+        |> fun c -> referencing |> List.fold (fun c t -> Catalog.addTable t c) c
+        |> fun c -> stats |> List.fold (fun c s -> Catalog.addStats s c) c
+
     /// テーブル名を変更する。
     /// 行と索引エントリは物理 keyspace ごとそのまま使い、カタログの名前だけを変える。
     /// 暗黙 UNIQUE 索引は新しいテーブル名の連番へ改名する（旧名の再作成と衝突させない）。
@@ -969,68 +650,14 @@ module internal EngineDdl =
                 | _ -> ret ()
 
             let oldName = defn.Name
-            let storage = Catalog.tableStorage defn
 
             let nextDefn =
-                { defn with
-                    Name = newName
-                    StorageName = Some storage
-                    ForeignKeys =
-                        defn.ForeignKeys
-                        |> List.map (fun fk ->
-                            if Catalog.eqName fk.ParentTable oldName then
-                                { fk with ParentTable = newName }
-                            else
-                                fk)
-                }
+                renamedTableDefinition oldName newName (Catalog.tableStorage defn) defn
 
-            let nextIndexes =
-                Catalog.indexesOf oldName state.Catalog
-                |> List.map (fun idx ->
-                    let renamed =
-                        if Catalog.isReservedIndexName idx.IndexName then
-                            match implicitOrdinal idx.IndexName with
-                            | Some ordinal -> Catalog.implicitIndexName newName ordinal
-                            | None -> idx.IndexName
-                        else
-                            idx.IndexName
+            let nextIndexes = renamedIndexes oldName newName state
+            let referencing = renamedReferencingTables oldName newName state
 
-                    { idx with
-                        IndexName = renamed
-                        TableName = newName
-                        StorageName = Some(Catalog.indexStorage idx)
-                    })
-
-            let referencing =
-                state.Catalog.Tables
-                |> List.filter (fun t -> not (Catalog.eqName t.Name oldName))
-                |> List.choose (fun t ->
-                    let fks =
-                        t.ForeignKeys
-                        |> List.map (fun fk ->
-                            if Catalog.eqName fk.ParentTable oldName then
-                                { fk with ParentTable = newName }
-                            else
-                                fk)
-
-                    if fks = t.ForeignKeys then
-                        None
-                    else
-                        Some { t with ForeignKeys = fks })
-
-            let stats =
-                (Catalog.renameStatsTable oldName newName state.Catalog).Stats
-                |> List.filter (fun s -> Catalog.eqName s.Table newName)
-
-            let nextCatalog =
-                state.Catalog
-                |> Catalog.removeTable oldName
-                |> Catalog.addTable nextDefn
-                |> fun c -> nextIndexes |> List.fold (fun c i -> Catalog.addIndex i c) c
-                |> fun c -> referencing |> List.fold (fun c t -> Catalog.addTable t c) c
-                |> fun c -> stats |> List.fold (fun c s -> Catalog.addStats s c) c
-
-            return! ExecState.saved nextCatalog state
+            return! ExecState.saved (catalogAfterRename oldName newName state nextDefn nextIndexes referencing) state
         }
 
     /// 索引名を変更する（索引エントリは物理 keyspace ごとそのまま）。

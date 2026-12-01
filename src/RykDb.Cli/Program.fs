@@ -7,7 +7,6 @@
 // ===========================================================================
 
 open RykDb.Core
-
 open RykDb.Cli
 
 let private coloredLine (color: System.ConsoleColor) (emit: string -> unit) (line: string) =
@@ -18,88 +17,91 @@ let private coloredLine (color: System.ConsoleColor) (emit: string -> unit) (lin
 let private printError (e: DbError) =
     coloredLine System.ConsoleColor.Red (fun m -> eprintfn "エラー: %s" m) (DbError.toDisplayString e)
 
+/// `.help` の表示。
+let private printHelp () =
+    printfn "コマンド:"
+    printfn "  .tables             テーブル一覧"
+    printfn "  .schema             CREATE TABLE 文の一覧"
+    printfn "  .indexes [テーブル] 索引一覧（省略時は全テーブル）"
+    printfn "  .begin              transaction を開始"
+    printfn "  .commit             現在の transaction を commit"
+    printfn "  .rollback           現在の transaction を破棄"
+    printfn "  .exit               終了"
+    printfn ""
+    printfn "それ以外は SQL として実行します(`;` で即実行)。"
+    true
+
+/// `.tables` の表示。
+let private showTables (session: Session) =
+    match session.TableNames() with
+    | Error e -> printError e
+    | Ok names ->
+        if List.isEmpty names then
+            printfn "(テーブルはありません)"
+        else
+            names |> List.iter (fun n -> printfn "  %s" n)
+
+    true
+
+/// `.schema` の表示（全テーブルの `SHOW CREATE TABLE`）。
+let private showSchema (session: Session) =
+    match session.TableNames() with
+    | Error e -> printError e
+    | Ok [] -> printfn "(テーブルはありません)"
+    | Ok names ->
+        names
+        |> List.iter (fun name ->
+            match session.Execute(sprintf "SHOW CREATE TABLE %s" name) with
+            | Ok result ->
+                result.Rows
+                |> Array.iter (fun row ->
+                    match row.[1] with
+                    | SqlValue.Text sql -> printfn "%s;" sql
+                    | other -> printfn "%A" other)
+
+                printfn ""
+            | Error e -> printError e)
+
+    true
+
+/// `.indexes [テーブル]` の表示。
+let private showIndexes (session: Session) (table: string option) =
+    let showOne name =
+        match executeSql System.Console.Out session (sprintf "SHOW INDEXES FROM %s" name) with
+        | Ok() -> ()
+        | Error e -> printError e
+
+    match table with
+    | Some name -> showOne name
+    | None ->
+        match session.TableNames() with
+        | Error e -> printError e
+        | Ok names -> names |> List.iter showOne
+
+    true
+
+/// transaction 制御コマンドの結果を表示する。
+let private showTransactionResult (message: string) (result: Result<unit, DbError>) =
+    match result with
+    | Ok() -> printfn "%s" message
+    | Error e -> printError e
+
+    true
+
 let private dotCommand (session: Session) (line: string) =
     let parts = line.Split(' ', System.StringSplitOptions.RemoveEmptyEntries)
 
     match parts with
     | [| ".exit" |]
     | [| ".quit" |] -> false
-    | [| ".help" |] ->
-        printfn "コマンド:"
-        printfn "  .tables             テーブル一覧"
-        printfn "  .schema             CREATE TABLE 文の一覧"
-        printfn "  .indexes [テーブル] 索引一覧（省略時は全テーブル）"
-        printfn "  .begin              transaction を開始"
-        printfn "  .commit             現在の transaction を commit"
-        printfn "  .rollback           現在の transaction を破棄"
-        printfn "  .exit               終了"
-        printfn ""
-        printfn "それ以外は SQL として実行します(`;` で即実行)。"
-        true
-    | [| ".tables" |] ->
-        match session.TableNames() with
-        | Error e -> printError e
-        | Ok names ->
-            if List.isEmpty names then
-                printfn "(テーブルはありません)"
-            else
-                names |> List.iter (fun n -> printfn "  %s" n)
-
-        true
-    | [| ".schema" |] ->
-        match session.TableNames() with
-        | Error e -> printError e
-        | Ok [] -> printfn "(テーブルはありません)"
-        | Ok names ->
-            names
-            |> List.iter (fun name ->
-                match session.Execute(sprintf "SHOW CREATE TABLE %s" name) with
-                | Ok result ->
-                    result.Rows
-                    |> Array.iter (fun row ->
-                        match row.[1] with
-                        | SqlValue.Text sql -> printfn "%s;" sql
-                        | other -> printfn "%A" other)
-
-                    printfn ""
-                | Error e -> printError e)
-
-        true
-    | [| ".indexes" |] ->
-        match session.TableNames() with
-        | Error e -> printError e
-        | Ok names ->
-            names
-            |> List.iter (fun name ->
-                match executeSql System.Console.Out session (sprintf "SHOW INDEXES FROM %s" name) with
-                | Ok() -> ()
-                | Error e -> printError e)
-
-        true
-    | [| ".indexes"; table |] ->
-        match executeSql System.Console.Out session (sprintf "SHOW INDEXES FROM %s" table) with
-        | Ok() -> ()
-        | Error e -> printError e
-
-        true
-    | [| ".begin" |] ->
-        match session.Begin() with
-        | Ok() -> printfn "(begin しました)"
-        | Error e -> printError e
-
-        true
-    | [| ".commit" |] ->
-        match session.Commit() with
-        | Ok() -> printfn "(commit しました)"
-        | Error e -> printError e
-
-        true
-    | [| ".rollback" |] ->
-        match session.Rollback() with
-        | Ok() -> printfn "(rollback しました)"
-        | Error e -> printError e
-
-        true
+    | [| ".help" |] -> printHelp ()
+    | [| ".tables" |] -> showTables session
+    | [| ".schema" |] -> showSchema session
+    | [| ".indexes" |] -> showIndexes session None
+    | [| ".indexes"; table |] -> showIndexes session (Some table)
+    | [| ".begin" |] -> showTransactionResult "(begin しました)" (session.Begin())
+    | [| ".commit" |] -> showTransactionResult "(commit しました)" (session.Commit())
+    | [| ".rollback" |] -> showTransactionResult "(rollback しました)" (session.Rollback())
     | _ ->
         coloredLine System.ConsoleColor.Yellow (fun m -> printfn "%s" m) "未知のコマンドです(`.help` でコマンド一覧)"
         true
@@ -187,20 +189,10 @@ let private runFile (session: Session) (path: string) =
             printError e
             Error e
 
-[<EntryPoint>]
-let main argv =
-    let fileMode = argv |> Array.exists (fun a -> a = "-f" || a = "--file")
-
-    let fileIndex =
-        if fileMode then
-            Some(argv |> Array.findIndex (fun a -> a = "-f" || a = "--file"))
-        else
-            None
-
-    let skipIndex =
-        match fileIndex with
-        | Some i -> Some(i + 1)
-        | None -> None
+/// コマンドライン引数から `-f` の位置と DB のルートを取り出す。
+let private parseArgs (argv: string array) =
+    let fileIndex = argv |> Array.tryFindIndex (fun a -> a = "-f" || a = "--file")
+    let skipIndex = fileIndex |> Option.map ((+) 1)
 
     let root =
         argv
@@ -212,28 +204,40 @@ let main argv =
         |> Array.tryHead
         |> Option.defaultValue (System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "rykdb-data"))
 
+    fileIndex, root
+
+/// セッションを開いた後の実行（ファイルモードまたは REPL）。
+let private runSession (session: Session) (root: string) (fileIndex: int option) (argv: string array) =
+    try
+        match fileIndex with
+        | Some i when i + 1 >= argv.Length -> Error(DbError.create ErrorKind.SyntaxError "--file にはファイル名が必要です")
+        | Some i -> runFile session argv.[i + 1]
+        | None ->
+            banner root
+            runRepl session
+            Ok()
+    with ex ->
+        eprintfn "内部エラー: %s" ex.Message
+        Error(DbError.internalError ex.Message)
+
+/// 終了前の後始末（未 commit の transaction を捨ててセッションを閉じる）。
+let private closeSession (session: Session) =
+    if session.InTransaction then
+        session.Rollback() |> ignore
+
+    session.Close() |> ignore
+
+[<EntryPoint>]
+let main argv =
+    let fileIndex, root = parseArgs argv
+
     match Session.OpenWith root with
     | Error e ->
         printError e
         1
     | Ok session ->
-        let outcome =
-            try
-                match fileIndex with
-                | Some i when i + 1 >= argv.Length -> Error(DbError.create ErrorKind.SyntaxError "--file にはファイル名が必要です")
-                | Some i -> runFile session argv.[i + 1]
-                | None ->
-                    banner root
-                    runRepl session
-                    Ok()
-            with ex ->
-                eprintfn "内部エラー: %s" ex.Message
-                Error(DbError.internalError ex.Message)
-
-        if session.InTransaction then
-            session.Rollback() |> ignore
-
-        session.Close() |> ignore
+        let outcome = runSession session root fileIndex argv
+        closeSession session
 
         match outcome with
         | Ok() -> 0

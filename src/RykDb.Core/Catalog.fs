@@ -522,63 +522,77 @@ module internal Catalog =
         | None -> Writer.bool false w
         | Some x -> Writer.bool true w |> writeFloat x
 
-    /// テーブル統計をバイト列にする。
-    let private encodeStats (s: TableStats) =
-        let w0 =
-            Writer.Empty
-            |> Writer.int64LE s.RowCount
-            |> Writer.varint (uint64 s.Columns.Length)
+    /// 統計の列（名前・NDV）を書く。
+    let private encodeColumnBase (columns: ColumnStats list) (w: Writer) =
+        columns
+        |> List.fold (fun w c -> w |> Writer.str c.Name |> Writer.int64LE c.NDV) w
 
-        let w1 =
-            s.Columns
-            |> List.fold (fun w c -> w |> Writer.str c.Name |> Writer.int64LE c.NDV) w0
-            |> Writer.varint (uint64 s.Indexes.Length)
+    /// 統計の索引定義（名前・列）を書く。
+    let private encodeIndexDefs (indexes: IndexStats list) (w: Writer) =
+        indexes
+        |> List.fold
+            (fun w i ->
+                let w = w |> Writer.str i.Name |> Writer.varint (uint64 i.Columns.Length)
+                i.Columns |> List.fold (fun w c -> Writer.str c w) w)
+            w
 
-        let w2 =
-            s.Indexes
-            |> List.fold
-                (fun w i ->
-                    let w = w |> Writer.str i.Name |> Writer.varint (uint64 i.Columns.Length)
-                    i.Columns |> List.fold (fun w c -> Writer.str c w) w)
-                w1
+    /// 統計の列拡張（NULL 数・最小・最大・ヒストグラム）を書く。
+    let private encodeColumnExtras (columns: ColumnStats list) (w: Writer) =
+        columns
+        |> List.fold
+            (fun w c ->
+                let w =
+                    w
+                    |> Writer.int64LE c.Nulls
+                    |> writeFloatOption c.Min
+                    |> writeFloatOption c.Max
+                    |> Writer.varint (uint64 c.Histogram.Length)
 
-        let w3 =
-            s.Columns
-            |> List.fold
-                (fun w c ->
-                    let w =
-                        w
-                        |> Writer.int64LE c.Nulls
-                        |> writeFloatOption c.Min
-                        |> writeFloatOption c.Max
-                        |> Writer.varint (uint64 c.Histogram.Length)
+                c.Histogram |> List.fold (fun w v -> writeFloat v w) w)
+            w
 
-                    c.Histogram |> List.fold (fun w v -> writeFloat v w) w)
-                (Writer.writeByte 5uy w2)
+    /// 統計の索引 prefix NDV を書く。
+    let private encodeIndexPrefixNdv (indexes: IndexStats list) (w: Writer) =
+        indexes
+        |> List.fold
+            (fun w i ->
+                let w = Writer.varint (uint64 i.PrefixNDV.Length) w
+                i.PrefixNDV |> List.fold (fun w n -> Writer.int64LE n w) w)
+            w
 
-        let w4 =
-            s.Indexes
-            |> List.fold
-                (fun w i ->
-                    let w = Writer.varint (uint64 i.PrefixNDV.Length) w
-                    i.PrefixNDV |> List.fold (fun w n -> Writer.int64LE n w) w)
-                w3
-
-        let w5 =
+    /// 統計の末尾（解析時刻・変更数・行幅）を書く。
+    let private encodeStatsTail (s: TableStats) (w: Writer) =
+        let w =
             match s.AnalyzedAt with
-            | None -> Writer.int64LE 0L w4
-            | Some t -> Writer.int64LE t.UtcTicks w4
-            |> Writer.int64LE s.Changes
-            |> writeFloat s.RowBytes
+            | None -> Writer.int64LE 0L w
+            | Some t -> Writer.int64LE t.UtcTicks w
 
-        s.Columns
+        w |> Writer.int64LE s.Changes |> writeFloat s.RowBytes
+
+    /// 統計の MCV（値と行数）を書く。
+    let private encodeMcv (columns: ColumnStats list) (w: Writer) =
+        columns
         |> List.fold
             (fun w c ->
                 let w = Writer.varint (uint64 c.Mcv.Length) w
 
                 c.Mcv
                 |> List.fold (fun w (value, count) -> w |> Writer.str value |> Writer.int64LE count) w)
-            w5
+            w
+
+    /// テーブル統計をバイト列にする。
+    let private encodeStats (s: TableStats) =
+        Writer.Empty
+        |> Writer.int64LE s.RowCount
+        |> Writer.varint (uint64 s.Columns.Length)
+        |> encodeColumnBase s.Columns
+        |> Writer.varint (uint64 s.Indexes.Length)
+        |> encodeIndexDefs s.Indexes
+        |> Writer.writeByte 5uy
+        |> encodeColumnExtras s.Columns
+        |> encodeIndexPrefixNdv s.Indexes
+        |> encodeStatsTail s
+        |> encodeMcv s.Columns
         |> Writer.toArray
 
     /// 列統計を読む。
@@ -649,56 +663,52 @@ module internal Catalog =
             return items, c2
         }
 
+    /// 統計の索引定義（名前・列）を読む（旧形式で末尾なら空）。
+    let private decodeIndexDefs (c: Cursor) =
+        if Cursor.atEnd c then
+            ret ([], c)
+        else
+            Reader.readVarint c
+            >>= fun (count, c1) -> Reader.readItems readIndexStat count c1
+
+    /// 列 NDV の組から空の列統計を作る。
+    let private emptyColumnStats (cols: (string * int64) list) : ColumnStats list =
+        cols
+        |> List.map (fun (name, ndv) ->
+            {
+                Name = name
+                NDV = ndv
+                Nulls = 0L
+                Min = None
+                Max = None
+                Histogram = []
+                Mcv = []
+            })
+
+    /// 索引定義から空の索引統計を作る。
+    let private emptyIndexStats (indexDefs: (string * string list) list) : IndexStats list =
+        indexDefs
+        |> List.map (fun (name, columns) ->
+            {
+                Name = name
+                Columns = columns
+                PrefixNDV = []
+            })
+
     /// 統計の先頭部分（行数・列 NDV・索引名）を復号する。
     let private decodeStatsBase (table: string) (bytes: byte array) =
         result {
             let! rowCount, cur1 = Cursor.create bytes |> Reader.readInt64LE
             let! colCount, cur2 = Reader.readVarint cur1
             let! cols, cur3 = Reader.readItems readColumnStat colCount cur2
-
-            let! indexDefs, afterIndexes =
-                if Cursor.atEnd cur3 then
-                    ret ([], cur3)
-                else
-                    Reader.readVarint cur3
-                    >>= fun (count, cur4) ->
-                        Reader.readItems readIndexStat count cur4
-                        |> Result.map (fun (items, cur5) -> items, cur5)
-
-            let columns =
-                cols
-                |> List.map (fun (name, ndv) ->
-                    let column: ColumnStats =
-                        {
-                            Name = name
-                            NDV = ndv
-                            Nulls = 0L
-                            Min = None
-                            Max = None
-                            Histogram = []
-                            Mcv = []
-                        }
-
-                    column)
-
-            let indexes =
-                indexDefs
-                |> List.map (fun (name, columns) ->
-                    let index: IndexStats =
-                        {
-                            Name = name
-                            Columns = columns
-                            PrefixNDV = []
-                        }
-
-                    index)
+            let! indexDefs, afterIndexes = decodeIndexDefs cur3
 
             let baseStats: TableStats =
                 {
                     Table = table
                     RowCount = rowCount
-                    Columns = columns
-                    Indexes = indexes
+                    Columns = emptyColumnStats cols
+                    Indexes = emptyIndexStats indexDefs
                     AnalyzedAt = None
                     Changes = 0L
                     RowBytes = 0.0
@@ -710,35 +720,39 @@ module internal Catalog =
     /// 統計の拡張タグとして既知か。
     let private isKnownStatsTag tag = tag >= 1uy && tag <= 5uy
 
+    /// 解析時刻（tag >= 2）。0 は「記録なし」。
+    let private readAnalyzedAt (cur: Cursor) =
+        Reader.readInt64LE cur
+        |> Result.map (fun (ticks, c) ->
+            (if ticks > 0L then
+                 Some(System.DateTimeOffset(ticks, System.TimeSpan.Zero))
+             else
+                 None),
+            c)
+
+    /// 行幅（tag >= 4）。
+    let private readRowBytes (cur: Cursor) =
+        Reader.readInt64LE cur
+        |> Result.map (fun (bits, c) -> System.BitConverter.Int64BitsToDouble bits, c)
+
+    /// 列ごとの MCV（tag >= 5）。
+    let private readMcvColumns (columnCount: int) (cur: Cursor) =
+        Reader.readItems readMcv (uint64 columnCount) cur
+
     /// 統計の末尾フィールド（解析時刻・変更数・行幅・MCV）を読み取る。
     let private readStatsTail (tag: byte) (columnCount: int) (cur: Cursor) =
         result {
-            let! analyzedAt, cur =
-                if tag < 2uy then
-                    ret (None, cur)
-                else
-                    Reader.readInt64LE cur
-                    |> Result.map (fun (ticks, c) ->
-                        (if ticks > 0L then
-                             Some(System.DateTimeOffset(ticks, System.TimeSpan.Zero))
-                         else
-                             None),
-                        c)
+            let! analyzedAt, cur = if tag < 2uy then ret (None, cur) else readAnalyzedAt cur
 
             let! changes, cur = if tag < 3uy then ret (0L, cur) else Reader.readInt64LE cur
 
-            let! rowBytes, cur =
-                if tag < 4uy then
-                    ret (0.0, cur)
-                else
-                    Reader.readInt64LE cur
-                    |> Result.map (fun (bits, c) -> System.BitConverter.Int64BitsToDouble bits, c)
+            let! rowBytes, cur = if tag < 4uy then ret (0.0, cur) else readRowBytes cur
 
             let! mcvs, cur =
                 if tag < 5uy then
                     ret (List.init columnCount (fun _ -> []), cur)
                 else
-                    Reader.readItems readMcv (uint64 columnCount) cur
+                    readMcvColumns columnCount cur
 
             return (analyzedAt, changes, rowBytes, mcvs), cur
         }

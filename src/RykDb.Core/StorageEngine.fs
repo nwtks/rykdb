@@ -567,6 +567,40 @@ module internal StorageEngine =
             ManifestNumber = manifestNumber
         }
 
+    /// コンパクション結果を MANIFEST へ記録し、入力ファイルを後始末する。
+    let private applyCompactionResult (engine: StorageEngine) (compactionResult: CompactionResult) =
+        let fallbackEngine =
+            { engine with
+                Version =
+                    { engine.Version with
+                        NextFileNumber = nextFileNumberAfter engine.Version compactionResult
+                    }
+            }
+
+        match
+            Manifest.logAndApplyWithOutcome
+                engine.Dir
+                engine.ManifestNumber
+                engine.Version
+                {
+                    VersionEdit.AddedFiles = compactionResult.Added
+                    DeletedFiles = compactionResult.Removed
+                }
+        with
+        | ManifestApplyResult.Applied(version, manifestNumber) ->
+            let compacted = buildCompacted version manifestNumber compactionResult engine
+
+            if engine.DeferDeletes then
+                Ok compacted
+            else
+                match FileMetaData.deleteObsolete engine.Dir compactionResult.Removed with
+                | Ok() -> Ok compacted
+                | Error e -> Error(compacted, e)
+        | ManifestApplyResult.NotApplied e ->
+            FileMetaData.deleteObsolete engine.Dir compactionResult.Added |> ignore
+            Error(fallbackEngine, e)
+        | ManifestApplyResult.Unknown e -> Error(fallbackEngine, e)
+
     /// 1 回の Leveled compaction を行う。
     /// 手順:
     ///   1. 対象レベルExceeded しているファイルを選ぶ
@@ -591,37 +625,7 @@ module internal StorageEngine =
             if List.isEmpty compactionResult.Added && List.isEmpty compactionResult.Removed then
                 Ok engine
             else
-                let fallbackEngine =
-                    { engine with
-                        Version =
-                            { engine.Version with
-                                NextFileNumber = nextFileNumberAfter engine.Version compactionResult
-                            }
-                    }
-
-                match
-                    Manifest.logAndApplyWithOutcome
-                        engine.Dir
-                        engine.ManifestNumber
-                        engine.Version
-                        {
-                            VersionEdit.AddedFiles = compactionResult.Added
-                            DeletedFiles = compactionResult.Removed
-                        }
-                with
-                | ManifestApplyResult.Applied(version, manifestNumber) ->
-                    let compacted = buildCompacted version manifestNumber compactionResult engine
-
-                    if engine.DeferDeletes then
-                        Ok compacted
-                    else
-                        match FileMetaData.deleteObsolete engine.Dir compactionResult.Removed with
-                        | Ok() -> Ok compacted
-                        | Error e -> Error(compacted, e)
-                | ManifestApplyResult.NotApplied e ->
-                    FileMetaData.deleteObsolete engine.Dir compactionResult.Added |> ignore
-                    Error(fallbackEngine, e)
-                | ManifestApplyResult.Unknown e -> Error(fallbackEngine, e)
+                applyCompactionResult engine compactionResult
 
     /// memtable が上限に達していれば flush し、続けて compaction する（同期版）。
     /// compaction の失敗は flush 後の engine と一緒に返す。

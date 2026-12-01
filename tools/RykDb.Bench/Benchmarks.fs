@@ -207,7 +207,8 @@ type QueryBenchmarks() =
         let plannedRows =
             try
                 let op =
-                    Optimizer.exec lookupPlan.Context lookupPlan.Tree lookupPlan.Input |> Check.ok
+                    OptimizerExplain.exec lookupPlan.Context lookupPlan.Tree lookupPlan.Input
+                    |> Check.ok
 
                 rowCount op
             finally
@@ -311,7 +312,7 @@ type QueryBenchmarks() =
         let ctx = lookupPlan.Context
 
         try
-            let op = Optimizer.exec ctx lookupPlan.Tree lookupPlan.Input |> Check.ok
+            let op = OptimizerExec.exec ctx lookupPlan.Tree lookupPlan.Input |> Check.ok
             (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op |> Check.ok).Length
         finally
             ctx.Scope.DisposeAll()
@@ -376,7 +377,7 @@ type QueryBenchmarks() =
     /// DP と貪欲の差はこの 4 つを比べる。
     member private _.RunPlanned(plan: PlannedQuery) =
         try
-            let op = Optimizer.exec plan.Context plan.Tree plan.Input |> Check.ok
+            let op = OptimizerExec.exec plan.Context plan.Tree plan.Input |> Check.ok
 
             (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op |> Check.ok).Length
         finally

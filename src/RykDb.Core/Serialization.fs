@@ -477,63 +477,104 @@ module internal OrderPreserving =
                 let hi' = hi * 10UL + (mid' >>> 32)
                 accumulateDigits negative digits total (i + 1) hi' (mid' &&& 0xFFFFFFFFUL) (lo' &&& 0xFFFFFFFFUL)
 
-    /// DECIMAL を復号する（符号・指数・29 桁の補数）。
-    let private readOrderedDecimal (c: Cursor) =
+    /// DECIMAL の符号・指数・桁を読む。
+    let private readDecimalParts (c: Cursor) =
         Reader.readByte c
         >>= fun (sign, c1) ->
             Reader.readUint64BE c1
             >>= fun (exponentBits, c2) ->
                 Reader.readBytes DecimalMaxDigits c2
-                >>= fun (digits, c3) ->
-                    expectTerminator c3
-                    >>= fun c4 ->
-                        if sign <> 0uy && sign <> 1uy then
-                            err (DbError.corruption "OrderPreserving: DECIMAL の符号が不正です")
+                >>= fun (digits, c3) -> expectTerminator c3 |> Result.map (fun c4 -> sign, exponentBits, digits, c4)
+
+    /// DECIMAL の符号・指数・桁から値を組み立てる。
+    let private decimalOfParts (sign: byte) (exponentBits: uint64) (digits: byte array) (c: Cursor) =
+        if sign <> 0uy && sign <> 1uy then
+            err (DbError.corruption "OrderPreserving: DECIMAL の符号が不正です")
+        else
+            let negative = sign = 0uy
+
+            match decimalDigitsValid negative digits 0 with
+            | ValueNone -> err (DbError.corruption "OrderPreserving: DECIMAL の桁が不正です")
+            | ValueSome() ->
+                let count = lastNonZeroDigit negative digits (DecimalMaxDigits - 1) + 1
+
+                if count = 0 then
+                    ret (System.Decimal.Zero, c)
+                else
+                    let rawExponent = unmapInt64 exponentBits
+
+                    if rawExponent = System.Int64.MinValue then
+                        err (DbError.corruption "OrderPreserving: DECIMAL の指数が不正です")
+                    else
+                        let exponent = if negative then -rawExponent else rawExponent
+                        let scale = int64 count - exponent
+                        let pad = if scale < 0L then -scale else 0L
+
+                        if pad > int64 (DecimalMaxDigits - count) || scale > 28L then
+                            err (DbError.corruption "OrderPreserving: DECIMAL のスケールが不正です")
                         else
-                            let negative = sign = 0uy
+                            let total = count + int pad
+                            let effectiveScale = max 0L scale
 
-                            match decimalDigitsValid negative digits 0 with
-                            | ValueNone -> err (DbError.corruption "OrderPreserving: DECIMAL の桁が不正です")
-                            | ValueSome() ->
-                                let count = lastNonZeroDigit negative digits (DecimalMaxDigits - 1) + 1
+                            let struct (hi, mid, lo) = accumulateDigits negative digits total 0 0UL 0UL 0UL
 
-                                if count = 0 then
-                                    ret (System.Decimal.Zero, c4)
-                                else
-                                    let rawExponent = unmapInt64 exponentBits
+                            if hi > 0xFFFFFFFFUL then
+                                err (DbError.corruption "OrderPreserving: DECIMAL の桁数が大きすぎます")
+                            else
+                                let flags =
+                                    uint32 (int effectiveScale) <<< 16 ||| if negative then 0x80000000u else 0u
 
-                                    if rawExponent = System.Int64.MinValue then
-                                        err (DbError.corruption "OrderPreserving: DECIMAL の指数が不正です")
-                                    else
-                                        let exponent = if negative then -rawExponent else rawExponent
-                                        let scale = int64 count - exponent
-                                        let pad = if scale < 0L then -scale else 0L
+                                let bits = [| int (uint32 lo); int (uint32 mid); int (uint32 hi); int flags |]
 
-                                        if pad > int64 (DecimalMaxDigits - count) || scale > 28L then
-                                            err (DbError.corruption "OrderPreserving: DECIMAL のスケールが不正です")
-                                        else
-                                            let total = count + int pad
-                                            let effectiveScale = max 0L scale
+                                ret (System.Decimal bits, c)
 
-                                            let struct (hi, mid, lo) =
-                                                accumulateDigits negative digits total 0 0UL 0UL 0UL
-
-                                            if hi > 0xFFFFFFFFUL then
-                                                err (DbError.corruption "OrderPreserving: DECIMAL の桁数が大きすぎます")
-                                            else
-                                                let flags =
-                                                    uint32 (int effectiveScale) <<< 16
-                                                    ||| if negative then 0x80000000u else 0u
-
-                                                let bits =
-                                                    [| int (uint32 lo); int (uint32 mid); int (uint32 hi); int flags |]
-
-                                                ret (System.Decimal bits, c4)
+    /// DECIMAL を復号する（符号・指数・29 桁の補数）。
+    let private readOrderedDecimal (c: Cursor) =
+        readDecimalParts c
+        >>= fun (sign, exponentBits, digits, c1) -> decimalOfParts sign exponentBits digits c1
 
     /// 生のタグバイトを `Tag` として解釈する。
     /// 未定義の値もそのまま通し、`readValue` のワイルドカードで破損として扱う。
     let private toTag (b: byte) =
         LanguagePrimitives.EnumOfValue<byte, Tag> b
+
+    /// DATE を復号する（DayNumber の範囲を検証する）。
+    let private readOrderedDate (c: Cursor) =
+        Reader.readUint64BE c
+        >>= fun (u, c1) ->
+            expectTerminator c1
+            >>= fun c2 ->
+                let days = unmapInt64 u
+
+                if
+                    days < int64 System.DateOnly.MinValue.DayNumber
+                    || days > int64 System.DateOnly.MaxValue.DayNumber
+                then
+                    err (DbError.corruption "OrderPreserving: DATE の範囲が不正です")
+                else
+                    ret (SqlValue.Date(System.DateOnly.FromDayNumber(int days)), c2)
+
+    /// TIMESTAMP を復号する（範囲を検証する）。
+    let private readOrderedTimestamp (c: Cursor) =
+        Reader.readUint64BE c
+        >>= fun (u, c1) ->
+            expectTerminator c1
+            >>= fun c2 ->
+                let ticks = unmapInt64 u
+
+                if ticks < 0L || ticks > System.DateTimeOffset.MaxValue.Ticks then
+                    err (DbError.corruption "OrderPreserving: TIMESTAMP の範囲が不正です")
+                else
+                    ret (SqlValue.Timestamp(System.DateTimeOffset(ticks, System.TimeSpan.Zero)), c2)
+
+    /// UUID を復号する。
+    let private readOrderedUuid (c: Cursor) =
+        Reader.readBytes 16 c
+        >>= fun (bs, c1) ->
+            expectTerminator c1
+            |> Result.map (fun c2 ->
+                let text = System.Convert.ToHexString bs
+                SqlValue.Uuid(System.Guid text), c2)
 
     /// キーの 1値を復号する。
     let private readValue (c: Cursor) =
@@ -551,42 +592,13 @@ module internal OrderPreserving =
                 Reader.readUint64BE c1
                 >>= fun (u, c2) -> expectTerminator c2 |> Result.map (fun c3 -> SqlValue.Real(unmapDouble u), c3)
             | Tag.Decimal -> readOrderedDecimal c1 |> Result.map (fun (d, c2) -> SqlValue.Decimal d, c2)
-            | Tag.Date ->
-                Reader.readUint64BE c1
-                >>= fun (u, c2) ->
-                    expectTerminator c2
-                    >>= fun c3 ->
-                        let days = unmapInt64 u
-
-                        if
-                            days < int64 System.DateOnly.MinValue.DayNumber
-                            || days > int64 System.DateOnly.MaxValue.DayNumber
-                        then
-                            err (DbError.corruption "OrderPreserving: DATE の範囲が不正です")
-                        else
-                            ret (SqlValue.Date(System.DateOnly.FromDayNumber(int days)), c3)
-            | Tag.Timestamp ->
-                Reader.readUint64BE c1
-                >>= fun (u, c2) ->
-                    expectTerminator c2
-                    >>= fun c3 ->
-                        let ticks = unmapInt64 u
-
-                        if ticks < 0L || ticks > System.DateTimeOffset.MaxValue.Ticks then
-                            err (DbError.corruption "OrderPreserving: TIMESTAMP の範囲が不正です")
-                        else
-                            ret (SqlValue.Timestamp(System.DateTimeOffset(ticks, System.TimeSpan.Zero)), c3)
+            | Tag.Date -> readOrderedDate c1
+            | Tag.Timestamp -> readOrderedTimestamp c1
             | Tag.Text ->
                 readEscapedPayload c1
                 |> Result.map (fun (bs, c2) -> SqlValue.Text(System.Text.Encoding.UTF8.GetString bs), c2)
             | Tag.Blob -> readEscapedPayload c1 |> Result.map (fun (bs, c2) -> SqlValue.Blob bs, c2)
-            | Tag.Uuid ->
-                Reader.readBytes 16 c1
-                >>= fun (bs, c2) ->
-                    expectTerminator c2
-                    |> Result.map (fun c3 ->
-                        let text = System.Convert.ToHexString bs
-                        SqlValue.Uuid(System.Guid text), c3)
+            | Tag.Uuid -> readOrderedUuid c1
             | _ -> err (DbError.corruption (sprintf "OrderPreserving: 不明な型タグ %d" (int tag)))
 
     /// 値を count 件復号する。

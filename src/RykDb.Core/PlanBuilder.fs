@@ -1,483 +1,12 @@
 // ===========================================================================
-// PlanBuilder — SELECT の論理代数（Scan / Filter / Join / Aggregate …）を組み立てる。
+// PlanBuilder — 論理代数の組み立て。
 // ===========================================================================
 
 namespace RykDb.Core
 
+open PlanBuilderJoin
+
 module internal PlanBuilder =
-    /// 木が主キー順の単一走査かを調べる（Filter は透過的にたどる）。
-    [<TailCall>]
-    let rec private scanOfPrimaryKeyOrder (tree: Logical) =
-        match tree with
-        | Logical.Filter(_, child) -> scanOfPrimaryKeyOrder child
-        | Logical.Scan(_, ScanMethod.SeqScan) -> true
-        | Logical.Scan(_, ScanMethod.PkLookup _) -> true
-        | Logical.Scan(_, ScanMethod.RangeScan _) -> true
-        | _ -> false
-
-    /// 走査が主キー順（キー昇順）に結果を返すか。
-    /// `SeqScan` / 主キー等値 / 主キー範囲は主キー順に返る。
-    /// 索引経由の走査は索引順なので対象外（`WHERE` の索引選択で順序が変わる）。
-    let private scansInPrimaryKeyOrder (tree: Logical) = scanOfPrimaryKeyOrder tree
-
-    /// ORDER BY を省略できるか。
-    /// <remarks>
-    /// 単一テーブルを主キー順に走査し、集約・DISTINCT・JOIN がない場合に判定する。
-    /// `ORDER BY` の先頭が主キー全列を定義順・昇順で含むなら、走査結果はすでに必要な順序である。
-    /// 主キーは一意なので、その後ろにある `ORDER BY` 項目は順序を変えない。
-    /// 複合主キーの一部だけでは全行の順序が決まらず、索引走査も主キー順を保証しないため対象外。
-    /// </remarks>
-    let private sortIsRedundant
-        (ctx: ExecContext)
-        (stmt: SelectStatement)
-        (schema: Schema)
-        (keys: SortKey list)
-        (tree: Logical)
-        =
-        let primaryKey =
-            match stmt.From with
-            | Some(TableSource.Named r) when List.isEmpty stmt.Joins && not stmt.Distinct ->
-                Catalog.findTable r.Name ctx.Catalog
-                |> Option.bind (fun defn ->
-                    match Catalog.toSchema defn with
-                    | Ok table -> Some table.PrimaryKey
-                    | Error _ -> None)
-            | _ -> None
-
-        let resolved =
-            keys
-            |> List.map (fun k ->
-                match Schema.tryAsColumnRef k.Expression with
-                | Some c ->
-                    match Schema.resolve c schema with
-                    | Ok i -> Some(i, k.Direction)
-                    | Error _ -> None
-                | None -> None)
-
-        match primaryKey with
-        | Some pk when
-            not (List.isEmpty pk)
-            && scansInPrimaryKeyOrder tree
-            && List.length keys >= pk.Length
-            && not (resolved |> List.exists Option.isNone)
-            ->
-            let prefix = resolved |> List.choose id |> List.truncate pk.Length
-
-            prefix |> List.map fst = pk
-            && prefix
-               |> List.forall (fun (_, direction) -> direction = SortDirection.Ascending)
-        | _ -> false
-
-    /// FROM / JOIN の束縛。実テーブルと派生テーブル（FROM のサブクエリ）を区別する。
-    type private SourceBinding =
-        | Base of TableBinding
-        | DerivedSource of TableRef * PlannedQuery
-
-    /// 束縛の参照名（別名があれば別名）。
-    let private bindingName =
-        function
-        | Base b -> Analyzer.refName b
-        | DerivedSource(r, _) -> r.Name
-
-    /// 束縛の出力スキーマ。
-    let private bindingSchema =
-        function
-        | Base b -> Analyzer.schemaOf b
-        | DerivedSource(_, plan) -> plan.Output
-
-    /// 実テーブル束縛のスキーマ（派生テーブルは None）。
-    let private bindingTableSchema =
-        function
-        | Base b -> Some b.Schema
-        | DerivedSource _ -> None
-
-    /// 等値述語の両側のテーブル名 -> 列名。
-    let private equalityColumns =
-        function
-        | Expr.Binary(BinaryOp.Eq, a, b) ->
-            match Schema.tryAsColumnRef a, Schema.tryAsColumnRef b with
-            | Some ca, Some cb ->
-                match ca.Qualifier, cb.Qualifier with
-                | Some qa, Some qb when not (Catalog.eqName qa qb) ->
-                    Map.ofList [ qa.ToLowerInvariant(), ca.Name; qb.ToLowerInvariant(), cb.Name ]
-                | _ -> Map.empty
-            | _ -> Map.empty
-        | _ -> Map.empty
-
-    /// 索引名に対応する PrefixNDV を取り出す（統計が無ければ空）。
-    let private indexStatsOf (stats: TableStats option) (name: string) =
-        stats
-        |> Option.bind (fun s -> s.Indexes |> List.tryFind (fun (i: IndexStats) -> Catalog.eqName i.Name name))
-        |> Option.map _.PrefixNDV
-        |> Option.defaultValue []
-
-    /// 結合順の候補を作る。
-    let private joinItem (statsOf: string -> TableStats option) (position: int) (scan: Logical) (rows: float) =
-        function
-        | Base tb as binding ->
-            let stats = statsOf (bindingName binding)
-
-            {
-                Name = (bindingName binding).ToLowerInvariant()
-                Rows = rows
-                Position = position
-                Indexes =
-                    (let pkColumns = TableSchema.primaryKeyColumns tb.Schema |> List.ofArray
-
-                     if List.isEmpty pkColumns then
-                         []
-                     else
-                         [
-                             {
-                                 IndexName = "__pk"
-                                 IndexColumns = pkColumns
-                                 PrefixNDV = []
-                                 Unique = true
-                             }
-                         ])
-                    @ (tb.Schema.Indexes
-                       |> List.map (fun index ->
-                           {
-                               IndexName = index.Name
-                               IndexColumns = index.Columns
-                               PrefixNDV = indexStatsOf stats index.Name
-                               Unique = index.Unique
-                           }))
-                RowBytes =
-                    stats
-                    |> Option.filter (fun s -> s.RowBytes > 0.0)
-                    |> Option.map _.RowBytes
-                    |> Option.defaultValue (
-                        Analyzer.rowBytesOfTypes (tb.Schema.Columns |> Seq.map (fun c -> Some c.DataType))
-                    )
-                NaturalOrder = Analyzer.scanOrder (fun _ -> Some tb.Schema) scan
-                Lookupable = Analyzer.canScanJoinRight scan
-            }
-        | DerivedSource(_, plan) as binding ->
-            {
-                Name = (bindingName binding).ToLowerInvariant()
-                Rows = rows
-                Position = position
-                Indexes = []
-                RowBytes = Analyzer.rowBytesOfTypes (plan.Output.Columns |> Seq.map _.DataType)
-                NaturalOrder = None
-                Lookupable = false
-            }
-
-    /// LIMIT / OFFSET の定数式を評価する（0 以上の int）。
-    let private evalCount (what: string) =
-        function
-        | Expr.Literal(Literal.Int i) when i >= 0L && i <= int64 System.Int32.MaxValue -> ret (int i)
-        | e when Expr.hasCorrelated e -> sprintf "%s に相関サブクエリは使えません" what |> DbError.create ErrorKind.SyntaxError |> err
-        | e ->
-            Eval.eval Schema.Empty [||] e
-            >>= function
-                | SqlValue.Int i when i >= 0L && i <= int64 System.Int32.MaxValue -> ret (int i)
-                | SqlValue.Int _ ->
-                    sprintf "%s は 0 以上 %d 以下の整数で指定してください" what System.Int32.MaxValue
-                    |> DbError.create ErrorKind.SyntaxError
-                    |> err
-                | _ ->
-                    sprintf "%s は 0 以上の整数で指定してください" what
-                    |> DbError.create ErrorKind.SyntaxError
-                    |> err
-
-    /// bushy 木の畳み込みに使う入力（束縛・走査・述語）。
-    type private BushyEnv =
-        {
-            Bindings: SourceBinding list
-            Scans: Logical array
-            ByName: Map<string, int>
-            OnPredicates: (int * Set<string> * Expr) array
-            JoinPredicates: (Set<string> * Expr) array
-        }
-
-    /// bushy 木の畳み込み結果（部分木・出力スキーマ・名前集合・取り込み済み述語）。
-    type private BushyNode =
-        {
-            Tree: Logical
-            Schema: Schema
-            Names: Set<string>
-            UsedOn: Set<int>
-            UsedWhere: Set<int>
-        }
-
-    /// 述語が左右の部分木の両方を参照するか。
-    let private crossesNames
-        (both: Set<string>)
-        (leftNames: Set<string>)
-        (rightNames: Set<string>)
-        (refs: Set<string>)
-        =
-        Set.isSubset refs both
-        && not (Set.isEmpty (Set.intersect refs leftNames))
-        && not (Set.isEmpty (Set.intersect refs rightNames))
-
-    /// 左右の部分木を結合し、両方を参照する述語を ON に取り込む。
-    let private joinBushy (env: BushyEnv) (left: BushyNode) (right: BushyNode) (rightName: string) =
-        let both = Set.union left.Names right.Names
-
-        let ons, usedOn =
-            env.OnPredicates
-            |> Array.fold
-                (fun (take, used) (k, refs, e) ->
-                    if not (Set.contains k used) && crossesNames both left.Names right.Names refs then
-                        e :: take, Set.add k used
-                    else
-                        take, used)
-                ([], right.UsedOn)
-
-        let wheres, usedWhere =
-            env.JoinPredicates
-            |> Array.indexed
-            |> Array.fold
-                (fun (take, used) (k, (refs, p)) ->
-                    if not (Set.contains k used) && crossesNames both left.Names right.Names refs then
-                        p :: take, Set.add k used
-                    else
-                        take, used)
-                ([], right.UsedWhere)
-
-        let on =
-            Predicate.joinConjuncts (List.rev wheres @ List.rev ons)
-            |> Option.defaultValue (Expr.Literal(Literal.Bool true))
-
-        {
-            Tree = Logical.Join(JoinKind.Inner, rightName, on, left.Tree, right.Tree)
-            Schema = Schema.concat left.Schema right.Schema
-            Names = both
-            UsedOn = usedOn
-            UsedWhere = usedWhere
-        }
-
-    /// bushy 木を後行順に畳む（CPS）。
-    /// 自己再帰は継続の末尾呼び出しだけなので、木の深さにスタックは依存しない。
-    /// 右部分木への再帰は継続ラムダの中で、監査上は非末尾として扱われる。
-    [<TailCall>]
-    let rec private foldBushy
-        (env: BushyEnv)
-        (tree: JoinOrderTree)
-        (usedOn: Set<int>)
-        (usedWhere: Set<int>)
-        (k: BushyNode -> Result<'r, DbError>)
-        =
-        match tree with
-        | JoinOrderTree.Leaf name ->
-            match env.ByName |> Map.tryFind name with
-            | None -> err (DbError.internalError "bushy 計画の葉が FROM / JOIN の別名に対応しません")
-            | Some index ->
-                {
-                    Tree = env.Scans.[index]
-                    Schema = bindingSchema env.Bindings.[index]
-                    Names = Set.singleton name
-                    UsedOn = usedOn
-                    UsedWhere = usedWhere
-                }
-                |> k
-        | JoinOrderTree.Branch(l, r) ->
-            foldBushy env l usedOn usedWhere (fun left ->
-                foldBushy env r left.UsedOn left.UsedWhere (fun right ->
-                    let rightName =
-                        match r with
-                        | JoinOrderTree.Leaf n -> n
-                        | JoinOrderTree.Branch _ -> ""
-
-                    joinBushy env left right rightName |> k))
-
-    /// 束縛の参照名（小文字）。
-    let private lowerName (b: SourceBinding) = (bindingName b).ToLowerInvariant()
-
-    /// 全束縛の出力スキーマを左から連結する。
-    let private concatSchemas = List.map bindingSchema >> Schema.concatAll
-
-    /// 述語が参照するテーブル名（小文字）の集合。
-    /// 裸の列名が混ざる・修飾が混在する・相関サブクエリがある場合は判定できないので None。
-    let private referencedTables (p: Expr) =
-        let hasBareName =
-            Expr.fold
-                (fun found e ->
-                    found
-                    || match e with
-                       | Expr.Name _ -> true
-                       | _ -> false)
-                false
-                p
-
-        let allQualified =
-            Expr.columnRefs p
-            |> List.forall (fun (c: ColumnRef) -> Option.isSome c.Qualifier)
-
-        if hasBareName || not allQualified || Expr.hasCorrelated p then
-            None
-        else
-            Expr.columnRefs p
-            |> List.choose (fun c -> c.Qualifier)
-            |> List.map (fun q -> q.ToLowerInvariant())
-            |> Set.ofList
-            |> Some
-
-    /// 述語のリストを node の上に張る（空ならそのまま）。
-    let private withPredicates (preds: Expr list) (node: Logical) =
-        match Predicate.joinConjuncts preds with
-        | None -> ret node
-        | Some p -> ret (Logical.Filter(p, node))
-
-    /// FROM / JOIN の 1テーブルを束縛する（派生テーブルは計画済みの計画を使う）。
-    /// 派生の引き当ては参照名（別名があれば別名）で行う
-    /// （実表名で引くと、別名付きの実表が他の派生の別名と衝突する）。
-    let private bindSource (ctx: ExecContext) (derived: Map<string, PlannedQuery>) (r: TableRef) =
-        match derived |> Map.tryFind ((defaultArg r.Alias r.Name).ToLowerInvariant()) with
-        | Some plan -> ret (DerivedSource(r, plan))
-        | None -> Analyzer.bindTable ctx r |> Result.map Base
-
-    /// FROM と JOIN の全テーブルを左から順に束縛する。
-    let private bindTables (ctx: ExecContext) (derived: Map<string, PlannedQuery>) (stmt: SelectStatement) =
-        result {
-            let! baseBindings =
-                match stmt.From with
-                | None -> ret []
-                | Some(TableSource.Named r) -> bindSource ctx derived r |> Result.map (fun b -> [ b ])
-                | Some(TableSource.Derived(_, alias)) ->
-                    bindSource ctx derived { Name = alias; Alias = None }
-                    |> Result.map (fun b -> [ b ])
-
-            let! bindings =
-                stmt.Joins
-                |> List.fold
-                    (fun acc j ->
-                        result {
-                            let! bs = acc
-
-                            let! b =
-                                match j.Table with
-                                | TableSource.Named r -> bindSource ctx derived r
-                                | TableSource.Derived(_, alias) ->
-                                    bindSource ctx derived { Name = alias; Alias = None }
-
-                            return bs @ [ b ]
-                        })
-                    (ret baseBindings)
-
-            return bindings
-        }
-
-    /// 1つのテーブルだけを参照する述語を集める。
-    let private localPreds (name: string) =
-        List.choose (fun (p, refs) ->
-            match refs with
-            | Some s when Set.count s = 1 && Catalog.eqName (Set.minElement s) name -> Some p
-            | _ -> None)
-
-    /// SELECT 項の `*` / `t.*` を検査する。
-    let private validateStars (stmt: SelectStatement) (schema: Schema) =
-        stmt.Items
-        |> List.tryPick (fun item ->
-            match item.Expression with
-            | Expr.Star when Array.isEmpty schema.Columns ->
-                Some(DbError.create ErrorKind.SyntaxError "FROM のない SELECT では * を使えません（列を明示してください）")
-            | Expr.QualifiedStar q when not (Schema.hasQualifier q schema) ->
-                Some(sprintf "テーブルまたは別名 '%s' が FROM にありません" q |> DbError.name)
-            | _ -> None)
-        |> function
-            | Some e -> err e
-            | None -> ret ()
-
-    /// 1つの束縛に対する走査を作り、走査で処理済みの述語を除いて残りを上に張る。
-    let private buildScan (catalog: Catalog) (local: Expr list) =
-        function
-        | DerivedSource(_, plan) -> withPredicates local (Logical.Derived plan)
-        | Base tb as b ->
-            result {
-                let! method = Analyzer.chooseScanMethod tb catalog local
-
-                let remaining =
-                    local |> List.filter (fun p -> not (Analyzer.impliedByScan catalog tb method p))
-
-                return! withPredicates remaining (Logical.Scan(bindingName b, method))
-            }
-
-    /// 右側の束縛を 1つ結合する。ON を修飾し、昇格済み述語を連結する。
-    let private buildJoin
-        (bindings: SourceBinding list)
-        (scans: Logical array)
-        (acc: Logical)
-        (accSchema: Schema)
-        (kind: JoinKind)
-        (rightIndex: int)
-        (promoted: Expr list)
-        (on: Expr)
-        =
-        let right = bindings.[rightIndex]
-        let rightSchema = bindingSchema right
-
-        Binder.qualify (Schema.concat accSchema rightSchema) on
-        |> Result.map (fun qualified ->
-            let onAll =
-                match promoted with
-                | [] -> qualified
-                | ps -> Predicate.joinConjuncts (qualified :: ps) |> Option.defaultValue qualified
-
-            Logical.Join(kind, bindingName right, onAll, acc, scans.[rightIndex]), Schema.concat accSchema rightSchema)
-
-    /// 式が列参照なら修飾子を返す。
-    let private qualifierOfColumn (e: Expr) =
-        match Schema.tryAsColumnRef e with
-        | Some(r: ColumnRef) -> r.Qualifier
-        | None -> None
-
-    /// 等値述語を（参照テーブル集合, 述語, テーブル名 -> 結合キー列）に分解する。
-    let private equiLinks (schema: Schema) =
-        Predicate.splitConjuncts
-        >> List.choose (fun conjunct ->
-            match conjunct with
-            | Expr.Binary(BinaryOp.Eq, a, b) ->
-                match qualifierOfColumn a, qualifierOfColumn b with
-                | Some qa, Some qb when not (Catalog.eqName qa qb) ->
-                    let columns =
-                        if Analyzer.isJoinKeyEquality schema conjunct then
-                            equalityColumns conjunct
-                        else
-                            Map.empty
-
-                    Some(Set.ofList [ qa.ToLowerInvariant(); qb.ToLowerInvariant() ], conjunct, columns)
-                | _ -> None
-            | _ -> None)
-
-    /// 次に結合するテーブルに取り込める WHERE 述語を集める。
-    let private promoteAt
-        (joinPredicates: (Set<string> * Expr) array)
-        (joined: Set<string>)
-        (used: Set<int>)
-        (next: string)
-        =
-        let take, used' =
-            joinPredicates
-            |> Array.indexed
-            |> Array.fold
-                (fun (take, used) (k, (refs, p)) ->
-                    if
-                        not (Set.contains k used)
-                        && Set.contains next refs
-                        && Set.isSubset refs (Set.add next joined)
-                    then
-                        p :: take, Set.add k used
-                    else
-                        take, used)
-                ([], used)
-
-        List.rev take, used'
-
-    /// 結合順に従って結合を積むときの静的な入力。
-    type private JoinOrderInput =
-        {
-            Bindings: SourceBinding list
-            Scans: Logical array
-            JoinPredicates: (Set<string> * Expr) array
-            OnPredicates: (int * Set<string> * Expr) list
-            UnmovableOns: (int * Expr) list
-            ByName: Map<string, int>
-        }
-
     /// 結合順に従って 1 つずつ結合を積む（末尾再帰）。
     /// `order` はテーブル名（小文字）の列。残った ON 述語は最後に Filter にまとめる。
     [<TailCall>]
@@ -746,6 +275,53 @@ module internal PlanBuilder =
         else
             None
 
+    /// bushy 計画を使う条件を満たすか。
+    let private bushyApplies
+        (input: SegmentInput)
+        (inner: (int * JoinClause) list)
+        (joined: Set<string>)
+        (unmovableOns: (int * Expr) list)
+        (canReorder: bool)
+        =
+        input.Ctx.JoinOrder = JoinOrderStrategy.Bushy
+        && joined = Set.singleton (lowerName input.Bindings.[0])
+        && not (List.isEmpty inner)
+        && List.isEmpty unmovableOns
+        && canReorder
+
+    /// bushy 木に取り込まれなかった ON / WHERE 述語のうち、区間内のテーブルだけを参照するもの。
+    let private bushyLeftoverPredicates
+        (onPredicates: (int * Set<string> * Expr) array)
+        (joinPredicates: (Set<string> * Expr) array)
+        (node: BushyNode)
+        (segmentNames: Set<string>)
+        =
+        let leftoverOn =
+            onPredicates
+            |> Array.indexed
+            |> Array.choose (fun (k, (_, refs, e)) ->
+                if Set.contains k node.UsedOn then None
+                elif Set.isSubset refs segmentNames then Some e
+                else None)
+            |> Array.toList
+
+        let leftoverWhere =
+            joinPredicates
+            |> Array.indexed
+            |> Array.choose (fun (k, (refs, p)) ->
+                if Set.contains k node.UsedWhere then None
+                elif Set.isSubset refs segmentNames then Some p
+                else None)
+            |> Array.toList
+
+        leftoverOn @ leftoverWhere
+
+    /// 取りこぼした述語を木の上の `Filter` にまとめる。
+    let private withLeftoverFilter (leftover: Expr list) (tree: Logical) =
+        match Predicate.joinConjuncts leftover with
+        | None -> tree
+        | Some p -> Logical.Filter(p, tree)
+
     /// bushy 計画の試行。適用条件を満たすときだけ結果を返す。
     /// 戻り値は (木, スキーマ, 取り込んだ WHERE 述語の番号集合)。
     let private bushyResultOf
@@ -758,13 +334,7 @@ module internal PlanBuilder =
         (workMemBytes: float)
         (input: SegmentInput)
         =
-        if
-            input.Ctx.JoinOrder = JoinOrderStrategy.Bushy
-            && joined = Set.singleton (lowerName input.Bindings.[0])
-            && not (List.isEmpty inner)
-            && List.isEmpty unmovableOns
-            && canReorder
-        then
+        if bushyApplies input inner joined unmovableOns canReorder then
             let allTables = 0 :: (inner |> List.map fst)
 
             let allByName =
@@ -793,30 +363,10 @@ module internal PlanBuilder =
                 | Ok node ->
                     let segmentNames = allByName |> Map.toList |> List.map fst |> Set.ofList
 
-                    let leftoverOn =
-                        onPredicatesArr
-                        |> Array.indexed
-                        |> Array.choose (fun (k, (_, refs, e)) ->
-                            if Set.contains k node.UsedOn then None
-                            elif Set.isSubset refs segmentNames then Some e
-                            else None)
-                        |> Array.toList
+                    let leftover =
+                        bushyLeftoverPredicates onPredicatesArr input.JoinPredicates node segmentNames
 
-                    let leftoverWhere =
-                        input.JoinPredicates
-                        |> Array.indexed
-                        |> Array.choose (fun (k, (refs, p)) ->
-                            if Set.contains k node.UsedWhere then None
-                            elif Set.isSubset refs segmentNames then Some p
-                            else None)
-                        |> Array.toList
-
-                    let finalTree =
-                        match Predicate.joinConjuncts (leftoverOn @ leftoverWhere) with
-                        | None -> node.Tree
-                        | Some p -> Logical.Filter(p, node.Tree)
-
-                    Some(Ok(finalTree, node.Schema, node.UsedWhere))
+                    Some(Ok(withLeftoverFilter leftover node.Tree, node.Schema, node.UsedWhere))
         else
             None
 
@@ -983,6 +533,29 @@ module internal PlanBuilder =
             AllAggs: (AggFunc * bool * bool * Expr) list
         }
 
+    /// HAVING を別名・修飾し、集約呼び出しも集める。
+    let private qualifyHaving (schema: Schema) (aliases: Map<string, Expr>) (having: Expr option) =
+        match having with
+        | None -> ret (None, [])
+        | Some h ->
+            result {
+                let! h' = Alias.substitute schema aliases h
+                let! hs = Binder.qualifyMany schema [ h' ]
+
+                match hs with
+                | [ hv ] -> return Some hv, OpsShared.aggCalls [ hv ]
+                | _ -> return! err (DbError.internalError "HAVING の修飾に失敗")
+            }
+
+    /// GROUP BY を別名（集約を除く）・修飾する。
+    let private qualifyGroupBy (schema: Schema) (aliases: Map<string, Expr>) (groups: Expr list) =
+        let groupAliases = Alias.withoutAggregates aliases
+
+        groups
+        |> List.map (Alias.substitute schema groupAliases)
+        |> all
+        >>= Binder.qualifyMany schema
+
     /// SELECT / ORDER BY / HAVING / GROUP BY を修飾し、集約呼び出しを集める。
     let private collectAggParts (schema: Schema) (stmt: SelectStatement) =
         let aliases = Alias.dropCyclic (Alias.ofItems stmt.Items)
@@ -1005,26 +578,8 @@ module internal PlanBuilder =
             let selectAggs = OpsShared.aggCalls (qs |> List.take (List.length selectExprs))
             let orderAggs = qs |> List.skip (List.length selectExprs) |> OpsShared.aggCalls
 
-            let! having, havingAggs =
-                match stmt.Having with
-                | None -> ret (None, [])
-                | Some h ->
-                    result {
-                        let! h' = Alias.substitute schema aliases h
-                        let! hs = Binder.qualifyMany schema [ h' ]
-
-                        match hs with
-                        | [ hv ] -> return Some hv, OpsShared.aggCalls [ hv ]
-                        | _ -> return! err (DbError.internalError "HAVING の修飾に失敗")
-                    }
-
-            let! groupBy =
-                let groupAliases = Alias.withoutAggregates aliases
-
-                stmt.GroupBy
-                |> List.map (Alias.substitute schema groupAliases)
-                |> all
-                >>= Binder.qualifyMany schema
+            let! having, havingAggs = qualifyHaving schema aliases stmt.Having
+            let! groupBy = qualifyGroupBy schema aliases stmt.GroupBy
 
             return
                 {

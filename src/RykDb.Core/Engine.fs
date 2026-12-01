@@ -70,7 +70,7 @@ module internal Engine =
             try
                 Plan.explainSelect ctx stmt
                 >>= fun plan ->
-                    let lines = Optimizer.explain plan.Context plan.Tree plan.Input
+                    let lines = OptimizerExplain.explain plan.Context plan.Tree plan.Input
 
                     let lines =
                         staleStatsLine state
@@ -106,7 +106,7 @@ module internal Engine =
                     let clock = System.Diagnostics.Stopwatch.StartNew()
 
                     let executed =
-                        Optimizer.execWithCounts plan.Context counts plan.Tree plan.Input
+                        OptimizerExplain.execWithCounts plan.Context counts plan.Tree plan.Input
                         >>= Op.toArrayLimited limits.MaxRows limits.MaxBytes
 
                     clock.Stop()
@@ -115,7 +115,7 @@ module internal Engine =
                     | Error e -> Error e
                     | Ok rows ->
                         let lines =
-                            Optimizer.explainWithCounts (actualCountOf counts) plan.Context plan.Tree plan.Input
+                            OptimizerExplain.explainWithCounts (actualCountOf counts) plan.Context plan.Tree plan.Input
 
                         let stale =
                             staleStatsLine state |> Option.map List.singleton |> Option.defaultValue []
@@ -157,7 +157,7 @@ module internal Engine =
             | Ok plan ->
                 ret
                     { plan with
-                        Context = Optimizer.prepareContext plan.Context plan.Input plan.Tree
+                        Context = OptimizerExplain.prepareContext plan.Context plan.Input plan.Tree
                     }
             | Error e ->
                 ctx.Scope.DisposeAll()
@@ -352,7 +352,7 @@ module internal Engine =
             (fun acc (isAnti, on, right) ->
                 acc
                 >>= fun left ->
-                    Optimizer.exec right.Context right.Tree right.Input
+                    OptimizerExplain.exec right.Context right.Tree right.Input
                     >>= fun rightOp ->
                         let rightSchema = right.Output
 

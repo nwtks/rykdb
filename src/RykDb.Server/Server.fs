@@ -138,6 +138,34 @@ let private sendStream (writer: System.IO.StreamWriter) (session: Session) (sql:
         else
             streamRows writer rowReader
 
+/// 1 行のコマンド / SQL を処理する（false なら接続を終わる）。
+let private handleClientLine (writer: System.IO.StreamWriter) (session: Session) (sql: string) =
+    if sql.Length = 0 then
+        sprintf "%s 0" OkTag |> sendLine writer
+    else
+        match sql with
+        | ".exit"
+        | ".quit" ->
+            sendLine writer HaltTag |> ignore
+            false
+        | ".ping" -> sprintf "%s 0\tpong" OkTag |> sendLine writer
+        | ".tables" ->
+            match session.TableNames() with
+            | Error e -> sprintf "%s %s" ErrTag (DbError.toDisplayString e) |> sendLine writer
+            | Ok names ->
+                if List.isEmpty names then
+                    sendLine writer (sprintf "%s 0" OkTag)
+                else
+                    let rows = names |> List.map (fun n -> [| SqlValue.Text n |]) |> List.toArray
+                    sendRows writer [| "tables" |] rows
+        | ".stream" -> sprintf "%s .stream には SQL が必要です" ErrTag |> sendLine writer
+        | _ when sql.StartsWith(".stream ", System.StringComparison.Ordinal) ->
+            sendStream writer session (sql.Substring(".stream ".Length).Trim())
+        | _ ->
+            match session.Execute sql with
+            | Error e -> sprintf "%s %s" ErrTag (DbError.toDisplayString e) |> sendLine writer
+            | Ok result -> sendStatementResult writer result
+
 let private handleClientSession (onLog: string -> unit) (session: Session) (client: System.Net.Sockets.TcpClient) =
     use stream = client.GetStream()
 
@@ -157,33 +185,7 @@ let private handleClientSession (onLog: string -> unit) (session: Session) (clie
         if isNull line then
             running <- false
         else
-            let sql = line.Trim()
-
-            if sql.Length = 0 then
-                running <- sprintf "%s 0" OkTag |> sendLine writer
-            else
-                match sql with
-                | ".exit"
-                | ".quit" ->
-                    sendLine writer HaltTag |> ignore
-                    running <- false
-                | ".ping" -> running <- sprintf "%s 0\tpong" OkTag |> sendLine writer
-                | ".tables" ->
-                    match session.TableNames() with
-                    | Error e -> running <- sprintf "%s %s" ErrTag (DbError.toDisplayString e) |> sendLine writer
-                    | Ok names ->
-                        if List.isEmpty names then
-                            running <- sendLine writer (sprintf "%s 0" OkTag)
-                        else
-                            let rows = names |> List.map (fun n -> [| SqlValue.Text n |]) |> List.toArray
-                            running <- sendRows writer [| "tables" |] rows
-                | ".stream" -> running <- sprintf "%s .stream には SQL が必要です" ErrTag |> sendLine writer
-                | _ when sql.StartsWith(".stream ", System.StringComparison.Ordinal) ->
-                    running <- sendStream writer session (sql.Substring(".stream ".Length).Trim())
-                | _ ->
-                    match session.Execute sql with
-                    | Error e -> running <- sprintf "%s %s" ErrTag (DbError.toDisplayString e) |> sendLine writer
-                    | Ok result -> running <- sendStatementResult writer result
+            running <- handleClientLine writer session (line.Trim())
 
     if session.InTransaction then
         match session.Rollback() with
@@ -232,6 +234,51 @@ let private handleConnection
     handlers.TryRemove clientId |> ignore
     sprintf "[%d] 切断されました" clientId |> onLog
 
+let mutable private clientId = 0
+let private idGate = obj ()
+
+/// 1 接続を受け付け、接続ごとのハンドラを起動する。
+let private acceptOne
+    (pool: SessionPool)
+    (listener: System.Net.Sockets.TcpListener)
+    (onLog: string -> unit)
+    (clients: System.Collections.Concurrent.ConcurrentDictionary<int, System.Net.Sockets.TcpClient>)
+    (handlers: System.Collections.Concurrent.ConcurrentDictionary<int, System.Threading.Tasks.Task>)
+    =
+    let client = listener.AcceptTcpClient()
+    client.ReceiveTimeout <- 30000
+
+    let cid =
+        lock idGate (fun () ->
+            clientId <- clientId + 1
+            clientId)
+
+    clients.[cid] <- client
+    sprintf "[%d] 接続されました" cid |> onLog
+    handlers.[cid] <- System.Threading.Tasks.Task.Run(fun () -> handleConnection onLog pool clients handlers cid client)
+
+/// 停止処理（listener・クライアント・ハンドラ・pool の後始末）。
+let private shutdown
+    (pool: SessionPool)
+    (listener: System.Net.Sockets.TcpListener)
+    (clients: System.Collections.Concurrent.ConcurrentDictionary<int, System.Net.Sockets.TcpClient>)
+    (handlers: System.Collections.Concurrent.ConcurrentDictionary<int, System.Threading.Tasks.Task>)
+    =
+    listener.Stop()
+
+    for client in clients.Values do
+        try
+            client.Close()
+        with _ ->
+            ()
+
+    let pending = handlers.Values |> Seq.toArray
+
+    if pending.Length > 0 then
+        System.Threading.Tasks.Task.WaitAll(pending, 10000) |> ignore
+
+    pool.Close() |> ignore
+
 let serve
     (pool: SessionPool)
     (listener: System.Net.Sockets.TcpListener)
@@ -251,24 +298,9 @@ let serve
     let handlers =
         System.Collections.Concurrent.ConcurrentDictionary<int, System.Threading.Tasks.Task>()
 
-    let mutable clientId = 0
-    let idGate = obj ()
-
     while not stop.IsCancellationRequested do
         try
-            let client = listener.AcceptTcpClient()
-            client.ReceiveTimeout <- 30000
-
-            let cid =
-                lock idGate (fun () ->
-                    clientId <- clientId + 1
-                    clientId)
-
-            clients.[cid] <- client
-            sprintf "[%d] 接続されました" cid |> onLog
-
-            handlers.[cid] <-
-                System.Threading.Tasks.Task.Run(fun () -> handleConnection onLog pool clients handlers cid client)
+            acceptOne pool listener onLog clients handlers
         with
         | :? System.ObjectDisposedException -> ()
         | :? System.InvalidOperationException when stop.IsCancellationRequested -> ()
@@ -278,17 +310,4 @@ let serve
             if not stop.IsCancellationRequested then
                 sprintf "接続処理で例外: %s" ex.Message |> onLog
 
-    listener.Stop()
-
-    for client in clients.Values do
-        try
-            client.Close()
-        with _ ->
-            ()
-
-    let pending = handlers.Values |> Seq.toArray
-
-    if pending.Length > 0 then
-        System.Threading.Tasks.Task.WaitAll(pending, 10000) |> ignore
-
-    pool.Close() |> ignore
+    shutdown pool listener clients handlers

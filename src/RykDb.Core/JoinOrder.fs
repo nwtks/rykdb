@@ -257,6 +257,55 @@ module internal JoinOrder =
 
         Set.union initialJoined (Set.ofList names)
 
+    /// 状態 1 つにテーブル 1 つを足した遷移を、状態表へ追加する。
+    let private extendState
+        (itemArray: JoinOrderItem array)
+        (edges: JoinOrderEdge list)
+        (workMemBytes: float)
+        (joined: Set<string>)
+        (maxOrdersPerMask: int)
+        (states: Map<int, PlanState list>)
+        (mask: int)
+        (state: PlanState)
+        (i: int)
+        (item: JoinOrderItem)
+        =
+        let bit = 1 <<< i
+
+        if mask &&& bit <> 0 then
+            states
+        else
+            let newMask = mask ||| bit
+            let applicable = applicableEdges edges joined item.Name
+            let newRows = nextRows edges joined state.Rows item
+
+            transitionVariants
+                state.Rows
+                state.RowBytes
+                state.ScanInput
+                state.Ordered
+                workMemBytes
+                applicable
+                item
+                newRows
+            |> List.fold
+                (fun states (delta, outOrder) ->
+                    let candidate =
+                        {
+                            Cost = state.Cost + delta
+                            Rows = newRows
+                            RowBytes = state.RowBytes + item.RowBytes
+                            Ordered = outOrder
+                            ScanInput = false
+                            Order = state.Order @ [ i ]
+                        }
+
+                    let current = states |> Map.tryFind newMask |> Option.defaultValue []
+
+                    states
+                    |> Map.add newMask (insertState itemArray maxOrdersPerMask candidate current))
+                states
+
     /// 初期状態から部分集合ごとの状態リストを埋める（左深 DP の本体）。
     let private dpCore
         (itemArray: JoinOrderItem array)
@@ -284,44 +333,17 @@ module internal JoinOrder =
                             |> Array.indexed
                             |> Array.fold
                                 (fun states (i, item) ->
-                                    let bit = 1 <<< i
-
-                                    if mask &&& bit <> 0 then
+                                    extendState
+                                        itemArray
+                                        edges
+                                        workMemBytes
+                                        joined
+                                        maxOrdersPerMask
                                         states
-                                    else
-                                        let newMask = mask ||| bit
-                                        let applicable = applicableEdges edges joined item.Name
-                                        let newRows = nextRows edges joined state.Rows item
-
-                                        transitionVariants
-                                            state.Rows
-                                            state.RowBytes
-                                            state.ScanInput
-                                            state.Ordered
-                                            workMemBytes
-                                            applicable
-                                            item
-                                            newRows
-                                        |> List.fold
-                                            (fun states (delta, outOrder) ->
-                                                let candidate =
-                                                    {
-                                                        Cost = state.Cost + delta
-                                                        Rows = newRows
-                                                        RowBytes = state.RowBytes + item.RowBytes
-                                                        Ordered = outOrder
-                                                        ScanInput = false
-                                                        Order = state.Order @ [ i ]
-                                                    }
-
-                                                let current =
-                                                    states |> Map.tryFind newMask |> Option.defaultValue []
-
-                                                states
-                                                |> Map.add
-                                                    newMask
-                                                    (insertState itemArray maxOrdersPerMask candidate current))
-                                            states)
+                                        mask
+                                        state
+                                        i
+                                        item)
                                 states)
                         states)
             (Map.ofList [ (startMask, [ initial ]) ])
