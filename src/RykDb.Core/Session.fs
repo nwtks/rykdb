@@ -254,7 +254,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
 
         match selects with
         | [ s ] -> s
-        | _ -> StatementResult.Affected(results |> List.sumBy _.RowsAffected)
+        | _ -> StatementResult.affected (results |> List.sumBy _.RowsAffected)
 
     /// 読み取り経路の文を順に実行する。
     /// バッチの登録を渡して、文ごとの登録を作らない。

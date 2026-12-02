@@ -45,7 +45,7 @@ module internal Engine =
                          >> Array.toList
                          >> all
                          >> Result.map (fun checkedRows ->
-                             state, StatementResult.Create(checkedRows.Length, columns, checkedRows |> List.toArray)))
+                             state, StatementResult.create checkedRows.Length columns (checkedRows |> List.toArray)))
             finally
                 ctx.Scope.DisposeAll()
 
@@ -82,7 +82,7 @@ module internal Engine =
                     |> List.map (fun line -> LoadedRow.create [| SqlValue.Text line |])
                     |> all
                     |> Result.map (fun loaded ->
-                        state, StatementResult.Create(loaded.Length, [| "plan" |], List.toArray loaded))
+                        state, StatementResult.create loaded.Length [| "plan" |] (List.toArray loaded))
             finally
                 ctx.Scope.DisposeAll()
 
@@ -106,7 +106,7 @@ module internal Engine =
                     let clock = System.Diagnostics.Stopwatch.StartNew()
 
                     let executed =
-                        OptimizerExplain.execWithCounts plan.Context counts plan.Tree plan.Input
+                        OptimizerExec.execWithCounts plan.Context counts plan.Tree plan.Input
                         >>= Op.toArrayLimited limits.MaxRows limits.MaxBytes
 
                     clock.Stop()
@@ -130,7 +130,7 @@ module internal Engine =
                         match all loaded with
                         | Error e -> Error e
                         | Ok loadedRows ->
-                            Ok(state, StatementResult.Create(loadedRows.Length, [| "plan" |], Array.ofList loadedRows))
+                            Ok(state, StatementResult.create loadedRows.Length [| "plan" |] (Array.ofList loadedRows))
             finally
                 ctx.Scope.DisposeAll()
 
@@ -157,7 +157,7 @@ module internal Engine =
             | Ok plan ->
                 ret
                     { plan with
-                        Context = OptimizerExplain.prepareContext plan.Context plan.Input plan.Tree
+                        Context = OptimizerExec.prepareContext plan.Context plan.Input plan.Tree
                     }
             | Error e ->
                 ctx.Scope.DisposeAll()
@@ -352,13 +352,13 @@ module internal Engine =
             (fun acc (isAnti, on, right) ->
                 acc
                 >>= fun left ->
-                    OptimizerExplain.exec right.Context right.Tree right.Input
+                    OptimizerExec.exec right.Context right.Tree right.Input
                     >>= fun rightOp ->
                         let rightSchema = right.Output
 
                         match Analyzer.joinKeyPairsComparable leftSchema rightSchema on with
                         | Some keys ->
-                            OpsJoin.semiJoinHash
+                            OpsJoinSemi.semiJoinHash
                                 ctx.Budget
                                 isAnti
                                 leftSchema
@@ -369,7 +369,7 @@ module internal Engine =
                                 keys.RightIndices
                                 on
                                 keys.Residual
-                        | None -> OpsJoin.semiJoin ctx.Budget isAnti leftSchema left rightSchema rightOp on)
+                        | None -> OpsJoinSemi.semiJoin ctx.Budget isAnti leftSchema left rightSchema rightOp on)
             (ret scan)
 
     /// `WHERE` から絞り込みに使う連言を取り出し、残りの `WHERE` と対にする。
@@ -483,7 +483,7 @@ module internal Engine =
                             Txn = { state.Txn with Pending = Some txn2 }
                         }
 
-                    return ExecState.addStatsDelta table n next, StatementResult.Affected n
+                    return ExecState.addStatsDelta table n next, StatementResult.affected n
                 }
             finally
                 ctx.Scope.DisposeAll()
@@ -590,8 +590,8 @@ module internal Engine =
         |]
 
     /// ANALYZE の結果（見出しと 1テーブル 1行）を作る。
-    let internal analyzeResultRows (stats: TableStats list) =
-        StatementResult.OfRows(0, analyzeColumns, stats |> List.map analyzeRow |> Array.ofList)
+    let analyzeResultRows (stats: TableStats list) =
+        StatementResult.ofRows 0 analyzeColumns (stats |> List.map analyzeRow |> Array.ofList)
 
     /// 1文を transaction 付きで実行する。
     let private runStatement (limits: ResultLimits) (state: ExecState) (txn: Transaction) =
@@ -602,10 +602,10 @@ module internal Engine =
         | Statement.Insert stmt -> runDml limits state txn stmt.Table.Name (runInsert stmt)
         | Statement.Update stmt -> runDml limits state txn stmt.Table.Name (runUpdate stmt)
         | Statement.Delete stmt -> runDml limits state txn stmt.Table.Name (runDelete stmt)
-        | Statement.CreateTable c -> EngineDdl.createTable c |> runDdl state
-        | Statement.DropTable(n, ifE) -> EngineDdl.dropTable n ifE |> runDdl state
-        | Statement.CreateIndex ci -> EngineDdl.createIndex ci |> runDdl state
-        | Statement.DropIndex(n, ifE) -> EngineDdl.dropIndex n ifE |> runDdl state
+        | Statement.CreateTable c -> EngineDdlTable.createTable c |> runDdl state
+        | Statement.DropTable(n, ifE) -> EngineDdlTable.dropTable n ifE |> runDdl state
+        | Statement.CreateIndex ci -> EngineDdlIndex.createIndex ci |> runDdl state
+        | Statement.DropIndex(n, ifE) -> EngineDdlIndex.dropIndex n ifE |> runDdl state
         | Statement.AlterIndex a -> EngineDdl.alterIndex a |> runDdl state
         | Statement.AlterTable a -> EngineDdl.alterTable a |> runDdl state
         | Statement.Analyze _ ->

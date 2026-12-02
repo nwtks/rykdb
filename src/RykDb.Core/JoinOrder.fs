@@ -119,7 +119,12 @@ module internal JoinOrder =
 
     /// 貪欲法で結合順を選ぶ再帰ループ。
     [<TailCall>]
-    let rec private greedyGo (acc: string list) (joinedRows: float) (joined: Set<string>) (edges: JoinOrderEdge list) =
+    let rec private greedyLoop
+        (acc: string list)
+        (joinedRows: float)
+        (joined: Set<string>)
+        (edges: JoinOrderEdge list)
+        =
         function
         | [] -> List.rev acc
         | remaining ->
@@ -127,7 +132,7 @@ module internal JoinOrder =
                 remaining
                 |> List.minBy (fun item -> nextRows edges joined joinedRows item, item.Position)
 
-            greedyGo
+            greedyLoop
                 (item.Name :: acc)
                 (nextRows edges joined joinedRows item)
                 (Set.add item.Name joined)
@@ -136,7 +141,7 @@ module internal JoinOrder =
 
     /// 現行の貪欲法。先頭テーブルと LEFT の境界は呼び出し側が固定する。
     /// A/B・診断用に内部へ公開する。
-    let greedy = greedyGo []
+    let greedy = greedyLoop []
 
     /// 両側の自然順が結合キーで揃っているときの、結合後の出力順。
     let private mergeKeyOrder (ordered: string list option) (item: JoinOrderItem) (applicable: JoinOrderEdge list) =
@@ -178,7 +183,7 @@ module internal JoinOrder =
                 let buildPenalty = 0.1 * buildRows
 
                 let spillPenalty =
-                    let spilled = Analyzer.spilledBuildRows buildRows buildRowBytes workMemBytes
+                    let spilled = AnalyzerStats.spilledBuildRows buildRows buildRowBytes workMemBytes
 
                     if spilled <= 0.0 then
                         0.0
@@ -349,20 +354,23 @@ module internal JoinOrder =
             (Map.ofList [ (startMask, [ initial ]) ])
 
     /// `mask` の最良状態（コスト最小）。
-    let private bestState (mask: int) =
-        Map.tryFind mask
-        >> Option.bind (fun list -> list |> List.sortBy (fun s -> s.Cost) |> List.tryHead)
+    let private bestState (mask: int) (states: Map<int, PlanState list>) =
+        states
+        |> Map.tryFind mask
+        |> Option.bind (fun list -> list |> List.sortBy (fun s -> s.Cost) |> List.tryHead)
 
     /// 左深の順序から木を組み立てる。
-    let private treeOfOrder (itemArray: JoinOrderItem array) =
-        List.map (fun i -> JoinOrderTree.Leaf itemArray.[i].Name)
-        >> List.reduce (fun l r -> JoinOrderTree.Branch(l, r))
+    let private treeOfOrder (itemArray: JoinOrderItem array) (order: int list) =
+        order
+        |> List.map (fun i -> JoinOrderTree.Leaf itemArray.[i].Name)
+        |> List.reduce (fun l r -> JoinOrderTree.Branch(l, r))
 
     /// テーブル集合 `mask` の名前集合。
-    let private namesOf (mask: int) =
-        Array.indexed
-        >> Array.choose (fun (i, item) -> if mask &&& (1 <<< i) <> 0 then Some item.Name else None)
-        >> Set.ofArray
+    let private namesOf (mask: int) (itemArray: JoinOrderItem array) =
+        itemArray
+        |> Array.indexed
+        |> Array.choose (fun (i, item) -> if mask &&& (1 <<< i) <> 0 then Some item.Name else None)
+        |> Set.ofArray
 
     /// 全開始点から mask の最良状態を選ぶ。
     let private bestOf (perFirst: (int * Map<int, PlanState list>) array) (mask: int) =
@@ -407,7 +415,7 @@ module internal JoinOrder =
             else
                 let buildRows = min lRows rRows
                 let buildRowBytes = if lRows < rRows then lRowBytes else rRowBytes
-                let spilled = Analyzer.spilledBuildRows buildRows buildRowBytes workMemBytes
+                let spilled = AnalyzerStats.spilledBuildRows buildRows buildRowBytes workMemBytes
 
                 let spillPenalty =
                     if spilled <= 0.0 then

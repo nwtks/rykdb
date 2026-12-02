@@ -116,7 +116,7 @@ let rec private streamRows (writer: System.IO.StreamWriter) (rowReader: RowReade
     | Error e -> sprintf "%s %s" ErrTag (DbError.toDisplayString e) |> sendLine writer
     | Ok None -> sendLine writer EndTag
     | Ok(Some row) ->
-        if sendLine writer (rowLine (LoadedRow.toArray row)) then
+        if sendLine writer (rowLine row.toArray) then
             streamRows writer rowReader
         else
             false

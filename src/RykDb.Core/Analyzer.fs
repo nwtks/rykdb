@@ -4,21 +4,141 @@
 
 namespace RykDb.Core
 
-open AnalyzerStats
-
 module internal Analyzer =
-    // 統計・見積りは AnalyzerStats に分離済み（公開面は維持）。
-    let bindTable = AnalyzerStats.bindTable
-    let refName = AnalyzerStats.refName
-    let schemaOf = AnalyzerStats.schemaOf
-    let scanOrder = AnalyzerStats.scanOrder
-    let canScanJoinRight = AnalyzerStats.canScanJoinRight
-    let isJoinKeyEquality = AnalyzerStats.isJoinKeyEquality
-    let equalitySelectivity = AnalyzerStats.equalitySelectivity
-    let rowBytesOfTypes = AnalyzerStats.rowBytesOfTypes
-    let spilledBuildRows = AnalyzerStats.spilledBuildRows
-    let joinSelectivity = AnalyzerStats.joinSelectivity
-    let estimateRowsWith = AnalyzerStats.estimateRowsWith
+    /// テーブル参照を解決してバインディングを作る。
+    let bindTable (ctx: ExecContext) (r: TableRef) =
+        let realName = r.Name
+
+        ExecContext.schemaOf realName ctx
+        |> Result.map (fun schema ->
+            {
+                Ref = r
+                RealName = realName
+                Schema = schema
+            })
+
+    /// テーブル参照の解決名（別名があれば別名）。
+    let refName (b: TableBinding) = defaultArg b.Ref.Alias b.RealName
+
+    /// テーブルの出力スキーマ。
+    let schemaOf (b: TableBinding) =
+        Schema.ofTable b.RealName b.Ref.Alias b.Schema
+
+    /// 走査結果が昇順で並ぶ列名（主キー / 索引の列）。
+    /// 単一行しか返さない走査は空リスト（任意の順序でよい）。
+    /// 並び順が保証されない木は None。
+    /// <remarks>
+    /// マージ結合は「両入力が結合キーで昇順」の場合にだけ使える。
+    /// LSM の走査はキーのバイト順 = 主キー / 索引列の SQL 順なので、主キー走査・索引走査はこの並びを返す。
+    /// `Filter` / `Limit` は順序を変えない。
+    /// </remarks>
+    /// 主キー列の並びを返す（主キーが無ければ None）。
+    let private primaryKeyOrder (t: TableSchema) =
+        match TableSchema.primaryKeyColumns t |> Array.toList with
+        | [] -> None
+        | keys -> Some keys
+
+    /// 走査順が保証される列名を木から辿る。
+    [<TailCall>]
+    let rec private scanOrderLoop (tableOf: string -> TableSchema option) =
+        function
+        | Logical.Scan(name, ScanMethod.SeqScan)
+        | Logical.Scan(name, ScanMethod.RangeScan _) -> tableOf name |> Option.bind primaryKeyOrder
+        | Logical.Scan(name, ScanMethod.IndexLookup(indexName, _))
+        | Logical.Scan(name, ScanMethod.IndexRangeScan(indexName, _, _)) ->
+            tableOf name
+            |> Option.bind (fun (t: TableSchema) ->
+                t.Indexes
+                |> List.tryFind (fun (i: IndexSchema) -> Catalog.eqName i.Name indexName)
+                |> Option.map (fun i -> i.Columns))
+        | Logical.Scan(_, ScanMethod.PkLookup _) -> Some []
+        | Logical.Filter(_, child)
+        | Logical.Limit(_, _, child) -> scanOrderLoop tableOf child
+        | Logical.Values _ -> Some []
+        | _ -> None
+
+    /// 走査が出力する列順（昇順）。
+    /// 順序を保証できなければ None。
+    let scanOrder (tableOf: string -> TableSchema option) = scanOrderLoop tableOf
+
+    /// 列名を未使用の結合キー位置へ順に対応付ける。
+    [<TailCall>]
+    let rec private alignJoinKeysPick (schema: Schema) (indices: int array) (used: int list) (acc: int list) =
+        function
+        | [] -> Some(List.rev acc)
+        | n :: rest ->
+            let hit =
+                indices
+                |> Array.indexed
+                |> Array.tryFind (fun (_, i) -> not (List.contains i used) && SqlName.equal schema.Columns.[i].Name n)
+
+            match hit with
+            | Some(_, i) -> alignJoinKeysPick schema indices (i :: used) (i :: acc) rest
+            | None -> None
+
+    /// 対応付いた列位置を配列へ整える。
+    let private alignJoinKeysReorder (schema: Schema) (indices: int array) =
+        alignJoinKeysPick schema indices [] [] >> Option.map List.toArray
+
+    /// Filter を剥がしながら Scan と述語を探す。
+    [<TailCall>]
+    let rec private unwrapScanPreds (preds: Expr list) =
+        function
+        | Logical.Scan(name, method) -> Some(name, method, preds)
+        | Logical.Filter(p, child) -> unwrapScanPreds (p :: preds) child
+        | _ -> None
+
+    /// 右部分木の `Scan`（`Filter` を重ねてもよい）から、走査名・走査方法・residual の述語を返す。
+    /// インデックス入れ子ループは右部分木を実行しないため、`Filter` の述語は residual として結合時に評価する
+    /// （捨てると WHERE の pushdown が消えて結果が変わる）。
+    let private scanOfRight = unwrapScanPreds []
+
+    /// 右部分木を索引で引ける形か（`Scan` か `Filter` の連なり）。
+    /// インデックス入れ子ループは右部分木を実行しないため、`Filter` は residual に回して評価する。
+    /// 結合順のコスト見積りが実行時と同じ条件で INL を選ぶために使う。
+    let canScanJoinRight = scanOfRight >> Option.isSome
+
+    /// 走査名で修飾した列参照を作る。
+    let private absorbedColumn (rightName: string) (name: string) =
+        Expr.Column
+            {
+                Qualifier = Some rightName
+                Name = name
+            }
+
+    /// 吸収済み等値の述語を再構成する。
+    let private absorbedEquality (rightName: string) (name: string) (value: SqlValue) =
+        Expr.Binary(BinaryOp.Eq, absorbedColumn rightName name, Expr.Value value)
+
+    /// 走査方法が吸収した等値述語を `Expr` に再構成する。
+    /// `Analyzer.impliedByScan` は `PkLookup` / `IndexLookup` が保証する等値を`Filter` から除くため、
+    /// INL では residual に戻さないと結果が変わる。
+    /// 索引が見つからない・値の数が合わないなど再構成できないときは None を返し、INL にしない。
+    let private absorbedPredicates (rightTable: TableSchema) (rightName: string) =
+        function
+        | ScanMethod.PkLookup values ->
+            let pkNames =
+                rightTable.PrimaryKey
+                |> List.choose (fun i -> rightTable.Columns |> List.tryItem i |> Option.map _.Name)
+
+            if pkNames.Length = values.Length then
+                Some(List.map2 (absorbedEquality rightName) pkNames (List.ofArray values))
+            else
+                None
+        | ScanMethod.IndexLookup(indexName, values) ->
+            rightTable.Indexes
+            |> List.tryFind (fun i -> Catalog.eqName i.Name indexName)
+            |> Option.bind (fun idx ->
+                if values.Length <= idx.Columns.Length then
+                    Some(
+                        List.map2
+                            (absorbedEquality rightName)
+                            (List.truncate values.Length idx.Columns)
+                            (List.ofArray values)
+                    )
+                else
+                    None)
+        | _ -> Some []
 
     /// 列参照がスキーマ列に一致するか。
     let private joinRefMatches (r: ColumnRef) (c: OutputColumn) =
@@ -88,8 +208,7 @@ module internal Analyzer =
                 }
 
     /// ON から同型の等値キーと残差を取り出す。
-    let joinKeyPairs (leftSchema: Schema) (rightSchema: Schema) (on: Expr) =
-        joinKeyPairsWith false leftSchema rightSchema on
+    let joinKeyPairs = joinKeyPairsWith false
 
     /// ON から等値キーと残差を取り出す（型が違っても比較可能ならキーにする）。
     /// キーの等値は `keyNormalize` で判定する呼び出し側（マーク結合の `IN`）専用。
@@ -341,7 +460,7 @@ module internal Analyzer =
                 | _ -> None
 
             match lookup with
-            | Some(target, leftIndices, rightPreds) when estimateRowsWith statsOf leftTree <= 32.0 ->
+            | Some(target, leftIndices, rightPreds) when AnalyzerStats.estimateRowsWith statsOf leftTree <= 32.0 ->
                 let residual = Option.toList keys.Residual @ rightPreds |> Predicate.joinConjuncts
                 JoinAlgorithm.IndexNestedLoop target, Some { keys with Residual = residual }, Some leftIndices
             | _ ->
@@ -390,7 +509,7 @@ module internal Analyzer =
 
     /// 指定列への等値リテラルを取り出す。
     let private rangeLiteralFor (tn: string) (colName: string) (a: Expr) (b: Expr) =
-        match colOf tn a, literalOf b with
+        match colOf tn a, AnalyzerStats.literalOf b with
         | Some n, Some v when Catalog.eqName n colName -> Some v
         | _ -> None
 
@@ -425,17 +544,17 @@ module internal Analyzer =
     /// 連言 1 つから上下界の更新候補を求める（無関係な述語は None）。
     let private updateRangeBounds (tn: string) (colName: string) (e: Expr) =
         match e with
-        | Expr.Binary((BinaryOp.Gt | BinaryOp.Ge | BinaryOp.Lt | BinaryOp.Le) as op, a, b) ->
+        | Expr.Binary(BinaryOp.Gt | BinaryOp.Ge | BinaryOp.Lt | BinaryOp.Le as op, a, b) ->
             Some(comparisonBounds tn colName op a b)
         | Expr.Between(x, lo, hi, false) ->
             match colOf tn x with
             | Some n when Catalog.eqName n colName ->
-                match literalOf lo, literalOf hi with
+                match AnalyzerStats.literalOf lo, AnalyzerStats.literalOf hi with
                 | Some lv, Some hv -> Some(Some lv, Some hv)
                 | _ -> None
             | _ -> None
         | Expr.Like(x, p, false, None) ->
-            match colOf tn x, literalOf p with
+            match colOf tn x, AnalyzerStats.literalOf p with
             | Some n, Some(SqlValue.Text pattern) when Catalog.eqName n colName ->
                 if
                     pattern.EndsWith "%"
@@ -464,19 +583,21 @@ module internal Analyzer =
             | None -> accumulateRangeBounds tn colName lower upper tail
 
     /// 範囲比較から索引走査の境界を作る。
-    let private rangeBounds (tn: string) (colName: string) =
-        List.collect Predicate.splitConjuncts
-        >> accumulateRangeBounds tn colName None None
+    let private rangeBounds (tn: string) (colName: string) (predicates: Expr list) =
+        predicates
+        |> List.collect Predicate.splitConjuncts
+        |> accumulateRangeBounds tn colName None None
 
     /// WHERE から指定テーブルの等値条件を列挙する。
-    let private scanEqualitiesOf (tn: string) =
-        List.collect Predicate.splitConjuncts
-        >> List.choose (function
+    let private scanEqualitiesOf (tn: string) (predicates: Expr list) =
+        predicates
+        |> List.collect Predicate.splitConjuncts
+        |> List.choose (function
             | Expr.Binary(BinaryOp.Eq, a, b) ->
-                match colOf tn a, literalOf b with
+                match colOf tn a, AnalyzerStats.literalOf b with
                 | Some n, Some v when not (SqlValue.isNull v) -> Some(n, v)
                 | _ ->
-                    match colOf tn b, literalOf a with
+                    match colOf tn b, AnalyzerStats.literalOf a with
                     | Some n, Some v when not (SqlValue.isNull v) -> Some(n, v)
                     | _ -> None
             | _ -> None)
@@ -622,10 +743,10 @@ module internal Analyzer =
 
         match predicate with
         | Expr.Binary(BinaryOp.Eq, a, c) ->
-            match colOf tn a, literalOf c with
+            match colOf tn a, AnalyzerStats.literalOf c with
             | Some n, Some v -> Some(n, v)
             | _ ->
-                match colOf tn c, literalOf a with
+                match colOf tn c, AnalyzerStats.literalOf a with
                 | Some n, Some v -> Some(n, v)
                 | _ -> None
         | _ -> None

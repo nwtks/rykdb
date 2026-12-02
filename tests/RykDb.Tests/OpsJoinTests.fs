@@ -272,7 +272,7 @@ let ``結合: IN のキーで引くマーク結合は 3 値のマーカーを返
             ok (
                 Op.toArray (
                     ok (
-                        OpsJoin.markJoinKeyed
+                        OpsJoinMark.markJoinKeyed
                             budget
                             diffLeftSchema
                             left

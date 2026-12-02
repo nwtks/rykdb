@@ -841,8 +841,8 @@ module OpsJoinFixtures =
     /// このモジュールのテストは上限なし（スピルしない）経路を検証する。
     /// スピル経路は専用のバジェットで別途テストする。
     module UnlimitedOpsJoin =
-        let innerJoin = OpsJoin.innerJoin MemoryBudget.Unlimited
-        let leftJoin = OpsJoin.leftJoin MemoryBudget.Unlimited
+        let innerJoin = OpsJoinNested.innerJoin MemoryBudget.Unlimited
+        let leftJoin = OpsJoinNested.leftJoin MemoryBudget.Unlimited
         let innerJoinHash = OpsJoinHash.innerJoinHash MemoryBudget.Unlimited
 
         let innerJoinHashBuildLeft =
@@ -851,8 +851,8 @@ module OpsJoinFixtures =
         let leftJoinHash = OpsJoinHash.leftJoinHash MemoryBudget.Unlimited
         let innerJoinMerge = OpsJoinMerge.innerJoinMerge MemoryBudget.Unlimited
         let leftJoinMerge = OpsJoinMerge.leftJoinMerge MemoryBudget.Unlimited
-        let innerJoinIndexed = OpsJoin.innerJoinIndexed
-        let leftJoinIndexed = OpsJoin.leftJoinIndexed
+        let innerJoinIndexed = OpsJoinNested.innerJoinIndexed
+        let leftJoinIndexed = OpsJoinNested.leftJoinIndexed
 
     let leftSchema = outSchema [ outCol "lid" (Some "l") (Some DataType.Integer) ]
 

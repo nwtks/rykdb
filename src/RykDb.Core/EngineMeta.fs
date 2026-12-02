@@ -86,7 +86,7 @@ module internal EngineMeta =
             |> List.sortWith (fun a b -> System.String.Compare(a, b, System.StringComparison.OrdinalIgnoreCase))
             |> List.map (fun name -> [| SqlValue.Text name |])
 
-        StatementResult.OfRows(0, [| "table" |], rows |> Array.ofList)
+        StatementResult.ofRows 0 [| "table" |] (rows |> Array.ofList)
 
     /// テーブルの索引一覧。
     let showIndexes (catalog: Catalog) (table: string) =
@@ -104,7 +104,7 @@ module internal EngineMeta =
                         SqlValue.Text(System.String.Join(", ", idx.Columns))
                     |])
 
-            StatementResult.OfRows(0, [| "index"; "unique"; "columns" |], rows |> Array.ofList)
+            StatementResult.ofRows 0 [| "index"; "unique"; "columns" |] (rows |> Array.ofList)
 
     /// テーブルの列定義。
     let describe (catalog: Catalog) (table: string) =
@@ -128,11 +128,10 @@ module internal EngineMeta =
                         | None -> SqlValue.Null
                     |])
 
-            StatementResult.OfRows(
-                0,
-                [| "column"; "type"; "nullable"; "primary_key"; "unique"; "default" |],
-                rows |> Array.ofList
-            )
+            StatementResult.ofRows
+                0
+                [| "column"; "type"; "nullable"; "primary_key"; "unique"; "default" |]
+                (rows |> Array.ofList)
 
     /// `SHOW CREATE TABLE` の DDL 文字列。
     let showCreateTable (catalog: Catalog) (table: string) =
@@ -142,4 +141,4 @@ module internal EngineMeta =
             let rows =
                 [| [| SqlValue.Text defn.Name; SqlValue.Text(createTableSql catalog defn) |] |]
 
-            StatementResult.OfRows(0, [| "table"; "create" |], rows)
+            StatementResult.ofRows 0 [| "table"; "create" |] rows

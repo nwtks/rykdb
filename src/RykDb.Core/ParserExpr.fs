@@ -7,6 +7,49 @@ namespace RykDb.Core
 open ParserShared
 
 module internal ParserExpr =
+    /// 集合演算が ORDER BY / LIMIT の後ろに続いている場合は、専用のエラーにする。
+    /// ORDER BY / LIMIT は複合文全体に掛かるため、枝の後ろ（集合演算より前）にしか書けない。
+    let private rejectSetOperation (st: PState) =
+        match peek st with
+        | Token.Ident s when Set.contains (s.ToUpperInvariant()) SetOperationWords ->
+            fail "UNION / INTERSECT / EXCEPT は ORDER BY / LIMIT より前に書いてください" st
+        | _ -> ret ()
+
+    /// JOIN の位置に未対応構文が来たら、別名や別の JOIN として解釈せず明示エラーにする。
+    /// テーブルに `AS` で別名を付けた場合（`FROM t AS x RIGHT JOIN u`）もここで拾う。
+    let private rejectUnsupportedClause (st: PState) =
+        match peek st with
+        | Token.Symbol "," -> fail "カンマ結合は未対応です（JOIN ... ON または CROSS JOIN を使ってください）" st
+        | Token.Ident s when Set.contains (s.ToUpperInvariant()) UnsupportedJoinWords ->
+            fail (unsupportedAliasMessage (s.ToUpperInvariant())) st
+        | _ -> ret ()
+
+    /// 列の別名を読む。
+    /// 未対応の SQL 語（UNION / RIGHT など）は裸の別名として飲み込まない
+    /// （後続の SELECT が別の文として実行されるのを防ぐ。`AS` を付ければ別名にできる）。
+    let private parseOptAlias (st: PState) =
+        if isKeyword "AS" st then
+            advance st |> parseIdent |> Result.map (fun (a, st) -> Some a, st)
+        else
+            match peek st with
+            | Token.Ident s when Set.contains (s.ToUpperInvariant()) ReservedAliasWords -> ret (None, st)
+            | Token.Ident s -> ret (Some s, advance st)
+            | Token.QuotedIdent s -> ret (Some s, advance st)
+            | _ -> ret (None, st)
+
+    /// JOIN の種類（INNER / LEFT [OUTER] / CROSS）を読む。
+    /// 語を消費した後の状態と種類を返す。
+    /// どの語も無ければ None。
+    let private parseJoinKind (st: PState) =
+        if isKeyword "INNER" st then
+            Some(JoinKind.Inner, advance st)
+        elif isKeyword "LEFT" st then
+            Some(JoinKind.Left, advance st |> eatIdentName "OUTER")
+        elif isIdentName "CROSS" st then
+            Some(JoinKind.Cross, advance st)
+        else
+            None
+
     /// 式を 1つ読み、継続へ渡す。
     /// 継続は「残りの解析」を表す関数で、必ず末尾位置で呼ぶ。
     /// これにより式・サブクエリの入れ子段数に依存せずスタックは積み上がらない。

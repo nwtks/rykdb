@@ -4,8 +4,6 @@
 
 namespace RykDb.Core
 
-open EngineDdlShared
-
 module internal EngineDdlIndex =
     /// 索引キーの重複を走査して検査する。
     [<TailCall>]
@@ -132,7 +130,7 @@ module internal EngineDdlIndex =
             TableName = ci.Table
             Columns = ci.Columns
             Unique = ci.Unique
-            StorageName = Some(uniqueStorage (Keyspace.index ci.Name) state.Catalog)
+            StorageName = Some(EngineDdlShared.uniqueStorage (Keyspace.index ci.Name) state.Catalog)
         }
 
     /// CREATE INDEX 本体（排他は呼び出し側で取る）。

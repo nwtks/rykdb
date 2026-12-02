@@ -2,8 +2,9 @@
 // RykDb Server — エントリポイント
 //
 // 使い方:
-//   dotnet run --project src/RykDb.Server -- [-p ポート番号] [DB のディレクトリ]
+//   dotnet run --project src/RykDb.Server -- [-p ポート番号] [-a アドレス] [DB のディレクトリ]
 //
+// -a の既定値は 127.0.0.1。0.0.0.0 を指定すると全インターフェースで待ち受ける。
 // 本体とプロトコルは Server.fs、クライアントは Client.fs にある。
 // テストは RykDb.Server.serve を直接呼べる。
 // ===========================================================================
@@ -13,6 +14,8 @@ open RykDb.Server
 
 let private parseArgs (argv: string array) =
     let mutable port = 7090
+
+    let mutable address = System.Net.IPAddress.Loopback
 
     let mutable root =
         System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "rykdb-data")
@@ -30,6 +33,14 @@ let private parseArgs (argv: string array) =
                 port <- p
                 i <- i + 2
             | _ -> err <- Some(sprintf "ポート番号が不正です: %s" argv.[i + 1])
+        elif (a = "-a" || a = "--address") && i + 1 < argv.Length then
+            match System.Net.IPAddress.TryParse argv.[i + 1] with
+            | true, ip ->
+                address <- ip
+                i <- i + 2
+            | _ -> err <- Some(sprintf "アドレスが不正です: %s" argv.[i + 1])
+        elif a = "-p" || a = "--port" || a = "-a" || a = "--address" then
+            err <- Some(sprintf "%s には値が必要です" a)
         else
             positional.Add a
             i <- i + 1
@@ -39,7 +50,7 @@ let private parseArgs (argv: string array) =
 
     match err with
     | Some e -> Error e
-    | None -> Ok(port, root)
+    | None -> Ok(port, address, root)
 
 [<EntryPoint>]
 let main argv =
@@ -47,26 +58,27 @@ let main argv =
     | Error e ->
         eprintfn "%s" e
         1
-    | Ok(port, root) ->
+    | Ok(port, address, root) ->
         match SessionPool.OpenWith root with
         | Error e ->
             eprintfn "DB を開けません: %s" (DbError.toDisplayString e)
             1
         | Ok pool ->
-            let listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Any, port)
+            let endpoint = System.Net.IPEndPoint(address, port)
+            let listener = new System.Net.Sockets.TcpListener(endpoint)
             let mutable started = false
 
             try
                 listener.Start()
                 started <- true
             with ex ->
-                eprintfn "待ち受けできません(ポート %d): %s" port ex.Message
+                eprintfn "待ち受けできません(%s): %s" (endpoint.ToString()) ex.Message
 
             if not started then
                 listener.Stop()
                 1
             else
-                printfn "RykDb Server listening on port %d" port
+                printfn "RykDb Server listening on %s" (endpoint.ToString())
                 printfn "DB: %s" root
                 printfn "Ctrl+C で終了します。"
                 System.Console.Out.Flush()

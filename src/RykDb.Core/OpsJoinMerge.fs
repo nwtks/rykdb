@@ -4,8 +4,6 @@
 
 namespace RykDb.Core
 
-open OpsJoinShared
-
 module internal OpsJoinMerge =
     /// マージ結合の入力側の状態。
     /// `MergeStart` はまだ 1行も取り出していない入力、`MergeAt` は現在行と続き。
@@ -270,9 +268,9 @@ module internal OpsJoinMerge =
         (lrow: SqlValue array)
         (rrow: SqlValue array)
         =
-        if hasNullKey lrow leftKeys then
+        if OpsJoinShared.hasNullKey lrow leftKeys then
             advanceMergeLeft isLeft padded loop lside rside lrow
-        elif hasNullKey rrow rightKeys then
+        elif OpsJoinShared.hasNullKey rrow rightKeys then
             advanceMergeRight loop lside rside
         else
             match compareKeyVectors 0 leftKeys lrow rightKeys rrow with
@@ -282,7 +280,8 @@ module internal OpsJoinMerge =
             | DbOk _ -> emitMergeGroup budget leftKeys rightKeys emitGroup lside rside
 
     /// マージ結合で左行を右幅まで NULL で埋める。
-    let private mergePadded (rightWidth: int) (lrow: SqlValue array) = padWithNulls lrow rightWidth
+    let private mergePadded (rightWidth: int) (lrow: SqlValue array) =
+        OpsJoinShared.padWithNulls lrow rightWidth
 
     /// マージ結合で残った入力を捨てる Op。
     let private mergeDrainOp =
@@ -496,7 +495,7 @@ module internal OpsJoinMerge =
             Op.compute (fun () ->
                 let lrow = leftRows.[rowIndex]
 
-                match residualMatches resolve lrow rrow residual with
+                match OpsJoinShared.residualMatches resolve lrow rrow residual with
                 | DbErr e -> OpStep.OpError e
                 | DbOk false ->
                     Op.next (
@@ -667,7 +666,7 @@ module internal OpsJoinMerge =
                             lrest
                     )
             | OpStep.OpRow(rrow, rrest) ->
-                match residualMatches resolve lrow rrow residual with
+                match OpsJoinShared.residualMatches resolve lrow rrow residual with
                 | DbErr e -> OpStep.OpError e
                 | DbOk false ->
                     Op.next (
@@ -729,7 +728,7 @@ module internal OpsJoinMerge =
         let rightWidth = rightSchema.Columns.Length
 
         let resolve =
-            Eval.prepare (Schema.concat leftSchema rightSchema) (residualExprs residual)
+            Eval.prepare (Schema.concat leftSchema rightSchema) (OpsJoinShared.residualExprs residual)
 
         mergeJoinLoop isLeft budget leftKeys rightKeys rightWidth resolve residual (MergeStart left) (MergeStart right)
 
@@ -744,7 +743,7 @@ module internal OpsJoinMerge =
         (rightKeys: int array)
         (residual: Expr option)
         =
-        match checkResidual leftSchema rightSchema residual with
+        match OpsJoinShared.checkResidual leftSchema rightSchema residual with
         | Error e -> err e
         | Ok() -> ret (mergeJoinWith false budget leftSchema left leftKeys rightSchema right rightKeys residual)
 
@@ -759,6 +758,6 @@ module internal OpsJoinMerge =
         (rightKeys: int array)
         (residual: Expr option)
         =
-        match checkResidual leftSchema rightSchema residual with
+        match OpsJoinShared.checkResidual leftSchema rightSchema residual with
         | Error e -> err e
         | Ok() -> ret (mergeJoinWith true budget leftSchema left leftKeys rightSchema right rightKeys residual)

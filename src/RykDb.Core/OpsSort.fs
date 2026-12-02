@@ -4,8 +4,6 @@
 
 namespace RykDb.Core
 
-open OpsShared
-
 module internal OpsSort =
     /// ソートキーを順に比較する（比較不能な値は飛ばす）。
     [<TailCall>]
@@ -109,7 +107,7 @@ module internal OpsSort =
                 | Error e -> err e
                 | Ok() -> ret (resolve, exprs)
             else
-                prepareAggExprs groupBy aggs exprs
+                OpsShared.prepareAggExprs groupBy aggs exprs
 
         match prepared with
         | Error e -> err e

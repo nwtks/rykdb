@@ -4,15 +4,7 @@
 
 namespace RykDb.Core
 
-open OptimizerShared
-open OptimizerExec
-
 module internal OptimizerExplain =
-    // 実行系は OptimizerExec に分離済み（公開面は維持）。
-    let prepareContext = OptimizerExec.prepareContext
-    let exec = OptimizerExec.exec
-    let execWithCounts = OptimizerExec.execWithCounts
-
     /// EXPLAIN の作業項目。
     type private ExplainItem =
         {
@@ -99,7 +91,7 @@ module internal OptimizerExplain =
 
     /// スキーマの管理メモリ概算を返す。
     let private explainRowBytesOfSchema (schema: Schema) =
-        Analyzer.rowBytesOfTypes (schema.Columns |> Seq.map _.DataType)
+        AnalyzerStats.rowBytesOfTypes (schema.Columns |> Seq.map _.DataType)
 
     /// 索引走査で主キー fetch が必要なときの表示（` + Fetch`）を返す。
     let private explainFetchSuffix (item: ExplainItem) (name: string) (method: ScanMethod) =
@@ -124,13 +116,14 @@ module internal OptimizerExplain =
         (leftSchema: Schema)
         (rightSchema: Schema)
         =
-        let buildSide = hashBuildSide statsOf JoinAlgorithm.HashJoin kind left right
+        let buildSide =
+            OptimizerShared.hashBuildSide statsOf JoinAlgorithm.HashJoin kind left right
 
         match buildSide with
         | HashBuildLeft -> "HashJoin(left)"
         | HashBuildRight ->
-            let leftRows = Analyzer.estimateRowsWith statsOf left
-            let rightRows = Analyzer.estimateRowsWith statsOf right
+            let leftRows = AnalyzerStats.estimateRowsWith statsOf left
+            let rightRows = AnalyzerStats.estimateRowsWith statsOf right
             let buildRows = min leftRows rightRows
 
             let buildRowBytes =
@@ -140,7 +133,7 @@ module internal OptimizerExplain =
                     explainRowBytesOfSchema rightSchema
 
             let spilled =
-                Analyzer.spilledBuildRows
+                AnalyzerStats.spilledBuildRows
                     buildRows
                     buildRowBytes
                     (if ctx.Budget.Work >= 0L then
@@ -163,22 +156,22 @@ module internal OptimizerExplain =
         (left: Logical)
         (right: Logical)
         =
-        let leftSchema = outputOfMemo item.Context item.Schema memo left
+        let leftSchema = OptimizerShared.outputOfMemo item.Context item.Schema memo left
 
         let rightSchema, rightTable =
-            match stripWrappers right with
+            match OptimizerShared.stripWrappers right with
             | Logical.Derived plan -> plan.Output, None
-            | Logical.Join _ -> outputOfMemo item.Context item.Schema memo right, None
+            | Logical.Join _ -> OptimizerShared.outputOfMemo item.Context item.Schema memo right, None
             | _ ->
-                let table = defaultSchema item.Context name
+                let table = OptimizerShared.defaultSchema item.Context name
                 Schema.ofTable name None table, Some table
 
-        let statsOf = statsOfContext item.Context
+        let statsOf = OptimizerShared.statsOfContext item.Context
 
         let algorithm, _, _ =
             Analyzer.chooseJoinAlgorithmWith
                 statsOf
-                (tableOf item.Context)
+                (OptimizerShared.tableOf item.Context)
                 leftSchema
                 rightSchema
                 rightTable
@@ -209,9 +202,11 @@ module internal OptimizerExplain =
         (left: Logical)
         (right: Logical)
         =
-        let leftSchema = outputOfMemo item.Context item.Schema memo left
-        let rightSchema = outputOfMemo item.Context item.Schema memo right
-        let plan = semiAntiPlan item.Context leftSchema rightSchema left right on
+        let leftSchema = OptimizerShared.outputOfMemo item.Context item.Schema memo left
+        let rightSchema = OptimizerShared.outputOfMemo item.Context item.Schema memo right
+
+        let plan =
+            OptimizerShared.semiAntiPlan item.Context leftSchema rightSchema left right on
 
         let kindText =
             match item.Tree with
@@ -234,8 +229,8 @@ module internal OptimizerExplain =
         =
         let algorithm, _, _ =
             Analyzer.chooseJoinAlgorithmWith
-                (statsOfContext ctx)
-                (tableOf ctx)
+                (OptimizerShared.statsOfContext ctx)
+                (OptimizerShared.tableOf ctx)
                 leftSchema
                 rightSchema
                 None
@@ -285,8 +280,8 @@ module internal OptimizerExplain =
         (left: Logical)
         (right: Logical)
         =
-        let leftSchema = outputOfMemo item.Context item.Schema memo left
-        let rightSchema = outputOfMemo item.Context item.Schema memo right
+        let leftSchema = OptimizerShared.outputOfMemo item.Context item.Schema memo left
+        let rightSchema = OptimizerShared.outputOfMemo item.Context item.Schema memo right
 
         let algorithm =
             markExplainAlgorithm item.Context leftSchema rightSchema left right whereOn
@@ -386,8 +381,8 @@ module internal OptimizerExplain =
                 if List.isEmpty item.Context.Catalog.Stats then
                     ""
                 else
-                    let statsOf = statsOfContext item.Context
-                    let rows = Analyzer.estimateRowsWith statsOf item.Tree
+                    let statsOf = OptimizerShared.statsOfContext item.Context
+                    let rows = AnalyzerStats.estimateRowsWith statsOf item.Tree
 
                     let rowsText =
                         if System.Double.IsFinite rows then
@@ -400,7 +395,7 @@ module internal OptimizerExplain =
                     let selectivityText =
                         match item.Tree with
                         | Logical.Join(_, _, on, _, _) ->
-                            match Analyzer.joinSelectivity statsOf on with
+                            match AnalyzerStats.joinSelectivity statsOf on with
                             | Some selectivity -> sprintf " sel=%.4g" selectivity
                             | None -> ""
                         | _ -> ""
@@ -434,7 +429,7 @@ module internal OptimizerExplain =
 
         let ctx =
             { ctx with
-                ScanNeeds = scanNeedsMasks ctx schema memo tree
+                ScanNeeds = OptimizerShared.scanNeedsMasks ctx schema memo tree
             }
 
         explainEmit actual memo [] [ explainChildItem 0 tree schema ctx ]
@@ -442,7 +437,3 @@ module internal OptimizerExplain =
     /// 論理木を EXPLAIN 用の行にする（実行しない。実測行数は添えない）。
     let explain (ctx: ExecContext) (tree: Logical) (schema: Schema) =
         explainWithCounts (fun _ -> None) ctx tree schema
-
-    /// 論理木の出力スキーマを求める。
-    /// decorrelation（`Plan.Decorrelate`）が結合の左右のスキーマを決めるのに使う。
-    let outputOfTree (ctx: ExecContext) (inSchema: Schema) (tree: Logical) = outputOf ctx inSchema tree

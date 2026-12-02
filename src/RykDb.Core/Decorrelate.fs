@@ -112,11 +112,14 @@ module internal Decorrelate =
             Header = childSchema
         }
 
+    /// 論理木の出力スキーマを求める。
+    let private outputOfTree (ctx: ExecContext) (inSchema: Schema) (tree: Logical) =
+        OptimizerShared.outputOf ctx inSchema tree
+
     /// プランから `Project` / `Sort` / `Distinct` を剥がし、子とその出力スキーマを返す。
     let private peeledPlanOf (plan: PlannedQuery) =
         match peelNode [] plan.Tree with
-        | Some(whereOpt, child, wrappers) ->
-            Some(whereOpt, child, wrappers, OptimizerExplain.outputOfTree plan.Context plan.Input child)
+        | Some(whereOpt, child, wrappers) -> Some(whereOpt, child, wrappers, outputOfTree plan.Context plan.Input child)
         | None -> None
 
     /// 式の列参照のスコープ（decorrelation 用）。
@@ -411,7 +414,7 @@ module internal Decorrelate =
                 | Some([], [ f, star, distinct, arg ], aggChild) ->
                     match peelNode [] aggChild with
                     | Some(whereOpt, child, wrappers) when wrappers.IsEmpty ->
-                        let childSchema = OptimizerExplain.outputOfTree plan.Context plan.Input child
+                        let childSchema = outputOfTree plan.Context plan.Input child
 
                         let conjuncts =
                             match whereOpt with
@@ -712,7 +715,7 @@ module internal Decorrelate =
                 ctx
                 input
                 (fun child' ->
-                    let childSchema = OptimizerExplain.outputOfTree ctx input child'
+                    let childSchema = outputOfTree ctx input child'
 
                     let tree', leftover =
                         buildConjuncts ctx childSchema child' [] (Predicate.splitConjuncts pred)
@@ -745,7 +748,7 @@ module internal Decorrelate =
                 ctx
                 input
                 (fun c ->
-                    let childSchema = OptimizerExplain.outputOfTree ctx input c
+                    let childSchema = outputOfTree ctx input c
 
                     rewriteExprsAt
                         ctx
@@ -770,7 +773,7 @@ module internal Decorrelate =
                 ctx
                 input
                 (fun c ->
-                    let childSchema = OptimizerExplain.outputOfTree ctx input c
+                    let childSchema = outputOfTree ctx input c
 
                     rewriteExprsAt
                         ctx

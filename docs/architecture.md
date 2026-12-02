@@ -1832,9 +1832,10 @@ dotnet run --project src/RykDb.Cli -- -f script.sql ./mydata
 ### 11.3 TCPサーバ
 
 ```bash
-dotnet run --project src/RykDb.Server -- -p 7090 ./mydata
+dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 ```
 
+`-a`は待ち受けアドレスで、省略時は`127.0.0.1`になる。
 サーバは1接続1Taskで処理する。
 全接続で1つの`SessionPool`を共有し、接続ごとに専用の`Session`を作る。
 

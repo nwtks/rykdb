@@ -1,11 +1,8 @@
 // ===========================================================================
 // Ops — 述語フィルタと射影。
-// ソート・DISTINCT・集約は OpsSort / OpsDistinct / OpsAggregate。
 // ===========================================================================
 
 namespace RykDb.Core
-
-open OpsShared
 
 module internal Ops =
     /// 述語で弾く。
@@ -47,7 +44,7 @@ module internal Ops =
     /// 列参照が解決できなければ、行を評価する前に NameError を返す
     /// （集約後は GROUP BY 列と集約呼び出しを置き換えた後の式で検査する）。
     let project (expandSchema: Schema) (evalSchema: Schema) (groupBy: Expr list) (items: SelectItem list) (src: Op) =
-        let aggCallsOf = List.map _.Expression >> aggCalls
+        let aggCallsOf = List.map _.Expression >> OpsShared.aggCalls
 
         if List.isEmpty items then
             ret src
@@ -63,6 +60,6 @@ module internal Ops =
                 | Error e -> err e
                 | Ok() -> ret (Op.map (fun row -> projectEvalItems resolve row allExprs) src)
             else
-                prepareAggExprs groupBy foundAggs allExprs
+                OpsShared.prepareAggExprs groupBy foundAggs allExprs
                 |> Result.map (fun (resolveAgg, slotExprs) ->
                     Op.map (fun row -> projectEvalItems resolveAgg row slotExprs) src)

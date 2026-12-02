@@ -291,7 +291,6 @@ module internal OpsShared =
             | Error e -> err e
             | Ok() -> ret (resolve, slotExprs)
 
-
     /// 集約の引数が `*` かどうか。
     let private aggIsStarArg =
         function

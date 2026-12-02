@@ -76,11 +76,13 @@ dotnet run --project src/RykDb.Server -- -p 7090 ./mydata
 ```
 
 ```
-RykDb Server listening on port 7090
+RykDb Server listening on 127.0.0.1:7090
 DB: ./mydata
 Ctrl+C で終了します。
 ```
 
+待ち受けアドレスは`-a <アドレス>`で変更できる（既定は`127.0.0.1`）。
+`-a 0.0.0.0`は全インターフェースで待ち受ける。
 複数のクライアントが同時に接続でき、SELECTは接続間で並行に実行される。
 明示transaction（`BEGIN` / `COMMIT` / `ROLLBACK`）は接続ごとに独立しており、他接続の未commitの行は見えない。
 切断時はその接続のtransactionだけがrollbackされる。

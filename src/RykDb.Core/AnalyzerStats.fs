@@ -5,141 +5,6 @@
 namespace RykDb.Core
 
 module internal AnalyzerStats =
-    /// テーブル参照を解決してバインディングを作る。
-    let bindTable (ctx: ExecContext) (r: TableRef) =
-        let realName = r.Name
-
-        ExecContext.schemaOf realName ctx
-        |> Result.map (fun schema ->
-            {
-                Ref = r
-                RealName = realName
-                Schema = schema
-            })
-
-    /// テーブル参照の解決名（別名があれば別名）。
-    let refName (b: TableBinding) = defaultArg b.Ref.Alias b.RealName
-
-    /// テーブルの出力スキーマ。
-    let schemaOf (b: TableBinding) =
-        Schema.ofTable b.RealName b.Ref.Alias b.Schema
-
-    /// 走査結果が昇順で並ぶ列名（主キー / 索引の列）。
-    /// 単一行しか返さない走査は空リスト（任意の順序でよい）。
-    /// 並び順が保証されない木は None。
-    /// <remarks>
-    /// マージ結合は「両入力が結合キーで昇順」の場合にだけ使える。
-    /// LSM の走査はキーのバイト順 = 主キー / 索引列の SQL 順なので、主キー走査・索引走査はこの並びを返す。
-    /// `Filter` / `Limit` は順序を変えない。
-    /// </remarks>
-    /// 主キー列の並びを返す（主キーが無ければ None）。
-    let internal primaryKeyOrder (t: TableSchema) =
-        match TableSchema.primaryKeyColumns t |> Array.toList with
-        | [] -> None
-        | keys -> Some keys
-
-    /// 走査順が保証される列名を木から辿る。
-    [<TailCall>]
-    let rec internal scanOrderGo (tableOf: string -> TableSchema option) =
-        function
-        | Logical.Scan(name, ScanMethod.SeqScan)
-        | Logical.Scan(name, ScanMethod.RangeScan _) -> tableOf name |> Option.bind primaryKeyOrder
-        | Logical.Scan(name, ScanMethod.IndexLookup(indexName, _))
-        | Logical.Scan(name, ScanMethod.IndexRangeScan(indexName, _, _)) ->
-            tableOf name
-            |> Option.bind (fun (t: TableSchema) ->
-                t.Indexes
-                |> List.tryFind (fun (i: IndexSchema) -> Catalog.eqName i.Name indexName)
-                |> Option.map (fun i -> i.Columns))
-        | Logical.Scan(_, ScanMethod.PkLookup _) -> Some []
-        | Logical.Filter(_, child)
-        | Logical.Limit(_, _, child) -> scanOrderGo tableOf child
-        | Logical.Values _ -> Some []
-        | _ -> None
-
-    /// 走査が出力する列順（昇順）。
-    /// 順序を保証できなければ None。
-    let scanOrder (tableOf: string -> TableSchema option) = scanOrderGo tableOf
-
-    /// 列名を未使用の結合キー位置へ順に対応付ける。
-    [<TailCall>]
-    let rec internal alignJoinKeysPick (schema: Schema) (indices: int array) (used: int list) (acc: int list) =
-        function
-        | [] -> Some(List.rev acc)
-        | n :: rest ->
-            let hit =
-                indices
-                |> Array.indexed
-                |> Array.tryFind (fun (_, i) -> not (List.contains i used) && SqlName.equal schema.Columns.[i].Name n)
-
-            match hit with
-            | Some(_, i) -> alignJoinKeysPick schema indices (i :: used) (i :: acc) rest
-            | None -> None
-
-    /// 対応付いた列位置を配列へ整える。
-    let internal alignJoinKeysReorder (schema: Schema) (indices: int array) =
-        alignJoinKeysPick schema indices [] [] >> Option.map List.toArray
-
-    /// Filter を剥がしながら Scan と述語を探す。
-    [<TailCall>]
-    let rec internal unwrapScanPreds (preds: Expr list) =
-        function
-        | Logical.Scan(name, method) -> Some(name, method, preds)
-        | Logical.Filter(p, child) -> unwrapScanPreds (p :: preds) child
-        | _ -> None
-
-    /// 右部分木の `Scan`（`Filter` を重ねてもよい）から、走査名・走査方法・residual の述語を返す。
-    /// インデックス入れ子ループは右部分木を実行しないため、`Filter` の述語は residual として結合時に評価する
-    /// （捨てると WHERE の pushdown が消えて結果が変わる）。
-    let internal scanOfRight = unwrapScanPreds []
-
-    /// 右部分木を索引で引ける形か（`Scan` か `Filter` の連なり）。
-    /// インデックス入れ子ループは右部分木を実行しないため、`Filter` は residual に回して評価する。
-    /// 結合順のコスト見積りが実行時と同じ条件で INL を選ぶために使う。
-    let canScanJoinRight = scanOfRight >> Option.isSome
-
-    /// 走査名で修飾した列参照を作る。
-    let internal absorbedColumn (rightName: string) (name: string) =
-        Expr.Column
-            {
-                Qualifier = Some rightName
-                Name = name
-            }
-
-    /// 吸収済み等値の述語を再構成する。
-    let internal absorbedEquality (rightName: string) (name: string) (value: SqlValue) =
-        Expr.Binary(BinaryOp.Eq, absorbedColumn rightName name, Expr.Value value)
-
-    /// 走査方法が吸収した等値述語を `Expr` に再構成する。
-    /// `Analyzer.impliedByScan` は `PkLookup` / `IndexLookup` が保証する等値を`Filter` から除くため、
-    /// INL では residual に戻さないと結果が変わる。
-    /// 索引が見つからない・値の数が合わないなど再構成できないときは None を返し、INL にしない。
-    let internal absorbedPredicates (rightTable: TableSchema) (rightName: string) =
-        function
-        | ScanMethod.PkLookup values ->
-            let pkNames =
-                rightTable.PrimaryKey
-                |> List.choose (fun i -> rightTable.Columns |> List.tryItem i |> Option.map _.Name)
-
-            if pkNames.Length = values.Length then
-                Some(List.map2 (absorbedEquality rightName) pkNames (List.ofArray values))
-            else
-                None
-        | ScanMethod.IndexLookup(indexName, values) ->
-            rightTable.Indexes
-            |> List.tryFind (fun i -> Catalog.eqName i.Name indexName)
-            |> Option.bind (fun idx ->
-                if values.Length <= idx.Columns.Length then
-                    Some(
-                        List.map2
-                            (absorbedEquality rightName)
-                            (List.truncate values.Length idx.Columns)
-                            (List.ofArray values)
-                    )
-                else
-                    None)
-        | _ -> Some []
-
     /// 見積りの作業項目（明示スタック。「深さ優先の後置評価」を末尾再帰で回す）。
     type internal EstimateWork =
         | Visit of Logical
@@ -155,7 +20,7 @@ module internal AnalyzerStats =
     /// 修飾付き列の異なり値数。
     /// 統計が無い・未修飾なら None。
     /// 列参照から "テーブル統計 × 列統計" を引く。
-    let internal columnWithStatsOf (statsOf: string -> TableStats option) (expr: Expr) =
+    let private columnWithStatsOf (statsOf: string -> TableStats option) (expr: Expr) =
         match Schema.tryAsColumnRef expr with
         | Some(r: ColumnRef) ->
             r.Qualifier
@@ -169,13 +34,13 @@ module internal AnalyzerStats =
         | None -> None
 
     /// 式の修飾子（列参照でなければ None）。
-    let internal qualifierOf (expr: Expr) =
+    let private qualifierOf (expr: Expr) =
         match Schema.tryAsColumnRef expr with
         | Some(r: ColumnRef) -> r.Qualifier
         | None -> None
 
     /// NULL の割合。
-    let internal nullRate (stats: TableStats) (column: ColumnStats) =
+    let private nullRate (stats: TableStats) (column: ColumnStats) =
         if stats.RowCount <= 0L then
             0.0
         else
@@ -216,7 +81,7 @@ module internal AnalyzerStats =
         | _ -> None
 
     /// 型ごとの管理メモリ概算（バイト）。
-    let dataTypeBytes =
+    let private dataTypeBytes =
         function
         | DataType.Boolean -> 1
         | DataType.Integer -> 8
@@ -248,12 +113,12 @@ module internal AnalyzerStats =
             buildRows * (1.0 - workMemBytes / buildBytes)
 
     /// 同じ名前の集合か（大文字小文字を区別しない）。
-    let internal sameNameSet (a: string list) (b: string list) =
+    let private sameNameSet (a: string list) (b: string list) =
         List.length a = List.length b
         && a |> List.forall (fun x -> b |> List.exists (SqlName.equal x))
 
     /// 修飾名からテーブル統計と列統計を引く。
-    let internal joinStatsFor (statsOf: string -> TableStats option) (table: string) (name: string) =
+    let private joinStatsFor (statsOf: string -> TableStats option) (table: string) (name: string) =
         statsOf table
         |> Option.bind (fun stats ->
             stats.Columns
@@ -261,7 +126,7 @@ module internal AnalyzerStats =
             |> Option.map (fun c -> stats, c))
 
     /// 索引の先頭 prefix に対する NDV を引く。
-    let internal joinPrefixNdv (statsOf: string -> TableStats option) (table: string) (names: string list) =
+    let private joinPrefixNdv (statsOf: string -> TableStats option) (table: string) (names: string list) =
         statsOf table
         |> Option.bind (fun stats ->
             stats.Indexes
@@ -274,7 +139,7 @@ module internal AnalyzerStats =
                     None))
 
     /// 結合する列の非 NULL 率の積（統計が揃わなければ None）。
-    let internal joinNullFactor
+    let private joinNullFactor
         (statsOf: string -> TableStats option)
         (leftTable, rightTable)
         (leftNames: string list)
@@ -296,7 +161,7 @@ module internal AnalyzerStats =
             None
 
     /// 左右の索引 prefix NDV のうち大きい方。
-    let internal joinIndexNdv
+    let private joinIndexNdv
         (statsOf: string -> TableStats option)
         (leftTable, rightTable)
         (leftNames: string list)
@@ -311,7 +176,7 @@ module internal AnalyzerStats =
         |> List.tryHead
 
     /// 列ごとの NDV から選択性を求め、統計が欠けた列は 0.1 で穴埋めする。
-    let internal joinPerColumnSelectivity
+    let private joinPerColumnSelectivity
         (statsOf: string -> TableStats option)
         (leftTable, rightTable)
         (leftNames: string list)
@@ -337,7 +202,7 @@ module internal AnalyzerStats =
                 Some((known |> List.fold (*) 1.0) * 0.1 ** float unknown)
 
     /// 同じテーブル対の複合等値 1グループの選択性。
-    let internal joinGroupSelectivity
+    let private joinGroupSelectivity
         (statsOf: string -> TableStats option)
         (leftTable, rightTable)
         (items: (string * string) list)
@@ -393,7 +258,7 @@ module internal AnalyzerStats =
                 estimated |> List.map (Option.defaultValue 0.1) |> List.fold (*) 1.0 |> Some
 
     /// リテラル（負号付きを含む）の値。
-    let internal literalOf =
+    let literalOf =
         function
         | Expr.Literal l -> Some l.ToSqlValue
         | Expr.Unary(UnaryOp.Neg, Expr.Literal l) ->
@@ -410,21 +275,21 @@ module internal AnalyzerStats =
         | _ -> None
 
     /// 統計付きの列 NDV。
-    let internal ndvOfName (stats: TableStats) (name: string) =
+    let private ndvOfName (stats: TableStats) (name: string) =
         stats.Columns
         |> List.tryFind (fun c -> SqlName.equal c.Name name)
         |> Option.map _.NDV
 
     /// 数値リテラル。
-    let internal numericLiteral =
+    let private numericLiteral =
         literalOf >> Option.bind (SqlValue.asNumeric >> Option.map float)
 
     /// 否定述語の選択性を反転する。
-    let internal selectivityWithNegation (neg: bool) (value: float) =
+    let private selectivityWithNegation (neg: bool) (value: float) =
         if neg then max 0.0 (1.0 - value) else value
 
     /// 列とリテラルの等値選択性（MCV を優先する）。
-    let internal eqToLiteralWithStats
+    let private eqToLiteralWithStats
         (statsOf: string -> TableStats option)
         (defaultSelectivity: float)
         (columnExpr: Expr)
@@ -450,7 +315,7 @@ module internal AnalyzerStats =
         | _ -> defaultSelectivity
 
     /// ヒストグラムの累積分布を返す（未収集なら None）。
-    let internal histogramCdf (histogram: 'a list) (v: 'a) =
+    let private histogramCdf (histogram: 'a list) (v: 'a) =
         if List.isEmpty histogram then
             None
         else
@@ -458,7 +323,7 @@ module internal AnalyzerStats =
             Some(float below / float histogram.Length)
 
     /// 列とリテラルの範囲選択性。
-    let internal rangeToLiteralWithStats
+    let private rangeToLiteralWithStats
         (statsOf: string -> TableStats option)
         (rangeSelectivity: float)
         (columnExpr: Expr)
@@ -493,7 +358,7 @@ module internal AnalyzerStats =
         | _ -> rangeSelectivity
 
     /// 比較演算子を左右反転する。
-    let internal flipComparison =
+    let private flipComparison =
         function
         | BinaryOp.Gt -> BinaryOp.Lt
         | BinaryOp.Ge -> BinaryOp.Le
@@ -502,7 +367,7 @@ module internal AnalyzerStats =
         | other -> other
 
     /// 等値述語の選択性（列同士 → 列とリテラル → 既定値の順）。
-    let internal equalityPredicateSelectivity
+    let private equalityPredicateSelectivity
         (statsOf: string -> TableStats option)
         (defaultSelectivity: float)
         (a: Expr)
@@ -535,7 +400,7 @@ module internal AnalyzerStats =
                     | None -> defaultSelectivity
 
     /// 範囲比較の選択性（リテラル側を左辺へ寄せる）。
-    let internal rangeComparisonSelectivity
+    let private rangeComparisonSelectivity
         (statsOf: string -> TableStats option)
         (rangeSelectivity: float)
         (defaultSelectivity: float)
@@ -551,7 +416,7 @@ module internal AnalyzerStats =
             | None -> defaultSelectivity
 
     /// BETWEEN の選択性（ヒストグラム優先、無ければ min/max の線形補間）。
-    let internal betweenSelectivity
+    let private betweenSelectivity
         (statsOf: string -> TableStats option)
         (rangeSelectivity: float)
         (x: Expr)
@@ -574,7 +439,7 @@ module internal AnalyzerStats =
         selectivityWithNegation neg selectivity
 
     /// IN リストの選択性（先頭要素の等値選択性 × 要素数）。
-    let internal inListSelectivity
+    let private inListSelectivity
         (statsOf: string -> TableStats option)
         (defaultSelectivity: float)
         (x: Expr)
@@ -593,7 +458,7 @@ module internal AnalyzerStats =
         selectivityWithNegation neg (min 1.0 (float (List.length values) * perValue))
 
     /// LIKE の選択性（前方一致 / 部分一致 / その他の既定値）。
-    let internal likeSelectivity
+    let private likeSelectivity
         (statsOf: string -> TableStats option)
         (defaultSelectivity: float)
         (x: Expr)
@@ -615,7 +480,7 @@ module internal AnalyzerStats =
         selectivityWithNegation neg selectivity
 
     /// IS [NOT] NULL の選択性（NULL 率）。
-    let internal isNullSelectivity
+    let private isNullSelectivity
         (statsOf: string -> TableStats option)
         (defaultSelectivity: float)
         (x: Expr)
@@ -629,7 +494,7 @@ module internal AnalyzerStats =
         selectivityWithNegation neg selectivity
 
     /// 1本の述語の選択性（統計が無ければ既定値）。
-    let internal filterConjunctSelectivity (statsOf: string -> TableStats option) (conjunct: Expr) =
+    let private filterConjunctSelectivity (statsOf: string -> TableStats option) (conjunct: Expr) =
         let defaultSelectivity = 0.1
         let rangeSelectivity = 1.0 / 3.0
 
@@ -645,7 +510,7 @@ module internal AnalyzerStats =
         | _ -> defaultSelectivity
 
     /// WHERE の連言から選択性を推定する。
-    let internal filterSelectivity (statsOf: string -> TableStats option) =
+    let private filterSelectivity (statsOf: string -> TableStats option) =
         Predicate.splitConjuncts
         >> List.map (filterConjunctSelectivity statsOf)
         >> List.fold (*) 1.0
@@ -660,11 +525,11 @@ module internal AnalyzerStats =
     /// 統計があるときは走査の基数を実測行数にし、等値結合を `1 / max(NDV_l, NDV_r)` で見積もる。
     /// 統計が無い結合は従来どおり左右の小さい方（外側の行数は内側で絞られる）。
     /// </remarks>
-    let internal scaledRows (rows: float) (selectivity: float) =
+    let private scaledRows (rows: float) (selectivity: float) =
         if rows <= 0.0 then 0.0 else max 1.0 (rows * selectivity)
 
     /// 索引の prefix NDV から選択性を求める。
-    let internal estimateIndexSelectivity (stats: TableStats) (indexName: string) (count: int) =
+    let private estimateIndexSelectivity (stats: TableStats) (indexName: string) (count: int) =
         stats.Indexes
         |> List.tryFind (fun index -> Catalog.eqName index.Name indexName)
         |> Option.bind (fun index ->
@@ -686,7 +551,7 @@ module internal AnalyzerStats =
                         |> Some)
 
     /// 走査ノードの基本行数を求める。
-    let internal estimateBaseRows (statsOf: string -> TableStats option) =
+    let private estimateBaseRows (statsOf: string -> TableStats option) =
         function
         | Logical.Scan(name, method) ->
             match statsOf name with
@@ -717,7 +582,7 @@ module internal AnalyzerStats =
     // 文脈の引き直しを呼び出しではなく作業項目にしたので自己再帰だけになり、
     // すべての再帰呼び出しが末尾位置になる。
     [<TailCall>]
-    let rec internal estimateRowsGo (statsOf: string -> TableStats option) (values: float list) =
+    let rec private estimateRowsLoop (statsOf: string -> TableStats option) (values: float list) =
         function
         | [] ->
             match values with
@@ -726,22 +591,23 @@ module internal AnalyzerStats =
         | Visit node :: rest ->
             match node with
             | Logical.Filter(predicate, child) ->
-                estimateRowsGo statsOf values (Visit child :: ApplyFilter predicate :: rest)
-            | Logical.Limit(_, n, _) when n >= 0 -> estimateRowsGo statsOf (float n :: values) rest
+                estimateRowsLoop statsOf values (Visit child :: ApplyFilter predicate :: rest)
+            | Logical.Limit(_, n, _) when n >= 0 -> estimateRowsLoop statsOf (float n :: values) rest
             | Logical.Limit(_, _, child)
             | Logical.Project(_, child)
             | Logical.Sort(_, child)
             | Logical.Distinct child
-            | Logical.Having(_, _, _, child) -> estimateRowsGo statsOf values (Visit child :: rest)
-            | Logical.Aggregate(groupBy, _, _) when List.isEmpty groupBy -> estimateRowsGo statsOf (1.0 :: values) rest
-            | Logical.Aggregate(_, _, child) -> estimateRowsGo statsOf values (Visit child :: rest)
+            | Logical.Having(_, _, _, child) -> estimateRowsLoop statsOf values (Visit child :: rest)
+            | Logical.Aggregate(groupBy, _, _) when List.isEmpty groupBy ->
+                estimateRowsLoop statsOf (1.0 :: values) rest
+            | Logical.Aggregate(_, _, child) -> estimateRowsLoop statsOf values (Visit child :: rest)
             | Logical.Join(_, _, on, left, right) ->
-                estimateRowsGo
+                estimateRowsLoop
                     statsOf
                     values
                     (Visit left :: Visit right :: ApplyJoin(joinSelectivity statsOf on) :: rest)
             | Logical.SemiJoin(on, left, right) ->
-                estimateRowsGo
+                estimateRowsLoop
                     statsOf
                     values
                     (Visit left
@@ -749,31 +615,31 @@ module internal AnalyzerStats =
                      :: ApplySemiJoin(false, joinSelectivity statsOf on)
                      :: rest)
             | Logical.AntiJoin(on, left, right) ->
-                estimateRowsGo
+                estimateRowsLoop
                     statsOf
                     values
                     (Visit left
                      :: Visit right
                      :: ApplySemiJoin(true, joinSelectivity statsOf on)
                      :: rest)
-            | Logical.MarkJoin(_, _, _, _, left, _) -> estimateRowsGo statsOf values (Visit left :: rest)
-            | Logical.Derived plan -> estimateRowsGo statsOf values (VisitInContext(plan.Context, plan.Tree) :: rest)
+            | Logical.MarkJoin(_, _, _, _, left, _) -> estimateRowsLoop statsOf values (Visit left :: rest)
+            | Logical.Derived plan -> estimateRowsLoop statsOf values (VisitInContext(plan.Context, plan.Tree) :: rest)
             | Logical.SetOp(_, branches) ->
                 let work =
                     branches
                     |> List.map (fun (branch: PlannedQuery) -> VisitInContext(branch.Context, branch.Tree))
 
-                estimateRowsGo statsOf values (work @ (ApplySum branches.Length :: rest))
-            | leaf -> estimateRowsGo statsOf (estimateBaseRows statsOf leaf :: values) rest
+                estimateRowsLoop statsOf values (work @ ApplySum branches.Length :: rest)
+            | leaf -> estimateRowsLoop statsOf (estimateBaseRows statsOf leaf :: values) rest
         | VisitInContext(ctx, tree) :: rest ->
-            estimateRowsGo (fun name -> ExecContext.statsOf name ctx) values (Visit tree :: rest)
+            estimateRowsLoop (fun name -> ExecContext.statsOf name ctx) values (Visit tree :: rest)
         | ApplyFilter predicate :: rest ->
             match values with
             | v :: tail ->
                 let selectivity = filterSelectivity statsOf predicate
                 let filtered = if v <= 0.0 then 0.0 else max 1.0 (v * selectivity)
-                estimateRowsGo statsOf (filtered :: tail) rest
-            | [] -> estimateRowsGo statsOf (1.0 :: values) rest
+                estimateRowsLoop statsOf (filtered :: tail) rest
+            | [] -> estimateRowsLoop statsOf (1.0 :: values) rest
         | ApplyJoin selectivity :: rest ->
             match values with
             | r :: l :: tail ->
@@ -783,8 +649,8 @@ module internal AnalyzerStats =
                         if l <= 0.0 || r <= 0.0 then 0.0 else max 1.0 (l * r * sel)
                     | _ -> min l r
 
-                estimateRowsGo statsOf (joined :: tail) rest
-            | _ -> estimateRowsGo statsOf (System.Double.PositiveInfinity :: values) rest
+                estimateRowsLoop statsOf (joined :: tail) rest
+            | _ -> estimateRowsLoop statsOf (System.Double.PositiveInfinity :: values) rest
         | ApplySemiJoin(isAnti, selectivity) :: rest ->
             match values with
             | r :: l :: tail ->
@@ -799,17 +665,17 @@ module internal AnalyzerStats =
                     | _ -> System.Double.PositiveInfinity
 
                 let rows = if isAnti then max 0.0 (l - matched) else matched
-                estimateRowsGo statsOf (rows :: tail) rest
-            | _ -> estimateRowsGo statsOf (System.Double.PositiveInfinity :: values) rest
-        | ApplySum n :: rest when n <= 0 -> estimateRowsGo statsOf (0.0 :: values) rest
+                estimateRowsLoop statsOf (rows :: tail) rest
+            | _ -> estimateRowsLoop statsOf (System.Double.PositiveInfinity :: values) rest
+        | ApplySum n :: rest when n <= 0 -> estimateRowsLoop statsOf (0.0 :: values) rest
         | ApplySum n :: rest ->
             let taken, remaining = List.splitAt n values
 
             if List.length taken = n then
-                estimateRowsGo statsOf (List.sum taken :: remaining) rest
+                estimateRowsLoop statsOf (List.sum taken :: remaining) rest
             else
-                estimateRowsGo statsOf (System.Double.PositiveInfinity :: values) rest
+                estimateRowsLoop statsOf (System.Double.PositiveInfinity :: values) rest
 
     /// 統計から論理木の出力行数を見積る。
     let estimateRowsWith (statsOf: string -> TableStats option) (tree: Logical) =
-        estimateRowsGo statsOf [] [ Visit tree ]
+        estimateRowsLoop statsOf [] [ Visit tree ]

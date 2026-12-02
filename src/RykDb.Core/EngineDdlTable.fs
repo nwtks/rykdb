@@ -4,8 +4,6 @@
 
 namespace RykDb.Core
 
-open EngineDdlShared
-
 module internal EngineDdlTable =
     /// 暗黙 UNIQUE 制約の列（列制約 + テーブル制約）。
     let private implicitUniqueColumns (c: CreateTable) (schema: TableSchema) =
@@ -29,7 +27,7 @@ module internal EngineDdlTable =
                 TableName = c.Name
                 Columns = cols
                 Unique = true
-                StorageName = Some(uniqueStorage (Keyspace.index indexName) state.Catalog)
+                StorageName = Some(EngineDdlShared.uniqueStorage (Keyspace.index indexName) state.Catalog)
             })
 
     /// CREATE TABLE のカタログ定義。
@@ -40,7 +38,7 @@ module internal EngineDdlTable =
         (state: ExecState)
         =
         { Catalog.toDefinitionWithForeignKeys schema foreignKeys with
-            StorageName = Some(uniqueStorage (Keyspace.table c.Name) state.Catalog)
+            StorageName = Some(EngineDdlShared.uniqueStorage (Keyspace.table c.Name) state.Catalog)
         }
 
     /// CREATE TABLE 本体（排他は呼び出し側で取る）。
@@ -54,7 +52,13 @@ module internal EngineDdlTable =
             result {
                 do! Keyspace.validateName "テーブル" c.Name
                 let! schema = TableSchema.ofCreateTable c
-                do! schema.Columns |> List.map validateColumnDefault |> all |> Result.map ignore
+
+                do!
+                    schema.Columns
+                    |> List.map EngineDdlShared.validateColumnDefault
+                    |> all
+                    |> Result.map ignore
+
                 let! foreignKeys = ForeignKey.resolveCreatedTable state.Catalog schema c
 
                 let tableDefn = createTableDefinition c schema foreignKeys state

@@ -4,12 +4,26 @@
 
 namespace RykDb.Core
 
-open ParserExpr
 open ParserShared
 
 /// SQL 文を AST に変換するパーサ（文は再帰下降、式は `ParserExpr` の Pratt / CPS）。
 /// 失敗はすべて Result<'T, DbError> として返し、例外は送らない。
 module internal Parser =
+    /// INSERT / UPDATE / DELETE の対象テーブル。
+    /// 別名は受理しない（列解決に使われず、`WHERE x.id` だけが NameError になる
+    /// 中途半端な状態を避けるため、パース時点で明示エラーにする）。
+    let private parseTableRef (st: PState) =
+        match peek st with
+        | Token.Symbol "(" -> fail "INSERT / UPDATE / DELETE の対象テーブルにサブクエリは使えません" st
+        | _ ->
+            match parseIdent st with
+            | Error e -> err e
+            | Ok(name, st) ->
+                match parseTableAlias st with
+                | Error e -> err e
+                | Ok(None, st) -> ret ({ Name = name; Alias = None }, st)
+                | Ok(Some _, st) -> fail "INSERT / UPDATE / DELETE の対象テーブルに別名は使えません（別名を外してください）" st
+
     /// INSERT の値が単純リテラルで、直後に区切りがあるかを調べる。
     let private simpleInsertLiteral (st: PState) =
         let nextEnds =
@@ -32,7 +46,7 @@ module internal Parser =
         let parsed =
             match simpleInsertLiteral st with
             | Some e -> ret e
-            | None -> parseExprValue st
+            | None -> ParserExpr.parseExprValue st
 
         match parsed with
         | Ok(e, st) ->
@@ -85,7 +99,7 @@ module internal Parser =
     /// `INSERT ... SELECT ...`。
     let private parseInsertSelect (tbl: TableRef) (columns: string list option) (st: PState) =
         result {
-            let! sel, st = parseSelectStatementValue st
+            let! sel, st = ParserExpr.parseSelectStatementValue st
             let! _, st = eatOptionalSemicolon st
 
             return
@@ -136,7 +150,7 @@ module internal Parser =
         | Ok(col, st) ->
             match expectSymbol "=" st with
             | Ok(_, st) ->
-                match parseExprValue st with
+                match ParserExpr.parseExprValue st with
                 | Ok(e, st) ->
                     if isSymbol "," st then
                         advance st |> updateAssigns ((col, e) :: acc)
@@ -153,7 +167,7 @@ module internal Parser =
             let! tbl, st = parseTableRef st
             let! _, st = expectKeyword "SET" st
             let! asg, st = updateAssigns [] st
-            let! whereE, st = parseWhereValue st
+            let! whereE, st = ParserExpr.parseWhereValue st
             let! _, st = eatOptionalSemicolon st
 
             return
@@ -178,7 +192,7 @@ module internal Parser =
                 else
                     ret ()
 
-            let! whereE, st = parseWhereValue st
+            let! whereE, st = ParserExpr.parseWhereValue st
             let! _, st = eatOptionalSemicolon st
             return { Table = tbl; Where = whereE }, st
         }
@@ -186,7 +200,7 @@ module internal Parser =
     /// 型引数のカンマ区切り要素を読む。
     [<TailCall>]
     let rec private typeArgumentsLoop (acc: (int * bool) list) (st: PState) =
-        match parseExprValue st with
+        match ParserExpr.parseExprValue st with
         | Ok(e, st) ->
             let v =
                 match e with
@@ -275,7 +289,7 @@ module internal Parser =
             if c.Default.IsSome then
                 fail "DEFAULT は 1回だけ指定できます" st
             else
-                match parseExprValue { advance st with InDefault = true } with
+                match ParserExpr.parseExprValue { advance st with InDefault = true } with
                 | Ok(e, st) -> columnConstraintLoop { c with Default = Some e } { st with InDefault = false }
                 | Error e -> err e
         elif isIdentName "REFERENCES" st then
@@ -549,7 +563,7 @@ module internal Parser =
     /// `SET DEFAULT 値`。
     let private alterColumnSetDefault (name: string) (column: string) (st: PState) =
         result {
-            let! value, st = parseExprValue { advance st with InDefault = true }
+            let! value, st = ParserExpr.parseExprValue { advance st with InDefault = true }
             let! _, st = eatOptionalSemicolon st
 
             return
@@ -766,7 +780,7 @@ module internal Parser =
         match peek st with
         | Token.Keyword "SELECT" ->
             result {
-                let! sel, st = parseSelectStatementValue st
+                let! sel, st = ParserExpr.parseSelectStatementValue st
                 let! _, st = eatOptionalSemicolon st
 
                 return
@@ -891,7 +905,7 @@ module internal Parser =
                 Token.Eos
 
         match peek st with
-        | Token.Keyword "SELECT" -> parseSelect st
+        | Token.Keyword "SELECT" -> ParserExpr.parseSelect st
         | Token.Keyword "INSERT" -> parseInsert st |> Result.map (fun (x, st) -> Statement.Insert x, st)
         | Token.Keyword "UPDATE" -> parseUpdate st |> Result.map (fun (x, st) -> Statement.Update x, st)
         | Token.Keyword "DELETE" -> parseDelete st |> Result.map (fun (x, st) -> Statement.Delete x, st)
@@ -988,7 +1002,7 @@ module internal Parser =
                     InDefault = false
                 }
 
-            let! e, st = parseExprValue st
+            let! e, st = ParserExpr.parseExprValue st
 
             if st.Pos >= st.Tokens.Length - 1 then
                 return e

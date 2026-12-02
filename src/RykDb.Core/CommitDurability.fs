@@ -48,17 +48,11 @@ type internal CommitDurability(sync: WalState -> Result<unit, DbError>) =
         else
             b
 
-    /// 登録済みの最大位置と pos の後ろを返す。
-    let laterPending (pos: WalState) =
+    /// option の位置が pos より後ろならその位置を、そうでなければ pos を返す。
+    let laterOr (pos: WalState) =
         function
         | Some current -> later current pos
         | None -> pos
-
-    /// 到達済みの位置と target の後ろを返す。
-    let laterSynced (target: WalState) =
-        function
-        | Some current -> later current target
-        | None -> target
 
     /// pos が fsync 済みになるまで待つ（先頭の待機者がリーダーとして同期する）。
     [<TailCall>]
@@ -69,7 +63,7 @@ type internal CommitDurability(sync: WalState -> Result<unit, DbError>) =
                 | SyncState.Failed e -> SyncStep.SyncFail e
                 | SyncState.Idle(synced, _) when covers pos synced -> SyncStep.SyncDone
                 | SyncState.Idle(synced, pending) ->
-                    let target = laterPending pos pending
+                    let target = laterOr pos pending
                     state <- SyncState.Leading(synced, target, pending)
                     SyncStep.SyncLead target
                 | SyncState.Leading _ ->
@@ -88,8 +82,7 @@ type internal CommitDurability(sync: WalState -> Result<unit, DbError>) =
                     match result with
                     | Ok() ->
                         match state with
-                        | SyncState.Leading(synced, _, pending) ->
-                            SyncState.Idle(Some(laterSynced target synced), pending)
+                        | SyncState.Leading(synced, _, pending) -> SyncState.Idle(Some(laterOr target synced), pending)
                         | current -> current
                     | Error e -> SyncState.Failed e
 
@@ -117,9 +110,9 @@ type internal CommitDurability(sync: WalState -> Result<unit, DbError>) =
     member _.Register(pos: WalState) =
         lock gate (fun () ->
             match state with
-            | SyncState.Idle(synced, pending) -> state <- SyncState.Idle(synced, Some(laterPending pos pending))
+            | SyncState.Idle(synced, pending) -> state <- SyncState.Idle(synced, Some(laterOr pos pending))
             | SyncState.Leading(synced, target, pending) ->
-                state <- SyncState.Leading(synced, target, Some(laterPending pos pending))
+                state <- SyncState.Leading(synced, target, Some(laterOr pos pending))
             | SyncState.Failed _ -> ())
 
     /// 指定位置まで同期済みになるまで待つ。

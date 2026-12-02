@@ -21,7 +21,7 @@ type internal PState =
 module internal ParserShared =
     /// 型名の綴り → DataType の表。綴りを増やすときはここだけ直す
     /// （`dataTypeOfName` と `parseDataType` の両方がこの表から導出される）。
-    let internal TypeTable =
+    let private TypeTable =
         [
             "INTEGER", DataType.Integer
             "INT", DataType.Integer
@@ -42,14 +42,14 @@ module internal ParserShared =
 
     /// 綴り（大文字）から DataType へ。
     /// 未知なら None。
-    let internal dataTypeOfName (name: string) =
+    let private dataTypeOfName (name: string) =
         TypeTable |> List.tryFind (fun (n, _) -> n = name) |> Option.map snd
 
     /// 現在位置のトークン。
     let peek (st: PState) = st.Tokens.[st.Pos].Token
 
     /// 現在位置のソース位置。
-    let internal peekPos (st: PState) = st.Tokens.[st.Pos].Pos
+    let private peekPos (st: PState) = st.Tokens.[st.Pos].Pos
 
     /// 1トークン消費した次の状態を返す。
     /// 末尾なら動かない。
@@ -111,17 +111,17 @@ module internal ParserShared =
 
     /// 未対応の JOIN 系の語。
     /// テーブル別名として飲み込むと、RIGHT JOIN などが INNER JOIN として静かに実行される。
-    let internal UnsupportedJoinWords =
+    let UnsupportedJoinWords =
         Set.ofList [ "RIGHT"; "FULL"; "NATURAL"; "OUTER"; "LATERAL" ]
 
     /// 対応済みの JOIN の語。
     /// 裸の別名として飲み込むと `FROM t CROSS JOIN u` が `FROM t AS CROSS JOIN u` になるため、
     /// テーブル別名の位置では消費しない（`parseJoinsLoop` が JOIN として読む）。
-    let internal SupportedJoinWords = Set.ofList [ "CROSS" ]
+    let private SupportedJoinWords = Set.ofList [ "CROSS" ]
 
     /// 裸の別名として飲み込んではいけない語。
     /// 集合演算の語はここでは消費せず、後続の構文規則（集合演算・文の境界）に判定を委ねる。
-    let internal ReservedAliasWords =
+    let ReservedAliasWords =
         Set.union (Set.union SetOperationWords UnsupportedJoinWords) SupportedJoinWords
 
     /// 現在位置が指定した識別子（大文字小文字を無視）か。
@@ -135,7 +135,7 @@ module internal ParserShared =
         if isIdentName name st then advance st else st
 
     /// 未対応語をテーブル別名として飲み込まないためのメッセージ。
-    let internal unsupportedAliasMessage (word: string) =
+    let unsupportedAliasMessage (word: string) =
         match word with
         | "UNION"
         | "INTERSECT"
@@ -147,29 +147,12 @@ module internal ParserShared =
         | "LATERAL" -> sprintf "%s は未対応です（LATERAL JOIN は使えません。別名にする場合は AS を付けてください）" word
         | _ -> sprintf "%s は未対応です" word
 
-    /// 集合演算が ORDER BY / LIMIT の後ろに続いている場合は、専用のエラーにする。
-    /// ORDER BY / LIMIT は複合文全体に掛かるため、枝の後ろ（集合演算より前）にしか書けない。
-    let internal rejectSetOperation (st: PState) =
-        match peek st with
-        | Token.Ident s when Set.contains (s.ToUpperInvariant()) SetOperationWords ->
-            fail "UNION / INTERSECT / EXCEPT は ORDER BY / LIMIT より前に書いてください" st
-        | _ -> ret ()
-
-    /// JOIN の位置に未対応構文が来たら、別名や別の JOIN として解釈せず明示エラーにする。
-    /// テーブルに `AS` で別名を付けた場合（`FROM t AS x RIGHT JOIN u`）もここで拾う。
-    let internal rejectUnsupportedClause (st: PState) =
-        match peek st with
-        | Token.Symbol "," -> fail "カンマ結合は未対応です（JOIN ... ON または CROSS JOIN を使ってください）" st
-        | Token.Ident s when Set.contains (s.ToUpperInvariant()) UnsupportedJoinWords ->
-            fail (unsupportedAliasMessage (s.ToUpperInvariant())) st
-        | _ -> ret ()
-
     /// 指定の記号を消費する（無ければ何もしない）。
-    let internal eatSymbol (s: string) (st: PState) =
+    let private eatSymbol (s: string) (st: PState) =
         if isSymbol s st then advance st else st
 
     /// 指定のキーワードを消費する（無ければ何もしない）。
-    let internal eatKeyword (k: string) (st: PState) =
+    let eatKeyword (k: string) (st: PState) =
         if isKeyword k st then advance st else st
 
     /// 指定の記号を消費する（無ければ SyntaxError）。
@@ -210,7 +193,7 @@ module internal ParserShared =
             | _ -> skipParensLoop depth (advance st)
 
     /// 括弧の対応を取って読み飛ばす（CAST の型引数用）。
-    let internal skipParens (st: PState) =
+    let skipParens (st: PState) =
         if isSymbol "(" st then
             skipParensLoop 1 (advance st)
         else
@@ -240,25 +223,12 @@ module internal ParserShared =
             | None -> fail (sprintf "未知の型 '%s'" s) st
         | _ -> fail "型名が必要です" st
 
-    /// 列の別名を読む。
-    /// 未対応の SQL 語（UNION / RIGHT など）は裸の別名として飲み込まない
-    /// （後続の SELECT が別の文として実行されるのを防ぐ。`AS` を付ければ別名にできる）。
-    let internal parseOptAlias (st: PState) =
-        if isKeyword "AS" st then
-            advance st |> parseIdent |> Result.map (fun (a, st) -> Some a, st)
-        else
-            match peek st with
-            | Token.Ident s when Set.contains (s.ToUpperInvariant()) ReservedAliasWords -> ret (None, st)
-            | Token.Ident s -> ret (Some s, advance st)
-            | Token.QuotedIdent s -> ret (Some s, advance st)
-            | _ -> ret (None, st)
-
     /// テーブル別名を読む。
     /// 未対応の SQL 語は裸の別名として飲み込まない（`AS` を付ければ別名として使える）。
     /// 集合演算の語（UNION など）はここでは消費もエラーもしない
     /// （`SELECT ... FROM t UNION ALL ...` を後段の集合演算の規則で扱うため）。
     /// `USING` はここでは消費せず、呼び出し側が JOIN / DELETE の文脈に応じてエラーにする。
-    let internal parseTableAlias (st: PState) =
+    let parseTableAlias (st: PState) =
         if isKeyword "AS" st then
             advance st |> parseIdent |> Result.map (fun (a, st) -> Some a, st)
         else
@@ -272,24 +242,9 @@ module internal ParserShared =
             | Token.QuotedIdent s -> ret (Some s, advance st)
             | _ -> ret (None, st)
 
-    /// INSERT / UPDATE / DELETE の対象テーブル。
-    /// 別名は受理しない（列解決に使われず、`WHERE x.id` だけが NameError になる
-    /// 中途半端な状態を避けるため、パース時点で明示エラーにする）。
-    let parseTableRef (st: PState) =
-        match peek st with
-        | Token.Symbol "(" -> fail "INSERT / UPDATE / DELETE の対象テーブルにサブクエリは使えません" st
-        | _ ->
-            match parseIdent st with
-            | Error e -> err e
-            | Ok(name, st) ->
-                match parseTableAlias st with
-                | Error e -> err e
-                | Ok(None, st) -> ret ({ Name = name; Alias = None }, st)
-                | Ok(Some _, st) -> fail "INSERT / UPDATE / DELETE の対象テーブルに別名は使えません（別名を外してください）" st
-
     /// 現在位置が `識別子 . *` の形かどうかを返す。
     /// 先頭が識別子でない `NULL.*` などを誤って `QualifiedStar ""` にしないよう、字句も検証する。
-    let internal isDotStar (st: PState) =
+    let isDotStar (st: PState) =
         st.Pos + 2 < st.Tokens.Length
         && (match st.Tokens.[st.Pos].Token with
             | Token.Ident _
@@ -323,41 +278,41 @@ module internal ParserShared =
 
     /// OR の結合強度。
     [<Literal>]
-    let internal OrBp = 10
+    let OrBp = 10
 
     /// AND の結合強度。
     [<Literal>]
-    let internal AndBp = 20
+    let AndBp = 20
 
     /// NOT（前置）の結合強度。
     [<Literal>]
-    let internal NotPrefixBp = 30
+    let NotPrefixBp = 30
 
     /// 比較・述語の結合強度（非結合）。
     [<Literal>]
-    let internal CompareBp = 40
+    let CompareBp = 40
 
     /// 比較・述語の右辺を読む最低結合強度。
     /// 加算（50）以上を受けるので `a = b + c` は比較の右辺に入り、
     /// `a = b IS NULL` の IS は右辺に入らない。
     [<Literal>]
-    let internal PredicateRightBp = 50
+    let PredicateRightBp = 50
 
     /// 加減の結合強度。
     [<Literal>]
-    let internal AddBp = 50
+    let AddBp = 50
 
     /// 乗除の結合強度。
     [<Literal>]
-    let internal MulBp = 60
+    let MulBp = 60
 
     /// 単項 +/- の結合強度。
     [<Literal>]
-    let internal UnaryBp = 70
+    let UnaryBp = 70
 
     /// 中置演算子の種類。
     [<RequireQualifiedAccess>]
-    type internal InfixKind =
+    type InfixKind =
         /// 左結合の二項演算子
         | Binary of BinaryOp
         /// 比較（非結合）
@@ -374,7 +329,7 @@ module internal ParserShared =
         | BadNot
 
     /// 記号トークンを中置演算子として解釈する。
-    let internal symbolInfix =
+    let private symbolInfix =
         function
         | "=" -> Some(CompareBp, InfixKind.Compare BinaryOp.Eq)
         | "<>" -> Some(CompareBp, InfixKind.Compare BinaryOp.Ne)
@@ -392,7 +347,7 @@ module internal ParserShared =
         | _ -> None
 
     /// NOT の後ろの字句を見て、否定の述語の種類を決める。
-    let internal notInfix (st: PState) =
+    let private notInfix (st: PState) =
         let next =
             if st.Pos + 1 < st.Tokens.Length then
                 st.Tokens.[st.Pos + 1].Token
@@ -406,7 +361,7 @@ module internal ParserShared =
         | _ -> Some(CompareBp, InfixKind.BadNot)
 
     /// `NOT` の後ろが否定の述語（IN / BETWEEN / LIKE）か。
-    let internal notStartsPredicate (st: PState) =
+    let private notStartsPredicate (st: PState) =
         let next =
             if st.Pos + 1 < st.Tokens.Length then
                 st.Tokens.[st.Pos + 1].Token
@@ -420,7 +375,7 @@ module internal ParserShared =
         | _ -> false
 
     /// キーワードトークンを中置演算子として解釈する。
-    let internal keywordInfix (st: PState) =
+    let private keywordInfix (st: PState) =
         function
         | "OR" -> Some(OrBp, InfixKind.Binary BinaryOp.Or)
         | "AND" -> Some(AndBp, InfixKind.Binary BinaryOp.And)
@@ -437,21 +392,8 @@ module internal ParserShared =
 
     /// 現在位置が中置演算子なら (左の結合強度, 種類) を返す。
     /// NOT は後ろの字句を見て否定の述語かを決める。
-    let internal infixAt (st: PState) =
+    let infixAt (st: PState) =
         match peek st with
         | Token.Keyword word -> keywordInfix st word
         | Token.Symbol symbol -> symbolInfix symbol
         | _ -> None
-
-    /// JOIN の種類（INNER / LEFT [OUTER] / CROSS）を読む。
-    /// 語を消費した後の状態と種類を返す。
-    /// どの語も無ければ None。
-    let internal parseJoinKind (st: PState) =
-        if isKeyword "INNER" st then
-            Some(JoinKind.Inner, advance st)
-        elif isKeyword "LEFT" st then
-            Some(JoinKind.Left, advance st |> eatIdentName "OUTER")
-        elif isIdentName "CROSS" st then
-            Some(JoinKind.Cross, advance st)
-        else
-            None

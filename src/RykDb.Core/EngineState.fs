@@ -11,24 +11,8 @@ namespace RykDb.Core
 /// `SqlValue.Unloaded` を含む結果は型として作れない。
 /// </remarks>
 [<Sealed>]
-type StatementResult private (rowsAffected: int, columns: string array, rows: SqlValue array array) =
+type StatementResult internal (rowsAffected: int, columns: string array, rows: SqlValue array array) =
     static member Empty = StatementResult(0, [||], [||])
-
-    /// 復号済みの行から作る（結果行の正規の構築経路）。
-    static member internal Create(rowsAffected: int, columns: string array, rows: LoadedRow array) =
-        StatementResult(rowsAffected, columns, Array.map LoadedRow.toArray rows)
-
-    /// 行を持たない結果（DML / DDL / バッチの集約）。
-    static member internal Affected(rowsAffected: int) =
-        StatementResult(rowsAffected, [||], [||])
-
-    /// 生の行から作る（テスト・診断用）。復号済みかを検査する。
-    static member internal OfRows(rowsAffected: int, columns: string array, rows: SqlValue array array) =
-        rows
-        |> Array.map LoadedRow.create
-        |> all
-        |> Result.map (fun loaded ->
-            StatementResult(rowsAffected, columns, loaded |> List.toArray |> Array.map LoadedRow.toArray))
 
     /// 更新・削除などの対象件数（SELECT では行数）。
     member _.RowsAffected = rowsAffected
@@ -50,6 +34,23 @@ type StatementResult private (rowsAffected: int, columns: string array, rows: Sq
                 |> Array.map (Array.map SqlLiteral.toSqlLiteral >> String.concat ", " >> fun s -> "  " + s)
 
             header :: System.String('-', header.Length) :: Array.toList body
+
+module internal StatementResult =
+    /// 復号済みの行から作る（結果行の正規の構築経路）。
+    let create (rowsAffected: int) (columns: string array) (rows: LoadedRow array) =
+        StatementResult(rowsAffected, columns, rows |> Array.map _.toArray)
+
+    /// 行を持たない結果（DML / DDL / バッチの集約）。
+    let affected (rowsAffected: int) =
+        StatementResult(rowsAffected, [||], [||])
+
+    /// 生の行から作る。復号済みかを検査する。
+    let ofRows (rowsAffected: int) (columns: string array) (rows: SqlValue array array) =
+        rows
+        |> Array.map LoadedRow.create
+        |> all
+        |> Result.map (fun loaded ->
+            StatementResult(rowsAffected, columns, loaded |> List.toArray |> Array.map _.toArray))
 
 /// SELECT 結果の上限。
 /// `Int64.MaxValue` は無制限。0 は 1行も許さない。

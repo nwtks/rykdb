@@ -549,7 +549,7 @@ module internal Expr =
 
     /// 直接の子式をリストで返す（走査順は左から右）。
     /// 再帰は呼び出し側が行う。
-    let internal children (e: Expr) =
+    let children (e: Expr) =
         mapChildrenState (fun acc x -> x :: acc, x) [] e |> fst |> List.rev
 
     /// 残りの子を順に差し替える `mapChildrenState` の step。

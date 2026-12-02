@@ -232,7 +232,7 @@ let ``JoinOrder.selinger: 作業メモリを超えるとスピル分のコスト
         expectSome "DP の計画" (JoinOrder.selingerPlan 1000.0 32.0 (Set.singleton "a") None workMem edges items)
 
     let unlimited = plan -1.0
-    let spilled = Analyzer.spilledBuildRows 1000.0 32.0 1024.0
+    let spilled = AnalyzerStats.spilledBuildRows 1000.0 32.0 1024.0
     let expected = unlimited.Cost + spilled * 2.0 + float Spill.Partitions * 8.0
     Assert.Equal(expected, (plan 1024.0).Cost, 3)
 

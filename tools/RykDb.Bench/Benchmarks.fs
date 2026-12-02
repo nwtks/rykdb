@@ -207,7 +207,7 @@ type QueryBenchmarks() =
         let plannedRows =
             try
                 let op =
-                    OptimizerExplain.exec lookupPlan.Context lookupPlan.Tree lookupPlan.Input
+                    OptimizerExec.exec lookupPlan.Context lookupPlan.Tree lookupPlan.Input
                     |> Check.ok
 
                 rowCount op

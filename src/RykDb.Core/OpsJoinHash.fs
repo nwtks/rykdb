@@ -4,15 +4,20 @@
 
 namespace RykDb.Core
 
-open OpsJoinShared
-open OpsJoinMerge
-
 module internal OpsJoinHash =
     /// ハッシュ表（キー → 一致行）。1段構築のため ResizeArray をそのまま保持する。
     type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<SqlValue array>>
 
+    /// 結合キーを順序保持符号化する。
+    /// ハッシュの等値判定を SQL の比較（`SqlValue.compareValuesV`）と一致させる:
+    /// NaN は単一のビットパターンに正規化され、DECIMAL の 1.0 と 1.00 は同じキーになる。
+    /// パーティション分割も同じ符号化を使うので、等しいキーは必ず同じパーティションに入る。
+    let private encodeKey (row: SqlValue array) (keys: int array) =
+        KeyBuilder.ofValues (OpsJoinShared.keyOf row keys)
+
     /// 左行を右幅まで NULL で埋める。
-    let private joinPadded (rightWidth: int) (lrow: SqlValue array) = padWithNulls lrow rightWidth
+    let private joinPadded (rightWidth: int) (lrow: SqlValue array) =
+        OpsJoinShared.padWithNulls lrow rightWidth
 
     /// 結合キーで右側を引く走査（`joinProbe` の左行側）。
     let rec private joinProbeLoop
@@ -27,7 +32,7 @@ module internal OpsJoinHash =
         =
         Op.pull
             (fun lrow lnext ->
-                if hasNullKey lrow leftKeys then
+                if OpsJoinShared.hasNullKey lrow leftKeys then
                     if isLeft then
                         OpStep.OpRow(
                             joinPadded rightWidth lrow,
@@ -84,7 +89,7 @@ module internal OpsJoinHash =
                 else
                     Op.next (joinProbeLoop isLeft leftKeys rightWidth resolve residual keyFor lookupRows lnext)
             | OpStep.OpRow(rrow, rest) ->
-                match residualMatches resolve lrow rrow residual with
+                match OpsJoinShared.residualMatches resolve lrow rrow residual with
                 | DbErr e -> OpStep.OpError e
                 | DbOk false ->
                     Op.next (
@@ -138,7 +143,7 @@ module internal OpsJoinHash =
         let rightWidth = rightSchema.Columns.Length
 
         let resolve =
-            Eval.prepare (Schema.concat leftSchema rightSchema) (residualExprs residual)
+            Eval.prepare (Schema.concat leftSchema rightSchema) (OpsJoinShared.residualExprs residual)
 
         joinProbeLoop isLeft leftKeys rightWidth resolve residual keyFor lookupRows left
 
@@ -162,7 +167,7 @@ module internal OpsJoinHash =
         rightRows
         |> foldOk
             (fun () rrow ->
-                if hasNullKey rrow rightKeys then
+                if OpsJoinShared.hasNullKey rrow rightKeys then
                     OkUnit
                 else
                     match encodeKey rrow rightKeys with
@@ -190,7 +195,7 @@ module internal OpsJoinHash =
         =
         Op.pull
             (fun rrow rnext ->
-                if hasNullKey rrow rightKeys then
+                if OpsJoinShared.hasNullKey rrow rightKeys then
                     Op.next (buildLeftProbe right rightKeys table resolve residual rnext)
                 else
                     match encodeKey rrow rightKeys with
@@ -217,7 +222,7 @@ module internal OpsJoinHash =
             | OpStep.OpError e -> OpStep.OpError e
             | OpStep.OpDone -> Op.next (buildLeftProbe right rightKeys table resolve residual rnext)
             | OpStep.OpRow(lrow, rest) ->
-                match residualMatches resolve lrow rrow residual with
+                match OpsJoinShared.residualMatches resolve lrow rrow residual with
                 | DbErr e -> OpStep.OpError e
                 | DbOk false -> Op.next (buildLeftEmit right rightKeys table resolve residual rrow rnext rest)
                 | DbOk true ->
@@ -237,7 +242,7 @@ module internal OpsJoinHash =
         (table: HashTable)
         =
         let resolve =
-            Eval.prepare (Schema.concat leftSchema rightSchema) (residualExprs residual)
+            Eval.prepare (Schema.concat leftSchema rightSchema) (OpsJoinShared.residualExprs residual)
 
         buildLeftProbe right rightKeys table resolve residual right
 
@@ -504,14 +509,14 @@ module internal OpsJoinHash =
             | Ok None ->
                 match Spill.reopen budget.Scope lspool with
                 | Ok l ->
-                    match sortByJoinKey budget leftKeys l with
+                    match OpsJoinMerge.sortByJoinKey budget leftKeys l with
                     | Ok sortedLeft ->
                         match Spill.reopen budget.Scope rspool with
                         | Ok r ->
-                            match sortByJoinKey budget rightKeys r with
+                            match OpsJoinMerge.sortByJoinKey budget rightKeys r with
                             | Ok sortedRight ->
                                 let op =
-                                    mergeJoinWith
+                                    OpsJoinMerge.mergeJoinWith
                                         isLeft
                                         budget
                                         leftSchema
@@ -670,7 +675,7 @@ module internal OpsJoinHash =
         (rightKeys: int array)
         (residual: Expr option)
         =
-        match checkResidual leftSchema rightSchema residual with
+        match OpsJoinShared.checkResidual leftSchema rightSchema residual with
         | Error e -> err e
         | Ok() ->
             Spill.spool budget right
@@ -718,7 +723,7 @@ module internal OpsJoinHash =
         (rightKeys: int array)
         (residual: Expr option)
         =
-        match checkResidual leftSchema rightSchema residual with
+        match OpsJoinShared.checkResidual leftSchema rightSchema residual with
         | Error e -> err e
         | Ok() ->
             Spill.spool budget left
@@ -744,7 +749,7 @@ module internal OpsJoinHash =
         (rightKeys: int array)
         (residual: Expr option)
         =
-        match checkResidual leftSchema rightSchema residual with
+        match OpsJoinShared.checkResidual leftSchema rightSchema residual with
         | Error e -> err e
         | Ok() ->
             Spill.spool budget right

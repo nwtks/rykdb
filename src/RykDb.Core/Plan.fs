@@ -307,7 +307,7 @@ module internal Plan =
     let rec private branchLeaves (acc: PlannedQuery list) =
         function
         | [] -> List.rev acc
-        | plan :: rest ->
+        | plan: PlannedQuery :: rest ->
             match plan.Tree with
             | Logical.SetOp(_, plans) -> branchLeaves acc (plans @ rest)
             | Logical.Sort(_, child) -> branchLeaves acc ({ plan with Tree = child } :: rest)
@@ -814,7 +814,7 @@ module internal Plan =
 
     /// スカラーサブクエリの非相関実行。0 行は NULL、2 行以上は `ConstraintViolation`。
     let private runScalarSubqueryEager (plan: PlannedQuery) (k: Expr -> Result<'r, DbError>) =
-        OptimizerExplain.exec plan.Context plan.Tree plan.Input
+        OptimizerExec.exec plan.Context plan.Tree plan.Input
         >>= fun op ->
             match Op.next op with
             | OpStep.OpError er -> err er
@@ -827,7 +827,7 @@ module internal Plan =
 
     /// EXISTS サブクエリの非相関実行。行が 1 つでもあれば TRUE。
     let private runExistsSubqueryEager (plan: PlannedQuery) (k: Expr -> Result<'r, DbError>) =
-        OptimizerExplain.exec plan.Context plan.Tree plan.Input
+        OptimizerExec.exec plan.Context plan.Tree plan.Input
         >>= fun op ->
             match Op.next op with
             | OpStep.OpError er -> err er
@@ -836,7 +836,7 @@ module internal Plan =
 
     /// サブクエリの結果を `IN` の候補集合にする。
     let private withMembership (id: string) (plan: PlannedQuery) : Result<Membership, DbError> =
-        OptimizerExplain.exec plan.Context plan.Tree plan.Input
+        OptimizerExec.exec plan.Context plan.Tree plan.Input
         >>= fun op ->
             ValueSet.build plan.Context.Budget op
             >>= fun set ->
@@ -1201,7 +1201,8 @@ module internal Plan =
                 resolveExprC runner scopes (fun e -> cont { item with Expression = e }) ctx item.Expression)
 
         let resolveJoins =
-            traverseC (fun j cont -> resolveExprC runner scopes (fun e -> cont { j with On = e }) ctx j.On)
+            traverseC (fun (j: JoinClause) cont ->
+                resolveExprC runner scopes (fun e -> cont { j with On = e }) ctx j.On)
 
         let resolveSorts =
             traverseC (fun (s: SortKey) cont ->
@@ -1444,7 +1445,7 @@ module internal Plan =
             runner
             outer
             (fun plan ->
-                OptimizerExplain.exec plan.Context plan.Tree plan.Input
+                OptimizerExec.exec plan.Context plan.Tree plan.Input
                 >>= fun op -> k (plan.Header, op))
             ctx
             stmt

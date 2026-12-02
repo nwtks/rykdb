@@ -4,15 +4,15 @@
 
 namespace RykDb.Core
 
-open OpsJoinShared
-open OpsJoinHash
-
-module internal OpsJoin =
-    // 入れ子ループ / 索引入れ子ループは OpsJoinNested に分離済み（公開面は維持）。
-    let innerJoin = OpsJoinNested.innerJoin
-    let leftJoin = OpsJoinNested.leftJoin
-    let innerJoinIndexed = OpsJoinNested.innerJoinIndexed
-    let leftJoinIndexed = OpsJoinNested.leftJoinIndexed
+module internal OpsJoinSemi =
+    // -----------------------------------------------------------------------
+    // セミ結合 / アンチ結合（EXISTS / NOT EXISTS の decorrelation）
+    //
+    // 出力は左の行だけ。セミは「一致する右が 1行以上ある左行」、
+    // アンチは「一致する右が 1行もない左行」を返す。
+    // 右の行は出力しないが、ON の評価には右の列が要るため
+    // `Schema.concat left right` の位置で評価する（`Eval.matchesJoinedV`）。
+    // -----------------------------------------------------------------------
 
     /// 右行を 1行ずつ見て、ON が真になる行があるかを調べる。
     [<TailCall>]
@@ -172,7 +172,7 @@ module internal OpsJoin =
         (acc: ResizeArray<SqlValue array>)
         (cur: Op)
         =
-        if acc.Count >= SpilledBlockRows then
+        if acc.Count >= OpsJoinShared.SpilledBlockRows then
             semiBlockStart isAnti budget spool resolve on (acc.ToArray()) cur
         else
             Op.compute (fun () ->
@@ -190,13 +190,13 @@ module internal OpsJoin =
                     Op.next (semiBlockLoad isAnti budget spool resolve on acc nxt))
 
     /// セミ/アンチ結合のハッシュ表（キー → 右の一致行）。
-    type private SemiHashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<SqlValue array>>
+    type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<SqlValue array>>
 
     /// 右行をキーでハッシュ表へ積む（NULL キーは登録しない）。
     /// キーは符号化したバイト列なので、配列の中身で比較する `HashIdentity.Structural` を使う
     /// （既定の配列比較は参照等価で、同じキーでも一致しなくなる）。
     /// `encode` は左右で同じものを使う（型が違うキーは `encodeNormalizedKey`）。
-    let private semiHashBuild
+    let semiHashBuild
         (encode: SqlValue array -> int array -> Result<byte array, DbError>)
         (rightRows: SqlValue array array)
         (rightKeys: int array)
@@ -207,7 +207,7 @@ module internal OpsJoin =
         rightRows
         |> foldOk
             (fun () rrow ->
-                if hasNullKey rrow rightKeys then
+                if OpsJoinShared.hasNullKey rrow rightKeys then
                     OkUnit
                 else
                     match encode rrow rightKeys with
@@ -229,7 +229,7 @@ module internal OpsJoin =
     let rec private semiHashProbe
         (isAnti: bool)
         (leftKeys: int array)
-        (table: SemiHashTable)
+        (table: HashTable)
         (resolve: Prepared)
         (residual: Expr option)
         (lrow: SqlValue array)
@@ -241,7 +241,7 @@ module internal OpsJoin =
             if i >= bucket.Count then
                 semiHashResult isAnti leftKeys table resolve residual false lrow lnext
             else
-                match residualMatches resolve lrow bucket.[i] residual with
+                match OpsJoinShared.residualMatches resolve lrow bucket.[i] residual with
                 | DbErr e -> OpStep.OpError e
                 | DbOk true -> semiHashResult isAnti leftKeys table resolve residual true lrow lnext
                 | DbOk false ->
@@ -251,7 +251,7 @@ module internal OpsJoin =
     and private semiHashResult
         (isAnti: bool)
         (leftKeys: int array)
-        (table: SemiHashTable)
+        (table: HashTable)
         (resolve: Prepared)
         (residual: Expr option)
         (matched: bool)
@@ -269,17 +269,17 @@ module internal OpsJoin =
     and private semiHashRows
         (isAnti: bool)
         (leftKeys: int array)
-        (table: SemiHashTable)
+        (table: HashTable)
         (resolve: Prepared)
         (residual: Expr option)
         (cur: Op)
         =
         Op.pull
             (fun lrow lnext ->
-                if hasNullKey lrow leftKeys then
+                if OpsJoinShared.hasNullKey lrow leftKeys then
                     semiHashResult isAnti leftKeys table resolve residual false lrow lnext
                 else
-                    match encodeNormalizedKey lrow leftKeys with
+                    match OpsJoinShared.encodeNormalizedKey lrow leftKeys with
                     | Error e -> OpStep.OpError e
                     | Ok key ->
                         match table.TryGetValue key with
@@ -299,7 +299,7 @@ module internal OpsJoin =
         (right: Op)
         (on: Expr)
         =
-        match checkExprs leftSchema rightSchema [ on ] with
+        match OpsJoinShared.checkExprs leftSchema rightSchema [ on ] with
         | Error e -> err e
         | Ok() ->
             Spill.spool budget right
@@ -324,16 +324,16 @@ module internal OpsJoin =
         (on: Expr)
         (residual: Expr option)
         =
-        match checkExprs leftSchema rightSchema (residualExprs residual) with
+        match OpsJoinShared.checkExprs leftSchema rightSchema (OpsJoinShared.residualExprs residual) with
         | Error e -> err e
         | Ok() ->
             Spill.spool budget right
             >>= function
                 | Spill.RowSpool.Memory rightRows ->
-                    semiHashBuild encodeNormalizedKey rightRows rightKeys
+                    semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows rightKeys
                     |> Result.map (fun table ->
                         let resolve =
-                            Eval.prepare (Schema.concat leftSchema rightSchema) (residualExprs residual)
+                            Eval.prepare (Schema.concat leftSchema rightSchema) (OpsJoinShared.residualExprs residual)
 
                         semiHashRows isAnti leftKeys table resolve residual left)
                 | spool ->
@@ -356,7 +356,7 @@ module internal OpsJoin =
             | OpStep.OpError e -> OpStep.OpError e
             | OpStep.OpDone -> semiIndexedResult isAnti leftKeys resolve residual lookupRows false lrow lnext
             | OpStep.OpRow(rrow, rest) ->
-                match residualMatches resolve lrow rrow residual with
+                match OpsJoinShared.residualMatches resolve lrow rrow residual with
                 | DbErr e -> OpStep.OpError e
                 | DbOk true -> semiIndexedResult isAnti leftKeys resolve residual lookupRows true lrow lnext
                 | DbOk false -> Op.next (semiIndexedProbe isAnti leftKeys resolve residual lookupRows lrow lnext rest))
@@ -390,10 +390,10 @@ module internal OpsJoin =
         =
         Op.pull
             (fun lrow lnext ->
-                if hasNullKey lrow leftKeys then
+                if OpsJoinShared.hasNullKey lrow leftKeys then
                     semiIndexedResult isAnti leftKeys resolve residual lookupRows false lrow lnext
                 else
-                    match lookupRows (keyOf lrow leftKeys) with
+                    match lookupRows (OpsJoinShared.keyOf lrow leftKeys) with
                     | Error e -> OpStep.OpError e
                     | Ok rows -> Op.next (semiIndexedProbe isAnti leftKeys resolve residual lookupRows lrow lnext rows))
             cur
@@ -409,14 +409,15 @@ module internal OpsJoin =
         (residual: Expr option)
         (lookupRows: SqlValue array -> Result<Op, DbError>)
         =
-        match checkResidual leftSchema rightSchema residual with
+        match OpsJoinShared.checkResidual leftSchema rightSchema residual with
         | Error e -> err e
         | Ok() ->
             let resolve =
-                Eval.prepare (Schema.concat leftSchema rightSchema) (residualExprs residual)
+                Eval.prepare (Schema.concat leftSchema rightSchema) (OpsJoinShared.residualExprs residual)
 
             ret (semiIndexedLoop isAnti leftKeys resolve residual lookupRows left)
 
+module internal OpsJoinMark =
     // -----------------------------------------------------------------------
     // マーク結合（真偽値として使う EXISTS / IN）
     //
@@ -757,7 +758,7 @@ module internal OpsJoin =
         (acc: ResizeArray<SqlValue array>)
         (cur: Op)
         =
-        if acc.Count >= SpilledBlockRows then
+        if acc.Count >= OpsJoinShared.SpilledBlockRows then
             markBlockStart budget spool whereResolve whereOn keyResolve keyOn nullResolve nullKey (acc.ToArray()) cur
         else
             Op.compute (fun () ->
@@ -802,7 +803,7 @@ module internal OpsJoin =
         =
         let exprs = whereOn :: (Option.toList keyOn @ Option.toList nullKey)
 
-        match checkExprs leftSchema rightSchema exprs with
+        match OpsJoinShared.checkExprs leftSchema rightSchema exprs with
         | Error e -> err e
         | Ok() ->
             let joined = Schema.concat leftSchema rightSchema
@@ -876,10 +877,12 @@ module internal OpsJoin =
                 | Ok true -> Ok MarkUnknown
                 | Ok false -> Ok MarkMiss
 
+    type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<SqlValue array>>
+
     /// ハッシュ表から候補を引き、残差（WHERE の残り）で一致を確かめる。
     let rec private markHashProbe
         (leftKeys: int array)
-        (table: SemiHashTable)
+        (table: HashTable)
         (resolve: Prepared)
         (residual: Expr option)
         (keyOn: Expr option)
@@ -900,7 +903,7 @@ module internal OpsJoin =
             else
                 let rrow = bucket.[i]
 
-                match residualMatches resolve lrow rrow residual with
+                match OpsJoinShared.residualMatches resolve lrow rrow residual with
                 | DbErr e -> OpStep.OpError e
                 | DbOk false ->
                     Op.next (
@@ -947,7 +950,7 @@ module internal OpsJoin =
     /// ハッシュ版の本体。
     and private markHashRows
         (leftKeys: int array)
-        (table: SemiHashTable)
+        (table: HashTable)
         (resolve: Prepared)
         (residual: Expr option)
         (keyOn: Expr option)
@@ -956,13 +959,13 @@ module internal OpsJoin =
         =
         Op.pull
             (fun lrow lnext ->
-                if hasNullKey lrow leftKeys then
+                if OpsJoinShared.hasNullKey lrow leftKeys then
                     OpStep.OpRow(
                         Array.append lrow [| markValue false false |],
                         markHashRows leftKeys table resolve residual keyOn nullKey lnext
                     )
                 else
-                    match encodeNormalizedKey lrow leftKeys with
+                    match OpsJoinShared.encodeNormalizedKey lrow leftKeys with
                     | Error e -> OpStep.OpError e
                     | Ok key ->
                         match table.TryGetValue key with
@@ -1006,16 +1009,16 @@ module internal OpsJoin =
         =
         let exprs = whereOn :: (Option.toList keyOn @ Option.toList nullKey)
 
-        match checkExprs leftSchema rightSchema exprs with
+        match OpsJoinShared.checkExprs leftSchema rightSchema exprs with
         | Error e -> err e
         | Ok() ->
             Spill.spool budget right
             >>= function
                 | Spill.RowSpool.Memory rightRows ->
-                    semiHashBuild encodeNormalizedKey rightRows rightKeys
+                    OpsJoinSemi.semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows rightKeys
                     |> Result.map (fun table ->
                         let resolve =
-                            Eval.prepare (Schema.concat leftSchema rightSchema) (residualExprs residual)
+                            Eval.prepare (Schema.concat leftSchema rightSchema) (OpsJoinShared.residualExprs residual)
 
                         markHashRows leftKeys table resolve residual keyOn nullKey left)
                 | spool ->
@@ -1078,7 +1081,7 @@ module internal OpsJoin =
     /// 「一致せず、キーが NULL の行が `whereOn` を通る」こと（左辺が NULL なら全行が対象）。
     let rec private markKeyedRows
         (leftKeys: int array)
-        (table: SemiHashTable)
+        (table: HashTable)
         (nullRows: SqlValue array array)
         (allRows: SqlValue array array)
         (resolve: Prepared)
@@ -1088,12 +1091,12 @@ module internal OpsJoin =
         Op.pull
             (fun lrow lnext ->
                 let decided =
-                    if hasNullKey lrow leftKeys then
+                    if OpsJoinShared.hasNullKey lrow leftKeys then
                         match markAnyRow resolve whereOn lrow allRows 0 with
                         | DbErr e -> Error e
                         | DbOk hit -> Ok(markValue false hit)
                     else
-                        match encodeNormalizedKey lrow leftKeys with
+                        match OpsJoinShared.encodeNormalizedKey lrow leftKeys with
                         | Error e -> Error e
                         | Ok key ->
                             let matched =
@@ -1133,7 +1136,7 @@ module internal OpsJoin =
         (keyOn: Expr)
         (nullKey: Expr)
         =
-        match checkExprs leftSchema rightSchema [ whereOn; keyOn; nullKey ] with
+        match OpsJoinShared.checkExprs leftSchema rightSchema [ whereOn; keyOn; nullKey ] with
         | Error e -> err e
         | Ok() ->
             let joined = Schema.concat leftSchema rightSchema
@@ -1141,9 +1144,11 @@ module internal OpsJoin =
             Spill.spool budget right
             >>= function
                 | Spill.RowSpool.Memory rightRows ->
-                    semiHashBuild encodeNormalizedKey rightRows rightKeys
+                    OpsJoinSemi.semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows rightKeys
                     |> Result.map (fun table ->
-                        let nullRows = rightRows |> Array.filter (fun rrow -> hasNullKey rrow rightKeys)
+                        let nullRows =
+                            rightRows |> Array.filter (fun rrow -> OpsJoinShared.hasNullKey rrow rightKeys)
+
                         let resolve = Eval.prepare joined [ whereOn ]
                         markKeyedRows leftKeys table nullRows rightRows resolve whereOn left)
                 | spool ->

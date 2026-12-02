@@ -2,16 +2,19 @@
 // OpsJoinNested — 入れ子ループ / 索引入れ子ループの JOIN。
 // ===========================================================================
 
-// ===========================================================================
-// OpsJoin — 入れ子ループ結合とインデックス入れ子ループ。
-// ===========================================================================
-
 namespace RykDb.Core
 
-open OpsJoinShared
-open OpsJoinHash
-
 module internal OpsJoinNested =
+    /// nested loop 結合の内側ループ（1つの左行 × 右の全行）を回す共通処理。
+    /// `resolve` は呼び出し側で 1回だけ準備する（左行ごとに作り直さない）。
+    /// onExhausted matched は右を最後まで試し終えたときの Op。
+    /// onError error matched は ON 句の評価が失敗したときの Op。
+    /// matched は「この左行で既に一致を出したか」。
+    /// INNER はどちらも matched を無視し、LEFT だけが NULL 拡張と継続を使い分ける。
+    /// 結合述語を左右の行へ評価する。
+    let private joinPred (resolve: Prepared) (on: Expr) (l: SqlValue array) (r: SqlValue array) =
+        Eval.matchesJoinedV resolve l r on
+
     /// nested loop の 1ステップを遅延して作る。
     [<TailCall>]
     let rec private joinLoopGo
@@ -126,7 +129,7 @@ module internal OpsJoinNested =
         if matched then
             leftJoinRows resolve rightRows on width lnext
         else
-            Op.emit (padWithNulls lrow width) (leftJoinRows resolve rightRows on width lnext)
+            Op.emit (OpsJoinShared.padWithNulls lrow width) (leftJoinRows resolve rightRows on width lnext)
 
     /// LEFT 結合（左右とも配列）。
     let private leftJoinArrays
@@ -158,7 +161,7 @@ module internal OpsJoinNested =
         (acc: ResizeArray<SqlValue array>)
         (cur: Op)
         =
-        if acc.Count >= SpilledBlockRows then
+        if acc.Count >= OpsJoinShared.SpilledBlockRows then
             spilledBlockStart isLeft budget spool resolve on width (acc.ToArray()) cur
         else
             Op.compute (fun () ->
@@ -257,7 +260,7 @@ module internal OpsJoinNested =
             spilledBlockLoad isLeft budget spool resolve on width (ResizeArray<SqlValue array>()) lnext
         elif isLeft && not matched.[i] then
             Op.emit
-                (padWithNulls leftRows.[i] width)
+                (OpsJoinShared.padWithNulls leftRows.[i] width)
                 (spilledBlockFinish isLeft budget spool resolve on width leftRows lnext matched (i + 1))
         else
             spilledBlockFinish isLeft budget spool resolve on width leftRows lnext matched (i + 1)
@@ -291,7 +294,7 @@ module internal OpsJoinNested =
     /// 右側は内側ループごとに先頭から引き直す。
     /// 一致が無い左行は捨て、ON 句の評価が失敗したらクエリ全体を Error で落とす。
     let innerJoin (budget: MemoryBudget) (leftSchema: Schema) (left: Op) (rightSchema: Schema) (right: Op) (on: Expr) =
-        match checkExprs leftSchema rightSchema [ on ] with
+        match OpsJoinShared.checkExprs leftSchema rightSchema [ on ] with
         | Error e -> err e
         | Ok() ->
             Spill.spool budget right
@@ -303,7 +306,7 @@ module internal OpsJoinNested =
     /// 左の行に右が 1行も無ければ NULL で埋める。
     /// ON 句の評価が失敗したらクエリ全体を Error で落とす。
     let leftJoin (budget: MemoryBudget) (leftSchema: Schema) (left: Op) (rightSchema: Schema) (right: Op) (on: Expr) =
-        match checkExprs leftSchema rightSchema [ on ] with
+        match OpsJoinShared.checkExprs leftSchema rightSchema [ on ] with
         | Error e -> err e
         | Ok() ->
             Spill.spool budget right
@@ -322,18 +325,18 @@ module internal OpsJoinNested =
         (residual: Expr option)
         (lookupRows: SqlValue array -> Result<Op, DbError>)
         =
-        match checkResidual leftSchema rightSchema residual with
+        match OpsJoinShared.checkResidual leftSchema rightSchema residual with
         | Error e -> err e
         | Ok() ->
             ret (
-                joinProbe
+                OpsJoinHash.joinProbe
                     false
                     leftSchema
                     left
                     leftKeys
                     rightSchema
                     residual
-                    (fun row -> Ok(keyOf row leftKeys))
+                    (fun row -> Ok(OpsJoinShared.keyOf row leftKeys))
                     lookupRows
             )
 
@@ -346,26 +349,17 @@ module internal OpsJoinNested =
         (residual: Expr option)
         (lookupRows: SqlValue array -> Result<Op, DbError>)
         =
-        match checkResidual leftSchema rightSchema residual with
+        match OpsJoinShared.checkResidual leftSchema rightSchema residual with
         | Error e -> err e
         | Ok() ->
             ret (
-                joinProbe
+                OpsJoinHash.joinProbe
                     true
                     leftSchema
                     left
                     leftKeys
                     rightSchema
                     residual
-                    (fun row -> Ok(keyOf row leftKeys))
+                    (fun row -> Ok(OpsJoinShared.keyOf row leftKeys))
                     lookupRows
             )
-
-    // -----------------------------------------------------------------------
-    // セミ結合 / アンチ結合（EXISTS / NOT EXISTS の decorrelation）
-    //
-    // 出力は左の行だけ。セミは「一致する右が 1行以上ある左行」、
-    // アンチは「一致する右が 1行もない左行」を返す。
-    // 右の行は出力しないが、ON の評価には右の列が要るため
-    // `Schema.concat left right` の位置で評価する（`Eval.matchesJoinedV`）。
-    // -----------------------------------------------------------------------

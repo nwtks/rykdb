@@ -4,14 +4,22 @@
 
 namespace RykDb.Core
 
-open EngineDdlShared
-
 module internal EngineDdl =
-    // CREATE / DROP は EngineDdlTable / EngineDdlIndex に分離済み（公開面は維持）。
-    let createTable = EngineDdlTable.createTable
-    let dropTable = EngineDdlTable.dropTable
-    let createIndex = EngineDdlIndex.createIndex
-    let dropIndex = EngineDdlIndex.dropIndex
+    /// ALTER の行書き換えが 1 transaction の上限を超える見込みか。
+    /// 統計（ANALYZE）があるときだけ判定する。
+    let private alterEstimateExceedsLimit =
+        function
+        | Some s when s.RowCount > 0L && s.RowBytes > 0.0 ->
+            float s.RowCount * s.RowBytes >= float Transaction.DefaultLimitBytes
+        | _ -> false
+
+    /// ALTER の上限超過メッセージ。
+    let private alterCapacityError (tableName: string) =
+        sprintf
+            "ALTER TABLE は全行を 1 つの transaction で書き換えます。テーブル %s は上限（%d MiB）を超える見込みです（ANALYZE の統計による見積り）"
+            tableName
+            (Transaction.DefaultLimitBytes / (1024L * 1024L))
+        |> DbError.capacity
 
     /// 列を追加するときの既存行の値。
     /// DEFAULT を評価して列の型へ強制する（無ければ NULL）。
@@ -207,7 +215,7 @@ module internal EngineDdl =
     /// ADD COLUMN の制約を検証する。
     let private validateAddedColumn (schema: TableSchema) (col: ColumnDefinition) =
         result {
-            do! validateColumnDefault col
+            do! EngineDdlShared.validateColumnDefault col
 
             do!
                 if (TableSchema.indexOf schema col.Name).IsSome then
@@ -489,7 +497,7 @@ module internal EngineDdl =
                         }
                 }
 
-            do! validateColumnDefault next
+            do! EngineDdlShared.validateColumnDefault next
             return! saveColumnDefinition state (mapColumnDefinition name (fun _ -> next) defn)
         }
 
@@ -521,7 +529,7 @@ module internal EngineDdl =
                     Constraint = { col.Constraint with NotNull = true }
                 }
 
-            do! validateDefaultValue next
+            do! EngineDdlShared.validateDefaultValue next
 
             do!
                 if col.Constraint.NotNull then

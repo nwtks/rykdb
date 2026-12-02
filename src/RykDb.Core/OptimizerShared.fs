@@ -4,16 +4,153 @@
 
 namespace RykDb.Core
 
-module internal OptimizerShared =
-    /// ハッシュ結合の build 側。
-    /// 左が小さいときは左を build して右を 1回だけ流す。
-    type internal HashBuildSide =
-        | HashBuildRight
-        | HashBuildLeft
+/// ハッシュ結合の build 側。
+/// 左が小さいときは左を build して右を 1回だけ流す。
+type internal HashBuildSide =
+    | HashBuildRight
+    | HashBuildLeft
 
+/// Join の結合待ち情報。
+/// 右部分木の Op は左部分木を評価した後に作る
+/// （評価順を left → right → join に保つため）。
+type internal JoinFrame =
+    {
+        /// この結合の `Logical` ノード（EXPLAIN ANALYZE の実測行数のキー）。
+        Node: Logical
+        Kind: JoinKind
+        Right: Logical
+        On: Expr
+        /// 右テーブルを除いたスキーマ（左部分木へ下ろすもの）
+        LeftSchema: Schema
+        RightSchema: Schema
+        /// 右テーブルの参照名（別名含む）
+        RightName: string
+        Algorithm: JoinAlgorithm
+        Keys: JoinKeys option
+        /// インデックス列順の左キー位置
+        LeftKeyIndices: int array
+        /// ハッシュ結合の build 側
+        BuildSide: HashBuildSide
+    }
+
+/// セミ/アンチ結合の実行方法（アルゴリズム・キー・索引引きの素材）。
+type internal SemiAntiPlan =
+    {
+        Algorithm: JoinAlgorithm
+        Keys: JoinKeys option
+        LeftKeyIndices: int array
+        RightName: string option
+        RightScan: Logical option
+        /// 右の内側の文脈（索引と別名の解決に使う）。
+        RightContext: ExecContext option
+    }
+
+/// セミ / アンチ結合の実行プラン。
+/// 出力スキーマは左のみ（右の行は出力しない）。
+type internal SemiAntiFrame =
+    {
+        /// このノード（EXPLAIN ANALYZE の実測行数のキー）。
+        Node: Logical
+        /// アンチ結合なら true。
+        IsAnti: bool
+        On: Expr
+        Right: Logical
+        LeftSchema: Schema
+        RightSchema: Schema
+        Algorithm: JoinAlgorithm
+        Keys: JoinKeys option
+        /// インデックス列順の左キー位置
+        LeftKeyIndices: int array
+        /// 索引引きの対象（右の内側のテーブル名）。
+        RightName: string option
+        /// 索引引きで列マスクを引くための、右の内側の `Scan`。
+        RightScan: Logical option
+        /// 右の内側の文脈（索引と別名の解決に使う）。
+        RightContext: ExecContext option
+    }
+
+/// マーク結合の実行プラン。
+/// 出力は「左 + マーカー列」。
+type internal MarkJoinFrame =
+    {
+        /// このノード（EXPLAIN ANALYZE の実測行数のキー）。
+        Node: Logical
+        MarkerName: string
+        /// 内側 WHERE（相関を含む）。
+        WhereOn: Expr
+        /// `IN` のキー等値（`EXISTS` では None）。
+        KeyOn: Expr option
+        /// NULL になる条件（`EXISTS` では None）。
+        NullKey: Expr option
+        Right: Logical
+        LeftSchema: Schema
+        RightSchema: Schema
+        Algorithm: JoinAlgorithm
+        Keys: JoinKeys option
+        /// `IN` のキー（`keyOn`）から取ったハッシュキー。
+        /// 相関（`whereOn`）に等値キーが無いときだけ入り、`IN` のキーで内側を引く。
+        InKeys: JoinKeys option
+        /// インデックス列順の左キー位置
+        LeftKeyIndices: int array
+    }
+
+/// 評価待ちの処理。
+/// Result を消費してから次へ進む処理をクロージャではなく値として積む。
+type internal ExecFrame =
+    | FilterFrame of Expr * Schema
+    /// 集約。`Logical` は EXPLAIN ANALYZE の実測行数（グループ数）のキー。
+    | AggregateFrame of Logical * Expr list * (AggFunc * bool * bool * Expr) list * Schema
+    | HavingFrame of Expr * (AggFunc * bool * bool * Expr) list * Expr list
+    | DistinctFrame
+    | SortFrame of SortKey list * Schema * Expr list * (AggFunc * bool * bool * Expr) list
+    | LimitFrame of int * int
+    /// 射影。第2・3要素は `*` の展開用（論理 = FROM 順）と評価用（実際の行レイアウト）のスキーマ。
+    | ProjectFrame of SelectItem list * Schema * Schema * Expr list
+    /// 派生テーブルの内側を評価し終えた。外側の実行文脈へ戻す。
+    | DerivedFrame of ExecContext * Schema
+    /// 左部分木を評価し終えた Join。次に右部分木を評価する。
+    | JoinRightFrame of JoinFrame
+    /// 左部分木を評価し終えた Index Nested Loop。右部分木は評価しない。
+    | JoinIndexLeftFrame of JoinFrame
+    /// 右部分木も評価し終えた Join。左 Op を保持している。
+    | JoinApplyFrame of JoinFrame * Op
+    /// セミ/アンチ結合の左部分木を評価し終えた（右を評価する）。
+    | SemiJoinRightFrame of SemiAntiFrame
+    /// セミ/アンチ結合の右部分木も評価し終えた。左 Op を保持している。
+    | SemiJoinApplyFrame of SemiAntiFrame * Op
+    /// マーク結合の左部分木を評価し終えた（右を評価する）。
+    | MarkJoinRightFrame of MarkJoinFrame
+    /// マーク結合の右部分木も評価し終えた。左 Op を保持している。
+    | MarkJoinApplyFrame of MarkJoinFrame * Op
+    /// 集合演算の枝を評価中（演算の種類・外側の文脈・外側の入力スキーマ・完了した枝の Op（逆順）・残りの枝）。
+    | SetOpFrame of SetOperationKind * ExecContext * Schema * Op list * PlannedQuery list
+
+/// 評価機の状態。
+/// 木を 1つ降りるか、Op が上がってきたか。
+type internal ExecStep =
+    /// 第 3要素はストレージへ降ろせる件数ヒント（Some 0 は「0行」）。
+    /// 第 4要素は索引 fetch の前に評価する述語（被覆列だけを参照）。
+    | EvalNode of Logical * Schema * int option * Expr option
+    | ApplyOp of Op
+
+/// 出力スキーマのメモ。実行・EXPLAIN の 1回分だけ使う。
+/// `Logical` は参照等価で、ノード参照は木の中で一意なので文脈はキーに含めない
+/// （同じノードは常に同じ実行文脈からだけ問い合わされる）。
+type internal OutputSchemaMemo() =
+    let cache =
+        System.Collections.Generic.Dictionary<obj, Schema> HashIdentity.Reference
+
+    member _.TryFind(tree: Logical) =
+        match cache.TryGetValue(box tree) with
+        | true, schema -> Some schema
+        | false, _ -> None
+
+    member _.Add(tree: Logical, schema: Schema) = cache.[box tree] <- schema
+
+module internal OptimizerShared =
     /// ハッシュ結合の build 側を推定行数で決める。
     /// LEFT JOIN は左行を保存する必要があるため常に右を build する。
-    let internal hashBuildSide
+    let hashBuildSide
         (statsOf: string -> TableStats option)
         (algorithm: JoinAlgorithm)
         (kind: JoinKind)
@@ -22,156 +159,14 @@ module internal OptimizerShared =
         =
         match algorithm, kind with
         | JoinAlgorithm.HashJoin, (JoinKind.Inner | JoinKind.Cross) ->
-            if Analyzer.estimateRowsWith statsOf left < Analyzer.estimateRowsWith statsOf right then
+            if AnalyzerStats.estimateRowsWith statsOf left < AnalyzerStats.estimateRowsWith statsOf right then
                 HashBuildLeft
             else
                 HashBuildRight
         | _ -> HashBuildRight
 
-    /// EXPLAIN ANALYZE 用に、ノードの出力行数を数える。
-    /// 計測しない設定（`RowCounts = None`）では Op をそのまま返す。
-    let internal countOutput (ctx: ExecContext) (node: Logical) (op: Op) =
-        match ctx.RowCounts with
-        | None -> op
-        | Some counts ->
-            let key = box node
-
-            Op.map
-                (fun row ->
-                    let current =
-                        match counts.TryGetValue key with
-                        | true, n -> n
-                        | false, _ -> 0L
-
-                    counts.[key] <- current + 1L
-                    DbResult.DbOk row)
-                op
-
-    /// Join の結合待ち情報。
-    /// 右部分木の Op は左部分木を評価した後に作る
-    /// （評価順を left → right → join に保つため）。
-    type internal JoinFrame =
-        {
-            /// この結合の `Logical` ノード（EXPLAIN ANALYZE の実測行数のキー）。
-            Node: Logical
-            Kind: JoinKind
-            Right: Logical
-            On: Expr
-            /// 右テーブルを除いたスキーマ（左部分木へ下ろすもの）
-            LeftSchema: Schema
-            RightSchema: Schema
-            /// 右テーブルの参照名（別名含む）
-            RightName: string
-            Algorithm: JoinAlgorithm
-            Keys: JoinKeys option
-            /// インデックス列順の左キー位置
-            LeftKeyIndices: int array
-            /// ハッシュ結合の build 側
-            BuildSide: HashBuildSide
-        }
-
-    /// セミ/アンチ結合の実行方法（アルゴリズム・キー・索引引きの素材）。
-    type internal SemiAntiPlan =
-        {
-            Algorithm: JoinAlgorithm
-            Keys: JoinKeys option
-            LeftKeyIndices: int array
-            RightName: string option
-            RightScan: Logical option
-            /// 右の内側の文脈（索引と別名の解決に使う）。
-            RightContext: ExecContext option
-        }
-
-    /// セミ / アンチ結合の実行プラン。
-    /// 出力スキーマは左のみ（右の行は出力しない）。
-    type internal SemiAntiFrame =
-        {
-            /// このノード（EXPLAIN ANALYZE の実測行数のキー）。
-            Node: Logical
-            /// アンチ結合なら true。
-            IsAnti: bool
-            On: Expr
-            Right: Logical
-            LeftSchema: Schema
-            RightSchema: Schema
-            Algorithm: JoinAlgorithm
-            Keys: JoinKeys option
-            /// インデックス列順の左キー位置
-            LeftKeyIndices: int array
-            /// 索引引きの対象（右の内側のテーブル名）。
-            RightName: string option
-            /// 索引引きで列マスクを引くための、右の内側の `Scan`。
-            RightScan: Logical option
-            /// 右の内側の文脈（索引と別名の解決に使う）。
-            RightContext: ExecContext option
-        }
-
-    /// マーク結合の実行プラン。
-    /// 出力は「左 + マーカー列」。
-    type internal MarkJoinFrame =
-        {
-            /// このノード（EXPLAIN ANALYZE の実測行数のキー）。
-            Node: Logical
-            MarkerName: string
-            /// 内側 WHERE（相関を含む）。
-            WhereOn: Expr
-            /// `IN` のキー等値（`EXISTS` では None）。
-            KeyOn: Expr option
-            /// NULL になる条件（`EXISTS` では None）。
-            NullKey: Expr option
-            Right: Logical
-            LeftSchema: Schema
-            RightSchema: Schema
-            Algorithm: JoinAlgorithm
-            Keys: JoinKeys option
-            /// `IN` のキー（`keyOn`）から取ったハッシュキー。
-            /// 相関（`whereOn`）に等値キーが無いときだけ入り、`IN` のキーで内側を引く。
-            InKeys: JoinKeys option
-            /// インデックス列順の左キー位置
-            LeftKeyIndices: int array
-        }
-
-    /// 評価待ちの処理。
-    /// Result を消費してから次へ進む処理をクロージャではなく値として積む。
-    type internal ExecFrame =
-        | FilterFrame of Expr * Schema
-        /// 集約。`Logical` は EXPLAIN ANALYZE の実測行数（グループ数）のキー。
-        | AggregateFrame of Logical * Expr list * (AggFunc * bool * bool * Expr) list * Schema
-        | HavingFrame of Expr * (AggFunc * bool * bool * Expr) list * Expr list
-        | DistinctFrame
-        | SortFrame of SortKey list * Schema * Expr list * (AggFunc * bool * bool * Expr) list
-        | LimitFrame of int * int
-        /// 射影。第2・3要素は `*` の展開用（論理 = FROM 順）と評価用（実際の行レイアウト）のスキーマ。
-        | ProjectFrame of SelectItem list * Schema * Schema * Expr list
-        /// 派生テーブルの内側を評価し終えた。外側の実行文脈へ戻す。
-        | DerivedFrame of ExecContext * Schema
-        /// 左部分木を評価し終えた Join。次に右部分木を評価する。
-        | JoinRightFrame of JoinFrame
-        /// 左部分木を評価し終えた Index Nested Loop。右部分木は評価しない。
-        | JoinIndexLeftFrame of JoinFrame
-        /// 右部分木も評価し終えた Join。左 Op を保持している。
-        | JoinApplyFrame of JoinFrame * Op
-        /// セミ/アンチ結合の左部分木を評価し終えた（右を評価する）。
-        | SemiJoinRightFrame of SemiAntiFrame
-        /// セミ/アンチ結合の右部分木も評価し終えた。左 Op を保持している。
-        | SemiJoinApplyFrame of SemiAntiFrame * Op
-        /// マーク結合の左部分木を評価し終えた（右を評価する）。
-        | MarkJoinRightFrame of MarkJoinFrame
-        /// マーク結合の右部分木も評価し終えた。左 Op を保持している。
-        | MarkJoinApplyFrame of MarkJoinFrame * Op
-        /// 集合演算の枝を評価中（演算の種類・外側の文脈・外側の入力スキーマ・完了した枝の Op（逆順）・残りの枝）。
-        | SetOpFrame of SetOperationKind * ExecContext * Schema * Op list * PlannedQuery list
-
-    /// 評価機の状態。
-    /// 木を 1つ降りるか、Op が上がってきたか。
-    type internal ExecStep =
-        /// 第 3要素はストレージへ降ろせる件数ヒント（Some 0 は「0行」）。
-        /// 第 4要素は索引 fetch の前に評価する述語（被覆列だけを参照）。
-        | EvalNode of Logical * Schema * int option * Expr option
-        | ApplyOp of Op
-
     /// テーブルスキーマの既定値（未登録なら空）。
-    let internal defaultSchema (ctx: ExecContext) (name: string) =
+    let defaultSchema (ctx: ExecContext) (name: string) =
         match ExecContext.schemaOf name ctx with
         | Ok s -> s
         | Error _ ->
@@ -183,15 +178,18 @@ module internal OptimizerShared =
                 Indexes = []
             }
 
+    /// 文脈からテーブル統計を引く。
+    let statsOfContext (ctx: ExecContext) (name: string) = ExecContext.statsOf name ctx
+
     /// テーブル名から schema を引く。
-    let internal tableOf (ctx: ExecContext) (name: string) =
+    let tableOf (ctx: ExecContext) (name: string) =
         match ExecContext.schemaOf name ctx with
         | Ok s -> Some s
         | Error _ -> None
 
     /// 実行に影響しないラッパを剥がす。
     [<TailCall>]
-    let rec internal stripWrappers =
+    let rec stripWrappers =
         function
         | Logical.Sort(_, child) -> stripWrappers child
         | Logical.Limit(_, _, child) -> stripWrappers child
@@ -202,7 +200,7 @@ module internal OptimizerShared =
         | other -> other
 
     /// 集約結果の出力列を作る。
-    let internal aggregateColumn name =
+    let private aggregateColumn name =
         {
             Name = name
             Qualifier = None
@@ -210,7 +208,7 @@ module internal OptimizerShared =
         }
 
     /// 集約の出力スキーマを作る。
-    let internal aggregateSchema (groupBy: Expr list) (aggs: (AggFunc * bool * bool * Expr) list) =
+    let private aggregateSchema (groupBy: Expr list) (aggs: (AggFunc * bool * bool * Expr) list) =
         let groupColumns = groupBy |> List.map (Expr.toDisplayString >> aggregateColumn)
 
         let aggColumns =
@@ -224,7 +222,7 @@ module internal OptimizerShared =
         }
 
     /// マーク結合が足すマーカー列（TRUE / FALSE / NULL）。
-    let internal markerSchema (name: string) =
+    let private markerSchema (name: string) =
         { Schema.Empty with
             Columns =
                 [|
@@ -237,7 +235,7 @@ module internal OptimizerShared =
         }
 
     /// 結合を含まないノードの出力スキーマ。
-    let internal baseSchemaOf (ctx: ExecContext) (inSchema: Schema) =
+    let private baseSchemaOf (ctx: ExecContext) (inSchema: Schema) =
         function
         | Logical.Aggregate(groupBy, aggs, _) -> aggregateSchema groupBy aggs
         | Logical.Derived plan
@@ -249,7 +247,7 @@ module internal OptimizerShared =
     /// 出力スキーマを求める作業項目。
     /// 右部分木のスキーマは後順でしか決まらないが、
     /// 作業リストへ積んでおけば木の形に依存せず左から順に連結できる。
-    type internal SchemaWork =
+    type private SchemaWork =
         /// 木の出力スキーマを求めて連結する。
         | SchemaOf of Logical
         /// 右部分木のスキーマを求めて連結する（結合の部分木なら中を左からたどり直す）。
@@ -260,7 +258,7 @@ module internal OptimizerShared =
     /// 結合木を左から深さ優先でたどり、各ノードのスキーマを連結する。
     /// 右部分木（bushy）は作業リストに積むので、木の深さに依存せずスタックは一定。
     [<TailCall>]
-    let rec internal outputSchema (ctx: ExecContext) (inSchema: Schema) (acc: Schema) (work: SchemaWork list) =
+    let rec private outputSchema (ctx: ExecContext) (inSchema: Schema) (acc: Schema) (work: SchemaWork list) =
         match work with
         | [] -> acc
         | SchemaOf tree :: rest ->
@@ -283,25 +281,11 @@ module internal OptimizerShared =
         | AppendMarker name :: rest -> outputSchema ctx inSchema (Schema.concat acc (markerSchema name)) rest
 
     /// 論理木の出力スキーマを求める。
-    let internal outputOf (ctx: ExecContext) (inSchema: Schema) (tree: Logical) =
+    let outputOf (ctx: ExecContext) (inSchema: Schema) (tree: Logical) =
         outputSchema ctx inSchema Schema.Empty [ SchemaOf tree ]
 
-    /// 出力スキーマのメモ。実行・EXPLAIN の 1回分だけ使う。
-    /// `Logical` は参照等価で、ノード参照は木の中で一意なので文脈はキーに含めない
-    /// （同じノードは常に同じ実行文脈からだけ問い合わされる）。
-    type internal OutputSchemaMemo() =
-        let cache =
-            System.Collections.Generic.Dictionary<obj, Schema> HashIdentity.Reference
-
-        member _.TryFind(tree: Logical) =
-            match cache.TryGetValue(box tree) with
-            | true, schema -> Some schema
-            | false, _ -> None
-
-        member _.Add(tree: Logical, schema: Schema) = cache.[box tree] <- schema
-
     /// 出力スキーマを求める作業項目。
-    type internal OutputJob =
+    type private OutputJob =
         | NeedNode of Logical
         | PutWrapper of Logical * Logical
         | PutJoin of Logical * Logical * Logical
@@ -311,7 +295,7 @@ module internal OptimizerShared =
         | PutMarkSchema of Logical * Logical * string
 
     /// NeedNode 作業項目を処理する（子ノードを積むか、スキーマを確定する）。
-    let internal processNeedNode
+    let private processNeedNode
         (ctx: ExecContext)
         (inSchema: Schema)
         (memo: OutputSchemaMemo)
@@ -343,12 +327,7 @@ module internal OptimizerShared =
                 NeedNode left :: NeedNode right :: PutMarkSchema(node, left, name) :: rest
 
     /// 作業項目 1つを処理し、残りの作業リストを返す。
-    let internal processOutputJob
-        (ctx: ExecContext)
-        (inSchema: Schema)
-        (memo: OutputSchemaMemo)
-        (rest: OutputJob list)
-        =
+    let private processOutputJob (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (rest: OutputJob list) =
         function
         | NeedNode node -> processNeedNode ctx inSchema memo node rest
         | PutWrapper(parent, child) ->
@@ -378,18 +357,18 @@ module internal OptimizerShared =
 
     /// 出力スキーマの作業項目を末尾再帰で処理する。
     [<TailCall>]
-    let rec internal fillOutputSchemasLoop (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) =
+    let rec private fillOutputSchemasLoop (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) =
         function
         | [] -> ()
         | job :: rest -> fillOutputSchemasLoop ctx inSchema memo (processOutputJob ctx inSchema memo rest job)
 
     /// 部分木の全ノードの出力スキーマを後順で求め、メモに入れる。
     /// 明示スタックなので木の形に依存せずスタックは一定。
-    let internal fillOutputSchemas (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (root: Logical) =
+    let private fillOutputSchemas (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (root: Logical) =
         fillOutputSchemasLoop ctx inSchema memo [ NeedNode root ]
 
     /// 出力スキーマをメモから引く（未計算なら部分木を 1パスで計算してから引く）。
-    let internal outputOfMemo (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (tree: Logical) =
+    let outputOfMemo (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (tree: Logical) =
         match memo.TryFind tree with
         | Some schema -> schema
         | None ->
@@ -400,14 +379,14 @@ module internal OptimizerShared =
             | None -> outputOf ctx inSchema tree
 
     /// スキーマの全列位置を返す。
-    let internal scanAllColumns (schema: Schema) =
+    let private scanAllColumns (schema: Schema) =
         if schema.Columns.Length = 0 then
             Set.empty
         else
             Set.ofSeq [ 0 .. schema.Columns.Length - 1 ]
 
     /// 列参照を位置へ解決する（修飾子なしも試す）。
-    let internal scanResolveRef (schema: Schema) (r: ColumnRef) =
+    let private scanResolveRef (schema: Schema) (r: ColumnRef) =
         match Schema.resolve r schema with
         | Ok i -> Some i
         | Error _ ->
@@ -416,7 +395,7 @@ module internal OptimizerShared =
             | Error _ -> None
 
     /// 式が参照する列位置の集合を返す。
-    let internal scanRefsOf (schema: Schema) (e: Expr) =
+    let scanRefsOf (schema: Schema) (e: Expr) =
         if Expr.hasAnySubquery e then
             scanAllColumns schema
         else
@@ -438,12 +417,12 @@ module internal OptimizerShared =
                 resolved |> List.choose id |> Set.ofList
 
     /// 複数の式が参照する列位置を合わせる。
-    let internal scanRefsOfAll (schema: Schema) (exprs: Expr list) =
+    let private scanRefsOfAll (schema: Schema) (exprs: Expr list) =
         exprs |> List.fold (fun acc e -> Set.union acc (scanRefsOf schema e)) Set.empty
 
     /// 必要列の後方伝播の作業項目。
     /// ノードと、そのノードを実行するときの文脈・入力スキーマ・必要な列位置を持つ。
-    type internal ScanNeedsJob =
+    type private ScanNeedsJob =
         {
             Context: ExecContext
             Input: Schema
@@ -452,7 +431,7 @@ module internal OptimizerShared =
         }
 
     /// 子ノードの作業項目を作る（文脈と入力スキーマを引き継ぐ）。
-    let internal scanNeedsChild (item: ScanNeedsJob) (needed: Set<int>) (child: Logical) =
+    let private scanNeedsChild (item: ScanNeedsJob) (needed: Set<int>) (child: Logical) =
         {
             Context = item.Context
             Input = item.Input
@@ -461,7 +440,7 @@ module internal OptimizerShared =
         }
 
     /// JOIN の左右へ必要列を分割し、子の作業項目を作る。
-    let internal scanNeedsJoinJobs
+    let private scanNeedsJoinJobs
         (memo: OutputSchemaMemo)
         (item: ScanNeedsJob)
         (on: Expr)
@@ -499,7 +478,7 @@ module internal OptimizerShared =
     /// セミ/アンチ結合の左右へ必要列を分割し、子の作業項目を作る。
     /// 出力は左のみなので、`Needed` はすべて左に渡す。ON の右側は右部分木へ渡す。
     /// マーク結合は同じ形で、述語が 2 つ（一致・NULL）になる。
-    let internal scanNeedsSemiJobs
+    let private scanNeedsSemiJobs
         (memo: OutputSchemaMemo)
         (item: ScanNeedsJob)
         (on: Expr list)
@@ -534,7 +513,7 @@ module internal OptimizerShared =
         ]
 
     /// 派生テーブルの内側の作業項目を作る。
-    let internal scanNeedsDerivedJob (memo: OutputSchemaMemo) (item: ScanNeedsJob) (plan: PlannedQuery) =
+    let private scanNeedsDerivedJob (memo: OutputSchemaMemo) (item: ScanNeedsJob) (plan: PlannedQuery) =
         let innerOutput = outputOfMemo plan.Context plan.Input memo plan.Tree
 
         let innerNeeded =
@@ -548,7 +527,7 @@ module internal OptimizerShared =
         }
 
     /// 集合演算の各枝の作業項目を作る（各枝は全列を必要とする）。
-    let internal scanNeedsSetOpJobs (memo: OutputSchemaMemo) (plans: PlannedQuery list) =
+    let private scanNeedsSetOpJobs (memo: OutputSchemaMemo) (plans: PlannedQuery list) =
         plans
         |> List.map (fun plan ->
             {
@@ -559,7 +538,7 @@ module internal OptimizerShared =
             })
 
     /// 作業項目 1つを処理し、確定した Scan のマスクと残りの作業リストを返す。
-    let internal processScanNeedsJob
+    let private processScanNeedsJob
         (memo: OutputSchemaMemo)
         (masks: (obj * bool array) list)
         (item: ScanNeedsJob)
@@ -625,7 +604,7 @@ module internal OptimizerShared =
     /// 必要列を後方伝播する作業を末尾再帰で処理する。
     /// 明示スタックなので木の形に依存せずスタックは一定。
     [<TailCall>]
-    let rec internal scanNeedsLoop (memo: OutputSchemaMemo) (masks: (obj * bool array) list) =
+    let rec private scanNeedsLoop (memo: OutputSchemaMemo) (masks: (obj * bool array) list) =
         function
         | [] -> masks
         | item :: rest ->
@@ -634,7 +613,7 @@ module internal OptimizerShared =
 
     /// 出力列の必要集合を後方伝播し、各 Scan の列マスクを求める。
     /// `Logical` は参照等価の `obj` キーで覚える（構造比較はできない）。
-    let internal scanNeedsMasks (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (tree: Logical) =
+    let scanNeedsMasks (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (tree: Logical) =
         let root =
             {
                 Context = ctx
@@ -656,3 +635,86 @@ module internal OptimizerShared =
             |> Seq.map (fun kv -> System.Collections.Generic.KeyValuePair<obj, bool array>(kv.Key, kv.Value))
 
         System.Collections.Immutable.ImmutableDictionary.CreateRange<obj, bool array>(HashIdentity.Reference, pairs)
+
+    /// セミ/アンチ結合の右（派生テーブル）の内側の `Scan`。
+    /// 索引引きの列マスクは、内側の走査が要求するマスクから作る。
+    [<TailCall>]
+    let rec private innerScanOf =
+        function
+        | Logical.Scan _ as scan -> Some scan
+        | Logical.Filter(_, child) -> innerScanOf child
+        | Logical.Derived plan -> innerScanOf plan.Tree
+        | _ -> None
+
+    /// セミ/アンチ結合の索引引き候補（右が派生テーブルで、外側が小さいときだけ）。
+    let private semiAntiIndexedPlan
+        (ctx: ExecContext)
+        (leftSchema: Schema)
+        (rightSchema: Schema)
+        (left: Logical)
+        (right: Logical)
+        (on: Expr)
+        (keys: JoinKeys option)
+        =
+        match right, keys with
+        | Logical.Derived plan, Some _ ->
+            match Analyzer.joinKeyPairs leftSchema rightSchema on with
+            | Some strict ->
+                let stats = statsOfContext ctx
+                let leftRows = AnalyzerStats.estimateRowsWith stats left
+
+                if leftRows > 32.0 then
+                    None
+                else
+                    let innerStats = statsOfContext plan.Context
+                    let innerTable = tableOf plan.Context
+
+                    match Analyzer.joinRightLookupFor innerStats innerTable rightSchema plan.Tree strict with
+                    | Some(rightName, lookup, lefts, extra) ->
+                        let residual = Option.toList strict.Residual @ extra |> Predicate.joinConjuncts
+                        Some(plan.Context, rightName, lookup, lefts, strict, residual)
+                    | None -> None
+            | None -> None
+        | _ -> None
+
+    /// セミ/アンチ結合の実行方法（アルゴリズム・キー・索引引きの素材）。
+    let semiAntiPlan
+        (ctx: ExecContext)
+        (leftSchema: Schema)
+        (rightSchema: Schema)
+        (left: Logical)
+        (right: Logical)
+        (on: Expr)
+        =
+        let stats = statsOfContext ctx
+        let tables = tableOf ctx
+
+        let algorithm, keys, leftKeyIndices =
+            Analyzer.chooseSemiAntiAlgorithmWith stats tables leftSchema rightSchema None left right on
+
+        let indexed = semiAntiIndexedPlan ctx leftSchema rightSchema left right on keys
+
+        match indexed with
+        | Some(rightContext, rightName, lookup, lefts, strict, residual) ->
+            {
+                Algorithm = JoinAlgorithm.IndexNestedLoop lookup
+                Keys = Some { strict with Residual = residual }
+                LeftKeyIndices = lefts
+                RightName = Some rightName
+                RightScan = innerScanOf right
+                RightContext = Some rightContext
+            }
+        | None ->
+            let algorithm =
+                match algorithm with
+                | JoinAlgorithm.MergeJoin -> JoinAlgorithm.HashJoin
+                | other -> other
+
+            {
+                Algorithm = algorithm
+                Keys = keys
+                LeftKeyIndices = defaultArg leftKeyIndices [||]
+                RightName = None
+                RightScan = None
+                RightContext = None
+            }

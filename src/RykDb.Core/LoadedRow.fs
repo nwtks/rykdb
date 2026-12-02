@@ -27,11 +27,12 @@ type LoadedRow =
             match this with
             | LoadedRow row -> row.[index]
 
-[<RequireQualifiedAccess>]
-module LoadedRow =
+    /// 内部配列を取り出す（コピーしない）。
+    member this.toArray =
+        match this with
+        | LoadedRow row -> row
+
+module internal LoadedRow =
     /// 復号済みであることを検査して行を作る。
     /// `SqlValue.Unloaded` が混ざっていれば `InternalError`。
-    let internal create = SqlValue.ensureLoaded >> Result.map LoadedRow
-
-    /// 内部配列を取り出す（コピーしない）。
-    let toArray (LoadedRow row) = row
+    let create = SqlValue.ensureLoaded >> Result.map LoadedRow

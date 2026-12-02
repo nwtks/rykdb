@@ -4,15 +4,13 @@
 
 namespace RykDb.Core
 
-open OpsShared
-
 module internal OpsAggregate =
     /// HAVING を張る。
     /// 集約値・グループ値をスロット参照へ置き換えた述語を計画時に 1回だけ作り、
     /// 行ごとの評価では列位置を引くだけにする。
     /// 置換後に残った列参照はスロットのスキーマで解決できず NameError になる。
     let havingFilter (groupBy: Expr list) (aggs: (AggFunc * bool * bool * Expr) list) (predicate: Expr) =
-        match prepareAggExprs groupBy aggs [ predicate ] with
+        match OpsShared.prepareAggExprs groupBy aggs [ predicate ] with
         | Error e -> err e
         | Ok(resolve, [ p ]) -> ret (fun row -> Eval.matchesWithV resolve row p)
         | Ok _ -> err (DbError.internalError "HAVING の置換結果が不正です")
