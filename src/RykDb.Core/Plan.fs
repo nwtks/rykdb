@@ -812,30 +812,40 @@ module internal Plan =
         | Logical.SetOp(prev, plans) when prev = kind -> combineSetOp kind ctx (plans @ [ plan ])
         | _ -> combineSetOp kind ctx [ acc; plan ]
 
-    /// スカラーサブクエリの非相関実行。0 行は NULL、2 行以上は `ConstraintViolation`。
-    let private runScalarSubqueryEager (plan: PlannedQuery) (k: Expr -> Result<'r, DbError>) =
+    /// スカラーサブクエリの非相関実行に使う先頭行。
+    /// 0 行は `None`、2 行以上は `ConstraintViolation`。
+    /// <remarks>
+    /// 継続を受け取らず値だけ返す。
+    /// `k` をこの関数の内側で呼ぶと、共有ジェネリックで引数個数の違う tail call が portable tailcall ヘルパー経由になり、
+    /// 入れ子 1 段ごとにスタックフレームが残る（Windows の 1MiB スタックで落ちる）。
+    /// 呼び出し側の継続から `k` を末尾呼び出しする。
+    /// </remarks>
+    let private runScalarSubqueryFirstRow (plan: PlannedQuery) =
         OptimizerExec.exec plan.Context plan.Tree plan.Input
         >>= fun op ->
             match Op.next op with
             | OpStep.OpError er -> err er
-            | OpStep.OpDone -> k (Expr.Literal Literal.Null)
+            | OpStep.OpDone -> ret None
             | OpStep.OpRow(row, rest) ->
                 match Op.next rest with
                 | OpStep.OpError er -> err er
-                | OpStep.OpDone -> k (Expr.Value row.[0])
+                | OpStep.OpDone -> ret (Some row.[0])
                 | OpStep.OpRow _ -> DbError.constraintViolation "スカラーサブクエリが 2行以上を返しました" |> err
 
     /// EXISTS サブクエリの非相関実行。行が 1 つでもあれば TRUE。
-    let private runExistsSubqueryEager (plan: PlannedQuery) (k: Expr -> Result<'r, DbError>) =
+    /// <remarks>
+    /// スカラーの版と同じ理由で継続を受け取らず、呼び出し側が `k` を末尾呼び出しする。
+    /// </remarks>
+    let private runExistsSubqueryFirstRow (plan: PlannedQuery) =
         OptimizerExec.exec plan.Context plan.Tree plan.Input
         >>= fun op ->
             match Op.next op with
             | OpStep.OpError er -> err er
-            | OpStep.OpDone -> k (Expr.Literal(Literal.Bool false))
-            | OpStep.OpRow _ -> k (Expr.Literal(Literal.Bool true))
+            | OpStep.OpDone -> ret false
+            | OpStep.OpRow _ -> ret true
 
     /// サブクエリの結果を `IN` の候補集合にする。
-    let private withMembership (id: string) (plan: PlannedQuery) : Result<Membership, DbError> =
+    let private withMembership (id: string) (plan: PlannedQuery) =
         OptimizerExec.exec plan.Context plan.Tree plan.Input
         >>= fun op ->
             ValueSet.build plan.Context.Budget op
@@ -1290,9 +1300,14 @@ module internal Plan =
                 if plan.Header.Columns.Length <> 1 then
                     err (singleColumnSubqueryMessage plan.Header.Columns.Length)
                 else
-                    match outerRefs plan.Input scopes plan.Tree with
-                    | [] -> runScalarSubqueryEager plan k
-                    | refs ->
+                    let refs = outerRefs plan.Input scopes plan.Tree
+
+                    if List.isEmpty refs then
+                        match runScalarSubqueryFirstRow plan with
+                        | Error e -> err e
+                        | Ok None -> k (Expr.Literal Literal.Null)
+                        | Ok(Some value) -> k (Expr.Value value)
+                    else
                         let cache = correlatedCacheFor ctx scopes refs
 
                         let run row =
@@ -1319,7 +1334,10 @@ module internal Plan =
             scopes
             (fun plan ->
                 match outerRefs plan.Input scopes plan.Tree with
-                | [] -> runExistsSubqueryEager plan k
+                | [] ->
+                    match runExistsSubqueryFirstRow plan with
+                    | Error e -> err e
+                    | Ok exists -> k (Expr.Literal(Literal.Bool exists))
                 | refs ->
                     let correlated () =
                         registerExistsCorrelated runner ctx scopes sel plan refs k

@@ -844,6 +844,14 @@ moduleスコープへDUを`let`束縛しない。
 
 ローカル`let rec`には属性を付けられないため、モジュールレベルへhoistする。
 
+CPSの継続`k`を別の関数へ渡し、その関数の内側で`k`を呼ぶと、
+共有ジェネリックでは引数個数の違う`tail.`がportable tailcallヘルパー経由になり、
+1段ごとにスタックフレームが残る。
+深いサブクエリの実行がWindowsの1MiBスタックで落ちた原因はこれで、
+値だけを返すヘルパーにして呼び出し側の継続から`k`を末尾呼び出しすると解消する
+（`Plan.runScalarSubqueryFirstRow` / `runExistsSubqueryFirstRow`）。
+回帰: `SqlReference: 深いサブクエリの入れ子も実行できる`。
+
 ### 9.6 buildとtest
 
 `dotnet build`と`dotnet test`を並行実行しない。
