@@ -602,12 +602,12 @@ module internal Engine =
         | Statement.Insert stmt -> runDml limits state txn stmt.Table.Name (runInsert stmt)
         | Statement.Update stmt -> runDml limits state txn stmt.Table.Name (runUpdate stmt)
         | Statement.Delete stmt -> runDml limits state txn stmt.Table.Name (runDelete stmt)
-        | Statement.CreateTable c -> EngineDdlTable.createTable c |> runDdl state
-        | Statement.DropTable(n, ifE) -> EngineDdlTable.dropTable n ifE |> runDdl state
-        | Statement.CreateIndex ci -> EngineDdlIndex.createIndex ci |> runDdl state
-        | Statement.DropIndex(n, ifE) -> EngineDdlIndex.dropIndex n ifE |> runDdl state
-        | Statement.AlterIndex a -> EngineDdl.alterIndex a |> runDdl state
-        | Statement.AlterTable a -> EngineDdl.alterTable a |> runDdl state
+        | Statement.CreateTable c -> DdlTable.createTable c |> runDdl state
+        | Statement.DropTable(n, ifE) -> DdlTable.dropTable n ifE |> runDdl state
+        | Statement.CreateIndex ci -> DdlIndex.createIndex ci |> runDdl state
+        | Statement.DropIndex(n, ifE) -> DdlIndex.dropIndex n ifE |> runDdl state
+        | Statement.AlterIndex a -> DdlAlter.alterIndex a |> runDdl state
+        | Statement.AlterTable a -> DdlAlter.alterTable a |> runDdl state
         | Statement.Analyze _ ->
             runDdlWithState state (fun _ -> err (DbError.internalError "ANALYZE は DatabaseHost 経由で実行してください"))
         | Statement.ShowTables -> EngineMeta.showTables state.Catalog |> Result.map (fun result -> state, result)

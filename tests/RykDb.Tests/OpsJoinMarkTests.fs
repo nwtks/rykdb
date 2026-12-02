@@ -1,0 +1,78 @@
+// ===========================================================================
+// OpsJoinMark.fs のテスト（マーク結合の 3 値マーカー）
+// ===========================================================================
+
+module RykDb.OpsJoinMarkTests
+
+open Xunit
+open RykDb.Core
+open RykDb.TestHelpers
+open RykDb.TestHelpers.OpsJoinFixtures
+
+[<Fact>]
+let ``結合: IN のキーで引くマーク結合は 3 値のマーカーを返す`` () =
+    let markerOf (v: SqlValue) =
+        match v with
+        | SqlValue.Bool true -> "TRUE"
+        | SqlValue.Bool false -> "FALSE"
+        | SqlValue.Null -> "NULL"
+        | other -> failwithf "BOOLEAN ではありません: %A" other
+
+    // 相関（r.v > l.v）は非等値。IN のキーは l.a = r.a。
+    let whereOn = Expr.Binary(BinaryOp.Gt, diffColumn "r" "v", diffColumn "l" "v")
+    let keyOn = Expr.Binary(BinaryOp.Eq, diffColumn "l" "a", diffColumn "r" "a")
+
+    let nullKey =
+        Expr.Binary(BinaryOp.Or, Expr.IsNull(diffColumn "r" "a", false), Expr.IsNull(diffColumn "l" "a", false))
+
+    let left =
+        Op.ofArray
+            [|
+                [| SqlValue.Int 1L; SqlValue.Int 0L; SqlValue.Int 0L |]
+                [| SqlValue.Int 2L; SqlValue.Int 0L; SqlValue.Int 20L |]
+                [| SqlValue.Int 2L; SqlValue.Int 0L; SqlValue.Int 5L |]
+                [| SqlValue.Null; SqlValue.Int 0L; SqlValue.Int 0L |]
+            |]
+
+    let right =
+        Op.ofArray
+            [|
+                [| SqlValue.Int 1L; SqlValue.Int 0L; SqlValue.Int 10L |]
+                [| SqlValue.Int 2L; SqlValue.Int 0L; SqlValue.Int 0L |]
+                [| SqlValue.Int 5L; SqlValue.Int 0L; SqlValue.Int 0L |]
+                [| SqlValue.Null; SqlValue.Int 0L; SqlValue.Int 0L |]
+                [| SqlValue.Null; SqlValue.Int 0L; SqlValue.Int 10L |]
+            |]
+
+    let expected = [| "TRUE"; "FALSE"; "NULL"; "NULL" |]
+
+    let markers (budget: MemoryBudget) =
+        let rows =
+            ok (
+                Op.toArray (
+                    ok (
+                        OpsJoinMark.markJoinKeyed
+                            budget
+                            diffLeftSchema
+                            left
+                            [| 0 |]
+                            diffRightSchema
+                            right
+                            [| 0 |]
+                            whereOn
+                            keyOn
+                            nullKey
+                    )
+                )
+            )
+
+        Assert.Equal<int>(4, rows.Length)
+        rows |> Array.map (fun row -> markerOf row.[3])
+
+    // 右がメモリに載る場合。
+    Assert.Equal<string array>(expected, markers MemoryBudget.Unlimited)
+
+    // 右が退避した場合はブロック単位の入れ子ループで同じ結果になる。
+    withDir "mark-join-keyed-spill" (fun dir ->
+        Assert.Equal<string array>(expected, markers (tightBudget dir 1L))
+        assertNoLeftovers dir)

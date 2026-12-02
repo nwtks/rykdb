@@ -202,7 +202,7 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Decorrelate.rewrite`
 `SqlReference: 非等値相関の IN マーカーはキーで引く` /
 `SqlReference: 型が違う IN マーカーもキーで引く` /
 `SqlReference: 退避した右を持つマーク結合も同じ結果を返す` /
-`OpsJoin: IN のキーで引くマーク結合は 3 値のマーカーを返す`。
+`OpsJoinMark: IN のキーで引くマーク結合は 3 値のマーカーを返す`。
 
 ### 3.7 DML の候補絞り込み（相関 EXISTS / IN）
 

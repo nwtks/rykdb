@@ -1,0 +1,126 @@
+// ===========================================================================
+// OpsJoinSemi.fs のテスト（セミ / アンチ結合）
+// ===========================================================================
+
+module RykDb.OpsJoinSemiTests
+
+open Xunit
+open RykDb.Core
+open RykDb.TestHelpers
+open RykDb.TestHelpers.OpsJoinFixtures
+
+[<Fact>]
+let ``結合: セミ結合は一致する左行だけを、アンチ結合は一致しない左行だけを返す`` () =
+    let left =
+        Op.ofArray
+            [|
+                [| SqlValue.Int 1L |]
+                [| SqlValue.Int 2L |]
+                [| SqlValue.Int 3L |]
+                [| SqlValue.Null |]
+            |]
+
+    let right = Op.ofArray [| [| SqlValue.Int 2L |]; [| SqlValue.Null |] |]
+    let on = Expr.Binary(BinaryOp.Eq, lcol, rcol)
+
+    let semi =
+        ok (Op.toArray (ok (OpsJoinSemi.semiJoin MemoryBudget.Unlimited false leftSchema left rightSchema right on)))
+
+    let anti =
+        ok (Op.toArray (ok (OpsJoinSemi.semiJoin MemoryBudget.Unlimited true leftSchema left rightSchema right on)))
+
+    assertSameRows "SemiJoin" [| [| SqlValue.Int 2L |] |] semi
+
+    assertSameRows "AntiJoin" [| [| SqlValue.Int 1L |]; [| SqlValue.Int 3L |]; [| SqlValue.Null |] |] anti
+
+[<Fact>]
+let ``結合: セミ / アンチ結合のハッシュ版は入れ子ループ版と同じ行を返す`` () =
+    let leftRows = diffRows 20261125 80
+    let rightRows = diffRows 20261126 60
+    let keys = [| 0; 1 |]
+    let on = Expr.Binary(BinaryOp.And, diffKeyEq, diffResidual)
+
+    let baseline isAnti =
+        ok (
+            Op.toArray (
+                ok (
+                    OpsJoinSemi.semiJoin
+                        MemoryBudget.Unlimited
+                        isAnti
+                        diffLeftSchema
+                        (Op.ofArray leftRows)
+                        diffRightSchema
+                        (Op.ofArray rightRows)
+                        on
+                )
+            )
+        )
+
+    let hashed budget isAnti =
+        ok (
+            Op.toArray (
+                ok (
+                    OpsJoinSemi.semiJoinHash
+                        budget
+                        isAnti
+                        diffLeftSchema
+                        (Op.ofArray leftRows)
+                        keys
+                        diffRightSchema
+                        (Op.ofArray rightRows)
+                        keys
+                        on
+                        (Some diffResidual)
+                )
+            )
+        )
+
+    for isAnti in [ false; true ] do
+        let expected = baseline isAnti
+        assertSameRows "HashJoin" expected (hashed MemoryBudget.Unlimited isAnti)
+
+        withDir "semi-hash-spill" (fun dir ->
+            assertSameRows "HashJoin(spill)" expected (hashed (tightBudget dir 1L) isAnti)
+            assertNoLeftovers dir)
+
+[<Fact>]
+let ``結合: セミ / アンチ結合のインデックス版は入れ子ループ版と同じ行を返す`` () =
+    let leftRows = diffRows 20261127 80
+    let rightRows = diffRows 20261128 60
+    let keys = [| 0; 1 |]
+    let on = Expr.Binary(BinaryOp.And, diffKeyEq, diffResidual)
+
+    let baseline isAnti =
+        ok (
+            Op.toArray (
+                ok (
+                    OpsJoinSemi.semiJoin
+                        MemoryBudget.Unlimited
+                        isAnti
+                        diffLeftSchema
+                        (Op.ofArray leftRows)
+                        diffRightSchema
+                        (Op.ofArray rightRows)
+                        on
+                )
+            )
+        )
+
+    let indexed isAnti =
+        ok (
+            Op.toArray (
+                ok (
+                    OpsJoinSemi.semiJoinIndexed
+                        isAnti
+                        diffLeftSchema
+                        (Op.ofArray leftRows)
+                        keys
+                        diffRightSchema
+                        (Some diffResidual)
+                        (diffLookup rightRows keys)
+                )
+            )
+        )
+
+    for isAnti in [ false; true ] do
+        assertSameRows "IndexNestedLoop" (baseline isAnti) (indexed isAnti)

@@ -52,7 +52,8 @@
     <Compile Include="OpsJoinMerge.fs" />
     <Compile Include="OpsJoinHash.fs" />
     <Compile Include="OpsJoinNested.fs" />
-    <Compile Include="OpsJoin.fs" />
+    <Compile Include="OpsJoinSemi.fs" />
+    <Compile Include="OpsJoinMark.fs" />
     <Compile Include="OpsShared.fs" />
     <Compile Include="OpsSort.fs" />
     <Compile Include="OpsDistinct.fs" />
@@ -80,10 +81,10 @@
     <Compile Include="DropCleanup.fs" />
     <Compile Include="EngineState.fs" />
     <Compile Include="EngineAnalyze.fs" />
-    <Compile Include="EngineDdlShared.fs" />
-    <Compile Include="EngineDdlTable.fs" />
-    <Compile Include="EngineDdlIndex.fs" />
-    <Compile Include="EngineDdl.fs" />
+    <Compile Include="DdlShared.fs" />
+    <Compile Include="DdlTable.fs" />
+    <Compile Include="DdlIndex.fs" />
+    <Compile Include="DdlAlter.fs" />
     <Compile Include="EngineMeta.fs" />
     <Compile Include="Engine.fs" />
     <Compile Include="CommitDurability.fs" />

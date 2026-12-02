@@ -452,7 +452,7 @@ DATEと同日00:00UTCのTIMESTAMP）、格納側と探査側で同じ候補集�
 - ストレージの値符号化（DECIMALのスケールを保存する）を等値キーに使わない。
 
 担保: `KeyBuilder.ofValues`、`ValueCodec`、`Ops.distinct` / `Ops.aggregate`の退避グループキー /
-`OpsJoin.encodeKey`、退避runの「正規化キー + 元の値」。
+`OpsJoinShared.encodeNormalizedKey`、退避runの「正規化キー + 元の値」。
 
 回帰テストは`SqlReference: DISTINCTはDECIMALのスケール違いを同じ値とみなす`と
 `集約: 退避してもDECIMALのスケール違いを同じグループにする`と
@@ -812,7 +812,7 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 - 既定式はDDL時に一度評価し、評価エラー・型エラー・`NOT NULL`違反を返す（値は保存しない）。
   実際の値は行を埋めるときに再評価する。
 
-担保: `Expr.toPersistentString` / `Parser.parseExpression`、`EngineDdl.validateDefaultPersistable`。
+担保: `Expr.toPersistentString` / `Parser.parseExpression`、`DdlAlter.validateDefaultPersistable`。
 
 回帰: `SqlReference: DEFAULTに非有限のREALは指定できない` /
 `SqlReference: 非有限REALでも式で書いたDEFAULTは再オープン後も使える` /
@@ -830,7 +830,7 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 transaction上限以上なら走査前に`CapacityError`を返す。
 RENAME COLUMNは対象外。
 
-担保: `EngineDdl.validateColumnDefault` / `alterEstimateExceedsLimit`。
+担保: `DdlAlter.validateColumnDefault` / `alterEstimateExceedsLimit`。
 ALTERの行の書き換えはDMLの`TableSchema.validateRow`を通らないため、この検査が唯一の防壁になる。
 
 回帰: `SqlReference: ALTER TABLE ADD COLUMNのNOT NULL既定値はNULLを拒否する` /
@@ -1036,7 +1036,7 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 `SqlReference: 非等値相関の IN マーカーはキーで引く` /
 `SqlReference: 型が違う IN マーカーもキーで引く` /
 `SqlReference: 退避した右を持つマーク結合も同じ結果を返す` /
-`OpsJoin: IN のキーで引くマーク結合は 3 値のマーカーを返す` /
+`OpsJoinMark: IN のキーで引くマーク結合は 3 値のマーカーを返す` /
 `SqlReference: decorrelation の有無で相関サブクエリの結果が一致する` /
 `SqlReference: 相関サブクエリ`（既存の意味論） /
 `SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`。
@@ -1101,7 +1101,7 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 大文字小文字だけの改名もカタログの書き込み対象になる。
 
 担保: `TableDefinition.StorageName` / `IndexDefinition.StorageName`、
-`TableSchema.Storage` / `IndexSchema.Storage`、`EngineDdl.uniqueStorage`、
+`TableSchema.Storage` / `IndexSchema.Storage`、`DdlAlter.uniqueStorage`、
 `Catalog.changedTable` / `changedIndex` / `changedStats`。
 
 回帰: `SqlReference: ALTER TABLE RENAME TOは行と索引を保持し旧名を作り直せる` /

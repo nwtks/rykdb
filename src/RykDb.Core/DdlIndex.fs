@@ -1,10 +1,10 @@
 // ===========================================================================
-// EngineDdlIndex — CREATE / DROP INDEX と backfill。
+// DdlIndex — CREATE / DROP INDEX と backfill。
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal EngineDdlIndex =
+module internal DdlIndex =
     /// 索引キーの重複を走査して検査する。
     [<TailCall>]
     let rec private checkUniqueEntries (idx: IndexSchema) (previous: byte array option) (scan: SstScan) =
@@ -130,7 +130,7 @@ module internal EngineDdlIndex =
             TableName = ci.Table
             Columns = ci.Columns
             Unique = ci.Unique
-            StorageName = Some(EngineDdlShared.uniqueStorage (Keyspace.index ci.Name) state.Catalog)
+            StorageName = Some(DdlShared.uniqueStorage (Keyspace.index ci.Name) state.Catalog)
         }
 
     /// CREATE INDEX 本体（排他は呼び出し側で取る）。

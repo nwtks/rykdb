@@ -1,10 +1,10 @@
 // ===========================================================================
-// EngineDdl — ALTER TABLE / ALTER INDEX。
+// DdlAlter — ALTER TABLE / ALTER INDEX。
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal EngineDdl =
+module internal DdlAlter =
     /// ALTER の行書き換えが 1 transaction の上限を超える見込みか。
     /// 統計（ANALYZE）があるときだけ判定する。
     let private alterEstimateExceedsLimit =
@@ -215,7 +215,7 @@ module internal EngineDdl =
     /// ADD COLUMN の制約を検証する。
     let private validateAddedColumn (schema: TableSchema) (col: ColumnDefinition) =
         result {
-            do! EngineDdlShared.validateColumnDefault col
+            do! DdlShared.validateColumnDefault col
 
             do!
                 if (TableSchema.indexOf schema col.Name).IsSome then
@@ -497,7 +497,7 @@ module internal EngineDdl =
                         }
                 }
 
-            do! EngineDdlShared.validateColumnDefault next
+            do! DdlShared.validateColumnDefault next
             return! saveColumnDefinition state (mapColumnDefinition name (fun _ -> next) defn)
         }
 
@@ -529,7 +529,7 @@ module internal EngineDdl =
                     Constraint = { col.Constraint with NotNull = true }
                 }
 
-            do! EngineDdlShared.validateDefaultValue next
+            do! DdlShared.validateDefaultValue next
 
             do!
                 if col.Constraint.NotNull then

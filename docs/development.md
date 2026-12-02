@@ -167,20 +167,11 @@ pipeは関数側を末尾位置として継承する。
 モジュール名は対象名に合わせる。
 たとえば`Dml.fs`のテストモジュールは`RykDb.DmlTests`、テストファイルは`DmlTests.fs`とする。
 
-| 対象                    | テストファイル                                                                                                                                                                                                                            |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/RykDb.Core/Dml.fs` | `tests/RykDb.Tests/DmlTests.fs`                                                                                                                                                                                                           |
-| `Session`公開API        | `SessionTests.fs`                                                                                                                                                                                                                         |
-| `DatabaseHost`          | `DatabaseHostTests.fs`                                                                                                                                                                                                                    |
-| 分割したモジュール      | `ManifestTests.fs`、`CommitDurabilityTests.fs`、`SessionPoolTests.fs`、`RowKeyTests.fs`、`LoadedRowTests.fs`、`SubqueryKeyTests.fs`、`OpsJoinNestedTests.fs`、`AnalyzerStatsTests.fs`、`PlanBuilderJoinTests.fs`、`OptimizerExecTests.fs` |
-
 次のテストはソースファイルとの1対1対応ではない。
 
 - `DatabaseTests`: `Session` / `SessionPool`経由のDB全体の通し経路
 - `CrashConsistencyTests`: CURRENTスロット、WAL、SSTable、compaction復旧
-- `RowStoreTests` / `DatabaseTests`: `ProcessLock`
-- `DatabaseTests` / `SqlReferenceTests`: `EngineAnalyze` / `EngineDdl` / `EngineMeta`
-- `SerializationTests`: 横断的なシリアライズ順序
+- `OpsJoinTests`: `OpsJoinNested` / `OpsJoinHash` / `OpsJoinMerge` のアルゴリズム間の同一性
 - `CliTests`: CLI全体
 - `ServerTests`: サーバの接続とプロトコル全体
 

@@ -44,10 +44,12 @@
     <Compile Include="OpTests.fs" />
     <Compile Include="SpillTests.fs" />
     <Compile Include="ExtSortTests.fs" />
-    <Compile Include="OpsJoinNestedTests.fs" />
-    <Compile Include="OpsJoinTests.fs" />
-    <Compile Include="OpsJoinHashTests.fs" />
     <Compile Include="OpsJoinMergeTests.fs" />
+    <Compile Include="OpsJoinHashTests.fs" />
+    <Compile Include="OpsJoinNestedTests.fs" />
+    <Compile Include="OpsJoinSemiTests.fs" />
+    <Compile Include="OpsJoinMarkTests.fs" />
+    <Compile Include="OpsJoinTests.fs" />
     <Compile Include="OpsSortTests.fs" />
     <Compile Include="OpsDistinctTests.fs" />
     <Compile Include="OpsAggregateTests.fs" />

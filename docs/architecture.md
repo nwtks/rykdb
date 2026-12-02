@@ -176,25 +176,25 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 ### 主要モジュール
 
-| モジュール                                                                            | 役割                                                    |
-| ------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `Errors`、`Types`、`LoadedRow`                                                        | `DbError`、`SqlValue`、型、3値論理、結果境界の行        |
-| `Writer`、`Cursor`、`Serialization`、`KeyCodec`                                       | 不変書き込み、カーソル、順序保持符号化                  |
-| `Memtable`、`Wal`                                                                     | 永続Treapと論理ログ                                     |
-| `SstScan`、`SstableFormat`、`SstableWriter`、`SstableReader`                          | SSTable形式、書き出し、部分読み、ブロック走査           |
-| `VersionSet`、`Manifest`、`Compaction`                                                | レベル構成、版履歴、MANIFEST、圧縮                      |
-| `StorageEngine`                                                                       | LSMツリーの公開層                                       |
-| `Ast`、`SubqueryKey`、`Lexer`、`ParserShared`、`ParserExpr`、`Parser`                 | SQL構文木、構文キー、字句解析、式・SELECT・文の構文解析 |
-| `Transactions`、`ProcessLock`                                                         | MVCC、プロセス間排他                                    |
-| `RowStore`、`TableSchema`、`Catalog`、`Schema`                                        | 行、スキーマ、論理keyspace                              |
-| `Eval`、`Scalar`                                                                      | 式評価とスカラー関数                                    |
-| `Op`、`Ops`、`OpsSort`、`OpsDistinct`、`OpsSetOp`、`OpsAggregate`、`ExtSort`、`Spill` | pull演算子、ソート、集約、退避                          |
-| `OpsJoin`、`OpsJoinNested`、`OpsJoinHash`、`OpsJoinMerge`、`OpsJoinShared`            | 結合                                                    |
-| `Logical`、`AnalyzerStats`、`Analyzer`、`JoinOrder`、`PlanBuilderJoin`、`PlanBuilder` | 論理代数、統計、結合順、計画の組み立て                  |
-| `OptimizerShared`、`OptimizerExec`、`Optimizer`、`Decorrelate`、`Plan`                | 物理計画、実行、EXPLAIN、相関解除                       |
-| `RowKey`、`Dml`、`ForeignKey`、`ExecContext`、`DmlOps`                                | DMLと参照整合性                                         |
-| `EngineDdlShared`、`EngineDdlTable`、`EngineDdlIndex`、`EngineDdl`、`EngineMeta`      | DDL、`SHOW` / `DESCRIBE`のメタデータ                    |
-| `Engine`、`DatabaseHost`、`CommitDurability`、`Session`、`SessionPool`                | 文実行、共有状態、グループfsync、接続API                |
+| モジュール                                                                                    | 役割                                                    |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `Errors`、`Types`、`LoadedRow`                                                                | `DbError`、`SqlValue`、型、3値論理、結果境界の行        |
+| `Writer`、`Cursor`、`Serialization`、`KeyCodec`                                               | 不変書き込み、カーソル、順序保持符号化                  |
+| `Memtable`、`Wal`                                                                             | 永続Treapと論理ログ                                     |
+| `SstScan`、`SstableFormat`、`SstableWriter`、`SstableReader`                                  | SSTable形式、書き出し、部分読み、ブロック走査           |
+| `VersionSet`、`Manifest`、`Compaction`                                                        | レベル構成、版履歴、MANIFEST、圧縮                      |
+| `StorageEngine`                                                                               | LSMツリーの公開層                                       |
+| `Ast`、`SubqueryKey`、`Lexer`、`ParserShared`、`ParserExpr`、`Parser`                         | SQL構文木、構文キー、字句解析、式・SELECT・文の構文解析 |
+| `Transactions`、`ProcessLock`                                                                 | MVCC、プロセス間排他                                    |
+| `RowStore`、`TableSchema`、`Catalog`、`Schema`                                                | 行、スキーマ、論理keyspace                              |
+| `Eval`、`Scalar`                                                                              | 式評価とスカラー関数                                    |
+| `Op`、`Ops`、`OpsSort`、`OpsDistinct`、`OpsSetOp`、`OpsAggregate`、`ExtSort`、`Spill`         | pull演算子、ソート、集約、退避                          |
+| `OpsJoinNested`、`OpsJoinHash`、`OpsJoinMerge`、`OpsJoinSemi`、`OpsJoinMark`、`OpsJoinShared` | 結合（入れ子・ハッシュ・マージ・セミ / アンチ・マーク） |
+| `Logical`、`AnalyzerStats`、`Analyzer`、`JoinOrder`、`PlanBuilderJoin`、`PlanBuilder`         | 論理代数、統計、結合順、計画の組み立て                  |
+| `OptimizerShared`、`OptimizerExec`、`Optimizer`、`Decorrelate`、`Plan`                        | 物理計画、実行、EXPLAIN、相関解除                       |
+| `RowKey`、`Dml`、`ForeignKey`、`ExecContext`、`DmlOps`                                        | DMLと参照整合性                                         |
+| `DdlShared`、`DdlTable`、`DdlIndex`、`DdlAlter`、`EngineMeta`                                 | DDL、`SHOW` / `DESCRIBE`のメタデータ                    |
+| `Engine`、`DatabaseHost`、`CommitDurability`、`Session`、`SessionPool`                        | 文実行、共有状態、グループfsync、接続API                |
 
 ### F#コンパイル順
 
@@ -207,13 +207,13 @@ Errors -> Types -> LoadedRow -> Writer -> Cursor -> Serialization -> KeyCodec ->
     -> Compaction -> StorageEngine -> Ast -> SubqueryKey -> Lexer -> ParserShared -> ParserExpr -> Parser
     -> Transactions -> ProcessLock -> VersionCoordinator -> RowStore
     -> TableSchema -> Catalog -> Schema -> Scalar -> Eval -> Op -> Spill -> ExtSort
-    -> OpsJoinShared -> OpsJoinMerge -> OpsJoinHash -> OpsJoinNested -> OpsJoin
+    -> OpsJoinShared -> OpsJoinMerge -> OpsJoinHash -> OpsJoinNested -> OpsJoinSemi -> OpsJoinMark
     -> OpsShared -> OpsSort -> OpsDistinct -> OpsSetOp -> OpsAggregate -> Ops
     -> RowKey -> Dml -> ForeignKey -> ExecContext -> DmlOps -> Binder
     -> Logical -> AnalyzerStats -> Analyzer -> JoinOrder -> PlanBuilderJoin -> PlanBuilder
     -> OptimizerShared -> OptimizerExec -> Optimizer -> ValueSet -> Decorrelate -> Plan
-    -> DropCleanup -> EngineState -> EngineAnalyze -> EngineDdlShared -> EngineDdlTable
-    -> EngineDdlIndex -> EngineDdl -> EngineMeta -> Engine
+    -> DropCleanup -> EngineState -> EngineAnalyze -> DdlShared -> DdlTable -> DdlIndex -> DdlAlter
+    -> EngineMeta -> Engine
     -> CommitDurability -> DatabaseHost -> Session -> SessionPool
 ```
 
@@ -808,7 +808,6 @@ F#の`seq { }`は列挙子を内部状態として持つため使わず、
 | `Ops.aggregate`       | グループとアキュムレータを更新        |
 | `Ops.distinct`        | SQLの等値に揃えた符号化キーで重複排除 |
 | `OpsSetOp`            | UNION / INTERSECT / EXCEPTをまとめる  |
-| `OpsJoin`             | 結合戦略を実行                        |
 
 演算子はエラーを即時に伝播して列挙を終了する。
 構築時に作った作業用コレクションだけを演算子の中に保持する。
