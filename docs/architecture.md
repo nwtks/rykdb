@@ -176,25 +176,25 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 ### 主要モジュール
 
-| モジュール                                                                                    | 役割                                                    |
-| --------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `Errors`、`Types`、`LoadedRow`                                                                | `DbError`、`SqlValue`、型、3値論理、結果境界の行        |
-| `Writer`、`Cursor`、`Serialization`、`KeyCodec`                                               | 不変書き込み、カーソル、順序保持符号化                  |
-| `Memtable`、`Wal`                                                                             | 永続Treapと論理ログ                                     |
-| `SstScan`、`SstableFormat`、`SstableWriter`、`SstableReader`                                  | SSTable形式、書き出し、部分読み、ブロック走査           |
-| `VersionSet`、`Manifest`、`Compaction`                                                        | レベル構成、版履歴、MANIFEST、圧縮                      |
-| `StorageEngine`                                                                               | LSMツリーの公開層                                       |
-| `Ast`、`SubqueryKey`、`Lexer`、`ParserShared`、`ParserExpr`、`Parser`                         | SQL構文木、構文キー、字句解析、式・SELECT・文の構文解析 |
-| `Transactions`、`ProcessLock`                                                                 | MVCC、プロセス間排他                                    |
-| `RowStore`、`TableSchema`、`Catalog`、`Schema`                                                | 行、スキーマ、論理keyspace                              |
-| `Eval`、`Scalar`                                                                              | 式評価とスカラー関数                                    |
-| `Op`、`Ops`、`OpsSort`、`OpsDistinct`、`OpsSetOp`、`OpsAggregate`、`ExtSort`、`Spill`         | pull演算子、ソート、集約、退避                          |
-| `OpsJoinNested`、`OpsJoinHash`、`OpsJoinMerge`、`OpsJoinSemi`、`OpsJoinMark`、`OpsJoinShared` | 結合（入れ子・ハッシュ・マージ・セミ / アンチ・マーク） |
-| `Logical`、`AnalyzerStats`、`Analyzer`、`JoinOrder`、`PlanBuilderJoin`、`PlanBuilder`         | 論理代数、統計、結合順、計画の組み立て                  |
-| `OptimizerShared`、`OptimizerExec`、`Optimizer`、`Decorrelate`、`Plan`                        | 物理計画、実行、EXPLAIN、相関解除                       |
-| `RowKey`、`Dml`、`ForeignKey`、`ExecContext`、`DmlOps`                                        | DMLと参照整合性                                         |
-| `DdlShared`、`DdlTable`、`DdlIndex`、`DdlAlter`、`EngineMeta`                                 | DDL、`SHOW` / `DESCRIBE`のメタデータ                    |
-| `Engine`、`DatabaseHost`、`CommitDurability`、`Session`、`SessionPool`                        | 文実行、共有状態、グループfsync、接続API                |
+| モジュール                                                                                                | 役割                                                    |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `Errors`、`Types`、`LoadedRow`                                                                            | `DbError`、`SqlValue`、型、3値論理、結果境界の行        |
+| `Writer`、`Cursor`、`Serialization`、`KeyCodec`                                                           | 不変書き込み、カーソル、順序保持符号化                  |
+| `Memtable`、`Wal`                                                                                         | 永続Treapと論理ログ                                     |
+| `SstScan`、`SstableFormat`、`SstableWriter`、`SstableReader`                                              | SSTable形式、書き出し、部分読み、ブロック走査           |
+| `VersionSet`、`Manifest`、`Compaction`                                                                    | レベル構成、版履歴、MANIFEST、圧縮                      |
+| `StorageEngine`                                                                                           | LSMツリーの公開層                                       |
+| `Ast`、`SubqueryKey`、`Lexer`、`ParserShared`、`ParserExpr`、`Parser`                                     | SQL構文木、構文キー、字句解析、式・SELECT・文の構文解析 |
+| `Transactions`、`ProcessLock`                                                                             | MVCC、プロセス間排他                                    |
+| `RowStore`、`TableSchema`、`Catalog`、`Schema`                                                            | 行、スキーマ、論理keyspace                              |
+| `Eval`、`Scalar`                                                                                          | 式評価とスカラー関数                                    |
+| `Op`、`OpsFilter`、`OpsProject`、`OpsSort`、`OpsDistinct`、`OpsSetOp`、`OpsAggregate`、`ExtSort`、`Spill` | pull演算子、ソート、集約、退避                          |
+| `OpsJoinNested`、`OpsJoinHash`、`OpsJoinMerge`、`OpsJoinSemiAnti`、`OpsJoinMark`、`OpsJoinShared`         | 結合（入れ子・ハッシュ・マージ・セミ / アンチ・マーク） |
+| `Logical`、`CostModel`、`Analyzer`、`JoinOrder`、`JoinPlanning`、`PlanBuilder`                            | 論理代数、統計、結合順、計画の組み立て                  |
+| `OutputSchema`、`ScanNeeds`、`JoinPlan`、`OptimizerExec`、`OptimizerExplain`、`Decorrelate`、`Plan`       | 物理計画、実行、EXPLAIN、相関解除                       |
+| `RowKey`、`Dml`、`ForeignKey`、`ExecContext`、`DmlOps`                                                    | DMLと参照整合性                                         |
+| `DdlDefault`、`DdlStorageName`、`DdlTable`、`DdlIndex`、`DdlAlter`、`EngineMeta`                          | DDL、`SHOW` / `DESCRIBE`のメタデータ                    |
+| `Engine`、`DatabaseHost`、`CommitDurability`、`Session`、`SessionPool`                                    | 文実行、共有状態、グループfsync、接続API                |
 
 ### F#コンパイル順
 
@@ -207,12 +207,12 @@ Errors -> Types -> LoadedRow -> Writer -> Cursor -> Serialization -> KeyCodec ->
     -> Compaction -> StorageEngine -> Ast -> SubqueryKey -> Lexer -> ParserShared -> ParserExpr -> Parser
     -> Transactions -> ProcessLock -> VersionCoordinator -> RowStore
     -> TableSchema -> Catalog -> Schema -> Scalar -> Eval -> Op -> Spill -> ExtSort
-    -> OpsJoinShared -> OpsJoinMerge -> OpsJoinHash -> OpsJoinNested -> OpsJoinSemi -> OpsJoinMark
-    -> OpsShared -> OpsSort -> OpsDistinct -> OpsSetOp -> OpsAggregate -> Ops
+    -> OpsJoinShared -> OpsJoinMerge -> OpsJoinHash -> OpsJoinNested -> OpsJoinSemiAnti -> OpsJoinMark
+    -> AggExpr -> OpsFilter -> OpsProject -> OpsSort -> OpsDistinct -> OpsSetOp -> OpsAggregate
     -> RowKey -> Dml -> ForeignKey -> ExecContext -> DmlOps -> Binder
-    -> Logical -> AnalyzerStats -> Analyzer -> JoinOrder -> PlanBuilderJoin -> PlanBuilder
-    -> OptimizerShared -> OptimizerExec -> Optimizer -> ValueSet -> Decorrelate -> Plan
-    -> DropCleanup -> EngineState -> EngineAnalyze -> DdlShared -> DdlTable -> DdlIndex -> DdlAlter
+    -> Logical -> CostModel -> Analyzer -> JoinOrder -> JoinPlanning -> PlanBuilder
+    -> OutputSchema -> ScanNeeds -> JoinPlan -> OptimizerExec -> OptimizerExplain -> ValueSet -> Decorrelate -> Plan
+    -> DropCleanup -> ExecState -> StatsCollector -> DdlDefault -> DdlStorageName -> DdlTable -> DdlIndex -> DdlAlter
     -> EngineMeta -> Engine
     -> CommitDurability -> DatabaseHost -> Session -> SessionPool
 ```
@@ -599,7 +599,7 @@ LEFTは左行を保存するため常に右をbuildする。
 行数・列NDV・NULL数・数値列の最小/最大・索引prefix NDVをカタログへ保存する。
 テーブル名を省略すると全テーブルが対象になる。
 `SAMPLE n`はreservoir samplingで最大n行（上限10万行）を標本にし、行数は全体を数える。
-統計がある場合、`Analyzer.estimateRowsWith`は次の値を使う。
+統計がある場合、`CostModel.estimateRowsWith`は次の値を使う。
 
 - `SeqScan`は実測行数。
 - `PkLookup`は1。`IndexLookup`は索引prefix NDVの逆数、範囲走査は数値範囲または1/3。
@@ -660,7 +660,7 @@ LEFTは左行を保存するため常に右をbuildする。
 （NULLでない行すべてで真になるため）。
 
 - 結合キーにするのは両側が同じ型の列参照である等値だけ
-  （`Analyzer.isJoinKeyEquality`。実行時の`chooseJoinAlgorithmWith`の`tryPair`と同じ）。
+  （`CostModel.isJoinKeyEquality`。実行時の`chooseJoinAlgorithmWith`の`tryPair`と同じ）。
   型が違う等値はresidualとしてだけ評価し、入れ子ループとして見積もる。
 - 左が32行以下で右が走査（`Scan`か`Filter`の連なり）で、
   右の索引（主キーを含む）の先頭列が結合キーならINLのコストを使う。
@@ -675,7 +675,7 @@ LEFTは左行を保存するため常に右をbuildする。
 - 行幅は`ANALYZE`の`TableStats.RowBytes`（行ごとの管理メモリ概算の平均）を使う。
   統計が無いときは列の型別サイズで見積もる。
 - ハッシュ結合はbuild側の行数×行幅が作業メモリを超えると、
-  `Analyzer.spilledBuildRows`（はみ出した割合×build行数）を書き出し・読み直しの2回とし、
+  `CostModel.spilledBuildRows`（はみ出した割合×build行数）を書き出し・読み直しの2回とし、
   `Spill.Partitions`本のパーティション固定費を加えたスピルペナルティを加える。
   bushyの分割コストも同じ式を使う。
 - 複数索引の選択はprefix NDVが小さい索引を優先する。
@@ -776,7 +776,7 @@ JOINを並べ替えても`SELECT *`の列順はFROM順を保つ。
   `Engine.prepareSelect`は計画時に埋めるので、
   `Optimizer.exec`を繰り返しても再計算しない。
 - `JoinPlans`は`Logical`ノードの参照をキーにした`obj`辞書として持つ
-  （`JoinFrame`は`Optimizer`の内部型で、`ExecContext`より後にコンパイルされるため）。
+  （`JoinFrame`は`JoinPlan`の内部型で、`ExecContext`より後にコンパイルされるため）。
 
 `LIMIT`は`Op.skip(OFFSET)`の後に`Op.take(LIMIT)`を適用する。
 最終的な行の配列化は`Engine.runSelect`が行う。
@@ -799,15 +799,15 @@ F#の`seq { }`は列挙子を内部状態として持つため使わず、
 
 演算子の代表例は次のとおりである。
 
-| 演算子                | 動作                                  |
-| --------------------- | ------------------------------------- |
-| `Op.ofArray`          | 材料化済み配列を行として返す          |
-| `Op.map`、`Op.filter` | 1対1または1対0の変換                  |
-| `Ops.project`         | 列参照、`*`、`t.*`を展開              |
-| `Ops.sortBy`          | 外部マージソート                      |
-| `Ops.aggregate`       | グループとアキュムレータを更新        |
-| `Ops.distinct`        | SQLの等値に揃えた符号化キーで重複排除 |
-| `OpsSetOp`            | UNION / INTERSECT / EXCEPTをまとめる  |
+| 演算子                   | 動作                                  |
+| ------------------------ | ------------------------------------- |
+| `Op.ofArray`             | 材料化済み配列を行として返す          |
+| `Op.map`、`Op.filter`    | 1対1または1対0の変換                  |
+| `OpsProject.project`     | 列参照、`*`、`t.*`を展開              |
+| `OpsSort.sortBy`         | 外部マージソート                      |
+| `OpsAggregate.aggregate` | グループとアキュムレータを更新        |
+| `OpsDistinct.distinct`   | SQLの等値に揃えた符号化キーで重複排除 |
+| `OpsSetOp`               | UNION / INTERSECT / EXCEPTをまとめる  |
 
 演算子はエラーを即時に伝播して列挙を終了する。
 構築時に作った作業用コレクションだけを演算子の中に保持する。
@@ -902,7 +902,7 @@ runのk-way mergeは開いたrunを配列で持ち、選んだrunの先頭行だ
 ### 5.4 式評価
 
 `Eval`は算術・比較・CASE・CAST・スカラー関数を評価する。
-集約呼び出しは`Ops.aggregate`が計算し、集約後の行では定数として読み替える。
+集約呼び出しは`OpsAggregate.aggregate`が計算し、集約後の行では定数として読み替える。
 
 列参照は演算子の構築時に`Eval.prepare`で解決する。
 準備済みの不変値は列位置とリテラルLIKEのトークン列を保持する。

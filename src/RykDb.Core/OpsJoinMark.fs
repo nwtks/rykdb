@@ -602,7 +602,7 @@ module internal OpsJoinMark =
             Spill.spool budget right
             >>= function
                 | Spill.RowSpool.Memory rightRows ->
-                    OpsJoinSemi.semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows rightKeys
+                    OpsJoinSemiAnti.semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows rightKeys
                     |> Result.map (fun table ->
                         let resolve =
                             Eval.prepare (Schema.concat leftSchema rightSchema) (OpsJoinShared.residualExprs residual)
@@ -731,7 +731,7 @@ module internal OpsJoinMark =
             Spill.spool budget right
             >>= function
                 | Spill.RowSpool.Memory rightRows ->
-                    OpsJoinSemi.semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows rightKeys
+                    OpsJoinSemiAnti.semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows rightKeys
                     |> Result.map (fun table ->
                         let nullRows =
                             rightRows |> Array.filter (fun rrow -> OpsJoinShared.hasNullKey rrow rightKeys)

@@ -1,10 +1,10 @@
 // ===========================================================================
-// OpsShared — 集約式の共通ヘルパー。
+// AggExpr — 集約式の共通ヘルパー。
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal OpsShared =
+module internal AggExpr =
     /// 識別子の正規化キー（大小文字を畳み、長さで区切る）。
     let private identKey (s: string) =
         string s.Length + ":" + s.ToUpperInvariant()
@@ -154,7 +154,7 @@ module internal OpsShared =
             sprintf "%s(%s)" f.Name (Expr.toDisplayString arg)
 
     /// 集約後の行のスロット番号表。
-    /// GROUP BY 式が先頭に、集約呼び出しがその後に並ぶ（`Ops.aggregate` の出力順）。
+    /// GROUP BY 式が先頭に、集約呼び出しがその後に並ぶ（`OpsAggregate.aggregate` の出力順）。
     /// 行に依存しないので 1クエリにつき 1回だけ作る。
     /// 表示キーの表は `Expr.Name` の互換経路だけに使う（列やリテラルの照合には使わない）。
     let private aggOffsets (groupBy: Expr list) (aggs: (AggFunc * bool * bool * Expr) list) =

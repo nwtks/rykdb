@@ -370,7 +370,7 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 
 `SELECT *`と`t.*`の列順はFROM順とし、JOINの物理レイアウトや結合順の並べ替えに依存しない。
 
-担保: `SelectProjection.create`、`Ops.project`、`ProjectFrame`。
+担保: `SelectProjection.create`、`OpsProject.project`、`ProjectFrame`。
 
 回帰テストはJOINの並べ替え・派生テーブル・`INSERT ... SELECT *`でFROM順の列を返すことを検査する。
 
@@ -451,7 +451,7 @@ DATEと同日00:00UTCのTIMESTAMP）、格納側と探査側で同じ候補集�
 - `DECIMAL`の`1.0`と`1.00`、`REAL`の`-0.0`と`0.0`、`INTEGER`と同値の`DECIMAL`は同じキーになる。
 - ストレージの値符号化（DECIMALのスケールを保存する）を等値キーに使わない。
 
-担保: `KeyBuilder.ofValues`、`ValueCodec`、`Ops.distinct` / `Ops.aggregate`の退避グループキー /
+担保: `KeyBuilder.ofValues`、`ValueCodec`、`OpsDistinct.distinct` / `OpsAggregate.aggregate`の退避グループキー /
 `OpsJoinShared.encodeNormalizedKey`、退避runの「正規化キー + 元の値」。
 
 回帰テストは`SqlReference: DISTINCTはDECIMALのスケール違いを同じ値とみなす`と
@@ -642,7 +642,7 @@ BEGIN / ROLLBACKと失敗した文はWALを進めないのでfsyncを待たな�
 表示が同じでも型が違う式（`1`と`1e0`）を同じ集約・GROUP BYとして扱わない。
 `ORDER BY COUNT(*)`・集約の別名・序数・`GROUP BY`式も同じ規則に従う。
 
-担保: `OpsShared`のスロット参照と正規化キー（`exprKey`）。
+担保: `AggExpr`のスロット参照と正規化キー（`exprKey`）。
 
 回帰: `sortBy: 集約後の行を集約呼び出し・GROUP BY式で並べ替えられる` /
 `SqlReference: ORDER BYは集約式・集約の別名・序数・GROUP BY式で並べ替えられる`。
@@ -691,8 +691,8 @@ ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだ�
 - INLの索引選択とマージのキー対応は、計画側・実行側が同じ判定を使い、二重実装しない。
 - スピル量の見積りは結合順のコストと`EXPLAIN`で共有する。
 
-担保: `Analyzer.isJoinKeyEquality` / `chooseJoinAlgorithmWith`、`JoinOrderItem.Lookupable`、
-`PlanState.ScanInput`、`Analyzer.joinLookupFor` / `mergeKeyOrderFor` / `spilledBuildRows`。
+担保: `CostModel.isJoinKeyEquality`、`Analyzer.chooseJoinAlgorithmWith` / `joinLookupFor` / `mergeKeyOrderFor`、
+`JoinOrderItem.Lookupable`、`PlanState.ScanInput`、`CostModel.spilledBuildRows`。
 
 回帰: `JoinOrder.selinger: 等値キーの無い辺は入れ子ループのコストで見積もる` /
 `JoinOrder.selinger: 右が走査でなければINLのコストにしない` /
@@ -783,7 +783,7 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 入れ子のサブクエリを含む文は一致させない（静かな誤答にせず`NameError`にする）。
 相関`IN`の集合は外側行ごとに作り、識別子を使わない。
 
-担保: `SubqueryKey.ofStatement`と`Membership.Id`、`OpsShared.exprKey`。
+担保: `SubqueryKey.ofStatement`と`Membership.Id`、`AggExpr.exprKey`。
 
 回帰: `SqlReference: GROUP BYのINサブクエリは集合ごとに別のキーになる` /
 `SqlReference: GROUP BYの相関サブクエリ`（SyntaxError）。
@@ -976,7 +976,7 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 - `Changes`は収集開始時のカタログとの差分だけを残す（収集前の未反映行数は0に戻る）。
 - 明示transaction中のANALYZEは`SyntaxError`。
 
-担保: `DatabaseHost.Analyze`、`EngineAnalyze.collect` / `apply`。
+担保: `DatabaseHost.Analyze`、`StatsCollector.collect` / `apply`。
 
 回帰: `Session: ANALYZE の走査中でも他接続は書き込める` /
 `Session: ANALYZE の収集中に列が変わったら統計を適用しない`。
@@ -1101,7 +1101,7 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 大文字小文字だけの改名もカタログの書き込み対象になる。
 
 担保: `TableDefinition.StorageName` / `IndexDefinition.StorageName`、
-`TableSchema.Storage` / `IndexSchema.Storage`、`DdlAlter.uniqueStorage`、
+`TableSchema.Storage` / `IndexSchema.Storage`、`DdlStorageName.uniqueStorage`、
 `Catalog.changedTable` / `changedIndex` / `changedStats`。
 
 回帰: `SqlReference: ALTER TABLE RENAME TOは行と索引を保持し旧名を作り直せる` /

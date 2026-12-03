@@ -1,10 +1,10 @@
 // ===========================================================================
-// OpsJoinSemi — セミ / アンチ結合（EXISTS / NOT EXISTS の decorrelation）。
+// OpsJoinSemiAnti — セミ / アンチ結合（EXISTS / NOT EXISTS の decorrelation）。
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal OpsJoinSemi =
+module internal OpsJoinSemiAnti =
     // -----------------------------------------------------------------------
     // セミ結合 / アンチ結合（EXISTS / NOT EXISTS の decorrelation）
     //

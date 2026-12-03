@@ -453,7 +453,7 @@ let outSchema (cols: OutputColumn list) =
         Columns = cols |> List.toArray
     }
 
-/// 2 列（a, b）の出力スキーマ（Eval / Op / Ops / ExtSort / Catalog のテストで共有）。
+/// 2 列（a, b）の出力スキーマ（Eval / 演算子 / ExtSort / Catalog のテストで共有）。
 let schema2 =
     outSchema
         [
@@ -956,12 +956,12 @@ module OpsJoinFixtures =
         if rowsText expected <> rowsText actual then
             Assert.Fail(sprintf "%s: 結果が一致しません\n期待: %s\n実際: %s" label (rowsText expected) (rowsText actual))
 
-/// Ops のテスト用フィクスチャ（OpsTests / OpsSortTests / OpsDistinctTests / OpsAggregateTests で共有）。
+/// 演算子のテスト用フィクスチャ（OpsTests / OpsSortTests / OpsDistinctTests / OpsAggregateTests で共有）。
 module OpsFixtures =
     /// このモジュールのテストは上限なし（スピルしない）経路を検証する。
     /// スピル経路は専用のバジェットで別途テストする。
     module UnlimitedOps =
-        let filter = Ops.filter
+        let filter = OpsFilter.filter
 
         let sortBy schema keys src =
             OpsSort.sortBy MemoryBudget.Unlimited schema [] [] keys src

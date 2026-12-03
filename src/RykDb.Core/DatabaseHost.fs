@@ -416,7 +416,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
             >>= fun (readState, _registration, lease) ->
                 let stats =
                     try
-                        EngineAnalyze.collect
+                        StatsCollector.collect
                             table
                             sample
                             limits.Cancel
@@ -430,7 +430,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
                     Engine.analyzeResultRows stats
                     >>= fun result ->
                         serialized (fun current ->
-                            EngineAnalyze.apply readState.Catalog stats (execStateOf current local)
+                            StatsCollector.apply readState.Catalog stats (execStateOf current local)
                             >>= fun next ->
                                 publish next.Committed
                                 ret (next.Committed, (next.Txn, result)))

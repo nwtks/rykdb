@@ -92,7 +92,7 @@ let ``末尾再帰: 50000段の式を havingFilter してもスタックを食�
 let ``末尾再帰: 50000段の集約引式でも正規化キーを作れる`` () =
     let depth = 50_000
 
-    // 集約キー（OpsShared.exprKey）は式の深さに比例してスタックを積まないこと。
+    // 集約キー（AggExpr.exprKey）は式の深さに比例してスタックを積まないこと。
     // GROUP BY を空にすると木全体の照合が入らず、集約引式のキーだけを 1回作る。
     let deep =
         List.init depth (fun _ -> Expr.Literal(Literal.Bool true))

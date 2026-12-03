@@ -114,7 +114,7 @@ module internal Decorrelate =
 
     /// 論理木の出力スキーマを求める。
     let private outputOfTree (ctx: ExecContext) (inSchema: Schema) (tree: Logical) =
-        OptimizerShared.outputOf ctx inSchema tree
+        OutputSchema.outputOf ctx inSchema tree
 
     /// プランから `Project` / `Sort` / `Distinct` を剥がし、子とその出力スキーマを返す。
     let private peeledPlanOf (plan: PlannedQuery) =

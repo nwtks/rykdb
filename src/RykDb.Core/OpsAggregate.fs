@@ -10,7 +10,7 @@ module internal OpsAggregate =
     /// 行ごとの評価では列位置を引くだけにする。
     /// 置換後に残った列参照はスロットのスキーマで解決できず NameError になる。
     let havingFilter (groupBy: Expr list) (aggs: (AggFunc * bool * bool * Expr) list) (predicate: Expr) =
-        match OpsShared.prepareAggExprs groupBy aggs [ predicate ] with
+        match AggExpr.prepareAggExprs groupBy aggs [ predicate ] with
         | Error e -> err e
         | Ok(resolve, [ p ]) -> ret (fun row -> Eval.matchesWithV resolve row p)
         | Ok _ -> err (DbError.internalError "HAVING の置換結果が不正です")

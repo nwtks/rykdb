@@ -4,6 +4,45 @@
 
 namespace RykDb.Core
 
+/// 評価待ちの処理。
+/// Result を消費してから次へ進む処理をクロージャではなく値として積む。
+type internal ExecFrame =
+    | FilterFrame of Expr * Schema
+    /// 集約。`Logical` は EXPLAIN ANALYZE の実測行数（グループ数）のキー。
+    | AggregateFrame of Logical * Expr list * (AggFunc * bool * bool * Expr) list * Schema
+    | HavingFrame of Expr * (AggFunc * bool * bool * Expr) list * Expr list
+    | DistinctFrame
+    | SortFrame of SortKey list * Schema * Expr list * (AggFunc * bool * bool * Expr) list
+    | LimitFrame of int * int
+    /// 射影。第2・3要素は `*` の展開用（論理 = FROM 順）と評価用（実際の行レイアウト）のスキーマ。
+    | ProjectFrame of SelectItem list * Schema * Schema * Expr list
+    /// 派生テーブルの内側を評価し終えた。外側の実行文脈へ戻す。
+    | DerivedFrame of ExecContext * Schema
+    /// 左部分木を評価し終えた Join。次に右部分木を評価する。
+    | JoinRightFrame of JoinFrame
+    /// 左部分木を評価し終えた Index Nested Loop。右部分木は評価しない。
+    | JoinIndexLeftFrame of JoinFrame
+    /// 右部分木も評価し終えた Join。左 Op を保持している。
+    | JoinApplyFrame of JoinFrame * Op
+    /// セミ/アンチ結合の左部分木を評価し終えた（右を評価する）。
+    | SemiJoinRightFrame of SemiAntiFrame
+    /// セミ/アンチ結合の右部分木も評価し終えた。左 Op を保持している。
+    | SemiJoinApplyFrame of SemiAntiFrame * Op
+    /// マーク結合の左部分木を評価し終えた（右を評価する）。
+    | MarkJoinRightFrame of MarkJoinFrame
+    /// マーク結合の右部分木も評価し終えた。左 Op を保持している。
+    | MarkJoinApplyFrame of MarkJoinFrame * Op
+    /// 集合演算の枝を評価中（演算の種類・外側の文脈・外側の入力スキーマ・完了した枝の Op（逆順）・残りの枝）。
+    | SetOpFrame of SetOperationKind * ExecContext * Schema * Op list * PlannedQuery list
+
+/// 評価機の状態。
+/// 木を 1つ降りるか、Op が上がってきたか。
+type internal ExecStep =
+    /// 第 3要素はストレージへ降ろせる件数ヒント（Some 0 は「0行」）。
+    /// 第 4要素は索引 fetch の前に評価する述語（被覆列だけを参照）。
+    | EvalNode of Logical * Schema * int option * Expr option
+    | ApplyOp of Op
+
 module internal OptimizerExec =
     /// EXPLAIN ANALYZE 用に、ノードの出力行数を数える。
     /// 計測しない設定（`RowCounts = None`）では Op をそのまま返す。
@@ -26,14 +65,14 @@ module internal OptimizerExec =
 
     /// 集約ノードの GROUP BY 式を拾う。
     let private groupByOf (tree: Logical) =
-        match OptimizerShared.stripWrappers tree with
+        match OutputSchema.stripWrappers tree with
         | Logical.Aggregate(groupBy, _, _) -> groupBy
         | _ -> []
 
     /// 子（ラッパ越し）が集約なら GROUP BY と集約の一覧を返す。
     /// 集約後の ORDER BY を、グループ値・集約値のスロット参照へ置き換えるために使う。
     let private aggregateOf (tree: Logical) =
-        match OptimizerShared.stripWrappers tree with
+        match OutputSchema.stripWrappers tree with
         | Logical.Aggregate(groupBy, aggs, _) -> Some(groupBy, aggs)
         | _ -> None
 
@@ -213,7 +252,7 @@ module internal OptimizerExec =
             let! op =
                 match preFilter with
                 | None -> ret op
-                | Some p -> Ops.filter (Schema.ofTable name None (OptimizerShared.defaultSchema ctx name)) p op
+                | Some p -> OpsFilter.filter (Schema.ofTable name None (OutputSchema.defaultSchema ctx name)) p op
 
             if fetchMask |> Array.exists id then
                 return! ExecContext.fetchMissing ctx name fetchMask op
@@ -226,7 +265,7 @@ module internal OptimizerExec =
         let mask =
             match ctx.ScanNeeds.TryGetValue(box node) with
             | true, mask -> mask
-            | _ -> Array.create (OptimizerShared.defaultSchema ctx name).Columns.Length true
+            | _ -> Array.create (OutputSchema.defaultSchema ctx name).Columns.Length true
 
         function
         | Some 0 -> ret Op.Empty
@@ -401,7 +440,7 @@ module internal OptimizerExec =
             let lookup keyValues =
                 ExecContext.byPrimaryKeyMasked rightCtx rightName keyValues mask
 
-            OpsJoinSemi.semiJoinIndexed
+            OpsJoinSemiAnti.semiJoinIndexed
                 frame.IsAnti
                 frame.LeftSchema
                 left
@@ -415,7 +454,7 @@ module internal OptimizerExec =
             match ExecContext.indexAccessMasks rightCtx rightName indexName mask with
             | Error e -> err e
             | Ok(scanMask, fetchMask) ->
-                OpsJoinSemi.semiJoinIndexed
+                OpsJoinSemiAnti.semiJoinIndexed
                     frame.IsAnti
                     frame.LeftSchema
                     left
@@ -424,7 +463,7 @@ module internal OptimizerExec =
                     keys.Residual
                     (lookupIndexRows rightCtx rightName indexName scanMask fetchMask)
         | JoinAlgorithm.HashJoin, Some keys, _ ->
-            OpsJoinSemi.semiJoinHash
+            OpsJoinSemiAnti.semiJoinHash
                 ctx.Budget
                 frame.IsAnti
                 frame.LeftSchema
@@ -435,7 +474,7 @@ module internal OptimizerExec =
                 keys.RightIndices
                 frame.On
                 keys.Residual
-        | _ -> OpsJoinSemi.semiJoin ctx.Budget frame.IsAnti frame.LeftSchema left frame.RightSchema right frame.On
+        | _ -> OpsJoinSemiAnti.semiJoin ctx.Budget frame.IsAnti frame.LeftSchema left frame.RightSchema right frame.On
 
     /// マーク結合を実行する。
     let private execMarkJoin (ctx: ExecContext) (frame: MarkJoinFrame) (left: Op) (right: Op) =
@@ -489,9 +528,9 @@ module internal OptimizerExec =
         (left: Logical)
         (right: Logical)
         =
-        let leftSchema = OptimizerShared.outputOfMemo ctx inSchema memo left
-        let rightSchema = OptimizerShared.outputOfMemo ctx inSchema memo right
-        let plan = OptimizerShared.semiAntiPlan ctx leftSchema rightSchema left right on
+        let leftSchema = OutputSchema.outputOfMemo ctx inSchema memo left
+        let rightSchema = OutputSchema.outputOfMemo ctx inSchema memo right
+        let plan = JoinPlan.semiAntiPlan ctx leftSchema rightSchema left right on
         let on = adaptCorrelated root (Schema.concat leftSchema rightSchema) on
 
         {
@@ -547,14 +586,14 @@ module internal OptimizerExec =
         (left: Logical)
         (right: Logical)
         =
-        let leftSchema = OptimizerShared.outputOfMemo ctx inSchema memo left
-        let rightSchema = OptimizerShared.outputOfMemo ctx inSchema memo right
-        let statsOf = OptimizerShared.statsOfContext ctx
+        let leftSchema = OutputSchema.outputOfMemo ctx inSchema memo left
+        let rightSchema = OutputSchema.outputOfMemo ctx inSchema memo right
+        let statsOf = JoinPlan.statsOfContext ctx
 
         let algorithm, keys, _ =
             Analyzer.chooseJoinAlgorithmWith
                 statsOf
-                (OptimizerShared.tableOf ctx)
+                (OutputSchema.tableOf ctx)
                 leftSchema
                 rightSchema
                 None
@@ -602,11 +641,11 @@ module internal OptimizerExec =
         (name: string)
         (right: Logical)
         =
-        match OptimizerShared.stripWrappers right with
+        match OutputSchema.stripWrappers right with
         | Logical.Derived plan -> plan.Output, None
-        | Logical.Join _ -> OptimizerShared.outputOfMemo ctx inSchema memo right, None
+        | Logical.Join _ -> OutputSchema.outputOfMemo ctx inSchema memo right, None
         | _ ->
-            let table = OptimizerShared.defaultSchema ctx name
+            let table = OutputSchema.defaultSchema ctx name
             Schema.ofTable name None table, Some table
 
     /// 結合の ON とキー残差を、実行時の列並びへ詰め替える。
@@ -640,15 +679,15 @@ module internal OptimizerExec =
         match ctx.JoinPlans.TryGetValue(box node) with
         | true, (:? JoinFrame as cached) -> cached, cached.LeftSchema
         | _ ->
-            let leftSchema = OptimizerShared.outputOfMemo ctx inSchema memo left
+            let leftSchema = OutputSchema.outputOfMemo ctx inSchema memo left
             let rightSchema, rightTable = joinRightSchemaOf ctx memo inSchema name right
 
-            let statsOf = OptimizerShared.statsOfContext ctx
+            let statsOf = JoinPlan.statsOfContext ctx
 
             let algorithm, keys, leftKeyIndices =
                 Analyzer.chooseJoinAlgorithmWith
                     statsOf
-                    (OptimizerShared.tableOf ctx)
+                    (OutputSchema.tableOf ctx)
                     leftSchema
                     rightSchema
                     rightTable
@@ -671,7 +710,7 @@ module internal OptimizerExec =
                     Algorithm = algorithm
                     Keys = keys
                     LeftKeyIndices = defaultArg leftKeyIndices [||]
-                    BuildSide = OptimizerShared.hashBuildSide statsOf algorithm kind left right
+                    BuildSide = JoinPlan.hashBuildSide statsOf algorithm kind left right
                 }
 
             frame, leftSchema
@@ -742,7 +781,7 @@ module internal OptimizerExec =
                 | Ok op -> run ctx root memo frames (ApplyOp(countOutput ctx node op))
                 | Error e -> err e
             | Logical.Filter(p, child) ->
-                let childSchema = OptimizerShared.outputOfMemo ctx inSchema memo child
+                let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
 
                 let preConjuncts, remaining =
                     match child with
@@ -752,7 +791,7 @@ module internal OptimizerExec =
 
                         Predicate.splitConjuncts p
                         |> List.partition (fun conjunct ->
-                            OptimizerShared.scanRefsOf childSchema conjunct
+                            ScanNeeds.scanRefsOf childSchema conjunct
                             |> Set.forall (fun i -> Set.contains i covered))
                     | _ -> [], Predicate.splitConjuncts p
 
@@ -771,7 +810,7 @@ module internal OptimizerExec =
                         (EvalNode(child, inSchema, None, preFilter))
                 | None -> run ctx root memo frames (EvalNode(child, inSchema, None, preFilter))
             | Logical.Aggregate(groupBy, aggs, child) ->
-                let childSchema = OptimizerShared.outputOfMemo ctx inSchema memo child
+                let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
 
                 run
                     ctx
@@ -784,7 +823,7 @@ module internal OptimizerExec =
             | Logical.Distinct child ->
                 run ctx root memo (DistinctFrame :: frames) (EvalNode(child, inSchema, None, None))
             | Logical.Sort(keys, child) ->
-                let childSchema = OptimizerShared.outputOfMemo ctx inSchema memo child
+                let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
 
                 let groupBy, aggs =
                     match aggregateOf child with
@@ -809,7 +848,7 @@ module internal OptimizerExec =
 
                 run ctx root memo (LimitFrame(offset, limit) :: frames) (EvalNode(child, inSchema, childHint, None))
             | Logical.Project(items, child) ->
-                let childSchema = OptimizerShared.outputOfMemo ctx inSchema memo child
+                let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
                 let groupBy = groupByOf child
 
                 let items =
@@ -832,7 +871,7 @@ module internal OptimizerExec =
                 match frame with
                 | DerivedFrame(outerCtx, outerRoot) -> run outerCtx outerRoot memo rest (ApplyOp op)
                 | FilterFrame(p, childSchema) ->
-                    match Ops.filter childSchema p op with
+                    match OpsFilter.filter childSchema p op with
                     | Ok filtered -> run ctx root memo rest (ApplyOp filtered)
                     | Error e -> err e
                 | AggregateFrame(node, groupBy, aggs, inSchema) ->
@@ -853,7 +892,7 @@ module internal OptimizerExec =
                     let limited = if limit >= 0 then Op.take limit skipped else skipped
                     run ctx root memo rest (ApplyOp limited)
                 | ProjectFrame(items, expandSchema, evalSchema, groupBy) ->
-                    match Ops.project expandSchema evalSchema groupBy items op with
+                    match OpsProject.project expandSchema evalSchema groupBy items op with
                     | Ok projected -> run ctx root memo rest (ApplyOp projected)
                     | Error e -> err e
                 | JoinIndexLeftFrame frame ->
@@ -940,8 +979,8 @@ module internal OptimizerExec =
         =
         function
         | VisitNode(Logical.Join(_, _, _, left, right) as node, inSchema) ->
-            let leftSchema = OptimizerShared.outputOfMemo baseCtx inSchema memo left
-            let rightSchema = OptimizerShared.outputOfMemo baseCtx inSchema memo right
+            let leftSchema = OutputSchema.outputOfMemo baseCtx inSchema memo left
+            let rightSchema = OutputSchema.outputOfMemo baseCtx inSchema memo right
 
             acc,
             VisitNode(left, leftSchema)
@@ -957,13 +996,9 @@ module internal OptimizerExec =
                                                                                                                                                                                                   child)),
                     inSchema) -> acc, VisitNode(child, inSchema) :: frames
         | VisitNode((Logical.SemiJoin(_, left, _) | Logical.AntiJoin(_, left, _)), inSchema) ->
-            acc,
-            VisitNode(left, OptimizerShared.outputOfMemo baseCtx inSchema memo left)
-            :: frames
+            acc, VisitNode(left, OutputSchema.outputOfMemo baseCtx inSchema memo left) :: frames
         | VisitNode(Logical.MarkJoin(_, _, _, _, left, _), inSchema) ->
-            acc,
-            VisitNode(left, OptimizerShared.outputOfMemo baseCtx inSchema memo left)
-            :: frames
+            acc, VisitNode(left, OutputSchema.outputOfMemo baseCtx inSchema memo left) :: frames
         | VisitNode(_, _) -> acc, frames
         | PutJoinPlan(Logical.Join(kind, name, on, left, right) as node, inSchema) ->
             let frame, _ =
@@ -1002,7 +1037,7 @@ module internal OptimizerExec =
                 }
 
             { ctx with
-                ScanNeeds = OptimizerShared.scanNeedsMasks ctx inSchema memo tree
+                ScanNeeds = ScanNeeds.scanNeedsMasks ctx inSchema memo tree
                 JoinPlans = collectJoinPlans baseCtx inSchema memo tree
             }
 

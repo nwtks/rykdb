@@ -1,10 +1,10 @@
 // ===========================================================================
-// AnalyzerStats — 選択性・行数見積り・行幅の統計処理。
+// CostModel — 統計からの選択性・行数・行幅・スピル量の見積り。
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal AnalyzerStats =
+module internal CostModel =
     /// 見積りの作業項目（明示スタック。「深さ優先の後置評価」を末尾再帰で回す）。
     type internal EstimateWork =
         | Visit of Logical

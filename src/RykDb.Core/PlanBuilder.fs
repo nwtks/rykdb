@@ -41,7 +41,7 @@ module internal PlanBuilder =
             | None -> err (DbError.internalError "結合順の候補が FROM / JOIN の別名に対応しません")
             | Some index ->
                 let promotedWhere, used' =
-                    PlanBuilderJoin.promoteAt env.JoinPredicates joined used next
+                    JoinPlanning.promoteAt env.JoinPredicates joined used next
 
                 let promotedOns, usedOns' =
                     env.OnPredicates
@@ -63,7 +63,7 @@ module internal PlanBuilder =
                     Predicate.joinConjuncts (List.rev promotedOns @ promotedWhere @ ownOn)
                     |> Option.defaultValue (Expr.Literal(Literal.Bool true))
 
-                match PlanBuilderJoin.buildJoin env.Bindings env.Scans acc accSchema JoinKind.Inner index [] on with
+                match JoinPlanning.buildJoin env.Bindings env.Scans acc accSchema JoinKind.Inner index [] on with
                 | Ok(node, schema) -> applyJoinOrder env node schema (Set.add next joined) used' usedOns' tail
                 | Error e -> err e
 
@@ -88,7 +88,7 @@ module internal PlanBuilder =
             growAccepted nameOf ready' (accepted @ (fits |> List.map fst)) waiting
 
     /// 束縛の参照名（小文字）。
-    let private nameOfBinding (bindings: SourceBinding list) (i: int) = PlanBuilderJoin.lowerName bindings.[i]
+    let private nameOfBinding (bindings: SourceBinding list) (i: int) = JoinPlanning.lowerName bindings.[i]
 
     /// 結合順を並べ替えてよい Join か。
     /// `CROSS JOIN` は `ON TRUE` の INNER と同じなので INNER と一緒に扱う。
@@ -109,7 +109,7 @@ module internal PlanBuilder =
             let accepted =
                 rest
                 |> List.choose (fun (i, j) ->
-                    match PlanBuilderJoin.referencedTables j.On with
+                    match JoinPlanning.referencedTables j.On with
                     | Some refs when isReorderableJoin j.Kind -> Some((i, j), refs)
                     | _ -> None)
                 |> growAccepted
@@ -161,7 +161,7 @@ module internal PlanBuilder =
          |> List.collect (fun (_, _, q) ->
              match q with
              | Some e ->
-                 PlanBuilderJoin.equiLinks segmentSchema e
+                 JoinPlanning.equiLinks segmentSchema e
                  |> List.map (fun (refs, conjunct, columns) ->
                      {
                          Refs = refs
@@ -176,8 +176,8 @@ module internal PlanBuilder =
                    Refs = refs
                    Selectivity = edgeSelectivity p
                    KeyColumns =
-                       if AnalyzerStats.isJoinKeyEquality keySchema p then
-                           PlanBuilderJoin.equalityColumns p
+                       if CostModel.isJoinKeyEquality keySchema p then
+                           JoinPlanning.equalityColumns p
                        else
                            Map.empty
                }))
@@ -186,20 +186,20 @@ module internal PlanBuilder =
     let private movableOns =
         List.choose (fun (i, _, q) ->
             q
-            |> Option.bind (fun e -> PlanBuilderJoin.referencedTables e |> Option.map (fun refs -> i, refs, e)))
+            |> Option.bind (fun e -> JoinPlanning.referencedTables e |> Option.map (fun refs -> i, refs, e)))
 
     /// どの結合にも昇格できない ON 述語（実行時に結合の上の Filter で評価する）。
     let private unmovableOnsOf =
         List.choose (fun (i, _, q) ->
             match q with
-            | Some e when (PlanBuilderJoin.referencedTables e).IsNone -> Some(i, e)
+            | Some e when (JoinPlanning.referencedTables e).IsNone -> Some(i, e)
             | _ -> None)
 
     /// ON の参照先が全て判明しているか（未修飾列・相関・曖昧列が無いか）。
     /// 判明していれば ON を昇格できるので結合順を並べ替えても意味が変わらない。
     /// 判明しなければ ON は結合の上の Filter に残るため FROM 順に固定する。
     let private canReorderOns =
-        List.forall (fun (_, _, q) -> q |> Option.forall (PlanBuilderJoin.referencedTables >> Option.isSome))
+        List.forall (fun (_, _, q) -> q |> Option.forall (JoinPlanning.referencedTables >> Option.isSome))
 
     /// 既定の結合順。
     /// ON を昇格できるときは JoinOrder 戦略に従い、それ以外は FROM 順。
@@ -217,17 +217,17 @@ module internal PlanBuilder =
             let initialOrder =
                 match input.Bindings with
                 | first :: _ ->
-                    PlanBuilderJoin.bindingTableSchema first
+                    JoinPlanning.bindingTableSchema first
                     |> Option.bind (fun schema -> Analyzer.scanOrder (fun _ -> Some schema) acc)
                 | [] -> None
 
             let initialRowBytes =
-                AnalyzerStats.rowBytesOfTypes (accSchema.Columns |> Seq.map _.DataType)
+                CostModel.rowBytesOfTypes (accSchema.Columns |> Seq.map _.DataType)
 
             let items =
                 inner
                 |> List.map (fun (i, _) ->
-                    PlanBuilderJoin.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
+                    JoinPlanning.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
 
             match input.Ctx.JoinOrder with
             | JoinOrderStrategy.Dp ->
@@ -236,7 +236,7 @@ module internal PlanBuilder =
             | JoinOrderStrategy.Bushy ->
                 JoinOrder.choose (input.Estimate acc) initialRowBytes joined initialOrder workMemBytes edges items
         else
-            inner |> List.map (fun (i, _) -> PlanBuilderJoin.lowerName input.Bindings.[i])
+            inner |> List.map (fun (i, _) -> JoinPlanning.lowerName input.Bindings.[i])
 
     /// DP の先頭テーブル固定を外した緩和計画（全て INNER のときだけ試す）。
     /// 返すのは (先頭の FROM 位置, 順序, 名前 -> FROM 位置)。
@@ -253,13 +253,13 @@ module internal PlanBuilder =
 
             let allByName =
                 allTables
-                |> List.map (fun i -> PlanBuilderJoin.lowerName input.Bindings.[i], i)
+                |> List.map (fun i -> JoinPlanning.lowerName input.Bindings.[i], i)
                 |> Map.ofList
 
             let allItems =
                 allTables
                 |> List.map (fun i ->
-                    PlanBuilderJoin.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
+                    JoinPlanning.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
 
             let candidates =
                 allItems
@@ -297,7 +297,7 @@ module internal PlanBuilder =
         (canReorder: bool)
         =
         input.Ctx.JoinOrder = JoinOrderStrategy.Bushy
-        && joined = Set.singleton (PlanBuilderJoin.lowerName input.Bindings.[0])
+        && joined = Set.singleton (JoinPlanning.lowerName input.Bindings.[0])
         && not (List.isEmpty inner)
         && List.isEmpty unmovableOns
         && canReorder
@@ -352,13 +352,13 @@ module internal PlanBuilder =
 
             let allByName =
                 allTables
-                |> List.map (fun i -> PlanBuilderJoin.lowerName input.Bindings.[i], i)
+                |> List.map (fun i -> JoinPlanning.lowerName input.Bindings.[i], i)
                 |> Map.ofList
 
             let allItems =
                 allTables
                 |> List.map (fun i ->
-                    PlanBuilderJoin.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
+                    JoinPlanning.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
 
             match JoinOrder.bushyPlan workMemBytes edges allItems with
             | None -> None
@@ -374,7 +374,7 @@ module internal PlanBuilder =
                         JoinPredicates = input.JoinPredicates
                     }
 
-                match PlanBuilderJoin.foldBushy env tree Set.empty Set.empty ret with
+                match JoinPlanning.foldBushy env tree Set.empty Set.empty ret with
                 | Error e -> Some(Error e)
                 | Ok node ->
                     let segmentNames = allByName |> Map.toList |> List.map fst |> Set.ofList
@@ -400,7 +400,7 @@ module internal PlanBuilder =
     let private segmentPlanOf (accSchema: Schema) (inner: (int * JoinClause) list) (input: SegmentInput) =
         let schema =
             inner
-            |> List.fold (fun s (i, _) -> Schema.concat s (PlanBuilderJoin.bindingSchema input.Bindings.[i])) accSchema
+            |> List.fold (fun s (i, _) -> Schema.concat s (JoinPlanning.bindingSchema input.Bindings.[i])) accSchema
 
         let qualifiedOns = qualifyOns schema inner
 
@@ -408,7 +408,7 @@ module internal PlanBuilder =
             Edges =
                 segmentEdges
                     schema
-                    (PlanBuilderJoin.concatSchemas input.Bindings)
+                    (JoinPlanning.concatSchemas input.Bindings)
                     qualifiedOns
                     input.JoinPredicates
                     input.EdgeSelectivity
@@ -445,8 +445,8 @@ module internal PlanBuilder =
         applyJoinOrder
             (orderInput plan input byName)
             input.Scans.[firstIndex]
-            (PlanBuilderJoin.bindingSchema input.Bindings.[firstIndex])
-            (Set.singleton (PlanBuilderJoin.lowerName input.Bindings.[firstIndex]))
+            (JoinPlanning.bindingSchema input.Bindings.[firstIndex])
+            (Set.singleton (JoinPlanning.lowerName input.Bindings.[firstIndex]))
             used
             Set.empty
             (List.tail order)
@@ -482,7 +482,7 @@ module internal PlanBuilder =
 
         let normalByName =
             inner
-            |> List.map (fun (i, _) -> PlanBuilderJoin.lowerName input.Bindings.[i], i)
+            |> List.map (fun (i, _) -> JoinPlanning.lowerName input.Bindings.[i], i)
             |> Map.ofList
 
         let relaxedOrder =
@@ -521,14 +521,12 @@ module internal PlanBuilder =
         match steps with
         | [] -> ret (acc, accSchema, used)
         | (index, clause: JoinClause) :: rest when clause.Kind = JoinKind.Left ->
-            match
-                PlanBuilderJoin.buildJoin input.Bindings input.Scans acc accSchema JoinKind.Left index [] clause.On
-            with
+            match JoinPlanning.buildJoin input.Bindings input.Scans acc accSchema JoinKind.Left index [] clause.On with
             | Ok(node, schema) ->
                 buildSteps
                     node
                     schema
-                    (Set.add (PlanBuilderJoin.lowerName input.Bindings.[index]) joined)
+                    (Set.add (JoinPlanning.lowerName input.Bindings.[index]) joined)
                     used
                     rest
                     false
@@ -545,7 +543,7 @@ module internal PlanBuilder =
                     schema
                     (Set.union
                         joined
-                        (Set.ofList (inner |> List.map (fun (i, _) -> PlanBuilderJoin.lowerName input.Bindings.[i]))))
+                        (Set.ofList (inner |> List.map (fun (i, _) -> JoinPlanning.lowerName input.Bindings.[i]))))
                     used'
                     restSteps
                     false
@@ -572,7 +570,7 @@ module internal PlanBuilder =
                 let! hs = Binder.qualifyMany schema [ h' ]
 
                 match hs with
-                | [ hv ] -> return Some hv, OpsShared.aggCalls [ hv ]
+                | [ hv ] -> return Some hv, AggExpr.aggCalls [ hv ]
                 | _ -> return! err (DbError.internalError "HAVING の修飾に失敗")
             }
 
@@ -604,8 +602,8 @@ module internal PlanBuilder =
                 |> all
 
             let! qs = Binder.qualifyMany schema (selectExprs @ orderExprs)
-            let selectAggs = OpsShared.aggCalls (qs |> List.take (List.length selectExprs))
-            let orderAggs = qs |> List.skip (List.length selectExprs) |> OpsShared.aggCalls
+            let selectAggs = AggExpr.aggCalls (qs |> List.take (List.length selectExprs))
+            let orderAggs = qs |> List.skip (List.length selectExprs) |> AggExpr.aggCalls
 
             let! having, havingAggs = qualifyHaving schema aliases stmt.Having
             let! groupBy = qualifyGroupBy schema aliases stmt.GroupBy
@@ -739,7 +737,7 @@ module internal PlanBuilder =
                 let keys =
                     List.map2 (fun e (k: SortKey) -> { k with Expression = e }) qualified stmt.OrderBy
 
-                if PlanBuilderJoin.sortIsRedundant ctx stmt schema keys tree then
+                if JoinPlanning.sortIsRedundant ctx stmt schema keys tree then
                     return tree
                 else
                     return Logical.Sort(keys, tree)
@@ -761,12 +759,12 @@ module internal PlanBuilder =
                 let! limit =
                     match stmt.Limit with
                     | None -> ret -1
-                    | Some e -> PlanBuilderJoin.evalCount "LIMIT" e
+                    | Some e -> JoinPlanning.evalCount "LIMIT" e
 
                 let! offset =
                     match stmt.Offset with
                     | None -> ret 0
-                    | Some e -> PlanBuilderJoin.evalCount "OFFSET" e
+                    | Some e -> JoinPlanning.evalCount "OFFSET" e
 
                 return Logical.Limit(offset, limit, tree)
             }
@@ -790,7 +788,7 @@ module internal PlanBuilder =
             predicates
             |> List.map (fun p ->
                 let refs =
-                    PlanBuilderJoin.referencedTables p
+                    JoinPlanning.referencedTables p
                     |> Option.filter (fun s -> Set.isSubset s bindingNames)
 
                 p, refs)
@@ -829,7 +827,7 @@ module internal PlanBuilder =
         |> List.indexed
         |> List.choose (fun (i, j) ->
             if j.Kind = JoinKind.Left then
-                Some(PlanBuilderJoin.lowerName bindings.[i + 1])
+                Some(JoinPlanning.lowerName bindings.[i + 1])
             else
                 None)
         |> Set.ofList
@@ -837,8 +835,8 @@ module internal PlanBuilder =
     /// LEFT JOIN の右側テーブルに割り当てる述語
     /// （LEFT JOIN の右に WHERE を置くと NULL 拡張行の扱いが変わるので置けない）。
     let private leftRightPredicates (classified: ClassifiedPredicates) (leftRightTables: Set<string>) =
-        List.filter (fun b -> Set.contains (PlanBuilderJoin.lowerName b) leftRightTables)
-        >> List.collect (fun b -> PlanBuilderJoin.localPreds (PlanBuilderJoin.bindingName b) classified.All)
+        List.filter (fun b -> Set.contains (JoinPlanning.lowerName b) leftRightTables)
+        >> List.collect (fun b -> JoinPlanning.localPreds (JoinPlanning.bindingName b) classified.All)
 
     /// 各束縛の走査に割り当てる述語。
     /// 先頭の束縛には定数述語も割り当てる（それ以外の置き場が無いため）。
@@ -848,17 +846,17 @@ module internal PlanBuilder =
         (i: int)
         (b: SourceBinding)
         =
-        if Set.contains (PlanBuilderJoin.lowerName b) leftRightTables then
+        if Set.contains (JoinPlanning.lowerName b) leftRightTables then
             []
         elif i = 0 then
-            PlanBuilderJoin.localPreds (PlanBuilderJoin.bindingName b) classified.All
+            JoinPlanning.localPreds (JoinPlanning.bindingName b) classified.All
             @ classified.ConstantPreds
         else
-            PlanBuilderJoin.localPreds (PlanBuilderJoin.bindingName b) classified.All
+            JoinPlanning.localPreds (JoinPlanning.bindingName b) classified.All
 
     /// 統計の参照（実テーブルだけ。派生テーブルは None）。
     let private statsLookup (ctx: ExecContext) (name: string) =
-        List.tryFind (fun b -> Catalog.eqName (PlanBuilderJoin.bindingName b) name)
+        List.tryFind (fun b -> Catalog.eqName (JoinPlanning.bindingName b) name)
         >> Option.bind (function
             | Base tb -> Catalog.findStats tb.RealName ctx.Catalog
             | DerivedSource _ -> None)
@@ -882,9 +880,9 @@ module internal PlanBuilder =
                     Bindings = bindings
                     Scans = scans
                     Estimates = estimates
-                    Estimate = AnalyzerStats.estimateRowsWith statsOf
+                    Estimate = CostModel.estimateRowsWith statsOf
                     StatsOf = statsOf
-                    EdgeSelectivity = AnalyzerStats.equalitySelectivity statsOf
+                    EdgeSelectivity = CostModel.equalitySelectivity statsOf
                     JoinPredicates = joinPredicates
                 }
 
@@ -898,8 +896,8 @@ module internal PlanBuilder =
 
             buildSteps
                 scans.[0]
-                (PlanBuilderJoin.bindingSchema first)
-                (Set.singleton (PlanBuilderJoin.lowerName first))
+                (JoinPlanning.bindingSchema first)
+                (Set.singleton (JoinPlanning.lowerName first))
                 Set.empty
                 steps
                 allowFirstRelax
@@ -928,20 +926,20 @@ module internal PlanBuilder =
     /// `derived` は計画済みの派生テーブル（別名の小文字 -> 計画）。
     let buildLogicalWith (ctx: ExecContext) (stmt: SelectStatement) (derived: Map<string, PlannedQuery>) =
         result {
-            let! bindings = PlanBuilderJoin.bindTables ctx derived stmt
+            let! bindings = JoinPlanning.bindTables ctx derived stmt
 
             if stmt.From.IsNone && not (List.isEmpty stmt.Joins) then
                 return! DbError.create ErrorKind.SyntaxError "JOIN には FROM が必要です" |> err
             else
-                let allSchema = PlanBuilderJoin.concatSchemas bindings
-                let! () = PlanBuilderJoin.validateStars stmt allSchema
+                let allSchema = JoinPlanning.concatSchemas bindings
+                let! () = JoinPlanning.validateStars stmt allSchema
 
                 let! predicates =
                     match stmt.Where with
                     | None -> ret []
                     | Some w -> Binder.qualify allSchema w |> Result.map Predicate.splitConjuncts
 
-                let bindingNames = bindings |> List.map PlanBuilderJoin.lowerName |> Set.ofList
+                let bindingNames = bindings |> List.map JoinPlanning.lowerName |> Set.ofList
                 let classified = classifyPredicates bindingNames predicates
                 let statsOf = statsLookupFor ctx bindings
                 let leftRightTables = leftRightTableNames bindings stmt
@@ -951,11 +949,11 @@ module internal PlanBuilder =
                 let! scans =
                     bindings
                     |> List.mapi (fun i b ->
-                        PlanBuilderJoin.buildScan ctx.Catalog (scanPredicates classified leftRightTables i b) b)
+                        JoinPlanning.buildScan ctx.Catalog (scanPredicates classified leftRightTables i b) b)
                     |> all
 
                 let scans' = List.toArray scans
-                let estimates = scans' |> Array.map (AnalyzerStats.estimateRowsWith statsOf)
+                let estimates = scans' |> Array.map (CostModel.estimateRowsWith statsOf)
 
                 let! joined, usedJoinPredicates =
                     joinTree ctx stmt scans' estimates statsOf joinPredicates' bindings
@@ -969,7 +967,7 @@ module internal PlanBuilder =
                     else
                         remaining
 
-                let! filtered = PlanBuilderJoin.withPredicates remaining joined
+                let! filtered = JoinPlanning.withPredicates remaining joined
                 let! withAgg = applyAggregate allSchema stmt filtered
                 let! withSorted = applySort ctx stmt allSchema withAgg
                 let! items = qualifyItems allSchema stmt.Items
@@ -1015,12 +1013,12 @@ module internal PlanBuilder =
             let! limit =
                 match stmt.Limit with
                 | None -> ret -1
-                | Some e -> PlanBuilderJoin.evalCount "LIMIT" e
+                | Some e -> JoinPlanning.evalCount "LIMIT" e
 
             let! offset =
                 match stmt.Offset with
                 | None -> ret 0
-                | Some e -> PlanBuilderJoin.evalCount "OFFSET" e
+                | Some e -> JoinPlanning.evalCount "OFFSET" e
 
             if stmt.Limit.IsNone && stmt.Offset.IsNone then
                 return sorted

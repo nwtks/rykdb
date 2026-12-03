@@ -27,7 +27,7 @@ module internal DdlTable =
                 TableName = c.Name
                 Columns = cols
                 Unique = true
-                StorageName = Some(DdlShared.uniqueStorage (Keyspace.index indexName) state.Catalog)
+                StorageName = Some(DdlStorageName.uniqueStorage (Keyspace.index indexName) state.Catalog)
             })
 
     /// CREATE TABLE のカタログ定義。
@@ -38,7 +38,7 @@ module internal DdlTable =
         (state: ExecState)
         =
         { Catalog.toDefinitionWithForeignKeys schema foreignKeys with
-            StorageName = Some(DdlShared.uniqueStorage (Keyspace.table c.Name) state.Catalog)
+            StorageName = Some(DdlStorageName.uniqueStorage (Keyspace.table c.Name) state.Catalog)
         }
 
     /// CREATE TABLE 本体（排他は呼び出し側で取る）。
@@ -55,7 +55,7 @@ module internal DdlTable =
 
                 do!
                     schema.Columns
-                    |> List.map DdlShared.validateColumnDefault
+                    |> List.map DdlDefault.validateColumnDefault
                     |> all
                     |> Result.map ignore
 

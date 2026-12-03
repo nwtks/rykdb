@@ -47,7 +47,7 @@
     <Compile Include="OpsJoinMergeTests.fs" />
     <Compile Include="OpsJoinHashTests.fs" />
     <Compile Include="OpsJoinNestedTests.fs" />
-    <Compile Include="OpsJoinSemiTests.fs" />
+    <Compile Include="OpsJoinSemiAntiTests.fs" />
     <Compile Include="OpsJoinMarkTests.fs" />
     <Compile Include="OpsJoinTests.fs" />
     <Compile Include="OpsSortTests.fs" />
@@ -60,7 +60,7 @@
     <Compile Include="ExecContextTests.fs" />
     <Compile Include="DmlOpsTests.fs" />
     <Compile Include="BinderTests.fs" />
-    <Compile Include="AnalyzerStatsTests.fs" />
+    <Compile Include="CostModelTests.fs" />
     <Compile Include="AnalyzerTests.fs" />
     <Compile Include="JoinOrderTests.fs" />
     <Compile Include="PlanBuilderTests.fs" />

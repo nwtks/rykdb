@@ -1,5 +1,5 @@
 // ===========================================================================
-// PlanBuilderJoin — 結合順・bushy 木・走査順の判定。
+// JoinPlanning — 結合順の材料・bushy 木・結合ノードの組み立て。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -29,7 +29,7 @@ type internal BushyNode =
         UsedWhere: Set<int>
     }
 
-module internal PlanBuilderJoin =
+module internal JoinPlanning =
     /// 木が主キー順の単一走査かを調べる（Filter は透過的にたどる）。
     [<TailCall>]
     let rec private scanOfPrimaryKeyOrder (tree: Logical) =
@@ -163,7 +163,7 @@ module internal PlanBuilderJoin =
         stats
         |> Option.filter (fun s -> s.RowBytes > 0.0)
         |> Option.map _.RowBytes
-        |> Option.defaultValue (AnalyzerStats.rowBytesOfTypes (tb.Schema.Columns |> Seq.map (fun c -> Some c.DataType)))
+        |> Option.defaultValue (CostModel.rowBytesOfTypes (tb.Schema.Columns |> Seq.map (fun c -> Some c.DataType)))
 
     /// 結合順の候補を作る。
     let joinItem (statsOf: string -> TableStats option) (position: int) (scan: Logical) (rows: float) =
@@ -186,7 +186,7 @@ module internal PlanBuilderJoin =
                 Rows = rows
                 Position = position
                 Indexes = []
-                RowBytes = AnalyzerStats.rowBytesOfTypes (plan.Output.Columns |> Seq.map _.DataType)
+                RowBytes = CostModel.rowBytesOfTypes (plan.Output.Columns |> Seq.map _.DataType)
                 NaturalOrder = None
                 Lookupable = false
             }
@@ -441,7 +441,7 @@ module internal PlanBuilderJoin =
                 match qualifierOfColumn a, qualifierOfColumn b with
                 | Some qa, Some qb when not (Catalog.eqName qa qb) ->
                     let columns =
-                        if AnalyzerStats.isJoinKeyEquality schema conjunct then
+                        if CostModel.isJoinKeyEquality schema conjunct then
                             equalityColumns conjunct
                         else
                             Map.empty

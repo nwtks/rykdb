@@ -107,7 +107,7 @@ module internal OpsSort =
                 | Error e -> err e
                 | Ok() -> ret (resolve, exprs)
             else
-                OpsShared.prepareAggExprs groupBy aggs exprs
+                AggExpr.prepareAggExprs groupBy aggs exprs
 
         match prepared with
         | Error e -> err e

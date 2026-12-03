@@ -67,7 +67,7 @@ module internal Schema =
     /// `*` / `t.*` が表す出力列を展開する。
     /// どちらもなければ None。
     /// <remarks>
-    /// ヘッダ行（projectColumns）と射影の式（Ops.project）が同じ列を共有する。
+    /// ヘッダ行（projectColumns）と射影の式（OpsProject.project）が同じ列を共有する。
     /// どちらかが先に変わると `SELECT *` の列数とヘッダがずれる（実際にずれた）。
     /// Expr は `[<NoComparison>]` なので「どちらの star だったか」は別のフラグで返す
     /// （qualified = `t.*` なら true）。
@@ -158,9 +158,9 @@ module internal Schema =
             |> err
 
 /// SELECT の射影（出力式とヘッダ）を 1回の展開でまとめたもの。
-/// `Ops.project`（行の値）と `Plan` のヘッダが同じ展開用スキーマ（論理 = FROM 順）を共有し、
+/// `OpsProject.project`（行の値）と `Plan` のヘッダが同じ展開用スキーマ（論理 = FROM 順）を共有し、
 /// 「ヘッダの列数と行の幅がずれる」不変条件違反を防ぐ。
-/// 行の評価は実レイアウトで行うため、`Ops.project` は展開用と評価用のスキーマを別に受け取る。
+/// 行の評価は実レイアウトで行うため、`OpsProject.project` は展開用と評価用のスキーマを別に受け取る。
 type internal SelectProjection =
     {
         SelectItems: SelectItem list

@@ -1,20 +1,10 @@
 // ===========================================================================
-// Ops — 述語フィルタと射影。
+// OpsProject — 射影。
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal Ops =
-    /// 述語で弾く。
-    /// 列参照が解決できなければ、行を評価する前に NameError を返す
-    /// （入力が 0 行でも未知の列・関数名はエラー）。
-    let filter (schema: Schema) (predicate: Expr) (src: Op) =
-        let resolve = Eval.prepare schema [ predicate ]
-
-        match Eval.checkPrepared resolve with
-        | Error e -> err e
-        | Ok() -> ret (Op.filter (fun row -> Eval.matchesWithV resolve row predicate) src)
-
+module internal OpsProject =
     /// 射影式の評価結果を一時配列へ詰める再帰本体。
     [<TailCall>]
     let rec private projectFill (resolve: Prepared) (row: SqlValue array) (values: SqlValue array) (i: int) =
@@ -44,7 +34,7 @@ module internal Ops =
     /// 列参照が解決できなければ、行を評価する前に NameError を返す
     /// （集約後は GROUP BY 列と集約呼び出しを置き換えた後の式で検査する）。
     let project (expandSchema: Schema) (evalSchema: Schema) (groupBy: Expr list) (items: SelectItem list) (src: Op) =
-        let aggCallsOf = List.map _.Expression >> OpsShared.aggCalls
+        let aggCallsOf = List.map _.Expression >> AggExpr.aggCalls
 
         if List.isEmpty items then
             ret src
@@ -60,6 +50,6 @@ module internal Ops =
                 | Error e -> err e
                 | Ok() -> ret (Op.map (fun row -> projectEvalItems resolve row allExprs) src)
             else
-                OpsShared.prepareAggExprs groupBy foundAggs allExprs
+                AggExpr.prepareAggExprs groupBy foundAggs allExprs
                 |> Result.map (fun (resolveAgg, slotExprs) ->
                     Op.map (fun row -> projectEvalItems resolveAgg row slotExprs) src)

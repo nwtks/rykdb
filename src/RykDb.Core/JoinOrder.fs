@@ -183,7 +183,7 @@ module internal JoinOrder =
                 let buildPenalty = 0.1 * buildRows
 
                 let spillPenalty =
-                    let spilled = AnalyzerStats.spilledBuildRows buildRows buildRowBytes workMemBytes
+                    let spilled = CostModel.spilledBuildRows buildRows buildRowBytes workMemBytes
 
                     if spilled <= 0.0 then
                         0.0
@@ -415,7 +415,7 @@ module internal JoinOrder =
             else
                 let buildRows = min lRows rRows
                 let buildRowBytes = if lRows < rRows then lRowBytes else rRowBytes
-                let spilled = AnalyzerStats.spilledBuildRows buildRows buildRowBytes workMemBytes
+                let spilled = CostModel.spilledBuildRows buildRows buildRowBytes workMemBytes
 
                 let spillPenalty =
                     if spilled <= 0.0 then

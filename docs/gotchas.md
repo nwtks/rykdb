@@ -118,7 +118,7 @@ WHERE pushdownで右部分木の`Filter`を実行せずスキャンへ直接入�
 項目番号は1始まりとし、範囲外は構文エラーにする。
 
 集約後の`COUNT(*)`、集約別名、序数、GROUP BY式は列参照として評価できない。
-`Ops.prepareAggExprs`で、`SELECT`、`HAVING`、`ORDER BY`に共通してGROUP BY値と集約値のスロット参照へ置換する。
+`AggExpr.prepareAggExprs`で、`SELECT`、`HAVING`、`ORDER BY`に共通してGROUP BY値と集約値のスロット参照へ置換する。
 
 ### 3.4 セミ/アンチ結合（EXISTS の decorrelation）
 
@@ -264,7 +264,7 @@ DPが前提にしたコストと実際の実行アルゴリズムが食い違う
 結合順を並べ替えても行の論理スキーマはFROM順とする。
 物理レイアウトと論理スキーマを混同しない。
 
-`Ops.project`には展開用スキーマ`inSchema`と評価用スキーマ`outputOf`の両方を渡す。
+`OpsProject.project`には展開用スキーマ`inSchema`と評価用スキーマ`outputOf`の両方を渡す。
 両者を取り違えるとヘッダと値がずれ、特に`INSERT ... SELECT *`で誤った列へ書き込む。
 
 ### 3.11 ハッシュ結合の収容判定にspoolを使わない

@@ -460,7 +460,7 @@ module internal Analyzer =
                 | _ -> None
 
             match lookup with
-            | Some(target, leftIndices, rightPreds) when AnalyzerStats.estimateRowsWith statsOf leftTree <= 32.0 ->
+            | Some(target, leftIndices, rightPreds) when CostModel.estimateRowsWith statsOf leftTree <= 32.0 ->
                 let residual = Option.toList keys.Residual @ rightPreds |> Predicate.joinConjuncts
                 JoinAlgorithm.IndexNestedLoop target, Some { keys with Residual = residual }, Some leftIndices
             | _ ->
@@ -509,7 +509,7 @@ module internal Analyzer =
 
     /// 指定列への等値リテラルを取り出す。
     let private rangeLiteralFor (tn: string) (colName: string) (a: Expr) (b: Expr) =
-        match colOf tn a, AnalyzerStats.literalOf b with
+        match colOf tn a, CostModel.literalOf b with
         | Some n, Some v when Catalog.eqName n colName -> Some v
         | _ -> None
 
@@ -549,12 +549,12 @@ module internal Analyzer =
         | Expr.Between(x, lo, hi, false) ->
             match colOf tn x with
             | Some n when Catalog.eqName n colName ->
-                match AnalyzerStats.literalOf lo, AnalyzerStats.literalOf hi with
+                match CostModel.literalOf lo, CostModel.literalOf hi with
                 | Some lv, Some hv -> Some(Some lv, Some hv)
                 | _ -> None
             | _ -> None
         | Expr.Like(x, p, false, None) ->
-            match colOf tn x, AnalyzerStats.literalOf p with
+            match colOf tn x, CostModel.literalOf p with
             | Some n, Some(SqlValue.Text pattern) when Catalog.eqName n colName ->
                 if
                     pattern.EndsWith "%"
@@ -594,10 +594,10 @@ module internal Analyzer =
         |> List.collect Predicate.splitConjuncts
         |> List.choose (function
             | Expr.Binary(BinaryOp.Eq, a, b) ->
-                match colOf tn a, AnalyzerStats.literalOf b with
+                match colOf tn a, CostModel.literalOf b with
                 | Some n, Some v when not (SqlValue.isNull v) -> Some(n, v)
                 | _ ->
-                    match colOf tn b, AnalyzerStats.literalOf a with
+                    match colOf tn b, CostModel.literalOf a with
                     | Some n, Some v when not (SqlValue.isNull v) -> Some(n, v)
                     | _ -> None
             | _ -> None)
@@ -743,10 +743,10 @@ module internal Analyzer =
 
         match predicate with
         | Expr.Binary(BinaryOp.Eq, a, c) ->
-            match colOf tn a, AnalyzerStats.literalOf c with
+            match colOf tn a, CostModel.literalOf c with
             | Some n, Some v -> Some(n, v)
             | _ ->
-                match colOf tn c, AnalyzerStats.literalOf a with
+                match colOf tn c, CostModel.literalOf a with
                 | Some n, Some v -> Some(n, v)
                 | _ -> None
         | _ -> None

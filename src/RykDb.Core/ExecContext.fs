@@ -30,11 +30,11 @@ type internal ExecContext =
         Scope: ScanScope
         /// 各 `Logical.Scan` が必要とする列（true = 復号する）。
         /// `Logical` はこのファイルより後に定義されるため、参照等価の `obj` キーで持つ。
-        /// `Optimizer.exec` がクエリ開始時に構築する（クエリ中は不変）。
+        /// `OptimizerExec.exec` がクエリ開始時に構築する（クエリ中は不変）。
         ScanNeeds: System.Collections.Immutable.ImmutableDictionary<obj, bool array>
-        /// 結合ノード（`Logical.Join`）の実行プラン（`Optimizer.JoinFrame`）。
+        /// 結合ノード（`Logical.Join`）の実行プラン（`JoinPlan.JoinFrame`）。
         /// 型をこのファイルより前には置けないので `obj` で包む。
-        /// `Optimizer.prepareContext` が計画時に埋め、`buildJoinFrame` が再利用する。
+        /// `OptimizerExec.prepareContext` が計画時に埋め、`buildJoinFrame` が再利用する。
         JoinPlans: System.Collections.Immutable.ImmutableDictionary<obj, obj>
         /// 演算子が使ってよいメモリ作業領域とスピル先。
         /// クエリ開始時に 1回だけ決まる。

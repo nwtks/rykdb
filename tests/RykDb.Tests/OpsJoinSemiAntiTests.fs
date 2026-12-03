@@ -1,8 +1,8 @@
 // ===========================================================================
-// OpsJoinSemi.fs のテスト（セミ / アンチ結合）
+// OpsJoinSemiAnti.fs のテスト（セミ / アンチ結合）
 // ===========================================================================
 
-module RykDb.OpsJoinSemiTests
+module RykDb.OpsJoinSemiAntiTests
 
 open Xunit
 open RykDb.Core
@@ -24,10 +24,12 @@ let ``結合: セミ結合は一致する左行だけを、アンチ結合は一
     let on = Expr.Binary(BinaryOp.Eq, lcol, rcol)
 
     let semi =
-        ok (Op.toArray (ok (OpsJoinSemi.semiJoin MemoryBudget.Unlimited false leftSchema left rightSchema right on)))
+        ok (
+            Op.toArray (ok (OpsJoinSemiAnti.semiJoin MemoryBudget.Unlimited false leftSchema left rightSchema right on))
+        )
 
     let anti =
-        ok (Op.toArray (ok (OpsJoinSemi.semiJoin MemoryBudget.Unlimited true leftSchema left rightSchema right on)))
+        ok (Op.toArray (ok (OpsJoinSemiAnti.semiJoin MemoryBudget.Unlimited true leftSchema left rightSchema right on)))
 
     assertSameRows "SemiJoin" [| [| SqlValue.Int 2L |] |] semi
 
@@ -44,7 +46,7 @@ let ``結合: セミ / アンチ結合のハッシュ版は入れ子ループ版
         ok (
             Op.toArray (
                 ok (
-                    OpsJoinSemi.semiJoin
+                    OpsJoinSemiAnti.semiJoin
                         MemoryBudget.Unlimited
                         isAnti
                         diffLeftSchema
@@ -60,7 +62,7 @@ let ``結合: セミ / アンチ結合のハッシュ版は入れ子ループ版
         ok (
             Op.toArray (
                 ok (
-                    OpsJoinSemi.semiJoinHash
+                    OpsJoinSemiAnti.semiJoinHash
                         budget
                         isAnti
                         diffLeftSchema
@@ -94,7 +96,7 @@ let ``結合: セミ / アンチ結合のインデックス版は入れ子ルー
         ok (
             Op.toArray (
                 ok (
-                    OpsJoinSemi.semiJoin
+                    OpsJoinSemiAnti.semiJoin
                         MemoryBudget.Unlimited
                         isAnti
                         diffLeftSchema
@@ -110,7 +112,7 @@ let ``結合: セミ / アンチ結合のインデックス版は入れ子ルー
         ok (
             Op.toArray (
                 ok (
-                    OpsJoinSemi.semiJoinIndexed
+                    OpsJoinSemiAnti.semiJoinIndexed
                         isAnti
                         diffLeftSchema
                         (Op.ofArray leftRows)

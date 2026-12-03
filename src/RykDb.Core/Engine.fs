@@ -291,7 +291,7 @@ module internal Engine =
             let! op =
                 match preFilter with
                 | None -> ret op
-                | Some p -> Ops.filter (Schema.ofTable schemaName None table) p op
+                | Some p -> OpsFilter.filter (Schema.ofTable schemaName None table) p op
 
             if fetchMask |> Array.exists id then
                 return! ExecContext.fetchMissing ctx schemaName fetchMask op
@@ -358,7 +358,7 @@ module internal Engine =
 
                         match Analyzer.joinKeyPairsComparable leftSchema rightSchema on with
                         | Some keys ->
-                            OpsJoinSemi.semiJoinHash
+                            OpsJoinSemiAnti.semiJoinHash
                                 ctx.Budget
                                 isAnti
                                 leftSchema
@@ -369,7 +369,7 @@ module internal Engine =
                                 keys.RightIndices
                                 on
                                 keys.Residual
-                        | None -> OpsJoinSemi.semiJoin ctx.Budget isAnti leftSchema left rightSchema rightOp on)
+                        | None -> OpsJoinSemiAnti.semiJoin ctx.Budget isAnti leftSchema left rightSchema rightOp on)
             (ret scan)
 
     /// `WHERE` から絞り込みに使う連言を取り出し、残りの `WHERE` と対にする。

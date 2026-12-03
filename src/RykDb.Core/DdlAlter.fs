@@ -215,7 +215,7 @@ module internal DdlAlter =
     /// ADD COLUMN の制約を検証する。
     let private validateAddedColumn (schema: TableSchema) (col: ColumnDefinition) =
         result {
-            do! DdlShared.validateColumnDefault col
+            do! DdlDefault.validateColumnDefault col
 
             do!
                 if (TableSchema.indexOf schema col.Name).IsSome then
@@ -497,7 +497,7 @@ module internal DdlAlter =
                         }
                 }
 
-            do! DdlShared.validateColumnDefault next
+            do! DdlDefault.validateColumnDefault next
             return! saveColumnDefinition state (mapColumnDefinition name (fun _ -> next) defn)
         }
 
@@ -529,7 +529,7 @@ module internal DdlAlter =
                     Constraint = { col.Constraint with NotNull = true }
                 }
 
-            do! DdlShared.validateDefaultValue next
+            do! DdlDefault.validateDefaultValue next
 
             do!
                 if col.Constraint.NotNull then

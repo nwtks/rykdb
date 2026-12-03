@@ -130,7 +130,7 @@ module internal DdlIndex =
             TableName = ci.Table
             Columns = ci.Columns
             Unique = ci.Unique
-            StorageName = Some(DdlShared.uniqueStorage (Keyspace.index ci.Name) state.Catalog)
+            StorageName = Some(DdlStorageName.uniqueStorage (Keyspace.index ci.Name) state.Catalog)
         }
 
     /// CREATE INDEX 本体（排他は呼び出し側で取る）。
