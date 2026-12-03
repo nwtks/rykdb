@@ -664,8 +664,9 @@ module internal OpsJoinHash =
                 )
 
 
-    /// INNER JOIN（ハッシュ結合）。右側をハッシュ表にする。
-    let innerJoinHash
+    /// ハッシュ結合の共通本体。`isLeft` だけが INNER / LEFT の差。
+    let private hashJoinWith
+        (isLeft: bool)
         (budget: MemoryBudget)
         (leftSchema: Schema)
         (left: Op)
@@ -685,7 +686,7 @@ module internal OpsJoinHash =
                     >>= fun table ->
                         ret (
                             joinProbe
-                                false
+                                isLeft
                                 leftSchema
                                 left
                                 leftKeys
@@ -700,7 +701,7 @@ module internal OpsJoinHash =
                     Spill.reopen budget.Scope spool
                     >>= fun rightRows ->
                         hashJoinPartitioned
-                            false
+                            isLeft
                             budget
                             leftSchema
                             left
@@ -709,6 +710,19 @@ module internal OpsJoinHash =
                             rightRows
                             rightKeys
                             residual
+
+    /// INNER JOIN（ハッシュ結合）。右側をハッシュ表にする。
+    let innerJoinHash
+        (budget: MemoryBudget)
+        (leftSchema: Schema)
+        (left: Op)
+        (leftKeys: int array)
+        (rightSchema: Schema)
+        (right: Op)
+        (rightKeys: int array)
+        (residual: Expr option)
+        =
+        hashJoinWith false budget leftSchema left leftKeys rightSchema right rightKeys residual
 
     /// INNER JOIN（ハッシュ結合）。左側をハッシュ表にし、右を 1回だけ流す。
     /// 左が小さい場合のメモリ使用量を右のサイズから切り離す。
@@ -749,37 +763,4 @@ module internal OpsJoinHash =
         (rightKeys: int array)
         (residual: Expr option)
         =
-        match OpsJoinShared.checkResidual leftSchema rightSchema residual with
-        | Error e -> err e
-        | Ok() ->
-            Spill.spool budget right
-            >>= function
-                | Spill.RowSpool.Memory rightRows ->
-                    buildHashTable rightRows rightKeys
-                    >>= fun table ->
-                        ret (
-                            joinProbe
-                                true
-                                leftSchema
-                                left
-                                leftKeys
-                                rightSchema
-                                residual
-                                (fun row -> encodeKey row leftKeys)
-                                (lookupHash table)
-                        )
-                | spool ->
-                    Spill.forgetSpool budget.Scope spool
-
-                    Spill.reopen budget.Scope spool
-                    >>= fun rightRows ->
-                        hashJoinPartitioned
-                            true
-                            budget
-                            leftSchema
-                            left
-                            leftKeys
-                            rightSchema
-                            rightRows
-                            rightKeys
-                            residual
+        hashJoinWith true budget leftSchema left leftKeys rightSchema right rightKeys residual

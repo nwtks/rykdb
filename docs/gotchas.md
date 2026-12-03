@@ -355,7 +355,7 @@ DPが前提にしたコストと実際の実行アルゴリズムが食い違う
 NULL拡張の前後で一致判定が変わる。
 動かせるのは、ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだけである。
 
-- `PlanBuilder.hoistAcrossLeft`は、先頭INNER区間を種にして参照が閉じたものだけを
+- `PlanBuilderJoinStep.hoistAcrossLeft`は、先頭INNER区間を種にして参照が閉じたものだけを
   繰り上げ、残りは元の順に並べ直す。
 - 直積になるINNER（先頭区間を1つも参照しないON）も繰り上げない。
 - 回帰: `SqlReference: LEFT JOIN を跨ぐ INNER は LEFT より前に繰り上げる` /
@@ -849,7 +849,7 @@ CPSの継続`k`を別の関数へ渡し、その関数の内側で`k`を呼ぶ�
 1段ごとにスタックフレームが残る。
 深いサブクエリの実行がWindowsの1MiBスタックで落ちた原因はこれで、
 値だけを返すヘルパーにして呼び出し側の継続から`k`を末尾呼び出しすると解消する
-（`Plan.runScalarSubqueryFirstRow` / `runExistsSubqueryFirstRow`）。
+（`PlanCorrelated.runScalarSubqueryFirstRow` / `runExistsSubqueryFirstRow`）。
 回帰: `SqlReference: 深いサブクエリの入れ子も実行できる`。
 
 ### 9.6 buildとtest

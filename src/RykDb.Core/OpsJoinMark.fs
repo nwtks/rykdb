@@ -377,6 +377,63 @@ module internal OpsJoinMark =
                         markBlockLoad budget spool whereResolve whereOn keyResolve keyOn nullResolve nullKey acc nxt
                     ))
 
+    /// マーク結合で使う 3 つの評価器をまとめて準備する。
+    let private markResolves (joined: Schema) (whereOn: Expr) (keyOn: Expr option) (nullKey: Expr option) =
+        let whereResolve = Eval.prepare joined [ whereOn ]
+        let keyResolve = keyOn |> Option.map (fun p -> Eval.prepare joined [ p ])
+        let nullResolve = nullKey |> Option.map (fun p -> Eval.prepare joined [ p ])
+        whereResolve, keyResolve, nullResolve
+
+    /// メモリに収まった右で入れ子ループを回す。
+    let private markNestedMemory
+        (whereResolve: Prepared)
+        (whereOn: Expr)
+        (keyResolve: Prepared option)
+        (keyOn: Expr option)
+        (nullResolve: Prepared option)
+        (nullKey: Expr option)
+        (rightRows: SqlValue array array)
+        (left: Op)
+        =
+        let probe =
+            {
+                WhereResolve = whereResolve
+                WhereOn = whereOn
+                KeyResolve = keyResolve
+                KeyOn = keyOn
+                NullResolve = nullResolve
+                NullKey = nullKey
+                RightRows = rightRows
+            }
+
+        ret (markJoinRows probe left)
+
+    /// 退避した右をブロック読み込みする。
+    let private markNestedSpilled
+        (budget: MemoryBudget)
+        (spool: Spill.RowSpool)
+        (whereResolve: Prepared)
+        (whereOn: Expr)
+        (keyResolve: Prepared option)
+        (keyOn: Expr option)
+        (nullResolve: Prepared option)
+        (nullKey: Expr option)
+        (left: Op)
+        =
+        ret (
+            markBlockLoad
+                budget
+                spool
+                whereResolve
+                whereOn
+                keyResolve
+                keyOn
+                nullResolve
+                nullKey
+                (ResizeArray<SqlValue array>())
+                left
+        )
+
     /// マーク結合（入れ子ループ。右が退避したらブロック単位で流す）。
     let markJoin
         (budget: MemoryBudget)
@@ -394,39 +451,15 @@ module internal OpsJoinMark =
         | Error e -> err e
         | Ok() ->
             let joined = Schema.concat leftSchema rightSchema
-            let whereResolve = Eval.prepare joined [ whereOn ]
-            let keyResolve = keyOn |> Option.map (fun p -> Eval.prepare joined [ p ])
-            let nullResolve = nullKey |> Option.map (fun p -> Eval.prepare joined [ p ])
+
+            let whereResolve, keyResolve, nullResolve =
+                markResolves joined whereOn keyOn nullKey
 
             Spill.spool budget right
             >>= function
                 | Spill.RowSpool.Memory rightRows ->
-                    let probe =
-                        {
-                            WhereResolve = whereResolve
-                            WhereOn = whereOn
-                            KeyResolve = keyResolve
-                            KeyOn = keyOn
-                            NullResolve = nullResolve
-                            NullKey = nullKey
-                            RightRows = rightRows
-                        }
-
-                    ret (markJoinRows probe left)
-                | spool ->
-                    ret (
-                        markBlockLoad
-                            budget
-                            spool
-                            whereResolve
-                            whereOn
-                            keyResolve
-                            keyOn
-                            nullResolve
-                            nullKey
-                            (ResizeArray<SqlValue array>())
-                            left
-                    )
+                    markNestedMemory whereResolve whereOn keyResolve keyOn nullResolve nullKey rightRows left
+                | spool -> markNestedSpilled budget spool whereResolve whereOn keyResolve keyOn nullResolve nullKey left
 
     /// ハッシュ版の候補 1 行を、マーカーの観点で分類する。
     /// `keyOn` / `nullKey` が `Literal` のときは「条件なし」を表す（`markJoinHash` の呼び出し規約）。
@@ -579,6 +612,55 @@ module internal OpsJoinMark =
                             ))
             cur
 
+    /// メモリに収まった右からハッシュ表を組み、マーク走査を返す。
+    let private markHashMemory
+        (leftSchema: Schema)
+        (rightSchema: Schema)
+        (left: Op)
+        (leftKeys: int array)
+        (rightRows: SqlValue array array)
+        (rightKeys: int array)
+        (residual: Expr option)
+        (keyOn: Expr option)
+        (nullKey: Expr option)
+        =
+        OpsJoinSemiAnti.semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows rightKeys
+        |> Result.map (fun table ->
+            let resolve =
+                Eval.prepare (Schema.concat leftSchema rightSchema) (OpsJoinShared.residualExprs residual)
+
+            markHashRows leftKeys table resolve residual keyOn nullKey left)
+
+    /// 退避した右をブロック読み込みするマーク走査を返す。
+    let private markHashSpilled
+        (budget: MemoryBudget)
+        (leftSchema: Schema)
+        (rightSchema: Schema)
+        (left: Op)
+        (spool: Spill.RowSpool)
+        (whereOn: Expr)
+        (keyOn: Expr option)
+        (nullKey: Expr option)
+        =
+        let joined = Schema.concat leftSchema rightSchema
+        let whereResolve = Eval.prepare joined [ whereOn ]
+        let keyResolve = keyOn |> Option.map (fun p -> Eval.prepare joined [ p ])
+        let nullResolve = nullKey |> Option.map (fun p -> Eval.prepare joined [ p ])
+
+        ret (
+            markBlockLoad
+                budget
+                spool
+                whereResolve
+                whereOn
+                keyResolve
+                keyOn
+                nullResolve
+                nullKey
+                (ResizeArray<SqlValue array>())
+                left
+        )
+
     /// マーク結合（ハッシュ。右を build し、相関キーで引く）。
     /// `whereOn` は分割前の内側 WHERE で、右が退避したときの入れ子ループに使う。
     let markJoinHash
@@ -602,31 +684,8 @@ module internal OpsJoinMark =
             Spill.spool budget right
             >>= function
                 | Spill.RowSpool.Memory rightRows ->
-                    OpsJoinSemiAnti.semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows rightKeys
-                    |> Result.map (fun table ->
-                        let resolve =
-                            Eval.prepare (Schema.concat leftSchema rightSchema) (OpsJoinShared.residualExprs residual)
-
-                        markHashRows leftKeys table resolve residual keyOn nullKey left)
-                | spool ->
-                    let joined = Schema.concat leftSchema rightSchema
-                    let whereResolve = Eval.prepare joined [ whereOn ]
-                    let keyResolve = keyOn |> Option.map (fun p -> Eval.prepare joined [ p ])
-                    let nullResolve = nullKey |> Option.map (fun p -> Eval.prepare joined [ p ])
-
-                    ret (
-                        markBlockLoad
-                            budget
-                            spool
-                            whereResolve
-                            whereOn
-                            keyResolve
-                            keyOn
-                            nullResolve
-                            nullKey
-                            (ResizeArray<SqlValue array>())
-                            left
-                    )
+                    markHashMemory leftSchema rightSchema left leftKeys rightRows rightKeys residual keyOn nullKey
+                | spool -> markHashSpilled budget leftSchema rightSchema left spool whereOn keyOn nullKey
 
     /// 内側の行のうち、`whereOn` を通るものがあるかを調べる。
     /// `IN` のマーカーが `NULL` になるか（内側に NULL があるか・集合が空か）の判定に使う。
@@ -708,6 +767,56 @@ module internal OpsJoinMark =
                     ))
             cur
 
+    /// キー引き版のメモリ側: ハッシュ表と NULL 行を作って走査を返す。
+    let private markKeyedMemory
+        (leftSchema: Schema)
+        (rightSchema: Schema)
+        (left: Op)
+        (leftKeys: int array)
+        (rightRows: SqlValue array array)
+        (rightKeys: int array)
+        (whereOn: Expr)
+        =
+        let joined = Schema.concat leftSchema rightSchema
+
+        OpsJoinSemiAnti.semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows rightKeys
+        |> Result.map (fun table ->
+            let nullRows =
+                rightRows |> Array.filter (fun rrow -> OpsJoinShared.hasNullKey rrow rightKeys)
+
+            let resolve = Eval.prepare joined [ whereOn ]
+            markKeyedRows leftKeys table nullRows rightRows resolve whereOn left)
+
+    /// キー引き版の退避側: ブロック読み込みへ落とす。
+    let private markKeyedSpilled
+        (budget: MemoryBudget)
+        (leftSchema: Schema)
+        (rightSchema: Schema)
+        (left: Op)
+        (spool: Spill.RowSpool)
+        (whereOn: Expr)
+        (keyOn: Expr)
+        (nullKey: Expr)
+        =
+        let joined = Schema.concat leftSchema rightSchema
+        let whereResolve = Eval.prepare joined [ whereOn ]
+        let keyResolve = Eval.prepare joined [ keyOn ]
+        let nullResolve = Eval.prepare joined [ nullKey ]
+
+        ret (
+            markBlockLoad
+                budget
+                spool
+                whereResolve
+                whereOn
+                (Some keyResolve)
+                (Some keyOn)
+                (Some nullResolve)
+                (Some nullKey)
+                (ResizeArray<SqlValue array>())
+                left
+        )
+
     /// マーク結合（`IN` のキーでハッシュ。相関に等値キーが無いときの経路）。
     /// 左右のキー列の型が同じときだけ選ばれる（符号化の等値が SQL の等値と一致するため）。
     /// 右が作業メモリを超えたら、`markJoin` と同じブロック単位の入れ子ループへ落とす。
@@ -726,33 +835,8 @@ module internal OpsJoinMark =
         match OpsJoinShared.checkExprs leftSchema rightSchema [ whereOn; keyOn; nullKey ] with
         | Error e -> err e
         | Ok() ->
-            let joined = Schema.concat leftSchema rightSchema
-
             Spill.spool budget right
             >>= function
                 | Spill.RowSpool.Memory rightRows ->
-                    OpsJoinSemiAnti.semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows rightKeys
-                    |> Result.map (fun table ->
-                        let nullRows =
-                            rightRows |> Array.filter (fun rrow -> OpsJoinShared.hasNullKey rrow rightKeys)
-
-                        let resolve = Eval.prepare joined [ whereOn ]
-                        markKeyedRows leftKeys table nullRows rightRows resolve whereOn left)
-                | spool ->
-                    let whereResolve = Eval.prepare joined [ whereOn ]
-                    let keyResolve = Eval.prepare joined [ keyOn ]
-                    let nullResolve = Eval.prepare joined [ nullKey ]
-
-                    ret (
-                        markBlockLoad
-                            budget
-                            spool
-                            whereResolve
-                            whereOn
-                            (Some keyResolve)
-                            (Some keyOn)
-                            (Some nullResolve)
-                            (Some nullKey)
-                            (ResizeArray<SqlValue array>())
-                            left
-                    )
+                    markKeyedMemory leftSchema rightSchema left leftKeys rightRows rightKeys whereOn
+                | spool -> markKeyedSpilled budget leftSchema rightSchema left spool whereOn keyOn nullKey

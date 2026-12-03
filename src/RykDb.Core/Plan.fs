@@ -1,565 +1,11 @@
 // ===========================================================================
-// Plan — SELECT のサブクエリ解決・派生テーブル・実行の入口（`runSelect`）。
+// Plan — SELECTの計画（派生テーブル・CPS 相互再帰）と実行の入口（`runSelect`）。
 // ===========================================================================
 
 namespace RykDb.Core
 
 module internal Plan =
-    /// 相関サブクエリの外側スコープ。
-    /// 先頭が直近の外側（式を含むクエリの入力）で、後ろへ行くほど外側。
-    type private OuterScope =
-        {
-            Schema: Schema
-            /// 実行時に行が確定していないスコープ（計画中のクエリ自身）は None。
-            Row: SqlValue array option
-            /// 外側クエリが行ごとに DB を変更し得るか（DML の式は false）。
-            /// false の間は EXISTS の ValueSet 書き換えと結果メモ化を行わない
-            /// （同じ外側行でも、先行する行の更新でサブクエリの結果が変わり得る）。
-            Stable: bool
-        }
-
-    /// 修飾子が内側スコープのテーブルを指しているか。
-    /// 内側に同名のテーブルがあるなら、列が無くても外側へはフォールバックしない（SQL のスコープ規則）。
-    let private shadowedByInner (inner: Schema) (r: ColumnRef) =
-        match r.Qualifier with
-        | None -> false
-        | Some q -> inner.Tables |> List.exists (Catalog.eqName q)
-
-    /// 内側で解決できず、外側スコープに一致する列参照の位置（0 = 直近）を返す。
-    /// 外側スコープを先頭から走査して一致位置を返す。
-    [<TailCall>]
-    let rec private outerScopeIndexGo (r: ColumnRef) (i: int) =
-        function
-        | [] -> None
-        | s :: rest ->
-            match Schema.resolve r s.Schema with
-            | Ok _ -> Some i
-            | Error _ -> outerScopeIndexGo r (i + 1) rest
-
-    /// 外側スコープの列参照を解決する。
-    let private outerScopeIndex (inner: Schema) (scopes: OuterScope list) (r: ColumnRef) =
-        if Schema.resolve r inner |> Result.isOk || shadowedByInner inner r then
-            None
-        else
-            outerScopeIndexGo r 0 scopes
-
-    /// 論理木が直接参照する式を列挙する。
-    /// 派生テーブル・集合演算の枝は別スコープなので含めない。
-    let private childrenOf =
-        function
-        | Logical.Filter(e, child) -> [ e ], [ child ]
-        | Logical.Project(items, child) -> items |> List.map _.Expression, [ child ]
-        | Logical.Join(_, _, on, left, right) -> [ on ], [ left; right ]
-        | Logical.SemiJoin(on, left, right)
-        | Logical.AntiJoin(on, left, right) -> [ on ], [ left; right ]
-        | Logical.MarkJoin(_, whereOn, keyOn, nullKey, left, right) ->
-            whereOn :: (Option.toList keyOn @ Option.toList nullKey), [ left; right ]
-        | Logical.Aggregate(groupBy, aggs, child) -> groupBy @ (aggs |> List.map (fun (_, _, _, e) -> e)), [ child ]
-        | Logical.Having(h, aggs, groupBy, child) ->
-            h :: (aggs |> List.map (fun (_, _, _, e) -> e)) @ groupBy, [ child ]
-        | Logical.Distinct child -> [], [ child ]
-        | Logical.Sort(keys, child) -> keys |> List.map _.Expression, [ child ]
-        | Logical.Limit(_, _, child) -> [], [ child ]
-        | Logical.Scan _
-        | Logical.Values _
-        | Logical.Derived _
-        | Logical.SetOp _ -> [], []
-
-    /// 論理木が相関している外側スコープの位置（0 = 直近の外側）を集める。
-    /// 入れ子の相関サブクエリは、その `Depths` のうち深さ 2 以上
-    /// （このクエリより外側への依存）だけを引き継ぐ。
-    /// 集合演算の枝は入力スキーマが枝ごとに違うので、
-    /// 作業リストに「その木を評価する入力スキーマ」を一緒に積む。
-    /// 式の中の外側参照位置を累積する畳み込み関数を作る。
-    let private outerRefsAddExpr (scopes: OuterScope list) (scopeSchema: Schema) =
-        Expr.fold (fun acc ->
-            function
-            | Expr.Column c ->
-                match outerScopeIndex scopeSchema scopes c with
-                | Some i -> i :: acc
-                | None -> acc
-            | Expr.Name n ->
-                match outerScopeIndex scopeSchema scopes { Qualifier = None; Name = n } with
-                | Some i -> i :: acc
-                | None -> acc
-            | Expr.CorrelatedSubquery c ->
-                c.Depths
-                |> List.filter (fun d -> d >= 2)
-                |> List.fold (fun acc d -> d - 2 :: acc) acc
-            | _ -> acc)
-
-    /// 論理木を作業リストで辿って外側参照位置を集める。
-    [<TailCall>]
-    let rec private outerRefsCollect (addExpr: Schema -> 'a -> Expr -> 'a) (acc: 'a) (work: (Schema * Logical) list) =
-        match work with
-        | [] -> acc
-        | (scopeSchema, t) :: rest ->
-            match t with
-            | Logical.SetOp(_, plans) ->
-                let branches = plans |> List.map (fun p -> p.Input, p.Tree)
-                outerRefsCollect addExpr acc (branches @ rest)
-            | _ ->
-                let exprs, kids = childrenOf t
-                let children = kids |> List.map (fun k -> scopeSchema, k)
-                outerRefsCollect addExpr (List.fold (addExpr scopeSchema) acc exprs) (children @ rest)
-
-    /// 相関サブクエリが参照する外側の列を集める。
-    let private outerRefs (inner: Schema) (scopes: OuterScope list) (tree: Logical) =
-        outerRefsCollect (outerRefsAddExpr scopes) [] [ (inner, tree) ] |> List.distinct
-
-    /// 外側参照を外側行の値へ置き換える（内側スコープが優先）。
-    /// 解決できない参照はそのまま残し、評価時の `NameError` に委ねる。
-    /// 外側スコープを走査して列参照を行の値へ置き換える。
-    [<TailCall>]
-    let rec private substituteOuterGo (r: ColumnRef) (scopes: OuterScope list) =
-        function
-        | [] -> None
-        | s :: rest ->
-            match Schema.resolve r s.Schema with
-            | Ok i ->
-                match s.Row with
-                | Some row when i >= 0 && i < row.Length ->
-                    match row.[i] with
-                    | SqlValue.Unloaded -> None
-                    | v -> Some(Expr.Value v)
-                | _ -> None
-            | Error _ -> substituteOuterGo r scopes rest
-
-    /// 内側で解決できない列参照を外側行の値へ置き換える。
-    let private substituteOuterRef (inner: Schema) (scopes: OuterScope list) (r: ColumnRef) =
-        if Schema.resolve r inner |> Result.isOk || shadowedByInner inner r then
-            None
-        else
-            substituteOuterGo r scopes scopes
-
-    /// 外側の列参照を値に置き換える。
-    let private substituteOuter (inner: Schema) (scopes: OuterScope list) =
-        Expr.rewrite (fun x ->
-            match x with
-            | Expr.Column c -> defaultArg (substituteOuterRef inner scopes c) x
-            | Expr.Name n -> defaultArg (substituteOuterRef inner scopes { Qualifier = None; Name = n }) x
-            | _ -> x)
-
-    /// 集合演算の枝を置換するときの作業フレーム。
-    /// 枝は必ずコア（`SetOperations` を持たない）だが、
-    /// 入れ子の相関も扱えるよう明示スタックで辿る。
-    type private SubstituteFrame =
-        {
-            /// 枝以外を置換済みの文（`SetOperations` は空）。
-            Base: SelectStatement
-            /// 処理中の枝（`Kind` を保つため元のレコードを保持する）。
-            Current: SetOperation
-            /// まだ処理していない枝。
-            Rest: SetOperation list
-            /// `Rest` の各枝に対応する入力スキーマ（足りなければ `Fallback`）。
-            RestSchemas: Schema list
-            /// 枝のスキーマが分からないときの保守的な入力（その枝の入力）。
-            Fallback: Schema
-            /// 置換済みの枝（逆順）。
-            Done: SetOperation list
-        }
-
-    /// 置換の作業状態。
-    /// `Visit` は文とその入力スキーマ、および後続の枝（`UNION ALL`）の入力スキーマ。
-    type private SubstituteStep =
-        | Visit of SelectStatement * Schema * Schema list
-        | Completed of SelectStatement
-
-    /// 省略可能な式へ置換を適用する。
-    let private substituteOpt (sub: 'a -> Result<'b, 'c>) =
-        function
-        | None -> ret None
-        | Some e -> sub e |> Result.map Some
-
-    /// SELECT 文の各フィールドへ置換を適用する（集合演算の枝は外す）。
-    let private substituteStatementFields
-        (sub: Expr -> Result<Expr, DbError>)
-        (subOpt: Expr option -> Result<Expr option, DbError>)
-        (s: SelectStatement)
-        =
-        result {
-            let! items =
-                s.Items
-                |> List.map (fun i -> sub i.Expression |> Result.map (fun e -> { i with Expression = e }))
-                |> all
-
-            let! joins =
-                s.Joins
-                |> List.map (fun j -> sub j.On |> Result.map (fun e -> { j with On = e }))
-                |> all
-
-            let! whereE = subOpt s.Where
-            let! groupBy = s.GroupBy |> List.map sub |> all
-            let! having = subOpt s.Having
-
-            let! orderBy =
-                s.OrderBy
-                |> List.map (fun k -> sub k.Expression |> Result.map (fun e -> { k with Expression = e }))
-                |> all
-
-            let! limit = subOpt s.Limit
-            let! offset = subOpt s.Offset
-
-            return
-                { s with
-                    Items = items
-                    Joins = joins
-                    Where = whereE
-                    GroupBy = groupBy
-                    Having = having
-                    OrderBy = orderBy
-                    Limit = limit
-                    Offset = offset
-                    SetOperations = []
-                }
-        }
-
-    /// 集合演算の枝を明示スタックで降りて置換する。
-    [<TailCall>]
-    let rec private substituteStatementLoop
-        (substituteFields: Schema -> SelectStatement -> Result<SelectStatement, DbError>)
-        (frames: SubstituteFrame list)
-        =
-        function
-        | Visit(s, inner, branchSchemas) ->
-            match substituteFields inner s with
-            | Ok baseStmt ->
-                match s.SetOperations with
-                | [] -> substituteStatementLoop substituteFields frames (Completed baseStmt)
-                | first :: rest ->
-                    let firstSchema, restSchemas =
-                        match branchSchemas with
-                        | schema :: tail -> schema, tail
-                        | [] -> inner, []
-
-                    substituteStatementLoop
-                        substituteFields
-                        ({
-                            Base = baseStmt
-                            Current = first
-                            Rest = rest
-                            RestSchemas = restSchemas
-                            Fallback = inner
-                            Done = []
-                         }
-                         :: frames)
-                        (Visit(first.Statement, firstSchema, []))
-            | Error e -> err e
-        | Completed doneStmt ->
-            match frames with
-            | [] -> ret doneStmt
-            | frame :: outerFrames ->
-                let done' =
-                    { frame.Current with
-                        Statement = doneStmt
-                    }
-                    :: frame.Done
-
-                match frame.Rest with
-                | [] ->
-                    substituteStatementLoop
-                        substituteFields
-                        outerFrames
-                        (Completed
-                            { frame.Base with
-                                SetOperations = List.rev done'
-                            })
-                | next :: rest ->
-                    let nextSchema, restSchemas =
-                        match frame.RestSchemas with
-                        | schema :: tail -> schema, tail
-                        | [] -> frame.Fallback, []
-
-                    substituteStatementLoop
-                        substituteFields
-                        ({ frame with
-                            Current = next
-                            Rest = rest
-                            RestSchemas = restSchemas
-                            Done = done'
-                         }
-                         :: outerFrames)
-                        (Visit(next.Statement, nextSchema, []))
-
-    let private substituteFields (scopes: OuterScope list) (inner: Schema) (s: SelectStatement) =
-        let sub = substituteOuter inner scopes
-        substituteStatementFields sub (substituteOpt sub) s
-
-    /// 文の各式に外側参照の置換を適用する。
-    /// 入れ子のサブクエリ（`Subquery` / `Exists`）の内部には入らない
-    /// （そのスコープは実行時に別途解決する）。
-    /// 集合演算の枝は自前の入力スキーマを持つので、`branchSchemas`
-    /// （コア → `UNION ALL` の順）の枝ごとのスキーマで外側参照を判定する。
-    /// 枝 2 に外側と同じ名前の表があるだけで、枝 1 の外側参照を内側と誤判定しない。
-    /// 枝は明示スタックで降りて戻りながら組み直す（自己再帰は全経路で末尾）。
-    let private substituteStatement (branchSchemas: Schema list) (scopes: OuterScope list) (stmt: SelectStatement) =
-        let coreSchema, setOpSchemas =
-            match branchSchemas with
-            | schema :: rest -> schema, rest
-            | [] -> Schema.Empty, []
-
-        substituteStatementLoop (substituteFields scopes) [] (Visit(stmt, coreSchema, setOpSchemas))
-
-    /// 複合計画の枝（PlannedQuery）を左から順に集める。
-    /// 集合演算は優先順位で入れ子になるので、葉を平坦化する。
-    /// `Sort` / `Limit` は複合文全体に掛かるラッパなので剥がす。
-    [<TailCall>]
-    let rec private branchLeaves (acc: PlannedQuery list) =
-        function
-        | [] -> List.rev acc
-        | plan: PlannedQuery :: rest ->
-            match plan.Tree with
-            | Logical.SetOp(_, plans) -> branchLeaves acc (plans @ rest)
-            | Logical.Sort(_, child) -> branchLeaves acc ({ plan with Tree = child } :: rest)
-            | Logical.Limit(_, _, child) -> branchLeaves acc ({ plan with Tree = child } :: rest)
-            | _ -> branchLeaves (plan :: acc) rest
-
-    /// 相関サブクエリの枝ごとの入力スキーマ（コア → 集合演算の枝の順）。
-    /// 複合文の枝は入力スキーマが違う。全体を連結したスキーマで外側参照を判定すると、
-    /// 枝 2 に同名の表があるだけで枝 1 の外側参照を内側と誤判定する。
-    /// 枝の数が文と合わないときは全体の入力（保守的）で埋める。
-    let private branchSchemasOf (plan: PlannedQuery) (stmt: SelectStatement) =
-        let branches = branchLeaves [] [ plan ]
-
-        List.init (1 + stmt.SetOperations.Length) (fun i ->
-            List.tryItem i branches
-            |> Option.map (fun (p: PlannedQuery) -> p.Input)
-            |> Option.defaultValue plan.Input)
-
-    /// 現在のクエリの行を先頭に差し込んだスコープ列。
-    let private withCurrentRow (row: SqlValue array) =
-        function
-        | s :: rest -> { s with Row = Some row } :: rest
-        | [] -> []
-
-    /// 相関サブクエリの依存深さ（1 = 直近の外側行）。
-    let private depthsOf = List.map ((+) 1) >> List.sort
-
-    /// 相関サブクエリの結果キャッシュ。
-    /// 直近の外側行だけに依存するサブクエリで、同じ外側行が繰り返し現れる場合に再利用する。
-    type private CorrelatedResultCache() =
-        let table =
-            System.Collections.Generic.Dictionary<byte array, Result<SqlValue, DbError>> HashIdentity.Structural
-
-        member _.TryGet(key: byte array) =
-            match table.TryGetValue key with
-            | true, value -> Some value
-            | false, _ -> None
-
-        member _.Add(key: byte array, value: Result<SqlValue, DbError>) =
-            if table.Count < 1024 then
-                table.[key] <- value
-
-    /// 直近の外側行だけに依存する相関サブクエリの結果キャッシュを作る。
-    /// 深さ 2以上（外側の外側）に依存する場合は、外側行だけでは結果が決まらないので使わない。
-    /// DML の式は、先行する行の更新で結果が変わり得るのでメモ化しない。
-    let private correlatedCacheFor (ctx: ExecContext) (scopes: OuterScope list) (refs: int list) =
-        if
-            ctx.Decorrelate
-            && scopes |> List.forall (fun s -> s.Stable)
-            && not refs.IsEmpty
-            && List.forall ((=) 0) refs
-        then
-            Some(CorrelatedResultCache())
-        else
-            None
-
-    /// 外側行の全体をキーにして相関サブクエリの結果を再利用する。
-    let private memoizeCorrelated
-        (cache: CorrelatedResultCache option)
-        (run: SqlValue array -> Result<SqlValue, DbError>)
-        (row: SqlValue array)
-        =
-        match cache with
-        | None -> run row
-        | Some c ->
-            match KeyBuilder.ofValues row with
-            | Error _ -> run row
-            | Ok key ->
-                match c.TryGet key with
-                | Some value -> value
-                | None ->
-                    let value = run row
-                    c.Add(key, value)
-                    value
-
-    /// 式の列参照が内側スコープ・直近の外側スコープ・その他のどれを指すか。
-    type private RefSide =
-        | InnerSide
-        | OuterSide
-        | OtherSide
-
-    /// 列参照のスコープを判定する。
-    /// 内側に同名のテーブルがある場合は、列が無くても内側（SQL のスコープ規則）。
-    let private refSideOf (inner: Schema) (scopes: OuterScope list) (r: ColumnRef) =
-        if Schema.resolve r inner |> Result.isOk || shadowedByInner inner r then
-            InnerSide
-        else
-            match outerScopeIndex inner scopes r with
-            | Some 0 -> OuterSide
-            | _ -> OtherSide
-
-    /// 式が内側だけ / 直近の外側だけを参照するかを判定する。
-    /// 列参照が無い式、サブクエリを含む式、両方が混ざる式は対象外。
-    let private exprSideOf (inner: Schema) (scopes: OuterScope list) (e: Expr) =
-        if Expr.hasAnySubquery e then
-            None
-        else
-            let refs =
-                Expr.fold
-                    (fun acc x ->
-                        match x with
-                        | Expr.Column c -> c :: acc
-                        | Expr.Name n -> { Qualifier = None; Name = n } :: acc
-                        | _ -> acc)
-                    []
-                    e
-
-            match refs |> List.map (refSideOf inner scopes) with
-            | [] -> None
-            | sides when List.forall ((=) InnerSide) sides -> Some InnerSide
-            | sides when List.forall ((=) OuterSide) sides -> Some OuterSide
-            | _ -> None
-
-    /// 式に、内側にも直近の外側にも解決できない列参照が含まれるか。
-    /// EXISTS の投影を置き換えるときに、未知の列のエラーを隠さないために使う。
-    let private hasUnknownRef (inner: Schema) (scopes: OuterScope list) (e: Expr) =
-        Expr.fold
-            (fun found x ->
-                found
-                || match x with
-                   | Expr.Column c ->
-                       Schema.resolve c inner |> Result.isError && shadowedByInner inner c
-                       || refSideOf inner scopes c = OtherSide
-                   | Expr.Name n -> refSideOf inner scopes { Qualifier = None; Name = n } = OtherSide
-                   | _ -> false)
-            false
-            e
-
-    /// 式に直近の外側スコープへの参照が含まれるか。
-    let private hasOuterRef (inner: Schema) (scopes: OuterScope list) (e: Expr) =
-        Expr.fold
-            (fun found x ->
-                found
-                || match x with
-                   | Expr.Column c -> refSideOf inner scopes c = OuterSide
-                   | Expr.Name n -> refSideOf inner scopes { Qualifier = None; Name = n } = OuterSide
-                   | _ -> false)
-            false
-            e
-
-    /// 直近の外側スコープの先頭テーブル（FROM の先頭）だけのスキーマ。
-    let private firstTableSchema (s: Schema) =
-        match s.Tables with
-        | [] -> None
-        | first :: _ ->
-            let columns =
-                s.Columns
-                |> Array.filter (fun c ->
-                    match c.Qualifier with
-                    | Some q -> SqlName.equal q first
-                    | None -> false)
-
-            Some
-                {
-                    Columns = columns
-                    Tables = [ first ]
-                }
-
-    /// 式が直近の外側スコープの先頭テーブルだけを参照するか。
-    /// FROM の先頭テーブルは ON / WHERE のどの位置でも利用できるので、
-    /// 後続 JOIN を参照する EXISTS を ON の先頭へ持ち上げてしまう事故を防ぐ。
-    let private exprUsesOnlyFirstTable (scopes: OuterScope list) (e: Expr) =
-        match scopes with
-        | [] -> false
-        | s :: _ ->
-            match firstTableSchema s.Schema with
-            | None -> false
-            | Some first ->
-                let refs =
-                    Expr.fold
-                        (fun acc x ->
-                            match x with
-                            | Expr.Column c -> c :: acc
-                            | Expr.Name n -> { Qualifier = None; Name = n } :: acc
-                            | _ -> acc)
-                        []
-                        e
-
-                not refs.IsEmpty
-                && refs |> List.forall (fun r -> Schema.resolve r first |> Result.isOk)
-
-    /// EXISTS の相関取り出しを試す形か（集合演算・集約・LIMIT 等を持たない）。
-    let private existsCorrelationSupported
-        (decorrelate: bool)
-        (inner: Schema)
-        (scopes: OuterScope list)
-        (sel: SelectStatement)
-        =
-        decorrelate
-        && (scopes |> List.forall (fun s -> s.Stable))
-        && sel.SetOperations.IsEmpty
-        && sel.GroupBy.IsEmpty
-        && sel.Having.IsNone
-        && sel.Limit.IsNone
-        && sel.Offset.IsNone
-        && sel.OrderBy.IsEmpty
-        && not (sel.Items |> List.exists (fun i -> Expr.isAggregate i.Expression))
-        && not (sel.Items |> List.exists (fun i -> hasUnknownRef inner scopes i.Expression))
-
-    /// 連言から「内側式 = 外側式」の候補を 1つだけ取り出す。
-    let private singleEqualityCorrelation (inner: Schema) (scopes: OuterScope list) (conjuncts: Expr list) =
-        let candidates =
-            conjuncts
-            |> List.indexed
-            |> List.choose (fun (i, c) ->
-                match c with
-                | Expr.Binary(BinaryOp.Eq, a, b) ->
-                    match exprSideOf inner scopes a, exprSideOf inner scopes b with
-                    | Some OuterSide, Some InnerSide -> Some(i, a, b)
-                    | Some InnerSide, Some OuterSide -> Some(i, b, a)
-                    | _ -> None
-                | _ -> None)
-
-        match candidates with
-        | [ i, outerExpr, innerExpr ] -> Some(i, outerExpr, innerExpr)
-        | _ -> None
-
-    /// EXISTS の相関等値から (外側式, 内側キー式, 残りの WHERE) を取り出す。
-    /// 対象は単一の `内側式 = 外側式` conjunct だけ。
-    /// 残りの conjunct や JOIN の ON に外側参照が残る場合は None（呼び出し側は現行の Apply にフォールバックする）。
-    let private tryExtractExistsCorrelation
-        (decorrelate: bool)
-        (inner: Schema)
-        (scopes: OuterScope list)
-        (sel: SelectStatement)
-        =
-        if not (existsCorrelationSupported decorrelate inner scopes sel) then
-            None
-        else
-            match sel.Where with
-            | None -> None
-            | Some w ->
-                let conjuncts = Predicate.splitConjuncts w
-
-                match singleEqualityCorrelation inner scopes conjuncts with
-                | None -> None
-                | Some(i, outerExpr, innerExpr) ->
-                    let remaining =
-                        conjuncts
-                        |> List.indexed
-                        |> List.choose (fun (j, c) -> if j = i then None else Some c)
-
-                    if not (exprUsesOnlyFirstTable scopes outerExpr) then
-                        None
-                    elif remaining |> List.exists (hasOuterRef inner scopes) then
-                        None
-                    elif sel.Joins |> List.exists (fun j -> hasOuterRef inner scopes j.On) then
-                        None
-                    else
-                        Some(outerExpr, innerExpr, Predicate.joinConjuncts remaining)
-
-    /// CPS のリスト走査。
+    /// CPSのリスト走査。
     /// 1件ずつ `f` に渡し、書き換え結果を積み直して最後に継続 `k` へ渡す。
     /// 継続呼び出しが末尾になるので、リスト長に依存せずスタックは積み上がらない。
     [<TailCall>]
@@ -573,7 +19,7 @@ module internal Plan =
         | [] -> k (List.rev acc)
         | x :: rest -> f x (fun x2 -> traverseC f rest (x2 :: acc) k)
 
-    /// CPS のリスト走査（要素の型が変わる版）。
+    /// CPSのリスト走査（要素の型が変わる版）。
     /// `traverseC` は入出力が同じ型のときだけ使える。
     /// 自己再帰は `f` へ渡すラムダの中にあるので、
     /// 監査上は非末尾として扱われる（`traverseC` と同じ）。
@@ -603,78 +49,9 @@ module internal Plan =
             Tables = [ alias ]
         }
 
-    /// 集合演算の枝から ORDER BY / LIMIT / OFFSET / 集合演算を除く。
-    let private clearSetOperations (s: SelectStatement) =
-        { s with
-            OrderBy = []
-            Limit = None
-            Offset = None
-            SetOperations = []
-        }
-
-    /// 集合演算の項。
-    /// `INTERSECT` は `UNION` / `EXCEPT` より強く結合するので、
-    /// 連続する `INTERSECT` を 1つの項としてまとめる。
-    type private SetTerm =
-        {
-            /// この項の直前の集合演算（先頭の項だけ None）。
-            Kind: SetOperationKind option
-            /// 項の先頭の SELECT。
-            Head: SelectStatement
-            /// 項に続く `INTERSECT` の SELECT（出現順）。
-            Intersects: SelectStatement list
-        }
-
-    /// 集合演算の枝を `INTERSECT` > `UNION` / `EXCEPT` の優先順位で項にまとめる。
-    /// 同じ優先順位の `UNION` / `EXCEPT` は左結合なので、出現順のまま項を並べる。
-    [<TailCall>]
-    let rec private groupSetTermsLoop (current: SetTerm) (done': SetTerm list) =
-        function
-        | [] ->
-            List.rev (
-                { current with
-                    Intersects = List.rev current.Intersects
-                }
-                :: done'
-            )
-        | op: SetOperation :: rest ->
-            match op.Kind with
-            | SetOperationKind.Intersect ->
-                groupSetTermsLoop
-                    { current with
-                        Intersects = op.Statement :: current.Intersects
-                    }
-                    done'
-                    rest
-            | kind ->
-                let closed =
-                    { current with
-                        Intersects = List.rev current.Intersects
-                    }
-
-                groupSetTermsLoop
-                    {
-                        Kind = Some kind
-                        Head = op.Statement
-                        Intersects = []
-                    }
-                    (closed :: done')
-                    rest
-
-    /// 集合演算の枝を項にまとめる（先頭の項は `Kind = None`）。
-    let private groupSetTerms (stmt: SelectStatement) =
-        groupSetTermsLoop
-            {
-                Kind = None
-                Head = stmt
-                Intersects = []
-            }
-            []
-            stmt.SetOperations
-
     /// 文の入力（FROM / JOIN）を実テーブルとして登録する。
     /// 派生テーブルはスキーマだけを連結する（カタログにも ctx.Schemas にも登録しない）。
-    /// 派生の引き当ては**参照名**（別名があれば別名）で行う。
+    /// 派生の引き当ては参照名（別名があれば別名）で行う。
     /// 実表名で引くと、実表に別名を付けても他の派生の別名と衝突して別の計画を使う。
     let private registerSources (ctx: ExecContext) (derived: Map<string, PlannedQuery>) =
         foldOk
@@ -700,206 +77,9 @@ module internal Plan =
     let private sourceNameKey (r: TableRef) =
         (defaultArg r.Alias r.Name).ToLowerInvariant()
 
-    /// サブクエリの列数が 1 でないときのエラー。
+    /// サブクエリの列数が1でないときのエラー。
     let private singleColumnSubqueryMessage (count: int) =
         sprintf "サブクエリは 1列だけを返す必要があります（%d 列）" count |> DbError.typeError
-
-    /// スカラー相関サブクエリの実行関数。
-    let private runScalarCorrelatedSubquery
-        (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
-        (ctx: ExecContext)
-        (scopes: OuterScope list)
-        (sel: SelectStatement)
-        (plan: PlannedQuery)
-        (row: SqlValue array)
-        =
-        let withRow = withCurrentRow row scopes
-
-        substituteStatement (branchSchemasOf plan sel) withRow sel
-        >>= runner withRow ctx
-        >>= fun (_, op) ->
-            match Op.next op with
-            | OpStep.OpError er -> err er
-            | OpStep.OpDone -> ret SqlValue.Null
-            | OpStep.OpRow(r, rest) ->
-                match Op.next rest with
-                | OpStep.OpError er -> err er
-                | OpStep.OpDone -> ret r.[0]
-                | OpStep.OpRow _ -> "スカラーサブクエリが 2行以上を返しました" |> DbError.constraintViolation |> err
-
-    /// EXISTS 相関サブクエリの実行関数。
-    let private runExistsCorrelatedSubquery
-        (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
-        (ctx: ExecContext)
-        (scopes: OuterScope list)
-        (sel: SelectStatement)
-        (plan: PlannedQuery)
-        (row: SqlValue array)
-        =
-        let withRow = withCurrentRow row scopes
-
-        substituteStatement (branchSchemasOf plan sel) withRow sel
-        >>= runner withRow ctx
-        >>= fun (_, op) ->
-            match Op.next op with
-            | OpStep.OpError er -> err er
-            | OpStep.OpDone -> ret (SqlValue.ofBool false)
-            | OpStep.OpRow _ -> ret (SqlValue.ofBool true)
-
-    /// IN 相関サブクエリの実行関数。
-    let private runInCorrelatedSubquery
-        (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
-        (ctx: ExecContext)
-        (scopes: OuterScope list)
-        (sel: SelectStatement)
-        (plan: PlannedQuery)
-        (resolve: Expr -> SqlValue array -> Result<SqlValue, DbError>)
-        (left: Expr)
-        (negated: bool)
-        (row: SqlValue array)
-        =
-        let withRow = withCurrentRow row scopes
-
-        substituteStatement (branchSchemasOf plan sel) withRow sel
-        >>= runner withRow ctx
-        >>= fun (_, op) ->
-            ValueSet.build ctx.Budget op
-            >>= fun set ->
-                let membership =
-                    {
-                        Id = System.Guid.NewGuid().ToString "N"
-                        Contains = set.Contains
-                        Release = fun () -> (set :> System.IDisposable).Dispose()
-                    }
-
-                let result = resolve (Expr.InSet(left, membership, negated)) row
-                membership.Release()
-                result
-
-    /// 集合演算の枝を 1つの計画へまとめる。
-    /// 列数は全枝で一致させる（列名・値の型は先頭の枝に従う）。
-    let private combineSetOp (kind: SetOperationKind) (ctx: ExecContext) =
-        function
-        | [] -> DbError.internalError "集合演算の枝が計画されていません" |> err
-        | first :: _ as plans ->
-            let expected = first.Header.Columns.Length
-
-            let mismatch =
-                plans
-                |> List.indexed
-                |> List.tryFind (fun (_, plan) -> plan.Header.Columns.Length <> expected)
-
-            match mismatch with
-            | Some(index, plan) ->
-                sprintf "%s の列数が一致しません（1番目: %d列、%d番目: %d列）" kind.Name expected (index + 1) plan.Header.Columns.Length
-                |> DbError.create ErrorKind.SyntaxError
-                |> err
-            | None ->
-                ret
-                    {
-                        Output = first.Output
-                        Header = first.Header
-                        Input = plans |> List.map _.Input |> Schema.concatAll
-                        Context = ctx
-                        Tree = Logical.SetOp(kind, plans)
-                    }
-
-    /// 集合演算の枝を 1つ追加する。
-    /// 直前のノードが同じ種類なら枝を連結して木を浅くする
-    /// （`(A UNION ALL B) UNION ALL C` は `A UNION ALL B UNION ALL C` と同じ）。
-    let private appendSetBranch (kind: SetOperationKind) (ctx: ExecContext) (acc: PlannedQuery) (plan: PlannedQuery) =
-        match acc.Tree with
-        | Logical.SetOp(prev, plans) when prev = kind -> combineSetOp kind ctx (plans @ [ plan ])
-        | _ -> combineSetOp kind ctx [ acc; plan ]
-
-    /// スカラーサブクエリの非相関実行に使う先頭行。
-    /// 0 行は `None`、2 行以上は `ConstraintViolation`。
-    /// <remarks>
-    /// 継続を受け取らず値だけ返す。
-    /// `k` をこの関数の内側で呼ぶと、共有ジェネリックで引数個数の違う tail call が portable tailcall ヘルパー経由になり、
-    /// 入れ子 1 段ごとにスタックフレームが残る（Windows の 1MiB スタックで落ちる）。
-    /// 呼び出し側の継続から `k` を末尾呼び出しする。
-    /// </remarks>
-    let private runScalarSubqueryFirstRow (plan: PlannedQuery) =
-        OptimizerExec.exec plan.Context plan.Tree plan.Input
-        >>= fun op ->
-            match Op.next op with
-            | OpStep.OpError er -> err er
-            | OpStep.OpDone -> ret None
-            | OpStep.OpRow(row, rest) ->
-                match Op.next rest with
-                | OpStep.OpError er -> err er
-                | OpStep.OpDone -> ret (Some row.[0])
-                | OpStep.OpRow _ -> DbError.constraintViolation "スカラーサブクエリが 2行以上を返しました" |> err
-
-    /// EXISTS サブクエリの非相関実行。行が 1 つでもあれば TRUE。
-    /// <remarks>
-    /// スカラーの版と同じ理由で継続を受け取らず、呼び出し側が `k` を末尾呼び出しする。
-    /// </remarks>
-    let private runExistsSubqueryFirstRow (plan: PlannedQuery) =
-        OptimizerExec.exec plan.Context plan.Tree plan.Input
-        >>= fun op ->
-            match Op.next op with
-            | OpStep.OpError er -> err er
-            | OpStep.OpDone -> ret false
-            | OpStep.OpRow _ -> ret true
-
-    /// サブクエリの結果を `IN` の候補集合にする。
-    let private withMembership (id: string) (plan: PlannedQuery) =
-        OptimizerExec.exec plan.Context plan.Tree plan.Input
-        >>= fun op ->
-            ValueSet.build plan.Context.Budget op
-            >>= fun set ->
-                ret
-                    {
-                        Id = id
-                        Contains = set.Contains
-                        Release = fun () -> (set :> System.IDisposable).Dispose()
-                    }
-
-    /// 相関サブクエリのメタデータを登録し、`CorrelatedSubquery` 式を継続へ渡す。
-    let private registerCorrelatedPlan
-        (ctx: ExecContext)
-        (sel: SelectStatement)
-        (plan: PlannedQuery)
-        (kind: CorrelatedKind)
-        (left: Expr option)
-        (refs: int list)
-        (run: SqlValue array -> Result<SqlValue, DbError>)
-        (k: Expr -> Result<'r, DbError>)
-        =
-        let id = System.Guid.NewGuid().ToString "N"
-        let depths = depthsOf refs
-
-        ctx.CorrelatedPlans.[id] <-
-            box
-                {
-                    Statement = sel
-                    Plan = plan
-                    Kind = kind
-                    Left = left
-                    OuterRefs = refs
-                    Depths = depths
-                }
-
-        k (Expr.CorrelatedSubquery { Id = id; Run = run; Depths = depths })
-
-    /// EXISTS の相関サブクエリを登録する（結果は外側行ごとに `runExistsCorrelatedSubquery` が求める）。
-    let private registerExistsCorrelated
-        (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
-        (ctx: ExecContext)
-        (scopes: OuterScope list)
-        (sel: SelectStatement)
-        (plan: PlannedQuery)
-        (refs: int list)
-        (k: Expr -> Result<'r, DbError>)
-        =
-        let cache = correlatedCacheFor ctx scopes refs
-
-        let run row =
-            memoizeCorrelated cache (fun row -> runExistsCorrelatedSubquery runner ctx scopes sel plan row) row
-
-        registerCorrelatedPlan ctx sel plan CorrelatedKind.Exists None refs run k
 
     /// FROM / JOIN の派生テーブルを計画する（CPS、実行はしない）。
     /// AST の `Derived` は実テーブル参照（別名）へ書き換え、
@@ -980,7 +160,8 @@ module internal Plan =
                 ctx
                 sel
 
-    /// 外側スコープ付きで SELECT を計画する（CPS）。実行はしない。
+    /// 外側スコープ付きで SELECT を計画する（CPS）。
+    /// 実行はしない。
     /// 集合演算を含む複合文は `planCompoundCWith` へ、
     /// 通常の SELECT は `planSimpleCWith` へ振り分ける。
     and [<TailCall>] private planCoreCWith
@@ -1004,15 +185,16 @@ module internal Plan =
         (term: SetTerm)
         =
         match term.Intersects with
-        | [] -> planCoreCWith runner outer k ctx (clearSetOperations term.Head)
+        | [] -> planCoreCWith runner outer k ctx (PlanSetOp.clearSetOperations term.Head)
         | branches ->
             mapC
-                (fun (b: SelectStatement) contn -> planCoreCWith runner outer contn ctx (clearSetOperations b))
+                (fun (b: SelectStatement) contn ->
+                    planCoreCWith runner outer contn ctx (PlanSetOp.clearSetOperations b))
                 (term.Head :: branches)
                 []
-                (fun plans -> combineSetOp SetOperationKind.Intersect ctx plans >>= k)
+                (fun plans -> PlanSetOp.combineSetOp SetOperationKind.Intersect ctx plans >>= k)
 
-    /// 集合演算を含む複合 SELECT を計画する（CPS）。
+    /// 集合演算を含む複合SELECTを計画する（CPS）。
     /// 枝を `INTERSECT` > `UNION` / `EXCEPT` の優先順位で項にまとめ、
     /// 項ごとに計画してから左から順に `Logical.SetOp` で結合する。
     /// 列数は全枝で一致が必要（列名・値の型は先頭の SELECT に従う）。
@@ -1027,7 +209,7 @@ module internal Plan =
         =
         mapC
             (fun (term: SetTerm) contn -> planSetTerm runner outer (fun plan -> contn (term.Kind, plan)) ctx term)
-            (groupSetTerms stmt)
+            (PlanSetOp.groupSetTerms stmt)
             []
             (fun planned ->
                 match planned with
@@ -1036,13 +218,13 @@ module internal Plan =
                     foldOk
                         (fun acc (kind, plan) ->
                             match kind with
-                            | Some kind -> appendSetBranch kind ctx acc plan
+                            | Some kind -> PlanSetOp.appendSetBranch kind ctx acc plan
                             | None -> ret acc)
                         first
                         rest
                     >>= fun combined -> finishCompound runner outer k ctx stmt combined)
 
-    /// 複合 SELECT の `ORDER BY` / `LIMIT` / `OFFSET` を解決し、結合済みの計画へ適用する。
+    /// 複合SELECTの `ORDER BY` / `LIMIT` / `OFFSET` を解決し、結合済みの計画へ適用する。
     and [<TailCall>] private finishCompound
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (outer: OuterScope list)
@@ -1074,13 +256,14 @@ module internal Plan =
             runner
             scopes
             (fun tail ->
-                PlanBuilder.applySetOperationTail combined.Output tail combined.Tree
+                PlanBuilderSelect.applySetOperationTail combined.Output tail combined.Tree
                 >>= fun tree -> k { combined with Tree = tree })
             ctx
             tailStmt
 
-    /// 外側スコープ付きで通常の SELECT を計画する（CPS）。実行はしない。
-    /// `outer` は「この SELECT の外側」のスコープ列（先頭が直近）。
+    /// 外側スコープ付きで通常のSELECTを計画する（CPS）。
+    /// 実行はしない。
+    /// `outer` は「このSELECTの外側」のスコープ列（先頭が直近）。
     /// `runner` は相関サブクエリを外側行ごとに再計画・実行する関数。
     and [<TailCall>] private planSimpleCWith
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
@@ -1164,7 +347,7 @@ module internal Plan =
         | None -> cont None
         | Some e -> resolveExprC runner scopes (fun e2 -> cont (Some e2)) ctx e
 
-    /// 解決済みの各フィールドを SELECT へ戻して継続へ渡す。
+    /// 解決済みの各フィールドをSELECTへ戻して継続へ渡す。
     and [<TailCall>] private finishResolvedSelect
         (stmt: SelectStatement)
         (k: SelectStatement -> Result<'r, DbError>)
@@ -1197,7 +380,7 @@ module internal Plan =
     /// `planCoreCWith` / `resolveSourcesC` / `resolveSelectC` / `resolveExprC` / `resolveLeafC` は相互再帰する。
     /// どれも「残りの処理」を継続として受け取り、末尾で呼ぶので、
     /// サブクエリ・派生テーブルの入れ子段数に依存せずスタックは積み上がらない
-    /// （Parser の式・SELECT と同じ方針）。
+    /// （Parserの式・SELECTと同じ方針）。
     /// </remarks>
     and private resolveSelectC
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
@@ -1270,8 +453,8 @@ module internal Plan =
     /// 外側の行を参照する（相関）サブクエリは、実行時に外側行を受け取る
     /// `CorrelatedSubquery` へ置き換える。
     /// `Expr.rewriteWithC` に渡すので、引数は `runner -> scopes -> ctx -> 式 -> 継続` の順。
-    /// 種類ごとの処理は `resolveScalarSubqueryC` / `resolveExistsSubqueryC` /
-    /// `resolveInSubqueryC` が持つ。この関数は振り分けだけを行う（自己再帰なし）。
+    /// 種類ごとの処理は `resolveScalarSubqueryC` / `resolveExistsSubqueryC` / `resolveInSubqueryC` が持つ。
+    /// この関数は振り分けだけを行う（自己再帰なし）。
     and private resolveLeafC
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (scopes: OuterScope list)
@@ -1285,7 +468,7 @@ module internal Plan =
         | Expr.InSubquery(left, sel, negated) -> resolveInSubqueryC runner scopes ctx left sel negated k
         | other -> k other
 
-    /// スカラーサブクエリ 1つを解決する（CPS）。
+    /// スカラーサブクエリ1つを解決する（CPS）。
     and private resolveScalarSubqueryC
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (scopes: OuterScope list)
@@ -1300,28 +483,28 @@ module internal Plan =
                 if plan.Header.Columns.Length <> 1 then
                     err (singleColumnSubqueryMessage plan.Header.Columns.Length)
                 else
-                    let refs = outerRefs plan.Input scopes plan.Tree
+                    let refs = PlanScope.outerRefs plan.Input scopes plan.Tree
 
                     if List.isEmpty refs then
-                        match runScalarSubqueryFirstRow plan with
+                        match PlanCorrelated.runScalarSubqueryFirstRow plan with
                         | Error e -> err e
                         | Ok None -> k (Expr.Literal Literal.Null)
                         | Ok(Some value) -> k (Expr.Value value)
                     else
-                        let cache = correlatedCacheFor ctx scopes refs
+                        let cache = PlanCorrelated.correlatedCacheFor ctx scopes refs
 
                         let run row =
-                            memoizeCorrelated
+                            PlanCorrelated.memoizeCorrelated
                                 cache
-                                (fun row -> runScalarCorrelatedSubquery runner ctx scopes sel plan row)
+                                (fun row -> PlanCorrelated.runScalarCorrelatedSubquery runner ctx scopes sel plan row)
                                 row
 
-                        registerCorrelatedPlan ctx sel plan CorrelatedKind.Scalar None refs run k)
+                        PlanCorrelated.registerCorrelatedPlan ctx sel plan CorrelatedKind.Scalar None refs run k)
             ctx
             sel
 
-    /// EXISTS サブクエリ 1つを解決する（CPS）。
-    /// 相関 `EXISTS` は、単一の等値相関なら `IN` 集合へ書き換える（`tryExtractExistsCorrelation`）。
+    /// EXISTS サブクエリ1つを解決する（CPS）。
+    /// 相関 `EXISTS` は、単一の等値相関なら `IN` 集合へ書き換える。
     and private resolveExistsSubqueryC
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (scopes: OuterScope list)
@@ -1333,23 +516,23 @@ module internal Plan =
             runner
             scopes
             (fun plan ->
-                match outerRefs plan.Input scopes plan.Tree with
+                match PlanScope.outerRefs plan.Input scopes plan.Tree with
                 | [] ->
-                    match runExistsSubqueryFirstRow plan with
+                    match PlanCorrelated.runExistsSubqueryFirstRow plan with
                     | Error e -> err e
                     | Ok exists -> k (Expr.Literal(Literal.Bool exists))
                 | refs ->
                     let correlated () =
-                        registerExistsCorrelated runner ctx scopes sel plan refs k
+                        PlanCorrelated.registerExistsCorrelated runner ctx scopes sel plan refs k
 
-                    match tryExtractExistsCorrelation ctx.Decorrelate plan.Input scopes sel with
+                    match PlanCorrelated.tryExtractExistsCorrelation ctx.Decorrelate plan.Input scopes sel with
                     | None -> correlated ()
                     | Some(outerExpr, innerExpr, remainingWhere) ->
                         resolveExtractedExistsC runner scopes ctx sel outerExpr innerExpr remainingWhere correlated k)
             ctx
             sel
 
-    /// 等値相関を取り出した `EXISTS` の内側 SELECT を計画し、外側式の `IN` 集合へ置き換える（CPS）。
+    /// 等値相関を取り出した `EXISTS` の内側SELECTを計画し、外側式の `IN` 集合へ置き換える（CPS）。
     /// 取り出した形が使えないときは `fallback`（元の `EXISTS` の相関実行）へ戻す。
     and private resolveExtractedExistsC
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
@@ -1379,9 +562,9 @@ module internal Plan =
             runner
             scopes
             (fun innerPlan ->
-                match outerRefs innerPlan.Input scopes innerPlan.Tree with
+                match PlanScope.outerRefs innerPlan.Input scopes innerPlan.Tree with
                 | [] when innerPlan.Header.Columns.Length = 1 ->
-                    withMembership ("exists:" + SubqueryKey.ofStatement sel) innerPlan
+                    PlanCorrelated.withMembership ("exists:" + SubqueryKey.ofStatement sel) innerPlan
                     >>= fun membership ->
                         let inSet = Expr.InSet(outerExpr, membership, false)
 
@@ -1390,7 +573,7 @@ module internal Plan =
             ctx
             innerSel
 
-    /// IN サブクエリ 1つを解決する（CPS）。
+    /// INサブクエリ1つを解決する（CPS）。
     and private resolveInSubqueryC
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (scopes: OuterScope list)
@@ -1407,9 +590,9 @@ module internal Plan =
                 if plan.Header.Columns.Length <> 1 then
                     err (singleColumnSubqueryMessage plan.Header.Columns.Length)
                 else
-                    match outerRefs plan.Input scopes plan.Tree with
+                    match PlanScope.outerRefs plan.Input scopes plan.Tree with
                     | [] ->
-                        withMembership (SubqueryKey.ofStatement sel) plan
+                        PlanCorrelated.withMembership (SubqueryKey.ofStatement sel) plan
                         >>= fun membership -> k (Expr.InSet(left, membership, negated))
                     | refs ->
                         let currentSchema =
@@ -1418,13 +601,13 @@ module internal Plan =
                             | [] -> Schema.Empty
 
                         let resolve = Eval.prepare currentSchema [ left ]
-                        let cache = correlatedCacheFor ctx scopes refs
+                        let cache = PlanCorrelated.correlatedCacheFor ctx scopes refs
 
                         let run row =
-                            memoizeCorrelated
+                            PlanCorrelated.memoizeCorrelated
                                 cache
                                 (fun row ->
-                                    runInCorrelatedSubquery
+                                    PlanCorrelated.runInCorrelatedSubquery
                                         runner
                                         ctx
                                         scopes
@@ -1439,7 +622,7 @@ module internal Plan =
                         match Eval.checkPrepared resolve with
                         | Error e -> err e
                         | Ok() ->
-                            registerCorrelatedPlan
+                            PlanCorrelated.registerCorrelatedPlan
                                 ctx
                                 sel
                                 plan
@@ -1480,7 +663,7 @@ module internal Plan =
 
     /// DML（INSERT / UPDATE / DELETE）の式に含まれるサブクエリを解決する。
     /// `schema` は行ごとに評価するときの対象行のスキーマ
-    /// （INSERT のように行がない文は `Schema.empty`）。
+    /// （INSERTのように行がない文は `Schema.empty`）。
     let resolveDmlExprWith (schema: Schema) (ctx: ExecContext) =
         resolveExprC
             runSubquery
@@ -1494,19 +677,19 @@ module internal Plan =
             ret
             ctx
 
-    /// DML の式に含まれるサブクエリを解決する（対象行のスキーマなし）。
+    /// DMLの式に含まれるサブクエリを解決する（対象行のスキーマなし）。
     let resolveDmlExpr = resolveDmlExprWith Schema.Empty
 
-    /// 外側スコープなしで SELECT を計画・実行する（CPS）。
+    /// 外側スコープなしでSELECTを計画・実行する（CPS）。
     let private planSelectC (k: (Schema * Op) -> Result<'r, DbError>) (ctx: ExecContext) (stmt: SelectStatement) =
         runSubquery |> planSelectCWith [] k ctx stmt
 
-    /// SELECT 文を計画・実行して、結果（列名 + 未消費の Op）を返す。
+    /// SELECT文を計画・実行して、結果（列名 + 未消費の Op）を返す。
     /// 行の配列化は呼び出し側（Engine）で行う。
     let runSelect =
         planSelectC (fun (schema, op) -> ret (schema.Columns |> Array.map (fun c -> c.Name), op))
 
-    /// EXPLAIN 用に SELECT の論理計画だけを組み立てる（実行はしない）。
+    /// EXPLAIN用にSELECTの論理計画だけを組み立てる（実行はしない）。
     /// サブクエリは計画時に解決するため、実際に評価されるものがある
     /// （通常の SELECT と同じ計画経路を通る）。
     let explainSelect (ctx: ExecContext) (stmt: SelectStatement) =

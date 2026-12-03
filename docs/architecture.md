@@ -176,25 +176,26 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 ### 主要モジュール
 
-| モジュール                                                                                                | 役割                                                    |
-| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `Errors`、`Types`、`LoadedRow`                                                                            | `DbError`、`SqlValue`、型、3値論理、結果境界の行        |
-| `Writer`、`Cursor`、`Serialization`、`KeyCodec`                                                           | 不変書き込み、カーソル、順序保持符号化                  |
-| `Memtable`、`Wal`                                                                                         | 永続Treapと論理ログ                                     |
-| `SstScan`、`SstableFormat`、`SstableWriter`、`SstableReader`                                              | SSTable形式、書き出し、部分読み、ブロック走査           |
-| `VersionSet`、`Manifest`、`Compaction`                                                                    | レベル構成、版履歴、MANIFEST、圧縮                      |
-| `StorageEngine`                                                                                           | LSMツリーの公開層                                       |
-| `Ast`、`SubqueryKey`、`Lexer`、`ParserShared`、`ParserExpr`、`Parser`                                     | SQL構文木、構文キー、字句解析、式・SELECT・文の構文解析 |
-| `Transactions`、`ProcessLock`                                                                             | MVCC、プロセス間排他                                    |
-| `RowStore`、`TableSchema`、`Catalog`、`Schema`                                                            | 行、スキーマ、論理keyspace                              |
-| `Eval`、`Scalar`                                                                                          | 式評価とスカラー関数                                    |
-| `Op`、`OpsFilter`、`OpsProject`、`OpsSort`、`OpsDistinct`、`OpsSetOp`、`OpsAggregate`、`ExtSort`、`Spill` | pull演算子、ソート、集約、退避                          |
-| `OpsJoinNested`、`OpsJoinHash`、`OpsJoinMerge`、`OpsJoinSemiAnti`、`OpsJoinMark`、`OpsJoinShared`         | 結合（入れ子・ハッシュ・マージ・セミ / アンチ・マーク） |
-| `Logical`、`CostModel`、`Analyzer`、`JoinOrder`、`JoinPlanning`、`PlanBuilder`                            | 論理代数、統計、結合順、計画の組み立て                  |
-| `OutputSchema`、`ScanNeeds`、`JoinPlan`、`OptimizerExec`、`OptimizerExplain`、`Decorrelate`、`Plan`       | 物理計画、実行、EXPLAIN、相関解除                       |
-| `RowKey`、`Dml`、`ForeignKey`、`ExecContext`、`DmlOps`                                                    | DMLと参照整合性                                         |
-| `DdlDefault`、`DdlStorageName`、`DdlTable`、`DdlIndex`、`DdlAlter`、`EngineMeta`                          | DDL、`SHOW` / `DESCRIBE`のメタデータ                    |
-| `Engine`、`DatabaseHost`、`CommitDurability`、`Session`、`SessionPool`                                    | 文実行、共有状態、グループfsync、接続API                |
+| モジュール                                                                                                                                                                                                                                                             | 役割                                                                                          |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `Errors`、`Types`、`LoadedRow`                                                                                                                                                                                                                                         | `DbError`、`SqlValue`、型、3値論理、結果境界の行                                              |
+| `Writer`、`Cursor`、`Serialization`、`KeyCodec`                                                                                                                                                                                                                        | 不変書き込み、カーソル、順序保持符号化                                                        |
+| `Memtable`、`Wal`                                                                                                                                                                                                                                                      | 永続Treapと論理ログ                                                                           |
+| `SstScan`、`SstableFormat`、`SstableWriter`、`SstableReader`                                                                                                                                                                                                           | SSTable形式、書き出し、部分読み、ブロック走査                                                 |
+| `VersionSet`、`Manifest`、`Compaction`                                                                                                                                                                                                                                 | レベル構成、版履歴、MANIFEST、圧縮                                                            |
+| `StorageEngine`                                                                                                                                                                                                                                                        | LSMツリーの公開層                                                                             |
+| `Ast`、`SubqueryKey`、`Lexer`、`ParserShared`、`ParserExpr`、`Parser`                                                                                                                                                                                                  | SQL構文木、構文キー、字句解析、式・SELECT・文の構文解析                                       |
+| `Transactions`、`TransactionRegistration`、`RootRuntime`、`ProcessLock`                                                                                                                                                                                                | MVCC、snapshot登録、DBロック、プロセス間排他                                                  |
+| `RowStore`、`TableSchema`、`CatalogTypes`、`CatalogSerialization`、`Catalog`、`Schema`                                                                                                                                                                                 | 行、スキーマ、カタログ型・符号化・管理、論理keyspace                                          |
+| `Eval`、`Scalar`                                                                                                                                                                                                                                                       | 式評価とスカラー関数                                                                          |
+| `Op`、`OpsFilter`、`OpsProject`、`OpsSort`、`OpsDistinct`、`OpsSetOp`、`OpsAggregate`、`ExtSort`、`Spill`                                                                                                                                                              | pull演算子、ソート、集約、退避                                                                |
+| `OpsJoinNested`、`OpsJoinHash`、`OpsJoinMerge`、`OpsJoinSemiAnti`、`OpsJoinMark`、`OpsJoinShared`                                                                                                                                                                      | 結合（入れ子・ハッシュ・マージ・セミ / アンチ・マーク）                                       |
+| `Logical`、`CostModel`、`Analyzer`、`JoinOrder`、`JoinPlanning`、`PlanBuilderPredicates`、`PlanBuilderSelect`、`PlanBuilderJoinTypes`、`PlanBuilderJoinStep`、`PlanBuilderJoinOrder`、`PlanBuilderJoinBushy`、`PlanBuilderJoinBuild`、`PlanBuilderJoin`、`PlanBuilder` | 論理代数、統計、結合順、述語分類、集約・並び、結合型・昇格・順序・bushy・積み上げ、計画の入口 |
+| `OutputSchema`、`ScanNeeds`、`JoinPlan`、`OptimizerExec`、`OptimizerExplain`、`Decorrelate`                                                                                                                                                                            | 物理計画、実行、EXPLAIN、相関解除                                                             |
+| `PlanScope`、`PlanCorrelated`、`PlanSetOp`、`Plan`                                                                                                                                                                                                                     | 外側スコープ、相関実行、集合演算、計画の入口                                                  |
+| `RowKey`、`Dml`、`ForeignKey`、`ExecContext`、`DmlOps`                                                                                                                                                                                                                 | DMLと参照整合性                                                                               |
+| `DdlDefault`、`DdlStorageName`、`DdlTable`、`DdlIndex`、`DdlAlter`、`EngineMeta`                                                                                                                                                                                       | DDL、`SHOW` / `DESCRIBE`のメタデータ                                                          |
+| `Engine`、`DatabaseHost`、`CommitDurability`、`Session`、`SessionPool`                                                                                                                                                                                                 | 文実行、共有状態、グループfsync、接続API                                                      |
 
 ### F#コンパイル順
 
@@ -205,13 +206,17 @@ F#はファイルをプロジェクトの列挙順に評価する。
 Errors -> Types -> LoadedRow -> Writer -> Cursor -> Serialization -> KeyCodec -> Memtable -> Wal
     -> BloomFilter -> SstScan -> SstableFormat -> SstableWriter -> SstableReader -> VersionSet -> Manifest
     -> Compaction -> StorageEngine -> Ast -> SubqueryKey -> Lexer -> ParserShared -> ParserExpr -> Parser
-    -> Transactions -> ProcessLock -> VersionCoordinator -> RowStore
-    -> TableSchema -> Catalog -> Schema -> Scalar -> Eval -> Op -> Spill -> ExtSort
+    -> Transactions -> TransactionRegistration -> RootRuntime -> ProcessLock -> VersionCoordinator -> RowStore
+    -> TableSchema -> CatalogTypes -> CatalogSerialization -> Catalog -> Schema -> Scalar -> Eval -> Op -> Spill -> ExtSort
     -> OpsJoinShared -> OpsJoinMerge -> OpsJoinHash -> OpsJoinNested -> OpsJoinSemiAnti -> OpsJoinMark
     -> AggExpr -> OpsFilter -> OpsProject -> OpsSort -> OpsDistinct -> OpsSetOp -> OpsAggregate
     -> RowKey -> Dml -> ForeignKey -> ExecContext -> DmlOps -> Binder
-    -> Logical -> CostModel -> Analyzer -> JoinOrder -> JoinPlanning -> PlanBuilder
-    -> OutputSchema -> ScanNeeds -> JoinPlan -> OptimizerExec -> OptimizerExplain -> ValueSet -> Decorrelate -> Plan
+    -> Logical -> CostModel -> Analyzer -> JoinOrder -> JoinPlanning
+    -> PlanBuilderPredicates -> PlanBuilderSelect
+    -> PlanBuilderJoinTypes -> PlanBuilderJoinStep -> PlanBuilderJoinOrder
+    -> PlanBuilderJoinBushy -> PlanBuilderJoinBuild -> PlanBuilderJoin -> PlanBuilder
+    -> OutputSchema -> ScanNeeds -> JoinPlan -> OptimizerExec -> OptimizerExplain -> ValueSet -> Decorrelate
+    -> PlanScope -> PlanCorrelated -> PlanSetOp -> Plan
     -> DropCleanup -> ExecState -> StatsCollector -> DdlDefault -> DdlStorageName -> DdlTable -> DdlIndex -> DdlAlter
     -> EngineMeta -> Engine
     -> CommitDurability -> DatabaseHost -> Session -> SessionPool
@@ -679,7 +684,7 @@ LEFTは左行を保存するため常に右をbuildする。
   `Spill.Partitions`本のパーティション固定費を加えたスピルペナルティを加える。
   bushyの分割コストも同じ式を使う。
 - 複数索引の選択はprefix NDVが小さい索引を優先する。
-- `PlanBuilder`は左深木を基本に組み立てる（`Bushy`のときは1段の分割木）。
+- `PlanBuilderJoinOrder`は左深木を基本に組み立てる（`Bushy`のときは1段の分割木）。
   `Logical.Join`の右は結合の部分木も許容し、
   `Optimizer`は`outputOf`で部分木の出力スキーマを作業リストで求め、
   INLを無効化して実行する（bushyの土台）。
@@ -712,7 +717,7 @@ INLは左行数 × probe単価（一意0.5 / 非一意0.8）と出力行数で�
 
 #### LEFT JOINを跨ぐ繰り上げ
 
-`PlanBuilder`は、`LEFT JOIN`より後ろに書かれたINNERを先頭のINNER区間へ繰り上げてから結合順を決める。
+`PlanBuilderJoinStep`は、`LEFT JOIN`より後ろに書かれたINNERを先頭のINNER区間へ繰り上げてから結合順を決める。
 繰り上げる条件は次のとおり。
 
 - INNERのONが修飾名だけで書かれ、参照が先頭INNER区間（と繰り上げ済みのINNER）で閉じている。
@@ -952,7 +957,7 @@ JOINのONは並べ替え用の解析で修飾に失敗しても述語を落と�
 `GROUP BY`・`HAVING`・`LIMIT`/`OFFSET`・集合演算を持たない場合は、
 内側キーの`ValueSet`を計画時に1回構築し、
 `COALESCE(外側式 IN (内側キー集合), FALSE)`へ置き換える
-（`Plan.tryExtractExistsCorrelation`）。
+（`PlanCorrelated.tryExtractExistsCorrelation`）。
 `NOT EXISTS`はこの式の否定なので、
 内側`NULL`や外側`NULL`による`UNKNOWN`が`FALSE`へ畳まれても意味が保たれる。
 書き換えは外側式が`FROM`の先頭テーブルだけで閉じる場合に限る。
@@ -960,7 +965,7 @@ JOINのONは並べ替え用の解析で修飾に失敗しても述語を落と�
 句の評価位置が変わって`NameError`が消えるため。
 
 深さ1の相関サブクエリは、外側行を符号化したキーで結果を最大1024件メモ化する
-（`Plan.CorrelatedResultCache`）。
+（`PlanCorrelated.CorrelatedResultCache`）。
 深さ2以上は外側行だけでは結果が決まらないのでメモ化しない。
 
 ValueSetで表せない相関`EXISTS` / `NOT EXISTS`は、`Decorrelate.rewrite`が計画後の論理木で
@@ -1007,7 +1012,7 @@ NULLキーは一致しない（ハッシュ結合のキーから外す）ので�
 内側が空・全NULL・複合キー・型違い（INTEGER と DECIMAL）・索引あり/なしを含む。
 
 相関サブクエリが集合演算の枝を持つときは、外側参照を枝ごとの入力スキーマで判定する
-（`Plan.branchSchemasOf`）。
+（`PlanCorrelated.branchSchemasOf`）。
 全枝を連結したスキーマで判定すると、枝2に外側と同じ名前の表があるだけで枝1の外側参照を内側と誤判定し、
 実行時に`NameError`になる。
 枝の数と文が合わないときは全体の入力（保守的）で埋める。

@@ -571,6 +571,31 @@ module internal OptimizerExec =
 
         whereOn, keyOn, nullKey, keys
 
+    /// マーク結合で使えるアルゴリズムへ変換する。
+    /// マージはハッシュへ、索引入れ子ループは通常の入れ子ループへ落とす。
+    let private markAlgorithmOf
+        (statsOf: string -> TableStats option)
+        (tableOf: string -> TableSchema option)
+        (leftSchema: Schema)
+        (rightSchema: Schema)
+        (left: Logical)
+        (right: Logical)
+        (whereOn: Expr)
+        =
+        let algorithm, keys, _ =
+            Analyzer.chooseJoinAlgorithmWith statsOf tableOf leftSchema rightSchema None left right whereOn
+
+        match algorithm with
+        | JoinAlgorithm.MergeJoin -> JoinAlgorithm.HashJoin, keys
+        | JoinAlgorithm.IndexNestedLoop _ -> JoinAlgorithm.NestedLoop, None
+        | other -> other, keys
+
+    /// IN キーからハッシュ引き用のキー対を作る（キー残差が無いときだけ）。
+    let private markInKeysOf (leftSchema: Schema) (rightSchema: Schema) (keys: JoinKeys option) (keyOn: Expr option) =
+        match keys, keyOn with
+        | None, Some k -> Analyzer.joinKeyPairsComparable leftSchema rightSchema k
+        | _ -> None
+
     /// マーク結合の実行フレームを組み立てる。
     /// ハッシュキーは内側 WHERE の相関等値だけにする（`IN` キーの等値は残差で評価する）。
     let private buildMarkFrame
@@ -590,32 +615,15 @@ module internal OptimizerExec =
         let rightSchema = OutputSchema.outputOfMemo ctx inSchema memo right
         let statsOf = JoinPlan.statsOfContext ctx
 
-        let algorithm, keys, _ =
-            Analyzer.chooseJoinAlgorithmWith
-                statsOf
-                (OutputSchema.tableOf ctx)
-                leftSchema
-                rightSchema
-                None
-                left
-                right
-                whereOn
-
         let algorithm, keys =
-            match algorithm with
-            | JoinAlgorithm.MergeJoin -> JoinAlgorithm.HashJoin, keys
-            | JoinAlgorithm.IndexNestedLoop _ -> JoinAlgorithm.NestedLoop, None
-            | other -> other, keys
+            markAlgorithmOf statsOf (OutputSchema.tableOf ctx) leftSchema rightSchema left right whereOn
 
         let joined = Schema.concat leftSchema rightSchema
 
         let whereOn, keyOn, nullKey, keys =
             adaptMarkInputs root joined whereOn keyOn nullKey keys
 
-        let inKeys =
-            match keys, keyOn with
-            | None, Some k -> Analyzer.joinKeyPairsComparable leftSchema rightSchema k
-            | _ -> None
+        let inKeys = markInKeysOf leftSchema rightSchema keys keyOn
 
         {
             Node = node
@@ -661,6 +669,19 @@ module internal OptimizerExec =
 
         on, keys
 
+    /// 通常結合のアルゴリズム・キー・左キー位置を選ぶ。
+    let private joinAlgorithmOf
+        (statsOf: string -> TableStats option)
+        (tableOf: string -> TableSchema option)
+        (leftSchema: Schema)
+        (rightSchema: Schema)
+        (rightTable: TableSchema option)
+        (left: Logical)
+        (right: Logical)
+        (on: Expr)
+        =
+        Analyzer.chooseJoinAlgorithmWith statsOf tableOf leftSchema rightSchema rightTable left right on
+
     /// 結合ノードの実行フレームを組み立てる。
     /// `root` は実行するクエリの入力スキーマ（FROM 順）で、
     /// ON の相関サブクエリが外側行を読むときの並び。
@@ -685,15 +706,7 @@ module internal OptimizerExec =
             let statsOf = JoinPlan.statsOfContext ctx
 
             let algorithm, keys, leftKeyIndices =
-                Analyzer.chooseJoinAlgorithmWith
-                    statsOf
-                    (OutputSchema.tableOf ctx)
-                    leftSchema
-                    rightSchema
-                    rightTable
-                    left
-                    right
-                    on
+                joinAlgorithmOf statsOf (OutputSchema.tableOf ctx) leftSchema rightSchema rightTable left right on
 
             let evalSchema = Schema.concat leftSchema rightSchema
             let on, keys = adaptJoinInputs root evalSchema on keys

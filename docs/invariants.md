@@ -502,7 +502,7 @@ DATEと同日00:00UTCのTIMESTAMP）、格納側と探査側で同じ候補集�
 修飾に失敗したONは実行時と同じエラーを返し、どの結合にも昇格できなかったONは結合の上に残る。
 参照先が判明しないONがあるINNER区間はFROM順に固定する。
 
-担保: `Binder.qualify`、`buildJoin`、`Logical.Filter`、`PlanBuilder.canReorderOns`。
+担保: `Binder.qualify`、`buildJoin`、`Logical.Filter`、`PlanBuilderJoinOrder.canReorderOns`。
 
 回帰テストは`SqlReference: 型の違う列の等値結合はTypeError`・
 `PlanBuilder.buildLogicalWith: WHEREの結合述語はINNERのONへ昇格する`を検査する。
@@ -673,7 +673,7 @@ ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだ�
 繰り上げても中間結果の行数は変わらない。
 参照が閉じないINNERは元の位置に残す。
 
-担保: `PlanBuilder.hoistAcrossLeft`。
+担保: `PlanBuilderJoinStep.hoistAcrossLeft`。
 
 回帰: `PlanBuilder.buildLogicalWith: LEFT JOINを跨ぐINNERは前へ繰り上げる` /
 `SqlReference: LEFT JOINを跨ぐINNERはLEFTより前に繰り上げる`。
@@ -771,7 +771,7 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 評価行に存在しない列は外側参照として解決せず、後続JOINのテーブルを参照した場合は`NameError`にする。
 相関サブクエリを含まない式に行の複製を追加しない。
 
-担保: `Optimizer.rowRemap` / `adaptCorrelated`、`Plan.substituteOuterGo`。
+担保: `Optimizer.rowRemap` / `adaptCorrelated`、`PlanScope.substituteOuterGo`。
 
 回帰: `SqlReference: 相関サブクエリは結合順を並べ替えても外側行を取り違えない` /
 `SqlReference: 相関サブクエリ`（既存のWHERE・ON・SELECT・ORDER BY経路） /
@@ -878,7 +878,7 @@ bushyの区間木には、参照表がすべて区間内にある述語だけを
 区間外を参照する述語を載せると区間木のスキーマで解決できず`NameError`になる。
 区間外の述語は結合木全体の上で評価する。
 
-担保: `PlanBuilder.bushyResultOf`、`leftoverPredicates`。
+担保: `PlanBuilderJoinBushy.bushyResultOf`、`PlanBuilderPredicates.leftoverPredicates`。
 
 回帰: `SqlReference: bushy計画でも区間外を参照するWHEREが使える`
 （bushyが選ばれたことを木の形で確認してから、LEFTの後ろの表を参照するWHEREを実行）。
@@ -913,7 +913,7 @@ bushyの区間木には、参照表がすべて区間内にある述語だけを
 全枝を連結したスキーマで判定すると、別の枝に同名の表があるだけで外側参照を内側と誤判定し、実行時に`NameError`になる。
 枝の数が文と合わないときは全体の入力（保守的）で埋める。
 
-担保: `Plan.branchSchemasOf` / `Plan.branchLeaves` / `Plan.substituteStatement`。
+担保: `PlanCorrelated.branchSchemasOf` / `PlanCorrelated.branchLeaves` / `PlanScope.substituteStatement`。
 
 回帰: `SqlReference: UNION ALL の枝を持つ相関サブクエリは枝ごとに外側参照を判定する`。
 
@@ -950,7 +950,7 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
 深さ1の相関は外側行をキーに結果を最大1024件メモ化してよく、深さ2以上はメモ化しない。
 `SessionOptions.Decorrelate = false`でも結果は同じ。
 
-担保: `Plan.tryExtractExistsCorrelation`、`Plan.CorrelatedResultCache`、`ValueSet`。
+担保: `PlanCorrelated.tryExtractExistsCorrelation`、`PlanCorrelated.CorrelatedResultCache`、`ValueSet`。
 
 回帰: `SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ` /
 `SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`。
