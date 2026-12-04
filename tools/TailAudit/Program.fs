@@ -1,30 +1,30 @@
 // ===========================================================================
 // TailAudit — 「末尾位置でない再帰」の反復監査
 //
-//   dotnet run --project tools/TailAudit               検証（新規の非末尾が 0 件なら exit 0）
-//   dotnet run --project tools/TailAudit -- --all      検出全件（既知分も表示）
-//   dotnet run --project tools/TailAudit -- --update   現状をベースラインへ書き出し（内容確認後に）
+//   dotnet run --project tools/TailAudit検証（新規の非末尾が0件ならexit 0）
+//   dotnet run --project tools/TailAudit -- --all検出全件（既知分も表示）
+//   dotnet run --project tools/TailAudit -- --update現状をベースラインへ書き出し（内容確認後に）
 //   dotnet run --project tools/TailAudit -- <path>     ベースラインを差し替えて実行
 //
-// tail call 検証は 3 層で行う（本プログラムは 2 層目）:
-//   1) `dotnet build -t:Rebuild` — [<TailCall>] 付き関数の非末尾を FS3569 で検出（警告 = エラー）
-//   2) 本プログラム — 属性の無い関数（ローカル let rec 含む）を FCS の実 AST で検出。
-//      ローカル let rec には属性を付けられない（FS0010）ためコンパイラでは見られない。
+// tail call検証は3層で行う（本プログラムは2層目）:
+//   1) `dotnet build -t:Rebuild` — [<TailCall>] 付き関数の非末尾をFS3569で検出（警告 = エラー）
+//   2) 本プログラム — 属性の無い関数（ローカルlet rec含む）をFCSの実ASTで検出。
+//      ローカルlet recには属性を付けられない（FS0010）ためコンパイラでは見られない。
 //      「再帰呼び出しが末尾位置か」を判定し、ラムダ内・入れ子関数の末尾は
 //      保守的に非末尾と数えて、ベースライン（tools/TailAudit/TailAudit.baseline）で既知分を吸収する。
-//      pipe の関数側は末尾を継承する（`x |> f a` = `f a x` → 右が関数側、
+//      pipeの関数側は末尾を継承する（`x |> f a` = `f a x` → 右が関数側、
 //      `f a <| x` = `(f a) x` → 左が関数側）。値側（先に評価される側）は非末尾のまま。
 //      非末尾は「ラムダ内 / 直接」で内訳表示する（直接 = 監査部・引数 = 末尾化候補）。
 //   3) `dotnet test` — 深さが積もる事象を実測（`末尾再帰:` 系テスト・スタック深度）
 //
-// FCS は NuGet ではなく SDK 同梱品を参照する
+// FCSはNuGetではなくSDK同梱品を参照する
 // （HintPath = `$(MSBuildBinPath)/FSharp/FSharp.Compiler.Service.dll`）。
-// インストール場所・SDK バージョンに依存せず、ビルド中の SDK と必ず一致する。
+// インストール場所・SDKバージョンに依存せず、ビルド中のSDKと必ず一致する。
 //
-// ただし FCS の AST / オプション型はサービスリリースでも変わる
-// （10.0.404 の FCS 43.13 で StrictIndentation 廃止・レコード式フィールドが
-// SynExprRecordFieldOrSpread 化）ため、形に依存する箇所はコマンドライン解析と反射で吸収し、
-// 43.12（10.0.403）と 43.13（10.0.404）の両方でビルドできるようにしている。
+// ただしFCSのAST / オプション型はサービスリリースでも変わる
+// （10.0.404のFCS 43.13でStrictIndentation廃止・レコード式フィールドが
+// SynExprRecordFieldOrSpread化）ため、形に依存する箇所はコマンドライン解析と反射で吸収し、
+// 43.12（10.0.403）と43.13（10.0.404）の両方でビルドできるようにしている。
 // ===========================================================================
 
 open System
@@ -38,8 +38,8 @@ open Microsoft.FSharp.Reflection
 let checker = FSharpChecker.Create()
 
 /// パース用オプション。
-/// FCS はサービスリリースでもレコードの形が変わる
-/// （10.0.404 の FCS 43.13 で StrictIndentation が廃止）ため、
+/// FCSはサービスリリースでもレコードの形が変わる
+/// （10.0.404のFCS 43.13でStrictIndentationが廃止）ため、
 /// レコードリテラルを書かずコマンドライン解析から得る。
 let mkOpts (path: string) =
     let opts, _diagnostics =
@@ -48,7 +48,7 @@ let mkOpts (path: string) =
     opts
 
 // ---------------------------------------------------------------------------
-// 状態（fsx トップレベルの mutable はクロージャから見える）
+// 状態（fsxトップレベルのmutableはクロージャから見える）
 // ---------------------------------------------------------------------------
 type Hit =
     {
@@ -61,7 +61,7 @@ type Hit =
         Col: int
         Tail: bool
         Bare: bool
-        /// ラムダ本体の中（Compute/pull 継続・CPS 継続）にある呼び出しか
+        /// ラムダ本体の中（Compute/pull継続・CPS継続）にある呼び出しか
         InLambda: bool
     }
 
@@ -86,7 +86,7 @@ let mutable curGroupLine = 0
 let mutable curGroupNames = ""
 let mutable curGroupAttr = false
 /// 入れ子ラムダの深さ（0 = ラムダの外）。
-/// walk のシグネチャを変えずに「ラムダ内か」を hit へ運ぶ。
+/// walkのシグネチャを変えずに「ラムダ内か」をhitへ運ぶ。
 let mutable inLambdaDepth = 0
 
 let unionAll (sets: Set<string> list) = List.fold Set.union Set.empty sets
@@ -150,7 +150,7 @@ let simplePatsIds (p: SynSimplePats) =
     | SynSimplePats.SimplePats(ps, _, _) -> unionAll (List.map simplePatIds ps)
 
 // ---------------------------------------------------------------------------
-// App チェーンの分解: (head 識別子, head 位置, head 以降の引数リスト)
+// Appチェーンの分解: (head識別子, head位置, head以降の引数リスト)
 // ---------------------------------------------------------------------------
 let rec splitApp (e: SynExpr) : (string * range) option * SynExpr list =
     match e with
@@ -228,11 +228,11 @@ let hit (fn: string) (r: range) (tail: bool) (bare: bool) (targets: Set<string>)
                     }
 
 // ---------------------------------------------------------------------------
-// 値の中にある SynExpr を反射で集める。
-// FCS 43.12 のレコード式フィールドは SynExprRecordField（レコード型）だが、
-// FCS 43.13 では SynExprRecordFieldOrSpread（Field / Spread の共用体）に包まれ、
-// SynExprRecordField 自体のフィールドも減っている。
-// 型の形に依存しないよう、レコード / 共用体 / 列をたどって SynExpr だけを拾う。
+// 値の中にあるSynExprを反射で集める。
+// FCS 43.12のレコード式フィールドはSynExprRecordField（レコード型）だが、
+// FCS 43.13ではSynExprRecordFieldOrSpread（Field / Spreadの共用体）に包まれ、
+// SynExprRecordField自体のフィールドも減っている。
+// 型の形に依存しないよう、レコード / 共用体 / 列をたどってSynExprだけを拾う。
 // ---------------------------------------------------------------------------
 let rec containedExprs (value: obj) : SynExpr list =
     match value with
@@ -268,8 +268,8 @@ let rec containedExprs (value: obj) : SynExpr list =
             []
 
 // ---------------------------------------------------------------------------
-// 本体走査。collectPhase=true では rec グループ収集のみ、
-// false では targets（現在解析中のグループ名集合）への呼び出しを記録する。
+// 本体走査。collectPhase=trueではrecグループ収集のみ、
+// falseではtargets（現在解析中のグループ名集合）への呼び出しを記録する。
 // ---------------------------------------------------------------------------
 let rec walk (targets: Set<string>) (shadow: Set<string>) (tail: bool) (e: SynExpr) : unit =
     let w = walk targets
@@ -304,8 +304,8 @@ let rec walk (targets: Set<string>) (shadow: Set<string>) (tail: bool) (e: SynEx
         | Some(fn, r) -> hit fn r tail false targets shadow
         | None -> ()
 
-        // head の後ろに付く引数と head 以外の関数位置はすべて非末尾
-        // （`f a |> g` の f、`a >>= k` の a など。値は先に評価されるため）。
+        // headの後ろに付く引数とhead以外の関数位置はすべて非末尾
+        // （`f a |> g` のf、`a >>= k` のaなど。値は先に評価されるため）。
         for a in funcArgs do
             w shadow (if pipeLeft then tail else false) a
 
@@ -345,12 +345,12 @@ let rec walk (targets: Set<string>) (shadow: Set<string>) (tail: bool) (e: SynEx
         walk targets shadowBody tail lo.Body
     | SynExpr.Lambda(_, _, pats, body, _, _, _) ->
         // ラムダ本体は「ラムダ内」を立てたうえで非末尾として走査する
-        // （FS3569 はラムダ末尾を許容するが、実行時にはフレームが積みうるため）。
+        // （FS3569はラムダ末尾を許容するが、実行時にはフレームが積みうるため）。
         inLambdaDepth <- inLambdaDepth + 1
         w (Set.union shadow (simplePatsIds pats)) false body
         inLambdaDepth <- inLambdaDepth - 1
     | SynExpr.TryWith(tryE, cases, _, _, _, _) ->
-        // .NET の tail. 命令は保護区域内では出せない
+        // .NETのtail. 命令は保護区域内では出せない
         w shadow false tryE
         walkClauses targets shadow false cases
     | SynExpr.TryFinally(tryE, finE, _, _, _, _) ->
@@ -383,8 +383,8 @@ let rec walk (targets: Set<string>) (shadow: Set<string>) (tail: bool) (e: SynEx
     | SynExpr.ArrayOrListComputed(_, inner, _) -> w shadow false inner
     | SynExpr.Record(_, _, fields, _) ->
         // フィールド値・スプレッドは末尾位置ではない。
-        // 43.12 は SynExprRecordField、43.13 は SynExprRecordFieldOrSpread なので、
-        // 具体形に依存せずフィールド内の SynExpr を反射で取り出して走査する。
+        // 43.12はSynExprRecordField、43.13はSynExprRecordFieldOrSpreadなので、
+        // 具体形に依存せずフィールド内のSynExprを反射で取り出して走査する。
         for f in fields do
             for x in containedExprs (box f) do
                 w shadow false x
@@ -558,9 +558,9 @@ let runFile (path: string) =
     collectPhase <- true
 
 // ---------------------------------------------------------------------------
-// メイン: 実行 → サマリ → ベースライン差分（新規があれば exit 1）
+// メイン: 実行 → サマリ → ベースライン差分（新規があればexit 1）
 // ---------------------------------------------------------------------------
-/// リポジトリルート（RykDb.slnx があるディレクトリ）を
+/// リポジトリルート（RykDb.slnxがあるディレクトリ）を
 /// カレントディレクトリとアセンブリ配置地の両方から上へ遡って探す。
 let findRoot () =
     let isRoot (d: string) =
@@ -666,7 +666,7 @@ let printSite (h: Hit) =
 
     printfn "      %s" (srcText h.File h.Line)
 
-// --- CLI 引数（先頭はこのアセンブリのパスなので捨てる） ---
+// --- CLI引数（先頭はこのアセンブリのパスなので捨てる） ---
 let cliArgs = Environment.GetCommandLineArgs() |> Array.skip 1 |> Array.toList
 
 let update = cliArgs |> List.exists ((=) "--update")
@@ -789,5 +789,5 @@ else
 
 [<EntryPoint>]
 let main _ =
-    // 上のモジュール初期化がすべての経路で exit 済み（ここには到達しない）。
+    // 上のモジュール初期化がすべての経路でexit済み（ここには到達しない）。
     0

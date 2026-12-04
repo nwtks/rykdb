@@ -5,17 +5,17 @@
 namespace RykDb.Core
 
 module internal OpsJoinHash =
-    /// ハッシュ表（キー → 一致行）。1段構築のため ResizeArray をそのまま保持する。
+    /// ハッシュ表（キー → 一致行）。1段構築のためResizeArrayをそのまま保持する。
     type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<SqlValue array>>
 
     /// 結合キーを順序保持符号化する。
-    /// ハッシュの等値判定を SQL の比較（`SqlValue.compareValuesV`）と一致させる:
-    /// NaN は単一のビットパターンに正規化され、DECIMAL の 1.0 と 1.00 は同じキーになる。
+    /// ハッシュの等値判定をSQLの比較（`SqlValue.compareValuesV`）と一致させる:
+    /// NaNは単一のビットパターンに正規化され、DECIMALの1.0と1.00は同じキーになる。
     /// パーティション分割も同じ符号化を使うので、等しいキーは必ず同じパーティションに入る。
     let private encodeKey (row: SqlValue array) (keys: int array) =
         KeyBuilder.ofValues (OpsJoinShared.keyOf row keys)
 
-    /// 左行を右幅まで NULL で埋める。
+    /// 左行を右幅までNULLで埋める。
     let private joinPadded (rightWidth: int) (lrow: SqlValue array) =
         OpsJoinShared.padWithNulls lrow rightWidth
 
@@ -126,9 +126,9 @@ module internal OpsJoinHash =
     /// ハッシュ結合 / インデックス入れ子ループの共通ループ。
     /// `keyFor` は左行からルックアップ用のキーを作る
     /// （ハッシュ結合は符号化したバイト列、インデックス探索は索引列の値）。
-    /// lookupRows は左キーから右の行を返す（空の Op でもよい）。
+    /// lookupRowsは左キーから右の行を返す（空のOpでもよい）。
     /// <remarks>
-    /// Op.compute の継続内の相互再帰は「次の行を要求されたとき」に 1段ずつ進むので、スタックは積み上がらない。
+    /// Op.computeの継続内の相互再帰は「次の行を要求されたとき」に1段ずつ進むので、スタックは積み上がらない。
     /// </remarks>
     let joinProbe
         (isLeft: bool)
@@ -147,7 +147,7 @@ module internal OpsJoinHash =
 
         joinProbeLoop isLeft leftKeys rightWidth resolve residual keyFor lookupRows left
 
-    /// ハッシュ表の 1バケットへ行を追加する。
+    /// ハッシュ表の1バケットへ行を追加する。
     let private hashAdd (table: HashTable) (key: byte array) (rrow: SqlValue array) =
         match table.TryGetValue key with
         | true, bucket -> bucket.Add rrow
@@ -156,9 +156,9 @@ module internal OpsJoinHash =
             bucket.Add rrow
             table.[key] <- bucket
 
-    /// 右側のハッシュ表を作る（NULL キーは登録しない）。
+    /// 右側のハッシュ表を作る（NULLキーは登録しない）。
     /// キーは順序保持符号化のバイト列（`encodeKey`）なので、
-    /// `SqlValue` の構造的等価と SQL の比較が食い違う値（NaN など）も正しく一致する。
+    /// `SqlValue` の構造的等価とSQLの比較が食い違う値（NaNなど）も正しく一致する。
     /// バケットは右入力の順序を保つ（マージ結合と同じ出力順にするため）。
     let private buildHashTable (rightRows: SqlValue array array) (rightKeys: int array) =
         let table =
@@ -184,7 +184,7 @@ module internal OpsJoinHash =
         | true, bucket -> ret (Op.ofResizeArray bucket)
         | _ -> ret Op.Empty
 
-    /// 左 build 版ハッシュ結合の probe（右行を 1つずつ進める）。
+    /// 左build版ハッシュ結合のprobe（右行を1つずつ進める）。
     let rec private buildLeftProbe
         (right: Op)
         (rightKeys: int array)
@@ -206,7 +206,7 @@ module internal OpsJoinHash =
                         | Ok rows -> Op.next (buildLeftEmit right rightKeys table resolve residual rrow rnext rows))
             cur
 
-    /// 左 build 版ハッシュ結合の一致行を出す。
+    /// 左build版ハッシュ結合の一致行を出す。
     and private buildLeftEmit
         (right: Op)
         (rightKeys: int array)
@@ -231,8 +231,8 @@ module internal OpsJoinHash =
                         buildLeftEmit right rightKeys table resolve residual rrow rnext rest
                     ))
 
-    /// 左をハッシュ表にした INNER ハッシュ結合の probe。
-    /// 右行ごとに左の一致行を引き、`左行 ++ 右行` の順で返す（列順は通常の JOIN と同じ）。
+    /// 左をハッシュ表にしたINNERハッシュ結合のprobe。
+    /// 右行ごとに左の一致行を引き、`左行 ++ 右行` の順で返す（列順は通常のJOINと同じ）。
     let private joinProbeBuildLeft
         (leftSchema: Schema)
         (rightSchema: Schema)
@@ -246,7 +246,7 @@ module internal OpsJoinHash =
 
         buildLeftProbe right rightKeys table resolve residual right
 
-    /// 結合結果が尽きたら cleanup を呼ぶ再帰本体。
+    /// 結合結果が尽きたらcleanupを呼ぶ再帰本体。
     let rec private onExhaustedGo (cleanup: unit -> unit) (cur: Op) =
         Op.compute (fun () ->
             match Op.next cur with
@@ -265,7 +265,7 @@ module internal OpsJoinHash =
     /// パーティション分割用に結合キーを順序保持符号化する。
     let private hashKeyBytes (keys: int array) (row: SqlValue array) = encodeKey row keys
 
-    /// 退避した spool をスコープへ登録して台帳に積む。
+    /// 退避したspoolをスコープへ登録して台帳に積む。
     let private hashRegister
         (budget: MemoryBudget)
         (spools: System.Collections.Generic.List<RowSpool>)
@@ -275,7 +275,7 @@ module internal OpsJoinHash =
         spools.Add spool
         spool
 
-    /// 書き出したパーティションの spool を作業スコープへ登録する。
+    /// 書き出したパーティションのspoolを作業スコープへ登録する。
     let private registerPartitionSpools
         (budget: MemoryBudget)
         (spools: System.Collections.Generic.List<RowSpool>)
@@ -288,11 +288,11 @@ module internal OpsJoinHash =
     [<Literal>]
     let private MaxPartitionDepth = 4
 
-    /// 再分割の総数の上限（1回で両側 16本ずつ作る）。
+    /// 再分割の総数の上限（1回で両側16本ずつ作る）。
     [<Literal>]
     let private MaxPartitionSplits = 128
 
-    /// 片側をパーティションへ分割し、spool として登録する。
+    /// 片側をパーティションへ分割し、spoolとして登録する。
     let private hashPartitionSide
         (budget: MemoryBudget)
         (stamp: string)
@@ -350,6 +350,7 @@ module internal OpsJoinHash =
                         err e
                     | Ok() -> registerPartitionSpools budget spools writer |> ret
 
+    /// 左側をメモリバケットへ溜め、上限超過時はspoolへ書き出す。
     [<TailCall>]
     let rec private hashPartitionLeftGather
         (budget: MemoryBudget)
@@ -380,9 +381,9 @@ module internal OpsJoinHash =
                     hashPartitionLeftGather budget stamp spools keys buckets (used + size) nxt
 
     /// 左側をパーティションへ分割する。
-    /// まずメモリ上の16バケットへ溜め、作業メモリに収まれば run を作らずに返す。
+    /// まずメモリ上の16バケットへ溜め、作業メモリに収まればrunを作らずに返す。
     /// 超えた時点で溜めた行を `PartitionWriter` へ書き出し、残りを既存経路で分割する
-    /// （`Op` は one-shot なので、事前判定のために読み切ってからやり直すことはできない）。
+    /// （`Op` はone-shotなので、事前判定のために読み切ってからやり直すことはできない）。
     let private hashPartitionLeft
         (budget: MemoryBudget)
         (stamp: string)
@@ -393,6 +394,7 @@ module internal OpsJoinHash =
         let buckets = Array.init Spill.Partitions (fun _ -> [])
         hashPartitionLeftGather budget stamp spools keys buckets 0L src
 
+    /// メモリ上の行をsalt付きパーティションへ振り分ける。
     [<TailCall>]
     let rec private splitMemory (salt: uint64) (keys: int array) (buckets: SqlValue array list array) =
         function
@@ -408,7 +410,7 @@ module internal OpsJoinHash =
                 buckets.[p] <- row :: buckets.[p]
                 splitMemory salt keys buckets rest
 
-    /// 1つの spool を salt 付きで再分割する。
+    /// 1つのspoolをsalt付きで再分割する。
     let private hashRepartitionOne
         (budget: MemoryBudget)
         (stamp: string)
@@ -438,16 +440,16 @@ module internal OpsJoinHash =
             )
         | RowSpool.Disk _ -> err (DbError.internalError "hash join: パーティションが複数の run です")
 
-    /// パーティション 1組の処理結果。
+    /// パーティション1組の処理結果。
     type private HashJoinStep =
-        /// ハッシュ結合の Op を作れた。
+        /// ハッシュ結合のOpを作れた。
         | HashJoinEmit of Op
         /// 再分割したパーティション（深さ, salt, 左, 右）。
         | HashJoinSplit of (int * uint64 * RowSpool * RowSpool) list
         /// 深さ上限に達したのでマージ結合へフォールバックした。
         | HashJoinMergeFallback of Op
 
-    /// 左右のパーティションを salt を変えて再分割する。
+    /// 左右のパーティションをsaltを変えて再分割する。
     let private hashSplitBoth budget stamp spools salt depth leftKeys rightKeys lspool rspool =
         match hashRepartitionOne budget stamp spools salt "l" leftKeys lspool with
         | Ok lparts ->
@@ -461,8 +463,8 @@ module internal OpsJoinHash =
             | Error e -> err e
         | Error e -> err e
 
-    /// パーティション 1組を処理する。
-    /// メモリに載ればハッシュ表を作って probe し、超過なら再分割、深さ上限ならマージ結合へ落とす。
+    /// パーティション1組を処理する。
+    /// メモリに載ればハッシュ表を作ってprobeし、超過なら再分割、深さ上限ならマージ結合へ落とす。
     let private hashJoinStep
         (isLeft: bool)
         (budget: MemoryBudget)
@@ -534,10 +536,10 @@ module internal OpsJoinHash =
                 | Error e -> err e
             | Error e -> err e
 
-    /// パーティションを 1つずつ遅延処理する。
-    /// 先頭の 1 行を返す前に全パーティションのハッシュ表を作らない
-    /// （LIMIT や早期終了で残りを構築しない）。
-    /// 再帰は `Op.compute` の継続内で 1パーティションずつ進む（スタックは積まれない）。
+    /// パーティションを1つずつ遅延処理する。
+    /// 先頭の1行を返す前に全パーティションのハッシュ表を作らない
+    /// （LIMITや早期終了で残りを構築しない）。
+    /// 再帰は `Op.compute` の継続内で1パーティションずつ進む（スタックは積まれない）。
     let rec private hashJoinWorkOp
         (isLeft: bool)
         (budget: MemoryBudget)
@@ -627,13 +629,13 @@ module internal OpsJoinHash =
 
     /// ハッシュ結合の外部版。
     /// 両側を結合キーで `Spill.Partitions` 本に分割し、
-    /// 各パーティションの右をハッシュ表にして左を probe する。
-    /// 上限を超えるパーティションは salt を変えて再分割し、
+    /// 各パーティションの右をハッシュ表にして左をprobeする。
+    /// 上限を超えるパーティションはsaltを変えて再分割し、
     /// 深さ上限でマージ結合へフォールバックする。
     /// <remarks>
-    /// 出力順はパーティション順（ORDER BY が無い限り SQL は順序を保証しない）。
+    /// 出力順はパーティション順（ORDER BYが無い限りSQLは順序を保証しない）。
     /// 一時ファイルは `Spill.registerSpool` で `ScanScope` に登録する。
-    /// `joinWork` は明示スタックで 1パーティションずつ処理する。
+    /// `joinWork` は明示スタックで1パーティションずつ処理する。
     /// </remarks>
     let private hashJoinPartitioned
         (isLeft: bool)
@@ -664,7 +666,7 @@ module internal OpsJoinHash =
                 )
 
 
-    /// ハッシュ結合の共通本体。`isLeft` だけが INNER / LEFT の差。
+    /// ハッシュ結合の共通本体。`isLeft` だけがINNER / LEFTの差。
     let private hashJoinWith
         (isLeft: bool)
         (budget: MemoryBudget)
@@ -724,9 +726,9 @@ module internal OpsJoinHash =
         =
         hashJoinWith false budget leftSchema left leftKeys rightSchema right rightKeys residual
 
-    /// INNER JOIN（ハッシュ結合）。左側をハッシュ表にし、右を 1回だけ流す。
+    /// INNER JOIN（ハッシュ結合）。左側をハッシュ表にし、右を1回だけ流す。
     /// 左が小さい場合のメモリ使用量を右のサイズから切り離す。
-    /// 左が上限を超えて退避したときは、右を build する通常の経路へフォールバックする。
+    /// 左が上限を超えて退避したときは、右をbuildする通常の経路へフォールバックする。
     let innerJoinHashBuildLeft
         (budget: MemoryBudget)
         (leftSchema: Schema)

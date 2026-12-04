@@ -1,12 +1,12 @@
 // ===========================================================================
-// Compaction — Leveled compaction と不要バージョンの回収（GC）。
+// Compaction — Leveled compactionと不要バージョンの回収（GC）。
 //
-// L0 はキー域が重なる複数ファイル、L1 以降は「1ファイル = 1キー域」。
-// 1回の compaction: 入力選択 →
-// 入力をブロック単位でストリーミング merge（`SstMerge`）→
-// gc（同一キーは active snapshot より新しい版と、その snapshot から見える最新 1版を残し、それより古い版を捨てる）→
-// 出力を次レベル（最下位 L6 では同じ L6）に書き、MANIFEST に記録してから入力を削除する。
-// 入力全体はメモリに載せない（ファイルごとの現在ブロック + 出力ファイル 1本分だけ）。
+// L0はキー域が重なる複数ファイル、L1以降は「1ファイル = 1キー域」。
+// 1回のcompaction: 入力選択 →
+// 入力をブロック単位でストリーミングmerge（`SstMerge`）→
+// gc（同一キーはactive snapshotより新しい版と、そのsnapshotから見える最新1版を残し、それより古い版を捨てる）→
+// 出力を次レベル（最下位L6では同じL6）に書き、MANIFESTに記録してから入力を削除する。
+// 入力全体はメモリに載せない（ファイルごとの現在ブロック + 出力ファイル1本分だけ）。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -14,28 +14,28 @@ namespace RykDb.Core
 /// レベルごとの容量上限（バイト）。
 type internal CompactionOptions =
     {
-        /// 各レベルの上限。L1 から L6 まで 10 倍ずつ。
+        /// 各レベルの上限。L1からL6まで10倍ずつ。
         MaxLevelBytes: int64 array
-        /// L0 のファイル数がこの数以上になったら L0 → L1 の compaction を行う
+        /// L0のファイル数がこの数以上になったらL0 → L1のcompactionを行う
         L0CompactionTrigger: int
-        /// 1回の compaction で seed とするファイル数の目安（重なり閉包により超えうる）
+        /// 1回のcompactionでseedとするファイル数の目安（重なり閉包により超えうる）
         MaxInputFiles: int
-        /// 出力 SSTable ファイルの目標バイト数（概算値で近似するため厳密ではない）
+        /// 出力SSTableファイルの目標バイト数（概算値で近似するため厳密ではない）
         OutputFileTargetBytes: int64
-        /// このレベル以下（最下位側）へ降ろす compaction で tombstone を消すか（既定値 = 最下位）
+        /// このレベル以下（最下位側）へ降ろすcompactionでtombstoneを消すか（既定値 = 最下位）
         /// <remarks>
-        /// 最下位以外を指定すると、上位レベルに残る旧版を確認せずに tombstone を落としてデータが復活し得る
-        /// （LevelDB の IsBaseLevelForKey 相当の検査がないため）。
+        /// 最下位以外を指定すると、上位レベルに残る旧版を確認せずにtombstoneを落としてデータが復活し得る
+        /// （LevelDBのIsBaseLevelForKey相当の検査がないため）。
         /// 変更する場合は入力選択に上位レベルの重なり検査を追加すること。
         /// </remarks>
         DropTombstonesBelowLevel: int
-        /// Bloom filter の誤検出率
+        /// Bloom filterの誤検出率
         BloomFalsePositiveRate: float
     }
 
 module internal CompactionOptions =
     /// 既定値。
-    /// L0 はファイル数が L0CompactionTrigger に達したら L1 へ compaction する。
+    /// L0はファイル数がL0CompactionTriggerに達したらL1へcompactionする。
     let Defaults =
         let mib = 1024L * 1024L
 
@@ -66,15 +66,15 @@ type internal CompactionResult =
         Added: FileMetaData list
         /// 入力として使った（= もう不要になった）ファイル
         Removed: FileMetaData list
-        /// GC で捨てたエントリ数
+        /// GCで捨てたエントリ数
         DroppedVersions: int
-        /// GC で捨てた tombstone 数
+        /// GCで捨てたtombstone数
         DroppedTombstones: int
     }
 
 module internal Compaction =
-    /// レベルごとの超過度（1 未満なら未超過）。
-    /// L0 はファイル数、L1 以降はバイト数で測る。単位が違うので比で比較する。
+    /// レベルごとの超過度（1未満なら未超過）。
+    /// L0はファイル数、L1以降はバイト数で測る。単位が違うので比で比較する。
     let private excessRatio (options: CompactionOptions) (v: Version) (level: int) =
         if level = 0 then
             let trigger = options.L0CompactionTrigger
@@ -96,7 +96,7 @@ module internal Compaction =
                 float (v.Files.[level] |> Array.sumBy _.Size) / float limit
 
     /// 最も超過しているレベルを選ぶ（同点なら小さいレベルを優先）。
-    /// 最小レベル固定だと L0 が常に閾値超えのとき L1 以降が飢餓する。
+    /// 最小レベル固定だとL0が常に閾値超えのときL1以降が飢餓する。
     let private findCompactionLevel (options: CompactionOptions) (v: Version) =
         [ 0 .. Levels.Max ]
         |> List.fold
@@ -121,7 +121,7 @@ module internal Compaction =
             OutputLevel: int
         }
 
-    /// 次に compaction するレベルを選ぶ。
+    /// 次にcompactionするレベルを選ぶ。
     let private pickCompaction (options: CompactionOptions) (v: Version) =
         match findCompactionLevel options v with
         | None -> None
@@ -148,9 +148,9 @@ module internal Compaction =
     let private deleteCompactOutputs (dir: string) (files: FileMetaData list) =
         FileMetaData.deleteObsolete dir files |> ignore
 
-    /// 古い版 1つを GC の判定に沿って取り込む。
-    /// 状態は (残す版の逆順, 捨てた数, SeqNo <= snapshot の版を残したか)。
-    /// `newest` が snapshot より新しいときだけ、境界の 1版を残す。
+    /// 古い版1つをGCの判定に沿って取り込む。
+    /// 状態は (残す版の逆順, 捨てた数, SeqNo <= snapshotの版を残したか)。
+    /// `newest` がsnapshotより新しいときだけ、境界の1版を残す。
     let private gcStep
         (activeSnapshot: uint64)
         (newest: SstEntry)
@@ -164,9 +164,9 @@ module internal Compaction =
         else
             struct (kept, dropped + 1, keptVisible)
 
-    /// 同一キーの版グループを GC する（純粋関数）。
-    /// `older` は `newest` より古い版（SeqNo 降順）。
-    /// 戻り値は (残す版, 捨てた版数, 捨てた tombstone 数)。
+    /// 同一キーの版グループをGCする（純粋関数）。
+    /// `older` は `newest` より古い版（SeqNo降順）。
+    /// 戻り値は (残す版, 捨てた版数, 捨てたtombstone数)。
     /// `activeSnapshot = 0` は「制限なし」を表す。
     let internal gcGroup (activeSnapshot: uint64) (dropTombstones: bool) (older: SstEntry list) (newest: SstEntry) =
         let struct (keptRev, dropped, _) =
@@ -181,7 +181,7 @@ module internal Compaction =
         | GatherStopped
         | Gathered of SstMerge * SstEntry list * int
 
-    /// 同じキーの版を集めながら GC する（停止要求時は中断）。
+    /// 同じキーの版を集めながらGCする（停止要求時は中断）。
     /// 保持するのは残す版だけで、捨てる版は数だけを数える
     /// （ホットキーで版が多くてもメモリが版数に比例しない）。
     [<TailCall>]
@@ -216,7 +216,7 @@ module internal Compaction =
         | NextGroupStopped
         | NextGroup of SstEntry list * int * int * SstMerge
 
-    /// GC を適用した次のグループを取り出す。
+    /// GCを適用した次のグループを取り出す。
     let private nextGroup (activeSnapshot: uint64) (shouldStop: unit -> bool) (dropTombstones: bool) (merge: SstMerge) =
         if shouldStop () then
             ret NextGroupStopped
@@ -234,8 +234,8 @@ module internal Compaction =
             | Error e -> err e
 
     /// 出力ファイル番号の供給方法。
-    /// 同期 compaction は決まった開始番号から純粋に進め、
-    /// バックグラウンド compaction はホストが持つ allocator から取得する。
+    /// 同期compactionは決まった開始番号から純粋に進め、
+    /// バックグラウンドcompactionはホストが持つallocatorから取得する。
     type private FileNumberSupply =
         | Sequence of FileNumber
         | Allocator of (unit -> FileNumber)
@@ -246,7 +246,7 @@ module internal Compaction =
         | Sequence current -> current, Sequence(current + 1L)
         | Allocator allocate -> allocate (), supply
 
-    /// 溜めたチャンクを 1ファイルとして書き出す。
+    /// 溜めたチャンクを1ファイルとして書き出す。
     let private flushChunk
         (dir: string)
         (options: CompactionOptions)
@@ -266,7 +266,7 @@ module internal Compaction =
                 (List.rev chunk)
             |> Result.map Some
 
-    /// compaction の結果レコードを組み立てる。
+    /// compactionの結果レコードを組み立てる。
     let private finish
         (plan: CompactionPlan)
         (allInputs: FileMetaData list)
@@ -379,7 +379,7 @@ module internal Compaction =
                         (droppedVersions + dropped)
                         (droppedTombstones + tombstones)
 
-    /// 出力を書き切って merge を解放する。
+    /// 出力を書き切ってmergeを解放する。
     let private runPump
         (dir: string)
         (options: CompactionOptions)
@@ -407,7 +407,7 @@ module internal Compaction =
         let mx' = if Bytes.compare f.Largest mx >= 0 then f.Largest else mx
         mn', mx'
 
-    /// ファイル列のキー範囲を求める（空なら CorruptionError）。
+    /// ファイル列のキー範囲を求める（空ならCorruptionError）。
     let private boundsOf (files: FileMetaData array) =
         match Array.tryHead files with
         | None -> err (DbError.corruption "compaction の入力ファイルが空です（MANIFEST のキー範囲が不正）")
@@ -433,7 +433,7 @@ module internal Compaction =
                 expand current next minKey' maxKey'
         | Error e -> err e
 
-    /// 指定レベルの compaction 入力を選ぶ。
+    /// 指定レベルのcompaction入力を選ぶ。
     let private selectInputs (version: Version) (level: int) (maxFiles: int) =
         let current = Version.filesAt level version
         let seed = current |> Array.toList |> List.truncate maxFiles
@@ -453,7 +453,7 @@ module internal Compaction =
             |> boundsOf
             >>= fun (minBound, maxBound) -> expand current next minBound maxBound
 
-    /// 入力ファイルを走査として開く（停止要求時は閉じて None）。
+    /// 入力ファイルを走査として開く（停止要求時は閉じてNone）。
     [<TailCall>]
     let rec private openInputs
         (openScan: FileMetaData -> Result<SstScan, DbError>)
@@ -482,7 +482,7 @@ module internal Compaction =
             scans |> Array.iter SstScan.dispose
             err e
 
-    /// 選択したレベルの compaction を実行する。
+    /// 選択したレベルのcompactionを実行する。
     let private compactPlan
         (dir: string)
         (version: Version)
@@ -505,13 +505,13 @@ module internal Compaction =
                 return! runPump dir options plan activeSnapshot supply shouldStop allInputs merge
         }
 
-    /// 1回の Leveled compaction を行う（ストリーミング）。
+    /// 1回のLeveled compactionを行う（ストリーミング）。
     /// <remarks>
-    /// 入力は全読みしない。各ファイルを `SstScan` で開き、`SstMerge` で 1件ずつマージしながら
-    /// キー単位で GC し、出力ファイル 1本分（`OutputFileTargetBytes` 相当）だけをメモリに持つ。
+    /// 入力は全読みしない。各ファイルを `SstScan` で開き、`SstMerge` で1件ずつマージしながら
+    /// キー単位でGCし、出力ファイル1本分（`OutputFileTargetBytes` 相当）だけをメモリに持つ。
     /// 出力ファイルはキーの切れ目で切り替えるので、1つのキーの版が複数ファイルに跨らない。
     /// `openScan` はファイルの先頭から読むスキャンを返す（部分読みリーダーを使えばブロック単位で読む）。
-    /// MANIFEST の更新と実ファイルの削除は呼び出し側が行う。
+    /// MANIFESTの更新と実ファイルの削除は呼び出し側が行う。
     /// </remarks>
     let private runCompact
         (dir: string)
@@ -526,10 +526,10 @@ module internal Compaction =
         | Some plan -> compactPlan dir version options plan activeSnapshot supply openScan shouldStop
         | None -> ret EmptyCompactResult
 
-    /// バックグラウンド compaction。
+    /// バックグラウンドcompaction。
     /// ファイル番号は [allocateFileNumber] から取得する。
-    /// `shouldStop` が true を返したら、作成済みの出力を削除し、
-    /// 入力の走査を閉じて空の結果を返す（MANIFEST には何も書かない）。
+    /// `shouldStop` がtrueを返したら、作成済みの出力を削除し、
+    /// 入力の走査を閉じて空の結果を返す（MANIFESTには何も書かない）。
     let compactWith
         (dir: string)
         (version: Version)
@@ -541,8 +541,8 @@ module internal Compaction =
         =
         runCompact dir version options activeSnapshot (Allocator allocateFileNumber) openScan shouldStop
 
-    /// 同期 compaction。
-    /// ファイル番号は [nextFileNumber] から 1 ずつ採番する。
+    /// 同期compaction。
+    /// ファイル番号は [nextFileNumber] から1ずつ採番する。
     let compact
         (dir: string)
         (version: Version)

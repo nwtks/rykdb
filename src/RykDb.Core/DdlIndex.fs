@@ -1,5 +1,5 @@
 // ===========================================================================
-// DdlIndex — CREATE / DROP INDEX と backfill。
+// DdlIndex — CREATE / DROP INDEXとbackfill。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -26,18 +26,18 @@ module internal DdlIndex =
             | Error e -> err e
         | Error e -> err e
 
-    /// 索引 keyspace の UNIQUE 制約を検査する。
+    /// 索引keyspaceのUNIQUE制約を検査する。
     let private checkUniqueIndex (idx: IndexSchema) (store: RowStore) =
         RowStore.scanKeys idx.Storage [||] 0 store
         >>= SstScan.withScan (checkUniqueEntries idx None)
 
-    /// 後始末の失敗を無視して keyspace を空にする。
+    /// 後始末の失敗を無視してkeyspaceを空にする。
     let private clearSpaceIgnoringError (state: ExecState) (space: string) =
         match ExecState.clearSpaceChunksResult space state with
         | Ok next -> next
         | Error _ -> state
 
-    /// 索引 keyspace に全行の索引エントリを書き込む。
+    /// 索引keyspaceに全行の索引エントリを書き込む。
     let private backfillIndex (tableName: string) (idx: IndexSchema) (state: ExecState) =
         match Catalog.findTable tableName state.Catalog with
         | None -> ret state
@@ -123,7 +123,7 @@ module internal DdlIndex =
                     ret ()
         }
 
-    /// CREATE INDEX のカタログ定義。
+    /// CREATE INDEXのカタログ定義。
     let private indexDefinition (ci: CreateIndex) (state: ExecState) =
         {
             IndexName = ci.Name
@@ -133,7 +133,7 @@ module internal DdlIndex =
             StorageName = Some(DdlStorageName.uniqueStorage (Keyspace.index ci.Name) state.Catalog)
         }
 
-    /// CREATE INDEX 本体（排他は呼び出し側で取る）。
+    /// CREATE INDEX本体（排他は呼び出し側で取る）。
     let private createIndexCore (ci: CreateIndex) (state: ExecState) =
         match Catalog.findTable ci.Table state.Catalog with
         | None -> err (sprintf "テーブル %s が存在しません" ci.Table |> DbError.notFound)
@@ -154,7 +154,7 @@ module internal DdlIndex =
             }
 
     /// CREATE INDEX
-    /// （索引 keyspace を空にしてから backfill する）。
+    /// （索引keyspaceを空にしてからbackfillする）。
     let createIndex (ci: CreateIndex) (state: ExecState) =
         match Catalog.findIndex ci.Name state.Catalog with
         | Some _ when ci.IfNotExists -> ret state
@@ -162,8 +162,8 @@ module internal DdlIndex =
 
     /// DROP INDEX。
     /// 先にカタログから定義を外して索引を見えなくし、
-    /// その後で索引 keyspace をチャンク単位で tombstone 消去する。
-    /// 後始末が中断しても、次回の CREATE INDEX が同名 keyspace を空にしてから作る。
+    /// その後で索引keyspaceをチャンク単位でtombstone消去する。
+    /// 後始末が中断しても、次回のCREATE INDEXが同名keyspaceを空にしてから作る。
     let private dropIndexCore (name: string) (ifExists: bool) (state: ExecState) =
         match Catalog.findIndex name state.Catalog with
         | None ->

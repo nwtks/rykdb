@@ -1,6 +1,6 @@
 namespace RykDb.Core
 
-/// 1つの SSTable のメタデータ。
+/// 1つのSSTableのメタデータ。
 type internal FileMetaData =
     {
         FileNumber: FileNumber
@@ -12,22 +12,22 @@ type internal FileMetaData =
         EntryCount: int64
         /// ファイルサイズ（バイト）
         Size: int64
-        /// このファイルに含まれる SeqNo の最大値。
-        /// 起動時の NextSeqNo 復元に使う
-        /// （GC は `Compaction.gcGroup` が activeSnapshot と版ごとの SeqNo で判定する）。
+        /// このファイルに含まれるSeqNoの最大値。
+        /// 起動時のNextSeqNo復元に使う
+        /// （GCは `Compaction.gcGroup` がactiveSnapshotと版ごとのSeqNoで判定する）。
         MaxSeqNo: SeqNo
-        /// 読み取り用のメタデータ（footer / index / Bloom / meta の解析結果）。
-        /// MANIFEST には保存しない（ファイル内容から導出できる）。
+        /// 読み取り用のメタデータ（footer / index / Bloom / metaの解析結果）。
+        /// MANIFESTには保存しない（ファイル内容から導出できる）。
         ReadInfo: SstReadInfo option
     }
 
 module internal FileMetaData =
-    /// SSTable ファイルの拡張子。
+    /// SSTableファイルの拡張子。
     [<Literal>]
     let SstExtension = ".sst"
 
     /// キー範囲も件数も未確定の空メタデータ。
-    /// デコード途中の「番号とレベルだけ分かった」状態や、「compaction なし」の報告に使う
+    /// デコード途中の「番号とレベルだけ分かった」状態や、「compactionなし」の報告に使う
     /// （フィールドは上書きする）。
     let Zero =
         {
@@ -41,15 +41,15 @@ module internal FileMetaData =
             ReadInfo = None
         }
 
-    /// SSTable のファイル名（6桁の番号と拡張子）。
+    /// SSTableのファイル名（6桁の番号と拡張子）。
     let private fileName (fileNumber: FileNumber) =
         sprintf "%06d%s" fileNumber SstExtension
 
-    /// SSTable のフルパス。
+    /// SSTableのフルパス。
     let path (dir: string) (fileNumber: FileNumber) =
         System.IO.Path.Combine(dir, fileName fileNumber)
 
-    /// 書き出し結果から SSTable のメタデータを組み立てる。
+    /// 書き出し結果からSSTableのメタデータを組み立てる。
     let private ofChunk (dir: string) (fileNumber: FileNumber) (level: int) (info: SstWriteInfo) =
         {
             FileNumber = fileNumber
@@ -79,11 +79,11 @@ module internal FileMetaData =
                 System.IO.File.Delete target)
         |> ignore
 
-    /// エントリ列を SSTable としてファイルへストリーム書きし、メタデータを返す。
-    /// ブロックと Bloom filter は 1個ずつ組み立てて書くので、ファイル全体分のメモリを持たない。
-    /// 入力の `seq` は 1回だけ列挙する
-    /// （memtable の flush が全件を配列にしないため）。
-    /// `expectedEntries` は Bloom filter のビット数を決める見積り。
+    /// エントリ列をSSTableとしてファイルへストリーム書きし、メタデータを返す。
+    /// ブロックとBloom filterは1個ずつ組み立てて書くので、ファイル全体分のメモリを持たない。
+    /// 入力の `seq` は1回だけ列挙する
+    /// （memtableのflushが全件を配列にしないため）。
+    /// `expectedEntries` はBloom filterのビット数を決める見積り。
     /// 失敗時（キー順違反・書き込み失敗・空の入力）は部分ファイルを消してからエラーを返す。
     let writeSstable
         (dir: string)
@@ -122,7 +122,7 @@ module internal FileMetaData =
             err (DbError.internalError "Sstable: 空のエントリ列は書き出せません")
         | Ok info -> ret (ofChunk dir fileNumber level info)
 
-    /// ファイルを 1つ削除する（存在しなければ何もしない）。
+    /// ファイルを1つ削除する（存在しなければ何もしない）。
     let private deleteFile (dir: string) (fileNumber: FileNumber) =
         protect (fun () ->
             let p = path dir fileNumber
@@ -134,14 +134,14 @@ module internal FileMetaData =
     let deleteObsolete (dir: string) =
         foldOk (fun () f -> deleteFile dir f.FileNumber) ()
 
-    /// このファイルが [key] を持ち得るか（Bloom より粗い判定）。
+    /// このファイルが [key] を持ち得るか（Bloomより粗い判定）。
     let mightContain (key: byte array) (f: FileMetaData) =
         Bytes.compare f.Smallest key <= 0 && Bytes.compare key f.Largest <= 0
 
-/// LSM のレベル設定。
+/// LSMのレベル設定。
 module internal Levels =
     /// レベル数。
-    /// L0 が flush 出力、L1〜L6 が compaction の出力先。
+    /// L0がflush出力、L1〜L6がcompactionの出力先。
     [<Literal>]
     let Count = 7
 
@@ -149,8 +149,8 @@ module internal Levels =
     [<Literal>]
     let Max = 6
 
-/// LSM のバージョン（レベルごとのファイル集合のスナップショット）。
-/// ファイル追加・削除は新しい Version を返すので、読み取り中に状態が書き換わることはない。
+/// LSMのバージョン（レベルごとのファイル集合のスナップショット）。
+/// ファイル追加・削除は新しいVersionを返すので、読み取り中に状態が書き換わることはない。
 type internal Version =
     {
         /// [level] が、そのレベルのファイル（キーの昇順に並べる）
@@ -159,7 +159,7 @@ type internal Version =
     }
 
 module internal Version =
-    /// 空の Version（全レベル空、次のファイル番号 1）。
+    /// 空のVersion（全レベル空、次のファイル番号1）。
     let Empty =
         {
             Files = Array.create Levels.Count [||]
@@ -169,7 +169,7 @@ module internal Version =
     /// 指定レベルのファイル列。
     let filesAt (level: int) (v: Version) = v.Files.[level]
 
-    /// ファイルを追加した新しい Version を返す。
+    /// ファイルを追加した新しいVersionを返す。
     let addFile (f: FileMetaData) (v: Version) =
         let levelFiles = filesAt f.Level v
 
@@ -181,7 +181,7 @@ module internal Version =
             Files = v.Files |> Array.mapi (fun i l -> if i = f.Level then merged else l)
         }
 
-    /// ファイルを削除した新しい Version を返す。
+    /// ファイルを削除した新しいVersionを返す。
     let deleteFiles (targets: FileMetaData list) (v: Version) =
         let targetNumbers = targets |> List.map _.FileNumber |> Set.ofList
 
@@ -191,7 +191,7 @@ module internal Version =
 
         { v with Files = newFiles }
 
-    /// キー以上の Smallest を持つ最初の位置を二分探索する。
+    /// キー以上のSmallestを持つ最初の位置を二分探索する。
     [<TailCall>]
     let rec private search (key: byte array) (files: FileMetaData array) (lo: int) (hi: int) =
         if lo >= hi then
@@ -204,8 +204,8 @@ module internal Version =
             else
                 search key files lo mid
 
-    /// レベル内で key を含み得るファイルを 1つ返す。
-    /// L1 以降は Smallest 昇順・非重複なので二分探索できる。
+    /// レベル内でkeyを含み得るファイルを1つ返す。
+    /// L1以降はSmallest昇順・非重複なので二分探索できる。
     let private findLevelFile (key: byte array) (files: FileMetaData array) =
         let index = search key files 0 files.Length
 
@@ -214,9 +214,9 @@ module internal Version =
         else
             None
 
-    /// ポイントルックアップで consulted すべきファイル（新しい順）。
-    /// L0 はキー域が重なり得るので範囲内の全ファイルを番号降順に返す。
-    /// L1 以降は 1ファイル = 1キー域なので、レベルごとの二分探索で候補を絞る。
+    /// ポイントルックアップでconsultedすべきファイル（新しい順）。
+    /// L0はキー域が重なり得るので範囲内の全ファイルを番号降順に返す。
+    /// L1以降は1ファイル = 1キー域なので、レベルごとの二分探索で候補を絞る。
     let filesForPointLookup (key: byte array) (v: Version) =
         let l0 =
             v.Files.[0]
@@ -252,14 +252,14 @@ module internal VersionEdit =
             DeletedFiles = []
         }
 
-    /// VersionEdit のファイル変更を適用する（削除してから追加）。
+    /// VersionEditのファイル変更を適用する（削除してから追加）。
     let apply (version: Version) (edit: VersionEdit) =
         let afterDelete = Version.deleteFiles edit.DeletedFiles version
 
         edit.AddedFiles
         |> List.fold (fun current file -> Version.addFile file current) afterDelete
 
-    /// VersionEdit の追加ファイルを符号化する。
+    /// VersionEditの追加ファイルを符号化する。
     let private encodeAdded (f: FileMetaData) =
         Writer.build
             [
@@ -272,11 +272,11 @@ module internal VersionEdit =
                 Writer.lengthPrefixed f.Largest
             ]
 
-    /// VersionEdit の削除ファイルを符号化する。
+    /// VersionEditの削除ファイルを符号化する。
     let private encodeDeleted (f: FileMetaData) =
         Writer.build [ Writer.varint (uint64 f.FileNumber); Writer.varint (uint64 f.Level) ]
 
-    /// VersionEdit をバイト列にする。
+    /// VersionEditをバイト列にする。
     let encode (edit: VersionEdit) =
         let steps =
             (edit.AddedFiles
@@ -286,7 +286,7 @@ module internal VersionEdit =
 
         Writer.build [ Writer.build steps |> Writer.lengthPrefixed ]
 
-    /// VersionEdit の符号化された int64 を読む（上限超過は CorruptionError）。
+    /// VersionEditの符号化されたint64を読む（上限超過はCorruptionError）。
     let private readInt64 (label: string) (c: Cursor) =
         Reader.readVarint c
         >>= fun (v, c) ->
@@ -295,10 +295,10 @@ module internal VersionEdit =
             else
                 ret (int64 v, c)
 
-    /// VersionEdit のファイル番号を読む。
+    /// VersionEditのファイル番号を読む。
     let private readFileNumber = readInt64 "ファイル番号"
 
-    /// VersionEdit のレベルを読む（範囲外は CorruptionError）。
+    /// VersionEditのレベルを読む（範囲外はCorruptionError）。
     let private readLevel (c: Cursor) =
         Reader.readVarint c
         >>= fun (v, c) ->
@@ -307,7 +307,7 @@ module internal VersionEdit =
             else
                 ret (int v, c)
 
-    /// VersionEdit の追加ファイル 1件を読む。
+    /// VersionEditの追加ファイル1件を読む。
     let private decodeAdded (c: Cursor) =
         result {
             let! num, c = readFileNumber c
@@ -332,7 +332,7 @@ module internal VersionEdit =
                 }
         }
 
-    /// VersionEdit の削除ファイル 1件を読む。
+    /// VersionEditの削除ファイル1件を読む。
     let private decodeDeleted (c: Cursor) =
         result {
             let! num, c = readFileNumber c
@@ -346,7 +346,7 @@ module internal VersionEdit =
                 }
         }
 
-    /// VersionEdit のレコード 1件を読む（追加なら isAdded=true）。
+    /// VersionEditのレコード1件を読む（追加ならisAdded=true）。
     let private decodeStep (c: Cursor) =
         result {
             let! tag, c = Reader.readVarint c
@@ -362,7 +362,7 @@ module internal VersionEdit =
             return c, file, tag = 1UL
         }
 
-    /// VersionEdit の全レコードを読む。
+    /// VersionEditの全レコードを読む。
     [<TailCall>]
     let rec private readFiles (c: Cursor) (added: FileMetaData list) (deleted: FileMetaData list) =
         if Cursor.atEnd c then
@@ -376,7 +376,7 @@ module internal VersionEdit =
                     readFiles c' added (f :: deleted)
             | Error e -> err e
 
-    /// バイト列から VersionEdit を復元する（要素 1件のリスト）。
+    /// バイト列からVersionEditを復元する（要素1件のリスト）。
     let decode (data: byte array) =
         result {
             let! body, _ = Cursor.create data |> Reader.readLengthPrefixed
@@ -391,23 +391,23 @@ module internal VersionEdit =
                 ]
         }
 
-/// MANIFEST に反映済みの現在状態
-/// （background compaction が共有する）。
+/// MANIFESTに反映済みの現在状態
+/// （background compactionが共有する）。
 type internal PublishedState =
     {
         Version: Version
-        /// 有効な manifest 番号
+        /// 有効なmanifest番号
         ManifestNumber: ManifestNumber
-        /// commit 時に更新される GC 境界。0 は「全版を残す」。
+        /// commit時に更新されるGC境界。0は「全版を残す」。
         ActiveSnapshot: uint64
-        /// 直近の compaction の失敗（成功したら None）。
+        /// 直近のcompactionの失敗（成功したらNone）。
         LastCompactionError: DbError option
-        /// publish のたびに増える世代番号。
+        /// publishのたびに増える世代番号。
         Generation: int64
     }
 
 module internal PublishedState =
-    /// 初期状態（Generation 0、GC 境界 0 = 全版を残す）。
+    /// 初期状態（Generation 0、GC境界0 = 全版を残す）。
     let initial (version: Version) (manifestNumber: ManifestNumber) =
         {
             Version = version

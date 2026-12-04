@@ -1,5 +1,5 @@
 // ===========================================================================
-// Plan — SELECTの計画（派生テーブル・CPS 相互再帰）と実行の入口（`runSelect`）。
+// Plan — SELECTの計画（派生テーブル・CPS相互再帰）と実行の入口（`runSelect`）。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -34,7 +34,7 @@ module internal Plan =
         | [] -> k (List.rev acc)
         | x :: rest -> f x (fun y -> mapC f rest (y :: acc) k)
 
-    /// FROM / JOIN の入力を `TableRef` に読み替える。
+    /// FROM / JOINの入力を `TableRef` に読み替える。
     /// `resolveSourcesC` が派生テーブルを実テーブル参照（別名）へ書き換えるので、
     /// ここに来る `Derived` は解決漏れ。
     let private sourceRef =
@@ -50,7 +50,7 @@ module internal Plan =
         }
 
     /// 文の入力（FROM / JOIN）を実テーブルとして登録する。
-    /// 派生テーブルはスキーマだけを連結する（カタログにも ctx.Schemas にも登録しない）。
+    /// 派生テーブルはスキーマだけを連結する（カタログにもctx.Schemasにも登録しない）。
     /// 派生の引き当ては参照名（別名があれば別名）で行う。
     /// 実表名で引くと、実表に別名を付けても他の派生の別名と衝突して別の計画を使う。
     let private registerSources (ctx: ExecContext) (derived: Map<string, PlannedQuery>) =
@@ -81,9 +81,9 @@ module internal Plan =
     let private singleColumnSubqueryMessage (count: int) =
         sprintf "サブクエリは 1列だけを返す必要があります（%d 列）" count |> DbError.typeError
 
-    /// FROM / JOIN の派生テーブルを計画する（CPS、実行はしない）。
-    /// AST の `Derived` は実テーブル参照（別名）へ書き換え、
-    /// 計画結果は別名の小文字をキーにした Map で返す。
+    /// FROM / JOINの派生テーブルを計画する（CPS、実行はしない）。
+    /// ASTの `Derived` は実テーブル参照（別名）へ書き換え、
+    /// 計画結果は別名の小文字をキーにしたMapで返す。
     [<TailCall>]
     let rec private resolveSourcesC
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
@@ -160,10 +160,10 @@ module internal Plan =
                 ctx
                 sel
 
-    /// 外側スコープ付きで SELECT を計画する（CPS）。
+    /// 外側スコープ付きでSELECTを計画する（CPS）。
     /// 実行はしない。
     /// 集合演算を含む複合文は `planCompoundCWith` へ、
-    /// 通常の SELECT は `planSimpleCWith` へ振り分ける。
+    /// 通常のSELECTは `planSimpleCWith` へ振り分ける。
     and [<TailCall>] private planCoreCWith
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (outer: OuterScope list)
@@ -176,7 +176,7 @@ module internal Plan =
         else
             planCompoundCWith runner outer k ctx stmt
 
-    /// 集合演算の項を計画する（`INTERSECT` の連なりは 1つの `SetOp` へまとめる）。
+    /// 集合演算の項を計画する（`INTERSECT` の連なりは1つの `SetOp` へまとめる）。
     and private planSetTerm
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (outer: OuterScope list)
@@ -197,9 +197,9 @@ module internal Plan =
     /// 集合演算を含む複合SELECTを計画する（CPS）。
     /// 枝を `INTERSECT` > `UNION` / `EXCEPT` の優先順位で項にまとめ、
     /// 項ごとに計画してから左から順に `Logical.SetOp` で結合する。
-    /// 列数は全枝で一致が必要（列名・値の型は先頭の SELECT に従う）。
+    /// 列数は全枝で一致が必要（列名・値の型は先頭のSELECTに従う）。
     /// `ORDER BY` / `LIMIT` / `OFFSET` は結合後の結果全体へ掛ける
-    /// （列名・別名・序数は先頭の SELECT の出力列で解決する）。
+    /// （列名・別名・序数は先頭のSELECTの出力列で解決する）。
     and private planCompoundCWith
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (outer: OuterScope list)
@@ -375,7 +375,7 @@ module internal Plan =
     /// サブクエリを解決してから論理木を組んで実行する（CPS）。
     /// 文の各フィールドを継続の連鎖で解決する。
     /// フィールドの数は固定なので、この関数自身は再帰しない。
-    /// `scopes` の先頭はこのクエリの入力スキーマ（行は実行時に確定するので None）。
+    /// `scopes` の先頭はこのクエリの入力スキーマ（行は実行時に確定するのでNone）。
     /// <remarks>
     /// `planCoreCWith` / `resolveSourcesC` / `resolveSelectC` / `resolveExprC` / `resolveLeafC` は相互再帰する。
     /// どれも「残りの処理」を継続として受け取り、末尾で呼ぶので、
@@ -449,7 +449,7 @@ module internal Plan =
         else
             k e
 
-    /// 式の葉にあるサブクエリを解決して、値・リテラル・IN リストへ置き換える（CPS）。
+    /// 式の葉にあるサブクエリを解決して、値・リテラル・INリストへ置き換える（CPS）。
     /// 外側の行を参照する（相関）サブクエリは、実行時に外側行を受け取る
     /// `CorrelatedSubquery` へ置き換える。
     /// `Expr.rewriteWithC` に渡すので、引数は `runner -> scopes -> ctx -> 式 -> 継続` の順。
@@ -503,7 +503,7 @@ module internal Plan =
             ctx
             sel
 
-    /// EXISTS サブクエリ1つを解決する（CPS）。
+    /// EXISTSサブクエリ1つを解決する（CPS）。
     /// 相関 `EXISTS` は、単一の等値相関なら `IN` 集合へ書き換える。
     and private resolveExistsSubqueryC
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
@@ -654,7 +654,7 @@ module internal Plan =
     /// 相関サブクエリを外側行ごとに再計画して実行する。
     /// 外側参照を値へ置換した文を渡すので、ここから先は通常のサブクエリ解決と同じ経路を通る。
     /// <remarks>
-    /// 入れ子の相関サブクエリも同じ手順で実行するため、自分自身を runner として
+    /// 入れ子の相関サブクエリも同じ手順で実行するため、自分自身をrunnerとして
     /// 計画関数 `planSelectCWith` に渡す必要があり `let rec` にしている。
     /// 実際の再帰呼び出しは `Run` の末尾位置で起きるので、外側行が増えてもフレームは積み上がらない。
     /// </remarks>
@@ -684,13 +684,13 @@ module internal Plan =
     let private planSelectC (k: (Schema * Op) -> Result<'r, DbError>) (ctx: ExecContext) (stmt: SelectStatement) =
         runSubquery |> planSelectCWith [] k ctx stmt
 
-    /// SELECT文を計画・実行して、結果（列名 + 未消費の Op）を返す。
+    /// SELECT文を計画・実行して、結果（列名 + 未消費のOp）を返す。
     /// 行の配列化は呼び出し側（Engine）で行う。
     let runSelect =
         planSelectC (fun (schema, op) -> ret (schema.Columns |> Array.map (fun c -> c.Name), op))
 
     /// EXPLAIN用にSELECTの論理計画だけを組み立てる（実行はしない）。
     /// サブクエリは計画時に解決するため、実際に評価されるものがある
-    /// （通常の SELECT と同じ計画経路を通る）。
+    /// （通常のSELECTと同じ計画経路を通る）。
     let explainSelect (ctx: ExecContext) (stmt: SelectStatement) =
         planCoreCWith runSubquery [] ret ctx stmt

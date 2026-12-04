@@ -14,7 +14,7 @@ open RykDb.Core
 let private pos: Position = { Offset = 0; Line = 7; Column = 3 }
 
 [<Fact>]
-let ``DbError.create: Kind と Message を持つ`` () =
+let ``DbError.create: KindとMessageを持つ`` () =
     let e = DbError.create ErrorKind.NotFound "missing"
     Assert.Equal(ErrorKind.NotFound, e.Kind)
     Assert.Equal("missing", e.Message)
@@ -28,7 +28,7 @@ let ``DbError.syntax: 位置を持つ`` () =
     Assert.Equal(Some pos, e.Position)
 
 [<Fact>]
-let ``DbError の各ファクトリが Kind を設定する`` () =
+let ``DbErrorの各ファクトリがKindを設定する`` () =
     Assert.Equal(ErrorKind.NameError, (DbError.name "x").Kind)
     Assert.Equal(ErrorKind.TypeError, (DbError.typeError "x").Kind)
     Assert.Equal(ErrorKind.ConstraintViolation, (DbError.constraintViolation "x").Kind)
@@ -53,7 +53,7 @@ let ``DbError.toDisplayString: 位置あり`` () =
     Assert.Equal("bad (位置 7行 3列)", DbError.toDisplayString e)
 
 [<Fact>]
-let ``DbError.toDisplayString: Detail あり`` () =
+let ``DbError.toDisplayString: Detailあり`` () =
     let e = DbError.io (System.IO.IOException "boom")
     Assert.Equal("boom [IOException]", DbError.toDisplayString e)
 
@@ -67,7 +67,7 @@ let ``DbError.toDisplayString: どちらもなし`` () =
 // ---------------------------------------------------------------------------
 
 [<Fact>]
-let ``result 計算式: let! で伝播`` () =
+let ``result計算式: let! で伝播`` () =
     let r =
         result {
             let! a = ret 1
@@ -78,7 +78,7 @@ let ``result 計算式: let! で伝播`` () =
     Assert.Equal(Ok 3, r)
 
 [<Fact>]
-let ``result 計算式: Error で早期脱出`` () =
+let ``result計算式: Errorで早期脱出`` () =
     let r =
         result {
             let! a = err (DbError.notFound "x")
@@ -94,12 +94,12 @@ let ``result 計算式: Error で早期脱出`` () =
 // ---------------------------------------------------------------------------
 
 [<Fact>]
-let ``ResultOps.>>= : Ok なら継続を呼ぶ`` () =
+let ``ResultOps.>>= : Okなら継続を呼ぶ`` () =
     let r = ret 1 >>= fun v -> ret (v + 1)
     Assert.Equal(Ok 2, r)
 
 [<Fact>]
-let ``ResultOps.>>= : Error なら伝播`` () =
+let ``ResultOps.>>= : Errorなら伝播`` () =
     let r = err (DbError.notFound "x") >>= fun v -> ret (v + 1)
 
     match r with
@@ -115,7 +115,7 @@ let ``ResultOps.ret / err`` () =
     | Ok _ -> Assert.Fail "err は Error を返すべき"
 
 [<Fact>]
-let ``ResultOps.all: 全 Ok なら Ok`` () =
+let ``ResultOps.all: 全OkならOk`` () =
     let r = all [ ret 1; ret 2 ]
 
     match r with
@@ -123,7 +123,7 @@ let ``ResultOps.all: 全 Ok なら Ok`` () =
     | Error _ -> Assert.Fail "all は Ok を返すべき"
 
 [<Fact>]
-let ``ResultOps.all: 1 つでも Error なら Error`` () =
+let ``ResultOps.all: 1つでもErrorならError`` () =
     let r = all [ ret 1; err (DbError.notFound "x") ]
 
     match r with
@@ -131,7 +131,7 @@ let ``ResultOps.all: 1 つでも Error なら Error`` () =
     | Ok _ -> Assert.Fail "Error が伝播すべき"
 
 [<Fact>]
-let ``ResultOps.all: 最初の Error を返す`` () =
+let ``ResultOps.all: 最初のErrorを返す`` () =
     let r = all [ err (DbError.notFound "first"); err (DbError.typeError "second") ]
 
     match r with
@@ -141,7 +141,7 @@ let ``ResultOps.all: 最初の Error を返す`` () =
     | Ok _ -> Assert.Fail "Error が伝播すべき"
 
 [<Fact>]
-let ``ResultOps.all: 最初の Error で列挙を打ち切る`` () =
+let ``ResultOps.all: 最初のErrorで列挙を打ち切る`` () =
     let mutable seen = 0
 
     let items =
@@ -168,7 +168,7 @@ let ``ResultOps.foldOk`` () =
     Assert.Equal(Ok 6, r)
 
 [<Fact>]
-let ``ResultOps.protect: IOException を IoError に`` () =
+let ``ResultOps.protect: IOExceptionをIoErrorに`` () =
     let r = protect (fun () -> raise (System.IO.IOException "boom"))
 
     match r with
@@ -180,16 +180,16 @@ let ``ResultOps.protect: 正常値を返す`` () =
     Assert.Equal(Ok 42, protect (fun () -> 42))
 
 [<Fact>]
-let ``ResultOps.protect: 壊れたデータの例外は CorruptionError に`` () =
+let ``ResultOps.protect: 壊れたデータの例外はCorruptionErrorに`` () =
     let check kind (f: unit -> 'a) =
         match protect f with
         | Error e -> Assert.Equal(kind, e.Kind)
         | Ok _ -> Assert.Fail "例外は Error に包まれるべき"
 
-    // ファイル内容の破損を表す例外（Format / Overflow）は CorruptionError
+    // ファイル内容の破損を表す例外（Format / Overflow）はCorruptionError
     check ErrorKind.CorruptionError (fun () -> raise (System.FormatException "bad"))
     check ErrorKind.CorruptionError (fun () -> raise (System.OverflowException "big"))
-    // 権限エラーも I/O エラーとして扱う
+    // 権限エラーもI/Oエラーとして扱う
     check ErrorKind.IoError (fun () -> raise (System.UnauthorizedAccessException "denied"))
-    // それ以外の例外は InternalError
+    // それ以外の例外はInternalError
     check ErrorKind.InternalError (fun () -> failwith "boom")

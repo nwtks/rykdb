@@ -1,5 +1,5 @@
 // ===========================================================================
-// OpsDistinct.fs のテスト（DISTINCT）
+// OpsDistinct.fsのテスト（DISTINCT）
 // ===========================================================================
 
 module RykDb.OpsDistinctTests
@@ -26,8 +26,8 @@ let ``distinct: 最初に現れた順序を保つ`` () =
     Assert.Equal<int64>(1L, asInt rows.[1].[0])
 
 [<Fact>]
-let ``distinct: SQL 等値で同じ値（INTEGER / DECIMAL / REAL）は 1 行にまとめる`` () =
-    // `1 = 1.0` は真なので DISTINCT も同じ値として扱う（先頭の行を残す）。
+let ``distinct: SQL等値で同じ値（INTEGER / DECIMAL / REAL）は1行にまとめる`` () =
+    // `1 = 1.0` は真なのでDISTINCTも同じ値として扱う（先頭の行を残す）。
     let op: Op =
         Op.ofArray
             [|
@@ -46,7 +46,7 @@ let ``distinct: SQL 等値で同じ値（INTEGER / DECIMAL / REAL）は 1 行に
 [<Fact>]
 let ``distinct: 上限を超えて退避しても結果と順序が変わらない`` () =
     withDir "distinct-spill" (fun dir ->
-        // 37 種類の行が繰り返し現れる（300 行）。
+        // 37種類の行が繰り返し現れる（300行）。
         let op () =
             opOfRows
                 [

@@ -1,5 +1,5 @@
 // ===========================================================================
-// ParserDml — INSERT / UPDATE / DELETE の構文規則。
+// ParserDml — INSERT / UPDATE / DELETEの構文規則。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -7,7 +7,7 @@ namespace RykDb.Core
 open ParserShared
 
 module internal ParserDml =
-    /// INSERT / UPDATE / DELETE の対象テーブル。
+    /// INSERT / UPDATE / DELETEの対象テーブル。
     /// 別名は受理しない（列解決に使われず、`WHERE x.id` だけがNameErrorになる
     /// 中途半端な状態を避けるため、パース時点で明示エラーにする）。
     let parseTableRef (st: PState) =

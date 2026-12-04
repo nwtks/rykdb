@@ -1,6 +1,6 @@
 # 開発で踏んだ落とし穴
 
-この文書は、RykDb の実装で実際に発生したバグと再発防止策をまとめたもの。
+この文書は、RykDbの実装で実際に発生したバグと再発防止策をまとめたもの。
 設計・仕様・現在の実装の説明は[`architecture.md`](architecture.md)へ置き、
 ここには実際に踏んだ障害とその対策だけを書く。
 不変条件は [`invariants.md`](invariants.md)、
@@ -42,13 +42,13 @@ let rec loop () =
     Op.compute (fun () -> OpStep.OpRow(row, loop ()))
 ```
 
-### 2.2 継続を別ループへ付け替えない
+### 2.2継続を別ループへ付け替えない
 
 filter、map、joinは現在のループを進める継続を使う。
 述語を通した後に元の継続を捨てて別ループを作り直すと、行の重複や欠落が起きる。
 特にJOINでは結合済みの左行に対する次の右行を元の右走査ではなく現在の結合ループへ渡す。
 
-### 2.3 結合演算子に再帰を載せない
+### 2.3結合演算子に再帰を載せない
 
 `next cur >>= fun ... -> go ...`の形はフレームを要素数ぶん積む。
 走査は次の状態を返して末尾再帰で進める。
@@ -66,12 +66,12 @@ let rec go cur =
 再帰呼び出しの後に処理を残さない。
 `Result.map`、`>>=`、レシーバ内で自己再帰しない。
 
-### 2.4 可変な走査状態は演算子ごとに作る
+### 2.4可変な走査状態は演算子ごとに作る
 
 DISTINCT、集約、ハッシュ結合の`seen`、グループ表、右側ハッシュ表をモジュールスコープへ置くとクエリ間で共有される。
 演算子を構築する関数の中で作り、その`Op`の中だけで保持する。
 
-### 2.5 エラーを空行へ変換しない
+### 2.5エラーを空行へ変換しない
 
 式評価やJOINのON評価の失敗を`Op.Empty`へ変換すると一致なしに見えてエラーが消える。
 `OpError`として呼び出し元まで伝播する。
@@ -86,7 +86,7 @@ DISTINCT、集約、ハッシュ結合の`seen`、グループ表、右側ハッ
 
 ## 3. 計画・実行・スキーマ
 
-### 3.1 子へ渡すスキーマを区別する
+### 3.1子へ渡すスキーマを区別する
 
 Sort、Aggregate、Joinには次の2種類のスキーマがある。
 
@@ -120,9 +120,9 @@ WHERE pushdownで右部分木の`Filter`を実行せずスキャンへ直接入�
 集約後の`COUNT(*)`、集約別名、序数、GROUP BY式は列参照として評価できない。
 `AggExpr.prepareAggExprs`で、`SELECT`、`HAVING`、`ORDER BY`に共通してGROUP BY値と集約値のスロット参照へ置換する。
 
-### 3.4 セミ/アンチ結合（EXISTS の decorrelation）
+### 3.4セミ/アンチ結合（EXISTSのdecorrelation）
 
-ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Decorrelate.rewrite`が`Logical.SemiJoin` / `Logical.AntiJoin`へ置き換える。
+ValueSetで表せない相関`EXISTS` / `NOT EXISTS`は、`Decorrelate.rewrite`が`Logical.SemiJoin` / `Logical.AntiJoin`へ置き換える。
 
 踏んだ落とし穴：
 
@@ -132,21 +132,21 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Decorrelate.rewrite`
   置き換えると投影を評価しないので、検査しないと`NameError`が消える。
 - 結合述語にサブクエリ（入れ子の相関）が残る形は置き換えない。
   内側の計画時に解決済みでなければ、`Run`が受け取る行の形が変わってしまう。
-- 内側の木に外側参照が残る（後続 JOIN を参照する等）場合も置き換えない。
-  従来どおり Apply が`NameError`を返す。
+- 内側の木に外側参照が残る（後続JOINを参照する等）場合も置き換えない。
+  従来どおりApplyが`NameError`を返す。
 - キーの等値は`keyNormalize`で判定する。素の`KeyBuilder`は型タグを持つので、
   `INTEGER 1`と`DECIMAL 1.0`をそのまま積むと静かに0行になる。
-- INL の別名・索引・統計は内側の文脈（`plan.Context`）で引く。
-  外側の文脈には内側の別名が無く、`tableOf`が`None`になって INL が選ばれない。
-- INL の右マスクには residual の参照列を足す（`d.id > o.v` の `d.id` など）。
+- INLの別名・索引・統計は内側の文脈（`plan.Context`）で引く。
+  外側の文脈には内側の別名が無く、`tableOf`が`None`になってINLが選ばれない。
+- INLの右マスクにはresidualの参照列を足す（`d.id > o.v` の `d.id` など）。
   足さないと`Unloaded`と比較することになる。
 
-回帰は`SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる` /
+回帰は`SqlReference: 相関EXISTS / NOT EXISTSはセミ・アンチ結合へ書き換えられる` /
 `SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す` /
-`SqlReference: 型が違う相関 IN はセミ結合でハッシュになる` /
+`SqlReference: 型が違う相関INはセミ結合でハッシュになる` /
 `SqlReference: 統計がある相関セミ結合は索引で引く`。
 
-### 3.5 スカラー相関集約と正の IN の decorrelation
+### 3.5スカラー相関集約と正のINのdecorrelation
 
 - `COUNT`は一致なしで`NULL`ではなく`0`。
   `LeftJoin` + `Aggregate`ではグループが無いと右側が`NULL`になるので、`COUNT`だけ`COALESCE(結果, 0)`で包む。
@@ -159,17 +159,17 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Decorrelate.rewrite`
   型が無いと相関キーの等値がハッシュ結合のキーにならず、入れ子ループに落ちる。
 - 正の`IN`はセミ結合にする。
 - `NOT IN`は内側にNULLがあると不一致が`FALSE`ではなく`UNKNOWN`になる。
-  単純なアンチ結合では意味が変わるので、`ON`に`左辺 IS NULL OR 内側列 IS NULL OR 左辺 = 内側列`を足したNULL-awareアンチ結合にする。
+  単純なアンチ結合では意味が変わるので、`ON`に`左辺IS NULL OR内側列IS NULL OR左辺 = 内側列`を足したNULL-awareアンチ結合にする。
   - 「左辺がNULLのときは、内側の集合が空なら`TRUE`（残す）」を忘れない。
     アンチ結合は「ONがTRUEになる内側行が無い」ときに行を残すので、左辺NULLをONへ入れると集合が空のときだけ残る。
   - 内側の相関がNULLのときは内側WHEREが`UNKNOWN`になって集合が空になる。
     ハッシュ結合がNULLキーを一致させない性質とそのまま揃う。
 
-回帰は`SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き換えられる` /
-`SqlReference: 正の相関 IN はセミ結合へ、NOT IN は NULL-aware アンチ結合へ書き換えられる` /
-`SqlReference: 相関 NOT IN は NULL-aware アンチ結合へ書き換えられる`。
+回帰は`SqlReference: スカラー相関集約はLeftJoin + Aggregateへ書き換えられる` /
+`SqlReference: 正の相関INはセミ結合へ、NOT INはNULL-awareアンチ結合へ書き換えられる` /
+`SqlReference: 相関NOT INはNULL-awareアンチ結合へ書き換えられる`。
 
-### 3.6 マーク結合（SELECT 句・OR 配下の相関）
+### 3.6マーク結合（SELECT句・OR配下の相関）
 
 `WHERE`をセミ/アンチ結合へ潰せない位置の相関`EXISTS` / `IN`は`Logical.MarkJoin`にする。
 
@@ -187,7 +187,7 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Decorrelate.rewrite`
 - 右が作業メモリを超えたら、セミ/アンチ結合と同じく左64行ブロック×右ストリームへ落とす。
   ハッシュ表は作れないので、ここで`InternalError`を返さないこと。
 - NULL条件に「左辺が`NULL`」を忘れると、`IN`が`NULL`ではなく`FALSE`になる。
-  内側が空でない限り`NULL`なので、`内側 IS NULL OR 左辺 IS NULL`を候補行ごとに見る。
+  内側が空でない限り`NULL`なので、`内側IS NULL OR左辺IS NULL`を候補行ごとに見る。
 - 内外のスキーマが同じ列名を持つと、無修飾の外側列が内側へ吸われる。
   ベンチやテストで相関を意図するときは別名を付ける（付け忘れると相関なしと判定される）。
 - 集合演算や派生テーブルを枝に持つ内側は、外側参照をその枝の入力スキーマで判定する。
@@ -198,36 +198,36 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Decorrelate.rewrite`
 書き換えで作ったノードには`[EXISTS->SEMI]` / `[IN->SEMI]` / `[NOT-IN->ANTI]` /
 `[NOT-EXISTS->ANTI]` / `[SCALAR->LEFT]` / `[EXISTS/IN->MARK]`を付ける。
 
-回帰は`SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク結合になる` /
-`SqlReference: 非等値相関の IN マーカーはキーで引く` /
-`SqlReference: 型が違う IN マーカーもキーで引く` /
+回帰は`SqlReference: SELECT句とOR配下の相関サブクエリはマーク結合になる` /
+`SqlReference: 非等値相関のINマーカーはキーで引く` /
+`SqlReference: 型が違うINマーカーもキーで引く` /
 `SqlReference: 退避した右を持つマーク結合も同じ結果を返す` /
-`OpsJoinMark: IN のキーで引くマーク結合は 3 値のマーカーを返す`。
+`結合: INのキーで引くマーク結合は3値のマーカーを返す`。
 
-### 3.7 DML の候補絞り込み（相関 EXISTS / IN）
+### 3.7 DMLの候補絞り込み（相関EXISTS / IN）
 
-`UPDATE` / `DELETE` の `WHERE` に相関 `EXISTS` / `IN` があると、`dmlCandidateScan` の Op をセミ/アンチ結合で包んで候補を絞り、
+`UPDATE` / `DELETE` の `WHERE` に相関 `EXISTS` / `IN` があると、`dmlCandidateScan` のOpをセミ/アンチ結合で包んで候補を絞り、
 その連言は行ごとの再評価から外す（セミ/アンチ結合と厳密に同じ判定になるため）。
 
 - 自己参照も絞る。
   `UPDATE` / `DELETE` は候補を文の開始時点の状態で評価してから書き込むので、文内の先行行の更新は見えない
-  （`SqlReference: DML は候補を集めてから適用するので文内の更新は見えない` で固定）。
+  （`SqlReference: DMLは候補を集めてから適用するので文内の更新は見えない` で固定）。
   この評価順が変わると、絞り込みも再評価の打ち切りも意味を変える。
 - 列マスクは元の `WHERE` から作る。
-  絞った `WHERE` から作ると、相関キーの列がマスクから落ちて`SqlValue.Unloaded は符号化できません` になる
+  絞った `WHERE` から作ると、相関キーの列がマスクから落ちて`SqlValue.Unloadedは符号化できません` になる
   （`deleteMaskFor` は `Expr.hasAnySubquery` も見るため）。
   `DmlOps.updateWith` / `deleteWith` は「元の `WHERE`（型検査と列マスク）」と「評価する `WHERE`」を別に受ける。
-- 内側の計画は `Optimizer.exec right.Context right.Tree right.Input` で Op にする。
-  外側の文脈で `tableOf` を引くと別名が解決できない（セミ結合の INL と同じ罠）。
-- 効果の実測（Release・CLI 起動込み、2000 行の `DELETE ... WHERE EXISTS`）:
-  絞らない 3.56 秒 → 絞って再評価しない 1.90 秒（全行一致）。
-  400 行一致では 3.34 秒 → 1.90 秒。
+- 内側の計画は `OptimizerExec.exec right.Context right.Tree right.Input` でOpにする。
+  外側の文脈で `tableOf` を引くと別名が解決できない（セミ結合のINLと同じ罠）。
+- 効果の実測（Release・CLI起動込み、2000行の `DELETE ... WHERE EXISTS`）:
+  絞らない3.56秒 → 絞って再評価しない1.90秒（全行一致）。
+  400行一致では3.34秒 → 1.90秒。
 
-回帰は `SqlReference: DML の相関サブクエリは decorrelation の有無で結果が変わらない`
-（同一データの 2 セッションで `Decorrelate` の有無を比較。自己参照・`SET` のスカラーも含む）/
-`SqlReference: DML は候補を集めてから適用するので文内の更新は見えない`。
+回帰は `SqlReference: DMLの相関サブクエリはdecorrelationの有無で結果が変わらない`
+（同一データの2セッションで `Decorrelate` の有無を比較。自己参照・`SET` のスカラーも含む）/
+`SqlReference: DMLは候補を集めてから適用するので文内の更新は見えない`。
 
-### 3.8 未知の名前を黙らせない
+### 3.8未知の名前を黙らせない
 
 未知の修飾列、未知の`t.*`、重複する識別名は`NameError`または`SyntaxError`にする。
 識別子比較は`SqlName.equal`を共通利用する。
@@ -244,7 +244,7 @@ ValueSet で表せない相関`EXISTS` / `NOT EXISTS`は、`Decorrelate.rewrite`
 - `LATERAL`は`parseSourceC`と`JOIN LATERAL`の入口で拾う。
 - カンマ結合は`parseJoinsLoop`で専用エラーにする。
 
-### 3.9 結合アルゴリズム
+### 3.9結合アルゴリズム
 
 結合アルゴリズムの選択と結合順の見積りを別々の条件にすると、
 DPが前提にしたコストと実際の実行アルゴリズムが食い違う。
@@ -267,7 +267,7 @@ DPが前提にしたコストと実際の実行アルゴリズムが食い違う
 `OpsProject.project`には展開用スキーマ`inSchema`と評価用スキーマ`outputOf`の両方を渡す。
 両者を取り違えるとヘッダと値がずれ、特に`INSERT ... SELECT *`で誤った列へ書き込む。
 
-### 3.11 ハッシュ結合の収容判定にspoolを使わない
+### 3.11ハッシュ結合の収容判定にspoolを使わない
 
 右パーティションが作業メモリに収まるかを知るためにspoolすると、
 収まらない場合に作ったrunを捨てて再分割するため、右全体の読み書きが余分に発生する。
@@ -278,7 +278,7 @@ DPが前提にしたコストと実際の実行アルゴリズムが食い違う
   読み切る前に再分割を決める。
 - `Spill.spool`の戻り値で判定しない（収まる場合も収まらない場合もrunを作る）。
 
-### 3.12 結合グループの退避はメモリ側を内側にする
+### 3.12結合グループの退避はメモリ側を内側にする
 
 マージ結合で左行ごとに右グループのrunを先頭から読み直すと、
 左がメモリに収まっていてもO(左行数 × 右行数)のI/Oになる。
@@ -293,7 +293,7 @@ DPが前提にしたコストと実際の実行アルゴリズムが食い違う
   `結合: 退避入れ子ループは右行優先でブロックを流す` /
   `結合: 退避入れ子ループは複数ブロックでも全行を返す`。
 
-### 3.13 左が小さくても16本のrunを書かない
+### 3.13左が小さくても16本のrunを書かない
 
 右が退避すると、左が数行でも`hashPartitionSide`で16本のrunを書いていた。
 
@@ -317,11 +317,11 @@ DPが前提にしたコストと実際の実行アルゴリズムが食い違う
   変更行ごとの`Transaction.slotsOf`を避ける。索引列を代入しないUPDATEでは作らない。
 - 主キーの重複は`UniqueGuard`ではなく、同じ文の先行行を含む累積`Transaction`で検査する
   （`checkUnique`が`txn`を受け取る。ガードはUNIQUE索引だけを追跡する）。
-- 回帰: `SqlReference: 明示 transaction の INSERT は前の文の UNIQUE 値も見る` /
-  `SqlReference: 同じ INSERT 文内の主キー重複はエラー` /
-  `SqlReference: INSERT ... SELECT の生成行が主キー重複ならエラー`。
+- 回帰: `SqlReference: 明示transactionのINSERTは前の文のUNIQUE値も見る` /
+  `SqlReference: 同じINSERT文内の主キー重複はエラー` /
+  `SqlReference: INSERT ... SELECTの生成行が主キー重複ならエラー`。
 
-### 3.15 親DELETEのFK検査を常に子の全走査にしない
+### 3.15親DELETEのFK検査を常に子の全走査にしない
 
 複数行の親DELETEを常に「親キーの集合 + 子の全走査1回」で検査すると、
 索引付きの子でも2行の削除で子の索引全体を読む。
@@ -329,10 +329,10 @@ DPが前提にしたコストと実際の実行アルゴリズムが食い違う
 - 子を索引（または主キー）で引けるなら、親が`ForeignKey.MaxParentLookups`（16）以下は
   行ごとのprefix lookup + `LIMIT 1`で検査する。
 - 索引を持たない子と16行超は全走査1回にする（行ごとの全走査を繰り返さない）。
-- 回帰: `ForeignKey.checkParentDeletes: 少行の親 DELETE は子を全走査しない`
+- 回帰: `ForeignKey.checkParentDeletes: 少行の親DELETEは子を全走査しない`
   （子20行と2000行の確保量差で経路を検査）。
 
-### 3.16 数値リテラルの直後の識別子
+### 3.16数値リテラルの直後の識別子
 
 数値リテラル直後の識別子を別名として扱うと、
 `0x1F`が`0 AS x1F`、`1_000`が`1 AS _000`として通ることがある。
@@ -346,8 +346,8 @@ DPが前提にしたコストと実際の実行アルゴリズムが食い違う
 - CREATEは`IF NOT EXISTS`だけを受理する。
 - DROPは`IF EXISTS`だけを受理する。
 - 逆の綴りは`SyntaxError`にする。
-- 回帰: `Parser: IF EXISTS と IF NOT EXISTS を取り違えない` /
-  `SqlReference: CREATE TABLE IF EXISTS は エラー（IF NOT EXISTS を使う）`。
+- 回帰: `Parser: IF EXISTSとIF NOT EXISTSを取り違えない` /
+  `SqlReference: CREATE TABLE IF EXISTSは エラー（IF NOT EXISTSを使う）`。
 
 ### 3.18 LEFT JOINを跨ぐINNERの繰り上げはONの参照で決める
 
@@ -358,10 +358,10 @@ NULL拡張の前後で一致判定が変わる。
 - `PlanBuilderJoinStep.hoistAcrossLeft`は、先頭INNER区間を種にして参照が閉じたものだけを
   繰り上げ、残りは元の順に並べ直す。
 - 直積になるINNER（先頭区間を1つも参照しないON）も繰り上げない。
-- 回帰: `SqlReference: LEFT JOIN を跨ぐ INNER は LEFT より前に繰り上げる` /
-  `SqlReference: LEFT の右を参照する INNER は繰り上げない`。
+- 回帰: `SqlReference: LEFT JOINを跨ぐINNERはLEFTより前に繰り上げる` /
+  `SqlReference: LEFTの右を参照するINNERは繰り上げない`。
 
-### 3.19 集約スロットのキー
+### 3.19集約スロットのキー
 
 集約スロットの対応付けに表示文字列を使わない。
 識別子は大小文字を無視し、リテラルは型タグ付きの正規化キーにする。
@@ -377,7 +377,7 @@ NULL拡張の前後で一致判定が変わる。
 - LIKEの定数パターンとESCAPEを計画時に検査する。
 - 名前解決、集約式、射影式は演算子構築時に検査する。
 
-### 3.21 走査を打ち切ったら閉じる
+### 3.21走査を打ち切ったら閉じる
 
 `ScanScope`に任せられるのはscopeへ登録した走査だけ。
 LIMIT終端や索引キーの復号エラーでその場で閉じないと、SSTableのFileStreamが最終化まで残る。
@@ -387,7 +387,7 @@ LIMIT終端や索引キーの復号エラーでその場で閉じないと、SST
 
 ## 4. LSM・WAL・MANIFEST
 
-### 4.1 ポイント検索と範囲検索
+### 4.1ポイント検索と範囲検索
 
 ポイント検索に`rangeScan`を使わない。
 `rangeScan`は範囲走査であり、10万行規模ではポイント検索より桁違いに遅くなる。
@@ -396,12 +396,12 @@ memtableには`getVisible`、ストレージにはlookupを使う。
 範囲走査ではファイル選択後も`startKey`より前のエントリをスキップする。
 prefix走査では先頭がprefix外でもないか検証する。
 
-### 4.2 ファイル番号とレベル
+### 4.2ファイル番号とレベル
 
 `NextFileNumber`はディスク上の最大番号より大きくする。
 MANIFESTへ反映する前に出力ファイルを削除すると、再オープン時に参照先が消える。
 
-### 4.3 複数keyspaceの原子性
+### 4.3複数keyspaceの原子性
 
 テーブルと全索引の更新は1つの`Entry array`へまとめ、`StorageEngine.writeBatch`を1回だけ呼ぶ。
 テーブルだけが先に見える状態や、索引だけが失敗する状態を作らない。
@@ -434,7 +434,7 @@ Unknown installの判定でMANIFESTを読み直した場合、復元された`ma
 読み直したMANIFESTがcompaction出力を参照しているなら削除しない。
 これを行わないとflushやcompactionが旧CURRENTへ追記し、再オープン時に出力がVersionへ載らない。
 
-### 4.7 細工されたSSTable
+### 4.7細工されたSSTable
 
 ブロック内のキーは直前キー以上にする。
 同一キーの複数版は許す。
@@ -444,7 +444,7 @@ Unknown installの判定でMANIFESTを読み直した場合、復元された`ma
 - `EntryCount = 0`と索引が空は同時に成立する。
 - Metaは空テーブル以外の解析失敗を`CorruptionError`にする。
 
-### 4.8 走査資源の後始末
+### 4.8走査資源の後始末
 
 遅延走査は継続を捨てることが破棄経路になる。
 最初の値だけをラップして`Dispose`すると後続の継続でleaseが残る。
@@ -490,7 +490,7 @@ backfillで書いたエントリはカタログ保存前に落ちると孤児に
 ジャーナルがあればopen時に「カタログに無いkeyspace」として回収される。
 起動時はカタログに現れたspace（保存に成功したCREATE INDEX）を掃除せず外す。
 
-### 5.4 既定値のNULLと保存形
+### 5.4既定値のNULLと保存形
 
 `NOT NULL`列の`DEFAULT`がNULLになると、行を埋めた時点で`NOT NULL`違反を作る。
 `CREATE TABLE`と`ALTER ... ADD COLUMN`の両方を`validateColumnDefault`で検査し、
@@ -543,7 +543,7 @@ engineだけを見ると、次のcommitがflush済みの索引エントリやtom
 後の索引再作成で古いエントリが勝ってしまう。
 同期ストアはVersionを公開しないため、`SeqNoHighWater`が唯一の記録になる。
 
-### 5.8 放棄されたtransaction
+### 5.8放棄されたtransaction
 
 finalizerは任意のスレッドで走り、`writeGate`を待つと他のオブジェクトの回収を遅らせる。
 
@@ -583,7 +583,7 @@ BEGINとDDL/DML/SELECTは従来どおり失敗する。
 
 ## 6. 索引・結合・SQL意味論
 
-### 6.1 索引選択
+### 6.1索引選択
 
 索引選択には`TableSchema`と`IndexSchema`を同期させる。
 Catalogへ載せないと実行時に索引を見つけられず、失敗または空結果になる。
@@ -625,14 +625,14 @@ INTEGERと±Infinityなど、型クラスが異なる組合せを検出する。
 新しいクラスが現れたら既存クラスとすべて比較する。
 ORDER BY、値集合、マージ結合で共通の判定を使う。
 
-### 6.5 マージ結合のキー対応
+### 6.5マージ結合のキー対応
 
 左右を列名で独立に並べ替えると、`ON a.id = b.k AND a.k = b.id`のようなクロス名等値が反転する。
 
 並べ替えた左の順に右の列が連言位置で対応するか検証し、
 対応しない場合はハッシュ結合へフォールバックする。
 
-### 6.6 索引の等値prefix
+### 6.6索引の等値prefix
 
 TEXTとBLOBは埋め込みの`0x00`をエスケープするため、
 短い値の符号化は続きのある値のbyte prefixになる。
@@ -645,7 +645,7 @@ TEXTとBLOBは埋め込みの`0x00`をエスケープするため、
 
 ## 7. メモリ・退避・列読み込み
 
-### 7.1 配列の所有権
+### 7.1配列の所有権
 
 memtable、transaction、内部バッファへ渡すキー、行、BLOBは複製する。
 呼び出し側の配列変更が内部状態へ伝播しないようにする。
@@ -653,7 +653,7 @@ memtable、transaction、内部バッファへ渡すキー、行、BLOBは複製
 `StatementResult.Rows`と`RowReader`は内部配列とは別の配列とBLOBを返す。
 `SqlValue.copyRow`で行とBLOBを複製する。
 
-### 7.2 列マスク
+### 7.2列マスク
 
 列マスクで復号しなかった列は`SqlValue.Unloaded`で表す。
 SQLのNULLではない。
@@ -683,7 +683,7 @@ finalizeは`SeenRuns`だけでなく、最後のスピル以降に`Seen`へ溜�
 - runには元の値を書き込む
 - finalizeは全runを同時にopenせず、1本ずつ読む
 
-### 7.4 退避値集合のBloom
+### 7.4退避値集合のBloom
 
 ValueSetのBloomはSQL等値の全表現をキーへ含める。
 数値のInt、Decimal、厳密往復可能なReal、およびDATEと同日00:00UTCのTIMESTAMPをキーにする。
@@ -692,14 +692,14 @@ ValueSetのBloomはSQL等値の全表現をキーへ含める。
 
 ### 7.5 spillのcloseとflush
 
-成功経路では`Spill.closeSinkResult`または`PartitionWriter.Close`のResultを確認する。
+成功経路では`SpillRun.closeSinkResult`または`PartitionWriter.Close`のResultを確認する。
 後始末専用の`Sink.Dispose`だけ失敗を握り潰してよい。
 
 最終flushが失敗した場合はEOFではなく`IoError`へする。
 
 ### 7.6 runの行長
 
-`Spill.readRow`は行長を読んだ時点で確保前に検査する。
+`SpillRun.readRow`は行長を読んだ時点で確保前に検査する。
 
 - `Int32.MaxValue`を超える値
 - seekableならファイル残量を超える値
@@ -709,7 +709,7 @@ ValueSetのBloomはSQL等値の全表現をキーへ含める。
 列マスク復号の読み飛ばしと固定長値の読み取りも境界を検査する。
 スピル専用の`readValuesSparse`だけが`Unloaded`を許す。
 
-### 7.7 上限判定で開いたrun
+### 7.7上限判定で開いたrun
 
 上限判定で開いたrunは容量超過時に途中で捨てない。
 `Spill.loadSpoolLimited`で同期読みし、超過しても`closeSource`する。
@@ -725,7 +725,7 @@ SessionごとにRowStoreを開くと二重オープンやcommitの非可視が�
 
 通常のSessionとTCPセッションはhostを共有し、hostだけが閉じる。
 
-### 8.2 二重オープン
+### 8.2二重オープン
 
 プロセス間は`.rykdb.format`を`FileShare.None`でロックする。
 同一プロセスは正規化rootの台帳で二重オープンを拒否する。
@@ -750,7 +750,7 @@ pinしたVersionが捕捉時のsnapshotより後のGC境界を持ち得る。
 
 `AcquireReadSnapshot`はcommitted stateを捕捉し、現在のVersionをpinし、
 `PublishedState.ActiveSnapshot`が捕捉したsnapshot + 1を超えていなければ採用する。
-超えていればleaseを返して取り直す（`DatabaseHostHelpers.snapshotNeedsRetry`）。
+超えていればleaseを返して取り直す（`DatabaseHost.snapshotNeedsRetry`）。
 文ごとのsnapshot登録は実行中だけではなく、バッチ全体の実行中をregistryへ固定する。
 
 文の終端でsnapshot登録とVersion pinを解放する。
@@ -784,7 +784,7 @@ Catalog保存をhost経由で行うと同じWAL位置を2回fsyncする。
 snapshot登録も`try/finally`で解除する。
 解除漏れはGC境界を固定し、以後の版を捨てられなくする。
 
-### 8.8 読み取り専用transaction
+### 8.8読み取り専用transaction
 
 `BEGIN READ ONLY`はsnapshot登録の種別を`ReadOnlyTransaction`にし、
 `TransactionManager.Active`には入れない。
@@ -794,7 +794,7 @@ snapshot登録も`try/finally`で解除する。
 - COMMIT / ROLLBACKはsnapshot登録を外すだけにする。
   `serialized`を通すと他の接続の書き込み待ちが入る（レポートの終了が書き込みに引きずられる）。
 
-### 8.9 競合履歴の上限とsnapshot登録の再利用
+### 8.9競合履歴の上限とsnapshot登録の再利用
 
 `LastCommitted`はactive snapshotが古い間は伸び続けていた。
 長い書き込みtransactionが居ると、その間の全commitのキーが残り、履歴が伸び続けた。
@@ -812,14 +812,14 @@ snapshot登録も`try/finally`で解除する。
 
 ## 9. F#とビルド
 
-### 9.1 名前衝突
+### 9.1名前衝突
 
 共用体ケース名とレコードフィールド名を衝突させない。
 `Result.Ok`を独自型のケース名として使わない。
 
 レコード型を追加したら既存の同名フィールドを検索し、用途の明確な名前へする。
 
-### 9.2 宣言の位置
+### 9.2宣言の位置
 
 namespace直下へ値を置かずmoduleへ入れる。
 moduleスコープへDUを`let`束縛しない。
@@ -827,7 +827,7 @@ moduleスコープへDUを`let`束縛しない。
 
 `let private rec`ではなく`let rec private`を書く。
 
-### 9.3 名前付き引数
+### 9.3名前付き引数
 
 `f(x = y, msg)`は比較式ではなく名前付き引数になる。
 比較式は二重括弧で囲む。
@@ -874,7 +874,7 @@ dotnet build tools/TailAudit/TailAudit.fsproj -t:Rebuild
 dotnet restore --force-evaluate
 ```
 
-### 9.9 演算子の優先順位
+### 9.9演算子の優先順位
 
 `|>`は`>>=`より優先順位が低い。
 パイプの右側へ関数を合成すると別の結合になる。
@@ -894,7 +894,7 @@ match substituted with
 カスタム演算子の優先順位は先頭文字で決まる。
 `>>=`は`>`と同じ比較系で、`|>`より強い。
 
-### 9.10 レコードフィールド名
+### 9.10レコードフィールド名
 
 レコードフィールド名はメンバー解決を横取りする。
 `Membership.Contains`というフィールドがある状態で`Set<int>`へ`xs.Contains`を使うと、
@@ -904,7 +904,7 @@ F#が`xs`を`Membership`へ推論する。
 
 ## 10. テストとデバッグ
 
-### 10.1 テストディレクトリ
+### 10.1テストディレクトリ
 
 テストディレクトリは`withDir`だけでは作られない。
 `Directory.CreateDirectory`で明示的に作り、`try/finally`で削除する。
@@ -918,7 +918,7 @@ F#が`xs`を`Membership`へ推論する。
 dotnet test --logger "console;verbosity=detailed"
 ```
 
-### 10.3 ガード
+### 10.3ガード
 
 禁止事項や`.fsi`の検査は、意図的な違反を組み込んで一度失敗させる。
 常に緑になるガードは機能していない可能性がある。
@@ -953,7 +953,7 @@ Linuxでもclose漏れを再現できるテストを用意する。
 - [ ] 退避runをone-shotとして扱っているか
 - [ ] 要素数に比例する走査を末尾再帰またはCPSで実装しているか
 
-### 11.2 計画・実行
+### 11.2計画・実行
 
 - [ ] 下へ渡すスキーマが現在の入力スキーマか
 - [ ] 入れ子JOINへ左部分木の実出力スキーマを渡しているか
@@ -996,7 +996,7 @@ Linuxでもclose漏れを再現できるテストを用意する。
 - [ ] fsync失敗時も適用済みCOMMITを失わずtransactionを閉じるか
 - [ ] SeqNo上限に達したcommitを拒否しているか
 
-### 11.4 索引・JOIN・SQL意味論
+### 11.4索引・JOIN・SQL意味論
 
 - [ ] 索引の先頭から連続する等値列だけを選んでいるか
 - [ ] CatalogへIndexSchemaを載せているか
@@ -1029,7 +1029,7 @@ Linuxでもclose漏れを再現できるテストを用意する。
 - [ ] 統計とJOIN順の見積りが実行時アルゴリズムと一致するか
 - [ ] `SET NOT NULL`が既存行のNULLを実際の列位置で検査しているか
 
-### 11.5 メモリ・並行・通信
+### 11.5メモリ・並行・通信
 
 - [ ] 管理メモリ上限とファイルサイズ見積りを混同していないか
 - [ ] 上限超過時に退避runへ移行できるか

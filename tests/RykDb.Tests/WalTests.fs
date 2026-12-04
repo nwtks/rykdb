@@ -8,7 +8,7 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-/// ディレクトリを用意して WAL を 1つ作る（ディスク経路のテスト用）。
+/// ディレクトリを用意してWALを1つ作る（ディスク経路のテスト用）。
 let private freshWal (dir: string) =
     ok (Manifest.ensureDirectory dir)
     ok (Wal.create dir 1L)
@@ -23,7 +23,7 @@ let ``Wal.append: 書きかけの末尾を切り捨ててから追記する`` ()
         let w1 =
             ok (Wal.append dir [ WalRecord.Begin txn1; WalRecord.Batch(txn1, [| e1 |]); WalRecord.Commit txn1 ] w0)
 
-        // 失敗した append が残した「書きかけのバイト」を模す（state.Size より後ろのゴミ）。
+        // 失敗したappendが残した「書きかけのバイト」を模す（state.Sizeより後ろのゴミ）。
         let path = Wal.path dir 1L
         let garbage = Array.create 17 0xFFuy
 
@@ -34,7 +34,7 @@ let ``Wal.append: 書きかけの末尾を切り捨ててから追記する`` ()
             fs.Write(garbage, 0, garbage.Length)
             fs.Flush true
 
-        // 同じ state から再 append すると、末尾を切り捨ててから追記する（再試行が安全）。
+        // 同じstateから再appendすると、末尾を切り捨ててから追記する（再試行が安全）。
         let txn2 = 2UL<txnId>
         let e2 = Entry.put (intKey 2) 2UL (intRow 2)
 
@@ -77,11 +77,11 @@ let ``Wal.foldCommitted: コミット済みだけを順に再生する`` () =
             ok (Wal.foldCommitted dir 1L (fun acc entry -> entry :: acc) [])
 
         Assert.Equal<uint64 list>([ 1UL; 3UL ], List.rev replayed |> List.map _.SeqNo)
-        // Abort された txn 2 も含め、WAL に現れた最大 txnId を返す
+        // Abortされたtxn 2も含め、WALに現れた最大txnIdを返す
         Assert.Equal(3UL<txnId>, maxTxnId))
 
 [<Fact>]
-let ``Wal.foldCommitted: 任意の位置で切っても commit 済み prefix だけ再生する`` () =
+let ``Wal.foldCommitted: 任意の位置で切ってもcommit済みprefixだけ再生する`` () =
     withDir "wal-truncate" (fun dir ->
         let w0 = freshWal dir
         let random = System.Random 20261116
@@ -89,7 +89,7 @@ let ``Wal.foldCommitted: 任意の位置で切っても commit 済み prefix だ
         let records =
             [
                 for i in 1..20 do
-                    // 生の連番 → 単位付き transaction 番号（言語境界の変換）。
+                    // 生の連番 → 単位付きtransaction番号（言語境界の変換）。
                     let txn = LanguagePrimitives.UInt64WithMeasure<txnId>(uint64 i)
                     let committed = random.Next 2 = 0
                     yield WalRecord.Begin txn
@@ -128,7 +128,7 @@ let ``Wal.foldCommitted: 任意の位置で切っても commit 済み prefix だ
             ))
 
 [<Fact>]
-let ``Wal.walFiles: 存在しないディレクトリの walFiles は空`` () =
+let ``Wal.walFiles: 存在しないディレクトリのwalFilesは空`` () =
     let missing =
         System.IO.Path.Combine(
             System.IO.Path.GetTempPath(),
@@ -143,7 +143,7 @@ let ``Wal.append: 不完全なヘッダーを切り詰めた後に新しいヘ�
         let state = freshWal dir
         let path = Wal.path dir 1L
 
-        // ファイルヘッダーの先頭 8 バイトだけを残す（書きかけのヘッダー）。
+        // ファイルヘッダーの先頭8バイトだけを残す（書きかけのヘッダー）。
         let bytes = System.IO.File.ReadAllBytes path
         System.IO.File.WriteAllBytes(path, bytes.[0..7])
 
@@ -177,7 +177,7 @@ let ``Wal.append: 不完全なヘッダーを切り詰めた後に新しいヘ�
         Assert.Equal(txn, maxTxnId))
 
 [<Fact>]
-let ``Wal: deferred append の位置を fsync でき、削除済みファイルは同期済み扱い`` () =
+let ``Wal: deferred appendの位置をfsyncでき、削除済みファイルは同期済み扱い`` () =
     withDir "wal-deferred-sync" (fun dir ->
         let state = ok (Wal.create dir 1L)
         let state = ok (Wal.appendDeferred dir [ WalRecord.Commit 1UL<txnId> ] state)

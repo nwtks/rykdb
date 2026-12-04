@@ -2,7 +2,7 @@ namespace RykDb.Core
 
 /// 意味の違う数値を取り違えないための単位。
 /// 紛れやすい同型の組の片側だけに付ける
-/// （`manifestNo` は MANIFEST 番号、`txnId` は transaction 番号）。
+/// （`manifestNo` はMANIFEST番号、`txnId` はtransaction番号）。
 [<Measure>]
 type manifestNo
 
@@ -11,21 +11,21 @@ type internal ManifestNumber = int64<manifestNo>
 [<Measure>]
 type txnId
 
-/// transaction の識別子。
+/// transactionの識別子。
 /// 単位 `txnId` を持つ。
 type internal TxnId = uint64<txnId>
 
-/// SSTable / WAL のファイル番号。
+/// SSTable / WALのファイル番号。
 /// `ManifestNumber` とは意味が違うが、単位を持たない `int64` のまま名前を付ける。
 type internal FileNumber = int64
 
 /// 書き込みの論理時計。
-/// commit 時に transaction manager が採番する。
+/// commit時にtransaction managerが採番する。
 /// `TxnId` とは違うが、単位を持たない `uint64` のまま名前を付ける。
 type internal SeqNo = uint64
 
 /// 実行時の値。
-/// NULL は他のすべての型と区別できる特別なケースとして持つ。
+/// NULLは他のすべての型と区別できる特別なケースとして持つ。
 [<RequireQualifiedAccess>]
 type SqlValue =
     | Null
@@ -40,12 +40,12 @@ type SqlValue =
     | Uuid of System.Guid
     /// 列が必要ないスキャンで復号を省略した値。
     /// エンジン内部の列マスク復号だけで使うプレースホルダであり、
-    /// 結果の境界では `LoadedRow` が混入を拒否する（公開 API へは出さない）。
+    /// 結果の境界では `LoadedRow` が混入を拒否する（公開APIへは出さない）。
     | Unloaded
 
 [<RequireQualifiedAccess>]
 module SqlLiteral =
-    /// 実数を SQL リテラル向けの文字列にする（特殊値は名前で表す）。
+    /// 実数をSQLリテラル向けの文字列にする（特殊値は名前で表す）。
     let private formatReal (f: double) =
         if System.Double.IsNaN f then
             "NaN"
@@ -56,7 +56,7 @@ module SqlLiteral =
         else
             f.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
 
-    /// バイト列を X'..' 形式のリテラルにする。
+    /// バイト列をX'..' 形式のリテラルにする。
     let private formatBlob (b: byte[]) =
         let sb = System.Text.StringBuilder "X'"
 
@@ -66,7 +66,7 @@ module SqlLiteral =
 
         sb.Append('\'').ToString()
 
-    /// SQL リテラルとしての表示。
+    /// SQLリテラルとしての表示。
     let toSqlLiteral =
         function
         | SqlValue.Null -> "NULL"
@@ -82,8 +82,8 @@ module SqlLiteral =
         | SqlValue.Uuid g -> g.ToString("D", System.Globalization.CultureInfo.InvariantCulture)
         | SqlValue.Unloaded -> "<unloaded>"
 
-    /// 再パースしても REAL のままになる文字列にする。
-    /// `1` のような整数表記は IntLit として読まれ、除算などの型が変わるため、
+    /// 再パースしてもREALのままになる文字列にする。
+    /// `1` のような整数表記はIntLitとして読まれ、除算などの型が変わるため、
     /// 有限値は小数点か指数を必ず含める。
     let private formatRealPersistable (f: double) =
         if System.Double.IsNaN f then
@@ -101,7 +101,7 @@ module SqlLiteral =
                 s + ".0"
 
     /// カタログへ保存する式のリテラル。
-    /// `toSqlLiteral` と違い、REAL の型と日時・UUID の型を保つ。
+    /// `toSqlLiteral` と違い、REALの型と日時・UUIDの型を保つ。
     let toPersistentLiteral =
         function
         | SqlValue.Null -> "NULL"
@@ -139,28 +139,28 @@ module internal Bytes =
         let n = min a.Length b.Length
         compareAt 0 n a b
 
-    /// 指定オフセットの 1バイトを符号なしで読む。
+    /// 指定オフセットの1バイトを符号なしで読む。
     let private readLE32At (data: byte array) (offset: int) (i: int) = uint32 data.[offset + i]
 
-    /// 生のバイト列の固定オフセットから、リトルエンディアン 32bit を読む。
+    /// 生のバイト列の固定オフセットから、リトルエンディアン32bitを読む。
     let readLE32 (data: byte array) (offset: int) =
         readLE32At data offset 0
         ||| (readLE32At data offset 1 <<< 8)
         ||| (readLE32At data offset 2 <<< 16)
         ||| (readLE32At data offset 3 <<< 24)
 
-/// エントリの並び順（キー昇順・同一キーは SeqNo 降順）の唯一の定義。
-/// memtable の `Entry` と SSTable の `SstEntry` は必ずこれを経由する。
+/// エントリの並び順（キー昇順・同一キーはSeqNo降順）の唯一の定義。
+/// memtableの `Entry` とSSTableの `SstEntry` は必ずこれを経由する。
 module internal KeyOrder =
-    /// キー昇順、同一キーなら SeqNo 降順で比較する。
+    /// キー昇順、同一キーならSeqNo降順で比較する。
     let compare (keyA: byte array) (seqA: SeqNo) (keyB: byte array) (seqB: SeqNo) =
         match Bytes.compare keyA keyB with
         | 0 -> compare seqB seqA
         | c -> c
 
-/// SQL の識別子比較。
+/// SQLの識別子比較。
 /// テーブル名・列名・索引名・別名は大文字小文字を区別しない。
-/// スキーマ・カタログ・実行層で同じ規則を使うため、ここに 1つだけ置く。
+/// スキーマ・カタログ・実行層で同じ規則を使うため、ここに1つだけ置く。
 module internal SqlName =
     /// 識別子を大文字小文字を無視して比較する。
     let equal (a: string) (b: string) =
@@ -181,8 +181,8 @@ module internal SqlName =
     /// 重複があれば最初に見つかった名前を返す。
     let duplicate = duplicateLoop []
 
-/// SQL の 3値論理。
-/// 比較結果は TRUE / FALSE だけでなく UNKNOWN を持つ。
+/// SQLの3値論理。
+/// 比較結果はTRUE / FALSEだけでなくUNKNOWNを持つ。
 [<RequireQualifiedAccess>]
 type internal TruthValue =
     | True
@@ -190,8 +190,8 @@ type internal TruthValue =
     | Unknown
 
 module internal TruthValue =
-    /// SQL の 3値論理の AND。
-    /// FALSE が一つでもあれば FALSE、それ以外は UNKNOWN を返す。
+    /// SQLの3値論理のAND。
+    /// FALSEが一つでもあればFALSE、それ以外はUNKNOWNを返す。
     let and2 (a: TruthValue) (b: TruthValue) =
         if a = TruthValue.False || b = TruthValue.False then
             TruthValue.False
@@ -200,8 +200,8 @@ module internal TruthValue =
         else
             TruthValue.True
 
-    /// SQL の 3値論理の OR。
-    /// TRUE が一つでもあれば TRUE。
+    /// SQLの3値論理のOR。
+    /// TRUEが一つでもあればTRUE。
     let or2 (a: TruthValue) (b: TruthValue) =
         if a = TruthValue.True || b = TruthValue.True then
             TruthValue.True
@@ -210,7 +210,7 @@ module internal TruthValue =
         else
             TruthValue.False
 
-/// サポートする SQL の型。
+/// サポートするSQLの型。
 [<RequireQualifiedAccess>]
 type internal DataType =
     | Null
@@ -225,9 +225,9 @@ type internal DataType =
     | Uuid
 
 module internal DataType =
-    /// SQL の照合順序における型の順位。
+    /// SQLの照合順序における型の順位。
     /// 異なる型を並べ替えるときの決定的なタイブレークに使う。
-    /// 数値 3種は互いに数値比較されるので、ここでは型タグの符号で決めてよい。
+    /// 数値3種は互いに数値比較されるので、ここでは型タグの符号で決めてよい。
     let internal rank =
         function
         | DataType.Null -> 0
@@ -241,12 +241,12 @@ module internal DataType =
         | DataType.Blob -> 8
         | DataType.Uuid -> 9
 
-    /// 型を 1バイトのタグにする（カタログの永続化に使う）。
-    /// rank の順に単調増加させてあるので、復元不能でも比較はできる。
+    /// 型を1バイトのタグにする（カタログの永続化に使う）。
+    /// rankの順に単調増加させてあるので、復元不能でも比較はできる。
     let inline toTag (t: DataType) = rank t |> byte
 
     /// タグから型を復元する。
-    /// 範囲外なら InternalError。
+    /// 範囲外ならInternalError。
     let fromTag =
         function
         | 0uy -> ret DataType.Null
@@ -261,7 +261,7 @@ module internal DataType =
         | 9uy -> ret DataType.Uuid
         | other -> err (sprintf "カタログの型タグ %d は未知です" (int other) |> DbError.corruption)
 
-    /// SQL の型名（DDL の読み書きに使う正準表記）。
+    /// SQLの型名（DDLの読み書きに使う正準表記）。
     let toSqlName =
         function
         | DataType.Null -> "NULL"
@@ -277,13 +277,13 @@ module internal DataType =
 
 module internal SqlValue =
     /// 共有の `true`。
-    /// 行ごとの評価で新しい DU を確保しない。
+    /// 行ごとの評価で新しいDUを確保しない。
     let TrueValue = SqlValue.Bool true
 
     /// 共有の `false`。
     let FalseValue = SqlValue.Bool false
 
-    /// bool を共有済みの SqlValue.Bool へ変換する。
+    /// boolを共有済みのSqlValue.Boolへ変換する。
     let inline ofBool (b: bool) = if b then TrueValue else FalseValue
 
     /// 値の型。`Unloaded`（列マスクのプレースホルダ）は型を持たないためエラー。
@@ -308,13 +308,13 @@ module internal SqlValue =
         | Ok t -> DataType.toSqlName t
         | Error _ -> "<unloaded>"
 
-    /// NULL かどうか。
+    /// NULLかどうか。
     let isNull =
         function
         | SqlValue.Null -> true
         | _ -> false
 
-    /// 行を結果として返すときに内部の配列と切り離す（Blob も複製する）。
+    /// 行を結果として返すときに内部の配列と切り離す（Blobも複製する）。
     /// 結果の境界（`StatementResult` / `RowReader`）は必ずここを通る。
     let copyRow =
         Array.map (function
@@ -353,24 +353,24 @@ module internal SqlValue =
         | None -> ret row
         | Some i -> err (DbError.internalError (sprintf "復号していない列がクエリ結果に含まれています（列位置: %d）" i))
 
-    /// REAL を decimal へ変換できる絶対値の上限。
-    /// System.Decimal の最大値（約 7.9228e28）より少し小さい安全側の値。
+    /// REALをdecimalへ変換できる絶対値の上限。
+    /// System.Decimalの最大値（約7.9228e28）より少し小さい安全側の値。
     [<Literal>]
     let private DecimalMaxAsFloat = 7.9e28
 
-    /// REAL を decimal で比較できる絶対値の下限（decimal の最小正値）。
-    /// これ未満の極小値は decimal では 0 に潰れるため float で比較する。
+    /// REALをdecimalで比較できる絶対値の下限（decimalの最小正値）。
+    /// これ未満の極小値はdecimalでは0に潰れるためfloatで比較する。
     [<Literal>]
     let private DecimalMinMagnitudeAsFloat = 1e-28
 
-    /// REAL が decimal へ安全に変換できる範囲かを返す。
+    /// REALがdecimalへ安全に変換できる範囲かを返す。
     /// 変換自体が例外を送出し得るため、境界判定をここへ集約する。
     let private fitsDecimal (f: float) =
         not (System.Double.IsNaN f || System.Double.IsInfinity f)
         && System.Math.Abs f <= DecimalMaxAsFloat
 
     /// 数値として取り出す。
-    /// 非数値、NaN、±Infinity、decimal の範囲外は None。
+    /// 非数値、NaN、±Infinity、decimalの範囲外はNone。
     let asNumeric =
         function
         | SqlValue.Int i -> Some(decimal i)
@@ -379,27 +379,27 @@ module internal SqlValue =
         | SqlValue.Decimal d -> Some d
         | _ -> None
 
-    /// TEXT として取り出す。
-    /// それ以外は None。
+    /// TEXTとして取り出す。
+    /// それ以外はNone。
     let asText =
         function
         | SqlValue.Text s -> Some s
         | _ -> None
 
-    /// 正の quiet NaN のビットパターン。
-    /// .NET の Double.NaN は符号ビットが立った負の NaN なので、
-    /// そのままキーにすると「負の NaN」とみなされ、順序保持が壊れる。
+    /// 正のquiet NaNのビットパターン。
+    /// .NETのDouble.NaNは符号ビットが立った負のNaNなので、
+    /// そのままキーにすると「負のNaN」とみなされ、順序保持が壊れる。
     [<Literal>]
     let private CanonicalNaNBits = 0x7FF8000000000000L
 
-    /// キー符号化に使う正の quiet NaN。
-    /// .NET の `Double.NaN` は符号ビットが立つため、そのままキーにすると順序が崩れる。
+    /// キー符号化に使う正のquiet NaN。
+    /// .NETの `Double.NaN` は符号ビットが立つため、そのままキーにすると順序が崩れる。
     let private canonicalNaN = System.BitConverter.Int64BitsToDouble CanonicalNaNBits
 
     /// 浮動小数点数を単一のビットパターンに正規化する。
-    /// - NaN は単一のビットパターンに揃える（キー符号化の順序を一意にする）。
-    /// - -0.0 は +0.0 に揃える
-    /// （compareValuesV が両者を等しいと扱うため、キーや DISTINCT の符号化でも同じ値にする）。
+    /// - NaNは単一のビットパターンに揃える（キー符号化の順序を一意にする）。
+    /// - -0.0は +0.0に揃える
+    /// （compareValuesVが両者を等しいと扱うため、キーやDISTINCTの符号化でも同じ値にする）。
     let normalizeFloat (f: float) =
         if System.Double.IsNaN f then canonicalNaN
         elif f = 0.0 then 0.0
@@ -408,7 +408,7 @@ module internal SqlValue =
     /// 浮動小数点数を正規化して `SqlValue.Real` にする。
     let vReal = normalizeFloat >> SqlValue.Real
 
-    /// 10進値を整数で表せるなら INTEGER に寄せる。
+    /// 10進値を整数で表せるならINTEGERに寄せる。
     let private canonicalDecimal (d: decimal) =
         let stripped = if d = 0M then 0M else d / 1.0000000000000000000000000000M
 
@@ -422,10 +422,10 @@ module internal SqlValue =
             SqlValue.Decimal stripped
 
     /// 等値キー用の正規化。
-    /// `compareValuesV` が等値とみなす表現差を 1つに寄せる:
-    /// - 整数値の DECIMAL は INTEGER に寄せる（`1.0` / `1.00` / `1` を同じキーに）
-    /// - REAL は 10進と厳密に往復できる値だけ寄せる（丸めが絡む値は REAL のまま）
-    /// - 深夜 0時 UTC の TIMESTAMP は DATE に寄せる
+    /// `compareValuesV` が等値とみなす表現差を1つに寄せる:
+    /// - 整数値のDECIMALはINTEGERに寄せる（`1.0` / `1.00` / `1` を同じキーに）
+    /// - REALは10進と厳密に往復できる値だけ寄せる（丸めが絡む値はREALのまま）
+    /// - 深夜0時UTCのTIMESTAMPはDATEに寄せる
     /// 集計値の計算には使わない（元の型を保つ）。
     let keyNormalize =
         function
@@ -441,7 +441,7 @@ module internal SqlValue =
             SqlValue.Date(System.DateOnly.FromDateTime t.UtcDateTime)
         | other -> other
 
-    /// 位置 i のコードポイントと次の位置を返す（不正サロゲートは U+FFFD）。
+    /// 位置iのコードポイントと次の位置を返す（不正サロゲートはU+FFFD）。
     let private codePointAt (s: string) (i: int) =
         let c = s.[i]
 
@@ -475,19 +475,19 @@ module internal SqlValue =
                 let c = compare px py
                 if c <> 0 then c else compareTextLoop nextX nextY x y
 
-    /// TEXT を UTF-8 符号化順（Unicode コードポイント順）で比較する。
-    /// .NET の序数比較は UTF-16 コード単位順で、補助文字と U+E000..U+FFFF の間で UTF-8 と逆転する。
-    /// 不正なサロゲートは U+FFFD として扱う。
+    /// TEXTをUTF-8符号化順（Unicodeコードポイント順）で比較する。
+    /// .NETの序数比較はUTF-16コード単位順で、補助文字とU+E000..U+FFFFの間でUTF-8と逆転する。
+    /// 不正なサロゲートはU+FFFDとして扱う。
     let private compareText = compareTextLoop 0 0
 
-    /// 値から decimal を取り出す（非数値は 0）。
+    /// 値からdecimalを取り出す（非数値は0）。
     let private decimalOfValue =
         function
         | SqlValue.Int i -> decimal i
         | SqlValue.Decimal d -> d
         | _ -> 0M
 
-    /// 値から float を取り出す（非数値は 0）。
+    /// 値からfloatを取り出す（非数値は0）。
     let private floatOfValue =
         function
         | SqlValue.Int i -> float i
@@ -495,14 +495,14 @@ module internal SqlValue =
         | SqlValue.Real f -> f
         | _ -> 0.0
 
-    /// NaN を含まない float の比較。
+    /// NaNを含まないfloatの比較。
     let private compareFloat (x: float) (y: float) =
         if x < y then -1
         elif x > y then 1
         else 0
 
-    /// REAL と他の数値を比較する。
-    /// decimal で疳密に表せる範囲は decimal、極小値と範囲外は float で比較する。
+    /// REALと他の数値を比較する。
+    /// decimalで疳密に表せる範囲はdecimal、極小値と範囲外はfloatで比較する。
     let private compareRealValue (f: float) (other: SqlValue) =
         if System.Double.IsNaN f || System.Double.IsInfinity f then
             DbErr(DbError.typeError "NaN や ±Infinity は数値比較できません")
@@ -514,7 +514,7 @@ module internal SqlValue =
     /// 比較結果の符号を反転する。
     let private negateInt (c: int) = -c
 
-    /// 数値 3型（INTEGER / REAL / DECIMAL）の比較。REAL を含むときの規則をここに集約する。
+    /// 数値3型（INTEGER / REAL / DECIMAL）の比較。REALを含むときの規則をここに集約する。
     let private compareNumericValue (a: SqlValue) (b: SqlValue) =
         match a, b with
         | SqlValue.Real fa, SqlValue.Real fb ->
@@ -531,8 +531,8 @@ module internal SqlValue =
         | _ -> DbOk(System.Decimal.Compare(decimalOfValue a, decimalOfValue b))
 
     /// 値どうしの比較（内部ホットパス用）。
-    /// NULL は `TypeError`、NaN は NaN と等しく他の値より大きい。
-    /// REAL と INTEGER / DECIMAL の比較も行う。
+    /// NULLは `TypeError`、NaNはNaNと等しく他の値より大きい。
+    /// REALとINTEGER / DECIMALの比較も行う。
     let compareValuesV (a: SqlValue) (b: SqlValue) =
         match a, b with
         | SqlValue.Unloaded, _
@@ -568,8 +568,8 @@ module internal SqlValue =
             |> DbErr
 
     /// 静的に比較できる型の組み合わせか（`compareValuesV` の型判定と同じ規則）。
-    /// NULL は 3値論理で NULL になるためどの型とも比べられる。
-    /// 値の内容（REAL の NaN / ±Infinity など）は見ない。
+    /// NULLは3値論理でNULLになるためどの型とも比べられる。
+    /// 値の内容（REALのNaN / ±Infinityなど）は見ない。
     let typesComparable (a: DataType) (b: DataType) =
         match a, b with
         | DataType.Null, _
@@ -586,9 +586,9 @@ module internal SqlValue =
 
     /// 比較可能性のクラス。
     /// 同じクラス内は `compareValuesV` で比較できる。
-    /// 比較可能性は推移的でない（Int と有限 REAL は比較でき、有限 REAL と非有限 REAL も
-    /// 比較できるが、Int と非有限 REAL は比較できない）ので、互換クラスではなく型で分ける。
-    /// 単一の代表値だけだと有限 REAL の代表値が `INTEGER vs ±Infinity` を見逃すため、
+    /// 比較可能性は推移的でない（Intと有限REALは比較でき、有限REALと非有限REALも
+    /// 比較できるが、Intと非有限REALは比較できない）ので、互換クラスではなく型で分ける。
+    /// 単一の代表値だけだと有限REALの代表値が `INTEGER vs ±Infinity` を見逃すため、
     /// 外部ソート・値集合・マージ結合の事前検査でクラスごとに代表値を持つ。
     let private comparabilityClass =
         function
@@ -604,7 +604,7 @@ module internal SqlValue =
         | SqlValue.Uuid _ -> 10
         | SqlValue.Unloaded -> 11
 
-    /// クラス別代表値へ 1値を足す（新しいクラスなら既存の全クラスと比較する）。
+    /// クラス別代表値へ1値を足す（新しいクラスなら既存の全クラスと比較する）。
     [<TailCall>]
     let rec private checkRepsAgainst (v: SqlValue) (reps: (int * SqlValue) list) =
         function
@@ -614,7 +614,7 @@ module internal SqlValue =
             | DbErr e -> DbErr e
             | DbOk _ -> checkRepsAgainst v reps tail
 
-    /// 比較可能性の代表値表へ 1値を足す。比較不能なら最初のエラーを返す。
+    /// 比較可能性の代表値表へ1値を足す。比較不能なら最初のエラーを返す。
     let checkComparabilityRep (reps: (int * SqlValue) list) (v: SqlValue) =
         if isNull v then
             DbOk reps
@@ -631,10 +631,10 @@ module internal SqlValue =
                 | DbErr e -> DbErr e
                 | DbOk _ -> DbOk((cls, v) :: reps)
 
-    /// ORDER BY 用の全順序比較（内部ホットパス用）。
-    /// NULL は他のすべての値より小さいものとして扱う（ASC の先頭、DESC の末尾）。
-    /// SQL の 3値論理では NULL は比較不能だが、ソートには全順序が必要なのでここだけ規則を分ける。
-    /// NULL 以外の型が比較不能な場合は compareValuesV と同じエラーを返す。
+    /// ORDER BY用の全順序比較（内部ホットパス用）。
+    /// NULLは他のすべての値より小さいものとして扱う（ASCの先頭、DESCの末尾）。
+    /// SQLの3値論理ではNULLは比較不能だが、ソートには全順序が必要なのでここだけ規則を分ける。
+    /// NULL以外の型が比較不能な場合はcompareValuesVと同じエラーを返す。
     let compareValuesForSortV (a: SqlValue) (b: SqlValue) =
         match a, b with
         | SqlValue.Null, SqlValue.Null -> DbOk 0
@@ -642,7 +642,7 @@ module internal SqlValue =
         | _, SqlValue.Null -> DbOk 1
         | _ -> compareValuesV a b
 
-    /// 関数・制約メッセージ用の簡潔な表示（SQL リテラルではなく）。
+    /// 関数・制約メッセージ用の簡潔な表示（SQLリテラルではなく）。
     let toDisplayString =
         function
         | SqlValue.Null -> "NULL"
@@ -658,15 +658,15 @@ module internal SqlValue =
         | SqlValue.Uuid g -> g.ToString("D", System.Globalization.CultureInfo.InvariantCulture)
         | SqlValue.Unloaded -> "<unloaded>"
 
-    /// int64 の下限を float で表した値（境界判定用）。
+    /// int64の下限をfloatで表した値（境界判定用）。
     [<Literal>]
     let private Int64MinAsFloat = -9223372036854775808.0
 
-    /// int64 の上限の 1つ上を float で表した値（境界判定用）。
+    /// int64の上限の1つ上をfloatで表した値（境界判定用）。
     [<Literal>]
     let private Int64MaxAsFloat = 9223372036854775808.0
 
-    /// TEXT を DATE として解釈する（失敗は None）。
+    /// TEXTをDATEとして解釈する（失敗はNone）。
     let private tryParseDate (s: string) =
         match
             System.DateOnly.TryParseExact(
@@ -679,7 +679,7 @@ module internal SqlValue =
         | true, d -> Some d
         | _ -> None
 
-    /// TEXT を TIMESTAMP として解釈する（失敗は None）。
+    /// TEXTをTIMESTAMPとして解釈する（失敗はNone）。
     let private tryParseTimestamp (s: string) =
         match
             System.DateTimeOffset.TryParse(
@@ -698,13 +698,13 @@ module internal SqlValue =
         |> DbError.typeError
         |> err
 
-    /// REAL が decimal で表せる範囲かを返す。
+    /// REALがdecimalで表せる範囲かを返す。
     let private isDecimalRepresentable =
         function
         | SqlValue.Real f -> fitsDecimal f
         | _ -> true
 
-    /// BOOLEAN への暗黙変換。
+    /// BOOLEANへの暗黙変換。
     let private asBoolean (target: DataType) (v: SqlValue) =
         function
         | SqlValue.Bool _ as b -> ret b
@@ -714,7 +714,7 @@ module internal SqlValue =
         | SqlValue.Real f when f = 1.0 -> ret TrueValue
         | _ -> coerceFail target v
 
-    /// INTEGER への暗黙変換。
+    /// INTEGERへの暗黙変換。
     let private asInteger (target: DataType) (v: SqlValue) =
         function
         | SqlValue.Int _ as n -> ret n
@@ -734,7 +734,7 @@ module internal SqlValue =
             int64 d |> SqlValue.Int |> ret
         | _ -> coerceFail target v
 
-    /// REAL への暗黙変換。
+    /// REALへの暗黙変換。
     let private asReal (target: DataType) (v: SqlValue) =
         function
         | SqlValue.Real f -> ret (vReal f)
@@ -743,7 +743,7 @@ module internal SqlValue =
         | SqlValue.Decimal d -> float d |> vReal |> ret
         | _ -> coerceFail target v
 
-    /// DECIMAL への暗黙変換（変換対象とエラー表示用の元の値を分けて受け取る）。
+    /// DECIMALへの暗黙変換（変換対象とエラー表示用の元の値を分けて受け取る）。
     let private asDecimal (target: DataType) (original: SqlValue) (v: SqlValue) =
         if not (isDecimalRepresentable v) then
             coerceFail target original
@@ -755,7 +755,7 @@ module internal SqlValue =
             | SqlValue.Bool b -> (if b then 1.0M else 0.0M) |> SqlValue.Decimal |> ret
             | _ -> coerceFail target original
 
-    /// DATE への暗黙変換。
+    /// DATEへの暗黙変換。
     let private asDate (target: DataType) (v: SqlValue) =
         function
         | SqlValue.Date _ as d -> ret d
@@ -766,7 +766,7 @@ module internal SqlValue =
             | None -> coerceFail target v
         | _ -> coerceFail target v
 
-    /// TIMESTAMP への暗黙変換。
+    /// TIMESTAMPへの暗黙変換。
     let private asTimestamp (target: DataType) (v: SqlValue) =
         function
         | SqlValue.Timestamp _ as t -> ret t
@@ -781,7 +781,7 @@ module internal SqlValue =
         | _ -> coerceFail target v
 
     /// 暗黙変換。
-    /// SQL の通常の型強制の規則を表す。
+    /// SQLの通常の型強制の規則を表す。
     /// 変換できない場合は型エラーを返す。
     let coerce (target: DataType) (v: SqlValue) =
         if isNull v then
@@ -813,13 +813,13 @@ module internal SqlValue =
                     | _ -> coerceFail target v
                 | _ -> coerceFail target v
 
-    /// CAST の変換失敗を型エラーにする。
+    /// CASTの変換失敗を型エラーにする。
     let private castTextFail (target: DataType) (v: SqlValue) =
         sprintf "'%s' は '%s' に変換できません" (SqlLiteral.toSqlLiteral v) (DataType.toSqlName target)
         |> DbError.typeError
         |> err
 
-    /// TEXT から数値・BOOLEAN への明示変換（CAST のみ。暗黙変換では行わない）。
+    /// TEXTから数値・BOOLEANへの明示変換（CASTのみ。暗黙変換では行わない）。
     let private castText (target: DataType) (v: SqlValue) (s: string) =
         match target with
         | DataType.Integer ->
@@ -863,8 +863,8 @@ module internal SqlValue =
             | _ -> castTextFail target v
         | _ -> coerce target v
 
-    /// CAST 用の明示変換。
-    /// 暗黙変換 (`coerce`) より広く、TEXT から数値・BOOLEAN への変換も行う。
+    /// CAST用の明示変換。
+    /// 暗黙変換 (`coerce`) より広く、TEXTから数値・BOOLEANへの変換も行う。
     let cast (target: DataType) (v: SqlValue) =
         if isNull v then
             ret SqlValue.Null

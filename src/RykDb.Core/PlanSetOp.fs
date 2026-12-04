@@ -9,16 +9,16 @@ namespace RykDb.Core
 /// 連続する `INTERSECT` を1つの項としてまとめる。
 type internal SetTerm =
     {
-        /// この項の直前の集合演算（先頭の項だけ None）。
+        /// この項の直前の集合演算（先頭の項だけNone）。
         Kind: SetOperationKind option
-        /// 項の先頭の SELECT。
+        /// 項の先頭のSELECT。
         Head: SelectStatement
-        /// 項に続く `INTERSECT` の SELECT（出現順）。
+        /// 項に続く `INTERSECT` のSELECT（出現順）。
         Intersects: SelectStatement list
     }
 
 module internal PlanSetOp =
-    /// 集合演算の枝から ORDER BY / LIMIT / OFFSET / 集合演算を除く。
+    /// 集合演算の枝からORDER BY / LIMIT / OFFSET / 集合演算を除く。
     let clearSetOperations (s: SelectStatement) =
         { s with
             OrderBy = []

@@ -4,7 +4,7 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-/// テスト用のテーブルスキーマ（id が主キー、email に UNIQUE 索引）。
+/// テスト用のテーブルスキーマ（idが主キー、emailにUNIQUE索引）。
 let private usersSchema =
     TableSchema.ofCreateTable
         {
@@ -59,17 +59,17 @@ let private usersWithEmailIndex =
 let private rowOf (id: int) (email: string) (age: int) =
     [| SqlValue.Int(int64 id); SqlValue.Text email; SqlValue.Int(int64 age) |]
 
-/// transaction のバッファを DB に流し込む。
+/// transactionのバッファをDBに流し込む。
 let private commitInto (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
     let batches = Transaction.toEntries nextSeq txn |> fst
     RowStore.writeBatches batches store |> ok
 
-/// 1行を transaction に積む（まだ DB には入らない）。
+/// 1行をtransactionに積む（まだDBには入らない）。
 let private insertWithKey (key: byte array) (txn: Transaction) (schema: TableSchema) (row: SqlValue array) =
     Dml.prepareIndexAccess schema
     >>= fun accesses -> Dml.insertWithKeyPrepared key txn schema accesses row
 
-/// Close の呼び出しを記録するだけの engine（RowStore.close のテスト用）。
+/// Closeの呼び出しを記録するだけのengine（RowStore.closeのテスト用）。
 type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<string>) =
     interface IStorageEngine with
         member _.NextSeqNo = 0UL
@@ -106,21 +106,21 @@ type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<s
                 ret ()
 
 [<Fact>]
-let ``Keyspace: table / index の名前`` () =
+let ``Keyspace: table / indexの名前`` () =
     Assert.Equal("t:people", Keyspace.table "people")
     Assert.Equal("i:ix_people_age", Keyspace.index "ix_people_age")
 
 [<Fact>]
-let ``Keyspace: prefixedKey は接頭辞を外すと元のキーに戻る`` () =
+let ``Keyspace: prefixedKeyは接頭辞を外すと元のキーに戻る`` () =
     let keyspaces =
         [
             "t:a"
             "t:ab"
             "i:x"
             Keyspace.CatalogKeyspace
-            // NUL を含む keyspace（エスケープしないのでバイト列にそのまま入る）
+            // NULを含むkeyspace（エスケープしないのでバイト列にそのまま入る）
             "t:" + string (char 0) + "q"
-            // 長さフィールドが varint 2 バイトになる（1 バイト前提の検証を防ぐ）
+            // 長さフィールドがvarint 2バイトになる（1バイト前提の検証を防ぐ）
             "t:" + System.String('x', 130)
         ]
 
@@ -142,7 +142,7 @@ let ``Keyspace: prefixedKey は接頭辞を外すと元のキーに戻る`` () =
             Assert.True(KeyBuilder.startsWithPrefix physical prefix, sprintf "%s の物理キーに自分の接頭辞が付いていない" keyspace)
             Assert.Equal<byte array>(key, Array.sub physical prefix.Length (physical.Length - prefix.Length))
 
-    // 別 keyspace の物理キーは自分の接頭辞だけが一致する（キーが混ざらないことの根拠）。
+    // 別keyspaceの物理キーは自分の接頭辞だけが一致する（キーが混ざらないことの根拠）。
     for a in keyspaces do
         for b in keyspaces do
             if a <> b then
@@ -154,7 +154,7 @@ let ``Keyspace: prefixedKey は接頭辞を外すと元のキーに戻る`` () =
                 )
 
 [<Fact>]
-let ``RowStore: compaction 失敗後も flush 結果を保持し、再起動で commit を失わない`` () =
+let ``RowStore: compaction失敗後もflush結果を保持し、再起動でcommitを失わない`` () =
     withDir "rowstore-compaction-fail" (fun dir ->
         let engine = ok (StorageEngine.openDatabaseWith None dir)
 
@@ -169,7 +169,7 @@ let ``RowStore: compaction 失敗後も flush 結果を保持し、再起動で 
         let f2 = mk 11L 2
         let f3 = mk 12L 3
 
-        // f2 を開けるが壊れたファイルにする（データブロックのチェックサム不一致）
+        // f2を開けるが壊れたファイルにする（データブロックのチェックサム不一致）
         let path = FileMetaData.path dir 11L
         let data = System.IO.File.ReadAllBytes path
         data.[0] <- data.[0] ^^^ 0xFFuy
@@ -186,11 +186,11 @@ let ``RowStore: compaction 失敗後も flush 結果を保持し、再起動で 
 
         let store = openStoreWith dir (DiskStorageEngine engine :> IStorageEngine)
 
-        // 1 回目の write で flush + compaction が走り、compaction は f2 で失敗する。
+        // 1回目のwriteでflush + compactionが走り、compactionはf2で失敗する。
         let store =
             ok (RowStore.writeBatches [ ("t", [| Entry.put (intKey 5) 5UL (intRow 5) |]) ] store)
 
-        // 2 回目の write は flush 済みの新しい WAL に載る。
+        // 2回目のwriteはflush済みの新しいWALに載る。
         ok (RowStore.writeBatches [ ("t", [| Entry.put (intKey 6) 6UL (intRow 6) |]) ] store)
         |> ignore
 
@@ -202,7 +202,7 @@ let ``RowStore: compaction 失敗後も flush 結果を保持し、再起動で 
         Assert.True((ok (StorageEngine.getAtMasked key6 [||] None reopened)).IsSome))
 
 [<Fact>]
-let ``RowStore: compaction 失敗で中断した走査は入力 SSTable のハンドルを残さない`` () =
+let ``RowStore: compaction失敗で中断した走査は入力SSTableのハンドルを残さない`` () =
     withDir "rowstore-compaction-handles" (fun dir ->
         let engine = ok (StorageEngine.openDatabaseWith None dir)
 
@@ -217,7 +217,7 @@ let ``RowStore: compaction 失敗で中断した走査は入力 SSTable のハ�
         let f2 = mk 11L 2
         let f3 = mk 12L 3
 
-        // f2 を開けるが壊れたファイルにする（データブロックのチェックサム不一致）。
+        // f2を開けるが壊れたファイルにする（データブロックのチェックサム不一致）。
         let path = FileMetaData.path dir 11L
         let data = System.IO.File.ReadAllBytes path
         data.[0] <- data.[0] ^^^ 0xFFuy
@@ -233,12 +233,12 @@ let ``RowStore: compaction 失敗で中断した走査は入力 SSTable のハ�
             }
 
         let store = openStoreWith dir (DiskStorageEngine engine :> IStorageEngine)
-        // flush 後の compaction は f2 で失敗し、他の入力の走査は途中で捨てられる。
+        // flush後のcompactionはf2で失敗し、他の入力の走査は途中で捨てられる。
         ok (RowStore.writeBatches [ ("t", [| Entry.put (intKey 5) 5UL (intRow 5) |]) ] store)
         |> ignore
 
         // 捨てた走査がハンドルを残していると共有違反になる。
-        // Linux は開いたままでも削除・rename できるため、この検査が無いと Windows だけで露見する。
+        // Linuxは開いたままでも削除・renameできるため、この検査が無いとWindowsだけで露見する。
         for num in [ 10L; 11L; 12L ] do
             use _ =
                 new System.IO.FileStream(
@@ -253,7 +253,7 @@ let ``RowStore: compaction 失敗で中断した走査は入力 SSTable のハ�
         RowStore.close store |> ignore)
 
 [<Fact>]
-let ``RowStore: keyspace は 1 本の LSM の接頭辞で分離される`` () =
+let ``RowStore: keyspaceは1本のLSMの接頭辞で分離される`` () =
     withDir "rs7" (fun dir ->
         let store = RowStore.openStore dir |> ok
         let mgr = TransactionManager.create ()
@@ -265,7 +265,7 @@ let ``RowStore: keyspace は 1 本の LSM の接頭辞で分離される`` () =
             |> ok
 
         let store = commitInto store 1UL txn
-        // keyspace ごとのディレクトリは作られない。
+        // keyspaceごとのディレクトリは作られない。
         Assert.Empty(System.IO.Directory.GetDirectories dir)
 
         let tableRows =
@@ -313,7 +313,7 @@ let ``RowStore.scanKeys: 値を復号せずキーだけ返す`` () =
         ok (RowStore.close store))
 
 [<Fact>]
-let ``RowStore: format マーカーがプロセス間ロックを兼ねる`` () =
+let ``RowStore: formatマーカーがプロセス間ロックを兼ねる`` () =
     withDir "rs-format-lock" (fun dir ->
         let formatPath = System.IO.Path.Combine(dir, ".rykdb.format")
 
@@ -341,7 +341,7 @@ let ``RowStore: format マーカーがプロセス間ロックを兼ねる`` () 
         Assert.Equal("rykdb-prefixed-v2", System.IO.File.ReadAllText(formatPath).Trim()))
 
 [<Fact>]
-let ``RowStore: v1 の format マーカーは明示エラー`` () =
+let ``RowStore: v1のformatマーカーは明示エラー`` () =
     withDir "rs-format-v1" (fun dir ->
         let formatPath = System.IO.Path.Combine(dir, ".rykdb.format")
         System.IO.File.WriteAllText(formatPath, "rykdb-prefixed-v1\n")
@@ -356,7 +356,7 @@ let ``RowStore: 空マーカーでもデータファイルがあれば旧形式�
         expectErrorKind ErrorKind.CorruptionError "旧形式の DB を開けてしまった" (RowStore.openStore dir))
 
 [<Fact>]
-let ``RowStore.openStore: ロック失敗時は format マーカーを書き換えない`` () =
+let ``RowStore.openStore: ロック失敗時はformatマーカーを書き換えない`` () =
     withDir "rs-format-lock-fail" (fun dir ->
         let formatPath = System.IO.Path.Combine(dir, ".rykdb.format")
         System.IO.File.WriteAllText(formatPath, "keep-me\n")
@@ -377,7 +377,7 @@ let ``RowStore.openStore: ロック失敗時は format マーカーを書き換�
 [<Fact>]
 let ``RowStore.openStore: 開く途中で失敗してもロックを解放する`` () =
     withDir "rs-open-fail-lock" (fun dir ->
-        // SSTable を 1つ作って閉じる（close が memtable を flush する）。
+        // SSTableを1つ作って閉じる（closeがmemtableをflushする）。
         let store = ok (RowStore.openStore dir)
         let mgr = TransactionManager.create ()
         let _, txn = TransactionManager.beginTxn mgr
@@ -388,7 +388,7 @@ let ``RowStore.openStore: 開く途中で失敗してもロックを解放する
         let store = commitInto store 1UL txn
         ok (RowStore.close store)
 
-        // Footer の magic を壊す（MANIFEST から復元したファイルは open 時に hydrate する）。
+        // Footerのmagicを壊す（MANIFESTから復元したファイルはopen時にhydrateする）。
         let sst = System.IO.Directory.GetFiles(dir, "*.sst") |> Array.exactlyOne
         let original = System.IO.File.ReadAllBytes sst
         let broken = Array.copy original
@@ -397,13 +397,13 @@ let ``RowStore.openStore: 開く途中で失敗してもロックを解放する
         System.IO.File.WriteAllBytes(sst, broken)
         expectErrorKind ErrorKind.CorruptionError "壊れた SSTable を開けてしまった" (RowStore.openStore dir)
 
-        // 失敗時にロックを残していれば、2回目は IoError（同じプロセスで開いている）になる。
+        // 失敗時にロックを残していれば、2回目はIoError（同じプロセスで開いている）になる。
         System.IO.File.WriteAllBytes(sst, original)
         let reopened = ok (RowStore.openStore dir)
         ok (RowStore.close reopened))
 
 [<Fact>]
-let ``RowStore: 前方一致する keyspace 名でもキーが混ざらない`` () =
+let ``RowStore: 前方一致するkeyspace名でもキーが混ざらない`` () =
     withStore "rs-prefix-boundary" (fun store ->
         let spaceA = Keyspace.table "a"
         let spaceB = Keyspace.table "ab"
@@ -426,14 +426,14 @@ let ``RowStore: 前方一致する keyspace 名でもキーが混ざらない`` 
         Assert.Equal(Some(intRow 2), rowsB.[0].Value))
 
 [<Fact>]
-let ``RowStore: 複数 keyspace の書き込みは 1 回の WAL バッチで回復する`` () =
+let ``RowStore: 複数keyspaceの書き込みは1回のWALバッチで回復する`` () =
     withDir "rs-atomic-wal" (fun dir ->
         let store = ok (RowStore.openStore dir)
         let b1 = "t:a", [| Entry.put (intKey 1) 1UL (intRow 1) |]
         let b2 = "t:b", [| Entry.put (intKey 2) 2UL (intRow 2) |]
         ok (RowStore.writeBatches [ b1; b2 ] store) |> ignore
 
-        // close せずに開き直す（WAL だけが残ったクラッシュ状態）。
+        // closeせずに開き直す（WALだけが残ったクラッシュ状態）。
         let reopened = ok (RowStore.openStoreTakingOver dir)
         Assert.Equal(Some(intRow 1), ok (RowStore.getAtMasked "t:a" (intKey 1) [| true |] None reopened))
         Assert.Equal(Some(intRow 2), ok (RowStore.getAtMasked "t:b" (intKey 2) [| true |] None reopened))
@@ -442,7 +442,7 @@ let ``RowStore: 複数 keyspace の書き込みは 1 回の WAL バッチで回�
         ok (RowStore.close store))
 
 [<Fact>]
-let ``RowStore.close: engine の失敗を返して Close を呼ぶ`` () =
+let ``RowStore.close: engineの失敗を返してCloseを呼ぶ`` () =
     let closed = ResizeArray<string>()
 
     let store =
@@ -459,11 +459,11 @@ let ``RowStore.close: engine の失敗を返して Close を呼ぶ`` () =
     Assert.Contains("a", closed)
 
 [<Fact>]
-let ``RowStore.commitToStore: 別ハンドルの active snapshot を GC 境界に使う`` () =
+let ``RowStore.commitToStore: 別ハンドルのactive snapshotをGC境界に使う`` () =
     withDir "commit-boundary" (fun dir ->
         let store = ok (RowStore.openStore dir)
 
-        // 既に SeqNo 10 まで commit 済みのハンドル（SeqNo 11 から採番する）。
+        // 既にSeqNo 10までcommit済みのハンドル（SeqNo 11から採番する）。
         let mgr =
             { TransactionManager.create () with
                 LastCommitSeqNo = 10UL
@@ -473,18 +473,18 @@ let ``RowStore.commitToStore: 別ハンドルの active snapshot を GC 境界�
         let mgr, txn = TransactionManager.beginTxn mgr
         let txn = Transaction.put "t:a" (intKey 1) (intRow 1) txn
 
-        // 同じ DB を開いた別ハンドルが snapshot 5 で読み始めている状態。
+        // 同じDBを開いた別ハンドルがsnapshot 5で読み始めている状態。
         let other = store.Runtime.Register(dir, 5UL, ActiveRegistrationKind.Statement)
         let committed, _ = ok (RowStore.commitToStoreWith false dir None mgr txn store)
         let engine = ok (RowStore.ensure committed)
-        // 自ハンドルだけなら 12（LastCommitSeqNo 11 + 1）だが、別ハンドルの 5 が下限になる。
+        // 自ハンドルだけなら12（LastCommitSeqNo 11 + 1）だが、別ハンドルの5が下限になる。
         Assert.Equal(5UL, engine.ActiveSnapshot)
 
         store.Runtime.Unregister other
         RowStore.close committed |> ok)
 
 [<Fact>]
-let ``RowStore.commitToStore: 自分の登録は GC 境界から除外する`` () =
+let ``RowStore.commitToStore: 自分の登録はGC境界から除外する`` () =
     withDir "commit-boundary-self" (fun dir ->
         let store = ok (RowStore.openStore dir)
 
@@ -497,7 +497,7 @@ let ``RowStore.commitToStore: 自分の登録は GC 境界から除外する`` (
         let mgr, txn = TransactionManager.beginTxn mgr
         let txn = Transaction.put "t:a" (intKey 1) (intRow 1) txn
 
-        // 自分（これから commit する transaction）の登録は除外し、他の登録だけを見る。
+        // 自分（これからcommitするtransaction）の登録は除外し、他の登録だけを見る。
         let own =
             store.Runtime.Register(dir, txn.Snapshot.SeqNo, ActiveRegistrationKind.Transaction)
 
@@ -515,14 +515,14 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも全件を消す``
     withStore "clear-chunks" (fun store ->
         let space = Keyspace.table "t"
 
-        // ClearChunkEntries = 8192。2 チャンク目まで進む件数で、
-        // lastKey からの再走査が無限ループしないことを確認する。
+        // ClearChunkEntries = 8192。2チャンク目まで進む件数で、
+        // lastKeyからの再走査が無限ループしないことを確認する。
         let entries =
             [| for i in 0..8200 -> Entry.put (intKey i) (uint64 (i + 1)) (intRow i) |]
 
         let store = ok (RowStore.writeBatches [ (space, entries) ] store)
 
-        // 既存エントリより大きい SeqNo から tombstone を採番する（実運用の再オープン相当）。
+        // 既存エントリより大きいSeqNoからtombstoneを採番する（実運用の再オープン相当）。
         let mgr =
             { TransactionManager.create () with
                 NextSeqNo = 8202UL
@@ -537,7 +537,7 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも全件を消す``
 [<Fact>]
 let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも走査のハンドルを残さない`` () =
     withDir "clear-chunks-handles" (fun dir ->
-        // memtable 上限を 1 にして、すべてのチャンクを SSTable に落とす。
+        // memtable上限を1にして、すべてのチャンクをSSTableに落とす。
         let store =
             ok (
                 RowStore.openStoreWithOptions
@@ -564,7 +564,7 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも走査のハン�
             let mgr, _ = TransactionManager.beginTxn mgr
             let store, _mgr = ok (RowStore.clearKeyspaceChunks mgr space store)
 
-            // 走査の continuation が残っていれば、同じ SSTable を排他で開けない。
+            // 走査のcontinuationが残っていれば、同じSSTableを排他で開けない。
             let files = System.IO.Directory.GetFiles(dir, "*" + FileMetaData.SstExtension)
             Assert.NotEmpty files
 

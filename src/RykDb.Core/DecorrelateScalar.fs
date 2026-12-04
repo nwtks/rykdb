@@ -33,7 +33,7 @@ module internal DecorrelateScalar =
         | _ -> None
 
     /// スカラー相関集約として扱える文か
-    /// （GROUP BY / HAVING / LIMIT / OFFSET / 集合演算 / DISTINCT を持たない）。
+    /// （GROUP BY / HAVING / LIMIT / OFFSET / 集合演算 / DISTINCTを持たない）。
     let private isPlainScalarAggregate (stmt: SelectStatement) =
         stmt.GroupBy.IsEmpty
         && stmt.Having.IsNone
@@ -155,7 +155,7 @@ module internal DecorrelateScalar =
         && DecorrelateShared.treeResolvable childSchema child
         && DecorrelateShared.exprResolvable leftSchema outerKey
 
-    /// スカラー相関集約の ON と値列参照を作る。
+    /// スカラー相関集約のONと値列参照を作る。
     let private scalarRefsOf (slot: int) (outerKey: Expr) =
         let keyRef: Expr =
             Expr.Column

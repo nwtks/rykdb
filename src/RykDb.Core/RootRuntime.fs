@@ -11,7 +11,7 @@ type internal RootRuntime() =
     let gate =
         new System.Threading.ReaderWriterLockSlim(System.Threading.LockRecursionPolicy.SupportsRecursion)
 
-    /// 進行中transactionの snapshot登録。
+    /// 進行中transactionのsnapshot登録。
     let snapshots = SnapshotRegistry()
 
     /// 書込みに成功したSeqNoの高水位。

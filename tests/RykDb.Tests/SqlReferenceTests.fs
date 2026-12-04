@@ -1,10 +1,10 @@
 // ===========================================================================
-// docs/sql-reference.md のテスト: SQL の構文・意味論
+// docs/sql-reference.mdのテスト: SQLの構文・意味論
 //
-// 「SQL 文字列 → 結果」で、リファレンスに書かれた構文（文・句・式・リテラル・
+// 「SQL文字列 → 結果」で、リファレンスに書かれた構文（文・句・式・リテラル・
 // 識別子）が受理 / 拒否され、評価結果も仕様どおりであることを検証する。
-// ハンドル API・トランザクション機構・ロック・永続化・索引の内部実装は
-// DatabaseTests.fs にある。
+// ハンドルAPI・トランザクション機構・ロック・永続化・索引の内部実装は
+// DatabaseTests.fsにある。
 // ===========================================================================
 
 module RykDb.SqlReferenceTests
@@ -13,13 +13,13 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-/// REAL を取り出す（集計結果の検証用）。
+/// REALを取り出す（集計結果の検証用）。
 let private asReal (v: SqlValue) =
     match v with
     | SqlValue.Real f -> f
     | _ -> failwithf "REAL ではありません: %A" v
 
-/// EXPLAIN の出力から最初の `rows=` を数値で取り出す。
+/// EXPLAINの出力から最初の `rows=` を数値で取り出す。
 let private plannedRows (text: string) =
     text.Split '\n'
     |> Array.pick (fun line ->
@@ -34,11 +34,11 @@ let private plannedRows (text: string) =
             |> float
             |> Some)
 
-/// 同期 compaction でディスクの DB を開く（テスト用）。
+/// 同期compactionでディスクのDBを開く（テスト用）。
 let private openDb (root: string) =
     ok (Session.OpenWithSync(root, SessionOptions.Default))
 
-/// 作業メモリを絞ったメモリ DB でテストする（DISTINCT 集約の退避経路）。
+/// 作業メモリを絞ったメモリDBでテストする（DISTINCT集約の退避経路）。
 let private withTightMemory (_tag: string) (f: Session -> unit) =
     let root = "mem:" + System.Guid.NewGuid().ToString "N"
     let store = openStoreWith "" (memoryEngine ())
@@ -66,7 +66,7 @@ let private seeded (tag: string) (f: Session -> unit) =
 
         f db2)
 
-/// SQL を実行し、エラーメッセージに断片が含まれることを確かめる。
+/// SQLを実行し、エラーメッセージに断片が含まれることを確かめる。
 /// §13「よく見るメッセージ（実測）」は文言そのものが仕様なので文字で照合する。
 let private expectMessage (fragment: string) (sql: string) (db: Session) =
     match execSql db sql with
@@ -95,12 +95,12 @@ let ``SqlReference: 索引列と主キーの大文字小文字は区別しない
         Assert.Equal(1, inserted.RowsAffected))
 
 [<Fact>]
-let ``SqlReference: SUM / AVG は型が混在しても値を落とさない`` () =
+let ``SqlReference: SUM / AVGは型が混在しても値を落とさない`` () =
     withSession "sum-mixed" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE s (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO s VALUES (1), (2), (3)"
 
-        // 1 + 1.5 + 1.5 = 4.0（INT と REAL の混在）
+        // 1 + 1.5 + 1.5 = 4.0（INTとREALの混在）
         let _, sum =
             ok (execSql db2 "SELECT SUM(CASE WHEN id = 1 THEN 1 ELSE 1.5 END) FROM s")
 
@@ -112,7 +112,7 @@ let ``SqlReference: SUM / AVG は型が混在しても値を落とさない`` ()
         Assert.Equal(4.0 / 3.0, asReal avg.Rows.[0].[0], 10))
 
 [<Fact>]
-let ``SqlReference: 集約なしの HAVING はエラー`` () =
+let ``SqlReference: 集約なしのHAVINGはエラー`` () =
     withSession "having-noagg" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO t VALUES (1), (2)"
@@ -123,7 +123,7 @@ let ``SqlReference: 集約なしの HAVING はエラー`` () =
             (execSql db2 "SELECT id FROM t HAVING id = 999"))
 
 [<Fact>]
-let ``SqlReference: GROUP BY と * の併用はエラー`` () =
+let ``SqlReference: GROUP BYと * の併用はエラー`` () =
     withSession "group-star" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 10), (2, 10)"
@@ -145,16 +145,16 @@ let ``SqlReference: t.* の大文字小文字は区別しない`` () =
         Assert.Equal<string list>([ "st.id" ], r.Columns |> Array.toList))
 
 [<Fact>]
-let ``SqlReference: FROM に無い t.* は NameError`` () =
+let ``SqlReference: FROMに無いt.* はNameError`` () =
     withSession "star-unknown" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO t VALUES (1)"
-        // 一致 0 件の `t.*` を「0列の 1行」で成功させない。
+        // 一致0件の `t.*` を「0列の1行」で成功させない。
         expectErrorKind ErrorKind.NameError "未知のテーブル名の t.*" (execSql db2 "SELECT nope.* FROM t")
         expectErrorKind ErrorKind.NameError "別名を実名で指定した t.*" (execSql db2 "SELECT t.* FROM t AS x"))
 
 [<Fact>]
-let ``SqlReference: LIMIT の定数式と負数`` () =
+let ``SqlReference: LIMITの定数式と負数`` () =
     withSession "limit-expr" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO t VALUES (1), (2), (3)"
@@ -169,12 +169,12 @@ let ``SqlReference: LIMIT の定数式と負数`` () =
         expectErrorKind ErrorKind.SyntaxError "LIMIT -1 はエラー" (execSql db2 "SELECT id FROM t LIMIT -1")
         expectError "LIMIT に列参照は使えない" (execSql db2 "SELECT id FROM t LIMIT id")
 
-        // LIMIT 0 は 0 行
+        // LIMIT 0は0行
         let _, none = ok (execSql db2 "SELECT id FROM t LIMIT 0")
         Assert.Empty none.Rows)
 
 [<Fact>]
-let ``SqlReference: DEFAULT の評価エラーは DDL 時に拒否する`` () =
+let ``SqlReference: DEFAULTの評価エラーはDDL時に拒否する`` () =
     withSession "default-error" (fun db0 ->
         expectErrorKind
             ErrorKind.ConstraintViolation
@@ -182,23 +182,23 @@ let ``SqlReference: DEFAULT の評価エラーは DDL 時に拒否する`` () =
             (execSql db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER DEFAULT (1 / 0))"))
 
 [<Fact>]
-let ``SqlReference: DEFAULT は列型へ暗黙変換される`` () =
+let ``SqlReference: DEFAULTは列型へ暗黙変換される`` () =
     withSession "default-coerce" (fun db0 ->
-        // INTEGER の既定値を TEXT 列へ入れると TEXT に変換される
+        // INTEGERの既定値をTEXT列へ入れるとTEXTに変換される
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT DEFAULT 42)"
         let db2, _ = ok (execSql db1 "INSERT INTO t (id) VALUES (1)")
         let _, rows = ok (execSql db2 "SELECT v FROM t")
         Assert.Equal<string>("42", asText rows.Rows.[0].[0])
 
-        // 変換できない既定値は DDL の時点で型エラーになる。
+        // 変換できない既定値はDDLの時点で型エラーになる。
         expectErrorKind
             ErrorKind.TypeError
             "INTEGER 列の変換できない DEFAULT"
             (execSql db2 "CREATE TABLE u (id INTEGER PRIMARY KEY, v INTEGER DEFAULT 'oops')"))
 
 [<Fact>]
-let ``SqlReference: DEFAULT は制約の順序に依存しない`` () =
-    // `DEFAULT 0 NOT NULL` の NOT を否定の述語として読み、構文エラーになっていた。
+let ``SqlReference: DEFAULTは制約の順序に依存しない`` () =
+    // `DEFAULT 0 NOT NULL` のNOTを否定の述語として読み、構文エラーになっていた。
     withSession "default-order" (fun db0 ->
         let db1 =
             exec
@@ -210,13 +210,13 @@ let ``SqlReference: DEFAULT は制約の順序に依存しない`` () =
         Assert.Equal<int64>(0L, asInt rows.Rows.[0].[0])
         Assert.Equal<string>("n", asText rows.Rows.[0].[1])
 
-        // ALTER ... ADD の既定値でも同じ順序を受理する
+        // ALTER ... ADDの既定値でも同じ順序を受理する
         let db3 = exec db2 "ALTER TABLE t ADD COLUMN z INTEGER DEFAULT 5 NOT NULL"
         let _, altered = ok (execSql db3 "SELECT z FROM t WHERE id = 1")
         Assert.Equal<int64>(5L, asInt altered.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: DEFAULT に非有限の REAL は指定できない`` () =
+let ``SqlReference: DEFAULTに非有限のREALは指定できない`` () =
     // 既定式はカタログへ表示文字列で保存するため、`Infinity` / `NaN` へ表示される
     // リテラルは再オープン後に読み戻せない。
     withSession "default-nonfinite" (fun db0 ->
@@ -238,7 +238,7 @@ let ``SqlReference: DEFAULT に非有限の REAL は指定できない`` () =
             (execSql db1 "ALTER TABLE d ADD COLUMN y REAL DEFAULT 1e999"))
 
 [<Fact>]
-let ``SqlReference: 非有限 REAL でも式で書いた DEFAULT は再オープン後も使える`` () =
+let ``SqlReference: 非有限REALでも式で書いたDEFAULTは再オープン後も使える`` () =
     withDir "default-nonfinite-e2e" (fun dir ->
         let db0 = openDb dir
 
@@ -271,17 +271,17 @@ let ``SqlReference: 複合索引の全列等値で行を引ける`` () =
         let db2 = exec db1 "INSERT INTO t VALUES (1, 2, 10), (1, 3, 11), (2, 2, 12)"
         let db3 = exec db2 "CREATE INDEX ix_ab ON t (a, b)"
 
-        // 索引の backfill 後、全列等値で 1 行だけ返る
+        // 索引のbackfill後、全列等値で1行だけ返る
         let _, r = ok (execSql db3 "SELECT id FROM t WHERE a = 1 AND b = 2")
         Assert.Equal<int>(1, r.Rows.Length)
         Assert.Equal<int64>(10L, asInt r.Rows.[0].[0])
 
-        // 前置 1列だけでも IndexLookup（結果は同じ）
+        // 前置1列だけでもIndexLookup（結果は同じ）
         let _, prefix = ok (execSql db3 "SELECT id FROM t WHERE a = 1")
         Assert.Equal<int>(2, prefix.Rows.Length))
 
 [<Fact>]
-let ``SqlReference: txn 内の索引スキャンはキー順にマージされ LIMIT でも正しい行を返す`` () =
+let ``SqlReference: txn内の索引スキャンはキー順にマージされLIMITでも正しい行を返す`` () =
     withSession "index-txn-merge-order" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id TEXT PRIMARY KEY, g INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES ('aaaaaaaaa', 1), ('aaab', 1)"
@@ -289,8 +289,8 @@ let ``SqlReference: txn 内の索引スキャンはキー順にマージされ L
         let db4 = exec db3 "BEGIN"
         let db5 = exec db4 "INSERT INTO t VALUES ('b', 1), ('aaaaaaaaaaaa', 1)"
 
-        // 索引キーは辞書順で aaaaaaaaa < aaaaaaaaaaaa < aaab < b。
-        // txn スロットを Map 順（長さ優先）のままマージすると LIMIT 2 が誤る。
+        // 索引キーは辞書順でaaaaaaaaa < aaaaaaaaaaaa < aaab < b。
+        // txnスロットをMap順（長さ優先）のままマージするとLIMIT 2が誤る。
         let _, r = ok (execSql db5 "SELECT id FROM t WHERE g = 1 LIMIT 2")
 
         let ids =
@@ -318,9 +318,9 @@ let ``SqlReference: DECIMAL(10, 2) は再オープン後も使える`` () =
         ok (db3.Close()))
 
 [<Fact>]
-let ``SqlReference: SQL の BEGIN / COMMIT / ROLLBACK は受理される`` () =
-    // 文として受理され、暗黙の transaction を制御する（§12）。
-    // `Session` は SQL の BEGIN / COMMIT / ROLLBACK をライブラリ API と同じ状態機械で扱う。
+let ``SqlReference: SQLのBEGIN / COMMIT / ROLLBACKは受理される`` () =
+    // 文として受理され、暗黙のtransactionを制御する（§12）。
+    // `Session` はSQLのBEGIN / COMMIT / ROLLBACKをライブラリAPIと同じ状態機械で扱う。
     withSession "tx5" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "BEGIN"
@@ -331,14 +331,14 @@ let ``SqlReference: SQL の BEGIN / COMMIT / ROLLBACK は受理される`` () =
         Assert.Equal<int>(1, res.Rows.Length)
         Assert.False db5.InTransaction
 
-        // transaction が無い状態の ROLLBACK は何もしない（後始末を失敗させない）
+        // transactionが無い状態のROLLBACKは何もしない（後始末を失敗させない）
         let db6, _ = ok (execSql db5 "ROLLBACK")
         Assert.False db6.InTransaction
         let _, after = ok (execSql db6 "SELECT id FROM t")
         Assert.Equal<int>(1, after.Rows.Length))
 
 [<Fact>]
-let ``SqlReference: BEGIN READ ONLY は DML と DDL を拒否し、COMMIT で終われる`` () =
+let ``SqlReference: BEGIN READ ONLYはDMLとDDLを拒否し、COMMITで終われる`` () =
     withSession "tx-read-only" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 10), (2, 20)"
@@ -359,7 +359,7 @@ let ``SqlReference: BEGIN READ ONLY は DML と DDL を拒否し、COMMIT で終
 
         expectErrorKind ErrorKind.SyntaxError "読み取り専用の DELETE" (execSql db3 "DELETE FROM t")
         expectErrorKind ErrorKind.SyntaxError "読み取り専用の UPDATE" (execSql db3 "UPDATE t SET v = 0")
-        // DDL は transaction 中として拒否される。
+        // DDLはtransaction中として拒否される。
         expectErrorKind
             ErrorKind.SyntaxError
             "読み取り専用の CREATE TABLE"
@@ -367,7 +367,7 @@ let ``SqlReference: BEGIN READ ONLY は DML と DDL を拒否し、COMMIT で終
 
         expectErrorKind ErrorKind.SyntaxError "読み取り専用の ANALYZE" (execSql db3 "ANALYZE t")
 
-        // COMMIT で閉じれば書き込める（COMMIT 自体は成功する）。
+        // COMMITで閉じれば書き込める（COMMIT自体は成功する）。
         let db4 = exec db3 "COMMIT"
         Assert.False db4.InTransaction
         let db5 = exec db4 "INSERT INTO t VALUES (3, 30)"
@@ -375,19 +375,19 @@ let ``SqlReference: BEGIN READ ONLY は DML と DDL を拒否し、COMMIT で終
         Assert.Equal<int64>(3L, asInt after.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: START TRANSACTION READ ONLY は変更を拒否する`` () =
+let ``SqlReference: START TRANSACTION READ ONLYは変更を拒否する`` () =
     withSession "tx-start-read-only" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "START TRANSACTION READ ONLY"
         Assert.True db2.InTransaction
         expectErrorKind ErrorKind.SyntaxError "読み取り専用の INSERT" (execSql db2 "INSERT INTO t VALUES (1)")
-        // ROLLBACK でも終われる。
+        // ROLLBACKでも終われる。
         let db3 = exec db2 "ROLLBACK"
         Assert.False db3.InTransaction
         exec db3 "INSERT INTO t VALUES (1)" |> ignore)
 
 [<Fact>]
-let ``SqlReference: CREATE TABLE でテーブルができる`` () =
+let ``SqlReference: CREATE TABLEでテーブルができる`` () =
     withSession "ddl1" (fun db0 ->
         let db =
             exec db0 "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)"
@@ -395,7 +395,7 @@ let ``SqlReference: CREATE TABLE でテーブルができる`` () =
         Assert.Equal<string list>([ "people" ], ok (db.TableNames())))
 
 [<Fact>]
-let ``SqlReference: CREATE TABLE IF NOT EXISTS は 2 回呼んでも OK`` () =
+let ``SqlReference: CREATE TABLE IF NOT EXISTSは2回呼んでもOK`` () =
     withSession "ddl2" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT)"
 
@@ -405,7 +405,7 @@ let ``SqlReference: CREATE TABLE IF NOT EXISTS は 2 回呼んでも OK`` () =
         Assert.Equal<string list>([ "people" ], ok (db2.TableNames())))
 
 [<Fact>]
-let ``SqlReference: CREATE TABLE の重複はエラー（IF NOT EXISTS なし）`` () =
+let ``SqlReference: CREATE TABLEの重複はエラー（IF NOT EXISTSなし）`` () =
     withSession "ddl3" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT)"
 
@@ -423,7 +423,7 @@ let ``SqlReference: テーブル制約の複合主キー`` () =
         let db2, ins = ok (execSql db1 "INSERT INTO t (a, b) VALUES (1, 2), (1, 3)")
         Assert.Equal<int>(2, ins.RowsAffected)
 
-        // 同じ a でも b が違えば別の行
+        // 同じaでもbが違えば別の行
         let _, res = ok (execSql db2 "SELECT a, b FROM t ORDER BY b")
         Assert.Equal<int>(2, res.Rows.Length)
         Assert.Equal<int64>(2L, asInt res.Rows.[0].[1])
@@ -447,18 +447,18 @@ let ``SqlReference: 複合主キーは全列一致で検索でき、部分一致
         let _, partialB = ok (execSql db2 "SELECT v FROM t WHERE b = 2 ORDER BY a")
         Assert.Equal<string list>([ "x"; "z" ], partialB.Rows |> Array.map (fun r -> asText r.[0]) |> List.ofArray)
 
-        // 型が違うリテラルは黙って 0 行にせず、比較時に型エラーにする
+        // 型が違うリテラルは黙って0行にせず、比較時に型エラーにする
         expectErrorKind ErrorKind.TypeError "型不一致の主キー検索" (execSql db2 "SELECT v FROM t WHERE a = '1'"))
 
 [<Fact>]
-let ``SqlReference: DROP TABLE でテーブルが消える`` () =
+let ``SqlReference: DROP TABLEでテーブルが消える`` () =
     withSession "ddl4" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT)"
         let db2 = exec db1 "DROP TABLE people"
         Assert.Empty(ok (db2.TableNames())))
 
 [<Fact>]
-let ``SqlReference: DROP TABLE IF EXISTS は無ければ OK`` () =
+let ``SqlReference: DROP TABLE IF EXISTSは無ければOK`` () =
     withSession "ddl5" (fun db0 ->
         let db1 = exec db0 "DROP TABLE IF EXISTS nothing"
         Assert.Empty(ok (db1.TableNames())))
@@ -479,7 +479,7 @@ let ``SqlReference: 存在しないテーブルの索引と索引名の重複は
         expectError "同名の CREATE INDEX が OK になっています" (execSql db2 "CREATE INDEX ix_a ON t (a)"))
 
 [<Fact>]
-let ``SqlReference: DROP INDEX で索引が消える`` () =
+let ``SqlReference: DROP INDEXで索引が消える`` () =
     withSession "ddl9" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
         let db2, _ = execRes db1 "INSERT INTO t VALUES (1, 10)"
@@ -499,13 +499,13 @@ let ``SqlReference: DROP INDEX で索引が消える`` () =
         Assert.Equal<int>(1, again.Rows.Length))
 
 [<Fact>]
-let ``SqlReference: DROP INDEX IF EXISTS と存在しない索引のエラー`` () =
+let ``SqlReference: DROP INDEX IF EXISTSと存在しない索引のエラー`` () =
     withSession "ddl10" (fun db0 ->
         let db1 = exec db0 "DROP INDEX IF EXISTS nothing"
         expectError "存在しない DROP INDEX が OK になっています" (execSql db1 "DROP INDEX nothing"))
 
 [<Fact>]
-let ``SqlReference: 暗黙の UNIQUE 索引は DROP できない`` () =
+let ``SqlReference: 暗黙のUNIQUE索引はDROPできない`` () =
     withSession "ddl-implicit-unique" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, email TEXT UNIQUE)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'a@example.com')"
@@ -515,7 +515,7 @@ let ``SqlReference: 暗黙の UNIQUE 索引は DROP できない`` () =
             "暗黙の UNIQUE 索引を DROP できてしまう"
             (execSql db2 "DROP INDEX __unique_t_0")
 
-        // DROP に失敗しても制約は残る
+        // DROPに失敗しても制約は残る
         expectErrorKind
             ErrorKind.ConstraintViolation
             "暗黙 UNIQUE 索引の DROP 後に制約が消えている"
@@ -525,7 +525,7 @@ let ``SqlReference: 暗黙の UNIQUE 索引は DROP できない`` () =
         expectErrorKind ErrorKind.NameError "予約された索引名を許してはいけない" (execSql db2 "CREATE INDEX __unique_t_9 ON t (email)"))
 
 [<Fact>]
-let ``SqlReference: ALTER TABLE ADD COLUMN は既存行を DEFAULT で埋める`` () =
+let ``SqlReference: ALTER TABLE ADD COLUMNは既存行をDEFAULTで埋める`` () =
     withSession "alter-add" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'a'), (2, 'b')"
@@ -533,31 +533,31 @@ let ``SqlReference: ALTER TABLE ADD COLUMN は既存行を DEFAULT で埋める`
         let db4 = exec db3 "ALTER TABLE t ADD COLUMN age INTEGER DEFAULT 0"
         let db5 = exec db4 "ALTER TABLE t ADD nn INTEGER NOT NULL DEFAULT 7"
 
-        // 既存行は既定値で埋まる（DEFAULT なしなら NULL）
+        // 既存行は既定値で埋まる（DEFAULTなしならNULL）
         let _, rows = ok (execSql db5 "SELECT * FROM t ORDER BY id")
         Assert.Equal<string list>([ "id"; "name"; "age"; "nn" ], rows.Columns |> Array.toList)
         Assert.Equal<int64 list>([ 0L; 0L ], rows.Rows |> Array.map (fun r -> asInt r.[2]) |> List.ofArray)
         Assert.Equal<int64 list>([ 7L; 7L ], rows.Rows |> Array.map (fun r -> asInt r.[3]) |> List.ofArray)
 
-        // 索引経由でも新しい列が本体から fetch されて返る
+        // 索引経由でも新しい列が本体からfetchされて返る
         let _, byIndex = ok (execSql db5 "SELECT age, nn FROM t WHERE name = 'b'")
         Assert.Equal<int64>(0L, asInt byIndex.Rows.[0].[0])
         Assert.Equal<int64>(7L, asInt byIndex.Rows.[0].[1])
 
-        // 新しい INSERT も既定値を使える
+        // 新しいINSERTも既定値を使える
         let db6 = exec db5 "INSERT INTO t (id, name) VALUES (3, 'c')"
         let _, inserted = ok (execSql db6 "SELECT age, nn FROM t WHERE id = 3")
         Assert.Equal<int64>(0L, asInt inserted.Rows.[0].[0])
         Assert.Equal<int64>(7L, asInt inserted.Rows.[0].[1])
 
-        // UPDATE も新しい列を含む行で動く
+        // UPDATEも新しい列を含む行で動く
         let db7 = exec db6 "UPDATE t SET age = 5, nn = 8 WHERE id = 1"
         let _, updated = ok (execSql db7 "SELECT age, nn FROM t WHERE id = 1")
         Assert.Equal<int64>(5L, asInt updated.Rows.[0].[0])
         Assert.Equal<int64>(8L, asInt updated.Rows.[0].[1]))
 
 [<Fact>]
-let ``SqlReference: ALTER TABLE ADD COLUMN の制約`` () =
+let ``SqlReference: ALTER TABLE ADD COLUMNの制約`` () =
     withSession "alter-add-errors" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
 
@@ -580,12 +580,12 @@ let ``SqlReference: ALTER TABLE ADD COLUMN の制約`` () =
 
         expectErrorKind ErrorKind.NotFound "存在しないテーブル" (execSql db1 "ALTER TABLE nope ADD COLUMN n INTEGER")
 
-        // 失敗した ALTER はテーブルを変えない
+        // 失敗したALTERはテーブルを変えない
         let _, rows = ok (execSql db1 "SELECT * FROM t")
         Assert.Equal<string list>([ "id"; "v" ], rows.Columns |> Array.toList))
 
 [<Fact>]
-let ``SqlReference: ALTER TABLE ADD COLUMN の NOT NULL 既定値は NULL を拒否する`` () =
+let ``SqlReference: ALTER TABLE ADD COLUMNのNOT NULL既定値はNULLを拒否する`` () =
     withSession "alter-add-null-default" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 10)"
@@ -605,7 +605,7 @@ let ``SqlReference: ALTER TABLE ADD COLUMN の NOT NULL 既定値は NULL を拒
         Assert.Equal<string list>([ "id"; "v" ], rows.Columns |> Array.toList)
         Assert.Equal<int64>(10L, asInt rows.Rows.[0].[1])
 
-        // nullable の DEFAULT NULL は許可する。
+        // nullableのDEFAULT NULLは許可する。
         let db3 = exec db2 "ALTER TABLE t ADD COLUMN z INTEGER DEFAULT NULL"
         let _, nullable = ok (execSql db3 "SELECT z FROM t WHERE id = 1")
 
@@ -614,21 +614,21 @@ let ``SqlReference: ALTER TABLE ADD COLUMN の NOT NULL 既定値は NULL を拒
         | other -> failActual "NULL" other)
 
 [<Fact>]
-let ``SqlReference: NOT NULL 列の DEFAULT NULL は CREATE TABLE でも拒否する`` () =
+let ``SqlReference: NOT NULL列のDEFAULT NULLはCREATE TABLEでも拒否する`` () =
     withSession "create-null-default" (fun db0 ->
         expectErrorKind
             ErrorKind.ConstraintViolation
             "NOT NULL + DEFAULT NULL"
             (execSql db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER NOT NULL DEFAULT NULL)")
 
-        // 主キー列も NOT NULL 扱いになる。
+        // 主キー列もNOT NULL扱いになる。
         expectErrorKind
             ErrorKind.ConstraintViolation
             "主キー + DEFAULT NULL"
             (execSql db0 "CREATE TABLE u (id INTEGER PRIMARY KEY DEFAULT NULL)"))
 
 [<Fact>]
-let ``SqlReference: DEFAULT の REAL 式は再オープン後も同じ値になる`` () =
+let ``SqlReference: DEFAULTのREAL式は再オープン後も同じ値になる`` () =
     withDir "default-real-roundtrip" (fun dir ->
         let db1 = openDb dir
 
@@ -647,14 +647,14 @@ let ``SqlReference: DEFAULT の REAL 式は再オープン後も同じ値にな�
         ok (db5.Close()))
 
 [<Fact>]
-let ``SqlReference: DEFAULT にサブクエリは指定できない`` () =
+let ``SqlReference: DEFAULTにサブクエリは指定できない`` () =
     withSession "default-subquery" (fun db0 ->
         expectErrorKind
             ErrorKind.ConstraintViolation
             "スカラーサブクエリ"
             (execSql db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER DEFAULT (SELECT 1))")
 
-        // EXISTS は構文として受理される場合だけ DEFAULT 検査で拒否する。
+        // EXISTSは構文として受理される場合だけDEFAULT検査で拒否する。
         expectError
             "EXISTS の DEFAULT"
             (execSql db0 "CREATE TABLE u (id INTEGER PRIMARY KEY, v INTEGER DEFAULT EXISTS (SELECT 1))")
@@ -669,7 +669,7 @@ let ``SqlReference: DEFAULT にサブクエリは指定できない`` () =
             (execSql db2 "ALTER TABLE t ADD COLUMN w INTEGER DEFAULT (SELECT 1)"))
 
 [<Fact>]
-let ``SqlReference: ALTER は統計から transaction 上限の超過を見積もって拒否する`` () =
+let ``SqlReference: ALTERは統計からtransaction上限の超過を見積もって拒否する`` () =
     withDir "alter-capacity" (fun dir ->
         let defn =
             {
@@ -685,7 +685,7 @@ let ``SqlReference: ALTER は統計から transaction 上限の超過を見積�
                 RowBytes = 1024.0
             }
 
-        // 小さなデータでも、ANALYZE の統計が上限超過を示せば書き換えを始めない。
+        // 小さなデータでも、ANALYZEの統計が上限超過を示せば書き換えを始めない。
         let store = ok (RowStore.openStore dir)
 
         let store =
@@ -707,14 +707,14 @@ let ``SqlReference: ALTER は統計から transaction 上限の超過を見積�
             Assert.Equal<ErrorKind>(ErrorKind.CapacityError, e.Kind)
             Assert.True(e.Message.Contains "上限", e.Message)
 
-        // 行を書き換えない RENAME は統計が大きくても実行できる。
+        // 行を書き換えないRENAMEは統計が大きくても実行できる。
         let session = exec session "ALTER TABLE t RENAME COLUMN id TO tid"
         let _, rows = ok (execSql session "SELECT * FROM t")
         Assert.Equal<string list>([ "tid" ], rows.Columns |> Array.toList)
         ok (session.Close()))
 
 [<Fact>]
-let ``SqlReference: ALTER TABLE DROP COLUMN は行と索引から列を除く`` () =
+let ``SqlReference: ALTER TABLE DROP COLUMNは行と索引から列を除く`` () =
     withSession "alter-drop" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b TEXT)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 10, 'x'), (2, 20, 'y')"
@@ -735,12 +735,12 @@ let ``SqlReference: ALTER TABLE DROP COLUMN は行と索引から列を除く`` 
         expectErrorKind ErrorKind.ConstraintViolation "索引列の削除" (execSql db4 "ALTER TABLE t DROP COLUMN a")
         expectErrorKind ErrorKind.NameError "存在しない列の削除" (execSql db4 "ALTER TABLE t DROP COLUMN nope")
 
-        // UNIQUE 制約の列も削除できない
+        // UNIQUE制約の列も削除できない
         let db5 = exec db0 "CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT UNIQUE)"
         expectErrorKind ErrorKind.ConstraintViolation "UNIQUE 列の削除" (execSql db5 "ALTER TABLE u DROP COLUMN email"))
 
 [<Fact>]
-let ``SqlReference: ALTER TABLE RENAME COLUMN は行と索引の列名を書き換える`` () =
+let ``SqlReference: ALTER TABLE RENAME COLUMNは行と索引の列名を書き換える`` () =
     withSession "alter-rename" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 10), (2, 20)"
@@ -770,7 +770,7 @@ let ``SqlReference: ALTER TABLE RENAME COLUMN は行と索引の列名を書き�
         expectErrorKind ErrorKind.NameError "不在" (execSql db6 "ALTER TABLE t RENAME COLUMN nope TO x"))
 
 [<Fact>]
-let ``SqlReference: ANALYZE はテーブルの統計を再収集する`` () =
+let ``SqlReference: ANALYZEはテーブルの統計を再収集する`` () =
     withSession "analyze" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,10),(3,20)"
@@ -778,10 +778,10 @@ let ``SqlReference: ANALYZE はテーブルの統計を再収集する`` () =
         Assert.Equal<int>(1, analyzed.Rows.Length)
         Assert.Equal<string>("t", asText analyzed.Rows.[0].[0])
         Assert.Equal<int64>(3L, asInt analyzed.Rows.[0].[1])
-        // 列数と NDV の表示
+        // 列数とNDVの表示
         Assert.Equal<int64>(2L, asInt analyzed.Rows.[0].[2])
         Assert.Contains("id=3", asText analyzed.Rows.[0].[3])
-        // NULL 数・数値範囲・索引 prefix NDV・ヒストグラム・収集時刻
+        // NULL数・数値範囲・索引prefix NDV・ヒストグラム・収集時刻
         Assert.Equal<string list>(
             [
                 "table"
@@ -804,9 +804,9 @@ let ``SqlReference: ANALYZE はテーブルの統計を再収集する`` () =
         // 数値列は等頻度ヒストグラムを持つ。
         Assert.Contains("id:", asText analyzed.Rows.[0].[7])
         Assert.Contains("v:", asText analyzed.Rows.[0].[7])
-        // 2回以上現れた値は頻出値として残す（v は 10 が 2回）。
+        // 2回以上現れた値は頻出値として残す（vは10が2回）。
         Assert.Equal<string>("v:1", asText analyzed.Rows.[0].[8])
-        // 1行の管理メモリ概算（型別サイズ + 24B ヘッダ）が入る。
+        // 1行の管理メモリ概算（型別サイズ + 24Bヘッダ）が入る。
         // INTEGER 2列 = 24 + 2*8 + 24 + 24。
         Assert.Equal<int64>(88L, asInt analyzed.Rows.[0].[9])
         // 収集時刻が入る。
@@ -820,24 +820,24 @@ let ``SqlReference: ANALYZE はテーブルの統計を再収集する`` () =
         let db5, all = execRes db4 "ANALYZE"
         Assert.Equal<int>(2, all.Rows.Length)
 
-        // SAMPLE は標本から NDV を集めるが、行数は全体を数える。
+        // SAMPLEは標本からNDVを集めるが、行数は全体を数える。
         let _, sampled = execRes db5 "ANALYZE t SAMPLE 2"
         Assert.Equal<int>(1, sampled.Rows.Length)
         Assert.Equal<int64>(3L, asInt sampled.Rows.[0].[1])
 
-        // テーブル名を省略した SAMPLE は全テーブルの標本解析
+        // テーブル名を省略したSAMPLEは全テーブルの標本解析
         let _, sampledAll = execRes db5 "ANALYZE SAMPLE 2"
         Assert.Equal<int>(2, sampledAll.Rows.Length)
 
-        // 存在しないテーブルは NameError
+        // 存在しないテーブルはNameError
         expectErrorKind ErrorKind.NotFound "存在しないテーブル" (execSql db5 "ANALYZE nope")
-        // DDL と同じく transaction 中は実行できない
+        // DDLと同じくtransaction中は実行できない
         let db6 = exec db5 "BEGIN"
         expectErrorKind ErrorKind.SyntaxError "transaction 中の ANALYZE" (execSql db6 "ANALYZE t")
         exec db6 "ROLLBACK" |> ignore)
 
 [<Fact>]
-let ``SqlReference: ANALYZE は進捗を通知し、キャンセルできる`` () =
+let ``SqlReference: ANALYZEは進捗を通知し、キャンセルできる`` () =
     withDir "analyze-cancel" (fun dir ->
         let progress = ResizeArray<string * int64>()
 
@@ -866,7 +866,7 @@ let ``SqlReference: ANALYZE は進捗を通知し、キャンセルできる`` (
         ok (s2.Close()) |> ignore)
 
 [<Fact>]
-let ``SqlReference: EXPLAIN は統計があるとき推定行数と結合選択性を表示する`` () =
+let ``SqlReference: EXPLAINは統計があるとき推定行数と結合選択性を表示する`` () =
     withSession "explain-stats" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, k INTEGER)"
         let db2 = exec db1 "CREATE TABLE u (id INTEGER PRIMARY KEY, k INTEGER)"
@@ -897,7 +897,7 @@ let ``SqlReference: EXPLAIN は統計があるとき推定行数と結合選択�
         ))
 
 [<Fact>]
-let ``SqlReference: ANALYZE の統計は再オープン後も残り、ALTER TABLE で消える`` () =
+let ``SqlReference: ANALYZEの統計は再オープン後も残り、ALTER TABLEで消える`` () =
     withDir "analyze-reopen" (fun dir ->
         let s1 = ok (Session.OpenWithSync(dir, SessionOptions.Default))
         let s1 = exec s1 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
@@ -918,7 +918,7 @@ let ``SqlReference: ANALYZE の統計は再オープン後も残り、ALTER TABL
         Assert.False(List.isEmpty vColumn.Histogram)
         ok (RowStore.close store) |> ignore
 
-        // ALTER TABLE は統計を削除する（行の形が変わるため）。
+        // ALTER TABLEは統計を削除する（行の形が変わるため）。
         let s2 = ok (Session.OpenWithSync(dir, SessionOptions.Default))
         let s2 = exec s2 "ALTER TABLE t ADD COLUMN x INTEGER"
         ok (s2.Close()) |> ignore
@@ -929,7 +929,7 @@ let ``SqlReference: ANALYZE の統計は再オープン後も残り、ALTER TABL
         ok (RowStore.close store2) |> ignore)
 
 [<Fact>]
-let ``SqlReference: ALTER TABLE は transaction 中に実行できない`` () =
+let ``SqlReference: ALTER TABLEはtransaction中に実行できない`` () =
     withSession "alter-txn" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
 
@@ -942,7 +942,7 @@ let ``SqlReference: ALTER TABLE は transaction 中に実行できない`` () =
         Assert.Equal<string list>([ "id"; "v" ], rows.Columns |> Array.toList))
 
 [<Fact>]
-let ``SqlReference: ALTER TABLE の変更は再オープン後も残る`` () =
+let ``SqlReference: ALTER TABLEの変更は再オープン後も残る`` () =
     withDir "alter-reopen" (fun dir ->
         let db0 = openDb dir
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, x TEXT)"
@@ -963,7 +963,7 @@ let ``SqlReference: ALTER TABLE の変更は再オープン後も残る`` () =
         ok (db7.Close()))
 
 [<Fact>]
-let ``SqlReference: ALTER COLUMN で DEFAULT を設定・削除できる`` () =
+let ``SqlReference: ALTER COLUMNでDEFAULTを設定・削除できる`` () =
     withDir "alter-set-default" (fun dir ->
         let db0 = openDb dir
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
@@ -979,7 +979,7 @@ let ``SqlReference: ALTER COLUMN で DEFAULT を設定・削除できる`` () =
         let _, reopened = ok (execSql db5 "SELECT v FROM t WHERE id = 2")
         Assert.Equal<int64>(7L, asInt reopened.Rows.[0].[0])
 
-        // DROP DEFAULT で既定値が NULL に戻る。
+        // DROP DEFAULTで既定値がNULLに戻る。
         let db6 = exec db5 "ALTER TABLE t ALTER COLUMN v DROP DEFAULT"
         let db7 = exec db6 "INSERT INTO t (id) VALUES (3)"
         let _, dropped = ok (execSql db7 "SELECT v FROM t WHERE id = 3")
@@ -991,7 +991,7 @@ let ``SqlReference: ALTER COLUMN で DEFAULT を設定・削除できる`` () =
         ok (db7.Close()))
 
 [<Fact>]
-let ``SqlReference: ALTER COLUMN SET NOT NULL は既存行の NULL を拒否する`` () =
+let ``SqlReference: ALTER COLUMN SET NOT NULLは既存行のNULLを拒否する`` () =
     withSession "alter-set-not-null" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 10), (2, NULL)"
@@ -1011,18 +1011,18 @@ let ``SqlReference: ALTER COLUMN SET NOT NULL は既存行の NULL を拒否す�
         let _, desc2 = ok (execSql db4 "DESCRIBE t")
         Assert.False(asBool desc2.Rows.[1].[2])
 
-        // 以後の NULL 挿入は拒否される。
+        // 以後のNULL挿入は拒否される。
         expectErrorKind
             ErrorKind.ConstraintViolation
             "NOT NULL にした列の NULL"
             (execSql db4 "INSERT INTO t VALUES (3, NULL)")
 
-        // 既に NOT NULL なら SET は no-op。
+        // 既にNOT NULLならSETはno-op。
         let _ = exec db4 "ALTER TABLE t ALTER COLUMN v SET NOT NULL"
         ())
 
 [<Fact>]
-let ``SqlReference: ALTER COLUMN DROP NOT NULL は主キー列には使えない`` () =
+let ``SqlReference: ALTER COLUMN DROP NOT NULLは主キー列には使えない`` () =
     withSession "alter-drop-not-null" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 10)"
@@ -1040,7 +1040,7 @@ let ``SqlReference: ALTER COLUMN DROP NOT NULL は主キー列には使えない
             (execSql db4 "ALTER TABLE t ALTER COLUMN id DROP NOT NULL"))
 
 [<Fact>]
-let ``SqlReference: SHOW / DESCRIBE がスキーマを返す`` () =
+let ``SqlReference: SHOW / DESCRIBEがスキーマを返す`` () =
     withSession "meta-show" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE b (id INTEGER PRIMARY KEY)"
 
@@ -1049,11 +1049,11 @@ let ``SqlReference: SHOW / DESCRIBE がスキーマを返す`` () =
 
         let db3 = exec db2 "CREATE INDEX ix_v ON a (v)"
 
-        // SHOW TABLES は名前順。
+        // SHOW TABLESは名前順。
         let _, tables = ok (execSql db3 "SHOW TABLES")
         Assert.Equal<string list>([ "a"; "b" ], tables.Rows |> Array.map (fun r -> asText r.[0]) |> List.ofArray)
 
-        // SHOW INDEXES はテーブルの索引（暗黙 UNIQUE を含む）。
+        // SHOW INDEXESはテーブルの索引（暗黙UNIQUEを含む）。
         let _, indexes = ok (execSql db3 "SHOW INDEXES FROM a")
         Assert.Equal<int>(2, indexes.Rows.Length)
 
@@ -1064,7 +1064,7 @@ let ``SqlReference: SHOW / DESCRIBE がスキーマを返す`` () =
         Assert.True(asBool uniqueIndex.[1])
         Assert.Equal<string>("u", asText uniqueIndex.[2])
 
-        // DESCRIBE の列と制約。
+        // DESCRIBEの列と制約。
         let _, desc = ok (execSql db3 "DESCRIBE a")
         Assert.Equal<int>(3, desc.Rows.Length)
         Assert.Equal<string>("id", asText desc.Rows.[0].[0])
@@ -1077,7 +1077,7 @@ let ``SqlReference: SHOW / DESCRIBE がスキーマを返す`` () =
         expectErrorKind ErrorKind.NotFound "存在しないテーブルの SHOW INDEXES" (execSql db3 "SHOW INDEXES FROM nope"))
 
 [<Fact>]
-let ``SqlReference: SHOW CREATE TABLE の DDL で同じテーブルを作り直せる`` () =
+let ``SqlReference: SHOW CREATE TABLEのDDLで同じテーブルを作り直せる`` () =
     withSession "meta-create" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE t (a INTEGER, b INTEGER, id INTEGER PRIMARY KEY, s TEXT NOT NULL DEFAULT 'x')"
@@ -1095,7 +1095,7 @@ let ``SqlReference: SHOW CREATE TABLE の DDL で同じテーブルを作り直�
         expectErrorKind ErrorKind.NotFound "存在しないテーブルの SHOW CREATE TABLE" (execSql db3 "SHOW CREATE TABLE nope"))
 
 [<Fact>]
-let ``SqlReference: ALTER TABLE RENAME TO は行と索引を保持し旧名を作り直せる`` () =
+let ``SqlReference: ALTER TABLE RENAME TOは行と索引を保持し旧名を作り直せる`` () =
     withDir "alter-rename-table" (fun dir ->
         let db0 = openDb dir
 
@@ -1110,7 +1110,7 @@ let ``SqlReference: ALTER TABLE RENAME TO は行と索引を保持し旧名を�
         let _, byIndex = ok (execSql db4 "SELECT id FROM u1 WHERE v = 20")
         Assert.Equal<int64>(2L, asInt byIndex.Rows.[0].[0])
 
-        // 暗黙 UNIQUE 索引も新しいテーブルに付いてくる。
+        // 暗黙UNIQUE索引も新しいテーブルに付いてくる。
         expectErrorKind
             ErrorKind.ConstraintViolation
             "リネーム後も UNIQUE"
@@ -1118,7 +1118,7 @@ let ``SqlReference: ALTER TABLE RENAME TO は行と索引を保持し旧名を�
 
         expectErrorKind ErrorKind.NameError "旧名の参照" (execSql db4 "SELECT * FROM t")
 
-        // 旧名を作り直しても物理 keyspace は衝突しない。
+        // 旧名を作り直しても物理keyspaceは衝突しない。
         let db5 = exec db4 "CREATE TABLE t (id INTEGER PRIMARY KEY, u TEXT UNIQUE)"
         let db6 = exec db5 "INSERT INTO t VALUES (1, 'a')"
         let _, renamed = ok (execSql db6 "SELECT COUNT(*) FROM u1")
@@ -1132,7 +1132,7 @@ let ``SqlReference: ALTER TABLE RENAME TO は行と索引を保持し旧名を�
         let _, after = ok (execSql db7 "SELECT COUNT(*) FROM u1")
         Assert.Equal<int64>(2L, asInt after.Rows.[0].[0])
 
-        // リネーム後の DROP は元の物理 keyspace を掃除し、新設した t は残る。
+        // リネーム後のDROPは元の物理keyspaceを掃除し、新設したtは残る。
         let db8 = exec db7 "DROP TABLE u1"
         let _, kept = ok (execSql db8 "SELECT COUNT(*) FROM t")
         Assert.Equal<int64>(1L, asInt kept.Rows.[0].[0])
@@ -1147,7 +1147,7 @@ let ``SqlReference: ALTER TABLE RENAME TO は行と索引を保持し旧名を�
         ok (RowStore.close store))
 
 [<Fact>]
-let ``SqlReference: ALTER INDEX RENAME TO は索引エントリを保持する`` () =
+let ``SqlReference: ALTER INDEX RENAME TOは索引エントリを保持する`` () =
     withSession "alter-rename-index" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 10), (2, 20)"
@@ -1156,7 +1156,7 @@ let ``SqlReference: ALTER INDEX RENAME TO は索引エントリを保持する``
         let _, rows = ok (execSql db4 "SELECT id FROM t WHERE v = 20")
         Assert.Equal<int64>(2L, asInt rows.Rows.[0].[0])
 
-        // 新しい名前で DROP でき、旧名で作り直せる。
+        // 新しい名前でDROPでき、旧名で作り直せる。
         let db5 = exec db4 "DROP INDEX iy_v"
         let db6 = exec db5 "CREATE INDEX ix_v ON t (v)"
         let db7 = exec db6 "INSERT INTO t VALUES (3, 999)"
@@ -1164,7 +1164,7 @@ let ``SqlReference: ALTER INDEX RENAME TO は索引エントリを保持する``
         Assert.Equal<int64>(3L, asInt fresh.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: RENAME TABLE は統計と外部キーの参照を追随する`` () =
+let ``SqlReference: RENAME TABLEは統計と外部キーの参照を追随する`` () =
     withSession "rename-fk-stats" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE p (id INTEGER PRIMARY KEY, v INTEGER)"
 
@@ -1178,13 +1178,13 @@ let ``SqlReference: RENAME TABLE は統計と外部キーの参照を追随す�
         let db7 = exec db6 "INSERT INTO c VALUES (2, 2)"
         expectErrorKind ErrorKind.ConstraintViolation "存在しない親" (execSql db7 "INSERT INTO c VALUES (3, 99)")
 
-        // 統計はリネーム後も残り、EXPLAIN が推定行数を出す。
+        // 統計はリネーム後も残り、EXPLAINが推定行数を出す。
         let _, plan = ok (execSql db7 "EXPLAIN SELECT * FROM parent WHERE id = 1")
         let text = plan.Rows |> Array.map (fun r -> asText r.[0]) |> String.concat "\n"
         Assert.Contains("rows=", text))
 
 [<Fact>]
-let ``SqlReference: 自己参照外部キーを持つテーブルを RENAME できる`` () =
+let ``SqlReference: 自己参照外部キーを持つテーブルをRENAMEできる`` () =
     withSession "rename-self-fk" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, mgr INTEGER REFERENCES emp (id))"
@@ -1195,7 +1195,7 @@ let ``SqlReference: 自己参照外部キーを持つテーブルを RENAME で�
         expectErrorKind ErrorKind.ConstraintViolation "自己参照の親なし" (execSql db4 "INSERT INTO staff VALUES (3, 99)"))
 
 [<Fact>]
-let ``SqlReference: UNIQUE 制約は複数の NULL を許す`` () =
+let ``SqlReference: UNIQUE制約は複数のNULLを許す`` () =
     withSession "unique-null" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT UNIQUE)"
         let db2 = exec db1 "INSERT INTO u VALUES (1, NULL), (2, NULL)"
@@ -1208,7 +1208,7 @@ let ``SqlReference: UNIQUE 制約は複数の NULL を許す`` () =
             (execSql db2 "INSERT INTO u VALUES (3, 'x'), (4, 'x')"))
 
 [<Fact>]
-let ``SqlReference: 複合 UNIQUE は NULL を含む行を重複扱いしない`` () =
+let ``SqlReference: 複合UNIQUEはNULLを含む行を重複扱いしない`` () =
     withSession "unique-null-composite" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE u (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, UNIQUE (a, b))"
@@ -1223,7 +1223,7 @@ let ``SqlReference: 複合 UNIQUE は NULL を含む行を重複扱いしない`
             (execSql db2 "INSERT INTO u VALUES (3, 7, 1), (4, 7, 1)"))
 
 [<Fact>]
-let ``SqlReference: UNIQUE 列の UPDATE でも NULL は重複扱いしない`` () =
+let ``SqlReference: UNIQUE列のUPDATEでもNULLは重複扱いしない`` () =
     withSession "unique-null-update" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, email TEXT UNIQUE)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'a'), (2, 'b')"
@@ -1238,7 +1238,7 @@ let ``SqlReference: UNIQUE 列の UPDATE でも NULL は重複扱いしない`` 
         Assert.Equal<int64>(2L, asInt count.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: UPDATE で UNIQUE 値を交換できる`` () =
+let ``SqlReference: UPDATEでUNIQUE値を交換できる`` () =
     withSession "unique-update-swap" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, email TEXT UNIQUE)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'a'), (2, 'b')"
@@ -1258,12 +1258,12 @@ let ``SqlReference: UPDATE で UNIQUE 値を交換できる`` () =
         Assert.Equal<string>("a", asText rows.Rows.[1].[1]))
 
 [<Fact>]
-let ``SqlReference: UPDATE で UNIQUE 値を 3行で回転できる`` () =
+let ``SqlReference: UPDATEでUNIQUE値を3行で回転できる`` () =
     withSession "unique-update-rotate" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, u INTEGER UNIQUE)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30)"
 
-        // a -> b, b -> c, c -> a の回転（全行が更新対象なので衝突しない）
+        // a -> b, b -> c, c -> aの回転（全行が更新対象なので衝突しない）
         let db3 =
             exec db2 "UPDATE t SET u = CASE WHEN id = 1 THEN 20 WHEN id = 2 THEN 30 ELSE 10 END"
 
@@ -1271,8 +1271,8 @@ let ``SqlReference: UPDATE で UNIQUE 値を 3行で回転できる`` () =
         Assert.Equal<int64 list>([ 20L; 30L; 10L ], rows.Rows |> Array.toList |> List.map (fun r -> asInt r.[0])))
 
 [<Fact>]
-let ``SqlReference: 明示 transaction の INSERT は前の文の UNIQUE 値も見る`` () =
-    // 文単位ガードの BaseSlots（文開始時の txn スロット）経由で衝突を検出する。
+let ``SqlReference: 明示transactionのINSERTは前の文のUNIQUE値も見る`` () =
+    // 文単位ガードのBaseSlots（文開始時のtxnスロット）経由で衝突を検出する。
     withSession "unique-prior-statement" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, email TEXT UNIQUE)"
         let db2 = exec db1 "BEGIN"
@@ -1283,7 +1283,7 @@ let ``SqlReference: 明示 transaction の INSERT は前の文の UNIQUE 値も�
             "前の文で挿入した UNIQUE 値との衝突"
             (execSql db3 "INSERT INTO t VALUES (2, 'a')")
 
-        // 同じ文なら PK が違っても重複を検出する（Added 経由）。
+        // 同じ文ならPKが違っても重複を検出する（Added経由）。
         expectErrorKind
             ErrorKind.ConstraintViolation
             "同一文内の UNIQUE 重複"
@@ -1294,15 +1294,15 @@ let ``SqlReference: 明示 transaction の INSERT は前の文の UNIQUE 値も�
         Assert.Equal<int64>(0L, asInt rows.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: BLOB 索引の等値検索は NUL 継続値を返さない`` () =
-    // TEXT/BLOB の NUL は 0x00 0xFF にエスケープされるため、生の接頭辞一致だけでは
+let ``SqlReference: BLOB索引の等値検索はNUL継続値を返さない`` () =
+    // TEXT/BLOBのNULは0x00 0xFFにエスケープされるため、生の接頭辞一致だけでは
     // 「短い値」の索引検索が「短い値 + NUL + 続き」の行まで拾ってしまう。
     withSession "index-blob-nul" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v BLOB, note TEXT)"
         let db2 = exec db1 "CREATE INDEX iv ON t (v)"
         let db3 = exec db2 "INSERT INTO t VALUES (1, X'61', 'one'), (2, X'610062', 'two')"
 
-        // 被覆索引（id + v）と非被覆索引（note の fetch あり）の両方。
+        // 被覆索引（id + v）と非被覆索引（noteのfetchあり）の両方。
         let _, covered = ok (execSql db3 "SELECT id FROM t WHERE v = X'61' ORDER BY id")
         Assert.Equal<int64 list>([ 1L ], covered.Rows |> Array.toList |> List.map (fun r -> asInt r.[0]))
 
@@ -1318,7 +1318,7 @@ let ``SqlReference: BLOB 索引の等値検索は NUL 継続値を返さない``
         Assert.Equal<int64 list>([ 2L ], longer.Rows |> Array.toList |> List.map (fun r -> asInt r.[0])))
 
 [<Fact>]
-let ``SqlReference: BLOB の UNIQUE は NUL 継続値を重複と見なさない`` () =
+let ``SqlReference: BLOBのUNIQUEはNUL継続値を重複と見なさない`` () =
     withSession "unique-blob-nul" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v BLOB UNIQUE)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, X'610062')"
@@ -1334,7 +1334,7 @@ let ``SqlReference: BLOB の UNIQUE は NUL 継続値を重複と見なさない
             (execSql db3 "INSERT INTO t VALUES (3, X'61')"))
 
 [<Fact>]
-let ``SqlReference: 外部キーの子行検索は NUL 継続値を一致と見なさない`` () =
+let ``SqlReference: 外部キーの子行検索はNUL継続値を一致と見なさない`` () =
     withSession "fk-blob-nul" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE p (id BLOB PRIMARY KEY)"
 
@@ -1345,7 +1345,7 @@ let ``SqlReference: 外部キーの子行検索は NUL 継続値を一致と見�
         let db4 = exec db3 "INSERT INTO p VALUES (X'61'), (X'610062')"
         let db5 = exec db4 "INSERT INTO c VALUES (1, X'610062')"
 
-        // 子が参照しているのは X'610062' だけなので、X'61' は削除できる。
+        // 子が参照しているのはX'610062' だけなので、X'61' は削除できる。
         let db6 = exec db5 "DELETE FROM p WHERE id = X'61'"
         let _, count = ok (execSql db6 "SELECT COUNT(*) FROM p")
         Assert.Equal<int64>(1L, asInt count.Rows.[0].[0])
@@ -1357,7 +1357,7 @@ let ``SqlReference: 外部キーの子行検索は NUL 継続値を一致と見�
             (execSql db6 "DELETE FROM p WHERE id = X'610062'"))
 
 [<Fact>]
-let ``SqlReference: UNIQUE 列を代入しても値が変わらなければ通る`` () =
+let ``SqlReference: UNIQUE列を代入しても値が変わらなければ通る`` () =
     withSession "unique-update-same" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, email TEXT UNIQUE)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'A'), (2, 'B')"
@@ -1368,7 +1368,7 @@ let ``SqlReference: UNIQUE 列を代入しても値が変わらなければ通�
         Assert.Equal<string list>([ "A"; "B" ], rows.Rows |> Array.toList |> List.map (fun r -> asText r.[0])))
 
 [<Fact>]
-let ``SqlReference: table-level PRIMARY KEY は NULL を拒否する`` () =
+let ``SqlReference: table-level PRIMARY KEYはNULLを拒否する`` () =
     withSession "table-pk-not-null" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER, v TEXT, PRIMARY KEY (id))"
 
@@ -1378,7 +1378,7 @@ let ``SqlReference: table-level PRIMARY KEY は NULL を拒否する`` () =
             (execSql db1 "INSERT INTO t VALUES (NULL, 'x')"))
 
 [<Fact>]
-let ``SqlReference: 重複列・重複 INSERT 列・重複 UPDATE 代入を拒否する`` () =
+let ``SqlReference: 重複列・重複INSERT列・重複UPDATE代入を拒否する`` () =
     withSession "duplicate-names" (fun db0 ->
         expectErrorKind
             ErrorKind.NameError
@@ -1414,16 +1414,16 @@ let ``SqlReference: 長すぎるテーブル名・索引名は拒否する`` () 
         expectErrorKind ErrorKind.NameError "長すぎる索引名を許してはいけない" (execSql db1 (sprintf "CREATE INDEX %s ON t (id)" name)))
 
 [<Fact>]
-let ``SqlReference: DEFAULT 付きの列定義も保存できる`` () =
+let ``SqlReference: DEFAULT付きの列定義も保存できる`` () =
     withSession "ddl-default" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT DEFAULT 'x')"
 
-        // 保存時に DEFAULT 式が書かれる（再読込後に既定値として使われるかは別問題）
+        // 保存時にDEFAULT式が書かれる（再読込後に既定値として使われるかは別問題）
         let _, rows = ok (execSql db1 "SELECT id, v FROM t")
         Assert.Empty rows.Rows)
 
 [<Fact>]
-let ``SqlReference: DEFAULT は再オープン後も既定値として使われる`` () =
+let ``SqlReference: DEFAULTは再オープン後も既定値として使われる`` () =
     withDir "default-e2e" (fun dir ->
         let db0 = openDb dir
 
@@ -1453,14 +1453,14 @@ let ``SqlReference: 数値の範囲外は例外ではなくエラーを返す`` 
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v REAL, d DECIMAL)"
         let db2 = exec db1 "INSERT INTO t (id, v, d) VALUES (1, 1e30, 7.9e28)"
 
-        // REAL は decimal の範囲を超えてもそのまま計算できる
+        // REALはdecimalの範囲を超えてもそのまま計算できる
         let _, big = ok (execSql db2 "SELECT (v * v) FROM t WHERE id = 1")
 
         match big.Rows.[0].[0] with
         | SqlValue.Real f -> Assert.True(f > 1e59 && f < 1e61, sprintf "想定外の REAL: %f" f)
         | v -> failActual "REAL ではありません" v
 
-        // 極小の REAL も 0 に丸めない
+        // 極小のREALも0に丸めない
         let _, tiny = ok (execSql db2 "SELECT (1e-30 * 1.0) FROM t WHERE id = 1")
 
         match tiny.Rows.[0].[0] with
@@ -1473,7 +1473,7 @@ let ``SqlReference: 数値の範囲外は例外ではなくエラーを返す`` 
         | SqlValue.Real f -> Assert.Equal(1e30, f)
         | v -> failActual "REAL ではありません" v
 
-        // 整数・DECIMAL のオーバーフローは DbError になる
+        // 整数・DECIMALのオーバーフローはDbErrorになる
         expectErrorKind
             ErrorKind.ConstraintViolation
             "整数加算のオーバーフロー"
@@ -1494,11 +1494,11 @@ let ``SqlReference: 数値の範囲外は例外ではなくエラーを返す`` 
             "DECIMAL 乗算のオーバーフロー"
             (execSql db2 "SELECT (d * d) FROM t WHERE id = 1")
 
-        // DECIMAL の範囲外の REAL は変換時に型エラー
+        // DECIMALの範囲外のREALは変換時に型エラー
         expectErrorKind ErrorKind.TypeError "DECIMAL の範囲外" (execSql db2 "INSERT INTO t (id, d) VALUES (2, 1e30)"))
 
 [<Fact>]
-let ``SqlReference: INSERT した行が SELECT で見える`` () =
+let ``SqlReference: INSERTした行がSELECTで見える`` () =
     withSession "dml1" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)"
@@ -1515,7 +1515,7 @@ let ``SqlReference: INSERT した行が SELECT で見える`` () =
         Assert.Equal<string>("alice", asText res.Rows.[0].[1]))
 
 [<Fact>]
-let ``SqlReference: INSERT は複数 VALUES を 1 文で`` () =
+let ``SqlReference: INSERTは複数VALUESを1文で`` () =
     withSession "dml2" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
         let db2, ins = ok (execSql db1 "INSERT INTO t VALUES (1,'a'),(2,'b'),(3,'c')")
@@ -1525,7 +1525,7 @@ let ``SqlReference: INSERT は複数 VALUES を 1 文で`` () =
         Assert.Equal<int>(3, res.Rows.Length))
 
 [<Fact>]
-let ``SqlReference: INSERT ... SELECT は選択結果を挿入する`` () =
+let ``SqlReference: INSERT ... SELECTは選択結果を挿入する`` () =
     withSession "insert-select" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE src (id INTEGER PRIMARY KEY, v TEXT, n INTEGER)"
 
@@ -1534,7 +1534,7 @@ let ``SqlReference: INSERT ... SELECT は選択結果を挿入する`` () =
         let db3 =
             exec db2 "CREATE TABLE dst (id INTEGER PRIMARY KEY, v TEXT, n INTEGER DEFAULT 0)"
 
-        // 列リストあり・式・WHERE・ORDER BY・UPPER。列リストに無い n は DEFAULT で埋まる。
+        // 列リストあり・式・WHERE・ORDER BY・UPPER。列リストに無いnはDEFAULTで埋まる。
         let db4, ins =
             ok (execSql db3 "INSERT INTO dst (id, v) SELECT n + 100, UPPER(v) FROM src WHERE id <= 2 ORDER BY id")
 
@@ -1547,11 +1547,11 @@ let ``SqlReference: INSERT ... SELECT は選択結果を挿入する`` () =
         Assert.Equal<int64>(0L, asInt rows.Rows.[0].[2])
         Assert.Equal<int64>(120L, asInt rows.Rows.[1].[0])
 
-        // FROM なしの SELECT も挿入できる
+        // FROMなしのSELECTも挿入できる
         let db5, one = ok (execSql db4 "INSERT INTO dst (id, v) SELECT 500, 'x'")
         Assert.Equal<int>(1, one.RowsAffected)
 
-        // 自分自身から選ぶ（文の開始時点の snapshot を読み、増え続けない）
+        // 自分自身から選ぶ（文の開始時点のsnapshotを読み、増え続けない）
         let db6, copied =
             ok (execSql db5 "INSERT INTO src SELECT id + 10, v || '2', n FROM src")
 
@@ -1561,7 +1561,7 @@ let ``SqlReference: INSERT ... SELECT は選択結果を挿入する`` () =
         Assert.Equal<int64>(6L, asInt count.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: INSERT ... SELECT の制約違反は文全体を取り消す`` () =
+let ``SqlReference: INSERT ... SELECTの制約違反は文全体を取り消す`` () =
     withSession "insert-select-errors" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL, n INTEGER DEFAULT 0)"
@@ -1579,7 +1579,7 @@ let ``SqlReference: INSERT ... SELECT の制約違反は文全体を取り消す
 
         Assert.Equal<int64>(1L, countOf db2)
 
-        // NOT NULL 違反（DEFAULT の無い列を NULL にしてしまう）
+        // NOT NULL違反（DEFAULTの無い列をNULLにしてしまう）
         expectErrorKind
             ErrorKind.ConstraintViolation
             "INSERT ... SELECT の NOT NULL 違反"
@@ -1596,8 +1596,8 @@ let ``SqlReference: INSERT ... SELECT の制約違反は文全体を取り消す
         Assert.Equal<int64>(1L, countOf db2))
 
 [<Fact>]
-let ``SqlReference: INSERT ... SELECT の列数不一致は選択が 0 行でもエラー`` () =
-    // 行が 1 つも流れないと列数検査が走らず、不正な DML が 0 行の成功になる穴を塞ぐ。
+let ``SqlReference: INSERT ... SELECTの列数不一致は選択が0行でもエラー`` () =
+    // 行が1つも流れないと列数検査が走らず、不正なDMLが0行の成功になる穴を塞ぐ。
     withSession "insert-select-empty" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE src (a INTEGER PRIMARY KEY, b INTEGER)"
         let db2 = exec db1 "CREATE TABLE dst (a INTEGER PRIMARY KEY)"
@@ -1607,11 +1607,11 @@ let ``SqlReference: INSERT ... SELECT の列数不一致は選択が 0 行でも
             "0 行の INSERT ... SELECT の列数不一致"
             (execSql db2 "INSERT INTO dst (a) SELECT a, b FROM src")
 
-        // 列数が合っていれば 0 行で成功する。
+        // 列数が合っていれば0行で成功する。
         let _, empty = ok (execSql db2 "INSERT INTO dst (a) SELECT a FROM src")
         Assert.Equal<int>(0, empty.RowsAffected)
 
-        // 1 行でも流れれば従来どおり不一致を検出する。
+        // 1行でも流れれば従来どおり不一致を検出する。
         let db3 = exec db2 "INSERT INTO src VALUES (1, 10)"
 
         expectErrorKind
@@ -1620,7 +1620,7 @@ let ``SqlReference: INSERT ... SELECT の列数不一致は選択が 0 行でも
             (execSql db3 "INSERT INTO dst (a) SELECT a, b FROM src"))
 
 [<Fact>]
-let ``SqlReference: UPDATE は WHERE に合う行だけを変える`` () =
+let ``SqlReference: UPDATEはWHEREに合う行だけを変える`` () =
     withSession "dml3" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2, _ = execRes db1 "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30)"
@@ -1633,7 +1633,7 @@ let ``SqlReference: UPDATE は WHERE に合う行だけを変える`` () =
         Assert.Equal<int64>(99L, asInt res.Rows.[2].[1]))
 
 [<Fact>]
-let ``SqlReference: DELETE は WHERE に合う行を消す`` () =
+let ``SqlReference: DELETEはWHEREに合う行を消す`` () =
     withSession "dml4" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30)")
@@ -1645,15 +1645,15 @@ let ``SqlReference: DELETE は WHERE に合う行を消す`` () =
         Assert.Equal<int64>(1L, asInt res.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: UPDATE / DELETE は索引・主キーの走査で候補を絞っても WHERE で再評価する`` () =
-    // DML の候補走査は SELECT と同じ規則（PkLookup / IndexLookup / 範囲）。
-    // 走査は候補の十分条件なので、WHERE 全体は行ごとに再評価される。
+let ``SqlReference: UPDATE / DELETEは索引・主キーの走査で候補を絞ってもWHEREで再評価する`` () =
+    // DMLの候補走査はSELECTと同じ規則（PkLookup / IndexLookup / 範囲）。
+    // 走査は候補の十分条件なので、WHERE全体は行ごとに再評価される。
     withSession "dml-scan-method" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b TEXT)"
         let db2 = exec db1 "CREATE INDEX ix_a ON t (a)"
         let db3 = exec db2 "INSERT INTO t VALUES (1, 10, 'x'), (2, 20, 'y'), (3, 10, 'z')"
 
-        // 索引等値（a = 10）で 2 行に絞り、WHERE 全体（id < 3）で 1 行に再評価
+        // 索引等値（a = 10）で2行に絞り、WHERE全体（id < 3）で1行に再評価
         let db4, u1 = ok (execSql db3 "UPDATE t SET b = 'u' WHERE a = 10 AND id < 3")
         Assert.Equal<int>(1, u1.RowsAffected)
 
@@ -1666,11 +1666,11 @@ let ``SqlReference: UPDATE / DELETE は索引・主キーの走査で候補を�
         let db5, u2 = ok (execSql db4 "UPDATE t SET b = 'v' WHERE id = 2")
         Assert.Equal<int>(1, u2.RowsAffected)
 
-        // 索引等値で削除（2 行）
+        // 索引等値で削除（2行）
         let db6, d1 = ok (execSql db5 "DELETE FROM t WHERE a = 10")
         Assert.Equal<int>(2, d1.RowsAffected)
 
-        // 主キーの範囲（閉区間の広い走査）でも WHERE で再評価して 1 行だけ消す
+        // 主キーの範囲（閉区間の広い走査）でもWHEREで再評価して1行だけ消す
         let db7, d2 = ok (execSql db6 "DELETE FROM t WHERE id > 0 AND id <= 2")
         Assert.Equal<int>(1, d2.RowsAffected)
 
@@ -1685,7 +1685,7 @@ let ``SqlReference: SELECT * は全列を返す`` () =
         Assert.Equal<int>(3, res.Rows.Length))
 
 [<Fact>]
-let ``SqlReference: WHERE で絞る`` () =
+let ``SqlReference: WHEREで絞る`` () =
     seeded "sel2" (fun db ->
         let _db6, res =
             ok (execSql db "SELECT name FROM people WHERE age > 26 ORDER BY name")
@@ -1695,7 +1695,7 @@ let ``SqlReference: WHERE で絞る`` () =
         Assert.Equal<string>("carol", asText res.Rows.[1].[0]))
 
 [<Fact>]
-let ``SqlReference: ORDER BY が効く`` () =
+let ``SqlReference: ORDER BYが効く`` () =
     seeded "sel3" (fun db ->
         let _, asc = ok (execSql db "SELECT name FROM people ORDER BY age")
         Assert.Equal<string>("bob", asText asc.Rows.[0].[0])
@@ -1704,8 +1704,8 @@ let ``SqlReference: ORDER BY が効く`` () =
         Assert.Equal<string>("carol", asText desc.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: 主キー順の ORDER BY は昇順・降順・LIMIT が正しい`` () =
-    // 主キー昇順の ORDER BY は Sort ノードを作らない（走査順がそのまま答え）。
+let ``SqlReference: 主キー順のORDER BYは昇順・降順・LIMITが正しい`` () =
+    // 主キー昇順のORDER BYはSortノードを作らない（走査順がそのまま答え）。
     withSession "orderby-pk" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (3,'c'),(1,'a'),(4,'d'),(2,'b')")
@@ -1739,13 +1739,13 @@ let ``SqlReference: 複合主キーは全列の昇順で並ぶ`` () =
 
         Assert.Equal<(int * int) list>([ (1, 2); (1, 5); (2, 1); (2, 2) ], pairs)
 
-        // 主キーの先頭 1列だけでは並びが決まらないので、全列の昇順の結果だけを確認する
+        // 主キーの先頭1列だけでは並びが決まらないので、全列の昇順の結果だけを確認する
         let _, partial = ok (execSql db2 "SELECT a FROM c ORDER BY a")
 
         Assert.Equal<int list>([ 1; 1; 2; 2 ], partial.Rows |> Array.map (fun r -> int (asInt r.[0])) |> Array.toList))
 
 [<Fact>]
-let ``SqlReference: ORDER BY は NULL を昇順で先頭、降順で末尾に置く`` () =
+let ``SqlReference: ORDER BYはNULLを昇順で先頭、降順で末尾に置く`` () =
     withSession "orderby-null" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, x INTEGER)"
 
@@ -1759,7 +1759,7 @@ let ``SqlReference: ORDER BY は NULL を昇順で先頭、降順で末尾に置
         Assert.Equal<int list>([ 1; 3; 4; 5; 2 ], ids "SELECT id FROM t ORDER BY x, id")
         Assert.Equal<int list>([ 2; 5; 4; 1; 3 ], ids "SELECT id FROM t ORDER BY x DESC, id")
 
-        // 単一キーでも NULL 以外が昇順であること。
+        // 単一キーでもNULL以外が昇順であること。
         let _, res = ok (execSql db2 "SELECT x FROM t ORDER BY x")
         let nulls = res.Rows |> Array.filter (fun r -> SqlValue.isNull r.[0])
 
@@ -1774,10 +1774,10 @@ let ``SqlReference: ORDER BY は NULL を昇順で先頭、降順で末尾に置
         Assert.Equal<int64 list>([ 10L; 20L; 30L ], nonNull |> Array.toList))
 
 [<Fact>]
-let ``SqlReference: TEXT の比較は UTF-8 の符号化順に一致する`` () =
+let ``SqlReference: TEXTの比較はUTF-8の符号化順に一致する`` () =
     withSession "text-utf8-order" (fun db0 ->
-        // UTF-16 のコード単位順では絵文字が全角 A より小さいが、
-        // UTF-8 の符号化順（コードポイント順）では全角 A のほうが小さい。
+        // UTF-16のコード単位順では絵文字が全角Aより小さいが、
+        // UTF-8の符号化順（コードポイント順）では全角Aのほうが小さい。
         let fullwidthA = "\uFF21"
         let emoji = "\U0001F600"
 
@@ -1806,7 +1806,7 @@ let ``SqlReference: TEXT の比較は UTF-8 の符号化順に一致する`` () 
             textIds (sprintf "SELECT id FROM t WHERE id BETWEEN '%s' AND '%s' ORDER BY id" fullwidthA emoji)
         )
 
-        // 下限と上限が逆の BETWEEN は空。
+        // 下限と上限が逆のBETWEENは空。
         Assert.Equal<string list>(
             [],
             textIds (sprintf "SELECT id FROM t WHERE id BETWEEN '%s' AND '%s'" emoji fullwidthA)
@@ -1840,7 +1840,7 @@ let ``SqlReference: TEXT の比較は UTF-8 の符号化順に一致する`` () 
         ))
 
 [<Fact>]
-let ``SqlReference: REAL の -0.0 は +0.0 と同じ主キー`` () =
+let ``SqlReference: REALの -0.0は +0.0と同じ主キー`` () =
     withSession "real-negative-zero" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE r (x REAL PRIMARY KEY, v TEXT)"
         let db2 = exec db1 "INSERT INTO r VALUES (0.0, 'a')"
@@ -1860,7 +1860,7 @@ let ``SqlReference: REAL の -0.0 は +0.0 と同じ主キー`` () =
         let _, byValue = ok (execSql db2 "SELECT x FROM r WHERE x = -0.0")
         Assert.Equal<int>(1, byValue.Rows.Length)
 
-        // UNIQUE 索引も同じキーで重複を検出する。
+        // UNIQUE索引も同じキーで重複を検出する。
         let db3 = exec db2 "CREATE TABLE u (id INTEGER PRIMARY KEY, x REAL)"
         let db4 = exec db3 "CREATE UNIQUE INDEX ux ON u (x)"
         let db5 = exec db4 "INSERT INTO u VALUES (1, 0.0)"
@@ -1871,21 +1871,21 @@ let ``SqlReference: REAL の -0.0 は +0.0 と同じ主キー`` () =
             (execSql db5 "INSERT INTO u VALUES (2, -0.0)"))
 
 [<Fact>]
-let ``SqlReference: 別名を ORDER BY で参照できる`` () =
+let ``SqlReference: 別名をORDER BYで参照できる`` () =
     seeded "sel-alias-order" (fun db ->
-        // 別名 a は age を指すので age の順（bob 25 → alice 30 → carol 35）で並ぶ
+        // 別名aはageを指すのでageの順（bob 25 → alice 30 → carol 35）で並ぶ
         let _, res = ok (execSql db "SELECT name AS x, age AS a FROM people ORDER BY a")
         Assert.Equal<int>(3, res.Rows.Length)
         Assert.Equal<string>("bob", asText res.Rows.[0].[0])
         Assert.Equal<string>("carol", asText res.Rows.[2].[0]))
 
 [<Fact>]
-let ``SqlReference: 別名を GROUP BY と HAVING で参照できる`` () =
+let ``SqlReference: 別名をGROUP BYとHAVINGで参照できる`` () =
     seeded "sel-alias-group" (fun db ->
         let _, res = ok (execSql db "SELECT age AS a, COUNT(*) FROM people GROUP BY a")
         Assert.Equal<int>(3, res.Rows.Length)
 
-        // HAVING にも別名を参照できる
+        // HAVINGにも別名を参照できる
         let _, having = ok (execSql db "SELECT COUNT(*) AS c FROM people HAVING c > 2")
         Assert.Equal<int>(1, having.Rows.Length)
         Assert.Equal<int64>(3L, asInt having.Rows.[0].[0]))
@@ -1893,25 +1893,25 @@ let ``SqlReference: 別名を GROUP BY と HAVING で参照できる`` () =
 [<Fact>]
 let ``SqlReference: 別名より列が優先される`` () =
     seeded "sel-alias-priority" (fun db ->
-        // age という列があるのに age という別名を付けても、ORDER BY は列を見る
-        // （列の順: bob 25 → alice 30 → carol 35。別名=name なら alice が先）
+        // ageという列があるのにageという別名を付けても、ORDER BYは列を見る
+        // （列の順: bob 25 → alice 30 → carol 35。別名=nameならaliceが先）
         let _, res = ok (execSql db "SELECT name AS age FROM people ORDER BY age")
         Assert.Equal<string>("alice", asText res.Rows.[1].[0]))
 
 [<Fact>]
 let ``SqlReference: 別名の循環参照でも止まる`` () =
     seeded "sel-alias-cycle" (fun db ->
-        // x と y が互いを指す（差し替えで無限ループにしない）
+        // xとyが互いを指す（差し替えで無限ループにしない）
         expectError "循環参照する別名は参照できない" (execSql db "SELECT x AS y, y AS x FROM people ORDER BY x"))
 
 [<Fact>]
-let ``SqlReference: GROUP BY と COUNT`` () =
+let ``SqlReference: GROUP BYとCOUNT`` () =
     seeded "sel4" (fun db ->
         let db2, _r = execRes db "INSERT INTO people VALUES (4,'dave',30)"
 
         let _q, res =
             execRes db2 "SELECT age, COUNT(*) FROM people GROUP BY age ORDER BY age"
-        // age 25, 30(x2), 35 の 3 グループ
+        // age 25, 30(x2), 35の3グループ
         Assert.Equal<int>(3, res.Rows.Length)
         Assert.Equal<int64>(25L, asInt res.Rows.[0].[0])
         Assert.Equal<int64>(1L, asInt res.Rows.[0].[1])
@@ -1919,9 +1919,9 @@ let ``SqlReference: GROUP BY と COUNT`` () =
         Assert.Equal<int64>(2L, asInt res.Rows.[1].[1]))
 
 [<Fact>]
-let ``SqlReference: GROUP BY の式を SELECT / HAVING でも使える`` () =
+let ``SqlReference: GROUP BYの式をSELECT / HAVINGでも使える`` () =
     seeded "group-expr" (fun db ->
-        // age 30, 25, 35 → age/10 は 3, 2, 3 の 2 グループ。
+        // age 30, 25, 35 → age/10は3, 2, 3の2グループ。
         let _q, res = execRes db "SELECT age / 10, COUNT(*) FROM people GROUP BY age / 10"
         Assert.Equal<int>(2, res.Rows.Length)
         Assert.Equal<int64>(3L, asInt res.Rows.[0].[0])
@@ -1929,13 +1929,13 @@ let ``SqlReference: GROUP BY の式を SELECT / HAVING でも使える`` () =
         Assert.Equal<int64>(2L, asInt res.Rows.[1].[0])
         Assert.Equal<int64>(1L, asInt res.Rows.[1].[1])
 
-        // 集約を SELECT に含めなくても、GROUP BY 式を射影できる。
+        // 集約をSELECTに含めなくても、GROUP BY式を射影できる。
         let _q2, only = execRes db "SELECT age / 10 FROM people GROUP BY age / 10"
         Assert.Equal<int>(2, only.Rows.Length)
         Assert.Equal<int64>(3L, asInt only.Rows.[0].[0])
         Assert.Equal<int64>(2L, asInt only.Rows.[1].[0])
 
-        // HAVING でも同じ式を参照できる。
+        // HAVINGでも同じ式を参照できる。
         let _q3, having =
             execRes db "SELECT age / 10 FROM people GROUP BY age / 10 HAVING age / 10 = 2"
 
@@ -1956,7 +1956,7 @@ let ``SqlReference: 集約後の参照は識別子の大小文字を区別しな
         Assert.Equal<int64>(2L, asInt res.Rows.[1].[0])
         Assert.Equal<int64>(1L, asInt res.Rows.[1].[1])
 
-        // HAVING と ORDER BY も同じ規則で解決する。
+        // HAVINGとORDER BYも同じ規則で解決する。
         let _, having = ok (execSql db2 "SELECT a FROM t GROUP BY A HAVING A > 1")
         Assert.Equal<int>(1, having.Rows.Length)
         Assert.Equal<int64>(2L, asInt having.Rows.[0].[0])
@@ -1969,7 +1969,7 @@ let ``SqlReference: 集約後の参照は識別子の大小文字を区別しな
 [<Fact>]
 let ``SqlReference: 表示が同じでも型が違う集約を混同しない`` () =
     // `1` と `1e0` は表示が同じだが型が違う。スロット対応を表示文字列で行うと
-    // 後勝ちで取り違え、`MIN(1) / 2` が REAL の 0.5 になる（INTEGER の 0 が正しい）。
+    // 後勝ちで取り違え、`MIN(1) / 2` がREALの0.5になる（INTEGERの0が正しい）。
     withSession "agg-key-type" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO t VALUES (1)"
@@ -1988,11 +1988,11 @@ let ``SqlReference: 表示が同じでも型が違う集約を混同しない`` 
         | other -> failActual "REAL 1.0 と INTEGER 0" other)
 
 [<Fact>]
-let ``SqlReference: HAVING でグループを絞る`` () =
+let ``SqlReference: HAVINGでグループを絞る`` () =
     seeded "sel-having" (fun db ->
         let db2, _r = execRes db "INSERT INTO people VALUES (4,'dave',30)"
 
-        // age 30 のグループ（2 人）だけ残る
+        // age 30のグループ（2人）だけ残る
         let _q, res =
             execRes db2 "SELECT age, COUNT(*) FROM people GROUP BY age HAVING COUNT(*) > 1 ORDER BY age"
 
@@ -2000,7 +2000,7 @@ let ``SqlReference: HAVING でグループを絞る`` () =
         Assert.Equal<int64>(30L, asInt res.Rows.[0].[0])
         Assert.Equal<int64>(2L, asInt res.Rows.[0].[1])
 
-        // 集約を含まない HAVING も動く（グループ側の値で評価される）
+        // 集約を含まないHAVINGも動く（グループ側の値で評価される）
         let _q2, res2 =
             execRes db2 "SELECT age FROM people GROUP BY age HAVING age >= 30 ORDER BY age"
 
@@ -2009,18 +2009,18 @@ let ``SqlReference: HAVING でグループを絞る`` () =
         Assert.Equal<int64>(35L, asInt res2.Rows.[1].[0]))
 
 [<Fact>]
-let ``SqlReference: HAVING にしか現れない集約でも絞り込める`` () =
+let ``SqlReference: HAVINGにしか現れない集約でも絞り込める`` () =
     seeded "sel-having-only" (fun db ->
         let db2, _r = execRes db "INSERT INTO people VALUES (4,'dave',30)"
 
-        // COUNT(*) は SELECT に含めない（HAVING だけで使う）。
+        // COUNT(*) はSELECTに含めない（HAVINGだけで使う）。
         let _q, res =
             execRes db2 "SELECT age FROM people GROUP BY age HAVING COUNT(*) > 1 ORDER BY age"
 
         Assert.Equal<int>(1, res.Rows.Length)
         Assert.Equal<int64>(30L, asInt res.Rows.[0].[0])
 
-        // GROUP BY なしでも HAVING の集約を使える。
+        // GROUP BYなしでもHAVINGの集約を使える。
         let _q2, grouped = execRes db2 "SELECT 1 FROM people HAVING COUNT(*) > 0"
         Assert.Equal<int>(1, grouped.Rows.Length)
 
@@ -2050,8 +2050,8 @@ let ``SqlReference: DISTINCT`` () =
         Assert.Equal<int64>(10L, asInt res.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: DISTINCT を続けて実行しても毎回全行が返る`` () =
-    // 既出集合をモジュール初期化時に 1個だけ作ると、2回目以降が全行を重複と見なして 0行になる。
+let ``SqlReference: DISTINCTを続けて実行しても毎回全行が返る`` () =
+    // 既出集合をモジュール初期化時に1個だけ作ると、2回目以降が全行を重複と見なして0行になる。
     withSession "sel7b" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)"
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (1,10),(2,20),(3,10),(4,30)")
@@ -2062,9 +2062,9 @@ let ``SqlReference: DISTINCT を続けて実行しても毎回全行が返る`` 
             Assert.Equal<int64>(10L, asInt res.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: GROUP BY とハッシュ結合を続けて実行しても毎回同じ結果になる`` () =
-    // 演算子の作業用コレクション（グループ表・ハッシュ表）は Op の構築時に作り、
-    // 返した Op の外へ持ち出さない。モジュールスコープに置くと 2回目以降が壊れる。
+let ``SqlReference: GROUP BYとハッシュ結合を続けて実行しても毎回同じ結果になる`` () =
+    // 演算子の作業用コレクション（グループ表・ハッシュ表）はOpの構築時に作り、
+    // 返したOpの外へ持ち出さない。モジュールスコープに置くと2回目以降が壊れる。
     withSession "sel7c" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)"
         let db2 = exec db1 "CREATE TABLE u (id INTEGER PRIMARY KEY, h INTEGER)"
@@ -2132,7 +2132,7 @@ let ``SqlReference: JOIN`` () =
         Assert.Equal<string>("bob", asText res.Rows.[1].[0]))
 
 [<Fact>]
-let ``SqlReference: 3 テーブルの入れ子 JOIN が行を返す`` () =
+let ``SqlReference: 3テーブルの入れ子JOINが行を返す`` () =
     // 左部分木へ渡すスキーマは「右テーブルを除いたもの」。
     withSession "join3" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, v INTEGER)"
@@ -2160,7 +2160,7 @@ let ``SqlReference: エイリアスでの自己結合が行を返す`` () =
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20),(3,30)"
 
-        // 右だけを絞り込む WHERE が効くこと（JOIN が本当に組まれていること）。
+        // 右だけを絞り込むWHEREが効くこと（JOINが本当に組まれていること）。
         let _, res =
             ok (execSql db2 "SELECT p.id, q.v FROM t AS p JOIN t AS q ON p.id = q.id WHERE q.v > 15 ORDER BY p.id")
 
@@ -2178,7 +2178,7 @@ let ``SqlReference: エイリアスでの自己結合が行を返す`` () =
         Assert.Equal<int64>(2L, asInt res2.Rows.[1].[0])
         Assert.Equal<int64>(2L, asInt res2.Rows.[1].[1])
 
-        // 3 段の自己結合（p / q / r すべて t のエイリアス）。
+        // 3段の自己結合（p / q / rすべてtのエイリアス）。
         let _, res3 =
             ok (
                 execSql
@@ -2192,14 +2192,14 @@ let ``SqlReference: エイリアスでの自己結合が行を返す`` () =
         Assert.Equal<int64>(30L, asInt res3.Rows.[0].[2]))
 
 [<Fact>]
-let ``SqlReference: ハッシュ結合（INNER / LEFT / NULL キー）`` () =
+let ``SqlReference: ハッシュ結合（INNER / LEFT / NULLキー）`` () =
     withSession "joinhash" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
         let db3 = exec db2 "INSERT INTO a VALUES (1,10),(2,20),(3,NULL)"
         let db4 = exec db3 "INSERT INTO b VALUES (1,10),(2,10),(3,30),(4,NULL)"
 
-        // INNER: NULL キーは一致しない（a3 は落ちる）
+        // INNER: NULLキーは一致しない（a3は落ちる）
         let _, inner =
             ok (execSql db4 "SELECT a.id, b.id FROM a JOIN b ON a.k = b.k ORDER BY a.id, b.id")
 
@@ -2209,7 +2209,7 @@ let ``SqlReference: ハッシュ結合（INNER / LEFT / NULL キー）`` () =
         Assert.Equal<int64>(1L, asInt inner.Rows.[1].[0])
         Assert.Equal<int64>(2L, asInt inner.Rows.[1].[1])
 
-        // LEFT: 一致しない a2 / a3 は右側 NULL
+        // LEFT: 一致しないa2 / a3は右側NULL
         let _, left =
             ok (execSql db4 "SELECT a.id, b.id FROM a LEFT JOIN b ON a.k = b.k ORDER BY a.id, b.id")
 
@@ -2217,7 +2217,7 @@ let ``SqlReference: ハッシュ結合（INNER / LEFT / NULL キー）`` () =
         Assert.True(SqlValue.isNull left.Rows.[2].[1])
         Assert.True(SqlValue.isNull left.Rows.[3].[1])
 
-        // 残りの ON 句（b.id = 1）はハッシュ結合でも評価される
+        // 残りのON句（b.id = 1）はハッシュ結合でも評価される
         let _, residual =
             ok (execSql db4 "SELECT a.id, b.id FROM a JOIN b ON a.k = b.k AND b.id = 1")
 
@@ -2225,15 +2225,15 @@ let ``SqlReference: ハッシュ結合（INNER / LEFT / NULL キー）`` () =
         Assert.Equal<int64>(1L, asInt residual.Rows.[0].[1]))
 
 [<Fact>]
-let ``SqlReference: REAL の NaN 同士はハッシュ結合でも一致する`` () =
-    // REAL の比較は NaN = NaN が真（§2）。ハッシュ結合のキーも同じ意味論にする。
+let ``SqlReference: REALのNaN同士はハッシュ結合でも一致する`` () =
+    // REALの比較はNaN = NaNが真（§2）。ハッシュ結合のキーも同じ意味論にする。
     withSession "joinnan" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE nan1 (id INTEGER PRIMARY KEY, r REAL)"
         let db2 = exec db1 "CREATE TABLE nan2 (id INTEGER PRIMARY KEY, r REAL)"
         let db3 = exec db2 "INSERT INTO nan1 VALUES (1, CAST('NaN' AS REAL)), (2, 1.5)"
         let db4 = exec db3 "INSERT INTO nan2 VALUES (1, CAST('NaN' AS REAL)), (2, 1.5)"
 
-        // r は主キーでも索引でもないのでハッシュ結合になる
+        // rは主キーでも索引でもないのでハッシュ結合になる
         let _, res =
             ok (execSql db4 "SELECT nan1.id, nan2.id FROM nan1 JOIN nan2 ON nan1.r = nan2.r ORDER BY nan1.id")
 
@@ -2251,7 +2251,7 @@ let ``SqlReference: マージ結合（主キー同士・LEFT・複合キー）``
         let db3 = exec db2 "INSERT INTO m1 VALUES (1,10),(2,20),(4,40)"
         let db4 = exec db3 "INSERT INTO m2 VALUES (2,200),(3,300),(4,400)"
 
-        // 両方が主キー id の走査 → マージ結合
+        // 両方が主キーidの走査 → マージ結合
         let _, inner =
             ok (execSql db4 "SELECT m1.id, m1.v, m2.w FROM m1 JOIN m2 ON m1.id = m2.id ORDER BY m1.id")
 
@@ -2261,7 +2261,7 @@ let ``SqlReference: マージ結合（主キー同士・LEFT・複合キー）``
         Assert.Equal<int64>(4L, asInt inner.Rows.[1].[0])
         Assert.Equal<int64>(400L, asInt inner.Rows.[1].[2])
 
-        // LEFT: 一致しない 1 は右側 NULL
+        // LEFT: 一致しない1は右側NULL
         let _, left =
             ok (execSql db4 "SELECT m1.id, m2.w FROM m1 LEFT JOIN m2 ON m1.id = m2.id ORDER BY m1.id")
 
@@ -2270,7 +2270,7 @@ let ``SqlReference: マージ結合（主キー同士・LEFT・複合キー）``
         Assert.Equal<int64>(200L, asInt left.Rows.[1].[1])
         Assert.Equal<int64>(400L, asInt left.Rows.[2].[1])
 
-        // ON の残り条件で一致が消えた左行も NULL 拡張する
+        // ONの残り条件で一致が消えた左行もNULL拡張する
         let _, leftResidual =
             ok (execSql db4 "SELECT m1.id, m2.w FROM m1 LEFT JOIN m2 ON m1.id = m2.id AND m2.w > 250 ORDER BY m1.id")
 
@@ -2279,7 +2279,7 @@ let ``SqlReference: マージ結合（主キー同士・LEFT・複合キー）``
         Assert.True(SqlValue.isNull leftResidual.Rows.[1].[1])
         Assert.Equal<int64>(400L, asInt leftResidual.Rows.[2].[1])
 
-        // 複合主キー: ON の順が逆でも主キー順に並べ替えてマージ結合にする
+        // 複合主キー: ONの順が逆でも主キー順に並べ替えてマージ結合にする
         let c1 =
             exec db4 "CREATE TABLE c1 (a INTEGER, b INTEGER, v INTEGER, PRIMARY KEY (a, b))"
 
@@ -2304,7 +2304,7 @@ let ``SqlReference: マージ結合（主キー同士・LEFT・複合キー）``
         Assert.Equal<int64>(1L, asInt composite.Rows.[1].[1])
         Assert.Equal<int64>(300L, asInt composite.Rows.[1].[3])
 
-        // 重複キー: 両方の k に索引があり、範囲条件で k 順の索引走査 → マージ結合
+        // 重複キー: 両方のkに索引があり、範囲条件でk順の索引走査 → マージ結合
         let d1 = exec c4 "CREATE TABLE d1 (id INTEGER PRIMARY KEY, k INTEGER)"
         let d2 = exec d1 "CREATE TABLE d2 (id INTEGER PRIMARY KEY, k INTEGER)"
         let d3 = exec d2 "CREATE INDEX ix_d1_k ON d1 (k)"
@@ -2327,9 +2327,9 @@ let ``SqlReference: マージ結合（主キー同士・LEFT・複合キー）``
 
 [<Fact>]
 let ``SqlReference: クロス名の等値結合は行を取りこぼさない`` () =
-    // ON x1.id = x2.k AND x1.k = x2.id は、両側の走査順の列名が同じでも
+    // ON x1.id = x2.k AND x1.k = x2.idは、両側の走査順の列名が同じでも
     // 連言の位置の対応は逆。キーを名前で独立に並べ替えると誤った列同士を比較し、
-    // 正しい 3 行が 0 行になっていた（マージ結合の選択時）。
+    // 正しい3行が0行になっていた（マージ結合の選択時）。
     withSession "join-merge-crossed" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE x1 (id INTEGER, k INTEGER, v INTEGER, PRIMARY KEY (id, k))"
@@ -2345,27 +2345,27 @@ let ``SqlReference: クロス名の等値結合は行を取りこぼさない`` 
 
         Assert.Equal<int64>(3L, asInt rows.Rows.[0].[0])
 
-        // 対応が揃っている場合は 0 行（取り違えの検出用の対照）。
+        // 対応が揃っている場合は0行（取り違えの検出用の対照）。
         let _, none =
             ok (execSql db4 "SELECT COUNT(*) FROM x1 JOIN x2 ON x1.id = x2.id AND x1.k = x2.k")
 
         Assert.Equal<int64>(0L, asInt none.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: CROSS JOIN は直積を返す`` () =
+let ``SqlReference: CROSS JOINは直積を返す`` () =
     withSession "cross-join" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (aid INTEGER PRIMARY KEY, av TEXT)"
         let db2 = exec db1 "CREATE TABLE b (bid INTEGER PRIMARY KEY, bv TEXT)"
         let db3 = exec db2 "INSERT INTO a VALUES (1,'A'),(2,'B')"
         let db4 = exec db3 "INSERT INTO b VALUES (10,'X'),(20,'Y'),(30,'Z')"
 
-        // 2 行 × 3 行 = 6 行。
+        // 2行 × 3行 = 6行。
         let _, rows =
             ok (execSql db4 "SELECT a.aid, b.bid FROM a CROSS JOIN b ORDER BY a.aid, b.bid")
 
         Assert.Equal<int>(6, rows.Rows.Length)
 
-        // CROSS JOIN は INNER JOIN ... ON TRUE と同じ。
+        // CROSS JOINはINNER JOIN ... ON TRUEと同じ。
         let _, same =
             ok (execSql db4 "SELECT a.aid, b.bid FROM a JOIN b ON TRUE ORDER BY a.aid, b.bid")
 
@@ -2374,7 +2374,7 @@ let ``SqlReference: CROSS JOIN は直積を返す`` () =
             same.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.toList
         )
 
-        // SELECT * は FROM 順の列を返す。
+        // SELECT * はFROM順の列を返す。
         let _, star =
             ok (execSql db4 "SELECT * FROM a CROSS JOIN b WHERE a.aid = 1 ORDER BY b.bid")
 
@@ -2387,7 +2387,7 @@ let ``SqlReference: CROSS JOIN は直積を返す`` () =
 
         Assert.Equal<int>(4, derived.Rows.Length)
 
-        // LEFT JOIN の後に書いた CROSS JOIN は LEFT の NULL 拡張を崩さない。
+        // LEFT JOINの後に書いたCROSS JOINはLEFTのNULL拡張を崩さない。
         let db5 = exec db4 "CREATE TABLE c (cid INTEGER PRIMARY KEY)"
         let db6 = exec db5 "INSERT INTO c VALUES (1)"
 
@@ -2398,14 +2398,14 @@ let ``SqlReference: CROSS JOIN は直積を返す`` () =
                     "SELECT a.aid, c.cid FROM a LEFT JOIN c ON a.aid = c.cid CROSS JOIN b ORDER BY a.aid, b.bid"
             )
 
-        // (a1-c1, a2-NULL) の 2 行 × b の 3 行 = 6 行。
+        // (a1-c1, a2-NULL) の2行 × bの3行 = 6行。
         Assert.Equal<int>(6, leftRows.Rows.Length)
         Assert.Equal<int64>(1L, asInt leftRows.Rows.[0].[1])
         Assert.True(SqlValue.isNull leftRows.Rows.[3].[1]))
 
 [<Fact>]
-let ``SqlReference: WHERE の真偽と NOT / CASE WHEN / IS UNKNOWN が一致する`` () =
-    // 以前は WHERE 5 が TRUE なのに NOT 5 も TRUE、CASE WHEN 1 は ELSE 側だった。
+let ``SqlReference: WHEREの真偽とNOT / CASE WHEN / IS UNKNOWNが一致する`` () =
+    // 以前はWHERE 5がTRUEなのにNOT 5もTRUE、CASE WHEN 1はELSE側だった。
     withSession "truth-consistency" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO t VALUES (1),(2)"
@@ -2425,7 +2425,7 @@ let ``SqlReference: WHERE の真偽と NOT / CASE WHEN / IS UNKNOWN が一致す
         Assert.Equal<int64>(0L, asInt unknown.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: SELECT ALL は既定どおり重複を残す`` () =
+let ``SqlReference: SELECT ALLは既定どおり重複を残す`` () =
     withSession "select-all" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,10),(3,20)"
@@ -2437,8 +2437,8 @@ let ``SqlReference: SELECT ALL は既定どおり重複を残す`` () =
         Assert.Equal<int>(2, distinct.Rows.Length))
 
 [<Fact>]
-let ``SqlReference: DISTINCT は DECIMAL のスケール違いを同じ値とみなす`` () =
-    // 1.0 と 1.00 は SQL では等しい。SELECT DISTINCT が 2 行を返していた。
+let ``SqlReference: DISTINCTはDECIMALのスケール違いを同じ値とみなす`` () =
+    // 1.0と1.00はSQLでは等しい。SELECT DISTINCTが2行を返していた。
     // COUNT(DISTINCT) / GROUP BY / ハッシュ結合のキーと揃える。
     withSession "distinct-decimal-scale" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, d DECIMAL)"
@@ -2461,8 +2461,8 @@ let ``SqlReference: DISTINCT は DECIMAL のスケール違いを同じ値とみ
         Assert.Equal<int64>(2L, asInt counted.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: DISTINCT 集約は退避しても型の違う同じ値を 1つに数える`` () =
-    // 退避 run に元の値だけを書いていたため、Int 1 と DECIMAL 1.0 を別の値として数えていた。
+let ``SqlReference: DISTINCT集約は退避しても型の違う同じ値を1つに数える`` () =
+    // 退避runに元の値だけを書いていたため、Int 1とDECIMAL 1.0を別の値として数えていた。
     withTightMemory "distinct-spill-types" (fun db ->
         let db1 = exec db "CREATE TABLE t (i INTEGER PRIMARY KEY, v INTEGER)"
 
@@ -2485,8 +2485,8 @@ let ``SqlReference: DISTINCT 集約は退避しても型の違う同じ値を 1�
         | other -> failwithf "DECIMAL ではありません: %A" other)
 
 [<Fact>]
-let ``SqlReference: REAL の演算が無限大になる場合はエラー`` () =
-    // 黙って Infinity を返すと、比較段階で初めて型エラーになる。
+let ``SqlReference: REALの演算が無限大になる場合はエラー`` () =
+    // 黙ってInfinityを返すと、比較段階で初めて型エラーになる。
     withSession "real-overflow" (fun db0 ->
         expectErrorKind ErrorKind.ConstraintViolation "1e308 * 10 は Infinity になる" (execSql db0 "SELECT 1e308 * 10")
 
@@ -2496,7 +2496,7 @@ let ``SqlReference: REAL の演算が無限大になる場合はエラー`` () =
         expectErrorKind ErrorKind.ConstraintViolation "SUM(REAL) が Infinity になる" (execSql db2 "SELECT SUM(x) FROM t"))
 
 [<Fact>]
-let ``SqlReference: COUNT 以外の集約に * は使えない`` () =
+let ``SqlReference: COUNT以外の集約に * は使えない`` () =
     withSession "aggregate-star" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         expectErrorKind ErrorKind.SyntaxError "MIN(*)" (execSql db1 "SELECT MIN(*) FROM t")
@@ -2504,9 +2504,9 @@ let ``SqlReference: COUNT 以外の集約に * は使えない`` () =
         expectErrorKind ErrorKind.SyntaxError "COUNT(t.*)" (execSql db1 "SELECT COUNT(t.*) FROM t"))
 
 [<Fact>]
-let ``SqlReference: 型の違う列の等値結合は TypeError`` () =
+let ``SqlReference: 型の違う列の等値結合はTypeError`` () =
     // ハッシュ結合のキーは宣言型が一致する列だけ（`Analyzer.joinKeys`）。
-    // 型が違う等値は NestedLoop の比較で TypeError になる（無言の 0 行にしない）。
+    // 型が違う等値はNestedLoopの比較でTypeErrorになる（無言の0行にしない）。
     withSession "join-type-mismatch" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE ai (i INTEGER PRIMARY KEY)"
         let db2 = exec db1 "CREATE TABLE bt (s TEXT PRIMARY KEY)"
@@ -2519,8 +2519,8 @@ let ``SqlReference: 型の違う列の等値結合は TypeError`` () =
             (execSql db4 "SELECT COUNT(*) FROM ai JOIN bt ON ai.i = bt.s"))
 
 [<Fact>]
-let ``SqlReference: ORDER BY の範囲外の序数は SyntaxError`` () =
-    // 以前は `int n` へ先に変換していたため、32bit 範囲外で例外が漏れる恐れがあった。
+let ``SqlReference: ORDER BYの範囲外の序数はSyntaxError`` () =
+    // 以前は `int n` へ先に変換していたため、32bit範囲外で例外が漏れる恐れがあった。
     withSession "order-by-ordinal" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO t VALUES (1)"
@@ -2546,7 +2546,7 @@ let ``SqlReference: インデックス入れ子ループ（右索引 + 左が小
         let db5 =
             exec db4 "INSERT INTO users VALUES (1,1,'alice'),(2,1,'bob'),(3,2,'carol')"
 
-        // 左は主キー 1 行、右 dept_id に索引 → IndexNestedLoop
+        // 左は主キー1行、右dept_idに索引 → IndexNestedLoop
         let _, inner =
             ok (
                 execSql
@@ -2558,7 +2558,7 @@ let ``SqlReference: インデックス入れ子ループ（右索引 + 左が小
         Assert.Equal<string>("alice", asText inner.Rows.[0].[1])
         Assert.Equal<string>("bob", asText inner.Rows.[1].[1])
 
-        // 一致なしの LEFT JOIN は右側 NULL
+        // 一致なしのLEFT JOINは右側NULL
         let _, left =
             ok (
                 execSql
@@ -2569,7 +2569,7 @@ let ``SqlReference: インデックス入れ子ループ（右索引 + 左が小
         Assert.Equal<int>(1, left.Rows.Length)
         Assert.True(SqlValue.isNull left.Rows.[0].[1])
 
-        // 等値キー以外の ON 句も索引結合で評価される
+        // 等値キー以外のON句も索引結合で評価される
         let _, residual =
             ok (
                 execSql
@@ -2580,7 +2580,7 @@ let ``SqlReference: インデックス入れ子ループ（右索引 + 左が小
         Assert.Equal<int>(1, residual.Rows.Length)
         Assert.Equal<string>("bob", asText residual.Rows.[0].[0])
 
-        // 右の WHERE は Filter として pushdown されていても、索引結合の residual として評価される
+        // 右のWHEREはFilterとしてpushdownされていても、索引結合のresidualとして評価される
         let _, local =
             ok (
                 execSql
@@ -2616,7 +2616,7 @@ let ``SqlReference: インデックス入れ子ループは右の吸収済み述
 
             plan.Rows |> Array.map (fun row -> asText row.[0]) |> String.concat "\n"
 
-        // 右の主キー等値は INL の lookup に吸収されず、residual として評価される必要がある。
+        // 右の主キー等値はINLのlookupに吸収されず、residualとして評価される必要がある。
         let _, byPk =
             ok (execSql db6 "SELECT c.id FROM p JOIN c ON p.id = c.pid WHERE p.id = 1 AND c.id = 3")
 
@@ -2638,7 +2638,7 @@ let ``SqlReference: インデックス入れ子ループは右の吸収済み述
             planText "SELECT c.id FROM p JOIN c ON p.id = c.pid WHERE p.id = 1 AND c.k = 99"
         )
 
-        // 一致する側は 1 行。
+        // 一致する側は1行。
         let _, matched =
             ok (execSql db6 "SELECT c.id, c.k FROM p JOIN c ON p.id = c.pid WHERE p.id = 1 AND c.k = 20")
 
@@ -2646,7 +2646,7 @@ let ``SqlReference: インデックス入れ子ループは右の吸収済み述
         Assert.Equal<int64>(2L, asInt matched.Rows.[0].[0])
         Assert.Equal<int64>(20L, asInt matched.Rows.[0].[1])
 
-        // 範囲述語は Filter に残るため、右が RangeScan でも INL の residual で評価できる。
+        // 範囲述語はFilterに残るため、右がRangeScanでもINLのresidualで評価できる。
         let _, rightRange =
             ok (execSql db6 "SELECT c.id FROM p JOIN c ON p.id = c.pid WHERE p.id = 1 AND c.id > 1")
 
@@ -2654,7 +2654,7 @@ let ``SqlReference: インデックス入れ子ループは右の吸収済み述
         Assert.Equal<int64>(2L, asInt rightRange.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: 左が小さいハッシュ結合は左を build する`` () =
+let ``SqlReference: 左が小さいハッシュ結合は左をbuildする`` () =
     withSession "join-hash-build-left" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE s (id INTEGER PRIMARY KEY, k INTEGER)"
         let db2 = exec db1 "CREATE INDEX ix_s_k ON s (k)"
@@ -2675,7 +2675,7 @@ let ``SqlReference: 左が小さいハッシュ結合は左を build する`` ()
         Assert.Contains("HashJoin(left)", text))
 
 [<Fact>]
-let ``SqlReference: JOIN の並べ替え後も SELECT * は FROM 順の列を返す`` () =
+let ``SqlReference: JOINの並べ替え後もSELECT * はFROM順の列を返す`` () =
     withSession "join-star-order" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (aid INTEGER PRIMARY KEY, av TEXT)"
         let db2 = exec db1 "CREATE TABLE b (bid INTEGER PRIMARY KEY, bv TEXT)"
@@ -2684,7 +2684,7 @@ let ``SqlReference: JOIN の並べ替え後も SELECT * は FROM 順の列を返
         let db5 = exec db4 "INSERT INTO b VALUES (1,'B')"
         let db6 = exec db5 "INSERT INTO c VALUES (1,'C')"
 
-        // WHERE c.cid = 1 で c が先に結合され、物理レイアウトは a, c, b になる。
+        // WHERE c.cid = 1でcが先に結合され、物理レイアウトはa, c, bになる。
         let _, star =
             ok (execSql db6 "SELECT * FROM a JOIN b ON a.aid = b.bid JOIN c ON a.aid = c.cid WHERE c.cid = 1")
 
@@ -2709,7 +2709,7 @@ let ``SqlReference: JOIN の並べ替え後も SELECT * は FROM 順の列を返
         Assert.Equal<string>("B", asText derived.Rows.[0].[0])
         Assert.Equal<string>("C", asText derived.Rows.[0].[1])
 
-        // INSERT ... SELECT * も FROM 順で書き込む。
+        // INSERT ... SELECT * もFROM順で書き込む。
         let db7 =
             exec db6 "CREATE TABLE t2 (k INTEGER PRIMARY KEY, x TEXT, y TEXT, z TEXT, w TEXT, u TEXT, v TEXT)"
 
@@ -2728,9 +2728,9 @@ let ``SqlReference: JOIN の並べ替え後も SELECT * は FROM 順の列を返
         Assert.Equal<string>("C", asText inserted.Rows.[0].[5]))
 
 [<Fact>]
-let ``SqlReference: JOIN の非修飾で曖昧な列は NameError`` () =
-    // 非修飾 id は p と q の両方にある。各テーブルへ pushdown すると
-    // それぞれ id = 1 で絞ってしまい、曖昧エラーにならず意味が変わる。
+let ``SqlReference: JOINの非修飾で曖昧な列はNameError`` () =
+    // 非修飾idはpとqの両方にある。各テーブルへpushdownすると
+    // それぞれid = 1で絞ってしまい、曖昧エラーにならず意味が変わる。
     withSession "joinambig" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20)"
@@ -2742,7 +2742,7 @@ let ``SqlReference: JOIN の非修飾で曖昧な列は NameError`` () =
 
 [<Fact>]
 let ``SqlReference: テーブル名の重複はエラー（エイリアスが必要）`` () =
-    // 識別名が重複すると exec が名前でスキーマを引けず（両方が消える）、
+    // 識別名が重複するとexecが名前でスキーマを引けず（両方が消える）、
     // エラーではなく静かな誤答になるので、名前解決の段階で止める。
     withSession "dupjoin" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
@@ -2754,7 +2754,7 @@ let ``SqlReference: テーブル名の重複はエラー（エイリアスが必
             (execSql db2 "SELECT t.id FROM t JOIN t ON t.id = t.id"))
 
 [<Fact>]
-let ``SqlReference: JOIN の WHERE は右テーブルと横断述語に効く`` () =
+let ``SqlReference: JOINのWHEREは右テーブルと横断述語に効く`` () =
     withSession "sel11" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)"
@@ -2767,7 +2767,7 @@ let ``SqlReference: JOIN の WHERE は右テーブルと横断述語に効く`` 
 
         let db4, _ = execRes db3 "INSERT INTO orders VALUES (1,1,100),(2,1,200),(3,2,50)"
 
-        // 右テーブルだけを参照する WHERE（pushdown が rTree に残っていること）
+        // 右テーブルだけを参照するWHERE（pushdownがrTreeに残っていること）
         let _, rightOnly =
             ok (
                 execSql
@@ -2778,7 +2778,7 @@ let ``SqlReference: JOIN の WHERE は右テーブルと横断述語に効く`` 
         Assert.Equal<int>(1, rightOnly.Rows.Length)
         Assert.Equal<int64>(1L, asInt rightOnly.Rows.[0].[0])
 
-        // 非修飾でも一意に決まる列（amount は orders だけ）は pushdown できる
+        // 非修飾でも一意に決まる列（amountはordersだけ）はpushdownできる
         let _, unqualifiedUnique =
             ok (
                 execSql
@@ -2789,7 +2789,7 @@ let ``SqlReference: JOIN の WHERE は右テーブルと横断述語に効く`` 
         Assert.Equal<int>(1, unqualifiedUnique.Rows.Length)
         Assert.Equal<int64>(1L, asInt unqualifiedUnique.Rows.[0].[0])
 
-        // 2 テーブルにまたがる WHERE（ON に無い述語が JOIN 上で評価される）
+        // 2テーブルにまたがるWHERE（ONに無い述語がJOIN上で評価される）
         let _, cross =
             ok (
                 execSql
@@ -2801,7 +2801,7 @@ let ``SqlReference: JOIN の WHERE は右テーブルと横断述語に効く`` 
         Assert.Equal<int64>(1L, asInt cross.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: LEFT JOIN の WHERE は null 供給側に効く`` () =
+let ``SqlReference: LEFT JOINのWHEREはnull供給側に効く`` () =
     withSession "sel12" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)"
@@ -2814,7 +2814,7 @@ let ``SqlReference: LEFT JOIN の WHERE は null 供給側に効く`` () =
 
         let db4, _ = execRes db3 "INSERT INTO orders VALUES (1,1,100),(2,1,200),(3,2,50)"
 
-        // 右への pushdown を入れると全 3 行が NULL 拡張されて 4 行になる
+        // 右へのpushdownを入れると全3行がNULL拡張されて4行になる
         let _, isNullRows =
             ok (
                 execSql
@@ -2825,7 +2825,7 @@ let ``SqlReference: LEFT JOIN の WHERE は null 供給側に効く`` () =
         Assert.Equal<int>(1, isNullRows.Rows.Length)
         Assert.Equal<int64>(3L, asInt isNullRows.Rows.[0].[0])
 
-        // 右への pushdown を入れると carol まで残って 3 行になる
+        // 右へのpushdownを入れるとcarolまで残って3行になる
         let _, matched =
             ok (
                 execSql
@@ -2844,7 +2844,7 @@ let ``SqlReference: セミコロンなしの複数文はエラー`` () =
         expectError "セミコロンなしの複数文が OK になっています" (execSql db1 "SELECT id FROM t SELECT id FROM t"))
 
 [<Fact>]
-let ``SqlReference: UNION は重複を除いて連結する`` () =
+let ``SqlReference: UNIONは重複を除いて連結する`` () =
     withSession "union" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, v TEXT)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, v TEXT)"
@@ -2854,22 +2854,22 @@ let ``SqlReference: UNION は重複を除いて連結する`` () =
         let _, res =
             ok (execSql db4 "SELECT id, v FROM a UNION SELECT id, v FROM b ORDER BY id")
 
-        // 列名は先頭の SELECT のもの。重複する (2, 'y') は 1 行になる。
+        // 列名は先頭のSELECTのもの。重複する (2, 'y') は1行になる。
         Assert.Equal<string array>([| "id"; "v" |], res.Columns)
         Assert.Equal<int64 list>([ 1L; 2L; 3L ], res.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.toList)
 
-        // 重複の判定は DISTINCT と同じ（INTEGER の 1 と DECIMAL の 1.0 は同じ行）
+        // 重複の判定はDISTINCTと同じ（INTEGERの1とDECIMALの1.0は同じ行）
         let _, mixed = ok (execSql db4 "SELECT 1 UNION SELECT 1.0")
         Assert.Equal<int>(1, mixed.Rows.Length)
 
-        // LIMIT は重複除去の後の結果全体に掛かる
+        // LIMITは重複除去の後の結果全体に掛かる
         let _, limited = ok (execSql db4 "SELECT id FROM a UNION SELECT id FROM b LIMIT 2")
         Assert.Equal<int>(2, limited.Rows.Length))
 
 [<Fact>]
-let ``SqlReference: INTERSECT と EXCEPT は共通部分と差を重複なしで返す`` () =
+let ``SqlReference: INTERSECTとEXCEPTは共通部分と差を重複なしで返す`` () =
     withSession "intersect-except" (fun db0 ->
-        // v は一意でない（主キーは id）。左の重複をまとめることを確かめる。
+        // vは一意でない（主キーはid）。左の重複をまとめることを確かめる。
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, v INTEGER)"
         let db3 = exec db2 "INSERT INTO a VALUES (1, 1), (2, 2), (3, 2), (4, 3)"
@@ -2888,7 +2888,7 @@ let ``SqlReference: INTERSECT と EXCEPT は共通部分と差を重複なしで
         Assert.Empty selfDiff.Rows)
 
 [<Fact>]
-let ``SqlReference: INTERSECT は UNION / EXCEPT より強く結合する`` () =
+let ``SqlReference: INTERSECTはUNION / EXCEPTより強く結合する`` () =
     withSession "setop-precedence" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY)"
@@ -2912,7 +2912,7 @@ let ``SqlReference: INTERSECT は UNION / EXCEPT より強く結合する`` () =
         Assert.Equal<int64 list>([ 1L ], exceptRes.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.toList))
 
 [<Fact>]
-let ``SqlReference: 集合演算では NULL どうしを同じ行として扱う`` () =
+let ``SqlReference: 集合演算ではNULLどうしを同じ行として扱う`` () =
     withSession "setop-null" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, v TEXT)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, v TEXT)"
@@ -2942,7 +2942,7 @@ let ``SqlReference: 集合演算の列数が違うとエラー`` () =
         expectMessage "EXCEPT の列数が一致しません" "SELECT id, v FROM a EXCEPT SELECT id FROM b" db4)
 
 [<Fact>]
-let ``SqlReference: UNION は派生テーブルと INSERT ... SELECT でも使える`` () =
+let ``SqlReference: UNIONは派生テーブルとINSERT ... SELECTでも使える`` () =
     withSession "union-ctx" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY)"
@@ -2960,7 +2960,7 @@ let ``SqlReference: UNION は派生テーブルと INSERT ... SELECT でも使�
         Assert.Equal<int64>(3L, asInt count.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: UNION ALL は両方の行を連結する`` () =
+let ``SqlReference: UNION ALLは両方の行を連結する`` () =
     withSession "union-all" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, v TEXT)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, v TEXT)"
@@ -2970,19 +2970,19 @@ let ``SqlReference: UNION ALL は両方の行を連結する`` () =
         let _, res =
             ok (execSql db4 "SELECT id, v FROM a UNION ALL SELECT id, v FROM b ORDER BY id")
 
-        // 列名は先頭の SELECT のもの。UNION ALL は重複を除かない（(2, 'y') が 2 行）。
+        // 列名は先頭のSELECTのもの。UNION ALLは重複を除かない（(2, 'y') が2行）。
         Assert.Equal<string array>([| "id"; "v" |], res.Columns)
         Assert.Equal<int>(4, res.Rows.Length)
         Assert.Equal<int64 list>([ 1L; 2L; 2L; 3L ], res.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.toList)
 
-        // ORDER BY / LIMIT / OFFSET は連結後の結果全体に掛かる
+        // ORDER BY / LIMIT / OFFSETは連結後の結果全体に掛かる
         let _, limited =
             ok (execSql db4 "SELECT id FROM a UNION ALL SELECT id FROM b ORDER BY id DESC LIMIT 2 OFFSET 1")
 
         Assert.Equal<int64 list>([ 2L; 2L ], limited.Rows |> Array.map (fun r -> asInt r.[0]) |> Array.toList))
 
 [<Fact>]
-let ``SqlReference: UNION ALL の列数が違うとエラー`` () =
+let ``SqlReference: UNION ALLの列数が違うとエラー`` () =
     withSession "union-all-cols" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, v TEXT)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY)"
@@ -2991,7 +2991,7 @@ let ``SqlReference: UNION ALL の列数が違うとエラー`` () =
         expectMessage "UNION ALL の列数が一致しません" "SELECT id, v FROM a UNION ALL SELECT id FROM b" db4)
 
 [<Fact>]
-let ``SqlReference: UNION ALL は派生テーブルと INSERT ... SELECT でも使える`` () =
+let ``SqlReference: UNION ALLは派生テーブルとINSERT ... SELECTでも使える`` () =
     withSession "union-all-ctx" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY)"
@@ -3009,7 +3009,7 @@ let ``SqlReference: UNION ALL は派生テーブルと INSERT ... SELECT でも�
         Assert.Equal<int64>(3L, asInt count.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: EXPLAIN に集合演算のノードが出る`` () =
+let ``SqlReference: EXPLAINに集合演算のノードが出る`` () =
     withSession "setop-explain" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO a VALUES (1)"
@@ -3027,7 +3027,7 @@ let ``SqlReference: EXPLAIN に集合演算のノードが出る`` () =
         Assert.True(hasNode "Except" "EXPLAIN SELECT id FROM a EXCEPT SELECT id FROM a"))
 
 [<Fact>]
-let ``SqlReference: RIGHT JOIN はエラーになり INNER JOIN として実行されない`` () =
+let ``SqlReference: RIGHT JOINはエラーになりINNER JOINとして実行されない`` () =
     withSession "p0-right-join" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "CREATE TABLE u (id INTEGER PRIMARY KEY, w TEXT)"
@@ -3041,11 +3041,11 @@ let ``SqlReference: RIGHT JOIN はエラーになり INNER JOIN として実行�
 // ---------------------------------------------------------------------------
 
 [<Fact>]
-let ``SqlReference: 存在しないテーブルの SELECT はエラー`` () =
+let ``SqlReference: 存在しないテーブルのSELECTはエラー`` () =
     withSession "err1" (fun db -> expectError "存在しないテーブルの SELECT が OK になっています" (execSql db "SELECT * FROM nothing"))
 
 [<Fact>]
-let ``SqlReference: 存在しない列の WHERE はエラー`` () =
+let ``SqlReference: 存在しない列のWHEREはエラー`` () =
     seeded "err2" (fun db ->
         expectError "存在しない列の WHERE が OK になっています" (execSql db "SELECT id FROM people WHERE nope = 1"))
 
@@ -3054,14 +3054,14 @@ let ``SqlReference: 構文エラーはエラー（例外ではない）`` () =
     withSession "err3" (fun db -> expectError "構文エラーが OK になっています" (execSql db "SELEC 1"))
 
 [<Fact>]
-let ``SqlReference: NOT NULL 制約違反はエラー`` () =
+let ``SqlReference: NOT NULL制約違反はエラー`` () =
     withSession "err4" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)"
 
         expectError "NOT NULL 違反が OK になっています" (execSql db1 "INSERT INTO t (id) VALUES (1)"))
 
 [<Fact>]
-let ``SqlReference: QueryResult の表示が使える`` () =
+let ``SqlReference: QueryResultの表示が使える`` () =
     seeded "disp1" (fun db ->
         let _db15, res = ok (execSql db "SELECT id FROM people ORDER BY id LIMIT 1")
         let lines = res.ToDisplayLines()
@@ -3070,7 +3070,7 @@ let ``SqlReference: QueryResult の表示が使える`` () =
         Assert.True(lines |> List.exists (fun l -> l.Contains "1")))
 
 [<Fact>]
-let ``SqlReference: CASE WHEN が評価できる`` () =
+let ``SqlReference: CASE WHENが評価できる`` () =
     seeded "reg-case" (fun db ->
         let _, res =
             ok (execSql db "SELECT name FROM people WHERE (CASE WHEN age > 26 THEN 1 ELSE 0 END) = 1 ORDER BY name")
@@ -3080,7 +3080,7 @@ let ``SqlReference: CASE WHEN が評価できる`` () =
         Assert.Equal<string>("carol", asText res.Rows.[1].[0]))
 
 [<Fact>]
-let ``SqlReference: CASE WHEN が射影に書ける`` () =
+let ``SqlReference: CASE WHENが射影に書ける`` () =
     seeded "reg-case2" (fun db ->
         let _, res =
             ok (
@@ -3094,14 +3094,14 @@ let ``SqlReference: CASE WHEN が射影に書ける`` () =
         Assert.Equal<string>("young", asText res.Rows.[1].[1]))
 
 [<Fact>]
-let ``SqlReference: LIMIT は OFFSET を適用してから取る`` () =
+let ``SqlReference: LIMITはOFFSETを適用してから取る`` () =
     seeded "reg-limit" (fun db ->
         let _, res = ok (execSql db "SELECT id FROM people ORDER BY id LIMIT 2 OFFSET 1")
         Assert.Equal<int>(2, res.Rows.Length)
         Assert.Equal<int64>(2L, asInt res.Rows.[0].[0])
         Assert.Equal<int64>(3L, asInt res.Rows.[1].[0])
 
-        // DESC でも同じこと。
+        // DESCでも同じこと。
         let _, desc =
             ok (execSql db "SELECT id FROM people ORDER BY id DESC LIMIT 2 OFFSET 1")
 
@@ -3124,9 +3124,9 @@ let ``SqlReference: 索引の等価検索は一致する行をすべて返す`` 
         Assert.Equal<int64>(3L, asInt res.Rows.[1].[0]))
 
 [<Fact>]
-let ``SqlReference: 被覆列の残り述語は fetch の前後に同じ結果を返す`` () =
-    // 複合索引 (a, b) の a=1 と b>10 は被覆列、c は被覆外。
-    // 被覆列だけを見る conjunct を主キー fetch の前に評価しても結果は変わらない。
+let ``SqlReference: 被覆列の残り述語はfetchの前後に同じ結果を返す`` () =
+    // 複合索引 (a, b) のa=1とb>10は被覆列、cは被覆外。
+    // 被覆列だけを見るconjunctを主キーfetchの前に評価しても結果は変わらない。
     withSession "prefilter-covered" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, c TEXT)"
@@ -3139,7 +3139,7 @@ let ``SqlReference: 被覆列の残り述語は fetch の前後に同じ結果�
         let _, rows = ok (execSql db3 "SELECT c FROM t WHERE a = 1 AND b > 10 AND c = 'x'")
         Assert.Equal<string array>([| "x" |], rows.Rows |> Array.map (fun r -> asText r.[0]))
 
-        // DML の候補走査でも同じ述語を評価する（WHERE は再評価される）。
+        // DMLの候補走査でも同じ述語を評価する（WHEREは再評価される）。
         let db4, upd =
             ok (execSql db3 "UPDATE t SET c = 'z' WHERE a = 1 AND b > 10 AND c = 'x'")
 
@@ -3172,7 +3172,7 @@ let ``SqlReference: 負数の主キー等値検索`` () =
     withSession "reg-negpk" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (-5, 50), (5, 50)")
-        // 主キー検索（Unary Neg のリテラルから PkLookup が選ばれる）
+        // 主キー検索（Unary NegのリテラルからPkLookupが選ばれる）
         let _, res = ok (execSql db2 "SELECT id, v FROM t WHERE id = -5")
 
         Assert.Equal<int>(1, res.Rows.Length)
@@ -3180,7 +3180,7 @@ let ``SqlReference: 負数の主キー等値検索`` () =
         Assert.Equal<int64>(50L, asInt res.Rows.[0].[1]))
 
 [<Fact>]
-let ``SqlReference: Unicode テーブル名でも再オープン後に読める`` () =
+let ``SqlReference: Unicodeテーブル名でも再オープン後に読める`` () =
     withDir "unicode-reopen" (fun dir ->
         let db0 = openDb dir
         let db1 = exec db0 "CREATE TABLE 住所 (id INTEGER PRIMARY KEY, v TEXT)"
@@ -3194,7 +3194,7 @@ let ``SqlReference: Unicode テーブル名でも再オープン後に読める`
         ok (db3.Close()))
 
 [<Fact>]
-let ``SqlReference: CREATE INDEX IF NOT EXISTS は既存なら成功する`` () =
+let ``SqlReference: CREATE INDEX IF NOT EXISTSは既存なら成功する`` () =
     withSession "p1-index-if" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
@@ -3207,7 +3207,7 @@ let ``SqlReference: CREATE INDEX IF NOT EXISTS は既存なら成功する`` () 
         Assert.Equal<int>(1, found.Rows.Length))
 
 [<Fact>]
-let ``SqlReference: LEFT OUTER JOIN の OUTER 綴り`` () =
+let ``SqlReference: LEFT OUTER JOINのOUTER綴り`` () =
     withSession "p1-left-outer" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "CREATE TABLE u (id INTEGER PRIMARY KEY, w TEXT)"
@@ -3235,7 +3235,7 @@ let ``SqlReference: BEGIN/START/COMMIT WORK/END`` () =
         Assert.Equal<int64>(2L, asInt count.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: 集約 DISTINCT と IS TRUE/FALSE`` () =
+let ``SqlReference: 集約DISTINCTとIS TRUE/FALSE`` () =
     withSession "p1-distinct-truth" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, b BOOLEAN)"
 
@@ -3268,7 +3268,7 @@ let ``SqlReference: 集約 DISTINCT と IS TRUE/FALSE`` () =
         Assert.Equal<int>(2, notTrue.Rows.Length))
 
 [<Fact>]
-let ``SqlReference: LIKE ESCAPE と CAST`` () =
+let ``SqlReference: LIKE ESCAPEとCAST`` () =
     withSession "p1-like-cast" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'a%b'), (2, 'axb'), (3, 'a_b')"
@@ -3288,8 +3288,8 @@ let ``SqlReference: LIKE ESCAPE と CAST`` () =
         Assert.Equal<string>("42", asText casted.Rows.[0].[1]))
 
 [<Fact>]
-let ``SqlReference: 不正な LIKE のパターンは 0 行でもエラー`` () =
-    // 定数パターンのコンパイルエラーは、行を 1 つも評価しなくても計画時に検出する。
+let ``SqlReference: 不正なLIKEのパターンは0行でもエラー`` () =
+    // 定数パターンのコンパイルエラーは、行を1つも評価しなくても計画時に検出する。
     withSession "like-pattern-empty" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)"
         expectErrorKind ErrorKind.TypeError "末尾 ESCAPE" (execSql db1 "SELECT * FROM t WHERE s LIKE 'a#' ESCAPE '#'")
@@ -3299,13 +3299,13 @@ let ``SqlReference: 不正な LIKE のパターンは 0 行でもエラー`` () 
             "2 文字の ESCAPE"
             (execSql db1 "SELECT * FROM t WHERE s LIKE 'a#b' ESCAPE '##'")
 
-        // 正しいパターンは 0 行で成功する。
+        // 正しいパターンは0行で成功する。
         let _, empty = ok (execSql db1 "SELECT * FROM t WHERE s LIKE 'a#%' ESCAPE '#'")
         Assert.Equal<int>(0, empty.Rows.Length))
 
 [<Fact>]
-let ``SqlReference: COALESCE は非 NULL が見つかった後の引数を評価しない`` () =
-    // SQL 標準の COALESCE は CASE と等価。到達しない引数のエラーで落ちない。
+let ``SqlReference: COALESCEは非NULLが見つかった後の引数を評価しない`` () =
+    // SQL標準のCOALESCEはCASEと等価。到達しない引数のエラーで落ちない。
     withSession "coalesce-lazy" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO t VALUES (1)"
@@ -3319,14 +3319,14 @@ let ``SqlReference: COALESCE は非 NULL が見つかった後の引数を評価
         let _, allNull = ok (execSql db2 "SELECT COALESCE(NULL, NULL) FROM t")
         Assert.Equal<SqlValue>(SqlValue.Null, allNull.Rows.[0].[0])
 
-        // NULL のときは次の引数を評価するので、0 除算はエラーになる。
+        // NULLのときは次の引数を評価するので、0除算はエラーになる。
         expectErrorKind
             ErrorKind.ConstraintViolation
             "COALESCE の到達する引数のエラー"
             (execSql db2 "SELECT COALESCE(NULL, 1 / 0) FROM t"))
 
 [<Fact>]
-let ``SqlReference: LENGTH はサロゲートペアを 1文字として数える`` () =
+let ``SqlReference: LENGTHはサロゲートペアを1文字として数える`` () =
     withSession "p1-length-surrogate" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'a\U0001F600b')"
@@ -3335,15 +3335,15 @@ let ``SqlReference: LENGTH はサロゲートペアを 1文字として数える
         Assert.Equal<int64>(3L, asInt rows.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: LIKE の _ はサロゲートペアを 1文字として扱う`` () =
+let ``SqlReference: LIKEの _ はサロゲートペアを1文字として扱う`` () =
     withSession "p1-like-surrogate" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)"
 
         let db2 =
             exec db1 "INSERT INTO t VALUES (1, 'a\U0001F600b'), (2, 'a\U0001F600\U0001F600b'), (3, 'a%b')"
 
-        // サロゲートペア 1個は `_` 1個に一致し、2個なら一致しない。
-        // 'a%b' も「a + 任意の 1 コードポイント + b」なので 1 に含まれる。
+        // サロゲートペア1個は `_` 1個に一致し、2個なら一致しない。
+        // 'a%b' も「a + 任意の1コードポイント + b」なので1に含まれる。
         let _, one = ok (execSql db2 "SELECT id FROM t WHERE s LIKE 'a_b' ORDER BY id")
         Assert.Equal<int>(2, one.Rows.Length)
         Assert.Equal<int64>(1L, asInt one.Rows.[0].[0])
@@ -3353,7 +3353,7 @@ let ``SqlReference: LIKE の _ はサロゲートペアを 1文字として扱�
         Assert.Equal<int>(1, two.Rows.Length)
         Assert.Equal<int64>(2L, asInt two.Rows.[0].[0])
 
-        // ESCAPE 文字自身も 1 コードポイント（サロゲートペア可）
+        // ESCAPE文字自身も1コードポイント（サロゲートペア可）
         let _, esc =
             ok (execSql db2 "SELECT id FROM t WHERE s LIKE 'a\U0001F600%b' ESCAPE '\U0001F600'")
 
@@ -3361,7 +3361,7 @@ let ``SqlReference: LIKE の _ はサロゲートペアを 1文字として扱�
         Assert.Equal<int64>(3L, asInt esc.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: INSERT DEFAULT VALUES と DEFAULT`` () =
+let ``SqlReference: INSERT DEFAULT VALUESとDEFAULT`` () =
     withSession "p1-default-values" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY DEFAULT 1, v INTEGER DEFAULT 5, s TEXT)"
@@ -3378,7 +3378,7 @@ let ``SqlReference: INSERT DEFAULT VALUES と DEFAULT`` () =
         Assert.Equal<int64>(5L, asInt rows.Rows.[1].[1]))
 
 [<Fact>]
-let ``SqlReference: ORDER BY の式と序数`` () =
+let ``SqlReference: ORDER BYの式と序数`` () =
     withSession "p1-order-expr" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 30), (2, 10), (3, 20)"
@@ -3406,13 +3406,13 @@ let ``SqlReference: ORDER BY の式と序数`` () =
         Assert.Equal<int64>(2L, asInt starSecond.Rows.[0].[0]))
 
 // ---------------------------------------------------------------------------
-// sql-reference.md の記載を検証（§1 / §2 / §3 / §4 / §5 / §7 / §8 / §9 / §10 /
+// sql-reference.mdの記載を検証（§1 / §2 / §3 / §4 / §5 / §7 / §8 / §9 / §10 /
 // §11 / §12 / §13 / §14）
 // ---------------------------------------------------------------------------
 
 [<Fact>]
-let ``SqlReference: FROM を省略した SELECT は定数 1 行を返す`` () =
-    // §7.1: FROM は省略できる。入力は 1 行 0 列で、式だけを評価する。
+let ``SqlReference: FROMを省略したSELECTは定数1行を返す`` () =
+    // §7.1: FROMは省略できる。入力は1行0列で、式だけを評価する。
     withSession "select-no-from" (fun db0 ->
         let _, one = ok (execSql db0 "SELECT 1")
         Assert.Equal<string array>([| "1" |], one.Columns)
@@ -3428,22 +3428,22 @@ let ``SqlReference: FROM を省略した SELECT は定数 1 行を返す`` () =
         | SqlValue.Text s -> Assert.Equal("x", s)
         | v -> failActual "TEXT ではありません" v
 
-        // WHERE は 1 行に対して効く（偽なら 0 行）
+        // WHEREは1行に対して効く（偽なら0行）
         let _, filtered = ok (execSql db0 "SELECT 1 WHERE 1 = 2")
         Assert.Empty filtered.Rows
 
-        // DISTINCT / LIMIT も効く
+        // DISTINCT / LIMITも効く
         let _, distinct = ok (execSql db0 "SELECT DISTINCT 1")
         Assert.Equal<int>(1, distinct.Rows.Length)
 
         let _, limited = ok (execSql db0 "SELECT 1 LIMIT 0")
         Assert.Empty limited.Rows
 
-        // 集約は 1 行 0 列の入力を 1 行にまとめる
+        // 集約は1行0列の入力を1行にまとめる
         let _, counted = ok (execSql db0 "SELECT COUNT(*)")
         Assert.Equal<int64>(1L, asInt counted.Rows.[0].[0])
 
-        // サブクエリでも FROM を省略できる
+        // サブクエリでもFROMを省略できる
         let _, sub = ok (execSql db0 "SELECT EXISTS (SELECT 1), (SELECT 2)")
         Assert.Equal<int>(1, sub.Rows.Length)
 
@@ -3503,7 +3503,7 @@ let ``SqlReference: DECIMAL(3, 1) は値を丸めない`` () =
 
 [<Fact>]
 let ``SqlReference: 未知の型名は受け付けない`` () =
-    // §3: 型の綴りは表のとおり。CHAR と VARCHAR は受け付けない。
+    // §3: 型の綴りは表のとおり。CHARとVARCHARは受け付けない。
     withSession "unknown-type" (fun db0 ->
         expectErrorKind
             ErrorKind.SyntaxError
@@ -3516,7 +3516,7 @@ let ``SqlReference: 未知の型名は受け付けない`` () =
             (execSql db0 "CREATE TABLE u (id INTEGER PRIMARY KEY, v VARCHAR(3))"))
 
 [<Fact>]
-let ``SqlReference: INSERT の値式は列参照を含められない`` () =
+let ``SqlReference: INSERTの値式は列参照を含められない`` () =
     // §4: 値は定数式のみ。列参照は名前解決でエラーになる。
     withSession "insert-column-ref" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, n INTEGER)"
@@ -3525,13 +3525,13 @@ let ``SqlReference: INSERT の値式は列参照を含められない`` () =
 
         expectErrorKind ErrorKind.NameError "VALUES の列参照" (execSql db2 "INSERT INTO t (id, v, n) VALUES (2, v, n)")
 
-        // 失敗した 1 文は残らない
+        // 失敗した1文は残らない
         let _, rows = ok (execSql db2 "SELECT COUNT(*) FROM t")
         Assert.Equal<int64>(1L, asInt rows.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: SELECT 項目の後置演算子`` () =
-    // §5: SELECT 項目は式として解析されるので、裸の識別子・関数の後に演算子を書ける。
+let ``SqlReference: SELECT項目の後置演算子`` () =
+    // §5: SELECT項目は式として解析されるので、裸の識別子・関数の後に演算子を書ける。
     withSession "select-postfix" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, n INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'a', 1)"
@@ -3553,8 +3553,8 @@ let ``SqlReference: 式の列名は丸括弧つきの表示文字列`` () =
         Assert.Equal<string array>([| "(1 + 2)"; "(v || 'x')" |], r.Columns))
 
 [<Fact>]
-let ``SqlReference: ORDER BY は集約式・集約の別名・序数・GROUP BY 式で並べ替えられる`` () =
-    // §7.3: 集約後の ORDER BY は GROUP BY 値と集約値を参照できる。
+let ``SqlReference: ORDER BYは集約式・集約の別名・序数・GROUP BY式で並べ替えられる`` () =
+    // §7.3: 集約後のORDER BYはGROUP BY値と集約値を参照できる。
     withSession "order-by-agg" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 1), (2, 1), (3, 2)"
@@ -3576,7 +3576,7 @@ let ``SqlReference: ORDER BY は集約式・集約の別名・序数・GROUP BY 
 
         Assert.Equal<int64>(1L, asInt ordinal.Rows.[0].[0])
 
-        // GROUP BY 式も ORDER BY（式・序数）で参照できる
+        // GROUP BY式もORDER BY（式・序数）で参照できる
         let _, groupExpr =
             ok (execSql db2 "SELECT g + 10, COUNT(*) FROM t GROUP BY g + 10 ORDER BY g + 10 DESC")
 
@@ -3587,22 +3587,22 @@ let ``SqlReference: ORDER BY は集約式・集約の別名・序数・GROUP BY 
 
         Assert.Equal<int64>(11L, asInt groupExprOrdinal.Rows.[0].[0])
 
-        // 集約外の列は従来どおり NameError
+        // 集約外の列は従来どおりNameError
         expectErrorKind
             ErrorKind.NameError
             "GROUP BY に無い列の ORDER BY"
             (execSql db2 "SELECT g, COUNT(*) FROM t GROUP BY g ORDER BY id"))
 
 [<Fact>]
-let ``SqlReference: ORDER BY の集約は SELECT に無くても並べ替えに効く`` () =
-    // SELECT に無い ORDER BY の集約を未修飾の式で集めると、集約後のスロットに一致せず
-    // NULL へ置換され、並べ替えが無効になっていた（§7.6）。
+let ``SqlReference: ORDER BYの集約はSELECTに無くても並べ替えに効く`` () =
+    // SELECTに無いORDER BYの集約を未修飾の式で集めると、集約後のスロットに一致せず
+    // NULLへ置換され、並べ替えが無効になっていた（§7.6）。
     withSession "order-by-agg-unselected" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (a INTEGER PRIMARY KEY, b INTEGER)"
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (2, 1), (1, 100), (3, 100)")
 
         let _, sum = ok (execSql db2 "SELECT a FROM t GROUP BY a ORDER BY SUM(b) DESC, a")
-        // SUM(b) は 1:100 / 2:1 / 3:100。同点は a で並べる。
+        // SUM(b) は1:100 / 2:1 / 3:100。同点はaで並べる。
         Assert.Equal<int64 array>([| 1L; 3L; 2L |], sum.Rows |> Array.map (fun r -> asInt r.[0]))
 
         let _, count =
@@ -3610,21 +3610,21 @@ let ``SqlReference: ORDER BY の集約は SELECT に無くても並べ替えに�
 
         Assert.Equal<int64 array>([| 1L; 2L; 3L |], count.Rows |> Array.map (fun r -> asInt r.[0]))
 
-        // SELECT に同じ集約がある場合も同じ結果
+        // SELECTに同じ集約がある場合も同じ結果
         let _, withSelect =
             ok (execSql db2 "SELECT a, SUM(b) FROM t GROUP BY a ORDER BY SUM(b) DESC, a")
 
         Assert.Equal<int64 array>([| 1L; 3L; 2L |], withSelect.Rows |> Array.map (fun r -> asInt r.[0])))
 
 [<Fact>]
-let ``SqlReference: ORDER BY の修飾列が無い場合は別の列で並べない`` () =
+let ``SqlReference: ORDER BYの修飾列が無い場合は別の列で並べない`` () =
     withSession "order-by-qualified" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "CREATE TABLE u (x INTEGER PRIMARY KEY)"
         let db3, _ = ok (execSql db2 "INSERT INTO t VALUES (1, 50), (2, 100)")
         let db4, _ = ok (execSql db3 "INSERT INTO u VALUES (1)")
 
-        // u はあるが u.v は無い。裸の v（t.v）で並べない。
+        // uはあるがu.vは無い。裸のv（t.v）で並べない。
         expectErrorKind
             ErrorKind.NameError
             "存在しない修飾列"
@@ -3640,10 +3640,10 @@ let ``SqlReference: ORDER BY の修飾列が無い場合は別の列で並べな
         Assert.Equal<int64 array>([| 100L; 50L |], rows.Rows |> Array.map (fun r -> asInt r.[0])))
 
 [<Fact>]
-let ``SqlReference: WHERE の集約は 0 行でも計画時にエラー`` () =
+let ``SqlReference: WHEREの集約は0行でも計画時にエラー`` () =
     withSession "aggregate-in-where" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
-        // 空のテーブルでも黙って 0 行を返さない。
+        // 空のテーブルでも黙って0行を返さない。
         expectErrorKind ErrorKind.NameError "空表の WHERE 集約" (execSql db1 "SELECT * FROM t WHERE COUNT(*) > 0")
 
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (1)")
@@ -3655,9 +3655,9 @@ let ``SqlReference: WHERE の集約は 0 行でも計画時にエラー`` () =
             (execSql db2 "SELECT * FROM t AS a JOIN t AS b ON COUNT(*) > 0"))
 
 [<Fact>]
-let ``SqlReference: GROUP BY の IN サブクエリは集合ごとに別のキーになる`` () =
-    // 式のキーが「左辺 + 否定」だけだと、内容の違う IN サブクエリが同じグループ列に
-    // まとまり、SELECT の値が取り違えられていた。
+let ``SqlReference: GROUP BYのINサブクエリは集合ごとに別のキーになる`` () =
+    // 式のキーが「左辺 + 否定」だけだと、内容の違うINサブクエリが同じグループ列に
+    // まとまり、SELECTの値が取り違えられていた。
     withSession "group-by-in-set" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (x INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO t VALUES (1), (2), (3)"
@@ -3687,7 +3687,7 @@ let ``SqlReference: GROUP BY の IN サブクエリは集合ごとに別のキ�
 
         Assert.Equal<(bool * bool * int64) array>([| (false, false, 1L); (false, true, 1L); (true, false, 1L) |], got)
 
-        // SELECT と GROUP BY に同じ構文で書いたサブクエリは同じスロットに一致する。
+        // SELECTとGROUP BYに同じ構文で書いたサブクエリは同じスロットに一致する。
         let _, same =
             ok (execSql db6 "SELECT x IN (SELECT v FROM s1) AS in1, COUNT(*) FROM t GROUP BY x IN (SELECT v FROM s1)")
 
@@ -3698,8 +3698,8 @@ let ``SqlReference: GROUP BY の IN サブクエリは集合ごとに別のキ�
 
 [<Fact>]
 let ``SqlReference: 相関サブクエリは結合順を並べ替えても外側行を取り違えない`` () =
-    // LEFT JOIN の後に書いた INNER は前に繰り上げられる（§7.5）。
-    // 評価行は FROM 順ではなく実行順になるため、外側行を FROM 順へ詰め替えないと
+    // LEFT JOINの後に書いたINNERは前に繰り上げられる（§7.5）。
+    // 評価行はFROM順ではなく実行順になるため、外側行をFROM順へ詰め替えないと
     // 外側参照が別の列を読む。
     withSession "correlated-hoist" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, x INTEGER)"
@@ -3711,7 +3711,7 @@ let ``SqlReference: 相関サブクエリは結合順を並べ替えても外側
         let db7, _ = ok (execSql db6 "INSERT INTO c VALUES (1, 10)")
         let db8, _ = ok (execSql db7 "INSERT INTO d VALUES (1, 10)")
 
-        // b.z = 99 なので d.v = 10 の行は一致しない（0 行が正しい）。
+        // b.z = 99なのでd.v = 10の行は一致しない（0行が正しい）。
         let _, exists =
             ok (
                 execSql
@@ -3737,17 +3737,17 @@ let ``SqlReference: 相関サブクエリは結合順を並べ替えても外側
         | other -> failwithf "NULL ではありません: %A" other)
 
 [<Fact>]
-let ``SqlReference: 集約があるのに GROUP BY に無い列を選ぶとエラー`` () =
-    // 上のテストの逆（集約式の ORDER BY 自体は使えるようになった）。
+let ``SqlReference: 集約があるのにGROUP BYに無い列を選ぶとエラー`` () =
+    // 上のテストの逆（集約式のORDER BY自体は使えるようになった）。
     withSession "order-by-agg2" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO t VALUES (1), (2)"
         expectErrorKind ErrorKind.NameError "ORDER BY COUNT(*)" (execSql db2 "SELECT id FROM t ORDER BY COUNT(*)"))
 
 [<Fact>]
-let ``SqlReference: ORDER BY は非有限 REAL と他型の混在を検出する`` () =
-    // 代表値が有限 REAL だと INTEGER vs ±Infinity の比較不能を見逃し、
-    // 比較エラーを 0 として扱って誤った順序を返していた。
+let ``SqlReference: ORDER BYは非有限REALと他型の混在を検出する`` () =
+    // 代表値が有限REALだとINTEGER vs ±Infinityの比較不能を見逃し、
+    // 比較エラーを0として扱って誤った順序を返していた。
     withSession "order-by-mixed-inf" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO t VALUES (1)"
@@ -3766,8 +3766,8 @@ let ``SqlReference: ORDER BY は非有限 REAL と他型の混在を検出する
         Assert.Equal<SqlValue>(SqlValue.Real 1.5, finite.Rows.[2].[0]))
 
 [<Fact>]
-let ``SqlReference: ORDER BY の序数は範囲外だとエラー`` () =
-    // §7.3: 序数は 1 始まり。範囲外は黙って切らずに SyntaxError。
+let ``SqlReference: ORDER BYの序数は範囲外だとエラー`` () =
+    // §7.3: 序数は1始まり。範囲外は黙って切らずにSyntaxError。
     withSession "order-by-ordinal" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'a'), (2, 'b')"
@@ -3779,7 +3779,7 @@ let ``SqlReference: ORDER BY の序数は範囲外だとエラー`` () =
         expectErrorKind ErrorKind.SyntaxError "序数 99" (execSql db2 "SELECT id, v FROM t ORDER BY 99"))
 
 [<Fact>]
-let ``SqlReference: 主キーの重複 INSERT はエラー（upsert しない）`` () =
+let ``SqlReference: 主キーの重複INSERTはエラー（upsertしない）`` () =
     // §8: 主キー重複はエラーになる（複数列の主キーも同じ）。
     withSession "pk-duplicate" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
@@ -3787,13 +3787,13 @@ let ``SqlReference: 主キーの重複 INSERT はエラー（upsert しない）
 
         expectErrorKind ErrorKind.ConstraintViolation "主キーの重複 INSERT" (execSql db2 "INSERT INTO t VALUES (1, 'b')")
 
-        // 覆っていないこと（upsert しない）
+        // 覆っていないこと（upsertしない）
         let _, rows = ok (execSql db2 "SELECT v FROM t WHERE id = 1")
         Assert.Equal<int>(1, rows.Rows.Length)
         Assert.Equal<string>("a", asText rows.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: 同じ INSERT 文内の主キー重複はエラー`` () =
+let ``SqlReference: 同じINSERT文内の主キー重複はエラー`` () =
     // 文の途中で同じ主キーを書いても、後の行で上書きしない。
     withSession "pk-duplicate-same-stmt" (fun db0 ->
         let db1 =
@@ -3812,7 +3812,7 @@ let ``SqlReference: 同じ INSERT 文内の主キー重複はエラー`` () =
         Assert.Empty byIndex.Rows)
 
 [<Fact>]
-let ``SqlReference: INSERT ... SELECT の生成行が主キー重複ならエラー`` () =
+let ``SqlReference: INSERT ... SELECTの生成行が主キー重複ならエラー`` () =
     withSession "pk-duplicate-select" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "CREATE TABLE s (x INTEGER PRIMARY KEY)"
@@ -3827,8 +3827,8 @@ let ``SqlReference: INSERT ... SELECT の生成行が主キー重複ならエラ
         Assert.Equal<int64>(0L, asInt count.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: UPDATE は主キー列を変えられない`` () =
-    // §9: 主キー列を SET するとエラーになり、何も更新されない。
+let ``SqlReference: UPDATEは主キー列を変えられない`` () =
+    // §9: 主キー列をSETするとエラーになり、何も更新されない。
     withSession "pk-update" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'a'), (2, 'b')"
@@ -3839,7 +3839,7 @@ let ``SqlReference: UPDATE は主キー列を変えられない`` () =
         Assert.Equal<int64 array>([| 1L; 2L |], rows.Rows |> Array.map (fun r -> asInt r.[0])))
 
 [<Fact>]
-let ``SqlReference: UPDATE の式は更新前の行に対して評価する`` () =
+let ``SqlReference: UPDATEの式は更新前の行に対して評価する`` () =
     // §9: 式は更新前の行に対して評価される。
     withSession "update-pre-row" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, v TEXT)"
@@ -3851,12 +3851,12 @@ let ``SqlReference: UPDATE の式は更新前の行に対して評価する`` ()
         Assert.Equal<int>(1, upd.RowsAffected)
 
         let _, rows = ok (execSql db3 "SELECT n, v FROM t WHERE id = 1")
-        // v は「更新前」の n = 10 を見る
+        // vは「更新前」のn = 10を見る
         Assert.Equal<int64>(11L, asInt rows.Rows.[0].[0])
         Assert.Equal<string>("10", asText rows.Rows.[0].[1]))
 
 [<Fact>]
-let ``SqlReference: DELETE は WHERE を省略すると全行を消す`` () =
+let ``SqlReference: DELETEはWHEREを省略すると全行を消す`` () =
     // §10
     withSession "delete-all" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
@@ -3868,16 +3868,16 @@ let ``SqlReference: DELETE は WHERE を省略すると全行を消す`` () =
         Assert.Equal<int64>(0L, asInt rows.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: 主キーの無い CREATE TABLE はエラー`` () =
+let ``SqlReference: 主キーの無いCREATE TABLEはエラー`` () =
     // §11.1: 主キーは省略できない。
     withSession "pk-required" (fun db0 ->
         expectErrorKind ErrorKind.ConstraintViolation "主キー無しの CREATE TABLE" (execSql db0 "CREATE TABLE t (a INTEGER)")
         Assert.Empty(ok (db0.TableNames())))
 
 [<Fact>]
-let ``SqlReference: PRIMARY KEY の定義は 1 テーブルに 1 つだけ`` () =
+let ``SqlReference: PRIMARY KEYの定義は1テーブルに1つだけ`` () =
     // §11.1: 列レベルとテーブルレベルの併用、複数列への列レベル、
-    // 複数のテーブルレベルはいずれも ConstraintViolation。
+    // 複数のテーブルレベルはいずれもConstraintViolation。
     withSession "pk-once" (fun db0 ->
         expectErrorKind
             ErrorKind.ConstraintViolation
@@ -3894,17 +3894,17 @@ let ``SqlReference: PRIMARY KEY の定義は 1 テーブルに 1 つだけ`` () 
             "複数のテーブルレベル PRIMARY KEY"
             (execSql db0 "CREATE TABLE k3 (a INTEGER, b TEXT, PRIMARY KEY (a), PRIMARY KEY (b))")
 
-        // 複数列のテーブルレベルは 1 定義なら通る
+        // 複数列のテーブルレベルは1定義なら通る
         let db1 = exec db0 "CREATE TABLE k4 (a INTEGER, b TEXT, PRIMARY KEY (a, b))"
         Assert.Equal<string list>([ "k4" ], ok (db1.TableNames())))
 
 [<Fact>]
-let ``SqlReference: 型を省略した列定義は TEXT になる`` () =
-    // §11.1: 型を書かずに制約だけを書く構文も受け付ける（型は TEXT）。
+let ``SqlReference: 型を省略した列定義はTEXTになる`` () =
+    // §11.1: 型を書かずに制約だけを書く構文も受け付ける（型はTEXT）。
     withSession "column-type-omitted" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, name NOT NULL)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'zz')"
-        // TEXT 列なので数値も文字列表現へ変換される
+        // TEXT列なので数値も文字列表現へ変換される
         let db3 = exec db2 "INSERT INTO t VALUES (2, 123)"
 
         let _, rows = ok (execSql db3 "SELECT name FROM t ORDER BY id")
@@ -3912,9 +3912,9 @@ let ``SqlReference: 型を省略した列定義は TEXT になる`` () =
         Assert.Equal<string>("123", asText rows.Rows.[1].[0]))
 
 [<Fact>]
-let ``SqlReference: CREATE TABLE IF EXISTS は エラー（IF NOT EXISTS を使う）`` () =
-    // §11.1: CREATE は IF NOT EXISTS、DROP は IF EXISTS だけを受理する。
-    // 逆の綴りを黙って受け入れると DROP TABLE IF NOT EXISTS が削除を実行してしまう。
+let ``SqlReference: CREATE TABLE IF EXISTSは エラー（IF NOT EXISTSを使う）`` () =
+    // §11.1: CREATEはIF NOT EXISTS、DROPはIF EXISTSだけを受理する。
+    // 逆の綴りを黙って受け入れるとDROP TABLE IF NOT EXISTSが削除を実行してしまう。
     withSession "create-table-if-exists" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
 
@@ -3930,8 +3930,8 @@ let ``SqlReference: CREATE TABLE IF EXISTS は エラー（IF NOT EXISTS を使�
         Assert.Equal<string list>([ "t" ], ok (db2.TableNames())))
 
 [<Fact>]
-let ``SqlReference: テーブルレベル UNIQUE の列を検証する`` () =
-    // §11.1: 存在しない列・重複列は NameError で拒否する。
+let ``SqlReference: テーブルレベルUNIQUEの列を検証する`` () =
+    // §11.1: 存在しない列・重複列はNameErrorで拒否する。
     withSession "table-unique-columns" (fun db0 ->
         expectErrorKind
             ErrorKind.NameError
@@ -3949,8 +3949,8 @@ let ``SqlReference: テーブルレベル UNIQUE の列を検証する`` () =
         Assert.Equal<string list>([ "v" ], ok (db1.TableNames())))
 
 [<Fact>]
-let ``SqlReference: SQL の BEGIN と ROLLBACK で書き込みを取り消す`` () =
-    // §12 の例どおり。BEGIN / COMMIT / ROLLBACK は暗黙の transaction を制御する。
+let ``SqlReference: SQLのBEGINとROLLBACKで書き込みを取り消す`` () =
+    // §12の例どおり。BEGIN / COMMIT / ROLLBACKは暗黙のtransactionを制御する。
     withSession "sql-txn" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'a')"
@@ -3973,7 +3973,7 @@ let ``SqlReference: サブクエリ（スカラー・IN・EXISTS）`` () =
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20),(3,30)"
 
-        // スカラーサブクエリ（SELECT 項目 / WHERE）
+        // スカラーサブクエリ（SELECT項目 / WHERE）
         let _, rows =
             ok (
                 execSql
@@ -3985,7 +3985,7 @@ let ``SqlReference: サブクエリ（スカラー・IN・EXISTS）`` () =
         Assert.Equal<int64>(3L, asInt rows.Rows.[0].[0])
         Assert.Equal<int64>(30L, asInt rows.Rows.[0].[1])
 
-        // 0 行のスカラーサブクエリは NULL
+        // 0行のスカラーサブクエリはNULL
         let _, none =
             ok (execSql db2 "SELECT id, (SELECT v FROM t WHERE id = 99) AS x FROM t WHERE id = 1")
 
@@ -4008,7 +4008,7 @@ let ``SqlReference: サブクエリ（スカラー・IN・EXISTS）`` () =
 
         Assert.Equal<int>(3, emptyNotIn.Rows.Length)
 
-        // NULL を含む IN / NOT IN は UNKNOWN（どちらも 0 行）
+        // NULLを含むIN / NOT INはUNKNOWN（どちらも0行）
         let _, nullIn = ok (execSql db2 "SELECT id FROM t WHERE id IN (SELECT NULL FROM t)")
         Assert.Equal<int>(0, nullIn.Rows.Length)
 
@@ -4049,11 +4049,11 @@ let ``SqlReference: サブクエリ（スカラー・IN・EXISTS）`` () =
         Assert.Equal<int>(2, nested.Rows.Length)
         Assert.Equal<int64>(2L, asInt nested.Rows.[0].[0])
 
-        // LIMIT / OFFSET の非相関サブクエリは定数へ解決される
+        // LIMIT / OFFSETの非相関サブクエリは定数へ解決される
         let _, limited = ok (execSql db2 "SELECT id FROM t ORDER BY id LIMIT (SELECT 2)")
         Assert.Equal<int>(2, limited.Rows.Length)
 
-        // HAVING / JOIN の ON でも使える
+        // HAVING / JOINのONでも使える
         let _, having =
             ok (execSql db2 "SELECT id FROM t GROUP BY id HAVING id > (SELECT MIN(id) FROM t) ORDER BY id")
 
@@ -4069,7 +4069,7 @@ let ``SqlReference: サブクエリ（スカラー・IN・EXISTS）`` () =
 
         Assert.Equal<int>(3, joined.Rows.Length)
 
-        // DML 内のサブクエリ
+        // DML内のサブクエリ
         let db3 = exec db2 "UPDATE t SET v = v + (SELECT MIN(v) FROM t) WHERE id = 1"
         let _, updated = ok (execSql db3 "SELECT v FROM t WHERE id = 1")
         Assert.Equal<int64>(20L, asInt updated.Rows.[0].[0])
@@ -4126,13 +4126,13 @@ let ``SqlReference: 相関サブクエリ`` () =
 
         Assert.Equal<int64 array>([| 1L |], inRows.Rows |> Array.map (fun r -> asInt r.[0]))
 
-        // 相関 IN でも NULL は UNKNOWN（どちらも 0 行）
+        // 相関INでもNULLはUNKNOWN（どちらも0行）
         let _, nullIn =
             ok (execSql db4 "SELECT e.id FROM emp AS e WHERE e.id IN (SELECT NULL WHERE e.id = e.id)")
 
         Assert.Equal<int>(0, nullIn.Rows.Length)
 
-        // 集約クエリの WHERE では相関を使える（集約後ではないため）
+        // 集約クエリのWHEREでは相関を使える（集約後ではないため）
         let _, grouped =
             ok (
                 execSql
@@ -4164,7 +4164,7 @@ let ``SqlReference: 相関サブクエリ`` () =
 
         Assert.Equal<int64 array>([| 2L; 3L |], unqualified.Rows |> Array.map (fun r -> asInt r.[0]))
 
-        // 押し下げ禁止: 相関参照が JOIN の 2 番目のテーブルを指す
+        // 押し下げ禁止: 相関参照がJOINの2番目のテーブルを指す
         let _, joined =
             ok (
                 execSql
@@ -4184,7 +4184,7 @@ let ``SqlReference: 相関サブクエリ`` () =
 
         Assert.Equal<string array>([| "b" |], nested.Rows |> Array.map (fun r -> asText r.[0]))
 
-        // 入れ子（内側が 2段上の外側を直接参照）
+        // 入れ子（内側が2段上の外側を直接参照）
         let _, grandparent =
             ok (
                 execSql
@@ -4194,13 +4194,13 @@ let ``SqlReference: 相関サブクエリ`` () =
 
         Assert.Equal<string array>([| "b" |], grandparent.Rows |> Array.map (fun r -> asText r.[0]))
 
-        // ORDER BY でも使える
+        // ORDER BYでも使える
         let _, ordered =
             ok (execSql db4 "SELECT e.id FROM emp AS e ORDER BY (SELECT x.salary FROM emp AS x WHERE x.id = e.id)")
 
         Assert.Equal<int64 array>([| 1L; 2L; 3L |], ordered.Rows |> Array.map (fun r -> asInt r.[0]))
 
-        // UPDATE の外側の行を参照する
+        // UPDATEの外側の行を参照する
         let db5 =
             exec db4 "UPDATE emp SET salary = salary + (SELECT COUNT(*) FROM emp AS x WHERE x.dept = emp.dept)"
 
@@ -4209,7 +4209,7 @@ let ``SqlReference: 相関サブクエリ`` () =
         Assert.Equal<int64>(22L, asInt updated.Rows.[1].[1])
         Assert.Equal<int64>(31L, asInt updated.Rows.[2].[1])
 
-        // DELETE の外側の行を参照する
+        // DELETEの外側の行を参照する
         let db6 =
             exec db5 "DELETE FROM emp WHERE salary < (SELECT AVG(x.salary) FROM emp AS x WHERE x.dept = emp.dept)"
 
@@ -4217,7 +4217,7 @@ let ``SqlReference: 相関サブクエリ`` () =
         Assert.Equal<int64 array>([| 2L; 3L |], remaining.Rows |> Array.map (fun r -> asInt r.[0])))
 
 [<Fact>]
-let ``SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ`` () =
+let ``SqlReference: EXISTSの等値相関はNULLとNOT EXISTSを保つ`` () =
     withSession "exists-decorrelation" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1,1,10),(2,2,NULL),(3,NULL,30),(4,4,3)"
@@ -4228,19 +4228,19 @@ let ``SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ`` ()
 
         let ids = idsOf db2
 
-        // 内側に NULL があり、外側に一致する値が無い → EXISTS は FALSE
+        // 内側にNULLがあり、外側に一致する値が無い → EXISTSはFALSE
         Assert.Equal<int64 array>(
             [||],
             ids "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.v)"
         )
 
-        // NOT EXISTS は TRUE（IN の UNKNOWN を COALESCE で FALSE にしている）
+        // NOT EXISTSはTRUE（INのUNKNOWNをCOALESCEでFALSEにしている）
         Assert.Equal<int64 array>(
             [| 1L; 2L; 3L; 4L |],
             ids "SELECT id FROM t AS o WHERE NOT EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.v)"
         )
 
-        // 外側が NULL でも NOT EXISTS は TRUE
+        // 外側がNULLでもNOT EXISTSはTRUE
         Assert.Equal<int64 array>(
             [| 3L |],
             ids "SELECT id FROM t AS o WHERE o.k IS NULL AND NOT EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k)"
@@ -4258,7 +4258,7 @@ let ``SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ`` ()
             ids "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.v - 1)"
         )
 
-        // SELECT 句でも EXISTS は BOOLEAN（NULL ではない）
+        // SELECT句でもEXISTSはBOOLEAN（NULLではない）
         let _, sel =
             ok (execSql db2 "SELECT id, EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k) FROM t AS o ORDER BY id")
 
@@ -4278,7 +4278,7 @@ let ``SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ`` ()
             ids "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k AND x.v = o.v)"
         )
 
-        // 投影に集約がある EXISTS は常に1行返るので、キー集合へ置き換えない
+        // 投影に集約があるEXISTSは常に1行返るので、キー集合へ置き換えない
         Assert.Equal<int64 array>(
             [| 1L; 2L; 3L; 4L |],
             ids "SELECT id FROM t AS o WHERE EXISTS (SELECT COUNT(*) FROM t AS x WHERE x.k = o.k AND 1 = 0)"
@@ -4289,13 +4289,13 @@ let ``SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ`` ()
             ids "SELECT id FROM t AS o WHERE NOT EXISTS (SELECT COUNT(*) FROM t AS x WHERE x.k = o.k AND 1 = 0)"
         )
 
-        // 投影の未知の列は、EXISTS が投影を評価しなくてもエラーにする
+        // 投影の未知の列は、EXISTSが投影を評価しなくてもエラーにする
         expectErrorKind
             ErrorKind.NameError
             "EXISTS の未知の投影列"
             (execSql db2 "SELECT id FROM t AS o WHERE EXISTS (SELECT nope FROM t AS x WHERE x.k = o.k)")
 
-        // 数値型が違っても SQL の等値で一致する
+        // 数値型が違ってもSQLの等値で一致する
         let db3 = exec db2 "CREATE TABLE d (id INTEGER PRIMARY KEY, x DECIMAL)"
         let db4 = exec db3 "CREATE TABLE i (id INTEGER PRIMARY KEY, y INTEGER)"
         let db5 = exec db4 "INSERT INTO d VALUES (1, 1.0)"
@@ -4306,7 +4306,7 @@ let ``SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ`` ()
             idsOf db6 "SELECT id FROM d WHERE EXISTS (SELECT 1 FROM i WHERE i.y = d.x)"
         )
 
-        // 内側の LEFT JOIN と NULL も保つ
+        // 内側のLEFT JOINとNULLも保つ
         let db7 = exec db6 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
         let db8 = exec db7 "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
         let db9 = exec db8 "INSERT INTO a VALUES (1,1),(2,2)"
@@ -4322,7 +4322,7 @@ let ``SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ`` ()
         Assert.Equal<int64 array>([| 1L |], leftRows.Rows |> Array.map (fun r -> asInt r.[0])))
 
 [<Fact>]
-let ``SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる`` () =
+let ``SqlReference: 相関EXISTS / NOT EXISTSはセミ・アンチ結合へ書き換えられる`` () =
     withSession "exists-semi-anti" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1,1,10),(2,2,NULL),(3,NULL,30),(4,4,3)"
@@ -4338,7 +4338,7 @@ let ``SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書
         let hasNode (prefix: string) (lines: string array) =
             lines |> Array.exists (fun l -> l.Trim().StartsWith prefix)
 
-        // 複数等値の EXISTS はハッシュのセミ結合になる
+        // 複数等値のEXISTSはハッシュのセミ結合になる
         let multiExists =
             "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k AND x.v = o.v)"
 
@@ -4346,7 +4346,7 @@ let ``SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書
         Assert.True(hasNode "SemiJoin" existsPlan, sprintf "SemiJoin が計画に出ません: %A" existsPlan)
         Assert.Equal<int64 array>([| 1L; 4L |], ids multiExists)
 
-        // NOT EXISTS はアンチ結合になる
+        // NOT EXISTSはアンチ結合になる
         let multiNotExists =
             "SELECT id FROM t AS o WHERE NOT EXISTS (SELECT 1 FROM t AS x WHERE x.k = o.k AND x.v = o.v)"
 
@@ -4362,13 +4362,13 @@ let ``SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書
         Assert.True(hasNode "SemiJoin(NestedLoop" rangePlan, sprintf "NestedLoop の SemiJoin が計画に出ません: %A" rangePlan)
         Assert.Equal<int64 array>([| 1L; 2L |], ids rangeExists)
 
-        // 相関 IN は従来の集合経路のまま
+        // 相関INは従来の集合経路のまま
         Assert.Equal<int64 array>(
             [| 1L; 4L |],
             ids "SELECT id FROM t AS o WHERE o.k IN (SELECT x.k FROM t AS x WHERE x.v = o.v)"
         )
 
-        // 内側の LEFT JOIN と複数等値（セミ結合）でも NULL 拡張の意味が変わらない
+        // 内側のLEFT JOINと複数等値（セミ結合）でもNULL拡張の意味が変わらない
         let db3 = exec db2 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
         let db4 = exec db3 "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
         let db5 = exec db4 "INSERT INTO a VALUES (1,1),(2,2),(3,3)"
@@ -4384,7 +4384,7 @@ let ``SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書
         Assert.Equal<int64 array>([| 1L |], leftRows.Rows |> Array.map (fun r -> asInt r.[0])))
 
 [<Fact>]
-let ``SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き換えられる`` () =
+let ``SqlReference: スカラー相関集約はLeftJoin + Aggregateへ書き換えられる`` () =
     withSession "scalar-agg-decorrelation" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, dept TEXT, salary INTEGER)"
@@ -4408,7 +4408,7 @@ let ``SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き�
         Assert.True(plan |> Array.exists (fun l -> l.Trim() = "Derived"), sprintf "plan: %A" plan)
         Assert.True(plan |> Array.exists (fun l -> l.Contains "Aggregate"), sprintf "plan: %A" plan)
 
-        // 2 つ目のスカラーは別名（__corr1_*）になる。
+        // 2つ目のスカラーは別名（__corr1_*）になる。
         let multiPlan =
             planOf
                 "SELECT d.name, (SELECT MAX(e.salary) FROM emp AS e WHERE e.dept = d.name) AS mx, (SELECT COUNT(*) FROM emp AS e WHERE e.dept = d.name) AS c FROM dept AS d"
@@ -4423,7 +4423,7 @@ let ``SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き�
         | SqlValue.Null -> ()
         | other -> failwithf "一致なしのスカラーは NULL であるべきです: %A" other
 
-        // COUNT は一致なしで 0（NULL ではない）
+        // COUNTは一致なしで0（NULLではない）
         let _, counts =
             ok (
                 execSql
@@ -4445,7 +4445,7 @@ let ``SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き�
         Assert.Equal<int64>(2L, asInt multi.Rows.[0].[2])
         Assert.Equal<int64>(0L, asInt multi.Rows.[2].[2])
 
-        // WHERE の中のスカラー集約も同じ
+        // WHEREの中のスカラー集約も同じ
         let _, whereRows =
             ok (
                 execSql
@@ -4455,7 +4455,7 @@ let ``SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き�
 
         Assert.Equal<int64 array>([| 2L |], whereRows.Rows |> Array.map (fun r -> asInt r.[0]))
 
-        // 内側に HAVING がある形は従来の Apply にフォールバックし、結果は同じ
+        // 内側にHAVINGがある形は従来のApplyにフォールバックし、結果は同じ
         let _, havingRows =
             ok (
                 execSql
@@ -4466,7 +4466,7 @@ let ``SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き�
         Assert.Equal<int64>(3L, asInt havingRows.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: 相関 NOT IN は NULL-aware アンチ結合へ書き換えられる`` () =
+let ``SqlReference: 相関NOT INはNULL-awareアンチ結合へ書き換えられる`` () =
     withSession "correlated-not-in" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, dept TEXT)"
         let db2 = exec db1 "INSERT INTO emp VALUES (1,'a'),(2,'a'),(3,'b'),(4,NULL),(5,'z')"
@@ -4479,23 +4479,23 @@ let ``SqlReference: 相関 NOT IN は NULL-aware アンチ結合へ書き換え�
             let _, rows = ok (execSql db2 (sql + " ORDER BY id"))
             rows.Rows |> Array.map (fun r -> asInt r.[0])
 
-        // 相関 NOT IN はアンチ結合になり、NULL の三値論理を保つ。
+        // 相関NOT INはアンチ結合になり、NULLの三値論理を保つ。
         let notInSql =
             "SELECT id FROM emp AS e WHERE e.dept NOT IN (SELECT x.dept FROM emp AS x WHERE x.id < e.id)"
 
         let plan = planOf notInSql
         Assert.True(plan |> Array.exists (fun l -> l.Trim().StartsWith "AntiJoin"), sprintf "plan: %A" plan)
-        // e=1 は空集合で TRUE、e=2 は一致で FALSE、e=3 は NULL を含まない不一致で TRUE、
-        // e=4（左が NULL）と e=5（内側に NULL を含む）は UNKNOWN で落ちる。
+        // e=1は空集合でTRUE、e=2は一致でFALSE、e=3はNULLを含まない不一致でTRUE、
+        // e=4（左がNULL）とe=5（内側にNULLを含む）はUNKNOWNで落ちる。
         Assert.Equal<int64 array>([| 1L; 3L |], ids notInSql)
 
-        // 内側が空になる外側行は、左が NULL でも TRUE（`NULL NOT IN (空集合)`）。
+        // 内側が空になる外側行は、左がNULLでもTRUE（`NULL NOT IN (空集合)`）。
         Assert.Equal<int64 array>(
             [| 5L |],
             ids "SELECT id FROM emp AS e WHERE e.dept NOT IN (SELECT x.dept FROM emp AS x WHERE x.id > e.id)"
         )
 
-        // 内側から NULL を除けば、左が NULL の行だけが落ちる。
+        // 内側からNULLを除けば、左がNULLの行だけが落ちる。
         Assert.Equal<int64 array>(
             [| 3L; 5L |],
             ids
@@ -4516,7 +4516,7 @@ let ``SqlReference: 相関 NOT IN は NULL-aware アンチ結合へ書き換え�
         ))
 
 [<Fact>]
-let ``SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク結合になる`` () =
+let ``SqlReference: SELECT句とOR配下の相関サブクエリはマーク結合になる`` () =
     withSession "mark-join" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, dept TEXT, salary INTEGER)"
@@ -4535,7 +4535,7 @@ let ``SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク�
             | SqlValue.Null -> "NULL"
             | other -> failwithf "BOOLEAN ではありません: %A" other
 
-        // SELECT 句の IN は MarkJoin になる。
+        // SELECT句のINはMarkJoinになる。
         let inSql =
             "SELECT id, e.dept IN (SELECT x.dept FROM emp AS x WHERE x.id <> e.id) AS m FROM emp AS e ORDER BY id"
 
@@ -4549,7 +4549,7 @@ let ``SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク�
             rows.Rows |> Array.map (fun r -> textOf r.[1]) |> Array.toList
         )
 
-        // NOT (x IN (...)) はマーカーの否定（NULL は NULL のまま）。
+        // NOT (x IN (...)) はマーカーの否定（NULLはNULLのまま）。
         let _, negated =
             ok (
                 execSql
@@ -4562,7 +4562,7 @@ let ``SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク�
             negated.Rows |> Array.map (fun r -> textOf r.[1]) |> Array.toList
         )
 
-        // 非等値の EXISTS は 2 値マーカー（NULL にはならない）。
+        // 非等値のEXISTSは2値マーカー（NULLにはならない）。
         let existsSql =
             "SELECT id, EXISTS (SELECT 1 FROM emp AS x WHERE x.salary > e.salary) AS m FROM emp AS e ORDER BY id"
 
@@ -4580,7 +4580,7 @@ let ``SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク�
             existsRows.Rows |> Array.map (fun r -> textOf r.[1]) |> Array.toList
         )
 
-        // WHERE の OR 配下でもマーク結合になり、行は落ちない。
+        // WHEREのOR配下でもマーク結合になり、行は落ちない。
         let _, orRows =
             ok (
                 execSql
@@ -4590,7 +4590,7 @@ let ``SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク�
 
         Assert.Equal<int64 array>([| 5L |], orRows.Rows |> Array.map (fun r -> asInt r.[0]))
 
-        // CASE の中でも使える。
+        // CASEの中でも使える。
         let _, caseRows =
             ok (
                 execSql
@@ -4604,36 +4604,36 @@ let ``SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク�
         ))
 
 [<Fact>]
-let ``SqlReference: decorrelation の有無で相関サブクエリの結果が一致する`` () =
+let ``SqlReference: decorrelationの有無で相関サブクエリの結果が一致する`` () =
     let queries =
         [
-            // EXISTS / NOT EXISTS（内側が空・全 NULL・複合キー）
+            // EXISTS / NOT EXISTS（内側が空・全NULL・複合キー）
             "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM e AS x WHERE x.k = o.k) ORDER BY id"
             "SELECT id FROM t AS o WHERE NOT EXISTS (SELECT 1 FROM n AS x WHERE x.k = o.k) ORDER BY id"
             "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM c AS x WHERE x.k1 = o.k1 AND x.k2 = o.k2) ORDER BY id"
             "SELECT id FROM t AS o WHERE NOT EXISTS (SELECT 1 FROM c AS x WHERE x.k1 = o.k1) ORDER BY id"
-            // 型違い（INTEGER と DECIMAL）の等値
+            // 型違い（INTEGERとDECIMAL）の等値
             "SELECT id FROM t AS o WHERE EXISTS (SELECT 1 FROM d AS x WHERE x.v = o.v) ORDER BY id"
-            // スカラー集約（空グループの NULL / COUNT の 0）
+            // スカラー集約（空グループのNULL / COUNTの0）
             "SELECT id, (SELECT MAX(x.v) FROM c AS x WHERE x.k1 = o.k1) AS mx FROM t AS o ORDER BY id"
             "SELECT id, (SELECT COUNT(*) FROM c AS x WHERE x.k1 = o.k1) AS c FROM t AS o ORDER BY id"
             "SELECT id, (SELECT SUM(x.v) FROM c AS x WHERE x.k1 = o.k1) AS s FROM t AS o ORDER BY id"
-            // 正の IN と NOT IN
+            // 正のINとNOT IN
             "SELECT id FROM t AS o WHERE o.k IN (SELECT x.k FROM c AS x WHERE x.k1 = o.k1) ORDER BY id"
             "SELECT id FROM t AS o WHERE o.k NOT IN (SELECT x.k FROM c AS x WHERE x.k1 = o.k1) ORDER BY id"
             "SELECT id FROM t AS o WHERE o.k NOT IN (SELECT x.k FROM c AS x WHERE x.k1 = o.k1 AND x.k IS NOT NULL) ORDER BY id"
-            // WHERE / ORDER BY の中のスカラー
+            // WHERE / ORDER BYの中のスカラー
             "SELECT id FROM t AS o WHERE (SELECT MAX(x.v) FROM c AS x WHERE x.k1 = o.k1) > 15 ORDER BY id"
             "SELECT id FROM t AS o ORDER BY (SELECT COUNT(*) FROM c AS x WHERE x.k1 = o.k1), id"
-            // SELECT 句・OR 配下のマーク結合（IN と EXISTS）
+            // SELECT句・OR配下のマーク結合（INとEXISTS）
             "SELECT id, o.k IN (SELECT x.k FROM c AS x WHERE x.k1 = o.k1) AS m FROM t AS o ORDER BY id"
             "SELECT id, NOT (o.k IN (SELECT x.k FROM c AS x WHERE x.k1 = o.k1)) AS m FROM t AS o ORDER BY id"
             "SELECT id, EXISTS (SELECT 1 FROM c AS x WHERE x.v > o.v) AS m FROM t AS o ORDER BY id"
             "SELECT id FROM t AS o WHERE o.id = 1 OR EXISTS (SELECT 1 FROM c AS x WHERE x.k1 = o.k1) ORDER BY id"
-            // 非等値相関のマーク結合（IN のキーでハッシュを引く経路）
+            // 非等値相関のマーク結合（INのキーでハッシュを引く経路）
             "SELECT id, o.k IN (SELECT x.k FROM c AS x WHERE x.k1 <> o.k1) AS m FROM t AS o ORDER BY id"
             "SELECT id, EXISTS (SELECT 1 FROM c AS x WHERE x.v <> o.v) AS m FROM t AS o ORDER BY id"
-            // 型違い（INTEGER と DECIMAL）の IN マーカー
+            // 型違い（INTEGERとDECIMAL）のINマーカー
             "SELECT id, o.v IN (SELECT x.v FROM d AS x WHERE x.id > o.id) AS m FROM t AS o ORDER BY id"
         ]
 
@@ -4690,7 +4690,7 @@ let ``SqlReference: decorrelation の有無で相関サブクエリの結果が�
                 |]
 
             // どちらのセッションも同じデータを見ていることを確かめる
-            // （両方 0 行で一致しても意味がない）。
+            // （両方0行で一致しても意味がない）。
             Assert.Equal<string array>([| "cols=COUNT(*)"; "rows=1"; "5" |], textOf onSession "SELECT COUNT(*) FROM t")
 
             Assert.Equal<string array>(
@@ -4725,7 +4725,7 @@ let ``SqlReference: decorrelation の有無で相関サブクエリの結果が�
             owner |> ignore)
 
 [<Fact>]
-let ``SqlReference: 正の相関 IN はセミ結合へ、NOT IN は NULL-aware アンチ結合へ書き換えられる`` () =
+let ``SqlReference: 正の相関INはセミ結合へ、NOT INはNULL-awareアンチ結合へ書き換えられる`` () =
     withSession "in-semi-join" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, dept TEXT, salary INTEGER)"
@@ -4745,7 +4745,7 @@ let ``SqlReference: 正の相関 IN はセミ結合へ、NOT IN は NULL-aware �
         let _, rows = ok (execSql db2 (inSql + " ORDER BY id"))
         Assert.Equal<int64 array>([| 1L |], rows.Rows |> Array.map (fun r -> asInt r.[0]))
 
-        // NOT IN は SemiJoin ではなく NULL-aware な AntiJoin になる
+        // NOT INはSemiJoinではなくNULL-awareなAntiJoinになる
         let notInSql =
             "SELECT COUNT(*) FROM emp AS e WHERE e.dept NOT IN (SELECT x.dept FROM emp AS x WHERE x.salary > e.salary)"
 
@@ -4756,7 +4756,7 @@ let ``SqlReference: 正の相関 IN はセミ結合へ、NOT IN は NULL-aware �
         let _, cnt = ok (execSql db2 notInSql)
         Assert.Equal<int64>(2L, asInt cnt.Rows.[0].[0])
 
-        // 内側に NULL を含む NOT IN は UNKNOWN になり 0 行（三値論理を保つ）
+        // 内側にNULLを含むNOT INはUNKNOWNになり0行（三値論理を保つ）
         let db3 = exec db2 "INSERT INTO emp VALUES (4, NULL, 40)"
 
         let _, nullCnt =
@@ -4793,7 +4793,7 @@ let ``SqlReference: 退避した右を持つセミ・アンチ結合も同じ結
         ))
 
 [<Fact>]
-let ``SqlReference: 型が違う IN マーカーもキーで引く`` () =
+let ``SqlReference: 型が違うINマーカーもキーで引く`` () =
     withSession "mark-join-mixed-types" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE o (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "CREATE TABLE d (id INTEGER PRIMARY KEY, k INTEGER, v DECIMAL)"
@@ -4822,13 +4822,13 @@ let ``SqlReference: 型が違う IN マーカーもキーで引く`` () =
         let inSql =
             "SELECT o.id, o.v IN (SELECT d.v FROM d WHERE d.k > o.id) AS m FROM o ORDER BY o.id"
 
-        // INTEGER と DECIMAL が混ざっても、正規化キー（`keyNormalize`）でハッシュを引く。
+        // INTEGERとDECIMALが混ざっても、正規化キー（`keyNormalize`）でハッシュを引く。
         let plan = planOf inSql
         Assert.True(plan |> Array.exists (fun l -> l.Contains "HashJoin(in)"), sprintf "plan: %A" plan)
         Assert.Equal<string array>([| "NULL"; "TRUE"; "FALSE"; "NULL"; "FALSE" |], markers inSql))
 
 [<Fact>]
-let ``SqlReference: EXPLAIN は派生テーブルと集合演算の行数を内側の統計で見積る`` () =
+let ``SqlReference: EXPLAINは派生テーブルと集合演算の行数を内側の統計で見積る`` () =
     withSession "derived-estimate" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
@@ -4852,7 +4852,7 @@ let ``SqlReference: EXPLAIN は派生テーブルと集合演算の行数を内�
         Assert.True(unionPlan |> Array.exists (fun l -> l.Contains "UnionAll rows=2"), sprintf "plan: %A" unionPlan))
 
 [<Fact>]
-let ``SqlReference: DML は候補を集めてから適用するので文内の更新は見えない`` () =
+let ``SqlReference: DMLは候補を集めてから適用するので文内の更新は見えない`` () =
     // `UPDATE` / `DELETE` は候補行を文の開始時点の状態で評価してから書き込む。
     // 自己参照のサブクエリも先行行の更新を見ない（候補絞り込みの前提）。
     withSession "dml-self-reference" (fun db0 ->
@@ -4869,8 +4869,8 @@ let ``SqlReference: DML は候補を集めてから適用するので文内の�
         Assert.Equal<int64>(1L, r.RowsAffected)
 
         let _, rows = ok (execSql db2 "SELECT id, k, v FROM t ORDER BY id")
-        // id=1 は id=2 の k=6 に一致して更新される。
-        // id=2 の WHERE は文の開始時点で評価され、id=1 の更新後に見ることはない。
+        // id=1はid=2のk=6に一致して更新される。
+        // id=2のWHEREは文の開始時点で評価され、id=1の更新後に見ることはない。
         Assert.Equal<string array>(
             [| "1,6,9"; "2,6,0" |],
             rows.Rows
@@ -4878,8 +4878,8 @@ let ``SqlReference: DML は候補を集めてから適用するので文内の�
         ))
 
 [<Fact>]
-let ``SqlReference: DML の相関サブクエリは decorrelation の有無で結果が変わらない`` () =
-    // 候補走査をセミ/アンチ結合で絞っても、WHERE は行ごとに再評価される（INV-48）。
+let ``SqlReference: DMLの相関サブクエリはdecorrelationの有無で結果が変わらない`` () =
+    // 候補走査をセミ/アンチ結合で絞っても、WHEREは行ごとに再評価される（INV-48）。
     // 自己参照は文内の先行行の更新が見えるので絞らない。
     let statements =
         [
@@ -4946,7 +4946,7 @@ let ``SqlReference: DML の相関サブクエリは decorrelation の有無で�
         ok (sessionOff.Close()) |> ignore
 
 [<Fact>]
-let ``SqlReference: 型が違う相関 IN はセミ結合でハッシュになる`` () =
+let ``SqlReference: 型が違う相関INはセミ結合でハッシュになる`` () =
     withSession "semi-mixed-types" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE o (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "CREATE TABLE d (id INTEGER PRIMARY KEY, k INTEGER, v DECIMAL)"
@@ -4962,7 +4962,7 @@ let ``SqlReference: 型が違う相関 IN はセミ結合でハッシュにな�
 
         let _, plan = ok (execSql db4 ("EXPLAIN " + sql))
         let planText = plan.Rows |> Array.map (fun row -> asText row.[0])
-        // 相関は非等値で、キーの型は INTEGER と DECIMAL。
+        // 相関は非等値で、キーの型はINTEGERとDECIMAL。
         // 同型でなくても正規化キーでハッシュ結合にする。
         Assert.True(planText |> Array.exists (fun l -> l.Contains "SemiJoin(HashJoin"), sprintf "plan: %A" planText)
 
@@ -4988,7 +4988,7 @@ let ``SqlReference: 統計がある相関セミ結合は索引で引く`` () =
             let _, r = ok (execSql s sql)
             r.Rows |> Array.map (fun row -> asInt row.[0])
 
-        // 索引が無ければ右を build するハッシュ結合。
+        // 索引が無ければ右をbuildするハッシュ結合。
         Assert.True(
             planOf db4 |> Array.exists (fun l -> l.Contains "SemiJoin(HashJoin"),
             sprintf "plan: %A" (planOf db4)
@@ -4999,7 +4999,7 @@ let ``SqlReference: 統計がある相関セミ結合は索引で引く`` () =
         let db5 = exec db4 "CREATE INDEX ix_d_k ON d (k)"
         let db6 = exec db5 "ANALYZE"
 
-        // 索引と統計があれば、相関キーで 1行ずつ引く（右を build しない）。
+        // 索引と統計があれば、相関キーで1行ずつ引く（右をbuildしない）。
         Assert.True(
             planOf db6
             |> Array.exists (fun l -> l.Contains "SemiJoin(IndexNestedLoop(ix_d_k)"),
@@ -5049,7 +5049,7 @@ let ``SqlReference: 退避した右を持つマーク結合も同じ結果を返
         ))
 
 [<Fact>]
-let ``SqlReference: 非等値相関の IN マーカーはキーで引く`` () =
+let ``SqlReference: 非等値相関のINマーカーはキーで引く`` () =
     withSession "mark-join-keyed" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE o (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "CREATE TABLE i (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
@@ -5074,28 +5074,28 @@ let ``SqlReference: 非等値相関の IN マーカーはキーで引く`` () =
         let inSql =
             "SELECT o.id, o.v IN (SELECT i.v FROM i WHERE i.k > o.id) AS m FROM o ORDER BY o.id"
 
-        // 相関（i.k > o.id）は非等値だが、IN のキー（o.v = i.v）が同型なのでハッシュで引く。
+        // 相関（i.k > o.id）は非等値だが、INのキー（o.v = i.v）が同型なのでハッシュで引く。
         let plan = planOf inSql
         Assert.True(plan |> Array.exists (fun l -> l.Contains "HashJoin(in)"), sprintf "plan: %A" plan)
-        // 内側に NULL がある不一致は NULL、左辺が NULL で集合が空でなければ NULL。
+        // 内側にNULLがある不一致はNULL、左辺がNULLで集合が空でなければNULL。
         Assert.Equal<string array>([| "NULL"; "TRUE"; "FALSE"; "NULL"; "FALSE" |], markers inSql)
 
-        // 内側が空なら左辺が NULL でも FALSE。
+        // 内側が空なら左辺がNULLでもFALSE。
         Assert.Equal<string array>(
             [| "FALSE"; "FALSE"; "FALSE"; "FALSE"; "FALSE" |],
             markers "SELECT o.id, o.v IN (SELECT i.v FROM i WHERE i.k > o.id + 100) AS m FROM o ORDER BY o.id"
         )
 
-        // 否定はマーカーの否定（NULL は NULL のまま）。
+        // 否定はマーカーの否定（NULLはNULLのまま）。
         Assert.Equal<string array>(
             [| "NULL"; "FALSE"; "TRUE"; "NULL"; "TRUE" |],
             markers "SELECT o.id, NOT (o.v IN (SELECT i.v FROM i WHERE i.k > o.id)) AS m FROM o ORDER BY o.id"
         ))
 
 [<Fact>]
-let ``SqlReference: UNION ALL の枝を持つ相関サブクエリは枝ごとに外側参照を判定する`` () =
-    // 枝 2 に外側と同じ名前の別名（o）があると、全枝の入力を連結したスキーマでは
-    // 枝 1 の o.id を「内側」と誤判定し、実行時に NameError になっていた。
+let ``SqlReference: UNION ALLの枝を持つ相関サブクエリは枝ごとに外側参照を判定する`` () =
+    // 枝2に外側と同じ名前の別名（o）があると、全枝の入力を連結したスキーマでは
+    // 枝1のo.idを「内側」と誤判定し、実行時にNameErrorになっていた。
     withSession "correlated-union-branches" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "CREATE TABLE u (id INTEGER PRIMARY KEY)"
@@ -5118,7 +5118,7 @@ let ``SqlReference: UNION ALL の枝を持つ相関サブクエリは枝ごと�
 
         Assert.Equal<int64 array>([| 1L; 2L |], existsRows)
 
-        // UNION / INTERSECT の項（優先順位で入れ子になる）でも枝ごとの入力スキーマで判定する。
+        // UNION / INTERSECTの項（優先順位で入れ子になる）でも枝ごとの入力スキーマで判定する。
         let unionRows =
             ids
                 "SELECT o.id FROM t AS o WHERE o.id IN (SELECT x.id FROM u AS x WHERE x.id = o.id UNION SELECT o.id FROM u AS o WHERE o.id = 2) ORDER BY o.id"
@@ -5137,31 +5137,31 @@ let ``SqlReference: 相関サブクエリの未対応形`` () =
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20)"
 
-        // LIMIT / OFFSET は外側の行を持たない
+        // LIMIT / OFFSETは外側の行を持たない
         expectErrorKind
             ErrorKind.SyntaxError
             "LIMIT の相関サブクエリ"
             (execSql db2 "SELECT id FROM t AS o LIMIT (SELECT o.id FROM t AS x)")
 
-        // 集約後の SELECT / HAVING / ORDER BY も外側の行を持たない
+        // 集約後のSELECT / HAVING / ORDER BYも外側の行を持たない
         expectErrorKind
             ErrorKind.SyntaxError
             "集約クエリの SELECT の相関サブクエリ"
             (execSql db2 "SELECT (SELECT MAX(x.v) FROM t AS x WHERE x.v = o.v) FROM t AS o GROUP BY o.id")
 
-        // GROUP BY も外側の行を持たない
+        // GROUP BYも外側の行を持たない
         expectErrorKind
             ErrorKind.SyntaxError
             "GROUP BY の相関サブクエリ"
             (execSql db2 "SELECT o.id FROM t AS o GROUP BY (SELECT x.v FROM t AS x WHERE x.id = o.id)")
 
-        // 相関スカラーが外側行ごとに 2 行以上を返す
+        // 相関スカラーが外側行ごとに2行以上を返す
         expectErrorKind
             ErrorKind.ConstraintViolation
             "相関スカラーが 2 行以上"
             (execSql db2 "SELECT (SELECT x.v FROM t AS x WHERE x.id >= o.id) FROM t AS o")
 
-        // 後から JOIN するテーブルを ON から参照すると NameError（範囲外アクセスにしない）
+        // 後からJOINするテーブルをONから参照するとNameError（範囲外アクセスにしない）
         expectErrorKind
             ErrorKind.NameError
             "後続 JOIN の相関参照"
@@ -5175,13 +5175,13 @@ let ``SqlReference: サブクエリの未対応形とエラー`` () =
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20)"
 
-        // スカラーサブクエリが 2 行以上
+        // スカラーサブクエリが2行以上
         expectErrorKind
             ErrorKind.ConstraintViolation
             "2 行以上のスカラーサブクエリ"
             (execSql db2 "SELECT id, (SELECT v FROM t) FROM t")
 
-        // 1 列でないサブクエリ
+        // 1列でないサブクエリ
         expectErrorKind
             ErrorKind.TypeError
             "2 列のスカラーサブクエリ"
@@ -5192,7 +5192,7 @@ let ``SqlReference: サブクエリの未対応形とエラー`` () =
             "2 列の IN サブクエリ"
             (execSql db2 "SELECT id FROM t WHERE id IN (SELECT id, v FROM t)")
 
-        // 派生テーブルは §7.10 で対応。別名が無いと SyntaxError。
+        // 派生テーブルは §7.10で対応。別名が無いとSyntaxError。
         expectErrorKind ErrorKind.SyntaxError "派生テーブルの別名" (execSql db2 "SELECT id FROM (SELECT id FROM t)")
 
         // 派生テーブルは相関できない（内側から外側の別名は見えない）
@@ -5202,9 +5202,9 @@ let ``SqlReference: サブクエリの未対応形とエラー`` () =
             (execSql db2 "SELECT id FROM t AS o JOIN (SELECT o.id AS x FROM t) AS d ON d.x = o.id"))
 
 [<Fact>]
-let ``SqlReference: 集約結果は DATE の型を保つ`` () =
-    // 集約後の値を Literal に落とすと DATE / TIMESTAMP / UUID が TEXT になり、
-    // 外側の DATE 列と比較できなくなる（サブクエリで顕在化した）。
+let ``SqlReference: 集約結果はDATEの型を保つ`` () =
+    // 集約後の値をLiteralに落とすとDATE / TIMESTAMP / UUIDがTEXTになり、
+    // 外側のDATE列と比較できなくなる（サブクエリで顕在化した）。
     withSession "agg-date" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE d (id INTEGER PRIMARY KEY, dt DATE)"
         let db2 = exec db1 "INSERT INTO d VALUES (1,'2026-11-03'),(2,'2026-11-04')"
@@ -5214,7 +5214,7 @@ let ``SqlReference: 集約結果は DATE の型を保つ`` () =
         Assert.Equal<int>(1, rows.Rows.Length)
         Assert.Equal<int64>(2L, asInt rows.Rows.[0].[0])
 
-        // GROUP BY のキーも型を保つ
+        // GROUP BYのキーも型を保つ
         let _, grouped =
             ok (execSql db2 "SELECT dt, COUNT(*) FROM d GROUP BY dt ORDER BY dt")
 
@@ -5226,7 +5226,7 @@ let ``SqlReference: 集約結果は DATE の型を保つ`` () =
 let ``SqlReference: 深いサブクエリの入れ子も実行できる`` () =
     // `Plan.planSelect` / `resolveSelect` / `resolveExpr` / `resolveLeaf` は相互再帰するが、
     // 継続を末尾で呼ぶので入れ子段数に依存せずスタックは一定。
-    // Parser 側も CPS なので、式・サブクエリの深さ上限はない。
+    // Parser側もCPSなので、式・サブクエリの深さ上限はない。
     withSession "subquery-depth" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1,10)"
@@ -5242,19 +5242,19 @@ let ``SqlReference: 深いサブクエリの入れ子も実行できる`` () =
         Assert.Equal<int64>(10L, asInt rows.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: 引用した "cast" は CAST 構文として扱わない`` () =
+let ``SqlReference: 引用した "cast" はCAST構文として扱わない`` () =
     // 引用識別子（`"cast"(...)`）は通常の関数呼び出しになる（関数 `CAST` は存在しない）。
     withSession "quoted-cast" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT)"
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (1,'2')")
         expectMessage "未知のスカラー関数 'CAST' です" "SELECT \"cast\"(a) FROM t" db2
 
-        // 通常の CAST は動く。
+        // 通常のCASTは動く。
         let _, cast = ok (execSql db2 "SELECT CAST(a AS INTEGER) FROM t")
         Assert.Equal<int64>(2L, asInt cast.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: ORDER BY の * は句に依存しないメッセージで拒否する`` () =
+let ``SqlReference: ORDER BYの * は句に依存しないメッセージで拒否する`` () =
     withSession "order-by-star" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (1)")
@@ -5268,7 +5268,7 @@ let ``SqlReference: 派生テーブル（FROM / JOIN）`` () =
         let db3 = exec db2 "CREATE TABLE u (id INTEGER PRIMARY KEY, w INTEGER)"
         let db4 = exec db3 "INSERT INTO u VALUES (2,200),(3,300),(4,400)"
 
-        // FROM の派生テーブル。列は別名で修飾できる。
+        // FROMの派生テーブル。列は別名で修飾できる。
         let _, rows =
             ok (execSql db4 "SELECT x.id, x.v FROM (SELECT id, v FROM t WHERE v >= 20) AS x ORDER BY x.id")
 
@@ -5284,13 +5284,13 @@ let ``SqlReference: 派生テーブル（FROM / JOIN）`` () =
         Assert.Equal<int>(3, all.Rows.Length)
         Assert.Equal<int64>(60L, asInt all.Rows.[2].[1])
 
-        // 外側 WHERE は派生列を参照できる
+        // 外側WHEREは派生列を参照できる
         let _, filtered =
             ok (execSql db4 "SELECT x.v FROM (SELECT * FROM t) x WHERE x.v > 10 ORDER BY x.v")
 
         Assert.Equal<int>(2, filtered.Rows.Length)
 
-        // 内側の ORDER BY / LIMIT が先に効く
+        // 内側のORDER BY / LIMITが先に効く
         let _, limited =
             ok (execSql db4 "SELECT x.v FROM (SELECT v FROM t ORDER BY v DESC LIMIT 2) x ORDER BY x.v")
 
@@ -5298,7 +5298,7 @@ let ``SqlReference: 派生テーブル（FROM / JOIN）`` () =
         Assert.Equal<int64>(20L, asInt limited.Rows.[0].[0])
         Assert.Equal<int64>(30L, asInt limited.Rows.[1].[0])
 
-        // JOIN の右側（INNER / LEFT）
+        // JOINの右側（INNER / LEFT）
         let _, joined =
             ok (
                 execSql
@@ -5329,7 +5329,7 @@ let ``SqlReference: 派生テーブル（FROM / JOIN）`` () =
 
         Assert.Equal<int>(2, joinedLeft.Rows.Length)
 
-        // 派生が左の LEFT JOIN（右が NULL になる行を含む）
+        // 派生が左のLEFT JOIN（右がNULLになる行を含む）
         let _, outerLeft =
             ok (execSql db4 "SELECT d.id, u.w FROM (SELECT id FROM t) AS d LEFT JOIN u ON u.id = d.id ORDER BY d.id")
 
@@ -5347,7 +5347,7 @@ let ``SqlReference: 派生テーブル（FROM / JOIN）`` () =
 
         Assert.Equal<int>(2, bothDerived.Rows.Length)
 
-        // 集約を含む派生 / 外側の集約 / 集約結果への WHERE
+        // 集約を含む派生 / 外側の集約 / 集約結果へのWHERE
         let _, counted =
             ok (execSql db4 "SELECT COUNT(*) FROM (SELECT id, SUM(w) AS s FROM u GROUP BY id) x")
 
@@ -5384,7 +5384,7 @@ let ``SqlReference: 派生テーブル（FROM / JOIN）`` () =
 
         Assert.Equal<int>(3, qualified.Rows.Length)
 
-        // 内側のテーブル解決は計画時（未存在なら NameError）
+        // 内側のテーブル解決は計画時（未存在ならNameError）
         expectErrorKind ErrorKind.NameError "派生内の未存在テーブル" (execSql db4 "SELECT * FROM (SELECT id FROM missing) x")
 
         // 別名の重複
@@ -5399,12 +5399,12 @@ let ``SqlReference: 派生テーブル（FROM / JOIN）`` () =
 [<Fact>]
 let ``SqlReference: 派生テーブルの別名は実表名と衝突しない`` () =
     // 派生の引き当てを実表名で行っていたため、実表に別名を付けても派生の別名と衝突し、
-    // 同じ走査ノードが 2 回現れて InternalError になっていた。
+    // 同じ走査ノードが2回現れてInternalErrorになっていた。
     withSession "derived-alias-real" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE foo (id INTEGER PRIMARY KEY, w INTEGER)"
         let db2, _ = ok (execSql db1 "INSERT INTO foo VALUES (1, 100), (2, 200)")
 
-        // 派生の別名 foo と、実表 foo（別名 f）を同時に使える。
+        // 派生の別名fooと、実表foo（別名f）を同時に使える。
         let _, rows =
             ok (
                 execSql
@@ -5416,7 +5416,7 @@ let ``SqlReference: 派生テーブルの別名は実表名と衝突しない`` 
         Assert.Equal<int64>(1L, asInt rows.Rows.[0].[0])
         Assert.Equal<int64>(100L, asInt rows.Rows.[0].[1])
 
-        // 存在しない列は InternalError ではなく NameError になる。
+        // 存在しない列はInternalErrorではなくNameErrorになる。
         expectErrorKind
             ErrorKind.NameError
             "派生別名と実表名の衝突"
@@ -5425,7 +5425,7 @@ let ``SqlReference: 派生テーブルの別名は実表名と衝突しない`` 
                 "SELECT d.id, f.w FROM (SELECT id FROM foo WHERE id = 1) AS foo JOIN foo AS f ON f.id = foo.id"))
 
 [<Fact>]
-let ``SqlReference: EXPLAIN は EXISTS の ValueSet 書き換えを示す`` () =
+let ``SqlReference: EXPLAINはEXISTSのValueSet書き換えを示す`` () =
     withSession "explain-exists-set" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1,1),(2,2)"
@@ -5437,7 +5437,7 @@ let ``SqlReference: EXPLAIN は EXISTS の ValueSet 書き換えを示す`` () =
         Assert.True(lines |> Array.exists (fun line -> line.Contains "EXISTS->IN-SET"), sprintf "plan: %A" lines))
 
 [<Fact>]
-let ``SqlReference: EXPLAIN は実行せずに計画を返す`` () =
+let ``SqlReference: EXPLAINは実行せずに計画を返す`` () =
     withSession "explain" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'a'), (2, 'b'), (3, 'c')"
@@ -5448,13 +5448,13 @@ let ``SqlReference: EXPLAIN は実行せずに計画を返す`` () =
             Assert.Equal<string list>([ "plan" ], r.Columns |> Array.toList)
             r.Rows |> Array.map (fun row -> asText row.[0]) |> Array.toList
 
-        // 主キー等値 → PkLookup（述語は走査で吸収し Filter は残らない）
+        // 主キー等値 → PkLookup（述語は走査で吸収しFilterは残らない）
         Assert.Equal<string list>(
             [ "Project(*)"; "  Scan(t, PkLookup(2))" ],
             planOf "EXPLAIN SELECT * FROM t WHERE id = 2"
         )
 
-        // 索引の等値 → IndexLookup（述語は走査で吸収し Filter は残らない）
+        // 索引の等値 → IndexLookup（述語は走査で吸収しFilterは残らない）
         Assert.Equal<string list>(
             [ "Project(t.id)"; "  Scan(t, IndexLookup(ix, 'a'))" ],
             planOf "EXPLAIN SELECT id FROM t WHERE v = 'a'"
@@ -5470,7 +5470,7 @@ let ``SqlReference: EXPLAIN は実行せずに計画を返す`` () =
             planOf "EXPLAIN SELECT * FROM t WHERE v LIKE 'a%'"
         )
 
-        // 集約・DISTINCT・ORDER BY / LIMIT の適用順
+        // 集約・DISTINCT・ORDER BY / LIMITの適用順
         Assert.Equal<string list>(
             [
                 "Project(t.v, COUNT(*))"
@@ -5501,7 +5501,7 @@ let ``SqlReference: EXPLAIN は実行せずに計画を返す`` () =
             planOf "EXPLAIN SELECT * FROM t WHERE id > 1"
         )
 
-        // FROM なしと派生テーブル
+        // FROMなしと派生テーブル
         Assert.Equal<string list>([ "Project(1)"; "  Values" ], planOf "EXPLAIN SELECT 1")
 
         Assert.Equal<string list>(
@@ -5527,17 +5527,17 @@ let ``SqlReference: EXPLAIN は実行せずに計画を返す`` () =
             planOf "EXPLAIN SELECT x.id FROM (SELECT a.id FROM t AS a JOIN t AS b ON a.id = b.id) AS x"
         )
 
-        // EXPLAIN は SELECT だけ
+        // EXPLAINはSELECTだけ
         expectErrorKind ErrorKind.SyntaxError "EXPLAIN は SELECT のみ" (execSql db3 "EXPLAIN DELETE FROM t"))
 
 [<Fact>]
-let ``SqlReference: 未対応の構文は明示的な SyntaxError`` () =
-    // §14「構文が未対応のもの」。集合演算と RIGHT / FULL JOIN は ParserTests が担当。
+let ``SqlReference: 未対応の構文は明示的なSyntaxError`` () =
+    // §14「構文が未対応のもの」。集合演算とRIGHT / FULL JOINはParserTestsが担当。
     withSession "unsupported-syntax" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'a')"
 
-        // サブクエリ（式の中）は §7.9、FROM の派生テーブルは §7.10 で対応済み。
+        // サブクエリ（式の中）は §7.9、FROMの派生テーブルは §7.10で対応済み。
         expectErrorKind ErrorKind.SyntaxError "WITH 句" (execSql db2 "WITH c AS (SELECT id FROM t) SELECT id FROM c")
 
         expectErrorKind
@@ -5546,11 +5546,11 @@ let ``SqlReference: 未対応の構文は明示的な SyntaxError`` () =
             (execSql db2 "SELECT id, ROW_NUMBER() OVER (ORDER BY id) FROM t")
 
         // DDL / 実行計画
-        // ALTER TABLE の ADD / DROP / RENAME は対応済み。列型の変更は明示エラー。
+        // ALTER TABLEのADD / DROP / RENAMEは対応済み。列型の変更は明示エラー。
         expectErrorKind ErrorKind.SyntaxError "列の型変更" (execSql db2 "ALTER TABLE t ALTER COLUMN v TYPE INTEGER")
         expectErrorKind ErrorKind.SyntaxError "TRUNCATE" (execSql db2 "TRUNCATE TABLE t")
 
-        // DML の未対応形
+        // DMLの未対応形
         expectErrorKind ErrorKind.SyntaxError "RETURNING" (execSql db2 "DELETE FROM t RETURNING id")
 
         // どれも文が実行されていないこと
@@ -5558,8 +5558,8 @@ let ``SqlReference: 未対応の構文は明示的な SyntaxError`` () =
         Assert.Equal<int64>(1L, asInt rows.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: よく見るエラーメッセージは sql-reference §13 と一致する`` () =
-    // §13 の一覧は「実測」した文言そのもの。種別（ErrorKind）だけでは文言の劣化を検出できない。
+let ``SqlReference: よく見るエラーメッセージはsql-reference §13と一致する`` () =
+    // §13の一覧は「実測」した文言そのもの。種別（ErrorKind）だけでは文言の劣化を検出できない。
     withSession "error-messages" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, n TEXT NOT NULL, num INTEGER, active BOOLEAN)"
@@ -5589,14 +5589,14 @@ let ``SqlReference: よく見るエラーメッセージは sql-reference §13 �
         expectMessage "型 'BOOLEAN' と 'INTEGER' は比較できません" "SELECT active = 1 FROM t" db2
         expectMessage "ROUND は数値を受け付けますが" "SELECT ROUND(n) FROM t" db2
 
-        // 失敗した INSERT は何も残っていない
+        // 失敗したINSERTは何も残っていない
         let _, rows = ok (execSql db2 "SELECT COUNT(*) FROM t")
         Assert.Equal<int64>(1L, asInt rows.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: WHERE に書いた結合述語は ON と同じ結果になる`` () =
-    // 複数テーブルを参照する WHERE の述語は INNER の ON へ昇格する
-    // （INNER では ON と WHERE は同値。昇格しないと結合キーに使えず入れ子ループになる）。
+let ``SqlReference: WHEREに書いた結合述語はONと同じ結果になる`` () =
+    // 複数テーブルを参照するWHEREの述語はINNERのONへ昇格する
+    // （INNERではONとWHEREは同値。昇格しないと結合キーに使えず入れ子ループになる）。
     withSession "join-promote" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, g INTEGER)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, g INTEGER)"
@@ -5618,7 +5618,7 @@ let ``SqlReference: WHERE に書いた結合述語は ON と同じ結果にな�
 
 [<Fact>]
 let ``SqlReference: 結合順が並べ替えられても結果は同じ`` () =
-    // c の主キー等値で c が先に結合される（FROM に書いた順とは違う計画になる）。
+    // cの主キー等値でcが先に結合される（FROMに書いた順とは違う計画になる）。
     withSession "join-order" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, av INTEGER)"
@@ -5640,8 +5640,8 @@ let ``SqlReference: 結合順が並べ替えられても結果は同じ`` () =
         Assert.Equal<int64>(10L, asInt reordered.Rows.[0].[2]))
 
 [<Fact>]
-let ``SqlReference: 貪欲な結合順でも DP と同じ結果になる`` () =
-    // A/B 用の戦略切り替え（DP / 貪欲）が結果を変えないことを固定する。
+let ``SqlReference: 貪欲な結合順でもDPと同じ結果になる`` () =
+    // A/B用の戦略切り替え（DP / 貪欲）が結果を変えないことを固定する。
     withSession "join-order-greedy" (fun db ->
         let db = exec db "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
         let db = exec db "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
@@ -5670,8 +5670,8 @@ let ``SqlReference: 貪欲な結合順でも DP と同じ結果になる`` () =
         Assert.Equal<string list>(dp |> Array.toList, greedy |> Array.toList))
 
 [<Fact>]
-let ``SqlReference: bushy 計画でも DP と同じ結果になる`` () =
-    // 入れ替えの自由度が高い 4 テーブルで、bushy（右が部分木）の結果を固定する。
+let ``SqlReference: bushy計画でもDPと同じ結果になる`` () =
+    // 入れ替えの自由度が高い4テーブルで、bushy（右が部分木）の結果を固定する。
     withSession "join-order-bushy" (fun db ->
         let db = exec db "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
         let db = exec db "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
@@ -5707,8 +5707,8 @@ let ``SqlReference: bushy 計画でも DP と同じ結果になる`` () =
 
 [<Fact>]
 let ``SqlReference: 結合順は中間行数の見積りで決まる`` () =
-    // c は a との結合述語を 2 本持つ（ON と昇格した WHERE）。
-    // b は 1 本だけなので、c を先に結合した方が中間行数が小さい。
+    // cはaとの結合述語を2本持つ（ONと昇格したWHERE）。
+    // bは1本だけなので、cを先に結合した方が中間行数が小さい。
     withSession "join-order-edges" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, k1 INTEGER, k2 INTEGER)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, k1 INTEGER)"
@@ -5731,13 +5731,13 @@ let ``SqlReference: 結合順は中間行数の見積りで決まる`` () =
             lines |> Array.findIndex (fun (line: string) -> line.Contains text)
 
         // 左深木では最後に結合したテーブルが外側（先に出力）になる。
-        // c を先に結合するので、外側が b、内側が c になる。
+        // cを先に結合するので、外側がb、内側がcになる。
         Assert.True(indexOf "right=c" > indexOf "right=b", String.concat "\n" lines))
 
 [<Fact>]
 let ``SqlReference: 同じ列どうしの等値は行を減らさない見積りになる`` () =
-    // `t.a = t.a` を独立な 2 列として 1/NDV で見積もると、行数が 1/10 になる。
-    // NULL でない行すべてで真なので、NULL 率だけを掛ける。
+    // `t.a = t.a` を独立な2列として1/NDVで見積もると、行数が1/10になる。
+    // NULLでない行すべてで真なので、NULL率だけを掛ける。
     withSession "stats-same-column" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
 
@@ -5757,9 +5757,9 @@ let ``SqlReference: 同じ列どうしの等値は行を減らさない見積り
         Assert.Equal(10.0, filterRows, 1))
 
 [<Fact>]
-let ``SqlReference: bushy 計画でも区間外を参照する WHERE が使える`` () =
-    // 最初の INNER 区間（a,b,c,d）の外にある e（LEFT の右）と f（LEFT の後の INNER）を
-    // 参照する WHERE は区間木の上に置かず、未使用のまま外側の Filter で評価する。
+let ``SqlReference: bushy計画でも区間外を参照するWHEREが使える`` () =
+    // 最初のINNER区間（a,b,c,d）の外にあるe（LEFTの右）とf（LEFTの後のINNER）を
+    // 参照するWHEREは区間木の上に置かず、未使用のまま外側のFilterで評価する。
     withSession "join-order-bushy-leftover" (fun db ->
         let db = exec db "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
         let db = exec db "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
@@ -5814,8 +5814,8 @@ let ``SqlReference: bushy 計画でも区間外を参照する WHERE が使え�
 
 [<Fact>]
 let ``SqlReference: ヒストグラムは偏った分布でも範囲の行数を見積もる`` () =
-    // 99行が 0、1行が 1000。min/max の線形補間なら v < 500 は 50行になるが、
-    // 等頻度ヒストグラムなら 97行前後になる。
+    // 99行が0、1行が1000。min/maxの線形補間ならv < 500は50行になるが、
+    // 等頻度ヒストグラムなら97行前後になる。
     withSession "stats-histogram" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
 
@@ -5832,7 +5832,7 @@ let ``SqlReference: ヒストグラムは偏った分布でも範囲の行数を
 
 [<Fact>]
 let ``SqlReference: 型が違う等値は結合キーにせず入れ子ループになる`` () =
-    // REAL と DECIMAL は比較できるが型が違うので、ハッシュ / マージ / INL のキーにしない。
+    // REALとDECIMALは比較できるが型が違うので、ハッシュ / マージ / INLのキーにしない。
     // 結合順の見積りも同じ条件で入れ子ループとして見積もる。
     withSession "join-key-type" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, r REAL)"
@@ -5851,7 +5851,7 @@ let ``SqlReference: 型が違う等値は結合キーにせず入れ子ループ
         Assert.Equal<int64>(1L, asInt res.Rows.[0].[1]))
 
 [<Fact>]
-let ``SqlReference: EXPLAIN ANALYZE は走査と結合の実測行数を返す`` () =
+let ``SqlReference: EXPLAIN ANALYZEは走査と結合の実測行数を返す`` () =
     withSession "explain-analyze" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
@@ -5863,17 +5863,17 @@ let ``SqlReference: EXPLAIN ANALYZE は走査と結合の実測行数を返す``
         let lines = plan.Rows |> Array.map (fun row -> asText row.[0])
         let text = String.concat "\n" lines
 
-        // 走査と結合に実測行数が付く（a は 3行、結合は 2行）。
+        // 走査と結合に実測行数が付く（aは3行、結合は2行）。
         Assert.Contains("Scan(a, SeqScan) actual=3", text)
         Assert.Contains("Join(INNER, HashJoin, right=b", text)
         Assert.Contains("actual=2", text)
 
-        // 末尾に件数と経過時間の 1行が付く。
+        // 末尾に件数と経過時間の1行が付く。
         Assert.StartsWith("Execution: rows=2 elapsed=", lines.[lines.Length - 1])
         // 実行は結果を返さない（計画の行だけ）。
         Assert.Equal<int>(lines.Length, plan.Rows.Length)
 
-        // 通常の EXPLAIN は実行しないので actual= が付かない。
+        // 通常のEXPLAINは実行しないのでactual= が付かない。
         let _, plain = ok (execSql db4 ("EXPLAIN " + sql))
 
         let plainText =
@@ -5883,7 +5883,7 @@ let ``SqlReference: EXPLAIN ANALYZE は走査と結合の実測行数を返す``
         Assert.DoesNotContain("Execution:", plainText))
 
 [<Fact>]
-let ``SqlReference: EXPLAIN ANALYZE は4つの結合アルゴリズムで実測行数を返す`` () =
+let ``SqlReference: EXPLAIN ANALYZEは4つの結合アルゴリズムで実測行数を返す`` () =
     withSession "explain-analyze-algorithms" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"
@@ -5915,14 +5915,14 @@ let ``SqlReference: EXPLAIN ANALYZE は4つの結合アルゴリズムで実測�
         Assert.Contains("Scan(a, SeqScan) actual=3", mergeText)
         Assert.Contains("Scan(b, SeqScan) actual=3", mergeText)
 
-        // 非主キーの等値はハッシュ結合（一致は 2行）。
+        // 非主キーの等値はハッシュ結合（一致は2行）。
         let hashLines = check "HashJoin" 2 "SELECT a.id, b.id FROM a JOIN b ON a.k = b.k"
         Assert.Contains("Scan(a, SeqScan) actual=3", String.concat "\n" hashLines)
 
-        // 非等値の ON は入れ子ループ（a.k < b.k の一致は 4行）。
+        // 非等値のONは入れ子ループ（a.k < b.kの一致は4行）。
         check "NestedLoop" 4 "SELECT a.id, b.id FROM a JOIN b ON a.k < b.k" |> ignore
 
-        // 左が 1行なら右を索引で引く。右部分木は実行しないので actual= が付かない。
+        // 左が1行なら右を索引で引く。右部分木は実行しないのでactual= が付かない。
         let inlLines =
             check "IndexNestedLoop(pk)" 1 "SELECT a.id, b.id FROM a JOIN b ON a.id = b.id WHERE a.id = 1"
 
@@ -5931,7 +5931,7 @@ let ``SqlReference: EXPLAIN ANALYZE は4つの結合アルゴリズムで実測�
         Assert.DoesNotContain("Scan(b, SeqScan) actual=", inlText))
 
 [<Fact>]
-let ``SqlReference: EXPLAIN の推定行数は EXPLAIN ANALYZE の実測と近い`` () =
+let ``SqlReference: EXPLAINの推定行数はEXPLAIN ANALYZEの実測と近い`` () =
     // コスト較正の根拠: 統計ありの推定が実測から大きく外れないことを固定する。
     withSession "explain-estimate-vs-actual" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
@@ -5955,30 +5955,30 @@ let ``SqlReference: EXPLAIN の推定行数は EXPLAIN ANALYZE の実測と近�
             Assert.Contains(actual, a)
             e, a
 
-        // 等値（NDV=3, 3行ずつ）: 推定 3行、実測 2行。
+        // 等値（NDV=3, 3行ずつ）: 推定3行、実測2行。
         let hashEstimate, hashActual =
             compare "rows=3" "actual=2" "SELECT a.id, b.id FROM a JOIN b ON a.k = b.k"
 
         Assert.Contains("HashJoin", hashEstimate)
         Assert.Contains("HashJoin", hashActual)
 
-        // 非等値: 推定 3行、実測 4行（既定の選択性でも 2倍以内）。
+        // 非等値: 推定3行、実測4行（既定の選択性でも2倍以内）。
         let nlEstimate, nlActual =
             compare "rows=3" "actual=4" "SELECT a.id, b.id FROM a JOIN b ON a.k < b.k"
 
         Assert.Contains("NestedLoop", nlEstimate)
         Assert.Contains("NestedLoop", nlActual)
 
-        // 主キー 1行の INL: 推定も実測も 1行。
+        // 主キー1行のINL: 推定も実測も1行。
         let inlSql = "SELECT a.id, b.id FROM a JOIN b ON a.id = b.id WHERE a.id = 1"
         let inlEstimate, inlActual = compare "rows=1" "actual=1" inlSql
         Assert.Contains("IndexNestedLoop(pk)", inlEstimate)
         Assert.Contains("IndexNestedLoop(pk)", inlActual))
 
 [<Fact>]
-let ``SqlReference: EXPLAIN は ANALYZE 以降の更新行数を示す`` () =
-    // 統計は DML で自動更新しないので、推定が古いことを EXPLAIN で示す。
-    // 数えるのはコミットした行数だけ（ROLLBACK した分は数えない）。
+let ``SqlReference: EXPLAINはANALYZE以降の更新行数を示す`` () =
+    // 統計はDMLで自動更新しないので、推定が古いことをEXPLAINで示す。
+    // 数えるのはコミットした行数だけ（ROLLBACKした分は数えない）。
     withSession "stats-stale" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20)"
@@ -5996,18 +5996,18 @@ let ``SqlReference: EXPLAIN は ANALYZE 以降の更新行数を示す`` () =
         let db5 = exec db4 "INSERT INTO t VALUES (4,40)"
         Assert.Contains("Stats stale: t(+2)", planOf db5 "SELECT * FROM t")
 
-        // ROLLBACK した DELETE は数えない。
+        // ROLLBACKしたDELETEは数えない。
         let db6 = exec db5 "BEGIN"
         let db7 = exec db6 "DELETE FROM t"
         let db8 = exec db7 "ROLLBACK"
         Assert.Contains("Stats stale: t(+2)", planOf db8 "SELECT * FROM t")
 
-        // ANALYZE し直すと消える。
+        // ANALYZEし直すと消える。
         let db9 = exec db8 "ANALYZE t"
         Assert.DoesNotContain("Stats stale", planOf db9 "SELECT * FROM t"))
 
 [<Fact>]
-let ``SqlReference: 明示 transaction の DML も COMMIT した分だけ統計の鮮度に積まれる`` () =
+let ``SqlReference: 明示transactionのDMLもCOMMITした分だけ統計の鮮度に積まれる`` () =
     withSession "stats-stale-txn" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20)"
@@ -6017,13 +6017,13 @@ let ``SqlReference: 明示 transaction の DML も COMMIT した分だけ統計�
             let _, res = ok (execSql db ("EXPLAIN " + sql))
             res.Rows |> Array.map (fun row -> asText row.[0]) |> String.concat "\n"
 
-        // BEGIN してから INSERT しても、COMMIT すれば鮮度に積まれる。
+        // BEGINしてからINSERTしても、COMMITすれば鮮度に積まれる。
         let db4 = exec db3 "BEGIN"
         let db5 = exec db4 "INSERT INTO t VALUES (3,30)"
         let db6 = exec db5 "COMMIT"
         Assert.Contains("Stats stale: t(+1)", planOf db6 "SELECT * FROM t")
 
-        // ROLLBACK した分は数えない。
+        // ROLLBACKした分は数えない。
         let db7 = exec db6 "BEGIN"
         let db8 = exec db7 "DELETE FROM t"
         let db9 = exec db8 "ROLLBACK"
@@ -6032,7 +6032,7 @@ let ``SqlReference: 明示 transaction の DML も COMMIT した分だけ統計�
         Assert.Equal<int64>(3L, asInt remaining.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: 並べ替えても LEFT JOIN の NULL 拡張は変わらない`` () =
+let ``SqlReference: 並べ替えてもLEFT JOINのNULL拡張は変わらない`` () =
     withSession "join-order-left" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE l (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "CREATE TABLE r (id INTEGER PRIMARY KEY, lv INTEGER)"
@@ -6041,7 +6041,7 @@ let ``SqlReference: 並べ替えても LEFT JOIN の NULL 拡張は変わらな�
         let db5, _ = execRes db4 "INSERT INTO r VALUES (1,10)"
         let db6, _ = execRes db5 "INSERT INTO c VALUES (1,7),(2,8)"
 
-        // LEFT の右（r）に一致しない l.id=2 は NULL 拡張されたまま残る
+        // LEFTの右（r）に一致しないl.id=2はNULL拡張されたまま残る
         let _, res =
             ok (execSql db6 "SELECT l.id, r.id FROM l LEFT JOIN r ON l.id = r.id JOIN c ON l.id = c.id ORDER BY l.id")
 
@@ -6052,8 +6052,8 @@ let ``SqlReference: 並べ替えても LEFT JOIN の NULL 拡張は変わらな�
         Assert.Equal<SqlValue>(SqlValue.Null, res.Rows.[1].[1]))
 
 [<Fact>]
-let ``SqlReference: LEFT JOIN を跨ぐ INNER は LEFT より前に繰り上げる`` () =
-    // c の ON は l だけを見るので、LEFT の前へ動かしても同じ行が残る。
+let ``SqlReference: LEFT JOINを跨ぐINNERはLEFTより前に繰り上げる`` () =
+    // cのONはlだけを見るので、LEFTの前へ動かしても同じ行が残る。
     withSession "join-hoist-left" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE l (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "CREATE TABLE r (id INTEGER PRIMARY KEY, lv INTEGER)"
@@ -6071,10 +6071,10 @@ let ``SqlReference: LEFT JOIN を跨ぐ INNER は LEFT より前に繰り上げ�
         let indexOf (text: string) =
             lines |> Array.findIndex (fun (line: string) -> line.Contains text)
 
-        // 繰り上げると根が LEFT になる（繰り上げないと根は INNER の c）。
+        // 繰り上げると根がLEFTになる（繰り上げないと根はINNERのc）。
         Assert.True(indexOf "LEFT" < indexOf "right=c", String.concat "\n" lines)
 
-        // l.id=3 は c に無いので INNER で落ちる。r.lv=2 は 2 行あるので l.id=2 は 2 行残る。
+        // l.id=3はcに無いのでINNERで落ちる。r.lv=2は2行あるのでl.id=2は2行残る。
         let _, res = ok (execSql db6 (sql + " ORDER BY l.id, r.id"))
         Assert.Equal<int>(3, res.Rows.Length)
         Assert.Equal<int64>(1L, asInt res.Rows.[0].[0])
@@ -6085,8 +6085,8 @@ let ``SqlReference: LEFT JOIN を跨ぐ INNER は LEFT より前に繰り上げ�
         Assert.Equal<int64>(2L, asInt res.Rows.[2].[1]))
 
 [<Fact>]
-let ``SqlReference: LEFT の右を参照する INNER は繰り上げない`` () =
-    // c の ON が r を見るので、r が NULL 拡張される前に結合すると結果が変わる。
+let ``SqlReference: LEFTの右を参照するINNERは繰り上げない`` () =
+    // cのONがrを見るので、rがNULL拡張される前に結合すると結果が変わる。
     withSession "join-hoist-left-blocked" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE l (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "CREATE TABLE r (id INTEGER PRIMARY KEY, lv INTEGER)"
@@ -6104,17 +6104,17 @@ let ``SqlReference: LEFT の右を参照する INNER は繰り上げない`` () 
         let indexOf (text: string) =
             lines |> Array.findIndex (fun (line: string) -> line.Contains text)
 
-        // 繰り上げないので根は INNER の c、LEFT はその内側。
+        // 繰り上げないので根はINNERのc、LEFTはその内側。
         Assert.True(indexOf "right=c" < indexOf "LEFT", String.concat "\n" lines)
 
-        // l.id=2 は r が NULL 拡張されるので c と一致せず落ちる。
+        // l.id=2はrがNULL拡張されるのでcと一致せず落ちる。
         let _, res = ok (execSql db6 (sql + " ORDER BY l.id"))
         Assert.Equal<int>(1, res.Rows.Length)
         Assert.Equal<int64>(1L, asInt res.Rows.[0].[0])
         Assert.Equal<int64>(10L, asInt res.Rows.[0].[1]))
 
 [<Fact>]
-let ``SqlReference: JOIN の後に続く LEFT JOIN も実行される`` () =
+let ``SqlReference: JOINの後に続くLEFT JOINも実行される`` () =
     withSession "join-inner-then-left" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE e (id INTEGER PRIMARY KEY, d INTEGER)"
         let db2 = exec db1 "CREATE TABLE d (id INTEGER PRIMARY KEY, c INTEGER)"
@@ -6123,7 +6123,7 @@ let ``SqlReference: JOIN の後に続く LEFT JOIN も実行される`` () =
         let db5, _ = execRes db4 "INSERT INTO d VALUES (1,10),(2,20)"
         let db6, _ = execRes db5 "INSERT INTO c VALUES (10)"
 
-        // e.id=3 は d に無いので INNER で落ち、d.id=2 は c に無いので NULL 拡張される
+        // e.id=3はdに無いのでINNERで落ち、d.id=2はcに無いのでNULL拡張される
         let _, res =
             ok (
                 execSql
@@ -6140,9 +6140,9 @@ let ``SqlReference: JOIN の後に続く LEFT JOIN も実行される`` () =
         Assert.Equal<SqlValue>(SqlValue.Null, res.Rows.[1].[2]))
 
 [<Fact>]
-let ``SqlReference: 未知の列は行が 0 件でも実行前にエラー`` () =
-    // 列解決は演算子の構築時に検査する。入力が 0 行で述語・射影が一度も評価されなくても
-    // 未知の列・関数名は NameError（黙って 0 行を返さない）。
+let ``SqlReference: 未知の列は行が0件でも実行前にエラー`` () =
+    // 列解決は演算子の構築時に検査する。入力が0行で述語・射影が一度も評価されなくても
+    // 未知の列・関数名はNameError（黙って0行を返さない）。
     withSession "unknown-column-empty" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE e (id INTEGER PRIMARY KEY, v INTEGER)"
         expectErrorKind ErrorKind.NameError "空テーブルの射影" (execSql db1 "SELECT nope FROM e")
@@ -6160,7 +6160,7 @@ let ``SqlReference: 未知の列は行が 0 件でも実行前にエラー`` () 
 [<Fact>]
 let ``SqlReference: テーブル名の重複は大小文字を区別せずにエラー`` () =
     // 識別子はカタログと同じく大小文字を区別しない。
-    // 重複したまま計画すると列が曖昧になるので、計画前に NameError にする。
+    // 重複したまま計画すると列が曖昧になるので、計画前にNameErrorにする。
     withSession "duplicate-table-case" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 10)"
@@ -6175,9 +6175,9 @@ let ``SqlReference: テーブル名の重複は大小文字を区別せずにエ
         Assert.Equal<int64>(1L, asInt res.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: 比較できない型は行が 0 件でも計画時に TypeError`` () =
+let ``SqlReference: 比較できない型は行が0件でも計画時にTypeError`` () =
     // 列の宣言型とリテラルの型から比較可能性が分かるので、行の有無に関係なく
-    // TypeError にする（1 行入れると実行時に落ちる、という差を作らない）。
+    // TypeErrorにする（1行入れると実行時に落ちる、という差を作らない）。
     withSession "static-type-check" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE e (id INTEGER PRIMARY KEY, v TEXT)"
         let db2 = exec db1 "CREATE TABLE f (s TEXT PRIMARY KEY, n INTEGER)"
@@ -6194,25 +6194,25 @@ let ``SqlReference: 比較できない型は行が 0 件でも計画時に TypeE
         expectErrorKind ErrorKind.TypeError "空テーブルの UPDATE" (execSql db2 "UPDATE e SET v = 'x' WHERE id = 'a'")
         expectErrorKind ErrorKind.TypeError "空テーブルの DELETE" (execSql db2 "DELETE FROM e WHERE id = 'a'")
 
-        // 数値同士（INTEGER / DECIMAL / REAL）と NULL は比較できる。
+        // 数値同士（INTEGER / DECIMAL / REAL）とNULLは比較できる。
         let _, res =
             ok (execSql db2 "SELECT COUNT(*) FROM e WHERE id = 1.5 AND id > -1e3 AND id = NULL")
 
         Assert.Equal<int64>(0L, asInt res.Rows.[0].[0]))
 
 [<Fact>]
-let ``SqlReference: ORDER BY の式に含まれる未知の列も 0 件でエラー`` () =
+let ``SqlReference: ORDER BYの式に含まれる未知の列も0件でエラー`` () =
     withSession "order-by-expr-ref" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE e (id INTEGER PRIMARY KEY)"
 
         expectErrorKind ErrorKind.NameError "式の中の未知の列" (execSql db1 "SELECT id FROM e ORDER BY nope + 1")
 
-        // 正当な式は通る（0 行のまま）。
+        // 正当な式は通る（0行のまま）。
         let _, res = ok (execSql db1 "SELECT id FROM e ORDER BY id + 1 DESC")
         Assert.Equal<int>(0, res.Rows.Length))
 
 [<Fact>]
-let ``SqlReference: 相関 IN の左辺の未知の列も 0 件でエラー`` () =
+let ``SqlReference: 相関INの左辺の未知の列も0件でエラー`` () =
     withSession "correlated-in-left" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE e (id INTEGER PRIMARY KEY, k INTEGER)"
         let db2 = exec db1 "CREATE TABLE f (x INTEGER PRIMARY KEY, k INTEGER)"
@@ -6223,8 +6223,8 @@ let ``SqlReference: 相関 IN の左辺の未知の列も 0 件でエラー`` ()
             (execSql db2 "SELECT nope IN (SELECT f.x FROM f WHERE f.k = e.k) FROM e"))
 
 [<Fact>]
-let ``SqlReference: EXPLAIN は退避するハッシュ結合に spill を付ける`` () =
-    // 作業メモリを 1KB にして、広い行のビルド側が収まらない状態を作る。
+let ``SqlReference: EXPLAINは退避するハッシュ結合にspillを付ける`` () =
+    // 作業メモリを1KBにして、広い行のビルド側が収まらない状態を作る。
     // 表示するのは「あふれた分」で、結合順のコストと同じ式を使う。
     withDir "explain-spill" (fun dir ->
         let options =
@@ -6246,7 +6246,7 @@ let ``SqlReference: EXPLAIN は退避するハッシュ結合に spill を付け
 
             ok (session.Execute(sprintf "INSERT INTO t VALUES %s" values)) |> ignore
 
-            // id で結ぶと両側が主キー順になりマージ結合になるので、順序の無い v で結ぶ。
+            // idで結ぶと両側が主キー順になりマージ結合になるので、順序の無いvで結ぶ。
             let plan =
                 ok (session.Execute "EXPLAIN SELECT * FROM t AS a JOIN t AS b ON a.v = b.v")
 
@@ -6257,8 +6257,8 @@ let ``SqlReference: EXPLAIN は退避するハッシュ結合に spill を付け
 
 [<Fact>]
 let ``SqlReference: 頻出値（MCV）は等値の行数見積りに使う`` () =
-    // 100行のうち 90行が v=1、残り 10行が 2..11。
-    // NDV だけで割ると v=1 は約 9行になるが、MCV なら 90行になる。
+    // 100行のうち90行がv=1、残り10行が2..11。
+    // NDVだけで割るとv=1は約9行になるが、MCVなら90行になる。
     withSession "stats-mcv" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
 
@@ -6278,6 +6278,6 @@ let ``SqlReference: 頻出値（MCV）は等値の行数見積りに使う`` () 
         let frequent = planOf db3 "v = 1"
         Assert.Equal(90.0, plannedRows frequent, 1)
 
-        // 未知の値は MCV の分を除いた残り（10行 / 10値）を使う。
+        // 未知の値はMCVの分を除いた残り（10行 / 10値）を使う。
         let rare = planOf db3 "v = 99"
         Assert.True(plannedRows rare < 5.0, rare))

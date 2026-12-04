@@ -139,34 +139,34 @@ let private assertSameTypeOrder (a: SqlValue) (b: SqlValue) =
     )
 
 [<Fact>]
-let ``Reader: 負のバイト数は CorruptionError`` () =
+let ``Reader: 負のバイト数はCorruptionError`` () =
     expectErrorKind ErrorKind.CorruptionError "負のバイト数はエラー" (Reader.readBytes -1 (Cursor.create [| 1uy |]))
 
 [<Fact>]
-let ``Reader: 10 バイトを超える varint は CorruptionError`` () =
+let ``Reader: 10バイトを超えるvarintはCorruptionError`` () =
     expectErrorKind
         ErrorKind.CorruptionError
         "長すぎる varint はエラー"
         (Reader.readVarint (Cursor.create (Array.create 10 0x80uy)))
 
 [<Fact>]
-let ``Reader: varint の 10バイト目に上位ビットがあると CorruptionError`` () =
-    // 9バイト目まで継続ビット、10バイト目の payload が 1 超だと uint64 に収まらない。
+let ``Reader: varintの10バイト目に上位ビットがあるとCorruptionError`` () =
+    // 9バイト目まで継続ビット、10バイト目のpayloadが1超だとuint64に収まらない。
     let bytes = Array.append (Array.create 9 0x80uy) [| 0x7Fuy |]
     expectErrorKind ErrorKind.CorruptionError "10バイト目の上位ビットはエラー" (Reader.readVarint (Cursor.create bytes))
 
 [<Fact>]
-let ``Reader: varint の 10バイト目が 1 なら UInt64.MaxValue を読む`` () =
+let ``Reader: varintの10バイト目が1ならUInt64.MaxValueを読む`` () =
     let bytes = Array.append (Array.create 9 0xFFuy) [| 0x01uy |]
     Assert.Equal<uint64>(System.UInt64.MaxValue, ok (Reader.readVarint (Cursor.create bytes)) |> fst)
 
 [<Fact>]
-let ``Reader: Int32.MaxValue を超える長さ指定は CorruptionError`` () =
+let ``Reader: Int32.MaxValueを超える長さ指定はCorruptionError`` () =
     let bytes = Writer.build [ Writer.varint (uint64 System.Int32.MaxValue + 1UL) ]
     expectErrorKind ErrorKind.CorruptionError "長すぎる長さ指定はエラー" (Reader.readLengthPrefixed (Cursor.create bytes))
 
 [<Fact>]
-let ``Reader: readItems は n 件読む`` () =
+let ``Reader: readItemsはn件読む`` () =
     let w =
         Writer.Empty
         |> Writer.writeByte 1uy
@@ -183,14 +183,14 @@ let ``Reader: readItems は n 件読む`` () =
     Assert.True(Cursor.atEnd c2)
 
 [<Fact>]
-let ``Reader: readItems は readOne のエラーを伝播する`` () =
+let ``Reader: readItemsはreadOneのエラーを伝播する`` () =
     expectErrorKind
         ErrorKind.CorruptionError
         "要素の読み取りエラーは伝播する"
         (Reader.readItems Reader.readByte 1UL (Cursor.create [||]))
 
 [<Fact>]
-let ``順序保持: 単一フィールドのバイト順が SQL 比較順と一致する`` () =
+let ``順序保持: 単一フィールドのバイト順がSQL比較順と一致する`` () =
     let values = Array.init 5000 (fun _ -> randomValue ())
     let keys = values |> Array.map keyOf
 
@@ -204,7 +204,7 @@ let ``順序保持: 単一フィールドのバイト順が SQL 比較順と一�
     Assert.Equal<string array>(render byValue, render byKey)
 
 [<Fact>]
-let ``順序保持: 複合キーのタプル順が SQL のタプル比較順と一致する`` () =
+let ``順序保持: 複合キーのタプル順がSQLのタプル比較順と一致する`` () =
     let tuples =
         Array.init 3000 (fun _ -> Array.init (nextInt 1 4) (fun _ -> randomValue ()))
 
@@ -232,7 +232,7 @@ let ``順序保持: 複合キーのタプル順が SQL のタプル比較順と�
 
 [<Fact>]
 let ``順序保持: 各型の境界値`` () =
-    // NUL を含む文字列は F# の文字列リテラルで書かず、char 0 から組み立てる。
+    // NULを含む文字列はF# の文字列リテラルで書かず、char 0から組み立てる。
     let nulA = SqlValue.Text("a" + string (char 0))
 
     let cases: (string * SqlValue list) list =
@@ -319,13 +319,13 @@ let ``順序保持: 各型の境界値`` () =
         Assert.Equal<string array>(render byValue, render byKey)
 
 [<Fact>]
-let ``順序保持: escape により接頭辞一致が意味論と一致する`` () =
-    // "a" は "a\0" の接頭辞であり、SQL でも "a" < "a\0"。
+let ``順序保持: escapeにより接頭辞一致が意味論と一致する`` () =
+    // "a" は "a\0" の接頭辞であり、SQLでも "a" < "a\0"。
     let a = SqlValue.Text "a"
     let aNul = SqlValue.Text("a" + string (char 0))
 
-    // 「1 フィールドだけのキー」を接頭辞に使う（2 フィールド目があると
-    // escape された 0x00 の次が 0xFF になり、接頭辞が一致しないのが正しい挙動）。
+    // 「1フィールドだけのキー」を接頭辞に使う（2フィールド目があると
+    // escapeされた0x00の次が0xFFになり、接頭辞が一致しないのが正しい挙動）。
     let pA = keyOfTuple [| a |]
     let kANul = keyOfTuple [| aNul |]
 
@@ -333,7 +333,7 @@ let ``順序保持: escape により接頭辞一致が意味論と一致する``
     Assert.False(KeyBuilder.startsWithPrefix pA kANul)
     Assert.True(compareKeyBytes pA kANul < 0)
 
-    // 接頭辞一致 == SQL の前方一致（同じ比較順序に由来するので一致するはず）
+    // 接頭辞一致 == SQLの前方一致（同じ比較順序に由来するので一致するはず）
     let values =
         [|
             SqlValue.Text "a"
@@ -420,7 +420,7 @@ let ``順序保持: 複合キーのペアでキー順とタプル比較順が一
         )
 
 [<Fact>]
-let ``順序保持: Entry と SstEntry の並びが一致する`` () =
+let ``順序保持: EntryとSstEntryの並びが一致する`` () =
     let random = System.Random 20261111
 
     let makeEntry key seqNo =
@@ -440,7 +440,7 @@ let ``順序保持: Entry と SstEntry の並びが一致する`` () =
         Assert.Equal(sign (Entry.compareKeys eA eB), sign (SstEntry.compare sA sB))
 
 [<Fact>]
-let ``順序保持: KeyOrder は反対称で推移的`` () =
+let ``順序保持: KeyOrderは反対称で推移的`` () =
     let random = System.Random 20261112
 
     let randomPair () =

@@ -14,7 +14,7 @@ type internal Token =
     /// X'ABCD'
     | BlobLit of byte[]
     /// `?` の位置パラメータ。
-    /// 値は SQL テキスト中の出現順（0 始まり）。
+    /// 値はSQLテキスト中の出現順（0始まり）。
     /// 実際の値への置き換えはパーサが行う。
     | Param of int
     /// 記号・演算子
@@ -44,7 +44,7 @@ type internal LexState =
 module internal Lexer =
     /// 予約語の一覧。
     /// パーサはここで定義した綴りだけを受け付ける。
-    /// TRUE / FALSE も Keyword として字句解析する（パーサ側で真偽値リテラル扱い）。
+    /// TRUE / FALSEもKeywordとして字句解析する（パーサ側で真偽値リテラル扱い）。
     let private KeywordSpellings =
         [
             "SELECT"
@@ -101,7 +101,7 @@ module internal Lexer =
         ]
 
     /// 綴り → 正規化した綴り（大文字）の表。
-    /// 大文字小文字を無視して引き、識別子ごとの ToUpperInvariant を避ける。
+    /// 大文字小文字を無視して引き、識別子ごとのToUpperInvariantを避ける。
     let private makeKeywordMap (comparer: System.StringComparer) =
         let pairs =
             KeywordSpellings
@@ -116,11 +116,11 @@ module internal Lexer =
     /// 予約語の表（大文字小文字を区別しない）。
     let private Keywords = makeKeywordMap System.StringComparer.OrdinalIgnoreCase
 
-    /// 非 ASCII を含む識別子は ToUpperInvariant してから引く
+    /// 非ASCIIを含む識別子はToUpperInvariantしてから引く
     /// （ſ のような文字の大文字化で予約語に一致する挙動を保つ）。
     let private KeywordsUpper = makeKeywordMap System.StringComparer.Ordinal
 
-    /// 現在位置の文字を 1つ読み進める。
+    /// 現在位置の文字を1つ読み進める。
     let private advance (input: string) (s: LexState) =
         if s.Index < input.Length && input.[s.Index] = '\n' then
             {
@@ -194,18 +194,18 @@ module internal Lexer =
     /// 識別子の先頭文字か。
     let private isIdentStart (c: char) = System.Char.IsLetter c || c = '_'
 
-    /// 識別子の 2文字目以降か。
+    /// 識別子の2文字目以降か。
     let private isIdentPart (c: char) =
         System.Char.IsLetterOrDigit c || c = '_'
 
-    /// 16進 1桁を数値にする（不正なら -1）。
+    /// 16進1桁を数値にする（不正なら -1）。
     let private hexDigitValue (c: char) =
         if c >= '0' && c <= '9' then int c - int '0'
         elif c >= 'a' && c <= 'f' then int c - int 'a' + 10
         elif c >= 'A' && c <= 'F' then int c - int 'A' + 10
         else -1
 
-    /// 予約語は ASCII だけなので、非 ASCII を含む識別子は低速経路に回す。
+    /// 予約語はASCIIだけなので、非ASCIIを含む識別子は低速経路に回す。
     [<TailCall>]
     let rec private isAscii (s: string) (i: int) =
         if i >= s.Length then true
@@ -242,7 +242,7 @@ module internal Lexer =
         else
             scanDelimitedLoop input n delim (advance input s) sawDouble
 
-    /// 引用符で囲まれた文字列・識別子を 1つ読む。
+    /// 引用符で囲まれた文字列・識別子を1つ読む。
     let private scanDelimited (input: string) (n: int) (delim: char) (start: LexState) =
         scanDelimitedLoop input n delim (advance input start) false
 
@@ -253,7 +253,7 @@ module internal Lexer =
         elif input.[i] = '\'' then i
         else findQuoteEnd input n (i + 1)
 
-    /// 区切り文字列を読み、二重区切りを 1つに畳む。
+    /// 区切り文字列を読み、二重区切りを1つに畳む。
     let private collectDelimited
         (input: string)
         (n: int)
@@ -475,8 +475,8 @@ module internal Lexer =
             | Error e -> err e
         | Error e -> err e
 
-    /// SQL テキストをトークン列へ分解する。
+    /// SQLテキストをトークン列へ分解する。
     /// 位置と出力は不変で、外側の再帰が値を積み上げる。
-    /// `?` は出現順に 0 始まりの番号を振られる。
+    /// `?` は出現順に0始まりの番号を振られる。
     let tokenize (input: string) =
         { Index = 0; Line = 1; Column = 1 } |> collectTokens input input.Length [] 0

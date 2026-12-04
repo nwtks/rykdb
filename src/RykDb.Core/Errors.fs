@@ -1,7 +1,7 @@
 namespace RykDb.Core
 
-/// SQL テキスト中の位置。
-/// `Offset` は 0 始まり、`Line` / `Column` は 1 始まり。
+/// SQLテキスト中の位置。
+/// `Offset` は0始まり、`Line` / `Column` は1始まり。
 /// エラー報告に使う。
 [<Struct>]
 type Position = { Offset: int; Line: int; Column: int }
@@ -16,7 +16,7 @@ type ErrorKind =
     | NameError
     /// 型の不一致や不正な型変換
     | TypeError
-    /// NOT NULL / UNIQUE / PRIMARY KEY などの制約違反
+    /// NOT NULL / UNIQUE / PRIMARY KEYなどの制約違反
     | ConstraintViolation
     /// 存在しないテーブル・列・インデックスを参照した
     | NotFound
@@ -26,9 +26,9 @@ type ErrorKind =
     | CapacityError
     /// チェックサム不一致など、ファイル内容が壊れている
     | CorruptionError
-    /// MVCC の write-write 競合など、同時実行上の衝突
+    /// MVCCのwrite-write競合など、同時実行上の衝突
     | ConflictError
-    /// ファイル I/O の失敗
+    /// ファイルI/Oの失敗
     | IoError
     /// 内部不整合。バグの兆候
     | InternalError
@@ -86,13 +86,13 @@ module DbError =
     let inline corruption (message: string) =
         create ErrorKind.CorruptionError message
 
-    /// write-write 競合などの同時実行衝突。
+    /// write-write競合などの同時実行衝突。
     let inline conflict (message: string) = create ErrorKind.ConflictError message
 
     /// 内部不整合（バグの兆候）。
     let inline internalError (message: string) = create ErrorKind.InternalError message
 
-    /// .NET の I/O 例外を DbError に包む。
+    /// .NETのI/O例外をDbErrorに包む。
     let io (e: exn) =
         {
             Kind = ErrorKind.IoError
@@ -108,11 +108,11 @@ module DbError =
         | None, Some d -> sprintf "%s [%s]" e.Message d
         | None, None -> e.Message
 
-/// 成功値の確保を避ける内部専用 Result。
+/// 成功値の確保を避ける内部専用Result。
 /// <remarks>
-/// 参照 DU の `Result` は成功パスでも `Ok` を確保するため、行ごとのホットパスではこちらを使い、
+/// 参照DUの `Result` は成功パスでも `Ok` を確保するため、行ごとのホットパスではこちらを使い、
 /// 公開境界（`Session` / `Op.toArrayLimited`）で `Result` に戻す。
-/// struct DU なのでケースにフィールド名が必要（FS3585）。
+/// struct DUなのでケースにフィールド名が必要（FS3585）。
 /// `Unchecked.defaultof` で作らず、コレクションの要素にもしない（既定値が `DbOk`、セルも大きくなる）。
 /// </remarks>
 [<Struct>]
@@ -165,15 +165,15 @@ type internal DbResultBuilder() =
 
     member _.ReturnFromFinal(v: Result<'a, DbError>) = v
 
-/// Result の組み合わせ演算子。
-/// AutoOpen にして RykDb.Core 配下で常に使えるようにする。
-/// これらは Result<'_, DbError> 専用で、制御フローに例外を使わない。
+/// Resultの組み合わせ演算子。
+/// AutoOpenにしてRykDb.Core配下で常に使えるようにする。
+/// これらはResult<'_, DbError> 専用で、制御フローに例外を使わない。
 [<AutoOpen>]
 module internal ResultOps =
-    /// Result 計算式で使うビルダ。
+    /// Result計算式で使うビルダ。
     let result = DbResultBuilder()
 
-    /// フラットな bind。
+    /// フラットなbind。
     let inline (>>=) (x: Result<'a, DbError>) (f: 'a -> Result<'b, DbError>) =
         match x with
         | Ok v -> f v
@@ -186,7 +186,7 @@ module internal ResultOps =
     let inline err (e: DbError) = Error e
 
     /// 共有の `Ok()`。
-    /// 参照 DU の `Result` は成功値でも確保するため、行ごとに返す箇所ではこの定数を使う。
+    /// 参照DUの `Result` は成功値でも確保するため、行ごとに返す箇所ではこの定数を使う。
     let OkUnit: Result<unit, DbError> = Ok()
 
     /// 共有の `Ok true`。
@@ -195,8 +195,8 @@ module internal ResultOps =
     /// 共有の `Ok false`。
     let OkFalse: Result<bool, DbError> = Ok false
 
-    /// Result の列を先頭から畳み、最初の Error で打ち切って値のリストを返す。
-    /// `seq` は 1回だけ列挙するので、1回限りの列挙子でも渡せる。
+    /// Resultの列を先頭から畳み、最初のErrorで打ち切って値のリストを返す。
+    /// `seq` は1回だけ列挙するので、1回限りの列挙子でも渡せる。
     [<TailCall>]
     let rec private gather (acc: 'a list) (e: System.Collections.Generic.IEnumerator<Result<'a, DbError>>) =
         if not (e.MoveNext()) then
@@ -206,13 +206,13 @@ module internal ResultOps =
             | Error e -> Error e
             | Ok v -> gather (v :: acc) e
 
-    /// Result の列を値のリストにする。
-    /// 最初の Error で打ち切る。
+    /// Resultの列を値のリストにする。
+    /// 最初のErrorで打ち切る。
     let all (rs: Result<'a, DbError> seq) =
         use e = rs.GetEnumerator()
         gather [] e
 
-    /// 状態付きの畳み込み。最初の Error で打ち切る。
+    /// 状態付きの畳み込み。最初のErrorで打ち切る。
     /// 空の列は `Ok state` を返す。
     let foldOk (step: 's -> 'a -> Result<'s, DbError>) (state: 's) =
         Seq.fold
@@ -222,7 +222,7 @@ module internal ResultOps =
                 | Ok s -> step s item)
             (ret state)
 
-    /// .NET の I/O API は例外を送出するため、そこだけ Result へ包む境界。
+    /// .NETのI/O APIは例外を送出するため、そこだけResultへ包む境界。
     let protect (f: unit -> 'a) =
         try
             Ok(f ())

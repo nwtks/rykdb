@@ -1,32 +1,32 @@
 // ===========================================================================
-// UnusedAudit — 「未使用の private 宣言」の反復監査
+// UnusedAudit — 「未使用のprivate宣言」の反復監査
 //
-//   dotnet run --project tools/UnusedAudit               検証（新規 0 件なら exit 0）
-//   dotnet run --project tools/UnusedAudit -- --all      検出全件（既知分も表示）
-//   dotnet run --project tools/UnusedAudit -- --update   現状をベースラインへ書き出し（内容確認後に）
+//   dotnet run --project tools/UnusedAudit検証（新規0件ならexit 0）
+//   dotnet run --project tools/UnusedAudit -- --all検出全件（既知分も表示）
+//   dotnet run --project tools/UnusedAudit -- --update現状をベースラインへ書き出し（内容確認後に）
 //   dotnet run --project tools/UnusedAudit -- <path>     ベースラインを差し替えて実行
 //
 // 対象:
-//   - module 直下の let private（値・関数）
+//   - module直下のlet private（値・関数）
 //   - module private / type private / member private / val private / member val private
-//   - private 宣言のみ（public / internal は対象外）
-//   - class 内の let は FS1182 が担当するため対象外（--warnon:1182 で検出済み）
+//   - private宣言のみ（public / internalは対象外）
+//   - class内のletはFS1182が担当するため対象外（--warnon:1182で検出済み）
 //
 // 判定:
-//   - FCS の AST で private 宣言と宣言範囲を集める
+//   - FCSのASTでprivate宣言と宣言範囲を集める
 //   - 同じファイルのトークン列から宣言名と一致する識別子を探す
 //   - 宣言範囲の内側（自己再帰を含む）は使用と数えない
 //   - 名前一致のみで判定するため、同名の別宣言は使用とみなす（偽陽性を避ける）
 //   - リフレクション・シリアライズ等で使う宣言はベースラインで追認する
 //
 // 制約:
-//   - private な union case / record フィールド / 演算子 / アクティブパターンは対象外
-//   - .fsi と tests/ は対象外
-//   - 大文字で始まる private 関数（LongIdent 宣言）は取りこぼす（現状の src/ には無い）
+//   - privateなunion case / recordフィールド / 演算子 / アクティブパターンは対象外
+//   - .fsiとtests/ は対象外
+//   - 大文字で始まるprivate関数（LongIdent宣言）は取りこぼす（現状のsrc/ には無い）
 //
-// FCS は NuGet ではなく SDK 同梱品を参照する
+// FCSはNuGetではなくSDK同梱品を参照する
 // （HintPath = `$(MSBuildBinPath)/FSharp/FSharp.Compiler.Service.dll`）。
-// インストール場所・SDK バージョンに依存せず、ビルド中の SDK と必ず一致する。
+// インストール場所・SDKバージョンに依存せず、ビルド中のSDKと必ず一致する。
 // ===========================================================================
 
 open System
@@ -38,7 +38,7 @@ open FSharp.Compiler.Text
 open FSharp.Compiler.Tokenization
 
 // ---------------------------------------------------------------------------
-// リポジトリルート（RykDb.slnx があるディレクトリ）を
+// リポジトリルート（RykDb.slnxがあるディレクトリ）を
 // カレントディレクトリとアセンブリ配置地の両方から上へ遡って探す。
 // ---------------------------------------------------------------------------
 let findRoot () =
@@ -138,7 +138,7 @@ let isAuditableName (name: string) =
     && not (name.Contains "|")
     && (Char.IsLetter name.[0] || name.[0] = '_')
 
-/// `let private f x = ...` の LongIdent 宣言を取り込むか。
+/// `let private f x = ...` のLongIdent宣言を取り込むか。
 /// `let private (Some x) = ...` のようなコンストラクタパターンと区別するため、
 /// 小文字始まり・`op_` 始まりだけを宣言名とみなす。
 let isLikelyFunctionName (name: string) =
@@ -165,8 +165,8 @@ let hasEntryPointAttribute (attrs: SynAttributes) =
 // ---------------------------------------------------------------------------
 // パターンから宣言名を取り出す
 // ---------------------------------------------------------------------------
-/// バインディング自体が private のときの名前。
-/// タプル・As・型注釈をたどり、LongIdent は「private 関数」のときだけ名前として扱う。
+/// バインディング自体がprivateのときの名前。
+/// タプル・As・型注釈をたどり、LongIdentは「private関数」のときだけ名前として扱う。
 let rec topLevelNames (allowLongIdent: bool) (pat: SynPat) : (string * range) list =
     match pat with
     | SynPat.Named(ident = SynIdent(id, _)) -> [ id.idText, id.idRange ]
@@ -227,7 +227,7 @@ let headPatIsPrivate (pat: SynPat) =
     | SynPat.InstanceMember(accessibility = acc) -> isPrivateAccess acc
     | _ -> false
 
-/// 自動プロパティの accessibility。
+/// 自動プロパティのaccessibility。
 let autoPropIsPrivate (access: SynValSigAccess) =
     match access with
     | SynValSigAccess.Single(accessibility = a) -> isPrivateAccess a
@@ -321,7 +321,7 @@ and walkTypeDefn (td: SynTypeDefn) (privateCtx: bool) =
         typeRepr = repr
         members = members
         range = r) ->
-        // DU のケース名・レコードのフィールド名は型名を書かずに使えるため、
+        // DUのケース名・レコードのフィールド名は型名を書かずに使えるため、
         // 型が未使用かどうかはこれらも含めて判定する。
         let aliases =
             match repr with
@@ -422,7 +422,7 @@ let tokenize (path: string) : (string * range) array =
             match tokenOpt with
             | None -> running <- false
             | Some tok ->
-                // RightColumn は包括（最終文字の位置）。
+                // RightColumnは包括（最終文字の位置）。
                 let len = tok.RightColumn - tok.LeftColumn + 1
 
                 if len > 0 && tok.LeftColumn >= 0 && tok.LeftColumn + len <= line.Length then
@@ -446,7 +446,7 @@ let isUsed (tokens: (string * range) array) (d: Decl) =
     |> Array.exists (fun (text, r) -> (text = d.Name || List.contains text d.Aliases) && not (isInside d.Exclude r))
 
 // ---------------------------------------------------------------------------
-// メイン: 解析 → サマリ → ベースライン差分（新規があれば exit 1）
+// メイン: 解析 → サマリ → ベースライン差分（新規があればexit 1）
 // ---------------------------------------------------------------------------
 let checker = FSharpChecker.Create()
 
@@ -509,7 +509,7 @@ let printFinding (d: Decl) =
     if d.Line >= 1 && d.Line <= lines.Length then
         printfn "      %s" (lines[d.Line - 1].Trim())
 
-// --- CLI 引数（先頭はこのアセンブリのパスなので捨てる） ---
+// --- CLI引数（先頭はこのアセンブリのパスなので捨てる） ---
 let cliArgs = Environment.GetCommandLineArgs() |> Array.skip 1 |> Array.toList
 
 let update = cliArgs |> List.exists ((=) "--update")

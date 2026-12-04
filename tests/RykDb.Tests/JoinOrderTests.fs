@@ -1,5 +1,5 @@
 // ===========================================================================
-// JoinOrder.fs のテスト（結合順の貪欲法と Selinger DP）
+// JoinOrder.fsのテスト（結合順の貪欲法とSelinger DP）
 // ===========================================================================
 
 module RykDb.JoinOrderTests
@@ -49,7 +49,7 @@ let private keyedEdge selectivity keys : JoinOrderEdge =
         KeyColumns = keys
     }
 
-/// bushy 木の葉（テーブル名）を集める。
+/// bushy木の葉（テーブル名）を集める。
 let private leavesOf tree =
     let rec go acc tree =
         match tree with
@@ -85,7 +85,7 @@ let ``JoinOrder.bushyPlan: 7テーブル以上では使わない`` () =
 
 [<Fact>]
 let ``JoinOrder.bushyPlan: 分割の方が安ければ右が部分木になる`` () =
-    // a は大きい。b⋈c が極端に小さくなり、最後に a と結合する方が安い。
+    // aは大きい。b⋈cが極端に小さくなり、最後にaと結合する方が安い。
     let items =
         [ item "a" 1_000_000.0 0; item "b" 1_000_000.0 1; item "c" 1_000_000.0 2 ]
 
@@ -93,7 +93,7 @@ let ``JoinOrder.bushyPlan: 分割の方が安ければ右が部分木になる``
     let tree = expectSome "bushy 計画" (JoinOrder.bushyPlan -1.0 edges items)
     Assert.True(isBushyShape tree, sprintf "%A" tree)
 
-/// 順序だけを返す DP。
+/// 順序だけを返すDP。
 let private selinger
     (initialRows: float)
     (initialRowBytes: float)
@@ -107,7 +107,7 @@ let private selinger
     |> Option.map _.Order
 
 [<Fact>]
-let ``JoinOrder.choose: DP が使えるときは DP の順を返す`` () =
+let ``JoinOrder.choose: DPが使えるときはDPの順を返す`` () =
     let items = [ item "b" 1000.0 1; item "c" 100.0 2; item "d" 100.0 3 ]
     let edges = [ keyedEdge (Some 0.1) (Map.ofList [ "a", "k"; "b", "k" ]) ]
 
@@ -116,7 +116,7 @@ let ``JoinOrder.choose: DP が使えるときは DP の順を返す`` () =
     Assert.Equal<string list>([ "c"; "d"; "b" ], order)
 
 [<Fact>]
-let ``JoinOrder.selinger: 小さい左と索引がある辺は INL のコストで優先する`` () =
+let ``JoinOrder.selinger: 小さい左と索引がある辺はINLのコストで優先する`` () =
     let edges = [ keyedEdge (Some 0.1) (Map.ofList [ "a", "j"; "b", "k" ]) ]
 
     let itemWithIndex =
@@ -152,12 +152,12 @@ let ``JoinOrder.selinger: 等値キーの無い辺は入れ子ループのコス
     let hashed =
         expectSome "DP の計画" (JoinOrder.selingerPlan 10.0 32.0 (Set.singleton "a") None -1.0 keyedEdges items)
 
-    // 10*100 + 100 + (100*100 + 1000) = 12,100 が入れ子ループの見積り。
+    // 10*100 + 100 + (100*100 + 1000) = 12,100が入れ子ループの見積り。
     Assert.Equal(12100.0, nested.Cost, 3)
     Assert.True(hashed.Cost < nested.Cost, sprintf "ハッシュ %g < 入れ子ループ %g" hashed.Cost nested.Cost)
 
 [<Fact>]
-let ``JoinOrder.selinger: 右が走査でなければ INL のコストにしない`` () =
+let ``JoinOrder.selinger: 右が走査でなければINLのコストにしない`` () =
     // 実行時のインデックス入れ子ループは右が `Scan`（または `Filter` の連なり）のときだけ。
     let edges = [ keyedEdge (Some 0.1) (Map.ofList [ "a", "j"; "b", "k" ]) ]
     let indexes = [ index "ix_k" [ "k" ] [ 100L ] true ]
@@ -170,7 +170,7 @@ let ``JoinOrder.selinger: 右が走査でなければ INL のコストにしな�
     let withoutLookup =
         expectSome "DP の計画" (JoinOrder.selingerPlan 1.0 32.0 (Set.singleton "a") None -1.0 edges [ notLookupable ])
 
-    // 右を実行しない INL は 1*0.5 + 100 = 100.5、ハッシュは 1 + 1000 + 100 + 0.1 = 1101.1。
+    // 右を実行しないINLは1*0.5 + 100 = 100.5、ハッシュは1 + 1000 + 100 + 0.1 = 1101.1。
     Assert.Equal(100.5, withLookup.Cost, 3)
     Assert.Equal(1101.1, withoutLookup.Cost, 3)
 
@@ -193,18 +193,18 @@ let ``JoinOrder.selinger: マージ結合は左が走査のときだけ候補に
     let plan =
         expectSome "DP の計画" (JoinOrder.selingerPlan 1.0 32.0 (Set.singleton "a") (Some [ "k" ]) 100.0 edges items)
 
-    // 先頭は a のつもりなので、b と c の順だけを見る（マージ連鎖は前提にしない）。
+    // 先頭はaのつもりなので、bとcの順だけを見る（マージ連鎖は前提にしない）。
     Assert.Equal<string list>([ "b"; "c" ], plan.Order)
 
 [<Fact>]
-let ``JoinOrder.selinger: 同点は FROM の位置順にする`` () =
+let ``JoinOrder.selinger: 同点はFROMの位置順にする`` () =
     let items = [ item "b" 10.0 1; item "c" 10.0 2 ]
     let edges = [ edge "a" "b"; edge "a" "c" ]
     let order = selinger 100.0 1.0 (Set.singleton "a") None -1.0 edges items
     Assert.Equal<string list option>(Some [ "b"; "c" ], order)
 
 [<Fact>]
-let ``JoinOrder.selinger: 推定が無限なら DP を使わない`` () =
+let ``JoinOrder.selinger: 推定が無限ならDPを使わない`` () =
     let items = [ item "b" 10.0 1; item "c" 10.0 2 ]
 
     let order =
@@ -213,7 +213,7 @@ let ``JoinOrder.selinger: 推定が無限なら DP を使わない`` () =
     Assert.True order.IsNone
 
 [<Fact>]
-let ``JoinOrder.selinger: 上限を超えるテーブル数では DP を使わない`` () =
+let ``JoinOrder.selinger: 上限を超えるテーブル数ではDPを使わない`` () =
     let items = [ for i in 1..13 -> item (sprintf "t%d" i) 10.0 i ]
     let items = item "a" 1.0 0 :: items
 
@@ -223,8 +223,8 @@ let ``JoinOrder.selinger: 上限を超えるテーブル数では DP を使わ�
 
 [<Fact>]
 let ``JoinOrder.selinger: 作業メモリを超えるとスピル分のコストが乗る`` () =
-    // build 側（1000行 × 32B = 32,000B）が 1KB の作業メモリに収まらない。
-    // 退避した行は書き出し + 読み直しの 2回としてコストに乗る。
+    // build側（1000行 × 32B = 32,000B）が1KBの作業メモリに収まらない。
+    // 退避した行は書き出し + 読み直しの2回としてコストに乗る。
     let items = [ item "b" 1000.0 1 ]
     let edges = [ keyedEdge None (Map.ofList [ "a", "k"; "b", "k" ]) ]
 
@@ -237,9 +237,9 @@ let ``JoinOrder.selinger: 作業メモリを超えるとスピル分のコスト
     Assert.Equal(expected, (plan 1024.0).Cost, 3)
 
 [<Fact>]
-let ``JoinOrder.selinger: 主キーと索引の両方があるとき主キーの INL コストを使う`` () =
+let ``JoinOrder.selinger: 主キーと索引の両方があるとき主キーのINLコストを使う`` () =
     // 実行側は主キーを優先する。計画側も同じ判定を使わないと
-    // 「DP は索引のコストで選ぶが実行は主キー」という静かな不一致が起きる。
+    // 「DPは索引のコストで選ぶが実行は主キー」という静かな不一致が起きる。
     let edges = [ keyedEdge (Some 0.1) (Map.ofList [ "a", "k"; "b", "k" ]) ]
     let indexes = [ index "__pk" [ "k" ] [] true; index "ix_k" [ "k" ] [ 1L ] false ]
     let item = itemWith "b" 1000.0 2 indexes None
@@ -247,6 +247,6 @@ let ``JoinOrder.selinger: 主キーと索引の両方があるとき主キーの
     let plan =
         expectSome "DP の計画" (JoinOrder.selingerPlan 10.0 32.0 (Set.singleton "a") None -1.0 edges [ item ])
 
-    // 主キー（一意）の probe 単価 0.5: 10 * 0.5 + 1000 = 1005。
-    // 索引（非一意）なら 10 * 0.8 + 1000 = 1008 になる。
+    // 主キー（一意）のprobe単価0.5: 10 * 0.5 + 1000 = 1005。
+    // 索引（非一意）なら10 * 0.8 + 1000 = 1008になる。
     Assert.Equal(1005.0, plan.Cost, 3)

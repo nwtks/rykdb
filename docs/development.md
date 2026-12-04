@@ -177,7 +177,7 @@ pipeは関数側を末尾位置として継承する。
 - `ParserTests`: `Parser` / `ParserDml` / `ParserDdl` を公開API（`parseStatements`）経由でまとめて検証する
 - `DmlOpsTests`: `DmlOps` / `DmlOpsInsert` / `DmlOpsUpdate` / `DmlOpsDelete` を公開API経由でまとめて検証する
 - `OptimizerExecTests`: `OptimizerExec` / `OptimizerJoinExec` / `OptimizerJoinFrames` を `exec` 経由でまとめて検証する
-- `SpillTests`: `Spill` / `SpillRun` を run の往復とスプール経由でまとめて検証する
+- `SpillTests`: `Spill` / `SpillRun` をrunの往復とスプール経由でまとめて検証する
 
 SQLの構文と意味論は`SqlReferenceTests.fs`にまとめ、テスト名には`SqlReference:`を付ける。
 
@@ -311,16 +311,16 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
   `JoinWithResidual`、`NestedLoopNoMatch`
 - 相関サブクエリ:
   `CorrelatedExistsValueSet`、`CorrelatedExistsApply`
-  （`SessionOptions.Decorrelate`の有効/無効の A/B）
+  （`SessionOptions.Decorrelate`の有効/無効のA/B）
 - 相関サブクエリ（`CorrelatedBenchmarks`）:
   `ExistsSemiJoin`、`NotExistsAntiJoin`、`ScalarMaxJoin`、`InSemiJoin`、
   `NotInAntiJoin`、`NotInNestedAntiJoin`、`ExistsApply`、`ScalarMaxApply`、
   `NotInApply`、`NotInNestedApply`
-  （セミ/アンチ結合・集約の decorrelation と Apply の A/B）
+  （セミ/アンチ結合・集約のdecorrelationとApplyのA/B）
 - 相関サブクエリのスケール（`ScalingBenchmarks`）:
   `ExistsSemiJoin`、`InSemiJoin`、`NotInAntiJoin`、`ScalarMaxJoin`、
   `InMarkJoin`、`InMarkJoinNested`
-  （`InnerRows` = 1000 / 10000 と `Indexed` = false / true の直積。
+  （`InnerRows` = 1000 / 10000と `Indexed` = false / trueの直積。
   外側1000行の固定で、内側の行数と索引の有無による伸び方を見る。
   `InMarkJoinNested` は相関が非等値のマーク結合で、`IN`のキーで内側を引く経路）
 - 結合順と統計:
@@ -352,7 +352,7 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
 これによりバックグラウンドcompactionのタイミングを測定結果から除く。
 
 計画と実行を分けるシナリオでは、`Session.PrepareSelect`（internal）で計画だけを作り、
-`Optimizer.exec`と`Op.toArrayLimited`を繰り返す。
+`OptimizerExec.exec`と`Op.toArrayLimited`を繰り返す。
 実行ごとに`Scope.DisposeAll()`を呼ぶ。
 
 割当値はReleaseビルドの最適化と割当除去の影響を受ける。

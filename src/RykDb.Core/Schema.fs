@@ -4,14 +4,14 @@
 
 namespace RykDb.Core
 
-/// 出力の 1列。
+/// 出力の1列。
 type internal OutputColumn =
     {
         /// 表示名（別名があればそれ、無ければ列名）
         Name: string
         /// 修飾名（`t.id`）。修飾子付き参照の解決に使う。
         Qualifier: string option
-        /// 型（式から導出できない場合は None）
+        /// 型（式から導出できない場合はNone）
         DataType: DataType option
     }
 
@@ -21,7 +21,7 @@ type internal OutputColumn =
         | None -> this.Name
 
 module internal OutputColumn =
-    /// テーブルの 1列から作る（修飾名はテーブル名か別名）。
+    /// テーブルの1列から作る（修飾名はテーブル名か別名）。
     let ofTableColumn (table: string) (col: ColumnDefinition) =
         {
             Name = col.Name
@@ -42,7 +42,7 @@ module internal Schema =
     /// 列のないスキーマ。
     let Empty = { Columns = [||]; Tables = [] }
 
-    /// 横連結（JOIN 用）。
+    /// 横連結（JOIN用）。
     let concat (schema: Schema) (other: Schema) =
         if Array.isEmpty schema.Columns then
             if List.isEmpty schema.Tables then
@@ -61,16 +61,16 @@ module internal Schema =
                 Tables = schema.Tables @ other.Tables
             }
 
-    /// スキーマ列を左から連結する（FROM / JOIN の出力スキーマ組み立て）。
+    /// スキーマ列を左から連結する（FROM / JOINの出力スキーマ組み立て）。
     let concatAll = List.fold concat Empty
 
     /// `*` / `t.*` が表す出力列を展開する。
-    /// どちらもなければ None。
+    /// どちらもなければNone。
     /// <remarks>
     /// ヘッダ行（projectColumns）と射影の式（OpsProject.project）が同じ列を共有する。
     /// どちらかが先に変わると `SELECT *` の列数とヘッダがずれる（実際にずれた）。
-    /// Expr は `[<NoComparison>]` なので「どちらの star だったか」は別のフラグで返す
-    /// （qualified = `t.*` なら true）。
+    /// Exprは `[<NoComparison>]` なので「どちらのstarだったか」は別のフラグで返す
+    /// （qualified = `t.*` ならtrue）。
     /// </remarks>
     let expandStar (e: Expr) (schema: Schema) =
         match e with
@@ -84,8 +84,8 @@ module internal Schema =
             )
         | _ -> None
 
-    /// 指定した修飾子（テーブル名・別名）の列が 1つ以上あるか。
-    /// 存在しない `t.*` を 0列の成功にしないための検証に使う。
+    /// 指定した修飾子（テーブル名・別名）の列が1つ以上あるか。
+    /// 存在しない `t.*` を0列の成功にしないための検証に使う。
     let hasQualifier (qualifier: string) (schema: Schema) =
         schema.Columns
         |> Array.exists (fun c ->
@@ -94,9 +94,9 @@ module internal Schema =
             | None -> false)
 
     /// 式を「列の直接参照」に読み替える。
-    /// Column はそのまま。修飾子なしの裸の名前（Name）も列として扱う
-    /// （パーサが WHERE / ORDER BY の裸の名前を Name にするため）。
-    /// 集約呼び出しや式は列ではないので None。
+    /// Columnはそのまま。修飾子なしの裸の名前（Name）も列として扱う
+    /// （パーサがWHERE / ORDER BYの裸の名前をNameにするため）。
+    /// 集約呼び出しや式は列ではないのでNone。
     let tryAsColumnRef =
         function
         | Expr.Column c -> Some c
@@ -157,8 +157,8 @@ module internal Schema =
             |> DbError.name
             |> err
 
-/// SELECT の射影（出力式とヘッダ）を 1回の展開でまとめたもの。
-/// `OpsProject.project`（行の値）と `Plan` のヘッダが同じ展開用スキーマ（論理 = FROM 順）を共有し、
+/// SELECTの射影（出力式とヘッダ）を1回の展開でまとめたもの。
+/// `OpsProject.project`（行の値）と `Plan` のヘッダが同じ展開用スキーマ（論理 = FROM順）を共有し、
 /// 「ヘッダの列数と行の幅がずれる」不変条件違反を防ぐ。
 /// 行の評価は実レイアウトで行うため、`OpsProject.project` は展開用と評価用のスキーマを別に受け取る。
 type internal SelectProjection =
@@ -196,7 +196,7 @@ module internal SelectProjection =
             | Error _ -> None
         | None -> None
 
-    /// 射影後の列 1つを作る（型は直接参照からだけ引き継ぐ）。
+    /// 射影後の列1つを作る（型は直接参照からだけ引き継ぐ）。
     let private projectedColumn (schema: Schema) (name: string) (e: Expr) =
         {
             Name = name
@@ -211,7 +211,7 @@ module internal SelectProjection =
     /// 入力スキーマのヘッダをそのまま返すと `SELECT id` が `people.id` になるので、
     /// 射影後の名前を組み立て直す必要がある。
     /// 型は「直接の列参照」だけ引き継ぐ（式の型推論はしない）。
-    /// 派生テーブル（FROM のサブクエリ）の列型が None だとハッシュ結合のキーにできないため、
+    /// 派生テーブル（FROMのサブクエリ）の列型がNoneだとハッシュ結合のキーにできないため、
     /// `SELECT id, v AS x FROM t` や `SELECT *` のような形では型を残す。
     /// </remarks>
     let private projectedColumns (useDisplayName: bool) (schema: Schema) =

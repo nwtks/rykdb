@@ -1,20 +1,20 @@
 // ===========================================================================
-// RykDb の性能ベンチマーク。
+// RykDbの性能ベンチマーク。
 //
 // 目的: 性能に影響する変更の前後を同じ条件で比較できるようにする。
-// CI ではビルドのみ。実行は手元で `dotnet run -c Release` を使う。
+// CIではビルドのみ。実行は手元で `dotnet run -c Release` を使う。
 //
 // 方針:
-//   * クエリ系は `Session.OpenWithSync`（同期 compaction）で開き、
-//     背景 compaction のタイミングで測定が揺れないようにする。
-//   * シード後は一度 Close して memtable を SSTable へ flush し、
+//   * クエリ系は `Session.OpenWithSync`（同期compaction）で開き、
+//     背景compactionのタイミングで測定が揺れないようにする。
+//   * シード後は一度CloseしてmemtableをSSTableへflushし、
 //     ディスクからの走査を測る（再オープンして測定する）。
-//   * ポイント検索は 4段階を同じ DB で測れるようにする:
-//       PointLookup（SQL）> PointLookupParsed（parse 済みの文）
+//   * ポイント検索は4段階を同じDBで測れるようにする:
+//       PointLookup（SQL）> PointLookupParsed（parse済みの文）
 //       > PointLookupPlanned（計画済みの木）> PointLookupStorage（ストレージ直）
-//     差を取ると parse / plan / 実行の内訳になる。
-//   * parse 単体は ParsePoint（字句解析 + 構文解析だけ）で直接測る。
-//   * compaction は内部 API を使い、4本の L0 ファイルを 1回 compact する。
+//     差を取るとparse / plan / 実行の内訳になる。
+//   * parse単体はParsePoint（字句解析 + 構文解析だけ）で直接測る。
+//   * compactionは内部APIを使い、4本のL0ファイルを1回compactする。
 //     出力は呼び出しごとに削除する（削除時間は測定対象外）。
 // ===========================================================================
 
@@ -45,29 +45,29 @@ module private BenchEnv =
             ()
 
 module private BenchText =
-    /// 48文字程度の TEXT 値（可変長の符号化・コピーを含む行を作る）。
+    /// 48文字程度のTEXT値（可変長の符号化・コピーを含む行を作る）。
     let ofInt (i: int) =
         sprintf "value-%08d-0123456789abcdef0123456789abcdef" i
 
 /// クエリ系のベンチマーク。
-/// シードは 1回だけ行い、その後は同じ DB を読み続ける。
+/// シードは1回だけ行い、その後は同じDBを読み続ける。
 [<MemoryDiagnoser>]
 type QueryBenchmarks() =
     let mutable session = Unchecked.defaultof<Session>
     let mutable root = ""
-    /// `pointSql` を parse した文。parse を除いた実行を測るために 1回だけ作る。
+    /// `pointSql` をparseした文。parseを除いた実行を測るために1回だけ作る。
     let mutable parsedLookup = Unchecked.defaultof<Statement>
-    /// `pointSql` の計画。parse と plan を除いた実行を測るために 1回だけ作る。
+    /// `pointSql` の計画。parseとplanを除いた実行を測るために1回だけ作る。
     let mutable lookupPlan = Unchecked.defaultof<PlannedQuery>
-    /// 4テーブル結合の DP / 貪欲計画（A/B 用）。
+    /// 4テーブル結合のDP / 貪欲計画（A/B用）。
     let mutable join4SparseDp = Unchecked.defaultof<PlannedQuery>
     let mutable join4SparseGreedy = Unchecked.defaultof<PlannedQuery>
     let mutable join4DenseDp = Unchecked.defaultof<PlannedQuery>
     let mutable join4DenseGreedy = Unchecked.defaultof<PlannedQuery>
-    /// 相関 EXISTS の decorrelation 無効の A/B 用（同じデータを別 root に持つ）。
+    /// 相関EXISTSのdecorrelation無効のA/B用（同じデータを別rootに持つ）。
     let mutable offSession = Unchecked.defaultof<Session>
     let mutable offRoot = ""
-    /// `SELECT b` が復号する列（id, a, b の b だけ）。PkLookup が使うマスクと同じ。
+    /// `SELECT b` が復号する列（id, a, bのbだけ）。PkLookupが使うマスクと同じ。
     let lookupMask = [| false; false; true |]
     let pointSql = "SELECT b FROM t WHERE id = 50000"
     let countSql = "SELECT COUNT(*) FROM t"
@@ -77,19 +77,19 @@ type QueryBenchmarks() =
     let constantCountSql = "SELECT COUNT(*) FROM t WHERE 1 = 1"
     let joinSql = "SELECT COUNT(*) FROM a JOIN b ON a.id = b.id JOIN c ON b.id = c.id"
     let mergeJoinSql = "SELECT COUNT(*) FROM a JOIN b ON a.id = b.id"
-    // 左を主キー 1行に絞るので右を主キーで引く（IndexNestedLoop(pk)）。
+    // 左を主キー1行に絞るので右を主キーで引く（IndexNestedLoop(pk)）。
     let indexNestedLoopSql =
         "SELECT COUNT(*) FROM a JOIN b ON a.id = b.id WHERE a.id = 10000"
 
-    // 直積を含む疎な 4テーブル結合（結合順の DP で中間行数が変わる形）。
+    // 直積を含む疎な4テーブル結合（結合順のDPで中間行数が変わる形）。
     let join4SparseSql =
         "SELECT COUNT(*) FROM j1 JOIN j2 ON TRUE JOIN j3 ON TRUE JOIN j4 ON j3.id = j4.id"
 
-    // 全テーブルが結合述語で繋がる密な 4テーブル結合。
+    // 全テーブルが結合述語で繋がる密な4テーブル結合。
     let join4DenseSql =
         "SELECT COUNT(*) FROM j1 JOIN j2 ON j1.id = j2.id JOIN j3 ON j2.id = j3.id JOIN j4 ON j3.id = j4.id"
 
-    // 同じ形・同じ行数で、ANALYZE していないテーブル（統計あり / なしの比較用）。
+    // 同じ形・同じ行数で、ANALYZEしていないテーブル（統計あり / なしの比較用）。
     let join4SparseNoStatsSql =
         "SELECT COUNT(*) FROM k1 JOIN k2 ON TRUE JOIN k3 ON TRUE JOIN k4 ON k3.id = k4.id"
 
@@ -98,9 +98,9 @@ type QueryBenchmarks() =
 
     let residualJoinSql =
         "SELECT COUNT(*) FROM a JOIN b ON a.id = b.id AND a.v + b.v > 190"
-    // 結果は 0行。ON 句だけを 200 × 20,000回評価する（出力行の割当を除く）。
+    // 結果は0行。ON句だけを200 × 20,000回評価する（出力行の割当を除く）。
     let nestedLoopSql = "SELECT COUNT(*) FROM c JOIN b ON c.v = b.v + 1000"
-    // EXISTS の等値相関の A/B（500行 / 50種類のキー）。
+    // EXISTSの等値相関のA/B（500行 / 50種類のキー）。
     let correlatedSql =
         "SELECT COUNT(*) FROM ct AS o WHERE EXISTS (SELECT 1 FROM ct AS x WHERE x.v = o.v)"
 
@@ -108,7 +108,7 @@ type QueryBenchmarks() =
         let values = [ for i in 0..99 -> sprintf "(%d, 'payload')" i ] |> String.concat ", "
         sprintf "BEGIN; INSERT INTO ins VALUES %s; ROLLBACK;" values
 
-    /// 10,000行を 2,000行ずつ 5文に分けた INSERT（1 transaction で流して ROLLBACK する）。
+    /// 10,000行を2,000行ずつ5文に分けたINSERT（1 transactionで流してROLLBACKする）。
     let insert10kStatements =
         [|
             for block in 0..4 ->
@@ -121,7 +121,7 @@ type QueryBenchmarks() =
                 sprintf "INSERT INTO ins VALUES %s" values
         |]
 
-    /// 主キーのポイント検索 500回分（SQL の組み立て時間を測定に含めない）。
+    /// 主キーのポイント検索500回分（SQLの組み立て時間を測定に含めない）。
     let lookup500Sql =
         Array.init 500 (fun i -> sprintf "SELECT b FROM t WHERE id = %d" (i + 1))
 
@@ -284,28 +284,28 @@ type QueryBenchmarks() =
         BenchEnv.deleteDir root
         BenchEnv.deleteDir offRoot
 
-    /// 主キーのポイント検索（SSTable の Bloom + 部分読み）。
+    /// 主キーのポイント検索（SSTableのBloom + 部分読み）。
     [<Benchmark>]
     member this.PointLookup() = this.Exec pointSql
 
     /// 字句解析 + 構文解析だけ（計画・実行はしない）。
-    /// `PointLookup` と `PointLookupParsed` の差が parse のコストになるが、
-    /// ここではパーサの変更を直接 A/B するために単体で測る。
+    /// `PointLookup` と `PointLookupParsed` の差がparseのコストになるが、
+    /// ここではパーサの変更を直接A/Bするために単体で測る。
     [<Benchmark>]
     member _.ParsePoint() =
         (Parser.parseStatements pointSql |> Check.ok).Length
 
-    /// parse 済みの文をそのまま実行する（lexer / parser と Session のゲートを通らない）。
-    /// `PointLookup` との差が parse のコストになる。
+    /// parse済みの文をそのまま実行する（lexer / parserとSessionのゲートを通らない）。
+    /// `PointLookup` との差がparseのコストになる。
     [<Benchmark>]
     member _.PointLookupParsed() =
-        // 読み取り専用の SELECT は状態を変えないので、同じ Session を使い続けられる。
+        // 読み取り専用のSELECTは状態を変えないので、同じSessionを使い続けられる。
         let result = session.ExecuteStatement parsedLookup |> Check.ok
         result.Rows.Length
 
-    /// 計画済みの論理木から Op を組み立てて実行する（parse も plan もしない）。
+    /// 計画済みの論理木からOpを組み立てて実行する（parseもplanもしない）。
     /// `PointLookupParsed` との差がプランナのコストになる。
-    /// 行の materialize は `Op.toArrayLimited` まで
+    /// 行のmaterializeは `Op.toArrayLimited` まで
     /// （`Engine.runSelect` の `ensureLoaded` / 行の複製は含まない）。
     [<Benchmark>]
     member _.PointLookupPlanned() =
@@ -318,7 +318,7 @@ type QueryBenchmarks() =
             ctx.Scope.DisposeAll()
 
     /// ストレージ層の主キー検索だけ（`PkLookup` が実行する呼び出しそのもの）。
-    /// Dml → RowStore → SSTable のポイント検索と、必要な列の復号だけを測る。
+    /// Dml → RowStore → SSTableのポイント検索と、必要な列の復号だけを測る。
     [<Benchmark>]
     member _.PointLookupStorage() =
         let ctx = lookupPlan.Context
@@ -332,7 +332,7 @@ type QueryBenchmarks() =
         finally
             ctx.Scope.DisposeAll()
 
-    /// 全件の COUNT(*)。
+    /// 全件のCOUNT(*)。
     /// 現状は値もデコードするため、値の遅延デコードの効果を測る基準になる。
     [<Benchmark>]
     member this.CountStar() = this.Exec countSql
@@ -349,32 +349,32 @@ type QueryBenchmarks() =
     [<Benchmark>]
     member this.SelectConstant() = this.Exec constantSql
 
-    /// 定数述語の COUNT(*)（行の値を一切読まない）。
+    /// 定数述語のCOUNT(*)（行の値を一切読まない）。
     [<Benchmark>]
     member this.CountConstantWhere() = this.Exec constantCountSql
 
-    /// 3テーブル JOIN（主キー同士の等値結合）。
+    /// 3テーブルJOIN（主キー同士の等値結合）。
     [<Benchmark>]
     member this.Join3Tables() = this.Exec joinSql
 
-    /// 直積を含む疎な 4テーブル JOIN（結合順の効果を測る）。
+    /// 直積を含む疎な4テーブルJOIN（結合順の効果を測る）。
     [<Benchmark>]
     member this.Join4TablesSparse() = this.Exec join4SparseSql
 
-    /// 全テーブルが結合述語で繋がる密な 4テーブル JOIN。
+    /// 全テーブルが結合述語で繋がる密な4テーブルJOIN。
     [<Benchmark>]
     member this.Join4TablesDense() = this.Exec join4DenseSql
 
-    /// 疎な 4テーブル JOIN を統計なしのテーブルで実行する（統計ありとの比較用）。
+    /// 疎な4テーブルJOINを統計なしのテーブルで実行する（統計ありとの比較用）。
     [<Benchmark>]
     member this.Join4TablesSparseNoStats() = this.Exec join4SparseNoStatsSql
 
-    /// 密な 4テーブル JOIN を統計なしのテーブルで実行する（統計ありとの比較用）。
+    /// 密な4テーブルJOINを統計なしのテーブルで実行する（統計ありとの比較用）。
     [<Benchmark>]
     member this.Join4TablesDenseNoStats() = this.Exec join4DenseNoStatsSql
 
-    /// 計画済みの 4テーブル JOIN を実行する（parse / plan を含めない）。
-    /// DP と貪欲の差はこの 4 つを比べる。
+    /// 計画済みの4テーブルJOINを実行する（parse / planを含めない）。
+    /// DPと貪欲の差はこの4つを比べる。
     member private _.RunPlanned(plan: PlannedQuery) =
         try
             let op = OptimizerExec.exec plan.Context plan.Tree plan.Input |> Check.ok
@@ -399,34 +399,34 @@ type QueryBenchmarks() =
     [<Benchmark>]
     member this.MergeJoin2Tables() = this.Exec mergeJoinSql
 
-    /// 左が主キー 1行の等値結合（右を主キーで引くインデックス入れ子ループ）。
+    /// 左が主キー1行の等値結合（右を主キーで引くインデックス入れ子ループ）。
     /// 4つの結合アルゴリズムを同じデータで比べるための計測。
     [<Benchmark>]
     member this.IndexNestedLoop2Tables() = this.Exec indexNestedLoopSql
 
-    /// 等値キー + residual の結合（左右の行を連結せずに ON を評価する経路）。
+    /// 等値キー + residualの結合（左右の行を連結せずにONを評価する経路）。
     [<Benchmark>]
     member this.JoinWithResidual() = this.Exec residualJoinSql
 
-    /// 非等値の入れ子ループ（結果 0行）。ON 句の評価だけを測る。
+    /// 非等値の入れ子ループ（結果0行）。ON句の評価だけを測る。
     [<Benchmark>]
     member this.NestedLoopNoMatch() = this.Exec nestedLoopSql
 
-    /// EXISTS の等値相関を ValueSet へ置き換える経路（decorrelation 有効）。
+    /// EXISTSの等値相関をValueSetへ置き換える経路（decorrelation有効）。
     [<Benchmark>]
     member _.CorrelatedExistsValueSet() =
         session.Execute correlatedSql |> Check.ok |> ignore
 
-    /// 同じクエリを現行の Apply（外側行ごとの再計画）で実行する。
+    /// 同じクエリを現行のApply（外側行ごとの再計画）で実行する。
     [<Benchmark>]
     member _.CorrelatedExistsApply() =
         offSession.Execute correlatedSql |> Check.ok |> ignore
 
-    /// 100行の INSERT + ROLLBACK（parse / plan / 制約検査 / transaction バッファ）。
+    /// 100行のINSERT + ROLLBACK（parse / plan / 制約検査 / transactionバッファ）。
     [<Benchmark>]
     member this.Insert100Rows() = this.Exec insertSql
 
-    /// 10,000行の INSERT（2,000行 × 5文）+ ROLLBACK。
+    /// 10,000行のINSERT（2,000行 × 5文）+ ROLLBACK。
     [<Benchmark>]
     member this.Insert10kRows() =
         this.Exec "BEGIN"
@@ -436,7 +436,7 @@ type QueryBenchmarks() =
 
         this.Exec "ROLLBACK"
 
-    /// 主キーのポイント検索を 500回連続で行う。
+    /// 主キーのポイント検索を500回連続で行う。
     [<Benchmark>]
     member _.PointLookup500() =
         let mutable rows = 0L
@@ -448,8 +448,8 @@ type QueryBenchmarks() =
         rows
 
 /// スピル経路を強制するベンチマーク。
-/// 作業メモリを 1バイトにして、DISTINCT / GROUP BY / JOIN / ORDER BY が
-/// 一時ファイルへ退避する経路を測る（通常経路との差は QueryBenchmarks と比較する）。
+/// 作業メモリを1バイトにして、DISTINCT / GROUP BY / JOIN / ORDER BYが
+/// 一時ファイルへ退避する経路を測る（通常経路との差はQueryBenchmarksと比較する）。
 [<MemoryDiagnoser>]
 type SpillBenchmarks() =
     let mutable session = Unchecked.defaultof<Session>
@@ -538,28 +538,28 @@ type SpillBenchmarks() =
         BenchEnv.deleteDir root
         BenchEnv.deleteDir baseRoot
 
-    /// DISTINCT の外部重複除去（連番で最初の出現順を復元する経路）。
+    /// DISTINCTの外部重複除去（連番で最初の出現順を復元する経路）。
     [<Benchmark>]
     member this.DistinctSpill() = this.Exec distinctSql
 
-    /// GROUP BY の外部集約（パーティション＋salt 再分割の経路）。
+    /// GROUP BYの外部集約（パーティション＋salt再分割の経路）。
     [<Benchmark>]
     member this.GroupBySpill() = this.Exec groupBySql
 
-    /// 3テーブル JOIN（右側が上限を超え、パーティション分割ハッシュへ入る経路）。
+    /// 3テーブルJOIN（右側が上限を超え、パーティション分割ハッシュへ入る経路）。
     [<Benchmark>]
     member this.Join3TablesSpill() = this.Exec joinSql
 
-    /// 結合キーが主キーでない 3テーブル JOIN（未整列のキーでハッシュのパーティション経路を通る）。
+    /// 結合キーが主キーでない3テーブルJOIN（未整列のキーでハッシュのパーティション経路を通る）。
     [<Benchmark>]
     member this.JoinByValueSpill() = this.Exec joinByValueSql
 
-    /// ORDER BY の外部マージソート（受け皿 1バイト）。
+    /// ORDER BYの外部マージソート（受け皿1バイト）。
     [<Benchmark>]
     member this.SortSpill() = this.Exec sortSql
 
-/// compaction のベンチマーク。
-/// L0 に 4ファイル（各 25,000件）を作り、1回の L0 → L1 compaction を測る。
+/// compactionのベンチマーク。
+/// L0に4ファイル（各25,000件）を作り、1回のL0 → L1 compactionを測る。
 [<MemoryDiagnoser>]
 type CompactionBenchmarks() =
     let mutable dir = ""
@@ -601,7 +601,7 @@ type CompactionBenchmarks() =
     [<GlobalCleanup>]
     member _.Cleanup() = BenchEnv.deleteDir dir
 
-    /// L0 の 4ファイルを 1回 compaction する。
+    /// L0の4ファイルを1回compactionする。
     [<Benchmark>]
     member this.CompactL0() =
         let result, _ =
@@ -620,7 +620,7 @@ type CompactionBenchmarks() =
             FileMetaData.deleteObsolete dir files |> Check.ok |> ignore
 
 /// 式評価器のマイクロベンチ。
-/// DB を使わず、`Eval` の Kont / Step などの割当だけを見る。
+/// DBを使わず、`Eval` のKont / Stepなどの割当だけを見る。
 [<MemoryDiagnoser>]
 type EvalBenchmarks() =
     let outCol name =
@@ -643,7 +643,7 @@ type EvalBenchmarks() =
     let col name =
         Expr.Column { Qualifier = Some "t"; Name = name }
 
-    // a = b + 1000（二項 2 つ + 列 2 つ + リテラル 1 つ）
+    // a = b + 1000（二項2つ + 列2つ + リテラル1つ）
     let binary =
         Expr.Binary(BinaryOp.Eq, col "a", Expr.Binary(BinaryOp.Add, col "b", Expr.Literal(Literal.Int 1000L)))
 
@@ -689,14 +689,14 @@ type EvalBenchmarks() =
         | DbErr _ -> failwith "比較できませんでした"
 
 /// Op（Volcano pull）のマイクロベンチ。
-/// DB を使わず、pull 層（`Op.next` / `Op.pull` / `map` / `filter` / `skip` / `take`）の割当を見る。
+/// DBを使わず、pull層（`Op.next` / `Op.pull` / `map` / `filter` / `skip` / `take`）の割当を見る。
 [<MemoryDiagnoser>]
 type OpBenchmarks() =
-    /// 1行 2列（a, b）。フィルタは a、変換は b を使う。
+    /// 1行2列（a, b）。フィルタはa、変換はbを使う。
     let rows =
         Array.init 10_000 (fun i -> [| SqlValue.Int(int64 i); SqlValue.Int(int64 (i % 100)) |])
 
-    /// a >= 5000 だけ通す。
+    /// a >= 5000だけ通す。
     let predicate (r: SqlValue array) =
         DbOk(
             match r.[0] with
@@ -704,7 +704,7 @@ type OpBenchmarks() =
             | _ -> false
         )
 
-    /// b を +1 する（新しい行を作る）。
+    /// bを +1する（新しい行を作る）。
     let mapper (r: SqlValue array) =
         DbOk
             [|
@@ -716,7 +716,7 @@ type OpBenchmarks() =
                 )
             |]
 
-    /// 1行だけの Step。`next` の呼び出しコストだけを見る（Step は純粋なので再利用してよい）。
+    /// 1行だけのStep。`next` の呼び出しコストだけを見る（Stepは純粋なので再利用してよい）。
     let step = Op.emit [| SqlValue.Int 1L |] Op.Empty
 
     /// 材料化だけ（`ofArray` → `toArray`）。
@@ -724,7 +724,7 @@ type OpBenchmarks() =
     member _.OpMaterialize() =
         Op.ofArray rows |> Op.toArray |> Check.ok |> ignore
 
-    /// filter → map → skip → take のパイプライン（10,000行のうち 1,000行を出す）。
+    /// filter → map → skip → takeのパイプライン（10,000行のうち1,000行を出す）。
     [<Benchmark>]
     member _.OpFilterMapTake() =
         Op.ofArray rows
@@ -736,7 +736,7 @@ type OpBenchmarks() =
         |> Check.ok
         |> ignore
 
-    /// `Step` から 1行引く。`next` の `Ok` / `Some` / tuple の割当を見る。
+    /// `Step` から1行引く。`next` の `Ok` / `Some` / tupleの割当を見る。
     [<Benchmark>]
     member _.NextStep() =
         match Op.next step with
@@ -745,7 +745,7 @@ type OpBenchmarks() =
         | OpStep.OpError e -> failwith (DbError.toDisplayString e)
 
 /// 索引のストレージ・書き込み・被覆 / 非被覆読みのベンチマーク。
-/// 同じデータを「索引あり」「索引なし」の 2つの DB に入れ、
+/// 同じデータを「索引あり」「索引なし」の2つのDBに入れ、
 /// 総サイズの差を索引のストレージ増分として出力する。
 [<MemoryDiagnoser>]
 type IndexBenchmarks() =
@@ -832,7 +832,7 @@ type IndexBenchmarks() =
     member _.IndexCoveredLookup() =
         rowsOf indexed "SELECT a FROM t WHERE a = 500"
 
-    /// 非被覆読み（本体から b を fetch する）。
+    /// 非被覆読み（本体からbをfetchする）。
     [<Benchmark>]
     member _.IndexFetchLookup() =
         rowsOf indexed "SELECT b FROM t WHERE a = 500"
@@ -847,17 +847,17 @@ type IndexBenchmarks() =
     member _.IndexFetchRange() =
         rowsOf indexed "SELECT b FROM t WHERE a BETWEEN 100 AND 199"
 
-    /// 索引 2本（作成済みの ix_a と暗黙なし）を持つ表への 100行 INSERT + ROLLBACK。
+    /// 索引2本（作成済みのix_aと暗黙なし）を持つ表への100行INSERT + ROLLBACK。
     [<Benchmark>]
     member _.InsertWithIndex100Rows() = exec indexed insert100Sql
 
-    /// 索引なしの表への 100行 INSERT + ROLLBACK。
+    /// 索引なしの表への100行INSERT + ROLLBACK。
     [<Benchmark>]
     member _.InsertNoIndex100Rows() = exec plain insert100Sql
 
 /// ストレージ層のポイント検索マイクロベンチ。
-/// `RowStore.getAtMasked`（Version lease あり）と `IStorageEngine.GetAtMasked`
-/// （lease なし）の差が、Version pin のオーバーヘッドになる。
+/// `RowStore.getAtMasked`（Version leaseあり）と `IStorageEngine.GetAtMasked`
+/// （leaseなし）の差が、Version pinのオーバーヘッドになる。
 [<MemoryDiagnoser>]
 type StorageBenchmarks() =
     let mutable store = Unchecked.defaultof<RowStore>
@@ -900,12 +900,12 @@ type StorageBenchmarks() =
 
         BenchEnv.deleteDir root
 
-    /// 公開経路（`RowStore`）。Version lease の取得と解放を含む。
+    /// 公開経路（`RowStore`）。Version leaseの取得と解放を含む。
     [<Benchmark>]
     member _.RowStorePointLookup() =
         (RowStore.getAtMasked "t" key mask None store |> Check.ok).IsSome
 
-    /// エンジン直（`IStorageEngine.GetAtMasked`）。Version lease を含まない。
+    /// エンジン直（`IStorageEngine.GetAtMasked`）。Version leaseを含まない。
     [<Benchmark>]
     member _.EnginePointLookup() =
         (store.Engine.GetAtMasked physicalKey mask None |> Check.ok).IsSome

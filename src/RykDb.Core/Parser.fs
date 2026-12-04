@@ -9,7 +9,7 @@ open ParserShared
 /// SQL文をASTに変換するパーサ（文は再帰下降、式は `ParserExpr` のPratt / CPS）。
 /// 失敗はすべてResult<'T, DbError>として返し、例外は送らない。
 module internal Parser =
-    /// 現在位置が `SAMPLE` で、直後が数値（`SAMPLE n` の n）か。
+    /// 現在位置が `SAMPLE` で、直後が数値（`SAMPLE n` のn）か。
     /// `SAMPLE` は予約語にしないので、表名と区別するために1トークン先を見る。
     let private sampleClauseAhead (st: PState) =
         isIdentName "SAMPLE" st
@@ -132,7 +132,7 @@ module internal Parser =
         else
             fail "START TRANSACTION が必要です" st
 
-    /// `SHOW INDEXES FROM テーブル`。
+    /// `SHOW INDEXES FROMテーブル`。
     let private parseShowIndexes (st: PState) =
         result {
             let! _, st = expectKeyword "FROM" (advance st)
@@ -141,7 +141,7 @@ module internal Parser =
             return Statement.ShowIndexes table, st
         }
 
-    /// `SHOW CREATE TABLE テーブル`。
+    /// `SHOW CREATE TABLEテーブル`。
     let private parseShowCreateTable (st: PState) =
         result {
             let! _, st = expectKeyword "TABLE" (advance st)
@@ -150,7 +150,7 @@ module internal Parser =
             return Statement.ShowCreateTable table, st
         }
 
-    /// `SHOW TABLES` / `SHOW INDEXES FROM テーブル` / `SHOW CREATE TABLE テーブル`。
+    /// `SHOW TABLES` / `SHOW INDEXES FROMテーブル` / `SHOW CREATE TABLEテーブル`。
     let private parseShow (st: PState) =
         if isIdentName "TABLES" st then
             eatOptionalSemicolon (advance st)

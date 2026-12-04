@@ -1,20 +1,20 @@
 // ===========================================================================
-// OpsJoinSemiAnti — セミ / アンチ結合（EXISTS / NOT EXISTS の decorrelation）。
+// OpsJoinSemiAnti — セミ / アンチ結合（EXISTS / NOT EXISTSのdecorrelation）。
 // ===========================================================================
 
 namespace RykDb.Core
 
 module internal OpsJoinSemiAnti =
     // -----------------------------------------------------------------------
-    // セミ結合 / アンチ結合（EXISTS / NOT EXISTS の decorrelation）
+    // セミ結合 / アンチ結合（EXISTS / NOT EXISTSのdecorrelation）
     //
-    // 出力は左の行だけ。セミは「一致する右が 1行以上ある左行」、
-    // アンチは「一致する右が 1行もない左行」を返す。
-    // 右の行は出力しないが、ON の評価には右の列が要るため
+    // 出力は左の行だけ。セミは「一致する右が1行以上ある左行」、
+    // アンチは「一致する右が1行もない左行」を返す。
+    // 右の行は出力しないが、ONの評価には右の列が要るため
     // `Schema.concat left right` の位置で評価する（`Eval.matchesJoinedV`）。
     // -----------------------------------------------------------------------
 
-    /// 右行を 1行ずつ見て、ON が真になる行があるかを調べる。
+    /// 右行を1行ずつ見て、ONが真になる行があるかを調べる。
     [<TailCall>]
     let rec private anyMatchGo
         (resolve: Prepared)
@@ -86,8 +86,8 @@ module internal OpsJoinSemiAnti =
                 semiMarkBlock resolve on leftRows matched rrow (i + 1)
 
     // 以降のセミ/アンチ結合のループは、既存の `joinLoopGo` / `joinProbeLoop` と同じ形で
-    // 「1行進むたびに `Op.compute` / `Op.pull` の継続へ戻る」ので、TailAudit は非末尾と数えるが
-    // スタックは行数に依存しない（退避ブロックの出力だけは `Op.emit` を重ねるため 64 行で頭打ち）。
+    // 「1行進むたびに `Op.compute` / `Op.pull` の継続へ戻る」ので、TailAuditは非末尾と数えるが
+    // スタックは行数に依存しない（退避ブロックの出力だけは `Op.emit` を重ねるため64行で頭打ち）。
 
     /// 退避した右の走査が終わったときの出力（左ブロックの順に出す）。
     /// ブロック内の行数（64）だけ `Op.emit` を重ねるので、再帰の深さはブロック行数で頭打ちになる。
@@ -125,7 +125,7 @@ module internal OpsJoinSemiAnti =
         =
         Op.next (semiBlockEmit isAnti budget spool resolve on leftRows lnext matched 0)
 
-    /// 右の 1行を読む。
+    /// 右の1行を読む。
     and private semiBlockScan
         (isAnti: bool)
         (budget: MemoryBudget)
@@ -146,7 +146,7 @@ module internal OpsJoinSemiAnti =
                 | DbErr e -> OpStep.OpError e
                 | DbOk() -> Op.next (semiBlockScan isAnti budget spool resolve on leftRows lnext matched rest))
 
-    /// 左ブロックを 1つ取り、右を先頭から 1回だけ流す。
+    /// 左ブロックを1つ取り、右を先頭から1回だけ流す。
     and private semiBlockStart
         (isAnti: bool)
         (budget: MemoryBudget)
@@ -162,7 +162,7 @@ module internal OpsJoinSemiAnti =
             let matched = Array.create leftRows.Length false
             Op.compute (fun () -> Op.next (semiBlockScan isAnti budget spool resolve on leftRows lnext matched rows))
 
-    /// 左ブロックを溜める（64 行ごとに右を流す）。
+    /// 左ブロックを溜める（64行ごとに右を流す）。
     and private semiBlockLoad
         (isAnti: bool)
         (budget: MemoryBudget)
@@ -192,7 +192,7 @@ module internal OpsJoinSemiAnti =
     /// セミ/アンチ結合のハッシュ表（キー → 右の一致行）。
     type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<SqlValue array>>
 
-    /// 右行をキーでハッシュ表へ積む（NULL キーは登録しない）。
+    /// 右行をキーでハッシュ表へ積む（NULLキーは登録しない）。
     /// キーは符号化したバイト列なので、配列の中身で比較する `HashIdentity.Structural` を使う
     /// （既定の配列比較は参照等価で、同じキーでも一致しなくなる）。
     /// `encode` は左右で同じものを使う（型が違うキーは `encodeNormalizedKey`）。
@@ -224,7 +224,7 @@ module internal OpsJoinSemiAnti =
             ()
         |> Result.map (fun () -> table)
 
-    /// キー一致の候補を 1つずつ残差で確かめる。
+    /// キー一致の候補を1つずつ残差で確かめる。
     /// 自己再帰は `Op.next` の引数なので末尾ではない（候補はバケット内だけ）。
     let rec private semiHashProbe
         (isAnti: bool)
@@ -265,7 +265,7 @@ module internal OpsJoinSemiAnti =
         else
             Op.next (semiHashRows isAnti leftKeys table resolve residual lnext)
 
-    /// セミ/アンチ結合のハッシュ probe（左行を 1つずつ進める）。
+    /// セミ/アンチ結合のハッシュprobe（左行を1つずつ進める）。
     and private semiHashRows
         (isAnti: bool)
         (leftKeys: int array)
@@ -309,7 +309,7 @@ module internal OpsJoinSemiAnti =
                     let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
                     ret (semiBlockLoad isAnti budget spool resolve on (ResizeArray<SqlValue array>()) left)
 
-    /// セミ/アンチ結合（ハッシュ結合。右を build する）。
+    /// セミ/アンチ結合（ハッシュ結合。右をbuildする）。
     /// 右が退避した場合はハッシュ表を作れないので、ブロック単位の入れ子ループへ落とす。
     let semiJoinHash
         (budget: MemoryBudget)
@@ -339,7 +339,7 @@ module internal OpsJoinSemiAnti =
                     let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
                     ret (semiBlockLoad isAnti budget spool resolve on (ResizeArray<SqlValue array>()) left)
 
-    /// 一致が見つかった時点で打ち切る Index Nested Loop のセミ/アンチ結合。
+    /// 一致が見つかった時点で打ち切るIndex Nested Loopのセミ/アンチ結合。
     let rec private semiIndexedProbe
         (isAnti: bool)
         (leftKeys: int array)
@@ -378,7 +378,7 @@ module internal OpsJoinSemiAnti =
         else
             Op.next (semiIndexedLoop isAnti leftKeys resolve residual lookupRows lnext)
 
-    /// 左行を 1つずつ進める。
+    /// 左行を1つずつ進める。
     and private semiIndexedLoop
         (isAnti: bool)
         (leftKeys: int array)
@@ -398,7 +398,7 @@ module internal OpsJoinSemiAnti =
             cur
 
     /// セミ/アンチ結合（インデックス入れ子ループ）。
-    /// 右は索引 / 主キーで引き、一致が 1行見つかった時点で残りを読まない。
+    /// 右は索引 / 主キーで引き、一致が1行見つかった時点で残りを読まない。
     let semiJoinIndexed
         (isAnti: bool)
         (leftSchema: Schema)

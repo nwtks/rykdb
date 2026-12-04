@@ -26,6 +26,7 @@ module internal SubqueryKey =
         | [] -> []
         | first :: rest -> first @ (rest |> List.collect (fun part -> Text separator :: part))
 
+    /// FROM/JOINのソースをサブクエリ識別キーの手順に変換する。
     let private sourceSteps =
         function
         | TableSource.Named r ->
@@ -39,7 +40,7 @@ module internal SubqueryKey =
             ]
         | TableSource.Derived(inner, alias) -> [ Text("D:" + alias.ToLowerInvariant() + "("); Stmt inner; Text ")" ]
 
-    /// 文 1つ分の出力手順を、後続の手順の前に展開する。
+    /// 文1つ分の出力手順を、後続の手順の前に展開する。
     /// 入れ子の文は `Stmt` として積み、この関数では再帰しない。
     let private statementSteps (stmt: SelectStatement) (next: KeyStep list) =
         let expr = Expr.toDisplayString
@@ -98,7 +99,7 @@ module internal SubqueryKey =
         |> separatedSteps "|"
         |> fun steps -> steps @ next
 
-    /// 出力手順を末尾再帰で書き出す（文と後続の手順を 1本のスタックで処理）。
+    /// 出力手順を末尾再帰で書き出す（文と後続の手順を1本のスタックで処理）。
     [<TailCall>]
     let rec private writeKey (put: string -> unit) =
         function

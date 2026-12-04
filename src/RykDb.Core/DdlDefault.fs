@@ -5,7 +5,7 @@
 namespace RykDb.Core
 
 module internal DdlDefault =
-    /// 既定値の式に、カタログへ保存できない非有限の REAL が含まれるか。
+    /// 既定値の式に、カタログへ保存できない非有限のREALが含まれるか。
     /// 既定式は表示文字列で保存するため、`Infinity` / `NaN` へ表示される値は
     /// 再オープン後に式として読み戻せない（`CAST('NaN' AS REAL)` のような式は保存できる）。
     let private hasNonFiniteRealDefault (col: ColumnDefinition) =
@@ -67,8 +67,8 @@ module internal DdlDefault =
                         |> DbError.constraintViolation
                         |> err
 
-    /// 既定値を評価し、列型へ変換でき、NOT NULL を満たすことを確かめる。
-    /// 評価結果は保存せず、実際の値は INSERT / ALTER の行埋めで再評価する。
+    /// 既定値を評価し、列型へ変換でき、NOT NULLを満たすことを確かめる。
+    /// 評価結果は保存せず、実際の値はINSERT / ALTERの行埋めで再評価する。
     let validateDefaultValue (col: ColumnDefinition) =
         match col.Constraint.Default with
         | None -> ret ()

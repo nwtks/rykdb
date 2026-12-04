@@ -1,25 +1,25 @@
 // ===========================================================================
 // RykDb.Server — プロトコルとサーバ本体。
-// 1接続 = 1クライアント。接続ごとに Task と Session を起動して並行に処理する。
-// 各 Session は独立した transaction を持ち、
-//commit の採番・競合検出・WAL・memtable は SessionPool（DatabaseHost）が全接続で共有する。
-// 明示 transaction は接続ごとに独立し、切断時はその接続の transaction だけを rollback する。
-// 改行区切りの 1行テキストを交換し、応答の先頭タグで成否を分ける:
-//   OK <行数>\t<列名,...>   成功(続く行がデータ。SELECT は0行でも列名を返す)
-//   OK <行数>               DML など列を持たない成功
-//   STREAM\t<列名,...>      ストリーミング SELECT のヘッダ(続く行がデータ、END で終端)
-//   END                     STREAM の終端
+// 1接続 = 1クライアント。接続ごとにTaskとSessionを起動して並行に処理する。
+// 各Sessionは独立したtransactionを持ち、
+//commitの採番・競合検出・WAL・memtableはSessionPool（DatabaseHost）が全接続で共有する。
+// 明示transactionは接続ごとに独立し、切断時はその接続のtransactionだけをrollbackする。
+// 改行区切りの1行テキストを交換し、応答の先頭タグで成否を分ける:
+//   OK <行数>\t<列名,...>   成功(続く行がデータ。SELECTは0行でも列名を返す)
+//   OK <行数>               DMLなど列を持たない成功
+//   STREAM\t<列名,...>      ストリーミングSELECTのヘッダ(続く行がデータ、ENDで終端)
+//   END                     STREAMの終端
 //   ERR <メッセージ>        失敗
-//   HALT                    接続終了
+//   HALT接続終了
 //
-// `.stream <SQL>` は単一 SELECT を materialize せずに STREAM で返す。
-// 対象外（複数文・非 SELECT・transaction 中など）は通常の OK / ERR にフォールバックする。
+// `.stream <SQL>` は単一SELECTをmaterializeせずにSTREAMで返す。
+// 対象外（複数文・非SELECT・transaction中など）は通常のOK / ERRにフォールバックする。
 //
-// データ行の中のバックスラッシュ・改行・CR は `\\` / `\n` / `\r` にエスケープする
-// （TEXT に生の改行が入っていても 1応答 = 1行を保つ）。
-// クライアント側は RykDb.Client が元へ戻す。
+// データ行の中のバックスラッシュ・改行・CRは `\\` / `\n` / `\r` にエスケープする
+// （TEXTに生の改行が入っていても1応答 = 1行を保つ）。
+// クライアント側はRykDb.Clientが元へ戻す。
 //
-// テストや他のホストは serve を直接使える（接続処理は内部の handleClient が行う）。
+// テストや他のホストはserveを直接使える（接続処理は内部のhandleClientが行う）。
 // ===========================================================================
 
 module RykDb.Server
@@ -41,8 +41,8 @@ let StreamTag = "STREAM"
 [<Literal>]
 let EndTag = "END"
 
-/// 応答の 1データ行をプロトコルに載せられる形にする。
-/// バックスラッシュ・改行・CR をエスケープする（クライアント側で元へ戻す）。
+/// 応答の1データ行をプロトコルに載せられる形にする。
+/// バックスラッシュ・改行・CRをエスケープする（クライアント側で元へ戻す）。
 let private escapeLine (s: string) =
     let sb = System.Text.StringBuilder s.Length
 
@@ -58,7 +58,7 @@ let private escapeLine (s: string) =
 let private encodedColumns (columns: string array) =
     columns |> Array.map System.Uri.EscapeDataString |> String.concat ","
 
-/// 列名がある場合だけタブ + 列名を付ける（既存の OK ヘッダーと同じ形）。
+/// 列名がある場合だけタブ + 列名を付ける（既存のOKヘッダーと同じ形）。
 let private columnsSuffix (columns: string array) =
     if columns.Length = 0 then
         ""
@@ -68,9 +68,9 @@ let private columnsSuffix (columns: string array) =
 let private rowLine =
     Array.map SqlLiteral.toSqlLiteral >> String.concat "," >> escapeLine
 
-/// 応答を 1行ずつ書き出す。
-/// 結果全体を 1本の文字列へ結合しないので、
-/// 大結果で「行ごとの文字列 + 結合結果」の 2枚分のコピーが要らない。
+/// 応答を1行ずつ書き出す。
+/// 結果全体を1本の文字列へ結合しないので、
+/// 大結果で「行ごとの文字列 + 結合結果」の2枚分のコピーが要らない。
 /// 戻り値は「書き出せたか」（送信失敗で接続を閉じるため）。
 let private sendRows (writer: System.IO.StreamWriter) (columns: string array) (rows: SqlValue array array) =
     let header = sprintf "%s %d%s" OkTag rows.Length (columnsSuffix columns)
@@ -93,7 +93,7 @@ let private sendRows (writer: System.IO.StreamWriter) (columns: string array) (r
     with _ ->
         false
 
-/// 1行を書き出して flush する。送信成否を返し、失敗時は接続を閉じる。
+/// 1行を書き出してflushする。送信成否を返し、失敗時は接続を閉じる。
 let private sendLine (writer: System.IO.StreamWriter) (line: string) =
     try
         writer.WriteLine line
@@ -102,14 +102,14 @@ let private sendLine (writer: System.IO.StreamWriter) (line: string) =
     with _ ->
         false
 
-/// StatementResult を OK 応答として送る（列があれば行ごとに書き出す）。
+/// StatementResultをOK応答として送る（列があれば行ごとに書き出す）。
 let private sendStatementResult (writer: System.IO.StreamWriter) (result: StatementResult) =
     if Array.isEmpty result.Columns then
         sprintf "%s %d" OkTag result.RowsAffected |> sendLine writer
     else
         sendRows writer result.Columns result.Rows
 
-/// STREAM のデータ行を END まで送る（末尾再帰）。
+/// STREAMのデータ行をENDまで送る（末尾再帰）。
 [<TailCall>]
 let rec private streamRows (writer: System.IO.StreamWriter) (rowReader: RowReader) =
     match rowReader.TryRead() with
@@ -121,7 +121,7 @@ let rec private streamRows (writer: System.IO.StreamWriter) (rowReader: RowReade
         else
             false
 
-/// `.stream` 要求を処理し、SELECT を materialize せず STREAM で返す。
+/// `.stream` 要求を処理し、SELECTをmaterializeせずSTREAMで返す。
 let private sendStream (writer: System.IO.StreamWriter) (session: Session) (sql: string) =
     match session.TryOpenReader sql with
     | Error e -> sprintf "%s %s" ErrTag (DbError.toDisplayString e) |> sendLine writer
@@ -138,7 +138,7 @@ let private sendStream (writer: System.IO.StreamWriter) (session: Session) (sql:
         else
             streamRows writer rowReader
 
-/// 1 行のコマンド / SQL を処理する（false なら接続を終わる）。
+/// 1行のコマンド / SQLを処理する（falseなら接続を終わる）。
 let private handleClientLine (writer: System.IO.StreamWriter) (session: Session) (sql: string) =
     if sql.Length = 0 then
         sprintf "%s 0" OkTag |> sendLine writer
@@ -192,11 +192,11 @@ let private handleClientSession (onLog: string -> unit) (session: Session) (clie
         | Ok() -> ()
         | Error e -> sprintf "接続終了時のロールバックに失敗しました: %s" (DbError.toDisplayString e) |> onLog
 
-/// 接続ごとに独立した Session を発行して処理する。
+/// 接続ごとに独立したSessionを発行して処理する。
 /// <remarks>
-/// Session は 1接続 = 1論理接続なので、未 commit の transaction は接続ごとに閉じ込められる。
-/// 切断時は `Session.Close` がその接続の transaction を rollback するので、
-/// 他接続の transaction を巻き戻すことはない。
+/// Sessionは1接続 = 1論理接続なので、未commitのtransactionは接続ごとに閉じ込められる。
+/// 切断時は `Session.Close` がその接続のtransactionをrollbackするので、
+/// 他接続のtransactionを巻き戻すことはない。
 /// </remarks>
 let private handleClient (onLog: string -> unit) (pool: SessionPool) (client: System.Net.Sockets.TcpClient) =
     match pool.CreateSession() with
@@ -237,7 +237,7 @@ let private handleConnection
 let mutable private clientId = 0
 let private idGate = obj ()
 
-/// 1 接続を受け付け、接続ごとのハンドラを起動する。
+/// 1接続を受け付け、接続ごとのハンドラを起動する。
 let private acceptOne
     (pool: SessionPool)
     (listener: System.Net.Sockets.TcpListener)
@@ -257,7 +257,7 @@ let private acceptOne
     sprintf "[%d] 接続されました" cid |> onLog
     handlers.[cid] <- System.Threading.Tasks.Task.Run(fun () -> handleConnection onLog pool clients handlers cid client)
 
-/// 停止処理（listener・クライアント・ハンドラ・pool の後始末）。
+/// 停止処理（listener・クライアント・ハンドラ・poolの後始末）。
 let private shutdown
     (pool: SessionPool)
     (listener: System.Net.Sockets.TcpListener)

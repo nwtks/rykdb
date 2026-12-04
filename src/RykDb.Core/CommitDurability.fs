@@ -1,5 +1,5 @@
 // ===========================================================================
-// CommitDurability — 複数 commit の WAL 位置をまとめるグループ fsync。
+// CommitDurability — 複数commitのWAL位置をまとめるグループfsync。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -15,18 +15,18 @@ type private SyncStep =
 /// <remarks>
 /// `gate` の内側だけで遷移する。
 /// 「同期中なのに失敗している」のような組み合わせを作れないよう、
-/// 同期済み・登録済みの位置も同じ DU にまとめる。
+/// 同期済み・登録済みの位置も同じDUにまとめる。
 /// </remarks>
 [<RequireQualifiedAccess>]
 type private SyncState =
-    /// 誰も fsync していない。`synced` は到達済みの位置、`pending` は登録済みの最大位置。
+    /// 誰もfsyncしていない。`synced` は到達済みの位置、`pending` は登録済みの最大位置。
     | Idle of WalState option * WalState option
-    /// 先頭の待機者が `target` まで fsync している。
+    /// 先頭の待機者が `target` までfsyncしている。
     | Leading of WalState option * WalState * WalState option
-    /// fsync に失敗した（以後の全待機者に同じエラーを返す）。
+    /// fsyncに失敗した（以後の全待機者に同じエラーを返す）。
     | Failed of DbError
 
-/// 複数の commit の WAL 位置をまとめ、リーダーが 1回だけ fsync する。
+/// 複数のcommitのWAL位置をまとめ、リーダーが1回だけfsyncする。
 /// 先に登録された位置を後から登録された位置が包含する場合、後者だけを同期すればよい。
 type internal CommitDurability(sync: WalState -> Result<unit, DbError>) =
     /// 状態を保護するロック。
@@ -35,26 +35,26 @@ type internal CommitDurability(sync: WalState -> Result<unit, DbError>) =
     /// グループコミットの進行状態。
     let mutable state = SyncState.Idle(None, None)
 
-    /// 到達済みの位置が pos を包含するか。
+    /// 到達済みの位置がposを包含するか。
     let covers (pos: WalState) =
         function
         | Some(current: WalState) -> (current.FileNumber, current.Size) >= (pos.FileNumber, pos.Size)
         | None -> false
 
-    /// 2つの WAL 位置のうち後ろを返す。
+    /// 2つのWAL位置のうち後ろを返す。
     let later (a: WalState) (b: WalState) =
         if (a.FileNumber, a.Size) >= (b.FileNumber, b.Size) then
             a
         else
             b
 
-    /// option の位置が pos より後ろならその位置を、そうでなければ pos を返す。
+    /// optionの位置がposより後ろならその位置を、そうでなければposを返す。
     let laterOr (pos: WalState) =
         function
         | Some current -> later current pos
         | None -> pos
 
-    /// pos が fsync 済みになるまで待つ（先頭の待機者がリーダーとして同期する）。
+    /// posがfsync済みになるまで待つ（先頭の待機者がリーダーとして同期する）。
     [<TailCall>]
     let rec awaitLoop (pos: WalState) =
         let step =
@@ -98,7 +98,7 @@ type internal CommitDurability(sync: WalState -> Result<unit, DbError>) =
             | SyncState.Idle _
             | SyncState.Leading _ -> None)
 
-    /// 登録済みの最大 WAL 位置（テスト・診断用）。
+    /// 登録済みの最大WAL位置（テスト・診断用）。
     member internal _.Pending =
         lock gate (fun () ->
             match state with

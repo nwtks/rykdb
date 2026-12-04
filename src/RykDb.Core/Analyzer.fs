@@ -26,21 +26,22 @@ module internal Analyzer =
 
     /// 走査結果が昇順で並ぶ列名（主キー / 索引の列）。
     /// 単一行しか返さない走査は空リスト（任意の順序でよい）。
-    /// 並び順が保証されない木は None。
+    /// 並び順が保証されない木はNone。
     /// <remarks>
     /// マージ結合は「両入力が結合キーで昇順」の場合にだけ使える。
-    /// LSM の走査はキーのバイト順 = 主キー / 索引列の SQL 順なので、主キー走査・索引走査はこの並びを返す。
+    /// LSMの走査はキーのバイト順 = 主キー / 索引列のSQL順なので、主キー走査・索引走査はこの並びを返す。
     /// `Filter` / `Limit` は順序を変えない。
     /// </remarks>
-    /// 主キー列の並びを返す（主キーが無ければ None）。
+    /// 主キー列の並びを返す（主キーが無ければNone）。
     let private primaryKeyOrder (t: TableSchema) =
         match TableSchema.primaryKeyColumns t |> Array.toList with
         | [] -> None
         | keys -> Some keys
 
-    /// 走査順が保証される列名を木から辿る。
+    /// 走査が出力する列順（昇順）。
+    /// 順序を保証できなければNone。
     [<TailCall>]
-    let rec private scanOrderLoop (tableOf: string -> TableSchema option) =
+    let rec scanOrder (tableOf: string -> TableSchema option) =
         function
         | Logical.Scan(name, ScanMethod.SeqScan)
         | Logical.Scan(name, ScanMethod.RangeScan _) -> tableOf name |> Option.bind primaryKeyOrder
@@ -53,13 +54,9 @@ module internal Analyzer =
                 |> Option.map (fun i -> i.Columns))
         | Logical.Scan(_, ScanMethod.PkLookup _) -> Some []
         | Logical.Filter(_, child)
-        | Logical.Limit(_, _, child) -> scanOrderLoop tableOf child
+        | Logical.Limit(_, _, child) -> scanOrder tableOf child
         | Logical.Values _ -> Some []
         | _ -> None
-
-    /// 走査が出力する列順（昇順）。
-    /// 順序を保証できなければ None。
-    let scanOrder (tableOf: string -> TableSchema option) = scanOrderLoop tableOf
 
     /// 列名を未使用の結合キー位置へ順に対応付ける。
     [<TailCall>]
@@ -77,10 +74,10 @@ module internal Analyzer =
             | None -> None
 
     /// 対応付いた列位置を配列へ整える。
-    let private alignJoinKeysReorder (schema: Schema) (indices: int array) =
-        alignJoinKeysPick schema indices [] [] >> Option.map List.toArray
+    let private alignJoinKeysReorder (schema: Schema) (indices: int array) (keys: string list) =
+        keys |> alignJoinKeysPick schema indices [] [] |> Option.map List.toArray
 
-    /// Filter を剥がしながら Scan と述語を探す。
+    /// Filterを剥がしながらScanと述語を探す。
     [<TailCall>]
     let rec private unwrapScanPreds (preds: Expr list) =
         function
@@ -88,14 +85,14 @@ module internal Analyzer =
         | Logical.Filter(p, child) -> unwrapScanPreds (p :: preds) child
         | _ -> None
 
-    /// 右部分木の `Scan`（`Filter` を重ねてもよい）から、走査名・走査方法・residual の述語を返す。
-    /// インデックス入れ子ループは右部分木を実行しないため、`Filter` の述語は residual として結合時に評価する
-    /// （捨てると WHERE の pushdown が消えて結果が変わる）。
+    /// 右部分木の `Scan`（`Filter` を重ねてもよい）から、走査名・走査方法・residualの述語を返す。
+    /// インデックス入れ子ループは右部分木を実行しないため、`Filter` の述語はresidualとして結合時に評価する
+    /// （捨てるとWHEREのpushdownが消えて結果が変わる）。
     let private scanOfRight = unwrapScanPreds []
 
     /// 右部分木を索引で引ける形か（`Scan` か `Filter` の連なり）。
-    /// インデックス入れ子ループは右部分木を実行しないため、`Filter` は residual に回して評価する。
-    /// 結合順のコスト見積りが実行時と同じ条件で INL を選ぶために使う。
+    /// インデックス入れ子ループは右部分木を実行しないため、`Filter` はresidualに回して評価する。
+    /// 結合順のコスト見積りが実行時と同じ条件でINLを選ぶために使う。
     let canScanJoinRight = scanOfRight >> Option.isSome
 
     /// 走査名で修飾した列参照を作る。
@@ -112,8 +109,8 @@ module internal Analyzer =
 
     /// 走査方法が吸収した等値述語を `Expr` に再構成する。
     /// `Analyzer.impliedByScan` は `PkLookup` / `IndexLookup` が保証する等値を`Filter` から除くため、
-    /// INL では residual に戻さないと結果が変わる。
-    /// 索引が見つからない・値の数が合わないなど再構成できないときは None を返し、INL にしない。
+    /// INLではresidualに戻さないと結果が変わる。
+    /// 索引が見つからない・値の数が合わないなど再構成できないときはNoneを返し、INLにしない。
     let private absorbedPredicates (rightTable: TableSchema) (rightName: string) =
         function
         | ScanMethod.PkLookup values ->
@@ -165,7 +162,7 @@ module internal Analyzer =
             | _ -> None
 
     /// 左右の列参照を結合キー位置の対にする。
-    /// `mixed` が false なら型が一致するときだけ、true なら比較できる型ならキーにする。
+    /// `mixed` がfalseなら型が一致するときだけ、trueなら比較できる型ならキーにする。
     let private joinTryPairWith (mixed: bool) (leftSchema: Schema) (rightSchema: Schema) (l: Expr, r: Expr) =
         match joinColumnIndex leftSchema l, joinColumnIndex rightSchema r with
         | Some li, Some ri ->
@@ -174,8 +171,8 @@ module internal Analyzer =
             | _ -> None
         | _ -> None
 
-    /// ON から等値キーと残差を抽出する。
-    /// `mixed` が true なら型が違っても比較可能ならキーにする。
+    /// ONから等値キーと残差を抽出する。
+    /// `mixed` がtrueなら型が違っても比較可能ならキーにする。
     let private joinKeyPairsWith (mixed: bool) (leftSchema: Schema) (rightSchema: Schema) (on: Expr) =
         let keyPairs, residual =
             on
@@ -207,13 +204,14 @@ module internal Analyzer =
                     Residual = Predicate.joinConjuncts (List.rev residual)
                 }
 
-    /// ON から同型の等値キーと残差を取り出す。
+    /// ONから同型の等値キーと残差を取り出す。
     let joinKeyPairs = joinKeyPairsWith false
 
-    /// ON から等値キーと残差を取り出す（型が違っても比較可能ならキーにする）。
+    /// ONから等値キーと残差を取り出す（型が違っても比較可能ならキーにする）。
     /// キーの等値は `keyNormalize` で判定する呼び出し側（マーク結合の `IN`）専用。
     let joinKeyPairsComparable = joinKeyPairsWith true
 
+    /// 結合キーと候補列が同じ集合か（大文字小文字を無視）。
     let private joinLookupCovers (keyNames: string list) (cols: string list) =
         List.length cols = List.length keyNames
         && cols
@@ -221,12 +219,13 @@ module internal Analyzer =
         && keyNames
            |> List.forall (fun k -> cols |> List.exists (fun c -> Catalog.eqName c k))
 
+    /// キー長に対応するprefix NDVを返す（欠けていれば最大値）。
     let private joinLookupNdvOf (keyNames: string list) (c: JoinLookupCandidate) =
         c.PrefixNDV
         |> List.tryItem (List.length keyNames - 1)
         |> Option.defaultValue System.Int64.MaxValue
 
-    /// 右を引く方法を選ぶ（主キー優先・索引は prefix NDV 最小）。
+    /// 右を引く方法を選ぶ（主キー優先・索引はprefix NDV最小）。
     /// 計画側の `JoinOrder.bestIndexFor` と実行側の `chooseJoinAlgorithmWith` が同じ判定を使う。
     let joinLookupFor (candidates: JoinLookupCandidate list) (keyNames: string list) =
         match
@@ -261,7 +260,7 @@ module internal Analyzer =
         else
             None
 
-    /// 右テーブルを引く方法（主キー優先・索引は prefix NDV 最小）を選ぶ。
+    /// 右テーブルを引く方法（主キー優先・索引はprefix NDV最小）を選ぶ。
     let private joinRightLookup
         (statsOf: string -> TableStats option)
         (rightName: string)
@@ -306,7 +305,7 @@ module internal Analyzer =
             joinLeftIndices rightSchema keys cols |> Option.map (fun lefts -> lookup, lefts))
 
     /// 右の走査順から、キー対を右基準で揃える（左は対応するキー列）。
-    let private mergeKeysByRight (keyPairs: (string * string) list) (rightNames: string list) : MergeKeyOrder option =
+    let private mergeKeysByRight (keyPairs: (string * string) list) (rightNames: string list) =
         let n = List.length keyPairs
 
         if List.length rightNames < n then
@@ -328,7 +327,7 @@ module internal Analyzer =
                 None
 
     /// 左の走査順から、キー対を左基準で揃える（右は対応するキー列）。
-    let private mergeKeysByLeft (keyPairs: (string * string) list) (leftNames: string list) : MergeKeyOrder option =
+    let private mergeKeysByLeft (keyPairs: (string * string) list) (leftNames: string list) =
         let n = List.length keyPairs
 
         if List.length leftNames < n then
@@ -350,11 +349,7 @@ module internal Analyzer =
                 None
 
     /// 両方の走査順が、左基準でキー対の順に一致しているかを確かめる。
-    let private mergeKeysAligned
-        (keyPairs: (string * string) list)
-        (leftNames: string list)
-        (rightNames: string list)
-        : MergeKeyOrder option =
+    let private mergeKeysAligned (keyPairs: (string * string) list) (leftNames: string list) (rightNames: string list) =
         let n = List.length keyPairs
 
         if List.length leftNames < n || List.length rightNames < n then
@@ -427,8 +422,8 @@ module internal Analyzer =
             | _ -> None)
 
     /// 結合アルゴリズムを選ぶ共通処理。
-    /// `mixed` が true なら型が違っても比較可能な等値キーを認め、ハッシュ結合だけにする
-    /// （索引キーは型タグ付きで符号化するので INL には使えない）。
+    /// `mixed` がtrueなら型が違っても比較可能な等値キーを認め、ハッシュ結合だけにする
+    /// （索引キーは型タグ付きで符号化するのでINLには使えない）。
     let private chooseJoinAlgorithmCore
         (mixed: bool)
         (statsOf: string -> TableStats option)
@@ -470,8 +465,8 @@ module internal Analyzer =
 
     /// 結合アルゴリズムを選ぶ。
     /// - 等値キーなし: 入れ子ループ
-    /// - 左が小さい（上限 32行）かつ右を主キー / 索引の前置で引ける: インデックス入れ子ループ
-    ///   （右の `Filter` の述語と、走査が吸収した等値を residual として評価する）
+    /// - 左が小さい（上限32行）かつ右を主キー / 索引の前置で引ける: インデックス入れ子ループ
+    ///   （右の `Filter` の述語と、走査が吸収した等値をresidualとして評価する）
     /// - 両入力が結合キー順に走査できる: マージ結合
     /// - それ以外の等値結合: ハッシュ結合
     let chooseJoinAlgorithmWith = chooseJoinAlgorithmCore false
@@ -481,7 +476,7 @@ module internal Analyzer =
     let chooseSemiAntiAlgorithmWith = chooseJoinAlgorithmCore true
 
     /// 右の部分木（`Filter` を重ねた `Scan`）を索引で引けるかを調べる。
-    /// 返り値は走査名・引く方法・左キー位置・右へ回す residual
+    /// 返り値は走査名・引く方法・左キー位置・右へ回すresidual
     /// （内側の `Filter` と、走査が吸収した等値）。
     /// 索引キーは型タグ付きで符号化するので、型が違うキーは引けない（同型キーだけ渡す）。
     let joinRightLookupFor
@@ -526,7 +521,7 @@ module internal Analyzer =
         | BinaryOp.Ge -> rangeLiteralFor tn colName a b, rangeLiteralFor tn colName b a
         | _ -> rangeLiteralFor tn colName b a, rangeLiteralFor tn colName a b
 
-    /// `LIKE 'prefix%'` の prefix から索引範囲の上下界を作る。
+    /// `LIKE 'prefix%'` のprefixから索引範囲の上下界を作る。
     let private likePrefixBounds (prefix: string) =
         let upper =
             if prefix = "" then
@@ -541,9 +536,9 @@ module internal Analyzer =
 
         Some(SqlValue.Text prefix), upper
 
-    /// 連言 1 つから上下界の更新候補を求める（無関係な述語は None）。
-    let private updateRangeBounds (tn: string) (colName: string) (e: Expr) =
-        match e with
+    /// 連言1つから上下界の更新候補を求める（無関係な述語はNone）。
+    let private updateRangeBounds (tn: string) (colName: string) =
+        function
         | Expr.Binary(BinaryOp.Gt | BinaryOp.Ge | BinaryOp.Lt | BinaryOp.Le as op, a, b) ->
             Some(comparisonBounds tn colName op a b)
         | Expr.Between(x, lo, hi, false) ->
@@ -588,7 +583,7 @@ module internal Analyzer =
         |> List.collect Predicate.splitConjuncts
         |> accumulateRangeBounds tn colName None None
 
-    /// WHERE から指定テーブルの等値条件を列挙する。
+    /// WHEREから指定テーブルの等値条件を列挙する。
     let private scanEqualitiesOf (tn: string) (predicates: Expr list) =
         predicates
         |> List.collect Predicate.splitConjuncts
@@ -619,7 +614,7 @@ module internal Analyzer =
             else
                 None)
 
-    /// 範囲条件を持つ先頭索引列から IndexRangeScan を組み立てる。
+    /// 範囲条件を持つ先頭索引列からIndexRangeScanを組み立てる。
     let private scanTryIndexRange (b: TableBinding) (catalog: Catalog) (predicates: Expr list) (tn: string) =
         Catalog.indexesOf b.RealName catalog
         |> List.tryPick (fun i ->
@@ -692,9 +687,9 @@ module internal Analyzer =
         | None, Some range -> Some range
         | None, None -> None
 
-    /// WHERE から等価条件を探して走査方法を決める。
-    /// 複合主キーは全列の等値条件が揃ったときだけ PkLookup にして、
-    /// 複合索引は先頭から連続する等値列の範囲で IndexLookup にする。
+    /// WHEREから等価条件を探して走査方法を決める。
+    /// 複合主キーは全列の等値条件が揃ったときだけPkLookupにして、
+    /// 複合索引は先頭から連続する等値列の範囲でIndexLookupにする。
     let chooseScanMethod (b: TableBinding) (catalog: Catalog) (predicates: Expr list) =
         let tn = refName b
         let pkNames = b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)
@@ -736,7 +731,7 @@ module internal Analyzer =
                | _ -> false)
 
     /// 走査方法が同じ等値条件を保証するか。
-    /// `PkLookup` / `IndexLookup` が吸収済みの `col = 定数` を Filter から落とすために使う
+    /// `PkLookup` / `IndexLookup` が吸収済みの `col = 定数` をFilterから落とすために使う
     /// （残しても結果は変わらないが、行ごとに二重評価になる）。
     let impliedByScan (catalog: Catalog) (b: TableBinding) (method: ScanMethod) (predicate: Expr) =
         let tn = (refName b).ToLowerInvariant()

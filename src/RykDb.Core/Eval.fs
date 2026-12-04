@@ -2,12 +2,12 @@ namespace RykDb.Core
 
 /// 1オペレータ分の評価準備。
 /// <remarks>
-/// 演算子が評価する式から、列参照の解決とリテラル LIKE パターンのコンパイルを
-/// **計画時に 1回だけ**行って保持する。
-/// 行ごとの `Schema.resolve` と LIKE の再コンパイルを繰り返さないための前計算である。
-/// `Schema` が変わるところ（JOIN の出力、集約後など）では新しい `Prepared` を作る。
+/// 演算子が評価する式から、列参照の解決とリテラルLIKEパターンのコンパイルを
+/// **計画時に1回だけ**行って保持する。
+/// 行ごとの `Schema.resolve` とLIKEの再コンパイルを繰り返さないための前計算である。
+/// `Schema` が変わるところ（JOINの出力、集約後など）では新しい `Prepared` を作る。
 /// 列パターン（`a LIKE b`）は計画時に決まらないので、評価中に見たパターンを
-/// 演算子 1つ分のスクラッチ（`LikeCache`、上限付き）に覚えて再利用する。
+/// 演算子1つ分のスクラッチ（`LikeCache`、上限付き）に覚えて再利用する。
 /// このキャッシュは `Prepared` の外へ出さず、DB / プロセス寿命のものではない。
 /// </remarks>
 [<NoEquality; NoComparison>]
@@ -22,22 +22,22 @@ type internal Prepared =
                     struct (int * string),
                     Result<Scalar.LikePattern, DbError>
                  >
-            /// 列パターン LIKE のコンパイル結果（演算子ごとのスクラッチ）。
+            /// 列パターンLIKEのコンパイル結果（演算子ごとのスクラッチ）。
             /// 上限を超えたら追加しない（高カーディナリティのパターンでメモリを食わない）。
             LikeCache: System.Collections.Generic.Dictionary<struct (int * string), Result<Scalar.LikePattern, DbError>>
             /// 計画時に解決できなかった列参照の最初のエラー。
-            /// 評価は行ごとなので、入力が 0 行だとこのエラーが表に出ない。
+            /// 評価は行ごとなので、入力が0行だとこのエラーが表に出ない。
             /// 演算子は `Eval.checkPrepared` で構築時に検査する。
             FirstError: DbError option
         }
 
-    /// 解決できなかった列参照の最初のエラー（無ければ None）。
+    /// 解決できなかった列参照の最初のエラー（無ければNone）。
     member this.TryError = this.FirstError
 
     /// 列参照を列位置へ解決する。
     /// 計画時に拾えなかった参照だけ `Schema.resolve` に落ちる。
     /// <remarks>
-    /// `TryGetValue` は F# では `bool * 'T` のタプルを返すため行ごとに確保する。
+    /// `TryGetValue` はF# では `bool * 'T` のタプルを返すため行ごとに確保する。
     /// ホットパスなので `ContainsKey` + インデクサで引く（参照の割当なし）。
     /// </remarks>
     member this.Resolve(r: ColumnRef) =
@@ -48,8 +48,8 @@ type internal Prepared =
         else
             Schema.resolve r this.Source
 
-    /// コンパイル済み LIKE パターンを返す。
-    /// `escape` はコードポイント（`Scalar.NoEscape` = ESCAPE なし）。
+    /// コンパイル済みLIKEパターンを返す。
+    /// `escape` はコードポイント（`Scalar.NoEscape` = ESCAPEなし）。
     /// リテラル以外のパターンはここでコンパイルし、演算子ごとのスクラッチに覚える。
     member this.Like (escape: int) (pattern: string) =
         let key = struct (escape, pattern)
@@ -69,22 +69,22 @@ type internal Prepared =
                 compiled
 
 /// 評価対象の行。
-/// JOIN の ON 句では左右の行を連結せずに参照する（構造体なのでヒープ割当なし）。
+/// JOINのON句では左右の行を連結せずに参照する（構造体なのでヒープ割当なし）。
 [<Struct>]
 type private RowView =
     | Single of SqlValue array
     | Joined of SqlValue array * SqlValue array
 
-    /// 相関サブクエリの runner へ渡す実際の行。
-    /// JOIN の ON 句で相関サブクエリがある場合だけ連結する（通常は分配なし）。
+    /// 相関サブクエリのrunnerへ渡す実際の行。
+    /// JOINのON句で相関サブクエリがある場合だけ連結する（通常は分配なし）。
     member this.ToArray() =
         match this with
         | Single row -> row
         | Joined(l, r) -> Array.append l r
 
 /// スカラー式の評価器。
-/// 集約を含まない式だけを扱う（集約は Eval に組めない）。
-/// NULL の伝播と 3値論理は SQL 標準に合わせる。
+/// 集約を含まない式だけを扱う（集約はEvalに組めない）。
+/// NULLの伝播と3値論理はSQL標準に合わせる。
 module internal Eval =
     type private ArithOp =
         | Add
@@ -93,13 +93,13 @@ module internal Eval =
         | Div
         | Mod
 
-    /// LIKE 照合。コンパイル失敗は偽（ESCAPE なしの単純一致と同じ振る舞い）。
+    /// LIKE照合。コンパイル失敗は偽（ESCAPEなしの単純一致と同じ振る舞い）。
     let private likeMatches (resolve: Prepared) (escape: int) (pattern: string) (text: string) =
         match resolve.Like escape pattern with
         | Ok compiled -> Scalar.matchLikeTokens compiled.Tokens (System.MemoryExtensions.AsSpan text)
         | Error _ -> false
 
-    /// LIKE 照合。コンパイル失敗をエラーとして返す（ESCAPE 付き）。
+    /// LIKE照合。コンパイル失敗をエラーとして返す（ESCAPE付き）。
     let private tryLikeMatches (resolve: Prepared) (escape: int) (pattern: string) (text: string) =
         resolve.Like escape pattern
         |> Result.map (fun compiled -> Scalar.matchLikeTokens compiled.Tokens (System.MemoryExtensions.AsSpan text))
@@ -160,7 +160,7 @@ module internal Eval =
             else
                 DbOk(SqlValue.Int(a % b))
 
-    /// DECIMAL の四則演算（桁あふれを検査する）。
+    /// DECIMALの四則演算（桁あふれを検査する）。
     let private decimalArith (a: decimal) (b: decimal) (op: ArithOp) =
         let maxD = System.Decimal.MaxValue
         let minD = System.Decimal.MinValue
@@ -190,7 +190,7 @@ module internal Eval =
         | Div -> DbOk(SqlValue.Decimal(a / b))
         | Mod -> DbOk(SqlValue.Decimal(a % b))
 
-    /// REAL の四則演算（非有限の結果を拒否する）。
+    /// REALの四則演算（非有限の結果を拒否する）。
     let private realArith (a: float) (b: float) (op: ArithOp) =
         let r =
             match op with
@@ -209,14 +209,14 @@ module internal Eval =
         else
             DbOk(SqlValue.vReal r)
 
-    /// INTEGER / DECIMAL を decimal にする。
+    /// INTEGER / DECIMALをdecimalにする。
     let private decimalOf (v: SqlValue) =
         match v with
         | SqlValue.Int i -> decimal i
         | SqlValue.Decimal d -> d
         | _ -> 0M
 
-    /// 数値を float にする。
+    /// 数値をfloatにする。
     let private floatOf (v: SqlValue) =
         match v with
         | SqlValue.Int i -> float i
@@ -232,7 +232,7 @@ module internal Eval =
         | SqlValue.Real 0.0 -> true
         | _ -> false
 
-    /// 数値 3型を共通の型へ持ち上げてから演算する。
+    /// 数値3型を共通の型へ持ち上げてから演算する。
     let private liftNumeric (op: ArithOp) (a: SqlValue) (b: SqlValue) =
         match a, b with
         | SqlValue.Int x, SqlValue.Int y -> intArith x y op
@@ -243,7 +243,7 @@ module internal Eval =
         | _ -> DbOk SqlValue.Null
 
     /// 四則演算の入口。
-    /// 数値以外は NULL を返す。
+    /// 数値以外はNULLを返す。
     let private arith (op: ArithOp) (a: SqlValue) (b: SqlValue) =
         if SqlValue.isNull a || SqlValue.isNull b then
             DbOk SqlValue.Null
@@ -252,14 +252,14 @@ module internal Eval =
         else
             liftNumeric op a b
 
-    /// 比較演算子を適用して 3値論理に変換する。
+    /// 比較演算子を適用して3値論理に変換する。
     /// <remarks>
-    /// compare（SqlValue を返す文脈）と truthOf（TruthValue を返す文脈）は
-    /// NULL 判定と演算子の表だけが違うので、両方ここへ寄せる。
-    /// 演算子は文字列タグではなく `CompareOp` で受け、6 演算子を漏れなく分岐する
-    /// （未知の演算子を黙って Unknown へ寄せる既定分岐は持たない）。
+    /// compare（SqlValueを返す文脈）とtruthOf（TruthValueを返す文脈）は
+    /// NULL判定と演算子の表だけが違うので、両方ここへ寄せる。
+    /// 演算子は文字列タグではなく `CompareOp` で受け、6演算子を漏れなく分岐する
+    /// （未知の演算子を黙ってUnknownへ寄せる既定分岐は持たない）。
     /// </remarks>
-    /// 比較結果を 3値論理へ変換する。
+    /// 比較結果を3値論理へ変換する。
     let private comparisonTruth (b: bool) =
         if b then TruthValue.True else TruthValue.False
 
@@ -273,7 +273,7 @@ module internal Eval =
         | CompareOp.Gt -> comparisonTruth (c > 0)
         | CompareOp.Ge -> comparisonTruth (c >= 0)
 
-    /// 比較を 3値論理に変換する。
+    /// 比較を3値論理に変換する。
     let private compare (op: CompareOp) (a: SqlValue) (b: SqlValue) =
         if SqlValue.isNull a || SqlValue.isNull b then
             DbOk SqlValue.Null
@@ -282,7 +282,7 @@ module internal Eval =
             | DbErr e -> DbErr e
             | DbOk c -> DbOk(SqlValue.ofBool (applyComparison op c = TruthValue.True))
 
-    /// WHERE 用に TruthValue で判定する（UNKNOWN は偽）。
+    /// WHERE用にTruthValueで判定する（UNKNOWNは偽）。
     let private truthOf (op: CompareOp) (a: SqlValue) (b: SqlValue) =
         if SqlValue.isNull a || SqlValue.isNull b then
             DbOk TruthValue.Unknown
@@ -291,10 +291,10 @@ module internal Eval =
             | DbErr e -> DbErr e
             | DbOk c -> DbOk(applyComparison op c)
 
-    /// SqlValue を 3値に変換する。
-    /// BOOL はそのまま、NULL は UNKNOWN。
-    /// BOOLEAN 以外は UNKNOWN だが、`WHERE` の互換のため INTEGER だけは
-    /// 0 = FALSE / 非 0 = TRUE とする（AND / OR / NOT / CASE / IS TRUE / IS UNKNOWN も同じ規則）。
+    /// SqlValueを3値に変換する。
+    /// BOOLはそのまま、NULLはUNKNOWN。
+    /// BOOLEAN以外はUNKNOWNだが、`WHERE` の互換のためINTEGERだけは
+    /// 0 = FALSE / 非0 = TRUEとする（AND / OR / NOT / CASE / IS TRUE / IS UNKNOWNも同じ規則）。
     let private truthOfValue =
         function
         | SqlValue.Bool b -> if b then TruthValue.True else TruthValue.False
@@ -302,7 +302,7 @@ module internal Eval =
         | _ -> TruthValue.Unknown
 
     /// 2値（真偽を直接返す）の文脈用。
-    /// UNKNOWN は False（`WHERE` と同じ扱い）。
+    /// UNKNOWNはFalse（`WHERE` と同じ扱い）。
     let private boolOf (v: SqlValue) = truthOfValue v = TruthValue.True
 
     /// 行の範囲外アクセスを安全なエラーにする。
@@ -321,34 +321,34 @@ module internal Eval =
             | Single r -> DbOk r.[i]
             | Joined(l, r) -> if i < l.Length then DbOk l.[i] else DbOk r.[i - l.Length]
 
-    /// 3値の判定結果を SqlValue へ戻す（UNKNOWN は NULL）。
+    /// 3値の判定結果をSqlValueへ戻す（UNKNOWNはNULL）。
     let private ofTruth =
         function
         | TruthValue.True -> SqlValue.TrueValue
         | TruthValue.False -> SqlValue.FalseValue
         | TruthValue.Unknown -> SqlValue.Null
 
-    /// AND の 3値結合（両辺は既に評価済み）。
-    /// FALSE での短絡は KBinaryL 側で先に済む。
+    /// ANDの3値結合（両辺は既に評価済み）。
+    /// FALSEでの短絡はKBinaryL側で先に済む。
     let private andValue (l: SqlValue) (r: SqlValue) =
         ofTruth (TruthValue.and2 (truthOfValue l) (truthOfValue r))
 
-    /// OR の 3値結合（両辺は既に評価済み）。
-    /// TRUE での短絡は KBinaryL 側で先に済む。
+    /// ORの3値結合（両辺は既に評価済み）。
+    /// TRUEでの短絡はKBinaryL側で先に済む。
     let private orValue (l: SqlValue) (r: SqlValue) =
         ofTruth (TruthValue.or2 (truthOfValue l) (truthOfValue r))
 
     /// 継続（評価待ちの処理）。
-    /// CPS の継続はクロージャではなく値として持つ。
-    /// 再帰を 1つの関数 step の自己再帰にまとめれば末尾呼び出しで回り、
+    /// CPSの継続はクロージャではなく値として持つ。
+    /// 再帰を1つの関数stepの自己再帰にまとめれば末尾呼び出しで回り、
     /// ラムダの継続（継続の数だけフレームが積もる）や相互再帰（1フレーム残る）の問題がない。
     type private Kont =
         /// 単項演算子。
         /// 値が上がってから適用する。
         | KUnary of UnaryOp
-        /// IS [NOT] TRUE / FALSE / UNKNOWN の判定。
+        /// IS [NOT] TRUE / FALSE / UNKNOWNの判定。
         | KIsTruth of TruthValue * bool
-        /// CAST の変換先。
+        /// CASTの変換先。
         | KCast of DataType
         /// 二項演算子の左辺を評価中。
         /// 上がってから右辺へ進む。
@@ -357,41 +357,41 @@ module internal Eval =
         /// 上がってから両辺を結合する。
         | KBinaryR of BinaryOp * SqlValue
         | KIsNull of bool
-        /// BETWEEN は x → lo → hi の順に評価する。
+        /// BETWEENはx → lo → hiの順に評価する。
         | KBetweenX of Expr * Expr * bool
         | KBetweenLo of SqlValue * Expr * bool
         | KBetweenHi of SqlValue * SqlValue * bool
-        /// IN の左辺を評価中（候補リストと否定）。
+        /// INの左辺を評価中（候補リストと否定）。
         | KInX of Expr list * bool
-        /// IN の候補 1件を評価中（左辺の値, 否定, 残りの候補, UNKNOWN を見たか）。
+        /// INの候補1件を評価中（左辺の値, 否定, 残りの候補, UNKNOWNを見たか）。
         | KInArg of SqlValue * bool * Expr list * bool
-        /// IN の集合に対する判定待ち（集合, 否定）。
+        /// INの集合に対する判定待ち（集合, 否定）。
         | KInSet of Membership * bool
         | KLikeX of Expr * bool * Expr option
         | KLikeP of SqlValue * bool * Expr option
-        /// ESCAPE 式の評価中（左辺, パターン, 否定）。
+        /// ESCAPE式の評価中（左辺, パターン, 否定）。
         | KLikeE of SqlValue * SqlValue * bool
-        /// CASE の WHEN を評価中（当該の WHEN/THEN, 残りの枝, ELSE）。
+        /// CASEのWHENを評価中（当該のWHEN/THEN, 残りの枝, ELSE）。
         | KCaseWhen of (Expr * Expr) * (Expr * Expr) list * Expr option
-        /// 関数の引数 1個を評価中（関数名, 確定済みの逆順, 残りの引数）。
+        /// 関数の引数1個を評価中（関数名, 確定済みの逆順, 残りの引数）。
         | KFuncArg of string * SqlValue list * Expr list
-        /// COALESCE の残りの引数（NULL のときだけ次を評価する）。
+        /// COALESCEの残りの引数（NULLのときだけ次を評価する）。
         | KCoalesce of Expr list
 
     /// 評価機の状態。
-    /// 式を 1つ降りるか（Descend）、値が上がってきたか（Arrive）。
-    /// ヒープに載せない（呼び出しごとに新しい値を作るだけなので struct で足りる）。
+    /// 式を1つ降りるか（Descend）、値が上がってきたか（Arrive）。
+    /// ヒープに載せない（呼び出しごとに新しい値を作るだけなのでstructで足りる）。
     [<Struct>]
     type private Step =
         | Descend of expr: Expr
         | Arrive of value: SqlValue
 
     /// 式評価機。
-    /// 降りる／上がるを継続スタック Kont でつなぐ（CPS）。
+    /// 降りる／上がるを継続スタックKontでつなぐ（CPS）。
     /// 再帰はこの関数の自己再帰だけなので全部末尾位置になり、
-    /// 式の深さ・IN の候補数に依存せずスタックは一定（継続はヒープのリストに積む）。
+    /// 式の深さ・INの候補数に依存せずスタックは一定（継続はヒープのリストに積む）。
     /// `resolve` は計画時に作った評価準備（`Eval.prepare`）で、
-    /// 列解決と LIKE のコンパイルを済ませてある。
+    /// 列解決とLIKEのコンパイルを済ませてある。
     [<TailCall>]
     let rec private step (resolve: Prepared) (row: RowView) (kont: Kont list) =
         function
@@ -635,7 +635,7 @@ module internal Eval =
                     | Ok res -> step resolve row rest (Arrive res)
                 | a :: more -> step resolve row (KFuncArg(n, acc, more) :: rest) (Descend a)
 
-    /// 列参照を 1つ解決して準備済み辞書へ加える。
+    /// 列参照を1つ解決して準備済み辞書へ加える。
     let private prepareAddColumn
         (schema: Schema)
         (
@@ -661,19 +661,20 @@ module internal Eval =
             | Error e, None -> dict.Add(key, resolved), Some e
             | _ -> dict.Add(key, resolved), firstError
 
+    /// 最初のエラーだけを保持する（2回目以降は捨てる）。
     let private remember (e: DbError) (firstError: DbError option) =
         match firstError with
         | Some _ -> firstError
         | None -> Some e
 
-    /// リテラル LIKE パターンの文字列を取り出す（列パターンは対象外）。
+    /// リテラルLIKEパターンの文字列を取り出す（列パターンは対象外）。
     let private likePatternText =
         function
         | Expr.Literal(Literal.String p) -> Some p
         | Expr.Value(SqlValue.Text p) -> Some p
         | _ -> None
 
-    /// ESCAPE 式から照合するコードポイントを求める（リテラル以外は計画時に決めない）。
+    /// ESCAPE式から照合するコードポイントを求める（リテラル以外は計画時に決めない）。
     let private likeEscapeCode (escape: Expr option) =
         match escape with
         | None -> Some Scalar.NoEscape, None
@@ -684,8 +685,8 @@ module internal Eval =
             | Error e -> None, Some e
         | Some _ -> None, None
 
-    /// リテラル LIKE パターンを 1つコンパイルして辞書へ加える。
-    /// ESCAPE の検証エラーやパターンのコンパイルエラーは、行が 1つも流れなくても
+    /// リテラルLIKEパターンを1つコンパイルして辞書へ加える。
+    /// ESCAPEの検証エラーやパターンのコンパイルエラーは、行が1つも流れなくても
     /// 検出できるよう `FirstError` にも載せる。
     let private prepareAddLike
         (
@@ -726,7 +727,7 @@ module internal Eval =
                     | Error e -> dict.Add(key, compiled), remember e firstError
                     | Ok _ -> dict.Add(key, compiled), firstError'
 
-    /// 演算子が評価する式から、列解決とリテラル LIKE のコンパイルを 1回で済ませる。
+    /// 演算子が評価する式から、列解決とリテラルLIKEのコンパイルを1回で済ませる。
     /// 可変のキャッシュではなく、返した値は評価中に変化しない。
     /// 列パターン（`a LIKE b`）は計画時に決まらないので、ここではコンパイルしない。
     let prepare (schema: Schema) (exprs: Expr list) =
@@ -778,7 +779,7 @@ module internal Eval =
         }
 
     /// 解決できなかった列参照があれば、その最初のエラーを返す。
-    /// 演算子は行を 1つも評価する前にこれを呼び、0 行の入力でも NameError を返す。
+    /// 演算子は行を1つも評価する前にこれを呼び、0行の入力でもNameErrorを返す。
     let checkPrepared (resolve: Prepared) =
         match resolve.TryError with
         | Some e -> err e
@@ -812,7 +813,7 @@ module internal Eval =
             |> err
         | _ -> ret ()
 
-    /// 比較を含むノード 1つを検査する。
+    /// 比較を含むノード1つを検査する。
     let private comparableNodeCheck (schema: Schema) =
         function
         | Expr.Binary(BinaryOp.Eq, a, b)
@@ -836,16 +837,16 @@ module internal Eval =
             | Ok() -> checkComparableLoop schema (List.append (Expr.children node) rest)
 
     /// 比較の型を静的に検査する。
-    /// 列参照・リテラル・値・CAST から型が決まる比較だけを見て、
-    /// `compareValuesV` が型エラーにする組み合わせ（例: INTEGER と TEXT）を
-    /// 行の有無に関係なく TypeError にする。
+    /// 列参照・リテラル・値・CASTから型が決まる比較だけを見て、
+    /// `compareValuesV` が型エラーにする組み合わせ（例: INTEGERとTEXT）を
+    /// 行の有無に関係なくTypeErrorにする。
     /// 演算・関数・集約の結果は型を決めないので、実行時の判定に委ねる。
     /// 走査は明示スタックなので、式の深さに依存せずスタックを食わない。
     let checkComparableTypes (schema: Schema) (e: Expr) = checkComparableLoop schema [ e ]
 
     /// 計画時に作った評価準備で式を評価する（内部ホットパス用）。
     /// 集約呼び出しはここでエラーになる。
-    /// 評価機 step を空の継続スタックで始める（末尾再帰のまま深さ・候補数に依存しない）。
+    /// 評価機stepを空の継続スタックで始める（末尾再帰のまま深さ・候補数に依存しない）。
     let evalWithV (resolve: Prepared) (row: SqlValue array) (e: Expr) =
         step resolve (Single row) [] (Descend e)
 
@@ -854,23 +855,23 @@ module internal Eval =
         evalWithV resolve row e |> DbResult.toResult
 
     /// 式を評価する（評価準備を都度作る簡易版）。
-    /// 行ごとに呼ぶホットパスでは `prepare` を 1回だけ作って `evalWithV` に渡すこと。
+    /// 行ごとに呼ぶホットパスでは `prepare` を1回だけ作って `evalWithV` に渡すこと。
     let eval (schema: Schema) = prepare schema [] |> evalWith
 
-    /// 評価結果を WHERE の真偽へ変換する（UNKNOWN は偽）。
+    /// 評価結果をWHEREの真偽へ変換する（UNKNOWNは偽）。
     /// 真偽の解釈は `truthOfValue` に一本化する。
     let private asMatchV (r: DbResult<SqlValue>) =
         match r with
         | DbErr e -> DbErr e
         | DbOk v -> DbOk(truthOfValue v = TruthValue.True)
 
-    /// WHERE の判定（内部ホットパス用）。
-    /// UNKNOWN は偽（SQL 標準）。
+    /// WHEREの判定（内部ホットパス用）。
+    /// UNKNOWNは偽（SQL標準）。
     let matchesWithV (resolve: Prepared) (row: SqlValue array) (predicate: Expr) =
         evalWithV resolve row predicate |> asMatchV
 
-    /// JOIN の ON 句（および residual）の判定（内部ホットパス用）。
+    /// JOINのON句（およびresidual）の判定（内部ホットパス用）。
     /// 左右の行を連結せずに、左の列の後ろに右の列が並んでいるものとして評価する。
-    /// resolve は `Schema.concat leftSchema rightSchema` と ON 句の式から作る。
+    /// resolveは `Schema.concat leftSchema rightSchema` とON句の式から作る。
     let matchesJoinedV (resolve: Prepared) (left: SqlValue array) (right: SqlValue array) (predicate: Expr) =
         step resolve (Joined(left, right)) [] (Descend predicate) |> asMatchV

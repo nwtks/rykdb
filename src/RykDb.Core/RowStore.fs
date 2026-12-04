@@ -1,36 +1,36 @@
 // ===========================================================================
-// RowStore — テーブル・索引・カタログを 1本の LSM ツリーへ載せる層。
+// RowStore — テーブル・索引・カタログを1本のLSMツリーへ載せる層。
 //
-//   論理 keyspace: "t:<table>" / "i:<index>" / "__catalog__"
-//   物理キー     : [varint(keyspace の UTF-8 長)][keyspace][論理キー]
+//   論理keyspace: "t:<table>" / "i:<index>" / "__catalog__"
+//   物理キー     : [varint(keyspaceのUTF-8長)][keyspace][論理キー]
 //
-// keyspace はキーの前方一致する接頭辞で分離する。
-// 別 keyspace のキーが混ざらないよう、走査は接頭辞の境界で停止し、返すキーから接頭辞を外す。
-// 行は列順の SqlValue 配列。保存時 ValueCodec でバイト列に変換する。
+// keyspaceはキーの前方一致する接頭辞で分離する。
+// 別keyspaceのキーが混ざらないよう、走査は接頭辞の境界で停止し、返すキーから接頭辞を外す。
+// 行は列順のSqlValue配列。保存時ValueCodecでバイト列に変換する。
 // ===========================================================================
 
 namespace RykDb.Core
 
-/// 書き込みの単位。(keyspace, key) -> 値（None は削除）。
+/// 書き込みの単位。(keyspace, key) -> 値（Noneは削除）。
 module internal Keyspace =
-    /// カタログ（テーブル・索引の定義）を置く keyspace。
+    /// カタログ（テーブル・索引の定義）を置くkeyspace。
     [<Literal>]
     let CatalogKeyspace = "__catalog__"
 
-    /// テーブル名・索引名の上限（UTF-8 バイト）。
+    /// テーブル名・索引名の上限（UTF-8バイト）。
     let private MaxNameBytes = 128
 
-    /// テーブルの主キー用 keyspace 名。
+    /// テーブルの主キー用keyspace名。
     let table (name: string) = "t:" + name
 
-    /// インデックスのキー用 keyspace 名。
+    /// インデックスのキー用keyspace名。
     let index (name: string) = "i:" + name
 
-    /// 物理キーの keyspace 接頭辞。
-    /// 長さを先頭に置くため、`t:a` と `t:ab` のような前方一致する名前でも別 keyspace のキーが混ざらない。
+    /// 物理キーのkeyspace接頭辞。
+    /// 長さを先頭に置くため、`t:a` と `t:ab` のような前方一致する名前でも別keyspaceのキーが混ざらない。
     let prefix (keyspace: string) = Writer.build [ Writer.str keyspace ]
 
-    /// 論理キーを 1本の LSM 用の物理キーにする。
+    /// 論理キーを1本のLSM用の物理キーにする。
     let prefixedKey (keyspace: string) (key: byte array) = Array.append (prefix keyspace) key
 
     /// テーブル名・索引名の長さを検証する。
@@ -44,24 +44,24 @@ module internal Keyspace =
         else
             ret ()
 
-/// RowStore の開き方。
-/// `BackgroundCompaction = false` は同期 compaction。
+/// RowStoreの開き方。
+/// `BackgroundCompaction = false` は同期compaction。
 type internal RowStoreOptions =
     {
         BackgroundCompaction: bool
         MemLimitBytes: int option
-        /// テスト用: compaction の設定を差し替える。
+        /// テスト用: compactionの設定を差し替える。
         Compaction: CompactionOptions option
-        /// テスト用: compaction が入力ファイルを開く直前に呼ばれる。
+        /// テスト用: compactionが入力ファイルを開く直前に呼ばれる。
         ScanHook: (FileMetaData -> unit) option
-        /// テスト用: MANIFEST への反映結果を差し替える（`None` なら実装どおり）。
+        /// テスト用: MANIFESTへの反映結果を差し替える（`None` なら実装どおり）。
         ManifestApplyHook: (VersionEdit -> ManifestApplyResult option) option
-        /// compaction の入力をすぐ削除せず、起動時の検証後に回すか。
+        /// compactionの入力をすぐ削除せず、起動時の検証後に回すか。
         DeferDeletes: bool
     }
 
 module internal RowStoreOptions =
-    /// 既定の設定（同期 compaction、メモリ上限なし）。
+    /// 既定の設定（同期compaction、メモリ上限なし）。
     let Default =
         {
             BackgroundCompaction = false
@@ -72,13 +72,13 @@ module internal RowStoreOptions =
             DeferDeletes = true
         }
 
-    /// 背景 compaction を有効にした設定。
+    /// 背景compactionを有効にした設定。
     let Background =
         { Default with
             BackgroundCompaction = true
         }
 
-/// 1本の LSM ツリーと、その論理 keyspace を束ねたもの。
+/// 1本のLSMツリーと、その論理keyspaceを束ねたもの。
 /// エンジンを差し替えられるので、テストではディスクに触れない実装を使える。
 [<NoEquality; NoComparison>]
 type internal RowStore =
@@ -86,35 +86,35 @@ type internal RowStore =
         Root: string
         Engine: IStorageEngine
         /// プロセス間ロックの寿命管理。
-        /// メモリ上のテスト用 store は None（ファイルを作らない）。
+        /// メモリ上のテスト用storeはNone（ファイルを作らない）。
         Lock: ProcessLockLease option
-        /// background compaction の共有状態。同期実装では None。
+        /// background compactionの共有状態。同期実装ではNone。
         Host: VersionCoordinator option
-        /// DB ごとの RootRuntime と active snapshot 登録。
+        /// DBごとのRootRuntimeとactive snapshot登録。
         Runtime: RootRuntime
     }
 
 module internal RowStore =
-    /// keyspace 全消去の 1チャンク行数。
+    /// keyspace全消去の1チャンク行数。
     [<Literal>]
     let private ClearChunkEntries = 8192
 
-    /// レイアウトの format マーカーのバージョン。
+    /// レイアウトのformatマーカーのバージョン。
     /// 索引エントリの値は空で、索引列と主キーはキーから復号する。
     [<Literal>]
     let private FormatVersion = "rykdb-prefixed-v2"
 
-    /// 論理 keyspace 名は物理キーの接頭辞で表すため、エンジンは常に 1本。
+    /// 論理keyspace名は物理キーの接頭辞で表すため、エンジンは常に1本。
     let ensure (store: RowStore) = ret store.Engine
 
-    /// 保存済みの SeqNo（= 次に採番する値 - 1）。
+    /// 保存済みのSeqNo（= 次に採番する値 - 1）。
     /// <remarks>
-    /// engine の NextSeqNo だけでなく、書込みに成功した SeqNo の高水位
-    /// （`RootRuntime.SeqNoHighWater`）と、公開済み Version のファイルが持つ最大 SeqNo も含める。
-    /// 失敗した DDL のチャンク flush は Version を進めるが、Manager は進まない。
-    /// engine の値だけを見ると、次の commit が既にディスクに書かれた SeqNo を再利用し、
-    /// 同じキーの索引エントリや tombstone が新しい書き込みに勝ってしまう。
-    /// 同期ストアは Version を公開しないので、高水位がその役目を担う。
+    /// engineのNextSeqNoだけでなく、書込みに成功したSeqNoの高水位
+    /// （`RootRuntime.SeqNoHighWater`）と、公開済みVersionのファイルが持つ最大SeqNoも含める。
+    /// 失敗したDDLのチャンクflushはVersionを進めるが、Managerは進まない。
+    /// engineの値だけを見ると、次のcommitが既にディスクに書かれたSeqNoを再利用し、
+    /// 同じキーの索引エントリやtombstoneが新しい書き込みに勝ってしまう。
+    /// 同期ストアはVersionを公開しないので、高水位がその役目を担う。
     /// </remarks>
     let lastSeqNo (store: RowStore) =
         let next = store.Engine.NextSeqNo
@@ -130,7 +130,7 @@ module internal RowStore =
         |> max store.Runtime.SeqNoHighWater
         |> max own
 
-    /// 書き込み後の状態を flush して公開する（GC 境界を明示的に受け取る）。
+    /// 書き込み後の状態をflushして公開する（GC境界を明示的に受け取る）。
     let private flushAndPublish (activeSnapshot: uint64) (bumped: IStorageEngine) (host: VersionCoordinator) =
         host.WithInstallGate(fun () ->
             let state = host.Current
@@ -154,7 +154,7 @@ module internal RowStore =
 
                 flushed, didFlush))
 
-    /// keyspace 接頭辞を付けた物理 Entry 列にする。
+    /// keyspace接頭辞を付けた物理Entry列にする。
     let private physicalEntriesOf (batches: (string * Entry array) list) =
         batches
         |> List.collect (fun (keyspace, entries) ->
@@ -166,13 +166,13 @@ module internal RowStore =
                 }))
         |> Array.ofList
 
-    /// 書き込み後の SeqNo を進め、書き込み済み高水位を記録する。
+    /// 書き込み後のSeqNoを進め、書き込み済み高水位を記録する。
     let private bumpEngineSeqNo (store: RowStore) (physicalEntries: Entry array) (updated: IStorageEngine) =
         let maxSeq = Entry.maxSeqNo physicalEntries
         store.Runtime.AdvanceSeqNoHighWater maxSeq
         updated.WithNextSeqNo(max updated.NextSeqNo (maxSeq + 1UL))
 
-    /// 書き込み後の engine を flush し、必要ならホストへ公開する。
+    /// 書き込み後のengineをflushし、必要ならホストへ公開する。
     let private afterWrite (store: RowStore) (activeSnapshot: uint64) (bumped: IStorageEngine) =
         match store.Host with
         | None ->
@@ -199,8 +199,8 @@ module internal RowStore =
 
                 { store with Engine = bumped }
 
-    /// Entry を論理 keyspace の接頭辞付きで書き込む。
-    /// 複数 keyspace の書き込みも同じ WAL バッチに入るため、途中で分断されない。
+    /// Entryを論理keyspaceの接頭辞付きで書き込む。
+    /// 複数keyspaceの書き込みも同じWALバッチに入るため、途中で分断されない。
     let writeBatchesWithSnapshotWith
         (deferDurability: bool)
         (activeSnapshot: uint64)
@@ -225,19 +225,19 @@ module internal RowStore =
                 let bumped = bumpEngineSeqNo store physicalEntries updated
                 ret (afterWrite store activeSnapshot bumped)
 
-    /// GC 境界を指定して書き込み、fsync まで行う。
+    /// GC境界を指定して書き込み、fsyncまで行う。
     let writeBatchesWithSnapshot = writeBatchesWithSnapshotWith false
 
-    /// GC 境界を指定しない書き込み（カタログ・索引 backfill・テスト用）。
+    /// GC境界を指定しない書き込み（カタログ・索引backfill・テスト用）。
     let writeBatches = writeBatchesWithSnapshot 0UL
 
-    /// commit してバッチを Store に書き込む。
-    /// 戻り値は (書き込み後の Store, commit 後の Manager)。
-    /// Active / Pending のような state フィールドの更新は呼び出し側で行う
-    /// （backfillIndex はトランザクションを外さないため触らない）。
-    /// GC 境界は「自分の active snapshot」と「同じ DB を開いている他の store の active snapshot」の最小値。
-    /// 後者は DB の active snapshot 登録から集約する（`registration` は自分自身の登録で、除外する）。
-    /// 書き込みは DB の RootRuntime の共有ロックを取り、DDL の排他と交差しないようにする。
+    /// commitしてバッチをStoreに書き込む。
+    /// 戻り値は (書き込み後のStore, commit後のManager)。
+    /// Active / Pendingのようなstateフィールドの更新は呼び出し側で行う
+    /// （backfillIndexはトランザクションを外さないため触らない）。
+    /// GC境界は「自分のactive snapshot」と「同じDBを開いている他のstoreのactive snapshot」の最小値。
+    /// 後者はDBのactive snapshot登録から集約する（`registration` は自分自身の登録で、除外する）。
+    /// 書き込みはDBのRootRuntimeの共有ロックを取り、DDLの排他と交差しないようにする。
     let commitToStoreWith
         (deferDurability: bool)
         (root: string)
@@ -263,9 +263,9 @@ module internal RowStore =
             })
 
     /// 呼び出し単位のスナップショットを取る。
-    /// 返した IDisposable を dispose するまで、この Version のファイルは削除されない。
-    /// 読み取り経路も書き込み経路と同じく、background install 後の古い Version を
-    /// pin しないように、ここから現行 Version へ rebind して使う。
+    /// 返したIDisposableをdisposeするまで、このVersionのファイルは削除されない。
+    /// 読み取り経路も書き込み経路と同じく、background install後の古いVersionを
+    /// pinしないように、ここから現行Versionへrebindして使う。
     let acquireSnapshot (store: RowStore) =
         match store.Host with
         | None ->
@@ -281,7 +281,7 @@ module internal RowStore =
             },
             lease
 
-    /// keyspace から列マスク付きで読む（SeqNo 制限つき）。
+    /// keyspaceから列マスク付きで読む（SeqNo制限つき）。
     let getAtMasked (keyspace: string) (key: byte array) (mask: bool array) (visible: uint64 option) (store: RowStore) =
         let store, lease = acquireSnapshot store
 
@@ -294,7 +294,7 @@ module internal RowStore =
         finally
             lease.Dispose()
 
-    /// 接頭辞の境界で走査を止め、キーから接頭辞を外す 1ステップ。
+    /// 接頭辞の境界で走査を止め、キーから接頭辞を外す1ステップ。
     let rec private scanWithinPrefixLoop (prefix: byte array) (current: SstScan) =
         match SstScan.next current with
         | Ok None -> ret None
@@ -314,12 +314,12 @@ module internal RowStore =
         | Error e -> err e
 
     /// 接頭辞の境界で走査を止め、返すキーから接頭辞を外す。
-    /// 途中で捨てられても下流の走査（SSTable のファイルハンドル）を閉じられるようにする。
+    /// 途中で捨てられても下流の走査（SSTableのファイルハンドル）を閉じられるようにする。
     let private scanWithinPrefix (prefix: byte array) (scan: SstScan) =
         SstScan.ofStepWithClose (fun () -> scanWithinPrefixLoop prefix scan) (fun () -> SstScan.dispose scan)
 
-    /// acquireSnapshot の lease を、走査の Dispose まで保持する。
-    /// Session の read lease より長く走査を保持しても compaction にファイルを消されない。
+    /// acquireSnapshotのleaseを、走査のDisposeまで保持する。
+    /// Sessionのread leaseより長く走査を保持してもcompactionにファイルを消されない。
     let private withVersionPin (lease: System.IDisposable) =
         function
         | Ok scan -> Ok(SstScan.withResource lease scan)
@@ -327,9 +327,9 @@ module internal RowStore =
             lease.Dispose()
             Error e
 
-    /// keyspace を prefix で走査する（最新エントリ。値の filter はしない）。
+    /// keyspaceをprefixで走査する（最新エントリ。値のfilterはしない）。
     /// 返すキーは接頭辞を外した論理キー。
-    /// 1行要求されるまで SSTable のブロックを読まない。
+    /// 1行要求されるまでSSTableのブロックを読まない。
     let private scanAtRawValues
         (keyspace: string)
         (startKey: byte array)
@@ -351,7 +351,7 @@ module internal RowStore =
         }
         |> withVersionPin lease
 
-    /// keyspace を列マスク付きで走査する（必要な列だけ復号する）。
+    /// keyspaceを列マスク付きで走査する（必要な列だけ復号する）。
     let scanAtRawMasked
         (keyspace: string)
         (startKey: byte array)
@@ -378,18 +378,18 @@ module internal RowStore =
             | Some scope -> scan |> Result.map (SstScan.scoped scope)
             | None -> scan
 
-    /// keyspace を走査する（制限なし・全列）。
+    /// keyspaceを走査する（制限なし・全列）。
     let scan (keyspace: string) (startKey: byte array) (limit: int) (store: RowStore) =
         scanAtRawValues keyspace startKey limit None true store
         |> Result.map (SstScan.filter (fun e -> e.Value.IsSome))
 
-    /// keyspace をキーだけ走査する（値は復号しない）。
+    /// keyspaceをキーだけ走査する（値は復号しない）。
     /// 削除・後始末など、キーしか使わない処理向け。
     let scanKeys (keyspace: string) (startKey: byte array) (limit: int) (store: RowStore) =
         scanAtRawMasked keyspace startKey limit [||] None None store
         |> Result.map (SstScan.filter (fun e -> e.Value.IsSome))
 
-    /// 走査から最大 n 個のキーを集める（末尾再帰）。
+    /// 走査から最大n個のキーを集める（末尾再帰）。
     [<TailCall>]
     let rec private takeKeys (n: int) (acc: byte array list) (scan: SstScan) =
         if n <= 0 then
@@ -402,7 +402,7 @@ module internal RowStore =
                 SstScan.dispose scan
                 err e
 
-    /// 1チャンクずつ tombstone を書き、次のキーから走査し直す（末尾再帰）。
+    /// 1チャンクずつtombstoneを書き、次のキーから走査し直す（末尾再帰）。
     [<TailCall>]
     let rec private clearKeyspaceLoop
         (space: string)
@@ -433,19 +433,19 @@ module internal RowStore =
             | Error e -> err e
         | Error e -> err e
 
-    /// keyspace の全エントリをチャンク単位で tombstone 消去する。
+    /// keyspaceの全エントリをチャンク単位でtombstone消去する。
     /// <remarks>
-    /// 同じ keyspace を走査しながら書くため、1チャンク書くたびに新しい store で
-    /// `lastKey` から走査し直す（走査中に compaction がファイルを消しても安全）。
-    /// 呼び出しは起動時の DROP 後始末（`DropCleanupRecovery`）だけ。
-    /// その時点には `ExecState` が無いので、自前の `TransactionManager` で commit する。
-    /// DDL の文脈で消すときは `Engine.clearSpaceChunksResult`（`commitToStoreWith` 経由）を使う。
+    /// 同じkeyspaceを走査しながら書くため、1チャンク書くたびに新しいstoreで
+    /// `lastKey` から走査し直す（走査中にcompactionがファイルを消しても安全）。
+    /// 呼び出しは起動時のDROP後始末（`DropCleanupRecovery`）だけ。
+    /// その時点には `ExecState` が無いので、自前の `TransactionManager` でcommitする。
+    /// DDLの文脈で消すときは `Engine.clearSpaceChunksResult`（`commitToStoreWith` 経由）を使う。
     /// 両者は持つ状態（store+mgr / ExecState）が違うため、意図的に分けている。
     /// </remarks>
     let clearKeyspaceChunks (mgr: TransactionManager) (space: string) (store: RowStore) =
         clearKeyspaceLoop space (store, mgr) [||]
 
-    /// format マーカーより前に作られた DB か（データファイルがあるか）。
+    /// formatマーカーより前に作られたDBか（データファイルがあるか）。
     let private hasDataFiles (root: string) =
         System.IO.Directory.EnumerateFiles root
         |> Seq.exists (fun path ->
@@ -456,7 +456,7 @@ module internal RowStore =
             || name.EndsWith(".sst", System.StringComparison.Ordinal)
             || name.EndsWith(".wal", System.StringComparison.Ordinal))
 
-    /// format マーカーを検証し、新規なら書く。
+    /// formatマーカーを検証し、新規なら書く。
     /// ファイルは `ProcessLock` が `FileShare.None` で開いたままのストリームを使う
     /// （開き直すと自分のロックに弾かれる）。
     let private ensureFormat (root: string) (format: System.IO.FileStream) =
@@ -498,13 +498,13 @@ module internal RowStore =
                     |> err
         }
 
-    /// オープン失敗時に確保済みの engine とロックを解放する。
+    /// オープン失敗時に確保済みのengineとロックを解放する。
     let private abandonOpen (engine: StorageEngine) (lease: ProcessLockLease) (e: DbError) =
         protect (fun () -> StorageEngine.close engine |> ignore) |> ignore
         lease.ForceRelease()
         err e
 
-    /// background compaction 用の coordinator を作る（無効なら None）。
+    /// background compaction用のcoordinatorを作る（無効ならNone）。
     let private createCoordinator
         (root: string)
         (engine: StorageEngine)
@@ -531,13 +531,13 @@ module internal RowStore =
             )
             |> Some
 
-    /// ストアの実行時状態（runtime と background coordinator）を作る。
+    /// ストアの実行時状態（runtimeとbackground coordinator）を作る。
     let private createRuntime (root: string) (engine: StorageEngine) (options: RowStoreOptions) =
         let runtime = RootRuntime()
         runtime, createCoordinator root engine options runtime
 
-    /// DB を開く（新規ならルート直下に 1本の LSM を作る）。
-    /// 同じ root が既にこのプロセスで開かれていれば `IoError`。
+    /// DBを開く（新規ならルート直下に1本のLSMを作る）。
+    /// 同じrootが既にこのプロセスで開かれていれば `IoError`。
     let private openStoreCore (takeOver: bool) (options: RowStoreOptions) (root: string) =
         result {
             do! protect (fun () -> System.IO.Directory.CreateDirectory root |> ignore)
@@ -585,20 +585,20 @@ module internal RowStore =
                 }
         }
 
-    /// DB を開く。同じ root が既にこのプロセスで開かれていれば `IoError`。
-    /// 既定は同期 compaction。
+    /// DBを開く。同じrootが既にこのプロセスで開かれていれば `IoError`。
+    /// 既定は同期compaction。
     let openStore = openStoreCore false RowStoreOptions.Default
 
-    /// background compaction を有効にして開く。
+    /// background compactionを有効にして開く。
     let openStoreWithBackground = openStoreCore false RowStoreOptions.Background
 
-    /// 既に開いている store を「クラッシュで失った」ことにして開き直す（テスト用）。
-    /// 本番経路では使わない（二重に開くと memtable が分かれて古い行を読む）。
+    /// 既に開いているstoreを「クラッシュで失った」ことにして開き直す（テスト用）。
+    /// 本番経路では使わない（二重に開くとmemtableが分かれて古い行を読む）。
     let internal openStoreTakingOver = openStoreCore true RowStoreOptions.Default
 
-    /// background worker を開始する。
-    /// オープン直後のカタログ読込・DROP 後始末が終わってから呼ぶ
-    /// （worker が先に動くと、リカバリの走査中にファイルが消え得る）。
+    /// background workerを開始する。
+    /// オープン直後のカタログ読込・DROP後始末が終わってから呼ぶ
+    /// （workerが先に動くと、リカバリの走査中にファイルが消え得る）。
     let startBackground (store: RowStore) =
         match store.Host with
         | Some host ->
@@ -607,15 +607,15 @@ module internal RowStore =
         | None -> ()
 
     /// テスト用: オプションを指定して開く。
-    /// DatabaseHost を介さないため、ここで background worker を開始する。
+    /// DatabaseHostを介さないため、ここでbackground workerを開始する。
     let internal openStoreWithOptions (options: RowStoreOptions) (root: string) =
         openStoreCore false options root
         |> Result.map (fun store ->
             startBackground store
             store)
 
-    /// LSM を close し、プロセス間ロックを外す。
-    /// ロックの解除は二重 Close でも無害（トークンは一度しか外れない）。
+    /// LSMをcloseし、プロセス間ロックを外す。
+    /// ロックの解除は二重Closeでも無害（トークンは一度しか外れない）。
     let close (store: RowStore) =
         let engine =
             match store.Host with

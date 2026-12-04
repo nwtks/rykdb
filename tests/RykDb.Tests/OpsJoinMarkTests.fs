@@ -1,5 +1,5 @@
 // ===========================================================================
-// OpsJoinMark.fs のテスト（マーク結合の 3 値マーカー）
+// OpsJoinMark.fsのテスト（マーク結合の3値マーカー）
 // ===========================================================================
 
 module RykDb.OpsJoinMarkTests
@@ -10,7 +10,7 @@ open RykDb.TestHelpers
 open RykDb.TestHelpers.OpsJoinFixtures
 
 [<Fact>]
-let ``結合: IN のキーで引くマーク結合は 3 値のマーカーを返す`` () =
+let ``結合: INのキーで引くマーク結合は3値のマーカーを返す`` () =
     let markerOf (v: SqlValue) =
         match v with
         | SqlValue.Bool true -> "TRUE"
@@ -18,7 +18,7 @@ let ``結合: IN のキーで引くマーク結合は 3 値のマーカーを返
         | SqlValue.Null -> "NULL"
         | other -> failwithf "BOOLEAN ではありません: %A" other
 
-    // 相関（r.v > l.v）は非等値。IN のキーは l.a = r.a。
+    // 相関（r.v > l.v）は非等値。INのキーはl.a = r.a。
     let whereOn = Expr.Binary(BinaryOp.Gt, diffColumn "r" "v", diffColumn "l" "v")
     let keyOn = Expr.Binary(BinaryOp.Eq, diffColumn "l" "a", diffColumn "r" "a")
 

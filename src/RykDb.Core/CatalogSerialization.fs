@@ -19,7 +19,7 @@ module internal CatalogSerialization =
     //            [name:lenPrefixed] × colCount
     //
     // flags: bit0 = NOT NULL / bit1 = PRIMARY KEY / bit2 = UNIQUE
-    // default は長さ0が「DEFAULTなし」。
+    // defaultは長さ0が「DEFAULTなし」。
     // 外部キーを追加する前のテーブル定義は末尾に何も無いので、そこで読むのを止める。
     //
 
@@ -205,7 +205,7 @@ module internal CatalogSerialization =
     let private writeFloat (v: float) =
         Writer.int64LE (System.BitConverter.DoubleToInt64Bits v)
 
-    /// 省略可能 floatを書く。
+    /// 省略可能floatを書く。
     let private writeFloatOption (v: float option) (w: Writer) =
         match v with
         | None -> Writer.bool false w
@@ -372,7 +372,7 @@ module internal CatalogSerialization =
             Reader.readVarint c
             >>= fun (count, c1) -> Reader.readItems readIndexStat count c1
 
-    /// 列NDV の組から空の列統計1件を作る。
+    /// 列NDVの組から空の列統計1件を作る。
     let private emptyColumnStat (name: string, ndv: int64) =
         {
             Name = name
@@ -384,7 +384,7 @@ module internal CatalogSerialization =
             Mcv = []
         }
 
-    /// 列NDV の組から空の列統計を作る。
+    /// 列NDVの組から空の列統計を作る。
     let private emptyColumnStats (cols: (string * int64) list) = cols |> List.map emptyColumnStat
 
     /// 索引定義から空の索引統計1件を作る。
@@ -415,7 +415,7 @@ module internal CatalogSerialization =
             RowBytes = 0.0
         }
 
-    /// 統計の先頭部分（行数・列 NDV・索引名）を復号する。
+    /// 統計の先頭部分（行数・列NDV・索引名）を復号する。
     let private decodeStatsBase (table: string) (bytes: byte array) =
         result {
             let! rowCount, cur1 = Cursor.create bytes |> Reader.readInt64LE

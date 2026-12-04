@@ -1,5 +1,5 @@
 // ===========================================================================
-// TableSchema.fs のテスト（テーブル定義の検証・主キー解決）
+// TableSchema.fsのテスト（テーブル定義の検証・主キー解決）
 // ===========================================================================
 
 module RykDb.TableSchemaTests
@@ -8,7 +8,7 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-/// テスト用のテーブルスキーマ（id が主キー、email に UNIQUE 索引）。
+/// テスト用のテーブルスキーマ（idが主キー、emailにUNIQUE索引）。
 let private usersSchema =
     TableSchema.ofCreateTable
         {
@@ -43,7 +43,7 @@ let private usersSchema =
     |> ok
 
 [<Fact>]
-let ``TableSchema: スキーマを AST から作れる`` () =
+let ``TableSchema: スキーマをASTから作れる`` () =
     Assert.Equal("users", usersSchema.Name)
     Assert.Equal<int list>([ 0 ], usersSchema.PrimaryKey)
     Assert.Equal<string array>([| "id" |], TableSchema.primaryKeyColumns usersSchema)
@@ -73,7 +73,7 @@ let ``TableSchema.ofCreateTable: テーブル制約の主キーを使う`` () =
     expectErrorKind ErrorKind.NameError "存在しない主キー列で作れてしまう" (TableSchema.ofCreateTable bad)
 
 [<Fact>]
-let ``TableSchema.ofCreateTable: テーブルレベル PK は NOT NULL になる`` () =
+let ``TableSchema.ofCreateTable: テーブルレベルPKはNOT NULLになる`` () =
     let ast =
         {
             Name = "t"
@@ -135,7 +135,7 @@ let ``TableSchema.ofCreateTable: 重複列はエラー`` () =
     expectErrorKind ErrorKind.NameError "重複列を許してはいけない" (TableSchema.ofCreateTable ast)
 
 [<Fact>]
-let ``TableSchema.ofCreateTable: 複数の PRIMARY KEY 定義はエラー`` () =
+let ``TableSchema.ofCreateTable: 複数のPRIMARY KEY定義はエラー`` () =
     let ast =
         {
             Name = "t"
@@ -167,7 +167,7 @@ let ``TableSchema.ofCreateTable: 複数の PRIMARY KEY 定義はエラー`` () =
     expectErrorKind ErrorKind.ConstraintViolation "複数列の列レベル PRIMARY KEY を許してはいけない" (TableSchema.ofCreateTable columnPks)
 
 [<Fact>]
-let ``TableSchema.ofCreateTable: 存在しない UNIQUE 列はエラー`` () =
+let ``TableSchema.ofCreateTable: 存在しないUNIQUE列はエラー`` () =
     let ast =
         {
             Name = "t"
@@ -183,7 +183,7 @@ let ``TableSchema.ofCreateTable: 存在しない UNIQUE 列はエラー`` () =
     expectErrorKind ErrorKind.NameError "存在しない UNIQUE 列を許してはいけない" (TableSchema.ofCreateTable ast)
 
 [<Fact>]
-let ``TableSchema.validateRow: 正常行は Ok`` () =
+let ``TableSchema.validateRow: 正常行はOk`` () =
     let schema = peopleSchema
     let row = [| SqlValue.Int 7L; SqlValue.Text "alice"; SqlValue.Int 20L |]
 
@@ -199,7 +199,7 @@ let ``TableSchema.validateRow: 列数不一致はエラー`` () =
     expectError "列数不一致はエラーになるべき" (TableSchema.validateRow schema row)
 
 [<Fact>]
-let ``TableSchema.validateRow: NOT NULL 違反はエラー`` () =
+let ``TableSchema.validateRow: NOT NULL違反はエラー`` () =
     let schema = peopleSchema
     let row = [| SqlValue.Null; SqlValue.Text "alice"; SqlValue.Int 20L |]
 

@@ -1,6 +1,6 @@
 // ===========================================================================
-// DatabaseHost.fs のテスト: グループコミット（CommitDurability）と
-// 共有 committed state（snapshot 登録・解除）
+// DatabaseHost.fsのテスト: グループコミット（CommitDurability）と
+// 共有committed state（snapshot登録・解除）
 // ===========================================================================
 
 module RykDb.DatabaseHostTests
@@ -24,23 +24,23 @@ let private waitFor (label: string) (predicate: unit -> bool) =
 
     loop ()
 
-/// transaction を開始して Session を捨てる（呼び出し側は戻り値しか持たない）。
-/// `NoInlining` は Debug ビルドのローカルがメソッド末尾まで生き残るのを避けるため。
+/// transactionを開始してSessionを捨てる（呼び出し側は戻り値しか持たない）。
+/// `NoInlining` はDebugビルドのローカルがメソッド末尾まで生き残るのを避けるため。
 /// 戻り値は「開始直後は確かに登録されていた」こと。
 [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
 let private abandonTransaction (host: DatabaseHost) =
     let session = Session.Create(host, SessionOptions.Default, false)
     ok (session.Begin())
-    // session はここを抜けると到達不能になる（RegistrationLease の finalizer が登録を外せる）。
+    // sessionはここを抜けると到達不能になる（RegistrationLeaseのfinalizerが登録を外せる）。
     (host.Committed.Store.Runtime.OldestExcept(host.Committed.Root, None)).IsSome
 
-/// finalizer を確実に走らせる。
+/// finalizerを確実に走らせる。
 let private collectGarbage () =
     System.GC.Collect()
     System.GC.WaitForPendingFinalizers()
     System.GC.Collect()
 
-/// background compaction を有効にしたディスクの host を一時ディレクトリで開く。
+/// background compactionを有効にしたディスクのhostを一時ディレクトリで開く。
 let private withBackgroundHost (tag: string) (f: DatabaseHost -> unit) =
     withDir tag (fun dir ->
         let host = ok (DatabaseHost.OpenWithBackground dir)
@@ -51,7 +51,7 @@ let private withBackgroundHost (tag: string) (f: DatabaseHost -> unit) =
             host.Close() |> ignore)
 
 [<Fact>]
-let ``DatabaseHost: 同時 commit の WAL 位置を writeGate の内側で登録し fsync をまとめる`` () =
+let ``DatabaseHost: 同時commitのWAL位置をwriteGateの内側で登録しfsyncをまとめる`` () =
     withDir "group-commit" (fun root ->
         let syncs = ResizeArray<WalState>()
         let syncGate = obj ()
@@ -132,7 +132,7 @@ let ``DatabaseHost: 同時 commit の WAL 位置を writeGate の内側で登録
             ok (host.Close()) |> ignore)
 
 [<Fact>]
-let ``DatabaseHost: fsync 失敗の COMMIT は適用済みを CommittedUnsynced で返す`` () =
+let ``DatabaseHost: fsync失敗のCOMMITは適用済みをCommittedUnsyncedで返す`` () =
     withDir "commit-unsynced" (fun root ->
         let mutable failSync = false
 
@@ -156,7 +156,7 @@ let ``DatabaseHost: fsync 失敗の COMMIT は適用済みを CommittedUnsynced 
             let local2, _ = ok (execute local "INSERT INTO t VALUES (1, 10)")
             failSync <- true
 
-            // 修正前: commit は適用済みなのに結果が捨てられ、生の fsync エラーだけが返った。
+            // 修正前: commitは適用済みなのに結果が捨てられ、生のfsyncエラーだけが返った。
             match host.Commit local2 with
             | Ok(CommitOutcome.CommittedUnsynced(next, e), _) ->
                 Assert.Equal<ErrorKind>(ErrorKind.IoError, e.Kind)
@@ -164,7 +164,7 @@ let ``DatabaseHost: fsync 失敗の COMMIT は適用済みを CommittedUnsynced 
                 Assert.False(TxnState.inTransaction next)
             | other -> Assert.Fail(sprintf "CommittedUnsynced が返るはず: %A" other)
 
-            // commit は適用済み: manager から transaction は消え、読み取りに見える。
+            // commitは適用済み: managerからtransactionは消え、読み取りに見える。
             Assert.True host.Committed.Manager.Active.IsEmpty
             let _, found = ok (execute TxnState.none "SELECT id FROM t WHERE v = 10")
             Assert.Equal<int>(1, found.Rows.Length)
@@ -173,7 +173,7 @@ let ``DatabaseHost: fsync 失敗の COMMIT は適用済みを CommittedUnsynced 
             host.Close() |> ignore)
 
 [<Fact>]
-let ``DatabaseHost: fsync 失敗後も BEGIN と ROLLBACK は成功する`` () =
+let ``DatabaseHost: fsync失敗後もBEGINとROLLBACKは成功する`` () =
     withDir "begin-after-fsync-fail" (fun root ->
         let mutable failSync = false
 
@@ -192,12 +192,12 @@ let ``DatabaseHost: fsync 失敗後も BEGIN と ROLLBACK は成功する`` () =
         try
             ok (execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
             failSync <- true
-            // 暗黙 commit は適用済みだが、永続化に失敗するので Error。
+            // 暗黙commitは適用済みだが、永続化に失敗するのでError。
             expectError "fsync 失敗後の書き込み" (execute "INSERT INTO t VALUES (1, 10)")
             Assert.True host.DurabilityFailure.IsSome
 
-            // BEGIN / ROLLBACK は WAL を書かないので成功する
-            // （修正前は fsync 待ちで失敗し、manager に ghost transaction が残った）。
+            // BEGIN / ROLLBACKはWALを書かないので成功する
+            // （修正前はfsync待ちで失敗し、managerにghost transactionが残った）。
             let local = ok (host.Begin(TxnState.none, false))
             Assert.True(TxnState.inTransaction local)
             ok (host.Rollback local) |> ignore
@@ -206,7 +206,7 @@ let ``DatabaseHost: fsync 失敗後も BEGIN と ROLLBACK は成功する`` () =
             host.Close() |> ignore)
 
 [<Fact>]
-let ``Session: fsync 失敗の COMMIT は transaction を閉じてからエラーを返す`` () =
+let ``Session: fsync失敗のCOMMITはtransactionを閉じてからエラーを返す`` () =
     withDir "session-commit-unsynced" (fun root ->
         let mutable failSync = false
 
@@ -232,14 +232,14 @@ let ``Session: fsync 失敗の COMMIT は transaction を閉じてからエラ�
             | Error e -> Assert.Equal<ErrorKind>(ErrorKind.IoError, e.Kind)
             | Ok() -> Assert.Fail "fsync 失敗なのに COMMIT が成功した"
 
-            // 修正前: 接続ローカルが更新されず「transaction 中」のまま host と分断した。
+            // 修正前: 接続ローカルが更新されず「transaction中」のままhostと分断した。
             Assert.False session.InTransaction
             Assert.True host.DurabilityFailure.IsSome
         finally
             session.Close() |> ignore)
 
 [<Fact>]
-let ``Session: fsync 失敗後でも SQL の ROLLBACK は transaction を閉じる`` () =
+let ``Session: fsync失敗後でもSQLのROLLBACKはtransactionを閉じる`` () =
     withDir "session-rollback-after-fsync-fail" (fun root ->
         let mutable failSync = false
 
@@ -263,24 +263,24 @@ let ``Session: fsync 失敗後でも SQL の ROLLBACK は transaction を閉じ�
             ok (session.Begin()) |> ignore
             ok (session.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
 
-            // 別の書き込みで fsync を失敗させ、host を「永続化失敗」の状態にする。
+            // 別の書き込みでfsyncを失敗させ、hostを「永続化失敗」の状態にする。
             failSync <- true
             expectError "fsync 失敗後の書き込み" (execute TxnState.none "INSERT INTO t VALUES (2, 20)")
             Assert.True host.DurabilityFailure.IsSome
 
-            // 修正前: SQL の ROLLBACK も durability ゲートで拒否され、transaction を閉じられなかった。
+            // 修正前: SQLのROLLBACKもdurabilityゲートで拒否され、transactionを閉じられなかった。
             ok (session.Execute "ROLLBACK") |> ignore
             Assert.False session.InTransaction
             Assert.True host.Committed.Manager.Active.IsEmpty
 
-            // ROLLBACK 以外は従来どおり同じエラーで失敗する。
+            // ROLLBACK以外は従来どおり同じエラーで失敗する。
             expectError "fsync 失敗後の BEGIN" (session.Execute "BEGIN")
             expectError "fsync 失敗後の SELECT" (session.Execute "SELECT 1")
         finally
             session.Close() |> ignore)
 
 [<Fact>]
-let ``DatabaseHost: DDL の書き込みは deferred だけを使う`` () =
+let ``DatabaseHost: DDLの書き込みはdeferredだけを使う`` () =
     let writes = ResizeArray<string>()
     let durable = CommitDurability(fun _ -> ret ())
     let root = "mem:" + System.Guid.NewGuid().ToString "N"
@@ -292,7 +292,7 @@ let ``DatabaseHost: DDL の書き込みは deferred だけを使う`` () =
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
         |> ignore
 
-        // 修正前: Catalog.save が WriteBatch（fsync）で書き、host が同じ WAL 位置をもう一度 fsync した。
+        // 修正前: Catalog.saveがWriteBatch（fsync）で書き、hostが同じWAL位置をもう一度fsyncした。
         Assert.Equal<string list>([ "deferred" ], List.ofSeq writes)
 
         ok (session.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
@@ -301,7 +301,7 @@ let ``DatabaseHost: DDL の書き込みは deferred だけを使う`` () =
         session.Close() |> ignore
 
 [<Fact>]
-let ``DatabaseHost: 上限を超えた transaction の COMMIT も自動で rollback する`` () =
+let ``DatabaseHost: 上限を超えたtransactionのCOMMITも自動でrollbackする`` () =
     let root = "mem:" + System.Guid.NewGuid().ToString "N"
     let store = openStoreWith "" (memoryEngine ())
 
@@ -334,7 +334,7 @@ let ``DatabaseHost: 上限を超えた transaction の COMMIT も自動で rollb
                 ReadOnly = false
             }
 
-        // 上限は減らないので、何度 COMMIT しても成功しない。競合と同じく abort する。
+        // 上限は減らないので、何度COMMITしても成功しない。競合と同じくabortする。
         match host.Commit local with
         | Ok(CommitOutcome.RolledBack(_, e), _) -> Assert.Equal(ErrorKind.CapacityError, e.Kind)
         | Ok(CommitOutcome.Committed _, _) -> Assert.Fail "上限超過なのに commit できた"
@@ -346,43 +346,43 @@ let ``DatabaseHost: 上限を超えた transaction の COMMIT も自動で rollb
         RowStore.close store |> ignore
 
 [<Fact>]
-let ``DatabaseHost: active transaction は snapshot registry に登録され、commit / rollback / Close で外れる`` () =
+let ``DatabaseHost: active transactionはsnapshot registryに登録され、commit / rollback / Closeで外れる`` () =
     withDbHost "reg-lifecycle" (fun host session ->
         let runtime = host.Committed.Store.Runtime
         let root = host.Committed.Root
         Assert.True((runtime.OldestExcept(root, None)).IsNone)
 
-        // 明示 transaction: Begin で登録、Commit で解除
+        // 明示transaction: Beginで登録、Commitで解除
         ok (session.Begin())
         Assert.True((runtime.OldestExcept(root, None)).IsSome)
         ok (session.Commit())
         Assert.True((runtime.OldestExcept(root, None)).IsNone)
 
-        // Rollback でも解除
+        // Rollbackでも解除
         ok (session.Begin())
         Assert.True((runtime.OldestExcept(root, None)).IsSome)
         ok (session.Rollback())
         Assert.True((runtime.OldestExcept(root, None)).IsNone)
 
-        // SQL の BEGIN / COMMIT 経由でも同じ
+        // SQLのBEGIN / COMMIT経由でも同じ
         ok (session.Execute "BEGIN") |> ignore
         Assert.True((runtime.OldestExcept(root, None)).IsSome)
         ok (session.Execute "COMMIT") |> ignore
         Assert.True((runtime.OldestExcept(root, None)).IsNone)
 
-        // 暗黙 transaction は Execute の中で登録・解除が完結する
+        // 暗黙transactionはExecuteの中で登録・解除が完結する
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         Assert.True((runtime.OldestExcept(root, None)).IsNone)
 
-        // Close でも解除される（閉じた接続の snapshot は誰も読めない）
+        // Closeでも解除される（閉じた接続のsnapshotは誰も読めない）
         ok (session.Begin())
         Assert.True((runtime.OldestExcept(root, None)).IsSome)
         ok (session.Close())
         Assert.True((runtime.OldestExcept(root, None)).IsNone))
 
 [<Fact>]
-let ``DatabaseHost: AcquireReadSnapshot はバッチの snapshot を GC 境界に固定する`` () =
-    // 文ごとの登録は文の実行中しか無いため、文と文の間の境界はバッチの lease が担う。
+let ``DatabaseHost: AcquireReadSnapshotはバッチのsnapshotをGC境界に固定する`` () =
+    // 文ごとの登録は文の実行中しか無いため、文と文の間の境界はバッチのleaseが担う。
     withDbHost "reg-read-batch" (fun host session ->
         let runtime = host.Committed.Store.Runtime
         let root = host.Committed.Root
@@ -393,7 +393,7 @@ let ``DatabaseHost: AcquireReadSnapshot はバッチの snapshot を GC 境界�
         try
             let batchSnapshot = readState.Manager.LastCommitSeqNo
             Assert.Equal<Option<uint64>>(Some batchSnapshot, runtime.OldestExcept(root, None))
-            // 読み取りは DDL を拒否しない（種別は Statement）。
+            // 読み取りはDDLを拒否しない（種別はStatement）。
             Assert.False(runtime.TransactionExists(root, None))
         finally
             readLease.Dispose()
@@ -401,7 +401,7 @@ let ``DatabaseHost: AcquireReadSnapshot はバッチの snapshot を GC 境界�
         Assert.True((runtime.OldestExcept(root, None)).IsNone))
 
 [<Fact>]
-let ``DatabaseHost: 読み取り snapshot は capture 後の commit を検出して取り直す`` () =
+let ``DatabaseHost: 読み取りsnapshotはcapture後のcommitを検出して取り直す`` () =
     withBackgroundHost "host-snapshot-retry" (fun host ->
         let first = Session.Create(host, SessionOptions.Default, false)
         let second = Session.Create(host, SessionOptions.Default, false)
@@ -457,19 +457,19 @@ let ``DatabaseHost: 読み取り snapshot は capture 後の commit を検出し
             second.Close() |> ignore)
 
 [<Fact>]
-let ``DatabaseHost: DDL の可否は文を跨ぐ明示 transaction の登録だけで決まる`` () =
+let ``DatabaseHost: DDLの可否は文を跨ぐ明示transactionの登録だけで決まる`` () =
     withDbHost "reg-ddl-kind" (fun host _session ->
         let runtime = host.Committed.Store.Runtime
         let root = host.Committed.Root
         Assert.False(runtime.TransactionExists(root, None))
 
-        // 文の実行中だけの登録（読み取り・暗黙 transaction）は GC 境界には効くが、DDL は拒否しない。
+        // 文の実行中だけの登録（読み取り・暗黙transaction）はGC境界には効くが、DDLは拒否しない。
         let statement = runtime.Register(root, 0UL, ActiveRegistrationKind.Statement)
         Assert.True((runtime.OldestExcept(root, None)).IsSome)
         Assert.False(runtime.TransactionExists(root, None))
         runtime.Unregister statement
 
-        // 明示 transaction の登録は DDL を拒否する（自分の登録は除外できる）。
+        // 明示transactionの登録はDDLを拒否する（自分の登録は除外できる）。
         let txn = runtime.Register(root, 0UL, ActiveRegistrationKind.Transaction)
         Assert.True(runtime.TransactionExists(root, None))
         Assert.False(runtime.TransactionExists(root, Some txn))
@@ -477,12 +477,12 @@ let ``DatabaseHost: DDL の可否は文を跨ぐ明示 transaction の登録だ�
         Assert.False(runtime.TransactionExists(root, None)))
 
 [<Fact>]
-let ``DatabaseHost: 読み取り専用 transaction は Active にも DDL 判定にも入らない`` () =
+let ``DatabaseHost: 読み取り専用transactionはActiveにもDDL判定にも入らない`` () =
     withDbHost "reg-read-only" (fun host session ->
         let runtime = host.Committed.Store.Runtime
         let root = host.Committed.Root
         ok (session.Begin(true))
-        // GC 境界には効くが、DDL の可否判定と manager の Active には入らない。
+        // GC境界には効くが、DDLの可否判定とmanagerのActiveには入らない。
         Assert.True((runtime.OldestExcept(root, None)).IsSome)
         Assert.False(runtime.TransactionExists(root, None))
         Assert.True host.Committed.Manager.Active.IsEmpty
@@ -491,7 +491,7 @@ let ``DatabaseHost: 読み取り専用 transaction は Active にも DDL 判定�
         Assert.True((runtime.OldestExcept(root, None)).IsNone)
         Assert.True host.Committed.Manager.Active.IsEmpty
 
-        // 書き込み可能な BEGIN は従来どおり DDL を拒否する。
+        // 書き込み可能なBEGINは従来どおりDDLを拒否する。
         ok (session.Begin())
         Assert.True(runtime.TransactionExists(root, None))
         Assert.False host.Committed.Manager.Active.IsEmpty
@@ -499,7 +499,7 @@ let ``DatabaseHost: 読み取り専用 transaction は Active にも DDL 判定�
         Assert.True host.Committed.Manager.Active.IsEmpty)
 
 [<Fact>]
-let ``DatabaseHost: commit せずに捨てた transaction も GC されれば登録が外れる`` () =
+let ``DatabaseHost: commitせずに捨てたtransactionもGCされれば登録が外れる`` () =
     withDbHost "reg-abandon" (fun host session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
         |> ignore
@@ -507,28 +507,28 @@ let ``DatabaseHost: commit せずに捨てた transaction も GC されれば登
         Assert.True(abandonTransaction host)
 
         collectGarbage ()
-        // 最後の Session が消えたので登録が外れる（修正前はここに残り続けた）。
+        // 最後のSessionが消えたので登録が外れる（修正前はここに残り続けた）。
         Assert.True((host.Committed.Store.Runtime.OldestExcept(host.Committed.Root, None)).IsNone)
 
-        // 登録が残っていると ConflictError になる DDL が通る。
+        // 登録が残っているとConflictErrorになるDDLが通る。
         ok (session.Execute "CREATE INDEX ix_v ON t (v)") |> ignore
         ok (session.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
         let _, found = ok (execSql session "SELECT id FROM t WHERE v = 10")
         Assert.Equal<int>(1, found.Rows.Length))
 
 [<Fact>]
-let ``DatabaseHost: 放棄された transaction は次の書き込みで manager から回収される`` () =
+let ``DatabaseHost: 放棄されたtransactionは次の書き込みでmanagerから回収される`` () =
     withDbHost "reg-abandon-reclaim" (fun host session ->
         Assert.True(abandonTransaction host)
-        // BEGIN は manager の Active へ載る（snapshot registry とは別）
+        // BEGINはmanagerのActiveへ載る（snapshot registryとは別）
         Assert.Equal(1, host.Committed.Manager.Active.Count)
 
         collectGarbage ()
-        // finalizer は snapshot 登録を外すが、manager の Active は次の書き込みまで残る。
+        // finalizerはsnapshot登録を外すが、managerのActiveは次の書き込みまで残る。
         Assert.True((host.Committed.Store.Runtime.OldestExcept(host.Committed.Root, None)).IsNone)
         Assert.Equal(1, host.Committed.Manager.Active.Count)
 
-        // 次の書き込み（暗黙 transaction）が回収し、放棄された transaction は commit できない。
+        // 次の書き込み（暗黙transaction）が回収し、放棄されたtransactionはcommitできない。
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
         |> ignore
 
@@ -541,10 +541,10 @@ let ``DatabaseHost: 放棄された transaction は次の書き込みで manager
         Assert.Equal<int>(1, found.Rows.Length))
 
 [<Fact>]
-let ``DatabaseHost: 生きている transaction は GC されても登録が残る`` () =
+let ``DatabaseHost: 生きているtransactionはGCされても登録が残る`` () =
     withDbHost "reg-live-gc" (fun host session ->
         ok (session.Begin())
-        // session はこのあと Rollback で使うので GC されない（finalizer は走らない）。
+        // sessionはこのあとRollbackで使うのでGCされない（finalizerは走らない）。
         collectGarbage ()
         Assert.True((host.Committed.Store.Runtime.OldestExcept(host.Committed.Root, None)).IsSome)
 
@@ -552,7 +552,7 @@ let ``DatabaseHost: 生きている transaction は GC されても登録が残�
         Assert.True((host.Committed.Store.Runtime.OldestExcept(host.Committed.Root, None)).IsNone))
 
 [<Fact>]
-let ``DatabaseHost: Dispose でも transaction の登録が外れる`` () =
+let ``DatabaseHost: Disposeでもtransactionの登録が外れる`` () =
     withDbHost "reg-dispose" (fun host session ->
         let runtime = host.Committed.Store.Runtime
         let root = host.Committed.Root
@@ -563,19 +563,19 @@ let ``DatabaseHost: Dispose でも transaction の登録が外れる`` () =
         Assert.True((runtime.OldestExcept(root, None)).IsNone))
 
 [<Fact>]
-let ``DatabaseHost: DDL のカタログ保存後も Manager の採番は保存済み SeqNo の後ろになる`` () =
+let ``DatabaseHost: DDLのカタログ保存後もManagerの採番は保存済みSeqNoの後ろになる`` () =
     withDbHost "ddl-seq" (fun host session ->
-        // テーブル + 暗黙 UNIQUE 索引でカタログに 2エントリ書く。
+        // テーブル + 暗黙UNIQUE索引でカタログに2エントリ書く。
         let session = exec session "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT UNIQUE)"
         let committed = host.Committed
         let lastSeq = RowStore.lastSeqNo committed.Store
-        // カタログは Transaction を介さず採番するが、Manager は保存済み SeqNo に追随する
-        // （追随しないと次の commit がカタログと同じ SeqNo を再利用する）。
+        // カタログはTransactionを介さず採番するが、Managerは保存済みSeqNoに追随する
+        // （追随しないと次のcommitがカタログと同じSeqNoを再利用する）。
         Assert.True(lastSeq > 0UL)
         Assert.Equal<uint64>(lastSeq, committed.Manager.LastCommitSeqNo)
         Assert.Equal<uint64>(lastSeq + 1UL, committed.Manager.NextSeqNo)
 
-        // データを書いても SeqNo は単調に増え、Manager と一致し続ける。
+        // データを書いてもSeqNoは単調に増え、Managerと一致し続ける。
         let session = exec session "INSERT INTO t VALUES (1, 'a')"
         let committed = host.Committed
         let lastSeq2 = RowStore.lastSeqNo committed.Store
@@ -583,7 +583,7 @@ let ``DatabaseHost: DDL のカタログ保存後も Manager の採番は保存�
         Assert.Equal<uint64>(lastSeq2, committed.Manager.LastCommitSeqNo)
         Assert.Equal<uint64>(lastSeq2 + 1UL, committed.Manager.NextSeqNo)
 
-        // 続けて DDL しても同じ関係が保たれる。
+        // 続けてDDLしても同じ関係が保たれる。
         let _ = exec session "CREATE TABLE u (id INTEGER PRIMARY KEY)"
         let committed = host.Committed
         let lastSeq3 = RowStore.lastSeqNo committed.Store
@@ -591,7 +591,7 @@ let ``DatabaseHost: DDL のカタログ保存後も Manager の採番は保存�
         Assert.Equal<uint64>(lastSeq3 + 1UL, committed.Manager.NextSeqNo))
 
 [<Fact>]
-let ``DatabaseHost: background compaction の install 後も書き込み文が削除済みファイルを踏まない`` () =
+let ``DatabaseHost: background compactionのinstall後も書き込み文が削除済みファイルを踏まない`` () =
     withDir "host-bg-install" (fun dir ->
         let releaseCompaction = new System.Threading.ManualResetEventSlim false
 
@@ -619,7 +619,7 @@ let ``DatabaseHost: background compaction の install 後も書き込み文が�
             let fileNumbers (version: Version) =
                 Version.allFiles version |> List.map _.FileNumber |> Set.ofList
 
-            // 最後の commit 時点の Version と、compaction が install した Version の差を待つ。
+            // 最後のcommit時点のVersionと、compactionがinstallしたVersionの差を待つ。
             let committedNumbers =
                 fileNumbers host.Committed.Store.Engine.PublishedState.Version
 
@@ -632,16 +632,16 @@ let ``DatabaseHost: background compaction の install 後も書き込み文が�
                 not (Set.isEmpty removed))
 
             // 旧ファイルは遅延削除のため残っている（クラッシュ時のロールバックに使う）。
-            // それでも確定状態の store が古い Version を指したままだと UPDATE が失敗するので、
-            // 書き込み文が最新 Version へ載せ替えられていることを検査する。
+            // それでも確定状態のstoreが古いVersionを指したままだとUPDATEが失敗するので、
+            // 書き込み文が最新Versionへ載せ替えられていることを検査する。
             let removed =
                 Set.difference committedNumbers (fileNumbers coordinator.Current.Version)
 
             removed
             |> Set.iter (fun n -> Assert.True(System.IO.File.Exists(FileMetaData.path dir n)))
 
-            // 修正前は確定状態の store が最後の commit 時点の Version を指したまま
-            // compaction が旧ファイルを削除していたため、UPDATE の走査が IoError になった。
+            // 修正前は確定状態のstoreが最後のcommit時点のVersionを指したまま
+            // compactionが旧ファイルを削除していたため、UPDATEの走査がIoErrorになった。
             let _, result = ok (execSql session "UPDATE t SET v = 'x'")
             Assert.Equal(4, result.RowsAffected)
         finally

@@ -5,7 +5,7 @@
 namespace RykDb.Core
 
 module internal DdlTable =
-    /// 暗黙 UNIQUE 制約の列（列制約 + テーブル制約）。
+    /// 暗黙UNIQUE制約の列（列制約 + テーブル制約）。
     let private implicitUniqueColumns (c: CreateTable) (schema: TableSchema) =
         (schema.Columns
          |> List.filter (fun col -> col.Constraint.Unique)
@@ -16,7 +16,7 @@ module internal DdlTable =
                | TableConstraint.UniqueColumns cols -> Some cols
                | _ -> None))
 
-    /// 暗黙 UNIQUE 索引の定義。
+    /// 暗黙UNIQUE索引の定義。
     let private implicitUniqueIndexes (c: CreateTable) (state: ExecState) (columns: string list list) =
         columns
         |> List.mapi (fun i cols ->
@@ -30,7 +30,7 @@ module internal DdlTable =
                 StorageName = Some(DdlStorageName.uniqueStorage (Keyspace.index indexName) state.Catalog)
             })
 
-    /// CREATE TABLE のカタログ定義。
+    /// CREATE TABLEのカタログ定義。
     let private createTableDefinition
         (c: CreateTable)
         (schema: TableSchema)
@@ -41,7 +41,7 @@ module internal DdlTable =
             StorageName = Some(DdlStorageName.uniqueStorage (Keyspace.table c.Name) state.Catalog)
         }
 
-    /// CREATE TABLE 本体（排他は呼び出し側で取る）。
+    /// CREATE TABLE本体（排他は呼び出し側で取る）。
     let private createTableCore (c: CreateTable) (state: ExecState) =
         let existing = Catalog.findTable c.Name state.Catalog
 
@@ -92,8 +92,8 @@ module internal DdlTable =
     /// DROP TABLE。
     /// 手順:
     ///   1. 先にカタログから定義を外してテーブルを見えなくする
-    ///   2. テーブルと全索引 keyspace の全エントリをチャンク単位で tombstone 消去する
-    /// 後始末が中断しても、次回の CREATE TABLE が同名 keyspace を空にしてから作る。
+    ///   2. テーブルと全索引keyspaceの全エントリをチャンク単位でtombstone消去する
+    /// 後始末が中断しても、次回のCREATE TABLEが同名keyspaceを空にしてから作る。
     let private dropTableCore (name: string) (ifExists: bool) (state: ExecState) =
         match Catalog.findTable name state.Catalog with
         | None ->

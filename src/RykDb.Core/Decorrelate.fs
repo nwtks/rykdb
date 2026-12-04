@@ -27,7 +27,7 @@ module internal Decorrelate =
             Replacement: Expr
         }
 
-    /// LeftJoin を木へ足す関数。
+    /// LeftJoinを木へ足す関数。
     let private scalarApply (ctx: ExecContext) (on: Expr) (right: PlannedQuery) =
         fun tree ->
             let joined = Logical.Join(JoinKind.Left, "__corr", on, tree, Logical.Derived right)
@@ -50,7 +50,7 @@ module internal Decorrelate =
             | _ -> false
         | _ -> false
 
-    /// マーカー列の置換式（否定なら NOT）。
+    /// マーカー列の置換式（否定ならNOT）。
     let private markReplacement (markerColumn: Expr) (negated: bool) =
         if negated then
             Expr.Unary(UnaryOp.Not, markerColumn)
@@ -169,6 +169,7 @@ module internal Decorrelate =
         | Expr.Unary(UnaryOp.Not, Expr.CorrelatedSubquery info) -> antiJoinCandidate ctx leftSchema info.Id
         | _ -> None
 
+    /// 連言を1つずつセミ/アンチ結合へ書き換え、残りをアキュムレータへ積む。
     [<TailCall>]
     let rec private buildConjuncts (ctx: ExecContext) (childSchema: Schema) (tree: Logical) (acc: Expr list) =
         function

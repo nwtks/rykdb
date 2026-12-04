@@ -1,5 +1,5 @@
 // ===========================================================================
-// RykDb CLI — SQL 実行と表示の共通部分。
+// RykDb CLI — SQL実行と表示の共通部分。
 //   REPL / ファイル実行の両方から使い、テストからも直接検証できるようにする。
 // ===========================================================================
 
@@ -35,7 +35,7 @@ let private banner (root: string) =
     printfn "`.help` でコマンド一覧、`.exit` で終了"
     printfn ""
 
-/// バッファに溜めた断片を 1文として確定し、pieces に追加する。
+/// バッファに溜めた断片を1文として確定し、piecesに追加する。
 let private flushPieces (buf: System.Text.StringBuilder) (pieces: ResizeArray<string>) =
     let text = buf.ToString().Trim()
 
@@ -44,7 +44,7 @@ let private flushPieces (buf: System.Text.StringBuilder) (pieces: ResizeArray<st
 
     buf.Clear() |> ignore
 
-/// 入力を 1文字ずつ走査し、引用符とセミコロンで文を切り分ける。
+/// 入力を1文字ずつ走査し、引用符とセミコロンで文を切り分ける。
 [<TailCall>]
 let rec private piecesLoop
     (input: string)
@@ -89,8 +89,8 @@ let piecesOf (input: string) =
 
 let private splitStatements = piecesOf >> Array.toList
 
-/// EXPLAIN の結果か（単一の TEXT 列 `plan`）。
-/// 計画行は人間向けのテキストなので、TEXT の引用符を付けずに表示する。
+/// EXPLAINの結果か（単一のTEXT列 `plan`）。
+/// 計画行は人間向けのテキストなので、TEXTの引用符を付けずに表示する。
 let private isPlanResult (r: StatementResult) =
     r.Columns.Length = 1
     && r.Columns.[0] = "plan"
@@ -114,7 +114,7 @@ let private writeResult (out: System.IO.TextWriter) (r: StatementResult) =
     else
         r.ToDisplayLines() |> List.iter out.WriteLine
 
-/// RowReader を末尾まで読み、各行を表示して次の読み出しへ進む。
+/// RowReaderを末尾まで読み、各行を表示して次の読み出しへ進む。
 [<TailCall>]
 let rec private writeReaderLoop (out: System.IO.TextWriter) (reader: RowReader) =
     match reader.TryRead() with
@@ -129,7 +129,7 @@ let rec private writeReaderLoop (out: System.IO.TextWriter) (reader: RowReader) 
 
         writeReaderLoop out reader
 
-/// `RowReader` を materialize せずに表示する。
+/// `RowReader` をmaterializeせずに表示する。
 /// `StatementResult.ToDisplayLines()` と同じ形式（ヘッダ・区切り・2スペース字下げ）にする。
 let private writeReader (out: System.IO.TextWriter) (reader: RowReader) =
     let header = System.String.Join(" | ", reader.Columns)
@@ -137,8 +137,8 @@ let private writeReader (out: System.IO.TextWriter) (reader: RowReader) =
     out.WriteLine(System.String('-', header.Length))
     writeReaderLoop out reader
 
-/// 単一の SQL を実行して表示する。
-/// SELECT は `TryOpenReader` で逐次表示し、それ以外は通常の `Execute` を使う。
+/// 単一のSQLを実行して表示する。
+/// SELECTは `TryOpenReader` で逐次表示し、それ以外は通常の `Execute` を使う。
 let private executeSql (out: System.IO.TextWriter) (session: Session) (sql: string) =
     let trimmed = sql.Trim()
 
@@ -212,7 +212,7 @@ let private showIndexes (session: Session) (table: string option) =
 
     true
 
-/// transaction 制御コマンドの結果を表示する。
+/// transaction制御コマンドの結果を表示する。
 let private showTransactionResult (message: string) (result: Result<unit, DbError>) =
     match result with
     | Ok() -> printfn "%s" message
@@ -315,7 +315,7 @@ let private runFile (session: Session) (path: string) =
             printError e
             Error e
 
-/// セッションを開いた後の実行（ファイルモードまたは REPL）。
+/// セッションを開いた後の実行（ファイルモードまたはREPL）。
 let runSession (session: Session) (root: string) (fileIndex: int option) (argv: string array) =
     try
         match fileIndex with
@@ -329,7 +329,7 @@ let runSession (session: Session) (root: string) (fileIndex: int option) (argv: 
         eprintfn "内部エラー: %s" ex.Message
         Error(DbError.internalError ex.Message)
 
-/// 終了前の後始末（未 commit の transaction を捨ててセッションを閉じる）。
+/// 終了前の後始末（未commitのtransactionを捨ててセッションを閉じる）。
 let closeSession (session: Session) =
     if session.InTransaction then
         session.Rollback() |> ignore

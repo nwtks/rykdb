@@ -76,7 +76,7 @@ SSTableに未反映のWALはこの数を超えても残す。
 
 - **CC-1**: COMMIT成功済みtransactionの全行が見える。
 - **CC-2**: 未COMMITの行が見えない。
-- **CC-3**: `Version.validate`を通る。
+- **CC-3**: テスト専用の`TestHelpers.validateVersion`を通る。
 - **CC-4**: MANIFESTが参照するSSTableが存在し、Footer・索引・読んだブロックのCRCが正しい。
 - **CC-5**: `NextFileNumber`がディスク上の全ファイル番号より大きい。
 - **CC-6**: 復旧を2回繰り返しても同じ結果になる（冪等）。

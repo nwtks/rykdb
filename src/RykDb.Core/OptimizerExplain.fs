@@ -1,11 +1,11 @@
 // ===========================================================================
-// OptimizerExplain — EXPLAIN と公開 API。
+// OptimizerExplain — EXPLAINと公開API。
 // ===========================================================================
 
 namespace RykDb.Core
 
 module internal OptimizerExplain =
-    /// EXPLAIN の作業項目。
+    /// EXPLAINの作業項目。
     type private ExplainItem =
         {
             Indent: int
@@ -16,7 +16,7 @@ module internal OptimizerExplain =
             Context: ExecContext
         }
 
-    /// EXPLAIN の作業項目を作る。
+    /// EXPLAINの作業項目を作る。
     let private explainChildItem (indent: int) (tree: Logical) (schema: Schema) (context: ExecContext) =
         {
             Indent = indent
@@ -29,13 +29,13 @@ module internal OptimizerExplain =
     let private explainChildOf (item: ExplainItem) (tree: Logical) (schema: Schema) =
         explainChildItem (item.Indent + 1) tree schema item.Context
 
-    /// 値を SQL リテラル表記へ変換する。
+    /// 値をSQLリテラル表記へ変換する。
     let private explainValueText = SqlLiteral.toSqlLiteral
 
     /// 値配列をカンマ区切り文字列へ変換する。
     let private explainValuesText = Array.map explainValueText >> String.concat ", "
 
-    /// SELECT 項目の表示文字列を作る。
+    /// SELECT項目の表示文字列を作る。
     let private explainItemText (item: SelectItem) =
         let expression = Expr.toDisplayString item.Expression
 
@@ -68,7 +68,7 @@ module internal OptimizerExplain =
         | JoinAlgorithm.IndexNestedLoop JoinLookup.PrimaryKey -> "IndexNestedLoop(pk)"
         | JoinAlgorithm.IndexNestedLoop(JoinLookup.Index index) -> sprintf "IndexNestedLoop(%s)" index
 
-    /// JOIN 種別の表示を作る。
+    /// JOIN種別の表示を作る。
     let private explainJoinKindText =
         function
         | JoinKind.Inner -> "INNER"
@@ -93,7 +93,7 @@ module internal OptimizerExplain =
     let private explainRowBytesOfSchema (schema: Schema) =
         CostModel.rowBytesOfTypes (schema.Columns |> Seq.map _.DataType)
 
-    /// 索引走査で主キー fetch が必要なときの表示（` + Fetch`）を返す。
+    /// 索引走査で主キーfetchが必要なときの表示（` + Fetch`）を返す。
     let private explainFetchSuffix (item: ExplainItem) (name: string) (method: ScanMethod) =
         match method with
         | ScanMethod.IndexLookup(indexName, _)
@@ -106,7 +106,7 @@ module internal OptimizerExplain =
             | _ -> ""
         | _ -> ""
 
-    /// ハッシュ結合の表示（build 側とスピル見積りを添える）。
+    /// ハッシュ結合の表示（build側とスピル見積りを添える）。
     let private explainHashJoinText
         (statsOf: string -> TableStats option)
         (ctx: ExecContext)
@@ -146,7 +146,7 @@ module internal OptimizerExplain =
             else
                 "HashJoin"
 
-    /// JOIN ノードの表示と子項目を作る。
+    /// JOINノードの表示と子項目を作る。
     let private explainJoinNode
         (memo: OutputSchemaMemo)
         (item: ExplainItem)
@@ -194,7 +194,7 @@ module internal OptimizerExplain =
 
         text, [ explainChildOf item left leftSchema; explainChildOf item right rightSchema ]
 
-    /// セミ / アンチ結合の EXPLAIN 表示と子項目を作る。
+    /// セミ / アンチ結合のEXPLAIN表示と子項目を作る。
     let private explainSemiAntiNode
         (memo: OutputSchemaMemo)
         (item: ExplainItem)
@@ -217,7 +217,7 @@ module internal OptimizerExplain =
 
         text, [ explainChildOf item left leftSchema; explainChildOf item right rightSchema ]
 
-    /// マーク結合の表示用アルゴリズム（マージはハッシュ、INL は入れ子ループとして扱う）。
+    /// マーク結合の表示用アルゴリズム（マージはハッシュ、INLは入れ子ループとして扱う）。
     let private markExplainAlgorithm
         (ctx: ExecContext)
         (leftSchema: Schema)
@@ -268,7 +268,7 @@ module internal OptimizerExplain =
 
         sprintf "MarkJoin(%s, as %s, where=%s%s%s)" algorithmText name (Expr.toDisplayString whereOn) keyText nullText
 
-    /// マーク結合の EXPLAIN 表示と子項目を作る。
+    /// マーク結合のEXPLAIN表示と子項目を作る。
     let private explainMarkNode
         (memo: OutputSchemaMemo)
         (item: ExplainItem)
@@ -295,7 +295,7 @@ module internal OptimizerExplain =
 
         text, [ explainChildOf item left leftSchema; explainChildOf item right rightSchema ]
 
-    /// 集合演算の EXPLAIN 表記。
+    /// 集合演算のEXPLAIN表記。
     let private explainSetOperationText =
         function
         | SetOperationKind.UnionAll -> "UnionAll"
@@ -303,7 +303,7 @@ module internal OptimizerExplain =
         | SetOperationKind.Intersect -> "Intersect"
         | SetOperationKind.Except -> "Except"
 
-    /// `Plan` が EXISTS を ValueSet へ置き換えた印（`Membership.Id` の接頭辞）を含む式か。
+    /// `Plan` がEXISTSをValueSetへ置き換えた印（`Membership.Id` の接頭辞）を含む式か。
     let private hasExistsInSetRewrite (e: Expr) =
         Expr.fold
             (fun found x ->
@@ -314,7 +314,7 @@ module internal OptimizerExplain =
             false
             e
 
-    /// 1ノードを EXPLAIN の行と子項目へ変換する。
+    /// 1ノードをEXPLAINの行と子項目へ変換する。
     let private explainDescribe (memo: OutputSchemaMemo) (item: ExplainItem) =
         match item.Tree with
         | Logical.Scan(name, method) ->
@@ -421,9 +421,9 @@ module internal OptimizerExplain =
 
             explainEmit actual memo (line :: acc) (children @ rest)
 
-    /// 論理木を EXPLAIN 用の行にする（実行しない）。
+    /// 論理木をEXPLAIN用の行にする（実行しない）。
     /// `exec` と同じ規則で走査方法・結合アルゴリズムを選び、木を深さ優先で並べる。
-    /// `actual` が Some を返したノードには実測行数（`EXPLAIN ANALYZE`）を添える。
+    /// `actual` がSomeを返したノードには実測行数（`EXPLAIN ANALYZE`）を添える。
     let explainWithCounts (actual: Logical -> int64 option) (ctx: ExecContext) (tree: Logical) (schema: Schema) =
         let memo = OutputSchemaMemo()
 
@@ -434,6 +434,6 @@ module internal OptimizerExplain =
 
         explainEmit actual memo [] [ explainChildItem 0 tree schema ctx ]
 
-    /// 論理木を EXPLAIN 用の行にする（実行しない。実測行数は添えない）。
+    /// 論理木をEXPLAIN用の行にする（実行しない。実測行数は添えない）。
     let explain (ctx: ExecContext) (tree: Logical) (schema: Schema) =
         explainWithCounts (fun _ -> None) ctx tree schema

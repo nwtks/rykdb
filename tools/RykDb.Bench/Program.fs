@@ -7,9 +7,9 @@
 //   dotnet run -c Release --project tools/RykDb.Bench -- --quick
 //   dotnet run -c Release --project tools/RykDb.Bench -- --dry
 //
-// 既定はクエリ系 + compaction の両方。結果は
+// 既定はクエリ系 + compactionの両方。結果は
 // `BenchmarkDotNet.Artifacts/`（実行時のカレントディレクトリ）に残る。
-// CI ではビルドのみで、このプログラムは実行しない。
+// CIではビルドのみで、このプログラムは実行しない。
 // ===========================================================================
 
 module RykDb.Bench.Program
@@ -27,11 +27,11 @@ open RykDb.Bench
 
 type private Options =
     {
-        /// None は両方。`query` / `compaction` で絞る。
+        /// Noneは両方。`query` / `compaction` で絞る。
         Class: string option
         /// `default` / `quick` / `dry`。
         Mode: string
-        /// BenchmarkDotNet の `--filter` に渡すパターン（繰り返し指定できる）。
+        /// BenchmarkDotNetの `--filter` に渡すパターン（繰り返し指定できる）。
         Filters: string list
     }
 
@@ -121,14 +121,14 @@ let private configOf (mode: string) =
         .AddJob(job)
         .WithArtifactsPath(Path.Combine(Environment.CurrentDirectory, "BenchmarkDotNet.Artifacts"))
 
-/// BenchmarkDotNet の `--filter` 引数を作る（値は複数並べられる）。
+/// BenchmarkDotNetの `--filter` 引数を作る（値は複数並べられる）。
 let private filterArgsOf =
     function
     | [] -> [||]
     | patterns -> Array.append [| "--filter" |] (List.toArray patterns)
 
 /// 選択されたベンチを実行する。
-/// storage / concurrency は明示指定のときだけ実行する（既定の全実行には含めない）。
+/// storage / concurrencyは明示指定のときだけ実行する（既定の全実行には含めない）。
 let private runSelected (options: Options) (config: ManualConfig) (filterArgs: string array) =
     let runDefaultOr c =
         match options.Class with

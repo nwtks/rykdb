@@ -4,7 +4,7 @@
 
 namespace RykDb.Core
 
-/// 出力スキーマのメモ。実行・EXPLAIN の 1回分だけ使う。
+/// 出力スキーマのメモ。実行・EXPLAINの1回分だけ使う。
 /// `Logical` は参照等価で、ノード参照は木の中で一意なので文脈はキーに含めない
 /// （同じノードは常に同じ実行文脈からだけ問い合わされる）。
 type internal OutputSchemaMemo() =
@@ -32,7 +32,7 @@ module internal OutputSchema =
                 Indexes = []
             }
 
-    /// テーブル名から schema を引く。
+    /// テーブル名からschemaを引く。
     let tableOf (ctx: ExecContext) (name: string) =
         match ExecContext.schemaOf name ctx with
         | Ok s -> Some s
@@ -103,7 +103,7 @@ module internal OutputSchema =
         | SchemaOf of Logical
         /// 右部分木のスキーマを求めて連結する（結合の部分木なら中を左からたどり直す）。
         | RightSchemaOf of string * Logical
-        /// 直前に連結したスキーマへマーカー列を足す（MarkJoin 用）。
+        /// 直前に連結したスキーマへマーカー列を足す（MarkJoin用）。
         | AppendMarker of string
 
     /// 結合木を左から深さ優先でたどり、各ノードのスキーマを連結する。
@@ -145,7 +145,7 @@ module internal OutputSchema =
         /// マーク結合の出力スキーマは「左 + マーカー列」。
         | PutMarkSchema of Logical * Logical * string
 
-    /// NeedNode 作業項目を処理する（子ノードを積むか、スキーマを確定する）。
+    /// NeedNode作業項目を処理する（子ノードを積むか、スキーマを確定する）。
     let private processNeedNode
         (ctx: ExecContext)
         (inSchema: Schema)
@@ -177,7 +177,7 @@ module internal OutputSchema =
             | Logical.MarkJoin(name, _, _, _, left, right) ->
                 NeedNode left :: NeedNode right :: PutMarkSchema(node, left, name) :: rest
 
-    /// 作業項目 1つを処理し、残りの作業リストを返す。
+    /// 作業項目1つを処理し、残りの作業リストを返す。
     let private processOutputJob (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (rest: OutputJob list) =
         function
         | NeedNode node -> processNeedNode ctx inSchema memo node rest
@@ -218,7 +218,7 @@ module internal OutputSchema =
     let private fillOutputSchemas (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (root: Logical) =
         fillOutputSchemasLoop ctx inSchema memo [ NeedNode root ]
 
-    /// 出力スキーマをメモから引く（未計算なら部分木を 1パスで計算してから引く）。
+    /// 出力スキーマをメモから引く（未計算なら部分木を1パスで計算してから引く）。
     let outputOfMemo (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (tree: Logical) =
         match memo.TryFind tree with
         | Some schema -> schema

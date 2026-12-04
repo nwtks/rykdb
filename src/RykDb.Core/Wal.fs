@@ -1,59 +1,59 @@
 // ===========================================================================
 // WAL（Write-Ahead Log）— 論理ログ。
-// Begin / Batch / Commit / Abort を記録し、open 時に再生する。
+// Begin / Batch / Commit / Abortを記録し、open時に再生する。
 // ファイル先頭: [magic:8][version:u32LE][headerCRC:u32LE]
 // 1フレーム    : [payloadLength:u32LE][payloadCRC:u32LE][headerCRC:u32LE][payload]
-// 長さが合わない末尾は書きかけとして打ち切り、チェックサム不一致は CorruptionError にする。
+// 長さが合わない末尾は書きかけとして打ち切り、チェックサム不一致はCorruptionErrorにする。
 // ===========================================================================
 
 namespace RykDb.Core
 
-/// WAL に記録する論理レコード。
-/// transaction 番号は単位 `txnId` を持つ
+/// WALに記録する論理レコード。
+/// transaction番号は単位 `txnId` を持つ
 /// （`SeqNo` の素の `uint64` と取り違えないため）。
 /// バイト列への直列化は `encodePayload` / `decodePayload` でだけ行う。
 [<RequireQualifiedAccess>]
 type internal WalRecord =
     /// トランザクション開始
     | Begin of TxnId
-    /// 書き込みバッチ（keyspace ごとに 1本）
+    /// 書き込みバッチ（keyspaceごとに1本）
     | Batch of TxnId * Entry array
-    /// コミット（このトランザクションの Batch が有効になる）
+    /// コミット（このトランザクションのBatchが有効になる）
     | Commit of TxnId
-    /// 中断（このトランザクションの Batch は捨てる）
+    /// 中断（このトランザクションのBatchは捨てる）
     | Abort of TxnId
 
-/// WAL の現在位置。
+/// WALの現在位置。
 type internal WalState =
     {
-        /// 現在の WAL ファイル番号
+        /// 現在のWALファイル番号
         FileNumber: FileNumber
-        /// 現在の WAL ファイルに書き込んだバイト数
+        /// 現在のWALファイルに書き込んだバイト数
         Size: int64
     }
 
 module internal Wal =
-    /// WAL ファイルの拡張子。
+    /// WALファイルの拡張子。
     [<Literal>]
     let WalExtension = ".wal"
 
-    /// Begin のタグ。
+    /// Beginのタグ。
     [<Literal>]
     let private TagBegin = 0uy
 
-    /// Batch のタグ。
+    /// Batchのタグ。
     [<Literal>]
     let private TagBatch = 1uy
 
-    /// Commit のタグ。
+    /// Commitのタグ。
     [<Literal>]
     let private TagCommit = 2uy
 
-    /// Abort のタグ。
+    /// Abortのタグ。
     [<Literal>]
     let private TagAbort = 3uy
 
-    /// WAL のファイルヘッダーの magic。
+    /// WALのファイルヘッダーのmagic。
     [<Literal>]
     let private Magic = "RYKWAL02"
 
@@ -65,14 +65,14 @@ module internal Wal =
     [<Literal>]
     let private FrameHeaderLength = 12
 
-    /// WAL のファイル形式バージョン。
+    /// WALのファイル形式バージョン。
     [<Literal>]
     let private FormatVersion = 2u
 
-    /// magic のバイト列。
+    /// magicのバイト列。
     let private magicBytes = System.Text.Encoding.ASCII.GetBytes Magic
 
-    /// タグと txnId だけのレコードを符号化する。
+    /// タグとtxnIdだけのレコードを符号化する。
     let private txnRecord (tag: byte) (txnId: TxnId) =
         Writer.build [ Writer.writeByte tag; Writer.uint64BE (uint64 txnId) ]
 
@@ -109,11 +109,11 @@ module internal Wal =
             | _ -> return! err (sprintf "Wal: 不明なレコード種別 %d" (int tag) |> DbError.corruption)
         }
 
-    /// ファイル番号から WAL のファイル名を作る。
+    /// ファイル番号からWALのファイル名を作る。
     let private walFileName (fileNumber: FileNumber) =
         sprintf "%06d%s" fileNumber WalExtension
 
-    /// WAL ファイルのパス。
+    /// WALファイルのパス。
     let path (dir: string) (fileNumber: FileNumber) =
         System.IO.Path.Combine(dir, walFileName fileNumber)
 
@@ -124,6 +124,7 @@ module internal Wal =
 
         Writer.build [ Writer.writeBytes prefix; Writer.uint32LE (Hashing.checksum prefix) ]
 
+    /// ファイルヘッダーを読み切るまで繰り返し、読めたバイト数を返す。
     [<TailCall>]
     let rec private readHeader (fs: System.IO.FileStream) (header: byte array) (offset: int) =
         if offset >= header.Length then
@@ -137,8 +138,8 @@ module internal Wal =
                 readHeader fs header (offset + read)
 
     /// ファイル先頭のヘッダーを検証する。
-    /// 戻り値は「ヘッダーが完全か」。空・途中までは書きかけとして false を返す。
-    /// magic が一致しないファイル（旧 v1 を含む）は CorruptionError にする。
+    /// 戻り値は「ヘッダーが完全か」。空・途中までは書きかけとしてfalseを返す。
+    /// magicが一致しないファイル（旧v1を含む）はCorruptionErrorにする。
     let private detectFormat (fs: System.IO.FileStream) =
         let original = fs.Position
         let header = Array.zeroCreate<byte> HeaderLength
@@ -164,7 +165,7 @@ module internal Wal =
                 else
                     ret true
 
-    /// フレームヘッダ（長さ + payload CRC + ヘッダ CRC）を符号化する。
+    /// フレームヘッダ（長さ + payload CRC + ヘッダCRC）を符号化する。
     let private frameHeader (payload: byte array) =
         let frame =
             Writer.build
@@ -175,7 +176,7 @@ module internal Wal =
 
         Writer.build [ Writer.writeBytes frame; Writer.uint32LE (Hashing.checksum frame) ]
 
-    /// レコードを 1フレームずつ書き出し、書き込んだバイト数を返す。
+    /// レコードを1フレームずつ書き出し、書き込んだバイト数を返す。
     [<TailCall>]
     let rec private writeAll (fs: System.IO.FileStream) (written: int) =
         function
@@ -252,14 +253,14 @@ module internal Wal =
                                 })
             >>= id
 
-    /// レコード列を追記して fsync まで行う。
+    /// レコード列を追記してfsyncまで行う。
     let append = appendCore true
 
-    /// レコード列を追記するが fsync は呼び出し側に任せる。
-    /// Session のグループコミットで、複数の commit を 1回の fsync にまとめるために使う。
+    /// レコード列を追記するがfsyncは呼び出し側に任せる。
+    /// Sessionのグループコミットで、複数のcommitを1回のfsyncにまとめるために使う。
     let appendDeferred = appendCore false
 
-    /// 既存の WAL ファイルを開いて fsync する。
+    /// 既存のWALファイルを開いてfsyncする。
     let private syncCore (walPath: string) =
         protect (fun () ->
             use fs =
@@ -272,8 +273,8 @@ module internal Wal =
 
             fs.Flush true)
 
-    /// WAL の現在位置まで fsync する。
-    /// rotate で古い WAL が削除済みの場合は、削除前に同期済みなので成功として扱う。
+    /// WALの現在位置までfsyncする。
+    /// rotateで古いWALが削除済みの場合は、削除前に同期済みなので成功として扱う。
     let sync (dir: string) (state: WalState) =
         let walPath = path dir state.FileNumber
 
@@ -284,7 +285,7 @@ module internal Wal =
             | Error _ when not (System.IO.File.Exists walPath) -> ret ()
             | result -> result
 
-    /// バッファが埋まるか EOF まで読み、読み込んだバイト数を返す。
+    /// バッファが埋まるかEOFまで読み、読み込んだバイト数を返す。
     [<TailCall>]
     let rec private readAtMostLoop (fs: System.IO.FileStream) (buffer: byte array) (offset: int) =
         if offset >= buffer.Length then
@@ -300,7 +301,7 @@ module internal Wal =
     /// ファイルからバッファ分だけ読み込む。
     let private readAtMost (fs: System.IO.FileStream) (buffer: byte array) = readAtMostLoop fs buffer 0
 
-    /// 現在位置から 1フレーム読み、レコードを返す（不完全なら None）。
+    /// 現在位置から1フレーム読み、レコードを返す（不完全ならNone）。
     let private readFrameFrom (fs: System.IO.FileStream) =
         let header = Array.zeroCreate<byte> FrameHeaderLength
         let headerBytes = readAtMost fs header
@@ -332,7 +333,7 @@ module internal Wal =
                     else
                         decodePayload payload |> Result.map Some
 
-    /// フレームを順に読み、step で状態を畳み込む（停止位置も返す）。
+    /// フレームを順に読み、stepで状態を畳み込む（停止位置も返す）。
     [<TailCall>]
     let rec private foldFrames (fs: System.IO.FileStream) (step: 's -> WalRecord -> Result<'s, DbError>) (state: 's) =
         let positionBefore = fs.Position
@@ -345,7 +346,7 @@ module internal Wal =
             | Error e -> err e
         | Error e -> err e
 
-    /// 1レコードを pending 表へ反映し、(pending, 最大 txnId, 状態) を返す。
+    /// 1レコードをpending表へ反映し、(pending, 最大txnId, 状態) を返す。
     let private applyRecord
         (step: 's -> Entry -> 's)
         (pending: Map<TxnId, Entry array list>, maxTxnId: TxnId, state: 's)
@@ -369,10 +370,10 @@ module internal Wal =
             Map.remove txnId pending, max maxTxnId txnId, List.fold step state mine
 
     /// コミット済みエントリをメモリに溜めず、1件ずつ `step` へ渡して再生する。
-    /// 大きな WAL でもコミット済みエントリの配列を保持しない。
-    /// 戻り値は `(再生後の状態, WAL に現れた最大 txnId, 最後の完全なフレームの終端位置)`。
-    /// 最大 txnId は open 時に NextTxnId を復元し、既存ファイル内での採番の再利用を防ぐために返す。
-    /// 終端位置は open 時に不完全な末尾を切り詰めるために返す。
+    /// 大きなWALでもコミット済みエントリの配列を保持しない。
+    /// 戻り値は `(再生後の状態, WALに現れた最大txnId, 最後の完全なフレームの終端位置)`。
+    /// 最大txnIdはopen時にNextTxnIdを復元し、既存ファイル内での採番の再利用を防ぐために返す。
+    /// 終端位置はopen時に不完全な末尾を切り詰めるために返す。
     let foldCommitted (dir: string) (fileNumber: FileNumber) (step: 's -> Entry -> 's) (initial: 's) =
         let p = path dir fileNumber
 
@@ -401,9 +402,9 @@ module internal Wal =
                     |> Result.map (fun ((_, maxTxnId, state), goodSize) -> state, maxTxnId, goodSize))
         >>= id
 
-    /// 最後の完全なフレームの終端までファイルを切り詰め、WalState の Size を合わせる。
+    /// 最後の完全なフレームの終端までファイルを切り詰め、WalStateのSizeを合わせる。
     /// 不完全な末尾を残したまま追記すると、次回の再生がそこで止まり、
-    /// 後続の commit が見えなくなるため、open 時に必ず呼ぶ。
+    /// 後続のcommitが見えなくなるため、open時に必ず呼ぶ。
     let truncateTo (dir: string) (goodSize: int64) (state: WalState) =
         if goodSize < 0L then
             err (DbError.internalError "Wal: ファイルサイズが範囲外です")
@@ -429,7 +430,7 @@ module internal Wal =
                     ret { state with Size = goodSize })
             >>= id
 
-    /// ディレクトリ内の WAL ファイル名（復旧時に孤児を消すのに使う）。
+    /// ディレクトリ内のWALファイル名（復旧時に孤児を消すのに使う）。
     let walFiles (dir: string) =
         protect (fun () ->
             if System.IO.Directory.Exists dir then
@@ -437,7 +438,7 @@ module internal Wal =
             else
                 [])
 
-    /// WAL ファイルを作る（v2 のファイルヘッダーを書いて fsync する）。
+    /// WALファイルを作る（v2のファイルヘッダーを書いてfsyncする）。
     let create (dir: string) (fileNumber: FileNumber) =
         protect (fun () ->
             use fs =
@@ -457,7 +458,7 @@ module internal Wal =
                 Size = int64 header.Length
             })
 
-    /// 新しい WAL ファイル番号に切り替える（flush 後に呼ぶ）。
+    /// 新しいWALファイル番号に切り替える（flush後に呼ぶ）。
     let rotate (state: WalState) =
         {
             FileNumber = state.FileNumber + 1L

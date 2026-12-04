@@ -5,7 +5,7 @@
 namespace RykDb.Core
 
 module internal Engine =
-    /// テーブルの schema を実行文脈へ登録する。
+    /// テーブルのschemaを実行文脈へ登録する。
     let private addTable (state: ExecState) (ctx: ExecContext) (t: TableDefinition) =
         Catalog.toSchema t
         >>= fun schema ->
@@ -33,7 +33,7 @@ module internal Engine =
 
         state.Catalog.Tables |> foldOk (addTable state) ctx
 
-    /// SELECT を実行して結果を materialize する。
+    /// SELECTを実行して結果をmaterializeする。
     let private runSelect (limits: ResultLimits) (state: ExecState) (txn: Transaction) (stmt: SelectStatement) =
         contextOf limits.Budget limits.Decorrelate state txn
         >>= fun ctx ->
@@ -49,8 +49,8 @@ module internal Engine =
             finally
                 ctx.Scope.DisposeAll()
 
-    /// 推定の元になった統計が古いときの 1行（無ければ None）。
-    /// `ANALYZE` 以降にコミットされた DML の行数を出す。
+    /// 推定の元になった統計が古いときの1行（無ければNone）。
+    /// `ANALYZE` 以降にコミットされたDMLの行数を出す。
     let private staleStatsLine (state: ExecState) =
         let stale =
             state.Catalog.Stats
@@ -62,7 +62,7 @@ module internal Engine =
         | [] -> None
         | _ -> Some(sprintf "Stats stale: %s" (String.concat ", " stale))
 
-    /// EXPLAIN: 実行計画を組み立て、木を 1行 1ノードの文字列にして返す。
+    /// EXPLAIN: 実行計画を組み立て、木を1行1ノードの文字列にして返す。
     /// クエリ本体は実行しない（ただしサブクエリは計画時に評価される）。
     let private runExplain (limits: ResultLimits) (state: ExecState) (txn: Transaction) (stmt: SelectStatement) =
         contextOf limits.Budget limits.Decorrelate state txn
@@ -93,7 +93,7 @@ module internal Engine =
         | false, _ -> None
 
     /// EXPLAIN ANALYZE: クエリを実行し、走査と結合の実測行数を推定に添える。
-    /// 結果は materialize するが返さない（末尾に件数と経過時間の 1行を足す）。
+    /// 結果はmaterializeするが返さない（末尾に件数と経過時間の1行を足す）。
     let private runExplainAnalyze (limits: ResultLimits) (state: ExecState) (txn: Transaction) (stmt: SelectStatement) =
         contextOf limits.Budget limits.Decorrelate state txn
         >>= fun ctx ->
@@ -134,14 +134,14 @@ module internal Engine =
             finally
                 ctx.Scope.DisposeAll()
 
-    /// SELECT の計画だけを組み立てる（実行しない）。
+    /// SELECTの計画だけを組み立てる（実行しない）。
     /// <remarks>
     /// ベンチ・診断用の入口。
-    /// 返した計画の `Context` は snapshot を固定したまま再利用できるので、
-    /// `Optimizer.exec` + `Op.toArrayLimited` を繰り返せば
-    /// 「parse / plan を除いた実行」だけを測れる。
+    /// 返した計画の `Context` はsnapshotを固定したまま再利用できるので、
+    /// `OptimizerExec.exec` + `Op.toArrayLimited` を繰り返せば
+    /// 「parse / planを除いた実行」だけを測れる。
     /// 実行のたびに `plan.Context.Scope.DisposeAll()` を呼ぶこと。
-    /// snapshot を登録しないため、読み取りの間に書き込みが入る用途には使わない。
+    /// snapshotを登録しないため、読み取りの間に書き込みが入る用途には使わない。
     /// </remarks>
     let prepareSelectWith (strategy: JoinOrderStrategy) (state: ExecState) (stmt: SelectStatement) =
         let snapshot =
@@ -163,12 +163,12 @@ module internal Engine =
                 ctx.Scope.DisposeAll()
                 err e
 
-    /// SELECT の計画だけを組み立てる（既定の結合順戦略）。
+    /// SELECTの計画だけを組み立てる（既定の結合順戦略）。
     let prepareSelect (state: ExecState) (stmt: SelectStatement) =
         prepareSelectWith JoinOrderStrategy.Dp state stmt
 
-    /// ストリーミング SELECT を開く（読み取りはDDLの排他を取らない）。
-    /// registration は呼び出し側が既に持っているバッチの登録（None なら自分で作る）。
+    /// ストリーミングSELECTを開く（読み取りはDDLの排他を取らない）。
+    /// registrationは呼び出し側が既に持っているバッチの登録（Noneなら自分で作る）。
     let private openSelectRun
         (budget: MemoryBudget)
         (decorrelate: bool)
@@ -205,8 +205,8 @@ module internal Engine =
                         Cleanup = fun () -> cleanupScope ctx
                     }
 
-    /// SELECT を materialize せずにストリーミング用の Op として開く。
-    /// 呼び出し側は返された `Cleanup` を必ず呼び、snapshot 登録と走査を解放する。
+    /// SELECTをmaterializeせずにストリーミング用のOpとして開く。
+    /// 呼び出し側は返された `Cleanup` を必ず呼び、snapshot登録と走査を解放する。
     /// `existing` にバッチの登録を渡すと、文ごとの重複登録を作らない（解放もしない）。
     let openSelect
         (budget: MemoryBudget)
@@ -240,14 +240,14 @@ module internal Engine =
 
                 reraise ()
 
-    /// WHERE の式を対象 schema で解決する。
+    /// WHEREの式を対象schemaで解決する。
     let private resolveWhere (target: Schema) (ctx: ExecContext) =
         function
         | None -> ret None
         | Some e -> Plan.resolveDmlExprWith target ctx e |> Result.map Some
 
-    /// 索引走査で被覆列だけを参照する conjunct を求める。
-    /// 修飾済み WHERE を分割し、索引列 + 主キーだけを見る述語を fetch の前に回す。
+    /// 索引走査で被覆列だけを参照するconjunctを求める。
+    /// 修飾済みWHEREを分割し、索引列 + 主キーだけを見る述語をfetchの前に回す。
     let private coveredPreFilter (schema: TableSchema) (indexName: string) (where: Expr) =
         match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
         | None -> None
@@ -299,6 +299,7 @@ module internal Engine =
                 return op
         }
 
+    /// DMLの候補走査を列マスク付きで組み立てる（走査方法ごとの分岐を共有）。
     let private dmlCandidateScanMasked
         (ctx: ExecContext)
         (schema: TableSchema)
@@ -336,7 +337,7 @@ module internal Engine =
             indexCandidateScan ctx schema.Name mask indexName (preFilterOf indexName) (fun scanMask ->
                 ExecContext.byIndexRangeMasked ctx schema.Name indexName lower upper 0 scanMask)
 
-    /// 相関 EXISTS / IN をセミ/アンチ結合で評価し、DML の候補行を絞る。
+    /// 相関EXISTS / INをセミ/アンチ結合で評価し、DMLの候補行を絞る。
     /// 結合の結果は元の連言と厳密に一致するので、呼び出し側はその連言を
     /// `WHERE` の再評価から外せる（`dmlDecorrelate`）。
     let private narrowDmlCandidates
@@ -379,8 +380,8 @@ module internal Engine =
         | None -> None, []
         | Some w -> Decorrelate.candidateSourcesFor ctx (Schema.ofTable schema.Name None schema) w
 
-    /// UPDATE / DELETE の候補行を、WHERE から選んだ走査方法で開く。
-    /// WHERE は呼び出し側が行ごとに再評価するので、走査は候補の十分条件にだけ使う
+    /// UPDATE / DELETEの候補行を、WHEREから選んだ走査方法で開く。
+    /// WHEREは呼び出し側が行ごとに再評価するので、走査は候補の十分条件にだけ使う
     /// （範囲の閉区間など、走査が広めに返しても結果は変わらない）。
     let private dmlCandidateScan
         (ctx: ExecContext)
@@ -412,7 +413,7 @@ module internal Engine =
         let scan = dmlCandidateScanMasked ctx schema method preFilterOf
         (fun mask -> scan mask >>= narrowDmlCandidates ctx schema sources), qualifiedWhere
 
-    /// INSERT を実行する。
+    /// INSERTを実行する。
     let private runInsert (stmt: InsertStatement) (ctx: ExecContext) =
         result {
             let! schema = ExecContext.schemaOf stmt.Table.Name ctx
@@ -435,7 +436,7 @@ module internal Engine =
                     }
         }
 
-    /// UPDATE を実行する。
+    /// UPDATEを実行する。
     let private runUpdate (stmt: UpdateStatement) (ctx: ExecContext) =
         result {
             let! schema = ExecContext.schemaOf stmt.Table.Name ctx
@@ -452,7 +453,7 @@ module internal Engine =
             return! DmlOpsUpdate.updateWith scan ctx schema assignments whereE evalWhere qualifiedWhere
         }
 
-    /// DELETE を実行する。
+    /// DELETEを実行する。
     let private runDelete (stmt: DeleteStatement) (ctx: ExecContext) =
         result {
             let! schema = ExecContext.schemaOf stmt.Table.Name ctx
@@ -463,7 +464,7 @@ module internal Engine =
             return! DmlOpsDelete.deleteWith scan ctx schema whereE evalWhere qualifiedWhere
         }
 
-    /// DML の共通部分: 文脈を作り、変更を pending transaction に畳んで影響行数を返す。
+    /// DMLの共通部分: 文脈を作り、変更をpending transactionに畳んで影響行数を返す。
     let private runDml
         (limits: ResultLimits)
         (state: ExecState)
@@ -488,7 +489,7 @@ module internal Engine =
             finally
                 ctx.Scope.DisposeAll()
 
-    /// DDL を実行し、(状態, 結果) を返す。
+    /// DDLを実行し、(状態, 結果) を返す。
     let private runDdlWithState (state: ExecState) (run: ExecState -> Result<ExecState * StatementResult, DbError>) =
         if state.Active.IsSome then
             err (
@@ -499,11 +500,11 @@ module internal Engine =
         else
             run state
 
-    /// DDL を実行する（結果は空）。
+    /// DDLを実行する（結果は空）。
     let private runDdl (state: ExecState) (run: ExecState -> Result<ExecState, DbError>) =
         runDdlWithState state (run >> Result.map (fun next -> next, StatementResult.Empty))
 
-    /// 状態だけを返す DDL 結果にする。
+    /// 状態だけを返すDDL結果にする。
     let private noRows = Result.map (fun s -> s, StatementResult.Empty)
 
     /// 列の数値範囲を表示用文字列にする。
@@ -512,7 +513,7 @@ module internal Engine =
         | Some lo, Some hi -> sprintf "%s=[%g,%g]" c.Name lo hi
         | _ -> ""
 
-    /// ANALYZE の結果の見出し。
+    /// ANALYZEの結果の見出し。
     let private analyzeColumns =
         [|
             "table"
@@ -528,13 +529,13 @@ module internal Engine =
             "analyzed_at"
         |]
 
-    /// 列ごとの NDV を `名前=値` の並びにする。
+    /// 列ごとのNDVを `名前=値` の並びにする。
     let private columnNdvText (s: TableStats) =
         s.Columns
         |> List.map (fun c -> sprintf "%s=%d" c.Name c.NDV)
         |> String.concat ","
 
-    /// 列ごとの NULL 数を `名前=値` の並びにする。
+    /// 列ごとのNULL数を `名前=値` の並びにする。
     let private columnNullsText (s: TableStats) =
         s.Columns
         |> List.map (fun c -> sprintf "%s=%d" c.Name c.Nulls)
@@ -547,7 +548,7 @@ module internal Engine =
         |> List.filter ((<>) "")
         |> String.concat ","
 
-    /// 索引ごとの prefix NDV を並べる。
+    /// 索引ごとのprefix NDVを並べる。
     let private indexPrefixText (s: TableStats) =
         s.Indexes
         |> List.map (fun i -> sprintf "%s=%A" i.Name i.PrefixNDV)
@@ -560,20 +561,20 @@ module internal Engine =
         |> List.map (fun c -> sprintf "%s:%d" c.Name (List.length c.Histogram))
         |> String.concat ","
 
-    /// MCV を持つ列の件数を並べる。
+    /// MCVを持つ列の件数を並べる。
     let private mcvText (s: TableStats) =
         s.Columns
         |> List.filter (fun c -> not (List.isEmpty c.Mcv))
         |> List.map (fun c -> sprintf "%s:%d" c.Name (List.length c.Mcv))
         |> String.concat ","
 
-    /// 解析時刻を ISO 8601 で表す。
+    /// 解析時刻をISO 8601で表す。
     let private analyzedAtText (s: TableStats) =
         match s.AnalyzedAt with
         | Some t -> t.UtcDateTime.ToString("o", System.Globalization.CultureInfo.InvariantCulture)
         | None -> ""
 
-    /// ANALYZE の結果 1行。
+    /// ANALYZEの結果1行。
     let private analyzeRow (s: TableStats) =
         [|
             SqlValue.Text s.Table
@@ -589,11 +590,11 @@ module internal Engine =
             SqlValue.Text(analyzedAtText s)
         |]
 
-    /// ANALYZE の結果（見出しと 1テーブル 1行）を作る。
+    /// ANALYZEの結果（見出しと1テーブル1行）を作る。
     let analyzeResultRows (stats: TableStats list) =
         StatementResult.ofRows 0 analyzeColumns (stats |> List.map analyzeRow |> Array.ofList)
 
-    /// 1文を transaction 付きで実行する。
+    /// 1文をtransaction付きで実行する。
     let private runStatement (limits: ResultLimits) (state: ExecState) (txn: Transaction) =
         function
         | Statement.Select stmt -> runSelect limits state txn stmt
@@ -624,7 +625,7 @@ module internal Engine =
         | Statement.Commit
         | Statement.Rollback -> ret state |> noRows
 
-    /// 1文を実行し、読み取り専用なら状態を戻し、それ以外は commit する。
+    /// 1文を実行し、読み取り専用なら状態を戻し、それ以外はcommitする。
     let private executeStatementRun
         (limits: ResultLimits)
         (state: ExecState)
@@ -664,9 +665,9 @@ module internal Engine =
         | _ -> false
 
     /// 1文を実行する。
-    /// transaction 中ならその中で、そうでなければ暗黙 transaction で実行する。
-    /// 読み取り専用 transaction では書き込みを拒否する。
-    /// 暗黙 transaction の snapshot 登録は文の実行中だけ存在する
+    /// transaction中ならその中で、そうでなければ暗黙transactionで実行する。
+    /// 読み取り専用transactionでは書き込みを拒否する。
+    /// 暗黙transactionのsnapshot登録は文の実行中だけ存在する
     /// （登録はロックの内側で作り、成功・失敗・例外のいずれでも外す）。
     let executeStatementWithLimits (limits: ResultLimits) (state: ExecState) (stmt: Statement) =
         match state.Active with
@@ -709,7 +710,7 @@ module internal Engine =
             else
                 state.Store.Runtime.WithShared run
 
-    /// 接続の transaction を commit し、接続ローカルを確定状態へ進める。
+    /// 接続のtransactionをcommitし、接続ローカルを確定状態へ進める。
     let executeCommit (state: ExecState) =
         match state.Active with
         | None -> ret state
@@ -721,7 +722,7 @@ module internal Engine =
                 state.ActiveRegistration |> Option.iter state.Store.Runtime.Unregister
                 ExecState.ofCommitted committed)
 
-    /// 接続の transaction を abort し、接続ローカルを確定状態へ戻す。
+    /// 接続のtransactionをabortし、接続ローカルを確定状態へ戻す。
     let executeRollback (state: ExecState) =
         match state.Active with
         | None -> state

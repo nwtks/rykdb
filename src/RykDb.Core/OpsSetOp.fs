@@ -1,11 +1,11 @@
 // ===========================================================================
 // OpsSetOp — 集合演算（UNION / INTERSECT / EXCEPT）。
 //
-// UNION ALL は枝の単純な連結（`Op.append`）なので Optimizer が行う。
-// ここでは重複を除く UNION、INTERSECT、EXCEPT を実装する。
-// 行の等値は DISTINCT と同じ `SqlValue.keyNormalize` + KeyBuilder の符号化キーで判定する。
-// INTERSECT / EXCEPT は両入力を符号化キー順に整列し（ExtSort が上限超過を退避する）、
-// 重複を落としてから 1行ずつ突き合わせる。
+// UNION ALLは枝の単純な連結（`Op.append`）なのでOptimizerが行う。
+// ここでは重複を除くUNION、INTERSECT、EXCEPTを実装する。
+// 行の等値はDISTINCTと同じ `SqlValue.keyNormalize` + KeyBuilderの符号化キーで判定する。
+// INTERSECT / EXCEPTは両入力を符号化キー順に整列し（ExtSortが上限超過を退避する）、
+// 重複を落としてから1行ずつ突き合わせる。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -18,7 +18,7 @@ module internal OpsSetOp =
         | Error e -> DbErr e
         | Ok key -> DbOk(Array.append row [| SqlValue.Blob key |])
 
-    /// キー列（末尾の BLOB）を取り出す。
+    /// キー列（末尾のBLOB）を取り出す。
     let private keyOf (row: SqlValue array) =
         match row.[row.Length - 1] with
         | SqlValue.Blob key -> Ok key
@@ -89,9 +89,9 @@ module internal OpsSetOp =
             | Ok None -> Ok(None, Op.Empty)
             | Ok(Some p) -> Ok(Some p, p.Rest)
 
-    /// INTERSECT / EXCEPT の突き合わせ本体。
+    /// INTERSECT / EXCEPTの突き合わせ本体。
     /// `matches` は「一致した行を出す」= INTERSECT、「一致しない行を出す」= EXCEPT。
-    /// 両入力はキー順に整列済みで、同じキーの行は 1つだけである。
+    /// 両入力はキー順に整列済みで、同じキーの行は1つだけである。
     let rec private mergeStep
         (matches: bool)
         (leftPending: Peeked option)
@@ -141,15 +141,15 @@ module internal OpsSetOp =
         sortDistinctKeyed budget left
         >>= fun l -> sortDistinctKeyed budget right >>= fun r -> ret (mergeStep false None l None r)
 
-    /// 枝の Op を出現順に連結する。
+    /// 枝のOpを出現順に連結する。
     let private concat =
         function
         | [] -> Op.Empty
         | first :: rest -> List.fold (fun acc branch -> Op.append acc branch) first rest
 
-    /// 集合演算の枝の Op を 1つにまとめる。
+    /// 集合演算の枝のOpを1つにまとめる。
     /// - `UNION ALL` は連結のみ。
-    /// - `UNION` は連結して DISTINCT（`OpsDistinct` が退避も行う）。
+    /// - `UNION` は連結してDISTINCT（`OpsDistinct` が退避も行う）。
     /// - `INTERSECT` / `EXCEPT` は左から順に突き合わせる。
     let combine (budget: MemoryBudget) (kind: SetOperationKind) (branches: Op list) =
         match kind with

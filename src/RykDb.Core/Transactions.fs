@@ -2,14 +2,14 @@
 // Transactions — MVCCのsnapshot・採番・write-write競合検出。
 //
 // 1. 採番: コミット済みの論理時計を1つに並ばせる（「DBの時刻」）
-// 2. 可視性: snapshot = SeqNo <= S の書き込みだけ見える。
+// 2. 可視性: snapshot = SeqNo <= Sの書き込みだけ見える。
 //    StorageEngine.getAtMasked / scanAtWithがSeqNoで絞るので実装はフィルタ1つだけ
 // 3. 競合検出: 同じキーに書いたら後からcommitした方を失敗させる
 //    （first-committer-wins）
 //
-// 書き込みはバッファに貯め、commit 時に一度だけengineへ流す
-// （read-your-writes・abort 残留なし・commit order 一意）。
-// keyspace 単位の並列性はRowStoreが持つ。
+// 書き込みはバッファに貯め、commit時に一度だけengineへ流す
+// （read-your-writes・abort残留なし・commit order一意）。
+// keyspace単位の並列性はRowStoreが持つ。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -68,7 +68,7 @@ module internal Transaction =
         }
 
     /// transactionのバッファ1スロット（Mapノード・キー配列・行・値を含む）のヒープ上の概算サイズ。
-    /// `Entry.managedBytes` はTreapノードの分も数えるので使わない（バッファは Map）。
+    /// `Entry.managedBytes` はTreapノードの分も数えるので使わない（バッファはMap）。
     let private slotBytes (keyspace: string) (key: byte array) (slot: SqlValue array option) =
         let rowBytes =
             match slot with
@@ -258,7 +258,7 @@ module internal Transaction =
     let writeKeys (txn: Transaction) =
         Set.union (physicalKeys txn) (txn.Reservations |> Map.keys |> Set.ofSeq)
 
-    /// キーと値の組へSeqNo を割り当ててEntryにする。
+    /// キーと値の組へSeqNoを割り当ててEntryにする。
     [<TailCall>]
     let rec private numberEntries (seqNo: SeqNo) (acc: Entry list) =
         function
@@ -280,7 +280,7 @@ module internal Transaction =
             let made = numberEntries seqNo [] entries |> Array.ofList
             numberEntriesByKeyspace (seqNo + uint64 entries.Length) ((ks, made) :: acc) rest
 
-    /// バッファをkeyspaceごとに「SeqNo 昇順で採番済みの Entry 配列」に変換する。
+    /// バッファをkeyspaceごとに「SeqNo昇順で採番済みのEntry配列」に変換する。
     /// 採番はnextSeqNoから1つずつ採番する。
     /// 決定的な順序にするためkeyspace名 → キーの昇順で採番する
     /// （同じtransactionは常に同じSeqNo割当になる）。
@@ -426,7 +426,7 @@ module internal TransactionManager =
         let txn = txnWithLimit limit manager
         registerTxn txn manager, txn
 
-    /// 現在の「DB の時刻」でtransactionを始める。
+    /// 現在の「DBの時刻」でtransactionを始める。
     let beginTxn = beginTxnWithLimit None
 
     /// 読み取り専用transactionを始める（`BEGIN READ ONLY`）。
@@ -534,7 +534,7 @@ module internal TransactionManager =
     let private bufferedEntryCount (txn: Transaction) =
         txn.Buffers |> Map.fold (fun acc _ entries -> acc + uint64 entries.Count) 0UL
 
-    /// commitに必要なSeqNoの個数（予約だけなら 1）。
+    /// commitに必要なSeqNoの個数（予約だけなら1）。
     let private neededSeqNo (txn: Transaction) =
         let entries = bufferedEntryCount txn
 

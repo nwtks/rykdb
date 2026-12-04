@@ -1,5 +1,5 @@
 // ===========================================================================
-// Analyzer.fs のテスト（走査方法の選択・結合アルゴリズム）
+// Analyzer.fsのテスト（走査方法の選択・結合アルゴリズム）
 // ===========================================================================
 
 module RykDb.AnalyzerTests
@@ -29,7 +29,7 @@ let private indexedValueStats =
         [ idxStats "ix_v" [ "v" ] [ 5L ] ]
 
 [<Fact>]
-let ``Analyzer.chooseJoinAlgorithm: 左が小さく右を引けるなら IndexNestedLoop`` () =
+let ``Analyzer.chooseJoinAlgorithm: 左が小さく右を引けるならIndexNestedLoop`` () =
     let leftTable =
         {
             Name = "l"
@@ -77,12 +77,12 @@ let ``Analyzer.chooseJoinAlgorithm: 左が小さく右を引けるなら IndexNe
 
     match chooseJoinAlgorithm tableOf leftSchema rightSchema (Some rightTable) leftSmall rightScan on with
     | JoinAlgorithm.IndexNestedLoop target, _, Some lefts ->
-        // 結合キーが主キーそのものなので主キー lookup を優先する。
+        // 結合キーが主キーそのものなので主キーlookupを優先する。
         Assert.Equal<JoinLookup>(JoinLookup.PrimaryKey, target)
         Assert.Equal<int array>([| 0 |], lefts)
     | other -> failActual "IndexNestedLoop ではありません" other
 
-    // 左が大きい（Limit なし）なら、両方が主キー `a` の走査なのでマージ結合
+    // 左が大きい（Limitなし）なら、両方が主キー `a` の走査なのでマージ結合
     match
         chooseJoinAlgorithm
             tableOf
@@ -111,7 +111,7 @@ let ``Analyzer.chooseJoinAlgorithm: 左が小さく右を引けるなら IndexNe
     | other -> failActual "NestedLoop ではありません" other
 
 [<Fact>]
-let ``Analyzer.chooseJoinAlgorithm: 右の PkLookup / IndexLookup は吸収済み述語を residual に戻す`` () =
+let ``Analyzer.chooseJoinAlgorithm: 右のPkLookup / IndexLookupは吸収済み述語をresidualに戻す`` () =
     let leftTable =
         {
             Name = "l"
@@ -173,11 +173,11 @@ let ``Analyzer.chooseJoinAlgorithm: 右の PkLookup / IndexLookup は吸収済�
             | None -> Assert.Fail("吸収済み述語が residual に入っていません")
         | other -> failActual "IndexNestedLoop ではありません" other
 
-    // PkLookup / IndexLookup が吸収した等値を residual に戻して INL を使う。
+    // PkLookup / IndexLookupが吸収した等値をresidualに戻してINLを使う。
     assertResidual (ScanMethod.PkLookup [| SqlValue.Int 1L |])
     assertResidual (ScanMethod.IndexLookup("ix_r_a", [| SqlValue.Int 1L |]))
 
-    // 索引が見つからない場合は INL にしない（再構成できない）。
+    // 索引が見つからない場合はINLにしない（再構成できない）。
     match
         chooseJoinAlgorithm
             tableOf
@@ -236,7 +236,7 @@ let ``Analyzer.chooseJoinAlgorithm: 結合キーが走査順の先頭と一致�
                 }
         )
 
-    // ON の順が主キーと逆でも、走査順 (a, b) に並べ替えてマージ結合にする
+    // ONの順が主キーと逆でも、走査順 (a, b) に並べ替えてマージ結合にする
     let onReversed = Expr.Binary(BinaryOp.And, eq "l" "b" "r" "b", eq "l" "a" "r" "a")
 
     match chooseJoinAlgorithm tableOf leftSchema rightSchema (Some rightTable) leftTree rightTree onReversed with
@@ -245,7 +245,7 @@ let ``Analyzer.chooseJoinAlgorithm: 結合キーが走査順の先頭と一致�
         Assert.Equal<int array>([| 0; 1 |], keys.RightIndices)
     | other -> failActual "MergeJoin ではありません" other
 
-    // 主キーの 2 列目だけの等値は走査順の先頭と一致しないのでハッシュ結合
+    // 主キーの2列目だけの等値は走査順の先頭と一致しないのでハッシュ結合
     match
         chooseJoinAlgorithm tableOf leftSchema rightSchema (Some rightTable) leftTree rightTree (eq "l" "b" "r" "b")
     with
@@ -278,7 +278,7 @@ let ``Analyzer.chooseJoinAlgorithm: 結合キーが走査順の先頭と一致�
 
 [<Fact>]
 let ``Analyzer.chooseJoinAlgorithm: クロス名の等値はマージ結合にしない`` () =
-    // ON l.a = r.b AND l.b = r.a は、両側の走査順の列名が一致していても
+    // ON l.a = r.b AND l.b = r.aは、両側の走査順の列名が一致していても
     // 連言の位置の対応が逆。名前だけで並べ替えると誤った列同士を比較するため、
     // マージ結合を選ばずハッシュ結合へフォールバックする。
     let columns = [ col "a" DataType.Integer; col "b" DataType.Integer ]
@@ -343,7 +343,7 @@ let ``Analyzer.chooseJoinAlgorithm: クロス名の等値はマージ結合に�
     | other -> failActual "MergeJoin ではありません" other
 
 [<Fact>]
-let ``Analyzer.chooseJoinAlgorithm: 複合索引の前置と右の Filter を扱う`` () =
+let ``Analyzer.chooseJoinAlgorithm: 複合索引の前置と右のFilterを扱う`` () =
     let leftTable =
         {
             Name = "l"
@@ -389,14 +389,14 @@ let ``Analyzer.chooseJoinAlgorithm: 複合索引の前置と右の Filter を扱
                 }
         )
 
-    // 右の WHERE は Filter として残っていても residual として評価する
+    // 右のWHEREはFilterとして残っていてもresidualとして評価する
     let rightFilter =
         Expr.Binary(BinaryOp.Gt, Expr.Column { Qualifier = Some "r"; Name = "id" }, Expr.Literal(Literal.Int 1L))
 
     let leftSmall = Logical.Limit(0, 1, Logical.Scan("l", ScanMethod.SeqScan))
     let rightTree = Logical.Filter(rightFilter, Logical.Scan("r", ScanMethod.SeqScan))
 
-    // 結合キーが索引の先頭 1 列だけでも前置 lookup で使える
+    // 結合キーが索引の先頭1列だけでも前置lookupで使える
     match
         chooseJoinAlgorithm
             (fun _ -> Some rightTable)
@@ -411,7 +411,7 @@ let ``Analyzer.chooseJoinAlgorithm: 複合索引の前置と右の Filter を扱
         Assert.Equal<JoinLookup>(JoinLookup.Index "ix_r_a_b", target)
         Assert.Equal<int array>([| 0 |], lefts)
 
-        // Filter の述語は落とさず residual に入れる
+        // Filterの述語は落とさずresidualに入れる
         match keys.Residual with
         | Some p -> Assert.Contains("r.id", Expr.toDisplayString p)
         | None -> Assert.Fail("右の Filter が residual に入っていません")
@@ -433,7 +433,7 @@ let ``Analyzer.chooseJoinAlgorithm: 複合索引の前置と右の Filter を扱
     | other -> failActual "IndexNestedLoop(ix_r_a_b) ではありません" other
 
 [<Fact>]
-let ``Analyzer.chooseJoinAlgorithm: テーブルスキーマが無い右は IndexNestedLoop にしない`` () =
+let ``Analyzer.chooseJoinAlgorithm: テーブルスキーマが無い右はIndexNestedLoopにしない`` () =
     let leftTable =
         {
             Name = "l"
@@ -514,10 +514,10 @@ let ``Analyzer.chooseScanMethod: 索引があれば索引検索にする`` () =
         | _ -> failActual "索引検索になっていません" m)
 
 [<Fact>]
-let ``Analyzer.chooseScanMethod: AND の奥と左右対称の等価条件を探せる`` () =
+let ``Analyzer.chooseScanMethod: ANDの奥と左右対称の等価条件を探せる`` () =
     withStore "an5" (fun store ->
         let b = ok (Analyzer.bindTable (ctxOf store) { Name = "people"; Alias = None })
-        // 最初の conjunct は等価ではない → 2 番目が採用される
+        // 最初のconjunctは等価ではない → 2番目が採用される
         let first = Expr.Binary(BinaryOp.Gt, pCol "age", Expr.Literal(Literal.Int 30L))
         let second = Expr.Binary(BinaryOp.Eq, pCol "id", Expr.Literal(Literal.Int 7L))
 
@@ -533,11 +533,11 @@ let ``Analyzer.chooseScanMethod: AND の奥と左右対称の等価条件を探�
         | m -> failActual "PkLookup ではない" m)
 
 [<Fact>]
-let ``Analyzer.chooseScanMethod: 1 つの conjunct 内の AND も掘れる`` () =
+let ``Analyzer.chooseScanMethod: 1つのconjunct内のANDも掘れる`` () =
     withStore "an7" (fun store ->
         let b = ok (Analyzer.bindTable (ctxOf store) { Name = "people"; Alias = None })
 
-        // 左の枝で見つかる（search の Some r 経路）
+        // 左の枝で見つかる（searchのSome r経路）
         let leftHit =
             Expr.Binary(
                 BinaryOp.And,
@@ -549,7 +549,7 @@ let ``Analyzer.chooseScanMethod: 1 つの conjunct 内の AND も掘れる`` () 
         | ScanMethod.PkLookup values -> Assert.Equal<int64>(9L, asInt values.[0])
         | m -> failActual "PkLookup ではない" m
 
-        // 左の枝では見つからず右で見つかる（search の None → 右の経路）
+        // 左の枝では見つからず右で見つかる（searchのNone → 右の経路）
         let rightHit =
             Expr.Binary(
                 BinaryOp.And,
@@ -587,7 +587,7 @@ let ``Analyzer.chooseScanMethod: 負のリテラルは等値条件に使える``
         Assert.Equal<ScanMethod>(ScanMethod.SeqScan, ok (Analyzer.chooseScanMethod b Catalog.Empty [ negText ])))
 
 [<Fact>]
-let ``Analyzer.chooseScanMethod: 複合主キーは全列一致のときだけ PkLookup`` () =
+let ``Analyzer.chooseScanMethod: 複合主キーは全列一致のときだけPkLookup`` () =
     withStore "an-comp" (fun store ->
         let schema =
             {
@@ -638,7 +638,7 @@ let ``Analyzer.chooseScanMethod: 複合主キーは全列一致のときだけ P
         | m -> failActual "SeqScan ではない" m)
 
 [<Fact>]
-let ``Analyzer.chooseScanMethod: 複合索引は前置等値 + 範囲で IndexRangeScan`` () =
+let ``Analyzer.chooseScanMethod: 複合索引は前置等値 + 範囲でIndexRangeScan`` () =
     withStore "an-comp-range" (fun store ->
         let schema =
             {
@@ -684,7 +684,7 @@ let ``Analyzer.chooseScanMethod: 複合索引は前置等値 + 範囲で IndexRa
             Assert.True upper.IsNone
         | m -> failActual "IndexRangeScan ではない" m
 
-        // 前置 a の等値が無ければ全走査
+        // 前置aの等値が無ければ全走査
         let onlyRange = Expr.Binary(BinaryOp.Gt, colRef "b", Expr.Literal(Literal.Int 2L))
 
         match ok (Analyzer.chooseScanMethod b catalog [ onlyRange ]) with
@@ -706,7 +706,7 @@ let ``Analyzer.chooseScanMethod: 複合索引は前置等値 + 範囲で IndexRa
             Assert.Equal<int64>(2L, asInt values.[1])
         | m -> failActual "IndexLookup ではない" m
 
-        // 前置 1列だけの等値 → IndexLookup（全列でなくても先頭から連続していれば使う）
+        // 前置1列だけの等値 → IndexLookup（全列でなくても先頭から連続していれば使う）
         let onlyPrefix = Expr.Binary(BinaryOp.Eq, colRef "a", Expr.Literal(Literal.Int 1L))
 
         match ok (Analyzer.chooseScanMethod b catalog [ onlyPrefix ]) with
@@ -770,7 +770,7 @@ let ``Analyzer.chooseScanMethod: 等価条件があっても索引が無けれ�
     withStore "an2" (fun store ->
         let b = ok (Analyzer.bindTable (ctxOf store) { Name = "people"; Alias = None })
 
-        // name には索引が無い
+        // nameには索引が無い
         let pred =
             Expr.Binary(BinaryOp.Eq, pCol "name", Expr.Literal(Literal.String "alice"))
 
@@ -786,11 +786,11 @@ let ``Analyzer.chooseScanMethod: 等価条件が無ければ全走査`` () =
         Assert.Equal<ScanMethod>(ScanMethod.SeqScan, m))
 
 [<Fact>]
-let ``Analyzer.chooseScanMethod: 20000段の AND を chooseScanMethod してもスタックを食わない`` () =
+let ``Analyzer.chooseScanMethod: 20000段のANDをchooseScanMethodしてもスタックを食わない`` () =
     withStore "an8" (fun store ->
         let b = ok (Analyzer.bindTable (ctxOf store) { Name = "people"; Alias = None })
 
-        // 左結合の AND の最深部に等値条件を置く。探索が非末尾だと、
+        // 左結合のANDの最深部に等値条件を置く。探索が非末尾だと、
         // この条件にたどり着くまでにスタックが積もる。
         let hit = Expr.Binary(BinaryOp.Eq, pCol "id", Expr.Literal(Literal.Int 42L))
         let miss = Expr.Binary(BinaryOp.Gt, pCol "age", Expr.Literal(Literal.Int 30L))
@@ -804,7 +804,7 @@ let ``Analyzer.chooseScanMethod: 20000段の AND を chooseScanMethod しても�
         | m -> failActual "PkLookup ではない" m)
 
 [<Fact>]
-let ``Analyzer.joinLookupFor: 主キーが被覆すれば prefix NDV の小さい索引より優先する`` () =
+let ``Analyzer.joinLookupFor: 主キーが被覆すればprefix NDVの小さい索引より優先する`` () =
     // 実行側 (chooseJoinAlgorithmWith) と計画側 (JoinOrder.bestIndexFor) が同じ判定を使う。
     let pk: JoinLookupCandidate =
         {
@@ -836,7 +836,7 @@ let ``Analyzer.joinLookupFor: 結合キーを被覆しない索引は候補に�
     Assert.True((Analyzer.joinLookupFor [ ix ] [ "b" ]).IsNone)
 
 [<Fact>]
-let ``Analyzer.joinLookupFor: prefix NDV が小さい索引を選ぶ`` () =
+let ``Analyzer.joinLookupFor: prefix NDVが小さい索引を選ぶ`` () =
     let large: JoinLookupCandidate =
         {
             Lookup = JoinLookup.Index "ix_large"

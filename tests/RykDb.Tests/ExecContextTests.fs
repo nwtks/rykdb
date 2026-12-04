@@ -9,7 +9,7 @@ open RykDb.Core
 open RykDb.TestHelpers
 
 [<Fact>]
-let ``ExecContext.create: 空の Schemas と同一の Store`` () =
+let ``ExecContext.create: 空のSchemasと同一のStore`` () =
     withStore "ec-create" (fun store ->
         let ctx = ExecContext.create store None
         Assert.True(Map.isEmpty ctx.Schemas)
@@ -23,7 +23,7 @@ let ``ExecContext.withSchema: スキーマを登録する`` () =
         Assert.True(Map.containsKey "people" c1.Schemas))
 
 [<Fact>]
-let ``ExecContext.withCatalog: Catalog を登録する`` () =
+let ``ExecContext.withCatalog: Catalogを登録する`` () =
     withStore "ec-withcatalog" (fun store ->
         let c0 = ExecContext.create store None
         let c1 = ExecContext.withCatalog Catalog.Empty c0
@@ -42,7 +42,7 @@ let ``ExecContext.schemaOf: 大文字小文字違いのキーでも引ける`` (
     withStore "ec-schemaof-alias" (fun store ->
         let c0 = ExecContext.create store None
         let c1 = ExecContext.withSchema "People" plainPeopleSchema c0
-        // Map は Ordinal なので完全一致しないが、eqName で一致するキーへ落ちる
+        // MapはOrdinalなので完全一致しないが、eqNameで一致するキーへ落ちる
         let s = ok (ExecContext.schemaOf "people" c1)
         Assert.Equal("people", s.Name))
 
@@ -52,12 +52,12 @@ let ``ExecContext.schemaOf: カタログのテーブルへフォールバック�
         let cat = Catalog.addTable (Catalog.toDefinition plainPeopleSchema) Catalog.Empty
         let c0 = ExecContext.create store None
         let c1 = ExecContext.withCatalog cat c0
-        // Schemas に無くても Catalog から引ける
+        // Schemasに無くてもCatalogから引ける
         let s = ok (ExecContext.schemaOf "PEOPLE" c1)
         Assert.Equal("people", s.Name))
 
 [<Fact>]
-let ``ExecContext.schemaOf: 未登録は NameError`` () =
+let ``ExecContext.schemaOf: 未登録はNameError`` () =
     withStore "ec-schemaof-miss" (fun store ->
         let c0 = ExecContext.create store None
 

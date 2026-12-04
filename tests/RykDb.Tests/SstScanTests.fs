@@ -8,7 +8,7 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-/// 配列を遅延スキャンにする（SstMerge の入力）。
+/// 配列を遅延スキャンにする（SstMergeの入力）。
 let private scanOfArray (items: SstEntry array) =
     let rec from (i: int) =
         if i >= items.Length then
@@ -28,8 +28,8 @@ let private drainMerge (merge: SstMerge) =
 
     loop merge []
 
-/// 同じ SstScan 値を 2回 `SstScan.next` すると失敗させる。
-/// `SstScan` の one-shot 不変条件（元の値を再利用せず、返された継続だけを使う）を機械的に検査する。
+/// 同じSstScan値を2回 `SstScan.next` すると失敗させる。
+/// `SstScan` のone-shot不変条件（元の値を再利用せず、返された継続だけを使う）を機械的に検査する。
 let private oneShotScan (label: string) (scan: SstScan) =
     let used = ref false
 
@@ -45,15 +45,15 @@ let private oneShotScan (label: string) (scan: SstScan) =
 // ---------------------------------------------------------------------------
 
 [<Fact>]
-let ``SstEntry.make / compare: 同キーは SeqNo 降順`` () =
+let ``SstEntry.make / compare: 同キーはSeqNo降順`` () =
     let a = SstEntry.make (intKey 1) 1UL (Some [| SqlValue.Int 1L |])
     let b = SstEntry.make (intKey 1) 2UL (Some [| SqlValue.Int 1L |])
-    // 同キーは SeqNo 降順（大きい方が先）
+    // 同キーはSeqNo降順（大きい方が先）
     Assert.True(SstEntry.compare b a < 0 || SstEntry.compare b a = 0)
 
 [<Fact>]
-let ``SstEntry.decodeValue: 不明な値タグは CorruptionError`` () =
-    // SeqNo=1・タグ=2（0/1 以外）・要素数=0
+let ``SstEntry.decodeValue: 不明な値タグはCorruptionError`` () =
+    // SeqNo=1・タグ=2（0/1以外）・要素数=0
     expectErrorKind ErrorKind.CorruptionError "不明な値タグはエラー" (SstEntry.decodeValue [| 1uy; 2uy; 0uy |])
 
 // ---------------------------------------------------------------------------
@@ -91,7 +91,7 @@ let ``ScanScope: 最後まで読むと登録が外れる`` () =
 // ---------------------------------------------------------------------------
 
 [<Fact>]
-let ``SstScan.empty: 次は None`` () =
+let ``SstScan.empty: 次はNone`` () =
     match SstScan.next SstScan.Empty with
     | Ok None -> ()
     | other -> failActual "empty は None を返すべき" other
@@ -105,7 +105,7 @@ let ``SstScan.emit: 1件ずつ取り出せる`` () =
     Assert.Equal(e, arr.[0])
 
 [<Fact>]
-let ``SstScan.toArray: empty は空配列`` () =
+let ``SstScan.toArray: emptyは空配列`` () =
     let arr = ok (SstScan.toArray SstScan.Empty)
     Assert.Equal(0, arr.Length)
 
@@ -131,7 +131,7 @@ let ``SstScan.filter: 入れ子のフィルタは両方適用される`` () =
     Assert.Equal<SstEntry array>(expected, got)
 
 [<Fact>]
-let ``SstScan.filter: 入れ子フィルタの継続は行ごとに 1個だけ確保する`` () =
+let ``SstScan.filter: 入れ子フィルタの継続は行ごとに1個だけ確保する`` () =
     let entries = sstEntries 200
 
     let make () =
@@ -149,14 +149,14 @@ let ``SstScan.filter: 入れ子フィルタの継続は行ごとに 1個だけ�
     ok (SstScan.toArray (scanOfEntries entries)) |> ignore
     let plain = System.GC.GetAllocatedBytesForCurrentThread() - beforePlain
     Assert.Equal(190, got.Length)
-    // 述語 2個を毎行で積み直す旧実装より明らかに少ないことを固定する。
+    // 述語2個を毎行で積み直す旧実装より明らかに少ないことを固定する。
     Assert.True(
         allocated - plain < 190L * 96L,
         sprintf "filter の追加割当が多すぎます: %d バイト（filter なし %d）" (allocated - plain) plain
     )
 
 [<Fact>]
-let ``SstScan.withScan: 成功・失敗のどちらでも Dispose する`` () =
+let ``SstScan.withScan: 成功・失敗のどちらでもDisposeする`` () =
     let closed = ref 0
 
     let make () =
@@ -170,7 +170,7 @@ let ``SstScan.withScan: 成功・失敗のどちらでも Dispose する`` () =
     Assert.Equal<int>(2, closed.Value)
 
 [<Fact>]
-let ``SstScan: one-shot ガードは同じ値の 2回目の next を検出する`` () =
+let ``SstScan: one-shotガードは同じ値の2回目のnextを検出する`` () =
     let scan = oneShotScan "guard" (scanOfEntries (sstEntries 1))
     Assert.True((ok (SstScan.next scan)).IsSome)
 
@@ -184,7 +184,7 @@ let ``SstScan: one-shot ガードは同じ値の 2回目の next を検出する
     Assert.True detected
 
 [<Fact>]
-let ``SstScan: filter / toArray はソースを 1回だけ消費する`` () =
+let ``SstScan: filter / toArrayはソースを1回だけ消費する`` () =
     let source = oneShotScan "filter" (scanOfEntries (sstEntries 3))
     let filtered = SstScan.filter (fun _ -> true) source
     let got = ok (SstScan.toArray filtered)
@@ -206,7 +206,7 @@ let ``SstMerge: ソート済みの列をまとめてマージできる`` () =
         Assert.True(SstEntry.compare merged.[i - 1] merged.[i] <= 0)
 
 [<Fact>]
-let ``SstMerge: 同一キーは SeqNo 降順で、版が欠けない`` () =
+let ``SstMerge: 同一キーはSeqNo降順で、版が欠けない`` () =
     let a = [| SstEntry.make (intKey 1) 5UL None; SstEntry.make (intKey 1) 1UL None |]
     let b = [| SstEntry.make (intKey 1) 3UL None |]
     let merge = ok (SstMerge.ofScans [| scanOfArray a; scanOfArray b |])

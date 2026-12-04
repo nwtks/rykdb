@@ -1,5 +1,5 @@
 // ===========================================================================
-// OpsJoinHash.fs のテスト（ハッシュ結合・退避・フォールバック）
+// OpsJoinHash.fsのテスト（ハッシュ結合・退避・フォールバック）
 // ===========================================================================
 
 module RykDb.OpsJoinHashTests
@@ -10,7 +10,7 @@ open RykDb.TestHelpers
 open RykDb.TestHelpers.OpsJoinFixtures
 
 [<Fact>]
-let ``結合: ハッシュ INNER JOIN`` () =
+let ``結合: ハッシュINNER JOIN`` () =
     let left =
         Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Int 2L |]; [| SqlValue.Int 3L |] |]
 
@@ -24,7 +24,7 @@ let ``結合: ハッシュ INNER JOIN`` () =
     Assert.Equal<int64>(3L, asInt rows.[1].[0])
 
 [<Fact>]
-let ``結合: ハッシュ LEFT JOIN は一致が無ければ NULL`` () =
+let ``結合: ハッシュLEFT JOINは一致が無ければNULL`` () =
     let left = Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Int 2L |] |]
     let right = Op.ofArray [| [| SqlValue.Int 2L |] |]
 
@@ -36,7 +36,7 @@ let ``結合: ハッシュ LEFT JOIN は一致が無ければ NULL`` () =
     Assert.Equal<int64>(2L, asInt rows.[1].[1])
 
 [<Fact>]
-let ``結合: ハッシュ結合は NULL キーを一致させない`` () =
+let ``結合: ハッシュ結合はNULLキーを一致させない`` () =
     let left = Op.ofArray [| [| SqlValue.Null |]; [| SqlValue.Int 2L |] |]
     let right = Op.ofArray [| [| SqlValue.Null |]; [| SqlValue.Int 2L |] |]
 
@@ -47,7 +47,7 @@ let ``結合: ハッシュ結合は NULL キーを一致させない`` () =
     Assert.Equal<int64>(2L, asInt rows.[0].[0])
 
 [<Fact>]
-let ``結合: ハッシュ結合は NaN と -0.0 を SQL の比較どおりに一致させる`` () =
+let ``結合: ハッシュ結合はNaNと -0.0をSQLの比較どおりに一致させる`` () =
     // ハッシュのキーは順序保持符号化のバイト列。
     // `SqlValue` の構造的等価（NaN <> NaN）ではなく `compareValuesV`（NaN = NaN）に合わせる。
     let nan = System.Double.NaN
@@ -60,7 +60,7 @@ let ``結合: ハッシュ結合は NaN と -0.0 を SQL の比較どおりに�
     Assert.Equal<int>(2, rows.Length)
 
 [<Fact>]
-let ``結合: ハッシュ結合は残りの ON 句を評価する`` () =
+let ``結合: ハッシュ結合は残りのON句を評価する`` () =
     let leftSchema2 =
         outSchema
             [
@@ -87,7 +87,7 @@ let ``結合: ハッシュ結合は残りの ON 句を評価する`` () =
     let residual =
         Expr.Binary(BinaryOp.Gt, Expr.Column { Qualifier = Some "r"; Name = "b" }, Expr.Literal(Literal.Int 15L))
 
-    // キー a だけでは 2 行候補。b > 15 で 1 行に絞る。
+    // キーaだけでは2行候補。b > 15で1行に絞る。
     let rows =
         ok (
             Op.toArray (
@@ -99,7 +99,7 @@ let ``結合: ハッシュ結合は残りの ON 句を評価する`` () =
     Assert.Equal<int64>(20L, asInt rows.[0].[3])
 
 [<Fact>]
-let ``結合: 左 build のハッシュ INNER JOIN は右 build と同じ行を返す`` () =
+let ``結合: 左buildのハッシュINNER JOINは右buildと同じ行を返す`` () =
     let baseline =
         ok (
             Op.toArray (
@@ -134,7 +134,7 @@ let ``結合: 左 build のハッシュ INNER JOIN は右 build と同じ行を�
 
     Assert.Equal<string>(rowsText baseline, rowsText buildLeft)
 
-    // NULL キーはどちらの build 側でも一致しない。
+    // NULLキーはどちらのbuild側でも一致しない。
     let leftWithNull = Op.ofArray [| [| SqlValue.Null |]; [| SqlValue.Int 2L |] |]
     let rightWithNull = Op.ofArray [| [| SqlValue.Null |]; [| SqlValue.Int 2L |] |]
 
@@ -158,7 +158,7 @@ let ``結合: 左 build のハッシュ INNER JOIN は右 build と同じ行を�
     Assert.Equal<int64>(2L, asInt nullRows.[0].[0])
 
 [<Fact>]
-let ``結合: 左 build のハッシュ INNER JOIN は左の退避時も結果が同じ`` () =
+let ``結合: 左buildのハッシュINNER JOINは左の退避時も結果が同じ`` () =
     withDir "join-hash-build-left-spill" (fun dir ->
         let baseline =
             ok (
@@ -239,7 +239,7 @@ let ``結合: ハッシュ結合は右が上限を超えるとマージ結合へ
 let ``結合: 深度上限のフォールバックでも未整列のキーを取りこぼさない`` () =
     // パーティションはキーのハッシュで分けるのでキー順ではない。
     // 深さ上限でマージ結合へ落ちるときに整列していないと一致を取りこぼすため、
-    // 「深さ上限までずっと同じパーティションに残る 2 キー」を総当たりで用意する。
+    // 「深さ上限までずっと同じパーティションに残る2キー」を総当たりで用意する。
     withDir "join-depth-fallback" (fun dir ->
         let scope = ScanScope()
 
@@ -255,7 +255,7 @@ let ``結合: 深度上限のフォールバックでも未整列のキーを取
         let count = 400
         let bytes = Array.init count keyBytes
 
-        // 深さ 0..3 の再分割で使う salt は 1..4。
+        // 深さ0..3の再分割で使うsaltは1..4。
         let partitions =
             bytes
             |> Array.map (fun b -> [| for s in 1..4 -> SpillRun.partitionOfKey (uint64 s) b |])
@@ -290,7 +290,7 @@ let ``結合: 深度上限のフォールバックでも未整列のキーを取
         Assert.Equal<int>(4, inner.Length)
         Assert.Equal<int>(0, scope.ActiveCount)
 
-        // LEFT も同じ経路。一致する 2 行 + NULL 拡張 1 行。
+        // LEFTも同じ経路。一致する2行 + NULL拡張1行。
         let left2 =
             Op.ofArray [| [| SqlValue.Int(int64 a) |]; [| SqlValue.Int(int64 b) |] |]
 
@@ -310,7 +310,7 @@ let ``結合: 深度上限のフォールバックでも未整列のキーを取
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``結合: ハッシュの LEFT JOIN も退避すると結果が同じ`` () =
+let ``結合: ハッシュのLEFT JOINも退避すると結果が同じ`` () =
     withDir "join-hash-left-spill" (fun dir ->
         let baseline =
             ok (
@@ -349,8 +349,8 @@ let ``結合: ハッシュの LEFT JOIN も退避すると結果が同じ`` () =
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``結合: 左が小さく右が退避しても左は run に書かない`` () =
-    // 左が作業メモリに収まるなら、16本のパーティション run を作らずメモリで分割する。
+let ``結合: 左が小さく右が退避しても左はrunに書かない`` () =
+    // 左が作業メモリに収まるなら、16本のパーティションrunを作らずメモリで分割する。
     withDir "join-hash-left-memory" (fun dir ->
         let left =
             Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Int 1L |]; [| SqlValue.Int 9L |] |]
@@ -381,7 +381,7 @@ let ``結合: 左が小さく右が退避しても左は run に書かない`` (
                 )
             )
 
-        // キー 1 の左 2行 × 右 200行 + 一致しない左行 1行。
+        // キー1の左2行 × 右200行 + 一致しない左行1行。
         Assert.Equal<int>(401, rows.Length)
 
         let padded =
@@ -409,7 +409,7 @@ let ``結合: ハッシュ結合のパーティションは早期終了でも残
         | OpStep.OpRow _ -> ()
         | other -> failActual "最初の行を取り出せません" other
 
-        // Engine の早期終了（LIMIT / エラー）相当。
+        // Engineの早期終了（LIMIT / エラー）相当。
         scope.DisposeAll()
         assertNoLeftovers dir)
 

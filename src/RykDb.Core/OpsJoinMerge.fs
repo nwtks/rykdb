@@ -6,33 +6,33 @@ namespace RykDb.Core
 
 module internal OpsJoinMerge =
     /// マージ結合の入力側の状態。
-    /// `MergeStart` はまだ 1行も取り出していない入力、`MergeAt` は現在行と続き。
+    /// `MergeStart` はまだ1行も取り出していない入力、`MergeAt` は現在行と続き。
     type private MergeSide =
         | MergeStart of Op
         | MergeAt of SqlValue array * Op
         | MergeDone
 
-    /// Op から次の 1行を先読みする。
+    /// Opから次の1行を先読みする。
     let private mergeSideFromOp (op: Op) =
         match Op.next op with
         | OpStep.OpError e -> DbErr e
         | OpStep.OpDone -> DbOk MergeDone
         | OpStep.OpRow(row, rest) -> DbOk(MergeAt(row, rest))
 
-    /// 次の 1行を先読みした状態にする。
+    /// 次の1行を先読みした状態にする。
     let private pullMergeSide =
         function
         | MergeStart op
         | MergeAt(_, op) -> mergeSideFromOp op
         | MergeDone -> DbOk MergeDone
 
-    /// まだ 1行も取り出していなければ、先頭行を先読みする。
+    /// まだ1行も取り出していなければ、先頭行を先読みする。
     let private ensureMergeSide (side: MergeSide) =
         match side with
         | MergeStart _ -> pullMergeSide side
         | _ -> DbOk side
 
-    /// 結合キーの比較（NULL は呼び出し側で除く）。
+    /// 結合キーの比較（NULLは呼び出し側で除く）。
     /// キー配列を作らずに、行とキー列位置から直接比較する。
     [<TailCall>]
     let rec private compareKeyVectors
@@ -51,8 +51,8 @@ module internal OpsJoinMerge =
             | DbOk c -> DbOk c
 
     /// 結合キーでの行の比較（外部ソート用）。
-    /// NULL は最小として並べる（NULL キーは結合しないので順序は任意）。
-    /// 比較できない値（Unloaded・型不一致）は 0 を返して並びを保つ。
+    /// NULLは最小として並べる（NULLキーは結合しないので順序は任意）。
+    /// 比較できない値（Unloaded・型不一致）は0を返して並びを保つ。
     /// エラー自体はマージ結合の `compareKeyVectors` が返す。
     /// 結合キーを位置から順に比較する本体。
     [<TailCall>]
@@ -70,9 +70,10 @@ module internal OpsJoinMerge =
                 | DbOk c -> c
                 | DbErr _ -> 0
 
-    /// 結合キー列だけで 2行を比較する。
+    /// 結合キー列だけで2行を比較する。
     let private compareKeyRows = compareKeyRowsAt 0
 
+    /// 結合キーの代表値で比較可能性を検査する（マージフォールバック用）。
     let private checkJoinKey (keys: int array) (reps: (int * SqlValue) list) (row: SqlValue array) =
         keys
         |> Array.fold
@@ -86,7 +87,7 @@ module internal OpsJoinMerge =
             (Ok reps)
         |> DbResult.ofResult
 
-    /// マージ結合フォールバック用に、パーティションの run をキー順に外部ソートする。
+    /// マージ結合フォールバック用に、パーティションのrunをキー順に外部ソートする。
     /// 退避に使うメモリは作業メモリを超えないようにする。
     /// 比較可能性は型クラスごとの代表値で事前検査し、比較関数の `DbErr` が出ないようにする。
     let sortByJoinKey (budget: MemoryBudget) (keys: int array) (src: Op) =
@@ -206,14 +207,14 @@ module internal OpsJoinMerge =
                                 ret (spool, next')
             | Error e -> err e
 
-    /// 開始状態の側を 1行先読みして次へ進む。
+    /// 開始状態の側を1行先読みして次へ進む。
     let private advanceMergeSide (next: MergeSide -> Op) (side: MergeSide) =
         Op.compute (fun () ->
             match ensureMergeSide side with
             | DbErr e -> OpStep.OpError e
             | DbOk advanced -> Op.next (next advanced))
 
-    /// 左側を 1行進める（LEFT JOIN なら現在行を NULL 拡張して出す）。
+    /// 左側を1行進める（LEFT JOINなら現在行をNULL拡張して出す）。
     let private advanceMergeLeft
         (isLeft: bool)
         (padded: SqlValue array -> SqlValue array)
@@ -231,7 +232,7 @@ module internal OpsJoinMerge =
                 else
                     Op.next (loop lnext rside))
 
-    /// 右側を 1行進める。
+    /// 右側を1行進める。
     let private advanceMergeRight (loop: MergeSide -> MergeSide -> Op) (lside: MergeSide) (rside: MergeSide) =
         Op.compute (fun () ->
             match pullMergeSide rside with
@@ -254,7 +255,7 @@ module internal OpsJoinMerge =
             | Error e -> Op.compute (fun () -> OpStep.OpError e)
             | Ok(rgroup, rnext) -> emitGroup lgroup rgroup lnext rnext
 
-    /// 両側に現在行があるときの 1ステップ（NULL キー・大小・等値を振り分ける）。
+    /// 両側に現在行があるときの1ステップ（NULLキー・大小・等値を振り分ける）。
     let private stepMerge
         (isLeft: bool)
         (budget: MemoryBudget)
@@ -279,11 +280,11 @@ module internal OpsJoinMerge =
             | DbOk c when c > 0 -> advanceMergeRight loop lside rside
             | DbOk _ -> emitMergeGroup budget leftKeys rightKeys emitGroup lside rside
 
-    /// マージ結合で左行を右幅まで NULL で埋める。
+    /// マージ結合で左行を右幅までNULLで埋める。
     let private mergePadded (rightWidth: int) (lrow: SqlValue array) =
         OpsJoinShared.padWithNulls lrow rightWidth
 
-    /// マージ結合で残った入力を捨てる Op。
+    /// マージ結合で残った入力を捨てるOp。
     let private mergeDrainOp =
         function
         | MergeStart op
@@ -405,7 +406,7 @@ module internal OpsJoinMerge =
                     lrows
 
     /// メモリ上の左グループを内側にして、退避した右グループを外側に流す。
-    /// `LEFT` では一致しなかった左行を最後に NULL 拡張する。
+    /// `LEFT` では一致しなかった左行を最後にNULL拡張する。
     and private mergeJoinRightOuter
         (isLeft: bool)
         (budget: MemoryBudget)
@@ -477,7 +478,7 @@ module internal OpsJoinMerge =
                             rrest)
                 ))
 
-    /// 1 右行とメモリ上の全左行を突き合わせる。
+    /// 1右行とメモリ上の全左行を突き合わせる。
     and private mergeJoinRightRow
         (isLeft: bool)
         (rightWidth: int)
@@ -510,7 +511,7 @@ module internal OpsJoinMerge =
                         mergeJoinRightRow isLeft rightWidth resolve residual leftRows matched (rowIndex + 1) rrow rest
                     ))
 
-    /// 右グループを流し終えたあと、`LEFT` で一致しなかった左行を NULL 拡張して出す。
+    /// 右グループを流し終えたあと、`LEFT` で一致しなかった左行をNULL拡張して出す。
     and private mergeJoinUnmatchedLeft
         (isLeft: bool)
         (budget: MemoryBudget)
@@ -710,9 +711,9 @@ module internal OpsJoinMerge =
 
     /// マージ結合。両入力は結合キーで昇順に並んでいる必要がある
     /// （`Analyzer.chooseJoinAlgorithm` が走査の並び順を確認して選ぶ）。
-    /// 右側を materialize せず、両側を 1行ずつ流す。
+    /// 右側をmaterializeせず、両側を1行ずつ流す。
     /// <remarks>
-    /// `Op.compute` の継続内で `loop` / `emitGroup` を呼ぶので、1行ごとに 1段だけ進む。
+    /// `Op.compute` の継続内で `loop` / `emitGroup` を呼ぶので、1行ごとに1段だけ進む。
     /// </remarks>
     let mergeJoinWith
         (isLeft: bool)

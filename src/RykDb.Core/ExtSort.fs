@@ -1,14 +1,14 @@
 // ===========================================================================
-// ExtSort — SQL レベルの行を一時ファイルへ溢らせる外部マージソート。
+// ExtSort — SQLレベルの行を一時ファイルへ溢らせる外部マージソート。
 //
 // ソートは入力全体をメモリに載せられない。
 // そこで次のように処理する。
 //
 //   1. 受け皿（バジェット）に収まるうちはメモリに溜める
-//   2. バジェットを超えたら「今の受け皿を整列して 1本の run ファイルへ吐く」
-//   3. 全部読み終えたら run を k-way merge して 1本の有序列を得る
+//   2. バジェットを超えたら「今の受け皿を整列して1本のrunファイルへ吐く」
+//   3. 全部読み終えたらrunをk-way mergeして1本の有序列を得る
 //
-// メモリ使用量は「受け皿 1枚 + run ごとの先頭 1行」に比例し、
+// メモリ使用量は「受け皿1枚 + runごとの先頭1行」に比例し、
 // 入力全体のサイズには比例しない。
 // ===========================================================================
 
@@ -16,27 +16,29 @@ namespace RykDb.Core
 
 /// 外部マージソート。
 /// <remarks>
-/// 入力を 1行ずつ受け、バジェットを超えると run として溢らし、最後に k-way merge する。
+/// 入力を1行ずつ受け、バジェットを超えるとrunとして溢らし、最後にk-way mergeする。
 /// 比較関数は呼び出し側（`OpsSort.sortBy`）が渡す。
-/// `check` は「これまでの代表値 → 行 → 次の代表値」を返す不変の fold で、
-/// 比較不能な型などを早い段階で Error にする（状態は値として持ち回る）。
+/// `check` は「これまでの代表値 → 行 → 次の代表値」を返す不変のfoldで、
+/// 比較不能な型などを早い段階でErrorにする（状態は値として持ち回る）。
 /// </remarks>
 module internal ExtSort =
-    /// 同時に開く run 数の上限。
-    /// run が多い場合は最大 fan-in 本ずつ中間 run にマージし、
-    /// 最後に最大 fan-in 本を k-way merge する（file descriptor の枯渇防止）。
+    /// 同時に開くrun数の上限。
+    /// runが多い場合は最大fan-in本ずつ中間runにマージし、
+    /// 最後に最大fan-in本をk-way mergeする（file descriptorの枯渇防止）。
     [<Literal>]
     let private MaxFanIn = 32
 
+    /// runを走査台帳に登録して開く。
     let private openRun (budget: MemoryBudget) (path: string) = SpillRun.openTracked budget.Scope path
 
+    /// runを閉じて走査台帳から外す（ファイルも削除する）。
     let private closeRun (budget: MemoryBudget) (st: RunState) =
         SpillRun.closeTracked budget.Scope true st
 
-    /// 開いている run をすべて閉じる。
+    /// 開いているrunをすべて閉じる。
     let private closeAll (budget: MemoryBudget) = Array.iter (closeRun budget)
 
-    /// run ファイルをすべて開く（失敗時は開いた分を閉じて忘れる）。
+    /// runファイルをすべて開く（失敗時は開いた分を閉じて忘れる）。
     [<TailCall>]
     let rec private openAll (budget: MemoryBudget) (acc: RunState list) =
         function
@@ -49,8 +51,8 @@ module internal ExtSort =
                 err e
             | Ok state -> openAll budget (state :: acc) tail
 
-    /// 先頭行が最小の run の添字を選ぶ。
-    /// run の状態は配列で持ち、選んだ添字の先頭行だけを差し替える
+    /// 先頭行が最小のrunの添字を選ぶ。
+    /// runの状態は配列で持ち、選んだ添字の先頭行だけを差し替える
     /// （リストの分割と連結を行ごとに作り直さない）。
     [<TailCall>]
     let rec private scan
@@ -70,7 +72,7 @@ module internal ExtSort =
                 | Some b when compareRows h b >= 0 -> scan compareRows states (i + 1) bestIdx best
                 | _ -> scan compareRows states (i + 1) i (Some h)
 
-    /// 最小の run から sink へ行を書き出し、全 run が空になるまで続ける。
+    /// 最小のrunからsinkへ行を書き出し、全runが空になるまで続ける。
     [<TailCall>]
     let rec private writeMerged
         (budget: MemoryBudget)
@@ -108,7 +110,7 @@ module internal ExtSort =
                         states.[idx] <- { chosen with Head = Some nxt }
                         writeMerged budget compareRows sink states
 
-    /// 複数の run を 1本にマージして新しい run を作る。
+    /// 複数のrunを1本にマージして新しいrunを作る。
     let private mergeToRun
         (budget: MemoryBudget)
         (compareRows: SqlValue array -> SqlValue array -> int)
@@ -140,7 +142,7 @@ module internal ExtSort =
                         SpillRun.forget [ path ]
                         err e
 
-    /// 開いた run から 1行取り出し、残りの状態を返す。
+    /// 開いたrunから1行取り出し、残りの状態を返す。
     let private pull
         (budget: MemoryBudget)
         (compareRows: SqlValue array -> SqlValue array -> int)
@@ -169,7 +171,7 @@ module internal ExtSort =
                     states.[idx] <- { chosen with Head = Some nxt }
                     ret (Some(row, states))
 
-    /// マージ済みの run から行を順に返す Op を組み立てる。
+    /// マージ済みのrunから行を順に返すOpを組み立てる。
     let rec private mergeRuns
         (budget: MemoryBudget)
         (compareRows: SqlValue array -> SqlValue array -> int)
@@ -185,7 +187,7 @@ module internal ExtSort =
     let private inMemory (compareRows: SqlValue array -> SqlValue array -> int) (buf: SqlValue array list) =
         buf |> List.toArray |> Array.sortWith compareRows |> Op.ofArray
 
-    /// fan-in を超えた run を段階的にマージする。
+    /// fan-inを超えたrunを段階的にマージする。
     [<TailCall>]
     let rec private reduceRuns
         (budget: MemoryBudget)
@@ -200,7 +202,7 @@ module internal ExtSort =
         else
             combine budget compareRows stamp nextSerial known 0 [] (List.chunkBySize MaxFanIn paths)
 
-    /// `reduceRuns` の 1段分（相互再帰）。
+    /// `reduceRuns` の1段分（相互再帰）。
     and [<TailCall>] private combine
         (budget: MemoryBudget)
         (compareRows: SqlValue array -> SqlValue array -> int)
@@ -223,7 +225,7 @@ module internal ExtSort =
                 err e
             | Ok path -> combine budget compareRows stamp nextSerial known (count + 1) (path :: outputs) rest
 
-    /// 入力の読み終わりに run を確定してマージする。
+    /// 入力の読み終わりにrunを確定してマージする。
     let private finish
         (budget: MemoryBudget)
         (compareRows: SqlValue array -> SqlValue array -> int)
@@ -258,7 +260,7 @@ module internal ExtSort =
                         err e
                     | Ok states -> ret (mergeRuns budget compareRows states)
 
-    /// 入力を 1行ずつ受け、バジェット超過時に run を書き出す（末尾再帰）。
+    /// 入力を1行ずつ受け、バジェット超過時にrunを書き出す（末尾再帰）。
     [<TailCall>]
     let rec private ingest
         (budget: MemoryBudget)

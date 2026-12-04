@@ -1,5 +1,5 @@
 ﻿// ===========================================================================
-// Parser.fs（文法・演算子優先順位・CPS の式構文規則・深さ無制限）
+// Parser.fs（文法・演算子優先順位・CPSの式構文規則・深さ無制限）
 // ===========================================================================
 
 module RykDb.ParserTests
@@ -9,13 +9,13 @@ open RykDb.Core
 open RykDb.TestHelpers
 
 
-/// FROM の実テーブル参照（派生テーブルや FROM なしは None）。
+/// FROMの実テーブル参照（派生テーブルやFROMなしはNone）。
 let private fromTable (sel: SelectStatement) =
     match sel.From with
     | Some(TableSource.Named r) -> Some r
     | _ -> None
 
-/// 全ての文をパースする（1 文でも複数文でも使う）。
+/// 全ての文をパースする（1文でも複数文でも使う）。
 let private parseStatementsOk (sql: string) =
     match Parser.parseStatements sql with
     | Ok statements -> statements
@@ -54,7 +54,7 @@ let private parseCreateTableOk (sql: string) : CreateTable =
         sql
 
 [<Fact>]
-let ``Parser: SHOW / DESCRIBE を受理する`` () =
+let ``Parser: SHOW / DESCRIBEを受理する`` () =
     match parseStatementsOk "SHOW TABLES" with
     | [ Statement.ShowTables ] -> ()
     | other -> failActual "SHOW TABLES" other
@@ -79,7 +79,7 @@ let ``Parser: SHOW / DESCRIBE を受理する`` () =
     expectErrorKind ErrorKind.SyntaxError "SHOW INDEXES の FROM 不足" (Parser.parseStatements "SHOW INDEXES t")
 
 [<Fact>]
-let ``Parser: ALTER COLUMN の SET / DROP DEFAULT と NOT NULL を受理する`` () =
+let ``Parser: ALTER COLUMNのSET / DROP DEFAULTとNOT NULLを受理する`` () =
     let action sql =
         match parseStatementsOk sql with
         | [ Statement.AlterTable a ] -> a.Action
@@ -104,7 +104,7 @@ let ``Parser: ALTER COLUMN の SET / DROP DEFAULT と NOT NULL を受理する``
     expectErrorKind ErrorKind.SyntaxError "SET の未知の対象" (Parser.parseStatements "ALTER TABLE t ALTER COLUMN v SET NOPE")
 
 [<Fact>]
-let ``Parser: ALTER TABLE / ALTER INDEX の RENAME TO を受理する`` () =
+let ``Parser: ALTER TABLE / ALTER INDEXのRENAME TOを受理する`` () =
     match parseStatementsOk "ALTER TABLE t RENAME TO u" with
     | [ Statement.AlterTable a ] ->
         match a.Action with
@@ -136,7 +136,7 @@ let private parseDropTableOk (sql: string) : string * bool =
         | _ -> None)
         sql
 
-/// WHERE 式の表示文字列（無いときは "(なし)"）。
+/// WHERE式の表示文字列（無いときは "(なし)"）。
 let private whereTextOf (sql: string) : string =
     match (parseSelectOk sql).Where with
     | Some e -> Expr.toDisplayString e
@@ -145,11 +145,11 @@ let private whereTextOf (sql: string) : string =
 /// 解析が通ることだけを確かめる（内容は見ない）。
 let private parsesOk (sql: string) = ok (parseStatement sql) |> ignore
 
-/// 同じ WHERE を 5 回分けて、その表示がすべて一致すること（継続の再入性）。
+/// 同じWHEREを5回分けて、その表示がすべて一致すること（継続の再入性）。
 let private repeatedWhere (sql: string) =
     [ 1..5 ] |> List.map (fun _ -> whereTextOf sql) |> List.distinct
 
-/// 深さ上限は設けない。深い入力も構文エラーにならず、StackOverflow もしないことを確かめる。
+/// 深さ上限は設けない。深い入力も構文エラーにならず、StackOverflowもしないことを確かめる。
 let private assertDeepParse (name: string) (sql: string) =
     match parseStatement sql with
     | Ok _ -> ()
@@ -186,7 +186,7 @@ let ``Parser: INSERT ... SELECT`` () =
         Assert.True sel.Where.IsSome
     | other -> failActual "SELECT ではない" other
 
-    // 列リストなし・ORDER BY / LIMIT 付き
+    // 列リストなし・ORDER BY / LIMIT付き
     let ins2 = parseInsertOk "INSERT INTO t SELECT * FROM u ORDER BY x LIMIT 2"
     Assert.True ins2.Columns.IsNone
 
@@ -197,7 +197,7 @@ let ``Parser: INSERT ... SELECT`` () =
     | other -> failActual "SELECT ではない" other
 
 [<Fact>]
-let ``Parser: DML のテーブル別名は明示エラー`` () =
+let ``Parser: DMLのテーブル別名は明示エラー`` () =
     // 別名は列解決に使われないため、受理して黙って無視するのをやめた
     expectErrorKind ErrorKind.SyntaxError "UPDATE の別名" (parseStatement "UPDATE t AS x SET a = 1")
     expectErrorKind ErrorKind.SyntaxError "DELETE の別名" (parseStatement "DELETE FROM t AS x")
@@ -236,9 +236,9 @@ let ``Parser: CREATE INDEX IF NOT EXISTS`` () =
     | other -> failActual "CREATE INDEX ではない" other
 
 [<Fact>]
-let ``Parser: IF EXISTS と IF NOT EXISTS を取り違えない`` () =
-    // CREATE は IF NOT EXISTS、DROP は IF EXISTS だけを受理する。
-    // 逆の綴りを黙って受け入れると、DROP TABLE IF NOT EXISTS が削除を実行してしまう。
+let ``Parser: IF EXISTSとIF NOT EXISTSを取り違えない`` () =
+    // CREATEはIF NOT EXISTS、DROPはIF EXISTSだけを受理する。
+    // 逆の綴りを黙って受け入れると、DROP TABLE IF NOT EXISTSが削除を実行してしまう。
     expectErrorKind
         ErrorKind.SyntaxError
         "CREATE TABLE IF EXISTS はエラー"
@@ -275,7 +275,7 @@ let ``Parser: ALTER TABLE`` () =
         | other -> failActual "ADD COLUMN ではない" other
     | other -> failActual "ALTER TABLE ではない" other
 
-    // COLUMN は省略できる
+    // COLUMNは省略できる
     match parseOneOk "ALTER TABLE t ADD z INTEGER" with
     | Statement.AlterTable {
                                Action = AlterTableAction.AddColumn c
@@ -316,7 +316,7 @@ let ``Parser: ALTER TABLE`` () =
                            } -> ()
     | other -> failActual "RENAME TO" other
 
-    // 未対応の操作は黙って無視せず SyntaxError
+    // 未対応の操作は黙って無視せずSyntaxError
     expectErrorKind ErrorKind.SyntaxError "型変更" (parseStatement "ALTER TABLE t ALTER COLUMN a TYPE INTEGER")
     expectErrorKind ErrorKind.SyntaxError "TO 忘れ" (parseStatement "ALTER TABLE t RENAME COLUMN a b")
     expectErrorKind ErrorKind.SyntaxError "操作なし" (parseStatement "ALTER TABLE t")
@@ -344,7 +344,7 @@ let ``Parser: 位置パラメータを値へ置き換える`` () =
     | other -> failActual "SELECT ではない" other
 
 [<Fact>]
-let ``Parser: パラメータの個数が一致しないときは TypeError`` () =
+let ``Parser: パラメータの個数が一致しないときはTypeError`` () =
     expectErrorKind ErrorKind.TypeError "パラメータ不足" (Parser.parseStatementsWith [||] "SELECT ?")
     expectErrorKind ErrorKind.TypeError "パラメータ過剰" (Parser.parseStatementsWith [| SqlValue.Int 1L |] "SELECT 1")
 
@@ -365,7 +365,7 @@ let ``末尾再帰: 大量の文を分解できる`` () =
 
 [<Fact>]
 let ``Parser: トランザクション制御`` () =
-    // xUnit の IsType は F# のオーバーロード解決が噛み合わないため、
+    // xUnitのIsTypeはF# のオーバーロード解決が噛み合わないため、
     // パターンマッチで検証する。
     (match parseOneOk "BEGIN" with
      | Statement.Begin false -> ()
@@ -380,7 +380,7 @@ let ``Parser: トランザクション制御`` () =
     | other -> failActual "ROLLBACK ではない" other
 
 [<Fact>]
-let ``Parser: BEGIN READ ONLY は読み取り専用の transaction になる`` () =
+let ``Parser: BEGIN READ ONLYは読み取り専用のtransactionになる`` () =
     for sql in
         [
             "BEGIN READ ONLY"
@@ -417,7 +417,7 @@ let ``Parser: トランザクションの別綴り`` () =
     | other -> failActual "END ではない" other
 
 [<Fact>]
-let ``Parser: 構文エラーは位置つき DbError`` () =
+let ``Parser: 構文エラーは位置つきDbError`` () =
     match parseStatement "SELECT * FROM" with
     | Error e ->
         Assert.Equal<ErrorKind>(ErrorKind.SyntaxError, e.Kind)
@@ -452,13 +452,13 @@ let ``Parser: 引用した識別子`` () =
     | other -> failActual "QualifiedStar ではない" other
 
 [<Fact>]
-let ``Parser: NULL.* を QualifiedStar にしない`` () =
+let ``Parser: NULL.* をQualifiedStarにしない`` () =
     // 修飾子にできるのは識別子だけ。
     expectErrorKind ErrorKind.SyntaxError "NULL.*" (parseStatement "SELECT NULL.* FROM t")
 
 [<Fact>]
 let ``Parser: 型名は識別子にも使える`` () =
-    // 型名は予約語ではなく Ident として字句解析されるので、識別子の位置でそのまま使える
+    // 型名は予約語ではなくIdentとして字句解析されるので、識別子の位置でそのまま使える
     let ct =
         parseCreateTableOk "CREATE TABLE t (id INTEGER PRIMARY KEY, text TEXT, integer INTEGER)"
 
@@ -473,7 +473,7 @@ let ``Parser: 列制約の諸形`` () =
 
     Assert.True(ct.Columns.[1].Constraint.Unique)
     Assert.True(ct.Columns.[2].Constraint.NotNull)
-    // 型を書かない列は TEXT（制約だけの定義）
+    // 型を書かない列はTEXT（制約だけの定義）
     Assert.Equal<DataType>(DataType.Text, ct.Columns.[2].DataType)
     Assert.True(ct.Columns.[3].Constraint.Default.IsSome)
     Assert.Equal<DataType>(DataType.Text, ct.Columns.[3].DataType)
@@ -489,7 +489,7 @@ let ``Parser: テーブル制約の主キー`` () =
     | other -> failActual "テーブル制約が違う" other
 
 [<Fact>]
-let ``Parser: 列レベルの REFERENCES`` () =
+let ``Parser: 列レベルのREFERENCES`` () =
     let ct =
         parseCreateTableOk "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (id))"
 
@@ -500,7 +500,7 @@ let ``Parser: 列レベルの REFERENCES`` () =
     | None -> Assert.Fail "REFERENCES が読まれていません"
 
 [<Fact>]
-let ``Parser: テーブルレベルの FOREIGN KEY`` () =
+let ``Parser: テーブルレベルのFOREIGN KEY`` () =
     let ct =
         parseCreateTableOk
             "CREATE TABLE c (id INTEGER PRIMARY KEY, x INTEGER, y INTEGER, FOREIGN KEY (x, y) REFERENCES p)"
@@ -539,7 +539,7 @@ let ``Parser: DROP INDEX`` () =
 
 [<Fact>]
 let ``Parser: リテラルと引用識別子を式として読める`` () =
-    // REAL / NULL / TRUE / FALSE のリテラル
+    // REAL / NULL / TRUE / FALSEのリテラル
     parsesOk "SELECT * FROM t WHERE a > 1.5 AND b = NULL AND c = TRUE AND d = FALSE"
     // 式の中の引用識別子
     parsesOk "SELECT * FROM t WHERE \"a\" > 1"
@@ -548,16 +548,16 @@ let ``Parser: リテラルと引用識別子を式として読める`` () =
 
 [<Fact>]
 let ``Parser: 別名と並び替え・グループ化の複数指定`` () =
-    // AS なしの別名
+    // ASなしの別名
     let sel = parseSelectOk "SELECT * FROM t x"
 
     Assert.Equal(Some "x", fromTable sel |> Option.bind (fun t -> t.Alias))
 
-    // AS なしの引用した別名
+    // ASなしの引用した別名
     let sel2 = parseSelectOk "SELECT * FROM t \"x\""
     Assert.Equal(Some "x", fromTable sel2 |> Option.bind (fun t -> t.Alias))
 
-    // GROUP BY / ORDER BY のカンマ区切り
+    // GROUP BY / ORDER BYのカンマ区切り
     let sel3 = parseSelectOk "SELECT a, COUNT(*) FROM t GROUP BY a, b ORDER BY a, b"
     Assert.Equal<int>(2, sel3.GroupBy.Length)
     Assert.Equal<int>(2, sel3.OrderBy.Length)
@@ -566,24 +566,24 @@ let ``Parser: 別名と並び替え・グループ化の複数指定`` () =
 let ``Parser: 文法エラーの諸形`` () =
     // 式の括弧閉じ
     expectErrorKind ErrorKind.SyntaxError ") が無い" (parseStatement "SELECT (1 FROM t")
-    // IN の閉じ括弧
+    // INの閉じ括弧
     expectErrorKind ErrorKind.SyntaxError "IN の ) が無い" (parseStatement "SELECT * FROM t WHERE a IN (1, 2")
-    // NOT の後ろ
+    // NOTの後ろ
     expectErrorKind ErrorKind.SyntaxError "NOT の後ろが不正" (parseStatement "SELECT * FROM t WHERE a NOT 1")
-    // BETWEEN の AND
+    // BETWEENのAND
     expectErrorKind ErrorKind.SyntaxError "BETWEEN の AND が無い" (parseStatement "SELECT * FROM t WHERE a BETWEEN 1")
     // CASE
     expectErrorKind ErrorKind.SyntaxError "CASE の WHEN が無い" (parseStatement "SELECT CASE END FROM t")
     expectErrorKind ErrorKind.SyntaxError "CASE の END が無い" (parseStatement "SELECT CASE WHEN 1 THEN 2 FROM t")
-    // JOIN の ON
+    // JOINのON
     expectErrorKind ErrorKind.SyntaxError "JOIN の ON が無い" (parseStatement "SELECT * FROM t JOIN u")
-    // ORDER BY / GROUP BY / LIMIT の式
+    // ORDER BY / GROUP BY / LIMITの式
     expectErrorKind ErrorKind.SyntaxError "ORDER BY の式が無い" (parseStatement "SELECT * FROM t ORDER BY")
     expectErrorKind ErrorKind.SyntaxError "GROUP BY の式が無い" (parseStatement "SELECT * FROM t GROUP BY")
     expectErrorKind ErrorKind.SyntaxError "LIMIT の式が無い" (parseStatement "SELECT * FROM t LIMIT")
     // 関数呼び出しの閉じ括弧
     expectErrorKind ErrorKind.SyntaxError "関数呼び出しの ) が無い" (parseStatement "SELECT f(a FROM t")
-    // DDL の形
+    // DDLの形
     expectErrorKind ErrorKind.SyntaxError "未知の型" (parseStatement "CREATE TABLE t (id NOPE PRIMARY KEY)")
     expectErrorKind ErrorKind.SyntaxError "型名が無い" (parseStatement "CREATE TABLE t (id (1) PRIMARY KEY)")
 
@@ -645,10 +645,10 @@ let ``Parser.parseExpression: 余分なトークンのエラーに位置が付�
         ErrorKind.SyntaxError
         "CASE ELSE の後に END が無い"
         (parseStatement "SELECT CASE WHEN 1 THEN 2 ELSE 3 FROM t")
-    // JOIN の細かいエラー
+    // JOINの細かいエラー
     expectErrorKind ErrorKind.SyntaxError "JOIN のテーブルが無い" (parseStatement "SELECT * FROM t JOIN")
     expectErrorKind ErrorKind.SyntaxError "JOIN の ON 式が無い" (parseStatement "SELECT * FROM t JOIN u ON")
-    // DML の細かいエラー
+    // DMLの細かいエラー
     expectErrorKind ErrorKind.SyntaxError "INSERT の行の ( が無い" (parseStatement "INSERT INTO t VALUES 1")
     expectErrorKind ErrorKind.SyntaxError "INSERT の行が空" (parseStatement "INSERT INTO t VALUES ()")
     expectErrorKind ErrorKind.SyntaxError "INSERT の値の後に要素が無い" (parseStatement "INSERT INTO t VALUES (1,)")
@@ -664,7 +664,7 @@ let ``Parser.parseExpression: 余分なトークンのエラーに位置が付�
     expectErrorKind ErrorKind.SyntaxError "エラーになるべき" (parseStatement "SELCT * FROM t")
 
 [<Fact>]
-let ``Parser: UNION / INTERSECT / EXCEPT は集合演算としてパースされる`` () =
+let ``Parser: UNION / INTERSECT / EXCEPTは集合演算としてパースされる`` () =
     let kindsOf (sql: string) =
         (parseSelectOk sql).SetOperations |> List.map _.Kind
 
@@ -677,19 +677,19 @@ let ``Parser: UNION / INTERSECT / EXCEPT は集合演算としてパースされ
 
     Assert.Equal<SetOperationKind list>([ SetOperationKind.Except ], kindsOf "SELECT a FROM t EXCEPT SELECT a FROM t")
 
-    // AST は出現順に並ぶ（優先順位は計画時に解釈する）
+    // ASTは出現順に並ぶ（優先順位は計画時に解釈する）
     Assert.Equal<SetOperationKind list>(
         [ SetOperationKind.Intersect; SetOperationKind.Union; SetOperationKind.Except ],
         kindsOf "SELECT a FROM t INTERSECT SELECT b FROM u UNION SELECT c FROM v EXCEPT SELECT d FROM w"
     )
 
-    // WHERE の後に来ても集合演算として読む
+    // WHEREの後に来ても集合演算として読む
     Assert.Equal<SetOperationKind list>(
         [ SetOperationKind.Union ],
         kindsOf "SELECT a FROM t WHERE a = 1 UNION SELECT a FROM t"
     )
 
-    // ALL を受け付けるのは UNION だけ
+    // ALLを受け付けるのはUNIONだけ
     Assert.Equal<SetOperationKind list>(
         [ SetOperationKind.UnionAll ],
         kindsOf "SELECT a FROM t UNION ALL SELECT a FROM t"
@@ -702,7 +702,7 @@ let ``Parser: UNION / INTERSECT / EXCEPT は集合演算としてパースされ
 
     expectErrorKind ErrorKind.SyntaxError "EXCEPT ALL" (parseStatement "SELECT a FROM t EXCEPT ALL SELECT a FROM t")
 
-    // ORDER BY / LIMIT は複合文全体に掛かるので、集合演算より後ろにしか書けない
+    // ORDER BY / LIMITは複合文全体に掛かるので、集合演算より後ろにしか書けない
     expectErrorKind
         ErrorKind.SyntaxError
         "ORDER BY の後の UNION ALL"
@@ -714,8 +714,8 @@ let ``Parser: UNION / INTERSECT / EXCEPT は集合演算としてパースされ
         (parseStatement "SELECT a FROM t LIMIT 1 UNION ALL SELECT a FROM t")
 
 [<Fact>]
-let ``Parser: UNION ALL は集合演算としてパースされる`` () =
-    // 枝が 1 つ。末尾の ORDER BY / LIMIT / OFFSET は複合文全体に付く。
+let ``Parser: UNION ALLは集合演算としてパースされる`` () =
+    // 枝が1つ。末尾のORDER BY / LIMIT / OFFSETは複合文全体に付く。
     let sel =
         parseSelectOk "SELECT a FROM t UNION ALL SELECT b FROM u ORDER BY 1 DESC LIMIT 3 OFFSET 1"
 
@@ -731,7 +731,7 @@ let ``Parser: UNION ALL は集合演算としてパースされる`` () =
     Assert.True sel.Limit.IsSome
     Assert.True sel.Offset.IsSome
 
-    // 3 つ以上も連結できる
+    // 3つ以上も連結できる
     let chained = parseSelectOk "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3"
     Assert.Equal<int>(2, chained.SetOperations.Length)
 
@@ -746,20 +746,20 @@ let ``Parser: 列別名が集合演算を飲み込まない`` () =
     let united = parseSelectOk "SELECT 1 UNION SELECT 2"
     Assert.Equal(SetOperationKind.Union, united.SetOperations.Head.Kind)
 
-    // UNION ALL は集合演算としてパースされ、2 つ目の SELECT が別の文にならない
+    // UNION ALLは集合演算としてパースされ、2つ目のSELECTが別の文にならない
     let sel = parseSelectOk "SELECT 1 UNION ALL SELECT 2"
     Assert.Equal<int>(1, sel.SetOperations.Length)
     Assert.Equal<int>(1, sel.SetOperations.Head.Statement.Items.Length)
 
-    // AS を付ければ別名として使える
+    // ASを付ければ別名として使える
     let aliased = parseSelectOk "SELECT a AS union FROM t"
     Assert.Equal<string option>(Some "union", aliased.Items.[0].Alias)
 
 [<Fact>]
-let ``Parser: 未対応の JOIN は明示エラー`` () =
+let ``Parser: 未対応のJOINは明示エラー`` () =
     expectErrorKind ErrorKind.SyntaxError "RIGHT JOIN" (parseStatement "SELECT * FROM t RIGHT JOIN u ON t.id = u.id")
 
-    // 明示 AS の別名が付いていても、後ろの RIGHT JOIN は別名として飲み込まない
+    // 明示ASの別名が付いていても、後ろのRIGHT JOINは別名として飲み込まない
     expectErrorKind
         ErrorKind.SyntaxError
         "AS 別名の後の RIGHT JOIN"
@@ -779,8 +779,8 @@ let ``Parser: 未対応の JOIN は明示エラー`` () =
     expectErrorKind ErrorKind.SyntaxError "JOIN の後のカンマ" (parseStatement "SELECT * FROM t JOIN u ON 1 = 1, v")
 
 [<Fact>]
-let ``Parser: JOIN の種類だけで JOIN が無い入力はエラー`` () =
-    // JOIN の種類を読んだら、続く JOIN 本体まで要求する。
+let ``Parser: JOINの種類だけでJOINが無い入力はエラー`` () =
+    // JOINの種類を読んだら、続くJOIN本体まで要求する。
     expectErrorKind ErrorKind.SyntaxError "FROM の後の LEFT" (parseStatement "SELECT * FROM t LEFT")
     expectErrorKind ErrorKind.SyntaxError "FROM の後の INNER" (parseStatement "SELECT * FROM t INNER")
     expectErrorKind ErrorKind.SyntaxError "FROM の後の LEFT OUTER" (parseStatement "SELECT * FROM t LEFT OUTER")
@@ -801,12 +801,12 @@ let ``Parser: CROSS JOIN`` () =
     Assert.Equal<JoinKind>(JoinKind.Cross, sel.Joins.[0].Kind)
     Assert.Equal<JoinKind>(JoinKind.Cross, sel.Joins.[1].Kind)
 
-    // CROSS JOIN は ON を取らない（INNER JOIN ... ON TRUE と同じ意味）。
+    // CROSS JOINはONを取らない（INNER JOIN ... ON TRUEと同じ意味）。
     match sel.Joins.[0].On with
     | Expr.Literal(Literal.Bool true) -> ()
     | other -> failActual "CROSS JOIN の ON が TRUE ではない" other
 
-    // CROSS JOIN に ON / USING は書けない。
+    // CROSS JOINにON / USINGは書けない。
     expectErrorKind
         ErrorKind.SyntaxError
         "CROSS JOIN の ON"
@@ -817,42 +817,42 @@ let ``Parser: CROSS JOIN`` () =
         "CROSS JOIN の USING"
         (parseStatement "SELECT * FROM a CROSS JOIN b USING (id)")
 
-    // CROSS は裸の別名にできない（AS を付ければ別名にできる）。
+    // CROSSは裸の別名にできない（ASを付ければ別名にできる）。
     expectErrorKind ErrorKind.SyntaxError "裸の CROSS 別名" (parseStatement "SELECT a FROM t cross")
     parseOneOk "SELECT a FROM t AS cross" |> ignore
 
 [<Fact>]
-let ``Parser: 未対応語でも列名と明示 AS の別名には使える`` () =
+let ``Parser: 未対応語でも列名と明示ASの別名には使える`` () =
     parseOneOk "SELECT right FROM t" |> ignore
     parseOneOk "SELECT a AS union FROM t" |> ignore
     parseOneOk "SELECT a FROM t AS union" |> ignore
     parseOneOk "CREATE TABLE x (right INTEGER PRIMARY KEY)" |> ignore
     parseOneOk "SELECT a FROM t AS lateral" |> ignore
 
-    // 裸のテーブル別名には使えない（AS を付ける）
+    // 裸のテーブル別名には使えない（ASを付ける）
     expectErrorKind ErrorKind.SyntaxError "裸の RIGHT 別名" (parseStatement "SELECT a FROM t right")
     expectErrorKind ErrorKind.SyntaxError "裸の LATERAL 別名" (parseStatement "SELECT a FROM t lateral")
     // 裸の列別名にも使えない（集合演算を飲み込まないため）
     expectErrorKind ErrorKind.SyntaxError "裸の RIGHT 列別名" (parseStatement "SELECT a right FROM t")
 
 [<Fact>]
-let ``Parser: DELETE ... USING は明示エラー`` () =
+let ``Parser: DELETE ... USINGは明示エラー`` () =
     expectErrorKind ErrorKind.SyntaxError "DELETE USING" (parseStatement "DELETE FROM t USING u")
 
 [<Fact>]
-let ``Parser: EXPLAIN は SELECT を包む`` () =
+let ``Parser: EXPLAINはSELECTを包む`` () =
     match parseOneOk "EXPLAIN SELECT id FROM t WHERE id = 1;" with
     | Statement.Explain sel ->
         Assert.Single<SelectItem> sel.Items |> ignore
         Assert.True sel.Where.IsSome
     | other -> failActual "EXPLAIN ではない" other
 
-    // 未対応の文・欠落は明示的な SyntaxError
+    // 未対応の文・欠落は明示的なSyntaxError
     expectErrorKind ErrorKind.SyntaxError "EXPLAIN の後に SELECT 以外" (parseStatement "EXPLAIN INSERT INTO t VALUES (1)")
     expectErrorKind ErrorKind.SyntaxError "EXPLAIN だけ" (parseStatement "EXPLAIN")
 
 [<Fact>]
-let ``Parser: EXPLAIN ANALYZE は実行付きの EXPLAIN になる`` () =
+let ``Parser: EXPLAIN ANALYZEは実行付きのEXPLAINになる`` () =
     match parseOneOk "EXPLAIN ANALYZE SELECT id FROM t;" with
     | Statement.ExplainAnalyze sel -> Assert.Single<SelectItem> sel.Items |> ignore
     | other -> failActual "EXPLAIN ANALYZE ではない" other
@@ -863,7 +863,7 @@ let ``Parser: EXPLAIN ANALYZE は実行付きの EXPLAIN になる`` () =
         (parseStatement "EXPLAIN ANALYZE INSERT INTO t VALUES (1)")
 
 [<Fact>]
-let ``Parser: ANALYZE はテーブル名を受ける`` () =
+let ``Parser: ANALYZEはテーブル名を受ける`` () =
     match parseOneOk "ANALYZE t" with
     | Statement.Analyze(Some name, None) -> Assert.Equal<string>("t", name)
     | other -> failActual "ANALYZE ではない" other
@@ -878,7 +878,7 @@ let ``Parser: ANALYZE はテーブル名を受ける`` () =
         Assert.Equal<int>(100, sample)
     | other -> failActual "ANALYZE SAMPLE ではない" other
 
-    // SAMPLE の直後が整数ならテーブル名を省略した節として読む
+    // SAMPLEの直後が整数ならテーブル名を省略した節として読む
     match parseOneOk "ANALYZE SAMPLE 10" with
     | Statement.Analyze(None, Some sample) -> Assert.Equal<int>(10, sample)
     | other -> failActual "ANALYZE 全テーブル SAMPLE ではない" other
@@ -887,7 +887,7 @@ let ``Parser: ANALYZE はテーブル名を受ける`` () =
     | Statement.Analyze(None, Some sample) -> Assert.Equal<int>(10, sample)
     | other -> failActual "ANALYZE TABLE SAMPLE ではない" other
 
-    // 整数が続かない SAMPLE はテーブル名（予約語にしない）
+    // 整数が続かないSAMPLEはテーブル名（予約語にしない）
     match parseOneOk "ANALYZE SAMPLE" with
     | Statement.Analyze(Some name, None) -> Assert.Equal<string>("SAMPLE", name)
     | other -> failActual "テーブル名 SAMPLE ではない" other

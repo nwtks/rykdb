@@ -21,7 +21,7 @@ let ``FileMetaData.Zero: 空メタデータ`` () =
     Assert.Equal(0L, FileMetaData.Zero.EntryCount)
 
 [<Fact>]
-let ``VersionEdit.decode: int64 を超えるエントリ数は CorruptionError`` () =
+let ``VersionEdit.decode: int64を超えるエントリ数はCorruptionError`` () =
     let body =
         Writer.build
             [
@@ -63,11 +63,11 @@ let ``FileMetaData.writeSstable: キー順でない入力はエラー`` () =
             ErrorKind.InternalError
             "キー順でない入力はエラーになるはず"
             (FileMetaData.writeSstable dir 1L 0 0.01 bad.Length bad)
-        // 失敗時に部分ファイルを残さない（次の open で孤児扱いされるのを防ぐ）
+        // 失敗時に部分ファイルを残さない（次のopenで孤児扱いされるのを防ぐ）
         Assert.False(System.IO.File.Exists(FileMetaData.path dir 1L)))
 
 [<Fact>]
-let ``FileMetaData.writeSstable: 書き込み失敗は IoError`` () =
+let ``FileMetaData.writeSstable: 書き込み失敗はIoError`` () =
     withDir "fmd-write-io" (fun dir ->
         let missing = System.IO.Path.Combine(dir, "no-such-dir")
 
@@ -77,7 +77,7 @@ let ``FileMetaData.writeSstable: 書き込み失敗は IoError`` () =
             (let entries = sstEntries 3 in FileMetaData.writeSstable missing 1L 0 0.01 entries.Length entries))
 
 [<Fact>]
-let ``FileMetaData.mightContain: 範囲内なら true`` () =
+let ``FileMetaData.mightContain: 範囲内ならtrue`` () =
     let f = FileMetaData.Zero
 
     let f2 =
@@ -106,7 +106,7 @@ let ``Version.addFile: 追加は破壊的でない`` () =
     let v1 = Version.addFile (fmd 1L 0 100 199) v0
     Assert.Equal(0, (levelCounts v0).[0])
     Assert.Equal(1, (levelCounts v1).[0])
-    // v0 に後から v1 のファイルは見えない
+    // v0に後からv1のファイルは見えない
     Assert.Empty(Version.filesAt 0 v0)
     Assert.Equal(1, (Version.filesAt 0 v1).Length)
 
@@ -121,7 +121,7 @@ let ``Version.deleteFiles: 削除でレベル構成が変わる`` () =
     Assert.Equal<int array>([| 0; 1; 0; 0; 0; 0; 0 |], levelCounts v)
 
 [<Fact>]
-let ``Version.validate: 空の Version は妥当`` () =
+let ``Version.validate: 空のVersionは妥当`` () =
     ok (validateVersion Version.Empty) |> ignore
 
 [<Fact>]
@@ -136,7 +136,7 @@ let ``Version.validate: ファイル番号の重複を検出`` () =
     expectErrorKind ErrorKind.InternalError "番号の重複を検出するはず" (validateVersion v)
 
 [<Fact>]
-let ``Version.validate: NextFileNumber の巻き戻しを検出`` () =
+let ``Version.validate: NextFileNumberの巻き戻しを検出`` () =
     let v = Version.addFile (fmd 5L 0 0 9) Version.Empty
 
     expectErrorKind
@@ -145,7 +145,7 @@ let ``Version.validate: NextFileNumber の巻き戻しを検出`` () =
         (validateVersion { v with NextFileNumber = 5L })
 
 [<Fact>]
-let ``Version.validate: L1 以上の範囲重複を検出`` () =
+let ``Version.validate: L1以上の範囲重複を検出`` () =
     let v =
         { Version.Empty with
             NextFileNumber = 3L
@@ -156,7 +156,7 @@ let ``Version.validate: L1 以上の範囲重複を検出`` () =
     expectErrorKind ErrorKind.InternalError "L1 の範囲重複を検出するはず" (validateVersion v)
 
 [<Fact>]
-let ``Version.validate: L0 の範囲重複は許す`` () =
+let ``Version.validate: L0の範囲重複は許す`` () =
     let v =
         { Version.Empty with
             NextFileNumber = 3L
@@ -179,7 +179,7 @@ let ``Version.validate: レベルと格納位置の不一致を検出`` () =
     expectErrorKind ErrorKind.InternalError "Level と格納位置の不一致を検出するはず" (validateVersion broken)
 
 [<Fact>]
-let ``Version.validate: L0 の追加・削除を繰り返しても不変条件を保つ`` () =
+let ``Version.validate: L0の追加・削除を繰り返しても不変条件を保つ`` () =
     let random = System.Random 20261111
     let mutable v = Version.Empty
     let mutable next = 1L
@@ -212,20 +212,20 @@ let ``Version.filesForPointLookup: ポイントルックアップの候補は新
         |> Version.addFile (fmd 2L 0 150 249)
         |> Version.addFile (fmd 3L 1 100 199)
 
-    // キー 180 は L0 の 2 ファイルと L1 の 1 ファイルの範囲内。
-    // 全レベルを「レベル昇順・番号降順」で読む（L1 までしか読まないと取りこぼす）。
+    // キー180はL0の2ファイルとL1の1ファイルの範囲内。
+    // 全レベルを「レベル昇順・番号降順」で読む（L1までしか読まないと取りこぼす）。
     let candidates =
         Version.filesForPointLookup (intKey 180) v |> List.map (fun f -> f.FileNumber)
 
     Assert.Equal<int64 list>([ 2L; 1L; 3L ], candidates)
 
-    // キー 210 は L0 のファイル 1（100..199）と L1（100..199）の範囲外
+    // キー210はL0のファイル1（100..199）とL1（100..199）の範囲外
     let only2 =
         Version.filesForPointLookup (intKey 210) v |> List.map (fun f -> f.FileNumber)
 
     Assert.Equal<int64 list>([ 2L ], only2)
 
-    // L1 だけにあるキーでも L0 を読み飛ばして見つかる
+    // L1だけにあるキーでもL0を読み飛ばして見つかる
     let l1Only =
         Version.Empty
         |> Version.addFile (fmd 1L 0 100 199)
@@ -236,7 +236,7 @@ let ``Version.filesForPointLookup: ポイントルックアップの候補は新
     // 範囲外のキーは候補なし
     Assert.Empty(Version.filesForPointLookup (intKey 9999) v)
 
-    // L1 以降は二分探索で 1ファイルに絞る（境界の前後も確認する）。
+    // L1以降は二分探索で1ファイルに絞る（境界の前後も確認する）。
     let l1Many =
         Version.Empty
         |> Version.addFile (fmd 10L 1 100 199)
@@ -313,7 +313,7 @@ let ``VersionEdit.encode / decode: エンコードの往復`` () =
     | _ -> Assert.Fail "1レコードに復元されるはず"
 
 [<Fact>]
-let ``VersionEdit.encode / decode: レベルが範囲外なら CorruptionError`` () =
+let ``VersionEdit.encode / decode: レベルが範囲外ならCorruptionError`` () =
     let bad =
         { fmd 1L 0 100 199 with
             Level = Levels.Max + 1
@@ -325,7 +325,7 @@ let ``VersionEdit.encode / decode: レベルが範囲外なら CorruptionError``
         (VersionEdit.decode (VersionEdit.encode (VersionEdit.addFile bad)))
 
 [<Fact>]
-let ``VersionEdit: ランダムな編集を encode/decode しても同じ`` () =
+let ``VersionEdit: ランダムな編集をencode/decodeしても同じ`` () =
     let random = System.Random 20261114
 
     for _ in 1..200 do

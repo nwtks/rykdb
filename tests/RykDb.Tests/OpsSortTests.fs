@@ -1,5 +1,5 @@
 // ===========================================================================
-// OpsSort.fs のテスト（sortBy）
+// OpsSort.fsのテスト（sortBy）
 // ===========================================================================
 
 module RykDb.OpsSortTests
@@ -39,7 +39,7 @@ let ``sortBy: 昇順と降順`` () =
     Assert.Equal<int64>(3L, asInt rows2.[0].[0])
 
 [<Fact>]
-let ``sortBy: NULL は昇順で先頭、降順で末尾`` () =
+let ``sortBy: NULLは昇順で先頭、降順で末尾`` () =
     let op =
         opOfRows
             [
@@ -133,8 +133,8 @@ let ``sortBy: 式のキーで並べ替えられる`` () =
     Assert.Equal<int64>(2L, asInt rows.[1].[0])
 
 [<Fact>]
-let ``sortBy: 同値のキーは次のキーで、比較不能なキーは Error になる`` () =
-    // 1 列目に同じ TEXT を入れて同値にし、2 列目の差で順序が決まるようにする。
+let ``sortBy: 同値のキーは次のキーで、比較不能なキーはErrorになる`` () =
+    // 1列目に同じTEXTを入れて同値にし、2列目の差で順序が決まるようにする。
     let op =
         opOfRows
             [
@@ -154,13 +154,13 @@ let ``sortBy: 同値のキーは次のキーで、比較不能なキーは Error
             }
         ]
 
-    // 1 列目は同値（TEXT 同士）→ 2 列目で比較する
+    // 1列目は同値（TEXT同士）→ 2列目で比較する
     let rows = ok (Op.toArray (ok (UnlimitedOps.sortBy schema2 keys op)))
     Assert.Equal<int>(2, rows.Length)
     Assert.Equal<int64>(1L, asInt rows.[0].[1])
     Assert.Equal<int64>(2L, asInt rows.[1].[1])
 
-    // キーが 1 本だけで比較不能（型が合わない）なら Error になる（握り潰さない）
+    // キーが1本だけで比較不能（型が合わない）ならErrorになる（握り潰さない）
     let op2 =
         opOfRows
             [
@@ -176,12 +176,12 @@ let ``sortBy: 同値のキーは次のキーで、比較不能なキーは Error
             }
         ]
 
-    // キーが 1 本だけで比較不能（型が合わない）なら Error になる（握り潰さない）
+    // キーが1本だけで比較不能（型が合わない）ならErrorになる（握り潰さない）
     let r1 = UnlimitedOps.sortBy schema2 keys1 op2
     expectErrorKind ErrorKind.TypeError "比較不能なキーは Error になる" r1
 
 [<Fact>]
-let ``sortBy: 式の評価エラーは Error になる`` () =
+let ``sortBy: 式の評価エラーはErrorになる`` () =
     let op = opOfRows [ row [ SqlValue.Int 1L; SqlValue.Int 0L ] ]
 
     let keys =
@@ -196,8 +196,8 @@ let ``sortBy: 式の評価エラーは Error になる`` () =
     |> expectErrorKind ErrorKind.NameError "ORDER BY の存在しない列が OK になっています"
 
 [<Fact>]
-let ``sortBy: 集約後の行を集約呼び出し・GROUP BY 式で並べ替えられる`` () =
-    // 集約後の行 = [GROUP BY 値; 集約値]。ORDER BY の集約式・GROUP BY 式は
+let ``sortBy: 集約後の行を集約呼び出し・GROUP BY式で並べ替えられる`` () =
+    // 集約後の行 = [GROUP BY値; 集約値]。ORDER BYの集約式・GROUP BY式は
     // 計画時にスロット参照へ置き換えて評価する。
     let op: Op =
         Op.ofArray
@@ -225,7 +225,7 @@ let ``sortBy: 集約後の行を集約呼び出し・GROUP BY 式で並べ替え
     Assert.Equal<int64>(1L, asInt rows.[1].[0])
     Assert.Equal<int64>(3L, asInt rows.[2].[0])
 
-    // GROUP BY 式（`a + 0`）とスコープに無い集約はエラーになる（NULL で偽にしない）
+    // GROUP BY式（`a + 0`）とスコープに無い集約はエラーになる（NULLで偽にしない）
     let byGroupExpr =
         [
             {

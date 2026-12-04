@@ -1,8 +1,8 @@
 // ===========================================================================
-// RykDb.Client — サーバ参照用の TCP クライアント
+// RykDb.Client — サーバ参照用のTCPクライアント
 //
-// RykDbClient は 1行ずつ問い合わせ、応答をタグ(OK / STREAM / ERR / HALT)で受け取る。
-// テストでは CLI と同じ経路でサーバを叩ける。
+// RykDbClientは1行ずつ問い合わせ、応答をタグ(OK / STREAM / ERR / HALT)で受け取る。
+// テストではCLIと同じ経路でサーバを叩ける。
 // ===========================================================================
 
 module RykDb.Client
@@ -11,16 +11,16 @@ open RykDb.Server
 
 /// サーバの応答。
 type Reply =
-    /// 通常の OK 応答を materialize したもの。
+    /// 通常のOK応答をmaterializeしたもの。
     | Rows of columns: string list * rows: string list
-    /// 列を持たない OK 応答（DML / DDL）の影響行数。
+    /// 列を持たないOK応答（DML / DDL）の影響行数。
     | Affected of rowsAffected: int
     /// STREAM / `.stream` の応答。行はコールバックで受け取り、ここには件数だけ残す。
     | Streamed of columns: string list * rows: int
     | Failure of string
     | Halt
 
-/// エスケープを 1文字ずつ元へ戻して sb へ積む（末尾再帰）。
+/// エスケープを1文字ずつ元へ戻してsbへ積む（末尾再帰）。
 [<TailCall>]
 let rec private unescapeLineLoop (sb: System.Text.StringBuilder) (s: string) (i: int) =
     if i >= s.Length then
@@ -46,12 +46,12 @@ let rec private unescapeLineLoop (sb: System.Text.StringBuilder) (s: string) (i:
             unescapeLineLoop sb s (i + 1)
 
 /// サーバがプロトコルに載せるために付けたエスケープ
-/// （`\\` / `\n` / `\r`）を 1パスで元へ戻す。
+/// （`\\` / `\n` / `\r`）を1パスで元へ戻す。
 let private unescapeLine (s: string) =
     let sb = System.Text.StringBuilder s.Length
     unescapeLineLoop sb s 0
 
-/// STREAM 応答の行を onRow へ渡しながら END まで読む（末尾再帰）。
+/// STREAM応答の行をonRowへ渡しながらENDまで読む（末尾再帰）。
 [<TailCall>]
 let rec private readStreamRows
     (tryReadLine: unit -> string option)
@@ -68,7 +68,7 @@ let rec private readStreamRows
         onRow (unescapeLine line)
         readStreamRows tryReadLine columns onRow (count + 1)
 
-/// 通常 OK にフォールバックした場合の行を onRow へ渡しながら読む（末尾再帰）。
+/// 通常OKにフォールバックした場合の行をonRowへ渡しながら読む（末尾再帰）。
 [<TailCall>]
 let rec private readFallbackRows
     (tryReadLine: unit -> string option)
@@ -86,7 +86,7 @@ let rec private readFallbackRows
             onRow (unescapeLine line)
             readFallbackRows tryReadLine columns onRow count (remaining - 1)
 
-/// TCP 経由の SQL クライアント。
+/// TCP経由のSQLクライアント。
 type RykDbClient(host: string, port: int) =
     let client = new System.Net.Sockets.TcpClient(host, port)
     let stream = client.GetStream()
@@ -168,8 +168,8 @@ type RykDbClient(host: string, port: int) =
             | None -> Failure(sprintf "不正なサーバ応答ヘッダー: %s" h)
         | Some h -> Failure(sprintf "不正なサーバ応答: %s" h)
 
-    /// 単一 SELECT を `.stream` で要求し、行ごとに `onRow` へ渡す。
-    /// サーバが通常の OK にフォールバックした場合も、その行を `onRow` に渡す。
+    /// 単一SELECTを `.stream` で要求し、行ごとに `onRow` へ渡す。
+    /// サーバが通常のOKにフォールバックした場合も、その行を `onRow` に渡す。
     /// 行の蓄積はしないため、大きな結果でもクライアント側のメモリは行数に比例しない。
     member _.SendStream(sql: string, onRow: string -> unit) =
         let request =

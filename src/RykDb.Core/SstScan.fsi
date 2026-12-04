@@ -3,7 +3,7 @@ namespace RykDb.Core
 /// ブロック内の符号化された値の位置（削除タグ + 値本体）。
 type internal RawSstValue
 
-/// SSTable の 1エントリ。
+/// SSTableの1エントリ。
 type internal SstEntry =
     {
         Key: byte array
@@ -40,7 +40,7 @@ type internal ScanScope =
     member DisposeAll: unit -> unit
     member internal ActiveCount: int
 
-/// SSTable の遅延走査（one-shot）。
+/// SSTableの遅延走査（one-shot）。
 [<Sealed>]
 type internal SstScan =
     interface System.IDisposable
@@ -71,7 +71,7 @@ module internal SstScan =
     val toArray: SstScan -> Result<SstEntry array, DbError>
     val filter: (SstEntry -> bool) -> SstScan -> SstScan
 
-/// 開いたソースの k-way merge。
+/// 開いたソースのk-way merge。
 type internal SstMerge
 
 module internal SstMerge =

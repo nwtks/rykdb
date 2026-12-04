@@ -5,7 +5,7 @@
 namespace RykDb.Core
 
 module internal DdlAlter =
-    /// ALTER の行書き換えが 1 transaction の上限を超える見込みか。
+    /// ALTERの行書き換えが1 transactionの上限を超える見込みか。
     /// 統計（ANALYZE）があるときだけ判定する。
     let private alterEstimateExceedsLimit =
         function
@@ -13,7 +13,7 @@ module internal DdlAlter =
             float s.RowCount * s.RowBytes >= float Transaction.DefaultLimitBytes
         | _ -> false
 
-    /// ALTER の上限超過メッセージ。
+    /// ALTERの上限超過メッセージ。
     let private alterCapacityError (tableName: string) =
         sprintf
             "ALTER TABLE は全行を 1 つの transaction で書き換えます。テーブル %s は上限（%d MiB）を超える見込みです（ANALYZE の統計による見積り）"
@@ -22,7 +22,7 @@ module internal DdlAlter =
         |> DbError.capacity
 
     /// 列を追加するときの既存行の値。
-    /// DEFAULT を評価して列の型へ強制する（無ければ NULL）。
+    /// DEFAULTを評価して列の型へ強制する（無ければNULL）。
     let private addedColumnValue (col: ColumnDefinition) =
         match col.Constraint.Default with
         | Some d ->
@@ -30,13 +30,13 @@ module internal DdlAlter =
             >>= fun value -> SqlValue.coerce col.DataType value
         | None -> ret SqlValue.Null
 
-    /// ALTER で行数を合わせるときの、想定外の列数のエラー。
+    /// ALTERで行数を合わせるときの、想定外の列数のエラー。
     let private widthError (schema: TableSchema) (row: SqlValue array) (expected: int) =
         sprintf "テーブル %s の行の列数が想定外です（%d 列、期待 %d 列）" schema.Name row.Length expected
         |> DbError.corruption
         |> err
 
-    /// keyspace の走査を畳み込んで transaction に積む。
+    /// keyspaceの走査を畳み込んでtransactionに積む。
     [<TailCall>]
     let rec private rewriteSpaceLoop
         (space: string)
@@ -59,8 +59,8 @@ module internal DdlAlter =
                 | Error e -> err e
         | Error e -> err e
 
-    /// keyspace の全行を変換して transaction に積む。
-    /// `transform` が None を返した行は書き換えない（対象外・変換済み）。
+    /// keyspaceの全行を変換してtransactionに積む。
+    /// `transform` がNoneを返した行は書き換えない（対象外・変換済み）。
     let private rewriteSpace
         (space: string)
         (transform: SqlValue array -> Result<SqlValue array option, DbError>)
@@ -70,10 +70,10 @@ module internal DdlAlter =
         RowStore.scan space [||] 0 store
         >>= SstScan.withScan (rewriteSpaceLoop space transform txn)
 
-    /// テーブル keyspace の行変換器を作る。
+    /// テーブルkeyspaceの行変換器を作る。
     let private rewriteTableOf (schema: TableSchema) = rewriteSpace schema.Storage
 
-    /// 行の書き換えとカタログ更新を 1 transaction で commit する。
+    /// 行の書き換えとカタログ更新を1 transactionでcommitする。
     let private commitRewrite
         (state: ExecState)
         (catalog: Catalog)
@@ -130,7 +130,7 @@ module internal DdlAlter =
         else
             widthError schema row oldWidth
 
-    /// 列追加の行書き換え transaction を組み立てる。
+    /// 列追加の行書き換えtransactionを組み立てる。
     let private addColumnBuild
         (state: ExecState)
         (tableName: string)
@@ -147,7 +147,7 @@ module internal DdlAlter =
         rewriteTableOf nextSchema transform txn state.Store
         |> Result.map (fun txn -> txn |> Catalog.putTableInTxn nextDefn |> Catalog.removeStatsInTxn tableName)
 
-    /// 列削除時に既存行から 1列を除く。
+    /// 列削除時に既存行から1列を除く。
     let private dropColumnTransform
         (schema: TableSchema)
         (oldWidth: int)
@@ -162,7 +162,7 @@ module internal DdlAlter =
         else
             widthError schema row oldWidth
 
-    /// 列削除の行書き換え transaction を組み立てる。
+    /// 列削除の行書き換えtransactionを組み立てる。
     let private dropColumnBuild
         (state: ExecState)
         (tableName: string)
@@ -180,7 +180,7 @@ module internal DdlAlter =
         rewriteTableOf nextSchema transform txn state.Store
         |> Result.map (fun txn -> txn |> Catalog.putTableInTxn nextDefn |> Catalog.removeStatsInTxn tableName)
 
-    /// 列名の変更を 1列へ適用する。
+    /// 列名の変更を1列へ適用する。
     let private renameColumn (oldName: string) (newName: string) (column: string) =
         if SqlName.equal column oldName then newName else column
 
@@ -195,7 +195,7 @@ module internal DdlAlter =
                     fk.ParentColumns
         }
 
-    /// 列名変更の transaction を組み立てる。
+    /// 列名変更のtransactionを組み立てる。
     let private renameColumnBuild
         (selfName: string)
         (nextDefn: TableDefinition)
@@ -212,7 +212,7 @@ module internal DdlAlter =
                  (txn |> Catalog.putTableInTxn nextDefn |> Catalog.removeStatsInTxn selfName))
         |> ret
 
-    /// ADD COLUMN の制約を検証する。
+    /// ADD COLUMNの制約を検証する。
     let private validateAddedColumn (schema: TableSchema) (col: ColumnDefinition) =
         result {
             do! DdlDefault.validateColumnDefault col
@@ -277,7 +277,7 @@ module internal DdlAlter =
             return! commitRewrite state (Catalog.addTable nextDefn (Catalog.removeStats defn.Name state.Catalog)) build
         }
 
-    /// DROP COLUMN の制約を検証する。
+    /// DROP COLUMNの制約を検証する。
     let private validateDropColumn
         (state: ExecState)
         (defn: TableDefinition)
@@ -452,7 +452,7 @@ module internal DdlAlter =
             Columns = defn.Columns |> List.map (fun c -> if SqlName.equal c.Name name then f c else c)
         }
 
-    /// 走査で位置 `pos` の列値が NULL の行を見つけたらエラーにする。
+    /// 走査で位置 `pos` の列値がNULLの行を見つけたらエラーにする。
     [<TailCall>]
     let rec private checkNoNullRows (pos: int) (name: string) (scan: SstScan) =
         match SstScan.next scan with
@@ -466,7 +466,7 @@ module internal DdlAlter =
             | _ -> checkNoNullRows pos name rest
         | Error e -> err e
 
-    /// 既存行の列位置 `pos` に NULL が無いことを確かめる（その列だけを復号する）。
+    /// 既存行の列位置 `pos` にNULLが無いことを確かめる（その列だけを復号する）。
     let private checkNoNulls (state: ExecState) (schema: TableSchema) (pos: int) (name: string) =
         let mask = Array.init schema.Columns.Length (fun i -> i = pos)
 
@@ -477,7 +477,7 @@ module internal DdlAlter =
     let private saveColumnDefinition (state: ExecState) (next: TableDefinition) =
         ExecState.saved (Catalog.addTable next state.Catalog) state
 
-    /// `ALTER [COLUMN] 列 SET DEFAULT 式`。
+    /// `ALTER [COLUMN] 列SET DEFAULT式`。
     let private alterSetDefault
         (state: ExecState)
         (defn: TableDefinition)
@@ -501,7 +501,7 @@ module internal DdlAlter =
             return! saveColumnDefinition state (mapColumnDefinition name (fun _ -> next) defn)
         }
 
-    /// `ALTER [COLUMN] 列 DROP DEFAULT`。
+    /// `ALTER [COLUMN] 列DROP DEFAULT`。
     let private alterDropDefault (state: ExecState) (defn: TableDefinition) (schema: TableSchema) (name: string) =
         result {
             let! _ = TableSchema.requireIndexOf schema name
@@ -518,7 +518,7 @@ module internal DdlAlter =
             return! saveColumnDefinition state next
         }
 
-    /// `ALTER [COLUMN] 列 SET NOT NULL`（既存行の NULL と NULL を返す DEFAULT を拒否する）。
+    /// `ALTER [COLUMN] 列SET NOT NULL`（既存行のNULLとNULLを返すDEFAULTを拒否する）。
     let private alterSetNotNull (state: ExecState) (defn: TableDefinition) (schema: TableSchema) (name: string) =
         result {
             let! pos = TableSchema.requireIndexOf schema name
@@ -540,7 +540,7 @@ module internal DdlAlter =
             return! saveColumnDefinition state (mapColumnDefinition name (fun _ -> next) defn)
         }
 
-    /// `ALTER [COLUMN] 列 DROP NOT NULL`（主キー列は拒否する）。
+    /// `ALTER [COLUMN] 列DROP NOT NULL`（主キー列は拒否する）。
     let private alterDropNotNull (state: ExecState) (defn: TableDefinition) (schema: TableSchema) (name: string) =
         result {
             let! pos = TableSchema.requireIndexOf schema name
@@ -563,7 +563,7 @@ module internal DdlAlter =
             return! saveColumnDefinition state next
         }
 
-    /// 暗黙 UNIQUE 索引の連番（名前の末尾）を取り出す。
+    /// 暗黙UNIQUE索引の連番（名前の末尾）を取り出す。
     let private implicitOrdinal (indexName: string) =
         let i = indexName.LastIndexOf '_'
 
@@ -574,7 +574,7 @@ module internal DdlAlter =
             | true, n -> Some n
             | _ -> None
 
-    /// テーブル名の変更に合わせて定義を書き換える（自己参照 FK と物理名を含む）。
+    /// テーブル名の変更に合わせて定義を書き換える（自己参照FKと物理名を含む）。
     let private renamedTableDefinition (oldName: string) (newName: string) (storage: string) (defn: TableDefinition) =
         { defn with
             Name = newName
@@ -588,7 +588,7 @@ module internal DdlAlter =
                         fk)
         }
 
-    /// テーブル名の変更に合わせて索引名を書き換える（暗黙 UNIQUE 索引は連番を振り直す）。
+    /// テーブル名の変更に合わせて索引名を書き換える（暗黙UNIQUE索引は連番を振り直す）。
     let private renamedIndexes (oldName: string) (newName: string) (state: ExecState) =
         Catalog.indexesOf oldName state.Catalog
         |> List.map (fun idx ->
@@ -606,7 +606,7 @@ module internal DdlAlter =
                 StorageName = Some(Catalog.indexStorage idx)
             })
 
-    /// 改名したテーブルを参照している他のテーブルの FK 定義を書き換える。
+    /// 改名したテーブルを参照している他のテーブルのFK定義を書き換える。
     let private renamedReferencingTables (oldName: string) (newName: string) (state: ExecState) =
         state.Catalog.Tables
         |> List.filter (fun t -> not (Catalog.eqName t.Name oldName))
@@ -624,7 +624,7 @@ module internal DdlAlter =
             else
                 Some { t with ForeignKeys = fks })
 
-    /// 改名に合わせてカタログを組み直す（定義・索引・参照 FK・統計）。
+    /// 改名に合わせてカタログを組み直す（定義・索引・参照FK・統計）。
     let private catalogAfterRename
         (oldName: string)
         (newName: string)
@@ -645,8 +645,8 @@ module internal DdlAlter =
         |> fun c -> stats |> List.fold (fun c s -> Catalog.addStats s c) c
 
     /// テーブル名を変更する。
-    /// 行と索引エントリは物理 keyspace ごとそのまま使い、カタログの名前だけを変える。
-    /// 暗黙 UNIQUE 索引は新しいテーブル名の連番へ改名する（旧名の再作成と衝突させない）。
+    /// 行と索引エントリは物理keyspaceごとそのまま使い、カタログの名前だけを変える。
+    /// 暗黙UNIQUE索引は新しいテーブル名の連番へ改名する（旧名の再作成と衝突させない）。
     let private alterRenameTable (state: ExecState) (defn: TableDefinition) (newName: string) =
         result {
             do! Keyspace.validateName "テーブル" newName
@@ -668,7 +668,7 @@ module internal DdlAlter =
             return! ExecState.saved (catalogAfterRename oldName newName state nextDefn nextIndexes referencing) state
         }
 
-    /// 索引名を変更する（索引エントリは物理 keyspace ごとそのまま）。
+    /// 索引名を変更する（索引エントリは物理keyspaceごとそのまま）。
     let private alterRenameIndex (a: AlterIndex) (state: ExecState) =
         match Catalog.findIndex a.Name state.Catalog with
         | None -> err (sprintf "索引 %s が存在しません" a.Name |> DbError.notFound)
@@ -711,10 +711,10 @@ module internal DdlAlter =
 
     /// `ALTER TABLE`。
     /// <remarks>
-    /// 行の書き換え（列の追加・削除）とカタログ更新を **1つの transaction** で commit する。
+    /// 行の書き換え（列の追加・削除）とカタログ更新を **1つのtransaction** でcommitする。
     /// 途中で失敗しても何も変わらない（行とカタログがずれた状態を残さない）。
-    /// そのため 1 transaction のバッファ上限（256MiB）を超えるテーブルは `CapacityError` になる。
-    /// 主キーは LSM のキーなので、主キー列の追加・削除は許可しない。
+    /// そのため1 transactionのバッファ上限（256MiB）を超えるテーブルは `CapacityError` になる。
+    /// 主キーはLSMのキーなので、主キー列の追加・削除は許可しない。
     /// </remarks>
     let private alterTableCore (a: AlterTable) (state: ExecState) =
         match Catalog.findTable a.Table state.Catalog with
@@ -753,6 +753,6 @@ module internal DdlAlter =
             }
 
     /// ALTER TABLE（ADD / DROP / RENAME COLUMN）。
-    /// カタログと行を 1 transaction で更新する。
+    /// カタログと行を1 transactionで更新する。
     let alterTable (a: AlterTable) (state: ExecState) =
         alterTableCore a |> ExecState.exclusiveDdl state

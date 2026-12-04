@@ -27,10 +27,10 @@ let ``Lexer: 位置情報が付く`` () =
 [<Fact>]
 let ``Lexer: 位置情報は行と列を持つ`` () =
     let ts = tokens "ab cd\nef"
-    // 1行目: "ab" は 1列目、"cd" は 4列目
+    // 1行目: "ab" は1列目、"cd" は4列目
     Assert.Equal((1, 1), (ts.[0].Pos.Line, ts.[0].Pos.Column))
     Assert.Equal((1, 4), (ts.[1].Pos.Line, ts.[1].Pos.Column))
-    // 2行目は 1列目から
+    // 2行目は1列目から
     Assert.Equal((2, 1), (ts.[2].Pos.Line, ts.[2].Pos.Column))
 
 [<Fact>]
@@ -129,12 +129,12 @@ let ``Lexer: 実数の指数表記`` () =
 
 [<Fact>]
 let ``Lexer: 型名は予約語にしない`` () =
-    // 型名は Ident として字句解析され、列名・テーブル名にも使える
+    // 型名はIdentとして字句解析され、列名・テーブル名にも使える
     let ks = kinds "INTEGER TEXT"
     Assert.Equal<Token list>([ Token.Ident "INTEGER"; Token.Ident "TEXT"; Token.Eos ], ks)
 
 [<Fact>]
-let ``Lexer: 空入力は Eof のみ`` () =
+let ``Lexer: 空入力はEofのみ`` () =
     let ts = tokens ""
     Assert.Equal(1, ts.Length)
 
@@ -156,7 +156,7 @@ let ``Lexer: 予期しない文字はエラー`` () =
 
 [<Fact>]
 let ``Lexer: 大きすぎる整数はエラー`` () =
-    // Int64 に収まらない桁数は Int64.TryParse が失敗する
+    // Int64に収まらない桁数はInt64.TryParseが失敗する
     match Lexer.tokenize "99999999999999999999" with
     | Error e -> Assert.Equal(ErrorKind.SyntaxError, e.Kind)
     | Ok _ -> Assert.Fail "エラーになるべき"
@@ -193,10 +193,10 @@ let ``Lexer: バイナリリテラルの異常系はエラー`` () =
 
     bad "X'12" // 閉じていない
     bad "X'123'" // 桁数が奇数
-    bad "X'0G'" // 16 進でない文字
+    bad "X'0G'" // 16進でない文字
 
 [<Fact>]
-let ``Lexer: 文字列リテラルの二重区切りを 1 つに畳む`` () =
+let ``Lexer: 文字列リテラルの二重区切りを1つに畳む`` () =
     let ks = kinds "'' 'it''s' 'a''''b'"
 
     Assert.Equal<Token list>(
@@ -210,7 +210,7 @@ let ``Lexer: 文字列リテラルの二重区切りを 1 つに畳む`` () =
     )
 
 [<Fact>]
-let ``Lexer: 引用識別子の二重区切りを 1 つに畳む`` () =
+let ``Lexer: 引用識別子の二重区切りを1つに畳む`` () =
     let ks = kinds "\"a\"\"b\" \"\"\"\""
     Assert.Equal<Token list>([ Token.QuotedIdent "a\"b"; Token.QuotedIdent "\""; Token.Eos ], ks)
 
@@ -231,13 +231,13 @@ let ``Lexer: 予約語は大文字小文字を無視して判定する`` () =
     )
 
 [<Fact>]
-let ``Lexer: 非 ASCII の識別子は Ident として読む`` () =
-    // 予約語は ASCII だけ。非 ASCII を含む語は（大文字化しても予約語にならない限り）Ident。
+let ``Lexer: 非ASCIIの識別子はIdentとして読む`` () =
+    // 予約語はASCIIだけ。非ASCIIを含む語は（大文字化しても予約語にならない限り）Ident。
     let ks = kinds "café"
     Assert.Equal<Token list>([ Token.Ident "café"; Token.Eos ], ks)
 
 [<Fact>]
-let ``Lexer: バイナリリテラルは空・小文字・混在した 16 進を受け付ける`` () =
+let ``Lexer: バイナリリテラルは空・小文字・混在した16進を受け付ける`` () =
     match kinds "X'' x'abCd'" with
     | [ Token.BlobLit empty; Token.BlobLit bytes; Token.Eos ] ->
         Assert.Empty empty
@@ -250,7 +250,7 @@ let ``Lexer: 識別子に数字とアンダースコアを含められる`` () =
     Assert.Equal<Token list>([ Token.Ident "a1_b"; Token.Ident "_x"; Token.Eos ], ks)
 
 [<Fact>]
-let ``Lexer: 比較・論理演算子の記号を 1 トークンで読む`` () =
+let ``Lexer: 比較・論理演算子の記号を1トークンで読む`` () =
     let ks = kinds "<> <= >= != || < > ="
 
     Assert.Equal<Token list>(

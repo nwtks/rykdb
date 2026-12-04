@@ -18,7 +18,7 @@ let private name n = Expr.Name n
 let private unary op e = Expr.Unary(op, e)
 let private binary op a b = Expr.Binary(op, a, b)
 
-/// サブクエリを含むノードのための空の SELECT。
+/// サブクエリを含むノードのための空のSELECT。
 let private emptySelect =
     {
         Distinct = false
@@ -38,8 +38,8 @@ let private emptySelect =
 let ``末尾再帰: 深い派生テーブルの入れ子でも構文キーを作れる`` () =
     let depth = 10_000
 
-    // `FROM (SELECT ...) AS d` の入れ子を depth 段作る。
-    // 構文キーは各段で `FROM:D:d(...)` を 1つ追加する。
+    // `FROM (SELECT ...) AS d` の入れ子をdepth段作る。
+    // 構文キーは各段で `FROM:D:d(...)` を1つ追加する。
     let deep =
         List.init depth (fun _ -> ())
         |> List.fold

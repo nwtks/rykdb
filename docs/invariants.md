@@ -349,7 +349,7 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 - UNIQUE backfillはキーだけを走査して重複を検査する。
 - `ALTER TABLE`はテーブル本体の行だけを書き換える。
 
-担保: `Dml.applyIndexChange` / `Engine.backfillIndex` / `RowKey.indexKey` /
+担保: `Dml.applyIndexChange` / `DdlIndex.backfillIndex` / `RowKey.indexKey` /
 `opOfIndexScan` / `ExecContext.fetchMissing` / `RowStore.scanKeys`。
 
 回帰テストは索引値が空であること・キー復号・maskされた列の`Unloaded`・transaction書き込みのoverlay・
@@ -361,7 +361,7 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 再構成できないときはINLを選ばない。
 再構成した述語の列は右側の列マスクに含まれる。
 
-担保: `Analyzer.impliedByScan` / `Analyzer.absorbedPredicates` / `chooseJoinAlgorithm`、`Optimizer.execIndexJoin`。
+担保: `Analyzer.impliedByScan` / `Analyzer.absorbedPredicates` / `chooseJoinAlgorithm`、`OptimizerJoinExec.execIndexJoin`。
 
 回帰テストは右のpk lookup / index lookupがresidualを再構成すること・索引が見つからない場合はINLを選ばないこと・
 吸収済み述語を落とさないことを検査する。
@@ -426,7 +426,7 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 左右を列名で独立に並べ替えると、名前が一致してもペアが反転し、誤った列同士を比較して静かに0行になる。
 対応が崩れる場合や、片側の走査順が結合キーと一致しない場合はマージ結合を選ばない。
 
-担保: `Analyzer.mergeJoinKeys` / `chooseJoinAlgorithm`。
+担保: `Analyzer.mergeKeyOrderFor` / `chooseJoinAlgorithm`。
 
 回帰テストは`Analyzer.chooseJoinAlgorithm: クロス名の等値はマージ結合にしない`と
 `SqlReference: クロス名の等値結合は行を取りこぼさない`を検査する。
@@ -441,7 +441,7 @@ SQLの等値は型・DECIMALのスケール・DATE/TIMESTAMPを跨ぐため、�
 DATEと同日00:00UTCのTIMESTAMP）、格納側と探査側で同じ候補集合を使う`addBloom` / `Contains`。
 
 回帰テストは`ValueSet: 退避しても型・スケール違いの等値を取りこぼさない`と
-`ValueSet: 退避してもDATEと同日00:00UTCのTIMESTAMPを等値に扱う`を検査する。
+`ValueSet:  退避してもDATEと同日00:00 UTCのTIMESTAMPを等値に扱う`を検査する。
 
 ### INV-39: 等値キーの符号化はSQLの等値と一致する
 
@@ -466,7 +466,7 @@ DATEと同日00:00UTCのTIMESTAMP）、格納側と探査側で同じ候補集�
 
 担保: `Eval.realArith`、`SUM` / `AVG`の`SumReal`。
 
-回帰テストは`SqlReference: REALの演算が無限大になる場合はエラー`を検査する。
+回帰テストは`SqlReference: REALの 演算が無限大になる場合はエラー`を検査する。
 
 ### INV-41: 集約の作業メモリは`Seen`を含めて全体で計上する
 
@@ -504,7 +504,7 @@ DATEと同日00:00UTCのTIMESTAMP）、格納側と探査側で同じ候補集�
 
 担保: `Binder.qualify`、`buildJoin`、`Logical.Filter`、`PlanBuilderJoinOrder.canReorderOns`。
 
-回帰テストは`SqlReference: 型の違う列の等値結合はTypeError`・
+回帰テストは`SqlReference: 型の違う列の 等値結合はTypeError`・
 `PlanBuilder.buildLogicalWith: WHEREの結合述語はINNERのONへ昇格する`を検査する。
 
 ## 永続化とリソース管理
@@ -540,8 +540,8 @@ memtableやtransactionなど保持する側は、渡されたキーと行の複�
 早期終了やエラーでも開いたままのrunを残さない。
 途中で残ったrunはDBを開くときに一定時間を超えたものだけ回収する。
 
-担保: `Spill.openSink` / `closeSink`、読み取りの`foldRun` / `foldRunKeep` / `reopen` / `reopenKeep`、
-`repartitionRun`、`ScanScope`、`Spill.sweepStale`（24時間超）。
+担保: `SpillRun.openSink` / `closeSink`、読み取りの`SpillRun.foldRunKeep`、
+`Spill.reopen` / `reopenKeep`、`SpillRun.repartitionRun`、`ScanScope`、`SpillRun.sweepStale`（24時間超）。
 
 回帰テストは上限超過・再open・破損run・不在ディレクトリ・早期終了・DISTINCT・集約・結合アルゴリズムでの残留を検査する。
 
@@ -661,8 +661,8 @@ BEGIN / ROLLBACKと失敗した文はWALを進めないのでfsyncを待たな�
 
 担保: `Engine.narrowDmlCandidates`、`checkPrepared` / `checkComparableTypes`。
 
-回帰: `SqlReference: DML の相関サブクエリは decorrelation の有無で結果が変わらない` /
-`SqlReference: DML は候補を集めてから適用するので文内の更新は見えない` /
+回帰: `SqlReference: DMLの相関サブクエリはdecorrelationの有無で結果が変わらない` /
+`SqlReference: DMLは候補を集めてから適用するので文内の更新は見えない` /
 `SqlReference: UPDATE / DELETEは索引・主キーの走査で候補を絞ってもWHEREで再評価する`。
 
 ### INV-49: LEFTを跨ぐINNERはONの参照が閉じるときだけ繰り上げる
@@ -707,7 +707,7 @@ ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだ�
 行数の計測は`EXPLAIN ANALYZE`だけが有効にし、通常経路に計測のラッパを挟まない。
 台帳はクエリごとに結果と一緒に捨てる。
 
-担保: `ExecContext.RowCounts`（既定`None`）、`Optimizer.execWithCounts` / `countOutput`。
+担保: `ExecContext.RowCounts`（既定`None`）、`OptimizerExec.execWithCounts` / `countOutput`。
 計測の対象は`Scan`と`Join`だけ。
 
 回帰: `SqlReference: EXPLAIN ANALYZEは走査と結合の実測行数を返す`。
@@ -726,8 +726,7 @@ ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだ�
 
 担保: `TxnState.StatsDeltas`、`Catalog.putStatsInTxn`、`Transaction.putAdvisory`。
 
-回帰: `Catalog: 統計の旧形式はChanges0として読む` /
-`SqlReference: EXPLAINはANALYZE以降の更新行数を示す`。
+回帰: `SqlReference: EXPLAINはANALYZE以降の更新行数を示す`。
 
 ### INV-53: クラッシュ復旧はCOMMIT済みprefixを保持し、壊れたCURRENT / 出力をロールバックする
 
@@ -771,7 +770,7 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 評価行に存在しない列は外側参照として解決せず、後続JOINのテーブルを参照した場合は`NameError`にする。
 相関サブクエリを含まない式に行の複製を追加しない。
 
-担保: `Optimizer.rowRemap` / `adaptCorrelated`、`PlanScope.substituteOuterGo`。
+担保: `OptimizerJoinExec.rowRemap` / `adaptCorrelated`、`PlanScope.substituteOuterGo`。
 
 回帰: `SqlReference: 相関サブクエリは結合順を並べ替えても外側行を取り違えない` /
 `SqlReference: 相関サブクエリ`（既存のWHERE・ON・SELECT・ORDER BY経路） /
@@ -786,7 +785,7 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 担保: `SubqueryKey.ofStatement`と`Membership.Id`、`AggExpr.exprKey`。
 
 回帰: `SqlReference: GROUP BYのINサブクエリは集合ごとに別のキーになる` /
-`SqlReference: GROUP BYの相関サブクエリ`（SyntaxError）。
+`SqlReference: 相関サブクエリの未対応形`（SyntaxError）。
 
 ### INV-57: 集約呼び出しは集約を置ける位置でのみ評価する
 
@@ -812,14 +811,14 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 - 既定式はDDL時に一度評価し、評価エラー・型エラー・`NOT NULL`違反を返す（値は保存しない）。
   実際の値は行を埋めるときに再評価する。
 
-担保: `Expr.toPersistentString` / `Parser.parseExpression`、`DdlAlter.validateDefaultPersistable`。
+担保: `Expr.toPersistentString` / `Parser.parseExpression`、`DdlDefault.validateDefaultPersistable`。
 
 回帰: `SqlReference: DEFAULTに非有限のREALは指定できない` /
 `SqlReference: 非有限REALでも式で書いたDEFAULTは再オープン後も使える` /
 `SqlReference: DEFAULTのREAL式は再オープン後も同じ値になる` /
-`SqlReference: DEFAULTにサブクエリは指定できない` /
+`SqlReference: DEFAULTに サブクエリは指定できない` /
 `SqlReference: DEFAULTの評価エラーはDDL時に拒否する` /
-`SqlReference: DEFAULTは列型へ暗黙変換される` /
+`SqlReference: DEFAULTは列型 へ暗黙変換される` /
 `Catalog.save / load: DEFAULT式は保存・再読込しても復元される`。
 
 ### INV-69: 既定値がNULLのNOT NULL列は作れない
@@ -830,7 +829,7 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 transaction上限以上なら走査前に`CapacityError`を返す。
 RENAME COLUMNは対象外。
 
-担保: `DdlAlter.validateColumnDefault` / `alterEstimateExceedsLimit`。
+担保: `DdlDefault.validateColumnDefault` / `alterEstimateExceedsLimit`。
 ALTERの行の書き換えはDMLの`TableSchema.validateRow`を通らないため、この検査が唯一の防壁になる。
 
 回帰: `SqlReference: ALTER TABLE ADD COLUMNのNOT NULL既定値はNULLを拒否する` /
@@ -843,7 +842,7 @@ ALTERの行の書き換えはDMLの`TableSchema.validateRow`を通らないた�
 実表名で派生の計画を引いてはならない。
 別名なしの実表と派生の別名が同じ場合は、参照名の重複として先に`NameError`になる。
 
-担保: `Plan.registerSources` / `PlanBuilder.bindSource`の`defaultArg r.Alias r.Name`。
+担保: `Plan.registerSources` / `JoinPlanning.bindSource`の`defaultArg r.Alias r.Name`。
 
 回帰: `SqlReference: 派生テーブルの別名は実表名と衝突しない`。
 
@@ -868,7 +867,7 @@ ALTERの行の書き換えはDMLの`TableSchema.validateRow`を通らないた�
 - 別の列どうし（`t.a = t.b`）は独立な列として`1/max(NDV)`。
 - 統計が無いときは1.0（行を減らさない）。
 
-担保: `Analyzer.equalityPredicateSelectivity`。
+担保: `CostModel.equalityPredicateSelectivity`。
 
 回帰: `SqlReference: 同じ列どうしの等値は行を減らさない見積りになる`。
 
@@ -915,7 +914,7 @@ bushyの区間木には、参照表がすべて区間内にある述語だけを
 
 担保: `PlanCorrelated.branchSchemasOf` / `PlanCorrelated.branchLeaves` / `PlanScope.substituteStatement`。
 
-回帰: `SqlReference: UNION ALL の枝を持つ相関サブクエリは枝ごとに外側参照を判定する`。
+回帰: `SqlReference: UNION ALLの枝を持つ相関サブクエリは枝ごとに外側参照を判定する`。
 
 ### INV-66: DROPの後始末は失わず、失敗でopenを止めない
 
@@ -952,8 +951,8 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
 
 担保: `PlanCorrelated.tryExtractExistsCorrelation`、`PlanCorrelated.CorrelatedResultCache`、`ValueSet`。
 
-回帰: `SqlReference: EXISTS の等値相関は NULL と NOT EXISTS を保つ` /
-`SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`。
+回帰: `SqlReference: EXISTSの等値相関はNULLとNOT EXISTSを保つ` /
+`SessionOptions: Decorrelate = falseでもEXISTSの結果は同じ`。
 
 ### INV-68: 読み取りのVersion pinは捕捉したsnapshotと整合させる
 
@@ -961,10 +960,9 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
 捕捉後にcommitが入ったVersionをpinした場合は、leaseを返してcommitted stateを取り直す。
 `ActiveSnapshot = 0`は全版を残すため対象外とする。
 
-担保: `DatabaseHostHelpers.snapshotNeedsRetry`、`AcquireReadSnapshotWith`。
+担保: `DatabaseHost.snapshotNeedsRetry`、`AcquireReadSnapshotWith`。
 
-回帰: `DatabaseHost: 読み取り snapshot は capture 後の commit を検出して取り直す` /
-`DatabaseHostHelpers.snapshotNeedsRetry: capture より後の commit だけを取り直す`。
+回帰: `DatabaseHost: 読み取りsnapshotはcapture後のcommitを検出して取り直す`。
 
 ### INV-70: ANALYZEは書き込みとDDLを止めず、適用時にカタログを再検証する
 
@@ -978,8 +976,8 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 担保: `DatabaseHost.Analyze`、`StatsCollector.collect` / `apply`。
 
-回帰: `Session: ANALYZE の走査中でも他接続は書き込める` /
-`Session: ANALYZE の収集中に列が変わったら統計を適用しない`。
+回帰: `Session: ANALYZEの走査中でも他接続は書き込める` /
+`Session: ANALYZEの収集中に列が変わったら統計を適用しない`。
 
 ### INV-71: 採番の高水位は書込み済みのSeqNoを巻き戻さない
 
@@ -989,7 +987,7 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 担保: `RootRuntime.SeqNoHighWater`、`RowStore.lastSeqNo`、`TransactionManager.synchronize` / `commitToStoreWith`。
 
-回帰: `RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`（同期・Backgroundの両方） /
+回帰: `RowStore.lastSeqNo:  書込み済みのSeqNoを巻き戻さない`（同期・Backgroundの両方） /
 `Session: 失敗したUNIQUE backfillの後でも索引は古いエントリを復活させない`。
 
 ### INV-72: 相関EXISTSの書き換えは意味が保存できる形だけを対象にする
@@ -1026,28 +1024,28 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 `DecorrelateSemi.semiInSourceOf` / `DecorrelateSemi.antiInSourceOf` /
 `DecorrelateMark.markSourceOf`、`Logical.SemiJoin` / `AntiJoin` / `MarkJoin`、`SqlValue.keyNormalize`。
 
-回帰: `SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる` /
+回帰: `SqlReference: 相関EXISTS / NOT EXISTSはセミ・アンチ結合へ書き換えられる` /
 `SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す` /
-`SqlReference: スカラー相関集約は LeftJoin + Aggregate へ書き換えられる` /
-`SqlReference: 正の相関 IN はセミ結合へ、NOT IN は NULL-aware アンチ結合へ書き換えられる` /
-`SqlReference: 相関 NOT IN は NULL-aware アンチ結合へ書き換えられる` /
-`SqlReference: 型が違う相関 IN はセミ結合でハッシュになる` /
+`SqlReference: スカラー相関集約はLeftJoin + Aggregateへ書き換えられる` /
+`SqlReference: 正の相関INはセミ結合へ、NOT INはNULL-awareアンチ結合へ書き換えられる` /
+`SqlReference: 相関NOT INはNULL-awareアンチ結合へ書き換えられる` /
+`SqlReference: 型が違う相関INはセミ結合でハッシュになる` /
 `SqlReference: 統計がある相関セミ結合は索引で引く` /
-`SqlReference: SELECT 句と OR 配下の相関サブクエリはマーク結合になる` /
-`SqlReference: 非等値相関の IN マーカーはキーで引く` /
-`SqlReference: 型が違う IN マーカーもキーで引く` /
+`SqlReference: SELECT句とOR配下の相関サブクエリはマーク結合になる` /
+`SqlReference: 非等値相関のINマーカーはキーで引く` /
+`SqlReference: 型が違うINマーカーもキーで引く` /
 `SqlReference: 退避した右を持つマーク結合も同じ結果を返す` /
-`OpsJoinMark: IN のキーで引くマーク結合は 3 値のマーカーを返す` /
-`SqlReference: decorrelation の有無で相関サブクエリの結果が一致する` /
+`結合: INのキーで引くマーク結合は3値のマーカーを返す` /
+`SqlReference: decorrelationの有無で相関サブクエリの結果が一致する` /
 `SqlReference: 相関サブクエリ`（既存の意味論） /
-`SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`。
+`SessionOptions: Decorrelate = falseでもEXISTSの結果は同じ`。
 
 ### INV-73: 読み取り専用transactionは書き込みせず、DDLを拒否しない
 
 `BEGIN READ ONLY`は開始時のsnapshotを固定して読み取るだけのtransactionである。
 
 - 同じ接続では`SELECT` / `EXPLAIN` / `EXPLAIN ANALYZE`以外を`SyntaxError`にする
-  （メッセージは「読み取り専用の transaction では書き込みできません…」）。
+  （メッセージは「読み取り専用のtransactionでは書き込みできません…」）。
 - 読み取り専用transactionはcommitの競合検査・採番・`LastCommitted`の対象外とする。
 - snapshot登録はGC境界に寄与するが、DDLの可否判定では数えない。
 - COMMIT / ROLLBACKはsnapshot登録を外すだけで、共有managerと書き込み排他に触れない。
@@ -1056,10 +1054,10 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 担保: `TxnState.ReadOnly`と`Engine.executeStatementWithLimits`、
 `TransactionManager.beginReadOnly`、`ActiveRegistrationKind.ReadOnlyTransaction`、`TransactionExists`。
 
-回帰: `SqlReference: BEGIN READ ONLY は DML と DDL を拒否し、COMMIT で終われる` /
-`SessionPool: 読み取り専用 transaction は repeatable read を保ち、DDL を止めない` /
-`SessionPool: 読み取り専用 transaction の COMMIT は他の接続の書き込みを待たない` /
-`DatabaseHost: 読み取り専用 transaction は Active にも DDL 判定にも入らない`。
+回帰: `SqlReference: BEGIN READ ONLYはDMLとDDLを拒否し、COMMITで終われる` /
+`SessionPool: 読み取り専用transactionはrepeatable readを保ち、DDLを止めない` /
+`SessionPool: 読み取り専用transactionのCOMMITは他の接続の書き込みを待たない` /
+`DatabaseHost: 読み取り専用transactionはActiveにもDDL判定にも入らない`。
 
 ### INV-74: メタデータ参照は読み取り専用でカタログだけを見る
 
@@ -1073,9 +1071,9 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 
 担保: `EngineMeta`、`Engine.isReadOnlyStatement` / `Session.isReadOnlyBatch`、`StatementResult.OfRows`。
 
-回帰: `SqlReference: SHOW / DESCRIBE がスキーマを返す` /
-`SqlReference: SHOW CREATE TABLE の DDL で同じテーブルを作り直せる` /
-`Parser: SHOW / DESCRIBE を受理する`。
+回帰: `SqlReference: SHOW / DESCRIBEがスキーマを返す` /
+`SqlReference: SHOW CREATE TABLEのDDLで同じテーブルを作り直せる` /
+`Parser: SHOW / DESCRIBEを受理する`。
 
 ### INV-75: 競合履歴は有界にし、古いsnapshotの書き込みを拒否する
 
@@ -1089,9 +1087,9 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 - `TransactionsTests.validate`が「floor <= LastCommitSeqNo」「floor以降だけの履歴」
   「ActiveSnapshotCountsとActiveの一致」を検査する。
 
-回帰: `TransactionManager.commit: 履歴の上限を超えると古い snapshot の書き込みを拒否する` /
-`TransactionManager.abortId: snapshot の多重集合からも外れる` /
-`TransactionManager.commit: 最後の active を commit すると境界が進む`。
+回帰: `TransactionManager.commit: 履歴の上限を超えると古いsnapshotの書き込みを拒否する` /
+`TransactionManager.abortId: snapshotの多重集合からも外れる` /
+`TransactionManager.commit: 最後のactiveをcommitすると境界が進む`。
 
 ### INV-76: 論理名と物理keyspaceを分け、RENAMEは行を移さない
 

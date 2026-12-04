@@ -1,16 +1,16 @@
 // ===========================================================================
-// OpsJoinMark — マーク結合（真偽値として使う EXISTS / IN）。
+// OpsJoinMark — マーク結合（真偽値として使うEXISTS / IN）。
 // ===========================================================================
 
 namespace RykDb.Core
 
 module internal OpsJoinMark =
     // -----------------------------------------------------------------------
-    // マーク結合（真偽値として使う EXISTS / IN）
+    // マーク結合（真偽値として使うEXISTS / IN）
     //
-    // 出力は「左の行 + マーカー列 1個」。
-    // マーカーは 一致 = TRUE、一致なし & NULL 条件 = NULL、それ以外 = FALSE。
-    // EXISTS はキー等値も NULL 条件も持たない（2値）、IN は両方持つ（3値）。
+    // 出力は「左の行 + マーカー列1個」。
+    // マーカーは 一致 = TRUE、一致なし & NULL条件 = NULL、それ以外 = FALSE。
+    // EXISTSはキー等値もNULL条件も持たない（2値）、INは両方持つ（3値）。
     // -----------------------------------------------------------------------
 
     /// マーク結合のマーカー値。
@@ -19,7 +19,7 @@ module internal OpsJoinMark =
         elif hasUnknown then SqlValue.Null
         else SqlValue.ofBool false
 
-    /// 左ブロック 1行分のマーカーを求める素材。
+    /// 左ブロック1行分のマーカーを求める素材。
     type private MarkProbe =
         {
             WhereResolve: Prepared
@@ -31,14 +31,14 @@ module internal OpsJoinMark =
             RightRows: SqlValue array array
         }
 
-    /// 左 1 行と右 1 行のマーク判定。
+    /// 左1行と右1行のマーク判定。
     type private MarkRowHit =
         | MarkMiss
         | MarkMatched
         | MarkUnknown
 
-    /// 左 1 行と右 1 行をマーカーの観点で分類する。
-    /// `whereOn` を通り、キー等値があれば一致、無ければ NULL 条件で UNKNOWN かを決める。
+    /// 左1行と右1行をマーカーの観点で分類する。
+    /// `whereOn` を通り、キー等値があれば一致、無ければNULL条件でUNKNOWNかを決める。
     let private classifyMarkRow
         (whereResolve: Prepared)
         (whereOn: Expr)
@@ -78,7 +78,7 @@ module internal OpsJoinMark =
                 | DbOk true -> DbOk MarkUnknown
                 | DbOk false -> DbOk MarkMiss
 
-    /// 右の 1行を読んで、左 1行の一致 / NULL フラグを更新する（配列版の走査）。
+    /// 右の1行を読んで、左1行の一致 / NULLフラグを更新する（配列版の走査）。
     [<TailCall>]
     let rec private markScanRow (probe: MarkProbe) (lrow: SqlValue array) (i: int) (matched: bool) (hasUnknown: bool) =
         if matched then
@@ -103,7 +103,7 @@ module internal OpsJoinMark =
             | DbOk MarkUnknown -> markScanRow probe lrow (i + 1) matched true
 
     /// マーク結合の本体（右はメモリ上の配列）。
-    /// 自己再帰は `OpStep.OpRow` の引数なので TailAudit は非末尾と数える（1行ずつ遅延される）。
+    /// 自己再帰は `OpStep.OpRow` の引数なのでTailAuditは非末尾と数える（1行ずつ遅延される）。
     let rec private markJoinRows (probe: MarkProbe) (cur: Op) =
         Op.pull
             (fun lrow lnext ->
@@ -113,7 +113,7 @@ module internal OpsJoinMark =
                     OpStep.OpRow(Array.append lrow [| markValue matched hasUnknown |], markJoinRows probe lnext))
             cur
 
-    /// 右行 1 つ分、左ブロックのフラグを立てる（退避版）。
+    /// 右行1つ分、左ブロックのフラグを立てる（退避版）。
     [<TailCall>]
     let rec private markMarkBlock
         (whereResolve: Prepared)
@@ -225,7 +225,7 @@ module internal OpsJoinMark =
                     hasUnknown
                     (i + 1))
 
-    /// 退避版: 右の 1 行を読む。
+    /// 退避版: 右の1行を読む。
     and private markBlockScan
         (budget: MemoryBudget)
         (spool: RowSpool)
@@ -295,7 +295,7 @@ module internal OpsJoinMark =
                             rest
                     ))
 
-    /// 退避版: 左ブロックを 1 つ取り、右を先頭から 1 回だけ流す。
+    /// 退避版: 左ブロックを1つ取り、右を先頭から1回だけ流す。
     and private markBlockStart
         (budget: MemoryBudget)
         (spool: RowSpool)
@@ -332,7 +332,7 @@ module internal OpsJoinMark =
                         rows
                 ))
 
-    /// 退避版: 左を 64 行ずつのブロックに溜める。
+    /// 退避版: 左を64行ずつのブロックに溜める。
     and private markBlockLoad
         (budget: MemoryBudget)
         (spool: RowSpool)
@@ -377,7 +377,7 @@ module internal OpsJoinMark =
                         markBlockLoad budget spool whereResolve whereOn keyResolve keyOn nullResolve nullKey acc nxt
                     ))
 
-    /// マーク結合で使う 3 つの評価器をまとめて準備する。
+    /// マーク結合で使う3つの評価器をまとめて準備する。
     let private markResolves (joined: Schema) (whereOn: Expr) (keyOn: Expr option) (nullKey: Expr option) =
         let whereResolve = Eval.prepare joined [ whereOn ]
         let keyResolve = keyOn |> Option.map (fun p -> Eval.prepare joined [ p ])
@@ -461,7 +461,7 @@ module internal OpsJoinMark =
                     markNestedMemory whereResolve whereOn keyResolve keyOn nullResolve nullKey rightRows left
                 | spool -> markNestedSpilled budget spool whereResolve whereOn keyResolve keyOn nullResolve nullKey left
 
-    /// ハッシュ版の候補 1 行を、マーカーの観点で分類する。
+    /// ハッシュ版の候補1行を、マーカーの観点で分類する。
     /// `keyOn` / `nullKey` が `Literal` のときは「条件なし」を表す（`markJoinHash` の呼び出し規約）。
     let private classifyHashCandidate
         (resolve: Prepared)
@@ -499,7 +499,7 @@ module internal OpsJoinMark =
 
     type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<SqlValue array>>
 
-    /// ハッシュ表から候補を引き、残差（WHERE の残り）で一致を確かめる。
+    /// ハッシュ表から候補を引き、残差（WHEREの残り）で一致を確かめる。
     let rec private markHashProbe
         (leftKeys: int array)
         (table: HashTable)
@@ -661,8 +661,8 @@ module internal OpsJoinMark =
                 left
         )
 
-    /// マーク結合（ハッシュ。右を build し、相関キーで引く）。
-    /// `whereOn` は分割前の内側 WHERE で、右が退避したときの入れ子ループに使う。
+    /// マーク結合（ハッシュ。右をbuildし、相関キーで引く）。
+    /// `whereOn` は分割前の内側WHEREで、右が退避したときの入れ子ループに使う。
     let markJoinHash
         (budget: MemoryBudget)
         (leftSchema: Schema)
@@ -688,7 +688,7 @@ module internal OpsJoinMark =
                 | spool -> markHashSpilled budget leftSchema rightSchema left spool whereOn keyOn nullKey
 
     /// 内側の行のうち、`whereOn` を通るものがあるかを調べる。
-    /// `IN` のマーカーが `NULL` になるか（内側に NULL があるか・集合が空か）の判定に使う。
+    /// `IN` のマーカーが `NULL` になるか（内側にNULLがあるか・集合が空か）の判定に使う。
     [<TailCall>]
     let rec private markAnyRow
         (resolve: Prepared)
@@ -724,7 +724,7 @@ module internal OpsJoinMark =
 
     /// キーで引くマーク結合の本体。
     /// 一致は「同じキーで `whereOn` を通る行がある」こと、`NULL` は
-    /// 「一致せず、キーが NULL の行が `whereOn` を通る」こと（左辺が NULL なら全行が対象）。
+    /// 「一致せず、キーがNULLの行が `whereOn` を通る」こと（左辺がNULLなら全行が対象）。
     let rec private markKeyedRows
         (leftKeys: int array)
         (table: HashTable)
@@ -767,7 +767,7 @@ module internal OpsJoinMark =
                     ))
             cur
 
-    /// キー引き版のメモリ側: ハッシュ表と NULL 行を作って走査を返す。
+    /// キー引き版のメモリ側: ハッシュ表とNULL行を作って走査を返す。
     let private markKeyedMemory
         (leftSchema: Schema)
         (rightSchema: Schema)
@@ -818,7 +818,7 @@ module internal OpsJoinMark =
         )
 
     /// マーク結合（`IN` のキーでハッシュ。相関に等値キーが無いときの経路）。
-    /// 左右のキー列の型が同じときだけ選ばれる（符号化の等値が SQL の等値と一致するため）。
+    /// 左右のキー列の型が同じときだけ選ばれる（符号化の等値がSQLの等値と一致するため）。
     /// 右が作業メモリを超えたら、`markJoin` と同じブロック単位の入れ子ループへ落とす。
     let markJoinKeyed
         (budget: MemoryBudget)

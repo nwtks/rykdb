@@ -1,5 +1,5 @@
 // ===========================================================================
-// VersionCoordinatorTests — VersionCoordinator / background compaction の縦切りテスト。
+// VersionCoordinatorTests — VersionCoordinator / background compactionの縦切りテスト。
 // ===========================================================================
 
 module RykDb.VersionCoordinatorTests
@@ -49,7 +49,7 @@ let private refresh (store: RowStore) =
         }
 
 [<Fact>]
-let ``background compaction: flush 後に L0 が background で compaction される`` () =
+let ``background compaction: flush後にL0がbackgroundでcompactionされる`` () =
     withDir "bg-compact" (fun dir ->
         let store = openBackground dir 1 None
 
@@ -71,7 +71,7 @@ let ``background compaction: flush 後に L0 が background で compaction さ�
             RowStore.close store |> ignore)
 
 [<Fact>]
-let ``background compaction: compaction 中でも次の write が返る`` () =
+let ``background compaction: compaction中でも次のwriteが返る`` () =
     withDir "bg-nonblocking" (fun dir ->
         let started = new ManualResetEventSlim false
         let release = new ManualResetEventSlim false
@@ -101,7 +101,7 @@ let ``background compaction: compaction 中でも次の write が返る`` () =
             RowStore.close current |> ignore)
 
 [<Fact>]
-let ``background compaction: 読み取り中のファイルは削除されず、lease 解放後に削除される`` () =
+let ``background compaction: 読み取り中のファイルは削除されず、lease解放後に削除される`` () =
     withDir "bg-refcount" (fun dir ->
         let store =
             openBackgroundWith
@@ -125,13 +125,13 @@ let ``background compaction: 読み取り中のファイルは削除されず、
             let pinned = Version.allFiles state.Version |> List.map _.FileNumber
             Assert.NotEmpty pinned
 
-            // 同じキー域を再書き込みして、pinned ファイルを compaction の入力にする。
+            // 同じキー域を再書き込みして、pinnedファイルをcompactionの入力にする。
             for i in 1..4 do
                 current <- writeWithSeq current (uint64 (100 + i)) i
 
             waitIdle host
 
-            // compaction で実際に Version から外れたファイルだけを対象にする。
+            // compactionで実際にVersionから外れたファイルだけを対象にする。
             let stillReferenced =
                 Version.allFiles host.Current.Version |> List.map _.FileNumber |> Set.ofList
 
@@ -149,7 +149,7 @@ let ``background compaction: 読み取り中のファイルは削除されず、
             RowStore.close store |> ignore)
 
 [<Fact>]
-let ``background compaction: 途中で捨てた走査の Version pin も解放される`` () =
+let ``background compaction: 途中で捨てた走査のVersion pinも解放される`` () =
     withDir "bg-scan-partial-dispose" (fun dir ->
         let store =
             openBackgroundWith
@@ -170,7 +170,7 @@ let ``background compaction: 途中で捨てた走査の Version pin も解放�
 
             waitIdle host
 
-            // compaction 後の Version（scan が pin する対象）を取る。
+            // compaction後のVersion（scanがpinする対象）を取る。
             let latest = refresh current
 
             let pinned =
@@ -178,7 +178,7 @@ let ``background compaction: 途中で捨てた走査の Version pin も解放�
 
             Assert.NotEmpty pinned
 
-            // 1 件だけ読んで残りの走査を捨てる（DROP 後始末と同じ形）。
+            // 1件だけ読んで残りの走査を捨てる（DROP後始末と同じ形）。
             let scan = ok (RowStore.scanKeys "t" [||] 0 latest)
 
             let rest =
@@ -188,7 +188,7 @@ let ``background compaction: 途中で捨てた走査の Version pin も解放�
 
             SstScan.dispose rest
 
-            // 同じキー域を再書き込みして pinned ファイルを compaction の入力にする。
+            // 同じキー域を再書き込みしてpinnedファイルをcompactionの入力にする。
             for i in 1..4 do
                 current <- writeWithSeq current (uint64 (100 + i)) i
 
@@ -207,7 +207,7 @@ let ``background compaction: 途中で捨てた走査の Version pin も解放�
             RowStore.close store |> ignore)
 
 [<Fact>]
-let ``background compaction: AcquireCall は installGate を待たない`` () =
+let ``background compaction: AcquireCallはinstallGateを待たない`` () =
     withDir "bg-acquire-no-gate" (fun dir ->
         let store = openBackground dir 1 None
 
@@ -260,7 +260,7 @@ let ``background compaction: 診断情報と再試行要求を公開する`` () 
             RowStore.close store |> ignore)
 
 [<Fact>]
-let ``RowStore.scanAtRawMasked: 正常終了で ScanScope の登録が外れる`` () =
+let ``RowStore.scanAtRawMasked: 正常終了でScanScopeの登録が外れる`` () =
     withDir "bg-scan-scope" (fun dir ->
         let store = openBackground dir 1 None
 
@@ -284,9 +284,9 @@ let ``RowStore.scanAtRawMasked: 正常終了で ScanScope の登録が外れる`
             RowStore.close store |> ignore)
 
 [<Fact>]
-let ``background compaction: MANIFEST の結果が不明でも再読で未反映を判定して出力を消す`` () =
+let ``background compaction: MANIFESTの結果が不明でも再読で未反映を判定して出力を消す`` () =
     withDir "bg-manifest-unknown" (fun dir ->
-        // install は常に Unknown を返し、MANIFEST には何も書かない。
+        // installは常にUnknownを返し、MANIFESTには何も書かない。
         let hook (_: VersionEdit) =
             Some(ManifestApplyResult.Unknown(DbError.create ErrorKind.IoError "injected"))
 
@@ -316,7 +316,7 @@ let ``background compaction: MANIFEST の結果が不明でも再読で未反映
                     (Version.allFiles host.Current.Version |> List.map _.FileNumber)
             )
 
-            // MANIFEST を読み直して未反映と判定したので、compaction 出力は残らない。
+            // MANIFESTを読み直して未反映と判定したので、compaction出力は残らない。
             let referenced =
                 Version.allFiles host.Current.Version |> List.map _.FileNumber |> Set.ofList
 
@@ -329,8 +329,8 @@ let ``background compaction: MANIFEST の結果が不明でも再読で未反映
         finally
             RowStore.close current |> ignore
 
-        // 再オープンでき、行も読める。出力は消えているので .orphans にも残らない。
-        // ここは同期モードで開き、背景 compaction の削除と読み取りを競合させない。
+        // 再オープンでき、行も読める。出力は消えているので .orphansにも残らない。
+        // ここは同期モードで開き、背景compactionの削除と読み取りを競合させない。
         let reopened = ok (RowStore.openStore dir)
         let refreshed = refresh reopened
 
@@ -349,10 +349,10 @@ let ``background compaction: MANIFEST の結果が不明でも再読で未反映
         ok (RowStore.close reopened) |> ignore)
 
 [<Fact>]
-let ``background compaction: 再読で CURRENT が切り替わったら ManifestNumber も追随する`` () =
+let ``background compaction: 再読でCURRENTが切り替わったらManifestNumberも追随する`` () =
     withDir "bg-manifest-unknown-rollback" (fun dir ->
-        // Unknown を返す前に MANIFEST の末尾を書きかけにする。
-        // 再読は末尾を切り捨てて新しい MANIFEST へスナップショットし、CURRENT を切り替える。
+        // Unknownを返す前にMANIFESTの末尾を書きかけにする。
+        // 再読は末尾を切り捨てて新しいMANIFESTへスナップショットし、CURRENTを切り替える。
         let mutable torn = false
 
         let hook (_: VersionEdit) =
@@ -388,7 +388,7 @@ let ``background compaction: 再読で CURRENT が切り替わったら Manifest
                 | Ok(_, manifestNumber) -> manifestNumber
                 | Error e -> failwithf "MANIFEST を開けません: %s" (DbError.toDisplayString e)
 
-            // 古い番号のままだと、以後の flush が CURRENT の指さない MANIFEST へ追記する。
+            // 古い番号のままだと、以後のflushがCURRENTの指さないMANIFESTへ追記する。
             Assert.Equal<ManifestNumber>(expected, host.Current.ManifestNumber)
 
             let refreshed = refresh current
@@ -399,9 +399,9 @@ let ``background compaction: 再読で CURRENT が切り替わったら Manifest
             RowStore.close current |> ignore)
 
 [<Fact>]
-let ``background compaction: MANIFEST 反映済みの Unknown でも ReadInfo を失わない`` () =
+let ``background compaction: MANIFEST反映済みのUnknownでもReadInfoを失わない`` () =
     withDir "bg-manifest-unknown-applied" (fun dir ->
-        // MANIFEST には実際に反映するが、結果は Unknown を返す。
+        // MANIFESTには実際に反映するが、結果はUnknownを返す。
         let hook (edit: VersionEdit) =
             match Manifest.openOrCreate dir with
             | Ok(version, manifestNumber) -> Manifest.logAndApplyWithOutcome dir manifestNumber version edit |> ignore
@@ -442,7 +442,7 @@ let ``background compaction: MANIFEST 反映済みの Unknown でも ReadInfo �
             RowStore.close current |> ignore)
 
 [<Fact>]
-let ``background compaction: 古い store からの point lookup も削除済みファイルを踏まない`` () =
+let ``background compaction: 古いstoreからのpoint lookupも削除済みファイルを踏まない`` () =
     withDir "bg-stale-store-lookup" (fun dir ->
         let store =
             openBackgroundWith
@@ -462,8 +462,8 @@ let ``background compaction: 古い store からの point lookup も削除済み
             let host = expectSome "store.Host" store.Host
             waitIdle host
 
-            // current は最後の commit 時点の store で、compaction 後の Version を知らない。
-            // 古い Version を pin すると削除済みの入力 SSTable を開いてしまう。
+            // currentは最後のcommit時点のstoreで、compaction後のVersionを知らない。
+            // 古いVersionをpinすると削除済みの入力SSTableを開いてしまう。
             for i in 1..4 do
                 Assert.True(
                     (ok (RowStore.getAtMasked "t" (intKey i) [| true |] None current)).IsSome,
@@ -473,7 +473,7 @@ let ``background compaction: 古い store からの point lookup も削除済み
             RowStore.close current |> ignore)
 
 [<Fact>]
-let ``background compaction: 走査は read lease より長く Version を pin する`` () =
+let ``background compaction: 走査はread leaseより長くVersionをpinする`` () =
     withDir "bg-scan-pin" (fun dir ->
         let store = openBackground dir 1 None
 
@@ -486,18 +486,18 @@ let ``background compaction: 走査は read lease より長く Version を pin �
             let host = expectSome "store.Host" store.Host
             waitIdle host
 
-            // 現在の Version を取得し、走査だけが pin を持つ状態にする。
+            // 現在のVersionを取得し、走査だけがpinを持つ状態にする。
             let snapStore, lease = RowStore.acquireSnapshot current
             let scan = ok (RowStore.scan "t" [||] 0 snapStore)
             lease.Dispose()
 
-            // 同じキーを新しい SeqNo で書き、compaction の入力を retired にする。
+            // 同じキーを新しいSeqNoで書き、compactionの入力をretiredにする。
             for i in 1..4 do
                 current <- writeWithSeq current (uint64 (100 + i)) i
 
             waitIdle host
 
-            // 走査が Version を pin しているので、retired になってもファイルは残り、
+            // 走査がVersionをpinしているので、retiredになってもファイルは残り、
             // 最後まで読める。
             let rows = ok (SstScan.toArray scan)
             Assert.Equal(4, rows.Length)
@@ -505,7 +505,7 @@ let ``background compaction: 走査は read lease より長く Version を pin �
             RowStore.close store |> ignore)
 
 [<Fact>]
-let ``background compaction: install 後に再オープンしても行が残る`` () =
+let ``background compaction: install後に再オープンしても行が残る`` () =
     withDir "bg-reopen" (fun dir ->
         let store = openBackground dir 1 None
 
@@ -529,7 +529,7 @@ let ``background compaction: install 後に再オープンしても行が残る`
             RowStore.close store |> ignore)
 
 [<Fact>]
-let ``background compaction: close は進行中の compaction を停止して再オープンできる`` () =
+let ``background compaction: closeは進行中のcompactionを停止して再オープンできる`` () =
     withDir "bg-close" (fun dir ->
         let started = new ManualResetEventSlim false
         let release = new ManualResetEventSlim false
@@ -553,8 +553,8 @@ let ``background compaction: close は進行中の compaction を停止して再
             release.Set()
             Assert.True(closing.Wait 10000, "close が完了しません")
 
-            // 停止した compaction が入力のハンドルを残していない
-            // （Linux は開いたままでも再オープンできるため、この検査が無いと Windows だけで露見する）。
+            // 停止したcompactionが入力のハンドルを残していない
+            // （Linuxは開いたままでも再オープンできるため、この検査が無いとWindowsだけで露見する）。
             for path in Directory.GetFiles(dir, "*.sst") do
                 use _ = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
                 ()
@@ -567,14 +567,14 @@ let ``background compaction: close は進行中の compaction を停止して再
             RowStore.close store |> ignore)
 
 [<Fact>]
-let ``background compaction: Pending が残った状態でも close が完了する`` () =
+let ``background compaction: Pendingが残った状態でもcloseが完了する`` () =
     withDir "bg-close-pending" (fun dir ->
         let store = openBackground dir 1 None
         let host = expectSome "store.Host" store.Host
         waitIdle host
 
-        // worker が signal を消費した直後に Pending だけが残った状態を再現する。
-        // close が Pending を見て起床を省略すると、worker join が永久に待つ。
+        // workerがsignalを消費した直後にPendingだけが残った状態を再現する。
+        // closeがPendingを見て起床を省略すると、worker joinが永久に待つ。
         host.MarkPendingWithoutSignal()
 
         let closing =
@@ -583,7 +583,7 @@ let ``background compaction: Pending が残った状態でも close が完了す
         Assert.True(closing.Wait 10000, "Pending が残っていると close が完了しません"))
 
 [<Fact>]
-let ``background compaction: 開始後に古い snapshot が現れたら境界を下げてやり直す`` () =
+let ``background compaction: 開始後に古いsnapshotが現れたら境界を下げてやり直す`` () =
     withDir "bg-gc-boundary" (fun dir ->
         let started = new ManualResetEventSlim false
         let release = new ManualResetEventSlim false
@@ -608,7 +608,7 @@ let ``background compaction: 開始後に古い snapshot が現れたら境界�
         try
             let host = expectSome "store.Host" store.Host
 
-            // GC 境界 6 で書き込む（ActiveSnapshot = 6）。
+            // GC境界6で書き込む（ActiveSnapshot = 6）。
             for i in 1..4 do
                 current <-
                     ok (
@@ -632,13 +632,13 @@ let ``background compaction: 開始後に古い snapshot が現れたら境界�
 
             Assert.True(started.Wait 5000, diag ())
 
-            // compaction の開始後に、より古い snapshot（2）の transaction が現れる。
+            // compactionの開始後に、より古いsnapshot（2）のtransactionが現れる。
             let registration =
                 store.Runtime.Register(dir, 2UL, ActiveRegistrationKind.Transaction)
 
             release.Set()
             waitIdle host
-            // 開始時の境界 6 で作った出力は破棄され、境界 2 でやり直して install される。
+            // 開始時の境界6で作った出力は破棄され、境界2でやり直してinstallされる。
             Assert.Equal(2UL, host.Current.ActiveSnapshot)
             Assert.True((Version.filesAt 0 host.Current.Version).Length < 4)
 
@@ -653,7 +653,7 @@ let ``background compaction: 開始後に古い snapshot が現れたら境界�
             RowStore.close store |> ignore)
 
 [<Fact>]
-let ``background compaction: Close しなくても install 済みの行は再オープンで残る`` () =
+let ``background compaction: Closeしなくてもinstall済みの行は再オープンで残る`` () =
     withDir "bg-crash" (fun dir ->
         let store =
             openBackgroundWith
@@ -672,7 +672,7 @@ let ``background compaction: Close しなくても install 済みの行は再オ
                 current <- writeOne current i
 
             waitIdle host
-            // Close せずに開き直す（クラッシュ相当）。
+            // Closeせずに開き直す（クラッシュ相当）。
             let reopened = ok (RowStore.openStoreTakingOver dir)
 
             for i in 1..10 do
@@ -683,7 +683,7 @@ let ``background compaction: Close しなくても install 済みの行は再オ
             RowStore.close store |> ignore)
 
 [<Fact>]
-let ``background compaction: flush と install が競合してもファイル番号が重複しない`` () =
+let ``background compaction: flushとinstallが競合してもファイル番号が重複しない`` () =
     withDir "bg-filenumber" (fun dir ->
         let store =
             openBackgroundWith
@@ -717,9 +717,9 @@ let ``background compaction: flush と install が競合してもファイル番
             RowStore.close store |> ignore)
 
 [<Fact>]
-let ``background compaction: DB を開いた時点で未 compaction の L0 を解消する`` () =
+let ``background compaction: DBを開いた時点で未compactionのL0を解消する`` () =
     withDir "bg-open-trigger" (fun dir ->
-        // L0 の閾値を上げた同期モードで、L0 に 4 本残したまま閉じる。
+        // L0の閾値を上げた同期モードで、L0に4本残したまま閉じる。
         let quiet =
             { CompactionOptions.Defaults with
                 L0CompactionTrigger = System.Int32.MaxValue
@@ -746,7 +746,7 @@ let ``background compaction: DB を開いた時点で未 compaction の L0 を�
         with _ ->
             RowStore.close current |> ignore
 
-        // 既定の設定で background モードで開き直すと、オープン時のシグナルで L0 が畳まれる。
+        // 既定の設定でbackgroundモードで開き直すと、オープン時のシグナルでL0が畳まれる。
         let reopened =
             { RowStoreOptions.Background with
                 MemLimitBytes = Some 1
@@ -763,7 +763,7 @@ let ``background compaction: DB を開いた時点で未 compaction の L0 を�
             RowStore.close reopened |> ignore)
 
 [<Fact>]
-let ``background compaction: 書き込み・読み取り・snapshot pin を並行に回しても壊れない`` () =
+let ``background compaction: 書き込み・読み取り・snapshot pinを並行に回しても壊れない`` () =
     withDir "bg-stress" (fun dir ->
         let store = openBackground dir 1 None
         let writes = 120
@@ -773,8 +773,8 @@ let ``background compaction: 書き込み・読み取り・snapshot pin を並�
             let host = expectSome "store.Host" store.Host
             use stop = new CancellationTokenSource()
 
-            // pin した時点の Version だけを読む。
-            // 読み取り中に compaction がファイルを消さないことは refcount が担保する。
+            // pinした時点のVersionだけを読む。
+            // 読み取り中にcompactionがファイルを消さないことはrefcountが担保する。
             let readLoop (seed: int) =
                 let rnd = System.Random seed
 
@@ -791,7 +791,7 @@ let ``background compaction: 書き込み・読み取り・snapshot pin を並�
                             let key = rnd.Next(1, writes + 1)
 
                             match RowStore.getAtMasked "t" (intKey key) [| true |] None view |> ok with
-                            // まだ書かれていないキーは None でよい（書き込みと競合する）
+                            // まだ書かれていないキーはNoneでよい（書き込みと競合する）
                             | Some row -> Assert.Equal<SqlValue>(SqlValue.Int(int64 key), row.[0])
                             | None -> ()
 
@@ -804,7 +804,7 @@ let ``background compaction: 書き込み・読み取り・snapshot pin を並�
 
                 loop ()
 
-            // lease を長めに握り、retire / sweep を揺らす。
+            // leaseを長めに握り、retire / sweepを揺らす。
             let pinLoop (seed: int) =
                 let rnd = System.Random seed
 
@@ -862,7 +862,7 @@ let ``background compaction: 書き込み・読み取り・snapshot pin を並�
             RowStore.close current |> ignore)
 
 [<Fact>]
-let ``background compaction: ランダムな操作列でも Version と refcount の不変条件を保つ`` () =
+let ``background compaction: ランダムな操作列でもVersionとrefcountの不変条件を保つ`` () =
     withDir "bg-model" (fun dir ->
         let store = openBackground dir 1 None
         let operations = 200
@@ -897,7 +897,7 @@ let ``background compaction: ランダムな操作列でも Version と refcount
                 | Some e -> Assert.Fail(sprintf "compaction が失敗: %s" (DbError.toDisplayString e))
                 | None -> ()
 
-            // 現在の Version を pin してから検査する（検査中に retire されない）。
+            // 現在のVersionをpinしてから検査する（検査中にretireされない）。
             let pinnedCheck () =
                 let state, lease = host.AcquireCall()
                 use _ = lease
@@ -938,7 +938,7 @@ let ``background compaction: ランダムな操作列でも Version と refcount
                         written <- written + 1
                         current <- writeOne current written
                     | n when n < 80 ->
-                        // 保持中の lease があれば、その古い state から読む（None もあり得る）。
+                        // 保持中のleaseがあれば、その古いstateから読む（Noneもあり得る）。
                         if leases.Count > 0 then
                             let _, _, view = leases.[rnd.Next(leases.Count)]
                             readAt false view
@@ -952,7 +952,7 @@ let ``background compaction: ランダムな操作列でも Version と refcount
                                     Engine = store.Engine.WithHostState state
                                 }
                     | n when n < 92 ->
-                        // lease を数操作ぶん保持して retire / sweep を揺らす。
+                        // leaseを数操作ぶん保持してretire / sweepを揺らす。
                         let state, lease = host.AcquireCall()
 
                         leases.Add(
@@ -975,7 +975,7 @@ let ``background compaction: ランダムな操作列でも Version と refcount
             waitIdle host
             pinnedCheck ()
 
-            // 最終状態からは全キーが読める（欠落・torn write が無い）。
+            // 最終状態からは全キーが読める（欠落・torn writeが無い）。
             let refreshed = refresh current
 
             for i in 1..written do

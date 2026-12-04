@@ -1,15 +1,15 @@
 // ===========================================================================
-// JoinPlanning — 結合順の材料・bushy 木・結合ノードの組み立て。
+// JoinPlanning — 結合順の材料・bushy木・結合ノードの組み立て。
 // ===========================================================================
 
 namespace RykDb.Core
 
-/// FROM / JOIN の束縛。実テーブルと派生テーブル（FROM のサブクエリ）を区別する。
+/// FROM / JOINの束縛。実テーブルと派生テーブル（FROMのサブクエリ）を区別する。
 type internal SourceBinding =
     | Base of TableBinding
     | DerivedSource of TableRef * PlannedQuery
 
-/// bushy 木の畳み込みに使う入力（束縛・走査・述語）。
+/// bushy木の畳み込みに使う入力（束縛・走査・述語）。
 type internal BushyEnv =
     {
         Bindings: SourceBinding list
@@ -19,7 +19,7 @@ type internal BushyEnv =
         JoinPredicates: (Set<string> * Expr) array
     }
 
-/// bushy 木の畳み込み結果（部分木・出力スキーマ・名前集合・取り込み済み述語）。
+/// bushy木の畳み込み結果（部分木・出力スキーマ・名前集合・取り込み済み述語）。
 type internal BushyNode =
     {
         Tree: Logical
@@ -30,7 +30,7 @@ type internal BushyNode =
     }
 
 module internal JoinPlanning =
-    /// 木が主キー順の単一走査かを調べる（Filter は透過的にたどる）。
+    /// 木が主キー順の単一走査かを調べる（Filterは透過的にたどる）。
     [<TailCall>]
     let rec private scanOfPrimaryKeyOrder (tree: Logical) =
         match tree with
@@ -45,9 +45,9 @@ module internal JoinPlanning =
     /// 索引経由の走査は索引順なので対象外（`WHERE` の索引選択で順序が変わる）。
     let private scansInPrimaryKeyOrder = scanOfPrimaryKeyOrder
 
-    /// ORDER BY を省略できるか。
+    /// ORDER BYを省略できるか。
     /// <remarks>
-    /// 単一テーブルを主キー順に走査し、集約・DISTINCT・JOIN がない場合に判定する。
+    /// 単一テーブルを主キー順に走査し、集約・DISTINCT・JOINがない場合に判定する。
     /// `ORDER BY` の先頭が主キー全列を定義順・昇順で含むなら、走査結果はすでに必要な順序である。
     /// 主キーは一意なので、その後ろにある `ORDER BY` 項目は順序を変えない。
     /// 複合主キーの一部だけでは全行の順序が決まらず、索引走査も主キー順を保証しないため対象外。
@@ -105,7 +105,7 @@ module internal JoinPlanning =
         | Base b -> Analyzer.schemaOf b
         | DerivedSource(_, plan) -> plan.Output
 
-    /// 実テーブル束縛のスキーマ（派生テーブルは None）。
+    /// 実テーブル束縛のスキーマ（派生テーブルはNone）。
     let bindingTableSchema =
         function
         | Base b -> Some b.Schema
@@ -124,7 +124,7 @@ module internal JoinPlanning =
             | _ -> Map.empty
         | _ -> Map.empty
 
-    /// 索引名に対応する PrefixNDV を取り出す（統計が無ければ空）。
+    /// 索引名に対応するPrefixNDVを取り出す（統計が無ければ空）。
     let private indexStatsOf (stats: TableStats option) (name: string) =
         stats
         |> Option.bind (fun s -> s.Indexes |> List.tryFind (fun (i: IndexStats) -> Catalog.eqName i.Name name))
@@ -191,7 +191,7 @@ module internal JoinPlanning =
                 Lookupable = false
             }
 
-    /// LIMIT / OFFSET の定数式を評価する（0 以上の int）。
+    /// LIMIT / OFFSETの定数式を評価する（0以上のint）。
     let evalCount (what: string) =
         function
         | Expr.Literal(Literal.Int i) when i >= 0L && i <= int64 System.Int32.MaxValue -> ret (int i)
@@ -220,7 +220,7 @@ module internal JoinPlanning =
         && not (Set.isEmpty (Set.intersect refs leftNames))
         && not (Set.isEmpty (Set.intersect refs rightNames))
 
-    /// 左右の部分木を結合し、両方を参照する述語を ON に取り込む。
+    /// 左右の部分木を結合し、両方を参照する述語をONに取り込む。
     let private joinBushy (env: BushyEnv) (left: BushyNode) (right: BushyNode) (rightName: string) =
         let both = Set.union left.Names right.Names
 
@@ -257,7 +257,7 @@ module internal JoinPlanning =
             UsedWhere = usedWhere
         }
 
-    /// bushy 木を後行順に畳む（CPS）。
+    /// bushy木を後行順に畳む（CPS）。
     /// 自己再帰は継続の末尾呼び出しだけなので、木の深さにスタックは依存しない。
     /// 右部分木への再帰は継続ラムダの中で、監査上は非末尾として扱われる。
     [<TailCall>]
@@ -298,7 +298,7 @@ module internal JoinPlanning =
     let concatSchemas = List.map bindingSchema >> Schema.concatAll
 
     /// 述語が参照するテーブル名（小文字）の集合。
-    /// 裸の列名が混ざる・修飾が混在する・相関サブクエリがある場合は判定できないので None。
+    /// 裸の列名が混ざる・修飾が混在する・相関サブクエリがある場合は判定できないのでNone。
     let referencedTables (p: Expr) =
         let hasBareName =
             Expr.fold
@@ -323,13 +323,13 @@ module internal JoinPlanning =
             |> Set.ofList
             |> Some
 
-    /// 述語のリストを node の上に張る（空ならそのまま）。
+    /// 述語のリストをnodeの上に張る（空ならそのまま）。
     let withPredicates (preds: Expr list) (node: Logical) =
         match Predicate.joinConjuncts preds with
         | None -> ret node
         | Some p -> ret (Logical.Filter(p, node))
 
-    /// FROM / JOIN の 1テーブルを束縛する（派生テーブルは計画済みの計画を使う）。
+    /// FROM / JOINの1テーブルを束縛する（派生テーブルは計画済みの計画を使う）。
     /// 派生の引き当ては参照名（別名があれば別名）で行う
     /// （実表名で引くと、別名付きの実表が他の派生の別名と衝突する）。
     let private bindSource (ctx: ExecContext) (derived: Map<string, PlannedQuery>) (r: TableRef) =
@@ -337,7 +337,7 @@ module internal JoinPlanning =
         | Some plan -> ret (DerivedSource(r, plan))
         | None -> Analyzer.bindTable ctx r |> Result.map Base
 
-    /// FROM と JOIN の全テーブルを左から順に束縛する。
+    /// FROMとJOINの全テーブルを左から順に束縛する。
     let bindTables (ctx: ExecContext) (derived: Map<string, PlannedQuery>) (stmt: SelectStatement) =
         result {
             let! baseBindings =
@@ -375,7 +375,7 @@ module internal JoinPlanning =
             | Some s when Set.count s = 1 && Catalog.eqName (Set.minElement s) name -> Some p
             | _ -> None)
 
-    /// SELECT 項の `*` / `t.*` を検査する。
+    /// SELECT項の `*` / `t.*` を検査する。
     let validateStars (stmt: SelectStatement) (schema: Schema) =
         stmt.Items
         |> List.tryPick (fun item ->
@@ -403,7 +403,7 @@ module internal JoinPlanning =
                 return! withPredicates remaining (Logical.Scan(bindingName b, method))
             }
 
-    /// 右側の束縛を 1つ結合する。ON を修飾し、昇格済み述語を連結する。
+    /// 右側の束縛を1つ結合する。ONを修飾し、昇格済み述語を連結する。
     let buildJoin
         (bindings: SourceBinding list)
         (scans: Logical array)
@@ -450,7 +450,7 @@ module internal JoinPlanning =
                 | _ -> None
             | _ -> None)
 
-    /// 次に結合するテーブルに取り込める WHERE 述語を集める。
+    /// 次に結合するテーブルに取り込めるWHERE述語を集める。
     let promoteAt (joinPredicates: (Set<string> * Expr) array) (joined: Set<string>) (used: Set<int>) (next: string) =
         let take, used' =
             joinPredicates

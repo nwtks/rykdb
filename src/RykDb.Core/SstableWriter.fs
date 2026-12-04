@@ -1,5 +1,5 @@
 // ===========================================================================
-// SSTable の書き出し — ブロック・Bloom filter・索引・Footer の生成。
+// SSTableの書き出し — ブロック・Bloom filter・索引・Footerの生成。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -13,15 +13,15 @@ type internal SstWriteInfo =
     {
         /// 書き込んだバイト数
         Size: int64
-        /// 先頭エントリのキー（0 件なら空配列）
+        /// 先頭エントリのキー（0件なら空配列）
         FirstKey: byte array
-        /// 末尾エントリのキー（0 件なら空配列）
+        /// 末尾エントリのキー（0件なら空配列）
         LastKey: byte array
         EntryCount: int64
         MaxSeqNo: SeqNo
         /// 索引（ブロック位置）。
         Index: SstIndexEntry array
-        /// 書き出した Bloom filter（0 件なら None）。
+        /// 書き出したBloom filter（0件ならNone）。
         Bloom: BloomFilter option
     }
 
@@ -54,7 +54,7 @@ module internal SstableWriter =
         + tailLength
         + valueLength
 
-    /// 1エントリをバッファの pos から書き込み、次の位置を返す。
+    /// 1エントリをバッファのposから書き込み、次の位置を返す。
     let private writeEntry (out: byte array) (pos: int) (prevKey: byte array) (e: SstEntry) =
         let shared = sharedPrefix prevKey e.Key
         let tailLength = e.Key.Length - shared
@@ -65,7 +65,7 @@ module internal SstableWriter =
         Array.blit e.Key shared out pos tailLength
         SstEntry.writeValueTo out (pos + tailLength) e
 
-    /// ブロック本体のバイト長を数える（int64 で蓄積してから上限を検査）。
+    /// ブロック本体のバイト長を数える（int64で蓄積してから上限を検査）。
     [<TailCall>]
     let rec private blockLength (prev: byte array) (i: int) (total: int64) (entries: SstEntry array) =
         if i >= entries.Length then
@@ -156,7 +156,7 @@ module internal SstableWriter =
         | Some first, Some last -> Writer.build [ Writer.lengthPrefixed first; Writer.lengthPrefixed last ]
         | _ -> [||]
 
-    /// Bloom filter とその符号化結果を返す（0 件なら None と空配列）。
+    /// Bloom filterとその符号化結果を返す（0件ならNoneと空配列）。
     let private bloomBytesOf (bloom: BloomFilter.BloomBuilder) (count: int64) =
         if count = 0L then
             None, [||]
@@ -308,14 +308,14 @@ module internal SstableWriter =
         else
             finishWrite stream bloom firstKey lastKey maxSeqNo count offset indexEntries entries
 
-    /// エントリ列を SSTable v6 として stream に書き出し、書き込んだ結果を返す。
+    /// エントリ列をSSTable v6としてstreamに書き出し、書き込んだ結果を返す。
     /// <remarks>
-    /// 入力は `seq` で 1回だけ列挙する（memtable の flush が全件を配列にしないため）。
+    /// 入力は `seq` で1回だけ列挙する（memtableのflushが全件を配列にしないため）。
     /// キー順であることの検証は書き込みと同時に行う（失敗時は呼び出し側が部分ファイルを消す）。
-    /// ブロックと Bloom filter は書き出しと同時に構築するので、ファイル全体分のメモリを持たない。
-    /// `expectedEntries` は Bloom filter のビット数を決める見積り。
-    /// 実件数がこれを超えても false negative は出ない（誤検出率が上がるだけ）。
-    /// I/O 例外は呼び出し側の `protect` が処理する。
+    /// ブロックとBloom filterは書き出しと同時に構築するので、ファイル全体分のメモリを持たない。
+    /// `expectedEntries` はBloom filterのビット数を決める見積り。
+    /// 実件数がこれを超えてもfalse negativeは出ない（誤検出率が上がるだけ）。
+    /// I/O例外は呼び出し側の `protect` が処理する。
     /// </remarks>
     let writeTo
         (stream: System.IO.Stream)

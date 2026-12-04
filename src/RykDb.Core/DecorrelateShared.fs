@@ -45,6 +45,7 @@ module internal DecorrelateShared =
     let exprResolvable (schema: Schema) (e: Expr) =
         Expr.fold (fun ok x -> ok && exprResolvableLeaf schema x) true e
 
+    /// 論理木の式が外側参照を持たないかを末尾再帰で検査する。
     [<TailCall>]
     let rec private treeResolvableLoop schema =
         function

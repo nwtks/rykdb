@@ -2,19 +2,19 @@
 // ForeignKey — 外部キー（REFERENCES）の定義の解決と参照整合性検査。
 //
 //  ・参照先は親テーブルの主キーだけ（列の型も一致させる）。
-//  ・子の外部キー列に NULL を含む行は参照しない（MATCH SIMPLE。SQL の既定）。
+//  ・子の外部キー列にNULLを含む行は参照しない（MATCH SIMPLE。SQLの既定）。
 //  ・参照アクションは未対応。RESTRICT（即時検査）だけを行う。
-//      - 子の INSERT / UPDATE は親行の存在を要求する。
-//        検査は「行を書いた後」の transaction 状態で行う（この行自身を親にできる）。
-//      - 親の DELETE は参照している子行があると ConstraintViolation（削除前に行を検査）。
-//    親の主キーは UPDATE できない（`Dml.updateRow` が拒否する）ので、親の UPDATE 検査は要らない。
+//      - 子のINSERT / UPDATEは親行の存在を要求する。
+//        検査は「行を書いた後」のtransaction状態で行う（この行自身を親にできる）。
+//      - 親のDELETEは参照している子行があるとConstraintViolation（削除前に行を検査）。
+//    親の主キーはUPDATEできない（`Dml.updateRow` が拒否する）ので、親のUPDATE検査は要らない。
 // ===========================================================================
 
 namespace RykDb.Core
 
 /// 子行の外部キー検査の準備結果。
-/// 文単位で 1回だけ準備し、行ごとに使い回す
-/// （親スキーマ・列位置・mask を行ごとに作り直さない）。
+/// 文単位で1回だけ準備し、行ごとに使い回す
+/// （親スキーマ・列位置・maskを行ごとに作り直さない）。
 type internal ChildCheck =
     {
         /// 外部キー定義（列名・親テーブル）。
@@ -23,13 +23,13 @@ type internal ChildCheck =
         ChildPositions: int list
         /// 親テーブルの実行用スキーマ。
         Parent: TableSchema
-        /// 存在確認だけに使う mask（全列 false）。
+        /// 存在確認だけに使うmask（全列false）。
         ProbeMask: bool array
     }
 
 /// 親行の削除を止める子側の参照検査。
-/// 文単位で 1回だけ準備し、削除行ごとに使い回す
-/// （子スキーマ・列位置・mask を行ごとに作り直さない）。
+/// 文単位で1回だけ準備し、削除行ごとに使い回す
+/// （子スキーマ・列位置・maskを行ごとに作り直さない）。
 type internal ParentDeleteCheck =
     {
         /// 子テーブル（索引を載せた実行用スキーマ）。
@@ -42,9 +42,9 @@ type internal ParentDeleteCheck =
         Index: IndexSchema option
         /// 外部キーの列が子の主キーと同順か。
         PrimaryKeyMatches: bool
-        /// 存在確認だけに使う mask（全列 false）。
+        /// 存在確認だけに使うmask（全列false）。
         ProbeMask: bool array
-        /// 子の全走査で使う mask（外部キー列 + 主キー）。
+        /// 子の全走査で使うmask（外部キー列 + 主キー）。
         ScanMask: bool array
         /// 子行から外部キーの値を取り出す位置。
         ChildPositions: int list
@@ -179,7 +179,7 @@ module internal ForeignKey =
         |> all
 
     /// 列位置のリストから行の値を取り出す。
-    /// 列マスクで復号されていない列があれば InternalError（呼び出し側の mask 漏れ）。
+    /// 列マスクで復号されていない列があればInternalError（呼び出し側のmask漏れ）。
     let private valuesAt (positions: int list) (row: SqlValue array) =
         let values = positions |> List.map (fun i -> row.[i]) |> List.toArray
 
@@ -193,7 +193,7 @@ module internal ForeignKey =
         else
             ret values
 
-    /// 参照先テーブルの schema を引く。
+    /// 参照先テーブルのschemaを引く。
     let private parentSchemaOf (catalog: Catalog) (table: string) =
         match Catalog.findTable table catalog with
         | Some defn -> Catalog.toSchema defn
@@ -224,8 +224,8 @@ module internal ForeignKey =
                 })
             |> all
 
-    /// 準備済みの検査で 1行を検査する。
-    /// 外部キー列に NULL を含む行は参照しない（MATCH SIMPLE）。
+    /// 準備済みの検査で1行を検査する。
+    /// 外部キー列にNULLを含む行は参照しない（MATCH SIMPLE）。
     let checkChildRow
         (store: RowStore)
         (visible: uint64 option)
@@ -266,7 +266,7 @@ module internal ForeignKey =
         |> Result.map ignore
 
     /// 親を参照している子の検査を準備する。
-    /// 削除行ごとにカタログを引き直さないよう、文の実行前に 1回だけ呼ぶ。
+    /// 削除行ごとにカタログを引き直さないよう、文の実行前に1回だけ呼ぶ。
     let prepareParentDeleteChecks (catalog: Catalog) (schema: TableSchema) =
         Catalog.referencingForeignKeys schema.Name catalog
         |> List.map (fun (childDefn, fk) ->
@@ -311,8 +311,8 @@ module internal ForeignKey =
             })
         |> all
 
-    /// Op の行を先頭から調べ、`matches` が真になった時点で打ち切る。
-    /// Op は one-shot なので途中で捨てた走査は Scope の DisposeAll で閉じる。
+    /// Opの行を先頭から調べ、`matches` が真になった時点で打ち切る。
+    /// Opはone-shotなので途中で捨てた走査はScopeのDisposeAllで閉じる。
     [<TailCall>]
     let rec private anyRow (matches: SqlValue array -> DbResult<bool>) (current: Op) =
         match Op.next current with
@@ -324,7 +324,7 @@ module internal ForeignKey =
             | DbOk true -> Ok true
             | DbOk false -> anyRow matches next
 
-    /// 2つの値が SQL の等値か。
+    /// 2つの値がSQLの等値か。
     let private sameValue (a: SqlValue) (b: SqlValue) =
         match SqlValue.compareValuesV a b with
         | DbOk 0 -> true
@@ -392,7 +392,7 @@ module internal ForeignKey =
             (System.String.Join(", ", check.ParentColumns))
         |> DbError.constraintViolation
 
-    /// 親 1行を 1つの外部キー定義で検査する（RESTRICT）。
+    /// 親1行を1つの外部キー定義で検査する（RESTRICT）。
     /// 参照している子行があれば `ConstraintViolation`。
     let private checkParentDeleteOne
         (store: RowStore)
@@ -418,7 +418,7 @@ module internal ForeignKey =
         }
 
     /// 親行を削除してよいか（RESTRICT）。
-    /// `checks` は `prepareParentDeleteChecks` の結果（文単位で 1回だけ用意する）。
+    /// `checks` は `prepareParentDeleteChecks` の結果（文単位で1回だけ用意する）。
     let private checkParentDelete
         (store: RowStore)
         (visible: uint64 option)
@@ -433,13 +433,13 @@ module internal ForeignKey =
         |> all
         |> Result.map ignore
 
-    /// 親 DELETE を子索引の prefix lookup で検査する上限行数。
+    /// 親DELETEを子索引のprefix lookupで検査する上限行数。
     /// これを超えたら子の全走査1回へ切り替える
-    /// （索引が使えても lookup の本数が子の行数に近づくと負けるため）。
+    /// （索引が使えてもlookupの本数が子の行数に近づくと負けるため）。
     [<Literal>]
     let private MaxParentLookups = 16
 
-    /// 親キー（NULL を含む行は対象外）を集合にする。
+    /// 親キー（NULLを含む行は対象外）を集合にする。
     let private parentKeySet (check: ParentDeleteCheck) (rows: SqlValue array list) =
         rows
         |> List.map (valuesAt check.ParentPositions)
@@ -448,7 +448,7 @@ module internal ForeignKey =
         >>= (List.map KeyBuilder.ofValues >> all)
         |> Result.map Set.ofList
 
-    /// 親キーを集合にして子を 1回だけ走査し、参照している行があるか調べる。
+    /// 親キーを集合にして子を1回だけ走査し、参照している行があるか調べる。
     let private checkParentDeleteByScan
         (store: RowStore)
         (visible: uint64 option)
@@ -512,12 +512,12 @@ module internal ForeignKey =
         |> all
         |> Result.map ignore
 
-    /// 複数行の親 DELETE をまとめて検査する。
+    /// 複数行の親DELETEをまとめて検査する。
     /// <remarks>
     /// 子を索引（または主キー）で引ける場合、行数が `MaxParentLookups` 以下なら
-    /// 1行ずつ lookup（prefix + LIMIT 1）する方が子全体を読むより安い。
+    /// 1行ずつlookup（prefix + LIMIT 1）する方が子全体を読むより安い。
     /// 索引を持たない子や行数が多い場合は、削除対象の親キーを集合にして
-    /// 子を 1回だけ走査する。
+    /// 子を1回だけ走査する。
     /// </remarks>
     let checkParentDeletes
         (store: RowStore)

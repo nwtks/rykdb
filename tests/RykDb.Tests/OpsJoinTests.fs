@@ -10,7 +10,7 @@ open RykDb.TestHelpers
 open RykDb.TestHelpers.OpsJoinFixtures
 
 [<Fact>]
-let ``結合: 4つのアルゴリズムは INNER で同じ行を返す`` () =
+let ``結合: 4つのアルゴリズムはINNERで同じ行を返す`` () =
     let leftRows = diffRows 20261121 80
     let rightRows = diffRows 20261122 60
     let keys = [| 0; 1 |]
@@ -84,7 +84,7 @@ let ``結合: 4つのアルゴリズムは INNER で同じ行を返す`` () =
     assertSameRows "IndexNestedLoop" baseline indexed
 
 [<Fact>]
-let ``結合: 4つのアルゴリズムは LEFT で同じ行を返す`` () =
+let ``結合: 4つのアルゴリズムはLEFTで同じ行を返す`` () =
     let leftRows = diffRows 20261123 70
     let rightRows = diffRows 20261124 50
     let keys = [| 0; 1 |]
@@ -157,7 +157,7 @@ let ``結合: 4つのアルゴリズムは LEFT で同じ行を返す`` () =
     assertSameRows "IndexNestedLoop" baseline indexed
 
 [<Fact>]
-let ``結合: 4つのアルゴリズムは NaN と -0.0 を同じ扱いにする`` () =
+let ``結合: 4つのアルゴリズムはNaNと -0.0を同じ扱いにする`` () =
     let nan = System.Double.NaN
 
     let leftRows =

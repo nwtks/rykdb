@@ -3,7 +3,7 @@
 // ===========================================================================
 
 // ===========================================================================
-// Types.fs（3 値論理・値の比較）
+// Types.fs（3値論理・値の比較）
 // ===========================================================================
 
 module RykDb.LoadedRowTests
@@ -13,7 +13,7 @@ open RykDb.Core
 open RykDb.TestHelpers
 
 [<Fact>]
-let ``LoadedRow.create: Unloaded を含む行は InternalError`` () =
+let ``LoadedRow.create: Unloadedを含む行はInternalError`` () =
     let loaded = ok (LoadedRow.create [| SqlValue.Int 1L; SqlValue.Null |])
     Assert.Equal(2, loaded.Length)
     Assert.Equal<SqlValue>(SqlValue.Int 1L, loaded.[0])

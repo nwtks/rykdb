@@ -15,14 +15,14 @@ type internal MemoryBudget =
         Work: int64
         /// 1回のソートで受け皿に溜めてよい量。
         Sort: int64
-        /// 一時ファイルの置き場所（`None` は OS の一時ディレクトリ）。
+        /// 一時ファイルの置き場所（`None` はOSの一時ディレクトリ）。
         Directory: string option
-        /// このクエリの走査台帳。早期終了で開いた run を閉じて消すために使う。
+        /// このクエリの走査台帳。早期終了で開いたrunを閉じて消すために使う。
         Scope: ScanScope option
     }
 
 module internal MemoryBudget =
-    /// 既定（作業 256MiB / ソート受け皿 64MiB / OS の一時ディレクトリ）。
+    /// 既定（作業256MiB / ソート受け皿64MiB / OSの一時ディレクトリ）。
     let Default =
         {
             Work = 256L * 1024L * 1024L
@@ -44,12 +44,12 @@ module internal MemoryBudget =
     let exceeded (limit: int64, used: int64) = limit >= 0L && used > limit
 
 /// 何度でも先頭から読める行の並び。
-/// 上限内ならメモリ、超過したら run ファイルへ退避する。
+/// 上限内ならメモリ、超過したらrunファイルへ退避する。
 [<RequireQualifiedAccess>]
 type internal RowSpool =
     /// メモリに収まっている行。
     | Memory of SqlValue array array
-    /// run ファイルへ退避した行（パスの並びは入力順）。
+    /// runファイルへ退避した行（パスの並びは入力順）。
     /// `bytes` は書き出し時の管理メモリ概算。会計しない経路は -1（不明）。
     | Disk of paths: string list * count: int * bytes: int64
 
@@ -64,7 +64,7 @@ module internal Spill =
         | RowSpool.Memory rows -> rows.Length
         | RowSpool.Disk(_, count, _) -> count
 
-    /// 退避時の管理メモリ概算バイト数（メモリ spool は 0、不明な run は -1）。
+    /// 退避時の管理メモリ概算バイト数（メモリspoolは0、不明なrunは -1）。
     let spoolBytes =
         function
         | RowSpool.Memory _ -> 0L
@@ -76,13 +76,13 @@ module internal Spill =
         | RowSpool.Memory _ -> false
         | RowSpool.Disk _ -> true
 
-    /// 退避した run を消す（メモリなら何もしない）。
+    /// 退避したrunを消す（メモリなら何もしない）。
     let deleteSpool =
         function
         | RowSpool.Memory _ -> ()
         | RowSpool.Disk(paths, _, _) -> SpillRun.forget paths
 
-    /// 退避した spool を ScanScope に登録する。
+    /// 退避したspoolをScanScopeに登録する。
     /// 早期終了でファイルを消すための後始末を一緒に登録する。
     let registerSpool (scope: ScanScope option) (spool: RowSpool) =
         match scope, spool with
@@ -95,13 +95,13 @@ module internal Spill =
             s.Register(box spool, cleanup)
         | _ -> ()
 
-    /// 通常終了: spool の登録を外す（ファイルは呼び出し側が消す）。
+    /// 通常終了: spoolの登録を外す（ファイルは呼び出し側が消す）。
     let forgetSpool (scope: ScanScope option) (spool: RowSpool) =
         match scope with
         | Some s -> s.Forget(box spool)
         | None -> ()
 
-    /// 退避した run を順に開く。
+    /// 退避したrunを順に開く。
     [<TailCall>]
     let rec private reopenOpenNext (scope: ScanScope option) (deleteRun: bool) =
         function
@@ -111,7 +111,7 @@ module internal Spill =
             | Error e -> Op.compute (fun () -> OpStep.OpError e)
             | Ok st -> reopenStream scope deleteRun tail st
 
-    /// 退避した行を 1行ずつ遅延して返す。
+    /// 退避した行を1行ずつ遅延して返す。
     and private reopenStream (scope: ScanScope option) (deleteRun: bool) (rest: string list) (st: RunState) =
         match st.Head with
         | None ->
@@ -128,23 +128,23 @@ module internal Spill =
                     OpStep.OpRow(row, reopenOpenNext scope deleteRun rest)
                 | Ok(Some head) -> OpStep.OpRow(row, reopenStream scope deleteRun rest { st with Head = Some head }))
 
-    /// 退避した行を先頭から読む Op を作る（`deleteRun` なら尽きた run を消す）。
+    /// 退避した行を先頭から読むOpを作る（`deleteRun` なら尽きたrunを消す）。
     /// <remarks>
     /// `reopenOpenNext` / `reopenStream` は `Op.compute` の継続の中で呼ぶので、
-    /// 1行ごとに 1段だけ進み、スタックは積み上がらない。
+    /// 1行ごとに1段だけ進み、スタックは積み上がらない。
     /// </remarks>
     let private reopenWith (deleteRun: bool) (scope: ScanScope option) =
         function
         | RowSpool.Memory rows -> ret (Op.ofArray rows)
         | RowSpool.Disk(paths, _, _) -> ret (reopenOpenNext scope deleteRun paths)
 
-    /// 退避した行を先頭から読む Op を作る。
+    /// 退避した行を先頭から読むOpを作る。
     /// `scope` を渡すと、途中で捨てられても開いたファイルを閉じられる。
-    /// 尽きた run は閉じて消す（何度でも呼べる）。
+    /// 尽きたrunは閉じて消す（何度でも呼べる）。
     let reopen (scope: ScanScope option) (spool: RowSpool) = reopenWith true scope spool
 
-    /// `reopen` と同じだが、run を消さない。
-    /// 同じ行を何度も読み直すとき（JOIN の右側を左行ごとに走査するなど）に使い、
+    /// `reopen` と同じだが、runを消さない。
+    /// 同じ行を何度も読み直すとき（JOINの右側を左行ごとに走査するなど）に使い、
     /// 使い終わったら `deleteSpool` で消す。
     let reopenKeep (scope: ScanScope option) (spool: RowSpool) = reopenWith false scope spool
 
@@ -152,8 +152,8 @@ module internal Spill =
     let private spoolRowBytes (row: SqlValue array) =
         int64 (ValueCodec.managedRowBytes row) + 32L
 
-    /// run を上限まで読み込む本体。
-    /// 上限超過でも source を閉じ、run は消さない。
+    /// runを上限まで読み込む本体。
+    /// 上限超過でもsourceを閉じ、runは消さない。
     [<TailCall>]
     let rec private loadRunLimited (limit: int64) (acc: SqlValue array list) (used: int64) (st: RunState) =
         match st.Head with
@@ -176,7 +176,7 @@ module internal Spill =
                     ret (Some(row :: acc, used + size))
                 | Ok(Some head) -> loadRunLimited limit (row :: acc) (used + size) { st with Head = Some head }
 
-    /// 複数の run を上限まで読み込む本体（まだ開いていない run は触らない）。
+    /// 複数のrunを上限まで読み込む本体（まだ開いていないrunは触らない）。
     [<TailCall>]
     let rec private loadPathsLimited (limit: int64) (acc: SqlValue array list) (used: int64) =
         function
@@ -192,9 +192,9 @@ module internal Spill =
 
     /// スプールの全行を上限までメモリへ読み込む。
     /// 上限超過なら `None`。
-    /// 読み取り元は必ず閉じ、run は消さない（呼び出し側が再分割または通常終了の後始末で消す）。
-    /// `reopenKeep` を `Op.toArrayLimited` で途中打ち切りにすると開いたままの source が残り、
-    /// Windows では後続の `unlink` が共有違反で失敗するため、上限判定はこの同期経路で行う。
+    /// 読み取り元は必ず閉じ、runは消さない（呼び出し側が再分割または通常終了の後始末で消す）。
+    /// `reopenKeep` を `Op.toArrayLimited` で途中打ち切りにすると開いたままのsourceが残り、
+    /// Windowsでは後続の `unlink` が共有違反で失敗するため、上限判定はこの同期経路で行う。
     let loadSpoolLimited (limit: int64) =
         function
         | RowSpool.Memory rows ->
@@ -206,7 +206,7 @@ module internal Spill =
                 ret (Some rows)
         | RowSpool.Disk(paths, _, _) -> loadPathsLimited limit [] 0L paths
 
-    /// スプールの終端処理（残りの受け皿を書き出して RowSpool を作る）。
+    /// スプールの終端処理（残りの受け皿を書き出してRowSpoolを作る）。
     let private finishSpool
         (budget: MemoryBudget)
         (stamp: string)
@@ -232,8 +232,8 @@ module internal Spill =
             registerSpool budget.Scope spool
             spool)
 
-    /// `src` の全行を上限までメモリに溜め、超えたら run へ退避する。
-    /// 入力を 1回だけ消費する（JOIN の右側・同一キーのグループなどに使う）。
+    /// `src` の全行を上限までメモリに溜め、超えたらrunへ退避する。
+    /// 入力を1回だけ消費する（JOINの右側・同一キーのグループなどに使う）。
     [<TailCall>]
     let rec private spoolLoop
         (budget: MemoryBudget)
@@ -285,22 +285,22 @@ module internal Spill =
                     paths
                     nxt
 
-    /// Op をスプールへ書き出す（読み直しで何度でも列挙できる）。
+    /// Opをスプールへ書き出す（読み直しで何度でも列挙できる）。
     let spool (budget: MemoryBudget) (src: Op) =
         let stamp = System.Guid.NewGuid().ToString "N"
         spoolLoop budget stamp [] 0 0L 0 0L 0 [] src
 
     /// パーティションを分割し直す深さの上限。
-    /// ここに達したら上限を無視して畳む（メモリは best effort。失敗はさせない）。
+    /// ここに達したら上限を無視して畳む（メモリはbest effort。失敗はさせない）。
     [<Literal>]
     let private MaxGroupDepth = 8
 
-    /// 再分割で混ぜる salt（深さごとに変える）。
+    /// 再分割で混ぜるsalt（深さごとに変える）。
     let private saltAt (depth: int) =
         uint64 (depth + 1) * 0x9E3779B97F4A7C15UL
 
-    /// 1本の run を辞書に畳むループ本体。
-    /// 1行をキーごとの状態へ畳み込む（上限超過は None）。
+    /// 1本のrunを辞書に畳むループ本体。
+    /// 1行をキーごとの状態へ畳み込む（上限超過はNone）。
     let private addEntryRow
         (budget: MemoryBudget)
         (keyOf: SqlValue array -> Result<byte array, DbError>)
@@ -331,6 +331,7 @@ module internal Spill =
                     else
                         ret (Some used)
 
+    /// runを1行ずつ読み、キーごとの状態へ畳み込む（上限超過で打ち切る）。
     [<TailCall>]
     let rec private foldEntriesLoop
         (budget: MemoryBudget)
@@ -383,7 +384,7 @@ module internal Spill =
         SpillRun.openRun path
         >>= foldEntriesLoop budget keyOf seed add stateBytes dict (seeds |> List.sumBy (snd >> stateBytes))
 
-    /// 残りのパーティションの run を消す。
+    /// 残りのパーティションのrunを消す。
     let private abandonPaths (paths: ('a * 'b * string) list) =
         paths |> List.iter (fun (_, _, path) -> SpillRun.unlink path)
 
@@ -406,7 +407,7 @@ module internal Spill =
         |> all
         |> Result.map (fun emitted -> emitted |> List.choose id |> List.toArray)
 
-    /// 状態を salt で分割先のパーティションへ振り分ける。
+    /// 状態をsaltで分割先のパーティションへ振り分ける。
     let private carriedByPartition (salt: uint64) (entries: (byte array * 'A) list) =
         entries
         |> List.groupBy (fun (k, _) -> SpillRun.partitionOfKey salt k)
@@ -437,9 +438,9 @@ module internal Spill =
                 let carried = byPartition |> Map.tryFind i |> Option.defaultValue []
                 depth + 1, carried, sub))
 
-    /// `groupPartitions` の畳み込み（パーティションを 1本ずつ遅延処理する）。
+    /// `groupPartitions` の畳み込み（パーティションを1本ずつ遅延処理する）。
     /// 全グループをメモリに集めず、畳んだパーティションの出力行を順に返す。
-    /// 再分割もここで行う。再帰は `Op.compute` の継続内で 1パーティションずつ進む
+    /// 再分割もここで行う。再帰は `Op.compute` の継続内で1パーティションずつ進む
     /// 深さ上限に達したら上限を無視する（best effort）。
     let private effectiveBudget (ctx: FoldPartitionContext<'A>) (depth: int) =
         if depth >= MaxGroupDepth then
@@ -447,6 +448,7 @@ module internal Spill =
         else
             ctx.Budget
 
+    /// パーティションの作業項目を1つずつ畳み、Opとして遅延出力する。
     let rec private foldPartitionOp
         (ctx: FoldPartitionContext<'A>)
         (work: (int * (byte array * 'A) list * string) list)
@@ -484,13 +486,13 @@ module internal Spill =
             let carried = seeds |> List.filter (fun (k, _) -> SpillRun.partitionOfKey 0UL k = i)
             0, carried, path)
 
-    /// 退避した行をキーごとに畳み、結果行の Op を作る。
+    /// 退避した行をキーごとに畳み、結果行のOpを作る。
     /// <remarks>
-    /// パーティションを 1本ずつ読み、上限に収まる範囲で辞書に畳み込む。
-    /// 収まらないパーティションは salt を変えて分割し直し、子を作業リストへ積む。
+    /// パーティションを1本ずつ読み、上限に収まる範囲で辞書に畳み込む。
+    /// 収まらないパーティションはsaltを変えて分割し直し、子を作業リストへ積む。
     /// `seeds` は上限内で先に作られていた状態で、該当するパーティションへ引き継ぐ
     /// （`PART` を超えない限り、上限内の状態と退避した行がここで合流する）。
-    /// 出力順はパーティション順（呼び出し側が必要なら seq で並べ直す）。
+    /// 出力順はパーティション順（呼び出し側が必要ならseqで並べ直す）。
     /// 再分割の深さは `MaxGroupDepth` で有界で、そこから先は上限を無視して畳む（best effort）。
     /// </remarks>
     let groupPartitions

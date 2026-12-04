@@ -1,5 +1,5 @@
 // ===========================================================================
-// DmlOps.fs のテスト（INSERT / UPDATE / DELETE）
+// DmlOps.fsのテスト（INSERT / UPDATE / DELETE）
 // ===========================================================================
 
 module RykDb.DmlOpsTests
@@ -12,13 +12,13 @@ open RykDb.TestHelpers
 let private ctxOf (store: RowStore) (txn: Transaction) =
     ExecContext.create store None |> ExecContext.withTransaction txn
 
-/// commit して store へ流し込む。引き継いだ TransactionManager を返す。
+/// commitしてstoreへ流し込む。引き継いだTransactionManagerを返す。
 let private commitInto (store: RowStore) (mgr: TransactionManager) (txn: Transaction) =
     let mgr2, _, batches = ok (TransactionManager.commit txn mgr)
     ok (RowStore.writeBatches batches store) |> ignore
     mgr2
 
-/// alice(20) / bob(30) の 2 行を入れて commit する（UPDATE / DELETE の土台）。
+/// alice(20) / bob(30) の2行を入れてcommitする（UPDATE / DELETEの土台）。
 let private seedPeople (store: RowStore) (mgr: TransactionManager) =
     let mgr, txn = TransactionManager.beginTxn mgr
 
@@ -67,7 +67,7 @@ let private delete (ctx: ExecContext) (schema: TableSchema) (where: Expr option)
         None
 
 [<Fact>]
-let ``DmlOps.insert: INSERT は行を追加する`` () =
+let ``DmlOps.insert: INSERTは行を追加する`` () =
     withStore "ins" (fun store ->
         let mgr = TransactionManager.create ()
         let mgr, txn = TransactionManager.beginTxn mgr
@@ -92,7 +92,7 @@ let ``DmlOps.insert: INSERT は行を追加する`` () =
         Assert.Equal("alice", asText rows.[0].[1]))
 
 [<Fact>]
-let ``DmlOps.insert: 同じ INSERT 文で主キーが重複したらエラー`` () =
+let ``DmlOps.insert: 同じINSERT文で主キーが重複したらエラー`` () =
     withStore "ins-pk-dup" (fun store ->
         let mgr = TransactionManager.create ()
         let _, txn = TransactionManager.beginTxn mgr
@@ -145,12 +145,12 @@ let ``DmlOps.insertSelect: 選択結果の主キーが重複したらエラー``
         Assert.Empty rows)
 
 [<Fact>]
-let ``DmlOps.insert: INSERT は列順を明示できる`` () =
+let ``DmlOps.insert: INSERTは列順を明示できる`` () =
     withStore "inscols" (fun store ->
         let mgr = TransactionManager.create ()
         let mgr, txn = TransactionManager.beginTxn mgr
 
-        // name, id の順で渡す
+        // name, idの順で渡す
         let txn, _ =
             ok (
                 DmlOpsInsert.insert
@@ -167,11 +167,11 @@ let ``DmlOps.insert: INSERT は列順を明示できる`` () =
 
         Assert.Equal<int64>(7L, asInt rows.[0].[0])
         Assert.Equal("carol", asText rows.[0].[1])
-        // 指定されなかった列は NULL
+        // 指定されなかった列はNULL
         Assert.True(SqlValue.isNull rows.[0].[2]))
 
 [<Fact>]
-let ``DmlOps.insert: INSERT は DEFAULT で不足列を埋める`` () =
+let ``DmlOps.insert: INSERTはDEFAULTで不足列を埋める`` () =
     let ageCol = TestHelpers.col "age" DataType.Integer
 
     let age =
@@ -206,7 +206,7 @@ let ``DmlOps.insert: INSERT は DEFAULT で不足列を埋める`` () =
         Assert.Equal<int64>(42L, asInt rows.[0].[2]))
 
 [<Fact>]
-let ``DmlOps.insert: INSERT は評価できない DEFAULT をエラーにする`` () =
+let ``DmlOps.insert: INSERTは評価できないDEFAULTをエラーにする`` () =
     let ageCol = TestHelpers.col "age" DataType.Integer
 
     let age =
@@ -230,7 +230,7 @@ let ``DmlOps.insert: INSERT は評価できない DEFAULT をエラーにする`
     withStore "ins-default-bad" (fun store ->
         let _, txn = TransactionManager.beginTxn (TransactionManager.create ())
 
-        // 値を渡していない列の DEFAULT は評価される。評価エラーは NULL で握り潰さない。
+        // 値を渡していない列のDEFAULTは評価される。評価エラーはNULLで握り潰さない。
         expectError
             "評価できない DEFAULT はエラー"
             (DmlOpsInsert.insert (ctxOf store txn) schema (Some [ "id" ]) [ [ Expr.Literal(Literal.Int 1L) ] ])
@@ -239,7 +239,7 @@ let ``DmlOps.insert: INSERT は評価できない DEFAULT をエラーにする`
         Assert.Empty rows)
 
 [<Fact>]
-let ``DmlOps.insert: INSERT の列数不一致はエラー`` () =
+let ``DmlOps.insert: INSERTの列数不一致はエラー`` () =
     withStore "insbad" (fun store ->
         let _ = ctxOf store
         let mgr = TransactionManager.create ()
@@ -248,7 +248,7 @@ let ``DmlOps.insert: INSERT の列数不一致はエラー`` () =
         expectError "列数不一致が OK になっています" (DmlOpsInsert.insert (ctxOf store txn) plainPeopleSchema (Some [ "id" ]) bad))
 
 [<Fact>]
-let ``DmlOps.insert: INSERT の値の評価失敗はエラー`` () =
+let ``DmlOps.insert: INSERTの値の評価失敗はエラー`` () =
     withStore "ins-eval" (fun store ->
         let _ = ctxOf store
         let mgr = TransactionManager.create ()
@@ -259,13 +259,13 @@ let ``DmlOps.insert: INSERT の値の評価失敗はエラー`` () =
         expectError "評価できない式が OK になっています" (DmlOpsInsert.insert (ctxOf store txn) plainPeopleSchema (Some [ "id" ]) bad))
 
 [<Fact>]
-let ``DmlOps.insert: INSERT の型強制失敗はエラー`` () =
+let ``DmlOps.insert: INSERTの型強制失敗はエラー`` () =
     withStore "ins-coerce" (fun store ->
         let _ = ctxOf store
         let mgr = TransactionManager.create ()
         let _, txn = TransactionManager.beginTxn mgr
 
-        // INTEGER 列へ数値でない文字列は強制できない
+        // INTEGER列へ数値でない文字列は強制できない
         let bad = [ [ Expr.Literal(Literal.String "abc") ] ]
 
         expectError
@@ -273,13 +273,13 @@ let ``DmlOps.insert: INSERT の型強制失敗はエラー`` () =
             (DmlOpsInsert.insert (ctxOf store txn) plainPeopleSchema (Some [ "id" ]) bad))
 
 [<Fact>]
-let ``DmlOps.update: UPDATE は WHERE に合う行だけを変える`` () =
+let ``DmlOps.update: UPDATEはWHEREに合う行だけを変える`` () =
     withStore "upd" (fun store ->
 
-        // まず 2 行入れる
+        // まず2行入れる
         let mgr0 = seedPeople store (TransactionManager.create ())
-        // age が 25 以上の行の age を 1 増やす。mgr0 を引き継ぐ
-        //（新しい TransactionManager は SeqNo が 1 から始まり、更新が消える）。
+        // ageが25以上の行のageを1増やす。mgr0を引き継ぐ
+        //（新しいTransactionManagerはSeqNoが1から始まり、更新が消える）。
         let mgr1, txn1 = TransactionManager.beginTxn mgr0
         let ctx = ctxOf store txn1
 
@@ -298,15 +298,15 @@ let ``DmlOps.update: UPDATE は WHERE に合う行だけを変える`` () =
 
         let rows =
             ok (Dml.scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
-        // 1 行目は age 20（WHERE に合わないので変更なし）
+        // 1行目はage 20（WHEREに合わないので変更なし）
         Assert.Equal<int64>(20L, asInt rows.[0].[2])
-        // 2 行目は 30 -> 31
+        // 2行目は30 -> 31
         Assert.Equal<int64>(31L, asInt rows.[1].[2]))
 
 [<Fact>]
-let ``DmlOps.update: UNIQUE 検査は文開始時のスロットを 1回だけ変換する`` () =
-    // 行ごとに `Transaction.slotsOf`（Map.toList + Bytes.compare の再ソート）を
-    // 呼ぶ実装へ戻すと、索引列を更新する行数ぶんだけ txn スロットのソートが走る。
+let ``DmlOps.update: UNIQUE検査は文開始時のスロットを1回だけ変換する`` () =
+    // 行ごとに `Transaction.slotsOf`（Map.toList + Bytes.compareの再ソート）を
+    // 呼ぶ実装へ戻すと、索引列を更新する行数ぶんだけtxnスロットのソートが走る。
     let schema =
         { plainPeopleSchema with
             Indexes =
@@ -335,7 +335,7 @@ let ``DmlOps.update: UNIQUE 検査は文開始時のスロットを 1回だけ�
 
         let txn, _ = ok (DmlOpsInsert.insert (ctxOf store txn) schema None rows)
         let mgr = commitInto store mgr txn
-        // transaction に大量の索引スロットを持たせる。
+        // transactionに大量の索引スロットを持たせる。
         let _, txn2 = TransactionManager.beginTxn mgr
 
         let txn2 =
@@ -364,7 +364,7 @@ let ``DmlOps.update: UNIQUE 検査は文開始時のスロットを 1回だけ�
         Assert.True(allocated < 6_000_000L, sprintf "UNIQUE 検査の確保量が多すぎます（%d バイト）。行ごとに txn スロットを再ソートしていませんか" allocated))
 
 [<Fact>]
-let ``DmlOps.update: UPDATE 対象が transaction 上限を超えると CapacityError`` () =
+let ``DmlOps.update: UPDATE対象がtransaction上限を超えるとCapacityError`` () =
     withStore "upd-limit" (fun store ->
         let mgr = seedPeople store (TransactionManager.create ())
 
@@ -379,11 +379,11 @@ let ``DmlOps.update: UPDATE 対象が transaction 上限を超えると Capacity
             (update (ctxOf store txn) plainPeopleSchema [ ("age", Expr.Literal(Literal.Int 1L)) ] None))
 
 [<Fact>]
-let ``DmlOps.delete: DELETE は WHERE に合う行を消す`` () =
+let ``DmlOps.delete: DELETEはWHEREに合う行を消す`` () =
     withStore "del" (fun store ->
 
-        // seed の TransactionManager を引き継ぐ
-        //（新しい TransactionManager は SeqNo が 1 から始まり、tombstone が消える）。
+        // seedのTransactionManagerを引き継ぐ
+        //（新しいTransactionManagerはSeqNoが1から始まり、tombstoneが消える）。
         let mgr0 = seedPeople store (TransactionManager.create ())
         let mgr1, txn1 = TransactionManager.beginTxn mgr0
         let ctx = ctxOf store txn1
@@ -402,7 +402,7 @@ let ``DmlOps.delete: DELETE は WHERE に合う行を消す`` () =
         Assert.Equal("bob", asText rows.[0].[1]))
 
 [<Fact>]
-let ``DmlOps.delete: DELETE 対象が transaction 上限を超えると CapacityError`` () =
+let ``DmlOps.delete: DELETE対象がtransaction上限を超えるとCapacityError`` () =
     withStore "del-limit" (fun store ->
         let mgr = seedPeople store (TransactionManager.create ())
 
@@ -411,7 +411,7 @@ let ``DmlOps.delete: DELETE 対象が transaction 上限を超えると Capacity
                 LimitBytes = 1L
             }
 
-        // 候補の収集段階で上限を検査する（tombstone を積むまで待たない）。
+        // 候補の収集段階で上限を検査する（tombstoneを積むまで待たない）。
         match delete (ctxOf store txn) plainPeopleSchema None with
         | Error e ->
             Assert.Equal(ErrorKind.CapacityError, e.Kind)

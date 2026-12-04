@@ -1,5 +1,5 @@
 // ===========================================================================
-// ScanNeeds — Scan が必要とする列の後方伝播と列マスク。
+// ScanNeeds — Scanが必要とする列の後方伝播と列マスク。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -66,7 +66,7 @@ module internal ScanNeeds =
             Tree = child
         }
 
-    /// JOIN の左右へ必要列を分割し、子の作業項目を作る。
+    /// JOINの左右へ必要列を分割し、子の作業項目を作る。
     let private scanNeedsJoinJobs
         (memo: OutputSchemaMemo)
         (item: ScanNeedsJob)
@@ -103,8 +103,8 @@ module internal ScanNeeds =
         [ leftJob; rightJob ]
 
     /// セミ/アンチ結合の左右へ必要列を分割し、子の作業項目を作る。
-    /// 出力は左のみなので、`Needed` はすべて左に渡す。ON の右側は右部分木へ渡す。
-    /// マーク結合は同じ形で、述語が 2 つ（一致・NULL）になる。
+    /// 出力は左のみなので、`Needed` はすべて左に渡す。ONの右側は右部分木へ渡す。
+    /// マーク結合は同じ形で、述語が2つ（一致・NULL）になる。
     let private scanNeedsSemiJobs
         (memo: OutputSchemaMemo)
         (item: ScanNeedsJob)
@@ -164,7 +164,7 @@ module internal ScanNeeds =
                 Tree = plan.Tree
             })
 
-    /// 作業項目 1つを処理し、確定した Scan のマスクと残りの作業リストを返す。
+    /// 作業項目1つを処理し、確定したScanのマスクと残りの作業リストを返す。
     let private processScanNeedsJob
         (memo: OutputSchemaMemo)
         (masks: (obj * bool array) list)
@@ -238,7 +238,7 @@ module internal ScanNeeds =
             let masks, next = processScanNeedsJob memo masks item rest
             scanNeedsLoop memo masks next
 
-    /// 出力列の必要集合を後方伝播し、各 Scan の列マスクを求める。
+    /// 出力列の必要集合を後方伝播し、各Scanの列マスクを求める。
     /// `Logical` は参照等価の `obj` キーで覚える（構造比較はできない）。
     let scanNeedsMasks (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (tree: Logical) =
         let root =

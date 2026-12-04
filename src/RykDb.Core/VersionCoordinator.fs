@@ -1,34 +1,34 @@
 // ===========================================================================
-// VersionCoordinator — background compaction の共有状態。
+// VersionCoordinator — background compactionの共有状態。
 //
-// 不変の StorageEngine / Version の外側に、MANIFEST に反映済みの現在状態だけを持つ。
-// flush と compaction worker はこの coordinator を通して Version を公開する。
+// 不変のStorageEngine / Versionの外側に、MANIFESTに反映済みの現在状態だけを持つ。
+// flushとcompaction workerはこのcoordinatorを通してVersionを公開する。
 //
-// * 状態は ConcurrentDictionary の単一セル + TryUpdate の末尾再帰 CAS で更新する。
-// * MANIFEST 追記・install は installGate で直列化し、
-//   ファイル番号採番は ConcurrentDictionary の CAS で行う。
-// * 読み取りは SELECT のみのバッチ単位で Version 全ファイルを pin する。
-//   install は入力を retired にし、refcount が 0 になってから実ファイルを消す。
+// * 状態はConcurrentDictionaryの単一セル + TryUpdateの末尾再帰CASで更新する。
+// * MANIFEST追記・installはinstallGateで直列化し、
+//   ファイル番号採番はConcurrentDictionaryのCASで行う。
+// * 読み取りはSELECTのみのバッチ単位でVersion全ファイルをpinする。
+//   installは入力をretiredにし、refcountが0になってから実ファイルを消す。
 // ===========================================================================
 
 namespace RykDb.Core
 
-/// 1ファイルの pin / retired 状態。
+/// 1ファイルのpin / retired状態。
 type private FileRefState = { Pins: int; Retired: bool }
 
-/// compaction worker の状態（未起動 / 起動中 / 実行中 / 停止を 1つの値で持つ）。
+/// compaction workerの状態（未起動 / 起動中 / 実行中 / 停止を1つの値で持つ）。
 [<RequireQualifiedAccess>]
 type private WorkerState =
     /// まだ起動していない。
     | NotStarted
-    /// タスクを作成中（起動の並行呼び出しで 2本目を走らせないための予約）。
+    /// タスクを作成中（起動の並行呼び出しで2本目を走らせないための予約）。
     | Starting of bool
     /// 起動済み。`activity` は `Idle` / `Busy` / `Pending` のビット和。
     | Running of System.Threading.Tasks.Task * int
     /// 停止済み（終端）。
     | Stopped
 
-/// install に必要な共有状態。
+/// installに必要な共有状態。
 type private InstallContext =
     {
         Dir: string
@@ -38,7 +38,7 @@ type private InstallContext =
         OldestSnapshot: unit -> uint64 option
         ManifestApply: (ManifestNumber -> Version -> VersionEdit -> ManifestApplyResult) option
         FileRefs: System.Collections.Concurrent.ConcurrentDictionary<FileNumber, FileRefState>
-        /// compaction の入力をすぐ削除せず、起動時の検証後に回すか
+        /// compactionの入力をすぐ削除せず、起動時の検証後に回すか
         DeferDeletes: bool
     }
 
@@ -55,33 +55,33 @@ type private CycleContext =
         FileRefs: System.Collections.Concurrent.ConcurrentDictionary<FileNumber, FileRefState>
     }
 
-/// VersionCoordinator の共通処理。
+/// VersionCoordinatorの共通処理。
 module private VersionCoordinatorHelpers =
-    /// worker の activity ビット。
+    /// workerのactivityビット。
     [<Literal>]
     let Idle = 0
 
-    /// worker が処理中の activity ビット。
+    /// workerが処理中のactivityビット。
     [<Literal>]
     let Busy = 1
 
-    /// 処理待ちがある activity ビット。
+    /// 処理待ちがあるactivityビット。
     [<Literal>]
     let Pending = 2
 
-    /// MANIFEST 反映の既定実装。
+    /// MANIFEST反映の既定実装。
     let defaultApplyManifest (dir: string) (manifestNumber: ManifestNumber) (version: Version) (edit: VersionEdit) =
         Manifest.logAndApplyWithOutcome dir manifestNumber version edit
 
-    /// MANIFEST 反映関数を解決する。
+    /// MANIFEST反映関数を解決する。
     let applyManifestOf
         (dir: string)
         (manifestApply: (ManifestNumber -> Version -> VersionEdit -> ManifestApplyResult) option)
         =
         defaultArg manifestApply (defaultApplyManifest dir)
 
-    /// ファイルを削除する（失敗したら false）。
-    /// [deferDeletes] が true のときは削除せず、起動時の GC に回す。
+    /// ファイルを削除する（失敗したらfalse）。
+    /// [deferDeletes] がtrueのときは削除せず、起動時のGCに回す。
     let tryDeleteFile (deferDeletes: bool) (dir: string) (fileNumber: FileNumber) =
         if deferDeletes then
             true
@@ -96,7 +96,7 @@ module private VersionCoordinatorHelpers =
             | Ok() -> true
             | Error _ -> false
 
-    /// 二重 Dispose で参照数を 2回減らさないための 1回限りの解放。
+    /// 二重Disposeで参照数を2回減らさないための1回限りの解放。
     let disposableOnce (release: unit -> unit) =
         let guard = System.Collections.Concurrent.ConcurrentDictionary<string, bool>()
 
@@ -106,7 +106,7 @@ module private VersionCoordinatorHelpers =
                     release ()
         }
 
-    /// installGate を取って f を実行する。
+    /// installGateを取ってfを実行する。
     let withGate (installGate: System.Threading.SemaphoreSlim) (f: unit -> 'T) =
         installGate.Wait()
 
@@ -115,7 +115,7 @@ module private VersionCoordinatorHelpers =
         finally
             installGate.Release() |> ignore
 
-    /// 状態を CAS で更新するループ本体。
+    /// 状態をCASで更新するループ本体。
     [<TailCall>]
     let rec publish
         (stateCell: System.Collections.Concurrent.ConcurrentDictionary<string, PublishedState>)
@@ -143,7 +143,7 @@ module private VersionCoordinatorHelpers =
         else
             publish stateCell stateKey update
 
-    /// ファイル番号を 1つ予約するループ本体。
+    /// ファイル番号を1つ予約するループ本体。
     [<TailCall>]
     let rec allocateFileNumber
         (stateCell: System.Collections.Concurrent.ConcurrentDictionary<string, PublishedState>)
@@ -165,7 +165,7 @@ module private VersionCoordinatorHelpers =
         else
             allocateFileNumber stateCell stateKey
 
-    /// ファイルの pin 数を増やすループ本体。
+    /// ファイルのpin数を増やすループ本体。
     [<TailCall>]
     let rec pinFile
         (fileRefs: System.Collections.Concurrent.ConcurrentDictionary<FileNumber, FileRefState>)
@@ -179,7 +179,7 @@ module private VersionCoordinatorHelpers =
             if not (fileRefs.TryAdd(fileNumber, { Pins = 1; Retired = false })) then
                 pinFile fileRefs fileNumber
 
-    /// Version の参照を増やすループ本体。
+    /// Versionの参照を増やすループ本体。
     [<TailCall>]
     let rec pinVersion
         (versionPins: System.Collections.Concurrent.ConcurrentDictionary<Version, int>)
@@ -227,7 +227,7 @@ module private VersionCoordinatorHelpers =
                 false
         | false, _ -> false
 
-    /// ファイルを retired にするループ本体。
+    /// ファイルをretiredにするループ本体。
     [<TailCall>]
     let rec retireFile
         (fileRefs: System.Collections.Concurrent.ConcurrentDictionary<FileNumber, FileRefState>)
@@ -243,8 +243,8 @@ module private VersionCoordinatorHelpers =
             if not (fileRefs.TryAdd(fileNumber, { Pins = 0; Retired = true })) then
                 retireFile fileRefs fileNumber
 
-    /// retired かつ参照 0 のファイルを削除する（失敗したら次回に再試行）。
-    /// [deferDeletes] が true のときは追跡だけ外し、ファイルは起動時の GC に残す。
+    /// retiredかつ参照0のファイルを削除する（失敗したら次回に再試行）。
+    /// [deferDeletes] がtrueのときは追跡だけ外し、ファイルは起動時のGCに残す。
     let sweepFiles
         (deferDeletes: bool)
         (fileRefs: System.Collections.Concurrent.ConcurrentDictionary<FileNumber, FileRefState>)
@@ -257,7 +257,7 @@ module private VersionCoordinatorHelpers =
                     if not (tryDeleteFile deferDeletes dir pair.Key) then
                         fileRefs.TryAdd(pair.Key, { Pins = 0; Retired = true }) |> ignore)
 
-    /// Version の参照を減らすループ本体。
+    /// Versionの参照を減らすループ本体。
     [<TailCall>]
     let rec releaseVersion
         (deferDeletes: bool)
@@ -280,7 +280,7 @@ module private VersionCoordinatorHelpers =
                 releaseVersion deferDeletes versionPins fileRefs dir version
         | _ -> ()
 
-    /// ファイルを走査する（hook を呼んでから scanOf を実行）。
+    /// ファイルを走査する（hookを呼んでからscanOfを実行）。
     let scanFile
         (scanHook: (FileMetaData -> unit) option)
         (scanOf: FileMetaData -> Result<SstScan, DbError>)
@@ -289,17 +289,17 @@ module private VersionCoordinatorHelpers =
         Option.iter (fun hook -> hook f) scanHook
         scanOf f
 
-    /// Version のファイル番号集合を返す。
+    /// Versionのファイル番号集合を返す。
     let fileNumbers (v: Version) =
         Version.allFiles v |> List.map _.FileNumber |> Set.ofList
 
-    /// 2つの Version が同じファイル集合か。
+    /// 2つのVersionが同じファイル集合か。
     let sameFileSet (a: Version) (b: Version) = fileNumbers a = fileNumbers b
 
     /// 停止要求が出ているか。
     let shouldStop (cancel: System.Threading.CancellationTokenSource) = cancel.IsCancellationRequested
 
-    /// worker の activity を更新するループ本体。
+    /// workerのactivityを更新するループ本体。
     [<TailCall>]
     let rec updateActivity
         (workerCell: System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>)
@@ -351,7 +351,7 @@ module private VersionCoordinatorHelpers =
             else
                 markPending workerCell workerKey
 
-    /// worker に起床を通知する。
+    /// workerに起床を通知する。
     let signalWork (isPending: unit -> bool) (signal: System.Threading.SemaphoreSlim) =
         if not (isPending ()) && signal.CurrentCount = 0 then
             signal.Release() |> ignore
@@ -364,7 +364,7 @@ module private VersionCoordinatorHelpers =
         updateActivity workerCell workerKey (fun current -> if current &&& Pending <> 0 then Pending else Idle)
         |> ignore
 
-    /// worker ループの 1ステップ。
+    /// workerループの1ステップ。
     [<TailCall>]
     let rec coordinatorStep
         (signal: System.Threading.SemaphoreSlim)
@@ -393,7 +393,7 @@ module private VersionCoordinatorHelpers =
             finishWorkF ()
             coordinatorStep signal cancel updateActivityF runCycle publishF finishWorkF
 
-    /// worker 起動を予約する。
+    /// worker起動を予約する。
     [<TailCall>]
     let rec claimStart
         (workerCell: System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>)
@@ -409,7 +409,7 @@ module private VersionCoordinatorHelpers =
         | WorkerState.Running _
         | WorkerState.Stopped -> false
 
-    /// 起動した task を worker 状態へ結び付ける。
+    /// 起動したtaskをworker状態へ結び付ける。
     [<TailCall>]
     let rec attachStart
         (workerCell: System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>)
@@ -426,7 +426,7 @@ module private VersionCoordinatorHelpers =
                 attachStart workerCell workerKey task
         | _ -> ()
 
-    /// 停止を予約し、実行中の task を取り出す。
+    /// 停止を予約し、実行中のtaskを取り出す。
     [<TailCall>]
     let rec claimShutdown
         (workerCell: System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>)
@@ -448,7 +448,7 @@ module private VersionCoordinatorHelpers =
             else
                 claimShutdown workerCell workerKey
 
-    /// 現在 Version を pin した lease を取得するループ本体。
+    /// 現在Versionをpinしたleaseを取得するループ本体。
     [<TailCall>]
     let rec acquireCallLoop
         (deferDeletes: bool)
@@ -467,13 +467,13 @@ module private VersionCoordinatorHelpers =
             releaseVersion deferDeletes versionPins fileRefs dir state.Version
             acquireCallLoop deferDeletes stateCell stateKey versionPins fileRefs dir
 
-    /// 現在の最古 snapshot（登録が無ければ ActiveSnapshot）。
+    /// 現在の最古snapshot（登録が無ければActiveSnapshot）。
     let private oldestSnapshotAt (ctx: InstallContext) (current: PublishedState) =
         match ctx.OldestSnapshot() with
         | Some snapshot -> min current.ActiveSnapshot snapshot
         | None -> current.ActiveSnapshot
 
-    /// 入力が現存し、最古 snapshot が開始時より古くならないか。
+    /// 入力が現存し、最古snapshotが開始時より古くならないか。
     let private canInstall
         (currentNumbers: Set<FileNumber>)
         (baseState: PublishedState)
@@ -484,7 +484,7 @@ module private VersionCoordinatorHelpers =
         |> List.forall (fun f -> Set.contains f.FileNumber currentNumbers)
         && oldestNow >= baseState.ActiveSnapshot
 
-    /// GC 境界を下げて公開する（入力の消失・snapshot の前進でインストールできないとき）。
+    /// GC境界を下げて公開する（入力の消失・snapshotの前進でインストールできないとき）。
     /// スキップ理由を消すと診断も再試行要求も失われるので、競合エラーとして残す。
     let private publishSkippedInstall
         (ctx: InstallContext)
@@ -509,7 +509,7 @@ module private VersionCoordinatorHelpers =
             })
         |> ignore
 
-    /// インストール失敗を記録する（出力は残す。MANIFEST を読めないときは孤児として扱う）。
+    /// インストール失敗を記録する（出力は残す。MANIFESTを読めないときは孤児として扱う）。
     let private publishInstallFailure (ctx: InstallContext) (error: DbError) =
         publish ctx.StateCell ctx.StateKey (fun state ->
             { state with
@@ -522,7 +522,7 @@ module private VersionCoordinatorHelpers =
         FileMetaData.deleteObsolete ctx.Dir result.Added |> ignore
         publishInstallFailure ctx error
 
-    /// MANIFEST に反映済みの Version を公開し、削除済みファイルを retire する。
+    /// MANIFESTに反映済みのVersionを公開し、削除済みファイルをretireする。
     let private publishInstalled
         (ctx: InstallContext)
         (result: CompactionResult)
@@ -539,12 +539,12 @@ module private VersionCoordinatorHelpers =
 
         result.Removed |> List.iter (fun f -> retireFile ctx.FileRefs f.FileNumber)
 
-    /// MANIFEST 追記の結果が Unknown のとき、読み直して適用済みかを確かめる。
+    /// MANIFEST追記の結果がUnknownのとき、読み直して適用済みかを確かめる。
     /// <remarks>
-    /// 読み直しは CURRENT を別の MANIFEST へ切り替えることがある
+    /// 読み直しはCURRENTを別のMANIFESTへ切り替えることがある
     /// （追記の巻き戻しで新しい世代を書いた場合）。
-    /// その番号を捨てると、以後の flush / compaction が CURRENT の指さない MANIFEST へ追記し、
-    /// 再オープン時にその出力が Version から消える。
+    /// その番号を捨てると、以後のflush / compactionがCURRENTの指さないMANIFESTへ追記し、
+    /// 再オープン時にその出力がVersionから消える。
     /// </remarks>
     let private resolveUnknownInstall
         (ctx: InstallContext)
@@ -576,7 +576,7 @@ module private VersionCoordinatorHelpers =
             |> ignore
         | Error _ -> publishInstallFailure ctx error
 
-    /// compaction 結果を MANIFEST へ反映する。
+    /// compaction結果をMANIFESTへ反映する。
     let install (ctx: InstallContext) (baseState: PublishedState, result: CompactionResult) =
         withGate ctx.InstallGate (fun () ->
             let current = ctx.StateCell.[ctx.StateKey]
@@ -603,7 +603,7 @@ module private VersionCoordinatorHelpers =
 
         sweepFiles ctx.DeferDeletes ctx.FileRefs ctx.Dir
 
-    /// compaction を最大 `remaining` 回まわす。
+    /// compactionを最大 `remaining` 回まわす。
     [<TailCall>]
     let rec runCycle (ctx: CycleContext) (installCtx: InstallContext) (remaining: int) =
         if remaining <= 0 then
@@ -644,8 +644,8 @@ module private VersionCoordinatorHelpers =
                     if not ctx.Cancel.IsCancellationRequested then
                         runCycle ctx installCtx (remaining - 1)
 
-/// background compaction の共有状態。
-/// `initial` は open 直後の MANIFEST 反映済み状態。
+/// background compactionの共有状態。
+/// `initial` はopen直後のMANIFEST反映済み状態。
 type internal VersionCoordinator
     (
         dir: string,
@@ -660,7 +660,7 @@ type internal VersionCoordinator
     /// 公開状態を入れるセルのキー。
     let stateKey = "current"
 
-    /// worker 状態を入れるセルのキー。
+    /// worker状態を入れるセルのキー。
     let workerKey = "worker"
 
     /// 公開状態（1セル）。
@@ -673,27 +673,27 @@ type internal VersionCoordinator
     let fileRefs =
         System.Collections.Concurrent.ConcurrentDictionary<FileNumber, FileRefState>()
 
-    /// Version 単位の参照数。最初の lease でファイルを pin し、最後の lease で release する。
-    /// 参照等価で数える（構造が同じ別の Version を取り違えない）。
+    /// Version単位の参照数。最初のleaseでファイルをpinし、最後のleaseでreleaseする。
+    /// 参照等価で数える（構造が同じ別のVersionを取り違えない）。
     let versionPins =
         System.Collections.Concurrent.ConcurrentDictionary<Version, int> HashIdentity.Reference
 
-    /// worker のライフサイクルと activity を 1セルで持つ（遷移は CAS 1回）。
+    /// workerのライフサイクルとactivityを1セルで持つ（遷移はCAS 1回）。
     let workerCell =
         System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>()
 
     do workerCell.[workerKey] <- WorkerState.NotStarted
 
-    /// MANIFEST 反映・採番・install を直列化する gate。
+    /// MANIFEST反映・採番・installを直列化するgate。
     let installGate = new System.Threading.SemaphoreSlim(1, 1)
 
-    /// worker を停止するための token。
+    /// workerを停止するためのtoken。
     let cancel = new System.Threading.CancellationTokenSource()
 
-    /// worker を起こすシグナル。
+    /// workerを起こすシグナル。
     let signal = new System.Threading.SemaphoreSlim(0, System.Int32.MaxValue)
 
-    /// install 経路へ渡す共通文脈。
+    /// install経路へ渡す共通文脈。
     let installCtx: InstallContext =
         {
             Dir = dir
@@ -706,7 +706,7 @@ type internal VersionCoordinator
             DeferDeletes = deferDeletes
         }
 
-    /// compaction サイクルへ渡す共通文脈。
+    /// compactionサイクルへ渡す共通文脈。
     let cycleCtx: CycleContext =
         {
             Dir = dir
@@ -722,10 +722,10 @@ type internal VersionCoordinator
     /// 現在の状態。
     member _.Current = stateCell.[stateKey]
 
-    /// 直近の compaction の失敗（成功したら None）。
+    /// 直近のcompactionの失敗（成功したらNone）。
     member _.LastCompactionError = stateCell.[stateKey].LastCompactionError
 
-    /// install / MANIFEST 追記を直列化する。
+    /// install / MANIFEST追記を直列化する。
     member _.WithInstallGate(f: unit -> 'T) =
         VersionCoordinatorHelpers.withGate installGate f
 
@@ -735,21 +735,21 @@ type internal VersionCoordinator
     member _.AllocateFileNumber() =
         VersionCoordinatorHelpers.allocateFileNumber stateCell stateKey
 
-    /// 現在 Version のスナップショットと、その Version を pin した lease を返す。
-    /// 同じ Version への複数 lease はファイル数に比例しない（初回だけ全ファイルを pin する）。
+    /// 現在Versionのスナップショットと、そのVersionをpinしたleaseを返す。
+    /// 同じVersionへの複数leaseはファイル数に比例しない（初回だけ全ファイルをpinする）。
     /// <remarks>
-    /// install は「publish -> retire」の順に行うので、
-    /// pin してから状態が変わっていないことを確かめれば、
-    /// installGate を取らずに「ファイルが消えない Version」を掴める
-    /// （SELECT が flush を待たない）。
+    /// installは「publish -> retire」の順に行うので、
+    /// pinしてから状態が変わっていないことを確かめれば、
+    /// installGateを取らずに「ファイルが消えないVersion」を掴める
+    /// （SELECTがflushを待たない）。
     /// </remarks>
     member _.AcquireCall() =
         VersionCoordinatorHelpers.acquireCallLoop deferDeletes stateCell stateKey versionPins fileRefs dir
 
-    /// 指定した Version を pin する lease を返す。
-    /// 走査が呼び出し元の read lease より長生きする場合に使う。
-    /// pin / release は CAS だけで完結するので installGate を取らない
-    /// （point lookup ごとに呼ばれるため、MANIFEST 追記と競合させない）。
+    /// 指定したVersionをpinするleaseを返す。
+    /// 走査が呼び出し元のread leaseより長生きする場合に使う。
+    /// pin / releaseはCASだけで完結するのでinstallGateを取らない
+    /// （point lookupごとに呼ばれるため、MANIFEST追記と競合させない）。
     member _.AcquireVersion(version: Version) =
         VersionCoordinatorHelpers.pinVersion versionPins fileRefs version
 
@@ -761,8 +761,8 @@ type internal VersionCoordinator
             (fun () -> VersionCoordinatorHelpers.markPending workerCell workerKey)
             signal
 
-    /// worker を起動する。長時間ブロックして回り続ける専用スレッドにする
-    /// （スレッドプールだと混雑時に `WaitingToRun` のまま compaction が開始されないことがある）。
+    /// workerを起動する。長時間ブロックして回り続ける専用スレッドにする
+    /// （スレッドプールだと混雑時に `WaitingToRun` のままcompactionが開始されないことがある）。
     /// 二重起動は無視する。
     member _.Start() =
         if VersionCoordinatorHelpers.claimStart workerCell workerKey then
@@ -802,8 +802,8 @@ type internal VersionCoordinator
         | WorkerState.Starting _
         | WorkerState.Stopped -> true
 
-    /// テスト用: 「signal を消費した後に Pending だけが残った」状態を作る。
-    /// `Shutdown` が Pending を見て起床を省略すると worker join が永久に待つので、
+    /// テスト用: 「signalを消費した後にPendingだけが残った」状態を作る。
+    /// `Shutdown` がPendingを見て起床を省略するとworker joinが永久に待つので、
     /// その回帰を再現するために使う（セマフォには追加しない）。
     member internal _.MarkPendingWithoutSignal() =
         VersionCoordinatorHelpers.markPending workerCell workerKey |> ignore

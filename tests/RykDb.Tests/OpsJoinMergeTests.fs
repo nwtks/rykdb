@@ -1,5 +1,5 @@
 // ===========================================================================
-// OpsJoinMerge.fs のテスト（マージ結合）
+// OpsJoinMerge.fsのテスト（マージ結合）
 // ===========================================================================
 
 module RykDb.OpsJoinMergeTests
@@ -10,7 +10,7 @@ open RykDb.TestHelpers
 open RykDb.TestHelpers.OpsJoinFixtures
 
 [<Fact>]
-let ``結合: マージ INNER JOIN は重複キーを掛け合わせる`` () =
+let ``結合: マージINNER JOINは重複キーを掛け合わせる`` () =
     let left =
         Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Int 1L |]; [| SqlValue.Int 2L |] |]
 
@@ -20,12 +20,12 @@ let ``結合: マージ INNER JOIN は重複キーを掛け合わせる`` () =
     let rows =
         ok (Op.toArray (ok (UnlimitedOpsJoin.innerJoinMerge leftSchema left [| 0 |] rightSchema right [| 0 |] None)))
 
-    // キー 1 の 2×2。キー 2 / 3 は一致しない。
+    // キー1の2×2。キー2 / 3は一致しない。
     Assert.Equal<int>(4, rows.Length)
     Assert.True(rows |> Array.forall (fun r -> asInt r.[0] = 1L))
 
 [<Fact>]
-let ``結合: マージ LEFT JOIN は一致が無ければ NULL`` () =
+let ``結合: マージLEFT JOINは一致が無ければNULL`` () =
     let left = Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Int 2L |] |]
     let right = Op.ofArray [| [| SqlValue.Int 2L |] |]
 
@@ -37,7 +37,7 @@ let ``結合: マージ LEFT JOIN は一致が無ければ NULL`` () =
     Assert.Equal<int64>(2L, asInt rows.[1].[1])
 
 [<Fact>]
-let ``結合: マージ結合は NULL キーを一致させない`` () =
+let ``結合: マージ結合はNULLキーを一致させない`` () =
     let left = Op.ofArray [| [| SqlValue.Null |]; [| SqlValue.Int 2L |] |]
     let right = Op.ofArray [| [| SqlValue.Null |]; [| SqlValue.Int 2L |] |]
 
@@ -48,7 +48,7 @@ let ``結合: マージ結合は NULL キーを一致させない`` () =
     Assert.Equal<int64>(2L, asInt rows.[0].[0])
 
 [<Fact>]
-let ``結合: マージ結合は複合キーと残りの ON 句を評価する`` () =
+let ``結合: マージ結合は複合キーと残りのON句を評価する`` () =
     let leftSchema2 =
         outSchema
             [
@@ -63,7 +63,7 @@ let ``結合: マージ結合は複合キーと残りの ON 句を評価する``
                 outCol "b" (Some "r") (Some DataType.Integer)
             ]
 
-    // 複合キー (a, b)。両入力は a, b の昇順。
+    // 複合キー (a, b)。両入力はa, bの昇順。
     let left =
         Op.ofArray
             [|
@@ -93,7 +93,7 @@ let ``結合: マージ結合は複合キーと残りの ON 句を評価する``
     Assert.Equal<int64>(30L, asInt rows.[1].[1])
     Assert.Equal<int64>(30L, asInt rows.[1].[3])
 
-    // キー a だけ + residual（r.b > 15）は 2 左行 × 右グループ
+    // キーaだけ + residual（r.b > 15）は2左行 × 右グループ
     let residual =
         Expr.Binary(BinaryOp.Gt, Expr.Column { Qualifier = Some "r"; Name = "b" }, Expr.Literal(Literal.Int 15L))
 
@@ -164,7 +164,7 @@ let ``結合: マージ結合はハッシュ結合と同じ行を返す`` () =
     assertSame true
 
 [<Fact>]
-let ``結合: マージ LEFT JOIN は右が先に尽きても左を NULL 拡張する`` () =
+let ``結合: マージLEFT JOINは右が先に尽きても左をNULL拡張する`` () =
     let left = Op.ofArray [| [| SqlValue.Int 0L |]; [| SqlValue.Int 2L |] |]
     let right = Op.ofArray [| [| SqlValue.Int 1L |] |]
 
@@ -217,7 +217,7 @@ let ``結合: マージ結合は同一キーのグループを退避しても結
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``結合: マージの LEFT JOIN もグループを退避すると NULL 拡張が同じ`` () =
+let ``結合: マージのLEFT JOINもグループを退避するとNULL拡張が同じ`` () =
     withDir "join-merge-left-spill" (fun dir ->
         let baseline =
             ok (
@@ -257,7 +257,7 @@ let ``結合: マージの LEFT JOIN もグループを退避すると NULL 拡�
 
 [<Fact>]
 let ``結合: マージ結合は左がメモリ・右が退避でも結果が同じ`` () =
-    // 左がメモリに収まり右だけが退避するとき、右を行ごとに読み直さず 1回だけ流す。
+    // 左がメモリに収まり右だけが退避するとき、右を行ごとに読み直さず1回だけ流す。
     withDir "join-merge-right-spill" (fun dir ->
         let left =
             Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Int 1L |]; [| SqlValue.Int 9L |] |]
@@ -288,11 +288,11 @@ let ``結合: マージ結合は左がメモリ・右が退避でも結果が同
                 )
             )
 
-        // キー 1 の左 2行 × 右 200行。キー 9 は一致しない。
+        // キー1の左2行 × 右200行。キー9は一致しない。
         Assert.Equal<int>(400, inner.Length)
         Assert.True(inner |> Array.forall (fun r -> asInt r.[0] = 1L))
 
-        // LEFT は一致しなかったキー 9 の左行を NULL 拡張する。
+        // LEFTは一致しなかったキー9の左行をNULL拡張する。
         let leftOnly =
             ok (
                 Op.toArray (
@@ -319,7 +319,7 @@ let ``結合: マージ結合は左がメモリ・右が退避でも結果が同
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``結合: マージ結合のグループ退避は作成直後に ScanScope へ登録する`` () =
+let ``結合: マージ結合のグループ退避は作成直後にScanScopeへ登録する`` () =
     withDir "join-merge-group-scope" (fun dir ->
         let scope = ScanScope()
 
@@ -330,8 +330,8 @@ let ``結合: マージ結合のグループ退避は作成直後に ScanScope �
 
         let left = Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Int 1L |] |]
 
-        // 1行目だけ返してから Error になる右入力。
-        // 右グループの取り出しで失敗するため、左グループの run はまだ開かれない。
+        // 1行目だけ返してからErrorになる右入力。
+        // 右グループの取り出しで失敗するため、左グループのrunはまだ開かれない。
         let right =
             let rec rowsFrom i =
                 Op.compute (fun () ->
@@ -347,7 +347,7 @@ let ``結合: マージ結合のグループ退避は作成直後に ScanScope �
 
         expectError "右入力のエラーが握り潰されています" (Op.toArray joined)
 
-        // 消費側がエラーで止まったときの Engine の DisposeAll 相当。
+        // 消費側がエラーで止まったときのEngineのDisposeAll相当。
         scope.DisposeAll()
         assertNoLeftovers dir)
 
@@ -367,7 +367,7 @@ let ``結合: マージ結合は左が先に尽きても右を読み切る（退
 
         rowsFrom 0
 
-    // 左のキー 0 は右の全キーより小さいので、左が先に尽きる。
+    // 左のキー0は右の全キーより小さいので、左が先に尽きる。
     let left = Op.ofArray [| [| SqlValue.Int 0L |] |]
 
     let rows =

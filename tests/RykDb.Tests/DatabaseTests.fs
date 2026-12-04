@@ -1,10 +1,10 @@
 // ===========================================================================
-// DB 全体の通し経路テスト: トランザクション機構・永続性・内部機構
+// DB全体の通し経路テスト: トランザクション機構・永続性・内部機構
 //
-// 公開 API の `Session`（と `SessionPool`）を使い、内部機構
-// （MVCC / WAL / プロセスロック / 索引の backfill・後始末）を検証する。
-// `DatabaseHost` の共有状態（snapshot 登録・グループコミット）は
-// DatabaseHostTests.fs にある。SQL の構文・意味論は SqlReferenceTests.fs にある。
+// 公開APIの `Session`（と `SessionPool`）を使い、内部機構
+// （MVCC / WAL / プロセスロック / 索引のbackfill・後始末）を検証する。
+// `DatabaseHost` の共有状態（snapshot登録・グループコミット）は
+// DatabaseHostTests.fsにある。SQLの構文・意味論はSqlReferenceTests.fsにある。
 // ===========================================================================
 
 module RykDb.DatabaseTests
@@ -13,11 +13,11 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-/// 同期 compaction でディスクの DB を開く（テスト用）。
+/// 同期compactionでディスクのDBを開く（テスト用）。
 let private openDiskSession (root: string) =
     ok (Session.OpenWithSync(root, SessionOptions.Default))
 
-/// ライブラリ API で DB を仕込む（E2E で共通）。
+/// ライブラリAPIでDBを仕込む（E2Eで共通）。
 let private seedLibrary (db: Session) =
     db
     |> fun d -> exec d "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, age INTEGER)"
@@ -77,15 +77,15 @@ type private FailingWriteEngine(armed: bool ref, inner: IStorageEngine) =
         member _.Close() = inner.Close()
 
 /// 既に開いているハンドルを「クラッシュで失った」ことにして開き直す。
-/// 未 commit の transaction / WAL 再生の検証に使う。
+/// 未commitのtransaction / WAL再生の検証に使う。
 let private openWithTakingOver (root: string) =
     result {
         let! store = RowStore.openStoreTakingOver root
         return! Session.OpenWithStore(root, SessionOptions.Default, store)
     }
 
-/// 最新 SSTable の先頭バイトを壊し、mtime を進める。
-/// `openDatabase` は MaxSeqNo の復元でデータブロックを読まないため、open 後に呼ぶ。
+/// 最新SSTableの先頭バイトを壊し、mtimeを進める。
+/// `openDatabase` はMaxSeqNoの復元でデータブロックを読まないため、open後に呼ぶ。
 let private corruptNewestTableSstable (dir: string) =
     let newest =
         System.IO.Directory.GetFiles(dir, "*" + FileMetaData.SstExtension)
@@ -133,7 +133,7 @@ let ``Session: 値を使わない射影・集約は空の行でも件数を返�
         let _, derivedA = ok (execSql db "SELECT COUNT(*) FROM (SELECT a FROM t) AS x")
         Assert.Equal<int64>(2L, asInt derivedA.Rows.[0].[0])
 
-        // 部分列の復号: 選択していない b は読まない。
+        // 部分列の復号: 選択していないbは読まない。
         let dbIx = exec db "CREATE INDEX idx_t_a ON t (a)"
         let _, selected = ok (execSql dbIx "SELECT a FROM t ORDER BY id")
         Assert.Equal<int64 array>([| 10L; 20L |], selected.Rows |> Array.map (fun r -> asInt r.[0]))
@@ -146,7 +146,7 @@ let ``Session: 値を使わない射影・集約は空の行でも件数を返�
         let _, star = ok (execSql dbIx "SELECT * FROM t WHERE id = 1")
         Assert.Equal<string>("x", asText star.Rows.[0].[2])
 
-        // transaction overlay は主キーを必要とするため、空マスクでも主キーを足す。
+        // transaction overlayは主キーを必要とするため、空マスクでも主キーを足す。
         ok (dbIx.Begin())
         let tx, _ = ok (execSql dbIx "UPDATE t SET b = 'z' WHERE id = 1")
         let _, countTx = ok (execSql tx "SELECT COUNT(*) FROM t")
@@ -157,7 +157,7 @@ let ``Session: 値を使わない射影・集約は空の行でも件数を返�
         ok (tx.Rollback()) |> ignore)
 
 [<Fact>]
-let ``Session: BEGIN/COMMIT でまとめて反映される`` () =
+let ``Session: BEGIN/COMMITでまとめて反映される`` () =
     withSession "tx1" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         ok (db1.Begin())
@@ -172,16 +172,16 @@ let ``Session: BEGIN/COMMIT でまとめて反映される`` () =
         Assert.Equal<int>(2, res.Rows.Length))
 
 [<Fact>]
-let ``Session: commit してない transaction は残らない`` () =
+let ``Session: commitしてないtransactionは残らない`` () =
     withDir "crash2" (fun dir ->
         let db = seedLibrary (openDiskSession dir)
 
-        // 明示 transaction を開いて write してから捨てる。
+        // 明示transactionを開いてwriteしてから捨てる。
         ok (db.Begin())
         let tx2 = exec db "INSERT INTO people VALUES (99, 'ghost', 1)"
         Assert.True tx2.InTransaction
 
-        // `Close` しないので、幽霊行は WAL にしか無い。
+        // `Close` しないので、幽霊行はWALにしか無い。
         // クラッシュでハンドルを失った状況を模すため、二重オープンする。
         let reopened = ok (openWithTakingOver dir)
         let count = query reopened "SELECT COUNT(*) FROM people"
@@ -190,21 +190,21 @@ let ``Session: commit してない transaction は残らない`` () =
         ok (reopened.Close()))
 
 [<Fact>]
-let ``SessionPool: 別接続の書き込みは既存 transaction に見えない`` () =
+let ``SessionPool: 別接続の書き込みは既存transactionに見えない`` () =
     withDir "mvcc" (fun dir ->
         let pool = ok (SessionPool.OpenWith dir)
 
         let reader = ok (pool.CreateSession())
         seedLibrary reader |> ignore
 
-        // 読み取り専用 transaction を開く（`Active` だけ立てる）。
+        // 読み取り専用transactionを開く（`Active` だけ立てる）。
         ok (reader.Begin())
         Assert.True reader.InTransaction
 
         // 別の接続から書き込む。
         let writer = ok (pool.CreateSession())
         ok (writer.Execute "INSERT INTO people VALUES (5, 'erin', 41)") |> ignore
-        // reader は commit していないので、新しい行は見えない。
+        // readerはcommitしていないので、新しい行は見えない。
         let before = ok (reader.Execute "SELECT COUNT(*) FROM people")
         Assert.Equal<int64>(4L, asInt before.Rows.[0].[0])
 
@@ -217,7 +217,7 @@ let ``SessionPool: 別接続の書き込みは既存 transaction に見えない
         ok (pool.Close()))
 
 [<Fact>]
-let ``Session: ROLLBACK で元に戻る`` () =
+let ``Session: ROLLBACKで元に戻る`` () =
     withSession "tx2" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (1, 1)")
@@ -231,46 +231,46 @@ let ``Session: ROLLBACK で元に戻る`` () =
         Assert.Equal<int>(1, res.Rows.Length))
 
 [<Fact>]
-let ``Session: 二重 Begin と空の Commit / Rollback`` () =
+let ``Session: 二重Beginと空のCommit / Rollback`` () =
     withSession "tx3" (fun db0 ->
-        // 二重 Begin は進行中の transaction を維持する
+        // 二重Beginは進行中のtransactionを維持する
         ok (db0.Begin())
         ok (db0.Begin())
         Assert.True db0.InTransaction
 
-        // DML なしの Commit は Active の transaction をそのまま流す
+        // DMLなしのCommitはActiveのtransactionをそのまま流す
         ok (db0.Commit())
         Assert.False db0.InTransaction
 
-        // transaction が無い状態の Commit はエラー
+        // transactionが無い状態のCommitはエラー
         expectError "transaction が無い Commit はエラー" (db0.Commit())
-        // transaction が無い状態の Rollback は何もしない（後始末を失敗させない）
+        // transactionが無い状態のRollbackは何もしない（後始末を失敗させない）
         ok (db0.Rollback()) |> ignore
         Assert.False db0.InTransaction)
 
 [<Fact>]
-let ``Session: transaction 中の文エラーはそのまま返る`` () =
+let ``Session: transaction中の文エラーはそのまま返る`` () =
     withSession "tx4" (fun db0 ->
         ok (db0.Begin())
         expectError "BEGIN 中の存在しないテーブル" (execSql db0 "SELECT * FROM nope"))
 
 [<Fact>]
-let ``Session: 明示 transaction 中の DDL はエラーになる`` () =
+let ``Session: 明示transaction中のDDLはエラーになる`` () =
     withSession "tx-ddl" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         ok (db1.Begin())
-        // DDL は自動 commit されて ROLLBACK で戻らないので、明示的に拒否する
+        // DDLは自動commitされてROLLBACKで戻らないので、明示的に拒否する
         expectError "BEGIN 中の CREATE TABLE" (execSql db1 "CREATE TABLE u (id INTEGER PRIMARY KEY)")
         expectError "BEGIN 中の CREATE INDEX" (execSql db1 "CREATE INDEX ix ON t (v)")
         expectError "BEGIN 中の DROP TABLE" (execSql db1 "DROP TABLE t")
 
-        // transaction を閉じれば DDL できる
+        // transactionを閉じればDDLできる
         ok (db1.Commit())
         let db2 = exec db1 "CREATE TABLE u (id INTEGER PRIMARY KEY)"
         Assert.Contains("u", ok (db2.TableNames())))
 
 [<Fact>]
-let ``Session: 明示 transaction 内の書き込みが SELECT に見える`` () =
+let ``Session: 明示transaction内の書き込みがSELECTに見える`` () =
     withSession "tx6" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         ok (db1.Begin())
@@ -294,7 +294,7 @@ let ``Session: 明示 transaction 内の書き込みが SELECT に見える`` ()
         Assert.Equal<int>(0, after.Rows.Length))
 
 [<Fact>]
-let ``Session: 既存行がある transaction 内の INSERT は SELECT に全行見える`` () =
+let ``Session: 既存行があるtransaction内のINSERTはSELECTに全行見える`` () =
     withSession "tx-overlay-insert" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (1, 10), (3, 30), (5, 50)")
@@ -309,7 +309,7 @@ let ``Session: 既存行がある transaction 内の INSERT は SELECT に全行
         Assert.Equal<int64 array>([| 0L; 1L; 2L; 3L; 4L; 5L |], after.Rows |> Array.map (fun r -> asInt r.[0])))
 
 [<Fact>]
-let ``Session: 既存行がある transaction 内の複数 UPDATE が正しい`` () =
+let ``Session: 既存行があるtransaction内の複数UPDATEが正しい`` () =
     withSession "tx-overlay-update" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30)")
@@ -334,7 +334,7 @@ let ``Session: 既存行がある transaction 内の複数 UPDATE が正しい``
         Assert.Equal<int64>(300L, asInt after.Rows.[2].[1]))
 
 [<Fact>]
-let ``Session: 既存行がある transaction 内の索引検索が書き込みを見る`` () =
+let ``Session: 既存行があるtransaction内の索引検索が書き込みを見る`` () =
     withSession "tx-overlay-index" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "CREATE INDEX ix_t_v ON t (v)"
@@ -358,7 +358,7 @@ let ``Session: 既存行がある transaction 内の索引検索が書き込み�
         Assert.Equal<int>(1, newKey.Rows.Length))
 
 [<Fact>]
-let ``Session: 明示 transaction 内の索引検索が書き込みを見る`` () =
+let ``Session: 明示transaction内の索引検索が書き込みを見る`` () =
     withSession "tx7" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "CREATE INDEX ix_t_v ON t (v)"
@@ -375,9 +375,9 @@ let ``Session: 明示 transaction 内の索引検索が書き込みを見る`` (
         Assert.Equal<int>(1, newKey.Rows.Length))
 
 [<Fact>]
-let ``Session: LIMIT 1 は後続の壊れた SSTable を開かない`` () =
+let ``Session: LIMIT 1は後続の壊れたSSTableを開かない`` () =
     withDir "limit-pushdown" (fun dir ->
-        // 2回に分けて Close し、テーブル t の SSTable を 2 個作る。
+        // 2回に分けてCloseし、テーブルtのSSTableを2個作る。
         let db0 = openDiskSession dir
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "INSERT INTO t VALUES (1), (2)"
@@ -387,22 +387,22 @@ let ``Session: LIMIT 1 は後続の壊れた SSTable を開かない`` () =
         let db4 = exec db3 "INSERT INTO t VALUES (3), (4)"
         ok (db4.Close())
 
-        // openDatabase は MaxSeqNo の復元で全 SSTable を読むため、open 後に壊す。
+        // openDatabaseはMaxSeqNoの復元で全SSTableを読むため、open後に壊す。
         let db5 = openDiskSession dir
         corruptNewestTableSstable dir
 
-        // LIMIT 1 は先頭 1行だけなので、キー 3 以降の壊れた SSTable を開かない。
+        // LIMIT 1は先頭1行だけなので、キー3以降の壊れたSSTableを開かない。
         let _, one = ok (execSql db5 "SELECT id FROM t LIMIT 1")
         Assert.Equal<int>(1, one.Rows.Length)
         Assert.Equal<int64>(1L, asInt one.Rows.[0].[0])
 
-        // 全行が必要なら壊れた SSTable を開くので CorruptionError。
+        // 全行が必要なら壊れたSSTableを開くのでCorruptionError。
         expectErrorKind ErrorKind.CorruptionError "LIMIT 10 は壊れた SSTable を開く" (execSql db5 "SELECT id FROM t LIMIT 10")
 
         ok (db5.Close()))
 
 [<Fact>]
-let ``Session: 主キー順の ORDER BY は Sort を作らず LIMIT がストレージへ降りる`` () =
+let ``Session: 主キー順のORDER BYはSortを作らずLIMITがストレージへ降りる`` () =
     withDir "orderby-pk-pushdown" (fun dir ->
         let db0 = openDiskSession dir
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
@@ -416,16 +416,16 @@ let ``Session: 主キー順の ORDER BY は Sort を作らず LIMIT がストレ
         let db5 = openDiskSession dir
         corruptNewestTableSstable dir
 
-        // 主キー昇順の ORDER BY は Sort ノードを作らないので、
-        // LIMIT の件数ヒントが走査まで届き、壊れた SSTable を開かない。
+        // 主キー昇順のORDER BYはSortノードを作らないので、
+        // LIMITの件数ヒントが走査まで届き、壊れたSSTableを開かない。
         let _, one = ok (execSql db5 "SELECT id FROM t ORDER BY id LIMIT 1")
         Assert.Equal<int64>(1L, asInt one.Rows.[0].[0])
 
-        // 別名越しの ORDER BY も列参照に解決されるので同じ。
+        // 別名越しのORDER BYも列参照に解決されるので同じ。
         let _, aliased = ok (execSql db5 "SELECT id AS k FROM t ORDER BY k LIMIT 1")
         Assert.Equal<int64>(1L, asInt aliased.Rows.[0].[0])
 
-        // 降順は Sort が必要で、ソートは全入力を読むため CorruptionError。
+        // 降順はSortが必要で、ソートは全入力を読むためCorruptionError。
         expectErrorKind
             ErrorKind.CorruptionError
             "ORDER BY id DESC は全件を読む"
@@ -434,7 +434,7 @@ let ``Session: 主キー順の ORDER BY は Sort を作らず LIMIT がストレ
         ok (db5.Close()))
 
 [<Fact>]
-let ``Session: UNIQUE 索引の backfill は重複値を拒否する`` () =
+let ``Session: UNIQUE索引のbackfillは重複値を拒否する`` () =
     withSession "ddl-unique-backfill" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 7), (2, 7)"
@@ -444,13 +444,13 @@ let ``Session: UNIQUE 索引の backfill は重複値を拒否する`` () =
             "重複値を含む UNIQUE 索引"
             (execSql db2 "CREATE UNIQUE INDEX ix_a ON t (a)")
 
-        // 失敗した backfill 後も同じ名前で作成でき、索引 keyspace が不完全なまま公開されていないことを確認する。
+        // 失敗したbackfill後も同じ名前で作成でき、索引keyspaceが不完全なまま公開されていないことを確認する。
         let db3 = exec db2 "CREATE INDEX ix_a ON t (a)"
         let _, found = ok (execSql db3 "SELECT id FROM t WHERE a = 7")
         Assert.Equal<int>(2, found.Rows.Length))
 
 [<Fact>]
-let ``RowStore.lastSeqNo: 書込み済みの SeqNo を巻き戻さない`` () =
+let ``RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`` () =
     let check (tag: string) (options: RowStoreOptions) =
         withDir tag (fun dir ->
             let store =
@@ -460,8 +460,8 @@ let ``RowStore.lastSeqNo: 書込み済みの SeqNo を巻き戻さない`` () =
             let entry = Entry.put key 500UL [| SqlValue.Int 7L |]
             let store = ok (RowStore.writeBatches [ (Keyspace.table "t", [| entry |]) ] store)
 
-            // engine の NextSeqNo が戻った状態（失敗した DDL でホストが保存しない状態）でも、
-            // 書込み済みの SeqNo を下回らない。
+            // engineのNextSeqNoが戻った状態（失敗したDDLでホストが保存しない状態）でも、
+            // 書込み済みのSeqNoを下回らない。
             let stale =
                 { store with
                     Engine = store.Engine.WithNextSeqNo(1UL)
@@ -474,17 +474,17 @@ let ``RowStore.lastSeqNo: 書込み済みの SeqNo を巻き戻さない`` () =
     check "last-seq-version" RowStoreOptions.Background
 
 [<Fact>]
-let ``Session: 失敗した UNIQUE backfill の後でも索引は古いエントリを復活させない`` () =
+let ``Session: 失敗したUNIQUE backfillの後でも索引は古いエントリを復活させない`` () =
     let check (tag: string) (options: RowStoreOptions) =
         withDir tag (fun dir ->
-            // 各チャンクがすぐ flush されるよう memtable を極小にする。
+            // 各チャンクがすぐflushされるようmemtableを極小にする。
             let store =
                 ok (RowStore.openStoreWithOptions { options with MemLimitBytes = Some 1 } dir)
 
             let session = ok (Session.OpenWithStore(dir, SessionOptions.Default, store))
             let session = exec session "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
 
-            // 8192 行を超えて複数チャンクにし、先頭の 2 行を重複させる。
+            // 8192行を超えて複数チャンクにし、先頭の2行を重複させる。
             let session =
                 [ 1..8 ]
                 |> List.fold
@@ -505,10 +505,10 @@ let ``Session: 失敗した UNIQUE backfill の後でも索引は古いエント
                 "重複値を含む UNIQUE 索引"
                 (execSql session "CREATE UNIQUE INDEX ix_a ON t (a)")
 
-            // 失敗した backfill のエントリ/後始末を残したまま削除する。
+            // 失敗したbackfillのエントリ/後始末を残したまま削除する。
             let session = exec session "DELETE FROM t WHERE id = 1"
 
-            // 同じ名前で作り直す。被覆列だけの検索は fetch せず索引キーから行を作る。
+            // 同じ名前で作り直す。被覆列だけの検索はfetchせず索引キーから行を作る。
             let session = exec session "CREATE INDEX ix_a ON t (a)"
 
             let ids s =
@@ -526,7 +526,7 @@ let ``Session: 失敗した UNIQUE backfill の後でも索引は古いエント
     check "ddl-failed-backfill-bg" RowStoreOptions.Background
 
 [<Fact>]
-let ``Session: 大量行で CREATE INDEX・UNIQUE INDEX・DROP TABLE が正しく通る`` () =
+let ``Session: 大量行でCREATE INDEX・UNIQUE INDEX・DROP TABLEが正しく通る`` () =
     withSession "ddl-index-chunks" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
 
@@ -549,21 +549,21 @@ let ``Session: 大量行で CREATE INDEX・UNIQUE INDEX・DROP TABLE が正し�
         let _, count = ok (execSql db3 "SELECT COUNT(*) FROM t WHERE a = 7")
         Assert.Equal<int64>(300L, asInt count.Rows.[0].[0])
 
-        // UNIQUE 検査も全件 Set を保持せず、索引走査で行う。
+        // UNIQUE検査も全件Setを保持せず、索引走査で行う。
         let db4 = exec db3 "CREATE UNIQUE INDEX ix_id ON t (id)"
         let _, found = ok (execSql db4 "SELECT COUNT(*) FROM t WHERE id = 1000")
         Assert.Equal<int64>(1L, asInt found.Rows.[0].[0])
 
-        // 同様に負荷の高い DROP TABLE もチャンクで後始末できる。
+        // 同様に負荷の高いDROP TABLEもチャンクで後始末できる。
         let db5 = exec db4 "DROP TABLE t"
         let db6 = exec db5 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
         let _, after = ok (execSql db6 "SELECT COUNT(*) FROM t")
         Assert.Equal<int64>(0L, asInt after.Rows.[0].[0]))
 
 [<Fact>]
-let ``Session: CREATE INDEX は残った索引エントリを消してから backfill する`` () =
+let ``Session: CREATE INDEXは残った索引エントリを消してからbackfillする`` () =
     withDir "create-index-stale" (fun dir ->
-        // 前回の失敗などで索引 keyspace にだけ残った行を用意する。
+        // 前回の失敗などで索引keyspaceにだけ残った行を用意する。
         let staleKey =
             KeyBuilder.ofIndexAndPrimary [| SqlValue.Int 999L |] [| SqlValue.Int 999L |]
             |> ok
@@ -584,9 +584,9 @@ let ``Session: CREATE INDEX は残った索引エントリを消してから bac
         ok (db2.Close()))
 
 [<Fact>]
-let ``Session: カタログ保存前に落ちた CREATE INDEX の孤児を open 時に回収する`` () =
+let ``Session: カタログ保存前に落ちたCREATE INDEXの孤児をopen時に回収する`` () =
     withDir "create-index-journal-orphan" (fun dir ->
-        // カタログ保存前に crash した CREATE INDEX の索引エントリとジャーナルを用意する。
+        // カタログ保存前にcrashしたCREATE INDEXの索引エントリとジャーナルを用意する。
         let staleKey =
             KeyBuilder.ofIndexAndPrimary [| SqlValue.Int 999L |] [| SqlValue.Int 999L |]
             |> ok
@@ -600,7 +600,7 @@ let ``Session: カタログ保存前に落ちた CREATE INDEX の孤児を open 
         ok (RowStore.close store)
 
         let db0 = openDiskSession dir
-        // open でジャーナルが片付けられている。
+        // openでジャーナルが片付けられている。
         Assert.Empty(ok (DropCleanup.pending dir))
 
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
@@ -610,7 +610,7 @@ let ``Session: カタログ保存前に落ちた CREATE INDEX の孤児を open 
         ok (db2.Close()))
 
 [<Fact>]
-let ``Session: UNIQUE 索引の backfill は複数の NULL を許す`` () =
+let ``Session: UNIQUE索引のbackfillは複数のNULLを許す`` () =
     withSession "unique-null-backfill" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, NULL), (2, NULL)"
@@ -619,7 +619,7 @@ let ``Session: UNIQUE 索引の backfill は複数の NULL を許す`` () =
         Assert.Equal<int64>(2L, asInt count.Rows.[0].[0]))
 
 [<Fact>]
-let ``Session: DROP TABLE 後の同名再作成で旧データが復活しない`` () =
+let ``Session: DROP TABLE後の同名再作成で旧データが復活しない`` () =
     withSession "drop-table-recreate" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)"
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (1, 'old'), (2, 'old')")
@@ -629,7 +629,7 @@ let ``Session: DROP TABLE 後の同名再作成で旧データが復活しない
         Assert.Equal<int64>(0L, asInt res.Rows.[0].[0]))
 
 [<Fact>]
-let ``Session: 索引ごと DROP TABLE しても旧索引エントリが復活しない`` () =
+let ``Session: 索引ごとDROP TABLEしても旧索引エントリが復活しない`` () =
     withSession "drop-table-index" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)"
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (1,10),(2,20)")
@@ -641,7 +641,7 @@ let ``Session: 索引ごと DROP TABLE しても旧索引エントリが復活�
         Assert.Equal<int>(0, res.Rows.Length))
 
 [<Fact>]
-let ``Session: DROP TABLE は索引 keyspace の孤児エントリも消す`` () =
+let ``Session: DROP TABLEは索引keyspaceの孤児エントリも消す`` () =
     withDir "drop-table-stale" (fun dir ->
         let db0 = openDiskSession dir
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)"
@@ -649,7 +649,7 @@ let ``Session: DROP TABLE は索引 keyspace の孤児エントリも消す`` ()
         let db3 = exec db2 "CREATE INDEX ix_g ON t (g)"
         ok (db3.Close())
 
-        // 前回の失敗などで索引 keyspace にだけ残った行を追加する。
+        // 前回の失敗などで索引keyspaceにだけ残った行を追加する。
         let staleKey =
             KeyBuilder.ofIndexAndPrimary [| SqlValue.Int 999L |] [| SqlValue.Int 999L |]
             |> ok
@@ -684,7 +684,7 @@ let ``Session: DROP TABLE は索引 keyspace の孤児エントリも消す`` ()
         ok (RowStore.close store))
 
 [<Fact>]
-let ``Session: 中断した DROP の後始末を open 時に再開する`` () =
+let ``Session: 中断したDROPの後始末をopen時に再開する`` () =
     withDir "drop-cleanup-recover" (fun dir ->
         let db0 = openDiskSession dir
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
@@ -692,7 +692,7 @@ let ``Session: 中断した DROP の後始末を open 時に再開する`` () =
         let db3 = exec db2 "CREATE INDEX ix_a ON t (a)"
         ok (db3.Close())
 
-        // カタログ削除直後・keyspace 後始末前にクラッシュした状態を作る。
+        // カタログ削除直後・keyspace後始末前にクラッシュした状態を作る。
         let store = ok (RowStore.openStore dir)
         let previous = ok (Catalog.load store)
         let next = Catalog.removeTable "t" previous
@@ -700,7 +700,7 @@ let ``Session: 中断した DROP の後始末を open 時に再開する`` () =
         ok (DropCleanup.write store.Root [ Keyspace.table "t"; Keyspace.index "ix_a" ])
         ok (RowStore.close store)
 
-        // open 時にジャーナルを検出して後始末を再開する。
+        // open時にジャーナルを検出して後始末を再開する。
         let db4 = openDiskSession dir
         Assert.Empty(ok (db4.TableNames()))
         ok (db4.Close())
@@ -719,7 +719,7 @@ let ``Session: 中断した DROP の後始末を open 時に再開する`` () =
         ok (RowStore.close store))
 
 [<Fact>]
-let ``Session: カタログ保存に失敗した DROP は後始末ジャーナルを残す`` () =
+let ``Session: カタログ保存に失敗したDROPは後始末ジャーナルを残す`` () =
     withDir "drop-cleanup-save-fail" (fun dir ->
         let armed = ref false
         let store = ok (RowStore.openStore dir)
@@ -735,17 +735,17 @@ let ``Session: カタログ保存に失敗した DROP は後始末ジャーナ�
             ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
             armed.Value <- true
             expectErrorKind ErrorKind.IoError "カタログ保存の失敗" (session.Execute "DROP TABLE t")
-            // WAL の commit だけ成立している場合、再起動後のカタログは削除済みで
-            // keyspace の後始末が必要になる。ここでジャーナルを消してはいけない。
+            // WALのcommitだけ成立している場合、再起動後のカタログは削除済みで
+            // keyspaceの後始末が必要になる。ここでジャーナルを消してはいけない。
             Assert.NotEmpty(ok (DropCleanup.pending dir))
         finally
             armed.Value <- false
             session.Close() |> ignore)
 
 [<Fact>]
-let ``Session: 壊れた DROP ジャーナルでも open は続く`` () =
+let ``Session: 壊れたDROPジャーナルでもopenは続く`` () =
     withDir "drop-cleanup-corrupt" (fun dir ->
-        // 復号できない行があっても、後始末対象を特定できないだけなので open は止めない。
+        // 復号できない行があっても、後始末対象を特定できないだけなのでopenは止めない。
         System.IO.File.WriteAllText(System.IO.Path.Combine(dir, ".drop-cleanup"), "!!!\n")
 
         let session = ok (Session.OpenWithSync(dir, SessionOptions.Default))
@@ -753,16 +753,16 @@ let ``Session: 壊れた DROP ジャーナルでも open は続く`` () =
         ok (session.Close()) |> ignore)
 
 [<Fact>]
-let ``Session: DROP INDEX 後の同名再作成で旧索引エントリが復活しない`` () =
+let ``Session: DROP INDEX後の同名再作成で旧索引エントリが復活しない`` () =
     withSession "drop-index-recreate" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)"
         let db2, _ = ok (execSql db1 "INSERT INTO t VALUES (1,10),(2,20)")
         let db3 = exec db2 "CREATE INDEX ix_g ON t (g)"
-        // 索引を落としてから行を消す（この間は索引 tombstone が書かれない）
+        // 索引を落としてから行を消す（この間は索引tombstoneが書かれない）
         let db4 = exec db3 "DROP INDEX ix_g"
         let db5 = exec db4 "DELETE FROM t WHERE id = 1"
         let db6 = exec db5 "CREATE INDEX ix_g ON t (g)"
-        // 旧エントリが keyspace に残っていれば、消した行が索引検索で復活する
+        // 旧エントリがkeyspaceに残っていれば、消した行が索引検索で復活する
         let _, gone = ok (execSql db6 "SELECT id FROM t WHERE g = 10")
         Assert.Equal<int>(0, gone.Rows.Length)
 
@@ -789,7 +789,7 @@ let ``Session: 一連の流れが誤差なく通る`` () =
         Assert.Equal<int64>(25L, asInt sum.Rows.[0].[1])
         Assert.Equal<int64>(35L, asInt sum.Rows.[0].[2])
 
-        // GROUP BY（seed の age は 30, 25, 35, 25 → 25 が 2 行、30 と 35 が 1 行）
+        // GROUP BY（seedのageは30, 25, 35, 25 → 25が2行、30と35が1行）
         let grouped = query db "SELECT age, COUNT(*) FROM people GROUP BY age ORDER BY age"
         Assert.Equal<int>(3, grouped.Rows.Length)
         Assert.Equal<int64>(25L, asInt grouped.Rows.[0].[0])
@@ -824,7 +824,7 @@ let ``Session: 一連の流れが誤差なく通る`` () =
         let after = query db3 "SELECT COUNT(*) FROM people"
         Assert.Equal<int64>(3L, asInt after.Rows.[0].[0])
 
-        // 例外は「例外を投げずに Result で返す」
+        // 例外は「例外を投げずにResultで返す」
         match execSql db3 "SELECT * FROM nope" with
         | Ok(_, _) -> Assert.Fail("存在しないテーブルで成功してよいはずがない")
         | Error e -> Assert.Contains("nope", DbError.toDisplayString e)
@@ -832,12 +832,12 @@ let ``Session: 一連の流れが誤差なく通る`` () =
         ok (db3.Close()))
 
 [<Fact>]
-let ``末尾再帰: 60 段の入れ子 JOIN が正しい行を返す`` () =
-    // plan の深さは JOIN の数だけ伸びる（サブクエリ未対応なので Join が唯一の源泉）。
-    // exec は descend（積む側）/ unwind（回す側）で末尾化済みだが、
+let ``末尾再帰: 60段の入れ子JOINが正しい行を返す`` () =
+    // planの深さはJOINの数だけ伸びる（サブクエリ未対応なのでJoinが唯一の源泉）。
+    // execはdescend（積む側）/ unwind（回す側）で末尾化済みだが、
     // 左へ下ろす「右テーブルを除いたスキーマ」が段をまたいで正しく累積するかは
     // 深さ方向で検証する。
-    // 作成は fsync 主導なので段数は 60 に抑える（120 段で 9 秒かかる実測あり）。
+    // 作成はfsync主導なので段数は60に抑える（120段で9秒かかる実測あり）。
     let n = 60
 
     withSession "deepjoin" (fun db0 ->
@@ -854,7 +854,7 @@ let ``末尾再帰: 60 段の入れ子 JOIN が正しい行を返す`` () =
             |> Array.mapi (fun i name -> sprintf "INSERT INTO %s VALUES (1,%d),(2,%d)" name i i)
             |> Array.fold (fun db sql -> exec db sql) db1
 
-        // ON は「1 つ前 のテーブル」と結ぶ（左深いチェーンを作る）。
+        // ONは「1つ前 のテーブル」と結ぶ（左深いチェーンを作る）。
         let onClauses =
             names
             |> Array.skip 1
@@ -863,7 +863,7 @@ let ``末尾再帰: 60 段の入れ子 JOIN が正しい行を返す`` () =
 
         let sql = sprintf "SELECT t0.v, t%d.v FROM t0 %s ORDER BY t0.v" (n - 1) onClauses
         let _, res = ok (execSql db2 sql)
-        // id = 1 と 2 の 2 行が全段で一致する（エラーで 0 行になっていないこと）。
+        // id = 1と2の2行が全段で一致する（エラーで0行になっていないこと）。
         Assert.Equal<int>(2, res.Rows.Length)
         Assert.Equal<int>(2, res.Columns.Length)
         Assert.Equal<int64>(0L, asInt res.Rows.[0].[0])
@@ -872,14 +872,14 @@ let ``末尾再帰: 60 段の入れ子 JOIN が正しい行を返す`` () =
         Assert.Equal<int64>(int64 (n - 1), asInt res.Rows.[1].[1]))
 
 [<Fact>]
-let ``末尾再帰: 多数の列を持つ INSERT / UPDATE が完了する`` () =
+let ``末尾再帰: 多数の列を持つINSERT / UPDATEが完了する`` () =
     // 値リストの評価（gatherWith）は `evalOne … >>= fun … -> coerce …
     // >>= fun … -> gather …` で列の数だけフレームが積まれていた
     // （→ StackOverflow / exit 134）。`match` で受けて末尾再帰にしてある。
     let cols = 2_000
     let names = Array.init cols (fun i -> sprintf "c%d" i)
 
-    // 主キーは必須（無いと CREATE TABLE 自体がエラーになる）。
+    // 主キーは必須（無いとCREATE TABLE自体がエラーになる）。
     let decls =
         names
         |> Array.mapi (fun i c -> sprintf "%s INTEGER%s" c (if i = 0 then " PRIMARY KEY" else ""))
@@ -895,8 +895,8 @@ let ``末尾再帰: 多数の列を持つ INSERT / UPDATE が完了する`` () =
         Assert.Equal(1, inserted.Rows.Length)
         Assert.Equal(cols, inserted.Columns.Length)
 
-        // UPDATE も同じ経路（SET の数だけ gather が回る）。SET の列数は
-        // パーサの assigns にも効くので、こちらも末尾再帰にしてある。
+        // UPDATEも同じ経路（SETの数だけgatherが回る）。SETの列数は
+        // パーサのassignsにも効くので、こちらも末尾再帰にしてある。
         // 主キー（c0）は書き換えない（主キー更新は既知の別件なので外す）。
         let sets =
             Array.init (cols - 1) (fun i -> sprintf "c%d = %d" (i + 1) (i + 2))
@@ -957,25 +957,25 @@ let ``Session: カタログ破損で開くのに失敗してもロックを解�
 
         expectError "壊れたカタログを読めてしまう" (Session.OpenWithSync(dir, SessionOptions.Default))
 
-        // 失敗した open がロックを残していると、ここで IoError になる。
+        // 失敗したopenがロックを残していると、ここでIoErrorになる。
         let store = ok (RowStore.openStore dir)
         ok (RowStore.close store))
 
 [<Fact>]
-let ``Session: プロセス再起動を模して Disk から復元できる`` () =
+let ``Session: プロセス再起動を模してDiskから復元できる`` () =
     withDir "reopen" (fun dir ->
         let db = seedLibrary (openDiskSession dir)
         ok (db.Close())
 
         // 別ハンドルを「別プロセス」として扱う。
         let reopened = openDiskSession dir
-        // `TableNames` の並び順は保証されない（keyspace のディレクトリ順）のでソートする。
+        // `TableNames` の並び順は保証されない（keyspaceのディレクトリ順）のでソートする。
         Assert.Equal<string list>([ "orders"; "people" ], ok (reopened.TableNames()) |> List.sort)
 
         let people = query reopened "SELECT COUNT(*) FROM people"
         Assert.Equal<int64>(4L, asInt people.Rows.[0].[0])
 
-        // 索引が「作られる前」に入った行も引ける（backfill の検証）
+        // 索引が「作られる前」に入った行も引ける（backfillの検証）
         let byIndex = query reopened "SELECT id FROM people WHERE name = 'carol'"
         Assert.Equal<int>(1, byIndex.Rows.Length)
         Assert.Equal<int64>(3L, asInt byIndex.Rows.[0].[0])
@@ -983,10 +983,10 @@ let ``Session: プロセス再起動を模して Disk から復元できる`` ()
         ok (reopened.Close()))
 
 [<Fact>]
-let ``Session: Close しなくても commit 済みの行は残る`` () =
+let ``Session: Closeしなくてもcommit済みの行は残る`` () =
     withDir "crash" (fun dir ->
         let _db = seedLibrary (openDiskSession dir)
-        // Close を呼ばない（memtable は SSTable 未落下、残るのは WAL 再生のみ）。
+        // Closeを呼ばない（memtableはSSTable未落下、残るのはWAL再生のみ）。
         let reopened = ok (openWithTakingOver dir)
 
         let count = query reopened "SELECT COUNT(*) FROM people"
@@ -995,9 +995,9 @@ let ``Session: Close しなくても commit 済みの行は残る`` () =
         ok (reopened.Close()))
 
 [<Fact>]
-let ``Session: 別プロセスが開いている DB は開けない`` () =
+let ``Session: 別プロセスが開いているDBは開けない`` () =
     withDir "proc-lock" (fun dir ->
-        // 別プロセスが `FileShare.None` でロックを押さえている状態（同一プロセスの別 fd でも同じ扱い）。
+        // 別プロセスが `FileShare.None` でロックを押さえている状態（同一プロセスの別fdでも同じ扱い）。
         use _held =
             new System.IO.FileStream(
                 System.IO.Path.Combine(dir, ".rykdb.format"),
@@ -1009,7 +1009,7 @@ let ``Session: 別プロセスが開いている DB は開けない`` () =
         expectErrorKind ErrorKind.IoError "別プロセスが開いている DB は開けない" (Session.OpenWithSync(dir, SessionOptions.Default)))
 
 [<Fact>]
-let ``Session: 同じ root を二度開くと同じプロセスのエラーになり、Close 後は開ける`` () =
+let ``Session: 同じrootを二度開くと同じプロセスのエラーになり、Close後は開ける`` () =
     withDir "proc-lock-share" (fun dir ->
         let lockPath = System.IO.Path.Combine(dir, ".rykdb.format")
 
@@ -1029,10 +1029,10 @@ let ``Session: 同じ root を二度開くと同じプロセスのエラーに�
 
         let db1 = openDiskSession dir
         Assert.False(canLockExternally ())
-        // 同じ root を二度開くと、memtable が分かれて古い行を読むので拒否する。
+        // 同じrootを二度開くと、memtableが分かれて古い行を読むので拒否する。
         expectErrorKind ErrorKind.IoError "同じ root の二重オープン" (Session.OpenWithSync(dir, SessionOptions.Default))
 
-        // Close すればロックも外れ、開き直せる。
+        // Closeすればロックも外れ、開き直せる。
         ok (db1.Close())
         Assert.True(canLockExternally ())
 
@@ -1040,23 +1040,23 @@ let ``Session: 同じ root を二度開くと同じプロセスのエラーに�
         ok (db2.Close()))
 
 [<Fact>]
-let ``Session: transaction 中の Session を Close してもロックが外れる`` () =
+let ``Session: transaction中のSessionをCloseしてもロックが外れる`` () =
     withDir "proc-lock-txn" (fun dir ->
         let session = openDiskSession dir
         ok (session.Begin())
-        // 進行中 transaction を持つ接続を閉じても、rollback してからロックが外れる。
+        // 進行中transactionを持つ接続を閉じても、rollbackしてからロックが外れる。
         ok (session.Close())
         openDiskSession dir |> fun next -> ok (next.Close()))
 
 [<Fact>]
-let ``Session: 返した行を書き換えても DB の内容は変わらない`` () =
+let ``Session: 返した行を書き換えてもDBの内容は変わらない`` () =
     withSession "row-alias" (fun db0 ->
         let db = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v BLOB)"
         let db = exec db "INSERT INTO t VALUES (1, X'0102')"
         let result = query db "SELECT id, v FROM t"
         Assert.Equal<int>(1, result.Rows.Length)
 
-        // 返された行配列と Blob の byte[] を書き換える。
+        // 返された行配列とBlobのbyte[] を書き換える。
         result.Rows.[0].[0] <- SqlValue.Int 99L
 
         match result.Rows.[0].[1] with
@@ -1071,13 +1071,13 @@ let ``Session: 返した行を書き換えても DB の内容は変わらない`
         | _ -> Assert.Fail "BLOB ではありません")
 
 [<Fact>]
-let ``Session: 非被覆索引は本体から列を fetch する`` () =
+let ``Session: 非被覆索引は本体から列をfetchする`` () =
     withSession "index-fetch" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b TEXT)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 10, 'x'), (2, 20, 'y')"
         let db3 = exec db2 "CREATE INDEX ix_a ON t (a)"
 
-        // 索引列 a で引き、非被覆列 b を本体から取る。
+        // 索引列aで引き、非被覆列bを本体から取る。
         let _, byIndex = ok (execSql db3 "SELECT b FROM t WHERE a = 20")
         Assert.Equal(1, byIndex.Rows.Length)
         Assert.Equal<string>("y", asText byIndex.Rows.[0].[0])
@@ -1088,18 +1088,18 @@ let ``Session: 非被覆索引は本体から列を fetch する`` () =
         Assert.Equal<int64>(10L, asInt all.Rows.[0].[1])
         Assert.Equal<string>("x", asText all.Rows.[0].[2])
 
-        // 値を必要としない集約は fetch しない（件数は索引だけで分かる）。
+        // 値を必要としない集約はfetchしない（件数は索引だけで分かる）。
         let _, count = ok (execSql db3 "SELECT COUNT(*) FROM t WHERE a >= 0")
         Assert.Equal<int64>(2L, asInt count.Rows.[0].[0])
 
-        // ALTER で足した列も索引経由で fetch できる。
+        // ALTERで足した列も索引経由でfetchできる。
         let db4 = exec db3 "ALTER TABLE t ADD COLUMN c INTEGER DEFAULT 7"
         let _, added = ok (execSql db4 "SELECT c, b FROM t WHERE a = 10")
         Assert.Equal<int64>(7L, asInt added.Rows.[0].[0])
         Assert.Equal<string>("x", asText added.Rows.[0].[1]))
 
 [<Fact>]
-let ``Session: 索引 fetch は transaction の書き込みを見る`` () =
+let ``Session: 索引fetchはtransactionの書き込みを見る`` () =
     withSession "index-fetch-txn" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b TEXT)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 10, 'x'), (2, 20, 'y')"

@@ -1,24 +1,24 @@
 namespace RykDb.Core
 
-/// 同じ DB を二重に開かないようにする（`.rykdb.format`）。
+/// 同じDBを二重に開かないようにする（`.rykdb.format`）。
 /// <remarks>
-/// **別プロセス**の同時オープンは WAL / MANIFEST を壊すので `FileShare.None` で拒否する。
-/// 排他のための専用ファイルは作らず、レイアウトの format マーカーを開いたままロックを兼ねる。
-/// **同じプロセス**でも既に開いている root は二度開けない。
-/// `Session.OpenWith` のたびに別の `RowStore`（別 memtable / WAL ビュー）ができ、
-/// 一方の commit が他方から見えない（古い行を読んでしまう）ため。
+/// **別プロセス**の同時オープンはWAL / MANIFESTを壊すので `FileShare.None` で拒否する。
+/// 排他のための専用ファイルは作らず、レイアウトのformatマーカーを開いたままロックを兼ねる。
+/// **同じプロセス**でも既に開いているrootは二度開けない。
+/// `Session.OpenWith` のたびに別の `RowStore`（別memtable / WALビュー）ができ、
+/// 一方のcommitが他方から見えない（古い行を読んでしまう）ため。
 /// クラッシュ再現テストだけは `takeOver = true` で意図的に二重オープンする。
-/// 最後のハンドルを Close するとファイルロックも解放される。
+/// 最後のハンドルをCloseするとファイルロックも解放される。
 /// </remarks>
 module internal ProcessLock =
-    /// root に置く format マーカー名。
+    /// rootに置くformatマーカー名。
     /// 開いたまま保持して、レイアウト検証とプロセス間ロックを兼ねる。
     let FormatFileName = ".rykdb.format"
 
-    /// 台帳の更新だけを直列化する（ロック自体は root ごとに 1本）。
+    /// 台帳の更新だけを直列化する（ロック自体はrootごとに1本）。
     let private Gate = new System.Threading.SemaphoreSlim(1, 1)
 
-    /// 正規化した root -> (トークン -> プロセス内で共有する FileStream)。
+    /// 正規化したroot -> (トークン -> プロセス内で共有するFileStream)。
     let private Held =
         System.Collections.Concurrent.ConcurrentDictionary<
             string,
@@ -26,7 +26,7 @@ module internal ProcessLock =
          >
             System.StringComparer.Ordinal
 
-    /// ロックを取り、解除に使うトークンと、開いたままの format ファイルを返す。
+    /// ロックを取り、解除に使うトークンと、開いたままのformatファイルを返す。
     /// - 別プロセスが開いている → `IoError`
     /// - 同じプロセスが既に開いている → `takeOver` でなければ `IoError`
     let acquire (root: string) (takeOver: bool) =
@@ -70,7 +70,7 @@ module internal ProcessLock =
             Gate.Release() |> ignore
 
     /// ロックを解除する（二重解除は無害）。
-    /// 同じ root を開いている他トークンが残っていればロックは保持したまま。
+    /// 同じrootを開いている他トークンが残っていればロックは保持したまま。
     let release (root: string) (token: obj) =
         Gate.Wait()
 
@@ -89,12 +89,12 @@ module internal ProcessLock =
         finally
             Gate.Release() |> ignore
 
-/// プロセスロックを保持する 1本分の寿命。
+/// プロセスロックを保持する1本分の寿命。
 /// <remarks>
 /// ロックの解放は `ForceRelease` だけ（`RowStore.close` とエラー経路が呼ぶ）。
 /// 二重解放は `ProcessLock.release` の台帳で無害になる。
-/// DB を開閉する所有者は `DatabaseHost` 1つなので、接続ごとの所有者トークンは持たない。
+/// DBを開閉する所有者は `DatabaseHost` 1つなので、接続ごとの所有者トークンは持たない。
 /// </remarks>
 type internal ProcessLockLease internal (root: string, token: obj) =
-    /// 強制的にロックを解放する（RowStore を直接閉じるテスト・エラー経路用）。
+    /// 強制的にロックを解放する（RowStoreを直接閉じるテスト・エラー経路用）。
     member _.ForceRelease() = ProcessLock.release root token

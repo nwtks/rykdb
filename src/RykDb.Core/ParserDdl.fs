@@ -47,14 +47,14 @@ module internal ParserDdl =
         else
             ret ()
 
-    /// `REFERENCES 親 [(列 [, …])]` の列リスト（省略可）を読む。
+    /// `REFERENCES親 [(列 [, …])]` の列リスト（省略可）を読む。
     let private parseReferenceColumns (st: PState) =
         if isSymbol "(" st then
             parseParenIdentList st |> Result.map (fun (cols, st) -> Some cols, st)
         else
             ret (None, st)
 
-    /// `REFERENCES 親 [(列 [, …])]` を読む。
+    /// `REFERENCES親 [(列 [, …])]` を読む。
     let private parseReferences (st: PState) =
         result {
             let! parent, st = parseIdent st
@@ -79,7 +79,7 @@ module internal ParserDdl =
            | Token.Keyword "KEY" -> true
            | _ -> false
 
-    /// `DEFAULT 式` を読む（重複指定はエラー）。
+    /// `DEFAULT式` を読む（重複指定はエラー）。
     let private parseColumnDefault (c: ColumnConstraint) (st: PState) =
         if c.Default.IsSome then
             fail "DEFAULT は 1回だけ指定できます" st
@@ -88,7 +88,7 @@ module internal ParserDdl =
             | Ok(e, st) -> ret (Some { c with Default = Some e }, { st with InDefault = false })
             | Error e -> err e
 
-    /// `REFERENCES 親` を読む。
+    /// `REFERENCES親` を読む。
     let private parseColumnReferences (c: ColumnConstraint) (st: PState) =
         match advance st |> parseReferences with
         | Ok(r, st) -> ret (Some { c with References = Some r }, st)
@@ -305,7 +305,7 @@ module internal ParserDdl =
             return unique, ifNotExists, name, st
         }
 
-    /// `ON テーブル (列, …)` を読む。
+    /// `ONテーブル (列, …)` を読む。
     let private parseCreateIndexTail (st: PState) =
         result {
             let! _, st = expectKeyword "ON" st
@@ -392,7 +392,7 @@ module internal ParserDdl =
                 st
         }
 
-    /// `ALTER TABLE 旧名 RENAME TO 新名`。
+    /// `ALTER TABLE旧名RENAME TO新名`。
     let private alterRenameTable (name: string) (st: PState) =
         result {
             let! newName, st = parseIdent (advance st)
@@ -414,7 +414,7 @@ module internal ParserDdl =
         else
             fail message st
 
-    /// `ALTER TABLE t RENAME [COLUMN] 旧名 TO 新名`。
+    /// `ALTER TABLE t RENAME [COLUMN] 旧名TO新名`。
     let private alterRenameColumn (name: string) (st: PState) =
         let st = if isIdentName "COLUMN" st then advance st else st
 
@@ -442,7 +442,7 @@ module internal ParserDdl =
         else
             alterRenameColumn name st
 
-    /// `SET DEFAULT 値`。
+    /// `SET DEFAULT値`。
     let private alterColumnSetDefault (name: string) (column: string) (st: PState) =
         result {
             let! value, st = ParserExpr.parseExprValue { advance st with InDefault = true }
@@ -573,7 +573,7 @@ module internal ParserDdl =
         else
             fail "ALTER INDEX の後ろには RENAME TO が必要です" st
 
-    /// `ALTER INDEX 旧名 RENAME TO 新名`。
+    /// `ALTER INDEX旧名RENAME TO新名`。
     let private parseAlterIndex (st: PState) =
         result {
             let! _, st = expectKeyword "INDEX" st

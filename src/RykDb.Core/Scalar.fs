@@ -1,21 +1,21 @@
 namespace RykDb.Core
 
 module internal Scalar =
-    /// LIKE のトークン。
-    /// リテラルは UTF-16 の code unit ではなく Unicode コードポイントで持つ
-    /// （`_` の 1文字と同じ単位に揃える）。
+    /// LIKEのトークン。
+    /// リテラルはUTF-16のcode unitではなくUnicodeコードポイントで持つ
+    /// （`_` の1文字と同じ単位に揃える）。
     type internal LikeToken =
         | LiteralCodePoint of int
         | AnyOne
         | AnyMany
 
-    /// コンパイル済みの LIKE パターン。
-    /// リテラルは計画時に `Eval.prepare` が 1回だけコンパイルし、
+    /// コンパイル済みのLIKEパターン。
+    /// リテラルは計画時に `Eval.prepare` が1回だけコンパイルし、
     /// 行ごとの再コンパイルをしない（列パターンだけは評価のたびにコンパイルする）。
     type internal LikePattern = { Tokens: LikeToken array }
 
-    /// 位置 i の Unicode コードポイントと、その UTF-16 幅（1 または 2）。
-    /// 対になっていないサロゲートは 1 コード単位として返す（範囲外アクセスを避ける）。
+    /// 位置iのUnicodeコードポイントと、そのUTF-16幅（1または2）。
+    /// 対になっていないサロゲートは1コード単位として返す（範囲外アクセスを避ける）。
     let private codePointAt (text: System.ReadOnlySpan<char>) (i: int) =
         let c = text.[i]
 
@@ -28,7 +28,7 @@ module internal Scalar =
         else
             struct (int c, 1)
 
-    /// ESCAPE の解釈ループ（末尾再帰）。
+    /// ESCAPEの解釈ループ（末尾再帰）。
     [<TailCall>]
     let rec private compileTokensLoop (escape: int option) (pattern: string) (i: int) (acc: LikeToken list) =
         if i >= pattern.Length then
@@ -54,12 +54,12 @@ module internal Scalar =
                 | '_' -> compileTokensLoop escape pattern (i + 1) (AnyOne :: acc)
                 | _ -> compileTokensLoop escape pattern (i + w) (LiteralCodePoint cp :: acc)
 
-    /// ESCAPE を解釈してパターンをトークン列にする。
-    /// ESCAPE の後に文字が無ければ TypeError。
-    /// ESCAPE 文字とエスケープした文字は 1 コードポイントとして扱う。
+    /// ESCAPEを解釈してパターンをトークン列にする。
+    /// ESCAPEの後に文字が無ければTypeError。
+    /// ESCAPE文字とエスケープした文字は1コードポイントとして扱う。
     let compileTokens (escape: int option) (pattern: string) = compileTokensLoop escape pattern 0 []
 
-    /// ESCAPE なしを表すコードポイント。
+    /// ESCAPEなしを表すコードポイント。
     [<Literal>]
     let NoEscape = -1
 
@@ -71,16 +71,16 @@ module internal Scalar =
         else
             i
 
-    /// テキストを 1 コードポイント進める（`%` のバックトラック用）。
+    /// テキストを1コードポイント進める（`%` のバックトラック用）。
     let private advanceCodePoint (text: System.ReadOnlySpan<char>) (i: int) =
         let struct (_, w) = codePointAt text i
         i + w
 
     /// トークン列によるワイルドカード照合。
     /// 最後の `%` だけを覚えて戻る貪欲法（指数的なバックトラックをしない）。
-    /// `%` の位置は int（-1 = なし）で持つ。option は行ごとに割り当てるため使わない。
-    /// span はローカル関数に捕捉できないため、ループはモジュールスコープに置く。
-    /// テキストの位置は UTF-16 の code unit 添字だが、進める単位はコードポイント。
+    /// `%` の位置はint（-1 = なし）で持つ。optionは行ごとに割り当てるため使わない。
+    /// spanはローカル関数に捕捉できないため、ループはモジュールスコープに置く。
+    /// テキストの位置はUTF-16のcode unit添字だが、進める単位はコードポイント。
     [<TailCall>]
     let rec private goLike
         (tokens: LikeToken array)
@@ -121,8 +121,8 @@ module internal Scalar =
     /// コンパイル済みトークン列で照合する（`Eval.prepare` がコンパイルした結果を使う）。
     let matchLikeTokens (tokens: LikeToken array) (text: System.ReadOnlySpan<char>) = goLike tokens text 0 0 -1 0
 
-    /// ESCAPE 句の文字列を 1 コードポイントとして取り出す。
-    /// コードポイントが 1個でなければ TypeError。
+    /// ESCAPE句の文字列を1コードポイントとして取り出す。
+    /// コードポイントが1個でなければTypeError。
     let escapeCodePoint (s: string) =
         if s.Length = 1 then
             ret (int s.[0])
@@ -149,9 +149,9 @@ module internal Scalar =
         else
             charLengthLoop s (i + 1) (n + 1)
 
-    /// Unicode のコードポイント数を数える。
-    /// `string.Length` は UTF-16 の code unit 数なので、
-    /// サロゲートペア（BMP 外の文字）を 1文字として数える。
+    /// Unicodeのコードポイント数を数える。
+    /// `string.Length` はUTF-16のcode unit数なので、
+    /// サロゲートペア（BMP外の文字）を1文字として数える。
     let private charLength (s: string) = charLengthLoop s 0 0
 
     /// 引数個数を検証する。
@@ -161,13 +161,13 @@ module internal Scalar =
         else
             err (sprintf "%s 関数は %d個の引数が必要ですが、%d個渡されました" upper n args.Length |> DbError.name)
 
-    /// 引数を文字列として扱う（NULL 以外は表示形式に変換する）。
+    /// 引数を文字列として扱う（NULL以外は表示形式に変換する）。
     let private asStr (v: SqlValue) =
         match SqlValue.asText v with
         | Some t -> t
         | None -> SqlValue.toDisplayString v
 
-    /// 最初の NULL でない引数を探す。
+    /// 最初のNULLでない引数を探す。
     [<TailCall>]
     let rec private find (args: SqlValue array) (i: int) =
         if i >= args.Length then ret SqlValue.Null

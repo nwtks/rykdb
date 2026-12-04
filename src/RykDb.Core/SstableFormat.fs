@@ -1,5 +1,5 @@
 // ===========================================================================
-// SSTable のファイル形式 — 定数・Footer・読み取りメタデータ。
+// SSTableのファイル形式 — 定数・Footer・読み取りメタデータ。
 //
 //   [Block 0]...[Block N-1][Meta][Bloom][Index][Footer 84 bytes]
 //
@@ -8,7 +8,7 @@
 
 namespace RykDb.Core
 
-/// 索引の 1要素。
+/// 索引の1要素。
 /// 各ブロックの位置と長さを張る。
 type internal SstIndexEntry =
     {
@@ -18,7 +18,7 @@ type internal SstIndexEntry =
         Length: int
     }
 
-/// footer を decode した情報。
+/// footerをdecodeした情報。
 type internal SstFooterInfo =
     {
         Version: int
@@ -34,12 +34,12 @@ type internal SstFooterInfo =
     }
 
 module internal SstableFooter =
-    /// SSTable ファイルのマジック文字列。
+    /// SSTableファイルのマジック文字列。
     [<Literal>]
     let Magic = "RykDbSST"
 
     /// 書き出すファイルのバージョン（6）。
-    /// ブロック末尾とメタデータ（meta / Bloom / index）・Footer を CRC32C で検証する。
+    /// ブロック末尾とメタデータ（meta / Bloom / index）・FooterをCRC32Cで検証する。
     /// 全体チェックサムは持たず、部分読みでは読まなかったブロックは検証されない。
     [<Literal>]
     let private Version = 6
@@ -48,11 +48,11 @@ module internal SstableFooter =
     [<Literal>]
     let private MinReadableVersion = 6
 
-    /// 最新 Footer の固定長（本体 80 + Footer チェックサム 4）。
+    /// 最新Footerの固定長（本体80 + Footerチェックサム4）。
     [<Literal>]
     let FooterSize = 84
 
-    /// Footer で footerChecksum がカバーするバイト数（metadataChecksum フィールド込み）。
+    /// FooterでfooterChecksumがカバーするバイト数（metadataChecksumフィールド込み）。
     [<Literal>]
     let private FooterChecksumLength = 80
 
@@ -60,20 +60,20 @@ module internal SstableFooter =
     //   magic(8) version(4) maxSeqNo(8) indexOff(8) indexLen(8)
     //   bloomOff(8) bloomLen(8) metaOff(8) metaLen(8) entryCount(8)
     //   metadataChecksum(4) footerChecksum(4)
-    //   = 8 + 4 + 8 * 8 + 4 + 4 = 84バイト（FooterSize と一致させる）
-    // footerChecksum は先頭 80バイト（metadataChecksum を含む）のチェックサム。
+    //   = 8 + 4 + 8 * 8 + 4 + 4 = 84バイト（FooterSizeと一致させる）
+    // footerChecksumは先頭80バイト（metadataChecksumを含む）のチェックサム。
     // 部分読みではこのフッターだけを検証できる。
     //
-    // 全体 checksum は持たない。
+    // 全体checksumは持たない。
     // データブロックはそれぞれ末尾のチェックサムで守られ、
-    // meta / Bloom / index は metadataChecksum、Footer は footerChecksum で守られる。
-    // 部分読みでは読まなかったブロックを検証できないが、全体 checksum があっても同じだった。
+    // meta / Bloom / indexはmetadataChecksum、FooterはfooterChecksumで守られる。
+    // 部分読みでは読まなかったブロックを検証できないが、全体checksumがあっても同じだった。
     //
-    // maxSeqNo は起動時の NextSeqNo 復元のために必要。
-    // ファイル内の最大 SeqNo を保存する
-    //（GC は版ごとの SeqNo と active snapshot で判定する）。
+    // maxSeqNoは起動時のNextSeqNo復元のために必要。
+    // ファイル内の最大SeqNoを保存する
+    //（GCは版ごとのSeqNoとactive snapshotで判定する）。
 
-    /// Footer を符号化する（末尾に自身のチェックサムを含む）。
+    /// Footerを符号化する（末尾に自身のチェックサムを含む）。
     let encodeFooter
         (maxSeqNo: SeqNo)
         (indexOff: int)
@@ -104,12 +104,12 @@ module internal SstableFooter =
         let footerChecksum = Hashing.checksum body
         Writer.build [ Writer.writeBytes body; Writer.uint32LE footerChecksum ]
 
-    /// int に収まる非負の int64 か。
+    /// intに収まる非負のint64か。
     let private fitsInt (v: int64) =
         v >= 0L && v <= int64 System.Int32.MaxValue
 
-    /// Footer の先頭から各フィールドを読む
-    /// （magic / version の検証は呼び出し側）。
+    /// Footerの先頭から各フィールドを読む
+    /// （magic / versionの検証は呼び出し側）。
     let private readFooterFields (footerBytes: byte array) =
         result {
             let c = Cursor.create footerBytes
@@ -157,7 +157,7 @@ module internal SstableFooter =
                     }
         }
 
-    /// Footer の内容を検証する。
+    /// Footerの内容を検証する。
     let private validateFooter (magic: string) (footerStart: int64) (footer: SstFooterInfo) =
         if magic <> Magic then
             err (DbError.corruption "Sstable: マジックが違います")
@@ -173,7 +173,7 @@ module internal SstableFooter =
         else
             ret footer
 
-    /// Footer バイト列を解析して検証する。
+    /// Footerバイト列を解析して検証する。
     let parseFooterBytes (footerStart: int64) (footerBytes: byte array) =
         readFooterFields footerBytes
         >>= fun (magic, footer) -> validateFooter magic footerStart footer

@@ -1,6 +1,6 @@
 ﻿// ===========================================================================
-// RykDb CLI — 対話的な SQL シェル。
-//   dotnet run --project src/RykDb.Cli -- [-f <SQL ファイル>] [DB のディレクトリ]
+// RykDb CLI — 対話的なSQLシェル。
+//   dotnet run --project src/RykDb.Cli -- [-f <SQLファイル>] [DBのディレクトリ]
 //
 // 対話モード: エラーは表示するだけで終了しない。
 // 入力の末尾が `;` ならば即実行、無ければ入力を続ける。
@@ -9,7 +9,7 @@
 open RykDb.Core
 open RykDb.Cli
 
-/// コマンドライン引数から `-f` の位置と DB のルートを取り出す。
+/// コマンドライン引数から `-f` の位置とDBのルートを取り出す。
 let private parseArgs (argv: string array) =
     let fileIndex = argv |> Array.tryFindIndex (fun a -> a = "-f" || a = "--file")
     let skipIndex = fileIndex |> Option.map ((+) 1)

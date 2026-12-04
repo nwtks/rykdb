@@ -1,7 +1,7 @@
 // ===========================================================================
 // 相関サブクエリのスケールベンチマーク。
 //
-// 外側 1,000 行 × 内側 1,000 / 10,000 行で、
+// 外側1,000行 × 内側1,000 / 10,000行で、
 // セミ結合・アンチ結合（NOT IN）・スカラー集約・マーク結合の伸びを見る。
 // 内側の相関キーに索引を張る場合 / 張らない場合を `Indexed` で切り替える。
 //
@@ -52,15 +52,15 @@ type ScalingBenchmarks() =
     /// 外側テーブルの行数（固定）。
     member val OuterRows = 1_000 with get, set
 
-    /// EXISTS（等値 + residual のセミ結合）。
+    /// EXISTS（等値 + residualのセミ結合）。
     member val ExistsSql =
         "SELECT COUNT(*) FROM st AS o WHERE EXISTS (SELECT 1 FROM si AS x WHERE x.k = o.k AND x.v >= o.v)" with get, set
 
-    /// 正の IN（セミ結合）。
+    /// 正のIN（セミ結合）。
     member val InSql =
         "SELECT COUNT(*) FROM st AS o WHERE o.v IN (SELECT x.v FROM si AS x WHERE x.k = o.k)" with get, set
 
-    /// NOT IN（NULL-aware アンチ結合）。
+    /// NOT IN（NULL-awareアンチ結合）。
     member val NotInSql =
         "SELECT COUNT(*) FROM st AS o WHERE o.v + 1 NOT IN (SELECT x.v FROM si AS x WHERE x.k = o.k)" with get, set
 
@@ -68,11 +68,11 @@ type ScalingBenchmarks() =
     member val ScalarSql =
         "SELECT COUNT(*) FROM st AS o WHERE (SELECT MAX(x.v) FROM si AS x WHERE x.k = o.k) > 0" with get, set
 
-    /// マーク結合（SELECT 句の IN）。
+    /// マーク結合（SELECT句のIN）。
     member val MarkSql =
         "SELECT COUNT(*) FROM (SELECT o.id, o.v IN (SELECT x.v FROM si AS x WHERE x.k = o.k) AS m FROM st AS o) AS q WHERE m" with get, set
 
-    /// マーク結合（相関が非等値。IN のキーで内側を引く）。
+    /// マーク結合（相関が非等値。INのキーで内側を引く）。
     member val MarkNestedSql =
         "SELECT COUNT(*) FROM (SELECT o.id, o.v IN (SELECT x.v FROM si AS x WHERE x.k <> o.k) AS m FROM st AS o) AS q WHERE m" with get, set
 
@@ -99,7 +99,7 @@ type ScalingBenchmarks() =
         this.Exec "CREATE TABLE st (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
         this.Exec "CREATE TABLE si (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
 
-        // 外側の相関キーは一意（1,000 通り）、内側は同じキーが複数行になるようにする。
+        // 外側の相関キーは一意（1,000通り）、内側は同じキーが複数行になるようにする。
         this.Seed("st", this.OuterRows, fun i -> sprintf "(%d, %d, %d)" i (i % 1_000) (i % 64))
         this.Seed("si", this.InnerRows, fun i -> sprintf "(%d, %d, %d)" i (i % 1_000) (i % 64))
 
@@ -112,7 +112,7 @@ type ScalingBenchmarks() =
         session.Close() |> CheckScale.ok |> ignore
         session <- Session.OpenWithSync(root, SessionOptions.Default) |> CheckScale.ok
 
-        // どの形も 0 行でないことを確かめる（計画だけが速い状態を避ける）。
+        // どの形も0行でないことを確かめる（計画だけが速い状態を避ける）。
         for sql in
             [
                 this.ExistsSql
@@ -139,15 +139,15 @@ type ScalingBenchmarks() =
 
         EnvScale.deleteDir root
 
-    /// EXISTS（等値 + residual のセミ結合）。
+    /// EXISTS（等値 + residualのセミ結合）。
     [<Benchmark>]
     member this.ExistsSemiJoin() = this.Exec this.ExistsSql
 
-    /// 正の IN（セミ結合）。
+    /// 正のIN（セミ結合）。
     [<Benchmark>]
     member this.InSemiJoin() = this.Exec this.InSql
 
-    /// NOT IN（NULL-aware アンチ結合）。
+    /// NOT IN（NULL-awareアンチ結合）。
     [<Benchmark>]
     member this.NotInAntiJoin() = this.Exec this.NotInSql
 
@@ -155,10 +155,10 @@ type ScalingBenchmarks() =
     [<Benchmark>]
     member this.ScalarMaxJoin() = this.Exec this.ScalarSql
 
-    /// マーク結合（SELECT 句の IN）。
+    /// マーク結合（SELECT句のIN）。
     [<Benchmark>]
     member this.InMarkJoin() = this.Exec this.MarkSql
 
-    /// マーク結合（相関が非等値。IN のキーで内側を引く）。
+    /// マーク結合（相関が非等値。INのキーで内側を引く）。
     [<Benchmark>]
     member this.InMarkJoinNested() = this.Exec this.MarkNestedSql

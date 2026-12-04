@@ -4,11 +4,11 @@
 
 namespace RykDb.Core
 
-/// SSTable の部分読み取りに必要なメタデータ（不変）。
+/// SSTableの部分読み取りに必要なメタデータ（不変）。
 /// <remarks>
-/// footer / index / Bloom / meta を 1回解析した結果で、ファイル内容だけで決まる純粋な値。
+/// footer / index / Bloom / metaを1回解析した結果で、ファイル内容だけで決まる純粋な値。
 /// `FileMetaData.ReadInfo` に載せ、読み取りのたびに開き直さない。
-/// DB・プロセスの寿命にわたるキャッシュではない（不変の Version に付随する）。
+/// DB・プロセスの寿命にわたるキャッシュではない（不変のVersionに付随する）。
 /// </remarks>
 type internal SstReadInfo =
     {
@@ -51,10 +51,10 @@ module internal SstableReader =
                 readItem step c' state' (count + 1) items
             | Error e -> err e
 
-    /// Cursor から終端まで 1件ずつ読み出して配列にまとめる。
-    /// step は「読むたびに変わる状態」（キーの接頭辞共有など）を
+    /// Cursorから終端まで1件ずつ読み出して配列にまとめる。
+    /// stepは「読むたびに変わる状態」（キーの接頭辞共有など）を
     /// `(cursor, state) -> Result<cursor * 要素 * state, DbError>` として受け取る。
-    /// 状態が要らないときは unit を渡す。
+    /// 状態が要らないときはunitを渡す。
     let private readItems
         (step: Cursor -> 'State -> Result<Cursor * 'Item * 'State, DbError>)
         (c: Cursor)
@@ -64,7 +64,7 @@ module internal SstableReader =
 
     /// メタデータから最小・最大キーを取り出す。
     /// 空のテーブルはメタデータが無い（空キー）。
-    /// 中身があるのに壊れていれば CorruptionError（空キーへ黙って倒さない）。
+    /// 中身があるのに壊れていればCorruptionError（空キーへ黙って倒さない）。
     let private readMinMaxKey (metaBytes: byte array) =
         if metaBytes.Length = 0 then
             ret ([||], [||])
@@ -73,14 +73,14 @@ module internal SstableReader =
             |> Reader.readLengthPrefixed
             >>= fun (mn, c) -> Reader.readLengthPrefixed c |> Result.map (fun (mx, _) -> mn, mx)
 
-    /// Bloom filter のバイト列を復元する。
+    /// Bloom filterのバイト列を復元する。
     let private readBloomBytes (bytes: byte array) =
         if bytes.Length = 0 then
             ret None
         else
             BloomFilter.deserialize bytes |> Result.map Some
 
-    /// 索引の 1エントリを読む。
+    /// 索引の1エントリを読む。
     let private decodeIndexEntry (c: Cursor) =
         result {
             let! lastKey, c1 = Reader.readLengthPrefixed c
@@ -147,7 +147,7 @@ module internal SstableReader =
             stream.ReadExactly(buffer, 0, length)
             buffer
 
-    /// Footer を読む。
+    /// Footerを読む。
     let private readFooter (stream: System.IO.FileStream) (size: int) =
         let start = stream.Length - int64 size
 
@@ -161,7 +161,7 @@ module internal SstableReader =
             else
                 None
 
-    /// 部分読みのメタデータを読んで SstReadInfo を作る。
+    /// 部分読みのメタデータを読んでSstReadInfoを作る。
     let private readPartialInfo (stream: System.IO.FileStream) (path: string) =
         match readFooter stream SstableFooter.FooterSize with
         | None -> err (DbError.corruption "Sstable: Footer がありません")
@@ -199,15 +199,15 @@ module internal SstableReader =
                             }
                 }
 
-    /// ファイルの一部だけを読んで SSTable を開く。
-    /// footer / index / Bloom / meta だけを読み、データブロックは必要になったとき読む。
+    /// ファイルの一部だけを読んでSSTableを開く。
+    /// footer / index / Bloom / metaだけを読み、データブロックは必要になったとき読む。
     let openPartial (path: string) =
         protect (fun () ->
             use stream = System.IO.File.OpenRead path
             readPartialInfo stream path)
         >>= id
 
-    /// 索引上で startKey 以上になる最初のブロックを二分探索する。
+    /// 索引上でstartKey以上になる最初のブロックを二分探索する。
     [<TailCall>]
     let rec private searchBlock (startKey: byte array) (lo: int) (hi: int) (partial: SstReadInfo) =
         if lo >= hi then
@@ -221,7 +221,7 @@ module internal SstableReader =
                 searchBlock startKey lo mid partial
 
     /// ブロック内の値をどう扱うか。
-    /// Decode は通常のクエリ、Raw は compaction、Skip は列が不要なクエリ。
+    /// Decodeは通常のクエリ、Rawはcompaction、Skipは列が不要なクエリ。
     /// `MaskValues` はマスクと「どの列も要らない」の事前計算を持つ。
     type private ValueMode =
         | DecodeValues
@@ -229,7 +229,7 @@ module internal SstableReader =
         | SkipValues
         | MaskValues of bool array * bool
 
-    /// ブロック内の 1エントリを復号する（値の扱いは mode で決める）。
+    /// ブロック内の1エントリを復号する（値の扱いはmodeで決める）。
     let private decodeBlockEntry (mode: ValueMode) (c: Cursor) (prev: byte array) =
         result {
             let! shared, c = Reader.readVarint c
@@ -277,8 +277,8 @@ module internal SstableReader =
                                         >>= fun (seqNo, value, c) -> ret (c, SstEntry.make key seqNo value, key)
         }
 
-    /// バッファ内の範囲にある 1ブロックをエントリ列へ復元する。
-    /// 末尾 4バイトのチェックサムを検証する。
+    /// バッファ内の範囲にある1ブロックをエントリ列へ復元する。
+    /// 末尾4バイトのチェックサムを検証する。
     let private parseBlockAt (mode: ValueMode) (data: byte array) (offset: int) (length: int) =
         if offset < 0 || length < 4 || offset > data.Length - length then
             err (DbError.corruption "Sstable: ブロック範囲が不正です")
@@ -293,7 +293,7 @@ module internal SstableReader =
                 Cursor.createSlice data payloadStart payloadLen
                 >>= fun payload -> readItems (decodeBlockEntry mode) payload [||]
 
-    /// 生バイトから 1ブロックを解析する。
+    /// 生バイトから1ブロックを解析する。
     let private parseRawBlock (mode: ValueMode) (raw: byte array) (startOffset: int) (i: int) (partial: SstReadInfo) =
         let ie = partial.Index.[i]
         let relativeOffset = ie.Offset - startOffset
@@ -313,7 +313,7 @@ module internal SstableReader =
                 else
                     ret entries
 
-    /// 最大 batchBlocks 個分の生バイトをまとめて読む。
+    /// 最大batchBlocks個分の生バイトをまとめて読む。
     let private readRawBatch (stream: Lazy<System.IO.FileStream>) (batchBlocks: int) (i: int) (partial: SstReadInfo) =
         let batchEnd = min (i + batchBlocks) partial.Index.Length
         let startOffset = partial.Index.[i].Offset
@@ -444,9 +444,9 @@ module internal SstableReader =
                 (fun () -> closeScanStream stream)
 
 
-    /// 部分読みした reader から startKey 以降を遅延生成する。
-    /// ブロックは最大 8個まとめて 1回の open で読み、解析は必要になったときだけ行う。
-    /// `RawValues` は compaction 用で値を復号せずスライスだけを保持し、
+    /// 部分読みしたreaderからstartKey以降を遅延生成する。
+    /// ブロックは最大8個まとめて1回のopenで読み、解析は必要になったときだけ行う。
+    /// `RawValues` はcompaction用で値を復号せずスライスだけを保持し、
     /// `SkipValues` は値が不要なクエリ用で空の行を返す。
     let private rangeScanPartialWith (mode: ValueMode) (startKey: byte array) (limit: int) (partial: SstReadInfo) =
         let stream =
@@ -490,14 +490,14 @@ module internal SstableReader =
                         ))
                 (fun () -> closeScanStream stream)
 
-    /// 値を復号せずに走査する（compaction 用）。
+    /// 値を復号せずに走査する（compaction用）。
     let rangeScanPartialRaw = rangeScanPartialWith RawValues
 
     /// 値を復号せず、空の行だけを返す（列が不要なクエリ用）。
     let rangeScanPartialSkipped = rangeScanPartialWith SkipValues
 
     /// 列マスクに従って必要な列だけ復号する。
-    /// 「どの列も要らない」は走査の構築時に 1回だけ判定する。
+    /// 「どの列も要らない」は走査の構築時に1回だけ判定する。
     let rangeScanPartialMasked (mask: bool array) =
         let keepsNothing = mask.Length = 0 || Array.forall not mask
         rangeScanPartialWith (MaskValues(mask, keepsNothing))
@@ -505,7 +505,7 @@ module internal SstableReader =
     /// 値を復号しながら走査する（通常のクエリ・検証用）。
     let rangeScanPartial = rangeScanPartialWith DecodeValues
 
-    /// Bloom filter でキーが含まれ得るかを判定する。
+    /// Bloom filterでキーが含まれ得るかを判定する。
     let private mayContainPartial (key: byte array) (partial: SstReadInfo) =
         match partial.Bloom with
         | None -> true
@@ -533,7 +533,7 @@ module internal SstableReader =
             stream.ReadExactly(buffer, 0, buffer.Length)
             buffer)
 
-    /// ブロック内の varint を読む。
+    /// ブロック内のvarintを読む。
     [<TailCall>]
     let rec private readVarintGo (shift: int) (acc: uint64) (data: byte array) (payloadLen: int) (i: int) =
         if i >= payloadLen || shift >= 64 then
@@ -552,10 +552,10 @@ module internal SstableReader =
                 else
                     readVarintGo (shift + 7) acc data payloadLen (i + 1)
 
-    /// 指定位置の varint を読む。
+    /// 指定位置のvarintを読む。
     let private readVarintAt = readVarintGo 0 0UL
 
-    /// ブロック内の 1エントリのヘッダを読み、接頭辞長・キー末尾長・キー開始位置・値長を返す。
+    /// ブロック内の1エントリのヘッダを読み、接頭辞長・キー末尾長・キー開始位置・値長を返す。
     let private readLookupHeader
         (data: byte array)
         (payloadLen: int)
@@ -598,7 +598,7 @@ module internal SstableReader =
         Cursor.createSlice data valuePos valueLen
         >>= SstEntry.decodeMaskedValueAt mask keepsNothing valueLen
 
-    /// ブロック内の 1 エントリのヘッダを読み、キーと値の位置・長さを返す。
+    /// ブロック内の1エントリのヘッダを読み、キーと値の位置・長さを返す。
     let private readLookupEntry (data: byte array) (payloadLen: int) (prev: byte array) (pos: int) =
         readLookupHeader data payloadLen prev pos
         >>= fun struct (sharedLength, tailLength, keyStart, valueLength) ->
@@ -715,8 +715,8 @@ module internal SstableReader =
                     ret None
             | Error e -> err e
 
-    /// 部分読みで 1キーを検索する。
-    /// 同一キーの複数版は SeqNo 降順で並ぶので、最初の可視版を返す。
+    /// 部分読みで1キーを検索する。
+    /// 同一キーの複数版はSeqNo降順で並ぶので、最初の可視版を返す。
     /// 可視版がブロック末尾まで無い場合は、次のブロックに古い版が続く可能性があるため読み進める。
     let private lookupWith (key: byte array) (mask: bool array) (visible: uint64 option) (partial: SstReadInfo) =
         if not (mayContainPartial key partial) then
@@ -724,6 +724,6 @@ module internal SstableReader =
         else
             findIndexEntry key mask visible (searchIndex key 0 partial.Index.Length partial) partial
 
-    /// 列マスクに従って必要な列だけ復号して 1キーを検索する。
+    /// 列マスクに従って必要な列だけ復号して1キーを検索する。
     let lookupMasked (key: byte array) (mask: bool array) (visible: uint64 option) (partial: SstReadInfo) =
         lookupWith key mask visible partial

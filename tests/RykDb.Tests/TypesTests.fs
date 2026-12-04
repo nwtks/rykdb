@@ -1,5 +1,5 @@
 // ===========================================================================
-// Types.fs（3 値論理・値の比較）
+// Types.fs（3値論理・値の比較）
 // ===========================================================================
 
 module RykDb.TypesTests
@@ -22,7 +22,7 @@ let ``TruthValue: AND/OR`` () =
     Assert.Equal(TruthValue.False, TruthValue.or2 TruthValue.False TruthValue.False)
 
 [<Fact>]
-let ``SqlValue.ensureLoaded: Unloaded は結果境界でエラー`` () =
+let ``SqlValue.ensureLoaded: Unloadedは結果境界でエラー`` () =
     Assert.Equal<SqlValue array>([| SqlValue.Int 1L |], ok (SqlValue.ensureLoaded [| SqlValue.Int 1L |]))
 
     expectErrorKind
@@ -31,7 +31,7 @@ let ``SqlValue.ensureLoaded: Unloaded は結果境界でエラー`` () =
         (SqlValue.ensureLoaded [| SqlValue.Int 1L; SqlValue.Unloaded |])
 
 [<Fact>]
-let ``SqlValue.dataType: Unloaded は InternalError`` () =
+let ``SqlValue.dataType: UnloadedはInternalError`` () =
     Assert.Equal<DataType>(DataType.Integer, ok (SqlValue.dataType (SqlValue.Int 1L)))
     expectErrorKind ErrorKind.InternalError "Unloaded の型は取れない" (SqlValue.dataType SqlValue.Unloaded)
 
@@ -54,7 +54,7 @@ let ``DataType: 型タグの往復と未知タグの扱い`` () =
     for t in all do
         Assert.Equal(t, ok (DataType.fromTag (DataType.toTag t)))
 
-    // タグは照合順（rank 順）に単調増加する
+    // タグは照合順（rank順）に単調増加する
     all
     |> List.map DataType.toTag
     |> List.pairwise
@@ -63,7 +63,7 @@ let ``DataType: 型タグの往復と未知タグの扱い`` () =
     expectErrorKind ErrorKind.CorruptionError "未知のタグは CorruptionError になるはず" (DataType.fromTag 200uy)
 
 [<Fact>]
-let ``SqlValue: asNumeric は NaN と無限大を拒否する`` () =
+let ``SqlValue: asNumericはNaNと無限大を拒否する`` () =
     Assert.True((SqlValue.asNumeric (SqlValue.Real System.Double.NaN)).IsNone)
     Assert.True((SqlValue.asNumeric (SqlValue.Real System.Double.PositiveInfinity)).IsNone)
     Assert.True((SqlValue.asNumeric (SqlValue.Real System.Double.NegativeInfinity)).IsNone)
@@ -74,17 +74,17 @@ let ``SqlValue: asNumeric は NaN と無限大を拒否する`` () =
     Assert.True((SqlValue.asNumeric SqlValue.Null).IsNone)
 
 [<Fact>]
-let ``SqlValue.asText: Text だけ Some`` () =
+let ``SqlValue.asText: TextだけSome`` () =
     Assert.Equal(Some "hi", SqlValue.asText (SqlValue.Text "hi"))
     Assert.True((SqlValue.asText (SqlValue.Int 1L)).IsNone)
     Assert.True((SqlValue.asText SqlValue.Null).IsNone)
 
 [<Fact>]
-let ``SqlValue.normalizeFloat: NaN 以外はそのまま返す`` () =
+let ``SqlValue.normalizeFloat: NaN以外はそのまま返す`` () =
     Assert.Equal(1.5, SqlValue.normalizeFloat 1.5)
 
 [<Fact>]
-let ``SqlValue.normalizeFloat: -0.0 は +0.0 に正規化される`` () =
+let ``SqlValue.normalizeFloat: -0.0は +0.0に正規化される`` () =
     let negativeZero = System.BitConverter.Int64BitsToDouble 0x8000000000000000L
     Assert.Equal(0L, System.BitConverter.DoubleToInt64Bits(SqlValue.normalizeFloat negativeZero))
     Assert.Equal(0L, System.BitConverter.DoubleToInt64Bits(SqlValue.normalizeFloat 0.0))
@@ -125,7 +125,7 @@ let ``SqlValue.coerce: Int -> Real`` () =
     | other -> failActual "coerce Int->Real が想定外" other
 
 [<Fact>]
-let ``SqlValue.coerce: Real は数値と真偽値を受ける`` () =
+let ``SqlValue.coerce: Realは数値と真偽値を受ける`` () =
     match SqlValue.coerce DataType.Real (SqlValue.Real 2.5) with
     | Ok(SqlValue.Real f) -> Assert.Equal(2.5, f)
     | other -> failActual "coerce Real->Real が想定外" other
@@ -136,7 +136,7 @@ let ``SqlValue.coerce: Real は数値と真偽値を受ける`` () =
     expectErrorKind ErrorKind.TypeError "文字列は型エラー" (SqlValue.coerce DataType.Real (SqlValue.Text "1.0"))
 
 [<Fact>]
-let ``SqlValue.coerce: Boolean は 0/1 と真偽値だけ受ける`` () =
+let ``SqlValue.coerce: Booleanは0/1と真偽値だけ受ける`` () =
     Assert.Equal(SqlValue.Bool true, ok (SqlValue.coerce DataType.Boolean (SqlValue.Bool true)))
     Assert.Equal(SqlValue.Bool false, ok (SqlValue.coerce DataType.Boolean (SqlValue.Bool false)))
     Assert.Equal(SqlValue.Bool true, ok (SqlValue.coerce DataType.Boolean (SqlValue.Int 1L)))
@@ -148,7 +148,7 @@ let ``SqlValue.coerce: Boolean は 0/1 と真偽値だけ受ける`` () =
     expectErrorKind ErrorKind.TypeError "文字列は型エラー" (SqlValue.coerce DataType.Boolean (SqlValue.Text "true"))
 
 [<Fact>]
-let ``SqlValue.coerce: Integer は整数的な値だけ受ける`` () =
+let ``SqlValue.coerce: Integerは整数的な値だけ受ける`` () =
     Assert.Equal(SqlValue.Int 1L, ok (SqlValue.coerce DataType.Integer (SqlValue.Bool true)))
     Assert.Equal(SqlValue.Int 0L, ok (SqlValue.coerce DataType.Integer (SqlValue.Bool false)))
     Assert.Equal(SqlValue.Int 3L, ok (SqlValue.coerce DataType.Integer (SqlValue.Real 3.0)))
@@ -156,7 +156,7 @@ let ``SqlValue.coerce: Integer は整数的な値だけ受ける`` () =
     expectErrorKind ErrorKind.TypeError "小数は型エラー" (SqlValue.coerce DataType.Integer (SqlValue.Real 3.5))
     expectErrorKind ErrorKind.TypeError "小数の DECIMAL は型エラー" (SqlValue.coerce DataType.Integer (SqlValue.Decimal 4.5M))
     expectErrorKind ErrorKind.TypeError "NaN は型エラー" (SqlValue.coerce DataType.Integer (SqlValue.Real System.Double.NaN))
-    // int64 の範囲外は飽和させず型エラー
+    // int64の範囲外は飽和させず型エラー
     expectErrorKind ErrorKind.TypeError "正の範囲外" (SqlValue.coerce DataType.Integer (SqlValue.Real 1e30))
     expectErrorKind ErrorKind.TypeError "負の範囲外" (SqlValue.coerce DataType.Integer (SqlValue.Real -1e30))
 
@@ -166,7 +166,7 @@ let ``SqlValue.coerce: Integer は整数的な値だけ受ける`` () =
     )
 
 [<Fact>]
-let ``SqlValue.coerce: Decimal は有限の数値だけ受ける`` () =
+let ``SqlValue.coerce: Decimalは有限の数値だけ受ける`` () =
     Assert.Equal(SqlValue.Decimal 2.5M, ok (SqlValue.coerce DataType.Decimal (SqlValue.Decimal 2.5M)))
     Assert.Equal(SqlValue.Decimal 2M, ok (SqlValue.coerce DataType.Decimal (SqlValue.Int 2L)))
     Assert.Equal(SqlValue.Decimal 2.5M, ok (SqlValue.coerce DataType.Decimal (SqlValue.Real 2.5)))
@@ -183,7 +183,7 @@ let ``SqlValue.coerce: Decimal は有限の数値だけ受ける`` () =
     expectErrorKind ErrorKind.TypeError "文字列は型エラー" (SqlValue.coerce DataType.Decimal (SqlValue.Text "1"))
 
 [<Fact>]
-let ``SqlValue.coerce: Text / Blob / Uuid への変換`` () =
+let ``SqlValue.coerce: Text / Blob / Uuidへの変換`` () =
     Assert.Equal(SqlValue.Text "42", ok (SqlValue.coerce DataType.Text (SqlValue.Int 42L)))
 
     match SqlValue.coerce DataType.Blob (SqlValue.Blob [| 1uy |]) with
@@ -202,13 +202,13 @@ let ``SqlValue.coerce: Text / Blob / Uuid への変換`` () =
     expectErrorKind ErrorKind.TypeError "整数は Blob にできない" (SqlValue.coerce DataType.Blob (SqlValue.Int 1L))
 
 [<Fact>]
-let ``SqlValue.coerce: Date / Timestamp の相互変換と Text 解析`` () =
+let ``SqlValue.coerce: Date / Timestampの相互変換とText解析`` () =
     let d = System.DateOnly(2026, 1, 2)
 
     let t =
         System.DateTimeOffset(System.DateTime(2026, 1, 2, 3, 4, 5, System.DateTimeKind.Utc))
 
-    // TIMESTAMP -> DATE は UTC の日付、DATE -> TIMESTAMP は UTC 午夜
+    // TIMESTAMP -> DATEはUTCの日付、DATE -> TIMESTAMPはUTC午夜
     Assert.Equal(SqlValue.Date d, ok (SqlValue.coerce DataType.Date (SqlValue.Timestamp t)))
 
     Assert.Equal(
@@ -220,7 +220,7 @@ let ``SqlValue.coerce: Date / Timestamp の相互変換と Text 解析`` () =
     Assert.Equal(SqlValue.Date d, ok (SqlValue.coerce DataType.Date (SqlValue.Date d)))
     Assert.Equal(SqlValue.Timestamp t, ok (SqlValue.coerce DataType.Timestamp (SqlValue.Timestamp t)))
 
-    // Text は yyyy-MM-dd と ISO 8601 を受け付ける
+    // Textはyyyy-MM-ddとISO 8601を受け付ける
     Assert.Equal(SqlValue.Date d, ok (SqlValue.coerce DataType.Date (SqlValue.Text "2026-01-02")))
     Assert.Equal(SqlValue.Timestamp t, ok (SqlValue.coerce DataType.Timestamp (SqlValue.Text "2026-01-02T03:04:05Z")))
     expectErrorKind ErrorKind.TypeError "不正な日付文字列は型エラー" (SqlValue.coerce DataType.Date (SqlValue.Text "2026/01/02"))
@@ -229,25 +229,25 @@ let ``SqlValue.coerce: Date / Timestamp の相互変換と Text 解析`` () =
     expectErrorKind ErrorKind.TypeError "整数は日時にできない" (SqlValue.coerce DataType.Timestamp (SqlValue.Int 1L))
 
 [<Fact>]
-let ``SqlValue.coerce: NULL はどの型へも NULL のまま`` () =
+let ``SqlValue.coerce: NULLはどの型へもNULLのまま`` () =
     Assert.Equal(SqlValue.Null, ok (SqlValue.coerce DataType.Integer SqlValue.Null))
     Assert.Equal(SqlValue.Null, ok (SqlValue.coerce DataType.Text SqlValue.Null))
     Assert.Equal(SqlValue.Null, ok (SqlValue.coerce DataType.Null (SqlValue.Int 1L)))
 
 [<Fact>]
-let ``SqlValue.coerce: 不変換は typeError`` () =
+let ``SqlValue.coerce: 不変換はtypeError`` () =
     expectErrorKind ErrorKind.TypeError "型エラーになるはず" (SqlValue.coerce DataType.Integer (SqlValue.Text "x"))
 
 [<Fact>]
-let ``SqlValue.typesComparable: compareValuesV と同じ組み合わせだけ比較できる`` () =
+let ``SqlValue.typesComparable: compareValuesVと同じ組み合わせだけ比較できる`` () =
     let comparable = SqlValue.typesComparable
 
-    // NULL は 3値論理で NULL になるのでどの型とも比べられる。
+    // NULLは3値論理でNULLになるのでどの型とも比べられる。
     for dt in [ DataType.Integer; DataType.Text; DataType.Boolean; DataType.Date ] do
         Assert.True(comparable DataType.Null dt)
         Assert.True(comparable dt DataType.Null)
 
-    // 数値 3 型は相互に比較できる。
+    // 数値3型は相互に比較できる。
     for a in [ DataType.Integer; DataType.Decimal; DataType.Real ] do
         for b in [ DataType.Integer; DataType.Decimal; DataType.Real ] do
             Assert.True(comparable a b, sprintf "%A と %A" a b)
@@ -259,7 +259,7 @@ let ``SqlValue.typesComparable: compareValuesV と同じ組み合わせだけ比
     Assert.True(comparable DataType.Uuid DataType.Uuid)
     Assert.True(comparable DataType.Boolean DataType.Boolean)
 
-    // 型の異なる組み合わせは比較できない（実行時の compareValuesV と同じ）。
+    // 型の異なる組み合わせは比較できない（実行時のcompareValuesVと同じ）。
     Assert.False(comparable DataType.Integer DataType.Text)
     Assert.False(comparable DataType.Text DataType.Blob)
     Assert.False(comparable DataType.Boolean DataType.Integer)

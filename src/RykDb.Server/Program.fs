@@ -2,11 +2,11 @@
 // RykDb Server — エントリポイント
 //
 // 使い方:
-//   dotnet run --project src/RykDb.Server -- [-p ポート番号] [-a アドレス] [DB のディレクトリ]
+//   dotnet run --project src/RykDb.Server -- [-pポート番号] [-aアドレス] [DBのディレクトリ]
 //
-// -a の既定値は 127.0.0.1。0.0.0.0 を指定すると全インターフェースで待ち受ける。
-// 本体とプロトコルは Server.fs、クライアントは Client.fs にある。
-// テストは RykDb.Server.serve を直接呼べる。
+// -aの既定値は127.0.0.1。0.0.0.0を指定すると全インターフェースで待ち受ける。
+// 本体とプロトコルはServer.fs、クライアントはClient.fsにある。
+// テストはRykDb.Server.serveを直接呼べる。
 // ===========================================================================
 
 open RykDb.Core

@@ -1,5 +1,5 @@
 // ===========================================================================
-// Server.fs / Client.fs のテスト（loopback TCP）
+// Server.fs / Client.fsのテスト（loopback TCP）
 // ===========================================================================
 
 module RykDb.ServerTests
@@ -15,14 +15,14 @@ open RykDb.Server
 open RykDb.Client
 open RykDb.TestHelpers
 
-/// テスト用にサーバを起動して 1 接続を処理し、確実に止める。
+/// テスト用にサーバを起動して1接続を処理し、確実に止める。
 /// 停止は「クライアントを閉じる → 停止要請 → タスク完了を待つ → flush/削除」の順。
-/// 完了を待たずに Close すると、サーバが DB を触っている間に削除して落ちる。
+/// 完了を待たずにCloseすると、サーバがDBを触っている間に削除して落ちる。
 let private withServer (f: RykDbClient -> unit) =
     let dir = newDir "tcp"
-    // 接続ごとに独立した Session を発行するプール。1つのサーバがこれを共有する。
+    // 接続ごとに独立したSessionを発行するプール。1つのサーバがこれを共有する。
     let session: SessionPool = ok (SessionPool.OpenWith dir)
-    // port 0 = OS が空いているポートを割り当てる。
+    // port 0 = OSが空いているポートを割り当てる。
     let listener = new TcpListener(IPAddress.Loopback, 0)
     listener.Start()
     let port = (listener.LocalEndpoint :?> IPEndPoint).Port
@@ -51,7 +51,7 @@ let private withServer (f: RykDbClient -> unit) =
             Assert.Fail "サーバが 10 秒以内に停止しませんでした"
 
         cts.Dispose()
-        // 4) flush してからディレクトリを消す
+        // 4) flushしてからディレクトリを消す
         session.Close() |> ignore
 
         if Directory.Exists dir then
@@ -60,7 +60,7 @@ let private withServer (f: RykDbClient -> unit) =
             with _ ->
                 ()
 
-        // タスクは Dispose しない（実行中の task の Dispose は危険）。
+        // タスクはDisposeしない（実行中のtaskのDisposeは危険）。
 
 let private okRows (r: Reply) =
     match r with
@@ -74,7 +74,7 @@ let private okRows (r: Reply) =
         Assert.Fail "サーバが HALT を返しました"
         [], []
 
-/// 1 接続だけ受けて、行ごとに respond の応答を返す偽サーバでテストする。
+/// 1接続だけ受けて、行ごとにrespondの応答を返す偽サーバでテストする。
 let private withFakeServer (respond: string -> string option) (f: int -> unit) =
     let listener = new TcpListener(IPAddress.Loopback, 0)
     listener.Start()
@@ -113,7 +113,7 @@ let private withTestServerOptions (options: SessionOptions) (tag: string) (f: in
     let cts = new CancellationTokenSource()
     let finished = new ManualResetEventSlim false
 
-    // accept でブロックするので専用スレッドで動かす（他のテストのプール飽和に影響されない）。
+    // acceptでブロックするので専用スレッドで動かす（他のテストのプール飽和に影響されない）。
     Task.Factory.StartNew(
         (fun () ->
             try
@@ -145,7 +145,7 @@ let private withTestServer (tag: string) (f: int -> unit) =
     withTestServerOptions SessionOptions.Default tag f
 
 [<Fact>]
-let ``Server: loopback で SQL が通る`` () =
+let ``Server: loopbackでSQLが通る`` () =
     withServer (fun client ->
         let cols, _ =
             okRows (client.Send "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
@@ -164,7 +164,7 @@ let ``Server: loopback で SQL が通る`` () =
         let _, rows = okRows (client.Send "SELECT COUNT(*) FROM t")
         Assert.Equal<string list>([ "2" ], rows)
 
-        // エラーは ERR で返る（HALT しない）
+        // エラーはERRで返る（HALTしない）
         match client.Send "SELECT * FROM nope" with
         | Failure m -> Assert.Contains("nope", m)
         | other -> failActual "ERR を期待しましたが" other
@@ -181,7 +181,7 @@ let ``Server: loopback で SQL が通る`` () =
         ))
 
 [<Fact>]
-let ``Server: 0行の SELECT でも列名を返す`` () =
+let ``Server: 0行のSELECTでも列名を返す`` () =
     withServer (fun client ->
         okRows (client.Send "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
         |> ignore
@@ -200,8 +200,8 @@ let ``Server: カンマを含む列名も正しく返す`` () =
         Assert.Equal<string list>([ "1" ], rows))
 
 [<Fact>]
-let ``Server: ライブラリ API と同じ結果が返る`` () =
-    // 同じスクリプトを 2 経路で流して結果を突き合わせる。
+let ``Server: ライブラリAPIと同じ結果が返る`` () =
+    // 同じスクリプトを2経路で流して結果を突き合わせる。
     let script =
         [
             "CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER)"
@@ -212,7 +212,7 @@ let ``Server: ライブラリ API と同じ結果が返る`` () =
             "SELECT DISTINCT g FROM t ORDER BY g"
         ]
 
-    // --- ライブラリ API ---
+    // --- ライブラリAPI ---
     withDir "cmp-lib" (fun dir ->
         let rec run
             (session: Session)
@@ -257,7 +257,7 @@ let ``Server: ライブラリ API と同じ結果が返る`` () =
             Assert.Equal<int>(script.Length, tcpResults.Length)))
 
 [<Fact>]
-let ``Server: .tables はテーブル名を返す`` () =
+let ``Server: .tablesはテーブル名を返す`` () =
     withServer (fun client ->
         // テーブルが無いときは空
         Assert.Equal<string list>([], fst (okRows (client.Send ".tables")))
@@ -265,7 +265,7 @@ let ``Server: .tables はテーブル名を返す`` () =
         okRows (client.Send "CREATE TABLE zzz (id INTEGER PRIMARY KEY)") |> ignore
         let cols, rows = okRows (client.Send ".tables")
         Assert.Equal<string list>([ "tables" ], cols)
-        // 行は SqlLiteral 表記（文字列は引用符つき）で返る
+        // 行はSqlLiteral表記（文字列は引用符つき）で返る
         Assert.Contains("'zzz'", rows))
 
 [<Fact>]
@@ -299,7 +299,7 @@ let ``Server: 空行は空応答になり、切断後も接続を受け付ける
         writer.WriteLine ".ping"
         Assert.Equal<string>("OK 0\tpong", reader.ReadLine())
 
-        // .exit を送らずに切断する（サーバの EOF 経路）
+        // .exitを送らずに切断する（サーバのEOF経路）
         raw.Dispose()
 
         // サーバは止まらず、次の接続を受け付ける
@@ -344,7 +344,7 @@ let ``Server: 突然の切断（RST）でもサーバは生き続ける`` () =
     |> ignore
 
     try
-        // まとめて送ってから読まずに RST で切る → サーバの応答書き込みが失敗する
+        // まとめて送ってから読まずにRSTで切る → サーバの応答書き込みが失敗する
         let raw = new TcpClient("127.0.0.1", port)
         let stream = raw.GetStream()
         use writer = new StreamWriter(stream, System.Text.Encoding.UTF8, 1024, true)
@@ -382,16 +382,16 @@ let ``Server: 突然の切断（RST）でもサーバは生き続ける`` () =
                 ()
 
 [<Fact>]
-let ``Server: Client を二度閉じても落ちない`` () =
+let ``Server: Clientを二度閉じても落ちない`` () =
     withServer (fun client ->
         client.Close()
-        // 2 回目は送信に失敗するが握りつぶす
+        // 2回目は送信に失敗するが握りつぶす
         client.Close()
-        // IDisposable 経由も同じ経路
+        // IDisposable経由も同じ経路
         (client :> System.IDisposable).Dispose())
 
 [<Fact>]
-let ``Client: 不正な短い OK は Failure`` () =
+let ``Client: 不正な短いOKはFailure`` () =
     withFakeServer (fun _ -> Some "OK") (fun port ->
         use c = new RykDbClient("127.0.0.1", port)
 
@@ -400,7 +400,7 @@ let ``Client: 不正な短い OK は Failure`` () =
         | other -> failActual "Failure ではない" other)
 
 [<Fact>]
-let ``Client: 不正な件数は Failure`` () =
+let ``Client: 不正な件数はFailure`` () =
     withFakeServer (fun _ -> Some "OK abc\tcol") (fun port ->
         use c = new RykDbClient("127.0.0.1", port)
 
@@ -411,7 +411,7 @@ let ``Client: 不正な件数は Failure`` () =
 [<Fact>]
 let ``Client: 応答の列と行を読む`` () =
     withFakeServer (fun _ -> Some "OK 2\tc1,c2\n1,2\n3,4") (fun port ->
-        // IDisposable 経由の Close もここで通る
+        // IDisposable経由のCloseもここで通る
         use c = new RykDbClient("127.0.0.1", port)
 
         match c.Send "x" with
@@ -419,7 +419,7 @@ let ``Client: 応答の列と行を読む`` () =
         | other -> failActual "行列が一致しない" other)
 
 [<Fact>]
-let ``Client: Send は STREAM を Rows に materialize する`` () =
+let ``Client: SendはSTREAMをRowsにmaterializeする`` () =
     withFakeServer (fun _ -> Some "STREAM\tc1,c2\n1,2\n3,4\nEND") (fun port ->
         use c = new RykDbClient("127.0.0.1", port)
 
@@ -428,7 +428,7 @@ let ``Client: Send は STREAM を Rows に materialize する`` () =
         | other -> failActual "STREAM の materialize が一致しません" other)
 
 [<Fact>]
-let ``Client: 接続が RST で切れたら Halt`` () =
+let ``Client: 接続がRSTで切れたらHalt`` () =
     let listener = new TcpListener(IPAddress.Loopback, 0)
     listener.Start()
     let port = (listener.LocalEndpoint :?> IPEndPoint).Port
@@ -436,7 +436,7 @@ let ``Client: 接続が RST で切れたら Halt`` () =
     let task =
         Task.Run(fun () ->
             use c = listener.AcceptTcpClient()
-            // 要求を読まずに放置して受信バッファを残し、LINGER 0 で RST にする
+            // 要求を読まずに放置して受信バッファを残し、LINGER 0でRSTにする
             Thread.Sleep 200
             c.Client.LingerState <- new LingerOption(true, 0)
             c.Close())
@@ -452,11 +452,11 @@ let ``Client: 接続が RST で切れたら Halt`` () =
         task.Wait 5000 |> ignore
 
 [<Fact>]
-let ``Server: TEXT の改行・CR・バックスラッシュが 1行プロトコルを壊さない`` () =
+let ``Server: TEXTの改行・CR・バックスラッシュが1行プロトコルを壊さない`` () =
     let dir = newDir "tcp-newline"
     let session: SessionPool = ok (SessionPool.OpenWith dir)
 
-    // 事前データは 1 接続で入れて閉じる（DB はプールが保持したまま）。
+    // 事前データは1接続で入れて閉じる（DBはプールが保持したまま）。
     do
         let setup = ok (session.CreateSession())
         ok (setup.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
@@ -480,7 +480,7 @@ let ``Server: TEXT の改行・CR・バックスラッシュが 1行プロトコ
     |> ignore
 
     try
-        // 生の応答では改行が \n などのエスケープとして 1行に収まる。
+        // 生の応答では改行が \nなどのエスケープとして1行に収まる。
         let raw = new TcpClient("127.0.0.1", port)
 
         try
@@ -504,7 +504,7 @@ let ``Server: TEXT の改行・CR・バックスラッシュが 1行プロトコ
         finally
             raw.Dispose()
 
-        // クライアント API はエスケープを戻すので、ライブラリと同じ値が見える。
+        // クライアントAPIはエスケープを戻すので、ライブラリと同じ値が見える。
         use client = new RykDbClient("127.0.0.1", port)
         let _, rows = okRows (client.Send "SELECT id, v FROM t ORDER BY id")
         Assert.Equal<string list>([ "1,'a\nb'"; "2,'c\rd'"; "3,'C:\\temp'" ], rows)
@@ -521,7 +521,7 @@ let ``Server: TEXT の改行・CR・バックスラッシュが 1行プロトコ
                 ()
 
 [<Fact>]
-let ``Server: 切断時に open transaction は rollback される`` () =
+let ``Server: 切断時にopen transactionはrollbackされる`` () =
     let dir = newDir "tcp-rollback"
     let session: SessionPool = ok (SessionPool.OpenWith dir)
     let listener = new TcpListener(IPAddress.Loopback, 0)
@@ -538,7 +538,7 @@ let ``Server: 切断時に open transaction は rollback される`` () =
     |> ignore
 
     try
-        // BEGIN して INSERT したまま .exit も ROLLBACK も送らずに切る。
+        // BEGINしてINSERTしたまま .exitもROLLBACKも送らずに切る。
         let raw = new TcpClient("127.0.0.1", port)
 
         try
@@ -558,8 +558,8 @@ let ``Server: 切断時に open transaction は rollback される`` () =
         finally
             raw.Dispose()
 
-        // 切断の検知と rollback はサーバ側で非同期に進む。
-        // その接続の rollback が終わるまで、新規接続からは行が見えないままになる。
+        // 切断の検知とrollbackはサーバ側で非同期に進む。
+        // その接続のrollbackが終わるまで、新規接続からは行が見えないままになる。
         use client = new RykDbClient("127.0.0.1", port)
 
         let rolledBack =
@@ -586,7 +586,7 @@ let ``Server: 切断時に open transaction は rollback される`` () =
 [<Fact>]
 let ``Server: 接続中の接続があっても新しい接続を受け付ける`` () =
     withTestServer "tcp-concurrent-accept" (fun port ->
-        // A は接続したまま何も送らない。逐次 accept の実装では B が処理されずここで止まる。
+        // Aは接続したまま何も送らない。逐次acceptの実装ではBが処理されずここで止まる。
         use rawA = new TcpClient("127.0.0.1", port)
         rawA.ReceiveTimeout <- 10000
         let streamA = rawA.GetStream()
@@ -597,17 +597,17 @@ let ``Server: 接続中の接続があっても新しい接続を受け付ける
         use writerA = new StreamWriter(streamA, System.Text.Encoding.UTF8, 1024, true)
         writerA.AutoFlush <- true
 
-        // A が接続中のまま B が接続して応答を得る。
+        // Aが接続中のままBが接続して応答を得る。
         use clientB = new RykDbClient("127.0.0.1", port)
         let cols, _ = okRows (clientB.Send ".ping")
         Assert.Equal<string list>([ "pong" ], cols)
 
-        // A もそのまま使える。
+        // Aもそのまま使える。
         writerA.WriteLine ".ping"
         Assert.Equal<string>("OK 0\tpong", readerA.ReadLine()))
 
 [<Fact>]
-let ``Server: 2 接続から並行に SELECT できる`` () =
+let ``Server: 2接続から並行にSELECTできる`` () =
     withTestServer "tcp-parallel-select" (fun port ->
         use clientA = new RykDbClient("127.0.0.1", port)
         okRows (clientA.Send "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
@@ -625,14 +625,14 @@ let ``Server: 2 接続から並行に SELECT できる`` () =
         Task.WaitAll(List.toArray reads))
 
 [<Fact>]
-let ``Server: 他接続の切断は transaction を rollback しない`` () =
+let ``Server: 他接続の切断はtransactionをrollbackしない`` () =
     withTestServer "tcp-txn-owner" (fun port ->
         use clientA = new RykDbClient("127.0.0.1", port)
         okRows (clientA.Send "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         okRows (clientA.Send "BEGIN") |> ignore
         okRows (clientA.Send "INSERT INTO t VALUES (1)") |> ignore
 
-        // B は接続してすぐ切る（切断時に他接続の transaction を巻き戻さない）。
+        // Bは接続してすぐ切る（切断時に他接続のtransactionを巻き戻さない）。
         do
             use clientB = new RykDbClient("127.0.0.1", port)
 
@@ -642,7 +642,7 @@ let ``Server: 他接続の切断は transaction を rollback しない`` () =
                 | _ -> false
             )
 
-        // A の transaction は生きている。
+        // Aのtransactionは生きている。
         let _, rows = okRows (clientA.Send "SELECT COUNT(*) FROM t")
         Assert.Equal<string list>([ "1" ], rows)
 
@@ -651,29 +651,29 @@ let ``Server: 他接続の切断は transaction を rollback しない`` () =
         Assert.Equal<string list>([ "0" ], after))
 
 [<Fact>]
-let ``Server: 各接続の transaction は独立している`` () =
+let ``Server: 各接続のtransactionは独立している`` () =
     withTestServer "tcp-txn-isolated" (fun port ->
         use clientA = new RykDbClient("127.0.0.1", port)
         okRows (clientA.Send "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         okRows (clientA.Send "BEGIN") |> ignore
         okRows (clientA.Send "INSERT INTO t VALUES (1)") |> ignore
 
-        // A の未 commit の行は B からは見えない（接続ごとに transaction が独立）。
+        // Aの未commitの行はBからは見えない（接続ごとにtransactionが独立）。
         use clientB = new RykDbClient("127.0.0.1", port)
         let _, hidden = okRows (clientB.Send "SELECT COUNT(*) FROM t")
         Assert.Equal<string list>([ "0" ], hidden)
 
-        // A 自身には見える（read-your-writes）。
+        // A自身には見える（read-your-writes）。
         let _, own = okRows (clientA.Send "SELECT COUNT(*) FROM t")
         Assert.Equal<string list>([ "1" ], own)
 
-        // A が COMMIT すると B からも見える。
+        // AがCOMMITするとBからも見える。
         okRows (clientA.Send "COMMIT") |> ignore
         let _, visible = okRows (clientB.Send "SELECT COUNT(*) FROM t")
         Assert.Equal<string list>([ "1" ], visible))
 
 [<Fact>]
-let ``Server: 明示 transaction は開始時の snapshot を見る（repeatable read）`` () =
+let ``Server: 明示transactionは開始時のsnapshotを見る（repeatable read）`` () =
     withTestServer "tcp-txn-repeatable" (fun port ->
         use setup = new RykDbClient("127.0.0.1", port)
         okRows (setup.Send "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
@@ -684,7 +684,7 @@ let ``Server: 明示 transaction は開始時の snapshot を見る（repeatable
         let _, before = okRows (clientA.Send "SELECT COUNT(*) FROM t")
         Assert.Equal<string list>([ "1" ], before)
 
-        // A の transaction 中に B が commit しても、A は開始時の snapshot を見る。
+        // Aのtransaction中にBがcommitしても、Aは開始時のsnapshotを見る。
         use clientB = new RykDbClient("127.0.0.1", port)
         okRows (clientB.Send "INSERT INTO t VALUES (2)") |> ignore
 
@@ -693,23 +693,23 @@ let ``Server: 明示 transaction は開始時の snapshot を見る（repeatable
 
         okRows (clientA.Send "ROLLBACK") |> ignore
 
-        // transaction の外では新しい snapshot が見える。
+        // transactionの外では新しいsnapshotが見える。
         let _, fresh = okRows (clientA.Send "SELECT COUNT(*) FROM t")
         Assert.Equal<string list>([ "2" ], fresh))
 
 [<Fact>]
-let ``Server: 他接続の transaction 中でも書き込みできる`` () =
+let ``Server: 他接続のtransaction中でも書き込みできる`` () =
     withTestServer "tcp-txn-concurrent-write" (fun port ->
         use clientA = new RykDbClient("127.0.0.1", port)
         okRows (clientA.Send "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         okRows (clientA.Send "BEGIN") |> ignore
         okRows (clientA.Send "INSERT INTO t VALUES (1)") |> ignore
 
-        // A が transaction を開いたままでも、B の暗黙 transaction は commit できる。
+        // Aがtransactionを開いたままでも、Bの暗黙transactionはcommitできる。
         use clientB = new RykDbClient("127.0.0.1", port)
         okRows (clientB.Send "INSERT INTO t VALUES (2)") |> ignore
 
-        // A は自分の行だけを見る。
+        // Aは自分の行だけを見る。
         let _, mine = okRows (clientA.Send "SELECT id FROM t ORDER BY id")
         Assert.Equal<string list>([ "1" ], mine)
 
@@ -719,7 +719,7 @@ let ``Server: 他接続の transaction 中でも書き込みできる`` () =
         Assert.Equal<string list>([ "1"; "2" ], all))
 
 [<Fact>]
-let ``Server: 接続間で write-write 競合を検出する`` () =
+let ``Server: 接続間でwrite-write競合を検出する`` () =
     withTestServer "tcp-txn-conflict" (fun port ->
         use setup = new RykDbClient("127.0.0.1", port)
 
@@ -735,18 +735,18 @@ let ``Server: 接続間で write-write 競合を検出する`` () =
         okRows (clientA.Send "UPDATE t SET v = 11 WHERE id = 1") |> ignore
         okRows (clientB.Send "UPDATE t SET v = 12 WHERE id = 1") |> ignore
 
-        // 先に commit した方が勝ち、後から commit した方は ConflictError。
+        // 先にcommitした方が勝ち、後からcommitした方はConflictError。
         okRows (clientA.Send "COMMIT") |> ignore
 
         match clientB.Send "COMMIT" with
         | Failure m -> Assert.Contains("競合", m)
         | other -> failActual "競合エラーを期待しましたが" other
 
-        // 競合した COMMIT は transaction を自動的に rollback する。
-        // 後始末の ROLLBACK は何もしない（成功）。
+        // 競合したCOMMITはtransactionを自動的にrollbackする。
+        // 後始末のROLLBACKは何もしない（成功）。
         okRows (clientB.Send "ROLLBACK") |> ignore
 
-        // 新しい transaction からやり直せる。
+        // 新しいtransactionからやり直せる。
         okRows (clientB.Send "BEGIN") |> ignore
         okRows (clientB.Send "UPDATE t SET v = 12 WHERE id = 1") |> ignore
         okRows (clientB.Send "COMMIT") |> ignore
@@ -755,7 +755,7 @@ let ``Server: 接続間で write-write 競合を検出する`` () =
         Assert.Equal<string list>([ "12" ], rows))
 
 [<Fact>]
-let ``Server: transaction 中の DDL は他接続で ConflictError になる`` () =
+let ``Server: transaction中のDDLは他接続でConflictErrorになる`` () =
     withTestServer "tcp-txn-ddl" (fun port ->
         use clientA = new RykDbClient("127.0.0.1", port)
         okRows (clientA.Send "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
@@ -770,11 +770,11 @@ let ``Server: transaction 中の DDL は他接続で ConflictError になる`` (
 
         okRows (clientA.Send "COMMIT") |> ignore
 
-        // transaction が終われば DDL は通る。
+        // transactionが終わればDDLは通る。
         okRows (clientB.Send "CREATE INDEX ix ON t (id)") |> ignore)
 
 [<Fact>]
-let ``Server: 接続中でも serve は停止できる`` () =
+let ``Server: 接続中でもserveは停止できる`` () =
     let dir = newDir "tcp-stop-active"
     let session: SessionPool = ok (SessionPool.OpenWith dir)
     let listener = new TcpListener(IPAddress.Loopback, 0)
@@ -816,7 +816,7 @@ let ``Server: 接続中でも serve は停止できる`` () =
                 ()
 
 [<Fact>]
-let ``Server: .stream は STREAM ヘッダ・行・END を返す`` () =
+let ``Server: .streamはSTREAMヘッダ・行・ENDを返す`` () =
     withTestServer "tcp-stream-raw" (fun port ->
         use setup = new RykDbClient("127.0.0.1", port)
         okRows (setup.Send "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
@@ -835,12 +835,12 @@ let ``Server: .stream は STREAM ヘッダ・行・END を返す`` () =
         Assert.Equal<string>("2,'b'", reader.ReadLine())
         Assert.Equal<string>("END", reader.ReadLine())
 
-        // 0行でもヘッダと END を返す。
+        // 0行でもヘッダとENDを返す。
         writer.WriteLine ".stream SELECT id FROM t WHERE id = 999"
         Assert.Equal<string>("STREAM\tid", reader.ReadLine())
         Assert.Equal<string>("END", reader.ReadLine())
 
-        // SELECT 以外は通常の OK にフォールバックする。
+        // SELECT以外は通常のOKにフォールバックする。
         writer.WriteLine ".stream INSERT INTO t VALUES (3, 'c')"
         Assert.Equal<string>("OK 1", reader.ReadLine())
 
@@ -850,7 +850,7 @@ let ``Server: .stream は STREAM ヘッダ・行・END を返す`` () =
         Assert.Equal<string>("1", reader.ReadLine())
         Assert.Equal<string>("END", reader.ReadLine())
 
-        // SQL の無い .stream は ERR を返し、接続は維持する。
+        // SQLの無い .streamはERRを返し、接続は維持する。
         writer.WriteLine ".stream"
         let missingSqlError = reader.ReadLine()
         Assert.True(missingSqlError.StartsWith("ERR ", System.StringComparison.Ordinal), missingSqlError)
@@ -860,7 +860,7 @@ let ``Server: .stream は STREAM ヘッダ・行・END を返す`` () =
         Assert.Equal<string>("OK 0\tpong", reader.ReadLine()))
 
 [<Fact>]
-let ``Server: Client.SendStream は行を蓄積せずに受け取る`` () =
+let ``Server: Client.SendStreamは行を蓄積せずに受け取る`` () =
     withServer (fun client ->
         okRows (client.Send "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
         okRows (client.Send "INSERT INTO t VALUES (1, 'a'), (2, 'b')") |> ignore
@@ -877,7 +877,7 @@ let ``Server: Client.SendStream は行を蓄積せずに受け取る`` () =
         let _, counts = okRows (client.Send "SELECT COUNT(*) FROM t")
         Assert.Equal<string list>([ "2" ], counts)
 
-        // 対象外は OK フォールバックとして読む。DML は RowsAffected を返す。
+        // 対象外はOKフォールバックとして読む。DMLはRowsAffectedを返す。
         let fallbackRows = ResizeArray<string>()
 
         match client.SendStream("INSERT INTO t VALUES (3, 'c')", fallbackRows.Add) with
@@ -887,7 +887,7 @@ let ``Server: Client.SendStream は行を蓄積せずに受け取る`` () =
         Assert.Empty fallbackRows)
 
 [<Fact>]
-let ``Client: SendStream は STREAM・OK・途中 ERR を読む`` () =
+let ``Client: SendStreamはSTREAM・OK・途中ERRを読む`` () =
     withFakeServer
         (fun line ->
             if line.StartsWith(".stream STREAM", System.StringComparison.Ordinal) then
@@ -923,7 +923,7 @@ let ``Client: SendStream は STREAM・OK・途中 ERR を読む`` () =
             Assert.Equal<string list>([ "1" ], List.ofSeq partialRows))
 
 [<Fact>]
-let ``Server: .stream は SessionOptions の結果上限を適用しない`` () =
+let ``Server: .streamはSessionOptionsの結果上限を適用しない`` () =
     let options =
         { SessionOptions.Default with
             MaxResultRows = 1L
@@ -935,12 +935,12 @@ let ``Server: .stream は SessionOptions の結果上限を適用しない`` () 
         okRows (client.Send "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         okRows (client.Send "INSERT INTO t VALUES (1), (2), (3)") |> ignore
 
-        // 通常の SELECT は上限で失敗する。
+        // 通常のSELECTは上限で失敗する。
         match client.Send "SELECT id FROM t ORDER BY id" with
         | Failure m -> Assert.Contains("上限", m)
         | other -> failActual "通常 SELECT が上限エラーになりません" other
 
-        // .stream は materialize しないので 3 行すべて読める。
+        // .streamはmaterializeしないので3行すべて読める。
         let rows = ResizeArray<string>()
 
         match client.SendStream("SELECT id FROM t ORDER BY id", rows.Add) with
@@ -950,7 +950,7 @@ let ``Server: .stream は SessionOptions の結果上限を適用しない`` () 
         Assert.Equal<string list>([ "1"; "2"; "3" ], List.ofSeq rows))
 
 [<Fact>]
-let ``Server: STREAM の途中エラーは ERR を返し接続を維持する`` () =
+let ``Server: STREAMの途中エラーはERRを返し接続を維持する`` () =
     withTestServer "tcp-stream-mid-error" (fun port ->
         use setup = new RykDbClient("127.0.0.1", port)
         okRows (setup.Send "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
@@ -966,7 +966,7 @@ let ``Server: STREAM の途中エラーは ERR を返し接続を維持する`` 
         use reader = new StreamReader(stream, System.Text.Encoding.UTF8, false, 1024, true)
         writer.AutoFlush <- true
 
-        // 1行目は返り、2行目の評価で 0 除算になる。
+        // 1行目は返り、2行目の評価で0除算になる。
         writer.WriteLine ".stream SELECT 1 / (id - 2) AS x FROM t ORDER BY id"
         Assert.Equal<string>("STREAM\tx", reader.ReadLine())
         Assert.Equal<string>("-1", reader.ReadLine())
@@ -979,7 +979,7 @@ let ``Server: STREAM の途中エラーは ERR を返し接続を維持する`` 
         Assert.Equal<string>("OK 0\tpong", reader.ReadLine()))
 
 [<Fact>]
-let ``Server: STREAM 中に切断してもサーバは次の接続を受け付ける`` () =
+let ``Server: STREAM中に切断してもサーバは次の接続を受け付ける`` () =
     withTestServer "tcp-stream-disconnect" (fun port ->
         use setup = new RykDbClient("127.0.0.1", port)
         okRows (setup.Send "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
@@ -1001,7 +1001,7 @@ let ``Server: STREAM 中に切断してもサーバは次の接続を受け付�
         Assert.Equal<string>("STREAM\tid", reader.ReadLine())
         Assert.Equal<string>("1", reader.ReadLine())
 
-        // 読み切らずに RST で切断する（サーバ側の STREAM 送信を失敗させる）。
+        // 読み切らずにRSTで切断する（サーバ側のSTREAM送信を失敗させる）。
         raw.Client.LingerState <- new LingerOption(true, 0)
         raw.Dispose()
 
@@ -1021,7 +1021,7 @@ let ``Server: STREAM 中に切断してもサーバは次の接続を受け付�
         Assert.Equal<string list>([ "1"; "2"; "3" ], List.ofSeq rows))
 
 [<Fact>]
-let ``Server: transaction 中の .stream SELECT は OK にフォールバックする`` () =
+let ``Server: transaction中の .stream SELECTはOKにフォールバックする`` () =
     withTestServer "tcp-stream-transaction" (fun port ->
         use setup = new RykDbClient("127.0.0.1", port)
         okRows (setup.Send "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore

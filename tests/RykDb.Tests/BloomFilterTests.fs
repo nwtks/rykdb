@@ -17,9 +17,9 @@ let private ofKeys count rate keys =
     bloom.Build()
 
 [<Fact>]
-let ``BloomFilter.ofKeys: ビット数は必ず 8 の倍数でビット配列と一致する`` () =
-    // bitCount が 8 の倍数でないと `positionAt` が bits の範囲外を指す
-    // （firstAndStep のコメントが根拠）。築く側・往復側の両方で検査する。
+let ``BloomFilter.ofKeys: ビット数は必ず8の倍数でビット配列と一致する`` () =
+    // bitCountが8の倍数でないと `positionAt` がbitsの範囲外を指す
+    // （firstAndStepのコメントが根拠）。築く側・往復側の両方で検査する。
     for expectedCount in [ -3; 0; 1; 2; 7; 100; 1_000; 10_000 ] do
         for rate in [ 0.01; 0.25; 0.5; 0.9 ] do
             let keys = Array.init (max 0 expectedCount) intKey
@@ -32,7 +32,7 @@ let ``BloomFilter.ofKeys: ビット数は必ず 8 の倍数でビット配列と
             Assert.Equal<int>(filter.BitCount / 8, filter.Bits.Length)
             Assert.True(filter.HashCount >= 1, "ハッシュ数が 0: " + label)
 
-            // 位置がビット配列の範囲外に出なければ false negative も出ない。
+            // 位置がビット配列の範囲外に出なければfalse negativeも出ない。
             for k in keys do
                 Assert.True(
                     BloomFilter.mightContain filter (Hashing.hashBytes k |> Hashing.mix),
@@ -45,7 +45,7 @@ let ``BloomFilter.ofKeys: ビット数は必ず 8 の倍数でビット配列と
             Assert.Equal<int>(filter.HashCount, restored.HashCount)
 
 [<Fact>]
-let ``BloomFilter: Count は追加した要素数で、誤検出率が壊れていても確保量は有限`` () =
+let ``BloomFilter: Countは追加した要素数で、誤検出率が壊れていても確保量は有限`` () =
     let keys = Array.init 100 intKey
     let filter = ofKeys 100 0.01 keys
     Assert.Equal(100, filter.Count)
@@ -56,7 +56,7 @@ let ``BloomFilter: Count は追加した要素数で、誤検出率が壊れて�
         Assert.True(f.BitCount <= 256 * 1024 * 1024, sprintf "rate=%A で過大な確保: %d" rate f.BitCount)
 
 [<Fact>]
-let ``BloomFilter: ビット配列は 1ビット = 1ビットで保持する`` () =
+let ``BloomFilter: ビット配列は1ビット = 1ビットで保持する`` () =
     let keys = Array.init 1_000 intKey
     let filter = ofKeys keys.Length 0.01 keys
 
@@ -65,7 +65,7 @@ let ``BloomFilter: ビット配列は 1ビット = 1ビットで保持する`` (
     Assert.Equal(filter.BitCount / 8, filter.Bits.Length)
 
 [<Fact>]
-let ``BloomFilter.mightContain: 追加したキーはすべて maybe present`` () =
+let ``BloomFilter.mightContain: 追加したキーはすべてmaybe present`` () =
     let n = 2_000
     let keys = Array.init n intKey
     let filter = ofKeys n 0.01 keys
@@ -125,11 +125,11 @@ let ``BloomFilter.serialize / deserialize: 直列化は決定的で、往復後�
     Assert.Equal<byte array>(a, BloomFilter.serialize restored)
 
 [<Fact>]
-let ``BloomFilter.deserialize: 旧 v1 形式は未対応として拒否する`` () =
+let ``BloomFilter.deserialize: 旧v1形式は未対応として拒否する`` () =
     expectErrorKind ErrorKind.CorruptionError "旧 v1 形式は未対応" (BloomFilter.deserialize [| 1uy |])
 
 [<Fact>]
-let ``BloomFilter.deserialize: ビット数が 8 の倍数でないデータは CorruptionError`` () =
+let ``BloomFilter.deserialize: ビット数が8の倍数でないデータはCorruptionError`` () =
     let data =
         Writer.build
             [
@@ -143,5 +143,5 @@ let ``BloomFilter.deserialize: ビット数が 8 の倍数でないデータは 
     expectErrorKind ErrorKind.CorruptionError "8 の倍数でないビット数はエラー" (BloomFilter.deserialize data)
 
 [<Fact>]
-let ``BloomFilter.deserialize: 壊れたデータは CorruptionError`` () =
+let ``BloomFilter.deserialize: 壊れたデータはCorruptionError`` () =
     expectErrorKind ErrorKind.CorruptionError "壊れたデータはエラーになるはず" (BloomFilter.deserialize [| 9uy; 3uy |])

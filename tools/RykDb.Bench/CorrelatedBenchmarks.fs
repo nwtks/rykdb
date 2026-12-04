@@ -1,12 +1,12 @@
 // ===========================================================================
-// 相関サブクエリの decorrelation ベンチマーク。
+// 相関サブクエリのdecorrelationベンチマーク。
 //
-// decorrelation の有無（`SessionOptions.Decorrelate`）を同じデータで比べる。
+// decorrelationの有無（`SessionOptions.Decorrelate`）を同じデータで比べる。
 // シナリオ:
-//   * EXISTS の複数等値 + residual（セミ結合のハッシュ経路）
+//   * EXISTSの複数等値 + residual（セミ結合のハッシュ経路）
 //   * NOT EXISTS（アンチ結合）
 //   * スカラー集約（Aggregate + LeftJoin）
-//   * 正の相関 IN（セミ結合）
+//   * 正の相関IN（セミ結合）
 // `Benchmarks.fs` の `QueryBenchmarks` とはデータを共有しない（単独で動く）。
 // ===========================================================================
 
@@ -36,8 +36,8 @@ module private EnvCorr =
         with _ ->
             ()
 
-/// 相関サブクエリの A/B。
-/// 500 行 / 50 種類のキーの `ct (id, v)` を使う。
+/// 相関サブクエリのA/B。
+/// 500行 / 50種類のキーの `ct (id, v)` を使う。
 [<MemoryDiagnoser>]
 type CorrelatedBenchmarks() =
     let mutable session = Unchecked.defaultof<Session>
@@ -45,11 +45,11 @@ type CorrelatedBenchmarks() =
     let mutable root = ""
     let mutable offRoot = ""
 
-    /// 複数等値 + residual の EXISTS（セミ結合のハッシュ経路）。
+    /// 複数等値 + residualのEXISTS（セミ結合のハッシュ経路）。
     let existsMultiKeySql =
         "SELECT COUNT(*) FROM ct AS o WHERE EXISTS (SELECT 1 FROM ct AS x WHERE x.v = o.v AND x.id <> o.id)"
 
-    /// 同じ形の NOT EXISTS（アンチ結合）。
+    /// 同じ形のNOT EXISTS（アンチ結合）。
     let notExistsSql =
         "SELECT COUNT(*) FROM ct AS o WHERE NOT EXISTS (SELECT 1 FROM ct AS x WHERE x.v = o.v AND x.id <> o.id)"
 
@@ -57,15 +57,15 @@ type CorrelatedBenchmarks() =
     let scalarMaxSql =
         "SELECT COUNT(*) FROM ct AS o WHERE (SELECT MAX(x.id) FROM ct AS x WHERE x.v = o.v) > 0"
 
-    /// 正の相関 IN（セミ結合）。内側の WHERE にも外側参照を持つ形。
+    /// 正の相関IN（セミ結合）。内側のWHEREにも外側参照を持つ形。
     let inSql =
         "SELECT COUNT(*) FROM ct AS o WHERE o.v IN (SELECT x.v FROM ct AS x WHERE x.id <> o.id)"
 
-    /// 相関 NOT IN（非等値の相関 → 入れ子ループの NULL-aware アンチ結合）。
+    /// 相関NOT IN（非等値の相関 → 入れ子ループのNULL-awareアンチ結合）。
     let notInNestedSql =
         "SELECT COUNT(*) FROM ck AS o WHERE o.v NOT IN (SELECT x.v FROM ck AS x WHERE x.id <> o.id)"
 
-    /// 相関 NOT IN（等値の相関 → ハッシュの NULL-aware アンチ結合）。
+    /// 相関NOT IN（等値の相関 → ハッシュのNULL-awareアンチ結合）。
     let notInSql =
         "SELECT COUNT(*) FROM ck AS o WHERE o.v NOT IN (SELECT x.v FROM ck AS x WHERE x.k = o.k)"
 
@@ -142,7 +142,7 @@ type CorrelatedBenchmarks() =
 
             offSession.Execute "COMMIT" |> CheckCorr.ok |> ignore
 
-        // decorrelation の有無で件数が一致することを確かめる。
+        // decorrelationの有無で件数が一致することを確かめる。
         let countWith (s: Session) (sql: string) =
             let r = s.Execute sql |> CheckCorr.ok
 
@@ -179,7 +179,7 @@ type CorrelatedBenchmarks() =
         EnvCorr.deleteDir root
         EnvCorr.deleteDir offRoot
 
-    /// EXISTS の複数等値 + residual（セミ結合のハッシュ経路）。
+    /// EXISTSの複数等値 + residual（セミ結合のハッシュ経路）。
     [<Benchmark>]
     member _.ExistsSemiJoin() =
         session.Execute existsMultiKeySql |> CheckCorr.ok |> ignore
@@ -194,37 +194,37 @@ type CorrelatedBenchmarks() =
     member _.ScalarMaxJoin() =
         session.Execute scalarMaxSql |> CheckCorr.ok |> ignore
 
-    /// 正の相関 IN（セミ結合）。
+    /// 正の相関IN（セミ結合）。
     [<Benchmark>]
     member _.InSemiJoin() =
         session.Execute inSql |> CheckCorr.ok |> ignore
 
-    /// 相関 NOT IN（等値相関 → ハッシュの NULL-aware アンチ結合）。
+    /// 相関NOT IN（等値相関 → ハッシュのNULL-awareアンチ結合）。
     [<Benchmark>]
     member _.NotInAntiJoin() =
         session.Execute notInSql |> CheckCorr.ok |> ignore
 
-    /// 相関 NOT IN（非等値相関 → 入れ子ループの NULL-aware アンチ結合）。
+    /// 相関NOT IN（非等値相関 → 入れ子ループのNULL-awareアンチ結合）。
     [<Benchmark>]
     member _.NotInNestedAntiJoin() =
         session.Execute notInNestedSql |> CheckCorr.ok |> ignore
 
-    /// 同じ EXISTS を decorrelation なし（Apply）で実行する。
+    /// 同じEXISTSをdecorrelationなし（Apply）で実行する。
     [<Benchmark>]
     member _.ExistsApply() =
         offSession.Execute existsMultiKeySql |> CheckCorr.ok |> ignore
 
-    /// 同じスカラー集約を decorrelation なし（Apply）で実行する。
+    /// 同じスカラー集約をdecorrelationなし（Apply）で実行する。
     [<Benchmark>]
     member _.ScalarMaxApply() =
         offSession.Execute scalarMaxSql |> CheckCorr.ok |> ignore
 
-    /// 同じ NOT IN を decorrelation なし（Apply）で実行する。
+    /// 同じNOT INをdecorrelationなし（Apply）で実行する。
     [<Benchmark>]
     member _.NotInApply() =
         offSession.Execute notInSql |> CheckCorr.ok |> ignore
 
-    /// 同じ非等値 NOT IN を decorrelation なし（Apply）で実行する。
+    /// 同じ非等値NOT INをdecorrelationなし（Apply）で実行する。
     [<Benchmark>]
     member _.NotInNestedApply() =
         offSession.Execute notInNestedSql |> CheckCorr.ok |> ignore

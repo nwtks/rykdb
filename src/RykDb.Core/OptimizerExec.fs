@@ -367,11 +367,11 @@ module internal OptimizerExec =
     /// 結合ノードを後順で集める作業項目。
     /// <remarks>
     /// 下へ渡すスキーマは常に「入力スキーマ」schemaのまま。
-    /// outputOf child schemaは「child の出力スキーマ」であって、
+    /// outputOf child schemaは「childの出力スキーマ」であって、
     /// childを実行するときの入力スキーマではない。
     /// ここを間違えると、`SELECT SUM(age) FROM t` で
     /// 集約ノードが「集約後のヘッダ（`SUM(t.age)`）」を入力として受け取るため、
-    /// 引数の `t.age` を評価できず `SUM` が Null になり、
+    /// 引数の `t.age` を評価できず `SUM` がNullになり、
     /// `GROUP BY` も別の列でグループ化してしまう。
     /// childSchemaは「そのノードが結果を読む側」だけが使う。
     /// </remarks>
@@ -424,6 +424,7 @@ module internal OptimizerExec =
             (box node, box frame) :: acc, frames
         | PutJoinPlan(_, _) -> acc, frames
 
+    /// 結合ノードのプランを後順で集め、参照等価の辞書を作る。
     [<TailCall>]
     let rec private collectJoinPlan (ctx: ExecContext) (root: Schema) (memo: OutputSchemaMemo) (acc: (obj * obj) list) =
         function
@@ -441,7 +442,7 @@ module internal OptimizerExec =
         collectJoinPlan ctx inSchema memo [] [ VisitNode(tree, inSchema) ]
 
     /// 実行に必要なプラン情報（列マスクと結合プラン）を文脈へ埋める。
-    /// 既に埋まっていれば再計算しない（計画時の 1回分を再利用する）。
+    /// 既に埋まっていれば再計算しない（計画時の1回分を再利用する）。
     let prepareContext (ctx: ExecContext) (inSchema: Schema) (tree: Logical) =
         if not ctx.ScanNeeds.IsEmpty && not ctx.JoinPlans.IsEmpty then
             ctx
@@ -458,6 +459,7 @@ module internal OptimizerExec =
                 JoinPlans = collectJoinPlans baseCtx inSchema memo tree
             }
 
+    /// 論理木を実行してOpを返す（計画時に列マスクと結合プランを準備する）。
     let exec (ctx: ExecContext) (tree: Logical) (schema: Schema) =
         let memo = OutputSchemaMemo()
         let ctx = prepareContext ctx schema tree

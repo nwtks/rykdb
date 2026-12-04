@@ -1,5 +1,5 @@
 // ===========================================================================
-// Engine.fs のテスト: INSERT / UPDATE / DELETE
+// Engine.fsのテスト: INSERT / UPDATE / DELETE
 // ===========================================================================
 
 module RykDb.EngineTests
@@ -18,12 +18,12 @@ let ``StatementResult.ToDisplayLines: 表示行はヘッダ・区切り・行を
     Assert.Equal<string list>([ "a | b"; "-----"; "  1, 'x'" ], r.ToDisplayLines())
 
 [<Fact>]
-let ``StatementResult.ToDisplayLines: 0行の SELECT でもヘッダと区切りは出る`` () =
+let ``StatementResult.ToDisplayLines: 0行のSELECTでもヘッダと区切りは出る`` () =
     let r: StatementResult = ok (StatementResult.ofRows 0 [| "id"; "v" |] [||])
     Assert.Equal<string list>([ "id | v"; "------" ], r.ToDisplayLines())
 
 [<Fact>]
-let ``StatementResult.OfRows: Unloaded を含む行は拒否する`` () =
+let ``StatementResult.OfRows: Unloadedを含む行は拒否する`` () =
     expectErrorKind
         ErrorKind.InternalError
         "Unloaded を含む結果は作れない"

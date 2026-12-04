@@ -315,7 +315,7 @@ SELECT "Order Id" FROM "My Table";
 
 ## 6. 式
 
-### 6.1 演算子の優先順位
+### 6.1演算子の優先順位
 
 優先順位が高いものから示す。
 
@@ -350,7 +350,7 @@ SELECT "Order Id" FROM "My Table";
 算術と`ABS`では`NULL`が伝播する。
 `CASE`の条件も3値論理で判定し、`NULL` / `UNKNOWN`は偽として扱う。
 
-### 6.3 算術
+### 6.3算術
 
 | 式              | 結果                          |
 | --------------- | ----------------------------- |
@@ -358,7 +358,7 @@ SELECT "Order Id" FROM "My Table";
 | `10 / 4`        | `2`。整数同士の除算は切り捨て |
 | `10 % 4`        | `2`                           |
 | `1 + NULL`      | `NULL`                        |
-| `1 / 0`         | `0 での除算`エラー            |
+| `1 / 0`         | `0での除算`エラー             |
 | `1.5 + 1`       | `REAL`                        |
 | `'a' \|\| 'b'`  | `'ab'`                        |
 | `'a' \|\| NULL` | `NULL`                        |
@@ -368,7 +368,7 @@ SELECT "Order Id" FROM "My Table";
 片方が`NULL`なら結果も`NULL`。
 実数除算には`10 / 4.0`のように小数を使う。
 
-### 6.4 述語
+### 6.4述語
 
 ```sql
 x = 1  x <> 1  x != 1
@@ -412,7 +412,7 @@ name LIKE 'a!%' ESCAPE '!'
 `BOOLEAN`はそのまま、`INTEGER`は`0`が`FALSE`・非`0`が`TRUE`、それ以外は`UNKNOWN`。
 `NOT` / `AND` / `OR` / `CASE WHEN`も同じ規則を使う。
 
-### 6.5 集約関数
+### 6.5集約関数
 
 | 関数       | 戻り値                | 空のグループ | `NULL`   |
 | ---------- | --------------------- | ------------ | -------- |
@@ -449,7 +449,7 @@ ORDER BY dept_id;
 - 集約後の`SELECT` / `HAVING` / `ORDER BY`の参照は識別子の大小文字を区別しない。
   リテラルは型で区別する（`1`と`1e0`は別の式）。
 
-### 6.6 スカラー関数
+### 6.6スカラー関数
 
 関数名の大小文字は区別しない。
 
@@ -498,12 +498,12 @@ CASE WHEN age > 30 THEN 'senior'
 END
 ```
 
-単純`CASE`（`CASE 式 WHEN 値 THEN ...`）は未対応で`SyntaxError`。
+単純`CASE`（`CASE式WHEN値THEN ...`）は未対応で`SyntaxError`。
 式とサブクエリの入れ子には深さ制限を設けない。
 
 ## 7. SELECT
 
-### 7.1 基本文法
+### 7.1基本文法
 
 ```sql
 SELECT [DISTINCT | ALL] select_item [, ...]
@@ -547,7 +547,7 @@ CROSS JOIN table
 `RIGHT` / `FULL` / `NATURAL` / `USING` / `LATERAL`、カンマ結合は未対応で、
 いずれも明示的な`SyntaxError`（`AS`を付ければ同じ語を別名として使える）。
 
-### 7.2 評価順
+### 7.2評価順
 
 ```text
 FROM → JOIN → WHERE → GROUP BY → 集約 → HAVING → ORDER BY
@@ -556,7 +556,7 @@ FROM → JOIN → WHERE → GROUP BY → 集約 → HAVING → ORDER BY
 
 `OFFSET`の後に`LIMIT`を適用する。
 
-### 7.3 結果の列名
+### 7.3結果の列名
 
 | 記述             | 列名         |
 | ---------------- | ------------ |
@@ -573,7 +573,7 @@ FROM → JOIN → WHERE → GROUP BY → 集約 → HAVING → ORDER BY
 入力で曖昧な名前（複数テーブルに同名の列）は列として解決できないため、別名が優先される。
 別名が重複した場合（`SELECT a AS x, b AS x`）はエラーにせず、後ろの項目を優先する。
 
-### 7.4 索引と走査
+### 7.4索引と走査
 
 `WHERE`の列比較が索引に使える場合は索引走査を選ぶ。
 
@@ -615,7 +615,7 @@ SELECT * FROM t WHERE a = 1 AND b = 2; -- IndexLookup
 索引エントリの値は空。
 キーは索引列と主キーから復元し、被覆していない列は主キーlookupで取得する。
 
-### 7.5 結合
+### 7.5結合
 
 | 条件                                                 | アルゴリズム      |
 | ---------------------------------------------------- | ----------------- |
@@ -725,7 +725,7 @@ SELECT id FROM people ORDER BY id LIMIT 2 OFFSET 1;
 `WHERE` / `GROUP BY` / `DISTINCT` / 結合、または`ORDER BY`がソートを必要とする場合はヒントを使わない
 （主キー順でソートを省略した場合は渡る）。
 
-### 7.8 サブクエリ
+### 7.8サブクエリ
 
 | 形                        | 結果                                     |
 | ------------------------- | ---------------------------------------- |
@@ -771,7 +771,7 @@ SELECT id FROM t WHERE EXISTS (
   外側の推定行数が32行以下で内側の相関キーに索引があれば、索引で1行ずつ引く
   （`EXPLAIN`では`SemiJoin(IndexNestedLoop(ix_...), ...)`）。
 - 相関`NOT IN`はNULL-awareなアンチ結合として実行する。`ON`は
-  `内側WHERE AND (左辺 IS NULL OR 内側列 IS NULL OR 左辺 = 内側列)`で、
+  `内側WHERE AND (左辺IS NULL OR内側列IS NULL OR左辺 = 内側列)`で、
   アンチ結合が「一致が1つも無い」行を残す性質で三値論理を再現する。
   `EXPLAIN`では`AntiJoin(...)`として表示される。
   外側行ごとに次の意味になる。
@@ -814,7 +814,7 @@ SELECT id FROM t WHERE EXISTS (
 
 サブクエリの入れ子には深さ制限を設けない。
 
-### 7.9 派生テーブル
+### 7.9派生テーブル
 
 `FROM`と`JOIN`にはサブクエリを使える。
 別名は必須。
@@ -911,7 +911,7 @@ plan
 | `Intersect` | INTERSECT                                                           |
 | `Except`    | EXCEPT                                                              |
 
-### 7.11 集合演算（UNION / INTERSECT / EXCEPT）
+### 7.11集合演算（UNION / INTERSECT / EXCEPT）
 
 ```sql
 SELECT ... { UNION [ALL] | INTERSECT | EXCEPT } SELECT ...
@@ -1284,7 +1284,7 @@ ANALYZE [TABLE] [table_name] [SAMPLE n];
 
 統計が無いテーブルは、走査方法から得る粗い定数で見積もる。
 
-### 10.6 外部キー
+### 10.6外部キー
 
 ```sql
 CREATE TABLE orders (
@@ -1326,7 +1326,7 @@ CREATE TABLE order_lines (
   （`VALUES (2, 1), (1, NULL)`は`(2, 1)`の時点で違反）。
 - 複数行の`UPDATE`も行の順に検査するので、別の行の新しい値を親にする更新は順序によっては失敗する。
 
-### 10.7 メタデータ参照
+### 10.7メタデータ参照
 
 ```sql
 SHOW TABLES;
@@ -1396,12 +1396,12 @@ transactionが無い状態の`ROLLBACK`は何もしない（成功する）。
 `DELETE`は外部キーの親検査をまとめるため候補を全件揃えてから消すので、収集の段階で上限を検査する。
 超過時は`CapacityError`（行は書き換えない）。
 
-### 11.2 暗黙のtransaction
+### 11.2暗黙のtransaction
 
 `Begin`を呼ばない`Execute`は文ごとにtransactionを開始し、自動commitする。
 複数文を渡した場合も、明示transaction中でなければ文ごとにcommitする。
 
-### 11.3 ライブラリAPI
+### 11.3ライブラリAPI
 
 ```fsharp
 let session = ok (Session.OpenWith "./mydata")
@@ -1452,7 +1452,7 @@ transaction外の書き込み、BEGIN、COMMIT、ROLLBACK、CloseはDB全体で�
   接続の`Session.Close()`はその接続の読み取りを、
   `SessionPool.Close()` / `DatabaseHost.Close()`は全接続の読み取りを待つ。
 
-### 11.5 隔離レベル
+### 11.5隔離レベル
 
 分離レベルはSnapshot Isolationで固定する。
 
@@ -1464,7 +1464,7 @@ transaction外の書き込み、BEGIN、COMMIT、ROLLBACK、CloseはDB全体で�
 - 競合または書き込みバッファ上限超過でCOMMITが失敗したtransactionは自動的にrollbackされ、
   接続は自動コミット状態へ戻る。
   同じsnapshotでは再試行しても永久に競合し、上限は減らないため、transaction全体を最初からやり直す。
-- `LastCommitted`の履歴は上限（既定 65,536 キー）で有界にする。
+- `LastCommitted`の履歴は上限（既定65,536キー）で有界にする。
   上限を超えると古い履歴を捨て、その境界（`ConflictFloor`）より古いsnapshotの
   書き込みtransactionは`ConflictError`になる。
   長く開いたままの書き込みtransactionは、多くのcommitを挟むとcommitできなくなるので、
@@ -1480,7 +1480,7 @@ WALは書きかけの末尾を切り捨ててから再追記するため、同�
 
 WALへの追記が成功してもfsyncが失敗した場合、COMMITは適用済みだが永続化は保証されない。
 この場合もtransactionは閉じ、`IoError`を返す
-（メッセージは「COMMIT は適用されましたが、WAL の fsync に失敗しました…」）。
+（メッセージは「COMMITは適用されましたが、WALのfsyncに失敗しました…」）。
 適用済みなのに失敗だけを返すと接続の状態が壊れるため、適用済みであることを結果で伝える。
 
 fsyncの失敗後はSQLの`Execute` / `TryOpenReader`が同じエラーで拒否される
@@ -1491,7 +1491,7 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 
 `BEGIN ISOLATION LEVEL` / `SET TRANSACTION` / `SAVEPOINT`は未対応。
 
-### 11.6 複数文の実行
+### 11.6複数文の実行
 
 複数文を`Session.Execute`へ渡した場合、途中の文でエラーになっても、成功した文は確定済みのまま残る。
 明示transaction中のエラーはtransactionを開いたままにするので、必要に応じて`Rollback()`する。
@@ -1526,34 +1526,34 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 
 主なエラー例を示す。
 
-| SQLまたは操作                  | メッセージ                                                                                           |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| 存在しないテーブルの参照       | `テーブル 'nosuch' が存在しません`                                                                   |
-| 主キーなしのCREATE TABLE       | `テーブル t に主キーがありません`                                                                    |
-| 重複したテーブル名             | `テーブル t は既に存在します`                                                                        |
-| NOT NULL違反                   | `NOT NULL 制約に違反: t.n`                                                                           |
-| 型変換失敗                     | `''abc'' は 'INTEGER' に変換できません`                                                              |
-| 0除算                          | `0 での除算は定義されていません`                                                                     |
-| BOOLEANとINTEGERの比較         | `型 'BOOLEAN' と 'INTEGER' は比較できません`                                                         |
-| スカラーサブクエリが複数行     | `スカラーサブクエリが 2行以上を返しました`                                                           |
-| 列数の違う集合演算             | `UNION ALL の列数が一致しません`（種類名が入る）                                                     |
-| テーブル別名付きDML            | `INSERT / UPDATE / DELETE の対象テーブルに別名は使えません（別名を外してください）`                  |
-| 逆向きの`IF`句                 | `CREATE TABLE では IF NOT EXISTS を使ってください` / `DROP TABLE では IF EXISTS を使ってください`    |
-| 数値直後の識別子               | `numeric literal is followed by an identifier: 0x`                                                   |
-| COUNT以外の集約の`*`           | `MIN に * は使えません（* を使えるのは COUNT(*) だけです）`                                          |
-| SAMPLEに整数以外               | `SAMPLE には正の整数が必要です`                                                                      |
-| REALの結果が無限大             | `数値演算の結果が表現可能な範囲を超えました` / `SUM の結果が REAL の範囲を超えました`                |
-| LATERAL                        | `LATERAL は未対応です（LATERAL JOIN は使えません。別名にする場合は AS を付けてください）`            |
-| CROSS JOINのON                 | `CROSS JOIN に ON は書けません（条件を付けるなら INNER JOIN ... ON を使ってください）`               |
-| カンマ結合                     | `カンマ結合は未対応です（JOIN ... ON または CROSS JOIN を使ってください）`                           |
-| 単純CASE                       | `単純 CASE（CASE 式 WHEN ...）は未対応です（CASE WHEN 条件 THEN ... を使ってください）`              |
-| 集約の引数が2個以上            | `SUM の引数は 1個です（2個渡されました）`                                                            |
-| 引用した`"cast"`               | `未知のスカラー関数 'CAST' です`（引用識別子はCAST構文にならない）                                   |
-| 3部名（`a.b.c`）               | `3部名（a.b.c）は未対応です（テーブル別名または列の別名を使ってください）`                           |
-| ORDER BYの`*`                  | `'*' はここでは使えません`                                                                           |
-| `DEFAULT`の重複                | `DEFAULT は 1回だけ指定できます`                                                                     |
-| `DISTINCT ALL`                 | `SELECT に DISTINCT と ALL は同時に書けません`                                                       |
-| 読み取り専用transaction中のDML | `読み取り専用の transaction では書き込みできません。COMMIT または ROLLBACK してから実行してください` |
+| SQLまたは操作                  | メッセージ                                                                                      |
+| ------------------------------ | ----------------------------------------------------------------------------------------------- |
+| 存在しないテーブルの参照       | `テーブル 'nosuch' が存在しません`                                                              |
+| 主キーなしのCREATE TABLE       | `テーブルtに主キーがありません`                                                                 |
+| 重複したテーブル名             | `テーブルtは既に存在します`                                                                     |
+| NOT NULL違反                   | `NOT NULL制約に違反: t.n`                                                                       |
+| 型変換失敗                     | `''abc'' は 'INTEGER' に変換できません`                                                         |
+| 0除算                          | `0での除算は定義されていません`                                                                 |
+| BOOLEANとINTEGERの比較         | `型 'BOOLEAN' と 'INTEGER' は比較できません`                                                    |
+| スカラーサブクエリが複数行     | `スカラーサブクエリが2行以上を返しました`                                                       |
+| 列数の違う集合演算             | `UNION ALLの列数が一致しません`（種類名が入る）                                                 |
+| テーブル別名付きDML            | `INSERT / UPDATE / DELETEの対象テーブルに別名は使えません（別名を外してください）`              |
+| 逆向きの`IF`句                 | `CREATE TABLEではIF NOT EXISTSを使ってください` / `DROP TABLEではIF EXISTSを使ってください`     |
+| 数値直後の識別子               | `numeric literal is followed by an identifier: 0x`                                              |
+| COUNT以外の集約の`*`           | `MINに * は使えません（* を使えるのはCOUNT(*) だけです）`                                       |
+| SAMPLEに整数以外               | `SAMPLEには正の整数が必要です`                                                                  |
+| REALの結果が無限大             | `数値演算の結果が表現可能な範囲を超えました` / `SUMの結果がREALの範囲を超えました`              |
+| LATERAL                        | `LATERALは未対応です（LATERAL JOINは使えません。別名にする場合はASを付けてください）`           |
+| CROSS JOINのON                 | `CROSS JOINにONは書けません（条件を付けるならINNER JOIN ... ONを使ってください）`               |
+| カンマ結合                     | `カンマ結合は未対応です（JOIN ... ONまたはCROSS JOINを使ってください）`                         |
+| 単純CASE                       | `単純CASE（CASE式WHEN ...）は未対応です（CASE WHEN条件THEN ... を使ってください）`              |
+| 集約の引数が2個以上            | `SUMの引数は1個です（2個渡されました）`                                                         |
+| 引用した`"cast"`               | `未知のスカラー関数 'CAST' です`（引用識別子はCAST構文にならない）                              |
+| 3部名（`a.b.c`）               | `3部名（a.b.c）は未対応です（テーブル別名または列の別名を使ってください）`                      |
+| ORDER BYの`*`                  | `'*' はここでは使えません`                                                                      |
+| `DEFAULT`の重複                | `DEFAULTは1回だけ指定できます`                                                                  |
+| `DISTINCT ALL`                 | `SELECTにDISTINCTとALLは同時に書けません`                                                       |
+| 読み取り専用transaction中のDML | `読み取り専用のtransactionでは書き込みできません。COMMITまたはROLLBACKしてから実行してください` |
 
 未対応の後置句は専用エラーにならず、文の区切りエラーとして報告される場合がある。
 `TEXT`値の変換エラーは値を引用符付きで表示するため引用符が二重になる。
@@ -1570,7 +1570,7 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 - CTE、再帰クエリ
 - ウィンドウ関数、`FILTER`句
 - 単純CASE
-  （`CASE 式 WHEN 値 THEN ...`。`CASE WHEN 条件 THEN ...`を使う）
+  （`CASE式WHEN値THEN ...`。`CASE WHEN条件THEN ...`を使う）
 - `CHECK` / `COLLATE` / `GENERATED` / `TABLESAMPLE`
 - 式索引・部分索引・降順/`INCLUDE`列（`CREATE INDEX`の列は識別子のみ）
 - `IS DISTINCT FROM`

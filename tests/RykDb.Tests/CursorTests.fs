@@ -44,20 +44,20 @@ let ``Cursor.createSlice: 範囲を切り出す`` () =
     ok (validate c2)
 
 [<Fact>]
-let ``Cursor.createSlice: 範囲外を CorruptionError`` () =
+let ``Cursor.createSlice: 範囲外をCorruptionError`` () =
     let data = [| 0uy; 1uy; 2uy |]
     expectErrorKind ErrorKind.CorruptionError "offset が負" (Cursor.createSlice data -1 2)
     expectErrorKind ErrorKind.CorruptionError "length が負" (Cursor.createSlice data 0 -1)
     expectErrorKind ErrorKind.CorruptionError "offset+length が配列長を超える" (Cursor.createSlice data 1 3)
     expectErrorKind ErrorKind.CorruptionError "offset が配列長を超える" (Cursor.createSlice data 4 0)
-    // 判定は data.Length - length で行うので、巨大な length でもオーバーフローで通らない。
+    // 判定はdata.Length - lengthで行うので、巨大なlengthでもオーバーフローで通らない。
     expectErrorKind
         ErrorKind.CorruptionError
         "巨大な length がオーバーフロー回避できない"
         (Cursor.createSlice data 0 System.Int32.MaxValue)
 
 [<Fact>]
-let ``Cursor.atEnd: 位置が終端に達したら true`` () =
+let ``Cursor.atEnd: 位置が終端に達したらtrue`` () =
     let c = Cursor.create [| 1uy |]
     let _, c2 = ok (Reader.readByte c)
     Assert.True(Cursor.atEnd c2)
@@ -75,7 +75,7 @@ let ``Cursor.splitAt: 先頭を切り出し、残りを返す`` () =
     Assert.Equal(1uy, fst (ok (Reader.readByte head)))
     Assert.Equal(3uy, fst (ok (Reader.readByte tail)))
 
-    // 0 件の切り出しと、残り全部の切り出しも許す。
+    // 0件の切り出しと、残り全部の切り出しも許す。
     let empty, all = ok (Cursor.splitAt 0 c)
     Assert.True(Cursor.atEnd empty)
     Assert.Equal(4, Cursor.remaining all)
@@ -84,13 +84,13 @@ let ``Cursor.splitAt: 先頭を切り出し、残りを返す`` () =
     Assert.True(Cursor.atEnd empty2)
 
 [<Fact>]
-let ``Cursor.splitAt: 範囲外を CorruptionError`` () =
+let ``Cursor.splitAt: 範囲外をCorruptionError`` () =
     let c = Cursor.create [| 0uy; 1uy; 2uy |]
     expectErrorKind ErrorKind.CorruptionError "length が負" (Cursor.splitAt -1 c)
     expectErrorKind ErrorKind.CorruptionError "length が残りを超える" (Cursor.splitAt 4 c)
 
 [<Fact>]
-let ``Cursor: create / createSlice / 読み取りは不変条件 0 <= Pos <= End <= Data.Length を保つ`` () =
+let ``Cursor: create / createSlice / 読み取りは不変条件0 <= Pos <= End <= Data.Lengthを保つ`` () =
     let data = Array.init 64 (fun i -> byte i)
 
     let assertValid (label: string) (c: Cursor) =
@@ -98,7 +98,7 @@ let ``Cursor: create / createSlice / 読み取りは不変条件 0 <= Pos <= End
         | Error e -> Assert.Fail(sprintf "%s: %s" label (DbError.toDisplayString e))
         | Ok() -> ()
 
-    // 読み進めるたびに不変条件が壊れないこと（各読み取りは Pos < End を見てから進む）。
+    // 読み進めるたびに不変条件が壊れないこと（各読み取りはPos < Endを見てから進む）。
     let rec drain (label: string) (c: Cursor) =
         assertValid label c
 

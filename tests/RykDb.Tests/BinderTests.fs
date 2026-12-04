@@ -1,5 +1,5 @@
 // ===========================================================================
-// Binder.fs のテスト（名前の束縛・別名・述語の分解）
+// Binder.fsのテスト（名前の束縛・別名・述語の分解）
 // ===========================================================================
 
 module RykDb.BinderTests
@@ -13,7 +13,7 @@ let private pCol (n: string) =
 
 [<Fact>]
 let ``Binder.qualify: 修飾子無しの列が一意なら修飾名を付ける`` () =
-    // people だけのスキーマでは `id` は people.id に一意に決まる。
+    // peopleだけのスキーマでは `id` はpeople.idに一意に決まる。
     let only = Schema.ofTable "people" None peopleSchema
     let e = Expr.Column { Qualifier = None; Name = "id" }
     let bound = ok (Binder.qualify only e)
@@ -24,7 +24,7 @@ let ``Binder.qualify: 修飾子無しの列が一意なら修飾名を付ける`
 
 [<Fact>]
 let ``Binder.qualify: 修飾子無しの列が曖昧なら付けない`` () =
-    // t1.a と t2.a の両方が「a」
+    // t1.aとt2.aの両方が「a」
     let s1 =
         {
             Name = "t1"
@@ -64,9 +64,9 @@ let ``Binder.qualify: スターは修飾の対象外`` () =
     | other -> failActual "QualifiedStar ではない" other
 
 [<Fact>]
-let ``Binder.qualify: 全ノード種を qualify しても構造が保たれる`` () =
+let ``Binder.qualify: 全ノード種をqualifyしても構造が保たれる`` () =
     let schema = Schema.ofTable "people" None peopleSchema
-    // `id` は people だけの一意な列なので、裸の名前はすべて people.id に修飾される
+    // `id` はpeopleだけの一意な列なので、裸の名前はすべてpeople.idに修飾される
     let n = Expr.Name "id"
     let q = pCol "id"
     let i1 = Expr.Literal(Literal.Int 1L)
@@ -94,13 +94,13 @@ let ``Binder.qualify: 全ノード種を qualify しても構造が保たれる`
         Assert.Equal<string>(Expr.toDisplayString expected, Expr.toDisplayString (ok (Binder.qualify schema input)))
 
 [<Fact>]
-let ``Predicate.joinConjuncts: split した conjunct を AND で戻せる`` () =
+let ``Predicate.joinConjuncts: splitしたconjunctをANDで戻せる`` () =
     let e = Expr.Binary(BinaryOp.And, pCol "id", pCol "age")
     let parts = Predicate.splitConjuncts e
     let rejoined = Predicate.joinConjuncts parts
 
     Assert.True(rejoined |> Option.isSome)
-    // 分割 → 再結合 で conjunct が 2 個のまま保たれる
+    // 分割 → 再結合 でconjunctが2個のまま保たれる
     Assert.Equal<int>(2, Predicate.splitConjuncts (expectSome "rejoined" rejoined) |> List.length)
 
 [<Fact>]

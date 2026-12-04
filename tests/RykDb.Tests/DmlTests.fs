@@ -4,7 +4,7 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-/// テスト用のテーブルスキーマ（id が主キー、email に UNIQUE 索引）。
+/// テスト用のテーブルスキーマ（idが主キー、emailにUNIQUE索引）。
 let private usersSchema =
     TableSchema.ofCreateTable
         {
@@ -59,17 +59,17 @@ let private usersWithEmailIndex =
 let private rowOf (id: int) (email: string) (age: int) =
     [| SqlValue.Int(int64 id); SqlValue.Text email; SqlValue.Int(int64 age) |]
 
-/// 1行を transaction に積む（まだ DB には入らない）。
+/// 1行をtransactionに積む（まだDBには入らない）。
 let private insertWithKey (key: byte array) (txn: Transaction) (schema: TableSchema) (row: SqlValue array) =
     Dml.prepareIndexAccess schema
     >>= fun accesses -> Dml.insertWithKeyPrepared key txn schema accesses row
 
-/// 主キーを計算して 1行を transaction に積む。
+/// 主キーを計算して1行をtransactionに積む。
 let private insertRow (schema: TableSchema) (txn: Transaction) (row: SqlValue array) =
     insertWithKey (RowKey.primary schema row |> ok) txn schema row
 
 /// 走査済みの行をそのまま使って更新する（主キー検索をやり直さない）。
-/// 主キーは変更できない（DELETE + INSERT を使う）。
+/// 主キーは変更できない（DELETE + INSERTを使う）。
 let private updateRow (txn: Transaction) (schema: TableSchema) (oldRow: SqlValue array) (newRow: SqlValue array) =
     Dml.prepareIndexAccess schema
     >>= fun accesses -> Dml.updateRowPrepared txn schema accesses oldRow newRow
@@ -79,12 +79,12 @@ let private deleteRow (txn: Transaction) (schema: TableSchema) (oldRow: SqlValue
     Dml.prepareIndexAccess schema
     >>= fun accesses -> Dml.deleteRowPrepared txn schema accesses oldRow
 
-/// transaction のバッファを DB に流し込む。
+/// transactionのバッファをDBに流し込む。
 let private commitInto (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
     let batches = Transaction.toEntries nextSeq txn |> fst
     RowStore.writeBatches batches store |> ok |> ignore
 
-/// 読み取り用の空 transaction。
+/// 読み取り用の空transaction。
 let private emptyTxn = Transaction.create 0UL<txnId> { SeqNo = 0UL }
 
 let private allTrue (schema: TableSchema) = Array.create schema.Columns.Length true
@@ -160,7 +160,7 @@ let ``Dml.scanByPrimaryKeyRange: 上限を超える行と範囲外の書き込�
 
         commitInto store 1UL txn0
 
-        // 範囲の外（5 の削除、0 / 6 の追加）も同じ transaction に積む。
+        // 範囲の外（5の削除、0 / 6の追加）も同じtransactionに積む。
         let _, txn1 = TransactionManager.beginTxn mgr
         let txn1 = deleteRow txn1 usersWithEmailIndex (rowOf 5 "u5@example.com" 5) |> ok
         let txn1 = insertRow usersWithEmailIndex txn1 (rowOf 0 "u0@example.com" 0) |> ok
@@ -245,7 +245,7 @@ let ``Dml.scanByIndexPrefix: 索引キーから索引列と主キーを復元す
         Assert.Equal<SqlValue>(SqlValue.Unloaded, rows.[0].[2]))
 
 [<Fact>]
-let ``Dml.scanByIndexPrefix: マスクした列は Unloaded になる`` () =
+let ``Dml.scanByIndexPrefix: マスクした列はUnloadedになる`` () =
     withStore "dml-index-mask" (fun store ->
         let mgr = TransactionManager.create ()
         let _, txn = TransactionManager.beginTxn mgr
@@ -273,7 +273,7 @@ let ``Dml.scanByIndexPrefix: マスクした列は Unloaded になる`` () =
         Assert.Equal<SqlValue>(SqlValue.Unloaded, rows.[0].[2]))
 
 [<Fact>]
-let ``Dml.scanByIndexPrefix: transaction の索引書き込みもキーで overlay する`` () =
+let ``Dml.scanByIndexPrefix: transactionの索引書き込みもキーでoverlayする`` () =
     withStore "dml-index-txn" (fun store ->
         let mgr = TransactionManager.create ()
         let _, txn = TransactionManager.beginTxn mgr
@@ -298,15 +298,15 @@ let ``Dml.scanByIndexPrefix: transaction の索引書き込みもキーで overl
         Assert.Equal<int64>(1L, asInt rows.[0].[0]))
 
 [<Fact>]
-let ``Dml.scanByIndexPrefix: store のキーより前の書き込みを先に返す`` () =
+let ``Dml.scanByIndexPrefix: storeのキーより前の書き込みを先に返す`` () =
     withStore "dml-index-prefix-replay" (fun store ->
         let mgr = TransactionManager.create ()
         let _, txn0 = TransactionManager.beginTxn mgr
         let txn0 = insertRow usersWithAgeIndex txn0 (rowOf 2 "u2@example.com" 15) |> ok
         commitInto store 1UL txn0
 
-        // 同じ索引値で主キーが小さい行を transaction に積む
-        // （store の索引キーより前になるので、store を先読みして戻す必要がある）。
+        // 同じ索引値で主キーが小さい行をtransactionに積む
+        // （storeの索引キーより前になるので、storeを先読みして戻す必要がある）。
         let _, txn1 = TransactionManager.beginTxn mgr
         let txn1 = insertRow usersWithAgeIndex txn1 (rowOf 1 "u1@example.com" 15) |> ok
 
@@ -329,7 +329,7 @@ let ``Dml.scanByIndexPrefix: store のキーより前の書き込みを先に返
         Assert.Equal<int64 list>([ 1L; 2L ], ids))
 
 [<Fact>]
-let ``Dml.scanByIndexRange: transaction の索引書き込みを store のキー間に挿入する`` () =
+let ``Dml.scanByIndexRange: transactionの索引書き込みをstoreのキー間に挿入する`` () =
     withStore "dml-index-range-insert" (fun store ->
         let mgr = TransactionManager.create ()
         let _, txn0 = TransactionManager.beginTxn mgr
@@ -369,7 +369,7 @@ let ``Dml.scanByIndexRange: transaction の索引書き込みを store のキー
         Assert.Equal<int64 list>([ 1L; 4L; 2L; 3L ], ids))
 
 [<Fact>]
-let ``Dml.scanByIndexRange: 削除した行の索引エントリを残さずに overlay する`` () =
+let ``Dml.scanByIndexRange: 削除した行の索引エントリを残さずにoverlayする`` () =
     withStore "dml-index-range-delete" (fun store ->
         let mgr = TransactionManager.create ()
         let _, txn0 = TransactionManager.beginTxn mgr
@@ -422,7 +422,7 @@ let ``Dml.updateRow: 索引列が変わらない更新では索引エントリ�
 
         let _, updateTxn = TransactionManager.beginTxn mgr
 
-        // email（索引列）はそのまま、age だけ変える。
+        // email（索引列）はそのまま、ageだけ変える。
         let sameKey =
             updateRow updateTxn usersWithEmailIndex row (rowOf 1 "a@example.com" 11) |> ok
 
@@ -435,7 +435,7 @@ let ``Dml.updateRow: 索引列が変わらない更新では索引エントリ�
         Assert.Equal(2, (Transaction.slotsOf (Keyspace.index "users_email") newKey).Length))
 
 [<Fact>]
-let ``Dml.insertWithKey: NOT NULL 制約違反は弾かれる`` () =
+let ``Dml.insertWithKey: NOT NULL制約違反は弾かれる`` () =
     let notNull =
         { ColumnConstraint.Empty with
             NotNull = true
@@ -455,12 +455,12 @@ let ``Dml.insertWithKey: NOT NULL 制約違反は弾かれる`` () =
 
     let mgr = TransactionManager.create ()
     let _, txn = TransactionManager.beginTxn mgr
-    // email が NULL
+    // emailがNULL
     let bad = [| SqlValue.Int 1L; SqlValue.Null; SqlValue.Int 20L |]
     expectErrorKind ErrorKind.ConstraintViolation "NOT NULL 制約違反を検出できなかった" (insertRow schema txn bad)
 
 [<Fact>]
-let ``Dml.insertWithKey: transaction 上限を超えると CapacityError`` () =
+let ``Dml.insertWithKey: transaction上限を超えるとCapacityError`` () =
     let txn =
         { Transaction.create 1UL<txnId> { SeqNo = 0UL } with
             LimitBytes = 1L
@@ -483,22 +483,22 @@ let ``Dml.insertWithKey: 列数が違う行は弾かれる`` () =
 
 [<Fact>]
 let ``Dml.scanByIndexPrefix: 索引キーの復号に失敗しても走査を閉じる`` () =
-    // scope を持たない走査（ScanScope 任せにできない）で復号エラーになっても、
-    // 開いた SSTable の FileStream を残さない。
+    // scopeを持たない走査（ScanScope任せにできない）で復号エラーになっても、
+    // 開いたSSTableのFileStreamを残さない。
     withDir "dml-index-decode-close" (fun dir ->
         let engine = ok (StorageEngine.openDatabaseWith None dir)
 
         let index =
             usersWithEmailIndex.Indexes |> List.find (fun i -> i.Name = "users_email")
 
-        // i:users_email に「email='a', id=9」の有効な索引キーを 1件持つ SSTable。
+        // i:users_emailに「email='a', id=9」の有効な索引キーを1件持つSSTable。
         let validKey =
             ok (KeyBuilder.ofIndexAndPrimary [ SqlValue.Text "a" ] [ SqlValue.Int 9L ])
 
         let physicalKey = Keyspace.prefixedKey (Keyspace.index "users_email") validKey
 
-        // 同じ索引値の 2件目。マージは先頭を 1件先読みするので、
-        // 1件だけだと最初の next でファイルが閉じてしまい漏れを検出できない。
+        // 同じ索引値の2件目。マージは先頭を1件先読みするので、
+        // 1件だけだと最初のnextでファイルが閉じてしまい漏れを検出できない。
         let secondKey =
             ok (KeyBuilder.ofIndexAndPrimary [ SqlValue.Text "a" ] [ SqlValue.Int 10L ])
 
@@ -519,7 +519,7 @@ let ``Dml.scanByIndexPrefix: 索引キーの復号に失敗しても走査を閉
 
         let store = openStoreWith dir (DiskStorageEngine engine :> IStorageEngine)
 
-        // prefix だけの不正なスロット（行の復号で CorruptionError）を先頭に置く。
+        // prefixだけの不正なスロット（行の復号でCorruptionError）を先頭に置く。
         let _, txn = TransactionManager.beginTxn (TransactionManager.create ())
         let prefix = ok (KeyBuilder.ofValues [ SqlValue.Text "a" ])
 

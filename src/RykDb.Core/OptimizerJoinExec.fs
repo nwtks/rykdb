@@ -1,5 +1,5 @@
 // ===========================================================================
-// OptimizerJoinExec — 結合と索引走査の実行（Op の組み立て）。
+// OptimizerJoinExec — 結合と索引走査の実行（Opの組み立て）。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -45,6 +45,7 @@ module internal OptimizerJoinExec =
             | Ok i -> i
             | Error _ -> -1)
 
+    /// 評価用スキーマから論理スキーマへ行を写す関数を作る（恒等ならNone）。
     let private rowRemap (logical: Schema) (evaluated: Schema) =
         let positions = resolvedPositions logical evaluated
 
@@ -200,7 +201,7 @@ module internal OptimizerJoinExec =
         else
             ret op
 
-    /// 索引走査と必要なら非被覆列の fetch を結ぶ。
+    /// 索引走査と必要なら非被覆列のfetchを結ぶ。
     /// `preFilter` は被覆列（索引列 + 主キー）だけで評価できる述語で、
     /// 主キーlookupの前に適用して捨てられる行を減らす。
     let private execIndexScan
@@ -455,6 +456,7 @@ module internal OptimizerJoinExec =
             frame.On
             keys.Residual
 
+    /// セミ/アンチ結合をアルゴリズムに応じて実行する。
     let execSemiAntiJoin (ctx: ExecContext) (frame: SemiAntiFrame) (left: Op) (right: Op) =
         let rightCtx = defaultArg frame.RightContext ctx
 

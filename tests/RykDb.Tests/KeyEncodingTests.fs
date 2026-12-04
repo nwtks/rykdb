@@ -1,10 +1,10 @@
 // ===========================================================================
-// KeyEncodingTests — 保存キー符号化の golden vector（フォーマットの契約）。
+// KeyEncodingTests — 保存キー符号化のgolden vector（フォーマットの契約）。
 //
-// このファイルの期待バイト列は **SSTable に永続化されるキー**の形式そのもの。
-// 変更すると既存 DB のキー順・接頭辞一致が壊れる
-// （`Sstable` の Version はヘッダ用で、キー符号化の変更を検出しない）。
-// 変更するときは architecture.md の符号化記述と、この表を同時に更新すること。
+// このファイルの期待バイト列は **SSTableに永続化されるキー**の形式そのもの。
+// 変更すると既存DBのキー順・接頭辞一致が壊れる
+// （`Sstable` のVersionはヘッダ用で、キー符号化の変更を検出しない）。
+// 変更するときはarchitecture.mdの符号化記述と、この表を同時に更新すること。
 // ===========================================================================
 
 module RykDb.KeyEncodingTests
@@ -13,16 +13,16 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-/// "20 80 00" のような 16進表記をバイト列へ。
+/// "20 80 00" のような16進表記をバイト列へ。
 let private hex (text: string) =
     text.Split(' ', System.StringSplitOptions.RemoveEmptyEntries)
     |> Array.map (fun h -> System.Convert.ToByte(h, 16))
 
-/// バイト列を 16進表記へ（失敗メッセージ用）。
+/// バイト列を16進表記へ（失敗メッセージ用）。
 let private toHex (bytes: byte array) =
     bytes |> Array.map (fun b -> b.ToString("X2")) |> String.concat " "
 
-/// 期待バイト列と比べる。失敗時はラベルと両方の 16進を出す。
+/// 期待バイト列と比べる。失敗時はラベルと両方の16進を出す。
 let private check (label: string) (expectedHex: string) (actual: byte array) =
     let expected = hex expectedHex
     let same = expected = actual
@@ -31,7 +31,7 @@ let private check (label: string) (expectedHex: string) (actual: byte array) =
 let private keyOf (v: SqlValue) = KeyBuilder.ofValues [ v ] |> ok
 let private keysOf (vs: SqlValue list) = KeyBuilder.ofValues vs |> ok
 
-/// キーを先頭から count 件復号する。
+/// キーを先頭からcount件復号する。
 let private decodeValues (count: int) (bytes: byte array) =
     OrderPreserving.readValues count (Cursor.create bytes) |> ok |> fst
 
@@ -40,14 +40,14 @@ let private decodeOne (bytes: byte array) =
     | [| v |] -> v
     | _ -> failwith "1 件復号できませんでした"
 
-/// 同じ 16進トークンを count 個並べる。
+/// 同じ16進トークンをcount個並べる。
 let private repeated (token: string) count =
     List.replicate count token |> String.concat " "
 
 let private digitBytes (digits: int list) =
     digits |> List.map (sprintf "%02X") |> String.concat " "
 
-/// DECIMAL の 29 桁（System.Decimal.MaxValue の非スケール値）。
+/// DECIMALの29桁（System.Decimal.MaxValueの非スケール値）。
 let private maxDigits =
     [
         7
@@ -84,7 +84,7 @@ let private maxDigits =
 let private negMaxDigits = maxDigits |> List.map (fun d -> 9 - d)
 
 [<Fact>]
-let ``キー符号化 golden: NULL / BOOLEAN / INTEGER`` () =
+let ``キー符号化golden: NULL / BOOLEAN / INTEGER`` () =
     check "NULL" "00 00" (keyOf SqlValue.Null)
     check "BOOLEAN false" "10 00 00" (keyOf (SqlValue.Bool false))
     check "BOOLEAN true" "10 01 00" (keyOf (SqlValue.Bool true))
@@ -95,7 +95,7 @@ let ``キー符号化 golden: NULL / BOOLEAN / INTEGER`` () =
     check "INTEGER MaxValue" "20 FF FF FF FF FF FF FF FF 00" (keyOf (SqlValue.Int System.Int64.MaxValue))
 
 [<Fact>]
-let ``キー符号化 golden: REAL（-0.0 と NaN の正規化を含む）`` () =
+let ``キー符号化golden: REAL（-0.0とNaNの正規化を含む）`` () =
     let negativeZero = System.BitConverter.Int64BitsToDouble 0x8000000000000000L
     check "REAL -0.0" "21 80 00 00 00 00 00 00 00 00" (keyOf (SqlValue.vReal negativeZero))
     check "REAL 0.0" "21 80 00 00 00 00 00 00 00 00" (keyOf (SqlValue.vReal 0.0))
@@ -104,7 +104,7 @@ let ``キー符号化 golden: REAL（-0.0 と NaN の正規化を含む）`` () 
     check "REAL NaN" "21 FF F8 00 00 00 00 00 00 00" (keyOf (SqlValue.vReal System.Double.NaN))
 
 [<Fact>]
-let ``キー符号化 golden: DECIMAL（正規化と ±MaxValue）`` () =
+let ``キー符号化golden: DECIMAL（正規化と ±MaxValue）`` () =
     check "DECIMAL 0" (sprintf "22 01 00 00 00 00 00 00 00 00 %s 00" (repeated "00" 29)) (keyOf (SqlValue.Decimal 0M))
 
     check
@@ -112,13 +112,13 @@ let ``キー符号化 golden: DECIMAL（正規化と ±MaxValue）`` () =
         (sprintf "22 01 00 00 00 00 00 00 00 00 %s 00" (repeated "00" 29))
         (keyOf (SqlValue.Decimal -0.0M))
 
-    // 1M / 1.0M / 1.00M は同じキー（末尾 0 の正規化）
+    // 1M / 1.0M / 1.00Mは同じキー（末尾0の正規化）
     let oneKey = sprintf "22 01 80 00 00 00 00 00 00 01 01 %s 00" (repeated "00" 28)
     check "DECIMAL 1" oneKey (keyOf (SqlValue.Decimal 1M))
     check "DECIMAL 1.0" oneKey (keyOf (SqlValue.Decimal 1.0M))
     check "DECIMAL 1.00" oneKey (keyOf (SqlValue.Decimal 1.00M))
 
-    // 100 は桁が落ちても指数が 3 になる（値の大きさは指数が表す）
+    // 100は桁が落ちても指数が3になる（値の大きさは指数が表す）
     check
         "DECIMAL 100"
         (sprintf "22 01 80 00 00 00 00 00 00 03 01 %s 00" (repeated "00" 28))
@@ -145,7 +145,7 @@ let ``キー符号化 golden: DECIMAL（正規化と ±MaxValue）`` () =
         (keyOf (SqlValue.Decimal System.Decimal.MinValue))
 
 [<Fact>]
-let ``キー符号化 golden: DATE / TIMESTAMP`` () =
+let ``キー符号化golden: DATE / TIMESTAMP`` () =
     check "DATE day 0" "30 80 00 00 00 00 00 00 00 00" (keyOf (SqlValue.Date(System.DateOnly.FromDayNumber 0)))
 
     check
@@ -164,7 +164,7 @@ let ``キー符号化 golden: DATE / TIMESTAMP`` () =
         (keyOf (SqlValue.Timestamp(System.DateTimeOffset(2020, 1, 1, 0, 0, 0, System.TimeSpan.Zero))))
 
 [<Fact>]
-let ``キー符号化 golden: TEXT / BLOB の escape`` () =
+let ``キー符号化golden: TEXT / BLOBのescape`` () =
     check "TEXT empty" "50 00" (keyOf (SqlValue.Text ""))
     check "TEXT a" "50 61 00" (keyOf (SqlValue.Text "a"))
     check "TEXT a NUL b" "50 61 00 FF 62 00" (keyOf (SqlValue.Text("a" + string (char 0) + "b")))
@@ -178,7 +178,7 @@ let ``キー符号化 golden: TEXT / BLOB の escape`` () =
     check "BLOB 00 00" "60 00 FF 00 FF 00" (keyOf (SqlValue.Blob [| 0uy; 0uy |]))
 
 [<Fact>]
-let ``キー符号化 golden: UUID / 複合キー`` () =
+let ``キー符号化golden: UUID / 複合キー`` () =
     check
         "UUID"
         "70 0F 8F AD 5B D9 CB 46 9F A1 65 70 86 77 28 95 0E 00"
@@ -224,7 +224,7 @@ let ``キー復号: 全型が往復する`` () =
     check "UUID" (SqlValue.Uuid(System.Guid "0f8fad5b-d9cb-469f-a165-70867728950e"))
 
 [<Fact>]
-let ``キー復号: REAL は正規化後のビット列で往復する`` () =
+let ``キー復号: REALは正規化後のビット列で往復する`` () =
     let bitsOf value =
         match value with
         | SqlValue.Real f -> System.BitConverter.DoubleToInt64Bits f
@@ -242,7 +242,7 @@ let ``キー復号: REAL は正規化後のビット列で往復する`` () =
     Assert.Equal(System.BitConverter.DoubleToInt64Bits 1.0, roundTrip 1.0)
 
 [<Fact>]
-let ``キー復号: golden バイト列から値を復元できる`` () =
+let ``キー復号: goldenバイト列から値を復元できる`` () =
     Assert.Equal<SqlValue>(SqlValue.Int -1L, decodeOne (hex "20 7F FF FF FF FF FF FF FF 00"))
     Assert.Equal<SqlValue>(SqlValue.Int 1L, decodeOne (hex "20 80 00 00 00 00 00 00 01 00"))
     Assert.Equal<SqlValue>(SqlValue.Text("a" + string (char 0) + "b"), decodeOne (hex "50 61 00 FF 62 00"))
@@ -258,7 +258,7 @@ let ``キー復号: 複合キーを先頭から必要な件数だけ復号でき
     Assert.True(Cursor.atEnd rest2)
 
 [<Fact>]
-let ``キー復号: マスクした列は Unloaded になる`` () =
+let ``キー復号: マスクした列はUnloadedになる`` () =
     let bytes = keysOf [ SqlValue.Int 1L; SqlValue.Text "a"; SqlValue.Bool true ]
 
     let values =
@@ -271,7 +271,7 @@ let ``キー復号: マスクした列は Unloaded になる`` () =
     | other -> failActual "マスク復号の結果が想定外" other
 
 [<Fact>]
-let ``キー復号: 壊れたキーは CorruptionError になる`` () =
+let ``キー復号: 壊れたキーはCorruptionErrorになる`` () =
     let expectCorrupt label bytes =
         expectErrorKind ErrorKind.CorruptionError label (OrderPreserving.readValues 1 (Cursor.create bytes))
 

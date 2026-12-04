@@ -1,13 +1,13 @@
 // ===========================================================================
-// SstEntry / SstScan / SstMerge — SSTable の 1エントリと遅延走査・k-way merge。
-// 走査は one-shot（同じ値の next を 2回呼ばない）。
+// SstEntry / SstScan / SstMerge — SSTableの1エントリと遅延走査・k-way merge。
+// 走査はone-shot（同じ値のnextを2回呼ばない）。
 // ===========================================================================
 
 namespace RykDb.Core
 
-/// SSTable ブロック内の符号化された値の位置。
+/// SSTableブロック内の符号化された値の位置。
 /// `Buffer.[Offset]` が削除タグ（0 = tombstone / 1 = 値）で、続きが値本体。
-/// ブロックのバッファを参照するので、スライスを持つ間はバッファが GC されない。
+/// ブロックのバッファを参照するので、スライスを持つ間はバッファがGCされない。
 type internal RawSstValue =
     {
         Buffer: byte array
@@ -15,14 +15,14 @@ type internal RawSstValue =
         Length: int
     }
 
-/// SSTable の 1エントリ。
+/// SSTableの1エントリ。
 type internal SstEntry =
     {
         Key: byte array
         SeqNo: SeqNo
-        /// None が削除 tombstone（復号済みの値）
+        /// Noneが削除tombstone（復号済みの値）
         Value: SqlValue array option
-        /// 符号化されたままの値（compaction 用。`Value` とどちらか一方だけが有効）
+        /// 符号化されたままの値（compaction用。`Value` とどちらか一方だけが有効）
         RawValue: RawSstValue option
     }
 
@@ -41,7 +41,7 @@ module internal SstEntry =
             RawValue = None
         }
 
-    /// 復号せずに値スライスを保持するエントリ（compaction 用）。
+    /// 復号せずに値スライスを保持するエントリ（compaction用）。
     let makeRaw (key: byte array) (seqNo: SeqNo) (raw: RawSstValue) =
         {
             Key = key
@@ -51,8 +51,8 @@ module internal SstEntry =
         }
 
     /// 並び。
-    /// キー昇順・同一キーは SeqNo 降順（新しい版が先）。
-    /// 定義は `KeyOrder.compare` に 1つだけ置く。
+    /// キー昇順・同一キーはSeqNo降順（新しい版が先）。
+    /// 定義は `KeyOrder.compare` に1つだけ置く。
     let compare (a: SstEntry) (b: SstEntry) =
         KeyOrder.compare a.Key a.SeqNo b.Key b.SeqNo
 
@@ -87,7 +87,7 @@ module internal SstEntry =
                 out.[pos] <- 1uy
                 ValueCodec.writeValuesTo out (pos + 1) values
 
-    /// SeqNo の varint をデコードする本体。
+    /// SeqNoのvarintをデコードする本体。
     [<TailCall>]
     let rec private readSeqNoLoop (shift: int) (acc: uint64) (c: Cursor) =
         if shift > 63 || Cursor.pos c >= Cursor.endPos c then
@@ -107,10 +107,10 @@ module internal SstEntry =
                 else
                     ValueSome struct (acc, next)
 
-    /// varint の SeqNo を読む。
+    /// varintのSeqNoを読む。
     let private readSeqNo = readSeqNoLoop 0 0UL
 
-    /// エントリのヘッダ（SeqNo と削除タグ）を読む。
+    /// エントリのヘッダ（SeqNoと削除タグ）を読む。
     let private decodeHeader (c: Cursor) =
         match readSeqNo c with
         | ValueNone -> err (DbError.corruption "Sstable: SeqNo の varint が不正です")
@@ -152,7 +152,7 @@ module internal SstEntry =
             |> Result.map (fun (seqNo, decoded) -> seqNo, decoded, rest)
 
     /// 値を復号せず、削除タグだけ見て空の行を返す。
-    /// 列が 1つも不要なクエリ（COUNT(*) など）用。
+    /// 列が1つも不要なクエリ（COUNT(*) など）用。
     /// `length` バイトを消費した次のカーソルも返す。
     let decodeSkippedValueAt (length: int) (c: Cursor) =
         Cursor.splitAt length c
@@ -164,8 +164,8 @@ module internal SstEntry =
             | Error e -> err e
 
     /// 列マスクに従って値を復号する。
-    /// `mask` が false の列は `SqlValue.Unloaded` を置き、値本体を読み飛ばす。
-    /// `keepsNothing` は「どの列も必要ない」の事前計算（行ごとに forall しない）。
+    /// `mask` がfalseの列は `SqlValue.Unloaded` を置き、値本体を読み飛ばす。
+    /// `keepsNothing` は「どの列も必要ない」の事前計算（行ごとにforallしない）。
     let decodeMaskedValueAt (mask: bool array) (keepsNothing: bool) (length: int) (c: Cursor) =
         Cursor.splitAt length c
         >>= fun (value, rest) ->
@@ -221,7 +221,7 @@ module internal SstEntry =
                     err (sprintf "Sstable: 不明な値タグ %d" (int tag) |> DbError.corruption)
 
     /// 1エントリの符号化後のおおよそのバイト数。
-    /// compaction の出力をバイト幅で分けるための見積りで、実際の SSTable サイズとは厳密には一致しない。
+    /// compactionの出力をバイト幅で分けるための見積りで、実際のSSTableサイズとは厳密には一致しない。
     let approximateBytes (e: SstEntry) =
         let valueTotal =
             match e.RawValue with
@@ -234,29 +234,29 @@ module internal SstEntry =
         e.Key.Length + valueTotal
 
 /// 1回のクエリで開いた走査の台帳。
-/// 消費者が早期終了しても `DisposeAll` で最新の continuation を閉じられるようにする。
-/// 同じキーには最新の走査だけを保持する（古い continuation は同じファイルハンドルを共有する）。
+/// 消費者が早期終了しても `DisposeAll` で最新のcontinuationを閉じられるようにする。
+/// 同じキーには最新の走査だけを保持する（古いcontinuationは同じファイルハンドルを共有する）。
 type internal ScanScope() =
-    /// 登録中の走査（キー → 最新の continuation）。
+    /// 登録中の走査（キー → 最新のcontinuation）。
     let active =
         System.Collections.Concurrent.ConcurrentDictionary<obj, System.IDisposable>()
 
     /// 走査を登録する。
-    /// 同じキーの古い登録は、より新しい continuation で置き換える。
+    /// 同じキーの古い登録は、より新しいcontinuationで置き換える。
     member _.Register(key: obj, resource: System.IDisposable) = active.[key] <- resource
 
-    /// 登録を外して Dispose する。
+    /// 登録を外してDisposeする。
     /// 未登録なら何もしない。
     member _.Release(key: obj) =
         match active.TryRemove key with
         | true, resource -> resource.Dispose()
         | _ -> ()
 
-    /// 登録を外すが Dispose はしない。
+    /// 登録を外すがDisposeはしない。
     /// 正常終了でファイルを残す（後で使う／呼び出し側が消す）ときに使う。
     member _.Forget(key: obj) = active.TryRemove key |> ignore
 
-    /// 登録されている走査をすべて Dispose する。
+    /// 登録されている走査をすべてDisposeする。
     member _.DisposeAll() =
         for entry in active do
             match active.TryRemove entry.Key with
@@ -266,16 +266,16 @@ type internal ScanScope() =
     /// テスト用: 登録されている走査の数。
     member internal _.ActiveCount = active.Count
 
-/// SSTable の遅延走査。
-/// `next` を呼ぶまでデータブロックを読まず、呼び出しごとに必要なブロックを最大 8個まとめて読み、
-/// 解析は 1個ずつ行う。
+/// SSTableの遅延走査。
+/// `next` を呼ぶまでデータブロックを読まず、呼び出しごとに必要なブロックを最大8個まとめて読み、
+/// 解析は1個ずつ行う。
 /// ブロックのチェックサムや内容の検証に失敗した場合は、そのブロックを読む `next` が `Error` を返す。
-/// `Sstable.openPartial` は footer やメタデータを検証するが、
+/// `Sstable.openPartial` はfooterやメタデータを検証するが、
 /// まだ読んでいないデータブロックは検証しない。
 type internal SstScan =
     /// ステップ関数と、途中で捨てられたときの後始末（ファイルを持つ走査だけが使う）。
     | SstScan of (unit -> Result<(SstEntry * SstScan) option, DbError>) * (unit -> unit)
-    /// 配列内の次の 1件を返す状態。
+    /// 配列内の次の1件を返す状態。
     /// 1件ごとにクロージャを作らず、位置だけを進める。
     | ArrayScan of
         SstEntry array *
@@ -287,10 +287,10 @@ type internal SstScan =
     /// 呼び出し側の状態を共有ステップ関数で進める走査。
     /// 行ごとにクロージャを作らず、状態だけを差し替える。
     | StateScan of obj * (obj -> Result<(SstEntry * SstScan) option, DbError>) * (obj -> unit)
-    /// 下流 scan と述語リストを保持する filter。
-    /// 述語を 1つの継続にまとめ、通過行ごとに FilterScan を積み直さない。
+    /// 下流scanと述語リストを保持するfilter。
+    /// 述語を1つの継続にまとめ、通過行ごとにFilterScanを積み直さない。
     | FilterScan of SstScan * (SstEntry -> bool) list
-    /// ScanScope に登録された走査。next のたびに最新の continuation を登録し直す。
+    /// ScanScopeに登録された走査。nextのたびに最新のcontinuationを登録し直す。
     | ScopedScan of SstScan * ScanScope * obj
 
     interface System.IDisposable with
@@ -323,12 +323,12 @@ module internal SstScan =
         ArrayScan(entries, pos, count, limit, loadNext, close)
 
     /// 状態付き走査を作る。
-    /// `StateScan` は異なる状態型を 1つの型で持つため内部では `obj` を使うが、
+    /// `StateScan` は異なる状態型を1つの型で持つため内部では `obj` を使うが、
     /// キャストはこの関数の中だけに閉じ込める（呼び出し側は型付きのまま書ける）。
     let ofState<'s> (state: 's) (step: 's -> Result<(SstEntry * SstScan) option, DbError>) (close: 's -> unit) =
         StateScan(box state, (fun o -> step (unbox<'s> o)), (fun o -> close (unbox<'s> o)))
 
-    /// filter 走査を作る。
+    /// filter走査を作る。
     let ofFilter (predicate: SstEntry -> bool) (scan: SstScan) = FilterScan(scan, [ predicate ])
 
     /// スコープ登録された走査を作る。
@@ -358,8 +358,8 @@ module internal SstScan =
         | [] -> true
         | predicate :: rest -> if predicate e then allPass rest e else false
 
-    /// 次の 1件。
-    /// None は終端。
+    /// 次の1件。
+    /// Noneは終端。
     /// フィルタの継続は述語リストとして持ち、すべての再帰呼び出しを末尾に置く。
     [<TailCall>]
     let rec private nextWithFilters (filters: (SstEntry -> bool) list) (scope: (ScanScope * obj) option) =
@@ -384,7 +384,7 @@ module internal SstScan =
         | StateScan(state, step, _) -> continueWith filters scope (step state)
         | ScopedScan(inner, scanScope, key) -> nextWithFilters filters (Some(scanScope, key)) inner
 
-    /// 下流 scan の結果に、積んだ述語を順に適用する。
+    /// 下流scanの結果に、積んだ述語を順に適用する。
     /// すべて通れば、残りの走査にも同じ述語を付け直して返す。
     and [<TailCall>] private continueWith (filters: (SstEntry -> bool) list) (scope: (ScanScope * obj) option) =
         function
@@ -409,7 +409,7 @@ module internal SstScan =
     /// 明示的に資源を解放する（終端・エラー後の呼び出しも安全）。
     let dispose (scan: SstScan) = (scan :> System.IDisposable).Dispose()
 
-    /// 結び付けた資源を 1回だけ解放する。
+    /// 結び付けた資源を1回だけ解放する。
     let private releaseResource (holder: ScanScope) = holder.Release
 
     /// 走査の続きに同じ後始末を付ける。
@@ -428,8 +428,8 @@ module internal SstScan =
                 dispose current
                 release ())
 
-    /// 走査に追加の資源（Version pin の lease など）を結び付ける。
-    /// 資源は Dispose・自然終端・エラーのいずれでも 1回だけ解放する
+    /// 走査に追加の資源（Version pinのleaseなど）を結び付ける。
+    /// 資源はDispose・自然終端・エラーのいずれでも1回だけ解放する
     /// （冪等な `ScanScope.Release` に任せる）。
     /// 続きにも同じ後始末を付けるので、途中で捨てられた走査からも解放される。
     let withResource (resource: System.IDisposable) (scan: SstScan) =
@@ -438,7 +438,7 @@ module internal SstScan =
         holder.Register(key, resource)
         wrapWithResource (fun () -> releaseResource holder key) scan
 
-    /// 走査を使い、成功・失敗・例外のいずれでも Dispose する。
+    /// 走査を使い、成功・失敗・例外のいずれでもDisposeする。
     /// 開いた走査を全件読み切る用途で使う。
     let withScan (f: SstScan -> Result<'a, DbError>) (scan: SstScan) =
         try
@@ -446,8 +446,8 @@ module internal SstScan =
         finally
             dispose scan
 
-    /// 走査を ScanScope に登録する。
-    /// 途中で消費者が止まっても、ScanScope.DisposeAll が最新の continuation を閉じる。
+    /// 走査をScanScopeに登録する。
+    /// 途中で消費者が止まっても、ScanScope.DisposeAllが最新のcontinuationを閉じる。
     let scoped (scope: ScanScope) (scan: SstScan) =
         let key = obj ()
         scope.Register(key, scan :> System.IDisposable)
@@ -455,11 +455,11 @@ module internal SstScan =
 
     /// 1件を返す走査。
     /// 続き（rest）は次を要求されるまで組み立てない
-    /// （ここで組み立てると 1回の next がブロック全体を辿ってしまい、遅延にならない）。
+    /// （ここで組み立てると1回のnextがブロック全体を辿ってしまい、遅延にならない）。
     let emit (rest: unit -> SstScan) (e: SstEntry) =
         ofStep (fun () -> Some(e, rest ()) |> ret)
 
-    /// 残りを配列へ畳む本体（壊れたブロックに当たったらその場で Error）。
+    /// 残りを配列へ畳む本体（壊れたブロックに当たったらその場でError）。
     [<TailCall>]
     let rec private drainToArray (acc: SstEntry list) (cur: SstScan) =
         match next cur with
@@ -467,15 +467,15 @@ module internal SstScan =
         | Ok(Some(e, nxt)) -> drainToArray (e :: acc) nxt
         | Error e -> err e
 
-    /// 残りを配列に畳む（壊れたブロックに当たったらその場で Error）。
+    /// 残りを配列に畳む（壊れたブロックに当たったらその場でError）。
     let toArray (scan: SstScan) = withScan (drainToArray []) scan
 
     /// 条件を満たすエントリだけを返す走査。
     /// 条件を満たさない間は次のエントリを読み進める（ブロック単位のまま）。
     let filter (predicate: SstEntry -> bool) (scan: SstScan) = ofFilter predicate scan
 
-/// k-way merge の 1ソース。
-/// 先頭を 1件読んだ状態を表す。
+/// k-way mergeの1ソース。
+/// 先頭を1件読んだ状態を表す。
 [<Struct>]
 type internal MergeHead =
     {
@@ -486,18 +486,18 @@ type internal MergeHead =
     }
 
 /// 左偏木のノード。
-/// rank は右スパインの長さ。
+/// rankは右スパインの長さ。
 type internal MergeNode =
     | MergeEmpty
     | MergeNode of int * MergeHead * MergeNode * MergeNode
 
-/// 開いたソースの k-way merge。
+/// 開いたソースのk-way merge。
 /// <remarks>
 /// 値として持ち回れる（1件読むたびに新しい `SstMerge` を返す）。
 /// ヒープは左偏木で、`descend` を明示スタックにして自己再帰を消す。
-/// 比較は `SstEntry.compare`（キー昇順・同一キーは SeqNo 降順）。
+/// 比較は `SstEntry.compare`（キー昇順・同一キーはSeqNo降順）。
 /// 完全に同じエントリが複数ソースにある場合はソース順で安定させる。
-/// 壊れたブロックは「そのソースの次を読む」時点で Error になる。
+/// 壊れたブロックは「そのソースの次を読む」時点でErrorになる。
 /// </remarks>
 type internal SstMerge = private SstMerge of MergeNode
 
@@ -511,7 +511,7 @@ module internal SstMerge =
         | 0 -> compare a.Source b.Source
         | order -> order
 
-    /// 右スパインを picked へ移しながら 2つのヒープを合成する。
+    /// 右スパインをpickedへ移しながら2つのヒープを合成する。
     [<TailCall>]
     let rec private descendMerge (picked: (MergeHead * MergeNode) list) (a: MergeNode) (b: MergeNode) =
         match a, b with
@@ -520,13 +520,13 @@ module internal SstMerge =
         | MergeNode(_, ha, _, _), MergeNode(_, hb, _, _) when compareHead ha hb > 0 -> descendMerge picked b a
         | MergeNode(_, ha, left, right), _ -> descendMerge ((ha, left) :: picked) right b
 
-    /// 左偏木の rank（右スパインの長さ）。
+    /// 左偏木のrank（右スパインの長さ）。
     let private rank =
         function
         | MergeEmpty -> 0
         | MergeNode(r, _, _, _) -> r
 
-    /// rank の小さい側を右に置いてノードを作る。
+    /// rankの小さい側を右に置いてノードを作る。
     let private node (head: MergeHead) (left: MergeNode) (right: MergeNode) =
         if rank left >= rank right then
             MergeNode(rank right + 1, head, left, right)
@@ -553,10 +553,10 @@ module internal SstMerge =
                 rebuildHeap (node head MergeEmpty current) picked
 
     /// 単一のヘッドをヒープへ追加する。
-    /// singleton を作って汎用 merge に通すより、右スパインの更新1回で済む。
+    /// singletonを作って汎用mergeに通すより、右スパインの更新1回で済む。
     let private push (head: MergeHead) = descendPush head []
 
-    /// 先頭を 1件読んだソースを登録する。
+    /// 先頭を1件読んだソースを登録する。
     let insert (source: int) (entry: SstEntry) (scan: SstScan) (SstMerge heap) =
         let head =
             {
@@ -567,7 +567,7 @@ module internal SstMerge =
 
         SstMerge(push head heap)
 
-    /// 走査の先頭 1件をマージのソースとして登録する。
+    /// 走査の先頭1件をマージのソースとして登録する。
     let private ofScanEntry (source: int) (scan: SstScan) =
         match SstScan.next scan with
         | Ok None -> ret Empty
@@ -604,14 +604,14 @@ module internal SstMerge =
     let dispose (SstMerge heap) = disposeMergeNodes [ heap ]
 
     /// 先頭のエントリ（取り出さない）。
-    /// 空なら None。
+    /// 空ならNone。
     let top (SstMerge heap) =
         match heap with
         | MergeEmpty -> None
         | MergeNode(_, head, _, _) -> Some head.Entry
 
-    /// 先頭を取り出し、そのソースを 1件進める。
-    /// 進めた先が壊れていれば Error（取り出したエントリは捨てる）。
+    /// 先頭を取り出し、そのソースを1件進める。
+    /// 進めた先が壊れていればError（取り出したエントリは捨てる）。
     /// ヒープはもう使えないので、残りのソースも閉じる。
     let next (SstMerge heap) =
         match heap with

@@ -13,7 +13,7 @@ module internal AggExpr =
     let private columnKey (qualifier: string option) (name: string) =
         "C" + identKey (defaultArg qualifier "") + identKey name
 
-    /// 実数の正規化キー（-0.0 を 0 に、特殊値は名前で表す）。
+    /// 実数の正規化キー（-0.0を0に、特殊値は名前で表す）。
     let private canonicalReal (f: float) =
         if System.Double.IsNaN f then
             "NaN"
@@ -26,7 +26,7 @@ module internal AggExpr =
         else
             f.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
 
-    /// SQL 値の正規化キー。型タグを必ず付け、表示が同じでも型が違う値を区別する。
+    /// SQL値の正規化キー。型タグを必ず付け、表示が同じでも型が違う値を区別する。
     let private valueKey =
         function
         | SqlValue.Null -> "0"
@@ -60,7 +60,7 @@ module internal AggExpr =
             items
             |> List.mapi (fun i e -> Sub(e, [ Text(if i = n - 1 then closer else separator) ]))
 
-    /// 式 1つ分の手順を、後続の手順の前に展開する（自分では再帰しない）。
+    /// 式1つ分の手順を、後続の手順の前に展開する（自分では再帰しない）。
     let private exprSteps (next: KeyStep list) =
         let flag neg = if neg then "1" else "0"
 
@@ -154,8 +154,8 @@ module internal AggExpr =
             sprintf "%s(%s)" f.Name (Expr.toDisplayString arg)
 
     /// 集約後の行のスロット番号表。
-    /// GROUP BY 式が先頭に、集約呼び出しがその後に並ぶ（`OpsAggregate.aggregate` の出力順）。
-    /// 行に依存しないので 1クエリにつき 1回だけ作る。
+    /// GROUP BY式が先頭に、集約呼び出しがその後に並ぶ（`OpsAggregate.aggregate` の出力順）。
+    /// 行に依存しないので1クエリにつき1回だけ作る。
     /// 表示キーの表は `Expr.Name` の互換経路だけに使う（列やリテラルの照合には使わない）。
     let private aggOffsets (groupBy: Expr list) (aggs: (AggFunc * bool * bool * Expr) list) =
         let groupSlots = groupBy |> List.mapi (fun i e -> exprKey e, i) |> Map.ofList
@@ -181,7 +181,7 @@ module internal AggExpr =
         offsets, displayOffsets
 
     /// 葉（列・リテラル・集約呼び出し）は既存の置換で扱える。
-    /// それ以外の GROUP BY 式（`age + 1` など）だけ、木全体の表示文字列で照合する。
+    /// それ以外のGROUP BY式（`age + 1` など）だけ、木全体の表示文字列で照合する。
     let private isLeafExpr =
         function
         | Expr.Literal _
@@ -193,9 +193,9 @@ module internal AggExpr =
         | Expr.AggCall _ -> true
         | _ -> false
 
-    /// 木全体を置き換える必要がある GROUP BY 式のキー -> スロット。
+    /// 木全体を置き換える必要があるGROUP BY式のキー -> スロット。
     /// 空なら `substituteAggSlots` は木全体のキーを作らない
-    /// （深い HAVING 式で O(深さ²) にならないようにするため）。
+    /// （深いHAVING式でO(深さ²)にならないようにするため）。
     let private wholeGroupOffsets =
         List.mapi (fun i e -> e, i)
         >> List.filter (fun (e, _) -> not (isLeafExpr e))
@@ -207,7 +207,7 @@ module internal AggExpr =
     let private slotName (i: int) = "\u0001" + string i
 
     /// スロット参照だけを列に持つスキーマ（列位置 = スロット番号）。
-    /// 置換後に残った列参照はここで解決できず、構築時の `checkPrepared` が NameError にする。
+    /// 置換後に残った列参照はここで解決できず、構築時の `checkPrepared` がNameErrorにする。
     let private slotSchema (width: int) =
         { Schema.Empty with
             Columns =
@@ -225,7 +225,7 @@ module internal AggExpr =
         | Some i when i >= 0 -> Some(Expr.Column { Qualifier = None; Name = slotName i })
         | _ -> None
 
-    /// 木全体を照合する GROUP BY 式のスロット参照を作る。
+    /// 木全体を照合するGROUP BY式のスロット参照を作る。
     let private aggWholeSlotOf (offsets: Map<string, int>) (wholeOffsets: Map<string, int>) (e: Expr) =
         if Map.isEmpty wholeOffsets || isLeafExpr e then
             None
@@ -262,7 +262,7 @@ module internal AggExpr =
                     | None -> orig
             | other -> other
 
-    /// 集約後の式を、グループ値・集約値のスロット参照へ置き換える（計画時に 1 回）。
+    /// 集約後の式を、グループ値・集約値のスロット参照へ置き換える（計画時に1回）。
     /// 置換の構造は行の値に依存しないので、行ごとに組み直す必要はない。
     let private substituteAggSlots
         (offsets: Map<string, int>)
@@ -272,8 +272,8 @@ module internal AggExpr =
         Expr.rewrite (aggRewriteLeaf offsets displayOffsets wholeOffsets)
 
     /// 集約後の行を読む式の一覧を、スロット参照の式と評価準備へ変換する。
-    /// 幅は集約後の行幅（GROUP BY 数 + 集約数）。
-    /// 解決できない参照が残っていれば、行を 1つも評価する前に NameError を返す。
+    /// 幅は集約後の行幅（GROUP BY数 + 集約数）。
+    /// 解決できない参照が残っていれば、行を1つも評価する前にNameErrorを返す。
     let prepareAggExprs (groupBy: Expr list) (aggs: (AggFunc * bool * bool * Expr) list) (exprs: Expr list) =
         let offsets, displayOffsets = aggOffsets groupBy aggs
         let wholeOffsets = wholeGroupOffsets groupBy

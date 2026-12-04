@@ -1,5 +1,5 @@
 // ===========================================================================
-// OptimizerExplain.fs のテスト（論理代数の実行と EXPLAIN）
+// OptimizerExplain.fsのテスト（論理代数の実行とEXPLAIN）
 // ===========================================================================
 
 module RykDb.OptimizerExplainTests
@@ -9,7 +9,7 @@ open RykDb.Core
 open RykDb.TestHelpers
 
 [<Fact>]
-let ``OptimizerExplain.explain: 論理木を 1行 1ノードで表示する`` () =
+let ``OptimizerExplain.explain: 論理木を1行1ノードで表示する`` () =
     withStore "pl-explain" (fun store ->
         let ctx = ctxOf store
 

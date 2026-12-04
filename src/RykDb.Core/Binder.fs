@@ -34,8 +34,8 @@ module internal Binder =
     /// 修飾子無しの列名を「修飾名」にする。
     /// <remarks>
     /// 修飾子なしで一意に決まる場合にだけ修飾名を付ける。
-    /// 曖昧なら付けない（実行時の Schema.resolve がエラーにする）。
-    /// 葉だけを直し、非葉ノードは形を保ったまま子を 1つずつ加工してから
+    /// 曖昧なら付けない（実行時のSchema.resolveがエラーにする）。
+    /// 葉だけを直し、非葉ノードは形を保ったまま子を1つずつ加工してから
     /// `Expr.plugChildren` で組み直す（`Expr.rewrite` の評価機）。
     /// </remarks>
     let qualify (schema: Schema) (e: Expr) =
@@ -47,8 +47,8 @@ module internal Binder =
     let qualifyMany (schema: Schema) =
         List.map (fun e -> qualify schema e) >> all
 
-/// SELECT 項目の別名。
-/// 別名を ORDER BY / GROUP BY / HAVING で参照できるようにするために使う。
+/// SELECT項目の別名。
+/// 別名をORDER BY / GROUP BY / HAVINGで参照できるようにするために使う。
 module internal Alias =
     /// 式中の裸の名前を小文字で列挙する。
     let private aliasNamesOf =
@@ -117,17 +117,17 @@ module internal Alias =
     /// 別名を式に差し替える。
     /// 入力のスキーマに同名の列があれば列を優先する（曖昧を避ける）。
     /// 差し替えた式の中の名前も差し替え対象になる（別名の連鎖を解決する）。
-    /// （`Expr.rewrite` はplugChildren の失敗を返すので Result になる）
+    /// （`Expr.rewrite` はplugChildrenの失敗を返すのでResultになる）
     let substitute (schema: Schema) (aliases: Map<string, Expr>) =
         Expr.rewrite (substituteRewriteLeaf schema (dropCyclic aliases))
 
-    /// 集計を含む別名は差し替えない表（GROUP BY 用）。
+    /// 集計を含む別名は差し替えない表（GROUP BY用）。
     /// 集計をグループキーにすると意味が壊れるため。
     let withoutAggregates = Map.filter (fun (_: string) e -> not (Expr.isAggregate e))
 
 module internal Predicate =
     /// 未処理の式のスタックを辿って `AND` を平坦化する。
-    /// conjunct は逆順で積み、最後に `List.rev` する（末尾再帰・O(n)）。
+    /// conjunctは逆順で積み、最後に `List.rev` する（末尾再帰・O(n)）。
     [<TailCall>]
     let rec private flattenLoop (acc: Expr list) (pending: Expr list) =
         match pending with
@@ -135,13 +135,13 @@ module internal Predicate =
         | Expr.Binary(BinaryOp.And, a, b) :: rest -> flattenLoop acc (a :: b :: rest)
         | x :: rest -> flattenLoop (x :: acc) rest
 
-    /// `AND` を平坦化して conjunct のリストにする。
+    /// `AND` を平坦化してconjunctのリストにする。
     /// <remarks>
     /// 両方の再帰が末尾位置にあるので、深い `AND` チェーンでもスタックが積み上がらない。
     /// </remarks>
     let splitConjuncts (e: Expr) = flattenLoop [] [ e ]
 
-    /// conjunct を全部 `AND` で繋ぎ直す。
+    /// conjunctを全部 `AND` で繋ぎ直す。
     let joinConjuncts =
         function
         | [] -> None

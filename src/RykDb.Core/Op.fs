@@ -1,27 +1,27 @@
 // ===========================================================================
-// Op — 1行取り出す pull 演算子（Volcano 方式）。
+// Op — 1行取り出すpull演算子（Volcano方式）。
 //
 // Done             = 終わった
-// Step (row, next) = row を返した。続きは next
-// Compute f        = f を呼んで 1行取り出す
+// Step (row, next) = rowを返した。続きはnext
+// Compute f        = fを呼んで1行取り出す
 //
-// Compute が「ソースだけを包む 1段」であることが要点。
-// 変換・フィルタ・結合はすべて「上流の Op を受け取って、`unit -> ...` を返す関数」として書けるので、
+// Computeが「ソースだけを包む1段」であることが要点。
+// 変換・フィルタ・結合はすべて「上流のOpを受け取って、`unit -> ...` を返す関数」として書けるので、
 // ソース側の状態を壊さずに不変のまま合成できる。
-// `Compute` の関数は `next` を呼ぶまで評価されないので、無限長でもメモリは 1行分だけ
+// `Compute` の関数は `next` を呼ぶまで評価されないので、無限長でもメモリは1行分だけ
 // （`Step` の継続は構築時に評価済み）。
 // ===========================================================================
 
 namespace RykDb.Core
 
-/// 1列の SqlValue 配列。
+/// 1列のSqlValue配列。
 /// メモリ上は配列のまま、回さない。
 type internal Row = SqlValue array
 
-/// 1行取り出す pull 演算子。
+/// 1行取り出すpull演算子。
 /// <remarks>
-/// **one-shot**: 値は 1回だけ消費する。
-/// `next` が返した継続（組の 2番目）だけを次の行に使い、
+/// **one-shot**: 値は1回だけ消費する。
+/// `next` が返した継続（組の2番目）だけを次の行に使い、
 /// 元の `Op` をもう一度 `next` してはいけない
 /// （`Step` は同じ行を再び返し、`Compute` は継続を巻き戻す）。
 /// 構築は `empty` / `ofRow` / `emit` / `compute` / `ofArray` に限る
@@ -31,11 +31,11 @@ type internal Row = SqlValue array
 type internal Op =
     | Done
     /// 1行と「その次」。
-    /// next は評価されるので長い連鎖を組むには向かない
-    /// （遅延が必要なときは compute を使う）。
+    /// nextは評価されるので長い連鎖を組むには向かない
+    /// （遅延が必要なときはcomputeを使う）。
     | Step of SqlValue array * Op
-    /// 「次に 1行を返す関数」。
-    /// 引数は unit なので遅延評価される。
+    /// 「次に1行を返す関数」。
+    /// 引数はunitなので遅延評価される。
     /// ソース側が「まだ計算していない」長い系列を表すときは必ずこれを使う。
     | Compute of (unit -> OpStep)
 
@@ -55,8 +55,8 @@ module internal Op =
     /// `nxt` には `next` が返した継続をそのまま渡す（one-shot）。
     let emit (row: SqlValue array) (nxt: Op) = Op.Step(row, nxt)
 
-    /// 「次に 1行を返す関数」から演算子を作る。
-    /// 関数は 1回だけ呼ばれる想定（one-shot）。
+    /// 「次に1行を返す関数」から演算子を作る。
+    /// 関数は1回だけ呼ばれる想定（one-shot）。
     /// 返す値は `OpStep`（成功値は構造体なので `Ok` を確保しない）。
     let compute (f: unit -> OpStep) = Op.Compute f
 
@@ -71,14 +71,14 @@ module internal Op =
     /// 次の行は呼び出すたびに計算する。
     let ofArray (rows: SqlValue array array) = rowsFrom rows 0
 
-    /// ResizeArray の残りを順に返す（`ofArray` の走査）。
+    /// ResizeArrayの残りを順に返す（`ofArray` の走査）。
     let rec private rowsFromResize (rows: ResizeArray<SqlValue array>) (i: int) =
         if i >= rows.Count then
             Empty
         else
             compute (fun () -> OpStep.OpRow(rows.[i], rowsFromResize rows (i + 1)))
 
-    /// ResizeArray をコピーせず順に返す演算子。
+    /// ResizeArrayをコピーせず順に返す演算子。
     /// ハッシュ表のバケットのように、構築後に変更されない可変コレクションに使う。
     let ofResizeArray (rows: ResizeArray<SqlValue array>) = rowsFromResize rows 0
 
@@ -89,9 +89,9 @@ module internal Op =
         | Op.Step(row, nxt) -> OpStep.OpRow(row, nxt)
         | Op.Compute f -> f ()
 
-    /// ソースの次の 1行を引き出して継続に渡す。
-    /// 継続は「行と残りの Op」を受け取り、返した `OpStep` をそのまま返す。
-    /// 返した「その行の次」の Op が演算子の残りになる。
+    /// ソースの次の1行を引き出して継続に渡す。
+    /// 継続は「行と残りのOp」を受け取り、返した `OpStep` をそのまま返す。
+    /// 返した「その行の次」のOpが演算子の残りになる。
     let pull (cont: SqlValue array -> Op -> OpStep) (src: Op) =
         compute (fun () ->
             match next src with
@@ -99,10 +99,10 @@ module internal Op =
             | OpStep.OpError e -> OpStep.OpError e
             | OpStep.OpRow(row, nxt) -> cont row nxt)
 
-    /// 行を 1つ変換する。
-    /// 失敗したら打切って Error。
-    /// 変換後の行の「次」は map を通した残りにする
-    /// （nxt をそのまま渡すと変換が 1行だけに効き、次から元に戻る）。
+    /// 行を1つ変換する。
+    /// 失敗したら打切ってError。
+    /// 変換後の行の「次」はmapを通した残りにする
+    /// （nxtをそのまま渡すと変換が1行だけに効き、次から元に戻る）。
     let rec map (f: SqlValue array -> DbResult<SqlValue array>) =
         pull (fun row nxt ->
             match f row with
@@ -123,16 +123,16 @@ module internal Op =
     /// 偽の行は読み飛ばして次へ進む。
     let filter (p: SqlValue array -> DbResult<bool>) = filterSeekMatch p
 
-    /// 先頭 n 行だけ。
-    /// n <= 0 は 0 行（`LIMIT 0` は 0 行）。
-    /// 「制限なし」は呼び出し側が take を呼ばないこと表す。
+    /// 先頭n行だけ。
+    /// n <= 0は0行（`LIMIT 0` は0行）。
+    /// 「制限なし」は呼び出し側がtakeを呼ばないこと表す。
     let rec take (n: int) (src: Op) =
         if n <= 0 then
             Empty
         else
             pull (fun row nxt -> OpStep.OpRow(row, take (n - 1) nxt)) src
 
-    /// 先頭 n行を読み飛ばす。
+    /// 先頭n行を読み飛ばす。
     let rec skip (left: int) (cur: Op) =
         if left <= 0 then
             cur
@@ -157,7 +157,7 @@ module internal Op =
         |> DbError.capacity
         |> err
 
-    /// 上限つき materialize の走査本体（末尾再帰）。
+    /// 上限つきmaterializeの走査本体（末尾再帰）。
     [<TailCall>]
     let rec private drainRows
         (rowLimit: bool)
@@ -183,11 +183,11 @@ module internal Op =
                 else
                     drainRows rowLimit byteLimit maxRows maxBytes (row :: acc) (count + 1L) (bytes + rowBytes) nxt
 
-    /// 全行を上限つきで配列に materialize する。
+    /// 全行を上限つきで配列にmaterializeする。
     /// 上限を超えたら `CapacityError` を返し、部分結果は返さない。
     /// 上限が負なら無制限（`SessionOptions` の `-1`、または `ResultLimits.Unlimited`）。
     let toArrayLimited (maxRows: int64) (maxBytes: int64) (op: Op) =
         drainRows (maxRows >= 0L) (maxBytes >= 0L) maxRows maxBytes [] 0L 0L op
 
-    /// 全行を配列に materialize する（無制限）。
+    /// 全行を配列にmaterializeする（無制限）。
     let toArray = toArrayLimited System.Int64.MaxValue System.Int64.MaxValue

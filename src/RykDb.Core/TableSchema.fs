@@ -4,11 +4,11 @@ namespace RykDb.Core
 type internal IndexSchema =
     {
         Name: string
-        /// 物理 keyspace 名（RENAME 後も変わらない）。
+        /// 物理keyspace名（RENAME後も変わらない）。
         Storage: string
         /// 索引を張る列
         Columns: string list
-        /// 値が一意か（非 UNIQUE なら false）
+        /// 値が一意か（非UNIQUEならfalse）
         Unique: bool
     }
 
@@ -16,24 +16,24 @@ type internal IndexSchema =
 type internal TableSchema =
     {
         Name: string
-        /// 物理 keyspace 名（RENAME 後も変わらない）。
+        /// 物理keyspace名（RENAME後も変わらない）。
         Storage: string
         /// 列の定義（順序は行の並びと一致する）
         Columns: ColumnDefinition list
-        /// 主キーになる列のインデックス（Columns 内の位置）
+        /// 主キーになる列のインデックス（Columns内の位置）
         PrimaryKey: int list
         /// この表の索引
         Indexes: IndexSchema list
     }
 
 module internal TableSchema =
-    /// 列名の重複を検証する（SQL の識別子は大文字小文字を区別しない）。
+    /// 列名の重複を検証する（SQLの識別子は大文字小文字を区別しない）。
     let private validateColumnNames (columns: ColumnDefinition list) =
         match columns |> List.map _.Name |> SqlName.duplicate with
         | Some name -> err (DbError.name (sprintf "列 %s が重複しています" name))
         | None -> ret ()
 
-    /// PRIMARY KEY の定義を1つだけ取り出す。
+    /// PRIMARY KEYの定義を1つだけ取り出す。
     /// 列レベルとテーブルレベルの両方、複数のテーブル制約はエラーにする。
     let private primaryKeyNames (c: CreateTable) =
         let tableConstraints =
@@ -67,7 +67,7 @@ module internal TableSchema =
                 |> DbError.constraintViolation
             )
 
-    /// PRIMARY KEY の列が実在し、重複していないことを検証する。
+    /// PRIMARY KEYの列が実在し、重複していないことを検証する。
     let private validatePrimaryKeyColumns (columns: ColumnDefinition list) (names: string list) =
         match SqlName.duplicate names with
         | Some name -> err (DbError.name (sprintf "PRIMARY KEY の列 %s が重複しています" name))
@@ -80,7 +80,7 @@ module internal TableSchema =
             |> all
             |> Result.map ignore
 
-    /// テーブルレベルの UNIQUE 制約の列が実在し、重複していないことを検証する。
+    /// テーブルレベルのUNIQUE制約の列が実在し、重複していないことを検証する。
     let private validateUniqueColumns (columns: ColumnDefinition list) (names: string list) =
         if List.isEmpty names then
             err (DbError.constraintViolation "UNIQUE 制約の列が空です")
@@ -96,8 +96,8 @@ module internal TableSchema =
                 |> all
                 |> Result.map ignore
 
-    /// 主キー列に NOT NULL と PRIMARY KEY を立てる。
-    /// テーブルレベルの PRIMARY KEY でも列定義を自己完結させる。
+    /// 主キー列にNOT NULLとPRIMARY KEYを立てる。
+    /// テーブルレベルのPRIMARY KEYでも列定義を自己完結させる。
     let private markPrimaryKeyColumns (pkNames: string list) (columns: ColumnDefinition list) =
         columns
         |> List.map (fun col ->
@@ -112,7 +112,7 @@ module internal TableSchema =
             else
                 col)
 
-    /// CreateTable の AST からスキーマを作る。
+    /// CreateTableのASTからスキーマを作る。
     let ofCreateTable (c: CreateTable) =
         result {
             do!
@@ -154,7 +154,7 @@ module internal TableSchema =
                 }
         }
 
-    /// NOT NULL 制約と型を検証する。
+    /// NOT NULL制約と型を検証する。
     let validateRow (schema: TableSchema) (row: SqlValue array) =
         if row.Length <> schema.Columns.Length then
             err (
@@ -186,7 +186,7 @@ module internal TableSchema =
         schema.PrimaryKey |> List.map (fun i -> schema.Columns.[i].Name) |> List.toArray
 
     /// 列名 → 位置。
-    /// SQL の識別子は大文字小文字を区別しないので、ここで正規化する。
+    /// SQLの識別子は大文字小文字を区別しないので、ここで正規化する。
     let indexOf (schema: TableSchema) (column: string) =
         schema.Columns |> List.tryFindIndex (fun c -> SqlName.equal c.Name column)
 

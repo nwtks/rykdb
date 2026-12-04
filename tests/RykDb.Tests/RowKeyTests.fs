@@ -8,7 +8,7 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-/// テスト用のテーブルスキーマ（id が主キー、email に UNIQUE 索引）。
+/// テスト用のテーブルスキーマ（idが主キー、emailにUNIQUE索引）。
 let private usersSchema =
     TableSchema.ofCreateTable
         {
@@ -63,17 +63,17 @@ let private usersWithEmailIndex =
 let private rowOf (id: int) (email: string) (age: int) =
     [| SqlValue.Int(int64 id); SqlValue.Text email; SqlValue.Int(int64 age) |]
 
-/// 1行を transaction に積む（まだ DB には入らない）。
+/// 1行をtransactionに積む（まだDBには入らない）。
 let private insertWithKey (key: byte array) (txn: Transaction) (schema: TableSchema) (row: SqlValue array) =
     Dml.prepareIndexAccess schema
     >>= fun accesses -> Dml.insertWithKeyPrepared key txn schema accesses row
 
-/// 主キーを計算して 1行を transaction に積む。
+/// 主キーを計算して1行をtransactionに積む。
 let private insertRow (schema: TableSchema) (txn: Transaction) (row: SqlValue array) =
     insertWithKey (RowKey.primary schema row |> ok) txn schema row
 
 /// 走査済みの行をそのまま使って更新する（主キー検索をやり直さない）。
-/// 主キーは変更できない（DELETE + INSERT を使う）。
+/// 主キーは変更できない（DELETE + INSERTを使う）。
 let private updateRow (txn: Transaction) (schema: TableSchema) (oldRow: SqlValue array) (newRow: SqlValue array) =
     Dml.prepareIndexAccess schema
     >>= fun accesses -> Dml.updateRowPrepared txn schema accesses oldRow newRow
@@ -83,12 +83,12 @@ let private deleteRow (txn: Transaction) (schema: TableSchema) (oldRow: SqlValue
     Dml.prepareIndexAccess schema
     >>= fun accesses -> Dml.deleteRowPrepared txn schema accesses oldRow
 
-/// transaction のバッファを DB に流し込む。
+/// transactionのバッファをDBに流し込む。
 let private commitInto (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
     let batches = Transaction.toEntries nextSeq txn |> fst
     RowStore.writeBatches batches store |> ok |> ignore
 
-/// 読み取り用の空 transaction。
+/// 読み取り用の空transaction。
 let private emptyTxn = Transaction.create 0UL<txnId> { SeqNo = 0UL }
 
 let private allTrue (schema: TableSchema) = Array.create schema.Columns.Length true

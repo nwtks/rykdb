@@ -1,11 +1,11 @@
 // ===========================================================================
-// ParserShared — 式・SELECT 構文規則が共有する字句ヘルパー。
+// ParserShared — 式・SELECT構文規則が共有する字句ヘルパー。
 // ===========================================================================
 
 namespace RykDb.Core
 
 /// パーサの状態。
-/// 読み取り位置は値が持つので mutable は使わない。
+/// 読み取り位置は値が持つのでmutableは使わない。
 /// すべての構文規則は (値, 次の状態) を返す純粋な関数になる。
 /// `Parameters` は `?` へ出現順に割り当てる値。
 type internal PState =
@@ -19,7 +19,7 @@ type internal PState =
     }
 
 module internal ParserShared =
-    /// 型名の綴り → DataType の表。綴りを増やすときはここだけ直す
+    /// 型名の綴り → DataTypeの表。綴りを増やすときはここだけ直す
     /// （`dataTypeOfName` と `parseDataType` の両方がこの表から導出される）。
     let private TypeTable =
         [
@@ -40,8 +40,8 @@ module internal ParserShared =
             "UUID", DataType.Uuid
         ]
 
-    /// 綴り（大文字）から DataType へ。
-    /// 未知なら None。
+    /// 綴り（大文字）からDataTypeへ。
+    /// 未知ならNone。
     let private dataTypeOfName (name: string) =
         TypeTable |> List.tryFind (fun (n, _) -> n = name) |> Option.map snd
 
@@ -64,8 +64,8 @@ module internal ParserShared =
     let fail (msg: string) (st: PState) = err (DbError.syntax msg (peekPos st))
 
     /// 単純リテラルなら式を返す。
-    /// `parsePrimaryC` と `ParserDml.parseInsert` の VALUES 高速経路が共有する
-    /// （同じ分岐を 2箇所に持たない）。
+    /// `parsePrimaryC` と `ParserDml.parseInsert` のVALUES高速経路が共有する
+    /// （同じ分岐を2箇所に持たない）。
     /// 部分アクティブパターンは既定で `Some` を確保するため、
     /// `[<return: Struct>]` + `voption` でホットパスを割当ゼロに保つ。
     [<return: Struct>]
@@ -106,17 +106,17 @@ module internal ParserShared =
 
     /// 集合演算の語。
     /// これらは予約語ではないため、テーブル別名として飲み込むと
-    /// 後続の SELECT が別の文として実行されてしまう。
+    /// 後続のSELECTが別の文として実行されてしまう。
     let SetOperationWords = Set.ofList [ "UNION"; "INTERSECT"; "EXCEPT" ]
 
-    /// 未対応の JOIN 系の語。
-    /// テーブル別名として飲み込むと、RIGHT JOIN などが INNER JOIN として静かに実行される。
+    /// 未対応のJOIN系の語。
+    /// テーブル別名として飲み込むと、RIGHT JOINなどがINNER JOINとして静かに実行される。
     let UnsupportedJoinWords =
         Set.ofList [ "RIGHT"; "FULL"; "NATURAL"; "OUTER"; "LATERAL" ]
 
-    /// 対応済みの JOIN の語。
+    /// 対応済みのJOINの語。
     /// 裸の別名として飲み込むと `FROM t CROSS JOIN u` が `FROM t AS CROSS JOIN u` になるため、
-    /// テーブル別名の位置では消費しない（`parseJoinsLoop` が JOIN として読む）。
+    /// テーブル別名の位置では消費しない（`parseJoinsLoop` がJOINとして読む）。
     let private SupportedJoinWords = Set.ofList [ "CROSS" ]
 
     /// 裸の別名として飲み込んではいけない語。
@@ -155,14 +155,14 @@ module internal ParserShared =
     let eatKeyword (k: string) (st: PState) =
         if isKeyword k st then advance st else st
 
-    /// 指定の記号を消費する（無ければ SyntaxError）。
+    /// 指定の記号を消費する（無ければSyntaxError）。
     let expectSymbol (s: string) (st: PState) =
         if isSymbol s st then
             ret ((), advance st)
         else
             fail (sprintf "'%s' が必要ですが見つかりませんでした" s) st
 
-    /// 指定のキーワードを消費する（無ければ SyntaxError）。
+    /// 指定のキーワードを消費する（無ければSyntaxError）。
     let expectKeyword (k: string) (st: PState) =
         if isKeyword k st then
             ret ((), advance st)
@@ -173,13 +173,13 @@ module internal ParserShared =
     let eatOptionalSemicolon (st: PState) = ret ((), eatSymbol ";" st)
 
     /// 識別子を読む。
-    /// 型名（INTEGER など）は予約語ではなく Ident として字句解析されるので、ここでそのまま通る。
+    /// 型名（INTEGERなど）は予約語ではなくIdentとして字句解析されるので、ここでそのまま通る。
     let parseIdent (st: PState) =
         match peek st with
         | NameToken s -> ret (s, advance st)
         | _ -> fail "識別子が必要ですが見つかりませんでした" st
 
-    /// 括弧の対応を取って読み飛ばす（CAST の型引数用）。
+    /// 括弧の対応を取って読み飛ばす（CASTの型引数用）。
     [<TailCall>]
     let rec private skipParensLoop (depth: int) (st: PState) =
         if depth = 0 then
@@ -192,7 +192,7 @@ module internal ParserShared =
             | Token.Symbol ")" -> skipParensLoop (depth - 1) (advance st)
             | _ -> skipParensLoop depth (advance st)
 
-    /// 括弧の対応を取って読み飛ばす（CAST の型引数用）。
+    /// 括弧の対応を取って読み飛ばす（CASTの型引数用）。
     let skipParens (st: PState) =
         if isSymbol "(" st then
             skipParensLoop 1 (advance st)
@@ -214,7 +214,7 @@ module internal ParserShared =
     let parseParenIdentList (st: PState) =
         expectSymbol "(" st >>= fun (_, st) -> parseParenIdentListLoop [] st
 
-    /// 型名を DataType として読む（未知の型は SyntaxError）。
+    /// 型名をDataTypeとして読む（未知の型はSyntaxError）。
     let parseDataType (st: PState) =
         match peek st with
         | Token.Ident s ->
@@ -224,10 +224,10 @@ module internal ParserShared =
         | _ -> fail "型名が必要です" st
 
     /// テーブル別名を読む。
-    /// 未対応の SQL 語は裸の別名として飲み込まない（`AS` を付ければ別名として使える）。
-    /// 集合演算の語（UNION など）はここでは消費もエラーもしない
+    /// 未対応のSQL語は裸の別名として飲み込まない（`AS` を付ければ別名として使える）。
+    /// 集合演算の語（UNIONなど）はここでは消費もエラーもしない
     /// （`SELECT ... FROM t UNION ALL ...` を後段の集合演算の規則で扱うため）。
-    /// `USING` はここでは消費せず、呼び出し側が JOIN / DELETE の文脈に応じてエラーにする。
+    /// `USING` はここでは消費せず、呼び出し側がJOIN / DELETEの文脈に応じてエラーにする。
     let parseTableAlias (st: PState) =
         if isKeyword "AS" st then
             advance st |> parseIdent |> Result.map (fun (a, st) -> Some a, st)
@@ -267,8 +267,8 @@ module internal ParserShared =
     //   primary
     //
     // 中置演算子はループで左から読み、右辺だけを結合強度で再帰させる。
-    // 左結合の右辺は lbp + 1、比較・述語の右辺は 50（加算以上）で読む。
-    // 述語は非結合なので、1つの式に 2つ目の述語が来たらエラーにする。
+    // 左結合の右辺はlbp + 1、比較・述語の右辺は50（加算以上）で読む。
+    // 述語は非結合なので、1つの式に2つ目の述語が来たらエラーにする。
     //
     // 再帰はすべて「継続を引数で受け、末尾で呼ぶ」形にする。
     // 継続はヒープに積まれるので、括弧・前置演算子・CASE・関数呼び出し・
@@ -276,11 +276,11 @@ module internal ParserShared =
     // 深さ上限は設けない。
     // -----------------------------------------------------------------------
 
-    /// OR の結合強度。
+    /// ORの結合強度。
     [<Literal>]
     let OrBp = 10
 
-    /// AND の結合強度。
+    /// ANDの結合強度。
     [<Literal>]
     let AndBp = 20
 
@@ -294,7 +294,7 @@ module internal ParserShared =
 
     /// 比較・述語の右辺を読む最低結合強度。
     /// 加算（50）以上を受けるので `a = b + c` は比較の右辺に入り、
-    /// `a = b IS NULL` の IS は右辺に入らない。
+    /// `a = b IS NULL` のISは右辺に入らない。
     [<Literal>]
     let PredicateRightBp = 50
 
@@ -325,7 +325,7 @@ module internal ParserShared =
         | BetweenPredicate of bool
         /// [NOT] LIKE
         | LikePredicate of bool
-        /// NOT の後ろが IN / BETWEEN / LIKE でない
+        /// NOTの後ろがIN / BETWEEN / LIKEでない
         | BadNot
 
     /// 記号トークンを中置演算子として解釈する。
@@ -346,7 +346,7 @@ module internal ParserShared =
         | "%" -> Some(MulBp, InfixKind.Binary BinaryOp.Mod)
         | _ -> None
 
-    /// NOT の後ろの字句を見て、否定の述語の種類を決める。
+    /// NOTの後ろの字句を見て、否定の述語の種類を決める。
     let private notInfix (st: PState) =
         let next =
             if st.Pos + 1 < st.Tokens.Length then
@@ -391,7 +391,7 @@ module internal ParserShared =
         | _ -> None
 
     /// 現在位置が中置演算子なら (左の結合強度, 種類) を返す。
-    /// NOT は後ろの字句を見て否定の述語かを決める。
+    /// NOTは後ろの字句を見て否定の述語かを決める。
     let infixAt (st: PState) =
         match peek st with
         | Token.Keyword word -> keywordInfix st word

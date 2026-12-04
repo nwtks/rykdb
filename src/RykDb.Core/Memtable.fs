@@ -1,13 +1,13 @@
 namespace RykDb.Core
 
-/// memtable の 1エントリ。
+/// memtableの1エントリ。
 type internal Entry =
     {
-        /// 論理 keyspace の接頭辞を含む物理キー
+        /// 論理keyspaceの接頭辞を含む物理キー
         Key: byte array
         /// 書き込みの論理時計。大きいほど新しい
         SeqNo: SeqNo
-        /// Some が値、None が削除 tombstone
+        /// Someが値、Noneが削除tombstone
         Value: SqlValue array option
     }
 
@@ -22,7 +22,7 @@ module internal Entry =
             Value = Some value
         }
 
-    /// 削除 tombstone のエントリを作る。
+    /// 削除tombstoneのエントリを作る。
     let delete (key: byte array) (seqNo: SeqNo) =
         {
             Key = key
@@ -30,9 +30,9 @@ module internal Entry =
             Value = None
         }
 
-    /// memtable が 1エントリを保持するのに要するヒープ上の概算サイズ。
+    /// memtableが1エントリを保持するのに要するヒープ上の概算サイズ。
     /// <remarks>
-    /// Treap ノード + Entry + キー配列 + 行配列と値の合計（64bit .NET 前提の概算）。
+    /// Treapノード + Entry + キー配列 + 行配列と値の合計（64bit .NET前提の概算）。
     /// ファイルサイズの見積り（`SstEntry.approximateBytes`）とは別物。
     /// </remarks>
     let managedBytes (e: Entry) =
@@ -43,16 +43,16 @@ module internal Entry =
 
         48 + 40 + 24 + 24 + e.Key.Length + rowBytes
 
-    /// エントリ列に含まれる SeqNo の最大値（空なら 0）。
+    /// エントリ列に含まれるSeqNoの最大値（空なら0）。
     let maxSeqNo (entries: Entry seq) : SeqNo =
         entries |> Seq.fold (fun acc e -> max acc e.SeqNo) 0UL
 
-    /// キーの昇順、同一キーは SeqNo の降順（新しい版が先）。
+    /// キーの昇順、同一キーはSeqNoの降順（新しい版が先）。
     let compareKeys (a: Entry) (b: Entry) =
         KeyOrder.compare a.Key a.SeqNo b.Key b.SeqNo
 
-    /// Treap の優先度。
-    /// キーと SeqNo から決定的に導く。
+    /// Treapの優先度。
+    /// キーとSeqNoから決定的に導く。
     let priority (e: Entry) =
         let h = Hashing.hashBytes e.Key
         Hashing.mix (h ^^^ e.SeqNo * 0x9E3779B97F4A7C15UL) |> Hashing.mix
@@ -60,7 +60,7 @@ module internal Entry =
     /// 所有権を移す: キーと行を複製する。
     /// <remarks>
     /// 木の探索は配列の中身に依存するので、挿入後に呼び出し側が書き換えると壊れる。
-    /// 保持する側（memtable / transaction バッファ）がこれを呼ぶ。
+    /// 保持する側（memtable / transactionバッファ）がこれを呼ぶ。
     /// </remarks>
     let takeOwnership (given: Entry) =
         { given with
@@ -106,7 +106,7 @@ module internal Entry =
                 }
         }
 
-    /// transaction のエントリ列を WAL 用のバイト列にする。
+    /// transactionのエントリ列をWAL用のバイト列にする。
     let encodeBatch (txnId: TxnId) (entries: Entry array) =
         entries
         |> foldOk
@@ -116,7 +116,7 @@ module internal Entry =
              |> Writer.varint (uint64 entries.Length))
         |> Result.map Writer.toArray
 
-    /// 長さ付きの 1エントリを読んで、エントリと後続カーソルを返す。
+    /// 長さ付きの1エントリを読んで、エントリと後続カーソルを返す。
     let private readOne (c: Cursor) =
         result {
             let! bs, c1 = Reader.readLengthPrefixed c
@@ -124,7 +124,7 @@ module internal Entry =
             return e, c1
         }
 
-    /// WAL のバイト列から transaction 番号とエントリ列を復元する。
+    /// WALのバイト列からtransaction番号とエントリ列を復元する。
     let decodeBatch (data: byte array) =
         result {
             let c = Cursor.create data
@@ -138,9 +138,9 @@ module internal Entry =
                 return LanguagePrimitives.UInt64WithMeasure<txnId> rawTxnId, List.toArray items
         }
 
-/// 永続 Treap。
-/// 挿入は根から再構築して新しい memtable を返す（破壊的変更なし）。
-/// 構造は「キー昇順・同一キーは SeqNo 降順」で探索・全順序走査できる平衡木。
+/// 永続Treap。
+/// 挿入は根から再構築して新しいmemtableを返す（破壊的変更なし）。
+/// 構造は「キー昇順・同一キーはSeqNo降順」で探索・全順序走査できる平衡木。
 type internal TNode =
     {
         Entry: Entry
@@ -150,18 +150,18 @@ type internal TNode =
     }
 
 /// memtable。
-/// 挿入は新しい memtable を返す（破壊的変更をしない）。
+/// 挿入は新しいmemtableを返す（破壊的変更をしない）。
 /// 挿入前のスナップショットはそのまま残るため、読み取りは常に安全。
 type internal Memtable =
     {
         Root: TNode option
         Count: int
-        /// メモリ上限判定用の概算サイズ（管理メモリ。Treap ノード・Entry・行配列・値を含む）
+        /// メモリ上限判定用の概算サイズ（管理メモリ。Treapノード・Entry・行配列・値を含む）
         ApproxBytes: int
     }
 
 module internal Memtable =
-    /// 空の memtable。
+    /// 空のmemtable。
     let Empty =
         {
             Root = None
@@ -258,7 +258,7 @@ module internal Memtable =
     let apply (entries: Entry seq) (mem: Memtable) =
         Seq.fold (fun mem e -> insert e mem) mem entries
 
-    /// キーと SeqNo の上限から、可視な最小ノードを探す。
+    /// キーとSeqNoの上限から、可視な最小ノードを探す。
     [<TailCall>]
     let rec private ceiling (key: byte array) (bound: uint64) (best: TNode option) =
         function
@@ -277,7 +277,7 @@ module internal Memtable =
 
     /// 可視な最新版を返す（ポイントルックアップ）。
     /// <remarks>
-    /// 木はキー昇順・同一キーは SeqNo 降順。
+    /// 木はキー昇順・同一キーはSeqNo降順。
     /// `(キー, visible)` 以上で最小のノードを探し、見つかったノードのキーが一致すれば、
     /// それが可視な最新版である（対数時間）。
     /// </remarks>
@@ -294,12 +294,12 @@ module internal Memtable =
     /// 範囲走査の作業リスト。
     /// 探索中のノードと、「このエントリを結果に積む」という操作を交互に並べる。
     type private Work =
-        /// 探索するノード。None は「ここより先には対象がない」を意味する。
+        /// 探索するノード。Noneは「ここより先には対象がない」を意味する。
         | Visit of TNode option
         /// 結果に積むエントリ。
         | Emit of Entry
 
-    /// 作業リストを 1段進め、次のエントリと残りの作業を返す。
+    /// 作業リストを1段進め、次のエントリと残りの作業を返す。
     [<TailCall>]
     let rec private rangeScanStep (startKey: byte array) (limit: int) struct (work: Work list, count: int) =
         match work with
@@ -313,17 +313,17 @@ module internal Memtable =
             else
                 rangeScanStep startKey limit struct (Visit r.Left :: Emit r.Entry :: Visit r.Right :: rest, count)
 
-    /// startKey 以降をキー昇順（同一キーは SeqNo 降順）で遅延生成する。
+    /// startKey以降をキー昇順（同一キーはSeqNo降順）で遅延生成する。
     /// 状態は作業リスト（木の高さ分）と件数だけで、結果を溜めない。
-    /// limit が 0 以下のときは上限なし。
+    /// limitが0以下のときは上限なし。
     let rangeScan (startKey: byte array) (limit: int) (mem: Memtable) =
         Seq.unfold (rangeScanStep startKey limit) struct ([ Visit mem.Root ], 0)
 
-    /// エントリを 1つも持たないか。
+    /// エントリを1つも持たないか。
     let isEmpty (mem: Memtable) = mem.Count = 0
 
     /// 保持しているエントリ数
-    /// （SSTable 書き出し時の Bloom filter の見積りに使う）。
+    /// （SSTable書き出し時のBloom filterの見積りに使う）。
     let count (mem: Memtable) = mem.Count
 
     /// 保持しているエントリの管理メモリ概算。

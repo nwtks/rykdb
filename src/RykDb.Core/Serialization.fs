@@ -1,7 +1,7 @@
 namespace RykDb.Core
 
-// System.Decimal は IDisposable ではないが F# が IDisposable を継承した構造体と誤認して FS0760 を出す。
-// decimal の再構築はこの形が唯一素直なので範囲を限定して抑制する。
+// System.DecimalはIDisposableではないがF# がIDisposableを継承した構造体と誤認してFS0760を出す。
+// decimalの再構築はこの形が唯一素直なので範囲を限定して抑制する。
 #nowarn "760"
 
 module internal Reader =
@@ -26,7 +26,7 @@ module internal Reader =
         else
             ret (Array.sub d p count, Cursor.advance count c)
 
-    /// BOOL を 1バイトから読む（0 以外は true）。
+    /// BOOLを1バイトから読む（0以外はtrue）。
     let readBool = readByte >> Result.map (fun (b, c) -> b <> 0uy, c)
 
     /// 呼び出し側の配列へ読み取る（読み取り用の配列を確保しない）。
@@ -49,7 +49,7 @@ module internal Reader =
             Array.blit d p dest destOffset count
             ret (Cursor.advance count c)
 
-    /// varint をデコードする本体。
+    /// varintをデコードする本体。
     [<TailCall>]
     let rec private decodeVarintV (shift: int) (acc: uint64) (c: Cursor) =
         if shift > 63 || Cursor.pos c >= Cursor.endPos c then
@@ -69,16 +69,16 @@ module internal Reader =
                 else
                     ValueSome struct (acc, next)
 
-    /// 符号なし LEB128 を読む。
+    /// 符号なしLEB128を読む。
     let private readVarintV = decodeVarintV 0 0UL
 
-    /// 符号なし LEB128 を読む。
+    /// 符号なしLEB128を読む。
     let readVarint (c: Cursor) =
         match readVarintV c with
         | ValueSome struct (v, c) -> ret (v, c)
         | ValueNone -> eof "Reader: varint が不正です（長すぎるか末尾を超えました）"
 
-    /// リトルエンディアン 8バイト。
+    /// リトルエンディアン8バイト。
     /// 値ごとに配列を作らない（行のデコードで最も呼ばれる）。
     let readInt64LE (c: Cursor) =
         if Cursor.endPos c - Cursor.pos c < 8 then
@@ -99,7 +99,7 @@ module internal Reader =
 
             ret (v, Cursor.advance 8 c)
 
-    /// リトルエンディアン 4バイト（符号なし）を読む。
+    /// リトルエンディアン4バイト（符号なし）を読む。
     let readUInt32LE (c: Cursor) =
         if Cursor.endPos c - Cursor.pos c < 4 then
             eof "Reader: 読み取り位置が末尾を超えました"
@@ -115,7 +115,7 @@ module internal Reader =
 
             ret (v, Cursor.advance 4 c)
 
-    /// ビッグエンディアン 8バイト（符号なし）。
+    /// ビッグエンディアン8バイト（符号なし）。
     /// 順序保持された整数の復元。
     let readUint64BE (c: Cursor) =
         if Cursor.endPos c - Cursor.pos c < 8 then
@@ -145,7 +145,7 @@ module internal Reader =
             else
                 readBytes (int n) c
 
-    /// 長さ付き UTF-8 文字列を読む（Writer.str の逆）。
+    /// 長さ付きUTF-8文字列を読む（Writer.strの逆）。
     let readStr (c: Cursor) =
         readLengthPrefixed c
         |> Result.map (fun (bs, c) -> System.Text.Encoding.UTF8.GetString bs, c)
@@ -165,20 +165,20 @@ module internal Reader =
             | Ok(v, c') -> readItemsLoop (v :: acc) readOne (rest - 1UL) c'
             | Error e -> err e
 
-    /// count 件を 1件ずつ読み出してリストにする。
-    /// 「1件読む」処理は readOne に切り出し、ループはここ 1箇所にまとめる。
+    /// count件を1件ずつ読み出してリストにする。
+    /// 「1件読む」処理はreadOneに切り出し、ループはここ1箇所にまとめる。
     let readItems (readOne: Cursor -> Result<'a * Cursor, DbError>) (count: uint64) (c: Cursor) =
         readItemsLoop [] readOne count c
 
 /// 順序保持符号化 (order-preserving encoding)
-/// SSTable のマージはキーのバイト列比較で行うので、「バイト列の大小関係 = SQL の比較結果」でなければならない。
-///   * 型タグを SQL 照合順に単調増加させる
+/// SSTableのマージはキーのバイト列比較で行うので、「バイト列の大小関係 = SQLの比較結果」でなければならない。
+///   * 型タグをSQL照合順に単調増加させる
 ///   * 数値・日付・時刻は順序を保った整数に写像してビッグエンディアンで書く
-///   * TEXT / BLOB の 0x00 は 0x00 0xFF に escape し終端に 0x00 を置く
+///   * TEXT / BLOBの0x00は0x00 0xFFにescapeし終端に0x00を置く
 ///     → 生の前方一致がそのまま正しい接頭辞一致になる
 module internal OrderPreserving =
     /// 型タグ。
-    /// 順序は SQL の照合順に従う。
+    /// 順序はSQLの照合順に従う。
     type private Tag =
         | Null = 0x00uy
         | Bool = 0x10uy
@@ -192,22 +192,22 @@ module internal OrderPreserving =
         | Uuid = 0x70uy
 
     /// フィールド終端バイト。
-    /// ペイロード中の 0x00 は必ず escape される。
+    /// ペイロード中の0x00は必ずescapeされる。
     [<Literal>]
     let private Terminator = 0x00uy
 
-    /// ペイロード中の 0x00 を escape したときの後続バイト。
+    /// ペイロード中の0x00をescapeしたときの後続バイト。
     [<Literal>]
     let private EscapeMarker = 0xFFuy
 
-    /// int64 の順序を uint64 の順序に写像する。
-    /// 「2^63 を符号なしで足す」ことで、-2^63 が 0 に、+2^63-1 が 2^64-1 に対応し、単調増加が保たれる。
-    /// 注意: 「負数なら全ビット反転（~~~）」というよくある書き方は int64 では順序が反転する。
-    /// -1 のビットパターンが全 1 で絶対値の最大になるため、反転すると最小になり、-2 より小さくなってしまう。
-    /// この書き方が正しく効くのは double（指数部に余裕がある）だけ。
+    /// int64の順序をuint64の順序に写像する。
+    /// 「2^63を符号なしで足す」ことで、-2^63が0に、+2^63-1が2^64-1に対応し、単調増加が保たれる。
+    /// 注意: 「負数なら全ビット反転（~~~）」というよくある書き方はint64では順序が反転する。
+    /// -1のビットパターンが全1で絶対値の最大になるため、反転すると最小になり、-2より小さくなってしまう。
+    /// この書き方が正しく効くのはdouble（指数部に余裕がある）だけ。
     let private mapInt64 (v: int64) = uint64 v + 0x8000000000000000UL
 
-    /// double の順序を int64 の順序に写像する（IEEE-754 のビット表現を前提）。
+    /// doubleの順序をint64の順序に写像する（IEEE-754のビット表現を前提）。
     let private mapDouble (v: float) =
         let bits = System.BitConverter.DoubleToInt64Bits v
 
@@ -216,22 +216,22 @@ module internal OrderPreserving =
         else
             bits ||| System.Int64.MinValue
 
-    /// int64 を順序保持で書く（ビッグエンディアン）。
+    /// int64を順序保持で書く（ビッグエンディアン）。
     let private writeOrderedInt64 (v: int64) (w: Writer) = w |> Writer.uint64BE (mapInt64 v)
 
-    /// decimal の有効桁数の上限。
+    /// decimalの有効桁数の上限。
     [<Literal>]
     let private DecimalMaxDigits = 29
 
-    /// 96bit の非スケール値を 10 で割った商と余り。
-    /// `BigInteger` を使わずに DECIMAL の桁列を作るための部品。
-    /// 32bit のチャンクごとに「前のチャンクの余り × 2^32 + 次」を割る。
+    /// 96bitの非スケール値を10で割った商と余り。
+    /// `BigInteger` を使わずにDECIMALの桁列を作るための部品。
+    /// 32bitのチャンクごとに「前のチャンクの余り × 2^32 + 次」を割る。
     let private div10 (hi: uint32) (mid: uint32) (lo: uint32) =
         let mid64 = uint64 (hi % 10u) <<< 32 ||| uint64 mid
         let lo64 = uint64 (uint32 (mid64 % 10UL)) <<< 32 ||| uint64 lo
         hi / 10u, uint32 (mid64 / 10UL), uint32 (lo64 / 10UL), uint32 (lo64 % 10UL)
 
-    /// 96bit 非スケール値の桁を buffer の後ろから詰める。
+    /// 96bit非スケール値の桁をbufferの後ろから詰める。
     [<TailCall>]
     let rec private fillUnscaledDigits (buffer: byte array) (hi: uint32) (mid: uint32) (lo: uint32) (pos: int) =
         if hi = 0u && mid = 0u && lo = 0u then
@@ -241,7 +241,7 @@ module internal OrderPreserving =
             buffer.[pos] <- byte digit
             fillUnscaledDigits buffer hi' mid' lo' (pos - 1)
 
-    /// 末尾の 0 を落として桁数を縮める。
+    /// 末尾の0を落として桁数を縮める。
     [<TailCall>]
     let rec private trimUnscaledDigits (buffer: byte array) (start: int) (count: int) =
         if count > 1 && buffer.[start + count - 1] = 0uy then
@@ -249,16 +249,16 @@ module internal OrderPreserving =
         else
             count
 
-    /// 96bit 非スケール値の 10進桁を `Buffer.[Start]` から `Count` 個返す。
-    /// 末尾の 0 は落として `Count` を縮め、落とす前の桁数を第4要素で返す。
-    /// 指数は「元の桁数 - スケール」なので、落とした 0 は指数に影響しない。
+    /// 96bit非スケール値の10進桁を `Buffer.[Start]` から `Count` 個返す。
+    /// 末尾の0は落として `Count` を縮め、落とす前の桁数を第4要素で返す。
+    /// 指数は「元の桁数 - スケール」なので、落とした0は指数に影響しない。
     let private unscaledDigits (hi: uint32) (mid: uint32) (lo: uint32) =
         let buffer = Array.zeroCreate<byte> DecimalMaxDigits
         let start = fillUnscaledDigits buffer hi mid lo (DecimalMaxDigits - 1) + 1
         let total = DecimalMaxDigits - start
         buffer, start, trimUnscaledDigits buffer start total, total
 
-    /// DECIMAL を符号・指数・桁の補数で書く（順序保持）。
+    /// DECIMALを符号・指数・桁の補数で書く（順序保持）。
     let private writeOrderedDecimal (v: decimal) (w: Writer) =
         let bits = System.Decimal.GetBits v
         let flags = uint32 bits.[3]
@@ -287,13 +287,14 @@ module internal OrderPreserving =
         |> writeOrderedInt64 exponentValue
         |> Writer.writeBytes digitBytes
 
+    /// 16進数の1文字を0..15の値へ変換する。
     let private nibble (c: char) =
         if c >= '0' && c <= '9' then
             int c - int '0'
         else
             int c - int 'a' + 10
 
-    /// GUID を 16バイトの生バイト列にする（Substring を 16回作らない）。
+    /// GUIDを16バイトの生バイト列にする（Substringを16回作らない）。
     let private guidToOrderedBytes (g: System.Guid) =
         let s = g.ToString("N", System.Globalization.CultureInfo.InvariantCulture)
 
@@ -302,7 +303,7 @@ module internal OrderPreserving =
                 yield byte (nibble s.[i * 2] <<< 4 ||| nibble s.[i * 2 + 1])
         |]
 
-    /// escape 後のバイト列を 1本のバッファへ埋める。
+    /// escape後のバイト列を1本のバッファへ埋める。
     [<TailCall>]
     let rec private fillEscapedForWrite (src: byte array) (dst: byte array) (i: int) (pos: int) =
         if i >= src.Length then
@@ -315,7 +316,7 @@ module internal OrderPreserving =
             dst.[pos] <- src.[i]
             fillEscapedForWrite src dst (i + 1) (pos + 1)
 
-    /// 0x00 を escape してペイロードと終端を書き込む。
+    /// 0x00をescapeしてペイロードと終端を書き込む。
     let private writeEscapedPayload (bs: byte array) (w: Writer) =
         let escapedLength = bs |> Array.fold (fun n b -> if b = 0uy then n + 2 else n + 1) 0
         let escaped = Array.zeroCreate<byte> escapedLength
@@ -328,7 +329,7 @@ module internal OrderPreserving =
     /// フィールド終端を書き込む。
     let private writeTerminator = Writer.writeByte Terminator
 
-    /// 値をキーへ追加する（型タグ + escape 済みペイロード + 終端）。
+    /// 値をキーへ追加する（型タグ + escape済みペイロード + 終端）。
     /// `SqlValue.Unloaded`（列マスクのプレースホルダ）は符号化できないため `InternalError` を返す。
     let writeValue (v: SqlValue) (w: Writer) =
         match v with
@@ -378,10 +379,10 @@ module internal OrderPreserving =
             else
                 err (DbError.corruption (sprintf "OrderPreserving: 終端が不正です (0x%02X)" b))
 
-    /// int64 の順序写像を戻す。
+    /// int64の順序写像を戻す。
     let private unmapInt64 (u: uint64) = int64 (u - 0x8000000000000000UL)
 
-    /// double の順序写像を戻す（NaN は正規化前のビット列のまま戻る）。
+    /// doubleの順序写像を戻す（NaNは正規化前のビット列のまま戻る）。
     let private unmapDouble (u: uint64) =
         let bits =
             if u >= 0x8000000000000000UL then
@@ -391,7 +392,7 @@ module internal OrderPreserving =
 
         System.BitConverter.Int64BitsToDouble bits
 
-    /// 終端を探す（0x00 0xFF は escape として飛ばす）。
+    /// 終端を探す（0x00 0xFFはescapeとして飛ばす）。
     [<TailCall>]
     let rec private scanEscapedPayload (d: byte array) (finish: int) (i: int) (length: int) =
         if i >= finish then
@@ -404,7 +405,7 @@ module internal OrderPreserving =
         else
             scanEscapedPayload d finish (i + 1) (length + 1)
 
-    /// escape を戻して出力配列へ詰める。
+    /// escapeを戻して出力配列へ詰める。
     [<TailCall>]
     let rec private fillEscapedPayload (d: byte array) (out: byte array) (terminator: int) (i: int) (j: int) =
         if i >= terminator then
@@ -416,8 +417,8 @@ module internal OrderPreserving =
             out.[j] <- d.[i]
             fillEscapedPayload d out terminator (i + 1) (j + 1)
 
-    /// escape されたペイロードを読む（0x00 0xFF を 0x00 に戻す）。
-    /// 0xFF 以外が続く 0x00 を終端として扱う。
+    /// escapeされたペイロードを読む（0x00 0xFFを0x00に戻す）。
+    /// 0xFF以外が続く0x00を終端として扱う。
     let private readEscapedPayload (c: Cursor) =
         let d = Cursor.data c
         let start = Cursor.pos c
@@ -430,12 +431,12 @@ module internal OrderPreserving =
             fillEscapedPayload d out terminator start 0
             ret (out, Cursor.advance (terminator + 1 - start) c)
 
-    /// 補数で書かれた 1桁を 0..9 に戻す。
+    /// 補数で書かれた1桁を0..9に戻す。
     let private decimalDigit (negative: bool) (digits: byte array) (i: int) =
         let d = if negative then 9 - int digits.[i] else int digits.[i]
         if d < 0 || d > 9 then ValueNone else ValueSome d
 
-    /// 29桁すべてが 0..9 の範囲か検査する。
+    /// 29桁すべてが0..9の範囲か検査する。
     [<TailCall>]
     let rec private decimalDigitsValid (negative: bool) (digits: byte array) (i: int) =
         if i >= DecimalMaxDigits then
@@ -455,7 +456,7 @@ module internal OrderPreserving =
             | ValueSome d when d <> 0 -> i
             | _ -> lastNonZeroDigit negative digits (i - 1)
 
-    /// 桁列を 96bit の非スケール値へ畳む。
+    /// 桁列を96bitの非スケール値へ畳む。
     [<TailCall>]
     let rec private accumulateDigits
         (negative: bool)
@@ -477,7 +478,7 @@ module internal OrderPreserving =
                 let hi' = hi * 10UL + (mid' >>> 32)
                 accumulateDigits negative digits total (i + 1) hi' (mid' &&& 0xFFFFFFFFUL) (lo' &&& 0xFFFFFFFFUL)
 
-    /// DECIMAL の符号・指数・桁を読む。
+    /// DECIMALの符号・指数・桁を読む。
     let private readDecimalParts (c: Cursor) =
         Reader.readByte c
         >>= fun (sign, c1) ->
@@ -486,7 +487,7 @@ module internal OrderPreserving =
                 Reader.readBytes DecimalMaxDigits c2
                 >>= fun (digits, c3) -> expectTerminator c3 |> Result.map (fun c4 -> sign, exponentBits, digits, c4)
 
-    /// DECIMAL の符号・指数・桁から値を組み立てる。
+    /// DECIMALの符号・指数・桁から値を組み立てる。
     let private decimalOfParts (sign: byte) (exponentBits: uint64) (digits: byte array) (c: Cursor) =
         if sign <> 0uy && sign <> 1uy then
             err (DbError.corruption "OrderPreserving: DECIMAL の符号が不正です")
@@ -528,7 +529,7 @@ module internal OrderPreserving =
 
                                 ret (System.Decimal bits, c)
 
-    /// DECIMAL を復号する（符号・指数・29 桁の補数）。
+    /// DECIMALを復号する（符号・指数・29桁の補数）。
     let private readOrderedDecimal (c: Cursor) =
         readDecimalParts c
         >>= fun (sign, exponentBits, digits, c1) -> decimalOfParts sign exponentBits digits c1
@@ -538,7 +539,7 @@ module internal OrderPreserving =
     let private toTag (b: byte) =
         LanguagePrimitives.EnumOfValue<byte, Tag> b
 
-    /// DATE を復号する（DayNumber の範囲を検証する）。
+    /// DATEを復号する（DayNumberの範囲を検証する）。
     let private readOrderedDate (c: Cursor) =
         Reader.readUint64BE c
         >>= fun (u, c1) ->
@@ -554,7 +555,7 @@ module internal OrderPreserving =
                 else
                     ret (SqlValue.Date(System.DateOnly.FromDayNumber(int days)), c2)
 
-    /// TIMESTAMP を復号する（範囲を検証する）。
+    /// TIMESTAMPを復号する（範囲を検証する）。
     let private readOrderedTimestamp (c: Cursor) =
         Reader.readUint64BE c
         >>= fun (u, c1) ->
@@ -567,7 +568,7 @@ module internal OrderPreserving =
                 else
                     ret (SqlValue.Timestamp(System.DateTimeOffset(ticks, System.TimeSpan.Zero)), c2)
 
-    /// UUID を復号する。
+    /// UUIDを復号する。
     let private readOrderedUuid (c: Cursor) =
         Reader.readBytes 16 c
         >>= fun (bs, c1) ->
@@ -576,7 +577,7 @@ module internal OrderPreserving =
                 let text = System.Convert.ToHexString bs
                 SqlValue.Uuid(System.Guid text), c2)
 
-    /// キーの 1値を復号する。
+    /// キーの1値を復号する。
     let private readValue (c: Cursor) =
         Reader.readByte c
         >>= fun (tag, c1) ->
@@ -601,8 +602,8 @@ module internal OrderPreserving =
             | Tag.Uuid -> readOrderedUuid c1
             | _ -> err (DbError.corruption (sprintf "OrderPreserving: 不明な型タグ %d" (int tag)))
 
-    /// 値を count 件復号する。
-    /// `mask` が Some のとき、false の位置は値を作らず `SqlValue.Unloaded` を置く。
+    /// 値をcount件復号する。
+    /// `mask` がSomeのとき、falseの位置は値を作らず `SqlValue.Unloaded` を置く。
     [<TailCall>]
     let rec private readValuesLoop (i: int) (acc: SqlValue list) (mask: bool array option) (count: int) (c: Cursor) =
         if i >= count then
@@ -619,14 +620,14 @@ module internal OrderPreserving =
                 readValuesLoop (i + 1) (value :: acc) mask count c'
             | Error e -> err e
 
-    /// 値を count 件復号する（末尾の余りは消費しない）。
+    /// 値をcount件復号する（末尾の余りは消費しない）。
     let readValues (count: int) (c: Cursor) =
         if count < 0 then
             err (DbError.corruption "OrderPreserving: 復号する値の個数が負です")
         else
             readValuesLoop 0 [] None count c
 
-    /// マスク付きで値を count 件復号する。
+    /// マスク付きで値をcount件復号する。
     let readValuesMasked (mask: bool array) (count: int) (c: Cursor) =
         if count < 0 then
             err (DbError.corruption "OrderPreserving: 復号する値の個数が負です")

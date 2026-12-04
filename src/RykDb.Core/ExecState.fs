@@ -14,7 +14,7 @@ namespace RykDb.Core
 type StatementResult internal (rowsAffected: int, columns: string array, rows: SqlValue array array) =
     static member Empty = StatementResult(0, [||], [||])
 
-    /// 更新・削除などの対象件数（SELECT では行数）。
+    /// 更新・削除などの対象件数（SELECTでは行数）。
     member _.RowsAffected = rowsAffected
 
     /// 列名（行を持たない結果では空）。
@@ -52,17 +52,17 @@ module internal StatementResult =
         |> Result.map (fun loaded ->
             StatementResult(rowsAffected, columns, loaded |> List.toArray |> Array.map _.toArray))
 
-/// SELECT 結果の上限。
-/// `Int64.MaxValue` は無制限。0 は 1行も許さない。
+/// SELECT結果の上限。
+/// `Int64.MaxValue` は無制限。0は1行も許さない。
 type internal ResultLimits =
     {
         MaxRows: int64
         MaxBytes: int64
         /// 演算子が使ってよいメモリ作業領域とスピル先。
         Budget: MemoryBudget
-        /// 相関サブクエリの decorrelation を有効にする。
+        /// 相関サブクエリのdecorrelationを有効にする。
         Decorrelate: bool
-        /// ANALYZE など長時間処理のキャンセル。
+        /// ANALYZEなど長時間処理のキャンセル。
         Cancel: System.Threading.CancellationToken
         /// 長時間処理の進捗（処理名, 処理済み行数）。
         Progress: (string * int64 -> unit) option
@@ -80,22 +80,22 @@ module internal ResultLimits =
             Progress = None
         }
 
-/// ストリーミング SELECT の実行状態。
-/// `Session.RowReader` が保持し、読み終わるか破棄されるまで snapshot 登録と走査の破棄を遅延させる。
+/// ストリーミングSELECTの実行状態。
+/// `Session.RowReader` が保持し、読み終わるか破棄されるまでsnapshot登録と走査の破棄を遅延させる。
 type internal SelectStream =
     {
         Columns: string array
         Op: Op
         Scope: ScanScope
-        /// `Scope` の破棄と snapshot 登録の解除。複数回呼んでも安全。
+        /// `Scope` の破棄とsnapshot登録の解除。複数回呼んでも安全。
         Cleanup: unit -> unit
     }
 
-/// 確定済み（commit 済み）の DB 状態。
+/// 確定済み（commit済み）のDB状態。
 /// <remarks>
-/// 接続ローカルの transaction を持たない。
-/// 「確定状態に transaction が載っている」状態を型で作れないようにするため、
-/// transaction は `TxnState`、実行時の合成は `ExecState` に分ける。
+/// 接続ローカルのtransactionを持たない。
+/// 「確定状態にtransactionが載っている」状態を型で作れないようにするため、
+/// transactionは `TxnState`、実行時の合成は `ExecState` に分ける。
 /// </remarks>
 type internal Committed =
     {
@@ -103,39 +103,39 @@ type internal Committed =
         Store: RowStore
         Catalog: Catalog
         Manager: TransactionManager
-        /// WAL の fsync を Session のグループコミットに任せるか。
+        /// WALのfsyncをSessionのグループコミットに任せるか。
         DeferDurability: bool
     }
 
-/// 接続ローカルの transaction 状態。
+/// 接続ローカルのtransaction状態。
 /// <remarks>
 /// 確定状態（`Committed`）は `DatabaseHost` が共有し、ここには接続だけが持つ
-/// transaction を置く。`Snapshot.SeqNo` は BEGIN 時に固定されるので、
-/// 実行のたびに最新の Store へ載せ替えても可視性（repeatable read）は変わらない。
+/// transactionを置く。`Snapshot.SeqNo` はBEGIN時に固定されるので、
+/// 実行のたびに最新のStoreへ載せ替えても可視性（repeatable read）は変わらない。
 /// </remarks>
 type internal TxnState =
     {
-        /// BEGIN 時点のカタログ。transaction 中は DDL が拒否されるので変化しない。
+        /// BEGIN時点のカタログ。transaction中はDDLが拒否されるので変化しない。
         CatalogAtBegin: Catalog
-        /// 明示 transaction。
+        /// 明示transaction。
         Active: Transaction option
-        /// 未 commit の変更を積んだ transaction。
+        /// 未commitの変更を積んだtransaction。
         Pending: Transaction option
-        /// 進行中 transaction の ActiveSnapshot 登録のリース。
-        /// 接続（`Session`）が Close されずに GC された場合も、
+        /// 進行中transactionのActiveSnapshot登録のリース。
+        /// 接続（`Session`）がCloseされずにGCされた場合も、
         /// 最後のリースが回収された時点で登録が外れる（`RegistrationLease`）。
         Lease: RegistrationLease option
-        /// COMMIT 前の DML が触った行数（小文字のテーブル名 -> 行数）。
-        /// 接続ローカルに置くので、明示 transaction でも文を跨いで残る。
-        /// COMMIT で統計の `Changes` に畳み込み、ROLLBACK で捨てる。
+        /// COMMIT前のDMLが触った行数（小文字のテーブル名 -> 行数）。
+        /// 接続ローカルに置くので、明示transactionでも文を跨いで残る。
+        /// COMMITで統計の `Changes` に畳み込み、ROLLBACKで捨てる。
         StatsDeltas: Map<string, int64>
-        /// 読み取り専用の transaction（`BEGIN READ ONLY`）。
-        /// 書き込み・DDL を拒否し、`TransactionManager.Active` にも入らない。
+        /// 読み取り専用のtransaction（`BEGIN READ ONLY`）。
+        /// 書き込み・DDLを拒否し、`TransactionManager.Active` にも入らない。
         ReadOnly: bool
     }
 
 module internal TxnState =
-    /// transaction を持たない状態。
+    /// transactionを持たない状態。
     let none: TxnState =
         {
             CatalogAtBegin = Catalog.Empty
@@ -146,12 +146,12 @@ module internal TxnState =
             ReadOnly = false
         }
 
-    /// transaction 中か。
+    /// transaction中か。
     let inTransaction (state: TxnState) = state.Active.IsSome
 
-/// 1回の文実行の入力（確定状態 + 接続ローカルの transaction + 実行中の登録）。
+/// 1回の文実行の入力（確定状態 + 接続ローカルのtransaction + 実行中の登録）。
 /// <remarks>
-/// `Registration` は実行中の文（暗黙 transaction を含む）の一時的な登録で、
+/// `Registration` は実行中の文（暗黙transactionを含む）の一時的な登録で、
 /// 確定状態には載らない。
 /// 読み取りは既存の名前（`Store` / `Catalog` / `Active` など）をそのまま使える。
 /// 更新は `Committed` / `Txn` を組み直す。
@@ -160,7 +160,7 @@ type internal ExecState =
     {
         Committed: Committed
         Txn: TxnState
-        /// 実行中の文の ActiveSnapshot 登録（暗黙 transaction・DDL の排他判定用）。
+        /// 実行中の文のActiveSnapshot登録（暗黙transaction・DDLの排他判定用）。
         Registration: ActiveRegistration option
     }
 
@@ -169,7 +169,7 @@ type internal ExecState =
     member this.Manager = this.Committed.Manager
     member this.DeferDurability = this.Committed.DeferDurability
 
-    /// 有効なカタログ（transaction 中は BEGIN 時点、外は確定版）。
+    /// 有効なカタログ（transaction中はBEGIN時点、外は確定版）。
     member this.Catalog =
         if this.Txn.Active.IsSome then
             this.Txn.CatalogAtBegin
@@ -180,11 +180,11 @@ type internal ExecState =
     member this.Pending = this.Txn.Pending
     member this.ActiveRegistration = this.Registration
 
-    /// COMMIT 前の DML が触った行数（接続ローカルの `TxnState` が持つ）。
+    /// COMMIT前のDMLが触った行数（接続ローカルの `TxnState` が持つ）。
     member this.StatsDeltas = this.Txn.StatsDeltas
 
 module internal ExecState =
-    /// 確定状態だけから実行状態を作る（transaction なし）。
+    /// 確定状態だけから実行状態を作る（transactionなし）。
     let ofCommitted (state: Committed) =
         {
             Committed = state
@@ -192,7 +192,7 @@ module internal ExecState =
             Registration = None
         }
 
-    /// 統計の更新行数を transaction に積む（COMMIT と同じ atomically に反映する）。
+    /// 統計の更新行数をtransactionに積む（COMMITと同じatomicallyに反映する）。
     /// 統計の無いテーブルは対象外（鮮度を示す相手が無い）。
     let private applyStatsDeltas (txn: Transaction) (state: ExecState) =
         state.StatsDeltas
@@ -209,7 +209,7 @@ module internal ExecState =
                     Catalog.putStatsInTxn next txn, Catalog.addStats next catalog)
             (txn, state.Committed.Catalog)
 
-    /// DML が触った行数を積む（COMMIT まで接続ローカルに持つ）。
+    /// DMLが触った行数を積む（COMMITまで接続ローカルに持つ）。
     let addStatsDelta (table: string) (rows: int) (state: ExecState) =
         if rows <= 0 || Option.isNone (Catalog.findStats table state.Catalog) then
             state
@@ -238,7 +238,7 @@ module internal ExecState =
                     }
             }
 
-    /// transaction を manager で確定し、確定状態を返す。
+    /// transactionをmanagerで確定し、確定状態を返す。
     let commitTransaction (txn: Transaction) (state: ExecState) =
         result {
             let txn, catalog = applyStatsDeltas txn state
@@ -260,14 +260,14 @@ module internal ExecState =
                 }
         }
 
-    /// カタログを保存し、保存後の Store と新しい Catalog で state を作り直す。
-    /// （CREATE / DROP すべてが使う「保存 → state 更新」の定型）
+    /// カタログを保存し、保存後のStoreと新しいCatalogでstateを作り直す。
+    /// （CREATE / DROPすべてが使う「保存 → state更新」の定型）
     /// <remarks>
-    /// カタログのエントリは Transaction を介さず `Catalog.save` が engine の `NextSeqNo` から採番する。
-    /// そのままでは Manager の採番がカタログより前を指し、データとカタログで SeqNo が重複する。
-    /// 保存後に Manager を engine の高水位まで進め、snapshot もそれに追随させる。
-    /// 書き込みは state の `DeferDurability` に従う
-    /// （ホスト経由なら fsync はグループコミットの 1回にまとまる）。
+    /// カタログのエントリはTransactionを介さず `Catalog.save` がengineの `NextSeqNo` から採番する。
+    /// そのままではManagerの採番がカタログより前を指し、データとカタログでSeqNoが重複する。
+    /// 保存後にManagerをengineの高水位まで進め、snapshotもそれに追随させる。
+    /// 書き込みはstateの `DeferDurability` に従う
+    /// （ホスト経由ならfsyncはグループコミットの1回にまとまる）。
     /// </remarks>
     let saved (next: Catalog) (state: ExecState) =
         result {
@@ -285,16 +285,16 @@ module internal ExecState =
                 }
         }
 
-    /// DDL を排他の内側で実行する。
+    /// DDLを排他の内側で実行する。
     /// <remarks>
     /// - 書き込み中の文があれば、それが終わるまで待つ（`RootRuntime` の共有ロック）。
-    /// - 文を跨いで残っている明示 transaction（BEGIN のまま）があれば **待たずに ConflictError** にする。
-    ///   古いスキーマで計算した索引エントリを commit されると、索引に載らない行ができるため。
-    ///   待つと、commit されないまま残った transaction で永久に止まるので失敗側に倒す。
-    /// - 文の実行中だけの登録（読み取り・暗黙 transaction）は拒否しない。
+    /// - 文を跨いで残っている明示transaction（BEGINのまま）があれば **待たずにConflictError** にする。
+    ///   古いスキーマで計算した索引エントリをcommitされると、索引に載らない行ができるため。
+    ///   待つと、commitされないまま残ったtransactionで永久に止まるので失敗側に倒す。
+    /// - 文の実行中だけの登録（読み取り・暗黙transaction）は拒否しない。
     ///   共有ロックを保持しているので、この排他ロックが完了を待てる
-    ///   （判定は登録の種別。GC 境界は種別を問わない `OldestExcept`）。
-    /// - 新しい transaction の開始と文の実行は排他の間ブロックされる（実行後は新しいカタログを見る）。
+    ///   （判定は登録の種別。GC境界は種別を問わない `OldestExcept`）。
+    /// - 新しいtransactionの開始と文の実行は排他の間ブロックされる（実行後は新しいカタログを見る）。
     /// </remarks>
     let exclusiveDdlWith (state: ExecState) (run: ExecState -> Result<'a, DbError>) =
         state.Store.Runtime.WithExclusive(fun () ->
@@ -304,18 +304,18 @@ module internal ExecState =
             else
                 run state)
 
-    /// DDL を排他の下で実行する
-    /// （文を跨ぐ明示 transaction があれば待たずに ConflictError）。
+    /// DDLを排他の下で実行する
+    /// （文を跨ぐ明示transactionがあれば待たずにConflictError）。
     let exclusiveDdl (state: ExecState) (run: ExecState -> Result<ExecState, DbError>) = exclusiveDdlWith state run
 
-    /// backfill を commit する 1チャンクの行数。
+    /// backfillをcommitする1チャンクの行数。
     let private BackfillChunkRows = 8192
 
     /// 1チャンクの目安バイト数（行数上限と併用する）。
-    /// 巨大な BLOB 行が 8192 件集まっても一度に溜め込まない。
+    /// 巨大なBLOB行が8192件集まっても一度に溜め込まない。
     let private BackfillChunkBytes = 8L * 1024L * 1024L
 
-    /// 1チャンク分を transaction にして commit する。
+    /// 1チャンク分をtransactionにしてcommitする。
     let private commitChunk
         (apply: Transaction -> 'a -> Result<Transaction, DbError>)
         (chunk: 'a list)
@@ -340,7 +340,7 @@ module internal ExecState =
                 }
         }
 
-    /// 走査から最大 n 件・目安バイト数までを取り出す（エラー時は走査を解放する）。
+    /// 走査から最大n件・目安バイト数までを取り出す（エラー時は走査を解放する）。
     [<TailCall>]
     let rec private takeScanChunkLoop (acc: SstEntry list) (bytes: int64) (n: int) (scan: SstScan) =
         if n <= 0 || bytes >= BackfillChunkBytes then
@@ -354,10 +354,10 @@ module internal ExecState =
                 SstScan.dispose scan
                 err e
 
-    /// 走査から最大 n 件・目安バイト数までを取り出す。
+    /// 走査から最大n件・目安バイト数までを取り出す。
     let private takeScanChunk = takeScanChunkLoop [] 0L
 
-    /// Op から最大 n 行・目安バイト数までを取り出す。
+    /// Opから最大n行・目安バイト数までを取り出す。
     [<TailCall>]
     let rec private takeOpChunkLoop (acc: SqlValue array list) (bytes: int64) (n: int) (op: Op) =
         if n <= 0 || bytes >= BackfillChunkBytes then
@@ -369,10 +369,10 @@ module internal ExecState =
             | OpStep.OpRow(row, rest) ->
                 takeOpChunkLoop (row :: acc) (bytes + int64 (ValueCodec.managedRowBytes row)) (n - 1) rest
 
-    /// Op から最大 n 行・目安バイト数までを取り出す。
+    /// Opから最大n行・目安バイト数までを取り出す。
     let private takeOpChunk = takeOpChunkLoop [] 0L
 
-    /// Op をチャンク単位で消費する（全件を実体化しない）。
+    /// Opをチャンク単位で消費する（全件を実体化しない）。
     [<TailCall>]
     let rec private applyOpChunksLoop apply (op: Op) (st: ExecState) =
         match takeOpChunk BackfillChunkRows op with
@@ -383,13 +383,13 @@ module internal ExecState =
             | Error e -> err e
         | Error e -> err e
 
-    /// Op をチャンク単位で消費する（全件を実体化しない）。
+    /// Opをチャンク単位で消費する（全件を実体化しない）。
     let applyOpChunks (apply: Transaction -> SqlValue array -> Result<Transaction, DbError>) = applyOpChunksLoop apply
 
-    /// keyspace の全エントリをチャンク単位で tombstone 消去する。
+    /// keyspaceの全エントリをチャンク単位でtombstone消去する。
     /// <remarks>
-    /// 同じ keyspace を走査しながら書くため、1チャンク書くたびに新しい store で
-    /// `lastKey` から走査し直す。走査中に compaction がファイルを消しても、
+    /// 同じkeyspaceを走査しながら書くため、1チャンク書くたびに新しいstoreで
+    /// `lastKey` から走査し直す。走査中にcompactionがファイルを消しても、
     /// 古いスナップショットのファイルを開き続けない。
     /// 起動時の後始末は `RowStore.clearKeyspaceChunks` を使う
     /// （その時点には `ExecState` が無い）。
@@ -415,5 +415,5 @@ module internal ExecState =
             | Error e -> err e
         | Error e -> err e
 
-    /// keyspace をチャンク単位で全消去する（DDL 用）。
+    /// keyspaceをチャンク単位で全消去する（DDL用）。
     let clearSpaceChunksResult (space: string) (state: ExecState) = clearSpaceChunksLoop space state [||]

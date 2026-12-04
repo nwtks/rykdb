@@ -6,7 +6,7 @@ namespace RykDb.Core
 
 module internal StatsCollector =
     /// 標本から等頻度ヒストグラムの境界を選ぶ（`buckets + 1` 個）。
-    /// 値の分布が偏っていても、境界が同じ割合の行を区切るので CDF の推定がぶれにくい。
+    /// 値の分布が偏っていても、境界が同じ割合の行を区切るのでCDFの推定がぶれにくい。
     /// 標本が少ないときは全標本をそのまま返す。
     let private equiDepthHistogram (buckets: int) (samples: float list) =
         match samples |> List.sort with
@@ -22,7 +22,7 @@ module internal StatsCollector =
                     for k in 0..buckets -> values.[int (System.Math.Round(float k * float last / float buckets))]
                 ]
 
-    /// 線形合同法の次の乱数（reservoir sampling 用）。
+    /// 線形合同法の次の乱数（reservoir sampling用）。
     let private nextRandom (state: int64) =
         state * 6364136223846793005L + 1442695040888963407L
 
@@ -33,7 +33,7 @@ module internal StatsCollector =
         else
             (n * totalRows + sampleSize / 2L) / sampleSize
 
-    /// 2回以上現れた値を多い順に最大 mcvLimit 個返す（件数は標本→全体へスケール）。
+    /// 2回以上現れた値を多い順に最大mcvLimit個返す（件数は標本→全体へスケール）。
     let private frequentValues
         (mcvLimit: int)
         (totalRows: int64)
@@ -47,7 +47,7 @@ module internal StatsCollector =
         |> Seq.truncate mcvLimit
         |> List.ofSeq
 
-    /// 標本の NULL 件数を全体の件数へスケールする（標本が空なら 0）。
+    /// 標本のNULL件数を全体の件数へスケールする（標本が空なら0）。
     let private scaleNulls (totalRows: int64) (sampleSize: int64) (nulls: int64) =
         if sampleSize <= 0L then
             0L
@@ -55,22 +55,22 @@ module internal StatsCollector =
             (nulls * totalRows + sampleSize / 2L) / sampleSize
 
     /// 統計収集で共有する可変のアキュムレータ一式。
-    /// 1 回の ANALYZE の間だけ使う（モジュールスコープには置かない）。
+    /// 1回のANALYZEの間だけ使う（モジュールスコープには置かない）。
     type private StatsAccumulators =
         {
-            /// 列ごとの値（SQL リテラル表記）と出現数。
+            /// 列ごとの値（SQLリテラル表記）と出現数。
             ColumnSets: System.Collections.Generic.Dictionary<string, int64> array
-            /// 列位置ごとの NULL 数。
+            /// 列位置ごとのNULL数。
             NullCounts: System.Collections.Generic.Dictionary<int, int64>
             /// 列位置ごとの数値の最小・最大。
             MinMax: System.Collections.Generic.Dictionary<int, struct (float * float)>
-            /// ヒストグラム用の reservoir 標本。
+            /// ヒストグラム用のreservoir標本。
             NumericSamples: System.Collections.Generic.Dictionary<int, float list>
             /// 標本に数えた数値の件数。
             NumericSeen: System.Collections.Generic.Dictionary<int, int64>
-            /// reservoir の乱数状態。
+            /// reservoirの乱数状態。
             NumericRng: System.Collections.Generic.Dictionary<int, int64>
-            /// 索引・索引列の位置・prefix ごとのキー集合。
+            /// 索引・索引列の位置・prefixごとのキー集合。
             Indexes: (IndexDefinition * int array * System.Collections.Generic.HashSet<string> array) list
         }
 
@@ -106,13 +106,13 @@ module internal StatsCollector =
             Indexes = indexes
         }
 
-    /// 文字列キーの出現数を 1 増やす（なければ 1）。
+    /// 文字列キーの出現数を1増やす（なければ1）。
     let private bumpCount (counts: System.Collections.Generic.Dictionary<string, int64>) (key: string) =
         match counts.TryGetValue key with
         | true, n -> counts.[key] <- n + 1L
         | _ -> counts.[key] <- 1L
 
-    /// 列位置ごとの件数を 1 増やす（なければ 1）。
+    /// 列位置ごとの件数を1増やす（なければ1）。
     let private bumpPosition (counts: System.Collections.Generic.Dictionary<int, int64>) (position: int) =
         match counts.TryGetValue position with
         | true, n -> counts.[position] <- n + 1L
@@ -128,7 +128,7 @@ module internal StatsCollector =
         | true, struct (lo, hi) -> minMax.[position] <- struct (min lo v, max hi v)
         | _ -> minMax.[position] <- struct (v, v)
 
-    /// reservoir 標本へ 1 件加える（`seen` は加算後の件数）。
+    /// reservoir標本へ1件加える（`seen` は加算後の件数）。
     let private addSample
         (samples: System.Collections.Generic.Dictionary<int, float list>)
         (rng: System.Collections.Generic.Dictionary<int, int64>)
@@ -157,7 +157,7 @@ module internal StatsCollector =
             if j < limit then
                 samples.[position] <- current |> List.mapi (fun k existing -> if k = j then v else existing)
 
-    /// 列値 1つ分（NULL 以外）の統計を加算する。
+    /// 列値1つ分（NULL以外）の統計を加算する。
     let private accumulateValue (acc: StatsAccumulators) (histogramSamples: int) (position: int) (value: SqlValue) =
         bumpCount acc.ColumnSets.[position] (SqlLiteral.toSqlLiteral value)
 
@@ -169,7 +169,7 @@ module internal StatsCollector =
             addSample acc.NumericSamples acc.NumericRng histogramSamples position acc.NumericSeen.[position] v
         | None -> ()
 
-    /// 索引 1本分のキー集合へ行の値を加える。
+    /// 索引1本分のキー集合へ行の値を加える。
     let private accumulateIndexKeys
         (positions: int array)
         (sets: System.Collections.Generic.HashSet<string> array)
@@ -233,7 +233,7 @@ module internal StatsCollector =
 
                 consumeScan cancel progress tableName accumulate totalBytes (count + 1L) rest
 
-    /// reservoir sampling で標本を集める（末尾再帰）。
+    /// reservoir samplingで標本を集める（末尾再帰）。
     [<TailCall>]
     let rec private sampleScan
         (cancel: System.Threading.CancellationToken)
@@ -341,7 +341,7 @@ module internal StatsCollector =
             })
         |> List.ofArray
 
-    /// 索引ごとの prefix NDV を組み立てる。
+    /// 索引ごとのprefix NDVを組み立てる。
     let private buildIndexStats
         (indexes: (IndexDefinition * int array * System.Collections.Generic.HashSet<string> array) list)
         =
@@ -356,8 +356,8 @@ module internal StatsCollector =
 
             indexStats)
 
-    /// テーブルの行数、列 NDV・NULL 数・数値範囲、索引 prefix NDV を収集する。
-    /// `sample` が Some n なら reservoir sampling で n 行だけを標本にする。
+    /// テーブルの行数、列NDV・NULL数・数値範囲、索引prefix NDVを収集する。
+    /// `sample` がSome nならreservoir samplingでn行だけを標本にする。
     let private collectStats
         (defn: TableDefinition)
         (state: ExecState)
@@ -409,16 +409,17 @@ module internal StatsCollector =
         let analyzed = stats.Columns |> List.map (fun c -> c.Name.ToLowerInvariant())
         current = analyzed
 
+    /// 収集開始時点の統計の増分を返す（無ければ0）。
     let private changesAtCollect (table: string) (c: Catalog) =
         Catalog.findStats table c |> Option.map _.Changes |> Option.defaultValue 0L
 
-    /// 収集済みの統計を最新のカタログへ適用して保存する（短い writeGate の内側で実行する）。
+    /// 収集済みの統計を最新のカタログへ適用して保存する（短いwriteGateの内側で実行する）。
     /// <remarks>
-    /// 収集のあいだに DDL が入り得る。テーブルが消えた場合と、
+    /// 収集のあいだにDDLが入り得る。テーブルが消えた場合と、
     /// 列が変わった場合（ALTER）は、その統計を破棄する
     /// （古い列名の統計を残すと、最適化が誤った列を参照する）。
-    /// `Changes` は収集開始後の commit 分だけを残す
-    /// （`baseline` は収集を始めた時点のカタログ。収集前の古い行数は 0 に戻る）。
+    /// `Changes` は収集開始後のcommit分だけを残す
+    /// （`baseline` は収集を始めた時点のカタログ。収集前の古い行数は0に戻る）。
     /// </remarks>
     let apply (baseline: Catalog) (stats: TableStats list) (state: ExecState) =
         let applicable =
@@ -453,7 +454,7 @@ module internal StatsCollector =
         ExecState.saved nextCatalog state
         |> Result.map (ExecState.clearStatsDeltas (applicable |> List.map _.Table))
 
-    /// 統計を収集する（保存しない）。名前が None なら全テーブル。
+    /// 統計を収集する（保存しない）。名前がNoneなら全テーブル。
     let collect
         (table: string option)
         (sample: int option)

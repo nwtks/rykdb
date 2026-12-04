@@ -1,5 +1,5 @@
 // ===========================================================================
-// Catalog.fs のテスト（スキーマ永続化）
+// Catalog.fsのテスト（スキーマ永続化）
 // ===========================================================================
 
 module RykDb.CatalogTests
@@ -14,7 +14,7 @@ let ``Catalog.addTable / findTable / removeTable: 空のカタログにテーブ
     let c1 = Catalog.addTable defn Catalog.Empty
     Assert.Single c1.Tables |> ignore
     Assert.True(Catalog.findTable "people" c1 |> Option.isSome)
-    // SQL の識別子は大文字小文字を区別しない
+    // SQLの識別子は大文字小文字を区別しない
     Assert.True(Catalog.findTable "PEOPLE" c1 |> Option.isSome)
 
     let c2 = Catalog.removeTable "people" c1
@@ -28,7 +28,7 @@ let ``Catalog.removeTable: 削除した定義は再読込時に消える`` () =
         let c1 = Catalog.Empty |> Catalog.addTable people |> Catalog.addTable orders
         let store = ok (Catalog.saveWith false store Catalog.Empty c1)
 
-        // people を消して保存し直す（消えた定義は tombstone で落ちる）
+        // peopleを消して保存し直す（消えた定義はtombstoneで落ちる）
         let c2 = Catalog.removeTable "people" c1
         let store = ok (Catalog.saveWith false store c1 c2)
         let loaded = ok (Catalog.load store)
@@ -57,7 +57,7 @@ let ``Catalog.addIndex: 索引だけを追加して読み込める`` () =
         Assert.True(loaded.Indexes.[0].Unique))
 
 [<Fact>]
-let ``Catalog.saveWith: deferDurability なら deferred 書き込みだけを使う`` () =
+let ``Catalog.saveWith: deferDurabilityならdeferred書き込みだけを使う`` () =
     let defn = Catalog.toDefinition peopleSchema
     let c = Catalog.addTable defn Catalog.Empty
     let writes = ResizeArray<string>()
@@ -66,10 +66,10 @@ let ``Catalog.saveWith: deferDurability なら deferred 書き込みだけを使
         ok (Catalog.saveWith true (openStoreWith "" (recordingEngine writes)) Catalog.Empty c)
 
     Assert.Equal<string list>([ "deferred" ], List.ofSeq writes)
-    // deferred でもカタログは読める（fsync はホストのグループコミットが行う）。
+    // deferredでもカタログは読める（fsyncはホストのグループコミットが行う）。
     Assert.Single((ok (Catalog.load deferredStore)).Tables) |> ignore
 
-    // 既定の save は従来どおり fsync まで行う。
+    // 既定のsaveは従来どおりfsyncまで行う。
     let writes2 = ResizeArray<string>()
 
     ok (Catalog.saveWith false (openStoreWith "" (recordingEngine writes2)) Catalog.Empty c)
@@ -78,7 +78,7 @@ let ``Catalog.saveWith: deferDurability なら deferred 書き込みだけを使
     Assert.Equal<string list>([ "sync" ], List.ofSeq writes2)
 
 [<Fact>]
-let ``Catalog.save / load: 統計を往復し、removeTable で消える`` () =
+let ``Catalog.save / load: 統計を往復し、removeTableで消える`` () =
     withStore "cat-stats" (fun store ->
         let stats =
             { tableStats
@@ -119,7 +119,7 @@ let ``Catalog.save / load: 統計を往復し、removeTable で消える`` () =
         ))
 
 [<Fact>]
-let ``Catalog.removeIndex: removeIndex は指定した索引だけ消す`` () =
+let ``Catalog.removeIndex: removeIndexは指定した索引だけ消す`` () =
     let ixA =
         {
             IndexName = "ix_a"
@@ -148,7 +148,7 @@ let ``Catalog.removeIndex: removeIndex は指定した索引だけ消す`` () =
     Assert.True(Catalog.findIndex "ix_b" c |> Option.isSome)
 
 [<Fact>]
-let ``Catalog.toSchema: TableSchema を定義に変換して戻すと元に戻る`` () =
+let ``Catalog.toSchema: TableSchemaを定義に変換して戻すと元に戻る`` () =
     let defn = Catalog.toDefinition peopleSchema
     Assert.Equal<string>("people", defn.Name)
     Assert.Equal<int>(3, defn.Columns.Length)
@@ -157,7 +157,7 @@ let ``Catalog.toSchema: TableSchema を定義に変換して戻すと元に戻�
     Assert.Equal<string>("people", back.Name)
     Assert.Equal<int>(3, back.Columns.Length)
     Assert.Equal<int>([| 0 |], back.PrimaryKey)
-    // NOT NULL / PRIMARY KEY が保存されているか
+    // NOT NULL / PRIMARY KEYが保存されているか
     Assert.True(back.Columns.[0].Constraint.NotNull)
     Assert.True(back.Columns.[0].Constraint.PrimaryKey)
 
@@ -189,7 +189,7 @@ let ``Catalog.save / load: 保存したカタログを読み込める`` () =
         Assert.Equal<string>("people", loaded.Indexes.[0].TableName))
 
 [<Fact>]
-let ``Catalog.save / load: DEFAULT 式は保存・再読込しても復元される`` () =
+let ``Catalog.save / load: DEFAULT式は保存・再読込しても復元される`` () =
     withStore "cat-default" (fun store ->
         let defaultCol name dt value =
             { col name dt with
@@ -235,7 +235,7 @@ let ``Catalog.save / load: DEFAULT 式は保存・再読込しても復元され
             Assert.Equal<string option>(Some "(1.0 / 2)", defaults.[2]))
 
 [<Fact>]
-let ``Catalog.save / load: StorageName を往復する`` () =
+let ``Catalog.save / load: StorageNameを往復する`` () =
     withStore "cat-storage" (fun store ->
         let defn =
             { Catalog.toDefinition peopleSchema with
@@ -256,7 +256,7 @@ let ``Catalog.save / load: StorageName を往復する`` () =
         Assert.Equal<string option>(Some "i:ix_people_age#2", i.StorageName))
 
 [<Fact>]
-let ``Catalog.save: 消えた定義は差分から tombstone で落ちる`` () =
+let ``Catalog.save: 消えた定義は差分からtombstoneで落ちる`` () =
     withStore "cat-sweep" (fun store ->
         let people = Catalog.toDefinition peopleSchema
 
@@ -266,8 +266,8 @@ let ``Catalog.save: 消えた定義は差分から tombstone で落ちる`` () =
         let loaded = ok (Catalog.load store)
         Assert.Single loaded.Tables |> ignore
 
-        // 消えた定義は「保存前と保存後の差分」から tombstone にして落とす
-        // （カタログ keyspace を全走査しない）。
+        // 消えた定義は「保存前と保存後の差分」からtombstoneにして落とす
+        // （カタログkeyspaceを全走査しない）。
         let store = ok (Catalog.saveWith false store c1 Catalog.Empty)
         let loaded = ok (Catalog.load store)
         Assert.Empty loaded.Tables)
@@ -291,7 +291,7 @@ let ``Catalog.save: 変わっていない定義は書き直さない`` () =
         let store = ok (Catalog.saveWith false store Catalog.Empty c1)
         let peopleSeq = expectSome "people の定義がありません" (seqOf "people" store)
 
-        // 別のテーブルを足しても、変わっていない people は書き直さない（SeqNo が進まない）。
+        // 別のテーブルを足しても、変わっていないpeopleは書き直さない（SeqNoが進まない）。
         let c2 = Catalog.addTable orders c1
         let store = ok (Catalog.saveWith false store c1 c2)
         Assert.Equal<uint64>(peopleSeq, expectSome "people の定義がありません" (seqOf "people" store))
@@ -314,7 +314,7 @@ let ``Catalog.load: 未知のキーや不正な値は読み飛ばす`` () =
     withStore "cat-junk" (fun store ->
         let utf8 (s: string) = System.Text.Encoding.UTF8.GetBytes s
 
-        // 有効なテーブルを保存しておき、その値を TEXT として持ち直して読ませる
+        // 有効なテーブルを保存しておき、その値をTEXTとして持ち直して読ませる
         let people = Catalog.toDefinition peopleSchema
 
         let store =
@@ -330,7 +330,7 @@ let ``Catalog.load: 未知のキーや不正な値は読み飛ばす`` () =
             | Some v -> v
             | None -> failwith "カタログの値がありません"
 
-        // Latin1 は 1 バイト = 1 文字なので、ASCII の定義なら TEXT として往復できる
+        // Latin1は1バイト = 1文字なので、ASCIIの定義ならTEXTとして往復できる
         let asText =
             match value with
             | [| SqlValue.Blob b |] -> System.Text.Encoding.Latin1.GetString b
@@ -342,9 +342,9 @@ let ``Catalog.load: 未知のキーや不正な値は読み飛ばす`` () =
                 Entry.put (utf8 "x") 100UL [| SqlValue.Blob [||] |]
                 // 未知のプレフィクス
                 Entry.put (utf8 "junk:y") 101UL [| SqlValue.Blob [||] |]
-                // 1 列の BLOB / TEXT ではない値
+                // 1列のBLOB / TEXTではない値
                 Entry.put (utf8 "table:weird") 102UL [| SqlValue.Blob [||]; SqlValue.Int 1L |]
-                // 同じ内容を TEXT として持つ別テーブル
+                // 同じ内容をTEXTとして持つ別テーブル
                 Entry.put (utf8 "table:people2") 103UL [| SqlValue.Text asText |]
             |]
 

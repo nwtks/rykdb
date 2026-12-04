@@ -1,5 +1,5 @@
 // ===========================================================================
-// ExtSort.fs のテスト: 外部マージソート（溢れ・run・merge）
+// ExtSort.fsのテスト: 外部マージソート（溢れ・run・merge）
 // ===========================================================================
 
 module RykDb.ExtSortTests
@@ -13,18 +13,18 @@ module private UnlimitedOps =
     let sortBy schema keys src =
         OpsSort.sortBy MemoryBudget.Unlimited schema [] [] keys src
 
-/// 行の配列を Op にする（入れ子の配列推論を避けるため明示的に作る）。
+/// 行の配列をOpにする（入れ子の配列推論を避けるため明示的に作る）。
 let private opOfRows (rows: SqlValue array list) = Op.ofArray (List.toArray rows)
 
-/// 1 行を作る。
+/// 1行を作る。
 let private row (values: SqlValue list) = List.toArray values
 
-/// SqlValue から値を取り出す（テスト用）。
+/// SqlValueから値を取り出す（テスト用）。
 let private col (name: string) =
     Expr.Column { Qualifier = None; Name = name }
 
 /// ソートの受け皿だけを指定したバジェット（スピルを強制する）。
-/// 共有の OS 一時ディレクトリを走査すると並列実行中の他テストの run を
+/// 共有のOS一時ディレクトリを走査すると並列実行中の他テストのrunを
 /// 拾ってしまうため、専用ディレクトリへ溢れさせる。
 let private sortBudget (dir: string) (bytes: int64) =
     { MemoryBudget.Default with
@@ -35,7 +35,7 @@ let private sortBudget (dir: string) (bytes: int64) =
 [<Fact>]
 let ``ExtSort.sortRows: バジェットが小さいと一時ファイルに溢らして整列できる`` () =
     withDir "extsort-budget" (fun dir ->
-        // 1行 ≈ 数十バイト。バジェット 1 ならほぼ毎行が run として溢れる。
+        // 1行 ≈ 数十バイト。バジェット1ならほぼ毎行がrunとして溢れる。
         let n = 500
 
         let shuffled =
@@ -56,14 +56,14 @@ let ``ExtSort.sortRows: バジェットが小さいと一時ファイルに溢�
         for i in 1 .. n - 1 do
             Assert.True(asInt rows.[i - 1].[0] <= asInt rows.[i].[0], $"行 {i} が昇順ではありません")
 
-        // 一時ファイルは残らない（run は尽きた時点で消える）。
+        // 一時ファイルは残らない（runは尽きた時点で消える）。
         assertNoLeftovers dir)
 
 [<Fact>]
 let ``ExtSort.sortRows: 50000行を小さなバジェットで溢らしても整列できる`` () =
     withDir "extsort-many-runs" (fun dir ->
-        // 1 行ずつ run に溢らしながら 50000行を流す。
-        // ingest が末尾再帰でなければスタックを積み上がる（数百 run で枯渇する）。
+        // 1行ずつrunに溢らしながら50000行を流す。
+        // ingestが末尾再帰でなければスタックを積み上がる（数百runで枯渇する）。
         let n = 50_000
 
         let rec make (i: int) : Op =
@@ -79,8 +79,8 @@ let ``ExtSort.sortRows: 50000行を小さなバジェットで溢らしても整
             | Ok c -> c
             | Error _ -> 0
 
-        // バジェット 256バイト → 数百個の run が生まれる。
-        // run は MaxFanIn（32）を超えるので、中間 run への multi-pass merge も通る。
+        // バジェット256バイト → 数百個のrunが生まれる。
+        // runはMaxFanIn（32）を超えるので、中間runへのmulti-pass mergeも通る。
         let sorted =
             ok (ExtSort.sortRows (sortBudget dir 256L) Map.empty (fun _ _ -> DbOk Map.empty) cmp (make 0))
 
@@ -128,7 +128,7 @@ let ``ExtSort.sortRows: スピル先を指定しても一時ファイルが残�
             Assert.Fail(sprintf "一時ファイルが残っています: %A" (leftovers |> Array.map System.IO.Path.GetFileName)))
 
 [<Fact>]
-let ``ExtSort.sortRows: 2 本のスピル結果を交互に読める`` () =
+let ``ExtSort.sortRows: 2本のスピル結果を交互に読める`` () =
     // 結合の代替経路（両側を外部ソートしてマージ結合）と同じ使い方。
     withDir "extsort-two" (fun dir ->
         let budget =
@@ -148,7 +148,7 @@ let ``ExtSort.sortRows: 2 本のスピル結果を交互に読める`` () =
         let a = ok (ExtSort.sortRows budget () (fun () _ -> DbOk()) cmp (make 50 7))
         let b = ok (ExtSort.sortRows budget () (fun () _ -> DbOk()) cmp (make 40 3))
 
-        // 2 本を交互に進める（片方だけを読み切らない）。
+        // 2本を交互に進める（片方だけを読み切らない）。
         let rec interleave (x: Op) (y: Op) acc =
             match Op.next x, Op.next y with
             | OpStep.OpRow(rx, nx), OpStep.OpRow(ry, ny) -> interleave nx ny (rx :: ry :: acc)
@@ -167,7 +167,7 @@ let ``ExtSort.sortRows: 2 本のスピル結果を交互に読める`` () =
             Assert.Fail(sprintf "一時ファイルが残っています: %A" (leftovers |> Array.map System.IO.Path.GetFileName)))
 
 [<Fact>]
-let ``ExtSort.sortRows: 比較不能な型は呼び出し時に Error`` () =
+let ``ExtSort.sortRows: 比較不能な型は呼び出し時にError`` () =
     let mixed =
         opOfRows
             [

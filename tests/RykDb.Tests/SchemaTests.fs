@@ -1,5 +1,5 @@
 // ===========================================================================
-// Schema.fs のテスト（出力スキーマと射影）
+// Schema.fsのテスト（出力スキーマと射影）
 // ===========================================================================
 
 module RykDb.SchemaTests
@@ -19,7 +19,7 @@ let ``Schema.concat: 列とテーブルを連結する`` () =
     Assert.Equal<string list>([ "t"; "u" ], c.Tables)
 
 [<Fact>]
-let ``Schema.concatAll: 空リストは empty`` () =
+let ``Schema.concatAll: 空リストはempty`` () =
     let c = Schema.concatAll []
     Assert.Equal(0, c.Columns.Length)
     Assert.True(List.isEmpty c.Tables)
@@ -51,7 +51,7 @@ let ``Schema.expandStar: t.* は修飾一致のみ`` () =
     | other -> failActual "expandStar t.* が想定外" other
 
 [<Fact>]
-let ``Schema.tryAsColumnRef: Column / Name を列参照に`` () =
+let ``Schema.tryAsColumnRef: Column / Nameを列参照に`` () =
     match Schema.tryAsColumnRef (Expr.Column { Qualifier = Some "t"; Name = "id" }) with
     | Some c -> Assert.Equal("id", c.Name)
     | None -> Assert.Fail "Column は Some になるべき"
@@ -105,7 +105,7 @@ let ``SelectProjection: ヘッダと式の列数が一致する`` () =
 
     let projection = SelectProjection.create schema2 items
 
-    // * は 2 列、別名つき列が 1 列、式が 1 列。
+    // * は2列、別名つき列が1列、式が1列。
     Assert.Equal<int>(4, projection.Expressions.Length)
     Assert.Equal<int>(4, projection.DisplayHeader.Length)
     Assert.Equal<int>(4, projection.ReferenceHeader.Length)

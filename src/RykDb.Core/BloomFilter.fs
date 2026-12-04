@@ -1,13 +1,13 @@
 namespace RykDb.Core
 
-/// SSTable の Bloom filter。
-/// 「その SSTable にキーが存在し得るか」を O(1) で判定し、存在しなければファイル I/O を省く。
-/// false positive は許すが false negative は許さない。
+/// SSTableのBloom filter。
+/// 「そのSSTableにキーが存在し得るか」をO(1) で判定し、存在しなければファイルI/Oを省く。
+/// false positiveは許すがfalse negativeは許さない。
 /// 構築後は不変で、複数の読み取りで共有できる。
 [<Struct>]
 type internal BloomFilter =
     {
-        /// ビット配列（1ビット = 1ビット。長さは BitCount / 8）
+        /// ビット配列（1ビット = 1ビット。長さはBitCount / 8）
         Bits: byte array
         /// ビット数（Bits.Length * 8）
         BitCount: int
@@ -18,14 +18,14 @@ type internal BloomFilter =
     }
 
 module internal BloomFilter =
-    /// 自然対数 2（ビット数・ハッシュ数の式で使う）。
+    /// 自然対数2（ビット数・ハッシュ数の式で使う）。
     let private ln2 = log 2.0
 
-    /// double hashing の起点とステップ。
-    /// 起点はハッシュ上位 32bit、ステップは下位 32bit を 1..2^32-1 に正規化した奇数。
+    /// double hashingの起点とステップ。
+    /// 起点はハッシュ上位32bit、ステップは下位32bitを1..2^32-1に正規化した奇数。
     /// <remarks>
-    /// 読み取り側と構築側で `% n` と偶数 +1 の順序が違っても、ビット数が必ず 8 の倍数（= 偶数）なので同値になる。
-    /// 2つに分けると片方の変更で false negative が出るため 1つに畳んでいる。
+    /// 読み取り側と構築側で `% n` と偶数 +1の順序が違っても、ビット数が必ず8の倍数（= 偶数）なので同値になる。
+    /// 2つに分けると片方の変更でfalse negativeが出るため1つに畳んでいる。
     /// </remarks>
     let private firstAndStep (bitCount: int) (hash: uint64) =
         let n = uint64 bitCount
@@ -56,7 +56,7 @@ module internal BloomFilter =
         else
             max 1 (int (ceil (float bitCount / float expectedCount) * ln2))
 
-    /// i 番目のハッシュ位置。
+    /// i番目のハッシュ位置。
     let private positionAt (bitCount: int) (h1: uint64) (step: uint64) (i: int32) =
         int ((h1 + uint64 i * step) % uint64 bitCount)
 
@@ -73,16 +73,16 @@ module internal BloomFilter =
             else
                 false
 
-    /// キーが含まれ得るなら true（false positive を許す）。
+    /// キーが含まれ得るならtrue（false positiveを許す）。
     /// 位置の配列を作らない（ポイント検索ごとの割り当てを避ける）。
     let mightContain (filter: BloomFilter) (keyHash: uint64) =
         let h1, step = firstAndStep filter.BitCount keyHash
         check h1 step 0 filter
 
-    /// 逐次追加できる Bloom filter ビルダ。
+    /// 逐次追加できるBloom filterビルダ。
     /// 期待要素数と誤検出率からビット数・ハッシュ数を決め、`Add` でキーを足して `Build` で確定する。
     /// 件数が期待値を大きく超えると誤検出率が悪化するが、
-    /// false negative は出ないので正しさには影響しない（遅くなるだけ）。
+    /// false negativeは出ないので正しさには影響しない（遅くなるだけ）。
     [<Sealed>]
     type BloomBuilder(expectedCount: int, falsePositiveRate: float) =
         let bitCount = bitsFor expectedCount falsePositiveRate
@@ -90,7 +90,7 @@ module internal BloomFilter =
         let bits = Array.zeroCreate<byte>(bitCount / 8)
         let mutable hashes = 0
 
-        /// キーを 1つ追加する（`mightContain` に渡すハッシュと同じ導出）。
+        /// キーを1つ追加する（`mightContain` に渡すハッシュと同じ導出）。
         member _.Add(key: byte array) =
             let hash = key |> Hashing.hashBytes |> Hashing.mix
             let h1, step = firstAndStep bitCount hash
@@ -101,7 +101,7 @@ module internal BloomFilter =
 
             hashes <- hashes + 1
 
-        /// 確定した filter。
+        /// 確定したfilter。
         member _.Build() =
             {
                 Bits = bits
@@ -114,7 +114,7 @@ module internal BloomFilter =
     [<Literal>]
     let private Version = 2uy
 
-    /// filter をバイト列にする。
+    /// filterをバイト列にする。
     let serialize (filter: BloomFilter) =
         Writer.build
             [
@@ -125,7 +125,7 @@ module internal BloomFilter =
                 Writer.writeBytes filter.Bits
             ]
 
-    /// バイト列から filter を復元する。
+    /// バイト列からfilterを復元する。
     /// 壊れた入力は `CorruptionError`。
     let deserialize (data: byte array) =
         result {

@@ -334,7 +334,7 @@ module internal DmlOpsInsert =
             (ctx.Txn, guard, 0)
         |> Result.map (fun (txn, _, count) -> txn, count)
 
-    /// INSERTの索引アクセス・FK 検査・UNIQUE ガードを準備する。
+    /// INSERTの索引アクセス・FK検査・UNIQUEガードを準備する。
     let private prepareInsert (ctx: ExecContext) (schema: TableSchema) =
         result {
             let! accesses = Dml.prepareIndexAccess schema

@@ -3,15 +3,15 @@
 //
 // 上限内はソート済み配列を二分探索する。超えたら符号化値を一時ファイルへ書き出し、
 // ブロックごとの先頭値（疎な索引）でブロックを特定してそのブロックだけを読む。
-// 等値判定は SQL の比較（`SqlValue.compareValuesV`）に合わせ、
+// 等値判定はSQLの比較（`SqlValue.compareValuesV`）に合わせ、
 // 符号化バイトの一致では `Int 1` と `Decimal 1.0` が別物になる問題を避ける。
-// NULL は保存せず `HasNull` だけを持つ。
+// NULLは保存せず `HasNull` だけを持つ。
 // 一時ファイルは `ScanScope` に登録し、早期終了・エラーでも閉じて消す。
 // ===========================================================================
 
 namespace RykDb.Core
 
-/// 退避した値集合の 1ブロック（メモリ上の索引）。
+/// 退避した値集合の1ブロック（メモリ上の索引）。
 type internal ValueBlock =
     {
         /// ブロック先頭の値（二分探索の境界）。
@@ -22,11 +22,11 @@ type internal ValueBlock =
         Count: int
     }
 
-/// Bloom のキー候補。SQL の等値（`SqlValue.compareValuesV`）は型・DECIMAL の
-/// スケール・DATE/TIMESTAMP を跨ぐため、1つの符号化に固定すると表現違いの等値で
+/// Bloomのキー候補。SQLの等値（`SqlValue.compareValuesV`）は型・DECIMALの
+/// スケール・DATE/TIMESTAMPを跨ぐため、1つの符号化に固定すると表現違いの等値で
 /// 偽陰性になる。等値になり得る表現をすべてキーにする。
 module internal ValueKey =
-    /// 末尾の 0 を落とす（`1.0` と `1.00` を同じ尺度にする）。
+    /// 末尾の0を落とす（`1.0` と `1.00` を同じ尺度にする）。
     let private normalizeDecimal (d: decimal) =
         if d = 0M then 0M else d / 1.0000000000000000000000000000M
 
@@ -67,7 +67,7 @@ module internal ValueKey =
 
             SqlValue.Decimal(normalizeDecimal d) :: real @ int
 
-    /// DATE と TIMESTAMP（同日 00:00 UTC）は等値なので、両方の表現を候補にする。
+    /// DATEとTIMESTAMP（同日00:00 UTC）は等値なので、両方の表現を候補にする。
     let private temporalEquivalents =
         function
         | SqlValue.Date d ->
@@ -79,11 +79,11 @@ module internal ValueKey =
             [ SqlValue.Date(System.DateOnly.FromDateTime t.UtcDateTime) ]
         | _ -> []
 
-    /// 値自身と、SQL の等値が成り立つ他の表現。
+    /// 値自身と、SQLの等値が成り立つ他の表現。
     let private values (v: SqlValue) =
         v :: (numericEquivalents v @ temporalEquivalents v)
 
-    /// Bloom に登録する候補キーの符号化列。
+    /// Bloomに登録する候補キーの符号化列。
     let encode =
         values
         >> List.map (fun x -> ValueCodec.writeValues [| x |] Writer.Empty |> Result.map Writer.toArray)
@@ -97,7 +97,7 @@ module internal ValueKey =
             >> List.distinct
         )
 
-/// IndexedValues / ValueSet のブロック読みと二分探索の共通処理。
+/// IndexedValues / ValueSetのブロック読みと二分探索の共通処理。
 module private ValueSetSearch =
     /// 退避ブロックの行を配列へ読み込む。
     [<TailCall>]
@@ -137,7 +137,7 @@ module private ValueSetSearch =
     let searchArrayRows (rows: SqlValue array) (v: SqlValue) =
         searchRowsLoop rows v 0 (rows.Length - 1)
 
-    /// v を含み得る最後のブロックを二分探索する。
+    /// vを含み得る最後のブロックを二分探索する。
     [<TailCall>]
     let rec findBlockIndex (blocks: ValueBlock array) (v: SqlValue) (lo: int) (hi: int) (best: int option) =
         if lo > hi then
@@ -155,7 +155,7 @@ module private ValueSetSearch =
 
 /// ソート済みファイルに置いた値集合。
 /// <remarks>
-/// 読み取り用のストリームと直近 1ブロックをキャッシュする。
+/// 読み取り用のストリームと直近1ブロックをキャッシュする。
 /// 1つのクエリの評価スレッドから順に呼ばれる前提（`RowReader` と同じ）。
 /// </remarks>
 [<Sealed>]
@@ -218,10 +218,10 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
                 cachedRows <- rows
                 Ok rows
 
-    /// 空か（NULL だけの集合は空だが、`ValueSet` 側が `HasNull` で区別する）。
+    /// 空か（NULLだけの集合は空だが、`ValueSet` 側が `HasNull` で区別する）。
     member _.IsEmpty = blocks.Length = 0
 
-    /// 値を含むか（SQL の等値）。
+    /// 値を含むか（SQLの等値）。
     member _.Contains(v: SqlValue) =
         lock gate (fun () ->
             match ValueKey.hashes v with
@@ -230,7 +230,7 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
                 if not (hashes |> List.exists (BloomFilter.mightContain bloom)) then
                     Ok false
                 else
-                    // `v` を含み得るブロックは「先頭値が v 以下である最後のブロック」だけ。
+                    // `v` を含み得るブロックは「先頭値がv以下である最後のブロック」だけ。
                     match ValueSetSearch.findBlockIndex blocks v 0 (blocks.Length - 1) None with
                     | Error e -> Error e
                     | Ok None -> Ok false
@@ -253,20 +253,20 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
 
 [<RequireQualifiedAccess; NoEquality; NoComparison>]
 type internal ValueSetStorage =
-    /// メモリ上（NULL を含まないソート済み配列）。
+    /// メモリ上（NULLを含まないソート済み配列）。
     | InMemory of rows: SqlValue array
-    /// 一時ファイル（NULL を含まないソート済み）。
+    /// 一時ファイル（NULLを含まないソート済み）。
     | OnDisk of store: IndexedValues
 
-/// IN サブクエリの値集合。
+/// INサブクエリの値集合。
 /// <remarks>
 /// 作業メモリに収まる間はソート済み配列、超えたら一時ファイル + 疎な索引で保持する。
-/// NULL は保存せず `HasNull` だけを持つ（SQL の `IN` では NULL は一致しない）。
+/// NULLは保存せず `HasNull` だけを持つ（SQLの `IN` ではNULLは一致しない）。
 /// </remarks>
 [<Sealed>]
 type internal ValueSet internal (storage: ValueSetStorage, hasNull: bool) =
-    /// 値を含むか（SQL の 3値論理）。
-    /// 空集合は FALSE、要素に NULL があって見つからない場合は UNKNOWN。
+    /// 値を含むか（SQLの3値論理）。
+    /// 空集合はFALSE、要素にNULLがあって見つからない場合はUNKNOWN。
     member _.Contains(v: SqlValue) =
         let empty =
             match storage with
@@ -300,18 +300,18 @@ module internal ValueSet =
     [<Literal>]
     let private BlockRows = 512
 
-    /// Bloom filter の誤検出率（偽陽性は遅くなるだけで、正しさには影響しない）。
+    /// Bloom filterの誤検出率（偽陽性は遅くなるだけで、正しさには影響しない）。
     [<Literal>]
     let private BloomFalsePositiveRate = 0.01
 
-    /// 値の全順序比較（ソート用）。比較不能は検出済みなので 0 に倒す。
+    /// 値の全順序比較（ソート用）。比較不能は検出済みなので0に倒す。
     let private compareValues (a: SqlValue array) (b: SqlValue array) =
         match SqlValue.compareValuesForSortV a.[0] b.[0] with
         | DbOk c -> c
         | DbErr _ -> 0
 
     /// 比較不能な型が混ざっていないかを早い段階で検査する。
-    /// 代表値 1つでは推移的でない組合せ（Int vs ±Infinity）を見逃すため、
+    /// 代表値1つでは推移的でない組合せ（Int vs ±Infinity）を見逃すため、
     /// 型クラスごとの代表値で全組合せを検査する。
     let private checkComparable (reps: (int * SqlValue) list) (row: SqlValue array) =
         SqlValue.checkComparabilityRep reps row.[0]
@@ -339,12 +339,12 @@ module internal ValueSet =
             | Error e -> Error e
             | Ok _ -> Ok(values |> Array.sortWith (fun a b -> compareValues [| a |] [| b |]))
 
-    /// 1値のフレーム長（varint 長 + 符号化）。
+    /// 1値のフレーム長（varint長 + 符号化）。
     let private frameLength (v: SqlValue) =
         let payload = ValueCodec.encodedValuesLength [| v |]
         int64 (Writer.varintLength (uint64 payload)) + int64 payload
 
-    /// 1ブロックの行を sink へ書き出す本体。
+    /// 1ブロックの行をsinkへ書き出す本体。
     [<TailCall>]
     let rec private writeIndexedRows (sink: Sink) (rows: SqlValue array) (i: int) (pos: int64) =
         if i >= rows.Length then
@@ -369,7 +369,7 @@ module internal ValueSet =
                 pos
             )
 
-    /// Bloom に 1値を追加する（符号化できない値は無視）。
+    /// Bloomに1値を追加する（符号化できない値は無視）。
     let private addIndexedBloom (bloom: BloomFilter.BloomBuilder) (v: SqlValue) =
         match ValueKey.encode v with
         | Ok keys -> keys |> List.iter bloom.Add
@@ -411,7 +411,7 @@ module internal ValueSet =
                     writeIndexedLoop sink bloom hasNull blocks buf (n + 1) offset nxt
 
     /// ソート済みの行を索引付きファイルへ書き出す。
-    /// NULL は書き出さず、`HasNull` だけを立てる（比較不能な値を二分探索に混ぜない）。
+    /// NULLは書き出さず、`HasNull` だけを立てる（比較不能な値を二分探索に混ぜない）。
     let private writeIndexed (budget: MemoryBudget) (total: int) (initialHasNull: bool) (sorted: Op) =
         let path = SpillRun.runPath budget.Directory (System.Guid.NewGuid().ToString "N") 0
         let bloom = BloomFilter.BloomBuilder(total, BloomFalsePositiveRate)

@@ -53,7 +53,7 @@ type internal AggFunc =
 
 module internal AggFunc =
     /// 関数名（大文字小文字無視）から `AggFunc` を得る。
-    /// 未知なら None。
+    /// 未知ならNone。
     let tryParse (name: string) =
         match name.ToUpperInvariant() with
         | "COUNT" -> Some AggFunc.Count
@@ -116,8 +116,8 @@ type internal BinaryOp =
 
 /// 比較演算子。
 /// <remarks>
-/// `BinaryOp` の比較 6種だけを型として抜き出したもので、
-/// 評価器（`Eval`）が 3値論理へ変換するときの演算子表に使う。
+/// `BinaryOp` の比較6種だけを型として抜き出したもので、
+/// 評価器（`Eval`）が3値論理へ変換するときの演算子表に使う。
 /// 文字列タグ（"eq" / "lt" など）で渡すと誤ったタグでも型検査が通るため、
 /// 演算子の分岐は必ずこの型で受け取る。
 /// </remarks>
@@ -150,14 +150,14 @@ type internal CorrelatedSubquery =
     {
         /// 計画時のメタデータ（`ExecContext.CorrelatedPlans`）を引くための識別子。
         Id: string
-        /// 外側の行（深さ 1）を受け取ってサブクエリの結果を返す。
+        /// 外側の行（深さ1）を受け取ってサブクエリの結果を返す。
         Run: SqlValue array -> Result<SqlValue, DbError>
         /// 依存する外側スコープの深さ（1 = 直近の外側行、2 = その外側 …）。
         /// 式を含むクエリより外側への依存だけを、そのクエリの相関として数える。
         Depths: int list
     }
 
-/// IN の候補集合（サブクエリの結果）。
+/// INの候補集合（サブクエリの結果）。
 /// 計画時に構築し、外側の行ごとに問い合わせる。
 /// 集合が大きいときは一時ファイルへ退避する実装が入るので、
 /// 評価器は集合の実装を知らずに `Contains` だけを使う。
@@ -165,9 +165,9 @@ type internal Membership =
     {
         /// 集合の識別子。
         /// 式のキー（GROUP BY・集約スロットの照合）で集合の同一性を表す。
-        /// 内容の異なる 2つの IN サブクエリが同じキーにならないよう、計画時に 1つずつ振る。
+        /// 内容の異なる2つのINサブクエリが同じキーにならないよう、計画時に1つずつ振る。
         Id: string
-        /// 値を含むか（SQL の 3値論理。NULL を含む集合では UNKNOWN があり得る）。
+        /// 値を含むか（SQLの3値論理。NULLを含む集合ではUNKNOWNがあり得る）。
         Contains: SqlValue -> DbResult<TruthValue>
         /// 集合のリソースを解放する（メモリなら何もしない）。多重呼び出しは安全。
         Release: unit -> unit
@@ -185,42 +185,42 @@ type internal Expr =
     | Name of string
     | Unary of UnaryOp * Expr
     | Binary of BinaryOp * Expr * Expr
-    /// 否定なら isNegative = true
+    /// 否定ならisNegative = true
     | IsNull of Expr * bool
     /// `IS [NOT] TRUE` / `IS [NOT] FALSE` / `IS [NOT] UNKNOWN`。
-    /// 第 2 引数は期待する真理値、第 3 引数は否定。
+    /// 第2引数は期待する真理値、第3引数は否定。
     | IsTruth of Expr * TruthValue * bool
     /// low / high。
-    /// 否定なら isNegative = true
+    /// 否定ならisNegative = true
     | Between of Expr * Expr * Expr * bool
-    /// 否定なら isNegative = true
+    /// 否定ならisNegative = true
     | InList of Expr * Expr list * bool
-    /// 否定なら isNegative = true。
-    /// 第 4 引数は ESCAPE 式。
+    /// 否定ならisNegative = true。
+    /// 第4引数はESCAPE式。
     | Like of Expr * Expr * bool * Expr option
-    /// (WHEN 式, THEN 式) の並び。
-    /// ELSE がないなら None。
+    /// (WHEN式, THEN式) の並び。
+    /// ELSEがないならNone。
     | Case of (Expr * Expr) list * Expr option
     /// スカラー関数呼び出し
     | FuncCall of string * Expr list
     /// CAST(expr AS type)
     | Cast of Expr * DataType
-    /// INSERT ... VALUES の DEFAULT
+    /// INSERT ... VALUESのDEFAULT
     | Default
     /// 集計呼び出し。
-    /// COUNT(*) は EStar を持つ。
+    /// COUNT(*) はEStarを持つ。
     | AggCall of AggFunc * bool * Expr
     | Star
     /// `t.*`
     | QualifiedStar of string
     /// 実行時の値（サブクエリの結果を式へ埋め込むときに使う）。
-    /// リテラルと違い DATE / TIMESTAMP / UUID も型を保ったまま持てる。
+    /// リテラルと違いDATE / TIMESTAMP / UUIDも型を保ったまま持てる。
     | Value of SqlValue
     /// スカラーサブクエリ `(SELECT ...)`。
-    /// 実行計画の段階で 1 つの値へ置き換わる。
+    /// 実行計画の段階で1つの値へ置き換わる。
     | Subquery of SelectStatement
     /// `EXISTS (SELECT ...)`。
-    /// 実行計画の段階で TRUE / FALSE へ置き換わる。
+    /// 実行計画の段階でTRUE / FALSEへ置き換わる。
     | Exists of SelectStatement
     /// `x [NOT] IN (SELECT ...)`。
     /// 実行計画の段階で `ValueSet` を参照する `InSet` へ置き換わる。
@@ -252,8 +252,8 @@ and internal SelectItem =
         Alias: string option
     }
 
-/// `REFERENCES 親 [(列 [, …])]` の参照先。
-/// `ParentColumns` が None のときは親テーブルの主キー。
+/// `REFERENCES親 [(列 [, …])]` の参照先。
+/// `ParentColumns` がNoneのときは親テーブルの主キー。
 /// 参照先は `CREATE TABLE` の時点で親の主キーへ解決する。
 and internal ForeignKeyRef =
     {
@@ -285,8 +285,8 @@ and internal ColumnDefinition =
     {
         Name: string
         DataType: DataType
-        /// 宣言された型引数（`DECIMAL(10, 2)` の 10 と 2 など）。
-        /// RykDb は精度・位取りに使わないため、カタログには保存しない（再オープン後は空）。
+        /// 宣言された型引数（`DECIMAL(10, 2)` の10と2など）。
+        /// RykDbは精度・位取りに使わないため、カタログには保存しない（再オープン後は空）。
         TypeArguments: (string * int) list
         Constraint: ColumnConstraint
     }
@@ -294,7 +294,7 @@ and internal ColumnDefinition =
 and [<RequireQualifiedAccess>] internal TableConstraint =
     | PrimaryKeyColumns of string list
     | UniqueColumns of string list
-    /// `FOREIGN KEY (列 [, …]) REFERENCES 親 [(列 [, …])]`
+    /// `FOREIGN KEY (列 [, …]) REFERENCES親 [(列 [, …])]`
     | ForeignKey of columns: string list * reference: ForeignKeyRef
 
 and internal CreateTable =
@@ -310,7 +310,7 @@ and [<RequireQualifiedAccess>] internal InsertSource =
     /// `VALUES (...), (...)`。`[ [] ]` は `DEFAULT VALUES`（全列を既定値で埋める）。
     | Values of Expr list list
     /// `INSERT INTO t SELECT ...`。
-    /// 選択結果の行を 1行ずつ挿入する（実行時に計画・評価する）。
+    /// 選択結果の行を1行ずつ挿入する（実行時に計画・評価する）。
     | Select of SelectStatement
 
 and internal InsertStatement =
@@ -342,7 +342,7 @@ and [<RequireQualifiedAccess>] internal SetOperationKind =
     /// `EXCEPT`（左にだけ現れる行を返す）。
     | Except
 
-    /// SQL の表記（`UNION ALL` など）。エラーメッセージに使う。
+    /// SQLの表記（`UNION ALL` など）。エラーメッセージに使う。
     member this.Name =
         match this with
         | UnionAll -> "UNION ALL"
@@ -369,17 +369,17 @@ and internal SelectStatement =
         OrderBy: SortKey list
         Limit: Expr option
         Offset: Expr option
-        /// 集合演算で連結する後続の SELECT（空なら通常の SELECT）。
+        /// 集合演算で連結する後続のSELECT（空なら通常のSELECT）。
         SetOperations: SetOperation list
     }
 
-/// FROM / JOIN の入力。
+/// FROM / JOINの入力。
 /// `Derived` は `FROM (SELECT ...) AS x` の派生テーブル。
-/// 計画時に内側の SELECT を論理木へ落とし、実行時に必要になったら 1回だけ走らせる。
+/// 計画時に内側のSELECTを論理木へ落とし、実行時に必要になったら1回だけ走らせる。
 and [<RequireQualifiedAccess>] internal TableSource =
     /// 実テーブル（別名つき）。
     | Named of TableRef
-    /// 派生テーブル。別名は必須（列修飾と JOIN のスキーマ特定に使う）。
+    /// 派生テーブル。別名は必須（列修飾とJOINのスキーマ特定に使う）。
     | Derived of SelectStatement * alias: string
 
 and internal CreateIndex =
@@ -394,21 +394,21 @@ and internal CreateIndex =
 /// `ALTER TABLE` の操作。
 /// 行の書き換えが必要なのは列の追加と削除だけ（列名は行の値に含まれない）。
 and [<RequireQualifiedAccess>] internal AlterTableAction =
-    /// `ADD [COLUMN] 列定義`。既存行は DEFAULT（無ければ NULL）で埋める。
+    /// `ADD [COLUMN] 列定義`。既存行はDEFAULT（無ければNULL）で埋める。
     | AddColumn of ColumnDefinition
     /// `DROP [COLUMN] 列名`。主キー列と索引の列は削除できない。
     | DropColumn of string
-    /// `RENAME [COLUMN] 旧名 TO 新名`。カタログの名前だけを書き換える。
+    /// `RENAME [COLUMN] 旧名TO新名`。カタログの名前だけを書き換える。
     | RenameColumn of string * string
-    /// `ALTER [COLUMN] 列 SET DEFAULT 式`。カタログの既定値だけを書き換える。
+    /// `ALTER [COLUMN] 列SET DEFAULT式`。カタログの既定値だけを書き換える。
     | SetDefault of column: string * value: Expr
-    /// `ALTER [COLUMN] 列 DROP DEFAULT`。
+    /// `ALTER [COLUMN] 列DROP DEFAULT`。
     | DropDefault of string
-    /// `ALTER [COLUMN] 列 SET NOT NULL`。既存行に NULL が無いことを検査する。
+    /// `ALTER [COLUMN] 列SET NOT NULL`。既存行にNULLが無いことを検査する。
     | SetNotNull of string
-    /// `ALTER [COLUMN] 列 DROP NOT NULL`。主キー列には使えない。
+    /// `ALTER [COLUMN] 列DROP NOT NULL`。主キー列には使えない。
     | DropNotNull of string
-    /// `RENAME TO 新名`。論理名だけを変え、物理 keyspace は変えない。
+    /// `RENAME TO新名`。論理名だけを変え、物理keyspaceは変えない。
     | RenameTable of string
 
 and internal AlterIndex = { Name: string; NewName: string }
@@ -435,51 +435,51 @@ and [<RequireQualifiedAccess; NoComparison; NoEquality>] internal Statement =
     | AlterIndex of AlterIndex
     /// `SHOW TABLES`。
     | ShowTables
-    /// `SHOW INDEXES FROM テーブル`。
+    /// `SHOW INDEXES FROMテーブル`。
     | ShowIndexes of string
-    /// `DESCRIBE テーブル`。
+    /// `DESCRIBEテーブル`。
     | Describe of string
-    /// `SHOW CREATE TABLE テーブル`。
+    /// `SHOW CREATE TABLEテーブル`。
     | ShowCreateTable of string
     | AlterTable of AlterTable
     | Analyze of string option * int option
     /// `BEGIN [TRANSACTION] [READ ONLY]`。
-    /// 読み取り専用なら DML と DDL を拒否し、DDL の可否判定（`TransactionExists`）でも数えない。
+    /// 読み取り専用ならDMLとDDLを拒否し、DDLの可否判定（`TransactionExists`）でも数えない。
     | Begin of readOnly: bool
     | Commit
     | Rollback
 
 module internal Expr =
-    /// 子のリストを左から順に step へ渡して組み直す。
+    /// 子のリストを左から順にstepへ渡して組み直す。
     [<TailCall>]
-    let rec private mapChildrenListLoop (step: 's -> Expr -> 's * Expr) (acc: Expr list) (state: 's) =
+    let rec private mapChildrenListLoop (acc: Expr list) (step: 's -> Expr -> 's * Expr) (state: 's) =
         function
         | [] -> state, List.rev acc
         | x :: rest ->
             let state, x' = step state x
-            mapChildrenListLoop step (x' :: acc) state rest
+            mapChildrenListLoop (x' :: acc) step state rest
 
     /// 子のリストを空のアキュムレータから畳み込む。
     let private mapChildrenList (step: 's -> Expr -> 's * Expr) (state: 's) (items: Expr list) =
-        mapChildrenListLoop step [] state items
+        mapChildrenListLoop [] step state items
 
-    /// (WHEN, THEN) の対を左から順に step へ渡して組み直す。
+    /// (WHEN, THEN) の対を左から順にstepへ渡して組み直す。
     [<TailCall>]
-    let rec private mapChildrenPairsLoop (step: 's -> Expr -> 's * Expr) (acc: (Expr * Expr) list) (state: 's) =
+    let rec private mapChildrenPairsLoop (acc: (Expr * Expr) list) (step: 's -> Expr -> 's * Expr) (state: 's) =
         function
         | [] -> state, List.rev acc
         | (w, t) :: rest ->
             let state, w' = step state w
             let state, t' = step state t
-            mapChildrenPairsLoop step ((w', t') :: acc) state rest
+            mapChildrenPairsLoop ((w', t') :: acc) step state rest
 
     /// 対のリストを空のアキュムレータから畳み込む。
     let private mapChildrenPairs (step: 's -> Expr -> 's * Expr) (state: 's) (items: (Expr * Expr) list) =
-        mapChildrenPairsLoop step [] state items
+        mapChildrenPairsLoop [] step state items
 
-    /// 子を左から右へ 1つずつ `step` に渡し、組み直した子で親を作る。
-    /// 状態を引き回すので、子の列挙（`children`）と子の差し替え（`plugChildren`）の両方をこの 1箇所から導出できる。
-    /// ノードを追加したときに直すのはこの match だけ。
+    /// 子を左から右へ1つずつ `step` に渡し、組み直した子で親を作る。
+    /// 状態を引き回すので、子の列挙（`children`）と子の差し替え（`plugChildren`）の両方をこの1箇所から導出できる。
+    /// ノードを追加したときに直すのはこのmatchだけ。
     let private mapChildrenState (step: 's -> Expr -> 's * Expr) (state: 's) =
         function
         | Expr.Literal _
@@ -552,7 +552,7 @@ module internal Expr =
     let children (e: Expr) =
         mapChildrenState (fun acc x -> x :: acc, x) [] e |> fst |> List.rev
 
-    /// 残りの子を順に差し替える `mapChildrenState` の step。
+    /// 残りの子を順に差し替える `mapChildrenState` のstep。
     let private plugChildrenStep (remaining: 'a list, complete: bool) (original: 'a) =
         match remaining with
         | kid :: tail -> (tail, complete), kid
@@ -562,7 +562,7 @@ module internal Expr =
     /// 自分では再帰しない（再帰は `rewriteWithC` / `rewrite` が行う）。
     /// <remarks>
     /// 子の個数が `children` と食い違うと `InternalError` で返す
-    /// （arity がずれるとここが最初に落ちる。`AstTests` が全ノード種で検査する）。
+    /// （arityがずれるとここが最初に落ちる。`AstTests` が全ノード種で検査する）。
     /// </remarks>
     let internal plugChildren (kids: Expr list) (e: Expr) =
         let (leftover, complete), parent = mapChildrenState plugChildrenStep (kids, true) e
@@ -575,7 +575,7 @@ module internal Expr =
             |> err
 
     /// 書き換え待ちの親ノード。
-    /// 子を 1つずつ加工してから `plugChildren` で組み立てる。
+    /// 子を1つずつ加工してから `plugChildren` で組み立てる。
     /// <remarks>
     /// 継続はラムダではなく値として持つ（`Eval.Kont` / `ExecFrame` と同じ方針）。
     /// `Parent` は子が加工される前の式、`Done` は加工済みの子（`children` の逆順）。
@@ -592,7 +592,7 @@ module internal Expr =
         }
 
     /// 書き換え機の状態。
-    /// 式を 1つ降りるか（`Visit`）、加工済みの式が上がってきたか（`Arrive`）。
+    /// 式を1つ降りるか（`Visit`）、加工済みの式が上がってきたか（`Arrive`）。
     type private RewriteStep =
         | Visit of Expr
         | Arrive of Expr
@@ -627,7 +627,7 @@ module internal Expr =
                     | Ok parent -> rewriteLoop rewriteLeaf k more (Arrive parent)
                     | Error e -> err e
 
-    /// 葉の書き換え関数で式を組み直す（CPS 版）。
+    /// 葉の書き換え関数で式を組み直す（CPS版）。
     /// <remarks>
     /// `rewriteLeaf` は「書き換えた式を受け取る継続」を取る。
     /// サブクエリの実行のように、葉の書き換えが別の相互再帰を経て値を返す場合でも、
@@ -643,11 +643,11 @@ module internal Expr =
 
     /// 葉の書き換え関数で式を組み直す（末尾再帰。式の深さに依存せずスタックは一定）。
     /// 葉の書き換えが失敗する版（束縛・集約の読み替えなど）。
-    let private rewriteWith (rewriteLeaf: Expr -> Result<Expr, DbError>) =
-        rewriteWithC (fun e k -> rewriteLeaf e >>= k) ret
+    let private rewriteWith (rewriteLeaf: Expr -> Result<Expr, DbError>) (e: Expr) =
+        rewriteWithC (fun e k -> rewriteLeaf e >>= k) ret e
 
     /// 葉の書き換え関数で式を組み直す。
-    let rewrite (rewriteLeaf: Expr -> Expr) = rewriteWith (rewriteLeaf >> ret)
+    let rewrite (rewriteLeaf: Expr -> Expr) (e: Expr) = rewriteWith (rewriteLeaf >> ret) e
 
     /// リストを逆順にしてアキュムレータへ積む。
     [<TailCall>]
@@ -656,7 +656,7 @@ module internal Expr =
         | [] -> acc
         | x :: rest -> foldRevInto (x :: acc) rest
 
-    /// 明示スタックで式を pre-order にたどり、状態を畳み込む。
+    /// 明示スタックで式をpre-orderにたどり、状態を畳み込む。
     [<TailCall>]
     let rec private foldExprStack (f: 's -> Expr -> 's) (acc: 's) =
         function
@@ -665,7 +665,7 @@ module internal Expr =
             let acc2 = f acc e
             children e |> List.rev |> foldRevInto rest |> foldExprStack f acc2
 
-    /// 式木を明示スタックで pre-order にたどり、各ノードについて状態を畳み込む。
+    /// 式木を明示スタックでpre-orderにたどり、各ノードについて状態を畳み込む。
     /// 走査順は「根 → 子を左から右へ」。
     let fold (f: 's -> Expr -> 's) (state: 's) (root: Expr) = foldExprStack f state [ root ]
 
@@ -682,8 +682,8 @@ module internal Expr =
         >> List.rev
 
     /// 式に集計呼び出しが含まれるか。
-    /// GROUP BY の妥当性判定に使う。
-    /// 短絡評価の早期打ち切りは失われるが、結果は論理 OR で同じ。
+    /// GROUP BYの妥当性判定に使う。
+    /// 短絡評価の早期打ち切りは失われるが、結果は論理ORで同じ。
     let isAggregate =
         fold
             (fun found e ->
@@ -694,7 +694,7 @@ module internal Expr =
             false
 
     /// 式に相関サブクエリが含まれるか。
-    /// WHERE の押し下げや、行の形が変わる位置での拒否判定に使う。
+    /// WHEREの押し下げや、行の形が変わる位置での拒否判定に使う。
     let hasCorrelated =
         fold
             (fun found e ->
@@ -720,7 +720,7 @@ module internal Expr =
 
     /// 式に未解決のサブクエリが含まれるか。
     /// 含まれない式はサブクエリ解決で書き換える必要がないため、
-    /// 計画時の AST 再構築を省略する判定に使う。
+    /// 計画時のAST再構築を省略する判定に使う。
     let hasSubquery =
         fold
             (fun found e ->
@@ -732,8 +732,8 @@ module internal Expr =
                    | _ -> false)
             false
 
-    /// Expr.toDisplayString が使う出力項目。
-    /// Sub の closer を先に与えておくことで、式の出力が終わってから閉じ括弧などを出力する順序を、
+    /// Expr.toDisplayStringが使う出力項目。
+    /// Subのcloserを先に与えておくことで、式の出力が終わってから閉じ括弧などを出力する順序を、
     /// 末尾再帰のまま表現できる。
     type private PrintStep =
         /// そのまま出力する文字列
@@ -743,7 +743,7 @@ module internal Expr =
         /// 式と、その後に出力する項目
         | Sub of Expr * PrintStep list
 
-    /// 表示項目を StringBuilder へ書き出す。
+    /// 表示項目をStringBuilderへ書き出す。
     let private displayPut (sb: System.Text.StringBuilder) (s: string) = sb.Append s |> ignore
 
     /// `IS [NOT] TRUE / FALSE / UNKNOWN` の表示手順。
@@ -755,7 +755,6 @@ module internal Expr =
             | TruthValue.Unknown -> "UNKNOWN"
 
         let op = if neg then " IS NOT " else " IS "
-
         Text "(" :: Sub(x, [ Text(op + label + ")") ]) :: next
 
     /// 式の並びを `, ` で区切り、最後の項目に閉じ括弧を付ける。
@@ -798,10 +797,10 @@ module internal Expr =
 
         Text "(CASE " :: (branchSteps @ elseSteps @ [ Text "END)" ] @ next)
 
-    /// 式 1つ分の表示手順を、後続の手順の前に展開する。
-    let private exprSteps (e: Expr) (next: PrintStep list) : PrintStep list =
-        match e with
-        | Expr.Literal l -> LiteralValue(l.ToSqlValue) :: next
+    /// 式1つ分の表示手順を、後続の手順の前に展開する。
+    let private exprSteps (next: PrintStep list) =
+        function
+        | Expr.Literal l -> LiteralValue l.ToSqlValue :: next
         | Expr.Column c -> Text c.Display :: next
         | Expr.Name n -> Text n :: next
         | Expr.Star -> Text "*" :: next
@@ -832,7 +831,7 @@ module internal Expr =
         | Expr.AggCall(f, distinct, x) ->
             Text f.Name
             :: Text "("
-            :: ((if distinct then [ Text "DISTINCT " ] else []) @ (Sub(x, [ Text ")" ]) :: next))
+            :: ((if distinct then [ Text "DISTINCT " ] else []) @ Sub(x, [ Text ")" ]) :: next)
         | Expr.Value v -> LiteralValue v :: next
         | Expr.Subquery _ -> Text "(subquery)" :: next
         | Expr.Exists _ -> Text "EXISTS (subquery)" :: next
@@ -846,7 +845,7 @@ module internal Expr =
             :: Sub(x, [ Text(if neg then " NOT IN (subquery))" else " IN (subquery))") ])
             :: next
 
-    /// 表示項目を末尾再帰で書き出す（式と後続項目を 1本のスタックで処理）。
+    /// 表示項目を末尾再帰で書き出す（式と後続項目を1本のスタックで処理）。
     [<TailCall>]
     let rec private writeSteps (put: string -> unit) =
         function
@@ -857,7 +856,7 @@ module internal Expr =
         | LiteralValue v :: rest ->
             put (SqlLiteral.toSqlLiteral v)
             writeSteps put rest
-        | Sub(e, closer) :: rest -> writeSteps put (exprSteps e (closer @ rest))
+        | Sub(e, closer) :: rest -> writeSteps put (exprSteps (closer @ rest) e)
 
     /// 保存用の表示項目を末尾再帰で書き出す。
     [<TailCall>]
@@ -870,17 +869,17 @@ module internal Expr =
         | LiteralValue v :: rest ->
             put (SqlLiteral.toPersistentLiteral v)
             writePersistentSteps put rest
-        | Sub(e, closer) :: rest -> writePersistentSteps put (exprSteps e (closer @ rest))
+        | Sub(e, closer) :: rest -> writePersistentSteps put (exprSteps (closer @ rest) e)
 
-    /// 式をテキストへ戻す（EXPLAIN やエラーメッセージ用）。
-    /// 「式」と「その式を出したあとに吐く文字列」を 1本のスタックで表現し、末尾再帰で処理する。
+    /// 式をテキストへ戻す（EXPLAINやエラーメッセージ用）。
+    /// 「式」と「その式を出したあとに吐く文字列」を1本のスタックで表現し、末尾再帰で処理する。
     let toDisplayString (e: Expr) =
         let sb = System.Text.StringBuilder()
         writeSteps (displayPut sb) [ Sub(e, []) ]
         sb.ToString()
 
     /// カタログへ保存する式の文字列。
-    /// リテラルは再パースで型が変わらない形（REAL は小数点付き）で書く。
+    /// リテラルは再パースで型が変わらない形（REALは小数点付き）で書く。
     let toPersistentString (e: Expr) =
         let sb = System.Text.StringBuilder()
         writePersistentSteps (displayPut sb) [ Sub(e, []) ]

@@ -1,5 +1,5 @@
 // ===========================================================================
-// CostModel.fs のテスト（選択性・行数見積り）
+// CostModel.fsのテスト（選択性・行数見積り）
 // ===========================================================================
 
 module RykDb.CostModelTests
@@ -62,7 +62,7 @@ let ``CostModel.estimateRowsWith: 一部の等値に統計が無くても既定�
         | "orders" -> Some ordersStats
         | _ -> None
 
-    // people.age = orders.v は NDV が無いので 0.1 で穴埋めする。
+    // people.age = orders.vはNDVが無いので0.1で穴埋めする。
     let on =
         Expr.Binary(
             BinaryOp.And,
@@ -83,7 +83,7 @@ let ``CostModel.estimateRowsWith: 一部の等値に統計が無くても既定�
     Assert.Equal(200.0, CostModel.estimateRowsWith statsOf join)
 
 [<Fact>]
-let ``CostModel.estimateRowsWith: 0 行のテーブルに Filter を付けても 0 行`` () =
+let ``CostModel.estimateRowsWith: 0行のテーブルにFilterを付けても0行`` () =
     let statsOf name =
         if name = "empty" then Some emptyStats else None
 
@@ -93,7 +93,7 @@ let ``CostModel.estimateRowsWith: 0 行のテーブルに Filter を付けても
     Assert.Equal(0.0, CostModel.estimateRowsWith statsOf filtered)
 
 [<Fact>]
-let ``CostModel.estimateRowsWith: Filter は列の NDV と範囲で選択性を見積もる`` () =
+let ``CostModel.estimateRowsWith: Filterは列のNDVと範囲で選択性を見積もる`` () =
     let statsOf name =
         if name = "t" then Some valueStats else None
 
@@ -114,20 +114,20 @@ let ``CostModel.estimateRowsWith: Filter は列の NDV と範囲で選択性を�
             scan
         )
 
-    // 範囲は 1/3
+    // 範囲は1/3
     Assert.Equal(500.0 / 3.0, CostModel.estimateRowsWith statsOf range)
 
 [<Fact>]
-let ``CostModel.estimateRowsWith: IndexLookup は索引前置の NDV を使う`` () =
+let ``CostModel.estimateRowsWith: IndexLookupは索引前置のNDVを使う`` () =
     let statsOf name =
         if name = "t" then Some indexedValueStats else None
 
     let scan = Logical.Scan("t", ScanMethod.IndexLookup("ix_v", [| SqlValue.Int 1L |]))
-    // 500 / NDV 5 = 100（統計が無ければ 500/10 = 50）
+    // 500 / NDV 5 = 100（統計が無ければ500/10 = 50）
     Assert.Equal(100.0, CostModel.estimateRowsWith statsOf scan)
 
 [<Fact>]
-let ``CostModel.estimateRowsWith: NULL 率と数値範囲を使う`` () =
+let ``CostModel.estimateRowsWith: NULL率と数値範囲を使う`` () =
     let statsOf name =
         if name = "t" then
             Some(
@@ -151,7 +151,7 @@ let ``CostModel.estimateRowsWith: NULL 率と数値範囲を使う`` () =
             scan
         )
 
-    // (1 - 20/100) / NDV 10 = 0.08 -> 8 行
+    // (1 - 20/100) / NDV 10 = 0.08 -> 8行
     Assert.Equal(8.0, CostModel.estimateRowsWith statsOf equality)
 
     let isNull =
@@ -165,7 +165,7 @@ let ``CostModel.estimateRowsWith: NULL 率と数値範囲を使う`` () =
             scan
         )
 
-    // (100 - 50) / (100 - 0) = 0.5 -> 50 行
+    // (100 - 50) / (100 - 0) = 0.5 -> 50行
     Assert.Equal(50.0, CostModel.estimateRowsWith statsOf range)
 
     let between =
@@ -182,7 +182,7 @@ let ``CostModel.estimateRowsWith: NULL 率と数値範囲を使う`` () =
     Assert.Equal(25.0, CostModel.estimateRowsWith statsOf between)
 
 [<Fact>]
-let ``CostModel.estimateRowsWith: 複合等値は索引 prefix NDV を使う`` () =
+let ``CostModel.estimateRowsWith: 複合等値は索引prefix NDVを使う`` () =
     let statsOf name =
         match name with
         | "people" -> Some peopleStats
@@ -216,7 +216,7 @@ let ``CostModel.estimateRowsWith: 複合等値は索引 prefix NDV を使う`` (
             Logical.Scan("orders", ScanMethod.SeqScan)
         )
 
-    // 500 * 2000 / prefix NDV 20 = 50000（列 NDV の積なら 200）
+    // 500 * 2000 / prefix NDV 20 = 50000（列NDVの積なら200）
     Assert.Equal(50000.0, CostModel.estimateRowsWith statsOf join)
 
 [<Fact>]
@@ -237,11 +237,11 @@ let ``CostModel.estimateRowsWith: ヒストグラムで範囲選択性を見る`
             scan
         )
 
-    // 100 行のうち 10 行が 100。min/max の線形補間なら 50 行になる。
+    // 100行のうち10行が100。min/maxの線形補間なら50行になる。
     Assert.Equal(10.0, CostModel.estimateRowsWith statsOf range, 9)
 
 [<Fact>]
-let ``CostModel.estimateRowsWith: 複合索引は prefix NDV を使う`` () =
+let ``CostModel.estimateRowsWith: 複合索引はprefix NDVを使う`` () =
     let statsOf name =
         if name = "t" then
             Some(
@@ -257,12 +257,12 @@ let ``CostModel.estimateRowsWith: 複合索引は prefix NDV を使う`` () =
     let scan =
         Logical.Scan("t", ScanMethod.IndexLookup("ix_ab", [| SqlValue.Int 1L; SqlValue.Int 2L |]))
 
-    // prefix NDV 20 -> 5 行（列 NDV の積 10*5 なら 2 行）
+    // prefix NDV 20 -> 5行（列NDVの積10*5なら2行）
     Assert.Equal(5.0, CostModel.estimateRowsWith statsOf scan)
 
 [<Fact>]
 let ``CostModel.spilledBuildRows: 収まらなければはみ出した割合だけ退避する`` () =
-    // 無制限・収まる・はみ出す の 3通り。
+    // 無制限・収まる・はみ出す の3通り。
     Assert.Equal(0.0, CostModel.spilledBuildRows 100.0 10.0 -1.0, 3)
     Assert.Equal(0.0, CostModel.spilledBuildRows 10.0 10.0 1000.0, 3)
     Assert.Equal(50.0, CostModel.spilledBuildRows 100.0 10.0 500.0, 3)

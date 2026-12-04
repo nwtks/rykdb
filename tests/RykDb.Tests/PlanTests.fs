@@ -1,5 +1,5 @@
 // ===========================================================================
-// Plan.fs のテスト（SELECT の計画・実行の入口）
+// Plan.fsのテスト（SELECTの計画・実行の入口）
 // ===========================================================================
 
 module RykDb.PlanTests
@@ -9,7 +9,7 @@ open RykDb.Core
 open RykDb.TestHelpers
 
 [<Fact>]
-let ``Plan.runSelect: FROM なしの SELECT は 1 行の定数を返す`` () =
+let ``Plan.runSelect: FROMなしのSELECTは1行の定数を返す`` () =
     withStore "pl10" (fun store ->
         let ctx = ctxOf store
 
@@ -27,7 +27,7 @@ let ``Plan.runSelect: FROM なしの SELECT は 1 行の定数を返す`` () =
 
         let columns, op = ok (Plan.runSelect ctx stmt)
         let rows = ok (Op.toArray op)
-        // FROM なしの入力は 1行 0列で、射影が定数を 1列にする
+        // FROMなしの入力は1行0列で、射影が定数を1列にする
         Assert.Equal<string array>([| "1" |], columns)
         Assert.Equal<int>(1, rows.Length)
         Assert.Equal<int>(1, rows.[0].Length)

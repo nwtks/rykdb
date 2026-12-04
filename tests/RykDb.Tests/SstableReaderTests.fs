@@ -1,5 +1,5 @@
 // ===========================================================================
-// SstableReader.fs のテスト（部分読み・走査・ポイント検索）
+// SstableReader.fsのテスト（部分読み・走査・ポイント検索）
 // ===========================================================================
 
 module RykDb.SstableReaderTests
@@ -16,7 +16,7 @@ let private writeTempSst (data: byte array) =
     System.IO.File.WriteAllBytes(path, data)
     path
 
-/// Footer 末尾の 4バイト（先頭 FooterSize-4 バイトのチェックサム）を付け直す。
+/// Footer末尾の4バイト（先頭FooterSize-4バイトのチェックサム）を付け直す。
 let private fixFooterChecksum (bytes: byte array) =
     let footerStart = bytes.Length - SstableFooter.FooterSize
 
@@ -26,7 +26,7 @@ let private fixFooterChecksum (bytes: byte array) =
     for i in 0..3 do
         bytes.[footerStart + SstableFooter.FooterSize - 4 + i] <- byte (checksum >>> 8 * i &&& 0xFFu)
 
-/// Footer の int64 フィールドを読む。
+/// Footerのint64フィールドを読む。
 let private readI64At (bytes: byte array) (off: int) =
     let mutable v = 0L
 
@@ -35,12 +35,12 @@ let private readI64At (bytes: byte array) (off: int) =
 
     v
 
-/// Footer の int64 フィールドを書く。
+/// Footerのint64フィールドを書く。
 let private writeI64At (bytes: byte array) (off: int) (v: int64) =
     for i in 0..7 do
         bytes.[off + i] <- byte (v >>> 8 * i &&& 0xFFL)
 
-/// varint を読んで (値, 次の位置) を返す。
+/// varintを読んで (値, 次の位置) を返す。
 let private readVarintAtBytes (bytes: byte array) (pos: int) =
     let rec go shift acc p =
         let b = int bytes.[p]
@@ -53,7 +53,7 @@ let private readVarintAtBytes (bytes: byte array) (pos: int) =
 
     go 0 0 pos
 
-/// 索引を書き換えたときに呼ぶ: metadataChecksum と Footer のチェックサムを付け直す。
+/// 索引を書き換えたときに呼ぶ: metadataChecksumとFooterのチェックサムを付け直す。
 let private refreshMetadataChecksums (bytes: byte array) =
     let footerStart = bytes.Length - SstableFooter.FooterSize
     let indexOff = int (readI64At bytes (footerStart + 20))
@@ -99,7 +99,7 @@ let ``SstableReader: 構築と全件走査の往復`` () =
         )
 
 [<Fact>]
-let ``SstableReader: raw スキャンは復号なしで同じ値・削除タグを返す`` () =
+let ``SstableReader: rawスキャンは復号なしで同じ値・削除タグを返す`` () =
     let entries =
         Array.append (sstEntries 300) [| SstEntry.make (intKey 10_000) 1UL None |]
 
@@ -140,7 +140,7 @@ let ``SstableReader: 列マスクで必要な列だけ復号する`` () =
     Assert.Equal<SqlValue>(SqlValue.Int 30L, values.[2])
 
 [<Fact>]
-let ``SstableReader: lookupMasked は必要な列だけ復号する`` () =
+let ``SstableReader: lookupMaskedは必要な列だけ復号する`` () =
     let entries =
         [|
             SstEntry.make (intKey 1) 1UL (Some [| SqlValue.Int 10L; SqlValue.Text "skip-me"; SqlValue.Int 30L |])
@@ -159,13 +159,13 @@ let ``SstableReader: lookupMasked は必要な列だけ復号する`` () =
     Assert.Equal<SqlValue>(SqlValue.Int 30L, values.[2])
 
 [<Fact>]
-let ``SstableReader: lookupMasked は値長が範囲外のブロックを CorruptionError にする`` () =
+let ``SstableReader: lookupMaskedは値長が範囲外のブロックをCorruptionErrorにする`` () =
     withDir "sst-value-len" (fun dir ->
         let path = System.IO.Path.Combine(dir, "crafted.sst")
         let entryKey = intKey 1
         let lookupKey = intKey 2
 
-        // valueLen を Int32.MaxValue 超にして、符号変換で位置が負になる入口を作る。
+        // valueLenをInt32.MaxValue超にして、符号変換で位置が負になる入口を作る。
         let body =
             Writer.build
                 [
@@ -205,7 +205,7 @@ let ``SstableReader: lookupMasked は値長が範囲外のブロックを Corrup
 
 [<Fact>]
 let ``SstableReader: 複数ブロックに分割される`` () =
-    // EntriesPerBlock = 128 なので 1000 件で 8 ブロック
+    // EntriesPerBlock = 128なので1000件で8ブロック
     let entries = sstEntries 1000
 
     let reader =
@@ -216,7 +216,7 @@ let ``SstableReader: 複数ブロックに分割される`` () =
     Assert.Equal<int64>(int64 entries.Length, reader.EntryCount)
 
 [<Fact>]
-let ``SstableReader: 全 10型の値を往復できる`` () =
+let ``SstableReader: 全10型の値を往復できる`` () =
     let values =
         [|
             [| SqlValue.Null |]
@@ -266,7 +266,7 @@ let ``SstableReader: 全 10型の値を往復できる`` () =
             Assert.Equal<string>(SqlLiteral.toSqlLiteral values.[i].[j], SqlLiteral.toSqlLiteral got.[j])
 
 [<Fact>]
-let ``SstableReader: maxSeqNo が保存・復元される`` () =
+let ``SstableReader: maxSeqNoが保存・復元される`` () =
     let entries =
         [|
             SstEntry.make (intKey 1) 7UL (Some [| SqlValue.Int 1L |])
@@ -280,7 +280,7 @@ let ``SstableReader: maxSeqNo が保存・復元される`` () =
     Assert.Equal<int64>(3L, reader.EntryCount)
 
 [<Fact>]
-let ``SstableReader: 空のテーブルは maxSeqNo 0`` () =
+let ``SstableReader: 空のテーブルはmaxSeqNo 0`` () =
     let bytes = ok (buildSstable 0.01 [||])
     let reader = ok (SstableReader.openPartial (writeTempSst bytes))
     Assert.Equal<uint64>(0UL, reader.MaxSeqNo)
@@ -293,8 +293,8 @@ let ``SstableReader: 空のテーブル`` () =
     Assert.Equal(0, ok (readEntries reader) |> Seq.length)
 
 [<Fact>]
-let ``SstableReader.openPartial: Meta が壊れていれば CorruptionError`` () =
-    // 1個目の長さ付きキーは読めるが 2個目が途中で切れている meta 領域
+let ``SstableReader.openPartial: Metaが壊れていればCorruptionError`` () =
+    // 1個目の長さ付きキーは読めるが2個目が途中で切れているmeta領域
     let body = [| 0x01uy; 0x61uy |]
 
     let footerBody =
@@ -324,7 +324,7 @@ let ``SstableReader.openPartial: Meta が壊れていれば CorruptionError`` ()
         (SstableReader.openPartial (writeTempSst (Array.append body footer)))
 
 [<Fact>]
-let ``SstableReader.openPartial: チェックサム不一致は読み出し時に CorruptionError`` () =
+let ``SstableReader.openPartial: チェックサム不一致は読み出し時にCorruptionError`` () =
     let data = ok (buildSstable 0.01 (sstEntries 500))
     let corrupted = Array.copy data
     corrupted.[corrupted.Length / 2] <- corrupted.[corrupted.Length / 2] ^^^ 0xFFuy
@@ -336,7 +336,7 @@ let ``SstableReader.openPartial: チェックサム不一致は読み出し時�
         (SstableReader.rangeScanPartial [||] 0 partial |> SstScan.toArray)
 
 [<Fact>]
-let ``SstableReader.openPartial: マジック不一致は CorruptionError`` () =
+let ``SstableReader.openPartial: マジック不一致はCorruptionError`` () =
     let data = ok (buildSstable 0.01 (sstEntries 500))
     let badMagic = Array.copy data
     let footerStart = badMagic.Length - SstableFooter.FooterSize
@@ -345,7 +345,7 @@ let ``SstableReader.openPartial: マジック不一致は CorruptionError`` () =
     expectErrorKind ErrorKind.CorruptionError "マジック不一致はエラーになるはず" (SstableReader.openPartial (writeTempSst badMagic))
 
 [<Fact>]
-let ``SstableReader.openPartial: 未対応バージョンは CorruptionError`` () =
+let ``SstableReader.openPartial: 未対応バージョンはCorruptionError`` () =
     let data = ok (buildSstable 0.01 (sstEntries 3))
     let bad = Array.copy data
     bad.[bad.Length - SstableFooter.FooterSize + 8] <- 7uy
@@ -353,7 +353,7 @@ let ``SstableReader.openPartial: 未対応バージョンは CorruptionError`` (
     expectErrorKind ErrorKind.CorruptionError "未対応バージョンはエラーになるはず" (SstableReader.openPartial (writeTempSst bad))
 
 [<Fact>]
-let ``SstableReader.openPartial: Footer の範囲が不正なら CorruptionError`` () =
+let ``SstableReader.openPartial: Footerの範囲が不正ならCorruptionError`` () =
     let baseBytes = ok (buildSstable 0.01 (sstEntries 3))
     let footerStart = baseBytes.Length - SstableFooter.FooterSize
 
@@ -377,19 +377,19 @@ let ``SstableReader.openPartial: Footer の範囲が不正なら CorruptionError
     for name, patch in cases do
         let bytes = Array.copy baseBytes
         patch bytes
-        // Footer のチェックサムを直して、範囲検証まで到達させる。
+        // Footerのチェックサムを直して、範囲検証まで到達させる。
         fixFooterChecksum bytes
         expectErrorKind ErrorKind.CorruptionError name (SstableReader.openPartial (writeTempSst bytes))
 
 [<Fact>]
-let ``SstableReader.openPartial: Footer に満たないデータは CorruptionError`` () =
+let ``SstableReader.openPartial: Footerに満たないデータはCorruptionError`` () =
     expectErrorKind
         ErrorKind.CorruptionError
         "短すぎるデータはエラー"
         (SstableReader.openPartial (writeTempSst (Array.create 10 0uy)))
 
 [<Fact>]
-let ``SstableReader.openPartial: 全件・limit・lookup が全読みと一致する`` () =
+let ``SstableReader.openPartial: 全件・limit・lookupが全読みと一致する`` () =
     withDir "sst-partial" (fun dir ->
         let entries = sstEntries 300
         let path = System.IO.Path.Combine(dir, "1.sst")
@@ -408,17 +408,17 @@ let ``SstableReader.openPartial: 全件・limit・lookup が全読みと一致�
         | Some e -> Assert.Equal<uint64>(151UL, e.SeqNo)
         | None -> Assert.Fail "lookup が行を見つけられません"
 
-        // 可視性: SeqNo 2 ではキー 150（SeqNo 151）は見えない
+        // 可視性: SeqNo 2ではキー150（SeqNo 151）は見えない
         Assert.True((ok (SstableReader.lookupMasked (intKey 150) [||] (Some 2UL) partial)).IsNone))
 
 [<Fact>]
-let ``SstableReader.openPartial: Footer のチェックサム不一致は CorruptionError`` () =
+let ``SstableReader.openPartial: Footerのチェックサム不一致はCorruptionError`` () =
     withDir "sst-footer-checksum" (fun dir ->
         let data = ok (buildSstable 0.01 (sstEntries 100))
         let path = System.IO.Path.Combine(dir, "1.sst")
         System.IO.File.WriteAllBytes(path, data)
 
-        // Footer の indexOff を壊す（Footer チェックサムは直さない）。
+        // FooterのindexOffを壊す（Footerチェックサムは直さない）。
         let bad = Array.copy data
         let footerStart = bad.Length - SstableFooter.FooterSize
         bad.[footerStart + 20] <- bad.[footerStart + 20] ^^^ 0xFFuy
@@ -431,7 +431,7 @@ let ``SstableReader.openPartial: Footer のチェックサム不一致は Corrup
             (SstableReader.openPartial (writeTempSst bad)))
 
 [<Fact>]
-let ``SstableReader.openPartial: Bloom メタデータの破損は checksum で検出`` () =
+let ``SstableReader.openPartial: Bloomメタデータの破損はchecksumで検出`` () =
     withDir "sst-partial-meta-checksum" (fun dir ->
         let data = ok (buildSstable 0.01 (sstEntries 100))
         let path = System.IO.Path.Combine(dir, "1.sst")
@@ -447,13 +447,13 @@ let ``SstableReader.openPartial: Bloom メタデータの破損は checksum で�
         expectErrorKind ErrorKind.CorruptionError "部分読みで Bloom の改変を見逃さない" (SstableReader.openPartial path))
 
 [<Fact>]
-let ``SstableReader.openPartial: 壊れたブロックは読み出し時に CorruptionError`` () =
+let ``SstableReader.openPartial: 壊れたブロックは読み出し時にCorruptionError`` () =
     withDir "sst-partial-corrupt" (fun dir ->
         let entries = sstEntries 300
         let path = System.IO.Path.Combine(dir, "1.sst")
         System.IO.File.WriteAllBytes(path, ok (buildSstable 0.01 entries))
 
-        // index を読んだ後にブロック 0 の内部を壊す
+        // indexを読んだ後にブロック0の内部を壊す
         let partial = ok (SstableReader.openPartial path)
         let data = System.IO.File.ReadAllBytes path
         let block = partial.Index.[0]
@@ -466,10 +466,10 @@ let ``SstableReader.openPartial: 壊れたブロックは読み出し時に Corr
             (SstableReader.rangeScanPartial [||] 0 partial |> SstScan.toArray))
 
 [<Fact>]
-let ``SstableReader.rangeScanPartial: ブロック内のキーが昇順でなければ CorruptionError`` () =
+let ``SstableReader.rangeScanPartial: ブロック内のキーが昇順でなければCorruptionError`` () =
     withDir "sst-block-order" (fun dir ->
-        // TEXT "b" の次に INTEGER 1（バイト順は INTEGER が先）を置いたブロック。
-        // 接頭辞共有は 0 にして、並びだけを壊す。
+        // TEXT "b" の次にINTEGER 1（バイト順はINTEGERが先）を置いたブロック。
+        // 接頭辞共有は0にして、並びだけを壊す。
         let textKey = ok (KeyBuilder.ofValues [ SqlValue.Text "b" ])
         let intK = intKey 1
         let tombstone = [| 1uy; 0uy; 0uy |]
@@ -510,7 +510,7 @@ let ``SstableReader.rangeScanPartial: ブロック内のキーが昇順でなけ
             (SstScan.toArray (SstableReader.rangeScanPartial [||] 0 info)))
 
 [<Fact>]
-let ``SstableReader.openPartial: Footer の MaxSeqNo が負なら CorruptionError`` () =
+let ``SstableReader.openPartial: FooterのMaxSeqNoが負ならCorruptionError`` () =
     withDir "sst-footer-negative-seq" (fun dir ->
         let data = ok (buildSstable 0.01 (sstEntries 10))
         let footerStart = data.Length - SstableFooter.FooterSize
@@ -522,7 +522,7 @@ let ``SstableReader.openPartial: Footer の MaxSeqNo が負なら CorruptionErro
         expectErrorKind ErrorKind.CorruptionError "負の MaxSeqNo は CorruptionError" (SstableReader.openPartial path))
 
 [<Fact>]
-let ``SstableReader.openPartial: エントリ数と索引の有無が食い違えば CorruptionError`` () =
+let ``SstableReader.openPartial: エントリ数と索引の有無が食い違えばCorruptionError`` () =
     withDir "sst-footer-entry-count" (fun dir ->
         let data = ok (buildSstable 0.01 (sstEntries 10))
         let footerStart = data.Length - SstableFooter.FooterSize
@@ -534,35 +534,35 @@ let ``SstableReader.openPartial: エントリ数と索引の有無が食い違�
         expectErrorKind ErrorKind.CorruptionError "エントリ数 0 で索引があるのは CorruptionError" (SstableReader.openPartial path))
 
 [<Fact>]
-let ``SstableReader.openPartial: 索引の範囲がファイル外なら CorruptionError`` () =
+let ``SstableReader.openPartial: 索引の範囲がファイル外ならCorruptionError`` () =
     withDir "sst-partial-index-range" (fun dir ->
         let path = System.IO.Path.Combine(dir, "1.sst")
         let bytes = Array.copy (ok (buildSstable 0.01 (sstEntries 300)))
         let footerStart = bytes.Length - SstableFooter.FooterSize
         let indexOff = int (readI64At bytes (footerStart + 20))
 
-        // 先頭エントリ（長さ付き LastKey + Offset + Length）を飛ばし、2 個目の Offset を範囲外へ書き換える。
+        // 先頭エントリ（長さ付きLastKey + Offset + Length）を飛ばし、2個目のOffsetを範囲外へ書き換える。
         let keyLen0, afterLen0 = readVarintAtBytes bytes indexOff
         let secondEntry = afterLen0 + keyLen0 + 16
         let keyLen1, afterLen1 = readVarintAtBytes bytes secondEntry
         writeI64At bytes (afterLen1 + keyLen1) 1_000_000_000L
-        // 索引を書き換えたので metadataChecksum と footerChecksum を付け直す。
+        // 索引を書き換えたのでmetadataChecksumとfooterChecksumを付け直す。
         refreshMetadataChecksums bytes
         System.IO.File.WriteAllBytes(path, bytes)
-        // チェックサムが正しくても、範囲は open 時にファイルサイズで上界を検査する
+        // チェックサムが正しくても、範囲はopen時にファイルサイズで上界を検査する
         // （読み出し時の巨大なブロック割当・範囲外読みに到達させない）。
         expectErrorKind ErrorKind.CorruptionError "索引の範囲外は open で検出する" (SstableReader.openPartial path))
 
 [<Fact>]
-let ``SstableReader.openPartial: 索引の LastKey が昇順でなければ CorruptionError`` () =
+let ``SstableReader.openPartial: 索引のLastKeyが昇順でなければCorruptionError`` () =
     withDir "sst-partial-index-order" (fun dir ->
         let path = System.IO.Path.Combine(dir, "1.sst")
         let bytes = Array.copy (ok (buildSstable 0.01 (sstEntries 300)))
         let footerStart = bytes.Length - SstableFooter.FooterSize
         let indexOff = int (readI64At bytes (footerStart + 20))
 
-        // 先頭エントリの LastKey の先頭バイト（型タグ 0x20）を 0x7F にして、
-        // 2 個目以降の LastKey より大きいキーにする（二分探索の前提を壊す）。
+        // 先頭エントリのLastKeyの先頭バイト（型タグ0x20）を0x7Fにして、
+        // 2個目以降のLastKeyより大きいキーにする（二分探索の前提を壊す）。
         let keyLen0, keyStart0 = readVarintAtBytes bytes indexOff
         Assert.True(keyLen0 > 0)
         bytes.[keyStart0] <- 0x7Fuy

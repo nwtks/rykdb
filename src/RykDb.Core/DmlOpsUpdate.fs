@@ -170,7 +170,7 @@ module internal DmlOpsUpdate =
                 return! checkChangedRows ctx schema updatedPks slots pkMask idx positions changed
         }
 
-    /// UNIQUE検査用の更新PK集合・対象位置・PK マスクを作る。
+    /// UNIQUE検査用の更新PK集合・対象位置・PKマスクを作る。
     let private uniqueUpdateContext
         (schema: TableSchema)
         (targets: int list)

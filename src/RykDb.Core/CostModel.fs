@@ -12,13 +12,13 @@ module internal CostModel =
         | VisitInContext of ExecContext * Logical
         | ApplyFilter of Expr
         | ApplyJoin of float option
-        /// セミ / アンチ結合の適用（アンチなら true, 結合の選択性）。
+        /// セミ / アンチ結合の適用（アンチならtrue, 結合の選択性）。
         | ApplySemiJoin of bool * float option
-        /// 直近の n 個の値を合計して 1 つに置き換える（集合演算の枝の合計）。
+        /// 直近のn個の値を合計して1つに置き換える（集合演算の枝の合計）。
         | ApplySum of int
 
     /// 修飾付き列の異なり値数。
-    /// 統計が無い・未修飾なら None。
+    /// 統計が無い・未修飾ならNone。
     /// 列参照から "テーブル統計 × 列統計" を引く。
     let private columnWithStatsOf (statsOf: string -> TableStats option) (expr: Expr) =
         match Schema.tryAsColumnRef expr with
@@ -33,13 +33,13 @@ module internal CostModel =
             )
         | None -> None
 
-    /// 式の修飾子（列参照でなければ None）。
+    /// 式の修飾子（列参照でなければNone）。
     let private qualifierOf (expr: Expr) =
         match Schema.tryAsColumnRef expr with
         | Some(r: ColumnRef) -> r.Qualifier
         | None -> None
 
-    /// NULL の割合。
+    /// NULLの割合。
     let private nullRate (stats: TableStats) (column: ColumnStats) =
         if stats.RowCount <= 0L then
             0.0
@@ -48,8 +48,8 @@ module internal CostModel =
 
     /// 結合キーに使える等値か（両側が同じ型の列参照）。
     /// 実行時の `chooseJoinAlgorithmWith` が結合キーにする条件（`tryPair`）と同じで、
-    /// 型が違う等値は結合キーにせず residual としてだけ評価する（入れ子ループ）。
-    /// 結合順のコスト見積りはこの判定を通った辺だけを INL / マージ / ハッシュの候補にする。
+    /// 型が違う等値は結合キーにせずresidualとしてだけ評価する（入れ子ループ）。
+    /// 結合順のコスト見積りはこの判定を通った辺だけをINL / マージ / ハッシュの候補にする。
     let isJoinKeyEquality (schema: Schema) =
         function
         | Expr.Binary(BinaryOp.Eq, a, b) ->
@@ -66,8 +66,8 @@ module internal CostModel =
         | _ -> false
 
     /// 1本の等値述語の結合選択性。
-    /// 両側の列に NDV 統計があるときだけ `Some` を返す。
-    /// 等値比較は NULL 同士を一致させないため、NULL 率を掛けて除く。
+    /// 両側の列にNDV統計があるときだけ `Some` を返す。
+    /// 等値比較はNULL同士を一致させないため、NULL率を掛けて除く。
     let equalitySelectivity (statsOf: string -> TableStats option) =
         function
         | Expr.Binary(BinaryOp.Eq, a, b) ->
@@ -94,13 +94,13 @@ module internal CostModel =
         | DataType.Blob -> 32
         | DataType.Null -> 0
 
-    /// 1行の管理メモリ概算（行ヘッダ + 列の型別サイズ）。型が不明な列は 16 バイト。
+    /// 1行の管理メモリ概算（行ヘッダ + 列の型別サイズ）。型が不明な列は16バイト。
     let rowBytesOfTypes (types: DataType option seq) =
         24.0
         + (types
            |> Seq.sumBy (fun dt -> float (dt |> Option.map dataTypeBytes |> Option.defaultValue 16)))
 
-    /// ハッシュ結合の build 側が作業メモリを超えるときに、ディスクへ退避する行数。
+    /// ハッシュ結合のbuild側が作業メモリを超えるときに、ディスクへ退避する行数。
     /// 実際の退避はパーティション単位なので、はみ出した割合で近似する。
     /// `workMemBytes < 0` は無制限。
     /// 退避量は結合順のコストと `EXPLAIN` の `spill=` で同じ値を使う。
@@ -125,7 +125,7 @@ module internal CostModel =
             |> List.tryFind (fun c -> SqlName.equal c.Name name)
             |> Option.map (fun c -> stats, c))
 
-    /// 索引の先頭 prefix に対する NDV を引く。
+    /// 索引の先頭prefixに対するNDVを引く。
     let private joinPrefixNdv (statsOf: string -> TableStats option) (table: string) (names: string list) =
         statsOf table
         |> Option.bind (fun stats ->
@@ -138,7 +138,7 @@ module internal CostModel =
                 else
                     None))
 
-    /// 結合する列の非 NULL 率の積（統計が揃わなければ None）。
+    /// 結合する列の非NULL率の積（統計が揃わなければNone）。
     let private joinNullFactor
         (statsOf: string -> TableStats option)
         (leftTable, rightTable)
@@ -160,7 +160,7 @@ module internal CostModel =
         else
             None
 
-    /// 左右の索引 prefix NDV のうち大きい方。
+    /// 左右の索引prefix NDVのうち大きい方。
     let private joinIndexNdv
         (statsOf: string -> TableStats option)
         (leftTable, rightTable)
@@ -175,7 +175,7 @@ module internal CostModel =
         |> List.sortDescending
         |> List.tryHead
 
-    /// 列ごとの NDV から選択性を求め、統計が欠けた列は 0.1 で穴埋めする。
+    /// 列ごとのNDVから選択性を求め、統計が欠けた列は0.1で穴埋めする。
     let private joinPerColumnSelectivity
         (statsOf: string -> TableStats option)
         (leftTable, rightTable)
@@ -201,7 +201,7 @@ module internal CostModel =
             else
                 Some((known |> List.fold (*) 1.0) * 0.1 ** float unknown)
 
-    /// 同じテーブル対の複合等値 1グループの選択性。
+    /// 同じテーブル対の複合等値1グループの選択性。
     let private joinGroupSelectivity
         (statsOf: string -> TableStats option)
         (leftTable, rightTable)
@@ -218,8 +218,8 @@ module internal CostModel =
         | _ -> joinPerColumnSelectivity statsOf (leftTable, rightTable) leftNames rightNames
 
     /// 等値結合の選択性。
-    /// 統計が欠けている等値は既定の 0.1 で穴埋めする。
-    /// 同じテーブル対の複合等値は、索引 prefix NDV があればそれを使う。
+    /// 統計が欠けている等値は既定の0.1で穴埋めする。
+    /// 同じテーブル対の複合等値は、索引prefix NDVがあればそれを使う。
     /// `Some` は「その結合でどれだけ行が減るか」、`None` は統計なし。
     let joinSelectivity (statsOf: string -> TableStats option) (on: Expr) =
         let groups =
@@ -274,7 +274,7 @@ module internal CostModel =
             | _ -> None
         | _ -> None
 
-    /// 統計付きの列 NDV。
+    /// 統計付きの列NDV。
     let private ndvOfName (stats: TableStats) (name: string) =
         stats.Columns
         |> List.tryFind (fun c -> SqlName.equal c.Name name)
@@ -288,7 +288,7 @@ module internal CostModel =
     let private selectivityWithNegation (neg: bool) (value: float) =
         if neg then max 0.0 (1.0 - value) else value
 
-    /// 列とリテラルの等値選択性（MCV を優先する）。
+    /// 列とリテラルの等値選択性（MCVを優先する）。
     let private eqToLiteralWithStats
         (statsOf: string -> TableStats option)
         (defaultSelectivity: float)
@@ -314,7 +314,7 @@ module internal CostModel =
                     rest / float (max 1L (column.NDV - int64 column.Mcv.Length))
         | _ -> defaultSelectivity
 
-    /// ヒストグラムの累積分布を返す（未収集なら None）。
+    /// ヒストグラムの累積分布を返す（未収集ならNone）。
     let private histogramCdf (histogram: 'a list) (v: 'a) =
         if List.isEmpty histogram then
             None
@@ -415,7 +415,7 @@ module internal CostModel =
             | Some literal -> rangeToLiteralWithStats statsOf rangeSelectivity b literal (flipComparison op)
             | None -> defaultSelectivity
 
-    /// BETWEEN の選択性（ヒストグラム優先、無ければ min/max の線形補間）。
+    /// BETWEENの選択性（ヒストグラム優先、無ければmin/maxの線形補間）。
     let private betweenSelectivity
         (statsOf: string -> TableStats option)
         (rangeSelectivity: float)
@@ -438,7 +438,7 @@ module internal CostModel =
 
         selectivityWithNegation neg selectivity
 
-    /// IN リストの選択性（先頭要素の等値選択性 × 要素数）。
+    /// INリストの選択性（先頭要素の等値選択性 × 要素数）。
     let private inListSelectivity
         (statsOf: string -> TableStats option)
         (defaultSelectivity: float)
@@ -457,7 +457,7 @@ module internal CostModel =
 
         selectivityWithNegation neg (min 1.0 (float (List.length values) * perValue))
 
-    /// LIKE の選択性（前方一致 / 部分一致 / その他の既定値）。
+    /// LIKEの選択性（前方一致 / 部分一致 / その他の既定値）。
     let private likeSelectivity
         (statsOf: string -> TableStats option)
         (defaultSelectivity: float)
@@ -479,7 +479,7 @@ module internal CostModel =
 
         selectivityWithNegation neg selectivity
 
-    /// IS [NOT] NULL の選択性（NULL 率）。
+    /// IS [NOT] NULLの選択性（NULL率）。
     let private isNullSelectivity
         (statsOf: string -> TableStats option)
         (defaultSelectivity: float)
@@ -509,26 +509,26 @@ module internal CostModel =
         | Expr.IsNull(x, neg) -> isNullSelectivity statsOf defaultSelectivity x neg
         | _ -> defaultSelectivity
 
-    /// WHERE の連言から選択性を推定する。
+    /// WHEREの連言から選択性を推定する。
     let private filterSelectivity (statsOf: string -> TableStats option) =
         Predicate.splitConjuncts
         >> List.map (filterConjunctSelectivity statsOf)
         >> List.fold (*) 1.0
 
     /// 行数の見積り。
-    /// 選択性を行数へ適用する（下限 1行）。
+    /// 選択性を行数へ適用する（下限1行）。
     /// 統計が無ければ従来の定数だけを使う。
     /// 結合順の決定（`PlanBuilder`）とインデックス入れ子ループの判断（`chooseJoinAlgorithm`）で同じ値を使う。
     /// 上限なし・未知は `infinity`。
     /// <remarks>
-    /// 基本値は走査方法だけで決め、`Filter` 1段ごとに 0.1倍（下限 1）、`Limit` は件数。
+    /// 基本値は走査方法だけで決め、`Filter` 1段ごとに0.1倍（下限1）、`Limit` は件数。
     /// 統計があるときは走査の基数を実測行数にし、等値結合を `1 / max(NDV_l, NDV_r)` で見積もる。
     /// 統計が無い結合は従来どおり左右の小さい方（外側の行数は内側で絞られる）。
     /// </remarks>
     let private scaledRows (rows: float) (selectivity: float) =
         if rows <= 0.0 then 0.0 else max 1.0 (rows * selectivity)
 
-    /// 索引の prefix NDV から選択性を求める。
+    /// 索引のprefix NDVから選択性を求める。
     let private estimateIndexSelectivity (stats: TableStats) (indexName: string) (count: int) =
         stats.Indexes
         |> List.tryFind (fun index -> Catalog.eqName index.Name indexName)

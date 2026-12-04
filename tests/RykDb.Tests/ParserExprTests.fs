@@ -1,5 +1,5 @@
 // ===========================================================================
-// ParserExpr.fs（文法・演算子優先順位・CPS の式構文規則・深さ無制限）
+// ParserExpr.fs（文法・演算子優先順位・CPSの式構文規則・深さ無制限）
 // ===========================================================================
 
 module RykDb.ParserExprTests
@@ -8,7 +8,7 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-/// FROM の実テーブル参照（派生テーブルや FROM なしは None）。
+/// FROMの実テーブル参照（派生テーブルやFROMなしはNone）。
 let private fromTable (sel: SelectStatement) =
     match sel.From with
     | Some(TableSource.Named r) -> Some r
@@ -22,7 +22,7 @@ let private parseUpdateOk (sql: string) : UpdateStatement =
         | _ -> None)
         sql
 
-/// WHERE 式の表示文字列（無いときは "(なし)"）。
+/// WHERE式の表示文字列（無いときは "(なし)"）。
 let private whereTextOf (sql: string) : string =
     match (parseSelectOk sql).Where with
     | Some e -> Expr.toDisplayString e
@@ -31,11 +31,11 @@ let private whereTextOf (sql: string) : string =
 /// 解析が通ることだけを確かめる（内容は見ない）。
 let private parsesOk (sql: string) = ok (parseStatement sql) |> ignore
 
-/// 同じ WHERE を 5 回分けて、その表示がすべて一致すること（継続の再入性）。
+/// 同じWHEREを5回分けて、その表示がすべて一致すること（継続の再入性）。
 let private repeatedWhere (sql: string) =
     [ 1..5 ] |> List.map (fun _ -> whereTextOf sql) |> List.distinct
 
-/// 深さ上限は設けない。深い入力も構文エラーにならず、StackOverflow もしないことを確かめる。
+/// 深さ上限は設けない。深い入力も構文エラーにならず、StackOverflowもしないことを確かめる。
 let private assertDeepParse (name: string) (sql: string) =
     match parseStatement sql with
     | Ok _ -> ()
@@ -43,12 +43,12 @@ let private assertDeepParse (name: string) (sql: string) =
 
 [<Fact>]
 let ``Parser: 演算子優先順位`` () =
-    // * が + より優先される（(a + (b * c)) = 1 になるはず。a + (b * (c = 1)) ではない）
+    // * が + より優先される（(a + (b * c)) = 1になるはず。a + (b * (c = 1)) ではない）
     match whereOf "SELECT * FROM t WHERE a + b * c = 1" with
     | Expr.Binary(BinaryOp.Eq, _, _) -> ()
     | other -> Assert.Fail(sprintf "想定外の式: %s" (Expr.toDisplayString other))
 
-    // AND が OR より優先される
+    // ANDがORより優先される
     match whereOf "SELECT * FROM t WHERE a = 1 OR b = 2 AND c = 3" with
     | Expr.Binary(BinaryOp.Or, _, right) ->
         match right with
@@ -57,13 +57,13 @@ let ``Parser: 演算子優先順位`` () =
     | other -> Assert.Fail(sprintf "OR ではない: %s" (Expr.toDisplayString other))
 
 [<Fact>]
-let ``Parser: BETWEEN は後続の AND を飲み込まない`` () =
+let ``Parser: BETWEENは後続のANDを飲み込まない`` () =
     match whereOf "SELECT * FROM t WHERE a BETWEEN 1 AND 10 AND b = 2" with
     | Expr.Binary(BinaryOp.And, Expr.Between _, _) -> ()
     | other -> Assert.Fail(sprintf "BETWEEN が正しく結合されていない: %s" (Expr.toDisplayString other))
 
 [<Fact>]
-let ``式: 述語は 1 つの式に 1 回だけ`` () =
+let ``式: 述語は1つの式に1回だけ`` () =
     // 比較・述語は非結合。連続して書いたら括弧を要求する。
     expectErrorKind ErrorKind.SyntaxError "= の連続" (parseStatement "SELECT * FROM t WHERE a = b = c")
     expectErrorKind ErrorKind.SyntaxError "IS NULL の後の =" (parseStatement "SELECT * FROM t WHERE a IS NULL = 1")
@@ -73,8 +73,8 @@ let ``式: 述語は 1 つの式に 1 回だけ`` () =
     parsesOk "SELECT * FROM t WHERE (a = b) = c"
 
 [<Fact>]
-let ``式: NOT は述語の前置に置けない`` () =
-    // 比較の右辺は加算以上なので、前置 NOT（結合強度 30）は入れない
+let ``式: NOTは述語の前置に置けない`` () =
+    // 比較の右辺は加算以上なので、前置NOT（結合強度30）は入れない
     expectErrorKind ErrorKind.SyntaxError "= の右の NOT" (parseStatement "SELECT * FROM t WHERE a = NOT b")
     expectErrorKind ErrorKind.SyntaxError "NOT の後の比較" (parseStatement "SELECT * FROM t WHERE a NOT = 1")
 
@@ -112,7 +112,7 @@ let ``Parser: IS NULL / IN / LIKE / NOT`` () =
     | other -> failActual "NOT ではない" other
 
 [<Fact>]
-let ``Parser: IS TRUE / FALSE / UNKNOWN と LIKE ESCAPE`` () =
+let ``Parser: IS TRUE / FALSE / UNKNOWNとLIKE ESCAPE`` () =
     match whereOf "SELECT * FROM t WHERE a IS TRUE" with
     | Expr.IsTruth(_, TruthValue.True, false) -> ()
     | other -> failActual "IS TRUE ではない" other
@@ -138,7 +138,7 @@ let ``Parser: IS TRUE / FALSE / UNKNOWN と LIKE ESCAPE`` () =
     | other -> failActual "NOT LIKE ESCAPE ではない" other
 
 [<Fact>]
-let ``Parser: CASE と関数`` () =
+let ``Parser: CASEと関数`` () =
     match (parseSelectOk "SELECT CASE WHEN a = 1 THEN 'one' ELSE 'other' END FROM t").Items.[0].Expression with
     | Expr.Case(_, Some _) -> ()
     | other -> failActual "CASE ではない" other
@@ -153,7 +153,7 @@ let ``Parser: CASE と関数`` () =
     Assert.True(sel2.Items.[1].Expression |> Expr.isAggregate)
 
 [<Fact>]
-let ``Parser: CAST と DEFAULT`` () =
+let ``Parser: CASTとDEFAULT`` () =
     match (parseSelectOk "SELECT CAST(a AS INTEGER) FROM t").Items with
     | [ {
             Expression = Expr.Cast(_, DataType.Integer)
@@ -175,7 +175,7 @@ let ``Parser: CAST と DEFAULT`` () =
     | other -> failActual "INSERT ではない" other
 
 [<Fact>]
-let ``Parser: 集約関数の DISTINCT`` () =
+let ``Parser: 集約関数のDISTINCT`` () =
     let item (sql: string) =
         match (parseSelectOk sql).Items with
         | [ it ] -> it.Expression
@@ -241,7 +241,7 @@ let ``Parser: LEFT OUTER JOIN`` () =
     | other -> failActual "SELECT ではない" other
 
 [<Fact>]
-let ``Parser: SELECT 各種`` () =
+let ``Parser: SELECT各種`` () =
     let sel = parseSelectOk "SELECT * FROM users"
 
     Assert.Equal("users", fromTable sel |> Option.map (fun t -> t.Name) |> Option.defaultValue "")
@@ -261,13 +261,13 @@ let ``Parser: SELECT 各種`` () =
     Assert.True sel2.Limit.IsSome
     Assert.True sel2.Offset.IsSome
 
-    // SELECT ALL は既定（重複を残す）の明示で、DISTINCT にはならない
+    // SELECT ALLは既定（重複を残す）の明示で、DISTINCTにはならない
     let selAll = parseSelectOk "SELECT ALL a FROM t"
     Assert.False selAll.Distinct
     Assert.Equal(1, selAll.Items.Length)
 
 [<Fact>]
-let ``Parser: 構文の診断（DISTINCT ALL・単純 CASE・集約の引数・3部名）`` () =
+let ``Parser: 構文の診断（DISTINCT ALL・単純CASE・集約の引数・3部名）`` () =
     let expectMessage (fragment: string) (sql: string) =
         match parseStatement sql with
         | Ok _ -> Assert.Fail(sprintf "エラーにならないはず: %s" sql)
@@ -275,12 +275,12 @@ let ``Parser: 構文の診断（DISTINCT ALL・単純 CASE・集約の引数・3
 
     // 重複の扱いが矛盾するので拒否する。
     expectMessage "DISTINCT と ALL は同時に書けません" "SELECT DISTINCT ALL a FROM t"
-    // 単純 CASE は未対応。WHEN を書いているのに「WHEN が必要」という誤った案内にしない。
+    // 単純CASEは未対応。WHENを書いているのに「WHENが必要」という誤った案内にしない。
     expectMessage "単純 CASE" "SELECT CASE a WHEN 1 THEN 'x' END FROM t"
-    // 集約に 2個以上渡したら、未知のスカラー関数ではなく引数個数のエラーにする。
+    // 集約に2個以上渡したら、未知のスカラー関数ではなく引数個数のエラーにする。
     expectMessage "SUM の引数は 1個です" "SELECT SUM(a, b) FROM t"
     expectMessage "COUNT の引数は 1個です" "SELECT COUNT(DISTINCT a, b) FROM t"
-    // 3部名は修飾を 1段だけにする。
+    // 3部名は修飾を1段だけにする。
     expectMessage "3部名" "SELECT x.y.z FROM t AS x"
 
 [<Fact>]
@@ -295,7 +295,7 @@ let ``Parser: サブクエリ（スカラー / IN / EXISTS）`` () =
     parseOneOk "SELECT id FROM t WHERE id IN (SELECT id FROM t WHERE v > (SELECT MIN(v) FROM t))"
     |> ignore
 
-    // 派生テーブル（FROM のサブクエリ）
+    // 派生テーブル（FROMのサブクエリ）
     let derived = parseSelectOk "SELECT id FROM (SELECT id FROM t) x"
 
     match derived.From with
@@ -313,25 +313,25 @@ let ``Parser: サブクエリ（スカラー / IN / EXISTS）`` () =
     // 派生テーブルには別名が必要
     expectErrorKind ErrorKind.SyntaxError "派生テーブルの別名" (parseStatement "SELECT id FROM (SELECT id FROM t)")
 
-    // 括弧の中には SELECT だけを書ける
+    // 括弧の中にはSELECTだけを書ける
     expectErrorKind ErrorKind.SyntaxError "FROM の括弧" (parseStatement "SELECT id FROM (t)")
 
-    // EXISTS の後ろには括弧付きのサブクエリが必要
+    // EXISTSの後ろには括弧付きのサブクエリが必要
     expectErrorKind ErrorKind.SyntaxError "EXISTS の引数" (parseStatement "SELECT id FROM t WHERE EXISTS id")
 
-    // サブクエリでも FROM は省略できる（`EXISTS (SELECT 1)` は常に真）
+    // サブクエリでもFROMは省略できる（`EXISTS (SELECT 1)` は常に真）
     parseOneOk "SELECT id FROM t WHERE EXISTS (SELECT 1)" |> ignore
 
 [<Fact>]
-let ``Parser: FROM を省略した SELECT`` () =
-    // FROM なし: From = None / Joins は空
+let ``Parser: FROMを省略したSELECT`` () =
+    // FROMなし: From = None / Joinsは空
     let sel = parseSelectOk "SELECT 1"
     Assert.True sel.From.IsNone
     Assert.Empty sel.Joins
     Assert.Empty sel.GroupBy
     Assert.True sel.Where.IsNone
 
-    // 式・別名・WHERE / ORDER BY / LIMIT も書ける
+    // 式・別名・WHERE / ORDER BY / LIMITも書ける
     let sel2 =
         parseSelectOk "SELECT 1 + 2 AS x, 'a' WHERE 1 = 1 ORDER BY x LIMIT 1 OFFSET 0"
 
@@ -340,7 +340,7 @@ let ``Parser: FROM を省略した SELECT`` () =
     Assert.True sel2.Where.IsSome
     Assert.Equal<int>(1, sel2.OrderBy.Length)
 
-    // サブクエリの AST でも From = None になる
+    // サブクエリのASTでもFrom = Noneになる
     let exists =
         match parseSelectOk "SELECT id FROM t WHERE EXISTS (SELECT 1)" with
         | {
@@ -350,13 +350,13 @@ let ``Parser: FROM を省略した SELECT`` () =
 
     Assert.True exists
 
-    // JOIN には FROM が必要
+    // JOINにはFROMが必要
     expectErrorKind ErrorKind.SyntaxError "FROM なしの JOIN" (parseStatement "SELECT 1 JOIN t ON 1 = 1")
     expectErrorKind ErrorKind.SyntaxError "FROM なしの INNER JOIN" (parseStatement "SELECT 1 INNER JOIN t ON 1 = 1")
     expectErrorKind ErrorKind.SyntaxError "FROM なしの LEFT JOIN" (parseStatement "SELECT 1 LEFT JOIN t ON 1 = 1")
 
 [<Fact>]
-let ``Parser: サブクエリの AST 形`` () =
+let ``Parser: サブクエリのAST形`` () =
     match parseOneOk "SELECT id FROM t WHERE id IN (SELECT id FROM t)" with
     | Statement.Select {
                            Where = Some(Expr.InSubquery(Expr.Name "id", _, false))
@@ -374,8 +374,8 @@ let ``Parser: サブクエリの AST 形`` () =
     | _ -> Assert.Fail "EXISTS ではありません"
 
 [<Theory>]
-// CPS 化した各経路をなぞる。継続の戻り値の型が多様（Expr / (Expr*Expr) list /
-// Expr option）なので取り違えの検証も兼ねる。期待値は Expr.toDisplayString の出力。
+// CPS化した各経路をなぞる。継続の戻り値の型が多様（Expr / (Expr*Expr) list /
+// Expr option）なので取り違えの検証も兼ねる。期待値はExpr.toDisplayStringの出力。
 [<InlineData("1 + 2 * 3", "(1 + (2 * 3))")>]
 [<InlineData("NOT NOT NOT a", "(NOT (NOT (NOT a)))")>]
 [<InlineData("a IS NULL AND b IS NOT NULL", "((a IS NULL) AND (b IS NOT NULL))")>]
@@ -402,9 +402,9 @@ let ``CPS: 式構文規則の各経路が解析できる`` (expr: string) (expec
     Assert.Equal<string>(expected, whereTextOf ("SELECT * FROM t WHERE " + expr))
 
 [<Fact>]
-let ``CPS: 継続は 1 回だけ呼ばれ、呼び出しごとに影響されない`` () =
-    // 継続が 0 回・2 回以上だと式が壊れる。同じ式を繰り返し解析して
-    // いつでも同一の AST になることを確かめる。
+let ``CPS: 継続は1回だけ呼ばれ、呼び出しごとに影響されない`` () =
+    // 継続が0回・2回以上だと式が壊れる。同じ式を繰り返し解析して
+    // いつでも同一のASTになることを確かめる。
     let sql = "SELECT a FROM t WHERE a BETWEEN 1 AND 9 AND b IN (1, 2) OR c IS NULL"
 
     let rendered = repeatedWhere sql
@@ -412,8 +412,8 @@ let ``CPS: 継続は 1 回だけ呼ばれ、呼び出しごとに影響されな
     Assert.Equal<string>("(((a BETWEEN 1 AND 9) AND (b IN (1, 2))) OR (c IS NULL))", rendered.[0])
 
 [<Fact>]
-let ``CPS: 継続は 1 回だけ呼ばれ、同じ式が連続しても影響されない`` () =
-    // 同じ式を 2 回続けて解析しても AST が変わらないこと。
+let ``CPS: 継続は1回だけ呼ばれ、同じ式が連続しても影響されない`` () =
+    // 同じ式を2回続けて解析してもASTが変わらないこと。
     let sql = "SELECT a FROM t WHERE a BETWEEN 1 AND 9 AND b IN (1, 2) OR c IS NULL"
 
     let rendered = repeatedWhere sql
@@ -422,7 +422,7 @@ let ``CPS: 継続は 1 回だけ呼ばれ、同じ式が連続しても影響さ
     Assert.Equal<string>("(((a BETWEEN 1 AND 9) AND (b IN (1, 2))) OR (c IS NULL))", rendered.[0])
 
 [<Theory>]
-// hoist した比較演算子の分岐を全部なぞる（判定を Option にして「関数を作る」束縛を避けていること）。
+// hoistした比較演算子の分岐を全部なぞる（判定をOptionにして「関数を作る」束縛を避けていること）。
 [<InlineData("a = 1", "(a = 1)")>]
 [<InlineData("a <> 1", "(a <> 1)")>]
 [<InlineData("a != 1", "(a <> 1)")>]
@@ -435,12 +435,12 @@ let ``CPS: 継続は 1 回だけ呼ばれ、同じ式が連続しても影響さ
 [<InlineData("a + 1 = 2", "((a + 1) = 2)")>]
 [<InlineData("f(a) = 1", "(F(a) = 1)")>]
 [<InlineData("CASE WHEN a THEN 1 END = 2", "((CASE WHEN a THEN 1 END) = 2)")>]
-let ``末尾再帰: 比較演算子の判定が hoist 後も正しい`` (expr: string) (expected: string) =
+let ``末尾再帰: 比較演算子の判定がhoist後も正しい`` (expr: string) (expected: string) =
     Assert.Equal<string>(expected, whereTextOf ("SELECT * FROM t WHERE " + expr))
 
 [<Fact>]
 let ``末尾再帰: 1000000段の深い括弧の入れ子もスタックを食わない`` () =
-    // 深さ上限はない。括弧は AST に残らないので、中身は定数 1 になる。
+    // 深さ上限はない。括弧はASTに残らないので、中身は定数1になる。
     let depth = 1_000_000
     let nest = System.String('(', depth) + "1" + System.String(')', depth)
     Assert.Equal<string>("1", whereTextOf ("SELECT * FROM t WHERE " + nest))
@@ -471,7 +471,7 @@ let ``末尾再帰: 長いコメントを読み飛ばせる`` () =
 
 [<Fact>]
 let ``末尾再帰: 大量のトークンを解析できる`` () =
-    // 50000個の要素を持つ IN 句
+    // 50000個の要素を持つIN句
     let n = 50_000
     let body = Array.init n (fun i -> string (i % 1000)) |> String.concat ","
     let sql = sprintf "SELECT * FROM t WHERE a IN (%s)" body
@@ -485,7 +485,7 @@ let ``末尾再帰: 5000段の深い入れ子も解析できる`` () =
 
 [<Fact>]
 let ``末尾再帰: 5000段の深いサブクエリの入れ子も解析できる`` () =
-    // サブクエリは式のパーサと SELECT のパーサが相互再帰する。
+    // サブクエリは式のパーサとSELECTのパーサが相互再帰する。
     // 継続がヒープに積まれるので、深さに比例してスタックは積み上がらない。
     let nested depth =
         [ 1..depth ]
@@ -494,7 +494,7 @@ let ``末尾再帰: 5000段の深いサブクエリの入れ子も解析でき�
     parsesOk (sprintf "SELECT %s AS x FROM t" (nested 5_000))
 
 [<Fact>]
-let ``末尾再帰: 200000個の NOT が連なってもスタックを食わない`` () =
+let ``末尾再帰: 200000個のNOTが連なってもスタックを食わない`` () =
     let depth = 200_000
     assertDeepParse "200000個の NOT" ("SELECT * FROM t WHERE " + String.replicate depth "NOT " + "a")
 
@@ -504,20 +504,20 @@ let ``末尾再帰: 200000個の単項マイナスが連なってもスタック
     assertDeepParse "200000個の単項 '-'" ("SELECT * FROM t WHERE " + String.replicate depth "- " + "a")
 
 [<Fact>]
-let ``末尾再帰: 50000個の OR が連なってもスタックを食わない`` () =
+let ``末尾再帰: 50000個のORが連なってもスタックを食わない`` () =
     let depth = 50_000
     assertDeepParse "50000個の OR" ("SELECT * FROM t WHERE " + String.replicate depth "a OR " + "a")
 
 [<Fact>]
-let ``末尾再帰: BETWEEN を大量並べてもスタックを食わない`` () =
+let ``末尾再帰: BETWEENを大量並べてもスタックを食わない`` () =
     let depth = 50_000
 
     assertDeepParse "大量の BETWEEN" ("SELECT * FROM t WHERE " + String.replicate depth "a BETWEEN 1 AND 2 OR " + "a")
 
 [<Fact>]
-let ``末尾再帰: 大量の JOIN 句がパースできる`` () =
-    // JOIN の走査は継続の中で次の JOIN へ進む。
-    // 継続呼び出しが末尾になっていないと JOIN の数だけフレームが積まれる。
+let ``末尾再帰: 大量のJOIN句がパースできる`` () =
+    // JOINの走査は継続の中で次のJOINへ進む。
+    // 継続呼び出しが末尾になっていないとJOINの数だけフレームが積まれる。
     let n = 10_000
 
     let joins =
@@ -527,15 +527,15 @@ let ``末尾再帰: 大量の JOIN 句がパースできる`` () =
     Assert.Equal(n, sel.Joins.Length)
 
 [<Fact>]
-let ``末尾再帰: 大量の SET 句がパースできる`` () =
+let ``末尾再帰: 大量のSET句がパースできる`` () =
     let n = 20_000
     let body = Array.init n (fun i -> sprintf "c%d = %d" i i) |> String.concat ", "
     let upd = parseUpdateOk (sprintf "UPDATE t SET %s" body)
     Assert.Equal(n, upd.Assignments.Length)
 
 [<Fact>]
-let ``末尾再帰: 大量の SELECT 項目・GROUP BY・ORDER BY がパースできる`` () =
-    // サブクエリ対応で SELECT の各句を式と同じ CPS グループへ入れた。
+let ``末尾再帰: 大量のSELECT項目・GROUP BY・ORDER BYがパースできる`` () =
+    // サブクエリ対応でSELECTの各句を式と同じCPSグループへ入れた。
     // 句のリスト（項目 / GROUP BY / ORDER BY）の走査も継続の中で次の項目へ進むので、
     // 継続呼び出しが末尾になっていないと項目数だけフレームが積まれる。
     let n = 20_000
@@ -554,7 +554,7 @@ let ``末尾再帰: 20000個の加算の鎖もスタックを食わない`` () =
     assertDeepParse "20000個の +" ("SELECT * FROM t WHERE a" + String.replicate depth " + 1")
 
 [<Fact>]
-let ``末尾再帰: 50000個の AND の鎖もスタックを食わない`` () =
+let ``末尾再帰: 50000個のANDの鎖もスタックを食わない`` () =
     let depth = 50_000
     assertDeepParse "50000個の AND" ("SELECT * FROM t WHERE " + String.replicate depth "a AND " + "a")
 

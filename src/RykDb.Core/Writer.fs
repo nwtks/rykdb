@@ -19,7 +19,7 @@ type internal WriterChunk =
 type internal Writer = { Chunks: WriterChunk list }
 
 module internal Writer =
-    /// 空の Writer。
+    /// 空のWriter。
     let Empty = { Chunks = [] }
 
     /// チャンクを先頭へ積む。
@@ -33,32 +33,32 @@ module internal Writer =
     let writeBytes (bs: byte array) (w: Writer) =
         if bs.Length = 0 then w else add (Bytes bs) w
 
-    /// BOOL を 1バイト（1 / 0）で追加する。
+    /// BOOLを1バイト（1 / 0）で追加する。
     let bool (v: bool) (w: Writer) = add (Byte(if v then 1uy else 0uy)) w
 
-    /// 符号なし LEB128（順序保持ではない）。
+    /// 符号なしLEB128（順序保持ではない）。
     let varint (v: uint64) (w: Writer) = add (Varint v) w
 
-    /// リトルエンディアン 8バイト。
+    /// リトルエンディアン8バイト。
     let int64LE (v: int64) (w: Writer) = add (UInt64LE(uint64 v)) w
 
-    /// リトルエンディアン 4バイト（符号なし）。
-    /// WAL のフレームヘッダや SSTable の Footer など固定長フィールド用。
+    /// リトルエンディアン4バイト（符号なし）。
+    /// WALのフレームヘッダやSSTableのFooterなど固定長フィールド用。
     let uint32LE (v: uint32) (w: Writer) = add (UInt32LE v) w
 
-    /// ビッグエンディアン 8バイト（符号なし）。
+    /// ビッグエンディアン8バイト（符号なし）。
     /// 順序保持符号化で使う。
     let uint64BE (v: uint64) (w: Writer) = add (UInt64BE v) w
 
-    /// 長さ付きバイト列（varint 長 + 実体）。
+    /// 長さ付きバイト列（varint長 + 実体）。
     let lengthPrefixed (bs: byte array) (w: Writer) =
         varint (uint64 bs.Length) w |> writeBytes bs
 
-    /// UTF-8 文字列を長さ付きで追加する。
+    /// UTF-8文字列を長さ付きで追加する。
     let str (s: string) (w: Writer) =
         lengthPrefixed (System.Text.Encoding.UTF8.GetBytes s) w
 
-    /// varint を `out.[pos]` から書き込み、次の空き位置を返す。
+    /// varintを `out.[pos]` から書き込み、次の空き位置を返す。
     [<TailCall>]
     let rec writeVarintTo (out: byte array) (pos: int) (v: uint64) =
         if v >= 0x80UL then
@@ -68,7 +68,7 @@ module internal Writer =
             out.[pos] <- byte v
             pos + 1
 
-    /// varint が占めるバイト数を上位桁から数える。
+    /// varintが占めるバイト数を上位桁から数える。
     [<TailCall>]
     let rec private varintLengthLoop (bytes: int) (value: uint64) =
         if value < 0x80UL then
@@ -76,7 +76,7 @@ module internal Writer =
         else
             varintLengthLoop (bytes + 1) (value >>> 7)
 
-    /// varint のバイト数。
+    /// varintのバイト数。
     let varintLength (v: uint64) = varintLengthLoop 0 v
 
     /// チャンクのバイト長。
@@ -93,7 +93,7 @@ module internal Writer =
     /// 平坦化後のバイト長。
     let private length (w: Writer) = w.Chunks |> List.sumBy chunkLength
 
-    /// チャンク 1つを `out.[pos]` へ書き込む。
+    /// チャンク1つを `out.[pos]` へ書き込む。
     let private writeChunk (out: byte array) (pos: int) =
         function
         | Bytes bs -> Array.blit bs 0 out pos bs.Length
@@ -120,7 +120,7 @@ module internal Writer =
             writeChunk out next chunk
             fillChunks out next rest
 
-    /// 全チャンクを 1本のバイト列に平坦化する。
+    /// 全チャンクを1本のバイト列に平坦化する。
     /// チャンク列は逆順（先頭が最後の書き込み）なので、
     /// 出力配列の末尾から埋めて `List.rev` を不要にする。
     let toArray (w: Writer) =
@@ -128,7 +128,7 @@ module internal Writer =
         let out = Array.zeroCreate<byte> total
         fillChunks out total w.Chunks
 
-    /// 書き出し手順を左から順に適用して 1本のバイト列にする。
-    /// 要素は Writer.varint x のような部分適用で書ける。
+    /// 書き出し手順を左から順に適用して1本のバイト列にする。
+    /// 要素はWriter.varint xのような部分適用で書ける。
     let build funs =
         funs |> List.fold (fun w f -> f w) Empty |> toArray

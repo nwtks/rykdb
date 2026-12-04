@@ -16,7 +16,7 @@ module internal DecorrelateMark =
         | Some w -> w
 
     /// `EXISTS` のマーク結合素材。
-    /// EXISTS のマーク結合素材が安全か。
+    /// EXISTSのマーク結合素材が安全か。
     let private markExistsValid
         (leftSchema: Schema)
         (childSchema: Schema)
@@ -46,7 +46,7 @@ module internal DecorrelateMark =
         Expr.Binary(BinaryOp.Eq, leftExpr, innerKey),
         Expr.Binary(BinaryOp.Or, Expr.IsNull(innerKey, false), Expr.IsNull(leftExpr, false))
 
-    /// IN のマーク結合素材が安全か。
+    /// INのマーク結合素材が安全か。
     let private markInValid
         (leftSchema: Schema)
         (childSchema: Schema)
@@ -69,7 +69,7 @@ module internal DecorrelateMark =
         && DecorrelateShared.exprResolvable joined keyOn
         && DecorrelateShared.exprResolvable joined nullKey
 
-    /// 剥がした計画から IN のマーク結合素材を作る。
+    /// 剥がした計画からINのマーク結合素材を作る。
     let private markInSourceFromPeeled
         (leftSchema: Schema)
         (slot: int)

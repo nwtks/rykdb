@@ -1,10 +1,10 @@
 // ===========================================================================
-// CommitDurability.fs（グループ fsync）
+// CommitDurability.fs（グループfsync）
 // ===========================================================================
 
 // ===========================================================================
-// DatabaseHost.fs のテスト: グループコミット（CommitDurability）と
-// 共有 committed state（snapshot 登録・解除）
+// DatabaseHost.fsのテスト: グループコミット（CommitDurability）と
+// 共有committed state（snapshot登録・解除）
 // ===========================================================================
 
 module RykDb.CommitDurabilityTests
@@ -17,7 +17,7 @@ let private pos (fileNumber: FileNumber) (size: int) : WalState =
     { FileNumber = fileNumber; Size = size }
 
 [<Fact>]
-let ``CommitDurability: 複数登録を 1回の fsync にまとめる`` () =
+let ``CommitDurability: 複数登録を1回のfsyncにまとめる`` () =
     let mutable syncs = 0
     let targets = ResizeArray<WalState>()
 
@@ -52,7 +52,7 @@ let ``CommitDurability: 後のファイルが同期済みなら古い位置は�
     Assert.Equal(1, syncs)
 
 [<Fact>]
-let ``CommitDurability: fsync 失敗を全待機者に伝播し、再試行しない`` () =
+let ``CommitDurability: fsync失敗を全待機者に伝播し、再試行しない`` () =
     let mutable syncs = 0
 
     let durable =
@@ -67,7 +67,7 @@ let ``CommitDurability: fsync 失敗を全待機者に伝播し、再試行し�
     Assert.True durable.Failure.IsSome
 
 [<Fact>]
-let ``CommitDurability: 同時待機でも fsync は 1回だけ`` () =
+let ``CommitDurability: 同時待機でもfsyncは1回だけ`` () =
     let mutable syncs = 0
 
     let durable =

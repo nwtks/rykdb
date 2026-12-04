@@ -1,23 +1,23 @@
 // ===========================================================================
-// OpsAggregate — HAVING と集約。
+// OpsAggregate — HAVINGと集約。
 // ===========================================================================
 
 namespace RykDb.Core
 
 module internal OpsAggregate =
-    /// HAVING を張る。
-    /// 集約値・グループ値をスロット参照へ置き換えた述語を計画時に 1回だけ作り、
+    /// HAVINGを張る。
+    /// 集約値・グループ値をスロット参照へ置き換えた述語を計画時に1回だけ作り、
     /// 行ごとの評価では列位置を引くだけにする。
-    /// 置換後に残った列参照はスロットのスキーマで解決できず NameError になる。
+    /// 置換後に残った列参照はスロットのスキーマで解決できずNameErrorになる。
     let havingFilter (groupBy: Expr list) (aggs: (AggFunc * bool * bool * Expr) list) (predicate: Expr) =
         match AggExpr.prepareAggExprs groupBy aggs [ predicate ] with
         | Error e -> err e
         | Ok(resolve, [ p ]) -> ret (fun row -> Eval.matchesWithV resolve row p)
         | Ok _ -> err (DbError.internalError "HAVING の置換結果が不正です")
 
-    /// 集約の 1 項目分のアキュムレータ。
-    /// SUM / AVG は REAL が現れるまでは decimal、現れた後は double で累積し、最後に型を決める
-    /// （整数・DECIMAL の丸め誤差を避ける）。
+    /// 集約の1項目分のアキュムレータ。
+    /// SUM / AVGはREALが現れるまではdecimal、現れた後はdoubleで累積し、最後に型を決める
+    /// （整数・DECIMALの丸め誤差を避ける）。
     type private Acc =
         {
             Kind: AggFunc
@@ -27,7 +27,7 @@ module internal OpsAggregate =
             SumReal: double
             Min: SqlValue option
             Max: SqlValue option
-            /// DISTINCT の重複判定キー（`keyNormalize`）→ 最初に現れた元の値。
+            /// DISTINCTの重複判定キー（`keyNormalize`）→ 最初に現れた元の値。
             /// 退避時は「キー」と「元の値」を別の列で書く
             /// （再集計はキーで重複排除し、集計値には型・スケールを保った元の値を使う）。
             Seen: Map<SqlValue, SqlValue>
@@ -56,7 +56,7 @@ module internal OpsAggregate =
         writer.Abandon()
         err e
 
-    /// GROUP BY 式を評価してキー配列へ詰める再帰本体。
+    /// GROUP BY式を評価してキー配列へ詰める再帰本体。
     [<TailCall>]
     let rec private aggFillKeys (resolve: Prepared) (row: SqlValue array) (keys: SqlValue array) (i: int) =
         function
@@ -68,12 +68,12 @@ module internal OpsAggregate =
                 keys.[i] <- v
                 aggFillKeys resolve row keys (i + 1) tail
 
-    /// 入力行から GROUP BY キーを作る。
+    /// 入力行からGROUP BYキーを作る。
     let private aggKeyOfRow (resolve: Prepared) (groupBy: Expr list) (row: SqlValue array) =
         let keys = Array.zeroCreate<SqlValue> groupBy.Length
         aggFillKeys resolve row keys 0 groupBy
 
-    /// DECIMAL の加算（範囲超過を検査する）。
+    /// DECIMALの加算（範囲超過を検査する）。
     let private aggAddDecimal (a: decimal) (b: decimal) =
         let maxD = System.Decimal.MaxValue
         let minD = System.Decimal.MinValue
@@ -83,13 +83,14 @@ module internal OpsAggregate =
         else
             DbOk(a + b)
 
+    /// 集約値を符号化してBLOBにする（スピル用）。
     let private aggSpillEncode (v: SqlValue) =
         ValueCodec.writeValues [| v |] Writer.Empty
         |> Result.map (fun w -> SqlValue.Blob(Writer.toArray w))
 
-    /// DISTINCT の見た値を退避ファイルへ流す。
-    /// 1行は「正規化キー」「元の値」の 2列。
-    /// キーで重複を判定するので、型・スケールの違う同じ値（`1` と `1.0`）も 1つに畳める。
+    /// DISTINCTの見た値を退避ファイルへ流す。
+    /// 1行は「正規化キー」「元の値」の2列。
+    /// キーで重複を判定するので、型・スケールの違う同じ値（`1` と `1.0`）も1つに畳める。
     let private aggSpillSeen (budget: MemoryBudget) (acc: Acc) =
         let stamp = System.Guid.NewGuid().ToString "N"
 
@@ -114,8 +115,8 @@ module internal OpsAggregate =
                             SeenRuns = path :: acc.SeenRuns
                         }
 
-    /// SUM / AVG の 1値加算。
-    /// REAL は非有限、INTEGER / DECIMAL は桁あふれを検査する。
+    /// SUM / AVGの1値加算。
+    /// REALは非有限、INTEGER / DECIMALは桁あふれを検査する。
     let private aggAddSum (acc: Acc) (bump: Acc) (newSeen: Map<SqlValue, SqlValue>) (v: SqlValue) =
         match v with
         | SqlValue.Real f ->
@@ -197,7 +198,7 @@ module internal OpsAggregate =
                     else
                         DbOk updated
 
-    /// 集約に数える値（`*` は NULL 1 個、NULL は数えない）。
+    /// 集約に数える値（`*` はNULL 1個、NULLは数えない）。
     let private aggCountedValue (isStar: bool) (value: SqlValue option) =
         if isStar then
             Some SqlValue.Null
@@ -206,7 +207,7 @@ module internal OpsAggregate =
             | Some v when not (SqlValue.isNull v) -> Some v
             | _ -> None
 
-    /// DISTINCT の Seen を更新し、上限を超えたら退避する。
+    /// DISTINCTのSeenを更新し、上限を超えたら退避する。
     let private aggUpdateSeen
         (budget: MemoryBudget)
         (acc: Acc)
@@ -242,7 +243,7 @@ module internal OpsAggregate =
         else
             DbOk updated
 
-    /// 集約 1項目のアキュムレータ更新（DISTINCT 判定と退避を含む）。
+    /// 集約1項目のアキュムレータ更新（DISTINCT判定と退避を含む）。
     let private aggAddAcc (budget: MemoryBudget) (acc: Acc) (value: SqlValue option) (isStar: bool) (distinct: bool) =
         let seenKey =
             match value with
@@ -264,7 +265,7 @@ module internal OpsAggregate =
                     let bump = { a with Count = a.Count + 1L }
                     aggAddValue a bump v a.Seen
 
-    /// 集約引数を評価して 1項目を更新する。
+    /// 集約引数を評価して1項目を更新する。
     let private aggAdd
         (resolve: Prepared)
         (budget: MemoryBudget)
@@ -334,9 +335,9 @@ module internal OpsAggregate =
         | SqlValue.Blob x, SqlValue.Blob y -> Bytes.compare x y
         | _ -> 0
 
-    /// DISTINCT 集約の退避行を 1つのアキュムレータへ畳み込む再帰本体。
-    /// 同じ正規化キーの行は最初の 1行だけを使う
-    /// （複数の run に同じキーが現れても 1回だけ数える）。
+    /// DISTINCT集約の退避行を1つのアキュムレータへ畳み込む再帰本体。
+    /// 同じ正規化キーの行は最初の1行だけを使う
+    /// （複数のrunに同じキーが現れても1回だけ数える）。
     [<TailCall>]
     let rec private aggFoldDistinct (a: Acc) (previous: byte array option) (op: Op) =
         match Op.next op with
@@ -357,7 +358,7 @@ module internal OpsAggregate =
             | SqlValue.Blob _, SqlValue.Blob _ -> aggFoldDistinct a previous nxt
             | _ -> DbErr(DbError.internalError "DISTINCT 集約の退避行が不正です")
 
-    /// 退避済み DISTINCT 値をマージして確定させる。
+    /// 退避済みDISTINCT値をマージして確定させる。
     let private aggFinalizeAcc (budget: MemoryBudget) (acc: Acc) =
         if List.isEmpty acc.SeenRuns then
             DbOk acc
@@ -390,7 +391,7 @@ module internal OpsAggregate =
                         aggFoldDistinct (aggEmptyAcc acc.Kind) None sorted
                         |> DbResult.map (fun final -> { final with SeenRuns = [] })
 
-    /// アキュムレータを SQL 値へ変換する。
+    /// アキュムレータをSQL値へ変換する。
     let private aggFinishAcc (acc: Acc) =
         match acc.Kind with
         | AggFunc.Count -> SqlValue.Int acc.Count
@@ -420,7 +421,7 @@ module internal OpsAggregate =
 
         int64 (ValueCodec.managedRowBytes key) + 96L * int64 bucket.Length + seen + 64L
 
-    /// 集約結果が 0 行のときの行を作る。
+    /// 集約結果が0行のときの行を作る。
     let private aggEmptyResult =
         List.map (fun (f, _, _, _) -> aggFinishAcc (aggEmptyAcc f)) >> List.toArray
 
@@ -430,7 +431,7 @@ module internal OpsAggregate =
         | SqlValue.Int x, SqlValue.Int y -> compare x y
         | _ -> 0
 
-    /// GROUP BY キーを符号化する。
+    /// GROUP BYキーを符号化する。
     let private aggKeyOf
         (resolve: Prepared)
         (groupBy: Expr list)
@@ -444,7 +445,7 @@ module internal OpsAggregate =
     /// 退避行に連番を付ける。
     let private aggFrame (s: int64) = Array.append [| SqlValue.Int s |]
 
-    /// 退避行から GROUP BY キーを復元する。
+    /// 退避行からGROUP BYキーを復元する。
     let private aggKeyOfFrame
         (resolve: Prepared)
         (groupBy: Expr list)
@@ -507,7 +508,7 @@ module internal OpsAggregate =
             Op.compute (fun () ->
                 OpStep.OpRow(aggRowOf outputKeys.[key] buckets.[key], aggEmitGroups outputKeys buckets rest))
 
-    /// グループ表をパーティションへ退避し、マージ済みの遅延 Op を返す。
+    /// グループ表をパーティションへ退避し、マージ済みの遅延Opを返す。
     let private aggExternalize (ctx: AggContext) (startSeq: int64) (start: Op) =
         let stamp = System.Guid.NewGuid().ToString "N"
 
@@ -543,7 +544,7 @@ module internal OpsAggregate =
                             ExtSort.sortRows ctx.Budget () (fun () _ -> DbOk()) aggCompareFirst rows
                             |> Result.map (Op.map (fun f -> DbOk(Array.sub f 1 (f.Length - 1))))
 
-    /// 全バケットを確定し、グループ出力の Op を作る。
+    /// 全バケットを確定し、グループ出力のOpを作る。
     let private aggFinish (ctx: AggContext) (order: SqlValue array list) =
         ctx.Buckets
         |> Seq.map (fun kv -> kv.Key, kv.Value)
@@ -643,8 +644,8 @@ module internal OpsAggregate =
         }
 
     /// GROUP BY + 集約。
-    /// groupBy が空でも集約があれば 1グループだけ出す
-    /// （`SELECT COUNT(*) FROM 空のテーブル` が 1行を返す SQL の挙動）。
+    /// groupByが空でも集約があれば1グループだけ出す
+    /// （`SELECT COUNT(*) FROM空のテーブル` が1行を返すSQLの挙動）。
     /// <remarks>
     /// 入力行は**抱え込まない**。
     /// メモリは「グループ数 × アキュムレータ」に比例し、行数には比例しない。

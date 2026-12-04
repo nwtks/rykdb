@@ -9,9 +9,9 @@ namespace RykDb.Core
 type internal OuterScope =
     {
         Schema: Schema
-        /// 実行時に行が確定していないスコープ（計画中のクエリ自身）は None。
+        /// 実行時に行が確定していないスコープ（計画中のクエリ自身）はNone。
         Row: SqlValue array option
-        /// 外側クエリが行ごとにDBを変更し得るか（DML の式は false）。
+        /// 外側クエリが行ごとにDBを変更し得るか（DMLの式はfalse）。
         /// falseの間はEXISTSのValueSet書き換えと結果メモ化を行わない
         /// （同じ外側行でも、先行する行の更新でサブクエリの結果が変わり得る）。
         Stable: bool
@@ -19,7 +19,7 @@ type internal OuterScope =
 
 module internal PlanScope =
     /// 修飾子が内側スコープのテーブルを指しているか。
-    /// 内側に同名のテーブルがあるなら、列が無くても外側へはフォールバックしない（SQL のスコープ規則）。
+    /// 内側に同名のテーブルがあるなら、列が無くても外側へはフォールバックしない（SQLのスコープ規則）。
     let shadowedByInner (inner: Schema) (r: ColumnRef) =
         match r.Qualifier with
         | None -> false
@@ -171,7 +171,7 @@ module internal PlanScope =
         | None -> ret None
         | Some e -> sub e |> Result.map Some
 
-    /// SELECT 文の各フィールドへ置換を適用する（集合演算の枝は外す）。
+    /// SELECT文の各フィールドへ置換を適用する（集合演算の枝は外す）。
     let private substituteStatementFields
         (sub: Expr -> Result<Expr, DbError>)
         (subOpt: Expr option -> Result<Expr option, DbError>)
@@ -281,6 +281,7 @@ module internal PlanScope =
                          :: outerFrames)
                         (Visit(next.Statement, nextSchema, []))
 
+    /// SELECT文の各式へ外側参照の置換を適用する（入れ子の文には入らない）。
     let private substituteFields (scopes: OuterScope list) (inner: Schema) (s: SelectStatement) =
         let sub = substituteOuter inner scopes
         substituteStatementFields sub (substituteOpt sub) s

@@ -232,7 +232,7 @@ module internal Catalog =
     let implicitIndexName (table: string) (ordinal: int) = sprintf "__unique_%s_%d" table ordinal
 
     /// ユーザーが作成・削除できない予約索引名か。
-    /// 暗黙の UNIQUE 索引をDROPして制約を消せないようにする。
+    /// 暗黙のUNIQUE索引をDROPして制約を消せないようにする。
     let isReservedIndexName (name: string) =
         name.StartsWith("__unique_", System.StringComparison.OrdinalIgnoreCase)
 
@@ -397,7 +397,7 @@ module internal Catalog =
         tableBatches @ indexBatches @ statsBatches @ deleteBatches
 
     /// カタログを保存する（消えた定義はtombstoneで落とす）。
-    /// previousは保存前のカタログ（store にあった内容）。
+    /// previousは保存前のカタログ（storeにあった内容）。
     /// 書き込みは「前回から変わった定義」と「消えた定義」の差分だけにする。
     /// 定義の比較は保存形（エンコード後）のバイト列で行う
     /// （`Expr` は構造比較できないため、カタログのレコードどうしは比べられない）。
@@ -452,7 +452,7 @@ module internal Catalog =
             |> Result.map (fun s -> addStats s c)
         | _ -> Ok c
 
-    /// カタログ値から保存バイト列を取り出す（値が無いか不正なら None）。
+    /// カタログ値から保存バイト列を取り出す（値が無いか不正ならNone）。
     let private catalogValueBytes (value: SqlValue array option) = value |> Option.bind catalogValueOf
 
     /// カタログ行1件を現在のカタログへ適用する。

@@ -1,45 +1,45 @@
 // ===========================================================================
 // Session — 公開エントリポイント。
-// ライブラリ利用者・CLI・TCP サーバはこの層だけを見る。
+// ライブラリ利用者・CLI・TCPサーバはこの層だけを見る。
 //
-// * committed state は `DatabaseHost`（internal）が隠し、
-//   Session は接続ローカルの transaction だけを持つ。
-// * SELECT のみの Execute は並行実行でき、書き込み・transaction 操作・Close は直列化される。
-//   明示 transaction の中の SELECT / DML も、ホストの書き込み gate を取らずに実行できる。
-//   読み取りは入口で状態とスナップショット（ファイル pin）を同じ短いロック区間で取る。
-// * Close は実行中の読み取りが終わるのを待つ。1つの Session は 1つの論理接続。
-// * Execute は複数文を順に実行し、途中で失敗してもそれ以前に成功した文の状態は失わない。
+// * committed stateは `DatabaseHost`（internal）が隠し、
+//   Sessionは接続ローカルのtransactionだけを持つ。
+// * SELECTのみのExecuteは並行実行でき、書き込み・transaction操作・Closeは直列化される。
+//   明示transactionの中のSELECT / DMLも、ホストの書き込みgateを取らずに実行できる。
+//   読み取りは入口で状態とスナップショット（ファイルpin）を同じ短いロック区間で取る。
+// * Closeは実行中の読み取りが終わるのを待つ。1つのSessionは1つの論理接続。
+// * Executeは複数文を順に実行し、途中で失敗してもそれ以前に成功した文の状態は失わない。
 // ===========================================================================
 
 namespace RykDb.Core
 
-/// Session の結果上限と作業メモリ。
+/// Sessionの結果上限と作業メモリ。
 [<NoEquality; NoComparison>]
 type SessionOptions =
     {
-        /// 1回の Execute で保持する SELECT 行数の上限。
+        /// 1回のExecuteで保持するSELECT行数の上限。
         /// `-1` で無制限（`-2` 以下はエラー）。
         MaxResultRows: int64
-        /// 1回の Execute で保持する SELECT 行のメモリ概算上限。
+        /// 1回のExecuteで保持するSELECT行のメモリ概算上限。
         /// `-1` で無制限（`-2` 以下はエラー）。
         MaxResultBytes: int64
-        /// JOIN / DISTINCT / GROUP BY / IN が作業用に保持してよいメモリの概算上限（バイト）。
+        /// JOIN / DISTINCT / GROUP BY / INが作業用に保持してよいメモリの概算上限（バイト）。
         /// 超えた分は一時ファイルへ退避する。`-1` で無制限（`-2` 以下はエラー）。
         WorkMemBytes: int64
-        /// ORDER BY の受け皿（メモリ内で整列する上限）。
-        /// 超えた分は一時ファイルの run へ退避する。`-1` で無制限（`-2` 以下はエラー）。
+        /// ORDER BYの受け皿（メモリ内で整列する上限）。
+        /// 超えた分は一時ファイルのrunへ退避する。`-1` で無制限（`-2` 以下はエラー）。
         SortBufferBytes: int64
-        /// 一時ファイルの置き場所（`None` は OS の一時ディレクトリ）。
+        /// 一時ファイルの置き場所（`None` はOSの一時ディレクトリ）。
         SpillDirectory: string option
-        /// 相関サブクエリの decorrelation を有効にする（診断・A/B 用。既定は true）。
+        /// 相関サブクエリのdecorrelationを有効にする（診断・A/B用。既定はtrue）。
         Decorrelate: bool
-        /// ANALYZE のキャンセル。
+        /// ANALYZEのキャンセル。
         CancelAnalysis: System.Threading.CancellationToken
-        /// ANALYZE の進捗（処理名, 処理済み行数）。
+        /// ANALYZEの進捗（処理名, 処理済み行数）。
         OnAnalyzeProgress: (string * int64 -> unit) option
     }
 
-    /// 既定値（結果 100万行 / 256MiB、作業 256MiB、ソート受け皿 64MiB）。
+    /// 既定値（結果100万行 / 256MiB、作業256MiB、ソート受け皿64MiB）。
     static member Default =
         {
             MaxResultRows = 1_000_000L
@@ -66,8 +66,8 @@ type SessionOptions =
 
 /// `RowReader` の読み取り状態。
 /// <remarks>
-/// 「読んでいる / 読み終えた / 閉じた」を 1つの値で表す。
-/// `Reading` だけが走査と snapshot を保持している（他 2状態は解放済み）。
+/// 「読んでいる / 読み終えた / 閉じた」を1つの値で表す。
+/// `Reading` だけが走査とsnapshotを保持している（他2状態は解放済み）。
 /// </remarks>
 [<NoEquality; NoComparison>]
 type private RowReaderState =
@@ -78,10 +78,10 @@ type private RowReaderState =
     /// `Dispose` / 読み取りエラーでリソースを解放した。
     | Closed
 
-/// SELECT 結果を1行ずつ読むリーダー。
+/// SELECT結果を1行ずつ読むリーダー。
 /// <remarks>
 /// `Session.TryOpenReader` が返す。
-/// 読み終わるか `Dispose` するまで snapshot と走査リソースを保持する。
+/// 読み終わるか `Dispose` するまでsnapshotと走査リソースを保持する。
 /// 1つのインスタンスを複数スレッドから同時に使ってはならない。
 /// </remarks>
 type RowReader internal (columns: string array, op: Op, release: unit -> unit) =
@@ -90,7 +90,7 @@ type RowReader internal (columns: string array, op: Op, release: unit -> unit) =
 
     /// リソースを解放して次の状態にする。
     /// `Reading` 以外（既に解放済み）なら何もしないので、
-    /// `release` は 1回しか呼ばれない。
+    /// `release` は1回しか呼ばれない。
     let releaseTo (next: RowReaderState) =
         match state with
         | Reading _ ->
@@ -139,18 +139,18 @@ type RowReader internal (columns: string array, op: Op, release: unit -> unit) =
 
 type internal ResultBudget = { RowsLeft: int64; BytesLeft: int64 }
 
-/// `Execute` の前後で transaction の状態がどう変わったか。
+/// `Execute` の前後でtransactionの状態がどう変わったか。
 /// <remarks>
-/// `Execute` の内部で transaction の遷移を判定するために使う
-/// （公開 API には出さない）。
+/// `Execute` の内部でtransactionの遷移を判定するために使う
+/// （公開APIには出さない）。
 /// </remarks>
 [<RequireQualifiedAccess>]
 type private SessionTransactionChange =
-    /// transaction の状態は変わっていない。
+    /// transactionの状態は変わっていない。
     | NoChange
-    /// この実行で transaction が始まった。
+    /// この実行でtransactionが始まった。
     | Started
-    /// この実行で transaction が終わった（COMMIT / ROLLBACK）。
+    /// この実行でtransactionが終わった（COMMIT / ROLLBACK）。
     | Ended
 
 /// `Session` の接続ローカル状態。
@@ -167,25 +167,25 @@ type private LocalSession =
 /// データベースへのセッション（1接続）。
 /// <remarks>
 /// 実際のコミット状態（Store / Catalog / Manager）は `DatabaseHost` が共有し、
-/// ここには接続だけが持つ transaction を置く。
-/// SELECT のみの `Execute` は複数スレッドから並行実行できる。
-/// 書き込み・transaction 操作・`Close` は接続内で直列化される。
-/// 実行中の transaction がある間も接続内では直列化されるが、
-/// SELECT / DML はホストの書き込み gate を取らない
-/// （read-your-writes は接続ローカルの `Pending` で保つ）。
+/// ここには接続だけが持つtransactionを置く。
+/// SELECTのみの `Execute` は複数スレッドから並行実行できる。
+/// 書き込み・transaction操作・`Close` は接続内で直列化される。
+/// 実行中のtransactionがある間も接続内では直列化されるが、
+/// SELECT / DMLはホストの書き込みgateを取らない
+/// （read-your-writesは接続ローカルの `Pending` で保つ）。
 /// </remarks>
 type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bool) =
     /// 接続ローカル（`local` / `readers`）を保護する短いロック。
     /// 読み取りは入口と出口でしか取らないので、実行中の書き込みに待たされない。
     let stateGate = obj ()
 
-    /// 書き込み・transaction 操作・Close を接続内で直列化するロック。
+    /// 書き込み・transaction操作・Closeを接続内で直列化するロック。
     let writeGate = obj ()
 
-    /// 接続だけが持つ状態（Open / Closed、実行中の transaction）。
+    /// 接続だけが持つ状態（Open / Closed、実行中のtransaction）。
     let mutable local = LocalSession.Open TxnState.none
 
-    /// 実行中の読み取り数（Close は 0 になるまで待つ）。
+    /// 実行中の読み取り数（Closeは0になるまで待つ）。
     let mutable readers = 0
 
     /// `SessionOptions` を実行用の上限へ変換したもの。
@@ -248,7 +248,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
     let closedError () =
         DbError.internalError "Session は閉じられています"
 
-    /// バッチの結果を 1つの結果へまとめる。
+    /// バッチの結果を1つの結果へまとめる。
     let summarize (results: StatementResult list) =
         let selects = results |> List.filter (fun r -> not (Array.isEmpty r.Columns))
 
@@ -279,11 +279,11 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
                 runReadLoop limits readState registration (consumeBudget result budget) (result :: acc) tail
             | Error e -> err e
 
-    /// 接続内で文を 1つずつ直列化して実行する（末尾再帰）。
-    /// transaction 中の SELECT / DML はホストの writeGate を取らず、
+    /// 接続内で文を1つずつ直列化して実行する（末尾再帰）。
+    /// transaction中のSELECT / DMLはホストのwriteGateを取らず、
     /// 接続ローカルの `Pending` だけを更新する。
-    /// ANALYZE は全表走査をホストの writeGate の外で行う。
-    /// BEGIN / COMMIT / ROLLBACK と transaction 外の他の文はホストの writeGate を通る。
+    /// ANALYZEは全表走査をホストのwriteGateの外で行う。
+    /// BEGIN / COMMIT / ROLLBACKとtransaction外の他の文はホストのwriteGateを通る。
     [<TailCall>]
     let rec runExclusiveLoop
         (host: DatabaseHost)
@@ -323,7 +323,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
                 runExclusiveLoop host limits setState (consumeBudget result budget) (result :: acc) next tail
             | Error e -> err e
 
-    /// SELECT / EXPLAIN / SHOW / DESCRIBE だけのバッチか。
+    /// SELECT / EXPLAIN / SHOW / DESCRIBEだけのバッチか。
     let isReadOnlyBatch =
         List.forall (function
             | Statement.Select _
@@ -347,7 +347,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
             | SqlValue.Blob b when isNull b -> err (DbError.typeError "パラメータの BLOB に null 配列は指定できません")
             | _ -> validateParametersLoop parameters (i + 1)
 
-    /// ゲートを跨ぐ例外を InternalError に変換して実行する。
+    /// ゲートを跨ぐ例外をInternalErrorに変換して実行する。
     let executeStatementsCore
         (isReadOnlyBatch: Statement list -> bool)
         (runRead: Statement list -> Result<'a, DbError>)
@@ -362,18 +362,18 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
         with ex ->
             err (DbError.internalError ex.Message)
 
-    /// fsync 失敗後でも受け付ける文（transaction を閉じる ROLLBACK だけ）。
-    /// ROLLBACK は WAL を書かないので、失敗状態でも安全に通せる。
+    /// fsync失敗後でも受け付ける文（transactionを閉じるROLLBACKだけ）。
+    /// ROLLBACKはWALを書かないので、失敗状態でも安全に通せる。
     let isClosingStatement =
         function
         | Statement.Rollback -> true
         | _ -> false
 
-    /// 解析済みの文を実行する（ゲート＝closed / durability を確認した後）。
+    /// 解析済みの文を実行する（ゲート＝closed / durabilityを確認した後）。
     /// <remarks>
-    /// fsync 失敗後も **transaction を閉じる ROLLBACK だけ**は受け付ける。
-    /// 残したままだと接続が transaction を閉じられず、切断するまで回収できない。
-    /// ROLLBACK は WAL を書かないので安全に通せる。
+    /// fsync失敗後も **transactionを閉じるROLLBACKだけ**は受け付ける。
+    /// 残したままだと接続がtransactionを閉じられず、切断するまで回収できない。
+    /// ROLLBACKはWALを書かないので安全に通せる。
     /// それ以外の文は従来どおり同じエラーで失敗する。
     /// </remarks>
     let executeCore
@@ -397,7 +397,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
                     | Some e when not (List.forall isClosingStatement statements) -> err e
                     | _ -> runStatements statements
 
-    /// RowReader のリソースを解放する。
+    /// RowReaderのリソースを解放する。
     let readerRelease (exitRead: System.IDisposable -> unit) (stream: SelectStream) (lease: System.IDisposable) =
         try
             stream.Cleanup()
@@ -458,14 +458,14 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
                     | Ok _ -> ret None
                     | Error e -> err e
 
-    /// Close 済みか。
+    /// Close済みか。
     let isClosed () =
         lock stateGate (fun () ->
             match local with
             | LocalSession.Closed -> true
             | LocalSession.Open _ -> false)
 
-    /// 接続が transaction 中か。
+    /// 接続がtransaction中か。
     let inTransaction () =
         lock stateGate (fun () ->
             match local with
@@ -473,9 +473,9 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
             | LocalSession.Open state -> TxnState.inTransaction state)
 
     /// 接続内で文を直列化する経路。
-    /// 文を 1つずつ実行し、成功するたびに接続ローカルの状態を更新する。
-    /// transaction 中の SELECT / DML は host の writeGate を取らない。
-    /// WAL の fsync 待ちは host が writeGate の外で行う。
+    /// 文を1つずつ実行し、成功するたびに接続ローカルの状態を更新する。
+    /// transaction中のSELECT / DMLはhostのwriteGateを取らない。
+    /// WALのfsync待ちはhostがwriteGateの外で行う。
     let runExclusive (statements: Statement list) =
         lock writeGate (fun () ->
             match lock stateGate (fun () -> local) with
@@ -503,9 +503,9 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
                     ret (summarize results, change))
 
     /// 読み取りの入口。
-    /// closed ならエラー、transaction 中なら None（接続内で直列化する経路へ）。
-    /// スナップショット取得と readers の加算を同じロック区間で行う
-    /// （間に commit + flush + compaction が入ると、古い snapshot に必要な版が消え得るため）。
+    /// closedならエラー、transaction中ならNone（接続内で直列化する経路へ）。
+    /// スナップショット取得とreadersの加算を同じロック区間で行う
+    /// （間にcommit + flush + compactionが入ると、古いsnapshotに必要な版が消え得るため）。
     let tryEnterRead () =
         lock stateGate (fun () ->
             match local with
@@ -518,7 +518,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
                     ret (Some(readState, registration, lease)))
 
     /// 読み取りの出口。
-    /// lease を返して readers を減らす。
+    /// leaseを返してreadersを減らす。
     let exitRead (lease: System.IDisposable) =
         lease.Dispose()
 
@@ -529,7 +529,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
                 System.Threading.Monitor.PulseAll stateGate)
 
     /// 読み取り経路。
-    /// SELECT / EXPLAIN だけを、捕捉したスナップショットに対してロックなしで実行する。
+    /// SELECT / EXPLAINだけを、捕捉したスナップショットに対してロックなしで実行する。
     let runRead (statements: Statement list) =
         match tryEnterRead () with
         | Ok None -> runExclusive statements
@@ -550,7 +550,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
         else
             validateParametersLoop parameters 0
 
-    /// 解析済みの文を実行する（ゲート＝closed / durability を確認した後）。
+    /// 解析済みの文を実行する（ゲート＝closed / durabilityを確認した後）。
     /// <remarks>
     /// 想定外の例外がゲート（`writeGate` / `readers` / lease）を跨いで呼び出し側へ漏れると、
     /// `Close` が永久に待つなど後続の操作が壊れる。
@@ -559,7 +559,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
     let executeStatementsCore (statements: Statement list) =
         executeStatementsCore isReadOnlyBatch runRead runExclusive statements
 
-    /// 単一文または複数文を実行し、transaction の遷移も返す。
+    /// 単一文または複数文を実行し、transactionの遷移も返す。
     let executeCore (sql: string) (parameters: SqlValue array) =
         executeCore isClosed host validateParameters executeStatementsCore sql parameters
 
@@ -578,11 +578,11 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
                     lock stateGate (fun () -> local <- LocalSession.Open next)
                     ()))
 
-    /// DB を開く（background compaction 有効、既定の上限）。
+    /// DBを開く（background compaction有効、既定の上限）。
     static member OpenWith(root: string) =
         Session.OpenWith(root, SessionOptions.Default)
 
-    /// DB を開く（background compaction 有効、指定した上限）。
+    /// DBを開く（background compaction有効、指定した上限）。
     static member OpenWith(root: string, options: SessionOptions) =
         SessionOptions.Validate options
         >>= fun () ->
@@ -591,7 +591,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
             DatabaseHost.OpenWithBackground root
             |> Result.map (fun host -> new Session(host, options, true))
 
-    /// テスト・ベンチ用: 同期 compaction で開く（ホストを所有する）。
+    /// テスト・ベンチ用: 同期compactionで開く（ホストを所有する）。
     static member internal OpenWithSync(root: string, options: SessionOptions) =
         SessionOptions.Validate options
         >>= fun () ->
@@ -600,7 +600,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
             DatabaseHost.OpenWith root
             |> Result.map (fun host -> new Session(host, options, true))
 
-    /// テスト・内部用: 既に開いた `RowStore` から Session を作る（ホストを所有する）。
+    /// テスト・内部用: 既に開いた `RowStore` からSessionを作る（ホストを所有する）。
     static member internal OpenWithStore(root: string, options: SessionOptions, store: RowStore) =
         SessionOptions.Validate options
         >>= fun () ->
@@ -608,19 +608,19 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
             |> Result.map (fun host -> new Session(host, options, true))
 
     /// テスト・内部用: 既に開いた `DatabaseHost` から接続を作る。
-    /// `ownsHost = false` なら `Close` は自分の transaction を rollback するだけで、DB は閉じない。
+    /// `ownsHost = false` なら `Close` は自分のtransactionをrollbackするだけで、DBは閉じない。
     static member internal Create(host: DatabaseHost, options: SessionOptions, ownsHost: bool) =
         new Session(host, options, ownsHost)
 
-    /// 実行中の transaction があるか。
+    /// 実行中のtransactionがあるか。
     member _.InTransaction = inTransaction ()
 
-    /// 直近の flush 失敗（成功したら None）。
-    /// WAL へ commit 済みのため書き込みは継続できるが、SSTable 化が失敗している。
+    /// 直近のflush失敗（成功したらNone）。
+    /// WALへcommit済みのため書き込みは継続できるが、SSTable化が失敗している。
     member _.LastFlushError = host.Committed.Store.Engine.LastFlushError
 
-    /// 直近の background compaction の失敗（成功したら None）。
-    /// 同期 compaction で開いた場合は常に None。
+    /// 直近のbackground compactionの失敗（成功したらNone）。
+    /// 同期compactionで開いた場合は常にNone。
     member _.LastCompactionError =
         host.Committed.Store.Host
         |> Option.bind (fun coordinator -> coordinator.LastCompactionError)
@@ -632,47 +632,47 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
             | LocalSession.Closed -> err (closedError ())
             | LocalSession.Open _ -> ret (host.Committed.Catalog.Tables |> List.map _.Name))
 
-    /// 単一の SELECT を materialize せずにストリーミング用に開く。
+    /// 単一のSELECTをmaterializeせずにストリーミング用に開く。
     /// <remarks>
-    /// 対象は「文が1つだけで、それが SELECT」の場合のみ。
-    /// それ以外（複数文・非 SELECT・空 SQL・transaction 中）は `Ok None` を返すので、
+    /// 対象は「文が1つだけで、それがSELECT」の場合のみ。
+    /// それ以外（複数文・非SELECT・空SQL・transaction中）は `Ok None` を返すので、
     /// 呼び出し側は `Execute` にフォールバックする。
     /// 結果は `SessionOptions` の `MaxResultRows` / `MaxResultBytes` で制限しない
     /// （保持せずに1行ずつ返すため）。
-    /// 必要なら SQL の `LIMIT` を使う。
+    /// 必要ならSQLの `LIMIT` を使う。
     /// 返した `RowReader` は使い終わったら `Dispose` すること。
     /// </remarks>
     member _.TryOpenReader(sql: string) = tryOpenReaderCore sql [||]
 
-    /// パラメータ付きで単一 SELECT をストリーミング用に開く。
-    /// SQL 中の `?` の扱いは `Execute(sql, parameters)` と同じ。
-    /// 値は SQL 文字列へ連結せず `Expr.Value` として埋め込むため、
-    /// 値の内容で SQL の構文が変わることはない。
+    /// パラメータ付きで単一SELECTをストリーミング用に開く。
+    /// SQL中の `?` の扱いは `Execute(sql, parameters)` と同じ。
+    /// 値はSQL文字列へ連結せず `Expr.Value` として埋め込むため、
+    /// 値の内容でSQLの構文が変わることはない。
     member _.TryOpenReader(sql: string, parameters: SqlValue array) = tryOpenReaderCore sql parameters
 
     /// 単一文または複数文を実行する。
     /// <remarks>
-    /// 文は順に実行され、成功するたびに接続ローカルの状態と committed state が更新される。
+    /// 文は順に実行され、成功するたびに接続ローカルの状態とcommitted stateが更新される。
     /// 途中の文が失敗した場合、それ以前に成功した文の状態は保持される。
-    /// `BEGIN` 済みなら transaction は開いたままになるので、
+    /// `BEGIN` 済みならtransactionは開いたままになるので、
     /// 必要に応じて `Rollback()` すること。
-    /// SELECT だけのバッチは、実行中の書き込みと並行して実行される。
+    /// SELECTだけのバッチは、実行中の書き込みと並行して実行される。
     /// </remarks>
     member _.Execute(sql: string) = executeCore sql [||] |> Result.map fst
 
     /// パラメータ付きで単一文または複数文を実行する。
     /// <remarks>
-    /// SQL 中の `?` は、出現順に `parameters` の値へ置き換えられる。
+    /// SQL中の `?` は、出現順に `parameters` の値へ置き換えられる。
     /// 個数が一致しない場合は `TypeError` になる。
-    /// 値は SQL リテラルと同じく式として評価される
+    /// 値はSQLリテラルと同じく式として評価される
     /// （`LIMIT ?` や `LIKE ?`、`INSERT ... VALUES (?, ?)` にも使える）。
-    /// 値は SQL 文字列へ連結せず `Expr.Value` として埋め込むため、
-    /// 値の内容で SQL の構文が変わることはない。
+    /// 値はSQL文字列へ連結せず `Expr.Value` として埋め込むため、
+    /// 値の内容でSQLの構文が変わることはない。
     /// </remarks>
     member _.Execute(sql: string, parameters: SqlValue array) =
         executeCore sql parameters |> Result.map fst
 
-    /// 解析済みの 1文を実行する（テスト・ベンチ用。`Execute` と同じゲートを通る）。
+    /// 解析済みの1文を実行する（テスト・ベンチ用。`Execute` と同じゲートを通る）。
     member internal _.ExecuteStatement(stmt: Statement) =
         if isClosed () then
             err (closedError ())
@@ -681,9 +681,9 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
             | Some e when not (isClosingStatement stmt) -> err e
             | _ -> executeStatementsCore [ stmt ] |> Result.map fst
 
-    /// SELECT の計画だけを組み立てる（テスト・ベンチ用）。
+    /// SELECTの計画だけを組み立てる（テスト・ベンチ用）。
     /// <remarks>
-    /// 書き込みを挟まない用途に限る（固定 snapshot を ActiveSnapshot に登録しない）。
+    /// 書き込みを挟まない用途に限る（固定snapshotをActiveSnapshotに登録しない）。
     /// </remarks>
     member internal _.PrepareSelect(stmt: SelectStatement) =
         Engine.prepareSelect (ExecState.ofCommitted host.Committed) stmt
@@ -695,14 +695,14 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
     member _.Begin() = beginTransaction false
 
     /// トランザクションを始める。
-    /// `readOnly` が true なら DML と DDL を拒否し、DDL の可否判定でも数えない。
+    /// `readOnly` がtrueならDMLとDDLを拒否し、DDLの可否判定でも数えない。
     member _.Begin(readOnly: bool) = beginTransaction readOnly
 
     /// COMMIT。
     /// <remarks>
-    /// write-write 競合で失敗した場合、host が transaction を abort する。
-    /// 接続は transaction 外へ戻り、`ConflictError` が返る
-    /// （同じ snapshot のまま再 COMMIT しても永久に競合するため）。
+    /// write-write競合で失敗した場合、hostがtransactionをabortする。
+    /// 接続はtransaction外へ戻り、`ConflictError` が返る
+    /// （同じsnapshotのまま再COMMITしても永久に競合するため）。
     /// </remarks>
     member _.Commit() =
         lock writeGate (fun () ->
@@ -722,7 +722,7 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
 
     /// ROLLBACK。
     /// <remarks>
-    /// transaction が無い場合は何もしない（自動 rollback 済みでも後始末を失敗させない）。
+    /// transactionが無い場合は何もしない（自動rollback済みでも後始末を失敗させない）。
     /// </remarks>
     member _.Rollback() =
         lock writeGate (fun () ->
@@ -734,12 +734,12 @@ type Session internal (host: DatabaseHost, options: SessionOptions, ownsHost: bo
 
     /// このセッションを閉じる。
     /// <remarks>
-    /// 進行中の transaction は rollback してから閉じる。
+    /// 進行中のtransactionはrollbackしてから閉じる。
     /// 実行中の読み取りがある場合は、それらが完了するまで待つ。
-    /// 二重 Close は安全。Close 後の呼び出しはエラーになる。
-    /// `Session.OpenWith` で開いたセッション（ホストを所有）は DB 全体を閉じる。
-    /// `SessionPool.CreateSession` で作ったセッションは、自分の transaction を rollback するだけで、
-    /// DB は `SessionPool.Close` まで開いたままになる。
+    /// 二重Closeは安全。Close後の呼び出しはエラーになる。
+    /// `Session.OpenWith` で開いたセッション（ホストを所有）はDB全体を閉じる。
+    /// `SessionPool.CreateSession` で作ったセッションは、自分のtransactionをrollbackするだけで、
+    /// DBは `SessionPool.Close` まで開いたままになる。
     /// </remarks>
     member _.Close() =
         lock writeGate (fun () ->

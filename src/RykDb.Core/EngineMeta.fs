@@ -1,14 +1,14 @@
 // ===========================================================================
-// EngineMeta — SHOW / DESCRIBE の読み取り専用メタデータ。
+// EngineMeta — SHOW / DESCRIBEの読み取り専用メタデータ。
 // ===========================================================================
 
 namespace RykDb.Core
 
 module internal EngineMeta =
-    /// 列の SQL 型名。
+    /// 列のSQL型名。
     let private typeOf (col: ColumnDefinition) = DataType.toSqlName col.DataType
 
-    /// 列レベルの REFERENCES を `表(列, ...)` または `表` にする。
+    /// 列レベルのREFERENCESを `表(列, ...)` または `表` にする。
     let private referencesColumnOf (r: ForeignKeyRef) =
         match r.ParentColumns with
         | Some cols -> sprintf "%s(%s)" r.ParentTable (System.String.Join(", ", cols))
@@ -18,7 +18,7 @@ module internal EngineMeta =
     let private referencesOf (fk: ForeignKeyDefinition) =
         sprintf "%s(%s)" fk.ParentTable (System.String.Join(", ", fk.ParentColumns))
 
-    /// 列定義 1行分の SQL を組み立てる。
+    /// 列定義1行分のSQLを組み立てる。
     let private columnSql (defn: TableDefinition) (col: ColumnDefinition) =
         let isCompositePk = defn.PrimaryKeyColumns.Length > 1
 
@@ -42,7 +42,7 @@ module internal EngineMeta =
 
         "  " + System.String.Join(" ", parts)
 
-    /// テーブルレベルの制約（複合主キー・テーブル UNIQUE・外部キー）の SQL。
+    /// テーブルレベルの制約（複合主キー・テーブルUNIQUE・外部キー）のSQL。
     let private tableConstraintSql (catalog: Catalog) (defn: TableDefinition) =
         let compositePk =
             if defn.PrimaryKeyColumns.Length > 1 then
@@ -71,7 +71,7 @@ module internal EngineMeta =
 
         compositePk @ tableUnique @ foreignKeys
 
-    /// `SHOW CREATE TABLE` の 1行分（再実行できる DDL 文字列）。
+    /// `SHOW CREATE TABLE` の1行分（再実行できるDDL文字列）。
     let createTableSql (catalog: Catalog) (defn: TableDefinition) =
         let lines =
             (defn.Columns |> List.map (columnSql defn)) @ tableConstraintSql catalog defn
@@ -133,7 +133,7 @@ module internal EngineMeta =
                 [| "column"; "type"; "nullable"; "primary_key"; "unique"; "default" |]
                 (rows |> Array.ofList)
 
-    /// `SHOW CREATE TABLE` の DDL 文字列。
+    /// `SHOW CREATE TABLE` のDDL文字列。
     let showCreateTable (catalog: Catalog) (table: string) =
         match Catalog.findTable table catalog with
         | None -> err (sprintf "テーブル %s が存在しません" table |> DbError.notFound)

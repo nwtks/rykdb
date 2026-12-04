@@ -1,16 +1,16 @@
 // ===========================================================================
 // 並行性のベンチマーク。
 //
-// 目的: 読み取りの並行性と、長い transaction が commit に与える影響を測る。
+// 目的: 読み取りの並行性と、長いtransactionがcommitに与える影響を測る。
 //   * ParallelConstantSelect: 4接続 × 25回の `SELECT 1`。
-//     parse / plan / snapshot 登録・解除の固定費を見る（走査を含まない）。
+//     parse / plan / snapshot登録・解除の固定費を見る（走査を含まない）。
 //   * ParallelSelect: 4接続 × 25回の `SELECT COUNT(*) FROM t`（全走査）。
-//   * ReadOnlyTxnSelect: 読み取り専用 transaction の中で同じ走査をする。
-//   * CommitWithLongReadOnlyTxn: 読み取り専用 transaction を開いたまま
-//     別接続で 100 回 autocommit する（`LastCommitted` が固定される側）。
-//   * CommitWithoutLongTxn: 同上で長い transaction が無い場合。
-//   * CommitWithManyActive: 64 個の書き込み transaction を開いてから全部 commit する
-//     （`activeSnapshot` の走査コストが active 数に比例する側）。
+//   * ReadOnlyTxnSelect: 読み取り専用transactionの中で同じ走査をする。
+//   * CommitWithLongReadOnlyTxn: 読み取り専用transactionを開いたまま
+//     別接続で100回autocommitする（`LastCommitted` が固定される側）。
+//   * CommitWithoutLongTxn: 同上で長いtransactionが無い場合。
+//   * CommitWithManyActive: 64個の書き込みtransactionを開いてから全部commitする
+//     （`activeSnapshot` の走査コストがactive数に比例する側）。
 //
 // 使い方:
 //   dotnet run -c Release --project tools/RykDb.Bench -- --class concurrency --quick
@@ -40,15 +40,15 @@ type ConcurrencyBenchmarks() =
     let exec (s: Session) (sql: string) =
         ConcurrencyCheck.ok (s.Execute sql) |> ignore
 
-    /// 1回の計測で 1接続が実行する SELECT の回数。
+    /// 1回の計測で1接続が実行するSELECTの回数。
     [<Literal>]
     let QueriesPerSession = 25
 
-    /// 長い transaction を開いたまま行う autocommit の回数。
+    /// 長いtransactionを開いたまま行うautocommitの回数。
     [<Literal>]
     let CommitsPerInvocation = 100
 
-    /// 同時に開く書き込み transaction の数。
+    /// 同時に開く書き込みtransactionの数。
     [<Literal>]
     let ActiveTransactions = 64
 

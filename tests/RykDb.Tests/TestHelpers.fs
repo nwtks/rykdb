@@ -7,22 +7,22 @@ module internal RykDb.TestHelpers
 open Xunit
 open RykDb.Core
 
-/// Entry option を None ならテストを落とす。
+/// Entry optionをNoneならテストを落とす。
 let entry (e: Entry option) =
     match e with
     | Some v -> v
     | None -> failwith "エントリが見つかりません"
 
-/// Option が Some でなければテストを落とす。
-/// `None` のまま `.Value` を呼ぶと NullReferenceException になり、
+/// OptionがSomeでなければテストを落とす。
+/// `None` のまま `.Value` を呼ぶとNullReferenceExceptionになり、
 /// どのテストがどの理由で落ちたか分からなくなるのを避ける。
 let expectSome (label: string) (o: 'T option) =
     match o with
     | Some v -> v
     | None -> failwithf "%s: None です" label
 
-/// Version の不変条件（レベル構成・番号の一意性・範囲の並び）を検査する。
-/// VersionSetTests と VersionCoordinatorTests（並行ストレス）で共有する。
+/// Versionの不変条件（レベル構成・番号の一意性・範囲の並び）を検査する。
+/// VersionSetTestsとVersionCoordinatorTests（並行ストレス）で共有する。
 let validateVersion (v: Version) =
     let fail msg =
         err (DbError.internalError ("Version: " + msg))
@@ -93,32 +93,32 @@ let validateVersion (v: Version) =
         return! seq { 0 .. Levels.Max } |> foldOk checkLevel ()
     }
 
-/// Result が Ok でなければテストを落とす。Err なら DbError を表示する。
+/// ResultがOkでなければテストを落とす。ErrならDbErrorを表示する。
 let ok (r: Result<'T, DbError>) : 'T =
     match r with
     | Ok v -> v
     | Error e -> failwithf "Result が Error でした: %s" (DbError.toDisplayString e)
 
-/// Result の Ok 値を取り出す。Err なら 0 を返す（数値比較の補助など）。
+/// ResultのOk値を取り出す。Errなら0を返す（数値比較の補助など）。
 let okOr defaultValue (r: Result<'T, DbError>) : 'T =
     match r with
     | Ok v -> v
     | Error _ -> defaultValue
 
-/// DbResult の成功値を取り出す。Err ならテストを失敗させる。
+/// DbResultの成功値を取り出す。Errならテストを失敗させる。
 let okV (r: DbResult<'T>) : 'T =
     match r with
     | DbOk v -> v
     | DbErr e -> failwithf "DbResult が Error でした: %s" (DbError.toDisplayString e)
 
-/// DbResult が Error であることを確認する。
+/// DbResultがErrorであることを確認する。
 let expectErrorV message (r: DbResult<'T>) =
     match r with
     | DbErr _ -> ()
     | DbOk _ -> Assert.Fail message
 
-/// テスト専用: 同じ Op 値を 2 回 `Op.next` すると失敗させる包み。
-/// `Op` の one-shot 不変条件（元の値を再利用せず、返された継続だけを使う）を機械的に検査する。
+/// テスト専用: 同じOp値を2回 `Op.next` すると失敗させる包み。
+/// `Op` のone-shot不変条件（元の値を再利用せず、返された継続だけを使う）を機械的に検査する。
 let oneShot (label: string) (op: Op) =
     let used = ref false
 
@@ -154,7 +154,7 @@ let withDir (tag: string) (f: string -> unit) =
                 ()
 
 /// スピルを強制する小さな作業領域（一時ファイルもこのディレクトリへ）。
-/// OpsTests / OpsJoinTests / SpillTests で共有する。
+/// OpsTests / OpsJoinTests / SpillTestsで共有する。
 let tightBudget (dir: string) (bytes: int64) =
     { MemoryBudget.Default with
         Work = bytes
@@ -169,7 +169,7 @@ let assertNoLeftovers (dir: string) =
     if files.Length > 0 then
         Assert.Fail(sprintf "一時ファイルが残っています: %A" (files |> Array.map System.IO.Path.GetFileName))
 
-/// 純粋な seq を SstScan に変換する。
+/// 純粋なseqをSstScanに変換する。
 let scanOfEntries (items: seq<SstEntry>) =
     let e = items.GetEnumerator()
 
@@ -183,14 +183,14 @@ let scanOfEntries (items: seq<SstEntry>) =
 
     loop ()
 
-/// テスト用メモリエンジンの keyspace ごとの永続状態。
-/// ディスクの WAL replay 相当で、store を作り直しても内容が見える。
+/// テスト用メモリエンジンのkeyspaceごとの永続状態。
+/// ディスクのWAL replay相当で、storeを作り直しても内容が見える。
 type private MemoryEngineState() =
     member val Mem = Memtable.Empty with get, set
     member val NextSeqNo = 1UL with get, set
 
-/// テスト用のメモリ StorageEngine。
-/// ディスク I/O をせず、memtable だけで getAt / scanAt / writeBatch を実装する。
+/// テスト用のメモリStorageEngine。
+/// ディスクI/Oをせず、memtableだけでgetAt / scanAt / writeBatchを実装する。
 type private MemoryStorageEngine(state: MemoryEngineState) =
     interface IStorageEngine with
         member _.NextSeqNo = state.NextSeqNo
@@ -294,13 +294,13 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
 
         member _.Close() = ret ()
 
-/// メモリ上の StorageEngine を作る（`Session` を直接組み立てるテストにも使う）。
+/// メモリ上のStorageEngineを作る（`Session` を直接組み立てるテストにも使う）。
 let memoryEngine () =
     let state = MemoryEngineState()
     MemoryStorageEngine state :> IStorageEngine
 
-/// エンジンを差し替えて、空の RowStore を作る（テスト用）。
-/// ディスクに触れないメモリ実装を渡せば、全 keyspace が 1本の LSM に載る。
+/// エンジンを差し替えて、空のRowStoreを作る（テスト用）。
+/// ディスクに触れないメモリ実装を渡せば、全keyspaceが1本のLSMに載る。
 let openStoreWith (root: string) (engine: IStorageEngine) =
     {
         Root = root
@@ -310,8 +310,8 @@ let openStoreWith (root: string) (engine: IStorageEngine) =
         Runtime = RootRuntime()
     }
 
-/// 書き込み API の使い分け（sync / deferred）を記録する engine
-/// （DDL の fsync 二重化の検査用。各リクエストは1要素で記録する）。
+/// 書き込みAPIの使い分け（sync / deferred）を記録するengine
+/// （DDLのfsync二重化の検査用。各リクエストは1要素で記録する）。
 type WriteRecordingEngine(writes: ResizeArray<string>, inner: IStorageEngine) =
     interface IStorageEngine with
         member _.NextSeqNo = inner.NextSeqNo
@@ -358,20 +358,20 @@ type WriteRecordingEngine(writes: ResizeArray<string>, inner: IStorageEngine) =
 
         member _.Close() = inner.Close()
 
-/// 書き込み履歴つきのメモリ engine を作る。
+/// 書き込み履歴つきのメモリengineを作る。
 let recordingEngine (writes: ResizeArray<string>) =
     WriteRecordingEngine(writes, memoryEngine ()) :> IStorageEngine
 
-/// メモリ上の RowStore を渡す（ディスク I/O なし）。
+/// メモリ上のRowStoreを渡す（ディスクI/Oなし）。
 let withStore (_tag: string) (f: RowStore -> unit) = f (openStoreWith "" (memoryEngine ()))
 
-/// メモリ上の DB を開いてテストし、最後に閉じる（ディスク I/O なし）。
-/// `Session` は同じインスタンスを使い続ける（`exec` は同じ Session を返す）。
+/// メモリ上のDBを開いてテストし、最後に閉じる（ディスクI/Oなし）。
+/// `Session` は同じインスタンスを使い続ける（`exec` は同じSessionを返す）。
 /// <remarks>
-/// root はテストごとに一意にする。
-/// root は DB ごとの RootRuntime / active snapshot 登録のキーなので、
-/// 空文字を共有すると並行する他のテストの transaction が DDL の排他判定に引っかかる。
-/// store 側の root は空のまま（commit intent をディスクに書かない）。
+/// rootはテストごとに一意にする。
+/// rootはDBごとのRootRuntime / active snapshot登録のキーなので、
+/// 空文字を共有すると並行する他のテストのtransactionがDDLの排他判定に引っかかる。
+/// store側のrootは空のまま（commit intentをディスクに書かない）。
 /// </remarks>
 let withSession (_tag: string) (f: Session -> unit) =
     let root = "mem:" + System.Guid.NewGuid().ToString "N"
@@ -383,7 +383,7 @@ let withSession (_tag: string) (f: Session -> unit) =
     finally
         ok (session.Close()) |> ignore
 
-/// `withSession` と同じだが、`DatabaseHost` も渡す（registry / root を直接見るテスト用）。
+/// `withSession` と同じだが、`DatabaseHost` も渡す（registry / rootを直接見るテスト用）。
 let withDbHost (_tag: string) (f: DatabaseHost -> Session -> unit) =
     let root = "mem:" + System.Guid.NewGuid().ToString "N"
     let store = openStoreWith "" (memoryEngine ())
@@ -395,13 +395,13 @@ let withDbHost (_tag: string) (f: DatabaseHost -> Session -> unit) =
     finally
         ok (session.Close()) |> ignore
 
-/// Error でなければテストを落とす（エラー内容まで見るテストは match で個別に書く）。
+/// Errorでなければテストを落とす（エラー内容まで見るテストはmatchで個別に書く）。
 let expectError (message: string) (r: Result<'a, DbError>) =
     match r with
     | Error _ -> ()
     | Ok _ -> Assert.Fail message
 
-/// 特定の ErrorKind を返さなければテストを落とす。
+/// 特定のErrorKindを返さなければテストを落とす。
 /// 「| Error e -> Assert.Equal<ErrorKind>(kind, e.Kind) | Ok _ -> Assert.Fail msg」の定型をまとめる。
 let expectErrorKind (kind: ErrorKind) (message: string) (r: Result<'a, DbError>) =
     match r with
@@ -410,7 +410,7 @@ let expectErrorKind (kind: ErrorKind) (message: string) (r: Result<'a, DbError>)
 
 /// 「<ラベル>: <実際の値（%A）>」でテストを落とす。
 /// <remarks>
-/// variant 不一致・想定外の形の定型（`| other -> failActual "X ではない" other`）。
+/// variant不一致・想定外の形の定型（`| other -> failActual "Xではない" other`）。
 /// 実際の値を必ず表示するので、原因の切り分けに失敗メッセージだけが使える。
 /// </remarks>
 let failActual (label: string) (actual: 'a) =
@@ -429,7 +429,7 @@ let col (name: string) (dt: DataType) =
         Constraint = ColumnConstraint.Empty
     }
 
-/// NOT NULL + PRIMARY KEY の列定義。
+/// NOT NULL + PRIMARY KEYの列定義。
 let pkCol (name: string) (dt: DataType) =
     { col name dt with
         Constraint =
@@ -439,7 +439,7 @@ let pkCol (name: string) (dt: DataType) =
             }
     }
 
-/// 出力 1 列（`SELECT` の出力スキーマ。修飾子と型は省略可）。
+/// 出力1列（`SELECT` の出力スキーマ。修飾子と型は省略可）。
 let outCol (name: string) (qualifier: string option) (dataType: DataType option) =
     {
         Name = name
@@ -453,7 +453,7 @@ let outSchema (cols: OutputColumn list) =
         Columns = cols |> List.toArray
     }
 
-/// 2 列（a, b）の出力スキーマ（Eval / 演算子 / ExtSort / Catalog のテストで共有）。
+/// 2列（a, b）の出力スキーマ（Eval / 演算子 / ExtSort / Catalogのテストで共有）。
 let schema2 =
     outSchema
         [
@@ -461,7 +461,7 @@ let schema2 =
             outCol "b" None (Some DataType.Integer)
         ]
 
-/// ANALYZE の列統計。
+/// ANALYZEの列統計。
 let colStats
     (name: string)
     (ndv: int64)
@@ -498,7 +498,7 @@ let colStatsHist
         Histogram = histogram
     }
 
-/// ANALYZE の索引統計。
+/// ANALYZEの索引統計。
 let idxStats (name: string) (columns: string list) (prefixNdv: int64 list) : IndexStats =
     {
         Name = name
@@ -506,7 +506,7 @@ let idxStats (name: string) (columns: string list) (prefixNdv: int64 list) : Ind
         PrefixNDV = prefixNdv
     }
 
-/// ANALYZE のテーブル統計。
+/// ANALYZEのテーブル統計。
 let tableStats (table: string) (rows: int64) (columns: ColumnStats list) (indexes: IndexStats list) : TableStats =
     {
         Table = table
@@ -541,9 +541,9 @@ let peopleSchema: TableSchema =
             ]
     }
 
-/// 索引なしの people スキーマ（DML 経路のテスト用）。
-/// `peopleSchema` は索引付きで NOT NULL 検証が付くため、索引を触らない
-/// ExecContext / DmlOps のテストではこちらを使う。
+/// 索引なしのpeopleスキーマ（DML経路のテスト用）。
+/// `peopleSchema` は索引付きでNOT NULL検証が付くため、索引を触らない
+/// ExecContext / DmlOpsのテストではこちらを使う。
 let plainPeopleSchema: TableSchema =
     {
         Name = "people"
@@ -580,8 +580,8 @@ let ordersSchema: TableSchema =
             ]
     }
 
-/// people / orders を登録済みのテスト用 ExecContext
-/// （Analyzer / Optimizer / PlanBuilder / Plan のテストで共有）。
+/// people / ordersを登録済みのテスト用ExecContext
+/// （Analyzer / Optimizer / PlanBuilder / Planのテストで共有）。
 let ctxOf (store: RowStore) =
     ExecContext.create store None
     |> ExecContext.withSchema "people" peopleSchema
@@ -594,7 +594,7 @@ let pCol (n: string) =
 let oCol (n: string) =
     Expr.Column { Qualifier = Some "orders"; Name = n }
 
-/// テスト用の SELECT 文（句は Where まで指定し、残りは既定値）。
+/// テスト用のSELECT文（句はWhereまで指定し、残りは既定値）。
 let selectOf (items: SelectItem list) (from: TableRef option) (joins: JoinClause list) (w: Expr option) =
     {
         Distinct = false
@@ -610,30 +610,30 @@ let selectOf (items: SelectItem list) (from: TableRef option) (joins: JoinClause
         SetOperations = []
     }
 
-/// INTEGER でなければテストを落とす。
+/// INTEGERでなければテストを落とす。
 let asInt (v: SqlValue) =
     match v with
     | SqlValue.Int n -> n
     | _ -> failwithf "INTEGER ではありません: %A" v
 
-/// TEXT でなければテストを落とす。
+/// TEXTでなければテストを落とす。
 let asText (v: SqlValue) =
     match v with
     | SqlValue.Text s -> s
     | _ -> failwithf "TEXT ではありません: %A" v
 
-/// BOOLEAN でなければテストを落とす。
+/// BOOLEANでなければテストを落とす。
 let asBool (v: SqlValue) =
     match v with
     | SqlValue.Bool b -> b
     | _ -> failwithf "BOOLEAN ではありません: %A" v
 
 // ---------------------------------------------------------------------------
-// Parser テストの共通ヘルパー（ParserTests / ParserExprTests で同一実装が
-// 2 ファイル分あったものを集約。失敗は failwith 系で総和化する）
+// Parserテストの共通ヘルパー（ParserTests / ParserExprTestsで同一実装が
+// 2ファイル分あったものを集約。失敗はfailwith系で総和化する）
 // ---------------------------------------------------------------------------
 
-/// SQL テキストを 1 文として解析する。複数文はエラー。
+/// SQLテキストを1文として解析する。複数文はエラー。
 let parseStatement (sql: string) =
     Parser.parseStatements sql
     >>= fun stmts ->
@@ -642,13 +642,13 @@ let parseStatement (sql: string) =
         | [] -> err (DbError.create ErrorKind.SyntaxError "文がありません")
         | _ -> err (DbError.create ErrorKind.SyntaxError "複数の文が渡されました（1 文ずつ実行してください）")
 
-/// SQL を 1 文解析し、失敗したらテストを落とす。
+/// SQLを1文解析し、失敗したらテストを落とす。
 let parseOneOk (sql: string) : Statement =
     match parseStatement sql with
     | Ok s -> s
     | Error e -> failwithf "解析に失敗: %s\nSQL: %s" (DbError.toDisplayString e) sql
 
-/// SQL を 1 文解析し、variant から値を抜き出せなければテストを落とす。
+/// SQLを1文解析し、variantから値を抜き出せなければテストを落とす。
 let expectVariant (tag: string) (pick: Statement -> 'T option) (sql: string) : 'T =
     match pick (parseOneOk sql) with
     | Some v -> v
@@ -662,14 +662,14 @@ let parseSelectOk (sql: string) : SelectStatement =
         | _ -> None)
         sql
 
-/// SELECT 文の WHERE 式を取り出す（無い・SELECT でないならテストを落とす）。
+/// SELECT文のWHERE式を取り出す（無い・SELECTでないならテストを落とす）。
 let whereOf (sql: string) : Expr =
     match (parseSelectOk sql).Where with
     | Some e -> e
     | None -> failwithf "WHERE 句がありません: %s" sql
 
-/// テスト用に SQL を 1文へ解析して `Session.ExecuteStatement` へ渡す。
-/// 複数文は公開 API の `Session.Execute` で扱う。
+/// テスト用にSQLを1文へ解析して `Session.ExecuteStatement` へ渡す。
+/// 複数文は公開APIの `Session.Execute` で扱う。
 let execSql (session: Session) (sql: string) : Result<Session * StatementResult, DbError> =
     match Parser.parseStatements sql with
     | Error e -> Error e
@@ -677,7 +677,7 @@ let execSql (session: Session) (sql: string) : Result<Session * StatementResult,
     | Ok [ stmt ] -> session.ExecuteStatement stmt |> Result.map (fun result -> session, result)
     | Ok _ -> failwithf "テストヘルパー execSql は 1文だけ受け付けます: %s" sql
 
-/// `execSql` の戻り値から Session を取り出す（同じインスタンスを返す）。
+/// `execSql` の戻り値からSessionを取り出す（同じインスタンスを返す）。
 let exec (session: Session) (sql: string) =
     let next, _ = ok (execSql session sql)
     next
@@ -687,10 +687,10 @@ let query (session: Session) (sql: string) =
     let _, r = ok (execSql session sql)
     r
 
-/// 1 文を実行して「Session」と結果の両方を返す。
+/// 1文を実行して「Session」と結果の両方を返す。
 let execRes (session: Session) (sql: string) = ok (execSql session sql)
 
-/// `toSqlLiteral` で 1 行を文字列化する（クライアント比較用）。
+/// `toSqlLiteral` で1行を文字列化する（クライアント比較用）。
 let rowText (r: StatementResult) =
     r.Rows
     |> Array.toList
@@ -700,14 +700,14 @@ let rowText (r: StatementResult) =
 // 決定的テストのため固定シードを使う。
 // ---------------------------------------------------------------------------
 
-/// Random はモジュールスコープに 1 つだけ置く（決定的・mutable 不使用）。
+/// Randomはモジュールスコープに1つだけ置く（決定的・mutable不使用）。
 let private rng = System.Random 20261004
 let private rnd () = rng
 
 let nextInt (lo: int) (hi: int) = rnd().Next(lo, hi)
 
-/// NUL・制御文字・多バイト文字を混ぜた文字列を作る（escape 経路と
-/// UTF-8 バイト順 = コードポイント順の検証）。
+/// NUL・制御文字・多バイト文字を混ぜた文字列を作る（escape経路と
+/// UTF-8バイト順 = コードポイント順の検証）。
 let randomText () =
     let r = rnd ()
     let len = r.Next(0, 14)
@@ -738,7 +738,7 @@ let randomValue () =
     | 4 -> SqlValue.Decimal(decimal (r.Next(-5000, 5000)) / decimal (r.Next(1, 8)))
     | 5 -> SqlValue.Text(randomText ())
     | 6 -> SqlValue.Blob(Array.init (r.Next(0, 8)) (fun _ -> byte (r.Next(0, 256))))
-    // DateOnly.FromDayNumber は 0..DateOnly.MaxValue.DayNumber のみ受け付ける
+    // DateOnly.FromDayNumberは0..DateOnly.MaxValue.DayNumberのみ受け付ける
     | 7 -> SqlValue.Date(System.DateOnly.FromDayNumber(r.Next(0, 3_650_000)))
     | 8 -> SqlValue.Timestamp(System.DateTimeOffset(System.DateTime(r.Next(0, 2_000_000_000), System.DateTimeKind.Utc)))
     | _ -> SqlValue.Uuid(System.Guid(Array.init 16 (fun _ -> byte (r.Next(0, 256)))))
@@ -748,7 +748,7 @@ let randomValue () =
 let compareValues (a: SqlValue) (b: SqlValue) =
     SqlValue.compareValuesV a b |> DbResult.toResult
 
-/// テスト用の全順序。型順位 → 同一型内は SQL 比較。
+/// テスト用の全順序。型順位 → 同一型内はSQL比較。
 let compareForSort (a: SqlValue) (b: SqlValue) =
     let ra = a |> SqlValue.dataType |> ok |> DataType.rank
     let rb = b |> SqlValue.dataType |> ok |> DataType.rank
@@ -781,7 +781,7 @@ let render (vs: SqlValue[]) =
         + ":"
         + SqlLiteral.toSqlLiteral v)
 
-// KeyBuilder の戻り値はそのままバイト列キー（テストでは Ok 前提）
+// KeyBuilderの戻り値はそのままバイト列キー（テストではOk前提）
 let keyOf (v: SqlValue) = KeyBuilder.ofValues [ v ] |> ok
 let keyOfTuple (vs: SqlValue[]) = KeyBuilder.ofValues vs |> ok
 
@@ -789,16 +789,16 @@ let keyOfTuple (vs: SqlValue[]) = KeyBuilder.ofValues vs |> ok
 let intKey (i: int) =
     KeyBuilder.ofValues [ SqlValue.Int(int64 i) ] |> ok
 
-/// INTEGER 1 列の行。
+/// INTEGER 1列の行。
 let intRow (i: int) = [| SqlValue.Int(int64 i) |]
 
-/// SSTable 用の連番エントリ（キー昇順・同一キーなし。SeqNo は 1..n）。
+/// SSTable用の連番エントリ（キー昇順・同一キーなし。SeqNoは1..n）。
 /// `SstScanTests` と `SstableTests` の両方で使う。
 let sstEntries (n: int) =
     Array.init n (fun i -> SstEntry.make (intKey i) (uint64 (i + 1)) (Some(intRow i)))
     |> Array.sortWith SstEntry.compare
 
-/// FileMetaData のテスト用ビルダー（キー lo..hi の連番区間）。
+/// FileMetaDataのテスト用ビルダー（キーlo..hiの連番区間）。
 let fmd (num: int64) (level: int) (lo: int) (hi: int) : FileMetaData =
     {
         FileNumber = num
@@ -814,7 +814,7 @@ let fmd (num: int64) (level: int) (lo: int) (hi: int) : FileMetaData =
 /// レベルごとのファイル数。
 let levelCounts (v: Version) = v.Files |> Array.map Array.length
 
-/// IndexSchema を永続化形にする。
+/// IndexSchemaを永続化形にする。
 let indexDefinition (table: string) (index: IndexSchema) : IndexDefinition =
     {
         IndexName = index.Name
@@ -824,7 +824,7 @@ let indexDefinition (table: string) (index: IndexSchema) : IndexDefinition =
         StorageName = None
     }
 
-/// エントリ列から SSTable のバイナリを作る。
+/// エントリ列からSSTableのバイナリを作る。
 let buildSstable (bloomFalsePositiveRate: float) (entries: SstEntry array) =
     let build () =
         use stream = new System.IO.MemoryStream()
@@ -836,7 +836,7 @@ let buildSstable (bloomFalsePositiveRate: float) (entries: SstEntry array) =
     | Ok result -> result
     | Error e -> Error e
 
-/// OpsJoin のテスト用フィクスチャ（OpsJoinTests / OpsJoinHashTests / OpsJoinMergeTests で共有）。
+/// OpsJoinのテスト用フィクスチャ（OpsJoinTests / OpsJoinHashTests / OpsJoinMergeTestsで共有）。
 module OpsJoinFixtures =
     /// このモジュールのテストは上限なし（スピルしない）経路を検証する。
     /// スピル経路は専用のバジェットで別途テストする。
@@ -868,7 +868,7 @@ module OpsJoinFixtures =
         |> Array.sort
         |> String.concat "|"
 
-    /// 重複キーを含む左右の入力（左 40行 / 右 24行）。
+    /// 重複キーを含む左右の入力（左40行 / 右24行）。
     let dupLeft () =
         Op.ofArray [| for i in 0..39 -> [| SqlValue.Int(int64 (i % 5)) |] |]
 
@@ -877,7 +877,7 @@ module OpsJoinFixtures =
 
     let onEq = Expr.Binary(BinaryOp.Eq, lcol, rcol)
 
-    /// 複合キー (a, b) と、結果の同一性を確かめるための値 v を持つスキーマ。
+    /// 複合キー (a, b) と、結果の同一性を確かめるための値vを持つスキーマ。
     let diffLeftSchema =
         outSchema
             [
@@ -906,7 +906,7 @@ module OpsJoinFixtures =
 
     let diffResidual = Expr.Binary(BinaryOp.Lt, diffColumn "l" "v", diffColumn "r" "v")
 
-    /// NULL を最小としてキー列を比較する（マージ結合用の整列）。
+    /// NULLを最小としてキー列を比較する（マージ結合用の整列）。
     let compareDiffKeys (a: SqlValue array) (b: SqlValue array) =
         let rec go i =
             if i >= 2 then
@@ -924,7 +924,7 @@ module OpsJoinFixtures =
 
         go 0
 
-    /// 重複キー・NULL キー・複合キーを含むランダムな行。
+    /// 重複キー・NULLキー・複合キーを含むランダムな行。
     let diffRows (seed: int) (count: int) =
         let rnd = System.Random(seed)
 
@@ -937,7 +937,7 @@ module OpsJoinFixtures =
 
             [| key 5; key 4; SqlValue.Int(int64 i) |])
 
-    /// 右テーブルの索引探索を模した lookup（キーは `compareValuesV` で比較する）。
+    /// 右テーブルの索引探索を模したlookup（キーは `compareValuesV` で比較する）。
     let diffLookup (rows: SqlValue array array) (keys: int array) (key: SqlValue array) : Result<Op, DbError> =
         let sameKey (row: SqlValue array) =
             let rec go i =
@@ -956,7 +956,7 @@ module OpsJoinFixtures =
         if rowsText expected <> rowsText actual then
             Assert.Fail(sprintf "%s: 結果が一致しません\n期待: %s\n実際: %s" label (rowsText expected) (rowsText actual))
 
-/// 演算子のテスト用フィクスチャ（OpsTests / OpsSortTests / OpsDistinctTests / OpsAggregateTests で共有）。
+/// 演算子のテスト用フィクスチャ（OpsTests / OpsSortTests / OpsDistinctTests / OpsAggregateTestsで共有）。
 module OpsFixtures =
     /// このモジュールのテストは上限なし（スピルしない）経路を検証する。
     /// スピル経路は専用のバジェットで別途テストする。
@@ -970,13 +970,13 @@ module OpsFixtures =
         let aggregate = OpsAggregate.aggregate MemoryBudget.Unlimited
         let havingFilter = OpsAggregate.havingFilter
 
-    /// 行の配列を Op にする（入れ子の配列推論を避けるため明示的に作る）。
+    /// 行の配列をOpにする（入れ子の配列推論を避けるため明示的に作る）。
     let opOfRows (rows: SqlValue array list) = Op.ofArray (List.toArray rows)
 
-    /// 1 行を作る。
+    /// 1行を作る。
     let row (values: SqlValue list) = List.toArray values
 
-    /// SqlValue から値を取り出す（テスト用）。
+    /// SqlValueから値を取り出す（テスト用）。
     let asDec (v: SqlValue) =
         match v with
         | SqlValue.Decimal d -> d
@@ -1009,7 +1009,7 @@ module OpsFixtures =
 
             Assert.Fail(sprintf "一時ファイルが残っています: %s" detail)
 
-/// 1行 1列の INTEGER を取り出す。
+/// 1行1列のINTEGERを取り出す。
 let scalar (session: Session) (sql: string) =
     let result = ok (session.Execute sql)
     asInt result.Rows.[0].[0]

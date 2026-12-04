@@ -1,7 +1,7 @@
 namespace RykDb.Core
 
-/// INNER 結合区間の並べ替え戦略。
-/// `Greedy` は診断・A/B 用で、既定は `Dp`。
+/// INNER結合区間の並べ替え戦略。
+/// `Greedy` は診断・A/B用で、既定は `Dp`。
 /// `Bushy` は1段の分割計画も試す。
 [<RequireQualifiedAccess>]
 type internal JoinOrderStrategy =
@@ -15,18 +15,18 @@ type internal ExecContext =
     {
         Store: RowStore
         /// 読み取りの可視性境界。
-        /// Op 生成時に 1回だけ決まる。
+        /// Op生成時に1回だけ決まる。
         Visible: uint64 option
         /// テーブル名（別名含む） -> スキーマ
         Schemas: Map<string, TableSchema>
         /// カタログ。
         /// 索引の定義を引くのに使う。
         Catalog: Catalog
-        /// 読み取りに重ねる transaction のバッファ。
-        /// read-your-writes を実現する。
+        /// 読み取りに重ねるtransactionのバッファ。
+        /// read-your-writesを実現する。
         Txn: Transaction
         /// このクエリで開いた走査の台帳。
-        /// 早期終了・エラーでも Engine が DisposeAll する。
+        /// 早期終了・エラーでもEngineがDisposeAllする。
         Scope: ScanScope
         /// 各 `Logical.Scan` が必要とする列（true = 復号する）。
         /// `Logical` はこのファイルより後に定義されるため、参照等価の `obj` キーで持つ。
@@ -37,27 +37,27 @@ type internal ExecContext =
         /// `OptimizerExec.prepareContext` が計画時に埋め、`buildJoinFrame` が再利用する。
         JoinPlans: System.Collections.Immutable.ImmutableDictionary<obj, obj>
         /// 演算子が使ってよいメモリ作業領域とスピル先。
-        /// クエリ開始時に 1回だけ決まる。
+        /// クエリ開始時に1回だけ決まる。
         Budget: MemoryBudget
-        /// 結合順の戦略（A/B・診断用。既定は DP）。
+        /// 結合順の戦略（A/B・診断用。既定はDP）。
         JoinOrder: JoinOrderStrategy
-        /// 相関サブクエリの decorrelation を有効にする（診断・A/B 用。既定は true）。
+        /// 相関サブクエリのdecorrelationを有効にする（診断・A/B用。既定はtrue）。
         Decorrelate: bool
-        /// 計画時の相関サブクエリのメタデータ（Id -> `Plan.CorrelatedPlanInfo` を box）。
+        /// 計画時の相関サブクエリのメタデータ（Id -> `Plan.CorrelatedPlanInfo` をbox）。
         /// `Ast` は `PlannedQuery` を参照できないため、`Plan` が計画時に登録する。
-        /// 後段の decorrelation パスと診断が読む。
+        /// 後段のdecorrelationパスと診断が読む。
         CorrelatedPlans: System.Collections.Generic.Dictionary<string, obj>
-        /// decorrelation が作ったノードの書き換え元（`Logical` のノード参照 -> 表示ラベル）。
+        /// decorrelationが作ったノードの書き換え元（`Logical` のノード参照 -> 表示ラベル）。
         /// `EXPLAIN` が「何を何へ置き換えたか」を出すのに使う。
         Origins: System.Collections.Generic.Dictionary<obj, string>
-        /// EXPLAIN ANALYZE の実測行数（`Logical` のノード参照 -> 出力行数）。
-        /// None のときは計測しない（通常の実行経路）。
-        /// クエリごとに作る可変の台帳で、`Optimizer.execWithCounts` だけが入れる。
+        /// EXPLAIN ANALYZEの実測行数（`Logical` のノード参照 -> 出力行数）。
+        /// Noneのときは計測しない（通常の実行経路）。
+        /// クエリごとに作る可変の台帳で、`OptimizerExec.execWithCounts` だけが入れる。
         RowCounts: System.Collections.Generic.Dictionary<obj, int64> option
     }
 
 module internal ExecContext =
-    /// ストアと可視 SeqNo から実行文脈を作る。
+    /// ストアと可視SeqNoから実行文脈を作る。
     let create (store: RowStore) (visible: uint64 option) =
         {
             Store = store
@@ -79,7 +79,7 @@ module internal ExecContext =
     /// 結合順の戦略を差し替える（A/B・診断用）。
     let withJoinOrder (strategy: JoinOrderStrategy) (ctx: ExecContext) = { ctx with JoinOrder = strategy }
 
-    /// decorrelation の有無を差し替える（診断・A/B 用）。
+    /// decorrelationの有無を差し替える（診断・A/B用）。
     let withDecorrelate (enabled: bool) (ctx: ExecContext) = { ctx with Decorrelate = enabled }
 
     /// メモリ作業領域の上限を差し替える。
@@ -91,10 +91,10 @@ module internal ExecContext =
             Schemas = Map.add alias schema ctx.Schemas
         }
 
-    /// カタログを差し替える（Plan の実行時に索引定義を引くため）。
+    /// カタログを差し替える（Planの実行時に索引定義を引くため）。
     let withCatalog (catalog: Catalog) (ctx: ExecContext) = { ctx with Catalog = catalog }
 
-    /// 読み取りへ重ねる transaction を設定する。
+    /// 読み取りへ重ねるtransactionを設定する。
     let withTransaction (txn: Transaction) (ctx: ExecContext) = { ctx with Txn = txn }
 
     /// テーブルのスキーマを引く。
@@ -211,8 +211,8 @@ module internal ExecContext =
                         ctx.Txn
         }
 
-    /// 索引スキャン用の mask を計算する。
-    /// 返り値は (スキャン mask, 本体から fetch する列の mask)。
+    /// 索引スキャン用のmaskを計算する。
+    /// 返り値は (スキャンmask, 本体からfetchする列のmask)。
     let indexAccessMasks (ctx: ExecContext) (table: string) (indexName: string) (mask: bool array) =
         result {
             let! schema = schemaOf table ctx
@@ -222,7 +222,7 @@ module internal ExecContext =
             | Some idx -> return! Dml.indexAccessMasks schema idx mask
         }
 
-    /// 索引 fetch で 1行の主キーを組み立てて本体を引く。
+    /// 索引fetchで1行の主キーを組み立てて本体を引く。
     let private fetchOneRow
         (ctx: ExecContext)
         (fetchMask: bool array)
@@ -252,7 +252,7 @@ module internal ExecContext =
                                 row.[i]))
                 )
 
-    /// 索引 fetch の後続 Op を遅延して作る。
+    /// 索引fetchの後続Opを遅延して作る。
     [<TailCall>]
     let rec private fetchGo
         (ctx: ExecContext)
@@ -263,7 +263,7 @@ module internal ExecContext =
         =
         Op.compute (fun () -> fetchAdvance ctx fetchMask schema pkPositions op)
 
-    /// 索引 fetch の 1ステップを進める。
+    /// 索引fetchの1ステップを進める。
     and private fetchAdvance
         (ctx: ExecContext)
         (fetchMask: bool array)
@@ -279,7 +279,7 @@ module internal ExecContext =
             | Ok(Some merged) -> OpStep.OpRow(merged, fetchGo ctx fetchMask schema pkPositions next)
         | x -> x
 
-    /// 索引スキャンで被覆できなかった列を、同じスナップショットの主キー lookup で埋める。
+    /// 索引スキャンで被覆できなかった列を、同じスナップショットの主キーlookupで埋める。
     /// 表行が見つからない索引エントリ（防御）は行ごと捨てる。
     let fetchMissing (ctx: ExecContext) (table: string) (fetchMask: bool array) (op: Op) =
         result {
@@ -288,7 +288,7 @@ module internal ExecContext =
             return fetchGo ctx fetchMask schema pkPositions op
         }
 
-    /// 主キーで 1行を列マスク付きで引く。
+    /// 主キーで1行を列マスク付きで引く。
     let byPrimaryKeyMasked (ctx: ExecContext) (table: string) (key: SqlValue array) (mask: bool array) =
         result {
             let! schema = schemaOf table ctx
@@ -301,5 +301,5 @@ module internal ExecContext =
             | Some r -> return Op.ofRow r
         }
 
-// 書き込みは Transaction にバッファされ、commit 時にだけ RowStore へ届く。
+// 書き込みはTransactionにバッファされ、commit時にだけRowStoreへ届く。
 // よって「同じ文の途中で読んだ値」と「書く値」が食い違わない。

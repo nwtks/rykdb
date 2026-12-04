@@ -73,7 +73,7 @@ type internal ActiveRegistration
         token
 
     /// リースの解除。
-    /// 戻り値は「これが最後の 1本だった」かどうか。
+    /// 戻り値は「これが最後の1本だった」かどうか。
     member _.Detach(token: obj) =
         handles.TryRemove token |> ignore
         handles.IsEmpty
@@ -83,7 +83,7 @@ type internal ActiveRegistration
 
 /// DBごとのactive transactionのsnapshotを集約する。
 /// <remarks>
-/// GCの境界は「最古の active snapshot」なので、
+/// GCの境界は「最古のactive snapshot」なので、
 /// 同じrootに複数のstore / 接続があり、その1つで長いtransactionを走らせている場合も、
 /// そのsnapshotを考慮しないとcompactionがまだ必要な版を捨ててしまう
 /// （`TransactionManager` は接続側の状態だけでは分からない）。
@@ -91,7 +91,7 @@ type internal ActiveRegistration
 /// 永続化もしない（再オープン後のtransactionは存在しない）。
 /// </remarks>
 type internal SnapshotRegistry() =
-    /// 正規化した root -> (登録 -> snapshot)。
+    /// 正規化したroot -> (登録 -> snapshot)。
     /// 空になったbucketも残す（削除との競合で登録が消えるのを避ける。
     /// 数はプロセス内で開いたDBの数だけ）。
     let byRoot =
@@ -141,7 +141,7 @@ type internal SnapshotRegistry() =
         (snapshotBucket key).[registration] <- snapshot
         registration
 
-    /// 登録を解除する（commit 成功・rollback・Close・最後の接続のGC）。
+    /// 登録を解除する（commit成功・rollback・Close・最後の接続のGC）。
     /// 解除し忘れても「版を余分に残す」側にしか倒れない（安全側）。
     member _.Unregister(registration: ActiveRegistration) =
         match byRoot.TryGetValue registration.Root with
@@ -190,9 +190,9 @@ type internal SnapshotRegistry() =
 /// `TxnState.Lease` が持ち、接続（`Session`）がCloseされずに捨てられても、
 /// GCされた時点で（その登録のリースが最後の1本なら）登録を外す。
 /// finalizerが走るのは「その接続がもう使えない」状態なので、
-/// まだcommitできる transaction を誤って解放することはない。
+/// まだcommitできるtransactionを誤って解放することはない。
 /// 明示的に終わらせた場合は登録が先に外れているので何もしない（解除は冪等）。
-/// 未解放のままGCされた場合は、二度とcommitできないtransaction が
+/// 未解放のままGCされた場合は、二度とcommitできないtransactionが
 /// `TransactionManager.Active` に残るため、`onAbandon` で通知する。
 /// 通知側（`DatabaseHost`）はロックを取らずにキューへ積み、次の書き込みで回収する。
 /// </remarks>

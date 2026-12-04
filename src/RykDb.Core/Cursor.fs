@@ -1,7 +1,7 @@
 namespace RykDb.Core
 
 /// 読み取り位置を持つ不変のカーソル。
-/// 前進は新しい Cursor を返し、読み取りは例外ではなく `Result` を返す。
+/// 前進は新しいCursorを返し、読み取りは例外ではなく `Result` を返す。
 /// <remarks>
 /// レコードは `Cursor.fsi` で隠す。
 /// 構築は `create` / `createSlice`、前進は `advance` に限る。
@@ -22,7 +22,7 @@ module internal Cursor =
     /// 範囲は構築時に検証する（範囲外は `CorruptionError`）。
     /// <remarks>
     /// 検証せずに作ると `Pos` / `End` が配列外になり、`Reader.readByte` が
-    /// `IndexOutOfRangeException` を投げて壊れた SSTable が未処理例外になる。
+    /// `IndexOutOfRangeException` を投げて壊れたSSTableが未処理例外になる。
     /// 判定は `data.Length - length` で行うため、`length` が巨大でもオーバーフローしない。
     /// </remarks>
     let createSlice (data: byte array) (offset: int) (length: int) =
@@ -40,7 +40,7 @@ module internal Cursor =
 
     /// 読み取り位置を進める。
     /// 範囲の検証は呼び出し側（`Pos < End` の確認）が行う。
-    /// Cursor のレコード更新はこの関数の中だけに置く。
+    /// Cursorのレコード更新はこの関数の中だけに置く。
     let advance (n: int) (c: Cursor) = { c with Pos = c.Pos + n }
 
     /// 残りのバイト数。

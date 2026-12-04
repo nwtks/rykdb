@@ -1,16 +1,16 @@
 namespace RykDb.Core
 
-/// DML — スキーマと transaction を使う上位操作。
-/// 1行の書き込みは「主キーへの 1件 + 各索引への 1件」。
-/// これらは論理 keyspace が違うだけで物理的には同じ LSM に入り、
-/// 1回の WAL バッチで原子的に commit される。
-/// 削除は主キー + 全索引に tombstone を書く
+/// DML — スキーマとtransactionを使う上位操作。
+/// 1行の書き込みは「主キーへの1件 + 各索引への1件」。
+/// これらは論理keyspaceが違うだけで物理的には同じLSMに入り、
+/// 1回のWALバッチで原子的にcommitされる。
+/// 削除は主キー + 全索引にtombstoneを書く
 /// （書き漏らすと索引経由で消えた行が復活する）。
 module internal Dml =
-    /// テーブルの物理 keyspace 名（RENAME 後も変わらない）。
+    /// テーブルの物理keyspace名（RENAME後も変わらない）。
     let private tableSpace (schema: TableSchema) = schema.Storage
 
-    /// 索引の物理 keyspace 名（RENAME 後も変わらない）。
+    /// 索引の物理keyspace名（RENAME後も変わらない）。
     let private indexSpace (index: IndexSchema) = index.Storage
 
     /// 索引エントリの値。
@@ -18,7 +18,7 @@ module internal Dml =
     /// （行全体の複製を避ける。読み取りはキーから復号する）。
     let private EmptyIndexValue: SqlValue array = Array.empty
 
-    /// 索引キー構築の事前準備（文単位で 1回だけ列名→位置を解決する）。
+    /// 索引キー構築の事前準備（文単位で1回だけ列名→位置を解決する）。
     type IndexAccess =
         {
             Index: IndexSchema
@@ -42,7 +42,7 @@ module internal Dml =
                 }))
         |> all
 
-    /// UNIQUE 索引値の予約を増減する（NULL は予約しない）。
+    /// UNIQUE索引値の予約を増減する（NULLは予約しない）。
     let private changeUniqueReservationAt
         (change: string -> byte array -> Transaction -> Transaction)
         (txn: Transaction)
@@ -59,11 +59,11 @@ module internal Dml =
                 KeyBuilder.ofValues keyValues
                 |> Result.map (fun key -> change access.Index.Name key txn)
 
-    /// UNIQUE 索引値を予約する。
+    /// UNIQUE索引値を予約する。
     let private reserveUniqueValuesAt =
         changeUniqueReservationAt Transaction.reserveUnique
 
-    /// txn 内で消えた UNIQUE 値の予約を解放する（最終状態に残らない値は競合しない）。
+    /// txn内で消えたUNIQUE値の予約を解放する（最終状態に残らない値は競合しない）。
     let private releaseUniqueValuesAt =
         changeUniqueReservationAt Transaction.releaseUnique
 
@@ -121,7 +121,7 @@ module internal Dml =
                                     Transaction.put space newKey EmptyIndexValue removed))
             txn
 
-    /// 残りの txn スロットを順に出力する遅延 Op。
+    /// 残りのtxnスロットを順に出力する遅延Op。
     let rec private overlayEmitRemaining (slotArr: (byte array * SqlValue array option) array) (i: int) =
         if i >= slotArr.Length then
             Op.Empty
@@ -131,7 +131,7 @@ module internal Dml =
                 | _, Some v -> OpStep.OpRow(v, overlayEmitRemaining slotArr (i + 1))
                 | _, None -> Op.next (overlayEmitRemaining slotArr (i + 1)))
 
-    /// store 行と txn スロットをキー順にマージする遅延 Op。
+    /// store行とtxnスロットをキー順にマージする遅延Op。
     let rec private overlayMerge
         (keyOf: SqlValue array -> DbResult<byte array>)
         (slotArr: (byte array * SqlValue array option) array)
@@ -162,12 +162,12 @@ module internal Dml =
                             | Some v -> OpStep.OpRow(v, Op.emit row (overlayMerge keyOf slotArr nxt (i + 1)))
                             | None -> OpStep.OpRow(row, overlayMerge keyOf slotArr nxt (i + 1)))
 
-    /// store の行に txn の書き込みを重ねる（ストリーミング）。
+    /// storeの行にtxnの書き込みを重ねる（ストリーミング）。
     /// <remarks>
-    /// store の行も `Transaction.slotsOf` も**同じ LSM キー昇順**なので、
-    /// 両者を突き合わせながら 1行ずつ合成できる。
-    /// store 側は 1行だけ、slot 側は txn のバッファぶんだけしか持たない。
-    /// slot は 1回ずつしか消費されない（store 行と突き合わせたとき、あるいは store が尽きたとき）。
+    /// storeの行も `Transaction.slotsOf` も**同じLSMキー昇順**なので、
+    /// 両者を突き合わせながら1行ずつ合成できる。
+    /// store側は1行だけ、slot側はtxnのバッファぶんだけしか持たない。
+    /// slotは1回ずつしか消費されない（store行と突き合わせたとき、あるいはstoreが尽きたとき）。
     /// </remarks>
     let private overlayRows
         (keyOf: SqlValue array -> DbResult<byte array>)
@@ -180,8 +180,8 @@ module internal Dml =
             let slotArr = slots |> List.toArray
             overlayMerge keyOf slotArr rows 0
 
-    /// store の読み取り上限（txn の削除分を足す）。
-    /// 削除スロットは overlay で出力から落ちるので、その分だけ余分に読む。
+    /// storeの読み取り上限（txnの削除分を足す）。
+    /// 削除スロットはoverlayで出力から落ちるので、その分だけ余分に読む。
     let private storeLimitFor (limit: int) (slots: (byte array * SqlValue array option) list) =
         if limit <= 0 then
             0
@@ -224,11 +224,11 @@ module internal Dml =
         indexColumnIndices schema index
         |> Result.map (fun positions -> positions @ schema.PrimaryKey)
 
-    /// 索引スキャンで使う mask と、本体から fetch する列の mask を返す。
+    /// 索引スキャンで使うmaskと、本体からfetchする列のmaskを返す。
     /// <remarks>
     /// 索引キーには索引列 + 主キーが入っているので、その範囲内だけなら索引スキャンで完結する。
-    /// 被覆外の列が必要な場合は、スキャン時に主キーを復号できるよう scanMask に PK を足し、
-    /// fetchMask に「必要かつ被覆外」の列を立てる。
+    /// 被覆外の列が必要な場合は、スキャン時に主キーを復号できるようscanMaskにPKを足し、
+    /// fetchMaskに「必要かつ被覆外」の列を立てる。
     /// </remarks>
     let indexAccessMasks (schema: TableSchema) (index: IndexSchema) (mask: bool array) =
         indexAndPrimaryIndices schema index
@@ -262,12 +262,12 @@ module internal Dml =
         else
             err (DbError.internalError (sprintf "行の幅が列数と一致しません（%d 列、%d 値）" width row.Length))
 
-    /// 走査から 1行ずつ Op を組み立てる（emit 側）。
+    /// 走査から1行ずつOpを組み立てる（emit側）。
     [<TailCall>]
     let rec private opOfScanEmit (width: int) (take: SstEntry -> bool) (scan: SstScan) =
         Op.compute (fun () -> opOfScanPull width take scan)
 
-    /// 走査の 1ステップを進め、不要な行はスキップする（pull 側）。
+    /// 走査の1ステップを進め、不要な行はスキップする（pull側）。
     and private opOfScanPull (width: int) (take: SstEntry -> bool) (current: SstScan) =
         match SstScan.next current with
         | Error e ->
@@ -289,17 +289,17 @@ module internal Dml =
                 | None -> opOfScanPull width take rest
 
     /// `SstScan` を `Op` に変換する。
-    /// `take` が false になった時点で走査を打ち切る（キー昇順なので範囲の上限に使える）。
+    /// `take` がfalseになった時点で走査を打ち切る（キー昇順なので範囲の上限に使える）。
     /// <remarks>
-    /// engine の走査は tombstone を返さない契約（`StorageEngine.scanAtWith` が除外する。
-    /// 回帰: `StorageEngine: 走査とポイント検索は tombstone を返さない`）。
+    /// engineの走査はtombstoneを返さない契約（`StorageEngine.scanAtWith` が除外する。
+    /// 回帰: `StorageEngine: 走査とポイント検索はtombstoneを返さない`）。
     /// 防御として `Value = None` は読み飛ばし、想定外の行幅は `InternalError` にする。
     /// </remarks>
     let private opOfScan (width: int) (take: SstEntry -> bool) (scan: SstScan) = opOfScanEmit width take scan
 
     /// 索引キーから表幅の行を組み立てる関数を作る。
     /// `positions` は「索引列 + 主キー列」の表内位置。
-    /// mask false の列は復号せず `Unloaded` のままにする。
+    /// mask falseの列は復号せず `Unloaded` のままにする。
     let private indexRowDecoder (schema: TableSchema) (positions: int list) (mask: bool array) (key: byte array) =
         let positions' = Array.ofList positions
 
@@ -328,7 +328,7 @@ module internal Dml =
         else
             Op.compute (fun () -> indexScanAdvanceSlots rowOf slotArr slotCount i)
 
-    /// 索引スロットの 1ステップを進める。
+    /// 索引スロットの1ステップを進める。
     and private indexScanAdvanceSlots
         (rowOf: byte array -> Result<SqlValue array, DbError>)
         (slotArr: (byte array * SqlValue array option) array)
@@ -347,7 +347,7 @@ module internal Dml =
                 | Error e -> OpStep.OpError e
                 | Ok row -> OpStep.OpRow(row, indexScanEmitSlots rowOf slotArr slotCount (j + 1))
 
-    /// 索引スキャンを 1行ずつ引く。
+    /// 索引スキャンを1行ずつ引く。
     [<TailCall>]
     let rec private indexScanPull
         (rowOf: byte array -> Result<SqlValue array, DbError>)
@@ -359,7 +359,7 @@ module internal Dml =
         =
         Op.compute (fun () -> indexScanAdvanceScan rowOf inRange slotArr slotCount scan i)
 
-    /// 索引スキャンの 1ステップを進め、スロットとマージする。
+    /// 索引スキャンの1ステップを進め、スロットとマージする。
     and private indexScanAdvanceScan
         (rowOf: byte array -> Result<SqlValue array, DbError>)
         (inRange: byte array -> bool)
@@ -432,11 +432,11 @@ module internal Dml =
                             | Ok row -> OpStep.OpRow(row, indexScanPull rowOf inRange slotArr slotCount replay (j + 1))
 
     /// 索引スキャン。
-    /// store の走査と transaction のスロットを**キーで**マージする。
+    /// storeの走査とtransactionのスロットを**キーで**マージする。
     /// <remarks>
     /// 索引値は空なので、行はキーから復号する。
     /// `slots` の値（`Some` / `None`）は存在・削除の区別にだけ使い、中身は読まない。
-    /// engine は tombstone を返さない契約なので、`e.Value.IsNone` は防御分岐。
+    /// engineはtombstoneを返さない契約なので、`e.Value.IsNone` は防御分岐。
     /// </remarks>
     let private opOfIndexScan
         (rowOf: byte array -> Result<SqlValue array, DbError>)
@@ -473,8 +473,8 @@ module internal Dml =
         KeyBuilder.ofValues key
         >>= fun bytes -> getByPrimaryKeyBytesWithTxnMask store schema bytes mask visible txn
 
-    /// 主キーで prefix 走査する（キー昇順）。
-    /// 返り値は遅延の `Op`（1行ずつ引くまで store を読まない）。
+    /// 主キーでprefix走査する（キー昇順）。
+    /// 返り値は遅延の `Op`（1行ずつ引くまでstoreを読まない）。
     let private scanByPrimaryKeyScopedMask
         (store: RowStore)
         (schema: TableSchema)
@@ -486,12 +486,12 @@ module internal Dml =
         RowStore.scanAtRawMasked (tableSpace schema) [||] limit mask visible scope store
         |> Result.map (opOfScan schema.Columns.Length (fun _ -> true))
 
-    /// 主キーで prefix 走査する（キー昇順、スコープなし・全列）。
+    /// 主キーでprefix走査する（キー昇順、スコープなし・全列）。
     let scanByPrimaryKey (store: RowStore) (schema: TableSchema) (limit: int) (visible: uint64 option) =
         scanByPrimaryKeyScopedMask store schema limit (Array.create schema.Columns.Length true) visible None
 
-    /// 主キーで prefix 走査する（列マスク付き、スコープなし・txn なし）。
-    /// 索引 backfill のように一部の列しか使わない走査で復号を減らす。
+    /// 主キーでprefix走査する（列マスク付き、スコープなし・txnなし）。
+    /// 索引backfillのように一部の列しか使わない走査で復号を減らす。
     let scanByPrimaryKeyMasked
         (store: RowStore)
         (schema: TableSchema)
@@ -501,8 +501,8 @@ module internal Dml =
         =
         scanByPrimaryKeyScopedMask store schema limit mask visible None
 
-    /// 主キーで prefix 走査する（txn の書き込みを含む）。
-    /// 返り値は遅延の `Op`（1行ずつ引くまで store を読まない）。
+    /// 主キーでprefix走査する（txnの書き込みを含む）。
+    /// 返り値は遅延の `Op`（1行ずつ引くまでstoreを読まない）。
     let scanByPrimaryKeyWithTxnMask
         (store: RowStore)
         (schema: TableSchema)
@@ -525,7 +525,7 @@ module internal Dml =
             let overlaid = overlayRows (RowKey.primaryV schema) slots rows
             if limit > 0 then Op.take limit overlaid else overlaid)
 
-    /// 主キー範囲をストアから走査し、上限チェックと LIMIT を掛ける。
+    /// 主キー範囲をストアから走査し、上限チェックとLIMITを掛ける。
     let private scanPrimaryKeyRange
         (store: RowStore)
         (schema: TableSchema)
@@ -543,7 +543,7 @@ module internal Dml =
 
             if limit > 0 then Op.take limit rows else rows)
 
-    /// 主キーの範囲走査（txn の書き込みを含む）。
+    /// 主キーの範囲走査（txnの書き込みを含む）。
     /// 返り値は遅延の `Op`。
     let scanByPrimaryKeyRangeWithTxnMask
         (store: RowStore)
@@ -581,9 +581,9 @@ module internal Dml =
                 return merged
         }
 
-    /// 索引の値に一致する全行を引く（txn のスロットを明示渡し）。
-    /// `slots` は文の開始時に 1回だけ作った `Transaction.slotsOf` の結果を受け取る。
-    /// 文内で追加した行は呼び出し側のガードが別途見る（DmlOpsShared の UniqueGuard）。
+    /// 索引の値に一致する全行を引く（txnのスロットを明示渡し）。
+    /// `slots` は文の開始時に1回だけ作った `Transaction.slotsOf` の結果を受け取る。
+    /// 文内で追加した行は呼び出し側のガードが別途見る（DmlOpsSharedのUniqueGuard）。
     let scanByIndexPrefixWithSlots
         (store: RowStore)
         (schema: TableSchema)
@@ -613,7 +613,7 @@ module internal Dml =
             if limit > 0 then return Op.take limit rows else return rows
         }
 
-    /// 索引の値に一致する全行を引く（txn の書き込みを含む）。
+    /// 索引の値に一致する全行を引く（txnの書き込みを含む）。
     /// 索引値は空で、行は「索引列 + 主キー」のキーから復号する。
     /// 返り値は遅延の `Op`。
     let scanByIndexPrefixWithTxnMask
@@ -638,7 +638,7 @@ module internal Dml =
             scope
             (Transaction.slotsOf (indexSpace index) txn)
 
-    /// 索引の値が範囲 [lower, upper] に入る行を引く（txn の書き込みを含む）。
+    /// 索引の値が範囲 [lower, upper] に入る行を引く（txnの書き込みを含む）。
     /// 返り値は遅延の `Op`。
     let scanByIndexRangeWithTxnMask
         (store: RowStore)
@@ -679,7 +679,7 @@ module internal Dml =
             if limit > 0 then return Op.take limit rows else return rows
         }
 
-    /// 準備済み索引アクセスで 1行を transaction に積む（ホットパス用）。
+    /// 準備済み索引アクセスで1行をtransactionに積む（ホットパス用）。
     let insertWithKeyPrepared
         (key: byte array)
         (txn: Transaction)

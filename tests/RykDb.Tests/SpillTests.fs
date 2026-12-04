@@ -1,5 +1,5 @@
 // ===========================================================================
-// Spill.fs のテスト: 行の退避・読み戻し・パーティション
+// Spill.fsのテスト: 行の退避・読み戻し・パーティション
 // ===========================================================================
 
 module RykDb.SpillTests
@@ -22,7 +22,7 @@ type private FailingFlushStream() =
         raise (System.IO.IOException "flush failed")
 
 [<Fact>]
-let ``SpillRun.closeSinkResult: 最終フラッシュの失敗を IoError で返す`` () =
+let ``SpillRun.closeSinkResult: 最終フラッシュの失敗をIoErrorで返す`` () =
     let sink = new Sink(new FailingFlushStream())
 
     match SpillRun.closeSinkResult sink with
@@ -30,26 +30,26 @@ let ``SpillRun.closeSinkResult: 最終フラッシュの失敗を IoError で返
     | Error e -> Assert.Equal(ErrorKind.IoError, e.Kind)
 
 [<Fact>]
-let ``Spill.partitionOfKey: 同じキーは同じパーティション、salt を変えると分け方が変わる`` () =
+let ``Spill.partitionOfKey: 同じキーは同じパーティション、saltを変えると分け方が変わる`` () =
     let key = [| 1uy; 2uy; 3uy |]
     Assert.Equal<int>(SpillRun.partitionOfKey 0UL key, SpillRun.partitionOfKey 0UL [| 1uy; 2uy; 3uy |])
 
     let indices =
         [ for salt in 0UL .. 7UL -> SpillRun.partitionOfKey salt key ] |> List.distinct
 
-    // 8種類の salt で全部同じパーティションに落ちるのは極端に低確率。
+    // 8種類のsaltで全部同じパーティションに落ちるのは極端に低確率。
     Assert.True(indices.Length > 1, "salt を変えてもパーティションが変わっていません")
 
 [<Fact>]
-let ``SpillRun.readRow: 残量を超える行長は確保せず CorruptionError`` () =
+let ``SpillRun.readRow: 残量を超える行長は確保せずCorruptionError`` () =
     withDir "spill-row-length" (fun dir ->
-        // 長さ 1,000,000 の varint の直後でファイルが終わっている run。
+        // 長さ1,000,000のvarintの直後でファイルが終わっているrun。
         let openBogus (name: string) =
             let path = SpillRun.runPath (Some dir) name 0
             System.IO.File.WriteAllBytes(path, [| 0xC0uy; 0x84uy; 0x3Duy |])
             new Source(System.IO.File.OpenRead path :> System.IO.Stream)
 
-        // JIT を温めてから確保量を測る。
+        // JITを温めてから確保量を測る。
         use warmup = openBogus "bogus-warmup"
         expectErrorKind ErrorKind.CorruptionError "残量超過の行長" (SpillRun.readRow warmup)
 
@@ -61,7 +61,7 @@ let ``SpillRun.readRow: 残量を超える行長は確保せず CorruptionError`
         Assert.True(allocated < 100_000L, sprintf "行長の確保が大きすぎます: %d バイト" allocated))
 
 [<Fact>]
-let ``Spill.reopen: 手で作った run を読める`` () =
+let ``Spill.reopen: 手で作ったrunを読める`` () =
     withDir "spill-reopen-manual" (fun dir ->
         let path = SpillRun.runPath (Some dir) "manual" 0
 
@@ -97,7 +97,7 @@ let ``Spill.spool: 上限内はメモリに収まる`` () =
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``Spill.spool: 上限を超えると退避し、reopen で同じ順序で読める`` () =
+let ``Spill.spool: 上限を超えると退避し、reopenで同じ順序で読める`` () =
     withDir "spill-disk" (fun dir ->
         let values = [ 1..100 ]
 
@@ -110,18 +110,18 @@ let ``Spill.spool: 上限を超えると退避し、reopen で同じ順序で読
         let rows = ok (Op.toArray (ok (Spill.reopen None spool)))
         Assert.Equal<int64 array>(values |> List.map int64 |> Array.ofList, intsOf rows)
 
-        // reopen は尽きた run を消すので、最後はディレクトリが空になる。
+        // reopenは尽きたrunを消すので、最後はディレクトリが空になる。
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``Spill.spool: reopenKeep は何度でも読める`` () =
+let ``Spill.spool: reopenKeepは何度でも読める`` () =
     withDir "spill-keep" (fun dir ->
         let values = [ 1..50 ]
 
         let spool =
             ok (Spill.spool (tightBudget dir 1L) (Op.ofArray (rowsOf values |> Array.ofList)))
 
-        // 3 回読んでも毎回同じ行が返る（JOIN の右側を左行ごとに走査する使い方）。
+        // 3回読んでも毎回同じ行が返る（JOINの右側を左行ごとに走査する使い方）。
         for _ in 1..3 do
             let rows = ok (Op.toArray (ok (Spill.reopenKeep None spool)))
             Assert.Equal<int64 array>(values |> List.map int64 |> Array.ofList, intsOf rows)
@@ -132,7 +132,7 @@ let ``Spill.spool: reopenKeep は何度でも読める`` () =
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``Spill.spool: 列マスクの Unloaded も往復する`` () =
+let ``Spill.spool: 列マスクのUnloadedも往復する`` () =
     withDir "spill-unloaded" (fun dir ->
         let rows = [| for i in 1..10 -> [| SqlValue.Int(int64 i); SqlValue.Unloaded |] |]
 
@@ -152,9 +152,9 @@ let ``Spill.spool: 列マスクの Unloaded も往復する`` () =
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``SpillRun.openRun: 破損した run は CorruptionError`` () =
+let ``SpillRun.openRun: 破損したrunはCorruptionError`` () =
     withDir "spill-corrupt" (fun dir ->
-        // 0xFF が続く varint は 63 シフトを超えるので CorruptionError になる。
+        // 0xFFが続くvarintは63シフトを超えるのでCorruptionErrorになる。
         let path = SpillRun.runPath (Some dir) "corrupt" 0
         System.IO.File.WriteAllBytes(path, Array.create 16 0xFFuy)
 
@@ -164,7 +164,7 @@ let ``SpillRun.openRun: 破損した run は CorruptionError`` () =
         Assert.Empty(System.IO.Directory.GetFiles dir))
 
 [<Fact>]
-let ``Spill.spool: 存在しないディレクトリは IoError`` () =
+let ``Spill.spool: 存在しないディレクトリはIoError`` () =
     let missing =
         System.IO.Path.Combine(
             System.IO.Path.GetTempPath(),
@@ -183,7 +183,7 @@ let ``Spill.spool: 存在しないディレクトリは IoError`` () =
         (Spill.spool budget (Op.ofArray (rowsOf [ 1; 2; 3 ] |> Array.ofList)))
 
 [<Fact>]
-let ``Spill.reopen: ScanScope の早期終了でファイルを消す`` () =
+let ``Spill.reopen: ScanScopeの早期終了でファイルを消す`` () =
     withDir "spill-early-exit" (fun dir ->
         let scope = ScanScope()
 
@@ -196,7 +196,7 @@ let ``Spill.reopen: ScanScope の早期終了でファイルを消す`` () =
         Assert.True(Spill.isSpilled spool)
         Assert.NotEmpty(System.IO.Directory.GetFiles dir)
 
-        // 先頭 1行だけ読んで打ち切る（LIMIT 相当）。
+        // 先頭1行だけ読んで打ち切る（LIMIT相当）。
         let op = ok (Spill.reopen budget.Scope spool)
 
         match Op.next op with
@@ -206,7 +206,7 @@ let ``Spill.reopen: ScanScope の早期終了でファイルを消す`` () =
         // 通常の終端には到達していないので、ここではまだファイルが残る。
         Assert.NotEmpty(System.IO.Directory.GetFiles dir)
 
-        // Engine の DisposeAll 相当: 開いた run を閉じて消す。
+        // EngineのDisposeAll相当: 開いたrunを閉じて消す。
         scope.DisposeAll()
         assertNoLeftovers dir)
 

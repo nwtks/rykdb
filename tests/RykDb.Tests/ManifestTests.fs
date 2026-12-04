@@ -1,5 +1,5 @@
 // ===========================================================================
-// Manifest.fs（MANIFEST 追記・復旧・ガベージ回収）
+// Manifest.fs（MANIFEST追記・復旧・ガベージ回収）
 // ===========================================================================
 
 // ===========================================================================
@@ -18,7 +18,7 @@ let private compose (a: VersionEdit) (b: VersionEdit) =
         DeletedFiles = a.DeletedFiles @ b.DeletedFiles
     }
 
-/// logAndApply して新しい Version を返す（失敗はテストを落とす）。
+/// logAndApplyして新しいVersionを返す（失敗はテストを落とす）。
 let private applyEdit (dir: string) (manifestNumber: ManifestNumber) (version: Version) (edit: VersionEdit) =
     match Manifest.logAndApply dir manifestNumber version edit with
     | Ok(next, _) -> next
@@ -26,7 +26,7 @@ let private applyEdit (dir: string) (manifestNumber: ManifestNumber) (version: V
         Assert.Fail(DbError.toDisplayString e)
         version
 
-/// CURRENT.A / CURRENT.B スロットを書く（テスト用）。
+/// CURRENT.A / CURRENT.Bスロットを書く（テスト用）。
 let private writeCurrentSlot (dir: string) (slot: string) (manifestNumber: ManifestNumber) =
     let name = sprintf "MANIFEST-%06d" manifestNumber
     let checksum = Hashing.checksum (System.Text.Encoding.UTF8.GetBytes name)
@@ -34,7 +34,7 @@ let private writeCurrentSlot (dir: string) (slot: string) (manifestNumber: Manif
     System.IO.File.WriteAllText(System.IO.Path.Combine(dir, slot), sprintf "%s %08X\n" name checksum)
 
 [<Fact>]
-let ``Manifest: 新規作成と CURRENT の内容`` () =
+let ``Manifest: 新規作成とCURRENTの内容`` () =
     withDir "manifest-new" (fun dir ->
         let version, manifestNumber = ok (Manifest.openOrCreate dir)
         Assert.Equal<ManifestNumber>(1L<manifestNo>, manifestNumber)
@@ -56,11 +56,11 @@ let ``Manifest: 変更を反映して再オープンしても復元できる`` (
                     AddedFiles = []
                     DeletedFiles = [ fmd 1L 0 100 199 ]
                 }
-        // v2 はまだ L0 に file1 がある。v3 で削除されている
+        // v2はまだL0にfile1がある。v3で削除されている
         Assert.Equal<int array>([| 1; 1; 0; 0; 0; 0; 0 |], levelCounts v2)
         Assert.Equal<int array>([| 0; 1; 0; 0; 0; 0; 0 |], levelCounts v3)
 
-        // 再オープンで同じ Version に戻る
+        // 再オープンで同じVersionに戻る
         let reopened, manifestNumber2 = ok (Manifest.openOrCreate dir)
         Assert.Equal<ManifestNumber>(manifestNumber, manifestNumber2)
         Assert.Equal<int array>([| 0; 1; 0; 0; 0; 0; 0 |], levelCounts reopened)
@@ -74,12 +74,12 @@ let ``Manifest: 変更を反映して再オープンしても復元できる`` (
         ))
 
 [<Fact>]
-let ``Manifest: 同じ CURRENT をもう一度開いても状態は変わらない`` () =
+let ``Manifest: 同じCURRENTをもう一度開いても状態は変わらない`` () =
     withDir "manifest-idempotent" (fun dir ->
         let v0, mn0 = ok (Manifest.openOrCreate dir)
         Assert.Empty(Version.allFiles v0)
 
-        // 2 回目の openOrCreate は新しい manifest を作らず同じ番号を指す
+        // 2回目のopenOrCreateは新しいmanifestを作らず同じ番号を指す
         let v1, mn1 = ok (Manifest.openOrCreate dir)
         Assert.Equal(mn0, mn1)
         Assert.Empty(Version.allFiles v1)
@@ -90,10 +90,10 @@ let ``Manifest: 末尾の書きかけレコードは読み飛ばす`` () =
     withDir "manifest-bad-record" (fun dir ->
         let v0, mn = ok (Manifest.openOrCreate dir)
         let _ = applyEdit dir mn v0 (VersionEdit.addFile (fmd 1L 0 100 199))
-        // 末尾に不正な base64 を追記する（クラッシュで書きかけになった追記を模擬）
+        // 末尾に不正なbase64を追記する（クラッシュで書きかけになった追記を模擬）
         System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "MANIFEST-000001"), "!!!not-base64!!!\n")
 
-        // 末尾だけなので読み飛ばし、1 件目までの状態が残る
+        // 末尾だけなので読み飛ばし、1件目までの状態が残る
         let reopened, _ = ok (Manifest.openOrCreate dir)
         Assert.Equal<int array>([| 1; 0; 0; 0; 0; 0; 0 |], levelCounts reopened))
 
@@ -104,18 +104,18 @@ let ``Manifest: 末尾の書きかけを修復した後に追記できる`` () =
         let _ = applyEdit dir mn0 v0 (VersionEdit.addFile (fmd 1L 0 100 199))
         System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "MANIFEST-000001"), "!!!not-base64!!!\n")
 
-        // 末尾の書きかけを検出したら、復元できた Version を新しい MANIFEST に移す。
+        // 末尾の書きかけを検出したら、復元できたVersionを新しいMANIFESTに移す。
         let v1, mn1 = ok (Manifest.openOrCreate dir)
         Assert.NotEqual<ManifestNumber>(mn0, mn1)
         Assert.Equal<int>(1, Version.allFiles v1 |> List.length)
 
-        // 修復後の MANIFEST に追記しても、次の再オープンで両方の編集が残る。
+        // 修復後のMANIFESTに追記しても、次の再オープンで両方の編集が残る。
         let _ = applyEdit dir mn1 v1 (VersionEdit.addFile (fmd 2L 0 200 299))
         let v2, _ = ok (Manifest.openOrCreate dir)
         Assert.Equal<int array>([| 2; 0; 0; 0; 0; 0; 0 |], levelCounts v2))
 
 [<Fact>]
-let ``Manifest: ローテーション失敗時は旧 MANIFEST に編集を残さない`` () =
+let ``Manifest: ローテーション失敗時は旧MANIFESTに編集を残さない`` () =
     withDir "manifest-rotation-failure" (fun dir ->
         let v0, mn0 = ok (Manifest.openOrCreate dir)
         let big = Array.create (5 * 1024 * 1024) 1uy
@@ -132,7 +132,7 @@ let ``Manifest: ローテーション失敗時は旧 MANIFEST に編集を残さ
                 ReadInfo = None
             }
 
-        // 次の manifest 番号をディレクトリで塞ぎ、スナップショット書き込みを失敗させる。
+        // 次のmanifest番号をディレクトリで塞ぎ、スナップショット書き込みを失敗させる。
         System.IO.Directory.CreateDirectory(System.IO.Path.Combine(dir, "MANIFEST-000002"))
         |> ignore
 
@@ -140,7 +140,7 @@ let ``Manifest: ローテーション失敗時は旧 MANIFEST に編集を残さ
         | ManifestApplyResult.NotApplied _ -> ()
         | other -> failActual "ローテーション失敗は NotApplied であるべき" other
 
-        // NotApplied は「編集が反映されていない」ことを意味する。旧 MANIFEST はそのまま開ける。
+        // NotAppliedは「編集が反映されていない」ことを意味する。旧MANIFESTはそのまま開ける。
         let v1, mn1 = ok (Manifest.openOrCreate dir)
         Assert.Equal<ManifestNumber>(mn0, mn1)
         Assert.Empty(Version.allFiles v1)
@@ -152,7 +152,7 @@ let ``Manifest: ローテーション失敗時は旧 MANIFEST に編集を残さ
         Assert.Equal<int>(1, Version.allFiles v3 |> List.length))
 
 [<Fact>]
-let ``Manifest.logAndApplyWithOutcome: 通常の追記は Applied を返す`` () =
+let ``Manifest.logAndApplyWithOutcome: 通常の追記はAppliedを返す`` () =
     withDir "manifest-outcome-applied" (fun dir ->
         let v0, mn0 = ok (Manifest.openOrCreate dir)
 
@@ -163,7 +163,7 @@ let ``Manifest.logAndApplyWithOutcome: 通常の追記は Applied を返す`` ()
         | other -> failActual "通常の追記は Applied であるべき" other)
 
 [<Fact>]
-let ``Manifest.logAndApplyWithOutcome: 追記を戻せない場合は Unknown`` () =
+let ``Manifest.logAndApplyWithOutcome: 追記を戻せない場合はUnknown`` () =
     if not (System.OperatingSystem.IsLinux()) then
         ()
     else
@@ -178,13 +178,13 @@ let ``Manifest.logAndApplyWithOutcome: 追記を戻せない場合は Unknown`` 
             | other -> failActual "追記もロールバックも失敗したら Unknown であるべき" other)
 
 [<Fact>]
-let ``Manifest: 途中の壊れたレコードは CorruptionError`` () =
+let ``Manifest: 途中の壊れたレコードはCorruptionError`` () =
     withDir "manifest-mid-corrupt" (fun dir ->
         let v0, mn = ok (Manifest.openOrCreate dir)
         let _ = applyEdit dir mn v0 (VersionEdit.addFile (fmd 1L 0 100 199))
         let _ = applyEdit dir mn v0 (VersionEdit.addFile (fmd 2L 0 100 199))
 
-        // 有効な 2 行の間に壊れた行を挿入する（bit rot を模擬）
+        // 有効な2行の間に壊れた行を挿入する（bit rotを模擬）
         let path = System.IO.Path.Combine(dir, "MANIFEST-000001")
         let lines = System.IO.File.ReadAllLines path
         System.IO.File.WriteAllLines(path, Array.append [| lines.[0]; "!!!not-base64!!!" |] lines.[1..])
@@ -192,14 +192,14 @@ let ``Manifest: 途中の壊れたレコードは CorruptionError`` () =
         expectErrorKind ErrorKind.CorruptionError "途中の破損は黙って捨てない" (Manifest.openOrCreate dir))
 
 [<Fact>]
-let ``Manifest: 途中のレコードのチェックサム不一致は CorruptionError`` () =
+let ``Manifest: 途中のレコードのチェックサム不一致はCorruptionError`` () =
     withDir "manifest-mid-checksum" (fun dir ->
         let v0, mn = ok (Manifest.openOrCreate dir)
         let _ = applyEdit dir mn v0 (VersionEdit.addFile (fmd 1L 0 100 199))
         let _ = applyEdit dir mn v0 (VersionEdit.addFile (fmd 2L 0 100 199))
 
-        // base64 としては正しいまま中身を 1バイト壊す（bit rot を模擬）。
-        // チェックサムが無いと VersionEdit として偶然デコードされ得る破損。
+        // base64としては正しいまま中身を1バイト壊す（bit rotを模擬）。
+        // チェックサムが無いとVersionEditとして偶然デコードされ得る破損。
         let path = System.IO.Path.Combine(dir, "MANIFEST-000001")
         let lines = System.IO.File.ReadAllLines path
         let bytes = System.Convert.FromBase64String lines.[0]
@@ -221,16 +221,16 @@ let ``Manifest: 空行は読み飛ばす`` () =
         Assert.Equal<int array>([| 1; 0; 0; 0; 0; 0; 0 |], levelCounts reopened))
 
 [<Fact>]
-let ``Manifest: CURRENT が指す MANIFEST が無ければ CorruptionError`` () =
+let ``Manifest: CURRENTが指すMANIFESTが無ければCorruptionError`` () =
     withDir "manifest-missing" (fun dir ->
         ok (Manifest.ensureDirectory dir)
         writeCurrentSlot dir "CURRENT.A" 7L<manifestNo>
 
-        // 空の Version で開くと SSTable が孤児になるので、開かずにエラーにする
+        // 空のVersionで開くとSSTableが孤児になるので、開かずにエラーにする
         expectErrorKind ErrorKind.CorruptionError "manifest の欠落はエラーになる" (Manifest.openOrCreate dir))
 
 [<Fact>]
-let ``Manifest: CURRENT が無いのに SSTable があれば CorruptionError`` () =
+let ``Manifest: CURRENTが無いのにSSTableがあればCorruptionError`` () =
     withDir "manifest-no-current" (fun dir ->
         ok (Manifest.ensureDirectory dir)
         System.IO.File.WriteAllBytes(System.IO.Path.Combine(dir, "000001.sst"), [| 1uy |])
@@ -238,18 +238,18 @@ let ``Manifest: CURRENT が無いのに SSTable があれば CorruptionError`` (
         expectErrorKind ErrorKind.CorruptionError "SSTable を孤児にしないため開かない" (Manifest.openOrCreate dir))
 
 [<Fact>]
-let ``Manifest: 中身があるのに Version が空なら CorruptionError`` () =
+let ``Manifest: 中身があるのにVersionが空ならCorruptionError`` () =
     withDir "manifest-empty-version" (fun dir ->
         ok (Manifest.ensureDirectory dir)
         writeCurrentSlot dir "CURRENT.A" 1L<manifestNo>
-        // "AAAA" は 4バイトで、チェックサムフレームとしても VersionEdit としても不正
+        // "AAAA" は4バイトで、チェックサムフレームとしてもVersionEditとしても不正
         System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "MANIFEST-000001"), "AAAA\n")
         System.IO.File.WriteAllBytes(System.IO.Path.Combine(dir, "000002.sst"), [| 1uy |])
 
         expectErrorKind ErrorKind.CorruptionError "SSTable があるのに空の Version はエラー" (Manifest.openOrCreate dir))
 
 [<Fact>]
-let ``Manifest: NextFileNumber は追加したファイル番号より必ず大きくなる`` () =
+let ``Manifest: NextFileNumberは追加したファイル番号より必ず大きくなる`` () =
     withDir "manifest-next" (fun dir ->
         let v0, mn = ok (Manifest.openOrCreate dir)
         Assert.Equal(1L, v0.NextFileNumber)
@@ -257,7 +257,7 @@ let ``Manifest: NextFileNumber は追加したファイル番号より必ず大�
         let v1 = applyEdit dir mn v0 (VersionEdit.addFile (fmd 5L 0 0 9))
         Assert.Equal(6L, v1.NextFileNumber)
 
-        // 小さい番号の追加で巻き戻らない（次の flush が既存 SSTable を上書きしないため）
+        // 小さい番号の追加で巻き戻らない（次のflushが既存SSTableを上書きしないため）
         let v2 = applyEdit dir mn v1 (VersionEdit.addFile (fmd 2L 2 0 9))
         Assert.True(v2.NextFileNumber >= v1.NextFileNumber, sprintf "NextFileNumber が巻き戻った: %d" v2.NextFileNumber)
 
@@ -266,11 +266,11 @@ let ``Manifest: NextFileNumber は追加したファイル番号より必ず大�
         Assert.Equal(10L, v3.NextFileNumber))
 
 [<Fact>]
-let ``Manifest: 大きくなった manifest はスナップショットへローテーションする`` () =
+let ``Manifest: 大きくなったmanifestはスナップショットへローテーションする`` () =
     withDir "manifest-rotate" (fun dir ->
         let v0, mn0 = ok (Manifest.openOrCreate dir)
 
-        // 1レコードで 4MiB を超える編集を作る。
+        // 1レコードで4MiBを超える編集を作る。
         let big = Array.create (5 * 1024 * 1024) 1uy
 
         let file =
@@ -288,13 +288,13 @@ let ``Manifest: 大きくなった manifest はスナップショットへロー
         let _, mn1 = ok (Manifest.logAndApply dir mn0 v0 (VersionEdit.addFile file))
         Assert.NotEqual<ManifestNumber>(mn0, mn1)
 
-        // 新しい manifest を CURRENT が指し、Version 全体が復元できる。
+        // 新しいmanifestをCURRENTが指し、Version全体が復元できる。
         let v2, mn2 = ok (Manifest.openOrCreate dir)
         Assert.Equal<ManifestNumber>(mn1, mn2)
         Assert.Equal<int>(1, Version.allFiles v2 |> List.length))
 
 [<Fact>]
-let ``Manifest: NextFileNumber が Int64.MaxValue のとき負に回り込まない`` () =
+let ``Manifest: NextFileNumberがInt64.MaxValueのとき負に回り込まない`` () =
     withDir "manifest-next-max" (fun dir ->
         let _, mn = ok (Manifest.openOrCreate dir)
 
@@ -302,12 +302,12 @@ let ``Manifest: NextFileNumber が Int64.MaxValue のとき負に回り込まな
             { Version.Empty with
                 NextFileNumber = System.Int64.MaxValue
             }
-        // used = MaxValue + 1 は負になるため、据え置き（else 側）になる
+        // used = MaxValue + 1は負になるため、据え置き（else側）になる
         let next = applyEdit dir mn v (VersionEdit.addFile (fmd 1L 0 0 9))
         Assert.Equal<int64>(System.Int64.MaxValue, next.NextFileNumber))
 
 [<Fact>]
-let ``Manifest: ランダムな VersionEdit を追記して再オープンしても同じファイル集合`` () =
+let ``Manifest: ランダムなVersionEditを追記して再オープンしても同じファイル集合`` () =
     withDir "manifest-roundtrip-random" (fun dir ->
         let v0, mn0 = ok (Manifest.openOrCreate dir)
         let random = System.Random 20261115

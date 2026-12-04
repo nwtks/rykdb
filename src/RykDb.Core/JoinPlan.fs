@@ -1,21 +1,21 @@
 // ===========================================================================
-// JoinPlan — 結合の実行プラン（アルゴリズム・キー・build 側）。
+// JoinPlan — 結合の実行プラン（アルゴリズム・キー・build側）。
 // ===========================================================================
 
 namespace RykDb.Core
 
-/// ハッシュ結合の build 側。
-/// 左が小さいときは左を build して右を 1回だけ流す。
+/// ハッシュ結合のbuild側。
+/// 左が小さいときは左をbuildして右を1回だけ流す。
 type internal HashBuildSide =
     | HashBuildRight
     | HashBuildLeft
 
-/// Join の結合待ち情報。
-/// 右部分木の Op は左部分木を評価した後に作る
-/// （評価順を left → right → join に保つため）。
+/// Joinの結合待ち情報。
+/// 右部分木のOpは左部分木を評価した後に作る
+/// （評価順をleft → right → joinに保つため）。
 type internal JoinFrame =
     {
-        /// この結合の `Logical` ノード（EXPLAIN ANALYZE の実測行数のキー）。
+        /// この結合の `Logical` ノード（EXPLAIN ANALYZEの実測行数のキー）。
         Node: Logical
         Kind: JoinKind
         Right: Logical
@@ -29,7 +29,7 @@ type internal JoinFrame =
         Keys: JoinKeys option
         /// インデックス列順の左キー位置
         LeftKeyIndices: int array
-        /// ハッシュ結合の build 側
+        /// ハッシュ結合のbuild側
         BuildSide: HashBuildSide
     }
 
@@ -49,9 +49,9 @@ type internal SemiAntiPlan =
 /// 出力スキーマは左のみ（右の行は出力しない）。
 type internal SemiAntiFrame =
     {
-        /// このノード（EXPLAIN ANALYZE の実測行数のキー）。
+        /// このノード（EXPLAIN ANALYZEの実測行数のキー）。
         Node: Logical
-        /// アンチ結合なら true。
+        /// アンチ結合ならtrue。
         IsAnti: bool
         On: Expr
         Right: Logical
@@ -73,14 +73,14 @@ type internal SemiAntiFrame =
 /// 出力は「左 + マーカー列」。
 type internal MarkJoinFrame =
     {
-        /// このノード（EXPLAIN ANALYZE の実測行数のキー）。
+        /// このノード（EXPLAIN ANALYZEの実測行数のキー）。
         Node: Logical
         MarkerName: string
-        /// 内側 WHERE（相関を含む）。
+        /// 内側WHERE（相関を含む）。
         WhereOn: Expr
-        /// `IN` のキー等値（`EXISTS` では None）。
+        /// `IN` のキー等値（`EXISTS` ではNone）。
         KeyOn: Expr option
-        /// NULL になる条件（`EXISTS` では None）。
+        /// NULLになる条件（`EXISTS` ではNone）。
         NullKey: Expr option
         Right: Logical
         LeftSchema: Schema
@@ -98,8 +98,8 @@ module internal JoinPlan =
     /// 文脈からテーブル統計を引く。
     let statsOfContext (ctx: ExecContext) (name: string) = ExecContext.statsOf name ctx
 
-    /// ハッシュ結合の build 側を推定行数で決める。
-    /// LEFT JOIN は左行を保存する必要があるため常に右を build する。
+    /// ハッシュ結合のbuild側を推定行数で決める。
+    /// LEFT JOINは左行を保存する必要があるため常に右をbuildする。
     let hashBuildSide
         (statsOf: string -> TableStats option)
         (algorithm: JoinAlgorithm)

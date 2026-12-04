@@ -95,7 +95,7 @@ module internal PlanCorrelated =
         | OtherSide
 
     /// 列参照のスコープを判定する。
-    /// 内側に同名のテーブルがある場合は、列が無くても内側（SQL のスコープ規則）。
+    /// 内側に同名のテーブルがある場合は、列が無くても内側（SQLのスコープ規則）。
     let private refSideOf (inner: Schema) (scopes: OuterScope list) (r: ColumnRef) =
         if Schema.resolve r inner |> Result.isOk || PlanScope.shadowedByInner inner r then
             InnerSide
@@ -127,7 +127,7 @@ module internal PlanCorrelated =
             | _ -> None
 
     /// 式に、内側にも直近の外側にも解決できない列参照が含まれるか。
-    /// EXISTS の投影を置き換えるときに、未知の列のエラーを隠さないために使う。
+    /// EXISTSの投影を置き換えるときに、未知の列のエラーを隠さないために使う。
     let private hasUnknownRef (inner: Schema) (scopes: OuterScope list) (e: Expr) =
         Expr.fold
             (fun found x ->
@@ -153,7 +153,7 @@ module internal PlanCorrelated =
             false
             e
 
-    /// 直近の外側スコープの先頭テーブル（FROM の先頭）だけのスキーマ。
+    /// 直近の外側スコープの先頭テーブル（FROMの先頭）だけのスキーマ。
     let private firstTableSchema (s: Schema) =
         match s.Tables with
         | [] -> None
@@ -172,8 +172,8 @@ module internal PlanCorrelated =
                 }
 
     /// 式が直近の外側スコープの先頭テーブルだけを参照するか。
-    /// FROM の先頭テーブルは ON / WHERE のどの位置でも利用できるので、
-    /// 後続 JOIN を参照する EXISTS を ON の先頭へ持ち上げてしまう事故を防ぐ。
+    /// FROMの先頭テーブルはON / WHEREのどの位置でも利用できるので、
+    /// 後続JOINを参照するEXISTSをONの先頭へ持ち上げてしまう事故を防ぐ。
     let private exprUsesOnlyFirstTable (scopes: OuterScope list) (e: Expr) =
         match scopes with
         | [] -> false
@@ -194,7 +194,7 @@ module internal PlanCorrelated =
                 not refs.IsEmpty
                 && refs |> List.forall (fun r -> Schema.resolve r first |> Result.isOk)
 
-    /// EXISTS の相関取り出しを試す形か（集合演算・集約・LIMIT 等を持たない）。
+    /// EXISTSの相関取り出しを試す形か（集合演算・集約・LIMIT等を持たない）。
     let private existsCorrelationSupported
         (decorrelate: bool)
         (inner: Schema)
@@ -230,10 +230,10 @@ module internal PlanCorrelated =
         | [ i, outerExpr, innerExpr ] -> Some(i, outerExpr, innerExpr)
         | _ -> None
 
-    /// EXISTSの相関等値から (外側式, 内側キー式, 残りの WHERE) を取り出す。
+    /// EXISTSの相関等値から (外側式, 内側キー式, 残りのWHERE) を取り出す。
     /// 対象は単一の `内側式 = 外側式` conjunctだけ。
-    /// 残りのconjunctやJOINのONに外側参照が残る場合は None
-    /// （呼び出し側は現行の Apply にフォールバックする）。
+    /// 残りのconjunctやJOINのONに外側参照が残る場合はNone
+    /// （呼び出し側は現行のApplyにフォールバックする）。
     let tryExtractExistsCorrelation
         (decorrelate: bool)
         (inner: Schema)
@@ -288,7 +288,7 @@ module internal PlanCorrelated =
                 | OpStep.OpDone -> ret r.[0]
                 | OpStep.OpRow _ -> "スカラーサブクエリが 2行以上を返しました" |> DbError.constraintViolation |> err
 
-    /// EXISTS 相関サブクエリの実行関数。
+    /// EXISTS相関サブクエリの実行関数。
     let private runExistsCorrelatedSubquery
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (ctx: ExecContext)
@@ -307,7 +307,7 @@ module internal PlanCorrelated =
             | OpStep.OpDone -> ret (SqlValue.ofBool false)
             | OpStep.OpRow _ -> ret (SqlValue.ofBool true)
 
-    /// IN 相関サブクエリの実行関数。
+    /// IN相関サブクエリの実行関数。
     let runInCorrelatedSubquery
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (ctx: ExecContext)
@@ -409,7 +409,7 @@ module internal PlanCorrelated =
 
         k (Expr.CorrelatedSubquery { Id = id; Run = run; Depths = depths })
 
-    /// EXISTS の相関サブクエリを登録する
+    /// EXISTSの相関サブクエリを登録する
     /// （結果は外側行ごとに `runExistsCorrelatedSubquery` が求める）。
     let registerExistsCorrelated
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)

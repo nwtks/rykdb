@@ -1,5 +1,5 @@
 // ===========================================================================
-// SessionPool — 同一 DB を共有する接続の発行と終了。
+// SessionPool — 同一DBを共有する接続の発行と終了。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -10,12 +10,12 @@ type private PoolLifecycle =
     | Open
     | Closed
 
-/// 同一 DB を共有する複数の `Session`（接続）を発行する。
+/// 同一DBを共有する複数の `Session`（接続）を発行する。
 /// <remarks>
-/// 各 `Session` は独立した transaction を持ち、
-/// 採番・競合検出・WAL・memtable は全接続で共有する。
+/// 各 `Session` は独立したtransactionを持ち、
+/// 採番・競合検出・WAL・memtableは全接続で共有する。
 /// サーバは接続ごとに `CreateSession` し、切断時に `Session.Close` する。
-/// `Close` は DB 全体を閉じる（全接続の終了後に呼ぶ）。
+/// `Close` はDB全体を閉じる（全接続の終了後に呼ぶ）。
 /// </remarks>
 type SessionPool internal (host: DatabaseHost, options: SessionOptions) =
     /// `lifecycle` を保護するロック。
@@ -24,25 +24,25 @@ type SessionPool internal (host: DatabaseHost, options: SessionOptions) =
     /// プールのライフサイクル。
     let mutable lifecycle = PoolLifecycle.Open
 
-    /// DB を開く（既定の上限）。
+    /// DBを開く（既定の上限）。
     static member OpenWith(root: string) =
         SessionPool.OpenWith(root, SessionOptions.Default)
 
-    /// DB を開く（指定した上限）。
+    /// DBを開く（指定した上限）。
     static member OpenWith(root: string, options: SessionOptions) =
         SessionOptions.Validate options
         >>= fun () ->
             DatabaseHost.OpenWithBackground root
             |> Result.map (fun host -> new SessionPool(host, options))
 
-    /// 接続用の Session を作る。使い終わったら `Session.Close` する。
+    /// 接続用のSessionを作る。使い終わったら `Session.Close` する。
     member _.CreateSession() =
         lock gate (fun () ->
             match lifecycle with
             | PoolLifecycle.Closed -> err (DbError.internalError "SessionPool は閉じられています")
             | PoolLifecycle.Open -> ret (Session.Create(host, options, false)))
 
-    /// DB 全体を閉じる（接続中の Session は以後エラーになる）。
+    /// DB全体を閉じる（接続中のSessionは以後エラーになる）。
     member _.Close() =
         let shouldClose =
             lock gate (fun () ->

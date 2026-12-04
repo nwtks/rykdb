@@ -1,8 +1,8 @@
 // ===========================================================================
-// Session.fs のテスト: 公開 API のカプセル化
+// Session.fsのテスト: 公開APIのカプセル化
 //
-// ハンドルを返さないこと、Close 後の呼び出し、複数文の途中エラー、
-// 同一 Session の並行呼び出しを検証する。
+// ハンドルを返さないこと、Close後の呼び出し、複数文の途中エラー、
+// 同一Sessionの並行呼び出しを検証する。
 // ===========================================================================
 
 module RykDb.SessionTests
@@ -52,7 +52,7 @@ type private EngineGates() =
     member _.WaitScan() = scanGate.Wait()
     member _.WaitWrite() = writeGate.Wait()
 
-/// 内側のエンジンに委譲しつつ、ScanAt / WriteBatch だけゲートで止める。
+/// 内側のエンジンに委譲しつつ、ScanAt / WriteBatchだけゲートで止める。
 type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
     interface IStorageEngine with
         member _.NextSeqNo = inner.NextSeqNo
@@ -105,7 +105,7 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
 
         member _.Close() = inner.Close()
 
-/// ゲート付きメモリエンジンの上に Session を組み立ててテストする。
+/// ゲート付きメモリエンジンの上にSessionを組み立ててテストする。
 let private withGatedSession (_tag: string) (f: Session -> EngineGates -> unit) =
     let gates = EngineGates()
     let root = "mem:" + System.Guid.NewGuid().ToString "N"
@@ -119,7 +119,7 @@ let private withGatedSession (_tag: string) (f: Session -> EngineGates -> unit) 
         gates.ResumeWrites()
         session.Close() |> ignore
 
-/// 1つの host を共有する 2接続を、ゲート付きメモリエンジンの上に組み立てる。
+/// 1つのhostを共有する2接続を、ゲート付きメモリエンジンの上に組み立てる。
 let private withGatedHost (_tag: string) (f: DatabaseHost -> Session -> Session -> EngineGates -> unit) =
     let gates = EngineGates()
     let root = "mem:" + System.Guid.NewGuid().ToString "N"
@@ -137,7 +137,7 @@ let private withGatedHost (_tag: string) (f: DatabaseHost -> Session -> Session 
         second.Close() |> ignore
         host.Close() |> ignore
 
-/// 例外を投げるかどうかのフラグ（書き込みで差し替わる engine を跨いで共有する）。
+/// 例外を投げるかどうかのフラグ（書き込みで差し替わるengineを跨いで共有する）。
 type private ThrowingGate() =
     member val Armed = false with get, set
 
@@ -195,7 +195,7 @@ type private ThrowingEngine(gate: ThrowingGate, inner: IStorageEngine) =
 
         member _.Close() = inner.Close()
 
-/// 例外を投げられるエンジンの上に host / session を組み立てる。
+/// 例外を投げられるエンジンの上にhost / sessionを組み立てる。
 let private withThrowingSession (_tag: string) (f: DatabaseHost -> Session -> ThrowingGate -> unit) =
     let gate = ThrowingGate()
     let root = "mem:" + System.Guid.NewGuid().ToString "N"
@@ -240,7 +240,7 @@ let ``Session: ハンドルなしで連続実行できる`` () =
         Assert.Equal<string list>([ "t" ], ok (session.TableNames())))
 
 [<Fact>]
-let ``Session: flush / compaction の直近の失敗を公開する`` () =
+let ``Session: flush / compactionの直近の失敗を公開する`` () =
     withDiskSession "session-diagnostics" (fun session ->
         // 正常に開いた直後はどちらも失敗していない。
         Assert.True(session.LastFlushError.IsNone)
@@ -250,11 +250,11 @@ let ``Session: flush / compaction の直近の失敗を公開する`` () =
         |> ignore
 
         Assert.True(session.LastFlushError.IsNone)
-        // 同期 compaction の Session は worker を持たないため常に None。
+        // 同期compactionのSessionはworkerを持たないため常にNone。
         Assert.True(session.LastCompactionError.IsNone))
 
 [<Fact>]
-let ``Session: 複数文の結果は SELECT が 1つならその結果、それ以外は合計`` () =
+let ``Session: 複数文の結果はSELECTが1つならその結果、それ以外は合計`` () =
     withDiskSession "session-multi-summary" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
         ok (session.Execute "INSERT INTO t VALUES (1, 'a'), (2, 'b')") |> ignore
@@ -294,7 +294,7 @@ let ``Session: 複数文を ; で渡せる`` () =
         Assert.Equal<int>(2, result.Rows.Length))
 
 [<Fact>]
-let ``Session: 大量の文を 1 度の Execute で実行できる`` () =
+let ``Session: 大量の文を1度のExecuteで実行できる`` () =
     let n = 2_000
 
     withDiskSession "session-tail-exec" (fun session ->
@@ -311,27 +311,27 @@ let ``Session: 複数文の途中エラーでも最後の成功状態を保持�
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
         |> ignore
 
-        // INSERT は暗黙 transaction で commit 済み。後続の SELECT が失敗する。
+        // INSERTは暗黙transactionでcommit済み。後続のSELECTが失敗する。
         expectError "複数文の途中エラーが成功になっています" (session.Execute "INSERT INTO t VALUES (1, 10); SELECT * FROM nope")
 
-        // 古いハンドルに戻らず、commit 済みの INSERT が見える。
+        // 古いハンドルに戻らず、commit済みのINSERTが見える。
         let count = ok (session.Execute "SELECT COUNT(*) FROM t")
         Assert.Equal<int64>(1L, asInt count.Rows.[0].[0]))
 
 [<Fact>]
-let ``Session: 複数文の BEGIN 後エラーは transaction を開いたままにする`` () =
+let ``Session: 複数文のBEGIN後エラーはtransactionを開いたままにする`` () =
     withDiskSession "session-partial-tx" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         expectError "BEGIN 後の途中エラーが成功になっています" (session.Execute "BEGIN; INSERT INTO t VALUES (1); SELECT * FROM nope")
 
-        // 最後に成功した BEGIN の状態を保持する。利用者が明示的に rollback する。
+        // 最後に成功したBEGINの状態を保持する。利用者が明示的にrollbackする。
         Assert.True session.InTransaction
         ok (session.Rollback())
         let count = ok (session.Execute "SELECT COUNT(*) FROM t")
         Assert.Equal<int64>(0L, asInt count.Rows.[0].[0]))
 
 [<Fact>]
-let ``Session: Begin / Commit / Rollback が使える`` () =
+let ``Session: Begin / Commit / Rollbackが使える`` () =
     withDiskSession "session-tx" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
         |> ignore
@@ -353,7 +353,7 @@ let ``Session: Begin / Commit / Rollback が使える`` () =
         Assert.Equal<int64>(1L, asInt after.Rows.[0].[0]))
 
 [<Fact>]
-let ``Session: Close 後の呼び出しはエラーになる`` () =
+let ``Session: Close後の呼び出しはエラーになる`` () =
     withDir "session-close" (fun dir ->
         let session = ok (Session.OpenWith dir)
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
@@ -365,11 +365,11 @@ let ``Session: Close 後の呼び出しはエラーになる`` () =
         expectErrorKind ErrorKind.InternalError "Close 後の TableNames が成功しました" (session.TableNames())
         expectErrorKind ErrorKind.InternalError "Close 後の TryOpenReader が成功しました" (session.TryOpenReader "SELECT 1")
         Assert.False session.InTransaction
-        // 二重 Close は安全。
+        // 二重Closeは安全。
         ok (session.Close()))
 
 [<Fact>]
-let ``Session: Close は開いた transaction を rollback する`` () =
+let ``Session: Closeは開いたtransactionをrollbackする`` () =
     withDir "session-close-rollback" (fun dir ->
         let session = ok (Session.OpenWith dir)
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
@@ -386,7 +386,7 @@ let ``Session: Close は開いた transaction を rollback する`` () =
             reopened.Close() |> ignore)
 
 [<Fact>]
-let ``Session: 同一 Session を複数スレッドで使っても書き込みが消えない`` () =
+let ``Session: 同一Sessionを複数スレッドで使っても書き込みが消えない`` () =
     withDiskSession "session-thread" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
 
@@ -415,7 +415,7 @@ let ``Session: 読み取りは実行中の書き込みを待たない`` () =
 
         Assert.True(gates.WriteEntered.Wait 5000, "書き込みが始まりません")
 
-        // 書き込みが WriteBatch で止まっている間に SELECT が完了する。
+        // 書き込みがWriteBatchで止まっている間にSELECTが完了する。
         let selected = ok (session.Execute "SELECT COUNT(*) FROM t")
         Assert.Equal<int64>(1L, asInt selected.Rows.[0].[0])
 
@@ -426,9 +426,9 @@ let ``Session: 読み取りは実行中の書き込みを待たない`` () =
         Assert.Equal<int64>(2L, asInt after.Rows.[0].[0]))
 
 [<Fact>]
-let ``Session: BEGIN は writeGate を取るので実行中の書き込みを待ち、SELECT は待たない`` () =
-    // transaction 制御（BEGIN / COMMIT / ROLLBACK / DDL）は writeGate の下で走るので、
-    // 走査中（WriteBatch 停止中）に開始すると待つ。SELECT のみのバッチは writeGate を取らない。
+let ``Session: BEGINはwriteGateを取るので実行中の書き込みを待ち、SELECTは待たない`` () =
+    // transaction制御（BEGIN / COMMIT / ROLLBACK / DDL）はwriteGateの下で走るので、
+    // 走査中（WriteBatch停止中）に開始すると待つ。SELECTのみのバッチはwriteGateを取らない。
     withGatedSession "session-begin-during-write" (fun session gates ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         ok (session.Execute "INSERT INTO t VALUES (1)") |> ignore
@@ -439,11 +439,11 @@ let ``Session: BEGIN は writeGate を取るので実行中の書き込みを待
 
         Assert.True(gates.WriteEntered.Wait 5000, "書き込みが始まりません")
 
-        // writeGate を握っている間は BEGIN は完了しない。
+        // writeGateを握っている間はBEGINは完了しない。
         let begun = startDedicated (fun () -> session.Begin() |> ok |> ignore)
         Assert.False(begun.Wait 300, "BEGIN が writeGate を待たずに進んだ")
 
-        // SELECT のみは writeGate を取らないので、書き込み中でも進む。
+        // SELECTのみはwriteGateを取らないので、書き込み中でも進む。
         let selected = ok (session.Execute "SELECT COUNT(*) FROM t")
         Assert.Equal<int64>(1L, asInt selected.Rows.[0].[0])
 
@@ -454,7 +454,7 @@ let ``Session: BEGIN は writeGate を取るので実行中の書き込みを待
         ok (session.Rollback()))
 
 [<Fact>]
-let ``Session: transaction 中の SELECT は他の接続の書き込みを待たない`` () =
+let ``Session: transaction中のSELECTは他の接続の書き込みを待たない`` () =
     withGatedHost "session-txn-select" (fun _host first second gates ->
         ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         ok (first.Execute "INSERT INTO t VALUES (1)") |> ignore
@@ -479,7 +479,7 @@ let ``Session: transaction 中の SELECT は他の接続の書き込みを待た
             | Ok _ -> ()
             | Error e -> Assert.Fail(sprintf "書き込みが失敗しました: %s" (DbError.toDisplayString e))
 
-            // transaction の snapshot は BEGIN 時のまま（repeatable read）。
+            // transactionのsnapshotはBEGIN時のまま（repeatable read）。
             match selected.Result with
             | Ok result -> Assert.Equal<int64>(1L, asInt result.Rows.[0].[0])
             | Error e -> Assert.Fail(sprintf "SELECT が失敗しました: %s" (DbError.toDisplayString e))
@@ -490,7 +490,7 @@ let ``Session: transaction 中の SELECT は他の接続の書き込みを待た
         ok (first.Rollback()))
 
 [<Fact>]
-let ``Session: transaction 中の DML は他の接続の書き込みを待たない`` () =
+let ``Session: transaction中のDMLは他の接続の書き込みを待たない`` () =
     withGatedHost "session-txn-dml" (fun _host first second gates ->
         ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         ok (first.Execute "INSERT INTO t VALUES (1)") |> ignore
@@ -523,7 +523,7 @@ let ``Session: transaction 中の DML は他の接続の書き込みを待たな
         Assert.Equal<int64>(3L, scalar first "SELECT COUNT(*) FROM t"))
 
 [<Fact>]
-let ``Session: SELECT は DDL の排他中でも進む`` () =
+let ``Session: SELECTはDDLの排他中でも進む`` () =
     withDbHost "session-read-during-ddl" (fun host session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         ok (session.Execute "INSERT INTO t VALUES (1)") |> ignore
@@ -556,7 +556,7 @@ let ``Session: SELECT は DDL の排他中でも進む`` () =
             release.Set()
             holder.Wait(10000) |> ignore
 
-        // 書き込みは従来どおり DDL の排他を待つ。
+        // 書き込みは従来どおりDDLの排他を待つ。
         let enteredWrite = new System.Threading.ManualResetEventSlim false
         let releaseWrite = new System.Threading.ManualResetEventSlim false
 
@@ -592,7 +592,7 @@ let ``Session: SELECT は DDL の排他中でも進む`` () =
             writeHolder.Wait(10000) |> ignore)
 
 [<Fact>]
-let ``Session: ストリーミング SELECT は DDL の排他中でも開ける`` () =
+let ``Session: ストリーミングSELECTはDDLの排他中でも開ける`` () =
     withDbHost "session-stream-during-ddl" (fun host session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         ok (session.Execute "INSERT INTO t VALUES (1)") |> ignore
@@ -655,13 +655,13 @@ let ``Session: 書き込みは実行中の読み取りを待たない`` () =
         gates.ResumeScans()
         Assert.True(reader.Wait 10000, "読み取りが完了しません")
 
-        // 読み取りはスナップショットなので、開始後に commit された行は見えない。
+        // 読み取りはスナップショットなので、開始後にcommitされた行は見えない。
         match reader.Result with
         | Ok selected -> Assert.Equal<int64>(1L, asInt selected.Rows.[0].[0])
         | Error e -> Assert.Fail(sprintf "読み取りが失敗しました: %s" (DbError.toDisplayString e)))
 
 [<Fact>]
-let ``Session: Close は実行中の読み取りの完了を待つ`` () =
+let ``Session: Closeは実行中の読み取りの完了を待つ`` () =
     withGatedSession "session-close-drain" (fun session gates ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         ok (session.Execute "INSERT INTO t VALUES (1)") |> ignore
@@ -685,7 +685,7 @@ let ``Session: Close は実行中の読み取りの完了を待つ`` () =
         expectErrorKind ErrorKind.InternalError "Close 後の Execute が成功しました" (session.Execute "SELECT 1"))
 
 [<Fact>]
-let ``SessionPool: Close は他接続の読み取りが終わるまで待つ`` () =
+let ``SessionPool: Closeは他接続の読み取りが終わるまで待つ`` () =
     withGatedHost "session-host-close-drain" (fun host first _second gates ->
         ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         ok (first.Execute "INSERT INTO t VALUES (1)") |> ignore
@@ -694,7 +694,7 @@ let ``SessionPool: Close は他接続の読み取りが終わるまで待つ`` (
         let reader = startDedicated (fun () -> first.Execute "SELECT COUNT(*) FROM t")
         Assert.True(gates.ScanEntered.Wait 5000, "読み取りが始まりません")
 
-        // 接続の Session.Close ではなく host を閉じても、他接続の読み取りを待つ。
+        // 接続のSession.Closeではなくhostを閉じても、他接続の読み取りを待つ。
         let closing = startDedicated (fun () -> host.Close())
         System.Threading.Thread.Sleep 200
         Assert.False(closing.IsCompleted, "host の Close が他接続の読み取りを待っていません")
@@ -712,7 +712,7 @@ let ``SessionPool: Close は他接続の読み取りが終わるまで待つ`` (
         | Error e -> Assert.Fail(sprintf "Close が失敗しました: %s" (DbError.toDisplayString e)))
 
 [<Fact>]
-let ``Session: ANALYZE の走査中でも他接続は書き込める`` () =
+let ``Session: ANALYZEの走査中でも他接続は書き込める`` () =
     withGatedHost "session-analyze-write" (fun _host first second gates ->
         ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
         |> ignore
@@ -723,7 +723,7 @@ let ``Session: ANALYZE の走査中でも他接続は書き込める`` () =
         let analyzed = startDedicated (fun () -> first.Execute "ANALYZE t")
         Assert.True(gates.ScanEntered.Wait 5000, "ANALYZE の走査が始まりません")
 
-        // ANALYZE が走査で止まっている間でも、他接続の書き込みはホストの gate を待たない。
+        // ANALYZEが走査で止まっている間でも、他接続の書き込みはホストのgateを待たない。
         let inserted =
             startDedicated (fun () -> second.Execute "INSERT INTO t VALUES (3, 30)")
 
@@ -743,7 +743,7 @@ let ``Session: ANALYZE の走査中でも他接続は書き込める`` () =
         | Error e -> Assert.Fail(sprintf "ANALYZE が失敗しました: %s" (DbError.toDisplayString e)))
 
 [<Fact>]
-let ``Session: ANALYZE の収集中に列が変わったら統計を適用しない`` () =
+let ``Session: ANALYZEの収集中に列が変わったら統計を適用しない`` () =
     withGatedHost "session-analyze-alter" (fun host first second gates ->
         ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
         |> ignore
@@ -771,8 +771,8 @@ let ``Session: ANALYZE の収集中に列が変わったら統計を適用しな
         | Ok _ -> ()
         | Error e -> Assert.Fail(sprintf "ALTER が失敗しました: %s" (DbError.toDisplayString e))
 
-        // 収集済みの統計は古い列名（v）を持つ。ALTER 後のカタログ（w）と合わないので適用しない。
-        // RENAME は行を書き換えないため、元の統計は残り、列名だけ w へ追随している。
+        // 収集済みの統計は古い列名（v）を持つ。ALTER後のカタログ（w）と合わないので適用しない。
+        // RENAMEは行を書き換えないため、元の統計は残り、列名だけwへ追随している。
         let stats =
             expectSome "RENAME 後も残る統計" (Catalog.findStats "t" host.Committed.Catalog)
 
@@ -785,7 +785,7 @@ let ``Session: ANALYZE の収集中に列が変わったら統計を適用しな
         | Error e -> Assert.Fail(sprintf "ANALYZE が失敗しました: %s" (DbError.toDisplayString e)))
 
 [<Fact>]
-let ``Session: 実行中の DDL 中でも他接続の SELECT は完了する`` () =
+let ``Session: 実行中のDDL中でも他接続のSELECTは完了する`` () =
     withGatedHost "session-ddl-read" (fun _host first second gates ->
         ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
         |> ignore
@@ -798,7 +798,7 @@ let ``Session: 実行中の DDL 中でも他接続の SELECT は完了する`` (
 
         Assert.True(gates.WriteEntered.Wait 5000, "DDL の書き込みが始まりません")
 
-        // DDL が書き込みで止まっている間でも、他接続の読み取りは DDL の排他を待たない。
+        // DDLが書き込みで止まっている間でも、他接続の読み取りはDDLの排他を待たない。
         let selected = startDedicated (fun () -> second.Execute "SELECT COUNT(*) FROM t")
 
         try
@@ -817,8 +817,8 @@ let ``Session: 実行中の DDL 中でも他接続の SELECT は完了する`` (
         | Error e -> Assert.Fail(sprintf "DDL が失敗しました: %s" (DbError.toDisplayString e)))
 
 [<Fact>]
-let ``Session: 読み取り中の snapshot 登録はバッチの1つだけ`` () =
-    // 文ごとに登録すると、バッチの登録と合わせて 2つになる（登録・解除のコストが倍）。
+let ``Session: 読み取り中のsnapshot登録はバッチの1つだけ`` () =
+    // 文ごとに登録すると、バッチの登録と合わせて2つになる（登録・解除のコストが倍）。
     withGatedHost "session-single-registration" (fun host first _second gates ->
         ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         ok (first.Execute "INSERT INTO t VALUES (1)") |> ignore
@@ -838,7 +838,7 @@ let ``Session: 読み取り中の snapshot 登録はバッチの1つだけ`` () 
         Assert.Equal(0, runtime.SnapshotCount root))
 
 [<Fact>]
-let ``Session: 並行読み取りは commit 済みの一貫した snapshot を見る`` () =
+let ``Session: 並行読み取りはcommit済みの一貫したsnapshotを見る`` () =
     withDiskSession "session-parallel-read" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
 
@@ -871,9 +871,9 @@ let ``Session: 並行読み取りは commit 済みの一貫した snapshot を�
         Assert.Equal<int64>(int64 (batchSize * batches), asInt finalCount.Rows.[0].[0]))
 
 [<Fact>]
-let ``Session: 文の実行が例外で終わっても snapshot 登録は外れる`` () =
-    // 例外は Session の境界で InternalError になるが、登録解除は Engine の try/finally が担う。
-    // 残ると GC 境界が固定され、その root の版が捨てられなくなる。
+let ``Session: 文の実行が例外で終わってもsnapshot登録は外れる`` () =
+    // 例外はSessionの境界でInternalErrorになるが、登録解除はEngineのtry/finallyが担う。
+    // 残るとGC境界が固定され、そのrootの版が捨てられなくなる。
     withThrowingSession "session-throw-unregister" (fun host session gate ->
         let runtime = host.Committed.Store.Runtime
         let root = host.Committed.Root
@@ -888,11 +888,11 @@ let ``Session: 文の実行が例外で終わっても snapshot 登録は外れ�
         gate.Armed <- false
         Assert.True((runtime.OldestExcept(root, None)).IsNone)
 
-        // 登録が残っていると以降の DDL も詰まる（ここでは通ることまで見る）。
+        // 登録が残っていると以降のDDLも詰まる（ここでは通ることまで見る）。
         ok (session.Execute "CREATE INDEX ix ON t (id)") |> ignore)
 
 [<Fact>]
-let ``Session: 空 SQL は 0 行の結果を返す`` () =
+let ``Session: 空SQLは0行の結果を返す`` () =
     withDiskSession "session-empty" (fun session ->
         let result = ok (session.Execute "")
         Assert.Equal<int>(0, result.RowsAffected)
@@ -900,7 +900,7 @@ let ``Session: 空 SQL は 0 行の結果を返す`` () =
         Assert.Empty result.Rows)
 
 [<Fact>]
-let ``SessionOptions: 行数上限を超える SELECT は CapacityError`` () =
+let ``SessionOptions: 行数上限を超えるSELECTはCapacityError`` () =
     let options =
         { SessionOptions.Default with
             MaxResultRows = 2L
@@ -915,11 +915,11 @@ let ``SessionOptions: 行数上限を超える SELECT は CapacityError`` () =
 
         expectErrorKind ErrorKind.CapacityError "行数上限を超えたら CapacityError" (session.Execute "SELECT * FROM t")
 
-        // INSERT は行数上限の対象外。
+        // INSERTは行数上限の対象外。
         ok (session.Execute "INSERT INTO t VALUES (4)") |> ignore)
 
 [<Fact>]
-let ``SessionOptions: 複数 SELECT は累積で上限を判定する`` () =
+let ``SessionOptions: 複数SELECTは累積で上限を判定する`` () =
     let options =
         { SessionOptions.Default with
             MaxResultRows = 3L
@@ -932,7 +932,7 @@ let ``SessionOptions: 複数 SELECT は累積で上限を判定する`` () =
         ok (session.Execute "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2); INSERT INTO t VALUES (3)")
         |> ignore
 
-        // 合計 3行までは成功する。
+        // 合計3行までは成功する。
         let rows = ok (session.Execute "SELECT * FROM t LIMIT 1; SELECT * FROM t LIMIT 2")
         Assert.Equal<int>(3, rows.RowsAffected)
 
@@ -943,7 +943,7 @@ let ``SessionOptions: 複数 SELECT は累積で上限を判定する`` () =
             (session.Execute "SELECT * FROM t; SELECT * FROM t"))
 
 [<Fact>]
-let ``SessionOptions: 0 行上限でも 0 行の SELECT は成功する`` () =
+let ``SessionOptions: 0行上限でも0行のSELECTは成功する`` () =
     let options =
         { SessionOptions.Default with
             MaxResultRows = 0L
@@ -957,7 +957,7 @@ let ``SessionOptions: 0 行上限でも 0 行の SELECT は成功する`` () =
         expectErrorKind ErrorKind.CapacityError "1行でも上限超過" (session.Execute "SELECT 1"))
 
 [<Fact>]
-let ``SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`` () =
+let ``SessionOptions: Decorrelate = falseでもEXISTSの結果は同じ`` () =
     let options =
         { SessionOptions.Default with
             Decorrelate = false
@@ -998,7 +998,7 @@ let ``SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`` () 
             2L,
             count "SELECT COUNT(*) FROM t AS o WHERE EXISTS (SELECT 1 FROM t AS x WHERE x.k >= o.k)"
         )
-        // スカラー集約と正の IN も decorrelation の有無で結果が変わらない。
+        // スカラー集約と正のINもdecorrelationの有無で結果が変わらない。
         Assert.Equal<int64>(
             2L,
             count "SELECT COUNT(*) FROM t AS o WHERE (SELECT MAX(x.k) FROM t AS x WHERE x.k = o.k) >= 1"
@@ -1011,11 +1011,11 @@ let ``SessionOptions: Decorrelate = false でも EXISTS の結果は同じ`` () 
 
 
 [<Fact>]
-let ``SessionOptions: -1 は無制限、-2 以下は開くときに CapacityError`` () =
+let ``SessionOptions: -1は無制限、-2以下は開くときにCapacityError`` () =
     let dir = newDir "session-invalid-options"
 
     try
-        // -1 は「無制限」。開けて、上限を超える行数でも返る。
+        // -1は「無制限」。開けて、上限を超える行数でも返る。
         let unlimited =
             { SessionOptions.Default with
                 MaxResultRows = -1L
@@ -1034,7 +1034,7 @@ let ``SessionOptions: -1 は無制限、-2 以下は開くときに CapacityErro
             let rows = ok (session.Execute "SELECT * FROM t")
             Assert.Equal<int>(3, rows.Rows.Length)
 
-        // -2 は不正。
+        // -2は不正。
         let invalid =
             { SessionOptions.Default with
                 MaxResultRows = -2L
@@ -1045,7 +1045,7 @@ let ``SessionOptions: -1 は無制限、-2 以下は開くときに CapacityErro
         System.IO.Directory.Delete(dir, true)
 
 [<Fact>]
-let ``RowReader: 単一 SELECT を1行ずつ読める`` () =
+let ``RowReader: 単一SELECTを1行ずつ読める`` () =
     withDiskSession "session-reader-basic" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
 
@@ -1064,13 +1064,13 @@ let ``RowReader: 単一 SELECT を1行ずつ読める`` () =
             Assert.Equal("a", asText rows.[0].[1])
             Assert.Equal<int64>(3L, asInt rows.[2].[0])
 
-            // 終端後は再度読んでも None。
+            // 終端後は再度読んでもNone。
             match ok (reader.TryRead()) with
             | None -> ()
             | Some _ -> Assert.Fail "終端後の TryRead が行を返しました")
 
 [<Fact>]
-let ``RowReader: 対象外の SQL は Ok None を返す`` () =
+let ``RowReader: 対象外のSQLはOk Noneを返す`` () =
     withDiskSession "session-reader-none" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         let empty = ok (session.TryOpenReader "")
@@ -1089,7 +1089,7 @@ let ``RowReader: 対象外の SQL は Ok None を返す`` () =
         ok (session.Rollback()))
 
 [<Fact>]
-let ``RowReader: SessionOptions の結果上限を適用しない`` () =
+let ``RowReader: SessionOptionsの結果上限を適用しない`` () =
     let options =
         { SessionOptions.Default with
             MaxResultRows = 1L
@@ -1107,11 +1107,11 @@ let ``RowReader: SessionOptions の結果上限を適用しない`` () =
             let rows = drainReader reader
             Assert.Equal<int>(3, rows.Length)
 
-        // 通常の Execute には上限が効く。
+        // 通常のExecuteには上限が効く。
         expectErrorKind ErrorKind.CapacityError "Execute には上限が効く" (session.Execute "SELECT id FROM t"))
 
 [<Fact>]
-let ``RowReader: SessionOptions のスピル先と作業上限を使う`` () =
+let ``RowReader: SessionOptionsのスピル先と作業上限を使う`` () =
     withDir "session-reader-spill" (fun dir ->
         let spillDir = System.IO.Path.Combine(dir, "spill")
         System.IO.Directory.CreateDirectory spillDir |> ignore
@@ -1147,7 +1147,7 @@ let ``RowReader: SessionOptions のスピル先と作業上限を使う`` () =
             session.Close() |> ignore)
 
 [<Fact>]
-let ``RowReader: LIMIT で早期終了しても一時ファイルが残らない`` () =
+let ``RowReader: LIMITで早期終了しても一時ファイルが残らない`` () =
     withDir "session-reader-early-exit" (fun dir ->
         let spillDir = System.IO.Path.Combine(dir, "spill")
         System.IO.Directory.CreateDirectory spillDir |> ignore
@@ -1177,13 +1177,13 @@ let ``RowReader: LIMIT で早期終了しても一時ファイルが残らない
                 | Some _ -> ()
                 | None -> Assert.Fail "先頭行が返りませんでした"
 
-            // Dispose で ScanScope が閉じられ、退避ファイルも消える。
+            // DisposeでScanScopeが閉じられ、退避ファイルも消える。
             Assert.Empty(System.IO.Directory.GetFiles spillDir)
         finally
             session.Close() |> ignore)
 
 [<Fact>]
-let ``Session: IN サブクエリは作業メモリを超えても退避して同じ結果`` () =
+let ``Session: INサブクエリは作業メモリを超えても退避して同じ結果`` () =
     withDir "session-in-spill" (fun dir ->
         let spillDir = System.IO.Path.Combine(dir, "spill")
         System.IO.Directory.CreateDirectory spillDir |> ignore
@@ -1209,7 +1209,7 @@ let ``Session: IN サブクエリは作業メモリを超えても退避して�
 
             ok (session.Execute "INSERT INTO s VALUES (1,20),(2,40),(3,NULL)") |> ignore
 
-            // IN: NULL を含む集合で見つからない値は UNKNOWN（行にならない）。
+            // IN: NULLを含む集合で見つからない値はUNKNOWN（行にならない）。
             let rows =
                 ok (session.Execute "SELECT id FROM t WHERE v IN (SELECT v FROM s) ORDER BY id")
 
@@ -1217,7 +1217,7 @@ let ``Session: IN サブクエリは作業メモリを超えても退避して�
             Assert.Equal<int64>(2L, asInt rows.Rows.[0].[0])
             Assert.Equal<int64>(4L, asInt rows.Rows.[1].[0])
 
-            // 相関 IN も同じ結果になる。
+            // 相関INも同じ結果になる。
             let correlated =
                 ok (
                     session.Execute
@@ -1232,7 +1232,7 @@ let ``Session: IN サブクエリは作業メモリを超えても退避して�
             session.Close() |> ignore)
 
 [<Fact>]
-let ``RowReader: 読み取り中に commit しても開始時 snapshot を見る`` () =
+let ``RowReader: 読み取り中にcommitしても開始時snapshotを見る`` () =
     withDiskSession "session-reader-snapshot" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
         ok (session.Execute "INSERT INTO t VALUES (1), (2)") |> ignore
@@ -1252,12 +1252,12 @@ let ``RowReader: 読み取り中に commit しても開始時 snapshot を見る
             Assert.Equal<int>(1, rest.Length)
             Assert.Equal<int64>(2L, asInt rest.[0].[0])
 
-        // 読み終わった後は new snapshot で 3 が見える。
+        // 読み終わった後はnew snapshotで3が見える。
         let after = ok (session.Execute "SELECT COUNT(*) FROM t")
         Assert.Equal<int64>(3L, asInt after.Rows.[0].[0]))
 
 [<Fact>]
-let ``RowReader: Dispose すると Close が待たずに完了できる`` () =
+let ``RowReader: DisposeするとCloseが待たずに完了できる`` () =
     withDir "session-reader-close" (fun dir ->
         let session = ok (Session.OpenWith dir)
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
@@ -1275,7 +1275,7 @@ let ``RowReader: Dispose すると Close が待たずに完了できる`` () =
             expectErrorKind ErrorKind.InternalError "Dispose 後の TryRead" (reader.TryRead()))
 
 [<Fact>]
-let ``Session: パラメータ付きで INSERT / SELECT / UPDATE / DELETE できる`` () =
+let ``Session: パラメータ付きでINSERT / SELECT / UPDATE / DELETEできる`` () =
     withDiskSession "session-params-dml" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, score REAL)")
         |> ignore
@@ -1316,7 +1316,7 @@ let ``Session: パラメータ付きで INSERT / SELECT / UPDATE / DELETE でき
         Assert.Equal(1L, scalar session "SELECT COUNT(*) FROM t"))
 
 [<Fact>]
-let ``Session: パラメータは LIKE / LIMIT / OFFSET / NULL にも使える`` () =
+let ``Session: パラメータはLIKE / LIMIT / OFFSET / NULLにも使える`` () =
     withDiskSession "session-params-expr" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
         |> ignore
@@ -1376,7 +1376,7 @@ let ``Session: パラメータの型を保って入出力できる`` () =
         Assert.Equal(SqlValue.Bool true, row.[5]))
 
 [<Fact>]
-let ``RowReader: パラメータ付き SELECT をストリーミングできる`` () =
+let ``RowReader: パラメータ付きSELECTをストリーミングできる`` () =
     withDiskSession "session-reader-params" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
 
@@ -1393,7 +1393,7 @@ let ``RowReader: パラメータ付き SELECT をストリーミングできる`
             Assert.Equal<int64>(3L, asInt rows.[1].[0]))
 
 [<Fact>]
-let ``Session: パラメータの個数不一致・Unloaded は TypeError`` () =
+let ``Session: パラメータの個数不一致・UnloadedはTypeError`` () =
     withDiskSession "session-params-errors" (fun session ->
         expectErrorKind ErrorKind.TypeError "パラメータ不足" (session.Execute("SELECT ?", [||]))
         expectErrorKind ErrorKind.TypeError "パラメータ過剰" (session.Execute("SELECT 1", [| SqlValue.Int 1L |]))
@@ -1408,7 +1408,7 @@ let ``Session: パラメータの個数不一致・Unloaded は TypeError`` () =
             (session.Execute("SELECT 1", Unchecked.defaultof<SqlValue array>)))
 
 [<Fact>]
-let ``RowReader: パラメータの BLOB を後から書き換えても結果は変わらない`` () =
+let ``RowReader: パラメータのBLOBを後から書き換えても結果は変わらない`` () =
     withDiskSession "session-reader-param-copy" (fun session ->
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, b BLOB)") |> ignore
         ok (session.Execute "INSERT INTO t VALUES (1, X'01'), (2, X'02')") |> ignore
@@ -1454,7 +1454,7 @@ let ``Session: パラメータでも主キー検索の計画になる`` () =
         Assert.Contains("PkLookup(2)", text))
 
 [<Fact>]
-let ``Session: 並行 commit を Close して再オープンしても読める`` () =
+let ``Session: 並行commitをCloseして再オープンしても読める`` () =
     withDir "session-group-commit" (fun dir ->
         let session = ok (Session.OpenWith dir)
 

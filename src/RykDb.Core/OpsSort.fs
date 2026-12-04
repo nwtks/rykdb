@@ -50,9 +50,9 @@ module internal OpsSort =
         =
         sortCheckLoop row reps plan
 
-    /// ORDER BY 式を列位置へ解決する。
+    /// ORDER BY式を列位置へ解決する。
     /// 修飾子の付いた参照を裸の名前に落とさない
-    /// （`ORDER BY u.v` で u はあるが u.v が無いときに、別テーブルの v で並べない）。
+    /// （`ORDER BY u.v` でuはあるがu.vが無いときに、別テーブルのvで並べない）。
     let private sortResolveColumn (resolve: Prepared) (k: SortKey) =
         match Schema.tryAsColumnRef k.Expression with
         | None -> None
@@ -73,7 +73,7 @@ module internal OpsSort =
                 keyValues.[i] <- v
                 sortFillKeys resolve row keyValues (i + 1) tail
 
-    /// ORDER BY の式が列参照なのに解決できないときのエラーを返す。
+    /// ORDER BYの式が列参照なのに解決できないときのエラーを返す。
     let private unresolvedSortColumn (schema: Schema) (keys: RykDb.Core.SortKey list) =
         keys
         |> List.tryPick (fun k ->
@@ -126,10 +126,10 @@ module internal OpsSort =
             |> Result.map (Op.map (fun row -> DbOk(Array.sub row 0 width)))
 
     /// ソート。
-    /// ORDER BY のキーを列位置へ解決できるならそのまま使い、式が含まれる場合はキーを評価して行末へ足してからソートする。
+    /// ORDER BYのキーを列位置へ解決できるならそのまま使い、式が含まれる場合はキーを評価して行末へ足してからソートする。
     /// 集約後の行（`groupBy` / `aggs` が非空）では、キー式をグループ値・集約値のスロット参照へ計画時に置き換えてから評価する
     /// （`ORDER BY COUNT(*)` / `ORDER BY age + 1` / 別名・序数経由の同じ形）。
-    /// `*` / `t.*` はORDER BY には書けない。
+    /// `*` / `t.*` はORDER BYには書けない。
     let sortBy
         (budget: MemoryBudget)
         (schema: Schema)

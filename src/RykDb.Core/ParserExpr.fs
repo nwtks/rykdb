@@ -1,5 +1,5 @@
 // ===========================================================================
-// ParserExpr — 式（Pratt + CPS）と SELECT の構文規則。
+// ParserExpr — 式（Pratt + CPS）とSELECTの構文規則。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -7,15 +7,15 @@ namespace RykDb.Core
 open ParserShared
 
 module internal ParserExpr =
-    /// 集合演算が ORDER BY / LIMIT の後ろに続いている場合は、専用のエラーにする。
-    /// ORDER BY / LIMIT は複合文全体に掛かるため、枝の後ろ（集合演算より前）にしか書けない。
+    /// 集合演算がORDER BY / LIMITの後ろに続いている場合は、専用のエラーにする。
+    /// ORDER BY / LIMITは複合文全体に掛かるため、枝の後ろ（集合演算より前）にしか書けない。
     let private rejectSetOperation (st: PState) =
         match peek st with
         | Token.Ident s when Set.contains (s.ToUpperInvariant()) SetOperationWords ->
             fail "UNION / INTERSECT / EXCEPT は ORDER BY / LIMIT より前に書いてください" st
         | _ -> ret ()
 
-    /// JOIN の位置に未対応構文が来たら、別名や別の JOIN として解釈せず明示エラーにする。
+    /// JOINの位置に未対応構文が来たら、別名や別のJOINとして解釈せず明示エラーにする。
     /// テーブルに `AS` で別名を付けた場合（`FROM t AS x RIGHT JOIN u`）もここで拾う。
     let private rejectUnsupportedClause (st: PState) =
         match peek st with
@@ -25,8 +25,8 @@ module internal ParserExpr =
         | _ -> ret ()
 
     /// 列の別名を読む。
-    /// 未対応の SQL 語（UNION / RIGHT など）は裸の別名として飲み込まない
-    /// （後続の SELECT が別の文として実行されるのを防ぐ。`AS` を付ければ別名にできる）。
+    /// 未対応のSQL語（UNION / RIGHTなど）は裸の別名として飲み込まない
+    /// （後続のSELECTが別の文として実行されるのを防ぐ。`AS` を付ければ別名にできる）。
     let private parseOptAlias (st: PState) =
         if isKeyword "AS" st then
             advance st |> parseIdent |> Result.map (fun (a, st) -> Some a, st)
@@ -37,9 +37,9 @@ module internal ParserExpr =
             | Token.QuotedIdent s -> ret (Some s, advance st)
             | _ -> ret (None, st)
 
-    /// JOIN の種類（INNER / LEFT [OUTER] / CROSS）を読む。
+    /// JOINの種類（INNER / LEFT [OUTER] / CROSS）を読む。
     /// 語を消費した後の状態と種類を返す。
-    /// どの語も無ければ None。
+    /// どの語も無ければNone。
     let private parseJoinKind (st: PState) =
         if isKeyword "INNER" st then
             Some(JoinKind.Inner, advance st)
@@ -50,21 +50,21 @@ module internal ParserExpr =
         else
             None
 
-    /// 式を 1つ読み、継続へ渡す。
+    /// 式を1つ読み、継続へ渡す。
     /// 継続は「残りの解析」を表す関数で、必ず末尾位置で呼ぶ。
     /// これにより式・サブクエリの入れ子段数に依存せずスタックは積み上がらない。
-    /// 実行時の末尾呼び出しは Directory.Build.props の Tailcalls=true と
+    /// 実行時の末尾呼び出しはDirectory.Build.propsのTailcalls=trueと
     /// 深い入れ子の回帰テストで担保する。
     [<TailCall>]
     let rec private parseExprC (st: PState) (k: Expr * PState -> Result<'r, DbError>) : Result<'r, DbError> =
         parseExprBpC 0 st k
 
-    /// 結合強度 minBp 以上の式を読む。
+    /// 結合強度minBp以上の式を読む。
     and [<TailCall>] private parseExprBpC (minBp: int) (st: PState) (k: Expr * PState -> Result<'r, DbError>) =
         parsePrefixC minBp st (fun (left, st) -> parseExprLoopC minBp false left st k)
 
     /// 中置演算子のループ。
-    /// 右辺を読むときは継続を 1つ積み、読み終えたら自分自身か継続を末尾で呼ぶ。
+    /// 右辺を読むときは継続を1つ積み、読み終えたら自分自身か継続を末尾で呼ぶ。
     and private parseExprLoopC
         (minBp: int)
         (seenPredicate: bool)
@@ -160,7 +160,7 @@ module internal ParserExpr =
                     | InfixKind.BadNot -> fail "NOT の後ろには IN / BETWEEN / LIKE が必要です" (advance st)
             | _ -> k (left, st)
 
-    /// 前置演算子（NOT / 単項 - +）と primary。
+    /// 前置演算子（NOT / 単項 - +）とprimary。
     and [<TailCall>] private parsePrefixC (minBp: int) (st: PState) (k: Expr * PState -> Result<'r, DbError>) =
         match peek st with
         | Token.Keyword "NOT" when NotPrefixBp >= minBp ->
@@ -186,8 +186,8 @@ module internal ParserExpr =
         | NameToken name -> parseNamedPrimaryC name st k
         | _ -> fail "式が必要ですが見つかりませんでした" st
 
-    /// CASE 式。
-    /// 単純 CASE（`CASE 式 WHEN 値 THEN ...`）は未対応なので、式が来た時点で明示エラーにする。
+    /// CASE式。
+    /// 単純CASE（`CASE式WHEN値THEN ...`）は未対応なので、式が来た時点で明示エラーにする。
     and private parseCaseC (st: PState) (k: Expr * PState -> Result<'r, DbError>) =
         match expectKeyword "CASE" st with
         | Error e -> err e
@@ -208,7 +208,7 @@ module internal ParserExpr =
             else
                 fail "単純 CASE（CASE 式 WHEN ...）は未対応です（CASE WHEN 条件 THEN ... を使ってください）" st
 
-    /// CASE の WHEN 節を読む。
+    /// CASEのWHEN節を読む。
     and [<TailCall>] private parseCaseBranchesC
         (acc: (Expr * Expr) list)
         (st: PState)
@@ -273,7 +273,7 @@ module internal ParserExpr =
         else
             k (Expr.Name name, st)
 
-    /// CAST(expr AS 型[型引数])。
+    /// CAST(expr AS型[型引数])。
     and [<TailCall>] private parseCastExprC (st: PState) (k: Expr * PState -> Result<'r, DbError>) =
         match expectSymbol "(" st with
         | Error e -> err e
@@ -292,7 +292,7 @@ module internal ParserExpr =
                             | Error e -> err e
                             | Ok(_, st) -> k (Expr.Cast(e, dt), st))
 
-    /// 関数呼び出し（集約の DISTINCT と COUNT(*) を含む）。
+    /// 関数呼び出し（集約のDISTINCTとCOUNT(*) を含む）。
     and [<TailCall>] private parseCallBodyC (name: string) (st: PState) (k: Expr * PState -> Result<'r, DbError>) =
         match expectSymbol "(" st with
         | Error e -> err e
@@ -333,7 +333,7 @@ module internal ParserExpr =
     and [<TailCall>] private parseExprListC (st: PState) (k: Expr list * PState -> Result<'r, DbError>) =
         parseExprListLoop [] st k
 
-    /// IN の右辺（`(SELECT ...)` か式のリスト）を読み、`)` まで消費する。
+    /// INの右辺（`(SELECT ...)` か式のリスト）を読み、`)` まで消費する。
     and [<TailCall>] private parseInPredicateBodyC
         (left: Expr)
         (negated: bool)
@@ -351,9 +351,9 @@ module internal ParserExpr =
             else
                 parseExprListC afterParen (fun (xs, st) -> k (Expr.InList(left, xs, negated), st))
 
-    /// SELECT 文（集合演算の複合文を含む）。
-    /// 先頭の SELECT（コア）→ 集合演算の枝 → ORDER BY / LIMIT / OFFSET の順に読む。
-    /// ORDER BY / LIMIT は複合文全体に掛かる（枝の後ろには書けない）。
+    /// SELECT文（集合演算の複合文を含む）。
+    /// 先頭のSELECT（コア）→ 集合演算の枝 → ORDER BY / LIMIT / OFFSETの順に読む。
+    /// ORDER BY / LIMITは複合文全体に掛かる（枝の後ろには書けない）。
     and [<TailCall>] private parseSelectStatementC (st: PState) (k: SelectStatement * PState -> Result<'r, DbError>) =
         parseSelectCoreC st (fun (core, st) ->
             parseSetOperationsC [] st (fun (setOps, st) ->
@@ -372,7 +372,7 @@ module internal ParserExpr =
                                 st
                             )))))
 
-    /// 集合演算を除いた 1つの SELECT（`SELECT ... WHERE ... GROUP BY ... HAVING ...`）。
+    /// 集合演算を除いた1つのSELECT（`SELECT ... WHERE ... GROUP BY ... HAVING ...`）。
     /// `ORDER BY` / `LIMIT` / `OFFSET` は複合文全体に掛かるのでここでは読まない。
     and [<TailCall>] private parseSelectCoreC (st: PState) (k: SelectStatement * PState -> Result<'r, DbError>) =
         match expectKeyword "SELECT" st with
@@ -403,7 +403,7 @@ module internal ParserExpr =
     /// 集合演算の枝（0個以上）を読む。
     /// `UNION [ALL]` / `INTERSECT` / `EXCEPT` を受理する。
     /// `INTERSECT ALL` / `EXCEPT ALL` は未対応なので明示エラーにする
-    /// （`ALL` を読み飛ばすと次の SELECT の解釈がずれる）。
+    /// （`ALL` を読み飛ばすと次のSELECTの解釈がずれる）。
     and [<TailCall>] private parseSetOperationsC
         (acc: SetOperation list)
         (st: PState)
@@ -453,7 +453,7 @@ module internal ParserExpr =
         else
             k (List.rev acc, st)
 
-    /// SELECT 項目の並びを読むループ。
+    /// SELECT項目の並びを読むループ。
     and private parseSelectItemsLoop
         (acc: SelectItem list)
         (st: PState)
@@ -465,11 +465,11 @@ module internal ParserExpr =
             else
                 k (List.rev (item :: acc), st))
 
-    /// SELECT の項目リスト（カンマ区切り、1個以上）。
+    /// SELECTの項目リスト（カンマ区切り、1個以上）。
     and [<TailCall>] private parseSelectItemsC (st: PState) (k: SelectItem list * PState -> Result<'r, DbError>) =
         parseSelectItemsLoop [] st k
 
-    /// SELECT の 1項目。
+    /// SELECTの1項目。
     /// `*` / `t.*` は別名を取らない（`SELECT * x` を別名として飲み込まない）。
     and [<TailCall>] private parseSelectItemC (st: PState) (k: SelectItem * PState -> Result<'r, DbError>) =
         match peek st with
@@ -488,9 +488,9 @@ module internal ParserExpr =
                 | Error e -> err e
                 | Ok(alias, st) -> k ({ Expression = e; Alias = alias }, st))
 
-    /// FROM / JOIN の入力を読む。
-    /// `(` の次が SELECT なら派生テーブル（`FROM (SELECT ...) AS x`）。
-    /// 派生テーブルには別名を必須にしている（列修飾と JOIN のスキーマ特定に使うため）。
+    /// FROM / JOINの入力を読む。
+    /// `(` の次がSELECTなら派生テーブル（`FROM (SELECT ...) AS x`）。
+    /// 派生テーブルには別名を必須にしている（列修飾とJOINのスキーマ特定に使うため）。
     and private parseSourceC (st: PState) (k: TableSource * PState -> Result<'r, DbError>) =
         match peek st with
         | Token.Ident s when s.ToUpperInvariant() = "LATERAL" -> fail (unsupportedAliasMessage "LATERAL") st
@@ -516,8 +516,8 @@ module internal ParserExpr =
                 | Error e -> err e
                 | Ok(alias, st) -> k (TableSource.Named { Name = name; Alias = alias }, st)
 
-    /// SELECT のコア（FROM 省略可）より後ろの句を順に読む。
-    /// FROM を省略した SELECT の入力は 1行 0列になる。
+    /// SELECTのコア（FROM省略可）より後ろの句を順に読む。
+    /// FROMを省略したSELECTの入力は1行0列になる。
     /// `ORDER BY` / `LIMIT` / `OFFSET` は集合演算（`parseSelectStatementC`）が読む。
     and [<TailCall>] private parseSelectCoreTailC
         (distinct: bool)
@@ -547,7 +547,7 @@ module internal ParserExpr =
                             st
                         )))))
 
-    /// JOIN 句の並びを読むループ。
+    /// JOIN句の並びを読むループ。
     and [<TailCall>] private parseJoinsLoop
         (acc: JoinClause list)
         (st: PState)
@@ -605,20 +605,20 @@ module internal ParserExpr =
                 else
                     k (List.rev acc, st)
 
-    /// JOIN 句の並び（0個以上）。
-    /// 種類だけ書いて JOIN が続かない入力は黙って捨てずにエラーにする
-    /// （`FROM t LEFT WHERE ...` が LEFT JOIN なしとして静かに通っていた）。
+    /// JOIN句の並び（0個以上）。
+    /// 種類だけ書いてJOINが続かない入力は黙って捨てずにエラーにする
+    /// （`FROM t LEFT WHERE ...` がLEFT JOINなしとして静かに通っていた）。
     and [<TailCall>] private parseJoinsC (st: PState) (k: JoinClause list * PState -> Result<'r, DbError>) =
         parseJoinsLoop [] st k
 
-    /// WHERE 句を読む。
+    /// WHERE句を読む。
     and [<TailCall>] private parseWhereC (st: PState) (k: Expr option * PState -> Result<'r, DbError>) =
         if isKeyword "WHERE" st then
             parseExprC (advance st) (fun (e, st) -> k (Some e, st))
         else
             k (None, st)
 
-    /// GROUP BY 句を読む。
+    /// GROUP BY句を読む。
     and [<TailCall>] private parseGroupByC (st: PState) (k: Expr list * PState -> Result<'r, DbError>) =
         if isKeyword "GROUP" st then
             match advance st |> expectKeyword "BY" with
@@ -627,7 +627,7 @@ module internal ParserExpr =
         else
             k ([], st)
 
-    /// GROUP BY の式の並びを読むループ。
+    /// GROUP BYの式の並びを読むループ。
     and private parseGroupByItemsLoop (acc: Expr list) (st: PState) (k: Expr list * PState -> Result<'r, DbError>) =
         parseExprC st (fun (e, st) ->
             if isSymbol "," st then
@@ -635,18 +635,18 @@ module internal ParserExpr =
             else
                 k (List.rev (e :: acc), st))
 
-    /// GROUP BY の式の並びを読む。
+    /// GROUP BYの式の並びを読む。
     and [<TailCall>] private parseGroupByItemsC (st: PState) (k: Expr list * PState -> Result<'r, DbError>) =
         parseGroupByItemsLoop [] st k
 
-    /// HAVING 句を読む。
+    /// HAVING句を読む。
     and [<TailCall>] private parseHavingC (st: PState) (k: Expr option * PState -> Result<'r, DbError>) =
         if isKeyword "HAVING" st then
             parseExprC (advance st) (fun (e, st) -> k (Some e, st))
         else
             k (None, st)
 
-    /// ORDER BY 句を読む。
+    /// ORDER BY句を読む。
     and [<TailCall>] private parseOrderByC (st: PState) (k: SortKey list * PState -> Result<'r, DbError>) =
         if isKeyword "ORDER" st then
             match advance st |> expectKeyword "BY" with
@@ -655,7 +655,7 @@ module internal ParserExpr =
         else
             k ([], st)
 
-    /// ORDER BY のキーの並びを読むループ。
+    /// ORDER BYのキーの並びを読むループ。
     and private parseOrderByItemsLoop
         (acc: SortKey list)
         (st: PState)
@@ -677,11 +677,11 @@ module internal ParserExpr =
             else
                 k (List.rev (key :: acc), st))
 
-    /// ORDER BY のキーの並びを読む。
+    /// ORDER BYのキーの並びを読む。
     and [<TailCall>] private parseOrderByItemsC (st: PState) (k: SortKey list * PState -> Result<'r, DbError>) =
         parseOrderByItemsLoop [] st k
 
-    /// LIMIT / OFFSET 句を読む。
+    /// LIMIT / OFFSET句を読む。
     and private parseLimitOffsetC (st: PState) (k: (Expr option * Expr option) * PState -> Result<'r, DbError>) =
         if isKeyword "LIMIT" st then
             parseExprC (advance st) (fun (limit, st) ->
@@ -694,17 +694,17 @@ module internal ParserExpr =
         else
             k ((None, None), st)
 
-    /// CPS の構文規則を、値をそのまま返す形で呼ぶ入口。
+    /// CPSの構文規則を、値をそのまま返す形で呼ぶ入口。
     /// DML・文の列挙など、呼び出しの入れ子が入力サイズに比例しない箇所で使う。
     let parseExprValue (st: PState) = parseExprC st ret
 
-    /// WHERE 句を値として読む。
+    /// WHERE句を値として読む。
     let parseWhereValue (st: PState) = parseWhereC st ret
 
-    /// SELECT 文を値として読む。
+    /// SELECT文を値として読む。
     let parseSelectStatementValue (st: PState) = parseSelectStatementC st ret
 
-    /// SELECT 文（末尾の ; は任意）を Statement として読む。
+    /// SELECT文（末尾の ; は任意）をStatementとして読む。
     let parseSelect (st: PState) =
         result {
             let! sel, st = parseSelectStatementValue st

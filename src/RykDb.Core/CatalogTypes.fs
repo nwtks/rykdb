@@ -69,7 +69,7 @@ type internal IndexStats =
 
 /// `ANALYZE` が収集するテーブル統計。
 /// <remarks>
-/// 統計は手動で更新する。INSERT / UPDATE / DELETE では自動更新しない。
+/// 統計は手動で更新する。INSERT / UPDATE / DELETEでは自動更新しない。
 /// 代わりに、コミットしたDMLが触った行数を `Changes` に積み、
 /// `EXPLAIN` が「推定が古い」ことを示せるようにする（`ANALYZE` で0に戻る）。
 /// </remarks>

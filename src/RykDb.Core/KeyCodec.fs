@@ -5,8 +5,8 @@
 namespace RykDb.Core
 
 module internal Hashing =
-    /// バイト列の 64bit ハッシュ（FNV-1a）。
-    /// Bloom filter のビット位置を決めるのに使う。
+    /// バイト列の64bitハッシュ（FNV-1a）。
+    /// Bloom filterのビット位置を決めるのに使う。
     /// キー自体とは独立に、値の並びには影響しない。
     let hashBytes (bs: byte array) =
         let offsetBasis = 14695981039346656037UL
@@ -14,12 +14,12 @@ module internal Hashing =
         Array.fold (fun h b -> (h ^^^ uint64 b) * prime) offsetBasis bs
 
     // ---- CRC32C（Castagnoli）----
-    // 生成多項式の反射表現は 0x82F63B78。
-    // WAL のフレーム、MANIFEST のレコード、SSTable のブロック / メタデータ / Footer の破損検出に使う
-    // （FNV-1a は分布用途の hashBytes にのみ残す）。
-    // slicing-by-8 で 1回に 8バイト進める。
+    // 生成多項式の反射表現は0x82F63B78。
+    // WALのフレーム、MANIFESTのレコード、SSTableのブロック / メタデータ / Footerの破損検出に使う
+    // （FNV-1aは分布用途のhashBytesにのみ残す）。
+    // slicing-by-8で1回に8バイト進める。
 
-    /// CRC32C の 1ステップ（生成多項式の反射表現）。
+    /// CRC32Cの1ステップ（生成多項式の反射表現）。
     [<TailCall>]
     let rec private crcStep (n: int) (c: uint32) =
         if n = 0 then
@@ -29,32 +29,32 @@ module internal Hashing =
         else
             crcStep (n - 1) (c >>> 1)
 
-    /// CRC32C の基本テーブル。
+    /// CRC32Cの基本テーブル。
     let private crcTable0 = Array.init 256 (fun i -> crcStep 8 (uint32 i))
 
-    /// slicing-by-8 用の次のテーブルを計算する。
+    /// slicing-by-8用の次のテーブルを計算する。
     let private crcTableNext (prev: uint32 array) =
         Array.init 256 (fun i -> (prev.[i] >>> 8) ^^^ crcTable0.[int (prev.[i] &&& 0xFFu)])
 
-    /// slicing-by-8 用のテーブルを組み立てる。
+    /// slicing-by-8用のテーブルを組み立てる。
     [<TailCall>]
     let rec private crcTablesBuild (n: int) (acc: uint32 array list) =
         match acc with
         | prev :: _ when n > 0 -> crcTablesBuild (n - 1) (crcTableNext prev :: acc)
         | _ -> acc |> List.rev |> Array.ofList
 
-    /// slicing-by-8 用の 8テーブル。`Tables.[k].[i]` は k バイト後ろの寄与。
+    /// slicing-by-8用の8テーブル。`Tables.[k].[i]` はkバイト後ろの寄与。
     let private crcTables = crcTablesBuild 7 [ crcTable0 ]
 
-    /// 初期値と最終反転（CRC32C の標準パラメータ）。
+    /// 初期値と最終反転（CRC32Cの標準パラメータ）。
     [<Literal>]
     let private CrcInitial = 0xFFFFFFFFu
 
-    /// 最終 XOR 値（CRC32C の標準パラメータ）。
+    /// 最終XOR値（CRC32Cの標準パラメータ）。
     [<Literal>]
     let private CrcFinalXor = 0xFFFFFFFFu
 
-    /// CRC を範囲の終端まで進める本体。
+    /// CRCを範囲の終端まで進める本体。
     [<TailCall>]
     let rec private crcUpdateLoop (i: int) (finish: int) (data: byte array) (crc: uint32) =
         if i + 8 <= finish then
@@ -76,16 +76,16 @@ module internal Hashing =
         else
             crc
 
-    /// 範囲 [offset, offset + length) を 1つの連続入力として CRC を進める。
+    /// 範囲 [offset, offset + length) を1つの連続入力としてCRCを進める。
     /// チャンクをまたぐ場合は前のチャンクの戻り値をそのまま渡す。
     let private crcUpdate (offset: int) (length: int) = crcUpdateLoop offset (offset + length)
 
-    /// バイト列の 32bit チェックサム（CRC32C / Castagnoli）。
+    /// バイト列の32bitチェックサム（CRC32C / Castagnoli）。
     let checksum (data: byte array) =
         CrcFinalXor ^^^ crcUpdate 0 data.Length data CrcInitial
 
-    /// 範囲指定の 32bit チェックサム（CRC32C）。
-    /// SSTable のブロック末尾チェックサムを、コピーを作らずに計算する。
+    /// 範囲指定の32bitチェックサム（CRC32C）。
+    /// SSTableのブロック末尾チェックサムを、コピーを作らずに計算する。
     let checksumRange (data: byte array) (offset: int) (length: int) =
         CrcFinalXor ^^^ crcUpdate offset length data CrcInitial
 
@@ -98,22 +98,22 @@ module internal Hashing =
             crcUpdate 0 chunks.[i].Length chunks.[i] crc
             |> checksumChunksLoop (i + 1) chunks
 
-    /// 複数のチャンクを連結したものの 32bit チェックサム（CRC32C）。
-    /// SSTable のメタデータ（meta / Bloom / index）をコピーせずに検証する。
+    /// 複数のチャンクを連結したものの32bitチェックサム（CRC32C）。
+    /// SSTableのメタデータ（meta / Bloom / index）をコピーせずに検証する。
     let checksumChunks (chunks: byte array array) =
         CrcFinalXor ^^^ checksumChunksLoop 0 chunks CrcInitial
 
-    /// ハッシュ値を攪拌する（splitmix64 相当）。
-    /// FNV-1a は下位ビットに偏りがちで、Bloom filter のビット分布が悪くなるため。
+    /// ハッシュ値を攪拌する（splitmix64相当）。
+    /// FNV-1aは下位ビットに偏りがちで、Bloom filterのビット分布が悪くなるため。
     let mix (x: uint64) =
         let h1 = (x ^^^ (x >>> 30)) * 0xBF58476D1CE4E5B9UL
         let h2 = (h1 ^^^ (h1 >>> 27)) * 0x94D049BB133111EBUL
         h2 ^^^ (h2 >>> 31)
 
 /// 複合キーのビルダ。
-/// フィールドを順に足して 1本のバイト列キーにする。
+/// フィールドを順に足して1本のバイト列キーにする。
 module internal KeyBuilder =
-    /// 値の並びを 1本のキーに符号化する。
+    /// 値の並びを1本のキーに符号化する。
     /// `SqlValue.Unloaded` が混ざっている場合は `InternalError`。
     let ofValues (values: SqlValue seq) =
         values
@@ -144,7 +144,7 @@ module internal KeyBuilder =
         else
             false
 
-    /// バイト列 key が prefix で始まるか。
+    /// バイト列keyがprefixで始まるか。
     let startsWithPrefix (key: byte array) (prefix: byte array) =
         if key.Length < prefix.Length then
             false
@@ -153,10 +153,10 @@ module internal KeyBuilder =
 
     /// 索引の等値検索で使う接頭辞範囲 `[prefix, prefix ++ 0xFF)` の上限。
     /// <remarks>
-    /// TEXT/BLOB は埋め込みの 0x00 を 0x00 0xFF へエスケープするので、
+    /// TEXT/BLOBは埋め込みの0x00を0x00 0xFFへエスケープするので、
     /// `encode(v)` は `encode(v ++ NUL ++ rest)` のバイト接頭辞になる。
-    /// 索引キーは `prefix` の後ろに主キーの型タグ（すべて 0xFF 未満）が続くため、
-    /// 次のバイトが 0xFF のキーだけを等値検索から除外すればよい。
+    /// 索引キーは `prefix` の後ろに主キーの型タグ（すべて0xFF未満）が続くため、
+    /// 次のバイトが0xFFのキーだけを等値検索から除外すればよい。
     /// </remarks>
     let equalityPrefixUpper (prefix: byte array) = Array.append prefix [| 0xFFuy |]
 
@@ -166,46 +166,57 @@ module internal KeyBuilder =
         Bytes.compare key prefix >= 0 && Bytes.compare key upper < 0
 
 /// 行ペイロード用のコンパクト符号化。
-/// キーと異なり、行値には順序保持が不要なので varint で詰めて小さくする。
+/// キーと異なり、行値には順序保持が不要なのでvarintで詰めて小さくする。
 module internal ValueCodec =
-    /// 小数の負のゼロ (-0.0M) を +0.0M に正規化する。
-    /// compareValuesV が両者を等しいと扱うため、
-    /// DISTINCT などの符号化でも同じビット列にして重複と見なす。
+    /// 小数の負のゼロ (-0.0M) を +0.0Mに正規化する。
+    /// compareValuesVが両者を等しいと扱うため、
+    /// DISTINCTなどの符号化でも同じビット列にして重複と見なす。
     let private normalizeDecimal (d: decimal) = if d = 0M then 0M else d
 
     // 行ペイロードの型タグ。
-    // Unloaded はスピル専用のプレースホルダ。
+    // Unloadedはスピル専用のプレースホルダ。
 
+    /// NULLの型タグ。
     [<Literal>]
     let private TagNull = 0uy
 
+    /// BOOLEANの型タグ。
     [<Literal>]
     let private TagBool = 1uy
 
+    /// INTEGERの型タグ。
     [<Literal>]
     let private TagInt = 2uy
 
+    /// REALの型タグ。
     [<Literal>]
     let private TagReal = 3uy
 
+    /// DECIMALの型タグ。
     [<Literal>]
     let private TagDecimal = 4uy
 
+    /// TEXTの型タグ。
     [<Literal>]
     let private TagText = 5uy
 
+    /// BLOBの型タグ。
     [<Literal>]
     let private TagBlob = 6uy
 
+    /// DATEの型タグ。
     [<Literal>]
     let private TagDate = 7uy
 
+    /// TIMESTAMPの型タグ。
     [<Literal>]
     let private TagTimestamp = 8uy
 
+    /// UUIDの型タグ。
     [<Literal>]
     let private TagUuid = 9uy
 
+    /// 未ロード列の型タグ（退避用）。
     [<Literal>]
     let private TagUnloaded = 10uy
 
@@ -237,7 +248,7 @@ module internal ValueCodec =
         | SqlValue.Uuid g -> writeTagged TagUuid w |> Writer.writeBytes (g.ToByteArray()) |> ret
         | SqlValue.Unloaded -> err (DbError.internalError "SqlValue.Unloaded は符号化できません")
 
-    /// DECIMAL の 32 バイトを復号する（スケールと flags を検証する）。
+    /// DECIMALの32バイトを復号する（スケールとflagsを検証する）。
     let private readDecimalValue (c: Cursor) =
         Reader.readBytes 32 c
         >>= fun (bs, c) ->
@@ -255,7 +266,7 @@ module internal ValueCodec =
             else
                 ret (System.Decimal bits |> SqlValue.Decimal, c)
 
-    /// DATE のティック数を復号する（DayNumber の範囲を検証する）。
+    /// DATEのティック数を復号する（DayNumberの範囲を検証する）。
     let private readDateValue (c: Cursor) =
         Reader.readInt64LE c
         >>= fun (ticks, c) ->
@@ -269,7 +280,7 @@ module internal ValueCodec =
             else
                 ret (SqlValue.Date(System.DateOnly.FromDayNumber(int days)), c)
 
-    /// TIMESTAMP のティック数を復号する（範囲を検証する）。
+    /// TIMESTAMPのティック数を復号する（範囲を検証する）。
     let private readTimestampValue (c: Cursor) =
         Reader.readInt64LE c
         >>= fun (ticks, c) ->
@@ -278,8 +289,8 @@ module internal ValueCodec =
             else
                 ret (System.DateTimeOffset(ticks, System.TimeSpan.Zero) |> SqlValue.Timestamp, c)
 
-    /// 型タグを読んで 1値を復号する（高速経路に乗らない型）。
-    /// `allowUnloaded` はスピルの退避行だけが true（永続化された行には現れない）。
+    /// 型タグを読んで1値を復号する（高速経路に乗らない型）。
+    /// `allowUnloaded` はスピルの退避行だけがtrue（永続化された行には現れない）。
     let private readValueSlow (allowUnloaded: bool) (c: Cursor) =
         result {
             let! tag, c = Reader.readByte c
@@ -318,7 +329,7 @@ module internal ValueCodec =
         let withCount = w |> Writer.varint (uint64 arr.Length)
         foldOk writeValue withCount arr
 
-    /// 1値を書き出す（`Unloaded` はタグ 10 のプレースホルダにする）。
+    /// 1値を書き出す（`Unloaded` はタグ10のプレースホルダにする）。
     let private writeSparse (w: Writer) =
         function
         | SqlValue.Unloaded -> ret (w |> Writer.writeByte TagUnloaded)
@@ -327,7 +338,7 @@ module internal ValueCodec =
     /// 一時ファイル（スピル）用: `SqlValue.Unloaded` を含む行も書き出す。
     /// <remarks>
     /// 列マスクで不要とされた列は `Unloaded` のまま行に残る。
-    /// 読み戻したときに列位置がずれないよう、タグ 10 のプレースホルダとして往復させる。
+    /// 読み戻したときに列位置がずれないよう、タグ10のプレースホルダとして往復させる。
     /// 永続化（WAL / SSTable）には使わない。
     /// </remarks>
     let writeValuesSparse (values: SqlValue seq) (w: Writer) =
@@ -335,7 +346,7 @@ module internal ValueCodec =
         let withCount = w |> Writer.varint (uint64 arr.Length)
         foldOk writeSparse withCount arr
 
-    /// int64 をリトルエンディアンで書く。
+    /// int64をリトルエンディアンで書く。
     let private writeInt64LETo (out: byte array) (pos: int) (v: int64) =
         let u = uint64 v
 
@@ -405,7 +416,7 @@ module internal ValueCodec =
         let pos = Writer.writeVarintTo out pos (uint64 values.Length)
         foldOk (writeValueTo out) pos values
 
-    /// タグ 2（INTEGER）の固定長を高速に読む。
+    /// タグ2（INTEGER）の固定長を高速に読む。
     let private readInt (c: Cursor) =
         let d = Cursor.data c
         let start = Cursor.pos c
@@ -427,7 +438,7 @@ module internal ValueCodec =
         else
             ValueNone
 
-    /// INT の高速経路を試し、だめなら `readValueSlow` で読む。
+    /// INTの高速経路を試し、だめなら `readValueSlow` で読む。
     let private readValue (allowUnloaded: bool) (c: Cursor) =
         match readInt c with
         | ValueSome struct (v, c) -> ret (v, c)
@@ -479,7 +490,7 @@ module internal ValueCodec =
             else
                 ret (Cursor.advance (int n) c)
 
-    /// 固定長の値を読み飛ばす（残りが足りなければ CorruptionError）。
+    /// 固定長の値を読み飛ばす（残りが足りなければCorruptionError）。
     let private skipFixed (n: int) (c: Cursor) =
         Cursor.splitAt n c >>= fun (_, rest) -> ret rest
 
@@ -502,7 +513,7 @@ module internal ValueCodec =
             | TagUuid -> skipFixed 16 c
             | _ -> err (sprintf "ValueCodec: 不明な型タグ %d" (int tag) |> DbError.corruption)
 
-    /// マスク付きで配列へ値を読み込む本体（false の列は読み飛ばす）。
+    /// マスク付きで配列へ値を読み込む本体（falseの列は読み飛ばす）。
     [<TailCall>]
     let rec private fillReadValuesMasked (mask: bool array) (values: SqlValue array) (count: int) (i: int) (c: Cursor) =
         if i >= count then
@@ -538,7 +549,7 @@ module internal ValueCodec =
         }
 
     /// 固定長の値の符号化サイズ（型タグ込み）。
-    /// TEXT / BLOB は長さ依存なので `None`。
+    /// TEXT / BLOBは長さ依存なので `None`。
     let private fixedEncodedBytes =
         function
         | SqlValue.Null -> Some 1
@@ -580,13 +591,13 @@ module internal ValueCodec =
             | SqlValue.Blob bs -> 5 + bs.Length
             | _ -> 1
 
-    /// 値 1つのヒープ上の概算サイズ（メモリ上限の判定用）。
+    /// 値1つのヒープ上の概算サイズ（メモリ上限の判定用）。
     /// <remarks>
-    /// `SqlValue` は参照型の DU なので、
-    /// 1値ごとにオブジェクト ヘッダ（16 バイト）とペイロードを持つ。
-    /// TEXT は `SqlValue` 本体（24）+ string（24 + UTF-16 で 2 バイト/文字）、
-    /// BLOB は `SqlValue` 本体（24）+ byte 配列（24 + 長さ）。
-    /// 64bit の .NET を前提にした概算で、厳密なサイズではない。
+    /// `SqlValue` は参照型のDUなので、
+    /// 1値ごとにオブジェクト ヘッダ（16バイト）とペイロードを持つ。
+    /// TEXTは `SqlValue` 本体（24）+ string（24 + UTF-16で2バイト/文字）、
+    /// BLOBは `SqlValue` 本体（24）+ byte配列（24 + 長さ）。
+    /// 64bitの .NETを前提にした概算で、厳密なサイズではない。
     /// </remarks>
     let managedBytes =
         function

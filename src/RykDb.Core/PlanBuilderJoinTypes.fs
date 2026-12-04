@@ -15,7 +15,7 @@ type internal JoinOrderInput =
         ByName: Map<string, int>
     }
 
-/// INNER JOIN 区間の結合順解析に必要な入力（`buildSteps` の再帰で不変）。
+/// INNER JOIN区間の結合順解析に必要な入力（`buildSteps` の再帰で不変）。
 type internal SegmentInput =
     {
         Ctx: ExecContext
@@ -42,8 +42,8 @@ module internal PlanBuilderJoinTypes =
     /// 束縛の参照名（小文字）。
     let nameOfBinding (bindings: SourceBinding list) (i: int) = JoinPlanning.lowerName bindings.[i]
 
-    /// 結合順を並べ替えてよい Join か。
-    /// `CROSS JOIN` は `ON TRUE` の INNER と同じなので INNER と一緒に扱う。
+    /// 結合順を並べ替えてよいJoinか。
+    /// `CROSS JOIN` は `ON TRUE` のINNERと同じなのでINNERと一緒に扱う。
     let isReorderableJoin =
         function
         | JoinKind.Inner

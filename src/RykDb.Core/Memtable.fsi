@@ -1,13 +1,13 @@
 namespace RykDb.Core
 
-/// memtable の 1エントリ。
+/// memtableの1エントリ。
 type internal Entry =
     {
-        /// 論理 keyspace の接頭辞を含む物理キー
+        /// 論理keyspaceの接頭辞を含む物理キー
         Key: byte array
         /// 書き込みの論理時計。大きいほど新しい
         SeqNo: SeqNo
-        /// Some が値、None が削除 tombstone
+        /// Someが値、Noneが削除tombstone
         Value: SqlValue array option
     }
 
@@ -24,7 +24,7 @@ module internal Entry =
     val encodeBatch: TxnId -> Entry array -> Result<byte array, DbError>
     val decodeBatch: byte array -> Result<TxnId * Entry array, DbError>
 
-/// memtable（永続 Treap）。
+/// memtable（永続Treap）。
 type internal Memtable
 
 module internal Memtable =
