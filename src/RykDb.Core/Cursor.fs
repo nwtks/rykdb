@@ -27,7 +27,7 @@ module internal Cursor =
     /// </remarks>
     let createSlice (data: byte array) (offset: int) (length: int) =
         if offset < 0 || length < 0 || offset > data.Length - length then
-            sprintf "Cursor: スライス範囲が不正です（offset=%d length=%d / 配列 %d バイト）" offset length data.Length
+            sprintf "Cursor: スライス範囲が不正です（offset=%d length=%d / 配列%dバイト）" offset length data.Length
             |> DbError.corruption
             |> err
         else
@@ -62,7 +62,7 @@ module internal Cursor =
     /// 範囲外は `CorruptionError`（`createSlice` と同じ判定）。
     let splitAt (length: int) (c: Cursor) =
         if length < 0 || length > remaining c then
-            sprintf "Cursor: %d バイトを切り出せません（残り %d バイト）" length (remaining c)
+            sprintf "Cursor: %dバイトを切り出せません（残り%dバイト）" length (remaining c)
             |> DbError.corruption
             |> err
         else

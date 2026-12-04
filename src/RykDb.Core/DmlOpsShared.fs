@@ -54,7 +54,7 @@ module internal DmlOpsShared =
     /// 対象行の確保バイト数が上限を超えないことを検査する。
     let checkRowLimit (kind: string) (limitBytes: int64) (bytes: int64) =
         if bytes > limitBytes then
-            sprintf "%s の対象行が transaction の上限（%d バイト）を超えました" kind limitBytes
+            sprintf "%sの対象行がtransactionの上限（%dバイト）を超えました" kind limitBytes
             |> DbError.capacity
             |> err
         else

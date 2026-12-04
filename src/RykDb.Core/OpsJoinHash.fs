@@ -438,7 +438,7 @@ module internal OpsJoinHash =
                 List.map (fun (p, bytes) -> hashRegister budget spools (RowSpool.Disk([ p ], 0, bytes)))
                 >> Array.ofList
             )
-        | RowSpool.Disk _ -> err (DbError.internalError "hash join: パーティションが複数の run です")
+        | RowSpool.Disk _ -> err (DbError.internalError "hash join: パーティションが複数のrunです")
 
     /// パーティション1組の処理結果。
     type private HashJoinStep =

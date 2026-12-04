@@ -95,7 +95,7 @@ module internal PlanBuilderJoinStep =
         | [] -> ret (withLeftoverOnFilter env usedOns acc, accSchema, used)
         | next :: tail ->
             match env.ByName |> Map.tryFind next with
-            | None -> err (DbError.internalError "結合順の候補が FROM / JOIN の別名に対応しません")
+            | None -> err (DbError.internalError "結合順の候補がFROM / JOINの別名に対応しません")
             | Some index ->
                 match buildInnerStep env acc accSchema joined used usedOns next index with
                 | Ok(node, schema, used', usedOns') ->

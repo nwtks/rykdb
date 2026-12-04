@@ -7,11 +7,13 @@ module RykDb.Cli
 
 open RykDb.Core
 
+/// 指定した色で1行を表示し、色を元に戻す。
 let private coloredLine (color: System.ConsoleColor) (emit: string -> unit) (line: string) =
     System.Console.ForegroundColor <- color
     emit line
     System.Console.ResetColor()
 
+/// エラーを赤色で表示する。
 let printError (e: DbError) =
     coloredLine System.ConsoleColor.Red (fun m -> eprintfn "エラー: %s" m) (DbError.toDisplayString e)
 
@@ -21,14 +23,15 @@ let private printHelp () =
     printfn "  .tables             テーブル一覧"
     printfn "  .schema             CREATE TABLE 文の一覧"
     printfn "  .indexes [テーブル] 索引一覧（省略時は全テーブル）"
-    printfn "  .begin              transaction を開始"
-    printfn "  .commit             現在の transaction を commit"
-    printfn "  .rollback           現在の transaction を破棄"
+    printfn "  .begin              transactionを開始"
+    printfn "  .commit             現在のtransactionをcommit"
+    printfn "  .rollback           現在のtransactionを破棄"
     printfn "  .exit               終了"
     printfn ""
-    printfn "それ以外は SQL として実行します(`;` で即実行)。"
+    printfn "それ以外はSQLとして実行します(`;` で即実行)。"
     true
 
+/// REPLの開始バナーを表示する。
 let private banner (root: string) =
     printfn "RykDb REPL"
     printfn "DB: %s" root
@@ -82,11 +85,13 @@ let rec private piecesLoop
                 buf.Append c |> ignore
                 piecesLoop input buf pieces (i + 1) false
 
+/// 入力を引用符を考慮して `;` 区切りの文に分ける。
 let piecesOf (input: string) =
     let pieces = ResizeArray<string>()
     let buf = System.Text.StringBuilder()
     piecesLoop input buf pieces 0 false
 
+/// スクリプトを文のリストへ変換する。
 let private splitStatements = piecesOf >> Array.toList
 
 /// EXPLAINの結果か（単一のTEXT列 `plan`）。
@@ -101,6 +106,7 @@ let private isPlanResult (r: StatementResult) =
               | SqlValue.Text _ -> true
               | _ -> false)
 
+/// StatementResultをヘッダ・区切り・行として書き出す（EXPLAINは引用符なし）。
 let private writeResult (out: System.IO.TextWriter) (r: StatementResult) =
     if isPlanResult r then
         let header = r.Columns.[0]
@@ -220,6 +226,7 @@ let private showTransactionResult (message: string) (result: Result<unit, DbErro
 
     true
 
+/// ドットコマンドを実行する（false は終了）。
 let private dotCommand (session: Session) (line: string) =
     let parts = line.Split(' ', System.StringSplitOptions.RemoveEmptyEntries)
 
@@ -231,13 +238,14 @@ let private dotCommand (session: Session) (line: string) =
     | [| ".schema" |] -> showSchema session
     | [| ".indexes" |] -> showIndexes session None
     | [| ".indexes"; table |] -> showIndexes session (Some table)
-    | [| ".begin" |] -> showTransactionResult "(begin しました)" (session.Begin())
-    | [| ".commit" |] -> showTransactionResult "(commit しました)" (session.Commit())
-    | [| ".rollback" |] -> showTransactionResult "(rollback しました)" (session.Rollback())
+    | [| ".begin" |] -> showTransactionResult "(beginしました)" (session.Begin())
+    | [| ".commit" |] -> showTransactionResult "(commitしました)" (session.Commit())
+    | [| ".rollback" |] -> showTransactionResult "(rollbackしました)" (session.Rollback())
     | _ ->
         coloredLine System.ConsoleColor.Yellow (fun m -> printfn "%s" m) "未知のコマンドです(`.help` でコマンド一覧)"
         true
 
+/// 1行をドットコマンドまたはSQLとして実行する（falseは終了）。
 let private execOne (session: Session) (sql: string) =
     let trimmed = sql.Trim()
 
@@ -267,6 +275,7 @@ let private splitForRun (merged: string) =
         else
             pieces.[0 .. last - 1], pieces.[last..last]
 
+/// 対話ループを実行する（入力を溜めて `;` で実行）。
 let private runRepl (session: Session) =
     let mutable running = true
     let mutable buffer = ""
@@ -301,9 +310,10 @@ let private runRepl (session: Session) =
 
                 buffer <- if Array.isEmpty toKeep then "" else toKeep.[0]
 
+/// SQLファイルを読み込んで順に実行する。
 let private runFile (session: Session) (path: string) =
     if not (System.IO.File.Exists path) then
-        let e = sprintf "ファイル %s がありません" path |> DbError.notFound
+        let e = sprintf "ファイル%sがありません" path |> DbError.notFound
         printError e
         Error e
     else

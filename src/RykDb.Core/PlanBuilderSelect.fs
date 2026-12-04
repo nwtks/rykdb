@@ -23,7 +23,7 @@ module internal PlanBuilderSelect =
 
             match hs with
             | [ hv ] -> return Some hv, AggExpr.aggCalls [ hv ]
-            | _ -> return! err (DbError.internalError "HAVING の修飾に失敗")
+            | _ -> return! err (DbError.internalError "HAVINGの修飾に失敗")
         }
 
     /// HAVINGを別名・修飾し、集約呼び出しも集める。
@@ -119,7 +119,7 @@ module internal PlanBuilderSelect =
     /// 集約もGROUP BYもないときのHAVINGエラー。
     let private havingOnlyErrorOf (parts: AggParts) =
         match parts.Having with
-        | Some _ -> "HAVING には GROUP BY か集約関数が必要です" |> DbError.create ErrorKind.SyntaxError |> Some
+        | Some _ -> "HAVINGにはGROUP BYか集約関数が必要です" |> DbError.create ErrorKind.SyntaxError |> Some
         | None -> None
 
     /// 集約クエリの静的な検査エラー（相関サブクエリ・SELECT *・HAVING単独）。
@@ -128,11 +128,11 @@ module internal PlanBuilderSelect =
         let hasGroupBy = not (List.isEmpty parts.GroupBy)
 
         if (hasAgg || hasGroupBy) && correlatedInOutputOf parts then
-            "GROUP BY / 集約関数を使うクエリの SELECT / HAVING / ORDER BY では相関サブクエリを使えません"
+            "GROUP BY / 集約関数を使うクエリのSELECT / HAVING / ORDER BYでは相関サブクエリを使えません"
             |> DbError.create ErrorKind.SyntaxError
             |> Some
         elif (hasAgg || hasGroupBy) && hasStarOf stmt then
-            "GROUP BY / 集約関数を使うときは SELECT * を書けません（列を明示してください）"
+            "GROUP BY / 集約関数を使うときはSELECT '*' を書けません（列を明示してください）"
             |> DbError.create ErrorKind.SyntaxError
             |> Some
         elif not (hasAgg || hasGroupBy) then
@@ -203,12 +203,10 @@ module internal PlanBuilderSelect =
     /// ORDER BYの序数を出力式へ解決する。
     let private ordinalItemOf (outputExprs: Expr list) (itemCount: int) (n: int64) =
         if n < 1L || n > int64 itemCount then
-            sprintf "ORDER BY の列番号 %d は範囲外です" n
-            |> DbError.create ErrorKind.SyntaxError
-            |> err
+            sprintf "ORDER BYの列番号%dは範囲外です" n |> DbError.create ErrorKind.SyntaxError |> err
         else
             match List.tryItem (int n - 1) outputExprs with
-            | None -> err (DbError.internalError "ORDER BY の列番号が解決できません")
+            | None -> err (DbError.internalError "ORDER BYの列番号が解決できません")
             | Some item -> ret item
 
     /// ORDER BYの序数（`ORDER BY 2`）を出力式へ解決する。
@@ -317,9 +315,7 @@ module internal PlanBuilderSelect =
     /// ORDER BYの序数を出力スキーマの列名へ解決する。
     let private ordinalOutputKeyOf (output: Schema) (n: int64) =
         if n < 1L || n > int64 output.Columns.Length then
-            sprintf "ORDER BY の列番号 %d は範囲外です" n
-            |> DbError.create ErrorKind.SyntaxError
-            |> err
+            sprintf "ORDER BYの列番号%dは範囲外です" n |> DbError.create ErrorKind.SyntaxError |> err
         else
             ret
                 {

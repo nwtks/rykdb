@@ -213,7 +213,7 @@ module internal StatsCollector =
         =
         if count % 8192L = 0L && cancel.IsCancellationRequested then
             SstScan.dispose scan
-            err (DbError.capacity "ANALYZE はキャンセルされました")
+            err (DbError.capacity "ANALYZEはキャンセルされました")
         else
             if count % 8192L = 0L then
                 progress |> Option.iter (fun report -> report (tableName, count))
@@ -248,7 +248,7 @@ module internal StatsCollector =
         =
         if count % 8192L = 0L && cancel.IsCancellationRequested then
             SstScan.dispose scan
-            err (DbError.capacity "ANALYZE はキャンセルされました")
+            err (DbError.capacity "ANALYZEはキャンセルされました")
         else
             if count % 8192L = 0L then
                 progress |> Option.iter (fun report -> report (tableName, count))
@@ -466,7 +466,7 @@ module internal StatsCollector =
          | Some name ->
              match Catalog.findTable name state.Catalog with
              | Some defn -> ret [ defn ]
-             | None -> err (sprintf "テーブル %s が存在しません" name |> DbError.notFound)
+             | None -> err (sprintf "テーブル%sが存在しません" name |> DbError.notFound)
          | None -> ret state.Catalog.Tables)
         >>= fun defns ->
             defns

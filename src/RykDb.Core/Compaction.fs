@@ -410,7 +410,7 @@ module internal Compaction =
     /// ファイル列のキー範囲を求める（空ならCorruptionError）。
     let private boundsOf (files: FileMetaData array) =
         match Array.tryHead files with
-        | None -> err (DbError.corruption "compaction の入力ファイルが空です（MANIFEST のキー範囲が不正）")
+        | None -> err (DbError.corruption "compactionの入力ファイルが空です（MANIFESTのキー範囲が不正）")
         | Some first -> ret (files |> Array.fold widen (first.Smallest, first.Largest))
 
     /// 境界が動かなくなるまで入力ファイルを広げる。

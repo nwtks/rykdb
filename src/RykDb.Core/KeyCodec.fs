@@ -246,7 +246,7 @@ module internal ValueCodec =
             |> ret
         | SqlValue.Timestamp t -> writeTagged TagTimestamp w |> Writer.int64LE t.UtcTicks |> ret
         | SqlValue.Uuid g -> writeTagged TagUuid w |> Writer.writeBytes (g.ToByteArray()) |> ret
-        | SqlValue.Unloaded -> err (DbError.internalError "SqlValue.Unloaded は符号化できません")
+        | SqlValue.Unloaded -> err (DbError.internalError "SqlValue.Unloadedは符号化できません")
 
     /// DECIMALの32バイトを復号する（スケールとflagsを検証する）。
     let private readDecimalValue (c: Cursor) =
@@ -262,7 +262,7 @@ module internal ValueCodec =
             let scale = flags >>> 16 &&& 0xFFu
 
             if scale > 28u || flags &&& 0x7F00FFFFu <> 0u then
-                err (DbError.corruption "ValueCodec: DECIMAL のビット列が不正です")
+                err (DbError.corruption "ValueCodec: DECIMALのビット列が不正です")
             else
                 ret (System.Decimal bits |> SqlValue.Decimal, c)
 
@@ -276,7 +276,7 @@ module internal ValueCodec =
                 days < int64 System.DateOnly.MinValue.DayNumber
                 || days > int64 System.DateOnly.MaxValue.DayNumber
             then
-                err (DbError.corruption "ValueCodec: DATE の範囲が不正です")
+                err (DbError.corruption "ValueCodec: DATEの範囲が不正です")
             else
                 ret (SqlValue.Date(System.DateOnly.FromDayNumber(int days)), c)
 
@@ -285,7 +285,7 @@ module internal ValueCodec =
         Reader.readInt64LE c
         >>= fun (ticks, c) ->
             if ticks < 0L || ticks > System.DateTimeOffset.MaxValue.Ticks then
-                err (DbError.corruption "ValueCodec: TIMESTAMP の範囲が不正です")
+                err (DbError.corruption "ValueCodec: TIMESTAMPの範囲が不正です")
             else
                 ret (System.DateTimeOffset(ticks, System.TimeSpan.Zero) |> SqlValue.Timestamp, c)
 
@@ -319,7 +319,7 @@ module internal ValueCodec =
                 let! bs, c = Reader.readBytes 16 c
                 return System.Guid bs |> SqlValue.Uuid, c
             | TagUnloaded when allowUnloaded -> return SqlValue.Unloaded, c
-            | _ -> return! err (sprintf "ValueCodec: 不明な型タグ %d" (int tag) |> DbError.corruption)
+            | _ -> return! err (sprintf "ValueCodec: 不明な型タグ%d" (int tag) |> DbError.corruption)
         }
 
     /// 値の並びをまとめて書き出す。
@@ -408,7 +408,7 @@ module internal ValueCodec =
             let bytes = g.ToByteArray()
             Array.blit bytes 0 out (pos + 1) 16
             ret (pos + 17)
-        | SqlValue.Unloaded -> err (DbError.internalError "SqlValue.Unloaded は符号化できません")
+        | SqlValue.Unloaded -> err (DbError.internalError "SqlValue.Unloadedは符号化できません")
 
     /// 値の並びを出力配列へ直接書く。次の位置を返す。
     /// `SqlValue.Unloaded` が混ざっている場合は `InternalError`。
@@ -467,7 +467,7 @@ module internal ValueCodec =
             let! n, c = Reader.readVarint c
 
             if n > uint64 System.Int32.MaxValue || n > uint64 (Cursor.remaining c) then
-                return! sprintf "ValueCodec: 要素数が大きすぎます (%d)" n |> DbError.corruption |> err
+                return! sprintf "ValueCodec: 要素数が大きすぎます(%d)" n |> DbError.corruption |> err
             else
                 let count = int n
                 let values = Array.zeroCreate<SqlValue> count
@@ -511,7 +511,7 @@ module internal ValueCodec =
             | TagText
             | TagBlob -> skipLengthPrefixed c
             | TagUuid -> skipFixed 16 c
-            | _ -> err (sprintf "ValueCodec: 不明な型タグ %d" (int tag) |> DbError.corruption)
+            | _ -> err (sprintf "ValueCodec: 不明な型タグ%d" (int tag) |> DbError.corruption)
 
     /// マスク付きで配列へ値を読み込む本体（falseの列は読み飛ばす）。
     [<TailCall>]
@@ -541,7 +541,7 @@ module internal ValueCodec =
             let! n, c = Reader.readVarint c
 
             if n > uint64 System.Int32.MaxValue || n > uint64 (Cursor.remaining c) then
-                return! sprintf "ValueCodec: 要素数が大きすぎます (%d)" n |> DbError.corruption |> err
+                return! sprintf "ValueCodec: 要素数が大きすぎます(%d)" n |> DbError.corruption |> err
             else
                 let count = int n
                 let values = Array.create count SqlValue.Unloaded

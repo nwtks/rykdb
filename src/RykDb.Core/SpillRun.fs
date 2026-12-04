@@ -208,19 +208,19 @@ module internal SpillRun =
     [<TailCall>]
     let rec private readRunVarint (s: System.IO.Stream) (shift: int) (acc: uint64) (lead: byte) =
         if shift > 63 then
-            err (DbError.corruption "Spill: varint が長すぎます")
+            err (DbError.corruption "Spill: varintが長すぎます")
         elif lead &&& 0x80uy <> 0uy then
             if shift >= 63 then
-                err (DbError.corruption "Spill: varint が長すぎます")
+                err (DbError.corruption "Spill: varintが長すぎます")
             else
                 let next = s.ReadByte()
 
                 if next < 0 then
-                    err (DbError.corruption "Spill: run ファイルが途中で終わりました")
+                    err (DbError.corruption "Spill: runファイルが途中で終わりました")
                 else
                     readRunVarint s (shift + 7) (acc ||| (uint64 (lead &&& 0x7Fuy) <<< shift)) (byte next)
-        elif shift = 63 && (lead &&& 0x7Fuy) > 1uy then
-            err (DbError.corruption "Spill: varint が長すぎます")
+        elif shift = 63 && lead &&& 0x7Fuy > 1uy then
+            err (DbError.corruption "Spill: varintが長すぎます")
         else
             ret (acc ||| (uint64 (lead &&& 0x7Fuy) <<< shift))
 
@@ -236,7 +236,7 @@ module internal SpillRun =
             let got = s.Read(buffer, pos, n - pos)
 
             if got <= 0 then
-                err (DbError.corruption "Spill: run ファイルが途中で終わりました")
+                err (DbError.corruption "Spill: runファイルが途中で終わりました")
             else
                 fillRunBuffer s buffer n (pos + got)
 
@@ -393,7 +393,7 @@ module internal SpillRun =
     /// パーティション書き込みの口を開く。
     let openPartitions (dir: string option) (stamp: string) (serial: int) (count: int) =
         if count <= 0 then
-            err (DbError.internalError "Spill: パーティション数が 0 以下です")
+            err (DbError.internalError "Spill: パーティション数が0以下です")
         else
             openPartitionsLoop dir stamp serial count 0 [] []
 

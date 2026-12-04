@@ -20,13 +20,13 @@ let private validate (c: Cursor) =
     let d = Cursor.data c
 
     if p < 0 then
-        sprintf "Cursor: Pos が負です（Pos=%d）" p |> DbError.internalError |> err
+        sprintf "Cursor: Posが負です（Pos=%d）" p |> DbError.internalError |> err
     elif e < p then
-        sprintf "Cursor: End が Pos より小さい（Pos=%d End=%d）" p e
+        sprintf "Cursor: EndがPosより小さい（Pos=%d End=%d）" p e
         |> DbError.internalError
         |> err
     elif e > d.Length then
-        sprintf "Cursor: End が配列長を超える（End=%d / %d バイト）" e d.Length
+        sprintf "Cursor: Endが配列長を超える（End=%d / %dバイト）" e d.Length
         |> DbError.internalError
         |> err
     else

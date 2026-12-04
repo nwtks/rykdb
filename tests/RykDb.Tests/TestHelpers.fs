@@ -387,7 +387,7 @@ let withSession (_tag: string) (f: Session -> unit) =
 let withDbHost (_tag: string) (f: DatabaseHost -> Session -> unit) =
     let root = "mem:" + System.Guid.NewGuid().ToString "N"
     let store = openStoreWith "" (memoryEngine ())
-    let host = ok (DatabaseHost.OpenWithStore(root, store))
+    let host = ok (DatabaseHost.openWithStore root store None)
     let session = Session.Create(host, SessionOptions.Default, true)
 
     try
@@ -640,7 +640,7 @@ let parseStatement (sql: string) =
         match stmts with
         | [ s ] -> ret s
         | [] -> err (DbError.create ErrorKind.SyntaxError "文がありません")
-        | _ -> err (DbError.create ErrorKind.SyntaxError "複数の文が渡されました（1 文ずつ実行してください）")
+        | _ -> err (DbError.create ErrorKind.SyntaxError "複数の文が渡されました（1文ずつ実行してください）")
 
 /// SQLを1文解析し、失敗したらテストを落とす。
 let parseOneOk (sql: string) : Statement =

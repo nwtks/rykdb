@@ -113,7 +113,7 @@ module internal SstEntry =
     /// エントリのヘッダ（SeqNoと削除タグ）を読む。
     let private decodeHeader (c: Cursor) =
         match readSeqNo c with
-        | ValueNone -> err (DbError.corruption "Sstable: SeqNo の varint が不正です")
+        | ValueNone -> err (DbError.corruption "Sstable: SeqNoのvarintが不正です")
         | ValueSome struct (seqNo, c) ->
             if Cursor.pos c >= Cursor.endPos c then
                 err (DbError.corruption "Sstable: 値タグがありません")
@@ -131,7 +131,7 @@ module internal SstEntry =
             elif tag = 1uy then
                 return seqNo, Some values
             else
-                return! err (sprintf "Sstable: 不明な値タグ %d" (int tag) |> DbError.corruption)
+                return! err (sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption)
         }
 
     /// 値部分を復元する。
@@ -160,7 +160,7 @@ module internal SstEntry =
             match decodeHeader value with
             | Ok(seqNo, 0uy, _) -> ret (seqNo, None, rest)
             | Ok(seqNo, 1uy, _) -> ret (seqNo, Some Array.empty<SqlValue>, rest)
-            | Ok(_, tag, _) -> err (sprintf "Sstable: 不明な値タグ %d" (int tag) |> DbError.corruption)
+            | Ok(_, tag, _) -> err (sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption)
             | Error e -> err e
 
     /// 列マスクに従って値を復号する。
@@ -177,7 +177,7 @@ module internal SstEntry =
                 else
                     ValueCodec.readValuesMasked mask payload
                     |> Result.map (fun (values, _) -> seqNo, Some values, rest)
-            | Ok(_, tag, _) -> err (sprintf "Sstable: 不明な値タグ %d" (int tag) |> DbError.corruption)
+            | Ok(_, tag, _) -> err (sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption)
             | Error e -> err e
 
     /// 符号化された値の位置を返す（復号しない）。
@@ -188,7 +188,7 @@ module internal SstEntry =
             decodeHeader value
             >>= fun (seqNo, tag, payload) ->
                 if tag <> 0uy && tag <> 1uy then
-                    err (sprintf "Sstable: 不明な値タグ %d" (int tag) |> DbError.corruption)
+                    err (sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption)
                 else
                     let rawStart = Cursor.pos payload - 1
 
@@ -218,7 +218,7 @@ module internal SstEntry =
                     Cursor.createSlice raw.Buffer (raw.Offset + 1) (raw.Length - 1)
                     >>= (ValueCodec.readValues >> Result.map (fst >> Some))
                 else
-                    err (sprintf "Sstable: 不明な値タグ %d" (int tag) |> DbError.corruption)
+                    err (sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption)
 
     /// 1エントリの符号化後のおおよそのバイト数。
     /// compactionの出力をバイト幅で分けるための見積りで、実際のSSTableサイズとは厳密には一致しない。

@@ -349,7 +349,7 @@ let ``SqlReference: BEGIN READ ONLYはDMLとDDLを拒否し、COMMITで終われ
         let _, selected = ok (execSql db3 "SELECT COUNT(*) FROM t")
         Assert.Equal<int64>(2L, asInt selected.Rows.[0].[0])
 
-        let message = "読み取り専用の transaction では書き込みできません。COMMIT または ROLLBACK してから実行してください"
+        let message = "読み取り専用のtransactionでは書き込みできません。COMMITまたはROLLBACKしてから実行してください"
 
         match execSql db3 "INSERT INTO t VALUES (3, 30)" with
         | Error e ->
@@ -2937,9 +2937,9 @@ let ``SqlReference: 集合演算の列数が違うとエラー`` () =
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY)"
         let db3 = exec db2 "INSERT INTO a VALUES (1, 'x')"
         let db4 = exec db3 "INSERT INTO b VALUES (1)"
-        expectMessage "UNION の列数が一致しません" "SELECT id, v FROM a UNION SELECT id FROM b" db4
-        expectMessage "INTERSECT の列数が一致しません" "SELECT id, v FROM a INTERSECT SELECT id FROM b" db4
-        expectMessage "EXCEPT の列数が一致しません" "SELECT id, v FROM a EXCEPT SELECT id FROM b" db4)
+        expectMessage "UNIONの列数が一致しません" "SELECT id, v FROM a UNION SELECT id FROM b" db4
+        expectMessage "INTERSECTの列数が一致しません" "SELECT id, v FROM a INTERSECT SELECT id FROM b" db4
+        expectMessage "EXCEPTの列数が一致しません" "SELECT id, v FROM a EXCEPT SELECT id FROM b" db4)
 
 [<Fact>]
 let ``SqlReference: UNIONは派生テーブルとINSERT ... SELECTでも使える`` () =
@@ -2988,7 +2988,7 @@ let ``SqlReference: UNION ALLの列数が違うとエラー`` () =
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY)"
         let db3 = exec db2 "INSERT INTO a VALUES (1, 'x')"
         let db4 = exec db3 "INSERT INTO b VALUES (1)"
-        expectMessage "UNION ALL の列数が一致しません" "SELECT id, v FROM a UNION ALL SELECT id FROM b" db4)
+        expectMessage "UNION ALLの列数が一致しません" "SELECT id, v FROM a UNION ALL SELECT id FROM b" db4)
 
 [<Fact>]
 let ``SqlReference: UNION ALLは派生テーブルとINSERT ... SELECTでも使える`` () =
@@ -5566,28 +5566,28 @@ let ``SqlReference: よく見るエラーメッセージはsql-reference §13と
 
         let db2 = exec db1 "INSERT INTO t (id, n, num, active) VALUES (1, 'a', 10, TRUE)"
 
-        expectMessage "JOIN には FROM が必要です" "SELECT 1 JOIN t ON 1 = 1" db2
-        expectMessage "LATERAL は未対応です" "SELECT * FROM t JOIN LATERAL (SELECT 1) AS x ON 1 = 1" db2
+        expectMessage "JOINにはFROMが必要です" "SELECT 1 JOIN t ON 1 = 1" db2
+        expectMessage "LATERALは未対応です" "SELECT * FROM t JOIN LATERAL (SELECT 1) AS x ON 1 = 1" db2
         expectMessage "カンマ結合は未対応です" "SELECT * FROM t, u" db2
-        expectMessage "FROM のない SELECT では * を使えません" "SELECT *" db2
+        expectMessage "FROMのないSELECTでは '*' を使えません" "SELECT *" db2
         expectMessage "式が必要ですが見つかりませんでした" "SELECT id FROM t WHERE id > 1 AND;" db2
         expectMessage "unclosed string" "SELECT 'abc;" db2
         expectMessage "テーブル 'nosuchtable' が存在しません" "SELECT * FROM nosuchtable" db2
         expectMessage "'nosuchcol' は列でも関数でもありません" "SELECT nosuchcol FROM t" db2
-        expectMessage "テーブル nopk に主キーがありません" "CREATE TABLE nopk (a INTEGER)" db2
-        expectMessage "テーブル t は既に存在します" "CREATE TABLE t (id INTEGER PRIMARY KEY)" db2
-        expectMessage "テーブル t に列 nosuchcol がありません" "CREATE INDEX ix ON t (nosuchcol)" db2
-        expectMessage "テーブル t が重複しています（エイリアスを付けてください）" "SELECT id FROM t JOIN t ON t.id = t.id" db2
-        expectMessage "テーブル nosuch が存在しません" "DROP TABLE nosuch" db2
-        expectMessage "INSERT の列数(1)と値の数(2)が合いません" "INSERT INTO t (id) VALUES (1, 2)" db2
-        expectMessage "NOT NULL 制約に違反: t.n" "INSERT INTO t (id) VALUES (2)" db2
+        expectMessage "テーブルnopkに主キーがありません" "CREATE TABLE nopk (a INTEGER)" db2
+        expectMessage "テーブルtは既に存在します" "CREATE TABLE t (id INTEGER PRIMARY KEY)" db2
+        expectMessage "テーブルtに列nosuchcolがありません" "CREATE INDEX ix ON t (nosuchcol)" db2
+        expectMessage "テーブルtが重複しています（エイリアスを付けてください）" "SELECT id FROM t JOIN t ON t.id = t.id" db2
+        expectMessage "テーブルnosuchが存在しません" "DROP TABLE nosuch" db2
+        expectMessage "INSERTの列数(1)と値の数(2)が合いません" "INSERT INTO t (id) VALUES (1, 2)" db2
+        expectMessage "NOT NULL制約に違反: t.n" "INSERT INTO t (id) VALUES (2)" db2
         expectMessage "''abc'' は 'INTEGER' に変換できません" "INSERT INTO t (id, n, num) VALUES (5, 'z', 'abc')" db2
-        expectMessage "0 での除算は定義されていません" "SELECT (id) / 0 FROM t" db2
-        expectMessage "LENGTH 関数は 1個の引数が必要ですが、2個渡されました" "SELECT LENGTH(id, num) FROM t" db2
+        expectMessage "0での除算は定義されていません" "SELECT (id) / 0 FROM t" db2
+        expectMessage "LENGTH関数は1個の引数が必要ですが、2個渡されました" "SELECT LENGTH(id, num) FROM t" db2
         expectMessage "未知のスカラー関数 'NOSUCHFN' です" "SELECT NOSUCHFN(id) FROM t" db2
         expectMessage "サブクエリ（派生テーブル）には別名が必要です（例: AS x）" "SELECT id FROM (SELECT id FROM t)" db2
         expectMessage "型 'BOOLEAN' と 'INTEGER' は比較できません" "SELECT active = 1 FROM t" db2
-        expectMessage "ROUND は数値を受け付けますが" "SELECT ROUND(n) FROM t" db2
+        expectMessage "ROUNDは数値を受け付けますが" "SELECT ROUND(n) FROM t" db2
 
         // 失敗したINSERTは何も残っていない
         let _, rows = ok (execSql db2 "SELECT COUNT(*) FROM t")
@@ -6187,12 +6187,12 @@ let ``SqlReference: 比較できない型は行が0件でも計画時にTypeErro
 
         expectErrorKind
             ErrorKind.TypeError
-            "空テーブルの BETWEEN"
+            "空テーブルのBETWEEN"
             (execSql db2 "SELECT COUNT(*) FROM e WHERE id BETWEEN 'a' AND 'z'")
 
-        expectErrorKind ErrorKind.TypeError "空テーブルの IN" (execSql db2 "SELECT COUNT(*) FROM e WHERE id IN (1, 'x')")
-        expectErrorKind ErrorKind.TypeError "空テーブルの UPDATE" (execSql db2 "UPDATE e SET v = 'x' WHERE id = 'a'")
-        expectErrorKind ErrorKind.TypeError "空テーブルの DELETE" (execSql db2 "DELETE FROM e WHERE id = 'a'")
+        expectErrorKind ErrorKind.TypeError "空テーブルのIN" (execSql db2 "SELECT COUNT(*) FROM e WHERE id IN (1, 'x')")
+        expectErrorKind ErrorKind.TypeError "空テーブルのUPDATE" (execSql db2 "UPDATE e SET v = 'x' WHERE id = 'a'")
+        expectErrorKind ErrorKind.TypeError "空テーブルのDELETE" (execSql db2 "DELETE FROM e WHERE id = 'a'")
 
         // 数値同士（INTEGER / DECIMAL / REAL）とNULLは比較できる。
         let _, res =

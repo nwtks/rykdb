@@ -291,7 +291,7 @@ module internal VersionEdit =
         Reader.readVarint c
         >>= fun (v, c) ->
             if v > uint64 System.Int64.MaxValue then
-                err (sprintf "VersionEdit: %s が大きすぎます" label |> DbError.corruption)
+                err (sprintf "VersionEdit: %sが大きすぎます" label |> DbError.corruption)
             else
                 ret (int64 v, c)
 
@@ -303,7 +303,7 @@ module internal VersionEdit =
         Reader.readVarint c
         >>= fun (v, c) ->
             if v > uint64 Levels.Max then
-                err (sprintf "VersionEdit: レベル %d が範囲外です" v |> DbError.corruption)
+                err (sprintf "VersionEdit: レベル%dが範囲外です" v |> DbError.corruption)
             else
                 ret (int v, c)
 
@@ -357,7 +357,7 @@ module internal VersionEdit =
                 elif tag = 2UL then
                     decodeDeleted c
                 else
-                    err (sprintf "VersionEdit: 不明なタグ %d" tag |> DbError.corruption)
+                    err (sprintf "VersionEdit: 不明なタグ%d" tag |> DbError.corruption)
 
             return c, file, tag = 1UL
         }

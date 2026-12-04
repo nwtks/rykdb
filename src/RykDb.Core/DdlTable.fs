@@ -47,7 +47,7 @@ module internal DdlTable =
 
         match existing, c.IfNotExists with
         | Some _, true -> ret state
-        | Some _, false -> err (sprintf "テーブル %s は既に存在します" c.Name |> DbError.alreadyExists)
+        | Some _, false -> err (sprintf "テーブル%sは既に存在します" c.Name |> DbError.alreadyExists)
         | None, _ ->
             result {
                 do! Keyspace.validateName "テーブル" c.Name
@@ -100,7 +100,7 @@ module internal DdlTable =
             if ifExists then
                 ret state
             else
-                err (sprintf "テーブル %s が存在しません" name |> DbError.notFound)
+                err (sprintf "テーブル%sが存在しません" name |> DbError.notFound)
         | Some defn ->
             result {
                 let! () =
@@ -111,7 +111,7 @@ module internal DdlTable =
                             t.ForeignKeys |> List.exists (fun fk -> Catalog.eqName fk.ParentTable defn.Name))
                     with
                     | Some child ->
-                        sprintf "テーブル %s は %s の外部キーから参照されているため削除できません" defn.Name child.Name
+                        sprintf "テーブル%sは%sの外部キーから参照されているため削除できません" defn.Name child.Name
                         |> DbError.constraintViolation
                         |> err
                     | None -> ret ()

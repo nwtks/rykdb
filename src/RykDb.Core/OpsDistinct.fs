@@ -25,7 +25,7 @@ module internal OpsDistinct =
         match f.[0] with
         | SqlValue.Blob b -> ret b
         | SqlValue.Int _ -> distinctEncode (Array.sub f 1 (f.Length - 1)) |> DbResult.toResult
-        | _ -> err (DbError.internalError "DISTINCT の退避行が不正です")
+        | _ -> err (DbError.internalError "DISTINCTの退避行が不正です")
 
     /// DISTINCTのパーティション状態の初期値。
     let private distinctSeed () =
@@ -42,7 +42,7 @@ module internal OpsDistinct =
                 ret struct (s, r)
             else
                 ret struct (best, bestRow)
-        | _ -> err (DbError.internalError "DISTINCT の退避行が不正です")
+        | _ -> err (DbError.internalError "DISTINCTの退避行が不正です")
 
     /// DISTINCTのパーティション状態のバイト数。
     let private distinctStateBytes struct (_, r: SqlValue array) =

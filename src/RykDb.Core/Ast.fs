@@ -570,7 +570,7 @@ module internal Expr =
         if complete && List.isEmpty leftover then
             ret parent
         else
-            sprintf "plugChildren: 子の個数が合いません（%d 個 / 期待 %d 個）" (List.length kids) (List.length (children e))
+            sprintf "plugChildren: 子の個数が合いません（%d個 / 期待%d個）" (List.length kids) (List.length (children e))
             |> DbError.internalError
             |> err
 

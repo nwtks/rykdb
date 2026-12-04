@@ -274,12 +274,12 @@ let ``Parser: 構文の診断（DISTINCT ALL・単純CASE・集約の引数・3�
         | Error e -> Assert.Contains(fragment, DbError.toDisplayString e)
 
     // 重複の扱いが矛盾するので拒否する。
-    expectMessage "DISTINCT と ALL は同時に書けません" "SELECT DISTINCT ALL a FROM t"
+    expectMessage "DISTINCTとALLは同時に書けません" "SELECT DISTINCT ALL a FROM t"
     // 単純CASEは未対応。WHENを書いているのに「WHENが必要」という誤った案内にしない。
-    expectMessage "単純 CASE" "SELECT CASE a WHEN 1 THEN 'x' END FROM t"
+    expectMessage "単純CASE" "SELECT CASE a WHEN 1 THEN 'x' END FROM t"
     // 集約に2個以上渡したら、未知のスカラー関数ではなく引数個数のエラーにする。
-    expectMessage "SUM の引数は 1個です" "SELECT SUM(a, b) FROM t"
-    expectMessage "COUNT の引数は 1個です" "SELECT COUNT(DISTINCT a, b) FROM t"
+    expectMessage "SUMの引数は1個です" "SELECT SUM(a, b) FROM t"
+    expectMessage "COUNTの引数は1個です" "SELECT COUNT(DISTINCT a, b) FROM t"
     // 3部名は修飾を1段だけにする。
     expectMessage "3部名" "SELECT x.y.z FROM t AS x"
 

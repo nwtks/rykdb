@@ -89,7 +89,7 @@ module internal PlanSetOp =
 
             match mismatch with
             | Some(index, plan) ->
-                sprintf "%s の列数が一致しません（1番目: %d列、%d番目: %d列）" kind.Name expected (index + 1) plan.Header.Columns.Length
+                sprintf "%sの列数が一致しません（1番目: %d列、%d番目: %d列）" kind.Name expected (index + 1) plan.Header.Columns.Length
                 |> DbError.create ErrorKind.SyntaxError
                 |> err
             | None ->

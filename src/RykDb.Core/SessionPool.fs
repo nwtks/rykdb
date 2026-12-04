@@ -17,7 +17,7 @@ type private PoolLifecycle =
 /// サーバは接続ごとに `CreateSession` し、切断時に `Session.Close` する。
 /// `Close` はDB全体を閉じる（全接続の終了後に呼ぶ）。
 /// </remarks>
-type SessionPool internal (host: DatabaseHost, options: SessionOptions) =
+type SessionPool private (host: DatabaseHost, options: SessionOptions) =
     /// `lifecycle` を保護するロック。
     let gate = obj ()
 
@@ -30,16 +30,16 @@ type SessionPool internal (host: DatabaseHost, options: SessionOptions) =
 
     /// DBを開く（指定した上限）。
     static member OpenWith(root: string, options: SessionOptions) =
-        SessionOptions.Validate options
+        SessionOptions.validate options
         >>= fun () ->
-            DatabaseHost.OpenWithBackground root
+            DatabaseHost.openWithBackground root None
             |> Result.map (fun host -> new SessionPool(host, options))
 
     /// 接続用のSessionを作る。使い終わったら `Session.Close` する。
     member _.CreateSession() =
         lock gate (fun () ->
             match lifecycle with
-            | PoolLifecycle.Closed -> err (DbError.internalError "SessionPool は閉じられています")
+            | PoolLifecycle.Closed -> err (DbError.internalError "SessionPoolは閉じられています")
             | PoolLifecycle.Open -> ret (Session.Create(host, options, false)))
 
     /// DB全体を閉じる（接続中のSessionは以後エラーになる）。

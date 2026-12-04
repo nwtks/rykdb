@@ -42,7 +42,7 @@ module internal Scalar =
             match escape with
             | Some e when cp = e ->
                 if i + w >= pattern.Length then
-                    err (DbError.typeError "LIKE の ESCAPE の後に文字がありません")
+                    err (DbError.typeError "LIKEのESCAPEの後に文字がありません")
                 else
                     let struct (nextCp, nextW) =
                         codePointAt (System.MemoryExtensions.AsSpan pattern) (i + w)
@@ -133,7 +133,7 @@ module internal Scalar =
         then
             ret (System.Char.ConvertToUtf32(s, 0))
         else
-            err (DbError.typeError "LIKE の ESCAPE は 1 文字で指定してください")
+            err (DbError.typeError "LIKEのESCAPEは1文字で指定してください")
 
     /// 文字列のコードポイント数を先頭から数える再帰ループ。
     [<TailCall>]
@@ -159,7 +159,7 @@ module internal Scalar =
         if args.Length = n then
             OkUnit
         else
-            err (sprintf "%s 関数は %d個の引数が必要ですが、%d個渡されました" upper n args.Length |> DbError.name)
+            err (sprintf "%s関数は%d個の引数が必要ですが、%d個渡されました" upper n args.Length |> DbError.name)
 
     /// 引数を文字列として扱う（NULL以外は表示形式に変換する）。
     let private asStr (v: SqlValue) =
@@ -212,13 +212,13 @@ module internal Scalar =
                 else
                     match args.[0] with
                     | SqlValue.Int i when i = System.Int64.MinValue ->
-                        err (DbError.constraintViolation "ABS の結果が範囲を超えました")
+                        err (DbError.constraintViolation "ABSの結果が範囲を超えました")
                     | SqlValue.Int i -> ret (SqlValue.Int(abs i))
                     | SqlValue.Real f -> ret (SqlValue.vReal (abs f))
                     | SqlValue.Decimal d -> ret (SqlValue.Decimal(abs d))
                     | other ->
                         err (
-                            sprintf "ABS は数値を受け付けますが %s です" (SqlLiteral.toSqlLiteral other)
+                            sprintf "ABSは数値を受け付けますが%sです" (SqlLiteral.toSqlLiteral other)
                             |> DbError.typeError
                         )
         | "COALESCE" -> find args 0
@@ -241,7 +241,7 @@ module internal Scalar =
                 | SqlValue.Null -> ret SqlValue.Null
                 | other ->
                     err (
-                        sprintf "ROUND は数値を受け付けますが %s です" (SqlLiteral.toSqlLiteral other)
+                        sprintf "ROUNDは数値を受け付けますが%sです" (SqlLiteral.toSqlLiteral other)
                         |> DbError.typeError
                     )
         | _ -> err (sprintf "未知のスカラー関数 '%s' です" name |> DbError.name)

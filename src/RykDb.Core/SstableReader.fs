@@ -128,7 +128,7 @@ module internal SstableReader =
                     if int64 entry.Offset < int64 prevEntry.Offset + int64 prevEntry.Length then
                         err (DbError.corruption "Sstable: 索引の範囲が重なっています")
                     elif Bytes.compare prevEntry.LastKey entry.LastKey > 0 then
-                        err (DbError.corruption "Sstable: 索引の LastKey が昇順ではありません")
+                        err (DbError.corruption "Sstable: 索引のLastKeyが昇順ではありません")
                     else
                         validateIndex footerStart (Some entry) rest
                 | None -> validateIndex footerStart (Some entry) rest
@@ -164,7 +164,7 @@ module internal SstableReader =
     /// 部分読みのメタデータを読んでSstReadInfoを作る。
     let private readPartialInfo (stream: System.IO.FileStream) (path: string) =
         match readFooter stream SstableFooter.FooterSize with
-        | None -> err (DbError.corruption "Sstable: Footer がありません")
+        | None -> err (DbError.corruption "Sstable: Footerがありません")
         | Some(footerStart, footerBytes) ->
             SstableFooter.parseFooterBytes footerStart footerBytes
             >>= fun footer ->
@@ -307,9 +307,9 @@ module internal SstableReader =
                     entries.Length = 0
                     || Bytes.compare entries.[entries.Length - 1].Key ie.LastKey <> 0
                 then
-                    err (DbError.corruption "Sstable: 索引の LastKey とブロックが一致しません")
+                    err (DbError.corruption "Sstable: 索引のLastKeyとブロックが一致しません")
                 elif i > 0 && Bytes.compare partial.Index.[i - 1].LastKey entries.[0].Key > 0 then
-                    err (DbError.corruption "Sstable: 前のブロックの LastKey より小さいキーで始まっています")
+                    err (DbError.corruption "Sstable: 前のブロックのLastKeyより小さいキーで始まっています")
                 else
                     ret entries
 
@@ -567,7 +567,7 @@ module internal SstableReader =
         let struct (ok3, valueLen, p3) = readVarintAt data payloadLen p2
 
         if not (ok1 && ok2 && ok3) then
-            err (DbError.corruption "Sstable: ブロックの varint が不正です")
+            err (DbError.corruption "Sstable: ブロックのvarintが不正です")
         elif shared > uint64 prev.Length then
             err (DbError.corruption "Sstable: 接頭辞長が直前のキーを超えています")
         elif
@@ -623,7 +623,7 @@ module internal SstableReader =
         =
         if pos >= payloadLen then
             if Bytes.compare prev indexEntry.LastKey <> 0 then
-                err (DbError.corruption "Sstable: 索引の LastKey とブロックが一致しません")
+                err (DbError.corruption "Sstable: 索引のLastKeyとブロックが一致しません")
             else
                 ret None
         else

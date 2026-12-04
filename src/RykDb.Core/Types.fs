@@ -259,7 +259,7 @@ module internal DataType =
         | 7uy -> ret DataType.Text
         | 8uy -> ret DataType.Blob
         | 9uy -> ret DataType.Uuid
-        | other -> err (sprintf "カタログの型タグ %d は未知です" (int other) |> DbError.corruption)
+        | other -> err (sprintf "カタログの型タグ%dは未知です" (int other) |> DbError.corruption)
 
     /// SQLの型名（DDLの読み書きに使う正準表記）。
     let toSqlName =
@@ -505,7 +505,7 @@ module internal SqlValue =
     /// decimalで疳密に表せる範囲はdecimal、極小値と範囲外はfloatで比較する。
     let private compareRealValue (f: float) (other: SqlValue) =
         if System.Double.IsNaN f || System.Double.IsInfinity f then
-            DbErr(DbError.typeError "NaN や ±Infinity は数値比較できません")
+            DbErr(DbError.typeError "NaNや±Infinityは数値比較できません")
         elif fitsDecimal f && (f = 0.0 || System.Math.Abs f >= DecimalMinMagnitudeAsFloat) then
             DbOk(System.Decimal.Compare(decimal f, decimalOfValue other))
         else
@@ -538,7 +538,7 @@ module internal SqlValue =
         | SqlValue.Unloaded, _
         | _, SqlValue.Unloaded -> DbErr(DbError.internalError "復号していない列を比較しようとしました")
         | SqlValue.Null, _
-        | _, SqlValue.Null -> DbErr(DbError.typeError "NULL は比較できません")
+        | _, SqlValue.Null -> DbErr(DbError.typeError "NULLは比較できません")
         | (SqlValue.Int _ | SqlValue.Real _ | SqlValue.Decimal _),
           (SqlValue.Int _ | SqlValue.Real _ | SqlValue.Decimal _) -> compareNumericValue a b
         | SqlValue.Bool x, SqlValue.Bool y ->

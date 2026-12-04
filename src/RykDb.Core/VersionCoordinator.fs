@@ -496,7 +496,7 @@ module private VersionCoordinatorHelpers =
 
         let reason =
             sprintf
-                "compaction の install をスキップしました（最古 snapshot=%d, 開始時=%d, 入力=%d）"
+                "compactionのinstallをスキップしました（最古snapshot=%d, 開始時=%d, 入力=%d）"
                 oldestNow
                 baseState.ActiveSnapshot
                 (List.length result.Removed)

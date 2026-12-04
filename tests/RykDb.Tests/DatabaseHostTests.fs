@@ -43,7 +43,7 @@ let private collectGarbage () =
 /// background compactionを有効にしたディスクのhostを一時ディレクトリで開く。
 let private withBackgroundHost (tag: string) (f: DatabaseHost -> unit) =
     withDir tag (fun dir ->
-        let host = ok (DatabaseHost.OpenWithBackground dir)
+        let host = ok (DatabaseHost.openWithBackground dir None)
 
         try
             f host
@@ -72,7 +72,7 @@ let ``DatabaseHost: 同時commitのWAL位置をwriteGateの内側で登録しfsy
 
                 ret ())
 
-        let host = ok (DatabaseHost.OpenWith(root, commitDurability = durable))
+        let host = ok (DatabaseHost.openWith root (Some durable))
 
         let execute sql =
             host.ExecuteNonTransaction TxnState.none ResultLimits.Unlimited (parseOneOk sql)
@@ -143,7 +143,7 @@ let ``DatabaseHost: fsync失敗のCOMMITは適用済みをCommittedUnsyncedで�
                 else
                     ret ())
 
-        let host = ok (DatabaseHost.OpenWith(root, commitDurability = durable))
+        let host = ok (DatabaseHost.openWith root (Some durable))
 
         let execute local sql =
             host.ExecuteNonTransaction local ResultLimits.Unlimited (parseOneOk sql)
@@ -184,7 +184,7 @@ let ``DatabaseHost: fsync失敗後もBEGINとROLLBACKは成功する`` () =
                 else
                     ret ())
 
-        let host = ok (DatabaseHost.OpenWith(root, commitDurability = durable))
+        let host = ok (DatabaseHost.openWith root (Some durable))
 
         let execute sql =
             host.ExecuteNonTransaction TxnState.none ResultLimits.Unlimited (parseOneOk sql)
@@ -217,7 +217,7 @@ let ``Session: fsync失敗のCOMMITはtransactionを閉じてからエラーを�
                 else
                     ret ())
 
-        let host = ok (DatabaseHost.OpenWith(root, commitDurability = durable))
+        let host = ok (DatabaseHost.openWith root (Some durable))
         let session = Session.Create(host, SessionOptions.Default, true)
 
         try
@@ -250,7 +250,7 @@ let ``Session: fsync失敗後でもSQLのROLLBACKはtransactionを閉じる`` ()
                 else
                     ret ())
 
-        let host = ok (DatabaseHost.OpenWith(root, commitDurability = durable))
+        let host = ok (DatabaseHost.openWith root (Some durable))
         let session = Session.Create(host, SessionOptions.Default, true)
 
         let execute local sql =
@@ -285,7 +285,7 @@ let ``DatabaseHost: DDLの書き込みはdeferredだけを使う`` () =
     let durable = CommitDurability(fun _ -> ret ())
     let root = "mem:" + System.Guid.NewGuid().ToString "N"
     let store = openStoreWith "" (recordingEngine writes)
-    let host = ok (DatabaseHost.OpenWithStore(root, store, commitDurability = durable))
+    let host = ok (DatabaseHost.openWithStore root store (Some durable))
     let session = Session.Create(host, SessionOptions.Default, true)
 
     try
@@ -605,7 +605,7 @@ let ``DatabaseHost: background compactionのinstall後も書き込み文が削�
                     dir
             )
 
-        let host = ok (DatabaseHost.OpenWithStore(dir, store))
+        let host = ok (DatabaseHost.openWithStore dir store None)
         let session = Session.Create(host, SessionOptions.Default, true)
 
         try

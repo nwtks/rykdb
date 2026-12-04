@@ -2,9 +2,9 @@ namespace RykDb.Core
 
 /// 同じDBを二重に開かないようにする（`.rykdb.format`）。
 /// <remarks>
-/// **別プロセス**の同時オープンはWAL / MANIFESTを壊すので `FileShare.None` で拒否する。
+/// 別プロセスの同時オープンはWAL / MANIFESTを壊すので `FileShare.None` で拒否する。
 /// 排他のための専用ファイルは作らず、レイアウトのformatマーカーを開いたままロックを兼ねる。
-/// **同じプロセス**でも既に開いているrootは二度開けない。
+/// 同じプロセスでも既に開いているrootは二度開けない。
 /// `Session.OpenWith` のたびに別の `RowStore`（別memtable / WALビュー）ができ、
 /// 一方のcommitが他方から見えない（古い行を読んでしまう）ため。
 /// クラッシュ再現テストだけは `takeOver = true` で意図的に二重オープンする。
@@ -48,7 +48,7 @@ module internal ProcessLock =
                 bucket.[token] <- existing.Value
                 ret (token, existing.Value)
             | Some _ ->
-                err (DbError.create ErrorKind.IoError (sprintf "データベース %s は同じプロセスで既に開かれています。Close してから開き直してください" key))
+                err (DbError.create ErrorKind.IoError (sprintf "データベース%sは同じプロセスで既に開かれています。Closeしてから開き直してください" key))
             | None ->
                 let path = System.IO.Path.Combine(key, FormatFileName)
 
@@ -65,7 +65,7 @@ module internal ProcessLock =
                     bucket.[token] <- stream
                     ret (token, stream)
                 | Error _ ->
-                    err (DbError.create ErrorKind.IoError (sprintf "データベース %s は別のプロセスが開いています（%s）" key FormatFileName))
+                    err (DbError.create ErrorKind.IoError (sprintf "データベース%sは別のプロセスが開いています（%s）" key FormatFileName))
         finally
             Gate.Release() |> ignore
 

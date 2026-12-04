@@ -91,7 +91,7 @@ module internal EngineMeta =
     /// テーブルの索引一覧。
     let showIndexes (catalog: Catalog) (table: string) =
         match Catalog.findTable table catalog with
-        | None -> err (sprintf "テーブル %s が存在しません" table |> DbError.notFound)
+        | None -> err (sprintf "テーブル%sが存在しません" table |> DbError.notFound)
         | Some _ ->
             let rows =
                 Catalog.indexesOf table catalog
@@ -109,7 +109,7 @@ module internal EngineMeta =
     /// テーブルの列定義。
     let describe (catalog: Catalog) (table: string) =
         match Catalog.findTable table catalog with
-        | None -> err (sprintf "テーブル %s が存在しません" table |> DbError.notFound)
+        | None -> err (sprintf "テーブル%sが存在しません" table |> DbError.notFound)
         | Some defn ->
             let isPk (col: ColumnDefinition) =
                 defn.PrimaryKeyColumns |> List.exists (fun name -> SqlName.equal name col.Name)
@@ -136,7 +136,7 @@ module internal EngineMeta =
     /// `SHOW CREATE TABLE` のDDL文字列。
     let showCreateTable (catalog: Catalog) (table: string) =
         match Catalog.findTable table catalog with
-        | None -> err (sprintf "テーブル %s が存在しません" table |> DbError.notFound)
+        | None -> err (sprintf "テーブル%sが存在しません" table |> DbError.notFound)
         | Some defn ->
             let rows =
                 [| [| SqlValue.Text defn.Name; SqlValue.Text(createTableSql catalog defn) |] |]

@@ -16,7 +16,7 @@ module internal DdlAlter =
     /// ALTERの上限超過メッセージ。
     let private alterCapacityError (tableName: string) =
         sprintf
-            "ALTER TABLE は全行を 1 つの transaction で書き換えます。テーブル %s は上限（%d MiB）を超える見込みです（ANALYZE の統計による見積り）"
+            "ALTER TABLEは全行を1つのtransactionで書き換えます。テーブル%sは上限（%dMiB）を超える見込みです（ANALYZEの統計による見積り）"
             tableName
             (Transaction.DefaultLimitBytes / (1024L * 1024L))
         |> DbError.capacity
@@ -32,7 +32,7 @@ module internal DdlAlter =
 
     /// ALTERで行数を合わせるときの、想定外の列数のエラー。
     let private widthError (schema: TableSchema) (row: SqlValue array) (expected: int) =
-        sprintf "テーブル %s の行の列数が想定外です（%d 列、期待 %d 列）" schema.Name row.Length expected
+        sprintf "テーブル%sの行の列数が想定外です（%d列、期待%d列）" schema.Name row.Length expected
         |> DbError.corruption
         |> err
 
@@ -97,7 +97,7 @@ module internal DdlAlter =
                         { e with
                             Message =
                                 sprintf
-                                    "ALTER TABLE は全行を 1 つの transaction で書き換えます（上限 %d MiB）。%s"
+                                    "ALTER TABLEは全行を1つのtransactionで書き換えます（上限%dMiB）。%s"
                                     (Transaction.DefaultLimitBytes / (1024L * 1024L))
                                     e.Message
                         }
@@ -219,19 +219,19 @@ module internal DdlAlter =
 
             do!
                 if (TableSchema.indexOf schema col.Name).IsSome then
-                    err (DbError.name (sprintf "列 %s は既に存在します" col.Name))
+                    err (DbError.name (sprintf "列%sは既に存在します" col.Name))
                 else
                     ret ()
 
             do!
                 if col.Constraint.PrimaryKey then
-                    err (DbError.constraintViolation "ALTER TABLE ... ADD COLUMN で PRIMARY KEY は指定できません")
+                    err (DbError.constraintViolation "ALTER TABLE ... ADD COLUMNでPRIMARY KEYは指定できません")
                 else
                     ret ()
 
             do!
                 if col.Constraint.References.IsSome then
-                    err (DbError.constraintViolation "ALTER TABLE ... ADD COLUMN で REFERENCES は指定できません（テーブルを作り直してください）")
+                    err (DbError.constraintViolation "ALTER TABLE ... ADD COLUMNでREFERENCESは指定できません（テーブルを作り直してください）")
                 else
                     ret ()
 
@@ -239,14 +239,14 @@ module internal DdlAlter =
                 if col.Constraint.Unique then
                     err (
                         DbError.constraintViolation
-                            "ALTER TABLE ... ADD COLUMN で UNIQUE は指定できません（CREATE UNIQUE INDEX を使ってください）"
+                            "ALTER TABLE ... ADD COLUMNでUNIQUEは指定できません（CREATE UNIQUE INDEXを使ってください）"
                     )
                 else
                     ret ()
 
             do!
                 if col.Constraint.NotNull && col.Constraint.Default.IsNone then
-                    err (DbError.constraintViolation (sprintf "NOT NULL 列 %s を追加するには DEFAULT が必要です" col.Name))
+                    err (DbError.constraintViolation (sprintf "NOT NULL列%sを追加するにはDEFAULTが必要です" col.Name))
                 else
                     ret ()
         }
@@ -289,7 +289,7 @@ module internal DdlAlter =
         result {
             do!
                 if schema.PrimaryKey |> List.contains pos then
-                    err (DbError.constraintViolation (sprintf "主キー列 %s は削除できません（主キーは LSM のキーに使われています）" name))
+                    err (DbError.constraintViolation (sprintf "主キー列%sは削除できません（主キーはLSMのキーに使われています）" name))
                 else
                     ret ()
 
@@ -298,7 +298,7 @@ module internal DdlAlter =
                     defn.ForeignKeys
                     |> List.exists (fun fk -> fk.Columns |> List.exists (fun c -> SqlName.equal c name))
                 then
-                    err (DbError.constraintViolation (sprintf "列 %s は外部キーで使われているため削除できません" name))
+                    err (DbError.constraintViolation (sprintf "列%sは外部キーで使われているため削除できません" name))
                 else
                     ret ()
 
@@ -311,7 +311,7 @@ module internal DdlAlter =
                             Catalog.eqName fk.ParentTable defn.Name
                             && fk.ParentColumns |> List.exists (fun c -> SqlName.equal c name)))
                 then
-                    err (DbError.constraintViolation (sprintf "列 %s は外部キーの参照先になっているため削除できません" name))
+                    err (DbError.constraintViolation (sprintf "列%sは外部キーの参照先になっているため削除できません" name))
                 else
                     ret ()
 
@@ -321,8 +321,8 @@ module internal DdlAlter =
                     |> List.tryFind (fun idx -> idx.Columns |> List.exists (fun c -> SqlName.equal c name))
                 with
                 | Some idx when Catalog.isReservedIndexName idx.Name ->
-                    err (DbError.constraintViolation (sprintf "列 %s は UNIQUE 制約で使われているため削除できません" name))
-                | Some idx -> err (DbError.constraintViolation (sprintf "列 %s は索引 %s で使われているため削除できません" name idx.Name))
+                    err (DbError.constraintViolation (sprintf "列%sはUNIQUE制約で使われているため削除できません" name))
+                | Some idx -> err (DbError.constraintViolation (sprintf "列%sは索引%sで使われているため削除できません" name idx.Name))
                 | None -> ret ()
         }
 
@@ -423,7 +423,7 @@ module internal DdlAlter =
                     |> List.indexed
                     |> List.exists (fun (i, c) -> i <> pos && SqlName.equal c.Name newName)
                 then
-                    err (DbError.name (sprintf "列 %s は既に存在します" newName))
+                    err (DbError.name (sprintf "列%sは既に存在します" newName))
                 else
                     ret ()
 
@@ -460,7 +460,7 @@ module internal DdlAlter =
         | Ok(Some(e, rest)) ->
             match e.Value with
             | Some row when row.Length > pos && SqlValue.isNull row.[pos] ->
-                sprintf "列 %s に NULL の行があるため NOT NULL にできません" name
+                sprintf "列%sにNULLの行があるためNOT NULLにできません" name
                 |> DbError.constraintViolation
                 |> err
             | _ -> checkNoNullRows pos name rest
@@ -547,7 +547,7 @@ module internal DdlAlter =
 
             do!
                 if schema.PrimaryKey |> List.contains pos then
-                    err (DbError.constraintViolation (sprintf "主キー列 %s の NOT NULL は外せません" name))
+                    err (DbError.constraintViolation (sprintf "主キー列%sのNOT NULLは外せません" name))
                 else
                     ret ()
 
@@ -654,7 +654,7 @@ module internal DdlAlter =
             do!
                 match Catalog.findTable newName state.Catalog with
                 | Some other when not (Catalog.eqName other.Name defn.Name) ->
-                    err (sprintf "テーブル %s は既に存在します" newName |> DbError.alreadyExists)
+                    err (sprintf "テーブル%sは既に存在します" newName |> DbError.alreadyExists)
                 | _ -> ret ()
 
             let oldName = defn.Name
@@ -671,23 +671,23 @@ module internal DdlAlter =
     /// 索引名を変更する（索引エントリは物理keyspaceごとそのまま）。
     let private alterRenameIndex (a: AlterIndex) (state: ExecState) =
         match Catalog.findIndex a.Name state.Catalog with
-        | None -> err (sprintf "索引 %s が存在しません" a.Name |> DbError.notFound)
+        | None -> err (sprintf "索引%sが存在しません" a.Name |> DbError.notFound)
         | Some defn when Catalog.isReservedIndexName defn.IndexName ->
-            err (DbError.constraintViolation (sprintf "索引 %s は UNIQUE 制約用のため名前を変更できません" defn.IndexName))
+            err (DbError.constraintViolation (sprintf "索引%sはUNIQUE制約用のため名前を変更できません" defn.IndexName))
         | Some defn ->
             result {
                 do! Keyspace.validateName "索引" a.NewName
 
                 do!
                     if Catalog.isReservedIndexName a.NewName then
-                        err (DbError.name (sprintf "索引名 %s は予約されています" a.NewName))
+                        err (DbError.name (sprintf "索引名%sは予約されています" a.NewName))
                     else
                         ret ()
 
                 do!
                     match Catalog.findIndex a.NewName state.Catalog with
                     | Some other when not (Catalog.eqName other.IndexName defn.IndexName) ->
-                        err (sprintf "索引 %s は既に存在します" a.NewName |> DbError.alreadyExists)
+                        err (sprintf "索引%sは既に存在します" a.NewName |> DbError.alreadyExists)
                     | _ -> ret ()
 
                 let next =
@@ -711,14 +711,14 @@ module internal DdlAlter =
 
     /// `ALTER TABLE`。
     /// <remarks>
-    /// 行の書き換え（列の追加・削除）とカタログ更新を **1つのtransaction** でcommitする。
+    /// 行の書き換え（列の追加・削除）とカタログ更新を 1つのtransaction でcommitする。
     /// 途中で失敗しても何も変わらない（行とカタログがずれた状態を残さない）。
     /// そのため1 transactionのバッファ上限（256MiB）を超えるテーブルは `CapacityError` になる。
     /// 主キーはLSMのキーなので、主キー列の追加・削除は許可しない。
     /// </remarks>
     let private alterTableCore (a: AlterTable) (state: ExecState) =
         match Catalog.findTable a.Table state.Catalog with
-        | None -> err (sprintf "テーブル %s が存在しません" a.Table |> DbError.notFound)
+        | None -> err (sprintf "テーブル%sが存在しません" a.Table |> DbError.notFound)
         | Some defn ->
             result {
                 let! schema = Catalog.toSchema defn

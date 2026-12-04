@@ -26,6 +26,7 @@ let private parseArgs (argv: string array) =
 
     fileIndex, root
 
+/// エントリポイント（引数を解析し、セッションを開いて実行する）。
 [<EntryPoint>]
 let main argv =
     let fileIndex, root = parseArgs argv

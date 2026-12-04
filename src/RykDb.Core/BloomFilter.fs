@@ -143,10 +143,10 @@ module internal BloomFilter =
                 return! err (DbError.corruption "BloomFilter: ビット数が異常です")
 
             if bitCount % 8UL <> 0UL then
-                return! err (DbError.corruption "BloomFilter: ビット数が 8 の倍数ではありません")
+                return! err (DbError.corruption "BloomFilter: ビット数が8の倍数ではありません")
 
             if hashCount = 0uy then
-                return! err (DbError.corruption "BloomFilter: ハッシュ数が 0 です")
+                return! err (DbError.corruption "BloomFilter: ハッシュ数が0です")
 
             if count > uint64 System.Int32.MaxValue then
                 return! err (DbError.corruption "BloomFilter: 要素数が大きすぎます")

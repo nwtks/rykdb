@@ -216,7 +216,7 @@ module internal Engine =
         (existing: ActiveRegistration option)
         =
         if state.Active.IsSome then
-            err (DbError.internalError "transaction 中の SELECT は RowReader で開けません")
+            err (DbError.internalError "transaction中のSELECTはRowReaderで開けません")
         else
             let mgr, txn = TransactionManager.beginTxn state.Manager
 
@@ -492,11 +492,10 @@ module internal Engine =
     /// DDLを実行し、(状態, 結果) を返す。
     let private runDdlWithState (state: ExecState) (run: ExecState -> Result<ExecState * StatementResult, DbError>) =
         if state.Active.IsSome then
-            err (
-                DbError.create
-                    ErrorKind.SyntaxError
-                    "トランザクション中は DDL（CREATE / DROP / ALTER）を実行できません。COMMIT または ROLLBACK してから実行してください"
-            )
+            DbError.create
+                ErrorKind.SyntaxError
+                "トランザクション中はDDL（CREATE / DROP / ALTER）を実行できません。COMMITまたはROLLBACKしてから実行してください"
+            |> err
         else
             run state
 
@@ -610,7 +609,7 @@ module internal Engine =
         | Statement.AlterIndex a -> DdlAlter.alterIndex a |> runDdl state
         | Statement.AlterTable a -> DdlAlter.alterTable a |> runDdl state
         | Statement.Analyze _ ->
-            runDdlWithState state (fun _ -> err (DbError.internalError "ANALYZE は DatabaseHost 経由で実行してください"))
+            runDdlWithState state (fun _ -> err (DbError.internalError "ANALYZEはDatabaseHost経由で実行してください"))
         | Statement.ShowTables -> EngineMeta.showTables state.Catalog |> Result.map (fun result -> state, result)
         | Statement.ShowIndexes table ->
             EngineMeta.showIndexes state.Catalog table
@@ -673,7 +672,7 @@ module internal Engine =
         match state.Active with
         | Some activeTxn ->
             if state.Txn.ReadOnly && not (isReadOnlyStatement stmt) then
-                DbError.create ErrorKind.SyntaxError "読み取り専用の transaction では書き込みできません。COMMIT または ROLLBACK してから実行してください"
+                DbError.create ErrorKind.SyntaxError "読み取り専用のtransactionでは書き込みできません。COMMITまたはROLLBACKしてから実行してください"
                 |> err
             else
                 let running = state.Pending |> Option.defaultValue activeTxn

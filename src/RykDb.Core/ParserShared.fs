@@ -139,13 +139,13 @@ module internal ParserShared =
         match word with
         | "UNION"
         | "INTERSECT"
-        | "EXCEPT" -> sprintf "%s は集合演算として解釈されます（列や表の別名にする場合は AS を付けてください）" word
+        | "EXCEPT" -> sprintf "%sは集合演算として解釈されます（列や表の別名にする場合はASを付けてください）" word
         | "RIGHT"
         | "FULL"
         | "NATURAL"
-        | "OUTER" -> sprintf "%s は未対応です（INNER JOIN / LEFT JOIN / CROSS JOIN に対応。別名にする場合は AS を付けてください）" word
-        | "LATERAL" -> sprintf "%s は未対応です（LATERAL JOIN は使えません。別名にする場合は AS を付けてください）" word
-        | _ -> sprintf "%s は未対応です" word
+        | "OUTER" -> sprintf "%sは未対応です（INNER JOIN / LEFT JOIN / CROSS JOINに対応。別名にする場合はASを付けてください）" word
+        | "LATERAL" -> sprintf "%sは未対応です（LATERAL JOINは使えません。別名にする場合はASを付けてください）" word
+        | _ -> sprintf "%sは未対応です" word
 
     /// 指定の記号を消費する（無ければ何もしない）。
     let private eatSymbol (s: string) (st: PState) =
@@ -167,7 +167,7 @@ module internal ParserShared =
         if isKeyword k st then
             ret ((), advance st)
         else
-            fail (sprintf "%s が必要ですが見つかりませんでした" k) st
+            fail (sprintf "%sが必要ですが見つかりませんでした" k) st
 
     /// 末尾の ';' は任意なので、失敗扱いにしない。
     let eatOptionalSemicolon (st: PState) = ret ((), eatSymbol ";" st)

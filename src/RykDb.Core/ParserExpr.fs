@@ -12,14 +12,14 @@ module internal ParserExpr =
     let private rejectSetOperation (st: PState) =
         match peek st with
         | Token.Ident s when Set.contains (s.ToUpperInvariant()) SetOperationWords ->
-            fail "UNION / INTERSECT / EXCEPT は ORDER BY / LIMIT より前に書いてください" st
+            fail "UNION / INTERSECT / EXCEPTはORDER BY / LIMITより前に書いてください" st
         | _ -> ret ()
 
     /// JOINの位置に未対応構文が来たら、別名や別のJOINとして解釈せず明示エラーにする。
     /// テーブルに `AS` で別名を付けた場合（`FROM t AS x RIGHT JOIN u`）もここで拾う。
     let private rejectUnsupportedClause (st: PState) =
         match peek st with
-        | Token.Symbol "," -> fail "カンマ結合は未対応です（JOIN ... ON または CROSS JOIN を使ってください）" st
+        | Token.Symbol "," -> fail "カンマ結合は未対応です（JOIN ... ONまたはCROSS JOINを使ってください）" st
         | Token.Ident s when Set.contains (s.ToUpperInvariant()) UnsupportedJoinWords ->
             fail (unsupportedAliasMessage (s.ToUpperInvariant())) st
         | _ -> ret ()
@@ -81,7 +81,7 @@ module internal ParserExpr =
             match infixAt st with
             | Some(lbp, kind) when lbp >= minBp ->
                 if seenPredicate && lbp >= CompareBp then
-                    fail "比較・述語は 1つの式に 1回だけ書けます（括弧で囲んでください）" st
+                    fail "比較・述語は1つの式に1回だけ書けます（括弧で囲んでください）" st
                 else
                     match kind with
                     | InfixKind.Binary op ->
@@ -157,7 +157,7 @@ module internal ParserExpr =
                                             k)
                                 else
                                     parseExprLoopC minBp true (Expr.Like(left, pattern, negated, None)) st k)
-                    | InfixKind.BadNot -> fail "NOT の後ろには IN / BETWEEN / LIKE が必要です" (advance st)
+                    | InfixKind.BadNot -> fail "NOTの後ろにはIN / BETWEEN / LIKEが必要です" (advance st)
             | _ -> k (left, st)
 
     /// 前置演算子（NOT / 単項 - +）とprimary。
@@ -195,7 +195,7 @@ module internal ParserExpr =
             if isKeyword "WHEN" st || isKeyword "ELSE" st || isKeyword "END" st then
                 parseCaseBranchesC [] st (fun (branches, st) ->
                     if List.isEmpty branches then
-                        fail "CASE には WHEN 句が必要です" st
+                        fail "CASEにはWHEN句が必要です" st
                     elif isKeyword "ELSE" st then
                         parseExprC (advance st) (fun (elseE, st) ->
                             match expectKeyword "END" st with
@@ -206,7 +206,7 @@ module internal ParserExpr =
                         | Error e -> err e
                         | Ok(_, st) -> k (Expr.Case(branches, None), st))
             else
-                fail "単純 CASE（CASE 式 WHEN ...）は未対応です（CASE WHEN 条件 THEN ... を使ってください）" st
+                fail "単純CASE（CASE 式 WHEN ...）は未対応です（CASE WHEN 条件 THEN ...を使ってください）" st
 
     /// CASEのWHEN節を読む。
     and [<TailCall>] private parseCaseBranchesC
@@ -305,18 +305,18 @@ module internal ParserExpr =
                 | Error e -> err e
                 | Ok(_, st) -> k (Expr.AggCall(AggFunc.Count, false, Expr.Star), st)
             elif isAgg && isSymbol "*" st then
-                fail (sprintf "%s に * は使えません（* を使えるのは COUNT(*) だけです）" upper) st
+                fail (sprintf "%sに '*' は使えません（'*' を使えるのはCOUNT(*)だけです）" upper) st
             else
                 let distinct = isAgg && isKeyword "DISTINCT" st
                 let st = if distinct then advance st else st
 
                 parseExprListC st (fun (argList, st) ->
                     match AggFunc.tryParse upper, argList with
-                    | Some _, Expr.Star :: _ -> fail (sprintf "%s に * は使えません（* を使えるのは COUNT(*) だけです）" upper) st
+                    | Some _, Expr.Star :: _ -> fail (sprintf "%sに '*' は使えません（'*' を使えるのはCOUNT(*)だけです）" upper) st
                     | Some _, Expr.QualifiedStar _ :: _ ->
-                        fail (sprintf "%s に t.* は使えません（* を使えるのは COUNT(*) だけです）" upper) st
+                        fail (sprintf "%sに 't.*' は使えません（'*' を使えるのはCOUNT(*)だけです）" upper) st
                     | Some agg, [ arg ] -> k (Expr.AggCall(agg, distinct, arg), st)
-                    | Some _, args -> fail (sprintf "%s の引数は 1個です（%d個渡されました）" upper args.Length) st
+                    | Some _, args -> fail (sprintf "%sの引数は1個です（%d個渡されました）" upper args.Length) st
                     | _ -> k (Expr.FuncCall(upper, argList), st))
 
     /// 式の並びを読むループ。
@@ -382,7 +382,7 @@ module internal ParserExpr =
             let st = if distinct then advance st else st
 
             if distinct && isIdentName "ALL" st then
-                fail "SELECT に DISTINCT と ALL は同時に書けません" st
+                fail "SELECTにDISTINCTとALLは同時に書けません" st
             else
                 let st = if isIdentName "ALL" st then advance st else st
 
@@ -396,7 +396,7 @@ module internal ParserExpr =
                         || isKeyword "LEFT" st
                         || isIdentName "CROSS" st
                     then
-                        fail "JOIN には FROM が必要です" st
+                        fail "JOINにはFROMが必要です" st
                     else
                         parseSelectCoreTailC distinct items None st k)
 
@@ -424,7 +424,7 @@ module internal ParserExpr =
             let after = advance st
 
             if isIdentName "ALL" after then
-                fail "INTERSECT ALL は未対応です" st
+                fail "INTERSECT ALLは未対応です" st
             else
                 parseSelectCoreC after (fun (core, st) ->
                     parseSetOperationsC
@@ -439,7 +439,7 @@ module internal ParserExpr =
             let after = advance st
 
             if isIdentName "ALL" after then
-                fail "EXCEPT ALL は未対応です" st
+                fail "EXCEPT ALLは未対応です" st
             else
                 parseSelectCoreC after (fun (core, st) ->
                     parseSetOperationsC
@@ -507,7 +507,7 @@ module internal ParserExpr =
                         | Ok(Some alias, st) -> k (TableSource.Derived(sel, alias), st)
                         | Ok(None, st) -> fail "サブクエリ（派生テーブル）には別名が必要です（例: AS x）" st)
             else
-                fail "FROM の括弧の中には SELECT を書いてください" afterParen
+                fail "FROMの括弧の中にはSELECTを書いてください" afterParen
         | _ ->
             match parseIdent st with
             | Error e -> err e
@@ -573,7 +573,7 @@ module internal ParserExpr =
                         if isKeyword "JOIN" afterKind then
                             ret (kind, afterKind)
                         else
-                            fail (sprintf "%s の後ろには JOIN が必要です" (kindName kind)) afterKind
+                            fail (sprintf "%sの後ろにはJOINが必要です" (kindName kind)) afterKind
                     | None -> ret (JoinKind.Inner, st)
 
             match kindAnswer with
@@ -582,10 +582,10 @@ module internal ParserExpr =
                 if isKeyword "JOIN" atJoin then
                     parseSourceC (advance atJoin) (fun (tbl, st) ->
                         if isIdentName "USING" st then
-                            fail "USING は未対応です（JOIN では ON を使ってください）" st
+                            fail "USINGは未対応です（JOINではONを使ってください）" st
                         elif kind = JoinKind.Cross then
                             if isKeyword "ON" st then
-                                fail "CROSS JOIN に ON は書けません（条件を付けるなら INNER JOIN ... ON を使ってください）" st
+                                fail "CROSS JOINにONは書けません（条件を付けるならINNER JOIN ... ONを使ってください）" st
                             else
                                 parseJoinsLoop
                                     ({

@@ -106,7 +106,7 @@ module internal Wal =
                 let! bs, _ = Reader.readBytes (Cursor.remaining c) c
                 let! txnId, entries = Entry.decodeBatch bs
                 return WalRecord.Batch(txnId, entries)
-            | _ -> return! err (sprintf "Wal: 不明なレコード種別 %d" (int tag) |> DbError.corruption)
+            | _ -> return! err (sprintf "Wal: 不明なレコード種別%d" (int tag) |> DbError.corruption)
         }
 
     /// ファイル番号からWALのファイル名を作る。
@@ -153,7 +153,7 @@ module internal Wal =
             let prefix = Array.sub header 0 magicBytes.Length
 
             if prefix <> magicBytes then
-                err (DbError.corruption "Wal: 不明な形式です（v1 の WAL は読み取れません）")
+                err (DbError.corruption "Wal: 不明な形式です（v1のWALは読み取れません）")
             elif headerBytes < HeaderLength then
                 ret false
             else
@@ -413,7 +413,7 @@ module internal Wal =
 
             protect (fun () ->
                 if not (System.IO.File.Exists p) then
-                    err (DbError.create ErrorKind.IoError (sprintf "WAL が見つかりません: %s" p))
+                    err (DbError.create ErrorKind.IoError (sprintf "WALが見つかりません: %s" p))
                 else
                     use fs =
                         new System.IO.FileStream(

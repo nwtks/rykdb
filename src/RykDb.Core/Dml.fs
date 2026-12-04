@@ -164,7 +164,7 @@ module internal Dml =
 
     /// storeの行にtxnの書き込みを重ねる（ストリーミング）。
     /// <remarks>
-    /// storeの行も `Transaction.slotsOf` も**同じLSMキー昇順**なので、
+    /// storeの行も `Transaction.slotsOf` も同じLSMキー昇順なので、
     /// 両者を突き合わせながら1行ずつ合成できる。
     /// store側は1行だけ、slot側はtxnのバッファぶんだけしか持たない。
     /// slotは1回ずつしか消費されない（store行と突き合わせたとき、あるいはstoreが尽きたとき）。
@@ -260,7 +260,7 @@ module internal Dml =
         elif row.Length = 0 then
             Ok(Array.create width SqlValue.Unloaded)
         else
-            err (DbError.internalError (sprintf "行の幅が列数と一致しません（%d 列、%d 値）" width row.Length))
+            err (DbError.internalError (sprintf "行の幅が列数と一致しません（%d列、%d値）" width row.Length))
 
     /// 走査から1行ずつOpを組み立てる（emit側）。
     [<TailCall>]
@@ -432,7 +432,7 @@ module internal Dml =
                             | Ok row -> OpStep.OpRow(row, indexScanPull rowOf inRange slotArr slotCount replay (j + 1))
 
     /// 索引スキャン。
-    /// storeの走査とtransactionのスロットを**キーで**マージする。
+    /// storeの走査とtransactionのスロットをキーでマージする。
     /// <remarks>
     /// 索引値は空なので、行はキーから復号する。
     /// `slots` の値（`Some` / `None`）は存在・削除の区別にだけ使い、中身は読まない。
@@ -699,7 +699,7 @@ module internal Dml =
         if Array.forall2 (=) (TableSchema.primaryKeyOf schema oldRow) (TableSchema.primaryKeyOf schema newRow) then
             OkUnit
         else
-            sprintf "テーブル %s の主キー列は更新できません（DELETE + INSERT を使ってください）" schema.Name
+            sprintf "テーブル%sの主キー列は更新できません（DELETE + INSERTを使ってください）" schema.Name
             |> DbError.constraintViolation
             |> err
 

@@ -184,8 +184,7 @@ module internal OptimizerJoinExec =
         match frame.Algorithm with
         | JoinAlgorithm.NestedLoop -> execNestedLoopJoin ctx frame left right
         | JoinAlgorithm.HashJoin -> execHashJoin ctx frame left right
-        | JoinAlgorithm.IndexNestedLoop _ ->
-            DbError.internalError "index nested loop は JoinIndexLeftFrame で実行します" |> err
+        | JoinAlgorithm.IndexNestedLoop _ -> DbError.internalError "index nested loopはJoinIndexLeftFrameで実行します" |> err
         | JoinAlgorithm.MergeJoin -> execMergeJoin ctx frame left right
 
     /// 被覆列だけで評価できる述語を主キーfetchの前に適用する。
@@ -379,7 +378,7 @@ module internal OptimizerJoinExec =
     /// インデックス入れ子ループを実行する。
     let execIndexJoin (ctx: ExecContext) (frame: JoinFrame) (left: Op) =
         match frame.Keys with
-        | None -> err (DbError.internalError "index nested loop に結合キーがありません")
+        | None -> err (DbError.internalError "index nested loopに結合キーがありません")
         | Some keys ->
             let rightMask =
                 lookupRightMask ctx frame.RightSchema (rightScanOf frame.Right) keys.Residual
@@ -389,7 +388,7 @@ module internal OptimizerJoinExec =
                 execIndexJoinByPrimaryKey ctx frame left keys rightMask
             | JoinAlgorithm.IndexNestedLoop(JoinLookup.Index indexName) ->
                 execIndexJoinByIndex ctx frame left keys rightMask indexName
-            | _ -> err (DbError.internalError "index nested loop ではありません")
+            | _ -> err (DbError.internalError "index nested loopではありません")
 
     /// 索引引きで右へ要求する列マスク（走査のマスク + residualの参照列）。
     let private semiRightMask (ctx: ExecContext) (frame: SemiAntiFrame) (keys: JoinKeys) =

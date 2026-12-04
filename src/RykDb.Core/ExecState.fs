@@ -288,7 +288,7 @@ module internal ExecState =
     /// DDLを排他の内側で実行する。
     /// <remarks>
     /// - 書き込み中の文があれば、それが終わるまで待つ（`RootRuntime` の共有ロック）。
-    /// - 文を跨いで残っている明示transaction（BEGINのまま）があれば **待たずにConflictError** にする。
+    /// - 文を跨いで残っている明示transaction（BEGINのまま）があれば 待たずにConflictError にする。
     ///   古いスキーマで計算した索引エントリをcommitされると、索引に載らない行ができるため。
     ///   待つと、commitされないまま残ったtransactionで永久に止まるので失敗側に倒す。
     /// - 文の実行中だけの登録（読み取り・暗黙transaction）は拒否しない。
@@ -299,8 +299,7 @@ module internal ExecState =
     let exclusiveDdlWith (state: ExecState) (run: ExecState -> Result<'a, DbError>) =
         state.Store.Runtime.WithExclusive(fun () ->
             if state.Store.Runtime.TransactionExists(state.Root, state.ActiveRegistration) then
-                DbError.conflict "実行中の transaction があります。COMMIT または ROLLBACK してから DDL を実行してください"
-                |> err
+                DbError.conflict "実行中のtransactionがあります。COMMITまたはROLLBACKしてからDDLを実行してください" |> err
             else
                 run state)
 

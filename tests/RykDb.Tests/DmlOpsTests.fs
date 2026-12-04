@@ -415,5 +415,5 @@ let ``DmlOps.delete: DELETE対象がtransaction上限を超えるとCapacityErro
         match delete (ctxOf store txn) plainPeopleSchema None with
         | Error e ->
             Assert.Equal(ErrorKind.CapacityError, e.Kind)
-            Assert.Contains("DELETE の対象行", e.Message)
-        | Ok _ -> Assert.Fail("DELETE の上限超過が OK になっています"))
+            Assert.Contains("DELETEの対象行", e.Message)
+        | Ok _ -> Assert.Fail "DELETEの上限超過が OK になっています")

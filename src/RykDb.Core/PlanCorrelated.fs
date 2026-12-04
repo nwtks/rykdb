@@ -286,7 +286,7 @@ module internal PlanCorrelated =
                 match Op.next rest with
                 | OpStep.OpError er -> err er
                 | OpStep.OpDone -> ret r.[0]
-                | OpStep.OpRow _ -> "スカラーサブクエリが 2行以上を返しました" |> DbError.constraintViolation |> err
+                | OpStep.OpRow _ -> "スカラーサブクエリが2行以上を返しました" |> DbError.constraintViolation |> err
 
     /// EXISTS相関サブクエリの実行関数。
     let private runExistsCorrelatedSubquery
@@ -355,7 +355,7 @@ module internal PlanCorrelated =
                 match Op.next rest with
                 | OpStep.OpError er -> err er
                 | OpStep.OpDone -> ret (Some row.[0])
-                | OpStep.OpRow _ -> DbError.constraintViolation "スカラーサブクエリが 2行以上を返しました" |> err
+                | OpStep.OpRow _ -> DbError.constraintViolation "スカラーサブクエリが2行以上を返しました" |> err
 
     /// EXISTSサブクエリの非相関実行。行が1つでもあればTRUE。
     /// <remarks>

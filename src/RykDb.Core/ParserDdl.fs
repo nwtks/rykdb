@@ -41,9 +41,9 @@ module internal ParserDdl =
         if isKeyword "ON" st then
             fail "参照アクション（ON DELETE / ON UPDATE）は未対応です" st
         elif isIdentName "MATCH" st then
-            fail "MATCH の指定は未対応です" st
+            fail "MATCHの指定は未対応です" st
         elif isIdentName "DEFERRABLE" st then
-            fail "DEFERRABLE は未対応です" st
+            fail "DEFERRABLEは未対応です" st
         else
             ret ()
 
@@ -82,7 +82,7 @@ module internal ParserDdl =
     /// `DEFAULT式` を読む（重複指定はエラー）。
     let private parseColumnDefault (c: ColumnConstraint) (st: PState) =
         if c.Default.IsSome then
-            fail "DEFAULT は 1回だけ指定できます" st
+            fail "DEFAULTは1回だけ指定できます" st
         else
             match ParserExpr.parseExprValue { advance st with InDefault = true } with
             | Ok(e, st) -> ret (Some { c with Default = Some e }, { st with InDefault = false })
@@ -193,7 +193,7 @@ module internal ParserDdl =
     let private ifFlag (kind: string) (wantNot: bool) (hasIf: bool) (hasNot: bool) (st: PState) =
         if hasIf && hasNot <> wantNot then
             let expected = if wantNot then "IF NOT EXISTS" else "IF EXISTS"
-            fail (sprintf "%s では %s を使ってください" kind expected) st
+            fail (sprintf "%sでは%sを使ってください" kind expected) st
         else
             ret (hasIf, st)
 
@@ -220,7 +220,7 @@ module internal ParserDdl =
         | Error e -> err e
         | Ok(fkCols, st2) ->
             if not (isIdentName "REFERENCES" st2) then
-                fail "FOREIGN KEY の後ろには REFERENCES が必要です" st2
+                fail "FOREIGN KEYの後ろにはREFERENCESが必要です" st2
             else
                 advance st2
                 |> parseReferences
@@ -420,7 +420,7 @@ module internal ParserDdl =
 
         result {
             let! oldName, st = parseIdent st
-            let! st = expectRenameTo "RENAME COLUMN の後ろには TO が必要です" st
+            let! st = expectRenameTo "RENAME COLUMNの後ろにはTOが必要です" st
             let! newName, st = parseIdent st
             let! _, st = eatOptionalSemicolon st
 
@@ -481,7 +481,7 @@ module internal ParserDdl =
         elif isKeyword "NOT" st then
             alterColumnSetNotNull name column st
         else
-            fail "SET の後ろには DEFAULT か NOT NULL が必要です" st
+            fail "SETの後ろにはDEFAULTかNOT NULLが必要です" st
 
     /// `ALTER TABLE t ALTER c DROP DEFAULT`。
     let private alterColumnDropDefault (name: string) (column: string) (st: PState) =
@@ -521,7 +521,7 @@ module internal ParserDdl =
         elif isKeyword "NOT" st then
             alterColumnDropNotNull name column st
         else
-            fail "DROP の後ろには DEFAULT か NOT NULL が必要です" st
+            fail "DROPの後ろにはDEFAULTかNOT NULLが必要です" st
 
     /// `ALTER TABLE t ALTER [COLUMN] c SET | DROP ...`。
     let private alterColumn (name: string) (st: PState) =
@@ -537,7 +537,7 @@ module internal ParserDdl =
             elif isIdentName "TYPE" st then
                 return! fail "ALTER TABLE ... ALTER COLUMN ... TYPE（列型の変更）は未対応です" st
             else
-                return! fail "ALTER COLUMN では SET / DROP DEFAULT または SET / DROP NOT NULL を指定してください" st
+                return! fail "ALTER COLUMNではSET / DROP DEFAULTまたはSET / DROP NOT NULLを指定してください" st
         }
 
     /// ALTER TABLEの操作を読む。
@@ -551,7 +551,7 @@ module internal ParserDdl =
         elif isIdentName "ALTER" st then
             alterColumn name st
         else
-            fail "ALTER TABLE では ADD COLUMN / DROP COLUMN / RENAME COLUMN / ALTER COLUMN を指定してください" st
+            fail "ALTER TABLEではADD COLUMN / DROP COLUMN / RENAME COLUMN / ALTER COLUMNを指定してください" st
 
     /// `ALTER TABLE`。
     /// <remarks>
@@ -571,7 +571,7 @@ module internal ParserDdl =
         if isIdentName "RENAME" st then
             ret (advance st)
         else
-            fail "ALTER INDEX の後ろには RENAME TO が必要です" st
+            fail "ALTER INDEXの後ろにはRENAME TOが必要です" st
 
     /// `ALTER INDEX旧名RENAME TO新名`。
     let private parseAlterIndex (st: PState) =
@@ -592,7 +592,7 @@ module internal ParserDdl =
         elif nextToken = Token.Keyword "INDEX" then
             parseAlterIndex st
         else
-            fail "ALTER の後ろには TABLE または INDEX が必要です" st
+            fail "ALTERの後ろにはTABLEまたはINDEXが必要です" st
 
     /// CREATE TABLE / CREATE [UNIQUE] INDEX
     let parseCreate (nextToken: Token) (st: PState) =
@@ -601,7 +601,7 @@ module internal ParserDdl =
         elif nextToken = Token.Keyword "UNIQUE" || nextToken = Token.Keyword "INDEX" then
             parseCreateIndex st |> Result.map (fun (x, st) -> Statement.CreateIndex x, st)
         else
-            fail "CREATE TABLE または CREATE INDEX を指定してください" st
+            fail "CREATE TABLEまたはCREATE INDEXを指定してください" st
 
     /// DROP TABLE / DROP INDEX
     let parseDrop (nextToken: Token) (st: PState) =
@@ -610,4 +610,4 @@ module internal ParserDdl =
         elif nextToken = Token.Keyword "INDEX" then
             parseDropIndex st
         else
-            fail "DROP TABLE または DROP INDEX を指定してください" st
+            fail "DROP TABLEまたはDROP INDEXを指定してください" st

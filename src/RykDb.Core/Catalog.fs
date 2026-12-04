@@ -203,7 +203,7 @@ module internal Catalog =
         | name :: rest ->
             match t.Columns |> List.tryFindIndex (fun c -> eqName c.Name name) with
             | Some i -> primaryKeyIndices t rest (i :: acc)
-            | None -> err (sprintf "テーブル %s に主キー列 %s がありません" t.Name name |> DbError.name)
+            | None -> err (sprintf "テーブル%sに主キー列%sがありません" t.Name name |> DbError.name)
 
     /// 主キー位置からTableSchemaを組み立てる。
     let private tableSchemaOf (t: TableDefinition) (idx: int list) =

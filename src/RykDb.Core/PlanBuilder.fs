@@ -8,7 +8,7 @@ module internal PlanBuilder =
     /// FROMなしのJOINを検査する。
     let private validateFromOf (stmt: SelectStatement) =
         if stmt.From.IsNone && not (List.isEmpty stmt.Joins) then
-            err (DbError.create ErrorKind.SyntaxError "JOIN には FROM が必要です")
+            err (DbError.create ErrorKind.SyntaxError "JOINにはFROMが必要です")
         else
             ret ()
 

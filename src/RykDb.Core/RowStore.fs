@@ -38,7 +38,7 @@ module internal Keyspace =
         let bytes = System.Text.Encoding.UTF8.GetByteCount name
 
         if bytes > MaxNameBytes then
-            sprintf "%s名 %s は長すぎます（UTF-8 で %d バイト以下にしてください）" kind name MaxNameBytes
+            sprintf "%s名%sは長すぎます（UTF-8で%dバイト以下にしてください）" kind name MaxNameBytes
             |> DbError.name
             |> err
         else
@@ -475,10 +475,7 @@ module internal RowStore =
 
                 if hasData then
                     return!
-                        sprintf
-                            "データベース %s は旧形式（索引が行全体を保持する v1 以前）です。旧バージョンでエクスポートして作り直してください（%s）"
-                            root
-                            ProcessLock.FormatFileName
+                        sprintf "データベース%sは旧形式（索引が行全体を保持するv1以前）です（%s）" root ProcessLock.FormatFileName
                         |> DbError.corruption
                         |> err
                 else
@@ -493,7 +490,7 @@ module internal RowStore =
                     return ()
             else
                 return!
-                    sprintf "データベース %s の format が不正です（%s）" root ProcessLock.FormatFileName
+                    sprintf "データベース%sのformatが不正です（%s）" root ProcessLock.FormatFileName
                     |> DbError.corruption
                     |> err
         }

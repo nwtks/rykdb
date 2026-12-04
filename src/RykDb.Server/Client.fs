@@ -99,6 +99,7 @@ type RykDbClient(host: string, port: int) =
 
     do writer.AutoFlush <- true
 
+    /// 1行を読み、切断・例外ならNoneを返す。
     let tryReadLine () =
         try
             let line = reader.ReadLine()
@@ -108,6 +109,7 @@ type RykDbClient(host: string, port: int) =
         | :? System.Net.Sockets.SocketException -> None
         | :? System.ObjectDisposedException -> None
 
+    /// カンマ区切りの列名をURLデコードしてリストにする。
     let parseColumns (text: string) =
         if text.Length = 0 then
             []
@@ -123,6 +125,7 @@ type RykDbClient(host: string, port: int) =
         else
             parseColumns (header.Substring(tab + 1))
 
+    /// OKヘッダーから列名と行数を取り出す。
     let parseOkHeader (header: string) =
         let tab = header.IndexOf '\t'
         let status = if tab < 0 then header else header.Substring(0, tab)
@@ -133,6 +136,7 @@ type RykDbClient(host: string, port: int) =
         | true, count when count >= 0 -> Some(columns, count)
         | _ -> None
 
+    /// 通常OKのデータ行を件数分だけ読み、Rowsを返す。
     [<TailCall>]
     let rec readRows (columns: string list) (remaining: int) (acc: string list) =
         if remaining = 0 then
@@ -142,6 +146,7 @@ type RykDbClient(host: string, port: int) =
             | None -> Failure "サーバ応答が途中で切断されました"
             | Some row -> readRows columns (remaining - 1) (unescapeLine row :: acc)
 
+    /// STREAMのデータ行をENDまで読み、Rowsを返す。
     [<TailCall>]
     let rec readStream (columns: string list) (acc: string list) =
         match tryReadLine () with
@@ -151,6 +156,7 @@ type RykDbClient(host: string, port: int) =
             Failure(line.Substring(ErrTag.Length).Trim())
         | Some line -> readStream columns (unescapeLine line :: acc)
 
+    /// 1行を送信し、応答タグをReplyに変換する。
     member _.Send(line: string) =
         writer.WriteLine line
         writer.Flush()
@@ -195,6 +201,7 @@ type RykDbClient(host: string, port: int) =
             | Some(columns, count) -> readFallbackRows tryReadLine columns onRow count count
         | Some h -> Failure(sprintf "不正なサーバ応答: %s" h)
 
+    /// 接続を閉じ、関連リソースを解放する。
     member this.Close() =
         try
             this.Send ".exit" |> ignore

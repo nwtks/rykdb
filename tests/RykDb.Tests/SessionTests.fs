@@ -124,7 +124,7 @@ let private withGatedHost (_tag: string) (f: DatabaseHost -> Session -> Session 
     let gates = EngineGates()
     let root = "mem:" + System.Guid.NewGuid().ToString "N"
     let store = openStoreWith "" (GatedEngine(gates, memoryEngine ()) :> IStorageEngine)
-    let host = ok (DatabaseHost.OpenWithStore(root, store))
+    let host = ok (DatabaseHost.openWithStore root store None)
     let first = Session.Create(host, SessionOptions.Default, false)
     let second = Session.Create(host, SessionOptions.Default, false)
 
@@ -203,7 +203,7 @@ let private withThrowingSession (_tag: string) (f: DatabaseHost -> Session -> Th
     let store =
         openStoreWith "" (ThrowingEngine(gate, memoryEngine ()) :> IStorageEngine)
 
-    let host = ok (DatabaseHost.OpenWithStore(root, store))
+    let host = ok (DatabaseHost.openWithStore root store None)
     let session = Session.Create(host, SessionOptions.Default, true)
 
     try

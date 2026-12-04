@@ -20,7 +20,7 @@ type internal Row = SqlValue array
 
 /// 1行取り出すpull演算子。
 /// <remarks>
-/// **one-shot**: 値は1回だけ消費する。
+/// one-shot: 値は1回だけ消費する。
 /// `next` が返した継続（組の2番目）だけを次の行に使い、
 /// 元の `Op` をもう一度 `next` してはいけない
 /// （`Step` は同じ行を再び返し、`Compute` は継続を巻き戻す）。
@@ -151,7 +151,7 @@ module internal Op =
     /// 上限超過のエラーを作る。
     let private resultTooLarge (maxRows: int64) (maxBytes: int64) =
         sprintf
-            "SELECT 結果が上限を超えました（上限: %s 行 / %s バイト）。LIMIT を付けるか、SessionOptions で上限を変更するか、Session.TryOpenReader で 1行ずつ読んでください"
+            "SELECT結果が上限を超えました（上限: %s行 / %sバイト）。LIMITを付けるか、SessionOptionsで上限を変更するか、Session.TryOpenReaderで1行ずつ読んでください"
             (if maxRows >= 0L then sprintf "%d" maxRows else "無制限")
             (if maxBytes >= 0L then sprintf "%d" maxBytes else "無制限")
         |> DbError.capacity

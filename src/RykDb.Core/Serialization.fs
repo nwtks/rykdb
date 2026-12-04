@@ -22,7 +22,7 @@ module internal Reader =
         let e = Cursor.endPos c
 
         if count < 0 || p < 0 || e < p || e > d.Length || count > e - p then
-            eof (sprintf "Reader: %d バイトを読み取れません（残り %d）" count (Cursor.remaining c))
+            eof (sprintf "Reader: %dバイトを読み取れません（残り%d）" count (Cursor.remaining c))
         else
             ret (Array.sub d p count, Cursor.advance count c)
 
@@ -44,7 +44,7 @@ module internal Reader =
             || e > d.Length
             || count > e - p
         then
-            eof (sprintf "Reader: %d バイトを読み取れません（残り %d）" count (Cursor.remaining c))
+            eof (sprintf "Reader: %dバイトを読み取れません（残り%d）" count (Cursor.remaining c))
         else
             Array.blit d p dest destOffset count
             ret (Cursor.advance count c)
@@ -76,7 +76,7 @@ module internal Reader =
     let readVarint (c: Cursor) =
         match readVarintV c with
         | ValueSome struct (v, c) -> ret (v, c)
-        | ValueNone -> eof "Reader: varint が不正です（長すぎるか末尾を超えました）"
+        | ValueNone -> eof "Reader: varintが不正です（長すぎるか末尾を超えました）"
 
     /// リトルエンディアン8バイト。
     /// 値ごとに配列を作らない（行のデコードで最も呼ばれる）。
@@ -141,7 +141,7 @@ module internal Reader =
         readVarint c
         >>= fun (n, c) ->
             if n > uint64 System.Int32.MaxValue then
-                eof (sprintf "Reader: 長すぎる長さ指定 %d" n)
+                eof (sprintf "Reader: 長すぎる長さ指定%d" n)
             else
                 readBytes (int n) c
 
@@ -368,7 +368,7 @@ module internal OrderPreserving =
             |> Writer.writeBytes (guidToOrderedBytes g)
             |> writeTerminator
             |> ret
-        | SqlValue.Unloaded -> err (DbError.internalError "SqlValue.Unloaded は符号化できません")
+        | SqlValue.Unloaded -> err (DbError.internalError "SqlValue.Unloadedは符号化できません")
 
     /// 固定長フィールドの終端（0x00）を検証する。
     let private expectTerminator (c: Cursor) =
@@ -377,7 +377,7 @@ module internal OrderPreserving =
             if b = 0uy then
                 ret c'
             else
-                err (DbError.corruption (sprintf "OrderPreserving: 終端が不正です (0x%02X)" b))
+                err (DbError.corruption (sprintf "OrderPreserving: 終端が不正です(0x%02X)" b))
 
     /// int64の順序写像を戻す。
     let private unmapInt64 (u: uint64) = int64 (u - 0x8000000000000000UL)
@@ -490,12 +490,12 @@ module internal OrderPreserving =
     /// DECIMALの符号・指数・桁から値を組み立てる。
     let private decimalOfParts (sign: byte) (exponentBits: uint64) (digits: byte array) (c: Cursor) =
         if sign <> 0uy && sign <> 1uy then
-            err (DbError.corruption "OrderPreserving: DECIMAL の符号が不正です")
+            err (DbError.corruption "OrderPreserving: DECIMALの符号が不正です")
         else
             let negative = sign = 0uy
 
             match decimalDigitsValid negative digits 0 with
-            | ValueNone -> err (DbError.corruption "OrderPreserving: DECIMAL の桁が不正です")
+            | ValueNone -> err (DbError.corruption "OrderPreserving: DECIMALの桁が不正です")
             | ValueSome() ->
                 let count = lastNonZeroDigit negative digits (DecimalMaxDigits - 1) + 1
 
@@ -505,14 +505,14 @@ module internal OrderPreserving =
                     let rawExponent = unmapInt64 exponentBits
 
                     if rawExponent = System.Int64.MinValue then
-                        err (DbError.corruption "OrderPreserving: DECIMAL の指数が不正です")
+                        err (DbError.corruption "OrderPreserving: DECIMALの指数が不正です")
                     else
                         let exponent = if negative then -rawExponent else rawExponent
                         let scale = int64 count - exponent
                         let pad = if scale < 0L then -scale else 0L
 
                         if pad > int64 (DecimalMaxDigits - count) || scale > 28L then
-                            err (DbError.corruption "OrderPreserving: DECIMAL のスケールが不正です")
+                            err (DbError.corruption "OrderPreserving: DECIMALのスケールが不正です")
                         else
                             let total = count + int pad
                             let effectiveScale = max 0L scale
@@ -520,7 +520,7 @@ module internal OrderPreserving =
                             let struct (hi, mid, lo) = accumulateDigits negative digits total 0 0UL 0UL 0UL
 
                             if hi > 0xFFFFFFFFUL then
-                                err (DbError.corruption "OrderPreserving: DECIMAL の桁数が大きすぎます")
+                                err (DbError.corruption "OrderPreserving: DECIMALの桁数が大きすぎます")
                             else
                                 let flags =
                                     uint32 (int effectiveScale) <<< 16 ||| if negative then 0x80000000u else 0u
@@ -551,7 +551,7 @@ module internal OrderPreserving =
                     days < int64 System.DateOnly.MinValue.DayNumber
                     || days > int64 System.DateOnly.MaxValue.DayNumber
                 then
-                    err (DbError.corruption "OrderPreserving: DATE の範囲が不正です")
+                    err (DbError.corruption "OrderPreserving: DATEの範囲が不正です")
                 else
                     ret (SqlValue.Date(System.DateOnly.FromDayNumber(int days)), c2)
 
@@ -564,7 +564,7 @@ module internal OrderPreserving =
                 let ticks = unmapInt64 u
 
                 if ticks < 0L || ticks > System.DateTimeOffset.MaxValue.Ticks then
-                    err (DbError.corruption "OrderPreserving: TIMESTAMP の範囲が不正です")
+                    err (DbError.corruption "OrderPreserving: TIMESTAMPの範囲が不正です")
                 else
                     ret (SqlValue.Timestamp(System.DateTimeOffset(ticks, System.TimeSpan.Zero)), c2)
 
@@ -600,7 +600,7 @@ module internal OrderPreserving =
                 |> Result.map (fun (bs, c2) -> SqlValue.Text(System.Text.Encoding.UTF8.GetString bs), c2)
             | Tag.Blob -> readEscapedPayload c1 |> Result.map (fun (bs, c2) -> SqlValue.Blob bs, c2)
             | Tag.Uuid -> readOrderedUuid c1
-            | _ -> err (DbError.corruption (sprintf "OrderPreserving: 不明な型タグ %d" (int tag)))
+            | _ -> err (DbError.corruption (sprintf "OrderPreserving: 不明な型タグ%d" (int tag)))
 
     /// 値をcount件復号する。
     /// `mask` がSomeのとき、falseの位置は値を作らず `SqlValue.Unloaded` を置く。

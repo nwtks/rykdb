@@ -166,7 +166,7 @@ module internal ExecContext =
             let! schema = schemaOf table ctx
 
             match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
-            | None -> return! err (sprintf "テーブル %s に索引 %s がありません" table indexName |> DbError.name)
+            | None -> return! err (sprintf "テーブル%sに索引%sがありません" table indexName |> DbError.name)
             | Some idx ->
                 return!
                     Dml.scanByIndexPrefixWithTxnMask
@@ -195,7 +195,7 @@ module internal ExecContext =
             let! schema = schemaOf table ctx
 
             match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
-            | None -> return! err (sprintf "テーブル %s に索引 %s がありません" table indexName |> DbError.name)
+            | None -> return! err (sprintf "テーブル%sに索引%sがありません" table indexName |> DbError.name)
             | Some idx ->
                 return!
                     Dml.scanByIndexRangeWithTxnMask
@@ -218,7 +218,7 @@ module internal ExecContext =
             let! schema = schemaOf table ctx
 
             match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
-            | None -> return! err (sprintf "テーブル %s に索引 %s がありません" table indexName |> DbError.name)
+            | None -> return! err (sprintf "テーブル%sに索引%sがありません" table indexName |> DbError.name)
             | Some idx -> return! Dml.indexAccessMasks schema idx mask
         }
 
@@ -238,7 +238,7 @@ module internal ExecContext =
                 | SqlValue.Unloaded -> true
                 | _ -> false)
         then
-            err (DbError.internalError "索引 fetch: 主キーが復号されていません")
+            err (DbError.internalError "索引fetch: 主キーが復号されていません")
         else
             KeyBuilder.ofValues pk
             >>= fun keyBytes ->

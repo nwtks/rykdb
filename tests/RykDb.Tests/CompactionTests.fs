@@ -580,7 +580,7 @@ let ``Compaction.compact: 入力の読み込みに失敗したらそのエラー
     withDir "comp-read-fail" (fun dir ->
         let f = fmd 10L 1 1 1
         let version = Version.addFile f Version.Empty
-        let broken (_: FileMetaData) = err (DbError.corruption "壊れた SSTable")
+        let broken (_: FileMetaData) = err (DbError.corruption "壊れたSSTable")
         let r = Compaction.compact dir version pickFirstLevel 0UL 100L broken
         expectErrorKind ErrorKind.CorruptionError "読み込みエラーはそのまま伝播する" r)
 
@@ -589,7 +589,7 @@ let ``Compaction.compact: L0が閾値超えでもL1が大きく超過してい�
     withDir "comp-level-fairness" (fun dir ->
         let l0 = [ for i in 1..4 -> mkSst dir (int64 i) 0 [ entryOf i ] ]
         let l1 = [ mkSst dir 11L 1 [ entryOf 100 ] ]
-        let version = (l0 @ l1) |> List.fold (fun v f -> Version.addFile f v) Version.Empty
+        let version = l0 @ l1 |> List.fold (fun v f -> Version.addFile f v) Version.Empty
 
         let options =
             { pickFirstLevel with

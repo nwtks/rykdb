@@ -663,7 +663,7 @@ module internal StorageEngine =
                 |> List.map (fun f -> FileMetaData.path dir f.FileNumber)
                 |> String.concat ", "
 
-            DbError.corruption (sprintf "MANIFEST が参照する SSTable が見つかりません: %s" names) |> err
+            DbError.corruption (sprintf "MANIFESTが参照するSSTableが見つかりません: %s" names) |> err
 
     /// パスから数値のファイル番号を取り出す。
     let private parseNumber (path: string) =

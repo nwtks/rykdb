@@ -26,18 +26,23 @@ module RykDb.Server
 
 open RykDb.Core
 
+/// OK応答のタグ。
 [<Literal>]
 let OkTag = "OK"
 
+/// エラー応答のタグ。
 [<Literal>]
 let ErrTag = "ERR"
 
+/// 接続終了応答のタグ。
 [<Literal>]
 let HaltTag = "HALT"
 
+/// ストリーミング応答のタグ。
 [<Literal>]
 let StreamTag = "STREAM"
 
+/// ストリーミング終端のタグ。
 [<Literal>]
 let EndTag = "END"
 
@@ -55,6 +60,7 @@ let private escapeLine (s: string) =
 
     sb.ToString()
 
+/// 列名をプロトコル用にURLエンコードして連結する。
 let private encodedColumns (columns: string array) =
     columns |> Array.map System.Uri.EscapeDataString |> String.concat ","
 
@@ -65,6 +71,7 @@ let private columnsSuffix (columns: string array) =
     else
         "\t" + encodedColumns columns
 
+/// 1行をSQLリテラル列へ変換し、エスケープして応答文字列にする。
 let private rowLine =
     Array.map SqlLiteral.toSqlLiteral >> String.concat "," >> escapeLine
 
@@ -158,7 +165,7 @@ let private handleClientLine (writer: System.IO.StreamWriter) (session: Session)
                 else
                     let rows = names |> List.map (fun n -> [| SqlValue.Text n |]) |> List.toArray
                     sendRows writer [| "tables" |] rows
-        | ".stream" -> sprintf "%s .stream には SQL が必要です" ErrTag |> sendLine writer
+        | ".stream" -> sprintf "%s .streamにはSQLが必要です" ErrTag |> sendLine writer
         | _ when sql.StartsWith(".stream ", System.StringComparison.Ordinal) ->
             sendStream writer session (sql.Substring(".stream ".Length).Trim())
         | _ ->
@@ -166,6 +173,7 @@ let private handleClientLine (writer: System.IO.StreamWriter) (session: Session)
             | Error e -> sprintf "%s %s" ErrTag (DbError.toDisplayString e) |> sendLine writer
             | Ok result -> sendStatementResult writer result
 
+/// 1接続の入力を読み、コマンド / SQLを順に処理する。
 let private handleClientSession (onLog: string -> unit) (session: Session) (client: System.Net.Sockets.TcpClient) =
     use stream = client.GetStream()
 
@@ -200,7 +208,7 @@ let private handleClientSession (onLog: string -> unit) (session: Session) (clie
 /// </remarks>
 let private handleClient (onLog: string -> unit) (pool: SessionPool) (client: System.Net.Sockets.TcpClient) =
     match pool.CreateSession() with
-    | Error e -> sprintf "接続用の Session を作れません: %s" (DbError.toDisplayString e) |> onLog
+    | Error e -> sprintf "接続用のSessionを作れません: %s" (DbError.toDisplayString e) |> onLog
     | Ok session ->
         try
             handleClientSession onLog session client
@@ -234,7 +242,9 @@ let private handleConnection
     handlers.TryRemove clientId |> ignore
     sprintf "[%d] 切断されました" clientId |> onLog
 
+/// 接続に割り当てる連番（idGateで保護する）。
 let mutable private clientId = 0
+/// 接続ID採番用のロック。
 let private idGate = obj ()
 
 /// 1接続を受け付け、接続ごとのハンドラを起動する。
@@ -279,6 +289,7 @@ let private shutdown
 
     pool.Close() |> ignore
 
+/// 接続を受け付け、停止要求まで並行処理する。
 let serve
     (pool: SessionPool)
     (listener: System.Net.Sockets.TcpListener)

@@ -61,7 +61,7 @@ module internal ForeignKey =
         |> List.map (fun name ->
             match columns |> List.tryFind (fun col -> SqlName.equal col.Name name) with
             | Some col -> ret col
-            | None -> err (DbError.name (sprintf "列 %s が定義されていません" name)))
+            | None -> err (DbError.name (sprintf "列%sが定義されていません" name)))
         |> all
 
     /// 主キー列名（キーの符号化順 = 列の定義順）。
@@ -73,12 +73,12 @@ module internal ForeignKey =
         result {
             do!
                 if List.isEmpty columns then
-                    err (DbError.constraintViolation "FOREIGN KEY の列が空です")
+                    err (DbError.constraintViolation "FOREIGN KEYの列が空です")
                 else
                     ret ()
 
             match SqlName.duplicate columns with
-            | Some name -> return! err (DbError.name (sprintf "FOREIGN KEY の列 %s が重複しています" name))
+            | Some name -> return! err (DbError.name (sprintf "FOREIGN KEYの列%sが重複しています" name))
             | None -> return ()
         }
 
@@ -89,7 +89,7 @@ module internal ForeignKey =
         else
             match Catalog.findTable r.ParentTable catalog with
             | Some defn -> Catalog.toSchema defn
-            | None -> err (DbError.name (sprintf "参照先テーブル %s が存在しません" r.ParentTable))
+            | None -> err (DbError.name (sprintf "参照先テーブル%sが存在しません" r.ParentTable))
 
     /// 参照先の列名を解決する（省略時は親の主キー。指定時も主キーと同順を要求）。
     let private resolveParentKey (parent: TableSchema) (r: ForeignKeyRef) =
@@ -102,7 +102,7 @@ module internal ForeignKey =
             err (
                 DbError.constraintViolation (
                     sprintf
-                        "参照先の列（%s）はテーブル %s の主キー（%s）と同順で指定してください"
+                        "参照先の列（%s）はテーブル%sの主キー（%s）と同順で指定してください"
                         (System.String.Join(", ", names))
                         parent.Name
                         (System.String.Join(", ", parentKey))
@@ -114,7 +114,7 @@ module internal ForeignKey =
         if columns.Length = resolvedKey.Length then
             ret ()
         else
-            sprintf "FOREIGN KEY の列数(%d)と参照先の主キー列数(%d)が一致しません" columns.Length resolvedKey.Length
+            sprintf "FOREIGN KEYの列数(%d)と参照先の主キー列数(%d)が一致しません" columns.Length resolvedKey.Length
             |> DbError.constraintViolation
             |> err
 
@@ -130,7 +130,7 @@ module internal ForeignKey =
                 ret ()
             else
                 sprintf
-                    "外部キーの列 %s の型 %s が参照先 %s.%s の型 %s と一致しません"
+                    "外部キーの列%sの型%sが参照先%s.%sの型%sと一致しません"
                     childCol.Name
                     (DataType.toSqlName childCol.DataType)
                     parentName
@@ -197,7 +197,7 @@ module internal ForeignKey =
     let private parentSchemaOf (catalog: Catalog) (table: string) =
         match Catalog.findTable table catalog with
         | Some defn -> Catalog.toSchema defn
-        | None -> err (DbError.name (sprintf "参照先テーブル %s が存在しません" table))
+        | None -> err (DbError.name (sprintf "参照先テーブル%sが存在しません" table))
 
     /// 子行（INSERT / UPDATE）の外部キー検査を準備する。
     /// カタログに無い（単体テストの）スキーマは検査なし。
@@ -254,7 +254,7 @@ module internal ForeignKey =
 
                         return!
                             sprintf
-                                "外部キー制約に違反: %s(%s) が参照する %s(%s) の行がありません"
+                                "外部キー制約に違反: %s(%s)が参照する%s(%s)の行がありません"
                                 schema.Name
                                 (System.String.Join(", ", fk.Columns))
                                 fk.ParentTable
@@ -386,7 +386,7 @@ module internal ForeignKey =
     /// 親行の削除を拒否するエラー（参照している子行がある）。
     let private parentDeleteViolation (schema: TableSchema) (check: ParentDeleteCheck) =
         sprintf
-            "外部キー制約に違反: テーブル %s の行が %s(%s) を参照しています"
+            "外部キー制約に違反: テーブル%sの行が%s(%s)を参照しています"
             check.Child.Name
             schema.Name
             (System.String.Join(", ", check.ParentColumns))

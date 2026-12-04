@@ -140,7 +140,7 @@ module internal Manifest =
         if System.IO.File.Exists path then
             ret (System.IO.File.ReadAllLines path |> Array.toList)
         else
-            sprintf "有効な manifest が見つかりません: %s" (fileName manifestNumber)
+            sprintf "有効なmanifestが見つかりません: %s" (fileName manifestNumber)
             |> DbError.corruption
             |> err
 
@@ -150,17 +150,17 @@ module internal Manifest =
             let frame = System.Convert.FromBase64String line
 
             if frame.Length < 4 then
-                err (DbError.corruption "manifest のレコードが短すぎます")
+                err (DbError.corruption "manifestのレコードが短すぎます")
             else
                 let payload = Array.sub frame 4 (frame.Length - 4)
 
                 if Hashing.checksum payload <> Bytes.readLE32 frame 0 then
-                    err (DbError.corruption "manifest のレコードのチェックサム不一致")
+                    err (DbError.corruption "manifestのレコードのチェックサム不一致")
                 else
                     VersionEdit.decode payload
         with
-        | :? System.FormatException as e -> err (sprintf "manifest の base64 が不正: %s" e.Message |> DbError.corruption)
-        | e -> err (sprintf "manifest のレコードが不正: %s" e.Message |> DbError.corruption)
+        | :? System.FormatException as e -> err (sprintf "manifestのbase64が不正: %s" e.Message |> DbError.corruption)
+        | e -> err (sprintf "manifestのレコードが不正: %s" e.Message |> DbError.corruption)
 
     /// manifestの行を順にデコードし、末尾の途中行を検出する。
     [<TailCall>]
@@ -270,7 +270,7 @@ module internal Manifest =
         function
         | [] ->
             lastError
-            |> Option.defaultValue (DbError.corruption "有効な MANIFEST が見つかりません")
+            |> Option.defaultValue (DbError.corruption "有効なMANIFESTが見つかりません")
             |> err
         | (manifestNumber, _) :: rest ->
             match readAll dir manifestNumber with
@@ -317,7 +317,7 @@ module internal Manifest =
             | [] ->
                 if List.isEmpty fallback then
                     if hasSsts then
-                        return! err (DbError.corruption "CURRENT が無いのに SSTable が残っています（データ損失の恐れ）")
+                        return! err (DbError.corruption "CURRENTが無いのにSSTableが残っています（データ損失の恐れ）")
                     else
                         let manifestNumber = 1L<manifestNo>
 
@@ -545,7 +545,7 @@ module internal Manifest =
                 if exists then
                     protect (fun () -> readOldLength path)
                 else
-                    sprintf "MANIFEST が見つかりません: %s" (fileName manifestNumber)
+                    sprintf "MANIFESTが見つかりません: %s" (fileName manifestNumber)
                     |> DbError.corruption
                     |> err
 

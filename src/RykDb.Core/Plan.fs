@@ -79,7 +79,7 @@ module internal Plan =
 
     /// サブクエリの列数が1でないときのエラー。
     let private singleColumnSubqueryMessage (count: int) =
-        sprintf "サブクエリは 1列だけを返す必要があります（%d 列）" count |> DbError.typeError
+        sprintf "サブクエリは1列だけを返す必要があります（%d列）" count |> DbError.typeError
 
     /// FROM / JOINの派生テーブルを計画する（CPS、実行はしない）。
     /// ASTの `Derived` は実テーブル参照（別名）へ書き換え、
@@ -293,7 +293,7 @@ module internal Plan =
                         |> Option.map (fun r -> defaultArg r.Alias r.Name))
 
                 match duplicate with
-                | Some name -> sprintf "テーブル %s が重複しています（エイリアスを付けてください）" name |> DbError.name |> err
+                | Some name -> sprintf "テーブル%sが重複しています（エイリアスを付けてください）" name |> DbError.name |> err
                 | None ->
                     registerSources ctx derived sources
                     >>= fun (ctx2, inputSchema) ->

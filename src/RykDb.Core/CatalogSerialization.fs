@@ -97,7 +97,7 @@ module internal CatalogSerialization =
         else
             match Parser.parseExpression text with
             | Ok e -> ret (Some e)
-            | Error e -> err (sprintf "DEFAULT 式を復元できません: %s" e.Message |> DbError.corruption)
+            | Error e -> err (sprintf "DEFAULT式を復元できません: %s" e.Message |> DbError.corruption)
 
     /// 復号したフラグとDEFAULT式から列制約を組み立てる。
     let private columnConstraint (flags: byte) (defaultExpr: Expr option) : ColumnConstraint =
@@ -150,7 +150,7 @@ module internal CatalogSerialization =
                 | 1uy ->
                     let! storage, _ = Reader.readStr cur'
                     return Some storage
-                | other -> return! sprintf "カタログの%s拡張タグ %d は未知です" label (int other) |> DbError.corruption |> err
+                | other -> return! sprintf "カタログの%s拡張タグ %dは未知です" label (int other) |> DbError.corruption |> err
             }
 
     /// バイト列からテーブル定義を復元する。

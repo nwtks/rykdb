@@ -127,9 +127,9 @@ module internal SstableFooter =
             let! footerChecksum, _ = Reader.readUInt32LE c
 
             if Hashing.checksumRange footerBytes 0 FooterChecksumLength <> footerChecksum then
-                return! err (DbError.corruption "Sstable: Footer のチェックサム不一致")
+                return! err (DbError.corruption "Sstable: Footerのチェックサム不一致")
             else if maxSeqNo < 0L then
-                return! err (DbError.corruption "Sstable: Footer の MaxSeqNo が負です")
+                return! err (DbError.corruption "Sstable: FooterのMaxSeqNoが負です")
             else if
                 not (fitsInt indexOff)
                 || not (fitsInt indexLen)
@@ -139,7 +139,7 @@ module internal SstableFooter =
                 || not (fitsInt metaLen)
                 || not (fitsInt entryCount)
             then
-                return! err (DbError.corruption "Sstable: Footer の値が大きすぎます")
+                return! err (DbError.corruption "Sstable: Footerの値が大きすぎます")
             else
                 return
                     System.Text.Encoding.ASCII.GetString magicBytes,
@@ -162,14 +162,14 @@ module internal SstableFooter =
         if magic <> Magic then
             err (DbError.corruption "Sstable: マジックが違います")
         elif footer.Version < MinReadableVersion || footer.Version > Version then
-            err (sprintf "Sstable: 未対応のバージョン %d" footer.Version |> DbError.corruption)
+            err (sprintf "Sstable: 未対応のバージョン%d" footer.Version |> DbError.corruption)
         elif
             footerStart < 0L
             || int64 footer.MetaOff + int64 footer.MetaLen <> int64 footer.BloomOff
             || int64 footer.BloomOff + int64 footer.BloomLen <> int64 footer.IndexOff
             || int64 footer.IndexOff + int64 footer.IndexLen <> footerStart
         then
-            err (DbError.corruption "Sstable: Footer の範囲が不正です")
+            err (DbError.corruption "Sstable: Footerの範囲が不正です")
         else
             ret footer
 

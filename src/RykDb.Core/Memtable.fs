@@ -132,7 +132,7 @@ module internal Entry =
             let! count, c = Reader.readVarint c
 
             if count > uint64 System.Int32.MaxValue then
-                return! err (sprintf "Wal: バッチのエントリ数が大きすぎます (%d)" count |> DbError.corruption)
+                return! err (sprintf "Wal: バッチのエントリ数が大きすぎます(%d)" count |> DbError.corruption)
             else
                 let! items, _ = Reader.readItems readOne count c
                 return LanguagePrimitives.UInt64WithMeasure<txnId> rawTxnId, List.toArray items

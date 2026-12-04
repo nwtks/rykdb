@@ -195,19 +195,16 @@ module internal JoinPlanning =
     let evalCount (what: string) =
         function
         | Expr.Literal(Literal.Int i) when i >= 0L && i <= int64 System.Int32.MaxValue -> ret (int i)
-        | e when Expr.hasCorrelated e -> sprintf "%s に相関サブクエリは使えません" what |> DbError.create ErrorKind.SyntaxError |> err
+        | e when Expr.hasCorrelated e -> sprintf "%sに相関サブクエリは使えません" what |> DbError.create ErrorKind.SyntaxError |> err
         | e ->
             Eval.eval Schema.Empty [||] e
             >>= function
                 | SqlValue.Int i when i >= 0L && i <= int64 System.Int32.MaxValue -> ret (int i)
                 | SqlValue.Int _ ->
-                    sprintf "%s は 0 以上 %d 以下の整数で指定してください" what System.Int32.MaxValue
+                    sprintf "%sは0以上%d以下の整数で指定してください" what System.Int32.MaxValue
                     |> DbError.create ErrorKind.SyntaxError
                     |> err
-                | _ ->
-                    sprintf "%s は 0 以上の整数で指定してください" what
-                    |> DbError.create ErrorKind.SyntaxError
-                    |> err
+                | _ -> sprintf "%sは0以上の整数で指定してください" what |> DbError.create ErrorKind.SyntaxError |> err
 
     /// 述語が左右の部分木の両方を参照するか。
     let private crossesNames
@@ -271,7 +268,7 @@ module internal JoinPlanning =
         match tree with
         | JoinOrderTree.Leaf name ->
             match env.ByName |> Map.tryFind name with
-            | None -> err (DbError.internalError "bushy 計画の葉が FROM / JOIN の別名に対応しません")
+            | None -> err (DbError.internalError "bushy計画の葉がFROM / JOINの別名に対応しません")
             | Some index ->
                 {
                     Tree = env.Scans.[index]
@@ -381,9 +378,9 @@ module internal JoinPlanning =
         |> List.tryPick (fun item ->
             match item.Expression with
             | Expr.Star when Array.isEmpty schema.Columns ->
-                Some(DbError.create ErrorKind.SyntaxError "FROM のない SELECT では * を使えません（列を明示してください）")
+                Some(DbError.create ErrorKind.SyntaxError "FROMのないSELECTでは '*' を使えません（列を明示してください）")
             | Expr.QualifiedStar q when not (Schema.hasQualifier q schema) ->
-                Some(sprintf "テーブルまたは別名 '%s' が FROM にありません" q |> DbError.name)
+                Some(sprintf "テーブルまたは別名 '%s' がFROMにありません" q |> DbError.name)
             | _ -> None)
         |> function
             | Some e -> err e

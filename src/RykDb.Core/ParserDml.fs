@@ -12,7 +12,7 @@ module internal ParserDml =
     /// 中途半端な状態を避けるため、パース時点で明示エラーにする）。
     let parseTableRef (st: PState) =
         match peek st with
-        | Token.Symbol "(" -> fail "INSERT / UPDATE / DELETE の対象テーブルにサブクエリは使えません" st
+        | Token.Symbol "(" -> fail "INSERT / UPDATE / DELETEの対象テーブルにサブクエリは使えません" st
         | _ ->
             match parseIdent st with
             | Error e -> err e
@@ -20,7 +20,7 @@ module internal ParserDml =
                 match parseTableAlias st with
                 | Error e -> err e
                 | Ok(None, st) -> ret ({ Name = name; Alias = None }, st)
-                | Ok(Some _, st) -> fail "INSERT / UPDATE / DELETE の対象テーブルに別名は使えません（別名を外してください）" st
+                | Ok(Some _, st) -> fail "INSERT / UPDATE / DELETEの対象テーブルに別名は使えません（別名を外してください）" st
 
     /// 次のトークンが値の区切り（`,` または `)`）か。
     let private insertLiteralEnds (st: PState) =
@@ -79,7 +79,7 @@ module internal ParserDml =
     /// `INSERT ... DEFAULT VALUES`。
     let private parseInsertDefaultValues (tbl: TableRef) (columns: string list option) (st: PState) =
         match columns with
-        | Some _ -> fail "INSERT ... DEFAULT VALUES では列リストを指定できません" st
+        | Some _ -> fail "INSERT ... DEFAULT VALUESでは列リストを指定できません" st
         | None ->
             result {
                 let st = advance st
@@ -188,7 +188,7 @@ module internal ParserDml =
     /// `DELETE ... USING` を明示エラーにする。
     let private rejectDeleteUsing (st: PState) =
         if isIdentName "USING" st then
-            fail "DELETE ... USING は未対応です" st
+            fail "DELETE ... USINGは未対応です" st
         else
             ret ()
 

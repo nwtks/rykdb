@@ -135,7 +135,7 @@ module internal Transaction =
 
     /// 上限超過時のエラー。
     let overLimitError (txn: Transaction) =
-        sprintf "transaction の書き込みバッファが上限（%d バイト）を超えました" txn.LimitBytes
+        sprintf "transactionの書き込みバッファが上限（%dバイト）を超えました" txn.LimitBytes
         |> DbError.capacity
 
     /// 上限内ならtransactionを返し、超えていればCapacityError。
@@ -553,14 +553,14 @@ module internal TransactionManager =
 
     /// transactionが存在しないエラー。
     let private missingTxnError (txn: Transaction) =
-        sprintf "Transaction %d が存在しません" txn.TxnId |> DbError.internalError |> err
+        sprintf "Transaction %dが存在しません" txn.TxnId |> DbError.internalError |> err
 
     /// バッファ上限超過エラー。
     let private overLimitCommitError (txn: Transaction) = err (Transaction.overLimitError txn)
 
     /// SeqNo枯渇エラー。
     let private seqNoOverflowError () =
-        err (DbError.capacity "SeqNo が上限（UInt64.MaxValue）に達したため、これ以上 commit できません")
+        err (DbError.capacity "SeqNoが上限（UInt64.MaxValue）に達したため、これ以上commitできません")
 
     /// commitの前提（transactionの存在・上限・SeqNo枯渇）を検査する。
     let private checkCommitPreconditions (txn: Transaction) (manager: TransactionManager) =
@@ -575,7 +575,7 @@ module internal TransactionManager =
 
     /// 古いsnapshotによる競合エラー。
     let private staleSnapshotError (txn: Transaction) =
-        sprintf "Transaction %d の snapshot は競合履歴の保持上限を超えて古いため、commit できません（新しい transaction でやり直してください）" txn.TxnId
+        sprintf "Transaction %dのsnapshotは競合履歴の保持上限を超えて古いため、commitできません（新しいtransactionでやり直してください）" txn.TxnId
         |> DbError.conflict
         |> err
 
@@ -592,7 +592,7 @@ module internal TransactionManager =
     /// write-write競合エラー（先頭3件を例示する）。
     let private conflictError (txn: Transaction) (conflicting: string list) =
         sprintf
-            "Transaction %d が key %d 件と write-write 競合しました（例: %s）"
+            "Transaction %dが key %d件とwrite-write競合しました（例: %s）"
             txn.TxnId
             conflicting.Length
             (conflictExamples conflicting)

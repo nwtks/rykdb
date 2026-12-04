@@ -119,9 +119,7 @@
     <Compile Include="Engine.fs" />
     <Compile Include="CommitDurability.fs" />
     <Compile Include="DatabaseHost.fs" />
-    <Compile Include="Session.fsi" />
     <Compile Include="Session.fs" />
-    <Compile Include="SessionPool.fsi" />
     <Compile Include="SessionPool.fs" />
   </ItemGroup>
 

@@ -44,11 +44,11 @@ module internal DdlDefault =
         | None -> ret ()
         | Some d ->
             if hasNonFiniteRealDefault col then
-                sprintf "列 %s の DEFAULT に非有限の REAL は指定できません" col.Name
+                sprintf "列%sのDEFAULTに非有限のREALは指定できません" col.Name
                 |> DbError.constraintViolation
                 |> err
             elif hasNonPersistableDefaultNode d then
-                sprintf "列 %s の DEFAULT にサブクエリや実行時の値は指定できません" col.Name
+                sprintf "列%sのDEFAULTにサブクエリや実行時の値は指定できません" col.Name
                 |> DbError.constraintViolation
                 |> err
             else
@@ -56,14 +56,14 @@ module internal DdlDefault =
 
                 match Parser.parseExpression text with
                 | Error e ->
-                    sprintf "列 %s の DEFAULT を保存できません: %s" col.Name e.Message
+                    sprintf "列%sのDEFAULTを保存できません: %s" col.Name e.Message
                     |> DbError.constraintViolation
                     |> err
                 | Ok reparsed ->
                     if Expr.toPersistentString reparsed = text then
                         ret ()
                     else
-                        sprintf "列 %s の DEFAULT を保存できません（式が往復しません）" col.Name
+                        sprintf "列%sのDEFAULTを保存できません（式が往復しません）" col.Name
                         |> DbError.constraintViolation
                         |> err
 
@@ -79,7 +79,7 @@ module internal DdlDefault =
 
                 do!
                     if col.Constraint.NotNull && SqlValue.isNull coerced then
-                        err (DbError.constraintViolation (sprintf "NOT NULL 列 %s の DEFAULT が NULL です" col.Name))
+                        err (DbError.constraintViolation (sprintf "NOT NULL列%sのDEFAULTがNULLです" col.Name))
                     else
                         ret ()
 

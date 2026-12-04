@@ -74,7 +74,7 @@ module internal DmlOpsUpdate =
 
             match existsOutsidePks schema updatedPks scan with
             | Error e -> return! err e
-            | Ok true -> return! err (DbError.constraintViolation (sprintf "UNIQUE 制約に違反: %s" idx.Name))
+            | Ok true -> return! err (DbError.constraintViolation (sprintf "UNIQUE制約に違反: %s" idx.Name))
             | Ok false -> return ()
         }
 
@@ -103,7 +103,7 @@ module internal DmlOpsUpdate =
             | None -> return seen, changed
             | Some key ->
                 if Set.contains key seen then
-                    return! err (DbError.constraintViolation (sprintf "UNIQUE 制約に違反: %s" idx.Name))
+                    return! err (DbError.constraintViolation (sprintf "UNIQUE制約に違反: %s" idx.Name))
                 else
                     let! oldKey = encodeKeyValues positions oldRow
                     let changed = if oldKey = newKey then changed else newRow :: changed
@@ -145,7 +145,7 @@ module internal DmlOpsUpdate =
     let private baseSlotsFor (baseSlots: Map<string, (byte array * SqlValue array option) list>) (idx: IndexSchema) =
         match Map.tryFind idx.Name baseSlots with
         | Some slots -> ret slots
-        | None -> err (DbError.internalError (sprintf "UNIQUE 索引 %s の文開始スロットがありません" idx.Name))
+        | None -> err (DbError.internalError (sprintf "UNIQUE索引%sの文開始スロットがありません" idx.Name))
 
     /// 1つのUNIQUE索引について更新前後のキーを検査する。
     /// `baseSlots` は文開始時のtransactionスロット（索引名 -> スロット）。
@@ -318,7 +318,7 @@ module internal DmlOpsUpdate =
     /// UPDATEの代入列を解決する（重複と未知列を検査）。
     let private updateTargets (schema: TableSchema) (assignments: (string * Expr) list) =
         match assignments |> List.map fst |> SqlName.duplicate with
-        | Some name -> err (DbError.name (sprintf "UPDATE の列 %s が重複しています" name))
+        | Some name -> err (DbError.name (sprintf "UPDATEの列%sが重複しています" name))
         | None ->
             assignments
             |> List.map (fun (name, _) -> TableSchema.requireIndexOf schema name)

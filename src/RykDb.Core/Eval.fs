@@ -3,7 +3,7 @@ namespace RykDb.Core
 /// 1オペレータ分の評価準備。
 /// <remarks>
 /// 演算子が評価する式から、列参照の解決とリテラルLIKEパターンのコンパイルを
-/// **計画時に1回だけ**行って保持する。
+/// 計画時に1回だけ行って保持する。
 /// 行ごとの `Schema.resolve` とLIKEの再コンパイルを繰り返さないための前計算である。
 /// `Schema` が変わるところ（JOINの出力、集約後など）では新しい `Prepared` を作る。
 /// 列パターン（`a LIKE b`）は計画時に決まらないので、評価中に見たパターンを
@@ -248,7 +248,7 @@ module internal Eval =
         if SqlValue.isNull a || SqlValue.isNull b then
             DbOk SqlValue.Null
         elif (op = Div || op = Mod) && isZero b then
-            DbErr(DbError.constraintViolation "0 での除算は定義されていません")
+            DbErr(DbError.constraintViolation "0での除算は定義されていません")
         else
             liftNumeric op a b
 
@@ -313,7 +313,7 @@ module internal Eval =
             | Joined(l, r) -> l.Length + r.Length
 
         if i < 0 || i >= length then
-            sprintf "列インデックス %d が範囲外です（%d 列中）: %s" i length (Expr.toDisplayString e)
+            sprintf "列インデックス%dが範囲外です（%d列中）: %s" i length (Expr.toDisplayString e)
             |> DbError.internalError
             |> DbErr
         else
@@ -452,8 +452,8 @@ module internal Eval =
                         | Error er -> DbErr er
                         | Ok v -> step resolve row kont (Arrive v)
             | Expr.Cast(x, dt) -> step resolve row (KCast dt :: kont) (Descend x)
-            | Expr.Default -> DbErr(DbError.create ErrorKind.SyntaxError "DEFAULT は INSERT の VALUES でのみ使えます")
-            | Expr.AggCall(f, _, _) -> DbErr(sprintf "%s は集約なのでここでは評価できません" f.Name |> DbError.name)
+            | Expr.Default -> DbErr(DbError.create ErrorKind.SyntaxError "DEFAULTはINSERTのVALUESでのみ使えます")
+            | Expr.AggCall(f, _, _) -> DbErr(sprintf "%sは集約なのでここでは評価できません" f.Name |> DbError.name)
         | Arrive v ->
             match kont with
             | [] -> DbOk v

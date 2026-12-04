@@ -31,7 +31,7 @@ module internal Parser =
                 | Token.IntLit n when n > 0L && n <= int64 System.Int32.MaxValue ->
                     let st = advance st
                     return Some(int n), st
-                | _ -> return! fail "SAMPLE には正の整数が必要です" st
+                | _ -> return! fail "SAMPLEには正の整数が必要です" st
             }
         else
             ret (None, st)
@@ -53,7 +53,7 @@ module internal Parser =
         | Token.Symbol ";" ->
             eatOptionalSemicolon st
             |> Result.map (fun (_, st) -> Statement.Analyze(None, None), st)
-        | _ -> fail "ANALYZE にはテーブル名が必要です" st
+        | _ -> fail "ANALYZEにはテーブル名が必要です" st
 
     /// ANALYZE文を読む。
     let private parseAnalyze (st: PState) =
@@ -98,7 +98,7 @@ module internal Parser =
 
         match peek st with
         | Token.Keyword "SELECT" -> parseExplainSelect analyze st
-        | _ -> fail "EXPLAIN は SELECT 文だけに対応しています" st
+        | _ -> fail "EXPLAINはSELECT文だけに対応しています" st
 
     /// `[READ ONLY]`（BEGIN / START TRANSACTIONの後ろに付く任意の修飾）。
     let private parseReadOnlySuffix (st: PState) =
@@ -110,7 +110,7 @@ module internal Parser =
             if isIdentName "ONLY" st then
                 ret (true, advance st)
             else
-                fail "READ の後ろには ONLY が必要です" st
+                fail "READの後ろにはONLYが必要です" st
 
     /// `[READ ONLY]` と文末を読んでBEGIN文を組み立てる。
     let private beginStatement (readOnly: bool) (st: PState) =
@@ -130,7 +130,7 @@ module internal Parser =
             parseReadOnlySuffix (advance st)
             >>= fun (readOnly, st) -> beginStatement readOnly st
         else
-            fail "START TRANSACTION が必要です" st
+            fail "START TRANSACTIONが必要です" st
 
     /// `SHOW INDEXES FROMテーブル`。
     let private parseShowIndexes (st: PState) =
@@ -160,7 +160,7 @@ module internal Parser =
         elif isKeyword "CREATE" st then
             parseShowCreateTable st
         else
-            fail "SHOW の後ろには TABLES / INDEXES FROM / CREATE TABLE が必要です" st
+            fail "SHOWの後ろにはTABLES / INDEXES FROM / CREATE TABLEが必要です" st
 
     /// `DESCRIBE [TABLE] テーブル`。
     let private parseDescribe (st: PState) =
@@ -222,7 +222,7 @@ module internal Parser =
         | Token.Keyword "END" -> parseEnd st
         | Token.Keyword "ROLLBACK" -> parseRollback st
         | Token.Ident name when Set.contains (name.ToUpperInvariant()) SetOperationWords ->
-            fail "集合演算の前には SELECT が必要です" st
+            fail "集合演算の前にはSELECTが必要です" st
         | _ -> fail "文の開始として解釈できません" st
 
     /// `Token.Param` の個数。

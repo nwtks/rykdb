@@ -13,7 +13,7 @@ module internal OpsAggregate =
         match AggExpr.prepareAggExprs groupBy aggs [ predicate ] with
         | Error e -> err e
         | Ok(resolve, [ p ]) -> ret (fun row -> Eval.matchesWithV resolve row p)
-        | Ok _ -> err (DbError.internalError "HAVING の置換結果が不正です")
+        | Ok _ -> err (DbError.internalError "HAVINGの置換結果が不正です")
 
     /// 集約の1項目分のアキュムレータ。
     /// SUM / AVGはREALが現れるまではdecimal、現れた後はdoubleで累積し、最後に型を決める
@@ -79,7 +79,7 @@ module internal OpsAggregate =
         let minD = System.Decimal.MinValue
 
         if a > 0M && b > 0M && a > maxD - b || a < 0M && b < 0M && a < minD - b then
-            DbErr(DbError.constraintViolation "SUM の結果が DECIMAL の範囲を超えました")
+            DbErr(DbError.constraintViolation "SUMの結果がDECIMALの範囲を超えました")
         else
             DbOk(a + b)
 
@@ -127,7 +127,7 @@ module internal OpsAggregate =
                 && System.Double.IsFinite acc.SumReal
                 && System.Double.IsFinite f
             then
-                DbErr(DbError.constraintViolation "SUM の結果が REAL の範囲を超えました")
+                DbErr(DbError.constraintViolation "SUMの結果がREALの範囲を超えました")
             else
                 DbOk
                     { bump with
@@ -144,7 +144,7 @@ module internal OpsAggregate =
                     let sum = acc.SumReal + float d
 
                     if not (System.Double.IsFinite sum) && System.Double.IsFinite acc.SumReal then
-                        DbErr(DbError.constraintViolation "SUM の結果が REAL の範囲を超えました")
+                        DbErr(DbError.constraintViolation "SUMの結果がREALの範囲を超えました")
                     else
                         DbOk
                             { bump with
@@ -161,7 +161,7 @@ module internal OpsAggregate =
             | None -> DbErr(DbError.internalError "数値の変換に失敗しました（内部不整合）")
         | _ ->
             DbErr(
-                sprintf "%s は数値だけを受け付けますが %s です" acc.Kind.Name (SqlLiteral.toSqlLiteral v)
+                sprintf "%sは数値だけを受け付けますが%sです" acc.Kind.Name (SqlLiteral.toSqlLiteral v)
                 |> DbError.typeError
             )
 
@@ -356,7 +356,7 @@ module internal OpsAggregate =
                     | DbErr e -> DbErr e
                     | DbOk next -> aggFoldDistinct next (Some key) nxt
             | SqlValue.Blob _, SqlValue.Blob _ -> aggFoldDistinct a previous nxt
-            | _ -> DbErr(DbError.internalError "DISTINCT 集約の退避行が不正です")
+            | _ -> DbErr(DbError.internalError "DISTINCT集約の退避行が不正です")
 
     /// 退避済みDISTINCT値をマージして確定させる。
     let private aggFinalizeAcc (budget: MemoryBudget) (acc: Acc) =
@@ -454,7 +454,7 @@ module internal OpsAggregate =
         =
         match f.[0] with
         | SqlValue.Int _ -> aggKeyOf resolve groupBy normalizeKey (Array.sub f 1 (f.Length - 1))
-        | _ -> err (DbError.internalError "GROUP BY の退避行が不正です")
+        | _ -> err (DbError.internalError "GROUP BYの退避行が不正です")
 
     /// パーティション畳み込みの初期状態を作る。
     let private aggSeed (aggs: (AggFunc * bool * bool * Expr) list) =
@@ -479,7 +479,7 @@ module internal OpsAggregate =
                 match aggAddToBucket aggs resolve budget accs r with
                 | DbErr e -> err e
                 | DbOk next -> ret struct (k, next, min first s)
-        | _ -> err (DbError.internalError "GROUP BY の退避行が不正です")
+        | _ -> err (DbError.internalError "GROUP BYの退避行が不正です")
 
     /// パーティション状態のバイト数。
     let private aggStateBytes (seenBytes: Acc list -> int64) struct (key: SqlValue array, accs: Acc list, _) =
@@ -647,7 +647,7 @@ module internal OpsAggregate =
     /// groupByが空でも集約があれば1グループだけ出す
     /// （`SELECT COUNT(*) FROM空のテーブル` が1行を返すSQLの挙動）。
     /// <remarks>
-    /// 入力行は**抱え込まない**。
+    /// 入力行は抱え込まない。
     /// メモリは「グループ数 × アキュムレータ」に比例し、行数には比例しない。
     /// グループ数が上限を超えたら以降の行をグループキーでパーティションへ退避し、
     /// パーティションごとに畳み込んでから最初の出現順に並べ直す（`CapacityError` にせず完走する）。

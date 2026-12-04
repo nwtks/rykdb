@@ -12,6 +12,7 @@
 open RykDb.Core
 open RykDb.Server
 
+/// コマンドライン引数からポート・アドレス・DBルートを取り出す。
 let private parseArgs (argv: string array) =
     let mutable port = 7090
 
@@ -52,6 +53,7 @@ let private parseArgs (argv: string array) =
     | Some e -> Error e
     | None -> Ok(port, address, root)
 
+/// エントリポイント（サーバを起動し、停止まで待つ）。
 [<EntryPoint>]
 let main argv =
     match parseArgs argv with
@@ -61,7 +63,7 @@ let main argv =
     | Ok(port, address, root) ->
         match SessionPool.OpenWith root with
         | Error e ->
-            eprintfn "DB を開けません: %s" (DbError.toDisplayString e)
+            eprintfn "DBを開けません: %s" (DbError.toDisplayString e)
             1
         | Ok pool ->
             let endpoint = System.Net.IPEndPoint(address, port)
@@ -80,7 +82,7 @@ let main argv =
             else
                 printfn "RykDb Server listening on %s" (endpoint.ToString())
                 printfn "DB: %s" root
-                printfn "Ctrl+C で終了します。"
+                printfn "Ctrl+Cで終了します。"
                 System.Console.Out.Flush()
 
                 use cts = new System.Threading.CancellationTokenSource()

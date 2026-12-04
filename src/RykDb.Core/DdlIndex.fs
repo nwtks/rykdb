@@ -20,7 +20,7 @@ module internal DdlIndex =
                     | Ok prefix ->
                         match previous with
                         | Some before when Bytes.compare before prefix = 0 ->
-                            err (DbError.constraintViolation (sprintf "UNIQUE 制約に違反: %s" idx.Name))
+                            err (DbError.constraintViolation (sprintf "UNIQUE制約に違反: %s" idx.Name))
                         | _ -> checkUniqueEntries idx (Some prefix) rest
                     | Error e -> err e
             | Error e -> err e
@@ -85,13 +85,13 @@ module internal DdlIndex =
 
             do!
                 if Catalog.isReservedIndexName ci.Name then
-                    err (DbError.name (sprintf "索引名 %s は予約されています" ci.Name))
+                    err (DbError.name (sprintf "索引名%sは予約されています" ci.Name))
                 else
                     ret ()
 
             do!
                 match Catalog.findIndex ci.Name state.Catalog with
-                | Some _ -> err (sprintf "索引 %s は既に存在します" ci.Name |> DbError.alreadyExists)
+                | Some _ -> err (sprintf "索引%sは既に存在します" ci.Name |> DbError.alreadyExists)
                 | None -> ret ()
         }
 
@@ -100,13 +100,13 @@ module internal DdlIndex =
         result {
             do!
                 if List.isEmpty ci.Columns then
-                    err (DbError.constraintViolation (sprintf "索引 %s の列が空です" ci.Name))
+                    err (DbError.constraintViolation (sprintf "索引%sの列が空です" ci.Name))
                 else
                     ret ()
 
             do!
                 match SqlName.duplicate ci.Columns with
-                | Some name -> err (DbError.name (sprintf "索引 %s の列 %s が重複しています" ci.Name name))
+                | Some name -> err (DbError.name (sprintf "索引%sの列%sが重複しています" ci.Name name))
                 | None -> ret ()
 
             let missing =
@@ -116,7 +116,7 @@ module internal DdlIndex =
             do!
                 if not (List.isEmpty missing) then
                     err (
-                        sprintf "テーブル %s に列 %s がありません" ci.Table (System.String.Join(", ", missing))
+                        sprintf "テーブル%sに列%sがありません" ci.Table (System.String.Join(", ", missing))
                         |> DbError.notFound
                     )
                 else
@@ -136,7 +136,7 @@ module internal DdlIndex =
     /// CREATE INDEX本体（排他は呼び出し側で取る）。
     let private createIndexCore (ci: CreateIndex) (state: ExecState) =
         match Catalog.findTable ci.Table state.Catalog with
-        | None -> err (sprintf "テーブル %s が存在しません" ci.Table |> DbError.notFound)
+        | None -> err (sprintf "テーブル%sが存在しません" ci.Table |> DbError.notFound)
         | Some tableDef ->
             result {
                 do! validateIndexName ci state
@@ -170,9 +170,9 @@ module internal DdlIndex =
             if ifExists then
                 ret state
             else
-                err (sprintf "索引 %s が存在しません" name |> DbError.notFound)
+                err (sprintf "索引%sが存在しません" name |> DbError.notFound)
         | Some defn when Catalog.isReservedIndexName defn.IndexName ->
-            err (DbError.constraintViolation (sprintf "索引 %s は UNIQUE 制約用のため DROP できません" defn.IndexName))
+            err (DbError.constraintViolation (sprintf "索引%sはUNIQUE制約用のためDROPできません" defn.IndexName))
         | Some defn ->
             result {
                 let space = Catalog.indexStorage defn

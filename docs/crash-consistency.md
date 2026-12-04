@@ -74,17 +74,17 @@ SSTableに未反映のWALはこの数を超えても残す。
 
 復旧後に次を検査する。
 
-- **CC-1**: COMMIT成功済みtransactionの全行が見える。
-- **CC-2**: 未COMMITの行が見えない。
-- **CC-3**: テスト専用の`TestHelpers.validateVersion`を通る。
-- **CC-4**: MANIFESTが参照するSSTableが存在し、Footer・索引・読んだブロックのCRCが正しい。
-- **CC-5**: `NextFileNumber`がディスク上の全ファイル番号より大きい。
-- **CC-6**: 復旧を2回繰り返しても同じ結果になる（冪等）。
-- **CC-7**: 参照されないファイルは削除せず`.orphans/`へ退避する。
+- CC-1: COMMIT成功済みtransactionの全行が見える。
+- CC-2: 未COMMITの行が見えない。
+- CC-3: テスト専用の`TestHelpers.validateVersion`を通る。
+- CC-4: MANIFESTが参照するSSTableが存在し、Footer・索引・読んだブロックのCRCが正しい。
+- CC-5: `NextFileNumber`がディスク上の全ファイル番号より大きい。
+- CC-6: 復旧を2回繰り返しても同じ結果になる（冪等）。
+- CC-7: 参照されないファイルは削除せず`.orphans/`へ退避する。
   古いMANIFESTが参照するファイルは残す。退避時にmtimeを更新し、7日を過ぎたものを起動時に回収する。
-- **CC-8**: 復旧不能時は`CorruptionError` / `IoError`を返し、ユーザーデータを書き換えない。
-- **CC-9**: DDLはカタログと行が原子的で、半端な索引・スキーマを残さない。
-- **CC-10**: 復旧処理中に再度クラッシュしても、次のopenで同じ契約を満たす。
+- CC-8: 復旧不能時は`CorruptionError` / `IoError`を返し、ユーザーデータを書き換えない。
+- CC-9: DDLはカタログと行が原子的で、半端な索引・スキーマを残さない。
+- CC-10: 復旧処理中に再度クラッシュしても、次のopenで同じ契約を満たす。
 
 ## 7. 検証
 

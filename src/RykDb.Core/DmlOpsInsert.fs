@@ -22,7 +22,7 @@ module internal DmlOpsInsert =
         | None -> schema.Columns |> List.mapi (fun i _ -> i) |> ret
         | Some names ->
             match SqlName.duplicate names with
-            | Some name -> err (DbError.name (sprintf "INSERT の列 %s が重複しています" name))
+            | Some name -> err (DbError.name (sprintf "INSERTの列%sが重複しています" name))
             | None -> names |> List.map (TableSchema.requireIndexOf schema) |> all
 
     /// 列の既定値（DEFAULTが無ければNULL）。
@@ -51,7 +51,7 @@ module internal DmlOpsInsert =
 
     /// INSERTの列数と値の数の不一致を表すエラーを作る。
     let private insertWidthMismatchOf (expected: int) (provided: int) =
-        sprintf "INSERT の列数(%d)と値の数(%d)が合いません" expected provided
+        sprintf "INSERTの列数(%d)と値の数(%d)が合いません" expected provided
         |> DbError.create ErrorKind.SyntaxError
 
     /// 列位置・値配列からINSERTの列数不一致エラーを作る。
@@ -115,7 +115,7 @@ module internal DmlOpsInsert =
         if noConflict then
             ret (added |> Map.add idx.Name (Map.add key pk added.[idx.Name]))
         else
-            err (sprintf "UNIQUE 制約に違反: %s" idx.Name |> DbError.constraintViolation)
+            err (sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation)
 
     /// 文内で確定したキーとの重複を検査する。
     /// `Some true` はスキャンが必要、`Some false` は確定済み、`None` はエラー。
@@ -132,7 +132,7 @@ module internal DmlOpsInsert =
 
     /// UNIQUE制約違反のエラーを作る。
     let private uniqueViolation (idx: IndexSchema) =
-        err (sprintf "UNIQUE 制約に違反: %s" idx.Name |> DbError.constraintViolation)
+        err (sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation)
 
     /// 1つのUNIQUE索引について重複を検査し、更新済みの `added` を返す。
     /// NULLを含む行は検査しない（SQLのUNIQUEはNULLを許す）。
@@ -186,7 +186,7 @@ module internal DmlOpsInsert =
         let existsMask = Array.create schema.Columns.Length false
 
         match Dml.getByPrimaryKeyBytesWithTxnMask ctx.Store schema pkBytes existsMask ctx.Visible txn with
-        | Ok(Some _) -> err (sprintf "PRIMARY KEY 制約に違反: %s" schema.Name |> DbError.constraintViolation)
+        | Ok(Some _) -> err (sprintf "PRIMARY KEY制約に違反: %s" schema.Name |> DbError.constraintViolation)
         | Ok None -> ret ()
         | Error e -> err e
 
