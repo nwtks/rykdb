@@ -34,6 +34,8 @@
     <Compile Include="Lexer.fs" />
     <Compile Include="ParserShared.fs" />
     <Compile Include="ParserExpr.fs" />
+    <Compile Include="ParserDml.fs" />
+    <Compile Include="ParserDdl.fs" />
     <Compile Include="Parser.fs" />
     <Compile Include="Transactions.fs" />
     <Compile Include="TransactionRegistration.fs" />
@@ -69,7 +71,10 @@
     <Compile Include="Dml.fs" />
     <Compile Include="ForeignKey.fs" />
     <Compile Include="ExecContext.fs" />
-    <Compile Include="DmlOps.fs" />
+    <Compile Include="DmlOpsShared.fs" />
+    <Compile Include="DmlOpsInsert.fs" />
+    <Compile Include="DmlOpsUpdate.fs" />
+    <Compile Include="DmlOpsDelete.fs" />
     <Compile Include="Binder.fs" />
     <Compile Include="Logical.fs" />
     <Compile Include="CostModel.fs" />
@@ -90,6 +95,10 @@
     <Compile Include="OptimizerExec.fs" />
     <Compile Include="OptimizerExplain.fs" />
     <Compile Include="ValueSet.fs" />
+    <Compile Include="DecorrelateShared.fs" />
+    <Compile Include="DecorrelateSemi.fs" />
+    <Compile Include="DecorrelateScalar.fs" />
+    <Compile Include="DecorrelateMark.fs" />
     <Compile Include="Decorrelate.fs" />
     <Compile Include="PlanScope.fs" />
     <Compile Include="PlanCorrelated.fs" />

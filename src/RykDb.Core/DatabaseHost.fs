@@ -234,26 +234,45 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
                     release ()
         }
 
+    /// 読み取り開始を記録し、確定状態を返す（Close後はエラー）。
+    let enterRead () =
+        lock stateGate (fun () ->
+            match lifecycle with
+            | HostLifecycle.Closed _ -> Error(closedError ())
+            | HostLifecycle.Running state ->
+                readers <- readers + 1
+                Ok state)
+
+    /// 捕捉したsnapshotのVersionをpinする（例外時は読み取り数を戻す）。
+    let pinSnapshot (beforePin: (unit -> unit) option) (store: RowStore) =
+        try
+            beforePin |> Option.iter (fun hook -> hook ())
+            RowStore.acquireSnapshot store
+        with _ ->
+            releaseRead ()
+            reraise ()
+
+    /// 読み取り用の登録と、3つの資源を1回だけ解放するleaseを作る。
+    let snapshotLease (readState: Committed) (versionLease: System.IDisposable) =
+        let registration =
+            readState.Store.Runtime.Register(root, readState.Manager.LastCommitSeqNo, ActiveRegistrationKind.Statement)
+
+        let registrationLease = RegistrationLease registration
+
+        let lease =
+            once (fun () ->
+                registrationLease.Release()
+                versionLease.Dispose()
+                releaseRead ())
+
+        registration, lease
+
     [<TailCall>]
     let rec acquire (beforePin: (unit -> unit) option) =
-        let entered =
-            lock stateGate (fun () ->
-                match lifecycle with
-                | HostLifecycle.Closed _ -> Error(closedError ())
-                | HostLifecycle.Running state ->
-                    readers <- readers + 1
-                    Ok state)
-
-        match entered with
+        match enterRead () with
         | Error e -> err e
         | Ok state ->
-            let store, versionLease =
-                try
-                    beforePin |> Option.iter (fun hook -> hook ())
-                    RowStore.acquireSnapshot state.Store
-                with _ ->
-                    releaseRead ()
-                    reraise ()
+            let store, versionLease = pinSnapshot beforePin state.Store
 
             if snapshotNeedsRetry state.Manager.LastCommitSeqNo store.Engine.PublishedState then
                 versionLease.Dispose()
@@ -267,25 +286,11 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
                     else
                         { state with Store = store }
 
-                let registration =
-                    readState.Store.Runtime.Register(
-                        root,
-                        readState.Manager.LastCommitSeqNo,
-                        ActiveRegistrationKind.Statement
-                    )
-
-                let registrationLease = RegistrationLease registration
-
-                let lease =
-                    once (fun () ->
-                        registrationLease.Release()
-                        versionLease.Dispose()
-                        releaseRead ())
-
+                let registration, lease = snapshotLease readState versionLease
                 ret (readState, registration, lease)
 
-    /// 与えたストアで DB を開く。
-    /// カタログ読込・DROP 後始末・background worker の開始まで行う。
+    /// 与えたストアでDBを開く。
+    /// カタログ読込・DROP後始末・background workerの開始まで行う。
     /// 失敗した場合はストアを閉じる。
     static member OpenWithStore(root: string, store: RowStore, ?commitDurability: CommitDurability) =
         match Catalog.load store with

@@ -316,8 +316,20 @@ module internal Lexer =
             | true, kw -> ret (Token.Keyword kw, s')
             | _ -> ret (Token.Ident word, s')
 
-    /// 数値リテラルを読む（整数 / 実数 / 指数表記）。
-    let private scanNumber (input: string) (n: int) (startPos: Position) (s: LexState) =
+    /// 指数表記の符号と桁を読み進める。
+    let private scanExponent (input: string) (n: int) (afterFraction: LexState) =
+        let afterE = advance input afterFraction
+
+        let afterSign =
+            if afterE.Index < n && (input.[afterE.Index] = '+' || input.[afterE.Index] = '-') then
+                advance input afterE
+            else
+                afterE
+
+        scanDigits input n afterSign
+
+    /// 数値の構成要素（小数部・指数部の有無と終端位置）を求める。
+    let private scanNumberParts (input: string) (n: int) (s: LexState) =
         let afterInt = scanDigits input n s
         let hasFraction = afterInt.Index < n && input.[afterInt.Index] = '.'
 
@@ -333,17 +345,44 @@ module internal Lexer =
 
         let afterExponent =
             if hasExponent then
-                let afterE = advance input afterFraction
-
-                let afterSign =
-                    if afterE.Index < n && (input.[afterE.Index] = '+' || input.[afterE.Index] = '-') then
-                        advance input afterE
-                    else
-                        afterE
-
-                scanDigits input n afterSign
+                scanExponent input n afterFraction
             else
                 afterFraction
+
+        hasFraction, hasExponent, afterExponent
+
+    /// 数値テキストを整数 / 実数のトークンへ変換する。
+    let private numberToken
+        (text: string)
+        (hasFraction: bool)
+        (hasExponent: bool)
+        (endState: LexState)
+        (startPos: Position)
+        =
+        if hasFraction || hasExponent then
+            match
+                System.Double.TryParse(
+                    text,
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture
+                )
+            with
+            | true, v -> ret (Token.RealLit v, endState)
+            | _ -> err (DbError.syntax (sprintf "failed to parse real: %s" text) startPos)
+        else
+            match
+                System.Int64.TryParse(
+                    text,
+                    System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture
+                )
+            with
+            | true, v -> ret (Token.IntLit v, endState)
+            | _ -> err (DbError.syntax (sprintf "failed to parse integer: %s" text) startPos)
+
+    /// 数値リテラルを読む（整数 / 実数 / 指数表記）。
+    let private scanNumber (input: string) (n: int) (startPos: Position) (s: LexState) =
+        let hasFraction, hasExponent, afterExponent = scanNumberParts input n s
 
         let followedByIdent =
             afterExponent.Index < n && isIdentStart input.[afterExponent.Index]
@@ -353,27 +392,7 @@ module internal Lexer =
             err (DbError.syntax (sprintf "numeric literal is followed by an identifier: %s" text) startPos)
         else
             let text = input.Substring(s.Index, afterExponent.Index - s.Index)
-
-            if hasFraction || hasExponent then
-                match
-                    System.Double.TryParse(
-                        text,
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture
-                    )
-                with
-                | true, v -> ret (Token.RealLit v, afterExponent)
-                | _ -> err (DbError.syntax (sprintf "failed to parse real: %s" text) startPos)
-            else
-                match
-                    System.Int64.TryParse(
-                        text,
-                        System.Globalization.NumberStyles.Integer,
-                        System.Globalization.CultureInfo.InvariantCulture
-                    )
-                with
-                | true, v -> ret (Token.IntLit v, afterExponent)
-                | _ -> err (DbError.syntax (sprintf "failed to parse integer: %s" text) startPos)
+            numberToken text hasFraction hasExponent afterExponent startPos
 
     /// 区切り付きのリテラル（'...' / "..."）を読む。
     let private scanDelimitedToken

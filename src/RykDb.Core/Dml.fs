@@ -583,7 +583,7 @@ module internal Dml =
 
     /// 索引の値に一致する全行を引く（txn のスロットを明示渡し）。
     /// `slots` は文の開始時に 1回だけ作った `Transaction.slotsOf` の結果を受け取る。
-    /// 文内で追加した行は呼び出し側のガードが別途見る（DmlOps の UniqueGuard）。
+    /// 文内で追加した行は呼び出し側のガードが別途見る（DmlOpsShared の UniqueGuard）。
     let scanByIndexPrefixWithSlots
         (store: RowStore)
         (schema: TableSchema)

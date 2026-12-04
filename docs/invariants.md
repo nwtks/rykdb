@@ -492,7 +492,7 @@ DATEと同日00:00UTCのTIMESTAMP）、格納側と探査側で同じ候補集�
 - 演算・関数・集約の結果は型を決めないので実行時の判定に委ねる。
 
 担保: `SqlValue.typesComparable`、`Eval.checkComparableTypes`、`compareValuesV`、
-`Binder.qualify`、`DmlOps.update` / `delete`。
+`Binder.qualify`、`DmlOps.updateWith` / `deleteWith`。
 
 回帰テストは`SqlReference: 比較できない型は行が0件でも計画時にTypeError`を検査する。
 
@@ -560,7 +560,7 @@ UNIQUE索引の物理キーは「索引値 + 主キー」なので、主キー�
 - 文内で確定した値の重複も検出する。
 - 予約は物理エントリを持たないため、CREATE UNIQUE INDEXのbackfillは不要である。
 
-担保: `Transaction.reserveUnique` / `releaseUnique` / `writeKeys`、`TransactionManager.commit`、`DmlOps.UniqueGuard`。
+担保: `Transaction.reserveUnique` / `releaseUnique` / `writeKeys`、`TransactionManager.commit`、`DmlOpsShared.UniqueGuard`。
 
 回帰テストは予約の重複排除と参照カウント・解放した予約の非競合・論理予約の競合・
 activeなしでの予約破棄・Session間のINSERT/UPDATE・NULL・rollbackを検査する。
@@ -1022,8 +1022,9 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 - 右が退避しても結果は変わらない。
 - `SessionOptions.Decorrelate = false`でも結果は同じ。
 
-担保: `Decorrelate.rewrite` / `scalarSourceOf` / `semiInSourceOf` / `antiInSourceOf` /
-`markSourceOf`、`Logical.SemiJoin` / `AntiJoin` / `MarkJoin`、`SqlValue.keyNormalize`。
+担保: `Decorrelate.rewrite` / `DecorrelateScalar.scalarSourceOf` /
+`DecorrelateSemi.semiInSourceOf` / `DecorrelateSemi.antiInSourceOf` /
+`DecorrelateMark.markSourceOf`、`Logical.SemiJoin` / `AntiJoin` / `MarkJoin`、`SqlValue.keyNormalize`。
 
 回帰: `SqlReference: 相関 EXISTS / NOT EXISTS はセミ・アンチ結合へ書き換えられる` /
 `SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す` /

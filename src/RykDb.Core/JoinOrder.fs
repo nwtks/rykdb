@@ -157,7 +157,60 @@ module internal JoinOrder =
         Analyzer.mergeKeyOrderFor ordered item.NaturalOrder keyPairs
         |> Option.map (fun aligned -> aligned.LeftKeys)
 
-    /// 1テーブル追加時の (コスト, 結合後の出力順) の候補。
+    /// ハッシュ結合のコスト（build/probeとスピル量）。
+    let private hashTransitionCost
+        (rows: float)
+        (rowBytes: float)
+        (workMemBytes: float)
+        (item: JoinOrderItem)
+        (newRows: float)
+        =
+        let buildRows = min rows item.Rows
+        let probeRows = max rows item.Rows
+        let buildRowBytes = if rows < item.Rows then rowBytes else item.RowBytes
+
+        let spillPenalty =
+            let spilled = CostModel.spilledBuildRows buildRows buildRowBytes workMemBytes
+
+            if spilled <= 0.0 then
+                0.0
+            else
+                spilled * 2.0 + float Spill.Partitions * 8.0
+
+        buildRows + probeRows + newRows + 0.1 * buildRows + spillPenalty
+
+    /// マージ結合の候補（左が走査でキー順が揃うときだけ）。
+    let private mergeTransitionVariant
+        (rows: float)
+        (ordered: string list option)
+        (applicable: JoinOrderEdge list)
+        (item: JoinOrderItem)
+        (newRows: float)
+        (leftIsScan: bool)
+        =
+        if leftIsScan then
+            mergeKeyOrder ordered item applicable
+            |> Option.map (fun keyOrder -> rows + item.Rows + newRows, Some keyOrder)
+        else
+            None
+
+    /// 索引入れ子ループの候補（外側が小さく索引が引けるときだけ）。
+    let private inlTransitionVariant
+        (rows: float)
+        (ordered: string list option)
+        (applicable: JoinOrderEdge list)
+        (item: JoinOrderItem)
+        (newRows: float)
+        =
+        if item.Lookupable && rows <= 32.0 then
+            bestIndexFor item applicable
+            |> Option.map (fun index ->
+                let probeWeight = if index.Unique then 0.5 else 0.8
+                rows * probeWeight + newRows, ordered)
+        else
+            None
+
+    /// 1テーブル追加時の(コスト, 結合後の出力順)の候補。
     /// ハッシュ・INL・マージはそれぞれ出力順が違うので、すべて候補にする。
     let private transitionVariants
         (rows: float)
@@ -169,44 +222,18 @@ module internal JoinOrder =
         (item: JoinOrderItem)
         (newRows: float)
         =
-        if List.isEmpty applicable then
-            [ (rows * item.Rows + newRows, None) ]
-        elif applicable |> List.forall (fun e -> Map.isEmpty e.KeyColumns) then
+        if
+            List.isEmpty applicable
+            || applicable |> List.forall (fun e -> Map.isEmpty e.KeyColumns)
+        then
             [ (rows * item.Rows + newRows, None) ]
         else
-            let hashDelta =
-                let buildRows = min rows item.Rows
-                let probeRows = max rows item.Rows
-                let buildRowBytes = if rows < item.Rows then rowBytes else item.RowBytes
-                let buildCost = buildRows
-                let probeCost = probeRows
-                let buildPenalty = 0.1 * buildRows
-
-                let spillPenalty =
-                    let spilled = CostModel.spilledBuildRows buildRows buildRowBytes workMemBytes
-
-                    if spilled <= 0.0 then
-                        0.0
-                    else
-                        spilled * 2.0 + float Spill.Partitions * 8.0
-
-                buildCost + probeCost + newRows + buildPenalty + spillPenalty
+            let hashDelta = hashTransitionCost rows rowBytes workMemBytes item newRows
 
             let mergeVariant =
-                if leftIsScan then
-                    mergeKeyOrder ordered item applicable
-                    |> Option.map (fun keyOrder -> rows + item.Rows + newRows, Some keyOrder)
-                else
-                    None
+                mergeTransitionVariant rows ordered applicable item newRows leftIsScan
 
-            let inlVariant =
-                if item.Lookupable && rows <= 32.0 then
-                    bestIndexFor item applicable
-                    |> Option.map (fun index ->
-                        let probeWeight = if index.Unique then 0.5 else 0.8
-                        rows * probeWeight + newRows, ordered)
-                else
-                    None
+            let inlVariant = inlTransitionVariant rows ordered applicable item newRows
 
             [ (hashDelta, None) ] @ Option.toList mergeVariant @ Option.toList inlVariant
 

@@ -64,7 +64,7 @@ module internal ParserShared =
     let fail (msg: string) (st: PState) = err (DbError.syntax msg (peekPos st))
 
     /// 単純リテラルなら式を返す。
-    /// `parsePrimaryC` と `Parser.parseInsert` の VALUES 高速経路が共有する
+    /// `parsePrimaryC` と `ParserDml.parseInsert` の VALUES 高速経路が共有する
     /// （同じ分岐を 2箇所に持たない）。
     /// 部分アクティブパターンは既定で `Some` を確保するため、
     /// `[<return: Struct>]` + `voption` でホットパスを割当ゼロに保つ。

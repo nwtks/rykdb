@@ -426,12 +426,12 @@ module internal Engine =
                             |> List.map (fun row -> row |> List.map (Plan.resolveDmlExpr ctx) |> all)
                             |> all
 
-                        return! DmlOps.insert ctx schema stmt.Columns resolved
+                        return! DmlOpsInsert.insert ctx schema stmt.Columns resolved
                     }
                 | InsertSource.Select sel ->
                     result {
                         let! sourceColumns, op = Plan.runSelect ctx sel
-                        return! DmlOps.insertSelect ctx schema stmt.Columns sourceColumns.Length op
+                        return! DmlOpsInsert.insertSelect ctx schema stmt.Columns sourceColumns.Length op
                     }
         }
 
@@ -449,7 +449,7 @@ module internal Engine =
             let! whereE = resolveWhere target ctx stmt.Where
             let evalWhere, sources = dmlDecorrelate ctx schema whereE
             let scan, qualifiedWhere = dmlCandidateScan ctx schema evalWhere sources
-            return! DmlOps.updateWith scan ctx schema assignments whereE evalWhere qualifiedWhere
+            return! DmlOpsUpdate.updateWith scan ctx schema assignments whereE evalWhere qualifiedWhere
         }
 
     /// DELETE を実行する。
@@ -460,7 +460,7 @@ module internal Engine =
             let! whereE = resolveWhere target ctx stmt.Where
             let evalWhere, sources = dmlDecorrelate ctx schema whereE
             let scan, qualifiedWhere = dmlCandidateScan ctx schema evalWhere sources
-            return! DmlOps.deleteWith scan ctx schema whereE evalWhere qualifiedWhere
+            return! DmlOpsDelete.deleteWith scan ctx schema whereE evalWhere qualifiedWhere
         }
 
     /// DML の共通部分: 文脈を作り、変更を pending transaction に畳んで影響行数を返す。

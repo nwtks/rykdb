@@ -368,38 +368,39 @@ module internal OptimizerExplain =
             plans
             |> List.map (fun plan -> explainChildItem (item.Indent + 1) plan.Tree plan.Input plan.Context)
 
-    /// EXPLAIN の行を末尾再帰で組み立てる。
+    /// 統計があるノードの推定行数・選択性の表示を組み立てる。
+    let private explainRowSuffix (item: ExplainItem) =
+        if List.isEmpty item.Context.Catalog.Stats then
+            ""
+        else
+            let statsOf = JoinPlan.statsOfContext item.Context
+            let rows = CostModel.estimateRowsWith statsOf item.Tree
+
+            let rowsText =
+                if System.Double.IsFinite rows then
+                    sprintf " rows=%.0f" rows
+                elif System.Double.IsPositiveInfinity rows then
+                    " rows=inf"
+                else
+                    ""
+
+            let selectivityText =
+                match item.Tree with
+                | Logical.Join(_, _, on, _, _) ->
+                    match CostModel.joinSelectivity statsOf on with
+                    | Some selectivity -> sprintf " sel=%.4g" selectivity
+                    | None -> ""
+                | _ -> ""
+
+            rowsText + selectivityText
+
+    /// EXPLAINの行を末尾再帰で組み立てる。
     [<TailCall>]
     let rec private explainEmit (actual: Logical -> int64 option) (memo: OutputSchemaMemo) (acc: string list) =
         function
         | [] -> List.rev acc
         | item :: rest ->
             let text, children = explainDescribe memo item
-
-            let rowSuffix =
-                if List.isEmpty item.Context.Catalog.Stats then
-                    ""
-                else
-                    let statsOf = JoinPlan.statsOfContext item.Context
-                    let rows = CostModel.estimateRowsWith statsOf item.Tree
-
-                    let rowsText =
-                        if System.Double.IsFinite rows then
-                            sprintf " rows=%.0f" rows
-                        elif System.Double.IsPositiveInfinity rows then
-                            " rows=inf"
-                        else
-                            ""
-
-                    let selectivityText =
-                        match item.Tree with
-                        | Logical.Join(_, _, on, _, _) ->
-                            match CostModel.joinSelectivity statsOf on with
-                            | Some selectivity -> sprintf " sel=%.4g" selectivity
-                            | None -> ""
-                        | _ -> ""
-
-                    rowsText + selectivityText
 
             let actualSuffix =
                 actual item.Tree
@@ -415,7 +416,7 @@ module internal OptimizerExplain =
                 String.replicate item.Indent "  "
                 + text
                 + originSuffix
-                + rowSuffix
+                + explainRowSuffix item
                 + actualSuffix
 
             explainEmit actual memo (line :: acc) (children @ rest)

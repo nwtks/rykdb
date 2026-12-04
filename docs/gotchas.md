@@ -310,10 +310,10 @@ DPが前提にしたコストと実際の実行アルゴリズムが食い違う
 `Map.toList`と`Bytes.compare`による再ソートが行数分走り、
 一括INSERTがO(n² log n)になる。
 
-- 文の開始時に`DmlOps.UniqueGuard`を作り、`BaseSlots`を1回だけ変換する。
+- 文の開始時に`DmlOpsShared.UniqueGuard`を作り、`BaseSlots`を1回だけ変換する。
 - 文内で確定したキーは不変Mapの`Added`へ積み、後続行はそこを先に見る。
 - ストア走査は`Dml.scanByIndexPrefixWithSlots`に`BaseSlots`を渡す。
-- UPDATEのUNIQUE検査も`DmlOps.baseSlotsOf`で文開始時のスロットを1回だけ作り、
+- UPDATEのUNIQUE検査も`DmlOpsShared.baseSlotsOf`で文開始時のスロットを1回だけ作り、
   変更行ごとの`Transaction.slotsOf`を避ける。索引列を代入しないUPDATEでは作らない。
 - 主キーの重複は`UniqueGuard`ではなく、同じ文の先行行を含む累積`Transaction`で検査する
   （`checkUnique`が`txn`を受け取る。ガードはUNIQUE索引だけを追跡する）。
