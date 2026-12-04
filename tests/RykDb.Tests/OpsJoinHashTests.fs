@@ -258,7 +258,7 @@ let ``結合: 深度上限のフォールバックでも未整列のキーを取
         // 深さ 0..3 の再分割で使う salt は 1..4。
         let partitions =
             bytes
-            |> Array.map (fun b -> [| for s in 1..4 -> Spill.partitionOfKey (uint64 s) b |])
+            |> Array.map (fun b -> [| for s in 1..4 -> SpillRun.partitionOfKey (uint64 s) b |])
 
         let mutates a b =
             Array.forall2 (=) partitions.[a] partitions.[b]

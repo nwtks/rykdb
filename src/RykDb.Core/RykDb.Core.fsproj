@@ -52,6 +52,7 @@
     <Compile Include="Eval.fs" />
     <Compile Include="Op.fsi" />
     <Compile Include="Op.fs" />
+    <Compile Include="SpillRun.fs" />
     <Compile Include="Spill.fs" />
     <Compile Include="ExtSort.fs" />
     <Compile Include="OpsJoinShared.fs" />
@@ -92,6 +93,8 @@
     <Compile Include="OutputSchema.fs" />
     <Compile Include="ScanNeeds.fs" />
     <Compile Include="JoinPlan.fs" />
+    <Compile Include="OptimizerJoinExec.fs" />
+    <Compile Include="OptimizerJoinFrames.fs" />
     <Compile Include="OptimizerExec.fs" />
     <Compile Include="OptimizerExplain.fs" />
     <Compile Include="ValueSet.fs" />

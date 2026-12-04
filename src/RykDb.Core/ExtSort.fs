@@ -28,9 +28,10 @@ module internal ExtSort =
     [<Literal>]
     let private MaxFanIn = 32
 
-    let private openRun (budget: MemoryBudget) (path: string) = Spill.openTracked budget.Scope path
+    let private openRun (budget: MemoryBudget) (path: string) = SpillRun.openTracked budget.Scope path
 
-    let private closeRun (budget: MemoryBudget) (st: RunState) = Spill.closeTracked budget.Scope true st
+    let private closeRun (budget: MemoryBudget) (st: RunState) =
+        SpillRun.closeTracked budget.Scope true st
 
     /// 開いている run をすべて閉じる。
     let private closeAll (budget: MemoryBudget) = Array.iter (closeRun budget)
@@ -44,7 +45,7 @@ module internal ExtSort =
             match openRun budget p with
             | Error e ->
                 acc |> List.iter (closeRun budget)
-                Spill.forget rest
+                SpillRun.forget rest
                 err e
             | Ok state -> openAll budget (state :: acc) tail
 
@@ -90,12 +91,12 @@ module internal ExtSort =
                 closeAll budget states
                 ret ()
             | Some row ->
-                match Spill.writeRow row sink with
+                match SpillRun.writeRow row sink with
                 | Error e ->
                     closeAll budget states
                     err e
                 | Ok() ->
-                    match Spill.readRow chosen.Src with
+                    match SpillRun.readRow chosen.Src with
                     | Error e ->
                         closeAll budget states
                         err e
@@ -117,26 +118,26 @@ module internal ExtSort =
         =
         match openAll budget [] paths with
         | Error e ->
-            Spill.forget paths
+            SpillRun.forget paths
             err e
         | Ok states ->
-            let path = Spill.runPath budget.Directory stamp serial
+            let path = SpillRun.runPath budget.Directory stamp serial
 
-            match Spill.openSink path with
+            match SpillRun.openSink path with
             | Error e ->
                 closeAll budget states
                 err e
             | Ok sink ->
                 match writeMerged budget compareRows sink states with
                 | Error e ->
-                    Spill.closeSink sink
-                    Spill.forget [ path ]
+                    SpillRun.closeSink sink
+                    SpillRun.forget [ path ]
                     err e
                 | Ok() ->
-                    match Spill.closeSinkResult sink with
+                    match SpillRun.closeSinkResult sink with
                     | Ok() -> ret path
                     | Error e ->
-                        Spill.forget [ path ]
+                        SpillRun.forget [ path ]
                         err e
 
     /// 開いた run から 1行取り出し、残りの状態を返す。
@@ -156,7 +157,7 @@ module internal ExtSort =
             match chosen.Head with
             | None -> ret None
             | Some row ->
-                match Spill.readRow chosen.Src with
+                match SpillRun.readRow chosen.Src with
                 | Error e ->
                     closeAll budget states
                     err e
@@ -216,9 +217,9 @@ module internal ExtSort =
         | group :: rest ->
             match mergeToRun budget compareRows stamp (nextSerial + count) group with
             | Error e ->
-                Spill.forget (List.concat rest)
-                Spill.forget known
-                Spill.forget outputs
+                SpillRun.forget (List.concat rest)
+                SpillRun.forget known
+                SpillRun.forget outputs
                 err e
             | Ok path -> combine budget compareRows stamp nextSerial known (count + 1) (path :: outputs) rest
 
@@ -238,22 +239,22 @@ module internal ExtSort =
                 if List.isEmpty buf then
                     ret paths
                 else
-                    Spill.writeRun budget.Directory stamp written compareRows (buf |> List.rev |> List.toArray)
+                    SpillRun.writeRun budget.Directory stamp written compareRows (buf |> List.rev |> List.toArray)
                     |> Result.map (fun p -> paths @ [ p ])
 
             match all with
             | Error e ->
-                Spill.forget paths
+                SpillRun.forget paths
                 err e
             | Ok runPaths ->
                 match reduceRuns budget compareRows stamp (written + 1) runPaths runPaths with
                 | Error e ->
-                    Spill.forget runPaths
+                    SpillRun.forget runPaths
                     err e
                 | Ok reduced ->
                     match openAll budget [] reduced with
                     | Error e ->
-                        Spill.forget reduced
+                        SpillRun.forget reduced
                         err e
                     | Ok states -> ret (mergeRuns budget compareRows states)
 
@@ -273,23 +274,23 @@ module internal ExtSort =
         =
         match Op.next next with
         | OpStep.OpError e ->
-            Spill.forget paths
+            SpillRun.forget paths
             err e
         | OpStep.OpDone -> finish budget compareRows stamp buf written paths
         | OpStep.OpRow(row, tail) ->
             match check state row with
             | DbErr e ->
-                Spill.forget paths
+                SpillRun.forget paths
                 err e
             | DbOk state' ->
                 let size = int64 (ValueCodec.managedRowBytes row)
 
                 if not (List.isEmpty buf) && MemoryBudget.exceeded (budget.Sort, bufBytes + size) then
                     match
-                        Spill.writeRun budget.Directory stamp written compareRows (buf |> List.rev |> List.toArray)
+                        SpillRun.writeRun budget.Directory stamp written compareRows (buf |> List.rev |> List.toArray)
                     with
                     | Error e ->
-                        Spill.forget paths
+                        SpillRun.forget paths
                         err e
                     | Ok p ->
                         ingest budget check compareRows stamp [] 0L (written + 1) (p :: paths) state' (Op.emit row tail)

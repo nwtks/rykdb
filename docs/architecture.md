@@ -188,10 +188,10 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 | `Transactions`、`TransactionRegistration`、`RootRuntime`、`ProcessLock`                                                                                                                                                                                                | MVCC、snapshot登録、DBロック、プロセス間排他                                                  |
 | `RowStore`、`TableSchema`、`CatalogTypes`、`CatalogSerialization`、`Catalog`、`Schema`                                                                                                                                                                                 | 行、スキーマ、カタログ型・符号化・管理、論理keyspace                                          |
 | `Eval`、`Scalar`                                                                                                                                                                                                                                                       | 式評価とスカラー関数                                                                          |
-| `Op`、`OpsFilter`、`OpsProject`、`OpsSort`、`OpsDistinct`、`OpsSetOp`、`OpsAggregate`、`ExtSort`、`Spill`                                                                                                                                                              | pull演算子、ソート、集約、退避                                                                |
+| `Op`、`OpsFilter`、`OpsProject`、`OpsSort`、`OpsDistinct`、`OpsSetOp`、`OpsAggregate`、`ExtSort`、`SpillRun`、`Spill`                                                                                                                                                  | pull演算子、ソート、集約、退避                                                                |
 | `OpsJoinNested`、`OpsJoinHash`、`OpsJoinMerge`、`OpsJoinSemiAnti`、`OpsJoinMark`、`OpsJoinShared`                                                                                                                                                                      | 結合（入れ子・ハッシュ・マージ・セミ / アンチ・マーク）                                       |
 | `Logical`、`CostModel`、`Analyzer`、`JoinOrder`、`JoinPlanning`、`PlanBuilderPredicates`、`PlanBuilderSelect`、`PlanBuilderJoinTypes`、`PlanBuilderJoinStep`、`PlanBuilderJoinOrder`、`PlanBuilderJoinBushy`、`PlanBuilderJoinBuild`、`PlanBuilderJoin`、`PlanBuilder` | 論理代数、統計、結合順、述語分類、集約・並び、結合型・昇格・順序・bushy・積み上げ、計画の入口 |
-| `OutputSchema`、`ScanNeeds`、`JoinPlan`、`OptimizerExec`、`OptimizerExplain`、`DecorrelateShared`、`DecorrelateSemi`、`DecorrelateScalar`、`DecorrelateMark`、`Decorrelate`                                                                                            | 物理計画、実行、EXPLAIN、相関解除                                                             |
+| `OutputSchema`、`ScanNeeds`、`JoinPlan`、`OptimizerJoinExec`、`OptimizerJoinFrames`、`OptimizerExec`、`OptimizerExplain`、`DecorrelateShared`、`DecorrelateSemi`、`DecorrelateScalar`、`DecorrelateMark`、`Decorrelate`                                                | 物理計画、実行、EXPLAIN、相関解除                                                             |
 | `PlanScope`、`PlanCorrelated`、`PlanSetOp`、`Plan`                                                                                                                                                                                                                     | 外側スコープ、相関実行、集合演算、計画の入口                                                  |
 | `RowKey`、`Dml`、`ForeignKey`、`ExecContext`、`DmlOpsShared`、`DmlOpsInsert`、`DmlOpsUpdate`、`DmlOpsDelete`、`DmlOps`                                                                                                                                                 | DMLと参照整合性                                                                               |
 | `DdlDefault`、`DdlStorageName`、`DdlTable`、`DdlIndex`、`DdlAlter`、`EngineMeta`                                                                                                                                                                                       | DDL、`SHOW` / `DESCRIBE`のメタデータ                                                          |
@@ -207,7 +207,7 @@ Errors -> Types -> LoadedRow -> Writer -> Cursor -> Serialization -> KeyCodec ->
     -> BloomFilter -> SstScan -> SstableFormat -> SstableWriter -> SstableReader -> VersionSet -> Manifest
     -> Compaction -> StorageEngine -> Ast -> SubqueryKey -> Lexer -> ParserShared -> ParserExpr -> ParserDml -> ParserDdl -> Parser
     -> Transactions -> TransactionRegistration -> RootRuntime -> ProcessLock -> VersionCoordinator -> RowStore
-    -> TableSchema -> CatalogTypes -> CatalogSerialization -> Catalog -> Schema -> Scalar -> Eval -> Op -> Spill -> ExtSort
+    -> TableSchema -> CatalogTypes -> CatalogSerialization -> Catalog -> Schema -> Scalar -> Eval -> Op -> SpillRun -> Spill -> ExtSort
     -> OpsJoinShared -> OpsJoinMerge -> OpsJoinHash -> OpsJoinNested -> OpsJoinSemiAnti -> OpsJoinMark
     -> AggExpr -> OpsFilter -> OpsProject -> OpsSort -> OpsDistinct -> OpsSetOp -> OpsAggregate
     -> RowKey -> Dml -> ForeignKey -> ExecContext
@@ -216,7 +216,7 @@ Errors -> Types -> LoadedRow -> Writer -> Cursor -> Serialization -> KeyCodec ->
     -> PlanBuilderPredicates -> PlanBuilderSelect
     -> PlanBuilderJoinTypes -> PlanBuilderJoinStep -> PlanBuilderJoinOrder
     -> PlanBuilderJoinBushy -> PlanBuilderJoinBuild -> PlanBuilderJoin -> PlanBuilder
-    -> OutputSchema -> ScanNeeds -> JoinPlan -> OptimizerExec -> OptimizerExplain -> ValueSet
+    -> OutputSchema -> ScanNeeds -> JoinPlan -> OptimizerJoinExec -> OptimizerJoinFrames -> OptimizerExec -> OptimizerExplain -> ValueSet
     -> DecorrelateShared -> DecorrelateSemi -> DecorrelateScalar -> DecorrelateMark -> Decorrelate
     -> PlanScope -> PlanCorrelated -> PlanSetOp -> Plan
     -> DropCleanup -> ExecState -> StatsCollector -> DdlDefault -> DdlStorageName -> DdlTable -> DdlIndex -> DdlAlter

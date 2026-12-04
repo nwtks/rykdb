@@ -52,7 +52,7 @@ module internal OpsAggregate =
         }
 
     /// 集約の退避書き込み失敗時にライターを破棄する。
-    let private aggAbandon (writer: Spill.PartitionWriter) (e: DbError) =
+    let private aggAbandon (writer: SpillRun.PartitionWriter) (e: DbError) =
         writer.Abandon()
         err e
 
@@ -102,10 +102,10 @@ module internal OpsAggregate =
         |> function
             | Error e -> DbErr e
             | Ok rows ->
-                match Spill.writeChunk budget.Directory stamp 0 (List.toArray rows) with
+                match SpillRun.writeChunk budget.Directory stamp 0 (List.toArray rows) with
                 | Error e -> DbErr e
                 | Ok path ->
-                    Spill.registerRun budget.Scope path
+                    SpillRun.registerRun budget.Scope path
 
                     DbOk
                         { acc with
@@ -373,19 +373,19 @@ module internal OpsAggregate =
             | DbOk acc ->
                 let paths = acc.SeenRuns
 
-                match Spill.reopen budget.Scope (Spill.RowSpool.Disk(paths, 0, -1L)) with
+                match Spill.reopen budget.Scope (RowSpool.Disk(paths, 0, -1L)) with
                 | Error e ->
-                    Spill.forget paths
-                    paths |> List.iter (Spill.forgetRun budget.Scope)
+                    SpillRun.forget paths
+                    paths |> List.iter (SpillRun.forgetRun budget.Scope)
                     DbErr e
                 | Ok src ->
                     match ExtSort.sortRows budget () (fun () _ -> DbOk()) aggCompareBlob src with
                     | Error e ->
-                        Spill.forget paths
-                        paths |> List.iter (Spill.forgetRun budget.Scope)
+                        SpillRun.forget paths
+                        paths |> List.iter (SpillRun.forgetRun budget.Scope)
                         DbErr e
                     | Ok sorted ->
-                        paths |> List.iter (Spill.forgetRun budget.Scope)
+                        paths |> List.iter (SpillRun.forgetRun budget.Scope)
 
                         aggFoldDistinct (aggEmptyAcc acc.Kind) None sorted
                         |> DbResult.map (fun final -> { final with SeenRuns = [] })
@@ -511,7 +511,7 @@ module internal OpsAggregate =
     let private aggExternalize (ctx: AggContext) (startSeq: int64) (start: Op) =
         let stamp = System.Guid.NewGuid().ToString "N"
 
-        Spill.openPartitions ctx.Budget.Directory stamp 0 Spill.Partitions
+        SpillRun.openPartitions ctx.Budget.Directory stamp 0 SpillRun.Partitions
         >>= fun writer ->
             let written =
                 Spill.fillPartitions writer (aggKeyOf ctx.Resolve ctx.GroupBy ctx.NormalizeKey) aggFrame startSeq start

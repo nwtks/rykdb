@@ -139,7 +139,7 @@ module internal OpsJoinMerge =
         match rest with
         | [] -> ret ()
         | r :: tail ->
-            match Spill.writeRow r sink with
+            match SpillRun.writeRow r sink with
             | Ok() -> mergeWriteAll sink tail
             | x -> x
 
@@ -160,48 +160,48 @@ module internal OpsJoinMerge =
             match mergeSameKey keys first row with
             | Ok false -> ret (count, next)
             | Ok true ->
-                match Spill.writeRow row sink with
+                match SpillRun.writeRow row sink with
                 | Ok() -> mergeDrain keys sink first (count + 1) next
                 | Error e -> err e
             | Error e -> err e
 
     /// 等値キーの行をまとめて取り出す（入力はキー昇順）。
     /// 返り値は (グループの行, グループの次の行を含む状態)。
-    /// グループも上限つきで退避する（`Spill.RowSpool`）。
+    /// グループも上限つきで退避する（`RowSpool`）。
     let private takeMergeGroup (budget: MemoryBudget) (keys: int array) =
         function
         | MergeStart _
-        | MergeDone as side -> ret (Spill.RowSpool.Memory [||], side)
+        | MergeDone as side -> ret (RowSpool.Memory [||], side)
         | MergeAt(first, _) as side ->
             let firstBytes = int64 (ValueCodec.managedRowBytes first) + 32L
 
             match mergeFill budget keys first [ first ] firstBytes side with
-            | Ok(rows, None, next) -> ret (Spill.RowSpool.Memory(List.toArray rows), next)
+            | Ok(rows, None, next) -> ret (RowSpool.Memory(List.toArray rows), next)
             | Ok(rows, Some pending, next) ->
-                let path = Spill.runPath budget.Directory (System.Guid.NewGuid().ToString "N") 0
+                let path = SpillRun.runPath budget.Directory (System.Guid.NewGuid().ToString "N") 0
 
-                Spill.openSink path
+                SpillRun.openSink path
                 >>= fun sink ->
                     let buffered = rows @ [ pending ]
 
                     match mergeWriteAll sink buffered with
                     | Error e ->
-                        Spill.closeSink sink
-                        Spill.unlink path
+                        SpillRun.closeSink sink
+                        SpillRun.unlink path
                         err e
                     | Ok() ->
                         match mergeDrain keys sink first buffered.Length next with
                         | Error e ->
-                            Spill.closeSink sink
-                            Spill.unlink path
+                            SpillRun.closeSink sink
+                            SpillRun.unlink path
                             err e
                         | Ok(count, next') ->
-                            match Spill.closeSinkResult sink with
+                            match SpillRun.closeSinkResult sink with
                             | Error e ->
-                                Spill.unlink path
+                                SpillRun.unlink path
                                 err e
                             | Ok() ->
-                                let spool = Spill.RowSpool.Disk([ path ], count, -1L)
+                                let spool = RowSpool.Disk([ path ], count, -1L)
                                 Spill.registerSpool budget.Scope spool
                                 ret (spool, next')
             | Error e -> err e
@@ -243,7 +243,7 @@ module internal OpsJoinMerge =
         (budget: MemoryBudget)
         (leftKeys: int array)
         (rightKeys: int array)
-        (emitGroup: Spill.RowSpool -> Spill.RowSpool -> MergeSide -> MergeSide -> Op)
+        (emitGroup: RowSpool -> RowSpool -> MergeSide -> MergeSide -> Op)
         (lside: MergeSide)
         (rside: MergeSide)
         =
@@ -261,7 +261,7 @@ module internal OpsJoinMerge =
         (leftKeys: int array)
         (rightKeys: int array)
         (padded: SqlValue array -> SqlValue array)
-        (emitGroup: Spill.RowSpool -> Spill.RowSpool -> MergeSide -> MergeSide -> Op)
+        (emitGroup: RowSpool -> RowSpool -> MergeSide -> MergeSide -> Op)
         (loop: MergeSide -> MergeSide -> Op)
         (lside: MergeSide)
         (rside: MergeSide)
@@ -359,13 +359,13 @@ module internal OpsJoinMerge =
         (rightWidth: int)
         (resolve: Prepared)
         (residual: Expr option)
-        (lspool: Spill.RowSpool)
-        (rspool: Spill.RowSpool)
+        (lspool: RowSpool)
+        (rspool: RowSpool)
         (lnext: MergeSide)
         (rnext: MergeSide)
         =
         match lspool, rspool with
-        | Spill.RowSpool.Memory leftRows, Spill.RowSpool.Disk _ ->
+        | RowSpool.Memory leftRows, RowSpool.Disk _ ->
             match Spill.reopenKeep budget.Scope rspool with
             | Error e -> Op.compute (fun () -> OpStep.OpError e)
             | Ok rrows ->
@@ -418,8 +418,8 @@ module internal OpsJoinMerge =
         (matched: bool array)
         (lnext: MergeSide)
         (rnext: MergeSide)
-        (lspool: Spill.RowSpool)
-        (rspool: Spill.RowSpool)
+        (lspool: RowSpool)
+        (rspool: RowSpool)
         (rrows: Op)
         =
         Op.compute (fun () ->
@@ -572,8 +572,8 @@ module internal OpsJoinMerge =
         (rightWidth: int)
         (resolve: Prepared)
         (residual: Expr option)
-        (lspool: Spill.RowSpool)
-        (rspool: Spill.RowSpool)
+        (lspool: RowSpool)
+        (rspool: RowSpool)
         (lnext: MergeSide)
         (rnext: MergeSide)
         (lrows: Op)
@@ -619,8 +619,8 @@ module internal OpsJoinMerge =
         (rightWidth: int)
         (resolve: Prepared)
         (residual: Expr option)
-        (lspool: Spill.RowSpool)
-        (rspool: Spill.RowSpool)
+        (lspool: RowSpool)
+        (rspool: RowSpool)
         (lnext: MergeSide)
         (rnext: MergeSide)
         (lrow: SqlValue array)

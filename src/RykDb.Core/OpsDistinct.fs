@@ -56,11 +56,11 @@ module internal OpsDistinct =
             ret (Some(Array.append [| SqlValue.Int best |] r))
 
     /// 退避済みキーのマーカー行を 1つ書き出す。
-    let private distinctMarker (writer: Spill.PartitionWriter) (k: byte array) =
-        writer.Write(Spill.partitionOfKey 0UL k, [| SqlValue.Blob k; SqlValue.Int System.Int64.MinValue |])
+    let private distinctMarker (writer: SpillRun.PartitionWriter) (k: byte array) =
+        writer.Write(SpillRun.partitionOfKey 0UL k, [| SqlValue.Blob k; SqlValue.Int System.Int64.MinValue |])
 
     /// 書き込み失敗時に退避ライターを破棄する。
-    let private distinctAbandon (writer: Spill.PartitionWriter) (e: DbError) =
+    let private distinctAbandon (writer: SpillRun.PartitionWriter) (e: DbError) =
         writer.Abandon()
         err e
 
@@ -75,12 +75,12 @@ module internal OpsDistinct =
         =
         let stamp = System.Guid.NewGuid().ToString "N"
 
-        Spill.openPartitions budget.Directory stamp 0 Spill.Partitions
+        SpillRun.openPartitions budget.Directory stamp 0 SpillRun.Partitions
         >>= fun writer ->
             let written =
                 (ret (), seen)
                 ||> Seq.fold (fun acc k -> acc >>= fun () -> distinctMarker writer k)
-                >>= fun () -> writer.Write(Spill.partitionOfKey 0UL key, distinctFrame seq row)
+                >>= fun () -> writer.Write(SpillRun.partitionOfKey 0UL key, distinctFrame seq row)
                 >>= fun () ->
                     Spill.fillPartitions writer (distinctEncode >> DbResult.toResult) distinctFrame (seq + 1L) rest
 

@@ -22,80 +22,60 @@ type private FailingFlushStream() =
         raise (System.IO.IOException "flush failed")
 
 [<Fact>]
-let ``Spill.closeSinkResult: 最終フラッシュの失敗を IoError で返す`` () =
+let ``SpillRun.closeSinkResult: 最終フラッシュの失敗を IoError で返す`` () =
     let sink = new Sink(new FailingFlushStream())
 
-    match Spill.closeSinkResult sink with
+    match SpillRun.closeSinkResult sink with
     | Ok() -> Assert.Fail("最終フラッシュの失敗を握り潰しています")
     | Error e -> Assert.Equal(ErrorKind.IoError, e.Kind)
 
 [<Fact>]
 let ``Spill.partitionOfKey: 同じキーは同じパーティション、salt を変えると分け方が変わる`` () =
     let key = [| 1uy; 2uy; 3uy |]
-    Assert.Equal<int>(Spill.partitionOfKey 0UL key, Spill.partitionOfKey 0UL [| 1uy; 2uy; 3uy |])
+    Assert.Equal<int>(SpillRun.partitionOfKey 0UL key, SpillRun.partitionOfKey 0UL [| 1uy; 2uy; 3uy |])
 
     let indices =
-        [ for salt in 0UL .. 7UL -> Spill.partitionOfKey salt key ] |> List.distinct
+        [ for salt in 0UL .. 7UL -> SpillRun.partitionOfKey salt key ] |> List.distinct
 
     // 8種類の salt で全部同じパーティションに落ちるのは極端に低確率。
     Assert.True(indices.Length > 1, "salt を変えてもパーティションが変わっていません")
 
 [<Fact>]
-let ``Spill.readRow: 残量を超える行長は確保せず CorruptionError`` () =
+let ``SpillRun.readRow: 残量を超える行長は確保せず CorruptionError`` () =
     withDir "spill-row-length" (fun dir ->
         // 長さ 1,000,000 の varint の直後でファイルが終わっている run。
         let openBogus (name: string) =
-            let path = Spill.runPath (Some dir) name 0
+            let path = SpillRun.runPath (Some dir) name 0
             System.IO.File.WriteAllBytes(path, [| 0xC0uy; 0x84uy; 0x3Duy |])
             new Source(System.IO.File.OpenRead path :> System.IO.Stream)
 
         // JIT を温めてから確保量を測る。
         use warmup = openBogus "bogus-warmup"
-        expectErrorKind ErrorKind.CorruptionError "残量超過の行長" (Spill.readRow warmup)
+        expectErrorKind ErrorKind.CorruptionError "残量超過の行長" (SpillRun.readRow warmup)
 
         use source = openBogus "bogus"
         let before = System.GC.GetAllocatedBytesForCurrentThread()
-        let read = Spill.readRow source
+        let read = SpillRun.readRow source
         let allocated = System.GC.GetAllocatedBytesForCurrentThread() - before
         expectErrorKind ErrorKind.CorruptionError "残量超過の行長" read
         Assert.True(allocated < 100_000L, sprintf "行長の確保が大きすぎます: %d バイト" allocated))
 
 [<Fact>]
-let ``Spill.foldRun: 終端でファイルを消す`` () =
-    withDir "spill-fold" (fun dir ->
-        let path = Spill.runPath (Some dir) "fold" 0
-
-        match Spill.openSink path with
-        | Error e -> Assert.Fail $"書き込み口を開けません: {e.Message}"
-        | Ok sink ->
-            rowsOf [ 1; 2; 3 ]
-            |> List.iter (fun r ->
-                match Spill.writeRow r sink with
-                | Error e -> Assert.Fail $"書き込めません: {e.Message}"
-                | Ok() -> ())
-
-            Spill.closeSink sink
-
-        let sum = ok (Spill.foldRun path 0L (fun acc row -> ret (acc + asInt row.[0])))
-        Assert.Equal<int64>(6L, sum)
-        assertNoLeftovers dir)
-
-[<Fact>]
 let ``Spill.reopen: 手で作った run を読める`` () =
     withDir "spill-reopen-manual" (fun dir ->
-        let path = Spill.runPath (Some dir) "manual" 0
+        let path = SpillRun.runPath (Some dir) "manual" 0
 
-        match Spill.openSink path with
+        match SpillRun.openSink path with
         | Error e -> Assert.Fail $"書き込み口を開けません: {e.Message}"
         | Ok sink ->
             for i in [ 1; 2; 3 ] do
-                match Spill.writeRow [| SqlValue.Int(int64 i) |] sink with
+                match SpillRun.writeRow [| SqlValue.Int(int64 i) |] sink with
                 | Error e -> Assert.Fail $"書き込めません: {e.Message}"
                 | Ok() -> ()
 
-            Spill.closeSink sink
+            SpillRun.closeSink sink
 
-        let spool = Spill.RowSpool.Disk([ path ], 3, -1L)
+        let spool = RowSpool.Disk([ path ], 3, -1L)
         Assert.True(Spill.isSpilled spool)
 
         let rows = ok (Op.toArray (ok (Spill.reopen None spool)))
@@ -172,13 +152,13 @@ let ``Spill.spool: 列マスクの Unloaded も往復する`` () =
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``Spill.openRun: 破損した run は CorruptionError`` () =
+let ``SpillRun.openRun: 破損した run は CorruptionError`` () =
     withDir "spill-corrupt" (fun dir ->
         // 0xFF が続く varint は 63 シフトを超えるので CorruptionError になる。
-        let path = Spill.runPath (Some dir) "corrupt" 0
+        let path = SpillRun.runPath (Some dir) "corrupt" 0
         System.IO.File.WriteAllBytes(path, Array.create 16 0xFFuy)
 
-        expectErrorKind ErrorKind.CorruptionError "壊れた run が CorruptionError になりません" (Spill.openRun path)
+        expectErrorKind ErrorKind.CorruptionError "壊れた run が CorruptionError になりません" (SpillRun.openRun path)
 
         // 破損を検出した時点でファイルは消える（開き直しても残骸が無い）。
         Assert.Empty(System.IO.Directory.GetFiles dir))

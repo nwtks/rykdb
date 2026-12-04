@@ -105,7 +105,7 @@ module private ValueSetSearch =
         if i >= block.Count then
             Ok rows
         else
-            match Spill.readRow src with
+            match SpillRun.readRow src with
             | Error e -> Error e
             | Ok None -> Error(DbError.corruption "ValueSet: 退避したブロックが途中で終わりました")
             | Ok(Some row) ->
@@ -245,7 +245,7 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
                 if not disposed then
                     disposed <- true
                     closeReader ()
-                    Spill.unlink path
+                    SpillRun.unlink path
 
                     match scope with
                     | Some s -> s.Forget(box this)
@@ -350,7 +350,7 @@ module internal ValueSet =
         if i >= rows.Length then
             Ok pos
         else
-            match Spill.writeRow [| rows.[i] |] sink with
+            match SpillRun.writeRow [| rows.[i] |] sink with
             | Error e -> Error e
             | Ok() -> writeIndexedRows sink rows (i + 1) (pos + frameLength rows.[i])
 
@@ -413,21 +413,21 @@ module internal ValueSet =
     /// ソート済みの行を索引付きファイルへ書き出す。
     /// NULL は書き出さず、`HasNull` だけを立てる（比較不能な値を二分探索に混ぜない）。
     let private writeIndexed (budget: MemoryBudget) (total: int) (initialHasNull: bool) (sorted: Op) =
-        let path = Spill.runPath budget.Directory (System.Guid.NewGuid().ToString "N") 0
+        let path = SpillRun.runPath budget.Directory (System.Guid.NewGuid().ToString "N") 0
         let bloom = BloomFilter.BloomBuilder(total, BloomFalsePositiveRate)
 
-        match Spill.openSink path with
+        match SpillRun.openSink path with
         | Error e -> err e
         | Ok sink ->
             match writeIndexedLoop sink bloom initialHasNull [] (Array.zeroCreate BlockRows) 0 0L sorted with
             | Error e ->
-                Spill.closeSink sink
-                Spill.unlink path
+                SpillRun.closeSink sink
+                SpillRun.unlink path
                 err e
             | Ok(blocks, hasNull) ->
-                match Spill.closeSinkResult sink with
+                match SpillRun.closeSinkResult sink with
                 | Error e ->
-                    Spill.unlink path
+                    SpillRun.unlink path
                     err e
                 | Ok() ->
                     let store =

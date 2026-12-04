@@ -268,8 +268,8 @@ module internal OpsJoinHash =
     /// 退避した spool をスコープへ登録して台帳に積む。
     let private hashRegister
         (budget: MemoryBudget)
-        (spools: System.Collections.Generic.List<Spill.RowSpool>)
-        (spool: Spill.RowSpool)
+        (spools: System.Collections.Generic.List<RowSpool>)
+        (spool: RowSpool)
         =
         Spill.registerSpool budget.Scope spool
         spools.Add spool
@@ -278,11 +278,11 @@ module internal OpsJoinHash =
     /// 書き出したパーティションの spool を作業スコープへ登録する。
     let private registerPartitionSpools
         (budget: MemoryBudget)
-        (spools: System.Collections.Generic.List<Spill.RowSpool>)
-        (writer: Spill.PartitionWriter)
+        (spools: System.Collections.Generic.List<RowSpool>)
+        (writer: SpillRun.PartitionWriter)
         =
         writer.Paths
-        |> Array.mapi (fun i p -> hashRegister budget spools (Spill.RowSpool.Disk([ p ], 0, writer.BytesWritten.[i])))
+        |> Array.mapi (fun i p -> hashRegister budget spools (RowSpool.Disk([ p ], 0, writer.BytesWritten.[i])))
 
     /// 再分割の深さ上限。
     [<Literal>]
@@ -296,12 +296,12 @@ module internal OpsJoinHash =
     let private hashPartitionSide
         (budget: MemoryBudget)
         (stamp: string)
-        (spools: System.Collections.Generic.List<Spill.RowSpool>)
+        (spools: System.Collections.Generic.List<RowSpool>)
         (serial: int)
         (keys: int array)
         (src: Op)
         =
-        Spill.openPartitions budget.Directory stamp serial Spill.Partitions
+        SpillRun.openPartitions budget.Directory stamp serial SpillRun.Partitions
         >>= fun writer ->
             match Spill.fillPartitions writer (hashKeyBytes keys) (fun _ row -> row) 0L src with
             | Error e ->
@@ -318,13 +318,13 @@ module internal OpsJoinHash =
     let private spillLeftBuckets
         (budget: MemoryBudget)
         (stamp: string)
-        (spools: System.Collections.Generic.List<Spill.RowSpool>)
+        (spools: System.Collections.Generic.List<RowSpool>)
         (keys: int array)
         (buckets: SqlValue array list array)
         (row: SqlValue array)
         (nxt: Op)
         =
-        Spill.openPartitions budget.Directory stamp 0 Spill.Partitions
+        SpillRun.openPartitions budget.Directory stamp 0 SpillRun.Partitions
         >>= fun writer ->
             let written =
                 buckets
@@ -354,7 +354,7 @@ module internal OpsJoinHash =
     let rec private hashPartitionLeftGather
         (budget: MemoryBudget)
         (stamp: string)
-        (spools: System.Collections.Generic.List<Spill.RowSpool>)
+        (spools: System.Collections.Generic.List<RowSpool>)
         (keys: int array)
         (buckets: SqlValue array list array)
         (used: int64)
@@ -364,7 +364,7 @@ module internal OpsJoinHash =
         | OpStep.OpError e -> err e
         | OpStep.OpDone ->
             buckets
-            |> Array.map (fun rows -> Spill.RowSpool.Memory(List.rev rows |> List.toArray))
+            |> Array.map (fun rows -> RowSpool.Memory(List.rev rows |> List.toArray))
             |> ret
         | OpStep.OpRow(row, nxt) ->
             match hashKeyBytes keys row with
@@ -375,7 +375,7 @@ module internal OpsJoinHash =
                 if MemoryBudget.exceeded (budget.Work, used + size) then
                     spillLeftBuckets budget stamp spools keys buckets row nxt
                 else
-                    let p = Spill.partitionOfKey 0UL key
+                    let p = SpillRun.partitionOfKey 0UL key
                     buckets.[p] <- row :: buckets.[p]
                     hashPartitionLeftGather budget stamp spools keys buckets (used + size) nxt
 
@@ -386,7 +386,7 @@ module internal OpsJoinHash =
     let private hashPartitionLeft
         (budget: MemoryBudget)
         (stamp: string)
-        (spools: System.Collections.Generic.List<Spill.RowSpool>)
+        (spools: System.Collections.Generic.List<RowSpool>)
         (keys: int array)
         (src: Op)
         =
@@ -398,13 +398,13 @@ module internal OpsJoinHash =
         function
         | [] ->
             buckets
-            |> Array.map (fun rs -> Spill.RowSpool.Memory(List.rev rs |> List.toArray))
+            |> Array.map (fun rs -> RowSpool.Memory(List.rev rs |> List.toArray))
             |> ret
         | row :: rest ->
             match hashKeyBytes keys row with
             | Error e -> err e
             | Ok key ->
-                let p = Spill.partitionOfKey salt key
+                let p = SpillRun.partitionOfKey salt key
                 buckets.[p] <- row :: buckets.[p]
                 splitMemory salt keys buckets rest
 
@@ -412,19 +412,19 @@ module internal OpsJoinHash =
     let private hashRepartitionOne
         (budget: MemoryBudget)
         (stamp: string)
-        (spools: System.Collections.Generic.List<Spill.RowSpool>)
+        (spools: System.Collections.Generic.List<RowSpool>)
         (salt: uint64)
         (side: string)
         (keys: int array)
         =
         function
-        | Spill.RowSpool.Memory rows ->
+        | RowSpool.Memory rows ->
             let buckets = Array.init Spill.Partitions (fun _ -> [])
             splitMemory salt keys buckets (rows |> Array.toList)
-        | Spill.RowSpool.Disk([ path ], _, _) ->
+        | RowSpool.Disk([ path ], _, _) ->
             let callStamp = System.Guid.NewGuid().ToString "N"
 
-            Spill.repartitionRun
+            SpillRun.repartitionRun
                 budget.Directory
                 (sprintf "%s-%s-%s" stamp side callStamp)
                 0
@@ -433,17 +433,17 @@ module internal OpsJoinHash =
                 (hashKeyBytes keys)
                 path
             |> Result.map (
-                List.map (fun (p, bytes) -> hashRegister budget spools (Spill.RowSpool.Disk([ p ], 0, bytes)))
+                List.map (fun (p, bytes) -> hashRegister budget spools (RowSpool.Disk([ p ], 0, bytes)))
                 >> Array.ofList
             )
-        | Spill.RowSpool.Disk _ -> err (DbError.internalError "hash join: パーティションが複数の run です")
+        | RowSpool.Disk _ -> err (DbError.internalError "hash join: パーティションが複数の run です")
 
     /// パーティション 1組の処理結果。
     type private HashJoinStep =
         /// ハッシュ結合の Op を作れた。
         | HashJoinEmit of Op
         /// 再分割したパーティション（深さ, salt, 左, 右）。
-        | HashJoinSplit of (int * uint64 * Spill.RowSpool * Spill.RowSpool) list
+        | HashJoinSplit of (int * uint64 * RowSpool * RowSpool) list
         /// 深さ上限に達したのでマージ結合へフォールバックした。
         | HashJoinMergeFallback of Op
 
@@ -471,13 +471,13 @@ module internal OpsJoinHash =
         (rightSchema: Schema)
         (rightKeys: int array)
         (residual: Expr option)
-        (spools: System.Collections.Generic.List<Spill.RowSpool>)
+        (spools: System.Collections.Generic.List<RowSpool>)
         (stamp: string)
         (depth: int)
         (salt: uint64)
         (canSplit: bool)
-        (lspool: Spill.RowSpool)
-        (rspool: Spill.RowSpool)
+        (lspool: RowSpool)
+        (rspool: RowSpool)
         =
         if canSplit && MemoryBudget.exceeded (budget.Work, Spill.spoolBytes rspool) then
             hashSplitBoth budget stamp spools salt depth leftKeys rightKeys lspool rspool
@@ -546,10 +546,10 @@ module internal OpsJoinHash =
         (rightSchema: Schema)
         (rightKeys: int array)
         (residual: Expr option)
-        (spools: System.Collections.Generic.List<Spill.RowSpool>)
+        (spools: System.Collections.Generic.List<RowSpool>)
         (stamp: string)
         (splits: int)
-        (work: (int * uint64 * Spill.RowSpool * Spill.RowSpool) list)
+        (work: (int * uint64 * RowSpool * RowSpool) list)
         =
         Op.compute (fun () ->
             match work with
@@ -647,7 +647,7 @@ module internal OpsJoinHash =
         (residual: Expr option)
         =
         let stamp = System.Guid.NewGuid().ToString "N"
-        let spools = System.Collections.Generic.List<Spill.RowSpool>()
+        let spools = System.Collections.Generic.List<RowSpool>()
 
         hashPartitionLeft budget stamp spools leftKeys left
         >>= fun lparts ->
@@ -681,7 +681,7 @@ module internal OpsJoinHash =
         | Ok() ->
             Spill.spool budget right
             >>= function
-                | Spill.RowSpool.Memory rightRows ->
+                | RowSpool.Memory rightRows ->
                     buildHashTable rightRows rightKeys
                     >>= fun table ->
                         ret (
@@ -742,7 +742,7 @@ module internal OpsJoinHash =
         | Ok() ->
             Spill.spool budget left
             >>= function
-                | Spill.RowSpool.Memory leftRows ->
+                | RowSpool.Memory leftRows ->
                     buildHashTable leftRows leftKeys
                     >>= fun table -> ret (joinProbeBuildLeft leftSchema rightSchema right rightKeys residual table)
                 | spool ->

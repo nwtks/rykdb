@@ -94,7 +94,7 @@ module internal OpsJoinSemiAnti =
     let rec private semiBlockEmit
         (isAnti: bool)
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
         (leftRows: SqlValue array array)
@@ -116,7 +116,7 @@ module internal OpsJoinSemiAnti =
     and private semiBlockFinishLoad
         (isAnti: bool)
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
         (leftRows: SqlValue array array)
@@ -129,7 +129,7 @@ module internal OpsJoinSemiAnti =
     and private semiBlockScan
         (isAnti: bool)
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
         (leftRows: SqlValue array array)
@@ -150,7 +150,7 @@ module internal OpsJoinSemiAnti =
     and private semiBlockStart
         (isAnti: bool)
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
         (leftRows: SqlValue array array)
@@ -166,7 +166,7 @@ module internal OpsJoinSemiAnti =
     and private semiBlockLoad
         (isAnti: bool)
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
         (acc: ResizeArray<SqlValue array>)
@@ -304,8 +304,7 @@ module internal OpsJoinSemiAnti =
         | Ok() ->
             Spill.spool budget right
             >>= function
-                | Spill.RowSpool.Memory rightRows ->
-                    ret (semiJoinArrays isAnti leftSchema left rightSchema rightRows on)
+                | RowSpool.Memory rightRows -> ret (semiJoinArrays isAnti leftSchema left rightSchema rightRows on)
                 | spool ->
                     let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
                     ret (semiBlockLoad isAnti budget spool resolve on (ResizeArray<SqlValue array>()) left)
@@ -329,7 +328,7 @@ module internal OpsJoinSemiAnti =
         | Ok() ->
             Spill.spool budget right
             >>= function
-                | Spill.RowSpool.Memory rightRows ->
+                | RowSpool.Memory rightRows ->
                     semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows rightKeys
                     |> Result.map (fun table ->
                         let resolve =

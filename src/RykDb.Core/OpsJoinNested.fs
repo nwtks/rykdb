@@ -154,7 +154,7 @@ module internal OpsJoinNested =
     let rec private spilledBlockLoad
         (isLeft: bool)
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
         (width: int)
@@ -181,7 +181,7 @@ module internal OpsJoinNested =
     and private spilledBlockStart
         (isLeft: bool)
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
         (width: int)
@@ -199,7 +199,7 @@ module internal OpsJoinNested =
     and private spilledBlockNext
         (isLeft: bool)
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
         (width: int)
@@ -219,7 +219,7 @@ module internal OpsJoinNested =
     and private spilledBlockCompare
         (isLeft: bool)
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
         (width: int)
@@ -247,7 +247,7 @@ module internal OpsJoinNested =
     and private spilledBlockFinish
         (isLeft: bool)
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
         (width: int)
@@ -268,7 +268,7 @@ module internal OpsJoinNested =
     /// INNER 結合（右をスプールから読む）。
     let private innerJoinSpilled
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (leftSchema: Schema)
         (left: Op)
         (rightSchema: Schema)
@@ -280,7 +280,7 @@ module internal OpsJoinNested =
     /// 右側を退避したときの LEFT JOIN。
     let private leftJoinSpilled
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (leftSchema: Schema)
         (left: Op)
         (rightSchema: Schema)
@@ -299,7 +299,7 @@ module internal OpsJoinNested =
         | Ok() ->
             Spill.spool budget right
             >>= function
-                | Spill.RowSpool.Memory rightRows -> ret (innerJoinArrays leftSchema left rightSchema rightRows on)
+                | RowSpool.Memory rightRows -> ret (innerJoinArrays leftSchema left rightSchema rightRows on)
                 | spool -> ret (innerJoinSpilled budget spool leftSchema left rightSchema on)
 
     /// LEFT JOIN。
@@ -311,7 +311,7 @@ module internal OpsJoinNested =
         | Ok() ->
             Spill.spool budget right
             >>= function
-                | Spill.RowSpool.Memory rightRows -> ret (leftJoinArrays leftSchema left rightSchema rightRows on)
+                | RowSpool.Memory rightRows -> ret (leftJoinArrays leftSchema left rightSchema rightRows on)
                 | spool -> ret (leftJoinSpilled budget spool leftSchema left rightSchema on)
 
 

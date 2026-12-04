@@ -180,7 +180,7 @@ module internal OpsJoinMark =
     /// 退避版: 左ブロックの出力（マーカー付き）。
     let rec private markBlockEmit
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (whereResolve: Prepared)
         (whereOn: Expr)
         (keyResolve: Prepared option)
@@ -228,7 +228,7 @@ module internal OpsJoinMark =
     /// 退避版: 右の 1 行を読む。
     and private markBlockScan
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (whereResolve: Prepared)
         (whereOn: Expr)
         (keyResolve: Prepared option)
@@ -298,7 +298,7 @@ module internal OpsJoinMark =
     /// 退避版: 左ブロックを 1 つ取り、右を先頭から 1 回だけ流す。
     and private markBlockStart
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (whereResolve: Prepared)
         (whereOn: Expr)
         (keyResolve: Prepared option)
@@ -335,7 +335,7 @@ module internal OpsJoinMark =
     /// 退避版: 左を 64 行ずつのブロックに溜める。
     and private markBlockLoad
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (whereResolve: Prepared)
         (whereOn: Expr)
         (keyResolve: Prepared option)
@@ -411,7 +411,7 @@ module internal OpsJoinMark =
     /// 退避した右をブロック読み込みする。
     let private markNestedSpilled
         (budget: MemoryBudget)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (whereResolve: Prepared)
         (whereOn: Expr)
         (keyResolve: Prepared option)
@@ -457,7 +457,7 @@ module internal OpsJoinMark =
 
             Spill.spool budget right
             >>= function
-                | Spill.RowSpool.Memory rightRows ->
+                | RowSpool.Memory rightRows ->
                     markNestedMemory whereResolve whereOn keyResolve keyOn nullResolve nullKey rightRows left
                 | spool -> markNestedSpilled budget spool whereResolve whereOn keyResolve keyOn nullResolve nullKey left
 
@@ -637,7 +637,7 @@ module internal OpsJoinMark =
         (leftSchema: Schema)
         (rightSchema: Schema)
         (left: Op)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (whereOn: Expr)
         (keyOn: Expr option)
         (nullKey: Expr option)
@@ -683,7 +683,7 @@ module internal OpsJoinMark =
         | Ok() ->
             Spill.spool budget right
             >>= function
-                | Spill.RowSpool.Memory rightRows ->
+                | RowSpool.Memory rightRows ->
                     markHashMemory leftSchema rightSchema left leftKeys rightRows rightKeys residual keyOn nullKey
                 | spool -> markHashSpilled budget leftSchema rightSchema left spool whereOn keyOn nullKey
 
@@ -793,7 +793,7 @@ module internal OpsJoinMark =
         (leftSchema: Schema)
         (rightSchema: Schema)
         (left: Op)
-        (spool: Spill.RowSpool)
+        (spool: RowSpool)
         (whereOn: Expr)
         (keyOn: Expr)
         (nullKey: Expr)
@@ -837,6 +837,6 @@ module internal OpsJoinMark =
         | Ok() ->
             Spill.spool budget right
             >>= function
-                | Spill.RowSpool.Memory rightRows ->
+                | RowSpool.Memory rightRows ->
                     markKeyedMemory leftSchema rightSchema left leftKeys rightRows rightKeys whereOn
                 | spool -> markKeyedSpilled budget leftSchema rightSchema left spool whereOn keyOn nullKey

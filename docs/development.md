@@ -174,6 +174,10 @@ pipeは関数側を末尾位置として継承する。
 - `OpsJoinTests`: `OpsJoinNested` / `OpsJoinHash` / `OpsJoinMerge` のアルゴリズム間の同一性
 - `CliTests`: CLI全体
 - `ServerTests`: サーバの接続とプロトコル全体
+- `ParserTests`: `Parser` / `ParserDml` / `ParserDdl` を公開API（`parseStatements`）経由でまとめて検証する
+- `DmlOpsTests`: `DmlOps` / `DmlOpsInsert` / `DmlOpsUpdate` / `DmlOpsDelete` を公開API経由でまとめて検証する
+- `OptimizerExecTests`: `OptimizerExec` / `OptimizerJoinExec` / `OptimizerJoinFrames` を `exec` 経由でまとめて検証する
+- `SpillTests`: `Spill` / `SpillRun` を run の往復とスプール経由でまとめて検証する
 
 SQLの構文と意味論は`SqlReferenceTests.fs`にまとめ、テスト名には`SqlReference:`を付ける。
 
