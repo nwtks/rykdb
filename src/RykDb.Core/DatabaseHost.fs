@@ -267,7 +267,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         (lease: System.IDisposable)
         =
         try
-            Engine.executeStatementWithLimits limits (execStateOf readState local) stmt
+            Engine.executeStatementWithLimits limits stmt (execStateOf readState local)
             |> Result.map (fun (next, result) -> next.Txn, result)
         finally
             lease.Dispose()
@@ -290,7 +290,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
 
     /// 非transaction文の実行本体。
     let executeStatementResultOf (local: TxnState) (limits: ResultLimits) (stmt: Statement) (current: Committed) =
-        Engine.executeStatementWithLimits limits (execStateOf current local) stmt
+        Engine.executeStatementWithLimits limits stmt (execStateOf current local)
         >>= fun (next, result) -> publishStatement current next (nextLocalOf local next) result
 
     /// 永続化失敗をエラーに変換する（適用済みの文は取り消さない）。
@@ -517,7 +517,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
             >>= fun (readState, _registration, lease) ->
                 collectStatsOnSnapshot table sample limits readState lease
                 >>= fun stats ->
-                    Engine.analyzeResultRows stats
+                    AnalyzeResult.rows stats
                     >>= fun result -> serialized (applyStatsResult readState local stats result) >>= failOnDurability
 
     /// 明示transactionを始める（接続ローカルの状態を返す）。

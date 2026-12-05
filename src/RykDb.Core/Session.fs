@@ -348,9 +348,9 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                     Engine.openSelect
                         limits.Budget
                         limits.Decorrelate
-                        (ExecState.ofCommitted readState)
                         stmt
-                        (Some registration))
+                        (Some registration)
+                        (ExecState.ofCommitted readState))
                 >>= id
 
             match opened with
@@ -459,7 +459,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                     Registration = Some registration
                 }
 
-            match Engine.executeStatementWithLimits (limitsOfBudget limits budget) state stmt with
+            match Engine.executeStatementWithLimits (limitsOfBudget limits budget) stmt state with
             | Ok(_, result) -> runReadLoop readState registration (consumeBudget result budget) (result :: acc) tail
             | Error e -> err e
 
@@ -681,11 +681,11 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 書き込みを挟まない用途に限る（固定snapshotをActiveSnapshotに登録しない）。
     /// </remarks>
     member internal _.PrepareSelect(stmt: SelectStatement) =
-        Engine.prepareSelect (ExecState.ofCommitted host.Committed) stmt
+        Engine.prepareSelect stmt (ExecState.ofCommitted host.Committed)
 
     /// 結合順の戦略を指定して SELECTの計画だけを組み立てる（テスト・ベンチ用）。
     member internal _.PrepareSelectWith(strategy: JoinOrderStrategy, stmt: SelectStatement) =
-        Engine.prepareSelectWith strategy (ExecState.ofCommitted host.Committed) stmt
+        Engine.prepareSelectWith strategy stmt (ExecState.ofCommitted host.Committed)
 
     /// トランザクションを始める。
     member _.Begin() = beginTransaction false

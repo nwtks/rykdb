@@ -349,7 +349,7 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 - UNIQUE backfillはキーだけを走査して重複を検査する。
 - `ALTER TABLE`はテーブル本体の行だけを書き換える。
 
-担保: `Dml.applyIndexChange` / `DdlIndex.backfillIndex` / `RowKey.indexKey` /
+担保: `RowDml.applyIndexChange` / `DdlIndex.backfillIndex` / `RowKey.indexKey` /
 `opOfIndexScan` / `ExecContext.fetchMissing` / `RowStore.scanKeys`。
 
 回帰テストは索引値が空であること・キー復号・maskされた列の`Unloaded`・transaction書き込みのoverlay・
@@ -388,7 +388,7 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 範囲走査は可視・最新・非tombstoneのエントリだけを返す。
 ポイント検索は最新版をそのまま返し、削除を`Value = None`で示す。
 
-`Dml`のoverlayは「走査にtombstoneは現れない」ことを前提にする。
+`RowDml`のoverlayは「走査にtombstoneは現れない」ことを前提にする。
 この契約を回帰テストで固定する。
 
 担保: `StorageEngine.scanAtValues` / `scanAtMasked` / `getAtMasked`、`RowStore.getAtMasked`。
@@ -756,7 +756,7 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 索引の等値検索は`[prefix, prefix ++ 0xFF)`の範囲に限り、NUL継続値を等値に含めない。
 生の接頭辞一致を索引の等値判定に使わない。
 
-担保: `KeyBuilder.equalityPrefixUpper` / `inEqualityPrefix`、`Dml.scanByIndexPrefixWithSlots`。
+担保: `KeyBuilder.equalityPrefixUpper` / `inEqualityPrefix`、`RowDml.scanByIndexPrefixWithSlots`。
 
 回帰: `KeyBuilder.inEqualityPrefix: NUL継続値を等値から除外する` /
 `SqlReference: BLOB索引の等値検索はNUL継続値を返さない` /

@@ -69,7 +69,7 @@
     <Compile Include="OpsSetOp.fs" />
     <Compile Include="OpsAggregate.fs" />
     <Compile Include="RowKey.fs" />
-    <Compile Include="Dml.fs" />
+    <Compile Include="RowDml.fs" />
     <Compile Include="ForeignKey.fs" />
     <Compile Include="ExecContext.fs" />
     <Compile Include="DmlOpsShared.fs" />
@@ -96,7 +96,7 @@
     <Compile Include="OptimizerJoinExec.fs" />
     <Compile Include="OptimizerJoinFrames.fs" />
     <Compile Include="OptimizerExec.fs" />
-    <Compile Include="OptimizerExplain.fs" />
+    <Compile Include="PlanExplain.fs" />
     <Compile Include="ValueSet.fs" />
     <Compile Include="DecorrelateShared.fs" />
     <Compile Include="DecorrelateSemi.fs" />
@@ -107,6 +107,7 @@
     <Compile Include="PlanCorrelated.fs" />
     <Compile Include="PlanSetOp.fs" />
     <Compile Include="Plan.fs" />
+    <Compile Include="DmlCandidateScan.fs" />
     <Compile Include="DropCleanup.fs" />
     <Compile Include="ExecState.fs" />
     <Compile Include="StatsCollector.fs" />

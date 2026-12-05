@@ -125,7 +125,7 @@ module internal ExecContext =
     let tableMasked (ctx: ExecContext) (table: string) (limit: int) (mask: bool array) =
         result {
             let! schema = schemaOf table ctx
-            return! Dml.scanByPrimaryKeyWithTxnMask ctx.Store schema limit mask ctx.Visible (Some ctx.Scope) ctx.Txn
+            return! RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema limit mask ctx.Visible (Some ctx.Scope) ctx.Txn
         }
 
     /// 主キーの範囲走査（列マスク付き）。
@@ -141,7 +141,7 @@ module internal ExecContext =
             let! schema = schemaOf table ctx
 
             return!
-                Dml.scanByPrimaryKeyRangeWithTxnMask
+                RowDml.scanByPrimaryKeyRangeWithTxnMask
                     ctx.Store
                     schema
                     startKey
@@ -169,7 +169,7 @@ module internal ExecContext =
             | None -> return! err (sprintf "テーブル%sに索引%sがありません" table indexName |> DbError.name)
             | Some idx ->
                 return!
-                    Dml.scanByIndexPrefixWithTxnMask
+                    RowDml.scanByIndexPrefixWithTxnMask
                         ctx.Store
                         schema
                         idx
@@ -198,7 +198,7 @@ module internal ExecContext =
             | None -> return! err (sprintf "テーブル%sに索引%sがありません" table indexName |> DbError.name)
             | Some idx ->
                 return!
-                    Dml.scanByIndexRangeWithTxnMask
+                    RowDml.scanByIndexRangeWithTxnMask
                         ctx.Store
                         schema
                         idx
@@ -219,7 +219,7 @@ module internal ExecContext =
 
             match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
             | None -> return! err (sprintf "テーブル%sに索引%sがありません" table indexName |> DbError.name)
-            | Some idx -> return! Dml.indexAccessMasks schema idx mask
+            | Some idx -> return! RowDml.indexAccessMasks schema idx mask
         }
 
     /// 索引fetchで1行の主キーを組み立てて本体を引く。
@@ -242,7 +242,7 @@ module internal ExecContext =
         else
             KeyBuilder.ofValues pk
             >>= fun keyBytes ->
-                Dml.getByPrimaryKeyBytesWithTxnMask ctx.Store schema keyBytes fetchMask ctx.Visible ctx.Txn
+                RowDml.getByPrimaryKeyBytesWithTxnMask ctx.Store schema keyBytes fetchMask ctx.Visible ctx.Txn
                 |> Result.map (
                     Option.map (fun fetched ->
                         Array.init schema.Columns.Length (fun i ->
@@ -294,7 +294,7 @@ module internal ExecContext =
             let! schema = schemaOf table ctx
 
             let! row =
-                Dml.getByPrimaryKeyWithTxnMask ctx.Store schema key mask ctx.Visible ctx.Txn
+                RowDml.getByPrimaryKeyWithTxnMask ctx.Store schema key mask ctx.Visible ctx.Txn
 
             match row with
             | None -> return Op.Empty

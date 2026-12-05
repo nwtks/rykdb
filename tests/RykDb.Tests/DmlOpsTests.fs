@@ -25,7 +25,6 @@ let private seedPeople (store: RowStore) (mgr: TransactionManager) =
     let txn, _ =
         ok (
             DmlOpsInsert.insert
-                (ctxOf store txn)
                 plainPeopleSchema
                 None
                 [
@@ -40,6 +39,7 @@ let private seedPeople (store: RowStore) (mgr: TransactionManager) =
                         Expr.Literal(Literal.Int 30L)
                     ]
                 ]
+                (ctxOf store txn)
         )
 
     commitInto store mgr txn
@@ -48,23 +48,15 @@ let private col (name: string) =
     Expr.Column { Qualifier = None; Name = name }
 
 let private update (ctx: ExecContext) (schema: TableSchema) (assignments: (string * Expr) list) (where: Expr option) =
-    DmlOpsUpdate.updateWith
-        (fun mask -> Dml.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn)
-        ctx
-        schema
-        assignments
-        where
-        where
-        None
+    DmlOpsUpdate.updateWith schema assignments where where None ctx (fun mask ->
+        RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn)
 
 let private delete (ctx: ExecContext) (schema: TableSchema) (where: Expr option) =
-    DmlOpsDelete.deleteWith
-        (fun mask -> Dml.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn)
-        ctx
-        schema
-        where
-        where
-        None
+    DmlOpsDelete.deleteWith schema where where None ctx (fun mask ->
+        RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn)
+
+let private scanByPrimaryKey (store: RowStore) (schema: TableSchema) (limit: int) (visible: uint64 option) =
+    RowDml.scanByPrimaryKeyMasked store schema limit (Array.create schema.Columns.Length true) visible
 
 [<Fact>]
 let ``DmlOps.insert: INSERTは行を追加する`` () =
@@ -75,19 +67,17 @@ let ``DmlOps.insert: INSERTは行を追加する`` () =
         let txn, n =
             ok (
                 DmlOpsInsert.insert
-                    (ctxOf store txn)
                     plainPeopleSchema
                     (Some [ "id"; "name" ])
                     [ [ Expr.Literal(Literal.Int 1L); Expr.Literal(Literal.String "alice") ] ]
+                    (ctxOf store txn)
             )
 
         Assert.Equal<int>(1, n)
 
         commitInto store mgr txn |> ignore
 
-        let rows =
-            ok (Dml.scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
-
+        let rows = ok (scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
         Assert.Equal<int>(1, rows.Length)
         Assert.Equal("alice", asText rows.[0].[1]))
 
@@ -114,11 +104,9 @@ let ``DmlOps.insert: 同じINSERT文で主キーが重複したらエラー`` ()
         expectErrorKind
             ErrorKind.ConstraintViolation
             "同じ文の主キー重複が OK になっています"
-            (DmlOpsInsert.insert (ctxOf store txn) plainPeopleSchema None duplicate)
+            (DmlOpsInsert.insert plainPeopleSchema None duplicate (ctxOf store txn))
 
-        let rows =
-            ok (Dml.scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
-
+        let rows = ok (scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
         Assert.Empty rows)
 
 [<Fact>]
@@ -137,11 +125,9 @@ let ``DmlOps.insertSelect: 選択結果の主キーが重複したらエラー``
         expectErrorKind
             ErrorKind.ConstraintViolation
             "INSERT ... SELECT の主キー重複が OK になっています"
-            (DmlOpsInsert.insertSelect (ctxOf store txn) plainPeopleSchema None 3 source)
+            (DmlOpsInsert.insertSelect plainPeopleSchema None 3 source (ctxOf store txn))
 
-        let rows =
-            ok (Dml.scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
-
+        let rows = ok (scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
         Assert.Empty rows)
 
 [<Fact>]
@@ -154,17 +140,15 @@ let ``DmlOps.insert: INSERTは列順を明示できる`` () =
         let txn, _ =
             ok (
                 DmlOpsInsert.insert
-                    (ctxOf store txn)
                     plainPeopleSchema
                     (Some [ "name"; "id" ])
                     [ [ Expr.Literal(Literal.String "carol"); Expr.Literal(Literal.Int 7L) ] ]
+                    (ctxOf store txn)
             )
 
         commitInto store mgr txn |> ignore
 
-        let rows =
-            ok (Dml.scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
-
+        let rows = ok (scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
         Assert.Equal<int64>(7L, asInt rows.[0].[0])
         Assert.Equal("carol", asText rows.[0].[1])
         // 指定されなかった列はNULL
@@ -197,12 +181,12 @@ let ``DmlOps.insert: INSERTはDEFAULTで不足列を埋める`` () =
         let mgr, txn = TransactionManager.beginTxn mgr
 
         let txn, n =
-            ok (DmlOpsInsert.insert (ctxOf store txn) schema (Some [ "id" ]) [ [ Expr.Literal(Literal.Int 1L) ] ])
+            ok (DmlOpsInsert.insert schema (Some [ "id" ]) [ [ Expr.Literal(Literal.Int 1L) ] ] (ctxOf store txn))
 
         Assert.Equal<int>(1, n)
 
         commitInto store mgr txn |> ignore
-        let rows = ok (Dml.scanByPrimaryKey store schema 0 None) |> Op.toArray |> ok
+        let rows = ok (scanByPrimaryKey store schema 0 None) |> Op.toArray |> ok
         Assert.Equal<int64>(42L, asInt rows.[0].[2]))
 
 [<Fact>]
@@ -233,9 +217,9 @@ let ``DmlOps.insert: INSERTは評価できないDEFAULTをエラーにする`` (
         // 値を渡していない列のDEFAULTは評価される。評価エラーはNULLで握り潰さない。
         expectError
             "評価できない DEFAULT はエラー"
-            (DmlOpsInsert.insert (ctxOf store txn) schema (Some [ "id" ]) [ [ Expr.Literal(Literal.Int 1L) ] ])
+            (DmlOpsInsert.insert schema (Some [ "id" ]) [ [ Expr.Literal(Literal.Int 1L) ] ] (ctxOf store txn))
 
-        let rows = ok (Dml.scanByPrimaryKey store schema 0 None) |> Op.toArray |> ok
+        let rows = ok (scanByPrimaryKey store schema 0 None) |> Op.toArray |> ok
         Assert.Empty rows)
 
 [<Fact>]
@@ -245,7 +229,7 @@ let ``DmlOps.insert: INSERTの列数不一致はエラー`` () =
         let mgr = TransactionManager.create ()
         let _, txn = TransactionManager.beginTxn mgr
         let bad = [ [ Expr.Literal(Literal.Int 1L); Expr.Literal(Literal.String "x") ] ]
-        expectError "列数不一致が OK になっています" (DmlOpsInsert.insert (ctxOf store txn) plainPeopleSchema (Some [ "id" ]) bad))
+        expectError "列数不一致が OK になっています" (DmlOpsInsert.insert plainPeopleSchema (Some [ "id" ]) bad (ctxOf store txn)))
 
 [<Fact>]
 let ``DmlOps.insert: INSERTの値の評価失敗はエラー`` () =
@@ -256,7 +240,7 @@ let ``DmlOps.insert: INSERTの値の評価失敗はエラー`` () =
 
         // 定数式として評価できない列参照
         let bad = [ [ col "nope" ] ]
-        expectError "評価できない式が OK になっています" (DmlOpsInsert.insert (ctxOf store txn) plainPeopleSchema (Some [ "id" ]) bad))
+        expectError "評価できない式が OK になっています" (DmlOpsInsert.insert plainPeopleSchema (Some [ "id" ]) bad (ctxOf store txn)))
 
 [<Fact>]
 let ``DmlOps.insert: INSERTの型強制失敗はエラー`` () =
@@ -270,7 +254,7 @@ let ``DmlOps.insert: INSERTの型強制失敗はエラー`` () =
 
         expectError
             "型強制できない値が OK になっています"
-            (DmlOpsInsert.insert (ctxOf store txn) plainPeopleSchema (Some [ "id" ]) bad))
+            (DmlOpsInsert.insert plainPeopleSchema (Some [ "id" ]) bad (ctxOf store txn)))
 
 [<Fact>]
 let ``DmlOps.update: UPDATEはWHEREに合う行だけを変える`` () =
@@ -296,8 +280,7 @@ let ``DmlOps.update: UPDATEはWHEREに合う行だけを変える`` () =
 
         commitInto store mgr1 txn1 |> ignore
 
-        let rows =
-            ok (Dml.scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
+        let rows = ok (scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
         // 1行目はage 20（WHEREに合わないので変更なし）
         Assert.Equal<int64>(20L, asInt rows.[0].[2])
         // 2行目は30 -> 31
@@ -333,7 +316,7 @@ let ``DmlOps.update: UNIQUE検査は文開始時のスロットを1回だけ変�
                     Expr.Literal(Literal.Int(int64 i))
                 ])
 
-        let txn, _ = ok (DmlOpsInsert.insert (ctxOf store txn) schema None rows)
+        let txn, _ = ok (DmlOpsInsert.insert schema None rows (ctxOf store txn))
         let mgr = commitInto store mgr txn
         // transactionに大量の索引スロットを持たせる。
         let _, txn2 = TransactionManager.beginTxn mgr
@@ -395,9 +378,7 @@ let ``DmlOps.delete: DELETEはWHEREに合う行を消す`` () =
 
         commitInto store mgr1 txn2 |> ignore
 
-        let rows =
-            ok (Dml.scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
-
+        let rows = ok (scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
         Assert.Equal<int>(1, rows.Length)
         Assert.Equal("bob", asText rows.[0].[1]))
 

@@ -1,15 +1,15 @@
 // ===========================================================================
-// OptimizerExplain.fsのテスト（論理代数の実行とEXPLAIN）
+// PlanExplain.fsのテスト（論理代数の実行とEXPLAIN）
 // ===========================================================================
 
-module RykDb.OptimizerExplainTests
+module RykDb.PlanExplainTests
 
 open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
 [<Fact>]
-let ``OptimizerExplain.explain: 論理木を1行1ノードで表示する`` () =
+let ``PlanExplain.explain: 論理木を1行1ノードで表示する`` () =
     withStore "pl-explain" (fun store ->
         let ctx = ctxOf store
 
@@ -24,11 +24,11 @@ let ``OptimizerExplain.explain: 論理木を1行1ノードで表示する`` () =
 
         Assert.Equal<string list>(
             [ "Project(*)"; "  Filter((people.age > 30))"; "    Scan(people, SeqScan)" ],
-            OptimizerExplain.explain ctx tree Schema.Empty
+            PlanExplain.explain tree Schema.Empty ctx
         ))
 
 [<Fact>]
-let ``OptimizerExplain.explain: 結合アルゴリズムも表示する`` () =
+let ``PlanExplain.explain: 結合アルゴリズムも表示する`` () =
     withStore "pl-explain-join" (fun store ->
         let ctx = ctxOf store
 
@@ -54,5 +54,5 @@ let ``OptimizerExplain.explain: 結合アルゴリズムも表示する`` () =
                 "    Scan(people, SeqScan)"
                 "    Scan(orders, SeqScan)"
             ],
-            OptimizerExplain.explain ctx tree Schema.Empty
+            PlanExplain.explain tree Schema.Empty ctx
         ))

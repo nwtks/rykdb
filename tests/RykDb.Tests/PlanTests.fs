@@ -25,7 +25,7 @@ let ``Plan.runSelect: FROMなしのSELECTは1行の定数を返す`` () =
                 []
                 None
 
-        let columns, op = ok (Plan.runSelect ctx stmt)
+        let columns, op = ok (Plan.runSelect stmt ctx)
         let rows = ok (Op.toArray op)
         // FROMなしの入力は1行0列で、射影が定数を1列にする
         Assert.Equal<string array>([| "1" |], columns)

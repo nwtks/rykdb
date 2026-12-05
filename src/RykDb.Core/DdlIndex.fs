@@ -5,6 +5,103 @@
 namespace RykDb.Core
 
 module internal DdlIndex =
+    /// 索引名の検証（未使用で、予約名でないこと）。
+    let private validateIndexName (ci: CreateIndex) (state: ExecState) =
+        result {
+            do! Keyspace.validateName "索引" ci.Name
+
+            do!
+                if Catalog.isReservedIndexName ci.Name then
+                    err (DbError.name (sprintf "索引名%sは予約されています" ci.Name))
+                else
+                    ret ()
+
+            do!
+                match Catalog.findIndex ci.Name state.Catalog with
+                | Some _ -> err (sprintf "索引%sは既に存在します" ci.Name |> DbError.alreadyExists)
+                | None -> ret ()
+        }
+
+    /// 索引列の名前検査（空でなく、重複しないこと）。
+    let private validateIndexColumnNames (ci: CreateIndex) =
+        result {
+            do!
+                if List.isEmpty ci.Columns then
+                    err (DbError.constraintViolation (sprintf "索引%sの列が空です" ci.Name))
+                else
+                    ret ()
+
+            do!
+                match SqlName.duplicate ci.Columns with
+                | Some name -> err (DbError.name (sprintf "索引%sの列%sが重複しています" ci.Name name))
+                | None -> ret ()
+        }
+
+    /// 索引列がテーブルに存在することを検査する。
+    let private validateIndexColumnsExist (ci: CreateIndex) (tableDef: TableDefinition) =
+        let missing =
+            ci.Columns
+            |> List.filter (fun n -> tableDef.Columns |> List.exists (fun c -> Catalog.eqName n c.Name) |> not)
+
+        if not (List.isEmpty missing) then
+            err (
+                sprintf "テーブル%sに列%sがありません" ci.Table (System.String.Join(", ", missing))
+                |> DbError.notFound
+            )
+        else
+            ret ()
+
+    /// 索引列の検証（空でなく、重複せず、テーブルに存在すること）。
+    let private validateIndexColumns (ci: CreateIndex) (tableDef: TableDefinition) =
+        result {
+            do! validateIndexColumnNames ci
+            do! validateIndexColumnsExist ci tableDef
+        }
+
+    /// CREATE INDEXのカタログ定義。
+    let private indexDefinition (ci: CreateIndex) (state: ExecState) =
+        {
+            IndexName = ci.Name
+            TableName = ci.Table
+            Columns = ci.Columns
+            Unique = ci.Unique
+            StorageName = Some(DdlStorageName.uniqueStorage (Keyspace.index ci.Name) state.Catalog)
+        }
+
+    /// backfill前にカタログ定義とジャーナルを準備する。
+    let private prepareIndexCreation (ci: CreateIndex) (state: ExecState) =
+        result {
+            let defn = indexDefinition ci state
+            let idxSchema = Catalog.toIndexSchema defn
+            let next = Catalog.addIndex defn state.Catalog
+            let space = Catalog.indexStorage defn
+            let! () = DropCleanup.add state.Store.Root [ space ]
+            return defn, idxSchema, next, space
+        }
+
+    /// backfillに必要な列だけを復号するマスクを作る。
+    let private indexScanMask (schema: TableSchema) (idx: IndexSchema) =
+        result {
+            let! positions = idx.Columns |> List.map (TableSchema.requireIndexOf schema) |> all
+            let needed = Set.ofList (positions @ schema.PrimaryKey)
+            return Array.init schema.Columns.Length (fun i -> Set.contains i needed)
+        }
+
+    /// 走査した行から索引エントリを書き込む。
+    let private writeIndexEntries
+        (space: string)
+        (withIndex: TableSchema)
+        (idx: IndexSchema)
+        (rows: Op)
+        (state: ExecState)
+        =
+        ExecState.applyOpChunks
+            (fun txn row ->
+                RowKey.indexKey withIndex idx row
+                |> Result.map (fun key -> Transaction.put space key Array.empty txn))
+            rows
+            state
+
     /// 索引キーの重複を走査して検査する。
     [<TailCall>]
     let rec private checkUniqueEntries (idx: IndexSchema) (previous: byte array option) (scan: SstScan) =
@@ -32,10 +129,21 @@ module internal DdlIndex =
         >>= SstScan.withScan (checkUniqueEntries idx None)
 
     /// 後始末の失敗を無視してkeyspaceを空にする。
-    let private clearSpaceIgnoringError (state: ExecState) (space: string) =
+    let private clearSpaceIgnoringError (space: string) (state: ExecState) =
         match ExecState.clearSpaceChunksResult space state with
         | Ok next -> next
         | Error _ -> state
+
+    /// UNIQUE索引の重複を検査し、失敗時は書き込んだkeyspaceを空にする。
+    let private checkBackfillUnique (idx: IndexSchema) (state: ExecState) =
+        if not idx.Unique then
+            ret state
+        else
+            match checkUniqueIndex idx state.Store with
+            | Ok() -> ret state
+            | Error e ->
+                clearSpaceIgnoringError idx.Storage state |> ignore
+                err e
 
     /// 索引keyspaceに全行の索引エントリを書き込む。
     let private backfillIndex (tableName: string) (idx: IndexSchema) (state: ExecState) =
@@ -52,85 +160,18 @@ module internal DdlIndex =
 
                 let space = idx.Storage
                 let! cleared = ExecState.clearSpaceChunksResult space state
-
-                let! indexPositions =
-                    idx.Columns |> List.map (TableSchema.requireIndexOf schema) |> all
-
-                let needed = Set.ofList (indexPositions @ schema.PrimaryKey)
-                let mask = Array.init schema.Columns.Length (fun i -> Set.contains i needed)
-                let! rows = Dml.scanByPrimaryKeyMasked cleared.Store withIndex 0 mask None
-
-                let! filled =
-                    ExecState.applyOpChunks
-                        (fun txn row ->
-                            RowKey.indexKey withIndex idx row
-                            |> Result.map (fun key -> Transaction.put space key Array.empty txn))
-                        rows
-                        cleared
-
-                if idx.Unique then
-                    match checkUniqueIndex idx filled.Store with
-                    | Ok() -> return filled
-                    | Error e ->
-                        clearSpaceIgnoringError filled space |> ignore
-                        return! err e
-                else
-                    return filled
+                let! mask = indexScanMask schema idx
+                let! rows = RowDml.scanByPrimaryKeyMasked cleared.Store withIndex 0 mask None
+                let! filled = writeIndexEntries space withIndex idx rows cleared
+                return! checkBackfillUnique idx filled
             }
 
-    /// 索引名の検証（未使用で、予約名でないこと）。
-    let private validateIndexName (ci: CreateIndex) (state: ExecState) =
+    /// backfill後にカタログを保存し、ジャーナルを取り消す。
+    let private finishIndexCreation (space: string) (next: Catalog) (filled: ExecState) (state: ExecState) =
         result {
-            do! Keyspace.validateName "索引" ci.Name
-
-            do!
-                if Catalog.isReservedIndexName ci.Name then
-                    err (DbError.name (sprintf "索引名%sは予約されています" ci.Name))
-                else
-                    ret ()
-
-            do!
-                match Catalog.findIndex ci.Name state.Catalog with
-                | Some _ -> err (sprintf "索引%sは既に存在します" ci.Name |> DbError.alreadyExists)
-                | None -> ret ()
-        }
-
-    /// 索引列の検証（空でなく、重複せず、テーブルに存在すること）。
-    let private validateIndexColumns (ci: CreateIndex) (tableDef: TableDefinition) =
-        result {
-            do!
-                if List.isEmpty ci.Columns then
-                    err (DbError.constraintViolation (sprintf "索引%sの列が空です" ci.Name))
-                else
-                    ret ()
-
-            do!
-                match SqlName.duplicate ci.Columns with
-                | Some name -> err (DbError.name (sprintf "索引%sの列%sが重複しています" ci.Name name))
-                | None -> ret ()
-
-            let missing =
-                ci.Columns
-                |> List.filter (fun n -> tableDef.Columns |> List.exists (fun c -> Catalog.eqName n c.Name) |> not)
-
-            do!
-                if not (List.isEmpty missing) then
-                    err (
-                        sprintf "テーブル%sに列%sがありません" ci.Table (System.String.Join(", ", missing))
-                        |> DbError.notFound
-                    )
-                else
-                    ret ()
-        }
-
-    /// CREATE INDEXのカタログ定義。
-    let private indexDefinition (ci: CreateIndex) (state: ExecState) =
-        {
-            IndexName = ci.Name
-            TableName = ci.Table
-            Columns = ci.Columns
-            Unique = ci.Unique
-            StorageName = Some(DdlStorageName.uniqueStorage (Keyspace.index ci.Name) state.Catalog)
+            let! saved = ExecState.saved next filled
+            DropCleanup.remove state.Store.Root [ space ] |> ignore
+            return saved
         }
 
     /// CREATE INDEX本体（排他は呼び出し側で取る）。
@@ -141,16 +182,9 @@ module internal DdlIndex =
             result {
                 do! validateIndexName ci state
                 do! validateIndexColumns ci tableDef
-
-                let defn = indexDefinition ci state
-                let idxSchema = Catalog.toIndexSchema defn
-                let next = Catalog.addIndex defn state.Catalog
-                let space = Catalog.indexStorage defn
-                let! () = DropCleanup.add state.Store.Root [ space ]
+                let! _, idxSchema, next, space = prepareIndexCreation ci state
                 let! filled = backfillIndex ci.Table idxSchema state
-                let! saved = ExecState.saved next filled
-                DropCleanup.remove state.Store.Root [ space ] |> ignore
-                return saved
+                return! finishIndexCreation space next filled state
             }
 
     /// CREATE INDEX
@@ -159,6 +193,14 @@ module internal DdlIndex =
         match Catalog.findIndex ci.Name state.Catalog with
         | Some _ when ci.IfNotExists -> ret state
         | _ -> createIndexCore ci |> ExecState.exclusiveDdl state
+
+    /// 索引keyspaceをチャンク単位で消し、成功したらジャーナルを外す。
+    let private clearIndexSpace (space: string) (state: ExecState) =
+        match ExecState.clearSpaceChunksResult space state with
+        | Ok cleaned ->
+            DropCleanup.remove state.Store.Root [ space ] |> ignore
+            cleaned
+        | Error _ -> state
 
     /// DROP INDEX。
     /// 先にカタログから定義を外して索引を見えなくし、
@@ -178,12 +220,7 @@ module internal DdlIndex =
                 let space = Catalog.indexStorage defn
                 let! () = DropCleanup.add state.Store.Root [ space ]
                 let! next = ExecState.saved (Catalog.removeIndex name state.Catalog) state
-
-                match ExecState.clearSpaceChunksResult space next with
-                | Ok cleaned ->
-                    DropCleanup.remove state.Store.Root [ space ] |> ignore
-                    return cleaned
-                | Error _ -> return next
+                return clearIndexSpace space next
             }
 
     /// DROP INDEX。

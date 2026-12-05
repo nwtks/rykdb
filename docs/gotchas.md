@@ -306,13 +306,13 @@ DPが前提にしたコストと実際の実行アルゴリズムが食い違う
 
 ### 3.14 UNIQUE検査で行ごとにtxnスロットを並べ替えない
 
-`Dml.scanByIndexPrefixWithTxnMask`が行ごとに`Transaction.slotsOf`を呼ぶと、
+`RowDml.scanByIndexPrefixWithTxnMask`が行ごとに`Transaction.slotsOf`を呼ぶと、
 `Map.toList`と`Bytes.compare`による再ソートが行数分走り、
 一括INSERTがO(n² log n)になる。
 
 - 文の開始時に`DmlOpsShared.UniqueGuard`を作り、`BaseSlots`を1回だけ変換する。
 - 文内で確定したキーは不変Mapの`Added`へ積み、後続行はそこを先に見る。
-- ストア走査は`Dml.scanByIndexPrefixWithSlots`に`BaseSlots`を渡す。
+- ストア走査は`RowDml.scanByIndexPrefixWithSlots`に`BaseSlots`を渡す。
 - UPDATEのUNIQUE検査も`DmlOpsShared.baseSlotsOf`で文開始時のスロットを1回だけ作り、
   変更行ごとの`Transaction.slotsOf`を避ける。索引列を代入しないUPDATEでは作らない。
 - 主キーの重複は`UniqueGuard`ではなく、同じ文の先行行を含む累積`Transaction`で検査する
@@ -470,7 +470,7 @@ commit時の競合検査へ含める。
 予約キーはWALとSSTableへ書かない。
 
 参照カウントで管理し、値が消えたら解放する。
-`Dml.applyIndexChange`は旧値を解放してから新値を予約する。
+`RowDml.applyIndexChange`は旧値を解放してから新値を予約する。
 
 予約を解放しないと、次のような誤競合が起きる。
 

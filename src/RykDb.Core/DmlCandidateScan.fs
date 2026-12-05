@@ -1,0 +1,206 @@
+// ===========================================================================
+// DmlCandidateScan — UPDATE / DELETEの候補行選択（走査と相関絞り込み）。
+// ===========================================================================
+
+namespace RykDb.Core
+
+module internal DmlCandidateScan =
+    /// WHEREの式を対象schemaで解決する。
+    let private resolveWhere (target: Schema) (ctx: ExecContext) =
+        function
+        | None -> ret None
+        | Some e -> Plan.resolveDmlExprWith target ctx e |> Result.map Some
+
+    /// `WHERE` から絞り込みに使う連言を取り出し、残りの `WHERE` と対にする。
+    /// 絞り込みに使った連言は再評価しない（セミ/アンチ結合と同じ判定になるため）。
+    let private dmlDecorrelate (schema: TableSchema) (ctx: ExecContext) =
+        function
+        | None -> None, []
+        | Some w -> Decorrelate.candidateSourcesFor ctx (Schema.ofTable schema.Name None schema) w
+
+    /// WHEREを修飾し、走査方法と修飾済みWHEREを選ぶ。
+    let private chooseDmlScanMethod (schema: TableSchema) (ctx: ExecContext) =
+        function
+        | None -> ScanMethod.SeqScan, None
+        | Some w ->
+            let binding: TableBinding =
+                {
+                    Ref = { Name = schema.Name; Alias = None }
+                    RealName = schema.Name
+                    Schema = schema
+                }
+
+            match Binder.qualify (Schema.ofTable schema.Name None schema) w with
+            | Error _ -> ScanMethod.SeqScan, None
+            | Ok qualified ->
+                match Analyzer.chooseScanMethod binding ctx.Catalog [ qualified ] with
+                | Ok method -> method, Some qualified
+                | Error _ -> ScanMethod.SeqScan, None
+
+    /// conjunctが参照する列位置を求める（解決不能は無視）。
+    let private conjunctColumns (target: Schema) (conjunct: Expr) =
+        conjunct
+        |> Expr.fold
+            (fun acc node ->
+                match node with
+                | Expr.Column c ->
+                    match Schema.resolve c target with
+                    | Ok i -> Set.add i acc
+                    | Error _ -> acc
+                | _ -> acc)
+            Set.empty
+
+    /// 索引走査で被覆列だけを参照するconjunctを求める。
+    /// 修飾済みWHEREを分割し、索引列 + 主キーだけを見る述語をfetchの前に回す。
+    let private coveredPreFilter (schema: TableSchema) (indexName: string) (where: Expr) =
+        match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
+        | None -> None
+        | Some idx ->
+            let covered =
+                (idx.Columns |> List.choose (TableSchema.indexOf schema)) @ schema.PrimaryKey
+                |> Set.ofList
+
+            let target = Schema.ofTable schema.Name None schema
+
+            Predicate.splitConjuncts where
+            |> List.filter (fun conjunct ->
+                conjunctColumns target conjunct |> Set.forall (fun i -> Set.contains i covered))
+            |> Predicate.joinConjuncts
+
+    /// 被覆列だけを見る述語をfetchの前に適用する。
+    let private applyIndexPreFilter (table: TableSchema) (preFilter: Expr option) (op: Op) =
+        match preFilter with
+        | None -> ret op
+        | Some p -> OpsFilter.filter (Schema.ofTable table.Name None table) p op
+
+    /// 必要なら主キーから足りない列を取り補う。
+    let private fetchMissingIfNeeded (schemaName: string) (fetchMask: bool array) (op: Op) (ctx: ExecContext) =
+        if fetchMask |> Array.exists id then
+            ExecContext.fetchMissing ctx schemaName fetchMask op
+        else
+            ret op
+
+    /// 索引走査を開き、足りない列を主キーから取り補う。
+    let private indexCandidateScan
+        (schemaName: string)
+        (mask: bool array)
+        (indexName: string)
+        (preFilter: Expr option)
+        (ctx: ExecContext)
+        (build: bool array -> Result<Op, DbError>)
+        =
+        result {
+            let! table = ExecContext.schemaOf schemaName ctx
+            let! scanMask, fetchMask = ExecContext.indexAccessMasks ctx schemaName indexName mask
+            let! op = build scanMask
+            let! op = applyIndexPreFilter table preFilter op
+            return! fetchMissingIfNeeded schemaName fetchMask op ctx
+        }
+
+    /// DMLの候補走査を列マスク付きで組み立てる（走査方法ごとの分岐を共有）。
+    let private dmlCandidateScanMasked
+        (schema: TableSchema)
+        (method: ScanMethod)
+        (ctx: ExecContext)
+        (preFilterOf: string -> Expr option)
+        (mask: bool array)
+        =
+        match method with
+        | ScanMethod.SeqScan ->
+            RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
+        | ScanMethod.PkLookup values ->
+            result {
+                let! row =
+                    RowDml.getByPrimaryKeyWithTxnMask ctx.Store schema values mask ctx.Visible ctx.Txn
+
+                match row with
+                | Some r -> return Op.ofRow r
+                | None -> return Op.Empty
+            }
+        | ScanMethod.RangeScan(_, startKey, endKey) ->
+            RowDml.scanByPrimaryKeyRangeWithTxnMask
+                ctx.Store
+                schema
+                startKey
+                endKey
+                0
+                mask
+                ctx.Visible
+                (Some ctx.Scope)
+                ctx.Txn
+        | ScanMethod.IndexLookup(indexName, values) ->
+            indexCandidateScan schema.Name mask indexName (preFilterOf indexName) ctx (fun scanMask ->
+                ExecContext.byIndexMasked ctx schema.Name indexName values 0 scanMask)
+        | ScanMethod.IndexRangeScan(indexName, lower, upper) ->
+            indexCandidateScan schema.Name mask indexName (preFilterOf indexName) ctx (fun scanMask ->
+                ExecContext.byIndexRangeMasked ctx schema.Name indexName lower upper 0 scanMask)
+
+    /// 1つの相関ソースで候補行を絞る。
+    let private narrowOneCandidate
+        (leftSchema: Schema)
+        (left: Op)
+        (isAnti: bool)
+        (on: Expr)
+        (right: PlannedQuery)
+        (ctx: ExecContext)
+        =
+        OptimizerExec.exec right.Context right.Tree right.Input
+        >>= fun rightOp ->
+            let rightSchema = right.Output
+
+            match Analyzer.joinKeyPairsComparable leftSchema rightSchema on with
+            | Some keys ->
+                OpsJoinSemiAnti.semiJoinHash
+                    ctx.Budget
+                    isAnti
+                    leftSchema
+                    left
+                    keys.LeftIndices
+                    rightSchema
+                    rightOp
+                    keys.RightIndices
+                    on
+                    keys.Residual
+            | None -> OpsJoinSemiAnti.semiJoin ctx.Budget isAnti leftSchema left rightSchema rightOp on
+
+    /// 相関EXISTS / INをセミ/アンチ結合で評価し、DMLの候補行を絞る。
+    /// 結合の結果は元の連言と厳密に一致するので、呼び出し側はその連言を
+    /// `WHERE` の再評価から外せる。
+    let private narrowDmlCandidates
+        (schema: TableSchema)
+        (sources: (bool * Expr * PlannedQuery) list)
+        (ctx: ExecContext)
+        (scan: Op)
+        =
+        let leftSchema = Schema.ofTable schema.Name None schema
+
+        sources
+        |> List.fold
+            (fun acc (isAnti, on, right) -> acc >>= fun left -> narrowOneCandidate leftSchema left isAnti on right ctx)
+            (ret scan)
+
+    /// UPDATE / DELETEの候補行を、WHEREから選んだ走査方法で開く。
+    /// WHEREは呼び出し側が行ごとに再評価するので、走査は候補の十分条件にだけ使う
+    /// （範囲の閉区間など、走査が広めに返しても結果は変わらない）。
+    let private dmlCandidateScan
+        (schema: TableSchema)
+        (where: Expr option)
+        (sources: (bool * Expr * PlannedQuery) list)
+        (ctx: ExecContext)
+        =
+        let method, qualifiedWhere = chooseDmlScanMethod schema ctx where
+
+        let preFilterOf indexName =
+            qualifiedWhere |> Option.bind (coveredPreFilter schema indexName)
+
+        let scan = dmlCandidateScanMasked schema method ctx preFilterOf
+        (fun mask -> scan mask >>= narrowDmlCandidates schema sources ctx), qualifiedWhere
+
+    /// WHEREを解決し、絞り込み用の走査と残りのWHEREを作る。
+    let prepare (schema: TableSchema) (target: Schema) (where: Expr option) (ctx: ExecContext) =
+        result {
+            let! whereE = resolveWhere target ctx where
+            let evalWhere, sources = dmlDecorrelate schema ctx whereE
+            let scan, qualifiedWhere = dmlCandidateScan schema evalWhere sources ctx
+            return whereE, evalWhere, qualifiedWhere, scan
+        }

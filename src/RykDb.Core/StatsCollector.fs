@@ -5,6 +5,14 @@
 namespace RykDb.Core
 
 module internal StatsCollector =
+    /// 等頻度の境界位置を選ぶ。
+    let private histogramBoundaries (buckets: int) (values: float array) =
+        let last = values.Length - 1
+
+        [
+            for k in 0..buckets -> values.[int (System.Math.Round(float k * float last / float buckets))]
+        ]
+
     /// 標本から等頻度ヒストグラムの境界を選ぶ（`buckets + 1` 個）。
     /// 値の分布が偏っていても、境界が同じ割合の行を区切るのでCDFの推定がぶれにくい。
     /// 標本が少ないときは全標本をそのまま返す。
@@ -13,14 +21,11 @@ module internal StatsCollector =
         | [] -> []
         | sorted ->
             let values = Array.ofList sorted
-            let last = values.Length - 1
 
             if values.Length <= buckets then
                 List.ofArray values
             else
-                [
-                    for k in 0..buckets -> values.[int (System.Math.Round(float k * float last / float buckets))]
-                ]
+                histogramBoundaries buckets values
 
     /// 線形合同法の次の乱数（reservoir sampling用）。
     let private nextRandom (state: int64) =
@@ -74,26 +79,27 @@ module internal StatsCollector =
             Indexes: (IndexDefinition * int array * System.Collections.Generic.HashSet<string> array) list
         }
 
+    /// 索引ごとの列位置とprefixキー集合を作る（解決できない索引は除外）。
+    let private indexAccumulatorsOf (schemaColumns: ColumnDefinition array) (schema: TableSchema) (state: ExecState) =
+        Catalog.indexesOf schema.Name state.Catalog
+        |> List.choose (fun index ->
+            let positions =
+                index.Columns
+                |> List.map (fun name -> schemaColumns |> Array.tryFindIndex (fun col -> SqlName.equal col.Name name))
+
+            if positions |> List.exists Option.isNone then
+                None
+            else
+                Some(
+                    index,
+                    positions |> List.choose id |> Array.ofList,
+                    Array.init index.Columns.Length (fun _ -> System.Collections.Generic.HashSet<string>())
+                ))
+
     /// テーブルの列と索引からアキュムレータを作る。
     let private createStatsAccumulators (schema: TableSchema) (state: ExecState) =
         let schemaColumns = schema.Columns |> Array.ofList
-
-        let indexes =
-            Catalog.indexesOf schema.Name state.Catalog
-            |> List.choose (fun index ->
-                let positions =
-                    index.Columns
-                    |> List.map (fun name ->
-                        schemaColumns |> Array.tryFindIndex (fun col -> SqlName.equal col.Name name))
-
-                if positions |> List.exists Option.isNone then
-                    None
-                else
-                    Some(
-                        index,
-                        positions |> List.choose id |> Array.ofList,
-                        Array.init index.Columns.Length (fun _ -> System.Collections.Generic.HashSet<string>())
-                    ))
+        let indexes = indexAccumulatorsOf schemaColumns schema state
 
         {
             ColumnSets =
@@ -128,6 +134,23 @@ module internal StatsCollector =
         | true, struct (lo, hi) -> minMax.[position] <- struct (min lo v, max hi v)
         | _ -> minMax.[position] <- struct (v, v)
 
+    /// reservoirの乱数状態を取り出す（無ければ1）。
+    let private sampleStateOf (rng: System.Collections.Generic.Dictionary<int, int64>) (position: int) =
+        match rng.TryGetValue position with
+        | true, s -> s
+        | _ -> 1L
+
+    /// reservoirの1スロットを新しい値で置き換える。
+    let private replaceSample
+        (samples: System.Collections.Generic.Dictionary<int, float list>)
+        (position: int)
+        (j: int)
+        (v: float)
+        =
+        samples.[position] <-
+            samples.[position]
+            |> List.mapi (fun k existing -> if k = j then v else existing)
+
     /// reservoir標本へ1件加える（`seen` は加算後の件数）。
     let private addSample
         (samples: System.Collections.Generic.Dictionary<int, float list>)
@@ -145,17 +168,12 @@ module internal StatsCollector =
         if List.length current < limit then
             samples.[position] <- v :: current
         else
-            let state =
-                match rng.TryGetValue position with
-                | true, s -> s
-                | _ -> 1L
-
-            let state = nextRandom state
+            let state = nextRandom (sampleStateOf rng position)
             rng.[position] <- state
             let j = int ((state >>> 1) % seen)
 
             if j < limit then
-                samples.[position] <- current |> List.mapi (fun k existing -> if k = j then v else existing)
+                replaceSample samples position j v
 
     /// 列値1つ分（NULL以外）の統計を加算する。
     let private accumulateValue (acc: StatsAccumulators) (histogramSamples: int) (position: int) (value: SqlValue) =
@@ -169,26 +187,31 @@ module internal StatsCollector =
             addSample acc.NumericSamples acc.NumericRng histogramSamples position acc.NumericSeen.[position] v
         | None -> ()
 
+    /// 索引キーの1列分を集合へ加え、アキュムレータを進める。
+    let private addIndexKeyPart
+        (sets: System.Collections.Generic.HashSet<string> array)
+        (row: SqlValue array)
+        (key: string, k: int)
+        (pos: int)
+        =
+        if pos < row.Length then
+            let part = SqlLiteral.toSqlLiteral row.[pos]
+            let next = key + string part.Length + ":" + part
+            sets.[k].Add next |> ignore
+            next, k + 1
+        else
+            key, k + 1
+
     /// 索引1本分のキー集合へ行の値を加える。
     let private accumulateIndexKeys
         (positions: int array)
         (sets: System.Collections.Generic.HashSet<string> array)
         (row: SqlValue array)
         =
-        positions
-        |> Array.fold
-            (fun (key, k) pos ->
-                if pos < row.Length then
-                    let part = SqlLiteral.toSqlLiteral row.[pos]
-                    let key = key + string part.Length + ":" + part
-                    sets.[k].Add key |> ignore
+        positions |> Array.fold (addIndexKeyPart sets row) ("", 0) |> ignore
 
-                key, k + 1)
-            ("", 0)
-        |> ignore
-
-    /// 1行を統計の辞書へ加算する。
-    let private accumulateRow (acc: StatsAccumulators) (histogramSamples: int) (row: SqlValue array) =
+    /// 行の各列を統計へ加算する。
+    let private accumulateColumns (acc: StatsAccumulators) (histogramSamples: int) (row: SqlValue array) =
         row
         |> Array.iteri (fun i value ->
             if i < acc.ColumnSets.Length then
@@ -196,6 +219,10 @@ module internal StatsCollector =
                     bumpPosition acc.NullCounts i
                 else
                     accumulateValue acc histogramSamples i value)
+
+    /// 1行を統計の辞書へ加算する。
+    let private accumulateRow (acc: StatsAccumulators) (histogramSamples: int) (row: SqlValue array) =
+        accumulateColumns acc histogramSamples row
 
         for _, positions, sets in acc.Indexes do
             accumulateIndexKeys positions sets row
@@ -272,7 +299,6 @@ module internal StatsCollector =
 
                         if j < n then
                             let samples = samples |> List.mapi (fun i current -> if i = j then row else current)
-
                             sampleScan cancel progress tableName n count samples sampleCount rng rest
                         else
                             sampleScan cancel progress tableName n count samples sampleCount rng rest
@@ -302,6 +328,41 @@ module internal StatsCollector =
                 return count, sampleCount, bytes
             }
 
+    /// 1列の統計を組み立てる。
+    let private columnStatsOf
+        (histogramBuckets: int)
+        (mcvLimit: int)
+        (totalRows: int64)
+        (sampleSize: int64)
+        (acc: StatsAccumulators)
+        (i: int)
+        (col: ColumnDefinition)
+        =
+        let nulls =
+            match acc.NullCounts.TryGetValue i with
+            | true, n -> n
+            | _ -> 0L
+
+        let minValue, maxValue =
+            match acc.MinMax.TryGetValue i with
+            | true, struct (lo, hi) -> Some lo, Some hi
+            | _ -> None, None
+
+        let histogram =
+            match acc.NumericSamples.TryGetValue i with
+            | true, samples -> equiDepthHistogram histogramBuckets samples
+            | _ -> []
+
+        {
+            Name = col.Name
+            NDV = int64 acc.ColumnSets.[i].Count
+            Nulls = scaleNulls totalRows sampleSize nulls
+            Min = minValue
+            Max = maxValue
+            Histogram = histogram
+            Mcv = frequentValues mcvLimit totalRows sampleSize acc.ColumnSets.[i]
+        }
+
     /// 列ごとの統計を組み立てる。
     let private buildColumnStats
         (schemaColumns: ColumnDefinition array)
@@ -314,47 +375,37 @@ module internal StatsCollector =
 
         schemaColumns
         |> Array.indexed
-        |> Array.map (fun (i, col) ->
-            let nulls =
-                match acc.NullCounts.TryGetValue i with
-                | true, n -> n
-                | _ -> 0L
-
-            let minValue, maxValue =
-                match acc.MinMax.TryGetValue i with
-                | true, struct (lo, hi) -> Some lo, Some hi
-                | _ -> None, None
-
-            let histogram =
-                match acc.NumericSamples.TryGetValue i with
-                | true, samples -> equiDepthHistogram histogramBuckets samples
-                | _ -> []
-
-            {
-                Name = col.Name
-                NDV = int64 acc.ColumnSets.[i].Count
-                Nulls = scaleNulls totalRows sampleSize nulls
-                Min = minValue
-                Max = maxValue
-                Histogram = histogram
-                Mcv = frequentValues mcvLimit totalRows sampleSize acc.ColumnSets.[i]
-            })
+        |> Array.map (fun (i, col) -> columnStatsOf histogramBuckets mcvLimit totalRows sampleSize acc i col)
         |> List.ofArray
 
-    /// 索引ごとのprefix NDVを組み立てる。
-    let private buildIndexStats
-        (indexes: (IndexDefinition * int array * System.Collections.Generic.HashSet<string> array) list)
-        =
-        indexes
-        |> List.map (fun (index, _, sets) ->
-            let indexStats: IndexStats =
-                {
-                    Name = index.IndexName
-                    Columns = index.Columns
-                    PrefixNDV = sets |> Array.map (fun set -> int64 set.Count) |> List.ofArray
-                }
+    /// 1つの索引のprefix NDVを組み立てる。
+    let private indexStatsOf (index: IndexDefinition, _, sets: System.Collections.Generic.HashSet<string> array) =
+        {
+            Name = index.IndexName
+            Columns = index.Columns
+            PrefixNDV = sets |> Array.map (fun set -> int64 set.Count) |> List.ofArray
+        }
 
-            indexStats)
+    /// 索引ごとのprefix NDVを組み立てる。
+    let private buildIndexStats = List.map indexStatsOf
+
+    /// 収集結果のレコードを組み立てる。
+    let private statsOf
+        (schema: TableSchema)
+        (totalRows: int64)
+        (columns: ColumnStats list)
+        (indexes: IndexStats list)
+        (rowBytes: float)
+        =
+        {
+            Table = schema.Name
+            RowCount = totalRows
+            Columns = columns
+            Indexes = indexes
+            AnalyzedAt = Some System.DateTimeOffset.UtcNow
+            Changes = 0L
+            RowBytes = rowBytes
+        }
 
     /// テーブルの行数、列NDV・NULL数・数値範囲、索引prefix NDVを収集する。
     /// `sample` がSome nならreservoir samplingでn行だけを標本にする。
@@ -388,30 +439,45 @@ module internal StatsCollector =
                 buildColumnStats (schema.Columns |> Array.ofList) acc totalRows sampleSize histogramBuckets
 
             let indexes = buildIndexStats acc.Indexes
-
             progress |> Option.iter (fun report -> report (defn.Name, totalRows))
-
-            return
-                {
-                    Table = schema.Name
-                    RowCount = totalRows
-                    Columns = columns
-                    Indexes = indexes
-                    AnalyzedAt = Some System.DateTimeOffset.UtcNow
-                    Changes = 0L
-                    RowBytes = rowBytes
-                }
+            return statsOf schema totalRows columns indexes rowBytes
         }
 
     /// テーブルの列名が収集時と一致するか（大文字小文字は区別しない）。
     let private sameColumns (stats: TableStats) (defn: TableDefinition) =
-        let current = defn.Columns |> List.map (fun c -> c.Name.ToLowerInvariant())
-        let analyzed = stats.Columns |> List.map (fun c -> c.Name.ToLowerInvariant())
+        let current = defn.Columns |> List.map _.Name.ToLowerInvariant()
+        let analyzed = stats.Columns |> List.map _.Name.ToLowerInvariant()
         current = analyzed
 
     /// 収集開始時点の統計の増分を返す（無ければ0）。
     let private changesAtCollect (table: string) (c: Catalog) =
         Catalog.findStats table c |> Option.map _.Changes |> Option.defaultValue 0L
+
+    /// 収集開始後の変更行数を求める（現在値が前回より小さければ現在値）。
+    let private changesSinceCollectOf (table: string) (baseline: Catalog) (current: Catalog) =
+        let now = changesAtCollect table current
+        let before = changesAtCollect table baseline
+        if now < before then now else now - before
+
+    /// 現在のカタログに適用できる統計だけを残す。
+    let private applicableStatsOf (baseline: Catalog) (stats: TableStats list) (state: ExecState) =
+        stats
+        |> List.choose (fun s ->
+            match Catalog.findTable s.Table state.Catalog with
+            | Some defn when sameColumns s defn ->
+                let liveIndexes =
+                    Catalog.indexesOf s.Table state.Catalog |> List.map _.IndexName |> Set.ofList
+
+                Some
+                    { s with
+                        Changes = changesSinceCollectOf s.Table baseline state.Catalog
+                        Indexes = s.Indexes |> List.filter (fun i -> Set.contains i.Name liveIndexes)
+                    }
+            | _ -> None)
+
+    /// 適用可能な統計をカタログへ畳み込む。
+    let private catalogWithStats (stats: TableStats list) (catalog: Catalog) =
+        stats |> List.fold (fun c s -> Catalog.addStats s c) catalog
 
     /// 収集済みの統計を最新のカタログへ適用して保存する（短いwriteGateの内側で実行する）。
     /// <remarks>
@@ -422,37 +488,20 @@ module internal StatsCollector =
     /// （`baseline` は収集を始めた時点のカタログ。収集前の古い行数は0に戻る）。
     /// </remarks>
     let apply (baseline: Catalog) (stats: TableStats list) (state: ExecState) =
-        let applicable =
-            stats
-            |> List.choose (fun s ->
-                match Catalog.findTable s.Table state.Catalog with
-                | Some defn when sameColumns s defn ->
-                    let liveIndexes =
-                        Catalog.indexesOf s.Table state.Catalog |> List.map _.IndexName |> Set.ofList
-
-                    let changesNow = changesAtCollect s.Table state.Catalog
-
-                    let changesSinceCollect =
-                        let before = changesAtCollect s.Table baseline
-
-                        if changesNow < before then
-                            changesNow
-                        else
-                            changesNow - before
-
-                    Some
-                        { s with
-                            Changes = changesSinceCollect
-                            Indexes = s.Indexes |> List.filter (fun i -> Set.contains i.Name liveIndexes)
-                        }
-                | _ -> None)
-
-        let nextCatalog =
-            applicable
-            |> List.fold (fun catalog s -> Catalog.addStats s catalog) state.Catalog
+        let applicable = applicableStatsOf baseline stats state
+        let nextCatalog = catalogWithStats applicable state.Catalog
 
         ExecState.saved nextCatalog state
         |> Result.map (ExecState.clearStatsDeltas (applicable |> List.map _.Table))
+
+    /// 収集対象のテーブル定義を返す（名前がNoneなら全テーブル）。
+    let private tablesToCollect (table: string option) (state: ExecState) =
+        match table with
+        | Some name ->
+            match Catalog.findTable name state.Catalog with
+            | Some defn -> ret [ defn ]
+            | None -> err (sprintf "テーブル%sが存在しません" name |> DbError.notFound)
+        | None -> ret state.Catalog.Tables
 
     /// 統計を収集する（保存しない）。名前がNoneなら全テーブル。
     let collect
@@ -462,13 +511,95 @@ module internal StatsCollector =
         (progress: (string * int64 -> unit) option)
         (state: ExecState)
         =
-        (match table with
-         | Some name ->
-             match Catalog.findTable name state.Catalog with
-             | Some defn -> ret [ defn ]
-             | None -> err (sprintf "テーブル%sが存在しません" name |> DbError.notFound)
-         | None -> ret state.Catalog.Tables)
+        tablesToCollect table state
         >>= fun defns ->
             defns
             |> List.map (fun defn -> collectStats defn state sample cancel progress)
             |> all
+
+module internal AnalyzeResult =
+    /// ANALYZEの結果の見出し。
+    let private columns =
+        [|
+            "table"
+            "rows"
+            "columns"
+            "ndv"
+            "nulls"
+            "ranges"
+            "indexes"
+            "histograms"
+            "mcv"
+            "row_bytes"
+            "analyzed_at"
+        |]
+
+    /// 列ごとのNDVを `名前=値` の並びにする。
+    let private columnNdvText (s: TableStats) =
+        s.Columns
+        |> List.map (fun c -> sprintf "%s=%d" c.Name c.NDV)
+        |> String.concat ","
+
+    /// 列ごとのNULL数を `名前=値` の並びにする。
+    let private columnNullsText (s: TableStats) =
+        s.Columns
+        |> List.map (fun c -> sprintf "%s=%d" c.Name c.Nulls)
+        |> String.concat ","
+
+    /// 列の数値範囲を表示用文字列にする。
+    let private columnRangeText (c: ColumnStats) =
+        match c.Min, c.Max with
+        | Some lo, Some hi -> sprintf "%s=[%g,%g]" c.Name lo hi
+        | _ -> ""
+
+    /// 列の数値範囲を並べる。
+    let private columnRangesText (s: TableStats) =
+        s.Columns
+        |> List.map columnRangeText
+        |> List.filter ((<>) "")
+        |> String.concat ","
+
+    /// 索引ごとのprefix NDVを並べる。
+    let private indexPrefixText (s: TableStats) =
+        s.Indexes
+        |> List.map (fun i -> sprintf "%s=%A" i.Name i.PrefixNDV)
+        |> String.concat ","
+
+    /// ヒストグラムを持つ列の件数を並べる。
+    let private histogramText (s: TableStats) =
+        s.Columns
+        |> List.filter (fun c -> not (List.isEmpty c.Histogram))
+        |> List.map (fun c -> sprintf "%s:%d" c.Name (List.length c.Histogram))
+        |> String.concat ","
+
+    /// MCVを持つ列の件数を並べる。
+    let private mcvText (s: TableStats) =
+        s.Columns
+        |> List.filter (fun c -> not (List.isEmpty c.Mcv))
+        |> List.map (fun c -> sprintf "%s:%d" c.Name (List.length c.Mcv))
+        |> String.concat ","
+
+    /// 解析時刻をISO 8601で表す。
+    let private analyzedAtText (s: TableStats) =
+        match s.AnalyzedAt with
+        | Some t -> t.UtcDateTime.ToString("o", System.Globalization.CultureInfo.InvariantCulture)
+        | None -> ""
+
+    /// ANALYZEの結果1行。
+    let private row (s: TableStats) =
+        [|
+            SqlValue.Text s.Table
+            SqlValue.Int s.RowCount
+            SqlValue.Int(int64 s.Columns.Length)
+            SqlValue.Text(columnNdvText s)
+            SqlValue.Text(columnNullsText s)
+            SqlValue.Text(columnRangesText s)
+            SqlValue.Text(indexPrefixText s)
+            SqlValue.Text(histogramText s)
+            SqlValue.Text(mcvText s)
+            SqlValue.Int(int64 (System.Math.Round s.RowBytes))
+            SqlValue.Text(analyzedAtText s)
+        |]
+
+    /// ANALYZEの結果（見出しと1テーブル1行）を作る。
+    let rows = List.map row >> Array.ofList >> StatementResult.ofRows 0 columns

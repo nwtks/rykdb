@@ -43,7 +43,7 @@ module internal EngineMeta =
         "  " + System.String.Join(" ", parts)
 
     /// テーブルレベルの制約（複合主キー・テーブルUNIQUE・外部キー）のSQL。
-    let private tableConstraintSql (catalog: Catalog) (defn: TableDefinition) =
+    let private tableConstraintSql (defn: TableDefinition) (catalog: Catalog) =
         let compositePk =
             if defn.PrimaryKeyColumns.Length > 1 then
                 [
@@ -72,73 +72,66 @@ module internal EngineMeta =
         compositePk @ tableUnique @ foreignKeys
 
     /// `SHOW CREATE TABLE` の1行分（再実行できるDDL文字列）。
-    let createTableSql (catalog: Catalog) (defn: TableDefinition) =
+    let private createTableSql (defn: TableDefinition) (catalog: Catalog) =
         let lines =
-            (defn.Columns |> List.map (columnSql defn)) @ tableConstraintSql catalog defn
+            (defn.Columns |> List.map (columnSql defn)) @ tableConstraintSql defn catalog
 
         sprintf "CREATE TABLE %s (\n%s\n)" defn.Name (System.String.Join(",\n", lines))
 
     /// テーブル一覧。
     let showTables (catalog: Catalog) =
-        let rows =
-            catalog.Tables
-            |> List.map _.Name
-            |> List.sortWith (fun a b -> System.String.Compare(a, b, System.StringComparison.OrdinalIgnoreCase))
-            |> List.map (fun name -> [| SqlValue.Text name |])
-
-        StatementResult.ofRows 0 [| "table" |] (rows |> Array.ofList)
+        catalog.Tables
+        |> List.map _.Name
+        |> List.sortWith (fun a b -> System.String.Compare(a, b, System.StringComparison.OrdinalIgnoreCase))
+        |> List.map (fun name -> [| SqlValue.Text name |])
+        |> Array.ofList
+        |> StatementResult.ofRows 0 [| "table" |]
 
     /// テーブルの索引一覧。
-    let showIndexes (catalog: Catalog) (table: string) =
+    let showIndexes (table: string) (catalog: Catalog) =
         match Catalog.findTable table catalog with
         | None -> err (sprintf "テーブル%sが存在しません" table |> DbError.notFound)
         | Some _ ->
-            let rows =
-                Catalog.indexesOf table catalog
-                |> List.sortWith (fun a b ->
-                    System.String.Compare(a.IndexName, b.IndexName, System.StringComparison.OrdinalIgnoreCase))
-                |> List.map (fun idx ->
-                    [|
-                        SqlValue.Text idx.IndexName
-                        SqlValue.ofBool idx.Unique
-                        SqlValue.Text(System.String.Join(", ", idx.Columns))
-                    |])
-
-            StatementResult.ofRows 0 [| "index"; "unique"; "columns" |] (rows |> Array.ofList)
+            Catalog.indexesOf table catalog
+            |> List.sortWith (fun a b ->
+                System.String.Compare(a.IndexName, b.IndexName, System.StringComparison.OrdinalIgnoreCase))
+            |> List.map (fun idx ->
+                [|
+                    SqlValue.Text idx.IndexName
+                    SqlValue.ofBool idx.Unique
+                    SqlValue.Text(System.String.Join(", ", idx.Columns))
+                |])
+            |> Array.ofList
+            |> StatementResult.ofRows 0 [| "index"; "unique"; "columns" |]
 
     /// テーブルの列定義。
-    let describe (catalog: Catalog) (table: string) =
+    let describe (table: string) (catalog: Catalog) =
         match Catalog.findTable table catalog with
         | None -> err (sprintf "テーブル%sが存在しません" table |> DbError.notFound)
         | Some defn ->
             let isPk (col: ColumnDefinition) =
-                defn.PrimaryKeyColumns |> List.exists (fun name -> SqlName.equal name col.Name)
+                defn.PrimaryKeyColumns |> List.exists (SqlName.equal col.Name)
 
-            let rows =
-                defn.Columns
-                |> List.map (fun col ->
-                    [|
-                        SqlValue.Text col.Name
-                        SqlValue.Text(typeOf col)
-                        SqlValue.ofBool (not col.Constraint.NotNull)
-                        SqlValue.ofBool (isPk col)
-                        SqlValue.ofBool col.Constraint.Unique
-                        match col.Constraint.Default with
-                        | Some d -> SqlValue.Text(Expr.toPersistentString d)
-                        | None -> SqlValue.Null
-                    |])
+            defn.Columns
+            |> List.map (fun col ->
+                [|
+                    SqlValue.Text col.Name
+                    SqlValue.Text(typeOf col)
+                    SqlValue.ofBool (not col.Constraint.NotNull)
+                    SqlValue.ofBool (isPk col)
+                    SqlValue.ofBool col.Constraint.Unique
+                    match col.Constraint.Default with
+                    | Some d -> SqlValue.Text(Expr.toPersistentString d)
+                    | None -> SqlValue.Null
+                |])
+            |> Array.ofList
+            |> StatementResult.ofRows 0 [| "column"; "type"; "nullable"; "primary_key"; "unique"; "default" |]
 
-            StatementResult.ofRows
-                0
-                [| "column"; "type"; "nullable"; "primary_key"; "unique"; "default" |]
-                (rows |> Array.ofList)
 
     /// `SHOW CREATE TABLE` のDDL文字列。
-    let showCreateTable (catalog: Catalog) (table: string) =
+    let showCreateTable (table: string) (catalog: Catalog) =
         match Catalog.findTable table catalog with
         | None -> err (sprintf "テーブル%sが存在しません" table |> DbError.notFound)
         | Some defn ->
-            let rows =
-                [| [| SqlValue.Text defn.Name; SqlValue.Text(createTableSql catalog defn) |] |]
-
-            StatementResult.ofRows 0 [| "table"; "create" |] rows
+            [| [| SqlValue.Text defn.Name; SqlValue.Text(createTableSql defn catalog) |] |]
+            |> StatementResult.ofRows 0 [| "table"; "create" |]

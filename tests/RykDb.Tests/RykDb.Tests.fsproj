@@ -55,7 +55,7 @@
     <Compile Include="OpsAggregateTests.fs" />
     <Compile Include="OpsTests.fs" />
     <Compile Include="RowKeyTests.fs" />
-    <Compile Include="DmlTests.fs" />
+    <Compile Include="RowDmlTests.fs" />
     <Compile Include="ForeignKeyTests.fs" />
     <Compile Include="ExecContextTests.fs" />
     <Compile Include="DmlOpsTests.fs" />
@@ -65,7 +65,7 @@
     <Compile Include="JoinOrderTests.fs" />
     <Compile Include="PlanBuilderTests.fs" />
     <Compile Include="OptimizerExecTests.fs" />
-    <Compile Include="OptimizerExplainTests.fs" />
+    <Compile Include="PlanExplainTests.fs" />
     <Compile Include="ValueSetTests.fs" />
     <Compile Include="PlanTests.fs" />
     <Compile Include="DropCleanupTests.fs" />

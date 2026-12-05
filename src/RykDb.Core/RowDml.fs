@@ -1,12 +1,20 @@
 namespace RykDb.Core
 
+/// 索引キー構築の事前準備（文単位で1回だけ列名→位置を解決する）。
+type internal IndexAccess =
+    {
+        Index: IndexSchema
+        Columns: int list
+        Primary: int list
+    }
+
 /// DML — スキーマとtransactionを使う上位操作。
 /// 1行の書き込みは「主キーへの1件 + 各索引への1件」。
 /// これらは論理keyspaceが違うだけで物理的には同じLSMに入り、
 /// 1回のWALバッチで原子的にcommitされる。
 /// 削除は主キー + 全索引にtombstoneを書く
 /// （書き漏らすと索引経由で消えた行が復活する）。
-module internal Dml =
+module internal RowDml =
     /// テーブルの物理keyspace名（RENAME後も変わらない）。
     let private tableSpace (schema: TableSchema) = schema.Storage
 
@@ -18,108 +26,22 @@ module internal Dml =
     /// （行全体の複製を避ける。読み取りはキーから復号する）。
     let private EmptyIndexValue: SqlValue array = Array.empty
 
-    /// 索引キー構築の事前準備（文単位で1回だけ列名→位置を解決する）。
-    type IndexAccess =
-        {
-            Index: IndexSchema
-            Columns: int list
-            Primary: int list
-        }
+    /// 1つの索引のアクセスを準備する。
+    let private indexAccessOf (schema: TableSchema) (index: IndexSchema) =
+        index.Columns
+        |> List.map (TableSchema.requireIndexOf schema)
+        |> all
+        |> Result.map (fun columns ->
+            {
+                Index = index
+                Columns = columns
+                Primary = schema.PrimaryKey
+            })
 
     /// スキーマから索引アクセスを準備する。
     /// 壊れたカタログの列名はここで `NameError` にする（行ごとの検査はしない）。
     let prepareIndexAccess (schema: TableSchema) =
-        schema.Indexes
-        |> List.map (fun index ->
-            index.Columns
-            |> List.map (TableSchema.requireIndexOf schema)
-            |> all
-            |> Result.map (fun columns ->
-                {
-                    Index = index
-                    Columns = columns
-                    Primary = schema.PrimaryKey
-                }))
-        |> all
-
-    /// UNIQUE索引値の予約を増減する（NULLは予約しない）。
-    let private changeUniqueReservationAt
-        (change: string -> byte array -> Transaction -> Transaction)
-        (txn: Transaction)
-        (access: IndexAccess)
-        =
-        function
-        | None -> ret txn
-        | Some(values: SqlValue array) ->
-            let keyValues = access.Columns |> List.map (fun i -> values.[i])
-
-            if keyValues |> List.exists SqlValue.isNull then
-                ret txn
-            else
-                KeyBuilder.ofValues keyValues
-                |> Result.map (fun key -> change access.Index.Name key txn)
-
-    /// UNIQUE索引値を予約する。
-    let private reserveUniqueValuesAt =
-        changeUniqueReservationAt Transaction.reserveUnique
-
-    /// txn内で消えたUNIQUE値の予約を解放する（最終状態に残らない値は競合しない）。
-    let private releaseUniqueValuesAt =
-        changeUniqueReservationAt Transaction.releaseUnique
-
-    /// 準備済み位置から索引キーを作る（行ごとの列名解決を避ける）。
-    let private indexKeyAt (access: IndexAccess) (row: SqlValue array) =
-        let values = access.Columns |> List.map (fun i -> row.[i])
-        let primary = access.Primary |> List.map (fun i -> row.[i])
-        KeyBuilder.ofIndexAndPrimary values primary
-
-    /// 旧行と新行の差分を索引へ反映する。
-    /// 同じ索引キーなら上書きだけ行い、キーが変わった場合だけ旧キーを削除する。
-    let private applyIndexChange
-        (txn: Transaction)
-        (accesses: IndexAccess list)
-        (oldRow: SqlValue array option)
-        (newRow: SqlValue array option)
-        =
-        accesses
-        |> foldOk
-            (fun current access ->
-                let index = access.Index
-
-                let reserved =
-                    if index.Unique then
-                        releaseUniqueValuesAt current access oldRow
-                        >>= fun afterOld -> reserveUniqueValuesAt afterOld access newRow
-                    else
-                        ret current
-
-                let space = indexSpace index
-
-                match oldRow, newRow with
-                | None, None -> reserved
-                | None, Some row ->
-                    reserved
-                    >>= fun txn ->
-                        indexKeyAt access row
-                        |> Result.map (fun key -> Transaction.put space key EmptyIndexValue txn)
-                | Some row, None ->
-                    reserved
-                    >>= fun txn ->
-                        indexKeyAt access row
-                        |> Result.map (fun key -> Transaction.remove space key txn)
-                | Some oldValue, Some newValue ->
-                    reserved
-                    >>= fun txn ->
-                        indexKeyAt access oldValue
-                        >>= fun oldKey ->
-                            indexKeyAt access newValue
-                            |> Result.map (fun newKey ->
-                                if Bytes.compare oldKey newKey = 0 then
-                                    txn
-                                else
-                                    let removed = Transaction.remove space oldKey txn
-                                    Transaction.put space newKey EmptyIndexValue removed))
-            txn
+        schema.Indexes |> List.map (indexAccessOf schema) |> all
 
     /// 残りのtxnスロットを順に出力する遅延Op。
     let rec private overlayEmitRemaining (slotArr: (byte array * SqlValue array option) array) (i: int) =
@@ -224,6 +146,21 @@ module internal Dml =
         indexColumnIndices schema index
         |> Result.map (fun positions -> positions @ schema.PrimaryKey)
 
+    /// 索引キーが被覆する列のマスクを作る。
+    let private coveredMaskOf (schema: TableSchema) (positions: int list) =
+        let covered = Array.create schema.Columns.Length false
+
+        positions
+        |> List.iter (fun p ->
+            if p >= 0 && p < covered.Length then
+                covered.[p] <- true)
+
+        covered
+
+    /// 被覆外で必要な列のマスクを作る。
+    let private fetchMaskOf (mask: bool array) (covered: bool array) =
+        Array.init covered.Length (fun i -> i < mask.Length && mask.[i] && not covered.[i])
+
     /// 索引スキャンで使うmaskと、本体からfetchする列のmaskを返す。
     /// <remarks>
     /// 索引キーには索引列 + 主キーが入っているので、その範囲内だけなら索引スキャンで完結する。
@@ -233,16 +170,8 @@ module internal Dml =
     let indexAccessMasks (schema: TableSchema) (index: IndexSchema) (mask: bool array) =
         indexAndPrimaryIndices schema index
         |> Result.map (fun positions ->
-            let covered = Array.create schema.Columns.Length false
-
-            positions
-            |> List.iter (fun p ->
-                if p >= 0 && p < covered.Length then
-                    covered.[p] <- true)
-
-            let fetchMask =
-                Array.init schema.Columns.Length (fun i -> i < mask.Length && mask.[i] && not covered.[i])
-
+            let covered = coveredMaskOf schema positions
+            let fetchMask = fetchMaskOf mask covered
             let needsFetch = fetchMask |> Array.exists id
 
             let scanMask =
@@ -347,6 +276,10 @@ module internal Dml =
                 | Error e -> OpStep.OpError e
                 | Ok row -> OpStep.OpRow(row, indexScanEmitSlots rowOf slotArr slotCount (j + 1))
 
+    /// スロットが先にあるとき、読んだ行を戻して再読めるようにする。
+    let private replayIndexEntry (e: SstEntry) (rest: SstScan) =
+        SstScan.ofStepWithClose (fun () -> ret (Some(e, rest))) (fun () -> SstScan.dispose rest)
+
     /// 索引スキャンを1行ずつ引く。
     [<TailCall>]
     let rec private indexScanPull
@@ -360,15 +293,15 @@ module internal Dml =
         Op.compute (fun () -> indexScanAdvanceScan rowOf inRange slotArr slotCount scan i)
 
     /// 索引スキャンの1ステップを進め、スロットとマージする。
-    and private indexScanAdvanceScan
+    and [<TailCall>] private indexScanAdvanceScan
         (rowOf: byte array -> Result<SqlValue array, DbError>)
         (inRange: byte array -> bool)
         (slotArr: (byte array * SqlValue array option) array)
         (slotCount: int)
         (scan: SstScan)
-        (j: int)
+        (i: int)
         =
-        if j >= slotCount then
+        if i >= slotCount then
             match SstScan.next scan with
             | Error e ->
                 SstScan.dispose scan
@@ -379,57 +312,54 @@ module internal Dml =
                     SstScan.dispose rest
                     OpStep.OpDone
                 elif e.Value.IsNone then
-                    indexScanAdvanceScan rowOf inRange slotArr slotCount rest j
+                    indexScanAdvanceScan rowOf inRange slotArr slotCount rest i
                 else
-                    match rowOf e.Key with
-                    | Error e ->
-                        SstScan.dispose rest
-                        OpStep.OpError e
-                    | Ok row -> OpStep.OpRow(row, indexScanPull rowOf inRange slotArr slotCount rest j)
+                    decodedIndexStep rowOf inRange slotArr slotCount rest e.Key i
         else
             match SstScan.next scan with
             | Error e ->
                 SstScan.dispose scan
                 OpStep.OpError e
-            | Ok None -> Op.next (indexScanEmitSlots rowOf slotArr slotCount j)
+            | Ok None -> Op.next (indexScanEmitSlots rowOf slotArr slotCount i)
             | Ok(Some(e, rest)) ->
                 if not (inRange e.Key) then
                     SstScan.dispose rest
-                    Op.next (indexScanEmitSlots rowOf slotArr slotCount j)
+                    Op.next (indexScanEmitSlots rowOf slotArr slotCount i)
                 else
-                    let sk, sv = slotArr.[j]
+                    let sk, sv = slotArr.[i]
 
                     match Bytes.compare e.Key sk with
                     | c when c < 0 ->
                         if e.Value.IsNone then
-                            indexScanAdvanceScan rowOf inRange slotArr slotCount rest j
+                            indexScanAdvanceScan rowOf inRange slotArr slotCount rest i
                         else
-                            match rowOf e.Key with
-                            | Error e ->
-                                SstScan.dispose rest
-                                OpStep.OpError e
-                            | Ok row -> OpStep.OpRow(row, indexScanPull rowOf inRange slotArr slotCount rest j)
+                            decodedIndexStep rowOf inRange slotArr slotCount rest e.Key i
                     | 0 ->
                         match sv with
-                        | None -> indexScanAdvanceScan rowOf inRange slotArr slotCount rest (j + 1)
-                        | Some _ ->
-                            match rowOf sk with
-                            | Error e ->
-                                SstScan.dispose rest
-                                OpStep.OpError e
-                            | Ok row -> OpStep.OpRow(row, indexScanPull rowOf inRange slotArr slotCount rest (j + 1))
+                        | None -> indexScanAdvanceScan rowOf inRange slotArr slotCount rest (i + 1)
+                        | Some _ -> decodedIndexStep rowOf inRange slotArr slotCount rest sk (i + 1)
                     | _ ->
-                        let replay =
-                            SstScan.ofStepWithClose (fun () -> ret (Some(e, rest))) (fun () -> SstScan.dispose rest)
+                        let replay = replayIndexEntry e rest
 
                         match sv with
-                        | None -> indexScanAdvanceScan rowOf inRange slotArr slotCount replay (j + 1)
-                        | Some _ ->
-                            match rowOf sk with
-                            | Error e ->
-                                SstScan.dispose replay
-                                OpStep.OpError e
-                            | Ok row -> OpStep.OpRow(row, indexScanPull rowOf inRange slotArr slotCount replay (j + 1))
+                        | None -> indexScanAdvanceScan rowOf inRange slotArr slotCount replay (i + 1)
+                        | Some _ -> decodedIndexStep rowOf inRange slotArr slotCount replay sk (i + 1)
+
+    /// キーから行を復号してOpStepを作る（失敗時は走査を閉じる）。
+    and private decodedIndexStep
+        (rowOf: byte array -> Result<SqlValue array, DbError>)
+        (inRange: byte array -> bool)
+        (slotArr: (byte array * SqlValue array option) array)
+        (slotCount: int)
+        (scan: SstScan)
+        (key: byte array)
+        (i: int)
+        =
+        match rowOf key with
+        | Error e ->
+            SstScan.dispose scan
+            OpStep.OpError e
+        | Ok row -> OpStep.OpRow(row, indexScanPull rowOf inRange slotArr slotCount scan i)
 
     /// 索引スキャン。
     /// storeの走査とtransactionのスロットをキーでマージする。
@@ -486,10 +416,6 @@ module internal Dml =
         RowStore.scanAtRawMasked (tableSpace schema) [||] limit mask visible scope store
         |> Result.map (opOfScan schema.Columns.Length (fun _ -> true))
 
-    /// 主キーでprefix走査する（キー昇順、スコープなし・全列）。
-    let scanByPrimaryKey (store: RowStore) (schema: TableSchema) (limit: int) (visible: uint64 option) =
-        scanByPrimaryKeyScopedMask store schema limit (Array.create schema.Columns.Length true) visible None
-
     /// 主キーでprefix走査する（列マスク付き、スコープなし・txnなし）。
     /// 索引backfillのように一部の列しか使わない走査で復号を減らす。
     let scanByPrimaryKeyMasked
@@ -500,6 +426,16 @@ module internal Dml =
         (visible: uint64 option)
         =
         scanByPrimaryKeyScopedMask store schema limit mask visible None
+
+    /// 主キーでstore行とtxnスロットを重ね、LIMITを掛ける。
+    let private overlayWithPk
+        (schema: TableSchema)
+        (slots: (byte array * SqlValue array option) list)
+        (limit: int)
+        (rows: Op)
+        =
+        let overlaid = overlayRows (RowKey.primaryV schema) slots rows
+        if limit > 0 then Op.take limit overlaid else overlaid
 
     /// 主キーでprefix走査する（txnの書き込みを含む）。
     /// 返り値は遅延の `Op`（1行ずつ引くまでstoreを読まない）。
@@ -521,9 +457,7 @@ module internal Dml =
                 widenMask mask schema.PrimaryKey
 
         scanByPrimaryKeyScopedMask store schema (storeLimitFor limit slots) mask visible scope
-        |> Result.map (fun rows ->
-            let overlaid = overlayRows (RowKey.primaryV schema) slots rows
-            if limit > 0 then Op.take limit overlaid else overlaid)
+        |> Result.map (overlayWithPk schema slots limit)
 
     /// 主キー範囲をストアから走査し、上限チェックとLIMITを掛ける。
     let private scanPrimaryKeyRange
@@ -573,13 +507,13 @@ module internal Dml =
             let! rows =
                 scanPrimaryKeyRange store schema mask visible scope startBytes endBytes (storeLimitFor limit slots)
 
-            let merged = overlayRows (RowKey.primaryV schema) slots rows
-
-            if limit > 0 then
-                return Op.take limit merged
-            else
-                return merged
+            return overlayWithPk schema slots limit rows
         }
+
+    /// 等値prefix内のキーかを判定する関数を作る。
+    let private inEqualityPrefixOf (prefix: byte array) =
+        let upper = KeyBuilder.equalityPrefixUpper prefix
+        fun key -> KeyBuilder.inEqualityPrefix prefix upper key
 
     /// 索引の値に一致する全行を引く（txnのスロットを明示渡し）。
     /// `slots` は文の開始時に1回だけ作った `Transaction.slotsOf` の結果を受け取る。
@@ -598,11 +532,7 @@ module internal Dml =
         result {
             let! prefix = KeyBuilder.ofValues values
             let! positions = indexAndPrimaryIndices schema index
-            let upper = KeyBuilder.equalityPrefixUpper prefix
-
-            let inPrefix key =
-                KeyBuilder.inEqualityPrefix prefix upper key
-
+            let inPrefix = inEqualityPrefixOf prefix
             let slots = slots |> List.filter (fun (key, _) -> inPrefix key)
 
             let! scan =
@@ -661,8 +591,6 @@ module internal Dml =
                 Transaction.slotsOf (indexSpace index) txn
                 |> List.filter (fun (key, _) -> inIndexRange lowerBytes upperBytes key)
 
-            let rowOf = indexRowDecoder schema positions mask
-
             let! scan =
                 RowStore.scanAtRawMasked
                     (indexSpace index)
@@ -673,11 +601,102 @@ module internal Dml =
                     scope
                     store
 
-            let rows =
-                opOfIndexScan rowOf (fun key -> inIndexRange lowerBytes upperBytes key) slots scan
-
+            let rowOf = indexRowDecoder schema positions mask
+            let rows = opOfIndexScan rowOf (inIndexRange lowerBytes upperBytes) slots scan
             if limit > 0 then return Op.take limit rows else return rows
         }
+
+    /// UNIQUE索引のキーを作る（NULLを含む場合はNone）。
+    let private uniqueKeyOf (access: IndexAccess) (values: SqlValue array) =
+        let keyValues = access.Columns |> List.map (fun i -> values.[i])
+
+        if keyValues |> List.exists SqlValue.isNull then
+            None
+        else
+            Some keyValues
+
+    /// UNIQUE索引値の予約を増減する（NULLは予約しない）。
+    let private changeUniqueReservationAt
+        (change: string -> byte array -> Transaction -> Transaction)
+        (txn: Transaction)
+        (access: IndexAccess)
+        =
+        function
+        | None -> ret txn
+        | Some(values: SqlValue array) ->
+            match uniqueKeyOf access values with
+            | None -> ret txn
+            | Some keyValues ->
+                KeyBuilder.ofValues keyValues
+                |> Result.map (fun key -> change access.Index.Name key txn)
+
+    /// UNIQUE索引値を予約する。
+    let private reserveUniqueValuesAt =
+        changeUniqueReservationAt Transaction.reserveUnique
+
+    /// txn内で消えたUNIQUE値の予約を解放する（最終状態に残らない値は競合しない）。
+    let private releaseUniqueValuesAt =
+        changeUniqueReservationAt Transaction.releaseUnique
+
+    /// 準備済み位置から索引キーを作る（行ごとの列名解決を避ける）。
+    let private indexKeyAt (access: IndexAccess) (row: SqlValue array) =
+        let values = access.Columns |> List.map (fun i -> row.[i])
+        let primary = access.Primary |> List.map (fun i -> row.[i])
+        KeyBuilder.ofIndexAndPrimary values primary
+
+    /// 1つの索引について旧行→新行の差分を反映する。
+    let private applyOneIndexChange
+        (txn: Transaction)
+        (access: IndexAccess)
+        (oldRow: SqlValue array option)
+        (newRow: SqlValue array option)
+        =
+        let index = access.Index
+
+        let reserved =
+            if index.Unique then
+                releaseUniqueValuesAt txn access oldRow
+                >>= fun afterOld -> reserveUniqueValuesAt afterOld access newRow
+            else
+                ret txn
+
+        let space = indexSpace index
+
+        match oldRow, newRow with
+        | None, None -> reserved
+        | None, Some row ->
+            reserved
+            >>= fun txn ->
+                indexKeyAt access row
+                |> Result.map (fun key -> Transaction.put space key EmptyIndexValue txn)
+        | Some row, None ->
+            reserved
+            >>= fun txn ->
+                indexKeyAt access row
+                |> Result.map (fun key -> Transaction.remove space key txn)
+        | Some oldValue, Some newValue ->
+            reserved
+            >>= fun txn ->
+                indexKeyAt access oldValue
+                >>= fun oldKey ->
+                    indexKeyAt access newValue
+                    |> Result.map (fun newKey ->
+                        if Bytes.compare oldKey newKey = 0 then
+                            txn
+                        else
+                            let removed = Transaction.remove space oldKey txn
+                            Transaction.put space newKey EmptyIndexValue removed)
+
+    /// 旧行と新行の差分を索引へ反映する。
+    /// 同じ索引キーなら上書きだけ行い、キーが変わった場合だけ旧キーを削除する。
+    let private applyIndexChange
+        (txn: Transaction)
+        (accesses: IndexAccess list)
+        (oldRow: SqlValue array option)
+        (newRow: SqlValue array option)
+        =
+        accesses
+        |> foldOk (fun current access -> applyOneIndexChange current access oldRow newRow) txn
 
     /// 準備済み索引アクセスで1行をtransactionに積む（ホットパス用）。
     let insertWithKeyPrepared

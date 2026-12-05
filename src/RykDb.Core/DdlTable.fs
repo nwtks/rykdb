@@ -5,30 +5,20 @@
 namespace RykDb.Core
 
 module internal DdlTable =
-    /// 暗黙UNIQUE制約の列（列制約 + テーブル制約）。
-    let private implicitUniqueColumns (c: CreateTable) (schema: TableSchema) =
-        (schema.Columns
-         |> List.filter (fun col -> col.Constraint.Unique)
-         |> List.map (fun col -> [ col.Name ]))
-        @ (c.Constraints
-           |> List.choose (fun tc ->
-               match tc with
-               | TableConstraint.UniqueColumns cols -> Some cols
-               | _ -> None))
+    /// 全列のDEFAULTを検証する。
+    let private validateColumnDefaults (schema: TableSchema) =
+        schema.Columns
+        |> List.map DdlDefault.validateColumnDefault
+        |> all
+        |> Result.map ignore
 
-    /// 暗黙UNIQUE索引の定義。
-    let private implicitUniqueIndexes (c: CreateTable) (state: ExecState) (columns: string list list) =
-        columns
-        |> List.mapi (fun i cols ->
-            let indexName = Catalog.implicitIndexName c.Name i
-
-            {
-                IndexName = indexName
-                TableName = c.Name
-                Columns = cols
-                Unique = true
-                StorageName = Some(DdlStorageName.uniqueStorage (Keyspace.index indexName) state.Catalog)
-            })
+    /// CREATE TABLEの名前・既定値・外部キーを検証し、外部キー定義を返す。
+    let private validateCreateTable (c: CreateTable) (schema: TableSchema) (state: ExecState) =
+        result {
+            do! Keyspace.validateName "テーブル" c.Name
+            do! validateColumnDefaults schema
+            return! ForeignKey.resolveCreatedTable state.Catalog schema c
+        }
 
     /// CREATE TABLEのカタログ定義。
     let private createTableDefinition
@@ -41,6 +31,62 @@ module internal DdlTable =
             StorageName = Some(DdlStorageName.uniqueStorage (Keyspace.table c.Name) state.Catalog)
         }
 
+    /// 列制約由来の暗黙UNIQUE列。
+    let private columnUniqueColumns (schema: TableSchema) =
+        schema.Columns
+        |> List.filter (fun col -> col.Constraint.Unique)
+        |> List.map (fun col -> [ col.Name ])
+
+    /// テーブル制約由来の暗黙UNIQUE列。
+    let private tableUniqueColumns (c: CreateTable) =
+        c.Constraints
+        |> List.choose (fun tc ->
+            match tc with
+            | TableConstraint.UniqueColumns cols -> Some cols
+            | _ -> None)
+
+    /// 暗黙UNIQUE制約の列（列制約 + テーブル制約）。
+    let private implicitUniqueColumns (c: CreateTable) (schema: TableSchema) =
+        columnUniqueColumns schema @ tableUniqueColumns c
+
+    /// 暗黙UNIQUE索引1件の定義。
+    let private implicitIndexDefinition (c: CreateTable) (state: ExecState) (i: int) (cols: string list) =
+        let indexName = Catalog.implicitIndexName c.Name i
+
+        {
+            IndexName = indexName
+            TableName = c.Name
+            Columns = cols
+            Unique = true
+            StorageName = Some(DdlStorageName.uniqueStorage (Keyspace.index indexName) state.Catalog)
+        }
+
+    /// 暗黙UNIQUE索引の定義。
+    let private implicitUniqueIndexes (c: CreateTable) (state: ExecState) (columns: string list list) =
+        columns |> List.mapi (implicitIndexDefinition c state)
+
+    /// テーブルと暗黙UNIQUE索引をカタログへ追加する。
+    let private catalogAfterCreate
+        (tableDefn: TableDefinition)
+        (implicitIndexes: IndexDefinition list)
+        (catalog: Catalog)
+        =
+        implicitIndexes
+        |> List.fold (fun cat idx -> Catalog.addIndex idx cat) (Catalog.addTable tableDefn catalog)
+
+    /// テーブルと暗黙UNIQUE索引のkeyspaceを列挙する。
+    let private spacesOfCreatedTable (tableDefn: TableDefinition) (implicitIndexes: IndexDefinition list) =
+        Catalog.tableStorage tableDefn
+        :: (implicitIndexes |> List.map Catalog.indexStorage)
+
+    /// 複数のkeyspaceをチャンク単位で空にする。
+    let private clearSpaces (spaces: string list) (state: ExecState) =
+        spaces |> foldOk (fun st sp -> ExecState.clearSpaceChunksResult sp st) state
+
+    /// カタログを保存し、古いkeyspaceを空にしてから確定させる。
+    let private saveCreatedTable (catalog: Catalog) (spaces: string list) (state: ExecState) =
+        clearSpaces spaces state >>= ExecState.saved catalog
+
     /// CREATE TABLE本体（排他は呼び出し側で取る）。
     let private createTableCore (c: CreateTable) (state: ExecState) =
         let existing = Catalog.findTable c.Name state.Catalog
@@ -50,35 +96,16 @@ module internal DdlTable =
         | Some _, false -> err (sprintf "テーブル%sは既に存在します" c.Name |> DbError.alreadyExists)
         | None, _ ->
             result {
-                do! Keyspace.validateName "テーブル" c.Name
                 let! schema = TableSchema.ofCreateTable c
-
-                do!
-                    schema.Columns
-                    |> List.map DdlDefault.validateColumnDefault
-                    |> all
-                    |> Result.map ignore
-
-                let! foreignKeys = ForeignKey.resolveCreatedTable state.Catalog schema c
-
+                let! foreignKeys = validateCreateTable c schema state
                 let tableDefn = createTableDefinition c schema foreignKeys state
 
                 let implicitIndexes =
                     implicitUniqueColumns c schema |> implicitUniqueIndexes c state
 
-                let catalog1 = Catalog.addTable tableDefn state.Catalog
-
-                let catalog2 =
-                    implicitIndexes |> List.fold (fun cat idx -> Catalog.addIndex idx cat) catalog1
-
-                let spaces =
-                    Catalog.tableStorage tableDefn
-                    :: (implicitIndexes |> List.map Catalog.indexStorage)
-
-                let! cleaned =
-                    spaces |> foldOk (fun st sp -> ExecState.clearSpaceChunksResult sp st) state
-
-                return! ExecState.saved catalog2 cleaned
+                let catalog2 = catalogAfterCreate tableDefn implicitIndexes state.Catalog
+                let spaces = spacesOfCreatedTable tableDefn implicitIndexes
+                return! saveCreatedTable catalog2 spaces state
             }
 
     /// CREATE TABLE。
@@ -88,6 +115,39 @@ module internal DdlTable =
         match Catalog.findTable c.Name state.Catalog with
         | Some _ when c.IfNotExists -> ret state
         | _ -> createTableCore c |> ExecState.exclusiveDdl state
+
+    /// 子テーブルのFKから参照されていないことを検査する。
+    let private checkNoReferencingTables (defn: TableDefinition) (state: ExecState) =
+        match
+            state.Catalog.Tables
+            |> List.filter (fun t -> not (Catalog.eqName t.Name defn.Name))
+            |> List.tryFind (fun t -> t.ForeignKeys |> List.exists (fun fk -> Catalog.eqName fk.ParentTable defn.Name))
+        with
+        | Some child ->
+            sprintf "テーブル%sは%sの外部キーから参照されているため削除できません" defn.Name child.Name
+            |> DbError.constraintViolation
+            |> err
+        | None -> ret ()
+
+    /// 削除対象のテーブルと索引のkeyspaceを列挙する。
+    let private spacesOfDroppedTable (defn: TableDefinition) (state: ExecState) =
+        Catalog.toSchema defn
+        |> Result.map (fun schema ->
+            let withIndexes =
+                { schema with
+                    Indexes = Catalog.indexSchemasOf schema.Name state.Catalog
+                }
+
+            Catalog.tableStorage defn
+            :: (withIndexes.Indexes |> List.map (fun index -> index.Storage)))
+
+    /// カタログ保存後の後始末（成功したらジャーナルを外す）。
+    let private finishDrop (spaces: string list) (next: ExecState) (state: ExecState) =
+        match clearSpaces spaces next with
+        | Ok cleaned ->
+            DropCleanup.remove state.Store.Root spaces |> ignore
+            cleaned
+        | Error _ -> next
 
     /// DROP TABLE。
     /// 手順:
@@ -103,38 +163,11 @@ module internal DdlTable =
                 err (sprintf "テーブル%sが存在しません" name |> DbError.notFound)
         | Some defn ->
             result {
-                let! () =
-                    match
-                        state.Catalog.Tables
-                        |> List.filter (fun t -> not (Catalog.eqName t.Name defn.Name))
-                        |> List.tryFind (fun t ->
-                            t.ForeignKeys |> List.exists (fun fk -> Catalog.eqName fk.ParentTable defn.Name))
-                    with
-                    | Some child ->
-                        sprintf "テーブル%sは%sの外部キーから参照されているため削除できません" defn.Name child.Name
-                        |> DbError.constraintViolation
-                        |> err
-                    | None -> ret ()
-
-                let! schema = Catalog.toSchema defn
-
-                let withIndexes =
-                    { schema with
-                        Indexes = Catalog.indexSchemasOf schema.Name state.Catalog
-                    }
-
-                let spaces =
-                    Catalog.tableStorage defn
-                    :: (withIndexes.Indexes |> List.map (fun index -> index.Storage))
-
+                do! checkNoReferencingTables defn state
+                let! spaces = spacesOfDroppedTable defn state
                 let! () = DropCleanup.add state.Store.Root spaces
                 let! next = ExecState.saved (Catalog.removeTable name state.Catalog) state
-
-                match spaces |> foldOk (fun st sp -> ExecState.clearSpaceChunksResult sp st) next with
-                | Ok cleaned ->
-                    DropCleanup.remove state.Store.Root spaces |> ignore
-                    return cleaned
-                | Error _ -> return next
+                return finishDrop spaces next state
             }
 
     /// DROP TABLE

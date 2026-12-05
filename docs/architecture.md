@@ -149,14 +149,14 @@ flowchart TB
 | ---------------- | ----------------------------------------------------- | --------------------------------------------------- |
 | インターフェース | `Session`、CLI、Server                                | 全層                                                |
 | 実行             | `Engine`、`Binder`、`PlanBuilder`、`Optimizer`、`Ops` | RowStore、Catalog、Transactions                     |
-| 行ストア         | `RowStore`、`Dml`、`Catalog`、`VersionCoordinator`    | StorageEngine、Compaction、VersionSet、Transactions |
+| 行ストア         | `RowStore`、`RowDml`、`Catalog`、`VersionCoordinator`    | StorageEngine、Compaction、VersionSet、Transactions |
 | トランザクション | `Transactions`                                        | Memtable.Entry、Types、Errors                       |
 | ストレージ       | `StorageEngine`と配下                                 | Types、Serialization、Errors                        |
 | SQL              | Lexer、Parser、Ast                                    | Types、Errors                                       |
 
 `Transactions`は`RowStore`を参照しない。
-依存方向は`Dml / RowStore -> Transactions -> Memtable.Entry`である。
-`Dml`が行と索引を`Transaction`へ積み、
+依存方向は`RowDml / RowStore -> Transactions -> Memtable.Entry`である。
+`RowDml`が行と索引を`Transaction`へ積み、
 `Engine`がコミット時に`TransactionManager.commit`の結果を
 `RowStore.commitToStoreWith`へ渡す。
 
@@ -191,11 +191,11 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 | `Op`、`OpsFilter`、`OpsProject`、`OpsSort`、`OpsDistinct`、`OpsSetOp`、`OpsAggregate`、`ExtSort`、`SpillRun`、`Spill`                                                                                                                          | pull演算子、ソート、集約、退避                                                                |
 | `OpsJoinNested`、`OpsJoinHash`、`OpsJoinMerge`、`OpsJoinSemiAnti`、`OpsJoinMark`、`OpsJoinShared`                                                                                                                                              | 結合（入れ子・ハッシュ・マージ・セミ / アンチ・マーク）                                       |
 | `Logical`、`CostModel`、`Analyzer`、`JoinOrder`、`JoinPlanning`、`PlanBuilderPredicates`、`PlanBuilderSelect`、`PlanBuilderJoinTypes`、`PlanBuilderJoinStep`、`PlanBuilderJoinOrder`、`PlanBuilderJoinBushy`、`PlanBuilderJoin`、`PlanBuilder` | 論理代数、統計、結合順、述語分類、集約・並び、結合型・昇格・順序・bushy・積み上げ、計画の入口 |
-| `OutputSchema`、`ScanNeeds`、`JoinPlan`、`OptimizerJoinExec`、`OptimizerJoinFrames`、`OptimizerExec`、`OptimizerExplain`、`DecorrelateShared`、`DecorrelateSemi`、`DecorrelateScalar`、`DecorrelateMark`、`Decorrelate`                        | 物理計画、実行、EXPLAIN、相関解除                                                             |
+| `OutputSchema`、`ScanNeeds`、`JoinPlan`、`OptimizerJoinExec`、`OptimizerJoinFrames`、`OptimizerExec`、`PlanExplain`、`DecorrelateShared`、`DecorrelateSemi`、`DecorrelateScalar`、`DecorrelateMark`、`Decorrelate`                             | 物理計画、実行、EXPLAIN、相関解除                                                             |
 | `PlanScope`、`PlanCorrelated`、`PlanSetOp`、`Plan`                                                                                                                                                                                             | 外側スコープ、相関実行、集合演算、計画の入口                                                  |
-| `RowKey`、`Dml`、`ForeignKey`、`ExecContext`、`DmlOpsShared`、`DmlOpsInsert`、`DmlOpsUpdate`、`DmlOpsDelete`、`DmlOps`                                                                                                                         | DMLと参照整合性                                                                               |
-| `DdlDefault`、`DdlStorageName`、`DdlTable`、`DdlIndex`、`DdlAlter`、`EngineMeta`                                                                                                                                                               | DDL、`SHOW` / `DESCRIBE`のメタデータ                                                          |
-| `Engine`、`DatabaseHost`、`CommitDurability`、`Session`、`SessionPool`                                                                                                                                                                         | 文実行、共有状態、グループfsync、接続API                                                      |
+| `RowKey`、`RowDml`、`ForeignKey`、`ExecContext`、`DmlOpsShared`、`DmlOpsInsert`、`DmlOpsUpdate`、`DmlOpsDelete`、`DmlOps`                                                                                                                         | DMLと参照整合性                                                                               |
+| `DdlDefault`、`DdlStorageName`、`DdlTable`、`DdlIndex`、`DdlAlter`、`EngineMeta`、`AnalyzeResult`                                                                                                                                              | DDL、`SHOW` / `DESCRIBE`のメタデータ、`ANALYZE`の結果行                                       |
+| `DmlCandidateScan`、`Engine`、`DatabaseHost`、`CommitDurability`、`Session`、`SessionPool`                                                                                                                                                     | 文実行、共有状態、グループfsync、接続API                                                      |
 
 ### F#コンパイル順
 
@@ -210,17 +210,17 @@ Errors -> Types -> LoadedRow -> Writer -> Cursor -> Serialization -> KeyCodec ->
     -> TableSchema -> CatalogTypes -> CatalogSerialization -> Catalog -> Schema -> Scalar -> Eval -> Op -> SpillRun -> Spill -> ExtSort
     -> OpsJoinShared -> OpsJoinMerge -> OpsJoinHash -> OpsJoinNested -> OpsJoinSemiAnti -> OpsJoinMark
     -> AggExpr -> OpsFilter -> OpsProject -> OpsSort -> OpsDistinct -> OpsSetOp -> OpsAggregate
-    -> RowKey -> Dml -> ForeignKey -> ExecContext
+    -> RowKey -> RowDml -> ForeignKey -> ExecContext
     -> DmlOpsShared -> DmlOpsInsert -> DmlOpsUpdate -> DmlOpsDelete -> DmlOps -> Binder
     -> Logical -> CostModel -> Analyzer -> JoinOrder -> JoinPlanning
     -> PlanBuilderPredicates -> PlanBuilderSelect
     -> PlanBuilderJoinTypes -> PlanBuilderJoinStep -> PlanBuilderJoinOrder
     -> PlanBuilderJoinBushy -> PlanBuilderJoin -> PlanBuilder
-    -> OutputSchema -> ScanNeeds -> JoinPlan -> OptimizerJoinExec -> OptimizerJoinFrames -> OptimizerExec -> OptimizerExplain -> ValueSet
+    -> OutputSchema -> ScanNeeds -> JoinPlan -> OptimizerJoinExec -> OptimizerJoinFrames -> OptimizerExec -> PlanExplain -> ValueSet
     -> DecorrelateShared -> DecorrelateSemi -> DecorrelateScalar -> DecorrelateMark -> Decorrelate
     -> PlanScope -> PlanCorrelated -> PlanSetOp -> Plan
     -> DropCleanup -> ExecState -> StatsCollector -> DdlDefault -> DdlStorageName -> DdlTable -> DdlIndex -> DdlAlter
-    -> EngineMeta -> Engine
+    -> EngineMeta -> AnalyzeResult -> DmlCandidateScan -> Engine
     -> CommitDurability -> DatabaseHost -> Session -> SessionPool
 ```
 
@@ -841,7 +841,7 @@ INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時�
   `BaseSlots`は文開始時の索引スロットを1回だけ`Transaction.slotsOf`で変換したもので、
   行ごとの`Map.toList`＋再ソート（`O(txn log txn)`）を避ける。
   `Added`は文内で確定した「UNIQUEキー→主キー」の不変`Map`で、後続行との重複を`O(log n)`で見つける。
-  ストア側のprefix走査は`Dml.scanByIndexPrefixWithSlots`に`BaseSlots`を渡す。
+  ストア側のprefix走査は`RowDml.scanByIndexPrefixWithSlots`に`BaseSlots`を渡す。
 - UPDATEのUNIQUE検査は「値が変わった行の新しい値」だけを索引prefixで引く。
   代入対象に索引列が無い索引は検査しない。
   同一文で同じ値になる行は、値が変わらない行も含めた集合で検出する。
@@ -1094,7 +1094,7 @@ NULLキーは一致しない（ハッシュ結合のキーから外す）ので�
 走査は接頭辞境界で停止し、論理キーだけを返す。
 
 索引キーの構築では列名から位置への解決を文単位で1回だけ行う
-（`Dml.prepareIndexAccess`）。
+（`RowDml.prepareIndexAccess`）。
 `INSERT` / `UPDATE` / `DELETE`は準備済み`IndexAccess`を共有し、
 行ごとの`TableSchema.requireIndexOf`を避ける。
 
@@ -1326,7 +1326,7 @@ DDLはDBごとの`RootRuntime`で排他する。
 3. 索引keyspaceを後始末ジャーナル（`.drop-cleanup`）へ書く。
 4. 古い索引エントリのtombstoneを作る。
 5. 8192行・目安8MiBずつbackfillをコミットする。
-   走査は索引列と主キーだけを復号する（`Dml.scanByPrimaryKeyMasked`）。
+   走査は索引列と主キーだけを復号する（`RowDml.scanByPrimaryKeyMasked`）。
 6. カタログへ索引定義を保存し、ジャーナルから索引keyspaceを外す。
 
 `ALTER TABLE ... RENAME TO` / `ALTER INDEX ... RENAME TO`はカタログだけを更新する。

@@ -1,10 +1,10 @@
 // ===========================================================================
-// OptimizerExplain — EXPLAINと公開API。
+// PlanExplain — 論理計画のEXPLAIN表示。
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal OptimizerExplain =
+module internal PlanExplain =
     /// EXPLAINの作業項目。
     type private ExplainItem =
         {
@@ -94,8 +94,8 @@ module internal OptimizerExplain =
         CostModel.rowBytesOfTypes (schema.Columns |> Seq.map _.DataType)
 
     /// 索引走査で主キーfetchが必要なときの表示（` + Fetch`）を返す。
-    let private explainFetchSuffix (item: ExplainItem) (name: string) (method: ScanMethod) =
-        match method with
+    let private explainFetchSuffix (item: ExplainItem) (name: string) =
+        function
         | ScanMethod.IndexLookup(indexName, _)
         | ScanMethod.IndexRangeScan(indexName, _, _) ->
             match item.Context.ScanNeeds.TryGetValue(box item.Tree) with
@@ -204,7 +204,6 @@ module internal OptimizerExplain =
         =
         let leftSchema = OutputSchema.outputOfMemo item.Context item.Schema memo left
         let rightSchema = OutputSchema.outputOfMemo item.Context item.Schema memo right
-
         let plan = JoinPlan.semiAntiPlan item.Context leftSchema rightSchema left right on
 
         let kindText =
@@ -292,7 +291,6 @@ module internal OptimizerExplain =
                 explainAlgorithmText algorithm
 
         let text = markJoinText algorithmText name whereOn keyOn nullKey
-
         text, [ explainChildOf item left leftSchema; explainChildOf item right rightSchema ]
 
     /// 集合演算のEXPLAIN表記。
@@ -424,7 +422,7 @@ module internal OptimizerExplain =
     /// 論理木をEXPLAIN用の行にする（実行しない）。
     /// `exec` と同じ規則で走査方法・結合アルゴリズムを選び、木を深さ優先で並べる。
     /// `actual` がSomeを返したノードには実測行数（`EXPLAIN ANALYZE`）を添える。
-    let explainWithCounts (actual: Logical -> int64 option) (ctx: ExecContext) (tree: Logical) (schema: Schema) =
+    let explainWithCounts (actual: Logical -> int64 option) (tree: Logical) (schema: Schema) (ctx: ExecContext) =
         let memo = OutputSchemaMemo()
 
         let ctx =
@@ -435,5 +433,4 @@ module internal OptimizerExplain =
         explainEmit actual memo [] [ explainChildItem 0 tree schema ctx ]
 
     /// 論理木をEXPLAIN用の行にする（実行しない。実測行数は添えない）。
-    let explain (ctx: ExecContext) (tree: Logical) (schema: Schema) =
-        explainWithCounts (fun _ -> None) ctx tree schema
+    let explain = explainWithCounts (fun _ -> None)

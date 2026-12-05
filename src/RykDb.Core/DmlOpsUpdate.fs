@@ -5,16 +5,84 @@
 namespace RykDb.Core
 
 module internal DmlOpsUpdate =
-    //open DmlOpsShared
+    /// 代入列の重複を検査する。
+    let private checkDuplicateTargets (assignments: (string * Expr) list) =
+        match assignments |> List.map fst |> SqlName.duplicate with
+        | Some name -> err (DbError.name (sprintf "UPDATEの列%sが重複しています" name))
+        | None -> ret ()
+
+    /// 代入列を列位置へ解決する。
+    let private resolveTargetPositions (schema: TableSchema) (assignments: (string * Expr) list) =
+        assignments
+        |> List.map (fun (name, _) -> TableSchema.requireIndexOf schema name)
+        |> all
+
+    /// UPDATEの代入列を解決する（重複と未知列を検査）。
+    let private updateTargets (schema: TableSchema) (assignments: (string * Expr) list) =
+        result {
+            do! checkDuplicateTargets assignments
+            return! resolveTargetPositions schema assignments
+        }
+
+    /// UPDATEの代入式とWHEREの型を検査する
+    /// （WHEREが修飾済みなら比較型の検査はそこで済んでいる）。
+    let private checkUpdateTypes
+        (targetSchema: Schema)
+        (assignExprs: Expr list)
+        (where: Expr option)
+        (qualifiedWhere: Expr option)
+        =
+        match qualifiedWhere with
+        | Some _ -> ret ()
+        | None ->
+            assignExprs @ Option.toList where
+            |> foldOk (fun () e -> Eval.checkComparableTypes targetSchema e) ()
+
+    /// 索引が更新対象列を含むか。
+    let private indexTouchesTargets (schema: TableSchema) (targetSet: Set<int>) (idx: IndexSchema) =
+        idx.Unique
+        && idx.Columns
+           |> List.exists (fun name ->
+               match TableSchema.indexOf schema name with
+               | Some i -> Set.contains i targetSet
+               | None -> false)
+
+    /// 更新対象の列を含むUNIQUE索引の、文開始時のスロット。
+    let private uniqueSlotsForTargets (schema: TableSchema) (targets: int list) (ctx: ExecContext) =
+        let targetSet = Set.ofList targets
+
+        schema.Indexes
+        |> List.filter (indexTouchesTargets schema targetSet)
+        |> DmlOpsShared.baseSlotsOf ctx
+
+    /// UPDATEの検査と準備（対象位置・式・型・UNIQUEスロット）。
+    let private prepareUpdate
+        (schema: TableSchema)
+        (assignments: (string * Expr) list)
+        (where: Expr option)
+        (evalWhere: Expr option)
+        (qualifiedWhere: Expr option)
+        (ctx: ExecContext)
+        =
+        result {
+            let targetSchema = DmlOpsShared.targetSchemaOf schema
+            let assignExprs = List.map snd assignments
+            let resolve = Eval.prepare targetSchema (assignExprs @ Option.toList evalWhere)
+            let! targets = updateTargets schema assignments
+            do! Eval.checkPrepared resolve
+            do! checkUpdateTypes targetSchema assignExprs where qualifiedWhere
+            let uniqueSlots = uniqueSlotsForTargets schema targets ctx
+            return assignExprs, resolve, targets, uniqueSlots
+        }
 
     /// 値式を列位置へ対応付ける再帰本体（アキュムレータを明示する）。
     [<TailCall>]
     let rec private gatherWithLoop
         (acc: (int * SqlValue) list)
-        (evalOne: Expr -> DbResult<SqlValue>)
         (schema: TableSchema)
         (vs: Expr list)
         (ixs: int list)
+        (evalOne: Expr -> DbResult<SqlValue>)
         =
         match vs, ixs with
         | [], [] -> DbOk acc
@@ -26,7 +94,7 @@ module internal DmlOpsUpdate =
 
                 match SqlValue.coerce colDef.DataType value with
                 | Error e -> DbErr e
-                | Ok coerced -> gatherWithLoop ((i, coerced) :: acc) evalOne schema rest restIdx
+                | Ok coerced -> gatherWithLoop ((i, coerced) :: acc) schema rest restIdx evalOne
         | _ -> DbOk acc
 
     /// 値式を列位置に対応付け、型強制して(位置, 値)のリストにする。
@@ -42,41 +110,94 @@ module internal DmlOpsUpdate =
         (targets: int list)
         (row: SqlValue array)
         =
-        gatherWith (Eval.evalWithV resolve row) schema assignExprs targets
+        gatherWith schema assignExprs targets (Eval.evalWithV resolve row)
         |> DbResult.map (fun filled -> DmlOpsShared.scatter row.Length filled (fun i -> row.[i]))
 
-    /// 更新対象外の主キーが1行でもあればtrue（先頭で打ち切る）。
-    [<TailCall>]
-    let rec private existsOutsidePks (schema: TableSchema) (updatedPks: Set<SqlValue array>) (cur: Op) =
-        match Op.next cur with
-        | OpStep.OpError e -> Error e
-        | OpStep.OpDone -> Ok false
-        | OpStep.OpRow(row, next) ->
-            if Set.contains (TableSchema.primaryKeyOf schema row) updatedPks then
-                existsOutsidePks schema updatedPks next
-            else
-                Ok true
-
-    /// 更新後のUNIQUE索引に他行が残っていないか検査する。
-    /// `slots` は文開始時に1回だけ変換したtransactionのスロット。
-    let private checkExistingUpdated
-        (ctx: ExecContext)
+    /// 更新対象行の新しい行を作り、追加のバイト数を返す。
+    let private updateRowWithBytes
+        (resolve: Prepared)
         (schema: TableSchema)
-        (updatedPks: Set<SqlValue array>)
-        (slots: (byte array * SqlValue array option) list)
-        (pkMask: bool array)
-        (idx: IndexSchema)
-        (values: SqlValue array)
+        (assignExprs: Expr list)
+        (targets: int list)
+        (row: SqlValue array)
+        =
+        match updateAssign resolve schema assignExprs targets row with
+        | DbErr e -> DbErr e
+        | DbOk newRow -> DbOk(newRow, DmlOpsShared.rowByteCount row + DmlOpsShared.rowByteCount newRow + 24L)
+
+    /// UPDATEの対象行を走査して収集する（末尾再帰）。
+    [<TailCall>]
+    let rec private collectUpdateRow
+        (schema: TableSchema)
+        (resolve: Prepared)
+        (assignExprs: Expr list)
+        (where: Expr option)
+        (targets: int list)
+        (limitBytes: int64)
+        (acc: (SqlValue array * SqlValue array) list)
+        (bytes: int64)
+        (cur: Op)
+        =
+        match Op.next cur with
+        | OpStep.OpError e -> err e
+        | OpStep.OpDone -> ret (List.rev acc)
+        | OpStep.OpRow(row, next) ->
+            match DmlOpsShared.matchesWhere resolve row where with
+            | DbErr e -> err e
+            | DbOk false -> collectUpdateRow schema resolve assignExprs where targets limitBytes acc bytes next
+            | DbOk true ->
+                match updateRowWithBytes resolve schema assignExprs targets row with
+                | DbErr e -> err e
+                | DbOk(newRow, addedBytes) ->
+                    let bytes = bytes + addedBytes
+
+                    match DmlOpsShared.checkRowLimit "UPDATE" limitBytes bytes with
+                    | Error e -> err e
+                    | Ok() ->
+                        collectUpdateRow
+                            schema
+                            resolve
+                            assignExprs
+                            where
+                            targets
+                            limitBytes
+                            ((row, newRow) :: acc)
+                            bytes
+                            next
+
+    /// UPDATEの対象行を開いて収集する。
+    let private collectUpdates
+        (schema: TableSchema)
+        (resolve: Prepared)
+        (assignExprs: Expr list)
+        (where: Expr option)
+        (targets: int list)
+        (ctx: ExecContext)
+        (scan: bool array -> Result<Op, DbError>)
         =
         result {
-            let! scan =
-                Dml.scanByIndexPrefixWithSlots ctx.Store schema idx values 0 pkMask ctx.Visible (Some ctx.Scope) slots
-
-            match existsOutsidePks schema updatedPks scan with
-            | Error e -> return! err e
-            | Ok true -> return! err (DbError.constraintViolation (sprintf "UNIQUE制約に違反: %s" idx.Name))
-            | Ok false -> return ()
+            let! scan = scan (Array.create schema.Columns.Length true)
+            return! collectUpdateRow schema resolve assignExprs where targets ctx.Txn.LimitBytes [] 0L scan
         }
+
+    /// UNIQUE検査用の更新PK集合・対象位置・PKマスクを作る。
+    let private uniqueUpdateContext
+        (schema: TableSchema)
+        (targets: int list)
+        (updates: (SqlValue array * SqlValue array) list)
+        =
+        let updatedPks =
+            updates
+            |> List.map (fun (_, newRow) -> TableSchema.primaryKeyOf schema newRow)
+            |> Set.ofList
+
+        let targetPositions = Set.ofList targets
+        let pkMask = DmlOpsShared.primaryKeyMask schema
+        updatedPks, targetPositions, pkMask
+
+    /// 索引のキー列位置を求める。
+    let private indexPositionsOf (schema: TableSchema) (idx: IndexSchema) =
+        idx.Columns |> List.map (TableSchema.requireIndexOf schema) |> all
 
     /// 位置列から索引キーのバイト列を作る（NULLは対象外）。
     let private encodeKeyValues (positions: int list) (row: SqlValue array) =
@@ -121,9 +242,47 @@ module internal DmlOpsUpdate =
             (fun (seen, changed) (oldRow, newRow) -> collectOneChangedRow idx positions seen changed oldRow newRow)
             (Set.empty, [])
 
+    /// 文開始時のスロットを索引名で引く（無ければ内部エラー）。
+    let private baseSlotsFor (baseSlots: Map<string, (byte array * SqlValue array option) list>) (idx: IndexSchema) =
+        match Map.tryFind idx.Name baseSlots with
+        | Some slots -> ret slots
+        | None -> err (DbError.internalError (sprintf "UNIQUE索引%sの文開始スロットがありません" idx.Name))
+
+    /// 更新対象外の主キーが1行でもあればtrue（先頭で打ち切る）。
+    [<TailCall>]
+    let rec private existsOutsidePks (schema: TableSchema) (updatedPks: Set<SqlValue array>) (cur: Op) =
+        match Op.next cur with
+        | OpStep.OpError e -> Error e
+        | OpStep.OpDone -> Ok false
+        | OpStep.OpRow(row, next) ->
+            if Set.contains (TableSchema.primaryKeyOf schema row) updatedPks then
+                existsOutsidePks schema updatedPks next
+            else
+                Ok true
+
+    /// 更新後のUNIQUE索引に他行が残っていないか検査する。
+    /// `slots` は文開始時に1回だけ変換したtransactionのスロット。
+    let private checkExistingUpdated
+        (schema: TableSchema)
+        (updatedPks: Set<SqlValue array>)
+        (slots: (byte array * SqlValue array option) list)
+        (pkMask: bool array)
+        (idx: IndexSchema)
+        (values: SqlValue array)
+        (ctx: ExecContext)
+        =
+        result {
+            let! scan =
+                RowDml.scanByIndexPrefixWithSlots ctx.Store schema idx values 0 pkMask ctx.Visible (Some ctx.Scope) slots
+
+            match existsOutsidePks schema updatedPks scan with
+            | Error e -> return! err e
+            | Ok true -> return! err (DbError.constraintViolation (sprintf "UNIQUE制約に違反: %s" idx.Name))
+            | Ok false -> return ()
+        }
+
     /// 値が変わった行の既存キーを検査する。
     let private checkChangedRows
-        (ctx: ExecContext)
         (schema: TableSchema)
         (updatedPks: Set<SqlValue array>)
         (slots: (byte array * SqlValue array option) list)
@@ -131,6 +290,7 @@ module internal DmlOpsUpdate =
         (idx: IndexSchema)
         (positions: int list)
         (changed: SqlValue array list)
+        (ctx: ExecContext)
         =
         changed
         |> List.fold
@@ -138,19 +298,12 @@ module internal DmlOpsUpdate =
                 acc
                 >>= fun () ->
                     let values = positions |> List.map (fun i -> newRow.[i]) |> List.toArray
-                    checkExistingUpdated ctx schema updatedPks slots pkMask idx values)
+                    checkExistingUpdated schema updatedPks slots pkMask idx values ctx)
             (ret ())
-
-    /// 文開始時のスロットを索引名で引く（無ければ内部エラー）。
-    let private baseSlotsFor (baseSlots: Map<string, (byte array * SqlValue array option) list>) (idx: IndexSchema) =
-        match Map.tryFind idx.Name baseSlots with
-        | Some slots -> ret slots
-        | None -> err (DbError.internalError (sprintf "UNIQUE索引%sの文開始スロットがありません" idx.Name))
 
     /// 1つのUNIQUE索引について更新前後のキーを検査する。
     /// `baseSlots` は文開始時のtransactionスロット（索引名 -> スロット）。
     let private checkIndexUpdates
-        (ctx: ExecContext)
         (schema: TableSchema)
         (baseSlots: Map<string, (byte array * SqlValue array option) list>)
         (updatedPks: Set<SqlValue array>)
@@ -158,215 +311,113 @@ module internal DmlOpsUpdate =
         (pkMask: bool array)
         (updates: (SqlValue array * SqlValue array) list)
         (idx: IndexSchema)
+        (ctx: ExecContext)
         =
         result {
-            let! positions = idx.Columns |> List.map (TableSchema.requireIndexOf schema) |> all
+            let! positions = indexPositionsOf schema idx
 
             if not (positions |> List.exists (fun p -> Set.contains p targetPositions)) then
                 return ()
             else
                 let! _, changed = collectChangedRows idx positions updates
                 let! slots = baseSlotsFor baseSlots idx
-                return! checkChangedRows ctx schema updatedPks slots pkMask idx positions changed
+                return! checkChangedRows schema updatedPks slots pkMask idx positions changed ctx
         }
-
-    /// UNIQUE検査用の更新PK集合・対象位置・PKマスクを作る。
-    let private uniqueUpdateContext
-        (schema: TableSchema)
-        (targets: int list)
-        (updates: (SqlValue array * SqlValue array) list)
-        =
-        let updatedPks =
-            updates
-            |> List.map (fun (_, newRow) -> TableSchema.primaryKeyOf schema newRow)
-            |> Set.ofList
-
-        let targetPositions = Set.ofList targets
-        let pkMask = DmlOpsShared.primaryKeyMask schema
-        updatedPks, targetPositions, pkMask
-
-    /// 更新対象の列を含むUNIQUE索引の、文開始時のスロット。
-    let private uniqueSlotsForTargets (ctx: ExecContext) (schema: TableSchema) (targets: int list) =
-        let targetSet = Set.ofList targets
-
-        schema.Indexes
-        |> List.filter (fun idx ->
-            idx.Unique
-            && idx.Columns
-               |> List.exists (fun name ->
-                   match TableSchema.indexOf schema name with
-                   | Some i -> Set.contains i targetSet
-                   | None -> false))
-        |> DmlOpsShared.baseSlotsOf ctx
 
     /// 更新される全UNIQUE索引をまとめて検査する。
     /// `baseSlots` は更新対象の列を含むUNIQUE索引の文開始スロット。
     let private validateUniqueUpdates
-        (ctx: ExecContext)
         (schema: TableSchema)
         (baseSlots: Map<string, (byte array * SqlValue array option) list>)
         (targets: int list)
         (updates: (SqlValue array * SqlValue array) list)
+        (ctx: ExecContext)
         =
         let updatedPks, targetPositions, pkMask = uniqueUpdateContext schema targets updates
 
         schema.Indexes
         |> List.filter _.Unique
         |> foldOk
-            (fun () idx -> checkIndexUpdates ctx schema baseSlots updatedPks targetPositions pkMask updates idx)
+            (fun () idx -> checkIndexUpdates schema baseSlots updatedPks targetPositions pkMask updates idx ctx)
             ()
 
-    /// 更新対象行の新しい行を作り、追加のバイト数を返す。
-    let private updateRowWithBytes
-        (resolve: Prepared)
+    /// 1行を更新し、子の外部キーを検査する。
+    let private applyOneUpdate
         (schema: TableSchema)
-        (assignExprs: Expr list)
-        (targets: int list)
-        (row: SqlValue array)
-        =
-        match updateAssign resolve schema assignExprs targets row with
-        | DbErr e -> DbErr e
-        | DbOk newRow -> DbOk(newRow, DmlOpsShared.rowByteCount row + DmlOpsShared.rowByteCount newRow + 24L)
-
-    /// UPDATEの対象行を走査して収集する（末尾再帰）。
-    [<TailCall>]
-    let rec private collectUpdateRow
-        (resolve: Prepared)
-        (where: Expr option)
-        (schema: TableSchema)
-        (assignExprs: Expr list)
-        (limitBytes: int64)
-        (targets: int list)
-        (acc: (SqlValue array * SqlValue array) list)
-        (bytes: int64)
-        (cur: Op)
-        =
-        match Op.next cur with
-        | OpStep.OpError e -> err e
-        | OpStep.OpDone -> ret (List.rev acc)
-        | OpStep.OpRow(row, next) ->
-            match DmlOpsShared.matchesWhere resolve row where with
-            | DbErr e -> err e
-            | DbOk false -> collectUpdateRow resolve where schema assignExprs limitBytes targets acc bytes next
-            | DbOk true ->
-                match updateRowWithBytes resolve schema assignExprs targets row with
-                | DbErr e -> err e
-                | DbOk(newRow, addedBytes) ->
-                    let bytes = bytes + addedBytes
-
-                    match DmlOpsShared.checkRowLimit "UPDATE" limitBytes bytes with
-                    | Error e -> err e
-                    | Ok() ->
-                        collectUpdateRow
-                            resolve
-                            where
-                            schema
-                            assignExprs
-                            limitBytes
-                            targets
-                            ((row, newRow) :: acc)
-                            bytes
-                            next
-
-    /// UPDATEの対象行を開いて収集する。
-    let private collectUpdates
-        (scan: bool array -> Result<Op, DbError>)
+        (accesses: IndexAccess list)
+        (checks: ChildCheck list)
         (ctx: ExecContext)
-        (schema: TableSchema)
-        (resolve: Prepared)
-        (assignExprs: Expr list)
-        (where: Expr option)
-        (targets: int list)
+        (current: Transaction)
+        (oldRow: SqlValue array, newRow: SqlValue array)
         =
-        result {
-            let! scan = scan (Array.create schema.Columns.Length true)
-            return! collectUpdateRow resolve where schema assignExprs ctx.Txn.LimitBytes targets [] 0L scan
-        }
+        RowDml.updateRowPrepared current schema accesses oldRow newRow
+        >>= fun next ->
+            ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks newRow
+            |> Result.map (fun () -> next)
 
     /// 収集した更新をtransactionへ適用する（行ごとに外部キーを検査する）。
     let private applyUpdates
-        (ctx: ExecContext)
         (schema: TableSchema)
-        (accesses: Dml.IndexAccess list)
+        (accesses: IndexAccess list)
         (checks: ChildCheck list)
         (updates: (SqlValue array * SqlValue array) list)
         (txn: Transaction)
+        (ctx: ExecContext)
         =
-        updates
-        |> foldOk
-            (fun current (oldRow, newRow) ->
-                Dml.updateRowPrepared current schema accesses oldRow newRow
-                >>= fun next ->
-                    ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks newRow
-                    |> Result.map (fun () -> next))
-            txn
-
-    /// UPDATEの代入式とWHEREの型を検査する
-    /// （WHEREが修飾済みなら比較型の検査はそこで済んでいる）。
-    let private checkUpdateTypes
-        (targetSchema: Schema)
-        (assignExprs: Expr list)
-        (where: Expr option)
-        (qualifiedWhere: Expr option)
-        =
-        match qualifiedWhere with
-        | Some _ -> ret ()
-        | None ->
-            assignExprs @ Option.toList where
-            |> foldOk (fun () e -> Eval.checkComparableTypes targetSchema e) ()
-
-    /// UPDATEの代入列を解決する（重複と未知列を検査）。
-    let private updateTargets (schema: TableSchema) (assignments: (string * Expr) list) =
-        match assignments |> List.map fst |> SqlName.duplicate with
-        | Some name -> err (DbError.name (sprintf "UPDATEの列%sが重複しています" name))
-        | None ->
-            assignments
-            |> List.map (fun (name, _) -> TableSchema.requireIndexOf schema name)
-            |> all
+        updates |> foldOk (applyOneUpdate schema accesses checks ctx) txn
 
     /// 収集した更新を検査して適用する。
     let private validateAndApplyUpdates
-        (ctx: ExecContext)
         (schema: TableSchema)
         (uniqueSlots: Map<string, (byte array * SqlValue array option) list>)
         (targets: int list)
         (updates: (SqlValue array * SqlValue array) list)
+        (ctx: ExecContext)
         =
         result {
-            do! validateUniqueUpdates ctx schema uniqueSlots targets updates
-            let! accesses = Dml.prepareIndexAccess schema
+            do! validateUniqueUpdates schema uniqueSlots targets updates ctx
+            let! accesses = RowDml.prepareIndexAccess schema
             let! checks = ForeignKey.prepareChildChecks ctx.Catalog schema
-            let! txn2 = applyUpdates ctx schema accesses checks updates ctx.Txn
+            let! txn2 = applyUpdates schema accesses checks updates ctx.Txn ctx
             return txn2
+        }
+
+    /// 収集・検査・適用して影響行数を返す。
+    let private finishUpdate
+        (schema: TableSchema)
+        (assignExprs: Expr list)
+        (resolve: Prepared)
+        (evalWhere: Expr option)
+        (targets: int list)
+        (uniqueSlots: Map<string, (byte array * SqlValue array option) list>)
+        (ctx: ExecContext)
+        (scan: bool array -> Result<Op, DbError>)
+        =
+        result {
+            let! updates = collectUpdates schema resolve assignExprs evalWhere targets ctx scan
+            let! txn2 = validateAndApplyUpdates schema uniqueSlots targets updates ctx
+            return txn2, List.length updates
         }
 
     /// UPDATE。
     /// assignmentsの右辺は現在行で評価する。
     /// 検索キーは更新前の行の主キー。
-    /// 主キー列の変更は `Dml.updateRow` がConstraintViolationで拒否する
+    /// 主キー列の変更は `RowDml.updateRow` がConstraintViolationで拒否する
     /// （DELETE + INSERTを使う）。
     /// `scan` は候補行を開く関数（列マスクを受ける）。
     /// WHEREは行ごとに再評価するので、候補が広めでも正しさは変わらない。
     let updateWith
-        (scan: bool array -> Result<Op, DbError>)
-        (ctx: ExecContext)
         (schema: TableSchema)
         (assignments: (string * Expr) list)
         (where: Expr option)
         (evalWhere: Expr option)
         (qualifiedWhere: Expr option)
+        (ctx: ExecContext)
+        (scan: bool array -> Result<Op, DbError>)
         =
-        let targetSchema = DmlOpsShared.targetSchemaOf schema
-        let assignExprs = List.map snd assignments
-        let resolve = Eval.prepare targetSchema (assignExprs @ Option.toList evalWhere)
+        result {
+            let! assignExprs, resolve, targets, uniqueSlots =
+                prepareUpdate schema assignments where evalWhere qualifiedWhere ctx
 
-        updateTargets schema assignments
-        >>= fun targets ->
-            result {
-                do! Eval.checkPrepared resolve
-                do! checkUpdateTypes targetSchema assignExprs where qualifiedWhere
-                let uniqueSlots = uniqueSlotsForTargets ctx schema targets
-                let! updates = collectUpdates scan ctx schema resolve assignExprs evalWhere targets
-                let! txn2 = validateAndApplyUpdates ctx schema uniqueSlots targets updates
-                return txn2, List.length updates
-            }
+            return! finishUpdate schema assignExprs resolve evalWhere targets uniqueSlots ctx scan
+        }

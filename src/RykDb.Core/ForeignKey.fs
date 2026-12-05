@@ -7,7 +7,7 @@
 //      - 子のINSERT / UPDATEは親行の存在を要求する。
 //        検査は「行を書いた後」のtransaction状態で行う（この行自身を親にできる）。
 //      - 親のDELETEは参照している子行があるとConstraintViolation（削除前に行を検査）。
-//    親の主キーはUPDATEできない（`Dml.updateRow` が拒否する）ので、親のUPDATE検査は要らない。
+//    親の主キーはUPDATEできない（`RowDml.updateRow` が拒否する）ので、親のUPDATE検査は要らない。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -245,7 +245,7 @@ module internal ForeignKey =
                     let! key = KeyBuilder.ofValues values
 
                     let! found =
-                        Dml.getByPrimaryKeyBytesWithTxnMask store check.Parent key check.ProbeMask visible txn
+                        RowDml.getByPrimaryKeyBytesWithTxnMask store check.Parent key check.ProbeMask visible txn
 
                     if found.IsSome then
                         return ()
@@ -349,7 +349,7 @@ module internal ForeignKey =
             match check.Index with
             | Some idx ->
                 let! op =
-                    Dml.scanByIndexPrefixWithTxnMask
+                    RowDml.scanByIndexPrefixWithTxnMask
                         store
                         check.Child
                         idx
@@ -364,7 +364,7 @@ module internal ForeignKey =
             | None ->
                 if check.PrimaryKeyMatches then
                     let! op =
-                        Dml.scanByPrimaryKeyRangeWithTxnMask
+                        RowDml.scanByPrimaryKeyRangeWithTxnMask
                             store
                             check.Child
                             values
@@ -378,7 +378,7 @@ module internal ForeignKey =
                     return! anyRow (fun _ -> DbOk true) op
                 else
                     let! op =
-                        Dml.scanByPrimaryKeyWithTxnMask store check.Child 0 check.ScanMask visible (Some scope) txn
+                        RowDml.scanByPrimaryKeyWithTxnMask store check.Child 0 check.ScanMask visible (Some scope) txn
 
                     return! anyRow (fun row -> DbOk(rowMatches check.ChildPositions values row)) op
         }
@@ -467,7 +467,7 @@ module internal ForeignKey =
                 let! op =
                     match check.Index with
                     | Some idx ->
-                        Dml.scanByIndexPrefixWithTxnMask
+                        RowDml.scanByIndexPrefixWithTxnMask
                             store
                             check.Child
                             idx
@@ -478,7 +478,7 @@ module internal ForeignKey =
                             (Some scope)
                             txn
                     | None ->
-                        Dml.scanByPrimaryKeyWithTxnMask store check.Child 0 check.ScanMask visible (Some scope) txn
+                        RowDml.scanByPrimaryKeyWithTxnMask store check.Child 0 check.ScanMask visible (Some scope) txn
 
                 let! found =
                     anyRow

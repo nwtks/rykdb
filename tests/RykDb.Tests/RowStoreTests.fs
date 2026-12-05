@@ -66,8 +66,8 @@ let private commitInto (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
 
 /// 1行をtransactionに積む（まだDBには入らない）。
 let private insertWithKey (key: byte array) (txn: Transaction) (schema: TableSchema) (row: SqlValue array) =
-    Dml.prepareIndexAccess schema
-    >>= fun accesses -> Dml.insertWithKeyPrepared key txn schema accesses row
+    RowDml.prepareIndexAccess schema
+    >>= fun accesses -> RowDml.insertWithKeyPrepared key txn schema accesses row
 
 /// Closeの呼び出しを記録するだけのengine（RowStore.closeのテスト用）。
 type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<string>) =

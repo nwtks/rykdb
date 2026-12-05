@@ -65,8 +65,8 @@ let private rowOf (id: int) (email: string) (age: int) =
 
 /// 1行をtransactionに積む（まだDBには入らない）。
 let private insertWithKey (key: byte array) (txn: Transaction) (schema: TableSchema) (row: SqlValue array) =
-    Dml.prepareIndexAccess schema
-    >>= fun accesses -> Dml.insertWithKeyPrepared key txn schema accesses row
+    RowDml.prepareIndexAccess schema
+    >>= fun accesses -> RowDml.insertWithKeyPrepared key txn schema accesses row
 
 /// 主キーを計算して1行をtransactionに積む。
 let private insertRow (schema: TableSchema) (txn: Transaction) (row: SqlValue array) =
@@ -75,13 +75,13 @@ let private insertRow (schema: TableSchema) (txn: Transaction) (row: SqlValue ar
 /// 走査済みの行をそのまま使って更新する（主キー検索をやり直さない）。
 /// 主キーは変更できない（DELETE + INSERTを使う）。
 let private updateRow (txn: Transaction) (schema: TableSchema) (oldRow: SqlValue array) (newRow: SqlValue array) =
-    Dml.prepareIndexAccess schema
-    >>= fun accesses -> Dml.updateRowPrepared txn schema accesses oldRow newRow
+    RowDml.prepareIndexAccess schema
+    >>= fun accesses -> RowDml.updateRowPrepared txn schema accesses oldRow newRow
 
 /// 走査済みの行をそのまま使って削除する（主キー検索をやり直さない）。
 let private deleteRow (txn: Transaction) (schema: TableSchema) (oldRow: SqlValue array) =
-    Dml.prepareIndexAccess schema
-    >>= fun accesses -> Dml.deleteRowPrepared txn schema accesses oldRow
+    RowDml.prepareIndexAccess schema
+    >>= fun accesses -> RowDml.deleteRowPrepared txn schema accesses oldRow
 
 /// transactionのバッファをDBに流し込む。
 let private commitInto (store: RowStore) (nextSeq: uint64) (txn: Transaction) =

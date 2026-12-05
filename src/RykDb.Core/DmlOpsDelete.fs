@@ -5,6 +5,63 @@
 namespace RykDb.Core
 
 module internal DmlOpsDelete =
+    /// DELETEのWHEREの比較型を検査する（修飾済みなら不要）。
+    let private checkDeleteTypes (targetSchema: Schema) (where: Expr option) (qualifiedWhere: Expr option) =
+        match qualifiedWhere with
+        | Some _ -> ret ()
+        | None ->
+            where
+            |> Option.toList
+            |> foldOk (fun () e -> Eval.checkComparableTypes targetSchema e) ()
+
+    /// WHERE式から列参照を集める。
+    let private whereRefs =
+        Expr.fold
+            (fun acc x ->
+                match x with
+                | Expr.Column c -> c :: acc
+                | Expr.Name n -> { Qualifier = None; Name = n } :: acc
+                | _ -> acc)
+            []
+
+    /// 列参照を位置へ解決する（修飾付きが駄目なら非修飾で再試行）。
+    let private resolveWhereRef (targetSchema: Schema) (r: ColumnRef) =
+        match Schema.resolve r targetSchema with
+        | Ok i -> Some i
+        | Error _ ->
+            match Schema.resolve { Qualifier = None; Name = r.Name } targetSchema with
+            | Ok i -> Some i
+            | Error _ -> None
+
+    /// WHERE式の列参照を解決する（解決不能はNone）。
+    let private resolveWhereRefs (targetSchema: Schema) (w: Expr) =
+        w |> whereRefs |> List.map (resolveWhereRef targetSchema)
+
+    /// 解決済みの列位置からマスクを作る。
+    let private resolvedColumnsMask (width: int) (resolved: int option list) =
+        let mask = Array.create width false
+
+        for i in resolved |> List.choose id do
+            if i >= 0 && i < width then
+                mask.[i] <- true
+
+        mask
+
+    /// WHEREの参照列のマスクを作る（サブクエリ・解決不能な列は全列）。
+    let private whereColumnsMask (targetSchema: Schema) (width: int) (where: Expr option) =
+        let allColumns = Array.create width true
+
+        match where with
+        | None -> Array.create width false
+        | Some w when Expr.hasAnySubquery w -> allColumns
+        | Some w ->
+            let resolved = resolveWhereRefs targetSchema w
+
+            if List.exists Option.isNone resolved then
+                allColumns
+            else
+                resolvedColumnsMask width resolved
+
     /// 主キー列をマスクへ含める。
     let private markPrimaryKeyColumns (schema: TableSchema) (mask: bool array) =
         for i in schema.PrimaryKey do
@@ -26,47 +83,11 @@ module internal DmlOpsDelete =
                 if i >= 0 && i < mask.Length then
                     mask.[i] <- true
 
-    /// WHERE式の列参照を解決する（解決不能はNone）。
-    let private resolveWhereRefs (targetSchema: Schema) (w: Expr) =
-        let refs =
-            Expr.fold
-                (fun acc x ->
-                    match x with
-                    | Expr.Column c -> c :: acc
-                    | Expr.Name n -> { Qualifier = None; Name = n } :: acc
-                    | _ -> acc)
-                []
-                w
-
-        refs
-        |> List.map (fun r ->
-            match Schema.resolve r targetSchema with
-            | Ok i -> Some i
-            | Error _ ->
-                match Schema.resolve { Qualifier = None; Name = r.Name } targetSchema with
-                | Ok i -> Some i
-                | Error _ -> None)
-
-    /// WHEREの参照列のマスクを作る（サブクエリ・解決不能な列は全列）。
-    let private whereColumnsMask (targetSchema: Schema) (width: int) (where: Expr option) =
-        let allColumns = Array.create width true
-
-        match where with
-        | None -> Array.create width false
-        | Some w when Expr.hasAnySubquery w -> allColumns
-        | Some w ->
-            let resolved = resolveWhereRefs targetSchema w
-
-            if List.exists Option.isNone resolved then
-                allColumns
-            else
-                let mask = Array.create width false
-
-                for i in resolved |> List.choose id do
-                    if i >= 0 && i < width then
-                        mask.[i] <- true
-
-                mask
+    /// 主キー・索引・FK親検査に必要な列をマスクへ含める。
+    let private markRequiredColumns (schema: TableSchema) (checks: ParentDeleteCheck list) (mask: bool array) =
+        markPrimaryKeyColumns schema mask
+        markIndexColumns schema mask
+        markParentCheckColumns checks mask
 
     /// DELETEで読み直す必要のある列だけを残す列マスクを作る。
     let private deleteMaskFor
@@ -82,21 +103,38 @@ module internal DmlOpsDelete =
             whereMask
         else
             let mask = Array.copy whereMask
-            markPrimaryKeyColumns schema mask
-            markIndexColumns schema mask
-            markParentCheckColumns checks mask
+            markRequiredColumns schema checks mask
             mask
+
+    /// DELETEの検査と走査準備をまとめる。
+    let private prepareDelete
+        (schema: TableSchema)
+        (where: Expr option)
+        (evalWhere: Expr option)
+        (qualifiedWhere: Expr option)
+        (ctx: ExecContext)
+        =
+        result {
+            let targetSchema = DmlOpsShared.targetSchemaOf schema
+            let resolve = Eval.prepare targetSchema (Option.toList evalWhere)
+            do! Eval.checkPrepared resolve
+            do! checkDeleteTypes targetSchema where qualifiedWhere
+            let! accesses = RowDml.prepareIndexAccess schema
+            let! checks = ForeignKey.prepareParentDeleteChecks ctx.Catalog schema
+            let mask = deleteMaskFor targetSchema schema where checks
+            return resolve, accesses, checks, mask
+        }
 
     /// DELETEの候補行を集める再帰本体。
     /// 候補を溜め込むメモリをtransactionの上限へ計上する
     /// （FKの親検査は候補を揃えてから1回で行うため、収集段階で上限を検査する）。
     [<TailCall>]
     let rec private collectDeleteRow
-        (matched: SqlValue array -> DbResult<bool>)
-        (limitBytes: int64)
         (acc: SqlValue array list)
         (bytes: int64)
         (cur: Op)
+        (limitBytes: int64)
+        (matched: SqlValue array -> DbResult<bool>)
         =
         match Op.next cur with
         | OpStep.OpError e -> err e
@@ -104,72 +142,69 @@ module internal DmlOpsDelete =
         | OpStep.OpRow(row, next) ->
             match matched row with
             | DbErr e -> err e
-            | DbOk false -> collectDeleteRow matched limitBytes acc bytes next
+            | DbOk false -> collectDeleteRow acc bytes next limitBytes matched
             | DbOk true ->
                 let bytes = bytes + DmlOpsShared.rowByteCount row + 24L
 
                 match DmlOpsShared.checkRowLimit "DELETE" limitBytes bytes with
                 | Error e -> err e
-                | Ok() -> collectDeleteRow matched limitBytes (row :: acc) bytes next
+                | Ok() -> collectDeleteRow (row :: acc) bytes next limitBytes matched
 
     /// DELETEの候補行を開いて集める。
     let private collectDeleteRows
-        (scan: bool array -> Result<Op, DbError>)
         (limitBytes: int64)
         (mask: bool array)
+        (scan: bool array -> Result<Op, DbError>)
         (matched: SqlValue array -> DbResult<bool>)
         =
         result {
-            let! scan = scan mask
-            return! collectDeleteRow matched limitBytes [] 0L scan
+            let! scanOp = scan mask
+            return! collectDeleteRow [] 0L scanOp limitBytes matched
         }
-
-    /// DELETEのWHEREの比較型を検査する（修飾済みなら不要）。
-    let private checkDeleteTypes (targetSchema: Schema) (where: Expr option) (qualifiedWhere: Expr option) =
-        match qualifiedWhere with
-        | Some _ -> ret ()
-        | None ->
-            where
-            |> Option.toList
-            |> foldOk (fun () e -> Eval.checkComparableTypes targetSchema e) ()
 
     /// 収集した行をtombstoneで削除する。
     let private applyDeletes
-        (ctx: ExecContext)
         (schema: TableSchema)
-        (accesses: Dml.IndexAccess list)
+        (accesses: IndexAccess list)
         (rows: SqlValue array list)
+        (ctx: ExecContext)
         =
         rows
-        |> foldOk (fun txn row -> Dml.deleteRowPrepared txn schema accesses row) ctx.Txn
+        |> foldOk (fun txn row -> RowDml.deleteRowPrepared txn schema accesses row) ctx.Txn
+
+    /// 親検査を通してからtombstoneを適用する。
+    let private finishDelete
+        (schema: TableSchema)
+        (accesses: IndexAccess list)
+        (checks: ParentDeleteCheck list)
+        (rows: SqlValue array list)
+        (ctx: ExecContext)
+        =
+        result {
+            do! ForeignKey.checkParentDeletes ctx.Store ctx.Visible ctx.Scope ctx.Txn schema checks rows
+            let! txn2 = applyDeletes schema accesses rows ctx
+            return txn2, List.length rows
+        }
 
     /// DELETE。
     /// WHEREに合う行を主キー + 全索引にtombstoneで消す。
     /// `scan` は候補行を開く関数（列マスクを受ける）。
     /// 外部キーの親検査は候補行を揃えてから1回だけ行う（子の全走査を繰り返さない）。
     let deleteWith
-        (scan: bool array -> Result<Op, DbError>)
-        (ctx: ExecContext)
         (schema: TableSchema)
         (where: Expr option)
         (evalWhere: Expr option)
         (qualifiedWhere: Expr option)
+        (ctx: ExecContext)
+        (scan: bool array -> Result<Op, DbError>)
         =
-        let targetSchema = DmlOpsShared.targetSchemaOf schema
-        let resolve = Eval.prepare targetSchema (Option.toList evalWhere)
-
         result {
-            do! Eval.checkPrepared resolve
-            do! checkDeleteTypes targetSchema where qualifiedWhere
-            let! accesses = Dml.prepareIndexAccess schema
-            let! checks = ForeignKey.prepareParentDeleteChecks ctx.Catalog schema
-            let mask = deleteMaskFor targetSchema schema where checks
+            let! resolve, accesses, checks, mask =
+                prepareDelete schema where evalWhere qualifiedWhere ctx
 
             let! rows =
-                collectDeleteRows scan ctx.Txn.LimitBytes mask (fun row ->
+                collectDeleteRows ctx.Txn.LimitBytes mask scan (fun row ->
                     DmlOpsShared.matchesWhere resolve row evalWhere)
 
-            do! ForeignKey.checkParentDeletes ctx.Store ctx.Visible ctx.Scope ctx.Txn schema checks rows
-            let! txn2 = applyDeletes ctx schema accesses rows
-            return txn2, List.length rows
+            return! finishDelete schema accesses checks rows ctx
         }

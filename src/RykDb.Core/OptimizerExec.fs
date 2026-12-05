@@ -81,7 +81,7 @@ module internal OptimizerExec =
         | _ -> None
 
     /// 索引スキャンで追加の主キーlookupなしに読める列位置。
-    /// `Dml.indexAccessMasks` と同じ「索引列 + 主キー」の規則を使う。
+    /// `RowDml.indexAccessMasks` と同じ「索引列 + 主キー」の規則を使う。
     let private coveredColumns (ctx: ExecContext) (name: string) (indexName: string) =
         match ExecContext.schemaOf name ctx with
         | Error _ -> Set.empty
