@@ -28,20 +28,20 @@ module internal PlanScope =
     /// 内側で解決できず、外側スコープに一致する列参照の位置（0 = 直近）を返す。
     /// 外側スコープを先頭から走査して一致位置を返す。
     [<TailCall>]
-    let rec private outerScopeIndexGo (r: ColumnRef) (i: int) =
+    let rec private outerScopeIndexLoop (r: ColumnRef) (i: int) =
         function
         | [] -> None
         | s :: rest ->
             match Schema.resolve r s.Schema with
             | Ok _ -> Some i
-            | Error _ -> outerScopeIndexGo r (i + 1) rest
+            | Error _ -> outerScopeIndexLoop r (i + 1) rest
 
     /// 外側スコープの列参照を解決する。
     let outerScopeIndex (inner: Schema) (scopes: OuterScope list) (r: ColumnRef) =
         if Schema.resolve r inner |> Result.isOk || shadowedByInner inner r then
             None
         else
-            outerScopeIndexGo r 0 scopes
+            outerScopeIndexLoop r 0 scopes
 
     /// 論理木が直接参照する式を列挙する。
     /// 派生テーブル・集合演算の枝は別スコープなので含めない。
@@ -65,6 +65,10 @@ module internal PlanScope =
         | Logical.Derived _
         | Logical.SetOp _ -> [], []
 
+    /// 入れ子の相関から引き継ぐ外側スコープ位置を返す。
+    let private inheritedCorrelatedDepths (c: CorrelatedSubquery) =
+        c.Depths |> List.filter (fun d -> d >= 2) |> List.map (fun d -> d - 2)
+
     /// 論理木が相関している外側スコープの位置（0 = 直近の外側）を集める。
     /// 入れ子の相関サブクエリは、その `Depths` のうち深さ2以上
     /// （このクエリより外側への依存）だけを引き継ぐ。
@@ -82,16 +86,13 @@ module internal PlanScope =
                 match outerScopeIndex scopeSchema scopes { Qualifier = None; Name = n } with
                 | Some i -> i :: acc
                 | None -> acc
-            | Expr.CorrelatedSubquery c ->
-                c.Depths
-                |> List.filter (fun d -> d >= 2)
-                |> List.fold (fun acc d -> d - 2 :: acc) acc
+            | Expr.CorrelatedSubquery c -> inheritedCorrelatedDepths c |> List.fold (fun acc d -> d :: acc) acc
             | _ -> acc)
 
     /// 論理木を作業リストで辿って外側参照位置を集める。
     [<TailCall>]
-    let rec private outerRefsCollect (addExpr: Schema -> 'a -> Expr -> 'a) (acc: 'a) (work: (Schema * Logical) list) =
-        match work with
+    let rec private outerRefsCollect (addExpr: Schema -> 'a -> Expr -> 'a) (acc: 'a) =
+        function
         | [] -> acc
         | (scopeSchema, t) :: rest ->
             match t with
@@ -111,7 +112,7 @@ module internal PlanScope =
     /// 解決できない参照はそのまま残し、評価時の `NameError` に委ねる。
     /// 外側スコープを走査して列参照を行の値へ置き換える。
     [<TailCall>]
-    let rec private substituteOuterGo (r: ColumnRef) (scopes: OuterScope list) =
+    let rec private substituteOuterLoop (r: ColumnRef) (scopes: OuterScope list) =
         function
         | [] -> None
         | s :: rest ->
@@ -123,22 +124,21 @@ module internal PlanScope =
                     | SqlValue.Unloaded -> None
                     | v -> Some(Expr.Value v)
                 | _ -> None
-            | Error _ -> substituteOuterGo r scopes rest
+            | Error _ -> substituteOuterLoop r scopes rest
 
     /// 内側で解決できない列参照を外側行の値へ置き換える。
     let private substituteOuterRef (inner: Schema) (scopes: OuterScope list) (r: ColumnRef) =
         if Schema.resolve r inner |> Result.isOk || shadowedByInner inner r then
             None
         else
-            substituteOuterGo r scopes scopes
+            substituteOuterLoop r scopes scopes
 
     /// 外側の列参照を値に置き換える。
     let private substituteOuter (inner: Schema) (scopes: OuterScope list) =
-        Expr.rewrite (fun x ->
-            match x with
-            | Expr.Column c -> defaultArg (substituteOuterRef inner scopes c) x
-            | Expr.Name n -> defaultArg (substituteOuterRef inner scopes { Qualifier = None; Name = n }) x
-            | _ -> x)
+        Expr.rewrite (function
+            | Expr.Column c as x -> defaultArg (substituteOuterRef inner scopes c) x
+            | Expr.Name n as x -> defaultArg (substituteOuterRef inner scopes { Qualifier = None; Name = n }) x
+            | x -> x)
 
     /// 集合演算の枝を置換するときの作業フレーム。
     /// 枝は必ずコア（`SetOperations` を持たない）だが、
@@ -171,6 +171,24 @@ module internal PlanScope =
         | None -> ret None
         | Some e -> sub e |> Result.map Some
 
+    /// SELECT項目の式へ置換を適用する。
+    let private substituteItemsOf (sub: Expr -> Result<Expr, DbError>) (items: SelectItem list) =
+        items
+        |> List.map (fun i -> sub i.Expression |> Result.map (fun e -> { i with Expression = e }))
+        |> all
+
+    /// JOINのON式へ置換を適用する。
+    let private substituteJoinsOf (sub: Expr -> Result<Expr, DbError>) (joins: JoinClause list) =
+        joins
+        |> List.map (fun j -> sub j.On |> Result.map (fun e -> { j with On = e }))
+        |> all
+
+    /// ORDER BYの式へ置換を適用する。
+    let private substituteSortsOf (sub: Expr -> Result<Expr, DbError>) (keys: SortKey list) =
+        keys
+        |> List.map (fun k -> sub k.Expression |> Result.map (fun e -> { k with Expression = e }))
+        |> all
+
     /// SELECT文の各フィールドへ置換を適用する（集合演算の枝は外す）。
     let private substituteStatementFields
         (sub: Expr -> Result<Expr, DbError>)
@@ -178,25 +196,12 @@ module internal PlanScope =
         (s: SelectStatement)
         =
         result {
-            let! items =
-                s.Items
-                |> List.map (fun i -> sub i.Expression |> Result.map (fun e -> { i with Expression = e }))
-                |> all
-
-            let! joins =
-                s.Joins
-                |> List.map (fun j -> sub j.On |> Result.map (fun e -> { j with On = e }))
-                |> all
-
+            let! items = substituteItemsOf sub s.Items
+            let! joins = substituteJoinsOf sub s.Joins
             let! whereE = subOpt s.Where
             let! groupBy = s.GroupBy |> List.map sub |> all
             let! having = subOpt s.Having
-
-            let! orderBy =
-                s.OrderBy
-                |> List.map (fun k -> sub k.Expression |> Result.map (fun e -> { k with Expression = e }))
-                |> all
-
+            let! orderBy = substituteSortsOf sub s.OrderBy
             let! limit = subOpt s.Limit
             let! offset = subOpt s.Offset
 
@@ -214,6 +219,19 @@ module internal PlanScope =
                 }
         }
 
+    /// 枝の入力スキーマを取り出す（無ければFallback）。
+    let private schemaAndRestOf (fallback: Schema) =
+        function
+        | schema :: tail -> schema, tail
+        | [] -> fallback, []
+
+    /// 置換済みの枝から文を組み直す（`done'` は直近の枝を先頭に積んだリスト）。
+    let private completedStatementOf (frame: SubstituteFrame) (done': SetOperation list) =
+        Completed
+            { frame.Base with
+                SetOperations = done' |> List.rev
+            }
+
     /// 集合演算の枝を明示スタックで降りて置換する。
     [<TailCall>]
     let rec private substituteStatementLoop
@@ -227,10 +245,7 @@ module internal PlanScope =
                 match s.SetOperations with
                 | [] -> substituteStatementLoop substituteFields frames (Completed baseStmt)
                 | first :: rest ->
-                    let firstSchema, restSchemas =
-                        match branchSchemas with
-                        | schema :: tail -> schema, tail
-                        | [] -> inner, []
+                    let firstSchema, restSchemas = schemaAndRestOf inner branchSchemas
 
                     substituteStatementLoop
                         substituteFields
@@ -256,19 +271,9 @@ module internal PlanScope =
                     :: frame.Done
 
                 match frame.Rest with
-                | [] ->
-                    substituteStatementLoop
-                        substituteFields
-                        outerFrames
-                        (Completed
-                            { frame.Base with
-                                SetOperations = List.rev done'
-                            })
+                | [] -> substituteStatementLoop substituteFields outerFrames (completedStatementOf frame done')
                 | next :: rest ->
-                    let nextSchema, restSchemas =
-                        match frame.RestSchemas with
-                        | schema :: tail -> schema, tail
-                        | [] -> frame.Fallback, []
+                    let nextSchema, restSchemas = schemaAndRestOf frame.Fallback frame.RestSchemas
 
                     substituteStatementLoop
                         substituteFields
@@ -280,6 +285,12 @@ module internal PlanScope =
                          }
                          :: outerFrames)
                         (Visit(next.Statement, nextSchema, []))
+
+    /// 枝スキーマからコアと集合演算のスキーマを分ける。
+    let private coreAndSetOpSchemas (branchSchemas: Schema list) =
+        match branchSchemas with
+        | schema :: rest -> schema, rest
+        | [] -> Schema.Empty, []
 
     /// SELECT文の各式へ外側参照の置換を適用する（入れ子の文には入らない）。
     let private substituteFields (scopes: OuterScope list) (inner: Schema) (s: SelectStatement) =
@@ -294,9 +305,5 @@ module internal PlanScope =
     /// 枝2に外側と同じ名前の表があるだけで、枝1の外側参照を内側と誤判定しない。
     /// 枝は明示スタックで降りて戻りながら組み直す（自己再帰は全経路で末尾）。
     let substituteStatement (branchSchemas: Schema list) (scopes: OuterScope list) (stmt: SelectStatement) =
-        let coreSchema, setOpSchemas =
-            match branchSchemas with
-            | schema :: rest -> schema, rest
-            | [] -> Schema.Empty, []
-
+        let coreSchema, setOpSchemas = coreAndSetOpSchemas branchSchemas
         substituteStatementLoop (substituteFields scopes) [] (Visit(stmt, coreSchema, setOpSchemas))

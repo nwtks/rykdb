@@ -273,7 +273,16 @@ module internal DmlOpsUpdate =
         =
         result {
             let! scan =
-                RowDml.scanByIndexPrefixWithSlots ctx.Store schema idx values 0 pkMask ctx.Visible (Some ctx.Scope) slots
+                RowDml.scanByIndexPrefixWithSlots
+                    ctx.Store
+                    schema
+                    idx
+                    values
+                    0
+                    pkMask
+                    ctx.Visible
+                    (Some ctx.Scope)
+                    slots
 
             match existsOutsidePks schema updatedPks scan with
             | Error e -> return! err e

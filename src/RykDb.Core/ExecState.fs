@@ -7,8 +7,7 @@ namespace RykDb.Core
 /// 文の実行結果。
 /// <remarks>
 /// コンストラクタは非公開。構築は `Empty` / `Create` / `Affected` / `OfRows` だけ。
-/// `Create` は復号済みの `LoadedRow` だけを受け取るので、
-/// `SqlValue.Unloaded` を含む結果は型として作れない。
+/// `Create` は復号済みの `LoadedRow` だけを受け取るので、 `SqlValue.Unloaded` を含む結果は型として作れない。
 /// </remarks>
 [<Sealed>]
 type StatementResult internal (rowsAffected: int, columns: string array, rows: SqlValue array array) =
@@ -109,9 +108,9 @@ type internal Committed =
 
 /// 接続ローカルのtransaction状態。
 /// <remarks>
-/// 確定状態（`Committed`）は `DatabaseHost` が共有し、ここには接続だけが持つ
-/// transactionを置く。`Snapshot.SeqNo` はBEGIN時に固定されるので、
-/// 実行のたびに最新のStoreへ載せ替えても可視性（repeatable read）は変わらない。
+/// 確定状態（`Committed`）は `DatabaseHost` が共有し、ここには接続だけが持つ transactionを置く。
+///`Snapshot.SeqNo` はBEGIN時に固定されるので、実行のたびに最新のStoreへ載せ替えても
+/// 可視性（repeatable read）は変わらない。
 /// </remarks>
 type internal TxnState =
     {
@@ -136,7 +135,7 @@ type internal TxnState =
 
 module internal TxnState =
     /// transactionを持たない状態。
-    let none: TxnState =
+    let None: TxnState =
         {
             CatalogAtBegin = Catalog.Empty
             Active = None
@@ -151,8 +150,7 @@ module internal TxnState =
 
 /// 1回の文実行の入力（確定状態 + 接続ローカルのtransaction + 実行中の登録）。
 /// <remarks>
-/// `Registration` は実行中の文（暗黙transactionを含む）の一時的な登録で、
-/// 確定状態には載らない。
+/// `Registration` は実行中の文（暗黙transactionを含む）の一時的な登録で、確定状態には載らない。
 /// 読み取りは既存の名前（`Store` / `Catalog` / `Active` など）をそのまま使える。
 /// 更新は `Committed` / `Txn` を組み直す。
 /// </remarks>
@@ -188,7 +186,7 @@ module internal ExecState =
     let ofCommitted (state: Committed) =
         {
             Committed = state
-            Txn = TxnState.none
+            Txn = TxnState.None
             Registration = None
         }
 
@@ -296,7 +294,7 @@ module internal ExecState =
     ///   （判定は登録の種別。GC境界は種別を問わない `OldestExcept`）。
     /// - 新しいtransactionの開始と文の実行は排他の間ブロックされる（実行後は新しいカタログを見る）。
     /// </remarks>
-    let exclusiveDdlWith (state: ExecState) (run: ExecState -> Result<'a, DbError>) =
+    let private exclusiveDdlWith (state: ExecState) (run: ExecState -> Result<'a, DbError>) =
         state.Store.Runtime.WithExclusive(fun () ->
             if state.Store.Runtime.TransactionExists(state.Root, state.ActiveRegistration) then
                 DbError.conflict "実行中のtransactionがあります。COMMITまたはROLLBACKしてからDDLを実行してください" |> err
@@ -373,46 +371,49 @@ module internal ExecState =
 
     /// Opをチャンク単位で消費する（全件を実体化しない）。
     [<TailCall>]
-    let rec private applyOpChunksLoop apply (op: Op) (st: ExecState) =
+    let rec applyOpChunks
+        (apply: Transaction -> SqlValue array -> Result<Transaction, DbError>)
+        (op: Op)
+        (state: ExecState)
+        =
         match takeOpChunk BackfillChunkRows op with
-        | Ok([], _) -> ret st
+        | Ok([], _) -> ret state
         | Ok(chunk, rest) ->
-            match commitChunk apply chunk st with
-            | Ok st' -> applyOpChunksLoop apply rest st'
+            match commitChunk apply chunk state with
+            | Ok st' -> applyOpChunks apply rest st'
             | Error e -> err e
         | Error e -> err e
 
-    /// Opをチャンク単位で消費する（全件を実体化しない）。
-    let applyOpChunks (apply: Transaction -> SqlValue array -> Result<Transaction, DbError>) = applyOpChunksLoop apply
-
     /// keyspaceの全エントリをチャンク単位でtombstone消去する。
     /// <remarks>
-    /// 同じkeyspaceを走査しながら書くため、1チャンク書くたびに新しいstoreで
-    /// `lastKey` から走査し直す。走査中にcompactionがファイルを消しても、
-    /// 古いスナップショットのファイルを開き続けない。
+    /// 同じkeyspaceを走査しながら書くため、1チャンク書くたびに新しいstoreで `lastKey` から走査し直す。
+    /// 走査中にcompactionがファイルを消しても、古いスナップショットのファイルを開き続けない。
     /// 起動時の後始末は `RowStore.clearKeyspaceChunks` を使う
     /// （その時点には `ExecState` が無い）。
     /// </remarks>
     [<TailCall>]
-    let rec private clearSpaceChunksLoop (space: string) (st: ExecState) (startKey: byte array) =
-        match RowStore.scanKeys space startKey 0 st.Store with
+    let rec private clearSpaceChunksLoop (startKey: byte array) (space: string) (state: ExecState) =
+        match RowStore.scanKeys space startKey 0 state.Store with
         | Ok scan ->
             match takeScanChunk BackfillChunkRows scan with
             | Ok(chunk, rest) ->
                 SstScan.dispose rest
 
                 match List.tryLast chunk with
-                | None -> ret st
+                | None -> ret state
                 | Some lastEntry ->
                     let lastKey = lastEntry.Key
 
                     match
-                        commitChunk (fun txn key -> ret (Transaction.remove space key txn)) (chunk |> List.map _.Key) st
+                        commitChunk
+                            (fun txn key -> ret (Transaction.remove space key txn))
+                            (chunk |> List.map _.Key)
+                            state
                     with
-                    | Ok st' -> clearSpaceChunksLoop space st' lastKey
+                    | Ok st' -> clearSpaceChunksLoop lastKey space st'
                     | Error e -> err e
             | Error e -> err e
         | Error e -> err e
 
     /// keyspaceをチャンク単位で全消去する（DDL用）。
-    let clearSpaceChunksResult (space: string) (state: ExecState) = clearSpaceChunksLoop space state [||]
+    let clearSpaceChunksResult = clearSpaceChunksLoop [||]

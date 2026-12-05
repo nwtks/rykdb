@@ -114,17 +114,15 @@ module internal DecorrelateShared =
             Header = childSchema
         }
 
-    /// 論理木の出力スキーマを求める。
-    let outputOfTree (ctx: ExecContext) (inSchema: Schema) (tree: Logical) = OutputSchema.outputOf ctx inSchema tree
-
     /// プランから `Project` / `Sort` / `Distinct` を剥がし、子とその出力スキーマを返す。
     let peeledPlanOf (plan: PlannedQuery) =
         match peelNode [] plan.Tree with
-        | Some(whereOpt, child, wrappers) -> Some(whereOpt, child, wrappers, outputOfTree plan.Context plan.Input child)
+        | Some(whereOpt, child, wrappers) ->
+            Some(whereOpt, child, wrappers, OutputSchema.outputOf plan.Context plan.Input child)
         | None -> None
 
     /// 式の列参照を集める。
-    let private columnRefsOf (e: Expr) =
+    let private columnRefsOf =
         Expr.fold
             (fun acc x ->
                 match x with
@@ -132,7 +130,6 @@ module internal DecorrelateShared =
                 | Expr.Name n -> { Qualifier = None; Name = n } :: acc
                 | _ -> acc)
             []
-            e
 
     /// 列参照が内側スキーマで解決できるか。
     let private innerHitOf (inner: Schema) (r: ColumnRef) = Schema.resolve r inner |> Result.isOk
@@ -142,11 +139,11 @@ module internal DecorrelateShared =
         not (innerHitOf inner r) && Schema.resolve r outer |> Result.isOk
 
     /// 列参照の集合から内側 / 外側を判定する。
-    let private sideOfRefs (inner: Schema) (outer: Schema) (refs: ColumnRef list) =
-        match refs with
+    let private sideOfRefs (inner: Schema) (outer: Schema) =
+        function
         | [] -> Some ExprSide.ExprInner
-        | _ when refs |> List.forall (innerHitOf inner) -> Some ExprSide.ExprInner
-        | _ when refs |> List.forall (outerHitOf inner outer) -> Some ExprSide.ExprOuter
+        | refs when refs |> List.forall (innerHitOf inner) -> Some ExprSide.ExprInner
+        | refs when refs |> List.forall (outerHitOf inner outer) -> Some ExprSide.ExprOuter
         | _ -> None
 
     /// 式が内側だけ / 外側だけを参照するかを判定する。

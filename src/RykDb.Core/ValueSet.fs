@@ -1,8 +1,9 @@
 // ===========================================================================
 // ValueSet — `x [NOT] IN (SELECT ...)` の値集合（作業メモリ上限つき）。
 //
-// 上限内はソート済み配列を二分探索する。超えたら符号化値を一時ファイルへ書き出し、
-// ブロックごとの先頭値（疎な索引）でブロックを特定してそのブロックだけを読む。
+// 上限内はソート済み配列を二分探索する。
+// 超えたら符号化値を一時ファイルへ書き出し、ブロックごとの先頭値（疎な索引）で
+// ブロックを特定してそのブロックだけを読む。
 // 等値判定はSQLの比較（`SqlValue.compareValuesV`）に合わせ、
 // 符号化バイトの一致では `Int 1` と `Decimal 1.0` が別物になる問題を避ける。
 // NULLは保存せず `HasNull` だけを持つ。
@@ -22,50 +23,53 @@ type internal ValueBlock =
         Count: int
     }
 
-/// Bloomのキー候補。SQLの等値（`SqlValue.compareValuesV`）は型・DECIMALの
-/// スケール・DATE/TIMESTAMPを跨ぐため、1つの符号化に固定すると表現違いの等値で
-/// 偽陰性になる。等値になり得る表現をすべてキーにする。
+/// Bloomのキー候補。
+/// SQLの等値（`SqlValue.compareValuesV`）は型・DECIMALのスケール・
+/// DATE/TIMESTAMPを跨ぐため、1つの符号化に固定すると表現違いの等値で偽陰性になる。
+/// 等値になり得る表現をすべてキーにする。
 module internal ValueKey =
     /// 末尾の0を落とす（`1.0` と `1.00` を同じ尺度にする）。
     let private normalizeDecimal (d: decimal) =
         if d = 0M then 0M else d / 1.0000000000000000000000000000M
 
+    /// 値をdecimalとして見る（数値型のみ）。
+    let private asDecimalOf =
+        function
+        | SqlValue.Int i -> Some(decimal i)
+        | SqlValue.Decimal d -> Some d
+        | SqlValue.Real f when
+            not (System.Double.IsNaN f)
+            && not (System.Double.IsInfinity f)
+            && System.Math.Abs f <= 7.9e28
+            ->
+            Some(decimal f)
+        | _ -> None
+
+    /// decimalと等値になり得るReal表現。
+    let private realEquivalentOf (d: decimal) =
+        let f = float d
+
+        if not (System.Double.IsNaN f) && not (System.Double.IsInfinity f) && decimal f = d then
+            [ SqlValue.vReal f ]
+        else
+            []
+
+    /// decimalと等値になり得るInt表現。
+    let private intEquivalentOf (d: decimal) =
+        if
+            d = System.Decimal.Truncate d
+            && d >= decimal System.Int64.MinValue
+            && d <= decimal System.Int64.MaxValue
+        then
+            [ SqlValue.Int(int64 d) ]
+        else
+            []
+
     /// 数値として等値になり得る他の型・スケールの表現。
     let private numericEquivalents (v: SqlValue) =
-        let asDecimal =
-            match v with
-            | SqlValue.Int i -> Some(decimal i)
-            | SqlValue.Decimal d -> Some d
-            | SqlValue.Real f when
-                not (System.Double.IsNaN f)
-                && not (System.Double.IsInfinity f)
-                && System.Math.Abs f <= 7.9e28
-                ->
-                Some(decimal f)
-            | _ -> None
-
-        match asDecimal with
+        match asDecimalOf v with
         | None -> []
-        | Some d ->
-            let real =
-                let f = float d
-
-                if not (System.Double.IsNaN f) && not (System.Double.IsInfinity f) && decimal f = d then
-                    [ SqlValue.vReal f ]
-                else
-                    []
-
-            let int =
-                if
-                    d = System.Decimal.Truncate d
-                    && d >= decimal System.Int64.MinValue
-                    && d <= decimal System.Int64.MaxValue
-                then
-                    [ SqlValue.Int(int64 d) ]
-                else
-                    []
-
-            SqlValue.Decimal(normalizeDecimal d) :: real @ int
+        | Some d -> SqlValue.Decimal(normalizeDecimal d) :: realEquivalentOf d @ intEquivalentOf d
 
     /// DATEとTIMESTAMP（同日00:00 UTC）は等値なので、両方の表現を候補にする。
     let private temporalEquivalents =
@@ -99,22 +103,9 @@ module internal ValueKey =
 
 /// IndexedValues / ValueSetのブロック読みと二分探索の共通処理。
 module private ValueSetSearch =
-    /// 退避ブロックの行を配列へ読み込む。
-    [<TailCall>]
-    let rec readBlockFill (block: ValueBlock) (src: Source) (rows: SqlValue array) (i: int) =
-        if i >= block.Count then
-            Ok rows
-        else
-            match SpillRun.readRow src with
-            | Error e -> Error e
-            | Ok None -> Error(DbError.corruption "ValueSet: 退避したブロックが途中で終わりました")
-            | Ok(Some row) ->
-                rows.[i] <- row.[0]
-                readBlockFill block src rows (i + 1)
-
     /// ソート済み配列を二分探索する本体。
     [<TailCall>]
-    let rec private searchRowsLoop (rows: SqlValue array) (v: SqlValue) (lo: int) (hi: int) =
+    let rec searchRowsLoop (rows: SqlValue array) (v: SqlValue) (lo: int) (hi: int) =
         if lo > hi then
             Ok false
         else
@@ -128,30 +119,6 @@ module private ValueSetSearch =
                     searchRowsLoop rows v (mid + 1) hi
                 else
                     searchRowsLoop rows v lo (mid - 1)
-
-    /// 退避ブロックの行を二分探索する。
-    let searchIndexedRows (rows: SqlValue array) (v: SqlValue) =
-        searchRowsLoop rows v 0 (rows.Length - 1)
-
-    /// メモリ上のソート済み配列を二分探索する。
-    let searchArrayRows (rows: SqlValue array) (v: SqlValue) =
-        searchRowsLoop rows v 0 (rows.Length - 1)
-
-    /// vを含み得る最後のブロックを二分探索する。
-    [<TailCall>]
-    let rec findBlockIndex (blocks: ValueBlock array) (v: SqlValue) (lo: int) (hi: int) (best: int option) =
-        if lo > hi then
-            Ok best
-        else
-            let mid = (lo + hi) / 2
-
-            match SqlValue.compareValuesV blocks.[mid].First v with
-            | DbErr e -> Error e
-            | DbOk c ->
-                if c <= 0 then
-                    findBlockIndex blocks v (mid + 1) hi (Some mid)
-                else
-                    findBlockIndex blocks v lo (mid - 1) best
 
 /// ソート済みファイルに置いた値集合。
 /// <remarks>
@@ -174,6 +141,45 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
 
     /// 破棄済みか。
     let mutable disposed = false
+
+    /// 退避ブロックの行を配列へ読み込む。
+    [<TailCall>]
+    let rec readBlockFill (block: ValueBlock) (src: Source) (rows: SqlValue array) (i: int) =
+        if i >= block.Count then
+            Ok rows
+        else
+            match SpillRun.readRow src with
+            | Error e -> Error e
+            | Ok None -> Error(DbError.corruption "ValueSet: 退避したブロックが途中で終わりました")
+            | Ok(Some row) ->
+                rows.[i] <- row.[0]
+                readBlockFill block src rows (i + 1)
+
+    /// 退避ブロックの行を二分探索する。
+    let searchIndexedRows (rows: SqlValue array) (v: SqlValue) =
+        ValueSetSearch.searchRowsLoop rows v 0 (rows.Length - 1)
+
+    /// vを含み得る最後のブロックを二分探索する。
+    [<TailCall>]
+    let rec findBlockIndex (blocks: ValueBlock array) (v: SqlValue) (lo: int) (hi: int) (best: int option) =
+        if lo > hi then
+            Ok best
+        else
+            let mid = (lo + hi) / 2
+
+            match SqlValue.compareValuesV blocks.[mid].First v with
+            | DbErr e -> Error e
+            | DbOk c ->
+                if c <= 0 then
+                    findBlockIndex blocks v (mid + 1) hi (Some mid)
+                else
+                    findBlockIndex blocks v lo (mid - 1) best
+
+    /// Bloomが値を含み得るか（候補ハッシュのいずれかがヒット）。
+    let bloomMayContain (bloom: BloomFilter) (v: SqlValue) =
+        match ValueKey.hashes v with
+        | Error e -> Error e
+        | Ok hashes -> Ok(hashes |> List.exists (BloomFilter.mightContain bloom))
 
     /// ストリームを閉じる。
     let closeReader () =
@@ -200,6 +206,11 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
             reader <- Some s
             s
 
+    /// ストリームをブロック先頭へ位置づける。
+    let seekToBlock (s: System.IO.Stream) (block: ValueBlock) =
+        s.Seek(block.Offset, System.IO.SeekOrigin.Begin) |> ignore
+        new Source(s)
+
     /// ブロックを読む（直近のブロックはキャッシュ）。
     let readBlock (index: int) =
         if cachedIndex = index && not (Array.isEmpty cachedRows) then
@@ -207,16 +218,22 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
         else
             let block = blocks.[index]
             let s = openReader ()
-            s.Seek(block.Offset, System.IO.SeekOrigin.Begin) |> ignore
-            let src = new Source(s)
+            let src = seekToBlock s block
             let rows = Array.zeroCreate<SqlValue> block.Count
 
-            match ValueSetSearch.readBlockFill block src rows 0 with
+            match readBlockFill block src rows 0 with
             | Error e -> Error e
             | Ok _ ->
                 cachedIndex <- index
                 cachedRows <- rows
                 Ok rows
+
+    /// Bloomと先頭値の二分探索で候補ブロックを引く。
+    let candidateBlockOf (v: SqlValue) =
+        match bloomMayContain bloom v with
+        | Error e -> Error e
+        | Ok false -> Ok None
+        | Ok true -> findBlockIndex blocks v 0 (blocks.Length - 1) None
 
     /// 空か（NULLだけの集合は空だが、`ValueSet` 側が `HasNull` で区別する）。
     member _.IsEmpty = blocks.Length = 0
@@ -224,20 +241,13 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
     /// 値を含むか（SQLの等値）。
     member _.Contains(v: SqlValue) =
         lock gate (fun () ->
-            match ValueKey.hashes v with
+            match candidateBlockOf v with
             | Error e -> Error e
-            | Ok hashes ->
-                if not (hashes |> List.exists (BloomFilter.mightContain bloom)) then
-                    Ok false
-                else
-                    // `v` を含み得るブロックは「先頭値がv以下である最後のブロック」だけ。
-                    match ValueSetSearch.findBlockIndex blocks v 0 (blocks.Length - 1) None with
-                    | Error e -> Error e
-                    | Ok None -> Ok false
-                    | Ok(Some index) ->
-                        match readBlock index with
-                        | Error e -> Error e
-                        | Ok rows -> ValueSetSearch.searchIndexedRows rows v)
+            | Ok None -> Ok false
+            | Ok(Some index) ->
+                match readBlock index with
+                | Error e -> Error e
+                | Ok rows -> searchIndexedRows rows v)
 
     interface System.IDisposable with
         member this.Dispose() =
@@ -265,28 +275,37 @@ type internal ValueSetStorage =
 /// </remarks>
 [<Sealed>]
 type internal ValueSet internal (storage: ValueSetStorage, hasNull: bool) =
+    /// メモリ上のソート済み配列を二分探索する。
+    let searchArrayRows (rows: SqlValue array) (v: SqlValue) =
+        ValueSetSearch.searchRowsLoop rows v 0 (rows.Length - 1)
+
+    /// ストレージが空か。
+    let isEmptyStorage =
+        function
+        | ValueSetStorage.InMemory rows -> rows.Length = 0
+        | ValueSetStorage.OnDisk store -> store.IsEmpty
+
+    /// 検索結果をSQLの3値論理へ変換する。
+    let truthOfFound (hasNull: bool) =
+        function
+        | Error e -> DbErr e
+        | Ok true -> DbOk TruthValue.True
+        | Ok false -> DbOk(if hasNull then TruthValue.Unknown else TruthValue.False)
+
     /// 値を含むか（SQLの3値論理）。
     /// 空集合はFALSE、要素にNULLがあって見つからない場合はUNKNOWN。
     member _.Contains(v: SqlValue) =
-        let empty =
-            match storage with
-            | ValueSetStorage.InMemory rows -> rows.Length = 0
-            | ValueSetStorage.OnDisk store -> store.IsEmpty
-
-        if empty && not hasNull then
+        if isEmptyStorage storage && not hasNull then
             DbOk TruthValue.False
         elif SqlValue.isNull v then
             DbOk TruthValue.Unknown
         else
             let found =
                 match storage with
-                | ValueSetStorage.InMemory rows -> ValueSetSearch.searchArrayRows rows v
+                | ValueSetStorage.InMemory rows -> searchArrayRows rows v
                 | ValueSetStorage.OnDisk store -> store.Contains v
 
-            match found with
-            | Error e -> DbErr e
-            | Ok true -> DbOk TruthValue.True
-            | Ok false -> DbOk(if hasNull then TruthValue.Unknown else TruthValue.False)
+            truthOfFound hasNull found
 
     interface System.IDisposable with
         member _.Dispose() =
@@ -316,6 +335,19 @@ module internal ValueSet =
     let private checkComparable (reps: (int * SqlValue) list) (row: SqlValue array) =
         SqlValue.checkComparabilityRep reps row.[0]
 
+    /// 全値の比較可能性を検査する。
+    let private checkAllComparable (values: SqlValue array) =
+        values
+        |> Array.fold
+            (fun acc v ->
+                match acc with
+                | Error e -> Error e
+                | Ok reps ->
+                    match SqlValue.checkComparabilityRep reps v with
+                    | DbErr e -> Error e
+                    | DbOk reps' -> Ok reps')
+            (Ok [])
+
     /// メモリ上の集合をソート済み配列にする。
     let private sortedArray (set: System.Collections.Generic.HashSet<SqlValue>) =
         let values = set |> Seq.toArray
@@ -323,19 +355,7 @@ module internal ValueSet =
         match values with
         | [||] -> Ok values
         | _ ->
-            let comparability =
-                values
-                |> Array.fold
-                    (fun acc v ->
-                        match acc with
-                        | Error e -> Error e
-                        | Ok reps ->
-                            match SqlValue.checkComparabilityRep reps v with
-                            | DbErr e -> Error e
-                            | DbOk reps' -> Ok reps')
-                    (Ok [])
-
-            match comparability with
+            match checkAllComparable values with
             | Error e -> Error e
             | Ok _ -> Ok(values |> Array.sortWith (fun a b -> compareValues [| a |] [| b |]))
 
@@ -410,6 +430,29 @@ module internal ValueSet =
                 else
                     writeIndexedLoop sink bloom hasNull blocks buf (n + 1) offset nxt
 
+    /// sinkを閉じて索引付きValueSetを組み立てる。
+    let private finishIndexedWrite
+        (budget: MemoryBudget)
+        (path: string)
+        (sink: Sink)
+        (blocks: ValueBlock list)
+        (bloom: BloomFilter.BloomBuilder)
+        (hasNull: bool)
+        =
+        match SpillRun.closeSinkResult sink with
+        | Error e ->
+            SpillRun.unlink path
+            err e
+        | Ok() ->
+            let store =
+                new IndexedValues(path, Array.ofList blocks, bloom.Build(), budget.Scope)
+
+            match budget.Scope with
+            | Some scope -> scope.Register(box store, store)
+            | None -> ()
+
+            Ok(new ValueSet(ValueSetStorage.OnDisk store, hasNull))
+
     /// ソート済みの行を索引付きファイルへ書き出す。
     /// NULLは書き出さず、`HasNull` だけを立てる（比較不能な値を二分探索に混ぜない）。
     let private writeIndexed (budget: MemoryBudget) (total: int) (initialHasNull: bool) (sorted: Op) =
@@ -424,20 +467,21 @@ module internal ValueSet =
                 SpillRun.closeSink sink
                 SpillRun.unlink path
                 err e
-            | Ok(blocks, hasNull) ->
-                match SpillRun.closeSinkResult sink with
-                | Error e ->
-                    SpillRun.unlink path
-                    err e
-                | Ok() ->
-                    let store =
-                        new IndexedValues(path, Array.ofList blocks, bloom.Build(), budget.Scope)
+            | Ok(blocks, hasNull) -> finishIndexedWrite budget path sink blocks bloom hasNull
 
-                    match budget.Scope with
-                    | Some scope -> scope.Register(box store, store)
-                    | None -> ()
-
-                    Ok(new ValueSet(ValueSetStorage.OnDisk store, hasNull))
+    /// spoolを開いてソートする（失敗時は後始末する）。
+    let private sortedSpoolOf (budget: MemoryBudget) spool =
+        match
+            Spill.reopen budget.Scope spool
+            >>= ExtSort.sortRows budget [] checkComparable compareValues
+        with
+        | Error e ->
+            Spill.deleteSpool spool
+            Spill.forgetSpool budget.Scope spool
+            err e
+        | Ok sorted ->
+            Spill.forgetSpool budget.Scope spool
+            ret sorted
 
     /// 上限を超えたので、ここまでの集合と残りの入力を一時ファイルへ退避する。
     let private spillToDisk
@@ -452,17 +496,8 @@ module internal ValueSet =
         >>= fun spool ->
             let total = set.Count + Spill.spoolCount spool
 
-            match
-                Spill.reopen budget.Scope spool
-                >>= ExtSort.sortRows budget [] checkComparable compareValues
-            with
-            | Error e ->
-                Spill.deleteSpool spool
-                Spill.forgetSpool budget.Scope spool
-                err e
-            | Ok sorted ->
-                Spill.forgetSpool budget.Scope spool
-                writeIndexed budget total hasNull sorted
+            sortedSpoolOf budget spool
+            >>= fun sorted -> writeIndexed budget total hasNull sorted
 
     /// 入力を走査して値集合を溜める本体。
     [<TailCall>]

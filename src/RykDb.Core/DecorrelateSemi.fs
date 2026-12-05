@@ -42,8 +42,8 @@ module internal DecorrelateSemi =
         | _ -> None
 
     /// 相関INのONが解決できるか。
-    let private inOnResolvable (leftSchema: Schema) (childSchema: Schema) (on: Expr option) =
-        match on with
+    let private inOnResolvable (leftSchema: Schema) (childSchema: Schema) =
+        function
         | Some on -> DecorrelateShared.exprResolvable (Schema.concat leftSchema childSchema) on
         | None -> false
 
@@ -149,7 +149,6 @@ module internal DecorrelateSemi =
             | Some w -> Predicate.splitConjuncts w
 
         let nullAware = nullAwareOnOf leftExpr innerExpr
-
         let on = Predicate.joinConjuncts (whereConjuncts @ [ nullAware ])
 
         if inCorrelationValid childSchema leftSchema child innerExpr leftExpr whereConjuncts on then

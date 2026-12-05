@@ -10,8 +10,8 @@ module internal DecorrelateMark =
         DecorrelateShared.derivedRightOf info.Plan child childSchema
 
     /// マーク結合のWHERE述語（Filterが無ければTRUE）。
-    let private markWhereOnOf (whereOpt: Expr option) =
-        match whereOpt with
+    let private markWhereOnOf =
+        function
         | None -> Expr.Literal(Literal.Bool true)
         | Some w -> w
 

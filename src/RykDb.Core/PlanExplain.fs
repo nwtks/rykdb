@@ -35,14 +35,6 @@ module internal PlanExplain =
     /// 値配列をカンマ区切り文字列へ変換する。
     let private explainValuesText = Array.map explainValueText >> String.concat ", "
 
-    /// SELECT項目の表示文字列を作る。
-    let private explainItemText (item: SelectItem) =
-        let expression = Expr.toDisplayString item.Expression
-
-        match item.Alias with
-        | Some alias -> sprintf "%s AS %s" expression alias
-        | None -> expression
-
     /// 範囲走査のキー表示を作る。
     let private explainRangeText (lower: SqlValue array) (upper: SqlValue array option) =
         let upper = upper |> Option.map explainValuesText |> Option.defaultValue "*"
@@ -59,6 +51,69 @@ module internal PlanExplain =
         | ScanMethod.IndexRangeScan(index, lower, upper) ->
             sprintf "%s, IndexRangeScan(%s, %s)" name index (explainRangeText lower upper)
 
+    /// 索引走査で本体からfetchする列のマスクを返す（不要ならNone）。
+    let private fetchMaskOf (item: ExplainItem) (name: string) (indexName: string) =
+        match item.Context.ScanNeeds.TryGetValue(box item.Tree) with
+        | true, mask ->
+            match ExecContext.indexAccessMasks item.Context name indexName mask with
+            | Ok(_, fetchMask) when fetchMask |> Array.exists id -> Some fetchMask
+            | _ -> None
+        | _ -> None
+
+    /// 索引走査で主キーfetchが必要なときの表示（` + Fetch`）を返す。
+    let private explainFetchSuffix (item: ExplainItem) (name: string) =
+        function
+        | ScanMethod.IndexLookup(indexName, _)
+        | ScanMethod.IndexRangeScan(indexName, _, _) ->
+            if (fetchMaskOf item name indexName).IsSome then
+                " + Fetch"
+            else
+                ""
+        | _ -> ""
+
+    /// Scanノードの表示を作る。
+    let private scanTextOf (item: ExplainItem) (name: string) (method: ScanMethod) =
+        sprintf "Scan(%s)%s" (explainScanText name method) (explainFetchSuffix item name method)
+
+    /// Valuesノードの表示を作る（空なら`Values`）。
+    let private valuesTextOf (values: SqlValue array) =
+        if Array.isEmpty values then
+            "Values"
+        else
+            sprintf "Values(%s)" (explainValuesText values)
+
+    /// `Plan` がEXISTSをValueSetへ置き換えた印（`Membership.Id` の接頭辞）を含む式か。
+    let private hasExistsInSetRewrite =
+        Expr.fold
+            (fun found x ->
+                found
+                || match x with
+                   | Expr.InSet(_, set, false) -> set.Id.StartsWith("exists:", System.StringComparison.Ordinal)
+                   | _ -> false)
+            false
+
+    /// Filterノードの表示を作る。
+    let private filterTextOf (predicate: Expr) =
+        let rewrite =
+            if hasExistsInSetRewrite predicate then
+                " [EXISTS->IN-SET]"
+            else
+                ""
+
+        sprintf "Filter(%s)%s" (Expr.toDisplayString predicate) rewrite
+
+    /// SELECT項目の表示文字列を作る。
+    let private explainItemText (item: SelectItem) =
+        let expression = Expr.toDisplayString item.Expression
+
+        match item.Alias with
+        | Some alias -> sprintf "%s AS %s" expression alias
+        | None -> expression
+
+    /// Projectノードの表示を作る。
+    let private projectTextOf (items: SelectItem list) =
+        items |> List.map explainItemText |> String.concat ", " |> sprintf "Project(%s)"
+
     /// 結合アルゴリズムの表示を作る。
     let private explainAlgorithmText =
         function
@@ -68,43 +123,34 @@ module internal PlanExplain =
         | JoinAlgorithm.IndexNestedLoop JoinLookup.PrimaryKey -> "IndexNestedLoop(pk)"
         | JoinAlgorithm.IndexNestedLoop(JoinLookup.Index index) -> sprintf "IndexNestedLoop(%s)" index
 
-    /// JOIN種別の表示を作る。
-    let private explainJoinKindText =
-        function
-        | JoinKind.Inner -> "INNER"
-        | JoinKind.Left -> "LEFT"
-        | JoinKind.Cross -> "CROSS"
-
-    /// 集約呼び出しの表示を作る。
-    let private explainAggText (f: AggFunc, star: bool, distinct: bool, arg: Expr) =
-        let body = if star then "*" else Expr.toDisplayString arg
-        sprintf "%s(%s%s)" f.Name (if distinct then "DISTINCT " else "") body
-
-    /// 並び替えキーの表示を作る。
-    let private explainSortText (k: SortKey) =
-        let direction =
-            match k.Direction with
-            | SortDirection.Ascending -> "ASC"
-            | SortDirection.Descending -> "DESC"
-
-        sprintf "%s %s" (Expr.toDisplayString k.Expression) direction
+    /// JOINの右側の出力スキーマと実テーブルを求める。
+    let private rightSchemaOf (memo: OutputSchemaMemo) (item: ExplainItem) (name: string) (right: Logical) =
+        match OutputSchema.stripWrappers right with
+        | Logical.Derived plan -> plan.Output, None
+        | Logical.Join _ -> OutputSchema.outputOfMemo item.Context item.Schema memo right, None
+        | _ ->
+            let table = OutputSchema.defaultSchema item.Context name
+            Schema.ofTable name None table, Some table
 
     /// スキーマの管理メモリ概算を返す。
     let private explainRowBytesOfSchema (schema: Schema) =
         CostModel.rowBytesOfTypes (schema.Columns |> Seq.map _.DataType)
 
-    /// 索引走査で主キーfetchが必要なときの表示（` + Fetch`）を返す。
-    let private explainFetchSuffix (item: ExplainItem) (name: string) =
-        function
-        | ScanMethod.IndexLookup(indexName, _)
-        | ScanMethod.IndexRangeScan(indexName, _, _) ->
-            match item.Context.ScanNeeds.TryGetValue(box item.Tree) with
-            | true, mask ->
-                match ExecContext.indexAccessMasks item.Context name indexName mask with
-                | Ok(_, fetchMask) when fetchMask |> Array.exists id -> " + Fetch"
-                | _ -> ""
-            | _ -> ""
-        | _ -> ""
+    /// スピル見積りを添えたハッシュ結合の表示を作る。
+    let private spilledBuildText (ctx: ExecContext) (buildRows: float) (buildRowBytes: float) =
+        let spilled =
+            CostModel.spilledBuildRows
+                buildRows
+                buildRowBytes
+                (if ctx.Budget.Work >= 0L then
+                     float ctx.Budget.Work
+                 else
+                     -1.0)
+
+        if spilled > 0.0 then
+            sprintf "HashJoin(spill=%.0fKB)" (spilled * buildRowBytes / 1024.0)
+        else
+            "HashJoin"
 
     /// ハッシュ結合の表示（build側とスピル見積りを添える）。
     let private explainHashJoinText
@@ -132,19 +178,18 @@ module internal PlanExplain =
                 else
                     explainRowBytesOfSchema rightSchema
 
-            let spilled =
-                CostModel.spilledBuildRows
-                    buildRows
-                    buildRowBytes
-                    (if ctx.Budget.Work >= 0L then
-                         float ctx.Budget.Work
-                     else
-                         -1.0)
+            spilledBuildText ctx buildRows buildRowBytes
 
-            if spilled > 0.0 then
-                sprintf "HashJoin(spill=%.0fKB)" (spilled * buildRowBytes / 1024.0)
-            else
-                "HashJoin"
+    /// JOIN種別の表示を作る。
+    let private explainJoinKindText =
+        function
+        | JoinKind.Inner -> "INNER"
+        | JoinKind.Left -> "LEFT"
+        | JoinKind.Cross -> "CROSS"
+
+    /// JOINノードの表示文字列を作る。
+    let private joinTextOf (kind: JoinKind) (algorithmText: string) (name: string) (on: Expr) =
+        sprintf "Join(%s, %s, right=%s, on=%s)" (explainJoinKindText kind) algorithmText name (Expr.toDisplayString on)
 
     /// JOINノードの表示と子項目を作る。
     let private explainJoinNode
@@ -157,15 +202,7 @@ module internal PlanExplain =
         (right: Logical)
         =
         let leftSchema = OutputSchema.outputOfMemo item.Context item.Schema memo left
-
-        let rightSchema, rightTable =
-            match OutputSchema.stripWrappers right with
-            | Logical.Derived plan -> plan.Output, None
-            | Logical.Join _ -> OutputSchema.outputOfMemo item.Context item.Schema memo right, None
-            | _ ->
-                let table = OutputSchema.defaultSchema item.Context name
-                Schema.ofTable name None table, Some table
-
+        let rightSchema, rightTable = rightSchemaOf memo item name right
         let statsOf = JoinPlan.statsOfContext item.Context
 
         let algorithm, _, _ =
@@ -184,14 +221,7 @@ module internal PlanExplain =
             | JoinAlgorithm.HashJoin -> explainHashJoinText statsOf item.Context kind left right leftSchema rightSchema
             | _ -> explainAlgorithmText algorithm
 
-        let text =
-            sprintf
-                "Join(%s, %s, right=%s, on=%s)"
-                (explainJoinKindText kind)
-                algorithmTextValue
-                name
-                (Expr.toDisplayString on)
-
+        let text = joinTextOf kind algorithmTextValue name on
         text, [ explainChildOf item left leftSchema; explainChildOf item right rightSchema ]
 
     /// セミ / アンチ結合のEXPLAIN表示と子項目を作る。
@@ -247,6 +277,18 @@ module internal PlanExplain =
         | JoinAlgorithm.NestedLoop, Some k -> (Analyzer.joinKeyPairsComparable leftSchema rightSchema k).IsSome
         | _ -> false
 
+    /// マーク結合のアルゴリズム表示を作る。
+    let private markAlgorithmTextOf
+        (algorithm: JoinAlgorithm)
+        (leftSchema: Schema)
+        (rightSchema: Schema)
+        (keyOn: Expr option)
+        =
+        if markIsKeyed algorithm leftSchema rightSchema keyOn then
+            "HashJoin(in)"
+        else
+            explainAlgorithmText algorithm
+
     /// マーク結合の表示テキスト。
     let private markJoinText
         (algorithmText: string)
@@ -284,14 +326,41 @@ module internal PlanExplain =
         let algorithm =
             markExplainAlgorithm item.Context leftSchema rightSchema left right whereOn
 
-        let algorithmText =
-            if markIsKeyed algorithm leftSchema rightSchema keyOn then
-                "HashJoin(in)"
-            else
-                explainAlgorithmText algorithm
-
+        let algorithmText = markAlgorithmTextOf algorithm leftSchema rightSchema keyOn
         let text = markJoinText algorithmText name whereOn keyOn nullKey
         text, [ explainChildOf item left leftSchema; explainChildOf item right rightSchema ]
+
+    /// 集約呼び出しの表示を作る。
+    let private explainAggText (f: AggFunc, star: bool, distinct: bool, arg: Expr) =
+        let body = if star then "*" else Expr.toDisplayString arg
+        sprintf "%s(%s%s)" f.Name (if distinct then "DISTINCT " else "") body
+
+    /// Aggregateノードの表示を作る。
+    let private aggregateTextOf groupBy aggs =
+        sprintf
+            "Aggregate(group by [%s], aggregates [%s])"
+            (groupBy |> List.map Expr.toDisplayString |> String.concat ", ")
+            (aggs |> List.map explainAggText |> String.concat ", ")
+
+    /// 並び替えキーの表示を作る。
+    let private explainSortText (k: SortKey) =
+        let direction =
+            match k.Direction with
+            | SortDirection.Ascending -> "ASC"
+            | SortDirection.Descending -> "DESC"
+
+        sprintf "%s %s" (Expr.toDisplayString k.Expression) direction
+
+    /// Sortノードの表示を作る。
+    let private sortTextOf (keys: SortKey list) =
+        keys |> List.map explainSortText |> String.concat ", " |> sprintf "Sort(%s)"
+
+    /// LIMITノードの表示を作る。
+    let private limitText (offset: int) (limit: int) =
+        if limit >= 0 then
+            sprintf "Limit(offset=%d, count=%d)" offset limit
+        else
+            sprintf "Limit(offset=%d)" offset
 
     /// 集合演算のEXPLAIN表記。
     let private explainSetOperationText =
@@ -301,70 +370,50 @@ module internal PlanExplain =
         | SetOperationKind.Intersect -> "Intersect"
         | SetOperationKind.Except -> "Except"
 
-    /// `Plan` がEXISTSをValueSetへ置き換えた印（`Membership.Id` の接頭辞）を含む式か。
-    let private hasExistsInSetRewrite (e: Expr) =
-        Expr.fold
-            (fun found x ->
-                found
-                || match x with
-                   | Expr.InSet(_, set, false) -> set.Id.StartsWith("exists:", System.StringComparison.Ordinal)
-                   | _ -> false)
-            false
-            e
+    /// SetOpノードの子項目を作る。
+    let private setOpChildrenOf (item: ExplainItem) (plans: PlannedQuery list) =
+        plans
+        |> List.map (fun plan -> explainChildItem (item.Indent + 1) plan.Tree plan.Input plan.Context)
 
     /// 1ノードをEXPLAINの行と子項目へ変換する。
     let private explainDescribe (memo: OutputSchemaMemo) (item: ExplainItem) =
         match item.Tree with
-        | Logical.Scan(name, method) ->
-            sprintf "Scan(%s)%s" (explainScanText name method) (explainFetchSuffix item name method), []
-        | Logical.Values values ->
-            if Array.isEmpty values then
-                "Values", []
-            else
-                sprintf "Values(%s)" (explainValuesText values), []
-        | Logical.Filter(predicate, child) ->
-            let rewrite =
-                if hasExistsInSetRewrite predicate then
-                    " [EXISTS->IN-SET]"
-                else
-                    ""
-
-            sprintf "Filter(%s)%s" (Expr.toDisplayString predicate) rewrite, [ explainChildOf item child item.Schema ]
-        | Logical.Project(items, child) ->
-            let text = items |> List.map explainItemText |> String.concat ", "
-            sprintf "Project(%s)" text, [ explainChildOf item child item.Schema ]
+        | Logical.Scan(name, method) -> scanTextOf item name method, []
+        | Logical.Values values -> valuesTextOf values, []
+        | Logical.Filter(predicate, child) -> filterTextOf predicate, [ explainChildOf item child item.Schema ]
+        | Logical.Project(items, child) -> projectTextOf items, [ explainChildOf item child item.Schema ]
         | Logical.Join(kind, name, on, left, right) -> explainJoinNode memo item kind name on left right
         | Logical.SemiJoin(on, left, right)
         | Logical.AntiJoin(on, left, right) -> explainSemiAntiNode memo item on left right
         | Logical.MarkJoin(name, whereOn, keyOn, nullKey, left, right) ->
             explainMarkNode memo item name whereOn keyOn nullKey left right
         | Logical.Aggregate(groupBy, aggs, child) ->
-            let text =
-                sprintf
-                    "Aggregate(group by [%s], aggregates [%s])"
-                    (groupBy |> List.map Expr.toDisplayString |> String.concat ", ")
-                    (aggs |> List.map explainAggText |> String.concat ", ")
-
-            text, [ explainChildOf item child item.Schema ]
+            aggregateTextOf groupBy aggs, [ explainChildOf item child item.Schema ]
         | Logical.Having(predicate, _, _, child) ->
             sprintf "Having(%s)" (Expr.toDisplayString predicate), [ explainChildOf item child item.Schema ]
         | Logical.Distinct child -> "Distinct", [ explainChildOf item child item.Schema ]
-        | Logical.Sort(keys, child) ->
-            let text = keys |> List.map explainSortText |> String.concat ", "
-            sprintf "Sort(%s)" text, [ explainChildOf item child item.Schema ]
-        | Logical.Limit(offset, limit, child) ->
-            let text =
-                if limit >= 0 then
-                    sprintf "Limit(offset=%d, count=%d)" offset limit
-                else
-                    sprintf "Limit(offset=%d)" offset
-
-            text, [ explainChildOf item child item.Schema ]
+        | Logical.Sort(keys, child) -> sortTextOf keys, [ explainChildOf item child item.Schema ]
+        | Logical.Limit(offset, limit, child) -> limitText offset limit, [ explainChildOf item child item.Schema ]
         | Logical.Derived plan -> "Derived", [ explainChildItem (item.Indent + 1) plan.Tree plan.Input plan.Context ]
-        | Logical.SetOp(kind, plans) ->
-            explainSetOperationText kind,
-            plans
-            |> List.map (fun plan -> explainChildItem (item.Indent + 1) plan.Tree plan.Input plan.Context)
+        | Logical.SetOp(kind, plans) -> explainSetOperationText kind, setOpChildrenOf item plans
+
+    /// 推定行数の表示を作る。
+    let private rowsTextOf (rows: float) =
+        if System.Double.IsFinite rows then
+            sprintf " rows=%.0f" rows
+        elif System.Double.IsPositiveInfinity rows then
+            " rows=inf"
+        else
+            ""
+
+    /// 結合の選択性の表示を作る。
+    let private selectivityTextOf (statsOf: string -> TableStats option) =
+        function
+        | Logical.Join(_, _, on, _, _) ->
+            match CostModel.joinSelectivity statsOf on with
+            | Some selectivity -> sprintf " sel=%.4g" selectivity
+            | None -> ""
+        | _ -> ""
 
     /// 統計があるノードの推定行数・選択性の表示を組み立てる。
     let private explainRowSuffix (item: ExplainItem) =
@@ -373,24 +422,25 @@ module internal PlanExplain =
         else
             let statsOf = JoinPlan.statsOfContext item.Context
             let rows = CostModel.estimateRowsWith statsOf item.Tree
+            rowsTextOf rows + selectivityTextOf statsOf item.Tree
 
-            let rowsText =
-                if System.Double.IsFinite rows then
-                    sprintf " rows=%.0f" rows
-                elif System.Double.IsPositiveInfinity rows then
-                    " rows=inf"
-                else
-                    ""
+    /// 1行のEXPLAIN出力を組み立てる。
+    let private explainLineOf (actual: Logical -> int64 option) (item: ExplainItem) (text: string) =
+        let actualSuffix =
+            actual item.Tree
+            |> Option.map (fun rows -> sprintf " actual=%d" rows)
+            |> Option.defaultValue ""
 
-            let selectivityText =
-                match item.Tree with
-                | Logical.Join(_, _, on, _, _) ->
-                    match CostModel.joinSelectivity statsOf on with
-                    | Some selectivity -> sprintf " sel=%.4g" selectivity
-                    | None -> ""
-                | _ -> ""
+        let originSuffix =
+            match item.Context.Origins.TryGetValue(box item.Tree) with
+            | true, label -> sprintf " [%s]" label
+            | false, _ -> ""
 
-            rowsText + selectivityText
+        String.replicate item.Indent "  "
+        + text
+        + originSuffix
+        + explainRowSuffix item
+        + actualSuffix
 
     /// EXPLAINの行を末尾再帰で組み立てる。
     [<TailCall>]
@@ -399,37 +449,21 @@ module internal PlanExplain =
         | [] -> List.rev acc
         | item :: rest ->
             let text, children = explainDescribe memo item
-
-            let actualSuffix =
-                actual item.Tree
-                |> Option.map (fun rows -> sprintf " actual=%d" rows)
-                |> Option.defaultValue ""
-
-            let originSuffix =
-                match item.Context.Origins.TryGetValue(box item.Tree) with
-                | true, label -> sprintf " [%s]" label
-                | false, _ -> ""
-
-            let line =
-                String.replicate item.Indent "  "
-                + text
-                + originSuffix
-                + explainRowSuffix item
-                + actualSuffix
-
+            let line = explainLineOf actual item text
             explainEmit actual memo (line :: acc) (children @ rest)
+
+    /// ScanNeedsを求めた文脈を作る。
+    let private scanNeedsCtx (ctx: ExecContext) (schema: Schema) (memo: OutputSchemaMemo) (tree: Logical) =
+        { ctx with
+            ScanNeeds = ScanNeeds.scanNeedsMasks ctx schema memo tree
+        }
 
     /// 論理木をEXPLAIN用の行にする（実行しない）。
     /// `exec` と同じ規則で走査方法・結合アルゴリズムを選び、木を深さ優先で並べる。
     /// `actual` がSomeを返したノードには実測行数（`EXPLAIN ANALYZE`）を添える。
     let explainWithCounts (actual: Logical -> int64 option) (tree: Logical) (schema: Schema) (ctx: ExecContext) =
         let memo = OutputSchemaMemo()
-
-        let ctx =
-            { ctx with
-                ScanNeeds = ScanNeeds.scanNeedsMasks ctx schema memo tree
-            }
-
+        let ctx = scanNeedsCtx ctx schema memo tree
         explainEmit actual memo [] [ explainChildItem 0 tree schema ctx ]
 
     /// 論理木をEXPLAIN用の行にする（実行しない。実測行数は添えない）。

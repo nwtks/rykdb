@@ -546,7 +546,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         | None -> err (DbError.internalError "コミットするtransactionがありません")
         | Some _ when local.ReadOnly ->
             local.Lease |> Option.iter _.Release()
-            ret (CommitOutcome.Committed TxnState.none, StatementResult.Empty)
+            ret (CommitOutcome.Committed TxnState.None, StatementResult.Empty)
         | Some _ ->
             serialized (commitResultOf local)
             >>= fun (outcome, result as value, durability) ->
@@ -565,7 +565,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         | None -> ret (local, StatementResult.Empty)
         | Some _ when local.ReadOnly ->
             local.Lease |> Option.iter _.Release()
-            ret (TxnState.none, StatementResult.Empty)
+            ret (TxnState.None, StatementResult.Empty)
         | Some _ -> serialized (rollbackResultOf local) |> Result.map fst
 
     /// DB全体を閉じる
@@ -601,7 +601,7 @@ module internal DatabaseHost =
 
     /// DROP後始末を試み、失敗したら元のストアとmanagerを使う。
     let private recoverStore (store: RowStore) (catalog: Catalog) (seeded: TransactionManager) =
-        match seeded |> DropCleanupRecovery.recover store catalog with
+        match DropCleanupRecovery.recover store seeded catalog with
         | Ok ready -> ready
         | Error _ -> store, seeded
 

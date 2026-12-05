@@ -52,7 +52,7 @@ let ``DropCleanupRecovery: 後始末に失敗してもジャーナルを残し�
     withDir "drop-cleanup-fail" (fun dir ->
         let store = ok (RowStore.openStore dir)
         let catalog = ok (Catalog.load store)
-        ok (DropCleanup.write store.Root [ "t:gone" ])
+        ok (DropCleanup.add store.Root [ "t:gone" ])
 
         let failing =
             { store with
@@ -60,7 +60,7 @@ let ``DropCleanupRecovery: 後始末に失敗してもジャーナルを残し�
             }
 
         let recovered =
-            match DropCleanupRecovery.recover failing catalog (TransactionManager.create ()) with
+            match DropCleanupRecovery.recover failing (TransactionManager.create ()) catalog with
             | Ok ready -> ready
             | Error e -> failwithf "後始末の失敗で recover が Error になりました: %s" (DbError.toDisplayString e)
 
@@ -70,18 +70,9 @@ let ``DropCleanupRecovery: 後始末に失敗してもジャーナルを残し�
         ok (RowStore.close store) |> ignore)
 
 [<Fact>]
-let ``DropCleanup: 未完了の後始末対象を追加・復元・消去できる`` () =
-    withDir "drop-cleanup-journal" (fun dir ->
-        ok (DropCleanup.write dir [ "t:a" ])
-        ok (DropCleanup.add dir [ "i:b"; "t:a" ])
-        Assert.Equal<string list>([ "t:a"; "i:b" ], ok (DropCleanup.pending dir))
-        ok (DropCleanup.clear dir)
-        Assert.Empty(ok (DropCleanup.pending dir)))
-
-[<Fact>]
 let ``DropCleanup: removeは完了したspaceだけを外す`` () =
     withDir "drop-cleanup-remove" (fun dir ->
-        ok (DropCleanup.write dir [ "t:a"; "i:b"; "t:c" ])
+        ok (DropCleanup.add dir [ "t:a"; "i:b"; "t:c" ])
         ok (DropCleanup.remove dir [ "i:b" ])
         Assert.Equal<string list>([ "t:a"; "t:c" ], ok (DropCleanup.pending dir))
         // 存在しないspaceを指定しても他の対象を巻き込まない。
@@ -107,10 +98,10 @@ let ``DropCleanupRecovery: カタログに現れたspaceは掃除せずジャー
 
         let catalog = Catalog.addTable defn (ok (Catalog.load store))
         // CREATE INDEXがカタログ保存後に取り消し損ねたジャーナルを模す。
-        ok (DropCleanup.write store.Root [ "t:kept" ])
+        ok (DropCleanup.add store.Root [ "t:kept" ])
 
         let recovered =
-            DropCleanupRecovery.recover store catalog (TransactionManager.create ()) |> ok
+            DropCleanupRecovery.recover store (TransactionManager.create ()) catalog |> ok
 
         // カタログにあるので掃除せず、ジャーナルからだけ外す。
         Assert.Empty(ok (DropCleanup.pending dir))

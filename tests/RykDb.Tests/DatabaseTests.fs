@@ -596,7 +596,7 @@ let ``Session: カタログ保存前に落ちたCREATE INDEXの孤児をopen時�
         let store =
             ok (RowStore.writeBatches [ (Keyspace.index "ix_a", [| Entry.put staleKey 1UL Array.empty |]) ] store)
 
-        ok (DropCleanup.write store.Root [ Keyspace.index "ix_a" ])
+        ok (DropCleanup.add store.Root [ Keyspace.index "ix_a" ])
         ok (RowStore.close store)
 
         let db0 = openDiskSession dir
@@ -697,7 +697,7 @@ let ``Session: 中断したDROPの後始末をopen時に再開する`` () =
         let previous = ok (Catalog.load store)
         let next = Catalog.removeTable "t" previous
         let store = ok (Catalog.saveWith false store previous next)
-        ok (DropCleanup.write store.Root [ Keyspace.table "t"; Keyspace.index "ix_a" ])
+        ok (DropCleanup.add store.Root [ Keyspace.table "t"; Keyspace.index "ix_a" ])
         ok (RowStore.close store)
 
         // open時にジャーナルを検出して後始末を再開する。

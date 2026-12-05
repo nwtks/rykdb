@@ -75,7 +75,7 @@ let ``DatabaseHost: 同時commitのWAL位置をwriteGateの内側で登録しfsy
         let host = ok (DatabaseHost.openWith root (Some durable))
 
         let execute sql =
-            host.ExecuteNonTransaction TxnState.none ResultLimits.Unlimited (parseOneOk sql)
+            host.ExecuteNonTransaction TxnState.None ResultLimits.Unlimited (parseOneOk sql)
 
         try
             ok (execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
@@ -149,10 +149,10 @@ let ``DatabaseHost: fsync失敗のCOMMITは適用済みをCommittedUnsyncedで�
             host.ExecuteNonTransaction local ResultLimits.Unlimited (parseOneOk sql)
 
         try
-            ok (execute TxnState.none "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+            ok (execute TxnState.None "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
             |> ignore
 
-            let local = ok (host.Begin(TxnState.none, false))
+            let local = ok (host.Begin(TxnState.None, false))
             let local2, _ = ok (execute local "INSERT INTO t VALUES (1, 10)")
             failSync <- true
 
@@ -166,7 +166,7 @@ let ``DatabaseHost: fsync失敗のCOMMITは適用済みをCommittedUnsyncedで�
 
             // commitは適用済み: managerからtransactionは消え、読み取りに見える。
             Assert.True host.Committed.Manager.Active.IsEmpty
-            let _, found = ok (execute TxnState.none "SELECT id FROM t WHERE v = 10")
+            let _, found = ok (execute TxnState.None "SELECT id FROM t WHERE v = 10")
             Assert.Equal<int>(1, found.Rows.Length)
             Assert.True host.DurabilityFailure.IsSome
         finally
@@ -187,7 +187,7 @@ let ``DatabaseHost: fsync失敗後もBEGINとROLLBACKは成功する`` () =
         let host = ok (DatabaseHost.openWith root (Some durable))
 
         let execute sql =
-            host.ExecuteNonTransaction TxnState.none ResultLimits.Unlimited (parseOneOk sql)
+            host.ExecuteNonTransaction TxnState.None ResultLimits.Unlimited (parseOneOk sql)
 
         try
             ok (execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
@@ -198,7 +198,7 @@ let ``DatabaseHost: fsync失敗後もBEGINとROLLBACKは成功する`` () =
 
             // BEGIN / ROLLBACKはWALを書かないので成功する
             // （修正前はfsync待ちで失敗し、managerにghost transactionが残った）。
-            let local = ok (host.Begin(TxnState.none, false))
+            let local = ok (host.Begin(TxnState.None, false))
             Assert.True(TxnState.inTransaction local)
             ok (host.Rollback local) |> ignore
             Assert.True host.Committed.Manager.Active.IsEmpty
@@ -265,7 +265,7 @@ let ``Session: fsync失敗後でもSQLのROLLBACKはtransactionを閉じる`` ()
 
             // 別の書き込みでfsyncを失敗させ、hostを「永続化失敗」の状態にする。
             failSync <- true
-            expectError "fsync 失敗後の書き込み" (execute TxnState.none "INSERT INTO t VALUES (2, 20)")
+            expectError "fsync 失敗後の書き込み" (execute TxnState.None "INSERT INTO t VALUES (2, 20)")
             Assert.True host.DurabilityFailure.IsSome
 
             // 修正前: SQLのROLLBACKもdurabilityゲートで拒否され、transactionを閉じられなかった。

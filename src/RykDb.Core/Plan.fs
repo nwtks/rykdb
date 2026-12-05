@@ -206,10 +206,8 @@ module internal Plan =
 
     /// 相関スカラーサブクエリをキャッシュ付きで実行する。
     let private runScalarCorrelated runner scopes ctx sel plan refs row =
-        let cache = PlanCorrelated.correlatedCacheFor ctx scopes refs
-
-        PlanCorrelated.memoizeCorrelated
-            cache
+        PlanCorrelated.correlatedCacheFor ctx scopes refs
+        |> PlanCorrelated.memoizeCorrelated
             (fun row -> PlanCorrelated.runScalarCorrelatedSubquery runner ctx scopes sel plan row)
             row
 
@@ -269,10 +267,8 @@ module internal Plan =
 
     /// 相関INサブクエリをキャッシュ付きで実行する。
     let private runInCorrelated runner scopes ctx sel plan left negated resolve refs row =
-        let cache = PlanCorrelated.correlatedCacheFor ctx scopes refs
-
-        PlanCorrelated.memoizeCorrelated
-            cache
+        PlanCorrelated.correlatedCacheFor ctx scopes refs
+        |> PlanCorrelated.memoizeCorrelated
             (fun row ->
                 PlanCorrelated.runInCorrelatedSubquery
                     runner

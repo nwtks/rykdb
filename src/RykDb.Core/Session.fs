@@ -187,7 +187,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     let writeGate = obj ()
 
     /// 接続だけが持つ状態（Open / Closed、実行中のtransaction）。
-    let mutable local = LocalSession.Open TxnState.none
+    let mutable local = LocalSession.Open TxnState.None
 
     /// 実行中の読み取り数（Closeは0になるまで待つ）。
     let mutable readers = 0

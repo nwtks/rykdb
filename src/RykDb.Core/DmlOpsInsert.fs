@@ -118,7 +118,16 @@ module internal DmlOpsInsert =
         =
         result {
             let! scan =
-                RowDml.scanByIndexPrefixWithSlots ctx.Store schema idx values 1 pkMask ctx.Visible (Some ctx.Scope) slots
+                RowDml.scanByIndexPrefixWithSlots
+                    ctx.Store
+                    schema
+                    idx
+                    values
+                    1
+                    pkMask
+                    ctx.Visible
+                    (Some ctx.Scope)
+                    slots
 
             match Op.next scan with
             | OpStep.OpError e -> return! err e

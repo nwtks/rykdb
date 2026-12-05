@@ -6,8 +6,8 @@ namespace RykDb.Core
 
 module internal DecorrelateScalar =
     /// SUMの結果型。
-    let private sumResultType (argType: DataType option) =
-        match argType with
+    let private sumResultType =
+        function
         | Some DataType.Real -> Some DataType.Real
         | Some DataType.Integer
         | Some DataType.Decimal -> Some DataType.Decimal
@@ -43,8 +43,8 @@ module internal DecorrelateScalar =
         && not stmt.Distinct
 
     /// 連言1つから「内側キー = 外側式」の等値対を取り出す。
-    let private correlationPairOf (childSchema: Schema) (leftSchema: Schema) (c: Expr) =
-        match c with
+    let private correlationPairOf (childSchema: Schema) (leftSchema: Schema) =
+        function
         | Expr.Binary(BinaryOp.Eq, a, b) ->
             match
                 DecorrelateShared.sideOf childSchema leftSchema a, DecorrelateShared.sideOf childSchema leftSchema b
@@ -135,10 +135,10 @@ module internal DecorrelateScalar =
         |> List.forall (fun c -> DecorrelateShared.sideOf childSchema leftSchema c = Some ExprSide.ExprInner)
 
     /// 集約引数の側（STARは内側）。
-    let private argSideOf (childSchema: Schema) (leftSchema: Schema) (arg: Expr) =
-        match arg with
+    let private argSideOf (childSchema: Schema) (leftSchema: Schema) =
+        function
         | Expr.Star -> Some ExprSide.ExprInner
-        | _ -> DecorrelateShared.sideOf childSchema leftSchema arg
+        | arg -> DecorrelateShared.sideOf childSchema leftSchema arg
 
     /// スカラー相関集約の置換が安全か
     /// （残り述語・集約引数・木・外側キーが解決できるか）。
@@ -157,14 +157,14 @@ module internal DecorrelateScalar =
 
     /// スカラー相関集約のONと値列参照を作る。
     let private scalarRefsOf (slot: int) (outerKey: Expr) =
-        let keyRef: Expr =
+        let keyRef =
             Expr.Column
                 {
                     Qualifier = None
                     Name = sprintf "__corr%d_key" slot
                 }
 
-        let valueRef: Expr =
+        let valueRef =
             Expr.Column
                 {
                     Qualifier = None
@@ -185,7 +185,7 @@ module internal DecorrelateScalar =
         (distinct: bool)
         (arg: Expr)
         =
-        let childSchema = DecorrelateShared.outputOfTree plan.Context plan.Input child
+        let childSchema = OutputSchema.outputOf plan.Context plan.Input child
 
         let conjuncts =
             match whereOpt with
@@ -202,7 +202,6 @@ module internal DecorrelateScalar =
                     scalarAggregateRight plan slot childSchema child innerKey others (f, star, distinct, arg)
 
                 let on, valueRef = scalarRefsOf slot outerKey
-
                 Some(on, right, scalarReplacement f valueRef)
 
     /// スカラー相関集約の計画から置換素材を作る。

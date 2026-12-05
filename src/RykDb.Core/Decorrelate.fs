@@ -65,13 +65,13 @@ module internal Decorrelate =
         (keyOn: Expr option)
         (nullKey: Expr option)
         (right: PlannedQuery)
+        (tree: Logical)
         =
-        fun tree ->
-            let joined =
-                Logical.MarkJoin(markerName, whereOn, keyOn, nullKey, tree, Logical.Derived right)
+        let joined =
+            Logical.MarkJoin(markerName, whereOn, keyOn, nullKey, tree, Logical.Derived right)
 
-            ctx.Origins.[box joined] <- "EXISTS/IN->MARK"
-            joined
+        ctx.Origins.[box joined] <- "EXISTS/IN->MARK"
+        joined
 
     /// マーク結合の置換素材をSubquerySourceへ変換する。
     let private markSubquerySource
@@ -101,22 +101,28 @@ module internal Decorrelate =
             |> Option.map (fun (markerName, whereOn, keyOn, nullKey, right) ->
                 markSubquerySource ctx id markerName whereOn keyOn nullKey right)
 
+    /// 相関サブクエリのIdに対応する置換式を引く（見つからなければ元の式）。
+    let private replacementOf (ids: string list) (replacements: Expr list) (info: CorrelatedSubquery) =
+        match ids |> List.tryFindIndex (fun rid -> rid = info.Id) with
+        | Some i -> replacements.[i]
+        | None -> Expr.CorrelatedSubquery info
+
     /// 置換表（Id -> 置換式）。
     let private replaceSubqueryExprs (ids: string list) (replacements: Expr list) (e: Expr) =
         let rewritten =
             Expr.rewrite
                 (fun x ->
                     match x with
-                    | Expr.CorrelatedSubquery info ->
-                        match ids |> List.tryFindIndex (fun rid -> rid = info.Id) with
-                        | Some i -> replacements.[i]
-                        | None -> x
+                    | Expr.CorrelatedSubquery info -> replacementOf ids replacements info
                     | _ -> x)
                 e
 
         match rewritten with
         | Ok e' -> e'
         | Error _ -> e
+
+    /// 置換素材を木へ順に積む。
+    let private applySubquerySources = List.fold (fun t s -> s.Apply t)
 
     /// 式に含まれる相関サブクエリ（スカラー集約・EXISTS・IN）を
     /// 結合（LeftJoin / MarkJoin）と列参照へ置き換える。
@@ -136,7 +142,7 @@ module internal Decorrelate =
             None
         else
             let sources' = sources |> List.choose id
-            let tree' = sources' |> List.fold (fun t s -> s.Apply t) tree
+            let tree' = applySubquerySources tree sources'
             let replacements = sources' |> List.map _.Replacement
             Some(tree', List.map (replaceSubqueryExprs ids replacements) exprs)
 
@@ -169,6 +175,24 @@ module internal Decorrelate =
         | Expr.Unary(UnaryOp.Not, Expr.CorrelatedSubquery info) -> antiJoinCandidate ctx leftSchema info.Id
         | _ -> None
 
+    /// セミ/アンチ結合のノードを作り、originを記録する。
+    let private joinNodeOf
+        (ctx: ExecContext)
+        (isAnti: bool)
+        (on: Expr)
+        (tree: Logical)
+        (right: PlannedQuery)
+        (origin: string)
+        =
+        let joined =
+            if isAnti then
+                Logical.AntiJoin(on, tree, Logical.Derived right)
+            else
+                Logical.SemiJoin(on, tree, Logical.Derived right)
+
+        ctx.Origins.[box joined] <- origin
+        joined
+
     /// 連言を1つずつセミ/アンチ結合へ書き換え、残りをアキュムレータへ積む。
     [<TailCall>]
     let rec private buildConjuncts (ctx: ExecContext) (childSchema: Schema) (tree: Logical) (acc: Expr list) =
@@ -177,13 +201,7 @@ module internal Decorrelate =
         | c :: rest ->
             match conjunctJoin ctx childSchema c with
             | Some(isAnti, on, right, origin) ->
-                let joined =
-                    if isAnti then
-                        Logical.AntiJoin(on, tree, Logical.Derived right)
-                    else
-                        Logical.SemiJoin(on, tree, Logical.Derived right)
-
-                ctx.Origins.[box joined] <- origin
+                let joined = joinNodeOf ctx isAnti on tree right origin
                 buildConjuncts ctx childSchema joined acc rest
             | None -> buildConjuncts ctx childSchema tree (c :: acc) rest
 
@@ -207,26 +225,38 @@ module internal Decorrelate =
         | Some(tree', exprs') -> k (rebuild tree' exprs')
         | None -> k (unchanged ())
 
+    /// Filterの述語から相関EXISTSを外し、残りを式として組み直す。
+    let private rewriteFilterPred
+        (ctx: ExecContext)
+        (input: Schema)
+        (k: Logical -> Result<Logical, DbError>)
+        (pred: Expr)
+        (child': Logical)
+        =
+        let childSchema = OutputSchema.outputOf ctx input child'
+
+        let tree', leftover =
+            buildConjuncts ctx childSchema child' [] (Predicate.splitConjuncts pred)
+
+        match Predicate.joinConjuncts (List.rev leftover) with
+        | None -> k tree'
+        | Some p ->
+            let tree'', p' = rewriteExprAt ctx childSchema tree' p
+            k (Logical.Filter(p', tree''))
+
+    /// 置換後の式でProjectノードを組み直す。
+    let private rebuildProject (items: SelectItem list) (tree': Logical) (exprs: Expr list) =
+        Logical.Project(List.map2 (fun (i: SelectItem) e -> { i with Expression = e }) items exprs, tree')
+
+    /// 置換後の式でSortノードを組み直す。
+    let private rebuildSort (keys: SortKey list) (tree': Logical) (exprs: Expr list) =
+        Logical.Sort(List.map2 (fun (key: SortKey) e -> { key with Expression = e }) keys exprs, tree')
+
     /// 木を辿り、`Filter` の述語から相関EXISTSをセミ/アンチ結合へ置き換える（CPS）。
     [<TailCall>]
     let rec private rewriteNode (ctx: ExecContext) (input: Schema) (k: Logical -> Result<Logical, DbError>) =
         function
-        | Logical.Filter(pred, child) ->
-            rewriteNode
-                ctx
-                input
-                (fun child' ->
-                    let childSchema = DecorrelateShared.outputOfTree ctx input child'
-
-                    let tree', leftover =
-                        buildConjuncts ctx childSchema child' [] (Predicate.splitConjuncts pred)
-
-                    match Predicate.joinConjuncts (List.rev leftover) with
-                    | None -> k tree'
-                    | Some p ->
-                        let tree'', p' = rewriteExprAt ctx childSchema tree' p
-                        k (Logical.Filter(p', tree'')))
-                child
+        | Logical.Filter(pred, child) -> rewriteNode ctx input (rewriteFilterPred ctx input k pred) child
         | Logical.Join(kind, name, on, left, right) ->
             rewriteNode
                 ctx
@@ -249,7 +279,7 @@ module internal Decorrelate =
                 ctx
                 input
                 (fun c ->
-                    let childSchema = DecorrelateShared.outputOfTree ctx input c
+                    let childSchema = OutputSchema.outputOf ctx input c
 
                     rewriteExprsAt
                         ctx
@@ -257,11 +287,7 @@ module internal Decorrelate =
                         c
                         (items |> List.map _.Expression)
                         (fun () -> Logical.Project(items, c))
-                        (fun tree' exprs ->
-                            Logical.Project(
-                                List.map2 (fun (i: SelectItem) e -> { i with Expression = e }) items exprs,
-                                tree'
-                            ))
+                        (rebuildProject items)
                         k)
                 child
         | Logical.Aggregate(groupBy, aggs, child) ->
@@ -274,7 +300,7 @@ module internal Decorrelate =
                 ctx
                 input
                 (fun c ->
-                    let childSchema = DecorrelateShared.outputOfTree ctx input c
+                    let childSchema = OutputSchema.outputOf ctx input c
 
                     rewriteExprsAt
                         ctx
@@ -282,11 +308,7 @@ module internal Decorrelate =
                         c
                         (keys |> List.map _.Expression)
                         (fun () -> Logical.Sort(keys, c))
-                        (fun tree' exprs ->
-                            Logical.Sort(
-                                List.map2 (fun (key: SortKey) e -> { key with Expression = e }) keys exprs,
-                                tree'
-                            ))
+                        (rebuildSort keys)
                         k)
                 child
         | Logical.Limit(offset, limit, child) ->
@@ -309,17 +331,18 @@ module internal Decorrelate =
         | Some(isAnti, on, right, _) -> Some(isAnti, on, right)
         | None -> None
 
+    /// 連言1つを結合素材へ振り分ける。
+    let private collectOneStep (ctx: ExecContext) (leftSchema: Schema) (sources, remaining) (c: Expr) =
+        match collectOne ctx leftSchema c with
+        | Some source -> source :: sources, remaining
+        | None -> sources, c :: remaining
+
     /// 連言から結合素材を取り出し、残りの連言を返す。
     let private collectSources (ctx: ExecContext) (leftSchema: Schema) (pred: Expr) =
         let sources, remaining =
             pred
             |> Predicate.splitConjuncts
-            |> List.fold
-                (fun (sources, remaining) c ->
-                    match collectOne ctx leftSchema c with
-                    | Some source -> source :: sources, remaining
-                    | None -> sources, c :: remaining)
-                ([], [])
+            |> List.fold (collectOneStep ctx leftSchema) ([], [])
 
         Predicate.joinConjuncts (List.rev remaining), List.rev sources
 
