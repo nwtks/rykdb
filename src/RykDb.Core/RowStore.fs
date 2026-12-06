@@ -17,14 +17,36 @@ module internal Keyspace =
     [<Literal>]
     let CatalogKeyspace = "__catalog__"
 
+    /// テーブルのkeyspace接頭辞。
+    [<Literal>]
+    let TablePrefix = "t:"
+
+    /// インデックスのkeyspace接頭辞。
+    [<Literal>]
+    let IndexPrefix = "i:"
+
     /// テーブル名・索引名の上限（UTF-8バイト）。
     let private MaxNameBytes = 128
 
     /// テーブルの主キー用keyspace名。
-    let table (name: string) = "t:" + name
+    let table (name: string) = TablePrefix + name
 
     /// インデックスのキー用keyspace名。
-    let index (name: string) = "i:" + name
+    let index (name: string) = IndexPrefix + name
+
+    /// テーブルのkeyspace名ならテーブル名を返す。
+    let tryTableName (space: string) =
+        if space.StartsWith(TablePrefix, System.StringComparison.Ordinal) then
+            Some(space.Substring TablePrefix.Length)
+        else
+            None
+
+    /// インデックスのkeyspace名なら索引名を返す。
+    let tryIndexName (space: string) =
+        if space.StartsWith(IndexPrefix, System.StringComparison.Ordinal) then
+            Some(space.Substring IndexPrefix.Length)
+        else
+            None
 
     /// 物理キーのkeyspace接頭辞。
     /// 長さを先頭に置くため、`t:a` と `t:ab` のような前方一致する名前でも別keyspaceのキーが混ざらない。
@@ -445,17 +467,6 @@ module internal RowStore =
     let clearKeyspaceChunks (mgr: TransactionManager) (space: string) (store: RowStore) =
         clearKeyspaceLoop space (store, mgr) [||]
 
-    /// formatマーカーより前に作られたDBか（データファイルがあるか）。
-    let private hasDataFiles (root: string) =
-        System.IO.Directory.EnumerateFiles root
-        |> Seq.exists (fun path ->
-            let name = System.IO.Path.GetFileName path
-
-            name = "CURRENT"
-            || name.StartsWith("MANIFEST-", System.StringComparison.Ordinal)
-            || name.EndsWith(".sst", System.StringComparison.Ordinal)
-            || name.EndsWith(".wal", System.StringComparison.Ordinal))
-
     /// formatマーカーを検証し、新規なら書く。
     /// ファイルは `ProcessLock` が `FileShare.None` で開いたままのストリームを使う
     /// （開き直すと自分のロックに弾かれる）。
@@ -471,23 +482,15 @@ module internal RowStore =
             if text = FormatVersion then
                 return ()
             elif text = "" then
-                let! hasData = protect (fun () -> hasDataFiles root)
+                do!
+                    protect (fun () ->
+                        let bytes = System.Text.Encoding.UTF8.GetBytes(FormatVersion + "\n")
+                        format.Position <- 0L
+                        format.SetLength 0L
+                        format.Write(bytes, 0, bytes.Length)
+                        format.Flush true)
 
-                if hasData then
-                    return!
-                        sprintf "データベース%sは旧形式（索引が行全体を保持するv1以前）です（%s）" root ProcessLock.FormatFileName
-                        |> DbError.corruption
-                        |> err
-                else
-                    do!
-                        protect (fun () ->
-                            let bytes = System.Text.Encoding.UTF8.GetBytes(FormatVersion + "\n")
-                            format.Position <- 0L
-                            format.SetLength 0L
-                            format.Write(bytes, 0, bytes.Length)
-                            format.Flush true)
-
-                    return ()
+                return ()
             else
                 return!
                     sprintf "データベース%sのformatが不正です（%s）" root ProcessLock.FormatFileName

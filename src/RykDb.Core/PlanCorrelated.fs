@@ -25,6 +25,10 @@ type internal CorrelatedResultCache() =
             table.[key] <- value
 
 module internal PlanCorrelated =
+    /// EXISTSをValueSetへ置き換えた`Membership.Id`の接頭辞。
+    [<Literal>]
+    let ExistsMembershipPrefix = "exists:"
+
     /// 式の列参照が内側スコープ・直近の外側スコープ・その他のどれを指すか。
     type private RefSide =
         | InnerSide

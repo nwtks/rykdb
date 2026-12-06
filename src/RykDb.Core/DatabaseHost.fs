@@ -163,13 +163,16 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         | Error e -> err e
         | Ok value -> awaitDurability value position
 
+    /// 1回限りの解放を記録するキー。
+    let onceGuardKey = "done"
+
     /// 二重Disposeで読み取り数を2回減らさないための1回限りの解放。
     let once (release: unit -> unit) =
         let guard = System.Collections.Concurrent.ConcurrentDictionary<string, bool>()
 
         { new System.IDisposable with
             member _.Dispose() =
-                if guard.TryAdd("done", true) then
+                if guard.TryAdd(onceGuardKey, true) then
                     release ()
         }
 

@@ -25,7 +25,7 @@ module internal Manifest =
 
     /// MANIFESTのファイル名。
     let private fileName (manifestNumber: ManifestNumber) =
-        sprintf "%s%06d" ManifestPrefix manifestNumber
+        ManifestPrefix + FileNames.numbered (int64 manifestNumber)
 
     /// MANIFESTのパス。
     let private manifestPath (dir: string) (manifestNumber: ManifestNumber) =

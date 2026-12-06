@@ -43,6 +43,29 @@ type SqlValue =
     /// 結果の境界では `LoadedRow` が混入を拒否する（公開APIへは出さない）。
     | Unloaded
 
+/// SQL値の表示・永続化で共有する書式。
+module internal SqlValueFormat =
+    /// DATEの表示形式（InvariantCulture）。
+    [<Literal>]
+    let DateOnlyFormat = "yyyy-MM-dd"
+
+    /// TIMESTAMPの再パース可能な表示形式（InvariantCulture）。
+    [<Literal>]
+    let TimestampRoundTripFormat = "yyyy-MM-ddTHH:mm:ss.fffffffZ"
+
+    /// TIMESTAMPの表示用形式（InvariantCulture）。
+    [<Literal>]
+    let TimestampDisplayFormat = "yyyy-MM-ddTHH:mm:ss.fffZ"
+
+    /// 復号していない列の表示。
+    [<Literal>]
+    let UnloadedDisplay = "<unloaded>"
+
+/// ファイル名の共通書式。
+module internal FileNames =
+    /// ファイル番号を6桁でゼロ埋めする。
+    let numbered (fileNumber: FileNumber) = sprintf "%06d" fileNumber
+
 [<RequireQualifiedAccess>]
 module SqlLiteral =
     /// 実数をSQLリテラル向けの文字列にする（特殊値は名前で表す）。
@@ -75,12 +98,16 @@ module SqlLiteral =
         | SqlValue.Real f -> formatReal f
         | SqlValue.Text s -> "'" + s.Replace("'", "''") + "'"
         | SqlValue.Blob b -> formatBlob b
-        | SqlValue.Date d -> d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)
+        | SqlValue.Date d ->
+            d.ToString(SqlValueFormat.DateOnlyFormat, System.Globalization.CultureInfo.InvariantCulture)
         | SqlValue.Timestamp t ->
-            t.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", System.Globalization.CultureInfo.InvariantCulture)
+            t.UtcDateTime.ToString(
+                SqlValueFormat.TimestampRoundTripFormat,
+                System.Globalization.CultureInfo.InvariantCulture
+            )
         | SqlValue.Decimal d -> d.ToString System.Globalization.CultureInfo.InvariantCulture
         | SqlValue.Uuid g -> g.ToString("D", System.Globalization.CultureInfo.InvariantCulture)
-        | SqlValue.Unloaded -> "<unloaded>"
+        | SqlValue.Unloaded -> SqlValueFormat.UnloadedDisplay
 
     /// 再パースしてもREALのままになる文字列にする。
     /// `1` のような整数表記はIntLitとして読まれ、除算などの型が変わるため、
@@ -111,19 +138,21 @@ module SqlLiteral =
         | SqlValue.Text s -> "'" + s.Replace("'", "''") + "'"
         | SqlValue.Blob b -> formatBlob b
         | SqlValue.Date d ->
-            sprintf "CAST('%s' AS DATE)" (d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))
+            sprintf
+                "CAST('%s' AS DATE)"
+                (d.ToString(SqlValueFormat.DateOnlyFormat, System.Globalization.CultureInfo.InvariantCulture))
         | SqlValue.Timestamp t ->
             sprintf
                 "CAST('%s' AS TIMESTAMP)"
                 (t.UtcDateTime.ToString(
-                    "yyyy-MM-ddTHH:mm:ss.fffffffZ",
+                    SqlValueFormat.TimestampRoundTripFormat,
                     System.Globalization.CultureInfo.InvariantCulture
                 ))
         | SqlValue.Decimal d ->
             sprintf "CAST('%s' AS DECIMAL)" (d.ToString System.Globalization.CultureInfo.InvariantCulture)
         | SqlValue.Uuid g ->
             sprintf "CAST('%s' AS UUID)" (g.ToString("D", System.Globalization.CultureInfo.InvariantCulture))
-        | SqlValue.Unloaded -> "<unloaded>"
+        | SqlValue.Unloaded -> SqlValueFormat.UnloadedDisplay
 
 /// バイト列のユーティリティ。
 module internal Bytes =
@@ -241,24 +270,67 @@ module internal DataType =
         | DataType.Blob -> 8
         | DataType.Uuid -> 9
 
+    /// カタログへ保存する型タグ。
+    /// SQL照合順の `rank` とは独立に固定する（既存のカタログとの互換性を保つ）。
+    [<Literal>]
+    let private TagNull = 0uy
+
+    [<Literal>]
+    let private TagBoolean = 1uy
+
+    [<Literal>]
+    let private TagInteger = 2uy
+
+    [<Literal>]
+    let private TagReal = 3uy
+
+    [<Literal>]
+    let private TagDecimal = 4uy
+
+    [<Literal>]
+    let private TagDate = 5uy
+
+    [<Literal>]
+    let private TagTimestamp = 6uy
+
+    [<Literal>]
+    let private TagText = 7uy
+
+    [<Literal>]
+    let private TagBlob = 8uy
+
+    [<Literal>]
+    let private TagUuid = 9uy
+
     /// 型を1バイトのタグにする（カタログの永続化に使う）。
-    /// rankの順に単調増加させてあるので、復元不能でも比較はできる。
-    let inline toTag (t: DataType) = rank t |> byte
+    /// `rank` はSQL照合順のための値なので、永続形式はこの対応で固定する。
+    let inline toTag (t: DataType) =
+        match t with
+        | DataType.Null -> TagNull
+        | DataType.Boolean -> TagBoolean
+        | DataType.Integer -> TagInteger
+        | DataType.Real -> TagReal
+        | DataType.Decimal -> TagDecimal
+        | DataType.Date -> TagDate
+        | DataType.Timestamp -> TagTimestamp
+        | DataType.Text -> TagText
+        | DataType.Blob -> TagBlob
+        | DataType.Uuid -> TagUuid
 
     /// タグから型を復元する。
     /// 範囲外ならInternalError。
     let fromTag =
         function
-        | 0uy -> ret DataType.Null
-        | 1uy -> ret DataType.Boolean
-        | 2uy -> ret DataType.Integer
-        | 3uy -> ret DataType.Real
-        | 4uy -> ret DataType.Decimal
-        | 5uy -> ret DataType.Date
-        | 6uy -> ret DataType.Timestamp
-        | 7uy -> ret DataType.Text
-        | 8uy -> ret DataType.Blob
-        | 9uy -> ret DataType.Uuid
+        | TagNull -> ret DataType.Null
+        | TagBoolean -> ret DataType.Boolean
+        | TagInteger -> ret DataType.Integer
+        | TagReal -> ret DataType.Real
+        | TagDecimal -> ret DataType.Decimal
+        | TagDate -> ret DataType.Date
+        | TagTimestamp -> ret DataType.Timestamp
+        | TagText -> ret DataType.Text
+        | TagBlob -> ret DataType.Blob
+        | TagUuid -> ret DataType.Uuid
         | other -> err (sprintf "カタログの型タグ%dは未知です" (int other) |> DbError.corruption)
 
     /// SQLの型名（DDLの読み書きに使う正準表記）。
@@ -306,7 +378,7 @@ module internal SqlValue =
     let private typeNameOf (v: SqlValue) =
         match dataType v with
         | Ok t -> DataType.toSqlName t
-        | Error _ -> "<unloaded>"
+        | Error _ -> SqlValueFormat.UnloadedDisplay
 
     /// NULLかどうか。
     let isNull =
@@ -363,8 +435,10 @@ module internal SqlValue =
     let DecimalMaxScale = 28
 
     /// decimalの末尾の0を落とすための除数（スケール28を保つ）。
-    [<Literal>]
-    let DecimalNormalizationDivisor = 1.0000000000000000000000000000M
+    /// decimalリテラルをモジュール初期化で直接構築すると、F#コンパイラが
+    /// 不正なmaxstackを出力するため、文字列から構築する。
+    let DecimalNormalizationDivisor =
+        System.Decimal.Parse("1.0000000000000000000000000000", System.Globalization.CultureInfo.InvariantCulture)
 
     /// REALをdecimalで比較できる絶対値の下限（decimalの最小正値）。
     /// これ未満の極小値はdecimalでは0に潰れるためfloatで比較する。
@@ -441,7 +515,7 @@ module internal SqlValue =
         | SqlValue.Real f as v when
             not (System.Double.IsNaN f)
             && not (System.Double.IsInfinity f)
-            && System.Math.Abs f <= 7.9e28
+            && System.Math.Abs f <= DecimalMaxAsFloat
             ->
             let d = decimal f
             if float d = f then canonicalDecimal d else v
@@ -659,12 +733,16 @@ module internal SqlValue =
         | SqlValue.Real f -> f.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
         | SqlValue.Text s -> s
         | SqlValue.Blob b -> sprintf "<blob %d bytes>" b.Length
-        | SqlValue.Date d -> d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)
+        | SqlValue.Date d ->
+            d.ToString(SqlValueFormat.DateOnlyFormat, System.Globalization.CultureInfo.InvariantCulture)
         | SqlValue.Timestamp t ->
-            t.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture)
+            t.UtcDateTime.ToString(
+                SqlValueFormat.TimestampDisplayFormat,
+                System.Globalization.CultureInfo.InvariantCulture
+            )
         | SqlValue.Decimal d -> d.ToString System.Globalization.CultureInfo.InvariantCulture
         | SqlValue.Uuid g -> g.ToString("D", System.Globalization.CultureInfo.InvariantCulture)
-        | SqlValue.Unloaded -> "<unloaded>"
+        | SqlValue.Unloaded -> SqlValueFormat.UnloadedDisplay
 
     /// int64の下限をfloatで表した値（境界判定用）。
     [<Literal>]
@@ -679,7 +757,7 @@ module internal SqlValue =
         match
             System.DateOnly.TryParseExact(
                 s,
-                "yyyy-MM-dd",
+                SqlValueFormat.DateOnlyFormat,
                 System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None
             )

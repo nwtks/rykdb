@@ -7,6 +7,14 @@ module RykDb.Cli
 
 open RykDb.Core
 
+/// `.indexes` コマンド。
+[<Literal>]
+let private IndexesCommand = ".indexes"
+
+/// テーブルが無いときの表示。
+[<Literal>]
+let private NoTablesMessage = "(テーブルはありません)"
+
 /// 指定した色で1行を表示し、色を元に戻す。
 let private coloredLine (color: System.ConsoleColor) (emit: string -> unit) (line: string) =
     System.Console.ForegroundColor <- color
@@ -175,7 +183,7 @@ let private showTables (session: Session) =
     | Error e -> printError e
     | Ok names ->
         if List.isEmpty names then
-            printfn "(テーブルはありません)"
+            printfn "%s" NoTablesMessage
         else
             names |> List.iter (fun n -> printfn "  %s" n)
 
@@ -185,7 +193,7 @@ let private showTables (session: Session) =
 let private showSchema (session: Session) =
     match session.TableNames() with
     | Error e -> printError e
-    | Ok [] -> printfn "(テーブルはありません)"
+    | Ok [] -> printfn "%s" NoTablesMessage
     | Ok names ->
         names
         |> List.iter (fun name ->
@@ -236,8 +244,8 @@ let private dotCommand (session: Session) (line: string) =
     | [| ".help" |] -> printHelp ()
     | [| ".tables" |] -> showTables session
     | [| ".schema" |] -> showSchema session
-    | [| ".indexes" |] -> showIndexes session None
-    | [| ".indexes"; table |] -> showIndexes session (Some table)
+    | [| IndexesCommand |] -> showIndexes session None
+    | [| IndexesCommand; table |] -> showIndexes session (Some table)
     | [| ".begin" |] -> showTransactionResult "(beginしました)" (session.Begin())
     | [| ".commit" |] -> showTransactionResult "(commitしました)" (session.Commit())
     | [| ".rollback" |] -> showTransactionResult "(rollbackしました)" (session.Rollback())

@@ -5,6 +5,10 @@
 namespace RykDb.Core
 
 module internal OpsDistinct =
+    /// パーティション状態（キー + 畳んだ行）の辞書エントリ1件あたりの上乗せ。
+    [<Literal>]
+    let private PartitionStateOverheadBytes = 64L
+
     /// DISTINCTの符号化キー。
     let private distinctEncode (row: SqlValue array) =
         match KeyBuilder.ofValues (Array.map SqlValue.keyNormalize row) with
@@ -46,7 +50,7 @@ module internal OpsDistinct =
 
     /// DISTINCTのパーティション状態のバイト数。
     let private distinctStateBytes struct (_, r: SqlValue array) =
-        int64 (ValueCodec.managedRowBytes r) + 64L
+        int64 (ValueCodec.managedRowBytes r) + PartitionStateOverheadBytes
 
     /// DISTINCTのパーティション状態を出力行へ変換する。
     let private distinctEmitOne struct (best: int64, r: SqlValue array) =

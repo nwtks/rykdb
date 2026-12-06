@@ -88,7 +88,8 @@ module internal PlanExplain =
             (fun found x ->
                 found
                 || match x with
-                   | Expr.InSet(_, set, false) -> set.Id.StartsWith("exists:", System.StringComparison.Ordinal)
+                   | Expr.InSet(_, set, false) ->
+                       set.Id.StartsWith(PlanCorrelated.ExistsMembershipPrefix, System.StringComparison.Ordinal)
                    | _ -> false)
             false
 

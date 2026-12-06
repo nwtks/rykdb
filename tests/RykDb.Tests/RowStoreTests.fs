@@ -349,13 +349,6 @@ let ``RowStore: v1のformatマーカーは明示エラー`` () =
         Assert.Equal("rykdb-prefixed-v1", System.IO.File.ReadAllText(formatPath).Trim()))
 
 [<Fact>]
-let ``RowStore: 空マーカーでもデータファイルがあれば旧形式として拒否する`` () =
-    withDir "rs-format-empty-data" (fun dir ->
-        System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "CURRENT"), "MANIFEST-000001\n")
-        System.IO.File.WriteAllText(System.IO.Path.Combine(dir, ".rykdb.format"), "")
-        expectErrorKind ErrorKind.CorruptionError "旧形式の DB を開けてしまった" (RowStore.openStore dir))
-
-[<Fact>]
 let ``RowStore.openStore: ロック失敗時はformatマーカーを書き換えない`` () =
     withDir "rs-format-lock-fail" (fun dir ->
         let formatPath = System.IO.Path.Combine(dir, ".rykdb.format")

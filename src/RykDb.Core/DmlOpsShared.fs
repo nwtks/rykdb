@@ -16,6 +16,7 @@ type internal UniqueGuard =
 
 module internal DmlOpsShared =
     /// 行の書き換えを積むときの1行あたりの管理メモリ上乗せ（バイト）。
+    /// 演算子の退避・ハッシュ表用の `ValueCodec.RowOverheadBytes` とは構造が違うため別値。
     [<Literal>]
     let RowOverheadBytes = 24L
 

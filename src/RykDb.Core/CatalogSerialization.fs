@@ -23,11 +23,50 @@ module internal CatalogSerialization =
     // 外部キーを追加する前のテーブル定義は末尾に何も無いので、そこで読むのを止める。
     //
 
+    /// 列制約フラグ: NOT NULL。
+    [<Literal>]
+    let private ColumnFlagNotNull = 1uy
+
+    /// 列制約フラグ: PRIMARY KEY。
+    [<Literal>]
+    let private ColumnFlagPrimaryKey = 2uy
+
+    /// 列制約フラグ: UNIQUE。
+    [<Literal>]
+    let private ColumnFlagUnique = 4uy
+
+    /// 物理keyspace名の拡張タグ。
+    [<Literal>]
+    let private StorageSuffixTag = 1uy
+
+    /// 統計形式の基底バージョン。
+    [<Literal>]
+    let private StatsBaseVersion = 1uy
+
+    /// 統計の解析時刻フィールドを持つ最小バージョン。
+    [<Literal>]
+    let private StatsAnalyzedAtVersion = 2uy
+
+    /// 統計の変更行数フィールドを持つ最小バージョン。
+    [<Literal>]
+    let private StatsChangesVersion = 3uy
+
+    /// 統計の行幅フィールドを持つ最小バージョン。
+    [<Literal>]
+    let private StatsRowBytesVersion = 4uy
+
+    /// 統計のMCVフィールドを持つ最新バージョン。
+    [<Literal>]
+    let private StatsFormatVersion = 5uy
+
     /// 列定義の制約フラグを組み立てる。
     let private columnFlags (c: ColumnDefinition) =
-        (if c.Constraint.NotNull then 1uy else 0uy)
-        ||| (if c.Constraint.PrimaryKey then 2uy else 0uy)
-        ||| if c.Constraint.Unique then 4uy else 0uy
+        (if c.Constraint.NotNull then ColumnFlagNotNull else 0uy)
+        ||| (if c.Constraint.PrimaryKey then
+                 ColumnFlagPrimaryKey
+             else
+                 0uy)
+        ||| if c.Constraint.Unique then ColumnFlagUnique else 0uy
 
     /// 列定義1件を書き出す。
     let private encodeColumn (c: ColumnDefinition) (w: Writer) =
@@ -63,7 +102,7 @@ module internal CatalogSerialization =
     let private encodeStorageSuffix (storage: string option) (body: Writer) =
         match storage with
         | None -> Writer.toArray body
-        | Some s -> body |> Writer.writeByte 1uy |> Writer.str s |> Writer.toArray
+        | Some s -> body |> Writer.writeByte StorageSuffixTag |> Writer.str s |> Writer.toArray
 
     /// テーブル定義をカタログのバイト列にする。
     let encodeTable (t: TableDefinition) =
@@ -102,9 +141,9 @@ module internal CatalogSerialization =
     /// 復号したフラグとDEFAULT式から列制約を組み立てる。
     let private columnConstraint (flags: byte) (defaultExpr: Expr option) : ColumnConstraint =
         {
-            NotNull = flags &&& 1uy <> 0uy
-            PrimaryKey = flags &&& 2uy <> 0uy
-            Unique = flags &&& 4uy <> 0uy
+            NotNull = flags &&& ColumnFlagNotNull <> 0uy
+            PrimaryKey = flags &&& ColumnFlagPrimaryKey <> 0uy
+            Unique = flags &&& ColumnFlagUnique <> 0uy
             Default = defaultExpr
             References = None
         }
@@ -147,7 +186,7 @@ module internal CatalogSerialization =
                 let! tag, cur' = Reader.readByte cur
 
                 match tag with
-                | 1uy ->
+                | StorageSuffixTag ->
                     let! storage, _ = Reader.readStr cur'
                     return Some storage
                 | other -> return! sprintf "カタログの%s拡張タグ %dは未知です" label (int other) |> DbError.corruption |> err
@@ -286,7 +325,7 @@ module internal CatalogSerialization =
         |> encodeColumnBase s.Columns
         |> Writer.varint (uint64 s.Indexes.Length)
         |> encodeIndexDefs s.Indexes
-        |> Writer.writeByte 5uy
+        |> Writer.writeByte StatsFormatVersion
         |> encodeColumnExtras s.Columns
         |> encodeIndexPrefixNdv s.Indexes
         |> encodeStatsTail s
@@ -426,7 +465,8 @@ module internal CatalogSerialization =
         }
 
     /// 統計の拡張タグとして既知か。
-    let private isKnownStatsTag tag = tag >= 1uy && tag <= 5uy
+    let private isKnownStatsTag tag =
+        tag >= StatsBaseVersion && tag <= StatsFormatVersion
 
     /// 解析時刻（tag >= 2）。0は「記録なし」。
     let private readAnalyzedAt (cur: Cursor) =
@@ -449,19 +489,28 @@ module internal CatalogSerialization =
 
     /// 解析時刻（tag >= 2）。
     let private readAnalyzedAtField (tag: byte) (cur: Cursor) =
-        if tag < 2uy then ret (None, cur) else readAnalyzedAt cur
+        if tag < StatsAnalyzedAtVersion then
+            ret (None, cur)
+        else
+            readAnalyzedAt cur
 
     /// 変更行数（tag >= 3）。
     let private readChangesField (tag: byte) (cur: Cursor) =
-        if tag < 3uy then ret (0L, cur) else Reader.readInt64LE cur
+        if tag < StatsChangesVersion then
+            ret (0L, cur)
+        else
+            Reader.readInt64LE cur
 
     /// 行幅（tag >= 4）。
     let private readRowBytesField (tag: byte) (cur: Cursor) =
-        if tag < 4uy then ret (0.0, cur) else readRowBytes cur
+        if tag < StatsRowBytesVersion then
+            ret (0.0, cur)
+        else
+            readRowBytes cur
 
     /// 列ごとのMCV（tag >= 5）。
     let private readMcvField (tag: byte) (columnCount: int) (cur: Cursor) =
-        if tag < 5uy then
+        if tag < StatsFormatVersion then
             ret (List.init columnCount (fun _ -> []), cur)
         else
             readMcvColumns columnCount cur

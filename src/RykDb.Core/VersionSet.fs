@@ -43,7 +43,7 @@ module internal FileMetaData =
 
     /// SSTableのファイル名（6桁の番号と拡張子）。
     let private fileName (fileNumber: FileNumber) =
-        sprintf "%06d%s" fileNumber SstExtension
+        FileNames.numbered fileNumber + SstExtension
 
     /// SSTableのフルパス。
     let path (dir: string) (fileNumber: FileNumber) =
@@ -103,7 +103,7 @@ module internal FileMetaData =
                         System.IO.FileMode.Create,
                         System.IO.FileAccess.Write,
                         System.IO.FileShare.None,
-                        64 * 1024,
+                        IoBuffer.Bytes,
                         System.IO.FileOptions.SequentialScan
                     )
 
@@ -245,6 +245,14 @@ type internal VersionEdit =
     }
 
 module internal VersionEdit =
+    /// 追加ファイルのタグ。
+    [<Literal>]
+    let private TagAdded = 1UL
+
+    /// 削除ファイルのタグ。
+    [<Literal>]
+    let private TagDeleted = 2UL
+
     /// ファイル追加だけの編集を作る。
     let addFile f =
         {
@@ -280,9 +288,9 @@ module internal VersionEdit =
     let encode (edit: VersionEdit) =
         let steps =
             (edit.AddedFiles
-             |> List.collect (fun f -> [ Writer.varint 1UL; Writer.writeBytes (encodeAdded f) ]))
+             |> List.collect (fun f -> [ Writer.varint TagAdded; Writer.writeBytes (encodeAdded f) ]))
             @ (edit.DeletedFiles
-               |> List.collect (fun f -> [ Writer.varint 2UL; Writer.writeBytes (encodeDeleted f) ]))
+               |> List.collect (fun f -> [ Writer.varint TagDeleted; Writer.writeBytes (encodeDeleted f) ]))
 
         Writer.build [ Writer.build steps |> Writer.lengthPrefixed ]
 
@@ -352,14 +360,14 @@ module internal VersionEdit =
             let! tag, c = Reader.readVarint c
 
             let! c, file =
-                if tag = 1UL then
+                if tag = TagAdded then
                     decodeAdded c
-                elif tag = 2UL then
+                elif tag = TagDeleted then
                     decodeDeleted c
                 else
                     err (sprintf "VersionEdit: 不明なタグ%d" tag |> DbError.corruption)
 
-            return c, file, tag = 1UL
+            return c, file, tag = TagAdded
         }
 
     /// VersionEditの全レコードを読む。

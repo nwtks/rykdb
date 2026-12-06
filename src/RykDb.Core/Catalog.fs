@@ -228,29 +228,50 @@ module internal Catalog =
             Unique = i.Unique
         }
 
+    /// 暗黙のUNIQUE索引名の接頭辞（永続化形式）。
+    [<Literal>]
+    let private ImplicitIndexPrefix = "__unique_"
+
     /// UNIQUE制約が自動作成する索引の名前。
-    let implicitIndexName (table: string) (ordinal: int) = sprintf "__unique_%s_%d" table ordinal
+    let implicitIndexName (table: string) (ordinal: int) =
+        sprintf "%s%s_%d" ImplicitIndexPrefix table ordinal
 
     /// ユーザーが作成・削除できない予約索引名か。
     /// 暗黙のUNIQUE索引をDROPして制約を消せないようにする。
     let isReservedIndexName (name: string) =
-        name.StartsWith("__unique_", System.StringComparison.OrdinalIgnoreCase)
+        name.StartsWith(ImplicitIndexPrefix, System.StringComparison.OrdinalIgnoreCase)
 
     /// カタログにある索引を実行用のIndexSchemaに変換する。
     let indexSchemasOf (table: string) (catalog: Catalog) =
         indexesOf table catalog |> List.map toIndexSchema
 
+    /// カタログのテーブル定義キーの接頭辞（永続化形式）。
+    [<Literal>]
+    let private TableKeyPrefix = "table:"
+
+    /// カタログの索引定義キーの接頭辞（永続化形式）。
+    [<Literal>]
+    let private IndexKeyPrefix = "index:"
+
+    /// カタログの統計キーの接頭辞（永続化形式）。
+    [<Literal>]
+    let private StatsKeyPrefix = "stats:"
+
+    /// カタログキーの接頭辞と種別（0=テーブル, 1=索引, 2=統計）。
+    let private catalogKeyKinds =
+        [ TableKeyPrefix, 0; IndexKeyPrefix, 1; StatsKeyPrefix, 2 ]
+
     /// カタログのテーブル定義キー（`table:<name>`）。
     let private tableKey (name: string) =
-        System.Text.Encoding.UTF8.GetBytes("table:" + name)
+        System.Text.Encoding.UTF8.GetBytes(TableKeyPrefix + name)
 
     /// カタログの索引定義キー（`index:<name>`）。
     let private indexKey (name: string) =
-        System.Text.Encoding.UTF8.GetBytes("index:" + name)
+        System.Text.Encoding.UTF8.GetBytes(IndexKeyPrefix + name)
 
     /// カタログの統計キー（`stats:<name>`）。
     let private statsKey (name: string) =
-        System.Text.Encoding.UTF8.GetBytes("stats:" + name)
+        System.Text.Encoding.UTF8.GetBytes(StatsKeyPrefix + name)
 
     /// カタログ値をBLOB1列の行にする。
     let private toValue (bytes: byte array) = [| SqlValue.Blob bytes |]
@@ -435,7 +456,7 @@ module internal Catalog =
 
     /// カタログキーの種別（0=テーブル, 1=索引, 2=統計）と名前を返す。
     let private keyKindOf (key: byte array) =
-        [ "table:", 0; "index:", 1; "stats:", 2 ]
+        catalogKeyKinds
         |> List.tryPick (fun (prefix, kind) -> tryKeyPrefix key prefix |> Option.map (fun name -> kind, name))
 
     /// カタログキーの種別に応じてデコード結果をカタログへ適用する。

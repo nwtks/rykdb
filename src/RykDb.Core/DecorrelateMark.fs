@@ -5,6 +5,13 @@
 namespace RykDb.Core
 
 module internal DecorrelateMark =
+    /// マーク結合のマーカー列名の接頭辞。
+    [<Literal>]
+    let private MarkPrefix = "__mark"
+
+    /// マーク結合のマーカー列名。
+    let private markColumnName (slot: int) = sprintf "%s%d" MarkPrefix slot
+
     /// マーク結合の右側（内側の計画）を子ノードから組み立てる。
     let private markRightOf (info: CorrelatedPlanInfo) (child: Logical) (childSchema: Schema) =
         DecorrelateShared.derivedRightOf info.Plan child childSchema
@@ -36,7 +43,7 @@ module internal DecorrelateMark =
             let whereOn = markWhereOnOf whereOpt
 
             if markExistsValid leftSchema childSchema child wrappers whereOn then
-                Some(sprintf "__mark%d" slot, whereOn, None, None, markRightOf info child childSchema)
+                Some(markColumnName slot, whereOn, None, None, markRightOf info child childSchema)
             else
                 None
         | _ -> None
@@ -90,7 +97,7 @@ module internal DecorrelateMark =
         let keyOn, nullKey = markInPredicatesOf leftExpr innerKey
 
         if markInValid leftSchema childSchema child innerKey leftExpr whereConjuncts whereOn keyOn nullKey then
-            Some(sprintf "__mark%d" slot, whereOn, keyOn |> Some, nullKey |> Some, markRightOf info child childSchema)
+            Some(markColumnName slot, whereOn, keyOn |> Some, nullKey |> Some, markRightOf info child childSchema)
         else
             None
 

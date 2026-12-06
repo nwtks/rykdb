@@ -54,6 +54,11 @@ let ``DataType: 型タグの往復と未知タグの扱い`` () =
     for t in all do
         Assert.Equal(t, ok (DataType.fromTag (DataType.toTag t)))
 
+    // 既存のカタログとの互換性のため、タグの値そのものを固定する
+    all
+    |> List.mapi (fun i t -> t, byte i)
+    |> List.iter (fun (t, expected) -> Assert.Equal(expected, DataType.toTag t))
+
     // タグは照合順（rank順）に単調増加する
     all
     |> List.map DataType.toTag

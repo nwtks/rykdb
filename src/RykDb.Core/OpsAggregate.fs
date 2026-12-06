@@ -5,6 +5,18 @@
 namespace RykDb.Core
 
 module internal OpsAggregate =
+    /// バケット1件（`Acc`）あたりの上乗せ（レコード・Mapノード・リスト参照）。
+    [<Literal>]
+    let private AccOverheadBytes = 96L
+
+    /// `SeenRuns` のrun 1件あたりの上乗せ（リストセル + パス文字列）。
+    [<Literal>]
+    let private SeenRunOverheadBytes = 64L
+
+    /// バケット辞書エントリ1件あたりの上乗せ（バケット + ノード）。
+    [<Literal>]
+    let private BucketEntryOverheadBytes = 64L
+
     /// HAVINGを張る。
     /// 集約値・グループ値をスロット参照へ置き換えた述語を計画時に1回だけ作り、
     /// 行ごとの評価では列位置を引くだけにする。
@@ -417,9 +429,13 @@ module internal OpsAggregate =
     let private aggBucketBytes seenBytes (key: SqlValue array) (bucket: Acc list) =
         let seen =
             seenBytes bucket
-            + (bucket |> List.sumBy (fun a -> int64 (List.length a.SeenRuns) * 64L))
+            + (bucket
+               |> List.sumBy (fun a -> int64 (List.length a.SeenRuns) * SeenRunOverheadBytes))
 
-        int64 (ValueCodec.managedRowBytes key) + 96L * int64 bucket.Length + seen + 64L
+        int64 (ValueCodec.managedRowBytes key)
+        + AccOverheadBytes * int64 bucket.Length
+        + seen
+        + BucketEntryOverheadBytes
 
     /// 集約結果が0行のときの行を作る。
     let private aggEmptyResult =

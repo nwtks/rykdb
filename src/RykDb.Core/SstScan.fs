@@ -5,6 +5,21 @@
 
 namespace RykDb.Core
 
+/// SSTableブロック内の値タグ。
+/// `RawSstValue.Buffer.[Offset]` の先頭1バイトがこのタグ。
+module internal SstValueTag =
+    /// 削除tombstone。
+    [<Literal>]
+    let Tombstone = 0uy
+
+    /// 値が存在する。
+    [<Literal>]
+    let Value = 1uy
+
+    /// タグの符号化長（バイト）。
+    [<Literal>]
+    let TagBytes = 1
+
 /// SSTableブロック内の符号化された値の位置。
 /// `Buffer.[Offset]` が削除タグ（0 = tombstone / 1 = 値）で、続きが値本体。
 /// ブロックのバッファを参照するので、スライスを持つ間はバッファがGCされない。
@@ -28,7 +43,7 @@ type internal SstEntry =
 
     member this.IsDelete =
         match this.RawValue with
-        | Some raw -> raw.Length > 0 && raw.Buffer.[raw.Offset] = 0uy
+        | Some raw -> raw.Length > 0 && raw.Buffer.[raw.Offset] = SstValueTag.Tombstone
         | None -> this.Value.IsNone
 
 module internal SstEntry =
@@ -64,8 +79,8 @@ module internal SstEntry =
         | Some raw -> seqLength + raw.Length
         | None ->
             match e.Value with
-            | None -> seqLength + 2
-            | Some values -> seqLength + 1 + ValueCodec.encodedValuesLength values
+            | None -> seqLength + SstValueTag.TagBytes + ValueCodec.encodedValuesLength [||]
+            | Some values -> seqLength + SstValueTag.TagBytes + ValueCodec.encodedValuesLength values
 
     /// 値部分を出力配列へ直接書く。
     /// 次の位置を返す。
@@ -79,13 +94,11 @@ module internal SstEntry =
         | None ->
             match e.Value with
             | None ->
-                out.[pos] <- 0uy
-                let pos = pos + 1
-                out.[pos] <- 0uy
-                ret (pos + 1)
+                out.[pos] <- SstValueTag.Tombstone
+                ValueCodec.writeValuesTo out (pos + SstValueTag.TagBytes) [||]
             | Some values ->
-                out.[pos] <- 1uy
-                ValueCodec.writeValuesTo out (pos + 1) values
+                out.[pos] <- SstValueTag.Value
+                ValueCodec.writeValuesTo out (pos + SstValueTag.TagBytes) values
 
     /// SeqNoのvarintをデコードする本体。
     [<TailCall>]
@@ -126,9 +139,9 @@ module internal SstEntry =
         result {
             let! values, _ = ValueCodec.readValues c
 
-            if tag = 0uy then
+            if tag = SstValueTag.Tombstone then
                 return seqNo, None
-            elif tag = 1uy then
+            elif tag = SstValueTag.Value then
                 return seqNo, Some values
             else
                 return! err (sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption)
@@ -158,8 +171,8 @@ module internal SstEntry =
         Cursor.splitAt length c
         >>= fun (value, rest) ->
             match decodeHeader value with
-            | Ok(seqNo, 0uy, _) -> ret (seqNo, None, rest)
-            | Ok(seqNo, 1uy, _) -> ret (seqNo, Some Array.empty<SqlValue>, rest)
+            | Ok(seqNo, SstValueTag.Tombstone, _) -> ret (seqNo, None, rest)
+            | Ok(seqNo, SstValueTag.Value, _) -> ret (seqNo, Some Array.empty<SqlValue>, rest)
             | Ok(_, tag, _) -> err (sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption)
             | Error e -> err e
 
@@ -170,8 +183,8 @@ module internal SstEntry =
         Cursor.splitAt length c
         >>= fun (value, rest) ->
             match decodeHeader value with
-            | Ok(seqNo, 0uy, _) -> ret (seqNo, None, rest)
-            | Ok(seqNo, 1uy, payload) ->
+            | Ok(seqNo, SstValueTag.Tombstone, _) -> ret (seqNo, None, rest)
+            | Ok(seqNo, SstValueTag.Value, payload) ->
                 if keepsNothing then
                     ret (seqNo, Some(Array.create mask.Length SqlValue.Unloaded), rest)
                 else
@@ -187,7 +200,7 @@ module internal SstEntry =
         >>= fun (value, rest) ->
             decodeHeader value
             >>= fun (seqNo, tag, payload) ->
-                if tag <> 0uy && tag <> 1uy then
+                if tag <> SstValueTag.Tombstone && tag <> SstValueTag.Value then
                     err (sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption)
                 else
                     let rawStart = Cursor.pos payload - 1
@@ -212,9 +225,9 @@ module internal SstEntry =
             else
                 let tag = raw.Buffer.[raw.Offset]
 
-                if tag = 0uy then
+                if tag = SstValueTag.Tombstone then
                     ret None
-                elif tag = 1uy then
+                elif tag = SstValueTag.Value then
                     Cursor.createSlice raw.Buffer (raw.Offset + 1) (raw.Length - 1)
                     >>= (ValueCodec.readValues >> Result.map (fst >> Some))
                 else

@@ -9,18 +9,31 @@
 open RykDb.Core
 open RykDb.Cli
 
+/// SQLファイルを指定するショートオプション。
+[<Literal>]
+let private FileOption = "-f"
+
+/// SQLファイルを指定するロングオプション。
+[<Literal>]
+let private FileOptionLong = "--file"
+
 /// コマンドライン引数から `-f` の位置とDBのルートを取り出す。
 let private parseArgs (argv: string array) =
-    let fileIndex = argv |> Array.tryFindIndex (fun a -> a = "-f" || a = "--file")
+    let fileIndex =
+        argv |> Array.tryFindIndex (fun a -> a = FileOption || a = FileOptionLong)
+
     let skipIndex = fileIndex |> Option.map ((+) 1)
 
     let root =
         argv
         |> Array.mapi (fun i a -> i, a)
         |> Array.choose (fun (i, a) ->
-            if skipIndex = Some i then None
-            elif a = "-f" || a = "--file" || a.StartsWith "-" then None
-            else Some a)
+            if skipIndex = Some i then
+                None
+            elif a = FileOption || a = FileOptionLong || a.StartsWith "-" then
+                None
+            else
+                Some a)
         |> Array.tryHead
         |> Option.defaultValue (System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "rykdb-data"))
 

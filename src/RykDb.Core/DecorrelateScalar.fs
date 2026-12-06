@@ -77,7 +77,7 @@ module internal DecorrelateScalar =
     /// スカラー相関集約の相関キー列。
     let private corrKeyColumn (slot: int) (childSchema: Schema) (innerKey: Expr) =
         {
-            Name = sprintf "__corr%d_key" slot
+            Name = DecorrelateShared.scalarKeyColumnName slot
             Qualifier = None
             DataType = columnTypeOf childSchema innerKey
         }
@@ -85,7 +85,7 @@ module internal DecorrelateScalar =
     /// スカラー相関集約の集約値列。
     let private corrValColumn (slot: int) (childSchema: Schema) (arg: Expr) (f: AggFunc) =
         {
-            Name = sprintf "__corr%d_val" slot
+            Name = DecorrelateShared.scalarValueColumnName slot
             Qualifier = None
             DataType = aggregateResultType (columnTypeOf childSchema arg) f
         }
@@ -161,14 +161,14 @@ module internal DecorrelateScalar =
             Expr.Column
                 {
                     Qualifier = None
-                    Name = sprintf "__corr%d_key" slot
+                    Name = DecorrelateShared.scalarKeyColumnName slot
                 }
 
         let valueRef =
             Expr.Column
                 {
                     Qualifier = None
-                    Name = sprintf "__corr%d_val" slot
+                    Name = DecorrelateShared.scalarValueColumnName slot
                 }
 
         Expr.Binary(BinaryOp.Eq, outerKey, keyRef), valueRef

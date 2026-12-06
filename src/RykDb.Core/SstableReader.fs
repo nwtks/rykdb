@@ -456,7 +456,7 @@ module internal SstableReader =
                     System.IO.FileMode.Open,
                     System.IO.FileAccess.Read,
                     System.IO.FileShare.Read,
-                    64 * 1024,
+                    IoBuffer.Bytes,
                     System.IO.FileOptions.SequentialScan
                 ))
 

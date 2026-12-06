@@ -14,18 +14,21 @@ type internal StorageRuntime() =
     /// flush / compaction / closeを直列化するgate。
     let gate = new System.Threading.SemaphoreSlim(1, 1)
 
+    /// 直近のflush失敗を入れるセルのキー。
+    let stateKey = "current"
+
     /// 直近のflush失敗（成功したらNone）。
     let lastFlushError =
         System.Collections.Concurrent.ConcurrentDictionary<string, DbError option>()
 
-    do lastFlushError.["current"] <- None
+    do lastFlushError.[stateKey] <- None
 
     member _.Gate = gate
 
     /// 直近のflushの失敗（成功したらNone）。
     member _.LastFlushError
-        with get () = lastFlushError.["current"]
-        and set (value: DbError option) = lastFlushError.["current"] <- value
+        with get () = lastFlushError.[stateKey]
+        and set (value: DbError option) = lastFlushError.[stateKey] <- value
 
 /// RowStoreが使うStorageEngineの操作面。
 /// テストではメモリ実装に差し替えられる。
@@ -110,6 +113,10 @@ module internal StorageEngine =
     /// これより古いMANIFESTと、それだけが参照するSSTableは削除する。
     [<Literal>]
     let private ManifestRetention = 4
+
+    /// 参照されていないSSTableを退避するディレクトリ名。
+    [<Literal>]
+    let private QuarantineDirName = ".orphans"
 
     /// writeBatch / maybeFlush / closeをDB単位で直列化する（同じWAL / memtableの競合防止）。
     let private withRuntimeGate (engine: StorageEngine) (f: unit -> 'T) =
@@ -713,7 +720,7 @@ module internal StorageEngine =
             do!
                 protect (fun () ->
                     if not (Array.isEmpty orphans) then
-                        let quarantine = System.IO.Path.Combine(dir, ".orphans")
+                        let quarantine = System.IO.Path.Combine(dir, QuarantineDirName)
                         System.IO.Directory.CreateDirectory quarantine |> ignore
                         orphans |> Array.iter (moveToQuarantine dir quarantine))
 
@@ -723,7 +730,7 @@ module internal StorageEngine =
     /// 検疫済みの孤児を保持期間後に削除する（失敗は無視するbest effort）。
     let private sweepOrphans (dir: string) =
         protect (fun () ->
-            let quarantine = System.IO.Path.Combine(dir, ".orphans")
+            let quarantine = System.IO.Path.Combine(dir, QuarantineDirName)
 
             if System.IO.Directory.Exists quarantine then
                 let limit = System.DateTime.UtcNow.AddDays(float -OrphanRetentionDays)

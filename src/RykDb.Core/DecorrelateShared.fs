@@ -34,6 +34,16 @@ type internal ExprSide =
     | ExprOuter
 
 module internal DecorrelateShared =
+    /// スカラー相関のLEFT JOIN別名と生成列名の接頭辞。
+    [<Literal>]
+    let ScalarPrefix = "__corr"
+
+    /// スカラー相関集約の相関キー列名。
+    let scalarKeyColumnName (slot: int) = sprintf "%s%d_key" ScalarPrefix slot
+
+    /// スカラー相関集約の値列名。
+    let scalarValueColumnName (slot: int) = sprintf "%s%d_val" ScalarPrefix slot
+
     /// 式の葉1つがスキーマで解決できるか。
     let private exprResolvableLeaf (schema: Schema) =
         function

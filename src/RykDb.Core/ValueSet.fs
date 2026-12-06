@@ -322,6 +322,10 @@ module internal ValueSet =
     [<Literal>]
     let private BlockRows = 512
 
+    /// `HashSet<SqlValue>` の1エントリあたりの上乗せ（バケット・ノード・参照）。
+    [<Literal>]
+    let private HashSetEntryOverheadBytes = 48L
+
     /// 値の全順序比較（ソート用）。比較不能は検出済みなので0に倒す。
     let private compareValues (a: SqlValue array) (b: SqlValue array) =
         match SqlValue.compareValuesForSortV a.[0] b.[0] with
@@ -521,7 +525,7 @@ module internal ValueSet =
                 let key = SqlValue.keyNormalize v
 
                 if set.Add key then
-                    let size = int64 (ValueCodec.managedBytes key) + 48L
+                    let size = int64 (ValueCodec.managedBytes key) + HashSetEntryOverheadBytes
 
                     if MemoryBudget.exceeded (budget.Work, used + size) then
                         spillToDisk budget set hasNull nxt

@@ -4,6 +4,11 @@ namespace RykDb.Core
 // decimalの再構築はこの形が唯一素直なので範囲を限定して抑制する。
 #nowarn "760"
 
+/// ファイル入出力の共通バッファサイズ（64 KiB）。
+module internal IoBuffer =
+    [<Literal>]
+    let Bytes = 64 * 1024
+
 module internal Reader =
     /// 破損として読取り失敗を返す。
     let private eof msg = err (DbError.corruption msg)

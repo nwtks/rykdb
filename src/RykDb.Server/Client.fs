@@ -17,6 +17,14 @@ let private StreamBufferBytes = 1024
 [<Literal>]
 let private TruncatedMessage = "サーバ応答が途中で切断されました"
 
+/// OKヘッダーを解析できなかったときのメッセージ。
+[<Literal>]
+let private InvalidResponseHeaderFormat = "不正なサーバ応答ヘッダー: %s"
+
+/// 応答ヘッダーが想定外だったときのメッセージ。
+[<Literal>]
+let private InvalidResponseFormat = "不正なサーバ応答: %s"
+
 /// サーバの応答。
 type Reply =
     /// 通常のOK応答をmaterializeしたもの。
@@ -122,8 +130,8 @@ type RykDbClient(host: string, port: int) =
             match parseOkHeader h with
             | Some([], affected) -> Affected affected
             | Some(columns, count) -> readRows columns count []
-            | None -> Failure(sprintf "不正なサーバ応答ヘッダー: %s" h)
-        | Some h -> Failure(sprintf "不正なサーバ応答: %s" h)
+            | None -> Failure(sprintf InvalidResponseHeaderFormat h)
+        | Some h -> Failure(sprintf InvalidResponseFormat h)
 
     /// 単一SELECTを `.stream` で要求し、行ごとに `onRow` へ渡す。
     /// サーバが通常のOKにフォールバックした場合も、その行を `onRow` に渡す。
@@ -153,10 +161,10 @@ type RykDbClient(host: string, port: int) =
             readStreamRows tryReadLine columns onRow 0
         | Some h when h.StartsWith(OkPrefix, System.StringComparison.Ordinal) ->
             match parseOkHeader h with
-            | None -> Failure(sprintf "不正なサーバ応答ヘッダー: %s" h)
+            | None -> Failure(sprintf InvalidResponseHeaderFormat h)
             | Some([], affected) -> Affected affected
             | Some(columns, count) -> readFallbackRows tryReadLine columns onRow count count
-        | Some h -> Failure(sprintf "不正なサーバ応答: %s" h)
+        | Some h -> Failure(sprintf InvalidResponseFormat h)
 
     /// 接続を閉じ、関連リソースを解放する。
     member this.Close() =

@@ -8,6 +8,10 @@ module internal DropCleanup =
     [<Literal>]
     let private FileName = ".drop-cleanup"
 
+    /// 書き込み途中のファイルに付ける接尾辞。
+    [<Literal>]
+    let private TmpSuffix = ".tmp"
+
     /// ジャーナルのパス。
     let private path (root: string) = System.IO.Path.Combine(root, FileName)
 
@@ -37,7 +41,7 @@ module internal DropCleanup =
         else
             protect (fun () ->
                 let p = path root
-                let tmp = p + ".tmp"
+                let tmp = p + TmpSuffix
 
                 let text =
                     spaces
@@ -70,7 +74,7 @@ module internal DropCleanup =
         else
             protect (fun () ->
                 let p = path root
-                let tmp = p + ".tmp"
+                let tmp = p + TmpSuffix
 
                 if System.IO.File.Exists p then
                     System.IO.File.Delete p
@@ -94,12 +98,12 @@ module internal DropCleanup =
 module internal DropCleanupRecovery =
     /// カタログに存在しないkeyspaceだけを対象にする。
     let private shouldClean (catalog: Catalog) (space: string) =
-        if space.StartsWith("t:", System.StringComparison.Ordinal) then
-            Catalog.findTable (space.Substring 2) catalog |> Option.isNone
-        elif space.StartsWith("i:", System.StringComparison.Ordinal) then
-            Catalog.findIndex (space.Substring 2) catalog |> Option.isNone
-        else
-            false
+        match Keyspace.tryTableName space with
+        | Some name -> Catalog.findTable name catalog |> Option.isNone
+        | None ->
+            match Keyspace.tryIndexName space with
+            | Some name -> Catalog.findIndex name catalog |> Option.isNone
+            | None -> false
 
     /// ジャーナルに残ったkeyspaceを順に掃除し、途中までの状態と未完了件数を返す。
     /// 失敗しても、そこまでに書いたtombstoneを含む状態を返す（SeqNoを巻き戻さない）。

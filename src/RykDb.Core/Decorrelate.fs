@@ -49,7 +49,9 @@ module internal Decorrelate =
     /// LeftJoinを木へ足す関数。
     let private scalarApply (ctx: ExecContext) (on: Expr) (right: PlannedQuery) =
         fun tree ->
-            let joined = Logical.Join(JoinKind.Left, "__corr", on, tree, Logical.Derived right)
+            let joined =
+                Logical.Join(JoinKind.Left, DecorrelateShared.ScalarPrefix, on, tree, Logical.Derived right)
+
             ctx.Origins.[box joined] <- ScalarLeftOrigin
             joined
 

@@ -55,6 +55,14 @@ module internal Transaction =
     [<Literal>]
     let private ReservationKeyspacePrefix = "@unique:"
 
+    /// string 1件のヒープ上の上乗せ（オブジェクトヘッダ + 文字列ヘッダ）。
+    [<Literal>]
+    let private StringOverheadBytes = 48L
+
+    /// Mapノード1件のヒープ上の概算。
+    [<Literal>]
+    let private MapNodeOverheadBytes = 24L
+
     /// 書き込み可能なtransactionを作る。
     let create (txnId: TxnId) (snap: Snapshot) =
         {
@@ -75,10 +83,15 @@ module internal Transaction =
             | Some values -> ValueCodec.managedRowBytes values
             | None -> 0
 
-        int64 keyspace.Length + 48L + 24L + int64 key.Length + int64 rowBytes
+        int64 keyspace.Length
+        + StringOverheadBytes
+        + MapNodeOverheadBytes
+        + int64 key.Length
+        + int64 rowBytes
 
     /// 文字列をキーに持つMap / Setの1件あたりのヒープ概算サイズ。
-    let private stringKeyBytes (key: string) = int64 key.Length * 2L + 48L
+    let private stringKeyBytes (key: string) =
+        int64 key.Length * 2L + StringOverheadBytes
 
     /// キーと行を複製して所有権を移す。
     let private copySlot (key: byte array) (slot: SqlValue array option) =

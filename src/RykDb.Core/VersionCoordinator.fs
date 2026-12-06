@@ -96,13 +96,17 @@ module private VersionCoordinatorHelpers =
             | Ok() -> true
             | Error _ -> false
 
+    /// `disposableOnce` が解放済みかを持つキー。
+    [<Literal>]
+    let private OnceGuardKey = "done"
+
     /// 二重Disposeで参照数を2回減らさないための1回限りの解放。
     let disposableOnce (release: unit -> unit) =
         let guard = System.Collections.Concurrent.ConcurrentDictionary<string, bool>()
 
         { new System.IDisposable with
             member _.Dispose() =
-                if guard.TryAdd("done", true) then
+                if guard.TryAdd(OnceGuardKey, true) then
                     release ()
         }
 

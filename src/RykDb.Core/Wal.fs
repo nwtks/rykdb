@@ -111,7 +111,7 @@ module internal Wal =
 
     /// ファイル番号からWALのファイル名を作る。
     let private walFileName (fileNumber: FileNumber) =
-        sprintf "%06d%s" fileNumber WalExtension
+        FileNames.numbered fileNumber + WalExtension
 
     /// WALファイルのパス。
     let path (dir: string) (fileNumber: FileNumber) =

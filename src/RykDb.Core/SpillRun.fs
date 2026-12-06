@@ -48,7 +48,7 @@ type internal RunState =
 module internal SpillRun =
     /// BufferedStreamのバッファサイズ（64 KiB）。
     [<Literal>]
-    let BufferSize = 65536
+    let BufferSize = IoBuffer.Bytes
 
     /// 一時ファイルのプレフィックス（掃除の対象をこれで見分ける）。
     [<Literal>]

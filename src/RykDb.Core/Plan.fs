@@ -258,7 +258,9 @@ module internal Plan =
         =
         match PlanScope.outerRefs innerPlan.Input scopes innerPlan.Tree with
         | [] when innerPlan.Header.Columns.Length = 1 ->
-            PlanCorrelated.withMembership ("exists:" + SubqueryKey.ofStatement sel) innerPlan
+            PlanCorrelated.withMembership
+                (PlanCorrelated.ExistsMembershipPrefix + SubqueryKey.ofStatement sel)
+                innerPlan
             |> Result.map (fun membership ->
                 let inSet = Expr.InSet(outerExpr, membership, false)
                 Some(Expr.FuncCall("COALESCE", [ inSet; Expr.Literal(Literal.Bool false) ])))
