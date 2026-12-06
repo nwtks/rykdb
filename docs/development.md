@@ -175,7 +175,7 @@ pipeは関数側を末尾位置として継承する。
 - `CliTests`: CLI全体
 - `ServerTests`: サーバの接続とプロトコル全体
 - `ParserTests`: `Parser` / `ParserDml` / `ParserDdl` を公開API（`parseStatements`）経由でまとめて検証する
-- `DmlOpsTests`: `DmlOps` / `DmlOpsInsert` / `DmlOpsUpdate` / `DmlOpsDelete` を公開API経由でまとめて検証する
+- `DmlOpsTests`: `DmlOpsInsert` / `DmlOpsUpdate` / `DmlOpsDelete` を公開API経由でまとめて検証する
 - `OptimizerExecTests`: `OptimizerExec` / `OptimizerJoinExec` / `OptimizerJoinFrames` を `exec` 経由でまとめて検証する
 - `SpillTests`: `Spill` / `SpillRun` をrunの往復とスプール経由でまとめて検証する
 

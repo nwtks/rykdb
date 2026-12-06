@@ -7,15 +7,19 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- 1. 基盤 -->
     <Compile Include="Errors.fs" />
     <Compile Include="Types.fs" />
     <Compile Include="LoadedRow.fs" />
-    <Compile Include="Writer.fsi" />
-    <Compile Include="Writer.fs" />
+    <!-- 2. カーソル -->
     <Compile Include="Cursor.fsi" />
     <Compile Include="Cursor.fs" />
+    <!-- 3. 符号化 -->
+    <Compile Include="Writer.fsi" />
+    <Compile Include="Writer.fs" />
     <Compile Include="Serialization.fs" />
     <Compile Include="KeyCodec.fs" />
+    <!-- 4. ストレージ -->
     <Compile Include="Memtable.fsi" />
     <Compile Include="Memtable.fs" />
     <Compile Include="Wal.fs" />
@@ -29,6 +33,15 @@
     <Compile Include="Manifest.fs" />
     <Compile Include="Compaction.fs" />
     <Compile Include="StorageEngine.fs" />
+    <!-- 5. トランザクション -->
+    <Compile Include="Transactions.fs" />
+    <Compile Include="TransactionRegistration.fs" />
+    <!-- 6. 行ストア -->
+    <Compile Include="RootRuntime.fs" />
+    <Compile Include="ProcessLock.fs" />
+    <Compile Include="VersionCoordinator.fs" />
+    <Compile Include="RowStore.fs" />
+    <!-- 7. SQL構文 -->
     <Compile Include="Ast.fs" />
     <Compile Include="SubqueryKey.fs" />
     <Compile Include="Lexer.fs" />
@@ -37,24 +50,26 @@
     <Compile Include="ParserDml.fs" />
     <Compile Include="ParserDdl.fs" />
     <Compile Include="Parser.fs" />
-    <Compile Include="Transactions.fs" />
-    <Compile Include="TransactionRegistration.fs" />
-    <Compile Include="RootRuntime.fs" />
-    <Compile Include="ProcessLock.fs" />
-    <Compile Include="VersionCoordinator.fs" />
-    <Compile Include="RowStore.fs" />
+    <!-- 8. スキーマ -->
     <Compile Include="TableSchema.fs" />
+    <Compile Include="Schema.fs" />
+    <!-- 9. 行キー -->
+    <Compile Include="RowKey.fs" />
+    <!-- 10. カタログ -->
     <Compile Include="CatalogTypes.fs" />
     <Compile Include="CatalogSerialization.fs" />
     <Compile Include="Catalog.fs" />
-    <Compile Include="Schema.fs" />
+    <!-- 11. スカラー関数 -->
     <Compile Include="Scalar.fs" />
+    <!-- 12. 式評価 -->
     <Compile Include="Eval.fs" />
+    <!-- 13. 実行演算子 -->
     <Compile Include="Op.fsi" />
     <Compile Include="Op.fs" />
     <Compile Include="SpillRun.fs" />
     <Compile Include="Spill.fs" />
     <Compile Include="ExtSort.fs" />
+    <Compile Include="ValueSet.fs" />
     <Compile Include="OpsJoinShared.fs" />
     <Compile Include="OpsJoinMerge.fs" />
     <Compile Include="OpsJoinHash.fs" />
@@ -68,7 +83,7 @@
     <Compile Include="OpsDistinct.fs" />
     <Compile Include="OpsSetOp.fs" />
     <Compile Include="OpsAggregate.fs" />
-    <Compile Include="RowKey.fs" />
+    <!-- 14. DML -->
     <Compile Include="RowDml.fs" />
     <Compile Include="ForeignKey.fs" />
     <Compile Include="ExecContext.fs" />
@@ -76,11 +91,13 @@
     <Compile Include="DmlOpsInsert.fs" />
     <Compile Include="DmlOpsUpdate.fs" />
     <Compile Include="DmlOpsDelete.fs" />
+    <!-- 15. 論理計画 -->
     <Compile Include="Binder.fs" />
     <Compile Include="Logical.fs" />
     <Compile Include="CostModel.fs" />
     <Compile Include="Analyzer.fs" />
     <Compile Include="JoinOrder.fs" />
+    <!-- 16. 計画構築 -->
     <Compile Include="JoinBuild.fs" />
     <Compile Include="JoinBuildTypes.fs" />
     <Compile Include="JoinBuildStep.fs" />
@@ -90,36 +107,45 @@
     <Compile Include="PlanBuilderPredicates.fs" />
     <Compile Include="PlanBuilderSelect.fs" />
     <Compile Include="PlanBuilder.fs" />
+    <!-- 17. 物理計画 -->
     <Compile Include="OutputSchema.fs" />
     <Compile Include="ScanNeeds.fs" />
     <Compile Include="JoinPlan.fs" />
-    <Compile Include="OptimizerJoinExec.fs" />
-    <Compile Include="OptimizerJoinFrames.fs" />
-    <Compile Include="OptimizerExec.fs" />
+    <!-- 18. 相関解除 -->
     <Compile Include="DecorrelateShared.fs" />
     <Compile Include="DecorrelateSemi.fs" />
     <Compile Include="DecorrelateScalar.fs" />
     <Compile Include="DecorrelateMark.fs" />
     <Compile Include="Decorrelate.fs" />
-    <Compile Include="ValueSet.fs" />
+    <!-- 19. 物理実行 -->
+    <Compile Include="OptimizerJoinExec.fs" />
+    <Compile Include="OptimizerJoinFrames.fs" />
+    <Compile Include="OptimizerExec.fs" />
+    <!-- 20. 計画仕上げ -->
     <Compile Include="PlanScope.fs" />
     <Compile Include="PlanCorrelated.fs" />
     <Compile Include="PlanSetOp.fs" />
     <Compile Include="Plan.fs" />
     <Compile Include="PlanExplain.fs" />
+    <!-- 21. 実行状態 -->
     <Compile Include="DmlCandidateScan.fs" />
     <Compile Include="ExecState.fs" />
+    <!-- 22. 統計 -->
     <Compile Include="StatsCollector.fs" />
+    <!-- 23. DDL -->
     <Compile Include="DropCleanup.fs" />
     <Compile Include="DdlDefault.fs" />
     <Compile Include="DdlStorageName.fs" />
     <Compile Include="DdlTable.fs" />
     <Compile Include="DdlIndex.fs" />
     <Compile Include="DdlAlter.fs" />
+    <!-- 24. エンジン -->
     <Compile Include="EngineMeta.fs" />
     <Compile Include="Engine.fs" />
+    <!-- 25. ホスト -->
     <Compile Include="CommitDurability.fs" />
     <Compile Include="DatabaseHost.fs" />
+    <!-- 26. 接続 -->
     <Compile Include="Session.fs" />
     <Compile Include="SessionPool.fs" />
   </ItemGroup>

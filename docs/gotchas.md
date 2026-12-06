@@ -216,7 +216,7 @@ ValueSetで表せない相関`EXISTS` / `NOT EXISTS`は、`Decorrelate.rewrite`�
 - 列マスクは元の `WHERE` から作る。
   絞った `WHERE` から作ると、相関キーの列がマスクから落ちて`SqlValue.Unloadedは符号化できません` になる
   （`deleteMaskFor` は `Expr.hasAnySubquery` も見るため）。
-  `DmlOps.updateWith` / `deleteWith` は「元の `WHERE`（型検査と列マスク）」と「評価する `WHERE`」を別に受ける。
+  `DmlOpsUpdate.updateWith` / `DmlOpsDelete.deleteWith` は「元の `WHERE`（型検査と列マスク）」と「評価する `WHERE`」を別に受ける。
 - 内側の計画は `OptimizerExec.exec right.Context right.Tree right.Input` でOpにする。
   外側の文脈で `tableOf` を引くと別名が解決できない（セミ結合のINLと同じ罠）。
 - 効果の実測（Release・CLI起動込み、2000行の `DELETE ... WHERE EXISTS`）:
