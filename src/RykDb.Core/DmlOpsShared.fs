@@ -15,6 +15,10 @@ type internal UniqueGuard =
     }
 
 module internal DmlOpsShared =
+    /// 行の書き換えを積むときの1行あたりの管理メモリ上乗せ（バイト）。
+    [<Literal>]
+    let RowOverheadBytes = 24L
+
     /// UNIQUE索引ごとの文開始時スロット（索引名 -> txnスロット）。
     /// 行ごとに `Transaction.slotsOf`（`Map.toList` と `Bytes.compare` の再ソート）を呼ばないよう、
     /// 文の開始時に1回だけ変換して使い回す。

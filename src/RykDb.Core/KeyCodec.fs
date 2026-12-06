@@ -5,13 +5,39 @@
 namespace RykDb.Core
 
 module internal Hashing =
+    /// FNV-1aのoffset basis。
+    [<Literal>]
+    let private FnvOffsetBasis = 14695981039346656037UL
+
+    /// FNV-1aのprime。
+    [<Literal>]
+    let private FnvPrime = 1099511628211UL
+
+    /// splitmix64の第1シフト。
+    [<Literal>]
+    let private MixShift1 = 30
+
+    /// splitmix64の第1乗数。
+    [<Literal>]
+    let private MixMultiplier1 = 0xBF58476D1CE4E5B9UL
+
+    /// splitmix64の第2シフト。
+    [<Literal>]
+    let private MixShift2 = 27
+
+    /// splitmix64の第2乗数。
+    [<Literal>]
+    let private MixMultiplier2 = 0x94D049BB133111EBUL
+
+    /// splitmix64の最終シフト。
+    [<Literal>]
+    let private MixShift3 = 31
+
     /// バイト列の64bitハッシュ（FNV-1a）。
     /// Bloom filterのビット位置を決めるのに使う。
     /// キー自体とは独立に、値の並びには影響しない。
     let hashBytes (bs: byte array) =
-        let offsetBasis = 14695981039346656037UL
-        let prime = 1099511628211UL
-        Array.fold (fun h b -> (h ^^^ uint64 b) * prime) offsetBasis bs
+        Array.fold (fun h b -> (h ^^^ uint64 b) * FnvPrime) FnvOffsetBasis bs
 
     // ---- CRC32C（Castagnoli）----
     // 生成多項式の反射表現は0x82F63B78。
@@ -106,9 +132,9 @@ module internal Hashing =
     /// ハッシュ値を攪拌する（splitmix64相当）。
     /// FNV-1aは下位ビットに偏りがちで、Bloom filterのビット分布が悪くなるため。
     let mix (x: uint64) =
-        let h1 = (x ^^^ (x >>> 30)) * 0xBF58476D1CE4E5B9UL
-        let h2 = (h1 ^^^ (h1 >>> 27)) * 0x94D049BB133111EBUL
-        h2 ^^^ (h2 >>> 31)
+        let h1 = (x ^^^ (x >>> MixShift1)) * MixMultiplier1
+        let h2 = (h1 ^^^ (h1 >>> MixShift2)) * MixMultiplier2
+        h2 ^^^ (h2 >>> MixShift3)
 
 /// 複合キーのビルダ。
 /// フィールドを順に足して1本のバイト列キーにする。
@@ -168,6 +194,46 @@ module internal KeyBuilder =
 /// 行ペイロード用のコンパクト符号化。
 /// キーと異なり、行値には順序保持が不要なのでvarintで詰めて小さくする。
 module internal ValueCodec =
+    /// 退避・ハッシュ表のエントリ1件あたりの管理メモリ上乗せ（バイト）。
+    [<Literal>]
+    let RowOverheadBytes = 32L
+
+    /// UUIDの符号化サイズ（型タグ + 16バイト）。
+    [<Literal>]
+    let UuidEncodedBytes = 17
+
+    /// INTEGER / REAL / DATE / TIMESTAMPの符号化サイズ（型タグ + 8バイト）。
+    [<Literal>]
+    let FixedValueEncodedBytes = 9
+
+    /// TEXT / BLOBの符号化サイズのうち型タグと長さの分。
+    [<Literal>]
+    let VariablePrefixBytes = 5
+
+    /// 参照型のオブジェクトヘッダ2つ分（SqlValue本体 + string / 配列）。
+    [<Literal>]
+    let TextBlobValueBytes = 48
+
+    /// 大きな値（DECIMAL / TIMESTAMP / UUID）の本体。
+    [<Literal>]
+    let LargeValueBytes = 32
+
+    /// 小さな値（BOOL / INT / REAL / DATE）の本体。
+    [<Literal>]
+    let SmallValueBytes = 24
+
+    /// 配列ヘッダ（64bit .NET）。
+    [<Literal>]
+    let ArrayHeaderBytes = 24
+
+    /// 配列スロット1つ（参照）。
+    [<Literal>]
+    let SlotBytes = 8
+
+    /// UTF-16の1文字。
+    [<Literal>]
+    let CharBytes = 2
+
     /// 小数の負のゼロ (-0.0M) を +0.0Mに正規化する。
     /// compareValuesVが両者を等しいと扱うため、
     /// DISTINCTなどの符号化でも同じビット列にして重複と見なす。
@@ -261,7 +327,7 @@ module internal ValueCodec =
             let flags = uint32 bits.[3]
             let scale = flags >>> 16 &&& 0xFFu
 
-            if scale > 28u || flags &&& 0x7F00FFFFu <> 0u then
+            if scale > uint32 SqlValue.DecimalMaxScale || flags &&& 0x7F00FFFFu <> 0u then
                 err (DbError.corruption "ValueCodec: DECIMALのビット列が不正です")
             else
                 ret (System.Decimal bits |> SqlValue.Decimal, c)
@@ -407,7 +473,7 @@ module internal ValueCodec =
             out.[pos] <- TagUuid
             let bytes = g.ToByteArray()
             Array.blit bytes 0 out (pos + 1) 16
-            ret (pos + 17)
+            ret (pos + UuidEncodedBytes)
         | SqlValue.Unloaded -> err (DbError.internalError "SqlValue.Unloadedは符号化できません")
 
     /// 値の並びを出力配列へ直接書く。次の位置を返す。
@@ -421,7 +487,7 @@ module internal ValueCodec =
         let d = Cursor.data c
         let start = Cursor.pos c
 
-        if Cursor.remaining c >= 9 && d.[start] = TagInt then
+        if Cursor.remaining c >= FixedValueEncodedBytes && d.[start] = TagInt then
             let p = start + 1
 
             let v =
@@ -434,7 +500,7 @@ module internal ValueCodec =
                 ||| (int64 d.[p + 6] <<< 48)
                 ||| (int64 d.[p + 7] <<< 56)
 
-            ValueSome struct (SqlValue.Int v, Cursor.advance 9 c)
+            ValueSome struct (SqlValue.Int v, Cursor.advance FixedValueEncodedBytes c)
         else
             ValueNone
 
@@ -554,12 +620,12 @@ module internal ValueCodec =
         function
         | SqlValue.Null -> Some 1
         | SqlValue.Bool _ -> Some 2
-        | SqlValue.Int _ -> Some 9
-        | SqlValue.Real _ -> Some 9
+        | SqlValue.Int _ -> Some FixedValueEncodedBytes
+        | SqlValue.Real _ -> Some FixedValueEncodedBytes
         | SqlValue.Decimal _ -> Some 33
-        | SqlValue.Date _ -> Some 9
-        | SqlValue.Timestamp _ -> Some 9
-        | SqlValue.Uuid _ -> Some 17
+        | SqlValue.Date _ -> Some FixedValueEncodedBytes
+        | SqlValue.Timestamp _ -> Some FixedValueEncodedBytes
+        | SqlValue.Uuid _ -> Some UuidEncodedBytes
         | SqlValue.Unloaded -> Some 1
         | SqlValue.Text _
         | SqlValue.Blob _ -> None
@@ -587,8 +653,8 @@ module internal ValueCodec =
         | Some n -> n
         | None ->
             match v with
-            | SqlValue.Text s -> 5 + System.Text.Encoding.UTF8.GetByteCount s
-            | SqlValue.Blob bs -> 5 + bs.Length
+            | SqlValue.Text s -> VariablePrefixBytes + System.Text.Encoding.UTF8.GetByteCount s
+            | SqlValue.Blob bs -> VariablePrefixBytes + bs.Length
             | _ -> 1
 
     /// 値1つのヒープ上の概算サイズ（メモリ上限の判定用）。
@@ -602,18 +668,18 @@ module internal ValueCodec =
     let managedBytes =
         function
         | SqlValue.Null -> 0
-        | SqlValue.Text s -> 48 + 2 * s.Length
-        | SqlValue.Blob b -> 48 + b.Length
+        | SqlValue.Text s -> TextBlobValueBytes + CharBytes * s.Length
+        | SqlValue.Blob b -> TextBlobValueBytes + b.Length
         | SqlValue.Decimal _
         | SqlValue.Timestamp _
-        | SqlValue.Uuid _ -> 32
+        | SqlValue.Uuid _ -> LargeValueBytes
         | SqlValue.Bool _
         | SqlValue.Int _
         | SqlValue.Real _
-        | SqlValue.Date _ -> 24
+        | SqlValue.Date _ -> SmallValueBytes
         | SqlValue.Unloaded -> 0
 
     /// 1行（`SqlValue array`）のヒープ上の概算サイズ。
     /// 配列ヘッダ（24）+ スロット（8 × 列数）+ 各値（`managedBytes`）。
     let managedRowBytes (row: SqlValue array) =
-        24 + 8 * row.Length + (row |> Array.sumBy managedBytes)
+        ArrayHeaderBytes + SlotBytes * row.Length + (row |> Array.sumBy managedBytes)

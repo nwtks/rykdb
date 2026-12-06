@@ -5,6 +5,30 @@
 namespace RykDb.Core
 
 module internal StatsCollector =
+    /// 走査の進捗報告とキャンセル確認の間隔（行数）。
+    [<Literal>]
+    let private ProgressIntervalRows = 8192L
+
+    /// 線形合同法の乗数（reservoir sampling用）。
+    [<Literal>]
+    let private LcgMultiplier = 6364136223846793005L
+
+    /// 線形合同法の加数。
+    [<Literal>]
+    let private LcgIncrement = 1442695040888963407L
+
+    /// ANALYZEの標本数の上限。
+    [<Literal>]
+    let private MaxSampleRows = 100_000
+
+    /// ヒストグラムの標本数。
+    [<Literal>]
+    let private HistogramSamples = 1024
+
+    /// ヒストグラムのバケット数。
+    [<Literal>]
+    let private HistogramBuckets = 32
+
     /// 等頻度の境界位置を選ぶ。
     let private histogramBoundaries (buckets: int) (values: float array) =
         let last = values.Length - 1
@@ -28,8 +52,7 @@ module internal StatsCollector =
                 histogramBoundaries buckets values
 
     /// 線形合同法の次の乱数（reservoir sampling用）。
-    let private nextRandom (state: int64) =
-        state * 6364136223846793005L + 1442695040888963407L
+    let private nextRandom (state: int64) = state * LcgMultiplier + LcgIncrement
 
     /// 標本の件数を全体の件数へスケールする。
     let private scaleCount (sampleSize: int64) (totalRows: int64) (n: int64) =
@@ -238,11 +261,11 @@ module internal StatsCollector =
         (count: int64)
         (scan: SstScan)
         =
-        if count % 8192L = 0L && cancel.IsCancellationRequested then
+        if count % ProgressIntervalRows = 0L && cancel.IsCancellationRequested then
             SstScan.dispose scan
             err (DbError.capacity "ANALYZEはキャンセルされました")
         else
-            if count % 8192L = 0L then
+            if count % ProgressIntervalRows = 0L then
                 progress |> Option.iter (fun report -> report (tableName, count))
 
             match SstScan.next scan with
@@ -273,11 +296,11 @@ module internal StatsCollector =
         (rng: int64)
         (scan: SstScan)
         =
-        if count % 8192L = 0L && cancel.IsCancellationRequested then
+        if count % ProgressIntervalRows = 0L && cancel.IsCancellationRequested then
             SstScan.dispose scan
             err (DbError.capacity "ANALYZEはキャンセルされました")
         else
-            if count % 8192L = 0L then
+            if count % ProgressIntervalRows = 0L then
                 progress |> Option.iter (fun report -> report (tableName, count))
 
             match SstScan.next scan with
@@ -312,7 +335,7 @@ module internal StatsCollector =
         (accumulate: SqlValue array -> unit)
         (scan: SstScan)
         =
-        match sample |> Option.map (min 100_000) with
+        match sample |> Option.map (min MaxSampleRows) with
         | None ->
             result {
                 let! count, bytes = consumeScan cancel progress tableName accumulate 0.0 0L scan
@@ -421,8 +444,8 @@ module internal StatsCollector =
         result {
             let! schema = Catalog.toSchema defn
             let acc = createStatsAccumulators schema state
-            let histogramSamples = 1024
-            let histogramBuckets = 32
+            let histogramSamples = HistogramSamples
+            let histogramBuckets = HistogramBuckets
             let! scan = RowStore.scan schema.Storage [||] 0 state.Store
             let accumulate = accumulateRow acc histogramSamples
 

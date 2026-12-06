@@ -371,7 +371,7 @@ module internal OpsJoinHash =
             match hashKeyBytes keys row with
             | Error e -> err e
             | Ok key ->
-                let size = int64 (ValueCodec.managedRowBytes row) + 32L
+                let size = int64 (ValueCodec.managedRowBytes row) + ValueCodec.RowOverheadBytes
 
                 if MemoryBudget.exceeded (budget.Work, used + size) then
                     spillLeftBuckets budget stamp spools keys buckets row nxt

@@ -1,5 +1,10 @@
 namespace RykDb.Core
 
+/// 演算子ごとのLIKEキャッシュの上限。
+module private EvalLimits =
+    [<Literal>]
+    let LikeCacheEntries = 1024
+
 /// 1オペレータ分の評価準備。
 /// <remarks>
 /// 演算子が評価する式から、列参照の解決とリテラルLIKEパターンのコンパイルを
@@ -63,7 +68,7 @@ type internal Prepared =
                 let compiled =
                     Scalar.compileTokens (if escape = Scalar.NoEscape then None else Some escape) pattern
 
-                if this.LikeCache.Count < 1024 then
+                if this.LikeCache.Count < EvalLimits.LikeCacheEntries then
                     this.LikeCache.[key] <- compiled
 
                 compiled

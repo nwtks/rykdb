@@ -30,20 +30,17 @@ type internal BushyNode =
     }
 
 module internal JoinBuild =
-    /// 木が主キー順の単一走査かを調べる（Filterは透過的にたどる）。
+    /// 走査が主キー順（キー昇順）に結果を返すか。
+    /// `SeqScan` / 主キー等値 / 主キー範囲は主キー順に返る。
+    /// 索引経由の走査は索引順なので対象外（`WHERE` の索引選択で順序が変わる）。
     [<TailCall>]
-    let rec private scanOfPrimaryKeyOrder (tree: Logical) =
-        match tree with
+    let rec private scanOfPrimaryKeyOrder =
+        function
         | Logical.Filter(_, child) -> scanOfPrimaryKeyOrder child
         | Logical.Scan(_, ScanMethod.SeqScan) -> true
         | Logical.Scan(_, ScanMethod.PkLookup _) -> true
         | Logical.Scan(_, ScanMethod.RangeScan _) -> true
         | _ -> false
-
-    /// 走査が主キー順（キー昇順）に結果を返すか。
-    /// `SeqScan` / 主キー等値 / 主キー範囲は主キー順に返る。
-    /// 索引経由の走査は索引順なので対象外（`WHERE` の索引選択で順序が変わる）。
-    let private scansInPrimaryKeyOrder = scanOfPrimaryKeyOrder
 
     /// ORDER BYを省略できるか。
     /// <remarks>
@@ -82,7 +79,7 @@ module internal JoinBuild =
         match primaryKey with
         | Some pk when
             not (List.isEmpty pk)
-            && scansInPrimaryKeyOrder tree
+            && scanOfPrimaryKeyOrder tree
             && List.length keys >= pk.Length
             && not (resolved |> List.exists Option.isNone)
             ->
@@ -141,7 +138,7 @@ module internal JoinBuild =
             else
                 [
                     {
-                        IndexName = "__pk"
+                        IndexName = JoinOrder.PrimaryKeyIndexName
                         IndexColumns = pkColumns
                         PrefixNDV = []
                         Unique = true
@@ -430,9 +427,9 @@ module internal JoinBuild =
         | None -> None
 
     /// 等値述語を（参照テーブル集合, 述語, テーブル名 -> 結合キー列）に分解する。
-    let equiLinks (schema: Schema) =
-        Predicate.splitConjuncts
-        >> List.choose (fun conjunct ->
+    let equiLinks (schema: Schema) (e: Expr) =
+        Predicate.splitConjuncts e
+        |> List.choose (fun conjunct ->
             match conjunct with
             | Expr.Binary(BinaryOp.Eq, a, b) ->
                 match qualifierOfColumn a, qualifierOfColumn b with

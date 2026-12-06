@@ -98,10 +98,6 @@ type internal StorageEngine =
     }
 
 module internal StorageEngine =
-    /// SSTableに書くBloom filterの誤検出率。
-    [<Literal>]
-    let private BloomFalsePositiveRate = 0.01
-
     /// 既定のmemtable上限（64 MiB）。
     [<Literal>]
     let private DefaultMemLimitBytes = 64 * 1024 * 1024
@@ -470,7 +466,12 @@ module internal StorageEngine =
             match
                 Memtable.rangeScan [||] 0 engine.Mem
                 |> Seq.map (fun e -> SstEntry.make e.Key e.SeqNo e.Value)
-                |> FileMetaData.writeSstable engine.Dir fileNumber 0 BloomFalsePositiveRate (Memtable.count engine.Mem)
+                |> FileMetaData.writeSstable
+                    engine.Dir
+                    fileNumber
+                    0
+                    BloomFilter.DefaultFalsePositiveRate
+                    (Memtable.count engine.Mem)
             with
             | Error e -> Error(bumped, e)
             | Ok meta ->

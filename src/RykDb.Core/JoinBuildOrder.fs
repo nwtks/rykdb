@@ -168,17 +168,17 @@ module internal JoinBuildOrder =
         |> Option.map (fun plan -> plan.Cost, firstItem.Name :: plan.Order)
 
     /// 先頭テーブルを変えた緩和計画の候補。
-    let private relaxedCandidatesOf allItems (workMemBytes: float) (edges: JoinOrderEdge list) =
+    let private relaxedCandidatesOf (allItems: JoinOrderItem list) (workMemBytes: float) (edges: JoinOrderEdge list) =
         allItems |> List.choose (candidateOf allItems workMemBytes edges)
 
     /// 最良の候補の順序を選ぶ。
-    let private bestOrderOf candidates =
-        match candidates with
+    let private bestOrderOf =
+        function
         | [] -> None
-        | _ -> candidates |> List.minBy fst |> snd |> Some
+        | candidates -> candidates |> List.minBy fst |> snd |> Some
 
     /// 緩和候補から最良の順序を選ぶ。
-    let private relaxedResultOf candidates allByName =
+    let private relaxedResultOf (candidates: ('a * 'b list) list) (allByName: Map<'b, 'c>) =
         match bestOrderOf candidates with
         | None -> None
         | Some order ->

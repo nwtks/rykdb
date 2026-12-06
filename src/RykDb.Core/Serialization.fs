@@ -511,7 +511,7 @@ module internal OrderPreserving =
                         let scale = int64 count - exponent
                         let pad = if scale < 0L then -scale else 0L
 
-                        if pad > int64 (DecimalMaxDigits - count) || scale > 28L then
+                        if pad > int64 (DecimalMaxDigits - count) || scale > int64 SqlValue.DecimalMaxScale then
                             err (DbError.corruption "OrderPreserving: DECIMALのスケールが不正です")
                         else
                             let total = count + int pad

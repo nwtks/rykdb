@@ -46,6 +46,10 @@ type internal RunState =
 
 /// runファイルの入出力と、キーによるパーティション振り分け。
 module internal SpillRun =
+    /// BufferedStreamのバッファサイズ（64 KiB）。
+    [<Literal>]
+    let BufferSize = 65536
+
     /// 一時ファイルのプレフィックス（掃除の対象をこれで見分ける）。
     [<Literal>]
     let private Prefix = "rykdb-sort-"
@@ -109,7 +113,7 @@ module internal SpillRun =
                     System.IO.FileShare.None
                 )
 
-            new Sink(new System.IO.BufferedStream(fs, 65536) :> System.IO.Stream))
+            new Sink(new System.IO.BufferedStream(fs, BufferSize) :> System.IO.Stream))
 
     /// 書き込み口を閉じる（後始末用。失敗は握る）。
     let closeSink (sink: Sink) = (sink :> System.IDisposable).Dispose()
@@ -280,7 +284,7 @@ module internal SpillRun =
     let private openSource (path: string) =
         protect (fun () ->
             let fs = System.IO.File.OpenRead path
-            new Source(new System.IO.BufferedStream(fs, 65536) :> System.IO.Stream))
+            new Source(new System.IO.BufferedStream(fs, BufferSize) :> System.IO.Stream))
 
     /// runファイルを開いて先頭1行を読む。
     let openRun (path: string) =
@@ -357,7 +361,11 @@ module internal SpillRun =
                 DbError.internalError "Spill: パーティション番号が範囲外です" |> err
             else
                 writeRow row sinks.[index]
-                |> Result.map (fun () -> bytes.[index] <- bytes.[index] + int64 (ValueCodec.managedRowBytes row) + 32L)
+                |> Result.map (fun () ->
+                    bytes.[index] <-
+                        bytes.[index]
+                        + int64 (ValueCodec.managedRowBytes row)
+                        + ValueCodec.RowOverheadBytes)
 
         /// すべて閉じる（成功経路用。失敗はResultで返す）。
         member _.Close() = closeSinksResult sinks

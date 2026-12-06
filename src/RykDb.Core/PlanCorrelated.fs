@@ -4,6 +4,11 @@
 
 namespace RykDb.Core
 
+/// 相関サブクエリの結果キャッシュの上限。
+module private CorrelatedCacheLimits =
+    [<Literal>]
+    let MaxEntries = 1024
+
 /// 相関サブクエリの結果キャッシュ。
 /// 直近の外側行だけに依存するサブクエリで、同じ外側行が繰り返し現れる場合に再利用する。
 type internal CorrelatedResultCache() =
@@ -16,7 +21,7 @@ type internal CorrelatedResultCache() =
         | false, _ -> None
 
     member _.Add(key: byte array, value: Result<SqlValue, DbError>) =
-        if table.Count < 1024 then
+        if table.Count < CorrelatedCacheLimits.MaxEntries then
             table.[key] <- value
 
 module internal PlanCorrelated =

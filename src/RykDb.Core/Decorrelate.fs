@@ -5,6 +5,25 @@
 namespace RykDb.Core
 
 module internal Decorrelate =
+    /// 書き換えで作ったノードへ記録するorigin。
+    [<Literal>]
+    let ScalarLeftOrigin = "SCALAR->LEFT"
+
+    [<Literal>]
+    let MarkJoinOrigin = "EXISTS/IN->MARK"
+
+    [<Literal>]
+    let ExistsSemiOrigin = "EXISTS->SEMI"
+
+    [<Literal>]
+    let InSemiOrigin = "IN->SEMI"
+
+    [<Literal>]
+    let NotExistsAntiOrigin = "NOT-EXISTS->ANTI"
+
+    [<Literal>]
+    let NotInAntiOrigin = "NOT-IN->ANTI"
+
     /// 式の葉にある相関サブクエリのIdを出現順に集める。
     let private leafIdsOf =
         Expr.fold
@@ -31,7 +50,7 @@ module internal Decorrelate =
     let private scalarApply (ctx: ExecContext) (on: Expr) (right: PlannedQuery) =
         fun tree ->
             let joined = Logical.Join(JoinKind.Left, "__corr", on, tree, Logical.Derived right)
-            ctx.Origins.[box joined] <- "SCALAR->LEFT"
+            ctx.Origins.[box joined] <- ScalarLeftOrigin
             joined
 
     /// スカラー集約の置換素材をSubquerySourceへ変換する。
@@ -70,7 +89,7 @@ module internal Decorrelate =
         let joined =
             Logical.MarkJoin(markerName, whereOn, keyOn, nullKey, tree, Logical.Derived right)
 
-        ctx.Origins.[box joined] <- "EXISTS/IN->MARK"
+        ctx.Origins.[box joined] <- MarkJoinOrigin
         joined
 
     /// マーク結合の置換素材をSubquerySourceへ変換する。
@@ -149,18 +168,18 @@ module internal Decorrelate =
     /// 正の相関サブクエリからセミ結合素材を作る。
     let private semiJoinCandidate (ctx: ExecContext) (leftSchema: Schema) (id: string) =
         match DecorrelateSemi.semiExistsSourceOf ctx leftSchema id with
-        | Some(on, right) -> Some(false, on, right, "EXISTS->SEMI")
+        | Some(on, right) -> Some(false, on, right, ExistsSemiOrigin)
         | None ->
             DecorrelateSemi.semiInSourceOf ctx leftSchema id
-            |> Option.map (fun (on, right) -> false, on, right, "IN->SEMI")
+            |> Option.map (fun (on, right) -> false, on, right, InSemiOrigin)
 
     /// 反転した相関サブクエリからアンチ結合素材を作る。
     let private antiJoinCandidate (ctx: ExecContext) (leftSchema: Schema) (id: string) =
         match DecorrelateSemi.semiExistsSourceOf ctx leftSchema id with
-        | Some(on, right) -> Some(true, on, right, "NOT-EXISTS->ANTI")
+        | Some(on, right) -> Some(true, on, right, NotExistsAntiOrigin)
         | None ->
             DecorrelateSemi.antiInSourceOf ctx leftSchema false id
-            |> Option.map (fun (on, right) -> true, on, right, "NOT-IN->ANTI")
+            |> Option.map (fun (on, right) -> true, on, right, NotInAntiOrigin)
 
     /// 述語のconjunct1つをセミ/アンチ結合へ置き換える候補に変換する。
     /// 相関サブクエリは種類をメタデータで見分ける（式の形だけでは区別できない）。
@@ -171,7 +190,7 @@ module internal Decorrelate =
             | Some _ as candidate -> candidate
             | None ->
                 DecorrelateSemi.antiInSourceOf ctx leftSchema true info.Id
-                |> Option.map (fun (on, right) -> true, on, right, "NOT-IN->ANTI")
+                |> Option.map (fun (on, right) -> true, on, right, NotInAntiOrigin)
         | Expr.Unary(UnaryOp.Not, Expr.CorrelatedSubquery info) -> antiJoinCandidate ctx leftSchema info.Id
         | _ -> None
 

@@ -46,6 +46,10 @@ let StreamTag = "STREAM"
 [<Literal>]
 let EndTag = "END"
 
+/// シャットダウン時に接続処理の完了を待つ時間（ミリ秒）。
+[<Literal>]
+let private ShutdownWaitMs = 10000
+
 /// 応答の1データ行をプロトコルに載せられる形にする。
 /// バックスラッシュ・改行・CRをエスケープする（クライアント側で元へ戻す）。
 let private escapeLine (s: string) =
@@ -285,7 +289,7 @@ let private shutdown
     let pending = handlers.Values |> Seq.toArray
 
     if pending.Length > 0 then
-        System.Threading.Tasks.Task.WaitAll(pending, 10000) |> ignore
+        System.Threading.Tasks.Task.WaitAll(pending, ShutdownWaitMs) |> ignore
 
     pool.Close() |> ignore
 

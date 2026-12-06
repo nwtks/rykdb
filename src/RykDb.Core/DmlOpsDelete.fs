@@ -144,7 +144,7 @@ module internal DmlOpsDelete =
             | DbErr e -> err e
             | DbOk false -> collectDeleteRow acc bytes next limitBytes matched
             | DbOk true ->
-                let bytes = bytes + DmlOpsShared.rowByteCount row + 24L
+                let bytes = bytes + DmlOpsShared.rowByteCount row + DmlOpsShared.RowOverheadBytes
 
                 match DmlOpsShared.checkRowLimit "DELETE" limitBytes bytes with
                 | Error e -> err e

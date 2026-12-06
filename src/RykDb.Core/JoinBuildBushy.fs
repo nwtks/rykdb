@@ -78,11 +78,15 @@ module internal JoinBuildBushy =
         }
 
     /// 区間に含まれるテーブル名集合。
-    let private segmentNamesOf (allByName: Map<string, int>) =
-        allByName |> Map.toList |> List.map fst |> Set.ofList
+    let private segmentNamesOf = Map.toList >> List.map fst >> Set.ofList
 
     /// bushy折り込み結果から論理木の組を作る。
-    let private bushyNodeResultOf input allByName onPredicatesArr node =
+    let private bushyNodeResultOf
+        (input: SegmentInput)
+        (allByName: Map<string, int>)
+        (onPredicatesArr: (int * Set<string> * Expr) array)
+        (node: BushyNode)
+        =
         let segmentNames = segmentNamesOf allByName
 
         let leftover =
@@ -95,7 +99,7 @@ module internal JoinBuildBushy =
         (input: SegmentInput)
         (allByName: Map<string, int>)
         (onPredicatesArr: (int * Set<string> * Expr) array)
-        tree
+        (tree: JoinOrderTree)
         =
         let env = bushyEnvOf input allByName onPredicatesArr
 

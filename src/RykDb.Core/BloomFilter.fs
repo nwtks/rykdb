@@ -18,6 +18,22 @@ type internal BloomFilter =
     }
 
 module internal BloomFilter =
+    /// 既定の誤検出率（偽陽性は性能だけに影響する）。
+    [<Literal>]
+    let DefaultFalsePositiveRate = 0.01
+
+    /// Bloom filterの最小ビット数。
+    [<Literal>]
+    let private MinBits = 8
+
+    /// 誤検出率の上限（これ以上緩くしない）。
+    [<Literal>]
+    let private MaxFalsePositiveRate = 0.99
+
+    /// 誤検出率の下限（これより厳しくしない）。
+    [<Literal>]
+    let private MinFalsePositiveRate = 1e-9
+
     /// 自然対数2（ビット数・ハッシュ数の式で使う）。
     let private ln2 = log 2.0
 
@@ -37,17 +53,17 @@ module internal BloomFilter =
     /// 期待要素数と誤検出率から必要なビット数を求める（8ビット単位に丸める）。
     let private bitsFor (expectedCount: int) (falsePositiveRate: float) =
         if expectedCount <= 0 then
-            8
+            MinBits
         else
             let rate =
                 if System.Double.IsNaN falsePositiveRate then
-                    0.01
+                    DefaultFalsePositiveRate
                 else
-                    min 0.99 (max 1e-9 falsePositiveRate)
+                    min MaxFalsePositiveRate (max MinFalsePositiveRate falsePositiveRate)
 
             let m = -float expectedCount * log rate / (ln2 * ln2)
             let words = min (ceil (m / 8.0)) (float (System.Int32.MaxValue / 8))
-            max 8 (int words * 8)
+            max MinBits (int words * 8)
 
     /// ビット数と期待要素数からハッシュ関数数を求める。
     let private hashesFor (expectedCount: int) (bitCount: int) =

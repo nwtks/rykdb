@@ -356,7 +356,15 @@ module internal SqlValue =
     /// REALをdecimalへ変換できる絶対値の上限。
     /// System.Decimalの最大値（約7.9228e28）より少し小さい安全側の値。
     [<Literal>]
-    let private DecimalMaxAsFloat = 7.9e28
+    let DecimalMaxAsFloat = 7.9e28
+
+    /// decimalの最大スケール（最大桁数は29）。
+    [<Literal>]
+    let DecimalMaxScale = 28
+
+    /// decimalの末尾の0を落とすための除数（スケール28を保つ）。
+    [<Literal>]
+    let DecimalNormalizationDivisor = 1.0000000000000000000000000000M
 
     /// REALをdecimalで比較できる絶対値の下限（decimalの最小正値）。
     /// これ未満の極小値はdecimalでは0に潰れるためfloatで比較する。
@@ -410,7 +418,7 @@ module internal SqlValue =
 
     /// 10進値を整数で表せるならINTEGERに寄せる。
     let private canonicalDecimal (d: decimal) =
-        let stripped = if d = 0M then 0M else d / 1.0000000000000000000000000000M
+        let stripped = if d = 0M then 0M else d / DecimalNormalizationDivisor
 
         if
             stripped = System.Decimal.Truncate stripped

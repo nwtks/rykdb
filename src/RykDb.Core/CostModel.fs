@@ -5,6 +5,50 @@
 namespace RykDb.Core
 
 module internal CostModel =
+    /// 統計が無いときの既定の選択性。
+    [<Literal>]
+    let DefaultSelectivity = 0.1
+
+    /// 範囲比較の既定の選択性（1/3）。
+    [<Literal>]
+    let RangeSelectivity = 1.0 / 3.0
+
+    /// 行ヘッダの管理メモリ概算（バイト）。
+    [<Literal>]
+    let RowHeaderBytes = 24.0
+
+    /// 型が不明な列の管理メモリ概算（バイト）。
+    [<Literal>]
+    let UnknownTypeBytes = 16
+
+    /// 統計が無い索引引きの基本行数。
+    [<Literal>]
+    let IndexLookupBaseRows = 2.0
+
+    /// 統計が無い範囲走査の基本行数。
+    [<Literal>]
+    let RangeScanBaseRows = 100.0
+
+    /// 統計が無い全表走査の基本行数。
+    [<Literal>]
+    let SeqScanBaseRows = 1000.0
+
+    /// 統計がある索引引きで使う行数の除数。
+    [<Literal>]
+    let IndexLookupRowsDivisor = 10.0
+
+    /// 統計がある範囲走査で使う行数の除数。
+    [<Literal>]
+    let RangeScanRowsDivisor = 3.0
+
+    /// LIKEパターンが末尾%だけのときの選択性。
+    [<Literal>]
+    let LikePrefixSelectivity = 0.1
+
+    /// その他のLIKEパターンの選択性。
+    [<Literal>]
+    let LikeTextSelectivity = 0.2
+
     /// 見積りの作業項目（明示スタック。「深さ優先の後置評価」を末尾再帰で回す）。
     type internal EstimateWork =
         | Visit of Logical
@@ -96,9 +140,9 @@ module internal CostModel =
 
     /// 1行の管理メモリ概算（行ヘッダ + 列の型別サイズ）。型が不明な列は16バイト。
     let rowBytesOfTypes (types: DataType option seq) =
-        24.0
+        RowHeaderBytes
         + (types
-           |> Seq.sumBy (fun dt -> float (dt |> Option.map dataTypeBytes |> Option.defaultValue 16)))
+           |> Seq.sumBy (fun dt -> float (dt |> Option.map dataTypeBytes |> Option.defaultValue UnknownTypeBytes)))
 
     /// ハッシュ結合のbuild側が作業メモリを超えるときに、ディスクへ退避する行数。
     /// 実際の退避はパーティション単位なので、はみ出した割合で近似する。
@@ -199,7 +243,7 @@ module internal CostModel =
             if List.isEmpty known then
                 None
             else
-                Some((known |> List.fold (*) 1.0) * 0.1 ** float unknown)
+                Some((known |> List.fold (*) 1.0) * DefaultSelectivity ** float unknown)
 
     /// 同じテーブル対の複合等値1グループの選択性。
     let private joinGroupSelectivity
@@ -255,7 +299,10 @@ module internal CostModel =
             if estimated |> List.forall Option.isNone then
                 None
             else
-                estimated |> List.map (Option.defaultValue 0.1) |> List.fold (*) 1.0 |> Some
+                estimated
+                |> List.map (Option.defaultValue DefaultSelectivity)
+                |> List.fold (*) 1.0
+                |> Some
 
     /// リテラル（負号付きを含む）の値。
     let literalOf =
@@ -469,8 +516,8 @@ module internal CostModel =
             let baseSelectivity =
                 match literalOf pattern with
                 | Some(SqlValue.Text text) when text.EndsWith("%", System.StringComparison.Ordinal) ->
-                    if text.Length <= 1 then 1.0 else 0.1
-                | Some(SqlValue.Text _) -> 0.2
+                    if text.Length <= 1 then 1.0 else LikePrefixSelectivity
+                | Some(SqlValue.Text _) -> LikeTextSelectivity
                 | _ -> defaultSelectivity
 
             match columnWithStatsOf statsOf x with
@@ -495,8 +542,8 @@ module internal CostModel =
 
     /// 1本の述語の選択性（統計が無ければ既定値）。
     let private filterConjunctSelectivity (statsOf: string -> TableStats option) (conjunct: Expr) =
-        let defaultSelectivity = 0.1
-        let rangeSelectivity = 1.0 / 3.0
+        let defaultSelectivity = DefaultSelectivity
+        let rangeSelectivity = RangeSelectivity
 
         match conjunct with
         | Expr.Binary(BinaryOp.Eq, a, b) -> equalityPredicateSelectivity statsOf defaultSelectivity a b
@@ -563,17 +610,25 @@ module internal CostModel =
                 | ScanMethod.IndexLookup(indexName, values) ->
                     match estimateIndexSelectivity stats indexName values.Length with
                     | Some selectivity -> scaledRows rows selectivity
-                    | None -> if rows <= 0.0 then 0.0 else max 1.0 (rows / 10.0)
+                    | None ->
+                        if rows <= 0.0 then
+                            0.0
+                        else
+                            max 1.0 (rows / IndexLookupRowsDivisor)
                 | ScanMethod.RangeScan _
-                | ScanMethod.IndexRangeScan _ -> if rows <= 0.0 then 0.0 else max 1.0 (rows / 3.0)
+                | ScanMethod.IndexRangeScan _ ->
+                    if rows <= 0.0 then
+                        0.0
+                    else
+                        max 1.0 (rows / RangeScanRowsDivisor)
                 | ScanMethod.SeqScan -> rows
             | None ->
                 match method with
                 | ScanMethod.PkLookup _ -> 1.0
-                | ScanMethod.IndexLookup _ -> 2.0
+                | ScanMethod.IndexLookup _ -> IndexLookupBaseRows
                 | ScanMethod.RangeScan _
-                | ScanMethod.IndexRangeScan _ -> 100.0
-                | ScanMethod.SeqScan -> 1000.0
+                | ScanMethod.IndexRangeScan _ -> RangeScanBaseRows
+                | ScanMethod.SeqScan -> SeqScanBaseRows
         | Logical.Values _ -> 1.0
         | _ -> System.Double.PositiveInfinity
 

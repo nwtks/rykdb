@@ -51,6 +51,42 @@ type internal JoinOrderEdge =
     }
 
 module internal JoinOrder =
+    /// スピル1行あたりの追加コスト。
+    [<Literal>]
+    let SpillPenaltyPerRow = 2.0
+
+    /// スピル時のパーティション1つあたりの固定コスト。
+    [<Literal>]
+    let SpillPenaltyPerPartition = 8.0
+
+    /// ハッシュ結合のbuild側にかかる追加コスト係数。
+    [<Literal>]
+    let BuildProbeCostFactor = 0.1
+
+    /// 一意索引のprobe重み。
+    [<Literal>]
+    let UniqueProbeWeight = 0.5
+
+    /// 非一意索引のprobe重み。
+    [<Literal>]
+    let NonUniqueProbeWeight = 0.8
+
+    /// bushy計画を使える最小テーブル数。
+    [<Literal>]
+    let BushyMinTables = 3
+
+    /// bushy計画を使える最大テーブル数。
+    [<Literal>]
+    let BushyMaxTables = 6
+
+    /// Selinger DPを使える最大テーブル数。
+    [<Literal>]
+    let SelingerMaxTables = 12
+
+    /// 主キー引きを表す疑似索引名（実索引ではなくJoinOrderIndexの印）。
+    [<Literal>]
+    let PrimaryKeyIndexName = "__pk"
+
     /// DPの状態。
     /// `Order` は `items` の添字を追加順に並べたもの。
     type private PlanState =
@@ -66,6 +102,28 @@ module internal JoinOrder =
             Order: int list
         }
 
+    /// 索引候補のLookup情報を作る。
+    let private lookupCandidatesOf (item: JoinOrderItem) =
+        item.Indexes
+        |> List.map (fun index ->
+            {
+                Lookup =
+                    if index.IndexName = PrimaryKeyIndexName then
+                        JoinLookup.PrimaryKey
+                    else
+                        JoinLookup.Index index.IndexName
+                Columns = index.IndexColumns
+                PrefixNDV = index.PrefixNDV
+            })
+
+    /// 選んだLookupに対応する索引を引く。
+    let private indexOfLookup (item: JoinOrderItem) (lookup: JoinLookup) =
+        item.Indexes
+        |> List.tryFind (fun index ->
+            match lookup with
+            | JoinLookup.PrimaryKey -> index.IndexName = PrimaryKeyIndexName
+            | JoinLookup.Index n -> Catalog.eqName index.IndexName n)
+
     /// 右テーブルを索引で引ける結合辺のうち、最も選択性の高い索引を選ぶ。
     let private bestIndexFor (item: JoinOrderItem) (applicable: JoinOrderEdge list) =
         let keyColumns =
@@ -74,34 +132,22 @@ module internal JoinOrder =
         if List.isEmpty keyColumns then
             None
         else
-            let candidates =
-                item.Indexes
-                |> List.map (fun index ->
-                    let candidate =
-                        {
-                            Lookup =
-                                if index.IndexName = "__pk" then
-                                    JoinLookup.PrimaryKey
-                                else
-                                    JoinLookup.Index index.IndexName
-                            Columns = index.IndexColumns
-                            PrefixNDV = index.PrefixNDV
-                        }
-
-                    candidate)
-
-            Analyzer.joinLookupFor candidates keyColumns
-            |> Option.bind (fun (lookup, _) ->
-                item.Indexes
-                |> List.tryFind (fun index ->
-                    match lookup with
-                    | JoinLookup.PrimaryKey -> index.IndexName = "__pk"
-                    | JoinLookup.Index n -> Catalog.eqName index.IndexName n))
+            Analyzer.joinLookupFor (lookupCandidatesOf item) keyColumns
+            |> Option.bind (fun (lookup, _) -> indexOfLookup item lookup)
 
     /// 追加するテーブルに接する結合述語（既に結合済みの側だけ数える）。
     let private applicableEdges (edges: JoinOrderEdge list) (joined: Set<string>) (name: string) =
         edges
         |> List.filter (fun e -> Set.contains name e.Refs && not (Set.isEmpty (Set.intersect e.Refs joined)))
+
+    /// 辺の選択性（未設定は0.1）。
+    let private selectivityOf (edge: JoinOrderEdge) =
+        edge.Selectivity |> Option.defaultValue CostModel.DefaultSelectivity
+
+    /// 選択性を掛けて行数を求める（0行は0、それ以外は最低1行）。
+    let private rowsAfterSelectivity (baseRows: float) (edges: JoinOrderEdge list) =
+        let product = edges |> List.fold (fun acc e -> acc * selectivityOf e) baseRows
+        if product <= 0.0 then 0.0 else max 1.0 product
 
     /// テーブルを1つ追加した後の中間行数。
     /// 選択性が分からない辺は0.1を使う。0行の入力は0のまま返す。
@@ -111,11 +157,21 @@ module internal JoinOrder =
         if List.isEmpty applicable then
             joinedRows * item.Rows
         else
-            let product =
-                applicable
-                |> List.fold (fun acc e -> acc * (e.Selectivity |> Option.defaultValue 0.1)) (joinedRows * item.Rows)
+            rowsAfterSelectivity (joinedRows * item.Rows) applicable
 
-            if product <= 0.0 then 0.0 else max 1.0 product
+    /// 次に追加するテーブル（推定行数、FROM位置の順）。
+    let private nextGreedyItem
+        (edges: JoinOrderEdge list)
+        (joined: Set<string>)
+        (joinedRows: float)
+        (remaining: JoinOrderItem list)
+        =
+        remaining
+        |> List.minBy (fun item -> nextRows edges joined joinedRows item, item.Position)
+
+    /// 選んだテーブルを残りから除く。
+    let private withoutItem (name: string) (remaining: JoinOrderItem list) =
+        remaining |> List.filter (fun x -> x.Name <> name)
 
     /// 貪欲法で結合順を選ぶ再帰ループ。
     [<TailCall>]
@@ -128,16 +184,9 @@ module internal JoinOrder =
         function
         | [] -> List.rev acc
         | remaining ->
-            let item =
-                remaining
-                |> List.minBy (fun item -> nextRows edges joined joinedRows item, item.Position)
-
-            greedyLoop
-                (item.Name :: acc)
-                (nextRows edges joined joinedRows item)
-                (Set.add item.Name joined)
-                edges
-                (remaining |> List.filter (fun x -> x.Name <> item.Name))
+            let item = nextGreedyItem edges joined joinedRows remaining
+            let rows = nextRows edges joined joinedRows item
+            greedyLoop (item.Name :: acc) rows (Set.add item.Name joined) edges (withoutItem item.Name remaining)
 
     /// 現行の貪欲法。先頭テーブルとLEFTの境界は呼び出し側が固定する。
     /// A/B・診断用に内部へ公開する。
@@ -157,6 +206,15 @@ module internal JoinOrder =
         Analyzer.mergeKeyOrderFor ordered item.NaturalOrder keyPairs
         |> Option.map (fun aligned -> aligned.LeftKeys)
 
+    /// スピル量から追加コストを求める。
+    let private spillPenaltyOf (buildRows: float) (buildRowBytes: float) (workMemBytes: float) =
+        let spilled = CostModel.spilledBuildRows buildRows buildRowBytes workMemBytes
+
+        if spilled <= 0.0 then
+            0.0
+        else
+            spilled * SpillPenaltyPerRow + float Spill.Partitions * SpillPenaltyPerPartition
+
     /// ハッシュ結合のコスト（build/probeとスピル量）。
     let private hashTransitionCost
         (rows: float)
@@ -169,15 +227,11 @@ module internal JoinOrder =
         let probeRows = max rows item.Rows
         let buildRowBytes = if rows < item.Rows then rowBytes else item.RowBytes
 
-        let spillPenalty =
-            let spilled = CostModel.spilledBuildRows buildRows buildRowBytes workMemBytes
-
-            if spilled <= 0.0 then
-                0.0
-            else
-                spilled * 2.0 + float Spill.Partitions * 8.0
-
-        buildRows + probeRows + newRows + 0.1 * buildRows + spillPenalty
+        buildRows
+        + probeRows
+        + newRows
+        + BuildProbeCostFactor * buildRows
+        + spillPenaltyOf buildRows buildRowBytes workMemBytes
 
     /// マージ結合の候補（左が走査でキー順が揃うときだけ）。
     let private mergeTransitionVariant
@@ -202,10 +256,15 @@ module internal JoinOrder =
         (item: JoinOrderItem)
         (newRows: float)
         =
-        if item.Lookupable && rows <= 32.0 then
+        if item.Lookupable && rows <= Analyzer.InlMaxOuterRows then
             bestIndexFor item applicable
             |> Option.map (fun index ->
-                let probeWeight = if index.Unique then 0.5 else 0.8
+                let probeWeight =
+                    if index.Unique then
+                        UniqueProbeWeight
+                    else
+                        NonUniqueProbeWeight
+
                 rows * probeWeight + newRows, ordered)
         else
             None
@@ -234,7 +293,6 @@ module internal JoinOrder =
                 mergeTransitionVariant rows ordered applicable item newRows leftIsScan
 
             let inlVariant = inlTransitionVariant rows ordered applicable item newRows
-
             [ (hashDelta, None) ] @ Option.toList mergeVariant @ Option.toList inlVariant
 
     /// 状態の順序をFROM内の位置列へ変換する。
@@ -243,8 +301,8 @@ module internal JoinOrder =
 
     /// 同じ出力順の状態として候補を採用するか。
     /// コストが同じならFROMの位置順（辞書式）で決める。
-    let private isBetter (items: JoinOrderItem array) (candidate: PlanState) (current: PlanState option) =
-        match current with
+    let private isBetter (items: JoinOrderItem array) (candidate: PlanState) =
+        function
         | None -> true
         | Some old -> (candidate.Cost, positions items candidate) < (old.Cost, positions items old)
 
@@ -254,6 +312,16 @@ module internal JoinOrder =
         | None, None -> true
         | Some x, Some y -> List.length x = List.length y && List.forall2 SqlName.equal x y
         | _ -> false
+
+    /// 同一出力順の状態のうち最良を選ぶ。
+    let private bestSameOrderOf (items: JoinOrderItem array) (candidate: PlanState) =
+        function
+        | [] -> candidate
+        | existing :: _ ->
+            if isBetter items candidate (Some existing) then
+                candidate
+            else
+                existing
 
     /// 同一maskの状態リストへ候補を追加する。
     /// 出力順ごとに最良の1件を残し、コスト順に `maxOrders` 件まで保持する。
@@ -266,16 +334,7 @@ module internal JoinOrder =
         let replaced, others =
             current |> List.partition (fun s -> sameOrder s.Ordered candidate.Ordered)
 
-        let sameOrderBest =
-            match replaced with
-            | [] -> candidate
-            | existing :: _ ->
-                if isBetter items candidate (Some existing) then
-                    candidate
-                else
-                    existing
-
-        sameOrderBest :: others
+        bestSameOrderOf items candidate replaced :: others
         |> List.sortBy (fun s -> s.Cost)
         |> List.truncate maxOrders
 
@@ -288,6 +347,37 @@ module internal JoinOrder =
             |> Array.toList
 
         Set.union initialJoined (Set.ofList names)
+
+    /// 追加テーブルから遷移先の状態を作る。
+    let private candidateStateOf
+        (state: PlanState)
+        (newRows: float)
+        (i: int)
+        (item: JoinOrderItem)
+        (delta: float)
+        (outOrder: string list option)
+        =
+        {
+            Cost = state.Cost + delta
+            Rows = newRows
+            RowBytes = state.RowBytes + item.RowBytes
+            Ordered = outOrder
+            ScanInput = false
+            Order = state.Order @ [ i ]
+        }
+
+    /// 遷移先を状態表へ追加する。
+    let private addCandidate
+        (itemArray: JoinOrderItem array)
+        (maxOrdersPerMask: int)
+        (newMask: int)
+        (candidate: PlanState)
+        (states: Map<int, PlanState list>)
+        =
+        let current = states |> Map.tryFind newMask |> Option.defaultValue []
+
+        states
+        |> Map.add newMask (insertState itemArray maxOrdersPerMask candidate current)
 
     /// 状態1つにテーブル1つを足した遷移を、状態表へ追加する。
     let private extendState
@@ -322,21 +412,37 @@ module internal JoinOrder =
                 newRows
             |> List.fold
                 (fun states (delta, outOrder) ->
-                    let candidate =
-                        {
-                            Cost = state.Cost + delta
-                            Rows = newRows
-                            RowBytes = state.RowBytes + item.RowBytes
-                            Ordered = outOrder
-                            ScanInput = false
-                            Order = state.Order @ [ i ]
-                        }
-
-                    let current = states |> Map.tryFind newMask |> Option.defaultValue []
-
-                    states
-                    |> Map.add newMask (insertState itemArray maxOrdersPerMask candidate current))
+                    addCandidate
+                        itemArray
+                        maxOrdersPerMask
+                        newMask
+                        (candidateStateOf state newRows i item delta outOrder)
+                        states)
                 states
+
+    /// 1つのmaskの状態リストから全テーブルを足して状態表を更新する。
+    let private expandMask
+        (itemArray: JoinOrderItem array)
+        (edges: JoinOrderEdge list)
+        (workMemBytes: float)
+        (initialJoined: Set<string>)
+        (maxOrdersPerMask: int)
+        (states: Map<int, PlanState list>)
+        (mask: int)
+        (stateList: PlanState list)
+        =
+        let joined = joinedOf itemArray initialJoined mask
+
+        stateList
+        |> List.fold
+            (fun states state ->
+                itemArray
+                |> Array.indexed
+                |> Array.fold
+                    (fun states (i, item) ->
+                        extendState itemArray edges workMemBytes joined maxOrdersPerMask states mask state i item)
+                    states)
+            states
 
     /// 初期状態から部分集合ごとの状態リストを埋める（左深DPの本体）。
     let private dpCore
@@ -356,28 +462,7 @@ module internal JoinOrder =
                 match states |> Map.tryFind mask with
                 | None -> states
                 | Some stateList ->
-                    let joined = joinedOf itemArray initialJoined mask
-
-                    stateList
-                    |> List.fold
-                        (fun states state ->
-                            itemArray
-                            |> Array.indexed
-                            |> Array.fold
-                                (fun states (i, item) ->
-                                    extendState
-                                        itemArray
-                                        edges
-                                        workMemBytes
-                                        joined
-                                        maxOrdersPerMask
-                                        states
-                                        mask
-                                        state
-                                        i
-                                        item)
-                                states)
-                        states)
+                    expandMask itemArray edges workMemBytes initialJoined maxOrdersPerMask states mask stateList)
             (Map.ofList [ (startMask, [ initial ]) ])
 
     /// `mask` の最良状態（コスト最小）。
@@ -406,6 +491,32 @@ module internal JoinOrder =
         |> Array.sortBy fst
         |> Array.tryHead
 
+    /// 左右にまたがる結合辺。
+    let private crossingEdgesOf (edges: JoinOrderEdge list) (leftNames: Set<string>) (rightNames: Set<string>) =
+        edges
+        |> List.filter (fun e ->
+            not (Set.isEmpty (Set.intersect e.Refs leftNames))
+            && not (Set.isEmpty (Set.intersect e.Refs rightNames))
+            && Set.isSubset e.Refs (Set.union leftNames rightNames))
+
+    /// ハッシュ結合の追加コスト。
+    let private splitHashDeltaOf
+        (workMemBytes: float)
+        (lRows: float)
+        (lRowBytes: float)
+        (rRows: float)
+        (rRowBytes: float)
+        (newRows: float)
+        =
+        let buildRows = min lRows rRows
+        let buildRowBytes = if lRows < rRows then lRowBytes else rRowBytes
+
+        buildRows
+        + max lRows rRows
+        + newRows
+        + BuildProbeCostFactor * buildRows
+        + spillPenaltyOf buildRows buildRowBytes workMemBytes
+
     /// 左右の部分木を結合したときの追加コストと行数を返す。
     let private splitCost
         (edges: JoinOrderEdge list)
@@ -417,67 +528,67 @@ module internal JoinOrder =
         (rRows: float)
         (rRowBytes: float)
         =
-        let crossing =
-            edges
-            |> List.filter (fun e ->
-                not (Set.isEmpty (Set.intersect e.Refs leftNames))
-                && not (Set.isEmpty (Set.intersect e.Refs rightNames))
-                && Set.isSubset e.Refs (Set.union leftNames rightNames))
+        let crossing = crossingEdgesOf edges leftNames rightNames
 
         if List.isEmpty crossing then
             None
         else
-            let selectivity =
-                crossing
-                |> List.fold (fun acc e -> acc * (e.Selectivity |> Option.defaultValue 0.1)) 1.0
-
-            let newRows =
-                if lRows * rRows * selectivity <= 0.0 then
-                    0.0
-                else
-                    max 1.0 (lRows * rRows * selectivity)
+            let newRows = rowsAfterSelectivity (lRows * rRows) crossing
 
             if crossing |> List.forall (fun e -> Map.isEmpty e.KeyColumns) then
                 Some(lRows * rRows + newRows, newRows)
             else
-                let buildRows = min lRows rRows
-                let buildRowBytes = if lRows < rRows then lRowBytes else rRowBytes
-                let spilled = CostModel.spilledBuildRows buildRows buildRowBytes workMemBytes
-
-                let spillPenalty =
-                    if spilled <= 0.0 then
-                        0.0
-                    else
-                        spilled * 2.0 + float Spill.Partitions * 8.0
-
-                let hashDelta =
-                    buildRows + max lRows rRows + newRows + 0.1 * buildRows + spillPenalty
-
-                Some(hashDelta, newRows)
+                Some(splitHashDeltaOf workMemBytes lRows lRowBytes rRows rRowBytes newRows, newRows)
 
     /// bushy計画を使える条件を満たすか（件数・有限コスト）。
     let private canUseBushy (itemArray: JoinOrderItem array) =
         let count = itemArray.Length
 
-        count >= 3
-        && count <= 6
+        count >= BushyMinTables
+        && count <= BushyMaxTables
         && not (itemArray |> Array.exists (fun item -> not (System.Double.IsFinite item.Rows)))
+
+    /// 先頭テーブルから初期状態を作る。
+    let private firstStateOf (f: int) (item: JoinOrderItem) =
+        {
+            Cost = 0.0
+            Rows = item.Rows
+            RowBytes = item.RowBytes
+            Ordered = item.NaturalOrder
+            ScanInput = Option.isSome item.NaturalOrder
+            Order = [ f ]
+        }
 
     /// 先頭テーブル候補ごとに左深DPを回す（部分集合の最良計画を引くため）。
     let private leftDeepByFirst (itemArray: JoinOrderItem array) (edges: JoinOrderEdge list) (workMemBytes: float) =
         itemArray
         |> Array.mapi (fun f item ->
-            let initial =
-                {
-                    Cost = 0.0
-                    Rows = item.Rows
-                    RowBytes = item.RowBytes
-                    Ordered = item.NaturalOrder
-                    ScanInput = Option.isSome item.NaturalOrder
-                    Order = [ f ]
-                }
+            f, dpCore itemArray edges workMemBytes (Set.singleton item.Name) (1 <<< f) (firstStateOf f item))
 
-            f, dpCore itemArray edges workMemBytes (Set.singleton item.Name) (1 <<< f) initial)
+    /// 1つの2分割から候補を作る。
+    let private bushySplitCandidateOf
+        (itemArray: JoinOrderItem array)
+        (edges: JoinOrderEdge list)
+        (workMemBytes: float)
+        (perFirst: (int * Map<int, PlanState list>) array)
+        (l: int)
+        (full: int)
+        =
+        let r = full ^^^ l
+
+        match bestOf perFirst l, bestOf perFirst r with
+        | Some(lCost, lState), Some(rCost, rState) ->
+            splitCost
+                edges
+                workMemBytes
+                (namesOf l itemArray)
+                (namesOf r itemArray)
+                lState.Rows
+                lState.RowBytes
+                rState.Rows
+                rState.RowBytes
+            |> Option.map (fun (joinDelta, _) -> lCost + rCost + joinDelta, lState, rState)
+        | _ -> None
 
     /// 全2分割のうち最良の分割を返す。
     let private bestBushySplit
@@ -489,25 +600,7 @@ module internal JoinOrder =
         =
         seq { 1 .. full - 1 }
         |> Seq.filter (fun l -> l < full ^^^ l)
-        |> Seq.choose (fun l ->
-            let r = full ^^^ l
-
-            match bestOf perFirst l, bestOf perFirst r with
-            | Some(lCost, lState), Some(rCost, rState) ->
-                let leftNames = namesOf l itemArray
-                let rightNames = namesOf r itemArray
-
-                splitCost
-                    edges
-                    workMemBytes
-                    leftNames
-                    rightNames
-                    lState.Rows
-                    lState.RowBytes
-                    rState.Rows
-                    rState.RowBytes
-                |> Option.map (fun (joinDelta, _) -> lCost + rCost + joinDelta, lState, rState)
-            | _ -> None)
+        |> Seq.choose (fun l -> bushySplitCandidateOf itemArray edges workMemBytes perFirst l full)
         |> Seq.sortBy (fun (cost, _, _) -> cost)
         |> Seq.tryHead
 
@@ -516,9 +609,8 @@ module internal JoinOrder =
         (itemArray: JoinOrderItem array)
         (perFirst: (int * Map<int, PlanState list>) array)
         (full: int)
-        (split: (float * PlanState * PlanState) option)
         =
-        match split with
+        function
         | Some(splitCostValue, lState, rState) ->
             match bestOf perFirst full with
             | Some(leftDeepCost, leftDeepState) when leftDeepCost <= splitCostValue ->
@@ -541,6 +633,23 @@ module internal JoinOrder =
             let split = bestBushySplit itemArray edges workMemBytes perFirst full
             chooseBushyTree itemArray perFirst full split
 
+    /// Selinger DPを適用できるか。
+    let private canUseSelinger (initialRows: float) (itemArray: JoinOrderItem array) =
+        itemArray.Length <= SelingerMaxTables
+        && System.Double.IsFinite initialRows
+        && not (itemArray |> Array.exists (fun item -> not (System.Double.IsFinite item.Rows)))
+
+    /// Selinger DPの初期状態。
+    let private selingerInitialOf (initialRows: float) (initialRowBytes: float) (initialOrder: string list option) =
+        {
+            Cost = 0.0
+            Rows = initialRows
+            RowBytes = initialRowBytes
+            Ordered = initialOrder
+            ScanInput = Option.isSome initialOrder
+            Order = []
+        }
+
     /// Selinger DP（左深・先頭固定）。
     /// 適用できないときはNone（呼び出し側が貪欲へフォールバックする）。
     let selingerPlan
@@ -552,28 +661,13 @@ module internal JoinOrder =
         (edges: JoinOrderEdge list)
         (items: JoinOrderItem list)
         =
-        let maxItems = 12
         let itemArray = Array.ofList items
-        let count = itemArray.Length
 
-        if count > maxItems then
-            None
-        elif not (System.Double.IsFinite initialRows) then
-            None
-        elif itemArray |> Array.exists (fun item -> not (System.Double.IsFinite item.Rows)) then
+        if not (canUseSelinger initialRows itemArray) then
             None
         else
-            let fullMask = (1 <<< count) - 1
-
-            let initial =
-                {
-                    Cost = 0.0
-                    Rows = initialRows
-                    RowBytes = initialRowBytes
-                    Ordered = initialOrder
-                    ScanInput = Option.isSome initialOrder
-                    Order = []
-                }
+            let fullMask = (1 <<< itemArray.Length) - 1
+            let initial = selingerInitialOf initialRows initialRowBytes initialOrder
 
             dpCore itemArray edges workMemBytes initialJoined 0 initial
             |> Map.tryFind fullMask

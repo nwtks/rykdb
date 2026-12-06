@@ -142,7 +142,7 @@ module internal JoinPlan =
                 let stats = statsOfContext ctx
                 let leftRows = CostModel.estimateRowsWith stats left
 
-                if leftRows > 32.0 then
+                if leftRows > Analyzer.InlMaxOuterRows then
                     None
                 else
                     let innerStats = statsOfContext plan.Context

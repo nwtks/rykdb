@@ -27,8 +27,8 @@ module internal PlanBuilderSelect =
         }
 
     /// HAVINGを別名・修飾し、集約呼び出しも集める。
-    let private qualifyHaving (schema: Schema) (aliases: Map<string, Expr>) (having: Expr option) =
-        match having with
+    let private qualifyHaving (schema: Schema) (aliases: Map<string, Expr>) =
+        function
         | None -> ret (None, [])
         | Some h -> qualifyHavingOne schema aliases h
 
@@ -334,20 +334,6 @@ module internal PlanBuilderSelect =
                 })
         | e -> ret { k with Expression = e }
 
-    /// LIMIT / OFFSETの値を評価する（既定値付き）。
-    let private countValueOf (label: string) (e: Expr option) (defaultValue: int) =
-        match e with
-        | None -> ret defaultValue
-        | Some e -> JoinBuild.evalCount label e
-
-    /// LIMIT / OFFSETを評価する。
-    let private limitOffsetOf (stmt: SelectStatement) =
-        result {
-            let! limit = countValueOf "LIMIT" stmt.Limit -1
-            let! offset = countValueOf "OFFSET" stmt.Offset 0
-            return limit, offset
-        }
-
     /// 集合演算のORDER BYを出力スキーマで解決する。
     let private sortKeysOfOutput (output: Schema) (stmt: SelectStatement) =
         stmt.OrderBy |> List.map (sortKeyOfOutput output) |> all
@@ -359,21 +345,11 @@ module internal PlanBuilderSelect =
             return if List.isEmpty keys then tree else Logical.Sort(keys, tree)
         }
 
-    /// LIMIT / OFFSETを適用する。
-    let private limitTreeOf (stmt: SelectStatement) (tree: Logical) =
-        if stmt.Limit.IsNone && stmt.Offset.IsNone then
-            ret tree
-        else
-            result {
-                let! limit, offset = limitOffsetOf stmt
-                return Logical.Limit(offset, limit, tree)
-            }
-
     /// 集合演算全体に掛かるORDER BY / LIMIT / OFFSETを論理木へ適用する。
     /// ORDER BYは先頭のSELECTの出力列（列名・別名・序数）で解決する。
     /// 枝単位のORDER BY / LIMITは持てない（構文上も全体に掛かる）。
     let applySetOperationTail (output: Schema) (stmt: SelectStatement) (tree: Logical) =
         result {
             let! sorted = sortedTreeOf output stmt tree
-            return! limitTreeOf stmt sorted
+            return! applyLimit stmt sorted
         }

@@ -19,18 +19,21 @@ type internal OutputSchemaMemo() =
     member _.Add(tree: Logical, schema: Schema) = cache.[box tree] <- schema
 
 module internal OutputSchema =
+    /// 未登録テーブルの空スキーマ。
+    let private emptyTableSchema (name: string) =
+        {
+            Name = name
+            Storage = Keyspace.table name
+            Columns = []
+            PrimaryKey = []
+            Indexes = []
+        }
+
     /// テーブルスキーマの既定値（未登録なら空）。
     let defaultSchema (ctx: ExecContext) (name: string) =
         match ExecContext.schemaOf name ctx with
         | Ok s -> s
-        | Error _ ->
-            {
-                Name = name
-                Storage = Keyspace.table name
-                Columns = []
-                PrimaryKey = []
-                Indexes = []
-            }
+        | Error _ -> emptyTableSchema name
 
     /// テーブル名からschemaを引く。
     let tableOf (ctx: ExecContext) (name: string) =
@@ -58,18 +61,19 @@ module internal OutputSchema =
             DataType = None
         }
 
+    /// GROUP BY列を作る。
+    let private groupColumnsOf = List.map (Expr.toDisplayString >> aggregateColumn)
+
+    /// 集約列を作る。
+    let private aggColumnsOf =
+        List.map (fun (f: AggFunc, star, _, arg) ->
+            let suffix = if star then "*" else Expr.toDisplayString arg
+            aggregateColumn (sprintf "%s(%s)" f.Name suffix))
+
     /// 集約の出力スキーマを作る。
     let aggregateSchema (groupBy: Expr list) (aggs: (AggFunc * bool * bool * Expr) list) =
-        let groupColumns = groupBy |> List.map (Expr.toDisplayString >> aggregateColumn)
-
-        let aggColumns =
-            aggs
-            |> List.map (fun (f, star, _, arg) ->
-                let suffix = if star then "*" else Expr.toDisplayString arg
-                aggregateColumn (sprintf "%s(%s)" f.Name suffix))
-
         { Schema.Empty with
-            Columns = Array.append (List.toArray groupColumns) (List.toArray aggColumns)
+            Columns = Array.append (List.toArray (groupColumnsOf groupBy)) (List.toArray (aggColumnsOf aggs))
         }
 
     /// マーク結合が足すマーカー列（TRUE / FALSE / NULL）。
@@ -106,29 +110,40 @@ module internal OutputSchema =
         /// 直前に連結したスキーマへマーカー列を足す（MarkJoin用）。
         | AppendMarker of string
 
+    /// SchemaOf作業項目を、子の作業と連結するスキーマへ分解する。
+    let private schemaWorkOf (ctx: ExecContext) (inSchema: Schema) (tree: Logical) =
+        match stripWrappers tree with
+        | Logical.Join(_, name, _, left, right) -> [ SchemaOf left; RightSchemaOf(name, right) ], None
+        | Logical.SemiJoin(_, left, _)
+        | Logical.AntiJoin(_, left, _) -> [ SchemaOf left ], None
+        | Logical.MarkJoin(name, _, _, _, left, _) -> [ SchemaOf left; AppendMarker name ], None
+        | leaf -> [], Some(baseSchemaOf ctx inSchema leaf)
+
+    /// RightSchemaOf作業項目を、子の作業と連結するスキーマへ分解する。
+    let private rightSchemaWorkOf (ctx: ExecContext) (name: string) (right: Logical) =
+        match stripWrappers right with
+        | Logical.Derived plan -> [], Some plan.Output
+        | Logical.Join _ as subtree -> [ SchemaOf subtree ], None
+        | Logical.SemiJoin _
+        | Logical.AntiJoin _ as subtree -> [ SchemaOf subtree ], None
+        | _ -> [], Some(Schema.ofTable name None (defaultSchema ctx name))
+
+    /// スキーマが有るときだけアキュムレータへ連結する。
+    let private concatSchemaOpt (acc: Schema) =
+        Option.fold (fun s schema -> Schema.concat s schema) acc
+
     /// 結合木を左から深さ優先でたどり、各ノードのスキーマを連結する。
     /// 右部分木（bushy）は作業リストに積むので、木の深さに依存せずスタックは一定。
     [<TailCall>]
-    let rec private outputSchema (ctx: ExecContext) (inSchema: Schema) (acc: Schema) (work: SchemaWork list) =
-        match work with
+    let rec private outputSchema (ctx: ExecContext) (inSchema: Schema) (acc: Schema) =
+        function
         | [] -> acc
         | SchemaOf tree :: rest ->
-            match stripWrappers tree with
-            | Logical.Join(_, name, _, left, right) ->
-                outputSchema ctx inSchema acc (SchemaOf left :: RightSchemaOf(name, right) :: rest)
-            | Logical.SemiJoin(_, left, _)
-            | Logical.AntiJoin(_, left, _) -> outputSchema ctx inSchema acc (SchemaOf left :: rest)
-            | Logical.MarkJoin(name, _, _, _, left, _) ->
-                outputSchema ctx inSchema acc (SchemaOf left :: AppendMarker name :: rest)
-            | leaf -> outputSchema ctx inSchema (Schema.concat acc (baseSchemaOf ctx inSchema leaf)) rest
+            let work, schema = schemaWorkOf ctx inSchema tree
+            outputSchema ctx inSchema (concatSchemaOpt acc schema) (work @ rest)
         | RightSchemaOf(name, right) :: rest ->
-            match stripWrappers right with
-            | Logical.Derived plan -> outputSchema ctx inSchema (Schema.concat acc plan.Output) rest
-            | Logical.Join _ as subtree -> outputSchema ctx inSchema acc (SchemaOf subtree :: rest)
-            | Logical.SemiJoin _
-            | Logical.AntiJoin _ as subtree -> outputSchema ctx inSchema acc (SchemaOf subtree :: rest)
-            | _ ->
-                outputSchema ctx inSchema (Schema.concat acc (Schema.ofTable name None (defaultSchema ctx name))) rest
+            let work, schema = rightSchemaWorkOf ctx name right
+            outputSchema ctx inSchema (concatSchemaOpt acc schema) (work @ rest)
         | AppendMarker name :: rest -> outputSchema ctx inSchema (Schema.concat acc (markerSchema name)) rest
 
     /// 論理木の出力スキーマを求める。
@@ -145,6 +160,22 @@ module internal OutputSchema =
         /// マーク結合の出力スキーマは「左 + マーカー列」。
         | PutMarkSchema of Logical * Logical * string
 
+    /// 子ノードを積む作業項目を作る（基底ノードならNone）。
+    let private childJobsOf (node: Logical) =
+        match node with
+        | Logical.Filter(_, child)
+        | Logical.Sort(_, child)
+        | Logical.Limit(_, _, child)
+        | Logical.Distinct child
+        | Logical.Having(_, _, _, child)
+        | Logical.Project(_, child) -> Some [ NeedNode child; PutWrapper(node, child) ]
+        | Logical.Join(_, _, _, left, right) -> Some [ NeedNode left; NeedNode right; PutJoin(node, left, right) ]
+        | Logical.SemiJoin(_, left, right)
+        | Logical.AntiJoin(_, left, right) -> Some [ NeedNode left; NeedNode right; PutLeftSchemaOf(node, left) ]
+        | Logical.MarkJoin(name, _, _, _, left, right) ->
+            Some [ NeedNode left; NeedNode right; PutMarkSchema(node, left, name) ]
+        | _ -> None
+
     /// NeedNode作業項目を処理する（子ノードを積むか、スキーマを確定する）。
     let private processNeedNode
         (ctx: ExecContext)
@@ -156,54 +187,45 @@ module internal OutputSchema =
         match memo.TryFind node with
         | Some _ -> rest
         | None ->
-            match node with
-            | Logical.Scan _
-            | Logical.Values _
-            | Logical.Aggregate _
-            | Logical.Derived _
-            | Logical.SetOp _ ->
+            match childJobsOf node with
+            | Some jobs -> jobs @ rest
+            | None ->
                 memo.Add(node, baseSchemaOf ctx inSchema node)
                 rest
-            | Logical.Filter(_, child)
-            | Logical.Sort(_, child)
-            | Logical.Limit(_, _, child)
-            | Logical.Distinct child
-            | Logical.Having(_, _, _, child)
-            | Logical.Project(_, child) -> NeedNode child :: PutWrapper(node, child) :: rest
-            | Logical.Join(_, _, _, left, right) ->
-                NeedNode left :: NeedNode right :: PutJoin(node, left, right) :: rest
-            | Logical.SemiJoin(_, left, right)
-            | Logical.AntiJoin(_, left, right) -> NeedNode left :: NeedNode right :: PutLeftSchemaOf(node, left) :: rest
-            | Logical.MarkJoin(name, _, _, _, left, right) ->
-                NeedNode left :: NeedNode right :: PutMarkSchema(node, left, name) :: rest
+
+    /// 子のスキーマがメモにあれば親へ写す。
+    let private addChildSchema (memo: OutputSchemaMemo) (parent: Logical) (child: Logical) =
+        match memo.TryFind child with
+        | Some schema -> memo.Add(parent, schema)
+        | None -> ()
+
+    /// 左右のスキーマがメモにあれば連結して親へ写す。
+    let private addJoinedSchema (memo: OutputSchemaMemo) (parent: Logical) (left: Logical) (right: Logical) =
+        match memo.TryFind left, memo.TryFind right with
+        | Some leftSchema, Some rightSchema -> memo.Add(parent, Schema.concat leftSchema rightSchema)
+        | _ -> ()
+
+    /// 左のスキーマがメモにあればマーカー列を足して親へ写す。
+    let private addMarkSchema (memo: OutputSchemaMemo) (parent: Logical) (left: Logical) (name: string) =
+        match memo.TryFind left with
+        | Some leftSchema -> memo.Add(parent, Schema.concat leftSchema (markerSchema name))
+        | None -> ()
 
     /// 作業項目1つを処理し、残りの作業リストを返す。
     let private processOutputJob (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (rest: OutputJob list) =
         function
         | NeedNode node -> processNeedNode ctx inSchema memo node rest
         | PutWrapper(parent, child) ->
-            match memo.TryFind child with
-            | Some schema -> memo.Add(parent, schema)
-            | None -> ()
-
+            addChildSchema memo parent child
             rest
         | PutJoin(parent, left, right) ->
-            match memo.TryFind left, memo.TryFind right with
-            | Some leftSchema, Some rightSchema -> memo.Add(parent, Schema.concat leftSchema rightSchema)
-            | _ -> ()
-
+            addJoinedSchema memo parent left right
             rest
         | PutLeftSchemaOf(parent, left) ->
-            match memo.TryFind left with
-            | Some leftSchema -> memo.Add(parent, leftSchema)
-            | None -> ()
-
+            addChildSchema memo parent left
             rest
         | PutMarkSchema(parent, left, name) ->
-            match memo.TryFind left with
-            | Some leftSchema -> memo.Add(parent, Schema.concat leftSchema (markerSchema name))
-            | None -> ()
-
+            addMarkSchema memo parent left name
             rest
 
     /// 出力スキーマの作業項目を末尾再帰で処理する。

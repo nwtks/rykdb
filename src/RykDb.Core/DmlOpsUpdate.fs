@@ -123,7 +123,13 @@ module internal DmlOpsUpdate =
         =
         match updateAssign resolve schema assignExprs targets row with
         | DbErr e -> DbErr e
-        | DbOk newRow -> DbOk(newRow, DmlOpsShared.rowByteCount row + DmlOpsShared.rowByteCount newRow + 24L)
+        | DbOk newRow ->
+            DbOk(
+                newRow,
+                DmlOpsShared.rowByteCount row
+                + DmlOpsShared.rowByteCount newRow
+                + DmlOpsShared.RowOverheadBytes
+            )
 
     /// UPDATEの対象行を走査して収集する（末尾再帰）。
     [<TailCall>]

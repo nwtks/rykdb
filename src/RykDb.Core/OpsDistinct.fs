@@ -123,7 +123,7 @@ module internal OpsDistinct =
                     if seen.Contains key then
                         Op.next (distinctProbe budget seen used seq nxt)
                     else
-                        let size = int64 (ValueCodec.managedRowBytes row) + 32L
+                        let size = int64 (ValueCodec.managedRowBytes row) + ValueCodec.RowOverheadBytes
 
                         if MemoryBudget.exceeded (budget.Work, used + size) then
                             match distinctExternalize budget seen seq row key nxt with

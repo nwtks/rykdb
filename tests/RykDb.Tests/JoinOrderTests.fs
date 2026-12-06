@@ -241,7 +241,13 @@ let ``JoinOrder.selinger: 主キーと索引の両方があるとき主キーの
     // 実行側は主キーを優先する。計画側も同じ判定を使わないと
     // 「DPは索引のコストで選ぶが実行は主キー」という静かな不一致が起きる。
     let edges = [ keyedEdge (Some 0.1) (Map.ofList [ "a", "k"; "b", "k" ]) ]
-    let indexes = [ index "__pk" [ "k" ] [] true; index "ix_k" [ "k" ] [ 1L ] false ]
+
+    let indexes =
+        [
+            index JoinOrder.PrimaryKeyIndexName [ "k" ] [] true
+            index "ix_k" [ "k" ] [ 1L ] false
+        ]
+
     let item = itemWith "b" 1000.0 2 indexes None
 
     let plan =

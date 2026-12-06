@@ -614,7 +614,9 @@ module internal OpsAggregate =
             Eval.prepare schema (groupBy @ (aggs |> List.map (fun (_, _, _, e) -> e)))
 
         let normalizeKey = Array.map SqlValue.keyNormalize
-        let seenBytes = List.sumBy (fun a -> int64 a.SeenCount * 32L)
+
+        let seenBytes =
+            List.sumBy (fun a -> int64 a.SeenCount * ValueCodec.RowOverheadBytes)
 
         let buckets =
             System.Collections.Generic.Dictionary<SqlValue array, Acc list>(

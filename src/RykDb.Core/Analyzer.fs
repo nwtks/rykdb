@@ -5,6 +5,11 @@
 namespace RykDb.Core
 
 module internal Analyzer =
+    /// インデックス入れ子ループを選ぶ外側推定行数の上限。
+    /// 計画側（JoinOrder / JoinPlan）と実行側で同じ値を使う。
+    [<Literal>]
+    let InlMaxOuterRows = 32.0
+
     /// テーブル参照を解決してバインディングを作る。
     let bindTable (ctx: ExecContext) (r: TableRef) =
         let realName = r.Name
@@ -455,7 +460,7 @@ module internal Analyzer =
                 | _ -> None
 
             match lookup with
-            | Some(target, leftIndices, rightPreds) when CostModel.estimateRowsWith statsOf leftTree <= 32.0 ->
+            | Some(target, leftIndices, rightPreds) when CostModel.estimateRowsWith statsOf leftTree <= InlMaxOuterRows ->
                 let residual = Option.toList keys.Residual @ rightPreds |> Predicate.joinConjuncts
                 JoinAlgorithm.IndexNestedLoop target, Some { keys with Residual = residual }, Some leftIndices
             | _ ->

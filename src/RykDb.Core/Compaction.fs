@@ -34,6 +34,14 @@ type internal CompactionOptions =
     }
 
 module internal CompactionOptions =
+    /// L0からL1へcompactionするファイル数の既定値。
+    [<Literal>]
+    let private DefaultL0CompactionTrigger = 4
+
+    /// 1回のcompactionでseedとするファイル数の既定値。
+    [<Literal>]
+    let private DefaultMaxInputFiles = 32
+
     /// 既定値。
     /// L0はファイル数がL0CompactionTriggerに達したらL1へcompactionする。
     let Defaults =
@@ -52,11 +60,11 @@ module internal CompactionOptions =
 
         {
             MaxLevelBytes = limits
-            L0CompactionTrigger = 4
-            MaxInputFiles = 32
+            L0CompactionTrigger = DefaultL0CompactionTrigger
+            MaxInputFiles = DefaultMaxInputFiles
             OutputFileTargetBytes = 4L * mib
             DropTombstonesBelowLevel = Levels.Max
-            BloomFalsePositiveRate = 0.01
+            BloomFalsePositiveRate = BloomFilter.DefaultFalsePositiveRate
         }
 
 /// compaction 1回の結果。

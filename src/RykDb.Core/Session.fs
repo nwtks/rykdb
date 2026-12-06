@@ -44,8 +44,8 @@ type SessionOptions =
         {
             MaxResultRows = 1_000_000L
             MaxResultBytes = 256L * 1024L * 1024L
-            WorkMemBytes = 256L * 1024L * 1024L
-            SortBufferBytes = 64L * 1024L * 1024L
+            WorkMemBytes = MemoryBudget.Default.Work
+            SortBufferBytes = MemoryBudget.Default.Sort
             SpillDirectory = None
             Decorrelate = true
             CancelAnalysis = System.Threading.CancellationToken.None

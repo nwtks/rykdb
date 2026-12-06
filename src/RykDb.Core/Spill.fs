@@ -150,7 +150,7 @@ module internal Spill =
 
     /// 1行の管理メモリ概算（`spoolLoop` と同じ会計）。
     let private spoolRowBytes (row: SqlValue array) =
-        int64 (ValueCodec.managedRowBytes row) + 32L
+        int64 (ValueCodec.managedRowBytes row) + ValueCodec.RowOverheadBytes
 
     /// runを上限まで読み込む本体。
     /// 上限超過でもsourceを閉じ、runは消さない。
@@ -253,7 +253,7 @@ module internal Spill =
             err e
         | OpStep.OpDone -> finishSpool budget stamp buf bufCount bufBytes written writtenBytes serial paths
         | OpStep.OpRow(row, nxt) ->
-            let size = int64 (ValueCodec.managedRowBytes row) + 32L
+            let size = int64 (ValueCodec.managedRowBytes row) + ValueCodec.RowOverheadBytes
 
             if not (List.isEmpty buf) && MemoryBudget.exceeded (budget.Work, bufBytes + size) then
                 match SpillRun.writeChunk budget.Directory stamp serial (List.rev buf |> List.toArray) with

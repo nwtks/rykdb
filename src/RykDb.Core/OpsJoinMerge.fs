@@ -126,7 +126,7 @@ module internal OpsJoinMerge =
             match mergeSameKey keys first row with
             | Ok false -> ret (List.rev buf, None, next)
             | Ok true ->
-                let size = int64 (ValueCodec.managedRowBytes row) + 32L
+                let size = int64 (ValueCodec.managedRowBytes row) + ValueCodec.RowOverheadBytes
 
                 if MemoryBudget.exceeded (budget.Work, bufBytes + size) then
                     ret (List.rev buf, Some row, next)
@@ -174,7 +174,8 @@ module internal OpsJoinMerge =
         | MergeStart _
         | MergeDone as side -> ret (RowSpool.Memory [||], side)
         | MergeAt(first, _) as side ->
-            let firstBytes = int64 (ValueCodec.managedRowBytes first) + 32L
+            let firstBytes =
+                int64 (ValueCodec.managedRowBytes first) + ValueCodec.RowOverheadBytes
 
             match mergeFill budget keys first [ first ] firstBytes side with
             | Ok(rows, None, next) -> ret (RowSpool.Memory(List.toArray rows), next)

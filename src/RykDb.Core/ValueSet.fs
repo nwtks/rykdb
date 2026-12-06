@@ -30,7 +30,10 @@ type internal ValueBlock =
 module internal ValueKey =
     /// 末尾の0を落とす（`1.0` と `1.00` を同じ尺度にする）。
     let private normalizeDecimal (d: decimal) =
-        if d = 0M then 0M else d / 1.0000000000000000000000000000M
+        if d = 0M then
+            0M
+        else
+            d / SqlValue.DecimalNormalizationDivisor
 
     /// 値をdecimalとして見る（数値型のみ）。
     let private asDecimalOf =
@@ -40,7 +43,7 @@ module internal ValueKey =
         | SqlValue.Real f when
             not (System.Double.IsNaN f)
             && not (System.Double.IsInfinity f)
-            && System.Math.Abs f <= 7.9e28
+            && System.Math.Abs f <= SqlValue.DecimalMaxAsFloat
             ->
             Some(decimal f)
         | _ -> None
@@ -202,7 +205,7 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
                     System.IO.FileShare.Read
                 )
 
-            let s = new System.IO.BufferedStream(fs, 65536)
+            let s = new System.IO.BufferedStream(fs, SpillRun.BufferSize)
             reader <- Some s
             s
 
@@ -318,10 +321,6 @@ module internal ValueSet =
     /// 1ブロックあたりの行数。索引のメモリは「値の個数 / BlockRows」に比例する。
     [<Literal>]
     let private BlockRows = 512
-
-    /// Bloom filterの誤検出率（偽陽性は遅くなるだけで、正しさには影響しない）。
-    [<Literal>]
-    let private BloomFalsePositiveRate = 0.01
 
     /// 値の全順序比較（ソート用）。比較不能は検出済みなので0に倒す。
     let private compareValues (a: SqlValue array) (b: SqlValue array) =
@@ -457,7 +456,7 @@ module internal ValueSet =
     /// NULLは書き出さず、`HasNull` だけを立てる（比較不能な値を二分探索に混ぜない）。
     let private writeIndexed (budget: MemoryBudget) (total: int) (initialHasNull: bool) (sorted: Op) =
         let path = SpillRun.runPath budget.Directory (System.Guid.NewGuid().ToString "N") 0
-        let bloom = BloomFilter.BloomBuilder(total, BloomFalsePositiveRate)
+        let bloom = BloomFilter.BloomBuilder(total, BloomFilter.DefaultFalsePositiveRate)
 
         match SpillRun.openSink path with
         | Error e -> err e

@@ -39,25 +39,22 @@ module internal PlanBuilderPredicates =
             p, refs)
 
     /// 複数テーブルを参照する述語。
-    let private joinPredsOf (classified: (Expr * Set<string> option) list) =
-        classified
-        |> List.choose (fun (p, refs) ->
+    let private joinPredsOf =
+        List.choose (fun (p, refs) ->
             match refs with
             | Some s when Set.count s >= 2 -> Some(s, p)
             | _ -> None)
 
     /// 参照テーブルが空の述語。
-    let private constantPredsOf (classified: (Expr * Set<string> option) list) =
-        classified
-        |> List.choose (fun (p, refs) ->
+    let private constantPredsOf =
+        List.choose (fun (p, refs) ->
             match refs with
             | Some s when Set.isEmpty s -> Some p
             | _ -> None)
 
     /// 参照集合を判定できなかった述語。
-    let private unmovablePredsOf (classified: (Expr * Set<string> option) list) =
-        classified
-        |> List.choose (fun (p, refs) ->
+    let private unmovablePredsOf =
+        List.choose (fun (p, refs) ->
             match refs with
             | None -> Some p
             | _ -> None)
@@ -86,9 +83,14 @@ module internal PlanBuilderPredicates =
 
     /// LEFT JOINの右側テーブルに割り当てる述語
     /// （LEFT JOINの右にWHEREを置くとNULL拡張行の扱いが変わるので置けない）。
-    let private leftRightPredicates (classified: ClassifiedPredicates) (leftRightTables: Set<string>) =
-        List.filter (fun b -> Set.contains (JoinBuild.lowerName b) leftRightTables)
-        >> List.collect (fun b -> JoinBuild.localPreds (JoinBuild.bindingName b) classified.All)
+    let private leftRightPredicates
+        (classified: ClassifiedPredicates)
+        (leftRightTables: Set<string>)
+        (bindings: SourceBinding list)
+        =
+        bindings
+        |> List.filter (fun b -> Set.contains (JoinBuild.lowerName b) leftRightTables)
+        |> List.collect (fun b -> JoinBuild.localPreds (JoinBuild.bindingName b) classified.All)
 
     /// 束縛に割り当てるローカル述語（先頭なら定数述語も）。
     let private localPredsForOf (classified: ClassifiedPredicates) (i: int) (b: SourceBinding) =
@@ -109,19 +111,16 @@ module internal PlanBuilderPredicates =
             localPredsForOf classified i b
 
     /// 束縛から統計を引く（実テーブルだけ）。
-    let private statsOfBinding (ctx: ExecContext) (b: SourceBinding) =
-        match b with
+    let private statsOfBinding (ctx: ExecContext) =
+        function
         | Base tb -> Catalog.findStats tb.RealName ctx.Catalog
         | DerivedSource _ -> None
 
     /// 統計の参照（実テーブルだけ。派生テーブルはNone）。
-    let private statsLookup (ctx: ExecContext) (name: string) =
-        List.tryFind (fun b -> Catalog.eqName (JoinBuild.bindingName b) name)
-        >> Option.bind (statsOfBinding ctx)
-
-    /// 束縛名から統計を引く（ctxとbindingsを明示的に受け取る）。
     let private statsLookupFor (ctx: ExecContext) (bindings: SourceBinding list) (name: string) =
-        statsLookup ctx name bindings
+        bindings
+        |> List.tryFind (fun b -> Catalog.eqName (JoinBuild.bindingName b) name)
+        |> Option.bind (statsOfBinding ctx)
 
     /// WHEREを修飾して連言へ分解する。
     let qualifiedPredicatesOf (allSchema: Schema) (stmt: SelectStatement) =
@@ -159,8 +158,7 @@ module internal PlanBuilderPredicates =
         @ unusedJoinPredsOf joinPredicates usedJoinPredicates
 
     /// 束縛の参照名集合。
-    let private bindingNamesOf (bindings: SourceBinding list) =
-        bindings |> List.map JoinBuild.lowerName |> Set.ofList
+    let private bindingNamesOf = List.map JoinBuild.lowerName >> Set.ofList
 
     /// 束縛・分類・統計・LEFT JOIN情報をまとめる。
     let bindingSetupOf
@@ -189,7 +187,11 @@ module internal PlanBuilderPredicates =
         scans |> Array.map (CostModel.estimateRowsWith statsOf)
 
     /// FROMがないときだけ定数述語を残す。
-    let private constantPredsFor (bindings: SourceBinding list) (classified: ClassifiedPredicates) remaining =
+    let private constantPredsFor
+        (bindings: SourceBinding list)
+        (classified: ClassifiedPredicates)
+        (remaining: Expr list)
+        =
         if List.isEmpty bindings then
             remaining @ classified.ConstantPreds
         else

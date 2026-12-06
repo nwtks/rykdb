@@ -691,7 +691,7 @@ ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだ�
 - INLの索引選択とマージのキー対応は、計画側・実行側が同じ判定を使い、二重実装しない。
 - スピル量の見積りは結合順のコストと`EXPLAIN`で共有する。
 
-担保: `CostModel.isJoinKeyEquality`、`Analyzer.chooseJoinAlgorithmWith` / `joinLookupFor` / `mergeKeyOrderFor`、
+担保: `CostModel.isJoinKeyEquality`、`Analyzer.chooseJoinAlgorithmWith` / `joinLookupFor` / `mergeKeyOrderFor` / `InlMaxOuterRows`、
 `JoinOrderItem.Lookupable`、`PlanState.ScanInput`、`CostModel.spilledBuildRows`。
 
 回帰: `JoinOrder.selinger: 等値キーの無い辺は入れ子ループのコストで見積もる` /
