@@ -862,7 +862,7 @@ module OpsJoinFixtures =
     let rcol = Expr.Column { Qualifier = Some "r"; Name = "rid" }
 
     /// 行の並びを順序非依存の文字列にする（結合アルゴリズムが変わっても比較できる）。
-    let rowsText (rows: SqlValue array array) =
+    let rowsText (rows: Row array) =
         rows
         |> Array.map (Array.map SqlLiteral.toSqlLiteral >> String.concat ",")
         |> Array.sort
@@ -907,7 +907,7 @@ module OpsJoinFixtures =
     let diffResidual = Expr.Binary(BinaryOp.Lt, diffColumn "l" "v", diffColumn "r" "v")
 
     /// NULLを最小としてキー列を比較する（マージ結合用の整列）。
-    let compareDiffKeys (a: SqlValue array) (b: SqlValue array) =
+    let compareDiffKeys (a: Row) (b: Row) =
         let rec go i =
             if i >= 2 then
                 0
@@ -938,8 +938,8 @@ module OpsJoinFixtures =
             [| key 5; key 4; SqlValue.Int(int64 i) |])
 
     /// 右テーブルの索引探索を模したlookup（キーは `compareValuesV` で比較する）。
-    let diffLookup (rows: SqlValue array array) (keys: int array) (key: SqlValue array) : Result<Op, DbError> =
-        let sameKey (row: SqlValue array) =
+    let diffLookup (rows: Row array) (keys: int array) (key: SqlValue array) : Result<Op, DbError> =
+        let sameKey (row: Row) =
             let rec go i =
                 if i >= keys.Length then
                     true
@@ -952,7 +952,7 @@ module OpsJoinFixtures =
 
         rows |> Array.filter sameKey |> Op.ofArray |> ret
 
-    let assertSameRows (label: string) (expected: SqlValue array array) (actual: SqlValue array array) =
+    let assertSameRows (label: string) (expected: Row array) (actual: Row array) =
         if rowsText expected <> rowsText actual then
             Assert.Fail(sprintf "%s: 結果が一致しません\n期待: %s\n実際: %s" label (rowsText expected) (rowsText actual))
 
@@ -971,7 +971,7 @@ module OpsFixtures =
         let havingFilter = OpsAggregate.havingFilter
 
     /// 行の配列をOpにする（入れ子の配列推論を避けるため明示的に作る）。
-    let opOfRows (rows: SqlValue array list) = Op.ofArray (List.toArray rows)
+    let opOfRows (rows: Row list) = Op.ofArray (List.toArray rows)
 
     /// 1行を作る。
     let row (values: SqlValue list) = List.toArray values
@@ -992,7 +992,7 @@ module OpsFixtures =
         Expr.Column { Qualifier = None; Name = name }
 
     /// 行の並びを表示用の文字列にする（スピル有無の比較用）。
-    let rowsText (rows: SqlValue array array) =
+    let rowsText (rows: Row array) =
         rows
         |> Array.map (Array.map SqlLiteral.toSqlLiteral >> String.concat ",")
         |> String.concat "|"

@@ -7,7 +7,7 @@ namespace RykDb.Core
 module internal OpsProject =
     /// 射影式の評価結果を一時配列へ詰める再帰本体。
     [<TailCall>]
-    let rec private projectFill (resolve: Prepared) (row: SqlValue array) (values: SqlValue array) (i: int) =
+    let rec private projectFill (resolve: Prepared) (row: Row) (values: Row) (i: int) =
         function
         | [] -> DbOk values
         | e :: tail ->
@@ -18,7 +18,7 @@ module internal OpsProject =
                 projectFill resolve row values (i + 1) tail
 
     /// 射影式を1行分まとめて評価する。
-    let private projectEvalItems (resolve: Prepared) (row: SqlValue array) (exprs: Expr list) =
+    let private projectEvalItems (resolve: Prepared) (row: Row) (exprs: Expr list) =
         let values = Array.zeroCreate<SqlValue> exprs.Length
         projectFill resolve row values 0 exprs
 

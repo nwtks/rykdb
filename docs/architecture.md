@@ -181,11 +181,11 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 #### 1. 基盤
 
-| モジュール  | 役割                                          |
-| ----------- | --------------------------------------------- |
-| `Errors`    | `DbError`、`ErrorKind`、`DbResult`、`protect` |
-| `Types`     | `SqlValue`、型、3値論理、キー正規化、名前比較 |
-| `LoadedRow` | 結果境界の行。`Unloaded`を含む行を拒否する    |
+| モジュール  | 役割                                                                           |
+| ----------- | ------------------------------------------------------------------------------ |
+| `Errors`    | `DbError`、`ErrorKind`、`DbResult`、`protect`                                  |
+| `Types`     | `SqlValue`、型、3値論理、キー正規化、名前比較                                  |
+| `LoadedRow` | 行の型エイリアス`Row`と、結果境界の`LoadedRow`（`Unloaded`を含む行を拒否する） |
 
 #### 2. カーソル
 

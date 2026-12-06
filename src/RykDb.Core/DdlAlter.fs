@@ -22,7 +22,7 @@ module internal DdlAlter =
         |> DbError.capacity
 
     /// ALTERで行数を合わせるときの、想定外の列数のエラー。
-    let private widthError (schema: TableSchema) (row: SqlValue array) (expected: int) =
+    let private widthError (schema: TableSchema) (row: Row) (expected: int) =
         sprintf "テーブル%sの行の列数が想定外です（%d列、期待%d列）" schema.Name row.Length expected
         |> DbError.corruption
         |> err
@@ -31,7 +31,7 @@ module internal DdlAlter =
     [<TailCall>]
     let rec private rewriteSpaceLoop
         (space: string)
-        (transform: SqlValue array -> Result<SqlValue array option, DbError>)
+        (transform: Row -> Result<Row option, DbError>)
         (txn: Transaction)
         (scan: SstScan)
         =
@@ -54,7 +54,7 @@ module internal DdlAlter =
     /// `transform` がNoneを返した行は書き換えない（対象外・変換済み）。
     let private rewriteSpace
         (space: string)
-        (transform: SqlValue array -> Result<SqlValue array option, DbError>)
+        (transform: Row -> Result<Row option, DbError>)
         (txn: Transaction)
         (store: RowStore)
         =
@@ -167,13 +167,7 @@ module internal DdlAlter =
         | None -> ret SqlValue.Null
 
     /// 列追加時に既存行へ既定値を付ける。
-    let private addColumnTransform
-        (schema: TableSchema)
-        (oldWidth: int)
-        (newWidth: int)
-        (pad: SqlValue)
-        (row: SqlValue array)
-        =
+    let private addColumnTransform (schema: TableSchema) (oldWidth: int) (newWidth: int) (pad: SqlValue) (row: Row) =
         if row.Length = newWidth then
             ret None
         elif row.Length = oldWidth then
@@ -186,7 +180,7 @@ module internal DdlAlter =
         (tableName: string)
         (schema: TableSchema)
         (nextDefn: TableDefinition)
-        (transform: SqlValue array -> Result<SqlValue array option, DbError>)
+        (transform: Row -> Result<Row option, DbError>)
         (state: ExecState)
         (txn: Transaction)
         =
@@ -198,7 +192,7 @@ module internal DdlAlter =
         (tableName: string)
         (withIndexes: TableSchema)
         (nextDefn: TableDefinition)
-        (transform: SqlValue array -> Result<SqlValue array option, DbError>)
+        (transform: Row -> Result<Row option, DbError>)
         (state: ExecState)
         (txn: Transaction)
         =
@@ -291,13 +285,7 @@ module internal DdlAlter =
         }
 
     /// 列削除時に既存行から1列を除く。
-    let private dropColumnTransform
-        (schema: TableSchema)
-        (oldWidth: int)
-        (newWidth: int)
-        (pos: int)
-        (row: SqlValue array)
-        =
+    let private dropColumnTransform (schema: TableSchema) (oldWidth: int) (newWidth: int) (pos: int) (row: Row) =
         if row.Length = newWidth then
             ret None
         elif row.Length = oldWidth then
@@ -311,7 +299,7 @@ module internal DdlAlter =
         (withIndexes: TableSchema)
         (newColumns: ColumnDefinition list)
         (nextDefn: TableDefinition)
-        (transform: SqlValue array -> Result<SqlValue array option, DbError>)
+        (transform: Row -> Result<Row option, DbError>)
         (state: ExecState)
         (txn: Transaction)
         =

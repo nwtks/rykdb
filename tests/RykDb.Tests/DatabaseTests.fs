@@ -568,7 +568,7 @@ let ``Session: CREATE INDEXは残った索引エントリを消してからbackf
             KeyBuilder.ofIndexAndPrimary [| SqlValue.Int 999L |] [| SqlValue.Int 999L |]
             |> ok
 
-        let staleValue: SqlValue array = Array.empty
+        let staleValue: Row = Array.empty
         let store = ok (RowStore.openStore dir)
 
         let store =
@@ -659,9 +659,7 @@ let ``Session: DROP TABLEは索引keyspaceの孤児エントリも消す`` () =
         let store =
             ok (
                 RowStore.writeBatches
-                    [
-                        (Keyspace.index "ix_g", [| Entry.put staleKey 1000UL (Array.empty: SqlValue array) |])
-                    ]
+                    [ (Keyspace.index "ix_g", [| Entry.put staleKey 1000UL (Array.empty: Row) |]) ]
                     store
             )
 

@@ -151,7 +151,7 @@ type internal CorrelatedSubquery =
         /// 計画時のメタデータ（`ExecContext.CorrelatedPlans`）を引くための識別子。
         Id: string
         /// 外側の行（深さ1）を受け取ってサブクエリの結果を返す。
-        Run: SqlValue array -> Result<SqlValue, DbError>
+        Run: Row -> Result<SqlValue, DbError>
         /// 依存する外側スコープの深さ（1 = 直近の外側行、2 = その外側 …）。
         /// 式を含むクエリより外側への依存だけを、そのクエリの相関として数える。
         Depths: int list

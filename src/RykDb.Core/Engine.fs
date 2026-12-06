@@ -329,7 +329,7 @@ module internal Engine =
     let private explainAnalyzeResult
         (counts: System.Collections.Generic.Dictionary<obj, int64>)
         (plan: PlannedQuery)
-        (rows: SqlValue array array)
+        (rows: Row array)
         (elapsed: System.TimeSpan)
         (state: ExecState)
         =

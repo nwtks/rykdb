@@ -142,7 +142,7 @@ let ``OptimizerExec.prepareContext: 列マスクを1回だけ求め、execは再
             Assert.False(plan.Context.ScanNeeds.IsEmpty)
 
             // 同じ文脈で2回実行しても結果が同じ（マスクを使い回しても壊れない）。
-            let textOf (rows: SqlValue array array) =
+            let textOf (rows: Row array) =
                 rows
                 |> Array.map (fun r -> r |> Array.map SqlLiteral.toSqlLiteral |> String.concat ",")
                 |> String.concat "|"
@@ -174,7 +174,7 @@ let ``OptimizerExec.prepareContext: 結合プランも計画時に決めて再�
             Assert.False(plan.Context.ScanNeeds.IsEmpty)
             Assert.False(plan.Context.JoinPlans.IsEmpty)
 
-            let textOf (rows: SqlValue array array) =
+            let textOf (rows: Row array) =
                 rows
                 |> Array.map (fun r -> r |> Array.map SqlLiteral.toSqlLiteral |> String.concat ",")
                 |> String.concat "|"

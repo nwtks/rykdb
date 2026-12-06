@@ -108,7 +108,7 @@ module internal DmlOpsUpdate =
         (schema: TableSchema)
         (assignExprs: Expr list)
         (targets: int list)
-        (row: SqlValue array)
+        (row: Row)
         =
         gatherWith schema assignExprs targets (Eval.evalWithV resolve row)
         |> DbResult.map (fun filled -> DmlOpsShared.scatter row.Length filled (fun i -> row.[i]))
@@ -119,7 +119,7 @@ module internal DmlOpsUpdate =
         (schema: TableSchema)
         (assignExprs: Expr list)
         (targets: int list)
-        (row: SqlValue array)
+        (row: Row)
         =
         match updateAssign resolve schema assignExprs targets row with
         | DbErr e -> DbErr e
@@ -140,7 +140,7 @@ module internal DmlOpsUpdate =
         (where: Expr option)
         (targets: int list)
         (limitBytes: int64)
-        (acc: (SqlValue array * SqlValue array) list)
+        (acc: (Row * Row) list)
         (bytes: int64)
         (cur: Op)
         =
@@ -187,11 +187,7 @@ module internal DmlOpsUpdate =
         }
 
     /// UNIQUE検査用の更新PK集合・対象位置・PKマスクを作る。
-    let private uniqueUpdateContext
-        (schema: TableSchema)
-        (targets: int list)
-        (updates: (SqlValue array * SqlValue array) list)
-        =
+    let private uniqueUpdateContext (schema: TableSchema) (targets: int list) (updates: (Row * Row) list) =
         let updatedPks =
             updates
             |> List.map (fun (_, newRow) -> TableSchema.primaryKeyOf schema newRow)
@@ -206,7 +202,7 @@ module internal DmlOpsUpdate =
         idx.Columns |> List.map (TableSchema.requireIndexOf schema) |> all
 
     /// 位置列から索引キーのバイト列を作る（NULLは対象外）。
-    let private encodeKeyValues (positions: int list) (row: SqlValue array) =
+    let private encodeKeyValues (positions: int list) (row: Row) =
         let values = positions |> List.map (fun i -> row.[i]) |> List.toArray
 
         if values |> Array.exists SqlValue.isNull then
@@ -219,9 +215,9 @@ module internal DmlOpsUpdate =
         (idx: IndexSchema)
         (positions: int list)
         (seen: Set<byte array>)
-        (changed: SqlValue array list)
-        (oldRow: SqlValue array)
-        (newRow: SqlValue array)
+        (changed: Row list)
+        (oldRow: Row)
+        (newRow: Row)
         =
         result {
             let! newKey = encodeKeyValues positions newRow
@@ -238,18 +234,14 @@ module internal DmlOpsUpdate =
         }
 
     /// 更新後のキー集合に重複が無いか検査し、値が変わった行を集める。
-    let private collectChangedRows
-        (idx: IndexSchema)
-        (positions: int list)
-        (updates: (SqlValue array * SqlValue array) list)
-        =
+    let private collectChangedRows (idx: IndexSchema) (positions: int list) (updates: (Row * Row) list) =
         updates
         |> foldOk
             (fun (seen, changed) (oldRow, newRow) -> collectOneChangedRow idx positions seen changed oldRow newRow)
             (Set.empty, [])
 
     /// 文開始時のスロットを索引名で引く（無ければ内部エラー）。
-    let private baseSlotsFor (baseSlots: Map<string, (byte array * SqlValue array option) list>) (idx: IndexSchema) =
+    let private baseSlotsFor (baseSlots: Map<string, (byte array * Row option) list>) (idx: IndexSchema) =
         match Map.tryFind idx.Name baseSlots with
         | Some slots -> ret slots
         | None -> err (DbError.internalError (sprintf "UNIQUE索引%sの文開始スロットがありません" idx.Name))
@@ -271,7 +263,7 @@ module internal DmlOpsUpdate =
     let private checkExistingUpdated
         (schema: TableSchema)
         (updatedPks: Set<SqlValue array>)
-        (slots: (byte array * SqlValue array option) list)
+        (slots: (byte array * Row option) list)
         (pkMask: bool array)
         (idx: IndexSchema)
         (values: SqlValue array)
@@ -300,11 +292,11 @@ module internal DmlOpsUpdate =
     let private checkChangedRows
         (schema: TableSchema)
         (updatedPks: Set<SqlValue array>)
-        (slots: (byte array * SqlValue array option) list)
+        (slots: (byte array * Row option) list)
         (pkMask: bool array)
         (idx: IndexSchema)
         (positions: int list)
-        (changed: SqlValue array list)
+        (changed: Row list)
         (ctx: ExecContext)
         =
         changed
@@ -320,11 +312,11 @@ module internal DmlOpsUpdate =
     /// `baseSlots` は文開始時のtransactionスロット（索引名 -> スロット）。
     let private checkIndexUpdates
         (schema: TableSchema)
-        (baseSlots: Map<string, (byte array * SqlValue array option) list>)
+        (baseSlots: Map<string, (byte array * Row option) list>)
         (updatedPks: Set<SqlValue array>)
         (targetPositions: Set<int>)
         (pkMask: bool array)
-        (updates: (SqlValue array * SqlValue array) list)
+        (updates: (Row * Row) list)
         (idx: IndexSchema)
         (ctx: ExecContext)
         =
@@ -343,9 +335,9 @@ module internal DmlOpsUpdate =
     /// `baseSlots` は更新対象の列を含むUNIQUE索引の文開始スロット。
     let private validateUniqueUpdates
         (schema: TableSchema)
-        (baseSlots: Map<string, (byte array * SqlValue array option) list>)
+        (baseSlots: Map<string, (byte array * Row option) list>)
         (targets: int list)
-        (updates: (SqlValue array * SqlValue array) list)
+        (updates: (Row * Row) list)
         (ctx: ExecContext)
         =
         let updatedPks, targetPositions, pkMask = uniqueUpdateContext schema targets updates
@@ -363,7 +355,7 @@ module internal DmlOpsUpdate =
         (checks: ChildCheck list)
         (ctx: ExecContext)
         (current: Transaction)
-        (oldRow: SqlValue array, newRow: SqlValue array)
+        (oldRow: Row, newRow: Row)
         =
         RowDml.updateRowPrepared current schema accesses oldRow newRow
         >>= fun next ->
@@ -375,7 +367,7 @@ module internal DmlOpsUpdate =
         (schema: TableSchema)
         (accesses: IndexAccess list)
         (checks: ChildCheck list)
-        (updates: (SqlValue array * SqlValue array) list)
+        (updates: (Row * Row) list)
         (txn: Transaction)
         (ctx: ExecContext)
         =
@@ -384,9 +376,9 @@ module internal DmlOpsUpdate =
     /// 収集した更新を検査して適用する。
     let private validateAndApplyUpdates
         (schema: TableSchema)
-        (uniqueSlots: Map<string, (byte array * SqlValue array option) list>)
+        (uniqueSlots: Map<string, (byte array * Row option) list>)
         (targets: int list)
-        (updates: (SqlValue array * SqlValue array) list)
+        (updates: (Row * Row) list)
         (ctx: ExecContext)
         =
         result {
@@ -404,7 +396,7 @@ module internal DmlOpsUpdate =
         (resolve: Prepared)
         (evalWhere: Expr option)
         (targets: int list)
-        (uniqueSlots: Map<string, (byte array * SqlValue array option) list>)
+        (uniqueSlots: Map<string, (byte array * Row option) list>)
         (ctx: ExecContext)
         (scan: bool array -> Result<Op, DbError>)
         =

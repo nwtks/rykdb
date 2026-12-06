@@ -41,7 +41,7 @@ type internal RunState =
     {
         Path: string
         Src: Source
-        Head: SqlValue array option
+        Head: Row option
     }
 
 /// runファイルの入出力と、キーによるパーティション振り分け。
@@ -159,20 +159,20 @@ module internal SpillRun =
     /// 1行をフレーム（varint長 + 符号化）にする。
     /// 長さを先に求めて1回の `Writer` に書く
     /// （符号化した本文をもう一度コピーしない）。
-    let private frameRow (row: SqlValue array) =
+    let private frameRow (row: Row) =
         let payloadLength = ValueCodec.encodedValuesLength row
 
         ValueCodec.writeValuesSparse row (Writer.varint (uint64 payloadLength) Writer.Empty)
         |> Result.map Writer.toArray
 
     /// 1行をrunへ書き出す。
-    let writeRow (row: SqlValue array) (sink: Sink) =
+    let writeRow (row: Row) (sink: Sink) =
         frameRow row
         >>= fun bytes -> protect (fun () -> sink.Stream.Write(bytes, 0, bytes.Length))
 
     /// 行をrunへ順に書き出す本体。
     [<TailCall>]
-    let rec private writeAllRows (rows: SqlValue array array) (i: int) (sink: Sink) =
+    let rec private writeAllRows (rows: Row array) (i: int) (sink: Sink) =
         if i >= rows.Length then
             ret ()
         else
@@ -181,7 +181,7 @@ module internal SpillRun =
             | Error e -> err e
 
     /// 行を整列せずに1本のrunへ書き出す（順序は入力のまま）。
-    let writeChunk (dir: string option) (stamp: string) (serial: int) (rows: SqlValue array array) =
+    let writeChunk (dir: string option) (stamp: string) (serial: int) (rows: Row array) =
         let path = runPath dir stamp serial
 
         openSink path
@@ -199,13 +199,7 @@ module internal SpillRun =
                     err e
 
     /// runファイル1本を作る（受け皿の行を整列して書き出す）。
-    let writeRun
-        (dir: string option)
-        (stamp: string)
-        (serial: int)
-        (compareRows: SqlValue array -> SqlValue array -> int)
-        (rows: SqlValue array array)
-        =
+    let writeRun (dir: string option) (stamp: string) (serial: int) (compareRows: Row -> Row -> int) (rows: Row array) =
         writeChunk dir stamp serial (Array.sortWith compareRows rows)
 
     /// runのvarint長を読む本体。
@@ -356,7 +350,7 @@ module internal SpillRun =
         member _.BytesWritten = bytes
 
         /// 指定したパーティションへ1行追記する。
-        member _.Write(index: int, row: SqlValue array) =
+        member _.Write(index: int, row: Row) =
             if index < 0 || index >= sinks.Length then
                 DbError.internalError "Spill: パーティション番号が範囲外です" |> err
             else
@@ -407,7 +401,7 @@ module internal SpillRun =
 
     /// runを先頭から畳む本体（ファイルは消さない）。
     [<TailCall>]
-    let rec private foldRunKeepLoop (step: 's -> SqlValue array -> Result<'s, DbError>) (acc: 's) (st: RunState) =
+    let rec private foldRunKeepLoop (step: 's -> Row -> Result<'s, DbError>) (acc: 's) (st: RunState) =
         match st.Head with
         | None ->
             closeSource st.Src
@@ -429,15 +423,15 @@ module internal SpillRun =
 
     /// 1本のrunを先頭から読み、行ごとに `step` を適用する。
     /// 終端・エラーで閉じるが、ファイルは消さない（分割し直すときに使う）。
-    let private foldRunKeep (path: string) (init: 's) (step: 's -> SqlValue array -> Result<'s, DbError>) =
+    let private foldRunKeep (path: string) (init: 's) (step: 's -> Row -> Result<'s, DbError>) =
         openRun path >>= foldRunKeepLoop step init
 
     /// 行をキーから決めたパーティションへ書き出す。
     let private writeToPartition
         (writer: PartitionWriter)
-        (keyOf: SqlValue array -> Result<byte array, DbError>)
+        (keyOf: Row -> Result<byte array, DbError>)
         (salt: uint64)
-        (row: SqlValue array)
+        (row: Row)
         =
         keyOf row >>= fun key -> writer.Write(partitionOfKey salt key, row)
 
@@ -466,7 +460,7 @@ module internal SpillRun =
         (serial: int)
         (count: int)
         (salt: uint64)
-        (keyOf: SqlValue array -> Result<byte array, DbError>)
+        (keyOf: Row -> Result<byte array, DbError>)
         (path: string)
         =
         match openPartitions dir stamp serial count with

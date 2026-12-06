@@ -228,7 +228,7 @@ module internal ExecContext =
         (fetchMask: bool array)
         (schema: TableSchema)
         (pkPositions: int array)
-        (row: SqlValue array)
+        (row: Row)
         =
         let pk = pkPositions |> Array.map (fun i -> row.[i])
 

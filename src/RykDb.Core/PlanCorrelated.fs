@@ -216,7 +216,7 @@ module internal PlanCorrelated =
                         Some(outerExpr, innerExpr, Predicate.joinConjuncts remaining)
 
     /// 現在のクエリの行を先頭に差し込んだスコープ列。
-    let private withCurrentRow (row: SqlValue array) =
+    let private withCurrentRow (row: Row) =
         function
         | s :: rest -> { s with Row = Some row } :: rest
         | [] -> []
@@ -275,7 +275,7 @@ module internal PlanCorrelated =
         (scopes: OuterScope list)
         (sel: SelectStatement)
         (plan: PlannedQuery)
-        (row: SqlValue array)
+        (row: Row)
         =
         substituteAndRunCorrelated runner ctx scopes sel plan row
         >>= fun (_, op) -> scalarFirstRow op |> Result.map (Option.defaultValue SqlValue.Null)
@@ -294,7 +294,7 @@ module internal PlanCorrelated =
         (scopes: OuterScope list)
         (sel: SelectStatement)
         (plan: PlannedQuery)
-        (row: SqlValue array)
+        (row: Row)
         =
         substituteAndRunCorrelated runner ctx scopes sel plan row
         >>= fun (_, op) -> existsOfOp op
@@ -314,10 +314,10 @@ module internal PlanCorrelated =
         (scopes: OuterScope list)
         (sel: SelectStatement)
         (plan: PlannedQuery)
-        (resolve: Expr -> SqlValue array -> Result<SqlValue, DbError>)
+        (resolve: Expr -> Row -> Result<SqlValue, DbError>)
         (left: Expr)
         (negated: bool)
-        (row: SqlValue array)
+        (row: Row)
         =
         substituteAndRunCorrelated runner ctx scopes sel plan row
         >>= fun (_, op) ->
@@ -382,7 +382,7 @@ module internal PlanCorrelated =
         (kind: CorrelatedKind)
         (left: Expr option)
         (refs: int list)
-        (run: SqlValue array -> Result<SqlValue, DbError>)
+        (run: Row -> Result<SqlValue, DbError>)
         =
         let id = System.Guid.NewGuid().ToString "N"
         let depths = depthsOf refs
@@ -406,11 +406,7 @@ module internal PlanCorrelated =
             None
 
     /// キャッシュを引く（無ければ実行して登録する）。
-    let private cachedResultOf
-        (run: SqlValue array -> Result<SqlValue, DbError>)
-        (row: SqlValue array)
-        (c: CorrelatedResultCache)
-        =
+    let private cachedResultOf (run: Row -> Result<SqlValue, DbError>) (row: Row) (c: CorrelatedResultCache) =
         match KeyBuilder.ofValues row with
         | Error _ -> run row
         | Ok key ->
@@ -422,7 +418,7 @@ module internal PlanCorrelated =
                 value
 
     /// 外側行の全体をキーにして相関サブクエリの結果を再利用する。
-    let memoizeCorrelated (run: SqlValue array -> Result<SqlValue, DbError>) (row: SqlValue array) =
+    let memoizeCorrelated (run: Row -> Result<SqlValue, DbError>) (row: Row) =
         function
         | None -> run row
         | Some(c: CorrelatedResultCache) -> cachedResultOf run row c

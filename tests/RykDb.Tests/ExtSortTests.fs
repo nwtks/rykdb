@@ -14,7 +14,7 @@ module private UnlimitedOps =
         OpsSort.sortBy MemoryBudget.Unlimited schema [] [] keys src
 
 /// 行の配列をOpにする（入れ子の配列推論を避けるため明示的に作る）。
-let private opOfRows (rows: SqlValue array list) = Op.ofArray (List.toArray rows)
+let private opOfRows (rows: Row list) = Op.ofArray (List.toArray rows)
 
 /// 1行を作る。
 let private row (values: SqlValue list) = List.toArray values
@@ -42,7 +42,7 @@ let ``ExtSort.sortRows: バジェットが小さいと一時ファイルに溢�
             [ 0 .. n - 1 ]
             |> List.map (fun i -> row [ SqlValue.Int(int64 ((i * 37 + 11) % n)); SqlValue.Int(int64 i) ])
 
-        let cmp (a: SqlValue array) (b: SqlValue array) =
+        let cmp (a: Row) (b: Row) =
             match compareValues a.[0] b.[0] with
             | Ok c -> c
             | Error _ -> 0
@@ -74,7 +74,7 @@ let ``ExtSort.sortRows: 50000行を小さなバジェットで溢らしても整
                     let v = int64 ((i * 7919 + 13) % n)
                     OpStep.OpRow(row [ SqlValue.Int v; SqlValue.Int(int64 i) ], make (i + 1)))
 
-        let cmp (a: SqlValue array) (b: SqlValue array) =
+        let cmp (a: Row) (b: Row) =
             match compareValues a.[0] b.[0] with
             | Ok c -> c
             | Error _ -> 0
@@ -111,7 +111,7 @@ let ``ExtSort.sortRows: スピル先を指定しても一時ファイルが残�
                 for i in 0..99 -> row [ SqlValue.Int(int64 ((i * 37 + 11) % 100)); SqlValue.Int(int64 i) ]
             ]
 
-        let cmp (a: SqlValue array) (b: SqlValue array) =
+        let cmp (a: Row) (b: Row) =
             match compareValues a.[0] b.[0] with
             | Ok c -> c
             | Error _ -> 0
@@ -140,7 +140,7 @@ let ``ExtSort.sortRows: 2本のスピル結果を交互に読める`` () =
         let make (n: int) (step: int) =
             opOfRows [ for i in 0 .. n - 1 -> row [ SqlValue.Int(int64 ((i * step) % n)) ] ]
 
-        let cmp (a: SqlValue array) (b: SqlValue array) =
+        let cmp (a: Row) (b: Row) =
             match compareValues a.[0] b.[0] with
             | Ok c -> c
             | Error _ -> 0

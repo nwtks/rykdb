@@ -77,8 +77,8 @@ type internal Prepared =
 /// JOINのON句では左右の行を連結せずに参照する（構造体なのでヒープ割当なし）。
 [<Struct>]
 type private RowView =
-    | Single of SqlValue array
-    | Joined of SqlValue array * SqlValue array
+    | Single of Row
+    | Joined of Row * Row
 
     /// 相関サブクエリのrunnerへ渡す実際の行。
     /// JOINのON句で相関サブクエリがある場合だけ連結する（通常は分配なし）。
@@ -852,11 +852,11 @@ module internal Eval =
     /// 計画時に作った評価準備で式を評価する（内部ホットパス用）。
     /// 集約呼び出しはここでエラーになる。
     /// 評価機stepを空の継続スタックで始める（末尾再帰のまま深さ・候補数に依存しない）。
-    let evalWithV (resolve: Prepared) (row: SqlValue array) (e: Expr) =
+    let evalWithV (resolve: Prepared) (row: Row) (e: Expr) =
         step resolve (Single row) [] (Descend e)
 
     /// 評価準備で式を評価する（公開境界用）。
-    let evalWith (resolve: Prepared) (row: SqlValue array) (e: Expr) =
+    let evalWith (resolve: Prepared) (row: Row) (e: Expr) =
         evalWithV resolve row e |> DbResult.toResult
 
     /// 式を評価する（評価準備を都度作る簡易版）。
@@ -872,11 +872,11 @@ module internal Eval =
 
     /// WHEREの判定（内部ホットパス用）。
     /// UNKNOWNは偽（SQL標準）。
-    let matchesWithV (resolve: Prepared) (row: SqlValue array) (predicate: Expr) =
+    let matchesWithV (resolve: Prepared) (row: Row) (predicate: Expr) =
         evalWithV resolve row predicate |> asMatchV
 
     /// JOINのON句（およびresidual）の判定（内部ホットパス用）。
     /// 左右の行を連結せずに、左の列の後ろに右の列が並んでいるものとして評価する。
     /// resolveは `Schema.concat leftSchema rightSchema` とON句の式から作る。
-    let matchesJoinedV (resolve: Prepared) (left: SqlValue array) (right: SqlValue array) (predicate: Expr) =
+    let matchesJoinedV (resolve: Prepared) (left: Row) (right: Row) (predicate: Expr) =
         step resolve (Joined(left, right)) [] (Descend predicate) |> asMatchV

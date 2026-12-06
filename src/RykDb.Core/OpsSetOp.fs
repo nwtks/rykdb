@@ -13,22 +13,22 @@ namespace RykDb.Core
 module internal OpsSetOp =
     /// 行末に符号化キーを足した行。
     /// 整列と突き合わせの間だけキーを保持し、出力の直前に剥がす。
-    let private addKey (row: SqlValue array) =
+    let private addKey (row: Row) =
         match KeyBuilder.ofValues (Array.map SqlValue.keyNormalize row) with
         | Error e -> DbErr e
         | Ok key -> DbOk(Array.append row [| SqlValue.Blob key |])
 
     /// キー列（末尾のBLOB）を取り出す。
-    let private keyOf (row: SqlValue array) =
+    let private keyOf (row: Row) =
         match row.[row.Length - 1] with
         | SqlValue.Blob key -> Ok key
         | _ -> Error(DbError.internalError "集合演算の行にキー列がありません")
 
     /// キー列を除いた行。
-    let private rowOf (row: SqlValue array) = Array.sub row 0 (row.Length - 1)
+    let private rowOf (row: Row) = Array.sub row 0 (row.Length - 1)
 
     /// キー列で比較する（整列用）。
-    let private compareKeyed (a: SqlValue array) (b: SqlValue array) =
+    let private compareKeyed (a: Row) (b: Row) =
         match a.[a.Length - 1], b.[b.Length - 1] with
         | SqlValue.Blob x, SqlValue.Blob y -> Bytes.compare x y
         | _ -> 0
@@ -55,7 +55,7 @@ module internal OpsSetOp =
     /// 突き合わせの現在行。
     type private Peeked =
         {
-            Row: SqlValue array
+            Row: Row
             Key: byte array
             /// この行の次（未読の続き）。
             Rest: Op

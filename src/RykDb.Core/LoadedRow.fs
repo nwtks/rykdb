@@ -4,6 +4,9 @@
 
 namespace RykDb.Core
 
+/// 行（1行分の`SqlValue`配列）。メモリ上は配列のまま持ち回る。
+type Row = SqlValue array
+
 /// 復号済みの行。
 /// `SqlValue.Unloaded` を含まないことが構築時に保証される。
 /// <remarks>
@@ -14,7 +17,7 @@ namespace RykDb.Core
 [<Struct>]
 type LoadedRow =
     private
-    | LoadedRow of SqlValue array
+    | LoadedRow of Row
 
     /// 列数。
     member this.Length =

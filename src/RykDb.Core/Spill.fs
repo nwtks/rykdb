@@ -48,7 +48,7 @@ module internal MemoryBudget =
 [<RequireQualifiedAccess>]
 type internal RowSpool =
     /// メモリに収まっている行。
-    | Memory of SqlValue array array
+    | Memory of Row array
     /// runファイルへ退避した行（パスの並びは入力順）。
     /// `bytes` は書き出し時の管理メモリ概算。会計しない経路は -1（不明）。
     | Disk of paths: string list * count: int * bytes: int64
@@ -149,13 +149,13 @@ module internal Spill =
     let reopenKeep (scope: ScanScope option) (spool: RowSpool) = reopenWith false scope spool
 
     /// 1行の管理メモリ概算（`spoolLoop` と同じ会計）。
-    let private spoolRowBytes (row: SqlValue array) =
+    let private spoolRowBytes (row: Row) =
         int64 (ValueCodec.managedRowBytes row) + ValueCodec.RowOverheadBytes
 
     /// runを上限まで読み込む本体。
     /// 上限超過でもsourceを閉じ、runは消さない。
     [<TailCall>]
-    let rec private loadRunLimited (limit: int64) (acc: SqlValue array list) (used: int64) (st: RunState) =
+    let rec private loadRunLimited (limit: int64) (acc: Row list) (used: int64) (st: RunState) =
         match st.Head with
         | None ->
             SpillRun.closeSource st.Src
@@ -178,7 +178,7 @@ module internal Spill =
 
     /// 複数のrunを上限まで読み込む本体（まだ開いていないrunは触らない）。
     [<TailCall>]
-    let rec private loadPathsLimited (limit: int64) (acc: SqlValue array list) (used: int64) =
+    let rec private loadPathsLimited (limit: int64) (acc: Row list) (used: int64) =
         function
         | [] -> ret (Some(List.rev acc |> List.toArray))
         | path :: rest ->
@@ -210,7 +210,7 @@ module internal Spill =
     let private finishSpool
         (budget: MemoryBudget)
         (stamp: string)
-        (buf: SqlValue array list)
+        (buf: Row list)
         (bufCount: int)
         (bufBytes: int64)
         (written: int)
@@ -238,7 +238,7 @@ module internal Spill =
     let rec private spoolLoop
         (budget: MemoryBudget)
         (stamp: string)
-        (buf: SqlValue array list)
+        (buf: Row list)
         (bufCount: int)
         (bufBytes: int64)
         (written: int)
@@ -303,13 +303,13 @@ module internal Spill =
     /// 1行をキーごとの状態へ畳み込む（上限超過はNone）。
     let private addEntryRow
         (budget: MemoryBudget)
-        (keyOf: SqlValue array -> Result<byte array, DbError>)
+        (keyOf: Row -> Result<byte array, DbError>)
         (seed: unit -> 'A)
-        (add: 'A -> SqlValue array -> Result<'A, DbError>)
+        (add: 'A -> Row -> Result<'A, DbError>)
         (stateBytes: 'A -> int64)
         (dict: System.Collections.Generic.Dictionary<byte array, 'A>)
         (used: int64)
-        (row: SqlValue array)
+        (row: Row)
         =
         keyOf row
         >>= fun key ->
@@ -335,9 +335,9 @@ module internal Spill =
     [<TailCall>]
     let rec private foldEntriesLoop
         (budget: MemoryBudget)
-        (keyOf: SqlValue array -> Result<byte array, DbError>)
+        (keyOf: Row -> Result<byte array, DbError>)
         (seed: unit -> 'A)
-        (add: 'A -> SqlValue array -> Result<'A, DbError>)
+        (add: 'A -> Row -> Result<'A, DbError>)
         (stateBytes: 'A -> int64)
         (dict: System.Collections.Generic.Dictionary<byte array, 'A>)
         (used: int64)
@@ -369,9 +369,9 @@ module internal Spill =
     /// `seeds` は先に作られていた状態（引き継ぐ）。
     let private foldEntries
         (budget: MemoryBudget)
-        (keyOf: SqlValue array -> Result<byte array, DbError>)
+        (keyOf: Row -> Result<byte array, DbError>)
         (seed: unit -> 'A)
-        (add: 'A -> SqlValue array -> Result<'A, DbError>)
+        (add: 'A -> Row -> Result<'A, DbError>)
         (stateBytes: 'A -> int64)
         (seeds: (byte array * 'A) list)
         (path: string)
@@ -393,11 +393,11 @@ module internal Spill =
         {
             Budget: MemoryBudget
             Stamp: string
-            KeyOf: SqlValue array -> Result<byte array, DbError>
+            KeyOf: Row -> Result<byte array, DbError>
             Seed: unit -> 'A
-            Add: 'A -> SqlValue array -> Result<'A, DbError>
+            Add: 'A -> Row -> Result<'A, DbError>
             StateBytes: 'A -> int64
-            Emit: 'A -> Result<SqlValue array option, DbError>
+            Emit: 'A -> Result<Row option, DbError>
         }
 
     /// 畳んだ状態を出力行へ変換する（`None` は行を出さない）。
@@ -498,11 +498,11 @@ module internal Spill =
     let groupPartitions
         (budget: MemoryBudget)
         (stamp: string)
-        (keyOf: SqlValue array -> Result<byte array, DbError>)
+        (keyOf: Row -> Result<byte array, DbError>)
         (seed: unit -> 'A)
-        (add: 'A -> SqlValue array -> Result<'A, DbError>)
+        (add: 'A -> Row -> Result<'A, DbError>)
         (stateBytes: 'A -> int64)
-        (emit: 'A -> Result<SqlValue array option, DbError>)
+        (emit: 'A -> Result<Row option, DbError>)
         (seeds: (byte array * 'A) list)
         (paths: string list)
         =
@@ -523,8 +523,8 @@ module internal Spill =
     [<TailCall>]
     let rec private fillPartition
         (writer: SpillRun.PartitionWriter)
-        (keyOf: SqlValue array -> Result<byte array, DbError>)
-        (frame: int64 -> SqlValue array -> SqlValue array)
+        (keyOf: Row -> Result<byte array, DbError>)
+        (frame: int64 -> Row -> Row)
         (seq: int64)
         (cur: Op)
         =
@@ -544,7 +544,7 @@ module internal Spill =
     /// 返り値は次に使える連番。
     let fillPartitions
         (writer: SpillRun.PartitionWriter)
-        (keyOf: SqlValue array -> Result<byte array, DbError>)
-        (frame: int64 -> SqlValue array -> SqlValue array)
+        (keyOf: Row -> Result<byte array, DbError>)
+        (frame: int64 -> Row -> Row)
         =
         fillPartition writer keyOf frame

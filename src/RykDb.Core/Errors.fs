@@ -214,13 +214,14 @@ module internal ResultOps =
 
     /// 状態付きの畳み込み。最初のErrorで打ち切る。
     /// 空の列は `Ok state` を返す。
-    let foldOk (step: 's -> 'a -> Result<'s, DbError>) (state: 's) =
+    let foldOk (step: 's -> 'a -> Result<'s, DbError>) (state: 's) (src: 'a seq) =
         Seq.fold
             (fun acc item ->
                 match acc with
                 | Error e -> Error e
                 | Ok s -> step s item)
             (ret state)
+            src
 
     /// .NETのI/O APIは例外を送出するため、そこだけResultへ包む境界。
     let protect (f: unit -> 'a) =

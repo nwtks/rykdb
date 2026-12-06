@@ -65,7 +65,7 @@ let private commitInto (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
     RowStore.writeBatches batches store |> ok
 
 /// 1行をtransactionに積む（まだDBには入らない）。
-let private insertWithKey (key: byte array) (txn: Transaction) (schema: TableSchema) (row: SqlValue array) =
+let private insertWithKey (key: byte array) (txn: Transaction) (schema: TableSchema) (row: Row) =
     RowDml.prepareIndexAccess schema
     >>= fun accesses -> RowDml.insertWithKeyPrepared key txn schema accesses row
 

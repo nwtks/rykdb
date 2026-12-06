@@ -680,7 +680,7 @@ module internal ValueCodec =
         | SqlValue.Date _ -> SmallValueBytes
         | SqlValue.Unloaded -> 0
 
-    /// 1行（`SqlValue array`）のヒープ上の概算サイズ。
+    /// 1行（`Row`）のヒープ上の概算サイズ。
     /// 配列ヘッダ（24）+ スロット（8 × 列数）+ 各値（`managedBytes`）。
-    let managedRowBytes (row: SqlValue array) =
+    let managedRowBytes (row: Row) =
         ArrayHeaderBytes + SlotBytes * row.Length + (row |> Array.sumBy managedBytes)

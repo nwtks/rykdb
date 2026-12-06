@@ -20,7 +20,7 @@ module internal OptimizerJoinExec =
     let private isIdentityRemap = Array.mapi (fun i p -> i = p) >> Array.forall id
 
     /// 逆写像から行を写す関数を作る（範囲外はUnloaded）。
-    let private remapRow (source: int array) (row: SqlValue array) =
+    let private remapRow (source: int array) (row: Row) =
         Array.init source.Length (fun i ->
             let j = source.[i]
 
@@ -63,7 +63,7 @@ module internal OptimizerJoinExec =
             remapOfPositions logical.Columns.Length positions
 
     /// 相関サブクエリの実行へ行の写しを挟む。
-    let private rewriteCorrelatedRun (remap: SqlValue array -> SqlValue array) (e: Expr) =
+    let private rewriteCorrelatedRun (remap: Row -> Row) (e: Expr) =
         Expr.rewrite
             (fun x ->
                 match x with
@@ -79,7 +79,7 @@ module internal OptimizerJoinExec =
             | Error _ -> e
 
     /// 行の写しが有るときだけ相関サブクエリへ挟む。
-    let private adaptCorrelatedWith (remap: (SqlValue array -> SqlValue array) option) (e: Expr) =
+    let private adaptCorrelatedWith (remap: (Row -> Row) option) (e: Expr) =
         match remap with
         | None -> e
         | Some remap -> rewriteCorrelatedRun remap e
@@ -306,7 +306,7 @@ module internal OptimizerJoinExec =
         (frame: JoinFrame)
         (left: Op)
         (keys: JoinKeys)
-        (lookupRows: SqlValue array -> Result<Op, DbError>)
+        (lookupRows: Row -> Result<Op, DbError>)
         =
         OpsJoinNested.innerJoinIndexed
             frame.LeftSchema
@@ -321,7 +321,7 @@ module internal OptimizerJoinExec =
         (frame: JoinFrame)
         (left: Op)
         (keys: JoinKeys)
-        (lookupRows: SqlValue array -> Result<Op, DbError>)
+        (lookupRows: Row -> Result<Op, DbError>)
         =
         OpsJoinNested.leftJoinIndexed
             frame.LeftSchema
@@ -332,12 +332,7 @@ module internal OptimizerJoinExec =
             lookupRows
 
     /// 索引検索の結果を左行と結合する。
-    let private joinWithLookup
-        (frame: JoinFrame)
-        (left: Op)
-        (keys: JoinKeys)
-        (lookupRows: SqlValue array -> Result<Op, DbError>)
-        =
+    let private joinWithLookup (frame: JoinFrame) (left: Op) (keys: JoinKeys) (lookupRows: Row -> Result<Op, DbError>) =
         match frame.Kind with
         | JoinKind.Inner
         | JoinKind.Cross -> innerJoinWithLookup frame left keys lookupRows
@@ -425,7 +420,7 @@ module internal OptimizerJoinExec =
         (frame: SemiAntiFrame)
         (left: Op)
         (keys: JoinKeys)
-        (lookup: SqlValue array -> Result<Op, DbError>)
+        (lookup: Row -> Result<Op, DbError>)
         =
         OpsJoinSemiAnti.semiJoinIndexed
             frame.IsAnti

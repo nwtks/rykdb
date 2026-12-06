@@ -147,7 +147,7 @@ module internal TableSchema =
         }
 
     /// NOT NULL制約と型を検証する。
-    let validateRow (schema: TableSchema) (row: SqlValue array) =
+    let validateRow (schema: TableSchema) (row: Row) =
         if row.Length <> schema.Columns.Length then
             err (
                 sprintf "テーブル%sは%d列ですが%d個の値が渡されました" schema.Name schema.Columns.Length row.Length
@@ -170,7 +170,7 @@ module internal TableSchema =
                 ()
 
     /// 主キー部分だけ取り出す。
-    let primaryKeyOf (schema: TableSchema) (row: SqlValue array) =
+    let primaryKeyOf (schema: TableSchema) (row: Row) =
         schema.PrimaryKey |> List.map (fun i -> row.[i]) |> List.toArray
 
     /// 主キー列名。

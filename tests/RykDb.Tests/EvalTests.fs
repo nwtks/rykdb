@@ -13,9 +13,9 @@ let private row2 (a: int64) (b: int64) = [| SqlValue.Int a; SqlValue.Int b |]
 let private col (name: string) =
     Expr.Column { Qualifier = None; Name = name }
 
-let private ev (row: SqlValue array) (e: Expr) = Eval.eval schema2 row e
+let private ev (row: Row) (e: Expr) = Eval.eval schema2 row e
 
-let private evI (row: SqlValue array) (e: Expr) =
+let private evI (row: Row) (e: Expr) =
     match ok (ev row e) with
     | SqlValue.Int i -> i
     | v -> failwithf "INTEGER 以外が返りました: %A" v

@@ -213,7 +213,7 @@ module internal StatsCollector =
     /// 索引キーの1列分を集合へ加え、アキュムレータを進める。
     let private addIndexKeyPart
         (sets: System.Collections.Generic.HashSet<string> array)
-        (row: SqlValue array)
+        (row: Row)
         (key: string, k: int)
         (pos: int)
         =
@@ -229,12 +229,12 @@ module internal StatsCollector =
     let private accumulateIndexKeys
         (positions: int array)
         (sets: System.Collections.Generic.HashSet<string> array)
-        (row: SqlValue array)
+        (row: Row)
         =
         positions |> Array.fold (addIndexKeyPart sets row) ("", 0) |> ignore
 
     /// 行の各列を統計へ加算する。
-    let private accumulateColumns (acc: StatsAccumulators) (histogramSamples: int) (row: SqlValue array) =
+    let private accumulateColumns (acc: StatsAccumulators) (histogramSamples: int) (row: Row) =
         row
         |> Array.iteri (fun i value ->
             if i < acc.ColumnSets.Length then
@@ -244,7 +244,7 @@ module internal StatsCollector =
                     accumulateValue acc histogramSamples i value)
 
     /// 1行を統計の辞書へ加算する。
-    let private accumulateRow (acc: StatsAccumulators) (histogramSamples: int) (row: SqlValue array) =
+    let private accumulateRow (acc: StatsAccumulators) (histogramSamples: int) (row: Row) =
         accumulateColumns acc histogramSamples row
 
         for _, positions, sets in acc.Indexes do
@@ -256,7 +256,7 @@ module internal StatsCollector =
         (cancel: System.Threading.CancellationToken)
         (progress: (string * int64 -> unit) option)
         (tableName: string)
-        (accumulate: SqlValue array -> unit)
+        (accumulate: Row -> unit)
         (totalBytes: float)
         (count: int64)
         (scan: SstScan)
@@ -291,7 +291,7 @@ module internal StatsCollector =
         (tableName: string)
         (n: int)
         (count: int64)
-        (samples: SqlValue array list)
+        (samples: Row list)
         (sampleCount: int)
         (rng: int64)
         (scan: SstScan)
@@ -332,7 +332,7 @@ module internal StatsCollector =
         (cancel: System.Threading.CancellationToken)
         (progress: (string * int64 -> unit) option)
         (sample: int option)
-        (accumulate: SqlValue array -> unit)
+        (accumulate: Row -> unit)
         (scan: SstScan)
         =
         match sample |> Option.map (min MaxSampleRows) with

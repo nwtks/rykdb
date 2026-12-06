@@ -11,7 +11,7 @@ open RykDb.TestHelpers
 let private rowsOf (values: int list) =
     values |> List.map (fun i -> [| SqlValue.Int(int64 i) |])
 
-let private intsOf (rows: SqlValue array array) =
+let private intsOf (rows: Row array) =
     rows |> Array.map (fun r -> asInt r.[0])
 
 /// 最終フラッシュで失敗するストリーム（ディスクフル等の再現）。

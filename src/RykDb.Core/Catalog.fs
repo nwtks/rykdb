@@ -474,10 +474,10 @@ module internal Catalog =
         | _ -> Ok c
 
     /// カタログ値から保存バイト列を取り出す（値が無いか不正ならNone）。
-    let private catalogValueBytes (value: SqlValue array option) = value |> Option.bind catalogValueOf
+    let private catalogValueBytes (value: Row option) = value |> Option.bind catalogValueOf
 
     /// カタログ行1件を現在のカタログへ適用する。
-    let private applyCatalogRow (key: byte array) (value: SqlValue array option) (c: Catalog) =
+    let private applyCatalogRow (key: byte array) (value: Row option) (c: Catalog) =
         match catalogValueBytes value with
         | None -> Ok c
         | Some bytes ->
@@ -487,7 +487,7 @@ module internal Catalog =
 
     /// 読み出したカタログ行を末尾再帰で畳み込む。
     [<TailCall>]
-    let rec private decodeCatalogRows (rows: (byte array * SqlValue array option) array) (i: int) (c: Catalog) =
+    let rec private decodeCatalogRows (rows: (byte array * Row option) array) (i: int) (c: Catalog) =
         if i >= rows.Length then
             ret c
         else

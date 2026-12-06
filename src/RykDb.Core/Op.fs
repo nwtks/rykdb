@@ -14,10 +14,6 @@
 
 namespace RykDb.Core
 
-/// 1列のSqlValue配列。
-/// メモリ上は配列のまま、回さない。
-type internal Row = SqlValue array
-
 /// 1行取り出すpull演算子。
 /// <remarks>
 /// one-shot: 値は1回だけ消費する。
@@ -33,7 +29,7 @@ type internal Op =
     /// 1行と「その次」。
     /// nextは評価されるので長い連鎖を組むには向かない
     /// （遅延が必要なときはcomputeを使う）。
-    | Step of SqlValue array * Op
+    | Step of Row * Op
     /// 「次に1行を返す関数」。
     /// 引数はunitなので遅延評価される。
     /// ソース側が「まだ計算していない」長い系列を表すときは必ずこれを使う。
@@ -42,18 +38,18 @@ type internal Op =
 and [<Struct; NoEquality; NoComparison; RequireQualifiedAccess>] internal OpStep =
     | OpDone
     | OpError of error: DbError
-    | OpRow of row: SqlValue array * next: Op
+    | OpRow of row: Row * next: Op
 
 module internal Op =
     /// 空の演算子。
     let Empty = Op.Done
 
     /// 1行だけの演算子。
-    let ofRow (row: SqlValue array) = Op.Step(row, Op.Done)
+    let ofRow (row: Row) = Op.Step(row, Op.Done)
 
     /// 1行と「その次」を返す。
     /// `nxt` には `next` が返した継続をそのまま渡す（one-shot）。
-    let emit (row: SqlValue array) (nxt: Op) = Op.Step(row, nxt)
+    let emit (row: Row) (nxt: Op) = Op.Step(row, nxt)
 
     /// 「次に1行を返す関数」から演算子を作る。
     /// 関数は1回だけ呼ばれる想定（one-shot）。
@@ -61,7 +57,7 @@ module internal Op =
     let compute (f: unit -> OpStep) = Op.Compute f
 
     /// 配列の残りを順に返す（`ofArray` の走査）。
-    let rec private rowsFrom (rows: SqlValue array array) (i: int) =
+    let rec private rowsFrom (rows: Row array) (i: int) =
         if i >= rows.Length then
             Empty
         else
@@ -69,10 +65,10 @@ module internal Op =
 
     /// 配列を順に返す演算子。
     /// 次の行は呼び出すたびに計算する。
-    let ofArray (rows: SqlValue array array) = rowsFrom rows 0
+    let ofArray (rows: Row array) = rowsFrom rows 0
 
     /// ResizeArrayの残りを順に返す（`ofArray` の走査）。
-    let rec private rowsFromResize (rows: ResizeArray<SqlValue array>) (i: int) =
+    let rec private rowsFromResize (rows: ResizeArray<Row>) (i: int) =
         if i >= rows.Count then
             Empty
         else
@@ -80,7 +76,7 @@ module internal Op =
 
     /// ResizeArrayをコピーせず順に返す演算子。
     /// ハッシュ表のバケットのように、構築後に変更されない可変コレクションに使う。
-    let ofResizeArray (rows: ResizeArray<SqlValue array>) = rowsFromResize rows 0
+    let ofResizeArray (rows: ResizeArray<Row>) = rowsFromResize rows 0
 
     /// 1行取り出す。
     let next =
@@ -92,7 +88,7 @@ module internal Op =
     /// ソースの次の1行を引き出して継続に渡す。
     /// 継続は「行と残りのOp」を受け取り、返した `OpStep` をそのまま返す。
     /// 返した「その行の次」のOpが演算子の残りになる。
-    let pull (cont: SqlValue array -> Op -> OpStep) (src: Op) =
+    let pull (cont: Row -> Op -> OpStep) (src: Op) =
         compute (fun () ->
             match next src with
             | OpStep.OpDone -> OpStep.OpDone
@@ -103,14 +99,14 @@ module internal Op =
     /// 失敗したら打切ってError。
     /// 変換後の行の「次」はmapを通した残りにする
     /// （nxtをそのまま渡すと変換が1行だけに効き、次から元に戻る）。
-    let rec map (f: SqlValue array -> DbResult<SqlValue array>) =
+    let rec map (f: Row -> DbResult<Row>) =
         pull (fun row nxt ->
             match f row with
             | DbErr e -> OpStep.OpError e
             | DbOk r -> OpStep.OpRow(r, map f nxt))
 
     /// 述語に合う行まで読み飛ばす（`filter` の走査）。
-    let rec private filterSeekMatch (p: SqlValue array -> DbResult<bool>) (cur: Op) =
+    let rec private filterSeekMatch (p: Row -> DbResult<bool>) (cur: Op) =
         pull
             (fun row nxt ->
                 match p row with
@@ -121,7 +117,7 @@ module internal Op =
 
     /// 述語で弾く。
     /// 偽の行は読み飛ばして次へ進む。
-    let filter (p: SqlValue array -> DbResult<bool>) = filterSeekMatch p
+    let filter (p: Row -> DbResult<bool>) = filterSeekMatch p
 
     /// 先頭n行だけ。
     /// n <= 0は0行（`LIMIT 0` は0行）。
@@ -164,7 +160,7 @@ module internal Op =
         (byteLimit: bool)
         (maxRows: int64)
         (maxBytes: int64)
-        (acc: SqlValue array list)
+        (acc: Row list)
         (count: int64)
         (bytes: int64)
         (cur: Op)

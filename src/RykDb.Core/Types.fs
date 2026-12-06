@@ -64,7 +64,7 @@ module internal SqlValueFormat =
 /// ファイル名の共通書式。
 module internal FileNames =
     /// ファイル番号を6桁でゼロ埋めする。
-    let numbered (fileNumber: FileNumber) = sprintf "%06d" fileNumber
+    let inline numbered (fileNumber: FileNumber) = sprintf "%06d" fileNumber
 
 [<RequireQualifiedAccess>]
 module SqlLiteral =
@@ -192,7 +192,7 @@ module internal KeyOrder =
 /// スキーマ・カタログ・実行層で同じ規則を使うため、ここに1つだけ置く。
 module internal SqlName =
     /// 識別子を大文字小文字を無視して比較する。
-    let equal (a: string) (b: string) =
+    let inline equal (a: string) (b: string) =
         System.String.Equals(a, b, System.StringComparison.OrdinalIgnoreCase)
 
     /// 済みの名前を積みながら重複を探す再帰本体。
@@ -381,8 +381,8 @@ module internal SqlValue =
         | Error _ -> SqlValueFormat.UnloadedDisplay
 
     /// NULLかどうか。
-    let isNull =
-        function
+    let inline isNull (v: SqlValue) =
+        match v with
         | SqlValue.Null -> true
         | _ -> false
 
@@ -488,7 +488,7 @@ module internal SqlValue =
         else f
 
     /// 浮動小数点数を正規化して `SqlValue.Real` にする。
-    let vReal = normalizeFloat >> SqlValue.Real
+    let inline vReal (v: float) = normalizeFloat v |> SqlValue.Real
 
     /// 10進値を整数で表せるならINTEGERに寄せる。
     let private canonicalDecimal (d: decimal) =

@@ -70,7 +70,7 @@ module internal OpsAggregate =
 
     /// GROUP BY式を評価してキー配列へ詰める再帰本体。
     [<TailCall>]
-    let rec private aggFillKeys (resolve: Prepared) (row: SqlValue array) (keys: SqlValue array) (i: int) =
+    let rec private aggFillKeys (resolve: Prepared) (row: Row) (keys: SqlValue array) (i: int) =
         function
         | [] -> DbOk keys
         | e :: tail ->
@@ -81,7 +81,7 @@ module internal OpsAggregate =
                 aggFillKeys resolve row keys (i + 1) tail
 
     /// 入力行からGROUP BYキーを作る。
-    let private aggKeyOfRow (resolve: Prepared) (groupBy: Expr list) (row: SqlValue array) =
+    let private aggKeyOfRow (resolve: Prepared) (groupBy: Expr list) (row: Row) =
         let keys = Array.zeroCreate<SqlValue> groupBy.Length
         aggFillKeys resolve row keys 0 groupBy
 
@@ -285,7 +285,7 @@ module internal OpsAggregate =
         (distinct: bool)
         (arg: Expr)
         (acc: Acc)
-        (row: SqlValue array)
+        (row: Row)
         =
         if star then
             aggAddAcc budget acc None true distinct
@@ -300,7 +300,7 @@ module internal OpsAggregate =
         (aggs: (AggFunc * bool * bool * Expr) list)
         (resolve: Prepared)
         (budget: MemoryBudget)
-        (row: SqlValue array)
+        (row: Row)
         (defs: (AggFunc * bool * bool * Expr) list)
         (accs: Acc list)
         (out: Acc list)
@@ -319,7 +319,7 @@ module internal OpsAggregate =
         (resolve: Prepared)
         (budget: MemoryBudget)
         (bucket: Acc list)
-        (row: SqlValue array)
+        (row: Row)
         =
         aggAddStep aggs resolve budget row aggs bucket []
 
@@ -483,7 +483,7 @@ module internal OpsAggregate =
         (aggs: (AggFunc * bool * bool * Expr) list)
         (budget: MemoryBudget)
         struct (_, accs: Acc list, first: int64)
-        (f: SqlValue array)
+        (f: Row)
         =
         match f.[0] with
         | SqlValue.Int s ->
@@ -561,7 +561,7 @@ module internal OpsAggregate =
                             |> Result.map (Op.map (fun f -> DbOk(Array.sub f 1 (f.Length - 1))))
 
     /// 全バケットを確定し、グループ出力のOpを作る。
-    let private aggFinish (ctx: AggContext) (order: SqlValue array list) =
+    let private aggFinish (ctx: AggContext) (order: Row list) =
         ctx.Buckets
         |> Seq.map (fun kv -> kv.Key, kv.Value)
         |> List.ofSeq
@@ -581,7 +581,7 @@ module internal OpsAggregate =
 
     /// 入力行をグループ表へ畳み込む（末尾再帰）。上限超過時は退避する。
     [<TailCall>]
-    let rec private aggConsume (ctx: AggContext) (order: SqlValue array list) (used: int64) (seq: int64) (cur: Op) =
+    let rec private aggConsume (ctx: AggContext) (order: Row list) (used: int64) (seq: int64) (cur: Op) =
         match Op.next cur with
         | OpStep.OpError e -> err e
         | OpStep.OpDone -> aggFinish ctx order

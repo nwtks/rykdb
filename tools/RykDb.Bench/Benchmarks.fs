@@ -697,7 +697,7 @@ type OpBenchmarks() =
         Array.init 10_000 (fun i -> [| SqlValue.Int(int64 i); SqlValue.Int(int64 (i % 100)) |])
 
     /// a >= 5000だけ通す。
-    let predicate (r: SqlValue array) =
+    let predicate (r: Row) =
         DbOk(
             match r.[0] with
             | SqlValue.Int v -> v >= 5000L
@@ -705,7 +705,7 @@ type OpBenchmarks() =
         )
 
     /// bを +1する（新しい行を作る）。
-    let mapper (r: SqlValue array) =
+    let mapper (r: Row) =
         DbOk
             [|
                 r.[0]

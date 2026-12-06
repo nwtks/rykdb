@@ -56,11 +56,11 @@ module internal ExtSort =
     /// （リストの分割と連結を行ごとに作り直さない）。
     [<TailCall>]
     let rec private scan
-        (compareRows: SqlValue array -> SqlValue array -> int)
+        (compareRows: Row -> Row -> int)
         (states: RunState array)
         (i: int)
         (bestIdx: int)
-        (best: SqlValue array option)
+        (best: Row option)
         =
         if i >= states.Length then
             bestIdx
@@ -76,7 +76,7 @@ module internal ExtSort =
     [<TailCall>]
     let rec private writeMerged
         (budget: MemoryBudget)
-        (compareRows: SqlValue array -> SqlValue array -> int)
+        (compareRows: Row -> Row -> int)
         (sink: Sink)
         (states: RunState array)
         =
@@ -113,7 +113,7 @@ module internal ExtSort =
     /// 複数のrunを1本にマージして新しいrunを作る。
     let private mergeToRun
         (budget: MemoryBudget)
-        (compareRows: SqlValue array -> SqlValue array -> int)
+        (compareRows: Row -> Row -> int)
         (stamp: string)
         (serial: int)
         (paths: string list)
@@ -143,11 +143,7 @@ module internal ExtSort =
                         err e
 
     /// 開いたrunから1行取り出し、残りの状態を返す。
-    let private pull
-        (budget: MemoryBudget)
-        (compareRows: SqlValue array -> SqlValue array -> int)
-        (states: RunState array)
-        =
+    let private pull (budget: MemoryBudget) (compareRows: Row -> Row -> int) (states: RunState array) =
         let idx = scan compareRows states 0 -1 None
 
         if idx < 0 then
@@ -172,11 +168,7 @@ module internal ExtSort =
                     ret (Some(row, states))
 
     /// マージ済みのrunから行を順に返すOpを組み立てる。
-    let rec private mergeRuns
-        (budget: MemoryBudget)
-        (compareRows: SqlValue array -> SqlValue array -> int)
-        (states: RunState array)
-        =
+    let rec private mergeRuns (budget: MemoryBudget) (compareRows: Row -> Row -> int) (states: RunState array) =
         Op.compute (fun () ->
             match pull budget compareRows states with
             | Error e -> OpStep.OpError e
@@ -184,14 +176,14 @@ module internal ExtSort =
             | Ok(Some(row, rest)) -> OpStep.OpRow(row, mergeRuns budget compareRows rest))
 
     /// 受け皿をメモリ上で整列する。
-    let private inMemory (compareRows: SqlValue array -> SqlValue array -> int) (buf: SqlValue array list) =
+    let private inMemory (compareRows: Row -> Row -> int) (buf: Row list) =
         buf |> List.toArray |> Array.sortWith compareRows |> Op.ofArray
 
     /// fan-inを超えたrunを段階的にマージする。
     [<TailCall>]
     let rec private reduceRuns
         (budget: MemoryBudget)
-        (compareRows: SqlValue array -> SqlValue array -> int)
+        (compareRows: Row -> Row -> int)
         (stamp: string)
         (nextSerial: int)
         (known: string list)
@@ -205,7 +197,7 @@ module internal ExtSort =
     /// `reduceRuns` の1段分（相互再帰）。
     and [<TailCall>] private combine
         (budget: MemoryBudget)
-        (compareRows: SqlValue array -> SqlValue array -> int)
+        (compareRows: Row -> Row -> int)
         (stamp: string)
         (nextSerial: int)
         (known: string list)
@@ -228,9 +220,9 @@ module internal ExtSort =
     /// 入力の読み終わりにrunを確定してマージする。
     let private finish
         (budget: MemoryBudget)
-        (compareRows: SqlValue array -> SqlValue array -> int)
+        (compareRows: Row -> Row -> int)
         (stamp: string)
-        (buf: SqlValue array list)
+        (buf: Row list)
         (written: int)
         (paths: string list)
         =
@@ -264,10 +256,10 @@ module internal ExtSort =
     [<TailCall>]
     let rec private ingest
         (budget: MemoryBudget)
-        (check: 'S -> SqlValue array -> DbResult<'S>)
-        (compareRows: SqlValue array -> SqlValue array -> int)
+        (check: 'S -> Row -> DbResult<'S>)
+        (compareRows: Row -> Row -> int)
         (stamp: string)
-        (buf: SqlValue array list)
+        (buf: Row list)
         (bufBytes: int64)
         (written: int)
         (paths: string list)
@@ -304,8 +296,8 @@ module internal ExtSort =
     let sortRows
         (budget: MemoryBudget)
         (init: 'S)
-        (check: 'S -> SqlValue array -> DbResult<'S>)
-        (compareRows: SqlValue array -> SqlValue array -> int)
+        (check: 'S -> Row -> DbResult<'S>)
+        (compareRows: Row -> Row -> int)
         (src: Op)
         =
         let stamp = System.Guid.NewGuid().ToString "N"

@@ -9,7 +9,7 @@ module internal OpsJoinMerge =
     /// `MergeStart` はまだ1行も取り出していない入力、`MergeAt` は現在行と続き。
     type private MergeSide =
         | MergeStart of Op
-        | MergeAt of SqlValue array * Op
+        | MergeAt of Row * Op
         | MergeDone
 
     /// Opから次の1行を先読みする。
@@ -35,13 +35,7 @@ module internal OpsJoinMerge =
     /// 結合キーの比較（NULLは呼び出し側で除く）。
     /// キー配列を作らずに、行とキー列位置から直接比較する。
     [<TailCall>]
-    let rec private compareKeyVectors
-        (i: int)
-        (leftKeys: int array)
-        (left: SqlValue array)
-        (rightKeys: int array)
-        (right: SqlValue array)
-        =
+    let rec private compareKeyVectors (i: int) (leftKeys: int array) (left: Row) (rightKeys: int array) (right: Row) =
         if i >= leftKeys.Length then
             DbOk 0
         else
@@ -56,7 +50,7 @@ module internal OpsJoinMerge =
     /// エラー自体はマージ結合の `compareKeyVectors` が返す。
     /// 結合キーを位置から順に比較する本体。
     [<TailCall>]
-    let rec private compareKeyRowsAt (i: int) (keys: int array) (a: SqlValue array) (b: SqlValue array) =
+    let rec private compareKeyRowsAt (i: int) (keys: int array) (a: Row) (b: Row) =
         if i >= keys.Length then
             0
         else
@@ -74,7 +68,7 @@ module internal OpsJoinMerge =
     let private compareKeyRows = compareKeyRowsAt 0
 
     /// 結合キーの代表値で比較可能性を検査する（マージフォールバック用）。
-    let private checkJoinKey (keys: int array) (reps: (int * SqlValue) list) (row: SqlValue array) =
+    let private checkJoinKey (keys: int array) (reps: (int * SqlValue) list) (row: Row) =
         keys
         |> Array.fold
             (fun acc i ->
@@ -102,7 +96,7 @@ module internal OpsJoinMerge =
         ExtSort.sortRows sortBudget [] (checkJoinKey keys) (compareKeyRows keys) src
 
     /// 先頭行と同じ結合キーかどうかを比較する。
-    let private mergeSameKey (keys: int array) (first: SqlValue array) (row: SqlValue array) =
+    let private mergeSameKey (keys: int array) (first: Row) (row: Row) =
         match compareKeyVectors 0 keys first keys row with
         | DbErr e -> err e
         | DbOk 0 -> ret true
@@ -113,8 +107,8 @@ module internal OpsJoinMerge =
     let rec private mergeFill
         (budget: MemoryBudget)
         (keys: int array)
-        (first: SqlValue array)
-        (buf: SqlValue array list)
+        (first: Row)
+        (buf: Row list)
         (bufBytes: int64)
         (current: MergeSide)
         =
@@ -136,7 +130,7 @@ module internal OpsJoinMerge =
 
     /// 退避ファイルへ行をすべて書き出す。
     [<TailCall>]
-    let rec private mergeWriteAll (sink: Sink) (rest: SqlValue array list) =
+    let rec private mergeWriteAll (sink: Sink) (rest: Row list) =
         match rest with
         | [] -> ret ()
         | r :: tail ->
@@ -146,13 +140,7 @@ module internal OpsJoinMerge =
 
     /// 残りの同じキー行を退避ファイルへ流す。
     [<TailCall>]
-    let rec private mergeDrain
-        (keys: int array)
-        (sink: Sink)
-        (first: SqlValue array)
-        (count: int)
-        (current: MergeSide)
-        =
+    let rec private mergeDrain (keys: int array) (sink: Sink) (first: Row) (count: int) (current: MergeSide) =
         match pullMergeSide current with
         | DbErr e -> err e
         | DbOk MergeDone -> ret (count, MergeDone)
@@ -218,11 +206,11 @@ module internal OpsJoinMerge =
     /// 左側を1行進める（LEFT JOINなら現在行をNULL拡張して出す）。
     let private advanceMergeLeft
         (isLeft: bool)
-        (padded: SqlValue array -> SqlValue array)
+        (padded: Row -> Row)
         (loop: MergeSide -> MergeSide -> Op)
         (lside: MergeSide)
         (rside: MergeSide)
-        (lrow: SqlValue array)
+        (lrow: Row)
         =
         Op.compute (fun () ->
             match pullMergeSide lside with
@@ -262,13 +250,13 @@ module internal OpsJoinMerge =
         (budget: MemoryBudget)
         (leftKeys: int array)
         (rightKeys: int array)
-        (padded: SqlValue array -> SqlValue array)
+        (padded: Row -> Row)
         (emitGroup: RowSpool -> RowSpool -> MergeSide -> MergeSide -> Op)
         (loop: MergeSide -> MergeSide -> Op)
         (lside: MergeSide)
         (rside: MergeSide)
-        (lrow: SqlValue array)
-        (rrow: SqlValue array)
+        (lrow: Row)
+        (rrow: Row)
         =
         if OpsJoinShared.hasNullKey lrow leftKeys then
             advanceMergeLeft isLeft padded loop lside rside lrow
@@ -282,7 +270,7 @@ module internal OpsJoinMerge =
             | DbOk _ -> emitMergeGroup budget leftKeys rightKeys emitGroup lside rside
 
     /// マージ結合で左行を右幅までNULLで埋める。
-    let private mergePadded (rightWidth: int) (lrow: SqlValue array) =
+    let private mergePadded (rightWidth: int) (lrow: Row) =
         OpsJoinShared.padWithNulls lrow rightWidth
 
     /// マージ結合で残った入力を捨てるOp。
@@ -416,7 +404,7 @@ module internal OpsJoinMerge =
         (rightWidth: int)
         (resolve: Prepared)
         (residual: Expr option)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (matched: bool array)
         (lnext: MergeSide)
         (rnext: MergeSide)
@@ -485,10 +473,10 @@ module internal OpsJoinMerge =
         (rightWidth: int)
         (resolve: Prepared)
         (residual: Expr option)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (matched: bool array)
         (rowIndex: int)
-        (rrow: SqlValue array)
+        (rrow: Row)
         (rest: Op)
         =
         if rowIndex >= leftRows.Length then
@@ -521,7 +509,7 @@ module internal OpsJoinMerge =
         (rightWidth: int)
         (resolve: Prepared)
         (residual: Expr option)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (matched: bool array)
         (rowIndex: int)
         (lnext: MergeSide)
@@ -625,7 +613,7 @@ module internal OpsJoinMerge =
         (rspool: RowSpool)
         (lnext: MergeSide)
         (rnext: MergeSide)
-        (lrow: SqlValue array)
+        (lrow: Row)
         (lrest: Op)
         (rrows: Op)
         (matched: bool)

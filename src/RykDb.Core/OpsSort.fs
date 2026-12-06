@@ -7,7 +7,7 @@ namespace RykDb.Core
 module internal OpsSort =
     /// ソートキーを順に比較する（比較不能な値は飛ばす）。
     [<TailCall>]
-    let rec private sortCompareKeys (plan: (int * SortDirection) list) (a: SqlValue array) (b: SqlValue array) =
+    let rec private sortCompareKeys (plan: (int * SortDirection) list) (a: Row) (b: Row) =
         match plan with
         | [] -> 0
         | (i, dir) :: tail ->
@@ -23,7 +23,7 @@ module internal OpsSort =
 
     /// 外部ソートの代表値検査を回す本体。
     [<TailCall>]
-    let rec private sortCheckLoop (row: SqlValue array) (acc: Map<int, (int * SqlValue) list>) =
+    let rec private sortCheckLoop (row: Row) (acc: Map<int, (int * SqlValue) list>) =
         function
         | [] -> DbOk acc
         | (i, _) :: tail ->
@@ -43,11 +43,7 @@ module internal OpsSort =
                     | DbOk reps' -> sortCheckLoop row (Map.add i reps' acc) tail
 
     /// キー列の代表値を集めて比較不能な値を検出する。
-    let private sortCheckNulls
-        (plan: (int * SortDirection) list)
-        (reps: Map<int, (int * SqlValue) list>)
-        (row: SqlValue array)
-        =
+    let private sortCheckNulls (plan: (int * SortDirection) list) (reps: Map<int, (int * SqlValue) list>) (row: Row) =
         sortCheckLoop row reps plan
 
     /// ORDER BY式を列位置へ解決する。
@@ -63,7 +59,7 @@ module internal OpsSort =
 
     /// 評価したキー値を一時配列へ詰める再帰本体。
     [<TailCall>]
-    let rec private sortFillKeys (resolve: Prepared) (row: SqlValue array) (keyValues: SqlValue array) (i: int) =
+    let rec private sortFillKeys (resolve: Prepared) (row: Row) (keyValues: SqlValue array) (i: int) =
         function
         | [] -> DbOk(Array.append row keyValues)
         | e :: tail ->

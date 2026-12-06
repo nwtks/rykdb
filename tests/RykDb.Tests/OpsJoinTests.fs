@@ -46,7 +46,7 @@ let ``結合: 4つのアルゴリズムはINNERで同じ行を返す`` () =
             )
         )
 
-    let sortedRows (rows: SqlValue array array) = rows |> Array.sortWith compareDiffKeys
+    let sortedRows (rows: Row array) = rows |> Array.sortWith compareDiffKeys
 
     let merged =
         ok (
@@ -119,7 +119,7 @@ let ``結合: 4つのアルゴリズムはLEFTで同じ行を返す`` () =
             )
         )
 
-    let sortedRows (rows: SqlValue array array) = rows |> Array.sortWith compareDiffKeys
+    let sortedRows (rows: Row array) = rows |> Array.sortWith compareDiffKeys
 
     let merged =
         ok (
@@ -189,7 +189,7 @@ let ``結合: 4つのアルゴリズムはNaNと -0.0を同じ扱いにする`` 
             )
         )
 
-    let compareReal (a: SqlValue array) (b: SqlValue array) =
+    let compareReal (a: Row) (b: Row) =
         match SqlValue.compareValuesV a.[0] b.[0] with
         | DbOk c -> c
         | DbErr _ -> 0

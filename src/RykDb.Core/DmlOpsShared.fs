@@ -10,7 +10,7 @@ namespace RykDb.Core
 /// 不変 `Map` なので、文の再帰へ引き回しても可変状態は増えない。
 type internal UniqueGuard =
     {
-        BaseSlots: Map<string, (byte array * SqlValue array option) list>
+        BaseSlots: Map<string, (byte array * Row option) list>
         Added: Map<string, Map<byte array, SqlValue array>>
     }
 
@@ -37,13 +37,13 @@ module internal DmlOpsShared =
 
     /// WHEREの述語。
     /// WHEREが無ければ「全部通過」（UPDATE / DELETEで共通）。
-    let matchesWhere (resolve: Prepared) (row: SqlValue array) =
+    let matchesWhere (resolve: Prepared) (row: Row) =
         function
         | Some w -> Eval.matchesWithV resolve row w
         | None -> DbOk true
 
     /// 行のバイト数を見積もる。
-    let rowByteCount (row: SqlValue array) = int64 (ValueCodec.managedRowBytes row)
+    let rowByteCount (row: Row) = int64 (ValueCodec.managedRowBytes row)
 
     /// gatherで埋まった `(列位置, 値)` の対を、列順の行へ戻す。
     /// 埋まっていない位置はfallbackに委ねる

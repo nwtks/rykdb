@@ -16,13 +16,7 @@ module internal OpsJoinSemiAnti =
 
     /// 右行を1行ずつ見て、ONが真になる行があるかを調べる。
     [<TailCall>]
-    let rec private anyMatchGo
-        (resolve: Prepared)
-        (on: Expr)
-        (lrow: SqlValue array)
-        (rightRows: SqlValue array array)
-        (i: int)
-        =
+    let rec private anyMatchGo (resolve: Prepared) (on: Expr) (lrow: Row) (rightRows: Row array) (i: int) =
         if i >= rightRows.Length then
             DbOk false
         else
@@ -33,13 +27,7 @@ module internal OpsJoinSemiAnti =
 
     /// セミ/アンチ結合の本体（右はメモリ上の配列）。
     /// 自己再帰は `OpStep.OpRow` の構築引数なので末尾ではない（1行ずつ遅延される）。
-    let rec private semiJoinRows
-        (isAnti: bool)
-        (resolve: Prepared)
-        (rightRows: SqlValue array array)
-        (on: Expr)
-        (cur: Op)
-        =
+    let rec private semiJoinRows (isAnti: bool) (resolve: Prepared) (rightRows: Row array) (on: Expr) (cur: Op) =
         Op.pull
             (fun lrow lnext ->
                 match anyMatchGo resolve on lrow rightRows 0 with
@@ -59,7 +47,7 @@ module internal OpsJoinSemiAnti =
         (leftSchema: Schema)
         (left: Op)
         (rightSchema: Schema)
-        (rightRows: SqlValue array array)
+        (rightRows: Row array)
         (on: Expr)
         =
         let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
@@ -70,9 +58,9 @@ module internal OpsJoinSemiAnti =
     let rec private semiMarkBlock
         (resolve: Prepared)
         (on: Expr)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (matched: bool array)
-        (rrow: SqlValue array)
+        (rrow: Row)
         (i: int)
         =
         if i >= leftRows.Length then
@@ -97,13 +85,13 @@ module internal OpsJoinSemiAnti =
         (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (lnext: Op)
         (matched: bool array)
         (i: int)
         =
         if i >= leftRows.Length then
-            semiBlockLoad isAnti budget spool resolve on (ResizeArray<SqlValue array>()) lnext
+            semiBlockLoad isAnti budget spool resolve on (ResizeArray<Row>()) lnext
         else
             let keep = if isAnti then not matched.[i] else matched.[i]
 
@@ -119,7 +107,7 @@ module internal OpsJoinSemiAnti =
         (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (lnext: Op)
         (matched: bool array)
         =
@@ -132,7 +120,7 @@ module internal OpsJoinSemiAnti =
         (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (lnext: Op)
         (matched: bool array)
         (rows: Op)
@@ -153,7 +141,7 @@ module internal OpsJoinSemiAnti =
         (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (lnext: Op)
         =
         match Spill.reopenKeep budget.Scope spool with
@@ -169,7 +157,7 @@ module internal OpsJoinSemiAnti =
         (spool: RowSpool)
         (resolve: Prepared)
         (on: Expr)
-        (acc: ResizeArray<SqlValue array>)
+        (acc: ResizeArray<Row>)
         (cur: Op)
         =
         if acc.Count >= OpsJoinShared.SpilledBlockRows then
@@ -190,19 +178,19 @@ module internal OpsJoinSemiAnti =
                     Op.next (semiBlockLoad isAnti budget spool resolve on acc nxt))
 
     /// セミ/アンチ結合のハッシュ表（キー → 右の一致行）。
-    type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<SqlValue array>>
+    type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>
 
     /// 右行をキーでハッシュ表へ積む（NULLキーは登録しない）。
     /// キーは符号化したバイト列なので、配列の中身で比較する `HashIdentity.Structural` を使う
     /// （既定の配列比較は参照等価で、同じキーでも一致しなくなる）。
     /// `encode` は左右で同じものを使う（型が違うキーは `encodeNormalizedKey`）。
     let semiHashBuild
-        (encode: SqlValue array -> int array -> Result<byte array, DbError>)
-        (rightRows: SqlValue array array)
+        (encode: Row -> int array -> Result<byte array, DbError>)
+        (rightRows: Row array)
         (rightKeys: int array)
         =
         let table =
-            System.Collections.Generic.Dictionary<byte array, ResizeArray<SqlValue array>> HashIdentity.Structural
+            System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>> HashIdentity.Structural
 
         rightRows
         |> foldOk
@@ -216,7 +204,7 @@ module internal OpsJoinSemiAnti =
                         match table.TryGetValue key with
                         | true, bucket -> bucket.Add rrow
                         | _ ->
-                            let bucket = ResizeArray<SqlValue array>()
+                            let bucket = ResizeArray<Row>()
                             bucket.Add rrow
                             table.[key] <- bucket
 
@@ -232,9 +220,9 @@ module internal OpsJoinSemiAnti =
         (table: HashTable)
         (resolve: Prepared)
         (residual: Expr option)
-        (lrow: SqlValue array)
+        (lrow: Row)
         (lnext: Op)
-        (bucket: ResizeArray<SqlValue array>)
+        (bucket: ResizeArray<Row>)
         (i: int)
         =
         Op.compute (fun () ->
@@ -255,7 +243,7 @@ module internal OpsJoinSemiAnti =
         (resolve: Prepared)
         (residual: Expr option)
         (matched: bool)
-        (lrow: SqlValue array)
+        (lrow: Row)
         (lnext: Op)
         =
         let keep = if isAnti then not matched else matched
@@ -307,7 +295,7 @@ module internal OpsJoinSemiAnti =
                 | RowSpool.Memory rightRows -> ret (semiJoinArrays isAnti leftSchema left rightSchema rightRows on)
                 | spool ->
                     let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
-                    ret (semiBlockLoad isAnti budget spool resolve on (ResizeArray<SqlValue array>()) left)
+                    ret (semiBlockLoad isAnti budget spool resolve on (ResizeArray<Row>()) left)
 
     /// セミ/アンチ結合（ハッシュ結合。右をbuildする）。
     /// 右が退避した場合はハッシュ表を作れないので、ブロック単位の入れ子ループへ落とす。
@@ -337,7 +325,7 @@ module internal OpsJoinSemiAnti =
                         semiHashRows isAnti leftKeys table resolve residual left)
                 | spool ->
                     let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
-                    ret (semiBlockLoad isAnti budget spool resolve on (ResizeArray<SqlValue array>()) left)
+                    ret (semiBlockLoad isAnti budget spool resolve on (ResizeArray<Row>()) left)
 
     /// 一致が見つかった時点で打ち切るIndex Nested Loopのセミ/アンチ結合。
     let rec private semiIndexedProbe
@@ -345,8 +333,8 @@ module internal OpsJoinSemiAnti =
         (leftKeys: int array)
         (resolve: Prepared)
         (residual: Expr option)
-        (lookupRows: SqlValue array -> Result<Op, DbError>)
-        (lrow: SqlValue array)
+        (lookupRows: Row -> Result<Op, DbError>)
+        (lrow: Row)
         (lnext: Op)
         (rows: Op)
         =
@@ -366,9 +354,9 @@ module internal OpsJoinSemiAnti =
         (leftKeys: int array)
         (resolve: Prepared)
         (residual: Expr option)
-        (lookupRows: SqlValue array -> Result<Op, DbError>)
+        (lookupRows: Row -> Result<Op, DbError>)
         (matched: bool)
-        (lrow: SqlValue array)
+        (lrow: Row)
         (lnext: Op)
         =
         let keep = if isAnti then not matched else matched
@@ -384,7 +372,7 @@ module internal OpsJoinSemiAnti =
         (leftKeys: int array)
         (resolve: Prepared)
         (residual: Expr option)
-        (lookupRows: SqlValue array -> Result<Op, DbError>)
+        (lookupRows: Row -> Result<Op, DbError>)
         (cur: Op)
         =
         Op.pull
@@ -406,7 +394,7 @@ module internal OpsJoinSemiAnti =
         (leftKeys: int array)
         (rightSchema: Schema)
         (residual: Expr option)
-        (lookupRows: SqlValue array -> Result<Op, DbError>)
+        (lookupRows: Row -> Result<Op, DbError>)
         =
         match OpsJoinShared.checkResidual leftSchema rightSchema residual with
         | Error e -> err e

@@ -12,16 +12,15 @@ module internal OpsJoinNested =
     /// matchedは「この左行で既に一致を出したか」。
     /// INNERはどちらもmatchedを無視し、LEFTだけがNULL拡張と継続を使い分ける。
     /// 結合述語を左右の行へ評価する。
-    let private joinPred (resolve: Prepared) (on: Expr) (l: SqlValue array) (r: SqlValue array) =
-        Eval.matchesJoinedV resolve l r on
+    let private joinPred (resolve: Prepared) (on: Expr) (l: Row) (r: Row) = Eval.matchesJoinedV resolve l r on
 
     /// nested loopの1ステップを遅延して作る。
     [<TailCall>]
     let rec private joinLoopGo
         (onExhausted: bool -> Op)
         (onError: DbError -> bool -> Op)
-        (lrow: SqlValue array)
-        (rightRows: SqlValue array array)
+        (lrow: Row)
+        (rightRows: Row array)
         (resolve: Prepared)
         (on: Expr)
         (matched: bool)
@@ -33,8 +32,8 @@ module internal OpsJoinNested =
     and private joinLoopAdvance
         (onExhausted: bool -> Op)
         (onError: DbError -> bool -> Op)
-        (lrow: SqlValue array)
-        (rightRows: SqlValue array array)
+        (lrow: Row)
+        (rightRows: Row array)
         (resolve: Prepared)
         (on: Expr)
         (matched: bool)
@@ -58,15 +57,15 @@ module internal OpsJoinNested =
     let private joinLoop
         (onExhausted: bool -> Op)
         (onError: DbError -> bool -> Op)
-        (lrow: SqlValue array)
-        (rightRows: SqlValue array array)
+        (lrow: Row)
+        (rightRows: Row array)
         (resolve: Prepared)
         (on: Expr)
         =
         joinLoopGo onExhausted onError lrow rightRows resolve on false 0
 
     /// INNERの内側ループ（左行を1つずつ進める）。
-    let rec private innerJoinRows (resolve: Prepared) (rightRows: SqlValue array array) (on: Expr) (cur: Op) =
+    let rec private innerJoinRows (resolve: Prepared) (rightRows: Row array) (on: Expr) (cur: Op) =
         Op.pull
             (fun lrow lnext ->
                 Op.next (
@@ -85,7 +84,7 @@ module internal OpsJoinNested =
         (leftSchema: Schema)
         (left: Op)
         (rightSchema: Schema)
-        (rightRows: SqlValue array array)
+        (rightRows: Row array)
         (on: Expr)
         =
         let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
@@ -96,13 +95,7 @@ module internal OpsJoinNested =
 
     /// LEFT JOINの内側ループ（左行を1つずつ進める）。
     [<TailCall>]
-    let rec private leftJoinRows
-        (resolve: Prepared)
-        (rightRows: SqlValue array array)
-        (on: Expr)
-        (width: int)
-        (cur: Op)
-        =
+    let rec private leftJoinRows (resolve: Prepared) (rightRows: Row array) (on: Expr) (width: int) (cur: Op) =
         Op.pull
             (fun lrow lnext ->
                 Op.next (
@@ -119,10 +112,10 @@ module internal OpsJoinNested =
     /// 右が尽きたときのNULL拡張と継続を作る。
     and private leftJoinOnExhausted
         (resolve: Prepared)
-        (rightRows: SqlValue array array)
+        (rightRows: Row array)
         (on: Expr)
         (width: int)
-        (lrow: SqlValue array)
+        (lrow: Row)
         (lnext: Op)
         (matched: bool)
         =
@@ -132,13 +125,7 @@ module internal OpsJoinNested =
             Op.emit (OpsJoinShared.padWithNulls lrow width) (leftJoinRows resolve rightRows on width lnext)
 
     /// LEFT結合（左右とも配列）。
-    let private leftJoinArrays
-        (leftSchema: Schema)
-        (left: Op)
-        (rightSchema: Schema)
-        (rightRows: SqlValue array array)
-        (on: Expr)
-        =
+    let private leftJoinArrays (leftSchema: Schema) (left: Op) (rightSchema: Schema) (rightRows: Row array) (on: Expr) =
         let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
         leftJoinRows resolve rightRows on rightSchema.Columns.Length left
 
@@ -158,7 +145,7 @@ module internal OpsJoinNested =
         (resolve: Prepared)
         (on: Expr)
         (width: int)
-        (acc: ResizeArray<SqlValue array>)
+        (acc: ResizeArray<Row>)
         (cur: Op)
         =
         if acc.Count >= OpsJoinShared.SpilledBlockRows then
@@ -186,7 +173,7 @@ module internal OpsJoinNested =
         (resolve: Prepared)
         (on: Expr)
         (width: int)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (lnext: Op)
         =
         match Spill.reopenKeep budget.Scope spool with
@@ -205,7 +192,7 @@ module internal OpsJoinNested =
         (resolve: Prepared)
         (on: Expr)
         (width: int)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (lnext: Op)
         (matched: bool array)
         (rows: Op)
@@ -226,11 +213,11 @@ module internal OpsJoinNested =
         (resolve: Prepared)
         (on: Expr)
         (width: int)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (lnext: Op)
         (matched: bool array)
         (rows: Op)
-        (rrow: SqlValue array)
+        (rrow: Row)
         (i: int)
         =
         if i >= leftRows.Length then
@@ -255,13 +242,13 @@ module internal OpsJoinNested =
         (resolve: Prepared)
         (on: Expr)
         (width: int)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (lnext: Op)
         (matched: bool array)
         (i: int)
         =
         if i >= leftRows.Length then
-            spilledBlockLoad isLeft budget spool resolve on width (ResizeArray<SqlValue array>()) lnext
+            spilledBlockLoad isLeft budget spool resolve on width (ResizeArray<Row>()) lnext
         elif isLeft && not matched.[i] then
             Op.emit
                 (OpsJoinShared.padWithNulls leftRows.[i] width)
@@ -279,7 +266,7 @@ module internal OpsJoinNested =
         (on: Expr)
         =
         let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
-        spilledBlockLoad false budget spool resolve on 0 (ResizeArray<SqlValue array>()) left
+        spilledBlockLoad false budget spool resolve on 0 (ResizeArray<Row>()) left
 
     /// 右側を退避したときのLEFT JOIN。
     let private leftJoinSpilled
@@ -292,7 +279,7 @@ module internal OpsJoinNested =
         =
         let width = rightSchema.Columns.Length
         let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
-        spilledBlockLoad true budget spool resolve on width (ResizeArray<SqlValue array>()) left
+        spilledBlockLoad true budget spool resolve on width (ResizeArray<Row>()) left
 
     /// INNER JOIN（nested loop）。
     /// 右側は内側ループごとに先頭から引き直す。
@@ -327,7 +314,7 @@ module internal OpsJoinNested =
         (leftKeys: int array)
         (rightSchema: Schema)
         (residual: Expr option)
-        (lookupRows: SqlValue array -> Result<Op, DbError>)
+        (lookupRows: Row -> Result<Op, DbError>)
         =
         match OpsJoinShared.checkResidual leftSchema rightSchema residual with
         | Error e -> err e
@@ -351,7 +338,7 @@ module internal OpsJoinNested =
         (leftKeys: int array)
         (rightSchema: Schema)
         (residual: Expr option)
-        (lookupRows: SqlValue array -> Result<Op, DbError>)
+        (lookupRows: Row -> Result<Op, DbError>)
         =
         match OpsJoinShared.checkResidual leftSchema rightSchema residual with
         | Error e -> err e

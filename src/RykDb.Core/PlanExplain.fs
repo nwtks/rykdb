@@ -76,7 +76,7 @@ module internal PlanExplain =
         sprintf "Scan(%s)%s" (explainScanText name method) (explainFetchSuffix item name method)
 
     /// Valuesノードの表示を作る（空なら`Values`）。
-    let private valuesTextOf (values: SqlValue array) =
+    let private valuesTextOf (values: Row) =
         if Array.isEmpty values then
             "Values"
         else

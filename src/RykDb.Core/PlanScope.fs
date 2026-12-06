@@ -10,7 +10,7 @@ type internal OuterScope =
     {
         Schema: Schema
         /// 実行時に行が確定していないスコープ（計画中のクエリ自身）はNone。
-        Row: SqlValue array option
+        Row: Row option
         /// 外側クエリが行ごとにDBを変更し得るか（DMLの式はfalse）。
         /// falseの間はEXISTSのValueSet書き換えと結果メモ化を行わない
         /// （同じ外側行でも、先行する行の更新でサブクエリの結果が変わり得る）。

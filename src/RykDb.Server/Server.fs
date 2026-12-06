@@ -33,7 +33,7 @@ let private rowLine =
 /// 結果全体を1本の文字列へ結合しないので、
 /// 大結果で「行ごとの文字列 + 結合結果」の2枚分のコピーが要らない。
 /// 戻り値は「書き出せたか」（送信失敗で接続を閉じるため）。
-let private sendRows (writer: System.IO.StreamWriter) (columns: string array) (rows: SqlValue array array) =
+let private sendRows (writer: System.IO.StreamWriter) (columns: string array) (rows: Row array) =
     let header = okHeader rows.Length columns
 
     try

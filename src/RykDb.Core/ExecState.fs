@@ -10,7 +10,7 @@ namespace RykDb.Core
 /// `Create` は復号済みの `LoadedRow` だけを受け取るので、 `SqlValue.Unloaded` を含む結果は型として作れない。
 /// </remarks>
 [<Sealed>]
-type StatementResult internal (rowsAffected: int, columns: string array, rows: SqlValue array array) =
+type StatementResult internal (rowsAffected: int, columns: string array, rows: Row array) =
     static member Empty = StatementResult(0, [||], [||])
 
     /// 更新・削除などの対象件数（SELECTでは行数）。
@@ -44,7 +44,7 @@ module internal StatementResult =
         StatementResult(rowsAffected, [||], [||])
 
     /// 生の行から作る。復号済みかを検査する。
-    let ofRows (rowsAffected: int) (columns: string array) (rows: SqlValue array array) =
+    let ofRows (rowsAffected: int) (columns: string array) (rows: Row array) =
         rows
         |> Array.map LoadedRow.create
         |> all
@@ -356,7 +356,7 @@ module internal ExecState =
 
     /// Opから最大n行・目安バイト数までを取り出す。
     [<TailCall>]
-    let rec private takeOpChunkLoop (acc: SqlValue array list) (bytes: int64) (n: int) (op: Op) =
+    let rec private takeOpChunkLoop (acc: Row list) (bytes: int64) (n: int) (op: Op) =
         if n <= 0 || bytes >= BackfillChunkBytes then
             ret (List.rev acc, op)
         else
@@ -371,11 +371,7 @@ module internal ExecState =
 
     /// Opをチャンク単位で消費する（全件を実体化しない）。
     [<TailCall>]
-    let rec applyOpChunks
-        (apply: Transaction -> SqlValue array -> Result<Transaction, DbError>)
-        (op: Op)
-        (state: ExecState)
-        =
+    let rec applyOpChunks (apply: Transaction -> Row -> Result<Transaction, DbError>) (op: Op) (state: ExecState) =
         match takeOpChunk BackfillChunkRows op with
         | Ok([], _) -> ret state
         | Ok(chunk, rest) ->

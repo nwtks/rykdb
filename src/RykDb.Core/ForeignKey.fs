@@ -180,7 +180,7 @@ module internal ForeignKey =
 
     /// 列位置のリストから行の値を取り出す。
     /// 列マスクで復号されていない列があればInternalError（呼び出し側のmask漏れ）。
-    let private valuesAt (positions: int list) (row: SqlValue array) =
+    let private valuesAt (positions: int list) (row: Row) =
         let values = positions |> List.map (fun i -> row.[i]) |> List.toArray
 
         if
@@ -232,7 +232,7 @@ module internal ForeignKey =
         (txn: Transaction)
         (schema: TableSchema)
         (checks: ChildCheck list)
-        (row: SqlValue array)
+        (row: Row)
         =
         checks
         |> List.map (fun check ->
@@ -314,7 +314,7 @@ module internal ForeignKey =
     /// Opの行を先頭から調べ、`matches` が真になった時点で打ち切る。
     /// Opはone-shotなので途中で捨てた走査はScopeのDisposeAllで閉じる。
     [<TailCall>]
-    let rec private anyRow (matches: SqlValue array -> DbResult<bool>) (current: Op) =
+    let rec private anyRow (matches: Row -> DbResult<bool>) (current: Op) =
         match Op.next current with
         | OpStep.OpError e -> Error e
         | OpStep.OpDone -> Ok false
@@ -331,7 +331,7 @@ module internal ForeignKey =
         | _ -> false
 
     /// 指定位置の値が一致する行か。
-    let private rowMatches (positions: int list) (values: SqlValue array) (row: SqlValue array) =
+    let private rowMatches (positions: int list) (values: SqlValue array) (row: Row) =
         positions
         |> List.mapi (fun i p -> sameValue row.[p] values.[i])
         |> List.forall id
@@ -401,7 +401,7 @@ module internal ForeignKey =
         (txn: Transaction)
         (schema: TableSchema)
         (check: ParentDeleteCheck)
-        (row: SqlValue array)
+        (row: Row)
         =
         result {
             let! values = valuesAt check.ParentPositions row
@@ -426,7 +426,7 @@ module internal ForeignKey =
         (txn: Transaction)
         (schema: TableSchema)
         (checks: ParentDeleteCheck list)
-        (row: SqlValue array)
+        (row: Row)
         =
         checks
         |> List.map (fun check -> checkParentDeleteOne store visible scope txn schema check row)
@@ -440,7 +440,7 @@ module internal ForeignKey =
     let private MaxParentLookups = 16
 
     /// 親キー（NULLを含む行は対象外）を集合にする。
-    let private parentKeySet (check: ParentDeleteCheck) (rows: SqlValue array list) =
+    let private parentKeySet (check: ParentDeleteCheck) (rows: Row list) =
         rows
         |> List.map (valuesAt check.ParentPositions)
         |> all
@@ -456,7 +456,7 @@ module internal ForeignKey =
         (txn: Transaction)
         (schema: TableSchema)
         (check: ParentDeleteCheck)
-        (rows: SqlValue array list)
+        (rows: Row list)
         =
         result {
             let! keys = parentKeySet check rows
@@ -505,7 +505,7 @@ module internal ForeignKey =
         (txn: Transaction)
         (schema: TableSchema)
         (check: ParentDeleteCheck)
-        (rows: SqlValue array list)
+        (rows: Row list)
         =
         rows
         |> List.map (fun row -> checkParentDeleteOne store visible scope txn schema check row)

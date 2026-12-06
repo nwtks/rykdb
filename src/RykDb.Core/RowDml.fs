@@ -44,7 +44,7 @@ module internal RowDml =
         schema.Indexes |> List.map (indexAccessOf schema) |> all
 
     /// 残りのtxnスロットを順に出力する遅延Op。
-    let rec private overlayEmitRemaining (slotArr: (byte array * SqlValue array option) array) (i: int) =
+    let rec private overlayEmitRemaining (slotArr: (byte array * Row option) array) (i: int) =
         if i >= slotArr.Length then
             Op.Empty
         else
@@ -55,8 +55,8 @@ module internal RowDml =
 
     /// store行とtxnスロットをキー順にマージする遅延Op。
     let rec private overlayMerge
-        (keyOf: SqlValue array -> DbResult<byte array>)
-        (slotArr: (byte array * SqlValue array option) array)
+        (keyOf: Row -> DbResult<byte array>)
+        (slotArr: (byte array * Row option) array)
         (cur: Op)
         (i: int)
         =
@@ -91,11 +91,7 @@ module internal RowDml =
     /// store側は1行だけ、slot側はtxnのバッファぶんだけしか持たない。
     /// slotは1回ずつしか消費されない（store行と突き合わせたとき、あるいはstoreが尽きたとき）。
     /// </remarks>
-    let private overlayRows
-        (keyOf: SqlValue array -> DbResult<byte array>)
-        (slots: (byte array * SqlValue array option) list)
-        (rows: Op)
-        =
+    let private overlayRows (keyOf: Row -> DbResult<byte array>) (slots: (byte array * Row option) list) (rows: Op) =
         if List.isEmpty slots then
             rows
         else
@@ -104,7 +100,7 @@ module internal RowDml =
 
     /// storeの読み取り上限（txnの削除分を足す）。
     /// 削除スロットはoverlayで出力から落ちるので、その分だけ余分に読む。
-    let private storeLimitFor (limit: int) (slots: (byte array * SqlValue array option) list) =
+    let private storeLimitFor (limit: int) (slots: (byte array * Row option) list) =
         if limit <= 0 then
             0
         else
@@ -183,7 +179,7 @@ module internal RowDml =
             scanMask, fetchMask)
 
     /// 走査行の幅を検証して列配列にする。
-    let private rowOfFixedWidth (width: int) (row: SqlValue array) =
+    let private rowOfFixedWidth (width: int) (row: Row) =
         if row.Length = width then
             Ok row
         elif row.Length = 0 then
@@ -247,8 +243,8 @@ module internal RowDml =
     /// 索引スロットだけを残り出力する。
     [<TailCall>]
     let rec private indexScanEmitSlots
-        (rowOf: byte array -> Result<SqlValue array, DbError>)
-        (slotArr: (byte array * SqlValue array option) array)
+        (rowOf: byte array -> Result<Row, DbError>)
+        (slotArr: (byte array * Row option) array)
         (slotCount: int)
         (i: int)
         =
@@ -259,8 +255,8 @@ module internal RowDml =
 
     /// 索引スロットの1ステップを進める。
     and private indexScanAdvanceSlots
-        (rowOf: byte array -> Result<SqlValue array, DbError>)
-        (slotArr: (byte array * SqlValue array option) array)
+        (rowOf: byte array -> Result<Row, DbError>)
+        (slotArr: (byte array * Row option) array)
         (slotCount: int)
         (j: int)
         =
@@ -283,9 +279,9 @@ module internal RowDml =
     /// 索引スキャンを1行ずつ引く。
     [<TailCall>]
     let rec private indexScanPull
-        (rowOf: byte array -> Result<SqlValue array, DbError>)
+        (rowOf: byte array -> Result<Row, DbError>)
         (inRange: byte array -> bool)
-        (slotArr: (byte array * SqlValue array option) array)
+        (slotArr: (byte array * Row option) array)
         (slotCount: int)
         (scan: SstScan)
         (i: int)
@@ -294,9 +290,9 @@ module internal RowDml =
 
     /// 索引スキャンの1ステップを進め、スロットとマージする。
     and [<TailCall>] private indexScanAdvanceScan
-        (rowOf: byte array -> Result<SqlValue array, DbError>)
+        (rowOf: byte array -> Result<Row, DbError>)
         (inRange: byte array -> bool)
-        (slotArr: (byte array * SqlValue array option) array)
+        (slotArr: (byte array * Row option) array)
         (slotCount: int)
         (scan: SstScan)
         (i: int)
@@ -347,9 +343,9 @@ module internal RowDml =
 
     /// キーから行を復号してOpStepを作る（失敗時は走査を閉じる）。
     and private decodedIndexStep
-        (rowOf: byte array -> Result<SqlValue array, DbError>)
+        (rowOf: byte array -> Result<Row, DbError>)
         (inRange: byte array -> bool)
-        (slotArr: (byte array * SqlValue array option) array)
+        (slotArr: (byte array * Row option) array)
         (slotCount: int)
         (scan: SstScan)
         (key: byte array)
@@ -369,9 +365,9 @@ module internal RowDml =
     /// engineはtombstoneを返さない契約なので、`e.Value.IsNone` は防御分岐。
     /// </remarks>
     let private opOfIndexScan
-        (rowOf: byte array -> Result<SqlValue array, DbError>)
+        (rowOf: byte array -> Result<Row, DbError>)
         (inRange: byte array -> bool)
-        (slots: (byte array * SqlValue array option) list)
+        (slots: (byte array * Row option) list)
         (scan: SstScan)
         =
         let slotArr = slots |> List.toArray
@@ -428,12 +424,7 @@ module internal RowDml =
         scanByPrimaryKeyScopedMask store schema limit mask visible None
 
     /// 主キーでstore行とtxnスロットを重ね、LIMITを掛ける。
-    let private overlayWithPk
-        (schema: TableSchema)
-        (slots: (byte array * SqlValue array option) list)
-        (limit: int)
-        (rows: Op)
-        =
+    let private overlayWithPk (schema: TableSchema) (slots: (byte array * Row option) list) (limit: int) (rows: Op) =
         let overlaid = overlayRows (RowKey.primaryV schema) slots rows
         if limit > 0 then Op.take limit overlaid else overlaid
 
@@ -527,7 +518,7 @@ module internal RowDml =
         (mask: bool array)
         (visible: uint64 option)
         (scope: ScanScope option)
-        (slots: (byte array * SqlValue array option) list)
+        (slots: (byte array * Row option) list)
         =
         result {
             let! prefix = KeyBuilder.ofValues values
@@ -623,7 +614,7 @@ module internal RowDml =
         =
         function
         | None -> ret txn
-        | Some(values: SqlValue array) ->
+        | Some(values: Row) ->
             match uniqueKeyOf access values with
             | None -> ret txn
             | Some keyValues ->
@@ -639,18 +630,13 @@ module internal RowDml =
         changeUniqueReservationAt Transaction.releaseUnique
 
     /// 準備済み位置から索引キーを作る（行ごとの列名解決を避ける）。
-    let private indexKeyAt (access: IndexAccess) (row: SqlValue array) =
+    let private indexKeyAt (access: IndexAccess) (row: Row) =
         let values = access.Columns |> List.map (fun i -> row.[i])
         let primary = access.Primary |> List.map (fun i -> row.[i])
         KeyBuilder.ofIndexAndPrimary values primary
 
     /// 1つの索引について旧行→新行の差分を反映する。
-    let private applyOneIndexChange
-        (txn: Transaction)
-        (access: IndexAccess)
-        (oldRow: SqlValue array option)
-        (newRow: SqlValue array option)
-        =
+    let private applyOneIndexChange (txn: Transaction) (access: IndexAccess) (oldRow: Row option) (newRow: Row option) =
         let index = access.Index
 
         let reserved =
@@ -692,8 +678,8 @@ module internal RowDml =
     let private applyIndexChange
         (txn: Transaction)
         (accesses: IndexAccess list)
-        (oldRow: SqlValue array option)
-        (newRow: SqlValue array option)
+        (oldRow: Row option)
+        (newRow: Row option)
         =
         accesses
         |> foldOk (fun current access -> applyOneIndexChange current access oldRow newRow) txn
@@ -704,7 +690,7 @@ module internal RowDml =
         (txn: Transaction)
         (schema: TableSchema)
         (accesses: IndexAccess list)
-        (row: SqlValue array)
+        (row: Row)
         =
         result {
             do! TableSchema.validateRow schema row
@@ -714,7 +700,7 @@ module internal RowDml =
         }
 
     /// 主キー列が更新前後で同じか検査する。
-    let private ensureSamePrimaryKey (schema: TableSchema) (oldRow: SqlValue array) (newRow: SqlValue array) =
+    let private ensureSamePrimaryKey (schema: TableSchema) (oldRow: Row) (newRow: Row) =
         if Array.forall2 (=) (TableSchema.primaryKeyOf schema oldRow) (TableSchema.primaryKeyOf schema newRow) then
             OkUnit
         else
@@ -727,8 +713,8 @@ module internal RowDml =
         (txn: Transaction)
         (schema: TableSchema)
         (accesses: IndexAccess list)
-        (oldRow: SqlValue array)
-        (newRow: SqlValue array)
+        (oldRow: Row)
+        (newRow: Row)
         =
         result {
             do! TableSchema.validateRow schema newRow
@@ -740,12 +726,7 @@ module internal RowDml =
         }
 
     /// 準備済み索引アクセスで走査済みの行を削除する（ホットパス用）。
-    let deleteRowPrepared
-        (txn: Transaction)
-        (schema: TableSchema)
-        (accesses: IndexAccess list)
-        (oldRow: SqlValue array)
-        =
+    let deleteRowPrepared (txn: Transaction) (schema: TableSchema) (accesses: IndexAccess list) (oldRow: Row) =
         result {
             let! key = RowKey.primary schema oldRow
             let next = Transaction.remove (tableSpace schema) key txn

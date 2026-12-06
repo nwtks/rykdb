@@ -114,7 +114,7 @@ module internal DmlOpsInsert =
         (values: SqlValue array)
         (pkMask: bool array)
         (pk: SqlValue array)
-        (slots: (byte array * SqlValue array option) list)
+        (slots: (byte array * Row option) list)
         =
         result {
             let! scan =
@@ -149,7 +149,7 @@ module internal DmlOpsInsert =
             err (sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation)
 
     /// 索引アクセスから検査対象の値を取り出す。
-    let private uniqueValuesOf (row: SqlValue array) (access: IndexAccess) =
+    let private uniqueValuesOf (row: Row) (access: IndexAccess) =
         access.Columns |> List.map (fun i -> row.[i]) |> List.toArray
 
     /// 確定キーの重複を検査して `added` へ記録する。
@@ -175,7 +175,7 @@ module internal DmlOpsInsert =
     /// NULLを含む行は検査しない（SQLのUNIQUEはNULLを許す）。
     let private checkOneUniqueIndex
         (schema: TableSchema)
-        (row: SqlValue array)
+        (row: Row)
         (guard: UniqueGuard)
         (ctx: ExecContext)
         (added: Map<string, Map<byte array, SqlValue array>>)
@@ -197,7 +197,7 @@ module internal DmlOpsInsert =
     [<TailCall>]
     let rec private checkUniqueIndexes
         (schema: TableSchema)
-        (row: SqlValue array)
+        (row: Row)
         (guard: UniqueGuard)
         (ctx: ExecContext)
         (added: Map<string, Map<byte array, SqlValue array>>)
@@ -217,7 +217,7 @@ module internal DmlOpsInsert =
     /// （`UniqueGuard` はUNIQUE索引だけを追跡し、主キーは見ない）。
     let private checkUnique
         (schema: TableSchema)
-        (row: SqlValue array)
+        (row: Row)
         (guard: UniqueGuard)
         (accesses: IndexAccess list)
         (txn: Transaction)
@@ -241,7 +241,7 @@ module internal DmlOpsInsert =
         (checks: ChildCheck list)
         (txn: Transaction)
         (pkBytes: byte array)
-        (row: SqlValue array)
+        (row: Row)
         =
         RowDml.insertWithKeyPrepared pkBytes txn schema accesses row
         >>= fun next ->
@@ -262,7 +262,7 @@ module internal DmlOpsInsert =
         (checks: ChildCheck list)
         (txn: Transaction)
         (guard: UniqueGuard)
-        (row: SqlValue array)
+        (row: Row)
         =
         checkUnique schema row guard accesses txn ctx
         >>= fun (pkBytes, guard') ->
@@ -427,7 +427,7 @@ module internal DmlOpsInsert =
         (checks: ChildCheck list)
         (txn: Transaction)
         (guard: UniqueGuard)
-        (row: SqlValue array)
+        (row: Row)
         (ctx: ExecContext)
         =
         assembleRow schema idxs defaults row

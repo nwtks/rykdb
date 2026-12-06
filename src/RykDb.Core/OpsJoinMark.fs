@@ -28,7 +28,7 @@ module internal OpsJoinMark =
             KeyOn: Expr option
             NullResolve: Prepared option
             NullKey: Expr option
-            RightRows: SqlValue array array
+            RightRows: Row array
         }
 
     /// 左1行と右1行のマーク判定。
@@ -46,8 +46,8 @@ module internal OpsJoinMark =
         (keyOn: Expr option)
         (nullResolve: Prepared option)
         (nullKey: Expr option)
-        (lrow: SqlValue array)
-        (rrow: SqlValue array)
+        (lrow: Row)
+        (rrow: Row)
         =
         match Eval.matchesJoinedV whereResolve lrow rrow whereOn with
         | DbErr e -> DbErr e
@@ -80,7 +80,7 @@ module internal OpsJoinMark =
 
     /// 右の1行を読んで、左1行の一致 / NULLフラグを更新する（配列版の走査）。
     [<TailCall>]
-    let rec private markScanRow (probe: MarkProbe) (lrow: SqlValue array) (i: int) (matched: bool) (hasUnknown: bool) =
+    let rec private markScanRow (probe: MarkProbe) (lrow: Row) (i: int) (matched: bool) (hasUnknown: bool) =
         if matched then
             DbOk(true, hasUnknown)
         elif i >= probe.RightRows.Length then
@@ -122,10 +122,10 @@ module internal OpsJoinMark =
         (keyOn: Expr option)
         (nullResolve: Prepared option)
         (nullKey: Expr option)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (matched: bool array)
         (hasUnknown: bool array)
-        (rrow: SqlValue array)
+        (rrow: Row)
         (i: int)
         =
         if i >= leftRows.Length then
@@ -187,7 +187,7 @@ module internal OpsJoinMark =
         (keyOn: Expr option)
         (nullResolve: Prepared option)
         (nullKey: Expr option)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (lnext: Op)
         (matched: bool array)
         (hasUnknown: bool array)
@@ -203,7 +203,7 @@ module internal OpsJoinMark =
                 keyOn
                 nullResolve
                 nullKey
-                (ResizeArray<SqlValue array>())
+                (ResizeArray<Row>())
                 lnext
         else
             let row = Array.append leftRows.[i] [| markValue matched.[i] hasUnknown.[i] |]
@@ -235,7 +235,7 @@ module internal OpsJoinMark =
         (keyOn: Expr option)
         (nullResolve: Prepared option)
         (nullKey: Expr option)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (lnext: Op)
         (matched: bool array)
         (hasUnknown: bool array)
@@ -305,7 +305,7 @@ module internal OpsJoinMark =
         (keyOn: Expr option)
         (nullResolve: Prepared option)
         (nullKey: Expr option)
-        (leftRows: SqlValue array array)
+        (leftRows: Row array)
         (lnext: Op)
         =
         match Spill.reopenKeep budget.Scope spool with
@@ -342,7 +342,7 @@ module internal OpsJoinMark =
         (keyOn: Expr option)
         (nullResolve: Prepared option)
         (nullKey: Expr option)
-        (acc: ResizeArray<SqlValue array>)
+        (acc: ResizeArray<Row>)
         (cur: Op)
         =
         if acc.Count >= OpsJoinShared.SpilledBlockRows then
@@ -392,7 +392,7 @@ module internal OpsJoinMark =
         (keyOn: Expr option)
         (nullResolve: Prepared option)
         (nullKey: Expr option)
-        (rightRows: SqlValue array array)
+        (rightRows: Row array)
         (left: Op)
         =
         let probe =
@@ -430,7 +430,7 @@ module internal OpsJoinMark =
                 keyOn
                 nullResolve
                 nullKey
-                (ResizeArray<SqlValue array>())
+                (ResizeArray<Row>())
                 left
         )
 
@@ -467,8 +467,8 @@ module internal OpsJoinMark =
         (resolve: Prepared)
         (keyOn: Expr option)
         (nullKey: Expr option)
-        (lrow: SqlValue array)
-        (rrow: SqlValue array)
+        (lrow: Row)
+        (rrow: Row)
         (hasUnknown: bool)
         =
         let evaluate (pred: Expr option) =
@@ -497,7 +497,7 @@ module internal OpsJoinMark =
                 | Ok true -> Ok MarkUnknown
                 | Ok false -> Ok MarkMiss
 
-    type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<SqlValue array>>
+    type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>
 
     /// ハッシュ表から候補を引き、残差（WHEREの残り）で一致を確かめる。
     let rec private markHashProbe
@@ -507,9 +507,9 @@ module internal OpsJoinMark =
         (residual: Expr option)
         (keyOn: Expr option)
         (nullKey: Expr option)
-        (lrow: SqlValue array)
+        (lrow: Row)
         (lnext: Op)
-        (bucket: ResizeArray<SqlValue array>)
+        (bucket: ResizeArray<Row>)
         (i: int)
         (matched: bool)
         (hasUnknown: bool)
@@ -618,7 +618,7 @@ module internal OpsJoinMark =
         (rightSchema: Schema)
         (left: Op)
         (leftKeys: int array)
-        (rightRows: SqlValue array array)
+        (rightRows: Row array)
         (rightKeys: int array)
         (residual: Expr option)
         (keyOn: Expr option)
@@ -657,7 +657,7 @@ module internal OpsJoinMark =
                 keyOn
                 nullResolve
                 nullKey
-                (ResizeArray<SqlValue array>())
+                (ResizeArray<Row>())
                 left
         )
 
@@ -690,13 +690,7 @@ module internal OpsJoinMark =
     /// 内側の行のうち、`whereOn` を通るものがあるかを調べる。
     /// `IN` のマーカーが `NULL` になるか（内側にNULLがあるか・集合が空か）の判定に使う。
     [<TailCall>]
-    let rec private markAnyRow
-        (resolve: Prepared)
-        (whereOn: Expr)
-        (lrow: SqlValue array)
-        (rows: SqlValue array array)
-        (i: int)
-        =
+    let rec private markAnyRow (resolve: Prepared) (whereOn: Expr) (lrow: Row) (rows: Row array) (i: int) =
         if i >= rows.Length then
             DbOk false
         else
@@ -707,13 +701,7 @@ module internal OpsJoinMark =
 
     /// バケットの中に `whereOn` を通る行があるかを調べる。
     [<TailCall>]
-    let rec private markAnyBucket
-        (resolve: Prepared)
-        (whereOn: Expr)
-        (lrow: SqlValue array)
-        (bucket: ResizeArray<SqlValue array>)
-        (i: int)
-        =
+    let rec private markAnyBucket (resolve: Prepared) (whereOn: Expr) (lrow: Row) (bucket: ResizeArray<Row>) (i: int) =
         if i >= bucket.Count then
             DbOk false
         else
@@ -728,8 +716,8 @@ module internal OpsJoinMark =
     let rec private markKeyedRows
         (leftKeys: int array)
         (table: HashTable)
-        (nullRows: SqlValue array array)
-        (allRows: SqlValue array array)
+        (nullRows: Row array)
+        (allRows: Row array)
         (resolve: Prepared)
         (whereOn: Expr)
         (cur: Op)
@@ -773,7 +761,7 @@ module internal OpsJoinMark =
         (rightSchema: Schema)
         (left: Op)
         (leftKeys: int array)
-        (rightRows: SqlValue array array)
+        (rightRows: Row array)
         (rightKeys: int array)
         (whereOn: Expr)
         =
@@ -813,7 +801,7 @@ module internal OpsJoinMark =
                 (Some keyOn)
                 (Some nullResolve)
                 (Some nullKey)
-                (ResizeArray<SqlValue array>())
+                (ResizeArray<Row>())
                 left
         )
 

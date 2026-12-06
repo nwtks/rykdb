@@ -10,22 +10,22 @@ module internal OpsDistinct =
     let private PartitionStateOverheadBytes = 64L
 
     /// DISTINCTの符号化キー。
-    let private distinctEncode (row: SqlValue array) =
+    let private distinctEncode (row: Row) =
         match KeyBuilder.ofValues (Array.map SqlValue.keyNormalize row) with
         | Error e -> DbErr e
         | Ok key -> DbOk key
 
     /// DISTINCTの退避行を連番で比較する。
-    let private compareDistinctSeq (a: SqlValue array) (b: SqlValue array) =
+    let private compareDistinctSeq (a: Row) (b: Row) =
         match a.[0], b.[0] with
         | SqlValue.Int x, SqlValue.Int y -> compare x y
         | _ -> 0
 
     /// DISTINCTの退避行に連番を付ける。
-    let private distinctFrame (s: int64) (r: SqlValue array) = Array.append [| SqlValue.Int s |] r
+    let private distinctFrame (s: int64) (r: Row) = Array.append [| SqlValue.Int s |] r
 
     /// DISTINCTの退避行からキーを取り出す。
-    let private distinctKeyOfFrame (f: SqlValue array) =
+    let private distinctKeyOfFrame (f: Row) =
         match f.[0] with
         | SqlValue.Blob b -> ret b
         | SqlValue.Int _ -> distinctEncode (Array.sub f 1 (f.Length - 1)) |> DbResult.toResult
@@ -36,7 +36,7 @@ module internal OpsDistinct =
         struct (System.Int64.MaxValue, Array.empty<SqlValue>)
 
     /// DISTINCTのパーティション状態に1行を畳み込む。
-    let private distinctAddOne struct (best: int64, bestRow: SqlValue array) (f: SqlValue array) =
+    let private distinctAddOne struct (best: int64, bestRow: Row) (f: Row) =
         match f.[0] with
         | SqlValue.Blob _ -> ret struct (System.Int64.MinValue, [||])
         | SqlValue.Int s ->
@@ -49,11 +49,11 @@ module internal OpsDistinct =
         | _ -> err (DbError.internalError "DISTINCTの退避行が不正です")
 
     /// DISTINCTのパーティション状態のバイト数。
-    let private distinctStateBytes struct (_, r: SqlValue array) =
+    let private distinctStateBytes struct (_, r: Row) =
         int64 (ValueCodec.managedRowBytes r) + PartitionStateOverheadBytes
 
     /// DISTINCTのパーティション状態を出力行へ変換する。
-    let private distinctEmitOne struct (best: int64, r: SqlValue array) =
+    let private distinctEmitOne struct (best: int64, r: Row) =
         if best = System.Int64.MinValue then
             ret None
         else
@@ -73,7 +73,7 @@ module internal OpsDistinct =
         (budget: MemoryBudget)
         (seen: System.Collections.Generic.HashSet<byte array>)
         (seq: int64)
-        (row: SqlValue array)
+        (row: Row)
         (key: byte array)
         (rest: Op)
         =

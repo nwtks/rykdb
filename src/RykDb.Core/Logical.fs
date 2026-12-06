@@ -84,7 +84,7 @@ type internal Logical =
     /// 読み飛ばし + 制限
     | Limit of int * int * Logical
     /// 定数1行（FROMを省略した `SELECT 1` などの入力）
-    | Values of SqlValue array
+    | Values of Row
     /// FROM / JOINのサブクエリ（派生テーブル）。
     /// 内側の論理木を自前の入力スキーマ・実行文脈で1回だけ実行する。
     | Derived of PlannedQuery

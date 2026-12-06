@@ -6,17 +6,17 @@ namespace RykDb.Core
 
 module internal OpsJoinHash =
     /// ハッシュ表（キー → 一致行）。1段構築のためResizeArrayをそのまま保持する。
-    type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<SqlValue array>>
+    type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>
 
     /// 結合キーを順序保持符号化する。
     /// ハッシュの等値判定をSQLの比較（`SqlValue.compareValuesV`）と一致させる:
     /// NaNは単一のビットパターンに正規化され、DECIMALの1.0と1.00は同じキーになる。
     /// パーティション分割も同じ符号化を使うので、等しいキーは必ず同じパーティションに入る。
-    let private encodeKey (row: SqlValue array) (keys: int array) =
+    let private encodeKey (row: Row) (keys: int array) =
         KeyBuilder.ofValues (OpsJoinShared.keyOf row keys)
 
     /// 左行を右幅までNULLで埋める。
-    let private joinPadded (rightWidth: int) (lrow: SqlValue array) =
+    let private joinPadded (rightWidth: int) (lrow: Row) =
         OpsJoinShared.padWithNulls lrow rightWidth
 
     /// 結合キーで右側を引く走査（`joinProbe` の左行側）。
@@ -26,7 +26,7 @@ module internal OpsJoinHash =
         (rightWidth: int)
         (resolve: Prepared)
         (residual: Expr option)
-        (keyFor: SqlValue array -> Result<'Key, DbError>)
+        (keyFor: Row -> Result<'Key, DbError>)
         (lookupRows: 'Key -> Result<Op, DbError>)
         (cur: Op)
         =
@@ -70,9 +70,9 @@ module internal OpsJoinHash =
         (rightWidth: int)
         (resolve: Prepared)
         (residual: Expr option)
-        (keyFor: SqlValue array -> Result<'Key, DbError>)
+        (keyFor: Row -> Result<'Key, DbError>)
         (lookupRows: 'Key -> Result<Op, DbError>)
-        (lrow: SqlValue array)
+        (lrow: Row)
         (lnext: Op)
         (rows: Op)
         (matched: bool)
@@ -137,7 +137,7 @@ module internal OpsJoinHash =
         (leftKeys: int array)
         (rightSchema: Schema)
         (residual: Expr option)
-        (keyFor: SqlValue array -> Result<'Key, DbError>)
+        (keyFor: Row -> Result<'Key, DbError>)
         (lookupRows: 'Key -> Result<Op, DbError>)
         =
         let rightWidth = rightSchema.Columns.Length
@@ -148,11 +148,11 @@ module internal OpsJoinHash =
         joinProbeLoop isLeft leftKeys rightWidth resolve residual keyFor lookupRows left
 
     /// ハッシュ表の1バケットへ行を追加する。
-    let private hashAdd (table: HashTable) (key: byte array) (rrow: SqlValue array) =
+    let private hashAdd (table: HashTable) (key: byte array) (rrow: Row) =
         match table.TryGetValue key with
         | true, bucket -> bucket.Add rrow
         | _ ->
-            let bucket = ResizeArray<SqlValue array>()
+            let bucket = ResizeArray<Row>()
             bucket.Add rrow
             table.[key] <- bucket
 
@@ -160,9 +160,9 @@ module internal OpsJoinHash =
     /// キーは順序保持符号化のバイト列（`encodeKey`）なので、
     /// `SqlValue` の構造的等価とSQLの比較が食い違う値（NaNなど）も正しく一致する。
     /// バケットは右入力の順序を保つ（マージ結合と同じ出力順にするため）。
-    let private buildHashTable (rightRows: SqlValue array array) (rightKeys: int array) =
+    let private buildHashTable (rightRows: Row array) (rightKeys: int array) =
         let table =
-            System.Collections.Generic.Dictionary<byte array, ResizeArray<SqlValue array>> HashIdentity.Structural
+            System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>> HashIdentity.Structural
 
         rightRows
         |> foldOk
@@ -213,7 +213,7 @@ module internal OpsJoinHash =
         (table: HashTable)
         (resolve: Prepared)
         (residual: Expr option)
-        (rrow: SqlValue array)
+        (rrow: Row)
         (rnext: Op)
         (rows: Op)
         =
@@ -263,7 +263,7 @@ module internal OpsJoinHash =
 
 
     /// パーティション分割用に結合キーを順序保持符号化する。
-    let private hashKeyBytes (keys: int array) (row: SqlValue array) = encodeKey row keys
+    let private hashKeyBytes (keys: int array) (row: Row) = encodeKey row keys
 
     /// 退避したspoolをスコープへ登録して台帳に積む。
     let private hashRegister
@@ -320,8 +320,8 @@ module internal OpsJoinHash =
         (stamp: string)
         (spools: System.Collections.Generic.List<RowSpool>)
         (keys: int array)
-        (buckets: SqlValue array list array)
-        (row: SqlValue array)
+        (buckets: Row list array)
+        (row: Row)
         (nxt: Op)
         =
         SpillRun.openPartitions budget.Directory stamp 0 SpillRun.Partitions
@@ -357,7 +357,7 @@ module internal OpsJoinHash =
         (stamp: string)
         (spools: System.Collections.Generic.List<RowSpool>)
         (keys: int array)
-        (buckets: SqlValue array list array)
+        (buckets: Row list array)
         (used: int64)
         (cur: Op)
         =
@@ -396,7 +396,7 @@ module internal OpsJoinHash =
 
     /// メモリ上の行をsalt付きパーティションへ振り分ける。
     [<TailCall>]
-    let rec private splitMemory (salt: uint64) (keys: int array) (buckets: SqlValue array list array) =
+    let rec private splitMemory (salt: uint64) (keys: int array) (buckets: Row list array) =
         function
         | [] ->
             buckets

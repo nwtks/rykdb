@@ -212,12 +212,22 @@ Linux、Windows、macOSのCIが成功することをクロスプラットフォ�
 - `ManifestNumber`と`FileNumber`
 - `TxnId`と`SeqNo`
 
-型略記とunits of measureは`Types.fs`に集約する。
+番号の型略記とunits of measureは`Types.fs`に集約する。
 `ManifestNumber`は`int64<manifestNo>`、`TxnId`は`uint64<txnId>`で表す。
 `FileNumber`と`SeqNo`は名前付きの型エイリアスとして表す。
 
 直列化境界だけで素の型に変換する。
 たとえば`ManifestNumber`は`int64`、`TxnId`は`uint64`に変換する。
+
+### 行の型は`Row`で表す
+
+行（1行分の`SqlValue`配列）は`Row`（[`LoadedRow.fs`](../src/RykDb.Core/LoadedRow.fs)）で表す。
+`SqlValue array`を直接書かない。
+
+- 行を受ける・返す関数の引数と戻り値は`Row`を使う。
+- 行の配列・リスト・スロットは`Row array` / `Row list` / `(キー * Row option)`と書く。
+- キー・パラメータ・関数引数など、行ではない値列は`SqlValue array`のままにする。
+- 結果境界で復号済みを保証する型は`LoadedRow`（`Row`の検証済みラッパー）を使う。
 
 ### 配列の所有権を明確にする
 

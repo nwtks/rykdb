@@ -130,11 +130,11 @@ module internal DmlOpsDelete =
     /// （FKの親検査は候補を揃えてから1回で行うため、収集段階で上限を検査する）。
     [<TailCall>]
     let rec private collectDeleteRow
-        (acc: SqlValue array list)
+        (acc: Row list)
         (bytes: int64)
         (cur: Op)
         (limitBytes: int64)
-        (matched: SqlValue array -> DbResult<bool>)
+        (matched: Row -> DbResult<bool>)
         =
         match Op.next cur with
         | OpStep.OpError e -> err e
@@ -155,7 +155,7 @@ module internal DmlOpsDelete =
         (limitBytes: int64)
         (mask: bool array)
         (scan: bool array -> Result<Op, DbError>)
-        (matched: SqlValue array -> DbResult<bool>)
+        (matched: Row -> DbResult<bool>)
         =
         result {
             let! scanOp = scan mask
@@ -163,12 +163,7 @@ module internal DmlOpsDelete =
         }
 
     /// 収集した行をtombstoneで削除する。
-    let private applyDeletes
-        (schema: TableSchema)
-        (accesses: IndexAccess list)
-        (rows: SqlValue array list)
-        (ctx: ExecContext)
-        =
+    let private applyDeletes (schema: TableSchema) (accesses: IndexAccess list) (rows: Row list) (ctx: ExecContext) =
         rows
         |> foldOk (fun txn row -> RowDml.deleteRowPrepared txn schema accesses row) ctx.Txn
 
@@ -177,7 +172,7 @@ module internal DmlOpsDelete =
         (schema: TableSchema)
         (accesses: IndexAccess list)
         (checks: ParentDeleteCheck list)
-        (rows: SqlValue array list)
+        (rows: Row list)
         (ctx: ExecContext)
         =
         result {

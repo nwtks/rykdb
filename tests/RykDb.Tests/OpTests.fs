@@ -14,7 +14,7 @@ let private row (values: SqlValue list) = List.toArray values
 let private col (name: string) =
     Expr.Column { Qualifier = None; Name = name }
 
-let private matches (schema: Schema) (row: SqlValue array) (predicate: Expr) =
+let private matches (schema: Schema) (row: Row) (predicate: Expr) =
     Eval.matchesWithV (Eval.prepare schema [ predicate ]) row predicate
 
 [<Fact>]
@@ -53,7 +53,7 @@ let ``Op: 純粋なソースでも同じ値を2回nextすると先頭行が再�
     match first, again with
     | OpStep.OpRow(f, nxt), OpStep.OpRow(a, _) ->
         // 同じ値を2回nextすると先頭行が再び返る（one-shot違反）。
-        Assert.Equal<SqlValue array>(f, a)
+        Assert.Equal<Row>(f, a)
         // 継続を使えば残りは1行だけ。
         Assert.Equal<int>(1, (ok (Op.toArray nxt)).Length)
     | _ -> Assert.Fail "2 行あるはず"
