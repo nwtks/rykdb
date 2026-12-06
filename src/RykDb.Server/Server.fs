@@ -1,23 +1,13 @@
 // ===========================================================================
-// RykDb.Server — プロトコルとサーバ本体。
+// RykDb.Server — サーバ本体。
 // 1接続 = 1クライアント。接続ごとにTaskとSessionを起動して並行に処理する。
 // 各Sessionは独立したtransactionを持ち、
 //commitの採番・競合検出・WAL・memtableはSessionPool（DatabaseHost）が全接続で共有する。
 // 明示transactionは接続ごとに独立し、切断時はその接続のtransactionだけをrollbackする。
-// 改行区切りの1行テキストを交換し、応答の先頭タグで成否を分ける:
-//   OK <行数>\t<列名,...>   成功(続く行がデータ。SELECTは0行でも列名を返す)
-//   OK <行数>               DMLなど列を持たない成功
-//   STREAM\t<列名,...>      ストリーミングSELECTのヘッダ(続く行がデータ、ENDで終端)
-//   END                     STREAMの終端
-//   ERR <メッセージ>        失敗
-//   HALT接続終了
 //
+// 通信プロトコル（タグ・コマンド・エスケープ）は `RykDb.Protocol` を共有する。
 // `.stream <SQL>` は単一SELECTをmaterializeせずにSTREAMで返す。
 // 対象外（複数文・非SELECT・transaction中など）は通常のOK / ERRにフォールバックする。
-//
-// データ行の中のバックスラッシュ・改行・CRは `\\` / `\n` / `\r` にエスケープする
-// （TEXTに生の改行が入っていても1応答 = 1行を保つ）。
-// クライアント側はRykDb.Clientが元へ戻す。
 //
 // テストや他のホストはserveを直接使える（接続処理は内部のhandleClientが行う）。
 // ===========================================================================
@@ -25,55 +15,15 @@
 module RykDb.Server
 
 open RykDb.Core
+open RykDb.Protocol
 
-/// OK応答のタグ。
+/// 読み書きのバッファサイズ（バイト）。
 [<Literal>]
-let OkTag = "OK"
-
-/// エラー応答のタグ。
-[<Literal>]
-let ErrTag = "ERR"
-
-/// 接続終了応答のタグ。
-[<Literal>]
-let HaltTag = "HALT"
-
-/// ストリーミング応答のタグ。
-[<Literal>]
-let StreamTag = "STREAM"
-
-/// ストリーミング終端のタグ。
-[<Literal>]
-let EndTag = "END"
+let private StreamBufferBytes = 1024
 
 /// シャットダウン時に接続処理の完了を待つ時間（ミリ秒）。
 [<Literal>]
 let private ShutdownWaitMs = 10000
-
-/// 応答の1データ行をプロトコルに載せられる形にする。
-/// バックスラッシュ・改行・CRをエスケープする（クライアント側で元へ戻す）。
-let private escapeLine (s: string) =
-    let sb = System.Text.StringBuilder s.Length
-
-    s
-    |> String.iter (function
-        | '\\' -> sb.Append "\\\\" |> ignore
-        | '\n' -> sb.Append "\\n" |> ignore
-        | '\r' -> sb.Append "\\r" |> ignore
-        | c -> sb.Append c |> ignore)
-
-    sb.ToString()
-
-/// 列名をプロトコル用にURLエンコードして連結する。
-let private encodedColumns (columns: string array) =
-    columns |> Array.map System.Uri.EscapeDataString |> String.concat ","
-
-/// 列名がある場合だけタブ + 列名を付ける（既存のOKヘッダーと同じ形）。
-let private columnsSuffix (columns: string array) =
-    if columns.Length = 0 then
-        ""
-    else
-        "\t" + encodedColumns columns
 
 /// 1行をSQLリテラル列へ変換し、エスケープして応答文字列にする。
 let private rowLine =
@@ -84,7 +34,7 @@ let private rowLine =
 /// 大結果で「行ごとの文字列 + 結合結果」の2枚分のコピーが要らない。
 /// 戻り値は「書き出せたか」（送信失敗で接続を閉じるため）。
 let private sendRows (writer: System.IO.StreamWriter) (columns: string array) (rows: SqlValue array array) =
-    let header = sprintf "%s %d%s" OkTag rows.Length (columnsSuffix columns)
+    let header = okHeader rows.Length columns
 
     try
         writer.AutoFlush <- false
@@ -116,7 +66,7 @@ let private sendLine (writer: System.IO.StreamWriter) (line: string) =
 /// StatementResultをOK応答として送る（列があれば行ごとに書き出す）。
 let private sendStatementResult (writer: System.IO.StreamWriter) (result: StatementResult) =
     if Array.isEmpty result.Columns then
-        sprintf "%s %d" OkTag result.RowsAffected |> sendLine writer
+        affectedHeader result.RowsAffected |> sendLine writer
     else
         sendRows writer result.Columns result.Rows
 
@@ -124,7 +74,7 @@ let private sendStatementResult (writer: System.IO.StreamWriter) (result: Statem
 [<TailCall>]
 let rec private streamRows (writer: System.IO.StreamWriter) (rowReader: RowReader) =
     match rowReader.TryRead() with
-    | Error e -> sprintf "%s %s" ErrTag (DbError.toDisplayString e) |> sendLine writer
+    | Error e -> errLine (DbError.toDisplayString e) |> sendLine writer
     | Ok None -> sendLine writer EndTag
     | Ok(Some row) ->
         if sendLine writer (rowLine row.toArray) then
@@ -135,14 +85,14 @@ let rec private streamRows (writer: System.IO.StreamWriter) (rowReader: RowReade
 /// `.stream` 要求を処理し、SELECTをmaterializeせずSTREAMで返す。
 let private sendStream (writer: System.IO.StreamWriter) (session: Session) (sql: string) =
     match session.TryOpenReader sql with
-    | Error e -> sprintf "%s %s" ErrTag (DbError.toDisplayString e) |> sendLine writer
+    | Error e -> errLine (DbError.toDisplayString e) |> sendLine writer
     | Ok None ->
         match session.Execute sql with
-        | Error e -> sprintf "%s %s" ErrTag (DbError.toDisplayString e) |> sendLine writer
+        | Error e -> errLine (DbError.toDisplayString e) |> sendLine writer
         | Ok result -> sendStatementResult writer result
     | Ok(Some rowReader) ->
         use _ = rowReader
-        let header = sprintf "%s%s" StreamTag (columnsSuffix rowReader.Columns)
+        let header = streamHeader rowReader.Columns
 
         if not (sendLine writer header) then
             false
@@ -152,29 +102,28 @@ let private sendStream (writer: System.IO.StreamWriter) (session: Session) (sql:
 /// 1行のコマンド / SQLを処理する（falseなら接続を終わる）。
 let private handleClientLine (writer: System.IO.StreamWriter) (session: Session) (sql: string) =
     if sql.Length = 0 then
-        sprintf "%s 0" OkTag |> sendLine writer
+        affectedHeader 0 |> sendLine writer
     else
         match sql with
-        | ".exit"
-        | ".quit" ->
+        | ExitCommand ->
             sendLine writer HaltTag |> ignore
             false
-        | ".ping" -> sprintf "%s 0\tpong" OkTag |> sendLine writer
-        | ".tables" ->
+        | PingCommand -> okHeader 0 [| "pong" |] |> sendLine writer
+        | TablesCommand ->
             match session.TableNames() with
-            | Error e -> sprintf "%s %s" ErrTag (DbError.toDisplayString e) |> sendLine writer
+            | Error e -> errLine (DbError.toDisplayString e) |> sendLine writer
             | Ok names ->
                 if List.isEmpty names then
-                    sendLine writer (sprintf "%s 0" OkTag)
+                    affectedHeader 0 |> sendLine writer
                 else
                     let rows = names |> List.map (fun n -> [| SqlValue.Text n |]) |> List.toArray
                     sendRows writer [| "tables" |] rows
-        | ".stream" -> sprintf "%s .streamにはSQLが必要です" ErrTag |> sendLine writer
-        | _ when sql.StartsWith(".stream ", System.StringComparison.Ordinal) ->
-            sendStream writer session (sql.Substring(".stream ".Length).Trim())
+        | StreamCommand -> errLine (sprintf "%sにはSQLが必要です" StreamCommand) |> sendLine writer
+        | _ when sql.StartsWith(StreamPrefix, System.StringComparison.Ordinal) ->
+            sendStream writer session (sql.Substring(StreamPrefix.Length).Trim())
         | _ ->
             match session.Execute sql with
-            | Error e -> sprintf "%s %s" ErrTag (DbError.toDisplayString e) |> sendLine writer
+            | Error e -> errLine (DbError.toDisplayString e) |> sendLine writer
             | Ok result -> sendStatementResult writer result
 
 /// 1接続の入力を読み、コマンド / SQLを順に処理する。
@@ -182,10 +131,10 @@ let private handleClientSession (onLog: string -> unit) (session: Session) (clie
     use stream = client.GetStream()
 
     use reader =
-        new System.IO.StreamReader(stream, System.Text.Encoding.UTF8, false, 1024, true)
+        new System.IO.StreamReader(stream, System.Text.Encoding.UTF8, false, StreamBufferBytes, true)
 
     use writer =
-        new System.IO.StreamWriter(stream, System.Text.Encoding.UTF8, 1024, true)
+        new System.IO.StreamWriter(stream, System.Text.Encoding.UTF8, StreamBufferBytes, true)
 
     writer.AutoFlush <- true
 
