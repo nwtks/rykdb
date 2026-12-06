@@ -212,12 +212,12 @@ module internal Plan =
             row
 
     /// スカラーサブクエリの計画結果を式へ変換する。
+    /// 継続は受け取らない。
     let private scalarSubqueryResult
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (scopes: OuterScope list)
         (ctx: ExecContext)
         (sel: SelectStatement)
-        (k: Expr -> Result<'r, DbError>)
         (plan: PlannedQuery)
         =
         if plan.Header.Columns.Length <> 1 then
@@ -226,13 +226,13 @@ module internal Plan =
             let refs = PlanScope.outerRefs plan.Input scopes plan.Tree
 
             if List.isEmpty refs then
-                match PlanCorrelated.runScalarSubqueryFirstRow plan with
-                | Error e -> err e
-                | Ok None -> k (Expr.Literal Literal.Null)
-                | Ok(Some value) -> k (Expr.Value value)
+                PlanCorrelated.runScalarSubqueryFirstRow plan
+                |> Result.map (function
+                    | None -> Expr.Literal Literal.Null
+                    | Some value -> Expr.Value value)
             else
                 let run = runScalarCorrelated runner scopes ctx sel plan refs
-                PlanCorrelated.registerCorrelatedPlan ctx sel plan CorrelatedKind.Scalar None refs run k
+                ret (PlanCorrelated.registerCorrelatedPlan ctx sel plan CorrelatedKind.Scalar None refs run)
 
     /// 等値相関を取り出したEXISTSの内側SELECTを作る。
     let private extractedInnerSelect (sel: SelectStatement) (innerExpr: Expr) (remainingWhere: Expr option) =
@@ -248,22 +248,21 @@ module internal Plan =
             SetOperations = []
         }
 
-    /// 取り出したEXISTSの内側計画をIN集合へ置き換える（使えなければfallback）。
+    /// 取り出したEXISTSの内側計画をIN集合へ置き換える（使えなければNone）。
+    /// 継続は受け取らない。
     let private extractedExistsResult
         (scopes: OuterScope list)
         (sel: SelectStatement)
         (outerExpr: Expr)
-        (fallback: unit -> Result<'r, DbError>)
-        (k: Expr -> Result<'r, DbError>)
         (innerPlan: PlannedQuery)
         =
         match PlanScope.outerRefs innerPlan.Input scopes innerPlan.Tree with
         | [] when innerPlan.Header.Columns.Length = 1 ->
             PlanCorrelated.withMembership ("exists:" + SubqueryKey.ofStatement sel) innerPlan
-            >>= fun membership ->
+            |> Result.map (fun membership ->
                 let inSet = Expr.InSet(outerExpr, membership, false)
-                k (Expr.FuncCall("COALESCE", [ inSet; Expr.Literal(Literal.Bool false) ]))
-        | _ -> fallback ()
+                Some(Expr.FuncCall("COALESCE", [ inSet; Expr.Literal(Literal.Bool false) ])))
+        | _ -> ret None
 
     /// 相関INサブクエリをキャッシュ付きで実行する。
     let private runInCorrelated runner scopes ctx sel plan left negated resolve refs row =
@@ -283,6 +282,7 @@ module internal Plan =
             row
 
     /// INサブクエリの計画結果を式へ変換する。
+    /// 継続は受け取らない。
     let private inSubqueryResult
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         (scopes: OuterScope list)
@@ -290,7 +290,6 @@ module internal Plan =
         (left: Expr)
         (sel: SelectStatement)
         (negated: bool)
-        (k: Expr -> Result<'r, DbError>)
         (plan: PlannedQuery)
         =
         if plan.Header.Columns.Length <> 1 then
@@ -299,7 +298,7 @@ module internal Plan =
             match PlanScope.outerRefs plan.Input scopes plan.Tree with
             | [] ->
                 PlanCorrelated.withMembership (SubqueryKey.ofStatement sel) plan
-                >>= fun membership -> k (Expr.InSet(left, membership, negated))
+                |> Result.map (fun membership -> Expr.InSet(left, membership, negated))
             | refs ->
                 let currentSchema =
                     match scopes with
@@ -312,26 +311,37 @@ module internal Plan =
                 match Eval.checkPrepared resolve with
                 | Error e -> err e
                 | Ok() ->
-                    PlanCorrelated.registerCorrelatedPlan
-                        ctx
-                        sel
-                        plan
-                        (CorrelatedKind.InSubquery negated)
-                        (Some left)
-                        refs
-                        run
-                        k
+                    ret (
+                        PlanCorrelated.registerCorrelatedPlan
+                            ctx
+                            sel
+                            plan
+                            (CorrelatedKind.InSubquery negated)
+                            (Some left)
+                            refs
+                            run
+                    )
 
-    /// 解決済みのSELECTから論理木を組み、計画レコードを継続へ渡す。
-    let private buildPlanFromResolved ctx2 inputSchema originalItems derived k resolved =
-        PlanBuilder.buildLogicalWith ctx2 resolved derived
-        >>= fun tree -> Decorrelate.rewrite ctx2 inputSchema tree
-        >>= fun tree -> k (plannedQueryOf inputSchema ctx2 tree (SelectProjection.create inputSchema originalItems))
+    /// 解決済みのSELECTから論理木を組み、計画レコードを返す。
+    /// 継続は受け取らない。
+    let private buildPlanFromResolved
+        (ctx: ExecContext)
+        (schema: Schema)
+        (items: SelectItem list)
+        (derived: Map<string, PlannedQuery>)
+        (resolved: SelectStatement)
+        =
+        result {
+            let! tree = PlanBuilder.buildLogicalWith ctx resolved derived
+            let! tree = Decorrelate.rewrite ctx schema tree
+            return plannedQueryOf schema ctx tree (SelectProjection.create schema items)
+        }
 
     /// 複合SELECTの末尾句を結合済みの計画へ適用する。
-    let private applySetTail (combined: PlannedQuery) k tail =
+    /// 継続は受け取らない。
+    let private applySetTail (combined: PlannedQuery) (tail: SelectStatement) =
         PlanBuilderSelect.applySetOperationTail combined.Output tail combined.Tree
-        >>= fun tree -> k { combined with Tree = tree }
+        |> Result.map (fun tree -> { combined with Tree = tree })
 
     /// 解決済みの各フィールドをSELECTへ戻して継続へ渡す。
     let private finishResolvedSelect
@@ -413,7 +423,15 @@ module internal Plan =
         (sel: SelectStatement)
         (k: Expr -> Result<'r, DbError>)
         =
-        planCoreCWith runner scopes (scalarSubqueryResult runner scopes ctx sel k) ctx sel
+        planCoreCWith
+            runner
+            scopes
+            (fun plan ->
+                match scalarSubqueryResult runner scopes ctx sel plan with
+                | Ok e -> k e
+                | Error e -> err e)
+            ctx
+            sel
 
     /// 等値相関を取り出した `EXISTS` の内側SELECTを計画し、外側式の `IN` 集合へ置き換える（CPS）。
     /// 取り出した形が使えないときは `fallback`（元の `EXISTS` の相関実行）へ戻す。
@@ -425,11 +443,19 @@ module internal Plan =
         (outerExpr: Expr)
         (innerExpr: Expr)
         (remainingWhere: Expr option)
-        (fallback: unit -> Result<'r, DbError>)
+        (fallback: unit -> Expr)
         (k: Expr -> Result<'r, DbError>)
         =
         extractedInnerSelect sel innerExpr remainingWhere
-        |> planCoreCWith runner scopes (extractedExistsResult scopes sel outerExpr fallback k) ctx
+        |> planCoreCWith
+            runner
+            scopes
+            (fun innerPlan ->
+                match extractedExistsResult scopes sel outerExpr innerPlan with
+                | Ok(Some e) -> k e
+                | Ok None -> k (fallback ())
+                | Error e -> err e)
+            ctx
 
     /// EXISTSサブクエリ1つを解決する（CPS）。
     /// 相関 `EXISTS` は、単一の等値相関なら `IN` 集合へ書き換える。
@@ -451,10 +477,10 @@ module internal Plan =
                     | Ok exists -> k (Expr.Literal(Literal.Bool exists))
                 | refs ->
                     let correlated () =
-                        PlanCorrelated.registerExistsCorrelated runner ctx scopes sel plan refs k
+                        PlanCorrelated.registerExistsCorrelated runner ctx scopes sel plan refs
 
                     match PlanCorrelated.tryExtractExistsCorrelation ctx.Decorrelate plan.Input scopes sel with
-                    | None -> correlated ()
+                    | None -> k (correlated ())
                     | Some(outerExpr, innerExpr, remainingWhere) ->
                         resolveExtractedExistsC runner scopes ctx sel outerExpr innerExpr remainingWhere correlated k)
             ctx
@@ -470,7 +496,15 @@ module internal Plan =
         (negated: bool)
         (k: Expr -> Result<'r, DbError>)
         =
-        planCoreCWith runner scopes (inSubqueryResult runner scopes ctx left sel negated k) ctx sel
+        planCoreCWith
+            runner
+            scopes
+            (fun plan ->
+                match inSubqueryResult runner scopes ctx left sel negated plan with
+                | Ok e -> k e
+                | Error e -> err e)
+            ctx
+            sel
 
     /// 式の葉にあるサブクエリを解決して、値・リテラル・INリストへ置き換える（CPS）。
     /// 外側の行を参照する（相関）サブクエリは、実行時に外側行を受け取る
@@ -604,7 +638,10 @@ module internal Plan =
                         resolveSelectC
                             runner
                             scopes
-                            (buildPlanFromResolved ctx2 inputSchema originalItems derived k)
+                            (fun resolved ->
+                                match buildPlanFromResolved ctx2 inputSchema originalItems derived resolved with
+                                | Ok plan -> k plan
+                                | Error e -> err e)
                             ctx
                             rewritten)
             ctx
@@ -638,7 +675,16 @@ module internal Plan =
         =
         let tailStmt = compoundTailStmt stmt
         let scopes = compoundScopes combined outer
-        resolveSelectC runner scopes (applySetTail combined k) ctx tailStmt
+
+        resolveSelectC
+            runner
+            scopes
+            (fun tail ->
+                match applySetTail combined tail with
+                | Ok plan -> k plan
+                | Error e -> err e)
+            ctx
+            tailStmt
 
     /// 集合演算を含む複合SELECTを計画する（CPS）。
     /// 枝を `INTERSECT` > `UNION` / `EXCEPT` の優先順位で項にまとめ、
@@ -677,10 +723,11 @@ module internal Plan =
         else
             planCompoundCWith runner outer k ctx stmt
 
-    /// 計画を実行して(ヘッダ, Op)を継続へ渡す。
-    let private executePlan k (plan: PlannedQuery) =
+    /// 計画を実行して(ヘッダ, Op)を返す。
+    /// 継続は受け取らない。
+    let private executePlan (plan: PlannedQuery) =
         OptimizerExec.exec plan.Context plan.Tree plan.Input
-        >>= fun op -> k (plan.Header, op)
+        |> Result.map (fun op -> plan.Header, op)
 
     /// サブクエリを解決してから論理木を組んで実行する（CPS）。
     let private planSelectCWith
@@ -690,7 +737,15 @@ module internal Plan =
         (stmt: SelectStatement)
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         =
-        planCoreCWith runner outer (executePlan k) ctx stmt
+        planCoreCWith
+            runner
+            outer
+            (fun plan ->
+                match executePlan plan with
+                | Ok result -> k result
+                | Error e -> err e)
+            ctx
+            stmt
 
     /// 相関サブクエリを外側行ごとに再計画して実行する。
     /// 外側参照を値へ置換した文を渡すので、ここから先は通常のサブクエリ解決と同じ経路を通る。

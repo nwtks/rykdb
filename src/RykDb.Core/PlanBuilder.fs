@@ -16,16 +16,16 @@ module internal PlanBuilder =
     /// `derived` は計画済みの派生テーブル（別名の小文字 -> 計画）。
     let buildLogicalWith (ctx: ExecContext) (stmt: SelectStatement) (derived: Map<string, PlannedQuery>) =
         result {
-            let! bindings = JoinPlanning.bindTables ctx derived stmt
+            let! bindings = JoinBuild.bindTables ctx derived stmt
             let! () = validateFromOf stmt
-            let allSchema = JoinPlanning.concatSchemas bindings
-            let! () = JoinPlanning.validateStars stmt allSchema
+            let allSchema = JoinBuild.concatSchemas bindings
+            let! () = JoinBuild.validateStars stmt allSchema
             let! predicates = PlanBuilderPredicates.qualifiedPredicatesOf allSchema stmt
             let setup = PlanBuilderPredicates.bindingSetupOf ctx bindings predicates stmt
             let! scans', estimates = PlanBuilderPredicates.scansAndEstimatesOf ctx setup bindings
 
             let! joined, usedJoinPredicates =
-                PlanBuilderJoin.joinTree ctx stmt scans' estimates setup.StatsOf setup.JoinPredicates bindings
+                JoinBuildPlan.joinTree ctx stmt scans' estimates setup.StatsOf setup.JoinPredicates bindings
 
             let remaining =
                 PlanBuilderPredicates.remainingPredicatesOf setup bindings usedJoinPredicates

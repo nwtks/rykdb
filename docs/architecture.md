@@ -190,7 +190,7 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 | `Eval`、`Scalar`                                                                                                                                                                                                                               | 式評価とスカラー関数                                                                          |
 | `Op`、`OpsFilter`、`OpsProject`、`OpsSort`、`OpsDistinct`、`OpsSetOp`、`OpsAggregate`、`ExtSort`、`SpillRun`、`Spill`                                                                                                                          | pull演算子、ソート、集約、退避                                                                |
 | `OpsJoinNested`、`OpsJoinHash`、`OpsJoinMerge`、`OpsJoinSemiAnti`、`OpsJoinMark`、`OpsJoinShared`                                                                                                                                              | 結合（入れ子・ハッシュ・マージ・セミ / アンチ・マーク）                                       |
-| `Logical`、`CostModel`、`Analyzer`、`JoinOrder`、`JoinPlanning`、`PlanBuilderPredicates`、`PlanBuilderSelect`、`PlanBuilderJoinTypes`、`PlanBuilderJoinStep`、`PlanBuilderJoinOrder`、`PlanBuilderJoinBushy`、`PlanBuilderJoin`、`PlanBuilder` | 論理代数、統計、結合順、述語分類、集約・並び、結合型・昇格・順序・bushy・積み上げ、計画の入口 |
+| `Logical`、`CostModel`、`Analyzer`、`JoinOrder`、`JoinBuild`、`PlanBuilderPredicates`、`PlanBuilderSelect`、`JoinBuildTypes`、`JoinBuildStep`、`JoinBuildOrder`、`JoinBuildBushy`、`JoinBuildPlan`、`PlanBuilder` | 論理代数、統計、結合順、述語分類、集約・並び、結合型・昇格・順序・bushy・積み上げ、計画の入口 |
 | `OutputSchema`、`ScanNeeds`、`JoinPlan`、`OptimizerJoinExec`、`OptimizerJoinFrames`、`OptimizerExec`、`PlanExplain`、`DecorrelateShared`、`DecorrelateSemi`、`DecorrelateScalar`、`DecorrelateMark`、`Decorrelate`                             | 物理計画、実行、EXPLAIN、相関解除                                                             |
 | `PlanScope`、`PlanCorrelated`、`PlanSetOp`、`Plan`                                                                                                                                                                                             | 外側スコープ、相関実行、集合演算、計画の入口                                                  |
 | `RowKey`、`RowDml`、`ForeignKey`、`ExecContext`、`DmlOpsShared`、`DmlOpsInsert`、`DmlOpsUpdate`、`DmlOpsDelete`、`DmlOps`                                                                                                                         | DMLと参照整合性                                                                               |
@@ -212,10 +212,10 @@ Errors -> Types -> LoadedRow -> Writer -> Cursor -> Serialization -> KeyCodec ->
     -> AggExpr -> OpsFilter -> OpsProject -> OpsSort -> OpsDistinct -> OpsSetOp -> OpsAggregate
     -> RowKey -> RowDml -> ForeignKey -> ExecContext
     -> DmlOpsShared -> DmlOpsInsert -> DmlOpsUpdate -> DmlOpsDelete -> DmlOps -> Binder
-    -> Logical -> CostModel -> Analyzer -> JoinOrder -> JoinPlanning
+    -> Logical -> CostModel -> Analyzer -> JoinOrder -> JoinBuild
     -> PlanBuilderPredicates -> PlanBuilderSelect
-    -> PlanBuilderJoinTypes -> PlanBuilderJoinStep -> PlanBuilderJoinOrder
-    -> PlanBuilderJoinBushy -> PlanBuilderJoin -> PlanBuilder
+    -> JoinBuildTypes -> JoinBuildStep -> JoinBuildOrder
+    -> JoinBuildBushy -> JoinBuildPlan -> PlanBuilder
     -> OutputSchema -> ScanNeeds -> JoinPlan -> OptimizerJoinExec -> OptimizerJoinFrames -> OptimizerExec -> PlanExplain -> ValueSet
     -> DecorrelateShared -> DecorrelateSemi -> DecorrelateScalar -> DecorrelateMark -> Decorrelate
     -> PlanScope -> PlanCorrelated -> PlanSetOp -> Plan
@@ -695,7 +695,7 @@ LEFTは左行を保存するため常に右をbuildする。
   `Spill.Partitions`本のパーティション固定費を加えたスピルペナルティを加える。
   bushyの分割コストも同じ式を使う。
 - 複数索引の選択はprefix NDVが小さい索引を優先する。
-- `PlanBuilderJoinOrder`は左深木を基本に組み立てる（`Bushy`のときは1段の分割木）。
+- `JoinBuildOrder`は左深木を基本に組み立てる（`Bushy`のときは1段の分割木）。
   `Logical.Join`の右は結合の部分木も許容し、
   `Optimizer`は`outputOf`で部分木の出力スキーマを作業リストで求め、
   INLを無効化して実行する（bushyの土台）。
@@ -728,7 +728,7 @@ INLは左行数 × probe単価（一意0.5 / 非一意0.8）と出力行数で�
 
 #### LEFT JOINを跨ぐ繰り上げ
 
-`PlanBuilderJoinStep`は、`LEFT JOIN`より後ろに書かれたINNERを先頭のINNER区間へ繰り上げてから結合順を決める。
+`JoinBuildStep`は、`LEFT JOIN`より後ろに書かれたINNERを先頭のINNER区間へ繰り上げてから結合順を決める。
 繰り上げる条件は次のとおり。
 
 - INNERのONが修飾名だけで書かれ、参照が先頭INNER区間（と繰り上げ済みのINNER）で閉じている。

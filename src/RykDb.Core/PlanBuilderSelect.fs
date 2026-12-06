@@ -236,7 +236,7 @@ module internal PlanBuilderSelect =
 
     /// 走査順で間に合うなら並び替えを省略する。
     let private sortTreeOf (ctx: ExecContext) (stmt: SelectStatement) (schema: Schema) keys tree =
-        if JoinPlanning.sortIsRedundant ctx stmt schema keys tree then
+        if JoinBuild.sortIsRedundant ctx stmt schema keys tree then
             tree
         else
             Logical.Sort(keys, tree)
@@ -272,7 +272,7 @@ module internal PlanBuilderSelect =
     let private countOf (label: string) (e: Expr option) (defaultValue: int) =
         match e with
         | None -> ret defaultValue
-        | Some e -> JoinPlanning.evalCount label e
+        | Some e -> JoinBuild.evalCount label e
 
     /// LIMIT / OFFSETを張る。
     let private applyLimit (stmt: SelectStatement) (tree: Logical) =
@@ -305,7 +305,7 @@ module internal PlanBuilderSelect =
         (joined: Logical)
         =
         result {
-            let! filtered = JoinPlanning.withPredicates remaining joined
+            let! filtered = JoinBuild.withPredicates remaining joined
             let! withAgg = applyAggregate allSchema stmt filtered
             let! withSorted = applySort ctx stmt allSchema withAgg
             let! projected = projectedTreeOf allSchema stmt withSorted
@@ -338,7 +338,7 @@ module internal PlanBuilderSelect =
     let private countValueOf (label: string) (e: Expr option) (defaultValue: int) =
         match e with
         | None -> ret defaultValue
-        | Some e -> JoinPlanning.evalCount label e
+        | Some e -> JoinBuild.evalCount label e
 
     /// LIMIT / OFFSETを評価する。
     let private limitOffsetOf (stmt: SelectStatement) =

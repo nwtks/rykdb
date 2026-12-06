@@ -1,10 +1,10 @@
 // ===========================================================================
-// PlanBuilderJoinOrder — 結合辺、ON述語の分類、結合順戦略、緩和計画。
+// JoinBuildOrder — 結合辺、ON述語の分類、結合順戦略、緩和計画。
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal PlanBuilderJoinOrder =
+module internal JoinBuildOrder =
     /// ONを修飾する（失敗したら元の式）。
     let private qualifyOnOf (segmentSchema: Schema) (i: int) (j: JoinClause) =
         match Binder.qualify segmentSchema j.On with
@@ -32,13 +32,13 @@ module internal PlanBuilderJoinOrder =
         qualifiedOns
         |> List.collect (fun (_, _, q) ->
             match q with
-            | Some e -> JoinPlanning.equiLinks segmentSchema e |> List.map (edgeOf edgeSelectivity)
+            | Some e -> JoinBuild.equiLinks segmentSchema e |> List.map (edgeOf edgeSelectivity)
             | None -> [])
 
     /// 結合キー相等なら列写像を、そうでなければ空写像を返す。
     let private keyColumnsOf (keySchema: Schema) (p: Expr) =
         if CostModel.isJoinKeyEquality keySchema p then
-            JoinPlanning.equalityColumns p
+            JoinBuild.equalityColumns p
         else
             Map.empty
 
@@ -72,7 +72,7 @@ module internal PlanBuilderJoinOrder =
     /// 昇格できるON述語を取り出す。
     let private movableOnOf (i: int) (q: Expr option) =
         q
-        |> Option.bind (fun e -> JoinPlanning.referencedTables e |> Option.map (fun refs -> i, refs, e))
+        |> Option.bind (fun e -> JoinBuild.referencedTables e |> Option.map (fun refs -> i, refs, e))
 
     /// 結合に昇格できるON述語（参照テーブルが全て判明しているもの）。
     let movableOns (qualifiedOns: (int * JoinClause * Expr option) list) =
@@ -81,7 +81,7 @@ module internal PlanBuilderJoinOrder =
     /// 昇格できないON述語を取り出す。
     let private unmovableOnOf (i: int) (q: Expr option) =
         match q with
-        | Some e when (JoinPlanning.referencedTables e).IsNone -> Some(i, e)
+        | Some e when (JoinBuild.referencedTables e).IsNone -> Some(i, e)
         | _ -> None
 
     /// どの結合にも昇格できないON述語（実行時に結合の上のFilterで評価する）。
@@ -90,7 +90,7 @@ module internal PlanBuilderJoinOrder =
 
     /// ONの参照先が判明しているか。
     let private canReorderOnOf (q: Expr option) =
-        q |> Option.forall (JoinPlanning.referencedTables >> Option.isSome)
+        q |> Option.forall (JoinBuild.referencedTables >> Option.isSome)
 
     /// ONの参照先が全て判明しているか（未修飾列・相関・曖昧列が無いか）。
     /// 判明していればONを昇格できるので結合順を並べ替えても意味が変わらない。
@@ -102,15 +102,15 @@ module internal PlanBuilderJoinOrder =
     let private initialOrderOf (input: SegmentInput) (acc: Logical) =
         match input.Bindings with
         | first :: _ ->
-            JoinPlanning.bindingTableSchema first
-            |> Option.bind (fun schema -> PlanBuilderJoinTypes.scanOrderOf schema acc)
+            JoinBuild.bindingTableSchema first
+            |> Option.bind (fun schema -> JoinBuildTypes.scanOrderOf schema acc)
         | [] -> None
 
     /// 区間の結合項目を作る。
     let private joinItemsOf (input: SegmentInput) (inner: (int * JoinClause) list) =
         inner
         |> List.map (fun (i, _) ->
-            JoinPlanning.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
+            JoinBuild.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
 
     /// 戦略に応じた結合順を選ぶ。
     let private orderForStrategyOf input estimate initialRowBytes joined initialOrder workMemBytes edges items =
@@ -131,7 +131,7 @@ module internal PlanBuilderJoinOrder =
         (inner: (int * JoinClause) list)
         =
         let initialOrder = initialOrderOf input acc
-        let initialRowBytes = PlanBuilderJoinTypes.initialRowBytesOf accSchema
+        let initialRowBytes = JoinBuildTypes.initialRowBytesOf accSchema
         let items = joinItemsOf input inner
         let estimate = input.Estimate acc
         orderForStrategyOf input estimate initialRowBytes joined initialOrder workMemBytes edges items
@@ -151,7 +151,7 @@ module internal PlanBuilderJoinOrder =
         if canReorder then
             chooseOrderOf acc accSchema joined edges workMemBytes input inner
         else
-            inner |> List.map (fun (i, _) -> JoinPlanning.lowerName input.Bindings.[i])
+            inner |> List.map (fun (i, _) -> JoinBuild.lowerName input.Bindings.[i])
 
     /// 先頭テーブルを固定した緩和計画の候補を求める。
     let private candidateOf allItems (workMemBytes: float) (edges: JoinOrderEdge list) firstItem =
@@ -198,9 +198,9 @@ module internal PlanBuilderJoinOrder =
         (input: SegmentInput)
         =
         if allowFirstRelax && input.Ctx.JoinOrder = JoinOrderStrategy.Dp && canReorder then
-            let allTables = PlanBuilderJoinTypes.allTablesOf inner
-            let allByName = PlanBuilderJoinTypes.allByNameOf input allTables
-            let allItems = PlanBuilderJoinTypes.allItemsOf input allTables
+            let allTables = JoinBuildTypes.allTablesOf inner
+            let allByName = JoinBuildTypes.allByNameOf input allTables
+            let allItems = JoinBuildTypes.allItemsOf input allTables
             let candidates = relaxedCandidatesOf allItems workMemBytes edges
             relaxedResultOf candidates allByName
         else

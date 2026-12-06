@@ -5,7 +5,7 @@ src/RykDb.Core/Decorrelate.fs|rewriteNode|rewriteNode|call
 src/RykDb.Core/ExecContext.fs|fetchGo/fetchAdvance|fetchAdvance|call
 src/RykDb.Core/ExecContext.fs|fetchGo/fetchAdvance|fetchGo|call
 src/RykDb.Core/ExtSort.fs|mergeRuns|mergeRuns|call
-src/RykDb.Core/JoinPlanning.fs|foldBushy|foldBushy|call
+src/RykDb.Core/JoinBuild.fs|foldBushy|foldBushy|call
 src/RykDb.Core/Op.fs|append|append|call
 src/RykDb.Core/Op.fs|filterSeekMatch|filterSeekMatch|call
 src/RykDb.Core/Op.fs|map|map|call

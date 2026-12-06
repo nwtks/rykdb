@@ -1,5 +1,5 @@
 // ===========================================================================
-// JoinPlanning — 結合順の材料・bushy木・結合ノードの組み立て。
+// JoinBuild — 結合順の材料・bushy木・結合ノードの組み立て。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -29,7 +29,7 @@ type internal BushyNode =
         UsedWhere: Set<int>
     }
 
-module internal JoinPlanning =
+module internal JoinBuild =
     /// 木が主キー順の単一走査かを調べる（Filterは透過的にたどる）。
     [<TailCall>]
     let rec private scanOfPrimaryKeyOrder (tree: Logical) =

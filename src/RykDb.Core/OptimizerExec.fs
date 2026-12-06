@@ -115,253 +115,283 @@ module internal OptimizerExec =
                 )
             | _ -> hint |> Option.map (fun h -> addClamp offset h)
 
-    /// 論理木を1ノードずつ処理する。
+    /// 結合アルゴリズムから、左部分木評価後に積むフレームを選ぶ。
+    let private joinEvalFrameOf (frame: JoinFrame) =
+        match frame.Algorithm with
+        | JoinAlgorithm.IndexNestedLoop _ -> JoinIndexLeftFrame frame
+        | _ -> JoinRightFrame frame
+
+    /// セミ/アンチのうちアンチかどうかを判定する。
+    let private isAntiJoin =
+        function
+        | Logical.AntiJoin _ -> true
+        | _ -> false
+
+    /// 内側の計画へ外側の走査・計測設定を引き継ぐ。
+    let private innerContextOf (ctx: ExecContext) (plan: PlannedQuery) =
+        { plan.Context with
+            ScanNeeds = ctx.ScanNeeds
+            RowCounts = ctx.RowCounts
+        }
+
+    /// 子が索引走査なら、被覆列を求めるための表名と索引名を返す。
+    let private coveredIndexNameOf =
+        function
+        | Logical.Scan(name, ScanMethod.IndexLookup(indexName, _))
+        | Logical.Scan(name, ScanMethod.IndexRangeScan(indexName, _, _)) -> Some(name, indexName)
+        | _ -> None
+
+    /// 被覆列だけで評価できる述語と残りへ分割する。
+    let private preFilterSplitOf (ctx: ExecContext) (childSchema: Schema) (child: Logical) (p: Expr) =
+        match coveredIndexNameOf child with
+        | Some(name, indexName) ->
+            let covered = coveredColumns ctx name indexName
+
+            Predicate.splitConjuncts p
+            |> List.partition (fun conjunct ->
+                ScanNeeds.scanRefsOf childSchema conjunct
+                |> Set.forall (fun i -> Set.contains i covered))
+        | None -> [], Predicate.splitConjuncts p
+
+    /// 子へ渡す事前フィルタと、親で残す述語を求める。
+    let private filterInputsOf (ctx: ExecContext) (childSchema: Schema) (child: Logical) (p: Expr) =
+        let preConjuncts, remaining = preFilterSplitOf ctx childSchema child p
+        Predicate.joinConjuncts preConjuncts, Predicate.joinConjuncts remaining
+
+    /// ソートキーの相関サブクエリへ行の写しを挟む。
+    let private adaptSortKeysOf (root: Schema) (childSchema: Schema) (keys: SortKey list) =
+        keys
+        |> List.map (fun k ->
+            { k with
+                Expression = OptimizerJoinExec.adaptCorrelated root childSchema k.Expression
+            })
+
+    /// 射影項目の相関サブクエリへ行の写しを挟む。
+    let private adaptProjectItemsOf (root: Schema) (childSchema: Schema) (items: SelectItem list) =
+        items
+        |> List.map (fun i ->
+            { i with
+                Expression = OptimizerJoinExec.adaptCorrelated root childSchema i.Expression
+            })
+
+    /// OFFSET / LIMIT をOpへ適用する。
+    let private applyLimit (offset: int) (limit: int) (op: Op) =
+        let skipped = if offset > 0 then Op.skip offset op else op
+        if limit >= 0 then Op.take limit skipped else skipped
+
+    /// 完了した集合演算の枝を実行順へ戻す。
+    let private completedBranchesOf (op: Op) (doneOps: Op list) = List.rev (op :: doneOps)
+
+    /// 評価ステップを実行する（EvalNode / ApplyOp の振り分けだけ）。
     /// `root` は実行するクエリの入力スキーマ（FROM順）で、
     /// 相関サブクエリの外側行を詰め替えるときに使う。
     /// 継続はExecFrame listに積むので、ラッパの深さに依存せずスタックは一定。
     [<TailCall>]
     let rec private run (ctx: ExecContext) (root: Schema) (memo: OutputSchemaMemo) (frames: ExecFrame list) =
         function
-        | EvalNode(node, inSchema, hint, preFilter) ->
-            match node with
-            | Logical.Join(kind, name, on, lTree, rTree) ->
-                let frame, leftSchema =
-                    OptimizerJoinFrames.buildJoinFrame ctx root memo inSchema node kind name on lTree rTree
-
-                match frame.Algorithm with
-                | JoinAlgorithm.IndexNestedLoop _ ->
-                    run ctx root memo (JoinIndexLeftFrame frame :: frames) (EvalNode(lTree, leftSchema, None, None))
-                | _ -> run ctx root memo (JoinRightFrame frame :: frames) (EvalNode(lTree, leftSchema, None, None))
-            | Logical.SemiJoin(on, lTree, rTree)
-            | Logical.AntiJoin(on, lTree, rTree) ->
-                let isAnti =
-                    match node with
-                    | Logical.AntiJoin _ -> true
-                    | _ -> false
-
-                let frame, leftSchema =
-                    OptimizerJoinFrames.buildSemiAntiFrame ctx root memo inSchema node isAnti on lTree rTree
-
-                run ctx root memo (SemiJoinRightFrame frame :: frames) (EvalNode(lTree, leftSchema, None, None))
-            | Logical.MarkJoin(markerName, whereOn, keyOn, nullKey, lTree, rTree) ->
-                let frame, leftSchema =
-                    OptimizerJoinFrames.buildMarkFrame
-                        ctx
-                        root
-                        memo
-                        inSchema
-                        node
-                        markerName
-                        whereOn
-                        keyOn
-                        nullKey
-                        lTree
-                        rTree
-
-                run ctx root memo (MarkJoinRightFrame frame :: frames) (EvalNode(lTree, leftSchema, None, None))
-            | Logical.Values values -> run ctx root memo frames (ApplyOp(Op.ofRow values))
-            | Logical.Derived plan ->
-                let innerCtx =
-                    { plan.Context with
-                        ScanNeeds = ctx.ScanNeeds
-                        RowCounts = ctx.RowCounts
-                    }
-
-                run
-                    innerCtx
-                    plan.Input
-                    memo
-                    (DerivedFrame(ctx, root) :: frames)
-                    (EvalNode(plan.Tree, plan.Input, None, None))
-            | Logical.SetOp(_, []) -> run ctx root memo frames (ApplyOp Op.Empty)
-            | Logical.SetOp(kind, plan :: rest) ->
-                let innerCtx =
-                    { plan.Context with
-                        ScanNeeds = ctx.ScanNeeds
-                        RowCounts = ctx.RowCounts
-                    }
-
-                run
-                    innerCtx
-                    plan.Input
-                    memo
-                    (SetOpFrame(kind, ctx, root, [], rest) :: frames)
-                    (EvalNode(plan.Tree, plan.Input, None, None))
-            | Logical.Scan(name, method) ->
-                match OptimizerJoinExec.execScan node ctx name method preFilter hint with
-                | Ok op -> run ctx root memo frames (ApplyOp(countOutput ctx node op))
-                | Error e -> err e
-            | Logical.Filter(p, child) ->
-                let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
-
-                let preConjuncts, remaining =
-                    match child with
-                    | Logical.Scan(name, ScanMethod.IndexLookup(indexName, _))
-                    | Logical.Scan(name, ScanMethod.IndexRangeScan(indexName, _, _)) ->
-                        let covered = coveredColumns ctx name indexName
-
-                        Predicate.splitConjuncts p
-                        |> List.partition (fun conjunct ->
-                            ScanNeeds.scanRefsOf childSchema conjunct
-                            |> Set.forall (fun i -> Set.contains i covered))
-                    | _ -> [], Predicate.splitConjuncts p
-
-                let preFilter = Predicate.joinConjuncts preConjuncts
-                let remainingExpr = Predicate.joinConjuncts remaining
-
-                match remainingExpr with
-                | Some rest ->
-                    let rest = OptimizerJoinExec.adaptCorrelated root childSchema rest
-
-                    run
-                        ctx
-                        root
-                        memo
-                        (FilterFrame(rest, childSchema) :: frames)
-                        (EvalNode(child, inSchema, None, preFilter))
-                | None -> run ctx root memo frames (EvalNode(child, inSchema, None, preFilter))
-            | Logical.Aggregate(groupBy, aggs, child) ->
-                let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
-
-                run
-                    ctx
-                    root
-                    memo
-                    (AggregateFrame(node, groupBy, aggs, childSchema) :: frames)
-                    (EvalNode(child, inSchema, None, None))
-            | Logical.Having(h, aggs, groupBy, child) ->
-                run ctx root memo (HavingFrame(h, aggs, groupBy) :: frames) (EvalNode(child, inSchema, None, None))
-            | Logical.Distinct child ->
-                run ctx root memo (DistinctFrame :: frames) (EvalNode(child, inSchema, None, None))
-            | Logical.Sort(keys, child) ->
-                let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
-
-                let groupBy, aggs =
-                    match aggregateOf child with
-                    | Some(groupBy, aggs) -> groupBy, aggs
-                    | None -> [], []
-
-                let keys =
-                    keys
-                    |> List.map (fun k ->
-                        { k with
-                            Expression = OptimizerJoinExec.adaptCorrelated root childSchema k.Expression
-                        })
-
-                run
-                    ctx
-                    root
-                    memo
-                    (SortFrame(keys, childSchema, groupBy, aggs) :: frames)
-                    (EvalNode(child, inSchema, None, None))
-            | Logical.Limit(offset, limit, child) ->
-                let childHint = childLimitHint offset limit hint
-
-                run ctx root memo (LimitFrame(offset, limit) :: frames) (EvalNode(child, inSchema, childHint, None))
-            | Logical.Project(items, child) ->
-                let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
-                let groupBy = groupByOf child
-
-                let items =
-                    items
-                    |> List.map (fun i ->
-                        { i with
-                            Expression = OptimizerJoinExec.adaptCorrelated root childSchema i.Expression
-                        })
-
-                run
-                    ctx
-                    root
-                    memo
-                    (ProjectFrame(items, inSchema, childSchema, groupBy) :: frames)
-                    (EvalNode(child, inSchema, hint, None))
+        | EvalNode(node, inSchema, hint, preFilter) -> evalNode ctx root memo frames node inSchema hint preFilter
         | ApplyOp op ->
             match frames with
             | [] -> ret op
-            | frame :: rest ->
-                match frame with
-                | DerivedFrame(outerCtx, outerRoot) -> run outerCtx outerRoot memo rest (ApplyOp op)
-                | FilterFrame(p, childSchema) ->
-                    match OpsFilter.filter childSchema p op with
-                    | Ok filtered -> run ctx root memo rest (ApplyOp filtered)
-                    | Error e -> err e
-                | AggregateFrame(node, groupBy, aggs, inSchema) ->
-                    match OpsAggregate.aggregate ctx.Budget inSchema groupBy aggs op with
-                    | Ok aggregated -> run ctx root memo rest (ApplyOp(countOutput ctx node aggregated))
-                    | Error e -> err e
-                | HavingFrame(h, aggs, groupBy) ->
-                    match OpsAggregate.havingFilter groupBy aggs h with
-                    | Error e -> err e
-                    | Ok p -> run ctx root memo rest (ApplyOp(Op.filter p op))
-                | DistinctFrame -> run ctx root memo rest (ApplyOp(OpsDistinct.distinct ctx.Budget op))
-                | SortFrame(keys, childSchema, groupBy, aggs) ->
-                    match OpsSort.sortBy ctx.Budget childSchema groupBy aggs keys op with
-                    | Ok sorted -> run ctx root memo rest (ApplyOp sorted)
-                    | Error e -> err e
-                | LimitFrame(offset, limit) ->
-                    let skipped = if offset > 0 then Op.skip offset op else op
-                    let limited = if limit >= 0 then Op.take limit skipped else skipped
-                    run ctx root memo rest (ApplyOp limited)
-                | ProjectFrame(items, expandSchema, evalSchema, groupBy) ->
-                    match OpsProject.project expandSchema evalSchema groupBy items op with
-                    | Ok projected -> run ctx root memo rest (ApplyOp projected)
-                    | Error e -> err e
-                | JoinIndexLeftFrame frame ->
-                    match OptimizerJoinExec.execIndexJoin ctx frame op with
-                    | Ok joined -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node joined))
-                    | Error e -> err e
-                | JoinRightFrame frame ->
-                    run
-                        ctx
-                        root
-                        memo
-                        (JoinApplyFrame(frame, op) :: rest)
-                        (EvalNode(frame.Right, frame.RightSchema, None, None))
-                | JoinApplyFrame(frame, leftOp) ->
-                    match OptimizerJoinExec.execJoin ctx frame leftOp op with
-                    | Ok joined -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node joined))
-                    | Error e -> err e
-                | SemiJoinRightFrame frame ->
-                    run
-                        ctx
-                        root
-                        memo
-                        (SemiJoinApplyFrame(frame, op) :: rest)
-                        (EvalNode(frame.Right, frame.RightSchema, None, None))
-                | SemiJoinApplyFrame(frame, leftOp) ->
-                    match OptimizerJoinExec.execSemiAntiJoin ctx frame leftOp op with
-                    | Ok filtered -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node filtered))
-                    | Error e -> err e
-                | MarkJoinRightFrame frame ->
-                    run
-                        ctx
-                        root
-                        memo
-                        (MarkJoinApplyFrame(frame, op) :: rest)
-                        (EvalNode(frame.Right, frame.RightSchema, None, None))
-                | MarkJoinApplyFrame(frame, leftOp) ->
-                    match OptimizerJoinExec.execMarkJoin ctx frame leftOp op with
-                    | Ok marked -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node marked))
-                    | Error e -> err e
-                | SetOpFrame(kind, outerCtx, outerRoot, doneOps, []) ->
-                    let branches = List.rev (op :: doneOps)
+            | frame :: rest -> applyOp ctx root memo frame rest op
 
-                    match OpsSetOp.combine outerCtx.Budget kind branches with
-                    | Ok combined -> run outerCtx outerRoot memo rest (ApplyOp combined)
-                    | Error e -> err e
-                | SetOpFrame(kind, outer, outerRoot, doneOps, plan :: plans) ->
-                    let innerCtx =
-                        { plan.Context with
-                            ScanNeeds = outer.ScanNeeds
-                            RowCounts = outer.RowCounts
-                        }
+    /// 論理ノードを1つ評価し、次ステップを `run` へ渡す。
+    and [<TailCall>] private evalNode
+        (ctx: ExecContext)
+        (root: Schema)
+        (memo: OutputSchemaMemo)
+        (frames: ExecFrame list)
+        (node: Logical)
+        (inSchema: Schema)
+        (hint: int option)
+        (preFilter: Expr option)
+        =
+        match node with
+        | Logical.Join(kind, name, on, lTree, rTree) ->
+            let frame, leftSchema =
+                OptimizerJoinFrames.buildJoinFrame ctx root memo inSchema node kind name on lTree rTree
 
-                    run
-                        innerCtx
-                        plan.Input
-                        memo
-                        (SetOpFrame(kind, outer, outerRoot, op :: doneOps, plans) :: rest)
-                        (EvalNode(plan.Tree, plan.Input, None, None))
+            run ctx root memo (joinEvalFrameOf frame :: frames) (EvalNode(lTree, leftSchema, None, None))
+        | Logical.SemiJoin(on, lTree, rTree)
+        | Logical.AntiJoin(on, lTree, rTree) ->
+            let isAnti = isAntiJoin node
+
+            let frame, leftSchema =
+                OptimizerJoinFrames.buildSemiAntiFrame ctx root memo inSchema node isAnti on lTree rTree
+
+            run ctx root memo (SemiJoinRightFrame frame :: frames) (EvalNode(lTree, leftSchema, None, None))
+        | Logical.MarkJoin(markerName, whereOn, keyOn, nullKey, lTree, rTree) ->
+            let frame, leftSchema =
+                OptimizerJoinFrames.buildMarkFrame
+                    ctx
+                    root
+                    memo
+                    inSchema
+                    node
+                    markerName
+                    whereOn
+                    keyOn
+                    nullKey
+                    lTree
+                    rTree
+
+            run ctx root memo (MarkJoinRightFrame frame :: frames) (EvalNode(lTree, leftSchema, None, None))
+        | Logical.Values values -> run ctx root memo frames (ApplyOp(Op.ofRow values))
+        | Logical.Derived plan ->
+            run
+                (innerContextOf ctx plan)
+                plan.Input
+                memo
+                (DerivedFrame(ctx, root) :: frames)
+                (EvalNode(plan.Tree, plan.Input, None, None))
+        | Logical.SetOp(_, []) -> run ctx root memo frames (ApplyOp Op.Empty)
+        | Logical.SetOp(kind, plan :: rest) ->
+            run
+                (innerContextOf ctx plan)
+                plan.Input
+                memo
+                (SetOpFrame(kind, ctx, root, [], rest) :: frames)
+                (EvalNode(plan.Tree, plan.Input, None, None))
+        | Logical.Scan(name, method) ->
+            match OptimizerJoinExec.execScan node ctx name method preFilter hint with
+            | Ok op -> run ctx root memo frames (ApplyOp(countOutput ctx node op))
+            | Error e -> err e
+        | Logical.Filter(p, child) ->
+            let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
+            let preFilter, remainingExpr = filterInputsOf ctx childSchema child p
+
+            match remainingExpr with
+            | Some rest ->
+                let rest = OptimizerJoinExec.adaptCorrelated root childSchema rest
+
+                run
+                    ctx
+                    root
+                    memo
+                    (FilterFrame(rest, childSchema) :: frames)
+                    (EvalNode(child, inSchema, None, preFilter))
+            | None -> run ctx root memo frames (EvalNode(child, inSchema, None, preFilter))
+        | Logical.Aggregate(groupBy, aggs, child) ->
+            let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
+
+            run
+                ctx
+                root
+                memo
+                (AggregateFrame(node, groupBy, aggs, childSchema) :: frames)
+                (EvalNode(child, inSchema, None, None))
+        | Logical.Having(h, aggs, groupBy, child) ->
+            run ctx root memo (HavingFrame(h, aggs, groupBy) :: frames) (EvalNode(child, inSchema, None, None))
+        | Logical.Distinct child -> run ctx root memo (DistinctFrame :: frames) (EvalNode(child, inSchema, None, None))
+        | Logical.Sort(keys, child) ->
+            let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
+
+            let groupBy, aggs =
+                match aggregateOf child with
+                | Some(groupBy, aggs) -> groupBy, aggs
+                | None -> [], []
+
+            let keys = adaptSortKeysOf root childSchema keys
+
+            run
+                ctx
+                root
+                memo
+                (SortFrame(keys, childSchema, groupBy, aggs) :: frames)
+                (EvalNode(child, inSchema, None, None))
+        | Logical.Limit(offset, limit, child) ->
+            let childHint = childLimitHint offset limit hint
+            run ctx root memo (LimitFrame(offset, limit) :: frames) (EvalNode(child, inSchema, childHint, None))
+        | Logical.Project(items, child) ->
+            let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
+            let groupBy = groupByOf child
+            let items = adaptProjectItemsOf root childSchema items
+
+            run
+                ctx
+                root
+                memo
+                (ProjectFrame(items, inSchema, childSchema, groupBy) :: frames)
+                (EvalNode(child, inSchema, hint, None))
+
+    /// 上がってきたOpをフレームへ適用し、次ステップを `run` へ渡す。
+    and [<TailCall>] private applyOp
+        (ctx: ExecContext)
+        (root: Schema)
+        (memo: OutputSchemaMemo)
+        (frame: ExecFrame)
+        (rest: ExecFrame list)
+        (op: Op)
+        =
+        match frame with
+        | DerivedFrame(outerCtx, outerRoot) -> run outerCtx outerRoot memo rest (ApplyOp op)
+        | FilterFrame(p, childSchema) ->
+            match OpsFilter.filter childSchema p op with
+            | Ok filtered -> run ctx root memo rest (ApplyOp filtered)
+            | Error e -> err e
+        | AggregateFrame(node, groupBy, aggs, inSchema) ->
+            match OpsAggregate.aggregate ctx.Budget inSchema groupBy aggs op with
+            | Ok aggregated -> run ctx root memo rest (ApplyOp(countOutput ctx node aggregated))
+            | Error e -> err e
+        | HavingFrame(h, aggs, groupBy) ->
+            match OpsAggregate.havingFilter groupBy aggs h with
+            | Error e -> err e
+            | Ok p -> run ctx root memo rest (ApplyOp(Op.filter p op))
+        | DistinctFrame -> run ctx root memo rest (ApplyOp(OpsDistinct.distinct ctx.Budget op))
+        | SortFrame(keys, childSchema, groupBy, aggs) ->
+            match OpsSort.sortBy ctx.Budget childSchema groupBy aggs keys op with
+            | Ok sorted -> run ctx root memo rest (ApplyOp sorted)
+            | Error e -> err e
+        | LimitFrame(offset, limit) -> run ctx root memo rest (ApplyOp(applyLimit offset limit op))
+        | ProjectFrame(items, expandSchema, evalSchema, groupBy) ->
+            match OpsProject.project expandSchema evalSchema groupBy items op with
+            | Ok projected -> run ctx root memo rest (ApplyOp projected)
+            | Error e -> err e
+        | JoinIndexLeftFrame frame ->
+            match OptimizerJoinExec.execIndexJoin ctx frame op with
+            | Ok joined -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node joined))
+            | Error e -> err e
+        | JoinRightFrame frame ->
+            run ctx root memo (JoinApplyFrame(frame, op) :: rest) (EvalNode(frame.Right, frame.RightSchema, None, None))
+        | JoinApplyFrame(frame, leftOp) ->
+            match OptimizerJoinExec.execJoin ctx frame leftOp op with
+            | Ok joined -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node joined))
+            | Error e -> err e
+        | SemiJoinRightFrame frame ->
+            run
+                ctx
+                root
+                memo
+                (SemiJoinApplyFrame(frame, op) :: rest)
+                (EvalNode(frame.Right, frame.RightSchema, None, None))
+        | SemiJoinApplyFrame(frame, leftOp) ->
+            match OptimizerJoinExec.execSemiAntiJoin ctx frame leftOp op with
+            | Ok filtered -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node filtered))
+            | Error e -> err e
+        | MarkJoinRightFrame frame ->
+            run
+                ctx
+                root
+                memo
+                (MarkJoinApplyFrame(frame, op) :: rest)
+                (EvalNode(frame.Right, frame.RightSchema, None, None))
+        | MarkJoinApplyFrame(frame, leftOp) ->
+            match OptimizerJoinExec.execMarkJoin ctx frame leftOp op with
+            | Ok marked -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node marked))
+            | Error e -> err e
+        | SetOpFrame(kind, outerCtx, outerRoot, doneOps, []) ->
+            let branches = completedBranchesOf op doneOps
+
+            match OpsSetOp.combine outerCtx.Budget kind branches with
+            | Ok combined -> run outerCtx outerRoot memo rest (ApplyOp combined)
+            | Error e -> err e
+        | SetOpFrame(kind, outer, outerRoot, doneOps, plan :: plans) ->
+            run
+                (innerContextOf outer plan)
+                plan.Input
+                memo
+                (SetOpFrame(kind, outer, outerRoot, op :: doneOps, plans) :: rest)
+                (EvalNode(plan.Tree, plan.Input, None, None))
 
     /// 論理代数をOpに変換する。
     /// 結合ノードを後順で集める作業項目。
@@ -394,6 +424,24 @@ module internal OptimizerExec =
         | Logical.MarkJoin(_, _, _, _, left, _) -> Some(left, OutputSchema.outputOfMemo baseCtx inSchema memo left)
         | _ -> None
 
+    /// 結合ノード1つ分の辞書エントリを作る。
+    let private joinPlanEntryOf
+        (baseCtx: ExecContext)
+        (root: Schema)
+        (memo: OutputSchemaMemo)
+        (inSchema: Schema)
+        (node: Logical)
+        (kind: JoinKind)
+        (name: string)
+        (on: Expr)
+        (left: Logical)
+        (right: Logical)
+        =
+        let frame, _ =
+            OptimizerJoinFrames.buildJoinFrame baseCtx root memo inSchema node kind name on left right
+
+        box node, box frame
+
     /// 結合ノード1つ分の実行プランを求めて辞書へ積む。
     /// `root` は実行するクエリの入力スキーマ（FROM順）。
     let private processJoinPlanJob
@@ -418,21 +466,21 @@ module internal OptimizerExec =
             | Some(child, childSchema) -> acc, VisitNode(child, childSchema) :: frames
             | None -> acc, frames
         | PutJoinPlan(Logical.Join(kind, name, on, left, right) as node, inSchema) ->
-            let frame, _ =
-                OptimizerJoinFrames.buildJoinFrame baseCtx root memo inSchema node kind name on left right
-
-            (box node, box frame) :: acc, frames
+            joinPlanEntryOf baseCtx root memo inSchema node kind name on left right :: acc, frames
         | PutJoinPlan(_, _) -> acc, frames
+
+    /// 参照等価のキーで結合プラン辞書を作る。
+    let private joinPlanDictionaryOf (acc: (obj * obj) list) =
+        acc
+        |> List.map (fun (k, v) -> System.Collections.Generic.KeyValuePair<obj, obj>(k, v))
+        |> fun entries ->
+            System.Collections.Immutable.ImmutableDictionary.CreateRange<obj, obj>(HashIdentity.Reference, entries)
 
     /// 結合ノードのプランを後順で集め、参照等価の辞書を作る。
     [<TailCall>]
     let rec private collectJoinPlan (ctx: ExecContext) (root: Schema) (memo: OutputSchemaMemo) (acc: (obj * obj) list) =
         function
-        | [] ->
-            acc
-            |> List.map (fun (k, v) -> System.Collections.Generic.KeyValuePair<obj, obj>(k, v))
-            |> fun entries ->
-                System.Collections.Immutable.ImmutableDictionary.CreateRange<obj, obj>(HashIdentity.Reference, entries)
+        | [] -> joinPlanDictionaryOf acc
         | job :: rest ->
             let acc, next = processJoinPlanJob ctx root memo acc rest job
             collectJoinPlan ctx root memo acc next
@@ -441,6 +489,12 @@ module internal OptimizerExec =
     let private collectJoinPlans (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (tree: Logical) =
         collectJoinPlan ctx inSchema memo [] [ VisitNode(tree, inSchema) ]
 
+    /// 結合プランを再計算するための空の文脈を作る。
+    let private baseContextOf (ctx: ExecContext) =
+        { ctx with
+            JoinPlans = System.Collections.Immutable.ImmutableDictionary.Create()
+        }
+
     /// 実行に必要なプラン情報（列マスクと結合プラン）を文脈へ埋める。
     /// 既に埋まっていれば再計算しない（計画時の1回分を再利用する）。
     let prepareContext (ctx: ExecContext) (inSchema: Schema) (tree: Logical) =
@@ -448,11 +502,7 @@ module internal OptimizerExec =
             ctx
         else
             let memo = OutputSchemaMemo()
-
-            let baseCtx =
-                { ctx with
-                    JoinPlans = System.Collections.Immutable.ImmutableDictionary.Create()
-                }
+            let baseCtx = baseContextOf ctx
 
             { ctx with
                 ScanNeeds = ScanNeeds.scanNeedsMasks ctx inSchema memo tree

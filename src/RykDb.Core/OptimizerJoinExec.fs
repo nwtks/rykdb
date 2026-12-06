@@ -17,8 +17,7 @@ module internal OptimizerJoinExec =
         source
 
     /// 逆写像が恒等なら写像は不要。
-    let private isIdentityRemap (source: int array) =
-        source |> Array.mapi (fun i p -> i = p) |> Array.forall id
+    let private isIdentityRemap = Array.mapi (fun i p -> i = p) >> Array.forall id
 
     /// 逆写像から行を写す関数を作る（範囲外はUnloaded）。
     let private remapRow (source: int array) (row: SqlValue array) =
@@ -45,6 +44,15 @@ module internal OptimizerJoinExec =
             | Ok i -> i
             | Error _ -> -1)
 
+    /// 評価列→論理列の逆写像から行の写しを作る（恒等ならNone）。
+    let private remapOfPositions (width: int) (positions: int array) =
+        let source = remapSource width positions
+
+        if isIdentityRemap source then
+            None
+        else
+            Some(remapRow source)
+
     /// 評価用スキーマから論理スキーマへ行を写す関数を作る（恒等ならNone）。
     let private rowRemap (logical: Schema) (evaluated: Schema) =
         let positions = resolvedPositions logical evaluated
@@ -52,12 +60,7 @@ module internal OptimizerJoinExec =
         if positions |> Array.exists (fun i -> i < 0) then
             None
         else
-            let source = remapSource logical.Columns.Length positions
-
-            if isIdentityRemap source then
-                None
-            else
-                Some(remapRow source)
+            remapOfPositions logical.Columns.Length positions
 
     /// 相関サブクエリの実行へ行の写しを挟む。
     let private rewriteCorrelatedRun (remap: SqlValue array -> SqlValue array) (e: Expr) =
@@ -75,16 +78,20 @@ module internal OptimizerJoinExec =
             | Ok rewritten -> rewritten
             | Error _ -> e
 
+    /// 行の写しが有るときだけ相関サブクエリへ挟む。
+    let private adaptCorrelatedWith (remap: (SqlValue array -> SqlValue array) option) (e: Expr) =
+        match remap with
+        | None -> e
+        | Some remap -> rewriteCorrelatedRun remap e
+
     /// 式に含まれる相関サブクエリへ、評価行を論理スキーマ（FROM順）へ写す処理を挟む。
     /// 結合順を並べ替えても、相関サブクエリの外側参照が正しい列を読むようにする。
     /// 相関サブクエリを含まない式には何もしない（行ごとの割当を増やさない）。
     let adaptCorrelated (logical: Schema) (evaluated: Schema) (e: Expr) =
-        if not (Expr.hasCorrelated e) then
-            e
+        if Expr.hasCorrelated e then
+            adaptCorrelatedWith (rowRemap logical evaluated) e
         else
-            match rowRemap logical evaluated with
-            | None -> e
-            | Some remap -> rewriteCorrelatedRun remap e
+            e
 
     /// 入れ子ループ結合を実行する。
     let private execNestedLoopJoin (ctx: ExecContext) (frame: JoinFrame) (left: Op) (right: Op) =
@@ -135,15 +142,18 @@ module internal OptimizerJoinExec =
             keys.RightIndices
             keys.Residual
 
-    /// ハッシュ結合を実行する（build側とINNER/LEFTの組み合わせを振り分ける）。
+    /// 結合キーが確定したハッシュ結合をINNER/LEFT別に実行する。
+    let private hashJoinOfKeys (ctx: ExecContext) (frame: JoinFrame) (keys: JoinKeys) (left: Op) (right: Op) =
+        match frame.Kind with
+        | JoinKind.Inner
+        | JoinKind.Cross -> execInnerHashJoin ctx frame keys left right
+        | JoinKind.Left -> execLeftHashJoin ctx frame keys left right
+
+    /// ハッシュ結合を実行する（結合キーの確認と種類別の振り分け）。
     let private execHashJoin (ctx: ExecContext) (frame: JoinFrame) (left: Op) (right: Op) =
         match frame.Keys with
         | None -> err (DbError.internalError "ハッシュ結合に結合キーがありません")
-        | Some keys ->
-            match frame.Kind with
-            | JoinKind.Inner
-            | JoinKind.Cross -> execInnerHashJoin ctx frame keys left right
-            | JoinKind.Left -> execLeftHashJoin ctx frame keys left right
+        | Some keys -> hashJoinOfKeys ctx frame keys left right
 
     /// INNERマージ結合を実行する。
     let private execInnerMergeJoin (ctx: ExecContext) (frame: JoinFrame) (keys: JoinKeys) (left: Op) (right: Op) =
@@ -169,15 +179,18 @@ module internal OptimizerJoinExec =
             keys.RightIndices
             keys.Residual
 
-    /// マージ結合を実行する。
+    /// 結合キーが確定したマージ結合をINNER/LEFT別に実行する。
+    let private mergeJoinOfKeys (ctx: ExecContext) (frame: JoinFrame) (keys: JoinKeys) (left: Op) (right: Op) =
+        match frame.Kind with
+        | JoinKind.Inner
+        | JoinKind.Cross -> execInnerMergeJoin ctx frame keys left right
+        | JoinKind.Left -> execLeftMergeJoin ctx frame keys left right
+
+    /// マージ結合を実行する（結合キーの確認と種類別の振り分け）。
     let private execMergeJoin (ctx: ExecContext) (frame: JoinFrame) (left: Op) (right: Op) =
         match frame.Keys with
         | None -> err (DbError.internalError "マージ結合に結合キーがありません")
-        | Some keys ->
-            match frame.Kind with
-            | JoinKind.Inner
-            | JoinKind.Cross -> execInnerMergeJoin ctx frame keys left right
-            | JoinKind.Left -> execLeftMergeJoin ctx frame keys left right
+        | Some keys -> mergeJoinOfKeys ctx frame keys left right
 
     /// 結合アルゴリズムを選んで実行する。
     let execJoin (ctx: ExecContext) (frame: JoinFrame) (left: Op) (right: Op) =
@@ -218,6 +231,16 @@ module internal OptimizerJoinExec =
             return! fetchIndexMissing ctx name fetchMask op
         }
 
+    /// 索引値引きのOpを組み立てる。
+    let private indexLookupOp ctx name indexName values limit mask preFilter =
+        execIndexScan ctx name indexName mask preFilter (fun scanMask ->
+            ExecContext.byIndexMasked ctx name indexName values limit scanMask)
+
+    /// 索引範囲引きのOpを組み立てる。
+    let private indexRangeOp ctx name indexName lower upper limit mask preFilter =
+        execIndexScan ctx name indexName mask preFilter (fun scanMask ->
+            ExecContext.byIndexRangeMasked ctx name indexName lower upper limit scanMask)
+
     /// 走査方法ごとのOpを組み立てる。
     let private opOfScanMethod
         (ctx: ExecContext)
@@ -225,31 +248,36 @@ module internal OptimizerJoinExec =
         (mask: bool array)
         (limit: int)
         (preFilter: Expr option)
-        (method: ScanMethod)
         =
-        match method with
+        function
         | ScanMethod.SeqScan -> ExecContext.tableMasked ctx name limit mask
         | ScanMethod.PkLookup values -> ExecContext.byPrimaryKeyMasked ctx name values mask
-        | ScanMethod.IndexLookup(indexName, values) ->
-            execIndexScan ctx name indexName mask preFilter (fun scanMask ->
-                ExecContext.byIndexMasked ctx name indexName values limit scanMask)
+        | ScanMethod.IndexLookup(indexName, values) -> indexLookupOp ctx name indexName values limit mask preFilter
         | ScanMethod.RangeScan(_, startKey, endKey) -> ExecContext.rangeScanMasked ctx name startKey endKey limit mask
         | ScanMethod.IndexRangeScan(indexName, lower, upper) ->
-            execIndexScan ctx name indexName mask preFilter (fun scanMask ->
-                ExecContext.byIndexRangeMasked ctx name indexName lower upper limit scanMask)
+            indexRangeOp ctx name indexName lower upper limit mask preFilter
+
+    /// 走査ノードに紐づく列マスク（無ければ全列）。
+    let private scanMaskFor (node: 'a) (ctx: ExecContext) (name: string) =
+        match ctx.ScanNeeds.TryGetValue(box node) with
+        | true, mask -> mask
+        | _ -> Array.create (OutputSchema.defaultSchema ctx name).Columns.Length true
+
+    /// 件数ヒントを走査Opへ変換する（0は空走査）。
+    let private opOfScanHint
+        (ctx: ExecContext)
+        (name: string)
+        (mask: bool array)
+        (method: ScanMethod)
+        (preFilter: Expr option)
+        =
+        function
+        | Some 0 -> ret Op.Empty
+        | hint -> opOfScanMethod ctx name mask (defaultArg hint 0) preFilter method
 
     /// 走査ノードをOpに変換する（件数ヒントと列マスクを適用）。
     let execScan (node: 'a) (ctx: ExecContext) (name: string) (method: ScanMethod) (preFilter: Expr option) =
-        let mask =
-            match ctx.ScanNeeds.TryGetValue(box node) with
-            | true, mask -> mask
-            | _ -> Array.create (OutputSchema.defaultSchema ctx name).Columns.Length true
-
-        function
-        | Some 0 -> ret Op.Empty
-        | hint ->
-            let limit = defaultArg hint 0
-            opOfScanMethod ctx name mask limit preFilter method
+        opOfScanHint ctx name (scanMaskFor node ctx name) method preFilter
 
     /// 索引で右行を引き、必要なら非被覆列をfetchする。
     let private lookupIndexRows
@@ -262,11 +290,7 @@ module internal OptimizerJoinExec =
         =
         result {
             let! op = ExecContext.byIndexMasked ctx rightName indexName keyValues 0 scanMask
-
-            if fetchMask |> Array.exists id then
-                return! ExecContext.fetchMissing ctx rightName fetchMask op
-            else
-                return op
+            return! fetchIndexMissing ctx rightName fetchMask op
         }
 
     /// Filterを剥がして右部分木のScanを探す。
@@ -320,8 +344,8 @@ module internal OptimizerJoinExec =
         | JoinKind.Left -> leftJoinWithLookup frame left keys lookupRows
 
     /// 走査の列マスクを取得する（無ければ全列）。
-    let private scanMaskOf (ctx: ExecContext) (schema: Schema) (scan: Logical option) =
-        match scan with
+    let private scanMaskOf (ctx: ExecContext) (schema: Schema) =
+        function
         | Some scan ->
             match ctx.ScanNeeds.TryGetValue(box scan) with
             | true, mask -> mask
@@ -329,8 +353,8 @@ module internal OptimizerJoinExec =
         | None -> Array.create schema.Columns.Length true
 
     /// 残差述語が参照する右側の列位置。
-    let private residualColumnsOf (schema: Schema) (residual: Expr option) =
-        match residual with
+    let private residualColumnsOf (schema: Schema) =
+        function
         | None -> Set.empty
         | Some p ->
             Expr.columnRefs p
@@ -375,20 +399,22 @@ module internal OptimizerJoinExec =
             return! joinWithLookup frame left keys (lookupIndexRows ctx frame.RightName indexName scanMask fetchMask)
         }
 
-    /// インデックス入れ子ループを実行する。
+    /// 結合キーが確定したインデックス入れ子ループをアルゴリズム別に実行する。
+    let private indexJoinOfKeys (ctx: ExecContext) (frame: JoinFrame) (left: Op) (keys: JoinKeys) =
+        let rightMask =
+            lookupRightMask ctx frame.RightSchema (rightScanOf frame.Right) keys.Residual
+
+        match frame.Algorithm with
+        | JoinAlgorithm.IndexNestedLoop JoinLookup.PrimaryKey -> execIndexJoinByPrimaryKey ctx frame left keys rightMask
+        | JoinAlgorithm.IndexNestedLoop(JoinLookup.Index indexName) ->
+            execIndexJoinByIndex ctx frame left keys rightMask indexName
+        | _ -> err (DbError.internalError "index nested loopではありません")
+
+    /// インデックス入れ子ループを実行する（結合キーの確認とアルゴリズム別の振り分け）。
     let execIndexJoin (ctx: ExecContext) (frame: JoinFrame) (left: Op) =
         match frame.Keys with
         | None -> err (DbError.internalError "index nested loopに結合キーがありません")
-        | Some keys ->
-            let rightMask =
-                lookupRightMask ctx frame.RightSchema (rightScanOf frame.Right) keys.Residual
-
-            match frame.Algorithm with
-            | JoinAlgorithm.IndexNestedLoop JoinLookup.PrimaryKey ->
-                execIndexJoinByPrimaryKey ctx frame left keys rightMask
-            | JoinAlgorithm.IndexNestedLoop(JoinLookup.Index indexName) ->
-                execIndexJoinByIndex ctx frame left keys rightMask indexName
-            | _ -> err (DbError.internalError "index nested loopではありません")
+        | Some keys -> indexJoinOfKeys ctx frame left keys
 
     /// 索引引きで右へ要求する列マスク（走査のマスク + residualの参照列）。
     let private semiRightMask (ctx: ExecContext) (frame: SemiAntiFrame) (keys: JoinKeys) =
@@ -455,17 +481,31 @@ module internal OptimizerJoinExec =
             frame.On
             keys.Residual
 
-    /// セミ/アンチ結合をアルゴリズムに応じて実行する。
+    /// 結合キーが確定したセミ/アンチ結合をアルゴリズム別に実行する。
+    let private semiAntiJoinOfKeys
+        (ctx: ExecContext)
+        (frame: SemiAntiFrame)
+        (left: Op)
+        (right: Op)
+        (rightCtx: ExecContext)
+        (keys: JoinKeys)
+        =
+        match frame.Algorithm, frame.RightName with
+        | JoinAlgorithm.IndexNestedLoop JoinLookup.PrimaryKey, Some rightName ->
+            execSemiAntiByPrimaryKey ctx frame left keys rightCtx rightName
+        | JoinAlgorithm.IndexNestedLoop(JoinLookup.Index indexName), Some rightName ->
+            execSemiAntiByIndex ctx frame left keys rightCtx rightName indexName
+        | JoinAlgorithm.HashJoin, _ -> execSemiAntiHash ctx frame left right keys
+        | _ -> OpsJoinSemiAnti.semiJoin ctx.Budget frame.IsAnti frame.LeftSchema left frame.RightSchema right frame.On
+
+    /// セミ/アンチ結合を実行する（結合キーの確認とアルゴリズム別の振り分け）。
     let execSemiAntiJoin (ctx: ExecContext) (frame: SemiAntiFrame) (left: Op) (right: Op) =
         let rightCtx = defaultArg frame.RightContext ctx
 
-        match frame.Algorithm, frame.Keys, frame.RightName with
-        | JoinAlgorithm.IndexNestedLoop JoinLookup.PrimaryKey, Some keys, Some rightName ->
-            execSemiAntiByPrimaryKey ctx frame left keys rightCtx rightName
-        | JoinAlgorithm.IndexNestedLoop(JoinLookup.Index indexName), Some keys, Some rightName ->
-            execSemiAntiByIndex ctx frame left keys rightCtx rightName indexName
-        | JoinAlgorithm.HashJoin, Some keys, _ -> execSemiAntiHash ctx frame left right keys
-        | _ -> OpsJoinSemiAnti.semiJoin ctx.Budget frame.IsAnti frame.LeftSchema left frame.RightSchema right frame.On
+        match frame.Keys with
+        | Some keys -> semiAntiJoinOfKeys ctx frame left right rightCtx keys
+        | None ->
+            OpsJoinSemiAnti.semiJoin ctx.Budget frame.IsAnti frame.LeftSchema left frame.RightSchema right frame.On
 
     /// ハッシュマーク結合を実行する。
     let private execMarkHash (ctx: ExecContext) (frame: MarkJoinFrame) (left: Op) (right: Op) (keys: JoinKeys) =
@@ -516,9 +556,20 @@ module internal OptimizerJoinExec =
             frame.KeyOn
             frame.NullKey
 
-    /// マーク結合を実行する。
-    let execMarkJoin (ctx: ExecContext) (frame: MarkJoinFrame) (left: Op) (right: Op) =
-        match frame.Algorithm, frame.Keys, frame.InKeys, frame.KeyOn, frame.NullKey with
-        | JoinAlgorithm.HashJoin, Some keys, _, _, _ -> execMarkHash ctx frame left right keys
-        | _, None, Some inKeys, Some keyOn, Some nullKey -> execMarkKeyed ctx frame left right inKeys keyOn nullKey
+    /// 結合キーが無い場合のマーク結合をINキー引き／入れ子ループへ振り分ける。
+    let private markJoinKeyedOrNested (ctx: ExecContext) (frame: MarkJoinFrame) (left: Op) (right: Op) =
+        match frame.InKeys, frame.KeyOn, frame.NullKey with
+        | Some inKeys, Some keyOn, Some nullKey -> execMarkKeyed ctx frame left right inKeys keyOn nullKey
         | _ -> execMarkNested ctx frame left right
+
+    /// 結合キーが確定したマーク結合をアルゴリズム別に実行する。
+    let private markJoinOfKeys (ctx: ExecContext) (frame: MarkJoinFrame) (left: Op) (right: Op) (keys: JoinKeys) =
+        match frame.Algorithm with
+        | JoinAlgorithm.HashJoin -> execMarkHash ctx frame left right keys
+        | _ -> execMarkNested ctx frame left right
+
+    /// マーク結合を実行する（結合キーの確認とアルゴリズム別の振り分け）。
+    let execMarkJoin (ctx: ExecContext) (frame: MarkJoinFrame) (left: Op) (right: Op) =
+        match frame.Keys with
+        | Some keys -> markJoinOfKeys ctx frame left right keys
+        | None -> markJoinKeyedOrNested ctx frame left right

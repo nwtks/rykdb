@@ -1,5 +1,5 @@
 // ===========================================================================
-// PlanBuilderJoinTypes — 結合計画で共有する型と小さな補助。
+// JoinBuildTypes — 結合計画で共有する型と小さな補助。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -38,9 +38,9 @@ type internal SegmentPlan =
         WorkMemBytes: float
     }
 
-module internal PlanBuilderJoinTypes =
+module internal JoinBuildTypes =
     /// 束縛の参照名（小文字）。
-    let nameOfBinding (bindings: SourceBinding list) (i: int) = JoinPlanning.lowerName bindings.[i]
+    let nameOfBinding (bindings: SourceBinding list) (i: int) = JoinBuild.lowerName bindings.[i]
 
     /// 結合順を並べ替えてよいJoinか。
     /// `CROSS JOIN` は `ON TRUE` のINNERと同じなのでINNERと一緒に扱う。
@@ -56,14 +56,13 @@ module internal PlanBuilderJoinTypes =
     /// FROM位置を別名（小文字）で引ける表へ変換する。
     let allByNameOf (input: SegmentInput) (allTables: int list) =
         allTables
-        |> List.map (fun i -> JoinPlanning.lowerName input.Bindings.[i], i)
+        |> List.map (fun i -> JoinBuild.lowerName input.Bindings.[i], i)
         |> Map.ofList
 
     /// コスト見積もり用のJoinItemを並べる。
     let allItemsOf (input: SegmentInput) (allTables: int list) =
         allTables
-        |> List.map (fun i ->
-            JoinPlanning.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
+        |> List.map (fun i -> JoinBuild.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
 
     /// スキーマから走査順を求める。
     let scanOrderOf (schema: TableSchema) (acc: Logical) =

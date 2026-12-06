@@ -1,10 +1,10 @@
 // ===========================================================================
-// PlanBuilderJoinStep — ON述語の昇格、結合順の積み上げ、LEFT JOIN越しの前倒し。
+// JoinBuildStep — ON述語の昇格、結合順の積み上げ、LEFT JOIN越しの前倒し。
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal PlanBuilderJoinStep =
+module internal JoinBuildStep =
     /// 未使用のON述語。
     let private leftoverOnsOf (env: JoinOrderInput) (usedOns: Set<int>) =
         env.OnPredicates
@@ -45,8 +45,7 @@ module internal PlanBuilderJoinStep =
         (usedOns: Set<int>)
         (next: string)
         =
-        let promotedWhere, used' =
-            JoinPlanning.promoteAt env.JoinPredicates joined used next
+        let promotedWhere, used' = JoinBuild.promoteAt env.JoinPredicates joined used next
 
         let promotedOns, usedOns' = promotedOnsAt env joined next usedOns
         promotedWhere, used', promotedOns, usedOns'
@@ -68,7 +67,7 @@ module internal PlanBuilderJoinStep =
         let ownOn = ownOnOf env index
         let on = joinOnOf promotedOns promotedWhere ownOn
 
-        JoinPlanning.buildJoin env.Bindings env.Scans acc accSchema JoinKind.Inner index [] on
+        JoinBuild.buildJoin env.Bindings env.Scans acc accSchema JoinKind.Inner index [] on
         |> Result.map (fun (node, schema) -> node, schema, used', usedOns')
 
     /// 残ったON述語をFilterにまとめる。
@@ -133,15 +132,14 @@ module internal PlanBuilderJoinStep =
     /// 前倒しの出発点となるテーブル名集合。
     let private readyNamesOf (bindings: SourceBinding list) (leading: (int * JoinClause) list) =
         Set.ofList (
-            PlanBuilderJoinTypes.nameOfBinding bindings 0
-            :: (leading
-                |> List.map (fun (i, _) -> PlanBuilderJoinTypes.nameOfBinding bindings i))
+            JoinBuildTypes.nameOfBinding bindings 0
+            :: (leading |> List.map (fun (i, _) -> JoinBuildTypes.nameOfBinding bindings i))
         )
 
     /// 前倒し対象のON述語の参照テーブル集合。
     let private promotableOnOf (j: JoinClause) =
-        match JoinPlanning.referencedTables j.On with
-        | Some refs when PlanBuilderJoinTypes.isReorderableJoin j.Kind -> Some refs
+        match JoinBuild.referencedTables j.On with
+        | Some refs when JoinBuildTypes.isReorderableJoin j.Kind -> Some refs
         | _ -> None
 
     /// 前倒しできるON述語を集める。
@@ -152,14 +150,12 @@ module internal PlanBuilderJoinStep =
         =
         rest
         |> List.choose (fun (i, j) -> promotableOnOf j |> Option.map (fun refs -> (i, j), refs))
-        |> growAccepted (PlanBuilderJoinTypes.nameOfBinding bindings) (readyNamesOf bindings leading) []
+        |> growAccepted (JoinBuildTypes.nameOfBinding bindings) (readyNamesOf bindings leading) []
 
     /// 並べ替え可能な先頭区間とそれ以降に分ける。
     let private leadingAndRestOf (steps: (int * JoinClause) list) =
-        steps
-        |> List.takeWhile (fun (_, j) -> PlanBuilderJoinTypes.isReorderableJoin j.Kind),
-        steps
-        |> List.skipWhile (fun (_, j) -> PlanBuilderJoinTypes.isReorderableJoin j.Kind)
+        steps |> List.takeWhile (fun (_, j) -> JoinBuildTypes.isReorderableJoin j.Kind),
+        steps |> List.skipWhile (fun (_, j) -> JoinBuildTypes.isReorderableJoin j.Kind)
 
     /// 前倒しした述語を反映した手順を作る。
     let private hoistedStepsOf leading accepted rest =

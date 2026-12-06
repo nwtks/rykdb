@@ -364,7 +364,8 @@ module internal PlanCorrelated =
             Depths = depths
         }
 
-    /// 相関サブクエリのメタデータを登録し、`CorrelatedSubquery` 式を継続へ渡す。
+    /// 相関サブクエリのメタデータを登録し、`CorrelatedSubquery` 式を返す。
+    /// 継続は受け取らない。
     let registerCorrelatedPlan
         (ctx: ExecContext)
         (sel: SelectStatement)
@@ -373,12 +374,11 @@ module internal PlanCorrelated =
         (left: Expr option)
         (refs: int list)
         (run: SqlValue array -> Result<SqlValue, DbError>)
-        (k: Expr -> Result<'r, DbError>)
         =
         let id = System.Guid.NewGuid().ToString "N"
         let depths = depthsOf refs
         ctx.CorrelatedPlans.[id] <- box (correlatedInfoOf sel plan kind left refs depths)
-        k (Expr.CorrelatedSubquery { Id = id; Run = run; Depths = depths })
+        Expr.CorrelatedSubquery { Id = id; Run = run; Depths = depths }
 
     /// 直近の外側行だけに依存し、DMLでなければメモ化できる。
     let private canMemoize (ctx: ExecContext) (scopes: OuterScope list) (refs: int list) =
@@ -427,11 +427,10 @@ module internal PlanCorrelated =
         (sel: SelectStatement)
         (plan: PlannedQuery)
         (refs: int list)
-        (k: Expr -> Result<'r, DbError>)
         =
         let cache = correlatedCacheFor ctx scopes refs
 
         let run row =
             memoizeCorrelated (runExistsCorrelatedSubquery runner ctx scopes sel plan) row cache
 
-        registerCorrelatedPlan ctx sel plan CorrelatedKind.Exists None refs run k
+        registerCorrelatedPlan ctx sel plan CorrelatedKind.Exists None refs run

@@ -1,10 +1,10 @@
 // ===========================================================================
-// PlanBuilderJoinBushy — bushy計画の試行と区間外述語の残し方。
+// JoinBuildBushy — bushy計画の試行と区間外述語の残し方。
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal PlanBuilderJoinBushy =
+module internal JoinBuildBushy =
     /// bushy計画を使う条件を満たすか。
     let private bushyApplies
         (input: SegmentInput)
@@ -14,7 +14,7 @@ module internal PlanBuilderJoinBushy =
         (canReorder: bool)
         =
         input.Ctx.JoinOrder = JoinOrderStrategy.Bushy
-        && joined = Set.singleton (JoinPlanning.lowerName input.Bindings.[0])
+        && joined = Set.singleton (JoinBuild.lowerName input.Bindings.[0])
         && not (List.isEmpty inner)
         && List.isEmpty unmovableOns
         && canReorder
@@ -99,7 +99,7 @@ module internal PlanBuilderJoinBushy =
         =
         let env = bushyEnvOf input allByName onPredicatesArr
 
-        match JoinPlanning.foldBushy env tree Set.empty Set.empty ret with
+        match JoinBuild.foldBushy env tree Set.empty Set.empty ret with
         | Error e -> Some(Error e)
         | Ok node -> bushyNodeResultOf input allByName onPredicatesArr node
 
@@ -117,9 +117,9 @@ module internal PlanBuilderJoinBushy =
         (input: SegmentInput)
         =
         if bushyApplies input inner joined unmovableOns canReorder then
-            let allTables = PlanBuilderJoinTypes.allTablesOf inner
-            let allByName = PlanBuilderJoinTypes.allByNameOf input allTables
-            let allItems = PlanBuilderJoinTypes.allItemsOf input allTables
+            let allTables = JoinBuildTypes.allTablesOf inner
+            let allByName = JoinBuildTypes.allByNameOf input allTables
+            let allItems = JoinBuildTypes.allItemsOf input allTables
 
             match JoinOrder.bushyPlan workMemBytes edges allItems with
             | None -> None

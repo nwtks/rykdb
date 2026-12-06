@@ -5227,19 +5227,42 @@ let ``SqlReference: 深いサブクエリの入れ子も実行できる`` () =
     // `Plan.planSelect` / `resolveSelect` / `resolveExpr` / `resolveLeaf` は相互再帰するが、
     // 継続を末尾で呼ぶので入れ子段数に依存せずスタックは一定。
     // Parser側もCPSなので、式・サブクエリの深さ上限はない。
-    withSession "subquery-depth" (fun db0 ->
-        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
-        let db2 = exec db1 "INSERT INTO t VALUES (1,10)"
+    let run () =
+        withSession "subquery-depth" (fun db0 ->
+            let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+            let db2 = exec db1 "INSERT INTO t VALUES (1,10)"
 
-        let nested depth =
-            [ 1..depth ]
-            |> List.fold (fun e _ -> sprintf "(SELECT %s FROM t WHERE id = 1)" e) "v"
+            let nested depth =
+                [ 1..depth ]
+                |> List.fold (fun e _ -> sprintf "(SELECT %s FROM t WHERE id = 1)" e) "v"
 
-        let _, rows =
-            ok (execSql db2 (sprintf "SELECT %s AS x FROM t WHERE id = 1" (nested 4000)))
+            let _, rows =
+                ok (execSql db2 (sprintf "SELECT %s AS x FROM t WHERE id = 1" (nested 4000)))
 
-        Assert.Equal<int>(1, rows.Rows.Length)
-        Assert.Equal<int64>(10L, asInt rows.Rows.[0].[0]))
+            Assert.Equal<int>(1, rows.Rows.Length)
+            Assert.Equal<int64>(10L, asInt rows.Rows.[0].[0]))
+
+    // Windowsのワーカースレッドは既定で1MiBスタック。Linuxの8MiBでは
+    // 1段ごとにフレームが残る退行を見逃すため、同じ1MiBの専用スレッドで実行する。
+    // 継続`k`を共有ジェネリックのヘルパーへ渡すと portable tailcall 経由になり
+    // 1段ごとにフレームが残る（gotchas §9.5）。
+    let mutable failure: exn = null
+
+    let thread =
+        System.Threading.Thread(
+            System.Threading.ThreadStart(fun () ->
+                try
+                    run ()
+                with e ->
+                    failure <- e),
+            1024 * 1024
+        )
+
+    thread.Start()
+    Assert.True(thread.Join(System.TimeSpan.FromMinutes 2.0), "深いサブクエリの実行が2分以内に終わりません")
+
+    if not (isNull failure) then
+        raise failure
 
 [<Fact>]
 let ``SqlReference: 引用した "cast" はCAST構文として扱わない`` () =

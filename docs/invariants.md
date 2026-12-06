@@ -502,7 +502,7 @@ DATEと同日00:00UTCのTIMESTAMP）、格納側と探査側で同じ候補集�
 修飾に失敗したONは実行時と同じエラーを返し、どの結合にも昇格できなかったONは結合の上に残る。
 参照先が判明しないONがあるINNER区間はFROM順に固定する。
 
-担保: `Binder.qualify`、`buildJoin`、`Logical.Filter`、`PlanBuilderJoinOrder.canReorderOns`。
+担保: `Binder.qualify`、`buildJoin`、`Logical.Filter`、`JoinBuildOrder.canReorderOns`。
 
 回帰テストは`SqlReference: 型の違う列の 等値結合はTypeError`・
 `PlanBuilder.buildLogicalWith: WHEREの結合述語はINNERのONへ昇格する`を検査する。
@@ -673,7 +673,7 @@ ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだ�
 繰り上げても中間結果の行数は変わらない。
 参照が閉じないINNERは元の位置に残す。
 
-担保: `PlanBuilderJoinStep.hoistAcrossLeft`。
+担保: `JoinBuildStep.hoistAcrossLeft`。
 
 回帰: `PlanBuilder.buildLogicalWith: LEFT JOINを跨ぐINNERは前へ繰り上げる` /
 `SqlReference: LEFT JOINを跨ぐINNERはLEFTより前に繰り上げる`。
@@ -842,7 +842,7 @@ ALTERの行の書き換えはDMLの`TableSchema.validateRow`を通らないた�
 実表名で派生の計画を引いてはならない。
 別名なしの実表と派生の別名が同じ場合は、参照名の重複として先に`NameError`になる。
 
-担保: `Plan.registerSources` / `JoinPlanning.bindSource`の`defaultArg r.Alias r.Name`。
+担保: `Plan.registerSources` / `JoinBuild.bindSource`の`defaultArg r.Alias r.Name`。
 
 回帰: `SqlReference: 派生テーブルの別名は実表名と衝突しない`。
 
@@ -877,7 +877,7 @@ bushyの区間木には、参照表がすべて区間内にある述語だけを
 区間外を参照する述語を載せると区間木のスキーマで解決できず`NameError`になる。
 区間外の述語は結合木全体の上で評価する。
 
-担保: `PlanBuilderJoinBushy.bushyResultOf`、`PlanBuilderPredicates.leftoverPredicates`。
+担保: `JoinBuildBushy.bushyResultOf`、`PlanBuilderPredicates.leftoverPredicates`。
 
 回帰: `SqlReference: bushy計画でも区間外を参照するWHEREが使える`
 （bushyが選ばれたことを木の形で確認してから、LEFTの後ろの表を参照するWHEREを実行）。

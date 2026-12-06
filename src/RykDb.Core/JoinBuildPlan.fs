@@ -1,14 +1,14 @@
 // ===========================================================================
-// PlanBuilderJoin — 区間計画の適用とFROM / JOINの積み上げ。
+// JoinBuildPlan — 区間計画の適用とFROM / JOINの積み上げ。
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal PlanBuilderJoin =
+module internal JoinBuildPlan =
     /// 区間のスキーマを組み立てる。
     let private segmentSchemaOf (accSchema: Schema) (inner: (int * JoinClause) list) (input: SegmentInput) =
         inner
-        |> List.fold (fun s (i, _) -> Schema.concat s (JoinPlanning.bindingSchema input.Bindings.[i])) accSchema
+        |> List.fold (fun s (i, _) -> Schema.concat s (JoinBuild.bindingSchema input.Bindings.[i])) accSchema
 
     /// 作業メモリ上限（負なら無制限）。
     let private workMemBytesOf (ctx: ExecContext) =
@@ -19,9 +19,9 @@ module internal PlanBuilderJoin =
 
     /// 区間の結合辺を求める。
     let private segmentEdgesOf (input: SegmentInput) (schema: Schema) qualifiedOns =
-        PlanBuilderJoinOrder.segmentEdges
+        JoinBuildOrder.segmentEdges
             schema
-            (JoinPlanning.concatSchemas input.Bindings)
+            (JoinBuild.concatSchemas input.Bindings)
             qualifiedOns
             input.JoinPredicates
             input.EdgeSelectivity
@@ -29,13 +29,13 @@ module internal PlanBuilderJoin =
     /// 区間の述語・依存関係・作業メモリをまとめる。
     let private segmentPlanOf (accSchema: Schema) (inner: (int * JoinClause) list) (input: SegmentInput) =
         let schema = segmentSchemaOf accSchema inner input
-        let qualifiedOns = PlanBuilderJoinOrder.qualifyOns schema inner
+        let qualifiedOns = JoinBuildOrder.qualifyOns schema inner
 
         {
             Edges = segmentEdgesOf input schema qualifiedOns
-            OnPredicates = PlanBuilderJoinOrder.movableOns qualifiedOns
-            UnmovableOns = PlanBuilderJoinOrder.unmovableOnsOf qualifiedOns
-            CanReorder = PlanBuilderJoinOrder.canReorderOns qualifiedOns
+            OnPredicates = JoinBuildOrder.movableOns qualifiedOns
+            UnmovableOns = JoinBuildOrder.unmovableOnsOf qualifiedOns
+            CanReorder = JoinBuildOrder.canReorderOns qualifiedOns
             WorkMemBytes = workMemBytesOf input.Ctx
         }
 
@@ -53,8 +53,8 @@ module internal PlanBuilderJoin =
     /// 緩和順の先頭テーブルから結合の初期状態を作る。
     let private firstStateOf (input: SegmentInput) (firstIndex: int) =
         input.Scans.[firstIndex],
-        JoinPlanning.bindingSchema input.Bindings.[firstIndex],
-        Set.singleton (JoinPlanning.lowerName input.Bindings.[firstIndex])
+        JoinBuild.bindingSchema input.Bindings.[firstIndex],
+        Set.singleton (JoinBuild.lowerName input.Bindings.[firstIndex])
 
     /// 先頭テーブルを緩めた順で区間を積む。
     let private applyRelaxedOrder
@@ -67,7 +67,7 @@ module internal PlanBuilderJoin =
         =
         let acc, accSchema, joined = firstStateOf input firstIndex
 
-        PlanBuilderJoinStep.applyJoinOrder
+        JoinBuildStep.applyJoinOrder
             (orderInput plan input byName)
             acc
             accSchema
@@ -87,7 +87,7 @@ module internal PlanBuilderJoin =
         (normalByName: Map<string, int>)
         (normalOrder: string list)
         =
-        PlanBuilderJoinStep.applyJoinOrder
+        JoinBuildStep.applyJoinOrder
             (orderInput plan input normalByName)
             acc
             accSchema
@@ -99,12 +99,12 @@ module internal PlanBuilderJoin =
     /// 区間の名前 -> FROM位置。
     let private normalByNameOf (input: SegmentInput) (inner: (int * JoinClause) list) =
         inner
-        |> List.map (fun (i, _) -> JoinPlanning.lowerName input.Bindings.[i], i)
+        |> List.map (fun (i, _) -> JoinBuild.lowerName input.Bindings.[i], i)
         |> Map.ofList
 
     /// 既定の順序と名前 -> FROM位置を求める。
     let private normalOrderPairOf inner acc accSchema joined plan input =
-        PlanBuilderJoinOrder.normalOrderOf inner acc accSchema joined plan.CanReorder plan.Edges plan.WorkMemBytes input,
+        JoinBuildOrder.normalOrderOf inner acc accSchema joined plan.CanReorder plan.Edges plan.WorkMemBytes input,
         normalByNameOf input inner
 
     /// 緩和順序を優先して適用する。
@@ -128,13 +128,13 @@ module internal PlanBuilderJoin =
             normalOrderPairOf inner acc accSchema joined plan input
 
         let relaxedOrder =
-            PlanBuilderJoinOrder.relaxedOrderOf inner plan.CanReorder plan.Edges plan.WorkMemBytes allowFirstRelax input
+            JoinBuildOrder.relaxedOrderOf inner plan.CanReorder plan.Edges plan.WorkMemBytes allowFirstRelax input
 
         applyPreferredOrder plan input acc accSchema joined used normalByName normalOrder relaxedOrder
 
     /// bushy計画を試す（適用条件を満たさなければNone）。
     let private bushyAppliedOf inner joined plan input =
-        PlanBuilderJoinBushy.bushyResultOf
+        JoinBuildBushy.bushyResultOf
             inner
             joined
             plan.UnmovableOns
@@ -175,14 +175,14 @@ module internal PlanBuilderJoin =
         (index: int)
         (clause: JoinClause)
         =
-        JoinPlanning.buildJoin input.Bindings input.Scans acc accSchema JoinKind.Left index [] clause.On
+        JoinBuild.buildJoin input.Bindings input.Scans acc accSchema JoinKind.Left index [] clause.On
         |> Result.map (fun (node, schema) ->
-            node, schema, Set.add (JoinPlanning.lowerName input.Bindings.[index]) joined, used)
+            node, schema, Set.add (JoinBuild.lowerName input.Bindings.[index]) joined, used)
 
     /// 区間で取り込んだテーブル名集合。
     let private innerNamesOf (input: SegmentInput) (inner: (int * JoinClause) list) =
         inner
-        |> List.map (fun (i, _) -> JoinPlanning.lowerName input.Bindings.[i])
+        |> List.map (fun (i, _) -> JoinBuild.lowerName input.Bindings.[i])
         |> Set.ofList
 
     /// FROMとJOINを左から順に積む（末尾再帰）。
@@ -205,12 +205,10 @@ module internal PlanBuilderJoin =
             | Error e -> err e
         | _ ->
             let inner =
-                steps
-                |> List.takeWhile (fun (_, j) -> PlanBuilderJoinTypes.isReorderableJoin j.Kind)
+                steps |> List.takeWhile (fun (_, j) -> JoinBuildTypes.isReorderableJoin j.Kind)
 
             let restSteps =
-                steps
-                |> List.skipWhile (fun (_, j) -> PlanBuilderJoinTypes.isReorderableJoin j.Kind)
+                steps |> List.skipWhile (fun (_, j) -> JoinBuildTypes.isReorderableJoin j.Kind)
 
             match planInnerSegment acc accSchema joined used inner allowFirstRelax input with
             | Ok(node, schema, used') ->
@@ -242,16 +240,15 @@ module internal PlanBuilderJoin =
         stmt.Joins
         |> List.indexed
         |> List.map (fun (i, j) -> i + 1, j)
-        |> PlanBuilderJoinStep.hoistAcrossLeft bindings
+        |> JoinBuildStep.hoistAcrossLeft bindings
 
     /// FROMの先頭から結合の初期状態を作る。
     let private initialJoinStateOf (scans: Logical array) (first: SourceBinding) =
-        scans.[0], JoinPlanning.bindingSchema first, Set.singleton (JoinPlanning.lowerName first)
+        scans.[0], JoinBuild.bindingSchema first, Set.singleton (JoinBuild.lowerName first)
 
     /// 先頭テーブルを緩めてよいか（全てINNER / CROSSのとき）。
     let private allowFirstRelaxOf (stmt: SelectStatement) =
-        stmt.Joins
-        |> List.forall (fun j -> PlanBuilderJoinTypes.isReorderableJoin j.Kind)
+        stmt.Joins |> List.forall (fun j -> JoinBuildTypes.isReorderableJoin j.Kind)
 
     /// FROMとJOINを結合して初期の木を作る。
     /// 戻り値は(木, 取り込んだWHERE述語の番号集合)。
