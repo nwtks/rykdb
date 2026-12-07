@@ -73,6 +73,7 @@ let private insertWithKey (key: byte array) (txn: Transaction) (schema: TableSch
 type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<string>) =
     interface IStorageEngine with
         member _.NextSeqNo = 0UL
+        member _.LastSeqNo = 0UL
         member _.ActiveSnapshot = 0UL
 
         member _.PublishedState =

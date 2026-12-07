@@ -8,6 +8,7 @@ open RykDb.TestHelpers
 type private FailingScanEngine(inner: IStorageEngine) =
     interface IStorageEngine with
         member _.NextSeqNo = inner.NextSeqNo
+        member _.LastSeqNo = inner.LastSeqNo
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = inner.WalState

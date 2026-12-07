@@ -34,6 +34,8 @@ type internal StorageRuntime() =
 /// テストではメモリ実装に差し替えられる。
 type internal IStorageEngine =
     abstract NextSeqNo: SeqNo
+    /// エンジンが保存済み（またはメモリ上で保持）する最大SeqNo。
+    abstract LastSeqNo: SeqNo
     abstract ActiveSnapshot: uint64
     /// MANIFESTに反映済みの状態（background compactionが共有する）。
     abstract PublishedState: PublishedState
@@ -992,6 +994,16 @@ module internal StorageEngine =
 type internal DiskStorageEngine(engine: StorageEngine) =
     interface IStorageEngine with
         member _.NextSeqNo = engine.NextSeqNo
+
+        member _.LastSeqNo =
+            let stored =
+                Version.allFiles engine.Version
+                |> List.fold (fun acc f -> max acc f.MaxSeqNo) 0UL
+
+            let next = engine.NextSeqNo
+            let own = if next = 0UL then 0UL else next - 1UL
+            max stored own
+
         member _.ActiveSnapshot = engine.ActiveSnapshot
 
         member _.PublishedState =

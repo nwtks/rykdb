@@ -194,6 +194,7 @@ type private MemoryEngineState() =
 type private MemoryStorageEngine(state: MemoryEngineState) =
     interface IStorageEngine with
         member _.NextSeqNo = state.NextSeqNo
+        member _.LastSeqNo = if state.NextSeqNo = 0UL then 0UL else state.NextSeqNo - 1UL
         member _.ActiveSnapshot = 0UL
 
         member _.PublishedState =
@@ -316,6 +317,7 @@ let openStoreWith (root: string) (engine: IStorageEngine) =
 type WriteRecordingEngine(writes: ResizeArray<string>, inner: IStorageEngine) =
     interface IStorageEngine with
         member _.NextSeqNo = inner.NextSeqNo
+        member _.LastSeqNo = inner.LastSeqNo
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = inner.WalState

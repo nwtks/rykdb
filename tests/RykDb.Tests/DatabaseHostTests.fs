@@ -59,6 +59,7 @@ type private WalSyncingState() =
 type private WalSyncingEngine(state: WalSyncingState, walSize: int64, inner: IStorageEngine) =
     interface IStorageEngine with
         member _.NextSeqNo = inner.NextSeqNo
+        member _.LastSeqNo = inner.LastSeqNo
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = Some { FileNumber = 1L; Size = walSize }

@@ -56,6 +56,7 @@ type private EngineGates() =
 type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
     interface IStorageEngine with
         member _.NextSeqNo = inner.NextSeqNo
+        member _.LastSeqNo = inner.LastSeqNo
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = inner.WalState
@@ -146,6 +147,7 @@ type private ThrowingGate() =
 type private ThrowingEngine(gate: ThrowingGate, inner: IStorageEngine) =
     interface IStorageEngine with
         member _.NextSeqNo = inner.NextSeqNo
+        member _.LastSeqNo = inner.LastSeqNo
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = inner.WalState

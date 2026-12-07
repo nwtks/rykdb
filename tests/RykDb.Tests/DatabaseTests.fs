@@ -31,6 +31,7 @@ let private seedLibrary (db: Session) =
 type private FailingWriteEngine(armed: bool ref, inner: IStorageEngine) =
     interface IStorageEngine with
         member _.NextSeqNo = inner.NextSeqNo
+        member _.LastSeqNo = inner.LastSeqNo
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = inner.WalState
@@ -469,6 +470,15 @@ let ``RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`` () =
                 }
 
             Assert.True(RowStore.lastSeqNo stale >= 500UL, sprintf "lastSeqNo=%d" (RowStore.lastSeqNo stale))
+
+            // 高水位を共有しない新しいRuntimeにしても、engineが保存済みのSeqNoを返す。
+            let staleWithoutHighWater = { stale with Runtime = RootRuntime() }
+
+            Assert.True(
+                RowStore.lastSeqNo staleWithoutHighWater >= 500UL,
+                sprintf "lastSeqNo=%d" (RowStore.lastSeqNo staleWithoutHighWater)
+            )
+
             ok (RowStore.close store))
 
     check "last-seq-sync" RowStoreOptions.Default
