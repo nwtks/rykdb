@@ -398,12 +398,12 @@ module internal ExecState =
                 match List.tryLast chunk with
                 | None -> ret state
                 | Some lastEntry ->
-                    let lastKey = lastEntry.Key
+                    let lastKey = SstEntry.key lastEntry
 
                     match
                         commitChunk
                             (fun txn key -> ret (Transaction.remove space key txn))
-                            (chunk |> List.map _.Key)
+                            (chunk |> List.map SstEntry.key)
                             state
                     with
                     | Ok st' -> clearSpaceChunksLoop lastKey space st'

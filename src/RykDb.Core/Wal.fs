@@ -126,7 +126,7 @@ module internal Wal =
 
     /// ファイルヘッダーを読み切るまで繰り返し、読めたバイト数を返す。
     [<TailCall>]
-    let rec private readHeader (fs: System.IO.FileStream) (header: byte array) (offset: int) =
+    let rec private readHeader (offset: int) (fs: System.IO.FileStream) (header: byte array) =
         if offset >= header.Length then
             offset
         else
@@ -135,7 +135,7 @@ module internal Wal =
             if read <= 0 then
                 offset
             else
-                readHeader fs header (offset + read)
+                readHeader (offset + read) fs header
 
     /// ファイル先頭のヘッダーを検証する。
     /// 戻り値は「ヘッダーが完全か」。空・途中までは書きかけとしてfalseを返す。
@@ -144,7 +144,7 @@ module internal Wal =
         let original = fs.Position
         let header = Array.zeroCreate<byte> HeaderLength
         fs.Position <- 0L
-        let headerBytes = readHeader fs header 0
+        let headerBytes = readHeader 0 fs header
         fs.Position <- original
 
         if headerBytes < magicBytes.Length then
@@ -287,7 +287,7 @@ module internal Wal =
 
     /// バッファが埋まるかEOFまで読み、読み込んだバイト数を返す。
     [<TailCall>]
-    let rec private readAtMostLoop (fs: System.IO.FileStream) (buffer: byte array) (offset: int) =
+    let rec private readAtMostLoop (offset: int) (fs: System.IO.FileStream) (buffer: byte array) =
         if offset >= buffer.Length then
             offset
         else
@@ -296,10 +296,10 @@ module internal Wal =
             if read <= 0 then
                 offset
             else
-                readAtMostLoop fs buffer (offset + read)
+                readAtMostLoop (offset + read) fs buffer
 
     /// ファイルからバッファ分だけ読み込む。
-    let private readAtMost (fs: System.IO.FileStream) (buffer: byte array) = readAtMostLoop fs buffer 0
+    let private readAtMost = readAtMostLoop 0
 
     /// 現在位置から1フレーム読み、レコードを返す（不完全ならNone）。
     let private readFrameFrom (fs: System.IO.FileStream) =

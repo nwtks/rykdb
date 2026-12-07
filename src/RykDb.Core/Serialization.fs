@@ -151,9 +151,9 @@ module internal Reader =
                 readBytes (int n) c
 
     /// 長さ付きUTF-8文字列を読む（Writer.strの逆）。
-    let readStr (c: Cursor) =
-        readLengthPrefixed c
-        |> Result.map (fun (bs, c) -> System.Text.Encoding.UTF8.GetString bs, c)
+    let readStr =
+        readLengthPrefixed
+        >> Result.map (fun (bs, c) -> System.Text.Encoding.UTF8.GetString bs, c)
 
     /// 残り件数だけ読み出してリストへ積む本体。
     [<TailCall>]
@@ -205,6 +205,10 @@ module internal OrderPreserving =
     [<Literal>]
     let private EscapeMarker = 0xFFuy
 
+    /// decimalの有効桁数の上限。
+    [<Literal>]
+    let private DecimalMaxDigits = 29
+
     /// int64の順序をuint64の順序に写像する。
     /// 「2^63を符号なしで足す」ことで、-2^63が0に、+2^63-1が2^64-1に対応し、単調増加が保たれる。
     /// 注意: 「負数なら全ビット反転（~~~）」というよくある書き方はint64では順序が反転する。
@@ -223,10 +227,6 @@ module internal OrderPreserving =
 
     /// int64を順序保持で書く（ビッグエンディアン）。
     let private writeOrderedInt64 (v: int64) (w: Writer) = w |> Writer.uint64BE (mapInt64 v)
-
-    /// decimalの有効桁数の上限。
-    [<Literal>]
-    let private DecimalMaxDigits = 29
 
     /// 96bitの非スケール値を10で割った商と余り。
     /// `BigInteger` を使わずにDECIMALの桁列を作るための部品。
@@ -329,7 +329,7 @@ module internal OrderPreserving =
         w |> Writer.writeBytes escaped |> Writer.writeByte Terminator
 
     /// 型タグを書き込む。
-    let private writeTaggedValue (tag: Tag) = Writer.writeByte (byte tag)
+    let private writeTaggedValue = byte >> Writer.writeByte
 
     /// フィールド終端を書き込む。
     let private writeTerminator = Writer.writeByte Terminator
@@ -521,7 +521,6 @@ module internal OrderPreserving =
                         else
                             let total = count + int pad
                             let effectiveScale = max 0L scale
-
                             let struct (hi, mid, lo) = accumulateDigits negative digits total 0 0UL 0UL 0UL
 
                             if hi > 0xFFFFFFFFUL then
@@ -531,7 +530,6 @@ module internal OrderPreserving =
                                     uint32 (int effectiveScale) <<< 16 ||| if negative then 0x80000000u else 0u
 
                                 let bits = [| int (uint32 lo); int (uint32 mid); int (uint32 hi); int flags |]
-
                                 ret (System.Decimal bits, c)
 
     /// DECIMALを復号する（符号・指数・29桁の補数）。
@@ -541,8 +539,7 @@ module internal OrderPreserving =
 
     /// 生のタグバイトを `Tag` として解釈する。
     /// 未定義の値もそのまま通し、`readValue` のワイルドカードで破損として扱う。
-    let private toTag (b: byte) =
-        LanguagePrimitives.EnumOfValue<byte, Tag> b
+    let private toTag = LanguagePrimitives.EnumOfValue<byte, Tag>
 
     /// DATEを復号する（DayNumberの範囲を検証する）。
     let private readOrderedDate (c: Cursor) =

@@ -51,5 +51,5 @@ let ``SstableWriter.writeTo: 見積りより実件数が多くてもBloomはfals
 
     items
     |> Array.iter (fun e ->
-        let hash = Hashing.hashBytes e.Key |> Hashing.mix
+        let hash = Hashing.hashBytes (SstEntry.key e) |> Hashing.mix
         Assert.True(BloomFilter.mightContain bloom hash, "Bloom の false negative"))

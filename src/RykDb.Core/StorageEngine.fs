@@ -228,7 +228,7 @@ module internal StorageEngine =
         | [] -> ret (merge, [])
         | (index, bound, f) :: rest as pending ->
             match SstMerge.top merge with
-            | Some top when Bytes.compare bound top.Key > 0 -> ret (merge, pending)
+            | Some top when Bytes.compare bound (SstEntry.key top) > 0 -> ret (merge, pending)
             | _ ->
                 match openPending startKey maskOpt engine index f merge with
                 | Ok merge' -> prepareScan startKey maskOpt engine merge' rest
@@ -237,7 +237,7 @@ module internal StorageEngine =
     /// snapshotに対して可視かどうかを判定する。
     let private isVisibleEntry (visible: uint64 option) (e: SstEntry) =
         match visible with
-        | Some s -> e.SeqNo <= s
+        | Some s -> SstEntry.seqNo e <= s
         | None -> true
 
     /// 遅延走査の状態。
@@ -281,7 +281,7 @@ module internal StorageEngine =
                 | Ok(Some(e, merge')) ->
                     let sameKey =
                         match state.EmittedKey with
-                        | Some k -> Bytes.compare k e.Key = 0
+                        | Some k -> Bytes.compare k (SstEntry.key e) = 0
                         | None -> false
 
                     if sameKey || not (isVisibleEntry visible e) then
@@ -291,13 +291,13 @@ module internal StorageEngine =
                         }
                         |> stepScanState startKey limit maskOpt visible engine
                     else
-                        let appended = e.Value.IsSome
+                        let appended = (SstEntry.value e).IsSome
 
                         let advanced =
                             { state with
                                 Pending = remaining
                                 Merge = merge'
-                                EmittedKey = Some e.Key
+                                EmittedKey = Some(SstEntry.key e)
                                 Count = if appended then state.Count + 1 else state.Count
                             }
 

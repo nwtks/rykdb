@@ -186,6 +186,7 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 | `Errors`    | `DbError`、`ErrorKind`、`DbResult`、`protect`                                  |
 | `Types`     | `SqlValue`、型、3値論理、キー正規化、名前比較                                  |
 | `LoadedRow` | 行の型エイリアス`Row`と、結果境界の`LoadedRow`（`Unloaded`を含む行を拒否する） |
+| `ScanScope` | クエリ単位の資源台帳。走査・一時ファイルの後始末                               |
 
 #### 2. カーソル
 
@@ -208,7 +209,7 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 | `Memtable`      | 永続Treap                           |
 | `Wal`           | 論理WAL v2、フレームCRC、torn tail  |
 | `BloomFilter`   | Bloom filterの構築・判定・直列化    |
-| `SstScan`       | SSTable走査、`ScanScope`、マージ    |
+| `SstScan`       | SSTable走査、k-wayマージ            |
 | `SstableFormat` | Footer、ブロック、索引、Bloomの形式 |
 | `SstableWriter` | SSTableの書き出し                   |
 | `SstableReader` | 部分読み、ポイント検索、範囲走査    |

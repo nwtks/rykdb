@@ -112,8 +112,8 @@ module internal Writer =
 
     /// 逆順のチャンク列を出力配列の末尾から埋めていく。
     [<TailCall>]
-    let rec private fillChunks (out: byte array) (pos: int) (chunks: WriterChunk list) =
-        match chunks with
+    let rec private fillChunks (out: byte array) (pos: int) =
+        function
         | [] -> out
         | chunk :: rest ->
             let next = pos - chunkLength chunk

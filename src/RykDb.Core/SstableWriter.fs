@@ -44,8 +44,9 @@ module internal SstableWriter =
 
     /// 1エントリの符号化後の長さを返す。
     let private entryLength (prevKey: byte array) (e: SstEntry) =
-        let shared = sharedPrefix prevKey e.Key
-        let tailLength = e.Key.Length - shared
+        let key = SstEntry.key e
+        let shared = sharedPrefix prevKey key
+        let tailLength = key.Length - shared
         let valueLength = SstEntry.encodedValueLength e
 
         Writer.varintLength (uint64 shared)
@@ -56,13 +57,14 @@ module internal SstableWriter =
 
     /// 1エントリをバッファのposから書き込み、次の位置を返す。
     let private writeEntry (out: byte array) (pos: int) (prevKey: byte array) (e: SstEntry) =
-        let shared = sharedPrefix prevKey e.Key
-        let tailLength = e.Key.Length - shared
+        let key = SstEntry.key e
+        let shared = sharedPrefix prevKey key
+        let tailLength = key.Length - shared
         let valueLength = SstEntry.encodedValueLength e
         let pos = Writer.writeVarintTo out pos (uint64 shared)
         let pos = Writer.writeVarintTo out pos (uint64 tailLength)
         let pos = Writer.writeVarintTo out pos (uint64 valueLength)
-        Array.blit e.Key shared out pos tailLength
+        Array.blit key shared out pos tailLength
         SstEntry.writeValueTo out (pos + tailLength) e
 
     /// ブロック本体のバイト長を数える（int64で蓄積してから上限を検査）。
@@ -71,7 +73,7 @@ module internal SstableWriter =
         if i >= entries.Length then
             total
         else
-            blockLength entries.[i].Key (i + 1) (total + int64 (entryLength prev entries.[i])) entries
+            blockLength (SstEntry.key entries.[i]) (i + 1) (total + int64 (entryLength prev entries.[i])) entries
 
     /// エントリをブロックへ順に書き込む。
     [<TailCall>]
@@ -80,7 +82,7 @@ module internal SstableWriter =
             ret pos
         else
             match writeEntry block pos prev entries.[i] with
-            | Ok next -> writeEntries block entries.[i].Key (i + 1) next entries
+            | Ok next -> writeEntries block (SstEntry.key entries.[i]) (i + 1) next entries
             | Error e -> err e
 
     /// エントリ列からチェックサム付きのブロックを組み立てる。
@@ -120,7 +122,7 @@ module internal SstableWriter =
 
                 let entry =
                     {
-                        LastKey = entries.[entries.Length - 1].Key
+                        LastKey = SstEntry.key entries.[entries.Length - 1]
                         Offset = offset
                         Length = data.Length
                     }
@@ -285,7 +287,7 @@ module internal SstableWriter =
             | Error e -> err e
         elif e.MoveNext() then
             let item = e.Current
-            bloom.Add item.Key
+            bloom.Add(SstEntry.key item)
 
             match prev with
             | Some p when SstEntry.compare p item > 0 -> err (DbError.internalError "Sstable: エントリがキー順に並んでいません")
@@ -295,10 +297,10 @@ module internal SstableWriter =
                     bloom
                     e
                     (match firstKey with
-                     | None -> Some item.Key
+                     | None -> Some(SstEntry.key item)
                      | _ -> firstKey)
-                    (Some item.Key)
-                    (max maxSeqNo item.SeqNo)
+                    (Some(SstEntry.key item))
+                    (max maxSeqNo (SstEntry.seqNo item))
                     (count + 1L)
                     (blockCount + 1)
                     offset

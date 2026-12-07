@@ -231,7 +231,7 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
                             Some Array.empty<SqlValue>
 
                     SstEntry.make e.Key e.SeqNo value)
-                |> Seq.filter (fun e -> e.Value.IsSome)
+                |> Seq.filter (fun e -> (SstEntry.value e).IsSome)
 
             (if limit > 0 then Seq.truncate limit entries else entries)
             |> scanOfEntries
@@ -262,7 +262,7 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
                             )
 
                     SstEntry.make e.Key e.SeqNo value)
-                |> Seq.filter (fun e -> e.Value.IsSome)
+                |> Seq.filter (fun e -> (SstEntry.value e).IsSome)
 
             (if limit > 0 then Seq.truncate limit entries else entries)
             |> scanOfEntries

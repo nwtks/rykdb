@@ -4,20 +4,17 @@ namespace RykDb.Core
 type internal RawSstValue
 
 /// SSTableの1エントリ。
-type internal SstEntry =
-    {
-        Key: byte array
-        SeqNo: SeqNo
-        Value: SqlValue array option
-        RawValue: RawSstValue option
-    }
-
-    member IsDelete: bool
+type internal SstEntry
 
 module internal SstEntry =
     val make: byte array -> SeqNo -> SqlValue array option -> SstEntry
     val makeRaw: byte array -> SeqNo -> RawSstValue -> SstEntry
+    val withKey: byte array -> SstEntry -> SstEntry
+    val key: SstEntry -> byte array
+    val seqNo: SstEntry -> SeqNo
+    val value: SstEntry -> SqlValue array option
     val compare: SstEntry -> SstEntry -> int
+    val isDelete: SstEntry -> bool
     val encodedValueLength: SstEntry -> int
     val writeValueTo: byte array -> int -> SstEntry -> Result<int, DbError>
     val decodeValue: byte array -> Result<SeqNo * SqlValue array option, DbError>
@@ -30,15 +27,6 @@ module internal SstEntry =
     val decodeRawValueAt: int -> Cursor -> Result<SeqNo * RawSstValue * Cursor, DbError>
     val decoded: SstEntry -> Result<SqlValue array option, DbError>
     val approximateBytes: SstEntry -> int
-
-/// 1回のクエリで開いた走査の台帳。
-type internal ScanScope =
-    new: unit -> ScanScope
-    member Register: key: obj * resource: System.IDisposable -> unit
-    member Release: key: obj -> unit
-    member Forget: key: obj -> unit
-    member DisposeAll: unit -> unit
-    member internal ActiveCount: int
 
 /// SSTableの遅延走査（one-shot）。
 [<Sealed>]

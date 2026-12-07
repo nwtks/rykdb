@@ -274,10 +274,10 @@ module internal StatsCollector =
                 err e
             | Ok None -> ret (count, totalBytes)
             | Ok(Some(entry, rest)) ->
-                entry.Value |> Option.iter accumulate
+                SstEntry.value entry |> Option.iter accumulate
 
                 let totalBytes =
-                    match entry.Value with
+                    match SstEntry.value entry with
                     | Some row -> totalBytes + float (ValueCodec.managedRowBytes row)
                     | None -> totalBytes
 
@@ -309,7 +309,7 @@ module internal StatsCollector =
                 err e
             | Ok None -> ret (count, samples, sampleCount)
             | Ok(Some(entry, rest)) ->
-                match entry.Value with
+                match SstEntry.value entry with
                 | None -> sampleScan cancel progress tableName n count samples sampleCount rng rest
                 | Some row ->
                     let rng = nextRandom rng

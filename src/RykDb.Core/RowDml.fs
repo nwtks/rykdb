@@ -204,7 +204,7 @@ module internal RowDml =
                 SstScan.dispose rest
                 OpStep.OpDone
             else
-                match e.Value with
+                match SstEntry.value e with
                 | Some row ->
                     match rowOfFixedWidth width row with
                     | Ok values -> OpStep.OpRow(values, opOfScanEmit width take rest)
@@ -304,13 +304,13 @@ module internal RowDml =
                 OpStep.OpError e
             | Ok None -> OpStep.OpDone
             | Ok(Some(e, rest)) ->
-                if not (inRange e.Key) then
+                if not (inRange (SstEntry.key e)) then
                     SstScan.dispose rest
                     OpStep.OpDone
-                elif e.Value.IsNone then
+                elif (SstEntry.value e).IsNone then
                     indexScanAdvanceScan rowOf inRange slotArr slotCount rest i
                 else
-                    decodedIndexStep rowOf inRange slotArr slotCount rest e.Key i
+                    decodedIndexStep rowOf inRange slotArr slotCount rest (SstEntry.key e) i
         else
             match SstScan.next scan with
             | Error e ->
@@ -318,18 +318,18 @@ module internal RowDml =
                 OpStep.OpError e
             | Ok None -> Op.next (indexScanEmitSlots rowOf slotArr slotCount i)
             | Ok(Some(e, rest)) ->
-                if not (inRange e.Key) then
+                if not (inRange (SstEntry.key e)) then
                     SstScan.dispose rest
                     Op.next (indexScanEmitSlots rowOf slotArr slotCount i)
                 else
                     let sk, sv = slotArr.[i]
 
-                    match Bytes.compare e.Key sk with
+                    match Bytes.compare (SstEntry.key e) sk with
                     | c when c < 0 ->
-                        if e.Value.IsNone then
+                        if (SstEntry.value e).IsNone then
                             indexScanAdvanceScan rowOf inRange slotArr slotCount rest i
                         else
-                            decodedIndexStep rowOf inRange slotArr slotCount rest e.Key i
+                            decodedIndexStep rowOf inRange slotArr slotCount rest (SstEntry.key e) i
                     | 0 ->
                         match sv with
                         | None -> indexScanAdvanceScan rowOf inRange slotArr slotCount rest (i + 1)
@@ -464,7 +464,7 @@ module internal RowDml =
         RowStore.scanAtRawMasked (tableSpace schema) lowerBytes limit mask visible scope store
         |> Result.map (fun scan ->
             let rows =
-                opOfScan schema.Columns.Length (fun e -> inKeyRange lowerBytes upperBytes e.Key) scan
+                opOfScan schema.Columns.Length (fun e -> inKeyRange lowerBytes upperBytes (SstEntry.key e)) scan
 
             if limit > 0 then Op.take limit rows else rows)
 

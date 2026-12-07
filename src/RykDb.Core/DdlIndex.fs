@@ -108,7 +108,7 @@ module internal DdlIndex =
         match SstScan.next scan with
         | Ok None -> ret ()
         | Ok(Some(e, rest)) ->
-            match OrderPreserving.readValues idx.Columns.Length (Cursor.create e.Key) with
+            match OrderPreserving.readValues idx.Columns.Length (Cursor.create (SstEntry.key e)) with
             | Ok(values, _) ->
                 if values |> Array.exists SqlValue.isNull then
                     checkUniqueEntries idx previous rest

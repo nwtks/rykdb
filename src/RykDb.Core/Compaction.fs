@@ -165,9 +165,9 @@ module internal Compaction =
         struct (kept: SstEntry list, dropped: int, keptVisible: bool)
         (item: SstEntry)
         =
-        if activeSnapshot = 0UL || item.SeqNo > activeSnapshot then
+        if activeSnapshot = 0UL || SstEntry.seqNo item > activeSnapshot then
             struct (item :: kept, dropped, keptVisible)
-        elif newest.SeqNo > activeSnapshot && not keptVisible then
+        elif SstEntry.seqNo newest > activeSnapshot && not keptVisible then
             struct (item :: kept, dropped, true)
         else
             struct (kept, dropped + 1, keptVisible)
@@ -181,7 +181,10 @@ module internal Compaction =
             older |> List.fold (gcStep activeSnapshot newest) struct ([], 0, false)
 
         let keptOlder = List.rev keptRev
-        let keepNewest = not (newest.IsDelete && dropTombstones && List.isEmpty keptOlder)
+
+        let keepNewest =
+            not (SstEntry.isDelete newest && dropTombstones && List.isEmpty keptOlder)
+
         let kept = if keepNewest then newest :: keptOlder else keptOlder
         kept, dropped, (if keepNewest then 0 else 1)
 
@@ -204,7 +207,7 @@ module internal Compaction =
             ret GatherStopped
         else
             match SstMerge.top m with
-            | Some e when Bytes.compare e.Key newest.Key = 0 ->
+            | Some e when Bytes.compare (SstEntry.key e) (SstEntry.key newest) = 0 ->
                 if shouldStop () then
                     ret GatherStopped
                 else
@@ -235,7 +238,9 @@ module internal Compaction =
                 match gatherGroup shouldStop activeSnapshot newest afterNewest struct ([], 0, false) with
                 | Ok GatherStopped -> ret NextGroupStopped
                 | Ok(Gathered(rest, keptOlder, dropped)) ->
-                    let keepNewest = not (newest.IsDelete && dropTombstones && List.isEmpty keptOlder)
+                    let keepNewest =
+                        not (SstEntry.isDelete newest && dropTombstones && List.isEmpty keptOlder)
+
                     let kept = if keepNewest then newest :: keptOlder else keptOlder
                     ret (NextGroup(kept, dropped, (if keepNewest then 0 else 1), rest))
                 | Error e -> err e

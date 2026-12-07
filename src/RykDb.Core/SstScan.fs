@@ -41,11 +41,6 @@ type internal SstEntry =
         RawValue: RawSstValue option
     }
 
-    member this.IsDelete =
-        match this.RawValue with
-        | Some raw -> raw.Length > 0 && raw.Buffer.[raw.Offset] = SstValueTag.Tombstone
-        | None -> this.Value.IsNone
-
 module internal SstEntry =
     /// 復号済みの値を持つエントリを作る。
     let make (key: byte array) (seqNo: SeqNo) (value: SqlValue array option) =
@@ -65,11 +60,28 @@ module internal SstEntry =
             RawValue = Some raw
         }
 
+    /// キーを差し替えたエントリ（SeqNoと値はそのまま）。
+    let withKey (newKey: byte array) (e: SstEntry) = { e with Key = newKey }
+
+    /// キー。
+    let key (e: SstEntry) = e.Key
+
+    /// SeqNo。
+    let seqNo (e: SstEntry) = e.SeqNo
+
+    /// 復号済みの値（Noneはtombstone）。
+    let value (e: SstEntry) = e.Value
+
     /// 並び。
     /// キー昇順・同一キーはSeqNo降順（新しい版が先）。
     /// 定義は `KeyOrder.compare` に1つだけ置く。
     let compare (a: SstEntry) (b: SstEntry) =
         KeyOrder.compare a.Key a.SeqNo b.Key b.SeqNo
+
+    let isDelete (e: SstEntry) =
+        match e.RawValue with
+        | Some raw -> raw.Length > 0 && raw.Buffer.[raw.Offset] = SstValueTag.Tombstone
+        | None -> e.Value.IsNone
 
     /// 値部分の正確な符号化長。
     let encodedValueLength (e: SstEntry) =
@@ -246,39 +258,6 @@ module internal SstEntry =
 
         e.Key.Length + valueTotal
 
-/// 1回のクエリで開いた走査の台帳。
-/// 消費者が早期終了しても `DisposeAll` で最新のcontinuationを閉じられるようにする。
-/// 同じキーには最新の走査だけを保持する（古いcontinuationは同じファイルハンドルを共有する）。
-type internal ScanScope() =
-    /// 登録中の走査（キー → 最新のcontinuation）。
-    let active =
-        System.Collections.Concurrent.ConcurrentDictionary<obj, System.IDisposable>()
-
-    /// 走査を登録する。
-    /// 同じキーの古い登録は、より新しいcontinuationで置き換える。
-    member _.Register(key: obj, resource: System.IDisposable) = active.[key] <- resource
-
-    /// 登録を外してDisposeする。
-    /// 未登録なら何もしない。
-    member _.Release(key: obj) =
-        match active.TryRemove key with
-        | true, resource -> resource.Dispose()
-        | _ -> ()
-
-    /// 登録を外すがDisposeはしない。
-    /// 正常終了でファイルを残す（後で使う／呼び出し側が消す）ときに使う。
-    member _.Forget(key: obj) = active.TryRemove key |> ignore
-
-    /// 登録されている走査をすべてDisposeする。
-    member _.DisposeAll() =
-        for entry in active do
-            match active.TryRemove entry.Key with
-            | true, resource -> resource.Dispose()
-            | _ -> ()
-
-    /// テスト用: 登録されている走査の数。
-    member internal _.ActiveCount = active.Count
-
 /// SSTableの遅延走査。
 /// `next` を呼ぶまでデータブロックを読まず、呼び出しごとに必要なブロックを最大8個まとめて読み、
 /// 解析は1個ずつ行う。
@@ -422,9 +401,6 @@ module internal SstScan =
     /// 明示的に資源を解放する（終端・エラー後の呼び出しも安全）。
     let dispose (scan: SstScan) = (scan :> System.IDisposable).Dispose()
 
-    /// 結び付けた資源を1回だけ解放する。
-    let private releaseResource (holder: ScanScope) = holder.Release
-
     /// 走査の続きに同じ後始末を付ける。
     let rec private wrapWithResource (release: unit -> unit) (current: SstScan) =
         ofStepWithClose
@@ -449,7 +425,7 @@ module internal SstScan =
         let holder = ScanScope()
         let key = obj ()
         holder.Register(key, resource)
-        wrapWithResource (fun () -> releaseResource holder key) scan
+        wrapWithResource (fun () -> holder.Release key) scan
 
     /// 走査を使い、成功・失敗・例外のいずれでもDisposeする。
     /// 開いた走査を全件読み切る用途で使う。
@@ -546,28 +522,23 @@ module internal SstMerge =
         else
             MergeNode(rank left + 1, head, right, left)
 
-    /// 2つの左偏ヒープを合成する。
-    let private mergeHeaps (first: MergeNode) (second: MergeNode) =
-        let picked, rest = descendMerge [] first second
-        List.fold (fun acc (head, left) -> node head left acc) rest picked
-
     /// 右スパインを積んだ経路からヒープを組み直す。
     let private rebuildHeap = List.fold (fun acc (h, left) -> node h left acc)
 
     /// 1つのヘッドを挿入しながら右スパインを辿る。
     [<TailCall>]
-    let rec private descendPush (head: MergeHead) (picked: (MergeHead * MergeNode) list) =
+    let rec private descendPush (picked: (MergeHead * MergeNode) list) (head: MergeHead) =
         function
         | MergeEmpty -> rebuildHeap (MergeNode(1, head, MergeEmpty, MergeEmpty)) picked
         | MergeNode(_, h, left, right) as current ->
             if compareHead head h > 0 then
-                descendPush head ((h, left) :: picked) right
+                descendPush ((h, left) :: picked) head right
             else
                 rebuildHeap (node head MergeEmpty current) picked
 
     /// 単一のヘッドをヒープへ追加する。
     /// singletonを作って汎用mergeに通すより、右スパインの更新1回で済む。
-    let private push (head: MergeHead) = descendPush head []
+    let private push = descendPush []
 
     /// 先頭を1件読んだソースを登録する。
     let insert (source: int) (entry: SstEntry) (scan: SstScan) (SstMerge heap) =
@@ -586,6 +557,11 @@ module internal SstMerge =
         | Ok None -> ret Empty
         | Ok(Some(entry, rest)) -> ret (insert source entry rest Empty)
         | Error e -> err e
+
+    /// 2つの左偏ヒープを合成する。
+    let private mergeHeaps (first: MergeNode) (second: MergeNode) =
+        let picked, rest = descendMerge [] first second
+        List.fold (fun acc (head, left) -> node head left acc) rest picked
 
     /// 2つのマージヒープを統合する。
     let private unionHeaps (SstMerge a) (SstMerge b) = SstMerge(mergeHeaps a b)

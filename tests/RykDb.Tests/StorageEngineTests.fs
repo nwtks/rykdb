@@ -99,7 +99,7 @@ let ``StorageEngine.getAtMasked: 古いsnapshotはSSTable内の見える版ま�
 
             // snapshot 4には最新版seq5は見えず、1つ古いseq3が見える
             match ok (StorageEngine.getAtMasked (intKey 1) [| true |] (Some 4UL) engine) with
-            | Some e -> Assert.Equal<uint64>(3UL, e.SeqNo)
+            | Some e -> Assert.Equal<uint64>(3UL, SstEntry.seqNo e)
             | None -> Assert.Fail "seq3 が見えるはず"))
 
 /// 走査はtombstoneを結果に含めず、ポイント検索は「削除」をValue = Noneで返す。
@@ -126,11 +126,12 @@ let ``StorageEngine: 走査はtombstoneを返さず、ポイント検索は削�
                 )
 
             let keysOf scan =
-                ok scan |> SstScan.toArray |> ok |> Array.toList |> List.map (fun e -> e.Key)
+                ok scan |> SstScan.toArray |> ok |> Array.toList |> List.map SstEntry.key
 
             let expectTombstone key (engine: StorageEngine) =
                 match ok (StorageEngine.getAtMasked key [| true |] None engine) with
-                | Some e -> Assert.True(e.Value.IsNone, sprintf "tombstone ではなく値が返りました: %A" e.Key)
+                | Some e ->
+                    Assert.True((SstEntry.value e).IsNone, sprintf "tombstone ではなく値が返りました: %A" (SstEntry.key e))
                 | None -> Assert.Fail "エンジンは tombstone を Value = None で返すはず"
 
             Assert.Equal<byte array list>([ intKey 1 ], keysOf (StorageEngine.scanAtValues [||] 0 None true engine))
@@ -226,7 +227,7 @@ let ``StorageEngine.scanAtValues: 多数のファイルをキー昇順にマー�
 
             expected
             |> List.iteri (fun i n ->
-                Assert.True(Bytes.compare got.[i].Key (intKey n) = 0, sprintf "位置 %d が %d ではありません" i n))))
+                Assert.True(Bytes.compare (SstEntry.key got.[i]) (intKey n) = 0, sprintf "位置 %d が %d ではありません" i n))))
 
 [<Fact>]
 let ``StorageEngine.scanAtMasked: memtableが空でもSSTableだけを走査できる`` () =
@@ -248,8 +249,8 @@ let ``StorageEngine.scanAtMasked: memtableが空でもSSTableだけを走査で�
                 |> ok
 
             Assert.Equal(2, got.Length)
-            Assert.Equal<byte array>(intKey 1, got.[0].Key)
-            Assert.Equal<byte array>(intKey 2, got.[1].Key)))
+            Assert.Equal<byte array>(intKey 1, SstEntry.key got.[0])
+            Assert.Equal<byte array>(intKey 2, SstEntry.key got.[1])))
 
 [<Fact>]
 let ``StorageEngine.scanAtMasked: 先頭1件だけなら全件を実体化しない`` () =
@@ -345,7 +346,7 @@ let ``StorageEngine.scanAtMasked: limit 1は後続の壊れたファイルを開
                 |> ok
 
             Assert.Equal(1, scanned.Length)
-            Assert.Equal(0, Bytes.compare scanned.[0].Key (intKey 1))
+            Assert.Equal(0, Bytes.compare (SstEntry.key scanned.[0]) (intKey 1))
 
             // 全4行が必要ならファイル11を開くので、壊れていることを検出できる。
             expectErrorKind

@@ -38,13 +38,13 @@ module internal DdlAlter =
         match SstScan.next scan with
         | Ok None -> ret txn
         | Ok(Some(e, rest)) ->
-            match e.Value with
+            match SstEntry.value e with
             | None -> rewriteSpaceLoop space transform txn rest
             | Some row ->
                 match transform row with
                 | Ok None -> rewriteSpaceLoop space transform txn rest
                 | Ok(Some next) ->
-                    match Transaction.put space e.Key next txn |> Transaction.checkLimit with
+                    match Transaction.put space (SstEntry.key e) next txn |> Transaction.checkLimit with
                     | Ok txn2 -> rewriteSpaceLoop space transform txn2 rest
                     | Error e -> err e
                 | Error e -> err e
@@ -529,7 +529,7 @@ module internal DdlAlter =
         match SstScan.next scan with
         | Ok None -> ret ()
         | Ok(Some(e, rest)) ->
-            match e.Value with
+            match SstEntry.value e with
             | Some row when row.Length > pos && SqlValue.isNull row.[pos] ->
                 sprintf "列%sにNULLの行があるためNOT NULLにできません" name
                 |> DbError.constraintViolation

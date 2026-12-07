@@ -91,11 +91,11 @@ let ``SstableReader: 構築と全件走査の往復`` () =
     Assert.Equal(entries.Length, all.Length)
 
     for i in 0 .. entries.Length - 1 do
-        Assert.Equal(entries.[i].SeqNo, all.[i].SeqNo)
+        Assert.Equal(SstEntry.seqNo entries.[i], SstEntry.seqNo all.[i])
 
         Assert.Equal<string>(
-            (expectSome "値" entries.[i].Value).[0] |> SqlLiteral.toSqlLiteral,
-            (expectSome "値" all.[i].Value).[0] |> SqlLiteral.toSqlLiteral
+            (expectSome "値" (SstEntry.value entries.[i])).[0] |> SqlLiteral.toSqlLiteral,
+            (expectSome "値" (SstEntry.value all.[i])).[0] |> SqlLiteral.toSqlLiteral
         )
 
 [<Fact>]
@@ -113,11 +113,10 @@ let ``SstableReader: rawスキャンは復号なしで同じ値・削除タグ�
     for i in 0 .. decoded.Length - 1 do
         let d = decoded.[i]
         let r = raw.[i]
-        Assert.Equal<byte array>(d.Key, r.Key)
-        Assert.Equal<uint64>(d.SeqNo, r.SeqNo)
-        Assert.Equal<bool>(d.IsDelete, r.IsDelete)
-        Assert.True r.RawValue.IsSome
-        Assert.Equal<SqlValue array option>(d.Value, ok (SstEntry.decoded r))
+        Assert.Equal<byte array>(SstEntry.key d, SstEntry.key r)
+        Assert.Equal<uint64>(SstEntry.seqNo d, SstEntry.seqNo r)
+        Assert.Equal<bool>(SstEntry.isDelete d, SstEntry.isDelete r)
+        Assert.Equal<SqlValue array option>(SstEntry.value d, ok (SstEntry.decoded r))
 
 [<Fact>]
 let ``SstableReader: 列マスクで必要な列だけ復号する`` () =
@@ -134,7 +133,7 @@ let ``SstableReader: 列マスクで必要な列だけ復号する`` () =
         |> SstScan.toArray
         |> ok
 
-    let values = expectSome "値" masked.[0].Value
+    let values = SstEntry.value masked.[0] |> expectSome "値"
     Assert.Equal<SqlValue>(SqlValue.Int 10L, values.[0])
     Assert.Equal<SqlValue>(SqlValue.Unloaded, values.[1])
     Assert.Equal<SqlValue>(SqlValue.Int 30L, values.[2])
@@ -153,7 +152,7 @@ let ``SstableReader: lookupMaskedは必要な列だけ復号する`` () =
         ok (SstableReader.lookupMasked (intKey 1) [| true; false; true |] None reader)
 
     Assert.True found.IsSome
-    let values = (expectSome "SstEntry" found).Value |> expectSome "値"
+    let values = SstEntry.value (expectSome "SstEntry" found) |> expectSome "値"
     Assert.Equal<SqlValue>(SqlValue.Int 10L, values.[0])
     Assert.Equal<SqlValue>(SqlValue.Unloaded, values.[1])
     Assert.Equal<SqlValue>(SqlValue.Int 30L, values.[2])
@@ -259,7 +258,7 @@ let ``SstableReader: 全10型の値を往復できる`` () =
     let all = ok (readEntries reader) |> Seq.toArray
 
     for i in 0 .. values.Length - 1 do
-        let got = expectSome "値" all.[i].Value
+        let got = SstEntry.value all.[i] |> expectSome "値"
         Assert.Equal(values.[i].Length, got.Length)
 
         for j in 0 .. values.[i].Length - 1 do
@@ -398,14 +397,18 @@ let ``SstableReader.openPartial: 全件・limit・lookupが全読みと一致す
         let partial = ok (SstableReader.openPartial path)
         let all = ok (SstableReader.rangeScanPartial [||] 0 partial |> SstScan.toArray)
         Assert.Equal<int>(entries.Length, all.Length)
-        Assert.Equal<int>(0, Bytes.compare entries.[0].Key all.[0].Key)
-        Assert.Equal<int>(0, Bytes.compare entries.[entries.Length - 1].Key all.[all.Length - 1].Key)
+        Assert.Equal<int>(0, Bytes.compare (SstEntry.key entries.[0]) (SstEntry.key all.[0]))
+
+        Assert.Equal<int>(
+            0,
+            Bytes.compare (SstEntry.key entries.[entries.Length - 1]) (SstEntry.key all.[all.Length - 1])
+        )
 
         let limited = ok (SstableReader.rangeScanPartial [||] 10 partial |> SstScan.toArray)
         Assert.Equal<int>(10, limited.Length)
 
         match ok (SstableReader.lookupMasked (intKey 150) [||] None partial) with
-        | Some e -> Assert.Equal<uint64>(151UL, e.SeqNo)
+        | Some e -> Assert.Equal<uint64>(151UL, SstEntry.seqNo e)
         | None -> Assert.Fail "lookup が行を見つけられません"
 
         // 可視性: SeqNo 2ではキー150（SeqNo 151）は見えない

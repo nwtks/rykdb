@@ -285,7 +285,11 @@ let ``Catalog.save: 変わっていない定義は書き直さない`` () =
             |> ok
             |> SstScan.toArray
             |> ok
-            |> Array.tryPick (fun e -> if e.Key = key then Some e.SeqNo else None)
+            |> Array.tryPick (fun e ->
+                if SstEntry.key e = key then
+                    Some(SstEntry.seqNo e)
+                else
+                    None)
 
         let c1 = Catalog.Empty |> Catalog.addTable people
         let store = ok (Catalog.saveWith false store Catalog.Empty c1)
@@ -326,7 +330,7 @@ let ``Catalog.load: 未知のキーや不正な値は読み飛ばす`` () =
             |> ok
 
         let value =
-            match raw.[0].Value with
+            match SstEntry.value raw.[0] with
             | Some v -> v
             | None -> failwith "カタログの値がありません"
 

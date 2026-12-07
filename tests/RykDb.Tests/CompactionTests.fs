@@ -46,10 +46,10 @@ let private entryOf (i: int) =
 /// snapshot以下で最も新しい版の値（tombstoneはNone）。
 let private visibleValue (entries: SstEntry list) (snapshot: uint64) =
     entries
-    |> List.filter (fun e -> e.SeqNo <= snapshot)
-    |> List.sortByDescending (fun e -> e.SeqNo)
+    |> List.filter (fun e -> SstEntry.seqNo e <= snapshot)
+    |> List.sortByDescending SstEntry.seqNo
     |> List.tryHead
-    |> Option.bind (fun e -> e.Value)
+    |> Option.bind SstEntry.value
 
 let private showValue =
     function
@@ -74,7 +74,7 @@ let ``Compaction.gcGroup: 任意のsnapshotで可視行が変わらない`` () =
                          else
                              Some [| SqlValue.Int(int64 seqNo) |])
             ]
-            |> List.sortWith (fun a b -> compare b.SeqNo a.SeqNo)
+            |> List.sortWith (fun a b -> compare (SstEntry.seqNo b) (SstEntry.seqNo a))
 
         let newest = List.head entries
         let older = List.tail entries
@@ -87,11 +87,11 @@ let ``Compaction.gcGroup: 任意のsnapshotで可視行が変わらない`` () =
         // 件数の会計が合う（入力の全版が「残す / 捨てる / tombstoneを捨てる」のどれか）。
         Assert.Equal<int>(entries.Length, kept.Length + dropped + tombstones)
         // 残った版は入力の部分集合で、SeqNoが重複しない。
-        Assert.Equal<int>(kept.Length, (kept |> List.map _.SeqNo |> List.distinct).Length)
+        Assert.Equal<int>(kept.Length, (kept |> List.map SstEntry.seqNo |> List.distinct).Length)
 
         Assert.True(
             kept
-            |> List.forall (fun e -> entries |> List.exists (fun x -> x.SeqNo = e.SeqNo))
+            |> List.forall (fun e -> entries |> List.exists (fun x -> SstEntry.seqNo x = SstEntry.seqNo e))
         )
 
         // activeSnapshot以降のどのsnapshotでも可視行が一致する。
@@ -142,7 +142,7 @@ let ``Compaction.compact: ホットキーの多数の版はsnapshot以降の全�
         // snapshotより新しい版（501〜600）と、snapshotが見る最新版（500）を残し、
         // それより古い版（1〜499）だけを落とす（版グループのストリーミング経路）。
         let expected = [ for i in 600..-1..500 -> uint64 i ]
-        Assert.Equal<uint64 list>(expected, entries |> Array.toList |> List.map _.SeqNo)
+        Assert.Equal<uint64 list>(expected, entries |> Array.toList |> List.map SstEntry.seqNo)
         Assert.Equal<int>(499, result.DroppedVersions)
         Assert.Equal(0, result.DroppedTombstones)
         // 可視行は変わらない（どのsnapshotでも同じ版が見える）。
@@ -180,11 +180,11 @@ let ``Compaction.compact: 同名キーは最新版と最古snapshotが見る版�
 
         let entries = ok (readBack dir out)
         Assert.Equal<int>(3, entries.Length)
-        Assert.Equal<byte array>(intKey 1, entries.[0].Key)
-        Assert.Equal<uint64>(5UL, entries.[0].SeqNo)
-        Assert.Equal<byte array>(intKey 1, entries.[1].Key)
-        Assert.Equal<uint64>(3UL, entries.[1].SeqNo)
-        Assert.Equal<byte array>(intKey 2, entries.[2].Key))
+        Assert.Equal<byte array>(intKey 1, SstEntry.key entries.[0])
+        Assert.Equal<uint64>(5UL, SstEntry.seqNo entries.[0])
+        Assert.Equal<byte array>(intKey 1, SstEntry.key entries.[1])
+        Assert.Equal<uint64>(3UL, SstEntry.seqNo entries.[1])
+        Assert.Equal<byte array>(intKey 2, SstEntry.key entries.[2]))
 
 [<Fact>]
 let ``Compaction.compact: snapshotが生きている版はGCしない`` () =
@@ -208,9 +208,9 @@ let ``Compaction.compact: snapshotが生きている版はGCしない`` () =
 
         let entries = ok (readBack dir (List.exactlyOne result.Added))
         Assert.Equal<int>(3, entries.Length)
-        Assert.Equal<uint64>(5UL, entries.[0].SeqNo)
-        Assert.Equal<uint64>(3UL, entries.[1].SeqNo)
-        Assert.Equal<uint64>(1UL, entries.[2].SeqNo))
+        Assert.Equal<uint64>(5UL, SstEntry.seqNo entries.[0])
+        Assert.Equal<uint64>(3UL, SstEntry.seqNo entries.[1])
+        Assert.Equal<uint64>(1UL, SstEntry.seqNo entries.[2]))
 
 [<Fact>]
 let ``Compaction.compact: 新しい版があってもactive snapshotが見る旧版を残す`` () =
@@ -225,8 +225,8 @@ let ``Compaction.compact: 新しい版があってもactive snapshotが見る旧
 
         let entries = ok (readBack dir (List.exactlyOne result.Added))
         Assert.Equal<int>(2, entries.Length)
-        Assert.Equal<uint64>(10UL, entries.[0].SeqNo)
-        Assert.Equal<uint64>(5UL, entries.[1].SeqNo))
+        Assert.Equal<uint64>(10UL, SstEntry.seqNo entries.[0])
+        Assert.Equal<uint64>(5UL, SstEntry.seqNo entries.[1]))
 
 [<Fact>]
 let ``Compaction.compact: active snapshotより古い版だけなら最新版以外を落とす`` () =
@@ -242,7 +242,7 @@ let ``Compaction.compact: active snapshotより古い版だけなら最新版以
 
         let entries = ok (readBack dir (List.exactlyOne result.Added))
         Assert.Equal<int>(1, entries.Length)
-        Assert.Equal<uint64>(5UL, entries.[0].SeqNo))
+        Assert.Equal<uint64>(5UL, SstEntry.seqNo entries.[0]))
 
 [<Fact>]
 let ``Compaction.compact: 閾値を超えないレベルはcompactionしない`` () =
@@ -277,8 +277,8 @@ let ``Compaction.compact: 上のレベルの重なるファイルも入力に含
 
         let entries = ok (readBack dir out)
         Assert.Equal<int>(5, entries.Length)
-        Assert.Equal<uint64>(1UL, entries.[0].SeqNo)
-        Assert.Equal<uint64>(33UL, entries.[2].SeqNo))
+        Assert.Equal<uint64>(1UL, SstEntry.seqNo entries.[0])
+        Assert.Equal<uint64>(33UL, SstEntry.seqNo entries.[2]))
 
 [<Fact>]
 let ``Compaction.compact: 重ならない上のレベルファイルは入力に含めない`` () =
@@ -325,7 +325,11 @@ let ``Compaction.compact: 入力の重なり閉包は入力外の古い版も取
         let entries =
             result.Added |> List.collect (fun f -> ok (readBack dir f) |> Array.toList)
 
-        Assert.False(entries |> List.exists (fun e -> Bytes.compare e.Key (intKey 100) = 0), "入力外の古い値が残ると削除済みの行が復活する"))
+        Assert.False(
+            entries
+            |> List.exists (fun e -> Bytes.compare (SstEntry.key e) (intKey 100) = 0),
+            "入力外の古い値が残ると削除済みの行が復活する"
+        ))
 
 [<Fact>]
 let ``Compaction.compact: 次レベルの広いファイルに合わせて同レベルのseedを広げる`` () =
@@ -355,7 +359,10 @@ let ``Compaction.compact: 次レベルの広いファイルに合わせて同レ
             result.Added |> List.collect (fun f -> ok (readBack dir f) |> Array.toList)
 
         for i in [ 1; 5; 6; 10 ] do
-            Assert.True(entries |> List.exists (fun e -> Bytes.compare e.Key (intKey i) = 0), $"key {i} が出力にありません"))
+            Assert.True(
+                entries |> List.exists (fun e -> Bytes.compare (SstEntry.key e) (intKey i) = 0),
+                $"key {i} が出力にありません"
+            ))
 
 [<Fact>]
 let ``Compaction.compact: 最下位レベルへの出力ではtombstoneを落とす`` () =
@@ -374,7 +381,7 @@ let ``Compaction.compact: 最下位レベルへの出力ではtombstoneを落と
 
         let entries = ok (readBack dir out)
         Assert.Equal<int>(1, entries.Length)
-        Assert.Equal<byte array>(intKey 2, entries.[0].Key))
+        Assert.Equal<byte array>(intKey 2, SstEntry.key entries.[0]))
 
 [<Fact>]
 let ``Compaction.compact: 途中のレベルへの出力ではtombstoneを残す`` () =
@@ -390,7 +397,7 @@ let ``Compaction.compact: 途中のレベルへの出力ではtombstoneを残す
 
         let entries = ok (readBack dir (List.exactlyOne result.Added))
         Assert.Equal<int>(2, entries.Length)
-        Assert.True(entries.[0].IsDelete))
+        Assert.True(SstEntry.isDelete entries.[0]))
 
 [<Fact>]
 let ``Compaction.compact: 最下位レベルのcompactionでtombstoneだけなら出力しない`` () =
@@ -443,8 +450,8 @@ let ``Compaction.compact: 古い版が残るなら最下位でもtombstoneを消
 
         let entries = ok (readBack dir (List.exactlyOne result.Added))
         Assert.Equal<int>(2, entries.Length)
-        Assert.True(entries.[0].IsDelete)
-        Assert.Equal<uint64>(3UL, entries.[1].SeqNo))
+        Assert.True(SstEntry.isDelete entries.[0])
+        Assert.Equal<uint64>(3UL, SstEntry.seqNo entries.[1]))
 
 [<Fact>]
 let ``Compaction.compact: 出力はエントリ数ではなくOutputFileTargetBytesごとに分ける`` () =
@@ -497,7 +504,7 @@ let ``Compaction.compact: 同じキーの版は出力ファイルを跨がない
 
         for out in result.Added do
             let entries = ok (readBack dir out)
-            let keys = entries |> Array.map _.Key |> Array.distinct
+            let keys = entries |> Array.map SstEntry.key |> Array.distinct
             Assert.Equal(1, keys.Length)
 
         // GCなしなので4版すべてが残る（どのファイルにも欠けない）。
@@ -522,12 +529,12 @@ let ``Compaction.compact: 複数ブロックの入力をストリーミングで
 
         let read = ok (readBack dir out)
         Assert.Equal<int>(400, read.Length)
-        Assert.Equal<int>(400, read |> Array.map _.Key |> Array.distinct |> Array.length)
+        Assert.Equal<int>(400, read |> Array.map SstEntry.key |> Array.distinct |> Array.length)
 
         let ordered =
             read
             |> Array.pairwise
-            |> Array.forall (fun (a, b) -> Bytes.compare a.Key b.Key <= 0)
+            |> Array.forall (fun (a, b) -> Bytes.compare (SstEntry.key a) (SstEntry.key b) <= 0)
 
         Assert.True(ordered, "出力がキー昇順ではありません"))
 
@@ -559,7 +566,7 @@ let ``Compaction.compact: 多数の入力ファイルをストリーミングで
         let ordered =
             read
             |> Array.pairwise
-            |> Array.forall (fun (a, b) -> Bytes.compare a.Key b.Key <= 0)
+            |> Array.forall (fun (a, b) -> Bytes.compare (SstEntry.key a) (SstEntry.key b) <= 0)
 
         Assert.True(ordered, "マージ結果がキー昇順ではありません"))
 

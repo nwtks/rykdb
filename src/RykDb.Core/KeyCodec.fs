@@ -13,6 +13,14 @@ module internal Hashing =
     [<Literal>]
     let private FnvPrime = 1099511628211UL
 
+    /// 初期値と最終反転（CRC32Cの標準パラメータ）。
+    [<Literal>]
+    let private CrcInitial = 0xFFFFFFFFu
+
+    /// 最終XOR値（CRC32Cの標準パラメータ）。
+    [<Literal>]
+    let private CrcFinalXor = 0xFFFFFFFFu
+
     /// splitmix64の第1シフト。
     [<Literal>]
     let private MixShift1 = 30
@@ -64,21 +72,13 @@ module internal Hashing =
 
     /// slicing-by-8用のテーブルを組み立てる。
     [<TailCall>]
-    let rec private crcTablesBuild (n: int) (acc: uint32 array list) =
-        match acc with
-        | prev :: _ when n > 0 -> crcTablesBuild (n - 1) (crcTableNext prev :: acc)
-        | _ -> acc |> List.rev |> Array.ofList
+    let rec private crcTablesBuild (n: int) =
+        function
+        | prev :: _ as acc when n > 0 -> crcTablesBuild (n - 1) (crcTableNext prev :: acc)
+        | acc -> acc |> List.rev |> Array.ofList
 
     /// slicing-by-8用の8テーブル。`Tables.[k].[i]` はkバイト後ろの寄与。
     let private crcTables = crcTablesBuild 7 [ crcTable0 ]
-
-    /// 初期値と最終反転（CRC32Cの標準パラメータ）。
-    [<Literal>]
-    let private CrcInitial = 0xFFFFFFFFu
-
-    /// 最終XOR値（CRC32Cの標準パラメータ）。
-    [<Literal>]
-    let private CrcFinalXor = 0xFFFFFFFFu
 
     /// CRCを範囲の終端まで進める本体。
     [<TailCall>]
@@ -235,11 +235,6 @@ module internal ValueCodec =
     [<Literal>]
     let CharBytes = 2
 
-    /// 小数の負のゼロ (-0.0M) を +0.0Mに正規化する。
-    /// compareValuesVが両者を等しいと扱うため、
-    /// DISTINCTなどの符号化でも同じビット列にして重複と見なす。
-    let private normalizeDecimal (d: decimal) = if d = 0M then 0M else d
-
     // 行ペイロードの型タグ。
     // Unloadedはスピル専用のプレースホルダ。
 
@@ -286,6 +281,11 @@ module internal ValueCodec =
     /// 未ロード列の型タグ（退避用）。
     [<Literal>]
     let private TagUnloaded = 10uy
+
+    /// 小数の負のゼロ (-0.0M) を +0.0Mに正規化する。
+    /// compareValuesVが両者を等しいと扱うため、
+    /// DISTINCTなどの符号化でも同じビット列にして重複と見なす。
+    let private normalizeDecimal (d: decimal) = if d = 0M then 0M else d
 
     /// 型タグを書き込む。
     let private writeTagged (tag: byte) (w: Writer) = w |> Writer.writeByte (byte tag)
@@ -543,10 +543,10 @@ module internal ValueCodec =
 
     /// 値の並びを復号する（`writeValues` の逆）。
     /// `Unloaded` は永続化された行には現れない（スピル専用）。
-    let readValues (c: Cursor) = readValuesWith false c
+    let readValues = readValuesWith false
 
     /// 値の並びを復号する（スピルの `writeValuesSparse` の逆。`Unloaded` を許す）。
-    let readValuesSparse (c: Cursor) = readValuesWith true c
+    let readValuesSparse = readValuesWith true
 
     /// 長さ付きの値を読み飛ばす（マスク復号用）。
     let private skipLengthPrefixed (c: Cursor) =

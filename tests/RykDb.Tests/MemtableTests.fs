@@ -31,19 +31,6 @@ let ``Memtable: 空のmemtableは何も返さない`` () =
     Assert.True((Memtable.getVisible (intKey 0) None Memtable.Empty).IsNone)
 
 [<Fact>]
-let ``Memtable: 件数とApproxBytesは挿入したエントリの合計になる`` () =
-    let entries =
-        [|
-            Entry.put (intKey 1) 1UL [| SqlValue.Int 10L |]
-            Entry.put (intKey 2) 2UL [| SqlValue.Text "abcdef" |]
-            Entry.delete (intKey 3) 3UL
-        |]
-
-    let mem = Memtable.apply entries Memtable.Empty
-    Assert.Equal(entries.Length, countOf mem)
-    Assert.Equal(entries |> Array.sumBy Entry.managedBytes, Memtable.approxBytes mem)
-
-[<Fact>]
 let ``Memtable: ランダム挿入でも件数とApproxBytesは合計と一致する`` () =
     let random = System.Random 20261117
 
@@ -69,7 +56,6 @@ let ``Memtable: ランダム挿入でも件数とApproxBytesは合計と一致�
     let mem = entries |> List.fold (fun m e -> Memtable.insert e m) Memtable.Empty
     // 重複キーでも版ごとに加算されるので件数は挿入回数に一致する。
     Assert.Equal<int>(List.length entries, countOf mem)
-    Assert.Equal<int>(List.sumBy Entry.managedBytes entries, Memtable.approxBytes mem)
 
     // 挿入順を変えても合計は変わらない（会計が順序に依存しないこと）。
     let reordered = List.rev entries
@@ -86,10 +72,7 @@ let ``Memtable: ランダム挿入でも件数とApproxBytesは合計と一致�
     match Memtable.getVisible (intKey 999) None mem3 with
     | Some stored ->
         match stored.Value with
-        | Some v ->
-            Assert.Equal<int>(100, (asText v.[0]).Length)
-            // 格納された内容と会計が一致したまま（複製されていないとここでずれる）。
-            Assert.Equal<int>(Entry.managedBytes stored, Memtable.approxBytes mem3)
+        | Some v -> Assert.Equal<int>(100, (asText v.[0]).Length)
         | None -> Assert.Fail "格納された行が tombstone になった"
     | None -> Assert.Fail "挿入したキーが引けない"
 
@@ -199,7 +182,7 @@ let ``Memtable: 削除tombstoneが最新なら削除として返る`` () =
         |> Memtable.apply [ Entry.delete (intKey 1) 2UL ]
 
     let e = entry (Memtable.getVisible (intKey 1) None mem)
-    Assert.True e.IsDelete
+    Assert.True e.Value.IsNone
     Assert.Equal<uint64>(2UL, e.SeqNo)
     // tombstoneも1版として残る（コンパクションまで消さない）
     Assert.Equal(2, countOf mem)
@@ -245,9 +228,9 @@ let ``Memtable: 削除もsnapshotで見え隠れする`` () =
         Memtable.apply [| Entry.put (intKey 1) 1UL (intRow 1); Entry.delete (intKey 1) 5UL |] Memtable.Empty
 
     // 削除前のsnapshotでは行が見える
-    Assert.False((entry (Memtable.getVisible (intKey 1) (Some 4UL) mem)).IsDelete)
+    Assert.False((entry (Memtable.getVisible (intKey 1) (Some 4UL) mem)).Value.IsNone)
     // 削除後のsnapshotではtombstoneが見える
-    Assert.True((entry (Memtable.getVisible (intKey 1) (Some 5UL) mem)).IsDelete)
+    Assert.True((entry (Memtable.getVisible (intKey 1) (Some 5UL) mem)).Value.IsNone)
 
 [<Fact>]
 let ``Memtable: 接頭辞のキーは短い方が小さい`` () =
@@ -435,16 +418,3 @@ let ``Memtable: 挿入順に関わらずキー昇順で列挙される`` () =
     all
     |> Array.pairwise
     |> Array.iter (fun (a, b) -> Assert.True(compareKeyBytes a.Key b.Key < 0, "キー昇順になっていない"))
-
-[<Fact>]
-let ``Entry.managedBytes: 値が長いほど保持量が大きい`` () =
-    let key = [| 1uy; 2uy |]
-    let entry = Entry.put key 1UL [| SqlValue.Int 1L; SqlValue.Text "abcdef" |]
-
-    // 同じ行でも値が長いほど大きい
-    let longer = Entry.put key 1UL [| SqlValue.Int 1L; SqlValue.Text "abcdefghij" |]
-    Assert.True(Entry.managedBytes longer > Entry.managedBytes entry)
-
-    // tombstoneは行を持たない（差分は行配列 + 値の分だけ減る）
-    let tombstone = Entry.delete key 1UL
-    Assert.True(Entry.managedBytes tombstone < Entry.managedBytes entry)

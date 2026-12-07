@@ -280,7 +280,7 @@ let ``RowStore: keyspaceは1本のLSMの接頭辞で分離される`` () =
 
         Assert.Single tableRows |> ignore
         Assert.Single indexRows |> ignore
-        Assert.Equal<byte array>(intKey 1, tableRows.[0].Key)
+        Assert.Equal<byte array>(intKey 1, SstEntry.key tableRows.[0])
 
         ok (RowStore.close store))
 
@@ -304,9 +304,9 @@ let ``RowStore.scanKeys: 値を復号せずキーだけ返す`` () =
             |> ok
 
         Assert.Single rows |> ignore
-        Assert.Equal<byte array>(intKey 1, rows.[0].Key)
+        Assert.Equal<byte array>(intKey 1, SstEntry.key rows.[0])
 
-        match rows.[0].Value with
+        match SstEntry.value rows.[0] with
         | Some values -> Assert.Empty values
         | None -> failwith "scanKeys が tombstone を返しました"
 
@@ -415,8 +415,8 @@ let ``RowStore: 前方一致するkeyspace名でもキーが混ざらない`` ()
         let rowsB = ok (RowStore.scan spaceB [||] 0 store) |> SstScan.toArray |> ok
         Assert.Equal(1, rowsA.Length)
         Assert.Equal(1, rowsB.Length)
-        Assert.Equal(Some(intRow 1), rowsA.[0].Value)
-        Assert.Equal(Some(intRow 2), rowsB.[0].Value))
+        Assert.Equal(Some(intRow 1), SstEntry.value rowsA.[0])
+        Assert.Equal(Some(intRow 2), SstEntry.value rowsB.[0]))
 
 [<Fact>]
 let ``RowStore: 複数keyspaceの書き込みは1回のWALバッチで回復する`` () =

@@ -305,10 +305,13 @@ module internal SstableReader =
             >>= fun entries ->
                 if
                     entries.Length = 0
-                    || Bytes.compare entries.[entries.Length - 1].Key ie.LastKey <> 0
+                    || Bytes.compare (SstEntry.key entries.[entries.Length - 1]) ie.LastKey <> 0
                 then
                     err (DbError.corruption "Sstable: 索引のLastKeyとブロックが一致しません")
-                elif i > 0 && Bytes.compare partial.Index.[i - 1].LastKey entries.[0].Key > 0 then
+                elif
+                    i > 0
+                    && Bytes.compare partial.Index.[i - 1].LastKey (SstEntry.key entries.[0]) > 0
+                then
                     err (DbError.corruption "Sstable: 前のブロックのLastKeyより小さいキーで始まっています")
                 else
                     ret entries
@@ -411,7 +414,7 @@ module internal SstableReader =
         elif limit > 0 && count >= limit then
             closeScanStream stream
             SstScan.Empty
-        elif Bytes.compare entries.[pos].Key startKey < 0 then
+        elif Bytes.compare (SstEntry.key entries.[pos]) startKey < 0 then
             SstScan.ofStepWithClose
                 (fun () ->
                     SstScan.next (

@@ -501,7 +501,7 @@ module internal Catalog =
     let private catalogRowsOf (store: RowStore) =
         RowStore.scan Keyspace.CatalogKeyspace [||] 0 store
         >>= SstScan.toArray
-        >>= fun rows -> ret (rows |> Array.map (fun e -> e.Key, e.Value))
+        >>= fun rows -> ret (rows |> Array.map (fun e -> SstEntry.key e, SstEntry.value e))
 
     /// カタログを読み込む。キーが無ければ空を返す。
     let load (store: RowStore) =

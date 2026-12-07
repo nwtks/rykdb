@@ -1,5 +1,5 @@
 // ===========================================================================
-// SstScan.fs（SstEntry / ScanScope / SstScan / SstMerge）
+// SstScan.fs（SstEntry / SstScan / SstMerge）
 // ===========================================================================
 
 module RykDb.SstScanTests
@@ -57,36 +57,6 @@ let ``SstEntry.decodeValue: 不明な値タグはCorruptionError`` () =
     expectErrorKind ErrorKind.CorruptionError "不明な値タグはエラー" (SstEntry.decodeValue [| 1uy; 2uy; 0uy |])
 
 // ---------------------------------------------------------------------------
-// ScanScope
-// ---------------------------------------------------------------------------
-
-[<Fact>]
-let ``ScanScope: 早期終了しても登録した走査を閉じられる`` () =
-    let entries = sstEntries 3
-    let mutable closed = false
-    let close () = closed <- true
-    let loadNext (_: int) = ret None
-    let scan = SstScan.ofArray entries 0 0 0 loadNext close
-    let scope = ScanScope()
-    let scoped = SstScan.filter (fun _ -> true) (SstScan.scoped scope scan)
-    Assert.Equal(1, scope.ActiveCount)
-    Assert.True((ok (SstScan.next scoped)).IsSome)
-    Assert.Equal(1, scope.ActiveCount)
-    scope.DisposeAll()
-    Assert.Equal(0, scope.ActiveCount)
-    Assert.True closed
-    SstScan.dispose scoped
-
-[<Fact>]
-let ``ScanScope: 最後まで読むと登録が外れる`` () =
-    let entries = sstEntries 2
-    let scope = ScanScope()
-    let scoped = SstScan.scoped scope (scanOfEntries entries)
-    let got = ok (SstScan.toArray scoped)
-    Assert.Equal<int>(2, got.Length)
-    Assert.Equal(0, scope.ActiveCount)
-
-// ---------------------------------------------------------------------------
 // SstScan
 // ---------------------------------------------------------------------------
 
@@ -112,9 +82,12 @@ let ``SstScan.toArray: emptyは空配列`` () =
 [<Fact>]
 let ``SstScan.filter: 述語を満たすエントリだけ返す`` () =
     let entries = sstEntries 20
-    let scan = scanOfEntries entries |> SstScan.filter (fun e -> e.SeqNo % 2UL = 0UL)
+
+    let scan =
+        scanOfEntries entries |> SstScan.filter (fun e -> SstEntry.seqNo e % 2UL = 0UL)
+
     let got = ok (SstScan.toArray scan)
-    let expected = entries |> Array.filter (fun e -> e.SeqNo % 2UL = 0UL)
+    let expected = entries |> Array.filter (fun e -> SstEntry.seqNo e % 2UL = 0UL)
     Assert.Equal<SstEntry array>(expected, got)
 
 [<Fact>]
@@ -123,11 +96,15 @@ let ``SstScan.filter: 入れ子のフィルタは両方適用される`` () =
 
     let scan =
         scanOfEntries entries
-        |> SstScan.filter (fun e -> e.SeqNo >= 5UL)
-        |> SstScan.filter (fun e -> e.SeqNo < 15UL)
+        |> SstScan.filter (fun e -> SstEntry.seqNo e >= 5UL)
+        |> SstScan.filter (fun e -> SstEntry.seqNo e < 15UL)
 
     let got = ok (SstScan.toArray scan)
-    let expected = entries |> Array.filter (fun e -> e.SeqNo >= 5UL && e.SeqNo < 15UL)
+
+    let expected =
+        entries
+        |> Array.filter (fun e -> SstEntry.seqNo e >= 5UL && SstEntry.seqNo e < 15UL)
+
     Assert.Equal<SstEntry array>(expected, got)
 
 [<Fact>]
@@ -136,8 +113,8 @@ let ``SstScan.filter: 入れ子フィルタの継続は行ごとに1個だけ確
 
     let make () =
         scanOfEntries entries
-        |> SstScan.filter (fun e -> e.SeqNo >= 5UL)
-        |> SstScan.filter (fun e -> e.SeqNo < 195UL)
+        |> SstScan.filter (fun e -> SstEntry.seqNo e >= 5UL)
+        |> SstScan.filter (fun e -> SstEntry.seqNo e < 195UL)
 
     ok (SstScan.toArray (make ())) |> ignore
     ok (SstScan.toArray (scanOfEntries entries)) |> ignore
@@ -200,7 +177,7 @@ let ``SstMerge: ソート済みの列をまとめてマージできる`` () =
     let b = [| SstEntry.make (intKey 2) 1UL None; SstEntry.make (intKey 4) 1UL None |]
     let merge = ok (SstMerge.ofScans [| scanOfArray a; scanOfArray b |])
     let merged = drainMerge merge
-    Assert.Equal<byte array array>([| intKey 1; intKey 2; intKey 3; intKey 4 |], merged |> Array.map _.Key)
+    Assert.Equal<byte array array>([| intKey 1; intKey 2; intKey 3; intKey 4 |], merged |> Array.map SstEntry.key)
 
     for i in 1 .. merged.Length - 1 do
         Assert.True(SstEntry.compare merged.[i - 1] merged.[i] <= 0)
@@ -211,7 +188,7 @@ let ``SstMerge: 同一キーはSeqNo降順で、版が欠けない`` () =
     let b = [| SstEntry.make (intKey 1) 3UL None |]
     let merge = ok (SstMerge.ofScans [| scanOfArray a; scanOfArray b |])
     let merged = drainMerge merge
-    Assert.Equal<uint64 list>([ 5UL; 3UL; 1UL ], merged |> Array.map _.SeqNo |> Array.toList)
+    Assert.Equal<uint64 list>([ 5UL; 3UL; 1UL ], merged |> Array.map SstEntry.seqNo |> Array.toList)
 
 [<Fact>]
 let ``SstMerge: 多数のソースをまとめてマージできる`` () =
@@ -231,4 +208,4 @@ let ``SstMerge: 多数のソースをまとめてマージできる`` () =
     Assert.Equal(expected.Length, merged.Length)
 
     expected
-    |> List.iteri (fun i n -> Assert.True(intKey n = merged.[i].Key, sprintf "位置 %d が %d ではありません" i n))
+    |> List.iteri (fun i n -> Assert.True(intKey n = SstEntry.key merged.[i], sprintf "位置 %d が %d ではありません" i n))

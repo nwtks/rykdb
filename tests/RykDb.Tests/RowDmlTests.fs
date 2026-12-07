@@ -167,7 +167,7 @@ let ``RowDml.insertWithKey: 索引エントリの値は空になる`` () =
             |> ok
 
         for entry in entries do
-            match entry.Value with
+            match SstEntry.value entry with
             | Some values -> Assert.Empty values
             | None -> failwith "永続化された索引エントリが tombstone です")
 

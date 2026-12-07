@@ -311,7 +311,7 @@ module internal RowStore =
             result {
                 let! e = ensure store
                 let! sst = e.GetAtMasked (Keyspace.prefixedKey keyspace key) mask visible
-                return Option.bind _.Value sst
+                return Option.bind SstEntry.value sst
             }
         finally
             lease.Dispose()
@@ -321,14 +321,16 @@ module internal RowStore =
         match SstScan.next current with
         | Ok None -> ret None
         | Ok(Some(e, rest)) ->
-            if not (KeyBuilder.startsWithPrefix e.Key prefix) then
+            let entryKey = SstEntry.key e
+
+            if not (KeyBuilder.startsWithPrefix entryKey prefix) then
                 SstScan.dispose rest
                 ret None
             else
-                let key = Array.sub e.Key prefix.Length (e.Key.Length - prefix.Length)
+                let key = Array.sub entryKey prefix.Length (entryKey.Length - prefix.Length)
 
                 Some(
-                    { e with Key = key },
+                    SstEntry.withKey key e,
                     SstScan.ofStepWithClose (fun () -> scanWithinPrefixLoop prefix rest) (fun () ->
                         SstScan.dispose rest)
                 )
@@ -403,13 +405,13 @@ module internal RowStore =
     /// keyspaceを走査する（制限なし・全列）。
     let scan (keyspace: string) (startKey: byte array) (limit: int) (store: RowStore) =
         scanAtRawValues keyspace startKey limit None true store
-        |> Result.map (SstScan.filter (fun e -> e.Value.IsSome))
+        |> Result.map (SstScan.filter (fun e -> (SstEntry.value e).IsSome))
 
     /// keyspaceをキーだけ走査する（値は復号しない）。
     /// 削除・後始末など、キーしか使わない処理向け。
     let scanKeys (keyspace: string) (startKey: byte array) (limit: int) (store: RowStore) =
         scanAtRawMasked keyspace startKey limit [||] None None store
-        |> Result.map (SstScan.filter (fun e -> e.Value.IsSome))
+        |> Result.map (SstScan.filter (fun e -> (SstEntry.value e).IsSome))
 
     /// 走査から最大n個のキーを集める（末尾再帰）。
     [<TailCall>]
@@ -419,7 +421,7 @@ module internal RowStore =
         else
             match SstScan.next scan with
             | Ok None -> ret (List.rev acc, SstScan.Empty)
-            | Ok(Some(e, rest)) -> takeKeys (n - 1) (e.Key :: acc) rest
+            | Ok(Some(e, rest)) -> takeKeys (n - 1) (SstEntry.key e :: acc) rest
             | Error e ->
                 SstScan.dispose scan
                 err e

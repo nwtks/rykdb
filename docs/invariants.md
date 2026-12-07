@@ -1119,7 +1119,9 @@ units of measureは意味が違う番号にだけ付ける。
 
 ### recordリテラル
 
-`Entry`と`SstEntry`はrecordリテラルから直接構築できる。ソース検査は追加しない。
+`Entry`はrecordリテラルから直接構築できる。`SstEntry`は`SstScan.fsi`で型の表現を隠し、
+`SstEntry.make` / `makeRaw` / `withKey`と`key` / `seqNo` / `value`だけを公開する。
+ソース検査は追加しない。
 所有権はINV-19、keyspaceの付加と剥離は`Keyspace`の管理範囲に残す。
 
 ### 複製の重複

@@ -13,6 +13,7 @@
     <Compile Include="ErrorsTests.fs" />
     <Compile Include="TypesTests.fs" />
     <Compile Include="LoadedRowTests.fs" />
+    <Compile Include="ScanScopeTests.fs" />
     <Compile Include="WriterTests.fs" />
     <Compile Include="CursorTests.fs" />
     <Compile Include="SerializationTests.fs" />
