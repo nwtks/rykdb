@@ -23,14 +23,6 @@ module internal Manifest =
     [<Literal>]
     let private ManifestPrefix = "MANIFEST-"
 
-    /// MANIFESTのファイル名。
-    let private fileName (manifestNumber: ManifestNumber) =
-        ManifestPrefix + FileNames.numbered (int64 manifestNumber)
-
-    /// MANIFESTのパス。
-    let private manifestPath (dir: string) (manifestNumber: ManifestNumber) =
-        System.IO.Path.Combine(dir, fileName manifestNumber)
-
     /// CURRENTのAスロット。
     [<Literal>]
     let private CurrentSlotA = "CURRENT.A"
@@ -39,9 +31,19 @@ module internal Manifest =
     [<Literal>]
     let private CurrentSlotB = "CURRENT.B"
 
-    /// SSTableファイルが残っているか。
-    let private hasSstFiles (dir: string) =
-        protect (fun () -> System.IO.Directory.GetFiles(dir, "*" + FileMetaData.SstExtension).Length > 0)
+    /// ディレクトリを作る（既にあれば何もしない）。
+    let ensureDirectory (dir: string) =
+        protect (fun () ->
+            if not (System.IO.Directory.Exists dir) then
+                System.IO.Directory.CreateDirectory dir |> ignore)
+
+    /// MANIFESTのファイル名。
+    let private fileName (manifestNumber: ManifestNumber) =
+        ManifestPrefix + FileNames.numbered (int64 manifestNumber)
+
+    /// MANIFESTのパス。
+    let private manifestPath (dir: string) (manifestNumber: ManifestNumber) =
+        System.IO.Path.Combine(dir, fileName manifestNumber)
 
     /// manifestのファイル名から番号を取り出す。
     let private parseManifestNumber (path: string) =
@@ -53,58 +55,6 @@ module internal Manifest =
             | _ -> None
         else
             None
-
-    /// CURRENTスロットを読み、内容が正しければmanifest番号を返す。
-    /// 壊れたスロットは無視する（もう一方のスロットで復旧する）。
-    let private readCurrentSlot (dir: string) (slot: string) =
-        protect (fun () ->
-            let p = System.IO.Path.Combine(dir, slot)
-
-            if not (System.IO.File.Exists p) then
-                None
-            else
-                let text = System.IO.File.ReadAllText(p).Trim()
-                let parts = text.Split([| ' ' |], System.StringSplitOptions.RemoveEmptyEntries)
-
-                if parts.Length <> 2 then
-                    None
-                else
-                    match
-                        System.Int64.TryParse(
-                            parts.[1],
-                            System.Globalization.NumberStyles.HexNumber,
-                            System.Globalization.CultureInfo.InvariantCulture
-                        )
-                    with
-                    | false, _ -> None
-                    | true, checksum ->
-                        let name = parts.[0]
-
-                        if Hashing.checksum (System.Text.Encoding.UTF8.GetBytes name) <> uint32 checksum then
-                            None
-                        else
-                            parseManifestNumber name)
-        |> Result.defaultValue None
-
-    /// CURRENTの候補（A/Bスロット）を新しい順に返す。
-    /// MANIFESTファイルは、これらが両方失われたときの最終手段としてだけ使う。
-    let private readCurrentCandidates (dir: string) =
-        [ CurrentSlotA; CurrentSlotB ]
-        |> List.choose (fun slot -> readCurrentSlot dir slot |> Option.map (fun mn -> mn, slot))
-        |> List.distinctBy fst
-        |> List.sortByDescending fst
-
-    /// ディスク上のMANIFESTを新しい順に返す（CURRENTが失われたときの最終手段）。
-    let private readManifestCandidates (dir: string) =
-        match protect (fun () -> System.IO.Directory.GetFiles(dir, ManifestPrefix + "*")) with
-        | Ok files ->
-            files
-            |> Array.toList
-            |> List.choose parseManifestNumber
-            |> List.distinct
-            |> List.sortDescending
-            |> List.map (fun manifestNumber -> manifestNumber, "MANIFEST")
-        | Error _ -> []
 
     /// CURRENTスロットの内容を符号化する（manifest名 + CRC）。
     let private encodeCurrentSlot (manifestNumber: ManifestNumber) =
@@ -133,6 +83,51 @@ module internal Manifest =
         writeCurrentSlot dir CurrentSlotA manifestNumber
         >>= fun () -> writeCurrentSlot dir CurrentSlotB manifestNumber
 
+    /// base64フレームからペイロードを取り出す（長さとチェックサムを検証）。
+    let private payloadOfFrame (frame: byte array) =
+        if frame.Length < 4 then
+            err (DbError.corruption "manifestのレコードが短すぎます")
+        else
+            let payload = Array.sub frame 4 (frame.Length - 4)
+
+            if Hashing.checksum payload <> Bytes.readLE32 frame 0 then
+                err (DbError.corruption "manifestのレコードのチェックサム不一致")
+            else
+                ret payload
+
+    /// base64の1行からVersionEditを復元する（チェックサム検証付き）。
+    let private decodeEdit (line: string) =
+        try
+            System.Convert.FromBase64String line
+            |> payloadOfFrame
+            |> Result.bind VersionEdit.decode
+        with
+        | :? System.FormatException as e -> err (sprintf "manifestのbase64が不正: %s" e.Message |> DbError.corruption)
+        | e -> err (sprintf "manifestのレコードが不正: %s" e.Message |> DbError.corruption)
+
+    /// 空行（空白だけの行）か。
+    let private isBlankLine (line: string) = line.Trim() = ""
+
+    /// 残りがすべて空行か。
+    let private onlyBlankLinesAfter = List.forall isBlankLine
+
+    /// manifestの行を順にデコードし、末尾の途中行を検出する。
+    [<TailCall>]
+    let rec private decodeLines (acc: VersionEdit list) =
+        function
+        | [] -> ret (List.rev acc, false)
+        | line: string :: rest ->
+            if isBlankLine line then
+                decodeLines acc rest
+            else
+                match decodeEdit line with
+                | Ok edits -> decodeLines (List.rev edits @ acc) rest
+                | Error _ when onlyBlankLinesAfter rest -> ret (List.rev acc, true)
+                | Error e -> err e
+
+    /// 空でない行があるか。
+    let private hasContentOf = List.exists (not << isBlankLine)
+
     /// manifestファイルの行を読む。
     let private read (dir: string) (manifestNumber: ManifestNumber) =
         let path = manifestPath dir manifestNumber
@@ -144,92 +139,14 @@ module internal Manifest =
             |> DbError.corruption
             |> err
 
-    /// base64の1行からVersionEditを復元する（チェックサム検証付き）。
-    let private decodeEdit (line: string) =
-        try
-            let frame = System.Convert.FromBase64String line
-
-            if frame.Length < 4 then
-                err (DbError.corruption "manifestのレコードが短すぎます")
-            else
-                let payload = Array.sub frame 4 (frame.Length - 4)
-
-                if Hashing.checksum payload <> Bytes.readLE32 frame 0 then
-                    err (DbError.corruption "manifestのレコードのチェックサム不一致")
-                else
-                    VersionEdit.decode payload
-        with
-        | :? System.FormatException as e -> err (sprintf "manifestのbase64が不正: %s" e.Message |> DbError.corruption)
-        | e -> err (sprintf "manifestのレコードが不正: %s" e.Message |> DbError.corruption)
-
-    /// manifestの行を順にデコードし、末尾の途中行を検出する。
-    [<TailCall>]
-    let rec private decodeLines (acc: VersionEdit list) =
-        function
-        | [] -> ret (List.rev acc, false)
-        | line: string :: rest ->
-            if line.Trim() = "" then
-                decodeLines acc rest
-            else
-                match decodeEdit line with
-                | Ok edits -> decodeLines (List.rev edits @ acc) rest
-                | Error _ when rest |> List.forall (fun l -> l.Trim() = "") -> ret (List.rev acc, true)
-                | Error e -> err e
-
     /// manifestを保護して読み、デコード結果と末尾の状態を返す。
     let private readAll (dir: string) (manifestNumber: ManifestNumber) =
         match protect (fun () -> read dir manifestNumber) with
         | Ok(Ok lines) ->
-            let hasContent = lines |> List.exists (fun line -> line.Trim() <> "")
-
             decodeLines [] lines
-            |> Result.map (fun (edits, truncated) -> edits, truncated, hasContent)
+            |> Result.map (fun (edits, truncated) -> edits, truncated, hasContentOf lines)
         | Ok(Error e)
         | Error e -> err e
-
-    /// 編集履歴を先頭から適用し、各時点のVersionを履歴として積む。
-    [<TailCall>]
-    let rec private applyHistoryLoop (current: Version) (acc: Version list) =
-        function
-        | [] -> List.rev (current :: acc)
-        | edit :: rest -> applyHistoryLoop (VersionEdit.apply current edit) (current :: acc) rest
-
-    /// 編集を先頭から適用し、各編集後のVersionを履歴として返す。
-    /// 参照SSTableが欠けた最後の編集を巻き戻すために使う。
-    let private applyHistory (edits: VersionEdit list) = applyHistoryLoop Version.Empty [] edits
-
-    /// 条件を満たす最後のVersionとその位置を探す。
-    [<TailCall>]
-    let rec private lastValidVersionLoop (isValid: Version -> bool) (index: int) (best: (int * Version) option) =
-        function
-        | [] -> best
-        | version :: rest ->
-            let best = if isValid version then Some(index, version) else best
-            lastValidVersionLoop isValid (index + 1) best rest
-
-    /// 履歴のうち、条件を満たす最後のVersionとその位置を返す。
-    let private lastValidVersion (isValid: Version -> bool) (history: Version list) =
-        lastValidVersionLoop isValid 0 None history
-
-    /// 復旧候補のVersionが採用できるか（空履歴の扱いを含む）。
-    let private acceptable
-        (isValid: Version -> bool)
-        (hasSsts: bool)
-        (hasContent: bool)
-        (hasFileEdits: bool)
-        (version: Version)
-        =
-        isValid version
-        && (not (List.isEmpty (Version.allFiles version)) || not hasFileEdits)
-        && (not (List.isEmpty (Version.allFiles version)) || not hasContent || not hasSsts)
-
-    /// 既存の最大番号より1つ大きいmanifest番号を返す。
-    let private nextManifestNumber (dir: string) (current: ManifestNumber) =
-        protect (fun () ->
-            System.IO.Directory.GetFiles(dir, ManifestPrefix + "*")
-            |> Array.choose parseManifestNumber
-            |> Array.fold max current
-            |> (+) 1L<manifestNo>)
 
     /// MANIFESTの1レコード。
     /// [checksum:u32LE][VersionEdit本体] のフレームをbase64にして1行にする。
@@ -242,16 +159,60 @@ module internal Manifest =
 
         System.Convert.ToBase64String frame + "\n"
 
+    /// SSTableファイルが残っているか。
+    let private hasSstFiles (dir: string) =
+        protect (fun () -> System.IO.Directory.GetFiles(dir, "*" + FileMetaData.SstExtension).Length > 0)
+
+    /// ディスク上のMANIFEST番号を新しい順に返す。
+    let private manifestNumbersOf (dir: string) =
+        match protect (fun () -> System.IO.Directory.GetFiles(dir, ManifestPrefix + "*")) with
+        | Ok files ->
+            files
+            |> Array.toList
+            |> List.choose parseManifestNumber
+            |> List.distinct
+            |> List.sortDescending
+        | Error _ -> []
+
+    /// 既存の最大番号より1つ大きいmanifest番号を返す。
+    let private nextManifestNumber (dir: string) (current: ManifestNumber) =
+        protect (fun () -> manifestNumbersOf dir |> List.fold max current |> (+) 1L<manifestNo>)
+
+    /// 空のMANIFESTファイルを作る。
+    let private createEmptyManifestFile (dir: string) (manifestNumber: ManifestNumber) =
+        protect (fun () ->
+            use fs =
+                new System.IO.FileStream(
+                    manifestPath dir manifestNumber,
+                    System.IO.FileMode.Create,
+                    System.IO.FileAccess.Write,
+                    System.IO.FileShare.Read
+                )
+
+            fs.Flush true)
+
+    /// 空のMANIFESTとCURRENTスロットを作る。
+    let private createInitialManifest (dir: string) =
+        result {
+            let manifestNumber = 1L<manifestNo>
+            do! createEmptyManifestFile dir manifestNumber
+            do! writeCurrentSlotsBoth dir manifestNumber
+            return Version.Empty, manifestNumber
+        }
+
+    /// スナップショットのレコード本体。
+    let private snapshotDataOf (version: Version) =
+        {
+            AddedFiles = Version.allFiles version
+            DeletedFiles = []
+        }
+        |> encodeEdit
+        |> System.Text.Encoding.UTF8.GetBytes
+
     /// Version全体を新しいmanifestに書き出す（スナップショット）。
     let private writeSnapshot (dir: string) (manifestNumber: ManifestNumber) (version: Version) =
         protect (fun () ->
-            let data =
-                {
-                    AddedFiles = Version.allFiles version
-                    DeletedFiles = []
-                }
-                |> encodeEdit
-                |> System.Text.Encoding.UTF8.GetBytes
+            let data = snapshotDataOf version
 
             use fs =
                 new System.IO.FileStream(
@@ -263,6 +224,69 @@ module internal Manifest =
 
             fs.Write(data, 0, data.Length)
             fs.Flush true)
+
+    /// 編集履歴を先頭から適用し、各時点のVersionを履歴として積む。
+    [<TailCall>]
+    let rec private applyHistoryLoop (current: Version) (acc: Version list) =
+        function
+        | [] -> List.rev (current :: acc)
+        | edit :: rest -> applyHistoryLoop (VersionEdit.apply current edit) (current :: acc) rest
+
+    /// 編集を先頭から適用し、各編集後のVersionを履歴として返す。
+    /// 参照SSTableが欠けた最後の編集を巻き戻すために使う。
+    let private applyHistory = applyHistoryLoop Version.Empty []
+
+    /// ファイル追加・削除を含む編集があるか。
+    let private hasFileEditsOf =
+        List.exists (fun edit -> not (List.isEmpty edit.AddedFiles) || not (List.isEmpty edit.DeletedFiles))
+
+    /// 条件を満たす最後のVersionとその位置を探す。
+    [<TailCall>]
+    let rec private lastValidVersionLoop (index: int) (best: (int * Version) option) (isValid: Version -> bool) =
+        function
+        | [] -> best
+        | version :: rest ->
+            let best = if isValid version then Some(index, version) else best
+            lastValidVersionLoop (index + 1) best isValid rest
+
+    /// 履歴のうち、条件を満たす最後のVersionとその位置を返す。
+    let private lastValidVersion = lastValidVersionLoop 0 None
+
+    /// 空のVersionを採用してよいか。
+    let private acceptableEmpty (hasSsts: bool) (hasContent: bool) (hasFileEdits: bool) =
+        not hasFileEdits && (not hasContent || not hasSsts)
+
+    /// 復旧候補のVersionが採用できるか（空履歴の扱いを含む）。
+    let private acceptable
+        (isValid: Version -> bool)
+        (hasSsts: bool)
+        (hasContent: bool)
+        (hasFileEdits: bool)
+        (version: Version)
+        =
+        isValid version
+        && (not (List.isEmpty (Version.allFiles version))
+            || acceptableEmpty hasSsts hasContent hasFileEdits)
+
+    /// 編集履歴から採用可能な最後のVersionと履歴長を求める。
+    let private candidateVersionOf
+        (isValid: Version -> bool)
+        (hasSsts: bool)
+        (hasContent: bool)
+        (edits: VersionEdit list)
+        =
+        let history = applyHistory edits
+        let hasFileEdits = hasFileEditsOf edits
+        lastValidVersion (acceptable isValid hasSsts hasContent hasFileEdits) history, history.Length
+
+    /// 途中行や欠けた編集を巻き戻したVersionを新しいMANIFESTへ保存する。
+    let private recoveredCandidateOf (dir: string) (manifestNumber: ManifestNumber) (version: Version) =
+        result {
+            let! nextNumber = nextManifestNumber dir manifestNumber
+            let! _ = writeSnapshot dir nextNumber version
+            let! _ = writeCurrentSlotsBoth dir nextNumber
+            return version, nextNumber
+        }
 
     /// MANIFEST候補を順に読み、採用できるVersionを返す。
     [<TailCall>]
@@ -276,31 +300,88 @@ module internal Manifest =
             match readAll dir manifestNumber with
             | Error e -> tryCandidates dir isValid hasSsts (Some e) rest
             | Ok(edits, truncated, hasContent) ->
-                let history = applyHistory edits
+                let best, historyLength = candidateVersionOf isValid hasSsts hasContent edits
 
-                let hasFileEdits =
-                    edits
-                    |> List.exists (fun edit ->
-                        not (List.isEmpty edit.AddedFiles) || not (List.isEmpty edit.DeletedFiles))
-
-                match lastValidVersion (acceptable isValid hasSsts hasContent hasFileEdits) history with
+                match best with
                 | None -> tryCandidates dir isValid hasSsts lastError rest
-                | Some(index, version) ->
-                    if not truncated && index = history.Length - 1 then
-                        ret (version, manifestNumber)
-                    else
-                        result {
-                            let! nextNumber = nextManifestNumber dir manifestNumber
-                            let! _ = writeSnapshot dir nextNumber version
-                            let! _ = writeCurrentSlotsBoth dir nextNumber
-                            return version, nextNumber
-                        }
+                | Some(index, version) when not truncated && index = historyLength - 1 -> ret (version, manifestNumber)
+                | Some(_, version) -> recoveredCandidateOf dir manifestNumber version
 
-    /// ディレクトリを作る（既にあれば何もしない）。
-    let ensureDirectory (dir: string) =
+    /// CURRENT候補を優先し、失敗したらMANIFEST候補で復旧する。
+    let private openWithCandidates
+        (dir: string)
+        (isValid: Version -> bool)
+        (hasSsts: bool)
+        (candidates: (ManifestNumber * string) list)
+        (fallback: (ManifestNumber * string) list)
+        =
+        match candidates with
+        | [] ->
+            if List.isEmpty fallback then
+                if hasSsts then
+                    err (DbError.corruption "CURRENTが無いのにSSTableが残っています（データ損失の恐れ）")
+                else
+                    createInitialManifest dir
+            else
+                tryCandidates dir isValid hasSsts None fallback
+        | _ ->
+            match tryCandidates dir isValid hasSsts None candidates with
+            | Ok found -> ret found
+            | Error e when not (List.isEmpty fallback) -> tryCandidates dir isValid hasSsts (Some e) fallback
+            | Error e -> err e
+
+    /// CURRENTスロットのチェックサムを読む。
+    let private slotChecksumOf (text: string) =
+        match
+            System.Int64.TryParse(
+                text,
+                System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture
+            )
+        with
+        | true, checksum -> Some(uint32 checksum)
+        | false, _ -> None
+
+    /// 名前とチェックサムが一致すればmanifest番号を返す。
+    let private checkedManifestNumberOf (name: string) (checksum: uint32) =
+        if Hashing.checksum (System.Text.Encoding.UTF8.GetBytes name) <> checksum then
+            None
+        else
+            parseManifestNumber name
+
+    /// CURRENTスロットの本文からmanifest番号を取り出す（不正ならNone）。
+    let private parseCurrentSlotText (text: string) =
+        let parts = text.Split([| ' ' |], System.StringSplitOptions.RemoveEmptyEntries)
+
+        if parts.Length <> 2 then
+            None
+        else
+            slotChecksumOf parts.[1] |> Option.bind (checkedManifestNumberOf parts.[0])
+
+    /// CURRENTスロットを読み、内容が正しければmanifest番号を返す。
+    /// 壊れたスロットは無視する（もう一方のスロットで復旧する）。
+    let private readCurrentSlot (dir: string) (slot: string) =
         protect (fun () ->
-            if not (System.IO.Directory.Exists dir) then
-                System.IO.Directory.CreateDirectory dir |> ignore)
+            let p = System.IO.Path.Combine(dir, slot)
+
+            if System.IO.File.Exists p then
+                parseCurrentSlotText (System.IO.File.ReadAllText(p).Trim())
+            else
+                None)
+        |> Result.defaultValue None
+
+    /// CURRENTの候補（A/Bスロット）を新しい順に返す。
+    /// MANIFESTファイルは、これらが両方失われたときの最終手段としてだけ使う。
+    let private readCurrentCandidates (dir: string) =
+        [ CurrentSlotA; CurrentSlotB ]
+        |> List.choose (fun slot -> readCurrentSlot dir slot |> Option.map (fun mn -> mn, slot))
+        |> List.distinctBy fst
+        |> List.sortByDescending fst
+
+    /// ディスク上のMANIFESTを新しい順に返す（CURRENTが失われたときの最終手段）。
+    let private readManifestCandidates (dir: string) =
+        manifestNumbersOf dir
+        |> List.map (fun manifestNumber -> manifestNumber, "MANIFEST")
 
     /// データベースを開く本体。
     /// [isValid] は「参照するSSTableがすべて存在するか」の判定。
@@ -310,39 +391,7 @@ module internal Manifest =
         result {
             let! _ = ensureDirectory dir
             let! hasSsts = hasSstFiles dir
-            let candidates = readCurrentCandidates dir
-            let fallback = readManifestCandidates dir
-
-            match candidates with
-            | [] ->
-                if List.isEmpty fallback then
-                    if hasSsts then
-                        return! err (DbError.corruption "CURRENTが無いのにSSTableが残っています（データ損失の恐れ）")
-                    else
-                        let manifestNumber = 1L<manifestNo>
-
-                        do!
-                            protect (fun () ->
-                                use fs =
-                                    new System.IO.FileStream(
-                                        manifestPath dir manifestNumber,
-                                        System.IO.FileMode.Create,
-                                        System.IO.FileAccess.Write,
-                                        System.IO.FileShare.Read
-                                    )
-
-                                fs.Flush true)
-
-                        do! writeCurrentSlotsBoth dir manifestNumber
-                        return Version.Empty, manifestNumber
-                else
-                    return! tryCandidates dir isValid hasSsts None fallback
-            | _ ->
-                match tryCandidates dir isValid hasSsts None candidates with
-                | Ok found -> return found
-                | Error e when not (List.isEmpty fallback) ->
-                    return! tryCandidates dir isValid hasSsts (Some e) fallback
-                | Error e -> return! err e
+            return! openWithCandidates dir isValid hasSsts (readCurrentCandidates dir) (readManifestCandidates dir)
         }
 
     /// データベースを開く（新規なら作成する）。
@@ -355,25 +404,27 @@ module internal Manifest =
     /// デコードした編集をVersionへ順に適用する。
     let private applyAll = List.fold VersionEdit.apply Version.Empty
 
+    /// 1つのMANIFESTが参照するファイル番号。
+    let private fileNumbersOfManifest (dir: string) (manifestNumber: ManifestNumber) =
+        match readAll dir manifestNumber with
+        | Ok(edits, _, _) -> applyAll edits |> Version.allFiles |> List.map _.FileNumber |> Set.ofList
+        | Error _ -> Set.empty
+
     /// 残っているMANIFESTが参照するファイル番号の和集合。
     /// まだ削除していないcompaction入力を孤児として退避しないために使う。
     let referencedFileNumbers (dir: string) =
-        let manifests =
-            match protect (fun () -> System.IO.Directory.GetFiles(dir, ManifestPrefix + "*")) with
-            | Ok files -> files |> Array.toList |> List.choose parseManifestNumber
-            | Error _ -> []
+        manifestNumbersOf dir
+        |> List.fold (fun acc manifestNumber -> Set.union acc (fileNumbersOfManifest dir manifestNumber)) Set.empty
 
-        manifests
-        |> List.fold
-            (fun acc manifestNumber ->
-                match readAll dir manifestNumber with
-                | Ok(edits, _, _) ->
-                    let version = applyAll edits
+    /// 1つのMANIFESTから番号と参照ファイル集合の組を作る（読めなければNone）。
+    let private decodeEntryOf (dir: string) (manifestNumber: ManifestNumber) =
+        match readAll dir manifestNumber with
+        | Error _ -> None
+        | Ok(edits, _, _) ->
+            let files =
+                applyAll edits |> Version.allFiles |> List.map _.FileNumber |> Set.ofList
 
-                    Version.allFiles version
-                    |> List.fold (fun set f -> Set.add f.FileNumber set) acc
-                | Error _ -> acc)
-            Set.empty
+            Some(manifestNumber, files)
 
     /// 全MANIFESTを読み、番号ごとの参照ファイル集合を集める（読めない番号で打ち切る）。
     [<TailCall>]
@@ -381,17 +432,46 @@ module internal Manifest =
         function
         | [] -> Some(List.rev acc)
         | manifestNumber :: rest ->
-            match readAll dir manifestNumber with
-            | Error _ -> None
-            | Ok(edits, _, _) ->
-                let version = applyAll edits
-                let files = Version.allFiles version |> List.map _.FileNumber |> Set.ofList
-                decodeAll dir ((manifestNumber, files) :: acc) rest
+            match decodeEntryOf dir manifestNumber with
+            | None -> None
+            | Some entry -> decodeAll dir (entry :: acc) rest
+
+    /// 保持するMANIFEST番号。
+    let private keptSetOf (sorted: ManifestNumber list) (keepCount: int) (activeManifestNumber: ManifestNumber) =
+        sorted
+        |> List.indexed
+        |> List.filter (fun (index, manifestNumber) -> index < keepCount || manifestNumber = activeManifestNumber)
+        |> List.map snd
+        |> Set.ofList
 
     /// 述語に合うMANIFESTが参照するファイル集合の和を返す。
-    let private filesOf (predicate: 'a * Set<'b> -> bool) =
-        List.filter predicate
-        >> List.fold (fun acc (_, files) -> Set.union acc files) Set.empty
+    let private filesOf (predicate: 'a * Set<'b> -> bool) (entries: ('a * Set<'b>) list) =
+        entries
+        |> List.filter predicate
+        |> List.fold (fun acc (_, files) -> Set.union acc files) Set.empty
+
+    /// 存在すればファイルを削除する。
+    let private deleteIfExists (path: string) =
+        protect (fun () ->
+            if System.IO.File.Exists path then
+                System.IO.File.Delete path)
+        |> ignore
+
+    /// 古いMANIFESTを削除する。
+    let private deleteManifests
+        (dir: string)
+        (keptSet: Set<ManifestNumber>)
+        (entries: (ManifestNumber * Set<FileNumber>) list)
+        =
+        entries
+        |> List.map fst
+        |> List.filter (fun manifestNumber -> not (Set.contains manifestNumber keptSet))
+        |> List.iter (fun manifestNumber -> deleteIfExists (manifestPath dir manifestNumber))
+
+    /// 保持中のMANIFESTから参照されないSSTableを削除する。
+    let private deleteSsts (dir: string) (droppedFiles: Set<FileNumber>) (keptFiles: Set<FileNumber>) =
+        Set.difference droppedFiles keptFiles
+        |> Set.iter (fun fileNumber -> deleteIfExists (FileMetaData.path dir fileNumber))
 
     /// 古いMANIFESTと、そのMANIFESTだけが参照しているSSTableを削除する。
     /// [activeManifestNumber] は必ず保持する。
@@ -399,22 +479,12 @@ module internal Manifest =
     /// どのMANIFESTからも参照されないSSTable（真の孤児）は削除せず、
     /// 呼び出し側の検疫（`.orphans/`）に任せる。
     let collectGarbage (dir: string) (activeManifestNumber: ManifestNumber) (keepCount: int) =
-        let sorted =
-            match protect (fun () -> System.IO.Directory.GetFiles(dir, ManifestPrefix + "*")) with
-            | Ok files -> files |> Array.toList |> List.choose parseManifestNumber
-            | Error _ -> []
-            |> List.sortDescending
+        let sorted = manifestNumbersOf dir
 
         match decodeAll dir [] sorted with
         | None -> ()
         | Some entries ->
-            let keptSet =
-                sorted
-                |> List.indexed
-                |> List.filter (fun (index, manifestNumber) ->
-                    index < keepCount || manifestNumber = activeManifestNumber)
-                |> List.map snd
-                |> Set.ofList
+            let keptSet = keptSetOf sorted keepCount activeManifestNumber
 
             let keptFiles =
                 filesOf (fun (manifestNumber, _) -> Set.contains manifestNumber keptSet) entries
@@ -422,41 +492,8 @@ module internal Manifest =
             let droppedFiles =
                 filesOf (fun (manifestNumber, _) -> not (Set.contains manifestNumber keptSet)) entries
 
-            entries
-            |> List.map fst
-            |> List.filter (fun manifestNumber -> not (Set.contains manifestNumber keptSet))
-            |> List.iter (fun manifestNumber ->
-                protect (fun () ->
-                    let path = manifestPath dir manifestNumber
-
-                    if System.IO.File.Exists path then
-                        System.IO.File.Delete path)
-                |> ignore)
-
-            Set.difference droppedFiles keptFiles
-            |> Set.iter (fun fileNumber ->
-                protect (fun () ->
-                    let path = FileMetaData.path dir fileNumber
-
-                    if System.IO.File.Exists path then
-                        System.IO.File.Delete path)
-                |> ignore)
-
-    /// CURRENTのA/Bスロットを更新する。
-    /// 現在の有効なスロットのうち古い方（同値ならA）を上書きする。
-    /// renameを使わないので、CURRENTの耐久性がrenameに依存しない。
-    let private writeCurrentSlots (dir: string) (manifestNumber: ManifestNumber) =
-        let a = readCurrentSlot dir CurrentSlotA
-        let b = readCurrentSlot dir CurrentSlotB
-
-        let target =
-            match a, b with
-            | Some x, Some y -> if x <= y then CurrentSlotA else CurrentSlotB
-            | Some _, None -> CurrentSlotB
-            | None, Some _ -> CurrentSlotA
-            | None, None -> CurrentSlotA
-
-        writeCurrentSlot dir target manifestNumber
+            deleteManifests dir keptSet entries
+            deleteSsts dir droppedFiles keptFiles
 
     /// 末尾の改行まで遡って、完全な行の終端位置を返す。
     [<TailCall>]
@@ -471,6 +508,18 @@ module internal Manifest =
             else
                 lastNewline fs (pos - 1L)
 
+    /// 完全な行の終端までを追記前の長さとする。
+    let private completeLengthOf (fs: System.IO.FileStream) =
+        if fs.Length = 0L then
+            0L
+        else
+            fs.Position <- fs.Length - 1L
+
+            if fs.ReadByte() = int '\n' then
+                fs.Length
+            else
+                lastNewline fs (fs.Length - 1L)
+
     /// 追記前の有効な長さを求め、必要なら途中の行を切り詰める。
     let private readOldLength (path: string) =
         use fs =
@@ -481,16 +530,7 @@ module internal Manifest =
                 System.IO.FileShare.Read
             )
 
-        let oldLength =
-            if fs.Length = 0L then
-                0L
-            else
-                fs.Position <- fs.Length - 1L
-
-                if fs.ReadByte() = int '\n' then
-                    fs.Length
-                else
-                    lastNewline fs (fs.Length - 1L)
+        let oldLength = completeLengthOf fs
 
         if fs.Length <> oldLength then
             fs.SetLength oldLength
@@ -498,12 +538,42 @@ module internal Manifest =
 
         oldLength
 
+    /// 追記前の長さを求める（ファイルが無ければエラー）。
+    let private oldLengthOf (path: string) (manifestNumber: ManifestNumber) =
+        protect (fun () -> System.IO.File.Exists path)
+        >>= fun exists ->
+            if exists then
+                protect (fun () -> readOldLength path)
+            else
+                sprintf "MANIFESTが見つかりません: %s" (fileName manifestNumber)
+                |> DbError.corruption
+                |> err
+
+    /// レコードを末尾へ追記してfsyncする。
+    let private writeAppend (path: string) (oldLength: int64) (data: byte array) =
+        protect (fun () ->
+            use fs =
+                new System.IO.FileStream(
+                    path,
+                    System.IO.FileMode.Open,
+                    System.IO.FileAccess.Write,
+                    System.IO.FileShare.Read
+                )
+
+            fs.Position <- oldLength
+            fs.Write(data, 0, data.Length)
+            fs.Flush true)
+
+    /// ファイルの末尾が指定行か。
+    let private endsWithLineOf (path: string) (expectedLine: string) =
+        System.IO.File.ReadAllLines path |> Array.tryLast = Some expectedLine
+
     /// 追記前の長さと内容から、レコードが実際に書き込まれたかを判定する。
     let private recordWasWritten (path: string) (oldLength: int64) (data: byte array) (expectedLine: string) =
         match
             protect (fun () ->
                 System.IO.FileInfo(path).Length = oldLength + int64 data.Length
-                && System.IO.File.ReadAllLines path |> Array.tryLast = Some expectedLine)
+                && endsWithLineOf path expectedLine)
         with
         | Ok written -> written
         | Error _ -> false
@@ -529,6 +599,16 @@ module internal Manifest =
         /// 追記前の長さへ戻すことにも失敗し、レコードの有無を保証できない。
         | AppendUncertain of DbError
 
+    /// 追記の成否を判定し、失敗ならロールバックする。
+    let private appendResultOf (path: string) (oldLength: int64) (data: byte array) (expectedLine: string) =
+        match writeAppend path oldLength data with
+        | Ok() -> Ok(oldLength + int64 data.Length)
+        | Error _ when recordWasWritten path oldLength data expectedLine -> Ok(oldLength + int64 data.Length)
+        | Error e ->
+            match rollback path oldLength with
+            | Ok() -> Error(AppendRejected e)
+            | Error _ -> Error(AppendUncertain e)
+
     /// MANIFESTに1レコード追記する。
     /// <remarks>
     /// 末尾が改行で終わっていなければ、前回の書き込みが途中で失敗したとみなして
@@ -539,43 +619,78 @@ module internal Manifest =
     let private append (dir: string) (manifestNumber: ManifestNumber) (edit: VersionEdit) =
         let path = manifestPath dir manifestNumber
 
-        let oldLength =
-            protect (fun () -> System.IO.File.Exists path)
-            >>= fun exists ->
-                if exists then
-                    protect (fun () -> readOldLength path)
-                else
-                    sprintf "MANIFESTが見つかりません: %s" (fileName manifestNumber)
-                    |> DbError.corruption
-                    |> err
-
-        match oldLength with
+        match oldLengthOf path manifestNumber with
         | Error e -> Error(AppendRejected e)
         | Ok oldLength ->
             let text = encodeEdit edit
             let data = System.Text.Encoding.UTF8.GetBytes text
-            let expectedLine = text.TrimEnd '\n'
+            appendResultOf path oldLength data (text.TrimEnd '\n')
 
-            match
-                protect (fun () ->
-                    use fs =
-                        new System.IO.FileStream(
-                            path,
-                            System.IO.FileMode.Open,
-                            System.IO.FileAccess.Write,
-                            System.IO.FileShare.Read
-                        )
+    /// 追加ファイルを考慮した次ファイル番号。
+    let private bumpedNextFileNumberOf (version: Version) (edit: VersionEdit) (next: Version) =
+        let highestAdded =
+            edit.AddedFiles
+            |> List.fold (fun acc f -> max acc f.FileNumber) version.NextFileNumber
 
-                    fs.Position <- oldLength
-                    fs.Write(data, 0, data.Length)
-                    fs.Flush true)
-            with
-            | Ok() -> Ok(oldLength + int64 data.Length)
-            | Error _ when recordWasWritten path oldLength data expectedLine -> Ok(oldLength + int64 data.Length)
-            | Error e ->
-                match rollback path oldLength with
-                | Ok() -> Error(AppendRejected e)
-                | Error _ -> Error(AppendUncertain e)
+        max (highestAdded + 1L) next.NextFileNumber
+
+    /// 追加ファイル番号を反映したVersionを作る。
+    let private bumpedVersionOf (version: Version) (edit: VersionEdit) =
+        let next = VersionEdit.apply version edit
+
+        { next with
+            NextFileNumber = bumpedNextFileNumberOf version edit next
+        }
+
+    /// レコードのバイト長。
+    let private recordLengthOf (edit: VersionEdit) =
+        encodeEdit edit |> System.Text.Encoding.UTF8.GetByteCount |> int64
+
+    /// MANIFESTの現在のサイズ（無ければ0）。
+    let private manifestSizeOf (path: string) =
+        protect (fun () ->
+            if System.IO.File.Exists path then
+                System.IO.FileInfo(path).Length
+            else
+                0L)
+
+    /// 上書きするCURRENTスロット（古い方、同値ならA）。
+    let private currentSlotTargetOf a b =
+        match a, b with
+        | Some x, Some y -> if x <= y then CurrentSlotA else CurrentSlotB
+        | Some _, None -> CurrentSlotB
+        | None, Some _ -> CurrentSlotA
+        | None, None -> CurrentSlotA
+
+    /// CURRENTのA/Bスロットを更新する。
+    /// 現在の有効なスロットのうち古い方（同値ならA）を上書きする。
+    /// renameを使わないので、CURRENTの耐久性がrenameに依存しない。
+    let private writeCurrentSlots (dir: string) (manifestNumber: ManifestNumber) =
+        let a = readCurrentSlot dir CurrentSlotA
+        let b = readCurrentSlot dir CurrentSlotB
+        writeCurrentSlot dir (currentSlotTargetOf a b) manifestNumber
+
+    /// ローテーション先のmanifest番号を返す。
+    let private rotatedNumberOf (dir: string) (manifestNumber: ManifestNumber) (bumped: Version) =
+        result {
+            let! nextNumber = nextManifestNumber dir manifestNumber
+            do! writeSnapshot dir nextNumber bumped
+            do! writeCurrentSlots dir nextNumber
+            return nextNumber
+        }
+
+    /// 新しいMANIFESTへスナップショットを書き、CURRENTを切り替える。
+    let private rotateAndApply (dir: string) (manifestNumber: ManifestNumber) (bumped: Version) =
+        match rotatedNumberOf dir manifestNumber bumped with
+        | Error e -> ManifestApplyResult.NotApplied e
+        | Ok nextNumber -> ManifestApplyResult.Applied(bumped, nextNumber)
+
+    /// 追記結果を反映結果へ変換する。
+    let private appendOutcomeOf (dir: string) (manifestNumber: ManifestNumber) (bumped: Version) (edit: VersionEdit) =
+        match append dir manifestNumber edit with
+        | Ok _ -> ManifestApplyResult.Applied(bumped, manifestNumber)
+        | Error(AppendRejected e) -> ManifestApplyResult.NotApplied e
+        | Error(AppendUncertain e) -> ManifestApplyResult.Unknown e
 
     /// .VersionEditを反映し、結果を「反映済み / 未反映 / 不明」で返す。
     /// <remarks>
@@ -583,57 +698,37 @@ module internal Manifest =
     /// CURRENTの切り替えに失敗した場合は旧MANIFESTがそのまま残る。
     /// </remarks>
     let logAndApplyWithOutcome (dir: string) (manifestNumber: ManifestNumber) (version: Version) (edit: VersionEdit) =
-        let seed = version.NextFileNumber
-
-        let highestAdded =
-            edit.AddedFiles |> List.fold (fun acc f -> max acc f.FileNumber) seed
-
-        let used = highestAdded + 1L
-        let next = VersionEdit.apply version edit
-        let current = next.NextFileNumber
-
-        let bumped =
-            if used > current then
-                { next with NextFileNumber = used }
-            else
-                next
-
-        let recordLength =
-            encodeEdit edit |> System.Text.Encoding.UTF8.GetByteCount |> int64
-
+        let bumped = bumpedVersionOf version edit
+        let recordLength = recordLengthOf edit
         let path = manifestPath dir manifestNumber
 
-        match
-            protect (fun () ->
-                if System.IO.File.Exists path then
-                    System.IO.FileInfo(path).Length
-                else
-                    0L)
-        with
+        match manifestSizeOf path with
         | Error e -> ManifestApplyResult.NotApplied e
-        | Ok size when size + recordLength > MaxManifestBytes ->
-            match nextManifestNumber dir manifestNumber with
-            | Error e -> ManifestApplyResult.NotApplied e
-            | Ok nextNumber ->
-                match writeSnapshot dir nextNumber bumped with
-                | Error e -> ManifestApplyResult.NotApplied e
-                | Ok() ->
-                    match writeCurrentSlots dir nextNumber with
-                    | Error e -> ManifestApplyResult.NotApplied e
-                    | Ok() -> ManifestApplyResult.Applied(bumped, nextNumber)
-        | Ok _ ->
-            match append dir manifestNumber edit with
-            | Ok _ -> ManifestApplyResult.Applied(bumped, manifestNumber)
-            | Error(AppendRejected e) -> ManifestApplyResult.NotApplied e
-            | Error(AppendUncertain e) -> ManifestApplyResult.Unknown e
+        | Ok size when size + recordLength > MaxManifestBytes -> rotateAndApply dir manifestNumber bumped
+        | Ok _ -> appendOutcomeOf dir manifestNumber bumped edit
 
-    /// .VersionEditを反映する。
-    /// <remarks>
-    /// 戻り値の `Ok` は「MANIFESTに反映済み」、`Error` は「反映されていないか不明」を表す。
-    /// 不明と未反映を区別する必要がある呼び出し側は `logAndApplyWithOutcome` を使う。
-    /// </remarks>
-    let logAndApply (dir: string) (manifestNumber: ManifestNumber) (version: Version) (edit: VersionEdit) =
-        match logAndApplyWithOutcome dir manifestNumber version edit with
-        | ManifestApplyResult.Applied(version, manifestNumber) -> Ok(version, manifestNumber)
-        | ManifestApplyResult.NotApplied e
-        | ManifestApplyResult.Unknown e -> Error e
+/// MANIFESTに反映済みの現在状態
+/// （background compactionが共有する）。
+type internal PublishedState =
+    {
+        Version: Version
+        /// 有効なmanifest番号
+        ManifestNumber: ManifestNumber
+        /// commit時に更新されるGC境界。0は「全版を残す」。
+        ActiveSnapshot: uint64
+        /// 直近のcompactionの失敗（成功したらNone）。
+        LastCompactionError: DbError option
+        /// publishのたびに増える世代番号。
+        Generation: int64
+    }
+
+module internal PublishedState =
+    /// 初期状態（Generation 0、GC境界0 = 全版を残す）。
+    let initial (version: Version) (manifestNumber: ManifestNumber) =
+        {
+            Version = version
+            ManifestNumber = manifestNumber
+            ActiveSnapshot = 0UL
+            LastCompactionError = None
+            Generation = 0L
+        }

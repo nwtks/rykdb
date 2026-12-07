@@ -398,29 +398,3 @@ module internal VersionEdit =
                     }
                 ]
         }
-
-/// MANIFESTに反映済みの現在状態
-/// （background compactionが共有する）。
-type internal PublishedState =
-    {
-        Version: Version
-        /// 有効なmanifest番号
-        ManifestNumber: ManifestNumber
-        /// commit時に更新されるGC境界。0は「全版を残す」。
-        ActiveSnapshot: uint64
-        /// 直近のcompactionの失敗（成功したらNone）。
-        LastCompactionError: DbError option
-        /// publishのたびに増える世代番号。
-        Generation: int64
-    }
-
-module internal PublishedState =
-    /// 初期状態（Generation 0、GC境界0 = 全版を残す）。
-    let initial (version: Version) (manifestNumber: ManifestNumber) =
-        {
-            Version = version
-            ManifestNumber = manifestNumber
-            ActiveSnapshot = 0UL
-            LastCompactionError = None
-            Generation = 0L
-        }

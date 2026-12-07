@@ -12,17 +12,12 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-let private compose (a: VersionEdit) (b: VersionEdit) =
-    {
-        AddedFiles = a.AddedFiles @ b.AddedFiles
-        DeletedFiles = a.DeletedFiles @ b.DeletedFiles
-    }
-
 /// logAndApplyして新しいVersionを返す（失敗はテストを落とす）。
 let private applyEdit (dir: string) (manifestNumber: ManifestNumber) (version: Version) (edit: VersionEdit) =
-    match Manifest.logAndApply dir manifestNumber version edit with
-    | Ok(next, _) -> next
-    | Error e ->
+    match Manifest.logAndApplyWithOutcome dir manifestNumber version edit with
+    | ManifestApplyResult.Applied(next, _) -> next
+    | ManifestApplyResult.NotApplied e
+    | ManifestApplyResult.Unknown e ->
         Assert.Fail(DbError.toDisplayString e)
         version
 
@@ -146,7 +141,12 @@ let ``Manifest: ローテーション失敗時は旧MANIFESTに編集を残さ�
         Assert.Empty(Version.allFiles v1)
 
         System.IO.Directory.Delete(System.IO.Path.Combine(dir, "MANIFEST-000002"))
-        let _, mn2 = ok (Manifest.logAndApply dir mn1 v1 (VersionEdit.addFile file))
+
+        let mn2 =
+            match Manifest.logAndApplyWithOutcome dir mn1 v1 (VersionEdit.addFile file) with
+            | ManifestApplyResult.Applied(_, mn2) -> mn2
+            | _ -> failwith "unexpected"
+
         Assert.NotEqual<ManifestNumber>(mn1, mn2)
         let v3, _ = ok (Manifest.openOrCreate dir)
         Assert.Equal<int>(1, Version.allFiles v3 |> List.length))
@@ -285,7 +285,11 @@ let ``Manifest: 大きくなったmanifestはスナップショットへロー�
                 ReadInfo = None
             }
 
-        let _, mn1 = ok (Manifest.logAndApply dir mn0 v0 (VersionEdit.addFile file))
+        let mn1 =
+            match Manifest.logAndApplyWithOutcome dir mn0 v0 (VersionEdit.addFile file) with
+            | ManifestApplyResult.Applied(_, mn1) -> mn1
+            | _ -> failwith "unexpected"
+
         Assert.NotEqual<ManifestNumber>(mn0, mn1)
 
         // 新しいmanifestをCURRENTが指し、Version全体が復元できる。

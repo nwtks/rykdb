@@ -541,7 +541,7 @@ let ``StorageEngine.openDatabaseWith: MANIFESTが参照するSSTableが無けれ
         let _ = ok (Manifest.openOrCreate dir)
 
         let _ =
-            ok (Manifest.logAndApply dir 1L<manifestNo> Version.Empty (VersionEdit.addFile (fmd 1L 0 1 1)))
+            Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile (fmd 1L 0 1 1))
 
         expectErrorKind ErrorKind.CorruptionError "欠落した SSTable を黙って捨てない" (StorageEngine.openDatabaseWith None dir))
 
@@ -553,7 +553,7 @@ let ``StorageEngine.openDatabaseWith: ディスク上の最大ファイル番号
         let f = mkSst dir 11L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
 
         let _ =
-            ok (Manifest.logAndApply dir 1L<manifestNo> Version.Empty (VersionEdit.addFile f))
+            Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile f)
 
         let engine = ok (StorageEngine.openDatabaseWith None dir)
         Assert.Equal(12L, engine.Version.NextFileNumber)
@@ -568,10 +568,12 @@ let ``StorageEngine.openDatabaseWith: 最大SeqNoはファイルの並び順に�
         let fA = mkSst dir 10L 0 [ Entry.put (intKey 1) 5UL (intRow 1) ]
         let fB = mkSst dir 11L 0 [ Entry.put (intKey 2) 3UL (intRow 2) ]
 
-        let v1, m1 =
-            ok (Manifest.logAndApply dir 1L<manifestNo> Version.Empty (VersionEdit.addFile fA))
+        match Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile fA) with
+        | ManifestApplyResult.Applied(v1, m1) ->
+            Manifest.logAndApplyWithOutcome dir m1 v1 (VersionEdit.addFile fB) |> ignore
+        | ManifestApplyResult.NotApplied e
+        | ManifestApplyResult.Unknown e -> Assert.Fail(DbError.toDisplayString e)
 
-        let _ = ok (Manifest.logAndApply dir m1 v1 (VersionEdit.addFile fB))
         let engine = ok (StorageEngine.openDatabaseWith None dir)
         // 再開後はファイル内の最大SeqNo（5）の次から書ける
         Assert.Equal(6UL, engine.NextSeqNo))
