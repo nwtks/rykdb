@@ -81,43 +81,51 @@ type internal CompactionResult =
     }
 
 module internal Compaction =
+    /// L0の超過度（ファイル数）。
+    let private l0ExcessRatio (options: CompactionOptions) (count: int) =
+        let trigger = options.L0CompactionTrigger
+
+        if trigger <= 0 then
+            if count = 0 then 0.0 else System.Double.PositiveInfinity
+        else
+            float count / float trigger
+
+    /// L1以降の超過度（バイト数）。
+    let private levelExcessRatio (options: CompactionOptions) (level: int) (files: FileMetaData array) =
+        let limit = options.MaxLevelBytes.[level]
+
+        if limit <= 0L then
+            if Array.isEmpty files then
+                0.0
+            else
+                System.Double.PositiveInfinity
+        else
+            float (files |> Array.sumBy _.Size) / float limit
+
     /// レベルごとの超過度（1未満なら未超過）。
     /// L0はファイル数、L1以降はバイト数で測る。単位が違うので比で比較する。
     let private excessRatio (options: CompactionOptions) (v: Version) (level: int) =
         if level = 0 then
-            let trigger = options.L0CompactionTrigger
-            let count = v.Files.[0].Length
-
-            if trigger <= 0 then
-                if count = 0 then 0.0 else System.Double.PositiveInfinity
-            else
-                float count / float trigger
+            l0ExcessRatio options v.Files.[0].Length
         else
-            let limit = options.MaxLevelBytes.[level]
+            levelExcessRatio options level v.Files.[level]
 
-            if limit <= 0L then
-                if Array.isEmpty v.Files.[level] then
-                    0.0
-                else
-                    System.Double.PositiveInfinity
-            else
-                float (v.Files.[level] |> Array.sumBy _.Size) / float limit
+    /// 現在の最良候補より超過していれば更新する。
+    let private betterLevelOf (options: CompactionOptions) (v: Version) best level =
+        let ratio = excessRatio options v level
+
+        if ratio < 1.0 then
+            best
+        else
+            match best with
+            | Some(_, prevRatio) when prevRatio >= ratio -> best
+            | _ -> Some(level, ratio)
 
     /// 最も超過しているレベルを選ぶ（同点なら小さいレベルを優先）。
     /// 最小レベル固定だとL0が常に閾値超えのときL1以降が飢餓する。
     let private findCompactionLevel (options: CompactionOptions) (v: Version) =
         [ 0 .. Levels.Max ]
-        |> List.fold
-            (fun best level ->
-                let ratio = excessRatio options v level
-
-                if ratio < 1.0 then
-                    best
-                else
-                    match best with
-                    | Some(_, prevRatio) when prevRatio >= ratio -> best
-                    | _ -> Some(level, ratio))
-            None
+        |> List.fold (betterLevelOf options v) None
         |> Option.map fst
 
     /// コンパクションの候補。
@@ -172,6 +180,17 @@ module internal Compaction =
         else
             struct (kept, dropped + 1, keptVisible)
 
+    /// 最新版を残すか（tombstoneを落とす条件を満たすときだけ捨てる）。
+    let private keepNewestOf (dropTombstones: bool) (keptOlder: SstEntry list) (newest: SstEntry) =
+        not (SstEntry.isDelete newest && dropTombstones && List.isEmpty keptOlder)
+
+    /// 最新版を足した残す版と、捨てたtombstone数。
+    let private keptGroupOf (dropTombstones: bool) (keptOlder: SstEntry list) (newest: SstEntry) =
+        if keepNewestOf dropTombstones keptOlder newest then
+            newest :: keptOlder, 0
+        else
+            keptOlder, 1
+
     /// 同一キーの版グループをGCする（純粋関数）。
     /// `older` は `newest` より古い版（SeqNo降順）。
     /// 戻り値は (残す版, 捨てた版数, 捨てたtombstone数)。
@@ -181,16 +200,17 @@ module internal Compaction =
             older |> List.fold (gcStep activeSnapshot newest) struct ([], 0, false)
 
         let keptOlder = List.rev keptRev
-
-        let keepNewest =
-            not (SstEntry.isDelete newest && dropTombstones && List.isEmpty keptOlder)
-
-        let kept = if keepNewest then newest :: keptOlder else keptOlder
-        kept, dropped, (if keepNewest then 0 else 1)
+        let kept, droppedTombstones = keptGroupOf dropTombstones keptOlder newest
+        kept, dropped, droppedTombstones
 
     type private GatherResult =
         | GatherStopped
         | Gathered of SstMerge * SstEntry list * int
+
+    /// GC状態から集計結果を作る。
+    let private gatheredOf (m: SstMerge) (state: struct (SstEntry list * int * bool)) =
+        let struct (kept, dropped, _) = state
+        Gathered(m, List.rev kept, dropped)
 
     /// 同じキーの版を集めながらGCする（停止要求時は中断）。
     /// 保持するのは残す版だけで、捨てる版は数だけを数える
@@ -212,15 +232,11 @@ module internal Compaction =
                     ret GatherStopped
                 else
                     match SstMerge.next m with
-                    | Ok None ->
-                        let struct (kept, dropped, _) = state
-                        ret (Gathered(m, List.rev kept, dropped))
+                    | Ok None -> ret (gatheredOf m state)
                     | Ok(Some(nxt, rest)) ->
                         gatherGroup shouldStop activeSnapshot newest rest (gcStep activeSnapshot newest state nxt)
                     | Error e -> err e
-            | _ ->
-                let struct (kept, dropped, _) = state
-                ret (Gathered(m, List.rev kept, dropped))
+            | _ -> ret (gatheredOf m state)
 
     type private NextGroup =
         | NextGroupDone
@@ -238,11 +254,8 @@ module internal Compaction =
                 match gatherGroup shouldStop activeSnapshot newest afterNewest struct ([], 0, false) with
                 | Ok GatherStopped -> ret NextGroupStopped
                 | Ok(Gathered(rest, keptOlder, dropped)) ->
-                    let keepNewest =
-                        not (SstEntry.isDelete newest && dropTombstones && List.isEmpty keptOlder)
-
-                    let kept = if keepNewest then newest :: keptOlder else keptOlder
-                    ret (NextGroup(kept, dropped, (if keepNewest then 0 else 1), rest))
+                    let kept, droppedTombstones = keptGroupOf dropTombstones keptOlder newest
+                    ret (NextGroup(kept, dropped, droppedTombstones, rest))
                 | Error e -> err e
             | Error e -> err e
 
@@ -254,22 +267,16 @@ module internal Compaction =
         | Allocator of (unit -> FileNumber)
 
     /// ファイル番号を採番して供給状態を進める。
-    let private takeFileNumber (supply: FileNumberSupply) =
-        match supply with
+    let private takeFileNumber =
+        function
         | Sequence current -> current, Sequence(current + 1L)
-        | Allocator allocate -> allocate (), supply
+        | Allocator allocate as supply -> allocate (), supply
 
     /// 溜めたチャンクを1ファイルとして書き出す。
-    let private flushChunk
-        (dir: string)
-        (options: CompactionOptions)
-        (plan: CompactionPlan)
-        (fileNumber: FileNumber)
-        (chunk: SstEntry list)
-        =
-        match chunk with
+    let private flushChunk (dir: string) (options: CompactionOptions) (plan: CompactionPlan) (fileNumber: FileNumber) =
+        function
         | [] -> ret None
-        | _ ->
+        | chunk ->
             FileMetaData.writeSstable
                 dir
                 fileNumber
@@ -297,6 +304,48 @@ module internal Compaction =
             Level = plan.OutputLevel
         }
 
+    /// 作成済み出力を捨てて空結果を返す。
+    let private abortPump (dir: string) (added: FileMetaData list) =
+        deleteCompactOutputs dir added
+        ret EmptyCompactResult
+
+    /// 書き出したファイルを追加済みリストへ入れる。
+    let private appendMeta (added: FileMetaData list) =
+        function
+        | Some m -> m :: added
+        | None -> added
+
+    /// 残す版の概算バイト数。
+    let private keptBytesOf = List.sumBy (SstEntry.approximateBytes >> int64)
+
+    /// 残す版をチャンクの先頭へ積む。
+    let private prependKept = List.fold (fun acc item -> item :: acc)
+
+    /// チャンクを切り替えるか。
+    let private shouldSplitChunkOf
+        (options: CompactionOptions)
+        (chunk: SstEntry list)
+        (chunkBytes: int64)
+        (keptBytes: int64)
+        =
+        not (List.isEmpty chunk)
+        && chunkBytes + keptBytes > options.OutputFileTargetBytes
+
+    /// チャンクを書き出して追加済みリストを更新する（失敗時は出力を削除）。
+    let private flushAndAdd
+        (dir: string)
+        (options: CompactionOptions)
+        (plan: CompactionPlan)
+        (fileNumber: FileNumber)
+        (chunk: SstEntry list)
+        (added: FileMetaData list)
+        =
+        match flushChunk dir options plan fileNumber chunk with
+        | Error e ->
+            deleteCompactOutputs dir added
+            err e
+        | Ok meta -> Ok(appendMeta added meta)
+
     /// グループを出力ファイルへ書き出す（末尾再帰）。
     [<TailCall>]
     let rec private pump
@@ -316,50 +365,29 @@ module internal Compaction =
         (droppedTombstones: int)
         =
         if shouldStop () then
-            deleteCompactOutputs dir added
-            ret EmptyCompactResult
+            abortPump dir added
         else
             match nextGroup activeSnapshot shouldStop dropTombstones merge with
             | Error e ->
                 deleteCompactOutputs dir added
                 err e
-            | Ok NextGroupStopped ->
-                deleteCompactOutputs dir added
-                ret EmptyCompactResult
+            | Ok NextGroupStopped -> abortPump dir added
             | Ok NextGroupDone ->
                 let fileNumber, _ = takeFileNumber supply
 
-                match flushChunk dir options plan fileNumber chunk with
-                | Error e ->
-                    deleteCompactOutputs dir added
-                    err e
-                | Ok last ->
-                    let added =
-                        match last with
-                        | Some meta -> meta :: added
-                        | None -> added
-
-                    ret (finish plan allInputs added droppedVersions droppedTombstones)
+                match flushAndAdd dir options plan fileNumber chunk added with
+                | Error e -> err e
+                | Ok added' -> ret (finish plan allInputs added' droppedVersions droppedTombstones)
             | Ok(NextGroup(kept, dropped, tombstones, rest)) ->
-                let keptBytes = kept |> List.sumBy (fun e -> int64 (SstEntry.approximateBytes e))
-                let chunk' = List.fold (fun acc item -> item :: acc) chunk kept
+                let keptBytes = keptBytesOf kept
+                let chunk' = prependKept chunk kept
 
-                if
-                    not (List.isEmpty chunk)
-                    && chunkBytes + keptBytes > options.OutputFileTargetBytes
-                then
+                if shouldSplitChunkOf options chunk chunkBytes keptBytes then
                     let fileNumber, supply = takeFileNumber supply
 
-                    match flushChunk dir options plan fileNumber chunk with
-                    | Error e ->
-                        deleteCompactOutputs dir added
-                        err e
-                    | Ok meta ->
-                        let added' =
-                            match meta with
-                            | Some m -> m :: added
-                            | None -> added
-
+                    match flushAndAdd dir options plan fileNumber chunk added with
+                    | Error e -> err e
+                    | Ok added' ->
                         pump
                             dir
                             options
@@ -426,6 +454,19 @@ module internal Compaction =
         | None -> err (DbError.corruption "compactionの入力ファイルが空です（MANIFESTのキー範囲が不正）")
         | Some first -> ret (files |> Array.fold widen (first.Smallest, first.Largest))
 
+    /// キー範囲と重なるファイルだけを残す。
+    let private filesInRange (minKey: byte array) (maxKey: byte array) (files: FileMetaData array) =
+        files |> Array.filter (inRange minKey maxKey)
+
+    /// 境界が動かなければ打ち切り。
+    let private boundsUnchanged
+        (minBound: byte array)
+        (maxBound: byte array)
+        (minKey: byte array)
+        (maxKey: byte array)
+        =
+        Bytes.compare minKey minBound = 0 && Bytes.compare maxKey maxBound = 0
+
     /// 境界が動かなくなるまで入力ファイルを広げる。
     [<TailCall>]
     let rec private expand
@@ -434,17 +475,26 @@ module internal Compaction =
         (minBound: byte array)
         (maxBound: byte array)
         =
-        let inputs = current |> Array.filter (inRange minBound maxBound)
-        let nextFiles = next |> Array.filter (inRange minBound maxBound)
+        let inputs = filesInRange minBound maxBound current
+        let nextFiles = filesInRange minBound maxBound next
         let found = Array.append inputs nextFiles
 
         match boundsOf found with
         | Ok(minKey', maxKey') ->
-            if Bytes.compare minKey' minBound = 0 && Bytes.compare maxKey' maxBound = 0 then
+            if boundsUnchanged minBound maxBound minKey' maxKey' then
                 ret (inputs |> Array.toList, nextFiles |> Array.toList)
             else
                 expand current next minKey' maxKey'
         | Error e -> err e
+
+    /// 出力先レベルのファイルを返す（最下位なら空）。
+    let private nextLevelFilesOf (version: Version) (level: int) =
+        let nextLevel = level + 1
+
+        if nextLevel > Levels.Max then
+            [||]
+        else
+            Version.filesAt nextLevel version
 
     /// 指定レベルのcompaction入力を選ぶ。
     let private selectInputs (version: Version) (level: int) (maxFiles: int) =
@@ -454,17 +504,15 @@ module internal Compaction =
         match seed with
         | [] -> ret ([], [])
         | _ ->
-            let nextLevel = level + 1
-
-            let next =
-                if nextLevel > Levels.Max then
-                    [||]
-                else
-                    Version.filesAt nextLevel version
-
             Array.ofList seed
             |> boundsOf
-            >>= fun (minBound, maxBound) -> expand current next minBound maxBound
+            >>= fun (minBound, maxBound) -> expand current (nextLevelFilesOf version level) minBound maxBound
+
+    /// 開いた走査をすべて閉じる。
+    let private disposeScans = List.iter SstScan.dispose
+
+    /// 走査リストを配列へ戻す。
+    let private scansToArray = List.rev >> List.toArray
 
     /// 入力ファイルを走査として開く（停止要求時は閉じてNone）。
     [<TailCall>]
@@ -475,15 +523,15 @@ module internal Compaction =
         (files: FileMetaData list)
         =
         if shouldStop () then
-            scans |> List.iter SstScan.dispose
+            disposeScans scans
             ret None
         else
             match files with
-            | [] -> ret (Some(List.rev scans |> List.toArray))
+            | [] -> ret (Some(scansToArray scans))
             | f :: rest ->
                 match openScan f with
                 | Error e ->
-                    scans |> List.iter SstScan.dispose
+                    disposeScans scans
                     err e
                 | Ok scan -> openInputs openScan shouldStop (scan :: scans) rest
 
@@ -494,6 +542,24 @@ module internal Compaction =
         | Error e ->
             scans |> Array.iter SstScan.dispose
             err e
+
+    /// 開いた走査からマージを作って出力を書き切る。
+    let private runOpenedScans
+        (dir: string)
+        (options: CompactionOptions)
+        (plan: CompactionPlan)
+        (activeSnapshot: uint64)
+        (supply: FileNumberSupply)
+        (shouldStop: unit -> bool)
+        (allInputs: FileMetaData list)
+        =
+        function
+        | None -> ret EmptyCompactResult
+        | Some scans ->
+            result {
+                let! merge = openMerge scans
+                return! runPump dir options plan activeSnapshot supply shouldStop allInputs merge
+            }
 
     /// 選択したレベルのcompactionを実行する。
     let private compactPlan
@@ -508,14 +574,8 @@ module internal Compaction =
         =
         result {
             let! inputs, nextFiles = selectInputs version plan.Level options.MaxInputFiles
-            let allInputs = inputs @ nextFiles
-            let! opened = openInputs openScan shouldStop [] allInputs
-
-            match opened with
-            | None -> return EmptyCompactResult
-            | Some scans ->
-                let! merge = openMerge scans
-                return! runPump dir options plan activeSnapshot supply shouldStop allInputs merge
+            let! opened = openInputs openScan shouldStop [] (inputs @ nextFiles)
+            return! runOpenedScans dir options plan activeSnapshot supply shouldStop (inputs @ nextFiles) opened
         }
 
     /// 1回のLeveled compactionを行う（ストリーミング）。

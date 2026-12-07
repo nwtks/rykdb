@@ -10,7 +10,7 @@ open RykDb.TestHelpers
 
 /// ディレクトリを用意してWALを1つ作る（ディスク経路のテスト用）。
 let private freshWal (dir: string) =
-    ok (Manifest.ensureDirectory dir)
+    ensureDirectory dir
     ok (Wal.create dir 1L)
 
 [<Fact>]

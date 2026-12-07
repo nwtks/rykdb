@@ -223,7 +223,7 @@ let ``Manifest: 空行は読み飛ばす`` () =
 [<Fact>]
 let ``Manifest: CURRENTが指すMANIFESTが無ければCorruptionError`` () =
     withDir "manifest-missing" (fun dir ->
-        ok (Manifest.ensureDirectory dir)
+        ensureDirectory dir
         writeCurrentSlot dir "CURRENT.A" 7L<manifestNo>
 
         // 空のVersionで開くとSSTableが孤児になるので、開かずにエラーにする
@@ -232,7 +232,7 @@ let ``Manifest: CURRENTが指すMANIFESTが無ければCorruptionError`` () =
 [<Fact>]
 let ``Manifest: CURRENTが無いのにSSTableがあればCorruptionError`` () =
     withDir "manifest-no-current" (fun dir ->
-        ok (Manifest.ensureDirectory dir)
+        ensureDirectory dir
         System.IO.File.WriteAllBytes(System.IO.Path.Combine(dir, "000001.sst"), [| 1uy |])
 
         expectErrorKind
@@ -243,7 +243,7 @@ let ``Manifest: CURRENTが無いのにSSTableがあればCorruptionError`` () =
 [<Fact>]
 let ``Manifest: 中身があるのにVersionが空ならCorruptionError`` () =
     withDir "manifest-empty-version" (fun dir ->
-        ok (Manifest.ensureDirectory dir)
+        ensureDirectory dir
         writeCurrentSlot dir "CURRENT.A" 1L<manifestNo>
         // "AAAA" は4バイトで、チェックサムフレームとしてもVersionEditとしても不正
         System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "MANIFEST-000001"), "AAAA\n")

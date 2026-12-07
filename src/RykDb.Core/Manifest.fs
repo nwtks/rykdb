@@ -31,12 +31,6 @@ module internal Manifest =
     [<Literal>]
     let private CurrentSlotB = "CURRENT.B"
 
-    /// ディレクトリを作る（既にあれば何もしない）。
-    let ensureDirectory (dir: string) =
-        protect (fun () ->
-            if not (System.IO.Directory.Exists dir) then
-                System.IO.Directory.CreateDirectory dir |> ignore)
-
     /// MANIFESTのファイル名。
     let private fileName (manifestNumber: ManifestNumber) =
         ManifestPrefix + FileNames.numbered (int64 manifestNumber)
@@ -158,6 +152,12 @@ module internal Manifest =
             Writer.build [ Writer.uint32LE (Hashing.checksum payload); Writer.writeBytes payload ]
 
         System.Convert.ToBase64String frame + "\n"
+
+    /// ディレクトリを作る（既にあれば何もしない）。
+    let private ensureDirectory (dir: string) =
+        protect (fun () ->
+            if not (System.IO.Directory.Exists dir) then
+                System.IO.Directory.CreateDirectory dir |> ignore)
 
     /// SSTableファイルが残っているか。
     let private hasSstFiles (dir: string) =

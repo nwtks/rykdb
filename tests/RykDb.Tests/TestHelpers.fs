@@ -1017,3 +1017,8 @@ module OpsFixtures =
 let scalar (session: Session) (sql: string) =
     let result = ok (session.Execute sql)
     asInt result.Rows.[0].[0]
+
+/// ディレクトリを作る（既にあれば何もしない）。
+let ensureDirectory (dir: string) =
+    if not (System.IO.Directory.Exists dir) then
+        System.IO.Directory.CreateDirectory dir |> ignore

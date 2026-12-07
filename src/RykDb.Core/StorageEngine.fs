@@ -1,5 +1,5 @@
 // ===========================================================================
-// StorageEngine — LSMツリーを1本公開する層（1 DB = ここが1本）。
+// StorageEngine — LSMツリーを1本公開する層（1DB = ここが1本）。
 //
 // 探索は「memtable -> L0（新しい順）-> L1以降（レベル順）」の順。
 // 各ステップでBloom filterとVersionSetのkey rangeで枝刈りする。
@@ -33,9 +33,11 @@ type internal StorageRuntime() =
 /// RowStoreが使うStorageEngineの操作面。
 /// テストではメモリ実装に差し替えられる。
 type internal IStorageEngine =
+    /// 次に採番するSeqNo。
     abstract NextSeqNo: SeqNo
     /// エンジンが保存済み（またはメモリ上で保持）する最大SeqNo。
     abstract LastSeqNo: SeqNo
+    /// 最古のactive snapshotのSeqNo（GC境界）。0は全版を残す。
     abstract ActiveSnapshot: uint64
     /// MANIFESTに反映済みの状態（background compactionが共有する）。
     abstract PublishedState: PublishedState
@@ -58,18 +60,43 @@ type internal IStorageEngine =
     abstract ScanAtMasked:
         startKey: byte array -> limit: int -> mask: bool array -> visible: uint64 option -> Result<SstScan, DbError>
 
+    /// WALへ追記してfsyncし、memtableへ反映する。
     abstract WriteBatch: entries: Entry array -> Result<IStorageEngine, DbError>
     /// WAL追記のみ行い、fsyncは呼び出し側に任せる。
     abstract WriteBatchDeferred: entries: Entry array -> Result<IStorageEngine, DbError>
+    /// 次SeqNoだけを差し替えたengineを返す。
     abstract WithNextSeqNo: nextSeqNo: SeqNo -> IStorageEngine
+    /// active snapshotだけを差し替えたengineを返す。
     abstract WithActiveSnapshot: snapshot: uint64 -> IStorageEngine
     /// coordinatorが公開したVersion / MANIFEST番号 / GC境界で差し替える。
     abstract WithHostState: state: PublishedState -> IStorageEngine
     /// 上限超過時はflushだけを行う（compactionはしない）。
     /// 戻り値のboolは「実際にflushしたか」。
     abstract FlushIfNeeded: allocateFileNumber: (unit -> FileNumber) -> Result<IStorageEngine * bool, DbError>
+    /// 上限超過時にflushし、flush後のengineと失敗を返す。
     abstract MaybeFlush: unit -> Result<IStorageEngine * DbError option, DbError>
+    /// memtableをflushしてWALをfsyncする。
     abstract Close: unit -> Result<unit, DbError>
+
+/// StorageEngineを開くときの設定。
+type internal StorageEngineOpenOptions =
+    {
+        /// memtableのメモリ上限（Noneは既定値）。
+        MemLimitBytes: int option
+        /// compactionの設定。
+        Compaction: CompactionOptions
+        /// compactionの入力をすぐ削除せず、起動時の検証後に回すか。
+        DeferDeletes: bool
+    }
+
+[<RequireQualifiedAccess>]
+module internal StorageEngineOpenOptions =
+    let Default =
+        {
+            MemLimitBytes = None
+            Compaction = CompactionOptions.Defaults
+            DeferDeletes = true
+        }
 
 /// StorageEngineの不変状態。
 /// すべての操作は新しい状態を返す。
@@ -104,28 +131,8 @@ type internal StorageEngine =
         Runtime: StorageRuntime
     }
 
-/// StorageEngineを開くときの設定。
-type internal StorageEngineOpenOptions =
-    {
-        /// memtableのメモリ上限（Noneは既定値）。
-        MemLimitBytes: int option
-        /// compactionの設定。
-        Compaction: CompactionOptions
-        /// compactionの入力をすぐ削除せず、起動時の検証後に回すか。
-        DeferDeletes: bool
-    }
-
-[<RequireQualifiedAccess>]
-module internal StorageEngineOpenOptions =
-    let Default =
-        {
-            MemLimitBytes = None
-            Compaction = CompactionOptions.Defaults
-            DeferDeletes = true
-        }
-
 module internal StorageEngine =
-    /// 既定のmemtable上限（64 MiB）。
+    /// 既定のmemtable上限（64MiB）。
     [<Literal>]
     let private DefaultMemLimitBytes = 64 * 1024 * 1024
 
@@ -141,6 +148,10 @@ module internal StorageEngine =
     /// 参照されていないSSTableを退避するディレクトリ名。
     [<Literal>]
     let private QuarantineDirName = ".orphans"
+
+    /// 孤児を検疫に保持する期間（日）。過ぎたらopen時に削除する。
+    [<Literal>]
+    let private OrphanRetentionDays = 7
 
     /// writeBatch / maybeFlush / closeをDB単位で直列化する（同じWAL / memtableの競合防止）。
     let private withRuntimeGate (engine: StorageEngine) (f: unit -> 'T) =
@@ -169,6 +180,16 @@ module internal StorageEngine =
     /// ファイルの読み取り用メタデータを引く。
     let private readInfoIn (f: FileMetaData) (engine: StorageEngine) = readInfoOf engine.Dir f
 
+    /// 1ファイルを列マスク付きでルックアップする。
+    let private lookupAtMasked
+        (key: byte array)
+        (mask: bool array)
+        (visible: uint64 option)
+        (engine: StorageEngine)
+        (f: FileMetaData)
+        =
+        readInfoIn f engine |> Result.bind (SstableReader.lookupMasked key mask visible)
+
     /// 列マスク付きポイントルックアップのファイル走査本体。
     [<TailCall>]
     let rec private probeAtMasked
@@ -180,89 +201,22 @@ module internal StorageEngine =
         function
         | [] -> ret None
         | f :: rest ->
-            match readInfoIn f engine with
-            | Ok info ->
-                match SstableReader.lookupMasked key mask visible info with
-                | Ok(Some e) -> ret (Some e)
-                | Ok None -> probeAtMasked key mask visible engine rest
-                | Error e -> err e
+            match lookupAtMasked key mask visible engine f with
+            | Ok(Some e) -> ret (Some e)
+            | Ok None -> probeAtMasked key mask visible engine rest
             | Error e -> err e
+
+    /// memtableの行へ列マスクを適用する。
+    let private maskedMemEntry (mask: bool array) (e: Entry) =
+        SstEntry.make e.Key e.SeqNo (e.Value |> Option.map (SqlValue.maskRow mask))
 
     /// 列マスク付きのポイントルックアップ。
     let getAtMasked (key: byte array) (mask: bool array) (visible: uint64 option) (engine: StorageEngine) =
         match Memtable.getVisible key visible engine.Mem with
-        | Some e ->
-            let value = e.Value |> Option.map (SqlValue.maskRow mask)
-            ret (Some(SstEntry.make e.Key e.SeqNo value))
+        | Some e -> ret (Some(maskedMemEntry mask e))
         | None ->
             Version.filesForPointLookup key engine.Version
             |> probeAtMasked key mask visible engine
-
-    /// ファイルの走査開始キーを、要求キーとの大きい方に取る。
-    let private sourceBound (startKey: byte array) (f: FileMetaData) =
-        if Bytes.compare f.Smallest startKey > 0 then
-            f.Smallest
-        else
-            startKey
-
-    /// 行の列挙子から遅延走査を作る（終端で列挙子を閉じる）。
-    [<TailCall>]
-    let rec private pullFromEnumerator (e: System.Collections.Generic.IEnumerator<SstEntry>) =
-        if e.MoveNext() then
-            SstScan.emit (fun () -> pullFromEnumerator e) e.Current
-        else
-            (e :> System.IDisposable).Dispose() |> ignore
-            SstScan.Empty
-
-    /// 行列をSstScanに変換する。
-    let private seqToScan (rows: SstEntry seq) =
-        rows.GetEnumerator() |> pullFromEnumerator
-
-    /// 未オープンのファイルを開き、先頭1件をマージへ登録する。
-    let private openPending
-        (startKey: byte array)
-        (maskOpt: bool array option)
-        (engine: StorageEngine)
-        (index: int)
-        (f: FileMetaData)
-        (merge: SstMerge)
-        =
-        readInfoIn f engine
-        >>= fun info ->
-            match maskOpt with
-            | None -> SstableReader.rangeScanPartial startKey 0 info
-            | Some mask when mask.Length = 0 -> SstableReader.rangeScanPartialSkipped startKey 0 info
-            | Some mask -> SstableReader.rangeScanPartialMasked mask startKey 0 info
-            |> ret
-            >>= fun scan ->
-                match SstScan.next scan with
-                | Ok None -> ret merge
-                | Ok(Some(e, nxt)) -> ret (SstMerge.insert index e nxt merge)
-                | Error e -> err e
-
-    /// 現在の最上位より小さいキー範囲のファイルを先に開く。
-    [<TailCall>]
-    let rec private prepareScan
-        (startKey: byte array)
-        (maskOpt: bool array option)
-        (engine: StorageEngine)
-        (merge: SstMerge)
-        =
-        function
-        | [] -> ret (merge, [])
-        | (index, bound, f) :: rest as pending ->
-            match SstMerge.top merge with
-            | Some top when Bytes.compare bound (SstEntry.key top) > 0 -> ret (merge, pending)
-            | _ ->
-                match openPending startKey maskOpt engine index f merge with
-                | Ok merge' -> prepareScan startKey maskOpt engine merge' rest
-                | Error e -> err e
-
-    /// snapshotに対して可視かどうかを判定する。
-    let private isVisibleEntry (visible: uint64 option) (e: SstEntry) =
-        match visible with
-        | Some s -> SstEntry.seqNo e <= s
-        | None -> true
 
     /// 遅延走査の状態。
     /// `next` を呼ぶたびに、未オープンのファイルを必要な分だけ開き、
@@ -282,6 +236,101 @@ module internal StorageEngine =
     /// 走査が持つマージのソースを閉じる。
     let private closeScanState (state: ScanState) = SstMerge.dispose state.Merge
 
+    /// limitに達したか。
+    let private limitReachedOf (limit: int) (state: ScanState) = limit > 0 && state.Count >= limit
+
+    /// このファイルを先に開くか（現在の最上位より小さいキー範囲なら待つ）。
+    let private shouldOpenPending (bound: byte array) (merge: SstMerge) =
+        match SstMerge.top merge with
+        | Some top when Bytes.compare bound (SstEntry.key top) > 0 -> false
+        | _ -> true
+
+    /// 部分読み走査をマスクに応じて開く。
+    let private scanOfPending (startKey: byte array) (maskOpt: bool array option) (info: SstReadInfo) =
+        match maskOpt with
+        | None -> SstableReader.rangeScanPartial startKey 0 info
+        | Some mask when mask.Length = 0 -> SstableReader.rangeScanPartialSkipped startKey 0 info
+        | Some mask -> SstableReader.rangeScanPartialMasked mask startKey 0 info
+
+    /// 走査の先頭1件をマージへ登録する。
+    let private insertFirstOf (index: int) (merge: SstMerge) (scan: SstScan) =
+        match SstScan.next scan with
+        | Ok None -> ret merge
+        | Ok(Some(e, nxt)) -> ret (SstMerge.insert index e nxt merge)
+        | Error e -> err e
+
+    /// 未オープンのファイルを開き、先頭1件をマージへ登録する。
+    let private openPending
+        (startKey: byte array)
+        (maskOpt: bool array option)
+        (engine: StorageEngine)
+        (index: int)
+        (f: FileMetaData)
+        (merge: SstMerge)
+        =
+        readInfoIn f engine
+        >>= fun info -> scanOfPending startKey maskOpt info |> ret
+        >>= insertFirstOf index merge
+
+    /// 現在の最上位より小さいキー範囲のファイルを先に開く。
+    [<TailCall>]
+    let rec private prepareScan
+        (startKey: byte array)
+        (maskOpt: bool array option)
+        (engine: StorageEngine)
+        (merge: SstMerge)
+        =
+        function
+        | [] -> ret (merge, [])
+        | (index, bound, f) :: rest as pending ->
+            if shouldOpenPending bound merge then
+                match openPending startKey maskOpt engine index f merge with
+                | Ok merge' -> prepareScan startKey maskOpt engine merge' rest
+                | Error e -> err e
+            else
+                ret (merge, pending)
+
+    /// 直前の出力と同じキーか。
+    let private sameKeyAsEmitted (e: SstEntry) =
+        function
+        | Some k -> Bytes.compare k (SstEntry.key e) = 0
+        | None -> false
+
+    /// snapshotに対して可視かどうかを判定する。
+    let private isVisibleEntry (e: SstEntry) =
+        function
+        | Some s -> SstEntry.seqNo e <= s
+        | None -> true
+
+    /// 同じキーか不可視なら読み飛ばす。
+    let private shouldSkipOf (visible: uint64 option) (emitted: byte array option) (e: SstEntry) =
+        sameKeyAsEmitted e emitted || not (isVisibleEntry e visible)
+
+    /// 読み飛ばした後の状態。
+    let private skippedState (remaining: (int * byte array * FileMetaData) list) (merge: SstMerge) (state: ScanState) =
+        { state with
+            Pending = remaining
+            Merge = merge
+        }
+
+    /// 値があれば出力件数に数える。
+    let private appendedOf (e: SstEntry) = (SstEntry.value e).IsSome
+
+    /// 1件出力した後の状態。
+    let private advancedState
+        (remaining: (int * byte array * FileMetaData) list)
+        (merge: SstMerge)
+        (key: byte array)
+        (appended: bool)
+        (state: ScanState)
+        =
+        { state with
+            Pending = remaining
+            Merge = merge
+            EmittedKey = Some key
+            Count = if appended then state.Count + 1 else state.Count
+        }
+
     /// マージから可視・最新・非tombstoneの1件を取り出す。
     let rec private stepScanState
         (startKey: byte array)
@@ -291,10 +340,7 @@ module internal StorageEngine =
         (engine: StorageEngine)
         (state: ScanState)
         =
-        if limit > 0 && state.Count >= limit then
-            // limitの終端はマージの途中で打ち切るので、ソースの走査を自分で閉じる
-            // （ScanScopeを持たない呼び出しでもFileStream / leaseを残さない）。
-            // `SstScan.dispose` は冪等なので、後からScanScopeが捨てても安全。
+        if limitReachedOf limit state then
             closeScanState state
             ret None
         else
@@ -303,27 +349,12 @@ module internal StorageEngine =
                 match SstMerge.next ready with
                 | Ok None -> ret None
                 | Ok(Some(e, merge')) ->
-                    let sameKey =
-                        match state.EmittedKey with
-                        | Some k -> Bytes.compare k (SstEntry.key e) = 0
-                        | None -> false
-
-                    if sameKey || not (isVisibleEntry visible e) then
-                        { state with
-                            Pending = remaining
-                            Merge = merge'
-                        }
+                    if shouldSkipOf visible state.EmittedKey e then
+                        skippedState remaining merge' state
                         |> stepScanState startKey limit maskOpt visible engine
                     else
-                        let appended = (SstEntry.value e).IsSome
-
-                        let advanced =
-                            { state with
-                                Pending = remaining
-                                Merge = merge'
-                                EmittedKey = Some(SstEntry.key e)
-                                Count = if appended then state.Count + 1 else state.Count
-                            }
+                        let appended = appendedOf e
+                        let advanced = advancedState remaining merge' (SstEntry.key e) appended state
 
                         if appended then
                             Some(
@@ -338,6 +369,54 @@ module internal StorageEngine =
                             stepScanState startKey limit maskOpt visible engine advanced
                 | Error e -> err e
             | Error e -> err e
+
+    /// ファイルの走査開始キーを、要求キーとの大きい方に取る。
+    let private sourceBound (startKey: byte array) (f: FileMetaData) =
+        if Bytes.compare f.Smallest startKey > 0 then
+            f.Smallest
+        else
+            startKey
+
+    /// 開始キー以降のファイルを、開始位置とともに列挙する。
+    let private pendingFilesOf (startKey: byte array) (engine: StorageEngine) =
+        Version.allFiles engine.Version
+        |> List.filter (fun f -> Bytes.compare f.Largest startKey >= 0)
+        |> List.map (fun f -> sourceBound startKey f, f)
+        |> List.sortWith (fun (a, _) (b, _) -> Bytes.compare a b)
+        |> List.mapi (fun i (bound, f) -> i + 1, bound, f)
+
+    /// memtableの行へ列マスクを適用した列挙を作る。
+    let private maskedMemSeqOf (startKey: byte array) (maskOpt: bool array option) (engine: StorageEngine) =
+        Memtable.rangeScan startKey 0 engine.Mem
+        |> Seq.map (fun e ->
+            let value =
+                match maskOpt with
+                | None -> e.Value
+                | Some mask -> e.Value |> Option.map (SqlValue.maskRow mask)
+
+            SstEntry.make e.Key e.SeqNo value)
+
+    /// 行の列挙子から遅延走査を作る（終端で列挙子を閉じる）。
+    [<TailCall>]
+    let rec private pullFromEnumerator (e: System.Collections.Generic.IEnumerator<SstEntry>) =
+        if e.MoveNext() then
+            SstScan.emit (fun () -> pullFromEnumerator e) e.Current
+        else
+            (e :> System.IDisposable).Dispose() |> ignore
+            SstScan.Empty
+
+    /// 行列をSstScanに変換する。
+    let private seqToScan (rows: SstEntry seq) =
+        rows.GetEnumerator() |> pullFromEnumerator
+
+    /// 走査の初期状態。
+    let private initialScanStateOf (pending: (int * byte array * FileMetaData) list) (merge: SstMerge) =
+        {
+            Pending = pending
+            Merge = merge
+            EmittedKey = None
+            Count = 0
+        }
 
     /// 範囲ルックアップ。
     /// キー昇順のpull（`SstScan`）を返す。
@@ -356,43 +435,19 @@ module internal StorageEngine =
         (visible: uint64 option)
         (engine: StorageEngine)
         =
-        let pendingFiles =
-            Version.allFiles engine.Version
-            |> List.filter (fun f -> Bytes.compare f.Largest startKey >= 0)
-            |> List.map (fun f -> sourceBound startKey f, f)
-            |> List.sortWith (fun (a, _) (b, _) -> Bytes.compare a b)
-            |> List.mapi (fun i (bound, f) -> i + 1, bound, f)
-
-        let memSeq =
-            Memtable.rangeScan startKey 0 engine.Mem
-            |> Seq.map (fun e ->
-                let value =
-                    match maskOpt with
-                    | None -> e.Value
-                    | Some mask -> e.Value |> Option.map (SqlValue.maskRow mask)
-
-                SstEntry.make e.Key e.SeqNo value)
+        let pendingFiles = pendingFilesOf startKey engine
+        let memSeq = maskedMemSeqOf startKey maskOpt engine
 
         match SstScan.next (seqToScan memSeq) with
         | Ok None ->
             SstScan.ofState
-                {
-                    Pending = pendingFiles
-                    Merge = SstMerge.Empty
-                    EmittedKey = None
-                    Count = 0
-                }
+                (initialScanStateOf pendingFiles SstMerge.Empty)
                 (stepScanState startKey limit maskOpt visible engine)
                 closeScanState
             |> ret
         | Ok(Some(e, nxt)) ->
             SstScan.ofState
-                {
-                    Pending = pendingFiles
-                    Merge = SstMerge.insert 0 e nxt SstMerge.Empty
-                    EmittedKey = None
-                    Count = 0
-                }
+                (initialScanStateOf pendingFiles (SstMerge.insert 0 e nxt SstMerge.Empty))
                 (stepScanState startKey limit maskOpt visible engine)
                 closeScanState
             |> ret
@@ -404,6 +459,14 @@ module internal StorageEngine =
 
     /// 範囲ルックアップ（列マスクに従って必要な列だけ復号する）。
     let scanAtMasked (startKey: byte array) (limit: int) (mask: bool array) = scanAtWith startKey limit (Some mask)
+
+    /// WALへ書く1バッチのレコード。
+    let private walRecordsOf (txnId: TxnId) (entries: Entry array) =
+        [
+            WalRecord.Begin txnId
+            WalRecord.Batch(txnId, entries)
+            WalRecord.Commit txnId
+        ]
 
     /// WALとmemtableの反映結果を新しいengineにまとめる。
     let private applyBatch (wal: WalState) (txnId: TxnId) (entries: Entry array) (engine: StorageEngine) =
@@ -423,13 +486,7 @@ module internal StorageEngine =
         withRuntimeGate engine (fun () ->
             result {
                 let txnId = engine.NextTxnId
-
-                let records =
-                    [
-                        WalRecord.Begin txnId
-                        WalRecord.Batch(txnId, entries)
-                        WalRecord.Commit txnId
-                    ]
+                let records = walRecordsOf txnId entries
 
                 let! wal =
                     if sync then
@@ -454,6 +511,17 @@ module internal StorageEngine =
                     NextFileNumber = max engine.Version.NextFileNumber (fileNumber + 1L)
                 }
         }
+
+    /// memtableをL0のSSTableとして書き出す。
+    let private writeMemtableSstable (engine: StorageEngine) (fileNumber: FileNumber) =
+        Memtable.rangeScan [||] 0 engine.Mem
+        |> Seq.map (fun e -> SstEntry.make e.Key e.SeqNo e.Value)
+        |> FileMetaData.writeSstable
+            engine.Dir
+            fileNumber
+            0
+            BloomFilter.DefaultFalsePositiveRate
+            (Memtable.count engine.Mem)
 
     /// WALを同期して次のWALへ切り替える。
     /// 旧WALは削除しない（新しいWALやSSTableの名前が失われたときの復旧元として残す）。
@@ -480,6 +548,31 @@ module internal StorageEngine =
                 }
         }
 
+    /// MANIFEST反映後にWAL切り替えが失敗したときのengine。
+    let private appliedFlushEngineOf (engine: StorageEngine) (version: Version) (manifestNumber: ManifestNumber) =
+        { engine with
+            Version =
+                { version with
+                    NextFileNumber = max version.NextFileNumber (engine.Wal.FileNumber + 1L)
+                }
+            ManifestNumber = manifestNumber
+        }
+
+    /// MANIFESTの反映結果からflushの成否を組み立てる。
+    let private flushOutcomeOf (engine: StorageEngine) (bumped: StorageEngine) (meta: FileMetaData) =
+        match
+            VersionEdit.addFile meta
+            |> Manifest.logAndApplyWithOutcome engine.Dir engine.ManifestNumber engine.Version
+        with
+        | ManifestApplyResult.Applied(version, manifestNumber) ->
+            match finishFlush version manifestNumber engine with
+            | Ok flushed -> Ok flushed
+            | Error e -> Error(appliedFlushEngineOf engine version manifestNumber, e)
+        | ManifestApplyResult.NotApplied e ->
+            FileMetaData.deleteObsolete engine.Dir [ meta ] |> ignore
+            Error(bumped, e)
+        | ManifestApplyResult.Unknown e -> Error(bumped, e)
+
     /// memtableをL0のSSTableにして書き出す。
     /// memtableが空なら何もしない（WALも切り替えない）。
     /// <remarks>
@@ -494,40 +587,9 @@ module internal StorageEngine =
             let fileNumber = engine.Version.NextFileNumber
             let bumped = bumpNextFileNumber fileNumber engine
 
-            match
-                Memtable.rangeScan [||] 0 engine.Mem
-                |> Seq.map (fun e -> SstEntry.make e.Key e.SeqNo e.Value)
-                |> FileMetaData.writeSstable
-                    engine.Dir
-                    fileNumber
-                    0
-                    BloomFilter.DefaultFalsePositiveRate
-                    (Memtable.count engine.Mem)
-            with
+            match writeMemtableSstable engine fileNumber with
             | Error e -> Error(bumped, e)
-            | Ok meta ->
-                match
-                    VersionEdit.addFile meta
-                    |> Manifest.logAndApplyWithOutcome engine.Dir engine.ManifestNumber engine.Version
-                with
-                | ManifestApplyResult.Applied(version, manifestNumber) ->
-                    match finishFlush version manifestNumber engine with
-                    | Ok flushed -> Ok flushed
-                    | Error e ->
-                        let applied =
-                            { engine with
-                                Version =
-                                    { version with
-                                        NextFileNumber = max version.NextFileNumber (engine.Wal.FileNumber + 1L)
-                                    }
-                                ManifestNumber = manifestNumber
-                            }
-
-                        Error(applied, e)
-                | ManifestApplyResult.NotApplied e ->
-                    FileMetaData.deleteObsolete engine.Dir [ meta ] |> ignore
-                    Error(bumped, e)
-                | ManifestApplyResult.Unknown e -> Error(bumped, e)
+            | Ok meta -> flushOutcomeOf engine bumped meta
 
     /// flushを実行し、失敗をDBの診断欄へ残す。
     let private flush (engine: StorageEngine) =
@@ -539,6 +601,20 @@ module internal StorageEngine =
             | Error(_, e) -> Some e
 
         outcome
+
+    /// memtableがflush上限に達しているか。
+    let private shouldFlush (engine: StorageEngine) =
+        not (Memtable.isEmpty engine.Mem)
+        && Memtable.approxBytes engine.Mem >= engine.MemLimitBytes
+
+    /// 採番したファイル番号をVersionへ反映する。
+    let private engineWithFileNumber (fileNumber: FileNumber) (engine: StorageEngine) =
+        { engine with
+            Version =
+                { engine.Version with
+                    NextFileNumber = fileNumber
+                }
+        }
 
     /// memtableが上限に達していればflushする
     /// （compactionはしない。background compactionはworkerが行う）。
@@ -552,19 +628,8 @@ module internal StorageEngine =
     /// 戻り値のboolは「実際にflushしたか」。
     let flushIfNeededWith (allocateFileNumber: unit -> FileNumber) (engine: StorageEngine) =
         withRuntimeGate engine (fun () ->
-            if
-                not (Memtable.isEmpty engine.Mem)
-                && Memtable.approxBytes engine.Mem >= engine.MemLimitBytes
-            then
-                let fileNumber = allocateFileNumber ()
-
-                let engine =
-                    { engine with
-                        Version =
-                            { engine.Version with
-                                NextFileNumber = fileNumber
-                            }
-                    }
+            if shouldFlush engine then
+                let engine = engineWithFileNumber (allocateFileNumber ()) engine
 
                 flush engine
                 |> function
@@ -599,16 +664,26 @@ module internal StorageEngine =
             ManifestNumber = manifestNumber
         }
 
+    /// 入力ファイルの削除を設定に従って行う。
+    let private deleteInputsOf (engine: StorageEngine) (compacted: StorageEngine) (result: CompactionResult) =
+        if engine.DeferDeletes then
+            Ok compacted
+        else
+            match FileMetaData.deleteObsolete engine.Dir result.Removed with
+            | Ok() -> Ok compacted
+            | Error e -> Error(compacted, e)
+
+    /// MANIFEST未反映時の差し戻しengine。
+    let private fallbackEngineOf (engine: StorageEngine) (result: CompactionResult) =
+        { engine with
+            Version =
+                { engine.Version with
+                    NextFileNumber = nextFileNumberAfter engine.Version result
+                }
+        }
+
     /// コンパクション結果をMANIFESTへ記録し、入力ファイルを後始末する。
     let private applyCompactionResult (engine: StorageEngine) (compactionResult: CompactionResult) =
-        let fallbackEngine =
-            { engine with
-                Version =
-                    { engine.Version with
-                        NextFileNumber = nextFileNumberAfter engine.Version compactionResult
-                    }
-            }
-
         match
             Manifest.logAndApplyWithOutcome
                 engine.Dir
@@ -621,17 +696,11 @@ module internal StorageEngine =
         with
         | ManifestApplyResult.Applied(version, manifestNumber) ->
             let compacted = buildCompacted version manifestNumber compactionResult engine
-
-            if engine.DeferDeletes then
-                Ok compacted
-            else
-                match FileMetaData.deleteObsolete engine.Dir compactionResult.Removed with
-                | Ok() -> Ok compacted
-                | Error e -> Error(compacted, e)
+            deleteInputsOf engine compacted compactionResult
         | ManifestApplyResult.NotApplied e ->
             FileMetaData.deleteObsolete engine.Dir compactionResult.Added |> ignore
-            Error(fallbackEngine, e)
-        | ManifestApplyResult.Unknown e -> Error(fallbackEngine, e)
+            Error(fallbackEngineOf engine compactionResult, e)
+        | ManifestApplyResult.Unknown e -> Error(fallbackEngineOf engine compactionResult, e)
 
     /// 1回のLeveled compactionを行う。
     /// 手順:
@@ -659,20 +728,21 @@ module internal StorageEngine =
             else
                 applyCompactionResult engine compactionResult
 
+    /// flushして続けてcompactionする（同期版）。
+    let private flushAndCompact (engine: StorageEngine) =
+        match flush engine with
+        | Error(bumped, e) -> ret (bumped, Some e)
+        | Ok flushed ->
+            match compactOnce flushed with
+            | Ok compacted -> ret (compacted, None)
+            | Error(bumped, e) -> ret (bumped, Some e)
+
     /// memtableが上限に達していればflushし、続けてcompactionする（同期版）。
     /// compactionの失敗はflush後のengineと一緒に返す。
     let maybeFlush (engine: StorageEngine) =
         withRuntimeGate engine (fun () ->
-            if
-                not (Memtable.isEmpty engine.Mem)
-                && Memtable.approxBytes engine.Mem >= engine.MemLimitBytes
-            then
-                match flush engine with
-                | Error(bumped, e) -> ret (bumped, Some e)
-                | Ok flushed ->
-                    match compactOnce flushed with
-                    | Ok compacted -> ret (compacted, None)
-                    | Error(bumped, e) -> ret (bumped, Some e)
+            if shouldFlush engine then
+                flushAndCompact engine
             else
                 ret (engine, None))
 
@@ -681,11 +751,14 @@ module internal StorageEngine =
         Version.allFiles version
         |> List.forall (fun f -> System.IO.File.Exists(FileMetaData.path dir f.FileNumber))
 
+    /// Versionが参照するSSTableのうち欠けているもの。
+    let private missingFilesOf (dir: string) (version: Version) =
+        Version.allFiles version
+        |> List.filter (fun f -> not (System.IO.File.Exists(FileMetaData.path dir f.FileNumber)))
+
     /// MANIFESTが参照するSSTableがすべて存在するか確認する。
     let private ensureFilesPresent (dir: string) (version: Version) =
-        let missing =
-            Version.allFiles version
-            |> List.filter (fun f -> not (System.IO.File.Exists(FileMetaData.path dir f.FileNumber)))
+        let missing = missingFilesOf dir version
 
         if List.isEmpty missing then
             ret ()
@@ -695,7 +768,7 @@ module internal StorageEngine =
                 |> List.map (fun f -> FileMetaData.path dir f.FileNumber)
                 |> String.concat ", "
 
-            DbError.corruption (sprintf "MANIFESTが参照するSSTableが見つかりません: %s" names) |> err
+            sprintf "MANIFESTが参照するSSTableが見つかりません: %s" names |> DbError.corruption |> err
 
     /// MANIFESTを検証付きで開く（新規なら作る）。
     /// 参照SSTableがすべて存在するVersionだけを採用し、欠けたVersionは履歴を遡って復旧する。
@@ -719,23 +792,29 @@ module internal StorageEngine =
             System.IO.Directory.GetFiles(dir, "*" + FileMetaData.SstExtension)
             |> Array.choose parseNumber)
 
-    /// 孤児を検疫に保持する期間（日）。過ぎたらopen時に削除する。
-    [<Literal>]
-    let private OrphanRetentionDays = 7
+    /// 参照されていないファイル番号。
+    let private orphanNumbersOf (referenced: Set<FileNumber>) (numbers: FileNumber array) =
+        numbers |> Array.filter (fun n -> not (Set.contains n referenced))
+
+    /// 現在のVersionと古いMANIFESTが参照するファイル番号。
+    let private referencedFileNumbersOf (dir: string) (version: Version) =
+        Set.union (Version.allFiles version |> List.map _.FileNumber |> Set.ofList) (Manifest.referencedFileNumbers dir)
+
+    /// 検疫先のパス（同名ならタイムスタンプを付ける）。
+    let private quarantineTargetOf (quarantine: string) (name: string) =
+        let target = System.IO.Path.Combine(quarantine, name)
+
+        if System.IO.File.Exists target then
+            target + "." + string System.DateTime.UtcNow.Ticks
+        else
+            target
 
     /// 孤立ファイルを検疫ディレクトリへ移す。
     /// 保持期間は「孤児になった時点」から数えるため、移動時にmtimeを更新する。
     let private moveToQuarantine (dir: string) (quarantine: string) (n: FileNumber) =
         let source = FileMetaData.path dir n
         let name = System.IO.Path.GetFileName source
-        let target = System.IO.Path.Combine(quarantine, name)
-
-        let target =
-            if System.IO.File.Exists target then
-                target + "." + string System.DateTime.UtcNow.Ticks
-            else
-                target
-
+        let target = quarantineTargetOf quarantine name
         System.IO.File.Move(source, target, true)
         System.IO.File.SetLastWriteTimeUtc(target, System.DateTime.UtcNow)
 
@@ -743,13 +822,8 @@ module internal StorageEngine =
     /// 古いMANIFESTが参照しているファイルは、ロールバックのために残す。
     let private quarantineOrphans (dir: string) (version: Version) =
         result {
-            let referenced =
-                Set.union
-                    (Version.allFiles version |> List.map _.FileNumber |> Set.ofList)
-                    (Manifest.referencedFileNumbers dir)
-
             let! numbers = sstNumbersOnDisk dir
-            let orphans = numbers |> Array.filter (fun n -> not (Set.contains n referenced))
+            let orphans = orphanNumbersOf (referencedFileNumbersOf dir version) numbers
 
             do!
                 protect (fun () ->
@@ -797,15 +871,6 @@ module internal StorageEngine =
                 Files = List.toArray levels
             })
 
-    /// 1本のWALを再生した結果。
-    type private WalReplay =
-        {
-            FileNumber: FileNumber
-            /// そのWALに現れた最大SeqNo
-            MaxSeq: SeqNo
-            GoodSize: int64
-        }
-
     /// ディスク上の最大ファイル番号を返す。
     let private maxFileNumberOnDisk (dir: string) =
         result {
@@ -824,9 +889,49 @@ module internal StorageEngine =
     let private walNumbersOnDisk =
         Wal.walFiles >> Result.map (List.choose parseNumber >> List.sort)
 
+    /// 起動時のMANIFEST・孤児・ReadInfo・ディスク情報を準備する。
+    let private prepareOpenOf (dir: string) =
+        result {
+            let! version, manifestNumber = openManifest dir
+            Manifest.collectGarbage dir manifestNumber ManifestRetention
+            do! quarantineOrphans dir version
+            sweepOrphans dir
+            let! version' = hydrateVersion dir version
+            let! diskMaxFile = maxFileNumberOnDisk dir
+            let! walNumbers = walNumbersOnDisk dir
+            return manifestNumber, version', diskMaxFile, walNumbers
+        }
+
     /// ディスク上の最大SeqNoを返す。
     let private maxSeqNoOnDisk =
         Version.allFiles >> List.fold (fun acc f -> max acc f.MaxSeqNo) 0UL
+
+    /// WALの1エントリをmemtableへ畳み込む（復旧済みのSeqNoは再適用しない）。
+    let private walFoldStep (diskMax: SeqNo) (current: Memtable, seqNo: SeqNo, fileSeq: SeqNo) (entry: Entry) =
+        let current =
+            if entry.SeqNo > diskMax then
+                Memtable.insert entry current
+            else
+                current
+
+        current, max seqNo entry.SeqNo, max fileSeq entry.SeqNo
+
+    /// 1本のWALを再生した結果。
+    type private WalReplay =
+        {
+            FileNumber: FileNumber
+            /// そのWALに現れた最大SeqNo
+            MaxSeq: SeqNo
+            GoodSize: int64
+        }
+
+    /// 再生結果のレコードを作る。
+    let private replayRecordOf (number: FileNumber) (goodSize: int64) (fileMaxSeq: SeqNo) =
+        {
+            FileNumber = number
+            MaxSeq = fileMaxSeq
+            GoodSize = goodSize
+        }
 
     /// すべてのWALをファイル番号順に再生し、各WALの最後の完全なフレームまで切り詰める。
     /// 古いWALは、新しいWALやSSTableの名前が失われたときの復旧元として残す。
@@ -844,20 +949,7 @@ module internal StorageEngine =
         function
         | [] -> ret (mem, maxSeq, maxTxn, List.rev replays)
         | number :: rest ->
-            match
-                Wal.foldCommitted
-                    dir
-                    number
-                    (fun (current, seqNo, fileSeq) entry ->
-                        let current =
-                            if entry.SeqNo > diskMax then
-                                Memtable.insert entry current
-                            else
-                                current
-
-                        current, max seqNo entry.SeqNo, max fileSeq entry.SeqNo)
-                    (mem, maxSeq, 0UL)
-            with
+            match Wal.foldCommitted dir number (walFoldStep diskMax) (mem, maxSeq, 0UL) with
             | Error e -> err e
             | Ok((mem', maxSeq', fileMaxSeq), fileMaxTxn, goodSize) ->
                 match Wal.truncateTo dir goodSize { FileNumber = number; Size = goodSize } with
@@ -869,29 +961,30 @@ module internal StorageEngine =
                         mem'
                         maxSeq'
                         (max maxTxn fileMaxTxn)
-                        ({
-                            FileNumber = number
-                            MaxSeq = fileMaxSeq
-                            GoodSize = goodSize
-                         }
-                         :: replays)
+                        (replayRecordOf number goodSize fileMaxSeq :: replays)
                         rest
+
+    /// 保持するWAL番号（最新のWalRetention本）。
+    let private retainedWalNumbersOf =
+        List.sortBy _.FileNumber
+        >> List.rev
+        >> List.truncate WalRetention
+        >> List.rev
+        >> List.map _.FileNumber
+        >> Set.ofList
+
+    /// 回収してよいWALか。
+    let private isObsoleteWal (diskMax: SeqNo) (retained: Set<FileNumber>) (replay: WalReplay) =
+        not (Set.contains replay.FileNumber retained) && replay.MaxSeq <= diskMax
 
     /// 復旧に不要になった古いWALを回収する。
     /// 最新のWalRetention本と、SSTableに反映されていないWALは残す。
     let private collectObsoleteWals (dir: string) (diskMax: SeqNo) (replays: WalReplay list) =
-        let sorted = replays |> List.sortBy _.FileNumber
+        let retained = retainedWalNumbersOf replays
 
-        let retained =
-            sorted
-            |> List.rev
-            |> List.truncate WalRetention
-            |> List.rev
-            |> List.map _.FileNumber
-            |> Set.ofList
-
-        sorted
-        |> List.filter (fun replay -> not (Set.contains replay.FileNumber retained) && replay.MaxSeq <= diskMax)
+        replays
+        |> List.sortBy _.FileNumber
+        |> List.filter (isObsoleteWal diskMax retained)
         |> List.iter (fun replay ->
             protect (fun () ->
                 let path = Wal.path dir replay.FileNumber
@@ -899,6 +992,22 @@ module internal StorageEngine =
                 if System.IO.File.Exists path then
                     System.IO.File.Delete path)
             |> ignore)
+
+    /// 再生結果から現在のWAL状態を作る（無ければ新規作成）。
+    let private walStateAfterReplay
+        (dir: string)
+        (version: Version)
+        (diskMaxFile: FileNumber)
+        (replays: WalReplay list)
+        =
+        match List.tryLast replays with
+        | Some replay ->
+            ret
+                {
+                    FileNumber = replay.FileNumber
+                    Size = replay.GoodSize
+                }
+        | None -> Wal.create dir (max version.NextFileNumber (diskMaxFile + 1L))
 
     /// 空のengineを組み立てる。
     let private emptyEngine (dir: string) =
@@ -946,47 +1055,59 @@ module internal StorageEngine =
             Mem = mem
         }
 
+    /// 起動オプションを復旧済みengineへ適用する。
+    let private applyOpenOptions (options: StorageEngineOpenOptions) (engine: StorageEngine) =
+        { engine with
+            MemLimitBytes =
+                match options.MemLimitBytes with
+                | Some limit -> limit
+                | None -> engine.MemLimitBytes
+            Compaction = options.Compaction
+            DeferDeletes = options.DeferDeletes
+        }
+
+    /// 復旧済み状態へ起動オプションを適用したengineを作る。
+    let private recoveredEngineWithOptionsOf
+        (options: StorageEngineOpenOptions)
+        (dir: string)
+        (version: Version)
+        (manifestNumber: ManifestNumber)
+        (walState: WalState)
+        (mem: Memtable)
+        (walMax: SeqNo)
+        (diskMax: SeqNo)
+        (diskMaxFile: FileNumber)
+        (walMaxTxn: TxnId)
+        =
+        buildRecovered dir version manifestNumber walState mem walMax diskMax diskMaxFile walMaxTxn
+        |> applyOpenOptions options
+
     /// データベースを開く（新規なら作る）。
     /// 参照SSTableが欠けたVersionは、MANIFESTの履歴を遡って復旧する。
     /// 残っているWALはすべて再生する（古いWALの再適用はSeqNoで解決する）。
     let openDatabaseWithOptions (options: StorageEngineOpenOptions) (dir: string) =
         result {
-            let! version, manifestNumber = openManifest dir
-            Manifest.collectGarbage dir manifestNumber ManifestRetention
-            do! quarantineOrphans dir version
-            sweepOrphans dir
-            let! version' = hydrateVersion dir version
-            let! diskMaxFile = maxFileNumberOnDisk dir
-            let! walNumbers = walNumbersOnDisk dir
-            let diskMax = maxSeqNoOnDisk version'
+            let! manifestNumber, version, diskMaxFile, walNumbers = prepareOpenOf dir
+            let diskMax = maxSeqNoOnDisk version
 
             let! mem, walMax, walMaxTxn, replays =
                 replayWals dir diskMax Memtable.Empty 0UL 0UL<txnId> [] walNumbers
 
             collectObsoleteWals dir diskMax replays
-
-            let! walState =
-                match List.tryLast replays with
-                | Some replay ->
-                    ret
-                        {
-                            FileNumber = replay.FileNumber
-                            Size = replay.GoodSize
-                        }
-                | None -> Wal.create dir (max version'.NextFileNumber (diskMaxFile + 1L))
-
-            let engine =
-                buildRecovered dir version' manifestNumber walState mem walMax diskMax diskMaxFile walMaxTxn
+            let! walState = walStateAfterReplay dir version diskMaxFile replays
 
             return
-                { engine with
-                    MemLimitBytes =
-                        match options.MemLimitBytes with
-                        | Some limit -> limit
-                        | None -> engine.MemLimitBytes
-                    Compaction = options.Compaction
-                    DeferDeletes = options.DeferDeletes
-                }
+                recoveredEngineWithOptionsOf
+                    options
+                    dir
+                    version
+                    manifestNumber
+                    walState
+                    mem
+                    walMax
+                    diskMax
+                    diskMaxFile
+                    walMaxTxn
         }
 
     /// データベースを開く（新規なら作る）。
@@ -998,6 +1119,20 @@ module internal StorageEngine =
             }
             dir
 
+    /// このハンドルが最新のwriterか（WALサイズが記録と一致するか）。
+    let private isLatestWriterOf (engine: StorageEngine) =
+        match protect (fun () -> System.IO.FileInfo(Wal.path engine.Dir engine.Wal.FileNumber).Length) with
+        | Ok size -> size = engine.Wal.Size
+        | Error _ -> false
+
+    /// flushしてWALを同期する。
+    let private closeCore (engine: StorageEngine) =
+        result {
+            match flush engine with
+            | Error(_, e) -> return! err e
+            | Ok flushed -> do! Wal.sync flushed.Dir flushed.Wal
+        }
+
     /// データベースを閉じる（memtableをflushしてWALをfsyncする）。
     /// <remarks>
     /// WALは削除しない。削除は次の起動時の復旧検証後に回す
@@ -1008,46 +1143,47 @@ module internal StorageEngine =
     /// （古いmemtableをflushすると新しいハンドルの書き込みを消してしまう）。
     /// </remarks>
     let close (engine: StorageEngine) =
-        withRuntimeGate engine (fun () ->
-            let isLatestWriter =
-                match protect (fun () -> System.IO.FileInfo(Wal.path engine.Dir engine.Wal.FileNumber).Length) with
-                | Ok size -> size = engine.Wal.Size
-                | Error _ -> false
+        withRuntimeGate engine (fun () -> if isLatestWriterOf engine then closeCore engine else ret ())
 
-            if not isLatestWriter then
-                ret ()
+    /// エンジンが保持する最大SeqNo。
+    let lastSeqNoOf (engine: StorageEngine) =
+        let stored =
+            Version.allFiles engine.Version
+            |> List.fold (fun acc f -> max acc f.MaxSeqNo) 0UL
+
+        let own =
+            if engine.NextSeqNo = 0UL then
+                0UL
             else
-                result {
-                    match flush engine with
-                    | Error(_, e) -> return! err e
-                    | Ok flushed -> do! Wal.sync flushed.Dir flushed.Wal
-                })
+                engine.NextSeqNo - 1UL
+
+        max stored own
+
+    /// MANIFESTに反映済みの状態。
+    let publishedStateOf (engine: StorageEngine) =
+        {
+            Version = engine.Version
+            ManifestNumber = engine.ManifestNumber
+            ActiveSnapshot = engine.ActiveSnapshot
+            LastCompactionError = None
+            Generation = 0L
+        }
+
+    /// coordinatorが公開した状態で差し替える。
+    let withHostStateOf (engine: StorageEngine) (state: PublishedState) =
+        { engine with
+            Version = state.Version
+            ManifestNumber = state.ManifestNumber
+            ActiveSnapshot = state.ActiveSnapshot
+        }
 
 /// 実ディスクのStorageEngineをIStorageEngineとして公開する。
 type internal DiskStorageEngine(engine: StorageEngine) =
     interface IStorageEngine with
         member _.NextSeqNo = engine.NextSeqNo
-
-        member _.LastSeqNo =
-            let stored =
-                Version.allFiles engine.Version
-                |> List.fold (fun acc f -> max acc f.MaxSeqNo) 0UL
-
-            let next = engine.NextSeqNo
-            let own = if next = 0UL then 0UL else next - 1UL
-            max stored own
-
+        member _.LastSeqNo = StorageEngine.lastSeqNoOf engine
         member _.ActiveSnapshot = engine.ActiveSnapshot
-
-        member _.PublishedState =
-            {
-                Version = engine.Version
-                ManifestNumber = engine.ManifestNumber
-                ActiveSnapshot = engine.ActiveSnapshot
-                LastCompactionError = None
-                Generation = 0L
-            }
-
+        member _.PublishedState = StorageEngine.publishedStateOf engine
         member _.WalState = Some engine.Wal
         member _.SyncWal position = Wal.sync engine.Dir position
         member _.LastFlushError = engine.Runtime.LastFlushError
@@ -1080,13 +1216,7 @@ type internal DiskStorageEngine(engine: StorageEngine) =
             :> IStorageEngine
 
         member _.WithHostState(state: PublishedState) =
-            DiskStorageEngine
-                { engine with
-                    Version = state.Version
-                    ManifestNumber = state.ManifestNumber
-                    ActiveSnapshot = state.ActiveSnapshot
-                }
-            :> IStorageEngine
+            DiskStorageEngine(StorageEngine.withHostStateOf engine state) :> IStorageEngine
 
         member _.FlushIfNeeded(allocateFileNumber: unit -> FileNumber) =
             StorageEngine.flushIfNeededWith allocateFileNumber engine
