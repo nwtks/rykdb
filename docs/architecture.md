@@ -216,7 +216,7 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 | `VersionSet`         | レベル構成、`VersionEdit`、CURRENT                                    |
 | `Manifest`           | MANIFESTの追記・復旧・GC                                              |
 | `Compaction`         | leveled compaction、GC、停止                                          |
-| `StorageEngine`      | LSMツリーの公開層。WAL再生とflush                                     |
+| `StorageEngine`      | LSMツリーの公開層。WAL再生、flush、WAL fsync                          |
 | `CoordinatorStorage` | background compactionのストレージ操作を`VersionCoordinator`へ公開する |
 
 #### 5. トランザクション
@@ -409,10 +409,10 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 #### 25. ホスト
 
-| モジュール         | 役割                                                     |
-| ------------------ | -------------------------------------------------------- |
-| `CommitDurability` | グループコミットfsync                                    |
-| `DatabaseHost`     | store/catalog/transactionの共有、writeGate、snapshot取得 |
+| モジュール         | 役割                                                           |
+| ------------------ | -------------------------------------------------------------- |
+| `CommitDurability` | グループコミットfsync。実fsyncは`IStorageEngine.SyncWal`へ委譲 |
+| `DatabaseHost`     | store/catalog/transactionの共有、writeGate、snapshot取得       |
 
 #### 26. 接続
 
@@ -1434,6 +1434,8 @@ COMMITが成功するまで更新はストレージへ見えない。
 
 WALは`Begin / Batch / Commit`を1回の追記呼び出しで記録し、最後にfsyncする（フレームは個別に書く）。
 このためテーブルだけがコミットされ索引だけが残る中間状態は作れない。
+fsync自体は`IStorageEngine.SyncWal`に委譲する。
+ディスクエンジンは`Wal.sync dir position`を呼び、WALを持たないエンジンは`Ok()`を返す。
 
 DDL（カタログ保存・backfill・DROP後の消去）もdeferred書き込みにし、
 `DatabaseHost.serialized`のグループコミットがWAL位置ごとに1回だけfsyncする。

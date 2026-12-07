@@ -773,6 +773,9 @@ fsync失敗を待機者だけに返さず、失敗位置とエラーを共有す
 `WalState`を`CommitDurability.Register`した後にgate外で`Await`する。
 登録漏れを起こさない。
 
+`DatabaseHost`の既定durabilityは`IStorageEngine.SyncWal`から作る。
+`Wal.sync root`を直接呼ぶと、エンジンを差し替えてもディスクWALを同期してしまう。
+
 DDLのCatalog保存、backfill、DROP後始末はdeferred書き込みにする。
 Catalog保存をhost経由で行うと同じWAL位置を2回fsyncする。
 

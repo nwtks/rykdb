@@ -59,7 +59,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     let durability =
         match commitDurability with
         | Some d -> d
-        | None -> CommitDurability(fun pos -> Wal.sync root pos)
+        | None -> CommitDurability state.Store.Engine.SyncWal
 
     /// ホストのライフサイクル（Running / Closed）。
     /// 確定状態はtransactionを持たない（型で保証される）。

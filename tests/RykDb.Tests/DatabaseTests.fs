@@ -34,6 +34,7 @@ type private FailingWriteEngine(armed: bool ref, inner: IStorageEngine) =
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = inner.WalState
+        member _.SyncWal position = inner.SyncWal position
         member _.LastFlushError = inner.LastFlushError
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
 

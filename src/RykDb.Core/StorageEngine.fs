@@ -39,6 +39,8 @@ type internal IStorageEngine =
     abstract PublishedState: PublishedState
     /// 現在のWAL位置。メモリエンジンはNone。
     abstract WalState: WalState option
+    /// WALを指定位置までfsyncする。WALを持たないengineはOk()を返す。
+    abstract SyncWal: position: WalState -> Result<unit, DbError>
     /// 直近のflush失敗（成功したらNone）。
     abstract LastFlushError: DbError option
 
@@ -1002,6 +1004,7 @@ type internal DiskStorageEngine(engine: StorageEngine) =
             }
 
         member _.WalState = Some engine.Wal
+        member _.SyncWal position = Wal.sync engine.Dir position
         member _.LastFlushError = engine.Runtime.LastFlushError
 
         member _.GetAtMasked (key: byte array) (mask: bool array) (visible: uint64 option) =

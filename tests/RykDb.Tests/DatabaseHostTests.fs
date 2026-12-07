@@ -50,6 +50,63 @@ let private withBackgroundHost (tag: string) (f: DatabaseHost -> unit) =
         finally
             host.Close() |> ignore)
 
+/// WAL位置を持つメモリエンジンの共有状態。
+type private WalSyncingState() =
+    member val Writes = 0 with get, set
+    member val Syncs = ResizeArray<WalState>()
+
+/// WAL位置を書き込みごとに進め、SyncWalの呼び出しを記録するメモリエンジン。
+type private WalSyncingEngine(state: WalSyncingState, walSize: int64, inner: IStorageEngine) =
+    interface IStorageEngine with
+        member _.NextSeqNo = inner.NextSeqNo
+        member _.ActiveSnapshot = inner.ActiveSnapshot
+        member _.PublishedState = inner.PublishedState
+        member _.WalState = Some { FileNumber = 1L; Size = walSize }
+
+        member _.SyncWal position =
+            state.Syncs.Add position
+            ret ()
+
+        member _.LastFlushError = inner.LastFlushError
+        member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
+
+        member _.ScanAtValues startKey limit visible needsValues =
+            inner.ScanAtValues startKey limit visible needsValues
+
+        member _.ScanAtMasked startKey limit mask visible =
+            inner.ScanAtMasked startKey limit mask visible
+
+        member _.WriteBatch entries =
+            inner.WriteBatch entries
+            |> Result.map (fun next ->
+                state.Writes <- state.Writes + 1
+                WalSyncingEngine(state, walSize + 1L, next) :> IStorageEngine)
+
+        member _.WriteBatchDeferred entries =
+            inner.WriteBatchDeferred entries
+            |> Result.map (fun next ->
+                state.Writes <- state.Writes + 1
+                WalSyncingEngine(state, walSize + 1L, next) :> IStorageEngine)
+
+        member _.WithNextSeqNo next =
+            WalSyncingEngine(state, walSize, inner.WithNextSeqNo next) :> IStorageEngine
+
+        member _.WithActiveSnapshot snapshot =
+            WalSyncingEngine(state, walSize, inner.WithActiveSnapshot snapshot) :> IStorageEngine
+
+        member _.WithHostState hostState =
+            WalSyncingEngine(state, walSize, inner.WithHostState hostState) :> IStorageEngine
+
+        member _.FlushIfNeeded allocate =
+            inner.FlushIfNeeded allocate
+            |> Result.map (fun (next, flushed) -> WalSyncingEngine(state, walSize, next) :> IStorageEngine, flushed)
+
+        member _.MaybeFlush() =
+            inner.MaybeFlush()
+            |> Result.map (fun (next, error) -> WalSyncingEngine(state, walSize, next) :> IStorageEngine, error)
+
+        member _.Close() = inner.Close()
+
 [<Fact>]
 let ``DatabaseHost: 同時commitのWAL位置をwriteGateの内側で登録しfsyncをまとめる`` () =
     withDir "group-commit" (fun root ->
@@ -653,3 +710,28 @@ let ``DatabaseHost: 型は公開されていない`` () =
     let hostType = typeof<Session>.Assembly.GetType "RykDb.Core.DatabaseHost"
     Assert.NotNull hostType
     Assert.False hostType.IsPublic
+
+[<Fact>]
+let ``DatabaseHost: 既定のdurabilityはIStorageEngine.SyncWalを使う`` () =
+    let state = WalSyncingState()
+
+    let store =
+        openStoreWith "" (WalSyncingEngine(state, 0L, memoryEngine ()) :> IStorageEngine)
+
+    let host = ok (DatabaseHost.openWithStore "" store None)
+
+    let execute sql =
+        host.ExecuteNonTransaction TxnState.None ResultLimits.Unlimited (parseOneOk sql)
+
+    try
+        ok (execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
+        state.Syncs.Clear()
+        ok (execute "INSERT INTO t VALUES (1, 1)") |> ignore
+        Assert.True(state.Writes > 0, "WalSyncingEngine が書き込みに使われていません")
+        Assert.NotEmpty state.Syncs
+
+        let position = state.Syncs.[state.Syncs.Count - 1]
+        Assert.Equal<FileNumber>(1L, position.FileNumber)
+        Assert.True(position.Size > 0L, "SyncWal に渡された WAL 位置が進んでいません")
+    finally
+        host.Close() |> ignore
