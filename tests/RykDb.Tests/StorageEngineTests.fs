@@ -538,7 +538,7 @@ let ``DiskStorageEngine.MaybeFlush: wrapper経由でも上限超過をflushす�
 let ``StorageEngine.openDatabaseWith: MANIFESTが参照するSSTableが無ければCorruptionError`` () =
     withDir "re-missing-file" (fun dir ->
         ok (Manifest.ensureDirectory dir)
-        let _ = ok (Manifest.openOrCreate dir)
+        let _ = ok (Manifest.openOrCreateWith dir (fun _ -> true))
 
         let _ =
             Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile (fmd 1L 0 1 1))
@@ -549,7 +549,7 @@ let ``StorageEngine.openDatabaseWith: MANIFESTが参照するSSTableが無けれ
 let ``StorageEngine.openDatabaseWith: ディスク上の最大ファイル番号の次から採番する`` () =
     withDir "re-next-file" (fun dir ->
         ok (Manifest.ensureDirectory dir)
-        let _ = ok (Manifest.openOrCreate dir)
+        let _ = ok (Manifest.openOrCreateWith dir (fun _ -> true))
         let f = mkSst dir 11L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
 
         let _ =
@@ -563,7 +563,7 @@ let ``StorageEngine.openDatabaseWith: ディスク上の最大ファイル番号
 let ``StorageEngine.openDatabaseWith: 最大SeqNoはファイルの並び順に関係なく取れる`` () =
     withDir "re-seqmax" (fun dir ->
         ok (Manifest.ensureDirectory dir)
-        let _ = ok (Manifest.openOrCreate dir)
+        let _ = ok (Manifest.openOrCreateWith dir (fun _ -> true))
         // SeqNoが「後のファイルで小さくなる」並び（キー順ではfA → fB）
         let fA = mkSst dir 10L 0 [ Entry.put (intKey 1) 5UL (intRow 1) ]
         let fB = mkSst dir 11L 0 [ Entry.put (intKey 2) 3UL (intRow 2) ]

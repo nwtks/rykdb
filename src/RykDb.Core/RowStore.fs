@@ -517,19 +517,9 @@ module internal RowStore =
             None
         else
             new VersionCoordinator(
-                root,
                 PublishedState.initial engine.Version engine.ManifestNumber,
-                engine.Compaction,
-                options.DeferDeletes,
                 (fun () -> runtime.OldestExcept(root, None)),
-                (fun f -> StorageEngine.openScan root f),
-                options.ScanHook,
-                options.ManifestApplyHook
-                |> Option.map (fun hook ->
-                    fun manifestNumber version edit ->
-                        match hook edit with
-                        | Some result -> result
-                        | None -> Manifest.logAndApplyWithOutcome root manifestNumber version edit)
+                CoordinatorStorage.disk engine options.ScanHook options.ManifestApplyHook
             )
             |> Some
 

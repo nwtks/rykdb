@@ -383,23 +383,16 @@ module internal Manifest =
         manifestNumbersOf dir
         |> List.map (fun manifestNumber -> manifestNumber, "MANIFEST")
 
-    /// データベースを開く本体。
+    /// 参照するSSTableの存在を検証して開く（クラッシュ復旧用）。
     /// [isValid] は「参照するSSTableがすべて存在するか」の判定。
     /// MANIFESTの編集履歴を先頭から適用し、条件を満たす最後のVersionを選ぶ。
     /// 現在のVersionが壊れていれば、そのVersionを新しいMANIFESTにスナップショットして復旧する。
-    let private openOrCreateCore (dir: string) (isValid: Version -> bool) =
+    let openOrCreateWith (dir: string) (isValid: Version -> bool) =
         result {
             let! _ = ensureDirectory dir
             let! hasSsts = hasSstFiles dir
             return! openWithCandidates dir isValid hasSsts (readCurrentCandidates dir) (readManifestCandidates dir)
         }
-
-    /// データベースを開く（新規なら作成する）。
-    /// 返り値は (Version, 有効なmanifest番号)。
-    let openOrCreate (dir: string) = openOrCreateCore dir (fun _ -> true)
-
-    /// 参照するSSTableの存在を検証して開く（クラッシュ復旧用）。
-    let openOrCreateWith (dir: string) (isValid: Version -> bool) = openOrCreateCore dir isValid
 
     /// デコードした編集をVersionへ順に適用する。
     let private applyAll = List.fold VersionEdit.apply Version.Empty

@@ -3,6 +3,7 @@
 //
 // 不変のStorageEngine / Versionの外側に、MANIFESTに反映済みの現在状態だけを持つ。
 // flushとcompaction workerはこのcoordinatorを通してVersionを公開する。
+// ストレージ操作はCoordinatorStorage（StorageEngineが実装）へ委譲する。
 //
 // * 状態はConcurrentDictionaryの単一セル + TryUpdateの末尾再帰CASで更新する。
 // * MANIFEST追記・installはinstallGateで直列化し、
@@ -31,26 +32,20 @@ type private WorkerState =
 /// installに必要な共有状態。
 type private InstallContext =
     {
-        Dir: string
+        Storage: CoordinatorStorage
         InstallGate: System.Threading.SemaphoreSlim
         StateCell: System.Collections.Concurrent.ConcurrentDictionary<string, PublishedState>
         StateKey: string
         OldestSnapshot: unit -> uint64 option
-        ManifestApply: (ManifestNumber -> Version -> VersionEdit -> ManifestApplyResult) option
         FileRefs: System.Collections.Concurrent.ConcurrentDictionary<FileNumber, FileRefState>
-        /// compactionの入力をすぐ削除せず、起動時の検証後に回すか
-        DeferDeletes: bool
     }
 
 /// compaction 1サイクルに必要な共有状態。
 type private CycleContext =
     {
-        Dir: string
-        Options: CompactionOptions
+        Storage: CoordinatorStorage
         StateCell: System.Collections.Concurrent.ConcurrentDictionary<string, PublishedState>
         StateKey: string
-        ScanOf: FileMetaData -> Result<SstScan, DbError>
-        ScanHook: (FileMetaData -> unit) option
         Cancel: System.Threading.CancellationTokenSource
         FileRefs: System.Collections.Concurrent.ConcurrentDictionary<FileNumber, FileRefState>
     }
@@ -68,33 +63,6 @@ module private VersionCoordinatorHelpers =
     /// 処理待ちがあるactivityビット。
     [<Literal>]
     let Pending = 2
-
-    /// MANIFEST反映の既定実装。
-    let defaultApplyManifest (dir: string) (manifestNumber: ManifestNumber) (version: Version) (edit: VersionEdit) =
-        Manifest.logAndApplyWithOutcome dir manifestNumber version edit
-
-    /// MANIFEST反映関数を解決する。
-    let applyManifestOf
-        (dir: string)
-        (manifestApply: (ManifestNumber -> Version -> VersionEdit -> ManifestApplyResult) option)
-        =
-        defaultArg manifestApply (defaultApplyManifest dir)
-
-    /// ファイルを削除する（失敗したらfalse）。
-    /// [deferDeletes] がtrueのときは削除せず、起動時のGCに回す。
-    let tryDeleteFile (deferDeletes: bool) (dir: string) (fileNumber: FileNumber) =
-        if deferDeletes then
-            true
-        else
-            match
-                protect (fun () ->
-                    let path = FileMetaData.path dir fileNumber
-
-                    if System.IO.File.Exists path then
-                        System.IO.File.Delete path)
-            with
-            | Ok() -> true
-            | Error _ -> false
 
     /// `disposableOnce` が解放済みかを持つキー。
     [<Literal>]
@@ -203,9 +171,8 @@ module private VersionCoordinatorHelpers =
     /// ファイルの参照を減らすループ本体。
     [<TailCall>]
     let rec releaseFile
-        (deferDeletes: bool)
+        (deleteFile: FileNumber -> bool)
         (fileRefs: System.Collections.Concurrent.ConcurrentDictionary<FileNumber, FileRefState>)
-        (dir: string)
         (fileNumber: FileNumber)
         =
         match fileRefs.TryGetValue fileNumber with
@@ -213,12 +180,12 @@ module private VersionCoordinatorHelpers =
             if state.Pins <= 0 then
                 false
             elif not (fileRefs.TryUpdate(fileNumber, { state with Pins = state.Pins - 1 }, state)) then
-                releaseFile deferDeletes fileRefs dir fileNumber
+                releaseFile deleteFile fileRefs fileNumber
             elif state.Pins > 1 then
                 false
             elif state.Retired then
                 if fileRefs.TryRemove(System.Collections.Generic.KeyValuePair(fileNumber, { state with Pins = 0 })) then
-                    if not (tryDeleteFile deferDeletes dir fileNumber) then
+                    if not (deleteFile fileNumber) then
                         fileRefs.TryAdd(fileNumber, { Pins = 0; Retired = true }) |> ignore
 
                     true
@@ -248,50 +215,38 @@ module private VersionCoordinatorHelpers =
                 retireFile fileRefs fileNumber
 
     /// retiredかつ参照0のファイルを削除する（失敗したら次回に再試行）。
-    /// [deferDeletes] がtrueのときは追跡だけ外し、ファイルは起動時のGCに残す。
     let sweepFiles
-        (deferDeletes: bool)
+        (deleteFile: FileNumber -> bool)
         (fileRefs: System.Collections.Concurrent.ConcurrentDictionary<FileNumber, FileRefState>)
-        (dir: string)
         =
         fileRefs.ToArray()
         |> Array.iter (fun pair ->
             if pair.Value.Retired && pair.Value.Pins = 0 then
                 if fileRefs.TryRemove(System.Collections.Generic.KeyValuePair(pair.Key, pair.Value)) then
-                    if not (tryDeleteFile deferDeletes dir pair.Key) then
+                    if not (deleteFile pair.Key) then
                         fileRefs.TryAdd(pair.Key, { Pins = 0; Retired = true }) |> ignore)
 
     /// Versionの参照を減らすループ本体。
     [<TailCall>]
     let rec releaseVersion
-        (deferDeletes: bool)
+        (deleteFile: FileNumber -> bool)
         (versionPins: System.Collections.Concurrent.ConcurrentDictionary<Version, int>)
         (fileRefs: System.Collections.Concurrent.ConcurrentDictionary<FileNumber, FileRefState>)
-        (dir: string)
         (version: Version)
         =
         match versionPins.TryGetValue version with
         | true, count when count > 1 ->
             if not (versionPins.TryUpdate(version, count - 1, count)) then
-                releaseVersion deferDeletes versionPins fileRefs dir version
+                releaseVersion deleteFile versionPins fileRefs version
         | true, 1 ->
             if versionPins.TryRemove(System.Collections.Generic.KeyValuePair(version, 1)) then
                 Version.allFiles version
-                |> List.iter (fun f -> releaseFile deferDeletes fileRefs dir f.FileNumber |> ignore)
+                |> List.iter (fun f -> releaseFile deleteFile fileRefs f.FileNumber |> ignore)
 
-                sweepFiles deferDeletes fileRefs dir
+                sweepFiles deleteFile fileRefs
             else
-                releaseVersion deferDeletes versionPins fileRefs dir version
+                releaseVersion deleteFile versionPins fileRefs version
         | _ -> ()
-
-    /// ファイルを走査する（hookを呼んでからscanOfを実行）。
-    let scanFile
-        (scanHook: (FileMetaData -> unit) option)
-        (scanOf: FileMetaData -> Result<SstScan, DbError>)
-        (f: FileMetaData)
-        =
-        Option.iter (fun hook -> hook f) scanHook
-        scanOf f
 
     /// Versionのファイル番号集合を返す。
     let fileNumbers (v: Version) =
@@ -455,21 +410,20 @@ module private VersionCoordinatorHelpers =
     /// 現在Versionをpinしたleaseを取得するループ本体。
     [<TailCall>]
     let rec acquireCallLoop
-        (deferDeletes: bool)
+        (deleteFile: FileNumber -> bool)
         (stateCell: System.Collections.Concurrent.ConcurrentDictionary<string, PublishedState>)
         (stateKey: string)
         (versionPins: System.Collections.Concurrent.ConcurrentDictionary<Version, int>)
         (fileRefs: System.Collections.Concurrent.ConcurrentDictionary<FileNumber, FileRefState>)
-        (dir: string)
         =
         let state = stateCell.[stateKey]
         pinVersion versionPins fileRefs state.Version
 
         if obj.ReferenceEquals(stateCell.[stateKey], state) then
-            state, disposableOnce (fun () -> releaseVersion deferDeletes versionPins fileRefs dir state.Version)
+            state, disposableOnce (fun () -> releaseVersion deleteFile versionPins fileRefs state.Version)
         else
-            releaseVersion deferDeletes versionPins fileRefs dir state.Version
-            acquireCallLoop deferDeletes stateCell stateKey versionPins fileRefs dir
+            releaseVersion deleteFile versionPins fileRefs state.Version
+            acquireCallLoop deleteFile stateCell stateKey versionPins fileRefs
 
     /// 現在の最古snapshot（登録が無ければActiveSnapshot）。
     let private oldestSnapshotAt (ctx: InstallContext) (current: PublishedState) =
@@ -496,7 +450,7 @@ module private VersionCoordinatorHelpers =
         (result: CompactionResult)
         (oldestNow: uint64)
         =
-        FileMetaData.deleteObsolete ctx.Dir result.Added |> ignore
+        ctx.Storage.DeleteOutputs result.Added
 
         let reason =
             sprintf
@@ -523,7 +477,7 @@ module private VersionCoordinatorHelpers =
 
     /// 出力を削除し、インストール失敗を記録する。
     let private publishInstallError (ctx: InstallContext) (result: CompactionResult) (error: DbError) =
-        FileMetaData.deleteObsolete ctx.Dir result.Added |> ignore
+        ctx.Storage.DeleteOutputs result.Added
         publishInstallFailure ctx error
 
     /// MANIFESTに反映済みのVersionを公開し、削除済みファイルをretireする。
@@ -559,7 +513,7 @@ module private VersionCoordinatorHelpers =
         =
         let expected = VersionEdit.apply current.Version edit
 
-        match Manifest.openOrCreate ctx.Dir with
+        match ctx.Storage.OpenManifest() with
         | Ok(version, manifestNumber) when sameFileSet version expected ->
             publishInstalled ctx result expected manifestNumber
         | Ok(version, manifestNumber) ->
@@ -570,7 +524,7 @@ module private VersionCoordinatorHelpers =
                 |> List.exists (fun f -> Set.contains f.FileNumber referenced)
                 |> not
             then
-                FileMetaData.deleteObsolete ctx.Dir result.Added |> ignore
+                ctx.Storage.DeleteOutputs result.Added
 
             publish ctx.StateCell ctx.StateKey (fun state ->
                 { state with
@@ -599,13 +553,13 @@ module private VersionCoordinatorHelpers =
                         DeletedFiles = result.Removed
                     }
 
-                match applyManifestOf ctx.Dir ctx.ManifestApply current.ManifestNumber current.Version edit with
+                match ctx.Storage.ApplyManifest current.ManifestNumber current.Version edit with
                 | ManifestApplyResult.NotApplied e -> publishInstallError ctx result e
                 | ManifestApplyResult.Unknown e -> resolveUnknownInstall ctx current edit result e
                 | ManifestApplyResult.Applied(version, manifestNumber) ->
                     publishInstalled ctx result version manifestNumber)
 
-        sweepFiles ctx.DeferDeletes ctx.FileRefs ctx.Dir
+        sweepFiles ctx.Storage.DeleteFile ctx.FileRefs
 
     /// compactionを最大 `remaining` 回まわす。
     [<TailCall>]
@@ -616,12 +570,9 @@ module private VersionCoordinatorHelpers =
             let baseState = ctx.StateCell.[ctx.StateKey]
 
             match
-                Compaction.compactWith
-                    ctx.Dir
+                ctx.Storage.Compact
                     baseState.Version
-                    ctx.Options
                     baseState.ActiveSnapshot
-                    (scanFile ctx.ScanHook ctx.ScanOf)
                     (fun () -> allocateFileNumber ctx.StateCell ctx.StateKey)
                     (fun () -> shouldStop ctx.Cancel)
             with
@@ -632,8 +583,8 @@ module private VersionCoordinatorHelpers =
                     })
                 |> ignore
 
-                sweepFiles installCtx.DeferDeletes ctx.FileRefs ctx.Dir
-            | Ok(result, _) ->
+                sweepFiles ctx.Storage.DeleteFile ctx.FileRefs
+            | Ok result ->
                 if List.isEmpty result.Added && List.isEmpty result.Removed then
                     publish ctx.StateCell ctx.StateKey (fun state ->
                         { state with
@@ -641,7 +592,7 @@ module private VersionCoordinatorHelpers =
                         })
                     |> ignore
 
-                    sweepFiles installCtx.DeferDeletes ctx.FileRefs ctx.Dir
+                    sweepFiles ctx.Storage.DeleteFile ctx.FileRefs
                 else
                     install installCtx (baseState, result)
 
@@ -651,16 +602,7 @@ module private VersionCoordinatorHelpers =
 /// background compactionの共有状態。
 /// `initial` はopen直後のMANIFEST反映済み状態。
 type internal VersionCoordinator
-    (
-        dir: string,
-        initial: PublishedState,
-        options: CompactionOptions,
-        deferDeletes: bool,
-        oldestSnapshot: unit -> uint64 option,
-        scanOf: FileMetaData -> Result<SstScan, DbError>,
-        scanHook: (FileMetaData -> unit) option,
-        manifestApply: (ManifestNumber -> Version -> VersionEdit -> ManifestApplyResult) option
-    ) =
+    (initial: PublishedState, oldestSnapshot: unit -> uint64 option, storage: CoordinatorStorage) =
     /// 公開状態を入れるセルのキー。
     let stateKey = "current"
 
@@ -700,25 +642,20 @@ type internal VersionCoordinator
     /// install経路へ渡す共通文脈。
     let installCtx: InstallContext =
         {
-            Dir = dir
+            Storage = storage
             InstallGate = installGate
             StateCell = stateCell
             StateKey = stateKey
             OldestSnapshot = oldestSnapshot
-            ManifestApply = manifestApply
             FileRefs = fileRefs
-            DeferDeletes = deferDeletes
         }
 
     /// compactionサイクルへ渡す共通文脈。
     let cycleCtx: CycleContext =
         {
-            Dir = dir
-            Options = options
+            Storage = storage
             StateCell = stateCell
             StateKey = stateKey
-            ScanOf = scanOf
-            ScanHook = scanHook
             Cancel = cancel
             FileRefs = fileRefs
         }
@@ -748,7 +685,7 @@ type internal VersionCoordinator
     /// （SELECTがflushを待たない）。
     /// </remarks>
     member _.AcquireCall() =
-        VersionCoordinatorHelpers.acquireCallLoop deferDeletes stateCell stateKey versionPins fileRefs dir
+        VersionCoordinatorHelpers.acquireCallLoop storage.DeleteFile stateCell stateKey versionPins fileRefs
 
     /// 指定したVersionをpinするleaseを返す。
     /// 走査が呼び出し元のread leaseより長生きする場合に使う。
@@ -758,7 +695,7 @@ type internal VersionCoordinator
         VersionCoordinatorHelpers.pinVersion versionPins fileRefs version
 
         VersionCoordinatorHelpers.disposableOnce (fun () ->
-            VersionCoordinatorHelpers.releaseVersion deferDeletes versionPins fileRefs dir version)
+            VersionCoordinatorHelpers.releaseVersion storage.DeleteFile versionPins fileRefs version)
 
     member _.Signal() =
         VersionCoordinatorHelpers.signalWork
@@ -797,7 +734,11 @@ type internal VersionCoordinator
             with _ ->
                 ())
 
-        VersionCoordinatorHelpers.sweepFiles deferDeletes fileRefs dir
+        VersionCoordinatorHelpers.sweepFiles storage.DeleteFile fileRefs
+
+    /// テスト用: compactionサイクルを1回だけ同期的に実行する（workerは起動しない）。
+    member internal _.RunCycleOnce() =
+        VersionCoordinatorHelpers.runCycle cycleCtx installCtx 1
 
     member internal _.IsIdle =
         match workerCell.[workerKey] with

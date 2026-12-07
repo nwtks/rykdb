@@ -673,6 +673,16 @@ module internal StorageEngine =
 
             DbError.corruption (sprintf "MANIFESTが参照するSSTableが見つかりません: %s" names) |> err
 
+    /// MANIFESTを検証付きで開く（新規なら作る）。
+    /// 参照SSTableがすべて存在するVersionだけを採用し、欠けたVersionは履歴を遡って復旧する。
+    /// MANIFESTを開く経路をStorageEngineへ集約し、外側のモジュールから直接触らせない。
+    let openManifest (dir: string) =
+        result {
+            let! version, manifestNumber = Manifest.openOrCreateWith dir (filesPresent dir)
+            do! ensureFilesPresent dir version
+            return version, manifestNumber
+        }
+
     /// パスから数値のファイル番号を取り出す。
     let private parseNumber (path: string) =
         match System.Int64.TryParse(System.IO.Path.GetFileNameWithoutExtension path) with
@@ -918,8 +928,7 @@ module internal StorageEngine =
     /// 残っているWALはすべて再生する（古いWALの再適用はSeqNoで解決する）。
     let openDatabaseWith (memLimitBytes: int option) (dir: string) =
         result {
-            let! version, manifestNumber = Manifest.openOrCreateWith dir (filesPresent dir)
-            do! ensureFilesPresent dir version
+            let! version, manifestNumber = openManifest dir
             Manifest.collectGarbage dir manifestNumber ManifestRetention
             do! quarantineOrphans dir version
             sweepOrphans dir

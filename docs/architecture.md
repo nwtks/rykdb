@@ -204,19 +204,20 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 #### 4. ストレージ
 
-| モジュール      | 役割                                |
-| --------------- | ----------------------------------- |
-| `Memtable`      | 永続Treap                           |
-| `Wal`           | 論理WAL v2、フレームCRC、torn tail  |
-| `BloomFilter`   | Bloom filterの構築・判定・直列化    |
-| `SstScan`       | SSTable走査、k-wayマージ            |
-| `SstableFormat` | Footer、ブロック、索引、Bloomの形式 |
-| `SstableWriter` | SSTableの書き出し                   |
-| `SstableReader` | 部分読み、ポイント検索、範囲走査    |
-| `VersionSet`    | レベル構成、`VersionEdit`、CURRENT  |
-| `Manifest`      | MANIFESTの追記・復旧・GC            |
-| `Compaction`    | leveled compaction、GC、停止        |
-| `StorageEngine` | LSMツリーの公開層。WAL再生とflush   |
+| モジュール           | 役割                                                                  |
+| -------------------- | --------------------------------------------------------------------- |
+| `Memtable`           | 永続Treap                                                             |
+| `Wal`                | 論理WAL v2、フレームCRC、torn tail                                    |
+| `BloomFilter`        | Bloom filterの構築・判定・直列化                                      |
+| `SstScan`            | SSTable走査、k-wayマージ                                              |
+| `SstableFormat`      | Footer、ブロック、索引、Bloomの形式                                   |
+| `SstableWriter`      | SSTableの書き出し                                                     |
+| `SstableReader`      | 部分読み、ポイント検索、範囲走査                                      |
+| `VersionSet`         | レベル構成、`VersionEdit`、CURRENT                                    |
+| `Manifest`           | MANIFESTの追記・復旧・GC                                              |
+| `Compaction`         | leveled compaction、GC、停止                                          |
+| `StorageEngine`      | LSMツリーの公開層。WAL再生とflush                                     |
+| `CoordinatorStorage` | background compactionのストレージ操作を`VersionCoordinator`へ公開する |
 
 #### 5. トランザクション
 
@@ -227,12 +228,12 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 #### 6. 行ストア
 
-| モジュール           | 役割                                                |
-| -------------------- | --------------------------------------------------- |
-| `RootRuntime`        | root単位の読み書きロックとDDL排他                   |
-| `ProcessLock`        | プロセス間排他                                      |
-| `VersionCoordinator` | Versionのpin/retireとbackground worker              |
-| `RowStore`           | 論理keyspace、行/索引エントリの書き込み、走査、復旧 |
+| モジュール           | 役割                                                                               |
+| -------------------- | ---------------------------------------------------------------------------------- |
+| `RootRuntime`        | root単位の読み書きロックとDDL排他                                                  |
+| `ProcessLock`        | プロセス間排他                                                                     |
+| `VersionCoordinator` | Versionのpin/retireとbackground worker。ストレージ操作は`CoordinatorStorage`へ委譲 |
+| `RowStore`           | 論理keyspace、行/索引エントリの書き込み、走査、復旧                                |
 
 #### 7. SQL構文
 
@@ -1871,6 +1872,10 @@ MANIFESTへ反映する前にクラッシュして残った出力ファイルは
 ディスク処理の合計量は減らないが、p95とtail latencyを抑える。
 
 `VersionCoordinator`はMANIFEST反映済みの`PublishedState`、ファイルごとのpin/retired状態、worker状態を保持する。
+MANIFEST・SSTable・compactionは直接操作せず、`CoordinatorStorage`の`ApplyManifest` / `OpenManifest` / `Compact` / `DeleteOutputs` / `DeleteFile`だけを使う。
+ディスク実装は`CoordinatorStorage.disk`が`StorageEngine` / `Manifest` / `Compaction`へ委譲する。
+この分離により、`VersionCoordinator`のテストはfake storageでディスクI/Oなしに実行できる。
+MANIFESTの再オープンは`StorageEngine.openManifest`を使い、参照SSTableの存在を検証する。
 
 MANIFEST追記とVersion公開は`installGate`で直列化し、ファイル番号は単一セルのCASで予約する。
 

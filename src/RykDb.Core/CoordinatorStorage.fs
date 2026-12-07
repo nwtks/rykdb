@@ -1,0 +1,75 @@
+namespace RykDb.Core
+
+/// VersionCoordinatorが使うストレージ操作。
+/// VersionCoordinatorはファイルシステム・MANIFEST・SSTableを直接触らない。
+type internal CoordinatorStorage =
+    {
+        /// MANIFESTへ編集を追記し、適用結果を返す。
+        ApplyManifest: ManifestNumber -> Version -> VersionEdit -> ManifestApplyResult
+        /// MANIFESTを検証付きで開き直し、現在のVersionと番号を返す。
+        OpenManifest: unit -> Result<Version * ManifestNumber, DbError>
+        /// compactionを1回実行する（MANIFEST反映・ファイル削除は行わない）。
+        Compact: Version -> uint64 -> (unit -> FileNumber) -> (unit -> bool) -> Result<CompactionResult, DbError>
+        /// 採用しなかった出力ファイルを削除する（失敗は無視する）。
+        DeleteOutputs: FileMetaData list -> unit
+        /// 不要になった入力ファイルを1つ削除する。削除できたらtrue。
+        DeleteFile: FileNumber -> bool
+    }
+
+[<RequireQualifiedAccess>]
+module internal CoordinatorStorage =
+    /// ディスクLSM用の実装。
+    /// [manifestApplyHook] はテスト用で、Some を返したら通常のMANIFEST追記を行わない。
+    let disk
+        (engine: StorageEngine)
+        (scanHook: (FileMetaData -> unit) option)
+        (manifestApplyHook: (VersionEdit -> ManifestApplyResult option) option)
+        =
+        let dir = engine.Dir
+
+        let applyManifest manifestNumber version edit =
+            match manifestApplyHook |> Option.bind (fun hook -> hook edit) with
+            | Some result -> result
+            | None -> Manifest.logAndApplyWithOutcome dir manifestNumber version edit
+
+        let openManifest () = StorageEngine.openManifest dir
+
+        let openScanWithHook (f: FileMetaData) =
+            Option.iter (fun hook -> hook f) scanHook
+            StorageEngine.openScan dir f
+
+        let compact version activeSnapshot allocateFileNumber shouldStop =
+            Compaction.compactWith
+                dir
+                version
+                engine.Compaction
+                activeSnapshot
+                openScanWithHook
+                allocateFileNumber
+                shouldStop
+            |> Result.map fst
+
+        let deleteOutputs files =
+            FileMetaData.deleteObsolete dir files |> ignore
+
+        let deleteFile fileNumber =
+            if engine.DeferDeletes then
+                true
+            else
+                match
+                    protect (fun () ->
+                        let path = FileMetaData.path dir fileNumber
+
+                        if System.IO.File.Exists path then
+                            System.IO.File.Delete path)
+                with
+                | Ok() -> true
+                | Error _ -> false
+
+        {
+            ApplyManifest = applyManifest
+            OpenManifest = openManifest
+            Compact = compact
+            DeleteOutputs = deleteOutputs
+            DeleteFile = deleteFile
+        }
