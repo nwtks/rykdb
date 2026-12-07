@@ -248,13 +248,6 @@ module private VersionCoordinatorHelpers =
                 releaseVersion deleteFile versionPins fileRefs version
         | _ -> ()
 
-    /// Versionのファイル番号集合を返す。
-    let fileNumbers (v: Version) =
-        Version.allFiles v |> List.map _.FileNumber |> Set.ofList
-
-    /// 2つのVersionが同じファイル集合か。
-    let sameFileSet (a: Version) (b: Version) = fileNumbers a = fileNumbers b
-
     /// 停止要求が出ているか。
     let shouldStop (cancel: System.Threading.CancellationTokenSource) = cancel.IsCancellationRequested
 
@@ -475,11 +468,6 @@ module private VersionCoordinatorHelpers =
             })
         |> ignore
 
-    /// 出力を削除し、インストール失敗を記録する。
-    let private publishInstallError (ctx: InstallContext) (result: CompactionResult) (error: DbError) =
-        ctx.Storage.DeleteOutputs result.Added
-        publishInstallFailure ctx error
-
     /// MANIFESTに反映済みのVersionを公開し、削除済みファイルをretireする。
     let private publishInstalled
         (ctx: InstallContext)
@@ -497,43 +485,6 @@ module private VersionCoordinatorHelpers =
 
         result.Removed |> List.iter (fun f -> retireFile ctx.FileRefs f.FileNumber)
 
-    /// MANIFEST追記の結果がUnknownのとき、読み直して適用済みかを確かめる。
-    /// <remarks>
-    /// 読み直しはCURRENTを別のMANIFESTへ切り替えることがある
-    /// （追記の巻き戻しで新しい世代を書いた場合）。
-    /// その番号を捨てると、以後のflush / compactionがCURRENTの指さないMANIFESTへ追記し、
-    /// 再オープン時にその出力がVersionから消える。
-    /// </remarks>
-    let private resolveUnknownInstall
-        (ctx: InstallContext)
-        (current: PublishedState)
-        (edit: VersionEdit)
-        (result: CompactionResult)
-        (error: DbError)
-        =
-        let expected = VersionEdit.apply current.Version edit
-
-        match ctx.Storage.OpenManifest() with
-        | Ok(version, manifestNumber) when sameFileSet version expected ->
-            publishInstalled ctx result expected manifestNumber
-        | Ok(version, manifestNumber) ->
-            let referenced = Version.allFiles version |> List.map _.FileNumber |> Set.ofList
-
-            if
-                result.Added
-                |> List.exists (fun f -> Set.contains f.FileNumber referenced)
-                |> not
-            then
-                ctx.Storage.DeleteOutputs result.Added
-
-            publish ctx.StateCell ctx.StateKey (fun state ->
-                { state with
-                    ManifestNumber = manifestNumber
-                    LastCompactionError = Some error
-                })
-            |> ignore
-        | Error _ -> publishInstallFailure ctx error
-
     /// compaction結果をMANIFESTへ反映する。
     let install (ctx: InstallContext) (baseState: PublishedState, result: CompactionResult) =
         withGate ctx.InstallGate (fun () ->
@@ -547,17 +498,26 @@ module private VersionCoordinatorHelpers =
             if not (canInstall currentNumbers baseState result oldestNow) then
                 publishSkippedInstall ctx baseState result oldestNow
             else
-                let edit =
-                    {
-                        VersionEdit.AddedFiles = result.Added
-                        DeletedFiles = result.Removed
-                    }
-
-                match ctx.Storage.ApplyManifest current.ManifestNumber current.Version edit with
-                | ManifestApplyResult.NotApplied e -> publishInstallError ctx result e
-                | ManifestApplyResult.Unknown e -> resolveUnknownInstall ctx current edit result e
-                | ManifestApplyResult.Applied(version, manifestNumber) ->
-                    publishInstalled ctx result version manifestNumber)
+                match
+                    CompactionInstall.apply
+                        ctx.Storage.ApplyManifest
+                        ctx.Storage.OpenManifest
+                        ctx.Storage.DeleteOutputs
+                        current.ManifestNumber
+                        current.Version
+                        result
+                with
+                | CompactionInstall.Outcome.Installed(version, manifestNumber) ->
+                    publishInstalled ctx result version manifestNumber
+                | CompactionInstall.Outcome.NotInstalled error -> publishInstallFailure ctx error
+                | CompactionInstall.Outcome.Unknown(error, Some manifestNumber) ->
+                    publish ctx.StateCell ctx.StateKey (fun state ->
+                        { state with
+                            ManifestNumber = manifestNumber
+                            LastCompactionError = Some error
+                        })
+                    |> ignore
+                | CompactionInstall.Outcome.Unknown(error, None) -> publishInstallFailure ctx error)
 
         sweepFiles ctx.Storage.DeleteFile ctx.FileRefs
 

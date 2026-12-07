@@ -217,6 +217,7 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 | `EngineScan`         | memtableとSSTableのk-wayマージ走査                                    |
 | `Manifest`           | MANIFESTの追記・復旧・GC                                              |
 | `Compaction`         | leveled compaction、GC、停止                                          |
+| `CompactionInstall`  | compaction結果のMANIFEST反映（同期・background共通）                  |
 | `StorageEngine`      | LSMツリーの公開層。WAL再生、flush、WAL fsync                          |
 | `CoordinatorStorage` | background compactionのストレージ操作を`VersionCoordinator`へ公開する |
 
@@ -1879,6 +1880,8 @@ MANIFESTへ反映する前にクラッシュして残った出力ファイルは
 
 `VersionCoordinator`はMANIFEST反映済みの`PublishedState`、ファイルごとのpin/retired状態、worker状態を保持する。
 MANIFEST・SSTable・compactionは直接操作せず、`CoordinatorStorage`の`ApplyManifest` / `OpenManifest` / `Compact` / `DeleteOutputs` / `DeleteFile`だけを使う。
+MANIFEST追記の結果（`Applied` / `NotApplied` / `Unknown`）の扱いは`CompactionInstall.apply`に集約し、
+同期compactionも同じ関数を使う（Unknownの再オープン判定を両経路で共有する）。
 ディスク実装は`CoordinatorStorage.disk`が`StorageEngine` / `Manifest` / `Compaction`へ委譲する。
 テストで走査やMANIFEST適用を差し替えるときは、`RowStoreOptions.CoordinatorStorageFactory`で`CoordinatorStorage`を組み立てる。
 この分離により、`VersionCoordinator`のテストはfake storageでディスクI/Oなしに実行できる。

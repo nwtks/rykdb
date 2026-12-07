@@ -139,7 +139,7 @@ MANIFESTの編集は追記専用とし、MANIFEST番号とファイル番号を�
 - 追記の結果は`Applied` / `NotApplied` / `Unknown`として区別でき、
   `NotApplied`は追記前の内容を保ち、`Unknown`でもファイル集合を失わない。
 
-担保: `VersionEdit.encode` / `decode`、`Manifest.logAndApplyWithOutcome`、`VersionCoordinator.install`。
+担保: `VersionEdit.encode` / `decode`、`Manifest.logAndApplyWithOutcome`、`CompactionInstall.apply`、`VersionCoordinator.install`。
 
 回帰テストはランダムな編集のencode/decode・追記と再オープン・末尾修復・
 ローテーション失敗時の保持・`Applied` / `NotApplied`の区別を検査する。

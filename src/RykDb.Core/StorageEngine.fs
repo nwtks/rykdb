@@ -405,6 +405,40 @@ module internal StorageEngine =
             else
                 ret (engine, false))
 
+    /// Versionが参照するSSTableがすべて存在するか。
+    let private filesPresent (dir: string) (version: Version) =
+        Version.allFiles version
+        |> List.forall (fun f -> System.IO.File.Exists(FileMetaData.path dir f.FileNumber))
+
+    /// Versionが参照するSSTableのうち欠けているもの。
+    let private missingFilesOf (dir: string) (version: Version) =
+        Version.allFiles version
+        |> List.filter (fun f -> not (System.IO.File.Exists(FileMetaData.path dir f.FileNumber)))
+
+    /// MANIFESTが参照するSSTableがすべて存在するか確認する。
+    let private ensureFilesPresent (dir: string) (version: Version) =
+        let missing = missingFilesOf dir version
+
+        if List.isEmpty missing then
+            ret ()
+        else
+            let names =
+                missing
+                |> List.map (fun f -> FileMetaData.path dir f.FileNumber)
+                |> String.concat ", "
+
+            sprintf "MANIFESTが参照するSSTableが見つかりません: %s" names |> DbError.corruption |> err
+
+    /// MANIFESTを検証付きで開く（新規なら作る）。
+    /// 参照SSTableがすべて存在するVersionだけを採用し、欠けたVersionは履歴を遡って復旧する。
+    /// MANIFESTを開く経路をStorageEngineへ集約し、外側のモジュールから直接触らせない。
+    let openManifest (dir: string) =
+        result {
+            let! version, manifestNumber = Manifest.openOrCreateWith dir (filesPresent dir)
+            do! ensureFilesPresent dir version
+            return version, manifestNumber
+        }
+
     /// compaction用にファイルの部分読みスキャンを開く。
     let private scanOfFile (engine: StorageEngine) (f: FileMetaData) =
         readInfoIn f engine
@@ -450,24 +484,30 @@ module internal StorageEngine =
         }
 
     /// コンパクション結果をMANIFESTへ記録し、入力ファイルを後始末する。
+    /// MANIFEST反映の順序とUnknownの再オープン判定は `CompactionInstall` に集約する。
     let private applyCompactionResult (engine: StorageEngine) (compactionResult: CompactionResult) =
-        match
-            Manifest.logAndApplyWithOutcome
-                engine.Dir
+        let outcome =
+            CompactionInstall.apply
+                (Manifest.logAndApplyWithOutcome engine.Dir)
+                (fun () -> openManifest engine.Dir)
+                (fun files -> FileMetaData.deleteObsolete engine.Dir files |> ignore)
                 engine.ManifestNumber
                 engine.Version
-                {
-                    VersionEdit.AddedFiles = compactionResult.Added
-                    DeletedFiles = compactionResult.Removed
-                }
-        with
-        | ManifestApplyResult.Applied(version, manifestNumber) ->
+                compactionResult
+
+        match outcome with
+        | CompactionInstall.Outcome.Installed(version, manifestNumber) ->
             let compacted = buildCompacted version manifestNumber compactionResult engine
             deleteInputsOf engine compacted compactionResult
-        | ManifestApplyResult.NotApplied e ->
-            FileMetaData.deleteObsolete engine.Dir compactionResult.Added |> ignore
-            Error(fallbackEngineOf engine compactionResult, e)
-        | ManifestApplyResult.Unknown e -> Error(fallbackEngineOf engine compactionResult, e)
+        | CompactionInstall.Outcome.NotInstalled e -> Error(fallbackEngineOf engine compactionResult, e)
+        | CompactionInstall.Outcome.Unknown(e, Some manifestNumber) ->
+            let fallback =
+                { fallbackEngineOf engine compactionResult with
+                    ManifestNumber = manifestNumber
+                }
+
+            Error(fallback, e)
+        | CompactionInstall.Outcome.Unknown(e, None) -> Error(fallbackEngineOf engine compactionResult, e)
 
     /// 1回のLeveled compactionを行う。
     /// 手順:
@@ -512,40 +552,6 @@ module internal StorageEngine =
                 flushAndCompact engine
             else
                 ret (engine, None))
-
-    /// Versionが参照するSSTableがすべて存在するか。
-    let private filesPresent (dir: string) (version: Version) =
-        Version.allFiles version
-        |> List.forall (fun f -> System.IO.File.Exists(FileMetaData.path dir f.FileNumber))
-
-    /// Versionが参照するSSTableのうち欠けているもの。
-    let private missingFilesOf (dir: string) (version: Version) =
-        Version.allFiles version
-        |> List.filter (fun f -> not (System.IO.File.Exists(FileMetaData.path dir f.FileNumber)))
-
-    /// MANIFESTが参照するSSTableがすべて存在するか確認する。
-    let private ensureFilesPresent (dir: string) (version: Version) =
-        let missing = missingFilesOf dir version
-
-        if List.isEmpty missing then
-            ret ()
-        else
-            let names =
-                missing
-                |> List.map (fun f -> FileMetaData.path dir f.FileNumber)
-                |> String.concat ", "
-
-            sprintf "MANIFESTが参照するSSTableが見つかりません: %s" names |> DbError.corruption |> err
-
-    /// MANIFESTを検証付きで開く（新規なら作る）。
-    /// 参照SSTableがすべて存在するVersionだけを採用し、欠けたVersionは履歴を遡って復旧する。
-    /// MANIFESTを開く経路をStorageEngineへ集約し、外側のモジュールから直接触らせない。
-    let openManifest (dir: string) =
-        result {
-            let! version, manifestNumber = Manifest.openOrCreateWith dir (filesPresent dir)
-            do! ensureFilesPresent dir version
-            return version, manifestNumber
-        }
 
     /// パスから数値のファイル番号を取り出す。
     let private parseNumber (path: string) =
