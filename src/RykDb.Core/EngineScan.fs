@@ -1,0 +1,242 @@
+// ===========================================================================
+// EngineScan — memtableとSSTableをキー順の1本の走査にマージする。
+//
+// visibleによる可視性、同一キーの古い版の読み飛ばし、tombstoneの除外、
+// limitでの打ち切りはこのモジュールが担う。
+// ファイルは必要になった時点で開き、`SstScan.next` を呼ぶまでブロックを読まない。
+// ===========================================================================
+
+namespace RykDb.Core
+
+module internal EngineScan =
+    /// 遅延走査の状態。
+    /// `next` を呼ぶたびに、未オープンのファイルを必要な分だけ開き、
+    /// マージから可視・最新・非tombstoneの1件を取り出す。
+    type private ScanState =
+        {
+            /// まだ開いていないファイル（最小キー昇順）
+            Pending: (int * byte array * FileMetaData) list
+            /// 現在のk-way merge
+            Merge: SstMerge
+            /// 直前に出力したキー（同じキーの古い版を読み飛ばす）
+            EmittedKey: byte array option
+            /// 出力済みの件数（limit用。tombstoneは数えない）
+            Count: int
+        }
+
+    /// 走査が持つマージのソースを閉じる。
+    let private closeScanState (state: ScanState) = SstMerge.dispose state.Merge
+
+    /// limitに達したか。
+    let private limitReachedOf (limit: int) (state: ScanState) = limit > 0 && state.Count >= limit
+
+    /// このファイルを先に開くか（現在の最上位より小さいキー範囲なら待つ）。
+    let private shouldOpenPending (bound: byte array) (merge: SstMerge) =
+        match SstMerge.top merge with
+        | Some top when Bytes.compare bound (SstEntry.key top) > 0 -> false
+        | _ -> true
+
+    /// 部分読み走査をマスクに応じて開く。
+    let private scanOfPending (startKey: byte array) (maskOpt: bool array option) (info: SstReadInfo) =
+        match maskOpt with
+        | None -> SstableReader.rangeScanPartial startKey 0 info
+        | Some mask when mask.Length = 0 -> SstableReader.rangeScanPartialSkipped startKey 0 info
+        | Some mask -> SstableReader.rangeScanPartialMasked mask startKey 0 info
+
+    /// 走査の先頭1件をマージへ登録する。
+    let private insertFirstOf (index: int) (merge: SstMerge) (scan: SstScan) =
+        match SstScan.next scan with
+        | Ok None -> ret merge
+        | Ok(Some(e, nxt)) -> ret (SstMerge.insert index e nxt merge)
+        | Error e -> err e
+
+    /// 未オープンのファイルを開き、先頭1件をマージへ登録する。
+    let private openPending
+        (dir: string)
+        (startKey: byte array)
+        (maskOpt: bool array option)
+        (index: int)
+        (f: FileMetaData)
+        (merge: SstMerge)
+        =
+        FileMetaData.readInfo dir f
+        >>= fun info -> scanOfPending startKey maskOpt info |> ret
+        >>= insertFirstOf index merge
+
+    /// 現在の最上位より小さいキー範囲のファイルを先に開く。
+    [<TailCall>]
+    let rec private prepareScan (dir: string) (startKey: byte array) (maskOpt: bool array option) (merge: SstMerge) =
+        function
+        | [] -> ret (merge, [])
+        | (index, bound, f) :: rest as pending ->
+            if shouldOpenPending bound merge then
+                match openPending dir startKey maskOpt index f merge with
+                | Ok merge' -> prepareScan dir startKey maskOpt merge' rest
+                | Error e -> err e
+            else
+                ret (merge, pending)
+
+    /// 直前の出力と同じキーか。
+    let private sameKeyAsEmitted (e: SstEntry) =
+        function
+        | Some k -> Bytes.compare k (SstEntry.key e) = 0
+        | None -> false
+
+    /// snapshotに対して可視かどうかを判定する。
+    let private isVisibleEntry (e: SstEntry) =
+        function
+        | Some s -> SstEntry.seqNo e <= s
+        | None -> true
+
+    /// 同じキーか不可視なら読み飛ばす。
+    let private shouldSkipOf (visible: uint64 option) (emitted: byte array option) (e: SstEntry) =
+        sameKeyAsEmitted e emitted || not (isVisibleEntry e visible)
+
+    /// 読み飛ばした後の状態。
+    let private skippedState (remaining: (int * byte array * FileMetaData) list) (merge: SstMerge) (state: ScanState) =
+        { state with
+            Pending = remaining
+            Merge = merge
+        }
+
+    /// 値があれば出力件数に数える。
+    let private appendedOf (e: SstEntry) = (SstEntry.value e).IsSome
+
+    /// 1件出力した後の状態。
+    let private advancedState
+        (remaining: (int * byte array * FileMetaData) list)
+        (merge: SstMerge)
+        (key: byte array)
+        (appended: bool)
+        (state: ScanState)
+        =
+        { state with
+            Pending = remaining
+            Merge = merge
+            EmittedKey = Some key
+            Count = if appended then state.Count + 1 else state.Count
+        }
+
+    /// マージから可視・最新・非tombstoneの1件を取り出す。
+    let rec private stepScanState
+        (dir: string)
+        (startKey: byte array)
+        (limit: int)
+        (maskOpt: bool array option)
+        (visible: uint64 option)
+        (state: ScanState)
+        =
+        if limitReachedOf limit state then
+            closeScanState state
+            ret None
+        else
+            match prepareScan dir startKey maskOpt state.Merge state.Pending with
+            | Ok(ready, remaining) ->
+                match SstMerge.next ready with
+                | Ok None -> ret None
+                | Ok(Some(e, merge')) ->
+                    if shouldSkipOf visible state.EmittedKey e then
+                        skippedState remaining merge' state
+                        |> stepScanState dir startKey limit maskOpt visible
+                    else
+                        let appended = appendedOf e
+                        let advanced = advancedState remaining merge' (SstEntry.key e) appended state
+
+                        if appended then
+                            Some(
+                                e,
+                                SstScan.ofState
+                                    advanced
+                                    (stepScanState dir startKey limit maskOpt visible)
+                                    closeScanState
+                            )
+                            |> ret
+                        else
+                            stepScanState dir startKey limit maskOpt visible advanced
+                | Error e -> err e
+            | Error e -> err e
+
+    /// ファイルの走査開始キーを、要求キーとの大きい方に取る。
+    let private sourceBound (startKey: byte array) (f: FileMetaData) =
+        if Bytes.compare f.Smallest startKey > 0 then
+            f.Smallest
+        else
+            startKey
+
+    /// 開始キー以降のファイルを、開始位置とともに列挙する。
+    let private pendingFilesOf (startKey: byte array) (version: Version) =
+        Version.allFiles version
+        |> List.filter (fun f -> Bytes.compare f.Largest startKey >= 0)
+        |> List.map (fun f -> sourceBound startKey f, f)
+        |> List.sortWith (fun (a, _) (b, _) -> Bytes.compare a b)
+        |> List.mapi (fun i (bound, f) -> i + 1, bound, f)
+
+    /// memtableの行へ列マスクを適用した列挙を作る。
+    let private maskedMemSeqOf (startKey: byte array) (maskOpt: bool array option) (mem: Memtable) =
+        Memtable.rangeScan startKey 0 mem
+        |> Seq.map (fun e ->
+            let value =
+                match maskOpt with
+                | None -> e.Value
+                | Some mask -> e.Value |> Option.map (SqlValue.maskRow mask)
+
+            SstEntry.make e.Key e.SeqNo value)
+
+    /// 行の列挙子から遅延走査を作る（終端で列挙子を閉じる）。
+    [<TailCall>]
+    let rec private pullFromEnumerator (e: System.Collections.Generic.IEnumerator<SstEntry>) =
+        if e.MoveNext() then
+            SstScan.emit (fun () -> pullFromEnumerator e) e.Current
+        else
+            (e :> System.IDisposable).Dispose() |> ignore
+            SstScan.Empty
+
+    /// 行列をSstScanに変換する。
+    let private seqToScan (rows: SstEntry seq) =
+        rows.GetEnumerator() |> pullFromEnumerator
+
+    /// 走査の初期状態。
+    let private initialScanStateOf (pending: (int * byte array * FileMetaData) list) (merge: SstMerge) =
+        {
+            Pending = pending
+            Merge = merge
+            EmittedKey = None
+            Count = 0
+        }
+
+    /// 範囲ルックアップ。
+    /// キー昇順のpull（`SstScan`）を返す。
+    /// `SstScan.next` を呼ぶまでSSTableのブロックを読まない。
+    /// visibleがSome sのときはSeqNoがs以下の版を返す。
+    /// limit > 0のときはlimit件を出力した時点で終端になる。
+    /// 破損・欠落は、そのファイル・ブロックが必要になった `next` が `Error` を返す
+    /// （呼び出し時点では検出しない。全件を読む演算子は最終結果を返す前に必ずErrorになる）。
+    /// ヒープは1回だけ組み、以降は「取り出したソースの続きを戻す」だけにする
+    /// （行ごとにソース列から作り直すとO(行数 × ファイル数logファイル数) になる）。
+    /// マージとヒープは `SstMerge`（SstScan.fs）に集約する。
+    let scanAtWith
+        (dir: string)
+        (version: Version)
+        (mem: Memtable)
+        (startKey: byte array)
+        (limit: int)
+        (maskOpt: bool array option)
+        (visible: uint64 option)
+        =
+        let pendingFiles = pendingFilesOf startKey version
+        let memSeq = maskedMemSeqOf startKey maskOpt mem
+
+        match SstScan.next (seqToScan memSeq) with
+        | Ok None ->
+            SstScan.ofState
+                (initialScanStateOf pendingFiles SstMerge.Empty)
+                (stepScanState dir startKey limit maskOpt visible)
+                closeScanState
+            |> ret
+        | Ok(Some(e, nxt)) ->
+            SstScan.ofState
+                (initialScanStateOf pendingFiles (SstMerge.insert 0 e nxt SstMerge.Empty))
+                (stepScanState dir startKey limit maskOpt visible)
+                closeScanState
+            |> ret
+        | Error e -> err e

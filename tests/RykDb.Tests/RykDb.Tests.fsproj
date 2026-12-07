@@ -25,6 +25,7 @@
     <Compile Include="SstableWriterTests.fs" />
     <Compile Include="SstableReaderTests.fs" />
     <Compile Include="VersionSetTests.fs" />
+    <Compile Include="EngineScanTests.fs" />
     <Compile Include="ManifestTests.fs" />
     <Compile Include="CompactionTests.fs" />
     <Compile Include="StorageEngineTests.fs" />

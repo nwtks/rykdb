@@ -2,6 +2,8 @@
 # 形式: ファイル相対|グループ|呼出先|種別 — 行番号は含めない（行が動いても一致する）
 src/RykDb.Core/Ast.fs|rewriteLoop|rewriteLoop|call
 src/RykDb.Core/Decorrelate.fs|rewriteNode|rewriteNode|call
+src/RykDb.Core/EngineScan.fs|pullFromEnumerator|pullFromEnumerator|call
+src/RykDb.Core/EngineScan.fs|stepScanState|stepScanState|call
 src/RykDb.Core/ExecContext.fs|fetchGo/fetchAdvance|fetchAdvance|call
 src/RykDb.Core/ExecContext.fs|fetchGo/fetchAdvance|fetchGo|call
 src/RykDb.Core/ExtSort.fs|mergeRuns|mergeRuns|call
@@ -104,5 +106,3 @@ src/RykDb.Core/Spill.fs|reopenOpenNext/reopenStream|reopenStream|call
 src/RykDb.Core/SstScan.fs|wrapWithResource|wrapWithResource|call
 src/RykDb.Core/SstableReader.fs|loadBlock/scanEntries|loadBlock|call
 src/RykDb.Core/SstableReader.fs|loadBlock/scanEntries|scanEntries|call
-src/RykDb.Core/StorageEngine.fs|pullFromEnumerator|pullFromEnumerator|call
-src/RykDb.Core/StorageEngine.fs|stepScanState|stepScanState|call

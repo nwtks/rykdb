@@ -49,6 +49,14 @@ module internal FileMetaData =
     let path (dir: string) (fileNumber: FileNumber) =
         System.IO.Path.Combine(dir, fileName fileNumber)
 
+    /// 読み取り用メタデータを返す。
+    /// flush / compactionが作ったファイルは `ReadInfo` を持っている。
+    /// MANIFESTから復元したファイル（テストの手組みを含む）は、ここで1回だけ解析する。
+    let readInfo (dir: string) (f: FileMetaData) =
+        match f.ReadInfo with
+        | Some info -> ret info
+        | None -> SstableReader.openPartial (path dir f.FileNumber)
+
     /// 書き出し結果からSSTableのメタデータを組み立てる。
     let private ofChunk (dir: string) (fileNumber: FileNumber) (level: int) (info: SstWriteInfo) =
         {

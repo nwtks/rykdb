@@ -214,6 +214,7 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 | `SstableWriter`      | SSTableの書き出し                                                     |
 | `SstableReader`      | 部分読み、ポイント検索、範囲走査                                      |
 | `VersionSet`         | レベル構成、`VersionEdit`、CURRENT                                    |
+| `EngineScan`         | memtableとSSTableのk-wayマージ走査                                    |
 | `Manifest`           | MANIFESTの追記・復旧・GC                                              |
 | `Compaction`         | leveled compaction、GC、停止                                          |
 | `StorageEngine`      | LSMツリーの公開層。WAL再生、flush、WAL fsync                          |
@@ -1721,7 +1722,7 @@ SSTable全体のチェックサムは持たない。
 
 `limit > 0`の走査は可視かつ非tombstoneのエントリをlimit件返した時点で終了する。
 後続ファイルの破損は到達しない限り検出しない。
-limitの終端はマージの途中で打ち切るため、`StorageEngine`がその場でソースの走査を閉じる
+limitの終端はマージの途中で打ち切るため、`EngineScan`がその場でソースの走査を閉じる
 （`ScanScope`を持たない呼び出しでもFileStreamを残さない）。
 
 走査はtombstoneを返さない。
