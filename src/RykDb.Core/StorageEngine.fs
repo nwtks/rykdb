@@ -104,6 +104,26 @@ type internal StorageEngine =
         Runtime: StorageRuntime
     }
 
+/// StorageEngineを開くときの設定。
+type internal StorageEngineOpenOptions =
+    {
+        /// memtableのメモリ上限（Noneは既定値）。
+        MemLimitBytes: int option
+        /// compactionの設定。
+        Compaction: CompactionOptions
+        /// compactionの入力をすぐ削除せず、起動時の検証後に回すか。
+        DeferDeletes: bool
+    }
+
+[<RequireQualifiedAccess>]
+module internal StorageEngineOpenOptions =
+    let Default =
+        {
+            MemLimitBytes = None
+            Compaction = CompactionOptions.Defaults
+            DeferDeletes = true
+        }
+
 module internal StorageEngine =
     /// 既定のmemtable上限（64 MiB）。
     [<Literal>]
@@ -927,10 +947,9 @@ module internal StorageEngine =
         }
 
     /// データベースを開く（新規なら作る）。
-    /// [memLimitBytes] を指定するとmemtableの上限を差し替える。
     /// 参照SSTableが欠けたVersionは、MANIFESTの履歴を遡って復旧する。
     /// 残っているWALはすべて再生する（古いWALの再適用はSeqNoで解決する）。
-    let openDatabaseWith (memLimitBytes: int option) (dir: string) =
+    let openDatabaseWithOptions (options: StorageEngineOpenOptions) (dir: string) =
         result {
             let! version, manifestNumber = openManifest dir
             Manifest.collectGarbage dir manifestNumber ManifestRetention
@@ -960,10 +979,24 @@ module internal StorageEngine =
                 buildRecovered dir version' manifestNumber walState mem walMax diskMax diskMaxFile walMaxTxn
 
             return
-                match memLimitBytes with
-                | Some limit -> { engine with MemLimitBytes = limit }
-                | None -> engine
+                { engine with
+                    MemLimitBytes =
+                        match options.MemLimitBytes with
+                        | Some limit -> limit
+                        | None -> engine.MemLimitBytes
+                    Compaction = options.Compaction
+                    DeferDeletes = options.DeferDeletes
+                }
         }
+
+    /// データベースを開く（新規なら作る）。
+    /// [memLimitBytes] を指定するとmemtableの上限を差し替える。
+    let openDatabaseWith (memLimitBytes: int option) (dir: string) =
+        openDatabaseWithOptions
+            { StorageEngineOpenOptions.Default with
+                MemLimitBytes = memLimitBytes
+            }
+            dir
 
     /// データベースを閉じる（memtableをflushしてWALをfsyncする）。
     /// <remarks>

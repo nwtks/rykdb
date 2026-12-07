@@ -71,15 +71,10 @@ module internal Keyspace =
 type internal RowStoreOptions =
     {
         BackgroundCompaction: bool
-        MemLimitBytes: int option
-        /// テスト用: compactionの設定を差し替える。
-        Compaction: CompactionOptions option
-        /// テスト用: compactionが入力ファイルを開く直前に呼ばれる。
-        ScanHook: (FileMetaData -> unit) option
-        /// テスト用: MANIFESTへの反映結果を差し替える（`None` なら実装どおり）。
-        ManifestApplyHook: (VersionEdit -> ManifestApplyResult option) option
-        /// compactionの入力をすぐ削除せず、起動時の検証後に回すか。
-        DeferDeletes: bool
+        /// StorageEngineを開くときの設定。
+        EngineOptions: StorageEngineOpenOptions
+        /// テスト用: background compactionのストレージ操作を差し替える。
+        CoordinatorStorageFactory: CoordinatorStorageFactory option
     }
 
 module internal RowStoreOptions =
@@ -87,11 +82,8 @@ module internal RowStoreOptions =
     let Default =
         {
             BackgroundCompaction = false
-            MemLimitBytes = None
-            Compaction = None
-            ScanHook = None
-            ManifestApplyHook = None
-            DeferDeletes = true
+            EngineOptions = StorageEngineOpenOptions.Default
+            CoordinatorStorageFactory = None
         }
 
     /// 背景compactionを有効にした設定。
@@ -506,10 +498,15 @@ module internal RowStore =
         if not options.BackgroundCompaction then
             None
         else
+            let storage =
+                match options.CoordinatorStorageFactory with
+                | Some factory -> factory engine
+                | None -> CoordinatorStorage.disk engine None None
+
             new VersionCoordinator(
                 PublishedState.initial engine.Version engine.ManifestNumber,
                 (fun () -> runtime.OldestExcept(root, None)),
-                CoordinatorStorage.disk engine options.ScanHook options.ManifestApplyHook
+                storage
             )
             |> Some
 
@@ -534,21 +531,11 @@ module internal RowStore =
                     err e
 
             let! engine =
-                match StorageEngine.openDatabaseWith options.MemLimitBytes root with
+                match StorageEngine.openDatabaseWithOptions options.EngineOptions root with
                 | Ok engine -> ret engine
                 | Error e ->
                     lease.ForceRelease()
                     err e
-
-            let engine =
-                let engine =
-                    { engine with
-                        DeferDeletes = options.DeferDeletes
-                    }
-
-                match options.Compaction with
-                | Some compaction -> { engine with Compaction = compaction }
-                | None -> engine
 
             let! built =
                 match protect (fun () -> createRuntime root engine options) with

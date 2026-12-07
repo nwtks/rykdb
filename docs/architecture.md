@@ -219,6 +219,9 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 | `StorageEngine`      | LSMツリーの公開層。WAL再生、flush、WAL fsync                          |
 | `CoordinatorStorage` | background compactionのストレージ操作を`VersionCoordinator`へ公開する |
 
+`StorageEngineOpenOptions`はmemtable上限・compaction設定・削除延期をまとめる。
+`RowStoreOptions.EngineOptions`として`StorageEngine.openDatabaseWithOptions`へ渡す。
+
 #### 5. トランザクション
 
 | モジュール                | 役割                                                          |
@@ -1876,6 +1879,7 @@ MANIFESTへ反映する前にクラッシュして残った出力ファイルは
 `VersionCoordinator`はMANIFEST反映済みの`PublishedState`、ファイルごとのpin/retired状態、worker状態を保持する。
 MANIFEST・SSTable・compactionは直接操作せず、`CoordinatorStorage`の`ApplyManifest` / `OpenManifest` / `Compact` / `DeleteOutputs` / `DeleteFile`だけを使う。
 ディスク実装は`CoordinatorStorage.disk`が`StorageEngine` / `Manifest` / `Compaction`へ委譲する。
+テストで走査やMANIFEST適用を差し替えるときは、`RowStoreOptions.CoordinatorStorageFactory`で`CoordinatorStorage`を組み立てる。
 この分離により、`VersionCoordinator`のテストはfake storageでディスクI/Oなしに実行できる。
 MANIFESTの再オープンは`StorageEngine.openManifest`を使い、参照SSTableの存在を検証する。
 

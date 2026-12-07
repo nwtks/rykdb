@@ -13,12 +13,23 @@ open RykDb.TestHelpers
 let private openBackgroundWith dir options =
     ok (RowStore.openStoreWithOptions options dir)
 
+let private engineOptions (memLimit: int option) (compaction: CompactionOptions) (deferDeletes: bool) =
+    { StorageEngineOpenOptions.Default with
+        MemLimitBytes = memLimit
+        Compaction = compaction
+        DeferDeletes = deferDeletes
+    }
+
+let private backgroundOptions memLimit compaction deferDeletes =
+    { RowStoreOptions.Background with
+        EngineOptions = engineOptions (Some memLimit) compaction deferDeletes
+    }
+
 let private openBackground dir memLimit scanHook =
     openBackgroundWith
         dir
-        { RowStoreOptions.Background with
-            MemLimitBytes = Some memLimit
-            ScanHook = scanHook
+        { backgroundOptions memLimit CompactionOptions.Defaults true with
+            CoordinatorStorageFactory = Some(fun engine -> CoordinatorStorage.disk engine scanHook None)
         }
 
 let private forceL1Compaction =
@@ -160,15 +171,7 @@ let ``background compaction: compaction中でも次のwriteが返る`` () =
 [<Fact>]
 let ``background compaction: pin中にretireされた入力があってもlease解放で壊れない`` () =
     withDir "bg-refcount" (fun dir ->
-        let store =
-            openBackgroundWith
-                dir
-                { RowStoreOptions.Background with
-                    MemLimitBytes = Some 1
-                    Compaction = Some forceL1Compaction
-                    DeferDeletes = false
-                }
-
+        let store = openBackgroundWith dir (backgroundOptions 1 forceL1Compaction false)
         let mutable current = store
 
         try
@@ -213,15 +216,7 @@ let ``background compaction: pin中にretireされた入力があってもlease�
 [<Fact>]
 let ``background compaction: 途中で捨てた走査があってもcompactionを継続できる`` () =
     withDir "bg-scan-partial-dispose" (fun dir ->
-        let store =
-            openBackgroundWith
-                dir
-                { RowStoreOptions.Background with
-                    MemLimitBytes = Some 1
-                    Compaction = Some forceL1Compaction
-                    DeferDeletes = false
-                }
-
+        let store = openBackgroundWith dir (backgroundOptions 1 forceL1Compaction false)
         let mutable current = store
 
         try
@@ -260,7 +255,6 @@ let ``background compaction: 途中で捨てた走査があってもcompaction�
                 Version.allFiles host.Current.Version |> List.map _.FileNumber |> Set.ofList
 
             let retired = pinned |> List.filter (fun n -> not (Set.contains n stillReferenced))
-
             Assert.NotEmpty retired
 
             // 実際の削除は CoordinatorStorage の責務。
@@ -306,10 +300,8 @@ let ``background compaction: MANIFESTの結果が不明でも再読で未反映�
         let store =
             openBackgroundWith
                 dir
-                { RowStoreOptions.Background with
-                    MemLimitBytes = Some 1
-                    Compaction = Some forceL1Compaction
-                    ManifestApplyHook = Some hook
+                { backgroundOptions 1 forceL1Compaction true with
+                    CoordinatorStorageFactory = Some(fun engine -> CoordinatorStorage.disk engine None (Some hook))
                 }
 
         let mutable current = store
@@ -347,15 +339,7 @@ let ``background compaction: MANIFESTの結果が不明でも再読で未反映�
 [<Fact>]
 let ``background compaction: 古いstoreからのpoint lookupも削除済みファイルを踏まない`` () =
     withDir "bg-stale-store-lookup" (fun dir ->
-        let store =
-            openBackgroundWith
-                dir
-                { RowStoreOptions.Background with
-                    MemLimitBytes = Some 1
-                    Compaction = Some forceL1Compaction
-                    DeferDeletes = false
-                }
-
+        let store = openBackgroundWith dir (backgroundOptions 1 forceL1Compaction false)
         let mutable current = store
 
         try
@@ -457,7 +441,6 @@ let ``background compaction: closeは進行中のcompactionを停止して再オ
             Assert.True(closing.Wait 10000, "close が完了しません")
 
             // 停止したcompactionの入力ハンドル解放は CompactionTests / StorageEngineTests で検証する。
-
             let reopened = ok (RowStore.openStore dir)
             Assert.True((ok (RowStore.getAtMasked "t" (intKey 1) [||] None reopened)).IsSome)
             ok (RowStore.close reopened) |> ignore
@@ -480,10 +463,8 @@ let ``background compaction: 開始後に古いsnapshotが現れたら境界を�
         let store =
             openBackgroundWith
                 dir
-                { RowStoreOptions.Background with
-                    MemLimitBytes = Some 1
-                    Compaction = Some forceL1Compaction
-                    ScanHook = Some hook
+                { backgroundOptions 1 forceL1Compaction true with
+                    CoordinatorStorageFactory = Some(fun engine -> CoordinatorStorage.disk engine (Some hook) None)
                 }
 
         let mutable current = store
@@ -538,14 +519,7 @@ let ``background compaction: 開始後に古いsnapshotが現れたら境界を�
 [<Fact>]
 let ``background compaction: Closeしなくてもinstall済みの行は再オープンで残る`` () =
     withDir "bg-crash" (fun dir ->
-        let store =
-            openBackgroundWith
-                dir
-                { RowStoreOptions.Background with
-                    MemLimitBytes = Some 1
-                    Compaction = Some forceL1Compaction
-                }
-
+        let store = openBackgroundWith dir (backgroundOptions 1 forceL1Compaction true)
         let mutable current = store
 
         try
@@ -568,14 +542,7 @@ let ``background compaction: Closeしなくてもinstall済みの行は再オー
 [<Fact>]
 let ``background compaction: flushとinstallが競合してもファイル番号が重複しない`` () =
     withDir "bg-filenumber" (fun dir ->
-        let store =
-            openBackgroundWith
-                dir
-                { RowStoreOptions.Background with
-                    MemLimitBytes = Some 1
-                    Compaction = Some forceL1Compaction
-                }
-
+        let store = openBackgroundWith dir (backgroundOptions 1 forceL1Compaction true)
         let mutable current = store
 
         try
@@ -610,8 +577,7 @@ let ``background compaction: DBを開いた時点で未compactionのL0を解消�
         let store =
             RowStore.openStoreWithOptions
                 { RowStoreOptions.Default with
-                    MemLimitBytes = Some 1
-                    Compaction = Some quiet
+                    EngineOptions = engineOptions (Some 1) quiet true
                 }
                 dir
             |> ok
@@ -630,7 +596,7 @@ let ``background compaction: DBを開いた時点で未compactionのL0を解消�
         // 既定の設定でbackgroundモードで開き直すと、オープン時のシグナルでL0が畳まれる。
         let reopened =
             { RowStoreOptions.Background with
-                MemLimitBytes = Some 1
+                EngineOptions = engineOptions (Some 1) CompactionOptions.Defaults true
             }
             |> fun options -> RowStore.openStoreWithOptions options dir
             |> ok
@@ -858,7 +824,6 @@ let ``background compaction: ランダムな操作列でもVersionとrefcountの
 let ``VersionCoordinator: compaction結果をMANIFESTへ反映してVersionを公開する（ストレージ非依存）`` () =
     let removed = fmd 1L 0 1 1
     let added = fmd 10L 1 1 2
-
     let state = fakeStorageState ()
 
     state.CompactResult <-
@@ -888,7 +853,6 @@ let ``VersionCoordinator: compaction結果をMANIFESTへ反映してVersionを�
 [<Fact>]
 let ``VersionCoordinator: pin中の入力はleaseを解放するまで削除しない（ストレージ非依存）`` () =
     let removed = fmd 1L 0 1 1
-
     let state = fakeStorageState ()
 
     state.CompactResult <-
@@ -901,7 +865,6 @@ let ``VersionCoordinator: pin中の入力はleaseを解放するまで削除し�
 
     let host = coordinatorWith [ removed ] (fakeStorage state)
     let _, lease = host.AcquireCall()
-
     host.RunCycleOnce()
     Assert.Empty state.DeletedFiles
 
@@ -911,7 +874,6 @@ let ``VersionCoordinator: pin中の入力はleaseを解放するまで削除し�
 [<Fact>]
 let ``VersionCoordinator: NotAppliedなら出力を削除してエラーを残す（ストレージ非依存）`` () =
     let added = fmd 10L 1 1 2
-
     let state = fakeStorageState ()
 
     state.CompactResult <-
@@ -924,7 +886,6 @@ let ``VersionCoordinator: NotAppliedなら出力を削除してエラーを残�
 
     let host = coordinatorWith [] (fakeStorage state)
     host.RunCycleOnce()
-
     Assert.Equal<FileNumber list>([ added.FileNumber ], state.DeletedOutputs |> Seq.toList)
     Assert.True(host.LastCompactionError.IsSome, "NotApplied が診断に残っていません")
     Assert.Empty state.DeletedFiles
@@ -953,12 +914,9 @@ let ``VersionCoordinator: UnknownはOpenManifestの結果で適用済みを判�
             }
 
     state.ManifestResult <- ManifestApplyResult.Unknown(DbError.create ErrorKind.IoError "injected")
-
     state.OpenResult <- Ok(expected, 3L<manifestNo>)
-
     let host = coordinatorWith [ removed ] (fakeStorage state)
     host.RunCycleOnce()
-
     Assert.True(host.LastCompactionError.IsNone, "適用済みの Unknown がエラーとして残っています")
     Assert.Equal<ManifestNumber>(3L<manifestNo>, host.Current.ManifestNumber)
     Assert.Empty state.DeletedOutputs
@@ -968,7 +926,6 @@ let ``VersionCoordinator: UnknownはOpenManifestの結果で適用済みを判�
 let ``VersionCoordinator: 未適用のUnknownは出力を削除する（ストレージ非依存）`` () =
     let removed = fmd 1L 0 1 1
     let added = fmd 10L 1 1 2
-
     let state = fakeStorageState ()
 
     state.CompactResult <-
@@ -979,12 +936,9 @@ let ``VersionCoordinator: 未適用のUnknownは出力を削除する（スト�
             }
 
     state.ManifestResult <- ManifestApplyResult.Unknown(DbError.create ErrorKind.IoError "injected")
-
     state.OpenResult <- Ok(Version.Empty, 3L<manifestNo>)
-
     let host = coordinatorWith [ removed ] (fakeStorage state)
     host.RunCycleOnce()
-
     Assert.True(host.LastCompactionError.IsSome, "未適用の Unknown が診断に残っていません")
     Assert.Equal<ManifestNumber>(3L<manifestNo>, host.Current.ManifestNumber)
     Assert.Equal<FileNumber list>([ added.FileNumber ], state.DeletedOutputs |> Seq.toList)
@@ -998,7 +952,6 @@ let ``VersionCoordinator: compactionの失敗はMANIFESTへ書かない（スト
 
     let host = coordinatorWith [ removed ] (fakeStorage state)
     host.RunCycleOnce()
-
     Assert.True(host.LastCompactionError.IsSome, "compaction の失敗が診断に残っていません")
     Assert.Empty state.ApplyCalls
     Assert.Empty state.DeletedFiles
@@ -1006,7 +959,6 @@ let ``VersionCoordinator: compactionの失敗はMANIFESTへ書かない（スト
 [<Fact>]
 let ``VersionCoordinator: DeleteFileの失敗はretiredとして残し、次のsweepで再試行する（ストレージ非依存）`` () =
     let removed = fmd 1L 0 1 1
-
     let state = fakeStorageState ()
 
     state.CompactResult <-
@@ -1020,7 +972,6 @@ let ``VersionCoordinator: DeleteFileの失敗はretiredとして残し、次のs
 
     let host = coordinatorWith [ removed ] (fakeStorage state)
     host.RunCycleOnce()
-
     Assert.Empty state.DeletedFiles
 
     let files =
@@ -1031,7 +982,6 @@ let ``VersionCoordinator: DeleteFileの失敗はretiredとして残し、次のs
     state.DeleteSucceeds <- true
     state.CompactResult <- Ok emptyCompactionResult
     host.RunCycleOnce()
-
     Assert.Equal<FileNumber list>([ removed.FileNumber ], state.DeletedFiles |> Seq.toList)
 
 [<Fact>]
@@ -1072,7 +1022,6 @@ let ``VersionCoordinator: Unknownで適用済みなら現在VersionのReadInfo�
 
     state.ManifestResult <- ManifestApplyResult.Unknown(DbError.create ErrorKind.IoError "injected")
     state.OpenResult <- Ok(reopened, 4L<manifestNo>)
-
     let host = coordinatorWith [ removed ] (fakeStorage state)
     host.RunCycleOnce()
 
@@ -1145,7 +1094,6 @@ let ``VersionCoordinator: Pendingが残った状態でもShutdownが完了する
         // workerがsignalを消費した直後にPendingだけが残った状態を再現する。
         // ShutdownがPendingを見て起床を省略すると、worker joinが永久に待つ。
         host.MarkPendingWithoutSignal()
-
         let closing = System.Threading.Tasks.Task.Run(fun () -> host.Shutdown())
         Assert.True(closing.Wait 10000, "Pending が残っていると Shutdown が完了しません")
     finally

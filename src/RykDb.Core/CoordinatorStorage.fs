@@ -16,6 +16,9 @@ type internal CoordinatorStorage =
         DeleteFile: FileNumber -> bool
     }
 
+/// background compaction用のストレージ操作を作る関数。
+type internal CoordinatorStorageFactory = StorageEngine -> CoordinatorStorage
+
 [<RequireQualifiedAccess>]
 module internal CoordinatorStorage =
     /// ディスクLSM用の実装。

@@ -456,7 +456,16 @@ let ``RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`` () =
     let check (tag: string) (options: RowStoreOptions) =
         withDir tag (fun dir ->
             let store =
-                ok (RowStore.openStoreWithOptions { options with MemLimitBytes = Some 1 } dir)
+                ok (
+                    RowStore.openStoreWithOptions
+                        { options with
+                            EngineOptions =
+                                { options.EngineOptions with
+                                    MemLimitBytes = Some 1
+                                }
+                        }
+                        dir
+                )
 
             let key = ok (KeyBuilder.ofValues [| SqlValue.Int 1L |])
             let entry = Entry.put key 500UL [| SqlValue.Int 7L |]
@@ -490,7 +499,16 @@ let ``Session: 失敗したUNIQUE backfillの後でも索引は古いエント�
         withDir tag (fun dir ->
             // 各チャンクがすぐflushされるようmemtableを極小にする。
             let store =
-                ok (RowStore.openStoreWithOptions { options with MemLimitBytes = Some 1 } dir)
+                ok (
+                    RowStore.openStoreWithOptions
+                        { options with
+                            EngineOptions =
+                                { options.EngineOptions with
+                                    MemLimitBytes = Some 1
+                                }
+                        }
+                        dir
+                )
 
             let session = ok (Session.OpenWithStore(dir, SessionOptions.Default, store))
             let session = exec session "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"

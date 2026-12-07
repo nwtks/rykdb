@@ -657,8 +657,16 @@ let ``DatabaseHost: background compactionのinstall後も書き込み文が削�
             ok (
                 RowStore.openStoreWithOptions
                     { RowStoreOptions.Background with
-                        MemLimitBytes = Some 1
-                        ScanHook = Some(fun _ -> releaseCompaction.Wait 30000 |> ignore)
+                        EngineOptions =
+                            { StorageEngineOpenOptions.Default with
+                                MemLimitBytes = Some 1
+                            }
+                        CoordinatorStorageFactory =
+                            Some(fun engine ->
+                                CoordinatorStorage.disk
+                                    engine
+                                    (Some(fun _ -> releaseCompaction.Wait 30000 |> ignore))
+                                    None)
                     }
                     dir
             )

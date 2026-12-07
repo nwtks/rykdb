@@ -537,7 +537,10 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも走査のハン�
             ok (
                 RowStore.openStoreWithOptions
                     { RowStoreOptions.Default with
-                        MemLimitBytes = Some 1
+                        EngineOptions =
+                            { StorageEngineOpenOptions.Default with
+                                MemLimitBytes = Some 1
+                            }
                     }
                     dir
             )
