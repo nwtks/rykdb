@@ -35,7 +35,7 @@ module internal CoordinatorStorage =
             | Some result -> result
             | None -> Manifest.logAndApplyWithOutcome dir manifestNumber version edit
 
-        let openManifest () = StorageEngine.openManifest dir
+        let openManifest () = Manifest.openVerified dir
 
         let openScanWithHook (f: FileMetaData) =
             Option.iter (fun hook -> hook f) scanHook

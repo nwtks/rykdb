@@ -35,6 +35,7 @@
     <Compile Include="Manifest.fs" />
     <Compile Include="Compaction.fs" />
     <Compile Include="CompactionInstall.fs" />
+    <Compile Include="Recovery.fs" />
     <Compile Include="StorageEngine.fs" />
     <Compile Include="CoordinatorStorage.fs" />
     <!-- 5. トランザクション -->

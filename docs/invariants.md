@@ -151,7 +151,7 @@ MANIFESTの編集は追記専用とし、MANIFEST番号とファイル番号を�
 WALの位置は2GiBを超えても溢れない。
 flush後の旧WALは起動時GCまで残り、flushの失敗は観測できる。
 
-担保: `Wal.foldCommitted`、`StorageEngine.openDatabaseWith`、`WalState.Size`（`int64`）、`StorageRuntime.LastFlushError`。
+担保: `Wal.foldCommitted`、`Recovery.recover`、`StorageEngine.openDatabaseWith`、`WalState.Size`（`int64`）、`StorageRuntime.LastFlushError`。
 
 回帰テストは任意の切断位置・torn tail後の追記・切り詰め後のcommit継続
 （`Wal.append: 書きかけの末尾を切り捨ててから追記する`）を検査する。
@@ -930,7 +930,7 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
 - `.orphans/`の孤児は7日を過ぎたものを起動時に回収する。
 
 担保: `DropCleanup.remove`、DROP後の後始末ジャーナル、`Manifest.collectGarbage` /
-`sweepOrphans`。
+`Recovery.recover`。
 
 回帰: `Session: カタログ保存に失敗したDROPは後始末ジャーナルを残す` /
 `Session: 壊れたDROPジャーナルでもopenは続く` /

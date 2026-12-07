@@ -387,11 +387,45 @@ module internal Manifest =
     /// [isValid] は「参照するSSTableがすべて存在するか」の判定。
     /// MANIFESTの編集履歴を先頭から適用し、条件を満たす最後のVersionを選ぶ。
     /// 現在のVersionが壊れていれば、そのVersionを新しいMANIFESTにスナップショットして復旧する。
-    let openOrCreateWith (dir: string) (isValid: Version -> bool) =
+    let private openOrCreateWith (dir: string) (isValid: Version -> bool) =
         result {
             let! _ = ensureDirectory dir
             let! hasSsts = hasSstFiles dir
             return! openWithCandidates dir isValid hasSsts (readCurrentCandidates dir) (readManifestCandidates dir)
+        }
+
+    /// Versionが参照するSSTableがすべて存在するか。
+    let private filesPresent (dir: string) (version: Version) =
+        Version.allFiles version
+        |> List.forall (fun f -> System.IO.File.Exists(FileMetaData.path dir f.FileNumber))
+
+    /// Versionが参照するSSTableのうち欠けているもの。
+    let private missingFilesOf (dir: string) (version: Version) =
+        Version.allFiles version
+        |> List.filter (fun f -> not (System.IO.File.Exists(FileMetaData.path dir f.FileNumber)))
+
+    /// MANIFESTが参照するSSTableがすべて存在するか確認する。
+    let private ensureFilesPresent (dir: string) (version: Version) =
+        let missing = missingFilesOf dir version
+
+        if List.isEmpty missing then
+            ret ()
+        else
+            let names =
+                missing
+                |> List.map (fun f -> FileMetaData.path dir f.FileNumber)
+                |> String.concat ", "
+
+            sprintf "MANIFESTが参照するSSTableが見つかりません: %s" names |> DbError.corruption |> err
+
+    /// MANIFESTを検証付きで開く（新規なら作る）。
+    /// 参照SSTableがすべて存在するVersionだけを採用し、欠けたVersionは履歴を遡って復旧する。
+    /// MANIFESTを開く経路をここへ集約し、外側のモジュールから直接触らせない。
+    let openVerified (dir: string) =
+        result {
+            let! version, manifestNumber = openOrCreateWith dir (filesPresent dir)
+            do! ensureFilesPresent dir version
+            return version, manifestNumber
         }
 
     /// デコードした編集をVersionへ順に適用する。

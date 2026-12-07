@@ -218,7 +218,8 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 | `Manifest`           | MANIFESTの追記・復旧・GC                                              |
 | `Compaction`         | leveled compaction、GC、停止                                          |
 | `CompactionInstall`  | compaction結果のMANIFEST反映（同期・background共通）                  |
-| `StorageEngine`      | LSMツリーの公開層。WAL再生、flush、WAL fsync                          |
+| `Recovery`           | 起動時のMANIFEST・SSTable・WAL復旧                                    |
+| `StorageEngine`      | LSMツリーの公開層。flush、WAL fsync、読み取り                         |
 | `CoordinatorStorage` | background compactionのストレージ操作を`VersionCoordinator`へ公開する |
 
 `StorageEngineOpenOptions`はmemtable上限・compaction設定・削除延期をまとめる。
@@ -1718,7 +1719,7 @@ open時に「各ブロックの範囲がfooterStart以内・重なりなし・`L
 SSTable全体のチェックサムは持たない。
 実際に読んだブロックとFooter・Meta・Bloom filter・Indexのチェックサムだけを検証する。
 
-`StorageEngine.openDatabaseWith`は起動時にSSTableのデータブロックを読まない。
+`StorageEngine.openDatabaseWith`（実装は`Recovery.recover`）は起動時にSSTableのデータブロックを読まない。
 次のSeqNoはFooterの`maxSeqNo`から復元する。
 
 `limit > 0`の走査は可視かつ非tombstoneのエントリをlimit件返した時点で終了する。
@@ -1780,7 +1781,7 @@ renameを使わないため、CURRENTの耐久性はrenameに依存しない。
 起動時に最新4世代を残し、それより古いMANIFESTとそのMANIFESTだけが参照するSSTableを回収する
 （`Manifest.collectGarbage`）。
 どのMANIFESTからも参照されないSSTableは削除せず`.orphans/`へ退避する。
-退避時にmtimeを退避時刻へ更新し、7日を過ぎたものは起動時に回収する（`sweepOrphans`）。
+退避時にmtimeを退避時刻へ更新し、7日を過ぎたものは起動時に回収する（`Recovery.recover`）。
 
 通常追記では、末尾が改行で終わっていない場合は最後の完全な行まで切り詰めてから追記する。
 
