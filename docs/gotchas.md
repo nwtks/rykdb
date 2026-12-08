@@ -822,6 +822,12 @@ snapshot登録も`try/finally`で解除する。
 
 レコード型を追加したら既存の同名フィールドを検索し、用途の明確な名前へする。
 
+型と同じ名前のモジュールを別ファイルへ置くときは、
+`[<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]`を付ける。
+付けないとFS0250（モジュールと型が同一アセンブリの別の部分で同名）になる。
+`Ast.fs`の`Expr`型と`Expr.fs`の`Expr`モジュールがこの例である。
+モジュール内で`Expr`と書くと型に解決されるので、型名の限定は要らない。
+
 ### 9.2宣言の位置
 
 namespace直下へ値を置かずmoduleへ入れる。

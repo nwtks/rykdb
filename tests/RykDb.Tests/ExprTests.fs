@@ -1,0 +1,239 @@
+// ===========================================================================
+// Expr.fs（式の走査ユーティリティ）
+// ===========================================================================
+
+module RykDb.ExprTests
+
+open Xunit
+open RykDb.Core
+open RykDb.TestHelpers
+
+let private literal l = Expr.Literal l
+let private column q n = Expr.Column { Qualifier = q; Name = n }
+let private name n = Expr.Name n
+let private unary op e = Expr.Unary(op, e)
+let private binary op a b = Expr.Binary(op, a, b)
+
+/// サブクエリを含むノードのための空のSELECT。
+let private emptySelect =
+    {
+        Distinct = false
+        Items = [ { Expression = Expr.Star; Alias = None } ]
+        From = None
+        Joins = []
+        Where = None
+        GroupBy = []
+        Having = None
+        OrderBy = []
+        Limit = None
+        Offset = None
+        SetOperations = []
+    }
+
+/// `children` / `plugChildren` のarity検査に使う全ノード種のサンプル。
+/// <remarks>
+/// `Expr` のケースを増やしたらここにも足す
+/// （ここに無いノードはarityのずれを検出できない）。
+/// </remarks>
+let private allNodeKinds =
+    let l = literal (Literal.Int 1L)
+    let l2 = literal (Literal.Int 2L)
+    let text = literal (Literal.String "a%")
+    let col = column (Some "t") "id"
+    let bare = name "n"
+
+    [
+        // 子を持たないノード
+        l
+        col
+        bare
+        Expr.Star
+        Expr.QualifiedStar "t"
+        Expr.Value(SqlValue.Int 1L)
+        Expr.Subquery emptySelect
+        Expr.Exists emptySelect
+        Expr.CorrelatedSubquery
+            {
+                Id = "test"
+                Run = fun _ -> ret SqlValue.Null
+                Depths = [ 1 ]
+            }
+        Expr.Default
+        // 子を1つ持つノード
+        unary UnaryOp.Neg col
+        Expr.IsNull(col, false)
+        Expr.IsNull(col, true)
+        Expr.IsTruth(col, TruthValue.Unknown, false)
+        Expr.Cast(col, DataType.Text)
+        Expr.AggCall(AggFunc.Sum, false, col)
+        Expr.AggCall(AggFunc.Count, true, Expr.Star)
+        Expr.InSubquery(col, emptySelect, false)
+        // 子を2つ持つノード
+        binary BinaryOp.Add col l
+        Expr.Like(col, text, false, None)
+        // 子を可変数持つノード
+        Expr.Between(col, l, l2, false)
+        Expr.InList(col, [ l; l2 ], true)
+        Expr.InList(col, [], false)
+        Expr.FuncCall("COALESCE", [ col; l; l2 ])
+        Expr.FuncCall("ABS", [ col ])
+        // ELSEあり（子の個数が奇数になる）
+        Expr.Case([ col, l; bare, l2 ], Some text)
+        // ELSEなし（子の個数が偶数になる）
+        Expr.Case([ col, l; bare, l2 ], None)
+        Expr.Case([], Some text)
+        // ESCAPEあり（子が3つになる）
+        Expr.Like(col, text, true, Some(literal (Literal.String "\\")))
+    ]
+
+[<Fact>]
+let ``Expr.plugChildren: childrenと同じ順・同じ内容で復元する（全ノード種）`` () =
+    for e in allNodeKinds do
+        let kids = Expr.children e
+        let rebuilt = ok (Expr.plugChildren kids e)
+        Assert.Equal<string>(Expr.toDisplayString e, Expr.toDisplayString rebuilt)
+        Assert.Equal<int>(kids.Length, (Expr.children rebuilt).Length)
+
+[<Fact>]
+let ``Expr.plugChildren: 子を渡した順にそのまま入れる`` () =
+    for e in allNodeKinds do
+        let n = (Expr.children e).Length
+        let markers = List.init n (fun i -> literal (Literal.Int(int64 i)))
+        let rebuilt = ok (Expr.plugChildren markers e)
+        let after = Expr.children rebuilt
+        Assert.Equal<int>(n, after.Length)
+
+        for i, child in List.indexed after do
+            match child with
+            | Expr.Literal(Literal.Int v) ->
+                Assert.True((v = int64 i), sprintf "子が入れ替わっている: 期待 %d だが %d（%s）" i v (Expr.toDisplayString e))
+            | other -> Assert.Fail(sprintf "子がマーカーでない: %s" (Expr.toDisplayString other))
+
+[<Fact>]
+let ``Expr.plugChildren: arityがchildrenと合わないとInternalError`` () =
+    let marker = literal (Literal.Int 99L)
+
+    for e in allNodeKinds do
+        let n = (Expr.children e).Length
+
+        expectErrorKind
+            ErrorKind.InternalError
+            "1 つ多く渡しても arity のずれを検出できる"
+            (Expr.plugChildren (List.replicate (n + 1) marker) e)
+
+        if n > 0 then
+            expectErrorKind
+                ErrorKind.InternalError
+                "1 つ少なく渡しても arity のずれを検出できる"
+                (Expr.plugChildren (List.replicate (n - 1) marker) e)
+
+[<Fact>]
+let ``Expr.fold: 全ノードを訪問する`` () =
+    let e = Expr.Binary(BinaryOp.Add, Expr.Name "a", Expr.Name "b")
+    let count = Expr.fold (fun acc _ -> acc + 1) 0 e
+    Assert.Equal(3, count)
+
+[<Fact>]
+let ``Expr.columnRefs: 各ノードから列参照を集める`` () =
+    let c1 = column (Some "t") "a"
+    let c2 = column None "b"
+
+    // Binary / AggCall / FuncCall / IsNullを1つの式に混ぜる
+    let sample =
+        Expr.Binary(
+            BinaryOp.Add,
+            Expr.AggCall(AggFunc.Max, false, c1),
+            Expr.FuncCall("ABS", [ c2; Expr.IsNull(c1, false) ])
+        )
+
+    let got = Expr.columnRefs sample |> List.map (fun c -> c.Display) |> List.sort
+    Assert.Equal<string list>([ "b"; "t.a"; "t.a" ] |> List.sort, got)
+
+    // Caseの中（WHEN条件・THEN本体・ELSE）も集める
+    let caseE =
+        Expr.Case([ (Expr.Binary(BinaryOp.Gt, column None "x", c1), column None "y") ], Some(column None "z"))
+
+    let caseRefs = Expr.columnRefs caseE |> List.map (fun c -> c.Display) |> List.sort
+    Assert.Equal<string list>([ "x"; "t.a"; "y"; "z" ] |> List.sort, caseRefs)
+
+    // 列参照のない式は空
+    Assert.Empty(Expr.columnRefs (Expr.Binary(BinaryOp.Add, name "a", literal (Literal.Int 1L))))
+
+[<Fact>]
+let ``Expr.toDisplayString: InListとCaseの表示が壊れない（回帰）`` () =
+    let inList =
+        Expr.InList(name "a", [ literal (Literal.Int 1L); literal (Literal.Int 2L) ], false)
+
+    Assert.Equal<string>("(a IN (1, 2))", Expr.toDisplayString inList)
+
+    // 要素1個でも括弧が閉じる
+    let one = Expr.InList(name "a", [ literal (Literal.Int 1L) ], true)
+    Assert.Equal<string>("(a NOT IN (1))", Expr.toDisplayString one)
+
+    let caseE =
+        Expr.Case(
+            [ name "a", literal (Literal.Int 1L); name "b", literal (Literal.Int 2L) ],
+            Some(literal (Literal.Int 3L))
+        )
+
+    Assert.Equal<string>("(CASE WHEN a THEN 1 WHEN b THEN 2 ELSE 3 END)", Expr.toDisplayString caseE)
+
+    // ELSEなし
+    let caseNoElse = Expr.Case([ (name "a", literal (Literal.Int 1L)) ], None)
+    Assert.Equal<string>("(CASE WHEN a THEN 1 END)", Expr.toDisplayString caseNoElse)
+
+[<Fact>]
+let ``Expr.toDisplayString: その他の演算子の表示`` () =
+    let a = name "a"
+    Assert.Equal<string>("(a IS NULL)", Expr.toDisplayString (Expr.IsNull(a, false)))
+    Assert.Equal<string>("(a IS NOT NULL)", Expr.toDisplayString (Expr.IsNull(a, true)))
+
+    Assert.Equal<string>(
+        "(a BETWEEN 1 AND 2)",
+        Expr.toDisplayString (Expr.Between(a, literal (Literal.Int 1L), literal (Literal.Int 2L), false))
+    )
+
+    Assert.Equal<string>(
+        "(a NOT BETWEEN 1 AND 2)",
+        Expr.toDisplayString (Expr.Between(a, literal (Literal.Int 1L), literal (Literal.Int 2L), true))
+    )
+
+    Assert.Equal<string>("(NOT a)", Expr.toDisplayString (Expr.Unary(UnaryOp.Not, a)))
+    Assert.Equal<string>("(- a)", Expr.toDisplayString (Expr.Unary(UnaryOp.Neg, a)))
+
+    Assert.Equal<string>(
+        "(a LIKE 'x%')",
+        Expr.toDisplayString (Expr.Like(a, literal (Literal.String "x%"), false, None))
+    )
+
+    Assert.Equal<string>("t.*", Expr.toDisplayString (Expr.QualifiedStar "t"))
+
+[<Fact>]
+let ``末尾再帰: ASTの深い走査でスタックを食わない`` () =
+    let depth = 20_000
+
+    // テスト側も末尾再帰（fold）で深い式を作る
+    let deep =
+        List.init depth (fun _ -> ())
+        |> List.fold (fun acc _ -> unary UnaryOp.Neg acc) (name "x")
+
+    // Expr.columnRefs（明示スタック版）。最も深い式はENameなので列参照は0個。
+    Assert.Empty(Expr.columnRefs deep)
+
+    // isAggregate（明示スタック版）
+    Assert.False(Expr.isAggregate deep)
+
+    // toDisplayString（StringBuilder蓄積版）
+    let rendered = Expr.toDisplayString deep
+    Assert.Equal(depth * 4 + 1, rendered.Length) // 1段ごとに "(-" と ")" の4文字
+
+[<Fact>]
+let ``末尾再帰: 集計呼び出しを含む深いASTも走査できる`` () =
+    let depth = 10_000
+
+    let deep =
+        List.init depth (fun _ -> ())
+        |> List.fold (fun acc _ -> binary BinaryOp.Add acc (Expr.AggCall(AggFunc.Count, false, name "x"))) (name "y")
+
+    Assert.True(Expr.isAggregate deep)
+    Assert.Empty(Expr.columnRefs deep)

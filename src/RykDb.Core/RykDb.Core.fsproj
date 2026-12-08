@@ -49,6 +49,7 @@
     <Compile Include="RowStore.fs" />
     <!-- 7. SQL構文 -->
     <Compile Include="Ast.fs" />
+    <Compile Include="Expr.fs" />
     <Compile Include="SubqueryKey.fs" />
     <Compile Include="Lexer.fs" />
     <Compile Include="ParserShared.fs" />

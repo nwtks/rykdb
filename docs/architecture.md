@@ -244,16 +244,17 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 #### 7. SQL構文
 
-| モジュール     | 役割                           |
-| -------------- | ------------------------------ |
-| `Ast`          | 構文木、式、文、永続化用文字列 |
-| `SubqueryKey`  | サブクエリの一意キー           |
-| `Lexer`        | 字句解析、予約語               |
-| `ParserShared` | パーサー共通状態とヘルパー     |
-| `ParserExpr`   | 式とSELECT                     |
-| `ParserDml`    | INSERT/UPDATE/DELETE           |
-| `ParserDdl`    | CREATE/DROP/ALTER              |
-| `Parser`       | 文の分岐と公開API              |
+| モジュール     | 役割                       |
+| -------------- | -------------------------- |
+| `Ast`          | 構文木の型（式、文、DDL）  |
+| `Expr`         | 式の走査・書き換え・表示   |
+| `SubqueryKey`  | サブクエリの一意キー       |
+| `Lexer`        | 字句解析、予約語           |
+| `ParserShared` | パーサー共通状態とヘルパー |
+| `ParserExpr`   | 式とSELECT                 |
+| `ParserDml`    | INSERT/UPDATE/DELETE       |
+| `ParserDdl`    | CREATE/DROP/ALTER          |
+| `Parser`       | 文の分岐と公開API          |
 
 #### 8. スキーマ
 
@@ -439,7 +440,7 @@ F#はファイルをプロジェクトの列挙順に評価する。
 SQL処理は次のパイプラインで進む。
 
 ```text
-Ast -> Lexer -> ParserExpr -> ParserDml / ParserDdl -> Parser -> Binder
+Ast -> Expr -> Lexer -> ParserExpr -> ParserDml / ParserDdl -> Parser -> Binder
     -> Analyzer -> JoinOrder -> PlanBuilder -> Plan -> OptimizerExec
 ```
 

@@ -2,21 +2,10 @@
 // SubqueryKey.fs（サブクエリの構文キー）
 // ===========================================================================
 
-// ===========================================================================
-// Ast.fs（式・文の走査ユーティリティ）
-// ===========================================================================
-
 module RykDb.SubqueryKeyTests
 
 open Xunit
 open RykDb.Core
-open RykDb.TestHelpers
-
-let private literal l = Expr.Literal l
-let private column q n = Expr.Column { Qualifier = q; Name = n }
-let private name n = Expr.Name n
-let private unary op e = Expr.Unary(op, e)
-let private binary op a b = Expr.Binary(op, a, b)
 
 /// サブクエリを含むノードのための空のSELECT。
 let private emptySelect =
