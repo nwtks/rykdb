@@ -218,6 +218,7 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 | `Manifest`           | MANIFESTの追記・復旧・GC                                              |
 | `Compaction`         | leveled compaction、GC、停止                                          |
 | `CompactionInstall`  | compaction結果のMANIFEST反映（同期・background共通）                  |
+| `Flush`              | memtableのSSTable化、MANIFEST追記、WAL rotate                         |
 | `Recovery`           | 起動時のMANIFEST・SSTable・WAL復旧                                    |
 | `StorageEngine`      | LSMツリーの公開層。flush、WAL fsync、読み取り                         |
 | `CoordinatorStorage` | background compactionのストレージ操作を`VersionCoordinator`へ公開する |
@@ -1832,6 +1833,7 @@ flush後のWAL rotateは新しいWALを作成するだけで旧WALを削除し�
 復旧済みVersionのSSTableに含まれるSeqNo以下のエントリは適用しない。
 最新3本を残し、SSTableに反映済みの古いWALを起動時に回収する。
 新しいWALの作成に失敗しても旧WALとengineの位置が残るため、次のwriteで回復できる。
+SSTable書き出し→MANIFEST追記→WAL rotateの順序と失敗時の扱いは`Flush.flush`に集約する。
 flushの失敗は`StorageRuntime.LastFlushError`に残す。
 
 ### 8.6 Compaction

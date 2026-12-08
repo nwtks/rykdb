@@ -253,93 +253,35 @@ module internal StorageEngine =
     /// WALへの追記だけ行い、fsyncはSessionのグループコミットに任せる。
     let writeBatchDeferred = writeBatchCore false
 
-    /// ファイル番号の下限を進めたengineを返す。
-    let private bumpNextFileNumber (fileNumber: FileNumber) (engine: StorageEngine) =
-        { engine with
-            Version =
-                { engine.Version with
-                    NextFileNumber = max engine.Version.NextFileNumber (fileNumber + 1L)
-                }
-        }
-
-    /// memtableをL0のSSTableとして書き出す。
-    let private writeMemtableSstable (engine: StorageEngine) (fileNumber: FileNumber) =
-        Memtable.rangeScan [||] 0 engine.Mem
-        |> Seq.map (fun e -> SstEntry.make e.Key e.SeqNo e.Value)
-        |> FileMetaData.writeSstable
-            engine.Dir
-            fileNumber
-            0
-            BloomFilter.DefaultFalsePositiveRate
-            (Memtable.count engine.Mem)
-
-    /// WALを同期して次のWALへ切り替える。
-    /// 旧WALは削除しない（新しいWALやSSTableの名前が失われたときの復旧元として残す）。
-    let private rotateWal (next: WalState) (engine: StorageEngine) =
-        result {
-            do! Wal.sync engine.Dir engine.Wal
-            let! created = Wal.create engine.Dir next.FileNumber
-            return { engine with Wal = created }
-        }
-
-    /// MANIFEST反映後のVersionを受け取り、WALを切り替えてflush後のengineを作る。
-    let private finishFlush (version: Version) (manifestNumber: ManifestNumber) (engine: StorageEngine) =
-        result {
-            let! rotated = rotateWal (Wal.rotate engine.Wal) engine
-
-            return
-                { rotated with
-                    Version =
-                        { version with
-                            NextFileNumber = version.NextFileNumber + 1L
-                        }
+    /// flushの結果をengineへ反映する。
+    let private applyFlushOutcome (engine: StorageEngine) (outcome: Flush.Outcome) =
+        match outcome with
+        | Flush.Outcome.Nothing -> Ok engine
+        | Flush.Outcome.Flushed(version, manifestNumber, wal) ->
+            Ok
+                { engine with
+                    Version = version
                     ManifestNumber = manifestNumber
+                    Wal = wal
                     Mem = Memtable.Empty
                 }
-        }
-
-    /// MANIFEST反映後にWAL切り替えが失敗したときのengine。
-    let private appliedFlushEngineOf (engine: StorageEngine) (version: Version) (manifestNumber: ManifestNumber) =
-        { engine with
-            Version =
-                { version with
-                    NextFileNumber = max version.NextFileNumber (engine.Wal.FileNumber + 1L)
-                }
-            ManifestNumber = manifestNumber
-        }
-
-    /// MANIFESTの反映結果からflushの成否を組み立てる。
-    let private flushOutcomeOf (engine: StorageEngine) (bumped: StorageEngine) (meta: FileMetaData) =
-        match
-            VersionEdit.addFile meta
-            |> Manifest.logAndApplyWithOutcome engine.Dir engine.ManifestNumber engine.Version
-        with
-        | ManifestApplyResult.Applied(version, manifestNumber) ->
-            match finishFlush version manifestNumber engine with
-            | Ok flushed -> Ok flushed
-            | Error e -> Error(appliedFlushEngineOf engine version manifestNumber, e)
-        | ManifestApplyResult.NotApplied e ->
-            FileMetaData.deleteObsolete engine.Dir [ meta ] |> ignore
-            Error(bumped, e)
-        | ManifestApplyResult.Unknown e -> Error(bumped, e)
+        | Flush.Outcome.NotFlushed(version, e) -> Error({ engine with Version = version }, e)
+        | Flush.Outcome.Uncertain(version, e) -> Error({ engine with Version = version }, e)
+        | Flush.Outcome.FlushedWithRotateError(version, manifestNumber, e) ->
+            Error(
+                { engine with
+                    Version = version
+                    ManifestNumber = manifestNumber
+                },
+                e
+            )
 
     /// memtableをL0のSSTableにして書き出す。
     /// memtableが空なら何もしない（WALも切り替えない）。
-    /// <remarks>
     /// 失敗時は「次に採番するファイル番号を進めたengine」とエラーを返す。
-    /// MANIFESTの反映結果が不明な場合でも、同じファイル番号を再利用して
-    /// MANIFESTが参照するSSTableを上書きしないため。
-    /// </remarks>
     let private flushCore (engine: StorageEngine) =
-        if Memtable.isEmpty engine.Mem then
-            Ok engine
-        else
-            let fileNumber = engine.Version.NextFileNumber
-            let bumped = bumpNextFileNumber fileNumber engine
-
-            match writeMemtableSstable engine fileNumber with
-            | Error e -> Error(bumped, e)
-            | Ok meta -> flushOutcomeOf engine bumped meta
+        Flush.flush engine.Dir engine.ManifestNumber engine.Version engine.Mem engine.Wal
+        |> applyFlushOutcome engine
 
     /// flushを実行し、失敗をDBの診断欄へ残す。
     let private flush (engine: StorageEngine) =

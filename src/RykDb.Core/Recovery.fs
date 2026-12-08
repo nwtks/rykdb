@@ -2,7 +2,7 @@
 // Recovery — 起動時にMANIFEST・SSTable・WALからLSMの状態を復元する。
 //
 // 順序: MANIFESTを開く -> MANIFEST GC -> 孤児を検疫 -> 期限切れの孤児を回収
-//       -> ReadInfoを水和 -> WALを再生 -> 不要なWALを回収 -> WAL状態を決める。
+//       -> ReadInfoを復元 -> WALを再生 -> 不要なWALを回収 -> WAL状態を決める。
 // `StorageEngine` はここが返す `RecoveredState` からengineを組み立てる。
 // ===========================================================================
 
