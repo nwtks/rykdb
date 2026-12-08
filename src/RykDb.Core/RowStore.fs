@@ -19,11 +19,11 @@ module internal Keyspace =
 
     /// テーブルのkeyspace接頭辞。
     [<Literal>]
-    let TablePrefix = "t:"
+    let private TablePrefix = "t:"
 
     /// インデックスのkeyspace接頭辞。
     [<Literal>]
-    let IndexPrefix = "i:"
+    let private IndexPrefix = "i:"
 
     /// テーブル名・索引名の上限（UTF-8バイト）。
     let private MaxNameBytes = 128
@@ -34,19 +34,18 @@ module internal Keyspace =
     /// インデックスのキー用keyspace名。
     let index (name: string) = IndexPrefix + name
 
-    /// テーブルのkeyspace名ならテーブル名を返す。
-    let tryTableName (space: string) =
-        if space.StartsWith(TablePrefix, System.StringComparison.Ordinal) then
-            Some(space.Substring TablePrefix.Length)
+    /// 接頭辞に一致すれば、それを除いた名前を返す。
+    let private nameAfterPrefix (prefix: string) (space: string) =
+        if space.StartsWith(prefix, System.StringComparison.Ordinal) then
+            Some(space.Substring prefix.Length)
         else
             None
 
+    /// テーブルのkeyspace名ならテーブル名を返す。
+    let tryTableName (space: string) = nameAfterPrefix TablePrefix space
+
     /// インデックスのkeyspace名なら索引名を返す。
-    let tryIndexName (space: string) =
-        if space.StartsWith(IndexPrefix, System.StringComparison.Ordinal) then
-            Some(space.Substring IndexPrefix.Length)
-        else
-            None
+    let tryIndexName (space: string) = nameAfterPrefix IndexPrefix space
 
     /// 物理キーのkeyspace接頭辞。
     /// 長さを先頭に置くため、`t:a` と `t:ab` のような前方一致する名前でも別keyspaceのキーが混ざらない。
@@ -55,9 +54,13 @@ module internal Keyspace =
     /// 論理キーを1本のLSM用の物理キーにする。
     let prefixedKey (keyspace: string) (key: byte array) = Array.append (prefix keyspace) key
 
+    /// 名前のUTF-8バイト長。
+    let private utf8ByteCountOf (name: string) =
+        System.Text.Encoding.UTF8.GetByteCount name
+
     /// テーブル名・索引名の長さを検証する。
     let validateName (kind: string) (name: string) =
-        let bytes = System.Text.Encoding.UTF8.GetByteCount name
+        let bytes = utf8ByteCountOf name
 
         if bytes > MaxNameBytes then
             sprintf "%s名%sは長すぎます（UTF-8で%dバイト以下にしてください）" kind name MaxNameBytes
@@ -121,6 +124,13 @@ module internal RowStore =
     /// 論理keyspace名は物理キーの接頭辞で表すため、エンジンは常に1本。
     let ensure (store: RowStore) = ret store.Engine
 
+    /// engineの次SeqNoから、保存済みSeqNoを求める。
+    let private ownSeqNoOf (engine: IStorageEngine) =
+        if engine.NextSeqNo = 0UL then
+            0UL
+        else
+            engine.NextSeqNo - 1UL
+
     /// 保存済みのSeqNo（= 次に採番する値 - 1）。
     /// <remarks>
     /// engineのNextSeqNoだけでなく、書込みに成功したSeqNoの高水位
@@ -130,9 +140,53 @@ module internal RowStore =
     /// 同じキーの索引エントリやtombstoneが新しい書き込みに勝ってしまう。
     /// </remarks>
     let lastSeqNo (store: RowStore) =
-        let next = store.Engine.NextSeqNo
-        let own = if next = 0UL then 0UL else next - 1UL
-        max (max store.Engine.LastSeqNo store.Runtime.SeqNoHighWater) own
+        max (max store.Engine.LastSeqNo store.Runtime.SeqNoHighWater) (ownSeqNoOf store.Engine)
+
+    /// 1Entryへkeyspace接頭辞を付ける。
+    let private physicalEntryOf (keyspace: string) (e: Entry) =
+        { e with
+            Key = Keyspace.prefixedKey keyspace e.Key
+        }
+
+    /// keyspace接頭辞を付けた物理Entry列にする。
+    let private physicalEntriesOf =
+        List.collect (fun (keyspace, entries) -> entries |> Array.toList |> List.map (physicalEntryOf keyspace))
+        >> Array.ofList
+
+    /// 永続化の有無を選んでWALバッチを書く。
+    let private writeEngineBatchOf (deferDurability: bool) (entries: Entry array) (engine: IStorageEngine) =
+        if deferDurability then
+            engine.WriteBatchDeferred entries
+        else
+            engine.WriteBatch entries
+
+    /// 書き込み後のSeqNoを進め、書き込み済み高水位を記録する。
+    let private bumpEngineSeqNo (physicalEntries: Entry array) (updated: IStorageEngine) (store: RowStore) =
+        let maxSeq = Entry.maxSeqNo physicalEntries
+        store.Runtime.AdvanceSeqNoHighWater maxSeq
+        updated.WithNextSeqNo(max updated.NextSeqNo (maxSeq + 1UL))
+
+    /// 明示的なGC境界だけを上書きする（0は現状維持）。
+    let private activeSnapshotOf (activeSnapshot: uint64) (current: uint64) =
+        if activeSnapshot = 0UL then current else activeSnapshot
+
+    /// GC境界だけを公開状態へ反映する。
+    let private publishedSnapshotOf (activeSnapshot: uint64) (current: PublishedState) =
+        { current with
+            ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
+        }
+
+    /// flush後のVersion / manifest / GC境界を公開状態へ反映する。
+    let private publishedAfterFlushOf
+        (activeSnapshot: uint64)
+        (flushedState: PublishedState)
+        (current: PublishedState)
+        =
+        { current with
+            Version = flushedState.Version
+            ManifestNumber = flushedState.ManifestNumber
+            ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
+        }
 
     /// 書き込み後の状態をflushして公開する（GC境界を明示的に受け取る）。
     let private flushAndPublish (activeSnapshot: uint64) (bumped: IStorageEngine) (host: VersionCoordinator) =
@@ -143,41 +197,11 @@ module internal RowStore =
             hinted.FlushIfNeeded host.AllocateFileNumber
             |> Result.map (fun (flushed, didFlush) ->
                 let flushedState = flushed.PublishedState
-
-                host.Publish(fun current ->
-                    { current with
-                        Version = flushedState.Version
-                        ManifestNumber = flushedState.ManifestNumber
-                        ActiveSnapshot =
-                            if activeSnapshot = 0UL then
-                                current.ActiveSnapshot
-                            else
-                                activeSnapshot
-                    })
-                |> ignore
-
+                host.Publish(publishedAfterFlushOf activeSnapshot flushedState) |> ignore
                 flushed, didFlush))
 
-    /// keyspace接頭辞を付けた物理Entry列にする。
-    let private physicalEntriesOf (batches: (string * Entry array) list) =
-        batches
-        |> List.collect (fun (keyspace, entries) ->
-            entries
-            |> Array.toList
-            |> List.map (fun e ->
-                { e with
-                    Key = Keyspace.prefixedKey keyspace e.Key
-                }))
-        |> Array.ofList
-
-    /// 書き込み後のSeqNoを進め、書き込み済み高水位を記録する。
-    let private bumpEngineSeqNo (store: RowStore) (physicalEntries: Entry array) (updated: IStorageEngine) =
-        let maxSeq = Entry.maxSeqNo physicalEntries
-        store.Runtime.AdvanceSeqNoHighWater maxSeq
-        updated.WithNextSeqNo(max updated.NextSeqNo (maxSeq + 1UL))
-
     /// 書き込み後のengineをflushし、必要ならホストへ公開する。
-    let private afterWrite (store: RowStore) (activeSnapshot: uint64) (bumped: IStorageEngine) =
+    let private afterWrite (activeSnapshot: uint64) (bumped: IStorageEngine) (store: RowStore) =
         match store.Host with
         | None ->
             match bumped.MaybeFlush() with
@@ -191,16 +215,7 @@ module internal RowStore =
 
                 { store with Engine = flushed }
             | Error _ ->
-                host.Publish(fun current ->
-                    { current with
-                        ActiveSnapshot =
-                            if activeSnapshot = 0UL then
-                                current.ActiveSnapshot
-                            else
-                                activeSnapshot
-                    })
-                |> ignore
-
+                host.Publish(publishedSnapshotOf activeSnapshot) |> ignore
                 { store with Engine = bumped }
 
     /// Entryを論理keyspaceの接頭辞付きで書き込む。
@@ -218,22 +233,21 @@ module internal RowStore =
         else
             let engine = store.Engine.WithActiveSnapshot activeSnapshot
 
-            let written =
-                if deferDurability then
-                    engine.WriteBatchDeferred physicalEntries
-                else
-                    engine.WriteBatch physicalEntries
-
-            written
+            writeEngineBatchOf deferDurability physicalEntries engine
             >>= fun updated ->
-                let bumped = bumpEngineSeqNo store physicalEntries updated
-                ret (afterWrite store activeSnapshot bumped)
+                let bumped = bumpEngineSeqNo physicalEntries updated store
+                ret (afterWrite activeSnapshot bumped store)
 
-    /// GC境界を指定して書き込み、fsyncまで行う。
-    let writeBatchesWithSnapshot = writeBatchesWithSnapshotWith false
-
-    /// GC境界を指定しない書き込み（カタログ・索引backfill・テスト用）。
-    let writeBatches = writeBatchesWithSnapshot 0UL
+    /// 自分のactive snapshotと他storeの最古snapshotの小さい方をGC境界にする。
+    let private commitSnapshotOf
+        (root: string)
+        (own: uint64)
+        (registration: ActiveRegistration option)
+        (store: RowStore)
+        =
+        match store.Runtime.OldestExcept(root, registration) with
+        | Some other -> min own other
+        | None -> own
 
     /// commitしてバッチをStoreに書き込む。
     /// 戻り値は (書き込み後のStore, commit後のManager)。
@@ -256,15 +270,17 @@ module internal RowStore =
                 let! manager, _, batches = TransactionManager.commit txn mgr
 
                 let snapshot =
-                    let own = TransactionManager.activeSnapshot manager
-
-                    match store.Runtime.OldestExcept(root, registration) with
-                    | Some other -> min own other
-                    | None -> own
+                    commitSnapshotOf root (TransactionManager.activeSnapshot manager) registration store
 
                 let! next = writeBatchesWithSnapshotWith deferDurability snapshot batches store
                 return next, manager
             })
+
+    /// 何も保持しないlease。
+    let private emptyLease () =
+        { new System.IDisposable with
+            member _.Dispose() = ()
+        }
 
     /// 呼び出し単位のスナップショットを取る。
     /// 返したIDisposableをdisposeするまで、このVersionのファイルは削除されない。
@@ -272,11 +288,7 @@ module internal RowStore =
     /// pinしないように、ここから現行Versionへrebindして使う。
     let acquireSnapshot (store: RowStore) =
         match store.Host with
-        | None ->
-            store,
-            { new System.IDisposable with
-                member _.Dispose() = ()
-            }
+        | None -> store, emptyLease ()
         | Some host ->
             let state, lease = host.AcquireCall()
 
@@ -298,21 +310,27 @@ module internal RowStore =
         finally
             lease.Dispose()
 
+    /// エントリが接頭辞の範囲内か。
+    let private entryWithinPrefixOf (prefix: byte array) (e: SstEntry) =
+        KeyBuilder.startsWithPrefix (SstEntry.key e) prefix
+
+    /// 物理キーから接頭辞を外した論理キーを持つエントリを作る。
+    let private logicalEntryOf (prefix: byte array) (e: SstEntry) =
+        let entryKey = SstEntry.key e
+        let key = Array.sub entryKey prefix.Length (entryKey.Length - prefix.Length)
+        SstEntry.withKey key e
+
     /// 接頭辞の境界で走査を止め、キーから接頭辞を外す1ステップ。
     let rec private scanWithinPrefixLoop (prefix: byte array) (current: SstScan) =
         match SstScan.next current with
         | Ok None -> ret None
         | Ok(Some(e, rest)) ->
-            let entryKey = SstEntry.key e
-
-            if not (KeyBuilder.startsWithPrefix entryKey prefix) then
+            if not (entryWithinPrefixOf prefix e) then
                 SstScan.dispose rest
                 ret None
             else
-                let key = Array.sub entryKey prefix.Length (entryKey.Length - prefix.Length)
-
                 Some(
-                    SstEntry.withKey key e,
+                    logicalEntryOf prefix e,
                     SstScan.ofStepWithClose (fun () -> scanWithinPrefixLoop prefix rest) (fun () ->
                         SstScan.dispose rest)
                 )
@@ -333,6 +351,22 @@ module internal RowStore =
             lease.Dispose()
             Error e
 
+    /// keyspaceの走査を開き、接頭辞を外してleaseを保持させる。
+    let private scanKeyspaceWith
+        (keyspace: string)
+        (openScan: IStorageEngine -> Result<SstScan, DbError>)
+        (store: RowStore)
+        =
+        let prefix = Keyspace.prefix keyspace
+        let store, lease = acquireSnapshot store
+
+        result {
+            let! e = ensure store
+            let! scan = openScan e
+            return scanWithinPrefix prefix scan
+        }
+        |> withVersionPin lease
+
     /// keyspaceをprefixで走査する（最新エントリ。値のfilterはしない）。
     /// 返すキーは接頭辞を外した論理キー。
     /// 1行要求されるまでSSTableのブロックを読まない。
@@ -344,18 +378,10 @@ module internal RowStore =
         (needsValues: bool)
         (store: RowStore)
         =
-        let prefix = Keyspace.prefix keyspace
-        let store, lease = acquireSnapshot store
-
-        result {
-            let! e = ensure store
-
-            let! scan =
-                e.ScanAtValues (Keyspace.prefixedKey keyspace startKey) limit visible needsValues
-
-            return scanWithinPrefix prefix scan
-        }
-        |> withVersionPin lease
+        scanKeyspaceWith
+            keyspace
+            (fun e -> e.ScanAtValues (Keyspace.prefixedKey keyspace startKey) limit visible needsValues)
+            store
 
     /// keyspaceを列マスク付きで走査する（必要な列だけ復号する）。
     let scanAtRawMasked
@@ -367,33 +393,28 @@ module internal RowStore =
         (scope: ScanScope option)
         (store: RowStore)
         =
-        let prefix = Keyspace.prefix keyspace
-        let store, lease = acquireSnapshot store
+        let scan =
+            scanKeyspaceWith
+                keyspace
+                (fun e -> e.ScanAtMasked (Keyspace.prefixedKey keyspace startKey) limit mask visible)
+                store
 
-        result {
-            let! e = ensure store
+        match scope with
+        | Some scope -> scan |> Result.map (SstScan.scoped scope)
+        | None -> scan
 
-            let! scan =
-                e.ScanAtMasked (Keyspace.prefixedKey keyspace startKey) limit mask visible
-
-            return scanWithinPrefix prefix scan
-        }
-        |> withVersionPin lease
-        |> fun scan ->
-            match scope with
-            | Some scope -> scan |> Result.map (SstScan.scoped scope)
-            | None -> scan
+    /// 値があるエントリだけを通す。
+    let private filterLive = SstScan.filter (fun e -> (SstEntry.value e).IsSome)
 
     /// keyspaceを走査する（制限なし・全列）。
     let scan (keyspace: string) (startKey: byte array) (limit: int) (store: RowStore) =
-        scanAtRawValues keyspace startKey limit None true store
-        |> Result.map (SstScan.filter (fun e -> (SstEntry.value e).IsSome))
+        scanAtRawValues keyspace startKey limit None true store |> Result.map filterLive
 
     /// keyspaceをキーだけ走査する（値は復号しない）。
     /// 削除・後始末など、キーしか使わない処理向け。
     let scanKeys (keyspace: string) (startKey: byte array) (limit: int) (store: RowStore) =
         scanAtRawMasked keyspace startKey limit [||] None None store
-        |> Result.map (SstScan.filter (fun e -> (SstEntry.value e).IsSome))
+        |> Result.map filterLive
 
     /// 走査から最大n個のキーを集める（末尾再帰）。
     [<TailCall>]
@@ -407,6 +428,23 @@ module internal RowStore =
             | Error e ->
                 SstScan.dispose scan
                 err e
+
+    /// 1チャンクのキーをtombstoneとしてcommitし、書き込む。
+    let private commitRemovalChunk
+        (space: string)
+        (chunk: byte array list)
+        (currentStore: RowStore)
+        (currentMgr: TransactionManager)
+        =
+        let mgr0, txn =
+            TransactionManager.beginTxnWithLimit (System.Int64.MaxValue |> Some) currentMgr
+
+        foldOk (fun t key -> ret (Transaction.remove space key t)) txn chunk
+        |> Result.bind (fun txn2 ->
+            TransactionManager.commit txn2 mgr0
+            |> Result.bind (fun (mgr1, _, batches) ->
+                writeBatchesWithSnapshotWith false 0UL batches currentStore
+                |> Result.map (fun store1 -> store1, mgr1)))
 
     /// 1チャンクずつtombstoneを書き、次のキーから走査し直す（末尾再帰）。
     [<TailCall>]
@@ -424,17 +462,8 @@ module internal RowStore =
                 match List.tryLast chunk with
                 | None -> ret (currentStore, currentMgr)
                 | Some lastKey ->
-                    let mgr0, txn =
-                        TransactionManager.beginTxnWithLimit (System.Int64.MaxValue |> Some) currentMgr
-
-                    match foldOk (fun t key -> ret (Transaction.remove space key t)) txn chunk with
-                    | Ok txn2 ->
-                        match TransactionManager.commit txn2 mgr0 with
-                        | Ok(mgr1, _, batches) ->
-                            match writeBatches batches currentStore with
-                            | Ok store1 -> clearKeyspaceLoop space (store1, mgr1) lastKey
-                            | Error e -> err e
-                        | Error e -> err e
+                    match commitRemovalChunk space chunk currentStore currentMgr with
+                    | Ok(store1, mgr1) -> clearKeyspaceLoop space (store1, mgr1) lastKey
                     | Error e -> err e
             | Error e -> err e
         | Error e -> err e
@@ -451,42 +480,50 @@ module internal RowStore =
     let clearKeyspaceChunks (mgr: TransactionManager) (space: string) (store: RowStore) =
         clearKeyspaceLoop space (store, mgr) [||]
 
+    /// formatマーカーを読み取る。
+    let private readFormatTextOf (format: System.IO.FileStream) =
+        protect (fun () ->
+            format.Position <- 0L
+            use buffer = new System.IO.MemoryStream()
+            format.CopyTo buffer
+            System.Text.Encoding.UTF8.GetString(buffer.ToArray()).Trim())
+
+    /// formatマーカーを書き込む。
+    let private writeFormatOf (format: System.IO.FileStream) =
+        protect (fun () ->
+            let bytes = System.Text.Encoding.UTF8.GetBytes(FormatVersion + "\n")
+            format.Position <- 0L
+            format.SetLength 0L
+            format.Write(bytes, 0, bytes.Length)
+            format.Flush true)
+
+    /// formatが不正なときのエラー。
+    let private invalidFormatError (root: string) =
+        sprintf "データベース%sのformatが不正です（%s）" root ProcessLock.FormatFileName
+        |> DbError.corruption
+        |> err
+
     /// formatマーカーを検証し、新規なら書く。
     /// ファイルは `ProcessLock` が `FileShare.None` で開いたままのストリームを使う
     /// （開き直すと自分のロックに弾かれる）。
     let private ensureFormat (root: string) (format: System.IO.FileStream) =
         result {
-            let! text =
-                protect (fun () ->
-                    format.Position <- 0L
-                    use buffer = new System.IO.MemoryStream()
-                    format.CopyTo buffer
-                    System.Text.Encoding.UTF8.GetString(buffer.ToArray()).Trim())
+            let! text = readFormatTextOf format
 
             if text = FormatVersion then
                 return ()
             elif text = "" then
-                do!
-                    protect (fun () ->
-                        let bytes = System.Text.Encoding.UTF8.GetBytes(FormatVersion + "\n")
-                        format.Position <- 0L
-                        format.SetLength 0L
-                        format.Write(bytes, 0, bytes.Length)
-                        format.Flush true)
-
+                do! writeFormatOf format
                 return ()
             else
-                return!
-                    sprintf "データベース%sのformatが不正です（%s）" root ProcessLock.FormatFileName
-                    |> DbError.corruption
-                    |> err
+                return! invalidFormatError root
         }
 
-    /// オープン失敗時に確保済みのengineとロックを解放する。
-    let private abandonOpen (engine: StorageEngine) (lease: ProcessLockLease) (e: DbError) =
-        protect (fun () -> StorageEngine.close engine |> ignore) |> ignore
-        lease.ForceRelease()
-        err e
+    /// coordinatorが使うstorageを作る。
+    let private coordinatorStorageOf (engine: StorageEngine) (options: RowStoreOptions) =
+        match options.CoordinatorStorageFactory with
+        | Some factory -> factory engine
+        | None -> CoordinatorStorage.disk engine None None
 
     /// background compaction用のcoordinatorを作る（無効ならNone）。
     let private createCoordinator
@@ -498,15 +535,10 @@ module internal RowStore =
         if not options.BackgroundCompaction then
             None
         else
-            let storage =
-                match options.CoordinatorStorageFactory with
-                | Some factory -> factory engine
-                | None -> CoordinatorStorage.disk engine None None
-
             new VersionCoordinator(
                 PublishedState.initial engine.Version engine.ManifestNumber,
                 (fun () -> runtime.OldestExcept(root, None)),
-                storage
+                coordinatorStorageOf engine options
             )
             |> Some
 
@@ -515,6 +547,55 @@ module internal RowStore =
         let runtime = RootRuntime()
         runtime, createCoordinator root engine options runtime
 
+    /// format検証に失敗したらロックを解放する。
+    let private ensureFormatOrRelease (root: string) (format: System.IO.FileStream) (lease: ProcessLockLease) =
+        match ensureFormat root format with
+        | Ok() -> ret ()
+        | Error e ->
+            lease.ForceRelease()
+            err e
+
+    /// engineを開き、失敗したらロックを解放する。
+    let private openEngineOrRelease (options: RowStoreOptions) (root: string) (lease: ProcessLockLease) =
+        match StorageEngine.openDatabaseWithOptions options.EngineOptions root with
+        | Ok engine -> ret engine
+        | Error e ->
+            lease.ForceRelease()
+            err e
+
+    /// オープン失敗時に確保済みのengineとロックを解放する。
+    let private abandonOpen (engine: StorageEngine) (lease: ProcessLockLease) (e: DbError) =
+        protect (fun () -> StorageEngine.close engine |> ignore) |> ignore
+        lease.ForceRelease()
+        err e
+
+    /// runtimeを作り、失敗したらengineとロックを解放する。
+    let private buildRuntimeOrAbandon
+        (root: string)
+        (engine: StorageEngine)
+        (options: RowStoreOptions)
+        (lease: ProcessLockLease)
+        =
+        match protect (fun () -> createRuntime root engine options) with
+        | Ok built -> ret built
+        | Error e -> abandonOpen engine lease e
+
+    /// 開いた構成からRowStoreを組み立てる。
+    let private storeOf
+        (root: string)
+        (engine: StorageEngine)
+        (lease: ProcessLockLease)
+        (runtime: RootRuntime)
+        (host: VersionCoordinator option)
+        =
+        {
+            Root = root
+            Engine = DiskStorageEngine engine :> IStorageEngine
+            Lock = Some lease
+            Host = host
+            Runtime = runtime
+        }
+
     /// DBを開く（新規ならルート直下に1本のLSMを作る）。
     /// 同じrootが既にこのプロセスで開かれていれば `IoError`。
     let private openStoreCore (takeOver: bool) (options: RowStoreOptions) (root: string) =
@@ -522,36 +603,10 @@ module internal RowStore =
             do! protect (fun () -> System.IO.Directory.CreateDirectory root |> ignore)
             let! token, format = ProcessLock.acquire root takeOver
             let lease = ProcessLockLease(root, token)
-
-            let! () =
-                match ensureFormat root format with
-                | Ok() -> ret ()
-                | Error e ->
-                    lease.ForceRelease()
-                    err e
-
-            let! engine =
-                match StorageEngine.openDatabaseWithOptions options.EngineOptions root with
-                | Ok engine -> ret engine
-                | Error e ->
-                    lease.ForceRelease()
-                    err e
-
-            let! built =
-                match protect (fun () -> createRuntime root engine options) with
-                | Ok built -> ret built
-                | Error e -> abandonOpen engine lease e
-
-            let runtime, host = built
-
-            return
-                {
-                    Root = root
-                    Engine = DiskStorageEngine engine :> IStorageEngine
-                    Lock = Some lease
-                    Host = host
-                    Runtime = runtime
-                }
+            do! ensureFormatOrRelease root format lease
+            let! engine = openEngineOrRelease options root lease
+            let! runtime, host = buildRuntimeOrAbandon root engine options lease
+            return storeOf root engine lease runtime host
         }
 
     /// DBを開く。同じrootが既にこのプロセスで開かれていれば `IoError`。
@@ -583,20 +638,23 @@ module internal RowStore =
             startBackground store
             store)
 
-    /// LSMをcloseし、プロセス間ロックを外す。
-    /// ロックの解除は二重Closeでも無害（トークンは一度しか外れない）。
-    let close (store: RowStore) =
-        let engine =
-            match store.Host with
-            | None -> store.Engine
-            | Some host ->
-                host.Shutdown()
-                store.Engine.WithHostState host.Current
+    /// close対象のengine（hostを止めて現行状態へrebindする）。
+    let private engineForClose (store: RowStore) =
+        match store.Host with
+        | None -> store.Engine
+        | Some host ->
+            host.Shutdown()
+            store.Engine.WithHostState host.Current
 
-        let outcome = engine.Close()
-
+    /// プロセス間ロックを外す。
+    let private releaseLock (store: RowStore) =
         match store.Lock with
         | Some lease -> lease.ForceRelease()
         | None -> ()
 
+    /// LSMをcloseし、プロセス間ロックを外す。
+    /// ロックの解除は二重Closeでも無害（トークンは一度しか外れない）。
+    let close (store: RowStore) =
+        let outcome = (engineForClose store).Close()
+        releaseLock store
         outcome

@@ -44,7 +44,7 @@ let private waitIdle (host: VersionCoordinator) =
     Assert.True(SpinWait.SpinUntil((fun () -> host.IsIdle), 10000), "worker が idle になりません")
 
 let private writeWithSeq (store: RowStore) (seqNo: SeqNo) (i: int) =
-    ok (RowStore.writeBatches [ ("t", [| Entry.put (intKey i) seqNo (intRow i) |]) ] store)
+    ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ ("t", [| Entry.put (intKey i) seqNo (intRow i) |]) ] store)
 
 let private writeOne (store: RowStore) (i: int) = writeWithSeq store (uint64 i) i
 
@@ -476,7 +476,8 @@ let ``background compaction: 開始後に古いsnapshotが現れたら境界を�
             for i in 1..4 do
                 current <-
                     ok (
-                        RowStore.writeBatchesWithSnapshot
+                        RowStore.writeBatchesWithSnapshotWith
+                            false
                             6UL
                             [ ("t", [| Entry.put (intKey i) (uint64 i) (intRow i) |]) ]
                             current

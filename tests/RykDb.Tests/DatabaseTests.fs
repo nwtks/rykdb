@@ -469,7 +469,9 @@ let ``RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`` () =
 
             let key = ok (KeyBuilder.ofValues [| SqlValue.Int 1L |])
             let entry = Entry.put key 500UL [| SqlValue.Int 7L |]
-            let store = ok (RowStore.writeBatches [ (Keyspace.table "t", [| entry |]) ] store)
+
+            let store =
+                ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ (Keyspace.table "t", [| entry |]) ] store)
 
             // engineのNextSeqNoが戻った状態（失敗したDDLでホストが保存しない状態）でも、
             // 書込み済みのSeqNoを下回らない。
@@ -601,7 +603,13 @@ let ``Session: CREATE INDEXは残った索引エントリを消してからbackf
         let store = ok (RowStore.openStore dir)
 
         let store =
-            ok (RowStore.writeBatches [ (Keyspace.index "ix_a", [| Entry.put staleKey 1UL staleValue |]) ] store)
+            ok (
+                RowStore.writeBatchesWithSnapshotWith
+                    false
+                    0UL
+                    [ (Keyspace.index "ix_a", [| Entry.put staleKey 1UL staleValue |]) ]
+                    store
+            )
 
         ok (RowStore.close store)
 
@@ -623,7 +631,13 @@ let ``Session: カタログ保存前に落ちたCREATE INDEXの孤児をopen時�
         let store = ok (RowStore.openStore dir)
 
         let store =
-            ok (RowStore.writeBatches [ (Keyspace.index "ix_a", [| Entry.put staleKey 1UL Array.empty |]) ] store)
+            ok (
+                RowStore.writeBatchesWithSnapshotWith
+                    false
+                    0UL
+                    [ (Keyspace.index "ix_a", [| Entry.put staleKey 1UL Array.empty |]) ]
+                    store
+            )
 
         ok (DropCleanup.add store.Root [ Keyspace.index "ix_a" ])
         ok (RowStore.close store)
@@ -687,7 +701,9 @@ let ``Session: DROP TABLEは索引keyspaceの孤児エントリも消す`` () =
 
         let store =
             ok (
-                RowStore.writeBatches
+                RowStore.writeBatchesWithSnapshotWith
+                    false
+                    0UL
                     [ (Keyspace.index "ix_g", [| Entry.put staleKey 1000UL (Array.empty: Row) |]) ]
                     store
             )
@@ -967,7 +983,9 @@ let ``Session: カタログ破損で開くのに失敗してもロックを解�
 
         let store =
             ok (
-                RowStore.writeBatches
+                RowStore.writeBatchesWithSnapshotWith
+                    false
+                    0UL
                     [
                         (Keyspace.CatalogKeyspace,
                          [|

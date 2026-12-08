@@ -352,7 +352,9 @@ let ``Catalog.load: 未知のキーや不正な値は読み飛ばす`` () =
                 Entry.put (utf8 "table:people2") 103UL [| SqlValue.Text asText |]
             |]
 
-        let store = ok (RowStore.writeBatches [ (Keyspace.CatalogKeyspace, entries) ] store)
+        let store =
+            ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ (Keyspace.CatalogKeyspace, entries) ] store)
+
         let loaded = ok (Catalog.load store)
         Assert.Equal<int>(2, loaded.Tables.Length)
         Assert.True(Catalog.findTable "people2" loaded |> Option.isSome)
@@ -365,7 +367,9 @@ let ``Catalog.load: 壊れた定義はエラー`` () =
 
         let store =
             ok (
-                RowStore.writeBatches
+                RowStore.writeBatchesWithSnapshotWith
+                    false
+                    0UL
                     [
                         (Keyspace.CatalogKeyspace, [| Entry.put (utf8 "table:broken") 1UL [| SqlValue.Blob [||] |] |])
                     ]
@@ -377,7 +381,9 @@ let ``Catalog.load: 壊れた定義はエラー`` () =
         // 索引定義も同様
         let store =
             ok (
-                RowStore.writeBatches
+                RowStore.writeBatchesWithSnapshotWith
+                    false
+                    0UL
                     [
                         (Keyspace.CatalogKeyspace, [| Entry.put (utf8 "index:broken") 2UL [| SqlValue.Blob [||] |] |])
                     ]

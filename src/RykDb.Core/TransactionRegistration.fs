@@ -107,8 +107,8 @@ type internal SnapshotRegistry() =
 
     /// 登録が指定された自身のものか。
     let isSelf
-        (registration: ActiveRegistration option)
         (pair: System.Collections.Generic.KeyValuePair<ActiveRegistration, uint64>)
+        (registration: ActiveRegistration option)
         =
         match registration with
         | Some reg -> System.Object.ReferenceEquals(reg, pair.Key)
@@ -116,13 +116,13 @@ type internal SnapshotRegistry() =
 
     /// 登録列から最古のsnapshotを求める（自身は除外）。
     let foldOldest
-        (registration: ActiveRegistration option)
         (inner: System.Collections.Concurrent.ConcurrentDictionary<ActiveRegistration, uint64>)
+        (registration: ActiveRegistration option)
         =
         inner
         |> Seq.fold
             (fun acc pair ->
-                if isSelf registration pair then
+                if isSelf pair registration then
                     acc
                 else
                     match acc with
@@ -154,7 +154,7 @@ type internal SnapshotRegistry() =
         let key = RootKey.normalize root
 
         match byRoot.TryGetValue key with
-        | true, inner -> foldOldest registration inner
+        | true, inner -> foldOldest inner registration
         | _ -> None
 
     /// そのrootに明示transactionの登録が残っているか（DDLの可否判定）。
@@ -173,7 +173,7 @@ type internal SnapshotRegistry() =
         | true, inner ->
             inner
             |> Seq.exists (fun pair ->
-                not (isSelf registration pair)
+                not (isSelf pair registration)
                 && pair.Key.Kind = ActiveRegistrationKind.Transaction)
         | _ -> false
 

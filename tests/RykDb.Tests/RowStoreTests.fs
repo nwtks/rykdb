@@ -62,7 +62,7 @@ let private rowOf (id: int) (email: string) (age: int) =
 /// transactionのバッファをDBに流し込む。
 let private commitInto (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
     let batches = Transaction.toEntries nextSeq txn |> fst
-    RowStore.writeBatches batches store |> ok
+    RowStore.writeBatchesWithSnapshotWith false 0UL batches store |> ok
 
 /// 1行をtransactionに積む（まだDBには入らない）。
 let private insertWithKey (key: byte array) (txn: Transaction) (schema: TableSchema) (row: Row) =
@@ -190,10 +190,16 @@ let ``RowStore: compaction失敗後もflush結果を保持し、再起動でcomm
 
         // 1回目のwriteでflush + compactionが走り、compactionはf2で失敗する。
         let store =
-            ok (RowStore.writeBatches [ ("t", [| Entry.put (intKey 5) 5UL (intRow 5) |]) ] store)
+            ok (
+                RowStore.writeBatchesWithSnapshotWith
+                    false
+                    0UL
+                    [ ("t", [| Entry.put (intKey 5) 5UL (intRow 5) |]) ]
+                    store
+            )
 
         // 2回目のwriteはflush済みの新しいWALに載る。
-        ok (RowStore.writeBatches [ ("t", [| Entry.put (intKey 6) 6UL (intRow 6) |]) ] store)
+        ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ ("t", [| Entry.put (intKey 6) 6UL (intRow 6) |]) ] store)
         |> ignore
 
         // クラッシュ相当: 同じディレクトリを開き直す。
@@ -236,7 +242,7 @@ let ``RowStore: compaction失敗で中断した走査は入力SSTableのハン�
 
         let store = openStoreWith dir (DiskStorageEngine engine :> IStorageEngine)
         // flush後のcompactionはf2で失敗し、他の入力の走査は途中で捨てられる。
-        ok (RowStore.writeBatches [ ("t", [| Entry.put (intKey 5) 5UL (intRow 5) |]) ] store)
+        ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ ("t", [| Entry.put (intKey 5) 5UL (intRow 5) |]) ] store)
         |> ignore
 
         // 捨てた走査がハンドルを残していると共有違反になる。
@@ -405,7 +411,9 @@ let ``RowStore: 前方一致するkeyspace名でもキーが混ざらない`` ()
 
         let store =
             ok (
-                RowStore.writeBatches
+                RowStore.writeBatchesWithSnapshotWith
+                    false
+                    0UL
                     [
                         spaceA, [| Entry.put (intKey 1) 1UL (intRow 1) |]
                         spaceB, [| Entry.put (intKey 1) 2UL (intRow 2) |]
@@ -426,7 +434,7 @@ let ``RowStore: 複数keyspaceの書き込みは1回のWALバッチで回復す�
         let store = ok (RowStore.openStore dir)
         let b1 = "t:a", [| Entry.put (intKey 1) 1UL (intRow 1) |]
         let b2 = "t:b", [| Entry.put (intKey 2) 2UL (intRow 2) |]
-        ok (RowStore.writeBatches [ b1; b2 ] store) |> ignore
+        ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ b1; b2 ] store) |> ignore
 
         // closeせずに開き直す（WALだけが残ったクラッシュ状態）。
         let reopened = ok (RowStore.openStoreTakingOver dir)
@@ -515,7 +523,8 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも全件を消す``
         let entries =
             [| for i in 0..8200 -> Entry.put (intKey i) (uint64 (i + 1)) (intRow i) |]
 
-        let store = ok (RowStore.writeBatches [ (space, entries) ] store)
+        let store =
+            ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ (space, entries) ] store)
 
         // 既存エントリより大きいSeqNoからtombstoneを採番する（実運用の再オープン相当）。
         let mgr =
@@ -551,7 +560,8 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも走査のハン�
             let entries =
                 [| for i in 0..8200 -> Entry.put (intKey i) (uint64 (i + 1)) (intRow i) |]
 
-            let store = ok (RowStore.writeBatches [ (space, entries) ] store)
+            let store =
+                ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ (space, entries) ] store)
 
             let mgr =
                 { TransactionManager.create () with

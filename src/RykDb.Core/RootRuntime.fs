@@ -19,6 +19,7 @@ type internal RootRuntime() =
     /// 同期ストアはVersionを公開しないため、これが唯一の記録になる。
     let mutable seqNoHighWater = 0UL
 
+    [<TailCall>]
     let rec advanceSeqNoHighWaterLoop (seq: uint64) (current: uint64) =
         if seq > current then
             let seen =

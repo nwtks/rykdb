@@ -444,8 +444,6 @@ module internal StorageEngine =
             else
                 ret (engine, None))
 
-
-
     /// 空のengineを組み立てる。
     let private emptyEngine (dir: string) =
         {

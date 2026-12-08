@@ -82,7 +82,7 @@ let private deleteRow (txn: Transaction) (schema: TableSchema) (oldRow: Row) =
 /// transactionのバッファをDBに流し込む。
 let private commitInto (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
     let batches = Transaction.toEntries nextSeq txn |> fst
-    RowStore.writeBatches batches store |> ok |> ignore
+    RowStore.writeBatchesWithSnapshotWith false 0UL batches store |> ok |> ignore
 
 /// 読み取り用の空transaction。
 let private emptyTxn = Transaction.create 0UL<txnId> { SeqNo = 0UL }

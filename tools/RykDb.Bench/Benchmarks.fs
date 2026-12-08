@@ -881,7 +881,10 @@ type StorageBenchmarks() =
         let opened =
             RowStore.openStoreWithOptions RowStoreOptions.Background root |> Check.ok
 
-        let opened = RowStore.writeBatches [ ("t", entries ()) ] opened |> Check.ok
+        let opened =
+            RowStore.writeBatchesWithSnapshotWith false 0UL [ ("t", entries ()) ] opened
+            |> Check.ok
+
         RowStore.close opened |> Check.ok
         store <- RowStore.openStoreWithOptions RowStoreOptions.Background root |> Check.ok
         let byStore = RowStore.getAtMasked "t" key mask None store |> Check.ok
