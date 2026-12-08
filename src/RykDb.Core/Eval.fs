@@ -376,27 +376,33 @@ module internal Eval =
     let private orValue (l: SqlValue) (r: SqlValue) =
         ofTruth (TruthValue.or2 (truthOfValue l) (truthOfValue r))
 
+    /// NOTの結果。
+    let private notValueOf (v: SqlValue) =
+        DbOk(
+            match truthOfValue v with
+            | TruthValue.True -> SqlValue.FalseValue
+            | TruthValue.False -> SqlValue.TrueValue
+            | TruthValue.Unknown -> SqlValue.Null
+        )
+
+    /// 符号反転の結果。
+    let private negValueOf (v: SqlValue) =
+        if SqlValue.isNull v then
+            DbOk SqlValue.Null
+        else
+            match v with
+            | SqlValue.Int i when i = System.Int64.MinValue -> DbErr(DbError.constraintViolation "符号反転の結果が範囲を超えました")
+            | SqlValue.Int i -> DbOk(SqlValue.Int -i)
+            | SqlValue.Real f -> DbOk(SqlValue.vReal -f)
+            | SqlValue.Decimal d -> DbOk(SqlValue.Decimal -d)
+            | _ -> DbErr(sprintf "'-' は数値に適用できません: %s" (SqlLiteral.toSqlLiteral v) |> DbError.typeError)
+
     /// 単項演算子の結果。
     let private unaryValueOf (op: UnaryOp) (v: SqlValue) =
         match op with
-        | UnaryOp.Not ->
-            DbOk(
-                match truthOfValue v with
-                | TruthValue.True -> SqlValue.FalseValue
-                | TruthValue.False -> SqlValue.TrueValue
-                | TruthValue.Unknown -> SqlValue.Null
-            )
+        | UnaryOp.Not -> notValueOf v
         | UnaryOp.Pos -> DbOk v
-        | UnaryOp.Neg ->
-            if SqlValue.isNull v then
-                DbOk SqlValue.Null
-            else
-                match v with
-                | SqlValue.Int i when i = System.Int64.MinValue -> DbErr(DbError.constraintViolation "符号反転の結果が範囲を超えました")
-                | SqlValue.Int i -> DbOk(SqlValue.Int -i)
-                | SqlValue.Real f -> DbOk(SqlValue.vReal -f)
-                | SqlValue.Decimal d -> DbOk(SqlValue.Decimal -d)
-                | _ -> DbErr(sprintf "'-' は数値に適用できません: %s" (SqlLiteral.toSqlLiteral v) |> DbError.typeError)
+        | UnaryOp.Neg -> negValueOf v
 
     /// AND / ORの短絡値。
     let private binaryShortOf (op: BinaryOp) (v: SqlValue) =
@@ -404,6 +410,42 @@ module internal Eval =
         | BinaryOp.And when v = SqlValue.FalseValue -> Some SqlValue.FalseValue
         | BinaryOp.Or when v = SqlValue.TrueValue -> Some SqlValue.TrueValue
         | _ -> None
+
+    /// 文字列連結の結果。
+    let private concatValueOf (l: SqlValue) (r: SqlValue) =
+        if SqlValue.isNull l || SqlValue.isNull r then
+            DbOk SqlValue.Null
+        else
+            DbOk(SqlValue.Text(SqlValue.toDisplayString l + SqlValue.toDisplayString r))
+
+    /// LIKE演算子の結果。
+    let private likeBinaryValueOf (resolve: Prepared) (l: SqlValue) (r: SqlValue) =
+        if SqlValue.isNull l || SqlValue.isNull r then
+            DbOk SqlValue.Null
+        else
+            DbOk(
+                SqlValue.ofBool (
+                    likeMatches resolve Scalar.NoEscape (SqlValue.toDisplayString r) (SqlValue.toDisplayString l)
+                )
+            )
+
+    /// 比較演算子の結果。
+    let private comparisonBinaryValueOf =
+        function
+        | BinaryOp.Eq -> compare CompareOp.Eq
+        | BinaryOp.Ne -> compare CompareOp.Ne
+        | BinaryOp.Lt -> compare CompareOp.Lt
+        | BinaryOp.Le -> compare CompareOp.Le
+        | BinaryOp.Gt -> compare CompareOp.Gt
+        | BinaryOp.Ge -> compare CompareOp.Ge
+        | _ -> fun _ _ -> DbOk SqlValue.Null
+
+    /// 論理演算子の結果。
+    let private logicalBinaryValueOf =
+        function
+        | BinaryOp.And -> fun l r -> DbOk(andValue l r)
+        | BinaryOp.Or -> fun l r -> DbOk(orValue l r)
+        | _ -> fun _ _ -> DbOk SqlValue.Null
 
     /// 二項演算子の結果。
     let private binaryValueOf (resolve: Prepared) (op: BinaryOp) (l: SqlValue) (r: SqlValue) =
@@ -413,28 +455,16 @@ module internal Eval =
         | BinaryOp.Mul -> arith Mul l r
         | BinaryOp.Div -> arith Div l r
         | BinaryOp.Mod -> arith Mod l r
-        | BinaryOp.Concat ->
-            if SqlValue.isNull l || SqlValue.isNull r then
-                DbOk SqlValue.Null
-            else
-                DbOk(SqlValue.Text(SqlValue.toDisplayString l + SqlValue.toDisplayString r))
-        | BinaryOp.Like ->
-            if SqlValue.isNull l || SqlValue.isNull r then
-                DbOk SqlValue.Null
-            else
-                DbOk(
-                    SqlValue.ofBool (
-                        likeMatches resolve Scalar.NoEscape (SqlValue.toDisplayString r) (SqlValue.toDisplayString l)
-                    )
-                )
-        | BinaryOp.Eq -> compare CompareOp.Eq l r
-        | BinaryOp.Ne -> compare CompareOp.Ne l r
-        | BinaryOp.Lt -> compare CompareOp.Lt l r
-        | BinaryOp.Le -> compare CompareOp.Le l r
-        | BinaryOp.Gt -> compare CompareOp.Gt l r
-        | BinaryOp.Ge -> compare CompareOp.Ge l r
-        | BinaryOp.And -> DbOk(andValue l r)
-        | BinaryOp.Or -> DbOk(orValue l r)
+        | BinaryOp.Concat -> concatValueOf l r
+        | BinaryOp.Like -> likeBinaryValueOf resolve l r
+        | BinaryOp.Eq
+        | BinaryOp.Ne
+        | BinaryOp.Lt
+        | BinaryOp.Le
+        | BinaryOp.Gt
+        | BinaryOp.Ge -> comparisonBinaryValueOf op l r
+        | BinaryOp.And
+        | BinaryOp.Or -> logicalBinaryValueOf op l r
 
     /// BETWEENの3値結果。
     let private betweenValueOf (x: SqlValue) (lo: SqlValue) (hi: SqlValue) (negated: bool) =
@@ -542,159 +572,267 @@ module internal Eval =
 
     /// 式評価機。
     /// 降りる／上がるを継続スタックKontでつなぐ（CPS）。
-    /// 再帰はこの関数の自己再帰だけなので全部末尾位置になり、
+    /// 再帰は相互再帰だけで、呼び出しはすべて末尾位置なので
     /// 式の深さ・INの候補数に依存せずスタックは一定（継続はヒープのリストに積む）。
     /// `resolve` は計画時に作った評価準備（`Eval.prepare`）で、
     /// 列解決とLIKEのコンパイルを済ませてある。
     [<TailCall>]
     let rec private step (resolve: Prepared) (row: RowView) (kont: Kont list) =
         function
-        | Descend e ->
-            match e with
-            | Expr.Literal l -> step resolve row kont (Arrive l.ToSqlValue)
-            | Expr.Value v -> step resolve row kont (Arrive v)
-            | Expr.Subquery _
-            | Expr.Exists _
-            | Expr.InSubquery _ -> DbErr(DbError.create ErrorKind.SyntaxError "サブクエリはここでは使えません")
-            | Expr.CorrelatedSubquery c ->
-                match c.Run(row.ToArray()) with
-                | Error er -> DbErr er
-                | Ok v -> step resolve row kont (Arrive v)
-            | Expr.Column c ->
-                match resolve.Resolve c with
-                | Error er -> DbErr er
-                | Ok i ->
-                    match valueAt row i e with
-                    | DbErr er -> DbErr er
-                    | DbOk v -> step resolve row kont (Arrive v)
-            | Expr.Name n ->
-                let probeRef = { Qualifier = None; Name = n }
-
-                match resolve.Resolve probeRef with
-                | Error _ -> DbErr(sprintf "'%s' は列でも関数でもありません" n |> DbError.name)
-                | Ok i ->
-                    match valueAt row i e with
-                    | DbErr er -> DbErr er
-                    | DbOk v -> step resolve row kont (Arrive v)
-            | Expr.Star -> DbErr(DbError.create ErrorKind.SyntaxError "'*' はここでは使えません")
-            | Expr.QualifiedStar q -> DbErr(sprintf "'%s.*' はここでは使えません" q |> DbError.name)
-            | Expr.Unary(op, x) -> step resolve row (KUnary op :: kont) (Descend x)
-            | Expr.Binary(op, a, b) -> step resolve row (KBinaryL(op, b) :: kont) (Descend a)
-            | Expr.IsNull(x, negated) -> step resolve row (KIsNull negated :: kont) (Descend x)
-            | Expr.IsTruth(x, expected, negated) -> step resolve row (KIsTruth(expected, negated) :: kont) (Descend x)
-            | Expr.Between(x, lo, hi, negated) -> step resolve row (KBetweenX(lo, hi, negated) :: kont) (Descend x)
-            | Expr.InList(x, list, negated) -> step resolve row (KInX(list, negated) :: kont) (Descend x)
-            | Expr.InSet(x, set, negated) -> step resolve row (KInSet(set, negated) :: kont) (Descend x)
-            | Expr.Like(x, p, negated, esc) -> step resolve row (KLikeX(p, negated, esc) :: kont) (Descend x)
-            | Expr.Case(branches, elseE) ->
-                match branches with
-                | (w, t) :: tail -> step resolve row (KCaseWhen((w, t), tail, elseE) :: kont) (Descend w)
-                | [] ->
-                    match elseE with
-                    | Some rest -> step resolve row kont (Descend rest)
-                    | None -> step resolve row kont (Arrive SqlValue.Null)
-            | Expr.FuncCall(n, args) ->
-                if SqlName.equal n "COALESCE" then
-                    match args with
-                    | a :: tail -> step resolve row (KCoalesce tail :: kont) (Descend a)
-                    | [] -> step resolve row kont (Arrive SqlValue.Null)
-                else
-                    match args with
-                    | a :: tail -> step resolve row (KFuncArg(n, [], tail) :: kont) (Descend a)
-                    | [] ->
-                        match Scalar.applyFunc n [||] with
-                        | Error er -> DbErr er
-                        | Ok v -> step resolve row kont (Arrive v)
-            | Expr.Cast(x, dt) -> step resolve row (KCast dt :: kont) (Descend x)
-            | Expr.Default -> DbErr(DbError.create ErrorKind.SyntaxError "DEFAULTはINSERTのVALUESでのみ使えます")
-            | Expr.AggCall(f, _, _) -> DbErr(sprintf "%sは集約なのでここでは評価できません" f.Name |> DbError.name)
+        | Descend e -> descend resolve row kont e
         | Arrive v ->
             match kont with
             | [] -> DbOk v
-            | KUnary op :: rest ->
-                match unaryValueOf op v with
-                | DbErr er -> DbErr er
-                | DbOk res -> step resolve row rest (Arrive res)
-            | KBinaryL(op, b) :: rest ->
-                match binaryShortOf op v with
-                | Some res -> step resolve row rest (Arrive res)
-                | None -> step resolve row (KBinaryR(op, v) :: rest) (Descend b)
-            | KBinaryR(op, l) :: rest ->
-                match binaryValueOf resolve op l v with
-                | DbErr er -> DbErr er
-                | DbOk res -> step resolve row rest (Arrive res)
-            | KIsNull negated :: rest ->
-                let isNull = SqlValue.isNull v
-                step resolve row rest (Arrive(SqlValue.ofBool (if negated then not isNull else isNull)))
-            | KIsTruth(expected, negated) :: rest ->
-                let result = truthOfValue v = expected
-                step resolve row rest (Arrive(SqlValue.ofBool (if negated then not result else result)))
-            | KCast dt :: rest ->
-                match SqlValue.cast dt v with
+            | k :: rest -> arrive resolve row rest v k
+
+    /// 式を1つ降りる（評価機のDescend側）。
+    and [<TailCall>] private descend (resolve: Prepared) (row: RowView) (kont: Kont list) =
+        function
+        | Expr.Literal l -> step resolve row kont (Arrive l.ToSqlValue)
+        | Expr.Value v -> step resolve row kont (Arrive v)
+        | Expr.Subquery _
+        | Expr.Exists _
+        | Expr.InSubquery _ -> DbErr(DbError.create ErrorKind.SyntaxError "サブクエリはここでは使えません")
+        | Expr.CorrelatedSubquery c ->
+            match c.Run(row.ToArray()) with
+            | Error er -> DbErr er
+            | Ok v -> step resolve row kont (Arrive v)
+        | Expr.Column c as e -> descendColumn resolve row kont c e
+        | Expr.Name n as e -> descendName resolve row kont n e
+        | Expr.Star -> DbErr(DbError.create ErrorKind.SyntaxError "'*' はここでは使えません")
+        | Expr.QualifiedStar q -> DbErr(sprintf "'%s.*' はここでは使えません" q |> DbError.name)
+        | Expr.Unary(op, x) -> step resolve row (KUnary op :: kont) (Descend x)
+        | Expr.Binary(op, a, b) -> step resolve row (KBinaryL(op, b) :: kont) (Descend a)
+        | Expr.IsNull(x, negated) -> step resolve row (KIsNull negated :: kont) (Descend x)
+        | Expr.IsTruth(x, expected, negated) -> step resolve row (KIsTruth(expected, negated) :: kont) (Descend x)
+        | Expr.Between(x, lo, hi, negated) -> step resolve row (KBetweenX(lo, hi, negated) :: kont) (Descend x)
+        | Expr.InList(x, list, negated) -> step resolve row (KInX(list, negated) :: kont) (Descend x)
+        | Expr.InSet(x, set, negated) -> step resolve row (KInSet(set, negated) :: kont) (Descend x)
+        | Expr.Like(x, p, negated, esc) -> step resolve row (KLikeX(p, negated, esc) :: kont) (Descend x)
+        | Expr.Case(branches, elseE) -> descendCase resolve row kont branches elseE
+        | Expr.FuncCall(n, args) -> descendFuncCall resolve row kont n args
+        | Expr.Cast(x, dt) -> step resolve row (KCast dt :: kont) (Descend x)
+        | Expr.Default -> DbErr(DbError.create ErrorKind.SyntaxError "DEFAULTはINSERTのVALUESでのみ使えます")
+        | Expr.AggCall(f, _, _) -> DbErr(sprintf "%sは集約なのでここでは評価できません" f.Name |> DbError.name)
+
+    /// 列参照を解決し、値を1つ上げる（評価機のDescend側）。
+    and [<TailCall>] private descendColumn
+        (resolve: Prepared)
+        (row: RowView)
+        (kont: Kont list)
+        (c: ColumnRef)
+        (e: Expr)
+        =
+        match resolve.Resolve c with
+        | Error er -> DbErr er
+        | Ok i ->
+            match valueAt row i e with
+            | DbErr er -> DbErr er
+            | DbOk v -> step resolve row kont (Arrive v)
+
+    /// 名前参照を列として解決し、値を1つ上げる（解決できなければNameError）。
+    and [<TailCall>] private descendName (resolve: Prepared) (row: RowView) (kont: Kont list) (n: string) (e: Expr) =
+        let probeRef = { Qualifier = None; Name = n }
+
+        match resolve.Resolve probeRef with
+        | Error _ -> DbErr(sprintf "'%s' は列でも関数でもありません" n |> DbError.name)
+        | Ok i ->
+            match valueAt row i e with
+            | DbErr er -> DbErr er
+            | DbOk v -> step resolve row kont (Arrive v)
+
+    /// CASEの最初のWHEN（無ければELSE）の評価を開始する。
+    and [<TailCall>] private descendCase
+        (resolve: Prepared)
+        (row: RowView)
+        (kont: Kont list)
+        (branches: (Expr * Expr) list)
+        (elseExpr: Expr option)
+        =
+        match branches with
+        | (w, t) :: tail -> step resolve row (KCaseWhen((w, t), tail, elseExpr) :: kont) (Descend w)
+        | [] ->
+            match elseExpr with
+            | Some elseTree -> step resolve row kont (Descend elseTree)
+            | None -> step resolve row kont (Arrive SqlValue.Null)
+
+    /// 関数呼び出しの引数評価を開始する（COALESCEはNULLのときだけ次を評価する）。
+    and [<TailCall>] private descendFuncCall
+        (resolve: Prepared)
+        (row: RowView)
+        (kont: Kont list)
+        (n: string)
+        (args: Expr list)
+        =
+        if SqlName.equal n "COALESCE" then
+            match args with
+            | a :: tail -> step resolve row (KCoalesce tail :: kont) (Descend a)
+            | [] -> step resolve row kont (Arrive SqlValue.Null)
+        else
+            match args with
+            | a :: tail -> step resolve row (KFuncArg(n, [], tail) :: kont) (Descend a)
+            | [] ->
+                match Scalar.applyFunc n [||] with
                 | Error er -> DbErr er
-                | Ok res -> step resolve row rest (Arrive res)
-            | KBetweenX(lo, hi, negated) :: rest -> step resolve row (KBetweenLo(v, hi, negated) :: rest) (Descend lo)
-            | KBetweenLo(x, hi, negated) :: rest -> step resolve row (KBetweenHi(x, v, negated) :: rest) (Descend hi)
-            | KBetweenHi(x, lov, negated) :: rest ->
-                match betweenValueOf x lov v negated with
-                | DbErr er -> DbErr er
-                | DbOk res -> step resolve row rest (Arrive res)
-            | KInX(list, negated) :: rest ->
-                match list with
-                | [] -> step resolve row rest (Arrive(SqlValue.ofBool negated))
-                | cand :: tail -> step resolve row (KInArg(v, negated, tail, false) :: rest) (Descend cand)
-            | KInArg(x, negated, tail, sawUnknown) :: rest ->
-                match truthOf CompareOp.Eq x v with
-                | DbErr er -> DbErr er
-                | DbOk TruthValue.True -> step resolve row rest (Arrive(SqlValue.ofBool (not negated)))
-                | DbOk tv ->
-                    let saw = sawUnknown || tv = TruthValue.Unknown
+                | Ok v -> step resolve row kont (Arrive v)
 
-                    match tail with
-                    | [] -> step resolve row rest (Arrive(inListFinalOf negated saw))
-                    | cand :: more -> step resolve row (KInArg(x, negated, more, saw) :: rest) (Descend cand)
-            | KInSet(set, negated) :: rest ->
-                match inSetValueOf set v negated with
+    /// 値が1つ上がってきた（評価機のArrive側）。
+    and [<TailCall>] private arrive (resolve: Prepared) (row: RowView) (rest: Kont list) (v: SqlValue) =
+        function
+        | KUnary op ->
+            match unaryValueOf op v with
+            | DbErr er -> DbErr er
+            | DbOk res -> step resolve row rest (Arrive res)
+        | KBinaryL(op, b) ->
+            match binaryShortOf op v with
+            | Some res -> step resolve row rest (Arrive res)
+            | None -> step resolve row (KBinaryR(op, v) :: rest) (Descend b)
+        | KBinaryR(op, l) ->
+            match binaryValueOf resolve op l v with
+            | DbErr er -> DbErr er
+            | DbOk res -> step resolve row rest (Arrive res)
+        | KIsNull negated ->
+            let isNull = SqlValue.isNull v
+            step resolve row rest (Arrive(SqlValue.ofBool (if negated then not isNull else isNull)))
+        | KIsTruth(expected, negated) ->
+            let result = truthOfValue v = expected
+            step resolve row rest (Arrive(SqlValue.ofBool (if negated then not result else result)))
+        | KCast dt ->
+            match SqlValue.cast dt v with
+            | Error er -> DbErr er
+            | Ok res -> step resolve row rest (Arrive res)
+        | KBetweenX(lo, hi, negated) -> step resolve row (KBetweenLo(v, hi, negated) :: rest) (Descend lo)
+        | KBetweenLo(x, hi, negated) -> step resolve row (KBetweenHi(x, v, negated) :: rest) (Descend hi)
+        | KBetweenHi(x, lov, negated) ->
+            match betweenValueOf x lov v negated with
+            | DbErr er -> DbErr er
+            | DbOk res -> step resolve row rest (Arrive res)
+        | KInX(list, negated) ->
+            match list with
+            | [] -> step resolve row rest (Arrive(SqlValue.ofBool negated))
+            | cand :: tail -> step resolve row (KInArg(v, negated, tail, false) :: rest) (Descend cand)
+        | KInArg(x, negated, tail, sawUnknown) -> arriveInArg resolve row rest v x negated tail sawUnknown
+        | KInSet(set, negated) ->
+            match inSetValueOf set v negated with
+            | DbErr er -> DbErr er
+            | DbOk res -> step resolve row rest (Arrive res)
+        | KLikeX(p, negated, esc) -> step resolve row (KLikeP(v, negated, esc) :: rest) (Descend p)
+        | KLikeP(x, negated, esc) ->
+            match esc with
+            | None ->
+                match likeValueOf resolve x v negated with
                 | DbErr er -> DbErr er
                 | DbOk res -> step resolve row rest (Arrive res)
-            | KLikeX(p, negated, esc) :: rest -> step resolve row (KLikeP(v, negated, esc) :: rest) (Descend p)
-            | KLikeP(x, negated, esc) :: rest ->
-                match esc with
-                | None ->
-                    match likeValueOf resolve x v negated with
-                    | DbErr er -> DbErr er
-                    | DbOk res -> step resolve row rest (Arrive res)
-                | Some escExpr -> step resolve row (KLikeE(x, v, negated) :: rest) (Descend escExpr)
-            | KLikeE(x, pattern, negated) :: rest ->
-                match likeWithEscapeValueOf resolve v x pattern negated with
-                | DbErr er -> DbErr er
-                | DbOk res -> step resolve row rest (Arrive res)
-            | KCaseWhen((_, t), tail, elseE) :: rest ->
-                if not (SqlValue.isNull v) && boolOf v then
-                    step resolve row rest (Descend t)
-                else
-                    match tail with
-                    | (w2, t2) :: more -> step resolve row (KCaseWhen((w2, t2), more, elseE) :: rest) (Descend w2)
-                    | [] ->
-                        match elseE with
-                        | Some rest2 -> step resolve row rest (Descend rest2)
-                        | None -> step resolve row rest (Arrive SqlValue.Null)
-            | KCoalesce remaining :: rest ->
-                if not (SqlValue.isNull v) then
-                    step resolve row rest (Arrive v)
-                else
-                    match remaining with
-                    | a :: tail -> step resolve row (KCoalesce tail :: rest) (Descend a)
-                    | [] -> step resolve row rest (Arrive SqlValue.Null)
-            | KFuncArg(n, doneRev, tail) :: rest ->
-                let acc = v :: doneRev
+            | Some escExpr -> step resolve row (KLikeE(x, v, negated) :: rest) (Descend escExpr)
+        | KLikeE(x, pattern, negated) ->
+            match likeWithEscapeValueOf resolve v x pattern negated with
+            | DbErr er -> DbErr er
+            | DbOk res -> step resolve row rest (Arrive res)
+        | KCaseWhen((_, t), tail, elseE) -> arriveCaseWhen resolve row rest v t tail elseE
+        | KCoalesce remaining -> arriveCoalesce resolve row rest v remaining
+        | KFuncArg(n, doneRev, tail) -> arriveFuncArg resolve row rest v n doneRev tail
 
-                match tail with
-                | [] ->
-                    match Scalar.applyFunc n (List.rev acc |> List.toArray) with
-                    | Error er -> DbErr er
-                    | Ok res -> step resolve row rest (Arrive res)
-                | a :: more -> step resolve row (KFuncArg(n, acc, more) :: rest) (Descend a)
+    /// INリストの候補1件を評価した結果を3値論理で畳み込む。
+    and [<TailCall>] private arriveInArg
+        (resolve: Prepared)
+        (row: RowView)
+        (rest: Kont list)
+        (v: SqlValue)
+        (x: SqlValue)
+        (negated: bool)
+        (tail: Expr list)
+        (sawUnknown: bool)
+        =
+        match truthOf CompareOp.Eq x v with
+        | DbErr er -> DbErr er
+        | DbOk TruthValue.True -> step resolve row rest (Arrive(SqlValue.ofBool (not negated)))
+        | DbOk tv ->
+            let saw = sawUnknown || tv = TruthValue.Unknown
+
+            match tail with
+            | [] -> step resolve row rest (Arrive(inListFinalOf negated saw))
+            | cand :: more -> step resolve row (KInArg(x, negated, more, saw) :: rest) (Descend cand)
+
+    /// CASEのWHENが真だったときのTHEN評価と、残りのWHEN/ELSEへの継続。
+    and [<TailCall>] private arriveCaseWhen
+        (resolve: Prepared)
+        (row: RowView)
+        (rest: Kont list)
+        (v: SqlValue)
+        (thenExpr: Expr)
+        (tail: (Expr * Expr) list)
+        (elseExpr: Expr option)
+        =
+        if not (SqlValue.isNull v) && boolOf v then
+            step resolve row rest (Descend thenExpr)
+        else
+            match tail with
+            | (w2, t2) :: more -> step resolve row (KCaseWhen((w2, t2), more, elseExpr) :: rest) (Descend w2)
+            | [] ->
+                match elseExpr with
+                | Some elseTree -> step resolve row rest (Descend elseTree)
+                | None -> step resolve row rest (Arrive SqlValue.Null)
+
+    /// COALESCEの残り引数を評価する（NULLのときだけ次を評価する）。
+    and [<TailCall>] private arriveCoalesce
+        (resolve: Prepared)
+        (row: RowView)
+        (rest: Kont list)
+        (v: SqlValue)
+        (remaining: Expr list)
+        =
+        if not (SqlValue.isNull v) then
+            step resolve row rest (Arrive v)
+        else
+            match remaining with
+            | a :: tail -> step resolve row (KCoalesce tail :: rest) (Descend a)
+            | [] -> step resolve row rest (Arrive SqlValue.Null)
+
+    /// 関数引数の評価結果を集め、最後にスカラー関数を適用する。
+    and [<TailCall>] private arriveFuncArg
+        (resolve: Prepared)
+        (row: RowView)
+        (rest: Kont list)
+        (v: SqlValue)
+        (n: string)
+        (doneRev: SqlValue list)
+        (tail: Expr list)
+        =
+        let acc = v :: doneRev
+
+        match tail with
+        | [] ->
+            match Scalar.applyFunc n (List.rev acc |> List.toArray) with
+            | Error er -> DbErr er
+            | Ok res -> step resolve row rest (Arrive res)
+        | a :: more -> step resolve row (KFuncArg(n, acc, more) :: rest) (Descend a)
+
+    /// 最初のエラーだけを保持する（2回目以降は捨てる）。
+    let private remember (e: DbError) (firstError: DbError option) =
+        match firstError with
+        | Some _ -> firstError
+        | None -> Some e
+
+    /// 列参照を解決する（名前として拾う場合はNameErrorにする）。
+    let private resolvedColumnOf (schema: Schema) (asName: bool) (c: ColumnRef) =
+        match Schema.resolve c schema with
+        | Error _ when asName -> Error(DbError.name (sprintf "'%s' は列でも関数でもありません" c.Name))
+        | other -> other
+
+    /// 列解決辞書。
+    type private ResolvedColumnMap =
+        System.Collections.Immutable.ImmutableDictionary<struct (string option * string), Result<int, DbError>>
+
+    /// 解決結果を辞書へ加え、最初のエラーを更新する。
+    let private addResolvedColumnOf
+        (dict: ResolvedColumnMap)
+        (key: struct (string option * string))
+        (resolved: Result<int, DbError>)
+        (firstError: DbError option)
+        =
+        match resolved, firstError with
+        | Error e, None -> dict.Add(key, resolved), Some e
+        | _ -> dict.Add(key, resolved), firstError
 
     /// 列参照を1つ解決して準備済み辞書へ加える。
     let private prepareAddColumn
@@ -713,20 +851,7 @@ module internal Eval =
         if dict.ContainsKey key then
             acc
         else
-            let resolved =
-                match Schema.resolve c schema with
-                | Error _ when asName -> Error(DbError.name (sprintf "'%s' は列でも関数でもありません" c.Name))
-                | other -> other
-
-            match resolved, firstError with
-            | Error e, None -> dict.Add(key, resolved), Some e
-            | _ -> dict.Add(key, resolved), firstError
-
-    /// 最初のエラーだけを保持する（2回目以降は捨てる）。
-    let private remember (e: DbError) (firstError: DbError option) =
-        match firstError with
-        | Some _ -> firstError
-        | None -> Some e
+            resolvedColumnOf schema asName c |> addResolvedColumnOf dict key <| firstError
 
     /// リテラルLIKEパターンの文字列を取り出す（列パターンは対象外）。
     let private likePatternText =
@@ -745,6 +870,25 @@ module internal Eval =
             | Ok cp -> Some cp, None
             | Error e -> None, Some e
         | Some _ -> None, None
+
+    /// コードポイントからLIKEパターンをコンパイルする。
+    let private compiledLikeOf (code: int) (p: string) =
+        Scalar.compileTokens (if code = Scalar.NoEscape then None else Some code) p
+
+    /// LIKEパターン辞書。
+    type private LikePatternMap =
+        System.Collections.Immutable.ImmutableDictionary<struct (int * string), Result<Scalar.LikePattern, DbError>>
+
+    /// コンパイル結果を辞書へ加え、最初のエラーを更新する。
+    let private addLikeOf
+        (dict: LikePatternMap)
+        (key: struct (int * string))
+        (compiled: Result<Scalar.LikePattern, DbError>)
+        (firstError: DbError option)
+        =
+        match compiled with
+        | Error e -> dict.Add(key, compiled), remember e firstError
+        | Ok _ -> dict.Add(key, compiled), firstError
 
     /// リテラルLIKEパターンを1つコンパイルして辞書へ加える。
     /// ESCAPEの検証エラーやパターンのコンパイルエラーは、行が1つも流れなくても
@@ -781,12 +925,7 @@ module internal Eval =
                 if dict.ContainsKey key then
                     dict, firstError'
                 else
-                    let compiled =
-                        Scalar.compileTokens (if code = Scalar.NoEscape then None else Some code) p
-
-                    match compiled with
-                    | Error e -> dict.Add(key, compiled), remember e firstError
-                    | Ok _ -> dict.Add(key, compiled), firstError'
+                    compiledLikeOf code p |> addLikeOf dict key <| firstError'
 
     /// 空の列解決辞書。
     let private emptyResolvedColumns =
