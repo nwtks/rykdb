@@ -245,7 +245,7 @@ module internal DdlAlter =
                     |> List.exists (fun t ->
                         t.ForeignKeys
                         |> List.exists (fun fk ->
-                            Catalog.eqName fk.ParentTable defn.Name
+                            SqlName.equal fk.ParentTable defn.Name
                             && fk.ParentColumns |> List.exists (fun c -> SqlName.equal c name)))
                 then
                     err (DbError.constraintViolation (sprintf "列%sは外部キーの参照先になっているため削除できません" name))
@@ -341,12 +341,12 @@ module internal DdlAlter =
     /// 列名の変更を、その列を参照する子テーブルの外部キーへ伝播させる。
     let private renameReferencingTables (tableName: string) (rename: string -> string) (catalog: Catalog) =
         catalog.Tables
-        |> List.filter (fun t -> not (Catalog.eqName t.Name tableName))
+        |> List.filter (fun t -> not (SqlName.equal t.Name tableName))
         |> List.choose (fun t ->
             let renamed =
                 t.ForeignKeys
                 |> List.map (fun fk ->
-                    if Catalog.eqName fk.ParentTable tableName then
+                    if SqlName.equal fk.ParentTable tableName then
                         { fk with
                             ParentColumns = fk.ParentColumns |> List.map rename
                         }
@@ -367,7 +367,7 @@ module internal DdlAlter =
         { fk with
             Columns = fk.Columns |> List.map rename
             ParentColumns =
-                if Catalog.eqName fk.ParentTable selfName then
+                if SqlName.equal fk.ParentTable selfName then
                     fk.ParentColumns |> List.map rename
                 else
                     fk.ParentColumns
@@ -608,7 +608,7 @@ module internal DdlAlter =
             ForeignKeys =
                 defn.ForeignKeys
                 |> List.map (fun fk ->
-                    if Catalog.eqName fk.ParentTable oldName then
+                    if SqlName.equal fk.ParentTable oldName then
                         { fk with ParentTable = newName }
                     else
                         fk)
@@ -635,12 +635,12 @@ module internal DdlAlter =
     /// 改名したテーブルを参照している他のテーブルのFK定義を書き換える。
     let private renamedReferencingTables (oldName: string) (newName: string) (state: ExecState) =
         state.Catalog.Tables
-        |> List.filter (fun t -> not (Catalog.eqName t.Name oldName))
+        |> List.filter (fun t -> not (SqlName.equal t.Name oldName))
         |> List.choose (fun t ->
             let fks =
                 t.ForeignKeys
                 |> List.map (fun fk ->
-                    if Catalog.eqName fk.ParentTable oldName then
+                    if SqlName.equal fk.ParentTable oldName then
                         { fk with ParentTable = newName }
                     else
                         fk)
@@ -661,7 +661,7 @@ module internal DdlAlter =
         =
         let stats =
             (Catalog.renameStatsTable oldName newName state.Catalog).Stats
-            |> List.filter (fun s -> Catalog.eqName s.Table newName)
+            |> List.filter (fun s -> SqlName.equal s.Table newName)
 
         state.Catalog
         |> Catalog.removeTable oldName
@@ -679,7 +679,7 @@ module internal DdlAlter =
 
             do!
                 match Catalog.findTable newName state.Catalog with
-                | Some other when not (Catalog.eqName other.Name defn.Name) ->
+                | Some other when not (SqlName.equal other.Name defn.Name) ->
                     err (sprintf "テーブル%sは既に存在します" newName |> DbError.alreadyExists)
                 | _ -> ret ()
 
@@ -756,7 +756,7 @@ module internal DdlAlter =
 
             do!
                 match Catalog.findIndex newName state.Catalog with
-                | Some other when not (Catalog.eqName other.IndexName defn.IndexName) ->
+                | Some other when not (SqlName.equal other.IndexName defn.IndexName) ->
                     err (sprintf "索引%sは既に存在します" newName |> DbError.alreadyExists)
                 | _ -> ret ()
         }

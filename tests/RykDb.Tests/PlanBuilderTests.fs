@@ -259,7 +259,9 @@ let ``PlanBuilder.buildLogicalWith: 主キー順のORDER BYはSortを作らな�
     withStore "sort-pk" (fun store ->
         let ctx =
             ctxOf store
-            |> ExecContext.withCatalog (Catalog.addTable (Catalog.toDefinition peopleSchema) Catalog.Empty)
+            |> ExecContext.withCatalog (
+                Catalog.addTable (Catalog.toDefinitionWithForeignKeys peopleSchema []) Catalog.Empty
+            )
 
         let baseStmt =
             selectOf [ { Expression = Expr.Star; Alias = None } ] (Some { Name = "people"; Alias = None }) [] None
@@ -284,7 +286,9 @@ let ``PlanBuilder.buildLogicalWith: 主キー以外・降順のORDER BYはSort�
     withStore "sort-keep" (fun store ->
         let ctx =
             ctxOf store
-            |> ExecContext.withCatalog (Catalog.addTable (Catalog.toDefinition peopleSchema) Catalog.Empty)
+            |> ExecContext.withCatalog (
+                Catalog.addTable (Catalog.toDefinitionWithForeignKeys peopleSchema []) Catalog.Empty
+            )
 
         let baseStmt =
             selectOf [ { Expression = Expr.Star; Alias = None } ] (Some { Name = "people"; Alias = None }) [] None
@@ -310,7 +314,9 @@ let ``PlanBuilder.buildLogicalWith: 複合主キーは全列の昇順ならSort�
 
         let ctx =
             ctxOf store
-            |> ExecContext.withCatalog (Catalog.addTable (Catalog.toDefinition composite) Catalog.Empty)
+            |> ExecContext.withCatalog (
+                Catalog.addTable (Catalog.toDefinitionWithForeignKeys composite []) Catalog.Empty
+            )
 
         let baseStmt =
             selectOf [ { Expression = Expr.Star; Alias = None } ] (Some { Name = "people"; Alias = None }) [] None

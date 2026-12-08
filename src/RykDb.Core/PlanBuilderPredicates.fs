@@ -119,7 +119,7 @@ module internal PlanBuilderPredicates =
     /// 統計の参照（実テーブルだけ。派生テーブルはNone）。
     let private statsLookupFor (ctx: ExecContext) (bindings: SourceBinding list) (name: string) =
         bindings
-        |> List.tryFind (fun b -> Catalog.eqName (JoinBuild.bindingName b) name)
+        |> List.tryFind (fun b -> SqlName.equal (JoinBuild.bindingName b) name)
         |> Option.bind (statsOfBinding ctx)
 
     /// WHEREを修飾して連言へ分解する。

@@ -106,7 +106,7 @@ module internal ExecContext =
             let aliasHit =
                 ctx.Schemas
                 |> Map.toList
-                |> List.tryPick (fun (alias, _) -> if Catalog.eqName alias name then Some alias else None)
+                |> List.tryPick (fun (alias, _) -> if SqlName.equal alias name then Some alias else None)
 
             match aliasHit with
             | Some key -> ret ctx.Schemas.[key]

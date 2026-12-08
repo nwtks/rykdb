@@ -10,7 +10,7 @@ open RykDb.TestHelpers
 
 [<Fact>]
 let ``Catalog.addTable / findTable / removeTable: 空のカタログにテーブルを追加・検索・削除`` () =
-    let defn = Catalog.toDefinition peopleSchema
+    let defn = Catalog.toDefinitionWithForeignKeys peopleSchema []
     let c1 = Catalog.addTable defn Catalog.Empty
     Assert.Single c1.Tables |> ignore
     Assert.True(Catalog.findTable "people" c1 |> Option.isSome)
@@ -23,8 +23,8 @@ let ``Catalog.addTable / findTable / removeTable: 空のカタログにテーブ
 [<Fact>]
 let ``Catalog.removeTable: 削除した定義は再読込時に消える`` () =
     withStore "cat2" (fun store ->
-        let people = Catalog.toDefinition peopleSchema
-        let orders = Catalog.toDefinition ordersSchema
+        let people = Catalog.toDefinitionWithForeignKeys peopleSchema []
+        let orders = Catalog.toDefinitionWithForeignKeys ordersSchema []
         let c1 = Catalog.Empty |> Catalog.addTable people |> Catalog.addTable orders
         let store = ok (Catalog.saveWith false store Catalog.Empty c1)
 
@@ -58,7 +58,7 @@ let ``Catalog.addIndex: 索引だけを追加して読み込める`` () =
 
 [<Fact>]
 let ``Catalog.saveWith: deferDurabilityならdeferred書き込みだけを使う`` () =
-    let defn = Catalog.toDefinition peopleSchema
+    let defn = Catalog.toDefinitionWithForeignKeys peopleSchema []
     let c = Catalog.addTable defn Catalog.Empty
     let writes = ResizeArray<string>()
 
@@ -149,7 +149,7 @@ let ``Catalog.removeIndex: removeIndexは指定した索引だけ消す`` () =
 
 [<Fact>]
 let ``Catalog.toSchema: TableSchemaを定義に変換して戻すと元に戻る`` () =
-    let defn = Catalog.toDefinition peopleSchema
+    let defn = Catalog.toDefinitionWithForeignKeys peopleSchema []
     Assert.Equal<string>("people", defn.Name)
     Assert.Equal<int>(3, defn.Columns.Length)
 
@@ -177,7 +177,7 @@ let ``Catalog.toSchema: 主キー列が存在しない場合はエラー`` () =
 [<Fact>]
 let ``Catalog.save / load: 保存したカタログを読み込める`` () =
     withStore "cat1" (fun store ->
-        let people = Catalog.toDefinition peopleSchema
+        let people = Catalog.toDefinitionWithForeignKeys peopleSchema []
         let ix = indexDefinition "people" peopleSchema.Indexes.[0]
         let c = Catalog.addTable people Catalog.Empty |> fun c -> Catalog.addIndex ix c
         let store = ok (Catalog.saveWith false store Catalog.Empty c)
@@ -238,7 +238,7 @@ let ``Catalog.save / load: DEFAULT式は保存・再読込しても復元され�
 let ``Catalog.save / load: StorageNameを往復する`` () =
     withStore "cat-storage" (fun store ->
         let defn =
-            { Catalog.toDefinition peopleSchema with
+            { Catalog.toDefinitionWithForeignKeys peopleSchema [] with
                 StorageName = Some "t:people#2"
             }
 
@@ -258,7 +258,7 @@ let ``Catalog.save / load: StorageNameを往復する`` () =
 [<Fact>]
 let ``Catalog.save: 消えた定義は差分からtombstoneで落ちる`` () =
     withStore "cat-sweep" (fun store ->
-        let people = Catalog.toDefinition peopleSchema
+        let people = Catalog.toDefinitionWithForeignKeys peopleSchema []
 
         // テーブルを保存する
         let c1 = Catalog.addTable people Catalog.Empty
@@ -275,8 +275,8 @@ let ``Catalog.save: 消えた定義は差分からtombstoneで落ちる`` () =
 [<Fact>]
 let ``Catalog.save: 変わっていない定義は書き直さない`` () =
     withStore "cat-diff" (fun store ->
-        let people = Catalog.toDefinition peopleSchema
-        let orders = Catalog.toDefinition ordersSchema
+        let people = Catalog.toDefinitionWithForeignKeys peopleSchema []
+        let orders = Catalog.toDefinitionWithForeignKeys ordersSchema []
 
         let seqOf (name: string) (store: RowStore) =
             let key = System.Text.Encoding.UTF8.GetBytes("table:" + name)
@@ -319,7 +319,7 @@ let ``Catalog.load: 未知のキーや不正な値は読み飛ばす`` () =
         let utf8 (s: string) = System.Text.Encoding.UTF8.GetBytes s
 
         // 有効なテーブルを保存しておき、その値をTEXTとして持ち直して読ませる
-        let people = Catalog.toDefinition peopleSchema
+        let people = Catalog.toDefinitionWithForeignKeys peopleSchema []
 
         let store =
             ok (Catalog.saveWith false store Catalog.Empty (Catalog.addTable people Catalog.Empty))

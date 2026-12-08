@@ -55,7 +55,7 @@ module internal Analyzer =
             tableOf name
             |> Option.bind (fun (t: TableSchema) ->
                 t.Indexes
-                |> List.tryFind (fun (i: IndexSchema) -> Catalog.eqName i.Name indexName)
+                |> List.tryFind (fun (i: IndexSchema) -> SqlName.equal i.Name indexName)
                 |> Option.map (fun i -> i.Columns))
         | Logical.Scan(_, ScanMethod.PkLookup _) -> Some []
         | Logical.Filter(_, child)
@@ -129,7 +129,7 @@ module internal Analyzer =
                 None
         | ScanMethod.IndexLookup(indexName, values) ->
             rightTable.Indexes
-            |> List.tryFind (fun i -> Catalog.eqName i.Name indexName)
+            |> List.tryFind (fun i -> SqlName.equal i.Name indexName)
             |> Option.bind (fun idx ->
                 if values.Length <= idx.Columns.Length then
                     Some(
@@ -220,9 +220,9 @@ module internal Analyzer =
     let private joinLookupCovers (keyNames: string list) (cols: string list) =
         List.length cols = List.length keyNames
         && cols
-           |> List.forall (fun c -> keyNames |> List.exists (fun k -> Catalog.eqName c k))
+           |> List.forall (fun c -> keyNames |> List.exists (fun k -> SqlName.equal c k))
         && keyNames
-           |> List.forall (fun k -> cols |> List.exists (fun c -> Catalog.eqName c k))
+           |> List.forall (fun k -> cols |> List.exists (fun c -> SqlName.equal c k))
 
     /// キー長に対応するprefix NDVを返す（欠けていれば最大値）。
     let private joinLookupNdvOf (keyNames: string list) (c: JoinLookupCandidate) =
@@ -253,7 +253,7 @@ module internal Analyzer =
     /// 右キー列名から対応する左キー位置を引く。
     let private joinFindLeft (rightSchema: Schema) (keys: JoinKeys) (colName: string) =
         keys.RightIndices
-        |> Array.tryFindIndex (fun ri -> Catalog.eqName rightSchema.Columns.[ri].Name colName)
+        |> Array.tryFindIndex (fun ri -> SqlName.equal rightSchema.Columns.[ri].Name colName)
         |> Option.map (fun keyPos -> keys.LeftIndices.[keyPos])
 
     /// 右キー列集合を左キー位置の配列へ変換する。
@@ -300,7 +300,7 @@ module internal Analyzer =
                        PrefixNDV =
                            statsOf rightName
                            |> Option.bind (fun stats ->
-                               stats.Indexes |> List.tryFind (fun i -> Catalog.eqName i.Name idx.Name))
+                               stats.Indexes |> List.tryFind (fun i -> SqlName.equal i.Name idx.Name))
                            |> Option.map (fun i -> i.PrefixNDV)
                            |> Option.defaultValue []
                    }))
@@ -320,7 +320,7 @@ module internal Analyzer =
 
             let pairs =
                 prefix
-                |> List.choose (fun r -> keyPairs |> List.tryFind (fun (_, kr) -> Catalog.eqName kr r))
+                |> List.choose (fun r -> keyPairs |> List.tryFind (fun (_, kr) -> SqlName.equal kr r))
 
             if List.length pairs = n then
                 Some
@@ -342,7 +342,7 @@ module internal Analyzer =
 
             let pairs =
                 prefix
-                |> List.choose (fun l -> keyPairs |> List.tryFind (fun (kl, _) -> Catalog.eqName kl l))
+                |> List.choose (fun l -> keyPairs |> List.tryFind (fun (kl, _) -> SqlName.equal kl l))
 
             if List.length pairs = n then
                 Some
@@ -366,8 +366,8 @@ module internal Analyzer =
             let aligned =
                 List.forall2
                     (fun l r ->
-                        match keyPairs |> List.tryFind (fun (kl, _) -> Catalog.eqName kl l) with
-                        | Some(_, kr) -> Catalog.eqName kr r
+                        match keyPairs |> List.tryFind (fun (kl, _) -> SqlName.equal kl l) with
+                        | Some(_, kr) -> SqlName.equal kr r
                         | None -> false)
                     lp
                     rp
@@ -510,7 +510,7 @@ module internal Analyzer =
     /// 指定列への等値リテラルを取り出す。
     let private rangeLiteralFor (tn: string) (colName: string) (a: Expr) (b: Expr) =
         match colOf tn a, CostModel.literalOf b with
-        | Some n, Some v when Catalog.eqName n colName -> Some v
+        | Some n, Some v when SqlName.equal n colName -> Some v
         | _ -> None
 
     /// 既に見つかった値を優先する。
@@ -548,14 +548,14 @@ module internal Analyzer =
             Some(comparisonBounds tn colName op a b)
         | Expr.Between(x, lo, hi, false) ->
             match colOf tn x with
-            | Some n when Catalog.eqName n colName ->
+            | Some n when SqlName.equal n colName ->
                 match CostModel.literalOf lo, CostModel.literalOf hi with
                 | Some lv, Some hv -> Some(Some lv, Some hv)
                 | _ -> None
             | _ -> None
         | Expr.Like(x, p, false, None) ->
             match colOf tn x, CostModel.literalOf p with
-            | Some n, Some(SqlValue.Text pattern) when Catalog.eqName n colName ->
+            | Some n, Some(SqlValue.Text pattern) when SqlName.equal n colName ->
                 if
                     pattern.EndsWith "%"
                     && not (pattern.Contains "_")
@@ -607,14 +607,14 @@ module internal Analyzer =
         match SqlValue.dataType value with
         | Ok t ->
             schema.Columns
-            |> List.exists (fun c -> Catalog.eqName c.Name colName && c.DataType = t)
+            |> List.exists (fun c -> SqlName.equal c.Name colName && c.DataType = t)
         | Error _ -> false
 
     /// 指定列へ束縛できる等値リテラルを探す。
     let private scanFindValue (b: TableBinding) (predicates: Expr list) (tn: string) (colName: string) =
         scanEqualitiesOf (tn.ToLowerInvariant()) predicates
         |> List.tryPick (fun (n, v) ->
-            if Catalog.eqName n colName && scanTypeMatches b.Schema n v then
+            if SqlName.equal n colName && scanTypeMatches b.Schema n v then
                 Some v
             else
                 None)
@@ -728,7 +728,7 @@ module internal Analyzer =
     /// 走査キーの位置に等値リテラルが入っているか。
     let private scanMatches (names: string list) (values: SqlValue array) (name: string) (value: SqlValue) =
         names
-        |> List.tryFindIndex (fun n -> Catalog.eqName n name)
+        |> List.tryFindIndex (fun n -> SqlName.equal n name)
         |> Option.exists (fun pos ->
             pos < values.Length
             && match SqlValue.compareValuesV values.[pos] value with

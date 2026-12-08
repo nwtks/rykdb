@@ -23,7 +23,7 @@ module internal PlanScope =
     let shadowedByInner (inner: Schema) (r: ColumnRef) =
         match r.Qualifier with
         | None -> false
-        | Some q -> inner.Tables |> List.exists (Catalog.eqName q)
+        | Some q -> inner.Tables |> List.exists (SqlName.equal q)
 
     /// 内側で解決できず、外側スコープに一致する列参照の位置（0 = 直近）を返す。
     /// 外側スコープを先頭から走査して一致位置を返す。

@@ -122,7 +122,7 @@ module internal JoinOrder =
         |> List.tryFind (fun index ->
             match lookup with
             | JoinLookup.PrimaryKey -> index.IndexName = PrimaryKeyIndexName
-            | JoinLookup.Index n -> Catalog.eqName index.IndexName n)
+            | JoinLookup.Index n -> SqlName.equal index.IndexName n)
 
     /// 右テーブルを索引で引ける結合辺のうち、最も選択性の高い索引を選ぶ。
     let private bestIndexFor (item: JoinOrderItem) (applicable: JoinOrderEdge list) =

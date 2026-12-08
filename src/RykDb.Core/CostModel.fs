@@ -116,7 +116,7 @@ module internal CostModel =
         function
         | Expr.Binary(BinaryOp.Eq, a, b) ->
             match qualifierOf a, qualifierOf b with
-            | Some qa, Some qb when not (Catalog.eqName qa qb) ->
+            | Some qa, Some qb when not (SqlName.equal qa qb) ->
                 match columnWithStatsOf statsOf a, columnWithStatsOf statsOf b with
                 | Some(sa, ca), Some(sb, cb) when ca.NDV > 0L && cb.NDV > 0L ->
                     Some((1.0 - nullRate sa ca) * (1.0 - nullRate sb cb) / float (max ca.NDV cb.NDV))
@@ -272,7 +272,7 @@ module internal CostModel =
                 match conjunct with
                 | Expr.Binary(BinaryOp.Eq, a, b) ->
                     match qualifierOf a, qualifierOf b with
-                    | Some qa, Some qb when not (Catalog.eqName qa qb) -> Some conjunct
+                    | Some qa, Some qb when not (SqlName.equal qa qb) -> Some conjunct
                     | _ -> None
                 | _ -> None)
             |> List.choose (fun conjunct ->
@@ -281,7 +281,7 @@ module internal CostModel =
                     match Schema.tryAsColumnRef a, Schema.tryAsColumnRef b with
                     | Some ca, Some cb ->
                         match ca.Qualifier, cb.Qualifier with
-                        | Some qa, Some qb when not (Catalog.eqName qa qb) ->
+                        | Some qa, Some qb when not (SqlName.equal qa qb) ->
                             Some((qa.ToLowerInvariant(), qb.ToLowerInvariant()), (ca.Name, cb.Name))
                         | _ -> None
                     | _ -> None
@@ -578,7 +578,7 @@ module internal CostModel =
     /// 索引のprefix NDVから選択性を求める。
     let private estimateIndexSelectivity (stats: TableStats) (indexName: string) (count: int) =
         stats.Indexes
-        |> List.tryFind (fun index -> Catalog.eqName index.Name indexName)
+        |> List.tryFind (fun index -> SqlName.equal index.Name indexName)
         |> Option.bind (fun index ->
             if count <= 0 || count > index.Columns.Length then
                 None

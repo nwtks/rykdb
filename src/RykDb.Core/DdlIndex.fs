@@ -41,7 +41,7 @@ module internal DdlIndex =
     let private validateIndexColumnsExist (ci: CreateIndex) (tableDef: TableDefinition) =
         let missing =
             ci.Columns
-            |> List.filter (fun n -> tableDef.Columns |> List.exists (fun c -> Catalog.eqName n c.Name) |> not)
+            |> List.filter (fun n -> tableDef.Columns |> List.exists (fun c -> SqlName.equal n c.Name) |> not)
 
         if not (List.isEmpty missing) then
             err (

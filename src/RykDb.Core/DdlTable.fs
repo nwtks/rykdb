@@ -120,8 +120,8 @@ module internal DdlTable =
     let private checkNoReferencingTables (defn: TableDefinition) (state: ExecState) =
         match
             state.Catalog.Tables
-            |> List.filter (fun t -> not (Catalog.eqName t.Name defn.Name))
-            |> List.tryFind (fun t -> t.ForeignKeys |> List.exists (fun fk -> Catalog.eqName fk.ParentTable defn.Name))
+            |> List.filter (fun t -> not (SqlName.equal t.Name defn.Name))
+            |> List.tryFind (fun t -> t.ForeignKeys |> List.exists (fun fk -> SqlName.equal fk.ParentTable defn.Name))
         with
         | Some child ->
             sprintf "テーブル%sは%sの外部キーから参照されているため削除できません" defn.Name child.Name

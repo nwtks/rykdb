@@ -115,7 +115,7 @@ module internal JoinBuild =
             match Schema.tryAsColumnRef a, Schema.tryAsColumnRef b with
             | Some ca, Some cb ->
                 match ca.Qualifier, cb.Qualifier with
-                | Some qa, Some qb when not (Catalog.eqName qa qb) ->
+                | Some qa, Some qb when not (SqlName.equal qa qb) ->
                     Map.ofList [ qa.ToLowerInvariant(), ca.Name; qb.ToLowerInvariant(), cb.Name ]
                 | _ -> Map.empty
             | _ -> Map.empty
@@ -124,7 +124,7 @@ module internal JoinBuild =
     /// 索引名に対応するPrefixNDVを取り出す（統計が無ければ空）。
     let private indexStatsOf (stats: TableStats option) (name: string) =
         stats
-        |> Option.bind (fun s -> s.Indexes |> List.tryFind (fun (i: IndexStats) -> Catalog.eqName i.Name name))
+        |> Option.bind (fun s -> s.Indexes |> List.tryFind (fun (i: IndexStats) -> SqlName.equal i.Name name))
         |> Option.map _.PrefixNDV
         |> Option.defaultValue []
 
@@ -366,7 +366,7 @@ module internal JoinBuild =
     let localPreds (name: string) =
         List.choose (fun (p, refs) ->
             match refs with
-            | Some s when Set.count s = 1 && Catalog.eqName (Set.minElement s) name -> Some p
+            | Some s when Set.count s = 1 && SqlName.equal (Set.minElement s) name -> Some p
             | _ -> None)
 
     /// SELECT項の `*` / `t.*` を検査する。
@@ -433,7 +433,7 @@ module internal JoinBuild =
             match conjunct with
             | Expr.Binary(BinaryOp.Eq, a, b) ->
                 match qualifierOfColumn a, qualifierOfColumn b with
-                | Some qa, Some qb when not (Catalog.eqName qa qb) ->
+                | Some qa, Some qb when not (SqlName.equal qa qb) ->
                     let columns =
                         if CostModel.isJoinKeyEquality schema conjunct then
                             equalityColumns conjunct

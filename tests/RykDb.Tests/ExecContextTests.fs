@@ -49,7 +49,9 @@ let ``ExecContext.schemaOf: 大文字小文字違いのキーでも引ける`` (
 [<Fact>]
 let ``ExecContext.schemaOf: カタログのテーブルへフォールバックする`` () =
     withStore "ec-schemaof-cat" (fun store ->
-        let cat = Catalog.addTable (Catalog.toDefinition plainPeopleSchema) Catalog.Empty
+        let cat =
+            Catalog.addTable (Catalog.toDefinitionWithForeignKeys plainPeopleSchema []) Catalog.Empty
+
         let c0 = ExecContext.create store None
         let c1 = ExecContext.withCatalog cat c0
         // Schemasに無くてもCatalogから引ける

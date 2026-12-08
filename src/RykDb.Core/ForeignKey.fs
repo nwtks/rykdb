@@ -84,7 +84,7 @@ module internal ForeignKey =
 
     /// 参照先テーブルのスキーマを解決する（自テーブルならそのまま）。
     let private resolveParentSchema (catalog: Catalog) (schema: TableSchema) (r: ForeignKeyRef) =
-        if Catalog.eqName r.ParentTable schema.Name then
+        if SqlName.equal r.ParentTable schema.Name then
             ret schema
         else
             match Catalog.findTable r.ParentTable catalog with
