@@ -91,13 +91,6 @@ type private RowView =
 /// 集約を含まない式だけを扱う（集約はEvalに組めない）。
 /// NULLの伝播と3値論理はSQL標準に合わせる。
 module internal Eval =
-    type private ArithOp =
-        | Add
-        | Sub
-        | Mul
-        | Div
-        | Mod
-
     /// LIKE照合。コンパイル失敗は偽（ESCAPEなしの単純一致と同じ振る舞い）。
     let private likeMatches (resolve: Prepared) (escape: int) (pattern: string) (text: string) =
         match resolve.Like escape pattern with
@@ -113,44 +106,52 @@ module internal Eval =
     let private overflowError () =
         DbErr(DbError.constraintViolation "数値演算の結果が表現可能な範囲を超えました")
 
-    /// 整数の四則演算。
-    /// 例外も `BigInteger` も使わず、桁あふれを演算前に判定する
-    /// （行ごとの評価で値ごとにオブジェクトを確保しないため）。
-    let private intArith (a: int64) (b: int64) (op: ArithOp) =
-        let addOverflows =
-            b > 0L && a > System.Int64.MaxValue - b
-            || b < 0L && a < System.Int64.MinValue - b
+    /// 加算が桁あふれするか。
+    let private addOverflows (a: int64) (b: int64) =
+        b > 0L && a > System.Int64.MaxValue - b
+        || b < 0L && a < System.Int64.MinValue - b
 
-        let subOverflows =
-            b > 0L && a < System.Int64.MinValue + b
-            || b < 0L && a > System.Int64.MaxValue + b
+    /// 減算が桁あふれするか。
+    let private subOverflows (a: int64) (b: int64) =
+        b > 0L && a < System.Int64.MinValue + b
+        || b < 0L && a > System.Int64.MaxValue + b
 
-        let mulOverflows =
-            if a = 0L || b = 0L then
-                false
-            elif a > 0L then
-                if b > 0L then
-                    a > System.Int64.MaxValue / b
-                else
-                    b < System.Int64.MinValue / a
-            elif b > 0L then
-                a < System.Int64.MinValue / b
+    /// 乗算が桁あふれするか。
+    let private mulOverflows (a: int64) (b: int64) =
+        if a = 0L || b = 0L then
+            false
+        elif a > 0L then
+            if b > 0L then
+                a > System.Int64.MaxValue / b
             else
-                b < System.Int64.MaxValue / a
+                b < System.Int64.MinValue / a
+        elif b > 0L then
+            a < System.Int64.MinValue / b
+        else
+            b < System.Int64.MaxValue / a
 
-        match op with
+    type private ArithOp =
+        | Add
+        | Sub
+        | Mul
+        | Div
+        | Mod
+
+    /// 整数演算の結果（桁あふれを演算前に判定する）。
+    let private intArithResult (a: int64) (b: int64) =
+        function
         | Add ->
-            if addOverflows then
+            if addOverflows a b then
                 overflowError ()
             else
                 DbOk(SqlValue.Int(a + b))
         | Sub ->
-            if subOverflows then
+            if subOverflows a b then
                 overflowError ()
             else
                 DbOk(SqlValue.Int(a - b))
         | Mul ->
-            if mulOverflows then
+            if mulOverflows a b then
                 overflowError ()
             else
                 DbOk(SqlValue.Int(a * b))
@@ -165,45 +166,70 @@ module internal Eval =
             else
                 DbOk(SqlValue.Int(a % b))
 
-    /// DECIMALの四則演算（桁あふれを検査する）。
-    let private decimalArith (a: decimal) (b: decimal) (op: ArithOp) =
+    /// 整数の四則演算。
+    let private intArith (a: int64) (b: int64) (op: ArithOp) = intArithResult a b op
+
+    /// DECIMALの加算。
+    let private decimalAdd (a: decimal) (b: decimal) =
         let maxD = System.Decimal.MaxValue
         let minD = System.Decimal.MinValue
 
-        match op with
-        | Add when a > 0M && b > 0M && a > maxD - b -> overflowError ()
-        | Add when a < 0M && b < 0M && a < minD - b -> overflowError ()
-        | Add -> DbOk(SqlValue.Decimal(a + b))
-        | Sub when a < 0M && b > 0M && a < minD + b -> overflowError ()
-        | Sub when a > 0M && b < 0M && a > maxD + b -> overflowError ()
-        | Sub -> DbOk(SqlValue.Decimal(a - b))
-        | Mul when a = 0M || b = 0M -> DbOk(SqlValue.Decimal 0M)
-        | Mul ->
+        if a > 0M && b > 0M && a > maxD - b || a < 0M && b < 0M && a < minD - b then
+            overflowError ()
+        else
+            DbOk(SqlValue.Decimal(a + b))
+
+    /// DECIMALの減算。
+    let private decimalSub (a: decimal) (b: decimal) =
+        let maxD = System.Decimal.MaxValue
+        let minD = System.Decimal.MinValue
+
+        if a < 0M && b > 0M && a < minD + b || a > 0M && b < 0M && a > maxD + b then
+            overflowError ()
+        else
+            DbOk(SqlValue.Decimal(a - b))
+
+    /// DECIMALの乗算。
+    let private decimalMul (a: decimal) (b: decimal) =
+        if a = 0M || b = 0M then
+            DbOk(SqlValue.Decimal 0M)
+        else
             let aa = abs a
             let bb = abs b
-            let overflows = bb >= 1M && aa > maxD / bb
 
-            if overflows then
+            if bb >= 1M && aa > System.Decimal.MaxValue / bb then
                 overflowError ()
             else
                 DbOk(SqlValue.Decimal(a * b))
-        | Div when abs b < 1M ->
-            if abs a > maxD * abs b then
-                overflowError ()
-            else
-                DbOk(SqlValue.Decimal(a / b))
-        | Div -> DbOk(SqlValue.Decimal(a / b))
+
+    /// DECIMALの除算。
+    let private decimalDiv (a: decimal) (b: decimal) =
+        if abs b < 1M && abs a > System.Decimal.MaxValue * abs b then
+            overflowError ()
+        else
+            DbOk(SqlValue.Decimal(a / b))
+
+    /// DECIMALの四則演算（桁あふれを検査する）。
+    let private decimalArith (a: decimal) (b: decimal) =
+        function
+        | Add -> decimalAdd a b
+        | Sub -> decimalSub a b
+        | Mul -> decimalMul a b
+        | Div -> decimalDiv a b
         | Mod -> DbOk(SqlValue.Decimal(a % b))
+
+    /// REAL演算の生結果。
+    let private realResultOf (a: float) (b: float) =
+        function
+        | Add -> a + b
+        | Sub -> a - b
+        | Mul -> a * b
+        | Div -> a / b
+        | Mod -> a % b
 
     /// REALの四則演算（非有限の結果を拒否する）。
     let private realArith (a: float) (b: float) (op: ArithOp) =
-        let r =
-            match op with
-            | Add -> a + b
-            | Sub -> a - b
-            | Mul -> a * b
-            | Div -> a / b
-            | Mod -> a % b
+        let r = realResultOf a b op
 
         if
             not (System.Double.IsFinite r)
@@ -310,21 +336,28 @@ module internal Eval =
     /// UNKNOWNはFalse（`WHERE` と同じ扱い）。
     let private boolOf (v: SqlValue) = truthOfValue v = TruthValue.True
 
+    /// 行の列数。
+    let private rowLengthOf =
+        function
+        | Single r -> r.Length
+        | Joined(l, r) -> l.Length + r.Length
+
+    /// 行から列値を引く（JOINは左右を連結せずに読む）。
+    let private rowValueAt (row: RowView) (i: int) =
+        match row with
+        | Single r -> DbOk r.[i]
+        | Joined(l, r) -> if i < l.Length then DbOk l.[i] else DbOk r.[i - l.Length]
+
     /// 行の範囲外アクセスを安全なエラーにする。
     let private valueAt (row: RowView) (i: int) (e: Expr) =
-        let length =
-            match row with
-            | Single r -> r.Length
-            | Joined(l, r) -> l.Length + r.Length
+        let length = rowLengthOf row
 
         if i < 0 || i >= length then
             sprintf "列インデックス%dが範囲外です（%d列中）: %s" i length (Expr.toDisplayString e)
             |> DbError.internalError
             |> DbErr
         else
-            match row with
-            | Single r -> DbOk r.[i]
-            | Joined(l, r) -> if i < l.Length then DbOk l.[i] else DbOk r.[i - l.Length]
+            rowValueAt row i
 
     /// 3値の判定結果をSqlValueへ戻す（UNKNOWNはNULL）。
     let private ofTruth =
@@ -342,6 +375,122 @@ module internal Eval =
     /// TRUEでの短絡はKBinaryL側で先に済む。
     let private orValue (l: SqlValue) (r: SqlValue) =
         ofTruth (TruthValue.or2 (truthOfValue l) (truthOfValue r))
+
+    /// 単項演算子の結果。
+    let private unaryValueOf (op: UnaryOp) (v: SqlValue) =
+        match op with
+        | UnaryOp.Not ->
+            DbOk(
+                match truthOfValue v with
+                | TruthValue.True -> SqlValue.FalseValue
+                | TruthValue.False -> SqlValue.TrueValue
+                | TruthValue.Unknown -> SqlValue.Null
+            )
+        | UnaryOp.Pos -> DbOk v
+        | UnaryOp.Neg ->
+            if SqlValue.isNull v then
+                DbOk SqlValue.Null
+            else
+                match v with
+                | SqlValue.Int i when i = System.Int64.MinValue -> DbErr(DbError.constraintViolation "符号反転の結果が範囲を超えました")
+                | SqlValue.Int i -> DbOk(SqlValue.Int -i)
+                | SqlValue.Real f -> DbOk(SqlValue.vReal -f)
+                | SqlValue.Decimal d -> DbOk(SqlValue.Decimal -d)
+                | _ -> DbErr(sprintf "'-' は数値に適用できません: %s" (SqlLiteral.toSqlLiteral v) |> DbError.typeError)
+
+    /// AND / ORの短絡値。
+    let private binaryShortOf (op: BinaryOp) (v: SqlValue) =
+        match op with
+        | BinaryOp.And when v = SqlValue.FalseValue -> Some SqlValue.FalseValue
+        | BinaryOp.Or when v = SqlValue.TrueValue -> Some SqlValue.TrueValue
+        | _ -> None
+
+    /// 二項演算子の結果。
+    let private binaryValueOf (resolve: Prepared) (op: BinaryOp) (l: SqlValue) (r: SqlValue) =
+        match op with
+        | BinaryOp.Add -> arith Add l r
+        | BinaryOp.Sub -> arith Sub l r
+        | BinaryOp.Mul -> arith Mul l r
+        | BinaryOp.Div -> arith Div l r
+        | BinaryOp.Mod -> arith Mod l r
+        | BinaryOp.Concat ->
+            if SqlValue.isNull l || SqlValue.isNull r then
+                DbOk SqlValue.Null
+            else
+                DbOk(SqlValue.Text(SqlValue.toDisplayString l + SqlValue.toDisplayString r))
+        | BinaryOp.Like ->
+            if SqlValue.isNull l || SqlValue.isNull r then
+                DbOk SqlValue.Null
+            else
+                DbOk(
+                    SqlValue.ofBool (
+                        likeMatches resolve Scalar.NoEscape (SqlValue.toDisplayString r) (SqlValue.toDisplayString l)
+                    )
+                )
+        | BinaryOp.Eq -> compare CompareOp.Eq l r
+        | BinaryOp.Ne -> compare CompareOp.Ne l r
+        | BinaryOp.Lt -> compare CompareOp.Lt l r
+        | BinaryOp.Le -> compare CompareOp.Le l r
+        | BinaryOp.Gt -> compare CompareOp.Gt l r
+        | BinaryOp.Ge -> compare CompareOp.Ge l r
+        | BinaryOp.And -> DbOk(andValue l r)
+        | BinaryOp.Or -> DbOk(orValue l r)
+
+    /// BETWEENの3値結果。
+    let private betweenValueOf (x: SqlValue) (lo: SqlValue) (hi: SqlValue) (negated: bool) =
+        match truthOf CompareOp.Ge x lo with
+        | DbErr e -> DbErr e
+        | DbOk ge ->
+            match truthOf CompareOp.Le x hi with
+            | DbErr e -> DbErr e
+            | DbOk le ->
+                match TruthValue.and2 ge le with
+                | TruthValue.True -> DbOk(SqlValue.ofBool (not negated))
+                | TruthValue.False -> DbOk(SqlValue.ofBool negated)
+                | TruthValue.Unknown -> DbOk SqlValue.Null
+
+    /// INリストの最終結果。
+    let private inListFinalOf (negated: bool) (sawUnknown: bool) =
+        if sawUnknown then
+            SqlValue.Null
+        else
+            SqlValue.ofBool negated
+
+    /// IN集合の結果。
+    let private inSetValueOf (set: Membership) (v: SqlValue) (negated: bool) =
+        match set.Contains v with
+        | DbErr e -> DbErr e
+        | DbOk TruthValue.True -> DbOk(SqlValue.ofBool (not negated))
+        | DbOk TruthValue.False -> DbOk(SqlValue.ofBool negated)
+        | DbOk TruthValue.Unknown -> DbOk SqlValue.Null
+
+    /// LIKE（ESCAPEなし）の結果。
+    let private likeValueOf (resolve: Prepared) (x: SqlValue) (pattern: SqlValue) (negated: bool) =
+        if SqlValue.isNull x || SqlValue.isNull pattern then
+            DbOk SqlValue.Null
+        else
+            let m =
+                likeMatches resolve Scalar.NoEscape (SqlValue.toDisplayString pattern) (SqlValue.toDisplayString x)
+
+            DbOk(SqlValue.ofBool (if negated then not m else m))
+
+    /// LIKE（ESCAPE付き）の結果。
+    let private likeWithEscapeValueOf
+        (resolve: Prepared)
+        (escape: SqlValue)
+        (x: SqlValue)
+        (pattern: SqlValue)
+        (negated: bool)
+        =
+        if SqlValue.isNull escape then
+            DbOk SqlValue.Null
+        else
+            match Scalar.escapeCodePoint (SqlValue.toDisplayString escape) with
+            | Error e -> DbErr e
+            | Ok cp ->
+                match tryLikeMatches resolve cp (SqlValue.toDisplayString pattern) (SqlValue.toDisplayString x) with
+                | Error e -> DbErr e
+                | Ok m -> DbOk(SqlValue.ofBool (if negated then not m else m))
 
     /// 継続（評価待ちの処理）。
     /// CPSの継続はクロージャではなく値として持つ。
@@ -463,77 +612,15 @@ module internal Eval =
             match kont with
             | [] -> DbOk v
             | KUnary op :: rest ->
-                let computed =
-                    match op with
-                    | UnaryOp.Not ->
-                        DbOk(
-                            match truthOfValue v with
-                            | TruthValue.True -> SqlValue.FalseValue
-                            | TruthValue.False -> SqlValue.TrueValue
-                            | TruthValue.Unknown -> SqlValue.Null
-                        )
-                    | UnaryOp.Pos -> DbOk v
-                    | UnaryOp.Neg ->
-                        if SqlValue.isNull v then
-                            DbOk SqlValue.Null
-                        else
-                            match v with
-                            | SqlValue.Int i when i = System.Int64.MinValue ->
-                                DbErr(DbError.constraintViolation "符号反転の結果が範囲を超えました")
-                            | SqlValue.Int i -> DbOk(SqlValue.Int -i)
-                            | SqlValue.Real f -> DbOk(SqlValue.vReal -f)
-                            | SqlValue.Decimal d -> DbOk(SqlValue.Decimal -d)
-                            | _ -> DbErr(sprintf "'-' は数値に適用できません: %s" (SqlLiteral.toSqlLiteral v) |> DbError.typeError)
-
-                match computed with
+                match unaryValueOf op v with
                 | DbErr er -> DbErr er
                 | DbOk res -> step resolve row rest (Arrive res)
             | KBinaryL(op, b) :: rest ->
-                let short =
-                    match op with
-                    | BinaryOp.And when v = SqlValue.FalseValue -> Some SqlValue.FalseValue
-                    | BinaryOp.Or when v = SqlValue.TrueValue -> Some SqlValue.TrueValue
-                    | _ -> None
-
-                match short with
+                match binaryShortOf op v with
                 | Some res -> step resolve row rest (Arrive res)
                 | None -> step resolve row (KBinaryR(op, v) :: rest) (Descend b)
             | KBinaryR(op, l) :: rest ->
-                let combined =
-                    match op with
-                    | BinaryOp.Add -> arith Add l v
-                    | BinaryOp.Sub -> arith Sub l v
-                    | BinaryOp.Mul -> arith Mul l v
-                    | BinaryOp.Div -> arith Div l v
-                    | BinaryOp.Mod -> arith Mod l v
-                    | BinaryOp.Concat ->
-                        if SqlValue.isNull l || SqlValue.isNull v then
-                            DbOk SqlValue.Null
-                        else
-                            DbOk(SqlValue.Text(SqlValue.toDisplayString l + SqlValue.toDisplayString v))
-                    | BinaryOp.Like ->
-                        if SqlValue.isNull l || SqlValue.isNull v then
-                            DbOk SqlValue.Null
-                        else
-                            DbOk(
-                                SqlValue.ofBool (
-                                    likeMatches
-                                        resolve
-                                        Scalar.NoEscape
-                                        (SqlValue.toDisplayString v)
-                                        (SqlValue.toDisplayString l)
-                                )
-                            )
-                    | BinaryOp.Eq -> compare CompareOp.Eq l v
-                    | BinaryOp.Ne -> compare CompareOp.Ne l v
-                    | BinaryOp.Lt -> compare CompareOp.Lt l v
-                    | BinaryOp.Le -> compare CompareOp.Le l v
-                    | BinaryOp.Gt -> compare CompareOp.Gt l v
-                    | BinaryOp.Ge -> compare CompareOp.Ge l v
-                    | BinaryOp.And -> DbOk(andValue l v)
-                    | BinaryOp.Or -> DbOk(orValue l v)
-
-                match combined with
+                match binaryValueOf resolve op l v with
                 | DbErr er -> DbErr er
                 | DbOk res -> step resolve row rest (Arrive res)
             | KIsNull negated :: rest ->
@@ -549,16 +636,9 @@ module internal Eval =
             | KBetweenX(lo, hi, negated) :: rest -> step resolve row (KBetweenLo(v, hi, negated) :: rest) (Descend lo)
             | KBetweenLo(x, hi, negated) :: rest -> step resolve row (KBetweenHi(x, v, negated) :: rest) (Descend hi)
             | KBetweenHi(x, lov, negated) :: rest ->
-                match truthOf CompareOp.Ge x lov with
+                match betweenValueOf x lov v negated with
                 | DbErr er -> DbErr er
-                | DbOk ge ->
-                    match truthOf CompareOp.Le x v with
-                    | DbErr er -> DbErr er
-                    | DbOk le ->
-                        match TruthValue.and2 ge le with
-                        | TruthValue.True -> step resolve row rest (Arrive(SqlValue.ofBool (not negated)))
-                        | TruthValue.False -> step resolve row rest (Arrive(SqlValue.ofBool negated))
-                        | TruthValue.Unknown -> step resolve row rest (Arrive SqlValue.Null)
+                | DbOk res -> step resolve row rest (Arrive res)
             | KInX(list, negated) :: rest ->
                 match list with
                 | [] -> step resolve row rest (Arrive(SqlValue.ofBool negated))
@@ -571,50 +651,26 @@ module internal Eval =
                     let saw = sawUnknown || tv = TruthValue.Unknown
 
                     match tail with
-                    | [] -> step resolve row rest (Arrive(if saw then SqlValue.Null else SqlValue.ofBool negated))
+                    | [] -> step resolve row rest (Arrive(inListFinalOf negated saw))
                     | cand :: more -> step resolve row (KInArg(x, negated, more, saw) :: rest) (Descend cand)
             | KInSet(set, negated) :: rest ->
-                match set.Contains v with
+                match inSetValueOf set v negated with
                 | DbErr er -> DbErr er
-                | DbOk TruthValue.True -> step resolve row rest (Arrive(SqlValue.ofBool (not negated)))
-                | DbOk TruthValue.False -> step resolve row rest (Arrive(SqlValue.ofBool negated))
-                | DbOk TruthValue.Unknown -> step resolve row rest (Arrive SqlValue.Null)
+                | DbOk res -> step resolve row rest (Arrive res)
             | KLikeX(p, negated, esc) :: rest -> step resolve row (KLikeP(v, negated, esc) :: rest) (Descend p)
             | KLikeP(x, negated, esc) :: rest ->
-                if SqlValue.isNull x || SqlValue.isNull v then
-                    step resolve row rest (Arrive SqlValue.Null)
-                else
-                    match esc with
-                    | None ->
-                        let m =
-                            likeMatches
-                                resolve
-                                Scalar.NoEscape
-                                (SqlValue.toDisplayString v)
-                                (SqlValue.toDisplayString x)
-
-                        step resolve row rest (Arrive(SqlValue.ofBool (if negated then not m else m)))
-                    | Some escExpr -> step resolve row (KLikeE(x, v, negated) :: rest) (Descend escExpr)
+                match esc with
+                | None ->
+                    match likeValueOf resolve x v negated with
+                    | DbErr er -> DbErr er
+                    | DbOk res -> step resolve row rest (Arrive res)
+                | Some escExpr -> step resolve row (KLikeE(x, v, negated) :: rest) (Descend escExpr)
             | KLikeE(x, pattern, negated) :: rest ->
-                if SqlValue.isNull v then
-                    step resolve row rest (Arrive SqlValue.Null)
-                else
-                    match Scalar.escapeCodePoint (SqlValue.toDisplayString v) with
-                    | Error er -> DbErr er
-                    | Ok escape ->
-                        match
-                            tryLikeMatches
-                                resolve
-                                escape
-                                (SqlValue.toDisplayString pattern)
-                                (SqlValue.toDisplayString x)
-                        with
-                        | Error er -> DbErr er
-                        | Ok m -> step resolve row rest (Arrive(SqlValue.ofBool (if negated then not m else m)))
+                match likeWithEscapeValueOf resolve v x pattern negated with
+                | DbErr er -> DbErr er
+                | DbOk res -> step resolve row rest (Arrive res)
             | KCaseWhen((_, t), tail, elseE) :: rest ->
-                let matched = not (SqlValue.isNull v) && boolOf v
-
-                if matched then
+                if not (SqlValue.isNull v) && boolOf v then
                     step resolve row rest (Descend t)
                 else
                     match tail with
@@ -732,47 +788,66 @@ module internal Eval =
                     | Error e -> dict.Add(key, compiled), remember e firstError
                     | Ok _ -> dict.Add(key, compiled), firstError'
 
+    /// 空の列解決辞書。
+    let private emptyResolvedColumns =
+        System.Collections.Immutable.ImmutableDictionary.Create<struct (string option * string), Result<int, DbError>>()
+
+    /// 空のLIKEパターン辞書。
+    let private emptyLikePatterns =
+        System.Collections.Immutable.ImmutableDictionary.Create<
+            struct (int * string),
+            Result<Scalar.LikePattern, DbError>
+         >()
+
+    /// ノード1つから列参照を準備する。
+    let private prepareNodeColumn
+        (schema: Schema)
+        (
+            acc:
+                System.Collections.Immutable.ImmutableDictionary<struct (string option * string), Result<int, DbError>> *
+                DbError option
+        )
+        =
+        function
+        | Expr.Column c -> prepareAddColumn schema acc false c
+        | Expr.Name n -> prepareAddColumn schema acc true { Qualifier = None; Name = n }
+        | Expr.AggCall(f, _, _) ->
+            let err = sprintf "%s は集約なのでここでは評価できません" f.Name |> DbError.name
+            fst acc, remember err (snd acc)
+        | _ -> acc
+
+    /// 式列から列解決辞書を作る。
+    let private prepareColumnsOf (schema: Schema) (exprs: Expr list) =
+        ((emptyResolvedColumns, None), exprs)
+        ||> List.fold (fun acc e -> Expr.fold (prepareNodeColumn schema) acc e)
+
+    /// ノード1つからリテラルLIKEを準備する。
+    let private prepareNodeLike
+        (
+            acc:
+                System.Collections.Immutable.ImmutableDictionary<
+                    struct (int * string),
+                    Result<Scalar.LikePattern, DbError>
+                 > *
+                DbError option
+        )
+        =
+        function
+        | Expr.Like(_, p, _, esc) -> prepareAddLike acc esc p
+        | Expr.Binary(BinaryOp.Like, _, p) -> prepareAddLike acc None p
+        | _ -> acc
+
+    /// 式列からLIKEパターン辞書を作る。
+    let private prepareLikesOf (exprs: Expr list) =
+        ((emptyLikePatterns, None), exprs)
+        ||> List.fold (fun acc e -> Expr.fold prepareNodeLike acc e)
+
     /// 演算子が評価する式から、列解決とリテラルLIKEのコンパイルを1回で済ませる。
     /// 可変のキャッシュではなく、返した値は評価中に変化しない。
     /// 列パターン（`a LIKE b`）は計画時に決まらないので、ここではコンパイルしない。
     let prepare (schema: Schema) (exprs: Expr list) =
-        let emptyColumns
-            : System.Collections.Immutable.ImmutableDictionary<struct (string option * string), Result<int, DbError>> =
-            System.Collections.Immutable.ImmutableDictionary.Create()
-
-        let columns, firstError =
-            ((emptyColumns, None), exprs)
-            ||> List.fold (fun acc e ->
-                Expr.fold
-                    (fun acc node ->
-                        match node with
-                        | Expr.Column c -> prepareAddColumn schema acc false c
-                        | Expr.Name n -> prepareAddColumn schema acc true { Qualifier = None; Name = n }
-                        | Expr.AggCall(f, _, _) ->
-                            let err = sprintf "%s は集約なのでここでは評価できません" f.Name |> DbError.name
-                            fst acc, remember err (snd acc)
-                        | _ -> acc)
-                    acc
-                    e)
-
-        let emptyLikes
-            : System.Collections.Immutable.ImmutableDictionary<
-                struct (int * string),
-                Result<Scalar.LikePattern, DbError>
-               > =
-            System.Collections.Immutable.ImmutableDictionary.Create()
-
-        let likes, likeError =
-            ((emptyLikes, None), exprs)
-            ||> List.fold (fun acc e ->
-                Expr.fold
-                    (fun acc node ->
-                        match node with
-                        | Expr.Like(_, p, _, esc) -> prepareAddLike acc esc p
-                        | Expr.Binary(BinaryOp.Like, _, p) -> prepareAddLike acc None p
-                        | _ -> acc)
-                    acc
-                    e)
+        let columns, firstError = prepareColumnsOf schema exprs
+        let likes, likeError = prepareLikesOf exprs
 
         {
             Source = schema
@@ -818,17 +893,35 @@ module internal Eval =
             |> err
         | _ -> ret ()
 
-    /// 比較を含むノード1つを検査する。
-    let private comparableNodeCheck (schema: Schema) =
+    /// 比較演算子のノードを検査する。
+    let private comparisonNodeCheck (schema: Schema) =
         function
         | Expr.Binary(BinaryOp.Eq, a, b)
         | Expr.Binary(BinaryOp.Ne, a, b)
         | Expr.Binary(BinaryOp.Lt, a, b)
         | Expr.Binary(BinaryOp.Le, a, b)
         | Expr.Binary(BinaryOp.Gt, a, b)
-        | Expr.Binary(BinaryOp.Ge, a, b) -> comparableCheck schema a b
-        | Expr.Between(x, lo, hi, _) -> comparableCheck schema x lo >>= fun () -> comparableCheck schema x hi
-        | Expr.InList(x, items, _) -> items |> foldOk (fun () item -> comparableCheck schema x item) ()
+        | Expr.Binary(BinaryOp.Ge, a, b) -> Some(comparableCheck schema a b)
+        | _ -> None
+
+    /// BETWEENのノードを検査する。
+    let private betweenNodeCheck (schema: Schema) =
+        function
+        | Expr.Between(x, lo, hi, _) -> Some(comparableCheck schema x lo >>= fun () -> comparableCheck schema x hi)
+        | _ -> None
+
+    /// INリストのノードを検査する。
+    let private inListNodeCheck (schema: Schema) =
+        function
+        | Expr.InList(x, items, _) -> Some(items |> foldOk (fun () item -> comparableCheck schema x item) ())
+        | _ -> None
+
+    /// 比較を含むノード1つを検査する。
+    let private comparableNodeCheck (schema: Schema) (node: Expr) =
+        match comparisonNodeCheck schema node, betweenNodeCheck schema node, inListNodeCheck schema node with
+        | Some result, _, _
+        | _, Some result, _
+        | _, _, Some result -> result
         | _ -> ret ()
 
     /// 明示スタックで全ノードを検査する。
