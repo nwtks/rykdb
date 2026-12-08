@@ -449,6 +449,107 @@ and [<RequireQualifiedAccess; NoComparison; NoEquality>] internal Statement =
     | Commit
     | Rollback
 
+/// 式を「手順の列」へ展開する共通の骨格。
+/// 表示（Expr.toDisplayString）と正規化キー（AggExpr.exprKey）は同じ走査をする。
+/// 違うのは各ノードが出す文字列だけなので、ここでExprの分岐を1つだけ持ち、
+/// 文字列はDialectとリテラル書式関数へ分離する。
+/// Subのcloserには呼び出し側のnextを含めない（writerが連結するため）。
+module internal ExprSteps =
+    /// 式1つ分の手順。
+    /// Subのcloserを先に与えておくことで、式の出力が終わってから閉じ括弧などを出す順序を、
+    /// 末尾再帰のまま表現できる。
+    type internal Step =
+        /// そのまま出力する文字列
+        | Text of string
+        /// Expr.Literalの値（表示とキーで書式が違う）
+        | Literal of SqlValue
+        /// Expr.Valueの値（表示とキーで書式が違う）
+        | Value of SqlValue
+        /// 式と、その後に続く手順
+        | Sub of Expr * Step list
+
+    /// ノードごとの文字列を与える。
+    /// レコードなので、Exprにケースを追加したときはすべてのDialectを更新する必要がある。
+    type internal Dialect =
+        {
+            Column: ColumnRef -> Step list
+            Name: string -> Step list
+            Star: Step list
+            QualifiedStar: string -> Step list
+            Unary: UnaryOp * Expr -> Step list
+            Binary: BinaryOp * Expr * Expr -> Step list
+            IsNull: bool * Expr -> Step list
+            IsTruth: TruthValue * bool * Expr -> Step list
+            Between: bool * Expr * Expr * Expr -> Step list
+            InList: bool * Expr * Expr list -> Step list
+            Like: bool * Expr * Expr * Expr option -> Step list
+            Case: (Expr * Expr) list * Expr option -> Step list
+            FuncCall: string * Expr list -> Step list
+            Cast: DataType * Expr -> Step list
+            Default: Step list
+            AggCall: AggFunc * bool * Expr -> Step list
+            InSet: bool * string * Expr -> Step list
+            Opaque: Expr -> Step list
+        }
+
+    /// 式1つ分の手順を、後続の手順の前に展開する（自分では再帰しない）。
+    let expand (d: Dialect) (next: Step list) (e: Expr) : Step list =
+        match e with
+        | Expr.Literal l -> Literal l.ToSqlValue :: next
+        | Expr.Value v -> Value v :: next
+        | Expr.Column c -> d.Column c @ next
+        | Expr.Name n -> d.Name n @ next
+        | Expr.Star -> d.Star @ next
+        | Expr.QualifiedStar q -> d.QualifiedStar q @ next
+        | Expr.Unary(op, x) -> d.Unary(op, x) @ next
+        | Expr.Binary(op, a, b) -> d.Binary(op, a, b) @ next
+        | Expr.IsNull(x, neg) -> d.IsNull(neg, x) @ next
+        | Expr.IsTruth(x, expected, neg) -> d.IsTruth(expected, neg, x) @ next
+        | Expr.Between(x, a, b, neg) -> d.Between(neg, x, a, b) @ next
+        | Expr.InList(x, xs, neg) -> d.InList(neg, x, xs) @ next
+        | Expr.Like(x, p, neg, esc) -> d.Like(neg, x, p, esc) @ next
+        | Expr.Case(branches, elseE) -> d.Case(branches, elseE) @ next
+        | Expr.FuncCall(n, args) -> d.FuncCall(n, args) @ next
+        | Expr.Cast(x, dt) -> d.Cast(dt, x) @ next
+        | Expr.Default -> d.Default @ next
+        | Expr.AggCall(f, distinct, x) -> d.AggCall(f, distinct, x) @ next
+        | Expr.InSet(x, set, neg) -> d.InSet(neg, set.Id, x) @ next
+        | Expr.Subquery _
+        | Expr.Exists _
+        | Expr.InSubquery _
+        | Expr.CorrelatedSubquery _ -> d.Opaque e @ next
+
+    /// 手順を末尾再帰で書き出す（式の深さに依存せずスタックは一定）。
+    [<TailCall>]
+    let rec private writeLoop
+        (put: string -> unit)
+        (literalText: SqlValue -> string)
+        (valueText: SqlValue -> string)
+        (d: Dialect)
+        =
+        function
+        | [] -> ()
+        | Text s :: rest ->
+            put s
+            writeLoop put literalText valueText d rest
+        | Literal v :: rest ->
+            put (literalText v)
+            writeLoop put literalText valueText d rest
+        | Value v :: rest ->
+            put (valueText v)
+            writeLoop put literalText valueText d rest
+        | Sub(e, closer) :: rest -> writeLoop put literalText valueText d (expand d (closer @ rest) e)
+
+    /// 式を手順へ展開して書き出す。
+    let writeWith
+        (put: string -> unit)
+        (literalText: SqlValue -> string)
+        (valueText: SqlValue -> string)
+        (d: Dialect)
+        (e: Expr)
+        =
+        writeLoop put literalText valueText d [ Sub(e, []) ]
+
 module internal Expr =
     /// 子のリストを左から順にstepへ渡して組み直す。
     [<TailCall>]
@@ -732,155 +833,115 @@ module internal Expr =
                    | _ -> false)
             false
 
-    /// Expr.toDisplayStringが使う出力項目。
-    /// Subのcloserを先に与えておくことで、式の出力が終わってから閉じ括弧などを出力する順序を、
-    /// 末尾再帰のまま表現できる。
-    type private PrintStep =
-        /// そのまま出力する文字列
-        | Text of string
-        /// リテラル値（表示用と保存用で書式を変える）
-        | LiteralValue of SqlValue
-        /// 式と、その後に出力する項目
-        | Sub of Expr * PrintStep list
-
     /// 表示項目をStringBuilderへ書き出す。
     let private displayPut (sb: System.Text.StringBuilder) (s: string) = sb.Append s |> ignore
 
-    /// `IS [NOT] TRUE / FALSE / UNKNOWN` の表示手順。
-    let private isTruthSteps (x: Expr) (expected: TruthValue) (neg: bool) (next: PrintStep list) =
-        let label =
-            match expected with
-            | TruthValue.True -> "TRUE"
-            | TruthValue.False -> "FALSE"
-            | TruthValue.Unknown -> "UNKNOWN"
-
-        let op = if neg then " IS NOT " else " IS "
-        Text "(" :: Sub(x, [ Text(op + label + ")") ]) :: next
-
     /// 式の並びを `, ` で区切り、最後の項目に閉じ括弧を付ける。
     let private separatedItems (closer: string) (items: Expr list) =
+        let t = ExprSteps.Text
+        let sub e cs = ExprSteps.Sub(e, cs)
         let n = List.length items
+        items |> List.mapi (fun i y -> sub y [ t (if i = n - 1 then closer else ", ") ])
 
-        items
-        |> List.mapi (fun i y -> Sub(y, [ Text(if i = n - 1 then closer else ", ") ]))
+    /// 表示用のDialect（EXPLAIN・エラー・カタログ保存）。
+    let private displayDialect: ExprSteps.Dialect =
+        let t = ExprSteps.Text
+        let sub e cs = ExprSteps.Sub(e, cs)
 
-    /// `IN (値, ...)` / `NOT IN (値, ...)` の表示手順。
-    let private inListSteps (x: Expr) (xs: Expr list) (neg: bool) (next: PrintStep list) =
-        let opener = Text(if neg then " NOT IN (" else " IN (")
+        {
+            Column = fun c -> [ t c.Display ]
+            Name = fun n -> [ t n ]
+            Star = [ t "*" ]
+            QualifiedStar = fun q -> [ t q; t ".*" ]
+            Unary = fun (op, x) -> [ t "("; t op.Display; t " "; sub x [ t ")" ] ]
+            Binary = fun (op, a, b) -> [ t "("; sub a [ t " "; t op.Display; t " " ]; sub b [ t ")" ] ]
+            IsNull = fun (neg, x) -> [ t "("; sub x [ t (if neg then " IS NOT NULL)" else " IS NULL)") ] ]
+            IsTruth =
+                fun (expected, neg, x) ->
+                    let label =
+                        match expected with
+                        | TruthValue.True -> "TRUE"
+                        | TruthValue.False -> "FALSE"
+                        | TruthValue.Unknown -> "UNKNOWN"
 
-        match xs with
-        | [] -> Text "(" :: Sub(x, [ opener; Text "))" ]) :: next
-        | _ -> Text "(" :: Sub(x, [ opener ]) :: (separatedItems "))" xs @ next)
+                    let op = if neg then " IS NOT " else " IS "
+                    [ t "("; sub x [ t (op + label + ")") ] ]
+            Between =
+                fun (neg, x, a, b) ->
+                    [
+                        t "("
+                        sub x [ t (if neg then " NOT BETWEEN " else " BETWEEN ") ]
+                        sub a [ t " AND " ]
+                        sub b [ t ")" ]
+                    ]
+            InList =
+                fun (neg, x, xs) ->
+                    let opener = t (if neg then " NOT IN (" else " IN (")
 
-    /// `LIKE` の表示手順。
-    let private likeSteps (x: Expr) (p: Expr) (neg: bool) (esc: Expr option) (next: PrintStep list) =
-        let closer =
-            match esc with
-            | None -> [ Text ")" ]
-            | Some escExpr -> [ Text " ESCAPE "; Sub(escExpr, [ Text ")" ]) ]
+                    match xs with
+                    | [] -> [ t "("; sub x [ opener; t "))" ] ]
+                    | _ -> [ t "("; sub x [ opener ] ] @ separatedItems "))" xs
+            Like =
+                fun (neg, x, p, esc) ->
+                    let closer =
+                        match esc with
+                        | None -> [ t ")" ]
+                        | Some escExpr -> [ t " ESCAPE "; sub escExpr [ t ")" ] ]
 
-        Text "("
-        :: Sub(x, [ Text(if neg then " NOT LIKE " else " LIKE ") ])
-        :: Sub(p, closer)
-        :: next
+                    [ t "("; sub x [ t (if neg then " NOT LIKE " else " LIKE ") ]; sub p closer ]
+            Case =
+                fun (branches, elseE) ->
+                    let branchSteps =
+                        branches
+                        |> List.collect (fun (w, v) -> [ t "WHEN "; sub w [ t " THEN " ]; sub v [ t " " ] ])
 
-    /// `CASE` の表示手順。
-    let private caseSteps (branches: (Expr * Expr) list) (elseE: Expr option) (next: PrintStep list) =
-        let branchSteps =
-            branches
-            |> List.collect (fun (w, t) -> [ Text "WHEN "; Sub(w, [ Text " THEN " ]); Sub(t, [ Text " " ]) ])
+                    let elseSteps =
+                        match elseE with
+                        | Some v -> [ t "ELSE "; sub v [ t " " ] ]
+                        | None -> []
 
-        let elseSteps =
-            match elseE with
-            | Some v -> [ Text "ELSE "; Sub(v, [ Text " " ]) ]
-            | None -> []
-
-        Text "(CASE " :: (branchSteps @ elseSteps @ [ Text "END)" ] @ next)
-
-    /// 式1つ分の表示手順を、後続の手順の前に展開する。
-    let private exprSteps (next: PrintStep list) =
-        function
-        | Expr.Literal l -> LiteralValue l.ToSqlValue :: next
-        | Expr.Column c -> Text c.Display :: next
-        | Expr.Name n -> Text n :: next
-        | Expr.Star -> Text "*" :: next
-        | Expr.QualifiedStar q -> Text q :: Text ".*" :: next
-        | Expr.Unary(op, x) -> Text "(" :: Text op.Display :: Text " " :: Sub(x, [ Text ")" ]) :: next
-        | Expr.Binary(op, a, b) ->
-            Text "("
-            :: Sub(a, [ Text " "; Text op.Display; Text " " ])
-            :: Sub(b, [ Text ")" ])
-            :: next
-        | Expr.IsNull(x, neg) ->
-            Text "("
-            :: Sub(x, [ Text(if neg then " IS NOT NULL)" else " IS NULL)") ])
-            :: next
-        | Expr.IsTruth(x, expected, neg) -> isTruthSteps x expected neg next
-        | Expr.Between(x, a, b, neg) ->
-            Text "("
-            :: Sub(x, [ Text(if neg then " NOT BETWEEN " else " BETWEEN ") ])
-            :: Sub(a, [ Text " AND " ])
-            :: Sub(b, [ Text ")" ])
-            :: next
-        | Expr.InList(x, xs, neg) -> inListSteps x xs neg next
-        | Expr.Like(x, p, neg, esc) -> likeSteps x p neg esc next
-        | Expr.Case(branches, elseE) -> caseSteps branches elseE next
-        | Expr.FuncCall(n, args) -> Text n :: Text "(" :: (separatedItems ")" args @ next)
-        | Expr.Cast(x, dt) -> Text "CAST(" :: Sub(x, [ Text(" AS " + DataType.toSqlName dt + ")") ]) :: next
-        | Expr.Default -> Text "DEFAULT" :: next
-        | Expr.AggCall(f, distinct, x) ->
-            Text f.Name
-            :: Text "("
-            :: ((if distinct then [ Text "DISTINCT " ] else []) @ Sub(x, [ Text ")" ]) :: next)
-        | Expr.Value v -> LiteralValue v :: next
-        | Expr.Subquery _ -> Text "(subquery)" :: next
-        | Expr.Exists _ -> Text "EXISTS (subquery)" :: next
-        | Expr.CorrelatedSubquery _ -> Text "(subquery)" :: next
-        | Expr.InSubquery(x, _, neg) ->
-            Text "("
-            :: Sub(x, [ Text(if neg then " NOT IN (subquery))" else " IN (subquery))") ])
-            :: next
-        | Expr.InSet(x, _, neg) ->
-            Text "("
-            :: Sub(x, [ Text(if neg then " NOT IN (subquery))" else " IN (subquery))") ])
-            :: next
-
-    /// 表示項目を末尾再帰で書き出す（式と後続項目を1本のスタックで処理）。
-    [<TailCall>]
-    let rec private writeSteps (put: string -> unit) =
-        function
-        | [] -> ()
-        | Text s :: rest ->
-            put s
-            writeSteps put rest
-        | LiteralValue v :: rest ->
-            put (SqlLiteral.toSqlLiteral v)
-            writeSteps put rest
-        | Sub(e, closer) :: rest -> writeSteps put (exprSteps (closer @ rest) e)
-
-    /// 保存用の表示項目を末尾再帰で書き出す。
-    [<TailCall>]
-    let rec private writePersistentSteps (put: string -> unit) =
-        function
-        | [] -> ()
-        | Text s :: rest ->
-            put s
-            writePersistentSteps put rest
-        | LiteralValue v :: rest ->
-            put (SqlLiteral.toPersistentLiteral v)
-            writePersistentSteps put rest
-        | Sub(e, closer) :: rest -> writePersistentSteps put (exprSteps (closer @ rest) e)
+                    [ t "(CASE " ] @ branchSteps @ elseSteps @ [ t "END)" ]
+            FuncCall = fun (n, args) -> [ t n; t "(" ] @ separatedItems ")" args
+            Cast = fun (dt, x) -> [ t "CAST("; sub x [ t (" AS " + DataType.toSqlName dt + ")") ] ]
+            Default = [ t "DEFAULT" ]
+            AggCall =
+                fun (f, distinct, x) ->
+                    [ t f.Name; t "(" ]
+                    @ (if distinct then [ t "DISTINCT " ] else [])
+                    @ [ sub x [ t ")" ] ]
+            InSet =
+                fun (neg, _, x) ->
+                    [
+                        t "("
+                        sub x [ t (if neg then " NOT IN (subquery))" else " IN (subquery))") ]
+                    ]
+            Opaque =
+                fun e ->
+                    match e with
+                    | Expr.Subquery _ -> [ t "(subquery)" ]
+                    | Expr.Exists _ -> [ t "EXISTS (subquery)" ]
+                    | Expr.InSubquery _ -> [ t "(subquery)" ]
+                    | Expr.CorrelatedSubquery _ -> [ t "(subquery)" ]
+                    | _ -> []
+        }
 
     /// 式をテキストへ戻す（EXPLAINやエラーメッセージ用）。
     /// 「式」と「その式を出したあとに吐く文字列」を1本のスタックで表現し、末尾再帰で処理する。
     let toDisplayString (e: Expr) =
         let sb = System.Text.StringBuilder()
-        writeSteps (displayPut sb) [ Sub(e, []) ]
+        ExprSteps.writeWith (displayPut sb) SqlLiteral.toSqlLiteral SqlLiteral.toSqlLiteral displayDialect e
         sb.ToString()
 
     /// カタログへ保存する式の文字列。
     /// リテラルは再パースで型が変わらない形（REALは小数点付き）で書く。
     let toPersistentString (e: Expr) =
         let sb = System.Text.StringBuilder()
-        writePersistentSteps (displayPut sb) [ Sub(e, []) ]
+
+        ExprSteps.writeWith
+            (displayPut sb)
+            SqlLiteral.toPersistentLiteral
+            SqlLiteral.toPersistentLiteral
+            displayDialect
+            e
+
         sb.ToString()

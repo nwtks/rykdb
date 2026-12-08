@@ -21,7 +21,7 @@ let ``Scalar.matchLikeTokens: 計画時にコンパイルしたパターンは�
 
     let prepared = Eval.prepare schema [ expr ]
     let compiled = ok (prepared.Like Scalar.NoEscape pattern)
-    Assert.True(Scalar.matchLikeTokens compiled.Tokens (System.MemoryExtensions.AsSpan text))
+    Assert.True(Scalar.matchLikeTokens compiled (System.MemoryExtensions.AsSpan text))
 
     let before = System.GC.GetAllocatedBytesForCurrentThread()
 
@@ -31,7 +31,7 @@ let ``Scalar.matchLikeTokens: 計画時にコンパイルしたパターンは�
         else
             let m =
                 match prepared.Like Scalar.NoEscape pattern with
-                | Ok cached -> Scalar.matchLikeTokens cached.Tokens (System.MemoryExtensions.AsSpan text)
+                | Ok cached -> Scalar.matchLikeTokens cached (System.MemoryExtensions.AsSpan text)
                 | Error _ -> false
 
             loop (i + 1) (if m then matched + 1 else matched)

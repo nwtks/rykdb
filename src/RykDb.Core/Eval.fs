@@ -101,13 +101,13 @@ module internal Eval =
     /// LIKE照合。コンパイル失敗は偽（ESCAPEなしの単純一致と同じ振る舞い）。
     let private likeMatches (resolve: Prepared) (escape: int) (pattern: string) (text: string) =
         match resolve.Like escape pattern with
-        | Ok compiled -> Scalar.matchLikeTokens compiled.Tokens (System.MemoryExtensions.AsSpan text)
+        | Ok compiled -> Scalar.matchLikeTokens compiled (System.MemoryExtensions.AsSpan text)
         | Error _ -> false
 
     /// LIKE照合。コンパイル失敗をエラーとして返す（ESCAPE付き）。
     let private tryLikeMatches (resolve: Prepared) (escape: int) (pattern: string) (text: string) =
         resolve.Like escape pattern
-        |> Result.map (fun compiled -> Scalar.matchLikeTokens compiled.Tokens (System.MemoryExtensions.AsSpan text))
+        |> Result.map (fun compiled -> Scalar.matchLikeTokens compiled (System.MemoryExtensions.AsSpan text))
 
     /// 桁あふれのエラー。
     let private overflowError () =

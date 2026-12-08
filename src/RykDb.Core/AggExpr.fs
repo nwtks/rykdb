@@ -41,105 +41,84 @@ module internal AggExpr =
         | SqlValue.Uuid g -> "A" + g.ToString "D"
         | SqlValue.Unloaded -> "B"
 
-    /// 正規化キーを組み立てる手順。
-    /// `Sub` の後続を先に与えておくことで、式の走査を末尾再帰のまま表現できる。
-    type private KeyStep =
-        /// そのまま連結する文字列
-        | Text of string
-        /// 式と、その式を出したあとに連結する手順
-        | Sub of Expr * KeyStep list
-
     /// 子の並びを区切り文字で連結し、最後の項目に閉じ文字を付ける手順。
     /// 空なら閉じ文字だけを出す。
     let private separatedSubs (separator: string) (closer: string) =
+        let t = ExprSteps.Text
+        let sub e cs = ExprSteps.Sub(e, cs)
+
         function
-        | [] -> [ Text closer ]
+        | [] -> [ t closer ]
         | items ->
             let n = List.length items
 
             items
-            |> List.mapi (fun i e -> Sub(e, [ Text(if i = n - 1 then closer else separator) ]))
+            |> List.mapi (fun i e -> sub e [ t (if i = n - 1 then closer else separator) ])
 
-    /// 式1つ分の手順を、後続の手順の前に展開する（自分では再帰しない）。
-    let private exprSteps (next: KeyStep list) =
+    /// 正規化キー用のDialect。
+    /// 識別子は大小無視、リテラルは型タグ付きで表す。
+    let private keyDialect: ExprSteps.Dialect =
+        let t = ExprSteps.Text
+        let sub e cs = ExprSteps.Sub(e, cs)
         let flag neg = if neg then "1" else "0"
 
-        function
-        | Expr.Literal l -> Text("L" + valueKey l.ToSqlValue) :: next
-        | Expr.Value v -> Text("V" + valueKey v) :: next
-        | Expr.Column c -> Text(columnKey c.Qualifier c.Name) :: next
-        | Expr.Name n -> Text(columnKey None n) :: next
-        | Expr.Star -> Text "S" :: next
-        | Expr.QualifiedStar q -> Text("Q" + identKey q) :: next
-        | Expr.Unary(op, x) -> Text("U" + op.Display + "(") :: Sub(x, [ Text ")" ]) :: next
-        | Expr.Binary(op, a, b) ->
-            Text("B" + op.Display + "(")
-            :: Sub(a, [ Text "," ])
-            :: Sub(b, [ Text ")" ])
-            :: next
-        | Expr.IsNull(x, neg) -> Text("I" + flag neg + "(") :: Sub(x, [ Text ")" ]) :: next
-        | Expr.IsTruth(x, tv, neg) -> Text("T" + sprintf "%A" tv + flag neg + "(") :: Sub(x, [ Text ")" ]) :: next
-        | Expr.Between(x, a, b, neg) ->
-            Text("W" + flag neg + "(")
-            :: Sub(x, [ Text "," ])
-            :: Sub(a, [ Text "," ])
-            :: Sub(b, [ Text ")" ])
-            :: next
-        | Expr.InList(x, xs, neg) ->
-            Text("N" + flag neg + "(")
-            :: Sub(x, [ Text ";" ])
-            :: (separatedSubs "," ")" xs @ next)
-        | Expr.Like(x, p, neg, esc) ->
-            let escSteps =
-                match esc with
-                | Some escExpr -> [ Sub(escExpr, [ Text ")" ]) ]
-                | None -> [ Text "-)" ]
+        {
+            Column = fun c -> [ t (columnKey c.Qualifier c.Name) ]
+            Name = fun n -> [ t (columnKey None n) ]
+            Star = [ t "S" ]
+            QualifiedStar = fun q -> [ t ("Q" + identKey q) ]
+            Unary = fun (op, x) -> [ t ("U" + op.Display + "("); sub x [ t ")" ] ]
+            Binary = fun (op, a, b) -> [ t ("B" + op.Display + "("); sub a [ t "," ]; sub b [ t ")" ] ]
+            IsNull = fun (neg, x) -> [ t ("I" + flag neg + "("); sub x [ t ")" ] ]
+            IsTruth = fun (tv, neg, x) -> [ t ("T" + sprintf "%A" tv + flag neg + "("); sub x [ t ")" ] ]
+            Between =
+                fun (neg, x, a, b) -> [ t ("W" + flag neg + "("); sub x [ t "," ]; sub a [ t "," ]; sub b [ t ")" ] ]
+            InList = fun (neg, x, xs) -> [ t ("N" + flag neg + "("); sub x [ t ";" ] ] @ separatedSubs "," ")" xs
+            Like =
+                fun (neg, x, p, esc) ->
+                    let escSteps =
+                        match esc with
+                        | Some escExpr -> [ sub escExpr [ t ")" ] ]
+                        | None -> [ t "-)" ]
 
-            Text("K" + flag neg + "(")
-            :: Sub(x, [ Text "," ])
-            :: Sub(p, [ Text "," ])
-            :: (escSteps @ next)
-        | Expr.Case(branches, elseE) ->
-            let branchSteps =
-                branches
-                |> List.mapi (fun i (w, t) ->
-                    (if i > 0 then [ Text ";" ] else []) @ [ Sub(w, [ Text ":" ]); Sub(t, []) ])
-                |> List.concat
+                    [ t ("K" + flag neg + "("); sub x [ t "," ]; sub p [ t "," ] ] @ escSteps
+            Case =
+                fun (branches, elseE) ->
+                    let branchSteps =
+                        branches
+                        |> List.mapi (fun i (w, v) -> (if i > 0 then [ t ";" ] else []) @ [ sub w [ t ":" ]; sub v [] ])
+                        |> List.concat
 
-            let elseSteps =
-                match elseE with
-                | Some elseExpr -> [ Sub(elseExpr, []) ]
-                | None -> [ Text "-" ]
+                    let elseSteps =
+                        match elseE with
+                        | Some elseExpr -> [ sub elseExpr [] ]
+                        | None -> [ t "-" ]
 
-            Text "E(" :: (branchSteps @ [ Text ")|" ] @ elseSteps @ next)
-        | Expr.FuncCall(n, args) -> Text("F" + identKey n + "(") :: (separatedSubs "," ")" args @ next)
-        | Expr.Cast(x, dt) -> Text("D" + DataType.toSqlName dt + "(") :: Sub(x, [ Text ")" ]) :: next
-        | Expr.Default -> Text "X" :: next
-        | Expr.AggCall(f, distinct, arg) ->
-            Text("A" + f.Name + (if distinct then "D" else "N") + "(")
-            :: Sub(arg, [ Text ")" ])
-            :: next
-        | Expr.InSet(x, set, neg) -> Text("P" + flag neg + identKey set.Id + "(") :: Sub(x, [ Text ")" ]) :: next
-        | Expr.Subquery _
-        | Expr.Exists _
-        | Expr.InSubquery _
-        | Expr.CorrelatedSubquery _ as e -> Text("Z" + sprintf "%A" e) :: next
-
-    /// 手順を末尾再帰で連結する（式の深さに依存せずスタックは一定）。
-    [<TailCall>]
-    let rec private writeKey (sb: System.Text.StringBuilder) =
-        function
-        | [] -> sb.ToString()
-        | Text s :: rest ->
-            sb.Append s |> ignore
-            writeKey sb rest
-        | Sub(e, closer) :: rest -> writeKey sb (exprSteps (closer @ rest) e)
+                    [ t "E(" ] @ branchSteps @ [ t ")|" ] @ elseSteps
+            FuncCall = fun (n, args) -> [ t ("F" + identKey n + "(") ] @ separatedSubs "," ")" args
+            Cast = fun (dt, x) -> [ t ("D" + DataType.toSqlName dt + "("); sub x [ t ")" ] ]
+            Default = [ t "X" ]
+            AggCall =
+                fun (f, distinct, arg) ->
+                    [ t ("A" + f.Name + (if distinct then "D" else "N") + "("); sub arg [ t ")" ] ]
+            InSet = fun (neg, id, x) -> [ t ("P" + flag neg + identKey id + "("); sub x [ t ")" ] ]
+            Opaque = fun e -> [ t ("Z" + sprintf "%A" e) ]
+        }
 
     /// 式の正規化キー。
     /// 表示文字列は大小文字を区別し、リテラルの表示が衝突する（`1` と `1e0`）ため、意味キーには使わない。
     /// 識別子は大小無視、リテラルは型タグ付きで表す。
     let private exprKey (e: Expr) =
-        writeKey (System.Text.StringBuilder()) [ Sub(e, []) ]
+        let sb = System.Text.StringBuilder()
+
+        ExprSteps.writeWith
+            (fun s -> sb.Append s |> ignore)
+            (fun v -> "L" + valueKey v)
+            (fun v -> "V" + valueKey v)
+            keyDialect
+            e
+
+        sb.ToString()
 
     /// 集約呼び出しの識別キー。
     let private aggKey (f: AggFunc) (distinct: bool) (arg: Expr) =
