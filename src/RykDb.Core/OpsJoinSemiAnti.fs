@@ -97,37 +97,41 @@ module internal OpsJoinSemiAnti =
         Spill.forgetSpool ctx.Budget.Scope spool
         Spill.deleteSpool spool
 
-    /// 退避した右の走査が終わったときの出力（左ブロックの順に出す）。
-    /// ブロック内の行数（64）だけ `Op.emit` を重ねるので、再帰の深さはブロック行数で頭打ちになる。
-    let rec private semiBlockEmit
+    /// 左ブロックを溜める（64行ごとに右を流す）。
+    let rec private semiBlockLoad
         (ctx: SemiJoinContext)
         (spool: RowSpool)
         (resolve: Prepared)
-        (leftRows: Row array)
-        (lnext: Op)
-        (matched: bool array)
-        (i: int)
+        (acc: Row list)
+        (cur: Op)
         =
-        if i >= leftRows.Length then
-            semiBlockLoad ctx spool resolve (ResizeArray<Row>()) lnext
+        if acc.Length >= OpsJoinShared.SpilledBlockRows then
+            semiBlockStart ctx spool resolve (List.rev acc |> List.toArray) cur
         else
-            let keep = keepOf ctx.IsAnti matched.[i]
+            Op.compute (fun () ->
+                match Op.next cur with
+                | OpStep.OpError e -> OpStep.OpError e
+                | OpStep.OpDone ->
+                    if acc.Length = 0 then
+                        semiForgetSpoolOf ctx spool
+                        OpStep.OpDone
+                    else
+                        Op.next (semiBlockStart ctx spool resolve (List.rev acc |> List.toArray) cur)
+                | OpStep.OpRow(lrow, nxt) -> Op.next (semiBlockLoad ctx spool resolve (lrow :: acc) nxt))
 
-            if keep then
-                Op.emit leftRows.[i] (semiBlockEmit ctx spool resolve leftRows lnext matched (i + 1))
-            else
-                semiBlockEmit ctx spool resolve leftRows lnext matched (i + 1)
-
-    /// 左ブロックの走査が終わったら次のブロックへ。
-    and private semiBlockFinishLoad
+    /// 左ブロックを1つ取り、右を先頭から1回だけ流す。
+    and private semiBlockStart
         (ctx: SemiJoinContext)
         (spool: RowSpool)
         (resolve: Prepared)
         (leftRows: Row array)
         (lnext: Op)
-        (matched: bool array)
         =
-        Op.next (semiBlockEmit ctx spool resolve leftRows lnext matched 0)
+        match semiReopenRowsOf ctx spool with
+        | Error e -> Op.compute (fun () -> OpStep.OpError e)
+        | Ok rows ->
+            let matched = Array.create leftRows.Length false
+            Op.compute (fun () -> Op.next (semiBlockScan ctx spool resolve leftRows lnext matched rows))
 
     /// 右の1行を読む。
     and private semiBlockScan
@@ -148,43 +152,37 @@ module internal OpsJoinSemiAnti =
                 | DbErr e -> OpStep.OpError e
                 | DbOk() -> Op.next (semiBlockScan ctx spool resolve leftRows lnext matched rest))
 
-    /// 左ブロックを1つ取り、右を先頭から1回だけ流す。
-    and private semiBlockStart
+    /// 左ブロックの走査が終わったら次のブロックへ。
+    and private semiBlockFinishLoad
         (ctx: SemiJoinContext)
         (spool: RowSpool)
         (resolve: Prepared)
         (leftRows: Row array)
         (lnext: Op)
+        (matched: bool array)
         =
-        match semiReopenRowsOf ctx spool with
-        | Error e -> Op.compute (fun () -> OpStep.OpError e)
-        | Ok rows ->
-            let matched = Array.create leftRows.Length false
-            Op.compute (fun () -> Op.next (semiBlockScan ctx spool resolve leftRows lnext matched rows))
+        Op.next (semiBlockEmit ctx spool resolve leftRows lnext matched 0)
 
-    /// 左ブロックを溜める（64行ごとに右を流す）。
-    and private semiBlockLoad
+    /// 退避した右の走査が終わったときの出力（左ブロックの順に出す）。
+    /// ブロック内の行数（64）だけ `Op.emit` を重ねるので、再帰の深さはブロック行数で頭打ちになる。
+    and private semiBlockEmit
         (ctx: SemiJoinContext)
         (spool: RowSpool)
         (resolve: Prepared)
-        (acc: ResizeArray<Row>)
-        (cur: Op)
+        (leftRows: Row array)
+        (lnext: Op)
+        (matched: bool array)
+        (i: int)
         =
-        if acc.Count >= OpsJoinShared.SpilledBlockRows then
-            semiBlockStart ctx spool resolve (acc.ToArray()) cur
+        if i >= leftRows.Length then
+            semiBlockLoad ctx spool resolve [] lnext
         else
-            Op.compute (fun () ->
-                match Op.next cur with
-                | OpStep.OpError e -> OpStep.OpError e
-                | OpStep.OpDone ->
-                    if acc.Count = 0 then
-                        semiForgetSpoolOf ctx spool
-                        OpStep.OpDone
-                    else
-                        Op.next (semiBlockStart ctx spool resolve (acc.ToArray()) cur)
-                | OpStep.OpRow(lrow, nxt) ->
-                    acc.Add lrow
-                    Op.next (semiBlockLoad ctx spool resolve acc nxt))
+            let keep = keepOf ctx.IsAnti matched.[i]
+
+            if keep then
+                Op.emit leftRows.[i] (semiBlockEmit ctx spool resolve leftRows lnext matched (i + 1))
+            else
+                semiBlockEmit ctx spool resolve leftRows lnext matched (i + 1)
 
     /// セミ/アンチ結合のハッシュ表（キー → 右の一致行）。
     type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>
@@ -267,7 +265,7 @@ module internal OpsJoinSemiAnti =
 
     /// 退避した右をブロック単位で流す。
     let private semiJoinSpilledOf (ctx: SemiJoinContext) (spool: RowSpool) =
-        ret (semiBlockLoad ctx spool (semiResolveOf ctx) (ResizeArray<Row>()) ctx.Left)
+        ret (semiBlockLoad ctx spool (semiResolveOf ctx) [] ctx.Left)
 
     /// セミ/アンチ結合（入れ子ループ）。
     /// 右は先頭から引き直す。メモリに載らない右はブロック単位で流す。
@@ -359,7 +357,7 @@ module internal OpsJoinSemiAnti =
     /// 退避した右はハッシュ表を作れないので入れ子ループへ落とす。
     let private semiHashSpilledOf (ctx: SemiHashContext) (spool: RowSpool) =
         let nested = nestedOfHash ctx
-        ret (semiBlockLoad nested spool (semiResolveOf nested) (ResizeArray<Row>()) nested.Left)
+        ret (semiBlockLoad nested spool (semiResolveOf nested) [] nested.Left)
 
     /// セミ/アンチ結合（ハッシュ結合。右をbuildする）。
     /// 右が退避した場合はハッシュ表を作れないので、ブロック単位の入れ子ループへ落とす。

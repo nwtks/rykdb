@@ -18,9 +18,11 @@ module internal OpsProject =
                 projectFill resolve row values (i + 1) tail
 
     /// 射影式を1行分まとめて評価する。
-    let private projectEvalItems (resolve: Prepared) (row: Row) (exprs: Expr list) =
+    let private projectEvalItems (resolve: Prepared) (exprs: Expr list) (row: Row) =
         let values = Array.zeroCreate<SqlValue> exprs.Length
         projectFill resolve row values 0 exprs
+
+    let private aggCallsOf = List.map _.Expression >> AggExpr.aggCalls
 
     /// 射影。
     /// `SELECT` の項目順に値を並べる。
@@ -34,8 +36,6 @@ module internal OpsProject =
     /// 列参照が解決できなければ、行を評価する前にNameErrorを返す
     /// （集約後はGROUP BY列と集約呼び出しを置き換えた後の式で検査する）。
     let project (expandSchema: Schema) (evalSchema: Schema) (groupBy: Expr list) (items: SelectItem list) (src: Op) =
-        let aggCallsOf = List.map _.Expression >> AggExpr.aggCalls
-
         if List.isEmpty items then
             ret src
         else
@@ -46,10 +46,8 @@ module internal OpsProject =
             if List.isEmpty foundAggs && List.isEmpty groupBy then
                 let resolve = Eval.prepare evalSchema allExprs
 
-                match Eval.checkPrepared resolve with
-                | Error e -> err e
-                | Ok() -> ret (Op.map (fun row -> projectEvalItems resolve row allExprs) src)
+                Eval.checkPrepared resolve
+                |> Result.map (fun () -> Op.map (projectEvalItems resolve allExprs) src)
             else
                 AggExpr.prepareAggExprs groupBy foundAggs allExprs
-                |> Result.map (fun (resolveAgg, slotExprs) ->
-                    Op.map (fun row -> projectEvalItems resolveAgg row slotExprs) src)
+                |> Result.map (fun (resolveAgg, slotExprs) -> Op.map (projectEvalItems resolveAgg slotExprs) src)

@@ -122,7 +122,7 @@ module internal AggExpr =
 
     /// 集約呼び出しの識別キー。
     let private aggKey (f: AggFunc) (distinct: bool) (arg: Expr) =
-        exprKey (Expr.AggCall(f, distinct, arg))
+        Expr.AggCall(f, distinct, arg) |> exprKey
 
     /// 集約呼び出しの表示文字列（`COUNT(*)` / `SUM(DISTINCT x)`）。
     /// `Expr.Name "COUNT(*)"` のような既存の互換経路だけに使う。
@@ -152,10 +152,10 @@ module internal AggExpr =
             |> List.mapi (fun i (f, _, distinct, arg) -> aggDisplayKey f distinct arg, List.length groupBy + i)
             |> Map.ofList
 
-        let offsets = Map.fold (fun acc k v -> Map.add k v acc) groupSlots aggSlots
+        let offsets = aggSlots |> Map.fold (fun acc k v -> Map.add k v acc) groupSlots
 
         let displayOffsets =
-            Map.fold (fun acc k v -> Map.add k v acc) groupDisplays aggDisplays
+            aggDisplays |> Map.fold (fun acc k v -> Map.add k v acc) groupDisplays
 
         offsets, displayOffsets
 
@@ -248,7 +248,7 @@ module internal AggExpr =
         (displayOffsets: Map<string, int>)
         (wholeOffsets: Map<string, int>)
         =
-        Expr.rewrite (aggRewriteLeaf offsets displayOffsets wholeOffsets)
+        aggRewriteLeaf offsets displayOffsets wholeOffsets |> Expr.rewrite
 
     /// 集約後の行を読む式の一覧を、スロット参照の式と評価準備へ変換する。
     /// 幅は集約後の行幅（GROUP BY数 + 集約数）。

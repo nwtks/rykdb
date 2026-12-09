@@ -48,11 +48,11 @@ src/RykDb.Core/OpsJoinNested.fs|spilledBlockLoad/spilledBlockStart/spilledBlockN
 src/RykDb.Core/OpsJoinNested.fs|spilledBlockLoad/spilledBlockStart/spilledBlockNext/spilledBlockCompare/spilledBlockFinish|spilledBlockLoad|call
 src/RykDb.Core/OpsJoinNested.fs|spilledBlockLoad/spilledBlockStart/spilledBlockNext/spilledBlockCompare/spilledBlockFinish|spilledBlockNext|call
 src/RykDb.Core/OpsJoinNested.fs|spilledBlockLoad/spilledBlockStart/spilledBlockNext/spilledBlockCompare/spilledBlockFinish|spilledBlockStart|call
-src/RykDb.Core/OpsJoinSemiAnti.fs|semiBlockEmit/semiBlockFinishLoad/semiBlockScan/semiBlockStart/semiBlockLoad|semiBlockEmit|call
-src/RykDb.Core/OpsJoinSemiAnti.fs|semiBlockEmit/semiBlockFinishLoad/semiBlockScan/semiBlockStart/semiBlockLoad|semiBlockFinishLoad|call
-src/RykDb.Core/OpsJoinSemiAnti.fs|semiBlockEmit/semiBlockFinishLoad/semiBlockScan/semiBlockStart/semiBlockLoad|semiBlockLoad|call
-src/RykDb.Core/OpsJoinSemiAnti.fs|semiBlockEmit/semiBlockFinishLoad/semiBlockScan/semiBlockStart/semiBlockLoad|semiBlockScan|call
-src/RykDb.Core/OpsJoinSemiAnti.fs|semiBlockEmit/semiBlockFinishLoad/semiBlockScan/semiBlockStart/semiBlockLoad|semiBlockStart|call
+src/RykDb.Core/OpsJoinSemiAnti.fs|semiBlockLoad/semiBlockStart/semiBlockScan/semiBlockFinishLoad/semiBlockEmit|semiBlockEmit|call
+src/RykDb.Core/OpsJoinSemiAnti.fs|semiBlockLoad/semiBlockStart/semiBlockScan/semiBlockFinishLoad/semiBlockEmit|semiBlockFinishLoad|call
+src/RykDb.Core/OpsJoinSemiAnti.fs|semiBlockLoad/semiBlockStart/semiBlockScan/semiBlockFinishLoad/semiBlockEmit|semiBlockLoad|call
+src/RykDb.Core/OpsJoinSemiAnti.fs|semiBlockLoad/semiBlockStart/semiBlockScan/semiBlockFinishLoad/semiBlockEmit|semiBlockScan|call
+src/RykDb.Core/OpsJoinSemiAnti.fs|semiBlockLoad/semiBlockStart/semiBlockScan/semiBlockFinishLoad/semiBlockEmit|semiBlockStart|call
 src/RykDb.Core/OpsJoinSemiAnti.fs|semiHashProbe/semiHashResult/semiHashRows|semiHashProbe|call
 src/RykDb.Core/OpsJoinSemiAnti.fs|semiHashProbe/semiHashResult/semiHashRows|semiHashResult|call
 src/RykDb.Core/OpsJoinSemiAnti.fs|semiHashProbe/semiHashResult/semiHashRows|semiHashRows|call

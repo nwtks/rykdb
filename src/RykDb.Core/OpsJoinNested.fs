@@ -132,24 +132,22 @@ module internal OpsJoinNested =
         (isLeft: bool)
         (spool: RowSpool)
         (resolve: Prepared)
-        (acc: ResizeArray<Row>)
+        (acc: Row list)
         (cur: Op)
         =
-        if acc.Count >= OpsJoinShared.SpilledBlockRows then
-            spilledBlockStart ctx isLeft spool resolve (acc.ToArray()) cur
+        if acc.Length >= OpsJoinShared.SpilledBlockRows then
+            spilledBlockStart ctx isLeft spool resolve (List.rev acc |> List.toArray) cur
         else
             Op.compute (fun () ->
                 match Op.next cur with
                 | OpStep.OpError e -> OpStep.OpError e
                 | OpStep.OpDone ->
-                    if acc.Count = 0 then
+                    if acc.Length = 0 then
                         spilledForgetSpoolOf ctx spool
                         OpStep.OpDone
                     else
-                        Op.next (spilledBlockStart ctx isLeft spool resolve (acc.ToArray()) cur)
-                | OpStep.OpRow(lrow, nxt) ->
-                    acc.Add lrow
-                    Op.next (spilledBlockLoad ctx isLeft spool resolve acc nxt))
+                        Op.next (spilledBlockStart ctx isLeft spool resolve (List.rev acc |> List.toArray) cur)
+                | OpStep.OpRow(lrow, nxt) -> Op.next (spilledBlockLoad ctx isLeft spool resolve (lrow :: acc) nxt))
 
     /// 退避した右を1ブロック読み、左の各行との照合を始める。
     and private spilledBlockStart
@@ -164,7 +162,6 @@ module internal OpsJoinNested =
         | Error e -> Op.compute (fun () -> OpStep.OpError e)
         | Ok rows ->
             let matched = Array.create leftRows.Length false
-
             Op.compute (fun () -> Op.next (spilledBlockNext ctx isLeft spool resolve leftRows lnext matched rows))
 
     /// 右の次の行へ進め、ブロック終端で左の次のブロックへ移る。
@@ -221,7 +218,7 @@ module internal OpsJoinNested =
         (i: int)
         =
         if i >= leftRows.Length then
-            spilledBlockLoad ctx isLeft spool resolve (ResizeArray<Row>()) lnext
+            spilledBlockLoad ctx isLeft spool resolve [] lnext
         elif isLeft && not matched.[i] then
             Op.emit
                 (spilledPaddedRowOf ctx leftRows i)
@@ -249,7 +246,7 @@ module internal OpsJoinNested =
 
     /// INNER結合（右をスプールから読む）。
     let private innerJoinSpilled (ctx: NestedJoinContext) (spool: RowSpool) =
-        ret (spilledBlockLoad ctx false spool (nestedResolveOf ctx) (ResizeArray<Row>()) ctx.Left)
+        ret (spilledBlockLoad ctx false spool (nestedResolveOf ctx) [] ctx.Left)
 
     /// INNER JOIN（nested loop）。
     /// 右側は内側ループごとに先頭から引き直す。
@@ -303,7 +300,7 @@ module internal OpsJoinNested =
 
     /// 右側を退避したときのLEFT JOIN。
     let private leftJoinSpilled (ctx: NestedJoinContext) (spool: RowSpool) =
-        ret (spilledBlockLoad ctx true spool (nestedResolveOf ctx) (ResizeArray<Row>()) ctx.Left)
+        ret (spilledBlockLoad ctx true spool (nestedResolveOf ctx) [] ctx.Left)
 
     /// LEFT JOIN。
     /// 左の行に右が1行も無ければNULLで埋める。

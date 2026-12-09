@@ -203,22 +203,20 @@ module internal OpsJoinMark =
             | DbOk _ -> markMarkBlock run leftRows matched hasUnknown rrow (i + 1)
 
     /// 退避版: 左を64行ずつのブロックに溜める。
-    let rec private markBlockLoad (run: MarkBlockRun) (acc: ResizeArray<Row>) (cur: Op) =
-        if acc.Count >= OpsJoinShared.SpilledBlockRows then
-            markBlockStart run (acc.ToArray()) cur
+    let rec private markBlockLoad (run: MarkBlockRun) (acc: Row list) (cur: Op) =
+        if acc.Length >= OpsJoinShared.SpilledBlockRows then
+            markBlockStart run (List.rev acc |> List.toArray) cur
         else
             Op.compute (fun () ->
                 match Op.next cur with
                 | OpStep.OpError e -> OpStep.OpError e
                 | OpStep.OpDone ->
-                    if acc.Count = 0 then
+                    if acc.Length = 0 then
                         markBlockForgetSpoolOf run.Budget run.Spool
                         OpStep.OpDone
                     else
-                        Op.next (markBlockStart run (acc.ToArray()) cur)
-                | OpStep.OpRow(lrow, nxt) ->
-                    acc.Add lrow
-                    Op.next (markBlockLoad run acc nxt))
+                        Op.next (markBlockStart run (List.rev acc |> List.toArray) cur)
+                | OpStep.OpRow(lrow, nxt) -> Op.next (markBlockLoad run (lrow :: acc) nxt))
 
     /// 退避版: 左ブロックを1つ取り、右を先頭から1回だけ流す。
     and private markBlockStart (run: MarkBlockRun) (leftRows: Row array) (lnext: Op) =
@@ -257,7 +255,7 @@ module internal OpsJoinMark =
         (i: int)
         =
         if i >= leftRows.Length then
-            markBlockLoad run (ResizeArray<Row>()) lnext
+            markBlockLoad run [] lnext
         else
             Op.emit
                 (markBlockRowOf leftRows matched hasUnknown i)
@@ -343,7 +341,7 @@ module internal OpsJoinMark =
         let run =
             markBlockRunOf ctx.Budget spool whereResolve ctx.WhereOn keyResolve ctx.KeyOn nullResolve ctx.NullKey
 
-        ret (markBlockLoad run (ResizeArray<Row>()) ctx.Left)
+        ret (markBlockLoad run [] ctx.Left)
 
     /// マーク結合（入れ子ループ。右が退避したらブロック単位で流す）。
     let markJoin (ctx: MarkNestedContext) =
@@ -356,8 +354,6 @@ module internal OpsJoinMark =
             >>= function
                 | RowSpool.Memory rightRows -> markNestedMemory ctx rightRows
                 | spool -> markNestedSpilled ctx spool
-
-    type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>
 
     /// キーが無い左行のマーカー行を作る。
     let private markFalseRowOf (lrow: Row) =
@@ -408,6 +404,8 @@ module internal OpsJoinMark =
         | MarkMatched -> true, hasUnknown
         | MarkUnknown -> matched, true
         | MarkMiss -> matched, hasUnknown
+
+    type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>
 
     /// ハッシュ版の本体。
     let rec private markHashRows (ctx: MarkHashContext) (table: HashTable) (resolve: Prepared) (cur: Op) =
@@ -474,7 +472,7 @@ module internal OpsJoinMark =
         let run =
             markBlockRunOf ctx.Budget spool whereResolve ctx.WhereOn keyResolve ctx.KeyOn nullResolve ctx.NullKey
 
-        ret (markBlockLoad run (ResizeArray<Row>()) ctx.Left)
+        ret (markBlockLoad run [] ctx.Left)
 
     /// マーク結合（ハッシュ。右をbuildし、相関キーで引く）。
     /// `whereOn` は分割前の内側WHEREで、右が退避したときの入れ子ループに使う。
@@ -594,7 +592,7 @@ module internal OpsJoinMark =
                 (Some nullResolve)
                 (Some ctx.NullKey)
 
-        ret (markBlockLoad run (ResizeArray<Row>()) ctx.Left)
+        ret (markBlockLoad run [] ctx.Left)
 
     /// マーク結合（`IN` のキーでハッシュ。相関に等値キーが無いときの経路）。
     /// 左右のキー列の型が同じときだけ選ばれる（符号化の等値がSQLの等値と一致するため）。
