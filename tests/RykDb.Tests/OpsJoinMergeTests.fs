@@ -201,14 +201,16 @@ let ``結合: マージ結合は同一キーのグループを退避しても結
                 Op.toArray (
                     ok (
                         OpsJoinMerge.innerJoinMerge
-                            (tightBudget dir 1L)
-                            leftSchema
-                            (dupLeft ())
-                            [| 0 |]
-                            rightSchema
-                            (dupRight ())
-                            [| 0 |]
-                            None
+                            {
+                                Budget = tightBudget dir 1L
+                                LeftSchema = leftSchema
+                                Left = dupLeft ()
+                                LeftKeys = [| 0 |]
+                                RightSchema = rightSchema
+                                Right = dupRight ()
+                                RightKeys = [| 0 |]
+                                Residual = None
+                            }
                     )
                 )
             )
@@ -240,14 +242,16 @@ let ``結合: マージのLEFT JOINもグループを退避するとNULL拡張�
                 Op.toArray (
                     ok (
                         OpsJoinMerge.leftJoinMerge
-                            (tightBudget dir 1L)
-                            leftSchema
-                            (dupLeft ())
-                            [| 0 |]
-                            rightSchema
-                            (dupRight ())
-                            [| 0 |]
-                            None
+                            {
+                                Budget = tightBudget dir 1L
+                                LeftSchema = leftSchema
+                                Left = dupLeft ()
+                                LeftKeys = [| 0 |]
+                                RightSchema = rightSchema
+                                Right = dupRight ()
+                                RightKeys = [| 0 |]
+                                Residual = None
+                            }
                     )
                 )
             )
@@ -276,14 +280,16 @@ let ``結合: マージ結合は左がメモリ・右が退避でも結果が同
                 Op.toArray (
                     ok (
                         OpsJoinMerge.innerJoinMerge
-                            budget
-                            leftSchema
-                            left
-                            [| 0 |]
-                            rightSchema
-                            (Op.ofArray rightRows)
-                            [| 0 |]
-                            None
+                            {
+                                Budget = budget
+                                LeftSchema = leftSchema
+                                Left = left
+                                LeftKeys = [| 0 |]
+                                RightSchema = rightSchema
+                                Right = Op.ofArray rightRows
+                                RightKeys = [| 0 |]
+                                Residual = None
+                            }
                     )
                 )
             )
@@ -298,14 +304,16 @@ let ``結合: マージ結合は左がメモリ・右が退避でも結果が同
                 Op.toArray (
                     ok (
                         OpsJoinMerge.leftJoinMerge
-                            budget
-                            leftSchema
-                            left
-                            [| 0 |]
-                            rightSchema
-                            (Op.ofArray rightRows)
-                            [| 0 |]
-                            None
+                            {
+                                Budget = budget
+                                LeftSchema = leftSchema
+                                Left = left
+                                LeftKeys = [| 0 |]
+                                RightSchema = rightSchema
+                                Right = Op.ofArray rightRows
+                                RightKeys = [| 0 |]
+                                Residual = None
+                            }
                     )
                 )
             )
@@ -343,7 +351,19 @@ let ``結合: マージ結合のグループ退避は作成直後にScanScopeへ
             rowsFrom 0
 
         let joined =
-            ok (OpsJoinMerge.innerJoinMerge budget leftSchema left [| 0 |] rightSchema right [| 0 |] None)
+            ok (
+                OpsJoinMerge.innerJoinMerge
+                    {
+                        Budget = budget
+                        LeftSchema = leftSchema
+                        Left = left
+                        LeftKeys = [| 0 |]
+                        RightSchema = rightSchema
+                        Right = right
+                        RightKeys = [| 0 |]
+                        Residual = None
+                    }
+            )
 
         expectError "右入力のエラーが握り潰されています" (Op.toArray joined)
 
@@ -375,14 +395,16 @@ let ``結合: マージ結合は左が先に尽きても右を読み切る（退
             Op.toArray (
                 ok (
                     OpsJoinMerge.innerJoinMerge
-                        MemoryBudget.Unlimited
-                        leftSchema
-                        left
-                        [| 0 |]
-                        rightSchema
-                        right
-                        [| 0 |]
-                        None
+                        {
+                            Budget = MemoryBudget.Unlimited
+                            LeftSchema = leftSchema
+                            Left = left
+                            LeftKeys = [| 0 |]
+                            RightSchema = rightSchema
+                            Right = right
+                            RightKeys = [| 0 |]
+                            Residual = None
+                        }
                 )
             )
         )

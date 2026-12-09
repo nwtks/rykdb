@@ -4,7 +4,32 @@
 
 namespace RykDb.Core
 
+/// 入れ子ループ結合の共通引数。
+type internal NestedJoinContext =
+    {
+        Budget: MemoryBudget
+        LeftSchema: Schema
+        Left: Op
+        RightSchema: Schema
+        Right: Op
+        On: Expr
+    }
+
+/// 索引入れ子ループの共通引数。
+type internal IndexedJoinContext =
+    {
+        LeftSchema: Schema
+        Left: Op
+        LeftKeys: int array
+        RightSchema: Schema
+        Residual: Expr option
+        LookupRows: Row -> Result<Op, DbError>
+    }
+
 module internal OpsJoinNested =
+    /// 右側の列数（NULL埋めの幅）。
+    let private nestedWidthOf (ctx: NestedJoinContext) = ctx.RightSchema.Columns.Length
+
     /// nested loop結合の内側ループ（1つの左行 × 右の全行）を回す共通処理。
     /// `resolve` は呼び出し側で1回だけ準備する（左行ごとに作り直さない）。
     /// onExhausted matchedは右を最後まで試し終えたときのOp。
@@ -12,30 +37,32 @@ module internal OpsJoinNested =
     /// matchedは「この左行で既に一致を出したか」。
     /// INNERはどちらもmatchedを無視し、LEFTだけがNULL拡張と継続を使い分ける。
     /// 結合述語を左右の行へ評価する。
-    let private joinPred (resolve: Prepared) (on: Expr) (l: Row) (r: Row) = Eval.matchesJoinedV resolve l r on
+    let private joinPred (ctx: NestedJoinContext) (resolve: Prepared) (l: Row) (r: Row) =
+        Eval.matchesJoinedV resolve l r ctx.On
+
+    /// ON句の評価失敗をOpにする。
+    let private joinOnError (e: DbError) = Op.compute (fun () -> OpStep.OpError e)
 
     /// nested loopの1ステップを遅延して作る。
     [<TailCall>]
     let rec private joinLoopGo
+        (ctx: NestedJoinContext)
         (onExhausted: bool -> Op)
-        (onError: DbError -> bool -> Op)
         (lrow: Row)
         (rightRows: Row array)
         (resolve: Prepared)
-        (on: Expr)
         (matched: bool)
         (i: int)
         =
-        Op.compute (fun () -> joinLoopAdvance onExhausted onError lrow rightRows resolve on matched i)
+        Op.compute (fun () -> joinLoopAdvance ctx onExhausted lrow rightRows resolve matched i)
 
     /// nested loopの内側を1行進める。
     and private joinLoopAdvance
+        (ctx: NestedJoinContext)
         (onExhausted: bool -> Op)
-        (onError: DbError -> bool -> Op)
         (lrow: Row)
         (rightRows: Row array)
         (resolve: Prepared)
-        (on: Expr)
         (matched: bool)
         (j: int)
         =
@@ -44,90 +71,21 @@ module internal OpsJoinNested =
         else
             let rrow = rightRows.[j]
 
-            match joinPred resolve on lrow rrow with
+            match joinPred ctx resolve lrow rrow with
             | DbOk true ->
-                OpStep.OpRow(
-                    Array.append lrow rrow,
-                    joinLoopGo onExhausted onError lrow rightRows resolve on true (j + 1)
-                )
-            | DbOk false -> joinLoopAdvance onExhausted onError lrow rightRows resolve on matched (j + 1)
-            | DbErr e -> Op.next (onError e matched)
+                OpStep.OpRow(Array.append lrow rrow, joinLoopGo ctx onExhausted lrow rightRows resolve true (j + 1))
+            | DbOk false -> joinLoopAdvance ctx onExhausted lrow rightRows resolve matched (j + 1)
+            | DbErr e -> Op.next (joinOnError e)
 
     /// 入れ子ループの本体（一致ごとにemitする）。
     let private joinLoop
+        (ctx: NestedJoinContext)
         (onExhausted: bool -> Op)
-        (onError: DbError -> bool -> Op)
         (lrow: Row)
         (rightRows: Row array)
         (resolve: Prepared)
-        (on: Expr)
         =
-        joinLoopGo onExhausted onError lrow rightRows resolve on false 0
-
-    /// INNERの内側ループ（左行を1つずつ進める）。
-    let rec private innerJoinRows (resolve: Prepared) (rightRows: Row array) (on: Expr) (cur: Op) =
-        Op.pull
-            (fun lrow lnext ->
-                Op.next (
-                    joinLoop
-                        (fun _ -> innerJoinRows resolve rightRows on lnext)
-                        (fun e _ -> Op.compute (fun () -> OpStep.OpError e))
-                        lrow
-                        rightRows
-                        resolve
-                        on
-                ))
-            cur
-
-    /// INNER結合（左右とも配列）。
-    let private innerJoinArrays
-        (leftSchema: Schema)
-        (left: Op)
-        (rightSchema: Schema)
-        (rightRows: Row array)
-        (on: Expr)
-        =
-        let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
-        innerJoinRows resolve rightRows on left
-
-    /// ON句評価失敗時のOp。
-    let private leftJoinOnError (e: DbError) _ = Op.compute (fun () -> OpStep.OpError e)
-
-    /// LEFT JOINの内側ループ（左行を1つずつ進める）。
-    [<TailCall>]
-    let rec private leftJoinRows (resolve: Prepared) (rightRows: Row array) (on: Expr) (width: int) (cur: Op) =
-        Op.pull
-            (fun lrow lnext ->
-                Op.next (
-                    joinLoop
-                        (leftJoinOnExhausted resolve rightRows on width lrow lnext)
-                        leftJoinOnError
-                        lrow
-                        rightRows
-                        resolve
-                        on
-                ))
-            cur
-
-    /// 右が尽きたときのNULL拡張と継続を作る。
-    and private leftJoinOnExhausted
-        (resolve: Prepared)
-        (rightRows: Row array)
-        (on: Expr)
-        (width: int)
-        (lrow: Row)
-        (lnext: Op)
-        (matched: bool)
-        =
-        if matched then
-            leftJoinRows resolve rightRows on width lnext
-        else
-            Op.emit (OpsJoinShared.padWithNulls lrow width) (leftJoinRows resolve rightRows on width lnext)
-
-    /// LEFT結合（左右とも配列）。
-    let private leftJoinArrays (leftSchema: Schema) (left: Op) (rightSchema: Schema) (rightRows: Row array) (on: Expr) =
-        let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
-        leftJoinRows resolve rightRows on rightSchema.Columns.Length left
+        joinLoopGo ctx onExhausted lrow rightRows resolve false 0
 
     /// 退避右側の入れ子ループ（ブロック単位）。
     /// 左をブロックに溜め、右はブロックごとに1回だけ先頭から読む。
@@ -138,60 +96,83 @@ module internal OpsJoinNested =
     /// 各ステップは `Op.compute` の継続内で1段だけ進み、スタックは積み上がらない。
     /// `matched` はブロック局所のスクラッチで、演算子の外へ出さない。
     /// </remarks>
+    /// 退避spoolを忘れて削除する。
+    let private spilledForgetSpoolOf (ctx: NestedJoinContext) (spool: RowSpool) =
+        Spill.forgetSpool ctx.Budget.Scope spool
+        Spill.deleteSpool spool
+
+    /// 退避spoolを作業スコープで開き直す。
+    let private spilledReopenRowsOf (ctx: NestedJoinContext) (spool: RowSpool) = Spill.reopenKeep ctx.Budget.Scope spool
+
+    /// 左1行と右1行を照合し、一致ならフラグを立てる。
+    let private spilledCompareOne
+        (ctx: NestedJoinContext)
+        (resolve: Prepared)
+        (leftRows: Row array)
+        (matched: bool array)
+        (rrow: Row)
+        (i: int)
+        =
+        match Eval.matchesJoinedV resolve leftRows.[i] rrow ctx.On with
+        | DbErr e -> DbErr e
+        | DbOk false -> DbOk false
+        | DbOk true ->
+            matched.[i] <- true
+            DbOk true
+
+    /// 一致行は `左 ++ 右` の列順で作る。
+    let private spilledJoinedRowOf (leftRows: Row array) (i: int) (rrow: Row) = Array.append leftRows.[i] rrow
+
+    /// 未一致の左行を右幅までNULLで埋める。
+    let private spilledPaddedRowOf (ctx: NestedJoinContext) (leftRows: Row array) (i: int) =
+        OpsJoinShared.padWithNulls leftRows.[i] (nestedWidthOf ctx)
+
     let rec private spilledBlockLoad
+        (ctx: NestedJoinContext)
         (isLeft: bool)
-        (budget: MemoryBudget)
         (spool: RowSpool)
         (resolve: Prepared)
-        (on: Expr)
-        (width: int)
         (acc: ResizeArray<Row>)
         (cur: Op)
         =
         if acc.Count >= OpsJoinShared.SpilledBlockRows then
-            spilledBlockStart isLeft budget spool resolve on width (acc.ToArray()) cur
+            spilledBlockStart ctx isLeft spool resolve (acc.ToArray()) cur
         else
             Op.compute (fun () ->
                 match Op.next cur with
                 | OpStep.OpError e -> OpStep.OpError e
                 | OpStep.OpDone ->
                     if acc.Count = 0 then
-                        Spill.forgetSpool budget.Scope spool
-                        Spill.deleteSpool spool
+                        spilledForgetSpoolOf ctx spool
                         OpStep.OpDone
                     else
-                        Op.next (spilledBlockStart isLeft budget spool resolve on width (acc.ToArray()) cur)
+                        Op.next (spilledBlockStart ctx isLeft spool resolve (acc.ToArray()) cur)
                 | OpStep.OpRow(lrow, nxt) ->
                     acc.Add lrow
-                    Op.next (spilledBlockLoad isLeft budget spool resolve on width acc nxt))
+                    Op.next (spilledBlockLoad ctx isLeft spool resolve acc nxt))
 
     /// 退避した右を1ブロック読み、左の各行との照合を始める。
     and private spilledBlockStart
+        (ctx: NestedJoinContext)
         (isLeft: bool)
-        (budget: MemoryBudget)
         (spool: RowSpool)
         (resolve: Prepared)
-        (on: Expr)
-        (width: int)
         (leftRows: Row array)
         (lnext: Op)
         =
-        match Spill.reopenKeep budget.Scope spool with
+        match spilledReopenRowsOf ctx spool with
         | Error e -> Op.compute (fun () -> OpStep.OpError e)
         | Ok rows ->
             let matched = Array.create leftRows.Length false
 
-            Op.compute (fun () ->
-                Op.next (spilledBlockNext isLeft budget spool resolve on width leftRows lnext matched rows))
+            Op.compute (fun () -> Op.next (spilledBlockNext ctx isLeft spool resolve leftRows lnext matched rows))
 
     /// 右の次の行へ進め、ブロック終端で左の次のブロックへ移る。
     and private spilledBlockNext
+        (ctx: NestedJoinContext)
         (isLeft: bool)
-        (budget: MemoryBudget)
         (spool: RowSpool)
         (resolve: Prepared)
-        (on: Expr)
-        (width: int)
         (leftRows: Row array)
         (lnext: Op)
         (matched: bool array)
@@ -200,19 +181,16 @@ module internal OpsJoinNested =
         Op.compute (fun () ->
             match Op.next rows with
             | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpDone ->
-                Op.next (spilledBlockFinish isLeft budget spool resolve on width leftRows lnext matched 0)
+            | OpStep.OpDone -> Op.next (spilledBlockFinish ctx isLeft spool resolve leftRows lnext matched 0)
             | OpStep.OpRow(rrow, rest) ->
-                Op.next (spilledBlockCompare isLeft budget spool resolve on width leftRows lnext matched rest rrow 0))
+                Op.next (spilledBlockCompare ctx isLeft spool resolve leftRows lnext matched rest rrow 0))
 
     /// 左の1行と右の1行を比較し、一致なら出力する。
     and private spilledBlockCompare
+        (ctx: NestedJoinContext)
         (isLeft: bool)
-        (budget: MemoryBudget)
         (spool: RowSpool)
         (resolve: Prepared)
-        (on: Expr)
-        (width: int)
         (leftRows: Row array)
         (lnext: Op)
         (matched: bool array)
@@ -221,136 +199,146 @@ module internal OpsJoinNested =
         (i: int)
         =
         if i >= leftRows.Length then
-            spilledBlockNext isLeft budget spool resolve on width leftRows lnext matched rows
+            spilledBlockNext ctx isLeft spool resolve leftRows lnext matched rows
         else
-            match Eval.matchesJoinedV resolve leftRows.[i] rrow on with
+            match spilledCompareOne ctx resolve leftRows matched rrow i with
             | DbErr e -> Op.compute (fun () -> OpStep.OpError e)
-            | DbOk false ->
-                spilledBlockCompare isLeft budget spool resolve on width leftRows lnext matched rows rrow (i + 1)
+            | DbOk false -> spilledBlockCompare ctx isLeft spool resolve leftRows lnext matched rows rrow (i + 1)
             | DbOk true ->
-                matched.[i] <- true
-
                 Op.emit
-                    (Array.append leftRows.[i] rrow)
-                    (spilledBlockCompare isLeft budget spool resolve on width leftRows lnext matched rows rrow (i + 1))
+                    (spilledJoinedRowOf leftRows i rrow)
+                    (spilledBlockCompare ctx isLeft spool resolve leftRows lnext matched rows rrow (i + 1))
 
     /// 左ブロックの照合を終え、未一致行のNULL拡張を行う。
     and private spilledBlockFinish
+        (ctx: NestedJoinContext)
         (isLeft: bool)
-        (budget: MemoryBudget)
         (spool: RowSpool)
         (resolve: Prepared)
-        (on: Expr)
-        (width: int)
         (leftRows: Row array)
         (lnext: Op)
         (matched: bool array)
         (i: int)
         =
         if i >= leftRows.Length then
-            spilledBlockLoad isLeft budget spool resolve on width (ResizeArray<Row>()) lnext
+            spilledBlockLoad ctx isLeft spool resolve (ResizeArray<Row>()) lnext
         elif isLeft && not matched.[i] then
             Op.emit
-                (OpsJoinShared.padWithNulls leftRows.[i] width)
-                (spilledBlockFinish isLeft budget spool resolve on width leftRows lnext matched (i + 1))
+                (spilledPaddedRowOf ctx leftRows i)
+                (spilledBlockFinish ctx isLeft spool resolve leftRows lnext matched (i + 1))
         else
-            spilledBlockFinish isLeft budget spool resolve on width leftRows lnext matched (i + 1)
+            spilledBlockFinish ctx isLeft spool resolve leftRows lnext matched (i + 1)
+
+    /// ON句の評価器を1回だけ準備する。
+    let private nestedResolveOf (ctx: NestedJoinContext) =
+        Eval.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) [ ctx.On ]
+
+    /// INNERの内側ループ（左行を1つずつ進める）。
+    let rec private innerJoinRows (ctx: NestedJoinContext) (resolve: Prepared) (rightRows: Row array) (cur: Op) =
+        Op.pull
+            (fun lrow lnext ->
+                Op.next (joinLoop ctx (fun _ -> innerJoinRows ctx resolve rightRows lnext) lrow rightRows resolve))
+            cur
+
+    /// INNER結合（左右とも配列）。
+    let private innerJoinArrays (ctx: NestedJoinContext) (rightRows: Row array) =
+        innerJoinRows ctx (nestedResolveOf ctx) rightRows ctx.Left
+
+    /// メモリ上の右でINNER入れ子ループを回す。
+    let private innerJoinMemoryOf (ctx: NestedJoinContext) (rightRows: Row array) = ret (innerJoinArrays ctx rightRows)
 
     /// INNER結合（右をスプールから読む）。
-    let private innerJoinSpilled
-        (budget: MemoryBudget)
-        (spool: RowSpool)
-        (leftSchema: Schema)
-        (left: Op)
-        (rightSchema: Schema)
-        (on: Expr)
-        =
-        let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
-        spilledBlockLoad false budget spool resolve on 0 (ResizeArray<Row>()) left
-
-    /// 右側を退避したときのLEFT JOIN。
-    let private leftJoinSpilled
-        (budget: MemoryBudget)
-        (spool: RowSpool)
-        (leftSchema: Schema)
-        (left: Op)
-        (rightSchema: Schema)
-        (on: Expr)
-        =
-        let width = rightSchema.Columns.Length
-        let resolve = Eval.prepare (Schema.concat leftSchema rightSchema) [ on ]
-        spilledBlockLoad true budget spool resolve on width (ResizeArray<Row>()) left
+    let private innerJoinSpilled (ctx: NestedJoinContext) (spool: RowSpool) =
+        ret (spilledBlockLoad ctx false spool (nestedResolveOf ctx) (ResizeArray<Row>()) ctx.Left)
 
     /// INNER JOIN（nested loop）。
     /// 右側は内側ループごとに先頭から引き直す。
     /// 一致が無い左行は捨て、ON句の評価が失敗したらクエリ全体をErrorで落とす。
-    let innerJoin (budget: MemoryBudget) (leftSchema: Schema) (left: Op) (rightSchema: Schema) (right: Op) (on: Expr) =
-        match OpsJoinShared.checkExprs leftSchema rightSchema [ on ] with
+    let innerJoin (ctx: NestedJoinContext) =
+        match OpsJoinShared.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.On ] with
         | Error e -> err e
         | Ok() ->
-            Spill.spool budget right
+            Spill.spool ctx.Budget ctx.Right
             >>= function
-                | RowSpool.Memory rightRows -> ret (innerJoinArrays leftSchema left rightSchema rightRows on)
-                | spool -> ret (innerJoinSpilled budget spool leftSchema left rightSchema on)
+                | RowSpool.Memory rightRows -> innerJoinMemoryOf ctx rightRows
+                | spool -> innerJoinSpilled ctx spool
+
+    /// LEFT JOINの内側ループ（左行を1つずつ進める）。
+    [<TailCall>]
+    let rec private leftJoinRows
+        (ctx: NestedJoinContext)
+        (resolve: Prepared)
+        (rightRows: Row array)
+        (width: int)
+        (cur: Op)
+        =
+        Op.pull
+            (fun lrow lnext ->
+                Op.next (
+                    joinLoop ctx (leftJoinOnExhausted ctx resolve rightRows width lrow lnext) lrow rightRows resolve
+                ))
+            cur
+
+    /// 右が尽きたときのNULL拡張と継続を作る。
+    and private leftJoinOnExhausted
+        (ctx: NestedJoinContext)
+        (resolve: Prepared)
+        (rightRows: Row array)
+        (width: int)
+        (lrow: Row)
+        (lnext: Op)
+        (matched: bool)
+        =
+        if matched then
+            leftJoinRows ctx resolve rightRows width lnext
+        else
+            Op.emit (OpsJoinShared.padWithNulls lrow width) (leftJoinRows ctx resolve rightRows width lnext)
+
+    /// LEFT結合（左右とも配列）。
+    let private leftJoinArrays (ctx: NestedJoinContext) (rightRows: Row array) =
+        leftJoinRows ctx (nestedResolveOf ctx) rightRows (nestedWidthOf ctx) ctx.Left
+
+    /// メモリ上の右でLEFT入れ子ループを回す。
+    let private leftJoinMemoryOf (ctx: NestedJoinContext) (rightRows: Row array) = ret (leftJoinArrays ctx rightRows)
+
+    /// 右側を退避したときのLEFT JOIN。
+    let private leftJoinSpilled (ctx: NestedJoinContext) (spool: RowSpool) =
+        ret (spilledBlockLoad ctx true spool (nestedResolveOf ctx) (ResizeArray<Row>()) ctx.Left)
 
     /// LEFT JOIN。
     /// 左の行に右が1行も無ければNULLで埋める。
     /// ON句の評価が失敗したらクエリ全体をErrorで落とす。
-    let leftJoin (budget: MemoryBudget) (leftSchema: Schema) (left: Op) (rightSchema: Schema) (right: Op) (on: Expr) =
-        match OpsJoinShared.checkExprs leftSchema rightSchema [ on ] with
+    let leftJoin (ctx: NestedJoinContext) =
+        match OpsJoinShared.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.On ] with
         | Error e -> err e
         | Ok() ->
-            Spill.spool budget right
+            Spill.spool ctx.Budget ctx.Right
             >>= function
-                | RowSpool.Memory rightRows -> ret (leftJoinArrays leftSchema left rightSchema rightRows on)
-                | spool -> ret (leftJoinSpilled budget spool leftSchema left rightSchema on)
+                | RowSpool.Memory rightRows -> leftJoinMemoryOf ctx rightRows
+                | spool -> leftJoinSpilled ctx spool
 
+    /// 索引入れ子ループのprobe引数を作る。
+    let private indexedProbeOf (isLeft: bool) (ctx: IndexedJoinContext) =
+        {
+            IsLeft = isLeft
+            LeftSchema = ctx.LeftSchema
+            Left = ctx.Left
+            LeftKeys = ctx.LeftKeys
+            RightSchema = ctx.RightSchema
+            Residual = ctx.Residual
+            KeyFor = fun row -> Ok(OpsJoinShared.keyOf row ctx.LeftKeys)
+            LookupRows = ctx.LookupRows
+        }
+
+    /// 索引入れ子ループの共通本体。
+    let private indexedJoinWith (isLeft: bool) (ctx: IndexedJoinContext) =
+        match OpsJoinShared.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
+        | Error e -> err e
+        | Ok() -> ret (OpsJoinHash.joinProbe (indexedProbeOf isLeft ctx))
 
     /// INNER JOIN（インデックス入れ子ループ）。
     /// 索引検索の結果はmaterializeせず1行ずつ流す。
-    let innerJoinIndexed
-        (leftSchema: Schema)
-        (left: Op)
-        (leftKeys: int array)
-        (rightSchema: Schema)
-        (residual: Expr option)
-        (lookupRows: Row -> Result<Op, DbError>)
-        =
-        match OpsJoinShared.checkResidual leftSchema rightSchema residual with
-        | Error e -> err e
-        | Ok() ->
-            ret (
-                OpsJoinHash.joinProbe
-                    false
-                    leftSchema
-                    left
-                    leftKeys
-                    rightSchema
-                    residual
-                    (fun row -> Ok(OpsJoinShared.keyOf row leftKeys))
-                    lookupRows
-            )
+    let innerJoinIndexed = indexedJoinWith false
 
     /// LEFT JOIN（インデックス入れ子ループ）。
-    let leftJoinIndexed
-        (leftSchema: Schema)
-        (left: Op)
-        (leftKeys: int array)
-        (rightSchema: Schema)
-        (residual: Expr option)
-        (lookupRows: Row -> Result<Op, DbError>)
-        =
-        match OpsJoinShared.checkResidual leftSchema rightSchema residual with
-        | Error e -> err e
-        | Ok() ->
-            ret (
-                OpsJoinHash.joinProbe
-                    true
-                    leftSchema
-                    left
-                    leftKeys
-                    rightSchema
-                    residual
-                    (fun row -> Ok(OpsJoinShared.keyOf row leftKeys))
-                    lookupRows
-            )
+    let leftJoinIndexed = indexedJoinWith true

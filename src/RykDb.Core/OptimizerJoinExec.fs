@@ -95,34 +95,48 @@ module internal OptimizerJoinExec =
 
     /// 入れ子ループ結合を実行する。
     let private execNestedLoopJoin (ctx: ExecContext) (frame: JoinFrame) (left: Op) (right: Op) =
+        let args =
+            {
+                Budget = ctx.Budget
+                LeftSchema = frame.LeftSchema
+                Left = left
+                RightSchema = frame.RightSchema
+                Right = right
+                On = frame.On
+            }
+
         match frame.Kind with
         | JoinKind.Inner
-        | JoinKind.Cross -> OpsJoinNested.innerJoin ctx.Budget frame.LeftSchema left frame.RightSchema right frame.On
-        | JoinKind.Left -> OpsJoinNested.leftJoin ctx.Budget frame.LeftSchema left frame.RightSchema right frame.On
+        | JoinKind.Cross -> OpsJoinNested.innerJoin args
+        | JoinKind.Left -> OpsJoinNested.leftJoin args
 
     /// 左をbuildするINNERハッシュ結合。
     let private innerHashBuildLeft (ctx: ExecContext) (frame: JoinFrame) (keys: JoinKeys) (left: Op) (right: Op) =
         OpsJoinHash.innerJoinHashBuildLeft
-            ctx.Budget
-            frame.LeftSchema
-            left
-            keys.LeftIndices
-            frame.RightSchema
-            right
-            keys.RightIndices
-            keys.Residual
+            {
+                Budget = ctx.Budget
+                LeftSchema = frame.LeftSchema
+                Left = left
+                LeftKeys = keys.LeftIndices
+                RightSchema = frame.RightSchema
+                Right = right
+                RightKeys = keys.RightIndices
+                Residual = keys.Residual
+            }
 
     /// 右をbuildするINNERハッシュ結合。
     let private innerHashBuildRight (ctx: ExecContext) (frame: JoinFrame) (keys: JoinKeys) (left: Op) (right: Op) =
         OpsJoinHash.innerJoinHash
-            ctx.Budget
-            frame.LeftSchema
-            left
-            keys.LeftIndices
-            frame.RightSchema
-            right
-            keys.RightIndices
-            keys.Residual
+            {
+                Budget = ctx.Budget
+                LeftSchema = frame.LeftSchema
+                Left = left
+                LeftKeys = keys.LeftIndices
+                RightSchema = frame.RightSchema
+                Right = right
+                RightKeys = keys.RightIndices
+                Residual = keys.Residual
+            }
 
     /// INNERハッシュ結合をbuild側で振り分ける。
     let private execInnerHashJoin (ctx: ExecContext) (frame: JoinFrame) (keys: JoinKeys) (left: Op) (right: Op) =
@@ -133,14 +147,16 @@ module internal OptimizerJoinExec =
     /// LEFTハッシュ結合を実行する（常に右をbuildする）。
     let private execLeftHashJoin (ctx: ExecContext) (frame: JoinFrame) (keys: JoinKeys) (left: Op) (right: Op) =
         OpsJoinHash.leftJoinHash
-            ctx.Budget
-            frame.LeftSchema
-            left
-            keys.LeftIndices
-            frame.RightSchema
-            right
-            keys.RightIndices
-            keys.Residual
+            {
+                Budget = ctx.Budget
+                LeftSchema = frame.LeftSchema
+                Left = left
+                LeftKeys = keys.LeftIndices
+                RightSchema = frame.RightSchema
+                Right = right
+                RightKeys = keys.RightIndices
+                Residual = keys.Residual
+            }
 
     /// 結合キーが確定したハッシュ結合をINNER/LEFT別に実行する。
     let private hashJoinOfKeys (ctx: ExecContext) (frame: JoinFrame) (keys: JoinKeys) (left: Op) (right: Op) =
@@ -158,26 +174,30 @@ module internal OptimizerJoinExec =
     /// INNERマージ結合を実行する。
     let private execInnerMergeJoin (ctx: ExecContext) (frame: JoinFrame) (keys: JoinKeys) (left: Op) (right: Op) =
         OpsJoinMerge.innerJoinMerge
-            ctx.Budget
-            frame.LeftSchema
-            left
-            keys.LeftIndices
-            frame.RightSchema
-            right
-            keys.RightIndices
-            keys.Residual
+            {
+                Budget = ctx.Budget
+                LeftSchema = frame.LeftSchema
+                Left = left
+                LeftKeys = keys.LeftIndices
+                RightSchema = frame.RightSchema
+                Right = right
+                RightKeys = keys.RightIndices
+                Residual = keys.Residual
+            }
 
     /// LEFTマージ結合を実行する。
     let private execLeftMergeJoin (ctx: ExecContext) (frame: JoinFrame) (keys: JoinKeys) (left: Op) (right: Op) =
         OpsJoinMerge.leftJoinMerge
-            ctx.Budget
-            frame.LeftSchema
-            left
-            keys.LeftIndices
-            frame.RightSchema
-            right
-            keys.RightIndices
-            keys.Residual
+            {
+                Budget = ctx.Budget
+                LeftSchema = frame.LeftSchema
+                Left = left
+                LeftKeys = keys.LeftIndices
+                RightSchema = frame.RightSchema
+                Right = right
+                RightKeys = keys.RightIndices
+                Residual = keys.Residual
+            }
 
     /// 結合キーが確定したマージ結合をINNER/LEFT別に実行する。
     let private mergeJoinOfKeys (ctx: ExecContext) (frame: JoinFrame) (keys: JoinKeys) (left: Op) (right: Op) =
@@ -309,12 +329,14 @@ module internal OptimizerJoinExec =
         (lookupRows: Row -> Result<Op, DbError>)
         =
         OpsJoinNested.innerJoinIndexed
-            frame.LeftSchema
-            left
-            frame.LeftKeyIndices
-            frame.RightSchema
-            keys.Residual
-            lookupRows
+            {
+                LeftSchema = frame.LeftSchema
+                Left = left
+                LeftKeys = frame.LeftKeyIndices
+                RightSchema = frame.RightSchema
+                Residual = keys.Residual
+                LookupRows = lookupRows
+            }
 
     /// LEFTのインデックス結合。
     let private leftJoinWithLookup
@@ -324,12 +346,14 @@ module internal OptimizerJoinExec =
         (lookupRows: Row -> Result<Op, DbError>)
         =
         OpsJoinNested.leftJoinIndexed
-            frame.LeftSchema
-            left
-            frame.LeftKeyIndices
-            frame.RightSchema
-            keys.Residual
-            lookupRows
+            {
+                LeftSchema = frame.LeftSchema
+                Left = left
+                LeftKeys = frame.LeftKeyIndices
+                RightSchema = frame.RightSchema
+                Residual = keys.Residual
+                LookupRows = lookupRows
+            }
 
     /// 索引検索の結果を左行と結合する。
     let private joinWithLookup (frame: JoinFrame) (left: Op) (keys: JoinKeys) (lookupRows: Row -> Result<Op, DbError>) =
@@ -423,13 +447,15 @@ module internal OptimizerJoinExec =
         (lookup: Row -> Result<Op, DbError>)
         =
         OpsJoinSemiAnti.semiJoinIndexed
-            frame.IsAnti
-            frame.LeftSchema
-            left
-            frame.LeftKeyIndices
-            frame.RightSchema
-            keys.Residual
-            lookup
+            {
+                IsAnti = frame.IsAnti
+                LeftSchema = frame.LeftSchema
+                Left = left
+                LeftKeys = frame.LeftKeyIndices
+                RightSchema = frame.RightSchema
+                Residual = keys.Residual
+                LookupRows = lookup
+            }
 
     /// 主キー引きのセミ/アンチ結合。
     let private execSemiAntiByPrimaryKey
@@ -465,16 +491,18 @@ module internal OptimizerJoinExec =
     /// ハッシュセミ/アンチ結合。
     let private execSemiAntiHash (ctx: ExecContext) (frame: SemiAntiFrame) (left: Op) (right: Op) (keys: JoinKeys) =
         OpsJoinSemiAnti.semiJoinHash
-            ctx.Budget
-            frame.IsAnti
-            frame.LeftSchema
-            left
-            keys.LeftIndices
-            frame.RightSchema
-            right
-            keys.RightIndices
-            frame.On
-            keys.Residual
+            {
+                Budget = ctx.Budget
+                IsAnti = frame.IsAnti
+                LeftSchema = frame.LeftSchema
+                Left = left
+                LeftKeys = keys.LeftIndices
+                RightSchema = frame.RightSchema
+                Right = right
+                RightKeys = keys.RightIndices
+                On = frame.On
+                Residual = keys.Residual
+            }
 
     /// 結合キーが確定したセミ/アンチ結合をアルゴリズム別に実行する。
     let private semiAntiJoinOfKeys
@@ -491,7 +519,17 @@ module internal OptimizerJoinExec =
         | JoinAlgorithm.IndexNestedLoop(JoinLookup.Index indexName), Some rightName ->
             execSemiAntiByIndex ctx frame left keys rightCtx rightName indexName
         | JoinAlgorithm.HashJoin, _ -> execSemiAntiHash ctx frame left right keys
-        | _ -> OpsJoinSemiAnti.semiJoin ctx.Budget frame.IsAnti frame.LeftSchema left frame.RightSchema right frame.On
+        | _ ->
+            OpsJoinSemiAnti.semiJoin
+                {
+                    Budget = ctx.Budget
+                    IsAnti = frame.IsAnti
+                    LeftSchema = frame.LeftSchema
+                    Left = left
+                    RightSchema = frame.RightSchema
+                    Right = right
+                    On = frame.On
+                }
 
     /// セミ/アンチ結合を実行する（結合キーの確認とアルゴリズム別の振り分け）。
     let execSemiAntiJoin (ctx: ExecContext) (frame: SemiAntiFrame) (left: Op) (right: Op) =
@@ -500,22 +538,33 @@ module internal OptimizerJoinExec =
         match frame.Keys with
         | Some keys -> semiAntiJoinOfKeys ctx frame left right rightCtx keys
         | None ->
-            OpsJoinSemiAnti.semiJoin ctx.Budget frame.IsAnti frame.LeftSchema left frame.RightSchema right frame.On
+            OpsJoinSemiAnti.semiJoin
+                {
+                    Budget = ctx.Budget
+                    IsAnti = frame.IsAnti
+                    LeftSchema = frame.LeftSchema
+                    Left = left
+                    RightSchema = frame.RightSchema
+                    Right = right
+                    On = frame.On
+                }
 
     /// ハッシュマーク結合を実行する。
     let private execMarkHash (ctx: ExecContext) (frame: MarkJoinFrame) (left: Op) (right: Op) (keys: JoinKeys) =
         OpsJoinMark.markJoinHash
-            ctx.Budget
-            frame.LeftSchema
-            left
-            keys.LeftIndices
-            frame.RightSchema
-            right
-            keys.RightIndices
-            frame.WhereOn
-            keys.Residual
-            frame.KeyOn
-            frame.NullKey
+            {
+                Budget = ctx.Budget
+                LeftSchema = frame.LeftSchema
+                Left = left
+                LeftKeys = keys.LeftIndices
+                RightSchema = frame.RightSchema
+                Right = right
+                RightKeys = keys.RightIndices
+                WhereOn = frame.WhereOn
+                Residual = keys.Residual
+                KeyOn = frame.KeyOn
+                NullKey = frame.NullKey
+            }
 
     /// INキー引きのマーク結合を実行する。
     let private execMarkKeyed
@@ -528,28 +577,32 @@ module internal OptimizerJoinExec =
         (nullKey: Expr)
         =
         OpsJoinMark.markJoinKeyed
-            ctx.Budget
-            frame.LeftSchema
-            left
-            inKeys.LeftIndices
-            frame.RightSchema
-            right
-            inKeys.RightIndices
-            frame.WhereOn
-            keyOn
-            nullKey
+            {
+                Budget = ctx.Budget
+                LeftSchema = frame.LeftSchema
+                Left = left
+                LeftKeys = inKeys.LeftIndices
+                RightSchema = frame.RightSchema
+                Right = right
+                RightKeys = inKeys.RightIndices
+                WhereOn = frame.WhereOn
+                KeyOn = keyOn
+                NullKey = nullKey
+            }
 
     /// 入れ子ループのマーク結合を実行する。
     let private execMarkNested (ctx: ExecContext) (frame: MarkJoinFrame) (left: Op) (right: Op) =
         OpsJoinMark.markJoin
-            ctx.Budget
-            frame.LeftSchema
-            left
-            frame.RightSchema
-            right
-            frame.WhereOn
-            frame.KeyOn
-            frame.NullKey
+            {
+                Budget = ctx.Budget
+                LeftSchema = frame.LeftSchema
+                Left = left
+                RightSchema = frame.RightSchema
+                Right = right
+                WhereOn = frame.WhereOn
+                KeyOn = frame.KeyOn
+                NullKey = frame.NullKey
+            }
 
     /// 結合キーが無い場合のマーク結合をINキー引き／入れ子ループへ振り分ける。
     let private markJoinKeyedOrNested (ctx: ExecContext) (frame: MarkJoinFrame) (left: Op) (right: Op) =

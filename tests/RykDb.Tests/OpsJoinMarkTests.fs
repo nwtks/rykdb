@@ -52,16 +52,18 @@ let ``結合: INのキーで引くマーク結合は3値のマーカーを返す
                 Op.toArray (
                     ok (
                         OpsJoinMark.markJoinKeyed
-                            budget
-                            diffLeftSchema
-                            left
-                            [| 0 |]
-                            diffRightSchema
-                            right
-                            [| 0 |]
-                            whereOn
-                            keyOn
-                            nullKey
+                            {
+                                Budget = budget
+                                LeftSchema = diffLeftSchema
+                                Left = left
+                                LeftKeys = [| 0 |]
+                                RightSchema = diffRightSchema
+                                Right = right
+                                RightKeys = [| 0 |]
+                                WhereOn = whereOn
+                                KeyOn = keyOn
+                                NullKey = nullKey
+                            }
                     )
                 )
             )

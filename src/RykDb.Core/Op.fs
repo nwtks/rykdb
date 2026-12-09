@@ -99,11 +99,13 @@ module internal Op =
     /// 失敗したら打切ってError。
     /// 変換後の行の「次」はmapを通した残りにする
     /// （nxtをそのまま渡すと変換が1行だけに効き、次から元に戻る）。
-    let rec map (f: Row -> DbResult<Row>) =
-        pull (fun row nxt ->
-            match f row with
-            | DbErr e -> OpStep.OpError e
-            | DbOk r -> OpStep.OpRow(r, map f nxt))
+    let rec map (f: Row -> DbResult<Row>) (src: Op) =
+        pull
+            (fun row nxt ->
+                match f row with
+                | DbErr e -> OpStep.OpError e
+                | DbOk r -> OpStep.OpRow(r, map f nxt))
+            src
 
     /// 述語に合う行まで読み飛ばす（`filter` の走査）。
     let rec private filterSeekMatch (p: Row -> DbResult<bool>) (cur: Op) =
@@ -117,7 +119,7 @@ module internal Op =
 
     /// 述語で弾く。
     /// 偽の行は読み飛ばして次へ進む。
-    let filter (p: Row -> DbResult<bool>) = filterSeekMatch p
+    let filter (p: Row -> DbResult<bool>) (src: Op) = filterSeekMatch p src
 
     /// 先頭n行だけ。
     /// n <= 0は0行（`LIMIT 0` は0行）。
@@ -186,4 +188,5 @@ module internal Op =
         drainRows (maxRows >= 0L) (maxBytes >= 0L) maxRows maxBytes [] 0L 0L op
 
     /// 全行を配列にmaterializeする（無制限）。
-    let toArray = toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
+    let toArray (op: Op) =
+        toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op

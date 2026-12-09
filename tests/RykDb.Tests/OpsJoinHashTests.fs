@@ -181,14 +181,16 @@ let ``結合: 左buildのハッシュINNER JOINは左の退避時も結果が同
                 Op.toArray (
                     ok (
                         OpsJoinHash.innerJoinHashBuildLeft
-                            (tightBudget dir 1L)
-                            leftSchema
-                            (dupLeft ())
-                            [| 0 |]
-                            rightSchema
-                            (dupRight ())
-                            [| 0 |]
-                            None
+                            {
+                                Budget = tightBudget dir 1L
+                                LeftSchema = leftSchema
+                                Left = dupLeft ()
+                                LeftKeys = [| 0 |]
+                                RightSchema = rightSchema
+                                Right = dupRight ()
+                                RightKeys = [| 0 |]
+                                Residual = None
+                            }
                     )
                 )
             )
@@ -220,14 +222,16 @@ let ``結合: ハッシュ結合は右が上限を超えるとマージ結合へ
                 Op.toArray (
                     ok (
                         OpsJoinHash.innerJoinHash
-                            (tightBudget dir 1L)
-                            leftSchema
-                            (dupLeft ())
-                            [| 0 |]
-                            rightSchema
-                            (dupRight ())
-                            [| 0 |]
-                            None
+                            {
+                                Budget = tightBudget dir 1L
+                                LeftSchema = leftSchema
+                                Left = dupLeft ()
+                                LeftKeys = [| 0 |]
+                                RightSchema = rightSchema
+                                Right = dupRight ()
+                                RightKeys = [| 0 |]
+                                Residual = None
+                            }
                     )
                 )
             )
@@ -283,7 +287,19 @@ let ``結合: 深度上限のフォールバックでも未整列のキーを取
         let inner =
             ok (
                 Op.toArray (
-                    ok (OpsJoinHash.innerJoinHash budget leftSchema left [| 0 |] rightSchema right [| 0 |] None)
+                    ok (
+                        OpsJoinHash.innerJoinHash
+                            {
+                                Budget = budget
+                                LeftSchema = leftSchema
+                                Left = left
+                                LeftKeys = [| 0 |]
+                                RightSchema = rightSchema
+                                Right = right
+                                RightKeys = [| 0 |]
+                                Residual = None
+                            }
+                    )
                 )
             )
 
@@ -300,7 +316,19 @@ let ``結合: 深度上限のフォールバックでも未整列のキーを取
         let leftRows =
             ok (
                 Op.toArray (
-                    ok (OpsJoinHash.leftJoinHash budget leftSchema left2 [| 0 |] rightSchema right2 [| 0 |] None)
+                    ok (
+                        OpsJoinHash.leftJoinHash
+                            {
+                                Budget = budget
+                                LeftSchema = leftSchema
+                                Left = left2
+                                LeftKeys = [| 0 |]
+                                RightSchema = rightSchema
+                                Right = right2
+                                RightKeys = [| 0 |]
+                                Residual = None
+                            }
+                    )
                 )
             )
 
@@ -333,14 +361,16 @@ let ``結合: ハッシュのLEFT JOINも退避すると結果が同じ`` () =
                 Op.toArray (
                     ok (
                         OpsJoinHash.leftJoinHash
-                            (tightBudget dir 1L)
-                            leftSchema
-                            (dupLeft ())
-                            [| 0 |]
-                            rightSchema
-                            (dupRight ())
-                            [| 0 |]
-                            None
+                            {
+                                Budget = tightBudget dir 1L
+                                LeftSchema = leftSchema
+                                Left = dupLeft ()
+                                LeftKeys = [| 0 |]
+                                RightSchema = rightSchema
+                                Right = dupRight ()
+                                RightKeys = [| 0 |]
+                                Residual = None
+                            }
                     )
                 )
             )
@@ -369,14 +399,16 @@ let ``結合: 左が小さく右が退避しても左はrunに書かない`` () 
                 Op.toArray (
                     ok (
                         OpsJoinHash.leftJoinHash
-                            budget
-                            leftSchema
-                            left
-                            [| 0 |]
-                            rightSchema
-                            (Op.ofArray rightRows)
-                            [| 0 |]
-                            None
+                            {
+                                Budget = budget
+                                LeftSchema = leftSchema
+                                Left = left
+                                LeftKeys = [| 0 |]
+                                RightSchema = rightSchema
+                                Right = Op.ofArray rightRows
+                                RightKeys = [| 0 |]
+                                Residual = None
+                            }
                     )
                 )
             )
@@ -402,7 +434,17 @@ let ``結合: ハッシュ結合のパーティションは早期終了でも残
 
         let op =
             ok (
-                OpsJoinHash.innerJoinHash budget leftSchema (dupLeft ()) [| 0 |] rightSchema (dupRight ()) [| 0 |] None
+                OpsJoinHash.innerJoinHash
+                    {
+                        Budget = budget
+                        LeftSchema = leftSchema
+                        Left = dupLeft ()
+                        LeftKeys = [| 0 |]
+                        RightSchema = rightSchema
+                        Right = dupRight ()
+                        RightKeys = [| 0 |]
+                        Residual = None
+                    }
             )
 
         match Op.next op with

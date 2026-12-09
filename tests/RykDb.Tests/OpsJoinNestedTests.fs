@@ -9,6 +9,16 @@ open RykDb.Core
 open RykDb.TestHelpers
 open RykDb.TestHelpers.OpsJoinFixtures
 
+let private nestedArgs budget leftSchema left rightSchema right on =
+    {
+        Budget = budget
+        LeftSchema = leftSchema
+        Left = left
+        RightSchema = rightSchema
+        Right = right
+        On = on
+    }
+
 [<Fact>]
 let ``結合: INNER JOIN`` () =
     let left =
@@ -107,13 +117,9 @@ let ``結合: 入れ子ループは右を退避しても結果が変わらない
             ok (
                 Op.toArray (
                     ok (
-                        OpsJoinNested.innerJoin
-                            (tightBudget dir 1L)
-                            leftSchema
-                            (dupLeft ())
-                            rightSchema
-                            (dupRight ())
-                            onEq
+                        OpsJoinNested.innerJoin (
+                            nestedArgs (tightBudget dir 1L) leftSchema (dupLeft ()) rightSchema (dupRight ()) onEq
+                        )
                     )
                 )
             )
@@ -132,13 +138,9 @@ let ``結合: 入れ子ループのLEFT JOINも右を退避するとNULL拡張�
             ok (
                 Op.toArray (
                     ok (
-                        OpsJoinNested.leftJoin
-                            (tightBudget dir 1L)
-                            leftSchema
-                            (dupLeft ())
-                            rightSchema
-                            (dupRight ())
-                            onEq
+                        OpsJoinNested.leftJoin (
+                            nestedArgs (tightBudget dir 1L) leftSchema (dupLeft ()) rightSchema (dupRight ()) onEq
+                        )
                     )
                 )
             )
@@ -156,7 +158,15 @@ let ``結合: 退避入れ子ループは右行優先でブロックを流す`` 
         let right = Op.ofArray [| [| SqlValue.Int 2L |]; [| SqlValue.Int 1L |] |]
 
         let rows =
-            ok (Op.toArray (ok (OpsJoinNested.innerJoin (tightBudget dir 1L) leftSchema left rightSchema right onEq)))
+            ok (
+                Op.toArray (
+                    ok (
+                        OpsJoinNested.innerJoin (
+                            nestedArgs (tightBudget dir 1L) leftSchema left rightSchema right onEq
+                        )
+                    )
+                )
+            )
 
         let text =
             rows
@@ -174,7 +184,15 @@ let ``結合: 退避入れ子ループは複数ブロックでも全行を返す
         let right = Op.ofArray [| for i in 0..9 -> [| SqlValue.Int(int64 i) |] |]
 
         let rows =
-            ok (Op.toArray (ok (OpsJoinNested.innerJoin (tightBudget dir 1L) leftSchema left rightSchema right onEq)))
+            ok (
+                Op.toArray (
+                    ok (
+                        OpsJoinNested.innerJoin (
+                            nestedArgs (tightBudget dir 1L) leftSchema left rightSchema right onEq
+                        )
+                    )
+                )
+            )
 
         Assert.Equal<int>(130, rows.Length)
         assertNoLeftovers dir)
@@ -186,7 +204,13 @@ let ``結合: 退避入れ子ループのLEFT JOINはブロックごとに未一
         let right = Op.ofArray [| [| SqlValue.Int 0L |] |]
 
         let rows =
-            ok (Op.toArray (ok (OpsJoinNested.leftJoin (tightBudget dir 1L) leftSchema left rightSchema right onEq)))
+            ok (
+                Op.toArray (
+                    ok (
+                        OpsJoinNested.leftJoin (nestedArgs (tightBudget dir 1L) leftSchema left rightSchema right onEq)
+                    )
+                )
+            )
 
         Assert.Equal<int>(130, rows.Length)
         // 値0の13行だけが一致し、残り117行は右がNULL。

@@ -213,7 +213,8 @@ module internal JoinOrder =
         if spilled <= 0.0 then
             0.0
         else
-            spilled * SpillPenaltyPerRow + float Spill.Partitions * SpillPenaltyPerPartition
+            spilled * SpillPenaltyPerRow
+            + float SpillRun.Partitions * SpillPenaltyPerPartition
 
     /// ハッシュ結合のコスト（build/probeとスピル量）。
     let private hashTransitionCost

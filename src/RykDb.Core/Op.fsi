@@ -27,16 +27,16 @@ module internal Op =
     /// ソースの次の1行を引き出して継続に渡す。
     val pull: (Row -> Op -> OpStep) -> Op -> Op
     /// 行を1つ変換する。
-    val map: (Row -> DbResult<Row>) -> (Op -> Op)
+    val map: (Row -> DbResult<Row>) -> Op -> Op
     /// 述語で弾く。
-    val filter: (Row -> DbResult<bool>) -> (Op -> Op)
+    val filter: (Row -> DbResult<bool>) -> Op -> Op
     /// 先頭n行だけ。
     val take: int -> Op -> Op
     /// 先頭n行を読み飛ばす。
-    val skip: (int -> Op -> Op)
+    val skip: int -> Op -> Op
     /// 2つの演算子を順に連結する（左をすべて出してから右）。
     val append: Op -> Op -> Op
     /// 全行を上限つきで配列にmaterializeする。
     val toArrayLimited: int64 -> int64 -> Op -> Result<Row array, DbError>
     /// 全行を配列にmaterializeする（無制限）。
-    val toArray: (Op -> Result<Row array, DbError>)
+    val toArray: Op -> Result<Row array, DbError>

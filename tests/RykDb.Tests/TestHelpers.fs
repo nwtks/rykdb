@@ -845,18 +845,114 @@ module OpsJoinFixtures =
     /// このモジュールのテストは上限なし（スピルしない）経路を検証する。
     /// スピル経路は専用のバジェットで別途テストする。
     module UnlimitedOpsJoin =
-        let innerJoin = OpsJoinNested.innerJoin MemoryBudget.Unlimited
-        let leftJoin = OpsJoinNested.leftJoin MemoryBudget.Unlimited
-        let innerJoinHash = OpsJoinHash.innerJoinHash MemoryBudget.Unlimited
+        let innerJoin leftSchema left rightSchema right on =
+            OpsJoinNested.innerJoin
+                {
+                    Budget = MemoryBudget.Unlimited
+                    LeftSchema = leftSchema
+                    Left = left
+                    RightSchema = rightSchema
+                    Right = right
+                    On = on
+                }
 
-        let innerJoinHashBuildLeft =
-            OpsJoinHash.innerJoinHashBuildLeft MemoryBudget.Unlimited
+        let leftJoin leftSchema left rightSchema right on =
+            OpsJoinNested.leftJoin
+                {
+                    Budget = MemoryBudget.Unlimited
+                    LeftSchema = leftSchema
+                    Left = left
+                    RightSchema = rightSchema
+                    Right = right
+                    On = on
+                }
 
-        let leftJoinHash = OpsJoinHash.leftJoinHash MemoryBudget.Unlimited
-        let innerJoinMerge = OpsJoinMerge.innerJoinMerge MemoryBudget.Unlimited
-        let leftJoinMerge = OpsJoinMerge.leftJoinMerge MemoryBudget.Unlimited
-        let innerJoinIndexed = OpsJoinNested.innerJoinIndexed
-        let leftJoinIndexed = OpsJoinNested.leftJoinIndexed
+        let innerJoinHash leftSchema left leftKeys rightSchema right rightKeys residual =
+            OpsJoinHash.innerJoinHash
+                {
+                    Budget = MemoryBudget.Unlimited
+                    LeftSchema = leftSchema
+                    Left = left
+                    LeftKeys = leftKeys
+                    RightSchema = rightSchema
+                    Right = right
+                    RightKeys = rightKeys
+                    Residual = residual
+                }
+
+        let innerJoinHashBuildLeft leftSchema left leftKeys rightSchema right rightKeys residual =
+            OpsJoinHash.innerJoinHashBuildLeft
+                {
+                    Budget = MemoryBudget.Unlimited
+                    LeftSchema = leftSchema
+                    Left = left
+                    LeftKeys = leftKeys
+                    RightSchema = rightSchema
+                    Right = right
+                    RightKeys = rightKeys
+                    Residual = residual
+                }
+
+        let leftJoinHash leftSchema left leftKeys rightSchema right rightKeys residual =
+            OpsJoinHash.leftJoinHash
+                {
+                    Budget = MemoryBudget.Unlimited
+                    LeftSchema = leftSchema
+                    Left = left
+                    LeftKeys = leftKeys
+                    RightSchema = rightSchema
+                    Right = right
+                    RightKeys = rightKeys
+                    Residual = residual
+                }
+
+        let innerJoinMerge leftSchema left leftKeys rightSchema right rightKeys residual =
+            OpsJoinMerge.innerJoinMerge
+                {
+                    Budget = MemoryBudget.Unlimited
+                    LeftSchema = leftSchema
+                    Left = left
+                    LeftKeys = leftKeys
+                    RightSchema = rightSchema
+                    Right = right
+                    RightKeys = rightKeys
+                    Residual = residual
+                }
+
+        let leftJoinMerge leftSchema left leftKeys rightSchema right rightKeys residual =
+            OpsJoinMerge.leftJoinMerge
+                {
+                    Budget = MemoryBudget.Unlimited
+                    LeftSchema = leftSchema
+                    Left = left
+                    LeftKeys = leftKeys
+                    RightSchema = rightSchema
+                    Right = right
+                    RightKeys = rightKeys
+                    Residual = residual
+                }
+
+        let innerJoinIndexed leftSchema left leftKeys rightSchema residual lookupRows =
+            OpsJoinNested.innerJoinIndexed
+                {
+                    LeftSchema = leftSchema
+                    Left = left
+                    LeftKeys = leftKeys
+                    RightSchema = rightSchema
+                    Residual = residual
+                    LookupRows = lookupRows
+                }
+
+        let leftJoinIndexed leftSchema left leftKeys rightSchema residual lookupRows =
+            OpsJoinNested.leftJoinIndexed
+                {
+                    LeftSchema = leftSchema
+                    Left = left
+                    LeftKeys = leftKeys
+                    RightSchema = rightSchema
+                    Residual = residual
+                    LookupRows = lookupRows
+                }
 
     let leftSchema = outSchema [ outCol "lid" (Some "l") (Some DataType.Integer) ]
 

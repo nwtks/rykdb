@@ -151,17 +151,29 @@ module internal DmlCandidateScan =
             match Analyzer.joinKeyPairsComparable leftSchema rightSchema on with
             | Some keys ->
                 OpsJoinSemiAnti.semiJoinHash
-                    ctx.Budget
-                    isAnti
-                    leftSchema
-                    left
-                    keys.LeftIndices
-                    rightSchema
-                    rightOp
-                    keys.RightIndices
-                    on
-                    keys.Residual
-            | None -> OpsJoinSemiAnti.semiJoin ctx.Budget isAnti leftSchema left rightSchema rightOp on
+                    {
+                        Budget = ctx.Budget
+                        IsAnti = isAnti
+                        LeftSchema = leftSchema
+                        Left = left
+                        LeftKeys = keys.LeftIndices
+                        RightSchema = rightSchema
+                        Right = rightOp
+                        RightKeys = keys.RightIndices
+                        On = on
+                        Residual = keys.Residual
+                    }
+            | None ->
+                OpsJoinSemiAnti.semiJoin
+                    {
+                        Budget = ctx.Budget
+                        IsAnti = isAnti
+                        LeftSchema = leftSchema
+                        Left = left
+                        RightSchema = rightSchema
+                        Right = rightOp
+                        On = on
+                    }
 
     /// 相関EXISTS / INをセミ/アンチ結合で評価し、DMLの候補行を絞る。
     /// 結合の結果は元の連言と厳密に一致するので、呼び出し側はその連言を

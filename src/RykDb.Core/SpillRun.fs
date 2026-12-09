@@ -204,7 +204,7 @@ module internal SpillRun =
 
     /// runのvarint長を読む本体。
     [<TailCall>]
-    let rec private readRunVarint (s: System.IO.Stream) (shift: int) (acc: uint64) (lead: byte) =
+    let rec private readRunVarint (shift: int) (acc: uint64) (s: System.IO.Stream) (lead: byte) =
         if shift > 63 then
             err (DbError.corruption "Spill: varintが長すぎます")
         elif lead &&& 0x80uy <> 0uy then
@@ -216,14 +216,14 @@ module internal SpillRun =
                 if next < 0 then
                     err (DbError.corruption "Spill: runファイルが途中で終わりました")
                 else
-                    readRunVarint s (shift + 7) (acc ||| (uint64 (lead &&& 0x7Fuy) <<< shift)) (byte next)
+                    readRunVarint (shift + 7) (acc ||| (uint64 (lead &&& 0x7Fuy) <<< shift)) s (byte next)
         elif shift = 63 && lead &&& 0x7Fuy > 1uy then
             err (DbError.corruption "Spill: varintが長すぎます")
         else
             ret (acc ||| (uint64 (lead &&& 0x7Fuy) <<< shift))
 
     /// 先頭バイトを受け取ってvarint長を読む。
-    let private readVarintFrom (s: System.IO.Stream) (lead: byte) = readRunVarint s 0 0UL lead
+    let private readVarintFrom = readRunVarint 0 0UL
 
     /// ストリームからちょうどnバイト読む本体。
     [<TailCall>]

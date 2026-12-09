@@ -233,7 +233,7 @@ let ``JoinOrder.selinger: 作業メモリを超えるとスピル分のコスト
 
     let unlimited = plan -1.0
     let spilled = CostModel.spilledBuildRows 1000.0 32.0 1024.0
-    let expected = unlimited.Cost + spilled * 2.0 + float Spill.Partitions * 8.0
+    let expected = unlimited.Cost + spilled * 2.0 + float SpillRun.Partitions * 8.0
     Assert.Equal(expected, (plan 1024.0).Cost, 3)
 
 [<Fact>]

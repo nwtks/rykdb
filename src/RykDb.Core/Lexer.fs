@@ -189,7 +189,7 @@ module internal Lexer =
                 ret s
 
     /// 末尾まで空白とコメントを読み飛ばす。
-    let private skipTrivia (input: string) = skipTriviaLoop input input.Length
+    let private skipTrivia (input: string) (s: LexState) = skipTriviaLoop input input.Length s
 
     /// 識別子の先頭文字か。
     let private isIdentStart (c: char) = System.Char.IsLetter c || c = '_'
@@ -197,20 +197,6 @@ module internal Lexer =
     /// 識別子の2文字目以降か。
     let private isIdentPart (c: char) =
         System.Char.IsLetterOrDigit c || c = '_'
-
-    /// 16進1桁を数値にする（不正なら -1）。
-    let private hexDigitValue (c: char) =
-        if c >= '0' && c <= '9' then int c - int '0'
-        elif c >= 'a' && c <= 'f' then int c - int 'a' + 10
-        elif c >= 'A' && c <= 'F' then int c - int 'A' + 10
-        else -1
-
-    /// 予約語はASCIIだけなので、非ASCIIを含む識別子は低速経路に回す。
-    [<TailCall>]
-    let rec private isAscii (s: string) (i: int) =
-        if i >= s.Length then true
-        elif System.Char.IsAscii s.[i] then isAscii s (i + 1)
-        else false
 
     /// 識別子の終端（最初の識別子でない文字）を返す。
     [<TailCall>]
@@ -220,32 +206,6 @@ module internal Lexer =
         else
             i
 
-    /// 数字の連なりを読む。
-    [<TailCall>]
-    let rec private scanDigits (input: string) (n: int) (s: LexState) =
-        if s.Index < n && System.Char.IsDigit input.[s.Index] then
-            scanDigits input n (advanceBy 1 s)
-        else
-            s
-
-    /// 区切り文字まで走査する。
-    /// 二重区切りはエスケープとして読み飛ばし、二重区切りがあったかを返す。
-    [<TailCall>]
-    let rec private scanDelimitedLoop (input: string) (n: int) (delim: char) (s: LexState) (sawDouble: bool) =
-        if s.Index >= n then
-            None
-        elif input.[s.Index] = delim then
-            if s.Index + 1 < n && input.[s.Index + 1] = delim then
-                scanDelimitedLoop input n delim (advance input (advance input s)) true
-            else
-                Some(s, sawDouble)
-        else
-            scanDelimitedLoop input n delim (advance input s) sawDouble
-
-    /// 引用符で囲まれた文字列・識別子を1つ読む。
-    let private scanDelimited (input: string) (n: int) (delim: char) (start: LexState) =
-        scanDelimitedLoop input n delim (advance input start) false
-
     /// バイナリリテラルの閉じ引用符を探す。
     [<TailCall>]
     let rec private findQuoteEnd (input: string) (n: int) (i: int) =
@@ -253,28 +213,12 @@ module internal Lexer =
         elif input.[i] = '\'' then i
         else findQuoteEnd input n (i + 1)
 
-    /// 区切り文字列を読み、二重区切りを1つに畳む。
-    let private collectDelimited
-        (input: string)
-        (n: int)
-        (delim: char)
-        (unclosedMsg: string)
-        (position: Position)
-        (start: LexState)
-        =
-        match scanDelimited input n delim start with
-        | None -> err (DbError.syntax unclosedMsg position)
-        | Some(closeState, sawDouble) ->
-            let raw = input.Substring(start.Index + 1, closeState.Index - start.Index - 1)
-
-            let value =
-                if sawDouble then
-                    let one = string delim
-                    raw.Replace(one + one, one)
-                else
-                    raw
-
-            ret (value, advance input closeState)
+    /// 16進1桁を数値にする（不正なら -1）。
+    let private hexDigitValue (c: char) =
+        if c >= '0' && c <= '9' then int c - int '0'
+        elif c >= 'a' && c <= 'f' then int c - int 'a' + 10
+        elif c >= 'A' && c <= 'F' then int c - int 'A' + 10
+        else -1
 
     /// X'..' のバイナリリテラルを読む。
     let private scanBlobLiteral (input: string) (n: int) (startPos: Position) (s: LexState) =
@@ -301,6 +245,13 @@ module internal Lexer =
                 else
                     ret (Token.BlobLit(Array.map byte values), advanceBy (digitCount + 3) s)
 
+    /// 予約語はASCIIだけなので、非ASCIIを含む識別子は低速経路に回す。
+    [<TailCall>]
+    let rec private isAscii (s: string) (i: int) =
+        if i >= s.Length then true
+        elif System.Char.IsAscii s.[i] then isAscii s (i + 1)
+        else false
+
     /// 識別子またはキーワードを読む。
     let private scanWord (input: string) (n: int) (s: LexState) =
         let endIdx = scanIdentEnd input n (s.Index + 1)
@@ -315,6 +266,14 @@ module internal Lexer =
             match KeywordsUpper.TryGetValue(word.ToUpperInvariant()) with
             | true, kw -> ret (Token.Keyword kw, s')
             | _ -> ret (Token.Ident word, s')
+
+    /// 数字の連なりを読む。
+    [<TailCall>]
+    let rec private scanDigits (input: string) (n: int) (s: LexState) =
+        if s.Index < n && System.Char.IsDigit input.[s.Index] then
+            scanDigits input n (advanceBy 1 s)
+        else
+            s
 
     /// 指数表記の符号と桁を読み進める。
     let private scanExponent (input: string) (n: int) (afterFraction: LexState) =
@@ -393,6 +352,47 @@ module internal Lexer =
         else
             let text = input.Substring(s.Index, afterExponent.Index - s.Index)
             numberToken text hasFraction hasExponent afterExponent startPos
+
+    /// 区切り文字まで走査する。
+    /// 二重区切りはエスケープとして読み飛ばし、二重区切りがあったかを返す。
+    [<TailCall>]
+    let rec private scanDelimitedLoop (input: string) (n: int) (delim: char) (s: LexState) (sawDouble: bool) =
+        if s.Index >= n then
+            None
+        elif input.[s.Index] = delim then
+            if s.Index + 1 < n && input.[s.Index + 1] = delim then
+                scanDelimitedLoop input n delim (advance input (advance input s)) true
+            else
+                Some(s, sawDouble)
+        else
+            scanDelimitedLoop input n delim (advance input s) sawDouble
+
+    /// 引用符で囲まれた文字列・識別子を1つ読む。
+    let private scanDelimited (input: string) (n: int) (delim: char) (start: LexState) =
+        scanDelimitedLoop input n delim (advance input start) false
+
+    /// 区切り文字列を読み、二重区切りを1つに畳む。
+    let private collectDelimited
+        (input: string)
+        (n: int)
+        (delim: char)
+        (unclosedMsg: string)
+        (position: Position)
+        (start: LexState)
+        =
+        match scanDelimited input n delim start with
+        | None -> err (DbError.syntax unclosedMsg position)
+        | Some(closeState, sawDouble) ->
+            let raw = input.Substring(start.Index + 1, closeState.Index - start.Index - 1)
+
+            let value =
+                if sawDouble then
+                    let one = string delim
+                    raw.Replace(one + one, one)
+                else
+                    raw
+
+            ret (value, advance input closeState)
 
     /// 区切り付きのリテラル（'...' / "..."）を読む。
     let private scanDelimitedToken

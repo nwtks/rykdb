@@ -55,8 +55,10 @@ type internal RowSpool =
 
 /// 行を一時ファイルへ書き出し、そこから遅延読みする。
 module internal Spill =
-    /// パーティション分割の本数（`SpillRun.Partitions` の再エクスポート）。
-    let Partitions = SpillRun.Partitions
+    /// パーティションを分割し直す深さの上限。
+    /// ここに達したら上限を無視して畳む（メモリはbest effort。失敗はさせない）。
+    [<Literal>]
+    let private MaxGroupDepth = 8
 
     /// 行数。
     let spoolCount =
@@ -218,16 +220,16 @@ module internal Spill =
         (serial: int)
         (paths: string list)
         =
-        (if List.isEmpty paths then
-             ret (RowSpool.Memory(List.rev buf |> List.toArray))
-         elif List.isEmpty buf then
-             ret (RowSpool.Disk(List.rev paths, written, writtenBytes))
-         else
-             match SpillRun.writeChunk budget.Directory stamp serial (List.rev buf |> List.toArray) with
-             | Error e ->
-                 SpillRun.forget paths
-                 err e
-             | Ok last -> ret (RowSpool.Disk(List.rev (last :: paths), written + bufCount, writtenBytes + bufBytes)))
+        if List.isEmpty paths then
+            ret (RowSpool.Memory(List.rev buf |> List.toArray))
+        elif List.isEmpty buf then
+            ret (RowSpool.Disk(List.rev paths, written, writtenBytes))
+        else
+            match SpillRun.writeChunk budget.Directory stamp serial (List.rev buf |> List.toArray) with
+            | Error e ->
+                SpillRun.forget paths
+                err e
+            | Ok last -> ret (RowSpool.Disk(List.rev (last :: paths), written + bufCount, writtenBytes + bufBytes))
         |> Result.map (fun spool ->
             registerSpool budget.Scope spool
             spool)
@@ -289,15 +291,6 @@ module internal Spill =
     let spool (budget: MemoryBudget) (src: Op) =
         let stamp = System.Guid.NewGuid().ToString "N"
         spoolLoop budget stamp [] 0 0L 0 0L 0 [] src
-
-    /// パーティションを分割し直す深さの上限。
-    /// ここに達したら上限を無視して畳む（メモリはbest effort。失敗はさせない）。
-    [<Literal>]
-    let private MaxGroupDepth = 8
-
-    /// 再分割で混ぜるsalt（深さごとに変える）。
-    let private saltAt (depth: int) =
-        uint64 (depth + 1) * 0x9E3779B97F4A7C15UL
 
     /// 1本のrunを辞書に畳むループ本体。
     /// 1行をキーごとの状態へ畳み込む（上限超過はNone）。
@@ -384,10 +377,6 @@ module internal Spill =
         SpillRun.openRun path
         >>= foldEntriesLoop budget keyOf seed add stateBytes dict (seeds |> List.sumBy (snd >> stateBytes))
 
-    /// 残りのパーティションのrunを消す。
-    let private abandonPaths (paths: ('a * 'b * string) list) =
-        paths |> List.iter (fun (_, _, path) -> SpillRun.unlink path)
-
     /// パーティション畳み込みのパラメータ。
     type private FoldPartitionContext<'A> =
         {
@@ -413,6 +402,10 @@ module internal Spill =
         |> List.groupBy (fun (k, _) -> SpillRun.partitionOfKey salt k)
         |> Map.ofList
 
+    /// 再分割で混ぜるsalt（深さごとに変える）。
+    let private saltAt (depth: int) =
+        uint64 (depth + 1) * 0x9E3779B97F4A7C15UL
+
     /// 収まらなかったパーティションを再分割し、子の作業項目を作る。
     let private repartitionChildren
         (ctx: FoldPartitionContext<'A>)
@@ -426,7 +419,7 @@ module internal Spill =
             ctx.Budget.Directory
             (sprintf "%s-d%d" ctx.Stamp (depth + 1))
             0
-            Partitions
+            SpillRun.Partitions
             salt
             ctx.KeyOf
             path
@@ -447,6 +440,10 @@ module internal Spill =
             { ctx.Budget with Work = -1L }
         else
             ctx.Budget
+
+    /// 残りのパーティションのrunを消す。
+    let private abandonPaths (paths: ('a * 'b * string) list) =
+        paths |> List.iter (fun (_, _, path) -> SpillRun.unlink path)
 
     /// パーティションの作業項目を1つずつ畳み、Opとして遅延出力する。
     let rec private foldPartitionOp
@@ -519,9 +516,11 @@ module internal Spill =
 
         ret (foldPartitionOp ctx (initialPartitionWork seeds paths))
 
-    /// 行に連番を振ってパーティションへ書き出す本体。
+    /// `src` の各行に連番を振ってパーティションへ書き出す。
+    /// 枠は `frame seq row` で作り、振り分けは `keyOf row` で決める。
+    /// 返り値は次に使える連番。
     [<TailCall>]
-    let rec private fillPartition
+    let rec fillPartitions
         (writer: SpillRun.PartitionWriter)
         (keyOf: Row -> Result<byte array, DbError>)
         (frame: int64 -> Row -> Row)
@@ -535,16 +534,6 @@ module internal Spill =
             match keyOf row with
             | Ok key ->
                 match writer.Write(SpillRun.partitionOfKey 0UL key, frame seq row) with
-                | Ok() -> fillPartition writer keyOf frame (seq + 1L) nxt
+                | Ok() -> fillPartitions writer keyOf frame (seq + 1L) nxt
                 | Error e -> err e
             | Error e -> err e
-
-    /// `src` の各行に連番を振ってパーティションへ書き出す。
-    /// 枠は `frame seq row` で作り、振り分けは `keyOf row` で決める。
-    /// 返り値は次に使える連番。
-    let fillPartitions
-        (writer: SpillRun.PartitionWriter)
-        (keyOf: Row -> Result<byte array, DbError>)
-        (frame: int64 -> Row -> Row)
-        =
-        fillPartition writer keyOf frame

@@ -9,6 +9,17 @@ open RykDb.Core
 open RykDb.TestHelpers
 open RykDb.TestHelpers.OpsJoinFixtures
 
+let private semiArgs budget isAnti leftSchema left rightSchema right on =
+    {
+        Budget = budget
+        IsAnti = isAnti
+        LeftSchema = leftSchema
+        Left = left
+        RightSchema = rightSchema
+        Right = right
+        On = on
+    }
+
 [<Fact>]
 let ``結合: セミ結合は一致する左行だけを、アンチ結合は一致しない左行だけを返す`` () =
     let left =
@@ -25,11 +36,23 @@ let ``結合: セミ結合は一致する左行だけを、アンチ結合は一
 
     let semi =
         ok (
-            Op.toArray (ok (OpsJoinSemiAnti.semiJoin MemoryBudget.Unlimited false leftSchema left rightSchema right on))
+            Op.toArray (
+                ok (
+                    OpsJoinSemiAnti.semiJoin (
+                        semiArgs MemoryBudget.Unlimited false leftSchema left rightSchema right on
+                    )
+                )
+            )
         )
 
     let anti =
-        ok (Op.toArray (ok (OpsJoinSemiAnti.semiJoin MemoryBudget.Unlimited true leftSchema left rightSchema right on)))
+        ok (
+            Op.toArray (
+                ok (
+                    OpsJoinSemiAnti.semiJoin (semiArgs MemoryBudget.Unlimited true leftSchema left rightSchema right on)
+                )
+            )
+        )
 
     assertSameRows "SemiJoin" [| [| SqlValue.Int 2L |] |] semi
 
@@ -46,14 +69,16 @@ let ``結合: セミ / アンチ結合のハッシュ版は入れ子ループ版
         ok (
             Op.toArray (
                 ok (
-                    OpsJoinSemiAnti.semiJoin
-                        MemoryBudget.Unlimited
-                        isAnti
-                        diffLeftSchema
-                        (Op.ofArray leftRows)
-                        diffRightSchema
-                        (Op.ofArray rightRows)
-                        on
+                    OpsJoinSemiAnti.semiJoin (
+                        semiArgs
+                            MemoryBudget.Unlimited
+                            isAnti
+                            diffLeftSchema
+                            (Op.ofArray leftRows)
+                            diffRightSchema
+                            (Op.ofArray rightRows)
+                            on
+                    )
                 )
             )
         )
@@ -63,16 +88,18 @@ let ``結合: セミ / アンチ結合のハッシュ版は入れ子ループ版
             Op.toArray (
                 ok (
                     OpsJoinSemiAnti.semiJoinHash
-                        budget
-                        isAnti
-                        diffLeftSchema
-                        (Op.ofArray leftRows)
-                        keys
-                        diffRightSchema
-                        (Op.ofArray rightRows)
-                        keys
-                        on
-                        (Some diffResidual)
+                        {
+                            Budget = budget
+                            IsAnti = isAnti
+                            LeftSchema = diffLeftSchema
+                            Left = Op.ofArray leftRows
+                            LeftKeys = keys
+                            RightSchema = diffRightSchema
+                            Right = Op.ofArray rightRows
+                            RightKeys = keys
+                            On = on
+                            Residual = Some diffResidual
+                        }
                 )
             )
         )
@@ -96,14 +123,16 @@ let ``結合: セミ / アンチ結合のインデックス版は入れ子ルー
         ok (
             Op.toArray (
                 ok (
-                    OpsJoinSemiAnti.semiJoin
-                        MemoryBudget.Unlimited
-                        isAnti
-                        diffLeftSchema
-                        (Op.ofArray leftRows)
-                        diffRightSchema
-                        (Op.ofArray rightRows)
-                        on
+                    OpsJoinSemiAnti.semiJoin (
+                        semiArgs
+                            MemoryBudget.Unlimited
+                            isAnti
+                            diffLeftSchema
+                            (Op.ofArray leftRows)
+                            diffRightSchema
+                            (Op.ofArray rightRows)
+                            on
+                    )
                 )
             )
         )
@@ -113,13 +142,15 @@ let ``結合: セミ / アンチ結合のインデックス版は入れ子ルー
             Op.toArray (
                 ok (
                     OpsJoinSemiAnti.semiJoinIndexed
-                        isAnti
-                        diffLeftSchema
-                        (Op.ofArray leftRows)
-                        keys
-                        diffRightSchema
-                        (Some diffResidual)
-                        (diffLookup rightRows keys)
+                        {
+                            IsAnti = isAnti
+                            LeftSchema = diffLeftSchema
+                            Left = Op.ofArray leftRows
+                            LeftKeys = keys
+                            RightSchema = diffRightSchema
+                            Residual = Some diffResidual
+                            LookupRows = diffLookup rightRows keys
+                        }
                 )
             )
         )
