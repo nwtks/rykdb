@@ -2505,7 +2505,7 @@ let ``SqlReference: COUNT以外の集約に * は使えない`` () =
 
 [<Fact>]
 let ``SqlReference: 型の違う列の等値結合はTypeError`` () =
-    // ハッシュ結合のキーは宣言型が一致する列だけ（`Analyzer.joinKeys`）。
+    // ハッシュ結合のキーは宣言型が一致する列だけ（`JoinStrategy.joinKeyPairs`）。
     // 型が違う等値はNestedLoopの比較でTypeErrorになる（無言の0行にしない）。
     withSession "join-type-mismatch" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE ai (i INTEGER PRIMARY KEY)"

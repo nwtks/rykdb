@@ -67,7 +67,8 @@
     <Compile Include="DmlOpsTests.fs" />
     <Compile Include="BinderTests.fs" />
     <Compile Include="CostModelTests.fs" />
-    <Compile Include="AnalyzerTests.fs" />
+    <Compile Include="ScanPlannerTests.fs" />
+    <Compile Include="JoinStrategyTests.fs" />
     <Compile Include="JoinOrderTests.fs" />
     <Compile Include="PlanBuilderTests.fs" />
     <Compile Include="OptimizerExecTests.fs" />

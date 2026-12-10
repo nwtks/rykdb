@@ -49,7 +49,7 @@ flowchart TB
 
     subgraph EX["実行層"]
         ENGINE["Engine"]
-        PLAN["Binder / Analyzer / JoinOrder / PlanBuilder / Plan"]
+        PLAN["Binder / ScanPlanner / JoinStrategy / JoinOrder / PlanBuilder / Plan"]
         OPS["Op / OpsFilter / OpsAggregate / OpsJoin* / Eval"]
     end
 
@@ -326,13 +326,14 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 #### 15. 論理計画
 
-| モジュール  | 役割                                   |
-| ----------- | -------------------------------------- |
-| `Binder`    | 列参照の修飾・解決                     |
-| `Logical`   | 論理代数のノード                       |
-| `CostModel` | 統計からの選択性・行数・行幅・スピル量 |
-| `Analyzer`  | 走査方法・結合アルゴリズム・推定       |
-| `JoinOrder` | Selinger DP・貪欲・bushyの結合順       |
+| モジュール     | 役割                                   |
+| -------------- | -------------------------------------- |
+| `Binder`       | 列参照の修飾・解決                     |
+| `Logical`      | 論理代数のノード                       |
+| `CostModel`    | 統計からの選択性・行数・行幅・スピル量 |
+| `ScanPlanner`  | テーブル束縛・走査方法・走査順         |
+| `JoinStrategy` | 結合キー・結合アルゴリズム             |
+| `JoinOrder`    | Selinger DP・貪欲・bushyの結合順       |
 
 #### 16. 計画構築
 
@@ -441,7 +442,7 @@ SQL処理は次のパイプラインで進む。
 
 ```text
 Ast -> Expr -> Lexer -> ParserExpr -> ParserDml / ParserDdl -> Parser -> Binder
-    -> Analyzer -> JoinOrder -> PlanBuilder -> Plan -> OptimizerExec
+    -> ScanPlanner / JoinStrategy -> JoinOrder -> PlanBuilder -> Plan -> OptimizerExec
 ```
 
 ### 3.1 Lexer
@@ -593,16 +594,16 @@ flowchart LR
     AST["AST"] --> BIND["Binder: 名前束縛"]
     BIND --> LOGICAL["PlanBuilder: 論理代数"]
     LOGICAL --> ORDER["JoinOrder: INNER区間の結合順"]
-    ORDER --> PHYSICAL["Analyzer / OptimizerExec: 走査と結合"]
+    ORDER --> PHYSICAL["ScanPlanner / JoinStrategy / OptimizerExec: 走査と結合"]
     PHYSICAL --> OP["Op"]
 ```
 
 計画は次の段階で進む。
 
-1. `Analyzer.bindTable`がFROM/JOINのテーブルを`TableBinding`へ束縛する。
+1. `ScanPlanner.bindTable`がFROM/JOINのテーブルを`TableBinding`へ束縛する。
 2. `Binder.qualify`が列参照を解決し、
    WHEREは`Predicate.splitConjuncts`でANDごとに分解する。
-3. `Analyzer.chooseScanMethod`が主キー・索引・範囲走査を選択する。
+3. `ScanPlanner.chooseScanMethod`が主キー・索引・範囲走査を選択する。
 4. `PlanBuilder.buildLogicalWith`が論理代数を組み立て、
    INNER区間は`JoinOrder`が並べ替える。
 5. `OptimizerExec.exec`が論理代数を`Op`へ変換する。
@@ -735,7 +736,7 @@ WHERE全体は呼び出し側で再評価する。
 
 #### 結合アルゴリズム
 
-`Analyzer`はON句と昇格したWHERE述語から等値キーを取り出す。
+`JoinStrategy`はON句と昇格したWHERE述語から等値キーを取り出す。
 
 | 優先度 | アルゴリズム             | 条件                                                           |
 | -----: | ------------------------ | -------------------------------------------------------------- |
@@ -1944,7 +1945,7 @@ SQL文字列
 -> Parser
 -> Binder
 -> PlanBuilder
--> Analyzer / OptimizerExec
+-> ScanPlanner / JoinStrategy / OptimizerExec
 -> Op
 -> Engine.runSelect
 -> 結果行

@@ -176,7 +176,7 @@ let ``JoinOrder.selinger: 右が走査でなければINLのコストにしない
 
 [<Fact>]
 let ``JoinOrder.selinger: マージ結合は左が走査のときだけ候補にする`` () =
-    // 実行時は左部分木の走査順（`Analyzer.scanOrder`）を使うので、
+    // 実行時は左部分木の走査順（`ScanPlanner.scanOrder`）を使うので、
     // 結合を重ねた左ではマージ結合を選ばない。
     let items =
         [

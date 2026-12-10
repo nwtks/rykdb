@@ -30,6 +30,17 @@ type internal BushyNode =
     }
 
 module internal JoinBuild =
+    /// 単一テーブル走査の主キーを引く。
+    let private primaryKeyOfSort (ctx: ExecContext) (stmt: SelectStatement) =
+        match stmt.From with
+        | Some(TableSource.Named r) when List.isEmpty stmt.Joins && not stmt.Distinct ->
+            Catalog.findTable r.Name ctx.Catalog
+            |> Option.bind (fun defn ->
+                match Catalog.toSchema defn with
+                | Ok table -> Some table.PrimaryKey
+                | Error _ -> None)
+        | _ -> None
+
     /// 走査が主キー順（キー昇順）に結果を返すか。
     /// `SeqScan` / 主キー等値 / 主キー範囲は主キー順に返る。
     /// 索引経由の走査は索引順なので対象外（`WHERE` の索引選択で順序が変わる）。
@@ -41,6 +52,25 @@ module internal JoinBuild =
         | Logical.Scan(_, ScanMethod.PkLookup _) -> true
         | Logical.Scan(_, ScanMethod.RangeScan _) -> true
         | _ -> false
+
+    /// ORDER BYキーを列位置と方向へ解決する。
+    let private resolveSortKeys (schema: Schema) (keys: SortKey list) =
+        keys
+        |> List.map (fun k ->
+            match Schema.tryAsColumnRef k.Expression with
+            | Some c ->
+                match Schema.resolve c schema with
+                | Ok i -> Some(i, k.Direction)
+                | Error _ -> None
+            | None -> None)
+
+    /// 解決済みキーの先頭が主キー全列を昇順で揃えているか。
+    let private sortPrefixMatches (pk: int list) (resolved: (int * SortDirection) option list) =
+        let prefix = resolved |> List.choose id |> List.truncate pk.Length
+
+        prefix |> List.map fst = pk
+        && prefix
+           |> List.forall (fun (_, direction) -> direction = SortDirection.Ascending)
 
     /// ORDER BYを省略できるか。
     /// <remarks>
@@ -56,50 +86,26 @@ module internal JoinBuild =
         (keys: SortKey list)
         (tree: Logical)
         =
-        let primaryKey =
-            match stmt.From with
-            | Some(TableSource.Named r) when List.isEmpty stmt.Joins && not stmt.Distinct ->
-                Catalog.findTable r.Name ctx.Catalog
-                |> Option.bind (fun defn ->
-                    match Catalog.toSchema defn with
-                    | Ok table -> Some table.PrimaryKey
-                    | Error _ -> None)
-            | _ -> None
-
-        let resolved =
-            keys
-            |> List.map (fun k ->
-                match Schema.tryAsColumnRef k.Expression with
-                | Some c ->
-                    match Schema.resolve c schema with
-                    | Ok i -> Some(i, k.Direction)
-                    | Error _ -> None
-                | None -> None)
-
-        match primaryKey with
+        match primaryKeyOfSort ctx stmt with
         | Some pk when
             not (List.isEmpty pk)
             && scanOfPrimaryKeyOrder tree
             && List.length keys >= pk.Length
-            && not (resolved |> List.exists Option.isNone)
             ->
-            let prefix = resolved |> List.choose id |> List.truncate pk.Length
-
-            prefix |> List.map fst = pk
-            && prefix
-               |> List.forall (fun (_, direction) -> direction = SortDirection.Ascending)
+            let resolved = resolveSortKeys schema keys
+            resolved |> List.exists Option.isNone |> not && sortPrefixMatches pk resolved
         | _ -> false
 
     /// 束縛の参照名（別名があれば別名）。
     let bindingName =
         function
-        | Base b -> Analyzer.refName b
+        | Base b -> ScanPlanner.refName b
         | DerivedSource(r, _) -> r.Name
 
     /// 束縛の出力スキーマ。
     let bindingSchema =
         function
-        | Base b -> Analyzer.schemaOf b
+        | Base b -> ScanPlanner.schemaOf b
         | DerivedSource(_, plan) -> plan.Output
 
     /// 実テーブル束縛のスキーマ（派生テーブルはNone）。
@@ -121,6 +127,22 @@ module internal JoinBuild =
             | _ -> Map.empty
         | _ -> Map.empty
 
+    /// 主キーを疑似索引として作る。
+    let private primaryKeyIndexOf (tb: TableBinding) =
+        let pkColumns = TableSchema.primaryKeyColumns tb.Schema |> List.ofArray
+
+        if List.isEmpty pkColumns then
+            []
+        else
+            [
+                {
+                    IndexName = JoinOrder.PrimaryKeyIndexName
+                    IndexColumns = pkColumns
+                    PrefixNDV = []
+                    Unique = true
+                }
+            ]
+
     /// 索引名に対応するPrefixNDVを取り出す（統計が無ければ空）。
     let private indexStatsOf (stats: TableStats option) (name: string) =
         stats
@@ -128,32 +150,20 @@ module internal JoinBuild =
         |> Option.map _.PrefixNDV
         |> Option.defaultValue []
 
+    /// スキーマの索引を結合順の候補へ変換する。
+    let private schemaIndexesOf (stats: TableStats option) (tb: TableBinding) =
+        tb.Schema.Indexes
+        |> List.map (fun index ->
+            {
+                IndexName = index.Name
+                IndexColumns = index.Columns
+                PrefixNDV = indexStatsOf stats index.Name
+                Unique = index.Unique
+            })
+
     /// 結合順の候補に載せる索引（主キー + スキーマの索引）。
     let private joinItemIndexes (stats: TableStats option) (tb: TableBinding) : JoinOrderIndex list =
-        let pkColumns = TableSchema.primaryKeyColumns tb.Schema |> List.ofArray
-
-        let pkIndex =
-            if List.isEmpty pkColumns then
-                []
-            else
-                [
-                    {
-                        IndexName = JoinOrder.PrimaryKeyIndexName
-                        IndexColumns = pkColumns
-                        PrefixNDV = []
-                        Unique = true
-                    }
-                ]
-
-        pkIndex
-        @ (tb.Schema.Indexes
-           |> List.map (fun index ->
-               {
-                   IndexName = index.Name
-                   IndexColumns = index.Columns
-                   PrefixNDV = indexStatsOf stats index.Name
-                   Unique = index.Unique
-               }))
+        primaryKeyIndexOf tb @ schemaIndexesOf stats tb
 
     /// 結合順の候補に載せる行幅（統計が無ければ型から見積る）。
     let private joinItemRowBytes (stats: TableStats option) (tb: TableBinding) =
@@ -162,31 +172,44 @@ module internal JoinBuild =
         |> Option.map _.RowBytes
         |> Option.defaultValue (CostModel.rowBytesOfTypes (tb.Schema.Columns |> Seq.map (fun c -> Some c.DataType)))
 
+    /// 実テーブルの結合順候補を作る。
+    let private baseJoinItem
+        (statsOf: string -> TableStats option)
+        (position: int)
+        (scan: Logical)
+        (rows: float)
+        (binding: SourceBinding)
+        (tb: TableBinding)
+        =
+        let stats = statsOf (bindingName binding)
+
+        {
+            Name = (bindingName binding).ToLowerInvariant()
+            Rows = rows
+            Position = position
+            Indexes = joinItemIndexes stats tb
+            RowBytes = joinItemRowBytes stats tb
+            NaturalOrder = ScanPlanner.scanOrder (fun _ -> Some tb.Schema) scan
+            Lookupable = JoinStrategy.canScanJoinRight scan
+        }
+
+    /// 派生テーブルの結合順候補を作る。
+    let private derivedJoinItem (position: int) (rows: float) (binding: SourceBinding) (plan: PlannedQuery) =
+        {
+            Name = (bindingName binding).ToLowerInvariant()
+            Rows = rows
+            Position = position
+            Indexes = []
+            RowBytes = CostModel.rowBytesOfTypes (plan.Output.Columns |> Seq.map _.DataType)
+            NaturalOrder = None
+            Lookupable = false
+        }
+
     /// 結合順の候補を作る。
     let joinItem (statsOf: string -> TableStats option) (position: int) (scan: Logical) (rows: float) =
         function
-        | Base tb as binding ->
-            let stats = statsOf (bindingName binding)
-
-            {
-                Name = (bindingName binding).ToLowerInvariant()
-                Rows = rows
-                Position = position
-                Indexes = joinItemIndexes stats tb
-                RowBytes = joinItemRowBytes stats tb
-                NaturalOrder = Analyzer.scanOrder (fun _ -> Some tb.Schema) scan
-                Lookupable = Analyzer.canScanJoinRight scan
-            }
-        | DerivedSource(_, plan) as binding ->
-            {
-                Name = (bindingName binding).ToLowerInvariant()
-                Rows = rows
-                Position = position
-                Indexes = []
-                RowBytes = CostModel.rowBytesOfTypes (plan.Output.Columns |> Seq.map _.DataType)
-                NaturalOrder = None
-                Lookupable = false
-            }
+        | Base tb as binding -> baseJoinItem statsOf position scan rows binding tb
+        | DerivedSource(_, plan) as binding -> derivedJoinItem position rows binding plan
 
     /// LIMIT / OFFSETの定数式を評価する（0以上のint）。
     let evalCount (what: string) =
@@ -214,42 +237,67 @@ module internal JoinBuild =
         && not (Set.isEmpty (Set.intersect refs leftNames))
         && not (Set.isEmpty (Set.intersect refs rightNames))
 
+    /// 両方を参照するON述語を集める。
+    let private collectOns (env: BushyEnv) (both: Set<string>) (left: BushyNode) (right: BushyNode) =
+        env.OnPredicates
+        |> Array.fold
+            (fun (take, used) (k, refs, e) ->
+                if not (Set.contains k used) && crossesNames both left.Names right.Names refs then
+                    e :: take, Set.add k used
+                else
+                    take, used)
+            ([], right.UsedOn)
+
+    /// 両方を参照するWHERE述語を集める。
+    let private collectWheres (env: BushyEnv) (both: Set<string>) (left: BushyNode) (right: BushyNode) =
+        env.JoinPredicates
+        |> Array.indexed
+        |> Array.fold
+            (fun (take, used) (k, (refs, p)) ->
+                if not (Set.contains k used) && crossesNames both left.Names right.Names refs then
+                    p :: take, Set.add k used
+                else
+                    take, used)
+            ([], right.UsedWhere)
+
+    /// 集めた述語からON式を作る。
+    let private joinOnOf (wheres: Expr list) (ons: Expr list) =
+        Predicate.joinConjuncts (List.rev wheres @ List.rev ons)
+        |> Option.defaultValue (Expr.Literal(Literal.Bool true))
+
     /// 左右の部分木を結合し、両方を参照する述語をONに取り込む。
     let private joinBushy (env: BushyEnv) (left: BushyNode) (right: BushyNode) (rightName: string) =
         let both = Set.union left.Names right.Names
-
-        let ons, usedOn =
-            env.OnPredicates
-            |> Array.fold
-                (fun (take, used) (k, refs, e) ->
-                    if not (Set.contains k used) && crossesNames both left.Names right.Names refs then
-                        e :: take, Set.add k used
-                    else
-                        take, used)
-                ([], right.UsedOn)
-
-        let wheres, usedWhere =
-            env.JoinPredicates
-            |> Array.indexed
-            |> Array.fold
-                (fun (take, used) (k, (refs, p)) ->
-                    if not (Set.contains k used) && crossesNames both left.Names right.Names refs then
-                        p :: take, Set.add k used
-                    else
-                        take, used)
-                ([], right.UsedWhere)
-
-        let on =
-            Predicate.joinConjuncts (List.rev wheres @ List.rev ons)
-            |> Option.defaultValue (Expr.Literal(Literal.Bool true))
+        let ons, usedOn = collectOns env both left right
+        let wheres, usedWhere = collectWheres env both left right
 
         {
-            Tree = Logical.Join(JoinKind.Inner, rightName, on, left.Tree, right.Tree)
+            Tree = Logical.Join(JoinKind.Inner, rightName, joinOnOf wheres ons, left.Tree, right.Tree)
             Schema = Schema.concat left.Schema right.Schema
             Names = both
             UsedOn = usedOn
             UsedWhere = usedWhere
         }
+
+    /// bushy木の葉から部分木ノードを作る。
+    let private leafNodeOf (env: BushyEnv) (name: string) (usedOn: Set<int>) (usedWhere: Set<int>) =
+        match env.ByName |> Map.tryFind name with
+        | None -> err (DbError.internalError "bushy計画の葉がFROM / JOINの別名に対応しません")
+        | Some index ->
+            ret
+                {
+                    Tree = env.Scans.[index]
+                    Schema = bindingSchema env.Bindings.[index]
+                    Names = Set.singleton name
+                    UsedOn = usedOn
+                    UsedWhere = usedWhere
+                }
+
+    /// 右部分木の参照名（葉なら別名、節なら空）。
+    let private rightNameOf =
+        function
+        | JoinOrderTree.Leaf n -> n
+        | JoinOrderTree.Branch _ -> ""
 
     /// bushy木を後行順に畳む（CPS）。
     /// 自己再帰は継続の末尾呼び出しだけなので、木の深さにスタックは依存しない。
@@ -263,27 +311,10 @@ module internal JoinBuild =
         (k: BushyNode -> Result<'r, DbError>)
         =
         match tree with
-        | JoinOrderTree.Leaf name ->
-            match env.ByName |> Map.tryFind name with
-            | None -> err (DbError.internalError "bushy計画の葉がFROM / JOINの別名に対応しません")
-            | Some index ->
-                {
-                    Tree = env.Scans.[index]
-                    Schema = bindingSchema env.Bindings.[index]
-                    Names = Set.singleton name
-                    UsedOn = usedOn
-                    UsedWhere = usedWhere
-                }
-                |> k
+        | JoinOrderTree.Leaf name -> leafNodeOf env name usedOn usedWhere |> Result.bind k
         | JoinOrderTree.Branch(l, r) ->
             foldBushy env l usedOn usedWhere (fun left ->
-                foldBushy env r left.UsedOn left.UsedWhere (fun right ->
-                    let rightName =
-                        match r with
-                        | JoinOrderTree.Leaf n -> n
-                        | JoinOrderTree.Branch _ -> ""
-
-                    joinBushy env left right rightName |> k))
+                foldBushy env r left.UsedOn left.UsedWhere (fun right -> joinBushy env left right (rightNameOf r) |> k))
 
     /// 束縛の参照名（小文字）。
     let lowerName (b: SourceBinding) = (bindingName b).ToLowerInvariant()
@@ -291,31 +322,34 @@ module internal JoinBuild =
     /// 全束縛の出力スキーマを左から連結する。
     let concatSchemas = List.map bindingSchema >> Schema.concatAll
 
+    /// 裸の列名があるか。
+    let private hasBareNameOf =
+        Expr.fold
+            (fun found e ->
+                found
+                || match e with
+                   | Expr.Name _ -> true
+                   | _ -> false)
+            false
+
+    /// 修飾子付き列参照のテーブル名（小文字）を集める。
+    let private qualifiedNamesOf =
+        Expr.columnRefs
+        >> List.choose (fun (c: ColumnRef) -> c.Qualifier)
+        >> List.map (fun q -> q.ToLowerInvariant())
+        >> Set.ofList
+
     /// 述語が参照するテーブル名（小文字）の集合。
     /// 裸の列名が混ざる・修飾が混在する・相関サブクエリがある場合は判定できないのでNone。
     let referencedTables (p: Expr) =
-        let hasBareName =
-            Expr.fold
-                (fun found e ->
-                    found
-                    || match e with
-                       | Expr.Name _ -> true
-                       | _ -> false)
-                false
-                p
-
         let allQualified =
             Expr.columnRefs p
             |> List.forall (fun (c: ColumnRef) -> Option.isSome c.Qualifier)
 
-        if hasBareName || not allQualified || Expr.hasCorrelated p then
+        if hasBareNameOf p || not allQualified || Expr.hasCorrelated p then
             None
         else
-            Expr.columnRefs p
-            |> List.choose (fun c -> c.Qualifier)
-            |> List.map (fun q -> q.ToLowerInvariant())
-            |> Set.ofList
-            |> Some
+            Some(qualifiedNamesOf p)
 
     /// 述語のリストをnodeの上に張る（空ならそのまま）。
     let withPredicates (preds: Expr list) (node: Logical) =
@@ -329,38 +363,40 @@ module internal JoinBuild =
     let private bindSource (ctx: ExecContext) (derived: Map<string, PlannedQuery>) (r: TableRef) =
         match derived |> Map.tryFind ((defaultArg r.Alias r.Name).ToLowerInvariant()) with
         | Some plan -> ret (DerivedSource(r, plan))
-        | None -> Analyzer.bindTable ctx r |> Result.map Base
+        | None -> ScanPlanner.bindTable ctx r |> Result.map Base
+
+    /// TableSourceを束縛する（派生は別名で引く）。
+    let private bindTableSource (ctx: ExecContext) (derived: Map<string, PlannedQuery>) =
+        function
+        | TableSource.Named r -> bindSource ctx derived r
+        | TableSource.Derived(_, alias) -> bindSource ctx derived { Name = alias; Alias = None }
+
+    /// FROMの1テーブルを束縛する。
+    let private bindFrom (ctx: ExecContext) (derived: Map<string, PlannedQuery>) (stmt: SelectStatement) =
+        match stmt.From with
+        | None -> ret []
+        | Some source -> bindTableSource ctx derived source |> Result.map (fun b -> [ b ])
+
+    /// JOINのテーブルを左から順に追加する。
+    let private bindJoins
+        (ctx: ExecContext)
+        (derived: Map<string, PlannedQuery>)
+        (joins: JoinClause list)
+        (initial: Result<SourceBinding list, DbError>)
+        =
+        joins
+        |> List.fold
+            (fun acc j ->
+                result {
+                    let! bs = acc
+                    let! b = bindTableSource ctx derived j.Table
+                    return bs @ [ b ]
+                })
+            initial
 
     /// FROMとJOINの全テーブルを左から順に束縛する。
     let bindTables (ctx: ExecContext) (derived: Map<string, PlannedQuery>) (stmt: SelectStatement) =
-        result {
-            let! baseBindings =
-                match stmt.From with
-                | None -> ret []
-                | Some(TableSource.Named r) -> bindSource ctx derived r |> Result.map (fun b -> [ b ])
-                | Some(TableSource.Derived(_, alias)) ->
-                    bindSource ctx derived { Name = alias; Alias = None }
-                    |> Result.map (fun b -> [ b ])
-
-            let! bindings =
-                stmt.Joins
-                |> List.fold
-                    (fun acc j ->
-                        result {
-                            let! bs = acc
-
-                            let! b =
-                                match j.Table with
-                                | TableSource.Named r -> bindSource ctx derived r
-                                | TableSource.Derived(_, alias) ->
-                                    bindSource ctx derived { Name = alias; Alias = None }
-
-                            return bs @ [ b ]
-                        })
-                    (ret baseBindings)
-
-            return bindings
-        }
+        bindFrom ctx derived stmt |> bindJoins ctx derived stmt.Joins
 
     /// 1つのテーブルだけを参照する述語を集める。
     let localPreds (name: string) =
@@ -383,19 +419,29 @@ module internal JoinBuild =
             | Some e -> err e
             | None -> ret ()
 
+    /// 実テーブルの走査を作る（吸収済み述語を除く）。
+    let private baseScanOf (catalog: Catalog) (local: Expr list) (b: SourceBinding) (tb: TableBinding) =
+        result {
+            let! method = ScanPlanner.chooseScanMethod tb catalog local
+
+            let remaining =
+                local
+                |> List.filter (fun p -> not (ScanPlanner.impliedByScan catalog tb method p))
+
+            return! withPredicates remaining (Logical.Scan(bindingName b, method))
+        }
+
     /// 1つの束縛に対する走査を作り、走査で処理済みの述語を除いて残りを上に張る。
     let buildScan (catalog: Catalog) (local: Expr list) =
         function
         | DerivedSource(_, plan) -> withPredicates local (Logical.Derived plan)
-        | Base tb as b ->
-            result {
-                let! method = Analyzer.chooseScanMethod tb catalog local
+        | Base tb as b -> baseScanOf catalog local b tb
 
-                let remaining =
-                    local |> List.filter (fun p -> not (Analyzer.impliedByScan catalog tb method p))
-
-                return! withPredicates remaining (Logical.Scan(bindingName b, method))
-            }
+    /// 昇格済み述語をONへ連結する。
+    let private onWithPromotedOf (qualified: Expr) =
+        function
+        | [] -> qualified
+        | ps -> Predicate.joinConjuncts (qualified :: ps) |> Option.defaultValue qualified
 
     /// 右側の束縛を1つ結合する。ONを修飾し、昇格済み述語を連結する。
     let buildJoin
@@ -413,12 +459,8 @@ module internal JoinBuild =
 
         Binder.qualify (Schema.concat accSchema rightSchema) on
         |> Result.map (fun qualified ->
-            let onAll =
-                match promoted with
-                | [] -> qualified
-                | ps -> Predicate.joinConjuncts (qualified :: ps) |> Option.defaultValue qualified
-
-            Logical.Join(kind, bindingName right, onAll, acc, scans.[rightIndex]), Schema.concat accSchema rightSchema)
+            Logical.Join(kind, bindingName right, onWithPromotedOf qualified promoted, acc, scans.[rightIndex]),
+            Schema.concat accSchema rightSchema)
 
     /// 式が列参照なら修飾子を返す。
     let private qualifierOfColumn (e: Expr) =
@@ -426,23 +468,31 @@ module internal JoinBuild =
         | Some(r: ColumnRef) -> r.Qualifier
         | None -> None
 
+    /// 等値連言1つを結合リンクへ分解する。
+    let private equiLinkOf (schema: Schema) =
+        function
+        | Expr.Binary(BinaryOp.Eq, a, b) as conjunct ->
+            match qualifierOfColumn a, qualifierOfColumn b with
+            | Some qa, Some qb when not (SqlName.equal qa qb) ->
+                let columns =
+                    if CostModel.isJoinKeyEquality schema conjunct then
+                        equalityColumns conjunct
+                    else
+                        Map.empty
+
+                Some(Set.ofList [ qa.ToLowerInvariant(); qb.ToLowerInvariant() ], conjunct, columns)
+            | _ -> None
+        | _ -> None
+
     /// 等値述語を（参照テーブル集合, 述語, テーブル名 -> 結合キー列）に分解する。
     let equiLinks (schema: Schema) (e: Expr) =
-        Predicate.splitConjuncts e
-        |> List.choose (fun conjunct ->
-            match conjunct with
-            | Expr.Binary(BinaryOp.Eq, a, b) ->
-                match qualifierOfColumn a, qualifierOfColumn b with
-                | Some qa, Some qb when not (SqlName.equal qa qb) ->
-                    let columns =
-                        if CostModel.isJoinKeyEquality schema conjunct then
-                            equalityColumns conjunct
-                        else
-                            Map.empty
+        Predicate.splitConjuncts e |> List.choose (equiLinkOf schema)
 
-                    Some(Set.ofList [ qa.ToLowerInvariant(); qb.ToLowerInvariant() ], conjunct, columns)
-                | _ -> None
-            | _ -> None)
+    /// 1つのWHERE述語を次テーブルへ昇格できるか。
+    let private canPromoteAt (joined: Set<string>) (next: string) (used: Set<int>) (k: int) (refs: Set<string>) =
+        not (Set.contains k used)
+        && Set.contains next refs
+        && Set.isSubset refs (Set.add next joined)
 
     /// 次に結合するテーブルに取り込めるWHERE述語を集める。
     let promoteAt (joinPredicates: (Set<string> * Expr) array) (joined: Set<string>) (used: Set<int>) (next: string) =
@@ -451,11 +501,7 @@ module internal JoinBuild =
             |> Array.indexed
             |> Array.fold
                 (fun (take, used) (k, (refs, p)) ->
-                    if
-                        not (Set.contains k used)
-                        && Set.contains next refs
-                        && Set.isSubset refs (Set.add next joined)
-                    then
+                    if canPromoteAt joined next used k refs then
                         p :: take, Set.add k used
                     else
                         take, used)

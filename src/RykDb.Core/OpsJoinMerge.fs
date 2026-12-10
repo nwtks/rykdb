@@ -464,7 +464,7 @@ module internal OpsJoinMerge =
         Eval.prepare (Schema.concat leftSchema rightSchema) (OpsJoinShared.residualExprs residual)
 
     /// マージ結合。両入力は結合キーで昇順に並んでいる必要がある
-    /// （`Analyzer.chooseJoinAlgorithm` が走査の並び順を確認して選ぶ）。
+    /// （`JoinStrategy.chooseJoinAlgorithmWith` が走査の並び順を確認して選ぶ）。
     /// 右側をmaterializeせず、両側を1行ずつ流す。
     /// <remarks>
     /// `Op.compute` の継続内で `loop` / `emitGroup` を呼ぶので、1行ごとに1段だけ進む。

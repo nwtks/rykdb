@@ -87,7 +87,7 @@ let ``テスト: 各テストモジュールが1つ以上のFactを持つ`` () =
             | _ -> None)
         |> Array.sort
 
-    Assert.True(modules.Length >= 76, sprintf "テストモジュールが %d個しか見つかりません" modules.Length)
+    Assert.True(modules.Length >= 77, sprintf "テストモジュールが %d個しか見つかりません" modules.Length)
 
     for moduleName in modules do
         let count = (namesOf moduleName).Length

@@ -108,7 +108,7 @@ module internal OptimizerJoinFrames =
         (whereOn: Expr)
         =
         let algorithm, keys, _ =
-            Analyzer.chooseJoinAlgorithmWith statsOf tableOf leftSchema rightSchema None left right whereOn
+            JoinStrategy.chooseJoinAlgorithmWith statsOf tableOf leftSchema rightSchema None left right whereOn
 
         downgradeMarkAlgorithm keys algorithm
 
@@ -133,7 +133,7 @@ module internal OptimizerJoinFrames =
     /// INキーからハッシュ引き用のキー対を作る（キー残差が無いときだけ）。
     let private markInKeysOf (leftSchema: Schema) (rightSchema: Schema) (keys: JoinKeys option) (keyOn: Expr option) =
         match keys, keyOn with
-        | None, Some k -> Analyzer.joinKeyPairsComparable leftSchema rightSchema k
+        | None, Some k -> JoinStrategy.joinKeyPairsComparable leftSchema rightSchema k
         | _ -> None
 
     /// マーク結合の実行フレームのレコードを組み立てる。
@@ -239,7 +239,7 @@ module internal OptimizerJoinFrames =
         (right: Logical)
         (on: Expr)
         =
-        Analyzer.chooseJoinAlgorithmWith statsOf tableOf leftSchema rightSchema rightTable left right on
+        JoinStrategy.chooseJoinAlgorithmWith statsOf tableOf leftSchema rightSchema rightTable left right on
 
     /// 実行コンテキストから通常結合のアルゴリズム・キー・左キー位置を選ぶ。
     let private joinAlgorithmFor

@@ -66,7 +66,7 @@ module internal JoinBuildTypes =
 
     /// スキーマから走査順を求める。
     let scanOrderOf (schema: TableSchema) (acc: Logical) =
-        Analyzer.scanOrder (fun _ -> Some schema) acc
+        ScanPlanner.scanOrder (fun _ -> Some schema) acc
 
     /// 初期スキーマの行バイト数。
     let initialRowBytesOf (accSchema: Schema) =

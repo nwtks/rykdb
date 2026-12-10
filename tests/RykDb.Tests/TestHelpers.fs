@@ -585,7 +585,7 @@ let ordersSchema: TableSchema =
     }
 
 /// people / ordersを登録済みのテスト用ExecContext
-/// （Analyzer / Optimizer / PlanBuilder / Planのテストで共有）。
+/// （ScanPlanner / JoinStrategy / Optimizer / PlanBuilder / Planのテストで共有）。
 let ctxOf (store: RowStore) =
     ExecContext.create store None
     |> ExecContext.withSchema "people" peopleSchema

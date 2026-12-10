@@ -33,7 +33,7 @@ module internal DmlCandidateScan =
             match Binder.qualify (Schema.ofTable schema.Name None schema) w with
             | Error _ -> ScanMethod.SeqScan, None
             | Ok qualified ->
-                match Analyzer.chooseScanMethod binding ctx.Catalog [ qualified ] with
+                match ScanPlanner.chooseScanMethod binding ctx.Catalog [ qualified ] with
                 | Ok method -> method, Some qualified
                 | Error _ -> ScanMethod.SeqScan, None
 
@@ -148,7 +148,7 @@ module internal DmlCandidateScan =
         >>= fun rightOp ->
             let rightSchema = right.Output
 
-            match Analyzer.joinKeyPairsComparable leftSchema rightSchema on with
+            match JoinStrategy.joinKeyPairsComparable leftSchema rightSchema on with
             | Some keys ->
                 OpsJoinSemiAnti.semiJoinHash
                     {

@@ -137,18 +137,18 @@ module internal JoinPlan =
         =
         match right, keys with
         | Logical.Derived plan, Some _ ->
-            match Analyzer.joinKeyPairs leftSchema rightSchema on with
+            match JoinStrategy.joinKeyPairs leftSchema rightSchema on with
             | Some strict ->
                 let stats = statsOfContext ctx
                 let leftRows = CostModel.estimateRowsWith stats left
 
-                if leftRows > Analyzer.InlMaxOuterRows then
+                if leftRows > JoinStrategy.InlMaxOuterRows then
                     None
                 else
                     let innerStats = statsOfContext plan.Context
                     let innerTable = OutputSchema.tableOf plan.Context
 
-                    match Analyzer.joinRightLookupFor innerStats innerTable rightSchema plan.Tree strict with
+                    match JoinStrategy.joinRightLookupFor innerStats innerTable rightSchema plan.Tree strict with
                     | Some(rightName, lookup, lefts, extra) ->
                         let residual = Option.toList strict.Residual @ extra |> Predicate.joinConjuncts
                         Some(plan.Context, rightName, lookup, lefts, strict, residual)
@@ -169,7 +169,7 @@ module internal JoinPlan =
         let tables = OutputSchema.tableOf ctx
 
         let algorithm, keys, leftKeyIndices =
-            Analyzer.chooseSemiAntiAlgorithmWith stats tables leftSchema rightSchema None left right on
+            JoinStrategy.chooseSemiAntiAlgorithmWith stats tables leftSchema rightSchema None left right on
 
         let indexed = semiAntiIndexedPlan ctx leftSchema rightSchema left right on keys
 

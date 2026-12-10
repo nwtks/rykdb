@@ -361,7 +361,7 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 再構成できないときはINLを選ばない。
 再構成した述語の列は右側の列マスクに含まれる。
 
-担保: `Analyzer.impliedByScan` / `Analyzer.absorbedPredicates` / `chooseJoinAlgorithm`、`OptimizerJoinExec.execIndexJoin`。
+担保: `ScanPlanner.impliedByScan` / `JoinStrategy.absorbedPredicates` / `JoinStrategy.chooseJoinAlgorithmWith`、`OptimizerJoinExec.execIndexJoin`。
 
 回帰テストは右のpk lookup / index lookupがresidualを再構成すること・索引が見つからない場合はINLを選ばないこと・
 吸収済み述語を落とさないことを検査する。
@@ -426,9 +426,9 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 左右を列名で独立に並べ替えると、名前が一致してもペアが反転し、誤った列同士を比較して静かに0行になる。
 対応が崩れる場合や、片側の走査順が結合キーと一致しない場合はマージ結合を選ばない。
 
-担保: `Analyzer.mergeKeyOrderFor` / `chooseJoinAlgorithm`。
+担保: `JoinStrategy.mergeKeyOrderFor` / `JoinStrategy.chooseJoinAlgorithmWith`。
 
-回帰テストは`Analyzer.chooseJoinAlgorithm: クロス名の等値はマージ結合にしない`と
+回帰テストは`JoinStrategy.chooseJoinAlgorithm: クロス名の等値はマージ結合にしない`と
 `SqlReference: クロス名の等値結合は行を取りこぼさない`を検査する。
 
 ### INV-38: 退避した値集合のBloomはSQL等値の全表現を網羅する
@@ -691,15 +691,15 @@ ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだ�
 - INLの索引選択とマージのキー対応は、計画側・実行側が同じ判定を使い、二重実装しない。
 - スピル量の見積りは結合順のコストと`EXPLAIN`で共有する。
 
-担保: `CostModel.isJoinKeyEquality`、`Analyzer.chooseJoinAlgorithmWith` / `joinLookupFor` / `mergeKeyOrderFor` / `InlMaxOuterRows`、
+担保: `CostModel.isJoinKeyEquality`、`JoinStrategy.chooseJoinAlgorithmWith` / `joinLookupFor` / `mergeKeyOrderFor` / `InlMaxOuterRows`、
 `JoinOrderItem.Lookupable`、`PlanState.ScanInput`、`CostModel.spilledBuildRows`。
 
 回帰: `JoinOrder.selinger: 等値キーの無い辺は入れ子ループのコストで見積もる` /
 `JoinOrder.selinger: 右が走査でなければINLのコストにしない` /
 `JoinOrder.selinger: マージ結合は左が走査のときだけ候補にする` /
 `JoinOrder.selinger: 主キーと索引の両方があるとき主キーのINLコストを使う` /
-`Analyzer.joinLookupFor: 主キーが被覆すればprefix NDVの小さい索引より優先する` /
-`Analyzer.mergeKeyOrderFor: 走査順の先頭が結合キーでなければマージしない` /
+`JoinStrategy.joinLookupFor: 主キーが被覆すればprefix NDVの小さい索引より優先する` /
+`JoinStrategy.mergeKeyOrderFor: 走査順の先頭が結合キーでなければマージしない` /
 `SqlReference: 型が違う等値は結合キーにせず入れ子ループになる`。
 
 ### INV-51: 実測行数の計測は`EXPLAIN ANALYZE`だけが有効にする

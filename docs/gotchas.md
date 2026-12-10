@@ -104,8 +104,8 @@ WHERE pushdownで右部分木の`Filter`を実行せずスキャンへ直接入�
 
 - INNER JOINだけを安全にpushdownする。
   LEFT JOINの右側述語は結合後に置く。
-- `Analyzer.impliedByScan`が走査で保証済みの等値述語を`Filter`から除く。
-- INLでは右部分木を実行しないため、吸収済みの等値を`Analyzer.absorbedPredicates`で`Expr`へ再構成してresidualへ戻す。
+- `ScanPlanner.impliedByScan`が走査で保証済みの等値述語を`Filter`から除く。
+- INLでは右部分木を実行しないため、吸収済みの等値を`JoinStrategy.absorbedPredicates`で`Expr`へ再構成してresidualへ戻す。
 - 再構成した列を右の列マスクへ含める。
   含めないと`Unloaded`と比較して結果を誤る。再構成できない場合はINLを選ばない。
 
