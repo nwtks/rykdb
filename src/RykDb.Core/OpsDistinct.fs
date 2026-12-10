@@ -15,37 +15,79 @@ module internal OpsDistinct =
         | Error e -> DbErr e
         | Ok key -> DbOk key
 
-    /// DISTINCTの退避行を連番で比較する。
-    let private compareDistinctSeq (a: Row) (b: Row) =
-        match a.[0], b.[0] with
-        | SqlValue.Int x, SqlValue.Int y -> compare x y
-        | _ -> 0
+    /// 退避済みキーのマーカー行を作る。
+    let private distinctMarkerRowOf (k: byte array) =
+        [| SqlValue.Blob k; SqlValue.Int System.Int64.MinValue |]
+
+    /// 退避済みキーのマーカー行を1つ書き出す。
+    let private distinctMarker (writer: SpillRun.PartitionWriter) (k: byte array) =
+        writer.Write(SpillRun.partitionOfKey 0UL k, distinctMarkerRowOf k)
+
+    /// 退避済みキーのマーカーをすべて書き出す。
+    let private distinctWriteMarkers
+        (writer: SpillRun.PartitionWriter)
+        (seen: System.Collections.Generic.HashSet<byte array>)
+        =
+        (ret (), seen)
+        ||> Seq.fold (fun acc k -> acc >>= fun () -> distinctMarker writer k)
 
     /// DISTINCTの退避行に連番を付ける。
     let private distinctFrame (s: int64) (r: Row) = Array.append [| SqlValue.Int s |] r
+
+    /// 現在行と残りをパーティションへ書き出す。
+    let private distinctWriteExternal
+        (writer: SpillRun.PartitionWriter)
+        (seen: System.Collections.Generic.HashSet<byte array>)
+        (seq: int64)
+        (row: Row)
+        (key: byte array)
+        (rest: Op)
+        =
+        distinctWriteMarkers writer seen
+        >>= fun () -> writer.Write(SpillRun.partitionOfKey 0UL key, distinctFrame seq row)
+        >>= fun () -> Spill.fillPartitions writer (distinctEncode >> DbResult.toResult) distinctFrame (seq + 1L) rest
+
+    /// 書き込み失敗時に退避ライターを破棄する。
+    let private distinctAbandon (writer: SpillRun.PartitionWriter) (e: DbError) =
+        writer.Abandon()
+        err e
+
+    /// 退避ライターを閉じる（失敗時は破棄）。
+    let private distinctCloseWriter (writer: SpillRun.PartitionWriter) =
+        match writer.Close() with
+        | Error e -> distinctAbandon writer e
+        | Ok() -> ret ()
+
+    /// DISTINCTの退避行から本体の行を取り出す。
+    let private distinctRowOfFrame (f: Row) = Array.sub f 1 (f.Length - 1)
 
     /// DISTINCTの退避行からキーを取り出す。
     let private distinctKeyOfFrame (f: Row) =
         match f.[0] with
         | SqlValue.Blob b -> ret b
-        | SqlValue.Int _ -> distinctEncode (Array.sub f 1 (f.Length - 1)) |> DbResult.toResult
+        | SqlValue.Int _ -> distinctEncode (distinctRowOfFrame f) |> DbResult.toResult
         | _ -> err (DbError.internalError "DISTINCTの退避行が不正です")
 
     /// DISTINCTのパーティション状態の初期値。
     let private distinctSeed () =
         struct (System.Int64.MaxValue, Array.empty<SqlValue>)
 
+    /// 退避済みキーのマーカーを畳み込む。
+    let private distinctAddMarker () =
+        ret struct (System.Int64.MinValue, [||])
+
+    /// 連番付きの行を畳み込み、最小連番だけを残す。
+    let private distinctAddFrame struct (best: int64, bestRow: Row) (s: int64) (r: Row) =
+        if s < best then
+            ret struct (s, r)
+        else
+            ret struct (best, bestRow)
+
     /// DISTINCTのパーティション状態に1行を畳み込む。
     let private distinctAddOne struct (best: int64, bestRow: Row) (f: Row) =
         match f.[0] with
-        | SqlValue.Blob _ -> ret struct (System.Int64.MinValue, [||])
-        | SqlValue.Int s ->
-            let r = Array.sub f 1 (f.Length - 1)
-
-            if s < best then
-                ret struct (s, r)
-            else
-                ret struct (best, bestRow)
+        | SqlValue.Blob _ -> distinctAddMarker ()
+        | SqlValue.Int s -> distinctAddFrame struct (best, bestRow) s (distinctRowOfFrame f)
         | _ -> err (DbError.internalError "DISTINCTの退避行が不正です")
 
     /// DISTINCTのパーティション状態のバイト数。
@@ -57,16 +99,31 @@ module internal OpsDistinct =
         if best = System.Int64.MinValue then
             ret None
         else
-            ret (Some(Array.append [| SqlValue.Int best |] r))
+            ret (Some(distinctFrame best r))
 
-    /// 退避済みキーのマーカー行を1つ書き出す。
-    let private distinctMarker (writer: SpillRun.PartitionWriter) (k: byte array) =
-        writer.Write(SpillRun.partitionOfKey 0UL k, [| SqlValue.Blob k; SqlValue.Int System.Int64.MinValue |])
+    /// DISTINCTの退避行を連番で比較する。
+    let private compareDistinctSeq (a: Row) (b: Row) =
+        match a.[0], b.[0] with
+        | SqlValue.Int x, SqlValue.Int y -> compare x y
+        | _ -> 0
 
-    /// 書き込み失敗時に退避ライターを破棄する。
-    let private distinctAbandon (writer: SpillRun.PartitionWriter) (e: DbError) =
-        writer.Abandon()
-        err e
+    /// 退避パーティションをキーごとに畳み込む。
+    let private distinctGroupExternal (budget: MemoryBudget) (stamp: string) (writer: SpillRun.PartitionWriter) =
+        Spill.groupPartitions
+            budget
+            stamp
+            distinctKeyOfFrame
+            distinctSeed
+            distinctAddOne
+            distinctStateBytes
+            distinctEmitOne
+            []
+            (writer.Paths |> Array.toList)
+
+    /// 畳み込んだ退避行を連番順へ並べ、連番列を落とす。
+    let private distinctSortFrames (budget: MemoryBudget) (rows: Op) =
+        ExtSort.sortRows budget () (fun () _ -> DbOk()) compareDistinctSeq rows
+        |> Result.map (Op.map (fun f -> DbOk(distinctRowOfFrame f)))
 
     /// メモリ上限を超えた分をパーティションへ退避してグループ化する。
     let private distinctExternalize
@@ -81,32 +138,31 @@ module internal OpsDistinct =
 
         SpillRun.openPartitions budget.Directory stamp 0 SpillRun.Partitions
         >>= fun writer ->
-            let written =
-                (ret (), seen)
-                ||> Seq.fold (fun acc k -> acc >>= fun () -> distinctMarker writer k)
-                >>= fun () -> writer.Write(SpillRun.partitionOfKey 0UL key, distinctFrame seq row)
-                >>= fun () ->
-                    Spill.fillPartitions writer (distinctEncode >> DbResult.toResult) distinctFrame (seq + 1L) rest
-
-            match written with
+            match distinctWriteExternal writer seen seq row key rest with
             | Error e -> distinctAbandon writer e
             | Ok _ ->
-                match writer.Close() with
-                | Error e -> distinctAbandon writer e
-                | Ok() ->
-                    Spill.groupPartitions
-                        budget
-                        stamp
-                        distinctKeyOfFrame
-                        distinctSeed
-                        distinctAddOne
-                        distinctStateBytes
-                        distinctEmitOne
-                        []
-                        (writer.Paths |> Array.toList)
-                    >>= fun rows ->
-                        ExtSort.sortRows budget () (fun () _ -> DbOk()) compareDistinctSeq rows
-                        |> Result.map (Op.map (fun f -> DbOk(Array.sub f 1 (f.Length - 1))))
+                match distinctCloseWriter writer with
+                | Error e -> err e
+                | Ok() -> distinctGroupExternal budget stamp writer >>= distinctSortFrames budget
+
+    /// 行の概算バイト数。
+    let private distinctRowSizeOf (row: Row) =
+        int64 (ValueCodec.managedRowBytes row) + ValueCodec.RowOverheadBytes
+
+    /// 使用バイト数が上限を超えるか。
+    let private distinctExceeded (budget: MemoryBudget) (used: int64) (size: int64) =
+        MemoryBudget.exceeded (budget.Work, used + size)
+
+    /// 新規キーを登録して使用量と連番を進める。
+    let private distinctAdvance
+        (seen: System.Collections.Generic.HashSet<byte array>)
+        (key: byte array)
+        (used: int64)
+        (seq: int64)
+        (size: int64)
+        =
+        seen.Add key |> ignore
+        used + size, seq + 1L
 
     /// DISTINCTのストリーミング本体（使用バイト数と連番を明示する）。
     let rec private distinctProbe
@@ -127,15 +183,19 @@ module internal OpsDistinct =
                     if seen.Contains key then
                         Op.next (distinctProbe budget seen used seq nxt)
                     else
-                        let size = int64 (ValueCodec.managedRowBytes row) + ValueCodec.RowOverheadBytes
+                        let size = distinctRowSizeOf row
 
-                        if MemoryBudget.exceeded (budget.Work, used + size) then
+                        if distinctExceeded budget used size then
                             match distinctExternalize budget seen seq row key nxt with
                             | Error e -> OpStep.OpError e
                             | Ok op -> Op.next op
                         else
-                            seen.Add key |> ignore
-                            OpStep.OpRow(row, distinctProbe budget seen (used + size) (seq + 1L) nxt))
+                            let used', seq' = distinctAdvance seen key used seq size
+                            OpStep.OpRow(row, distinctProbe budget seen used' seq' nxt))
+
+    /// 呼び出しごとの新規キー集合を作る。
+    let private distinctNewSeen () =
+        System.Collections.Generic.HashSet<byte array> HashIdentity.Structural
 
     /// 重複除去。
     /// 最初に現れた順序を保つ（SQLのDISTINCT）。
@@ -148,5 +208,4 @@ module internal OpsDistinct =
     /// `probe` は `Op.compute` の継続内の再帰で1行ごとに1段だけ進む。
     /// </remarks>
     let distinct (budget: MemoryBudget) (src: Op) =
-        let seen = System.Collections.Generic.HashSet<byte array> HashIdentity.Structural
-        distinctProbe budget seen 0L 0L src
+        distinctProbe budget (distinctNewSeen ()) 0L 0L src

@@ -26,112 +26,25 @@ module internal RowDml =
     /// （行全体の複製を避ける。読み取りはキーから復号する）。
     let private EmptyIndexValue: SqlValue array = Array.empty
 
+    /// 解決済み列位置から索引アクセスを作る。
+    let private indexAccessRecordOf (index: IndexSchema) (columns: int list) (primary: int list) =
+        {
+            Index = index
+            Columns = columns
+            Primary = primary
+        }
+
     /// 1つの索引のアクセスを準備する。
     let private indexAccessOf (schema: TableSchema) (index: IndexSchema) =
         index.Columns
         |> List.map (TableSchema.requireIndexOf schema)
         |> all
-        |> Result.map (fun columns ->
-            {
-                Index = index
-                Columns = columns
-                Primary = schema.PrimaryKey
-            })
+        |> Result.map (fun columns -> indexAccessRecordOf index columns schema.PrimaryKey)
 
     /// スキーマから索引アクセスを準備する。
     /// 壊れたカタログの列名はここで `NameError` にする（行ごとの検査はしない）。
     let prepareIndexAccess (schema: TableSchema) =
         schema.Indexes |> List.map (indexAccessOf schema) |> all
-
-    /// 残りのtxnスロットを順に出力する遅延Op。
-    let rec private overlayEmitRemaining (slotArr: (byte array * Row option) array) (i: int) =
-        if i >= slotArr.Length then
-            Op.Empty
-        else
-            Op.compute (fun () ->
-                match slotArr.[i] with
-                | _, Some v -> OpStep.OpRow(v, overlayEmitRemaining slotArr (i + 1))
-                | _, None -> Op.next (overlayEmitRemaining slotArr (i + 1)))
-
-    /// store行とtxnスロットをキー順にマージする遅延Op。
-    let rec private overlayMerge
-        (keyOf: Row -> DbResult<byte array>)
-        (slotArr: (byte array * Row option) array)
-        (cur: Op)
-        (i: int)
-        =
-        if i >= slotArr.Length then
-            cur
-        else
-            Op.compute (fun () ->
-                match Op.next cur with
-                | OpStep.OpError e -> OpStep.OpError e
-                | OpStep.OpDone -> Op.next (overlayEmitRemaining slotArr i)
-                | OpStep.OpRow(row, nxt) ->
-                    let sk, sv = slotArr.[i]
-
-                    match keyOf row with
-                    | DbErr e -> OpStep.OpError e
-                    | DbOk rk ->
-                        match Bytes.compare rk sk with
-                        | c when c < 0 -> OpStep.OpRow(row, overlayMerge keyOf slotArr nxt i)
-                        | 0 ->
-                            match sv with
-                            | Some v -> OpStep.OpRow(v, overlayMerge keyOf slotArr nxt (i + 1))
-                            | None -> Op.next (overlayMerge keyOf slotArr nxt (i + 1))
-                        | _ ->
-                            match sv with
-                            | Some v -> OpStep.OpRow(v, Op.emit row (overlayMerge keyOf slotArr nxt (i + 1)))
-                            | None -> OpStep.OpRow(row, overlayMerge keyOf slotArr nxt (i + 1)))
-
-    /// storeの行にtxnの書き込みを重ねる（ストリーミング）。
-    /// <remarks>
-    /// storeの行も `Transaction.slotsOf` も同じLSMキー昇順なので、
-    /// 両者を突き合わせながら1行ずつ合成できる。
-    /// store側は1行だけ、slot側はtxnのバッファぶんだけしか持たない。
-    /// slotは1回ずつしか消費されない（store行と突き合わせたとき、あるいはstoreが尽きたとき）。
-    /// </remarks>
-    let private overlayRows (keyOf: Row -> DbResult<byte array>) (slots: (byte array * Row option) list) (rows: Op) =
-        if List.isEmpty slots then
-            rows
-        else
-            let slotArr = slots |> List.toArray
-            overlayMerge keyOf slotArr rows 0
-
-    /// storeの読み取り上限（txnの削除分を足す）。
-    /// 削除スロットはoverlayで出力から落ちるので、その分だけ余分に読む。
-    let private storeLimitFor (limit: int) (slots: (byte array * Row option) list) =
-        if limit <= 0 then
-            0
-        else
-            let deletions =
-                slots |> List.fold (fun n (_, value) -> if value.IsNone then n + 1 else n) 0
-
-            int (min (int64 System.Int32.MaxValue) (int64 limit + int64 deletions))
-
-    /// 主キーのキーが範囲内か。
-    let private inKeyRange (lowerBytes: byte array) (upperBytes: byte array option) (key: byte array) =
-        Bytes.compare key lowerBytes >= 0
-        && match upperBytes with
-           | None -> true
-           | Some hb -> Bytes.compare key hb <= 0
-
-    /// 索引キーが範囲内か。
-    let private inIndexRange (lowerBytes: byte array) (upperBytes: byte array option) (key: byte array) =
-        inKeyRange lowerBytes upperBytes key
-        || match upperBytes with
-           | Some hb -> KeyBuilder.startsWithPrefix key hb
-           | None -> false
-
-    /// マスクに列を足したコピーを返す（共有しているマスクを書き換えない）。
-    let private widenMask (mask: bool array) (indices: int seq) =
-        let copy = Array.copy mask
-
-        for i in indices do
-            if i >= 0 && i < copy.Length then
-                copy.[i] <- true
-
-        copy
 
     /// 索引を構成する列の表内位置。
     let private indexColumnIndices (schema: TableSchema) (index: IndexSchema) =
@@ -157,6 +70,20 @@ module internal RowDml =
     let private fetchMaskOf (mask: bool array) (covered: bool array) =
         Array.init covered.Length (fun i -> i < mask.Length && mask.[i] && not covered.[i])
 
+    /// マスクに列を足したコピーを返す（共有しているマスクを書き換えない）。
+    let private widenMask (mask: bool array) (indices: int seq) =
+        let copy = Array.copy mask
+
+        for i in indices do
+            if i >= 0 && i < copy.Length then
+                copy.[i] <- true
+
+        copy
+
+    /// 被覆外の列をfetchするならscanMaskへ主キーを足す。
+    let private scanMaskOf (mask: bool array) (primaryKey: int list) (needsFetch: bool) =
+        if needsFetch then widenMask mask primaryKey else mask
+
     /// 索引スキャンで使うmaskと、本体からfetchする列のmaskを返す。
     /// <remarks>
     /// 索引キーには索引列 + 主キーが入っているので、その範囲内だけなら索引スキャンで完結する。
@@ -169,21 +96,46 @@ module internal RowDml =
             let covered = coveredMaskOf schema positions
             let fetchMask = fetchMaskOf mask covered
             let needsFetch = fetchMask |> Array.exists id
+            scanMaskOf mask schema.PrimaryKey needsFetch, fetchMask)
 
-            let scanMask =
-                if needsFetch then
-                    widenMask mask schema.PrimaryKey
-                else
-                    mask
+    /// txnスロットの行をマスクして返す。
+    let private maskedSlotRowOf (mask: bool array) (slot: Row option) =
+        slot |> Option.map (SqlValue.maskRow mask)
 
-            scanMask, fetchMask)
+    /// 符号化済みの主キーで既存行を列マスク付きで取り出す。
+    let getByPrimaryKeyBytesWithTxnMask
+        (store: RowStore)
+        (schema: TableSchema)
+        (key: byte array)
+        (mask: bool array)
+        (visible: uint64 option)
+        (txn: Transaction)
+        =
+        match Transaction.tryFind (tableSpace schema) key txn with
+        | Some slot -> ret (maskedSlotRowOf mask slot)
+        | None -> RowStore.getAtMasked (tableSpace schema) key mask visible store
+
+    /// 主キーで既存行を列マスク付きで取り出す。
+    let getByPrimaryKeyWithTxnMask
+        (store: RowStore)
+        (schema: TableSchema)
+        (key: SqlValue array)
+        (mask: bool array)
+        (visible: uint64 option)
+        (txn: Transaction)
+        =
+        KeyBuilder.ofValues key
+        >>= fun bytes -> getByPrimaryKeyBytesWithTxnMask store schema bytes mask visible txn
+
+    /// 幅ぶんのUnloaded行を作る。
+    let private unloadedRowOf (width: int) = Array.create width SqlValue.Unloaded
 
     /// 走査行の幅を検証して列配列にする。
     let private rowOfFixedWidth (width: int) (row: Row) =
         if row.Length = width then
             Ok row
         elif row.Length = 0 then
-            Ok(Array.create width SqlValue.Unloaded)
+            Ok(unloadedRowOf width)
         else
             err (DbError.internalError (sprintf "行の幅が列数と一致しません（%d列、%d値）" width row.Length))
 
@@ -222,23 +174,246 @@ module internal RowDml =
     /// </remarks>
     let private opOfScan (width: int) (take: SstEntry -> bool) (scan: SstScan) = opOfScanEmit width take scan
 
-    /// 索引キーから表幅の行を組み立てる関数を作る。
-    /// `positions` は「索引列 + 主キー列」の表内位置。
-    /// mask falseの列は復号せず `Unloaded` のままにする。
-    let private indexRowDecoder (schema: TableSchema) (positions: int list) (mask: bool array) (key: byte array) =
-        let positions' = Array.ofList positions
+    /// 主キー走査をOpへ変換する。
+    let private primaryScanOpOf (schema: TableSchema) (scan: SstScan) =
+        opOfScan schema.Columns.Length (fun _ -> true) scan
 
-        let compactMask =
-            positions' |> Array.map (fun p -> p >= 0 && p < mask.Length && mask.[p])
+    /// 主キーでprefix走査する（キー昇順）。
+    /// 返り値は遅延の `Op`（1行ずつ引くまでstoreを読まない）。
+    let private scanByPrimaryKeyScopedMask
+        (store: RowStore)
+        (schema: TableSchema)
+        (limit: int)
+        (mask: bool array)
+        (visible: uint64 option)
+        (scope: ScanScope option)
+        =
+        RowStore.scanAtRawMasked (tableSpace schema) [||] limit mask visible scope store
+        |> Result.map (primaryScanOpOf schema)
 
-        OrderPreserving.readValuesMasked compactMask positions'.Length (Cursor.create key)
-        >>= fun (values, rest) ->
-            if not (Cursor.atEnd rest) then
-                err (DbError.corruption "索引キーに余分なバイトがあります")
-            else
-                let row = Array.create schema.Columns.Length SqlValue.Unloaded
-                Array.iteri (fun i p -> row.[p] <- values.[i]) positions'
-                ret row
+    /// 主キーでprefix走査する（列マスク付き、スコープなし・txnなし）。
+    /// 索引backfillのように一部の列しか使わない走査で復号を減らす。
+    let scanByPrimaryKeyMasked
+        (store: RowStore)
+        (schema: TableSchema)
+        (limit: int)
+        (mask: bool array)
+        (visible: uint64 option)
+        =
+        scanByPrimaryKeyScopedMask store schema limit mask visible None
+
+    /// 削除スロットの件数。
+    let private deletionCountOf =
+        List.fold (fun n (_, value: Row option) -> if value.IsNone then n + 1 else n) 0
+
+    /// storeの読み取り上限（txnの削除分を足す）。
+    /// 削除スロットはoverlayで出力から落ちるので、その分だけ余分に読む。
+    let private storeLimitFor (limit: int) (slots: (byte array * Row option) list) =
+        if limit <= 0 then
+            0
+        else
+            int (min (int64 System.Int32.MaxValue) (int64 limit + int64 (deletionCountOf slots)))
+
+    /// txnスロットがあればmaskへ主キーを足す。
+    let private maskWithSlotsOf (mask: bool array) (slots: 'a list) (primaryKey: int list) =
+        if List.isEmpty slots then
+            mask
+        else
+            widenMask mask primaryKey
+
+    /// LIMITを適用する。
+    let private takeLimitOf (limit: int) (op: Op) =
+        if limit > 0 then Op.take limit op else op
+
+    /// 残りのtxnスロットを順に出力する遅延Op。
+    let rec private overlayEmitRemaining (slotArr: (byte array * Row option) array) (i: int) =
+        if i >= slotArr.Length then
+            Op.Empty
+        else
+            Op.compute (fun () ->
+                match slotArr.[i] with
+                | _, Some v -> OpStep.OpRow(v, overlayEmitRemaining slotArr (i + 1))
+                | _, None -> Op.next (overlayEmitRemaining slotArr (i + 1)))
+
+    /// store行とslotの突き合わせ結果。
+    type private OverlayAction =
+        | OverlayEmit of Row * Op * int
+        | OverlayEmitThen of Row * Row * Op * int
+        | OverlaySkip of Op * int
+
+    /// store行とslotの比較から次の動作を決める（再帰は呼び出し側へ残す）。
+    let private overlayActionOf
+        (keyOf: Row -> DbResult<byte array>)
+        (row: Row)
+        (nxt: Op)
+        (sk: byte array)
+        (sv: Row option)
+        (i: int)
+        =
+        match keyOf row with
+        | DbErr e -> Error e
+        | DbOk rk ->
+            match Bytes.compare rk sk with
+            | c when c < 0 -> Ok(OverlayEmit(row, nxt, i))
+            | 0 ->
+                match sv with
+                | Some v -> Ok(OverlayEmit(v, nxt, i + 1))
+                | None -> Ok(OverlaySkip(nxt, i + 1))
+            | _ ->
+                match sv with
+                | Some v -> Ok(OverlayEmitThen(v, row, nxt, i + 1))
+                | None -> Ok(OverlayEmit(row, nxt, i + 1))
+
+    /// store行とtxnスロットをキー順にマージする遅延Op。
+    let rec private overlayMerge
+        (keyOf: Row -> DbResult<byte array>)
+        (slotArr: (byte array * Row option) array)
+        (cur: Op)
+        (i: int)
+        =
+        if i >= slotArr.Length then
+            cur
+        else
+            Op.compute (fun () ->
+                match Op.next cur with
+                | OpStep.OpError e -> OpStep.OpError e
+                | OpStep.OpDone -> Op.next (overlayEmitRemaining slotArr i)
+                | OpStep.OpRow(row, nxt) ->
+                    let sk, sv = slotArr.[i]
+
+                    match overlayActionOf keyOf row nxt sk sv i with
+                    | Error e -> OpStep.OpError e
+                    | Ok(OverlayEmit(r, next, j)) -> OpStep.OpRow(r, overlayMerge keyOf slotArr next j)
+                    | Ok(OverlayEmitThen(r1, r2, next, j)) ->
+                        OpStep.OpRow(r1, Op.emit r2 (overlayMerge keyOf slotArr next j))
+                    | Ok(OverlaySkip(next, j)) -> Op.next (overlayMerge keyOf slotArr next j))
+
+    /// storeの行にtxnの書き込みを重ねる（ストリーミング）。
+    /// <remarks>
+    /// storeの行も `Transaction.slotsOf` も同じLSMキー昇順なので、
+    /// 両者を突き合わせながら1行ずつ合成できる。
+    /// store側は1行だけ、slot側はtxnのバッファぶんだけしか持たない。
+    /// slotは1回ずつしか消費されない（store行と突き合わせたとき、あるいはstoreが尽きたとき）。
+    /// </remarks>
+    let private overlayRows (keyOf: Row -> DbResult<byte array>) (slots: (byte array * Row option) list) (rows: Op) =
+        if List.isEmpty slots then
+            rows
+        else
+            overlayMerge keyOf (List.toArray slots) rows 0
+
+    /// 主キーでstore行とtxnスロットを重ね、LIMITを掛ける。
+    let private overlayWithPk (schema: TableSchema) (slots: (byte array * Row option) list) (limit: int) (rows: Op) =
+        overlayRows (RowKey.primaryV schema) slots rows |> takeLimitOf limit
+
+    /// 主キーでprefix走査する（txnの書き込みを含む）。
+    /// 返り値は遅延の `Op`（1行ずつ引くまでstoreを読まない）。
+    let scanByPrimaryKeyWithTxnMask
+        (store: RowStore)
+        (schema: TableSchema)
+        (limit: int)
+        (mask: bool array)
+        (visible: uint64 option)
+        (scope: ScanScope option)
+        (txn: Transaction)
+        =
+        let slots = Transaction.slotsOf (tableSpace schema) txn
+        let mask = maskWithSlotsOf mask slots schema.PrimaryKey
+
+        scanByPrimaryKeyScopedMask store schema (storeLimitFor limit slots) mask visible scope
+        |> Result.map (overlayWithPk schema slots limit)
+
+    /// 上限が無いか、キーが上限以下か。
+    let private withinUpper (upperBytes: byte array option) (key: byte array) =
+        match upperBytes with
+        | None -> true
+        | Some hb -> Bytes.compare key hb <= 0
+
+    /// 主キーのキーが範囲内か。
+    let private inKeyRange (lowerBytes: byte array) (upperBytes: byte array option) (key: byte array) =
+        Bytes.compare key lowerBytes >= 0 && withinUpper upperBytes key
+
+    /// 範囲内のtxnスロットだけを残す。
+    let private slotsInPkRangeOf
+        (lowerBytes: byte array)
+        (upperBytes: byte array option)
+        (slots: (byte array * Row option) list)
+        =
+        slots |> List.filter (fun (key, _) -> inKeyRange lowerBytes upperBytes key)
+
+    /// 範囲内のstore行をOpにする。
+    let private rangeRowsOf
+        (schema: TableSchema)
+        (lowerBytes: byte array)
+        (upperBytes: byte array option)
+        (scan: SstScan)
+        =
+        opOfScan schema.Columns.Length (fun e -> inKeyRange lowerBytes upperBytes (SstEntry.key e)) scan
+
+    /// 範囲走査のOpを作る（LIMIT付き）。
+    let private rangeScanOpOf
+        (schema: TableSchema)
+        (lowerBytes: byte array)
+        (upperBytes: byte array option)
+        (limit: int)
+        (scan: SstScan)
+        =
+        rangeRowsOf schema lowerBytes upperBytes scan |> takeLimitOf limit
+
+    /// 主キー範囲をストアから走査し、上限チェックとLIMITを掛ける。
+    let private scanPrimaryKeyRange
+        (store: RowStore)
+        (schema: TableSchema)
+        (mask: bool array)
+        (visible: uint64 option)
+        (scope: ScanScope option)
+        (lowerBytes: byte array)
+        (upperBytes: byte array option)
+        (limit: int)
+        =
+        RowStore.scanAtRawMasked (tableSpace schema) lowerBytes limit mask visible scope store
+        |> Result.map (rangeScanOpOf schema lowerBytes upperBytes limit)
+
+    /// 主キーの範囲走査（txnの書き込みを含む）。
+    /// 返り値は遅延の `Op`。
+    let scanByPrimaryKeyRangeWithTxnMask
+        (store: RowStore)
+        (schema: TableSchema)
+        (startKey: SqlValue array)
+        (endKey: SqlValue array option)
+        (limit: int)
+        (mask: bool array)
+        (visible: uint64 option)
+        (scope: ScanScope option)
+        (txn: Transaction)
+        =
+        result {
+            let! startBytes = KeyBuilder.ofValues startKey
+            let! endBytes = KeyBuilder.ofOptionalValues endKey
+
+            let slots =
+                slotsInPkRangeOf startBytes endBytes (Transaction.slotsOf (tableSpace schema) txn)
+
+            let mask = maskWithSlotsOf mask slots schema.PrimaryKey
+
+            let! rows =
+                scanPrimaryKeyRange store schema mask visible scope startBytes endBytes (storeLimitFor limit slots)
+
+            return overlayWithPk schema slots limit rows
+        }
+
+    /// 等値prefix内のキーかを判定する関数を作る。
+    let private inEqualityPrefixOf (prefix: byte array) =
+        let upper = KeyBuilder.equalityPrefixUpper prefix
+        fun key -> KeyBuilder.inEqualityPrefix prefix upper key
+
+    /// 等値prefix内のスロットだけを残す。
+    let private prefixSlotsOf (inPrefix: byte array -> bool) (slots: (byte array * Row option) list) =
+        slots |> List.filter (fun (key, _) -> inPrefix key)
+
+    /// スロット配列と件数を作る。
+    let private slotArrayWithCountOf (slots: (byte array * Row option) list) =
+        let arr = List.toArray slots
+        arr, arr.Length
 
     /// 索引スロットだけを残り出力する。
     [<TailCall>]
@@ -370,141 +545,50 @@ module internal RowDml =
         (slots: (byte array * Row option) list)
         (scan: SstScan)
         =
-        let slotArr = slots |> List.toArray
-        let slotCount = slotArr.Length
+        let slotArr, slotCount = slotArrayWithCountOf slots
         indexScanPull rowOf inRange slotArr slotCount scan 0
 
-    /// 符号化済みの主キーで既存行を列マスク付きで取り出す。
-    let getByPrimaryKeyBytesWithTxnMask
-        (store: RowStore)
-        (schema: TableSchema)
-        (key: byte array)
-        (mask: bool array)
-        (visible: uint64 option)
-        (txn: Transaction)
-        =
-        match Transaction.tryFind (tableSpace schema) key txn with
-        | Some slot -> ret (slot |> Option.map (SqlValue.maskRow mask))
-        | None -> RowStore.getAtMasked (tableSpace schema) key mask visible store
-
-    /// 主キーで既存行を列マスク付きで取り出す。
-    let getByPrimaryKeyWithTxnMask
-        (store: RowStore)
-        (schema: TableSchema)
-        (key: SqlValue array)
-        (mask: bool array)
-        (visible: uint64 option)
-        (txn: Transaction)
-        =
-        KeyBuilder.ofValues key
-        >>= fun bytes -> getByPrimaryKeyBytesWithTxnMask store schema bytes mask visible txn
-
-    /// 主キーでprefix走査する（キー昇順）。
-    /// 返り値は遅延の `Op`（1行ずつ引くまでstoreを読まない）。
-    let private scanByPrimaryKeyScopedMask
-        (store: RowStore)
-        (schema: TableSchema)
-        (limit: int)
-        (mask: bool array)
-        (visible: uint64 option)
-        (scope: ScanScope option)
-        =
-        RowStore.scanAtRawMasked (tableSpace schema) [||] limit mask visible scope store
-        |> Result.map (opOfScan schema.Columns.Length (fun _ -> true))
-
-    /// 主キーでprefix走査する（列マスク付き、スコープなし・txnなし）。
-    /// 索引backfillのように一部の列しか使わない走査で復号を減らす。
-    let scanByPrimaryKeyMasked
-        (store: RowStore)
-        (schema: TableSchema)
-        (limit: int)
-        (mask: bool array)
-        (visible: uint64 option)
-        =
-        scanByPrimaryKeyScopedMask store schema limit mask visible None
-
-    /// 主キーでstore行とtxnスロットを重ね、LIMITを掛ける。
-    let private overlayWithPk (schema: TableSchema) (slots: (byte array * Row option) list) (limit: int) (rows: Op) =
-        let overlaid = overlayRows (RowKey.primaryV schema) slots rows
-        if limit > 0 then Op.take limit overlaid else overlaid
-
-    /// 主キーでprefix走査する（txnの書き込みを含む）。
-    /// 返り値は遅延の `Op`（1行ずつ引くまでstoreを読まない）。
-    let scanByPrimaryKeyWithTxnMask
-        (store: RowStore)
-        (schema: TableSchema)
-        (limit: int)
-        (mask: bool array)
-        (visible: uint64 option)
-        (scope: ScanScope option)
-        (txn: Transaction)
-        =
-        let slots = Transaction.slotsOf (tableSpace schema) txn
-
-        let mask =
-            if List.isEmpty slots then
-                mask
+    /// 索引キーから値を復号する（余分なバイトはCorruptionError）。
+    let private decodeIndexKeyOf (mask: bool array) (count: int) (key: byte array) =
+        OrderPreserving.readValuesMasked mask count (Cursor.create key)
+        >>= fun (values, rest) ->
+            if not (Cursor.atEnd rest) then
+                err (DbError.corruption "索引キーに余分なバイトがあります")
             else
-                widenMask mask schema.PrimaryKey
+                ret values
 
-        scanByPrimaryKeyScopedMask store schema (storeLimitFor limit slots) mask visible scope
-        |> Result.map (overlayWithPk schema slots limit)
+    /// 復号対象の位置だけを立てたコンパクトなmaskを作る。
+    let private compactMaskOf (positions: int array) (mask: bool array) =
+        positions |> Array.map (fun p -> p >= 0 && p < mask.Length && mask.[p])
 
-    /// 主キー範囲をストアから走査し、上限チェックとLIMITを掛ける。
-    let private scanPrimaryKeyRange
-        (store: RowStore)
+    /// 復号した値を表幅の行へ戻す。
+    let private rowFromDecodedOf (schema: TableSchema) (positions: int array) (values: SqlValue array) =
+        let row = Array.create schema.Columns.Length SqlValue.Unloaded
+        Array.iteri (fun i p -> row.[p] <- values.[i]) positions
+        row
+
+    /// 索引キーから表幅の行を組み立てる関数を作る。
+    /// `positions` は「索引列 + 主キー列」の表内位置。
+    /// mask falseの列は復号せず `Unloaded` のままにする。
+    let private indexRowDecoder (schema: TableSchema) (positions: int list) (mask: bool array) (key: byte array) =
+        let positions' = Array.ofList positions
+
+        decodeIndexKeyOf (compactMaskOf positions' mask) positions'.Length key
+        |> Result.map (rowFromDecodedOf schema positions')
+
+    /// 索引スキャンからLIMIT付きのOpを作る。
+    let private indexRowsOf
         (schema: TableSchema)
+        (positions: int list)
         (mask: bool array)
-        (visible: uint64 option)
-        (scope: ScanScope option)
-        (lowerBytes: byte array)
-        (upperBytes: byte array option)
+        (inRange: byte array -> bool)
+        (slots: (byte array * Row option) list)
+        (scan: SstScan)
         (limit: int)
         =
-        RowStore.scanAtRawMasked (tableSpace schema) lowerBytes limit mask visible scope store
-        |> Result.map (fun scan ->
-            let rows =
-                opOfScan schema.Columns.Length (fun e -> inKeyRange lowerBytes upperBytes (SstEntry.key e)) scan
-
-            if limit > 0 then Op.take limit rows else rows)
-
-    /// 主キーの範囲走査（txnの書き込みを含む）。
-    /// 返り値は遅延の `Op`。
-    let scanByPrimaryKeyRangeWithTxnMask
-        (store: RowStore)
-        (schema: TableSchema)
-        (startKey: SqlValue array)
-        (endKey: SqlValue array option)
-        (limit: int)
-        (mask: bool array)
-        (visible: uint64 option)
-        (scope: ScanScope option)
-        (txn: Transaction)
-        =
-        result {
-            let! startBytes = KeyBuilder.ofValues startKey
-            let! endBytes = KeyBuilder.ofOptionalValues endKey
-
-            let slots =
-                Transaction.slotsOf (tableSpace schema) txn
-                |> List.filter (fun (key, _) -> inKeyRange startBytes endBytes key)
-
-            let mask =
-                if List.isEmpty slots then
-                    mask
-                else
-                    widenMask mask schema.PrimaryKey
-
-            let! rows =
-                scanPrimaryKeyRange store schema mask visible scope startBytes endBytes (storeLimitFor limit slots)
-
-            return overlayWithPk schema slots limit rows
-        }
-
-    /// 等値prefix内のキーかを判定する関数を作る。
-    let private inEqualityPrefixOf (prefix: byte array) =
-        let upper = KeyBuilder.equalityPrefixUpper prefix
-        fun key -> KeyBuilder.inEqualityPrefix prefix upper key
+        let rowOf = indexRowDecoder schema positions mask
+        let rows = opOfIndexScan rowOf inRange slots scan
+        if limit > 0 then Op.take limit rows else rows
 
     /// 索引の値に一致する全行を引く（txnのスロットを明示渡し）。
     /// `slots` は文の開始時に1回だけ作った `Transaction.slotsOf` の結果を受け取る。
@@ -524,14 +608,12 @@ module internal RowDml =
             let! prefix = KeyBuilder.ofValues values
             let! positions = indexAndPrimaryIndices schema index
             let inPrefix = inEqualityPrefixOf prefix
-            let slots = slots |> List.filter (fun (key, _) -> inPrefix key)
+            let slots = prefixSlotsOf inPrefix slots
 
             let! scan =
                 RowStore.scanAtRawMasked (indexSpace index) prefix (storeLimitFor limit slots) [||] visible scope store
 
-            let rowOf = indexRowDecoder schema positions mask
-            let rows = opOfIndexScan rowOf inPrefix slots scan
-            if limit > 0 then return Op.take limit rows else return rows
+            return indexRowsOf schema positions mask inPrefix slots scan limit
         }
 
     /// 索引の値に一致する全行を引く（txnの書き込みを含む）。
@@ -559,6 +641,30 @@ module internal RowDml =
             scope
             (Transaction.slotsOf (indexSpace index) txn)
 
+    /// 索引キーが範囲内か。
+    let private inIndexRange (lowerBytes: byte array) (upperBytes: byte array option) (key: byte array) =
+        inKeyRange lowerBytes upperBytes key
+        || match upperBytes with
+           | Some hb -> KeyBuilder.startsWithPrefix key hb
+           | None -> false
+
+    /// 範囲内のtxnスロットだけを残す。
+    let private slotsInIndexRangeOf
+        (lowerBytes: byte array)
+        (upperBytes: byte array option)
+        (slots: (byte array * Row option) list)
+        =
+        slots |> List.filter (fun (key, _) -> inIndexRange lowerBytes upperBytes key)
+
+    /// 範囲内の索引スロットを引く。
+    let private indexRangeSlotsOf
+        (index: IndexSchema)
+        (lowerBytes: byte array)
+        (upperBytes: byte array option)
+        (txn: Transaction)
+        =
+        slotsInIndexRangeOf lowerBytes upperBytes (Transaction.slotsOf (indexSpace index) txn)
+
     /// 索引の値が範囲 [lower, upper] に入る行を引く（txnの書き込みを含む）。
     /// 返り値は遅延の `Op`。
     let scanByIndexRangeWithTxnMask
@@ -577,10 +683,7 @@ module internal RowDml =
             let! lowerBytes = KeyBuilder.ofValues lower
             let! upperBytes = KeyBuilder.ofOptionalValues upper
             let! positions = indexAndPrimaryIndices schema index
-
-            let slots =
-                Transaction.slotsOf (indexSpace index) txn
-                |> List.filter (fun (key, _) -> inIndexRange lowerBytes upperBytes key)
+            let slots = indexRangeSlotsOf index lowerBytes upperBytes txn
 
             let! scan =
                 RowStore.scanAtRawMasked
@@ -592,19 +695,26 @@ module internal RowDml =
                     scope
                     store
 
-            let rowOf = indexRowDecoder schema positions mask
-            let rows = opOfIndexScan rowOf (inIndexRange lowerBytes upperBytes) slots scan
-            if limit > 0 then return Op.take limit rows else return rows
+            return indexRowsOf schema positions mask (inIndexRange lowerBytes upperBytes) slots scan limit
         }
+
+    /// 指定位置の値を取り出す。
+    let private valuesAt (positions: int list) (row: SqlValue array) =
+        positions |> List.map (fun i -> row.[i])
+
+    /// キーにNULLが含まれるか。
+    let private hasNullKeyOf = List.exists SqlValue.isNull
 
     /// UNIQUE索引のキーを作る（NULLを含む場合はNone）。
     let private uniqueKeyOf (access: IndexAccess) (values: SqlValue array) =
-        let keyValues = access.Columns |> List.map (fun i -> values.[i])
+        let keyValues = valuesAt access.Columns values
+        if hasNullKeyOf keyValues then None else Some keyValues
 
-        if keyValues |> List.exists SqlValue.isNull then
-            None
-        else
-            Some keyValues
+    /// UNIQUE予約キーを作る。
+    let private reservationKeyOf (access: IndexAccess) (values: Row) =
+        match uniqueKeyOf access values with
+        | None -> Ok None
+        | Some keyValues -> KeyBuilder.ofValues keyValues |> Result.map Some
 
     /// UNIQUE索引値の予約を増減する（NULLは予約しない）。
     let private changeUniqueReservationAt
@@ -615,63 +725,76 @@ module internal RowDml =
         function
         | None -> ret txn
         | Some(values: Row) ->
-            match uniqueKeyOf access values with
-            | None -> ret txn
-            | Some keyValues ->
-                KeyBuilder.ofValues keyValues
-                |> Result.map (fun key -> change access.Index.Name key txn)
-
-    /// UNIQUE索引値を予約する。
-    let private reserveUniqueValuesAt =
-        changeUniqueReservationAt Transaction.reserveUnique
+            match reservationKeyOf access values with
+            | Error e -> err e
+            | Ok None -> ret txn
+            | Ok(Some key) -> ret (change access.Index.Name key txn)
 
     /// txn内で消えたUNIQUE値の予約を解放する（最終状態に残らない値は競合しない）。
     let private releaseUniqueValuesAt =
         changeUniqueReservationAt Transaction.releaseUnique
 
+    /// UNIQUE索引値を予約する。
+    let private reserveUniqueValuesAt =
+        changeUniqueReservationAt Transaction.reserveUnique
+
+    /// UNIQUE値の予約を入れ替える。
+    let private reserveUniqueOf (txn: Transaction) (access: IndexAccess) (oldRow: Row option) (newRow: Row option) =
+        if access.Index.Unique then
+            releaseUniqueValuesAt txn access oldRow
+            >>= fun afterOld -> reserveUniqueValuesAt afterOld access newRow
+        else
+            ret txn
+
+    /// 索引列の値を取り出す。
+    let private indexValuesOf (access: IndexAccess) (row: Row) =
+        access.Columns |> List.map (fun i -> row.[i])
+
+    /// 主キー列の値を取り出す。
+    let private primaryValuesOf (access: IndexAccess) (row: Row) =
+        access.Primary |> List.map (fun i -> row.[i])
+
     /// 準備済み位置から索引キーを作る（行ごとの列名解決を避ける）。
     let private indexKeyAt (access: IndexAccess) (row: Row) =
-        let values = access.Columns |> List.map (fun i -> row.[i])
-        let primary = access.Primary |> List.map (fun i -> row.[i])
-        KeyBuilder.ofIndexAndPrimary values primary
+        KeyBuilder.ofIndexAndPrimary (indexValuesOf access row) (primaryValuesOf access row)
+
+    /// 索引キーを追加する。
+    let private putIndexKeyOf (txn: Transaction) (access: IndexAccess) (row: Row) =
+        indexKeyAt access row
+        |> Result.map (fun key -> Transaction.put (indexSpace access.Index) key EmptyIndexValue txn)
+
+    /// 索引キーを削除する。
+    let private removeIndexKeyOf (txn: Transaction) (access: IndexAccess) (row: Row) =
+        indexKeyAt access row
+        |> Result.map (fun key -> Transaction.remove (indexSpace access.Index) key txn)
+
+    /// キーが同じならtxnをそのまま返す。
+    let private txnIfSameKeyOf (txn: Transaction) (space: string) (oldKey: byte array) (newKey: byte array) =
+        if Bytes.compare oldKey newKey = 0 then
+            txn
+        else
+            let removed = Transaction.remove space oldKey txn
+            Transaction.put space newKey EmptyIndexValue removed
+
+    /// 索引キーが変わったときだけ削除して追加する。
+    let private replaceIndexKeyOf (txn: Transaction) (access: IndexAccess) (oldRow: Row) (newRow: Row) =
+        indexKeyAt access oldRow
+        >>= fun oldKey ->
+            indexKeyAt access newRow
+            |> Result.map (fun newKey -> txnIfSameKeyOf txn (indexSpace access.Index) oldKey newKey)
+
+    /// キー変更の4パターンを反映する。
+    let private applyKeyChangeOf (txn: Transaction) (access: IndexAccess) (oldRow: Row option) (newRow: Row option) =
+        match oldRow, newRow with
+        | None, None -> ret txn
+        | None, Some row -> putIndexKeyOf txn access row
+        | Some row, None -> removeIndexKeyOf txn access row
+        | Some oldValue, Some newValue -> replaceIndexKeyOf txn access oldValue newValue
 
     /// 1つの索引について旧行→新行の差分を反映する。
     let private applyOneIndexChange (txn: Transaction) (access: IndexAccess) (oldRow: Row option) (newRow: Row option) =
-        let index = access.Index
-
-        let reserved =
-            if index.Unique then
-                releaseUniqueValuesAt txn access oldRow
-                >>= fun afterOld -> reserveUniqueValuesAt afterOld access newRow
-            else
-                ret txn
-
-        let space = indexSpace index
-
-        match oldRow, newRow with
-        | None, None -> reserved
-        | None, Some row ->
-            reserved
-            >>= fun txn ->
-                indexKeyAt access row
-                |> Result.map (fun key -> Transaction.put space key EmptyIndexValue txn)
-        | Some row, None ->
-            reserved
-            >>= fun txn ->
-                indexKeyAt access row
-                |> Result.map (fun key -> Transaction.remove space key txn)
-        | Some oldValue, Some newValue ->
-            reserved
-            >>= fun txn ->
-                indexKeyAt access oldValue
-                >>= fun oldKey ->
-                    indexKeyAt access newValue
-                    |> Result.map (fun newKey ->
-                        if Bytes.compare oldKey newKey = 0 then
-                            txn
-                        else
-                            let removed = Transaction.remove space oldKey txn
-                            Transaction.put space newKey EmptyIndexValue removed)
+        reserveUniqueOf txn access oldRow newRow
+        >>= fun reserved -> applyKeyChangeOf reserved access oldRow newRow
 
     /// 旧行と新行の差分を索引へ反映する。
     /// 同じ索引キーなら上書きだけ行い、キーが変わった場合だけ旧キーを削除する。
@@ -684,6 +807,19 @@ module internal RowDml =
         accesses
         |> foldOk (fun current access -> applyOneIndexChange current access oldRow newRow) txn
 
+    /// 索引差分を反映して上限を検査する。
+    let private applyAndCheckOf
+        (txn: Transaction)
+        (accesses: IndexAccess list)
+        (oldRow: Row option)
+        (newRow: Row option)
+        =
+        applyIndexChange txn accesses oldRow newRow >>= Transaction.checkLimit
+
+    /// 主キーへ行を書く。
+    let private putMainRowOf (schema: TableSchema) (key: byte array) (row: Row) (txn: Transaction) =
+        Transaction.put (tableSpace schema) key row txn
+
     /// 準備済み索引アクセスで1行をtransactionに積む（ホットパス用）。
     let insertWithKeyPrepared
         (key: byte array)
@@ -694,14 +830,17 @@ module internal RowDml =
         =
         result {
             do! TableSchema.validateRow schema row
-            let next = Transaction.put (tableSpace schema) key row txn
-            let! changed = applyIndexChange next accesses None (Some row)
-            return! Transaction.checkLimit changed
+            let next = putMainRowOf schema key row txn
+            return! applyAndCheckOf next accesses None (Some row)
         }
+
+    /// 更新前後で主キーが同じか。
+    let private primaryKeyEqualOf (schema: TableSchema) (oldRow: Row) (newRow: Row) =
+        Array.forall2 (=) (TableSchema.primaryKeyOf schema oldRow) (TableSchema.primaryKeyOf schema newRow)
 
     /// 主キー列が更新前後で同じか検査する。
     let private ensureSamePrimaryKey (schema: TableSchema) (oldRow: Row) (newRow: Row) =
-        if Array.forall2 (=) (TableSchema.primaryKeyOf schema oldRow) (TableSchema.primaryKeyOf schema newRow) then
+        if primaryKeyEqualOf schema oldRow newRow then
             OkUnit
         else
             sprintf "テーブル%sの主キー列は更新できません（DELETE + INSERTを使ってください）" schema.Name
@@ -720,16 +859,18 @@ module internal RowDml =
             do! TableSchema.validateRow schema newRow
             do! ensureSamePrimaryKey schema oldRow newRow
             let! key = RowKey.primary schema newRow
-            let afterMain = Transaction.put (tableSpace schema) key newRow txn
-            let! changed = applyIndexChange afterMain accesses (Some oldRow) (Some newRow)
-            return! Transaction.checkLimit changed
+            let afterMain = putMainRowOf schema key newRow txn
+            return! applyAndCheckOf afterMain accesses (Some oldRow) (Some newRow)
         }
+
+    /// 主キーから行を削除する。
+    let private removeMainRowOf (schema: TableSchema) (key: byte array) (txn: Transaction) =
+        Transaction.remove (tableSpace schema) key txn
 
     /// 準備済み索引アクセスで走査済みの行を削除する（ホットパス用）。
     let deleteRowPrepared (txn: Transaction) (schema: TableSchema) (accesses: IndexAccess list) (oldRow: Row) =
         result {
             let! key = RowKey.primary schema oldRow
-            let next = Transaction.remove (tableSpace schema) key txn
-            let! changed = applyIndexChange next accesses (Some oldRow) None
-            return! Transaction.checkLimit changed
+            let next = removeMainRowOf schema key txn
+            return! applyAndCheckOf next accesses (Some oldRow) None
         }

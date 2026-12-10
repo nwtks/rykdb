@@ -57,6 +57,22 @@ type internal ExecContext =
     }
 
 module internal ExecContext =
+    /// クエリ開始時の空のtxnを作る。
+    let private initialTxn () =
+        Transaction.create 0UL<txnId> { SeqNo = 0UL }
+
+    /// 参照等価の空のScanNeedsを作る。
+    let private emptyScanNeeds () =
+        System.Collections.Immutable.ImmutableDictionary.Create<obj, bool array> HashIdentity.Reference
+
+    /// 参照等価の空のJoinPlansを作る。
+    let private emptyJoinPlans () =
+        System.Collections.Immutable.ImmutableDictionary.Create<obj, obj> HashIdentity.Reference
+
+    /// 参照等価の空のOriginsを作る。
+    let private emptyOrigins () =
+        System.Collections.Generic.Dictionary<obj, string> HashIdentity.Reference
+
     /// ストアと可視SeqNoから実行文脈を作る。
     let create (store: RowStore) (visible: uint64 option) =
         {
@@ -64,15 +80,15 @@ module internal ExecContext =
             Visible = visible
             Schemas = Map.empty
             Catalog = Catalog.Empty
-            Txn = Transaction.create 0UL<txnId> { SeqNo = 0UL }
+            Txn = initialTxn ()
             Scope = ScanScope()
-            ScanNeeds = System.Collections.Immutable.ImmutableDictionary.Create<obj, bool array> HashIdentity.Reference
-            JoinPlans = System.Collections.Immutable.ImmutableDictionary.Create<obj, obj> HashIdentity.Reference
+            ScanNeeds = emptyScanNeeds ()
+            JoinPlans = emptyJoinPlans ()
             Budget = MemoryBudget.Default
             JoinOrder = JoinOrderStrategy.Dp
             Decorrelate = true
             CorrelatedPlans = System.Collections.Generic.Dictionary<string, obj>()
-            Origins = System.Collections.Generic.Dictionary<obj, string> HashIdentity.Reference
+            Origins = emptyOrigins ()
             RowCounts = None
         }
 
@@ -97,18 +113,19 @@ module internal ExecContext =
     /// 読み取りへ重ねるtransactionを設定する。
     let withTransaction (txn: Transaction) (ctx: ExecContext) = { ctx with Txn = txn }
 
+    /// 大文字小文字を無視して別名を引く。
+    let private aliasKeyOf (name: string) (ctx: ExecContext) =
+        ctx.Schemas
+        |> Map.toList
+        |> List.tryPick (fun (alias, _) -> if SqlName.equal alias name then Some alias else None)
+
     /// テーブルのスキーマを引く。
     /// 別名で登録されていればそれを、無ければ実テーブル名で探す。
     let schemaOf (name: string) (ctx: ExecContext) =
         match ctx.Schemas |> Map.tryFind name with
         | Some s -> ret s
         | None ->
-            let aliasHit =
-                ctx.Schemas
-                |> Map.toList
-                |> List.tryPick (fun (alias, _) -> if SqlName.equal alias name then Some alias else None)
-
-            match aliasHit with
+            match aliasKeyOf name ctx with
             | Some key -> ret ctx.Schemas.[key]
             | None ->
                 match Catalog.findTable name ctx.Catalog with
@@ -153,6 +170,12 @@ module internal ExecContext =
                     ctx.Txn
         }
 
+    /// 索引名から索引定義を引く（無ければNameError）。
+    let private indexByNameOf (table: string) (schema: TableSchema) (indexName: string) =
+        match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
+        | Some idx -> ret idx
+        | None -> err (sprintf "テーブル%sに索引%sがありません" table indexName |> DbError.name)
+
     /// 索引で一致する全行を引く（列マスク付き）。
     let byIndexMasked
         (ctx: ExecContext)
@@ -164,21 +187,19 @@ module internal ExecContext =
         =
         result {
             let! schema = schemaOf table ctx
+            let! idx = indexByNameOf table schema indexName
 
-            match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
-            | None -> return! err (sprintf "テーブル%sに索引%sがありません" table indexName |> DbError.name)
-            | Some idx ->
-                return!
-                    RowDml.scanByIndexPrefixWithTxnMask
-                        ctx.Store
-                        schema
-                        idx
-                        keyValues
-                        limit
-                        mask
-                        ctx.Visible
-                        (Some ctx.Scope)
-                        ctx.Txn
+            return!
+                RowDml.scanByIndexPrefixWithTxnMask
+                    ctx.Store
+                    schema
+                    idx
+                    keyValues
+                    limit
+                    mask
+                    ctx.Visible
+                    (Some ctx.Scope)
+                    ctx.Txn
         }
 
     /// 索引の値が範囲 [lower, upper] に入る行を引く（列マスク付き）。
@@ -193,22 +214,20 @@ module internal ExecContext =
         =
         result {
             let! schema = schemaOf table ctx
+            let! idx = indexByNameOf table schema indexName
 
-            match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
-            | None -> return! err (sprintf "テーブル%sに索引%sがありません" table indexName |> DbError.name)
-            | Some idx ->
-                return!
-                    RowDml.scanByIndexRangeWithTxnMask
-                        ctx.Store
-                        schema
-                        idx
-                        lower
-                        upper
-                        limit
-                        mask
-                        ctx.Visible
-                        (Some ctx.Scope)
-                        ctx.Txn
+            return!
+                RowDml.scanByIndexRangeWithTxnMask
+                    ctx.Store
+                    schema
+                    idx
+                    lower
+                    upper
+                    limit
+                    mask
+                    ctx.Visible
+                    (Some ctx.Scope)
+                    ctx.Txn
         }
 
     /// 索引スキャン用のmaskを計算する。
@@ -216,11 +235,27 @@ module internal ExecContext =
     let indexAccessMasks (ctx: ExecContext) (table: string) (indexName: string) (mask: bool array) =
         result {
             let! schema = schemaOf table ctx
-
-            match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
-            | None -> return! err (sprintf "テーブル%sに索引%sがありません" table indexName |> DbError.name)
-            | Some idx -> return! RowDml.indexAccessMasks schema idx mask
+            let! idx = indexByNameOf table schema indexName
+            return! RowDml.indexAccessMasks schema idx mask
         }
+
+    /// 索引行から主キー値を取り出す。
+    let private primaryKeyValuesOf (pkPositions: int array) (row: Row) =
+        pkPositions |> Array.map (fun i -> row.[i])
+
+    /// 復号されていない主キーがあるか。
+    let private hasUnloadedPk =
+        Array.exists (function
+            | SqlValue.Unloaded -> true
+            | _ -> false)
+
+    /// fetchした列だけを差し替えて行を統合する。
+    let private mergeFetchedRowOf (width: int) (fetchMask: bool array) (row: Row) (fetched: Row) =
+        Array.init width (fun i ->
+            if i < fetchMask.Length && fetchMask.[i] then
+                fetched.[i]
+            else
+                row.[i])
 
     /// 索引fetchで1行の主キーを組み立てて本体を引く。
     let private fetchOneRow
@@ -230,27 +265,34 @@ module internal ExecContext =
         (pkPositions: int array)
         (row: Row)
         =
-        let pk = pkPositions |> Array.map (fun i -> row.[i])
+        let pk = primaryKeyValuesOf pkPositions row
 
-        if
-            pk
-            |> Array.exists (function
-                | SqlValue.Unloaded -> true
-                | _ -> false)
-        then
+        if hasUnloadedPk pk then
             err (DbError.internalError "索引fetch: 主キーが復号されていません")
         else
             KeyBuilder.ofValues pk
             >>= fun keyBytes ->
                 RowDml.getByPrimaryKeyBytesWithTxnMask ctx.Store schema keyBytes fetchMask ctx.Visible ctx.Txn
-                |> Result.map (
-                    Option.map (fun fetched ->
-                        Array.init schema.Columns.Length (fun i ->
-                            if i < fetchMask.Length && fetchMask.[i] then
-                                fetched.[i]
-                            else
-                                row.[i]))
-                )
+                |> Result.map (Option.map (mergeFetchedRowOf schema.Columns.Length fetchMask row))
+
+    /// 索引fetchの1ステップ結果。
+    type private FetchAction =
+        | FetchSkip of Op
+        | FetchEmit of Row * Op
+
+    /// fetch結果から次の動作を決める（再帰は呼び出し側へ残す）。
+    let private fetchActionOf
+        (ctx: ExecContext)
+        (fetchMask: bool array)
+        (schema: TableSchema)
+        (pkPositions: int array)
+        (row: Row)
+        (next: Op)
+        =
+        match fetchOneRow ctx fetchMask schema pkPositions row with
+        | Error e -> Error e
+        | Ok None -> Ok(FetchSkip next)
+        | Ok(Some merged) -> Ok(FetchEmit(merged, next))
 
     /// 索引fetchの後続Opを遅延して作る。
     [<TailCall>]
@@ -273,20 +315,28 @@ module internal ExecContext =
         =
         match Op.next current with
         | OpStep.OpRow(row, next) ->
-            match fetchOneRow ctx fetchMask schema pkPositions row with
+            match fetchActionOf ctx fetchMask schema pkPositions row next with
             | Error e -> OpStep.OpError e
-            | Ok None -> fetchAdvance ctx fetchMask schema pkPositions next
-            | Ok(Some merged) -> OpStep.OpRow(merged, fetchGo ctx fetchMask schema pkPositions next)
+            | Ok(FetchSkip next') -> fetchAdvance ctx fetchMask schema pkPositions next'
+            | Ok(FetchEmit(merged, next')) -> OpStep.OpRow(merged, fetchGo ctx fetchMask schema pkPositions next')
         | x -> x
+
+    /// 主キー列の位置を配列にする。
+    let private pkPositionsOf (schema: TableSchema) = schema.PrimaryKey |> Array.ofList
 
     /// 索引スキャンで被覆できなかった列を、同じスナップショットの主キーlookupで埋める。
     /// 表行が見つからない索引エントリ（防御）は行ごと捨てる。
     let fetchMissing (ctx: ExecContext) (table: string) (fetchMask: bool array) (op: Op) =
         result {
             let! schema = schemaOf table ctx
-            let pkPositions = Array.ofList schema.PrimaryKey
-            return fetchGo ctx fetchMask schema pkPositions op
+            return fetchGo ctx fetchMask schema (pkPositionsOf schema) op
         }
+
+    /// 1行をOpにする。
+    let private rowOpOf =
+        function
+        | None -> Op.Empty
+        | Some row -> Op.ofRow row
 
     /// 主キーで1行を列マスク付きで引く。
     let byPrimaryKeyMasked (ctx: ExecContext) (table: string) (key: SqlValue array) (mask: bool array) =
@@ -296,10 +346,5 @@ module internal ExecContext =
             let! row =
                 RowDml.getByPrimaryKeyWithTxnMask ctx.Store schema key mask ctx.Visible ctx.Txn
 
-            match row with
-            | None -> return Op.Empty
-            | Some r -> return Op.ofRow r
+            return rowOpOf row
         }
-
-// 書き込みはTransactionにバッファされ、commit時にだけRowStoreへ届く。
-// よって「同じ文の途中で読んだ値」と「書く値」が食い違わない。

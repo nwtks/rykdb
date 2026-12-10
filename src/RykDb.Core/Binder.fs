@@ -16,20 +16,20 @@ module internal Binder =
         | _ -> None
 
     /// 葉の列参照へ一意な修飾子を付ける。
-    let private qualifyRewriteLeaf (schema: Schema) (e: Expr) =
-        match e with
-        | Expr.Column c ->
+    let private qualifyRewriteLeaf (schema: Schema) =
+        function
+        | Expr.Column c as e ->
             match c.Qualifier with
             | Some _ -> e
             | None ->
                 match uniqueQualifierOf schema c.Name with
                 | Some q -> Expr.Column { Qualifier = Some q; Name = c.Name }
                 | None -> e
-        | Expr.Name name ->
+        | Expr.Name name as e ->
             match uniqueQualifierOf schema name with
             | Some q -> Expr.Column { Qualifier = Some q; Name = name }
             | None -> e
-        | _ -> e
+        | e -> e
 
     /// 修飾子無しの列名を「修飾名」にする。
     /// <remarks>
@@ -44,8 +44,8 @@ module internal Binder =
         | Ok qualified -> Eval.checkComparableTypes schema qualified |> Result.map (fun () -> qualified)
 
     /// 複数の式をまとめて修飾名へ。
-    let qualifyMany (schema: Schema) =
-        List.map (fun e -> qualify schema e) >> all
+    let qualifyMany (schema: Schema) (exprs: Expr list) =
+        exprs |> List.map (qualify schema) |> all
 
 /// SELECT項目の別名。
 /// 別名をORDER BY / GROUP BY / HAVINGで参照できるようにするために使う。
@@ -103,16 +103,16 @@ module internal Alias =
         aliases |> Map.filter (fun k _ -> not (aliasReachesSelf edges k))
 
     /// 別名を式へ差し替える葉の書き換え。
-    let private substituteRewriteLeaf (schema: Schema) (aliases: Map<string, Expr>) (e: Expr) =
-        match e with
-        | Expr.Name name ->
+    let private substituteRewriteLeaf (schema: Schema) (aliases: Map<string, Expr>) =
+        function
+        | Expr.Name name as e ->
             match Map.tryFind (name.ToLowerInvariant()) aliases with
             | Some replacement ->
                 match Schema.resolve { Qualifier = None; Name = name } schema with
                 | Ok _ -> e
                 | Error _ -> replacement
             | None -> e
-        | _ -> e
+        | e -> e
 
     /// 別名を式に差し替える。
     /// 入力のスキーマに同名の列があれば列を優先する（曖昧を避ける）。
@@ -129,8 +129,8 @@ module internal Predicate =
     /// 未処理の式のスタックを辿って `AND` を平坦化する。
     /// conjunctは逆順で積み、最後に `List.rev` する（末尾再帰・O(n)）。
     [<TailCall>]
-    let rec private flattenLoop (acc: Expr list) (pending: Expr list) =
-        match pending with
+    let rec private flattenLoop (acc: Expr list) =
+        function
         | [] -> List.rev acc
         | Expr.Binary(BinaryOp.And, a, b) :: rest -> flattenLoop acc (a :: b :: rest)
         | x :: rest -> flattenLoop (x :: acc) rest

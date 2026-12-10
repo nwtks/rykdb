@@ -68,22 +68,129 @@ module internal OpsAggregate =
         writer.Abandon()
         err e
 
-    /// GROUP BY式を評価してキー配列へ詰める再帰本体。
-    [<TailCall>]
-    let rec private aggFillKeys (resolve: Prepared) (row: Row) (keys: SqlValue array) (i: int) =
-        function
-        | [] -> DbOk keys
-        | e :: tail ->
-            match Eval.evalWithV resolve row e with
-            | DbErr er -> DbErr er
-            | DbOk v ->
-                keys.[i] <- v
-                aggFillKeys resolve row keys (i + 1) tail
+    /// 数値以外へのSUMの型エラー。
+    let private aggSumTypeError (acc: Acc) (v: SqlValue) =
+        sprintf "%sは数値だけを受け付けますが%sです" acc.Kind.Name (SqlLiteral.toSqlLiteral v)
+        |> DbError.typeError
+        |> DbErr
 
-    /// 入力行からGROUP BYキーを作る。
-    let private aggKeyOfRow (resolve: Prepared) (groupBy: Expr list) (row: Row) =
-        let keys = Array.zeroCreate<SqlValue> groupBy.Length
-        aggFillKeys resolve row keys 0 groupBy
+    /// DISTINCT判定用の正規化キーを作る。
+    let private aggSeenKeyOf (value: SqlValue option) =
+        match value with
+        | Some v when not (SqlValue.isNull v) -> Some(SqlValue.keyNormalize v)
+        | _ -> None
+
+    /// 既に見た値か。
+    let private aggAlreadySeenOf (acc: Acc) (distinct: bool) (seenKey: SqlValue option) =
+        distinct && seenKey |> Option.exists (fun k -> Map.containsKey k acc.Seen)
+
+    /// DISTINCTのSeenを更新する（退避判定は呼び出し側）。
+    let private aggSeenUpdatedOf (acc: Acc) (distinct: bool) (seenKey: SqlValue option) (value: SqlValue option) =
+        if distinct then
+            match seenKey, value with
+            | Some k, Some original when not (SqlValue.isNull original) ->
+                let added = not (Map.containsKey k acc.Seen)
+
+                Map.add k original acc.Seen, (if added then acc.SeenCount + 1 else acc.SeenCount)
+            | _ -> acc.Seen, acc.SeenCount
+        else
+            acc.Seen, acc.SeenCount
+
+    /// DISTINCTのSeen上限を求める。
+    let private aggSeenLimitOf (budget: MemoryBudget) =
+        if budget.Work < 0L then
+            System.Int64.MaxValue
+        else
+            max 64L (budget.Work / 32L)
+
+    /// 集約値を符号化してBLOBにする（スピル用）。
+    let private aggSpillEncode (v: SqlValue) =
+        ValueCodec.writeValues [| v |] Writer.Empty
+        |> Result.map (fun w -> SqlValue.Blob(Writer.toArray w))
+
+    /// DISTINCTの見た値1件を退避行（キー, 元の値）へ変換する。
+    let private aggSpillSeenRowOf (k: SqlValue) (v: SqlValue) =
+        aggSpillEncode k
+        >>= fun key -> aggSpillEncode v |> Result.map (fun value -> [| key; value |])
+
+    /// DISTINCTの見た値を退避行へ変換する。
+    let private aggSpillRowsOf (acc: Acc) =
+        acc.Seen |> Map.toList |> List.map (fun (k, v) -> aggSpillSeenRowOf k v) |> all
+
+    /// 退避行をファイルへ書き、runを登録する。
+    let private aggSpillWrite (budget: MemoryBudget) (stamp: string) (rows: SqlValue array list) =
+        match SpillRun.writeChunk budget.Directory stamp 0 (List.toArray rows) with
+        | Error e -> DbErr e
+        | Ok path ->
+            SpillRun.registerRun budget.Scope path
+            DbOk path
+
+    /// 退避後のアキュムレータを作る。
+    let private aggSpillAccOf (acc: Acc) (path: string) =
+        { acc with
+            Seen = Map.empty
+            SeenCount = 0
+            SeenRuns = path :: acc.SeenRuns
+        }
+
+    /// DISTINCTの見た値を退避ファイルへ流す。
+    /// 1行は「正規化キー」「元の値」の2列。
+    /// キーで重複を判定するので、型・スケールの違う同じ値（`1` と `1.0`）も1つに畳める。
+    let private aggSpillSeen (budget: MemoryBudget) (acc: Acc) =
+        let stamp = System.Guid.NewGuid().ToString "N"
+
+        match aggSpillRowsOf acc with
+        | Error e -> DbErr e
+        | Ok rows -> aggSpillWrite budget stamp rows |> DbResult.map (aggSpillAccOf acc)
+
+    /// DISTINCTのSeenを更新し、上限を超えたら退避する。
+    let private aggUpdateSeen
+        (budget: MemoryBudget)
+        (acc: Acc)
+        (distinct: bool)
+        (seenKey: SqlValue option)
+        (value: SqlValue option)
+        =
+        let newSeen, newSeenCount = aggSeenUpdatedOf acc distinct seenKey value
+
+        let updated =
+            { acc with
+                Seen = newSeen
+                SeenCount = newSeenCount
+            }
+
+        if distinct && int64 newSeenCount > aggSeenLimitOf budget then
+            aggSpillSeen budget updated
+        else
+            DbOk updated
+
+    /// 集約に数える値（`*` はNULL 1個、NULLは数えない）。
+    let private aggCountedValue (isStar: bool) (value: SqlValue option) =
+        if isStar then
+            Some SqlValue.Null
+        else
+            match value with
+            | Some v when not (SqlValue.isNull v) -> Some v
+            | _ -> None
+
+    /// REALの加算（非有限を検査する）。
+    let private aggAddReal (acc: Acc) (bump: Acc) (newSeen: Map<SqlValue, SqlValue>) (f: double) =
+        let sum = acc.SumReal + float acc.SumDecimal + f
+
+        if
+            not (System.Double.IsFinite sum)
+            && System.Double.IsFinite acc.SumReal
+            && System.Double.IsFinite f
+        then
+            DbErr(DbError.constraintViolation "SUMの結果がREALの範囲を超えました")
+        else
+            DbOk
+                { bump with
+                    SawReal = true
+                    SumReal = sum
+                    SumDecimal = 0M
+                    Seen = newSeen
+                }
 
     /// DECIMALの加算（範囲超過を検査する）。
     let private aggAddDecimal (a: decimal) (b: decimal) =
@@ -95,87 +202,68 @@ module internal OpsAggregate =
         else
             DbOk(a + b)
 
-    /// 集約値を符号化してBLOBにする（スピル用）。
-    let private aggSpillEncode (v: SqlValue) =
-        ValueCodec.writeValues [| v |] Writer.Empty
-        |> Result.map (fun w -> SqlValue.Blob(Writer.toArray w))
+    /// INTEGER / DECIMALの加算（SawRealならREALへ切り替える）。
+    let private aggAddNumeric (acc: Acc) (bump: Acc) (newSeen: Map<SqlValue, SqlValue>) (d: decimal) =
+        if acc.SawReal then
+            let sum = acc.SumReal + float d
 
-    /// DISTINCTの見た値を退避ファイルへ流す。
-    /// 1行は「正規化キー」「元の値」の2列。
-    /// キーで重複を判定するので、型・スケールの違う同じ値（`1` と `1.0`）も1つに畳める。
-    let private aggSpillSeen (budget: MemoryBudget) (acc: Acc) =
-        let stamp = System.Guid.NewGuid().ToString "N"
-
-        acc.Seen
-        |> Map.toList
-        |> List.map (fun (k, v) ->
-            aggSpillEncode k
-            >>= fun key -> aggSpillEncode v |> Result.map (fun value -> [| key; value |]))
-        |> all
-        |> function
-            | Error e -> DbErr e
-            | Ok rows ->
-                match SpillRun.writeChunk budget.Directory stamp 0 (List.toArray rows) with
-                | Error e -> DbErr e
-                | Ok path ->
-                    SpillRun.registerRun budget.Scope path
-
-                    DbOk
-                        { acc with
-                            Seen = Map.empty
-                            SeenCount = 0
-                            SeenRuns = path :: acc.SeenRuns
-                        }
+            if not (System.Double.IsFinite sum) && System.Double.IsFinite acc.SumReal then
+                DbErr(DbError.constraintViolation "SUMの結果がREALの範囲を超えました")
+            else
+                DbOk
+                    { bump with
+                        SumReal = sum
+                        Seen = newSeen
+                    }
+        else
+            aggAddDecimal acc.SumDecimal d
+            |> DbResult.map (fun sum ->
+                { bump with
+                    SumDecimal = sum
+                    Seen = newSeen
+                })
 
     /// SUM / AVGの1値加算。
     /// REALは非有限、INTEGER / DECIMALは桁あふれを検査する。
     let private aggAddSum (acc: Acc) (bump: Acc) (newSeen: Map<SqlValue, SqlValue>) (v: SqlValue) =
         match v with
-        | SqlValue.Real f ->
-            let sum = acc.SumReal + float acc.SumDecimal + f
-
-            if
-                not (System.Double.IsFinite sum)
-                && System.Double.IsFinite acc.SumReal
-                && System.Double.IsFinite f
-            then
-                DbErr(DbError.constraintViolation "SUMの結果がREALの範囲を超えました")
-            else
-                DbOk
-                    { bump with
-                        SawReal = true
-                        SumReal = sum
-                        SumDecimal = 0M
-                        Seen = newSeen
-                    }
+        | SqlValue.Real f -> aggAddReal acc bump newSeen f
         | SqlValue.Int _
         | SqlValue.Decimal _ ->
             match SqlValue.asNumeric v with
-            | Some d ->
-                if acc.SawReal then
-                    let sum = acc.SumReal + float d
-
-                    if not (System.Double.IsFinite sum) && System.Double.IsFinite acc.SumReal then
-                        DbErr(DbError.constraintViolation "SUMの結果がREALの範囲を超えました")
-                    else
-                        DbOk
-                            { bump with
-                                SumReal = sum
-                                Seen = newSeen
-                            }
-                else
-                    aggAddDecimal acc.SumDecimal d
-                    |> DbResult.map (fun sum ->
-                        { bump with
-                            SumDecimal = sum
-                            Seen = newSeen
-                        })
+            | Some d -> aggAddNumeric acc bump newSeen d
             | None -> DbErr(DbError.internalError "数値の変換に失敗しました（内部不整合）")
-        | _ ->
-            DbErr(
-                sprintf "%sは数値だけを受け付けますが%sです" acc.Kind.Name (SqlLiteral.toSqlLiteral v)
-                |> DbError.typeError
-            )
+        | _ -> aggSumTypeError acc v
+
+    /// MINを更新する。
+    let private aggAddMin (bump: Acc) (newSeen: Map<SqlValue, SqlValue>) (cur: SqlValue option) (v: SqlValue) =
+        let updated = { bump with Seen = newSeen }
+
+        match cur with
+        | None -> DbOk { updated with Min = Some v }
+        | Some c ->
+            match SqlValue.compareValuesV v c with
+            | DbErr e -> DbErr e
+            | DbOk x ->
+                if x < 0 then
+                    DbOk { updated with Min = Some v }
+                else
+                    DbOk updated
+
+    /// MAXを更新する。
+    let private aggAddMax (bump: Acc) (newSeen: Map<SqlValue, SqlValue>) (cur: SqlValue option) (v: SqlValue) =
+        let updated = { bump with Seen = newSeen }
+
+        match cur with
+        | None -> DbOk { updated with Max = Some v }
+        | Some c ->
+            match SqlValue.compareValuesV v c with
+            | DbErr e -> DbErr e
+            | DbOk x ->
+                if x > 0 then
+                    DbOk { updated with Max = Some v }
+                else
+                    DbOk updated
 
     /// 1つの値をアキュムレータへ畳み込む。
     let private aggAddValue (acc: Acc) (bump: Acc) (v: SqlValue) (newSeen: Map<SqlValue, SqlValue>) =
@@ -183,89 +271,14 @@ module internal OpsAggregate =
         | AggFunc.Count -> DbOk { bump with Seen = newSeen }
         | AggFunc.Sum
         | AggFunc.Avg -> aggAddSum acc bump newSeen v
-        | AggFunc.Min ->
-            let updated = { bump with Seen = newSeen }
-
-            match acc.Min with
-            | None -> DbOk { updated with Min = Some v }
-            | Some cur ->
-                match SqlValue.compareValuesV v cur with
-                | DbErr e -> DbErr e
-                | DbOk c ->
-                    if c < 0 then
-                        DbOk { updated with Min = Some v }
-                    else
-                        DbOk updated
-        | AggFunc.Max ->
-            let updated = { bump with Seen = newSeen }
-
-            match acc.Max with
-            | None -> DbOk { updated with Max = Some v }
-            | Some cur ->
-                match SqlValue.compareValuesV v cur with
-                | DbErr e -> DbErr e
-                | DbOk c ->
-                    if c > 0 then
-                        DbOk { updated with Max = Some v }
-                    else
-                        DbOk updated
-
-    /// 集約に数える値（`*` はNULL 1個、NULLは数えない）。
-    let private aggCountedValue (isStar: bool) (value: SqlValue option) =
-        if isStar then
-            Some SqlValue.Null
-        else
-            match value with
-            | Some v when not (SqlValue.isNull v) -> Some v
-            | _ -> None
-
-    /// DISTINCTのSeenを更新し、上限を超えたら退避する。
-    let private aggUpdateSeen
-        (budget: MemoryBudget)
-        (acc: Acc)
-        (distinct: bool)
-        (seenKey: SqlValue option)
-        (value: SqlValue option)
-        =
-        let newSeen, newSeenCount =
-            if distinct then
-                match seenKey, value with
-                | Some k, Some original when not (SqlValue.isNull original) ->
-                    let added = not (Map.containsKey k acc.Seen)
-
-                    Map.add k original acc.Seen, (if added then acc.SeenCount + 1 else acc.SeenCount)
-                | _ -> acc.Seen, acc.SeenCount
-            else
-                acc.Seen, acc.SeenCount
-
-        let seenLimit =
-            if budget.Work < 0L then
-                System.Int64.MaxValue
-            else
-                max 64L (budget.Work / 32L)
-
-        let updated =
-            { acc with
-                Seen = newSeen
-                SeenCount = newSeenCount
-            }
-
-        if distinct && int64 newSeenCount > seenLimit then
-            aggSpillSeen budget updated
-        else
-            DbOk updated
+        | AggFunc.Min -> aggAddMin bump newSeen acc.Min v
+        | AggFunc.Max -> aggAddMax bump newSeen acc.Max v
 
     /// 集約1項目のアキュムレータ更新（DISTINCT判定と退避を含む）。
     let private aggAddAcc (budget: MemoryBudget) (acc: Acc) (value: SqlValue option) (isStar: bool) (distinct: bool) =
-        let seenKey =
-            match value with
-            | Some v when not (SqlValue.isNull v) -> Some(SqlValue.keyNormalize v)
-            | _ -> None
+        let seenKey = aggSeenKeyOf value
 
-        let alreadySeen =
-            distinct && (seenKey |> Option.exists (fun k -> Map.containsKey k acc.Seen))
-
-        if alreadySeen then
+        if aggAlreadySeenOf acc distinct seenKey then
             DbOk acc
         else
             match aggUpdateSeen budget acc distinct seenKey value with
@@ -323,86 +336,6 @@ module internal OpsAggregate =
         =
         aggAddStep aggs resolve budget row aggs bucket []
 
-    /// 空のアキュムレータを作る。
-    let private aggEmptyAcc (kind: AggFunc) =
-        {
-            Kind = kind
-            Count = 0L
-            SumDecimal = 0M
-            SawReal = false
-            SumReal = 0.0
-            Min = None
-            Max = None
-            Seen = Map.empty
-            SeenCount = 0
-            SeenRuns = []
-        }
-
-    /// 空のバケットを作る。
-    let private aggNewBucket = List.map (fun (f, _, _, _) -> aggEmptyAcc f)
-
-    /// 退避行のキー列（先頭）を比較する。
-    let private aggCompareBlob (a: SqlValue array) (b: SqlValue array) =
-        match a.[0], b.[0] with
-        | SqlValue.Blob x, SqlValue.Blob y -> Bytes.compare x y
-        | _ -> 0
-
-    /// DISTINCT集約の退避行を1つのアキュムレータへ畳み込む再帰本体。
-    /// 同じ正規化キーの行は最初の1行だけを使う
-    /// （複数のrunに同じキーが現れても1回だけ数える）。
-    [<TailCall>]
-    let rec private aggFoldDistinct (a: Acc) (previous: byte array option) (op: Op) =
-        match Op.next op with
-        | OpStep.OpError e -> DbErr e
-        | OpStep.OpDone -> DbOk a
-        | OpStep.OpRow(row, nxt) ->
-            match row.[0], row.[1] with
-            | SqlValue.Blob key, SqlValue.Blob value when previous <> Some key ->
-                match ValueCodec.readValues (Cursor.create value) with
-                | Error e -> DbErr e
-                | Ok(values, _) ->
-                    let v = values.[0]
-                    let bump = { a with Count = a.Count + 1L }
-
-                    match aggAddValue a bump v Map.empty with
-                    | DbErr e -> DbErr e
-                    | DbOk next -> aggFoldDistinct next (Some key) nxt
-            | SqlValue.Blob _, SqlValue.Blob _ -> aggFoldDistinct a previous nxt
-            | _ -> DbErr(DbError.internalError "DISTINCT集約の退避行が不正です")
-
-    /// 退避済みDISTINCT値をマージして確定させる。
-    let private aggFinalizeAcc (budget: MemoryBudget) (acc: Acc) =
-        if List.isEmpty acc.SeenRuns then
-            DbOk acc
-        else
-            let flushed =
-                if Map.isEmpty acc.Seen then
-                    DbOk acc
-                else
-                    aggSpillSeen budget acc
-
-            match flushed with
-            | DbErr e -> DbErr e
-            | DbOk acc ->
-                let paths = acc.SeenRuns
-
-                match Spill.reopen budget.Scope (RowSpool.Disk(paths, 0, -1L)) with
-                | Error e ->
-                    SpillRun.forget paths
-                    paths |> List.iter (SpillRun.forgetRun budget.Scope)
-                    DbErr e
-                | Ok src ->
-                    match ExtSort.sortRows budget () (fun () _ -> DbOk()) aggCompareBlob src with
-                    | Error e ->
-                        SpillRun.forget paths
-                        paths |> List.iter (SpillRun.forgetRun budget.Scope)
-                        DbErr e
-                    | Ok sorted ->
-                        paths |> List.iter (SpillRun.forgetRun budget.Scope)
-
-                        aggFoldDistinct (aggEmptyAcc acc.Kind) None sorted
-                        |> DbResult.map (fun final -> { final with SeenRuns = [] })
-
     /// アキュムレータをSQL値へ変換する。
     let private aggFinishAcc (acc: Acc) =
         match acc.Kind with
@@ -425,27 +358,165 @@ module internal OpsAggregate =
     let private aggRowOf (key: SqlValue array) (bucket: Acc list) =
         bucket |> List.map aggFinishAcc |> List.toArray |> Array.append key
 
-    /// バケットの使用バイト数を見積もる。
-    let private aggBucketBytes seenBytes (key: SqlValue array) (bucket: Acc list) =
-        let seen =
-            seenBytes bucket
-            + (bucket
-               |> List.sumBy (fun a -> int64 (List.length a.SeenRuns) * SeenRunOverheadBytes))
+    /// 最初の出現順にグループ行を出す。
+    [<TailCall>]
+    let rec private aggEmitGroups
+        (outputKeys: System.Collections.Generic.Dictionary<SqlValue array, SqlValue array>)
+        (buckets: System.Collections.Generic.Dictionary<SqlValue array, Acc list>)
+        =
+        function
+        | [] -> Op.Empty
+        | key :: rest ->
+            Op.compute (fun () ->
+                OpStep.OpRow(aggRowOf outputKeys.[key] buckets.[key], aggEmitGroups outputKeys buckets rest))
 
-        int64 (ValueCodec.managedRowBytes key)
-        + AccOverheadBytes * int64 bucket.Length
-        + seen
-        + BucketEntryOverheadBytes
+    /// 残っているSeenを退避する。
+    let private aggFlushSeen (budget: MemoryBudget) (acc: Acc) =
+        if Map.isEmpty acc.Seen then
+            DbOk acc
+        else
+            aggSpillSeen budget acc
+
+    /// 退避行のキー列（先頭）を比較する。
+    let private aggCompareBlob (a: SqlValue array) (b: SqlValue array) =
+        match a.[0], b.[0] with
+        | SqlValue.Blob x, SqlValue.Blob y -> Bytes.compare x y
+        | _ -> 0
+
+    /// 退避済みSeenを開いてキー順に整列する。
+    let private aggSortedSeenOf (budget: MemoryBudget) (paths: string list) =
+        match Spill.reopen budget.Scope (RowSpool.Disk(paths, 0, -1L)) with
+        | Error e -> Error e
+        | Ok src -> ExtSort.sortRows budget () (fun () _ -> DbOk()) aggCompareBlob src
+
+    /// 退避runを忘れる。
+    let private aggForgetRuns (budget: MemoryBudget) (paths: string list) =
+        SpillRun.forget paths
+        paths |> List.iter (SpillRun.forgetRun budget.Scope)
+
+    /// DISTINCT退避行1つをデコードしてアキュムレータへ畳み込む。
+    let private aggFoldDistinctOne (a: Acc) (row: Row) =
+        match row.[0], row.[1] with
+        | SqlValue.Blob key, SqlValue.Blob value ->
+            match ValueCodec.readValues (Cursor.create value) with
+            | Error e -> DbErr e
+            | Ok(values, _) ->
+                let v = values.[0]
+                let bump = { a with Count = a.Count + 1L }
+
+                aggAddValue a bump v Map.empty |> DbResult.map (fun next -> next, Some key)
+        | _ -> DbErr(DbError.internalError "DISTINCT集約の退避行が不正です")
+
+    /// DISTINCT集約の退避行を1つのアキュムレータへ畳み込む再帰本体。
+    /// 同じ正規化キーの行は最初の1行だけを使う
+    /// （複数のrunに同じキーが現れても1回だけ数える）。
+    [<TailCall>]
+    let rec private aggFoldDistinct (a: Acc) (previous: byte array option) (op: Op) =
+        match Op.next op with
+        | OpStep.OpError e -> DbErr e
+        | OpStep.OpDone -> DbOk a
+        | OpStep.OpRow(row, nxt) ->
+            match row.[0] with
+            | SqlValue.Blob key when previous = Some key -> aggFoldDistinct a previous nxt
+            | SqlValue.Blob _ ->
+                match aggFoldDistinctOne a row with
+                | DbErr e -> DbErr e
+                | DbOk(next, key) -> aggFoldDistinct next key nxt
+            | _ -> DbErr(DbError.internalError "DISTINCT集約の退避行が不正です")
+
+    /// 空のアキュムレータを作る。
+    let private aggEmptyAcc (kind: AggFunc) =
+        {
+            Kind = kind
+            Count = 0L
+            SumDecimal = 0M
+            SawReal = false
+            SumReal = 0.0
+            Min = None
+            Max = None
+            Seen = Map.empty
+            SeenCount = 0
+            SeenRuns = []
+        }
+
+    /// 退避済みDISTINCT値をマージして確定させる。
+    let private aggFinalizeAcc (budget: MemoryBudget) (acc: Acc) =
+        if List.isEmpty acc.SeenRuns then
+            DbOk acc
+        else
+            match aggFlushSeen budget acc with
+            | DbErr e -> DbErr e
+            | DbOk acc ->
+                let paths = acc.SeenRuns
+
+                match aggSortedSeenOf budget paths with
+                | Error e ->
+                    aggForgetRuns budget paths
+                    DbErr e
+                | Ok sorted ->
+                    aggForgetRuns budget paths
+
+                    aggFoldDistinct (aggEmptyAcc acc.Kind) None sorted
+                    |> DbResult.map (fun final -> { final with SeenRuns = [] })
+
+    /// バケットのアキュムレータを確定する。
+    let private aggFinalizeBucket (budget: MemoryBudget) (bucket: Acc list) =
+        bucket |> List.map (aggFinalizeAcc budget >> DbResult.toResult) |> all
+
+    /// 全バケットのアキュムレータを確定して書き戻す。
+    let private aggFinalizeBuckets (ctx: AggContext) =
+        ctx.Buckets
+        |> Seq.map (fun kv -> kv.Key, kv.Value)
+        |> List.ofSeq
+        |> List.map (fun (k, bucket) -> aggFinalizeBucket ctx.Budget bucket |> Result.map (fun final -> k, final))
+        |> all
+        |> Result.map (fun finalized -> finalized |> List.iter (fun (k, bucket) -> ctx.Buckets.[k] <- bucket))
 
     /// 集約結果が0行のときの行を作る。
     let private aggEmptyResult =
         List.map (fun (f, _, _, _) -> aggFinishAcc (aggEmptyAcc f)) >> List.toArray
 
-    /// 退避行の連番を比較する。
-    let private aggCompareFirst (a: SqlValue array) (b: SqlValue array) =
-        match a.[0], b.[0] with
-        | SqlValue.Int x, SqlValue.Int y -> compare x y
-        | _ -> 0
+    /// 0行かつGROUP BY無しのときの単一行を出す。
+    let private aggEmptyOrOrdered (ctx: AggContext) (order: Row list) =
+        if List.isEmpty order && List.isEmpty ctx.GroupBy then
+            Op.ofArray [| aggEmptyResult ctx.Aggs |]
+        else
+            aggEmitGroups ctx.OutputKeys ctx.Buckets (List.rev order)
+
+    /// 全バケットを確定し、グループ出力のOpを作る。
+    let private aggFinish (ctx: AggContext) (order: Row list) =
+        aggFinalizeBuckets ctx |> Result.map (fun () -> aggEmptyOrOrdered ctx order)
+
+    /// 既存バケットの増分バイト数。
+    let private aggGrownBytesOf (ctx: AggContext) (bucket: Acc list) (next: Acc list) =
+        max 0L (ctx.SeenBytes next - ctx.SeenBytes bucket)
+
+    /// 使用量が上限を超えるか。
+    let private aggExceededOf (ctx: AggContext) (used: int64) (size: int64) =
+        MemoryBudget.exceeded (ctx.Budget.Work, used + size)
+
+    /// GROUP BY式1つを評価してキー配列へ詰める。
+    let private aggFillOne (resolve: Prepared) (row: Row) (keys: SqlValue array) (i: int) (e: Expr) =
+        match Eval.evalWithV resolve row e with
+        | DbErr er -> DbErr er
+        | DbOk v ->
+            keys.[i] <- v
+            DbOk()
+
+    /// GROUP BY式を評価してキー配列へ詰める再帰本体。
+    [<TailCall>]
+    let rec private aggFillKeys (resolve: Prepared) (row: Row) (keys: SqlValue array) (i: int) =
+        function
+        | [] -> DbOk keys
+        | e :: tail ->
+            match aggFillOne resolve row keys i e with
+            | DbErr er -> DbErr er
+            | DbOk() -> aggFillKeys resolve row keys (i + 1) tail
+
+    /// 入力行からGROUP BYキーを作る。
+    let private aggKeyOfRow (resolve: Prepared) (groupBy: Expr list) (row: Row) =
+        let keys = Array.zeroCreate<SqlValue> groupBy.Length
+        aggFillKeys resolve row keys 0 groupBy
 
     /// GROUP BYキーを符号化する。
     let private aggKeyOf
@@ -461,6 +532,27 @@ module internal OpsAggregate =
     /// 退避行に連番を付ける。
     let private aggFrame (s: int64) = Array.append [| SqlValue.Int s |]
 
+    /// グループ表をパーティションへ書き出す。
+    let private aggWriteExternal (ctx: AggContext) (writer: SpillRun.PartitionWriter) (startSeq: int64) (start: Op) =
+        Spill.fillPartitions writer (aggKeyOf ctx.Resolve ctx.GroupBy ctx.NormalizeKey) aggFrame startSeq start
+
+    /// 退避ライターを閉じる（失敗時は破棄）。
+    let private aggCloseWriter (writer: SpillRun.PartitionWriter) =
+        match writer.Close() with
+        | Error e -> aggAbandon writer e
+        | Ok() -> ret ()
+
+    /// 既存バケットをパーティションの初期状態へ変換する。
+    let private aggSeedsOf (ctx: AggContext) =
+        ctx.Buckets
+        |> Seq.map (fun kv ->
+            KeyBuilder.ofValues kv.Key
+            |> Result.map (fun encoded -> encoded, struct (ctx.OutputKeys.[kv.Key], kv.Value, ctx.FirstSeen.[kv.Key])))
+        |> all
+
+    /// 退避行からGROUP BYキー部分を取り出す。
+    let private aggFrameRowOf (f: SqlValue array) = Array.sub f 1 (f.Length - 1)
+
     /// 退避行からGROUP BYキーを復元する。
     let private aggKeyOfFrame
         (resolve: Prepared)
@@ -469,12 +561,33 @@ module internal OpsAggregate =
         (f: SqlValue array)
         =
         match f.[0] with
-        | SqlValue.Int _ -> aggKeyOf resolve groupBy normalizeKey (Array.sub f 1 (f.Length - 1))
+        | SqlValue.Int _ -> aggKeyOf resolve groupBy normalizeKey (aggFrameRowOf f)
         | _ -> err (DbError.internalError "GROUP BYの退避行が不正です")
+
+    /// 空のバケットを作る。
+    let private aggNewBucket = List.map (fun (f, _, _, _) -> aggEmptyAcc f)
 
     /// パーティション畳み込みの初期状態を作る。
     let private aggSeed (aggs: (AggFunc * bool * bool * Expr) list) =
         struct (Array.empty<SqlValue>, aggNewBucket aggs, System.Int64.MaxValue)
+
+    /// 退避行1つをパーティション状態へ畳み込む。
+    let private aggAddFrameRow
+        (resolve: Prepared)
+        (groupBy: Expr list)
+        (aggs: (AggFunc * bool * bool * Expr) list)
+        (budget: MemoryBudget)
+        (accs: Acc list)
+        (first: int64)
+        (s: int64)
+        (r: SqlValue array)
+        =
+        match aggKeyOfRow resolve groupBy r with
+        | DbErr e -> err e
+        | DbOk k ->
+            match aggAddToBucket aggs resolve budget accs r with
+            | DbErr e -> err e
+            | DbOk next -> ret struct (k, next, min first s)
 
     /// 退避行をパーティション状態へ畳み込む。
     let private aggAddFrame
@@ -486,43 +599,58 @@ module internal OpsAggregate =
         (f: Row)
         =
         match f.[0] with
-        | SqlValue.Int s ->
-            let r = Array.sub f 1 (f.Length - 1)
-
-            match aggKeyOfRow resolve groupBy r with
-            | DbErr e -> err e
-            | DbOk k ->
-                match aggAddToBucket aggs resolve budget accs r with
-                | DbErr e -> err e
-                | DbOk next -> ret struct (k, next, min first s)
+        | SqlValue.Int s -> aggAddFrameRow resolve groupBy aggs budget accs first s (aggFrameRowOf f)
         | _ -> err (DbError.internalError "GROUP BYの退避行が不正です")
+
+    /// SeenRunsのバイト数を見積もる。
+    let private aggSeenRunBytes (bucket: Acc list) =
+        bucket
+        |> List.sumBy (fun a -> int64 (List.length a.SeenRuns) * SeenRunOverheadBytes)
+
+    /// バケットの使用バイト数を見積もる。
+    let private aggBucketBytes seenBytes (key: SqlValue array) (bucket: Acc list) =
+        int64 (ValueCodec.managedRowBytes key)
+        + AccOverheadBytes * int64 bucket.Length
+        + seenBytes bucket
+        + aggSeenRunBytes bucket
+        + BucketEntryOverheadBytes
 
     /// パーティション状態のバイト数。
     let private aggStateBytes (seenBytes: Acc list -> int64) struct (key: SqlValue array, accs: Acc list, _) =
         aggBucketBytes seenBytes key accs
 
+    /// 退避グループの出力行を作る。
+    let private aggGroupRowOf (key: SqlValue array) (first: int64) (finalAccs: Acc list) =
+        Array.append [| SqlValue.Int first |] (Array.append key (finalAccs |> List.map aggFinishAcc |> List.toArray))
+
     /// パーティション状態を出力行へ変換する。
     let private aggEmitGroup (budget: MemoryBudget) struct (key: SqlValue array, accs: Acc list, first: int64) =
-        accs
-        |> List.map (aggFinalizeAcc budget >> DbResult.toResult)
-        |> all
-        |> Result.map (fun finalAccs ->
-            Array.append
-                [| SqlValue.Int first |]
-                (Array.append key (finalAccs |> List.map aggFinishAcc |> List.toArray))
-            |> Some)
+        aggFinalizeBucket budget accs
+        |> Result.map (fun finalAccs -> Some(aggGroupRowOf key first finalAccs))
 
-    /// 最初の出現順にグループ行を出す。
-    [<TailCall>]
-    let rec private aggEmitGroups
-        (outputKeys: System.Collections.Generic.Dictionary<SqlValue array, SqlValue array>)
-        (buckets: System.Collections.Generic.Dictionary<SqlValue array, Acc list>)
-        =
-        function
-        | [] -> Op.Empty
-        | key :: rest ->
-            Op.compute (fun () ->
-                OpStep.OpRow(aggRowOf outputKeys.[key] buckets.[key], aggEmitGroups outputKeys buckets rest))
+    /// 退避パーティションを畳み込む。
+    let private aggGroupExternal (ctx: AggContext) (stamp: string) (writer: SpillRun.PartitionWriter) seeds =
+        Spill.groupPartitions
+            ctx.Budget
+            stamp
+            (aggKeyOfFrame ctx.Resolve ctx.GroupBy ctx.NormalizeKey)
+            (fun () -> aggSeed ctx.Aggs)
+            (aggAddFrame ctx.Resolve ctx.GroupBy ctx.Aggs ctx.Budget)
+            (aggStateBytes ctx.SeenBytes)
+            (aggEmitGroup ctx.Budget)
+            seeds
+            (writer.Paths |> Array.toList)
+
+    /// 退避行の連番を比較する。
+    let private aggCompareFirst (a: SqlValue array) (b: SqlValue array) =
+        match a.[0], b.[0] with
+        | SqlValue.Int x, SqlValue.Int y -> compare x y
+        | _ -> 0
+
+    /// 退避結果を最初の出現順へ並べ、連番列を落とす。
+    let private aggSortExternal (ctx: AggContext) (rows: Op) =
+        ExtSort.sortRows ctx.Budget () (fun () _ -> DbOk()) aggCompareFirst rows
+        |> Result.map (Op.map (fun f -> DbOk(aggFrameRowOf f)))
 
     /// グループ表をパーティションへ退避し、マージ済みの遅延Opを返す。
     let private aggExternalize (ctx: AggContext) (startSeq: int64) (start: Op) =
@@ -530,54 +658,30 @@ module internal OpsAggregate =
 
         SpillRun.openPartitions ctx.Budget.Directory stamp 0 SpillRun.Partitions
         >>= fun writer ->
-            let written =
-                Spill.fillPartitions writer (aggKeyOf ctx.Resolve ctx.GroupBy ctx.NormalizeKey) aggFrame startSeq start
-
-            match written with
+            match aggWriteExternal ctx writer startSeq start with
             | Error e -> aggAbandon writer e
             | Ok _ ->
-                match writer.Close() with
-                | Error e -> aggAbandon writer e
+                match aggCloseWriter writer with
+                | Error e -> err e
                 | Ok() ->
-                    ctx.Buckets
-                    |> Seq.map (fun kv ->
-                        KeyBuilder.ofValues kv.Key
-                        |> Result.map (fun encoded ->
-                            encoded, struct (ctx.OutputKeys.[kv.Key], kv.Value, ctx.FirstSeen.[kv.Key])))
-                    |> all
-                    >>= fun seeds ->
-                        Spill.groupPartitions
-                            ctx.Budget
-                            stamp
-                            (aggKeyOfFrame ctx.Resolve ctx.GroupBy ctx.NormalizeKey)
-                            (fun () -> aggSeed ctx.Aggs)
-                            (aggAddFrame ctx.Resolve ctx.GroupBy ctx.Aggs ctx.Budget)
-                            (aggStateBytes ctx.SeenBytes)
-                            (aggEmitGroup ctx.Budget)
-                            seeds
-                            (writer.Paths |> Array.toList)
-                        >>= fun rows ->
-                            ExtSort.sortRows ctx.Budget () (fun () _ -> DbOk()) aggCompareFirst rows
-                            |> Result.map (Op.map (fun f -> DbOk(Array.sub f 1 (f.Length - 1))))
+                    aggSeedsOf ctx
+                    >>= fun seeds -> aggGroupExternal ctx stamp writer seeds >>= aggSortExternal ctx
 
-    /// 全バケットを確定し、グループ出力のOpを作る。
-    let private aggFinish (ctx: AggContext) (order: Row list) =
-        ctx.Buckets
-        |> Seq.map (fun kv -> kv.Key, kv.Value)
-        |> List.ofSeq
-        |> List.map (fun (k, bucket) ->
-            bucket
-            |> List.map (aggFinalizeAcc ctx.Budget >> DbResult.toResult)
-            |> all
-            |> Result.map (fun final -> k, final))
-        |> all
-        >>= fun finalized ->
-            finalized |> List.iter (fun (k, bucket) -> ctx.Buckets.[k] <- bucket)
+    /// 既存バケットへ1行を畳み込む。
+    let private aggAddExistingOf (ctx: AggContext) (bucket: Acc list) (row: Row) =
+        aggAddToBucket ctx.Aggs ctx.Resolve ctx.Budget bucket row
 
-            if List.isEmpty order && List.isEmpty ctx.GroupBy then
-                ret (Op.ofArray [| aggEmptyResult ctx.Aggs |])
-            else
-                ret (aggEmitGroups ctx.OutputKeys ctx.Buckets (List.rev order))
+    /// 新規バケットを登録する。
+    let private aggRegisterNewOf
+        (ctx: AggContext)
+        (key: SqlValue array)
+        (k: SqlValue array)
+        (bucket: Acc list)
+        (seq: int64)
+        =
+        ctx.Buckets.[key] <- bucket
+        ctx.OutputKeys.[key] <- k
+        ctx.FirstSeen.[key] <- seq
 
     /// 入力行をグループ表へ畳み込む（末尾再帰）。上限超過時は退避する。
     [<TailCall>]
@@ -593,31 +697,50 @@ module internal OpsAggregate =
 
                 match ctx.Buckets.TryGetValue key with
                 | true, bucket ->
-                    match aggAddToBucket ctx.Aggs ctx.Resolve ctx.Budget bucket row with
+                    match aggAddExistingOf ctx bucket row with
                     | DbErr e -> err e
                     | DbOk next ->
                         ctx.Buckets.[key] <- next
-                        let grown = max 0L (ctx.SeenBytes next - ctx.SeenBytes bucket)
+                        let grown = aggGrownBytesOf ctx bucket next
 
-                        if MemoryBudget.exceeded (ctx.Budget.Work, used + grown) then
+                        if aggExceededOf ctx used grown then
                             aggExternalize ctx (seq + 1L) nxt
                         else
                             aggConsume ctx order (used + grown) (seq + 1L) nxt
                 | _ ->
                     let size = aggBucketBytes ctx.SeenBytes key (aggNewBucket ctx.Aggs)
 
-                    if MemoryBudget.exceeded (ctx.Budget.Work, used + size) then
+                    if aggExceededOf ctx used size then
                         aggExternalize ctx seq (Op.emit row nxt)
                     else
                         let bucket = aggNewBucket ctx.Aggs
 
-                        match aggAddToBucket ctx.Aggs ctx.Resolve ctx.Budget bucket row with
+                        match aggAddExistingOf ctx bucket row with
                         | DbErr e -> err e
                         | DbOk next ->
-                            ctx.Buckets.[key] <- next
-                            ctx.OutputKeys.[key] <- k
-                            ctx.FirstSeen.[key] <- seq
+                            aggRegisterNewOf ctx key k next seq
                             aggConsume ctx (key :: order) (used + size) (seq + 1L) nxt
+
+    /// 準備済みの評価器を検査してから入力を畳み込む。
+    let private aggRun (ctx: AggContext) (src: Op) =
+        Eval.checkPrepared ctx.Resolve >>= fun () -> aggConsume ctx [] 0L 0L src
+
+    /// 集約式の評価器を準備する。
+    let private aggResolveOf (schema: Schema) (groupBy: Expr list) (aggs: (AggFunc * bool * bool * Expr) list) =
+        Eval.prepare schema (groupBy @ (aggs |> List.map (fun (_, _, _, e) -> e)))
+
+    /// GROUP BYキーの正規化関数。
+    let private aggNormalizeKeyOf = Array.map SqlValue.keyNormalize
+
+    /// Seenのバイト数を見積もる。
+    let private aggSeenBytesOf =
+        List.sumBy (fun a -> int64 a.SeenCount * ValueCodec.RowOverheadBytes)
+
+    /// 構造等価な辞書を作る。
+    let private aggDictionaryOf<'T> () =
+        System.Collections.Generic.Dictionary<SqlValue array, 'T>(
+            HashIdentity.Structural: System.Collections.Generic.IEqualityComparer<SqlValue array>
+        )
 
     /// 集約の作業領域（辞書・正規化・見積り）を作る。
     let private aggContextOf
@@ -626,39 +749,16 @@ module internal OpsAggregate =
         (groupBy: Expr list)
         (aggs: (AggFunc * bool * bool * Expr) list)
         =
-        let resolve =
-            Eval.prepare schema (groupBy @ (aggs |> List.map (fun (_, _, _, e) -> e)))
-
-        let normalizeKey = Array.map SqlValue.keyNormalize
-
-        let seenBytes =
-            List.sumBy (fun a -> int64 a.SeenCount * ValueCodec.RowOverheadBytes)
-
-        let buckets =
-            System.Collections.Generic.Dictionary<SqlValue array, Acc list>(
-                HashIdentity.Structural: System.Collections.Generic.IEqualityComparer<SqlValue array>
-            )
-
-        let outputKeys =
-            System.Collections.Generic.Dictionary<SqlValue array, SqlValue array>(
-                HashIdentity.Structural: System.Collections.Generic.IEqualityComparer<SqlValue array>
-            )
-
-        let firstSeen =
-            System.Collections.Generic.Dictionary<SqlValue array, int64>(
-                HashIdentity.Structural: System.Collections.Generic.IEqualityComparer<SqlValue array>
-            )
-
         {
             Budget = budget
-            Resolve = resolve
+            Resolve = aggResolveOf schema groupBy aggs
             GroupBy = groupBy
             Aggs = aggs
-            NormalizeKey = normalizeKey
-            SeenBytes = seenBytes
-            Buckets = buckets
-            OutputKeys = outputKeys
-            FirstSeen = firstSeen
+            NormalizeKey = aggNormalizeKeyOf
+            SeenBytes = aggSeenBytesOf
+            Buckets = aggDictionaryOf<Acc list>()
+            OutputKeys = aggDictionaryOf<SqlValue array>()
+            FirstSeen = aggDictionaryOf<int64>()
         }
 
     /// GROUP BY + 集約。
@@ -677,8 +777,4 @@ module internal OpsAggregate =
         (aggs: (AggFunc * bool * bool * Expr) list)
         (src: Op)
         =
-        let ctx = aggContextOf budget schema groupBy aggs
-
-        match Eval.checkPrepared ctx.Resolve with
-        | Error e -> err e
-        | Ok() -> aggConsume ctx [] 0L 0L src
+        aggRun (aggContextOf budget schema groupBy aggs) src
