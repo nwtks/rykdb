@@ -65,9 +65,9 @@ let private commitInto (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
     RowStore.writeBatchesWithSnapshotWith false 0UL batches store |> ok
 
 /// 1行をtransactionに積む（まだDBには入らない）。
-let private insertWithKey (key: byte array) (txn: Transaction) (schema: TableSchema) (row: Row) =
-    RowDml.prepareIndexAccess schema
-    >>= fun accesses -> RowDml.insertWithKeyPrepared key txn schema accesses row
+let private insertRow (store: RowStore) (txn: Transaction) (schema: TableSchema) (row: Row) =
+    DmlOpsInsert.insert schema None [ rowExprs row ] (ExecContext.create store None |> ExecContext.withTransaction txn)
+    |> Result.map fst
 
 /// Closeの呼び出しを記録するだけのengine（RowStore.closeのテスト用）。
 type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<string>) =
@@ -267,11 +267,7 @@ let ``RowStore: keyspaceは1本のLSMの接頭辞で分離される`` () =
         let mgr = TransactionManager.create ()
         let _, txn = TransactionManager.beginTxn mgr
         let row = rowOf 1 "a@x.com" 1
-
-        let txn =
-            insertWithKey (RowKey.primary usersWithEmailIndex row |> ok) txn usersWithEmailIndex row
-            |> ok
-
+        let txn = insertRow store txn usersWithEmailIndex row |> ok
         let store = commitInto store 1UL txn
         // keyspaceごとのディレクトリは作られない。
         Assert.Empty(System.IO.Directory.GetDirectories dir)
@@ -299,11 +295,7 @@ let ``RowStore.scanKeys: 値を復号せずキーだけ返す`` () =
         let mgr = TransactionManager.create ()
         let _, txn = TransactionManager.beginTxn mgr
         let row = rowOf 1 "a@x.com" 1
-
-        let txn =
-            insertWithKey (RowKey.primary usersWithEmailIndex row |> ok) txn usersWithEmailIndex row
-            |> ok
-
+        let txn = insertRow store txn usersWithEmailIndex row |> ok
         let store = commitInto store 1UL txn
 
         let rows =
@@ -382,10 +374,7 @@ let ``RowStore.openStore: 開く途中で失敗してもロックを解放する
         let store = ok (RowStore.openStore dir)
         let mgr = TransactionManager.create ()
         let _, txn = TransactionManager.beginTxn mgr
-
-        let txn =
-            insertWithKey (intKey 1) txn usersSchema (rowOf 1 "a@example.com" 10) |> ok
-
+        let txn = insertRow store txn usersSchema (rowOf 1 "a@example.com" 10) |> ok
         let store = commitInto store 1UL txn
         ok (RowStore.close store)
 

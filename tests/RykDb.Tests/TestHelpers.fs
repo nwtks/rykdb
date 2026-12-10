@@ -796,6 +796,22 @@ let intKey (i: int) =
 /// INTEGER 1列の行。
 let intRow (i: int) = [| SqlValue.Int(int64 i) |]
 
+/// SqlValueをリテラル式にする（INSERT文を組み立てるテスト用）。
+let valueExpr (v: SqlValue) =
+    match v with
+    | SqlValue.Null -> Expr.Literal Literal.Null
+    | SqlValue.Bool b -> Expr.Literal(Literal.Bool b)
+    | SqlValue.Int i -> Expr.Literal(Literal.Int i)
+    | SqlValue.Real f -> Expr.Literal(Literal.Real f)
+    | SqlValue.Text s -> Expr.Literal(Literal.String s)
+    | SqlValue.Blob b -> Expr.Literal(Literal.Blob b)
+    | SqlValue.Decimal d -> Expr.Literal(Literal.Decimal d)
+    | other -> failwithf "テスト行にできない値です: %A" other
+
+/// SqlValueの行をINSERTの値式の並びにする。
+let rowExprs (row: Row) =
+    row |> Array.toList |> List.map valueExpr
+
 /// SSTable用の連番エントリ（キー昇順・同一キーなし。SeqNoは1..n）。
 /// `SstScanTests` と `SstableTests` の両方で使う。
 let sstEntries (n: int) =

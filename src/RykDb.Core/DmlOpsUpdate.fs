@@ -348,6 +348,35 @@ module internal DmlOpsUpdate =
             (fun () idx -> checkIndexUpdates schema baseSlots updatedPks targetPositions pkMask updates idx ctx)
             ()
 
+    /// 更新前後で主キーが同じか。
+    let private primaryKeyEqualOf (schema: TableSchema) (oldRow: Row) (newRow: Row) =
+        Array.forall2 (=) (TableSchema.primaryKeyOf schema oldRow) (TableSchema.primaryKeyOf schema newRow)
+
+    /// 主キー列が更新前後で同じか検査する。
+    let private ensureSamePrimaryKey (schema: TableSchema) (oldRow: Row) (newRow: Row) =
+        if primaryKeyEqualOf schema oldRow newRow then
+            OkUnit
+        else
+            sprintf "テーブル%sの主キー列は更新できません（DELETE + INSERTを使ってください）" schema.Name
+            |> DbError.constraintViolation
+            |> err
+
+    /// 準備済み索引アクセスで走査済みの行を更新する（ホットパス用）。
+    let private updateRowPrepared
+        (txn: Transaction)
+        (schema: TableSchema)
+        (accesses: IndexAccess list)
+        (oldRow: Row)
+        (newRow: Row)
+        =
+        result {
+            do! TableSchema.validateRow schema newRow
+            do! ensureSamePrimaryKey schema oldRow newRow
+            let! key = RowKey.primary schema newRow
+            let afterMain = Transaction.put (RowDml.tableSpace schema) key newRow txn
+            return! DmlOpsShared.applyAndCheckOf afterMain accesses (Some oldRow) (Some newRow)
+        }
+
     /// 1行を更新し、子の外部キーを検査する。
     let private applyOneUpdate
         (schema: TableSchema)
@@ -357,7 +386,7 @@ module internal DmlOpsUpdate =
         (current: Transaction)
         (oldRow: Row, newRow: Row)
         =
-        RowDml.updateRowPrepared current schema accesses oldRow newRow
+        updateRowPrepared current schema accesses oldRow newRow
         >>= fun next ->
             ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks newRow
             |> Result.map (fun () -> next)

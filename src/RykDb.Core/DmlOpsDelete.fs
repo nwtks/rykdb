@@ -162,10 +162,22 @@ module internal DmlOpsDelete =
             return! collectDeleteRow [] 0L scanOp limitBytes matched
         }
 
+    /// 主キーから行を削除する。
+    let private removeMainRowOf (schema: TableSchema) (key: byte array) (txn: Transaction) =
+        Transaction.remove (RowDml.tableSpace schema) key txn
+
+    /// 準備済み索引アクセスで走査済みの行を削除する（ホットパス用）。
+    let private deleteRowPrepared (txn: Transaction) (schema: TableSchema) (accesses: IndexAccess list) (oldRow: Row) =
+        result {
+            let! key = RowKey.primary schema oldRow
+            let next = removeMainRowOf schema key txn
+            return! DmlOpsShared.applyAndCheckOf next accesses (Some oldRow) None
+        }
+
     /// 収集した行をtombstoneで削除する。
     let private applyDeletes (schema: TableSchema) (accesses: IndexAccess list) (rows: Row list) (ctx: ExecContext) =
         rows
-        |> foldOk (fun txn row -> RowDml.deleteRowPrepared txn schema accesses row) ctx.Txn
+        |> foldOk (fun txn row -> deleteRowPrepared txn schema accesses row) ctx.Txn
 
     /// 親検査を通してからtombstoneを適用する。
     let private finishDelete

@@ -20,6 +20,11 @@ module internal DmlOpsShared =
     [<Literal>]
     let RowOverheadBytes = 24L
 
+    /// 索引エントリの値。
+    /// 索引列 + 主キーはキーに埋め込んであるので、値は空にする
+    /// （行全体の複製を避ける。読み取りはキーから復号する）。
+    let private EmptyIndexValue: SqlValue array = Array.empty
+
     /// UNIQUE索引ごとの文開始時スロット（索引名 -> txnスロット）。
     /// 行ごとに `Transaction.slotsOf`（`Map.toList` と `Bytes.compare` の再ソート）を呼ばないよう、
     /// 文の開始時に1回だけ変換して使い回す。
@@ -64,3 +69,116 @@ module internal DmlOpsShared =
             |> err
         else
             ret ()
+
+    /// 指定位置の値を取り出す。
+    let private valuesAt (positions: int list) (row: SqlValue array) =
+        positions |> List.map (fun i -> row.[i])
+
+    /// キーにNULLが含まれるか。
+    let private hasNullKeyOf = List.exists SqlValue.isNull
+
+    /// UNIQUE索引のキーを作る（NULLを含む場合はNone）。
+    let private uniqueKeyOf (access: IndexAccess) (values: SqlValue array) =
+        let keyValues = valuesAt access.Columns values
+        if hasNullKeyOf keyValues then None else Some keyValues
+
+    /// UNIQUE予約キーを作る。
+    let private reservationKeyOf (access: IndexAccess) (values: Row) =
+        match uniqueKeyOf access values with
+        | None -> Ok None
+        | Some keyValues -> KeyBuilder.ofValues keyValues |> Result.map Some
+
+    /// UNIQUE索引値の予約を増減する（NULLは予約しない）。
+    let private changeUniqueReservationAt
+        (change: string -> byte array -> Transaction -> Transaction)
+        (txn: Transaction)
+        (access: IndexAccess)
+        =
+        function
+        | None -> ret txn
+        | Some(values: Row) ->
+            match reservationKeyOf access values with
+            | Error e -> err e
+            | Ok None -> ret txn
+            | Ok(Some key) -> ret (change access.Index.Name key txn)
+
+    /// txn内で消えたUNIQUE値の予約を解放する（最終状態に残らない値は競合しない）。
+    let private releaseUniqueValuesAt =
+        changeUniqueReservationAt Transaction.releaseUnique
+
+    /// UNIQUE索引値を予約する。
+    let private reserveUniqueValuesAt =
+        changeUniqueReservationAt Transaction.reserveUnique
+
+    /// UNIQUE値の予約を入れ替える。
+    let private reserveUniqueOf (txn: Transaction) (access: IndexAccess) (oldRow: Row option) (newRow: Row option) =
+        if access.Index.Unique then
+            releaseUniqueValuesAt txn access oldRow
+            >>= fun afterOld -> reserveUniqueValuesAt afterOld access newRow
+        else
+            ret txn
+
+    /// 索引列の値を取り出す。
+    let private indexValuesOf (access: IndexAccess) (row: Row) =
+        access.Columns |> List.map (fun i -> row.[i])
+
+    /// 主キー列の値を取り出す。
+    let private primaryValuesOf (access: IndexAccess) (row: Row) =
+        access.Primary |> List.map (fun i -> row.[i])
+
+    /// 準備済み位置から索引キーを作る（行ごとの列名解決を避ける）。
+    let private indexKeyAt (access: IndexAccess) (row: Row) =
+        KeyBuilder.ofIndexAndPrimary (indexValuesOf access row) (primaryValuesOf access row)
+
+    /// 索引キーを追加する。
+    let private putIndexKeyOf (txn: Transaction) (access: IndexAccess) (row: Row) =
+        indexKeyAt access row
+        |> Result.map (fun key -> Transaction.put (RowDml.indexSpace access.Index) key EmptyIndexValue txn)
+
+    /// 索引キーを削除する。
+    let private removeIndexKeyOf (txn: Transaction) (access: IndexAccess) (row: Row) =
+        indexKeyAt access row
+        |> Result.map (fun key -> Transaction.remove (RowDml.indexSpace access.Index) key txn)
+
+    /// キーが同じならtxnをそのまま返す。
+    let private txnIfSameKeyOf (txn: Transaction) (space: string) (oldKey: byte array) (newKey: byte array) =
+        if Bytes.compare oldKey newKey = 0 then
+            txn
+        else
+            let removed = Transaction.remove space oldKey txn
+            Transaction.put space newKey EmptyIndexValue removed
+
+    /// 索引キーが変わったときだけ削除して追加する。
+    let private replaceIndexKeyOf (txn: Transaction) (access: IndexAccess) (oldRow: Row) (newRow: Row) =
+        indexKeyAt access oldRow
+        >>= fun oldKey ->
+            indexKeyAt access newRow
+            |> Result.map (fun newKey -> txnIfSameKeyOf txn (RowDml.indexSpace access.Index) oldKey newKey)
+
+    /// キー変更の4パターンを反映する。
+    let private applyKeyChangeOf (txn: Transaction) (access: IndexAccess) (oldRow: Row option) (newRow: Row option) =
+        match oldRow, newRow with
+        | None, None -> ret txn
+        | None, Some row -> putIndexKeyOf txn access row
+        | Some row, None -> removeIndexKeyOf txn access row
+        | Some oldValue, Some newValue -> replaceIndexKeyOf txn access oldValue newValue
+
+    /// 1つの索引について旧行→新行の差分を反映する。
+    let private applyOneIndexChange (txn: Transaction) (access: IndexAccess) (oldRow: Row option) (newRow: Row option) =
+        reserveUniqueOf txn access oldRow newRow
+        >>= fun reserved -> applyKeyChangeOf reserved access oldRow newRow
+
+    /// 旧行と新行の差分を索引へ反映する。
+    /// 同じ索引キーなら上書きだけ行い、キーが変わった場合だけ旧キーを削除する。
+    let private applyIndexChange
+        (txn: Transaction)
+        (accesses: IndexAccess list)
+        (oldRow: Row option)
+        (newRow: Row option)
+        =
+        accesses
+        |> foldOk (fun current access -> applyOneIndexChange current access oldRow newRow) txn
+
+    /// 索引差分を反映して上限を検査する。
+    let applyAndCheckOf (txn: Transaction) (accesses: IndexAccess list) (oldRow: Row option) (newRow: Row option) =
+        applyIndexChange txn accesses oldRow newRow >>= Transaction.checkLimit

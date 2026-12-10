@@ -233,6 +233,20 @@ module internal DmlOpsInsert =
                 checkUniqueIndexes schema row guard ctx guard.Added pkMask pk pkBytes (uniqueAccesses accesses)
                 |> Result.map (fun (pkBytes, added) -> pkBytes, { guard with Added = added })
 
+    /// 準備済み索引アクセスで1行をtransactionに積む（ホットパス用）。
+    let private insertWithKeyPrepared
+        (key: byte array)
+        (txn: Transaction)
+        (schema: TableSchema)
+        (accesses: IndexAccess list)
+        (row: Row)
+        =
+        result {
+            do! TableSchema.validateRow schema row
+            let next = Transaction.put (RowDml.tableSpace schema) key row txn
+            return! DmlOpsShared.applyAndCheckOf next accesses None (Some row)
+        }
+
     /// 行を書き込み、その後の状態で子の外部キーを検査する。
     let private insertWithKeyAndFk
         (ctx: ExecContext)
@@ -243,7 +257,7 @@ module internal DmlOpsInsert =
         (pkBytes: byte array)
         (row: Row)
         =
-        RowDml.insertWithKeyPrepared pkBytes txn schema accesses row
+        insertWithKeyPrepared pkBytes txn schema accesses row
         >>= fun next ->
             ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks row
             |> Result.map (fun () -> next)
