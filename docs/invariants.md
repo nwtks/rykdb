@@ -491,7 +491,7 @@ DATEと同日00:00UTCのTIMESTAMP）、格納側と探査側で同じ候補集�
   （Eq/Ne/Lt/Le/Gt/Ge、BETWEEN、INリスト）を対象にする。
 - 演算・関数・集約の結果は型を決めないので実行時の判定に委ねる。
 
-担保: `SqlValue.typesComparable`、`EvalPrepare.checkComparableTypes`、`compareValuesV`、
+担保: `SqlValueCompare.typesComparable`、`EvalPrepare.checkComparableTypes`、`compareValuesV`、
 `Binder.qualify`、`DmlOps.updateWith` / `deleteWith`。
 
 回帰テストは`SqlReference: 比較できない型は行が0件でも計画時にTypeError`を検査する。
@@ -1022,7 +1022,7 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 
 担保: `Decorrelate.rewrite` / `DecorrelateScalar.scalarSourceOf` /
 `DecorrelateSemi.semiInSourceOf` / `DecorrelateSemi.antiInSourceOf` /
-`DecorrelateMark.markSourceOf`、`Logical.SemiJoin` / `AntiJoin` / `MarkJoin`、`SqlValue.keyNormalize`。
+`DecorrelateMark.markSourceOf`、`Logical.SemiJoin` / `AntiJoin` / `MarkJoin`、`SqlValueCompare.keyNormalize`。
 
 回帰: `SqlReference: 相関EXISTS / NOT EXISTSはセミ・アンチ結合へ書き換えられる` /
 `SqlReference: 退避した右を持つセミ・アンチ結合も同じ結果を返す` /

@@ -11,7 +11,7 @@ module internal OpsDistinct =
 
     /// DISTINCTの符号化キー。
     let private distinctEncode (row: Row) =
-        match KeyBuilder.ofValues (Array.map SqlValue.keyNormalize row) with
+        match KeyBuilder.ofValues (Array.map SqlValueCompare.keyNormalize row) with
         | Error e -> DbErr e
         | Ok key -> DbOk key
 

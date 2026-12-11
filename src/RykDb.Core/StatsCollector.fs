@@ -202,7 +202,7 @@ module internal StatsCollector =
     let private accumulateValue (acc: StatsAccumulators) (histogramSamples: int) (position: int) (value: SqlValue) =
         bumpCount acc.ColumnSets.[position] (SqlLiteral.toSqlLiteral value)
 
-        match SqlValue.asNumeric value with
+        match SqlValueCompare.asNumeric value with
         | Some d ->
             let v = float d
             updateMinMax acc.MinMax position v

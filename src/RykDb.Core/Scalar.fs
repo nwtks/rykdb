@@ -199,7 +199,7 @@ module internal Scalar =
 
     /// 引数を文字列として扱う（NULL以外は表示形式に変換する）。
     let private asStr (v: SqlValue) =
-        match SqlValue.asText v with
+        match SqlValueCompare.asText v with
         | Some t -> t
         | None -> SqlValue.toDisplayString v
 

@@ -328,7 +328,7 @@ module internal ValueCodec =
             let flags = uint32 bits.[3]
             let scale = flags >>> 16 &&& 0xFFu
 
-            if scale > uint32 SqlValue.DecimalMaxScale || flags &&& 0x7F00FFFFu <> 0u then
+            if scale > uint32 SqlValueCompare.DecimalMaxScale || flags &&& 0x7F00FFFFu <> 0u then
                 err (DbError.corruption "ValueCodec: DECIMALのビット列が不正です")
             else
                 ret (System.Decimal bits |> SqlValue.Decimal, c)

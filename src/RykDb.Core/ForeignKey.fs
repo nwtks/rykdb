@@ -447,7 +447,7 @@ module internal ForeignKey =
 
     /// 2つの値がSQLの等値か。
     let private sameValue (a: SqlValue) (b: SqlValue) =
-        match SqlValue.compareValuesV a b with
+        match SqlValueCompare.compareValuesV a b with
         | DbOk 0 -> true
         | _ -> false
 

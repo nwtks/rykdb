@@ -31,9 +31,9 @@ let ``SqlValue.ensureLoaded: Unloadedは結果境界でエラー`` () =
         (SqlValue.ensureLoaded [| SqlValue.Int 1L; SqlValue.Unloaded |])
 
 [<Fact>]
-let ``SqlValue.dataType: UnloadedはInternalError`` () =
-    Assert.Equal<DataType>(DataType.Integer, ok (SqlValue.dataType (SqlValue.Int 1L)))
-    expectErrorKind ErrorKind.InternalError "Unloaded の型は取れない" (SqlValue.dataType SqlValue.Unloaded)
+let ``SqlValueCompare.dataType: UnloadedはInternalError`` () =
+    Assert.Equal<DataType>(DataType.Integer, ok (SqlValueCompare.dataType (SqlValue.Int 1L)))
+    expectErrorKind ErrorKind.InternalError "Unloaded の型は取れない" (SqlValueCompare.dataType SqlValue.Unloaded)
 
 [<Fact>]
 let ``DataType: 型タグの往復と未知タグの扱い`` () =
@@ -68,21 +68,21 @@ let ``DataType: 型タグの往復と未知タグの扱い`` () =
     expectErrorKind ErrorKind.CorruptionError "未知のタグは CorruptionError になるはず" (DataType.fromTag 200uy)
 
 [<Fact>]
-let ``SqlValue: asNumericはNaNと無限大を拒否する`` () =
-    Assert.True((SqlValue.asNumeric (SqlValue.Real System.Double.NaN)).IsNone)
-    Assert.True((SqlValue.asNumeric (SqlValue.Real System.Double.PositiveInfinity)).IsNone)
-    Assert.True((SqlValue.asNumeric (SqlValue.Real System.Double.NegativeInfinity)).IsNone)
-    Assert.Equal<decimal option>(Some 2.5M, SqlValue.asNumeric (SqlValue.Real 2.5))
-    Assert.Equal<decimal option>(Some 3M, SqlValue.asNumeric (SqlValue.Int 3L))
-    Assert.True((SqlValue.asNumeric (SqlValue.Real 1e30)).IsNone)
-    Assert.True((SqlValue.asNumeric (SqlValue.Text "3")).IsNone)
-    Assert.True((SqlValue.asNumeric SqlValue.Null).IsNone)
+let ``SqlValueCompare: asNumericはNaNと無限大を拒否する`` () =
+    Assert.True((SqlValueCompare.asNumeric (SqlValue.Real System.Double.NaN)).IsNone)
+    Assert.True((SqlValueCompare.asNumeric (SqlValue.Real System.Double.PositiveInfinity)).IsNone)
+    Assert.True((SqlValueCompare.asNumeric (SqlValue.Real System.Double.NegativeInfinity)).IsNone)
+    Assert.Equal<decimal option>(Some 2.5M, SqlValueCompare.asNumeric (SqlValue.Real 2.5))
+    Assert.Equal<decimal option>(Some 3M, SqlValueCompare.asNumeric (SqlValue.Int 3L))
+    Assert.True((SqlValueCompare.asNumeric (SqlValue.Real 1e30)).IsNone)
+    Assert.True((SqlValueCompare.asNumeric (SqlValue.Text "3")).IsNone)
+    Assert.True((SqlValueCompare.asNumeric SqlValue.Null).IsNone)
 
 [<Fact>]
-let ``SqlValue.asText: TextだけSome`` () =
-    Assert.Equal(Some "hi", SqlValue.asText (SqlValue.Text "hi"))
-    Assert.True((SqlValue.asText (SqlValue.Int 1L)).IsNone)
-    Assert.True((SqlValue.asText SqlValue.Null).IsNone)
+let ``SqlValueCompare.asText: TextだけSome`` () =
+    Assert.Equal(Some "hi", SqlValueCompare.asText (SqlValue.Text "hi"))
+    Assert.True((SqlValueCompare.asText (SqlValue.Int 1L)).IsNone)
+    Assert.True((SqlValueCompare.asText SqlValue.Null).IsNone)
 
 [<Fact>]
 let ``SqlValue.normalizeFloat: NaN以外はそのまま返す`` () =
@@ -244,8 +244,8 @@ let ``SqlValue.coerce: 不変換はtypeError`` () =
     expectErrorKind ErrorKind.TypeError "型エラーになるはず" (SqlValue.coerce DataType.Integer (SqlValue.Text "x"))
 
 [<Fact>]
-let ``SqlValue.typesComparable: compareValuesVと同じ組み合わせだけ比較できる`` () =
-    let comparable = SqlValue.typesComparable
+let ``SqlValueCompare.typesComparable: compareValuesVと同じ組み合わせだけ比較できる`` () =
+    let comparable = SqlValueCompare.typesComparable
 
     // NULLは3値論理でNULLになるのでどの型とも比べられる。
     for dt in [ DataType.Integer; DataType.Text; DataType.Boolean; DataType.Date ] do

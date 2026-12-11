@@ -451,7 +451,7 @@ module internal CostModel =
         (literal: SqlValue)
         (op: BinaryOp)
         =
-        match columnWithStatsOf statsOf columnExpr, SqlValue.asNumeric literal with
+        match columnWithStatsOf statsOf columnExpr, SqlValueCompare.asNumeric literal with
         | Some(_, column), Some n ->
             let v = float n
 
@@ -494,7 +494,7 @@ module internal CostModel =
 
     /// 数値リテラル。
     let private numericLiteral =
-        literalOf >> Option.bind (SqlValue.asNumeric >> Option.map float)
+        literalOf >> Option.bind (SqlValueCompare.asNumeric >> Option.map float)
 
     /// BETWEENの選択性（ヒストグラム優先、無ければmin/maxの線形補間）。
     let private betweenSelectivity

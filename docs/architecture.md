@@ -181,12 +181,14 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 #### 1. 基盤
 
-| モジュール  | 役割                                                                           |
-| ----------- | ------------------------------------------------------------------------------ |
-| `Errors`    | `DbError`、`ErrorKind`、`DbResult`、`protect`                                  |
-| `Types`     | `SqlValue`、型、3値論理、キー正規化、名前比較                                  |
-| `LoadedRow` | 行の型エイリアス`Row`と、結果境界の`LoadedRow`（`Unloaded`を含む行を拒否する） |
-| `ScanScope` | クエリ単位の資源台帳。走査・一時ファイルの後始末                               |
+| モジュール        | 役割                                                                           |
+| ----------------- | ------------------------------------------------------------------------------ |
+| `Errors`          | `DbError`、`ErrorKind`、`DbResult`、`protect`                                  |
+| `Types`           | 値・型・3値論理の定義、書式、名前比較、バイト順                                |
+| `SqlValueCompare` | SQL値の型・正規化・比較                                                        |
+| `SqlValue`        | SQL値モジュール。変換・表示・行操作。`SqlValueCompare` を再公開                |
+| `LoadedRow`       | 行の型エイリアス`Row`と、結果境界の`LoadedRow`（`Unloaded`を含む行を拒否する） |
+| `ScanScope`       | クエリ単位の資源台帳。走査・一時ファイルの後始末                               |
 
 #### 2. カーソル
 
@@ -647,7 +649,7 @@ FROM/JOINのサブクエリは派生テーブルとして計画し、
 実行は`UNION ALL`が枝の連結、`UNION`が連結後の重複除去（`OpsDistinct`）である。
 `INTERSECT` / `EXCEPT`は`OpsSetOp`が両入力を符号化キーで整列し、
 重複を落としてから1行ずつ突き合わせる（`ExtSort`が上限超過を退避する）。
-行の等値はDISTINCTと同じ`SqlValue.keyNormalize`の符号化キーで判定する。
+行の等値はDISTINCTと同じ`SqlValueCompare.keyNormalize`の符号化キーで判定する。
 
 #### 論理代数
 
@@ -758,7 +760,7 @@ decorrelationが作る。出力は左のみなので結合順の並べ替え対�
 ブロックごとに右を1回流す（段数は左行数/64）。
 NULLキーは一致しないので、アンチ結合でも左のNULLキー行はそのまま残る。
 
-キーの等値は`SqlValue.keyNormalize`（`DISTINCT` / `ValueSet`と同じ）で判定するので、
+キーの等値は`SqlValueCompare.keyNormalize`（`DISTINCT` / `ValueSet`と同じ）で判定するので、
 `INTEGER`と`DECIMAL`のように型が違っても同じ値なら一致する
 （無相関の`IN`と同じ等値。キーは左右で同じ符号化を使う）。
 
@@ -783,7 +785,7 @@ NULLキーは一致しないので、アンチ結合でも左のNULLキー行は
 
 相関（`whereOn`）に等値キーが無いときは、`IN`のキー（`keyOn`）で内側を引く。
 左右のキー列が比較できる型（`INTEGER` / `REAL` / `DECIMAL`、`DATE` と `TIMESTAMP` など）なら選ぶ。
-キーの等値は`DISTINCT` / `ValueSet`と同じ`SqlValue.keyNormalize`で判定するので、
+キーの等値は`DISTINCT` / `ValueSet`と同じ`SqlValueCompare.keyNormalize`で判定するので、
 `INTEGER 1`と`DECIMAL 1.0`は同じキーになる（無相関の`IN`と同じ等値）。
 内側はキーでハッシュ表に積み、キーがNULLの行は別に持つ。
 
@@ -1144,7 +1146,7 @@ runのk-way mergeは開いたrunを配列で持ち、選んだrunの先頭行だ
 置換は計画時に1回だけで、評価は行の列位置を引くだけである。
 
 `DISTINCT`と`GROUP BY`の同一性は符号化キーの一致で判定する。
-キーは`SqlValue.keyNormalize`でSQL等値の表現差（整数値のDECIMAL・往復可能なREAL・深夜0時UTCのTIMESTAMP）を
+キーは`SqlValueCompare.keyNormalize`でSQL等値の表現差（整数値のDECIMAL・往復可能なREAL・深夜0時UTCのTIMESTAMP）を
 揃えてから符号化する。
 REALの丸めが絡む値はREALのまま残す（等値が推移的でなくなるのを避ける）。
 GROUP BYの出力値は先頭出現の元の値を使い、型とスケールを保つ。

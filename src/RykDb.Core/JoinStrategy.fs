@@ -58,7 +58,13 @@ module internal JoinStrategy =
         match joinColumnIndex leftSchema l, joinColumnIndex rightSchema r with
         | Some li, Some ri ->
             match leftSchema.Columns.[li].DataType, rightSchema.Columns.[ri].DataType with
-            | Some lt, Some rt when (if mixed then SqlValue.typesComparable lt rt else lt = rt) -> Some(li, ri)
+            | Some lt, Some rt when
+                if mixed then
+                    SqlValueCompare.typesComparable lt rt
+                else
+                    lt = rt
+                ->
+                Some(li, ri)
             | _ -> None
         | _ -> None
 

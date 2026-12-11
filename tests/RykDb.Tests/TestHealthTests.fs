@@ -27,7 +27,7 @@ let ``テストデータ: 乱数生成器が実際に多様な値を返す`` () 
     let distinct =
         samples
         |> Array.map (fun v ->
-            (v |> SqlValue.dataType |> ok |> DataType.toSqlName)
+            (v |> SqlValueCompare.dataType |> ok |> DataType.toSqlName)
             + ":"
             + SqlLiteral.toSqlLiteral v)
         |> Set.ofArray
@@ -37,7 +37,7 @@ let ``テストデータ: 乱数生成器が実際に多様な値を返す`` () 
     // 10種すべての型が生成されていること（偏った生成器を検出する）
     let typesCovered =
         samples
-        |> Array.map (fun v -> v |> SqlValue.dataType |> ok |> DataType.toSqlName)
+        |> Array.map (fun v -> v |> SqlValueCompare.dataType |> ok |> DataType.toSqlName)
         |> Set.ofArray
 
     for t in

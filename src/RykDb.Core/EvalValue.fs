@@ -221,7 +221,7 @@ module internal EvalValue =
         if SqlValue.isNull a || SqlValue.isNull b then
             DbOk SqlValue.Null
         else
-            match SqlValue.compareValuesV a b with
+            match SqlValueCompare.compareValuesV a b with
             | DbErr e -> DbErr e
             | DbOk c -> DbOk(SqlValue.ofBool (applyComparison op c = TruthValue.True))
 
@@ -230,7 +230,7 @@ module internal EvalValue =
         if SqlValue.isNull a || SqlValue.isNull b then
             DbOk TruthValue.Unknown
         else
-            match SqlValue.compareValuesV a b with
+            match SqlValueCompare.compareValuesV a b with
             | DbErr e -> DbErr e
             | DbOk c -> DbOk(applyComparison op c)
 

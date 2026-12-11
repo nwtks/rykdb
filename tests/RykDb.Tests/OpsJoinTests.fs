@@ -190,7 +190,7 @@ let ``結合: 4つのアルゴリズムはNaNと -0.0を同じ扱いにする`` 
         )
 
     let compareReal (a: Row) (b: Row) =
-        match SqlValue.compareValuesV a.[0] b.[0] with
+        match SqlValueCompare.compareValuesV a.[0] b.[0] with
         | DbOk c -> c
         | DbErr _ -> 0
 

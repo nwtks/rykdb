@@ -33,7 +33,7 @@ module internal ValueKey =
         if d = 0M then
             0M
         else
-            d / SqlValue.DecimalNormalizationDivisor
+            d / SqlValueCompare.DecimalNormalizationDivisor
 
     /// 値をdecimalとして見る（数値型のみ）。
     let private asDecimalOf =
@@ -43,7 +43,7 @@ module internal ValueKey =
         | SqlValue.Real f when
             not (System.Double.IsNaN f)
             && not (System.Double.IsInfinity f)
-            && System.Math.Abs f <= SqlValue.DecimalMaxAsFloat
+            && System.Math.Abs f <= SqlValueCompare.DecimalMaxAsFloat
             ->
             Some(decimal f)
         | _ -> None
@@ -114,7 +114,7 @@ module private ValueSetSearch =
         else
             let mid = (lo + hi) / 2
 
-            match SqlValue.compareValuesV rows.[mid] v with
+            match SqlValueCompare.compareValuesV rows.[mid] v with
             | DbErr e -> Error e
             | DbOk 0 -> Ok true
             | DbOk c ->
@@ -170,7 +170,7 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
         else
             let mid = (lo + hi) / 2
 
-            match SqlValue.compareValuesV blocks.[mid].First v with
+            match SqlValueCompare.compareValuesV blocks.[mid].First v with
             | DbErr e -> Error e
             | DbOk c ->
                 if c <= 0 then
@@ -335,7 +335,7 @@ module internal ValueSet =
 
     /// 値の全順序比較（ソート用）。比較不能は検出済みなので0に倒す。
     let private compareValues (a: SqlValue array) (b: SqlValue array) =
-        match SqlValue.compareValuesForSortV a.[0] b.[0] with
+        match SqlValueCompare.compareValuesForSortV a.[0] b.[0] with
         | DbOk c -> c
         | DbErr _ -> 0
 
@@ -343,14 +343,14 @@ module internal ValueSet =
     /// 代表値1つでは推移的でない組合せ（Int vs ±Infinity）を見逃すため、
     /// 型クラスごとの代表値で全組合せを検査する。
     let private checkComparable (reps: (int * SqlValue) list) (row: SqlValue array) =
-        SqlValue.checkComparabilityRep reps row.[0]
+        SqlValueCompare.checkComparabilityRep reps row.[0]
 
     /// 代表値の集合へ1値を追加する。
     let private addComparableRepOf (acc: Result<(int * SqlValue) list, DbError>) (v: SqlValue) =
         match acc with
         | Error e -> Error e
         | Ok reps ->
-            match SqlValue.checkComparabilityRep reps v with
+            match SqlValueCompare.checkComparabilityRep reps v with
             | DbErr e -> Error e
             | DbOk reps' -> Ok reps'
 
@@ -576,7 +576,7 @@ module internal ValueSet =
             if SqlValue.isNull v then
                 scanValues budget set used true nxt
             else
-                let key = SqlValue.keyNormalize v
+                let key = SqlValueCompare.keyNormalize v
 
                 if set.Add key then
                     let size = entryBytesOf key

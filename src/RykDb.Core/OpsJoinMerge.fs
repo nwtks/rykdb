@@ -84,7 +84,7 @@ module internal OpsJoinMerge =
         if i >= leftKeys.Length then
             DbOk 0
         else
-            match SqlValue.compareValuesV left.[leftKeys.[i]] right.[rightKeys.[i]] with
+            match SqlValueCompare.compareValuesV left.[leftKeys.[i]] right.[rightKeys.[i]] with
             | DbErr e -> DbErr e
             | DbOk 0 -> compareKeyVectors (i + 1) leftKeys left rightKeys right
             | DbOk c -> DbOk c

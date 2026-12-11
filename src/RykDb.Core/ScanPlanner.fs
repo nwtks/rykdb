@@ -178,7 +178,7 @@ module internal ScanPlanner =
 
     /// リテラルの型が列の宣言型と合うか。
     let private scanTypeMatches (schema: TableSchema) (colName: string) (value: SqlValue) =
-        match SqlValue.dataType value with
+        match SqlValueCompare.dataType value with
         | Ok t ->
             schema.Columns
             |> List.exists (fun c -> SqlName.equal c.Name colName && c.DataType = t)
@@ -342,7 +342,7 @@ module internal ScanPlanner =
         |> List.tryFindIndex (fun n -> SqlName.equal n name)
         |> Option.exists (fun pos ->
             pos < values.Length
-            && match SqlValue.compareValuesV values.[pos] value with
+            && match SqlValueCompare.compareValuesV values.[pos] value with
                | DbOk 0 -> true
                | _ -> false)
 

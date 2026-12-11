@@ -3,7 +3,7 @@
 //
 // UNION ALLは枝の単純な連結（`Op.append`）なのでOptimizerが行う。
 // ここでは重複を除くUNION、INTERSECT、EXCEPTを実装する。
-// 行の等値はDISTINCTと同じ `SqlValue.keyNormalize` + KeyBuilderの符号化キーで判定する。
+// 行の等値はDISTINCTと同じ `SqlValueCompare.keyNormalize` + KeyBuilderの符号化キーで判定する。
 // INTERSECT / EXCEPTは両入力を符号化キー順に整列し（ExtSortが上限超過を退避する）、
 // 重複を落としてから1行ずつ突き合わせる。
 // ===========================================================================
@@ -19,7 +19,7 @@ module internal OpsSetOp =
 
     /// 行の符号化キーを作る。
     let private keyBytesOf (row: Row) =
-        KeyBuilder.ofValues (Array.map SqlValue.keyNormalize row)
+        KeyBuilder.ofValues (Array.map SqlValueCompare.keyNormalize row)
 
     /// 行末に符号化キーを足した行。
     /// 整列と突き合わせの間だけキーを保持し、出力の直前に剥がす。

@@ -77,7 +77,7 @@ module internal OpsAggregate =
     /// DISTINCT判定用の正規化キーを作る。
     let private aggSeenKeyOf (value: SqlValue option) =
         match value with
-        | Some v when not (SqlValue.isNull v) -> Some(SqlValue.keyNormalize v)
+        | Some v when not (SqlValue.isNull v) -> Some(SqlValueCompare.keyNormalize v)
         | _ -> None
 
     /// 既に見た値か。
@@ -230,7 +230,7 @@ module internal OpsAggregate =
         | SqlValue.Real f -> aggAddReal acc bump newSeen f
         | SqlValue.Int _
         | SqlValue.Decimal _ ->
-            match SqlValue.asNumeric v with
+            match SqlValueCompare.asNumeric v with
             | Some d -> aggAddNumeric acc bump newSeen d
             | None -> DbErr(DbError.internalError "数値の変換に失敗しました（内部不整合）")
         | _ -> aggSumTypeError acc v
@@ -242,7 +242,7 @@ module internal OpsAggregate =
         match cur with
         | None -> DbOk { updated with Min = Some v }
         | Some c ->
-            match SqlValue.compareValuesV v c with
+            match SqlValueCompare.compareValuesV v c with
             | DbErr e -> DbErr e
             | DbOk x ->
                 if x < 0 then
@@ -257,7 +257,7 @@ module internal OpsAggregate =
         match cur with
         | None -> DbOk { updated with Max = Some v }
         | Some c ->
-            match SqlValue.compareValuesV v c with
+            match SqlValueCompare.compareValuesV v c with
             | DbErr e -> DbErr e
             | DbOk x ->
                 if x > 0 then
@@ -730,7 +730,7 @@ module internal OpsAggregate =
         EvalPrepare.prepare schema (groupBy @ (aggs |> List.map (fun (_, _, _, e) -> e)))
 
     /// GROUP BYキーの正規化関数。
-    let private aggNormalizeKeyOf = Array.map SqlValue.keyNormalize
+    let private aggNormalizeKeyOf = Array.map SqlValueCompare.keyNormalize
 
     /// Seenのバイト数を見積もる。
     let private aggSeenBytesOf =

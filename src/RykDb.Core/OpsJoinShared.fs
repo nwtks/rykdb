@@ -23,7 +23,7 @@ module internal OpsJoinShared =
     /// 結合キーをSQLの等値（`DISTINCT` / `ValueSet` と同じ `keyNormalize`）で符号化する。
     /// 型が違うキー（INTEGERとDECIMAL）でも同じ値なら同じキーになる。
     let encodeNormalizedKey (row: Row) (keys: int array) =
-        KeyBuilder.ofValues (keys |> Array.map (fun i -> SqlValue.keyNormalize row.[i]))
+        KeyBuilder.ofValues (keys |> Array.map (fun i -> SqlValueCompare.keyNormalize row.[i]))
 
     /// 等値結合のキーがNULLを含むか（SQLではNULLは一致しない）。
     let hasNullKey (row: Row) =

@@ -750,12 +750,12 @@ let randomValue () =
 
 /// 値どうしの比較。
 let compareValues (a: SqlValue) (b: SqlValue) =
-    SqlValue.compareValuesV a b |> DbResult.toResult
+    SqlValueCompare.compareValuesV a b |> DbResult.toResult
 
 /// テスト用の全順序。型順位 → 同一型内はSQL比較。
 let compareForSort (a: SqlValue) (b: SqlValue) =
-    let ra = a |> SqlValue.dataType |> ok |> DataType.rank
-    let rb = b |> SqlValue.dataType |> ok |> DataType.rank
+    let ra = a |> SqlValueCompare.dataType |> ok |> DataType.rank
+    let rb = b |> SqlValueCompare.dataType |> ok |> DataType.rank
 
     if ra <> rb then
         compare ra rb
@@ -781,7 +781,7 @@ let compareKeyBytes (a: byte[]) (b: byte[]) =
 let render (vs: SqlValue[]) =
     vs
     |> Array.map (fun v ->
-        (v |> SqlValue.dataType |> ok |> DataType.toSqlName)
+        (v |> SqlValueCompare.dataType |> ok |> DataType.toSqlName)
         + ":"
         + SqlLiteral.toSqlLiteral v)
 
@@ -1033,7 +1033,7 @@ module OpsJoinFixtures =
                 | SqlValue.Null, _ -> -1
                 | _, SqlValue.Null -> 1
                 | x, y ->
-                    match SqlValue.compareValuesV x y with
+                    match SqlValueCompare.compareValuesV x y with
                     | DbOk 0 -> go (i + 1)
                     | DbOk c -> c
                     | DbErr _ -> 0
@@ -1060,7 +1060,7 @@ module OpsJoinFixtures =
                 if i >= keys.Length then
                     true
                 else
-                    match SqlValue.compareValuesV row.[keys.[i]] key.[i] with
+                    match SqlValueCompare.compareValuesV row.[keys.[i]] key.[i] with
                     | DbOk 0 -> go (i + 1)
                     | _ -> false
 

@@ -93,11 +93,11 @@ module internal OpsSort =
     let private sortCheckRepOf (i: int) (acc: Map<int, (int * SqlValue) list>) (v: SqlValue) =
         match Map.tryFind i acc with
         | None ->
-            match SqlValue.checkComparabilityRep [] v with
+            match SqlValueCompare.checkComparabilityRep [] v with
             | DbErr e -> DbErr e
             | DbOk reps -> DbOk(Map.add i reps acc)
         | Some reps ->
-            match SqlValue.checkComparabilityRep reps v with
+            match SqlValueCompare.checkComparabilityRep reps v with
             | DbErr e -> DbErr e
             | DbOk reps' -> DbOk(Map.add i reps' acc)
 
@@ -126,7 +126,7 @@ module internal OpsSort =
 
     /// ソートキー1つを比較する（0は「次のキーへ」を表す）。
     let private sortCompareOne (i: int) (dir: SortDirection) (a: Row) (b: Row) =
-        match SqlValue.compareValuesForSortV a.[i] b.[i] with
+        match SqlValueCompare.compareValuesForSortV a.[i] b.[i] with
         | DbErr _ -> 0
         | DbOk c ->
             if c = 0 then

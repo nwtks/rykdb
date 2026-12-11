@@ -684,7 +684,7 @@ type EvalBenchmarks() =
 
     [<Benchmark>]
     member _.CompareValuesV() =
-        match SqlValue.compareValuesV compareA compareB with
+        match SqlValueCompare.compareValuesV compareA compareB with
         | DbOk _ -> ()
         | DbErr _ -> failwith "比較できませんでした"
 

@@ -287,15 +287,15 @@ module internal EvalPrepare =
         function
         | Expr.Column c -> comparableColumnType schema c
         | Expr.Name n -> comparableColumnType schema { Qualifier = None; Name = n }
-        | Expr.Literal l -> SqlValue.dataType l.ToSqlValue |> Result.toOption
-        | Expr.Value v -> SqlValue.dataType v |> Result.toOption
+        | Expr.Literal l -> SqlValueCompare.dataType l.ToSqlValue |> Result.toOption
+        | Expr.Value v -> SqlValueCompare.dataType v |> Result.toOption
         | Expr.Cast(_, dt) -> Some dt
         | _ -> None
 
     /// 2つの式が比較可能か検査する。
     let private comparableCheck (schema: Schema) (a: Expr) (b: Expr) =
         match comparableSimpleType schema a, comparableSimpleType schema b with
-        | Some ta, Some tb when not (SqlValue.typesComparable ta tb) ->
+        | Some ta, Some tb when not (SqlValueCompare.typesComparable ta tb) ->
             sprintf "型 '%s' と '%s' は比較できません" (DataType.toSqlName ta) (DataType.toSqlName tb)
             |> DbError.typeError
             |> err

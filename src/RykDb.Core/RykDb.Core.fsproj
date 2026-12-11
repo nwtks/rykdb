@@ -10,6 +10,8 @@
     <!-- 1. 基盤 -->
     <Compile Include="Errors.fs" />
     <Compile Include="Types.fs" />
+    <Compile Include="SqlValueCompare.fs" />
+    <Compile Include="SqlValue.fs" />
     <Compile Include="LoadedRow.fs" />
     <Compile Include="ScanScope.fs" />
     <!-- 2. カーソル -->

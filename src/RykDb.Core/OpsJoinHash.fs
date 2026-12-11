@@ -384,7 +384,7 @@ module internal OpsJoinHash =
             | SqlValue.Null, _ -> -1
             | _, SqlValue.Null -> 1
             | x, y ->
-                match SqlValue.compareValuesV x y with
+                match SqlValueCompare.compareValuesV x y with
                 | DbOk 0 -> compareKeyRowsAt (i + 1) keys a b
                 | DbOk c -> c
                 | DbErr _ -> 0
@@ -397,7 +397,7 @@ module internal OpsJoinHash =
         match acc with
         | Error e -> Error e
         | Ok rs ->
-            match SqlValue.checkComparabilityRep rs row.[i] with
+            match SqlValueCompare.checkComparabilityRep rs row.[i] with
             | DbErr e -> Error e
             | DbOk rs' -> Ok rs'
 

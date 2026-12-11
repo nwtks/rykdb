@@ -179,7 +179,7 @@ ValueSetで表せない相関`EXISTS` / `NOT EXISTS`は、`Decorrelate.rewrite`�
   `IN`のキー等値まで混ぜると、相関が非等値のときにキーが作れず入れ子ループへ落ちる
   （1000×1000で464ms → 42ms）。
 - 相関が非等値のときは`IN`のキー（`keyOn`）で内側を引く（`HashJoin(in)`）。
-  キーの符号化は`SqlValue.keyNormalize`（`DISTINCT` / `ValueSet`と同じ）なので、`INTEGER 1`と`DECIMAL 1.0`は同じキーになる。
+  キーの符号化は`SqlValueCompare.keyNormalize`（`DISTINCT` / `ValueSet`と同じ）なので、`INTEGER 1`と`DECIMAL 1.0`は同じキーになる。
   `KeyBuilder`の素の符号化は型タグを持つため、そのまま使うと型違いが静かに0行になる。
   `IN`のNULLはキーがNULLの行を別に持ち、`whereOn`を通るかで判定する。
 - `IN`のキー等値とNULL条件は残差として候補ごとに評価する。
