@@ -110,29 +110,6 @@ let ``ForeignKey.resolveCreatedTable: 複合主キーを列の定義順で参照
             (execSql db4 "INSERT INTO c VALUES (11, 1, 3)"))
 
 [<Fact>]
-let ``ForeignKey: カタログを再オープンしても定義が残る`` () =
-    withDir "fk-persist" (fun dir ->
-        let db1 = ok (Session.OpenWithSync(dir, SessionOptions.Default))
-        let db2 = exec db1 "CREATE TABLE p (id INTEGER PRIMARY KEY)"
-
-        let db3 =
-            exec db2 "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p)"
-
-        let db4 = exec db3 "INSERT INTO p VALUES (1)"
-        let db5 = exec db4 "INSERT INTO c VALUES (1, 1)"
-        ok (db5.Close()) |> ignore
-
-        let db6 = ok (Session.OpenWithSync(dir, SessionOptions.Default))
-
-        try
-            expectErrorKind
-                ErrorKind.ConstraintViolation
-                "再オープン後に FK が効きません"
-                (execSql db6 "INSERT INTO c VALUES (2, 2)")
-        finally
-            ok (db6.Close()) |> ignore)
-
-[<Fact>]
 let ``ForeignKey.checkChildRow: 親の行が無いINSERTは文全体を取り消す`` () =
     withParentChild "fk-insert" (fun db0 ->
         let db1 = exec db0 "INSERT INTO p VALUES (1, 'a')"
@@ -264,7 +241,7 @@ let ``ForeignKey.checkParentDelete: 子の主キーが外部キーのときも�
         expectErrorKind ErrorKind.ConstraintViolation "主キー経由の参照を検出できません" (execSql db4 "DELETE FROM p WHERE id = 1"))
 
 [<Fact>]
-let ``ForeignKey.checkParentDeletes: 複数行の親DELETEは子の参照を1回の走査で検出する`` () =
+let ``ForeignKey.checkParentDeletes: 複数行の親DELETEで子の参照を検出して1行も消さない`` () =
     withParentChild "fk-delete-batch" (fun db0 ->
         let db1 = exec db0 "INSERT INTO p VALUES (1, 'a'), (2, 'b'), (3, 'c')"
         let db2 = exec db1 "INSERT INTO c VALUES (10, 2)"
@@ -377,3 +354,26 @@ let ``ForeignKey: ALTER TABLE ADD COLUMNでREFERENCESは指定できない`` () 
             ErrorKind.ConstraintViolation
             "ADD COLUMN で REFERENCES を受け付けました"
             (execSql db0 "ALTER TABLE c ADD COLUMN pid2 INTEGER REFERENCES p (id)"))
+
+[<Fact>]
+let ``ForeignKey: カタログを再オープンしても定義が残る`` () =
+    withDir "fk-persist" (fun dir ->
+        let db1 = ok (Session.OpenWithSync(dir, SessionOptions.Default))
+        let db2 = exec db1 "CREATE TABLE p (id INTEGER PRIMARY KEY)"
+
+        let db3 =
+            exec db2 "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p)"
+
+        let db4 = exec db3 "INSERT INTO p VALUES (1)"
+        let db5 = exec db4 "INSERT INTO c VALUES (1, 1)"
+        ok (db5.Close()) |> ignore
+
+        let db6 = ok (Session.OpenWithSync(dir, SessionOptions.Default))
+
+        try
+            expectErrorKind
+                ErrorKind.ConstraintViolation
+                "再オープン後に FK が効きません"
+                (execSql db6 "INSERT INTO c VALUES (2, 2)")
+        finally
+            ok (db6.Close()) |> ignore)

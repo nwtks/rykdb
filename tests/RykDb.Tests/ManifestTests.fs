@@ -40,7 +40,7 @@ let private writeCurrentSlot (dir: string) (slot: string) (manifestNumber: Manif
     System.IO.File.WriteAllText(System.IO.Path.Combine(dir, slot), sprintf "%s %08X\n" name checksum)
 
 [<Fact>]
-let ``Manifest: 新規作成とCURRENTの内容`` () =
+let ``Manifest: 新規作成はMANIFEST番号1と空のVersionを返す`` () =
     withDir "manifest-new" (fun dir ->
         let version, manifestNumber = ok (Manifest.openVerified dir)
         Assert.Equal<ManifestNumber>(1L<manifestNo>, manifestNumber)

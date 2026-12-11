@@ -99,13 +99,6 @@ let private validate (m: TransactionManager) =
         return ()
     }
 
-/// rootの重複を避ける（xUnitはテストクラス単位で並列に走る）。
-let private freshRoot (tag: string) =
-    System.IO.Path.Combine(
-        System.IO.Path.GetTempPath(),
-        sprintf "%s-%d-%s" tag System.DateTime.UtcNow.Ticks (System.Guid.NewGuid().ToString "N")
-    )
-
 /// エラー内容を見るテスト用（成功したらテストを落とす）。
 let private errorOf (r: Result<'a, DbError>) =
     match r with
@@ -121,7 +114,7 @@ let ``Transaction.create: 空のtransaction`` () =
     Assert.True(Map.isEmpty txn.Buffers)
 
 [<Fact>]
-let ``Transaction.put / remove: Writesに反映される`` () =
+let ``Transaction.put / remove: Buffersに反映される`` () =
     let snap = { Snapshot.SeqNo = 0UL }
     let txn0 = Transaction.create 1UL<txnId> snap
     let txn1 = Transaction.put "t:people" (rowKey 1) [| SqlValue.Int 1L |] txn0
@@ -141,6 +134,177 @@ let ``Transaction.put: 同じtransaction内の二重書き込みは1件になる
     let batches, _ = Transaction.toEntries 1UL txn
     let total = batches |> List.sumBy (fun (_, es) -> Array.length es)
     Assert.Equal(1, total)
+
+[<Fact>]
+let ``Transaction: putしたキー・行配列を後から書き換えてもバッファは保たれる`` () =
+    let key = rowKey 1
+    let row = [| SqlValue.Int 1L |]
+
+    let txn =
+        Transaction.put "t:x" key row (Transaction.create 1UL<txnId> (snapshot (TransactionManager.create ())))
+
+    // putの後に呼び出し側が配列を書き換える（所有権を越えた変更）。
+    key.[0] <- 0xFFuy
+    row.[0] <- SqlValue.Int 999L
+
+    match Transaction.tryFind "t:x" (rowKey 1) txn with
+    | Some(Some v) -> Assert.Equal<int64>(1L, asInt v.[0])
+    | Some None -> Assert.Fail "put した行が tombstone になった"
+    | None -> Assert.Fail "put したキーが見つからない（バッファが壊れた）"
+
+[<Fact>]
+let ``Transaction: ApproxBytesは値の上書きで減る`` () =
+    let snap = { Snapshot.SeqNo = 0UL }
+    let txn0 = Transaction.create 1UL<txnId> snap
+
+    let txn1 =
+        Transaction.put "t:x" [| 1uy |] [| SqlValue.Text(System.String('x', 1000)) |] txn0
+
+    let txn2 = Transaction.put "t:x" [| 1uy |] [| SqlValue.Text "x" |] txn1
+    Assert.True(txn2.ApproxBytes < txn1.ApproxBytes)
+
+[<Fact>]
+let ``Transaction.conflictKey: keyspaceとkeyを連結`` () =
+    let k = Transaction.conflictKey "t:people" (rowKey 1)
+    Assert.True(k.StartsWith "t:people:")
+
+[<Fact>]
+let ``Transaction.slotsOf: キーはBytes.compareの昇順で返る`` () =
+    let txn0 = Transaction.create 1UL<txnId> { Snapshot.SeqNo = 0UL }
+    // Mapの構造比較はbyte[] を長さ優先で並べるため、辞書順では後ろに来る
+    // 短いキーが先に来る。ストア走査と同じ順序で返さないと索引マージが壊れる。
+    let keys = [ [| 2uy |]; [| 1uy; 0uy |]; [| 1uy |]; [| 1uy; 255uy |] ]
+    let txn = keys |> List.fold (fun t k -> Transaction.put "t:x" k [||] t) txn0
+    let actual = Transaction.slotsOf "t:x" txn |> List.map fst
+    let expected = keys |> List.sortWith Bytes.compare
+    Assert.Equal<int>(expected.Length, actual.Length)
+    Assert.True(List.forall2 (fun a b -> Bytes.compare a b = 0) expected actual)
+
+[<Fact>]
+let ``Transaction.reserveUnique: 同じ索引値の予約は1件にまとまる`` () =
+    let txn0 = Transaction.create 1UL<txnId> { Snapshot.SeqNo = 0UL }
+    let key = KeyBuilder.ofValues [| SqlValue.Text "x@example.com" |] |> ok
+    let txn1 = Transaction.reserveUnique "idx_email" key txn0
+    let txn2 = Transaction.reserveUnique "idx_email" key txn1
+    Assert.Equal(1, txn2.Reservations.Count)
+    Assert.Equal(txn1.ApproxBytes, txn2.ApproxBytes)
+
+[<Fact>]
+let ``Transaction.reserveUnique: 同じ値の再予約は参照カウントだけ増える`` () =
+    let txn0 = Transaction.create 1UL<txnId> { Snapshot.SeqNo = 0UL }
+    let key = KeyBuilder.ofValues [| SqlValue.Text "x@example.com" |] |> ok
+    let txn1 = Transaction.reserveUnique "idx_email" key txn0
+    let txn2 = Transaction.reserveUnique "idx_email" key txn1
+    Assert.Equal(1, txn2.Reservations.Count)
+    Assert.Equal(txn1.ApproxBytes, txn2.ApproxBytes)
+
+    let txn3 = Transaction.releaseUnique "idx_email" key txn2
+    Assert.Equal(1, txn3.Reservations.Count)
+    Assert.Equal(txn1.ApproxBytes, txn3.ApproxBytes)
+
+    let txn4 = Transaction.releaseUnique "idx_email" key txn3
+    Assert.Equal(0, txn4.Reservations.Count)
+    Assert.Equal(txn0.ApproxBytes, txn4.ApproxBytes)
+
+[<Fact>]
+let ``Transaction.releaseUnique: 存在しない予約は無視する`` () =
+    let txn = Transaction.create 1UL<txnId> { Snapshot.SeqNo = 0UL }
+    let key = KeyBuilder.ofValues [| SqlValue.Text "missing" |] |> ok
+    let released = Transaction.releaseUnique "idx_email" key txn
+    Assert.Equal(0, released.Reservations.Count)
+    Assert.Equal(txn.ApproxBytes, released.ApproxBytes)
+
+[<Fact>]
+let ``Transaction.writeKeys: 書き込みキーを返す`` () =
+    let snap = { Snapshot.SeqNo = 0UL }
+    let txn0 = Transaction.create 1UL<txnId> snap
+    let txn1 = Transaction.put "t:people" (rowKey 1) [| SqlValue.Int 1L |] txn0
+    let keys = Transaction.writeKeys txn1
+    Assert.Equal(1, keys.Count)
+
+[<Fact>]
+let ``Transaction: read-onlyなtransactionはkeysが空`` () =
+    let mgr = TransactionManager.create ()
+    let _, txn = TransactionManager.beginTxn mgr
+    Assert.Empty(Transaction.writeKeys txn)
+
+[<Fact>]
+let ``Transaction.putAdvisory: 競合キーにもLastCommittedにも入らない`` () =
+    let mgr0 = TransactionManager.create ()
+    // readerが居る間はLastCommittedが掃除されないので、履歴に残るかを見られる。
+    let mgr1, reader = TransactionManager.beginTxn mgr0
+    let mgr2, txnA = TransactionManager.beginTxn mgr1
+    let mgr3, txnB = TransactionManager.beginTxn mgr2
+    let key = [| 1uy |]
+    let txnA = Transaction.putAdvisory "c:stats:t" key [| SqlValue.Int 1L |] txnA
+    let txnB = Transaction.putAdvisory "c:stats:t" key [| SqlValue.Int 2L |] txnB
+    // 助言の書き込みは競合キーに含まれない（物理エントリはcommitで書く）。
+    Assert.Empty(Transaction.writeKeys txnA)
+
+    let batches, _ = Transaction.toEntries 1UL txnA
+    Assert.Equal(1, batches |> List.sumBy (fun (_, entries) -> entries.Length))
+
+    // 同じ統計キーを書いても2つのtransactionは両方commitでき、
+    // 統計キーはLastCommittedに残らない。
+    let mgr4, _, _ = ok (TransactionManager.commit txnA mgr3)
+    Assert.Equal(0, mgr4.LastCommitted.Count)
+
+    let mgr5, _, _ = ok (TransactionManager.commit txnB mgr4)
+    Assert.Equal(0, mgr5.LastCommitted.Count)
+
+    let mgr6 = TransactionManager.abort reader mgr5
+    Assert.Equal(0, mgr6.LastCommitted.Count)
+
+[<Fact>]
+let ``TransactionManager.activeSnapshot: 最古のactive snapshotを返す`` () =
+    let mgr = TransactionManager.create ()
+    // activeが無ければ「次のSeqNo」
+    Assert.Equal<uint64>(1UL, TransactionManager.activeSnapshot mgr)
+
+    let mgr1, t1 = TransactionManager.beginTxn mgr
+    Assert.Equal<uint64>(0UL, TransactionManager.activeSnapshot mgr1)
+
+    let t1 = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] t1
+    let mgr2, _, _ = TransactionManager.commit t1 mgr1 |> ok
+    Assert.Equal<uint64>(2UL, TransactionManager.activeSnapshot mgr2)
+
+    // t2 (snapshot 1) が残っている間は、t3がcommitしても境界は1のまま
+    let mgr3, t2 = TransactionManager.beginTxn mgr2
+    let mgr4, t3 = TransactionManager.beginTxn mgr3
+    let t3 = Transaction.put "t:y" [| 2uy |] [| SqlValue.Int 2L |] t3
+    let mgr5, _, _ = TransactionManager.commit t3 mgr4 |> ok
+    Assert.Equal<uint64>(1UL, TransactionManager.activeSnapshot mgr5)
+
+    let mgr6 = TransactionManager.abort t2 mgr5
+    Assert.Equal<uint64>(3UL, TransactionManager.activeSnapshot mgr6)
+
+    // SeqNoが上限なら +1しない
+    let saturated =
+        { TransactionManager.create () with
+            LastCommitSeqNo = System.UInt64.MaxValue
+        }
+
+    Assert.Equal<uint64>(System.UInt64.MaxValue, TransactionManager.activeSnapshot saturated)
+
+[<Fact>]
+let ``TransactionManager.status: 長いtransactionがある間はLastCommittedのキー数が見える`` () =
+    let mgr = TransactionManager.create ()
+    let mgr, reader = TransactionManager.beginTxn mgr
+    let mgr, writer = TransactionManager.beginTxn mgr
+    let writer = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] writer
+    let mgr, commitSeq, _ = ok (TransactionManager.commit writer mgr)
+    let observed = TransactionManager.status mgr
+    Assert.Equal(1, observed.ActiveCount)
+    Assert.Equal(1, observed.LastCommittedKeys)
+    Assert.Equal<uint64>(reader.Snapshot.SeqNo, observed.OldestActiveSnapshot)
+    Assert.Equal<uint64>(commitSeq, observed.LastCommitSeqNo)
+    Assert.Equal<uint64>(mgr.NextSeqNo, observed.NextSeqNo)
+
+    // readerを捨てて次のcommitをすると、LastCommittedが掃除される
+    let mgr = TransactionManager.abort reader mgr
+    let mgr, t = TransactionManager.beginTxn mgr
+    let mgr, _, _ = ok (TransactionManager.commit t mgr)
+    Assert.Equal(0, (TransactionManager.status mgr).LastCommittedKeys)
 
 [<Fact>]
 let ``TransactionManager.commit: バッファ上限を超えるとcommitできない`` () =
@@ -195,87 +359,6 @@ let ``TransactionManager.commit: SeqNoの上限に達するとCapacityError`` ()
     expectErrorKind ErrorKind.CapacityError "NextSeqNo が上限のときに commit できてしまう" (TransactionManager.commit txn mgr)
 
 [<Fact>]
-let ``Transaction: putしたキー・行配列を後から書き換えてもバッファは保たれる`` () =
-    let key = rowKey 1
-    let row = [| SqlValue.Int 1L |]
-
-    let txn =
-        Transaction.put "t:x" key row (Transaction.create 1UL<txnId> (snapshot (TransactionManager.create ())))
-
-    // putの後に呼び出し側が配列を書き換える（所有権を越えた変更）。
-    key.[0] <- 0xFFuy
-    row.[0] <- SqlValue.Int 999L
-
-    match Transaction.tryFind "t:x" (rowKey 1) txn with
-    | Some(Some v) -> Assert.Equal<int64>(1L, asInt v.[0])
-    | Some None -> Assert.Fail "put した行が tombstone になった"
-    | None -> Assert.Fail "put したキーが見つからない（バッファが壊れた）"
-
-[<Fact>]
-let ``Transaction: ApproxBytesは値の上書きで減る`` () =
-    let snap = { Snapshot.SeqNo = 0UL }
-    let txn0 = Transaction.create 1UL<txnId> snap
-
-    let txn1 =
-        Transaction.put "t:x" [| 1uy |] [| SqlValue.Text(System.String('x', 1000)) |] txn0
-
-    let txn2 = Transaction.put "t:x" [| 1uy |] [| SqlValue.Text "x" |] txn1
-    Assert.True(txn2.ApproxBytes < txn1.ApproxBytes)
-
-[<Fact>]
-let ``Transaction.conflictKey: keyspaceとkeyを連結`` () =
-    let k = Transaction.conflictKey "t:people" (rowKey 1)
-    Assert.True(k.StartsWith "t:people:")
-
-[<Fact>]
-let ``Transaction.slotsOf: キーはBytes.compareの昇順で返る`` () =
-    let txn0 = Transaction.create 1UL<txnId> { Snapshot.SeqNo = 0UL }
-
-    // Mapの構造比較はbyte[] を長さ優先で並べるため、辞書順では後ろに来る
-    // 短いキーが先に来る。ストア走査と同じ順序で返さないと索引マージが壊れる。
-    let keys = [ [| 2uy |]; [| 1uy; 0uy |]; [| 1uy |]; [| 1uy; 255uy |] ]
-
-    let txn = keys |> List.fold (fun t k -> Transaction.put "t:x" k [||] t) txn0
-    let actual = Transaction.slotsOf "t:x" txn |> List.map fst
-    let expected = keys |> List.sortWith Bytes.compare
-    Assert.Equal<int>(expected.Length, actual.Length)
-    Assert.True(List.forall2 (fun a b -> Bytes.compare a b = 0) expected actual)
-
-[<Fact>]
-let ``Transaction.reserveUnique: 同じ索引値の予約は1件にまとまる`` () =
-    let txn0 = Transaction.create 1UL<txnId> { Snapshot.SeqNo = 0UL }
-    let key = KeyBuilder.ofValues [| SqlValue.Text "x@example.com" |] |> ok
-    let txn1 = Transaction.reserveUnique "idx_email" key txn0
-    let txn2 = Transaction.reserveUnique "idx_email" key txn1
-    Assert.Equal(1, txn2.Reservations.Count)
-    Assert.Equal(txn1.ApproxBytes, txn2.ApproxBytes)
-
-[<Fact>]
-let ``Transaction.reserveUnique: 同じ値の再予約は参照カウントだけ増える`` () =
-    let txn0 = Transaction.create 1UL<txnId> { Snapshot.SeqNo = 0UL }
-    let key = KeyBuilder.ofValues [| SqlValue.Text "x@example.com" |] |> ok
-    let txn1 = Transaction.reserveUnique "idx_email" key txn0
-    let txn2 = Transaction.reserveUnique "idx_email" key txn1
-    Assert.Equal(1, txn2.Reservations.Count)
-    Assert.Equal(txn1.ApproxBytes, txn2.ApproxBytes)
-
-    let txn3 = Transaction.releaseUnique "idx_email" key txn2
-    Assert.Equal(1, txn3.Reservations.Count)
-    Assert.Equal(txn1.ApproxBytes, txn3.ApproxBytes)
-
-    let txn4 = Transaction.releaseUnique "idx_email" key txn3
-    Assert.Equal(0, txn4.Reservations.Count)
-    Assert.Equal(txn0.ApproxBytes, txn4.ApproxBytes)
-
-[<Fact>]
-let ``Transaction.releaseUnique: 存在しない予約は無視する`` () =
-    let txn = Transaction.create 1UL<txnId> { Snapshot.SeqNo = 0UL }
-    let key = KeyBuilder.ofValues [| SqlValue.Text "missing" |] |> ok
-    let released = Transaction.releaseUnique "idx_email" key txn
-    Assert.Equal(0, released.Reservations.Count)
-    Assert.Equal(txn.ApproxBytes, released.ApproxBytes)
-
-[<Fact>]
 let ``TransactionManager.commit: 解放したUNIQUE予約は競合しない`` () =
     let mgr0 = TransactionManager.create ()
     let mgr1, txnA = TransactionManager.beginTxn mgr0
@@ -293,75 +376,6 @@ let ``TransactionManager.commit: 解放したUNIQUE予約は競合しない`` ()
     let mgr3, _, _ = ok (TransactionManager.commit txnB mgr2)
     let mgr4, _, _ = ok (TransactionManager.commit txnA mgr3)
     Assert.Equal(0, mgr4.LastCommitted.Count)
-
-[<Fact>]
-let ``Transaction.writeKeys: 書き込みキーを返す`` () =
-    let snap = { Snapshot.SeqNo = 0UL }
-    let txn0 = Transaction.create 1UL<txnId> snap
-    let txn1 = Transaction.put "t:people" (rowKey 1) [| SqlValue.Int 1L |] txn0
-    let keys = Transaction.writeKeys txn1
-    Assert.Equal(1, keys.Count)
-
-[<Fact>]
-let ``Transaction: read-onlyなtransactionはkeysが空`` () =
-    let mgr = TransactionManager.create ()
-    let _, txn = TransactionManager.beginTxn mgr
-    Assert.Empty(Transaction.writeKeys txn)
-
-[<Fact>]
-let ``Transaction.putAdvisory: 競合キーにもLastCommittedにも入らない`` () =
-    let mgr0 = TransactionManager.create ()
-    // readerが居る間はLastCommittedが掃除されないので、履歴に残るかを見られる。
-    let mgr1, reader = TransactionManager.beginTxn mgr0
-    let mgr2, txnA = TransactionManager.beginTxn mgr1
-    let mgr3, txnB = TransactionManager.beginTxn mgr2
-    let key = [| 1uy |]
-    let txnA = Transaction.putAdvisory "c:stats:t" key [| SqlValue.Int 1L |] txnA
-    let txnB = Transaction.putAdvisory "c:stats:t" key [| SqlValue.Int 2L |] txnB
-
-    // 助言の書き込みは競合キーに含まれない（物理エントリはcommitで書く）。
-    Assert.Empty(Transaction.writeKeys txnA)
-    let batches, _ = Transaction.toEntries 1UL txnA
-    Assert.Equal(1, batches |> List.sumBy (fun (_, entries) -> entries.Length))
-
-    // 同じ統計キーを書いても2つのtransactionは両方commitでき、
-    // 統計キーはLastCommittedに残らない。
-    let mgr4, _, _ = ok (TransactionManager.commit txnA mgr3)
-    Assert.Equal(0, mgr4.LastCommitted.Count)
-    let mgr5, _, _ = ok (TransactionManager.commit txnB mgr4)
-    Assert.Equal(0, mgr5.LastCommitted.Count)
-    let mgr6 = TransactionManager.abort reader mgr5
-    Assert.Equal(0, mgr6.LastCommitted.Count)
-
-[<Fact>]
-let ``TransactionManager.activeSnapshot: 最古のactive snapshotを返す`` () =
-    let mgr = TransactionManager.create ()
-    // activeが無ければ「次のSeqNo」
-    Assert.Equal<uint64>(1UL, TransactionManager.activeSnapshot mgr)
-
-    let mgr1, t1 = TransactionManager.beginTxn mgr
-    Assert.Equal<uint64>(0UL, TransactionManager.activeSnapshot mgr1)
-    let t1 = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] t1
-    let mgr2, _, _ = TransactionManager.commit t1 mgr1 |> ok
-    Assert.Equal<uint64>(2UL, TransactionManager.activeSnapshot mgr2)
-
-    // t2 (snapshot 1) が残っている間は、t3がcommitしても境界は1のまま
-    let mgr3, t2 = TransactionManager.beginTxn mgr2
-    let mgr4, t3 = TransactionManager.beginTxn mgr3
-    let t3 = Transaction.put "t:y" [| 2uy |] [| SqlValue.Int 2L |] t3
-    let mgr5, _, _ = TransactionManager.commit t3 mgr4 |> ok
-    Assert.Equal<uint64>(1UL, TransactionManager.activeSnapshot mgr5)
-
-    let mgr6 = TransactionManager.abort t2 mgr5
-    Assert.Equal<uint64>(3UL, TransactionManager.activeSnapshot mgr6)
-
-    // SeqNoが上限なら +1しない
-    let saturated =
-        { TransactionManager.create () with
-            LastCommitSeqNo = System.UInt64.MaxValue
-        }
-
-    Assert.Equal<uint64>(System.UInt64.MaxValue, TransactionManager.activeSnapshot saturated)
 
 [<Fact>]
 let ``TransactionManager.commit: UNIQUEの論理予約が競合する`` () =
@@ -396,11 +410,9 @@ let ``TransactionManager.commit: 同じキーを2つのtransactionが書くと�
     let mgr, t1 = TransactionManager.beginTxn mgr
     let t1 = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] t1
     let mgr, _, _ = TransactionManager.commit t1 mgr |> ok
-
     // t2はsnapshotを撮ってからt3に同じキーを書かれた
     let mgr, t2 = TransactionManager.beginTxn mgr
     let t2 = Transaction.put "t:y" [| 1uy |] [| SqlValue.Int 2L |] t2
-
     let mgr, t3 = TransactionManager.beginTxn mgr
     let t3 = Transaction.put "t:y" [| 1uy |] [| SqlValue.Int 3L |] t3
     let mgr, _, _ = TransactionManager.commit t3 mgr |> ok
@@ -414,7 +426,6 @@ let ``TransactionManager.commit: 競合メッセージはkeyspaceの内訳を示
     let txnA = Transaction.put "t:people" [| 1uy |] [| SqlValue.Int 1L |] txnA
     let txnB = Transaction.put "t:people" [| 1uy |] [| SqlValue.Int 2L |] txnB
     let mgr3, _, _ = ok (TransactionManager.commit txnA mgr2)
-
     let e = errorOf (TransactionManager.commit txnB mgr3)
     Assert.Equal(ErrorKind.ConflictError, e.Kind)
     Assert.Contains("t:people", e.Message)
@@ -426,7 +437,6 @@ let ``TransactionManager.commit: 別keyspaceの同じキーは衝突しない`` 
     let mgr, t1 = TransactionManager.beginTxn mgr
     let t1 = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] t1
     let mgr, seq1, _ = TransactionManager.commit t1 mgr |> ok
-
     let mgr, t2 = TransactionManager.beginTxn mgr
     let t2 = Transaction.put "i:x" [| 1uy |] [| SqlValue.Int 2L |] t2
     let _, seq2, _ = TransactionManager.commit t2 mgr |> ok
@@ -466,38 +476,6 @@ let ``TransactionManager.commit: 履歴の上限を超えると古いsnapshotの
     TransactionManager.commit t mgr |> ok |> ignore
 
 [<Fact>]
-let ``TransactionManager.abortId: snapshotの多重集合からも外れる`` () =
-    let mgr = TransactionManager.create ()
-    let mgr, a = TransactionManager.beginTxn mgr
-    let mgr, b = TransactionManager.beginTxn mgr
-    Assert.Equal<uint64>(a.Snapshot.SeqNo, (TransactionManager.status mgr).OldestActiveSnapshot)
-    validate mgr |> ok
-
-    // 同じsnapshotのtransactionが残っている間は境界が変わらない。
-    let mgr = TransactionManager.abortId a.TxnId mgr
-    Assert.Equal<uint64>(b.Snapshot.SeqNo, (TransactionManager.status mgr).OldestActiveSnapshot)
-    validate mgr |> ok
-
-    let mgr = TransactionManager.abort b mgr
-    Assert.Equal<uint64>(mgr.LastCommitSeqNo + 1UL, (TransactionManager.status mgr).OldestActiveSnapshot)
-    validate mgr |> ok
-
-[<Fact>]
-let ``TransactionManager.commit: 最後のactiveをcommitすると境界が進む`` () =
-    let mgr = TransactionManager.create ()
-    let mgr, a = TransactionManager.beginTxn mgr
-    let mgr, b = TransactionManager.beginTxn mgr
-    let w = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] a
-    let mgr, _, _ = ok (TransactionManager.commit w mgr)
-    // bは同じsnapshotのままなので境界は変わらない。
-    Assert.Equal<uint64>(b.Snapshot.SeqNo, (TransactionManager.status mgr).OldestActiveSnapshot)
-    validate mgr |> ok
-
-    let mgr = TransactionManager.abort b mgr
-    Assert.Equal<uint64>(mgr.LastCommitSeqNo + 1UL, (TransactionManager.status mgr).OldestActiveSnapshot)
-    validate mgr |> ok
-
-[<Fact>]
 let ``TransactionManager.commit: activeが無ければcommit直後にLastCommittedを捨てる`` () =
     let mgr = TransactionManager.create ()
     let mgr, t1 = TransactionManager.beginTxn mgr
@@ -535,33 +513,44 @@ let ``TransactionManager.commit: 古いsnapshotのtransactionが居る間は掃�
     Assert.Equal<int>(0, mgr.LastCommitted.Count)
 
 [<Fact>]
-let ``TransactionManager.status: 長いtransactionがある間はLastCommittedのキー数が見える`` () =
-    let mgr = TransactionManager.create ()
-    let mgr, reader = TransactionManager.beginTxn mgr
-    let mgr, writer = TransactionManager.beginTxn mgr
-    let writer = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] writer
-    let mgr, commitSeq, _ = ok (TransactionManager.commit writer mgr)
-
-    let observed = TransactionManager.status mgr
-    Assert.Equal(1, observed.ActiveCount)
-    Assert.Equal(1, observed.LastCommittedKeys)
-    Assert.Equal<uint64>(reader.Snapshot.SeqNo, observed.OldestActiveSnapshot)
-    Assert.Equal<uint64>(commitSeq, observed.LastCommitSeqNo)
-    Assert.Equal<uint64>(mgr.NextSeqNo, observed.NextSeqNo)
-
-    // readerを捨てて次のcommitをすると、LastCommittedが掃除される
-    let mgr = TransactionManager.abort reader mgr
-    let mgr, t = TransactionManager.beginTxn mgr
-    let mgr, _, _ = ok (TransactionManager.commit t mgr)
-    Assert.Equal(0, (TransactionManager.status mgr).LastCommittedKeys)
-
-[<Fact>]
 let ``TransactionManager.commit: abort済みtransactionのcommitはエラー`` () =
     let mgr = TransactionManager.create ()
     let mgr, txn = TransactionManager.beginTxn mgr
     let mgr = TransactionManager.abort txn mgr
     // Activeから消えているので内部エラーになる
     expectErrorKind ErrorKind.InternalError "abort 済みの commit" (TransactionManager.commit txn mgr)
+
+[<Fact>]
+let ``TransactionManager.abortId: snapshotの多重集合からも外れる`` () =
+    let mgr = TransactionManager.create ()
+    let mgr, a = TransactionManager.beginTxn mgr
+    let mgr, b = TransactionManager.beginTxn mgr
+    Assert.Equal<uint64>(a.Snapshot.SeqNo, (TransactionManager.status mgr).OldestActiveSnapshot)
+    validate mgr |> ok
+
+    // 同じsnapshotのtransactionが残っている間は境界が変わらない。
+    let mgr = TransactionManager.abortId a.TxnId mgr
+    Assert.Equal<uint64>(b.Snapshot.SeqNo, (TransactionManager.status mgr).OldestActiveSnapshot)
+    validate mgr |> ok
+
+    let mgr = TransactionManager.abort b mgr
+    Assert.Equal<uint64>(mgr.LastCommitSeqNo + 1UL, (TransactionManager.status mgr).OldestActiveSnapshot)
+    validate mgr |> ok
+
+[<Fact>]
+let ``TransactionManager.abort: 最後のactiveをabortすると境界が進む`` () =
+    let mgr = TransactionManager.create ()
+    let mgr, a = TransactionManager.beginTxn mgr
+    let mgr, b = TransactionManager.beginTxn mgr
+    let w = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] a
+    let mgr, _, _ = ok (TransactionManager.commit w mgr)
+    // bは同じsnapshotのままなので境界は変わらない。
+    Assert.Equal<uint64>(b.Snapshot.SeqNo, (TransactionManager.status mgr).OldestActiveSnapshot)
+    validate mgr |> ok
+
+    let mgr = TransactionManager.abort b mgr
+    Assert.Equal<uint64>(mgr.LastCommitSeqNo + 1UL, (TransactionManager.status mgr).OldestActiveSnapshot)
+    validate mgr |> ok
 
 [<Fact>]
 let ``TransactionManager.abortId: 存在しないTxnIdは無視し、activeだけを外す`` () =

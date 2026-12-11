@@ -50,6 +50,44 @@ let ``Wal.append: 書きかけの末尾を切り捨ててから追記する`` ()
         Assert.Equal(2UL<txnId>, maxTxnId))
 
 [<Fact>]
+let ``Wal.append: 不完全なヘッダーを切り詰めた後に新しいヘッダーから書ける`` () =
+    withDir "wal-header-retry" (fun dir ->
+        let state = freshWal dir
+        let path = Wal.path dir 1L
+        // ファイルヘッダーの先頭8バイトだけを残す（書きかけのヘッダー）。
+        let bytes = System.IO.File.ReadAllBytes path
+        System.IO.File.WriteAllBytes(path, bytes.[0..7])
+
+        let replayed, _, goodSize =
+            ok (Wal.foldCommitted dir 1L (fun acc entry -> entry :: acc) [])
+
+        Assert.Empty replayed
+        Assert.Equal(0L, goodSize)
+
+        let truncated = ok (Wal.truncateTo dir goodSize { state with Size = goodSize })
+        let txn = 1UL<txnId>
+
+        let appended =
+            ok (
+                Wal.append
+                    dir
+                    [
+                        WalRecord.Begin txn
+                        WalRecord.Batch(txn, [| Entry.put (intKey 1) 1UL (intRow 1) |])
+                        WalRecord.Commit txn
+                    ]
+                    truncated
+            )
+
+        Assert.True(appended.Size > int64 goodSize)
+
+        let replayed, maxTxnId, _ =
+            ok (Wal.foldCommitted dir 1L (fun acc entry -> entry :: acc) [])
+
+        Assert.Equal<uint64 list>([ 1UL ], replayed |> List.rev |> List.map _.SeqNo)
+        Assert.Equal(txn, maxTxnId))
+
+[<Fact>]
 let ``Wal.foldCommitted: コミット済みだけを順に再生する`` () =
     withDir "wal-fold" (fun dir ->
         let w0 = freshWal dir
@@ -136,45 +174,6 @@ let ``Wal.walFiles: 存在しないディレクトリのwalFilesは空`` () =
         )
 
     Assert.Empty(ok (Wal.walFiles missing))
-
-[<Fact>]
-let ``Wal.append: 不完全なヘッダーを切り詰めた後に新しいヘッダーから書ける`` () =
-    withDir "wal-header-retry" (fun dir ->
-        let state = freshWal dir
-        let path = Wal.path dir 1L
-
-        // ファイルヘッダーの先頭8バイトだけを残す（書きかけのヘッダー）。
-        let bytes = System.IO.File.ReadAllBytes path
-        System.IO.File.WriteAllBytes(path, bytes.[0..7])
-
-        let replayed, _, goodSize =
-            ok (Wal.foldCommitted dir 1L (fun acc entry -> entry :: acc) [])
-
-        Assert.Empty replayed
-        Assert.Equal(0L, goodSize)
-
-        let truncated = ok (Wal.truncateTo dir goodSize { state with Size = goodSize })
-        let txn = 1UL<txnId>
-
-        let appended =
-            ok (
-                Wal.append
-                    dir
-                    [
-                        WalRecord.Begin txn
-                        WalRecord.Batch(txn, [| Entry.put (intKey 1) 1UL (intRow 1) |])
-                        WalRecord.Commit txn
-                    ]
-                    truncated
-            )
-
-        Assert.True(appended.Size > int64 goodSize)
-
-        let replayed, maxTxnId, _ =
-            ok (Wal.foldCommitted dir 1L (fun acc entry -> entry :: acc) [])
-
-        Assert.Equal<uint64 list>([ 1UL ], replayed |> List.rev |> List.map _.SeqNo)
-        Assert.Equal(txn, maxTxnId))
 
 [<Fact>]
 let ``Wal: deferred appendの位置をfsyncでき、削除済みファイルは同期済み扱い`` () =

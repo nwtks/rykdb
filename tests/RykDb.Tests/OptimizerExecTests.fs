@@ -60,12 +60,12 @@ let ``OptimizerExec.exec: 右が結合の部分木（bushy）でも実行でき�
         Assert.Equal<int64 list>([ 1L; 2L ], rows |> Array.sort |> Array.toList))
 
 [<Fact>]
-let ``OptimizerExec.exec: RangeScanは全走査へ落ちる`` () =
+let ``OptimizerExec.exec: RangeScanは主キー範囲の走査として実行できる`` () =
     withStore "ex-range" (fun store ->
         let ctx = ctxOf store
         let schema = Schema.ofTable "people" None peopleSchema
 
-        // 範囲走査はまだPlanからは作られない（現状は全走査と同じ）
+        // 主キー範囲 [1, 9] の走査は空のストアでは0行になる。
         let tree =
             Logical.Scan(
                 "people",
@@ -127,7 +127,7 @@ let ``OptimizerExec.exec: Filterの下のラッパーを透過する`` () =
             Assert.Empty rows)
 
 [<Fact>]
-let ``OptimizerExec.prepareContext: 列マスクを1回だけ求め、execは再利用する`` () =
+let ``OptimizerExec.exec: 列マスクを1回だけ求め、execは再利用する`` () =
     withSession "prepare-mask" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b TEXT)"
         let db2 = exec db1 "CREATE INDEX ix_a ON t (a)"
@@ -139,7 +139,7 @@ let ``OptimizerExec.prepareContext: 列マスクを1回だけ求め、execは再
         | Error e -> Assert.Fail $"計画できません: {DbError.toDisplayString e}"
         | Ok plan ->
             // 計画時に列マスクが埋まっている。
-            Assert.False(plan.Context.ScanNeeds.IsEmpty)
+            Assert.False plan.Context.ScanNeeds.IsEmpty
 
             // 同じ文脈で2回実行しても結果が同じ（マスクを使い回しても壊れない）。
             let textOf (rows: Row array) =
@@ -158,7 +158,7 @@ let ``OptimizerExec.prepareContext: 列マスクを1回だけ求め、execは再
             plan.Context.Scope.DisposeAll())
 
 [<Fact>]
-let ``OptimizerExec.prepareContext: 結合プランも計画時に決めて再利用する`` () =
+let ``OptimizerExec.exec: 結合プランも計画時に決めて再利用する`` () =
     withSession "prepare-join" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, k INTEGER)"

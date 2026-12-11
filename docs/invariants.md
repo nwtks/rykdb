@@ -428,7 +428,7 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 
 担保: `JoinStrategy.mergeKeyOrderFor` / `JoinStrategy.chooseJoinAlgorithmWith`。
 
-回帰テストは`JoinStrategy.chooseJoinAlgorithm: クロス名の等値はマージ結合にしない`と
+回帰テストは`JoinStrategy.chooseJoinAlgorithm: クロス名の等値でも列の対応を保つ`と
 `SqlReference: クロス名の等値結合は行を取りこぼさない`を検査する。
 
 ### INV-38: 退避した値集合のBloomはSQL等値の全表現を網羅する
@@ -696,7 +696,7 @@ ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだ�
 
 回帰: `JoinOrder.selinger: 等値キーの無い辺は入れ子ループのコストで見積もる` /
 `JoinOrder.selinger: 右が走査でなければINLのコストにしない` /
-`JoinOrder.selinger: マージ結合は左が走査のときだけ候補にする` /
+`JoinOrder.selinger: 初期テーブルがキー順ならb→cの順を選ぶ` /
 `JoinOrder.selinger: 主キーと索引の両方があるとき主キーのINLコストを使う` /
 `JoinStrategy.joinLookupFor: 主キーが被覆すればprefix NDVの小さい索引より優先する` /
 `JoinStrategy.mergeKeyOrderFor: 走査順の先頭が結合キーでなければマージしない` /
@@ -743,7 +743,7 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 
 担保: `CURRENT.A` / `CURRENT.B`、`Manifest.openOrCreateWith`、`Manifest.collectGarbage`、WAL v2のヘッダーCRC。
 
-回帰: `CrashConsistency: CURRENTスロットの片方が壊れても他方で開ける` /
+回帰: `CrashConsistency: CURRENTの片方を壊しても再オープンできる` /
 `CrashConsistency: CURRENTの両スロットが失われてもMANIFESTから復旧する` /
 `CrashConsistency: 最新WALの名前が失われてもflush済みデータは残る` /
 `CrashConsistency: 新しいSSTableの名前が失われてもWALから復旧する` /
@@ -987,7 +987,7 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 担保: `RootRuntime.SeqNoHighWater`、`RowStore.lastSeqNo`、`TransactionManager.synchronize` / `commitToStoreWith`。
 
-回帰: `RowStore.lastSeqNo:  書込み済みのSeqNoを巻き戻さない`（同期・Backgroundの両方） /
+回帰: `RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`（同期・Backgroundの両方） /
 `Session: 失敗したUNIQUE backfillの後でも索引は古いエントリを復活させない`。
 
 ### INV-72: 相関EXISTSの書き換えは意味が保存できる形だけを対象にする
@@ -1056,7 +1056,7 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 
 回帰: `SqlReference: BEGIN READ ONLYはDMLとDDLを拒否し、COMMITで終われる` /
 `SessionPool: 読み取り専用transactionはrepeatable readを保ち、DDLを止めない` /
-`SessionPool: 読み取り専用transactionのCOMMITは他の接続の書き込みを待たない` /
+`Session: 読み取り専用transactionのCOMMITは他の接続の書き込みを待たない` /
 `DatabaseHost: 読み取り専用transactionはActiveにもDDL判定にも入らない`。
 
 ### INV-74: メタデータ参照は読み取り専用でカタログだけを見る
@@ -1089,7 +1089,7 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 
 回帰: `TransactionManager.commit: 履歴の上限を超えると古いsnapshotの書き込みを拒否する` /
 `TransactionManager.abortId: snapshotの多重集合からも外れる` /
-`TransactionManager.commit: 最後のactiveをcommitすると境界が進む`。
+`TransactionManager.abort: 最後のactiveをabortすると境界が進む`。
 
 ### INV-76: 論理名と物理keyspaceを分け、RENAMEは行を移さない
 

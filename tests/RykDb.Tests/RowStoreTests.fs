@@ -451,7 +451,7 @@ let ``RowStore.close: engineの失敗を返してCloseを呼ぶ`` () =
     Assert.Contains("a", closed)
 
 [<Fact>]
-let ``RowStore.commitToStore: 別ハンドルのactive snapshotをGC境界に使う`` () =
+let ``RowStore.commitToStoreWith: 別ハンドルのactive snapshotをGC境界に使う`` () =
     withDir "commit-boundary" (fun dir ->
         let store = ok (RowStore.openStore dir)
 
@@ -476,7 +476,7 @@ let ``RowStore.commitToStore: 別ハンドルのactive snapshotをGC境界に使
         RowStore.close committed |> ok)
 
 [<Fact>]
-let ``RowStore.commitToStore: 自分の登録はGC境界から除外する`` () =
+let ``RowStore.commitToStoreWith: 自分の登録はGC境界から除外する`` () =
     withDir "commit-boundary-self" (fun dir ->
         let store = ok (RowStore.openStore dir)
 
@@ -579,3 +579,47 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも走査のハン�
             RowStore.close store |> ignore
         finally
             RowStore.close store |> ignore)
+
+[<Fact>]
+let ``RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`` () =
+    let check (tag: string) (options: RowStoreOptions) =
+        withDir tag (fun dir ->
+            let store =
+                ok (
+                    RowStore.openStoreWithOptions
+                        { options with
+                            EngineOptions =
+                                { options.EngineOptions with
+                                    MemLimitBytes = Some 1
+                                }
+                        }
+                        dir
+                )
+
+            let key = ok (KeyBuilder.ofValues [| SqlValue.Int 1L |])
+            let entry = Entry.put key 500UL [| SqlValue.Int 7L |]
+
+            let store =
+                ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ (Keyspace.table "t", [| entry |]) ] store)
+
+            // engineのNextSeqNoが戻った状態（失敗したDDLでホストが保存しない状態）でも、
+            // 書込み済みのSeqNoを下回らない。
+            let stale =
+                { store with
+                    Engine = store.Engine.WithNextSeqNo(1UL)
+                }
+
+            Assert.True(RowStore.lastSeqNo stale >= 500UL, sprintf "lastSeqNo=%d" (RowStore.lastSeqNo stale))
+
+            // 高水位を共有しない新しいRuntimeにしても、engineが保存済みのSeqNoを返す。
+            let staleWithoutHighWater = { stale with Runtime = RootRuntime() }
+
+            Assert.True(
+                RowStore.lastSeqNo staleWithoutHighWater >= 500UL,
+                sprintf "lastSeqNo=%d" (RowStore.lastSeqNo staleWithoutHighWater)
+            )
+
+            ok (RowStore.close store))
+
+    check "last-seq-sync" RowStoreOptions.Default
+    check "last-seq-version" RowStoreOptions.Background

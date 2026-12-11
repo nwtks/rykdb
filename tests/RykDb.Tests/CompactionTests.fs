@@ -99,6 +99,104 @@ let ``Compaction.gcGroup: 任意のsnapshotで可視行が変わらない`` () =
             Assert.Equal<string>(showValue (visibleValue entries snapshot), showValue (visibleValue kept snapshot))
 
 [<Fact>]
+let ``Compaction.compactWith: 停止したら出力を残さず入力の走査を閉じる`` () =
+    withDir "comp-stop" (fun dir ->
+        let files = [ for i in 1..3 -> mkSst dir (int64 (10 + i)) 0 [ entryOf i ] ]
+        let version = files |> List.fold (fun v f -> Version.addFile f v) Version.Empty
+
+        // 2グループ目で1ファイル出力させ、3回目の判定で停止する。
+        let options =
+            { pickFirstLevel with
+                L0CompactionTrigger = 3
+                OutputFileTargetBytes = 1L
+            }
+
+        let checks = ref 0
+
+        let shouldStop () =
+            checks.Value <- checks.Value + 1
+            checks.Value > 2
+
+        let result, _ =
+            Compaction.compactWith dir version options 0UL (openBackRaw dir) (fun () -> 900L) shouldStop
+            |> ok
+
+        Assert.Equal(3, checks.Value)
+        // 停止した回は何もinstallしない。
+        Assert.Empty result.Added
+        Assert.Empty result.Removed
+
+        // 停止までに書いた出力は消え、入力だけが残る。
+        let remaining =
+            System.IO.Directory.GetFiles(dir, "*.sst")
+            |> Array.map System.IO.Path.GetFileName
+            |> Array.sort
+
+        Assert.Equal<string array>([| "000011.sst"; "000012.sst"; "000013.sst" |], remaining)
+
+        // 入力の走査を閉じていないと共有違反になる
+        // （Linuxは開いたままでも削除できるため、この検査が無いとWindowsだけで露見する）。
+        for num in [ 11L; 12L; 13L ] do
+            use _ =
+                new System.IO.FileStream(
+                    FileMetaData.path dir num,
+                    System.IO.FileMode.Open,
+                    System.IO.FileAccess.ReadWrite,
+                    System.IO.FileShare.None
+                )
+
+            ())
+
+[<Fact>]
+let ``Compaction.compactWith: 同一キーのグループ途中でも停止できる`` () =
+    withDir "comp-stop-group" (fun dir ->
+        // 同じキー1の版を別ファイルに置き、gatherがグループを畳んでいる途中で停止する。
+        let files =
+            [
+                mkSst dir 21L 0 [ Entry.put (intKey 1) 2UL (intRow 2) ]
+                mkSst dir 22L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
+            ]
+
+        let version = files |> List.fold (fun v f -> Version.addFile f v) Version.Empty
+
+        let options =
+            { pickFirstLevel with
+                L0CompactionTrigger = 2
+            }
+
+        let checks = ref 0
+
+        let shouldStop () =
+            checks.Value <- checks.Value + 1
+            // pumpの先頭とnextGroupの先頭を通過し、gatherの先頭で停止する。
+            checks.Value > 2
+
+        let result, _ =
+            Compaction.compactWith dir version options 0UL (openBackRaw dir) (fun () -> 900L) shouldStop
+            |> ok
+
+        Assert.Empty result.Added
+        Assert.Empty result.Removed
+
+        let remaining =
+            System.IO.Directory.GetFiles(dir, "*.sst")
+            |> Array.map System.IO.Path.GetFileName
+            |> Array.sort
+
+        Assert.Equal<string array>([| "000021.sst"; "000022.sst" |], remaining)
+
+        for num in [ 21L; 22L ] do
+            use _ =
+                new System.IO.FileStream(
+                    FileMetaData.path dir num,
+                    System.IO.FileMode.Open,
+                    System.IO.FileAccess.ReadWrite,
+                    System.IO.FileShare.None
+                )
+
+            ())
+
+[<Fact>]
 let ``Compaction.compact: ホットキーの多数の版はsnapshot以降の全版と境界の1版を残す`` () =
     withDir "compact-hot-key" (fun dir ->
         // 1つのキーに600版。ファイルを跨がせてマージ経路も通す。
@@ -624,101 +722,3 @@ let ``Compaction.compact: Smallest > Largestの入力はCorruptionErrorになる
 
         let r = Compaction.compact dir version options 0UL 100L (openBackRaw dir)
         expectErrorKind ErrorKind.CorruptionError "壊れたキー範囲は CorruptionError になる" r)
-
-[<Fact>]
-let ``Compaction.compactWith: 停止したら出力を残さず入力の走査を閉じる`` () =
-    withDir "comp-stop" (fun dir ->
-        let files = [ for i in 1..3 -> mkSst dir (int64 (10 + i)) 0 [ entryOf i ] ]
-        let version = files |> List.fold (fun v f -> Version.addFile f v) Version.Empty
-
-        // 2グループ目で1ファイル出力させ、3回目の判定で停止する。
-        let options =
-            { pickFirstLevel with
-                L0CompactionTrigger = 3
-                OutputFileTargetBytes = 1L
-            }
-
-        let checks = ref 0
-
-        let shouldStop () =
-            checks.Value <- checks.Value + 1
-            checks.Value > 2
-
-        let result, _ =
-            Compaction.compactWith dir version options 0UL (openBackRaw dir) (fun () -> 900L) shouldStop
-            |> ok
-
-        Assert.Equal(3, checks.Value)
-        // 停止した回は何もinstallしない。
-        Assert.Empty result.Added
-        Assert.Empty result.Removed
-
-        // 停止までに書いた出力は消え、入力だけが残る。
-        let remaining =
-            System.IO.Directory.GetFiles(dir, "*.sst")
-            |> Array.map System.IO.Path.GetFileName
-            |> Array.sort
-
-        Assert.Equal<string array>([| "000011.sst"; "000012.sst"; "000013.sst" |], remaining)
-
-        // 入力の走査を閉じていないと共有違反になる
-        // （Linuxは開いたままでも削除できるため、この検査が無いとWindowsだけで露見する）。
-        for num in [ 11L; 12L; 13L ] do
-            use _ =
-                new System.IO.FileStream(
-                    FileMetaData.path dir num,
-                    System.IO.FileMode.Open,
-                    System.IO.FileAccess.ReadWrite,
-                    System.IO.FileShare.None
-                )
-
-            ())
-
-[<Fact>]
-let ``Compaction.compactWith: 同一キーのグループ途中でも停止できる`` () =
-    withDir "comp-stop-group" (fun dir ->
-        // 同じキー1の版を別ファイルに置き、gatherがグループを畳んでいる途中で停止する。
-        let files =
-            [
-                mkSst dir 21L 0 [ Entry.put (intKey 1) 2UL (intRow 2) ]
-                mkSst dir 22L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
-            ]
-
-        let version = files |> List.fold (fun v f -> Version.addFile f v) Version.Empty
-
-        let options =
-            { pickFirstLevel with
-                L0CompactionTrigger = 2
-            }
-
-        let checks = ref 0
-
-        let shouldStop () =
-            checks.Value <- checks.Value + 1
-            // pumpの先頭とnextGroupの先頭を通過し、gatherの先頭で停止する。
-            checks.Value > 2
-
-        let result, _ =
-            Compaction.compactWith dir version options 0UL (openBackRaw dir) (fun () -> 900L) shouldStop
-            |> ok
-
-        Assert.Empty result.Added
-        Assert.Empty result.Removed
-
-        let remaining =
-            System.IO.Directory.GetFiles(dir, "*.sst")
-            |> Array.map System.IO.Path.GetFileName
-            |> Array.sort
-
-        Assert.Equal<string array>([| "000021.sst"; "000022.sst" |], remaining)
-
-        for num in [ 21L; 22L ] do
-            use _ =
-                new System.IO.FileStream(
-                    FileMetaData.path dir num,
-                    System.IO.FileMode.Open,
-                    System.IO.FileAccess.ReadWrite,
-                    System.IO.FileShare.None
-                )
-
-            ())

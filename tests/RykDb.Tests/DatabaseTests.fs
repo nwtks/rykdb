@@ -1,7 +1,7 @@
 // ===========================================================================
 // DB全体の通し経路テスト: トランザクション機構・永続性・内部機構
 //
-// 公開APIの `Session`（と `SessionPool`）を使い、内部機構
+// 公開APIの `Session` を使い、内部機構
 // （MVCC / WAL / プロセスロック / 索引のbackfill・後始末）を検証する。
 // `DatabaseHost` の共有状態（snapshot登録・グループコミット）は
 // DatabaseHostTests.fsにある。SQLの構文・意味論はSqlReferenceTests.fsにある。
@@ -16,16 +16,6 @@ open RykDb.TestHelpers
 /// 同期compactionでディスクのDBを開く（テスト用）。
 let private openDiskSession (root: string) =
     ok (Session.OpenWithSync(root, SessionOptions.Default))
-
-/// ライブラリAPIでDBを仕込む（E2Eで共通）。
-let private seedLibrary (db: Session) =
-    db
-    |> fun d -> exec d "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, age INTEGER)"
-    |> fun d -> exec d "INSERT INTO people VALUES (1, 'alice', 30), (2, 'bob', 25), (3, 'carol', 35), (4, 'dave', 25)"
-    |> fun d -> exec d "CREATE TABLE orders (oid INTEGER PRIMARY KEY, person_id INTEGER, amount INTEGER)"
-    |> fun d -> exec d "INSERT INTO orders VALUES (1, 1, 100), (2, 1, 200), (3, 2, 50), (4, 3, 70), (5, 3, 20)"
-    |> fun d -> exec d "CREATE INDEX idx_people_name ON people (name)"
-    |> fun d -> exec d "CREATE INDEX idx_orders_pid ON orders (person_id)"
 
 /// 任意のタイミングで書き込みだけ失敗させるエンジン（カタログ保存の失敗注入用）。
 type private FailingWriteEngine(armed: bool ref, inner: IStorageEngine) =
@@ -190,33 +180,6 @@ let ``Session: commitしてないtransactionは残らない`` () =
         Assert.Equal<int64>(4L, asInt count.Rows.[0].[0])
 
         ok (reopened.Close()))
-
-[<Fact>]
-let ``SessionPool: 別接続の書き込みは既存transactionに見えない`` () =
-    withDir "mvcc" (fun dir ->
-        let pool = ok (SessionPool.OpenWith dir)
-
-        let reader = ok (pool.CreateSession())
-        seedLibrary reader |> ignore
-
-        // 読み取り専用transactionを開く（`Active` だけ立てる）。
-        ok (reader.Begin())
-        Assert.True reader.InTransaction
-
-        // 別の接続から書き込む。
-        let writer = ok (pool.CreateSession())
-        ok (writer.Execute "INSERT INTO people VALUES (5, 'erin', 41)") |> ignore
-        // readerはcommitしていないので、新しい行は見えない。
-        let before = ok (reader.Execute "SELECT COUNT(*) FROM people")
-        Assert.Equal<int64>(4L, asInt before.Rows.[0].[0])
-
-        // 書き込んだ側からは見える。
-        let after = ok (writer.Execute "SELECT COUNT(*) FROM people")
-        Assert.Equal<int64>(5L, asInt after.Rows.[0].[0])
-
-        ok (reader.Close())
-        ok (writer.Close())
-        ok (pool.Close()))
 
 [<Fact>]
 let ``Session: ROLLBACKで元に戻る`` () =
@@ -450,50 +413,6 @@ let ``Session: UNIQUE索引のbackfillは重複値を拒否する`` () =
         let db3 = exec db2 "CREATE INDEX ix_a ON t (a)"
         let _, found = ok (execSql db3 "SELECT id FROM t WHERE a = 7")
         Assert.Equal<int>(2, found.Rows.Length))
-
-[<Fact>]
-let ``RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`` () =
-    let check (tag: string) (options: RowStoreOptions) =
-        withDir tag (fun dir ->
-            let store =
-                ok (
-                    RowStore.openStoreWithOptions
-                        { options with
-                            EngineOptions =
-                                { options.EngineOptions with
-                                    MemLimitBytes = Some 1
-                                }
-                        }
-                        dir
-                )
-
-            let key = ok (KeyBuilder.ofValues [| SqlValue.Int 1L |])
-            let entry = Entry.put key 500UL [| SqlValue.Int 7L |]
-
-            let store =
-                ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ (Keyspace.table "t", [| entry |]) ] store)
-
-            // engineのNextSeqNoが戻った状態（失敗したDDLでホストが保存しない状態）でも、
-            // 書込み済みのSeqNoを下回らない。
-            let stale =
-                { store with
-                    Engine = store.Engine.WithNextSeqNo(1UL)
-                }
-
-            Assert.True(RowStore.lastSeqNo stale >= 500UL, sprintf "lastSeqNo=%d" (RowStore.lastSeqNo stale))
-
-            // 高水位を共有しない新しいRuntimeにしても、engineが保存済みのSeqNoを返す。
-            let staleWithoutHighWater = { stale with Runtime = RootRuntime() }
-
-            Assert.True(
-                RowStore.lastSeqNo staleWithoutHighWater >= 500UL,
-                sprintf "lastSeqNo=%d" (RowStore.lastSeqNo staleWithoutHighWater)
-            )
-
-            ok (RowStore.close store))
-
-    check "last-seq-sync" RowStoreOptions.Default
-    check "last-seq-version" RowStoreOptions.Background
 
 [<Fact>]
 let ``Session: 失敗したUNIQUE backfillの後でも索引は古いエントリを復活させない`` () =

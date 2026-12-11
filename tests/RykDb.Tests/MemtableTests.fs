@@ -31,7 +31,7 @@ let ``Memtable: 空のmemtableは何も返さない`` () =
     Assert.True((Memtable.getVisible (intKey 0) None Memtable.Empty).IsNone)
 
 [<Fact>]
-let ``Memtable: ランダム挿入でも件数とApproxBytesは合計と一致する`` () =
+let ``Memtable: ランダム挿入でも件数は挿入回数と一致し、ApproxBytesは挿入順に依存しない`` () =
     let random = System.Random 20261117
 
     // 重複キー・tombstone・BLOB・可変長TEXTを混ぜて400回挿入する。
@@ -336,7 +336,7 @@ let ``Memtable: 乱数キーでも列挙順と可視性が参照実装と一致�
     Assert.True((Memtable.getVisible (intKey 100) None mem).IsNone)
 
 [<Fact>]
-let ``Memtable: getVisibleは探索が対数時間（多数の版があっても比例しない）`` () =
+let ``Memtable: getVisibleは大量の版があっても実用時間内に引ける`` () =
     // 同じキーの版を2000個積む。
     let versions = 2_000
 

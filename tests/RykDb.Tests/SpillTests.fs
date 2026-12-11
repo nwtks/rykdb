@@ -1,5 +1,5 @@
 // ===========================================================================
-// Spill.fsのテスト: 行の退避・読み戻し・パーティション
+// Spill.fsのテスト: 行の退避・読み戻し
 // ===========================================================================
 
 module RykDb.SpillTests
@@ -13,52 +13,6 @@ let private rowsOf (values: int list) =
 
 let private intsOf (rows: Row array) =
     rows |> Array.map (fun r -> asInt r.[0])
-
-/// 最終フラッシュで失敗するストリーム（ディスクフル等の再現）。
-type private FailingFlushStream() =
-    inherit System.IO.MemoryStream()
-
-    override _.Flush() =
-        raise (System.IO.IOException "flush failed")
-
-[<Fact>]
-let ``SpillRun.closeSinkResult: 最終フラッシュの失敗をIoErrorで返す`` () =
-    let sink = new Sink(new FailingFlushStream())
-
-    match SpillRun.closeSinkResult sink with
-    | Ok() -> Assert.Fail("最終フラッシュの失敗を握り潰しています")
-    | Error e -> Assert.Equal(ErrorKind.IoError, e.Kind)
-
-[<Fact>]
-let ``Spill.partitionOfKey: 同じキーは同じパーティション、saltを変えると分け方が変わる`` () =
-    let key = [| 1uy; 2uy; 3uy |]
-    Assert.Equal<int>(SpillRun.partitionOfKey 0UL key, SpillRun.partitionOfKey 0UL [| 1uy; 2uy; 3uy |])
-
-    let indices =
-        [ for salt in 0UL .. 7UL -> SpillRun.partitionOfKey salt key ] |> List.distinct
-
-    // 8種類のsaltで全部同じパーティションに落ちるのは極端に低確率。
-    Assert.True(indices.Length > 1, "salt を変えてもパーティションが変わっていません")
-
-[<Fact>]
-let ``SpillRun.readRow: 残量を超える行長は確保せずCorruptionError`` () =
-    withDir "spill-row-length" (fun dir ->
-        // 長さ1,000,000のvarintの直後でファイルが終わっているrun。
-        let openBogus (name: string) =
-            let path = SpillRun.runPath (Some dir) name 0
-            System.IO.File.WriteAllBytes(path, [| 0xC0uy; 0x84uy; 0x3Duy |])
-            new Source(System.IO.File.OpenRead path :> System.IO.Stream)
-
-        // JITを温めてから確保量を測る。
-        use warmup = openBogus "bogus-warmup"
-        expectErrorKind ErrorKind.CorruptionError "残量超過の行長" (SpillRun.readRow warmup)
-
-        use source = openBogus "bogus"
-        let before = System.GC.GetAllocatedBytesForCurrentThread()
-        let read = SpillRun.readRow source
-        let allocated = System.GC.GetAllocatedBytesForCurrentThread() - before
-        expectErrorKind ErrorKind.CorruptionError "残量超過の行長" read
-        Assert.True(allocated < 100_000L, sprintf "行長の確保が大きすぎます: %d バイト" allocated))
 
 [<Fact>]
 let ``Spill.reopen: 手で作ったrunを読める`` () =
@@ -81,6 +35,34 @@ let ``Spill.reopen: 手で作ったrunを読める`` () =
         let rows = ok (Op.toArray (ok (Spill.reopen None spool)))
         Assert.Equal<int>(3, rows.Length)
         Assert.Equal<int64>(1L, asInt rows.[0].[0])
+        assertNoLeftovers dir)
+
+[<Fact>]
+let ``Spill.reopen: ScanScopeの早期終了でファイルを消す`` () =
+    withDir "spill-early-exit" (fun dir ->
+        let scope = ScanScope()
+
+        let budget =
+            { tightBudget dir 1L with
+                Scope = Some scope
+            }
+
+        let spool = ok (Spill.spool budget (Op.ofArray (rowsOf [ 1..20 ] |> Array.ofList)))
+        Assert.True(Spill.isSpilled spool)
+        Assert.NotEmpty(System.IO.Directory.GetFiles dir)
+
+        // 先頭1行だけ読んで打ち切る（LIMIT相当）。
+        let op = ok (Spill.reopen budget.Scope spool)
+
+        match Op.next op with
+        | OpStep.OpRow(row, _) -> Assert.Equal<int64>(1L, asInt row.[0])
+        | other -> Assert.Fail(sprintf "先頭行が返りませんでした: %A" other)
+
+        // 通常の終端には到達していないので、ここではまだファイルが残る。
+        Assert.NotEmpty(System.IO.Directory.GetFiles dir)
+
+        // EngineのDisposeAll相当: 開いたrunを閉じて消す。
+        scope.DisposeAll()
         assertNoLeftovers dir)
 
 [<Fact>]
@@ -152,16 +134,16 @@ let ``Spill.spool: 列マスクのUnloadedも往復する`` () =
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``SpillRun.openRun: 破損したrunはCorruptionError`` () =
-    withDir "spill-corrupt" (fun dir ->
-        // 0xFFが続くvarintは63シフトを超えるのでCorruptionErrorになる。
-        let path = SpillRun.runPath (Some dir) "corrupt" 0
-        System.IO.File.WriteAllBytes(path, Array.create 16 0xFFuy)
+let ``Spill.spool: 退避時に書き出しバイト数を記録する`` () =
+    // ハッシュ結合の再分割前判定はこの値で「読み切らずに再分割する」を決める。
+    withDir "spill-bytes" (fun dir ->
+        let spool =
+            ok (Spill.spool (tightBudget dir 1L) (Op.ofArray (rowsOf [ 1..200 ] |> Array.ofList)))
 
-        expectErrorKind ErrorKind.CorruptionError "壊れた run が CorruptionError になりません" (SpillRun.openRun path)
-
-        // 破損を検出した時点でファイルは消える（開き直しても残骸が無い）。
-        Assert.Empty(System.IO.Directory.GetFiles dir))
+        Assert.True(Spill.isSpilled spool)
+        Assert.True(Spill.spoolBytes spool > 0L)
+        Spill.deleteSpool spool
+        assertNoLeftovers dir)
 
 [<Fact>]
 let ``Spill.spool: 存在しないディレクトリはIoError`` () =
@@ -181,43 +163,3 @@ let ``Spill.spool: 存在しないディレクトリはIoError`` () =
         ErrorKind.IoError
         "存在しない退避先が IoError になりません"
         (Spill.spool budget (Op.ofArray (rowsOf [ 1; 2; 3 ] |> Array.ofList)))
-
-[<Fact>]
-let ``Spill.reopen: ScanScopeの早期終了でファイルを消す`` () =
-    withDir "spill-early-exit" (fun dir ->
-        let scope = ScanScope()
-
-        let budget =
-            { tightBudget dir 1L with
-                Scope = Some scope
-            }
-
-        let spool = ok (Spill.spool budget (Op.ofArray (rowsOf [ 1..20 ] |> Array.ofList)))
-        Assert.True(Spill.isSpilled spool)
-        Assert.NotEmpty(System.IO.Directory.GetFiles dir)
-
-        // 先頭1行だけ読んで打ち切る（LIMIT相当）。
-        let op = ok (Spill.reopen budget.Scope spool)
-
-        match Op.next op with
-        | OpStep.OpRow(row, _) -> Assert.Equal<int64>(1L, asInt row.[0])
-        | other -> Assert.Fail(sprintf "先頭行が返りませんでした: %A" other)
-
-        // 通常の終端には到達していないので、ここではまだファイルが残る。
-        Assert.NotEmpty(System.IO.Directory.GetFiles dir)
-
-        // EngineのDisposeAll相当: 開いたrunを閉じて消す。
-        scope.DisposeAll()
-        assertNoLeftovers dir)
-
-[<Fact>]
-let ``Spill.spool: 退避時に書き出しバイト数を記録する`` () =
-    // ハッシュ結合の再分割前判定はこの値で「読み切らずに再分割する」を決める。
-    withDir "spill-bytes" (fun dir ->
-        let spool =
-            ok (Spill.spool (tightBudget dir 1L) (Op.ofArray (rowsOf [ 1..200 ] |> Array.ofList)))
-
-        Assert.True(Spill.isSpilled spool)
-        Assert.True(Spill.spoolBytes spool > 0L)
-        Spill.deleteSpool spool
-        assertNoLeftovers dir)

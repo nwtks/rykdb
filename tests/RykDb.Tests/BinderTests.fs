@@ -64,7 +64,7 @@ let ``Binder.qualify: スターは修飾の対象外`` () =
     | other -> failActual "QualifiedStar ではない" other
 
 [<Fact>]
-let ``Binder.qualify: 全ノード種をqualifyしても構造が保たれる`` () =
+let ``Binder.qualify: 代表的な式ノードをqualifyしても構造が保たれる`` () =
     let schema = Schema.ofTable "people" None peopleSchema
     // `id` はpeopleだけの一意な列なので、裸の名前はすべてpeople.idに修飾される
     let n = Expr.Name "id"
@@ -94,16 +94,6 @@ let ``Binder.qualify: 全ノード種をqualifyしても構造が保たれる`` 
         Assert.Equal<string>(Expr.toDisplayString expected, Expr.toDisplayString (ok (Binder.qualify schema input)))
 
 [<Fact>]
-let ``Predicate.joinConjuncts: splitしたconjunctをANDで戻せる`` () =
-    let e = Expr.Binary(BinaryOp.And, pCol "id", pCol "age")
-    let parts = Predicate.splitConjuncts e
-    let rejoined = Predicate.joinConjuncts parts
-
-    Assert.True(rejoined |> Option.isSome)
-    // 分割 → 再結合 でconjunctが2個のまま保たれる
-    Assert.Equal<int>(2, Predicate.splitConjuncts (expectSome "rejoined" rejoined) |> List.length)
-
-[<Fact>]
 let ``Alias.substitute: 循環する別名でも終了する`` () =
     // `substitute` は置換後の式を再訪問するため、循環を残すと終わらない。
     // 呼び出し側の `dropCyclic` に頼らず、内部で冪等に落とす。
@@ -113,3 +103,12 @@ let ``Alias.substitute: 循環する別名でも終了する`` () =
     match ok (Alias.substitute schema aliases (Expr.Name "a")) with
     | Expr.Name "a" -> ()
     | other -> failActual "循環する別名は置換されないはず" other
+
+[<Fact>]
+let ``Predicate.joinConjuncts: splitしたconjunctをANDで戻せる`` () =
+    let e = Expr.Binary(BinaryOp.And, pCol "id", pCol "age")
+    let parts = Predicate.splitConjuncts e
+    let rejoined = Predicate.joinConjuncts parts
+    Assert.True(rejoined |> Option.isSome)
+    // 分割 → 再結合 でconjunctが2個のまま保たれる
+    Assert.Equal<int>(2, Predicate.splitConjuncts (expectSome "rejoined" rejoined) |> List.length)

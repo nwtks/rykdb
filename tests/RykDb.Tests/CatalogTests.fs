@@ -27,7 +27,6 @@ let ``Catalog.removeTable: 削除した定義は再読込時に消える`` () =
         let orders = Catalog.toDefinitionWithForeignKeys ordersSchema []
         let c1 = Catalog.Empty |> Catalog.addTable people |> Catalog.addTable orders
         let store = ok (Catalog.saveWith false store Catalog.Empty c1)
-
         // peopleを消して保存し直す（消えた定義はtombstoneで落ちる）
         let c2 = Catalog.removeTable "people" c1
         let store = ok (Catalog.saveWith false store c1 c2)
@@ -55,68 +54,6 @@ let ``Catalog.addIndex: 索引だけを追加して読み込める`` () =
         Assert.Single loaded.Indexes |> ignore
         Assert.Equal<string list>([ "a"; "b" ], loaded.Indexes.[0].Columns)
         Assert.True(loaded.Indexes.[0].Unique))
-
-[<Fact>]
-let ``Catalog.saveWith: deferDurabilityならdeferred書き込みだけを使う`` () =
-    let defn = Catalog.toDefinitionWithForeignKeys peopleSchema []
-    let c = Catalog.addTable defn Catalog.Empty
-    let writes = ResizeArray<string>()
-
-    let deferredStore =
-        ok (Catalog.saveWith true (openStoreWith "" (recordingEngine writes)) Catalog.Empty c)
-
-    Assert.Equal<string list>([ "deferred" ], List.ofSeq writes)
-    // deferredでもカタログは読める（fsyncはホストのグループコミットが行う）。
-    Assert.Single((ok (Catalog.load deferredStore)).Tables) |> ignore
-
-    // 既定のsaveは従来どおりfsyncまで行う。
-    let writes2 = ResizeArray<string>()
-
-    ok (Catalog.saveWith false (openStoreWith "" (recordingEngine writes2)) Catalog.Empty c)
-    |> ignore
-
-    Assert.Equal<string list>([ "sync" ], List.ofSeq writes2)
-
-[<Fact>]
-let ``Catalog.save / load: 統計を往復し、removeTableで消える`` () =
-    withStore "cat-stats" (fun store ->
-        let stats =
-            { tableStats
-                  "people"
-                  3L
-                  [
-                      colStats "id" 3L 0L None None
-                      { colStats "name" 2L 1L (Some 1.0) (Some 3.0) with
-                          Mcv = [ ("'alice'", 2L) ]
-                      }
-                  ]
-                  [ idxStats "ix_name" [ "name" ] [ 2L ] ] with
-                Changes = 4L
-                RowBytes = 40.0
-            }
-
-        let c = Catalog.addStats stats Catalog.Empty
-        let store = ok (Catalog.saveWith false store Catalog.Empty c)
-        let loaded = ok (Catalog.load store)
-        let s = expectSome "people の統計" (Catalog.findStats "PEOPLE" loaded)
-        Assert.Equal<int64>(3L, s.RowCount)
-        let nameColumn = s.Columns |> List.find (fun (c: ColumnStats) -> c.Name = "name")
-        Assert.Equal<int64>(2L, nameColumn.NDV)
-        Assert.Equal<int64>(1L, nameColumn.Nulls)
-        Assert.Equal<float option>(Some 1.0, nameColumn.Min)
-        Assert.Equal<float option>(Some 3.0, nameColumn.Max)
-        Assert.Equal<int>(1, s.Indexes.Length)
-        Assert.Equal<string list>([ "name" ], s.Indexes.[0].Columns)
-        Assert.Equal<int64 list>([ 2L ], s.Indexes.[0].PrefixNDV)
-        Assert.Equal<(string * int64) list>([ ("'alice'", 2L) ], nameColumn.Mcv)
-        Assert.True s.AnalyzedAt.IsNone
-        Assert.Equal<int64>(4L, s.Changes)
-        Assert.Equal(40.0, s.RowBytes, 3)
-
-        Assert.True(
-            Catalog.findStats "people" (Catalog.removeTable "people" loaded)
-            |> Option.isNone
-        ))
 
 [<Fact>]
 let ``Catalog.removeIndex: removeIndexは指定した索引だけ消す`` () =
@@ -173,6 +110,69 @@ let ``Catalog.toSchema: 主キー列が存在しない場合はエラー`` () =
         }
 
     expectError "存在しない主キー列で復元できました" (Catalog.toSchema bad)
+
+[<Fact>]
+let ``Catalog.saveWith: deferDurabilityならdeferred書き込みだけを使う`` () =
+    let defn = Catalog.toDefinitionWithForeignKeys peopleSchema []
+    let c = Catalog.addTable defn Catalog.Empty
+    let writes = ResizeArray<string>()
+
+    let deferredStore =
+        ok (Catalog.saveWith true (openStoreWith "" (recordingEngine writes)) Catalog.Empty c)
+
+    Assert.Equal<string list>([ "deferred" ], List.ofSeq writes)
+    // deferredでもカタログは読める（fsyncはホストのグループコミットが行う）。
+    Assert.Single((ok (Catalog.load deferredStore)).Tables) |> ignore
+
+    // 既定のsaveは従来どおりfsyncまで行う。
+    let writes2 = ResizeArray<string>()
+
+    ok (Catalog.saveWith false (openStoreWith "" (recordingEngine writes2)) Catalog.Empty c)
+    |> ignore
+
+    Assert.Equal<string list>([ "sync" ], List.ofSeq writes2)
+
+[<Fact>]
+let ``Catalog.save / load: 統計を往復し、removeTableで消える`` () =
+    withStore "cat-stats" (fun store ->
+        let stats =
+            { tableStats
+                  "people"
+                  3L
+                  [
+                      colStats "id" 3L 0L None None
+                      { colStats "name" 2L 1L (Some 1.0) (Some 3.0) with
+                          Mcv = [ ("'alice'", 2L) ]
+                      }
+                  ]
+                  [ idxStats "ix_name" [ "name" ] [ 2L ] ] with
+                Changes = 4L
+                RowBytes = 40.0
+            }
+
+        let c = Catalog.addStats stats Catalog.Empty
+        let store = ok (Catalog.saveWith false store Catalog.Empty c)
+        let loaded = ok (Catalog.load store)
+        let s = expectSome "people の統計" (Catalog.findStats "PEOPLE" loaded)
+        Assert.Equal<int64>(3L, s.RowCount)
+
+        let nameColumn = s.Columns |> List.find (fun (c: ColumnStats) -> c.Name = "name")
+        Assert.Equal<int64>(2L, nameColumn.NDV)
+        Assert.Equal<int64>(1L, nameColumn.Nulls)
+        Assert.Equal<float option>(Some 1.0, nameColumn.Min)
+        Assert.Equal<float option>(Some 3.0, nameColumn.Max)
+        Assert.Equal<int>(1, s.Indexes.Length)
+        Assert.Equal<string list>([ "name" ], s.Indexes.[0].Columns)
+        Assert.Equal<int64 list>([ 2L ], s.Indexes.[0].PrefixNDV)
+        Assert.Equal<(string * int64) list>([ ("'alice'", 2L) ], nameColumn.Mcv)
+        Assert.True s.AnalyzedAt.IsNone
+        Assert.Equal<int64>(4L, s.Changes)
+        Assert.Equal(40.0, s.RowBytes, 3)
+
+        Assert.True(
+            Catalog.findStats "people" (Catalog.removeTable "people" loaded)
+            |> Option.isNone
+        ))
 
 [<Fact>]
 let ``Catalog.save / load: 保存したカタログを読み込める`` () =
@@ -252,6 +252,7 @@ let ``Catalog.save / load: StorageNameを往復する`` () =
         let loaded = ok (Catalog.load store)
         let t = expectSome "テーブル" (Catalog.findTable "people" loaded)
         Assert.Equal<string option>(Some "t:people#2", t.StorageName)
+
         let i = expectSome "索引" (Catalog.findIndex "ix_people_age" loaded)
         Assert.Equal<string option>(Some "i:ix_people_age#2", i.StorageName))
 
@@ -294,7 +295,6 @@ let ``Catalog.save: 変わっていない定義は書き直さない`` () =
         let c1 = Catalog.Empty |> Catalog.addTable people
         let store = ok (Catalog.saveWith false store Catalog.Empty c1)
         let peopleSeq = expectSome "people の定義がありません" (seqOf "people" store)
-
         // 別のテーブルを足しても、変わっていないpeopleは書き直さない（SeqNoが進まない）。
         let c2 = Catalog.addTable orders c1
         let store = ok (Catalog.saveWith false store c1 c2)

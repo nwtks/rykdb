@@ -2,36 +2,11 @@
 // SessionPool.fs（共有DBの複数接続）
 // ===========================================================================
 
-// ===========================================================================
-// Session.fsのテスト: 公開APIのカプセル化
-//
-// ハンドルを返さないこと、Close後の呼び出し、複数文の途中エラー、
-// 同一Sessionの並行呼び出しを検証する。
-// ===========================================================================
-
 module RykDb.SessionPoolTests
 
 open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
-
-let private withDiskSession (tag: string) (f: Session -> unit) =
-    withDir tag (fun dir ->
-        let session = ok (Session.OpenWith dir)
-
-        try
-            f session
-        finally
-            session.Close() |> ignore)
-
-let private withDiskSessionOptions options (tag: string) (f: Session -> unit) =
-    withDir tag (fun dir ->
-        let session = ok (Session.OpenWith(dir, options))
-
-        try
-            f session
-        finally
-            session.Close() |> ignore)
 
 /// 走査と書き込みを任意のタイミングで止めるためのゲート。
 /// 並行性テストで「読み取りが書き込み中に進む」ことを決定的に確かめる。
@@ -282,6 +257,30 @@ let ``SessionPool: 明示transactionは開始時のsnapshotを見る`` () =
         finally
             a.Close() |> ignore
             b.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: 別接続の書き込みは既存transactionに見えない`` () =
+    withPool "pool-mvcc" (fun pool ->
+        let reader = ok (pool.CreateSession())
+        seedLibrary reader |> ignore
+
+        // 読み取り専用transactionを開く（`Active` だけ立てる）。
+        ok (reader.Begin())
+        Assert.True reader.InTransaction
+
+        // 別の接続から書き込む。
+        let writer = ok (pool.CreateSession())
+        ok (writer.Execute "INSERT INTO people VALUES (5, 'erin', 41)") |> ignore
+        // readerはcommitしていないので、新しい行は見えない。
+        let before = ok (reader.Execute "SELECT COUNT(*) FROM people")
+        Assert.Equal<int64>(4L, asInt before.Rows.[0].[0])
+
+        // 書き込んだ側からは見える。
+        let after = ok (writer.Execute "SELECT COUNT(*) FROM people")
+        Assert.Equal<int64>(5L, asInt after.Rows.[0].[0])
+
+        ok (reader.Close())
+        ok (writer.Close()))
 
 [<Fact>]
 let ``SessionPool: 接続間でwrite-write競合を検出する`` () =
@@ -536,7 +535,7 @@ let ``SessionPool: 読み取り専用transactionはrepeatable readを保ち、DD
         try
             ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
             ok (a.Execute "INSERT INTO t VALUES (1)") |> ignore
-            ok (a.Begin(true)) |> ignore
+            ok (a.Begin true) |> ignore
             Assert.Equal(1L, scalar a "SELECT COUNT(*) FROM t")
 
             // 読み取り専用transactionは書き込みもDDLも拒否しない（DDLの可否判定で数えない）。
@@ -549,33 +548,6 @@ let ``SessionPool: 読み取り専用transactionはrepeatable readを保ち、DD
         finally
             a.Close() |> ignore
             b.Close() |> ignore)
-
-[<Fact>]
-let ``SessionPool: 読み取り専用transactionのCOMMITは他の接続の書き込みを待たない`` () =
-    withGatedHost "pool-read-only-commit" (fun _host first second gates ->
-        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
-        ok (first.Begin(true)) |> ignore
-        gates.BlockWrites()
-
-        let writer = startDedicated (fun () -> second.Execute "INSERT INTO t VALUES (1)")
-
-        try
-            Assert.True(gates.WriteEntered.Wait 5000, "書き込みが始まりません")
-            let committed = startDedicated (fun () -> first.Commit())
-
-            try
-                Assert.True(committed.Wait 2000, "読み取り専用の COMMIT が他の接続の書き込みを待っています")
-            finally
-                gates.ResumeWrites()
-
-            Assert.True(writer.Wait 10000, "書き込みが完了しません")
-
-            match committed.Result with
-            | Ok() -> ()
-            | Error e -> Assert.Fail(sprintf "COMMIT が失敗しました: %s" (DbError.toDisplayString e))
-        finally
-            gates.ResumeWrites()
-            writer.Wait 10000 |> ignore)
 
 [<Fact>]
 let ``SessionPool: 接続を閉じるとそのtransactionだけrollbackされる`` () =

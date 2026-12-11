@@ -21,26 +21,6 @@ let ``FileMetaData.Zero: 空メタデータ`` () =
     Assert.Equal(0L, FileMetaData.Zero.EntryCount)
 
 [<Fact>]
-let ``VersionEdit.decode: int64を超えるエントリ数はCorruptionError`` () =
-    let body =
-        Writer.build
-            [
-                Writer.varint 1UL // タグ（追加）
-                Writer.varint 7UL // ファイル番号
-                Writer.varint 0UL // レベル
-                Writer.varint 0x8000000000000000UL // エントリ数（2^63）
-                Writer.varint 1UL // サイズ
-                Writer.varint 1UL // MaxSeqNo
-                Writer.lengthPrefixed [| 1uy |]
-                Writer.lengthPrefixed [| 2uy |]
-            ]
-
-    expectErrorKind
-        ErrorKind.CorruptionError
-        "int64 を超えるエントリ数は CorruptionError"
-        (VersionEdit.decode (Writer.build [ Writer.lengthPrefixed body ]))
-
-[<Fact>]
 let ``FileMetaData.writeSstable: 書き出してメタデータを返す`` () =
     withDir "fmd-write" (fun dir ->
         let entries = sstEntries 5
@@ -355,3 +335,23 @@ let ``VersionEdit: ランダムな編集をencode/decodeしても同じ`` () =
         let decoded = ok (VersionEdit.decode (VersionEdit.encode edit))
         Assert.Equal<int>(1, decoded.Length)
         Assert.Equal<byte array>(VersionEdit.encode edit, VersionEdit.encode decoded.Head)
+
+[<Fact>]
+let ``VersionEdit.decode: int64を超えるエントリ数はCorruptionError`` () =
+    let body =
+        Writer.build
+            [
+                Writer.varint 1UL // タグ（追加）
+                Writer.varint 7UL // ファイル番号
+                Writer.varint 0UL // レベル
+                Writer.varint 0x8000000000000000UL // エントリ数（2^63）
+                Writer.varint 1UL // サイズ
+                Writer.varint 1UL // MaxSeqNo
+                Writer.lengthPrefixed [| 1uy |]
+                Writer.lengthPrefixed [| 2uy |]
+            ]
+
+    expectErrorKind
+        ErrorKind.CorruptionError
+        "int64 を超えるエントリ数は CorruptionError"
+        (VersionEdit.decode (Writer.build [ Writer.lengthPrefixed body ]))

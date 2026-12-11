@@ -158,51 +158,6 @@ let ``SstableReader: lookupMaskedは必要な列だけ復号する`` () =
     Assert.Equal<SqlValue>(SqlValue.Int 30L, values.[2])
 
 [<Fact>]
-let ``SstableReader: lookupMaskedは値長が範囲外のブロックをCorruptionErrorにする`` () =
-    withDir "sst-value-len" (fun dir ->
-        let path = System.IO.Path.Combine(dir, "crafted.sst")
-        let entryKey = intKey 1
-        let lookupKey = intKey 2
-
-        // valueLenをInt32.MaxValue超にして、符号変換で位置が負になる入口を作る。
-        let body =
-            Writer.build
-                [
-                    Writer.varint 0UL
-                    Writer.varint (uint64 entryKey.Length)
-                    Writer.varint 0x80000000UL
-                    Writer.writeBytes entryKey
-                ]
-
-        let block =
-            Array.append body (Writer.build [ Writer.uint32LE (Hashing.checksumRange body 0 body.Length) ])
-
-        System.IO.File.WriteAllBytes(path, block)
-
-        let info: SstReadInfo =
-            {
-                Path = path
-                Index =
-                    [|
-                        {
-                            LastKey = lookupKey
-                            Offset = 0
-                            Length = block.Length
-                        }
-                    |]
-                MinKey = entryKey
-                MaxKey = lookupKey
-                Bloom = None
-                EntryCount = 1L
-                MaxSeqNo = 1UL
-            }
-
-        expectErrorKind
-            ErrorKind.CorruptionError
-            "値長が範囲外のブロックは CorruptionError"
-            (SstableReader.lookupMasked lookupKey [||] None info))
-
-[<Fact>]
 let ``SstableReader: 複数ブロックに分割される`` () =
     // EntriesPerBlock = 128なので1000件で8ブロック
     let entries = sstEntries 1000
@@ -290,6 +245,78 @@ let ``SstableReader: 空のテーブル`` () =
     let reader = ok (SstableReader.openPartial (writeTempSst data))
     Assert.Equal<int64>(0L, reader.EntryCount)
     Assert.Equal(0, ok (readEntries reader) |> Seq.length)
+
+[<Fact>]
+let ``SstableReader: lookupMaskedは値長が範囲外のブロックをCorruptionErrorにする`` () =
+    withDir "sst-value-len" (fun dir ->
+        let path = System.IO.Path.Combine(dir, "crafted.sst")
+        let entryKey = intKey 1
+        let lookupKey = intKey 2
+
+        // valueLenをInt32.MaxValue超にして、符号変換で位置が負になる入口を作る。
+        let body =
+            Writer.build
+                [
+                    Writer.varint 0UL
+                    Writer.varint (uint64 entryKey.Length)
+                    Writer.varint 0x80000000UL
+                    Writer.writeBytes entryKey
+                ]
+
+        let block =
+            Array.append body (Writer.build [ Writer.uint32LE (Hashing.checksumRange body 0 body.Length) ])
+
+        System.IO.File.WriteAllBytes(path, block)
+
+        let info: SstReadInfo =
+            {
+                Path = path
+                Index =
+                    [|
+                        {
+                            LastKey = lookupKey
+                            Offset = 0
+                            Length = block.Length
+                        }
+                    |]
+                MinKey = entryKey
+                MaxKey = lookupKey
+                Bloom = None
+                EntryCount = 1L
+                MaxSeqNo = 1UL
+            }
+
+        expectErrorKind
+            ErrorKind.CorruptionError
+            "値長が範囲外のブロックは CorruptionError"
+            (SstableReader.lookupMasked lookupKey [||] None info))
+
+[<Fact>]
+let ``SstableReader.openPartial: 全件・limit・lookupが全読みと一致する`` () =
+    withDir "sst-partial" (fun dir ->
+        let entries = sstEntries 300
+        let path = System.IO.Path.Combine(dir, "1.sst")
+        System.IO.File.WriteAllBytes(path, ok (buildSstable 0.01 entries))
+
+        let partial = ok (SstableReader.openPartial path)
+        let all = ok (SstableReader.rangeScanPartial [||] 0 partial |> SstScan.toArray)
+        Assert.Equal<int>(entries.Length, all.Length)
+        Assert.Equal<int>(0, Bytes.compare (SstEntry.key entries.[0]) (SstEntry.key all.[0]))
+
+        Assert.Equal<int>(
+            0,
+            Bytes.compare (SstEntry.key entries.[entries.Length - 1]) (SstEntry.key all.[all.Length - 1])
+        )
+
+        let limited = ok (SstableReader.rangeScanPartial [||] 10 partial |> SstScan.toArray)
+        Assert.Equal<int>(10, limited.Length)
+
+        match ok (SstableReader.lookupMasked (intKey 150) [||] None partial) with
+        | Some e -> Assert.Equal<uint64>(151UL, SstEntry.seqNo e)
+        | None -> Assert.Fail "lookup が行を見つけられません"
+
+        // 可視性: SeqNo 2ではキー150（SeqNo 151）は見えない
+        Assert.True((ok (SstableReader.lookupMasked (intKey 150) [||] (Some 2UL) partial)).IsNone))
 
 [<Fact>]
 let ``SstableReader.openPartial: Metaが壊れていればCorruptionError`` () =
@@ -388,33 +415,6 @@ let ``SstableReader.openPartial: Footerに満たないデータはCorruptionErro
         (SstableReader.openPartial (writeTempSst (Array.create 10 0uy)))
 
 [<Fact>]
-let ``SstableReader.openPartial: 全件・limit・lookupが全読みと一致する`` () =
-    withDir "sst-partial" (fun dir ->
-        let entries = sstEntries 300
-        let path = System.IO.Path.Combine(dir, "1.sst")
-        System.IO.File.WriteAllBytes(path, ok (buildSstable 0.01 entries))
-
-        let partial = ok (SstableReader.openPartial path)
-        let all = ok (SstableReader.rangeScanPartial [||] 0 partial |> SstScan.toArray)
-        Assert.Equal<int>(entries.Length, all.Length)
-        Assert.Equal<int>(0, Bytes.compare (SstEntry.key entries.[0]) (SstEntry.key all.[0]))
-
-        Assert.Equal<int>(
-            0,
-            Bytes.compare (SstEntry.key entries.[entries.Length - 1]) (SstEntry.key all.[all.Length - 1])
-        )
-
-        let limited = ok (SstableReader.rangeScanPartial [||] 10 partial |> SstScan.toArray)
-        Assert.Equal<int>(10, limited.Length)
-
-        match ok (SstableReader.lookupMasked (intKey 150) [||] None partial) with
-        | Some e -> Assert.Equal<uint64>(151UL, SstEntry.seqNo e)
-        | None -> Assert.Fail "lookup が行を見つけられません"
-
-        // 可視性: SeqNo 2ではキー150（SeqNo 151）は見えない
-        Assert.True((ok (SstableReader.lookupMasked (intKey 150) [||] (Some 2UL) partial)).IsNone))
-
-[<Fact>]
 let ``SstableReader.openPartial: Footerのチェックサム不一致はCorruptionError`` () =
     withDir "sst-footer-checksum" (fun dir ->
         let data = ok (buildSstable 0.01 (sstEntries 100))
@@ -467,50 +467,6 @@ let ``SstableReader.openPartial: 壊れたブロックは読み出し時にCorru
             ErrorKind.CorruptionError
             "部分読みでも壊れたブロックを検出する"
             (SstableReader.rangeScanPartial [||] 0 partial |> SstScan.toArray))
-
-[<Fact>]
-let ``SstableReader.rangeScanPartial: ブロック内のキーが昇順でなければCorruptionError`` () =
-    withDir "sst-block-order" (fun dir ->
-        // TEXT "b" の次にINTEGER 1（バイト順はINTEGERが先）を置いたブロック。
-        // 接頭辞共有は0にして、並びだけを壊す。
-        let textKey = ok (KeyBuilder.ofValues [ SqlValue.Text "b" ])
-        let intK = intKey 1
-        let tombstone = [| 1uy; 0uy; 0uy |]
-
-        let entry (key: byte array) =
-            Array.concat [ [| 0uy; byte key.Length; byte tombstone.Length |]; key; tombstone ]
-
-        let content = Array.append (entry textKey) (entry intK)
-        let crc = Hashing.checksum content
-
-        let block =
-            Array.append content [| for i in 0..3 -> byte (crc >>> (8 * i) &&& 0xFFu) |]
-
-        let path = System.IO.Path.Combine(dir, "unordered.sst")
-        System.IO.File.WriteAllBytes(path, block)
-
-        let info =
-            {
-                Path = path
-                Index =
-                    [|
-                        {
-                            LastKey = intK
-                            Offset = 0
-                            Length = block.Length
-                        }
-                    |]
-                MinKey = textKey
-                MaxKey = intK
-                Bloom = None
-                EntryCount = 2L
-                MaxSeqNo = 1UL
-            }
-
-        expectErrorKind
-            ErrorKind.CorruptionError
-            "降順のブロックは CorruptionError"
-            (SstScan.toArray (SstableReader.rangeScanPartial [||] 0 info)))
 
 [<Fact>]
 let ``SstableReader.openPartial: FooterのMaxSeqNoが負ならCorruptionError`` () =
@@ -572,3 +528,47 @@ let ``SstableReader.openPartial: 索引のLastKeyが昇順でなければCorrupt
         refreshMetadataChecksums bytes
         System.IO.File.WriteAllBytes(path, bytes)
         expectErrorKind ErrorKind.CorruptionError "LastKey が降順の索引は open で検出する" (SstableReader.openPartial path))
+
+[<Fact>]
+let ``SstableReader.rangeScanPartial: ブロック内のキーが昇順でなければCorruptionError`` () =
+    withDir "sst-block-order" (fun dir ->
+        // TEXT "b" の次にINTEGER 1（バイト順はINTEGERが先）を置いたブロック。
+        // 接頭辞共有は0にして、並びだけを壊す。
+        let textKey = ok (KeyBuilder.ofValues [ SqlValue.Text "b" ])
+        let intK = intKey 1
+        let tombstone = [| 1uy; 0uy; 0uy |]
+
+        let entry (key: byte array) =
+            Array.concat [ [| 0uy; byte key.Length; byte tombstone.Length |]; key; tombstone ]
+
+        let content = Array.append (entry textKey) (entry intK)
+        let crc = Hashing.checksum content
+
+        let block =
+            Array.append content [| for i in 0..3 -> byte (crc >>> (8 * i) &&& 0xFFu) |]
+
+        let path = System.IO.Path.Combine(dir, "unordered.sst")
+        System.IO.File.WriteAllBytes(path, block)
+
+        let info =
+            {
+                Path = path
+                Index =
+                    [|
+                        {
+                            LastKey = intK
+                            Offset = 0
+                            Length = block.Length
+                        }
+                    |]
+                MinKey = textKey
+                MaxKey = intK
+                Bloom = None
+                EntryCount = 2L
+                MaxSeqNo = 1UL
+            }
+
+        expectErrorKind
+            ErrorKind.CorruptionError
+            "降順のブロックは CorruptionError"
+            (SstScan.toArray (SstableReader.rangeScanPartial [||] 0 info)))

@@ -150,10 +150,10 @@ let ``Reader: 10バイトを超えるvarintはCorruptionError`` () =
         (Reader.readVarint (Cursor.create (Array.create 10 0x80uy)))
 
 [<Fact>]
-let ``Reader: varintの10バイト目に上位ビットがあるとCorruptionError`` () =
+let ``Reader: varintの10バイト目の値が1を超えるとCorruptionError`` () =
     // 9バイト目まで継続ビット、10バイト目のpayloadが1超だとuint64に収まらない。
     let bytes = Array.append (Array.create 9 0x80uy) [| 0x7Fuy |]
-    expectErrorKind ErrorKind.CorruptionError "10バイト目の上位ビットはエラー" (Reader.readVarint (Cursor.create bytes))
+    expectErrorKind ErrorKind.CorruptionError "10バイト目の値が1を超えるとエラー" (Reader.readVarint (Cursor.create bytes))
 
 [<Fact>]
 let ``Reader: varintの10バイト目が1ならUInt64.MaxValueを読む`` () =

@@ -21,26 +21,6 @@ let private evI (row: Row) (e: Expr) =
     | v -> failwithf "INTEGER 以外が返りました: %A" v
 
 [<Fact>]
-let ``Eval.matchesWithV: リテラル述語は1000回でも結果を確保しない`` () =
-    let predicate = Expr.Literal(Literal.Bool true)
-    let resolver = EvalPrepare.prepare schema2 [ predicate ]
-    let row = row2 1L 2L
-    Assert.True(okV (Eval.matchesWithV resolver row predicate))
-
-    let before = System.GC.GetAllocatedBytesForCurrentThread()
-
-    let rec loop i =
-        if i >= 1000 then
-            ()
-        else
-            Eval.matchesWithV resolver row predicate |> ignore
-            loop (i + 1)
-
-    loop 0
-    let allocated = System.GC.GetAllocatedBytesForCurrentThread() - before
-    Assert.True(allocated < 1_000L, sprintf "1000 回で %d バイト確保しました" allocated)
-
-[<Fact>]
 let ``Eval.eval: LIKEの % と _`` () =
     let schema = outSchema [ outCol "s" None (Some DataType.Text) ]
 
@@ -70,40 +50,6 @@ let ``Eval.eval: LIKEの % と _`` () =
     // 進めても一致しないものはFALSEのまま
     Assert.False(test "%ab" "xabz")
     Assert.False(test "a%_" "a")
-
-[<Fact>]
-let ``EvalPrepare.prepare: 列パターンのLIKEは同じパターンをコンパイルし直さない`` () =
-    // 列パターン（`a LIKE b`）は行ごとにパターンが変わるので計画時にはコンパイルできない。
-    // 評価中に見たパターンは演算子1つ分のスクラッチに覚え、同じパターンを繰り返し使う。
-    let schema = outSchema [ outCol "s" None (Some DataType.Text) ]
-
-    let prepared =
-        EvalPrepare.prepare
-            schema
-            [
-                Expr.Like(
-                    Expr.Column { Qualifier = None; Name = "s" },
-                    Expr.Column { Qualifier = None; Name = "s" },
-                    false,
-                    None
-                )
-            ]
-
-    let first = prepared.Like Scalar.NoEscape "a%b"
-    let second = prepared.Like Scalar.NoEscape "a%b"
-
-    // `Result` は値型なので、コンパイル結果のトークン配列の同一性で見る。
-    match first, second with
-    | Ok a, Ok b -> Assert.True(System.Object.ReferenceEquals(a.Tokens, b.Tokens))
-    | _ -> failwith "LIKE のコンパイルに失敗しました"
-
-    // 別のパターンは別のコンパイル結果。
-    match prepared.Like Scalar.NoEscape "a%c" with
-    | Ok other ->
-        match first with
-        | Ok a -> Assert.False(System.Object.ReferenceEquals(a.Tokens, other.Tokens))
-        | _ -> failwith "LIKE のコンパイルに失敗しました"
-    | _ -> failwith "LIKE のコンパイルに失敗しました"
 
 [<Fact>]
 let ``Eval.eval: スカラー関数`` () =
@@ -533,7 +479,7 @@ let ``Eval.eval: 未解決の列と行より長い列参照はエラー`` () =
     expectErrorKind ErrorKind.InternalError "裸の名前が行より長い" (Eval.eval schema2 [| SqlValue.Int 1L |] (Expr.Name "b"))
 
 [<Fact>]
-let ``Eval.eval: AND / ORの真偽はWHERE / NOTと同じ規則`` () =
+let ``Eval.eval: ANDの3値論理とINTEGERの0/非0判定`` () =
     // TRUE AND NULL = UNKNOWN（NULLのまま）
     let r1 = [| SqlValue.Bool true; SqlValue.Null |]
     Assert.True(SqlValue.isNull (ok (ev r1 (Expr.Binary(BinaryOp.And, col "a", col "b")))))
@@ -580,3 +526,23 @@ let ``Eval.eval: CASTはTEXTから数値・BOOLEANへ変換できる`` () =
 [<Fact>]
 let ``Eval.eval: DEFAULTはINSERT以外でエラー`` () =
     expectErrorKind ErrorKind.SyntaxError "DEFAULT 単体" (Eval.eval Schema.Empty [||] Expr.Default)
+
+[<Fact>]
+let ``Eval.matchesWithV: リテラル述語は1000回でも結果を確保しない`` () =
+    let predicate = Expr.Literal(Literal.Bool true)
+    let resolver = EvalPrepare.prepare schema2 [ predicate ]
+    let row = row2 1L 2L
+    Assert.True(okV (Eval.matchesWithV resolver row predicate))
+
+    let before = System.GC.GetAllocatedBytesForCurrentThread()
+
+    let rec loop i =
+        if i >= 1000 then
+            ()
+        else
+            Eval.matchesWithV resolver row predicate |> ignore
+            loop (i + 1)
+
+    loop 0
+    let allocated = System.GC.GetAllocatedBytesForCurrentThread() - before
+    Assert.True(allocated < 1_000L, sprintf "1000 回で %d バイト確保しました" allocated)

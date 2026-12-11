@@ -37,7 +37,7 @@ let ``Op: 配列の演算子は1行ずつ返す`` () =
     Assert.Equal<int64>(1L, asInt rows.[0].[0])
 
 [<Fact>]
-let ``Op: emit / empty / ofRowは1行ずつ返す`` () =
+let ``Op: emit / ofRowは1行ずつ返す`` () =
     let op = Op.emit (row [ SqlValue.Int 7L ]) (Op.ofRow (row [ SqlValue.Int 8L ]))
     let rows = ok (Op.toArray op)
     Assert.Equal<int>(2, rows.Length)
@@ -71,16 +71,6 @@ let ``Op: one-shotガードは同じ値の2回目のnextを検出する`` () =
         detected <- true
 
     Assert.True detected
-
-[<Fact>]
-let ``末尾再帰: Op.ofArrayを200000行組み立ててもスタックを食わない`` () =
-    // 「let rest = rowsFrom (i + 1) を先に評価する」実装だとコンストラクト時に
-    // 行数ぶんのスタックを積み、実測 約130000段（Debug）でStack overflowになる。
-    // Computeラップで「次を要求されてから1行だけ」作ることを深い入力で検証する。
-    let rows = Array.init 200_000 (fun i -> [| SqlValue.Int(int64 i) |])
-    let op = Op.ofArray rows
-    let got = ok (Op.toArray op)
-    Assert.Equal<int>(200_000, got.Length)
 
 [<Fact>]
 let ``Op: filterとskip`` () =
@@ -194,3 +184,13 @@ let ``Op.next: Stepからの取得でOk / Some / tupleを確保しない`` () =
     loop 0
     let allocated = System.GC.GetAllocatedBytesForCurrentThread() - before
     Assert.True(allocated < 1_000L, sprintf "1000 回で %d バイト確保しました" allocated)
+
+[<Fact>]
+let ``末尾再帰: Op.ofArrayを200000行組み立ててもスタックを食わない`` () =
+    // 「let rest = rowsFrom (i + 1) を先に評価する」実装だとコンストラクト時に
+    // 行数ぶんのスタックを積み、実測 約130000段（Debug）でStack overflowになる。
+    // Computeラップで「次を要求されてから1行だけ」作ることを深い入力で検証する。
+    let rows = Array.init 200_000 (fun i -> [| SqlValue.Int(int64 i) |])
+    let op = Op.ofArray rows
+    let got = ok (Op.toArray op)
+    Assert.Equal<int>(200_000, got.Length)

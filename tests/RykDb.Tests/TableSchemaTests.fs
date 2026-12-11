@@ -195,14 +195,12 @@ let ``TableSchema.validateRow: 正常行はOk`` () =
 let ``TableSchema.validateRow: 列数不一致はエラー`` () =
     let schema = peopleSchema
     let row = [| SqlValue.Int 7L |]
-
     expectError "列数不一致はエラーになるべき" (TableSchema.validateRow schema row)
 
 [<Fact>]
 let ``TableSchema.validateRow: NOT NULL違反はエラー`` () =
     let schema = peopleSchema
     let row = [| SqlValue.Null; SqlValue.Text "alice"; SqlValue.Int 20L |]
-
     expectError "NOT NULL 違反はエラーになるべき" (TableSchema.validateRow schema row)
 
 [<Fact>]

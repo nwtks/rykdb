@@ -267,30 +267,6 @@ let ``background compaction: 途中で捨てた走査があってもcompaction�
             RowStore.close store |> ignore)
 
 [<Fact>]
-let ``RowStore.scanAtRawMasked: 正常終了でScanScopeの登録が外れる`` () =
-    withDir "bg-scan-scope" (fun dir ->
-        let store = openBackground dir 1 None
-
-        try
-            let mutable current = store
-
-            for i in 1..4 do
-                current <- writeOne current i
-
-            let host = expectSome "store.Host" store.Host
-            waitIdle host
-
-            let snapStore, lease = RowStore.acquireSnapshot current
-            let scope = ScanScope()
-            let scan = ok (RowStore.scanAtRawMasked "t" [||] 0 [||] None (Some scope) snapStore)
-            let rows = ok (SstScan.toArray scan)
-            Assert.NotEmpty rows
-            Assert.Equal(0, scope.ActiveCount)
-            lease.Dispose()
-        finally
-            RowStore.close store |> ignore)
-
-[<Fact>]
 let ``background compaction: MANIFESTの結果が不明でも再読で未反映を判定する`` () =
     withDir "bg-manifest-unknown" (fun dir ->
         // installは常にUnknownを返し、MANIFESTには何も書かない。
@@ -820,6 +796,30 @@ let ``background compaction: ランダムな操作列でもVersionとrefcountの
                 | None -> Assert.Fail(sprintf "キー %d が読めません" i)
         finally
             RowStore.close current |> ignore)
+
+[<Fact>]
+let ``RowStore.scanAtRawMasked: 正常終了でScanScopeの登録が外れる`` () =
+    withDir "bg-scan-scope" (fun dir ->
+        let store = openBackground dir 1 None
+
+        try
+            let mutable current = store
+
+            for i in 1..4 do
+                current <- writeOne current i
+
+            let host = expectSome "store.Host" store.Host
+            waitIdle host
+
+            let snapStore, lease = RowStore.acquireSnapshot current
+            let scope = ScanScope()
+            let scan = ok (RowStore.scanAtRawMasked "t" [||] 0 [||] None (Some scope) snapStore)
+            let rows = ok (SstScan.toArray scan)
+            Assert.NotEmpty rows
+            Assert.Equal(0, scope.ActiveCount)
+            lease.Dispose()
+        finally
+            RowStore.close store |> ignore)
 
 [<Fact>]
 let ``VersionCoordinator: compaction結果をMANIFESTへ反映してVersionを公開する（ストレージ非依存）`` () =

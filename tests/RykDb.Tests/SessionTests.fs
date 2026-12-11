@@ -357,6 +357,33 @@ let ``Session: Begin / Commit / Rollbackが使える`` () =
         Assert.Equal<int64>(1L, asInt after.Rows.[0].[0]))
 
 [<Fact>]
+let ``Session: 読み取り専用transactionのCOMMITは他の接続の書き込みを待たない`` () =
+    withGatedHost "session-read-only-commit" (fun _host first second gates ->
+        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (first.Begin true) |> ignore
+        gates.BlockWrites()
+
+        let writer = startDedicated (fun () -> second.Execute "INSERT INTO t VALUES (1)")
+
+        try
+            Assert.True(gates.WriteEntered.Wait 5000, "書き込みが始まりません")
+            let committed = startDedicated (fun () -> first.Commit())
+
+            try
+                Assert.True(committed.Wait 2000, "読み取り専用の COMMIT が他の接続の書き込みを待っています")
+            finally
+                gates.ResumeWrites()
+
+            Assert.True(writer.Wait 10000, "書き込みが完了しません")
+
+            match committed.Result with
+            | Ok() -> ()
+            | Error e -> Assert.Fail(sprintf "COMMIT が失敗しました: %s" (DbError.toDisplayString e))
+        finally
+            gates.ResumeWrites()
+            writer.Wait 10000 |> ignore)
+
+[<Fact>]
 let ``Session: Close後の呼び出しはエラーになる`` () =
     withDir "session-close" (fun dir ->
         let session = ok (Session.OpenWith dir)
@@ -689,33 +716,6 @@ let ``Session: Closeは実行中の読み取りの完了を待つ`` () =
         expectErrorKind ErrorKind.InternalError "Close 後の Execute が成功しました" (session.Execute "SELECT 1"))
 
 [<Fact>]
-let ``SessionPool: Closeは他接続の読み取りが終わるまで待つ`` () =
-    withGatedHost "session-host-close-drain" (fun host first _second gates ->
-        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
-        ok (first.Execute "INSERT INTO t VALUES (1)") |> ignore
-        gates.BlockScans()
-
-        let reader = startDedicated (fun () -> first.Execute "SELECT COUNT(*) FROM t")
-        Assert.True(gates.ScanEntered.Wait 5000, "読み取りが始まりません")
-
-        // 接続のSession.Closeではなくhostを閉じても、他接続の読み取りを待つ。
-        let closing = startDedicated (fun () -> host.Close())
-        System.Threading.Thread.Sleep 200
-        Assert.False(closing.IsCompleted, "host の Close が他接続の読み取りを待っていません")
-
-        gates.ResumeScans()
-        Assert.True(reader.Wait 10000, "読み取りが完了しません")
-        Assert.True(closing.Wait 10000, "Close が完了しません")
-
-        match reader.Result with
-        | Ok selected -> Assert.Equal<int64>(1L, asInt selected.Rows.[0].[0])
-        | Error e -> Assert.Fail(sprintf "読み取りが失敗しました: %s" (DbError.toDisplayString e))
-
-        match closing.Result with
-        | Ok() -> ()
-        | Error e -> Assert.Fail(sprintf "Close が失敗しました: %s" (DbError.toDisplayString e)))
-
-[<Fact>]
 let ``Session: ANALYZEの走査中でも他接続は書き込める`` () =
     withGatedHost "session-analyze-write" (fun _host first second gates ->
         ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
@@ -961,7 +961,7 @@ let ``SessionOptions: 0行上限でも0行のSELECTは成功する`` () =
         expectErrorKind ErrorKind.CapacityError "1行でも上限超過" (session.Execute "SELECT 1"))
 
 [<Fact>]
-let ``SessionOptions: Decorrelate = falseでもEXISTSの結果は同じ`` () =
+let ``SessionOptions: Decorrelate = falseでもEXISTS・スカラー集約・INが正しい結果を返す`` () =
     let options =
         { SessionOptions.Default with
             Decorrelate = false
@@ -1187,7 +1187,7 @@ let ``RowReader: LIMITで早期終了しても一時ファイルが残らない`
             session.Close() |> ignore)
 
 [<Fact>]
-let ``Session: INサブクエリは作業メモリを超えても退避して同じ結果`` () =
+let ``Session: INサブクエリは作業メモリを超えても正しい結果を返す`` () =
     withDir "session-in-spill" (fun dir ->
         let spillDir = System.IO.Path.Combine(dir, "spill")
         System.IO.Directory.CreateDirectory spillDir |> ignore

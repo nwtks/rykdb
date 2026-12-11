@@ -694,6 +694,16 @@ let query (session: Session) (sql: string) =
 /// 1文を実行して「Session」と結果の両方を返す。
 let execRes (session: Session) (sql: string) = ok (execSql session sql)
 
+/// people / orders の2表と索引をライブラリAPIで仕込む（E2Eで共通）。
+let seedLibrary (db: Session) =
+    db
+    |> fun d -> exec d "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, age INTEGER)"
+    |> fun d -> exec d "INSERT INTO people VALUES (1, 'alice', 30), (2, 'bob', 25), (3, 'carol', 35), (4, 'dave', 25)"
+    |> fun d -> exec d "CREATE TABLE orders (oid INTEGER PRIMARY KEY, person_id INTEGER, amount INTEGER)"
+    |> fun d -> exec d "INSERT INTO orders VALUES (1, 1, 100), (2, 1, 200), (3, 2, 50), (4, 3, 70), (5, 3, 20)"
+    |> fun d -> exec d "CREATE INDEX idx_people_name ON people (name)"
+    |> fun d -> exec d "CREATE INDEX idx_orders_pid ON orders (person_id)"
+
 /// `toSqlLiteral` で1行を文字列化する（クライアント比較用）。
 let rowText (r: StatementResult) =
     r.Rows

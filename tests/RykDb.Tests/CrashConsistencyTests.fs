@@ -37,7 +37,7 @@ let private deleteSstable (dir: string) (fileNumber: FileNumber) =
         File.Delete path
 
 [<Fact>]
-let ``CrashConsistency: CURRENTスロットの片方が壊れても他方で開ける`` () =
+let ``CrashConsistency: CURRENTの片方を壊しても再オープンできる`` () =
     withDir "cc-current-slot" (fun dir ->
         let engine = ok (StorageEngine.openDatabaseWith (Some 1) dir)
         let engine = writeRow engine 1

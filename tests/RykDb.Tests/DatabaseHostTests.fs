@@ -9,6 +9,106 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
+/// 走査と書き込みを任意のタイミングで止めるためのゲート。
+/// 並行性テストで「読み取りが書き込み中に進む」ことを決定的に確かめる。
+type private EngineGates() =
+    let scanGate = new System.Threading.ManualResetEventSlim true
+    let writeGate = new System.Threading.ManualResetEventSlim true
+
+    member val ScanEntered = new System.Threading.ManualResetEventSlim false
+    member val WriteEntered = new System.Threading.ManualResetEventSlim false
+
+    member this.BlockScans() =
+        this.ScanEntered.Reset()
+        scanGate.Reset()
+
+    member _.ResumeScans() = scanGate.Set()
+
+    member this.BlockWrites() =
+        this.WriteEntered.Reset()
+        writeGate.Reset()
+
+    member _.ResumeWrites() = writeGate.Set()
+    member _.WaitScan() = scanGate.Wait()
+    member _.WaitWrite() = writeGate.Wait()
+
+/// 内側のエンジンに委譲しつつ、ScanAt / WriteBatchだけゲートで止める。
+type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
+    interface IStorageEngine with
+        member _.NextSeqNo = inner.NextSeqNo
+        member _.LastSeqNo = inner.LastSeqNo
+        member _.ActiveSnapshot = inner.ActiveSnapshot
+        member _.PublishedState = inner.PublishedState
+        member _.WalState = inner.WalState
+        member _.SyncWal position = inner.SyncWal position
+        member _.LastFlushError = inner.LastFlushError
+        member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
+
+        member _.ScanAtValues startKey limit visible needsValues =
+            gates.ScanEntered.Set()
+            gates.WaitScan()
+            inner.ScanAtValues startKey limit visible needsValues
+
+        member _.ScanAtMasked startKey limit mask visible =
+            gates.ScanEntered.Set()
+            gates.WaitScan()
+            inner.ScanAtMasked startKey limit mask visible
+
+        member _.WriteBatch entries =
+            gates.WriteEntered.Set()
+            gates.WaitWrite()
+
+            inner.WriteBatch entries
+            |> Result.map (fun next -> GatedEngine(gates, next) :> IStorageEngine)
+
+        member _.WriteBatchDeferred entries =
+            gates.WriteEntered.Set()
+            gates.WaitWrite()
+
+            inner.WriteBatchDeferred entries
+            |> Result.map (fun next -> GatedEngine(gates, next) :> IStorageEngine)
+
+        member _.WithNextSeqNo next =
+            GatedEngine(gates, inner.WithNextSeqNo next) :> IStorageEngine
+
+        member _.WithActiveSnapshot snapshot =
+            GatedEngine(gates, inner.WithActiveSnapshot snapshot) :> IStorageEngine
+
+        member _.WithHostState state =
+            GatedEngine(gates, inner.WithHostState state) :> IStorageEngine
+
+        member _.FlushIfNeeded allocate =
+            inner.FlushIfNeeded allocate
+            |> Result.map (fun (next, flushed) -> GatedEngine(gates, next) :> IStorageEngine, flushed)
+
+        member _.MaybeFlush() =
+            inner.MaybeFlush()
+            |> Result.map (fun (next, error) -> GatedEngine(gates, next) :> IStorageEngine, error)
+
+        member _.Close() = inner.Close()
+
+/// 1つのhostを共有する2接続を、ゲート付きメモリエンジンの上に組み立てる。
+let private withGatedHost (_tag: string) (f: DatabaseHost -> Session -> Session -> EngineGates -> unit) =
+    let gates = EngineGates()
+    let root = "mem:" + System.Guid.NewGuid().ToString "N"
+    let store = openStoreWith "" (GatedEngine(gates, memoryEngine ()) :> IStorageEngine)
+    let host = ok (DatabaseHost.openWithStore root store None)
+    let first = Session.Create(host, SessionOptions.Default, false)
+    let second = Session.Create(host, SessionOptions.Default, false)
+
+    try
+        f host first second gates
+    finally
+        gates.ResumeScans()
+        gates.ResumeWrites()
+        first.Close() |> ignore
+        second.Close() |> ignore
+        host.Close() |> ignore
+
+/// ブロックして待つ処理は専用スレッドで動かす。
+let private startDedicated (f: unit -> 'T) =
+    System.Threading.Tasks.Task.Factory.StartNew(f, System.Threading.Tasks.TaskCreationOptions.LongRunning)
+
 /// 条件が満たされるまで待つ（満たされなければテストを失敗させる）。
 let private waitFor (label: string) (predicate: unit -> bool) =
     let deadline = System.DateTime.UtcNow.AddSeconds 10.0
@@ -264,7 +364,7 @@ let ``DatabaseHost: fsync失敗後もBEGINとROLLBACKは成功する`` () =
             host.Close() |> ignore)
 
 [<Fact>]
-let ``Session: fsync失敗のCOMMITはtransactionを閉じてからエラーを返す`` () =
+let ``DatabaseHost: fsync失敗のCOMMITはtransactionを閉じてからエラーを返す`` () =
     withDir "session-commit-unsynced" (fun root ->
         let mutable failSync = false
 
@@ -297,7 +397,7 @@ let ``Session: fsync失敗のCOMMITはtransactionを閉じてからエラーを�
             session.Close() |> ignore)
 
 [<Fact>]
-let ``Session: fsync失敗後でもSQLのROLLBACKはtransactionを閉じる`` () =
+let ``DatabaseHost: fsync失敗後でもSQLのROLLBACKはtransactionを閉じる`` () =
     withDir "session-rollback-after-fsync-fail" (fun root ->
         let mutable failSync = false
 
@@ -744,3 +844,30 @@ let ``DatabaseHost: 既定のdurabilityはIStorageEngine.SyncWalを使う`` () =
         Assert.True(position.Size > 0L, "SyncWal に渡された WAL 位置が進んでいません")
     finally
         host.Close() |> ignore
+
+[<Fact>]
+let ``DatabaseHost: Closeは他接続の読み取りが終わるまで待つ`` () =
+    withGatedHost "session-host-close-drain" (fun host first _second gates ->
+        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (first.Execute "INSERT INTO t VALUES (1)") |> ignore
+        gates.BlockScans()
+
+        let reader = startDedicated (fun () -> first.Execute "SELECT COUNT(*) FROM t")
+        Assert.True(gates.ScanEntered.Wait 5000, "読み取りが始まりません")
+
+        // 接続のSession.Closeではなくhostを閉じても、他接続の読み取りを待つ。
+        let closing = startDedicated (fun () -> host.Close())
+        System.Threading.Thread.Sleep 200
+        Assert.False(closing.IsCompleted, "host の Close が他接続の読み取りを待っていません")
+
+        gates.ResumeScans()
+        Assert.True(reader.Wait 10000, "読み取りが完了しません")
+        Assert.True(closing.Wait 10000, "Close が完了しません")
+
+        match reader.Result with
+        | Ok selected -> Assert.Equal<int64>(1L, asInt selected.Rows.[0].[0])
+        | Error e -> Assert.Fail(sprintf "読み取りが失敗しました: %s" (DbError.toDisplayString e))
+
+        match closing.Result with
+        | Ok() -> ()
+        | Error e -> Assert.Fail(sprintf "Close が失敗しました: %s" (DbError.toDisplayString e)))

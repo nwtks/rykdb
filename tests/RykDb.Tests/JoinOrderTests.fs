@@ -65,6 +65,19 @@ let private isBushyShape tree =
     | JoinOrderTree.Branch(_, JoinOrderTree.Branch _) -> true
     | _ -> false
 
+/// 順序だけを返すDP。
+let private selinger
+    (initialRows: float)
+    (initialRowBytes: float)
+    (initialJoined: Set<string>)
+    (initialOrder: string list option)
+    (workMemBytes: float)
+    (edges: JoinOrderEdge list)
+    (items: JoinOrderItem list)
+    =
+    JoinOrder.selingerPlan initialRows initialRowBytes initialJoined initialOrder workMemBytes edges items
+    |> Option.map _.Order
+
 [<Fact>]
 let ``JoinOrder.bushyPlan: 3テーブル以上で分割を検討する`` () =
     let items = [ item "a" 1000.0 0; item "b" 1000.0 1; item "c" 1000.0 2 ]
@@ -84,7 +97,7 @@ let ``JoinOrder.bushyPlan: 7テーブル以上では使わない`` () =
     Assert.True((JoinOrder.bushyPlan -1.0 [] items).IsNone)
 
 [<Fact>]
-let ``JoinOrder.bushyPlan: 分割の方が安ければ右が部分木になる`` () =
+let ``JoinOrder.bushyPlan: 分割の方が安ければ根のどちらかが部分木になる`` () =
     // aは大きい。b⋈cが極端に小さくなり、最後にaと結合する方が安い。
     let items =
         [ item "a" 1_000_000.0 0; item "b" 1_000_000.0 1; item "c" 1_000_000.0 2 ]
@@ -92,28 +105,6 @@ let ``JoinOrder.bushyPlan: 分割の方が安ければ右が部分木になる``
     let edges = [ edgeWith (Some 0.0001) "b" "c"; edgeWith (Some 1.0) "a" "b" ]
     let tree = expectSome "bushy 計画" (JoinOrder.bushyPlan -1.0 edges items)
     Assert.True(isBushyShape tree, sprintf "%A" tree)
-
-/// 順序だけを返すDP。
-let private selinger
-    (initialRows: float)
-    (initialRowBytes: float)
-    (initialJoined: Set<string>)
-    (initialOrder: string list option)
-    (workMemBytes: float)
-    (edges: JoinOrderEdge list)
-    (items: JoinOrderItem list)
-    =
-    JoinOrder.selingerPlan initialRows initialRowBytes initialJoined initialOrder workMemBytes edges items
-    |> Option.map _.Order
-
-[<Fact>]
-let ``JoinOrder.choose: DPが使えるときはDPの順を返す`` () =
-    let items = [ item "b" 1000.0 1; item "c" 100.0 2; item "d" 100.0 3 ]
-    let edges = [ keyedEdge (Some 0.1) (Map.ofList [ "a", "k"; "b", "k" ]) ]
-
-    let order = JoinOrder.choose 1.0 1.0 (Set.singleton "a") None -1.0 edges items
-
-    Assert.Equal<string list>([ "c"; "d"; "b" ], order)
 
 [<Fact>]
 let ``JoinOrder.selinger: 小さい左と索引がある辺はINLのコストで優先する`` () =
@@ -175,7 +166,7 @@ let ``JoinOrder.selinger: 右が走査でなければINLのコストにしない
     Assert.Equal(1101.1, withoutLookup.Cost, 3)
 
 [<Fact>]
-let ``JoinOrder.selinger: マージ結合は左が走査のときだけ候補にする`` () =
+let ``JoinOrder.selinger: 初期テーブルがキー順ならb→cの順を選ぶ`` () =
     // 実行時は左部分木の走査順（`ScanPlanner.scanOrder`）を使うので、
     // 結合を重ねた左ではマージ結合を選ばない。
     let items =
@@ -256,3 +247,12 @@ let ``JoinOrder.selinger: 主キーと索引の両方があるとき主キーの
     // 主キー（一意）のprobe単価0.5: 10 * 0.5 + 1000 = 1005。
     // 索引（非一意）なら10 * 0.8 + 1000 = 1008になる。
     Assert.Equal(1005.0, plan.Cost, 3)
+
+[<Fact>]
+let ``JoinOrder.choose: DPが使えるときはDPの順を返す`` () =
+    let items = [ item "b" 1000.0 1; item "c" 100.0 2; item "d" 100.0 3 ]
+    let edges = [ keyedEdge (Some 0.1) (Map.ofList [ "a", "k"; "b", "k" ]) ]
+
+    let order = JoinOrder.choose 1.0 1.0 (Set.singleton "a") None -1.0 edges items
+
+    Assert.Equal<string list>([ "c"; "d"; "b" ], order)

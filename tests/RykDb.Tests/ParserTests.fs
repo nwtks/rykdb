@@ -53,6 +53,41 @@ let private parseCreateTableOk (sql: string) : CreateTable =
         | _ -> None)
         sql
 
+let private parseCreateIndexOk (sql: string) : CreateIndex =
+    expectVariant
+        "CREATE INDEX"
+        (function
+        | Statement.CreateIndex c -> Some c
+        | _ -> None)
+        sql
+
+let private parseDropTableOk (sql: string) : string * bool =
+    expectVariant
+        "DROP TABLE"
+        (function
+        | Statement.DropTable(n, ifEx) -> Some(n, ifEx)
+        | _ -> None)
+        sql
+
+/// WHERE式の表示文字列（無いときは "(なし)"）。
+let private whereTextOf (sql: string) : string =
+    match (parseSelectOk sql).Where with
+    | Some e -> Expr.toDisplayString e
+    | None -> "(なし)"
+
+/// 解析が通ることだけを確かめる（内容は見ない）。
+let private parsesOk (sql: string) = ok (parseStatement sql) |> ignore
+
+/// 同じWHEREを5回分けて、その表示がすべて一致すること（継続の再入性）。
+let private repeatedWhere (sql: string) =
+    [ 1..5 ] |> List.map (fun _ -> whereTextOf sql) |> List.distinct
+
+/// 深さ上限は設けない。深い入力も構文エラーにならず、StackOverflowもしないことを確かめる。
+let private assertDeepParse (name: string) (sql: string) =
+    match parseStatement sql with
+    | Ok _ -> ()
+    | Error e -> Assert.Fail(sprintf "%s は解析できるはず: %s" name (DbError.toDisplayString e))
+
 [<Fact>]
 let ``Parser: SHOW / DESCRIBEを受理する`` () =
     match parseStatementsOk "SHOW TABLES" with
@@ -119,41 +154,6 @@ let ``Parser: ALTER TABLE / ALTER INDEXのRENAME TOを受理する`` () =
     | other -> failActual "ALTER INDEX" other
 
     expectErrorKind ErrorKind.SyntaxError "ALTER INDEX の RENAME 不足" (Parser.parseStatements "ALTER INDEX ix TO iy")
-
-let private parseCreateIndexOk (sql: string) : CreateIndex =
-    expectVariant
-        "CREATE INDEX"
-        (function
-        | Statement.CreateIndex c -> Some c
-        | _ -> None)
-        sql
-
-let private parseDropTableOk (sql: string) : string * bool =
-    expectVariant
-        "DROP TABLE"
-        (function
-        | Statement.DropTable(n, ifEx) -> Some(n, ifEx)
-        | _ -> None)
-        sql
-
-/// WHERE式の表示文字列（無いときは "(なし)"）。
-let private whereTextOf (sql: string) : string =
-    match (parseSelectOk sql).Where with
-    | Some e -> Expr.toDisplayString e
-    | None -> "(なし)"
-
-/// 解析が通ることだけを確かめる（内容は見ない）。
-let private parsesOk (sql: string) = ok (parseStatement sql) |> ignore
-
-/// 同じWHEREを5回分けて、その表示がすべて一致すること（継続の再入性）。
-let private repeatedWhere (sql: string) =
-    [ 1..5 ] |> List.map (fun _ -> whereTextOf sql) |> List.distinct
-
-/// 深さ上限は設けない。深い入力も構文エラーにならず、StackOverflowもしないことを確かめる。
-let private assertDeepParse (name: string) (sql: string) =
-    match parseStatement sql with
-    | Ok _ -> ()
-    | Error e -> Assert.Fail(sprintf "%s は解析できるはず: %s" name (DbError.toDisplayString e))
 
 [<Fact>]
 let ``Parser: INSERT / UPDATE / DELETE`` () =
@@ -353,15 +353,6 @@ let ``Parser: 複数文は ; で区切る`` () =
     expectErrorKind ErrorKind.SyntaxError "区切りなし" (parseStatement "SELECT a FROM t SELECT a FROM t")
 
     Assert.Equal<int>(2, (ok (Parser.parseStatements "SELECT a FROM t; SELECT a FROM t")).Length)
-
-[<Fact>]
-let ``末尾再帰: 大量の文を分解できる`` () =
-    let n = 10_000
-
-    let sql =
-        System.String.Join(";", Array.init n (fun i -> sprintf "SELECT a FROM t%d WHERE a = %d" (i % 7) i))
-
-    Assert.Equal(n, (ok (Parser.parseStatements sql)).Length)
 
 [<Fact>]
 let ``Parser: トランザクション制御`` () =
@@ -877,6 +868,15 @@ let ``Parser: ANALYZEはテーブル名を受ける`` () =
         Assert.Equal<string>("t", name)
         Assert.Equal<int>(100, sample)
     | other -> failActual "ANALYZE SAMPLE ではない" other
+
+[<Fact>]
+let ``末尾再帰: 大量の文を分解できる`` () =
+    let n = 10_000
+
+    let sql =
+        System.String.Join(";", Array.init n (fun i -> sprintf "SELECT a FROM t%d WHERE a = %d" (i % 7) i))
+
+    Assert.Equal(n, (ok (Parser.parseStatements sql)).Length)
 
     // SAMPLEの直後が整数ならテーブル名を省略した節として読む
     match parseOneOk "ANALYZE SAMPLE 10" with

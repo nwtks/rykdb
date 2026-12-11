@@ -63,29 +63,6 @@ let ``Parser: BETWEENは後続のANDを飲み込まない`` () =
     | other -> Assert.Fail(sprintf "BETWEEN が正しく結合されていない: %s" (Expr.toDisplayString other))
 
 [<Fact>]
-let ``式: 述語は1つの式に1回だけ`` () =
-    // 比較・述語は非結合。連続して書いたら括弧を要求する。
-    expectErrorKind ErrorKind.SyntaxError "= の連続" (parseStatement "SELECT * FROM t WHERE a = b = c")
-    expectErrorKind ErrorKind.SyntaxError "IS NULL の後の =" (parseStatement "SELECT * FROM t WHERE a IS NULL = 1")
-    expectErrorKind ErrorKind.SyntaxError "BETWEEN の後の =" (parseStatement "SELECT * FROM t WHERE a BETWEEN 1 AND 2 = 3")
-    expectErrorKind ErrorKind.SyntaxError "述語の後の *" (parseStatement "SELECT * FROM t WHERE a IS NULL * 2")
-    // 括弧で囲めば述語の結果を比較できる
-    parsesOk "SELECT * FROM t WHERE (a = b) = c"
-
-[<Fact>]
-let ``式: NOTは述語の前置に置けない`` () =
-    // 比較の右辺は加算以上なので、前置NOT（結合強度30）は入れない
-    expectErrorKind ErrorKind.SyntaxError "= の右の NOT" (parseStatement "SELECT * FROM t WHERE a = NOT b")
-    expectErrorKind ErrorKind.SyntaxError "NOT の後の比較" (parseStatement "SELECT * FROM t WHERE a NOT = 1")
-
-[<Fact>]
-let ``式: 不正な修飾子はその場でエラー`` () =
-    // 識別子以外の後ろの `.` は修飾子として認めない
-    expectErrorKind ErrorKind.SyntaxError "式の後ろの ." (parseStatement "SELECT (a + b) . c FROM t")
-    // 正しい修飾子はそのまま
-    parsesOk "SELECT a.b, a + b.c FROM t WHERE a.b = 1"
-
-[<Fact>]
 let ``Parser: IS NULL / IN / LIKE / NOT`` () =
     match whereOf "SELECT * FROM t WHERE a IS NULL" with
     | Expr.IsNull(_, false) -> ()
@@ -372,6 +349,33 @@ let ``Parser: サブクエリのAST形`` () =
     match parseOneOk "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM t)" with
     | Statement.Select { Where = Some(Expr.Exists _) } -> ()
     | _ -> Assert.Fail "EXISTS ではありません"
+
+    match parseOneOk "SELECT id FROM t WHERE EXISTS (SELECT 1 FROM t)" with
+    | Statement.Select { Where = Some(Expr.Exists _) } -> ()
+    | _ -> Assert.Fail "EXISTS ではありません"
+
+[<Fact>]
+let ``式: 述語は1つの式に1回だけ`` () =
+    // 比較・述語は非結合。連続して書いたら括弧を要求する。
+    expectErrorKind ErrorKind.SyntaxError "= の連続" (parseStatement "SELECT * FROM t WHERE a = b = c")
+    expectErrorKind ErrorKind.SyntaxError "IS NULL の後の =" (parseStatement "SELECT * FROM t WHERE a IS NULL = 1")
+    expectErrorKind ErrorKind.SyntaxError "BETWEEN の後の =" (parseStatement "SELECT * FROM t WHERE a BETWEEN 1 AND 2 = 3")
+    expectErrorKind ErrorKind.SyntaxError "述語の後の *" (parseStatement "SELECT * FROM t WHERE a IS NULL * 2")
+    // 括弧で囲めば述語の結果を比較できる
+    parsesOk "SELECT * FROM t WHERE (a = b) = c"
+
+[<Fact>]
+let ``式: NOTは述語の前置に置けない`` () =
+    // 比較の右辺は加算以上なので、前置NOT（結合強度30）は入れない
+    expectErrorKind ErrorKind.SyntaxError "= の右の NOT" (parseStatement "SELECT * FROM t WHERE a = NOT b")
+    expectErrorKind ErrorKind.SyntaxError "NOT の後の比較" (parseStatement "SELECT * FROM t WHERE a NOT = 1")
+
+[<Fact>]
+let ``式: 不正な修飾子はその場でエラー`` () =
+    // 識別子以外の後ろの `.` は修飾子として認めない
+    expectErrorKind ErrorKind.SyntaxError "式の後ろの ." (parseStatement "SELECT (a + b) . c FROM t")
+    // 正しい修飾子はそのまま
+    parsesOk "SELECT a.b, a + b.c FROM t WHERE a.b = 1"
 
 [<Theory>]
 // CPS化した各経路をなぞる。継続の戻り値の型が多様（Expr / (Expr*Expr) list /

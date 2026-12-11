@@ -182,34 +182,6 @@ let ``RowDml.scanByPrimaryKeyRange: 上限を超える行と範囲外の書き�
         Assert.Equal<int64 list>([ 2L; 3L; 4L ], ids))
 
 [<Fact>]
-let ``DmlOpsInsert.insert: 索引エントリの値は空になる`` () =
-    withStore "dml-index-empty" (fun store ->
-        let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
-        let txn = insertRow store usersWithEmailIndex txn (rowOf 1 "a@example.com" 10) |> ok
-
-        let slots = Transaction.slotsOf (Keyspace.index "users_email") txn
-        Assert.NotEmpty slots
-
-        for _, value in slots do
-            match value with
-            | Some values -> Assert.Empty values
-            | None -> failwith "索引エントリが tombstone になっています"
-
-        commitInto store 1UL txn
-
-        let entries =
-            RowStore.scan (Keyspace.index "users_email") [||] 0 store
-            |> ok
-            |> SstScan.toArray
-            |> ok
-
-        for entry in entries do
-            match SstEntry.value entry with
-            | Some values -> Assert.Empty values
-            | None -> failwith "永続化された索引エントリが tombstone です")
-
-[<Fact>]
 let ``RowDml.scanByIndexPrefix: 索引キーから索引列と主キーを復元する`` () =
     withStore "dml-index-row" (fun store ->
         let mgr = TransactionManager.create ()
@@ -333,6 +305,80 @@ let ``RowDml.scanByIndexPrefix: storeのキーより前の書き込みを先に�
         Assert.Equal<int64 list>([ 1L; 2L ], ids))
 
 [<Fact>]
+let ``RowDml.scanByIndexPrefix: 索引キーの復号に失敗しても走査を閉じる`` () =
+    // scopeを持たない走査（ScanScope任せにできない）で復号エラーになっても、
+    // 開いたSSTableのFileStreamを残さない。
+    withDir "dml-index-decode-close" (fun dir ->
+        let engine = ok (StorageEngine.openDatabaseWith None dir)
+
+        let index =
+            usersWithEmailIndex.Indexes |> List.find (fun i -> i.Name = "users_email")
+
+        // i:users_emailに「email='a', id=9」の有効な索引キーを1件持つSSTable。
+        let validKey =
+            ok (KeyBuilder.ofIndexAndPrimary [ SqlValue.Text "a" ] [ SqlValue.Int 9L ])
+
+        let physicalKey = Keyspace.prefixedKey (Keyspace.index "users_email") validKey
+
+        // 同じ索引値の2件目。マージは先頭を1件先読みするので、
+        // 1件だけだと最初のnextでファイルが閉じてしまい漏れを検出できない。
+        let secondKey =
+            ok (KeyBuilder.ofIndexAndPrimary [ SqlValue.Text "a" ] [ SqlValue.Int 10L ])
+
+        let secondPhysical = Keyspace.prefixedKey (Keyspace.index "users_email") secondKey
+
+        let entries =
+            [|
+                SstEntry.make physicalKey 1UL (Some [||])
+                SstEntry.make secondPhysical 2UL (Some [||])
+            |]
+
+        let f = ok (FileMetaData.writeSstable dir 10L 0 0.01 2 entries)
+
+        let engine =
+            { engine with
+                Version = Version.Empty |> Version.addFile f
+            }
+
+        let store = openStoreWith dir (DiskStorageEngine engine :> IStorageEngine)
+
+        // prefixだけの不正なスロット（行の復号でCorruptionError）を先頭に置く。
+        let _, txn = TransactionManager.beginTxn (TransactionManager.create ())
+        let prefix = ok (KeyBuilder.ofValues [ SqlValue.Text "a" ])
+
+        let slots =
+            Transaction.put (Keyspace.index "users_email") prefix [||] txn
+            |> Transaction.slotsOf (Keyspace.index "users_email")
+
+        let scan =
+            ok (
+                RowDml.scanByIndexPrefixWithSlots
+                    store
+                    usersWithEmailIndex
+                    index
+                    [| SqlValue.Text "a" |]
+                    0
+                    [| true; true; true |]
+                    None
+                    None
+                    slots
+            )
+
+        match Op.next scan with
+        | OpStep.OpError _ -> ()
+        | _ -> Assert.Fail "索引キーの復号エラーになりませんでした"
+
+        use _ =
+            new System.IO.FileStream(
+                FileMetaData.path dir 10L,
+                System.IO.FileMode.Open,
+                System.IO.FileAccess.Read,
+                System.IO.FileShare.None
+            )
+
+        ())
+
+[<Fact>]
 let ``RowDml.scanByIndexRange: transactionの索引書き込みをstoreのキー間に挿入する`` () =
     withStore "dml-index-range-insert" (fun store ->
         let mgr = TransactionManager.create ()
@@ -422,152 +468,3 @@ let ``RowDml.scanByIndexRange: 削除した行の索引エントリを残さず�
         let ids = rows |> Array.toList |> List.map (fun r -> asInt r.[0])
         Assert.Equal<int64 list>([ 10L; 25L; 30L ], ages)
         Assert.Equal<int64 list>([ 1L; 4L; 3L ], ids))
-
-[<Fact>]
-let ``DmlOpsUpdate.updateWith: 索引列が変わらない更新では索引エントリを書かない`` () =
-    withStore "dml-index-skip" (fun store ->
-        let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
-        let row = rowOf 1 "a@example.com" 10
-        commitInto store 1UL (insertRow store usersWithEmailIndex txn row |> ok)
-
-        let _, updateTxn = TransactionManager.beginTxn mgr
-
-        // email（索引列）はそのまま、ageだけ変える。
-        let sameKey =
-            updateRow store usersWithEmailIndex updateTxn row (rowOf 1 "a@example.com" 11)
-            |> ok
-
-        Assert.Empty(Transaction.slotsOf (Keyspace.index "users_email") sameKey)
-
-        // email（索引列）を変えれば索引エントリが書かれる。
-        let newKey =
-            updateRow store usersWithEmailIndex updateTxn row (rowOf 1 "b@example.com" 10)
-            |> ok
-
-        Assert.Equal(2, (Transaction.slotsOf (Keyspace.index "users_email") newKey).Length))
-
-[<Fact>]
-let ``DmlOpsInsert.insert: NOT NULL制約違反は弾かれる`` () =
-    let notNull =
-        { ColumnConstraint.Empty with
-            NotNull = true
-        }
-
-    let emailCol = usersWithEmailIndex.Columns.[1]
-
-    let schema =
-        { usersWithEmailIndex with
-            Columns =
-                [
-                    usersWithEmailIndex.Columns.[0]
-                    { emailCol with Constraint = notNull }
-                    usersWithEmailIndex.Columns.[2]
-                ]
-        }
-
-    withStore "dml-not-null" (fun store ->
-        let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
-        // emailがNULL
-        let bad = [| SqlValue.Int 1L; SqlValue.Null; SqlValue.Int 20L |]
-
-        expectErrorKind ErrorKind.ConstraintViolation "NOT NULL 制約違反を検出できなかった" (insertRow store schema txn bad))
-
-[<Fact>]
-let ``DmlOpsInsert.insert: transaction上限を超えるとCapacityError`` () =
-    withStore "dml-insert-limit" (fun store ->
-        let txn =
-            { Transaction.create 1UL<txnId> { SeqNo = 0UL } with
-                LimitBytes = 1L
-            }
-
-        expectErrorKind
-            ErrorKind.CapacityError
-            "transaction 上限を超えた INSERT を検出できなかった"
-            (insertRow store usersSchema txn (rowOf 1 "a@x.com" 1)))
-
-[<Fact>]
-let ``DmlOpsInsert.insert: 列数が違う行は弾かれる`` () =
-    withStore "dml-insert-width" (fun store ->
-        let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
-
-        expectErrorKind
-            ErrorKind.SyntaxError
-            "列数不一致を検出できなかった"
-            (insertRow store usersWithEmailIndex txn [| SqlValue.Int 1L |]))
-
-[<Fact>]
-let ``RowDml.scanByIndexPrefix: 索引キーの復号に失敗しても走査を閉じる`` () =
-    // scopeを持たない走査（ScanScope任せにできない）で復号エラーになっても、
-    // 開いたSSTableのFileStreamを残さない。
-    withDir "dml-index-decode-close" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
-
-        let index =
-            usersWithEmailIndex.Indexes |> List.find (fun i -> i.Name = "users_email")
-
-        // i:users_emailに「email='a', id=9」の有効な索引キーを1件持つSSTable。
-        let validKey =
-            ok (KeyBuilder.ofIndexAndPrimary [ SqlValue.Text "a" ] [ SqlValue.Int 9L ])
-
-        let physicalKey = Keyspace.prefixedKey (Keyspace.index "users_email") validKey
-
-        // 同じ索引値の2件目。マージは先頭を1件先読みするので、
-        // 1件だけだと最初のnextでファイルが閉じてしまい漏れを検出できない。
-        let secondKey =
-            ok (KeyBuilder.ofIndexAndPrimary [ SqlValue.Text "a" ] [ SqlValue.Int 10L ])
-
-        let secondPhysical = Keyspace.prefixedKey (Keyspace.index "users_email") secondKey
-
-        let entries =
-            [|
-                SstEntry.make physicalKey 1UL (Some [||])
-                SstEntry.make secondPhysical 2UL (Some [||])
-            |]
-
-        let f = ok (FileMetaData.writeSstable dir 10L 0 0.01 2 entries)
-
-        let engine =
-            { engine with
-                Version = Version.Empty |> Version.addFile f
-            }
-
-        let store = openStoreWith dir (DiskStorageEngine engine :> IStorageEngine)
-
-        // prefixだけの不正なスロット（行の復号でCorruptionError）を先頭に置く。
-        let _, txn = TransactionManager.beginTxn (TransactionManager.create ())
-        let prefix = ok (KeyBuilder.ofValues [ SqlValue.Text "a" ])
-
-        let slots =
-            Transaction.put (Keyspace.index "users_email") prefix [||] txn
-            |> Transaction.slotsOf (Keyspace.index "users_email")
-
-        let scan =
-            ok (
-                RowDml.scanByIndexPrefixWithSlots
-                    store
-                    usersWithEmailIndex
-                    index
-                    [| SqlValue.Text "a" |]
-                    0
-                    [| true; true; true |]
-                    None
-                    None
-                    slots
-            )
-
-        match Op.next scan with
-        | OpStep.OpError _ -> ()
-        | _ -> Assert.Fail "索引キーの復号エラーになりませんでした"
-
-        use _ =
-            new System.IO.FileStream(
-                FileMetaData.path dir 10L,
-                System.IO.FileMode.Open,
-                System.IO.FileAccess.Read,
-                System.IO.FileShare.None
-            )
-
-        ())

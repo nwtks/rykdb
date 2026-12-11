@@ -31,7 +31,6 @@ let private dispose (set: ValueSet) = (set :> System.IDisposable).Dispose()
 let ``ValueSet: 空集合はFALSE、NULLだけの集合はUNKNOWN`` () =
     withDir "valueset-empty" (fun dir ->
         let budget = budgetIn dir (1024L * 1024L)
-
         let empty = build budget []
         Assert.Equal(TruthValue.False, contains empty (SqlValue.Int 1L))
         // 空集合ではNULLもFALSE（既存のINと同じ）。
@@ -94,7 +93,6 @@ let ``ValueSet: 退避しても型・スケール違いの等値を取りこぼ�
             ]
 
         let spilled = build (budgetIn dir 1L) values
-
         Assert.Equal(TruthValue.True, contains spilled (SqlValue.Int 1L))
         Assert.Equal(TruthValue.True, contains spilled (SqlValue.vReal 1.0))
         Assert.Equal(TruthValue.True, contains spilled (SqlValue.Decimal 1.00M))

@@ -10,27 +10,6 @@ open RykDb.TestHelpers
 open RykDb.TestHelpers.OpsFixtures
 
 [<Fact>]
-let ``集約: INTEGERとDECIMALが等しいグループは1つにまとめ、先頭行の値を返す`` () =
-    let op: Op =
-        Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Decimal 1.0M |]; [| SqlValue.Int 2L |] |]
-
-    let aggs = [ (AggFunc.Count, true, false, Expr.Star) ]
-    let rows = ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs op)))
-    Assert.Equal<int>(2, rows.Length)
-    // グループ値は先頭出現の値（と型）を保つ
-    Assert.Equal(SqlValue.Int 1L, rows.[0].[0])
-    Assert.Equal<int64>(2L, asInt rows.[0].[1])
-    Assert.Equal(SqlValue.Int 2L, rows.[1].[0])
-    Assert.Equal<int64>(1L, asInt rows.[1].[1])
-
-[<Fact>]
-let ``集約: DISTINCT集約の等値もSQL等値（INTEGERとDECIMAL）で判定する`` () =
-    let op: Op = Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Decimal 1.0M |] |]
-    let aggs = [ (AggFunc.Count, false, true, col "a") ]
-    let rows = ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [] aggs op)))
-    Assert.Equal<int64>(1L, asInt rows.[0].[0])
-
-[<Fact>]
 let ``havingFilter: 集約値とグループ値を定数へ置き換える`` () =
     let groupBy = [ col "a" ]
 
@@ -74,33 +53,25 @@ let ``havingFilter: 集約値とグループ値を定数へ置き換える`` () 
     expectErrorV "WHERE の t.* が OK になっています" (eval (Expr.QualifiedStar "t"))
 
 [<Fact>]
-let ``末尾再帰: 50000段の式をhavingFilterしてもスタックを食わない`` () =
-    let depth = 50_000
+let ``集約: INTEGERとDECIMALが等しいグループは1つにまとめ、先頭行の値を返す`` () =
+    let op: Op =
+        Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Decimal 1.0M |]; [| SqlValue.Int 2L |] |]
 
-    // テスト側も末尾再帰（fold）で組む（SQL経由でも解析できるが、ここではASTを直接組む）
-    let deep =
-        List.init depth (fun _ -> Expr.Literal(Literal.Bool true))
-        |> List.fold (fun acc e -> Expr.Binary(BinaryOp.And, acc, e)) (Expr.Literal(Literal.Bool true))
-
-    let groupBy = [ col "a" ]
     let aggs = [ (AggFunc.Count, true, false, Expr.Star) ]
-    // 行 = [a; COUNT(*)]
-    let r = [| SqlValue.Int 7L; SqlValue.Int 3L |]
-    Assert.True(okV ((ok (UnlimitedOps.havingFilter groupBy aggs deep)) r))
+    let rows = ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs op)))
+    Assert.Equal<int>(2, rows.Length)
+    // グループ値は先頭出現の値（と型）を保つ
+    Assert.Equal(SqlValue.Int 1L, rows.[0].[0])
+    Assert.Equal<int64>(2L, asInt rows.[0].[1])
+    Assert.Equal(SqlValue.Int 2L, rows.[1].[0])
+    Assert.Equal<int64>(1L, asInt rows.[1].[1])
 
 [<Fact>]
-let ``末尾再帰: 50000段の集約引式でも正規化キーを作れる`` () =
-    let depth = 50_000
-
-    // 集約キー（AggExpr.exprKey）は式の深さに比例してスタックを積まないこと。
-    // GROUP BYを空にすると木全体の照合が入らず、集約引式のキーだけを1回作る。
-    let deep =
-        List.init depth (fun _ -> Expr.Literal(Literal.Bool true))
-        |> List.fold (fun acc e -> Expr.Binary(BinaryOp.And, acc, e)) (Expr.Literal(Literal.Bool true))
-
-    let aggs = [ (AggFunc.Count, false, false, deep) ]
-    let r = [| SqlValue.Int 1L |]
-    Assert.True(okV ((ok (UnlimitedOps.havingFilter [] aggs (Expr.Literal(Literal.Bool true)))) r))
+let ``集約: DISTINCT集約の等値もSQL等値（INTEGERとDECIMAL）で判定する`` () =
+    let op: Op = Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Decimal 1.0M |] |]
+    let aggs = [ (AggFunc.Count, false, true, col "a") ]
+    let rows = ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [] aggs op)))
+    Assert.Equal<int64>(1L, asInt rows.[0].[0])
 
 [<Fact>]
 let ``集約: 入力行を抱えずにグループごとに集める`` () =
@@ -247,15 +218,6 @@ let ``集約: SUM / AVGのREALと非数値`` () =
         ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [] [ (AggFunc.Avg, false, false, col "a") ] nulls)))
 
     Assert.True(SqlValue.isNull rows3.[0].[0])
-
-[<Fact>]
-let ``集約: GROUP BY式の評価失敗はError`` () =
-    let op = opOfRows [ row [ SqlValue.Int 1L; SqlValue.Int 2L ] ]
-
-    expectErrorKind
-        ErrorKind.NameError
-        "存在しない列の GROUP BY が OK になっています"
-        (UnlimitedOps.aggregate schema2 [ col "nope" ] [ (AggFunc.Count, true, false, Expr.Literal Literal.Null) ] op)
 
 [<Fact>]
 let ``集約: 上限を超えて退避しても結果と順序が変わらない`` () =
@@ -449,3 +411,41 @@ let ``集約: DISTINCTの退避ファイルは集約完了時点で消える`` (
         Assert.Equal<int64>(50L, asInt rows.[0].[0])
         scope.DisposeAll()
         assertNoLeftoversDetailed dir)
+
+[<Fact>]
+let ``集約: GROUP BY式の評価失敗はError`` () =
+    let op = opOfRows [ row [ SqlValue.Int 1L; SqlValue.Int 2L ] ]
+
+    expectErrorKind
+        ErrorKind.NameError
+        "存在しない列の GROUP BY が OK になっています"
+        (UnlimitedOps.aggregate schema2 [ col "nope" ] [ (AggFunc.Count, true, false, Expr.Literal Literal.Null) ] op)
+
+[<Fact>]
+let ``末尾再帰: 50000段の式をhavingFilterしてもスタックを食わない`` () =
+    let depth = 50_000
+
+    // テスト側も末尾再帰（fold）で組む（SQL経由でも解析できるが、ここではASTを直接組む）
+    let deep =
+        List.init depth (fun _ -> Expr.Literal(Literal.Bool true))
+        |> List.fold (fun acc e -> Expr.Binary(BinaryOp.And, acc, e)) (Expr.Literal(Literal.Bool true))
+
+    let groupBy = [ col "a" ]
+    let aggs = [ (AggFunc.Count, true, false, Expr.Star) ]
+    // 行 = [a; COUNT(*)]
+    let r = [| SqlValue.Int 7L; SqlValue.Int 3L |]
+    Assert.True(okV ((ok (UnlimitedOps.havingFilter groupBy aggs deep)) r))
+
+[<Fact>]
+let ``末尾再帰: 50000段の集約引式でも正規化キーを作れる`` () =
+    let depth = 50_000
+
+    // 集約キー（AggExpr.exprKey）は式の深さに比例してスタックを積まないこと。
+    // GROUP BYを空にすると木全体の照合が入らず、集約引式のキーだけを1回作る。
+    let deep =
+        List.init depth (fun _ -> Expr.Literal(Literal.Bool true))
+        |> List.fold (fun acc e -> Expr.Binary(BinaryOp.And, acc, e)) (Expr.Literal(Literal.Bool true))
+
+    let aggs = [ (AggFunc.Count, false, false, deep) ]
+    let r = [| SqlValue.Int 1L |]
+    Assert.True(okV ((ok (UnlimitedOps.havingFilter [] aggs (Expr.Literal(Literal.Bool true)))) r))

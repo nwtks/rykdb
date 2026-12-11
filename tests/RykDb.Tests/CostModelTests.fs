@@ -29,6 +29,13 @@ let private indexedValueStats =
         [ idxStats "ix_v" [ "v" ] [ 5L ] ]
 
 [<Fact>]
+let ``CostModel.spilledBuildRows: 収まらなければはみ出した割合だけ退避する`` () =
+    // 無制限・収まる・はみ出す の3通り。
+    Assert.Equal(0.0, CostModel.spilledBuildRows 100.0 10.0 -1.0, 3)
+    Assert.Equal(0.0, CostModel.spilledBuildRows 10.0 10.0 1000.0, 3)
+    Assert.Equal(50.0, CostModel.spilledBuildRows 100.0 10.0 500.0, 3)
+
+[<Fact>]
 let ``CostModel.estimateRowsWith: 統計があると基数と結合選択性を使う`` () =
     let statsOf name =
         match name with
@@ -259,10 +266,3 @@ let ``CostModel.estimateRowsWith: 複合索引はprefix NDVを使う`` () =
 
     // prefix NDV 20 -> 5行（列NDVの積10*5なら2行）
     Assert.Equal(5.0, CostModel.estimateRowsWith statsOf scan)
-
-[<Fact>]
-let ``CostModel.spilledBuildRows: 収まらなければはみ出した割合だけ退避する`` () =
-    // 無制限・収まる・はみ出す の3通り。
-    Assert.Equal(0.0, CostModel.spilledBuildRows 100.0 10.0 -1.0, 3)
-    Assert.Equal(0.0, CostModel.spilledBuildRows 10.0 10.0 1000.0, 3)
-    Assert.Equal(50.0, CostModel.spilledBuildRows 100.0 10.0 500.0, 3)

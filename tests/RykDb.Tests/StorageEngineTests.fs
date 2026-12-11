@@ -78,14 +78,6 @@ let private twoFilesWithBrokenSecond (dir: string) =
     f1, f2
 
 [<Fact>]
-let ``StorageEngine.openDatabase: 書き込み後に壊れたファイルは再オープンで検出する`` () =
-    withDir "se-hydrate-corrupt" (fun dir ->
-        let _f = mkSst dir 10L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
-        // `ReadInfo` は書き込み時点の内容なので、後から壊してもopen中のhydrateで初めて検出する。
-        patchSstable dir 10L (fun data -> data.[data.Length - SstableFooter.FooterSize] <- 0x00uy)
-        expectErrorKind ErrorKind.CorruptionError "再オープンで Footer の破損を検出する" (StorageEngine.openDatabaseWith None dir))
-
-[<Fact>]
 let ``StorageEngine.getAtMasked: 古いsnapshotはSSTable内の見える版まで戻る`` () =
     withDir "se-snapshot" (fun dir ->
         withEngine dir (fun engine ->
@@ -535,103 +527,6 @@ let ``DiskStorageEngine.MaybeFlush: wrapper経由でも上限超過をflushす�
         Assert.True((ok (disk.GetAtMasked (intKey 1) [||] None)).IsSome))
 
 [<Fact>]
-let ``StorageEngine.openDatabaseWith: MANIFESTが参照するSSTableが無ければCorruptionError`` () =
-    withDir "re-missing-file" (fun dir ->
-        ensureDirectory dir
-        let _ = ok (Manifest.openVerified dir)
-
-        let _ =
-            Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile (fmd 1L 0 1 1))
-
-        expectErrorKind ErrorKind.CorruptionError "欠落した SSTable を黙って捨てない" (StorageEngine.openDatabaseWith None dir))
-
-[<Fact>]
-let ``StorageEngine.openDatabaseWith: ディスク上の最大ファイル番号の次から採番する`` () =
-    withDir "re-next-file" (fun dir ->
-        ensureDirectory dir
-        let _ = ok (Manifest.openVerified dir)
-        let f = mkSst dir 11L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
-
-        let _ =
-            Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile f)
-
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
-        Assert.Equal(12L, engine.Version.NextFileNumber)
-        Assert.Equal<int>(1, Version.allFiles engine.Version |> List.length))
-
-[<Fact>]
-let ``StorageEngine.openDatabaseWith: 最大SeqNoはファイルの並び順に関係なく取れる`` () =
-    withDir "re-seqmax" (fun dir ->
-        ensureDirectory dir
-        let _ = ok (Manifest.openVerified dir)
-        // SeqNoが「後のファイルで小さくなる」並び（キー順ではfA → fB）
-        let fA = mkSst dir 10L 0 [ Entry.put (intKey 1) 5UL (intRow 1) ]
-        let fB = mkSst dir 11L 0 [ Entry.put (intKey 2) 3UL (intRow 2) ]
-
-        match Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile fA) with
-        | ManifestApplyResult.Applied(v1, m1) ->
-            Manifest.logAndApplyWithOutcome dir m1 v1 (VersionEdit.addFile fB) |> ignore
-        | ManifestApplyResult.NotApplied e
-        | ManifestApplyResult.Unknown e -> Assert.Fail(DbError.toDisplayString e)
-
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
-        // 再開後はファイル内の最大SeqNo（5）の次から書ける
-        Assert.Equal(6UL, engine.NextSeqNo))
-
-[<Fact>]
-let ``StorageEngine.openDatabaseWith: NextTxnIdはWALの最大txnId + 1から再開する`` () =
-    withDir "re-next-txn" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
-
-        let engine =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
-
-        Assert.Equal<TxnId>(2UL<txnId>, engine.NextTxnId)
-
-        // WALを再生して採番を巻き戻さない
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
-        Assert.Equal<TxnId>(2UL<txnId>, reopened.NextTxnId)
-
-        let reopened =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] reopened)
-
-        Assert.Equal<TxnId>(3UL<txnId>, reopened.NextTxnId)
-        Assert.Equal<TxnId>(3UL<txnId>, (ok (StorageEngine.openDatabaseWith None dir)).NextTxnId))
-
-[<Fact>]
-let ``StorageEngine.openDatabaseWith: WALの不完全な末尾を切り詰めて次のcommitを失わない`` () =
-    withDir "wal-torn-tail" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
-
-        let engine =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
-
-        // フレームヘッダだけを末尾に足し、ペイロードが欠けた状態を作る。
-        do
-            use fs =
-                new System.IO.FileStream(
-                    Wal.path dir engine.Wal.FileNumber,
-                    System.IO.FileMode.Open,
-                    System.IO.FileAccess.Write,
-                    System.IO.FileShare.ReadWrite
-                )
-
-            let garbage = [| 0xFFuy; 0xFFuy; 0xFFuy; 0xFFuy; 0uy; 0uy; 0uy; 0uy |]
-            fs.Seek(0L, System.IO.SeekOrigin.End) |> ignore
-            fs.Write(garbage, 0, garbage.Length)
-            fs.Flush true
-
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
-        Assert.True((ok (StorageEngine.getAtMasked (intKey 1) [||] None reopened)).IsSome)
-
-        let _ =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] reopened)
-
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
-        Assert.True((ok (StorageEngine.getAtMasked (intKey 1) [||] None reopened)).IsSome)
-        Assert.True((ok (StorageEngine.getAtMasked (intKey 2) [||] None reopened)).IsSome))
-
-[<Fact>]
 let ``StorageEngine.maybeFlush: WAL作成に失敗しても旧WALを残し、次のflushで回復する`` () =
     withDir "flush-wal-create-fail" (fun dir ->
         let engine = ok (StorageEngine.openDatabaseWith None dir)
@@ -732,6 +627,111 @@ let ``StorageEngine.maybeFlush: MANIFESTへ追記できないときはflushの�
         Assert.Equal(sstsBefore.Length, System.IO.Directory.GetFiles(dir, "*" + FileMetaData.SstExtension).Length)
         // memtableは残っているので、障害を取り除けば次のflushで再試行できる。
         Assert.False(Memtable.isEmpty engine.Mem))
+
+[<Fact>]
+let ``StorageEngine.openDatabaseWith: 書き込み後に壊れたファイルは再オープンで検出する`` () =
+    withDir "se-hydrate-corrupt" (fun dir ->
+        let _f = mkSst dir 10L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
+        // `ReadInfo` は書き込み時点の内容なので、後から壊してもopen中のhydrateで初めて検出する。
+        patchSstable dir 10L (fun data -> data.[data.Length - SstableFooter.FooterSize] <- 0x00uy)
+        expectErrorKind ErrorKind.CorruptionError "再オープンで Footer の破損を検出する" (StorageEngine.openDatabaseWith None dir))
+
+[<Fact>]
+let ``StorageEngine.openDatabaseWith: MANIFESTが参照するSSTableが無ければCorruptionError`` () =
+    withDir "re-missing-file" (fun dir ->
+        ensureDirectory dir
+        let _ = ok (Manifest.openVerified dir)
+
+        let _ =
+            Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile (fmd 1L 0 1 1))
+
+        expectErrorKind ErrorKind.CorruptionError "欠落した SSTable を黙って捨てない" (StorageEngine.openDatabaseWith None dir))
+
+[<Fact>]
+let ``StorageEngine.openDatabaseWith: ディスク上の最大ファイル番号の次から採番する`` () =
+    withDir "re-next-file" (fun dir ->
+        ensureDirectory dir
+        let _ = ok (Manifest.openVerified dir)
+        let f = mkSst dir 11L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
+
+        let _ =
+            Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile f)
+
+        let engine = ok (StorageEngine.openDatabaseWith None dir)
+        Assert.Equal(12L, engine.Version.NextFileNumber)
+        Assert.Equal<int>(1, Version.allFiles engine.Version |> List.length))
+
+[<Fact>]
+let ``StorageEngine.openDatabaseWith: 最大SeqNoはファイルの並び順に関係なく取れる`` () =
+    withDir "re-seqmax" (fun dir ->
+        ensureDirectory dir
+        let _ = ok (Manifest.openVerified dir)
+        // SeqNoが「後のファイルで小さくなる」並び（キー順ではfA → fB）
+        let fA = mkSst dir 10L 0 [ Entry.put (intKey 1) 5UL (intRow 1) ]
+        let fB = mkSst dir 11L 0 [ Entry.put (intKey 2) 3UL (intRow 2) ]
+
+        match Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile fA) with
+        | ManifestApplyResult.Applied(v1, m1) ->
+            Manifest.logAndApplyWithOutcome dir m1 v1 (VersionEdit.addFile fB) |> ignore
+        | ManifestApplyResult.NotApplied e
+        | ManifestApplyResult.Unknown e -> Assert.Fail(DbError.toDisplayString e)
+
+        let engine = ok (StorageEngine.openDatabaseWith None dir)
+        // 再開後はファイル内の最大SeqNo（5）の次から書ける
+        Assert.Equal(6UL, engine.NextSeqNo))
+
+[<Fact>]
+let ``StorageEngine.openDatabaseWith: NextTxnIdはWALの最大txnId + 1から再開する`` () =
+    withDir "re-next-txn" (fun dir ->
+        let engine = ok (StorageEngine.openDatabaseWith None dir)
+
+        let engine =
+            ok (StorageEngine.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
+
+        Assert.Equal<TxnId>(2UL<txnId>, engine.NextTxnId)
+
+        // WALを再生して採番を巻き戻さない
+        let reopened = ok (StorageEngine.openDatabaseWith None dir)
+        Assert.Equal<TxnId>(2UL<txnId>, reopened.NextTxnId)
+
+        let reopened =
+            ok (StorageEngine.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] reopened)
+
+        Assert.Equal<TxnId>(3UL<txnId>, reopened.NextTxnId)
+        Assert.Equal<TxnId>(3UL<txnId>, (ok (StorageEngine.openDatabaseWith None dir)).NextTxnId))
+
+[<Fact>]
+let ``StorageEngine.openDatabaseWith: WALの不完全な末尾を切り詰めて次のcommitを失わない`` () =
+    withDir "wal-torn-tail" (fun dir ->
+        let engine = ok (StorageEngine.openDatabaseWith None dir)
+
+        let engine =
+            ok (StorageEngine.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
+
+        // フレームヘッダだけを末尾に足し、ペイロードが欠けた状態を作る。
+        do
+            use fs =
+                new System.IO.FileStream(
+                    Wal.path dir engine.Wal.FileNumber,
+                    System.IO.FileMode.Open,
+                    System.IO.FileAccess.Write,
+                    System.IO.FileShare.ReadWrite
+                )
+
+            let garbage = [| 0xFFuy; 0xFFuy; 0xFFuy; 0xFFuy; 0uy; 0uy; 0uy; 0uy |]
+            fs.Seek(0L, System.IO.SeekOrigin.End) |> ignore
+            fs.Write(garbage, 0, garbage.Length)
+            fs.Flush true
+
+        let reopened = ok (StorageEngine.openDatabaseWith None dir)
+        Assert.True((ok (StorageEngine.getAtMasked (intKey 1) [||] None reopened)).IsSome)
+
+        let _ =
+            ok (StorageEngine.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] reopened)
+
+        let reopened = ok (StorageEngine.openDatabaseWith None dir)
+        Assert.True((ok (StorageEngine.getAtMasked (intKey 1) [||] None reopened)).IsSome)
+        Assert.True((ok (StorageEngine.getAtMasked (intKey 2) [||] None reopened)).IsSome))
 
 [<Fact>]
 let ``StorageEngine.openDatabaseWith: 検疫済みの孤児は保持期間を過ぎたら削除する`` () =

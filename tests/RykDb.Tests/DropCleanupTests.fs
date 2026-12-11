@@ -50,6 +50,19 @@ type private FailingScanEngine(inner: IStorageEngine) =
         member _.Close() = inner.Close()
 
 [<Fact>]
+let ``DropCleanup: removeは完了したspaceだけを外す`` () =
+    withDir "drop-cleanup-remove" (fun dir ->
+        ok (DropCleanup.add dir [ "t:a"; "i:b"; "t:c" ])
+        ok (DropCleanup.remove dir [ "i:b" ])
+        Assert.Equal<string list>([ "t:a"; "t:c" ], ok (DropCleanup.pending dir))
+        // 存在しないspaceを指定しても他の対象を巻き込まない。
+        ok (DropCleanup.remove dir [ "t:nope" ])
+        Assert.Equal<string list>([ "t:a"; "t:c" ], ok (DropCleanup.pending dir))
+        // 残りを外すとジャーナル自体が消える。
+        ok (DropCleanup.remove dir [ "t:a"; "t:c" ])
+        Assert.Empty(ok (DropCleanup.pending dir)))
+
+[<Fact>]
 let ``DropCleanupRecovery: 後始末に失敗してもジャーナルを残して続行する`` () =
     withDir "drop-cleanup-fail" (fun dir ->
         let store = ok (RowStore.openStore dir)
@@ -70,19 +83,6 @@ let ``DropCleanupRecovery: 後始末に失敗してもジャーナルを残し�
         Assert.Equal<string list>([ "t:gone" ], ok (DropCleanup.pending dir))
         Assert.Equal<string>(store.Root, (fst recovered).Root)
         ok (RowStore.close store) |> ignore)
-
-[<Fact>]
-let ``DropCleanup: removeは完了したspaceだけを外す`` () =
-    withDir "drop-cleanup-remove" (fun dir ->
-        ok (DropCleanup.add dir [ "t:a"; "i:b"; "t:c" ])
-        ok (DropCleanup.remove dir [ "i:b" ])
-        Assert.Equal<string list>([ "t:a"; "t:c" ], ok (DropCleanup.pending dir))
-        // 存在しないspaceを指定しても他の対象を巻き込まない。
-        ok (DropCleanup.remove dir [ "t:nope" ])
-        Assert.Equal<string list>([ "t:a"; "t:c" ], ok (DropCleanup.pending dir))
-        // 残りを外すとジャーナル自体が消える。
-        ok (DropCleanup.remove dir [ "t:a"; "t:c" ])
-        Assert.Empty(ok (DropCleanup.pending dir)))
 
 [<Fact>]
 let ``DropCleanupRecovery: カタログに現れたspaceは掃除せずジャーナルから外す`` () =

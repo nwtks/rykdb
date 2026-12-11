@@ -80,7 +80,6 @@ let ``BloomFilter.mightContain: 追加していないキーはほぼ「なし」
     let p = 0.01
     let keys = Array.init n intKey
     let filter = ofKeys n p keys
-
     // 別キー群を用意して、誤検出率が設計値を下回ることを確認する
     let others = Array.init 2_000 (fun i -> intKey (i + 10_000_000))
 

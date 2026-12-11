@@ -12,6 +12,93 @@ let private chooseJoinAlgorithm =
     JoinStrategy.chooseJoinAlgorithmWith (fun _ -> None)
 
 [<Fact>]
+let ``JoinStrategy.joinLookupFor: 主キーが被覆すればprefix NDVの小さい索引より優先する`` () =
+    // 実行側 (chooseJoinAlgorithmWith) と計画側 (JoinOrder.bestIndexFor) が同じ判定を使う。
+    let pk: JoinLookupCandidate =
+        {
+            Lookup = JoinLookup.PrimaryKey
+            Columns = [ "k" ]
+            PrefixNDV = []
+        }
+
+    let ix: JoinLookupCandidate =
+        {
+            Lookup = JoinLookup.Index "ix_k"
+            Columns = [ "k" ]
+            PrefixNDV = [ 1L ]
+        }
+
+    match JoinStrategy.joinLookupFor [ pk; ix ] [ "k" ] with
+    | Some(JoinLookup.PrimaryKey, [ "k" ]) -> ()
+    | other -> failActual "主キー" other
+
+[<Fact>]
+let ``JoinStrategy.joinLookupFor: 結合キーを被覆しない索引は候補にしない`` () =
+    let ix: JoinLookupCandidate =
+        {
+            Lookup = JoinLookup.Index "ix_ab"
+            Columns = [ "a"; "b" ]
+            PrefixNDV = [ 10L; 5L ]
+        }
+
+    Assert.True((JoinStrategy.joinLookupFor [ ix ] [ "b" ]).IsNone)
+
+[<Fact>]
+let ``JoinStrategy.joinLookupFor: prefix NDVが小さい索引を選ぶ`` () =
+    let large: JoinLookupCandidate =
+        {
+            Lookup = JoinLookup.Index "ix_large"
+            Columns = [ "k" ]
+            PrefixNDV = [ 100L ]
+        }
+
+    let small: JoinLookupCandidate =
+        {
+            Lookup = JoinLookup.Index "ix_small"
+            Columns = [ "k" ]
+            PrefixNDV = [ 2L ]
+        }
+
+    match JoinStrategy.joinLookupFor [ large; small ] [ "k" ] with
+    | Some(JoinLookup.Index "ix_small", _) -> ()
+    | other -> failActual "ix_small" other
+
+[<Fact>]
+let ``JoinStrategy.mergeKeyOrderFor: 走査順の先頭が結合キーなら対応を返す`` () =
+    let aligned =
+        JoinStrategy.mergeKeyOrderFor (Some [ "k"; "x" ]) (Some [ "k"; "y" ]) [ ("k", "k") ]
+
+    let expected: MergeKeyOrder =
+        {
+            LeftKeys = [ "k" ]
+            RightKeys = [ "k" ]
+        }
+
+    Assert.Equal<MergeKeyOrder option>(Some expected, aligned)
+
+[<Fact>]
+let ``JoinStrategy.mergeKeyOrderFor: 走査順の先頭が結合キーでなければマージしない`` () =
+    // キーでない列が先頭にあると、その走査はキー順にならない。
+    Assert.True((JoinStrategy.mergeKeyOrderFor (Some [ "x"; "k" ]) (Some [ "k"; "y" ]) [ ("k", "k") ]).IsNone)
+
+[<Fact>]
+let ``JoinStrategy.mergeKeyOrderFor: 片側が単一行走査ならもう片側のキー順に合わせる`` () =
+    let aligned =
+        JoinStrategy.mergeKeyOrderFor (Some []) (Some [ "j"; "x" ]) [ ("k", "j") ]
+
+    let expected: MergeKeyOrder =
+        {
+            LeftKeys = [ "k" ]
+            RightKeys = [ "j" ]
+        }
+
+    Assert.Equal<MergeKeyOrder option>(Some expected, aligned)
+
+[<Fact>]
+let ``JoinStrategy.mergeKeyOrderFor: 走査順が不明ならマージしない`` () =
+    Assert.True((JoinStrategy.mergeKeyOrderFor None (Some [ "k" ]) [ ("k", "k") ]).IsNone)
+
+[<Fact>]
 let ``JoinStrategy.chooseJoinAlgorithm: 左が小さく右を引けるならIndexNestedLoop`` () =
     let leftTable =
         {
@@ -260,7 +347,7 @@ let ``JoinStrategy.chooseJoinAlgorithm: 結合キーが走査順の先頭と一�
     | other -> failActual "HashJoin ではありません" other
 
 [<Fact>]
-let ``JoinStrategy.chooseJoinAlgorithm: クロス名の等値はマージ結合にしない`` () =
+let ``JoinStrategy.chooseJoinAlgorithm: クロス名の等値でも列の対応を保つ`` () =
     // ON l.a = r.b AND l.b = r.aは、両側の走査順の列名が一致していても
     // 連言の位置の対応が逆。名前だけで並べ替えると誤った列同士を比較するため、
     // マージ結合を選ばずハッシュ結合へフォールバックする。
@@ -467,90 +554,3 @@ let ``JoinStrategy.chooseJoinAlgorithm: テーブルスキーマが無い右はI
     match chooseJoinAlgorithm tableOf leftSchema rightSchema None leftSmall rightScan on with
     | JoinAlgorithm.IndexNestedLoop _, _, _ -> Assert.Fail "IndexNestedLoop を選んではいけない"
     | _ -> ()
-
-[<Fact>]
-let ``JoinStrategy.joinLookupFor: 主キーが被覆すればprefix NDVの小さい索引より優先する`` () =
-    // 実行側 (chooseJoinAlgorithmWith) と計画側 (JoinOrder.bestIndexFor) が同じ判定を使う。
-    let pk: JoinLookupCandidate =
-        {
-            Lookup = JoinLookup.PrimaryKey
-            Columns = [ "k" ]
-            PrefixNDV = []
-        }
-
-    let ix: JoinLookupCandidate =
-        {
-            Lookup = JoinLookup.Index "ix_k"
-            Columns = [ "k" ]
-            PrefixNDV = [ 1L ]
-        }
-
-    match JoinStrategy.joinLookupFor [ pk; ix ] [ "k" ] with
-    | Some(JoinLookup.PrimaryKey, [ "k" ]) -> ()
-    | other -> failActual "主キー" other
-
-[<Fact>]
-let ``JoinStrategy.joinLookupFor: 結合キーを被覆しない索引は候補にしない`` () =
-    let ix: JoinLookupCandidate =
-        {
-            Lookup = JoinLookup.Index "ix_ab"
-            Columns = [ "a"; "b" ]
-            PrefixNDV = [ 10L; 5L ]
-        }
-
-    Assert.True((JoinStrategy.joinLookupFor [ ix ] [ "b" ]).IsNone)
-
-[<Fact>]
-let ``JoinStrategy.joinLookupFor: prefix NDVが小さい索引を選ぶ`` () =
-    let large: JoinLookupCandidate =
-        {
-            Lookup = JoinLookup.Index "ix_large"
-            Columns = [ "k" ]
-            PrefixNDV = [ 100L ]
-        }
-
-    let small: JoinLookupCandidate =
-        {
-            Lookup = JoinLookup.Index "ix_small"
-            Columns = [ "k" ]
-            PrefixNDV = [ 2L ]
-        }
-
-    match JoinStrategy.joinLookupFor [ large; small ] [ "k" ] with
-    | Some(JoinLookup.Index "ix_small", _) -> ()
-    | other -> failActual "ix_small" other
-
-[<Fact>]
-let ``JoinStrategy.mergeKeyOrderFor: 走査順の先頭が結合キーなら対応を返す`` () =
-    let aligned =
-        JoinStrategy.mergeKeyOrderFor (Some [ "k"; "x" ]) (Some [ "k"; "y" ]) [ ("k", "k") ]
-
-    let expected: MergeKeyOrder =
-        {
-            LeftKeys = [ "k" ]
-            RightKeys = [ "k" ]
-        }
-
-    Assert.Equal<MergeKeyOrder option>(Some expected, aligned)
-
-[<Fact>]
-let ``JoinStrategy.mergeKeyOrderFor: 走査順の先頭が結合キーでなければマージしない`` () =
-    // キーでない列が先頭にあると、その走査はキー順にならない。
-    Assert.True((JoinStrategy.mergeKeyOrderFor (Some [ "x"; "k" ]) (Some [ "k"; "y" ]) [ ("k", "k") ]).IsNone)
-
-[<Fact>]
-let ``JoinStrategy.mergeKeyOrderFor: 片側が単一行走査ならもう片側のキー順に合わせる`` () =
-    let aligned =
-        JoinStrategy.mergeKeyOrderFor (Some []) (Some [ "j"; "x" ]) [ ("k", "j") ]
-
-    let expected: MergeKeyOrder =
-        {
-            LeftKeys = [ "k" ]
-            RightKeys = [ "j" ]
-        }
-
-    Assert.Equal<MergeKeyOrder option>(Some expected, aligned)
-
-[<Fact>]
-let ``JoinStrategy.mergeKeyOrderFor: 走査順が不明ならマージしない`` () =
-    Assert.True((JoinStrategy.mergeKeyOrderFor None (Some [ "k" ]) [ ("k", "k") ]).IsNone)

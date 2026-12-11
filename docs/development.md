@@ -169,15 +169,11 @@ pipeは関数側を末尾位置として継承する。
 
 次のテストはソースファイルとの1対1対応ではない。
 
-- `DatabaseTests`: `Session` / `SessionPool`経由のDB全体の通し経路
+- `DatabaseTests`: `Session`経由のDB全体の通し経路
 - `CrashConsistencyTests`: CURRENTスロット、WAL、SSTable、compaction復旧
 - `OpsJoinTests`: `OpsJoinNested` / `OpsJoinHash` / `OpsJoinMerge` のアルゴリズム間の同一性
 - `CliTests`: CLI全体
 - `ServerTests`: サーバの接続とプロトコル全体
-- `ParserTests`: `Parser` / `ParserDml` / `ParserDdl` を公開API（`parseStatements`）経由でまとめて検証する
-- `DmlOpsTests`: `DmlOpsInsert` / `DmlOpsUpdate` / `DmlOpsDelete` を公開API経由でまとめて検証する
-- `OptimizerExecTests`: `OptimizerExec` / `OptimizerJoinExec` / `OptimizerJoinFrames` を `exec` 経由でまとめて検証する
-- `SpillTests`: `Spill` / `SpillRun` をrunの往復とスプール経由でまとめて検証する
 
 SQLの構文と意味論は`SqlReferenceTests.fs`にまとめ、テスト名には`SqlReference:`を付ける。
 
