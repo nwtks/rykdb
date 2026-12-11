@@ -23,7 +23,7 @@ let private evI (row: Row) (e: Expr) =
 [<Fact>]
 let ``Eval.matchesWithV: リテラル述語は1000回でも結果を確保しない`` () =
     let predicate = Expr.Literal(Literal.Bool true)
-    let resolver = Eval.prepare schema2 [ predicate ]
+    let resolver = EvalPrepare.prepare schema2 [ predicate ]
     let row = row2 1L 2L
     Assert.True(okV (Eval.matchesWithV resolver row predicate))
 
@@ -72,13 +72,13 @@ let ``Eval.eval: LIKEの % と _`` () =
     Assert.False(test "a%_" "a")
 
 [<Fact>]
-let ``Eval.prepare: 列パターンのLIKEは同じパターンをコンパイルし直さない`` () =
+let ``EvalPrepare.prepare: 列パターンのLIKEは同じパターンをコンパイルし直さない`` () =
     // 列パターン（`a LIKE b`）は行ごとにパターンが変わるので計画時にはコンパイルできない。
     // 評価中に見たパターンは演算子1つ分のスクラッチに覚え、同じパターンを繰り返し使う。
     let schema = outSchema [ outCol "s" None (Some DataType.Text) ]
 
     let prepared =
-        Eval.prepare
+        EvalPrepare.prepare
             schema
             [
                 Expr.Like(
@@ -265,7 +265,7 @@ let ``Eval.eval: 真偽の解釈はWHERE / NOT / CASE / IS UNKNOWNで一致す�
     let r = row2 5L 0L
 
     let isTrue (field: string) =
-        let resolver = Eval.prepare schema2 []
+        let resolver = EvalPrepare.prepare schema2 []
         let predicate = Expr.Column { Qualifier = None; Name = field }
         okV (Eval.matchesWithV resolver r predicate)
 
@@ -303,7 +303,7 @@ let ``Eval.eval: 真偽の解釈はWHERE / NOT / CASE / IS UNKNOWNで一致す�
 
     // TEXTなどの非数値はUNKNOWNのまま: WHEREとNOTが同時に真にならない。
     let textRow = [| SqlValue.Text "x"; SqlValue.Null |]
-    Assert.False(okV (Eval.matchesWithV (Eval.prepare schema2 []) textRow (col "a")))
+    Assert.False(okV (Eval.matchesWithV (EvalPrepare.prepare schema2 []) textRow (col "a")))
 
     match ok (ev textRow (Expr.Unary(UnaryOp.Not, col "a"))) with
     | SqlValue.Null -> ()

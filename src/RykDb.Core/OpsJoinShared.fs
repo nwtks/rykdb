@@ -45,7 +45,7 @@ module internal OpsJoinShared =
     /// ON句・residualの列参照を検査する。
     /// 入力が0行でも未知の列は演算子の構築時にNameErrorにする。
     let checkExprs (leftSchema: Schema) (rightSchema: Schema) (exprs: Expr list) =
-        Eval.checkPrepared (Eval.prepare (Schema.concat leftSchema rightSchema) exprs)
+        EvalPrepare.checkPrepared (EvalPrepare.prepare (Schema.concat leftSchema rightSchema) exprs)
 
     /// residual（等値キー以外のON句）の列参照を検査する。
     let checkResidual (leftSchema: Schema) (rightSchema: Schema) =

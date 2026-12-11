@@ -311,9 +311,12 @@ module internal OpsJoinMark =
     /// マーク結合で使う3つの評価器をまとめて準備する。
     let private markResolves (ctx: MarkNestedContext) =
         let joined = Schema.concat ctx.LeftSchema ctx.RightSchema
-        let whereResolve = Eval.prepare joined [ ctx.WhereOn ]
-        let keyResolve = ctx.KeyOn |> Option.map (fun p -> Eval.prepare joined [ p ])
-        let nullResolve = ctx.NullKey |> Option.map (fun p -> Eval.prepare joined [ p ])
+        let whereResolve = EvalPrepare.prepare joined [ ctx.WhereOn ]
+        let keyResolve = ctx.KeyOn |> Option.map (fun p -> EvalPrepare.prepare joined [ p ])
+
+        let nullResolve =
+            ctx.NullKey |> Option.map (fun p -> EvalPrepare.prepare joined [ p ])
+
         whereResolve, keyResolve, nullResolve
 
     /// メモリ版の走査素材を組み立てる。
@@ -455,7 +458,7 @@ module internal OpsJoinMark =
 
     /// ハッシュ版の残差評価器を準備する。
     let private markHashResolveOf (ctx: MarkHashContext) =
-        Eval.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (OpsJoinShared.residualExprs ctx.Residual)
+        EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (OpsJoinShared.residualExprs ctx.Residual)
 
     /// メモリに収まった右からハッシュ表を組み、マーク走査を返す。
     let private markHashMemory (ctx: MarkHashContext) (rightRows: Row array) =
@@ -465,9 +468,11 @@ module internal OpsJoinMark =
     /// 退避した右をブロック読み込みするマーク走査を返す。
     let private markHashSpilled (ctx: MarkHashContext) (spool: RowSpool) =
         let joined = Schema.concat ctx.LeftSchema ctx.RightSchema
-        let whereResolve = Eval.prepare joined [ ctx.WhereOn ]
-        let keyResolve = ctx.KeyOn |> Option.map (fun p -> Eval.prepare joined [ p ])
-        let nullResolve = ctx.NullKey |> Option.map (fun p -> Eval.prepare joined [ p ])
+        let whereResolve = EvalPrepare.prepare joined [ ctx.WhereOn ]
+        let keyResolve = ctx.KeyOn |> Option.map (fun p -> EvalPrepare.prepare joined [ p ])
+
+        let nullResolve =
+            ctx.NullKey |> Option.map (fun p -> EvalPrepare.prepare joined [ p ])
 
         let run =
             markBlockRunOf ctx.Budget spool whereResolve ctx.WhereOn keyResolve ctx.KeyOn nullResolve ctx.NullKey
@@ -561,7 +566,7 @@ module internal OpsJoinMark =
 
     /// キー引き版のWHERE評価器を準備する。
     let private markKeyedResolveOf (ctx: MarkKeyedContext) =
-        Eval.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) [ ctx.WhereOn ]
+        EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) [ ctx.WhereOn ]
 
     /// 右側のNULLキー行を集める。
     let private markKeyedNullRowsOf (ctx: MarkKeyedContext) (rightRows: Row array) =
@@ -578,8 +583,8 @@ module internal OpsJoinMark =
     let private markKeyedSpilled (ctx: MarkKeyedContext) (spool: RowSpool) =
         let joined = Schema.concat ctx.LeftSchema ctx.RightSchema
         let whereResolve = markKeyedResolveOf ctx
-        let keyResolve = Eval.prepare joined [ ctx.KeyOn ]
-        let nullResolve = Eval.prepare joined [ ctx.NullKey ]
+        let keyResolve = EvalPrepare.prepare joined [ ctx.KeyOn ]
+        let nullResolve = EvalPrepare.prepare joined [ ctx.NullKey ]
 
         let run =
             markBlockRunOf

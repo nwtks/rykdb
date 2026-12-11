@@ -227,7 +227,7 @@ module internal OpsJoinSemiAnti =
 
     /// 入れ子ループ版のON評価器を準備する。
     let private semiResolveOf (ctx: SemiJoinContext) =
-        Eval.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) [ ctx.On ]
+        EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) [ ctx.On ]
 
     /// 右行を1行ずつ見て、ONが真になる行があるかを調べる。
     [<TailCall>]
@@ -335,7 +335,7 @@ module internal OpsJoinSemiAnti =
 
     /// ハッシュ版の残差評価器を準備する。
     let private semiHashResolveOf (ctx: SemiHashContext) =
-        Eval.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (OpsJoinShared.residualExprs ctx.Residual)
+        EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (OpsJoinShared.residualExprs ctx.Residual)
 
     /// メモリ上の右でハッシュprobeする。
     let private semiHashMemoryOf (ctx: SemiHashContext) (rightRows: Row array) =
@@ -411,7 +411,7 @@ module internal OpsJoinSemiAnti =
 
     /// 索引版の残差評価器を準備する。
     let private semiIndexedResolveOf (ctx: SemiIndexedContext) =
-        Eval.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (OpsJoinShared.residualExprs ctx.Residual)
+        EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (OpsJoinShared.residualExprs ctx.Residual)
 
     /// セミ/アンチ結合（インデックス入れ子ループ）。
     /// 右は索引 / 主キーで引き、一致が1行見つかった時点で残りを読まない。

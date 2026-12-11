@@ -12,7 +12,7 @@ module internal DmlOpsDelete =
         | None ->
             where
             |> Option.toList
-            |> foldOk (fun () e -> Eval.checkComparableTypes targetSchema e) ()
+            |> foldOk (fun () e -> EvalPrepare.checkComparableTypes targetSchema e) ()
 
     /// WHERE式から列参照を集める。
     let private whereRefs =
@@ -116,8 +116,8 @@ module internal DmlOpsDelete =
         =
         result {
             let targetSchema = DmlOpsShared.targetSchemaOf schema
-            let resolve = Eval.prepare targetSchema (Option.toList evalWhere)
-            do! Eval.checkPrepared resolve
+            let resolve = EvalPrepare.prepare targetSchema (Option.toList evalWhere)
+            do! EvalPrepare.checkPrepared resolve
             do! checkDeleteTypes targetSchema where qualifiedWhere
             let! accesses = RowDml.prepareIndexAccess schema
             let! checks = ForeignKey.prepareParentDeleteChecks ctx.Catalog schema

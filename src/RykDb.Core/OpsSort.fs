@@ -47,9 +47,9 @@ module internal OpsSort =
         (exprs: Expr list)
         =
         if List.isEmpty groupBy && List.isEmpty aggs then
-            let resolve = Eval.prepare schema exprs
+            let resolve = EvalPrepare.prepare schema exprs
 
-            match Eval.checkPrepared resolve with
+            match EvalPrepare.checkPrepared resolve with
             | Error e -> err e
             | Ok() -> ret (resolve, exprs)
         else
@@ -182,7 +182,7 @@ module internal OpsSort =
         (src: Op)
         =
         let exprs = sortKeyExprsOf keys
-        let resolve = Eval.prepare schema exprs
+        let resolve = EvalPrepare.prepare schema exprs
 
         match unresolvedSortColumn schema keys with
         | Some e -> err e

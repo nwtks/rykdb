@@ -10,7 +10,7 @@ module internal Scalar =
         | AnyMany
 
     /// コンパイル済みのLIKEパターン。
-    /// リテラルは計画時に `Eval.prepare` が1回だけコンパイルし、
+    /// リテラルは計画時に `EvalPrepare.prepare` が1回だけコンパイルし、
     /// 行ごとの再コンパイルをしない（列パターンだけは評価のたびにコンパイルする）。
     type internal LikePattern = { Tokens: LikeToken array }
 
@@ -146,7 +146,7 @@ module internal Scalar =
                 else
                     false
 
-    /// コンパイル済みトークン列で照合する（`Eval.prepare` がコンパイルした結果を使う）。
+    /// コンパイル済みトークン列で照合する（`EvalPrepare.prepare` がコンパイルした結果を使う）。
     let matchLikeTokens (tokens: LikePattern) (text: System.ReadOnlySpan<char>) = goLike 0 0 -1 0 tokens.Tokens text
 
     /// サロゲートペアなら2、それ以外なら1。

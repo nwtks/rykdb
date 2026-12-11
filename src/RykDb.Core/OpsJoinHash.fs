@@ -113,7 +113,9 @@ module internal OpsJoinHash =
         let rightWidth = ctx.RightSchema.Columns.Length
 
         let resolve =
-            Eval.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (OpsJoinShared.residualExprs ctx.Residual)
+            EvalPrepare.prepare
+                (Schema.concat ctx.LeftSchema ctx.RightSchema)
+                (OpsJoinShared.residualExprs ctx.Residual)
 
         joinProbeLoop ctx rightWidth resolve ctx.Left
 
@@ -602,7 +604,9 @@ module internal OpsJoinHash =
     /// 右行ごとに左の一致行を引き、`左行 ++ 右行` の順で返す（列順は通常のJOINと同じ）。
     let private joinProbeBuildLeft (ctx: HashJoinContext) (table: HashTable) =
         let resolve =
-            Eval.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (OpsJoinShared.residualExprs ctx.Residual)
+            EvalPrepare.prepare
+                (Schema.concat ctx.LeftSchema ctx.RightSchema)
+                (OpsJoinShared.residualExprs ctx.Residual)
 
         buildLeftProbe ctx table resolve ctx.Right
 

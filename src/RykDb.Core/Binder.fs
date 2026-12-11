@@ -41,7 +41,9 @@ module internal Binder =
     let qualify (schema: Schema) (e: Expr) =
         match Expr.rewrite (qualifyRewriteLeaf schema) e with
         | Error err -> Error err
-        | Ok qualified -> Eval.checkComparableTypes schema qualified |> Result.map (fun () -> qualified)
+        | Ok qualified ->
+            EvalPrepare.checkComparableTypes schema qualified
+            |> Result.map (fun () -> qualified)
 
     /// 複数の式をまとめて修飾名へ。
     let qualifyMany (schema: Schema) (exprs: Expr list) =

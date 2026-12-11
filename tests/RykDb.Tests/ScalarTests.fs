@@ -10,7 +10,7 @@ open RykDb.TestHelpers
 
 [<Fact>]
 let ``Scalar.matchLikeTokens: 計画時にコンパイルしたパターンは行ごとに配列を確保しない`` () =
-    // リテラルパターンは `Eval.prepare` が1回だけコンパイルし、
+    // リテラルパターンは `EvalPrepare.prepare` が1回だけコンパイルし、
     // 以降はコンパイル済みトークン列で照合する。
     let pattern = "a%b%c"
     let text = "aXXbYYc"
@@ -19,7 +19,7 @@ let ``Scalar.matchLikeTokens: 計画時にコンパイルしたパターンは�
     let expr =
         Expr.Like(Expr.Column { Qualifier = None; Name = "s" }, Expr.Literal(Literal.String pattern), false, None)
 
-    let prepared = Eval.prepare schema [ expr ]
+    let prepared = EvalPrepare.prepare schema [ expr ]
     let compiled = ok (prepared.Like Scalar.NoEscape pattern)
     Assert.True(Scalar.matchLikeTokens compiled (System.MemoryExtensions.AsSpan text))
 

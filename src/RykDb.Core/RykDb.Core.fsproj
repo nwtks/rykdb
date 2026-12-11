@@ -69,6 +69,8 @@
     <!-- 11. スカラー関数 -->
     <Compile Include="Scalar.fs" />
     <!-- 12. 式評価 -->
+    <Compile Include="EvalPrepare.fs" />
+    <Compile Include="EvalValue.fs" />
     <Compile Include="Eval.fs" />
     <!-- 13. 実行演算子 -->
     <Compile Include="Op.fsi" />

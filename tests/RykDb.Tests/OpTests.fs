@@ -15,7 +15,7 @@ let private col (name: string) =
     Expr.Column { Qualifier = None; Name = name }
 
 let private matches (schema: Schema) (row: Row) (predicate: Expr) =
-    Eval.matchesWithV (Eval.prepare schema [ predicate ]) row predicate
+    Eval.matchesWithV (EvalPrepare.prepare schema [ predicate ]) row predicate
 
 [<Fact>]
 let ``Op: 次の行を引くまで計算しない`` () =

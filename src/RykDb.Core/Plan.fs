@@ -307,10 +307,10 @@ module internal Plan =
                     | s :: _ -> s.Schema
                     | [] -> Schema.Empty
 
-                let resolve = Eval.prepare currentSchema [ left ]
+                let resolve = EvalPrepare.prepare currentSchema [ left ]
                 let run = runInCorrelated runner scopes ctx sel plan left negated resolve refs
 
-                match Eval.checkPrepared resolve with
+                match EvalPrepare.checkPrepared resolve with
                 | Error e -> err e
                 | Ok() ->
                     ret (

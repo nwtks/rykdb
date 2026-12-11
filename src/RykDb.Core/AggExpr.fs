@@ -264,9 +264,9 @@ module internal AggExpr =
         match substituted with
         | Error e -> err e
         | Ok slotExprs ->
-            let resolve = Eval.prepare (slotSchema width) slotExprs
+            let resolve = EvalPrepare.prepare (slotSchema width) slotExprs
 
-            match Eval.checkPrepared resolve with
+            match EvalPrepare.checkPrepared resolve with
             | Error e -> err e
             | Ok() -> ret (resolve, slotExprs)
 

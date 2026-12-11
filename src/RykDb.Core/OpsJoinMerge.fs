@@ -461,7 +461,7 @@ module internal OpsJoinMerge =
 
     /// 残差述語を評価するための準備を作る。
     let private resolveOf (leftSchema: Schema) (rightSchema: Schema) (residual: Expr option) =
-        Eval.prepare (Schema.concat leftSchema rightSchema) (OpsJoinShared.residualExprs residual)
+        EvalPrepare.prepare (Schema.concat leftSchema rightSchema) (OpsJoinShared.residualExprs residual)
 
     /// マージ結合。両入力は結合キーで昇順に並んでいる必要がある
     /// （`JoinStrategy.chooseJoinAlgorithmWith` が走査の並び順を確認して選ぶ）。

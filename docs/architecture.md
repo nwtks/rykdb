@@ -285,9 +285,11 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 #### 12. 式評価
 
-| モジュール | 役割                                            |
-| ---------- | ----------------------------------------------- |
-| `Eval`     | 3値論理の式評価、`Prepared`、集約呼び出しの検査 |
+| モジュール    | 役割                                                        |
+| ------------- | ----------------------------------------------------------- |
+| `EvalPrepare` | `Prepared`、列解決・LIKEコンパイル、比較可能性の静的検査    |
+| `EvalValue`   | 算術・比較・3値論理・単項/二項・BETWEEN/IN/LIKEの値ヘルパー |
+| `Eval`        | CPS評価機と公開入口。`EvalPrepare` / `EvalValue` を再公開   |
 
 #### 13. 実行演算子
 
@@ -671,7 +673,7 @@ HAVINGがあればその上に`Having`を置く。
 ORDER BYは列参照・式・1始まりの序数を受け付ける。
 列参照は実際の修飾子で解決し、存在しない修飾付きの列を裸の名前に落とさない。
 集約を評価できない位置（`WHERE`・`JOIN ... ON`・`GROUP BY`・`UPDATE`の`SET`）に`AggCall`があれば、
-`Eval.prepare`が行を評価する前に`NameError`にする。
+`EvalPrepare.prepare`が行を評価する前に`NameError`にする。
 
 単一テーブルで集約・DISTINCT・JOINがなく、
 走査が主キー順（`SeqScan` / `PkLookup` / `RangeScan`）で、
@@ -1129,12 +1131,13 @@ runのk-way mergeは開いたrunを配列で持ち、選んだrunの先頭行だ
 
 ### 5.4式評価
 
-`Eval`は算術・比較・CASE・CAST・スカラー関数を評価する。
+`Eval`はCPS評価機で算術・比較・CASE・CAST・スカラー関数を評価する。
+値レベルの演算は`EvalValue`、評価準備は`EvalPrepare`が担い、`Eval`が両者を再公開する。
 集約呼び出しは`OpsAggregate.aggregate`が計算し、集約後の行では定数として読み替える。
 
-列参照は演算子の構築時に`Eval.prepare`で解決する。
+列参照は演算子の構築時に`EvalPrepare.prepare`で解決する。
 準備済みの不変値は列位置とリテラルLIKEのトークン列を保持する。
-解決できなかった参照は`Prepared`が保持し、演算子の構築時に`Eval.checkPrepared`で検査する。
+解決できなかった参照は`Prepared`が保持し、演算子の構築時に`EvalPrepare.checkPrepared`で検査する。
 入力が0行でも`NameError`になり、ヘッダだけを出して成功することはない。
 集約後の射影・HAVING・ORDER BYはGROUP BY列と集約呼び出しを
 スロット参照へ置き換えた後の式で検査・評価する。

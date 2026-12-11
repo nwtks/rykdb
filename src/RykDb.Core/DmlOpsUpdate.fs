@@ -36,7 +36,7 @@ module internal DmlOpsUpdate =
         | Some _ -> ret ()
         | None ->
             assignExprs @ Option.toList where
-            |> foldOk (fun () e -> Eval.checkComparableTypes targetSchema e) ()
+            |> foldOk (fun () e -> EvalPrepare.checkComparableTypes targetSchema e) ()
 
     /// 索引が更新対象列を含むか。
     let private indexTouchesTargets (schema: TableSchema) (targetSet: Set<int>) (idx: IndexSchema) =
@@ -67,9 +67,12 @@ module internal DmlOpsUpdate =
         result {
             let targetSchema = DmlOpsShared.targetSchemaOf schema
             let assignExprs = List.map snd assignments
-            let resolve = Eval.prepare targetSchema (assignExprs @ Option.toList evalWhere)
+
+            let resolve =
+                EvalPrepare.prepare targetSchema (assignExprs @ Option.toList evalWhere)
+
             let! targets = updateTargets schema assignments
-            do! Eval.checkPrepared resolve
+            do! EvalPrepare.checkPrepared resolve
             do! checkUpdateTypes targetSchema assignExprs where qualifiedWhere
             let uniqueSlots = uniqueSlotsForTargets schema targets ctx
             return assignExprs, resolve, targets, uniqueSlots

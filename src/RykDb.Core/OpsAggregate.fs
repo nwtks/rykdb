@@ -723,11 +723,11 @@ module internal OpsAggregate =
 
     /// 準備済みの評価器を検査してから入力を畳み込む。
     let private aggRun (ctx: AggContext) (src: Op) =
-        Eval.checkPrepared ctx.Resolve >>= fun () -> aggConsume ctx [] 0L 0L src
+        EvalPrepare.checkPrepared ctx.Resolve >>= fun () -> aggConsume ctx [] 0L 0L src
 
     /// 集約式の評価器を準備する。
     let private aggResolveOf (schema: Schema) (groupBy: Expr list) (aggs: (AggFunc * bool * bool * Expr) list) =
-        Eval.prepare schema (groupBy @ (aggs |> List.map (fun (_, _, _, e) -> e)))
+        EvalPrepare.prepare schema (groupBy @ (aggs |> List.map (fun (_, _, _, e) -> e)))
 
     /// GROUP BYキーの正規化関数。
     let private aggNormalizeKeyOf = Array.map SqlValue.keyNormalize

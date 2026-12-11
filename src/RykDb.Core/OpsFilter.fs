@@ -9,7 +9,7 @@ module internal OpsFilter =
     /// 列参照が解決できなければ、行を評価する前にNameErrorを返す
     /// （入力が0行でも未知の列・関数名はエラー）。
     let filter (schema: Schema) (predicate: Expr) (src: Op) =
-        let resolve = Eval.prepare schema [ predicate ]
+        let resolve = EvalPrepare.prepare schema [ predicate ]
 
-        Eval.checkPrepared resolve
+        EvalPrepare.checkPrepared resolve
         |> Result.map (fun () -> Op.filter (fun row -> Eval.matchesWithV resolve row predicate) src)

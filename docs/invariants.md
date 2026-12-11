@@ -491,7 +491,7 @@ DATEと同日00:00UTCのTIMESTAMP）、格納側と探査側で同じ候補集�
   （Eq/Ne/Lt/Le/Gt/Ge、BETWEEN、INリスト）を対象にする。
 - 演算・関数・集約の結果は型を決めないので実行時の判定に委ねる。
 
-担保: `SqlValue.typesComparable`、`Eval.checkComparableTypes`、`compareValuesV`、
+担保: `SqlValue.typesComparable`、`EvalPrepare.checkComparableTypes`、`compareValuesV`、
 `Binder.qualify`、`DmlOps.updateWith` / `deleteWith`。
 
 回帰テストは`SqlReference: 比較できない型は行が0件でも計画時にTypeError`を検査する。
@@ -793,7 +793,7 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 `WHERE` / `JOIN ... ON` / `GROUP BY` / `UPDATE`の`SET`に書かれた`AggCall`は、行が1行も無くても計画時に拒否する。
 メッセージと種別は実行時と同じにする（`COUNTは集約なのでここでは評価できません` / `NameError`）。
 
-担保: `Eval.prepare`の`FirstError`と`checkPrepared`。
+担保: `EvalPrepare.prepare`の`FirstError`と`checkPrepared`。
 
 回帰: `SqlReference: WHEREの集約は0行でも計画時にエラー`。
 
@@ -889,7 +889,7 @@ bushyの区間木には、参照表がすべて区間内にある述語だけを
 
 担保: `Eval.Prepared.LikeCache`（演算子1つ分、上限1024件）。
 
-回帰: `Eval.prepare: 列パターンのLIKEは同じパターンをコンパイルし直さない`。
+回帰: `EvalPrepare.prepare: 列パターンのLIKEは同じパターンをコンパイルし直さない`。
 
 ### INV-64: 細工されたSSTableは構造検査でCorruptionErrorにする
 

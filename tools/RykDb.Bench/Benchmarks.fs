@@ -660,7 +660,7 @@ type EvalBenchmarks() =
         )
 
     // 式はすべて計画時に列解決済み（ベンチは評価だけを見る）。
-    let resolver = Eval.prepare schema [ binary; complex ]
+    let resolver = EvalPrepare.prepare schema [ binary; complex ]
 
     [<Benchmark>]
     member _.MatchesLiteralV() =

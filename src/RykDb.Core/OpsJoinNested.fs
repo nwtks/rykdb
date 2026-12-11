@@ -228,7 +228,7 @@ module internal OpsJoinNested =
 
     /// ON句の評価器を1回だけ準備する。
     let private nestedResolveOf (ctx: NestedJoinContext) =
-        Eval.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) [ ctx.On ]
+        EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) [ ctx.On ]
 
     /// INNERの内側ループ（左行を1つずつ進める）。
     let rec private innerJoinRows (ctx: NestedJoinContext) (resolve: Prepared) (rightRows: Row array) (cur: Op) =

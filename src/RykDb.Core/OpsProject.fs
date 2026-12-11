@@ -44,9 +44,9 @@ module internal OpsProject =
             let foundAggs = aggCallsOf projection.SelectItems
 
             if List.isEmpty foundAggs && List.isEmpty groupBy then
-                let resolve = Eval.prepare evalSchema allExprs
+                let resolve = EvalPrepare.prepare evalSchema allExprs
 
-                Eval.checkPrepared resolve
+                EvalPrepare.checkPrepared resolve
                 |> Result.map (fun () -> Op.map (projectEvalItems resolve allExprs) src)
             else
                 AggExpr.prepareAggExprs groupBy foundAggs allExprs
