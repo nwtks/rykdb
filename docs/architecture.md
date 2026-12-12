@@ -844,6 +844,8 @@ NULLキーは一致しないので、アンチ結合でも左のNULLキー行は
 `REAL`が絡むキーは`keyNormalizeNumeric`でREALを15桁のdecimalへ寄せ、
 元の等値をresidualで再検査して丸めだけの一致を除外する。
 `NaN`/`±Infinity`と整数・DECIMALの比較は`TypeError`のまま。`FloatKeys`でキーごとに切り替える。
+結合順の辺も`JoinStrategy.isHashableEquality`で同じ「ハッシュ可能」判定を使い、
+型違いの数値等値を直積ではなくハッシュコストで見積る（`KeyColumns`はマージ/INL専用）。
 INNERでは推定行数の小さい側をbuildし、大きい側を1回だけ流す。
 左をbuildしたときに左が退避した場合は右をbuildする通常の経路へフォールバックする。
 LEFTは左行を保存するため常に右をbuildする。
@@ -873,11 +875,14 @@ LEFTは左行を保存するため常に右をbuildする。
 標本は固定長配列に保持し、置換はO(1)で行う。
 置換位置はLCGの下位ビットではなく`Hashing.mix`で攪拌した値から選ぶ
 （昇順の主キーでヒストグラムが低値側に偏るのを防ぐ）。
-NDVと索引prefix NDVは重複の有無で推定方法を変える。
+主キー先頭k列のprefix NDVも収集し、`PkPrefixScan`の推定に使う。
+NDVと索引/主キーprefix NDVは重複の有無で推定方法を変える。
 全値が1回ずつ観測されたら`標本値 × 全体行数 ÷ 標本行数`の線形スケール、
 重複があればChao1推定量（1回だけ現れた値と2回だけ現れた値の件数）を使う。
 NULL数とMCVの件数は標本の割合で全体へ線形スケールする。
 数値ヒストグラムは等頻度境界（32バケット + 1境界）で、境界の間は線形補間する。
+標本統計では最小/最大・ヒストグラムの外側を 1/(SAMPLE+1) の裾として残す
+（`TableStats.SampleRows`で全件解析と区別する）。
 統計がある場合、`CostModel.estimateRowsWith`は次の値を使う。
 
 - `SeqScan`は実測行数。

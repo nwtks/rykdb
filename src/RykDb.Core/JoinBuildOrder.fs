@@ -17,15 +17,19 @@ module internal JoinBuildOrder =
 
     /// 等値述語から結合辺を作る。
     /// 結合キーに使えない等値（型違いなど）は選択性も既定値に任せる。
-    let private edgeOf (edgeSelectivity: Expr -> float option) (refs, conjunct, columns) =
+    let private edgeOf
+        (edgeSelectivity: Expr -> float option)
+        (refs: Set<string>, conjunct: Expr, columns: Map<string, string>, hashable: bool)
+        =
         {
             Refs = refs
             Selectivity =
-                if Map.isEmpty columns then
+                if Map.isEmpty columns && not hashable then
                     None
                 else
                     edgeSelectivity conjunct
             KeyColumns = columns
+            Hashable = hashable
         }
 
     /// ONの等値述語から結合辺を作る。
@@ -60,6 +64,7 @@ module internal JoinBuildOrder =
                 Refs = refs
                 Selectivity = edgeSelectivity p
                 KeyColumns = keyColumnsOf keySchema p
+                Hashable = JoinStrategy.isHashableEquality keySchema p
             })
 
     /// 区間の結合辺。

@@ -32,9 +32,19 @@ let private edgeWith selectivity a b : JoinOrderEdge =
         Refs = Set.ofList [ a; b ]
         Selectivity = selectivity
         KeyColumns = Map.empty
+        Hashable = false
     }
 
 let private edge a b = edgeWith None a b
+
+/// 型違いの正規化キーなど、KeyColumnsを持たないがハッシュ結合できる辺。
+let private hashableEdge selectivity a b : JoinOrderEdge =
+    {
+        Refs = Set.ofList [ a; b ]
+        Selectivity = selectivity
+        KeyColumns = Map.empty
+        Hashable = true
+    }
 
 let private itemWith name rows position indexes naturalOrder =
     { item name rows position with
@@ -47,6 +57,7 @@ let private keyedEdge selectivity keys : JoinOrderEdge =
         Refs = keys |> Map.toList |> List.map fst |> Set.ofList
         Selectivity = selectivity
         KeyColumns = keys
+        Hashable = true
     }
 
 /// bushy木の葉（テーブル名）を集める。
@@ -186,6 +197,24 @@ let ``JoinOrder.selinger: 初期テーブルがキー順ならb→cの順を選�
 
     // 先頭はaのつもりなので、bとcの順だけを見る（マージ連鎖は前提にしない）。
     Assert.Equal<string list>([ "b"; "c" ], plan.Order)
+
+[<Fact>]
+let ``JoinOrder.selinger: 型違いのハッシュ辺も直積ではなくハッシュコストで見積る`` () =
+    let items = [ item "b" 1000.0 1 ]
+
+    let hashable =
+        expectSome
+            "DP の計画"
+            (JoinOrder.selingerPlan 1.0 32.0 (Set.singleton "a") None -1.0 [ hashableEdge (Some 0.1) "a" "b" ] items)
+
+    let product =
+        expectSome
+            "DP の計画"
+            (JoinOrder.selingerPlan 1.0 32.0 (Set.singleton "a") None -1.0 [ edgeWith (Some 0.1) "a" "b" ] items)
+
+    // ハッシュ = build 1 + probe 1000 + 出力100 + build係数0.1。直積は 1*1000+100。
+    Assert.Equal(1101.1, hashable.Cost, 3)
+    Assert.Equal(1100.0, product.Cost, 3)
 
 [<Fact>]
 let ``JoinOrder.selinger: 同点はFROMの位置順にする`` () =

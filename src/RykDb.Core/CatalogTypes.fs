@@ -77,6 +77,10 @@ type internal TableStats =
     {
         Table: string
         RowCount: int64
+        /// 統計の根拠にした標本行数（RowCountと同じなら全件。0は旧形式/不明）。
+        SampleRows: int64
+        /// 主キー先頭k列の異なる組の数（k = 1..Columns.Length）。空は未収集。
+        PrimaryKeyPrefixNDV: int64 list
         Columns: ColumnStats list
         Indexes: IndexStats list
         /// 統計を収集した時刻（UTC）。

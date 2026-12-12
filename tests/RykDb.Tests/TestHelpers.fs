@@ -534,6 +534,8 @@ let tableStats (table: string) (rows: int64) (columns: ColumnStats list) (indexe
     {
         Table = table
         RowCount = rows
+        SampleRows = rows
+        PrimaryKeyPrefixNDV = []
         Columns = columns
         Indexes = indexes
         AnalyzedAt = None

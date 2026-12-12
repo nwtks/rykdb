@@ -303,6 +303,39 @@ let ``CostModel.estimateRowsWith: 範囲走査は範囲述語を二重適用し�
     Assert.Equal(500.0, CostModel.estimateRowsWith statsOf range, 9)
 
 [<Fact>]
+let ``CostModel.estimateRowsWith: 標本統計の最小/最大の外側は未観測の裾として見積る`` () =
+    let stats =
+        { tableStats "t" 10_000L [ colStatsHist "v" 100L 0L (Some 0.0) (Some 100.0) [ 0.0; 100.0 ] ] [] with
+            SampleRows = 100L
+        }
+
+    let statsOf name = if name = "t" then Some stats else None
+
+    let outside =
+        Logical.Filter(
+            Expr.Binary(BinaryOp.Gt, Expr.Column { Qualifier = Some "t"; Name = "v" }, Expr.Literal(Literal.Int 101L)),
+            Logical.Scan("t", ScanMethod.SeqScan)
+        )
+
+    // 標本100行の外側は 1/(100+1) = 約1%。全件解析なら0になる。
+    Assert.Equal(10_000.0 / 101.0, CostModel.estimateRowsWith statsOf outside, 9)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: 主キーprefix NDVがあれば列NDVの積より優先する`` () =
+    let stats =
+        { tableStats "t" 1000L [ colStats "a" 10L 0L None None; colStats "b" 100L 0L None None ] [] with
+            PrimaryKeyPrefixNDV = [ 10L; 200L ]
+        }
+
+    let statsOf name = if name = "t" then Some stats else None
+
+    let scan =
+        Logical.Scan("t", ScanMethod.PkPrefixScan([ "a"; "b" ], [| SqlValue.Int 1L; SqlValue.Int 2L |]))
+
+    // prefix (a,b) のNDV 200 -> 5行（列NDVの積10*100なら1行）。
+    Assert.Equal(5.0, CostModel.estimateRowsWith statsOf scan, 9)
+
+[<Fact>]
 let ``CostModel.estimateRowsWith: 範囲外の非定数述語は0行ではなく下限1行`` () =
     let statsOf name =
         if name = "t" then

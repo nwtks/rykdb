@@ -255,6 +255,34 @@ let ``ScanOptimization: 複合主キーの前置範囲とINは前置走査にな
         Assert.Equal<int64 list>([ 10L; 40L; 50L ], sortedInts db2 "SELECT v FROM c")
 
 [<Fact>]
+let ``ScanOptimization: ANALYZEは主キーprefix NDVを保存して前置推定に使う`` () =
+    withSession "a3-pk-prefix-ndv"
+    <| fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE cp (a INTEGER, b INTEGER, c INTEGER, PRIMARY KEY (a, b, c))"
+
+        // aごとにbの範囲がずれる（列NDVの積では実際より小さく出る）。
+        let values =
+            [
+                for a in 1..10 do
+                    for j in 0..19 do
+                        let b = (a * 10 + j) % 100
+
+                        for c in 0..4 do
+                            yield sprintf "(%d,%d,%d)" a b c
+            ]
+            |> String.concat ","
+
+        let db2 = exec db1 ("INSERT INTO cp VALUES " + values)
+        let db3 = exec db2 "ANALYZE cp"
+        let plan = planText db3 "SELECT * FROM cp WHERE a = 1 AND b = 10"
+        Assert.Contains("PkPrefixScan(1, 10)", plan)
+        Assert.Contains("rows=5", plan)
+
+        let r = query db3 "SELECT c FROM cp WHERE a = 1 AND b = 10 ORDER BY c"
+        Assert.Equal<int>(5, r.Rows.Length)
+
+[<Fact>]
 let ``ScanOptimization: MAXとDESC LIMITは主キーの逆順端点走査になる`` () =
     withSession "a3-max-desc-pk"
     <| fun db0 ->

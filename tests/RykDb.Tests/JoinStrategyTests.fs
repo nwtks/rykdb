@@ -554,3 +554,52 @@ let ``JoinStrategy.chooseJoinAlgorithm: テーブルスキーマが無い右はI
     match chooseJoinAlgorithm tableOf leftSchema rightSchema None leftSmall rightScan on with
     | JoinAlgorithm.IndexNestedLoop _, _, _ -> Assert.Fail "IndexNestedLoop を選んではいけない"
     | _ -> ()
+
+[<Fact>]
+let ``JoinStrategy.isHashableEquality: 型違いの数値等値もハッシュ辺にする`` () =
+    let schema =
+        outSchema
+            [
+                outCol "i" (Some "a") (Some DataType.Integer)
+                outCol "d" (Some "b") (Some DataType.Decimal)
+                outCol "r" (Some "c") (Some DataType.Real)
+                outCol "t" (Some "c") (Some DataType.Text)
+            ]
+
+    let eq leftName rightName =
+        Expr.Binary(
+            BinaryOp.Eq,
+            Expr.Column
+                {
+                    Qualifier = Some "a"
+                    Name = leftName
+                },
+            Expr.Column
+                {
+                    Qualifier = Some "c"
+                    Name = rightName
+                }
+        )
+
+    let numeric =
+        Expr.Binary(
+            BinaryOp.Eq,
+            Expr.Column { Qualifier = Some "a"; Name = "i" },
+            Expr.Column { Qualifier = Some "b"; Name = "d" }
+        )
+
+    Assert.True(JoinStrategy.isHashableEquality schema numeric)
+    Assert.False(CostModel.isJoinKeyEquality schema numeric)
+
+    match JoinBuild.equiLinks schema numeric with
+    | [ _, _, columns, hashable ] ->
+        Assert.True(hashable)
+        Assert.Empty columns
+    | other -> Assert.Fail(sprintf "結合辺が1つではありません: %A" other)
+
+    Assert.True(JoinStrategy.isHashableEquality schema (eq "i" "r"))
+    Assert.False(JoinStrategy.isHashableEquality schema (eq "i" "t"))
+
+    match JoinBuild.equiLinks schema (eq "i" "t") with
+    | [ _, _, _, hashable ] -> Assert.False(hashable)
+    | other -> Assert.Fail(sprintf "結合辺が1つではありません: %A" other)

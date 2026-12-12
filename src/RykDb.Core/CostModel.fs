@@ -454,22 +454,33 @@ module internal CostModel =
         else
             i
 
+    /// 標本統計の裾の選択性（全件解析ならNone）。
+    /// 標本の最小/最大の外側は0/1ではなく、1標本分を未観測の裾として残す。
+    let private sampledTailOf (stats: TableStats) =
+        if stats.SampleRows > 0L && stats.SampleRows < stats.RowCount then
+            Some(1.0 / float (stats.SampleRows + 1L))
+        else
+            None
+
     /// ヒストグラムの累積分布を返す（未収集ならNone）。
     /// 等頻度ヒストグラムの境界は `バケット数 + 1` 個ある。
     /// 境界の間は線形補間する（区分一定だと狭い範囲が同じバケットに落ちたとき0になり、
     /// 0行の推定が結合全体へ伝播する）。
-    let private histogramCdf (histogram: float list) (v: float) =
+    /// 標本統計では最小/最大の外側を完全な0/1にしない。
+    let private histogramCdf (stats: TableStats) (histogram: float list) (v: float) =
+        let tail = sampledTailOf stats |> Option.defaultValue 0.0
+
         match histogram with
         | [] -> None
-        | [ single ] -> Some(if v < single then 0.0 else 1.0)
+        | [ single ] -> Some(if v < single then tail else 1.0 - tail)
         | _ ->
             let values = Array.ofList histogram
             let last = values.Length - 1
 
             if v <= values.[0] then
-                Some 0.0
+                Some tail
             elif v >= values.[last] then
-                Some 1.0
+                Some(1.0 - tail)
             else
                 let i = histogramIndexBelow values v (last - 1)
                 let span = values.[i + 1] - values.[i]
@@ -509,15 +520,20 @@ module internal CostModel =
         (op: BinaryOp)
         =
         match columnWithStatsOf statsOf columnExpr, SqlValueCompare.asNumeric literal with
-        | Some(_, column), Some n ->
+        | Some(stats, column), Some n ->
             let v = float n
 
-            match histogramCdf column.Histogram v with
-            | Some cdf -> cdfSelectivityOf op cdf rangeSelectivity
-            | None ->
-                match column.Min, column.Max with
-                | Some lo, Some hi -> minMaxSelectivityOf op lo hi v rangeSelectivity
-                | _ -> rangeSelectivity
+            let selectivity =
+                match histogramCdf stats column.Histogram v with
+                | Some cdf -> cdfSelectivityOf op cdf rangeSelectivity
+                | None ->
+                    match column.Min, column.Max with
+                    | Some lo, Some hi -> minMaxSelectivityOf op lo hi v rangeSelectivity
+                    | _ -> rangeSelectivity
+
+            match sampledTailOf stats with
+            | Some tail when selectivity <= 0.0 -> tail
+            | _ -> selectivity
         | _ -> rangeSelectivity
 
     /// 比較演算子を左右反転する。
@@ -562,17 +578,25 @@ module internal CostModel =
         (high: Expr)
         (neg: bool)
         =
-        let selectivity =
+        let selectivity, tail =
             match columnWithStatsOf statsOf x, numericLiteral low, numericLiteral high with
-            | Some(_, column), Some lo, Some hi ->
-                match histogramCdf column.Histogram hi, histogramCdf column.Histogram lo with
-                | Some highCdf, Some lowCdf -> max 0.0 (min 1.0 (highCdf - lowCdf))
-                | _ ->
-                    match column.Min, column.Max with
-                    | Some minValue, Some maxValue when maxValue > minValue ->
-                        max 0.0 (min 1.0 ((hi - lo) / (maxValue - minValue)))
-                    | _ -> rangeSelectivity
-            | _ -> rangeSelectivity
+            | Some(stats, column), Some lo, Some hi ->
+                let value =
+                    match histogramCdf stats column.Histogram hi, histogramCdf stats column.Histogram lo with
+                    | Some highCdf, Some lowCdf -> max 0.0 (min 1.0 (highCdf - lowCdf))
+                    | _ ->
+                        match column.Min, column.Max with
+                        | Some minValue, Some maxValue when maxValue > minValue ->
+                            max 0.0 (min 1.0 ((hi - lo) / (maxValue - minValue)))
+                        | _ -> rangeSelectivity
+
+                value, sampledTailOf stats
+            | _ -> rangeSelectivity, None
+
+        let selectivity =
+            match tail with
+            | Some tail when selectivity <= 0.0 -> tail
+            | _ -> selectivity
 
         selectivityWithNegation neg selectivity
 
@@ -804,21 +828,25 @@ module internal CostModel =
             | _ -> ndvRows
 
     /// 複合主キーの前置等値の行数。
-    /// 前置列の NDV の積で割る（統計が欠けた列は 1/10 で穴埋めする）。
+    /// `ANALYZE` が主キーprefix NDVを保存していればそれを使い、
+    /// 無ければ前置列の NDV の積で割る（統計が欠けた列は 1/10 で穴埋めする）。
     let pkPrefixRowsOf (rows: float) (stats: TableStats) (columns: string list) =
         if rows <= 0.0 || List.isEmpty columns then
             0.0
         else
-            let selectivity =
-                columns
-                |> List.fold
-                    (fun acc name ->
-                        match stats.Columns |> List.tryFind (fun c -> SqlName.equal c.Name name) with
-                        | Some column when column.NDV > 0L -> acc / float column.NDV
-                        | _ -> acc * DefaultSelectivity)
-                    1.0
+            match stats.PrimaryKeyPrefixNDV |> List.tryItem (columns.Length - 1) with
+            | Some ndv when ndv > 0L -> max 1.0 (rows / float ndv)
+            | _ ->
+                let selectivity =
+                    columns
+                    |> List.fold
+                        (fun acc name ->
+                            match stats.Columns |> List.tryFind (fun c -> SqlName.equal c.Name name) with
+                            | Some column when column.NDV > 0L -> acc / float column.NDV
+                            | _ -> acc * DefaultSelectivity)
+                        1.0
 
-            max 1.0 (rows * selectivity)
+                max 1.0 (rows * selectivity)
 
     /// 統計がある走査の基本行数。
     let private scanRowsWithStatsOf (stats: TableStats) =

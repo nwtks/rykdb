@@ -48,6 +48,8 @@ type internal JoinOrderEdge =
         Selectivity: float option
         /// テーブル名 -> その側の結合キー列（複合キーは別の辺に分かれる）。
         KeyColumns: Map<string, string>
+        /// ハッシュ結合の等値キーにできるか（型違いの正規化キーを含む）。
+        Hashable: bool
     }
 
 module internal JoinOrder =
@@ -112,9 +114,8 @@ module internal JoinOrder =
 
         Set.union initialJoined (Set.ofList names)
 
-    /// 辺に結合キー列があるか。
-    let private hasKeyColumnsOf (applicable: JoinOrderEdge list) =
-        applicable |> List.exists (fun e -> not (Map.isEmpty e.KeyColumns))
+    /// ハッシュ結合にできる辺があるか。
+    let private hasHashableOf (applicable: JoinOrderEdge list) = applicable |> List.exists _.Hashable
 
     /// スピル量から追加コストを求める。
     let private spillPenaltyOf (buildRows: float) (buildRowBytes: float) (workMemBytes: float) =
@@ -239,7 +240,7 @@ module internal JoinOrder =
         (item: JoinOrderItem)
         (newRows: float)
         =
-        if List.isEmpty applicable || not (hasKeyColumnsOf applicable) then
+        if List.isEmpty applicable || not (hasHashableOf applicable) then
             [ (rows * item.Rows + newRows, None) ]
         else
             let hashDelta = hashTransitionCost rows rowBytes workMemBytes item newRows
@@ -527,7 +528,7 @@ module internal JoinOrder =
         else
             let newRows = splitRowsOf crossing lRows rRows
 
-            if crossing |> List.forall (fun e -> Map.isEmpty e.KeyColumns) then
+            if crossing |> List.forall (fun e -> not e.Hashable) then
                 Some(lRows * rRows + newRows, newRows)
             else
                 Some(splitHashDeltaOf workMemBytes lRows lRowBytes rRows rRowBytes newRows, newRows)

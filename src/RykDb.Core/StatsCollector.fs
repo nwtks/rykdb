@@ -142,6 +142,8 @@ module internal StatsCollector =
             NumericRng: System.Collections.Generic.Dictionary<int, int64>
             /// 索引・索引列の位置・prefixごとのキー集合。
             Indexes: (IndexDefinition * int array * System.Collections.Generic.Dictionary<string, int64> array) list
+            /// 主キー列の位置とprefixごとのキー集合。
+            PrimaryKey: (int array * System.Collections.Generic.Dictionary<string, int64> array) option
         }
 
     /// 索引ごとの列位置とprefixキー集合を作る（解決できない索引は除外）。
@@ -161,6 +163,16 @@ module internal StatsCollector =
                     Array.init index.Columns.Length (fun _ -> System.Collections.Generic.Dictionary<string, int64>())
                 ))
 
+    /// 主キー列の位置とprefixキー集合を作る。
+    let private primaryKeyAccumulatorOf (schemaColumns: ColumnDefinition array) (schema: TableSchema) =
+        let positions = schema.PrimaryKey |> Array.ofList
+
+        if Array.isEmpty positions then
+            None
+        else
+            let columns = positions |> Array.map (fun i -> schemaColumns.[i].Name)
+            Some(positions, Array.init columns.Length (fun _ -> System.Collections.Generic.Dictionary<string, int64>()))
+
     /// テーブルの列と索引からアキュムレータを作る。
     let private createStatsAccumulators (schema: TableSchema) (state: ExecState) =
         let schemaColumns = schema.Columns |> Array.ofList
@@ -175,6 +187,7 @@ module internal StatsCollector =
             NumericSeen = System.Collections.Generic.Dictionary<int, int64>()
             NumericRng = System.Collections.Generic.Dictionary<int, int64>()
             Indexes = indexes
+            PrimaryKey = primaryKeyAccumulatorOf schemaColumns schema
         }
 
     /// 文字列キーの出現数を1増やす（なければ1）。
@@ -291,6 +304,10 @@ module internal StatsCollector =
 
         for _, positions, sets in acc.Indexes do
             accumulateIndexKeys positions sets row
+
+        match acc.PrimaryKey with
+        | Some(positions, sets) -> accumulateIndexKeys positions sets row
+        | None -> ()
 
     /// 走査を全件消費して統計を加算する（末尾再帰）。
     [<TailCall>]
@@ -479,6 +496,8 @@ module internal StatsCollector =
     let private statsOf
         (schema: TableSchema)
         (totalRows: int64)
+        (sampleRows: int64)
+        (primaryKeyPrefixNdv: int64 list)
         (columns: ColumnStats list)
         (indexes: IndexStats list)
         (rowBytes: float)
@@ -486,6 +505,8 @@ module internal StatsCollector =
         {
             Table = schema.Name
             RowCount = totalRows
+            SampleRows = sampleRows
+            PrimaryKeyPrefixNDV = primaryKeyPrefixNdv
             Columns = columns
             Indexes = indexes
             AnalyzedAt = Some System.DateTimeOffset.UtcNow
@@ -525,8 +546,17 @@ module internal StatsCollector =
                 buildColumnStats (schema.Columns |> Array.ofList) acc totalRows sampleSize histogramBuckets
 
             let indexes = buildIndexStats totalRows sampleSize acc.Indexes
+
+            let primaryKeyPrefixNdv =
+                match acc.PrimaryKey with
+                | Some(_, sets) ->
+                    sets
+                    |> Array.map (fun set -> estimateNdv totalRows sampleSize set)
+                    |> List.ofArray
+                | None -> []
+
             progress |> Option.iter (fun report -> report (defn.Name, totalRows))
-            return statsOf schema totalRows columns indexes rowBytes
+            return statsOf schema totalRows sampleSize primaryKeyPrefixNdv columns indexes rowBytes
         }
 
     /// テーブルの列名が収集時と一致するか（大文字小文字は区別しない）。

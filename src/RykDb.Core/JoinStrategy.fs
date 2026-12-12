@@ -147,6 +147,23 @@ module internal JoinStrategy =
             | _ -> None
         | _ -> None
 
+    /// 等値がハッシュ結合のキーになるか（同型、または `hashComparableTypes` の型違い）。
+    /// 結合順の辺が「ハッシュ可能」かを決めるために使う。
+    let isHashableEquality (schema: Schema) =
+        function
+        | Expr.Binary(BinaryOp.Eq, a, b) ->
+            match Schema.tryAsColumnRef a, Schema.tryAsColumnRef b with
+            | Some ca, Some cb ->
+                match Schema.resolve ca schema, Schema.resolve cb schema with
+                | Ok ia, Ok ib ->
+                    match schema.Columns.[ia].DataType, schema.Columns.[ib].DataType with
+                    | Some lt, Some rt -> lt = rt || hashComparableTypes lt rt
+                    | _ -> false
+                | Error _, _
+                | _, Error _ -> false
+            | _ -> false
+        | _ -> false
+
     /// 連言1つから正規化キーの等値対を取り出す。
     let private joinHashConjunctPair (leftSchema: Schema) (rightSchema: Schema) =
         function

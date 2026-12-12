@@ -600,11 +600,14 @@ module internal JoinBuild =
                     else
                         Map.empty
 
-                Some(Set.ofList [ qa.ToLowerInvariant(); qb.ToLowerInvariant() ], conjunct, columns)
+                let hashable =
+                    not (Map.isEmpty columns) || JoinStrategy.isHashableEquality schema conjunct
+
+                Some(Set.ofList [ qa.ToLowerInvariant(); qb.ToLowerInvariant() ], conjunct, columns, hashable)
             | _ -> None
         | _ -> None
 
-    /// 等値述語を（参照テーブル集合, 述語, テーブル名 -> 結合キー列）に分解する。
+    /// 等値述語を（参照テーブル集合, 述語, テーブル名 -> 結合キー列, ハッシュ可能）に分解する。
     let equiLinks (schema: Schema) (e: Expr) =
         Predicate.splitConjuncts e |> List.choose (equiLinkOf schema)
 
