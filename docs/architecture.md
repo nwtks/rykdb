@@ -719,10 +719,12 @@ WHERE述語の配置は参照範囲で決まる。
 
 1. 主キー全列が型一致の等値条件を満たす場合は`PkLookup`。
 2. 複合主キーの先頭から連続する列が型一致の等値条件を満たす場合は`PkPrefixScan`。
+   等値前置の次の列が`IN`リストなら`PkPrefixInLookup`、範囲なら`PkPrefixRangeScan`。
+   範囲は両端を包含で読み、`<` / `>` の厳密さは上の`Filter`が担う。
 3. 単一列索引または複合索引の先頭連続列が型一致の等値条件を満たす場合は`IndexLookup`。
 4. 単一主キー列の`IN`リスト（または同じ列の等値`OR`）は`PkInLookup`。
 5. 索引の先頭列の`IN`リストは`IndexInLookup`。
-6. 単一列の主キーに範囲（下限のみ・上限のみ・両方）がある場合は`RangeScan`。
+6. 単一列の主キー、または複合主キーの範囲列に範囲（下限のみ・上限のみ・両方）がある場合は`RangeScan` / `PkPrefixRangeScan`。
 7. 索引の先頭列、または先頭連続列の等値の次の列に範囲（下限のみ・上限のみ・両方）がある場合は`IndexRangeScan`。
 8. それ以外は`SeqScan`。
 
@@ -835,9 +837,12 @@ NULLキーは一致しないので、アンチ結合でも左のNULLキー行は
 符号化は`keyNormalize`（`DISTINCT` / `ValueSet` と同じ）を通すので、
 整数値の`DECIMAL` / `REAL`は`INTEGER`へ、深夜UTCの`TIMESTAMP`は`DATE`へ寄り、
 `INTEGER 1`と`DECIMAL 1.0`は同じキーになる。
-型違いの等値キーは`INTEGER`/`DECIMAL`と`DATE`/`TIMESTAMP`だけをハッシュ結合のキーにする
-（`REAL`が絡む型違いは丸めで`compareValuesV`と`keyNormalize`が食い違い得るため
-入れ子ループで評価する。`JoinStrategy.joinKeyPairsHashNormalized`）。
+型違いの等値キーは`INTEGER`/`DECIMAL`、`DATE`/`TIMESTAMP`、
+および`REAL`と数値型の組み合わせをハッシュ結合のキーにする
+（`JoinStrategy.joinKeyPairsHashNormalized`）。
+`REAL`が絡むキーは`keyNormalizeNumeric`でREALを15桁のdecimalへ寄せ、
+元の等値をresidualで再検査して丸めだけの一致を除外する。
+`NaN`/`±Infinity`と整数・DECIMALの比較は`TypeError`のまま。`FloatKeys`でキーごとに切り替える。
 INNERでは推定行数の小さい側をbuildし、大きい側を1回だけ流す。
 左をbuildしたときに左が退避した場合は右をbuildする通常の経路へフォールバックする。
 LEFTは左行を保存するため常に右をbuildする。
@@ -2204,7 +2209,7 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 - 非被覆索引はヒット行ごとに主キーlookupを行う。
 - ORDER BYのSort省略/索引順走査は単一テーブル・昇順・先頭キー一致だけを対象とする。
 - top-NはLIMIT 64以下をメモリ保持し、それ以上は通常の外部ソートに切り替える。
-- 複合主キーの前置等値は`PkPrefixScan`で読むが、前置の範囲（`a BETWEEN ...`）は明示的な索引が無い限り全走査になる。
+- 複合主キーの前置等値は`PkPrefixScan`、等値前置の次の列の範囲/INは`PkPrefixRangeScan` / `PkPrefixInLookup`で読む。
 - `IN`と同一列の等値`OR`は主キー/索引の等値引きを連結して読むが、列違いの`OR`は全走査とFilterになる。
 - MINは主キー/索引の端点走査で求めるが、逆順走査が無いためMAXは端点を使わない。
 

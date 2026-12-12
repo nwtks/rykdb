@@ -121,6 +121,31 @@ module internal DmlCandidateScan =
             }
         | ScanMethod.PkPrefixScan(_, prefix) ->
             RowDml.scanByPrimaryKeyPrefixWithTxnMask ctx.Store schema prefix 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
+        | ScanMethod.PkPrefixRangeScan(_, lower, upper) ->
+            RowDml.scanByPrimaryKeyPrefixRangeWithTxnMask
+                ctx.Store
+                schema
+                lower
+                upper
+                0
+                mask
+                ctx.Visible
+                (Some ctx.Scope)
+                ctx.Txn
+        | ScanMethod.PkPrefixInLookup(_, keys) ->
+            keys
+            |> Seq.map (fun values ->
+                RowDml.scanByPrimaryKeyPrefixWithTxnMask
+                    ctx.Store
+                    schema
+                    values
+                    0
+                    mask
+                    ctx.Visible
+                    (Some ctx.Scope)
+                    ctx.Txn)
+            |> all
+            |> Result.map (fun ops -> List.foldBack Op.append ops Op.Empty)
         | ScanMethod.PkInLookup keys ->
             keys
             |> Seq.map (fun values ->

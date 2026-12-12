@@ -121,6 +121,7 @@ module internal OptimizerJoinExec =
                 RightSchema = frame.RightSchema
                 Right = right
                 RightKeys = keys.RightIndices
+                FloatKeys = keys.FloatKeys
                 Residual = keys.Residual
             }
 
@@ -135,6 +136,7 @@ module internal OptimizerJoinExec =
                 RightSchema = frame.RightSchema
                 Right = right
                 RightKeys = keys.RightIndices
+                FloatKeys = keys.FloatKeys
                 Residual = keys.Residual
             }
 
@@ -155,6 +157,7 @@ module internal OptimizerJoinExec =
                 RightSchema = frame.RightSchema
                 Right = right
                 RightKeys = keys.RightIndices
+                FloatKeys = keys.FloatKeys
                 Residual = keys.Residual
             }
 
@@ -274,6 +277,19 @@ module internal OptimizerJoinExec =
         |> all
         |> Result.map (appendOpsLimited limit)
 
+    /// 主キー前置INリストを1つずつ引いて連結する。
+    let private pkPrefixInOp
+        (ctx: ExecContext)
+        (name: string)
+        (keys: SqlValue array array)
+        (mask: bool array)
+        (limit: int)
+        =
+        keys
+        |> Seq.map (fun values -> ExecContext.pkPrefixMasked ctx name values 0 mask)
+        |> all
+        |> Result.map (appendOpsLimited limit)
+
     /// 索引INリストを1つずつ引いて連結する。
     let private indexInOp
         (ctx: ExecContext)
@@ -301,6 +317,9 @@ module internal OptimizerJoinExec =
         | ScanMethod.SeqScan -> ExecContext.tableMasked ctx name limit mask
         | ScanMethod.PkLookup values -> ExecContext.byPrimaryKeyMasked ctx name values mask
         | ScanMethod.PkPrefixScan(_, prefix) -> ExecContext.pkPrefixMasked ctx name prefix limit mask
+        | ScanMethod.PkPrefixRangeScan(_, lower, upper) ->
+            ExecContext.pkPrefixRangeMasked ctx name lower upper limit mask
+        | ScanMethod.PkPrefixInLookup(_, keys) -> pkPrefixInOp ctx name keys mask limit
         | ScanMethod.PkInLookup keys -> pkInOp ctx name keys mask limit
         | ScanMethod.IndexInLookup(indexName, keys) -> indexInOp ctx name indexName keys mask limit preFilter
         | ScanMethod.IndexLookup(indexName, values) -> indexLookupOp ctx name indexName values limit mask preFilter

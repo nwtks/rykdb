@@ -285,6 +285,24 @@ let ``CostModel.estimateRowsWith: ヒストグラムで範囲選択性を見る`
     Assert.Equal(1.0, CostModel.estimateRowsWith statsOf narrow, 9)
 
 [<Fact>]
+let ``CostModel.estimateRowsWith: 範囲走査は範囲述語を二重適用しない`` () =
+    let statsOf name =
+        if name = "t" then
+            Some(tableStats "t" 1000L [ colStats "v" 100L 0L (Some 0.0) (Some 100.0) ] [])
+        else
+            None
+
+    let range =
+        Logical.Filter(
+            Expr.Binary(BinaryOp.Gt, Expr.Column { Qualifier = Some "t"; Name = "v" }, Expr.Literal(Literal.Int 50L)),
+            Logical.Scan("t", ScanMethod.RangeScan("t", [||], None))
+        )
+
+    // RangeScan は1000行、Filter(v > 50)で半分の500行。
+    // 以前は走査側で1/3を掛けたうえにFilterでも掛けて約167行だった。
+    Assert.Equal(500.0, CostModel.estimateRowsWith statsOf range, 9)
+
+[<Fact>]
 let ``CostModel.estimateRowsWith: 範囲外の非定数述語は0行ではなく下限1行`` () =
     let statsOf name =
         if name = "t" then

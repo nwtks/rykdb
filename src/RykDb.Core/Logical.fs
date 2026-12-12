@@ -14,6 +14,10 @@ type internal ScanMethod =
     /// 主キーの前置等値（複合主キーの先頭から連続する列の等値）。
     /// 例: 主キー `(a, b, c)` に `WHERE a = 1` は `[1]`、`WHERE a = 1 AND b = 2` は `[1; 2]`。
     | PkPrefixScan of columns: string list * prefix: SqlValue array
+    /// 複合主キーの等値前置 + 次の列の範囲（両端は包含。厳密な比較は Filter が担う）。
+    | PkPrefixRangeScan of columns: string list * lower: SqlValue array * upper: SqlValue array option
+    /// 複合主キーの等値前置 + 次の列の IN リスト。keys は前置を含む。
+    | PkPrefixInLookup of columns: string list * keys: SqlValue array array
     /// 主キーの IN リスト（各要素は主キー全列の値）。NULLは含めない。
     | PkInLookup of SqlValue array array
     /// 索引の IN リスト（各要素は索引の先頭から連続する等値列の値）。
@@ -52,6 +56,9 @@ type internal JoinKeys =
         LeftIndices: int array
         /// 右スキーマ内の列位置
         RightIndices: int array
+        /// キーごとに REAL と INTEGER/DECIMAL を数値正規化で比較するか。
+        /// true のキーは丸めの誤一致を residual で再検査する。
+        FloatKeys: bool array
         /// 等値キー以外のON句
         Residual: Expr option
     }

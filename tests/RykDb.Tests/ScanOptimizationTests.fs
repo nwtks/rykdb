@@ -218,6 +218,42 @@ let ``ScanOptimization: 複合主キーの前置走査はORDER BY + LIMITの先�
         Assert.Equal<int64>(1L, asInt r.Rows.[1].[0])
         Assert.Equal<int64>(2L, asInt r.Rows.[1].[1])
 
+[<Fact>]
+let ``ScanOptimization: 複合主キーの前置範囲とINは前置走査になる`` () =
+    withSession "a3-pk-prefix-range"
+    <| fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE c (a INTEGER, b INTEGER, v INTEGER, PRIMARY KEY (a, b))"
+
+        let db2 =
+            exec db1 "INSERT INTO c VALUES (1,1,10),(1,2,20),(1,3,30),(2,1,40),(2,2,50)"
+
+        let between = "SELECT v FROM c WHERE a BETWEEN 1 AND 2"
+        Assert.Contains("PkPrefixRangeScan(1..2)", planText db2 between)
+        Assert.Equal<int64 list>([ 10L; 20L; 30L; 40L; 50L ], sortedInts db2 between)
+
+        let inList = "SELECT v FROM c WHERE a IN (1,2)"
+        Assert.Contains("PkPrefixInLookup(1; 2)", planText db2 inList)
+        Assert.Equal<int64 list>([ 10L; 20L; 30L; 40L; 50L ], sortedInts db2 inList)
+
+        let prefixedIn = "SELECT v FROM c WHERE a = 1 AND b IN (2,3)"
+        Assert.Contains("PkPrefixInLookup(1, 2; 1, 3)", planText db2 prefixedIn)
+        Assert.Equal<int64 list>([ 20L; 30L ], sortedInts db2 prefixedIn)
+
+        // 上限の無い前置範囲は等値前置の外（a=2）へはみ出さない。
+        let prefixedRange = "SELECT v FROM c WHERE a = 1 AND b > 1"
+        Assert.Contains("PkPrefixRangeScan(1, 1..1)", planText db2 prefixedRange)
+        Assert.Equal<int64 list>([ 20L; 30L ], sortedInts db2 prefixedRange)
+
+        // DMLの候補走査も同じ前置走査を使う。
+        let _, updated = execRes db2 "UPDATE c SET v = v + 100 WHERE a = 1 AND b IN (2,3)"
+        Assert.Equal<int>(2, updated.RowsAffected)
+        Assert.Equal<int64 list>([ 10L; 40L; 50L; 120L; 130L ], sortedInts db2 "SELECT v FROM c")
+
+        let _, deleted = execRes db2 "DELETE FROM c WHERE a = 1 AND b > 1"
+        Assert.Equal<int>(2, deleted.RowsAffected)
+        Assert.Equal<int64 list>([ 10L; 40L; 50L ], sortedInts db2 "SELECT v FROM c")
+
 // ---------------------------------------------------------------------------
 // A5: GROUP BY の索引順ストリーミング
 // ---------------------------------------------------------------------------

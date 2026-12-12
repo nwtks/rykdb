@@ -37,10 +37,6 @@ module internal CostModel =
     [<Literal>]
     let private IndexLookupRowsDivisor = 10.0
 
-    /// 統計がある範囲走査で使う行数の除数。
-    [<Literal>]
-    let private RangeScanRowsDivisor = 3.0
-
     /// LIKEパターンが末尾%だけのときの選択性。
     [<Literal>]
     let private LikePrefixSelectivity = 0.1
@@ -807,13 +803,6 @@ module internal CostModel =
             | Some n when n > 0.0 -> max 1.0 (min rows n)
             | _ -> ndvRows
 
-    /// 統計がある範囲走査の行数。
-    let private rangeScanRowsOf (rows: float) =
-        if rows <= 0.0 then
-            0.0
-        else
-            max 1.0 (rows / RangeScanRowsDivisor)
-
     /// 複合主キーの前置等値の行数。
     /// 前置列の NDV の積で割る（統計が欠けた列は 1/10 で穴埋めする）。
     let pkPrefixRowsOf (rows: float) (stats: TableStats) (columns: string list) =
@@ -838,6 +827,14 @@ module internal CostModel =
         function
         | ScanMethod.PkLookup _ -> 1.0
         | ScanMethod.PkPrefixScan(columns, _) -> pkPrefixRowsOf rows stats columns
+        | ScanMethod.PkPrefixRangeScan(columns, _, _)
+        | ScanMethod.PkPrefixInLookup(columns, _) ->
+            let prefix = List.take (max 0 (columns.Length - 1)) columns
+
+            if List.isEmpty prefix then
+                rows
+            else
+                pkPrefixRowsOf rows stats prefix
         | ScanMethod.PkInLookup keys ->
             if rows <= 0.0 then
                 0.0
@@ -852,7 +849,7 @@ module internal CostModel =
                 |> Array.sumBy (fun values -> indexLookupRowsOf rows stats indexName values)
                 |> min rows
         | ScanMethod.RangeScan _
-        | ScanMethod.IndexRangeScan _ -> rangeScanRowsOf rows
+        | ScanMethod.IndexRangeScan _ -> rows
         | ScanMethod.SeqScan -> rows
 
     /// 統計が無い走査の基本行数。
@@ -860,6 +857,19 @@ module internal CostModel =
         function
         | ScanMethod.PkLookup _ -> 1.0
         | ScanMethod.PkPrefixScan(columns, _) -> max 1.0 (SeqScanBaseRows / float (pown 10 columns.Length))
+        | ScanMethod.PkPrefixRangeScan(columns, _, _) ->
+            if columns.Length <= 1 then
+                RangeScanBaseRows
+            else
+                max 1.0 (SeqScanBaseRows / float (pown 10 (columns.Length - 1)))
+        | ScanMethod.PkPrefixInLookup(columns, keys) ->
+            let prefixRows =
+                if columns.Length <= 1 then
+                    SeqScanBaseRows
+                else
+                    max 1.0 (SeqScanBaseRows / float (pown 10 (columns.Length - 1)))
+
+            max 1.0 (float keys.Length * prefixRows / 10.0)
         | ScanMethod.PkInLookup keys -> max 1.0 (float keys.Length)
         | ScanMethod.IndexLookup _ -> IndexLookupBaseRows
         | ScanMethod.IndexInLookup(_, keys) -> max 1.0 (float keys.Length * IndexLookupBaseRows)

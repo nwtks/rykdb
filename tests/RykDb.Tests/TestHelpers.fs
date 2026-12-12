@@ -903,6 +903,7 @@ module OpsJoinFixtures =
                     RightSchema = rightSchema
                     Right = right
                     RightKeys = rightKeys
+                    FloatKeys = Array.create leftKeys.Length false
                     Residual = residual
                 }
 
@@ -916,6 +917,7 @@ module OpsJoinFixtures =
                     RightSchema = rightSchema
                     Right = right
                     RightKeys = rightKeys
+                    FloatKeys = Array.create leftKeys.Length false
                     Residual = residual
                 }
 
@@ -929,6 +931,7 @@ module OpsJoinFixtures =
                     RightSchema = rightSchema
                     Right = right
                     RightKeys = rightKeys
+                    FloatKeys = Array.create leftKeys.Length false
                     Residual = residual
                 }
 

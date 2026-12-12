@@ -27,6 +27,7 @@ type internal HashJoinContext =
         RightSchema: Schema
         Right: Op
         RightKeys: int array
+        FloatKeys: bool array
         Residual: Expr option
     }
 
@@ -52,8 +53,8 @@ module internal OpsJoinHash =
     /// ハッシュの等値判定をSQLの等値（`DISTINCT` / `ValueSet` と同じ `keyNormalize`）と一致させる:
     /// 整数値のDECIMAL / REALはINTEGERへ、深夜UTCのTIMESTAMPはDATEへ寄せる。
     /// パーティション分割も同じ符号化を使うので、等しいキーは必ず同じパーティションに入る。
-    let private encodeKey (row: Row) (keys: int array) =
-        OpsJoinShared.encodeNormalizedKey row keys
+    let private encodeKey (floatKeys: bool array) (row: Row) (keys: int array) =
+        OpsJoinShared.encodeHashKey row keys floatKeys
 
     /// 左行を右幅までNULLで埋める。
     let private joinPadded (rightWidth: int) (lrow: Row) =
@@ -129,7 +130,7 @@ module internal OpsJoinHash =
         | _ -> ret Op.Empty
 
     /// パーティション分割用に結合キーを順序保持符号化する。
-    let private hashKeyBytes (keys: int array) (row: Row) = encodeKey row keys
+    let private hashKeyBytes (floatKeys: bool array) (keys: int array) (row: Row) = encodeKey floatKeys row keys
 
     /// ハッシュ表の1バケットへ行を追加する。
     let private hashAdd (table: HashTable) (key: byte array) (rrow: Row) =
@@ -141,11 +142,11 @@ module internal OpsJoinHash =
             table.[key] <- bucket
 
     /// 右行1つをハッシュ表へ登録する。
-    let private addRightRowOf (table: HashTable) (rightKeys: int array) (rrow: Row) =
+    let private addRightRowOf (table: HashTable) (floatKeys: bool array) (rightKeys: int array) (rrow: Row) =
         if OpsJoinShared.hasNullKey rrow rightKeys then
             OkUnit
         else
-            match encodeKey rrow rightKeys with
+            match encodeKey floatKeys rrow rightKeys with
             | Error e -> err e
             | Ok key ->
                 hashAdd table key rrow
@@ -155,17 +156,17 @@ module internal OpsJoinHash =
     /// キーは順序保持符号化のバイト列（`encodeKey`）なので、
     /// `SqlValue` の構造的等価とSQLの比較が食い違う値（NaNなど）も正しく一致する。
     /// バケットは右入力の順序を保つ（マージ結合と同じ出力順にするため）。
-    let private buildHashTable (rightRows: Row array) (rightKeys: int array) =
+    let private buildHashTable (floatKeys: bool array) (rightRows: Row array) (rightKeys: int array) =
         let table =
             System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>> HashIdentity.Structural
 
         rightRows
-        |> foldOk (fun () rrow -> addRightRowOf table rightKeys rrow) ()
+        |> foldOk (fun () rrow -> addRightRowOf table floatKeys rightKeys rrow) ()
         |> Result.map (fun () -> table)
 
     /// メモリ上の右行でハッシュprobeする。
     let private probeMemoryRightOf (run: HashJoinRun) (rightRows: Row array) =
-        buildHashTable rightRows run.Context.RightKeys
+        buildHashTable run.Context.FloatKeys rightRows run.Context.RightKeys
         >>= fun table ->
             joinProbe
                 {
@@ -175,7 +176,7 @@ module internal OpsJoinHash =
                     LeftKeys = run.Context.LeftKeys
                     RightSchema = run.Context.RightSchema
                     Residual = run.Context.Residual
-                    KeyFor = fun row -> encodeKey row run.Context.LeftKeys
+                    KeyFor = fun row -> encodeKey run.Context.FloatKeys row run.Context.LeftKeys
                     LookupRows = lookupHash table
                 }
             |> ret
@@ -219,7 +220,14 @@ module internal OpsJoinHash =
                 writer.Abandon()
                 err e
             | Ok() ->
-                match Spill.fillPartitions writer (hashKeyBytes keys) (fun _ row -> row) 0L (Op.emit row nxt) with
+                match
+                    Spill.fillPartitions
+                        writer
+                        (hashKeyBytes run.Context.FloatKeys keys)
+                        (fun _ row -> row)
+                        0L
+                        (Op.emit row nxt)
+                with
                 | Error e ->
                     writer.Abandon()
                     err e
@@ -246,7 +254,7 @@ module internal OpsJoinHash =
         | OpStep.OpError e -> err e
         | OpStep.OpDone -> memorySpoolsOf buckets |> ret
         | OpStep.OpRow(row, nxt) ->
-            match hashKeyBytes keys row with
+            match hashKeyBytes run.Context.FloatKeys keys row with
             | Error e -> err e
             | Ok key ->
                 let size = rowBytesOf row
@@ -270,7 +278,7 @@ module internal OpsJoinHash =
     let private hashPartitionSide (run: HashJoinRun) (serial: int) (keys: int array) (src: Op) =
         SpillRun.openPartitions run.Context.Budget.Directory run.Stamp serial SpillRun.Partitions
         >>= fun writer ->
-            match Spill.fillPartitions writer (hashKeyBytes keys) (fun _ row -> row) 0L src with
+            match Spill.fillPartitions writer (hashKeyBytes run.Context.FloatKeys keys) (fun _ row -> row) 0L src with
             | Error e ->
                 writer.Abandon()
                 err e
@@ -288,16 +296,16 @@ module internal OpsJoinHash =
     /// バケットをMemory spool列へ変換する。
     /// メモリ上の行をsalt付きパーティションへ振り分ける。
     [<TailCall>]
-    let rec private splitMemory (salt: uint64) (keys: int array) (buckets: Row list array) =
+    let rec private splitMemory (salt: uint64) (floatKeys: bool array) (keys: int array) (buckets: Row list array) =
         function
         | [] -> memorySpoolsOf buckets |> ret
         | row :: rest ->
-            match hashKeyBytes keys row with
+            match hashKeyBytes floatKeys keys row with
             | Error e -> err e
             | Ok key ->
                 let p = SpillRun.partitionOfKey salt key
                 buckets.[p] <- row :: buckets.[p]
-                splitMemory salt keys buckets rest
+                splitMemory salt floatKeys keys buckets rest
 
     /// ディスクspoolをsalt付きで再分割する。
     let private repartitionDiskOf (run: HashJoinRun) (salt: uint64) (side: string) (keys: int array) (path: string) =
@@ -309,7 +317,7 @@ module internal OpsJoinHash =
             0
             SpillRun.Partitions
             salt
-            (hashKeyBytes keys)
+            (hashKeyBytes run.Context.FloatKeys keys)
             path
         |> Result.map (
             List.map (fun (p, bytes) -> hashRegister run (RowSpool.Disk([ p ], 0, bytes)))
@@ -321,7 +329,7 @@ module internal OpsJoinHash =
         function
         | RowSpool.Memory rows ->
             let buckets = Array.init SpillRun.Partitions (fun _ -> [])
-            splitMemory salt keys buckets (rows |> Array.toList)
+            splitMemory salt run.Context.FloatKeys keys buckets (rows |> Array.toList)
         | RowSpool.Disk([ path ], _, _) -> repartitionDiskOf run salt side keys path
         | RowSpool.Disk _ -> err (DbError.internalError "hash join: パーティションが複数のrunです")
 
@@ -346,7 +354,7 @@ module internal OpsJoinHash =
 
     /// 右をハッシュ表にして左をprobeする。
     let private probeHashOf (run: HashJoinRun) (rightRows: Row array) (lspool: RowSpool) (rspool: RowSpool) =
-        match buildHashTable rightRows run.Context.RightKeys with
+        match buildHashTable run.Context.FloatKeys rightRows run.Context.RightKeys with
         | Error e -> err e
         | Ok table ->
             Spill.forgetSpool run.Context.Budget.Scope rspool
@@ -363,7 +371,7 @@ module internal OpsJoinHash =
                         LeftKeys = run.Context.LeftKeys
                         RightSchema = run.Context.RightSchema
                         Residual = run.Context.Residual
-                        KeyFor = fun row -> encodeKey row run.Context.LeftKeys
+                        KeyFor = fun row -> encodeKey run.Context.FloatKeys row run.Context.LeftKeys
                         LookupRows = lookupHash table
                     }
                 |> HashJoinEmit
@@ -573,7 +581,7 @@ module internal OpsJoinHash =
                 if OpsJoinShared.hasNullKey rrow ctx.RightKeys then
                     Op.next (buildLeftProbe ctx table resolve rnext)
                 else
-                    match encodeKey rrow ctx.RightKeys with
+                    match encodeKey ctx.FloatKeys rrow ctx.RightKeys with
                     | Error e -> OpStep.OpError e
                     | Ok key ->
                         match lookupHash table key with
@@ -620,7 +628,7 @@ module internal OpsJoinHash =
             Spill.spool ctx.Budget ctx.Left
             >>= function
                 | RowSpool.Memory leftRows ->
-                    buildHashTable leftRows ctx.LeftKeys
+                    buildHashTable ctx.FloatKeys leftRows ctx.LeftKeys
                     >>= fun table -> ret (joinProbeBuildLeft ctx table)
                 | spool ->
                     Spill.forgetSpool ctx.Budget.Scope spool

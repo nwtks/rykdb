@@ -208,6 +208,32 @@ module internal ExecContext =
                     ctx.Txn
         }
 
+    /// 主キーの前置範囲走査（列マスク付き）。
+    /// 等値前置の後ろの1列に対する包含範囲。厳密な比較は Filter が行う。
+    let pkPrefixRangeMasked
+        (ctx: ExecContext)
+        (table: string)
+        (startKey: SqlValue array)
+        (endKey: SqlValue array option)
+        (limit: int)
+        (mask: bool array)
+        =
+        result {
+            let! schema = schemaOf table ctx
+
+            return!
+                RowDml.scanByPrimaryKeyPrefixRangeWithTxnMask
+                    ctx.Store
+                    schema
+                    startKey
+                    endKey
+                    limit
+                    mask
+                    ctx.Visible
+                    (Some ctx.Scope)
+                    ctx.Txn
+        }
+
     /// 索引名から索引定義を引く（無ければNameError）。
     let private indexByNameOf (table: string) (schema: TableSchema) (indexName: string) =
         match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with

@@ -577,16 +577,18 @@ FROM → JOIN → WHERE → GROUP BY → 集約 → HAVING → ORDER BY
 
 `WHERE`の列比較が索引に使える場合は索引走査を選ぶ。
 
-| 条件                                             | 走査             |
-| ------------------------------------------------ | ---------------- |
-| 主キー全列が定数と等しい                         | `PkLookup`       |
-| 複合主キーの先頭から連続する列が定数と等しい     | `PkPrefixScan`   |
-| 単一主キー列が`IN`リスト（または同じ列の`OR`）   | `PkInLookup`     |
-| 索引の先頭から連続する列が定数と等しい           | `IndexLookup`    |
-| 索引の先頭列が`IN`リスト（または同じ列の`OR`）   | `IndexInLookup`  |
-| 索引の先頭列の範囲、または前置等値の次の列の範囲 | `IndexRangeScan` |
-| 単一主キー列の範囲（下限のみ・上限のみ・両方）   | `RangeScan`      |
-| 使用可能な条件がない                             | `SeqScan`        |
+| 条件                                             | 走査                |
+| ------------------------------------------------ | ------------------- |
+| 主キー全列が定数と等しい                         | `PkLookup`          |
+| 複合主キーの先頭から連続する列が定数と等しい     | `PkPrefixScan`      |
+| その次の主キー列が`IN`リスト                     | `PkPrefixInLookup`  |
+| その次の主キー列に範囲がある                     | `PkPrefixRangeScan` |
+| 単一主キー列が`IN`リスト（または同じ列の`OR`）   | `PkInLookup`        |
+| 索引の先頭から連続する列が定数と等しい           | `IndexLookup`       |
+| 索引の先頭列が`IN`リスト（または同じ列の`OR`）   | `IndexInLookup`     |
+| 索引の先頭列の範囲、または前置等値の次の列の範囲 | `IndexRangeScan`    |
+| 単一主キー列の範囲（下限のみ・上限のみ・両方）   | `RangeScan`         |
+| 使用可能な条件がない                             | `SeqScan`           |
 
 `ANALYZE`の統計があるテーブルでは、候補の索引ごとに推定行数を比べ、
 索引で十分に絞れない場合（既定では推定行数が表の1/4を超える場合）は`SeqScan`を選ぶ。
@@ -615,6 +617,8 @@ SELECT * FROM t WHERE a = 1 AND b = 2; -- IndexLookup
 `IN`リストと、同じ列の等値だけを`OR`で並べた条件は、キーごとの等値引きを連結して読む。
 キーは`IN`の並び順に引く（`ORDER BY`が無ければ行順は保証されない）。
 `IN`に`NULL`が含まれる場合や、列・型が合わない場合は`SeqScan`とFilterで評価する。
+複合主キーでは、等値前置の次の列の`IN` / 範囲も前置走査のまま読める。
+前置範囲の上限が無い場合も等値前置の外へはみ出さない。
 
 ```sql
 SELECT * FROM t WHERE id IN (1, 3);    -- PkInLookup(1; 3)
@@ -655,7 +659,9 @@ SELECT * FROM t WHERE a IN (1, 3);     -- 索引があれば IndexInLookup
 `INTEGER`と`DECIMAL`、`DATE`と`TIMESTAMP`の等値は、`keyNormalize`で
 同じキーに寄せられるためハッシュ結合のキーにする
 （`1`と`1.0`、`DATE`列の`2024-01-01`とその日付の深夜UTCの`TIMESTAMP`が一致する）。
-`REAL`が絡む型違いは丸めの違いがあり得るため、Nested Loopで比較する。
+`REAL`と`INTEGER` / `DECIMAL`の等値も、`REAL`を15桁のdecimalへ丸めたキーでハッシュ結合する。
+丸めだけで一致した組は元の等値をresidualで再検査して除外する。
+`NaN` / `±Infinity`と整数・DECIMALの比較は従来どおり`TypeError`。
 
 等値キー以外のON句（residual）は、結合キーが一致した候補ペアにだけ評価する。
 そのため静的には型が決まらない比較（演算結果どうしなど）の型エラーは、
@@ -945,23 +951,23 @@ plan
 
 主なノードは次のとおり。
 
-| ノード      | 内容                                                                                                               |
-| ----------- | ------------------------------------------------------------------------------------------------------------------ |
-| `Scan`      | `SeqScan`、`PkLookup`、`PkPrefixScan`、`PkInLookup`、`IndexLookup`、`IndexInLookup`、`RangeScan`、`IndexRangeScan` |
-| `Filter`    | 検査条件                                                                                                           |
-| `Project`   | 射影                                                                                                               |
-| `Join`      | 結合種類とアルゴリズム                                                                                             |
-| `Aggregate` | グループと集約                                                                                                     |
-| `Having`    | 集約後の述語                                                                                                       |
-| `Distinct`  | 重複除去                                                                                                           |
-| `Sort`      | 並び替え                                                                                                           |
-| `Limit`     | 件数制限                                                                                                           |
-| `Values`    | `FROM`なしの入力                                                                                                   |
-| `Derived`   | 派生テーブル                                                                                                       |
-| `UnionAll`  | UNION ALL                                                                                                          |
-| `Union`     | UNION                                                                                                              |
-| `Intersect` | INTERSECT                                                                                                          |
-| `Except`    | EXCEPT                                                                                                             |
+| ノード      | 内容                                                                                                                                                        |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Scan`      | `SeqScan`、`PkLookup`、`PkPrefixScan`、`PkPrefixRangeScan`、`PkPrefixInLookup`、`PkInLookup`、`IndexLookup`、`IndexInLookup`、`RangeScan`、`IndexRangeScan` |
+| `Filter`    | 検査条件                                                                                                                                                    |
+| `Project`   | 射影                                                                                                                                                        |
+| `Join`      | 結合種類とアルゴリズム                                                                                                                                      |
+| `Aggregate` | グループと集約                                                                                                                                              |
+| `Having`    | 集約後の述語                                                                                                                                                |
+| `Distinct`  | 重複除去                                                                                                                                                    |
+| `Sort`      | 並び替え                                                                                                                                                    |
+| `Limit`     | 件数制限                                                                                                                                                    |
+| `Values`    | `FROM`なしの入力                                                                                                                                            |
+| `Derived`   | 派生テーブル                                                                                                                                                |
+| `UnionAll`  | UNION ALL                                                                                                                                                   |
+| `Union`     | UNION                                                                                                                                                       |
+| `Intersect` | INTERSECT                                                                                                                                                   |
+| `Except`    | EXCEPT                                                                                                                                                      |
 
 ### 7.11集合演算（UNION / INTERSECT / EXCEPT）
 

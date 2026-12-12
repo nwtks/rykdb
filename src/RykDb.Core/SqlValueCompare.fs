@@ -108,6 +108,17 @@ module internal SqlValueCompare =
             SqlValue.Date(System.DateOnly.FromDateTime t.UtcDateTime)
         | other -> other
 
+    /// ハッシュ結合で REAL と INTEGER / DECIMAL を同じキーにするための正規化。
+    /// `compareRealValue` は decimal で表せる有限 REAL を `decimal f`（15桁）へ丸めて比較するので、
+    /// 厳密に往復できるかに関係なくその decimal へ寄せる。
+    /// 丸めで一致しただけの値は、結合側が元の等値を residual で再検査して除外する。
+    /// 範囲外・非有限の REAL は `keyNormalize` に任せる。
+    let keyNormalizeNumeric =
+        function
+        | SqlValue.Real f when not (System.Double.IsNaN f) && not (System.Double.IsInfinity f) && fitsDecimal f ->
+            canonicalDecimal (decimal f)
+        | value -> keyNormalize value
+
     /// 位置iのコードポイントと次の位置を返す（不正サロゲートはU+FFFD）。
     let private codePointAt (s: string) (i: int) =
         let c = s.[i]

@@ -25,6 +25,26 @@ module internal OpsJoinShared =
     let encodeNormalizedKey (row: Row) (keys: int array) =
         KeyBuilder.ofValues (keys |> Array.map (fun i -> SqlValueCompare.keyNormalize row.[i]))
 
+    /// ハッシュ結合用の結合キー符号化。
+    /// `floatKeys` がtrueのキーは REAL と INTEGER/DECIMAL を `keyNormalizeNumeric` で寄せる。
+    /// この丸めは `compareValuesV` より粗いので、呼び出し側は元の等値を residual で再検査する。
+    /// 非有限の REAL は比較自体が TypeError なので、ここでも同じエラーを返す。
+    let encodeHashKey (row: Row) (keys: int array) (floatKeys: bool array) =
+        if floatKeys |> Array.exists id then
+            keys
+            |> Array.mapi (fun i k ->
+                if floatKeys.[i] then
+                    match row.[k] with
+                    | SqlValue.Real f when System.Double.IsNaN f || System.Double.IsInfinity f ->
+                        err (DbError.typeError "NaNや±Infinityは数値比較できません")
+                    | value -> ret (SqlValueCompare.keyNormalizeNumeric value)
+                else
+                    ret (SqlValueCompare.keyNormalize row.[k]))
+            |> all
+            >>= KeyBuilder.ofValues
+        else
+            encodeNormalizedKey row keys
+
     /// 等値結合のキーがNULLを含むか（SQLではNULLは一致しない）。
     let hasNullKey (row: Row) =
         Array.exists (fun i -> SqlValue.isNull row.[i])

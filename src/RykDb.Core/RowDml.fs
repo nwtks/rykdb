@@ -396,6 +396,37 @@ module internal RowDml =
             return overlayWithPk schema slots limit rows
         }
 
+    /// 主キーの前置範囲走査（txnの書き込みを含む）。
+    /// `startKey` / `endKey` は前置を含む値で、両端は包含。
+    /// 上限は前置の全キーを含めるため `equalityPrefixUpper` で排他境界にする。
+    /// `<` / `>` の厳密さは呼び出し側の Filter が担う。
+    let scanByPrimaryKeyPrefixRangeWithTxnMask
+        (store: RowStore)
+        (schema: TableSchema)
+        (startKey: SqlValue array)
+        (endKey: SqlValue array option)
+        (limit: int)
+        (mask: bool array)
+        (visible: uint64 option)
+        (scope: ScanScope option)
+        (txn: Transaction)
+        =
+        result {
+            let! startBytes = KeyBuilder.ofValues startKey
+            let! endBytes = KeyBuilder.ofOptionalValues endKey
+            let endBytes = endBytes |> Option.map KeyBuilder.equalityPrefixUpper
+
+            let slots =
+                slotsInPkRangeOf startBytes endBytes (Transaction.slotsOf (tableSpace schema) txn)
+
+            let mask = maskWithSlotsOf mask slots schema.PrimaryKey
+
+            let! rows =
+                scanPrimaryKeyRange store schema mask visible scope startBytes endBytes (storeLimitFor limit slots)
+
+            return overlayWithPk schema slots limit rows
+        }
+
     /// 主キー前置範囲の行をOpにする（上限は排他）。
     let private prefixRowsOf (schema: TableSchema) (prefix: byte array) (upper: byte array) (scan: SstScan) =
         opOfScan schema.Columns.Length (fun e -> KeyBuilder.inEqualityPrefix prefix upper (SstEntry.key e)) scan

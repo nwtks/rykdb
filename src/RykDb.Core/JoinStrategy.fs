@@ -25,8 +25,15 @@ module internal JoinStrategy =
 
     /// 右部分木を索引で引ける形か（`Scan` か `Filter` の連なり）。
     /// インデックス入れ子ループは右部分木を実行しないため、`Filter` はresidualに回して評価する。
-    /// 結合順のコスト見積りが実行時と同じ条件でINLを選ぶために使う。
-    let canScanJoinRight = scanOfRight >> Option.isSome
+    /// 前置走査は吸収した等値を再構成できないのでINLにしない。
+    let canScanJoinRight =
+        scanOfRight
+        >> Option.exists (fun (_, method, _) ->
+            match method with
+            | ScanMethod.PkPrefixScan _
+            | ScanMethod.PkPrefixRangeScan _
+            | ScanMethod.PkPrefixInLookup _ -> false
+            | _ -> true)
 
     /// 列参照がスキーマ列に一致するか。
     let private joinRefMatches (r: ColumnRef) (c: OutputColumn) =
@@ -78,7 +85,8 @@ module internal JoinStrategy =
         | _ -> None
 
     /// キー対と残差からJoinKeysを作る。
-    let private joinKeysOf (keyPairs: (int * int) list) (residual: Expr list) =
+    /// キー対の3番目は REAL の数値正規化（float mode）を使うか。
+    let private joinKeysOf (keyPairs: (int * int * bool) list) (residual: Expr list) =
         if List.isEmpty keyPairs then
             None
         else
@@ -86,8 +94,9 @@ module internal JoinStrategy =
 
             Some
                 {
-                    LeftIndices = ordered |> List.map fst |> Array.ofList
-                    RightIndices = ordered |> List.map snd |> Array.ofList
+                    LeftIndices = ordered |> List.map (fun (li, _, _) -> li) |> Array.ofList
+                    RightIndices = ordered |> List.map (fun (_, ri, _) -> ri) |> Array.ofList
+                    FloatKeys = ordered |> List.map (fun (_, _, floatKey) -> floatKey) |> Array.ofList
                     Residual = Predicate.joinConjuncts (List.rev residual)
                 }
 
@@ -100,7 +109,7 @@ module internal JoinStrategy =
             |> List.fold
                 (fun (keys, residual) conjunct ->
                     match joinConjunctPair mixed leftSchema rightSchema conjunct with
-                    | Some(li, ri) -> (li, ri) :: keys, residual
+                    | Some(li, ri) -> (li, ri, false) :: keys, residual
                     | None -> keys, conjunct :: residual)
                 ([], [])
 
@@ -114,23 +123,27 @@ module internal JoinStrategy =
     let joinKeyPairsComparable = joinKeyPairsWith true
 
     /// 正規化キーで完全に一致させられる型の対か。
-    /// `keyNormalize` が型を寄せる（INTEGER / DECIMAL, DATE / TIMESTAMP）組み合わせだけ。
-    /// REAL が絡む型違いは、REAL→decimal の15桁丸めで `compareValuesV` と
-    /// `keyNormalize` の等値が食い違い得るため対象外にする（入れ子ループで評価する）。
+    /// `keyNormalize` が型を寄せる（INTEGER / DECIMAL, DATE / TIMESTAMP）組み合わせと、
+    /// REAL と数値型の組み合わせ（float mode。丸めの誤一致は residual で再検査する）。
     let private hashComparableTypes (lt: DataType) (rt: DataType) =
         match lt, rt with
         | DataType.Integer, DataType.Decimal
         | DataType.Decimal, DataType.Integer
+        | DataType.Real, DataType.Integer
+        | DataType.Integer, DataType.Real
+        | DataType.Real, DataType.Decimal
+        | DataType.Decimal, DataType.Real
         | DataType.Date, DataType.Timestamp
         | DataType.Timestamp, DataType.Date -> true
         | _ -> false
 
     /// 左右の列参照を、正規化キーで比較できる結合キー位置の対にする。
+    /// REAL が絡む対は3番目をtrueにし、元の等値を residual で再検査する。
     let private joinHashTryPair (leftSchema: Schema) (rightSchema: Schema) (l: Expr, r: Expr) =
         match joinColumnIndex leftSchema l, joinColumnIndex rightSchema r with
         | Some li, Some ri ->
             match leftSchema.Columns.[li].DataType, rightSchema.Columns.[ri].DataType with
-            | Some lt, Some rt when hashComparableTypes lt rt -> Some(li, ri)
+            | Some lt, Some rt when hashComparableTypes lt rt -> Some(li, ri, lt = DataType.Real || rt = DataType.Real)
             | _ -> None
         | _ -> None
 
@@ -152,7 +165,9 @@ module internal JoinStrategy =
             |> List.fold
                 (fun (keys, residual) conjunct ->
                     match joinHashConjunctPair leftSchema rightSchema conjunct with
-                    | Some(li, ri) -> (li, ri) :: keys, residual
+                    | Some(li, ri, floatKey) ->
+                        let residual = if floatKey then conjunct :: residual else residual
+                        (li, ri, floatKey) :: keys, residual
                     | None -> keys, conjunct :: residual)
                 ([], [])
 
@@ -327,6 +342,9 @@ module internal JoinStrategy =
         function
         | ScanMethod.PkLookup values -> absorbedPkPredicates rightTable rightName values
         | ScanMethod.IndexLookup(indexName, values) -> absorbedIndexPredicates rightTable rightName indexName values
+        | ScanMethod.PkPrefixScan _
+        | ScanMethod.PkPrefixRangeScan _
+        | ScanMethod.PkPrefixInLookup _ -> None
         | _ -> Some []
 
     /// 主キー候補を作る。
@@ -443,6 +461,12 @@ module internal JoinStrategy =
     let private alignJoinKeysReorder (schema: Schema) (indices: int array) (keys: string list) =
         keys |> alignJoinKeysPick schema indices [] [] |> Option.map List.toArray
 
+    /// 列の宣言型がREALか。
+    let private isRealType (schema: Schema) (i: int) =
+        match schema.Columns.[i].DataType with
+        | Some DataType.Real -> true
+        | _ -> false
+
     /// 整列済みキーを列位置へ戻す。
     let private reorderKeysOf (leftSchema: Schema) (rightSchema: Schema) (keys: JoinKeys) (aligned: MergeKeyOrder) =
         match
@@ -450,10 +474,14 @@ module internal JoinStrategy =
             alignJoinKeysReorder rightSchema keys.RightIndices aligned.RightKeys
         with
         | Some l, Some r ->
+            let floatKeys =
+                Array.map2 (fun li ri -> isRealType leftSchema li || isRealType rightSchema ri) l r
+
             Some
                 { keys with
                     LeftIndices = l
                     RightIndices = r
+                    FloatKeys = floatKeys
                 }
         | _ -> None
 

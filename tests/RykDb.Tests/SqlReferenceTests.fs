@@ -5961,9 +5961,8 @@ let ``SqlReference: ヒストグラムは偏った分布でも範囲の行数を
         Assert.True(plannedRows text > 90.0, text))
 
 [<Fact>]
-let ``SqlReference: 型が違う等値は結合キーにせず入れ子ループになる`` () =
-    // REALとDECIMALは比較できるが型が違うので、ハッシュ / マージ / INLのキーにしない。
-    // 結合順の見積りも同じ条件で入れ子ループとして見積もる。
+let ``SqlReference: REALとDECIMALの等値もfloat modeのハッシュ結合になる`` () =
+    // REALとDECIMALは比較できるので、丸めの再検査を residual に持つハッシュ結合にする。
     withSession "join-key-type" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, r REAL)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, d DECIMAL)"
@@ -5973,7 +5972,7 @@ let ``SqlReference: 型が違う等値は結合キーにせず入れ子ループ
         let sql = "SELECT a.id, b.id FROM a JOIN b ON a.r = b.d"
         let _, plan = ok (execSql db4 ("EXPLAIN " + sql))
         let lines = plan.Rows |> Array.map (fun row -> asText row.[0])
-        Assert.Contains("NestedLoop", String.concat "\n" lines)
+        Assert.Contains("HashJoin", String.concat "\n" lines)
 
         let _, res = ok (execSql db4 (sql + " ORDER BY a.id"))
         Assert.Equal<int>(1, res.Rows.Length)
@@ -5982,8 +5981,7 @@ let ``SqlReference: 型が違う等値は結合キーにせず入れ子ループ
 
 [<Fact>]
 let ``SqlReference: INTEGERとDECIMALの等値結合は正規化キーのハッシュ結合になる`` () =
-    // `keyNormalize` が整数値のDECIMALをINTEGERへ寄せる組み合わせだけ、
-    // ハッシュ結合のキーにする（REALが絡む型違いは入れ子ループのまま）。
+    // `keyNormalize` が整数値のDECIMALをINTEGERへ寄せる組み合わせ。
     withSession "join-hash-normalized" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
         let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, d DECIMAL)"
@@ -5998,6 +5996,44 @@ let ``SqlReference: INTEGERとDECIMALの等値結合は正規化キーのハッ�
         // INTEGER 1 / 2 / 3 と DECIMAL 1.0 / 3.00 が一致する（2.5は一致しない）。
         let _, res = ok (execSql db4 (sql + " ORDER BY a.id"))
         Assert.Equal<int64 list>([ 1L; 3L ], res.Rows |> Array.map (fun r -> asInt r.[0]) |> List.ofArray))
+
+[<Fact>]
+let ``SqlReference: REALと数値型の等値結合はfloat modeのハッシュ結合になる`` () =
+    // compareRealValue は REAL を decimal（15桁）へ丸めて比較する。
+    // 1.0000000000000002 は DECIMAL 1 と等しく、1e-29 は DECIMAL 0 と等しくない。
+    // float mode の丸めで一致しただけの組は residual が除外し、
+    // 丸めで不一致になる組を取りこぼさない。
+    withSession "join-hash-real" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE r (id INTEGER PRIMARY KEY, v REAL)"
+        let db2 = exec db1 "CREATE TABLE d (id INTEGER PRIMARY KEY, v DECIMAL)"
+
+        let db3 =
+            exec
+                db2
+                "INSERT INTO r VALUES (1, 1.5), (2, CAST('1.0000000000000002' AS REAL)), (3, CAST('1e-29' AS REAL))"
+
+        let db4 = exec db3 "INSERT INTO d VALUES (1, 1.5), (2, 1), (3, 0)"
+        let sql = "SELECT r.id, d.id FROM r JOIN d ON r.v = d.v"
+        let _, plan = ok (execSql db4 ("EXPLAIN " + sql))
+        let text = plan.Rows |> Array.map (fun row -> asText row.[0]) |> String.concat "\n"
+        Assert.Contains("HashJoin", text)
+        Assert.DoesNotContain("NestedLoop", text)
+
+        let _, res = ok (execSql db4 (sql + " ORDER BY r.id"))
+        Assert.Equal<string list>([ "1,1"; "2,2" ], rowText res)
+
+        // NaN と INTEGER/DECIMAL の比較は TypeError（ハッシュでも同じ）。
+        let nanDb =
+            db4
+            |> fun d -> exec d "CREATE TABLE rn (id INTEGER PRIMARY KEY, v REAL)"
+            |> fun d -> exec d "INSERT INTO rn VALUES (1, CAST('NaN' AS REAL))"
+            |> fun d -> exec d "CREATE TABLE dn (id INTEGER PRIMARY KEY, v DECIMAL)"
+            |> fun d -> exec d "INSERT INTO dn VALUES (1, 1)"
+
+        expectErrorKind
+            ErrorKind.TypeError
+            "NaN と DECIMAL の結合"
+            (execSql nanDb "SELECT rn.id FROM rn JOIN dn ON rn.v = dn.v"))
 
 [<Fact>]
 let ``SqlReference: EXPLAIN ANALYZEは走査と結合の実測行数を返す`` () =
