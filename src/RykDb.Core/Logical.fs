@@ -11,6 +11,13 @@ type internal ScanMethod =
     | SeqScan
     /// 主キーの等値検索
     | PkLookup of SqlValue array
+    /// 主キーの前置等値（複合主キーの先頭から連続する列の等値）。
+    /// 例: 主キー `(a, b, c)` に `WHERE a = 1` は `[1]`、`WHERE a = 1 AND b = 2` は `[1; 2]`。
+    | PkPrefixScan of SqlValue array
+    /// 主キーの IN リスト（各要素は主キー全列の値）。NULLは含めない。
+    | PkInLookup of SqlValue array array
+    /// 索引の IN リスト（各要素は索引の先頭から連続する等値列の値）。
+    | IndexInLookup of string * SqlValue array array
     /// 索引の等値検索（単一列索引は1値、複合索引は先頭から連続した等値列の値）
     | IndexLookup of string * SqlValue array
     /// 範囲走査（主キー / 索引の前方一致）

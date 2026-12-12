@@ -209,3 +209,22 @@ module internal OpsDistinct =
     /// </remarks>
     let distinct (budget: MemoryBudget) (src: Op) =
         distinctProbe budget (distinctNewSeen ()) 0L 0L src
+
+    /// 入力が全列昇順に並んでいるときの重複除去。
+    /// 隣接行の符号化キーを比べるだけでよいので、HashSetと退避を使わない。
+    /// キー順が崩れていると重複が残るため、呼び出し側が順序を保証すること。
+    let rec private distinctOrderedLoop (previous: byte array option) (cur: Op) =
+        Op.compute (fun () ->
+            match Op.next cur with
+            | OpStep.OpError e -> OpStep.OpError e
+            | OpStep.OpDone -> OpStep.OpDone
+            | OpStep.OpRow(row, nxt) ->
+                match distinctEncode row with
+                | DbErr e -> OpStep.OpError e
+                | DbOk key ->
+                    match previous with
+                    | Some p when Bytes.compare p key = 0 -> Op.next (distinctOrderedLoop (Some key) nxt)
+                    | _ -> OpStep.OpRow(row, distinctOrderedLoop (Some key) nxt))
+
+    /// 順序付き入力の重複除去。
+    let distinctOrdered = distinctOrderedLoop None

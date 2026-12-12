@@ -9,9 +9,9 @@ namespace RykDb.Core
 type internal ExecFrame =
     | FilterFrame of Expr * Schema
     /// 集約。`Logical` はEXPLAIN ANALYZEの実測行数（グループ数）のキー。
-    | AggregateFrame of Logical * Expr list * (AggFunc * bool * bool * Expr) list * Schema
+    | AggregateFrame of Logical * Expr list * (AggFunc * bool * bool * Expr) list * Schema * bool
     | HavingFrame of Expr * (AggFunc * bool * bool * Expr) list * Expr list
-    | DistinctFrame
+    | DistinctFrame of bool
     | SortFrame of SortKey list * Schema * Expr list * (AggFunc * bool * bool * Expr) list * int option
     | LimitFrame of int * int
     /// 射影。第2・3要素は `*` の展開用（論理 = FROM順）と評価用（実際の行レイアウト）のスキーマ。
@@ -102,6 +102,74 @@ module internal OptimizerExec =
         | Logical.Aggregate(groupBy, _, _) -> groupBy
         | _ -> []
 
+    /// テーブル名からスキーマを引く（見つからなければNone）。
+    let private tableOfContext (ctx: ExecContext) (name: string) =
+        match ExecContext.schemaOf name ctx with
+        | Ok schema -> Some schema
+        | Error _ -> None
+
+    /// 列参照をスキーマの列名へ解決する（式ならNone）。
+    let private columnNameOf (schema: Schema) (e: Expr) =
+        match Schema.tryAsColumnRef e with
+        | Some c ->
+            match Schema.resolve c schema with
+            | Ok i -> Some schema.Columns.[i].Name
+            | Error _ -> None
+        | None -> None
+
+    /// 名前の集合が走査順の先頭と一致するか（大小文字無視）。
+    let private leadingSetMatches (names: string list) (order: string list) =
+        let distinctNames = names |> List.distinctBy (fun n -> n.ToLowerInvariant())
+
+        if List.isEmpty distinctNames || List.length order < List.length distinctNames then
+            false
+        else
+            let lead =
+                order
+                |> List.truncate distinctNames.Length
+                |> List.map (fun n -> n.ToLowerInvariant())
+                |> List.sort
+
+            let wanted = distinctNames |> List.map (fun n -> n.ToLowerInvariant()) |> List.sort
+            lead = wanted
+
+    /// GROUP BY列が走査順の先頭で揃うか。
+    let private groupOrderCovers
+        (ctx: ExecContext)
+        (inSchema: Schema)
+        (memo: OutputSchemaMemo)
+        (child: Logical)
+        (groupBy: Expr list)
+        =
+        if List.isEmpty groupBy then
+            false
+        else
+            match ScanPlanner.scanOrder (tableOfContext ctx) child with
+            | None -> false
+            | Some order ->
+                let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
+                let names = groupBy |> List.map (columnNameOf childSchema)
+
+                if names |> List.exists Option.isNone then
+                    false
+                else
+                    leadingSetMatches (names |> List.choose id) order
+
+    /// DISTINCTの射影列が走査順の先頭で揃うか。
+    let private distinctOrderCovers (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) =
+        function
+        | Logical.Project(items, inner) ->
+            let innerSchema = OutputSchema.outputOfMemo ctx inSchema memo inner
+            let names = items |> List.map (fun item -> columnNameOf innerSchema item.Expression)
+
+            if names |> List.exists Option.isNone then
+                false
+            else
+                match ScanPlanner.scanOrder (tableOfContext ctx) inner with
+                | None -> false
+                | Some order -> leadingSetMatches (names |> List.choose id) order
+        | _ -> false
+
     /// 子（ラッパ越し）が集約ならGROUP BYと集約の一覧を返す。
     /// 集約後のORDER BYを、グループ値・集約値のスロット参照へ置き換えるために使う。
     let private aggregateOf (tree: Logical) =
@@ -177,6 +245,7 @@ module internal OptimizerExec =
     let private coveredIndexNameOf =
         function
         | Logical.Scan(name, ScanMethod.IndexLookup(indexName, _))
+        | Logical.Scan(name, ScanMethod.IndexInLookup(indexName, _))
         | Logical.Scan(name, ScanMethod.IndexRangeScan(indexName, _, _)) -> Some(name, indexName)
         | _ -> None
 
@@ -312,16 +381,19 @@ module internal OptimizerExec =
             | None -> run ctx root memo frames (EvalNode(child, inSchema, None, preFilter))
         | Logical.Aggregate(groupBy, aggs, child) ->
             let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
+            let ordered = groupOrderCovers ctx inSchema memo child groupBy
 
             run
                 ctx
                 root
                 memo
-                (AggregateFrame(node, groupBy, aggs, childSchema) :: frames)
+                (AggregateFrame(node, groupBy, aggs, childSchema, ordered) :: frames)
                 (EvalNode(child, inSchema, None, None))
         | Logical.Having(h, aggs, groupBy, child) ->
             run ctx root memo (HavingFrame(h, aggs, groupBy) :: frames) (EvalNode(child, inSchema, None, None))
-        | Logical.Distinct child -> run ctx root memo (DistinctFrame :: frames) (EvalNode(child, inSchema, None, None))
+        | Logical.Distinct child ->
+            let ordered = distinctOrderCovers ctx inSchema memo child
+            run ctx root memo (DistinctFrame ordered :: frames) (EvalNode(child, inSchema, None, None))
         | Logical.Sort(keys, child) ->
             let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
 
@@ -369,15 +441,25 @@ module internal OptimizerExec =
             match OpsFilter.filter childSchema p op with
             | Ok filtered -> run ctx root memo rest (ApplyOp filtered)
             | Error e -> err e
-        | AggregateFrame(node, groupBy, aggs, inSchema) ->
-            match OpsAggregate.aggregate ctx.Budget inSchema groupBy aggs op with
+        | AggregateFrame(node, groupBy, aggs, inSchema, ordered) ->
+            let aggregated =
+                if ordered then
+                    OpsAggregate.aggregateOrdered ctx.Budget inSchema groupBy aggs op
+                else
+                    OpsAggregate.aggregate ctx.Budget inSchema groupBy aggs op
+
+            match aggregated with
             | Ok aggregated -> run ctx root memo rest (ApplyOp(countOutput ctx node aggregated))
             | Error e -> err e
         | HavingFrame(h, aggs, groupBy) ->
             match OpsAggregate.havingFilter groupBy aggs h with
             | Error e -> err e
             | Ok p -> run ctx root memo rest (ApplyOp(Op.filter p op))
-        | DistinctFrame -> run ctx root memo rest (ApplyOp(OpsDistinct.distinct ctx.Budget op))
+        | DistinctFrame ordered ->
+            if ordered then
+                run ctx root memo rest (ApplyOp(OpsDistinct.distinctOrdered op))
+            else
+                run ctx root memo rest (ApplyOp(OpsDistinct.distinct ctx.Budget op))
         | SortFrame(keys, childSchema, groupBy, aggs, sortLimit) ->
             match OpsSort.sortBy ctx.Budget childSchema groupBy aggs keys sortLimit op with
             | Ok sorted -> run ctx root memo rest (ApplyOp sorted)

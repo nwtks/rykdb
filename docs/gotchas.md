@@ -930,6 +930,11 @@ F#が`xs`を`Membership`へ推論する。
 dotnet test --logger "console;verbosity=detailed"
 ```
 
+テストプロセスが**exit code 139**（SIGSEGV）で落ちる場合は、
+`Op.compute (fun () -> ... Op.next (loop ...) ...)` の形の自己再帰も疑う。
+`Op.next`は`Compute`をその場で呼ぶため、`loop`が引数位置にあると末尾呼び出しにならず、
+1行ごとにフレームが積まれる（同値が長く続く集約・重複除去で起きやすい）。
+
 ### 10.3ガード
 
 禁止事項や`.fsi`の検査は、意図的な違反を組み込んで一度失敗させる。
@@ -962,6 +967,8 @@ Linuxでもclose漏れを再現できるテストを用意する。
 - [ ] 可変状態をモジュールスコープで共有していないか
 - [ ] 式評価エラーを`Op.Empty`へ変換していないか
 - [ ] `Op.next cur`の次へ`nxt`を渡しているか
+- [ ] `Op.compute`の継続内で`Op.next (loop ...)`と自己再帰していないか
+- [ ] `List.fold Op.append`が左結合で`next`を深くしていないか（`List.foldBack`にする）
 - [ ] 退避runをone-shotとして扱っているか
 - [ ] 要素数に比例する走査を末尾再帰またはCPSで実装しているか
 

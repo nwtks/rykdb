@@ -1,0 +1,322 @@
+// ===========================================================================
+// 走査最適化のE2Eテスト
+//   A1: MIN(列) の索引端点走査
+//   A2: IN / 同一列OR の索引引き
+//   A3: 複合主キーの前置走査
+//   A5: GROUP BY の索引順ストリーミング集約（ORDER BY + LIMIT）
+//   A8: EXPLAIN の推定コスト表示（統計があるときだけ）
+// ===========================================================================
+
+module RykDb.ScanOptimizationTests
+
+open System.Text
+open Xunit
+open RykDb.Core
+open RykDb.TestHelpers
+
+/// EXPLAINの計画行を取り出す。
+let private planLines (db: Session) (sql: string) =
+    let r = query db ("EXPLAIN " + sql)
+    r.Rows |> Array.map (fun row -> asText row.[0]) |> Array.toList
+
+/// 計画全体を1つの文字列にする。
+let private planText (db: Session) (sql: string) = planLines db sql |> String.concat "\n"
+
+/// 1列目をINTEGERとして読む（NULLはNone）。
+let private intsOf (r: StatementResult) =
+    r.Rows
+    |> Array.map (fun row ->
+        match row.[0] with
+        | SqlValue.Null -> None
+        | v -> Some(asInt v))
+    |> Array.toList
+
+/// 単一列の結果を昇順に並べる（NULLは落とす）。
+let private sortedInts (db: Session) (sql: string) =
+    intsOf (query db sql) |> List.choose id |> List.sort
+
+// ---------------------------------------------------------------------------
+// A1: MIN(列) の索引端点走査
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: MIN(主キー) は主キー先頭の端点走査になる`` () =
+    withSession "a1-min-pk"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (3,30),(1,10),(2,20)"
+        let plan = planText db2 "SELECT MIN(id) FROM t"
+        Assert.Contains("Aggregate", plan)
+        Assert.Contains("RangeScan(", plan)
+        Assert.DoesNotContain("SeqScan", plan)
+        Assert.Equal<Option<int64> list>([ Some 1L ], intsOf (query db2 "SELECT MIN(id) FROM t"))
+
+[<Fact>]
+let ``ScanOptimization: MIN(索引列) は索引先頭の端点走査になりNULLを飛ばす`` () =
+    withSession "a1-min-index"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
+        let db3 = exec db2 "INSERT INTO t VALUES (1,NULL),(2,30),(3,10),(4,NULL),(5,20)"
+        let plan = planText db3 "SELECT MIN(v) FROM t"
+        Assert.Contains("IndexRangeScan(ix_v", plan)
+        Assert.DoesNotContain("SeqScan", plan)
+        Assert.Equal<Option<int64> list>([ Some 10L ], intsOf (query db3 "SELECT MIN(v) FROM t"))
+
+[<Fact>]
+let ``ScanOptimization: 空表と全NULLのMINはNULLを1行返す`` () =
+    withSession "a1-min-empty"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        Assert.Equal<Option<int64> list>([ None ], intsOf (query db1 "SELECT MIN(id) FROM t"))
+        Assert.Equal<Option<int64> list>([ None ], intsOf (query db1 "SELECT MIN(v) FROM t"))
+
+        let db2 = exec db1 "INSERT INTO t VALUES (1,NULL),(2,NULL)"
+        Assert.Equal<Option<int64> list>([ None ], intsOf (query db2 "SELECT MIN(v) FROM t"))
+        Assert.Equal<Option<int64> list>([ Some 1L ], intsOf (query db2 "SELECT MIN(id) FROM t"))
+
+[<Fact>]
+let ``ScanOptimization: GROUP BY付きMINは端点走査にしない`` () =
+    withSession "a1-min-group"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1,1,50),(2,1,10),(3,2,40)"
+        let r = query db2 "SELECT k, MIN(v) FROM t GROUP BY k ORDER BY k"
+        Assert.Equal<int>(2, r.Rows.Length)
+        Assert.Equal<int64>(1L, asInt r.Rows.[0].[0])
+        Assert.Equal<int64>(10L, asInt r.Rows.[0].[1])
+        Assert.Equal<int64>(2L, asInt r.Rows.[1].[0])
+        Assert.Equal<int64>(40L, asInt r.Rows.[1].[1])
+
+// ---------------------------------------------------------------------------
+// A2: IN / 同一列OR
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: 主キーINはPkInLookupになり行が揃う`` () =
+    withSession "a2-pk-in"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20),(3,30),(4,40)"
+        let plan = planText db2 "SELECT id FROM t WHERE id IN (1,3)"
+        Assert.Contains("PkInLookup(1; 3)", plan)
+        Assert.DoesNotContain("SeqScan", plan)
+        Assert.Equal<int64 list>([ 1L; 3L ], sortedInts db2 "SELECT id FROM t WHERE id IN (1,3)")
+
+        // 不在のキーが混ざっても行は増えない
+        Assert.Equal<int64 list>([ 2L ], sortedInts db2 "SELECT id FROM t WHERE id IN (2, 99)")
+
+[<Fact>]
+let ``ScanOptimization: 同じ列のORはPkInLookupになる`` () =
+    withSession "a2-pk-or"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20),(3,30)"
+        let plan = planText db2 "SELECT id FROM t WHERE id = 1 OR id = 3"
+        Assert.Contains("PkInLookup(1; 3)", plan)
+        Assert.Equal<int64 list>([ 1L; 3L ], sortedInts db2 "SELECT id FROM t WHERE id = 1 OR id = 3")
+
+[<Fact>]
+let ``ScanOptimization: 索引列INはIndexInLookupになる`` () =
+    withSession "a2-index-in"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
+        let db3 = exec db2 "INSERT INTO t VALUES (1,10),(2,20),(3,30),(4,40)"
+        let plan = planText db3 "SELECT id FROM t WHERE v IN (20,40)"
+        Assert.Contains("IndexInLookup(ix_v", plan)
+        Assert.DoesNotContain("SeqScan", plan)
+        Assert.Equal<int64 list>([ 2L; 4L ], sortedInts db3 "SELECT id FROM t WHERE v IN (20,40)")
+
+[<Fact>]
+let ``ScanOptimization: INは索引が無い列では全走査+Filterになる`` () =
+    withSession "a2-no-index"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, w INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20),(3,30)"
+        let plan = planText db2 "SELECT id FROM t WHERE w IN (10,30)"
+        Assert.Contains("SeqScan", plan)
+        Assert.Contains("Filter", plan)
+        Assert.Equal<int64 list>([ 1L; 3L ], sortedInts db2 "SELECT id FROM t WHERE w IN (10,30)")
+
+[<Fact>]
+let ``ScanOptimization: INはUPDATEとDELETEの候補走査にも使える`` () =
+    withSession "a2-dml-in"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20),(3,30),(4,40)"
+        let db3, updated = execRes db2 "UPDATE t SET v = 99 WHERE id IN (2,4)"
+        Assert.Equal<int>(2, updated.RowsAffected)
+        Assert.Equal<int64 list>([ 10L; 30L; 99L; 99L ], sortedInts db3 "SELECT v FROM t")
+
+        let db4, deleted = execRes db3 "DELETE FROM t WHERE id IN (1,3)"
+        Assert.Equal<int>(2, deleted.RowsAffected)
+        Assert.Equal<int64 list>([ 2L; 4L ], sortedInts db4 "SELECT id FROM t")
+
+[<Fact>]
+let ``ScanOptimization: 多数のINキーでも結果が揃う`` () =
+    withSession "a2-many-in"
+    <| fun db0 ->
+        let rows = 300
+        let sql = StringBuilder()
+        sql.Append "INSERT INTO t VALUES " |> ignore
+
+        for i in 1..rows do
+            if i > 1 then
+                sql.Append "," |> ignore
+
+            sql.Append(sprintf "(%d,%d)" i i) |> ignore
+
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 (sql.ToString())
+        let keys = [ for i in 1..rows -> string i ] |> String.concat ","
+        let r = query db2 (sprintf "SELECT COUNT(*) FROM t WHERE id IN (%s)" keys)
+        Assert.Equal<int64>(int64 rows, asInt r.Rows.[0].[0])
+
+// ---------------------------------------------------------------------------
+// A3: 複合主キーの前置走査
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: 複合主キーの前置等値はPkPrefixScanになる`` () =
+    withSession "a3-pk-prefix"
+    <| fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE c (a INTEGER, b INTEGER, v INTEGER, PRIMARY KEY (a, b))"
+
+        let db2 =
+            exec db1 "INSERT INTO c VALUES (1,1,10),(1,2,20),(2,1,30),(2,2,40),(3,1,50)"
+
+        let plan = planText db2 "SELECT v FROM c WHERE a = 1"
+        Assert.Contains("PkPrefixScan(1)", plan)
+
+        let r = query db2 "SELECT b, v FROM c WHERE a = 1 ORDER BY b"
+        Assert.Equal<int>(2, r.Rows.Length)
+        Assert.Equal<int64>(1L, asInt r.Rows.[0].[0])
+        Assert.Equal<int64>(10L, asInt r.Rows.[0].[1])
+        Assert.Equal<int64>(2L, asInt r.Rows.[1].[0])
+        Assert.Equal<int64>(20L, asInt r.Rows.[1].[1])
+
+        // 全列揃えばPkLookupのまま
+        Assert.Contains("PkLookup(2, 2)", planText db2 "SELECT v FROM c WHERE a = 2 AND b = 2")
+        Assert.Equal<int64 list>([ 40L ], sortedInts db2 "SELECT v FROM c WHERE a = 2 AND b = 2")
+
+[<Fact>]
+let ``ScanOptimization: 複合主キーの前置走査はORDER BY + LIMITの先頭読みになる`` () =
+    withSession "a3-pk-prefix-top"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE c (a INTEGER, b INTEGER, PRIMARY KEY (a, b))"
+        let db2 = exec db1 "INSERT INTO c VALUES (1,3),(1,1),(1,2),(2,1)"
+        let plan = planText db2 "SELECT a, b FROM c ORDER BY a, b LIMIT 2"
+        Assert.Contains("RangeScan(", plan)
+        Assert.DoesNotContain("Sort", plan)
+
+        let r = query db2 "SELECT a, b FROM c ORDER BY a, b LIMIT 2"
+        Assert.Equal<int>(2, r.Rows.Length)
+        Assert.Equal<int64>(1L, asInt r.Rows.[0].[0])
+        Assert.Equal<int64>(1L, asInt r.Rows.[0].[1])
+        Assert.Equal<int64>(1L, asInt r.Rows.[1].[0])
+        Assert.Equal<int64>(2L, asInt r.Rows.[1].[1])
+
+// ---------------------------------------------------------------------------
+// A5: GROUP BY の索引順ストリーミング
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: GROUP BY + ORDER BY + LIMITは索引順でSortを省く`` () =
+    withSession "a5-group-ordered"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE g (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON g (v)"
+        let db3 = exec db2 "INSERT INTO g VALUES (1,10),(2,10),(3,20),(4,20),(5,20),(6,30)"
+        let sql = "SELECT v, COUNT(*) FROM g GROUP BY v ORDER BY v LIMIT 2"
+        let plan = planText db3 sql
+        Assert.Contains("IndexRangeScan(ix_v", plan)
+        Assert.DoesNotContain("Sort", plan)
+
+        let r = query db3 sql
+        Assert.Equal<int>(2, r.Rows.Length)
+        Assert.Equal<int64>(10L, asInt r.Rows.[0].[0])
+        Assert.Equal<int64>(2L, asInt r.Rows.[0].[1])
+        Assert.Equal<int64>(20L, asInt r.Rows.[1].[0])
+        Assert.Equal<int64>(3L, asInt r.Rows.[1].[1])
+
+[<Fact>]
+let ``ScanOptimization: LIMITが無ければGROUP BYは全走査+Sortのまま`` () =
+    withSession "a5-group-no-limit"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE g (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON g (v)"
+        let db3 = exec db2 "INSERT INTO g VALUES (1,10),(2,20)"
+        let plan = planText db3 "SELECT v, COUNT(*) FROM g GROUP BY v ORDER BY v"
+        Assert.Contains("SeqScan", plan)
+        Assert.Contains("Sort", plan)
+
+        let r = query db3 "SELECT v, COUNT(*) FROM g GROUP BY v ORDER BY v"
+        Assert.Equal<int>(2, r.Rows.Length)
+        Assert.Equal<int64>(10L, asInt r.Rows.[0].[0])
+        Assert.Equal<int64>(1L, asInt r.Rows.[0].[1])
+
+[<Fact>]
+let ``ScanOptimization: ORDER BYがGROUP BYと違えばSortは残る`` () =
+    withSession "a5-group-other-order"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE g (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON g (v)"
+        let db3 = exec db2 "INSERT INTO g VALUES (1,10),(2,20),(3,20)"
+        let sql = "SELECT v, COUNT(*) FROM g GROUP BY v ORDER BY COUNT(*) DESC LIMIT 1"
+        let plan = planText db3 sql
+        Assert.Contains("Sort", plan)
+
+        let r = query db3 sql
+        Assert.Equal<int>(1, r.Rows.Length)
+        Assert.Equal<int64>(20L, asInt r.Rows.[0].[0])
+        Assert.Equal<int64>(2L, asInt r.Rows.[0].[1])
+
+[<Fact>]
+let ``ScanOptimization: 索引順の走査でのGROUP BYは同値グループを1行にまとめる`` () =
+    withSession "a5-group-stream"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE g (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON g (v)"
+        // 同値が長く続く入力でもスタックが伸びないこと（ストリーミング集約）
+        let values = [ for i in 1..500 -> sprintf "(%d,7)" i ] |> String.concat ","
+        let db3 = exec db2 ("INSERT INTO g VALUES " + values)
+        let r = query db3 "SELECT v, COUNT(*) FROM g WHERE v = 7 GROUP BY v"
+        Assert.Equal<int>(1, r.Rows.Length)
+        Assert.Equal<int64>(7L, asInt r.Rows.[0].[0])
+        Assert.Equal<int64>(500L, asInt r.Rows.[0].[1])
+
+[<Fact>]
+let ``ScanOptimization: DISTINCTはORDER BY + LIMITで重複を除いて先頭を返す`` () =
+    withSession "a5-distinct"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE g (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON g (v)"
+        let db3 = exec db2 "INSERT INTO g VALUES (1,10),(2,10),(3,20),(4,20),(5,30)"
+        let sql = "SELECT DISTINCT v FROM g ORDER BY v LIMIT 2"
+        Assert.Contains("Distinct", planText db3 sql)
+
+        let r = query db3 sql
+        Assert.Equal<int>(2, r.Rows.Length)
+        Assert.Equal<int64>(10L, asInt r.Rows.[0].[0])
+        Assert.Equal<int64>(20L, asInt r.Rows.[1].[0])
+
+// ---------------------------------------------------------------------------
+// A8: EXPLAINの推定コスト表示
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: EXPLAINは統計があるときだけcostを出す`` () =
+    withSession "a8-cost"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20),(3,30)"
+        let withoutStats = planText db2 "SELECT * FROM t WHERE id = 2"
+        Assert.Contains("PkLookup(2)", withoutStats)
+        Assert.DoesNotContain("cost=", withoutStats)
+
+        let db3 = exec db2 "ANALYZE t"
+        let withStats = planText db3 "SELECT * FROM t WHERE id = 2"
+        Assert.Contains("cost=", withStats)
+        Assert.Contains("rows=", withStats)

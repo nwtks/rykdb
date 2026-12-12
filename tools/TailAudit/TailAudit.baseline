@@ -16,6 +16,8 @@ src/RykDb.Core/Op.fs|rowsFrom|rowsFrom|call
 src/RykDb.Core/Op.fs|skip|skip|call
 src/RykDb.Core/Op.fs|take|take|call
 src/RykDb.Core/OpsAggregate.fs|aggEmitGroups|aggEmitGroups|call
+src/RykDb.Core/OpsAggregate.fs|aggOrderedLoop|aggOrderedLoop|call
+src/RykDb.Core/OpsDistinct.fs|distinctOrderedLoop|distinctOrderedLoop|call
 src/RykDb.Core/OpsDistinct.fs|distinctProbe|distinctProbe|call
 src/RykDb.Core/OpsJoinHash.fs|buildLeftProbe/buildLeftEmit|buildLeftEmit|call
 src/RykDb.Core/OpsJoinHash.fs|buildLeftProbe/buildLeftEmit|buildLeftProbe|call

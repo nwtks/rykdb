@@ -716,10 +716,13 @@ WHERE述語の配置は参照範囲で決まる。
 走査方法はWHEREの等価・範囲述語から決める。
 
 1. 主キー全列が型一致の等値条件を満たす場合は`PkLookup`。
-2. 単一列索引または複合索引の先頭連続列が型一致の等値条件を満たす場合は`IndexLookup`。
-3. 単一列の主キーに範囲（下限のみ・上限のみ・両方）がある場合は`RangeScan`。
-4. 索引の先頭列、または先頭連続列の等値の次の列に範囲（下限のみ・上限のみ・両方）がある場合は`IndexRangeScan`。
-5. それ以外は`SeqScan`。
+2. 複合主キーの先頭から連続する列が型一致の等値条件を満たす場合は`PkPrefixScan`。
+3. 単一列索引または複合索引の先頭連続列が型一致の等値条件を満たす場合は`IndexLookup`。
+4. 単一主キー列の`IN`リスト（または同じ列の等値`OR`）は`PkInLookup`。
+5. 索引の先頭列の`IN`リストは`IndexInLookup`。
+6. 単一列の主キーに範囲（下限のみ・上限のみ・両方）がある場合は`RangeScan`。
+7. 索引の先頭列、または先頭連続列の等値の次の列に範囲（下限のみ・上限のみ・両方）がある場合は`IndexRangeScan`。
+8. それ以外は`SeqScan`。
 
 定数側には、列参照を含まない定数式（`1 + 1` や `CAST(1 AS INTEGER)` など）も使える。
 `ANALYZE`の統計があるテーブルでは、候補の索引ごとに推定行数を比べ、
@@ -743,6 +746,23 @@ WHERE述語の配置は参照範囲で決まる。
 `Logical.Filter`のconjunctのうち索引列と主キーだけを参照するものは
 `OptimizerJoinExec.execIndexScan`がfetchの前に適用し、捨てられる行のlookupを避ける。
 DMLの候補走査（`Engine.indexCandidateScan`）も同じ規則を使う。
+
+`IN`リストの各キーは独立した等値引きの`Op`を作り、`Op.append`で連結する
+（主キーは`PkInLookup`、索引は`IndexInLookup`）。
+連結は右結合にして、消費時の`next`の入れ子を浅く保つ。
+
+#### 索引順の集約とMINの端点
+
+`GROUP BY`の列が`ORDER BY`の先頭（昇順）と一致し`LIMIT`があるときは、
+`PlanBuilderSelect.orderedScanFor`が`GROUP BY`列を先頭とする主キー/索引の全走査へ差し替え、`Sort`を省略する。
+実行側の`OptimizerExec`は子の走査順がグループキー順なら
+`OpsAggregate.aggregateOrdered`（隣接キーの比較だけでストリーミング集約）を選ぶ。
+同一キーの行は継続内の`while`ループで畳み込み、再帰でスタックを伸ばさない。
+`DISTINCT`も子の走査順が全列順なら`OpsDistinct.distinctOrdered`を使う。
+
+`SELECT MIN(列) FROM t`が単一集約でグループが無いときは、
+その列を先頭とする主キー/索引の端点を`IS NOT NULL`＋`LIMIT 1`で読む（`minEndpointTreeOf`）。
+逆順走査が無いため`MAX`は対象外。
 WHERE全体は呼び出し側で再評価する。
 
 #### 結合アルゴリズム
@@ -2153,8 +2173,9 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 - 非被覆索引はヒット行ごとに主キーlookupを行う。
 - ORDER BYのSort省略/索引順走査は単一テーブル・昇順・先頭キー一致だけを対象とする。
 - top-NはLIMIT 64以下をメモリ保持し、それ以上は通常の外部ソートに切り替える。
-- 複合主キーの前置等値/範囲は、明示的な索引が無い限り全走査になる。
-- `IN`リスト・`OR`の索引union、MIN/MAXの索引端点利用は未対応。
+- 複合主キーの前置等値は`PkPrefixScan`で読むが、前置の範囲（`a BETWEEN ...`）は明示的な索引が無い限り全走査になる。
+- `IN`と同一列の等値`OR`は主キー/索引の等値引きを連結して読むが、列違いの`OR`は全走査とFilterになる。
+- MINは主キー/索引の端点走査で求めるが、逆順走査が無いためMAXは端点を使わない。
 
 #### 12.2.2読み取りと破損検出
 

@@ -10,6 +10,25 @@ open RykDb.TestHelpers
 open RykDb.TestHelpers.OpsFixtures
 
 [<Fact>]
+let ``distinct: キー順入力のストリーミング重複除去は隣接する重複を落とす`` () =
+    // 入力が全列昇順であるときの経路（順序を仮定してよいのは呼び出し側の責務）。
+    let op: Op =
+        Op.ofArray
+            [|
+                [| SqlValue.Int 1L |]
+                [| SqlValue.Int 1L |]
+                [| SqlValue.Int 2L |]
+                [| SqlValue.Int 2L |]
+                [| SqlValue.Int 3L |]
+            |]
+
+    let rows = ok (Op.toArray (UnlimitedOps.distinctOrdered op))
+    Assert.Equal<int>(3, rows.Length)
+    Assert.Equal<int64>(1L, asInt rows.[0].[0])
+    Assert.Equal<int64>(2L, asInt rows.[1].[0])
+    Assert.Equal<int64>(3L, asInt rows.[2].[0])
+
+[<Fact>]
 let ``distinct: 最初に現れた順序を保つ`` () =
     let op: Op =
         Op.ofArray

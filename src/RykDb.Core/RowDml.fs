@@ -396,6 +396,63 @@ module internal RowDml =
             return overlayWithPk schema slots limit rows
         }
 
+    /// 主キー前置範囲の行をOpにする（上限は排他）。
+    let private prefixRowsOf (schema: TableSchema) (prefix: byte array) (upper: byte array) (scan: SstScan) =
+        opOfScan schema.Columns.Length (fun e -> KeyBuilder.inEqualityPrefix prefix upper (SstEntry.key e)) scan
+
+    /// 主キー前置範囲のOpを作る（LIMIT付き）。
+    let private prefixScanOpOf
+        (schema: TableSchema)
+        (prefix: byte array)
+        (upper: byte array)
+        (limit: int)
+        (scan: SstScan)
+        =
+        prefixRowsOf schema prefix upper scan |> takeLimitOf limit
+
+    /// 主キー前置一致をストアから走査し、上限チェックとLIMITを掛ける。
+    let private scanPrimaryKeyPrefix
+        (store: RowStore)
+        (schema: TableSchema)
+        (mask: bool array)
+        (visible: uint64 option)
+        (scope: ScanScope option)
+        (prefix: byte array)
+        (upper: byte array)
+        (limit: int)
+        =
+        RowStore.scanAtRawMasked (tableSpace schema) prefix limit mask visible scope store
+        |> Result.map (prefixScanOpOf schema prefix upper limit)
+
+    /// 主キーの前置一致（複合主キーの先頭から連続する等値）を走査する（txnの書き込みを含む）。
+    /// 返り値は遅延の `Op`。
+    let scanByPrimaryKeyPrefixWithTxnMask
+        (store: RowStore)
+        (schema: TableSchema)
+        (prefix: SqlValue array)
+        (limit: int)
+        (mask: bool array)
+        (visible: uint64 option)
+        (scope: ScanScope option)
+        (txn: Transaction)
+        =
+        result {
+            let! startBytes = KeyBuilder.ofValues prefix
+            let upper = KeyBuilder.equalityPrefixUpper startBytes
+            let inPrefix = KeyBuilder.inEqualityPrefix startBytes upper
+
+            let slots =
+                Transaction.slotsOf (tableSpace schema) txn
+                |> List.filter (fun (key, _) -> inPrefix key)
+
+            let mask = maskWithSlotsOf mask slots schema.PrimaryKey
+
+            let! rows =
+                scanPrimaryKeyPrefix store schema mask visible scope startBytes upper (storeLimitFor limit slots)
+
+            return overlayWithPk schema slots limit rows
+        }
+
     /// 等値prefix内のキーかを判定する関数を作る。
     let private inEqualityPrefixOf (prefix: byte array) =
         let upper = KeyBuilder.equalityPrefixUpper prefix

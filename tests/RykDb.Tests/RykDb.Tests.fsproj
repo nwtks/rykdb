@@ -89,6 +89,7 @@
     <Compile Include="SessionTests.fs" />
     <Compile Include="SessionPoolTests.fs" />
     <Compile Include="DatabaseTests.fs" />
+    <Compile Include="ScanOptimizationTests.fs" />
     <Compile Include="SqlReferenceTests.fs" />
     <Compile Include="ServerTests.fs" />
     <Compile Include="CliTests.fs" />

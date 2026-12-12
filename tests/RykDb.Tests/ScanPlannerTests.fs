@@ -156,10 +156,12 @@ let ``ScanPlanner.chooseScanMethod: 複合主キーは全列一致のときだ�
             Assert.Equal<int64>(2L, asInt values.[1])
         | m -> failActual "PkLookup ではない" m
 
-        // 部分一致は全走査
+        // 先頭1列だけの一致は主キー前置走査
         match ok (ScanPlanner.chooseScanMethod (fun _ -> None) b Catalog.Empty [ eq "a" (Literal.Int 1L) ]) with
-        | ScanMethod.SeqScan -> ()
-        | m -> failActual "SeqScan ではない" m
+        | ScanMethod.PkPrefixScan values ->
+            Assert.Equal<int>(1, values.Length)
+            Assert.Equal<int64>(1L, asInt values.[0])
+        | m -> failActual "PkPrefixScan ではない" m
 
         // キー列の型と違うリテラルは全走査（比較時に型エラーにする）
         match ok (ScanPlanner.chooseScanMethod (fun _ -> None) b Catalog.Empty [ eq "a" (Literal.String "1") ]) with

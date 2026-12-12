@@ -577,14 +577,16 @@ FROM → JOIN → WHERE → GROUP BY → 集約 → HAVING → ORDER BY
 
 `WHERE`の列比較が索引に使える場合は索引走査を選ぶ。
 
-| 条件                                             | 走査                                   |
-| ------------------------------------------------ | -------------------------------------- |
-| 主キー全列が定数と等しい                         | `PkLookup`                             |
-| 主キーの一部の列だけが定数と等しい               | `PkLookup`にせず、索引の先頭等値を検討 |
-| 索引の先頭から連続する列が定数と等しい           | `IndexLookup`                          |
-| 索引の先頭列の範囲、または前置等値の次の列の範囲 | `IndexRangeScan`                       |
-| 単一主キー列の範囲（下限のみ・上限のみ・両方）   | `RangeScan`                            |
-| 使用可能な条件がない                             | `SeqScan`                              |
+| 条件                                             | 走査             |
+| ------------------------------------------------ | ---------------- |
+| 主キー全列が定数と等しい                         | `PkLookup`       |
+| 複合主キーの先頭から連続する列が定数と等しい     | `PkPrefixScan`   |
+| 単一主キー列が`IN`リスト（または同じ列の`OR`）   | `PkInLookup`     |
+| 索引の先頭から連続する列が定数と等しい           | `IndexLookup`    |
+| 索引の先頭列が`IN`リスト（または同じ列の`OR`）   | `IndexInLookup`  |
+| 索引の先頭列の範囲、または前置等値の次の列の範囲 | `IndexRangeScan` |
+| 単一主キー列の範囲（下限のみ・上限のみ・両方）   | `RangeScan`      |
+| 使用可能な条件がない                             | `SeqScan`        |
 
 `ANALYZE`の統計があるテーブルでは、候補の索引ごとに推定行数を比べ、
 索引で十分に絞れない場合（既定では推定行数が表の1/4を超える場合）は`SeqScan`を選ぶ。
@@ -610,7 +612,15 @@ SELECT * FROM t WHERE a = 1 AND b = 2; -- IndexLookup
 `<` / `<=`だけでも索引範囲になる。
 `LIKE 'prefix%'`は末尾の`%`だけで`_`を含まない場合に範囲へ変換する。
 列参照を含まない定数式（`1 + 1`、`CAST(1 AS INTEGER)`など）も等値・範囲の値に使える。
-`IN`リストと`OR`は複数走査への展開を行わない（`SeqScan`とFilterで評価する）。
+`IN`リストと、同じ列の等値だけを`OR`で並べた条件は、キーごとの等値引きを連結して読む。
+キーは`IN`の並び順に引く（`ORDER BY`が無ければ行順は保証されない）。
+`IN`に`NULL`が含まれる場合や、列・型が合わない場合は`SeqScan`とFilterで評価する。
+
+```sql
+SELECT * FROM t WHERE id IN (1, 3);    -- PkInLookup(1; 3)
+SELECT * FROM t WHERE id = 1 OR id = 3; -- PkInLookup(1; 3)
+SELECT * FROM t WHERE a IN (1, 3);     -- 索引があれば IndexInLookup
+```
 
 `UPDATE` / `DELETE`の`WHERE`も同じ規則で候補行を選ぶ。
 走査は候補の十分条件にだけ使い、行の可否は`WHERE`の再評価で決まる
@@ -725,6 +735,20 @@ SELECT * FROM people ORDER BY age LIMIT 10; -- ix_people_age を先頭から10�
 
 `LIMIT`付きの`Sort`はtop-Nとして先頭n行だけを保持する。
 `LIMIT`が64を超える場合は通常の外部ソートを使う。
+
+`GROUP BY`の列が`ORDER BY`の先頭（昇順）と一致し、`LIMIT`がある場合は、
+`GROUP BY`の列を先頭とする主キー/索引の全走査を選び、
+索引順のストリーミング集約で先頭のグループだけを計算する（`Sort`は省く）。
+
+```sql
+CREATE INDEX ix_g_v ON g (v);
+SELECT v, COUNT(*) FROM g GROUP BY v ORDER BY v LIMIT 2; -- ix_g_v を先頭から読み、2グループで打ち切る
+```
+
+単一テーブルで`GROUP BY`も集約も無い`SELECT MIN(列) FROM t`（集約が1つだけ）は、
+その列を先頭とする主キー/索引の端点から`IS NOT NULL`を満たす`1`行を読む。
+`REAL`列は索引キーの順序と比較順が一致しない場合があるため対象外。
+`MAX`は逆順走査が無いため端点最適化を行わない。
 
 ### 7.7 LIMITとOFFSET
 
@@ -876,10 +900,14 @@ plan
 
 カタログに1つでも`ANALYZE`の統計があれば、各ノードの行末に推定行数`rows=`を付ける（未解析テーブルも対象）。
 結合ノードには等値結合の選択性`sel=`も付くが、両側に列統計がある場合だけ。
-統計が全く無いときは`rows=` / `sel=`を表示しない。
+統計が全く無いときは`rows=` / `sel=` / `cost=`を表示しない。
+
+`cost=`はそのノード以下の推定行訪問数（子の出力行数と自身の出力行数の和。結合のbuild/probeやスピルは加味しない）。
+`Scan`でも子を持たないため、`cost=`はその走査の推定行数になる。
+下のノードほど小さく、上へ行くほど大きくなる。
 
 ```text
-  Join(INNER, HashJoin, right=u, on=(t.k = u.k)) rows=3 sel=0.3333
+  Join(INNER, HashJoin, right=u, on=(t.k = u.k)) rows=3 sel=0.3333 cost=9
 ```
 
 `ANALYZE`の後にコミットしたDMLがあるテーブルは、推定が古いことを末尾の1行で示す。
@@ -917,23 +945,23 @@ plan
 
 主なノードは次のとおり。
 
-| ノード      | 内容                                                                |
-| ----------- | ------------------------------------------------------------------- |
-| `Scan`      | `SeqScan`、`PkLookup`、`IndexLookup`、`RangeScan`、`IndexRangeScan` |
-| `Filter`    | 検査条件                                                            |
-| `Project`   | 射影                                                                |
-| `Join`      | 結合種類とアルゴリズム                                              |
-| `Aggregate` | グループと集約                                                      |
-| `Having`    | 集約後の述語                                                        |
-| `Distinct`  | 重複除去                                                            |
-| `Sort`      | 並び替え                                                            |
-| `Limit`     | 件数制限                                                            |
-| `Values`    | `FROM`なしの入力                                                    |
-| `Derived`   | 派生テーブル                                                        |
-| `UnionAll`  | UNION ALL                                                           |
-| `Union`     | UNION                                                               |
-| `Intersect` | INTERSECT                                                           |
-| `Except`    | EXCEPT                                                              |
+| ノード      | 内容                                                                                                               |
+| ----------- | ------------------------------------------------------------------------------------------------------------------ |
+| `Scan`      | `SeqScan`、`PkLookup`、`PkPrefixScan`、`PkInLookup`、`IndexLookup`、`IndexInLookup`、`RangeScan`、`IndexRangeScan` |
+| `Filter`    | 検査条件                                                                                                           |
+| `Project`   | 射影                                                                                                               |
+| `Join`      | 結合種類とアルゴリズム                                                                                             |
+| `Aggregate` | グループと集約                                                                                                     |
+| `Having`    | 集約後の述語                                                                                                       |
+| `Distinct`  | 重複除去                                                                                                           |
+| `Sort`      | 並び替え                                                                                                           |
+| `Limit`     | 件数制限                                                                                                           |
+| `Values`    | `FROM`なしの入力                                                                                                   |
+| `Derived`   | 派生テーブル                                                                                                       |
+| `UnionAll`  | UNION ALL                                                                                                          |
+| `Union`     | UNION                                                                                                              |
+| `Intersect` | INTERSECT                                                                                                          |
+| `Except`    | EXCEPT                                                                                                             |
 
 ### 7.11集合演算（UNION / INTERSECT / EXCEPT）
 

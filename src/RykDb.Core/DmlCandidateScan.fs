@@ -119,6 +119,20 @@ module internal DmlCandidateScan =
                 | Some r -> return Op.ofRow r
                 | None -> return Op.Empty
             }
+        | ScanMethod.PkPrefixScan prefix ->
+            RowDml.scanByPrimaryKeyPrefixWithTxnMask ctx.Store schema prefix 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
+        | ScanMethod.PkInLookup keys ->
+            keys
+            |> Seq.map (fun values ->
+                RowDml.getByPrimaryKeyWithTxnMask ctx.Store schema values mask ctx.Visible ctx.Txn)
+            |> all
+            |> Result.map (fun rows ->
+                rows
+                |> List.map (fun row ->
+                    match row with
+                    | Some r -> Op.ofRow r
+                    | None -> Op.Empty)
+                |> fun ops -> List.foldBack Op.append ops Op.Empty)
         | ScanMethod.RangeScan(_, startKey, endKey) ->
             RowDml.scanByPrimaryKeyRangeWithTxnMask
                 ctx.Store
@@ -133,6 +147,13 @@ module internal DmlCandidateScan =
         | ScanMethod.IndexLookup(indexName, values) ->
             indexCandidateScan schema.Name mask indexName (preFilterOf indexName) ctx (fun scanMask ->
                 ExecContext.byIndexMasked ctx schema.Name indexName values 0 scanMask)
+        | ScanMethod.IndexInLookup(indexName, keys) ->
+            keys
+            |> Seq.map (fun values ->
+                indexCandidateScan schema.Name mask indexName (preFilterOf indexName) ctx (fun scanMask ->
+                    ExecContext.byIndexMasked ctx schema.Name indexName values 0 scanMask))
+            |> all
+            |> Result.map (fun ops -> List.foldBack Op.append ops Op.Empty)
         | ScanMethod.IndexRangeScan(indexName, lower, upper) ->
             indexCandidateScan schema.Name mask indexName (preFilterOf indexName) ctx (fun scanMask ->
                 ExecContext.byIndexRangeMasked ctx schema.Name indexName lower upper 0 scanMask)

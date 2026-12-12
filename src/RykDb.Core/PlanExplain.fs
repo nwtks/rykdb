@@ -41,10 +41,17 @@ module internal PlanExplain =
         sprintf "%s..%s" (explainValuesText lower) upper
 
     /// 走査方法の表示を作る。
+    /// INリストのキー並びを表示する。
+    let private explainKeyListText = Array.map explainValuesText >> String.concat "; "
+
     let private explainScanText (name: string) =
         function
         | ScanMethod.SeqScan -> sprintf "%s, SeqScan" name
         | ScanMethod.PkLookup values -> sprintf "%s, PkLookup(%s)" name (explainValuesText values)
+        | ScanMethod.PkPrefixScan prefix -> sprintf "%s, PkPrefixScan(%s)" name (explainValuesText prefix)
+        | ScanMethod.PkInLookup keys -> sprintf "%s, PkInLookup(%s)" name (explainKeyListText keys)
+        | ScanMethod.IndexInLookup(index, keys) ->
+            sprintf "%s, IndexInLookup(%s, %s)" name index (explainKeyListText keys)
         | ScanMethod.IndexLookup(index, values) ->
             sprintf "%s, IndexLookup(%s, %s)" name index (explainValuesText values)
         | ScanMethod.RangeScan(_, lower, upper) -> sprintf "%s, RangeScan(%s)" name (explainRangeText lower upper)
@@ -64,6 +71,7 @@ module internal PlanExplain =
     let private explainFetchSuffix (item: ExplainItem) (name: string) =
         function
         | ScanMethod.IndexLookup(indexName, _)
+        | ScanMethod.IndexInLookup(indexName, _)
         | ScanMethod.IndexRangeScan(indexName, _, _) ->
             if (fetchMaskOf item name indexName).IsSome then
                 " + Fetch"
@@ -398,6 +406,48 @@ module internal PlanExplain =
         | Logical.Derived plan -> "Derived", [ explainChildItem (item.Indent + 1) plan.Tree plan.Input plan.Context ]
         | Logical.SetOp(kind, plans) -> explainSetOperationText kind, setOpChildrenOf item plans
 
+    /// 推定コストの作業項目（明示スタック。「子を先に畳む後行評価」を末尾再帰で回す）。
+    type private CostWork =
+        /// ノードを展開する（キャッシュ済みなら値を積む）。
+        | VisitCost of ExplainItem
+        /// 子のコストと自身の行数を合計し、キャッシュへ入れる（子の個数）。
+        | FinishCost of ExplainItem * int
+
+    /// 推定コストを明示スタックで畳み込む。
+    // 子の合計を呼び出しではなく作業項目で受けるので自己再帰だけになり、
+    // すべての再帰呼び出しが末尾位置になる。
+    [<TailCall>]
+    let rec private estimatedCostLoop (cache: System.Collections.Generic.Dictionary<obj, float>) (values: float list) =
+        function
+        | [] ->
+            // 子の合計まで畳み終えた先頭が求めるコスト（空になることはない）。
+            match values with
+            | v :: _ -> v
+            | [] -> 0.0
+        | VisitCost item :: rest ->
+            match cache.TryGetValue(box item.Tree) with
+            | true, value -> estimatedCostLoop cache (value :: values) rest
+            | false, _ ->
+                let _, children = explainDescribe (OutputSchemaMemo()) item
+
+                let work =
+                    (children |> List.map VisitCost) @ (FinishCost(item, children.Length) :: rest)
+
+                estimatedCostLoop cache values work
+        | FinishCost(item, count) :: rest ->
+            let taken, remaining = List.splitAt count values
+            let statsOf = JoinPlan.statsOfContext item.Context
+            let rows = CostModel.estimateRowsWith statsOf item.Tree
+            let total = rows + List.sum taken
+            cache.[box item.Tree] <- total
+            estimatedCostLoop cache (total :: remaining) rest
+
+    /// サブツリーの推定コスト（子の出力行と自身の出力行の和）を求める。
+    /// 結合順のDPと同じ「行訪問数」の考え方だが、表示用の単純な近似で、
+    /// 結合のbuild/probeやスピルは加味しない。
+    let private estimatedCostOf (cache: System.Collections.Generic.Dictionary<obj, float>) (item: ExplainItem) =
+        estimatedCostLoop cache [] [ VisitCost item ]
+
     /// 推定行数の表示を作る。
     let private rowsTextOf (rows: float) =
         if System.Double.IsFinite rows then
@@ -436,6 +486,7 @@ module internal PlanExplain =
     let private explainLineOf
         (actual: Logical -> int64 option)
         (elapsed: Logical -> int64 option)
+        (costCache: System.Collections.Generic.Dictionary<obj, float>)
         (item: ExplainItem)
         (text: string)
         =
@@ -449,6 +500,12 @@ module internal PlanExplain =
             | Some _ -> elapsed item.Tree |> Option.map elapsedTextOf |> Option.defaultValue ""
             | None -> ""
 
+        let costSuffix =
+            if List.isEmpty item.Context.Catalog.Stats then
+                ""
+            else
+                sprintf " cost=%.0f" (estimatedCostOf costCache item)
+
         let originSuffix =
             match item.Context.Origins.TryGetValue(box item.Tree) with
             | true, label -> sprintf " [%s]" label
@@ -458,6 +515,7 @@ module internal PlanExplain =
         + text
         + originSuffix
         + explainRowSuffix item
+        + costSuffix
         + actualSuffix
         + elapsedSuffix
 
@@ -466,6 +524,7 @@ module internal PlanExplain =
     let rec private explainEmit
         (actual: Logical -> int64 option)
         (elapsed: Logical -> int64 option)
+        (costCache: System.Collections.Generic.Dictionary<obj, float>)
         (memo: OutputSchemaMemo)
         (acc: string list)
         =
@@ -473,8 +532,8 @@ module internal PlanExplain =
         | [] -> List.rev acc
         | item :: rest ->
             let text, children = explainDescribe memo item
-            let line = explainLineOf actual elapsed item text
-            explainEmit actual elapsed memo (line :: acc) (children @ rest)
+            let line = explainLineOf actual elapsed costCache item text
+            explainEmit actual elapsed costCache memo (line :: acc) (children @ rest)
 
     /// ScanNeedsを求めた文脈を作る。
     let private scanNeedsCtx (ctx: ExecContext) (schema: Schema) (memo: OutputSchemaMemo) (tree: Logical) =
@@ -494,7 +553,11 @@ module internal PlanExplain =
         =
         let memo = OutputSchemaMemo()
         let ctx = scanNeedsCtx ctx schema memo tree
-        explainEmit actual elapsed memo [] [ explainChildItem 0 tree schema ctx ]
+
+        let costCache =
+            System.Collections.Generic.Dictionary<obj, float> HashIdentity.Reference
+
+        explainEmit actual elapsed costCache memo [] [ explainChildItem 0 tree schema ctx ]
 
     /// 論理木をEXPLAIN用の行にする（実行しない。実測行数は添えない）。
     let explain = explainWithCounts (fun _ -> None) (fun _ -> None)

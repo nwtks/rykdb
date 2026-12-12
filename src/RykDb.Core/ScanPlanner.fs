@@ -59,10 +59,13 @@ module internal ScanPlanner =
     let private scanOrderOfScan (tableOf: string -> TableSchema option) (name: string) (method: ScanMethod) =
         match method with
         | ScanMethod.SeqScan
-        | ScanMethod.RangeScan _ -> tableOf name |> Option.bind primaryKeyOrder
+        | ScanMethod.RangeScan _
+        | ScanMethod.PkPrefixScan _ -> tableOf name |> Option.bind primaryKeyOrder
         | ScanMethod.IndexLookup(indexName, _)
         | ScanMethod.IndexRangeScan(indexName, _, _) -> indexOrderOf tableOf name indexName
         | ScanMethod.PkLookup _ -> Some []
+        | ScanMethod.PkInLookup _
+        | ScanMethod.IndexInLookup _ -> None
 
     /// 走査結果が昇順で並ぶ列名（主キー / 索引の列）。
     /// 単一行しか返さない走査は空リスト（任意の順序でよい）。
@@ -333,6 +336,111 @@ module internal ScanPlanner =
             let endKey = upper |> Option.map (fun v -> [| v |])
             Some(ScanMethod.RangeScan(tn, startKey, endKey))
 
+    /// 複合主キーの前置等値からPkPrefixScanを作る。
+    /// 全列が揃っている場合は呼び出し側が先にPkLookupにする。
+    let private pkPrefixOf (b: TableBinding) (predicates: Expr list) (tn: string) (pkNames: string list) =
+        if pkNames.Length <= 1 then
+            None
+        else
+            let prefix =
+                pkNames
+                |> List.map (scanFindValue b predicates tn)
+                |> List.takeWhile Option.isSome
+                |> List.choose id
+
+            if List.isEmpty prefix then
+                None
+            else
+                Some(ScanMethod.PkPrefixScan(Array.ofList prefix))
+
+    /// ORの連鎖を左から順に平坦化する（明示スタック）。
+    [<TailCall>]
+    let rec private orChainLeavesLoop (acc: Expr list) =
+        function
+        | [] -> List.rev acc
+        | Expr.Binary(BinaryOp.Or, a, b) :: rest -> orChainLeavesLoop acc (a :: b :: rest)
+        | leaf :: rest -> orChainLeavesLoop (leaf :: acc) rest
+
+    /// ORの連鎖が同じ列の等値だけなら、その値を左から順に集める。
+    let private orEqualityValuesOf (tn: string) =
+        function
+        | Expr.Binary(BinaryOp.Eq, _, _) as e -> equalityPairOf tn e |> Option.map (fun (n, v) -> n, [ v ])
+        | Expr.Binary(BinaryOp.Or, _, _) as e ->
+            let pairs = orChainLeavesLoop [] [ e ] |> List.map (equalityPairOf tn)
+
+            if pairs |> List.exists Option.isNone then
+                None
+            else
+                let values = pairs |> List.choose id
+
+                match values with
+                | [] -> None
+                | (name, _) :: tail when tail |> List.forall (fun (n, _) -> SqlName.equal n name) ->
+                    Some(name, values |> List.map snd)
+                | _ -> None
+        | _ -> None
+
+    /// 連言1つからINリストの候補（または同じ列のOR等値）を取り出す。
+    let private inValuesCandidateOf (tn: string) =
+        function
+        | Expr.InList(x, values, false) ->
+            match colOf tn x with
+            | Some n ->
+                let vs =
+                    values
+                    |> List.choose constantOf
+                    |> List.filter (fun v -> not (SqlValue.isNull v))
+
+                if vs.Length = values.Length && not (List.isEmpty vs) then
+                    Some(n, vs)
+                else
+                    None
+            | None -> None
+        | Expr.Binary(BinaryOp.Or, _, _) as e -> orEqualityValuesOf tn e
+        | _ -> None
+
+    /// 連言からINリスト（または同じ列のOR等値）を取り出す。
+    let private inValuesOf (tn: string) (predicates: Expr list) =
+        predicates
+        |> List.collect Predicate.splitConjuncts
+        |> List.tryPick (inValuesCandidateOf tn)
+        |> Option.map (fun (name, values) ->
+            name,
+            values
+            |> List.filter (fun v -> not (SqlValue.isNull v))
+            |> List.distinctBy SqlLiteral.toSqlLiteral)
+
+    /// INリストの等値引き候補（主キーINと索引IN）。
+    let private inLookupCandidates
+        (b: TableBinding)
+        (catalog: Catalog)
+        (predicates: Expr list)
+        (tn: string)
+        (pkNames: string list)
+        =
+        match inValuesOf (tn.ToLowerInvariant()) predicates with
+        | Some(name, values) when
+            not (List.isEmpty values)
+            && values |> List.forall (scanTypeMatches b.Schema name)
+            ->
+            let keys = values |> List.map (fun v -> [| v |]) |> Array.ofList
+
+            let pkCandidates =
+                if pkNames.Length = 1 && SqlName.equal pkNames.Head name then
+                    [ ScanMethod.PkInLookup keys ]
+                else
+                    []
+
+            let indexCandidates =
+                Catalog.indexesOf b.RealName catalog
+                |> List.choose (fun i ->
+                    match i.Columns with
+                    | first :: _ when SqlName.equal first name -> Some(ScanMethod.IndexInLookup(i.IndexName, keys))
+                    | _ -> None)
+
+            pkCandidates @ indexCandidates
+        | _ -> []
+
     /// テーブル統計の列統計を引く。
     let private columnStatsOf (stats: TableStats) (name: string) =
         stats.Columns |> List.tryFind (fun c -> SqlName.equal c.Name name)
@@ -388,6 +496,27 @@ module internal ScanPlanner =
         =
         function
         | ScanMethod.PkLookup _ -> 1.0
+        | ScanMethod.PkPrefixScan _ ->
+            if stats.RowCount <= 0L then
+                0.0
+            else
+                max 1.0 (float stats.RowCount / 10.0)
+        | ScanMethod.PkInLookup keys ->
+            if stats.RowCount <= 0L then
+                0.0
+            else
+                min (float stats.RowCount) (max 1.0 (float keys.Length))
+        | ScanMethod.IndexInLookup(indexName, keys) ->
+            match Catalog.findIndex indexName catalog with
+            | Some indexDef ->
+                keys
+                |> Array.sumBy (fun values -> indexLookupRowsOfStats stats indexDef values)
+                |> min (float stats.RowCount)
+            | None ->
+                if stats.RowCount <= 0L then
+                    0.0
+                else
+                    max 1.0 (float stats.RowCount / 10.0)
         | ScanMethod.IndexLookup(indexName, values) ->
             match Catalog.findIndex indexName catalog with
             | Some indexDef -> indexLookupRowsOfStats stats indexDef values
@@ -404,7 +533,10 @@ module internal ScanPlanner =
     let private scanMethodRank =
         function
         | ScanMethod.PkLookup _ -> 0
+        | ScanMethod.PkPrefixScan _ -> 1
+        | ScanMethod.PkInLookup _ -> 1
         | ScanMethod.IndexLookup _ -> 1
+        | ScanMethod.IndexInLookup _ -> 1
         | ScanMethod.RangeScan _
         | ScanMethod.IndexRangeScan _ -> 2
         | ScanMethod.SeqScan -> 3
@@ -430,6 +562,13 @@ module internal ScanPlanner =
                     for method in indexRangeCandidates b catalog predicates tn do
                         yield method
 
+                    for method in inLookupCandidates b catalog predicates tn pkNames do
+                        yield method
+
+                    match pkPrefixOf b predicates tn pkNames with
+                    | Some method -> yield method
+                    | None -> ()
+
                     if pkNames.Length = 1 then
                         match pkRangeOf b predicates tn pkNames.Head with
                         | Some method -> yield method
@@ -454,12 +593,18 @@ module internal ScanPlanner =
         match pkLookupOf b predicates tn pkNames with
         | Some m -> ret m
         | None ->
-            if pkNames.Length = 1 then
-                match pkRangeOf b predicates tn pkNames.Head with
-                | Some m -> ret m
-                | None -> ret (indexOrSeqOf b catalog predicates tn)
-            else
-                ret (indexOrSeqOf b catalog predicates tn)
+            match pkPrefixOf b predicates tn pkNames with
+            | Some m -> ret m
+            | None ->
+                match inLookupCandidates b catalog predicates tn pkNames with
+                | method :: _ -> ret method
+                | [] ->
+                    if pkNames.Length = 1 then
+                        match pkRangeOf b predicates tn pkNames.Head with
+                        | Some m -> ret m
+                        | None -> ret (indexOrSeqOf b catalog predicates tn)
+                    else
+                        ret (indexOrSeqOf b catalog predicates tn)
 
     /// WHEREから等価条件を探して走査方法を決める。
     /// 統計があるときは索引候補の推定行数と表の行数を比較し、
@@ -533,6 +678,8 @@ module internal ScanPlanner =
         match method with
         | ScanMethod.PkLookup values ->
             scanMatches (b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)) values name value
+        | ScanMethod.PkPrefixScan prefix ->
+            scanMatches (b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)) prefix name value
         | ScanMethod.IndexLookup(indexName, values) ->
             Catalog.findIndex indexName catalog
             |> Option.exists (fun idx -> scanMatches idx.Columns values name value)

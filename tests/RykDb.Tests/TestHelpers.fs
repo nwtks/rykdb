@@ -1093,7 +1093,9 @@ module OpsFixtures =
             OpsSort.sortBy MemoryBudget.Unlimited schema [] [] keys None src
 
         let distinct = OpsDistinct.distinct MemoryBudget.Unlimited
+        let distinctOrdered = OpsDistinct.distinctOrdered
         let aggregate = OpsAggregate.aggregate MemoryBudget.Unlimited
+        let aggregateOrdered = OpsAggregate.aggregateOrdered MemoryBudget.Unlimited
         let havingFilter = OpsAggregate.havingFilter
 
     /// 行の配列をOpにする（入れ子の配列推論を避けるため明示的に作る）。

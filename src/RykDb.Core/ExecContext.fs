@@ -149,6 +149,23 @@ module internal ExecContext =
             return! RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema limit mask ctx.Visible (Some ctx.Scope) ctx.Txn
         }
 
+    /// 主キーの前置一致（複合主キーの先頭からの等値）を走査する（列マスク付き）。
+    let pkPrefixMasked (ctx: ExecContext) (table: string) (prefix: SqlValue array) (limit: int) (mask: bool array) =
+        result {
+            let! schema = schemaOf table ctx
+
+            return!
+                RowDml.scanByPrimaryKeyPrefixWithTxnMask
+                    ctx.Store
+                    schema
+                    prefix
+                    limit
+                    mask
+                    ctx.Visible
+                    (Some ctx.Scope)
+                    ctx.Txn
+        }
+
     /// 主キーの範囲走査（列マスク付き）。
     let rangeScanMasked
         (ctx: ExecContext)

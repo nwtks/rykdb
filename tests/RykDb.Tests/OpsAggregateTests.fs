@@ -53,6 +53,41 @@ let ``havingFilter: 集約値とグループ値を定数へ置き換える`` () 
     expectErrorV "WHERE の t.* が OK になっています" (eval (Expr.QualifiedStar "t"))
 
 [<Fact>]
+let ``集約: キー順入力のストリーミング集約は同値グループを1行にまとめる`` () =
+    // 入力がグループキー順であるときの経路（順序を仮定してよいのは呼び出し側の責務）。
+    let op: Op =
+        Op.ofArray
+            [|
+                [| SqlValue.Int 1L |]
+                [| SqlValue.Int 1L |]
+                [| SqlValue.Int 2L |]
+                [| SqlValue.Int 2L |]
+                [| SqlValue.Int 2L |]
+            |]
+
+    let aggs = [ (AggFunc.Count, true, false, Expr.Star) ]
+
+    let rows =
+        ok (Op.toArray (ok (UnlimitedOps.aggregateOrdered schema2 [ col "a" ] aggs op)))
+
+    Assert.Equal<int>(2, rows.Length)
+    // グループ値は先頭出現の値（と型）を保つ
+    Assert.Equal(SqlValue.Int 1L, rows.[0].[0])
+    Assert.Equal<int64>(2L, asInt rows.[0].[1])
+    Assert.Equal(SqlValue.Int 2L, rows.[1].[0])
+    Assert.Equal<int64>(3L, asInt rows.[1].[1])
+
+[<Fact>]
+let ``集約: キー順入力のストリーミング集約は空入力をGROUP BY無しの1行にする`` () =
+    let aggs = [ (AggFunc.Count, true, false, Expr.Star) ]
+
+    let rows =
+        ok (Op.toArray (ok (UnlimitedOps.aggregateOrdered schema2 [] aggs Op.Empty)))
+
+    Assert.Equal<int>(1, rows.Length)
+    Assert.Equal<int64>(0L, asInt rows.[0].[0])
+
+[<Fact>]
 let ``集約: INTEGERとDECIMALが等しいグループは1つにまとめ、先頭行の値を返す`` () =
     let op: Op =
         Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Decimal 1.0M |]; [| SqlValue.Int 2L |] |]

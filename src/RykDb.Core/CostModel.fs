@@ -790,18 +790,36 @@ module internal CostModel =
 
     /// 統計がある走査の基本行数。
     let private scanRowsWithStatsOf (stats: TableStats) =
+        let rows = float stats.RowCount
+
         function
         | ScanMethod.PkLookup _ -> 1.0
-        | ScanMethod.IndexLookup(indexName, values) -> indexLookupRowsOf (float stats.RowCount) stats indexName values
+        | ScanMethod.PkPrefixScan _ -> rangeScanRowsOf rows
+        | ScanMethod.PkInLookup keys ->
+            if rows <= 0.0 then
+                0.0
+            else
+                min rows (max 1.0 (float keys.Length))
+        | ScanMethod.IndexLookup(indexName, values) -> indexLookupRowsOf rows stats indexName values
+        | ScanMethod.IndexInLookup(indexName, keys) ->
+            if rows <= 0.0 then
+                0.0
+            else
+                keys
+                |> Array.sumBy (fun values -> indexLookupRowsOf rows stats indexName values)
+                |> min rows
         | ScanMethod.RangeScan _
-        | ScanMethod.IndexRangeScan _ -> rangeScanRowsOf (float stats.RowCount)
-        | ScanMethod.SeqScan -> float stats.RowCount
+        | ScanMethod.IndexRangeScan _ -> rangeScanRowsOf rows
+        | ScanMethod.SeqScan -> rows
 
     /// 統計が無い走査の基本行数。
     let private scanRowsWithoutStatsOf =
         function
         | ScanMethod.PkLookup _ -> 1.0
+        | ScanMethod.PkPrefixScan _ -> RangeScanBaseRows
+        | ScanMethod.PkInLookup keys -> max 1.0 (float keys.Length)
         | ScanMethod.IndexLookup _ -> IndexLookupBaseRows
+        | ScanMethod.IndexInLookup(_, keys) -> max 1.0 (float keys.Length * IndexLookupBaseRows)
         | ScanMethod.RangeScan _
         | ScanMethod.IndexRangeScan _ -> RangeScanBaseRows
         | ScanMethod.SeqScan -> SeqScanBaseRows

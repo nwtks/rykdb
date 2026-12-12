@@ -778,3 +778,77 @@ module internal OpsAggregate =
         (src: Op)
         =
         aggRun (aggContextOf budget schema groupBy aggs) src
+
+    /// 入力がグループキー順に並んでいるときのストリーミング集約。
+    /// 隣接行の符号化キーが変わったら前のグループを確定して出す。
+    let rec private aggOrderedLoop
+        (ctx: AggContext)
+        (previous: byte array option)
+        (outKey: SqlValue array)
+        (bucket: Acc list)
+        (cur: Op)
+        =
+        Op.compute (fun () ->
+            match Op.next cur with
+            | OpStep.OpError e -> OpStep.OpError e
+            | OpStep.OpDone ->
+                match previous with
+                | None ->
+                    if List.isEmpty ctx.GroupBy then
+                        OpStep.OpRow(aggEmptyResult ctx.Aggs, Op.Empty)
+                    else
+                        OpStep.OpDone
+                | Some _ ->
+                    match aggFinalizeBucket ctx.Budget bucket with
+                    | Error e -> OpStep.OpError e
+                    | Ok finalAccs ->
+                        let outRow =
+                            Array.append outKey (finalAccs |> List.map aggFinishAcc |> List.toArray)
+
+                        OpStep.OpRow(outRow, Op.Empty)
+            | OpStep.OpRow(row, nxt) ->
+                match aggKeyOfRow ctx.Resolve ctx.GroupBy row with
+                | DbErr e -> OpStep.OpError e
+                | DbOk k ->
+                    let normalized = ctx.NormalizeKey k
+
+                    match KeyBuilder.ofValues normalized with
+                    | Error e -> OpStep.OpError e
+                    | Ok bytes ->
+                        match previous with
+                        | Some p when Bytes.compare p bytes = 0 ->
+                            match aggAddExistingOf ctx bucket row with
+                            | DbErr e -> OpStep.OpError e
+                            | DbOk next -> Op.next (aggOrderedLoop ctx (Some bytes) outKey next nxt)
+                        | Some _ ->
+                            match aggFinalizeBucket ctx.Budget bucket with
+                            | Error e -> OpStep.OpError e
+                            | Ok finalAccs ->
+                                let outRow =
+                                    Array.append outKey (finalAccs |> List.map aggFinishAcc |> List.toArray)
+
+                                let nextBucket = aggNewBucket ctx.Aggs
+
+                                match aggAddExistingOf ctx nextBucket row with
+                                | DbErr e -> OpStep.OpError e
+                                | DbOk next -> OpStep.OpRow(outRow, aggOrderedLoop ctx (Some bytes) k next nxt)
+                        | None ->
+                            let firstBucket = aggNewBucket ctx.Aggs
+
+                            match aggAddExistingOf ctx firstBucket row with
+                            | DbErr e -> OpStep.OpError e
+                            | DbOk next -> Op.next (aggOrderedLoop ctx (Some bytes) k next nxt))
+
+    /// 入力がグループキー順に並んでいるときの集約（GROUP BYの索引順利用）。
+    /// キー順が崩れているとグループが分かれるため、呼び出し側が順序を保証すること。
+    let aggregateOrdered
+        (budget: MemoryBudget)
+        (schema: Schema)
+        (groupBy: Expr list)
+        (aggs: (AggFunc * bool * bool * Expr) list)
+        (src: Op)
+        =
+        let ctx = aggContextOf budget schema groupBy aggs
+
+        EvalPrepare.checkPrepared ctx.Resolve
+        |> Result.bind (fun () -> ret (aggOrderedLoop ctx None [||] [] src))

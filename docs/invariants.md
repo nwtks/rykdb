@@ -1110,6 +1110,30 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 `Catalog.save / load: StorageNameを往復する` /
 `Parser: ALTER TABLE / ALTER INDEXのRENAME TOを受理する`。
 
+### INV-77: キー順ストリーミングは入力がキー順であると証明できるときだけ使う
+
+隣接行だけを比べる集約・重複除去（`aggregateOrdered` / `distinctOrdered`）は、
+入力がキー順であることを証明できる場合にだけ使う。
+証明できない場合は順序に依存しない実装（ハッシュ表と退避）を使う。
+どちらを選んでも同じ入力に対して同じ結果を返し、順序を推測で仮定しない。
+
+- 覆うべきキーは`GROUP BY`の全式（`DISTINCT`は全出力列）とする。
+- 順序の根拠にしてよいのは、主キー/索引の走査順と、順序を変えない`Filter` / `Limit`だけとする。
+- `ORDER BY`を省略してよいのは、出力順が`ORDER BY`の先頭を満たすと証明できる場合だけとする。
+- キー順を満たさない入力を渡した場合の結果は保証しない（内部APIの契約）。
+- 走査方法ごとに順序を再実装せず、`ScanPlanner.scanOrder`を唯一の根拠にする。
+
+担保: `ScanPlanner.scanOrder` / `scanOrderOfScan`、
+`OptimizerExec.groupOrderCovers` / `distinctOrderCovers`、
+`OpsAggregate.aggregateOrdered` / `OpsDistinct.distinctOrdered`。
+
+回帰: `ScanOptimization: GROUP BY + ORDER BY + LIMITは索引順でSortを省く` /
+`ScanOptimization: 索引順の走査でのGROUP BYは同値グループを1行にまとめる` /
+`ScanOptimization: ORDER BYがGROUP BYと違えばSortは残る` /
+`集約: キー順入力のストリーミング集約は同値グループを1行にまとめる` /
+`集約: キー順入力のストリーミング集約は空入力をGROUP BY無しの1行にする` /
+`distinct: キー順入力のストリーミング重複除去は隣接する重複を落とす`。
+
 ## 既知の未対応
 
 ### 番号の統一

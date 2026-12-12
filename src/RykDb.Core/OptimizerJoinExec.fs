@@ -261,6 +261,34 @@ module internal OptimizerJoinExec =
         execIndexScan ctx name indexName mask preFilter (fun scanMask ->
             ExecContext.byIndexRangeMasked ctx name indexName lower upper limit scanMask)
 
+    /// 複数の走査Opを連結し、件数ヒントがあれば全体へ適用する。
+    /// 右結合で連結する（左結合だとINリストの個数だけ `next` の入れ子が深くなる）。
+    let private appendOpsLimited (limit: int) (ops: Op list) =
+        let combined = List.foldBack Op.append ops Op.Empty
+        if limit > 0 then Op.take limit combined else combined
+
+    /// 主キーINリストを1つずつ引いて連結する。
+    let private pkInOp (ctx: ExecContext) (name: string) (keys: SqlValue array array) (mask: bool array) (limit: int) =
+        keys
+        |> Seq.map (fun values -> ExecContext.byPrimaryKeyMasked ctx name values mask)
+        |> all
+        |> Result.map (appendOpsLimited limit)
+
+    /// 索引INリストを1つずつ引いて連結する。
+    let private indexInOp
+        (ctx: ExecContext)
+        (name: string)
+        (indexName: string)
+        (keys: SqlValue array array)
+        (mask: bool array)
+        (limit: int)
+        (preFilter: Expr option)
+        =
+        keys
+        |> Seq.map (fun values -> indexLookupOp ctx name indexName values 0 mask preFilter)
+        |> all
+        |> Result.map (appendOpsLimited limit)
+
     /// 走査方法ごとのOpを組み立てる。
     let private opOfScanMethod
         (ctx: ExecContext)
@@ -272,6 +300,9 @@ module internal OptimizerJoinExec =
         function
         | ScanMethod.SeqScan -> ExecContext.tableMasked ctx name limit mask
         | ScanMethod.PkLookup values -> ExecContext.byPrimaryKeyMasked ctx name values mask
+        | ScanMethod.PkPrefixScan prefix -> ExecContext.pkPrefixMasked ctx name prefix limit mask
+        | ScanMethod.PkInLookup keys -> pkInOp ctx name keys mask limit
+        | ScanMethod.IndexInLookup(indexName, keys) -> indexInOp ctx name indexName keys mask limit preFilter
         | ScanMethod.IndexLookup(indexName, values) -> indexLookupOp ctx name indexName values limit mask preFilter
         | ScanMethod.RangeScan(_, startKey, endKey) -> ExecContext.rangeScanMasked ctx name startKey endKey limit mask
         | ScanMethod.IndexRangeScan(indexName, lower, upper) ->
