@@ -305,7 +305,7 @@ let ``PlanBuilder.buildLogicalWith: 主キー以外・降順のORDER BYはSort�
         Assert.True(hasSort [ key (pCol "id") SortDirection.Descending ], "降順はソートが必要です"))
 
 [<Fact>]
-let ``PlanBuilder.buildLogicalWith: 複合主キーは全列の昇順ならSortを作らない`` () =
+let ``PlanBuilder.buildLogicalWith: 複合主キーの先頭列の昇順ならSortを作らない`` () =
     withStore "sort-pk-composite" (fun store ->
         let composite =
             { peopleSchema with
@@ -337,10 +337,10 @@ let ``PlanBuilder.buildLogicalWith: 複合主キーは全列の昇順ならSort�
         | Logical.Project(_, Logical.Scan("people", ScanMethod.SeqScan)) -> ()
         | other -> failActual "複合主キーの全列でも Sort が残っています" other
 
-        // 主キーの先頭1列だけでは並びが決まらない → ソートが必要
+        // 主キーの先頭1列でも、走査順（主キー順）の先頭と一致するのでソート不要
         match treeOf [ key (pCol "id") SortDirection.Ascending ] with
-        | Logical.Project(_, Logical.Sort _) -> ()
-        | other -> failActual "主キーの一部なのに Sort がありません" other
+        | Logical.Project(_, Logical.Scan("people", ScanMethod.SeqScan)) -> ()
+        | other -> failActual "主キーの先頭列なのに Sort があります" other
 
         // 主キーの列でも定義順と違えばソートが必要
         match
@@ -568,3 +568,37 @@ let ``PlanBuilder.buildLogicalWith: INNERの後に続くLEFT JOINも積まれる
         | Logical.Project(_, Logical.Join(JoinKind.Left, "xtra", _, Logical.Join(JoinKind.Inner, "orders", _, _, _), _)) ->
             ()
         | _ -> failActual "想定外の形" tree)
+
+[<Fact>]
+let ``PlanBuilder.buildLogicalWith: LIMIT付きORDER BYは索引順の走査にする`` () =
+    withStore "sort-index-order" (fun store ->
+        let defn = Catalog.toDefinitionWithForeignKeys peopleSchema []
+        let idx = indexDefinition "people" peopleSchema.Indexes.[0]
+
+        let ctx =
+            ctxOf store
+            |> ExecContext.withCatalog (Catalog.Empty |> Catalog.addTable defn |> Catalog.addIndex idx)
+
+        let baseStmt =
+            selectOf [ { Expression = Expr.Star; Alias = None } ] (Some { Name = "people"; Alias = None }) [] None
+
+        let stmt =
+            { baseStmt with
+                OrderBy =
+                    [
+                        {
+                            Expression = pCol "age"
+                            Direction = SortDirection.Ascending
+                        }
+                    ]
+                Limit = Some(Expr.Literal(Literal.Int 3L))
+            }
+
+        match ok (PlanBuilder.buildLogicalWith ctx stmt Map.empty) with
+        | Logical.Limit(_,
+                        _,
+                        Logical.Project(_,
+                                        Logical.Scan("people", ScanMethod.IndexRangeScan("ix_people_age", lower, upper)))) ->
+            Assert.Equal<int>(0, lower.Length)
+            Assert.True upper.IsNone
+        | other -> failActual "索引順の全走査になっていません" other)

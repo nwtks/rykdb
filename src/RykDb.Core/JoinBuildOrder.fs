@@ -16,10 +16,15 @@ module internal JoinBuildOrder =
         List.map (fun (i, j) -> qualifyOnOf segmentSchema i j)
 
     /// 等値述語から結合辺を作る。
+    /// 結合キーに使えない等値（型違いなど）は選択性も既定値に任せる。
     let private edgeOf (edgeSelectivity: Expr -> float option) (refs, conjunct, columns) =
         {
             Refs = refs
-            Selectivity = edgeSelectivity conjunct
+            Selectivity =
+                if Map.isEmpty columns then
+                    None
+                else
+                    edgeSelectivity conjunct
             KeyColumns = columns
         }
 

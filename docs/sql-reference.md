@@ -583,8 +583,12 @@ FROM → JOIN → WHERE → GROUP BY → 集約 → HAVING → ORDER BY
 | 主キーの一部の列だけが定数と等しい               | `PkLookup`にせず、索引の先頭等値を検討 |
 | 索引の先頭から連続する列が定数と等しい           | `IndexLookup`                          |
 | 索引の先頭列の範囲、または前置等値の次の列の範囲 | `IndexRangeScan`                       |
-| 単一主キー列の下限を含む範囲                     | `RangeScan`                            |
+| 単一主キー列の範囲（下限のみ・上限のみ・両方）   | `RangeScan`                            |
 | 使用可能な条件がない                             | `SeqScan`                              |
+
+`ANALYZE`の統計があるテーブルでは、候補の索引ごとに推定行数を比べ、
+索引で十分に絞れない場合（既定では推定行数が表の1/4を超える場合）は`SeqScan`を選ぶ。
+索引が複数ある場合はMCV（単一列）・索引prefix NDVの小さい候補を優先する。
 
 複合索引では先頭列から順に条件が必要になる。
 
@@ -602,9 +606,11 @@ SELECT * FROM t WHERE a = 1 AND b = 2; -- IndexLookup
 型が異なる述語は`SeqScan`で評価する
 （評価自体は数値同士や`DATE` / `TIMESTAMP`間でも可能）。
 
-範囲走査には下限が必要。
-`<` / `<=`だけでは索引を使わない。
+範囲走査は下限・上限のどちらか一方だけでも使う。
+`<` / `<=`だけでも索引範囲になる。
 `LIKE 'prefix%'`は末尾の`%`だけで`_`を含まない場合に範囲へ変換する。
+列参照を含まない定数式（`1 + 1`、`CAST(1 AS INTEGER)`など）も等値・範囲の値に使える。
+`IN`リストと`OR`は複数走査への展開を行わない（`SeqScan`とFilterで評価する）。
 
 `UPDATE` / `DELETE`の`WHERE`も同じ規則で候補行を選ぶ。
 走査は候補の十分条件にだけ使い、行の可否は`WHERE`の再評価で決まる
@@ -662,7 +668,8 @@ DPが使えない場合は貪欲法に落とす。
 このときON述語は参照先が揃った結合へ昇格して評価する。
 
 `ANALYZE`の統計があれば行数・列NDV・NULL率・ヒストグラムを使う。
-統計が無い場合は結合述語1本ごとに選択性を1/10と見積もり、述語で繋がらない候補は直積として見積もる。
+統計が無い場合は等値結合述語1本ごとに選択性を1/10と見積もり、述語で繋がらない候補は直積として見積もる。
+等値キーが無い`INNER JOIN` / `CROSS JOIN`は `左 * 右`、`LEFT JOIN`は `max(左, 内部結合)`。
 結合順の見積りも実行時と同じ条件でアルゴリズムを選ぶ。
 型が違う等値は結合キーにせず（入れ子ループ）、右が走査でないINLと、左が走査でないマージ結合は候補にしない。
 
@@ -703,8 +710,18 @@ SELECT dept_id, COUNT(*) AS c FROM people GROUP BY dept_id ORDER BY c;
 SELECT age / 10, COUNT(*) FROM people GROUP BY age / 10 ORDER BY age / 10;
 ```
 
-主キー順に走査する単一テーブル（集約・`DISTINCT`・`JOIN`なし）で、すべての`ORDER BY`キーが列参照であり、
-キー数が主キー列数以上、先頭が主キー全列を定義順・昇順に並べる場合はソートを省略する。
+単一テーブル（集約・`DISTINCT`・`JOIN`なし）で、すべての`ORDER BY`キーが列参照であり、
+走査の自然順（主キーまたは索引）の先頭と昇順で一致する場合はソートを省略する。
+主キー/索引の先頭列だけでも、その列で走査順が決まるため省略できる。
+`LIMIT`がある場合は、`ORDER BY`を満たす主キー/索引の全走査を選び、先頭から必要な行だけを読む。
+
+```sql
+CREATE INDEX ix_people_age ON people (age);
+SELECT * FROM people ORDER BY age LIMIT 10; -- ix_people_age を先頭から10行
+```
+
+`LIMIT`付きの`Sort`はtop-Nとして先頭n行だけを保持する。
+`LIMIT`が64を超える場合は通常の外部ソートを使う。
 
 ### 7.7 LIMITとOFFSET
 
@@ -723,7 +740,9 @@ SELECT id FROM people ORDER BY id LIMIT 2 OFFSET 1;
 
 単純な全走査では`OFFSET + LIMIT`をストレージへ渡せる。
 `WHERE` / `GROUP BY` / `DISTINCT` / 結合、または`ORDER BY`がソートを必要とする場合はヒントを使わない
-（主キー順でソートを省略した場合は渡る）。
+（主キー/索引の走査順でソートを省略した場合は渡る）。
+`ORDER BY ... LIMIT`では、先頭から読める索引/主キー走査を選び、
+`OFFSET + LIMIT`件だけを読む。
 
 ### 7.8サブクエリ
 

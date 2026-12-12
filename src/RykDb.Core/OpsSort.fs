@@ -146,8 +146,8 @@ module internal OpsSort =
             if c = 0 then sortCompareKeys tail a b else c
 
     /// 外部ソートへ渡す検査・比較関数を組み立てて実行する。
-    let private sortExtSortOf (budget: MemoryBudget) (plan: (int * SortDirection) list) (src: Op) =
-        ExtSort.sortRows budget Map.empty (sortCheckNulls plan) (sortCompareKeys plan) src
+    let private sortExtSortOf (budget: MemoryBudget) (plan: (int * SortDirection) list) (limit: int option) (src: Op) =
+        ExtSort.sortRowsWithLimit budget Map.empty (sortCheckNulls plan) (sortCompareKeys plan) limit src
 
     /// キー式を評価して行末へ足してからソートする。
     let private sortByExpressions
@@ -156,6 +156,7 @@ module internal OpsSort =
         (groupBy: Expr list)
         (aggs: (AggFunc * bool * bool * Expr) list)
         (keys: RykDb.Core.SortKey list)
+        (limit: int option)
         (src: Op)
         =
         let exprs = sortKeyExprsOf keys
@@ -166,7 +167,7 @@ module internal OpsSort =
             let width = schema.Columns.Length
             let plan = sortPlanOf width keys
             let projected = sortProjectKeys resolveKeys slotExprs src
-            sortExtSortOf budget plan projected |> Result.map (sortStripKeys width)
+            sortExtSortOf budget plan limit projected |> Result.map (sortStripKeys width)
 
     /// ソート。
     /// ORDER BYのキーを列位置へ解決できるならそのまま使い、式が含まれる場合はキーを評価して行末へ足してからソートする。
@@ -179,6 +180,7 @@ module internal OpsSort =
         (groupBy: Expr list)
         (aggs: (AggFunc * bool * bool * Expr) list)
         (keys: RykDb.Core.SortKey list)
+        (limit: int option)
         (src: Op)
         =
         let exprs = sortKeyExprsOf keys
@@ -191,5 +193,5 @@ module internal OpsSort =
                 ret src
             else
                 match sortResolvedPlanOf resolve keys with
-                | Some plan -> sortExtSortOf budget plan src
-                | None -> sortByExpressions budget schema groupBy aggs keys src
+                | Some plan -> sortExtSortOf budget plan limit src
+                | None -> sortByExpressions budget schema groupBy aggs keys limit src

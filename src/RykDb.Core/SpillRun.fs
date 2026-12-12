@@ -198,9 +198,24 @@ module internal SpillRun =
                     unlink path
                     err e
 
-    /// runファイル1本を作る（受け皿の行を整列して書き出す）。
-    let writeRun (dir: string option) (stamp: string) (serial: int) (compareRows: Row -> Row -> int) (rows: Row array) =
-        writeChunk dir stamp serial (Array.sortWith compareRows rows)
+    /// 整列した行の先頭だけをrunファイルへ書き出す。
+    let writeRun
+        (dir: string option)
+        (stamp: string)
+        (serial: int)
+        (compareRows: Row -> Row -> int)
+        (limit: int option)
+        (rows: Row array)
+        =
+        let sorted = Array.sortWith compareRows rows
+
+        let limited =
+            match limit with
+            | Some n when n <= 0 -> [||]
+            | Some n when sorted.Length > n -> Array.sub sorted 0 n
+            | _ -> sorted
+
+        writeChunk dir stamp serial limited
 
     /// runのvarint長を読む本体。
     [<TailCall>]

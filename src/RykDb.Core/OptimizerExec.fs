@@ -12,7 +12,7 @@ type internal ExecFrame =
     | AggregateFrame of Logical * Expr list * (AggFunc * bool * bool * Expr) list * Schema
     | HavingFrame of Expr * (AggFunc * bool * bool * Expr) list * Expr list
     | DistinctFrame
-    | SortFrame of SortKey list * Schema * Expr list * (AggFunc * bool * bool * Expr) list
+    | SortFrame of SortKey list * Schema * Expr list * (AggFunc * bool * bool * Expr) list * int option
     | LimitFrame of int * int
     /// 射影。第2・3要素は `*` の展開用（論理 = FROM順）と評価用（実際の行レイアウト）のスキーマ。
     | ProjectFrame of SelectItem list * Schema * Schema * Expr list
@@ -114,6 +114,15 @@ module internal OptimizerExec =
                     | None -> inner
                 )
             | _ -> hint |> Option.map (fun h -> addClamp offset h)
+
+    /// 外側のLIMITをtop-Nの件数として取り出す。
+    /// SortとLIMITの間に射影だけがあるとき（行数を変えない）に限る。
+    [<TailCall>]
+    let rec private sortLimitOf =
+        function
+        | LimitFrame(offset, count) :: _ when count >= 0 -> Some(addClamp offset count)
+        | ProjectFrame _ :: rest -> sortLimitOf rest
+        | _ -> None
 
     /// 結合アルゴリズムから、左部分木評価後に積むフレームを選ぶ。
     let private joinEvalFrameOf (frame: JoinFrame) =
@@ -292,12 +301,13 @@ module internal OptimizerExec =
                 | None -> [], []
 
             let keys = adaptSortKeysOf root childSchema keys
+            let sortLimit = sortLimitOf frames
 
             run
                 ctx
                 root
                 memo
-                (SortFrame(keys, childSchema, groupBy, aggs) :: frames)
+                (SortFrame(keys, childSchema, groupBy, aggs, sortLimit) :: frames)
                 (EvalNode(child, inSchema, None, None))
         | Logical.Limit(offset, limit, child) ->
             let childHint = childLimitHint offset limit hint
@@ -338,8 +348,8 @@ module internal OptimizerExec =
             | Error e -> err e
             | Ok p -> run ctx root memo rest (ApplyOp(Op.filter p op))
         | DistinctFrame -> run ctx root memo rest (ApplyOp(OpsDistinct.distinct ctx.Budget op))
-        | SortFrame(keys, childSchema, groupBy, aggs) ->
-            match OpsSort.sortBy ctx.Budget childSchema groupBy aggs keys op with
+        | SortFrame(keys, childSchema, groupBy, aggs, sortLimit) ->
+            match OpsSort.sortBy ctx.Budget childSchema groupBy aggs keys sortLimit op with
             | Ok sorted -> run ctx root memo rest (ApplyOp sorted)
             | Error e -> err e
         | LimitFrame(offset, limit) -> run ctx root memo rest (ApplyOp(applyLimit offset limit op))

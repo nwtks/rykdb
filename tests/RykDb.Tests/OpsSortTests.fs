@@ -219,7 +219,7 @@ let ``sortBy: 集約後の行を集約呼び出し・GROUP BY式で並べ替え�
         ]
 
     let rows =
-        ok (Op.toArray (ok (OpsSort.sortBy MemoryBudget.Unlimited schema2 groupBy aggs byAgg op)))
+        ok (Op.toArray (ok (OpsSort.sortBy MemoryBudget.Unlimited schema2 groupBy aggs byAgg None op)))
 
     Assert.Equal<int64>(2L, asInt rows.[0].[0])
     Assert.Equal<int64>(1L, asInt rows.[1].[0])
@@ -235,7 +235,7 @@ let ``sortBy: 集約後の行を集約呼び出し・GROUP BY式で並べ替え�
         ]
 
     let rows2 =
-        ok (Op.toArray (ok (OpsSort.sortBy MemoryBudget.Unlimited schema2 groupBy aggs byGroupExpr op)))
+        ok (Op.toArray (ok (OpsSort.sortBy MemoryBudget.Unlimited schema2 groupBy aggs byGroupExpr None op)))
 
     Assert.Equal<int64>(3L, asInt rows2.[0].[0])
 
@@ -250,4 +250,4 @@ let ``sortBy: 集約後の行を集約呼び出し・GROUP BY式で並べ替え�
     expectErrorKind
         ErrorKind.NameError
         "集約後に存在しない列を ORDER BY しても OK になっています"
-        (OpsSort.sortBy MemoryBudget.Unlimited schema2 groupBy aggs unknown op)
+        (OpsSort.sortBy MemoryBudget.Unlimited schema2 groupBy aggs unknown None op)

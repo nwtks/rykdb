@@ -5,6 +5,12 @@
 namespace RykDb.Core
 
 module internal ScanPlanner =
+    /// 索引引きの行数見積りに掛ける係数。
+    /// 非被覆索引はヒット行ごとに主キーlookupが必要なので、
+    /// 行数が表の1/4を超えるなら全走査を優先する（保守的な既定値）。
+    [<Literal>]
+    let private IndexLookupCostFactor = 4.0
+
     /// テーブル参照を解決してバインディングを作る。
     let bindTable (ctx: ExecContext) (r: TableRef) =
         let realName = r.Name
@@ -19,6 +25,17 @@ module internal ScanPlanner =
 
     /// テーブル参照の解決名（別名があれば別名）。
     let refName (b: TableBinding) = defaultArg b.Ref.Alias b.RealName
+
+    /// 列参照を含まない定数式を評価する。
+    /// `1 + 1` や `CAST(1 AS INTEGER)` のような式も走査条件に使えるようにする。
+    let private constantOf (e: Expr) =
+        match CostModel.literalOf e with
+        | Some v -> Some v
+        | None when List.isEmpty (Expr.columnRefs e) && not (Expr.hasAnySubquery e) ->
+            match Eval.eval Schema.Empty [||] e with
+            | Ok v -> Some v
+            | Error _ -> None
+        | _ -> None
 
     /// テーブルの出力スキーマ。
     let schemaOf (b: TableBinding) =
@@ -72,7 +89,7 @@ module internal ScanPlanner =
 
     /// 指定列への等値リテラルを取り出す。
     let private rangeLiteralFor (tn: string) (colName: string) (a: Expr) (b: Expr) =
-        match colOf tn a, CostModel.literalOf b with
+        match colOf tn a, constantOf b with
         | Some n, Some v when SqlName.equal n colName -> Some v
         | _ -> None
 
@@ -87,7 +104,7 @@ module internal ScanPlanner =
     let private betweenBoundsOf (tn: string) (colName: string) (x: Expr) (lo: Expr) (hi: Expr) =
         match colOf tn x with
         | Some n when SqlName.equal n colName ->
-            match CostModel.literalOf lo, CostModel.literalOf hi with
+            match constantOf lo, constantOf hi with
             | Some lv, Some hv -> Some(Some lv, Some hv)
             | _ -> None
         | _ -> None
@@ -110,7 +127,7 @@ module internal ScanPlanner =
 
     /// LIKEのprefixから上下界を取り出す。
     let private likeBoundsOf (tn: string) (colName: string) (x: Expr) (p: Expr) =
-        match colOf tn x, CostModel.literalOf p with
+        match colOf tn x, constantOf p with
         | Some n, Some(SqlValue.Text pattern) when SqlName.equal n colName ->
             if
                 pattern.EndsWith "%"
@@ -162,10 +179,10 @@ module internal ScanPlanner =
     let private equalityPairOf (tn: string) =
         function
         | Expr.Binary(BinaryOp.Eq, a, b) ->
-            match colOf tn a, CostModel.literalOf b with
+            match colOf tn a, constantOf b with
             | Some n, Some v when not (SqlValue.isNull v) -> Some(n, v)
             | _ ->
-                match colOf tn b, CostModel.literalOf a with
+                match colOf tn b, constantOf a with
                 | Some n, Some v when not (SqlValue.isNull v) -> Some(n, v)
                 | _ -> None
         | _ -> None
@@ -194,22 +211,17 @@ module internal ScanPlanner =
                 None)
 
     /// 範囲条件を持つ先頭索引列の位置を引く。
+    /// 下限・上限のどちらか一方だけでも範囲走査の候補にする。
     let private rangeColIndexOf (b: TableBinding) (predicates: Expr list) (tn: string) (cols: string list) =
         cols
         |> List.tryFindIndex (fun c ->
-            let lo, _ = rangeBounds (tn.ToLowerInvariant()) c predicates
+            let lo, hi = rangeBounds (tn.ToLowerInvariant()) c predicates
 
-            match lo with
-            | Some lv when scanTypeMatches b.Schema c lv -> true
-            | _ -> false)
-
-    /// 範囲スキャンの上下キーを作る。
-    let private rangeKeysOf (prefixVals: SqlValue list) (lv: SqlValue) (upper: SqlValue option) =
-        let lowerKey = prefixVals @ [ lv ] |> Array.ofList
-        let upperKey = upper |> Option.map (fun uv -> prefixVals @ [ uv ] |> Array.ofList)
-        lowerKey, upperKey
+            (lo |> Option.exists (scanTypeMatches b.Schema c))
+            || (hi |> Option.exists (scanTypeMatches b.Schema c)))
 
     /// 1つの索引からIndexRangeScanを作る。
+    /// 下限が無い（上限だけの）範囲は、索引の先頭から上限までを走査する。
     let private rangeScanOf (b: TableBinding) (predicates: Expr list) (tn: string) (i: IndexDefinition) =
         match i.Columns with
         | [] -> None
@@ -218,25 +230,37 @@ module internal ScanPlanner =
             | Some idx ->
                 let rangeCol = cols.[idx]
                 let lo, hi = rangeBounds (tn.ToLowerInvariant()) rangeCol predicates
+                let lower = lo |> Option.filter (fun v -> scanTypeMatches b.Schema rangeCol v)
+                let upper = hi |> Option.filter (fun v -> scanTypeMatches b.Schema rangeCol v)
 
-                match lo with
-                | Some lv when scanTypeMatches b.Schema rangeCol lv ->
-                    let upper = hi |> Option.filter (fun v -> scanTypeMatches b.Schema rangeCol v)
+                if lower.IsNone && upper.IsNone then
+                    None
+                else
                     let prefixCols = cols |> List.take idx
                     let prefixVals = prefixCols |> List.map (fun c -> scanFindValue b predicates tn c)
 
                     if prefixVals |> List.forall Option.isSome then
-                        let lowerKey, upperKey = rangeKeysOf (prefixVals |> List.choose id) lv upper
+                        let prefix = prefixVals |> List.choose id
+
+                        let lowerKey =
+                            (lower |> Option.map (fun lv -> prefix @ [ lv ]) |> Option.defaultValue prefix)
+                            |> Array.ofList
+
+                        let upperKey = upper |> Option.map (fun uv -> prefix @ [ uv ] |> Array.ofList)
                         Some(ScanMethod.IndexRangeScan(i.IndexName, lowerKey, upperKey))
                     else
                         None
-                | _ -> None
             | None -> None
 
     /// 範囲条件を持つ先頭索引列からIndexRangeScanを組み立てる。
     let private scanTryIndexRange (b: TableBinding) (catalog: Catalog) (predicates: Expr list) (tn: string) =
         Catalog.indexesOf b.RealName catalog
         |> List.tryPick (rangeScanOf b predicates tn)
+
+    /// 範囲走査の候補をすべて返す。
+    let private indexRangeCandidates (b: TableBinding) (catalog: Catalog) (predicates: Expr list) (tn: string) =
+        Catalog.indexesOf b.RealName catalog
+        |> List.choose (rangeScanOf b predicates tn)
 
     /// 索引の先頭から連続する等値列の値を取る。
     let private scanEqualityPrefix (b: TableBinding) (predicates: Expr list) (tn: string) (i: IndexDefinition) =
@@ -245,12 +269,16 @@ module internal ScanPlanner =
         |> List.takeWhile Option.isSome
         |> List.choose id
 
-    /// 最長の等値プレフィックスを持つ索引を選ぶ。
-    let private scanTryIndexEquality (b: TableBinding) (catalog: Catalog) (predicates: Expr list) (tn: string) =
+    /// 等値プレフィックスを持つ索引の候補をすべて返す。
+    let private indexEqualityCandidates (b: TableBinding) (catalog: Catalog) (predicates: Expr list) (tn: string) =
         Catalog.indexesOf b.RealName catalog
         |> List.choose (fun i ->
             let values = scanEqualityPrefix b predicates tn i
             if List.isEmpty values then None else Some(i, values))
+
+    /// 最長の等値プレフィックスを持つ索引を選ぶ。
+    let private scanTryIndexEquality (b: TableBinding) (catalog: Catalog) (predicates: Expr list) (tn: string) =
+        indexEqualityCandidates b catalog predicates tn
         |> List.sortByDescending (fun (_, values) -> List.length values)
         |> List.tryHead
 
@@ -292,25 +320,134 @@ module internal ScanPlanner =
             None
 
     /// 単一主キーの範囲からRangeScanを作る。
+    /// 下限が無い（上限だけの）範囲は先頭から上限までを走査する。
     let private pkRangeOf (b: TableBinding) (predicates: Expr list) (tn: string) (pkCol: string) =
         let lower, upper = rangeBounds (tn.ToLowerInvariant()) pkCol predicates
+        let lower = lower |> Option.filter (fun v -> scanTypeMatches b.Schema pkCol v)
+        let upper = upper |> Option.filter (fun v -> scanTypeMatches b.Schema pkCol v)
 
-        match lower with
-        | Some lv when scanTypeMatches b.Schema pkCol lv ->
-            let startKey = [| lv |]
-
-            let endKey =
-                upper
-                |> Option.filter (fun v -> scanTypeMatches b.Schema pkCol v)
-                |> Option.map (fun v -> [| v |])
-
+        if lower.IsNone && upper.IsNone then
+            None
+        else
+            let startKey = lower |> Option.map (fun v -> [| v |]) |> Option.defaultValue [||]
+            let endKey = upper |> Option.map (fun v -> [| v |])
             Some(ScanMethod.RangeScan(tn, startKey, endKey))
-        | _ -> None
 
-    /// WHEREから等価条件を探して走査方法を決める。
-    /// 複合主キーは全列の等値条件が揃ったときだけPkLookupにして、
-    /// 複合索引は先頭から連続する等値列の範囲でIndexLookupにする。
-    let chooseScanMethod (b: TableBinding) (catalog: Catalog) (predicates: Expr list) =
+    /// テーブル統計の列統計を引く。
+    let private columnStatsOf (stats: TableStats) (name: string) =
+        stats.Columns |> List.tryFind (fun c -> SqlName.equal c.Name name)
+
+    /// 索引の等値引きの推定行数（MCV → 索引prefix NDV → 既定値の順）。
+    let private indexLookupRowsOfStats (stats: TableStats) (indexDef: IndexDefinition) (values: SqlValue array) =
+        let rows = float stats.RowCount
+
+        if rows <= 0.0 || values.Length = 0 then
+            rows
+        else
+            let mcvRows =
+                if values.Length = 1 then
+                    indexDef.Columns
+                    |> List.tryHead
+                    |> Option.bind (columnStatsOf stats)
+                    |> Option.bind (fun column ->
+                        column.Mcv
+                        |> List.tryFind (fun (value, _) -> value = SqlLiteral.toSqlLiteral values.[0])
+                        |> Option.map (snd >> float))
+                else
+                    None
+
+            let ndvRows =
+                stats.Indexes
+                |> List.tryFind (fun i -> SqlName.equal i.Name indexDef.IndexName)
+                |> Option.bind (fun i -> i.PrefixNDV |> List.tryItem (values.Length - 1))
+                |> Option.filter (fun ndv -> ndv > 0L)
+                |> Option.map (fun ndv -> rows / float ndv)
+
+            let estimate = mcvRows |> Option.orElse ndvRows |> Option.defaultValue (rows / 10.0)
+            max 1.0 (min rows estimate)
+
+    /// 述語全体を適用した後の推定行数。
+    let private filteredRowsOf (statsOf: string -> TableStats option) (b: TableBinding) (predicates: Expr list) =
+        let rows =
+            statsOf (refName b)
+            |> Option.map (fun s -> float s.RowCount)
+            |> Option.defaultValue 0.0
+
+        match Predicate.joinConjuncts predicates with
+        | None -> rows
+        | Some predicate ->
+            CostModel.estimateRowsWith statsOf (Logical.Filter(predicate, Logical.Scan(refName b, ScanMethod.SeqScan)))
+
+    /// 走査方法1つの推定行数。
+    let private scanRowsOfStats
+        (statsOf: string -> TableStats option)
+        (catalog: Catalog)
+        (stats: TableStats)
+        (b: TableBinding)
+        (predicates: Expr list)
+        =
+        function
+        | ScanMethod.PkLookup _ -> 1.0
+        | ScanMethod.IndexLookup(indexName, values) ->
+            match Catalog.findIndex indexName catalog with
+            | Some indexDef -> indexLookupRowsOfStats stats indexDef values
+            | None ->
+                if stats.RowCount <= 0L then
+                    0.0
+                else
+                    max 1.0 (float stats.RowCount / 10.0)
+        | ScanMethod.RangeScan _
+        | ScanMethod.IndexRangeScan _ -> filteredRowsOf statsOf b predicates
+        | ScanMethod.SeqScan -> float stats.RowCount
+
+    /// 同点時の走査方法の優先順位（等値 → 範囲 → 全走査）。
+    let private scanMethodRank =
+        function
+        | ScanMethod.PkLookup _ -> 0
+        | ScanMethod.IndexLookup _ -> 1
+        | ScanMethod.RangeScan _
+        | ScanMethod.IndexRangeScan _ -> 2
+        | ScanMethod.SeqScan -> 3
+
+    /// 統計に基づく走査方法の選択。
+    let private chooseScanMethodWithStats
+        (statsOf: string -> TableStats option)
+        (b: TableBinding)
+        (catalog: Catalog)
+        (predicates: Expr list)
+        (tn: string)
+        (pkNames: string list)
+        (stats: TableStats)
+        =
+        match pkLookupOf b predicates tn pkNames with
+        | Some m -> ret m
+        | None ->
+            let candidates =
+                [
+                    for indexDef, values in indexEqualityCandidates b catalog predicates tn do
+                        yield ScanMethod.IndexLookup(indexDef.IndexName, Array.ofList values)
+
+                    for method in indexRangeCandidates b catalog predicates tn do
+                        yield method
+
+                    if pkNames.Length = 1 then
+                        match pkRangeOf b predicates tn pkNames.Head with
+                        | Some method -> yield method
+                        | None -> ()
+                ]
+
+            let best =
+                candidates
+                |> List.map (fun method -> method, scanRowsOfStats statsOf catalog stats b predicates method)
+                |> List.sortBy (fun (method, rows) -> rows, scanMethodRank method)
+                |> List.tryHead
+
+            match best with
+            | Some(method, rows) when rows <= 1.0 || rows * IndexLookupCostFactor < float stats.RowCount -> ret method
+            | _ -> ret ScanMethod.SeqScan
+
+    /// 統計が無いときの従来の規則ベース選択。
+    let private chooseScanMethodLegacy (b: TableBinding) (catalog: Catalog) (predicates: Expr list) =
         let tn = refName b
         let pkNames = b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)
 
@@ -324,14 +461,53 @@ module internal ScanPlanner =
             else
                 ret (indexOrSeqOf b catalog predicates tn)
 
+    /// WHEREから等価条件を探して走査方法を決める。
+    /// 統計があるときは索引候補の推定行数と表の行数を比較し、
+    /// 索引が十分に絞れない場合は全走査を選ぶ。
+    let chooseScanMethod
+        (statsOf: string -> TableStats option)
+        (b: TableBinding)
+        (catalog: Catalog)
+        (predicates: Expr list)
+        =
+        let tn = refName b
+        let pkNames = b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)
+
+        match statsOf tn with
+        | Some stats when stats.RowCount > 0L -> chooseScanMethodWithStats statsOf b catalog predicates tn pkNames stats
+        | _ -> chooseScanMethodLegacy b catalog predicates
+
+    /// 列名の並びが索引/主キーの先頭と一致するか。
+    let private prefixMatches (wanted: string list) (columns: string list) =
+        List.length columns >= List.length wanted
+        && List.forall2 (fun w c -> SqlName.equal w c) wanted (List.truncate wanted.Length columns)
+
+    /// ORDER BYを満たす全走査（主キー範囲または索引範囲）を選ぶ。
+    /// LIMIT付きのORDER BYで、先頭から必要な行だけを読むために使う。
+    let chooseOrderedScan (catalog: Catalog) (b: TableBinding) (orderNames: string list) =
+        if List.isEmpty orderNames then
+            None
+        else
+            let tn = refName b
+            let pkNames = b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)
+
+            if not (List.isEmpty pkNames) && prefixMatches orderNames pkNames then
+                Some(ScanMethod.RangeScan(tn, [||], None))
+            else
+                Catalog.indexesOf b.RealName catalog
+                |> List.filter (fun index -> prefixMatches orderNames index.Columns)
+                |> List.sortByDescending (fun index -> List.length index.Columns)
+                |> List.tryHead
+                |> Option.map (fun index -> ScanMethod.IndexRangeScan(index.IndexName, [||], None))
+
     /// 述語から列=リテラルを取り出す。
     let private equalityOf (tn: string) =
         function
         | Expr.Binary(BinaryOp.Eq, a, c) ->
-            match colOf tn a, CostModel.literalOf c with
+            match colOf tn a, constantOf c with
             | Some n, Some v -> Some(n, v)
             | _ ->
-                match colOf tn c, CostModel.literalOf a with
+                match colOf tn c, constantOf a with
                 | Some n, Some v -> Some(n, v)
                 | _ -> None
         | _ -> None

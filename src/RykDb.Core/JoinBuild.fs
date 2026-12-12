@@ -30,28 +30,23 @@ type internal BushyNode =
     }
 
 module internal JoinBuild =
-    /// 単一テーブル走査の主キーを引く。
-    let private primaryKeyOfSort (ctx: ExecContext) (stmt: SelectStatement) =
+    /// 単一テーブル走査の自然順（主キーまたは索引の列順）を引く。
+    /// 単一テーブル・JOINなし・DISTINCTなしのときだけ判定する。
+    let private scanOrderOfSingleTable (ctx: ExecContext) (stmt: SelectStatement) (tree: Logical) =
         match stmt.From with
         | Some(TableSource.Named r) when List.isEmpty stmt.Joins && not stmt.Distinct ->
             Catalog.findTable r.Name ctx.Catalog
             |> Option.bind (fun defn ->
                 match Catalog.toSchema defn with
-                | Ok table -> Some table.PrimaryKey
+                | Ok table ->
+                    let table =
+                        { table with
+                            Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
+                        }
+
+                    ScanPlanner.scanOrder (fun _ -> Some table) tree
                 | Error _ -> None)
         | _ -> None
-
-    /// 走査が主キー順（キー昇順）に結果を返すか。
-    /// `SeqScan` / 主キー等値 / 主キー範囲は主キー順に返る。
-    /// 索引経由の走査は索引順なので対象外（`WHERE` の索引選択で順序が変わる）。
-    [<TailCall>]
-    let rec private scanOfPrimaryKeyOrder =
-        function
-        | Logical.Filter(_, child) -> scanOfPrimaryKeyOrder child
-        | Logical.Scan(_, ScanMethod.SeqScan) -> true
-        | Logical.Scan(_, ScanMethod.PkLookup _) -> true
-        | Logical.Scan(_, ScanMethod.RangeScan _) -> true
-        | _ -> false
 
     /// ORDER BYキーを列位置と方向へ解決する。
     let private resolveSortKeys (schema: Schema) (keys: SortKey list) =
@@ -64,21 +59,20 @@ module internal JoinBuild =
                 | Error _ -> None
             | None -> None)
 
-    /// 解決済みキーの先頭が主キー全列を昇順で揃えているか。
-    let private sortPrefixMatches (pk: int list) (resolved: (int * SortDirection) option list) =
-        let prefix = resolved |> List.choose id |> List.truncate pk.Length
+    /// 解決済みキーが走査順の先頭と一致するか。
+    /// 主キー・索引は一意でなくても、先頭の一致だけでORDER BYを満たせる
+    /// （後続の列は同値内の並びを決めるだけ）。
+    let private sortMatchesScanOrder (schema: Schema) (order: string list) (resolved: (int * SortDirection) list) =
+        let names =
+            resolved |> List.map (fun (i, direction) -> schema.Columns.[i].Name, direction)
 
-        prefix |> List.map fst = pk
-        && prefix
-           |> List.forall (fun (_, direction) -> direction = SortDirection.Ascending)
+        names |> List.forall (fun (_, direction) -> direction = SortDirection.Ascending)
+        && List.length order >= List.length names
+        && List.forall2 (fun (name, _) o -> SqlName.equal name o) names (List.truncate names.Length order)
 
     /// ORDER BYを省略できるか。
-    /// <remarks>
-    /// 単一テーブルを主キー順に走査し、集約・DISTINCT・JOINがない場合に判定する。
-    /// `ORDER BY` の先頭が主キー全列を定義順・昇順で含むなら、走査結果はすでに必要な順序である。
-    /// 主キーは一意なので、その後ろにある `ORDER BY` 項目は順序を変えない。
-    /// 複合主キーの一部だけでは全行の順序が決まらず、索引走査も主キー順を保証しないため対象外。
-    /// </remarks>
+    /// 走査が自然順（主キーまたは索引）を返し、ORDER BYの先頭がその列順と一致するなら省略する。
+    /// 走査方法は `ScanPlanner.scanOrder` が保証する順序だけを使う。
     let sortIsRedundant
         (ctx: ExecContext)
         (stmt: SelectStatement)
@@ -86,15 +80,86 @@ module internal JoinBuild =
         (keys: SortKey list)
         (tree: Logical)
         =
-        match primaryKeyOfSort ctx stmt with
-        | Some pk when
-            not (List.isEmpty pk)
-            && scanOfPrimaryKeyOrder tree
-            && List.length keys >= pk.Length
-            ->
-            let resolved = resolveSortKeys schema keys
-            resolved |> List.exists Option.isNone |> not && sortPrefixMatches pk resolved
-        | _ -> false
+        match scanOrderOfSingleTable ctx stmt tree with
+        | Some order ->
+            if List.isEmpty order then
+                true
+            else
+                let resolved = resolveSortKeys schema keys
+
+                if resolved |> List.exists Option.isNone then
+                    false
+                else
+                    resolved |> List.choose id |> sortMatchesScanOrder schema order
+        | None -> false
+
+    /// ORDER BYの列式を、出力スキーマ上の列名（昇順）へ解決する。
+    let private orderNamesOf (schema: Schema) (keys: SortKey list) =
+        let names =
+            keys
+            |> List.map (fun k ->
+                if k.Direction <> SortDirection.Ascending then
+                    None
+                else
+                    match Schema.tryAsColumnRef k.Expression with
+                    | Some c ->
+                        match Schema.resolve c schema with
+                        | Ok i -> Some schema.Columns.[i].Name
+                        | Error _ -> None
+                    | None -> None)
+
+        if names |> List.exists Option.isNone then
+            None
+        else
+            Some(names |> List.choose id)
+
+    /// 積んだ述語を内側から順にFilterで包む。
+    let private wrapWithPredicates (predicates: Expr list) (node: Logical) =
+        predicates
+        |> List.fold (fun acc predicate -> Logical.Filter(predicate, acc)) node
+
+    /// SeqScanを指定の走査方法へ置き換える（Filterの下まで辿る）。
+    /// 述語は明示スタックに積み、戻りで組み直す（末尾再帰）。
+    [<TailCall>]
+    let rec private replaceSeqScanLoop (predicates: Expr list) (method: ScanMethod) =
+        function
+        | Logical.Scan(name, ScanMethod.SeqScan) -> wrapWithPredicates predicates (Logical.Scan(name, method))
+        | Logical.Filter(predicate, child) -> replaceSeqScanLoop (predicate :: predicates) method child
+        | other -> wrapWithPredicates predicates other
+
+    /// SeqScanを指定の走査方法へ置き換える。
+    let private replaceSeqScanWith = replaceSeqScanLoop []
+
+    /// LIMIT付きのORDER BYで、先頭から読める主キー/索引走査へSeqScanを置き換える。
+    /// 置き換えた走査の自然順を `sortIsRedundant` が認識し、Sortを省ける。
+    let tryOrderedScan
+        (ctx: ExecContext)
+        (stmt: SelectStatement)
+        (schema: Schema)
+        (keys: SortKey list)
+        (tree: Logical)
+        =
+        if stmt.Limit.IsNone || not (List.isEmpty stmt.Joins) || stmt.Distinct then
+            tree
+        else
+            match stmt.From, orderNamesOf schema keys with
+            | Some(TableSource.Named r), Some orderNames ->
+                Catalog.findTable r.Name ctx.Catalog
+                |> Option.bind (fun defn ->
+                    match Catalog.toSchema defn with
+                    | Error _ -> None
+                    | Ok table ->
+                        let binding: TableBinding =
+                            {
+                                Ref = r
+                                RealName = r.Name
+                                Schema = table
+                            }
+
+                        ScanPlanner.chooseOrderedScan ctx.Catalog binding orderNames)
+                |> Option.map (fun method -> replaceSeqScanWith method tree)
+                |> Option.defaultValue tree
+            | _ -> tree
 
     /// 束縛の参照名（別名があれば別名）。
     let bindingName =
@@ -420,9 +485,15 @@ module internal JoinBuild =
             | None -> ret ()
 
     /// 実テーブルの走査を作る（吸収済み述語を除く）。
-    let private baseScanOf (catalog: Catalog) (local: Expr list) (b: SourceBinding) (tb: TableBinding) =
+    let private baseScanOf
+        (statsOf: string -> TableStats option)
+        (catalog: Catalog)
+        (local: Expr list)
+        (b: SourceBinding)
+        (tb: TableBinding)
+        =
         result {
-            let! method = ScanPlanner.chooseScanMethod tb catalog local
+            let! method = ScanPlanner.chooseScanMethod statsOf tb catalog local
 
             let remaining =
                 local
@@ -432,10 +503,10 @@ module internal JoinBuild =
         }
 
     /// 1つの束縛に対する走査を作り、走査で処理済みの述語を除いて残りを上に張る。
-    let buildScan (catalog: Catalog) (local: Expr list) =
+    let buildScan (statsOf: string -> TableStats option) (catalog: Catalog) (local: Expr list) =
         function
         | DerivedSource(_, plan) -> withPredicates local (Logical.Derived plan)
-        | Base tb as b -> baseScanOf catalog local b tb
+        | Base tb as b -> baseScanOf statsOf catalog local b tb
 
     /// 昇格済み述語をONへ連結する。
     let private onWithPromotedOf (qualified: Expr) =

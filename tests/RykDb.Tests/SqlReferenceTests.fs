@@ -5985,9 +5985,9 @@ let ``SqlReference: EXPLAINの推定行数はEXPLAIN ANALYZEの実測と近い``
         Assert.Contains("HashJoin", hashEstimate)
         Assert.Contains("HashJoin", hashActual)
 
-        // 非等値: 推定3行、実測4行（既定の選択性でも2倍以内）。
+        // 非等値: 等値キーが無いので直積の9行を上限として推定し、実測は4行。
         let nlEstimate, nlActual =
-            compare "rows=3" "actual=4" "SELECT a.id, b.id FROM a JOIN b ON a.k < b.k"
+            compare "rows=9" "actual=4" "SELECT a.id, b.id FROM a JOIN b ON a.k < b.k"
 
         Assert.Contains("NestedLoop", nlEstimate)
         Assert.Contains("NestedLoop", nlActual)

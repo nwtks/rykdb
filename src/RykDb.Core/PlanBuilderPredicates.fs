@@ -135,8 +135,11 @@ module internal PlanBuilderPredicates =
         (leftRightTables: Set<string>)
         (bindings: SourceBinding list)
         =
+        let statsOf name = ExecContext.statsOf name ctx
+
         bindings
-        |> List.mapi (fun i b -> JoinBuild.buildScan ctx.Catalog (scanPredicates classified leftRightTables i b) b)
+        |> List.mapi (fun i b ->
+            JoinBuild.buildScan statsOf ctx.Catalog (scanPredicates classified leftRightTables i b) b)
         |> all
 
     /// 結合に取り込まれなかったWHERE述語。

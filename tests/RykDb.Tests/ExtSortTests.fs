@@ -11,7 +11,7 @@ open RykDb.TestHelpers
 /// スピルしない既定のバジェットで `OpsSort.sortBy` を呼ぶ。
 module private UnlimitedOps =
     let sortBy schema keys src =
-        OpsSort.sortBy MemoryBudget.Unlimited schema [] [] keys src
+        OpsSort.sortBy MemoryBudget.Unlimited schema [] [] keys None src
 
 /// 行の配列をOpにする（入れ子の配列推論を避けるため明示的に作る）。
 let private opOfRows (rows: Row list) = Op.ofArray (List.toArray rows)
@@ -184,3 +184,64 @@ let ``ExtSort.sortRows: 比較不能な型は呼び出し時にError`` () =
         ]
 
     expectErrorKind ErrorKind.TypeError "比較不能な型は Error" (UnlimitedOps.sortBy schema2 keys mixed)
+
+[<Fact>]
+let ``ExtSort.sortRowsWithLimit: 先頭n行だけを昇順で返す`` () =
+    let n = 100
+
+    let shuffled =
+        [ 0 .. n - 1 ]
+        |> List.map (fun i -> row [ SqlValue.Int(int64 ((i * 37 + 11) % n)); SqlValue.Int(int64 i) ])
+
+    let cmp (a: Row) (b: Row) =
+        match compareValues a.[0] b.[0] with
+        | Ok c -> c
+        | Error _ -> 0
+
+    let sorted =
+        ok (
+            ExtSort.sortRowsWithLimit
+                MemoryBudget.Unlimited
+                Map.empty
+                (fun _ _ -> DbOk Map.empty)
+                cmp
+                (Some 5)
+                (opOfRows shuffled)
+        )
+
+    let rows = ok (Op.toArray sorted)
+    Assert.Equal<int>(5, rows.Length)
+    Assert.Equal<int64 list>([ 0L; 1L; 2L; 3L; 4L ], [ for r in rows -> asInt r.[0] ])
+
+[<Fact>]
+let ``ExtSort.sortRowsWithLimit: スピルしても先頭n行を返す`` () =
+    withDir "extsort-topn-spill" (fun dir ->
+        let n = 200
+
+        let shuffled =
+            [ 0 .. n - 1 ]
+            |> List.map (fun i -> row [ SqlValue.Int(int64 ((i * 37 + 11) % n)); SqlValue.Int(int64 i) ])
+
+        let cmp (a: Row) (b: Row) =
+            match compareValues a.[0] b.[0] with
+            | Ok c -> c
+            | Error _ -> 0
+
+        let sorted =
+            ok (
+                ExtSort.sortRowsWithLimit
+                    (sortBudget dir 1L)
+                    Map.empty
+                    (fun _ _ -> DbOk Map.empty)
+                    cmp
+                    (Some 100)
+                    (opOfRows shuffled)
+            )
+
+        let rows = ok (Op.toArray sorted)
+        Assert.Equal<int>(100, rows.Length)
+
+        for i in 0 .. rows.Length - 1 do
+            Assert.Equal<int64>(int64 i, asInt rows.[i].[0])
+
+        assertNoLeftovers dir)

@@ -28,6 +28,11 @@ module internal ExtSort =
     [<Literal>]
     let private MaxFanIn = 32
 
+    /// メモリ上でtop-Nを保持する上限。
+    /// これ以下のLIMITは全件を溜めずに先頭n行だけを保持する。
+    [<Literal>]
+    let private TopNMaxLimit = 64
+
     /// runを走査台帳に登録して開く。
     let private openRun (budget: MemoryBudget) (path: string) = SpillRun.openTracked budget.Scope path
 
@@ -182,16 +187,42 @@ module internal ExtSort =
                     ret (Some(row, states))
 
     /// マージ済みのrunから行を順に返すOpを組み立てる。
-    let rec private mergeRuns (budget: MemoryBudget) (compareRows: Row -> Row -> int) (states: RunState array) =
-        Op.compute (fun () ->
-            match pull budget compareRows states with
-            | Error e -> OpStep.OpError e
-            | Ok None -> OpStep.OpDone
-            | Ok(Some(row, rest)) -> OpStep.OpRow(row, mergeRuns budget compareRows rest))
+    /// `limit` に達したら残りのrunを閉じ、一時ファイルを残さずに終了する。
+    let rec private mergeRuns
+        (budget: MemoryBudget)
+        (compareRows: Row -> Row -> int)
+        (limit: int option)
+        (states: RunState array)
+        =
+        match limit with
+        | Some n when n <= 0 ->
+            closeAll budget states
+            Op.Empty
+        | _ ->
+            Op.compute (fun () ->
+                match pull budget compareRows states with
+                | Error e -> OpStep.OpError e
+                | Ok None -> OpStep.OpDone
+                | Ok(Some(row, rest)) ->
+                    match limit with
+                    | Some 1 ->
+                        closeAll budget rest
+                        OpStep.OpRow(row, Op.Empty)
+                    | _ ->
+                        let nextLimit = limit |> Option.map (fun n -> n - 1)
+                        OpStep.OpRow(row, mergeRuns budget compareRows nextLimit rest))
 
-    /// 受け皿をメモリ上で整列する。
-    let private inMemory (compareRows: Row -> Row -> int) (buf: Row list) =
-        buf |> List.toArray |> Array.sortWith compareRows |> Op.ofArray
+    /// 受け皿をメモリ上で整列する（top-Nなら先頭だけを返す）。
+    let private inMemory (compareRows: Row -> Row -> int) (limit: int option) (buf: Row list) =
+        let sorted = buf |> List.toArray |> Array.sortWith compareRows
+
+        let limited =
+            match limit with
+            | Some n when n <= 0 -> [||]
+            | Some n when sorted.Length > n -> Array.sub sorted 0 n
+            | _ -> sorted
+
+        Op.ofArray limited
 
     /// fan-inを超えたrunを段階的にマージする。
     [<TailCall>]
@@ -231,10 +262,11 @@ module internal ExtSort =
                 err e
             | Ok path -> combine budget compareRows stamp nextSerial known (count + 1) (path :: outputs) rest
 
-    /// 残りの受け皿をrunとして書き出す。
+    /// 残りの受け皿をrunとして書き出す（top-Nなら整列後の先頭だけを残す）。
     let private flushBufferOf
         (budget: MemoryBudget)
         (compareRows: Row -> Row -> int)
+        (limit: int option)
         (stamp: string)
         (written: int)
         (buf: Row list)
@@ -243,13 +275,17 @@ module internal ExtSort =
         if List.isEmpty buf then
             ret paths
         else
-            SpillRun.writeRun budget.Directory stamp written compareRows (buf |> List.rev |> List.toArray)
+            buf
+            |> List.rev
+            |> List.toArray
+            |> SpillRun.writeRun budget.Directory stamp written compareRows limit
             |> Result.map (fun p -> paths @ [ p ])
 
     /// 確定したrunを段階的に減らしてマージOpを作る。
     let private mergeFinalRunsOf
         (budget: MemoryBudget)
         (compareRows: Row -> Row -> int)
+        (limit: int option)
         (stamp: string)
         (written: int)
         (runPaths: string list)
@@ -263,35 +299,40 @@ module internal ExtSort =
             | Error e ->
                 SpillRun.forget reduced
                 err e
-            | Ok states -> ret (mergeRuns budget compareRows states)
+            | Ok states -> ret (mergeRuns budget compareRows limit states)
 
     /// 入力の読み終わりにrunを確定してマージする。
     let private finish
         (budget: MemoryBudget)
         (compareRows: Row -> Row -> int)
+        (limit: int option)
         (stamp: string)
         (buf: Row list)
         (written: int)
         (paths: string list)
         =
         if List.isEmpty paths then
-            ret (inMemory compareRows buf)
+            ret (inMemory compareRows limit buf)
         else
-            match flushBufferOf budget compareRows stamp written buf paths with
+            match flushBufferOf budget compareRows limit stamp written buf paths with
             | Error e ->
                 SpillRun.forget paths
                 err e
-            | Ok runPaths -> mergeFinalRunsOf budget compareRows stamp written runPaths
+            | Ok runPaths -> mergeFinalRunsOf budget compareRows limit stamp written runPaths
 
-    /// 受け皿をrunとして書き出す。
+    /// 受け皿をrunとして書き出す（top-Nなら整列後の先頭だけを残す）。
     let private writeBufferRun
         (budget: MemoryBudget)
         (compareRows: Row -> Row -> int)
+        (limit: int option)
         (stamp: string)
         (written: int)
         (buf: Row list)
         =
-        SpillRun.writeRun budget.Directory stamp written compareRows (buf |> List.rev |> List.toArray)
+        buf
+        |> List.rev
+        |> List.toArray
+        |> SpillRun.writeRun budget.Directory stamp written compareRows limit
 
     /// 入力を1行ずつ受け、バジェット超過時にrunを書き出す（末尾再帰）。
     [<TailCall>]
@@ -299,6 +340,7 @@ module internal ExtSort =
         (budget: MemoryBudget)
         (check: 'S -> Row -> DbResult<'S>)
         (compareRows: Row -> Row -> int)
+        (limit: int option)
         (stamp: string)
         (buf: Row list)
         (bufBytes: int64)
@@ -311,7 +353,7 @@ module internal ExtSort =
         | OpStep.OpError e ->
             SpillRun.forget paths
             err e
-        | OpStep.OpDone -> finish budget compareRows stamp buf written paths
+        | OpStep.OpDone -> finish budget compareRows limit stamp buf written paths
         | OpStep.OpRow(row, tail) ->
             match check state row with
             | DbErr e ->
@@ -321,17 +363,82 @@ module internal ExtSort =
                 let size = int64 (ValueCodec.managedRowBytes row)
 
                 if not (List.isEmpty buf) && MemoryBudget.exceeded (budget.Sort, bufBytes + size) then
-                    match writeBufferRun budget compareRows stamp written buf with
+                    match writeBufferRun budget compareRows limit stamp written buf with
                     | Error e ->
                         SpillRun.forget paths
                         err e
                     | Ok p ->
-                        ingest budget check compareRows stamp [] 0L (written + 1) (p :: paths) state' (Op.emit row tail)
+                        ingest
+                            budget
+                            check
+                            compareRows
+                            limit
+                            stamp
+                            []
+                            0L
+                            (written + 1)
+                            (p :: paths)
+                            state'
+                            (Op.emit row tail)
                 else
-                    ingest budget check compareRows stamp (row :: buf) (bufBytes + size) written paths state' tail
+                    ingest budget check compareRows limit stamp (row :: buf) (bufBytes + size) written paths state' tail
+
+    /// 昇順の先頭リストへ1行を挿入し、上限を超えた末尾を落とす。
+    [<TailCall>]
+    let rec private insertBest (compareRows: Row -> Row -> int) (row: Row) (acc: Row list) (rest: Row list) =
+        match rest with
+        | [] -> List.rev (row :: acc)
+        | head :: tail ->
+            if compareRows row head < 0 then
+                List.rev acc @ (row :: rest)
+            else
+                insertBest compareRows row (head :: acc) tail
+
+    /// 入力を1回走査し、先頭n行だけをメモリに保持する。
+    [<TailCall>]
+    let rec private topNLoop
+        (check: 'S -> Row -> DbResult<'S>)
+        (compareRows: Row -> Row -> int)
+        (limit: int)
+        (state: 'S)
+        (best: Row list)
+        (next: Op)
+        =
+        match Op.next next with
+        | OpStep.OpError e -> err e
+        | OpStep.OpDone -> ret (Op.ofArray (Array.ofList best))
+        | OpStep.OpRow(row, tail) ->
+            match check state row with
+            | DbErr e -> err e
+            | DbOk state' ->
+                let inserted = insertBest compareRows row [] best
+
+                let limited =
+                    if List.length inserted > limit then
+                        List.truncate limit inserted
+                    else
+                        inserted
+
+                topNLoop check compareRows limit state' limited tail
 
     /// 入力を整列して返す。
     /// `budget.Sort` が負ならスピルせずメモリだけで整列する。
+    /// `limit` を指定すると先頭n行だけを残す（top-N）。
+    let sortRowsWithLimit
+        (budget: MemoryBudget)
+        (init: 'S)
+        (check: 'S -> Row -> DbResult<'S>)
+        (compareRows: Row -> Row -> int)
+        (limit: int option)
+        (src: Op)
+        =
+        match limit with
+        | Some n when n >= 0 && n <= TopNMaxLimit -> topNLoop check compareRows n init [] src
+        | _ ->
+            let stamp = System.Guid.NewGuid().ToString "N"
+            ingest budget check compareRows limit stamp [] 0L 0 [] init src
+
+    /// 入力を整列して返す（件数制限なし）。既存の呼び出し互換API。
     let sortRows
         (budget: MemoryBudget)
         (init: 'S)
@@ -339,5 +446,4 @@ module internal ExtSort =
         (compareRows: Row -> Row -> int)
         (src: Op)
         =
-        let stamp = System.Guid.NewGuid().ToString "N"
-        ingest budget check compareRows stamp [] 0L 0 [] init src
+        sortRowsWithLimit budget init check compareRows None src

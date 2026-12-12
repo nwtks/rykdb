@@ -33,7 +33,9 @@ module internal DmlCandidateScan =
             match Binder.qualify (Schema.ofTable schema.Name None schema) w with
             | Error _ -> ScanMethod.SeqScan, None
             | Ok qualified ->
-                match ScanPlanner.chooseScanMethod binding ctx.Catalog [ qualified ] with
+                let statsOf name = ExecContext.statsOf name ctx
+
+                match ScanPlanner.chooseScanMethod statsOf binding ctx.Catalog [ qualified ] with
                 | Ok method -> method, Some qualified
                 | Error _ -> ScanMethod.SeqScan, None
 

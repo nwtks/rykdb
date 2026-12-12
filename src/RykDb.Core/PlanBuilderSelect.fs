@@ -258,7 +258,8 @@ module internal PlanBuilderSelect =
         else
             result {
                 let! keys = qualifiedSortKeysOf schema stmt
-                return sortTreeOf ctx stmt schema keys tree
+                let orderedTree = JoinBuild.tryOrderedScan ctx stmt schema keys tree
+                return sortTreeOf ctx stmt schema keys orderedTree
             }
 
     /// SELECT項の式を修飾する。

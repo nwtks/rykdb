@@ -266,3 +266,109 @@ let ``CostModel.estimateRowsWith: 複合索引はprefix NDVを使う`` () =
 
     // prefix NDV 20 -> 5行（列NDVの積10*5なら2行）
     Assert.Equal(5.0, CostModel.estimateRowsWith statsOf scan)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: 等値キーの無い結合は直積で見積る`` () =
+    let left = Logical.Scan("people", ScanMethod.SeqScan)
+    let right = Logical.Scan("orders", ScanMethod.SeqScan)
+
+    let join =
+        Logical.Join(JoinKind.Inner, "orders", Expr.Binary(BinaryOp.Lt, pCol "id", oCol "oid"), left, right)
+
+    let statsOf name =
+        match name with
+        | "people" -> Some peopleStats
+        | "orders" -> Some ordersStats
+        | _ -> None
+
+    // 500 * 2000。以前はmin(500, 2000)=500だった。
+    Assert.Equal(1_000_000.0, CostModel.estimateRowsWith statsOf join)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: LEFT JOINは左行以上になる`` () =
+    let statsOf name =
+        match name with
+        | "people" -> Some peopleStats
+        | "empty" -> Some emptyStats
+        | _ -> None
+
+    let join =
+        Logical.Join(
+            JoinKind.Left,
+            "empty",
+            Expr.Binary(
+                BinaryOp.Eq,
+                pCol "id",
+                Expr.Column
+                    {
+                        Qualifier = Some "empty"
+                        Name = "id"
+                    }
+            ),
+            Logical.Scan("people", ScanMethod.SeqScan),
+            Logical.Scan("empty", ScanMethod.SeqScan)
+        )
+    // 右が0行でもLEFTは左500行を保持する。
+    Assert.Equal(500.0, CostModel.estimateRowsWith statsOf join)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: 選択性不明のセミ/アンチは既定の一致率を使う`` () =
+    let scan name = Logical.Scan(name, ScanMethod.SeqScan)
+    let semi = Logical.SemiJoin(Expr.Literal(Literal.Bool true), scan "t", scan "t")
+    let anti = Logical.AntiJoin(Expr.Literal(Literal.Bool true), scan "t", scan "t")
+
+    let statsOf name =
+        if name = "t" then
+            Some(tableStats "t" 1000L [ colStats "id" 1000L 0L None None ] [])
+        else
+            None
+
+    Assert.Equal(100.0, CostModel.estimateRowsWith statsOf semi)
+    Assert.Equal(900.0, CostModel.estimateRowsWith statsOf anti)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: 定数・OR・NOT・INを評価する`` () =
+    let statsOf name =
+        if name = "t" then Some valueStats else None
+
+    let scan = Logical.Scan("t", ScanMethod.SeqScan)
+
+    let v name =
+        Expr.Column { Qualifier = Some "t"; Name = name }
+
+    let filter e = Logical.Filter(e, scan)
+    Assert.Equal(500.0, CostModel.estimateRowsWith statsOf (filter (Expr.Literal(Literal.Bool true))))
+    Assert.Equal(0.0, CostModel.estimateRowsWith statsOf (filter (Expr.Literal(Literal.Bool false))))
+
+    let orPredicate =
+        Expr.Binary(
+            BinaryOp.Or,
+            Expr.Binary(BinaryOp.Eq, v "v", Expr.Literal(Literal.Int 1L)),
+            Expr.Binary(BinaryOp.Eq, v "v", Expr.Literal(Literal.Int 2L))
+        )
+    // 1/5 + 1/5 - 1/25 = 0.36 -> 180行
+    Assert.Equal(180.0, CostModel.estimateRowsWith statsOf (filter orPredicate), 9)
+
+    let notPredicate =
+        Expr.Unary(UnaryOp.Not, Expr.Binary(BinaryOp.Eq, v "v", Expr.Literal(Literal.Int 1L)))
+    // 1 - 1/5 = 0.8 -> 400行
+    Assert.Equal(400.0, CostModel.estimateRowsWith statsOf (filter notPredicate), 9)
+
+    let inPredicate =
+        Expr.InList(v "v", [ Expr.Literal(Literal.Int 1L); Expr.Literal(Literal.Int 2L) ], false)
+    // 2 * 1/5 = 0.4 -> 200行
+    Assert.Equal(200.0, CostModel.estimateRowsWith statsOf (filter inPredicate), 9)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: GROUP BYとDISTINCTはNDVで上限化する`` () =
+    let statsOf name =
+        if name = "t" then Some valueStats else None
+
+    let scan = Logical.Scan("t", ScanMethod.SeqScan)
+    let v = Expr.Column { Qualifier = Some "t"; Name = "v" }
+    let grouped = Logical.Aggregate([ v ], [], scan)
+    Assert.Equal(5.0, CostModel.estimateRowsWith statsOf grouped)
+
+    let projected = Logical.Project([ { Expression = v; Alias = None } ], scan)
+    let distinct = Logical.Distinct projected
+    Assert.Equal(5.0, CostModel.estimateRowsWith statsOf distinct)

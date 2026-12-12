@@ -1090,7 +1090,7 @@ module OpsFixtures =
         let filter = OpsFilter.filter
 
         let sortBy schema keys src =
-            OpsSort.sortBy MemoryBudget.Unlimited schema [] [] keys src
+            OpsSort.sortBy MemoryBudget.Unlimited schema [] [] keys None src
 
         let distinct = OpsDistinct.distinct MemoryBudget.Unlimited
         let aggregate = OpsAggregate.aggregate MemoryBudget.Unlimited
