@@ -11,6 +11,24 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
+[<Fact>]
+let ``Session: 解析キャッシュはDDL後のスキーマ変更を反映する`` () =
+    withSession "parse-cache" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (a INTEGER PRIMARY KEY)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1)"
+        // 1回目でASTがキャッシュされる。
+        let first = query db2 "SELECT * FROM t"
+        Assert.Equal<string array>([| "a" |], first.Columns)
+        Assert.Equal<int>(1, first.Rows.Length)
+        // DDLの後もキャッシュしたASTを再利用し、計画は新しいスキーマで組み立てる。
+        let db3 = exec db2 "ALTER TABLE t ADD COLUMN b INTEGER DEFAULT 7"
+        let second = query db3 "SELECT * FROM t"
+        Assert.Equal<string array>([| "a"; "b" |], second.Columns)
+        Assert.Equal<int64>(7L, asInt second.Rows.[0].[1])
+        // 同じSQLの再実行でも結果が変わらない。
+        let third = query db3 "SELECT * FROM t"
+        Assert.Equal<int>(1, third.Rows.Length))
+
 let private withDiskSession (tag: string) (f: Session -> unit) =
     withDir tag (fun dir ->
         let session = ok (Session.OpenWith dir)

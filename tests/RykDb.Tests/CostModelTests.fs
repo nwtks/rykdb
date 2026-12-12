@@ -69,7 +69,8 @@ let ``CostModel.estimateRowsWith: 一部の等値に統計が無くても既定�
         | "orders" -> Some ordersStats
         | _ -> None
 
-    // people.age = orders.vはNDVが無いので0.1で穴埋めする。
+    // people.age = orders.amountはorders.amountのNDVが無いので、
+    // 既知側 people.age の NDV 10 と既定0.1を掛けて 1/10 * 0.1 とする。
     let on =
         Expr.Binary(
             BinaryOp.And,
@@ -86,8 +87,28 @@ let ``CostModel.estimateRowsWith: 一部の等値に統計が無くても既定�
             Logical.Scan("orders", ScanMethod.SeqScan)
         )
 
-    // 500 * 2000 * (1/500) * 0.1 = 200
-    Assert.Equal(200.0, CostModel.estimateRowsWith statsOf join)
+    // 500 * 2000 * (1/500) * (1/10 * 0.1) = 20
+    Assert.Equal(20.0, CostModel.estimateRowsWith statsOf join, 9)
+
+[<Fact>]
+let ``CostModel.joinSelectivity: 片側だけ統計がある等値でも既定の0.1で穴埋めする`` () =
+    let statsOf name =
+        if name = "t" then Some valueStats else None
+
+    // t.v（統計あり） = 派生列（統計なし）。未修飾の列は直積にしない。
+    let on =
+        Expr.Binary(
+            BinaryOp.Eq,
+            Expr.Column { Qualifier = Some "t"; Name = "v" },
+            Expr.Column { Qualifier = Some "d"; Name = "k" }
+        )
+
+    let selectivity = CostModel.joinSelectivity statsOf on
+    Assert.True(selectivity.IsSome, "片側だけ統計がある等値の選択性が None になっています")
+
+    match selectivity with
+    | Some value -> Assert.Equal(1.0 / 5.0 * 0.1, value, 9)
+    | None -> ()
 
 [<Fact>]
 let ``CostModel.estimateRowsWith: 0行のテーブルにFilterを付けても0行`` () =
@@ -245,7 +266,46 @@ let ``CostModel.estimateRowsWith: ヒストグラムで範囲選択性を見る`
         )
 
     // 100行のうち10行が100。min/maxの線形補間なら50行になる。
-    Assert.Equal(10.0, CostModel.estimateRowsWith statsOf range, 9)
+    // 等頻度ヒストグラムの境界間（0と100）を線形補間すると約9.6行。
+    Assert.Equal(9.595959595959595, CostModel.estimateRowsWith statsOf range, 9)
+
+    // 同じバケットに入る狭い範囲でも0行にしない。
+    let narrow =
+        Logical.Filter(
+            Expr.Between(
+                Expr.Column { Qualifier = Some "t"; Name = "v" },
+                Expr.Literal(Literal.Int 40L),
+                Expr.Literal(Literal.Int 60L),
+                false
+            ),
+            scan
+        )
+
+    // 40..60 は境界 0 と 100 の間の 20%。0.202行 → 下限1行。
+    Assert.Equal(1.0, CostModel.estimateRowsWith statsOf narrow, 9)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: 範囲外の非定数述語は0行ではなく下限1行`` () =
+    let statsOf name =
+        if name = "t" then
+            Some(tableStats "t" 100L [ colStats "v" 10L 0L (Some 0.0) (Some 100.0) ] [])
+        else
+            None
+
+    let scan = Logical.Scan("t", ScanMethod.SeqScan)
+
+    let outside =
+        Logical.Filter(
+            Expr.Binary(BinaryOp.Gt, Expr.Column { Qualifier = Some "t"; Name = "v" }, Expr.Literal(Literal.Int 1000L)),
+            scan
+        )
+
+    // 統計上は0行だが、標本の最大値を超えた範囲を0行にして結合全体へ伝播させない。
+    Assert.Equal(1.0, CostModel.estimateRowsWith statsOf outside, 9)
+
+    // 定数のFALSEは本当に0行。
+    let constantFalse = Logical.Filter(Expr.Literal(Literal.Bool false), scan)
+    Assert.Equal(0.0, CostModel.estimateRowsWith statsOf constantFalse, 9)
 
 [<Fact>]
 let ``CostModel.estimateRowsWith: 複合索引はprefix NDVを使う`` () =
@@ -266,6 +326,34 @@ let ``CostModel.estimateRowsWith: 複合索引はprefix NDVを使う`` () =
 
     // prefix NDV 20 -> 5行（列NDVの積10*5なら2行）
     Assert.Equal(5.0, CostModel.estimateRowsWith statsOf scan)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: PkPrefixScanは主キー前置列のNDVで見積る`` () =
+    let statsOf name =
+        if name = "cp" then
+            Some(
+                tableStats
+                    "cp"
+                    1000L
+                    [
+                        colStats "a" 10L 0L None None
+                        colStats "b" 100L 0L None None
+                        colStats "c" 1000L 0L None None
+                    ]
+                    []
+            )
+        else
+            None
+
+    let one =
+        Logical.Scan("cp", ScanMethod.PkPrefixScan([ "a" ], [| SqlValue.Int 1L |]))
+
+    let two =
+        Logical.Scan("cp", ScanMethod.PkPrefixScan([ "a"; "b" ], [| SqlValue.Int 1L; SqlValue.Int 2L |]))
+
+    // 1000 / 10 = 100、1000 / (10*100) = 1
+    Assert.Equal(100.0, CostModel.estimateRowsWith statsOf one)
+    Assert.Equal(1.0, CostModel.estimateRowsWith statsOf two)
 
 [<Fact>]
 let ``CostModel.estimateRowsWith: 等値キーの無い結合は直積で見積る`` () =

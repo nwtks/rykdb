@@ -854,6 +854,96 @@ let ``SqlReference: ANALYZE SAMPLEはNDVを全体の行数へスケールする`
         Assert.Contains("rows=1", filterLine))
 
 [<Fact>]
+let ``SqlReference: 標本NDVは重複があればChao1で推定する`` () =
+    let counts (items: (string * int64) list) =
+        let d = System.Collections.Generic.Dictionary<string, int64>()
+        items |> List.iter (fun (k, v) -> d.[k] <- v)
+        d
+
+    // 63種類（1回37・2回18・3回8）。線形スケールなら6300だが、実際は100種類。
+    let mixed =
+        [
+            for i in 1..37 do
+                yield sprintf "s%d" i, 1L
+            for i in 1..18 do
+                yield sprintf "d%d" i, 2L
+            for i in 1..8 do
+                yield sprintf "t%d" i, 3L
+        ]
+    // 63 + 37^2 / (2*18) = 101.027...
+    Assert.Equal<int64>(101L, StatsCollector.estimateNdv 10000L 100L (counts mixed))
+
+    // 全値が1回ずつ（一意キー）なら線形スケールする。
+    let unique = [ for i in 1..100 -> sprintf "u%d" i, 1L ]
+    Assert.Equal<int64>(10000L, StatsCollector.estimateNdv 10000L 100L (counts unique))
+    // 全件解析なら観測値をそのまま使う。
+    Assert.Equal<int64>(100L, StatsCollector.estimateNdv 100L 100L (counts unique))
+
+[<Fact>]
+let ``SqlReference: ANALYZEのヒストグラムは主キー昇順でも低値に偏らない`` () =
+    withSession "analyze-histogram-order" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        let values =
+            [ for i in 1..4000 -> sprintf "(%d,%d)" i (i % 100) ] |> String.concat ","
+
+        let db2 = exec db1 (sprintf "INSERT INTO t VALUES %s" values)
+        let db3 = exec db2 "ANALYZE t"
+        let _, plan = ok (execSql db3 "EXPLAIN SELECT * FROM t WHERE id < 1000")
+        let lines = plan.Rows |> Array.map (fun row -> asText row.[0])
+        let filterLine = lines |> Array.find (fun line -> line.Contains "Filter(")
+        let rows = plannedRows filterLine
+        // 一様な4000行なら1000行。旧reservoirは1444行（36%高）だった。
+        Assert.InRange(rows, 850.0, 1150.0))
+
+[<Fact>]
+let ``SqlReference: ANALYZE SAMPLEのNDVで結合行数を過小評価しない`` () =
+    withSession "analyze-sample-join-ndv" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        let values =
+            [ for i in 1..4000 -> sprintf "(%d,%d)" i (i % 100) ] |> String.concat ","
+
+        let db2 = exec db1 (sprintf "INSERT INTO t VALUES %s" values)
+        let db3 = exec db2 "ANALYZE t SAMPLE 100"
+
+        let _, plan =
+            ok (execSql db3 "EXPLAIN SELECT COUNT(*) AS c FROM t a JOIN t b ON a.v = b.v")
+
+        let lines = plan.Rows |> Array.map (fun row -> asText row.[0])
+        let joinLine = lines |> Array.find (fun line -> line.Contains "Join(")
+        let rows = plannedRows joinLine
+        // vは100種類で各40行。結合は160000行。線形スケールでは約6000行と推定していた。
+        Assert.InRange(rows, 80000.0, 320000.0))
+
+[<Fact>]
+let ``SqlReference: 相関スカラーサブクエリのLEFT結合は直積で見積らない`` () =
+    withSession "decorrelate-scalar-estimate" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE p (id INTEGER PRIMARY KEY, g INTEGER)"
+
+        let pvalues =
+            [ for i in 1..100 -> sprintf "(%d,%d)" i (i % 10) ] |> String.concat ","
+
+        let db2 = exec db1 (sprintf "INSERT INTO p VALUES %s" pvalues)
+
+        let cvalues =
+            [ for i in 1..100 -> sprintf "(%d,%d)" i (i % 25) ] |> String.concat ","
+
+        let db3 = exec db2 "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER)"
+        let db4 = exec db3 (sprintf "INSERT INTO c VALUES %s" cvalues)
+        let db5 = exec db4 "ANALYZE p"
+        let db6 = exec db5 "ANALYZE c"
+
+        let _, plan =
+            ok (execSql db6 "EXPLAIN SELECT (SELECT MAX(c.id) FROM c WHERE c.pid = p.id) AS m FROM p")
+
+        let lines = plan.Rows |> Array.map (fun row -> asText row.[0])
+        let joinLine = lines |> Array.find (fun line -> line.Contains "Join(")
+        // 外側100行 × 内側25グループ = 2500（直積）ではなく、左100行。
+        Assert.Equal(100.0, plannedRows joinLine)
+        Assert.Contains("sel=", joinLine))
+
+[<Fact>]
 let ``SqlReference: ANALYZEは進捗を通知し、キャンセルできる`` () =
     withDir "analyze-cancel" (fun dir ->
         let progress = ResizeArray<string * int64>()

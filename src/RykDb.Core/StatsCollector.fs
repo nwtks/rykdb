@@ -61,6 +61,13 @@ module internal StatsCollector =
         else
             (n * totalRows + sampleSize / 2L) / sampleSize
 
+    /// reservoirの置換位置を求める。
+    /// LCGの状態をそのまま `% bound` に使うと下位ビットの周期が短く、
+    /// 置換されるスロットが偏る（昇順の主キーでヒストグラムが低値側に寄る）。
+    /// `Hashing.mix` で攪拌してから剰余を取る。
+    let private randomIndex (state: int64) (bound: int64) =
+        int (Hashing.mix (uint64 state) % uint64 bound)
+
     /// 2回以上現れた値を多い順に最大mcvLimit個返す（件数は標本→全体へスケール）。
     let private frequentValues
         (mcvLimit: int)
@@ -82,17 +89,40 @@ module internal StatsCollector =
         else
             (nulls * totalRows + sampleSize / 2L) / sampleSize
 
-    /// 標本の異なり値を全体へ線形スケールする。
-    /// 標本が全体と同じか、全体が標本以下なら観測値をそのまま使う。
-    /// 結果は全体の行数を超えない。
-    let private scaleNdv (totalRows: int64) (sampleSize: int64) (ndv: int64) =
-        if sampleSize <= 0L || sampleSize >= totalRows || ndv <= 0L then
-            ndv
-        else
-            let scaled =
-                float ndv * float totalRows / float sampleSize |> System.Math.Round |> int64
+    /// 標本の異なり値数を全体へ推定する。
+    /// 単純な線形スケール（観測NDV × 全体行数 ÷ 標本行数）は、
+    /// 観測NDVが標本サイズに近い列（重複の多い列）で大きく過大評価する。
+    /// 重複があればChao1推定量、全値が1回ずつなら線形スケールを使う。
+    /// 結果は観測値以上・全体の行数以下に収める。
+    let estimateNdv
+        (totalRows: int64)
+        (sampleSize: int64)
+        (counts: System.Collections.Generic.Dictionary<string, int64>)
+        =
+        let sampled = int64 counts.Count
 
-            min totalRows (max ndv scaled)
+        if sampleSize <= 0L || sampleSize >= totalRows || sampled <= 0L then
+            sampled
+        else
+            let singletons, doubletons =
+                counts
+                |> Seq.fold
+                    (fun (f1: int64, f2: int64) kv ->
+                        if kv.Value = 1L then f1 + 1L, f2
+                        elif kv.Value = 2L then f1, f2 + 1L
+                        else f1, f2)
+                    (0L, 0L)
+
+            let estimate =
+                if doubletons > 0L then
+                    float sampled + float singletons * float singletons / (2.0 * float doubletons)
+                elif singletons = sampled then
+                    float sampled * float totalRows / float sampleSize
+                else
+                    float sampled + float singletons * float (singletons - 1L) / 2.0
+
+            let rounded = int64 (System.Math.Round estimate)
+            min totalRows (max sampled rounded)
 
     /// 統計収集で共有する可変のアキュムレータ一式。
     /// 1回のANALYZEの間だけ使う（モジュールスコープには置かない）。
@@ -111,7 +141,7 @@ module internal StatsCollector =
             /// reservoirの乱数状態。
             NumericRng: System.Collections.Generic.Dictionary<int, int64>
             /// 索引・索引列の位置・prefixごとのキー集合。
-            Indexes: (IndexDefinition * int array * System.Collections.Generic.HashSet<string> array) list
+            Indexes: (IndexDefinition * int array * System.Collections.Generic.Dictionary<string, int64> array) list
         }
 
     /// 索引ごとの列位置とprefixキー集合を作る（解決できない索引は除外）。
@@ -128,7 +158,7 @@ module internal StatsCollector =
                 Some(
                     index,
                     positions |> List.choose id |> Array.ofList,
-                    Array.init index.Columns.Length (fun _ -> System.Collections.Generic.HashSet<string>())
+                    Array.init index.Columns.Length (fun _ -> System.Collections.Generic.Dictionary<string, int64>())
                 ))
 
     /// テーブルの列と索引からアキュムレータを作る。
@@ -205,8 +235,7 @@ module internal StatsCollector =
         else
             let state = nextRandom (sampleStateOf rng position)
             rng.[position] <- state
-            // 符号付きint64の `%` は負を返し得るので、uint64へ読み替えて剰余を取る。
-            let j = int (uint64 state % uint64 seen)
+            let j = randomIndex state seen
 
             if j < limit then
                 replaceSample samples position j v
@@ -225,7 +254,7 @@ module internal StatsCollector =
 
     /// 索引キーの1列分を集合へ加え、アキュムレータを進める。
     let private addIndexKeyPart
-        (sets: System.Collections.Generic.HashSet<string> array)
+        (sets: System.Collections.Generic.Dictionary<string, int64> array)
         (row: Row)
         (key: string, k: int)
         (pos: int)
@@ -233,7 +262,7 @@ module internal StatsCollector =
         if pos < row.Length then
             let part = SqlLiteral.toSqlLiteral row.[pos]
             let next = key + string part.Length + ":" + part
-            sets.[k].Add next |> ignore
+            bumpCount sets.[k] next
             next, k + 1
         else
             key, k + 1
@@ -241,7 +270,7 @@ module internal StatsCollector =
     /// 索引1本分のキー集合へ行の値を加える。
     let private accumulateIndexKeys
         (positions: int array)
-        (sets: System.Collections.Generic.HashSet<string> array)
+        (sets: System.Collections.Generic.Dictionary<string, int64> array)
         (row: Row)
         =
         positions |> Array.fold (addIndexKeyPart sets row) ("", 0) |> ignore
@@ -334,7 +363,7 @@ module internal StatsCollector =
                         reservoir.[sampleCount] <- row
                         sampleScan cancel progress tableName reservoir count (sampleCount + 1) rng rest
                     else
-                        let j = int (uint64 rng % uint64 count)
+                        let j = randomIndex rng count
 
                         if j < capacity then
                             reservoir.[j] <- row
@@ -404,7 +433,7 @@ module internal StatsCollector =
 
         {
             Name = col.Name
-            NDV = scaleNdv totalRows sampleSize (int64 acc.ColumnSets.[i].Count)
+            NDV = estimateNdv totalRows sampleSize acc.ColumnSets.[i]
             Nulls = scaleNulls totalRows sampleSize nulls
             Min = minValue
             Max = maxValue
@@ -431,14 +460,14 @@ module internal StatsCollector =
     let private indexStatsOf
         (totalRows: int64)
         (sampleSize: int64)
-        (index: IndexDefinition, _, sets: System.Collections.Generic.HashSet<string> array)
+        (index: IndexDefinition, _, sets: System.Collections.Generic.Dictionary<string, int64> array)
         =
         {
             Name = index.IndexName
             Columns = index.Columns
             PrefixNDV =
                 sets
-                |> Array.map (fun set -> scaleNdv totalRows sampleSize (int64 set.Count))
+                |> Array.map (fun set -> estimateNdv totalRows sampleSize set)
                 |> List.ofArray
         }
 

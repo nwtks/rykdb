@@ -158,7 +158,8 @@ let ``ScanPlanner.chooseScanMethod: 複合主キーは全列一致のときだ�
 
         // 先頭1列だけの一致は主キー前置走査
         match ok (ScanPlanner.chooseScanMethod (fun _ -> None) b Catalog.Empty [ eq "a" (Literal.Int 1L) ]) with
-        | ScanMethod.PkPrefixScan values ->
+        | ScanMethod.PkPrefixScan(columns, values) ->
+            Assert.Equal<string list>([ "a" ], columns)
             Assert.Equal<int>(1, values.Length)
             Assert.Equal<int64>(1L, asInt values.[0])
         | m -> failActual "PkPrefixScan ではない" m

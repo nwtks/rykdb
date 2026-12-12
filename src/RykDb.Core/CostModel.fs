@@ -284,6 +284,8 @@ module internal CostModel =
                 match joinStatsFor statsOf leftTable leftName, joinStatsFor statsOf rightTable rightName with
                 | Some(sa, ca), Some(sb, cb) when ca.NDV > 0L && cb.NDV > 0L ->
                     Some((1.0 - nullRate sa ca) * (1.0 - nullRate sb cb) / float (max ca.NDV cb.NDV))
+                | Some(sa, ca), _ when ca.NDV > 0L -> Some((1.0 - nullRate sa ca) / float ca.NDV * DefaultSelectivity)
+                | _, Some(sb, cb) when cb.NDV > 0L -> Some((1.0 - nullRate sb cb) / float cb.NDV * DefaultSelectivity)
                 | _ -> None)
 
         if perColumn |> List.forall Option.isSome then
@@ -446,13 +448,37 @@ module internal CostModel =
             | Some selectivity -> selectivity
             | None -> literalEqualitySelectivityOf statsOf defaultSelectivity a b
 
-    /// ヒストグラムの累積分布を返す（未収集ならNone）。
-    let private histogramCdf (histogram: 'a list) (v: 'a) =
-        if List.isEmpty histogram then
-            None
+    /// ヒストグラムの境界から、`v` 以下の最後の境界位置を後ろ向きに探す。
+    /// 境界は昇順（`StatsCollector` がソート済みの標本から作る）なので、
+    /// `v` より大きい境界を飛ばした位置が `v` の属するバケットになる。
+    [<TailCall>]
+    let rec private histogramIndexBelow (values: float array) (v: float) (i: int) =
+        if i > 0 && values.[i] > v then
+            histogramIndexBelow values v (i - 1)
         else
-            let below = histogram |> List.filter (fun x -> x <= v) |> List.length
-            Some(float below / float histogram.Length)
+            i
+
+    /// ヒストグラムの累積分布を返す（未収集ならNone）。
+    /// 等頻度ヒストグラムの境界は `バケット数 + 1` 個ある。
+    /// 境界の間は線形補間する（区分一定だと狭い範囲が同じバケットに落ちたとき0になり、
+    /// 0行の推定が結合全体へ伝播する）。
+    let private histogramCdf (histogram: float list) (v: float) =
+        match histogram with
+        | [] -> None
+        | [ single ] -> Some(if v < single then 0.0 else 1.0)
+        | _ ->
+            let values = Array.ofList histogram
+            let last = values.Length - 1
+
+            if v <= values.[0] then
+                Some 0.0
+            elif v >= values.[last] then
+                Some 1.0
+            else
+                let i = histogramIndexBelow values v (last - 1)
+                let span = values.[i + 1] - values.[i]
+                let fraction = if span <= 0.0 then 0.0 else (v - values.[i]) / span
+                Some((float i + fraction) / float last)
 
     /// ヒストグラムの累積分布から範囲選択性を求める。
     let private cdfSelectivityOf (op: BinaryOp) (cdf: float) (rangeSelectivity: float) =
@@ -788,13 +814,30 @@ module internal CostModel =
         else
             max 1.0 (rows / RangeScanRowsDivisor)
 
+    /// 複合主キーの前置等値の行数。
+    /// 前置列の NDV の積で割る（統計が欠けた列は 1/10 で穴埋めする）。
+    let pkPrefixRowsOf (rows: float) (stats: TableStats) (columns: string list) =
+        if rows <= 0.0 || List.isEmpty columns then
+            0.0
+        else
+            let selectivity =
+                columns
+                |> List.fold
+                    (fun acc name ->
+                        match stats.Columns |> List.tryFind (fun c -> SqlName.equal c.Name name) with
+                        | Some column when column.NDV > 0L -> acc / float column.NDV
+                        | _ -> acc * DefaultSelectivity)
+                    1.0
+
+            max 1.0 (rows * selectivity)
+
     /// 統計がある走査の基本行数。
     let private scanRowsWithStatsOf (stats: TableStats) =
         let rows = float stats.RowCount
 
         function
         | ScanMethod.PkLookup _ -> 1.0
-        | ScanMethod.PkPrefixScan _ -> rangeScanRowsOf rows
+        | ScanMethod.PkPrefixScan(columns, _) -> pkPrefixRowsOf rows stats columns
         | ScanMethod.PkInLookup keys ->
             if rows <= 0.0 then
                 0.0
@@ -816,7 +859,7 @@ module internal CostModel =
     let private scanRowsWithoutStatsOf =
         function
         | ScanMethod.PkLookup _ -> 1.0
-        | ScanMethod.PkPrefixScan _ -> RangeScanBaseRows
+        | ScanMethod.PkPrefixScan(columns, _) -> max 1.0 (SeqScanBaseRows / float (pown 10 columns.Length))
         | ScanMethod.PkInLookup keys -> max 1.0 (float keys.Length)
         | ScanMethod.IndexLookup _ -> IndexLookupBaseRows
         | ScanMethod.IndexInLookup(_, keys) -> max 1.0 (float keys.Length * IndexLookupBaseRows)
@@ -889,16 +932,22 @@ module internal CostModel =
         | leaf -> estimateBaseRows statsOf leaf :: values, []
 
     /// フィルタの選択性を値スタックへ適用する（値が無ければ1を積む）。
+    /// 非定数述語の選択性が0でも、入力が1行以上なら下限1行にする
+    /// （標本統計の最大値より上の範囲などで0行を結合全体へ伝播させない）。
     let private applyFilterValues (statsOf: string -> TableStats option) (predicate: Expr) =
         function
         | v :: tail ->
             let selectivity = filterSelectivity statsOf predicate
 
             let filtered =
-                if v <= 0.0 || selectivity <= 0.0 then
+                if v <= 0.0 then
                     0.0
-                else
+                elif selectivity > 0.0 then
                     max 1.0 (v * selectivity)
+                else
+                    match constantTruthSelectivity predicate with
+                    | Some _ -> 0.0
+                    | None -> 1.0
 
             filtered :: tail
         | [] -> [ 1.0 ]

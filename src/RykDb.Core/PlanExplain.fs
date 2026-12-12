@@ -48,7 +48,7 @@ module internal PlanExplain =
         function
         | ScanMethod.SeqScan -> sprintf "%s, SeqScan" name
         | ScanMethod.PkLookup values -> sprintf "%s, PkLookup(%s)" name (explainValuesText values)
-        | ScanMethod.PkPrefixScan prefix -> sprintf "%s, PkPrefixScan(%s)" name (explainValuesText prefix)
+        | ScanMethod.PkPrefixScan(_, prefix) -> sprintf "%s, PkPrefixScan(%s)" name (explainValuesText prefix)
         | ScanMethod.PkInLookup keys -> sprintf "%s, PkInLookup(%s)" name (explainKeyListText keys)
         | ScanMethod.IndexInLookup(index, keys) ->
             sprintf "%s, IndexInLookup(%s, %s)" name index (explainKeyListText keys)

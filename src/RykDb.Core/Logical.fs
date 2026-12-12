@@ -13,7 +13,7 @@ type internal ScanMethod =
     | PkLookup of SqlValue array
     /// 主キーの前置等値（複合主キーの先頭から連続する列の等値）。
     /// 例: 主キー `(a, b, c)` に `WHERE a = 1` は `[1]`、`WHERE a = 1 AND b = 2` は `[1; 2]`。
-    | PkPrefixScan of SqlValue array
+    | PkPrefixScan of columns: string list * prefix: SqlValue array
     /// 主キーの IN リスト（各要素は主キー全列の値）。NULLは含めない。
     | PkInLookup of SqlValue array array
     /// 索引の IN リスト（各要素は索引の先頭から連続する等値列の値）。

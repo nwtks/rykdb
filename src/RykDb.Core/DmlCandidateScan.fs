@@ -119,7 +119,7 @@ module internal DmlCandidateScan =
                 | Some r -> return Op.ofRow r
                 | None -> return Op.Empty
             }
-        | ScanMethod.PkPrefixScan prefix ->
+        | ScanMethod.PkPrefixScan(_, prefix) ->
             RowDml.scanByPrimaryKeyPrefixWithTxnMask ctx.Store schema prefix 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
         | ScanMethod.PkInLookup keys ->
             keys

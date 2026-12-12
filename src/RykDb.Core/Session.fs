@@ -191,6 +191,13 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 接続だけが持つ状態（Open / Closed、実行中のtransaction）。
     let mutable local = LocalSession.Open TxnState.None
 
+    /// パラメータなしSQLの解析結果キャッシュ（計画は毎回組み立てる）。
+    /// ASTはスキーマに依存しないので、DDLの後も安全に再利用できる。
+    let parseCache = System.Collections.Generic.Dictionary<string, Statement list>()
+
+    /// 解析結果キャッシュの上限（超えたら全消し）。
+    let parseCacheCapacity = 128
+
     /// 実行中の読み取り数（Closeは0になるまで待つ）。
     let mutable readers = 0
 
@@ -315,6 +322,24 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         else
             validateParameter parameters 0
 
+    /// SQLを解析する（パラメータなしのときは接続内でキャッシュする）。
+    /// キャッシュするのはASTだけで、計画は毎回現在のカタログ・統計から組み立てる。
+    let parseStatementsFor (parameters: SqlValue array) (sql: string) =
+        if parameters.Length = 0 then
+            lock stateGate (fun () ->
+                match parseCache.TryGetValue sql with
+                | true, statements -> ret statements
+                | false, _ ->
+                    Parser.parseStatements sql
+                    >>= fun statements ->
+                        if parseCache.Count >= parseCacheCapacity then
+                            parseCache.Clear()
+
+                        parseCache.[sql] <- statements
+                        ret statements)
+        else
+            Parser.parseStatementsWith parameters sql
+
     /// 読み取りの入口。
     /// closedならエラー、transaction中ならNone（接続内で直列化する経路へ）。
     /// スナップショット取得とreadersの加算を同じロック区間で行う
@@ -383,7 +408,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                 >>= fun () ->
                     let parameters = SqlValue.copyRow parameters
 
-                    match Parser.parseStatementsWith parameters sql with
+                    match parseStatementsFor parameters sql with
                     | Ok [ Statement.Select stmt ] -> openReaderOnSnapshot baseLimits stmt
                     | Ok _ -> ret None
                     | Error e -> err e
@@ -544,7 +569,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             >>= fun () ->
                 let parameters = SqlValue.copyRow parameters
 
-                Parser.parseStatementsWith parameters sql
+                parseStatementsFor parameters sql
                 >>= fun statements ->
                     match host.DurabilityFailure with
                     | Some e when not (List.forall isClosingStatement statements) -> err e

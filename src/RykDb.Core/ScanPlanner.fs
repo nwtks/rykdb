@@ -351,7 +351,7 @@ module internal ScanPlanner =
             if List.isEmpty prefix then
                 None
             else
-                Some(ScanMethod.PkPrefixScan(Array.ofList prefix))
+                Some(ScanMethod.PkPrefixScan(List.take prefix.Length pkNames, Array.ofList prefix))
 
     /// ORの連鎖を左から順に平坦化する（明示スタック）。
     [<TailCall>]
@@ -496,11 +496,7 @@ module internal ScanPlanner =
         =
         function
         | ScanMethod.PkLookup _ -> 1.0
-        | ScanMethod.PkPrefixScan _ ->
-            if stats.RowCount <= 0L then
-                0.0
-            else
-                max 1.0 (float stats.RowCount / 10.0)
+        | ScanMethod.PkPrefixScan(columns, _) -> CostModel.pkPrefixRowsOf (float stats.RowCount) stats columns
         | ScanMethod.PkInLookup keys ->
             if stats.RowCount <= 0L then
                 0.0
@@ -678,7 +674,7 @@ module internal ScanPlanner =
         match method with
         | ScanMethod.PkLookup values ->
             scanMatches (b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)) values name value
-        | ScanMethod.PkPrefixScan prefix ->
+        | ScanMethod.PkPrefixScan(_, prefix) ->
             scanMatches (b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)) prefix name value
         | ScanMethod.IndexLookup(indexName, values) ->
             Catalog.findIndex indexName catalog

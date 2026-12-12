@@ -75,10 +75,12 @@ module internal DecorrelateScalar =
         | _ -> None
 
     /// スカラー相関集約の相関キー列。
+    /// 修飾子を付けて、結合の選択性見積りが「未修飾の列」として
+    /// 直積に落とさないようにする（外側のキー側の NDV は使える）。
     let private corrKeyColumn (slot: int) (childSchema: Schema) (innerKey: Expr) =
         {
             Name = DecorrelateShared.scalarKeyColumnName slot
-            Qualifier = None
+            Qualifier = Some DecorrelateShared.ScalarPrefix
             DataType = columnTypeOf childSchema innerKey
         }
 
@@ -86,7 +88,7 @@ module internal DecorrelateScalar =
     let private corrValColumn (slot: int) (childSchema: Schema) (arg: Expr) (f: AggFunc) =
         {
             Name = DecorrelateShared.scalarValueColumnName slot
-            Qualifier = None
+            Qualifier = Some DecorrelateShared.ScalarPrefix
             DataType = aggregateResultType (columnTypeOf childSchema arg) f
         }
 
@@ -160,14 +162,14 @@ module internal DecorrelateScalar =
         let keyRef =
             Expr.Column
                 {
-                    Qualifier = None
+                    Qualifier = Some DecorrelateShared.ScalarPrefix
                     Name = DecorrelateShared.scalarKeyColumnName slot
                 }
 
         let valueRef =
             Expr.Column
                 {
-                    Qualifier = None
+                    Qualifier = Some DecorrelateShared.ScalarPrefix
                     Name = DecorrelateShared.scalarValueColumnName slot
                 }
 

@@ -300,7 +300,7 @@ module internal OptimizerJoinExec =
         function
         | ScanMethod.SeqScan -> ExecContext.tableMasked ctx name limit mask
         | ScanMethod.PkLookup values -> ExecContext.byPrimaryKeyMasked ctx name values mask
-        | ScanMethod.PkPrefixScan prefix -> ExecContext.pkPrefixMasked ctx name prefix limit mask
+        | ScanMethod.PkPrefixScan(_, prefix) -> ExecContext.pkPrefixMasked ctx name prefix limit mask
         | ScanMethod.PkInLookup keys -> pkInOp ctx name keys mask limit
         | ScanMethod.IndexInLookup(indexName, keys) -> indexInOp ctx name indexName keys mask limit preFilter
         | ScanMethod.IndexLookup(indexName, values) -> indexLookupOp ctx name indexName values limit mask preFilter
