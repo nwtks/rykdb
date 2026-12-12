@@ -87,6 +87,7 @@
     <Compile Include="CommitDurabilityTests.fs" />
     <Compile Include="DatabaseHostTests.fs" />
     <Compile Include="SessionTests.fs" />
+    <Compile Include="CancellationTests.fs" />
     <Compile Include="SessionPoolTests.fs" />
     <Compile Include="DatabaseTests.fs" />
     <Compile Include="ScanOptimizationTests.fs" />

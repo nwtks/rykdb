@@ -1134,6 +1134,32 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 `集約: キー順入力のストリーミング集約は空入力をGROUP BY無しの1行にする` /
 `distinct: キー順入力のストリーミング重複除去は隣接する重複を落とす`。
 
+### INV-78: キャンセルは部分結果を返さず、成功時の結果を変えない
+
+実行中の文は呼び出し側の`CancellationToken`で中断できる。
+中断は協調的で、結果を返す直前ではなく行を生成する境界で判定する。
+
+- 中断した実行は`Cancelled`を返し、部分結果を返さない。
+- キャンセルされていないときの結果と資源の寿命は、トークンを渡さない場合と同じである。
+- トークンが`CanBeCanceled`でなければ、キャンセル確認を挿入しない（通常経路の割当を増やさない）。
+- `UPDATE` / `DELETE`は候補の収集より後では中断せず、部分更新を残さない。
+- 中断した`ANALYZE`は統計を更新しない。
+- 実行中の読み取りを中断しても、snapshot登録と走査の資源は1回だけ解放される（INV-01）。
+- 呼び出し単位のトークンは`SessionOptions.Cancel`より優先され、その呼び出しだけに効く。
+
+担保: `ResultLimits.Cancel` / `ExecContext.Cancel` / `ExecContext.cancellable`、
+`Op.cancellable`、`OptimizerJoinExec.execScan`、`DmlCandidateScan.prepare`、
+`StatsCollector.consumeScan` / `sampleScan`。
+
+回帰: `キャンセル: キャンセル済みトークンのSELECTはCancelledを返し部分結果を返さない` /
+`キャンセル: 有効なトークンは結果を変えない` /
+`キャンセル: ストリーミング読み取りは残りの読み取りがCancelledになる` /
+`キャンセル: EXPLAIN ANALYZEもキャンセルできる` /
+`キャンセル: UPDATEの候補走査を中断しても行は書き換わらない` /
+`キャンセル: SessionOptionsのトークンはSELECTにも効く` /
+`キャンセル: キャンセル済みトークンでも構文エラーは構文エラーになる` /
+`Op.cancellable: 間隔ごとに確認し、キャンセル済みならCancelledを返す`。
+
 ## 既知の未対応
 
 ### 番号の統一

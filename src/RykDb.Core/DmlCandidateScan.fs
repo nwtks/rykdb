@@ -229,7 +229,12 @@ module internal DmlCandidateScan =
             qualifiedWhere |> Option.bind (coveredPreFilter schema indexName)
 
         let scan = dmlCandidateScanMasked schema method ctx preFilterOf
-        (fun mask -> scan mask >>= narrowDmlCandidates schema sources ctx), qualifiedWhere
+
+        (fun mask ->
+            scan mask
+            >>= narrowDmlCandidates schema sources ctx
+            |> Result.map (ExecContext.cancellable ctx)),
+        qualifiedWhere
 
     /// WHEREを解決し、絞り込み用の走査と残りのWHEREを作る。
     let prepare (schema: TableSchema) (target: Schema) (where: Expr option) (ctx: ExecContext) =

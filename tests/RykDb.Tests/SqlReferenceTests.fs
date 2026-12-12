@@ -875,11 +875,11 @@ let ``SqlReference: ANALYZEは進捗を通知し、キャンセルできる`` ()
 
         let options =
             { SessionOptions.Default with
-                CancelAnalysis = cts.Token
+                Cancel = cts.Token
             }
 
         let s2 = ok (Session.OpenWithSync(dir, options))
-        expectErrorKind ErrorKind.CapacityError "キャンセル済みの ANALYZE" (execSql s2 "ANALYZE t")
+        expectErrorKind ErrorKind.Cancelled "キャンセル済みの ANALYZE" (execSql s2 "ANALYZE t")
         ok (s2.Close()) |> ignore)
 
 [<Fact>]

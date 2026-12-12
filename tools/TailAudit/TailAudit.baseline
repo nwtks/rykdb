@@ -9,6 +9,7 @@ src/RykDb.Core/Expr.fs|rewriteLoop|rewriteLoop|call
 src/RykDb.Core/ExtSort.fs|mergeRuns|mergeRuns|call
 src/RykDb.Core/JoinBuild.fs|foldBushy|foldBushy|call
 src/RykDb.Core/Op.fs|append|append|call
+src/RykDb.Core/Op.fs|cancellableLoop|cancellableLoop|call
 src/RykDb.Core/Op.fs|filterSeekMatch|filterSeekMatch|call
 src/RykDb.Core/Op.fs|map|map|call
 src/RykDb.Core/Op.fs|rowsFromResize|rowsFromResize|call

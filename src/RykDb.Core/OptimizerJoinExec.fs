@@ -327,8 +327,17 @@ module internal OptimizerJoinExec =
         | hint -> opOfScanMethod ctx name mask (defaultArg hint 0) preFilter method
 
     /// 走査ノードをOpに変換する（件数ヒントと列マスクを適用）。
-    let execScan (node: 'a) (ctx: ExecContext) (name: string) (method: ScanMethod) (preFilter: Expr option) =
-        opOfScanHint ctx name (scanMaskFor node ctx name) method preFilter
+    /// キャンセルが指定されていれば、行を返す境界で確認する。
+    let execScan
+        (node: 'a)
+        (ctx: ExecContext)
+        (name: string)
+        (method: ScanMethod)
+        (preFilter: Expr option)
+        (hint: int option)
+        =
+        opOfScanHint ctx name (scanMaskFor node ctx name) method preFilter hint
+        |> Result.map (ExecContext.cancellable ctx)
 
     /// 索引で右行を引き、必要なら非被覆列をfetchする。
     let private lookupIndexRows

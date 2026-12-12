@@ -1089,6 +1089,25 @@ F#の`seq { }`は列挙子を内部状態として持つため使わず、
 演算子はエラーを即時に伝播して列挙を終了する。
 構築時に作った作業用コレクションだけを演算子の中に保持する。
 
+#### キャンセルとタイムアウト
+
+クエリのキャンセルは協調的に行う。
+トークンは`ResultLimits.Cancel`から`ExecContext.Cancel`へ渡り、
+走査を組み立てる`OptimizerJoinExec.execScan`と`DmlCandidateScan`が
+`Op.cancellable`で包む。
+
+- 確認は走査が行を返すたびに一定間隔（1024行）で行う。
+  フィルタで行を捨てている間も進むので、全行を捨てる走査も止まる。
+- トークンが`CanBeCanceled`でなければOpを包まない（通常経路の割当を増やさない）。
+- キャンセルは`Cancelled`として返し、部分結果を返さない。
+- `UPDATE` / `DELETE`は候補を集めてから書き込むため、候補収集の中断で部分更新は残らない。
+- `ANALYZE`は `StatsCollector` が進捗間隔で確認し、統計を適用せずに`Cancelled`を返す。
+- 解析と計画の途中（構文解析・結合順の選択）は中断できない。
+  計画時に評価される非相関サブクエリの走査はキャンセルできる。
+- 呼び出し単位のトークン（`Execute(sql, cancel)` / `TryOpenReader(sql, cancel)`）は
+  `SessionOptions.Cancel`より優先され、その呼び出しだけに効く。
+  `CancellationTokenSource.CancelAfter`と組み合わせるとタイムアウトになる。
+
 #### DMLと制約検査
 
 INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時にまとめて反映する。
@@ -2099,7 +2118,9 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 - `SessionOptions`で結果上限・作業メモリ・ソートバッファ・退避先を指定できる（既定値は§5.3）。
   `Decorrelate = false`で相関サブクエリのdecorrelationを無効化できる
   （診断・A/B用。結果は変わらない）。
-  `ANALYZE`の進捗通知（`OnAnalyzeProgress`）とキャンセル（`CancelAnalysis`）も指定する。
+  `ANALYZE`の進捗通知（`OnAnalyzeProgress`）と、全実行の既定キャンセル（`Cancel`）も指定する。
+- `Execute(sql, cancel)` / `TryOpenReader(sql, cancel)`は呼び出し単位のキャンセルトークンを受け取る
+  （`SessionOptions.Cancel`より優先。§5.2「キャンセルとタイムアウト」）。
 - `TryOpenReader`は単一SELECTを1行ずつ読み、結果上限を適用しない。
 - `Execute`は複数文を順に実行する。結果を返す文が1つだけならその結果、それ以外は`RowsAffected`の合計を返す。
 

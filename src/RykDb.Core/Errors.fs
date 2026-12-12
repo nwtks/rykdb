@@ -30,6 +30,8 @@ type ErrorKind =
     | ConflictError
     /// ファイルI/Oの失敗
     | IoError
+    /// 呼び出し側が要求したキャンセル（`CancellationToken`）で中断した
+    | Cancelled
     /// 内部不整合。バグの兆候
     | InternalError
 
@@ -88,6 +90,9 @@ module DbError =
 
     /// write-write競合などの同時実行衝突。
     let inline conflict (message: string) = create ErrorKind.ConflictError message
+
+    /// 呼び出し側のキャンセル要求による中断。
+    let inline cancelled (message: string) = create ErrorKind.Cancelled message
 
     /// 内部不整合（バグの兆候）。
     let inline internalError (message: string) = create ErrorKind.InternalError message

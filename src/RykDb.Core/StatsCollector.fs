@@ -276,7 +276,7 @@ module internal StatsCollector =
         =
         if count % ProgressIntervalRows = 0L && cancel.IsCancellationRequested then
             SstScan.dispose scan
-            err (DbError.capacity "ANALYZEはキャンセルされました")
+            err (DbError.cancelled "ANALYZEはキャンセルされました")
         else
             if count % ProgressIntervalRows = 0L then
                 progress |> Option.iter (fun report -> report (tableName, count))
@@ -312,7 +312,7 @@ module internal StatsCollector =
         =
         if count % ProgressIntervalRows = 0L && cancel.IsCancellationRequested then
             SstScan.dispose scan
-            err (DbError.capacity "ANALYZEはキャンセルされました")
+            err (DbError.cancelled "ANALYZEはキャンセルされました")
         else
             if count % ProgressIntervalRows = 0L then
                 progress |> Option.iter (fun report -> report (tableName, count))

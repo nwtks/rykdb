@@ -33,8 +33,10 @@ type SessionOptions =
         SpillDirectory: string option
         /// 相関サブクエリのdecorrelationを有効にする（診断・A/B用。既定はtrue）。
         Decorrelate: bool
-        /// ANALYZEのキャンセル。
-        CancelAnalysis: System.Threading.CancellationToken
+        /// 実行中の文をキャンセルするトークン
+        /// （SELECT・EXPLAIN ANALYZE・UPDATE / DELETEの候補走査・ANALYZEが対象）。
+        /// `CancellationTokenSource.CancelAfter` と組み合わせるとタイムアウトになる。
+        Cancel: System.Threading.CancellationToken
         /// ANALYZEの進捗（処理名, 処理済み行数）。
         OnAnalyzeProgress: (string * int64 -> unit) option
     }
@@ -48,7 +50,7 @@ type SessionOptions =
             SortBufferBytes = MemoryBudget.Default.Sort
             SpillDirectory = None
             Decorrelate = true
-            CancelAnalysis = System.Threading.CancellationToken.None
+            Cancel = System.Threading.CancellationToken.None
             OnAnalyzeProgress = None
         }
 
@@ -213,7 +215,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                     Scope = None
                 }
             Decorrelate = options.Decorrelate
-            Cancel = options.CancelAnalysis
+            Cancel = options.Cancel
             Progress = options.OnAnalyzeProgress
         }
 
@@ -234,6 +236,14 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             Cancel = limits.Cancel
             Progress = limits.Progress
         }
+
+    /// 呼び出し単位のキャンセルトークンを反映した実行用制限。
+    /// トークンが有効なら `SessionOptions.Cancel` より優先する。
+    let limitsWithCancel (cancel: System.Threading.CancellationToken) =
+        if cancel.CanBeCanceled then
+            { limits with Cancel = cancel }
+        else
+            limits
 
     /// 閉じたセッションに対するエラーを作る。
     let closedError () =
@@ -347,6 +357,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                 protect (fun () ->
                     Engine.openSelect
                         limits.Budget
+                        limits.Cancel
                         limits.Decorrelate
                         stmt
                         (Some registration)
@@ -361,7 +372,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         | Error e -> err e
 
     /// ゲート・解析・スナップショット取得をまとめる。
-    let tryOpenReader (sql: string) (parameters: SqlValue array) =
+    let tryOpenReader (baseLimits: ResultLimits) (sql: string) (parameters: SqlValue array) =
         if isClosed () then
             err (closedError ())
         else
@@ -373,7 +384,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                     let parameters = SqlValue.copyRow parameters
 
                     match Parser.parseStatementsWith parameters sql with
-                    | Ok [ Statement.Select stmt ] -> openReaderOnSnapshot limits stmt
+                    | Ok [ Statement.Select stmt ] -> openReaderOnSnapshot baseLimits stmt
                     | Ok _ -> ret None
                     | Error e -> err e
 
@@ -387,7 +398,12 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             err e
 
     /// 1文をホストへ振り分けて実行する。
-    let executeExclusiveStatement (setState: TxnState -> unit) (budget: ResultBudget) (state: TxnState) =
+    let executeExclusiveStatement
+        (baseLimits: ResultLimits)
+        (setState: TxnState -> unit)
+        (budget: ResultBudget)
+        (state: TxnState)
+        =
         function
         | Statement.Begin readOnly ->
             host.Begin(state, readOnly)
@@ -397,9 +413,9 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             >>= fun (outcome, result) -> commitOutcome setState result outcome
         | Statement.Rollback -> host.Rollback state
         | Statement.Analyze(name, sample) when not (TxnState.inTransaction state) ->
-            host.Analyze state (limitsOfBudget limits budget) (name, sample)
-        | stmt when TxnState.inTransaction state -> host.ExecuteLocal state (limitsOfBudget limits budget) stmt
-        | stmt -> host.ExecuteNonTransaction state (limitsOfBudget limits budget) stmt
+            host.Analyze state (limitsOfBudget baseLimits budget) (name, sample)
+        | stmt when TxnState.inTransaction state -> host.ExecuteLocal state (limitsOfBudget baseLimits budget) stmt
+        | stmt -> host.ExecuteNonTransaction state (limitsOfBudget baseLimits budget) stmt
 
     /// 接続内で文を1つずつ直列化して実行する（末尾再帰）。
     /// transaction中のSELECT / DMLはホストのwriteGateを取らず、
@@ -408,6 +424,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// BEGIN / COMMIT / ROLLBACKとtransaction外の他の文はホストのwriteGateを通る。
     [<TailCall>]
     let rec runExclusiveLoop
+        (baseLimits: ResultLimits)
         (setState: TxnState -> unit)
         (budget: ResultBudget)
         (acc: StatementResult list)
@@ -416,10 +433,10 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         function
         | [] -> ret (List.rev acc)
         | stmt :: tail ->
-            match executeExclusiveStatement setState budget state stmt with
+            match executeExclusiveStatement baseLimits setState budget state stmt with
             | Ok(next, result) ->
                 setState next
-                runExclusiveLoop setState (consumeBudget result budget) (result :: acc) next tail
+                runExclusiveLoop baseLimits setState (consumeBudget result budget) (result :: acc) next tail
             | Error e -> err e
 
     /// 実行前後のtransaction状態から遷移を判定する。
@@ -433,19 +450,20 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 文を1つずつ実行し、成功するたびに接続ローカルの状態を更新する。
     /// transaction中のSELECT / DMLはhostのwriteGateを取らない。
     /// WALのfsync待ちはhostがwriteGateの外で行う。
-    let runExclusive (statements: Statement list) =
+    let runExclusive (baseLimits: ResultLimits) (statements: Statement list) =
         lock writeGate (fun () ->
             currentLocal ()
             >>= fun state ->
                 let wasInTransaction = TxnState.inTransaction state
 
-                runExclusiveLoop setLocalTxn initialBudget [] state statements
+                runExclusiveLoop baseLimits setLocalTxn initialBudget [] state statements
                 >>= fun results -> ret (summarize results, transactionChange wasInTransaction (inTransaction ())))
 
     /// 読み取り経路の文を順に実行する。
     /// バッチの登録を渡して、文ごとの登録を作らない。
     [<TailCall>]
     let rec runReadLoop
+        (baseLimits: ResultLimits)
         (readState: Committed)
         (registration: ActiveRegistration)
         (budget: ResultBudget)
@@ -459,18 +477,19 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                     Registration = Some registration
                 }
 
-            match Engine.executeStatementWithLimits (limitsOfBudget limits budget) stmt state with
-            | Ok(_, result) -> runReadLoop readState registration (consumeBudget result budget) (result :: acc) tail
+            match Engine.executeStatementWithLimits (limitsOfBudget baseLimits budget) stmt state with
+            | Ok(_, result) ->
+                runReadLoop baseLimits readState registration (consumeBudget result budget) (result :: acc) tail
             | Error e -> err e
 
     /// 読み取り経路。
     /// SELECT / EXPLAINだけを、捕捉したスナップショットに対してロックなしで実行する。
-    let runRead (statements: Statement list) =
+    let runRead (baseLimits: ResultLimits) (statements: Statement list) =
         match tryEnterRead () with
-        | Ok None -> runExclusive statements
+        | Ok None -> runExclusive baseLimits statements
         | Ok(Some(readState, registration, lease)) ->
             try
-                runReadLoop readState registration initialBudget [] statements
+                runReadLoop baseLimits readState registration initialBudget [] statements
                 >>= fun results -> ret (summarize results, SessionTransactionChange.NoChange)
             finally
                 exitRead lease
@@ -494,12 +513,12 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// `Close` が永久に待つなど後続の操作が壊れる。
     /// `Session` の境界で `InternalError` に変換し、例外を送らない契約にする。
     /// </remarks>
-    let executeStatements (statements: Statement list) =
+    let executeStatements (baseLimits: ResultLimits) (statements: Statement list) =
         try
             if isReadOnlyBatch statements then
-                runRead statements
+                runRead baseLimits statements
             else
-                runExclusive statements
+                runExclusive baseLimits statements
         with ex ->
             err (DbError.internalError ex.Message)
 
@@ -517,7 +536,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// ROLLBACKはWALを書かないので安全に通せる。
     /// それ以外の文は従来どおり同じエラーで失敗する。
     /// </remarks>
-    let execute (sql: string) (parameters: SqlValue array) =
+    let execute (baseLimits: ResultLimits) (sql: string) (parameters: SqlValue array) =
         if isClosed () then
             err (closedError ())
         else
@@ -529,7 +548,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                 >>= fun statements ->
                     match host.DurabilityFailure with
                     | Some e when not (List.forall isClosingStatement statements) -> err e
-                    | _ -> executeStatements statements
+                    | _ -> executeStatements baseLimits statements
 
     /// トランザクションを始める（読み取り専用かどうかを指定する）。
     let beginTransaction (readOnly: bool) =
@@ -637,13 +656,22 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 必要ならSQLの `LIMIT` を使う。
     /// 返した `RowReader` は使い終わったら `Dispose` すること。
     /// </remarks>
-    member _.TryOpenReader(sql: string) = tryOpenReader sql [||]
+    member _.TryOpenReader(sql: string) = tryOpenReader limits sql [||]
+
+    /// キャンセルトークンを指定して単一SELECTをストリーミング用に開く。
+    /// トークンは `SessionOptions.Cancel` より優先される。
+    member _.TryOpenReader(sql: string, cancel: System.Threading.CancellationToken) =
+        tryOpenReader (limitsWithCancel cancel) sql [||]
 
     /// パラメータ付きで単一SELECTをストリーミング用に開く。
     /// SQL中の `?` の扱いは `Execute(sql, parameters)` と同じ。
     /// 値はSQL文字列へ連結せず `Expr.Value` として埋め込むため、
     /// 値の内容でSQLの構文が変わることはない。
-    member _.TryOpenReader(sql: string, parameters: SqlValue array) = tryOpenReader sql parameters
+    member _.TryOpenReader(sql: string, parameters: SqlValue array) = tryOpenReader limits sql parameters
+
+    /// パラメータとキャンセルトークンを指定して単一SELECTをストリーミング用に開く。
+    member _.TryOpenReader(sql: string, parameters: SqlValue array, cancel: System.Threading.CancellationToken) =
+        tryOpenReader (limitsWithCancel cancel) sql parameters
 
     /// 単一文または複数文を実行する。
     /// <remarks>
@@ -653,7 +681,17 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 必要に応じて `Rollback()` すること。
     /// SELECTだけのバッチは、実行中の書き込みと並行して実行される。
     /// </remarks>
-    member _.Execute(sql: string) = execute sql [||] |> Result.map fst
+    member _.Execute(sql: string) =
+        execute limits sql [||] |> Result.map fst
+
+    /// キャンセルトークンを指定して単一文または複数文を実行する。
+    /// <remarks>
+    /// トークンは `SessionOptions.Cancel` より優先され、この呼び出しだけに効く。
+    /// `CancellationTokenSource(TimeSpan)` や `CancelAfter` と組み合わせるとタイムアウトになる。
+    /// キャンセル時は `Cancelled` を返し、部分結果は返さない。
+    /// </remarks>
+    member _.Execute(sql: string, cancel: System.Threading.CancellationToken) =
+        execute (limitsWithCancel cancel) sql [||] |> Result.map fst
 
     /// パラメータ付きで単一文または複数文を実行する。
     /// <remarks>
@@ -665,7 +703,12 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 値の内容でSQLの構文が変わることはない。
     /// </remarks>
     member _.Execute(sql: string, parameters: SqlValue array) =
-        execute sql parameters |> Result.map fst
+        execute limits sql parameters |> Result.map fst
+
+    /// パラメータとキャンセルトークンを指定して単一文または複数文を実行する。
+    /// トークンは `SessionOptions.Cancel` より優先され、この呼び出しだけに効く。
+    member _.Execute(sql: string, parameters: SqlValue array, cancel: System.Threading.CancellationToken) =
+        execute (limitsWithCancel cancel) sql parameters |> Result.map fst
 
     /// 解析済みの1文を実行する（テスト・ベンチ用。`Execute` と同じゲートを通る）。
     member internal _.ExecuteStatement(stmt: Statement) =
@@ -674,7 +717,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         else
             match host.DurabilityFailure with
             | Some e when not (isClosingStatement stmt) -> err e
-            | _ -> executeStatements [ stmt ] |> Result.map fst
+            | _ -> executeStatements limits [ stmt ] |> Result.map fst
 
     /// SELECTの計画だけを組み立てる（テスト・ベンチ用）。
     /// <remarks>

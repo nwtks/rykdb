@@ -6,11 +6,17 @@ namespace RykDb.Core
 
 module internal Engine =
     /// snapshot・transaction・カタログを反映した文脈を作る。
-    let private baseContextOf (decorrelate: bool) (txn: Transaction) (state: ExecState) =
+    let private baseContextOf
+        (cancel: System.Threading.CancellationToken)
+        (decorrelate: bool)
+        (txn: Transaction)
+        (state: ExecState)
+        =
         ExecContext.create state.Store (Snapshot.toVisible txn.Snapshot)
         |> ExecContext.withTransaction txn
         |> ExecContext.withCatalog state.Catalog
         |> ExecContext.withDecorrelate decorrelate
+        |> ExecContext.withCancel cancel
 
     /// 予算とScopeを反映した文脈を作る。
     let private budgetContextOf (budget: MemoryBudget) (ctx: ExecContext) =
@@ -28,8 +34,14 @@ module internal Engine =
             ret (ExecContext.withSchema t.Name withIndexes ctx)
 
     /// 確定カタログの全テーブルを登録した実行文脈を作る。
-    let private contextOf (budget: MemoryBudget) (decorrelate: bool) (state: ExecState) (txn: Transaction) =
-        let ctx = baseContextOf decorrelate txn state |> budgetContextOf budget
+    let private contextOf
+        (budget: MemoryBudget)
+        (cancel: System.Threading.CancellationToken)
+        (decorrelate: bool)
+        (state: ExecState)
+        (txn: Transaction)
+        =
+        let ctx = baseContextOf cancel decorrelate txn state |> budgetContextOf budget
         state.Catalog.Tables |> foldOk (addTable state) ctx
 
     /// 自前で作ったsnapshot登録だけを解除する。
@@ -63,6 +75,7 @@ module internal Engine =
     /// registrationは呼び出し側が既に持っているバッチの登録（Noneなら自分で作る）。
     let private openSelectRun
         (budget: MemoryBudget)
+        (cancel: System.Threading.CancellationToken)
         (decorrelate: bool)
         (startState: ExecState)
         (txn: Transaction)
@@ -71,7 +84,7 @@ module internal Engine =
         (stmt: SelectStatement)
         (state: ExecState)
         =
-        match contextOf budget decorrelate startState txn with
+        match contextOf budget cancel decorrelate startState txn with
         | Error e ->
             unregisterIfOwned registration ownsRegistration state
             err e
@@ -100,6 +113,7 @@ module internal Engine =
     /// `existing` にバッチの登録を渡すと、文ごとの重複登録を作らない（解放もしない）。
     let openSelect
         (budget: MemoryBudget)
+        (cancel: System.Threading.CancellationToken)
         (decorrelate: bool)
         (stmt: SelectStatement)
         (existing: ActiveRegistration option)
@@ -113,7 +127,7 @@ module internal Engine =
             let startState = selectStartState mgr registration state
 
             try
-                openSelectRun budget decorrelate startState txn registration owns stmt state
+                openSelectRun budget cancel decorrelate startState txn registration owns stmt state
             with _ ->
                 unregisterIfOwned registration owns state
                 reraise ()
@@ -135,7 +149,7 @@ module internal Engine =
             }
 
         Transaction.create 0UL<txnId> snapshot
-        |> contextOf MemoryBudget.Default true state
+        |> contextOf MemoryBudget.Default System.Threading.CancellationToken.None true state
         |> Result.map (ExecContext.withJoinOrder strategy)
 
     /// 計画を組み立て、実行前に必要な文脈を準備する。
@@ -167,7 +181,7 @@ module internal Engine =
 
     /// SELECTを実行して結果をmaterializeする。
     let private runSelect (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        contextOf limits.Budget limits.Decorrelate state txn
+        contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
         >>= fun ctx ->
             try
                 Plan.runSelect stmt ctx
@@ -245,7 +259,7 @@ module internal Engine =
         (state: ExecState)
         (run: ExecContext -> Result<(Transaction * int), DbError>)
         =
-        contextOf limits.Budget limits.Decorrelate state txn
+        contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
         >>= fun ctx ->
             try
                 result {
@@ -302,7 +316,7 @@ module internal Engine =
     /// EXPLAIN: 実行計画を組み立て、木を1行1ノードの文字列にして返す。
     /// クエリ本体は実行しない（ただしサブクエリは計画時に評価される）。
     let private runExplain (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        contextOf limits.Budget limits.Decorrelate state txn
+        contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
         >>= fun ctx ->
             try
                 Plan.explainSelect stmt ctx
@@ -354,7 +368,7 @@ module internal Engine =
     /// EXPLAIN ANALYZE: クエリを実行し、走査と結合の実測行数を推定に添える。
     /// 結果はmaterializeするが返さない（末尾に件数と経過時間の1行を足す）。
     let private runExplainAnalyze (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        contextOf limits.Budget limits.Decorrelate state txn
+        contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
         >>= fun ctx ->
             try
                 Plan.explainSelect stmt ctx

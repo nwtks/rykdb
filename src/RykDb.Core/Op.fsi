@@ -36,6 +36,8 @@ module internal Op =
     val skip: int -> Op -> Op
     /// 2つの演算子を順に連結する（左をすべて出してから右）。
     val append: Op -> Op -> Op
+    /// 一定間隔でキャンセルを確認する（キャンセル済みなら `Cancelled` を返す）。
+    val cancellable: System.Threading.CancellationToken -> int -> Op -> Op
     /// 全行を上限つきで配列にmaterializeする。
     val toArrayLimited: int64 -> int64 -> Op -> Result<Row array, DbError>
     /// 全行を配列にmaterializeする（無制限）。

@@ -39,6 +39,10 @@ type internal ExecContext =
         /// 演算子が使ってよいメモリ作業領域とスピル先。
         /// クエリ開始時に1回だけ決まる。
         Budget: MemoryBudget
+        /// 呼び出し側のキャンセル要求。
+        /// 走査が行を返すたびに一定間隔で確認する（`Op.cancellable`）。
+        /// `CancellationToken.None` なら確認しない。
+        Cancel: System.Threading.CancellationToken
         /// 結合順の戦略（A/B・診断用。既定はDP）。
         JoinOrder: JoinOrderStrategy
         /// 相関サブクエリのdecorrelationを有効にする（診断・A/B用。既定はtrue）。
@@ -60,6 +64,10 @@ type internal ExecContext =
     }
 
 module internal ExecContext =
+    /// 走査Opにキャンセル確認を付ける間隔（行数）。
+    [<Literal>]
+    let private CancelCheckRows = 1024
+
     /// クエリ開始時の空のtxnを作る。
     let private initialTxn () =
         Transaction.create 0UL<txnId> { SeqNo = 0UL }
@@ -88,6 +96,7 @@ module internal ExecContext =
             ScanNeeds = emptyScanNeeds ()
             JoinPlans = emptyJoinPlans ()
             Budget = MemoryBudget.Default
+            Cancel = System.Threading.CancellationToken.None
             JoinOrder = JoinOrderStrategy.Dp
             Decorrelate = true
             CorrelatedPlans = System.Collections.Generic.Dictionary<string, obj>()
@@ -104,6 +113,14 @@ module internal ExecContext =
 
     /// メモリ作業領域の上限を差し替える。
     let withBudget (budget: MemoryBudget) (ctx: ExecContext) = { ctx with Budget = budget }
+
+    /// クエリのキャンセル要求を差し替える。
+    let withCancel (cancel: System.Threading.CancellationToken) (ctx: ExecContext) = { ctx with Cancel = cancel }
+
+    /// クエリのキャンセルを走査Opへ付ける。
+    /// トークンが無効なら同じOpを返す（通常経路の割当を増やさない）。
+    let cancellable (ctx: ExecContext) (op: Op) =
+        Op.cancellable ctx.Cancel CancelCheckRows op
 
     /// スキーマを登録する（別名つきで）。
     let withSchema (alias: string) (schema: TableSchema) (ctx: ExecContext) =

@@ -1320,7 +1320,8 @@ ANALYZE [TABLE] [table_name] [SAMPLE n];
   等値の選択性はMCVを優先し、MCVに無い値は残りの行を均等に割る。
 - `row_bytes`は行ごとの管理メモリ概算の平均で、`SAMPLE`のときは標本の平均。
   結合順のコスト（スピル判定）はこの値を使う。
-- 進捗は`SessionOptions.OnAnalyzeProgress`、キャンセルは`SessionOptions.CancelAnalysis`で扱う。
+- 進捗は`SessionOptions.OnAnalyzeProgress`、キャンセルは`SessionOptions.Cancel`（または`ANALYZE`を実行する呼び出しのトークン）で扱う。
+  中断すると`Cancelled`を返し、統計は更新しない。
   コールバックはテーブルごとに開始（0行）と終了（全行）で呼ばれ、8192行ごとにも中間通知する
   （0行は2回呼ばれる）。
 - 統計はDML（`INSERT` / `UPDATE` / `DELETE`）では自動更新しない。
@@ -1570,6 +1571,7 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 | `CorruptionError`     | チェックサム不一致やデータ破損                      |
 | `ConflictError`       | MVCCのwrite-write競合、他接続のDDLとの競合          |
 | `IoError`             | ファイルI/O失敗                                     |
+| `Cancelled`           | 呼び出し側のキャンセル要求による中断                |
 | `InternalError`       | 内部不整合                                          |
 
 字句・構文解析エラーには行・列の位置を付ける。
@@ -1614,6 +1616,29 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 未知の列は対象テーブルが0行でも実行前に`NameError`（列解決は実行演算子の構築時）。
 比較できない型（`INTEGER`と`TEXT`など）も対象が0行でも計画時に`TypeError`
 （演算・関数・集約の結果は型を決めないため実行時の判定）。
+
+### キャンセルとタイムアウト
+
+実行中のSELECT・`EXPLAIN ANALYZE`・`UPDATE` / `DELETE`の候補走査・`ANALYZE`は`CancellationToken`で中断できる。
+中断すると`Cancelled`を返し、部分結果は返さない。
+
+```fsharp
+use cts = new System.Threading.CancellationTokenSource(System.TimeSpan.FromSeconds(5))
+match session.Execute("SELECT COUNT(*) FROM big_table", cts.Token) with
+| Ok r -> printfn "%A" r.Rows
+| Error e when e.Kind = ErrorKind.Cancelled -> printfn "タイムアウト"
+| Error e -> printfn "%s" (DbError.toDisplayString e)
+```
+
+- `Execute(sql, cancel)` / `Execute(sql, parameters, cancel)` /
+  `TryOpenReader(sql, cancel)` は呼び出し単位のトークンを受け取る。
+  `SessionOptions.Cancel`のトークンより優先され、その呼び出しだけに効く。
+- `SessionOptions.Cancel`はセッション全体の既定になる。
+  キャンセル後は同じトークンを使う限り、そのセッションの実行はすべて`Cancelled`になる。
+- 確認は走査が行を返す境界で行う。
+  `UPDATE` / `DELETE`は候補を集めてから書き込むため、中断しても部分更新は残らない。
+  構文解析と計画の途中では中断できない。
+- `ANALYZE`の進捗は`SessionOptions.OnAnalyzeProgress`で受け取れる。
 
 ## 13. 既知の制限
 
