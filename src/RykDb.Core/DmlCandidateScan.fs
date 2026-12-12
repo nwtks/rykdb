@@ -158,15 +158,25 @@ module internal DmlCandidateScan =
                     | Some r -> Op.ofRow r
                     | None -> Op.Empty)
                 |> fun ops -> List.foldBack Op.append ops Op.Empty)
-        | ScanMethod.RangeScanDesc(_, upper) ->
-            RowDml.scanByPrimaryKeyDescWithTxnMask ctx.Store schema upper 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
-        | ScanMethod.IndexRangeScanDesc(indexName, upper) ->
+        | ScanMethod.RangeScanDesc(_, lower, upper) ->
+            RowDml.scanByPrimaryKeyDescWithTxnMask
+                ctx.Store
+                schema
+                lower
+                upper
+                0
+                mask
+                ctx.Visible
+                (Some ctx.Scope)
+                ctx.Txn
+        | ScanMethod.IndexRangeScanDesc(indexName, lower, upper) ->
             match schema.Indexes |> List.tryFind (fun i -> SqlName.equal i.Name indexName) with
             | Some index ->
                 RowDml.scanByIndexDescWithTxnMask
                     ctx.Store
                     schema
                     index
+                    lower
                     upper
                     0
                     mask

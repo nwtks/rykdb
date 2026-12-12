@@ -677,8 +677,9 @@ SELECT * FROM t WHERE a IN (1, 3);     -- 索引があれば IndexInLookup
 
 結合順はSelinger DP（左深）で決める。
 コストはbuild行数 + probe行数 + 新しい行数 + build行数×0.1 + スピルペナルティ。
-同点なら`FROM`で先に書かれたテーブルを優先し、同じ出力順の状態は最大8個残す。
+同点なら`FROM`で先に書かれたテーブルを優先し、同じ出力順の状態は最大16個残す。
 DPが使えない場合は貪欲法に落とす。
+12表を超える結合も貪欲法になり、`EXPLAIN`の末尾に`Join order: 13 tables, greedy fallback (DP limit 12)`と注記する。
 
 `LEFT JOIN`を境界にINNER区間だけを並べ替える。
 ただし`LEFT JOIN`より後ろに書いたINNERでも、ONの参照がそれより前の表だけで閉じているものは
@@ -715,7 +716,9 @@ LEFT JOIN depts d ON p.dept_id = d.id;
   `NULLS FIRST` / `NULLS LAST`は未対応。
 - `LIMIT`付きで`ORDER BY`の全キーが降順かつ主キー/索引の先頭列に一致する場合、
   `Scan(t, RangeScanDesc)` / `Scan(t, IndexRangeScanDesc(ix))`で末尾から読む（`Sort`なし）。
-  `WHERE`の上限があれば`RangeScanDesc(..100)`のようにその位置から読み始める。
+  `WHERE`の上限・下限があれば`RangeScanDesc(*..100)` / `RangeScanDesc(90..*)` / `RangeScanDesc(20..30)`のように
+  その範囲内だけを逆順に読み、下限を下回ったら止める。
+  transaction中の`INSERT` / `DELETE` / `UPDATE`は、未確定の行も含めて逆順にマージして返す。
   非UNIQUE索引は主キー列をtie-breakerに含めるため、`ORDER BY v DESC, id DESC`も索引順で満たせる。
 - `MAX(主キー先頭列)`と`MAX(索引先頭列)`は逆順端点の先頭1行で求める。
   `REAL`は`NaN`の順序があるため対象外。
@@ -760,8 +763,8 @@ SELECT v, COUNT(*) FROM g GROUP BY v ORDER BY v LIMIT 2; -- ix_g_v を先頭か�
 
 単一テーブルで`GROUP BY`も集約も無い`SELECT MIN(列) FROM t`（集約が1つだけ）は、
 その列を先頭とする主キー/索引の端点から`IS NOT NULL`を満たす`1`行を読む。
-`REAL`列は索引キーの順序と比較順が一致しない場合があるため対象外。
-`MAX`は逆順走査が無いため端点最適化を行わない。
+`MAX`は同じ列の逆順端点から`1`行読む。
+`REAL`列は索引キーの順序と比較順が一致しない場合があるためどちらも対象外。
 
 ### 7.7 LIMITとOFFSET
 
@@ -930,6 +933,8 @@ plan
   Scan(t, SeqScan) rows=3
   Stats stale: t(+2)
 ```
+
+12表を超える結合でSelinger DPを使えず貪欲法に落ちたときは、同じ位置に`Join order:`の注記を出す。
 
 ハッシュ結合のbuild側が推定で作業メモリを超えるときは`HashJoin(spill=…KB)`になる。
 数値は作業メモリを超えた分（退避する推定バイト数）で、結合順のコストと同じ式で出す。
@@ -1346,10 +1351,15 @@ ANALYZE [TABLE] [table_name] [SAMPLE n];
   中断すると`Cancelled`を返し、統計は更新しない。
   コールバックはテーブルごとに開始（0行）と終了（全行）で呼ばれ、8192行ごとにも中間通知する
   （0行は2回呼ばれる）。
-- 列統計（NDV・min/max・ヒストグラム・MCV）はDML（`INSERT` / `UPDATE` / `DELETE`）では自動更新しない。
-  確定したINSERT/DELETEは`RowCount`だけを増減し、`Changes`に変更行数を積む（`ROLLBACK`した分は数えない）。
-  `EXPLAIN`は推定が古いテーブルを`Stats stale: t(+12)`のように示す。
-  `ANALYZE`でそのテーブルの行数は0に戻る（収集開始後にcommitされた分だけは残る）。
+- 列統計（NDV・min/max・ヒストグラム・MCV）は原則として`ANALYZE`でしか作らない。
+  DMLのCOMMIT時に次の範囲で増分更新する（`ROLLBACK`した分は数えない）。
+  - 数値列のmin/maxは、コミットする行の値で外側へ広げる（`INSERT` / `UPDATE`どちらでも）。
+    ヒストグラムの外側の境界も同じ値まで広げる（内側の等頻度境界はそのまま）。
+  - 行数が増える`INSERT`だけは、`NULL`数と既存MCVの件数も加算する（新しい値はMCVに追加しない）。
+  - NDVは完全な値集合を持たないため更新しない（`ANALYZE`まで古いまま）。
+    確定したINSERT/DELETEは`RowCount`を増減し、`Changes`に変更行数を積む。
+    `EXPLAIN`は推定が古いテーブルを`Stats stale: t(+12)`のように示す。
+    `ANALYZE`でそのテーブルの行数は0に戻る（収集開始後にcommitされた分だけは残る）。
 - `ANALYZE`は二相で動く。
   走査は読み取りsnapshot上で行い、その間の書き込みとDDLを待たない。
   統計の適用だけが短い書き込み排他の内側になる。

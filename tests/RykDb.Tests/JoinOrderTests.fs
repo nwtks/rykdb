@@ -285,3 +285,36 @@ let ``JoinOrder.choose: DPが使えるときはDPの順を返す`` () =
     let order = JoinOrder.choose 1.0 1.0 (Set.singleton "a") None -1.0 edges items
 
     Assert.Equal<string list>([ "c"; "d"; "b" ], order)
+
+[<Fact>]
+let ``JoinOrder: 13表の結合はEXPLAINに貪欲法フォールバックを注記する`` () =
+    withSession "join-order-greedy-note"
+    <| fun db0 ->
+        let db =
+            [ 1..13 ]
+            |> List.fold
+                (fun db i ->
+                    let db = exec db (sprintf "CREATE TABLE t%d (id INTEGER PRIMARY KEY)" i)
+                    exec db (sprintf "INSERT INTO t%d VALUES (1)" i))
+                db0
+
+        let joins =
+            [ 2..13 ]
+            |> List.map (fun i -> sprintf "JOIN t%d ON t%d.id = t%d.id" i i (i - 1))
+            |> String.concat " "
+
+        let sql = sprintf "SELECT * FROM t1 %s" joins
+
+        let plan =
+            query db ("EXPLAIN " + sql) |> _.Rows |> Array.map (fun row -> asText row.[0])
+
+        Assert.Contains("Join order: 13 tables, greedy fallback (DP limit 12)", plan)
+        Assert.Single(query db sql |> _.Rows) |> ignore
+
+        // 12表以下では注記しない。
+        let small =
+            query db "EXPLAIN SELECT * FROM t1 JOIN t2 ON t2.id = t1.id"
+            |> _.Rows
+            |> Array.map (fun row -> asText row.[0])
+
+        Assert.DoesNotContain("greedy fallback", small)

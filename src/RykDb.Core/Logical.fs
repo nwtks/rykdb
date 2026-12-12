@@ -19,10 +19,10 @@ type internal ScanMethod =
     /// 複合主キーの等値前置 + 次の列の IN リスト。keys は前置を含む。
     | PkPrefixInLookup of columns: string list * keys: SqlValue array array
     /// 主キーの末尾からの走査（MAX / ORDER BY DESC 用）。
-    /// 第2引数はWHEREから導いた上限（包含。厳密な比較はFilterが担う）。
-    | RangeScanDesc of table: string * upper: SqlValue array option
+    /// 第2・3引数はWHEREから導いた下限・上限（包含。厳密な比較はFilterが担う）。
+    | RangeScanDesc of table: string * lower: SqlValue array option * upper: SqlValue array option
     /// 索引の末尾からの走査（ORDER BY 索引列 DESC 用）。
-    | IndexRangeScanDesc of indexName: string * upper: SqlValue array option
+    | IndexRangeScanDesc of indexName: string * lower: SqlValue array option * upper: SqlValue array option
     /// 主キーの IN リスト（各要素は主キー全列の値）。NULLは含めない。
     | PkInLookup of SqlValue array array
     /// 索引の IN リスト（各要素は索引の先頭から連続する等値列の値）。

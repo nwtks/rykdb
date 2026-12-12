@@ -100,6 +100,7 @@ src/RykDb.Core/RowDml.fs|indexScanEmitSlots/indexScanAdvanceSlots|indexScanAdvan
 src/RykDb.Core/RowDml.fs|indexScanEmitSlots/indexScanAdvanceSlots|indexScanEmitSlots|call
 src/RykDb.Core/RowDml.fs|indexScanPull/indexScanAdvanceScan/decodedIndexStep|indexScanAdvanceScan|call
 src/RykDb.Core/RowDml.fs|indexScanPull/indexScanAdvanceScan/decodedIndexStep|indexScanPull|call
+src/RykDb.Core/RowDml.fs|mergeDescGo|mergeDescGo|call
 src/RykDb.Core/RowDml.fs|opOfScanEmit/opOfScanPull|opOfScanEmit|call
 src/RykDb.Core/RowDml.fs|opOfScanEmit/opOfScanPull|opOfScanPull|call
 src/RykDb.Core/RowDml.fs|overlayEmitRemaining|overlayEmitRemaining|call

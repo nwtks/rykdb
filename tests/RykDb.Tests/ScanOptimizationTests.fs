@@ -356,12 +356,42 @@ let ``ScanOptimization: MAXとDESC LIMITは主キーの逆順端点走査にな�
 
         // WHEREの上限から逆順走査を始める。
         let boundedPk = "SELECT id FROM t WHERE id <= 50 ORDER BY id DESC LIMIT 3"
-        Assert.Contains("RangeScanDesc(..50)", planText db2 boundedPk)
+        Assert.Contains("RangeScanDesc(*..50)", planText db2 boundedPk)
         Assert.Equal<int64 list>([ 50L; 49L; 48L ], intsOf (query db2 boundedPk) |> List.choose id)
 
+        // 下限も走査範囲に含める（下限未満では止まる）。
+        let lowerPk = "SELECT id FROM t WHERE id >= 90 ORDER BY id DESC LIMIT 3"
+        Assert.Contains("RangeScanDesc(90..*)", planText db2 lowerPk)
+        Assert.Equal<int64 list>([ 100L; 99L; 98L ], intsOf (query db2 lowerPk) |> List.choose id)
+
+        let betweenPk =
+            "SELECT id FROM t WHERE id BETWEEN 20 AND 30 ORDER BY id DESC LIMIT 5"
+
+        Assert.Contains("RangeScanDesc(20..30)", planText db2 betweenPk)
+
+        Assert.Equal<int64 list>([ 30L; 29L; 28L; 27L; 26L ], intsOf (query db2 betweenPk) |> List.choose id)
+
         let boundedIndex = "SELECT v FROM t WHERE v <= 5 ORDER BY v DESC LIMIT 3"
-        Assert.Contains("IndexRangeScanDesc(ix_v, ..5)", planText db2 boundedIndex)
+        Assert.Contains("IndexRangeScanDesc(ix_v, *..5)", planText db2 boundedIndex)
         Assert.Equal<int64 list>([ 5L; 5L; 5L ], intsOf (query db2 boundedIndex) |> List.choose id)
+
+        let lowerIndex = "SELECT v FROM t WHERE v >= 7 ORDER BY v DESC LIMIT 3"
+        Assert.Contains("IndexRangeScanDesc(ix_v, 7..*)", planText db2 lowerIndex)
+        Assert.Equal<int64 list>([ 9L; 9L; 9L ], intsOf (query db2 lowerIndex) |> List.choose id)
+
+        // transactionの未確定行も逆順走査のmergeに含める（INSERT/DELETE/ROLLBACK）。
+        let txnInsert = "SELECT id FROM t ORDER BY id DESC LIMIT 3"
+
+        let dbTxn = exec db2 "BEGIN"
+        let dbInTxn = exec dbTxn "INSERT INTO t VALUES (105, 5)"
+        let dbInTxn = exec dbInTxn "INSERT INTO t VALUES (104, 4)"
+        let dbInTxn = exec dbInTxn "DELETE FROM t WHERE id = 100"
+
+        Assert.Equal<int64 list>([ 105L; 104L; 99L ], intsOf (query dbInTxn txnInsert) |> List.choose id)
+
+        let dbRolled = exec dbInTxn "ROLLBACK"
+
+        Assert.Equal<int64 list>([ 100L; 99L; 98L ], intsOf (query dbRolled txnInsert) |> List.choose id)
 
         // 非UNIQUE索引は主キーをtie-breakerに含める。
         let tie = "SELECT id FROM t ORDER BY v DESC, id DESC LIMIT 3"

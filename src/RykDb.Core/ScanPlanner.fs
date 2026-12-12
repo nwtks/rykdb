@@ -110,7 +110,7 @@ module internal ScanPlanner =
     let rec scanOrderDesc (tableOf: string -> TableSchema option) =
         function
         | Logical.Scan(name, ScanMethod.RangeScanDesc _) -> tableOf name |> Option.bind primaryKeyOrder
-        | Logical.Scan(name, ScanMethod.IndexRangeScanDesc(indexName, _)) -> indexOrderOf tableOf name indexName
+        | Logical.Scan(name, ScanMethod.IndexRangeScanDesc(indexName, _, _)) -> indexOrderOf tableOf name indexName
         | Logical.Filter(_, child)
         | Logical.Limit(_, _, child) -> scanOrderDesc tableOf child
         | _ -> None
@@ -759,26 +759,52 @@ module internal ScanPlanner =
                 |> List.tryHead
                 |> Option.map (fun index -> ScanMethod.IndexRangeScan(index.IndexName, [||], None))
 
-    /// 前置の等値/上限から逆順走査の上限キーを左から順に積み上げる（末尾再帰）。
-    /// 等値が続く限りキーを伸ばし、範囲の上限に当たったらそこまでを採用する。
+    /// 前置の等値/範囲から逆順走査の (下限, 上限) キーを左から順に積み上げる（末尾再帰）。
+    /// 等値が続く限り両方のキーを伸ばし、範囲に当たったら上限と下限をそれぞれ採用する。
     [<TailCall>]
-    let rec private descendingUpperKeyLoop (acc: SqlValue list) (b: TableBinding) (predicates: Expr list) (tn: string) =
+    let rec private descendingKeysLoop
+        (lowers: SqlValue list)
+        (uppers: SqlValue list)
+        (b: TableBinding)
+        (predicates: Expr list)
+        (tn: string)
+        =
         function
-        | [] -> if List.isEmpty acc then None else Some(List.rev acc)
+        | [] ->
+            let toKey xs =
+                if List.isEmpty xs then
+                    None
+                else
+                    Some(List.rev xs |> Array.ofList)
+
+            toKey lowers, toKey uppers
         | c :: rest ->
             match scanFindValue b predicates tn c with
-            | Some v -> descendingUpperKeyLoop (v :: acc) b predicates tn rest
+            | Some v -> descendingKeysLoop (v :: lowers) (v :: uppers) b predicates tn rest
             | None ->
-                let _, hi = rangeBounds (tn.ToLowerInvariant()) c predicates
+                let lo, hi = rangeBounds (tn.ToLowerInvariant()) c predicates
+                let lo = lo |> Option.filter (fun v -> scanTypeMatches b.Schema c v)
+                let hi = hi |> Option.filter (fun v -> scanTypeMatches b.Schema c v)
 
-                match hi |> Option.filter (fun v -> scanTypeMatches b.Schema c v) with
-                | Some v -> Some(List.rev (v :: acc))
-                | None -> if List.isEmpty acc then None else Some(List.rev acc)
+                let lowers =
+                    lo
+                    |> Option.map (fun v -> List.rev (v :: lowers))
+                    |> Option.defaultValue (List.rev lowers)
 
-    /// 前置の等値/上限から逆順走査の上限キーを作る。
-    /// 先頭列に条件が無ければNone（先頭から全件を読む）。
-    let private descendingUpperKeyOf (b: TableBinding) (predicates: Expr list) (tn: string) (columns: string list) =
-        descendingUpperKeyLoop [] b predicates tn columns |> Option.map Array.ofList
+                let uppers =
+                    hi
+                    |> Option.map (fun v -> List.rev (v :: uppers))
+                    |> Option.defaultValue (List.rev uppers)
+
+                let toKey xs =
+                    if List.isEmpty xs then None else Some(Array.ofList xs)
+
+                toKey lowers, toKey uppers
+
+    /// 先頭列から順にWHEREの等値・範囲を辿り、逆順走査の下限・上限キーを作る。
+    /// 先頭列に条件が無ければどちらもNone（末尾から全件を読む）。
+    let private descendingKeysOf (b: TableBinding) (predicates: Expr list) (tn: string) (columns: string list) =
+        descendingKeysLoop [] [] b predicates tn columns
 
     /// ORDER BYを満たす逆順走査（主キーまたは索引）を選ぶ。
     /// WHEREの上限があればその位置から読み始める。
@@ -790,14 +816,16 @@ module internal ScanPlanner =
             let pkNames = b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)
 
             if not (List.isEmpty pkNames) && prefixMatches orderNames pkNames then
-                Some(ScanMethod.RangeScanDesc(tn, descendingUpperKeyOf b predicates tn pkNames))
+                let lower, upper = descendingKeysOf b predicates tn pkNames
+                Some(ScanMethod.RangeScanDesc(tn, lower, upper))
             else
                 Catalog.indexSchemasOf b.RealName catalog
                 |> List.tryPick (fun idx ->
                     let columns = indexOrderColumns pkNames idx
 
                     if prefixMatches orderNames columns then
-                        Some(ScanMethod.IndexRangeScanDesc(idx.Name, descendingUpperKeyOf b predicates tn columns))
+                        let lower, upper = descendingKeysOf b predicates tn columns
+                        Some(ScanMethod.IndexRangeScanDesc(idx.Name, lower, upper))
                     else
                         None)
 

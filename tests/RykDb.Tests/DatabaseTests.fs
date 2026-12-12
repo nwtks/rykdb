@@ -35,11 +35,11 @@ type private FailingWriteEngine(armed: bool ref, inner: IStorageEngine) =
         member _.ScanAtMasked startKey limit mask visible =
             inner.ScanAtMasked startKey limit mask visible
 
-        member _.ScanDescValues endKey limit visible needsValues =
-            inner.ScanDescValues endKey limit visible needsValues
+        member _.ScanDescValues startKey endKey limit visible needsValues =
+            inner.ScanDescValues startKey endKey limit visible needsValues
 
-        member _.ScanDescMasked endKey limit mask visible =
-            inner.ScanDescMasked endKey limit mask visible
+        member _.ScanDescMasked startKey endKey limit mask visible =
+            inner.ScanDescMasked startKey endKey limit mask visible
 
         member _.WriteBatch entries =
             if armed.Value then

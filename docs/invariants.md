@@ -403,8 +403,9 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 - `ALTER TABLE ... ADD COLUMN` / `DROP COLUMN`は統計をtombstoneにする。
 - `RENAME COLUMN`と`ALTER COLUMN`は行を書き換えないため統計を保持し、列名を追随させる。
 - 統計が無い・古い場合は見積りが粗くなるだけで、クエリ結果は変わらない。
-- 列統計はDMLで自動更新しない（手動`ANALYZE`のみ）。
-  ただし確定したINSERT/DELETEは`RowCount`を増減し、`Changes`を積む。
+- 列統計は`ANALYZE`が作り、COMMITする行でmin/maxとヒストグラム外側を広げるだけの増分更新を行う
+  （純粋なINSERTでは`Nulls`と既存MCV件数も加算、NDVは更新しない）。
+  確定したINSERT/DELETEは`RowCount`を増減し、`Changes`を積む。
   UPDATEは行数を変えない。
 
 回帰テストは`SqlReference: ANALYZEの統計は再オープン後も残り、ALTER TABLEで消える`と
@@ -721,6 +722,8 @@ ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだ�
 
 - 実行中の行数は接続ローカルに置き、確定状態には載せない。
 - COMMITと統計の更新は同じtransactionで原子的に決まる。
+  同じCOMMITで、コミットする行を使って数値列のmin/maxとヒストグラム外側を広げる
+  （NDVは`ANALYZE`まで更新しない）。
 - 統計の書き込みは助言情報として扱い、write-write競合と競合履歴から外す。
 - 統計の無いテーブルは数えない。
 - `ANALYZE`は収集開始時のカタログとの差分だけを`Changes`に残す（INV-70）。

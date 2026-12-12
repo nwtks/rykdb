@@ -324,13 +324,14 @@ module internal Engine =
                 >>= fun plan ->
                     let lines = PlanExplain.explain plan.Tree plan.Input plan.Context
 
-                    let lines =
-                        staleStatsLine state
-                        |> Option.map List.singleton
-                        |> Option.defaultValue []
-                        |> (@) lines
+                    let notes =
+                        [
+                            PlanExplain.joinOrderNote plan.Context.JoinOrder plan.Tree
+                            staleStatsLine state
+                        ]
+                        |> List.choose id
 
-                    planResult lines state
+                    planResult (lines @ notes) state
             finally
                 ctx.Scope.DisposeAll()
 
@@ -358,13 +359,17 @@ module internal Engine =
         let lines =
             PlanExplain.explainWithCounts (actualCountOf counts) (actualTimeOf times) plan.Tree plan.Input plan.Context
 
-        let stale =
-            staleStatsLine state |> Option.map List.singleton |> Option.defaultValue []
+        let notes =
+            [
+                PlanExplain.joinOrderNote plan.Context.JoinOrder plan.Tree
+                staleStatsLine state
+            ]
+            |> List.choose id
 
         let summary =
             sprintf "Execution: rows=%d elapsed=%.3fms" rows.Length elapsed.TotalMilliseconds
 
-        planResult (lines @ stale @ [ summary ]) state
+        planResult (lines @ notes @ [ summary ]) state
 
     /// EXPLAIN ANALYZE: クエリを実行し、走査と結合の実測行数を推定に添える。
     /// 結果はmaterializeするが返さない（末尾に件数と経過時間の1行を足す）。

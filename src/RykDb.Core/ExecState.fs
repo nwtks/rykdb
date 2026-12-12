@@ -190,16 +190,122 @@ module internal ExecState =
             Registration = None
         }
 
+    /// ヒストグラムの外側の境界を新しい最小/最大へ広げる（上限64個）。
+    /// 内側の境界は等頻度のまま使う。
+    let private widenHistogram (histogram: float list) (lo: float) (hi: float) =
+        match histogram with
+        | [] -> []
+        | _ ->
+            let bounded =
+                (if lo < List.head histogram then
+                     lo :: histogram
+                 else
+                     histogram)
+                |> fun h -> if hi > List.last h then h @ [ hi ] else h
+
+            if List.length bounded <= 64 then
+                bounded
+            else
+                List.take 32 bounded @ (bounded |> List.skip (List.length bounded - 32))
+
+    /// コミットされた行で列統計を増分更新する。
+    /// - 数値列の最小/最大とヒストグラム外側は広げる（INSERT/UPDATE どちらでも安全）。
+    /// - 純粋なINSERT（変更行数 = 行数増）なら NULL数と既存MCVの件数も加算する。
+    /// NDVは完全な値集合を持たないため更新しない（`ANALYZE`まで古いまま）。
+    let private widenColumnStats (allInserts: bool) (rows: Row list) (columns: ColumnStats list) =
+        columns
+        |> List.mapi (fun i column ->
+            let values =
+                rows |> List.choose (fun row -> if i < row.Length then Some row.[i] else None)
+
+            let nonNull =
+                values |> List.choose (fun v -> if SqlValue.isNull v then None else Some v)
+
+            let nulls = int64 values.Length - int64 nonNull.Length
+
+            let column =
+                if allInserts && nulls > 0L then
+                    { column with
+                        Nulls = column.Nulls + nulls
+                    }
+                else
+                    column
+
+            let numeric = nonNull |> List.choose (SqlValueCompare.asNumeric >> Option.map float)
+
+            let column =
+                match numeric with
+                | [] -> column
+                | _ ->
+                    let lo = List.min numeric
+                    let hi = List.max numeric
+
+                    let minValue =
+                        match column.Min with
+                        | Some m -> min m lo
+                        | None -> lo
+
+                    let maxValue =
+                        match column.Max with
+                        | Some m -> max m hi
+                        | None -> hi
+
+                    { column with
+                        Min = Some minValue
+                        Max = Some maxValue
+                        Histogram = widenHistogram column.Histogram minValue maxValue
+                    }
+
+            let column =
+                if allInserts && not (List.isEmpty column.Mcv) then
+                    let counts = System.Collections.Generic.Dictionary<string, int64>()
+
+                    for v in nonNull do
+                        let key = SqlLiteral.toSqlLiteral v
+
+                        counts.[key] <-
+                            (match counts.TryGetValue key with
+                             | true, n -> n
+                             | _ -> 0L)
+                            + 1L
+
+                    { column with
+                        Mcv =
+                            column.Mcv
+                            |> List.map (fun (value, count) ->
+                                match counts.TryGetValue value with
+                                | true, n -> value, count + n
+                                | _ -> value, count)
+                    }
+                else
+                    column
+
+            column)
+
+    /// transactionの書き込み行で列統計を広げる（新しい行の値だけを使う）。
+    let private widenedStatsOf (txn: Transaction) (defn: TableDefinition) (allInserts: bool) (stats: TableStats) =
+        let keyspace = Catalog.tableStorage defn
+        let rows = Transaction.slotsOf keyspace txn |> List.choose (fun (_, row) -> row)
+
+        if List.isEmpty rows then
+            stats
+        else
+            { stats with
+                Columns = widenColumnStats allInserts rows stats.Columns
+            }
+
     /// 統計の更新行数をtransactionに積む（COMMITと同じatomicallyに反映する）。
     /// 統計の無いテーブルは対象外（鮮度を示す相手が無い）。
     let private applyStatsDeltas (txn: Transaction) (state: ExecState) =
         state.StatsDeltas
         |> Map.fold
             (fun (txn, catalog) table delta ->
-                match Catalog.findStats table catalog with
-                | None -> txn, catalog
-                | Some stats ->
+                match Catalog.findStats table catalog, Catalog.findTable table catalog with
+                | Some stats, Some defn ->
                     let rowsChanged, rowDelta = delta
+                    let rowsChanged = int64 rowsChanged
+                    let allInserts = rowDelta > 0L && rowsChanged = rowDelta
+                    let stats = widenedStatsOf txn defn allInserts stats
 
                     let next =
                         { stats with
@@ -207,7 +313,8 @@ module internal ExecState =
                             RowCount = max 0L (stats.RowCount + rowDelta)
                         }
 
-                    Catalog.putStatsInTxn next txn, Catalog.addStats next catalog)
+                    Catalog.putStatsInTxn next txn, Catalog.addStats next catalog
+                | _ -> txn, catalog)
             (txn, state.Committed.Catalog)
 
     /// DMLが触った行数と行数増減を積む（COMMITまで接続ローカルに持つ）。

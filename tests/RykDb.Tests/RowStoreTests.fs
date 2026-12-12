@@ -91,8 +91,8 @@ type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<s
         member _.GetAtMasked _ _ _ = ret None
         member _.ScanAtValues _ _ _ _ = ret SstScan.Empty
         member _.ScanAtMasked _ _ _ _ = ret SstScan.Empty
-        member _.ScanDescValues _ _ _ _ = ret SstScan.Empty
-        member _.ScanDescMasked _ _ _ _ = ret SstScan.Empty
+        member _.ScanDescValues _ _ _ _ _ = ret SstScan.Empty
+        member _.ScanDescMasked _ _ _ _ _ = ret SstScan.Empty
         member this.WriteBatch _ = ret (this :> IStorageEngine)
         member this.WriteBatchDeferred _ = ret (this :> IStorageEngine)
         member this.WithNextSeqNo _ = this :> IStorageEngine

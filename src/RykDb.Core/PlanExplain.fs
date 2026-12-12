@@ -5,6 +5,42 @@
 namespace RykDb.Core
 
 module internal PlanExplain =
+    /// 論理木の結合項目数を明示的な待ち行列で数える（末尾再帰）。
+    /// 派生テーブルは外側の結合項目1つとして数える（内側は別の計画）。
+    [<TailCall>]
+    let rec private countJoinTablesLoop (count: int) =
+        function
+        | [] -> count
+        | node :: rest ->
+            match node with
+            | Logical.Join(_, _, _, left, right)
+            | Logical.SemiJoin(_, left, right)
+            | Logical.AntiJoin(_, left, right)
+            | Logical.MarkJoin(_, _, _, _, left, right) -> countJoinTablesLoop count (left :: right :: rest)
+            | Logical.Filter(_, inner)
+            | Logical.Project(_, inner)
+            | Logical.Distinct inner
+            | Logical.Sort(_, inner)
+            | Logical.Limit(_, _, inner)
+            | Logical.Aggregate(_, _, inner)
+            | Logical.Having(_, _, _, inner) -> countJoinTablesLoop count (inner :: rest)
+            | Logical.Scan _ -> countJoinTablesLoop (count + 1) rest
+            | Logical.Derived _ -> countJoinTablesLoop (count + 1) rest
+            | _ -> countJoinTablesLoop count rest
+
+    /// 結合順がDPを使わず貪欲法へ落ちたときの注記（無ければNone）。
+    /// EXPLAINの末尾に出す。
+    /// <remarks>
+    /// 深い結合木でもスタックを消費しないよう、明示的な待ち行列で数える。
+    /// </remarks>
+    let joinOrderNote (strategy: JoinOrderStrategy) (tree: Logical) =
+        let tableCount = countJoinTablesLoop 0 [ tree ]
+
+        if strategy = JoinOrderStrategy.Dp && tableCount > JoinOrder.SelingerMaxTables then
+            Some(sprintf "Join order: %d tables, greedy fallback (DP limit %d)" tableCount JoinOrder.SelingerMaxTables)
+        else
+            None
+
     /// EXPLAINの作業項目。
     type private ExplainItem =
         {
@@ -40,6 +76,12 @@ module internal PlanExplain =
         let upper = upper |> Option.map explainValuesText |> Option.defaultValue "*"
         sprintf "%s..%s" (explainValuesText lower) upper
 
+    /// 下限・上限がどちらも省略可能な範囲の表示（逆順走査用）。
+    let private explainBoundedRangeText (lower: SqlValue array option) (upper: SqlValue array option) =
+        let lower = lower |> Option.map explainValuesText |> Option.defaultValue "*"
+        let upper = upper |> Option.map explainValuesText |> Option.defaultValue "*"
+        sprintf "%s..%s" lower upper
+
     /// 走査方法の表示を作る。
     /// INリストのキー並びを表示する。
     let private explainKeyListText = Array.map explainValuesText >> String.concat "; "
@@ -60,14 +102,14 @@ module internal PlanExplain =
         | ScanMethod.IndexLookup(index, values) ->
             sprintf "%s, IndexLookup(%s, %s)" name index (explainValuesText values)
         | ScanMethod.RangeScan(_, lower, upper) -> sprintf "%s, RangeScan(%s)" name (explainRangeText lower upper)
-        | ScanMethod.RangeScanDesc(_, upper) ->
-            match upper with
-            | None -> sprintf "%s, RangeScanDesc" name
-            | Some values -> sprintf "%s, RangeScanDesc(..%s)" name (explainValuesText values)
-        | ScanMethod.IndexRangeScanDesc(indexName, upper) ->
-            match upper with
-            | None -> sprintf "%s, IndexRangeScanDesc(%s)" name indexName
-            | Some values -> sprintf "%s, IndexRangeScanDesc(%s, ..%s)" name indexName (explainValuesText values)
+        | ScanMethod.RangeScanDesc(_, lower, upper) ->
+            match lower, upper with
+            | None, None -> sprintf "%s, RangeScanDesc" name
+            | lo, up -> sprintf "%s, RangeScanDesc(%s)" name (explainBoundedRangeText lo up)
+        | ScanMethod.IndexRangeScanDesc(indexName, lower, upper) ->
+            match lower, upper with
+            | None, None -> sprintf "%s, IndexRangeScanDesc(%s)" name indexName
+            | lo, up -> sprintf "%s, IndexRangeScanDesc(%s, %s)" name indexName (explainBoundedRangeText lo up)
         | ScanMethod.IndexRangeScan(index, lower, upper) ->
             sprintf "%s, IndexRangeScan(%s, %s)" name index (explainRangeText lower upper)
 

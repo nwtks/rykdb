@@ -267,6 +267,7 @@ module internal Treap =
     /// 作業リストを1段進める（キー降順。同一キーのSeqNo順は問わない）。
     [<TailCall>]
     let rec private rangeScanDescStep
+        (startKey: byte array option)
         (endKey: byte array option)
         (limit: int)
         struct (work: DescWork list, count: int)
@@ -275,26 +276,34 @@ module internal Treap =
         | [] -> None
         | _ when limit > 0 && count >= limit -> None
         | EmitDesc e :: rest -> Some(e, struct (rest, count + 1))
-        | VisitDesc None :: rest -> rangeScanDescStep endKey limit struct (rest, count)
+        | VisitDesc None :: rest -> rangeScanDescStep startKey endKey limit struct (rest, count)
         | VisitDesc(Some r) :: rest ->
+            let belowLower =
+                match startKey with
+                | Some k -> Bytes.compare r.Entry.Key k < 0
+                | None -> false
+
             let tooHigh =
                 match endKey with
                 | Some k -> Bytes.compare r.Entry.Key k > 0
                 | None -> false
 
-            if tooHigh then
-                rangeScanDescStep endKey limit struct (VisitDesc r.Left :: rest, count)
+            if belowLower then
+                rangeScanDescStep startKey endKey limit struct (VisitDesc r.Right :: rest, count)
+            elif tooHigh then
+                rangeScanDescStep startKey endKey limit struct (VisitDesc r.Left :: rest, count)
             else
                 rangeScanDescStep
+                    startKey
                     endKey
                     limit
                     struct (VisitDesc r.Right :: EmitDesc r.Entry :: VisitDesc r.Left :: rest, count)
 
-    /// endKey以下をキー降順で遅延生成する。
+    /// [startKey, endKey] をキー降順で遅延生成する。
     /// 同一キーのSeqNo順は保証しない（結合側で同じキーをまとめて最新版を選ぶ）。
     /// limitが0以下のときは上限なし。
-    let rangeScanDesc (endKey: byte array option) (limit: int) (root: Treap option) =
-        Seq.unfold (rangeScanDescStep endKey limit) struct ([ VisitDesc root ], 0)
+    let rangeScanDesc (startKey: byte array option) (endKey: byte array option) (limit: int) (root: Treap option) =
+        Seq.unfold (rangeScanDescStep startKey endKey limit) struct ([ VisitDesc root ], 0)
 
 /// memtable。
 /// 挿入は新しいmemtableを返す（破壊的変更をしない）。
@@ -367,9 +376,9 @@ module internal Memtable =
     /// limitが0以下のときは上限なし。
     let rangeScan (startKey: byte array) (limit: int) (mem: Memtable) = Treap.rangeScan startKey limit mem.Root
 
-    /// endKey以下をキー降順で遅延生成する。
-    let rangeScanDesc (endKey: byte array option) (limit: int) (mem: Memtable) =
-        Treap.rangeScanDesc endKey limit mem.Root
+    /// [startKey, endKey] をキー降順で遅延生成する。
+    let rangeScanDesc (startKey: byte array option) (endKey: byte array option) (limit: int) (mem: Memtable) =
+        Treap.rangeScanDesc startKey endKey limit mem.Root
 
     /// エントリを1つも持たないか。
     let isEmpty (mem: Memtable) = mem.Count = 0

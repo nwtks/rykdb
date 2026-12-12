@@ -53,15 +53,15 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
             gates.WaitScan()
             inner.ScanAtMasked startKey limit mask visible
 
-        member _.ScanDescValues endKey limit visible needsValues =
+        member _.ScanDescValues startKey endKey limit visible needsValues =
             gates.ScanEntered.Set()
             gates.WaitScan()
-            inner.ScanDescValues endKey limit visible needsValues
+            inner.ScanDescValues startKey endKey limit visible needsValues
 
-        member _.ScanDescMasked endKey limit mask visible =
+        member _.ScanDescMasked startKey endKey limit mask visible =
             gates.ScanEntered.Set()
             gates.WaitScan()
-            inner.ScanDescMasked endKey limit mask visible
+            inner.ScanDescMasked startKey endKey limit mask visible
 
         member _.WriteBatch entries =
             gates.WriteEntered.Set()
@@ -161,17 +161,17 @@ type private ThrowingEngine(gate: ThrowingGate, inner: IStorageEngine) =
 
             inner.ScanAtMasked startKey limit mask visible
 
-        member _.ScanDescValues endKey limit visible needsValues =
+        member _.ScanDescValues startKey endKey limit visible needsValues =
             if gate.Armed then
                 failwith "test: engine read failure"
 
-            inner.ScanDescValues endKey limit visible needsValues
+            inner.ScanDescValues startKey endKey limit visible needsValues
 
-        member _.ScanDescMasked endKey limit mask visible =
+        member _.ScanDescMasked startKey endKey limit mask visible =
             if gate.Armed then
                 failwith "test: engine read failure"
 
-            inner.ScanDescMasked endKey limit mask visible
+            inner.ScanDescMasked startKey endKey limit mask visible
 
         member _.WriteBatch entries =
             inner.WriteBatch entries

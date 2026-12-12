@@ -82,8 +82,16 @@ module internal JoinOrder =
     let BushyMaxTables = 6
 
     /// Selinger DPを使える最大テーブル数。
+    /// 超えたら貪欲法へフォールバックする（EXPLAINが注記を出す）。
     [<Literal>]
     let SelingerMaxTables = 12
+
+    /// 1つの部分集合（mask）で保持する出力順の上限。
+    /// 同じテーブル集合でも出力順が違えば後続の結合コストが変わるため、
+    /// コストの良い順を複数残す。上限を上げるほどDPの質は上がるが、
+    /// 集合数 2^12 × 上限 のメモリを使う。
+    [<Literal>]
+    let MaxOrdersPerMask = 16
 
     /// 主キー引きを表す疑似索引名（実索引ではなくJoinOrderIndexの印）。
     [<Literal>]
@@ -456,11 +464,10 @@ module internal JoinOrder =
         (initial: PlanState)
         =
         let fullMask = (1 <<< itemArray.Length) - 1
-        let maxOrdersPerMask = 8
 
         seq { 0..fullMask }
         |> Seq.fold
-            (expandMaskIfPresent itemArray edges workMemBytes initialJoined maxOrdersPerMask)
+            (expandMaskIfPresent itemArray edges workMemBytes initialJoined MaxOrdersPerMask)
             (Map.ofList [ (startMask, [ initial ]) ])
 
     /// 先頭テーブルから初期状態を作る。

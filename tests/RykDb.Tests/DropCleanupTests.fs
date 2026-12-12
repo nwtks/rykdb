@@ -22,10 +22,10 @@ type private FailingScanEngine(inner: IStorageEngine) =
         member _.ScanAtMasked _startKey _limit _mask _visible =
             err (DbError.create ErrorKind.IoError "injected scan failure")
 
-        member _.ScanDescValues _endKey _limit _visible _needsValues =
+        member _.ScanDescValues _startKey _endKey _limit _visible _needsValues =
             err (DbError.create ErrorKind.IoError "injected scan failure")
 
-        member _.ScanDescMasked _endKey _limit _mask _visible =
+        member _.ScanDescMasked _startKey _endKey _limit _mask _visible =
             err (DbError.create ErrorKind.IoError "injected scan failure")
 
         member _.WriteBatch entries =

@@ -530,6 +530,7 @@ module internal SstableReader =
     [<TailCall>]
     let rec private descNext
         (mode: ValueMode)
+        (startKey: byte array option)
         (endKey: byte array option)
         (partial: SstReadInfo)
         (state: DescReadState)
@@ -538,13 +539,20 @@ module internal SstableReader =
             let e = state.Entries.[state.Pos]
             let nextState = { state with Pos = state.Pos - 1 }
 
+            let belowLower =
+                match startKey with
+                | Some k -> Bytes.compare (SstEntry.key e) k < 0
+                | None -> false
+
             let tooHigh =
                 match endKey with
                 | Some k -> Bytes.compare (SstEntry.key e) k > 0
                 | None -> false
 
             if tooHigh then
-                descNext mode endKey partial nextState
+                descNext mode startKey endKey partial nextState
+            elif belowLower then
+                ret None
             else
                 ret (Some(e, nextState))
         elif state.Block <= 0 then
@@ -560,6 +568,7 @@ module internal SstableReader =
                 | Ok entries ->
                     descNext
                         mode
+                        startKey
                         endKey
                         partial
                         {
@@ -573,18 +582,24 @@ module internal SstableReader =
     /// 戻り値を組に詰めるので末尾呼び出しにはできない（他の走査継続と同じ形）。
     let rec private descStep
         (mode: ValueMode)
+        (startKey: byte array option)
         (endKey: byte array option)
         (partial: SstReadInfo)
         (state: DescReadState)
         =
-        match descNext mode endKey partial state with
+        match descNext mode startKey endKey partial state with
         | Error e -> err e
         | Ok None -> ret None
         | Ok(Some(entry, nextState)) ->
-            ret (Some(entry, SstScan.ofState nextState (descStep mode endKey partial) (fun _ -> ())))
+            ret (Some(entry, SstScan.ofState nextState (descStep mode startKey endKey partial) (fun _ -> ())))
 
-    /// `endKey` 以下をキー降順で走査する（値を復号する）。
-    let private rangeScanDescPartialWith (mode: ValueMode) (endKey: byte array option) (partial: SstReadInfo) =
+    /// `[startKey, endKey]` をキー降順で走査する（値を復号する）。
+    let private rangeScanDescPartialWith
+        (mode: ValueMode)
+        (startKey: byte array option)
+        (endKey: byte array option)
+        (partial: SstReadInfo)
+        =
         let blockCount = partial.Index.Length
 
         if blockCount = 0 then
@@ -603,25 +618,30 @@ module internal SstableReader =
                     Entries = [||]
                     Pos = -1
                 }
-                (descStep mode endKey partial)
+                (descStep mode startKey endKey partial)
                 (fun _ -> ())
 
     /// 逆順走査（値なし）。
-    let rangeScanDescPartialSkipped (endKey: byte array option) (partial: SstReadInfo) =
-        rangeScanDescPartialWith SkipValues endKey partial
+    let rangeScanDescPartialSkipped (startKey: byte array option) (endKey: byte array option) (partial: SstReadInfo) =
+        rangeScanDescPartialWith SkipValues startKey endKey partial
 
     /// 逆順走査（生値・compaction用）。
-    let rangeScanDescPartialRaw (endKey: byte array option) (partial: SstReadInfo) =
-        rangeScanDescPartialWith RawValues endKey partial
+    let rangeScanDescPartialRaw (startKey: byte array option) (endKey: byte array option) (partial: SstReadInfo) =
+        rangeScanDescPartialWith RawValues startKey endKey partial
 
     /// 逆順走査（列マスク付き）。
-    let rangeScanDescPartialMasked (mask: bool array) (endKey: byte array option) (partial: SstReadInfo) =
+    let rangeScanDescPartialMasked
+        (mask: bool array)
+        (startKey: byte array option)
+        (endKey: byte array option)
+        (partial: SstReadInfo)
+        =
         let keepsNothing = mask.Length = 0 || Array.forall not mask
-        rangeScanDescPartialWith (MaskValues(mask, keepsNothing)) endKey partial
+        rangeScanDescPartialWith (MaskValues(mask, keepsNothing)) startKey endKey partial
 
     /// 逆順走査（値を復号する）。
-    let rangeScanDescPartial (endKey: byte array option) (partial: SstReadInfo) =
-        rangeScanDescPartialWith DecodeValues endKey partial
+    let rangeScanDescPartial (startKey: byte array option) (endKey: byte array option) (partial: SstReadInfo) =
+        rangeScanDescPartialWith DecodeValues startKey endKey partial
 
     /// Bloom filterでキーが含まれ得るかを判定する。
     let private mayContainPartial (key: byte array) (partial: SstReadInfo) =

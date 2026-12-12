@@ -286,13 +286,14 @@ module internal OptimizerJoinExec =
         (ctx: ExecContext)
         (name: string)
         (indexName: string)
+        (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
         (mask: bool array)
         (preFilter: Expr option)
         =
         execIndexScan ctx name indexName mask preFilter (fun scanMask ->
-            ExecContext.byIndexDescMasked ctx name indexName upper limit scanMask)
+            ExecContext.byIndexDescMasked ctx name indexName lower upper limit scanMask)
 
     /// 複数の走査Opを連結し、件数ヒントがあれば全体へ適用する。
     /// 右結合で連結する（左結合だとINリストの個数だけ `next` の入れ子が深くなる）。
@@ -354,9 +355,9 @@ module internal OptimizerJoinExec =
         | ScanMethod.IndexInLookup(indexName, keys) -> indexInOp ctx name indexName keys mask limit preFilter
         | ScanMethod.IndexLookup(indexName, values) -> indexLookupOp ctx name indexName values limit mask preFilter
         | ScanMethod.RangeScan(_, startKey, endKey) -> ExecContext.rangeScanMasked ctx name startKey endKey limit mask
-        | ScanMethod.RangeScanDesc(_, upper) -> ExecContext.pkDescMasked ctx name upper limit mask
-        | ScanMethod.IndexRangeScanDesc(indexName, upper) ->
-            indexRangeDescOp ctx name indexName upper limit mask preFilter
+        | ScanMethod.RangeScanDesc(_, lower, upper) -> ExecContext.pkDescMasked ctx name lower upper limit mask
+        | ScanMethod.IndexRangeScanDesc(indexName, lower, upper) ->
+            indexRangeDescOp ctx name indexName lower upper limit mask preFilter
         | ScanMethod.IndexRangeScan(indexName, lower, upper) ->
             indexRangeOp ctx name indexName lower upper limit mask preFilter
 

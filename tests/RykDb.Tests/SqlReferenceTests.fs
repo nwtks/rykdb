@@ -807,6 +807,41 @@ let ``SqlReference: DMLは統計の行数を増減しROLLBACKで戻す`` () =
         Assert.Equal(60.0, rowsOf db9))
 
 [<Fact>]
+let ``SqlReference: DMLは列統計の最小最大とヒストグラム外側の境界も広げる`` () =
+    withSession "stats-incremental-bounds" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        let nulls =
+            [ 1..30 ] |> List.map (fun i -> sprintf "(%d,NULL)" i) |> String.concat ","
+
+        let db2 = exec db1 ("INSERT INTO t VALUES " + nulls)
+        let db3 = exec db2 "ANALYZE t"
+
+        let rowsOf db (condition: string) =
+            let _, plan = ok (execSql db ("EXPLAIN SELECT * FROM t " + condition))
+
+            plan.Rows
+            |> Array.map (fun row -> asText row.[0])
+            |> String.concat "\n"
+            |> plannedRows
+
+        // 全NULLを解析したvは最小/最大が無く、範囲は既定選択性(1/3)で見積もる。
+        Assert.Equal(10.0, rowsOf db3 "WHERE v >= 1000")
+
+        let db4 = exec db3 "INSERT INTO t VALUES (31,10),(32,20),(33,30)"
+        // COMMITで最小/最大が10..30へ広がり、範囲外の推定は0行（下限1行）になる。
+        Assert.Equal(1.0, rowsOf db4 "WHERE v >= 1000")
+        Assert.Equal(1.0, rowsOf db4 "WHERE v <= 0")
+        // 範囲内は全行走査に見積もる。
+        Assert.Equal(33.0, rowsOf db4 "WHERE v >= 10")
+
+        // 行数増を伴わないUPDATEでは、NULL数・MCVは増やさず最小/最大だけ広げる。
+        Assert.Equal(1.0, rowsOf db4 "WHERE v >= 35")
+        let db5 = exec db4 "UPDATE t SET v = 40 WHERE id = 31"
+        Assert.Equal(6.0, rowsOf db5 "WHERE v >= 35")
+        Assert.Equal(1.0, rowsOf db5 "WHERE v <= -1"))
+
+[<Fact>]
 let ``SqlReference: ANALYZEはテーブルの統計を再収集する`` () =
     withSession "analyze" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"

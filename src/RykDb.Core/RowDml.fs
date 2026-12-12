@@ -427,11 +427,134 @@ module internal RowDml =
             return overlayWithPk schema slots limit rows
         }
 
+    /// txnの論理キーが [lower, upper) に入るスロットだけをキー降順に残す。
+    /// `upperExclusive` は `equalityPrefixUpper` の形（Noneは上限なし）。
+    let private slotsInDescRangeOf
+        (lower: byte array option)
+        (upperExclusive: byte array option)
+        (slots: (byte array * Row option) list)
+        =
+        slots
+        |> List.filter (fun (key, _) ->
+            let aboveLower =
+                match lower with
+                | Some l -> Bytes.compare key l >= 0
+                | None -> true
+
+            let belowUpper =
+                match upperExclusive with
+                | Some u -> Bytes.compare key u < 0
+                | None -> true
+
+            aboveLower && belowUpper)
+        |> List.sortWith (fun (a, _) (b, _) -> Bytes.compare b a)
+
+    /// 逆順のストア走査と txn の書き込みをキー降順でマージするOp。
+    /// txnの行が同じキーにあればそちらを優先し、tombstone はストア行を抑止する。
+    /// <remarks>
+    /// 行を返したあとの継続は `Op.compute` のサンクに包む（1行ずつ進める遅延評価）。
+    /// そのため再帰呼び出しは末尾位置ではないが、サンク1つ分の深さでしか積まれない。
+    /// </remarks>
+    let rec private mergeDescGo
+        (limit: int)
+        (slotRow: Row -> Row)
+        (storeKeyOf: SstEntry -> byte array)
+        (entryOf: SstEntry -> Result<Row, DbError>)
+        (count: int)
+        (slots: (byte array * Row option) list)
+        (storeHead: SstEntry option)
+        (scan: SstScan)
+        =
+        if limit > 0 && count >= limit then
+            SstScan.dispose scan
+            OpStep.OpDone
+        else
+            match storeHead with
+            | None ->
+                match SstScan.next scan with
+                | Error e ->
+                    SstScan.dispose scan
+                    OpStep.OpError e
+                | Ok None ->
+                    match slots with
+                    | [] ->
+                        SstScan.dispose scan
+                        OpStep.OpDone
+                    | (_, None) :: rest -> mergeDescGo limit slotRow storeKeyOf entryOf count rest None scan
+                    | (_, Some row) :: rest ->
+                        OpStep.OpRow(
+                            slotRow row,
+                            Op.compute (fun () ->
+                                mergeDescGo limit slotRow storeKeyOf entryOf (count + 1) rest None scan)
+                        )
+                | Ok(Some(e, rest)) -> mergeDescGo limit slotRow storeKeyOf entryOf count slots (Some e) rest
+            | Some e ->
+                let storeKey = storeKeyOf e
+
+                match slots with
+                | [] ->
+                    match entryOf e with
+                    | Error err ->
+                        SstScan.dispose scan
+                        OpStep.OpError err
+                    | Ok row ->
+                        OpStep.OpRow(
+                            row,
+                            Op.compute (fun () -> mergeDescGo limit slotRow storeKeyOf entryOf (count + 1) [] None scan)
+                        )
+                | (slotKey, slotValue) :: rest ->
+                    let order = Bytes.compare slotKey storeKey
+
+                    if order > 0 then
+                        match slotValue with
+                        | None -> mergeDescGo limit slotRow storeKeyOf entryOf count rest (Some e) scan
+                        | Some row ->
+                            OpStep.OpRow(
+                                slotRow row,
+                                Op.compute (fun () ->
+                                    mergeDescGo limit slotRow storeKeyOf entryOf (count + 1) rest (Some e) scan)
+                            )
+                    elif order < 0 then
+                        match entryOf e with
+                        | Error err ->
+                            SstScan.dispose scan
+                            OpStep.OpError err
+                        | Ok row ->
+                            OpStep.OpRow(
+                                row,
+                                Op.compute (fun () ->
+                                    mergeDescGo limit slotRow storeKeyOf entryOf (count + 1) slots None scan)
+                            )
+                    else
+                        match slotValue with
+                        | None -> mergeDescGo limit slotRow storeKeyOf entryOf count rest None scan
+                        | Some row ->
+                            OpStep.OpRow(
+                                slotRow row,
+                                Op.compute (fun () ->
+                                    mergeDescGo limit slotRow storeKeyOf entryOf (count + 1) rest None scan)
+                            )
+
+    /// 逆順のストア走査と txn の書き込みをマージするOpを作る。
+    let private mergeDescSlotsOp
+        (lower: byte array option)
+        (upperExclusive: byte array option)
+        (limit: int)
+        (slotRow: Row -> Row)
+        (storeKeyOf: SstEntry -> byte array)
+        (entryOf: SstEntry -> Result<Row, DbError>)
+        (slots: (byte array * Row option) list)
+        (scan: SstScan)
+        =
+        let slots = slotsInDescRangeOf lower upperExclusive slots
+        Op.compute (fun () -> mergeDescGo limit slotRow storeKeyOf entryOf 0 slots None scan)
+
     /// 主キーをキー降順で走査する（txnの書き込みを含む）。
-    /// txnに書き込みがある場合は前方向走査で全件を読み、反転する（トランザクション内の読み取り用）。
+    /// txnに書き込みがある場合は、ストアの逆順走査とtxnの行をキー降順でマージする。
     let scanByPrimaryKeyDescWithTxnMask
         (store: RowStore)
         (schema: TableSchema)
+        (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
         (mask: bool array)
@@ -439,21 +562,46 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
-        let slots = Transaction.slotsOf (tableSpace schema) txn
+        let keyspace = tableSpace schema
+        let slots = Transaction.slotsOf keyspace txn
 
         if List.isEmpty slots then
-            RowStore.scanAtRawMaskedDesc (tableSpace schema) upper limit mask visible scope store
+            RowStore.scanAtRawMaskedDesc keyspace lower upper limit mask visible scope store
             |> Result.map (primaryScanOpOf schema)
         else
             result {
-                let! op = scanByPrimaryKeyWithTxnMask store schema 0 mask visible scope txn
-                let! rows = Op.toArray op
+                let! lowerLogical =
+                    match lower with
+                    | None -> ret None
+                    | Some values -> KeyBuilder.ofValues values |> Result.map Some
 
-                let reversed =
-                    let all = Array.rev rows
-                    if limit > 0 then Array.truncate limit all else all
+                let! upperExclusive =
+                    match upper with
+                    | None -> ret None
+                    | Some values ->
+                        KeyBuilder.ofValues values
+                        |> Result.map (KeyBuilder.equalityPrefixUpper >> Some)
 
-                return Op.ofArray reversed
+                let! scan =
+                    RowStore.scanAtRawMaskedDesc keyspace lower upper 0 mask visible scope store
+
+                return
+                    mergeDescSlotsOp
+                        lowerLogical
+                        upperExclusive
+                        limit
+                        (fun row ->
+                            if Array.isEmpty mask then
+                                row
+                            else
+                                SqlValue.maskRow mask row)
+                        SstEntry.key
+                        (fun e ->
+                            match SstEntry.value e with
+                            | Some row -> ret row
+                            | None -> err (DbError.internalError "主キー走査に値がありません"))
+                        slots
+                        scan
             }
 
     /// 主キー前置範囲の行をOpにする（上限は排他）。
@@ -816,6 +964,7 @@ module internal RowDml =
         (store: RowStore)
         (schema: TableSchema)
         (index: IndexSchema)
+        (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
         (mask: bool array)
@@ -823,27 +972,50 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
-        let slots = Transaction.slotsOf (indexSpace index) txn
+        let keyspace = indexSpace index
+        let slots = Transaction.slotsOf keyspace txn
 
         if List.isEmpty slots then
             result {
                 let! positions = indexAndPrimaryIndices schema index
 
                 let! scan =
-                    RowStore.scanAtRawMaskedDesc (indexSpace index) upper limit [||] visible scope store
+                    RowStore.scanAtRawMaskedDesc keyspace lower upper limit [||] visible scope store
 
                 return indexRowsOf schema positions mask (fun _ -> true) [] scan limit
             }
         else
             result {
-                let! op =
-                    scanByIndexRangeWithTxnMask store schema index [||] None 0 mask visible scope txn
+                let! positions = indexAndPrimaryIndices schema index
+                let rowOf = indexRowDecoder schema positions mask
 
-                let! rows = Op.toArray op
+                let! lowerLogical =
+                    match lower with
+                    | None -> ret None
+                    | Some values -> KeyBuilder.ofValues values |> Result.map Some
 
-                let reversed =
-                    let all = Array.rev rows
-                    if limit > 0 then Array.truncate limit all else all
+                let! upperExclusive =
+                    match upper with
+                    | None -> ret None
+                    | Some values ->
+                        KeyBuilder.ofValues values
+                        |> Result.map (KeyBuilder.equalityPrefixUpper >> Some)
 
-                return Op.ofArray reversed
+                let! scan =
+                    RowStore.scanAtRawMaskedDesc keyspace lower upper 0 [||] visible scope store
+
+                return
+                    mergeDescSlotsOp
+                        lowerLogical
+                        upperExclusive
+                        limit
+                        (fun row ->
+                            if Array.isEmpty mask then
+                                row
+                            else
+                                SqlValue.maskRow mask row)
+                        SstEntry.key
+                        (fun e -> rowOf (SstEntry.key e))
+                        slots
+                        scan
             }

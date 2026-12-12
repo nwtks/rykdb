@@ -239,18 +239,19 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
             |> scanOfEntries
             |> ret
 
-        member _.ScanDescValues endKey limit visible needsValues =
+        member _.ScanDescValues startKey endKey limit visible needsValues =
             EngineScan.scanDescAtWith
                 ""
                 Version.Empty
                 state.Mem
+                startKey
                 endKey
                 limit
                 (if needsValues then None else Some [||])
                 visible
 
-        member _.ScanDescMasked endKey limit mask visible =
-            EngineScan.scanDescAtWith "" Version.Empty state.Mem endKey limit (Some mask) visible
+        member _.ScanDescMasked startKey endKey limit mask visible =
+            EngineScan.scanDescAtWith "" Version.Empty state.Mem startKey endKey limit (Some mask) visible
 
         member _.ScanAtMasked startKey limit mask visible =
             let entries =
@@ -344,11 +345,11 @@ type WriteRecordingEngine(writes: ResizeArray<string>, inner: IStorageEngine) =
         member _.ScanAtMasked startKey limit mask visible =
             inner.ScanAtMasked startKey limit mask visible
 
-        member _.ScanDescValues endKey limit visible needsValues =
-            inner.ScanDescValues endKey limit visible needsValues
+        member _.ScanDescValues startKey endKey limit visible needsValues =
+            inner.ScanDescValues startKey endKey limit visible needsValues
 
-        member _.ScanDescMasked endKey limit mask visible =
-            inner.ScanDescMasked endKey limit mask visible
+        member _.ScanDescMasked startKey endKey limit mask visible =
+            inner.ScanDescMasked startKey endKey limit mask visible
 
         member _.WriteBatch entries =
             writes.Add "sync"

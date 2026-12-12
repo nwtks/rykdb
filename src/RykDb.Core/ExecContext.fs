@@ -184,7 +184,14 @@ module internal ExecContext =
         }
 
     /// 主キーをキー降順で走査する（列マスク付き）。
-    let pkDescMasked (ctx: ExecContext) (table: string) (upper: SqlValue array option) (limit: int) (mask: bool array) =
+    let pkDescMasked
+        (ctx: ExecContext)
+        (table: string)
+        (lower: SqlValue array option)
+        (upper: SqlValue array option)
+        (limit: int)
+        (mask: bool array)
+        =
         result {
             let! schema = schemaOf table ctx
 
@@ -192,6 +199,7 @@ module internal ExecContext =
                 RowDml.scanByPrimaryKeyDescWithTxnMask
                     ctx.Store
                     schema
+                    lower
                     upper
                     limit
                     mask
@@ -289,6 +297,7 @@ module internal ExecContext =
         (ctx: ExecContext)
         (table: string)
         (indexName: string)
+        (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
         (mask: bool array)
@@ -302,6 +311,7 @@ module internal ExecContext =
                     ctx.Store
                     schema
                     idx
+                    lower
                     upper
                     limit
                     mask

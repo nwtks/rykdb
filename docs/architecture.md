@@ -727,8 +727,10 @@ WHERE述語の配置は参照範囲で決まる。
 6. 単一列の主キー、または複合主キーの範囲列に範囲（下限のみ・上限のみ・両方）がある場合は`RangeScan` / `PkPrefixRangeScan`。
 7. 索引の先頭列、または先頭連続列の等値の次の列に範囲（下限のみ・上限のみ・両方）がある場合は`IndexRangeScan`。
 8. `ORDER BY`降順 + `LIMIT`で主キー/索引の先頭が一致する場合は`RangeScanDesc` / `IndexRangeScanDesc`。
-   WHEREに上限があればその位置から読み始める（`RangeScanDesc(..100)`）。
+   WHEREの上限・下限があればその範囲内だけを末尾から読み、下限を下回ったら止める
+   （`RangeScanDesc(*..100)` / `RangeScanDesc(90..*)` / `RangeScanDesc(20..30)`）。
    非UNIQUE索引の順序には主キー列をtie-breakerとして含める。
+   transaction中の書き込みは、未確定の行をキー降順にマージして返す。
 9. それ以外は`SeqScan`。
 
 定数側には、列参照を含まない定数式（`1 + 1` や `CAST(1 AS INTEGER)` など）も使える。
@@ -769,7 +771,7 @@ DMLの候補走査（`Engine.indexCandidateScan`）も同じ規則を使う。
 
 `SELECT MIN(列) FROM t`が単一集約でグループが無いときは、
 その列を先頭とする主キー/索引の端点を`IS NOT NULL`＋`LIMIT 1`で読む（`minEndpointTreeOf`）。
-逆順走査が無いため`MAX`は対象外。
+`MAX`は同じ列の`RangeScanDesc` / `IndexRangeScanDesc`（下限なし）先頭1行で求める（`maxEndpointTreeOf`）。
 WHERE全体は呼び出し側で再評価する。
 
 #### 結合アルゴリズム
@@ -861,14 +863,16 @@ LEFTは左行を保存するため常に右をbuildする。
   ON述語は参照先が揃った結合へ昇格する（述語を落とさない）。
 - ONの参照先が判明しない場合は結合順を並べ替えずFROM順に固定する。
   区間のテーブル数が12超、または推定が非有限なら貪欲法へフォールバックする。
+  12超のフォールバックは`EXPLAIN`の末尾に`Join order: … greedy fallback`と注記する。
 - 状態は部分集合ごとの`(cost, rows, order)`。
   中間行数は`rows * rows_t * 0.1^結合述語本数`（統計なし）で、直積は`rows * rows_t`。
 - コストは等値結合を`build*1.0 + probe*1.0 + 出力`、
   直積を`左 * 右 + 出力`の行訪問で見積もる。
-- 出力順の違う計画は部分集合ごとに最大8件残す（interesting orders）。
+- 出力順の違う計画は部分集合ごとに最大16件残す（interesting orders）。
   - `INL`は左の走査順を保ち、`マージ結合`は結合キー順に揃え、
     `ハッシュ結合`は順序を保証しない。
   - 後続のマージ結合のために一時的に高い計画を残せる。
+  - 上限は`JoinOrder.MaxOrdersPerMask`（2^12集合×16件を上限に抑える）。
 - 同点はFROMで先に現れたテーブルを優先する。
 
 `ANALYZE [TABLE] [テーブル名] [SAMPLE n]`は
@@ -912,8 +916,15 @@ NULL数とMCVの件数は標本の割合で全体へ線形スケールする。
   MCVは2回以上現れた値を多い順に最大32個残し、
   MCVに無い値はNULLとMCVの割合を除いた残りを均等に割る。
 
-列統計（NDV・min/max・ヒストグラム・MCV）はDMLで自動更新しない（手動`ANALYZE`のみ）。
-ただし確定したINSERT/DELETEは`TableStats.RowCount`を増減し、UPDATEは行数を変えない。
+列統計（NDV・min/max・ヒストグラム・MCV）は原則として`ANALYZE`が作る。
+ただしCOMMITする行を使った増分更新を行う。
+
+- 数値列のmin/maxは、txnの行の値で外側へ広げる（INSERT/UPDATEどちらでも）。
+  ヒストグラムの外側境界も同じ値に広げ、内側の等頻度境界は変えない。
+- 行数が増えるINSERTだけは`Nulls`と既存MCVの件数を加算する（新しい値はMCVに足さない）。
+- NDVは全値集合を持たないため更新しない（`ANALYZE`まで古いまま）。
+
+確定したINSERT/DELETEは`TableStats.RowCount`を増減し、UPDATEは行数を変えない。
 COMMITしたDMLが触った行数は`TableStats.Changes`に積む。
 
 - 実行中の行数増減と変更行数は`TxnState.StatsDeltas`（接続ローカル）に持ち、

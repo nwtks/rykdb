@@ -324,13 +324,13 @@ module internal PlanBuilderSelect =
                 let pkColumns = TableSchema.primaryKeyColumns table
 
                 if pkColumns.Length > 0 && SqlName.equal pkColumns.[0] col.Name then
-                    Some(ScanMethod.RangeScanDesc(scanName, None))
+                    Some(ScanMethod.RangeScanDesc(scanName, None, None))
                 else
                     table.Indexes
                     |> List.tryPick (fun idx ->
                         match idx.Columns with
                         | first :: _ when SqlName.equal first col.Name ->
-                            Some(ScanMethod.IndexRangeScanDesc(idx.Name, None))
+                            Some(ScanMethod.IndexRangeScanDesc(idx.Name, None, None))
                         | _ -> None)
 
     /// MAX(列) を主キー先頭または索引先頭の逆順端点（先頭1行）で求める子木を作る。

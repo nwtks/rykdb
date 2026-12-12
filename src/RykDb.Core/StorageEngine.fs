@@ -62,6 +62,7 @@ type internal IStorageEngine =
 
     /// 末尾（endKey以下）からキー降順で走査する。
     abstract ScanDescValues:
+        startKey: byte array option ->
         endKey: byte array option ->
         limit: int ->
         visible: uint64 option ->
@@ -70,6 +71,7 @@ type internal IStorageEngine =
 
     /// 末尾からキー降順で、列マスクに従って必要な列だけ復号する。
     abstract ScanDescMasked:
+        startKey: byte array option ->
         endKey: byte array option ->
         limit: int ->
         mask: bool array ->
@@ -228,33 +230,36 @@ module internal StorageEngine =
 
     /// 末尾からの逆順ルックアップ。
     let private scanDescAtWith
+        (startKey: byte array option)
         (endKey: byte array option)
         (limit: int)
         (maskOpt: bool array option)
         (visible: uint64 option)
         (engine: StorageEngine)
         =
-        EngineScan.scanDescAtWith engine.Dir engine.Version engine.Mem endKey limit maskOpt visible
+        EngineScan.scanDescAtWith engine.Dir engine.Version engine.Mem startKey endKey limit maskOpt visible
 
     /// 末尾からの逆順ルックアップ（`needsValues = false` なら値を復号しない）。
     let scanDescAtValues
+        (startKey: byte array option)
         (endKey: byte array option)
         (limit: int)
         (visible: uint64 option)
         (needsValues: bool)
         (engine: StorageEngine)
         =
-        scanDescAtWith endKey limit (if needsValues then None else Some [||]) visible engine
+        scanDescAtWith startKey endKey limit (if needsValues then None else Some [||]) visible engine
 
     /// 末尾からの逆順ルックアップ（列マスク付き）。
     let scanDescAtMasked
+        (startKey: byte array option)
         (endKey: byte array option)
         (limit: int)
         (mask: bool array)
         (visible: uint64 option)
         (engine: StorageEngine)
         =
-        scanDescAtWith endKey limit (Some mask) visible engine
+        scanDescAtWith startKey endKey limit (Some mask) visible engine
 
     /// WALへ書く1バッチのレコード。
     let private walRecordsOf (txnId: TxnId) (entries: Entry array) =
@@ -623,11 +628,23 @@ type internal DiskStorageEngine(engine: StorageEngine) =
         member _.ScanAtMasked (startKey: byte array) (limit: int) (mask: bool array) (visible: uint64 option) =
             StorageEngine.scanAtMasked startKey limit mask visible engine
 
-        member _.ScanDescValues (endKey: byte array option) (limit: int) (visible: uint64 option) (needsValues: bool) =
-            StorageEngine.scanDescAtValues endKey limit visible needsValues engine
+        member _.ScanDescValues
+            (startKey: byte array option)
+            (endKey: byte array option)
+            (limit: int)
+            (visible: uint64 option)
+            (needsValues: bool)
+            =
+            StorageEngine.scanDescAtValues startKey endKey limit visible needsValues engine
 
-        member _.ScanDescMasked (endKey: byte array option) (limit: int) (mask: bool array) (visible: uint64 option) =
-            StorageEngine.scanDescAtMasked endKey limit mask visible engine
+        member _.ScanDescMasked
+            (startKey: byte array option)
+            (endKey: byte array option)
+            (limit: int)
+            (mask: bool array)
+            (visible: uint64 option)
+            =
+            StorageEngine.scanDescAtMasked startKey endKey limit mask visible engine
 
         member _.WriteBatch(entries: Entry array) =
             StorageEngine.writeBatch entries engine

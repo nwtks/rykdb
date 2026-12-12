@@ -407,6 +407,7 @@ module internal RowStore =
     /// 返すキーは接頭辞を外した論理キー。keyspaceの外へは出ない。
     let scanAtRawMaskedDesc
         (keyspace: string)
+        (startKey: SqlValue array option)
         (endKey: SqlValue array option)
         (limit: int)
         (mask: bool array)
@@ -417,7 +418,14 @@ module internal RowStore =
         let prefix = Keyspace.prefix keyspace
 
         result {
-            let! upper =
+            let! start =
+                match startKey with
+                | None -> ret (Array.copy prefix)
+                | Some values ->
+                    KeyBuilder.ofValues values
+                    |> Result.map (fun logical -> Array.append prefix logical)
+
+            let! end' =
                 match endKey with
                 | None -> ret (KeyBuilder.equalityPrefixUpper prefix)
                 | Some values ->
@@ -425,7 +433,7 @@ module internal RowStore =
                     |> Result.map (fun logical -> KeyBuilder.equalityPrefixUpper (Array.append prefix logical))
 
             let! scan =
-                scanKeyspaceWith keyspace (fun e -> e.ScanDescMasked (Some upper) limit mask visible) store
+                scanKeyspaceWith keyspace (fun e -> e.ScanDescMasked (Some start) (Some end') limit mask visible) store
 
             match scope with
             | Some scope -> return SstScan.scoped scope scan
