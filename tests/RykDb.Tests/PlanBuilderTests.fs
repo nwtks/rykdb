@@ -495,11 +495,21 @@ let ``PlanBuilder.buildLogicalWith: LEFT JOINを跨ぐINNERは前へ繰り上げ
 
         let tree = ok (PlanBuilder.buildLogicalWith ctx stmt Map.empty)
 
+        let rec scanNames =
+            function
+            | Logical.Scan(name, _) -> Set.singleton name
+            | Logical.Filter(_, child) -> scanNames child
+            | Logical.Join(_, _, _, l, r)
+            | Logical.SemiJoin(_, l, r)
+            | Logical.AntiJoin(_, l, r) -> Set.union (scanNames l) (scanNames r)
+            | _ -> Set.empty
+
         match tree with
         | Logical.Project(_, Logical.Join(JoinKind.Left, "orders", _, left, _)) ->
             match left with
-            | Logical.Join(JoinKind.Inner, "xtra", _, Logical.Scan(first, _), _) ->
-                Assert.Equal<string>("people", first)
+            | Logical.Join(JoinKind.Inner, _, _, _, _) ->
+                // WHERE xtra.id = 1 が効くため、xtra先頭とpeople先頭のどちらもあり得る。
+                Assert.Equal<Set<string>>(Set.ofList [ "people"; "xtra" ], scanNames left)
             | _ -> failActual "想定外の左部分木" left
         | _ -> failActual "想定外の形" tree)
 

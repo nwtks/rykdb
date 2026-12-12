@@ -246,10 +246,6 @@ module internal JoinBuildPlan =
     let private initialJoinStateOf (scans: Logical array) (first: SourceBinding) =
         scans.[0], JoinBuild.bindingSchema first, Set.singleton (JoinBuild.lowerName first)
 
-    /// 先頭テーブルを緩めてよいか（全てINNER / CROSSのとき）。
-    let private allowFirstRelaxOf (stmt: SelectStatement) =
-        stmt.Joins |> List.forall (fun j -> JoinBuildTypes.isReorderableJoin j.Kind)
-
     /// FROMとJOINを結合して初期の木を作る。
     /// 戻り値は(木, 取り込んだWHERE述語の番号集合)。
     let joinTree
@@ -265,7 +261,7 @@ module internal JoinBuildPlan =
         | first :: _ as bindings ->
             let input = segmentInputOf ctx bindings scans estimates statsOf joinPredicates
             let steps = joinStepsOf bindings stmt
-            let allowFirstRelax = allowFirstRelaxOf stmt
+            let allowFirstRelax = true
             let acc, accSchema, joined = initialJoinStateOf scans first
 
             buildSteps acc accSchema joined Set.empty steps allowFirstRelax input

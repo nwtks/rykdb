@@ -403,7 +403,9 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 - `ALTER TABLE ... ADD COLUMN` / `DROP COLUMN`は統計をtombstoneにする。
 - `RENAME COLUMN`と`ALTER COLUMN`は行を書き換えないため統計を保持し、列名を追随させる。
 - 統計が無い・古い場合は見積りが粗くなるだけで、クエリ結果は変わらない。
-- DMLでは統計を自動更新しない（手動`ANALYZE`のみ）。
+- 列統計はDMLで自動更新しない（手動`ANALYZE`のみ）。
+  ただし確定したINSERT/DELETEは`RowCount`を増減し、`Changes`を積む。
+  UPDATEは行数を変えない。
 
 回帰テストは`SqlReference: ANALYZEの統計は再オープン後も残り、ALTER TABLEで消える`と
 `Catalog.save / load: 統計を往復し、removeTableで消える`を検査する。

@@ -590,9 +590,16 @@ module internal SstableReader =
         if blockCount = 0 then
             SstScan.Empty
         else
+            let startBlock =
+                match endKey with
+                | None -> blockCount - 1
+                | Some key ->
+                    let found = searchBlock key 0 blockCount partial
+                    if found >= blockCount then blockCount - 1 else found
+
             SstScan.ofState
                 {
-                    Block = blockCount
+                    Block = startBlock + 1
                     Entries = [||]
                     Pos = -1
                 }

@@ -158,12 +158,21 @@ module internal DmlCandidateScan =
                     | Some r -> Op.ofRow r
                     | None -> Op.Empty)
                 |> fun ops -> List.foldBack Op.append ops Op.Empty)
-        | ScanMethod.RangeScanDesc _ ->
-            RowDml.scanByPrimaryKeyDescWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
-        | ScanMethod.IndexRangeScanDesc indexName ->
+        | ScanMethod.RangeScanDesc(_, upper) ->
+            RowDml.scanByPrimaryKeyDescWithTxnMask ctx.Store schema upper 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
+        | ScanMethod.IndexRangeScanDesc(indexName, upper) ->
             match schema.Indexes |> List.tryFind (fun i -> SqlName.equal i.Name indexName) with
             | Some index ->
-                RowDml.scanByIndexDescWithTxnMask ctx.Store schema index 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
+                RowDml.scanByIndexDescWithTxnMask
+                    ctx.Store
+                    schema
+                    index
+                    upper
+                    0
+                    mask
+                    ctx.Visible
+                    (Some ctx.Scope)
+                    ctx.Txn
             | None -> sprintf "索引 '%s' が存在しません" indexName |> DbError.name |> err
         | ScanMethod.RangeScan(_, startKey, endKey) ->
             RowDml.scanByPrimaryKeyRangeWithTxnMask

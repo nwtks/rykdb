@@ -727,6 +727,8 @@ WHERE述語の配置は参照範囲で決まる。
 6. 単一列の主キー、または複合主キーの範囲列に範囲（下限のみ・上限のみ・両方）がある場合は`RangeScan` / `PkPrefixRangeScan`。
 7. 索引の先頭列、または先頭連続列の等値の次の列に範囲（下限のみ・上限のみ・両方）がある場合は`IndexRangeScan`。
 8. `ORDER BY`降順 + `LIMIT`で主キー/索引の先頭が一致する場合は`RangeScanDesc` / `IndexRangeScanDesc`。
+   WHEREに上限があればその位置から読み始める（`RangeScanDesc(..100)`）。
+   非UNIQUE索引の順序には主キー列をtie-breakerとして含める。
 9. それ以外は`SeqScan`。
 
 定数側には、列参照を含まない定数式（`1 + 1` や `CAST(1 AS INTEGER)` など）も使える。
@@ -854,7 +856,8 @@ LEFTは左行を保存するため常に右をbuildする。
 
 - LEFT JOINを境界として、INNER JOIN（CROSS JOINを含む）の連続区間だけ並べ替える。
 - `CROSS JOIN`は`ON TRUE`のINNERとして計画する（結合順の並べ替え対象になる）。
-- LEFT JOINが無い問い合わせではINNER区間の先頭テーブルもDPで選ぶ。
+- 先頭のINNER区間では、後ろにLEFT JOINがあっても先頭テーブルをDPで選ぶ
+  （LEFTを積んだ後はその左側を固定する）。
   ON述語は参照先が揃った結合へ昇格する（述語を落とさない）。
 - ONの参照先が判明しない場合は結合順を並べ替えずFROM順に固定する。
   区間のテーブル数が12超、または推定が非有限なら貪欲法へフォールバックする。
@@ -909,11 +912,13 @@ NULL数とMCVの件数は標本の割合で全体へ線形スケールする。
   MCVは2回以上現れた値を多い順に最大32個残し、
   MCVに無い値はNULLとMCVの割合を除いた残りを均等に割る。
 
-統計はDMLで自動更新しない（手動`ANALYZE`のみ）。
-代わりにCOMMITしたDMLが触った行数を`TableStats.Changes`に積む。
+列統計（NDV・min/max・ヒストグラム・MCV）はDMLで自動更新しない（手動`ANALYZE`のみ）。
+ただし確定したINSERT/DELETEは`TableStats.RowCount`を増減し、UPDATEは行数を変えない。
+COMMITしたDMLが触った行数は`TableStats.Changes`に積む。
 
-- 実行中の行数は`TxnState.StatsDeltas`（接続ローカル）に持ち、
-  明示transactionでもCOMMITまで文を跨いで残る。
+- 実行中の行数増減と変更行数は`TxnState.StatsDeltas`（接続ローカル）に持ち、
+  明示transactionでもCOMMITまで文を跨いで残る
+  （INSERTは+行数、DELETEは−行数、UPDATEは0）。
   `ExecState.commitTransaction`が同じtransactionに`Catalog.putStatsInTxn`で畳み込む。
   ROLLBACKした分は捨てる（統計の書き込みもロールバックされる）。
 - 統計の書き込みは`Transaction.putAdvisory`を使い、
@@ -927,7 +932,8 @@ NULL数とMCVの件数は標本の割合で全体へ線形スケールする。
      `Changes`は収集開始後のcommit分だけを残し（収集を始めたカタログとの差分）、
      収集前の未反映行数は0に戻す。
 - `EXPLAIN`は0より大きいテーブルを`Stats stale: t(+12)`として示す。
-- 保存形はtag 5（末尾に`AnalyzedAt`・`Changes`・`RowBytes`・MCVを追加）。
+- 保存形はtag 6（末尾に`AnalyzedAt`・`Changes`・`RowBytes`・MCV・`SampleRows`・主キーprefix NDVを追加）。
+  旧tag 5はMCVまで読み、`SampleRows=0`/prefix NDV空として扱う。
   tag 1〜4は欠けるフィールドを0として読む。
 
 `ALTER TABLE`の`ADD COLUMN` / `DROP COLUMN`は行の形が変わるため統計を削除する。

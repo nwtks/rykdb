@@ -150,6 +150,16 @@ module internal JoinBuild =
     /// ORDER BYの列式を、出力スキーマ上の列名（降順）へ解決する。
     let private orderNamesDescOf = orderNamesWith SortDirection.Descending
 
+    /// 木に残っているFilter述語（WHEREから下限/上限を導く用）。
+    [<TailCall>]
+    let rec private filterPredicatesOfLoop acc =
+        function
+        | Logical.Filter(predicate, child) -> filterPredicatesOfLoop (predicate :: acc) child
+        | Logical.Limit(_, _, child) -> filterPredicatesOfLoop acc child
+        | _ -> acc
+
+    let private filterPredicatesOf = filterPredicatesOfLoop []
+
     /// 積んだ述語を内側から順にFilterで包む。
     let private wrapWithPredicates (predicates: Expr list) (node: Logical) =
         predicates
@@ -166,6 +176,35 @@ module internal JoinBuild =
 
     /// SeqScanを指定の走査方法へ置き換える。
     let private replaceSeqScanWith = replaceSeqScanLoop []
+
+    /// 走査順がORDER BYの先頭と一致するか。
+    let private scanOrderStartsWith (wanted: string list) (order: string list) =
+        List.length order >= List.length wanted
+        && List.forall2 SqlName.equal wanted (List.truncate wanted.Length order)
+
+    /// 既に選ばれている走査がORDER BYの自然順と一致するなら、降順走査へ置き換える。
+    /// SeqScanは常に置き換え、範囲/索引走査は自然順が一致する場合だけ置き換える。
+    [<TailCall>]
+    let rec private replaceOrderedScanLoop
+        (predicates: Expr list)
+        (method: ScanMethod)
+        (orderNames: string list)
+        (table: TableSchema)
+        =
+        function
+        | Logical.Scan(name, existing) ->
+            let replace =
+                match existing with
+                | ScanMethod.SeqScan -> true
+                | _ ->
+                    match ScanPlanner.scanOrder (fun _ -> Some table) (Logical.Scan(name, existing)) with
+                    | Some order -> scanOrderStartsWith orderNames order
+                    | None -> false
+
+            wrapWithPredicates predicates (Logical.Scan(name, if replace then method else existing))
+        | Logical.Filter(predicate, child) ->
+            replaceOrderedScanLoop (predicate :: predicates) method orderNames table child
+        | other -> wrapWithPredicates predicates other
 
     /// テーブル参照を実テーブルの束縛へ解決する（解決できなければNone）。
     let private tryBindingOf (ctx: ExecContext) (r: TableRef) =
@@ -199,15 +238,26 @@ module internal JoinBuild =
                     tryBindingOf ctx r
                     |> Option.bind (fun binding ->
                         match orderNamesOf schema keys with
-                        | Some names -> ScanPlanner.chooseOrderedScan ctx.Catalog binding names
+                        | Some names ->
+                            ScanPlanner.chooseOrderedScan ctx.Catalog binding names
+                            |> Option.map (fun method -> method, names, false, binding)
                         | None ->
                             match orderNamesDescOf schema keys with
-                            | Some names -> ScanPlanner.chooseOrderedScanDesc ctx.Catalog binding names
+                            | Some names ->
+                                ScanPlanner.chooseOrderedScanDesc ctx.Catalog binding (filterPredicatesOf tree) names
+                                |> Option.map (fun method -> method, names, true, binding)
                             | None -> None)
                 | _ -> None
 
             match ordered with
-            | Some method -> replaceSeqScanWith method tree
+            | Some(method, names, true, binding) ->
+                let table =
+                    { binding.Schema with
+                        Indexes = Catalog.indexSchemasOf binding.RealName ctx.Catalog
+                    }
+
+                replaceOrderedScanLoop [] method names table tree
+            | Some(method, _, false, _) -> replaceSeqScanWith method tree
             | None -> tree
 
     /// 束縛の参照名（別名があれば別名）。

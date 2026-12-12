@@ -432,6 +432,7 @@ module internal RowDml =
     let scanByPrimaryKeyDescWithTxnMask
         (store: RowStore)
         (schema: TableSchema)
+        (upper: SqlValue array option)
         (limit: int)
         (mask: bool array)
         (visible: uint64 option)
@@ -441,7 +442,7 @@ module internal RowDml =
         let slots = Transaction.slotsOf (tableSpace schema) txn
 
         if List.isEmpty slots then
-            RowStore.scanAtRawMaskedDesc (tableSpace schema) limit mask visible scope store
+            RowStore.scanAtRawMaskedDesc (tableSpace schema) upper limit mask visible scope store
             |> Result.map (primaryScanOpOf schema)
         else
             result {
@@ -815,6 +816,7 @@ module internal RowDml =
         (store: RowStore)
         (schema: TableSchema)
         (index: IndexSchema)
+        (upper: SqlValue array option)
         (limit: int)
         (mask: bool array)
         (visible: uint64 option)
@@ -828,7 +830,7 @@ module internal RowDml =
                 let! positions = indexAndPrimaryIndices schema index
 
                 let! scan =
-                    RowStore.scanAtRawMaskedDesc (indexSpace index) limit [||] visible scope store
+                    RowStore.scanAtRawMaskedDesc (indexSpace index) upper limit [||] visible scope store
 
                 return indexRowsOf schema positions mask (fun _ -> true) [] scan limit
             }

@@ -124,10 +124,10 @@ type internal TxnState =
         /// 接続（`Session`）がCloseされずにGCされた場合も、
         /// 最後のリースが回収された時点で登録が外れる（`RegistrationLease`）。
         Lease: RegistrationLease option
-        /// COMMIT前のDMLが触った行数（小文字のテーブル名 -> 行数）。
+        /// COMMIT前のDMLが触った行数と行数増減（小文字のテーブル名 -> (変更行数, 行数増減)）。
         /// 接続ローカルに置くので、明示transactionでも文を跨いで残る。
-        /// COMMITで統計の `Changes` に畳み込み、ROLLBACKで捨てる。
-        StatsDeltas: Map<string, int64>
+        /// COMMITで統計の `Changes` / `RowCount` に畳み込み、ROLLBACKで捨てる。
+        StatsDeltas: Map<string, int64 * int64>
         /// 読み取り専用のtransaction（`BEGIN READ ONLY`）。
         /// 書き込み・DDLを拒否し、`TransactionManager.Active` にも入らない。
         ReadOnly: bool
@@ -199,26 +199,34 @@ module internal ExecState =
                 match Catalog.findStats table catalog with
                 | None -> txn, catalog
                 | Some stats ->
+                    let rowsChanged, rowDelta = delta
+
                     let next =
                         { stats with
-                            Changes = stats.Changes + delta
+                            Changes = stats.Changes + rowsChanged
+                            RowCount = max 0L (stats.RowCount + rowDelta)
                         }
 
                     Catalog.putStatsInTxn next txn, Catalog.addStats next catalog)
             (txn, state.Committed.Catalog)
 
-    /// DMLが触った行数を積む（COMMITまで接続ローカルに持つ）。
-    let addStatsDelta (table: string) (rows: int) (state: ExecState) =
+    /// DMLが触った行数と行数増減を積む（COMMITまで接続ローカルに持つ）。
+    /// `rows` は影響行数、`rowDelta` はINSERTなら+行数、DELETEなら-行数、UPDATEなら0。
+    let addStatsDelta (table: string) (rows: int) (rowDelta: int) (state: ExecState) =
         if rows <= 0 || Option.isNone (Catalog.findStats table state.Catalog) then
             state
         else
             let key = table.ToLowerInvariant()
-            let delta = state.Txn.StatsDeltas |> Map.tryFind key |> Option.defaultValue 0L
+
+            let changed, delta =
+                state.Txn.StatsDeltas |> Map.tryFind key |> Option.defaultValue (0L, 0L)
+
+            let next = changed + int64 rows, delta + int64 rowDelta
 
             { state with
                 Txn =
                     { state.Txn with
-                        StatsDeltas = Map.add key (delta + int64 rows) state.Txn.StatsDeltas
+                        StatsDeltas = Map.add key next state.Txn.StatsDeltas
                     }
             }
 

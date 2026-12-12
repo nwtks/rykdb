@@ -184,12 +184,20 @@ module internal ExecContext =
         }
 
     /// 主キーをキー降順で走査する（列マスク付き）。
-    let pkDescMasked (ctx: ExecContext) (table: string) (limit: int) (mask: bool array) =
+    let pkDescMasked (ctx: ExecContext) (table: string) (upper: SqlValue array option) (limit: int) (mask: bool array) =
         result {
             let! schema = schemaOf table ctx
 
             return!
-                RowDml.scanByPrimaryKeyDescWithTxnMask ctx.Store schema limit mask ctx.Visible (Some ctx.Scope) ctx.Txn
+                RowDml.scanByPrimaryKeyDescWithTxnMask
+                    ctx.Store
+                    schema
+                    upper
+                    limit
+                    mask
+                    ctx.Visible
+                    (Some ctx.Scope)
+                    ctx.Txn
         }
 
     /// 主キーの範囲走査（列マスク付き）。
@@ -277,13 +285,29 @@ module internal ExecContext =
 
     /// 索引の値が範囲 [lower, upper] に入る行を引く（列マスク付き）。
     /// 索引をキー降順で全件走査する（列マスク付き）。
-    let byIndexDescMasked (ctx: ExecContext) (table: string) (indexName: string) (limit: int) (mask: bool array) =
+    let byIndexDescMasked
+        (ctx: ExecContext)
+        (table: string)
+        (indexName: string)
+        (upper: SqlValue array option)
+        (limit: int)
+        (mask: bool array)
+        =
         result {
             let! schema = schemaOf table ctx
             let! idx = indexByNameOf table schema indexName
 
             return!
-                RowDml.scanByIndexDescWithTxnMask ctx.Store schema idx limit mask ctx.Visible (Some ctx.Scope) ctx.Txn
+                RowDml.scanByIndexDescWithTxnMask
+                    ctx.Store
+                    schema
+                    idx
+                    upper
+                    limit
+                    mask
+                    ctx.Visible
+                    (Some ctx.Scope)
+                    ctx.Txn
         }
 
     let byIndexRangeMasked

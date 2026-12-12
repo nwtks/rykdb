@@ -683,7 +683,8 @@ DPが使えない場合は貪欲法に落とす。
 `LEFT JOIN`を境界にINNER区間だけを並べ替える。
 ただし`LEFT JOIN`より後ろに書いたINNERでも、ONの参照がそれより前の表だけで閉じているものは
 `LEFT JOIN`の前へ繰り上げる（結果は変わらない）。
-`LEFT JOIN`が無いクエリでは`FROM`の先頭テーブルもDPで選ぶ。
+先頭の`INNER JOIN`区間では、後ろに`LEFT JOIN`があっても`FROM`の先頭テーブルをDPで選ぶ
+（`LEFT JOIN`の左側は固定する）。
 このときON述語は参照先が揃った結合へ昇格して評価する。
 
 `ANALYZE`の統計があれば行数・列NDV・NULL率・ヒストグラムを使う。
@@ -714,6 +715,8 @@ LEFT JOIN depts d ON p.dept_id = d.id;
   `NULLS FIRST` / `NULLS LAST`は未対応。
 - `LIMIT`付きで`ORDER BY`の全キーが降順かつ主キー/索引の先頭列に一致する場合、
   `Scan(t, RangeScanDesc)` / `Scan(t, IndexRangeScanDesc(ix))`で末尾から読む（`Sort`なし）。
+  `WHERE`の上限があれば`RangeScanDesc(..100)`のようにその位置から読み始める。
+  非UNIQUE索引は主キー列をtie-breakerに含めるため、`ORDER BY v DESC, id DESC`も索引順で満たせる。
 - `MAX(主キー先頭列)`と`MAX(索引先頭列)`は逆順端点の先頭1行で求める。
   `REAL`は`NaN`の順序があるため対象外。
 - 同値行の順序は保証しない。
@@ -1340,8 +1343,8 @@ ANALYZE [TABLE] [table_name] [SAMPLE n];
   中断すると`Cancelled`を返し、統計は更新しない。
   コールバックはテーブルごとに開始（0行）と終了（全行）で呼ばれ、8192行ごとにも中間通知する
   （0行は2回呼ばれる）。
-- 統計はDML（`INSERT` / `UPDATE` / `DELETE`）では自動更新しない。
-  代わりに、COMMITしたDMLが触った行数を統計に積む（`ROLLBACK`した分は数えない）。
+- 列統計（NDV・min/max・ヒストグラム・MCV）はDML（`INSERT` / `UPDATE` / `DELETE`）では自動更新しない。
+  確定したINSERT/DELETEは`RowCount`だけを増減し、`Changes`に変更行数を積む（`ROLLBACK`した分は数えない）。
   `EXPLAIN`は推定が古いテーブルを`Stats stale: t(+12)`のように示す。
   `ANALYZE`でそのテーブルの行数は0に戻る（収集開始後にcommitされた分だけは残る）。
 - `ANALYZE`は二相で動く。

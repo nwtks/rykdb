@@ -770,6 +770,43 @@ let ``SqlReference: ALTER TABLE RENAME COLUMNは行と索引の列名を書き�
         expectErrorKind ErrorKind.NameError "不在" (execSql db6 "ALTER TABLE t RENAME COLUMN nope TO x"))
 
 [<Fact>]
+let ``SqlReference: DMLは統計の行数を増減しROLLBACKで戻す`` () =
+    withSession "stats-incremental" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let seed = [ 1..10 ] |> List.map (fun i -> sprintf "(%d,1)" i) |> String.concat ","
+        let db2 = exec db1 ("INSERT INTO t VALUES " + seed)
+        let db3 = exec db2 "ANALYZE t"
+
+        let rowsOf db =
+            let _, plan = ok (execSql db "EXPLAIN SELECT * FROM t")
+
+            plan.Rows
+            |> Array.map (fun row -> asText row.[0])
+            |> String.concat "\n"
+            |> plannedRows
+
+        Assert.Equal(10.0, rowsOf db3)
+
+        let more =
+            [ 11..110 ] |> List.map (fun i -> sprintf "(%d,1)" i) |> String.concat ","
+
+        let db4 = exec db3 ("INSERT INTO t VALUES " + more)
+        Assert.Equal(110.0, rowsOf db4)
+
+        let db5 = exec db4 "DELETE FROM t WHERE id <= 50"
+        Assert.Equal(60.0, rowsOf db5)
+
+        let db6 = exec db5 "UPDATE t SET v = v + 1"
+        Assert.Equal(60.0, rowsOf db6)
+
+        // ROLLBACKした行数増減は統計に入らない。
+        let db7 = exec db6 "BEGIN"
+        let db8 = exec db7 "INSERT INTO t VALUES (200,1),(201,1)"
+        Assert.Equal(60.0, rowsOf db8)
+        let db9 = exec db8 "ROLLBACK"
+        Assert.Equal(60.0, rowsOf db9))
+
+[<Fact>]
 let ``SqlReference: ANALYZEはテーブルの統計を再収集する`` () =
     withSession "analyze" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"

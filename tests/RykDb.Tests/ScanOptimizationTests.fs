@@ -283,6 +283,47 @@ let ``ScanOptimization: ANALYZEは主キーprefix NDVを保存して前置推定
         Assert.Equal<int>(5, r.Rows.Length)
 
 [<Fact>]
+let ``ScanOptimization: LEFT JOINがあっても先頭INNER区間は先頭テーブルを緩和する`` () =
+    withSession "a3-left-first-relax"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE big (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        let bigValues =
+            [ 1..1000 ]
+            |> List.map (fun i -> sprintf "(%d,%d)" i (i % 100))
+            |> String.concat ","
+
+        let db2 = exec db1 ("INSERT INTO big VALUES " + bigValues)
+        let db2 = exec db2 "CREATE INDEX ix_big_v ON big (v)"
+        let db3 = exec db2 "CREATE TABLE small (bid INTEGER PRIMARY KEY, tag INTEGER)"
+
+        let smallValues =
+            [ 1..10 ] |> List.map (fun i -> sprintf "(%d,%d)" i i) |> String.concat ","
+
+        let db4 = exec db3 ("INSERT INTO small VALUES " + smallValues)
+        let db5 = exec db4 "CREATE TABLE lft (id INTEGER PRIMARY KEY)"
+
+        let leftValues =
+            [ 1..10 ] |> List.map (fun i -> sprintf "(%d)" i) |> String.concat ","
+
+        let db6 = exec db5 ("INSERT INTO lft VALUES " + leftValues)
+        let db6 = exec db6 "ANALYZE big"
+        let db6 = exec db6 "ANALYZE small"
+        let db6 = exec db6 "ANALYZE lft"
+
+        let sql =
+            "SELECT COUNT(*) AS c FROM big JOIN small ON big.v = small.bid LEFT JOIN lft ON small.bid = lft.id"
+
+        let plan = planText db6 sql
+        let smallPos = plan.IndexOf("Scan(small")
+        let bigPos = plan.IndexOf("Scan(big")
+        Assert.True(smallPos >= 0 && bigPos >= 0, plan)
+        Assert.True(smallPos < bigPos, plan)
+
+        let _, res = execRes db6 sql
+        Assert.Equal<int64>(100L, asInt res.Rows.[0].[0])
+
+[<Fact>]
 let ``ScanOptimization: MAXとDESC LIMITは主キーの逆順端点走査になる`` () =
     withSession "a3-max-desc-pk"
     <| fun db0 ->
@@ -312,6 +353,21 @@ let ``ScanOptimization: MAXとDESC LIMITは主キーの逆順端点走査にな�
 
         let desc = query db2 "SELECT id FROM t ORDER BY id DESC LIMIT 3"
         Assert.Equal<int64 list>([ 100L; 99L; 98L ], intsOf desc |> List.choose id)
+
+        // WHEREの上限から逆順走査を始める。
+        let boundedPk = "SELECT id FROM t WHERE id <= 50 ORDER BY id DESC LIMIT 3"
+        Assert.Contains("RangeScanDesc(..50)", planText db2 boundedPk)
+        Assert.Equal<int64 list>([ 50L; 49L; 48L ], intsOf (query db2 boundedPk) |> List.choose id)
+
+        let boundedIndex = "SELECT v FROM t WHERE v <= 5 ORDER BY v DESC LIMIT 3"
+        Assert.Contains("IndexRangeScanDesc(ix_v, ..5)", planText db2 boundedIndex)
+        Assert.Equal<int64 list>([ 5L; 5L; 5L ], intsOf (query db2 boundedIndex) |> List.choose id)
+
+        // 非UNIQUE索引は主キーをtie-breakerに含める。
+        let tie = "SELECT id FROM t ORDER BY v DESC, id DESC LIMIT 3"
+        Assert.Contains("IndexRangeScanDesc(ix_v)", planText db2 tie)
+        Assert.DoesNotContain("Sort", planText db2 tie)
+        Assert.Equal<int64 list>([ 99L; 89L; 79L ], intsOf (query db2 tie) |> List.choose id)
 
         // tombstoneがある場合も、可視な最大値へ進む。
         let db3 = exec db2 "DELETE FROM t WHERE id = 100"

@@ -257,6 +257,7 @@ module internal Engine =
         (table: string)
         (txn: Transaction)
         (state: ExecState)
+        (rowDeltaOf: int -> int)
         (run: ExecContext -> Result<(Transaction * int), DbError>)
         =
         contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
@@ -271,7 +272,7 @@ module internal Engine =
                             Txn = { state.Txn with Pending = Some txn2 }
                         }
 
-                    return ExecState.addStatsDelta table n next, StatementResult.affected n
+                    return ExecState.addStatsDelta table n (rowDeltaOf n) next, StatementResult.affected n
                 }
             finally
                 ctx.Scope.DisposeAll()
@@ -395,9 +396,9 @@ module internal Engine =
     let private runStatement (limits: ResultLimits) (txn: Transaction) (state: ExecState) =
         function
         | Statement.Select stmt -> runSelect limits stmt txn state
-        | Statement.Insert stmt -> runDml limits stmt.Table.Name txn state (runInsert stmt)
-        | Statement.Update stmt -> runDml limits stmt.Table.Name txn state (runUpdate stmt)
-        | Statement.Delete stmt -> runDml limits stmt.Table.Name txn state (runDelete stmt)
+        | Statement.Insert stmt -> runDml limits stmt.Table.Name txn state id (runInsert stmt)
+        | Statement.Update stmt -> runDml limits stmt.Table.Name txn state (fun _ -> 0) (runUpdate stmt)
+        | Statement.Delete stmt -> runDml limits stmt.Table.Name txn state (fun n -> -n) (runDelete stmt)
         | Statement.CreateTable c -> DdlTable.createTable c |> runDdl state
         | Statement.DropTable(n, ifE) -> DdlTable.dropTable n ifE |> runDdl state
         | Statement.AlterTable a -> DdlAlter.alterTable a |> runDdl state
