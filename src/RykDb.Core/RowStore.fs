@@ -403,6 +403,26 @@ module internal RowStore =
         | Some scope -> scan |> Result.map (SstScan.scoped scope)
         | None -> scan
 
+    /// keyspaceを末尾からキー降順で走査する（列マスク付き）。
+    /// 返すキーは接頭辞を外した論理キー。keyspaceの外へは出ない。
+    let scanAtRawMaskedDesc
+        (keyspace: string)
+        (limit: int)
+        (mask: bool array)
+        (visible: uint64 option)
+        (scope: ScanScope option)
+        (store: RowStore)
+        =
+        let prefix = Keyspace.prefix keyspace
+        let upper = KeyBuilder.equalityPrefixUpper prefix
+
+        let scan =
+            scanKeyspaceWith keyspace (fun e -> e.ScanDescMasked (Some upper) limit mask visible) store
+
+        match scope with
+        | Some scope -> scan |> Result.map (SstScan.scoped scope)
+        | None -> scan
+
     /// 値があるエントリだけを通す。
     let private filterLive = SstScan.filter (fun e -> (SstEntry.value e).IsSome)
 

@@ -508,6 +508,114 @@ module internal SstableReader =
     /// 値を復号しながら走査する（通常のクエリ・検証用）。
     let rangeScanPartial = rangeScanPartialWith DecodeValues
 
+    /// 逆順走査の位置（ブロック番号とブロック内の位置）。
+    type private DescReadState =
+        {
+            Block: int
+            Entries: SstEntry array
+            Pos: int
+        }
+
+    /// 逆順走査用に索引が指すブロックを読む。
+    let private readReverseBlock (indexEntry: SstIndexEntry) (partial: SstReadInfo) =
+        protect (fun () ->
+            use stream = System.IO.File.OpenRead partial.Path
+            stream.Seek(int64 indexEntry.Offset, System.IO.SeekOrigin.Begin) |> ignore
+            let buffer = Array.zeroCreate<byte> indexEntry.Length
+            stream.ReadExactly(buffer, 0, buffer.Length)
+            buffer)
+
+    /// 逆順走査の次エントリ（キー降順。同一キーのSeqNo順は問わない）。
+    /// ブロックは末尾から1つずつ読み、`endKey` より大きいキーは飛ばす。
+    [<TailCall>]
+    let rec private descNext
+        (mode: ValueMode)
+        (endKey: byte array option)
+        (partial: SstReadInfo)
+        (state: DescReadState)
+        =
+        if state.Pos >= 0 then
+            let e = state.Entries.[state.Pos]
+            let nextState = { state with Pos = state.Pos - 1 }
+
+            let tooHigh =
+                match endKey with
+                | Some k -> Bytes.compare (SstEntry.key e) k > 0
+                | None -> false
+
+            if tooHigh then
+                descNext mode endKey partial nextState
+            else
+                ret (Some(e, nextState))
+        elif state.Block <= 0 then
+            ret None
+        else
+            let blockIndex = state.Block - 1
+
+            match readReverseBlock partial.Index.[blockIndex] partial with
+            | Error e -> err e
+            | Ok raw ->
+                match parseBlockAt mode raw 0 raw.Length with
+                | Error e -> err e
+                | Ok entries ->
+                    descNext
+                        mode
+                        endKey
+                        partial
+                        {
+                            Block = blockIndex
+                            Entries = entries
+                            Pos = entries.Length - 1
+                        }
+
+    /// 逆順走査の1段（`rangeScanDescPartialWith` の走査関数）。
+    /// 継続そのものを `SstScan.ofState` へ渡すため自己参照が要り、
+    /// 戻り値を組に詰めるので末尾呼び出しにはできない（他の走査継続と同じ形）。
+    let rec private descStep
+        (mode: ValueMode)
+        (endKey: byte array option)
+        (partial: SstReadInfo)
+        (state: DescReadState)
+        =
+        match descNext mode endKey partial state with
+        | Error e -> err e
+        | Ok None -> ret None
+        | Ok(Some(entry, nextState)) ->
+            ret (Some(entry, SstScan.ofState nextState (descStep mode endKey partial) (fun _ -> ())))
+
+    /// `endKey` 以下をキー降順で走査する（値を復号する）。
+    let private rangeScanDescPartialWith (mode: ValueMode) (endKey: byte array option) (partial: SstReadInfo) =
+        let blockCount = partial.Index.Length
+
+        if blockCount = 0 then
+            SstScan.Empty
+        else
+            SstScan.ofState
+                {
+                    Block = blockCount
+                    Entries = [||]
+                    Pos = -1
+                }
+                (descStep mode endKey partial)
+                (fun _ -> ())
+
+    /// 逆順走査（値なし）。
+    let rangeScanDescPartialSkipped (endKey: byte array option) (partial: SstReadInfo) =
+        rangeScanDescPartialWith SkipValues endKey partial
+
+    /// 逆順走査（生値・compaction用）。
+    let rangeScanDescPartialRaw (endKey: byte array option) (partial: SstReadInfo) =
+        rangeScanDescPartialWith RawValues endKey partial
+
+    /// 逆順走査（列マスク付き）。
+    let rangeScanDescPartialMasked (mask: bool array) (endKey: byte array option) (partial: SstReadInfo) =
+        let keepsNothing = mask.Length = 0 || Array.forall not mask
+        rangeScanDescPartialWith (MaskValues(mask, keepsNothing)) endKey partial
+
+    /// 逆順走査（値を復号する）。
+    let rangeScanDescPartial (endKey: byte array option) (partial: SstReadInfo) =
+        rangeScanDescPartialWith DecodeValues endKey partial
+
     /// Bloom filterでキーが含まれ得るかを判定する。
     let private mayContainPartial (key: byte array) (partial: SstReadInfo) =
         match partial.Bloom with

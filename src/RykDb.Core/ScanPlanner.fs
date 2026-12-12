@@ -65,6 +65,8 @@ module internal ScanPlanner =
         | ScanMethod.IndexLookup(indexName, _)
         | ScanMethod.IndexRangeScan(indexName, _, _) -> indexOrderOf tableOf name indexName
         | ScanMethod.PkLookup _ -> Some []
+        | ScanMethod.RangeScanDesc _
+        | ScanMethod.IndexRangeScanDesc _ -> None
         | ScanMethod.PkInLookup _
         | ScanMethod.PkPrefixInLookup _
         | ScanMethod.IndexInLookup _ -> None
@@ -84,6 +86,16 @@ module internal ScanPlanner =
         | Logical.Filter(_, child)
         | Logical.Limit(_, _, child) -> scanOrder tableOf child
         | Logical.Values _ -> Some []
+        | _ -> None
+
+    /// 逆順走査が保証するキー降順の列名。`RangeScanDesc` 以外はNone。
+    [<TailCall>]
+    let rec scanOrderDesc (tableOf: string -> TableSchema option) =
+        function
+        | Logical.Scan(name, ScanMethod.RangeScanDesc _) -> tableOf name |> Option.bind primaryKeyOrder
+        | Logical.Scan(name, ScanMethod.IndexRangeScanDesc indexName) -> indexOrderOf tableOf name indexName
+        | Logical.Filter(_, child)
+        | Logical.Limit(_, _, child) -> scanOrderDesc tableOf child
         | _ -> None
 
     /// テーブル名から列定義を引く関数を作る。
@@ -222,8 +234,8 @@ module internal ScanPlanner =
         |> List.tryFindIndex (fun c ->
             let lo, hi = rangeBounds (tn.ToLowerInvariant()) c predicates
 
-            (lo |> Option.exists (scanTypeMatches b.Schema c))
-            || (hi |> Option.exists (scanTypeMatches b.Schema c)))
+            lo |> Option.exists (scanTypeMatches b.Schema c)
+            || hi |> Option.exists (scanTypeMatches b.Schema c))
 
     /// 1つの索引からIndexRangeScanを作る。
     /// 下限が無い（上限だけの）範囲は、索引の先頭から上限までを走査する。
@@ -248,7 +260,9 @@ module internal ScanPlanner =
                         let prefix = prefixVals |> List.choose id
 
                         let lowerKey =
-                            (lower |> Option.map (fun lv -> prefix @ [ lv ]) |> Option.defaultValue prefix)
+                            lower
+                            |> Option.map (fun lv -> prefix @ [ lv ])
+                            |> Option.defaultValue prefix
                             |> Array.ofList
 
                         let upperKey = upper |> Option.map (fun uv -> prefix @ [ uv ] |> Array.ofList)
@@ -589,7 +603,9 @@ module internal ScanPlanner =
                 else
                     max 1.0 (float stats.RowCount / 10.0)
         | ScanMethod.RangeScan _
-        | ScanMethod.IndexRangeScan _ -> filteredRowsOf statsOf b predicates
+        | ScanMethod.RangeScanDesc _
+        | ScanMethod.IndexRangeScan _
+        | ScanMethod.IndexRangeScanDesc _ -> filteredRowsOf statsOf b predicates
         | ScanMethod.SeqScan -> float stats.RowCount
 
     /// 同点時の走査方法の優先順位（等値 → 範囲 → 全走査）。
@@ -602,8 +618,10 @@ module internal ScanPlanner =
         | ScanMethod.IndexLookup _ -> 1
         | ScanMethod.IndexInLookup _ -> 1
         | ScanMethod.RangeScan _
+        | ScanMethod.RangeScanDesc _
         | ScanMethod.PkPrefixRangeScan _
-        | ScanMethod.IndexRangeScan _ -> 2
+        | ScanMethod.IndexRangeScan _
+        | ScanMethod.IndexRangeScanDesc _ -> 2
         | ScanMethod.SeqScan -> 3
 
     /// 統計に基づく走査方法の選択。
@@ -723,6 +741,24 @@ module internal ScanPlanner =
                 |> List.sortByDescending (fun index -> List.length index.Columns)
                 |> List.tryHead
                 |> Option.map (fun index -> ScanMethod.IndexRangeScan(index.IndexName, [||], None))
+
+    /// ORDER BYを満たす逆順全走査（主キーまたは索引）を選ぶ。
+    let chooseOrderedScanDesc (catalog: Catalog) (b: TableBinding) (orderNames: string list) =
+        if List.isEmpty orderNames then
+            None
+        else
+            let tn = refName b
+            let pkNames = b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)
+
+            if not (List.isEmpty pkNames) && prefixMatches orderNames pkNames then
+                Some(ScanMethod.RangeScanDesc tn)
+            else
+                Catalog.indexSchemasOf b.RealName catalog
+                |> List.tryPick (fun idx ->
+                    if prefixMatches orderNames idx.Columns then
+                        Some(ScanMethod.IndexRangeScanDesc idx.Name)
+                    else
+                        None)
 
     /// 述語から列=リテラルを取り出す。
     let private equalityOf (tn: string) =

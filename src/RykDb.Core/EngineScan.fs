@@ -182,6 +182,17 @@ module internal EngineScan =
 
             SstEntry.make e.Key e.SeqNo value)
 
+    /// memtableの行をキー降順で列挙する（列マスク適用）。
+    let private maskedMemSeqDescOf (endKey: byte array option) (maskOpt: bool array option) (mem: Memtable) =
+        Memtable.rangeScanDesc endKey 0 mem
+        |> Seq.map (fun e ->
+            let value =
+                match maskOpt with
+                | None -> e.Value
+                | Some mask -> e.Value |> Option.map (SqlValue.maskRow mask)
+
+            SstEntry.make e.Key e.SeqNo value)
+
     /// 行の列挙子から遅延走査を作る（終端で列挙子を閉じる）。
     [<TailCall>]
     let rec private pullFromEnumerator (e: System.Collections.Generic.IEnumerator<SstEntry>) =
@@ -240,3 +251,128 @@ module internal EngineScan =
                 closeScanState
             |> ret
         | Error e -> err e
+
+    /// 逆順走査の状態。
+    type private DescScanState = { Merge: SstMerge; Count: int }
+
+    /// 逆順走査用にファイルを最大キーの降順で列挙する。
+    let private pendingFilesDescOf (endKey: byte array option) (version: Version) =
+        Version.allFiles version
+        |> List.filter (fun f ->
+            match endKey with
+            | Some k -> Bytes.compare f.Smallest k <= 0
+            | None -> true)
+        |> List.sortWith (fun a b -> Bytes.compare b.Largest a.Largest)
+
+    /// ファイルをキー降順で開く。
+    let private scanOfPendingDesc (endKey: byte array option) (maskOpt: bool array option) (info: SstReadInfo) =
+        match maskOpt with
+        | None -> SstableReader.rangeScanDescPartial endKey info
+        | Some mask when mask.Length = 0 -> SstableReader.rangeScanDescPartialSkipped endKey info
+        | Some mask -> SstableReader.rangeScanDescPartialMasked mask endKey info
+
+    /// 逆順マージの初期状態を作る（全ファイルを開く）。
+    let private openDescSources
+        (dir: string)
+        (endKey: byte array option)
+        (maskOpt: bool array option)
+        (mem: Memtable)
+        (files: FileMetaData list)
+        =
+        files
+        |> List.fold
+            (fun acc f ->
+                acc
+                >>= fun scans ->
+                    FileMetaData.readInfo dir f
+                    >>= fun info -> ret (scanOfPendingDesc endKey maskOpt info :: scans))
+            (ret [ seqToScan (maskedMemSeqDescOf endKey maskOpt mem) ])
+        |> Result.map (List.rev >> Array.ofList)
+
+    /// 可視な最新版を選ぶ（可視でなければNone）。
+    let private betterVisible (visible: uint64 option) (best: SstEntry option) (candidate: SstEntry) =
+        let visibleOk =
+            match visible with
+            | Some s -> SstEntry.seqNo candidate <= s
+            | None -> true
+
+        if not visibleOk then
+            best
+        else
+            match best with
+            | Some b when SstEntry.seqNo b >= SstEntry.seqNo candidate ->
+                if SstEntry.seqNo b = SstEntry.seqNo candidate && (SstEntry.value b).IsNone then
+                    Some candidate
+                else
+                    best
+            | _ -> Some candidate
+
+    /// 同じキーのエントリをすべて取り出し、可視な最新版を返す。
+    [<TailCall>]
+    let rec private drainKey (key: byte array) (visible: uint64 option) (best: SstEntry option) (merge: SstMerge) =
+        match SstMerge.top merge with
+        | Some top when Bytes.compare (SstEntry.key top) key = 0 ->
+            match SstMerge.next merge with
+            | Error e -> Error e
+            | Ok(Some(entry, rest)) -> drainKey key visible (betterVisible visible best entry) rest
+            | Ok None -> Ok(best, SstMerge.EmptyDesc)
+        | _ -> Ok(best, merge)
+
+    /// 逆順マージを閉じる。
+    let private closeDescState (state: DescScanState) = SstMerge.dispose state.Merge
+
+    /// 逆順の1件を取り出す。
+    let rec private stepScanDesc (limit: int) (visible: uint64 option) (state: DescScanState) =
+        if limit > 0 && state.Count >= limit then
+            closeDescState state
+            ret None
+        else
+            match SstMerge.next state.Merge with
+            | Error e -> err e
+            | Ok None -> ret None
+            | Ok(Some(first, rest)) ->
+                let key = SstEntry.key first
+
+                match drainKey key visible (Some first) rest with
+                | Error e -> err e
+                | Ok(best, merge') ->
+                    let emitted =
+                        match best with
+                        | Some e when (SstEntry.value e).IsSome -> Some e
+                        | _ -> None
+
+                    match emitted with
+                    | Some e ->
+                        let advanced =
+                            {
+                                Merge = merge'
+                                Count = state.Count + 1
+                            }
+
+                        ret (Some(e, SstScan.ofState advanced (stepScanDesc limit visible) closeDescState))
+                    | None -> stepScanDesc limit visible { Merge = merge'; Count = state.Count }
+
+    /// 末尾（endKey以下）からキー降順に走査する。
+    /// 同一キーは1行にまとめ、可視な最新版がtombstoneならそのキーを出さない。
+    let scanDescAtWith
+        (dir: string)
+        (version: Version)
+        (mem: Memtable)
+        (endKey: byte array option)
+        (limit: int)
+        (maskOpt: bool array option)
+        (visible: uint64 option)
+        =
+        let files = pendingFilesDescOf endKey version
+
+        openDescSources dir endKey maskOpt mem files
+        >>= fun scans ->
+            SstMerge.ofScansDesc scans
+            >>= fun merge ->
+                match SstMerge.top merge with
+                | None -> ret SstScan.Empty
+                | Some _ ->
+                    ret (
+                        SstScan.ofState { Merge = merge; Count = 0 } (stepScanDesc limit visible) (fun state ->
+                            SstMerge.dispose state.Merge)
+                    )

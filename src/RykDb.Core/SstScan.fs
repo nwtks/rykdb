@@ -488,26 +488,46 @@ type internal MergeNode =
 /// 完全に同じエントリが複数ソースにある場合はソース順で安定させる。
 /// 壊れたブロックは「そのソースの次を読む」時点でErrorになる。
 /// </remarks>
-type internal SstMerge = private SstMerge of MergeNode
+type internal SstMerge = private SstMerge of descending: bool * MergeNode
 
 module internal SstMerge =
     /// 空のマージ（すぐ終端）。
-    let Empty = SstMerge MergeEmpty
+    let Empty = SstMerge(false, MergeEmpty)
+
+    /// 空の逆順マージ（キー降順）。
+    let EmptyDesc = SstMerge(true, MergeEmpty)
+
+    /// 逆順のキー比較（同一キーは0）。
+    let private compareDescendingKeys (a: SstEntry) (b: SstEntry) =
+        let c = Bytes.compare (SstEntry.key a) (SstEntry.key b)
+        if c = 0 then 0 else -c
 
     /// エントリ順（同一ならソース順）でヘッドを比較する。
-    let private compareHead (a: MergeHead) (b: MergeHead) =
-        match SstEntry.compare a.Entry b.Entry with
-        | 0 -> compare a.Source b.Source
-        | order -> order
+    /// 逆順ではキーだけを降順にし、同一キー内のSeqNo順は問わない
+    /// （`EngineScan`が同一キーをまとめて最新版を選ぶ）。
+    let private compareHead (descending: bool) (a: MergeHead) (b: MergeHead) =
+        let order =
+            if descending then
+                compareDescendingKeys a.Entry b.Entry
+            else
+                SstEntry.compare a.Entry b.Entry
+
+        if order <> 0 then order else compare a.Source b.Source
 
     /// 右スパインをpickedへ移しながら2つのヒープを合成する。
     [<TailCall>]
-    let rec private descendMerge (picked: (MergeHead * MergeNode) list) (a: MergeNode) (b: MergeNode) =
+    let rec private descendMerge
+        (descending: bool)
+        (picked: (MergeHead * MergeNode) list)
+        (a: MergeNode)
+        (b: MergeNode)
+        =
         match a, b with
         | MergeEmpty, heap
         | heap, MergeEmpty -> picked, heap
-        | MergeNode(_, ha, _, _), MergeNode(_, hb, _, _) when compareHead ha hb > 0 -> descendMerge picked b a
-        | MergeNode(_, ha, left, right), _ -> descendMerge ((ha, left) :: picked) right b
+        | MergeNode(_, ha, _, _), MergeNode(_, hb, _, _) when compareHead descending ha hb > 0 ->
+            descendMerge descending picked b a
+        | MergeNode(_, ha, left, right), _ -> descendMerge descending ((ha, left) :: picked) right b
 
     /// 左偏木のrank（右スパインの長さ）。
     let private rank =
@@ -527,12 +547,12 @@ module internal SstMerge =
 
     /// 1つのヘッドを挿入しながら右スパインを辿る。
     [<TailCall>]
-    let rec private descendPush (picked: (MergeHead * MergeNode) list) (head: MergeHead) =
+    let rec private descendPush (picked: (MergeHead * MergeNode) list) (descending: bool) (head: MergeHead) =
         function
         | MergeEmpty -> rebuildHeap (MergeNode(1, head, MergeEmpty, MergeEmpty)) picked
         | MergeNode(_, h, left, right) as current ->
-            if compareHead head h > 0 then
-                descendPush ((h, left) :: picked) head right
+            if compareHead descending head h > 0 then
+                descendPush ((h, left) :: picked) descending head right
             else
                 rebuildHeap (node head MergeEmpty current) picked
 
@@ -541,7 +561,7 @@ module internal SstMerge =
     let private push = descendPush []
 
     /// 先頭を1件読んだソースを登録する。
-    let insert (source: int) (entry: SstEntry) (scan: SstScan) (SstMerge heap) =
+    let private insertWith (descending: bool) (source: int) (entry: SstEntry) (scan: SstScan) (SstMerge(_, heap)) =
         let head =
             {
                 Source = source
@@ -549,35 +569,43 @@ module internal SstMerge =
                 Scan = scan
             }
 
-        SstMerge(push head heap)
+        SstMerge(descending, push descending head heap)
+
+    /// 先頭を1件読んだソースを登録する（昇順）。
+    let insert (source: int) (entry: SstEntry) (scan: SstScan) (merge: SstMerge) =
+        insertWith false source entry scan merge
 
     /// 走査の先頭1件をマージのソースとして登録する。
-    let private ofScanEntry (source: int) (scan: SstScan) =
+    let private ofScanEntry (descending: bool) (source: int) (scan: SstScan) =
         match SstScan.next scan with
-        | Ok None -> ret Empty
-        | Ok(Some(entry, rest)) -> ret (insert source entry rest Empty)
+        | Ok None -> ret (SstMerge(descending, MergeEmpty))
+        | Ok(Some(entry, rest)) -> ret (insertWith descending source entry rest (SstMerge(descending, MergeEmpty)))
         | Error e -> err e
 
     /// 2つの左偏ヒープを合成する。
-    let private mergeHeaps (first: MergeNode) (second: MergeNode) =
-        let picked, rest = descendMerge [] first second
+    let private mergeHeaps (descending: bool) (first: MergeNode) (second: MergeNode) =
+        let picked, rest = descendMerge descending [] first second
         List.fold (fun acc (head, left) -> node head left acc) rest picked
 
     /// 2つのマージヒープを統合する。
-    let private unionHeaps (SstMerge a) (SstMerge b) = SstMerge(mergeHeaps a b)
+    let private unionHeaps (SstMerge(descending, a)) (SstMerge(_, b)) =
+        SstMerge(descending, mergeHeaps descending a b)
 
     /// スキャンを順に追加する本体。
     [<TailCall>]
-    let rec private addScans (scans: SstScan array) (i: int) (merge: SstMerge) =
+    let rec private addScans (descending: bool) (i: int) (merge: SstMerge) (scans: SstScan array) =
         if i >= scans.Length then
             ret merge
         else
-            match ofScanEntry i scans.[i] with
-            | Ok more -> addScans scans (i + 1) (unionHeaps merge more)
+            match ofScanEntry descending i scans.[i] with
+            | Ok more -> addScans descending (i + 1) (unionHeaps merge more) scans
             | Error e -> err e
 
-    /// 複数のスキャンをまとめて登録する。
-    let ofScans (scans: SstScan array) = addScans scans 0 Empty
+    /// 複数のスキャンをまとめて登録する（昇順）。
+    let ofScans (scans: SstScan array) = addScans false 0 Empty scans
+
+    /// 複数のスキャンをまとめて登録する（キー降順）。
+    let ofScansDesc (scans: SstScan array) = addScans true 0 EmptyDesc scans
 
     /// ヒープのノードをスタックで辿って閉じる。
     [<TailCall>]
@@ -590,11 +618,11 @@ module internal SstMerge =
             disposeMergeNodes (left :: right :: rest)
 
     /// ヒープが持つソースをすべて閉じる。
-    let dispose (SstMerge heap) = disposeMergeNodes [ heap ]
+    let dispose (SstMerge(_, heap)) = disposeMergeNodes [ heap ]
 
     /// 先頭のエントリ（取り出さない）。
     /// 空ならNone。
-    let top (SstMerge heap) =
+    let top (SstMerge(_, heap)) =
         match heap with
         | MergeEmpty -> None
         | MergeNode(_, head, _, _) -> Some head.Entry
@@ -602,15 +630,15 @@ module internal SstMerge =
     /// 先頭を取り出し、そのソースを1件進める。
     /// 進めた先が壊れていればError（取り出したエントリは捨てる）。
     /// ヒープはもう使えないので、残りのソースも閉じる。
-    let next (SstMerge heap) =
+    let next (SstMerge(descending, heap)) =
         match heap with
         | MergeEmpty -> ret None
         | MergeNode(_, head, left, right) ->
             match SstScan.next head.Scan with
             | Error e ->
-                dispose (SstMerge heap)
+                dispose (SstMerge(descending, heap))
                 err e
-            | Ok None -> ret (Some(head.Entry, SstMerge(mergeHeaps left right)))
+            | Ok None -> ret (Some(head.Entry, SstMerge(descending, mergeHeaps descending left right)))
             | Ok(Some(entry, rest)) ->
                 let advanced =
                     {
@@ -619,5 +647,5 @@ module internal SstMerge =
                         Scan = rest
                     }
 
-                let restHeap = mergeHeaps left right |> push advanced
-                ret (Some(head.Entry, SstMerge restHeap))
+                let restHeap = mergeHeaps descending left right |> push descending advanced
+                ret (Some(head.Entry, SstMerge(descending, restHeap)))

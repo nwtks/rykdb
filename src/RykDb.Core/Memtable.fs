@@ -259,6 +259,43 @@ module internal Treap =
     let rangeScan (startKey: byte array) (limit: int) (root: Treap option) =
         Seq.unfold (rangeScanStep startKey limit) struct ([ Visit root ], 0)
 
+    /// 逆順走査の作業リスト。
+    type private DescWork =
+        | VisitDesc of Treap option
+        | EmitDesc of Entry
+
+    /// 作業リストを1段進める（キー降順。同一キーのSeqNo順は問わない）。
+    [<TailCall>]
+    let rec private rangeScanDescStep
+        (endKey: byte array option)
+        (limit: int)
+        struct (work: DescWork list, count: int)
+        =
+        match work with
+        | [] -> None
+        | _ when limit > 0 && count >= limit -> None
+        | EmitDesc e :: rest -> Some(e, struct (rest, count + 1))
+        | VisitDesc None :: rest -> rangeScanDescStep endKey limit struct (rest, count)
+        | VisitDesc(Some r) :: rest ->
+            let tooHigh =
+                match endKey with
+                | Some k -> Bytes.compare r.Entry.Key k > 0
+                | None -> false
+
+            if tooHigh then
+                rangeScanDescStep endKey limit struct (VisitDesc r.Left :: rest, count)
+            else
+                rangeScanDescStep
+                    endKey
+                    limit
+                    struct (VisitDesc r.Right :: EmitDesc r.Entry :: VisitDesc r.Left :: rest, count)
+
+    /// endKey以下をキー降順で遅延生成する。
+    /// 同一キーのSeqNo順は保証しない（結合側で同じキーをまとめて最新版を選ぶ）。
+    /// limitが0以下のときは上限なし。
+    let rangeScanDesc (endKey: byte array option) (limit: int) (root: Treap option) =
+        Seq.unfold (rangeScanDescStep endKey limit) struct ([ VisitDesc root ], 0)
+
 /// memtable。
 /// 挿入は新しいmemtableを返す（破壊的変更をしない）。
 /// 挿入前のスナップショットはそのまま残るため、読み取りは常に安全。
@@ -329,6 +366,10 @@ module internal Memtable =
     /// startKey以降をキー昇順（同一キーはSeqNo降順）で遅延生成する。
     /// limitが0以下のときは上限なし。
     let rangeScan (startKey: byte array) (limit: int) (mem: Memtable) = Treap.rangeScan startKey limit mem.Root
+
+    /// endKey以下をキー降順で遅延生成する。
+    let rangeScanDesc (endKey: byte array option) (limit: int) (mem: Memtable) =
+        Treap.rangeScanDesc endKey limit mem.Root
 
     /// エントリを1つも持たないか。
     let isEmpty (mem: Memtable) = mem.Count = 0

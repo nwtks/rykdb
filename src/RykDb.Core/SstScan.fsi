@@ -64,8 +64,10 @@ type internal SstMerge
 
 module internal SstMerge =
     val Empty: SstMerge
+    val EmptyDesc: SstMerge
     val insert: int -> SstEntry -> SstScan -> SstMerge -> SstMerge
     val ofScans: SstScan array -> Result<SstMerge, DbError>
+    val ofScansDesc: SstScan array -> Result<SstMerge, DbError>
     val top: SstMerge -> SstEntry option
     val next: SstMerge -> Result<(SstEntry * SstMerge) option, DbError>
     val dispose: SstMerge -> unit

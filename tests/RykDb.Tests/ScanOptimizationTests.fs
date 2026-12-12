@@ -254,6 +254,110 @@ let ``ScanOptimization: 複合主キーの前置範囲とINは前置走査にな
         Assert.Equal<int>(2, deleted.RowsAffected)
         Assert.Equal<int64 list>([ 10L; 40L; 50L ], sortedInts db2 "SELECT v FROM c")
 
+[<Fact>]
+let ``ScanOptimization: MAXとDESC LIMITは主キーの逆順端点走査になる`` () =
+    withSession "a3-max-desc-pk"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        let values =
+            [ 1..100 ]
+            |> List.map (fun i -> sprintf "(%d,%d)" i (i % 10))
+            |> String.concat ","
+
+        let db2 = exec db1 ("INSERT INTO t VALUES " + values)
+        let db2 = exec db2 "CREATE INDEX ix_v ON t (v)"
+
+        Assert.Contains("RangeScanDesc", planText db2 "SELECT MAX(id) FROM t")
+        Assert.Contains("RangeScanDesc", planText db2 "SELECT id FROM t ORDER BY id DESC LIMIT 5")
+        Assert.Contains("IndexRangeScanDesc(ix_v)", planText db2 "SELECT MAX(v) FROM t")
+        Assert.Contains("IndexRangeScanDesc(ix_v)", planText db2 "SELECT v FROM t ORDER BY v DESC LIMIT 5")
+
+        let _, maxValue = execRes db2 "SELECT MAX(v) AS m FROM t"
+        Assert.Equal<int64>(9L, asInt maxValue.Rows.[0].[0])
+
+        let vdesc = query db2 "SELECT v FROM t ORDER BY v DESC LIMIT 3"
+        Assert.Equal<int64 list>([ 9L; 9L; 9L ], intsOf vdesc |> List.choose id)
+
+        let _, maxRow = execRes db2 "SELECT MAX(id) AS m FROM t"
+        Assert.Equal<int64>(100L, asInt maxRow.Rows.[0].[0])
+
+        let desc = query db2 "SELECT id FROM t ORDER BY id DESC LIMIT 3"
+        Assert.Equal<int64 list>([ 100L; 99L; 98L ], intsOf desc |> List.choose id)
+
+        // tombstoneがある場合も、可視な最大値へ進む。
+        let db3 = exec db2 "DELETE FROM t WHERE id = 100"
+        let _, maxRow2 = execRes db3 "SELECT MAX(id) AS m FROM t"
+        Assert.Equal<int64>(99L, asInt maxRow2.Rows.[0].[0])
+
+        let desc2 = query db3 "SELECT id FROM t ORDER BY id DESC LIMIT 3"
+        Assert.Equal<int64 list>([ 99L; 98L; 97L ], intsOf desc2 |> List.choose id)
+
+        // 索引の最大値側にtombstoneがあっても次の値へ進む。
+        let db4 = exec db3 "DELETE FROM t WHERE v = 9"
+        let _, maxValue2 = execRes db4 "SELECT MAX(v) AS m FROM t"
+        Assert.Equal<int64>(8L, asInt maxValue2.Rows.[0].[0])
+
+        let vdesc2 = query db4 "SELECT v FROM t ORDER BY v DESC LIMIT 3"
+        Assert.Equal<int64 list>([ 8L; 8L; 8L ], intsOf vdesc2 |> List.choose id)
+
+[<Fact>]
+let ``ScanOptimization: 逆順走査はSSTableをまたいでも可視な最新版を返す`` () =
+    withDir "a3-max-desc-sst" (fun dir ->
+        let options = RowStoreOptions.Default
+
+        let store =
+            ok (
+                RowStore.openStoreWithOptions
+                    { options with
+                        EngineOptions =
+                            { options.EngineOptions with
+                                MemLimitBytes = Some 1
+                            }
+                    }
+                    dir
+            )
+
+        let session = ok (Session.OpenWithStore(dir, SessionOptions.Default, store))
+        let session = exec session "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        let session =
+            [ 1..10 ]
+            |> List.fold
+                (fun s block ->
+                    let start' = (block - 1) * 100 + 1
+                    let stop' = block * 100
+
+                    let values =
+                        [ start'..stop' ]
+                        |> List.map (fun i -> sprintf "(%d,%d)" i (i % 10))
+                        |> String.concat ","
+
+                    exec s ("INSERT INTO t VALUES " + values))
+                session
+
+        let session = exec session "CREATE INDEX ix_v ON t (v)"
+
+        let _, maxRow = execRes session "SELECT MAX(id) AS m FROM t"
+        Assert.Equal<int64>(1000L, asInt maxRow.Rows.[0].[0])
+
+        let _, maxValue = execRes session "SELECT MAX(v) AS m FROM t"
+        Assert.Equal<int64>(9L, asInt maxValue.Rows.[0].[0])
+
+        let desc = query session "SELECT id FROM t ORDER BY id DESC LIMIT 5"
+        Assert.Equal<int64 list>([ 1000L; 999L; 998L; 997L; 996L ], intsOf desc |> List.choose id)
+
+        let vdesc = query session "SELECT v FROM t ORDER BY v DESC LIMIT 5"
+        Assert.Equal<int64 list>([ 9L; 9L; 9L; 9L; 9L ], intsOf vdesc |> List.choose id)
+
+        let session = exec session "DELETE FROM t WHERE id = 1000"
+        let _, maxRow2 = execRes session "SELECT MAX(id) AS m FROM t"
+        Assert.Equal<int64>(999L, asInt maxRow2.Rows.[0].[0])
+
+        let desc2 = query session "SELECT id FROM t WHERE v = 3 ORDER BY id DESC LIMIT 3"
+        Assert.Equal<int64 list>([ 993L; 983L; 973L ], intsOf desc2 |> List.choose id)
+        ok (session.Close()))
+
 // ---------------------------------------------------------------------------
 // A5: GROUP BY の索引順ストリーミング
 // ---------------------------------------------------------------------------

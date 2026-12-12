@@ -427,6 +427,34 @@ module internal RowDml =
             return overlayWithPk schema slots limit rows
         }
 
+    /// 主キーをキー降順で走査する（txnの書き込みを含む）。
+    /// txnに書き込みがある場合は前方向走査で全件を読み、反転する（トランザクション内の読み取り用）。
+    let scanByPrimaryKeyDescWithTxnMask
+        (store: RowStore)
+        (schema: TableSchema)
+        (limit: int)
+        (mask: bool array)
+        (visible: uint64 option)
+        (scope: ScanScope option)
+        (txn: Transaction)
+        =
+        let slots = Transaction.slotsOf (tableSpace schema) txn
+
+        if List.isEmpty slots then
+            RowStore.scanAtRawMaskedDesc (tableSpace schema) limit mask visible scope store
+            |> Result.map (primaryScanOpOf schema)
+        else
+            result {
+                let! op = scanByPrimaryKeyWithTxnMask store schema 0 mask visible scope txn
+                let! rows = Op.toArray op
+
+                let reversed =
+                    let all = Array.rev rows
+                    if limit > 0 then Array.truncate limit all else all
+
+                return Op.ofArray reversed
+            }
+
     /// 主キー前置範囲の行をOpにする（上限は排他）。
     let private prefixRowsOf (schema: TableSchema) (prefix: byte array) (upper: byte array) (scan: SstScan) =
         opOfScan schema.Columns.Length (fun e -> KeyBuilder.inEqualityPrefix prefix upper (SstEntry.key e)) scan
@@ -780,3 +808,40 @@ module internal RowDml =
 
             return indexRowsOf schema positions mask (inIndexRange lowerBytes upperBytes) slots scan limit
         }
+
+    /// 索引をキー降順で全件走査する（txnの書き込みを含む）。
+    /// txnに書き込みがある場合は前方向走査で全件を読み、反転する。
+    let scanByIndexDescWithTxnMask
+        (store: RowStore)
+        (schema: TableSchema)
+        (index: IndexSchema)
+        (limit: int)
+        (mask: bool array)
+        (visible: uint64 option)
+        (scope: ScanScope option)
+        (txn: Transaction)
+        =
+        let slots = Transaction.slotsOf (indexSpace index) txn
+
+        if List.isEmpty slots then
+            result {
+                let! positions = indexAndPrimaryIndices schema index
+
+                let! scan =
+                    RowStore.scanAtRawMaskedDesc (indexSpace index) limit [||] visible scope store
+
+                return indexRowsOf schema positions mask (fun _ -> true) [] scan limit
+            }
+        else
+            result {
+                let! op =
+                    scanByIndexRangeWithTxnMask store schema index [||] None 0 mask visible scope txn
+
+                let! rows = Op.toArray op
+
+                let reversed =
+                    let all = Array.rev rows
+                    if limit > 0 then Array.truncate limit all else all
+
+                return Op.ofArray reversed
+            }

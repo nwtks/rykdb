@@ -726,7 +726,8 @@ WHERE述語の配置は参照範囲で決まる。
 5. 索引の先頭列の`IN`リストは`IndexInLookup`。
 6. 単一列の主キー、または複合主キーの範囲列に範囲（下限のみ・上限のみ・両方）がある場合は`RangeScan` / `PkPrefixRangeScan`。
 7. 索引の先頭列、または先頭連続列の等値の次の列に範囲（下限のみ・上限のみ・両方）がある場合は`IndexRangeScan`。
-8. それ以外は`SeqScan`。
+8. `ORDER BY`降順 + `LIMIT`で主キー/索引の先頭が一致する場合は`RangeScanDesc` / `IndexRangeScanDesc`。
+9. それ以外は`SeqScan`。
 
 定数側には、列参照を含まない定数式（`1 + 1` や `CAST(1 AS INTEGER)` など）も使える。
 `ANALYZE`の統計があるテーブルでは、候補の索引ごとに推定行数を比べ、

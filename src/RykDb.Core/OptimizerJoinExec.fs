@@ -255,14 +255,43 @@ module internal OptimizerJoinExec =
         }
 
     /// 索引値引きのOpを組み立てる。
-    let private indexLookupOp ctx name indexName values limit mask preFilter =
+    let private indexLookupOp
+        (ctx: ExecContext)
+        (name: string)
+        (indexName: string)
+        (values: SqlValue array)
+        (limit: int)
+        (mask: bool array)
+        (preFilter: Expr option)
+        =
         execIndexScan ctx name indexName mask preFilter (fun scanMask ->
             ExecContext.byIndexMasked ctx name indexName values limit scanMask)
 
     /// 索引範囲引きのOpを組み立てる。
-    let private indexRangeOp ctx name indexName lower upper limit mask preFilter =
+    let private indexRangeOp
+        (ctx: ExecContext)
+        (name: string)
+        (indexName: string)
+        (lower: SqlValue array)
+        (upper: SqlValue array option)
+        (limit: int)
+        (mask: bool array)
+        (preFilter: Expr option)
+        =
         execIndexScan ctx name indexName mask preFilter (fun scanMask ->
             ExecContext.byIndexRangeMasked ctx name indexName lower upper limit scanMask)
+
+    /// 索引のキー降順全走査。
+    let private indexRangeDescOp
+        (ctx: ExecContext)
+        (name: string)
+        (indexName: string)
+        (limit: int)
+        (mask: bool array)
+        (preFilter: Expr option)
+        =
+        execIndexScan ctx name indexName mask preFilter (fun scanMask ->
+            ExecContext.byIndexDescMasked ctx name indexName limit scanMask)
 
     /// 複数の走査Opを連結し、件数ヒントがあれば全体へ適用する。
     /// 右結合で連結する（左結合だとINリストの個数だけ `next` の入れ子が深くなる）。
@@ -324,6 +353,8 @@ module internal OptimizerJoinExec =
         | ScanMethod.IndexInLookup(indexName, keys) -> indexInOp ctx name indexName keys mask limit preFilter
         | ScanMethod.IndexLookup(indexName, values) -> indexLookupOp ctx name indexName values limit mask preFilter
         | ScanMethod.RangeScan(_, startKey, endKey) -> ExecContext.rangeScanMasked ctx name startKey endKey limit mask
+        | ScanMethod.RangeScanDesc _ -> ExecContext.pkDescMasked ctx name limit mask
+        | ScanMethod.IndexRangeScanDesc indexName -> indexRangeDescOp ctx name indexName limit mask preFilter
         | ScanMethod.IndexRangeScan(indexName, lower, upper) ->
             indexRangeOp ctx name indexName lower upper limit mask preFilter
 

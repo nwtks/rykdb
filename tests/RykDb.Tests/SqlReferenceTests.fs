@@ -5616,12 +5616,7 @@ let ``SqlReference: EXPLAINは実行せずに計画を返す`` () =
         )
 
         Assert.Equal<string list>(
-            [
-                "Limit(offset=0, count=2)"
-                "  Project(t.id)"
-                "    Sort(t.id DESC)"
-                "      Scan(t, SeqScan)"
-            ],
+            [ "Limit(offset=0, count=2)"; "  Project(t.id)"; "    Scan(t, RangeScanDesc)" ],
             planOf "EXPLAIN SELECT id FROM t ORDER BY id DESC LIMIT 2"
         )
 

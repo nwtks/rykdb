@@ -849,7 +849,9 @@ module internal CostModel =
                 |> Array.sumBy (fun values -> indexLookupRowsOf rows stats indexName values)
                 |> min rows
         | ScanMethod.RangeScan _
-        | ScanMethod.IndexRangeScan _ -> rows
+        | ScanMethod.RangeScanDesc _
+        | ScanMethod.IndexRangeScan _
+        | ScanMethod.IndexRangeScanDesc _ -> rows
         | ScanMethod.SeqScan -> rows
 
     /// 統計が無い走査の基本行数。
@@ -874,7 +876,9 @@ module internal CostModel =
         | ScanMethod.IndexLookup _ -> IndexLookupBaseRows
         | ScanMethod.IndexInLookup(_, keys) -> max 1.0 (float keys.Length * IndexLookupBaseRows)
         | ScanMethod.RangeScan _
-        | ScanMethod.IndexRangeScan _ -> RangeScanBaseRows
+        | ScanMethod.RangeScanDesc _
+        | ScanMethod.IndexRangeScan _
+        | ScanMethod.IndexRangeScanDesc _ -> RangeScanBaseRows
         | ScanMethod.SeqScan -> SeqScanBaseRows
 
     /// 走査ノードの基本行数を求める。

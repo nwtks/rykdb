@@ -712,6 +712,10 @@ LEFT JOIN depts d ON p.dept_id = d.id;
 
 - `NULL`は`ASC`で先頭、`DESC`で末尾。
   `NULLS FIRST` / `NULLS LAST`は未対応。
+- `LIMIT`付きで`ORDER BY`の全キーが降順かつ主キー/索引の先頭列に一致する場合、
+  `Scan(t, RangeScanDesc)` / `Scan(t, IndexRangeScanDesc(ix))`で末尾から読む（`Sort`なし）。
+- `MAX(主キー先頭列)`と`MAX(索引先頭列)`は逆順端点の先頭1行で求める。
+  `REAL`は`NaN`の順序があるため対象外。
 - 同値行の順序は保証しない。
 - 列参照、式、序数（1始まり）を指定できる。
   序数として扱うのは1以上の整数リテラルだけ（`ORDER BY 2`）。
@@ -951,23 +955,23 @@ plan
 
 主なノードは次のとおり。
 
-| ノード      | 内容                                                                                                                                                        |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Scan`      | `SeqScan`、`PkLookup`、`PkPrefixScan`、`PkPrefixRangeScan`、`PkPrefixInLookup`、`PkInLookup`、`IndexLookup`、`IndexInLookup`、`RangeScan`、`IndexRangeScan` |
-| `Filter`    | 検査条件                                                                                                                                                    |
-| `Project`   | 射影                                                                                                                                                        |
-| `Join`      | 結合種類とアルゴリズム                                                                                                                                      |
-| `Aggregate` | グループと集約                                                                                                                                              |
-| `Having`    | 集約後の述語                                                                                                                                                |
-| `Distinct`  | 重複除去                                                                                                                                                    |
-| `Sort`      | 並び替え                                                                                                                                                    |
-| `Limit`     | 件数制限                                                                                                                                                    |
-| `Values`    | `FROM`なしの入力                                                                                                                                            |
-| `Derived`   | 派生テーブル                                                                                                                                                |
-| `UnionAll`  | UNION ALL                                                                                                                                                   |
-| `Union`     | UNION                                                                                                                                                       |
-| `Intersect` | INTERSECT                                                                                                                                                   |
-| `Except`    | EXCEPT                                                                                                                                                      |
+| ノード      | 内容                                                                                                                                                                                               |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Scan`      | `SeqScan`、`PkLookup`、`PkPrefixScan`、`PkPrefixRangeScan`、`PkPrefixInLookup`、`PkInLookup`、`IndexLookup`、`IndexInLookup`、`RangeScan`、`RangeScanDesc`、`IndexRangeScan`、`IndexRangeScanDesc` |
+| `Filter`    | 検査条件                                                                                                                                                                                           |
+| `Project`   | 射影                                                                                                                                                                                               |
+| `Join`      | 結合種類とアルゴリズム                                                                                                                                                                             |
+| `Aggregate` | グループと集約                                                                                                                                                                                     |
+| `Having`    | 集約後の述語                                                                                                                                                                                       |
+| `Distinct`  | 重複除去                                                                                                                                                                                           |
+| `Sort`      | 並び替え                                                                                                                                                                                           |
+| `Limit`     | 件数制限                                                                                                                                                                                           |
+| `Values`    | `FROM`なしの入力                                                                                                                                                                                   |
+| `Derived`   | 派生テーブル                                                                                                                                                                                       |
+| `UnionAll`  | UNION ALL                                                                                                                                                                                          |
+| `Union`     | UNION                                                                                                                                                                                              |
+| `Intersect` | INTERSECT                                                                                                                                                                                          |
+| `Except`    | EXCEPT                                                                                                                                                                                             |
 
 ### 7.11集合演算（UNION / INTERSECT / EXCEPT）
 

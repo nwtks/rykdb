@@ -48,6 +48,23 @@ module internal JoinBuild =
                 | Error _ -> None)
         | _ -> None
 
+    /// 単一テーブル走査の逆順（キー降順）を引く。
+    let private scanOrderDescOfSingleTable (ctx: ExecContext) (stmt: SelectStatement) (tree: Logical) =
+        match stmt.From with
+        | Some(TableSource.Named r) when List.isEmpty stmt.Joins && not stmt.Distinct ->
+            Catalog.findTable r.Name ctx.Catalog
+            |> Option.bind (fun defn ->
+                match Catalog.toSchema defn with
+                | Ok table ->
+                    let table =
+                        { table with
+                            Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
+                        }
+
+                    ScanPlanner.scanOrderDesc (fun _ -> Some table) tree
+                | Error _ -> None)
+        | _ -> None
+
     /// ORDER BYキーを列位置と方向へ解決する。
     let private resolveSortKeys (schema: Schema) (keys: SortKey list) =
         keys
@@ -62,11 +79,17 @@ module internal JoinBuild =
     /// 解決済みキーが走査順の先頭と一致するか。
     /// 主キー・索引は一意でなくても、先頭の一致だけでORDER BYを満たせる
     /// （後続の列は同値内の並びを決めるだけ）。
-    let private sortMatchesScanOrder (schema: Schema) (order: string list) (resolved: (int * SortDirection) list) =
+    let private sortMatchesScanOrder
+        (direction: SortDirection)
+        (schema: Schema)
+        (order: string list)
+        (resolved: (int * SortDirection) list)
+        =
         let names =
-            resolved |> List.map (fun (i, direction) -> schema.Columns.[i].Name, direction)
+            resolved
+            |> List.map (fun (i, keyDirection) -> schema.Columns.[i].Name, keyDirection)
 
-        names |> List.forall (fun (_, direction) -> direction = SortDirection.Ascending)
+        names |> List.forall (fun (_, keyDirection) -> keyDirection = direction)
         && List.length order >= List.length names
         && List.forall2 (fun (name, _) o -> SqlName.equal name o) names (List.truncate names.Length order)
 
@@ -80,25 +103,33 @@ module internal JoinBuild =
         (keys: SortKey list)
         (tree: Logical)
         =
-        match scanOrderOfSingleTable ctx stmt tree with
-        | Some order ->
-            if List.isEmpty order then
-                true
-            else
-                let resolved = resolveSortKeys schema keys
+        let resolved = resolveSortKeys schema keys
 
-                if resolved |> List.exists Option.isNone then
-                    false
-                else
-                    resolved |> List.choose id |> sortMatchesScanOrder schema order
-        | None -> false
+        if resolved |> List.exists Option.isNone then
+            false
+        else
+            let resolved = resolved |> List.choose id
 
-    /// ORDER BYの列式を、出力スキーマ上の列名（昇順）へ解決する。
-    let private orderNamesOf (schema: Schema) (keys: SortKey list) =
+            let matchesAscending =
+                match scanOrderOfSingleTable ctx stmt tree with
+                | Some order when List.isEmpty order -> true
+                | Some order -> sortMatchesScanOrder SortDirection.Ascending schema order resolved
+                | None -> false
+
+            let matchesDescending =
+                match scanOrderDescOfSingleTable ctx stmt tree with
+                | Some order when List.isEmpty order -> true
+                | Some order -> sortMatchesScanOrder SortDirection.Descending schema order resolved
+                | None -> false
+
+            matchesAscending || matchesDescending
+
+    /// ORDER BYの列式を、指定方向の出力列名へ解決する。
+    let private orderNamesWith (direction: SortDirection) (schema: Schema) (keys: SortKey list) =
         let names =
             keys
             |> List.map (fun k ->
-                if k.Direction <> SortDirection.Ascending then
+                if k.Direction <> direction then
                     None
                 else
                     match Schema.tryAsColumnRef k.Expression with
@@ -112,6 +143,12 @@ module internal JoinBuild =
             None
         else
             Some(names |> List.choose id)
+
+    /// ORDER BYの列式を、出力スキーマ上の列名（昇順）へ解決する。
+    let private orderNamesOf = orderNamesWith SortDirection.Ascending
+
+    /// ORDER BYの列式を、出力スキーマ上の列名（降順）へ解決する。
+    let private orderNamesDescOf = orderNamesWith SortDirection.Descending
 
     /// 積んだ述語を内側から順にFilterで包む。
     let private wrapWithPredicates (predicates: Expr list) (node: Logical) =
@@ -130,6 +167,20 @@ module internal JoinBuild =
     /// SeqScanを指定の走査方法へ置き換える。
     let private replaceSeqScanWith = replaceSeqScanLoop []
 
+    /// テーブル参照を実テーブルの束縛へ解決する（解決できなければNone）。
+    let private tryBindingOf (ctx: ExecContext) (r: TableRef) =
+        Catalog.findTable r.Name ctx.Catalog
+        |> Option.bind (fun defn ->
+            match Catalog.toSchema defn with
+            | Error _ -> None
+            | Ok table ->
+                Some
+                    {
+                        Ref = r
+                        RealName = r.Name
+                        Schema = table
+                    })
+
     /// LIMIT付きのORDER BYで、先頭から読める主キー/索引走査へSeqScanを置き換える。
     /// 置き換えた走査の自然順を `sortIsRedundant` が認識し、Sortを省ける。
     let tryOrderedScan
@@ -142,24 +193,22 @@ module internal JoinBuild =
         if stmt.Limit.IsNone || not (List.isEmpty stmt.Joins) || stmt.Distinct then
             tree
         else
-            match stmt.From, orderNamesOf schema keys with
-            | Some(TableSource.Named r), Some orderNames ->
-                Catalog.findTable r.Name ctx.Catalog
-                |> Option.bind (fun defn ->
-                    match Catalog.toSchema defn with
-                    | Error _ -> None
-                    | Ok table ->
-                        let binding: TableBinding =
-                            {
-                                Ref = r
-                                RealName = r.Name
-                                Schema = table
-                            }
+            let ordered =
+                match stmt.From with
+                | Some(TableSource.Named r) ->
+                    tryBindingOf ctx r
+                    |> Option.bind (fun binding ->
+                        match orderNamesOf schema keys with
+                        | Some names -> ScanPlanner.chooseOrderedScan ctx.Catalog binding names
+                        | None ->
+                            match orderNamesDescOf schema keys with
+                            | Some names -> ScanPlanner.chooseOrderedScanDesc ctx.Catalog binding names
+                            | None -> None)
+                | _ -> None
 
-                        ScanPlanner.chooseOrderedScan ctx.Catalog binding orderNames)
-                |> Option.map (fun method -> replaceSeqScanWith method tree)
-                |> Option.defaultValue tree
-            | _ -> tree
+            match ordered with
+            | Some method -> replaceSeqScanWith method tree
+            | None -> tree
 
     /// 束縛の参照名（別名があれば別名）。
     let bindingName =

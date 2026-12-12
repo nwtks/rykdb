@@ -60,6 +60,8 @@ module internal PlanExplain =
         | ScanMethod.IndexLookup(index, values) ->
             sprintf "%s, IndexLookup(%s, %s)" name index (explainValuesText values)
         | ScanMethod.RangeScan(_, lower, upper) -> sprintf "%s, RangeScan(%s)" name (explainRangeText lower upper)
+        | ScanMethod.RangeScanDesc _ -> sprintf "%s, RangeScanDesc" name
+        | ScanMethod.IndexRangeScanDesc indexName -> sprintf "%s, IndexRangeScanDesc(%s)" name indexName
         | ScanMethod.IndexRangeScan(index, lower, upper) ->
             sprintf "%s, IndexRangeScan(%s, %s)" name index (explainRangeText lower upper)
 
