@@ -53,7 +53,31 @@ module internal OptimizerExec =
 
         counts.[key] <- current + 1L
 
-    /// EXPLAIN ANALYZE用に、ノードの出力行数を数える。
+    /// ノードの実測時間を加算する。
+    let private bumpRowTime (times: System.Collections.Generic.Dictionary<obj, int64>) (key: obj) (ticks: int64) =
+        let current =
+            match times.TryGetValue key with
+            | true, n -> n
+            | false, _ -> 0L
+
+        times.[key] <- current + ticks
+
+    /// ノードの `Op.next` 1回分の時間を積むOpで包む。
+    /// 親の時間は子の時間を含む（包括時間）。
+    /// `OpStep.OpRow` の継続へ自分を積むのはOpの共通パターンで、末尾位置にはできない
+    /// （行を返した後、次を要求されたときに続きを進める）。
+    let rec private timeOutput (times: System.Collections.Generic.Dictionary<obj, int64>) (key: obj) (op: Op) =
+        Op.compute (fun () ->
+            let start = System.Diagnostics.Stopwatch.GetTimestamp()
+            let step = Op.next op
+            bumpRowTime times key (System.Diagnostics.Stopwatch.GetTimestamp() - start)
+
+            match step with
+            | OpStep.OpRow(row, next) -> OpStep.OpRow(row, timeOutput times key next)
+            | OpStep.OpDone -> OpStep.OpDone
+            | OpStep.OpError e -> OpStep.OpError e)
+
+    /// EXPLAIN ANALYZE用に、ノードの出力行数と実測時間を数える。
     /// 計測しない設定（`RowCounts = None`）ではOpをそのまま返す。
     let private countOutput (ctx: ExecContext) (node: Logical) (op: Op) =
         match ctx.RowCounts with
@@ -61,11 +85,16 @@ module internal OptimizerExec =
         | Some counts ->
             let key = box node
 
-            Op.map
-                (fun row ->
-                    bumpRowCount counts key
-                    DbOk row)
-                op
+            let counted =
+                Op.map
+                    (fun row ->
+                        bumpRowCount counts key
+                        DbOk row)
+                    op
+
+            match ctx.RowTimes with
+            | Some times -> timeOutput times key counted
+            | None -> counted
 
     /// 集約ノードのGROUP BY式を拾う。
     let private groupByOf (tree: Logical) =
@@ -141,6 +170,7 @@ module internal OptimizerExec =
         { plan.Context with
             ScanNeeds = ctx.ScanNeeds
             RowCounts = ctx.RowCounts
+            RowTimes = ctx.RowTimes
         }
 
     /// 子が索引走査なら、被覆列を求めるための表名と索引名を返す。
@@ -525,12 +555,19 @@ module internal OptimizerExec =
         let ctx = prepareContext ctx schema tree
         run ctx schema memo [] (EvalNode(tree, schema, None, None))
 
-    /// 実行しながら、走査と結合の出力行数を `counts` に数える。
+    /// 実行しながら、走査と結合の出力行数と実測時間を `counts` / `times` に数える。
     /// `EXPLAIN ANALYZE` 用で、通常の `exec` は計測しない。
     let execWithCounts
         (ctx: ExecContext)
         (counts: System.Collections.Generic.Dictionary<obj, int64>)
+        (times: System.Collections.Generic.Dictionary<obj, int64>)
         (tree: Logical)
         (schema: Schema)
         =
-        exec { ctx with RowCounts = Some counts } tree schema
+        exec
+            { ctx with
+                RowCounts = Some counts
+                RowTimes = Some times
+            }
+            tree
+            schema

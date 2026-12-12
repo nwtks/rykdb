@@ -425,12 +425,29 @@ module internal PlanExplain =
             let rows = CostModel.estimateRowsWith statsOf item.Tree
             rowsTextOf rows + selectivityTextOf statsOf item.Tree
 
+    /// `Stopwatch` のタイマー値をミリ秒の表示へ変換する。
+    let private elapsedTextOf (ticks: int64) =
+        let milliseconds =
+            float ticks * 1000.0 / float System.Diagnostics.Stopwatch.Frequency
+
+        sprintf " elapsed=%.3fms" milliseconds
+
     /// 1行のEXPLAIN出力を組み立てる。
-    let private explainLineOf (actual: Logical -> int64 option) (item: ExplainItem) (text: string) =
+    let private explainLineOf
+        (actual: Logical -> int64 option)
+        (elapsed: Logical -> int64 option)
+        (item: ExplainItem)
+        (text: string)
+        =
         let actualSuffix =
             actual item.Tree
             |> Option.map (fun rows -> sprintf " actual=%d" rows)
             |> Option.defaultValue ""
+
+        let elapsedSuffix =
+            match actual item.Tree with
+            | Some _ -> elapsed item.Tree |> Option.map elapsedTextOf |> Option.defaultValue ""
+            | None -> ""
 
         let originSuffix =
             match item.Context.Origins.TryGetValue(box item.Tree) with
@@ -442,16 +459,22 @@ module internal PlanExplain =
         + originSuffix
         + explainRowSuffix item
         + actualSuffix
+        + elapsedSuffix
 
     /// EXPLAINの行を末尾再帰で組み立てる。
     [<TailCall>]
-    let rec private explainEmit (actual: Logical -> int64 option) (memo: OutputSchemaMemo) (acc: string list) =
+    let rec private explainEmit
+        (actual: Logical -> int64 option)
+        (elapsed: Logical -> int64 option)
+        (memo: OutputSchemaMemo)
+        (acc: string list)
+        =
         function
         | [] -> List.rev acc
         | item :: rest ->
             let text, children = explainDescribe memo item
-            let line = explainLineOf actual item text
-            explainEmit actual memo (line :: acc) (children @ rest)
+            let line = explainLineOf actual elapsed item text
+            explainEmit actual elapsed memo (line :: acc) (children @ rest)
 
     /// ScanNeedsを求めた文脈を作る。
     let private scanNeedsCtx (ctx: ExecContext) (schema: Schema) (memo: OutputSchemaMemo) (tree: Logical) =
@@ -461,11 +484,17 @@ module internal PlanExplain =
 
     /// 論理木をEXPLAIN用の行にする（実行しない）。
     /// `exec` と同じ規則で走査方法・結合アルゴリズムを選び、木を深さ優先で並べる。
-    /// `actual` がSomeを返したノードには実測行数（`EXPLAIN ANALYZE`）を添える。
-    let explainWithCounts (actual: Logical -> int64 option) (tree: Logical) (schema: Schema) (ctx: ExecContext) =
+    /// `actual` / `elapsed` がSomeを返したノードには実測行数・実測時間（`EXPLAIN ANALYZE`）を添える。
+    let explainWithCounts
+        (actual: Logical -> int64 option)
+        (elapsed: Logical -> int64 option)
+        (tree: Logical)
+        (schema: Schema)
+        (ctx: ExecContext)
+        =
         let memo = OutputSchemaMemo()
         let ctx = scanNeedsCtx ctx schema memo tree
-        explainEmit actual memo [] [ explainChildItem 0 tree schema ctx ]
+        explainEmit actual elapsed memo [] [ explainChildItem 0 tree schema ctx ]
 
     /// 論理木をEXPLAIN用の行にする（実行しない。実測行数は添えない）。
-    let explain = explainWithCounts (fun _ -> None)
+    let explain = explainWithCounts (fun _ -> None) (fun _ -> None)

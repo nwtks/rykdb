@@ -82,6 +82,18 @@ module internal StatsCollector =
         else
             (nulls * totalRows + sampleSize / 2L) / sampleSize
 
+    /// 標本の異なり値を全体へ線形スケールする。
+    /// 標本が全体と同じか、全体が標本以下なら観測値をそのまま使う。
+    /// 結果は全体の行数を超えない。
+    let private scaleNdv (totalRows: int64) (sampleSize: int64) (ndv: int64) =
+        if sampleSize <= 0L || sampleSize >= totalRows || ndv <= 0L then
+            ndv
+        else
+            let scaled =
+                float ndv * float totalRows / float sampleSize |> System.Math.Round |> int64
+
+            min totalRows (max ndv scaled)
+
     /// 統計収集で共有する可変のアキュムレータ一式。
     /// 1回のANALYZEの間だけ使う（モジュールスコープには置かない）。
     type private StatsAccumulators =
@@ -193,7 +205,8 @@ module internal StatsCollector =
         else
             let state = nextRandom (sampleStateOf rng position)
             rng.[position] <- state
-            let j = int ((state >>> 1) % seen)
+            // 符号付きint64の `%` は負を返し得るので、uint64へ読み替えて剰余を取る。
+            let j = int (uint64 state % uint64 seen)
 
             if j < limit then
                 replaceSample samples position j v
@@ -284,14 +297,15 @@ module internal StatsCollector =
                 consumeScan cancel progress tableName accumulate totalBytes (count + 1L) rest
 
     /// reservoir samplingで標本を集める（末尾再帰）。
+    /// 標本は固定長配列に保持し、置換は O(1) で行う
+    /// （リストの作り直しは標本数に比例するため、大きな `SAMPLE n` で O(N×n) になる）。
     [<TailCall>]
     let rec private sampleScan
         (cancel: System.Threading.CancellationToken)
         (progress: (string * int64 -> unit) option)
         (tableName: string)
-        (n: int)
+        (reservoir: Row array)
         (count: int64)
-        (samples: Row list)
         (sampleCount: int)
         (rng: int64)
         (scan: SstScan)
@@ -307,24 +321,25 @@ module internal StatsCollector =
             | Error e ->
                 SstScan.dispose scan
                 err e
-            | Ok None -> ret (count, samples, sampleCount)
+            | Ok None -> ret (count, sampleCount)
             | Ok(Some(entry, rest)) ->
                 match SstEntry.value entry with
-                | None -> sampleScan cancel progress tableName n count samples sampleCount rng rest
+                | None -> sampleScan cancel progress tableName reservoir count sampleCount rng rest
                 | Some row ->
                     let rng = nextRandom rng
                     let count = count + 1L
+                    let capacity = reservoir.Length
 
-                    if sampleCount < n then
-                        sampleScan cancel progress tableName n count (row :: samples) (sampleCount + 1) rng rest
+                    if sampleCount < capacity then
+                        reservoir.[sampleCount] <- row
+                        sampleScan cancel progress tableName reservoir count (sampleCount + 1) rng rest
                     else
-                        let j = int ((rng >>> 1) % count)
+                        let j = int (uint64 rng % uint64 count)
 
-                        if j < n then
-                            let samples = samples |> List.mapi (fun i current -> if i = j then row else current)
-                            sampleScan cancel progress tableName n count samples sampleCount rng rest
-                        else
-                            sampleScan cancel progress tableName n count samples sampleCount rng rest
+                        if j < capacity then
+                            reservoir.[j] <- row
+
+                        sampleScan cancel progress tableName reservoir count sampleCount rng rest
 
     /// サンプルの有無に応じて走査を回し、(全体行数, 標本数, 行バイト合計) を返す。
     let private collectScanTotals
@@ -342,14 +357,25 @@ module internal StatsCollector =
                 return count, count, bytes
             }
         | Some n ->
-            result {
-                let! count, samples, sampleCount =
-                    sampleScan cancel progress tableName n 0L [] 0 1L scan
+            let reservoir: Row array = Array.zeroCreate n
 
-                samples |> List.iter accumulate
-                let bytes = samples |> List.sumBy (ValueCodec.managedRowBytes >> float)
-                return count, sampleCount, bytes
-            }
+            sampleScan cancel progress tableName reservoir 0L 0 1L scan
+            |> Result.map (fun (count, sampleCount) ->
+                for i in 0 .. sampleCount - 1 do
+                    accumulate reservoir.[i]
+
+                let bytes =
+                    if sampleCount <= 0 then
+                        0.0
+                    else
+                        let mutable total = 0.0
+
+                        for i in 0 .. sampleCount - 1 do
+                            total <- total + float (ValueCodec.managedRowBytes reservoir.[i])
+
+                        total
+
+                count, sampleCount, bytes)
 
     /// 1列の統計を組み立てる。
     let private columnStatsOf
@@ -378,7 +404,7 @@ module internal StatsCollector =
 
         {
             Name = col.Name
-            NDV = int64 acc.ColumnSets.[i].Count
+            NDV = scaleNdv totalRows sampleSize (int64 acc.ColumnSets.[i].Count)
             Nulls = scaleNulls totalRows sampleSize nulls
             Min = minValue
             Max = maxValue
@@ -401,16 +427,24 @@ module internal StatsCollector =
         |> Array.map (fun (i, col) -> columnStatsOf histogramBuckets mcvLimit totalRows sampleSize acc i col)
         |> List.ofArray
 
-    /// 1つの索引のprefix NDVを組み立てる。
-    let private indexStatsOf (index: IndexDefinition, _, sets: System.Collections.Generic.HashSet<string> array) =
+    /// 1つの索引のprefix NDVを組み立てる（標本なら全体へスケールする）。
+    let private indexStatsOf
+        (totalRows: int64)
+        (sampleSize: int64)
+        (index: IndexDefinition, _, sets: System.Collections.Generic.HashSet<string> array)
+        =
         {
             Name = index.IndexName
             Columns = index.Columns
-            PrefixNDV = sets |> Array.map (fun set -> int64 set.Count) |> List.ofArray
+            PrefixNDV =
+                sets
+                |> Array.map (fun set -> scaleNdv totalRows sampleSize (int64 set.Count))
+                |> List.ofArray
         }
 
     /// 索引ごとのprefix NDVを組み立てる。
-    let private buildIndexStats = List.map indexStatsOf
+    let private buildIndexStats (totalRows: int64) (sampleSize: int64) =
+        List.map (indexStatsOf totalRows sampleSize)
 
     /// 収集結果のレコードを組み立てる。
     let private statsOf
@@ -461,7 +495,7 @@ module internal StatsCollector =
             let columns =
                 buildColumnStats (schema.Columns |> Array.ofList) acc totalRows sampleSize histogramBuckets
 
-            let indexes = buildIndexStats acc.Indexes
+            let indexes = buildIndexStats totalRows sampleSize acc.Indexes
             progress |> Option.iter (fun report -> report (defn.Name, totalRows))
             return statsOf schema totalRows columns indexes rowBytes
         }

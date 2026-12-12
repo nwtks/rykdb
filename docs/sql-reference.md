@@ -640,9 +640,12 @@ SELECT * FROM t WHERE a = 1 AND b = 2; -- IndexLookup
 右部分木が`PkLookup` / `IndexLookup`の場合は、走査が吸収した等値をresidualへ戻してINLを使う。
 再構成できない場合はINLにしない。
 
-等値キーは列の型が一致する場合だけ使う。
+等値キーは原則として列の型が一致する場合に使う。
 比較できない型の等値（`INTEGER` = `TEXT`など）は計画時に`TypeError`。
-比較可能な型違い（数値同士など）はNested Loopになる。
+`INTEGER`と`DECIMAL`、`DATE`と`TIMESTAMP`の等値は、`keyNormalize`で
+同じキーに寄せられるためハッシュ結合のキーにする
+（`1`と`1.0`、`DATE`列の`2024-01-01`とその日付の深夜UTCの`TIMESTAMP`が一致する）。
+`REAL`が絡む型違いは丸めの違いがあり得るため、Nested Loopで比較する。
 
 等値キー以外のON句（residual）は、結合キーが一致した候補ペアにだけ評価する。
 そのため静的には型が決まらない比較（演算結果どうしなど）の型エラーは、
@@ -892,19 +895,21 @@ plan
 小さい側（左）をbuildするときは`HashJoin(left)`。
 
 `EXPLAIN ANALYZE`はクエリを実行し、走査と結合に実際の出力行数を`actual=`で添える。
+同じノードに`elapsed=`（ノードの実行時間）も添える。
+`elapsed=`は子ノードの時間を含む包括時間で、並列化していないため親は子の合計以上になる。
 最後に`Execution: rows=<結果行数> elapsed=<経過時間>`の1行を返す。
 
 ```text
 plan
 ----
   Project(t.id)
-    Join(INNER, HashJoin, right=u, on=(t.k = u.k)) actual=2
-      Scan(t, SeqScan) actual=3
-      Scan(u, SeqScan) actual=3
+    Join(INNER, HashJoin, right=u, on=(t.k = u.k)) actual=2 elapsed=0.381ms
+      Scan(t, SeqScan) actual=3 elapsed=0.012ms
+      Scan(u, SeqScan) actual=3 elapsed=0.011ms
   Execution: rows=2 elapsed=0.412ms
 ```
 
-- 実測行数は`Scan`と`Join`だけに付く（他のノードは推定`rows=`のみ）。
+- 実測行数と実測時間は`Scan`と`Join`だけに付く（他のノードは推定`rows=`のみ）。
 - `IndexNestedLoop`は右部分木を実行しないため、右の`Scan`に`actual=`は付かない。
 - `LIMIT`などで途中終了した場合は、実際に取り出された行数になる。
 - 結果はmaterializeするが返さず、件数だけを`Execution`行に出す。
@@ -1277,8 +1282,10 @@ ANALYZE [TABLE] [table_name] [SAMPLE n];
   - `analyzed_at`は収集したUTC時刻（ISO 8601）。
 - `SAMPLE n`はreservoir samplingで最大n行を標本にする。
   nは100,000で打ち切られる。
-  行数は全体を数え、NDV・範囲・NULL率・数値ヒストグラム・索引prefix NDV・MCVを標本から推定する
-  （MCVの件数は全体へスケール）。
+  行数は全体を数え、NDV・範囲・NULL率・数値ヒストグラム・索引prefix NDV・MCVを標本から推定する。
+  NDV・索引prefix NDV・NULL数・MCVの件数は標本の割合に応じて全体へスケールする
+  （`標本値 × 全体行数 ÷ 標本行数`、上限は全体行数）。
+  例: 全行が異なる1,000行から100行を標本にすると、NDVは1,000になる。
 - 数値列のヒストグラムは最大1024標本から33個の等頻度境界（0..32。標本が少なければ全標本）を作る。
   値の分布が偏っていても範囲の行数を見積もりやすい。
 - 頻出値（MCV）は2回以上現れた値を多い順に最大32個残す。

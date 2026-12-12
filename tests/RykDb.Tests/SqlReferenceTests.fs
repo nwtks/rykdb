@@ -837,6 +837,23 @@ let ``SqlReference: ANALYZEはテーブルの統計を再収集する`` () =
         exec db6 "ROLLBACK" |> ignore)
 
 [<Fact>]
+let ``SqlReference: ANALYZE SAMPLEはNDVを全体の行数へスケールする`` () =
+    // 標本のNDVをそのまま使うと、高NDV列の選択性を過大評価してしまう。
+    // 全行が異なる1000行から100行を標本にすると、NDVは1000へスケールされる。
+    withSession "analyze-sample-ndv" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let values = [ for i in 1..1000 -> sprintf "(%d,%d)" i i ] |> String.concat ","
+        let db2 = exec db1 "BEGIN"
+        let db3 = exec db2 (sprintf "INSERT INTO t VALUES %s" values)
+        let db4 = exec db3 "COMMIT"
+        let db5 = exec db4 "ANALYZE t SAMPLE 100"
+        let _, plan = ok (execSql db5 "EXPLAIN SELECT id FROM t WHERE v = 500")
+        let lines = plan.Rows |> Array.map (fun row -> asText row.[0])
+        let filterLine = lines |> Array.find (fun line -> line.Contains "Filter(")
+        // NDV=1000 → 1000 * (1/1000) = 1行。スケールしないと10行になる。
+        Assert.Contains("rows=1", filterLine))
+
+[<Fact>]
 let ``SqlReference: ANALYZEは進捗を通知し、キャンセルできる`` () =
     withDir "analyze-cancel" (fun dir ->
         let progress = ResizeArray<string * int64>()
@@ -5874,6 +5891,25 @@ let ``SqlReference: 型が違う等値は結合キーにせず入れ子ループ
         Assert.Equal<int64>(1L, asInt res.Rows.[0].[1]))
 
 [<Fact>]
+let ``SqlReference: INTEGERとDECIMALの等値結合は正規化キーのハッシュ結合になる`` () =
+    // `keyNormalize` が整数値のDECIMALをINTEGERへ寄せる組み合わせだけ、
+    // ハッシュ結合のキーにする（REALが絡む型違いは入れ子ループのまま）。
+    withSession "join-hash-normalized" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
+        let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, d DECIMAL)"
+        let db3 = exec db2 "INSERT INTO a VALUES (1,1),(2,2),(3,3)"
+        let db4 = exec db3 "INSERT INTO b VALUES (1,1.0),(2,2.5),(3,3.00)"
+        let sql = "SELECT a.id, b.id FROM a JOIN b ON a.k = b.d"
+        let _, plan = ok (execSql db4 ("EXPLAIN " + sql))
+        let text = plan.Rows |> Array.map (fun row -> asText row.[0]) |> String.concat "\n"
+        Assert.Contains("HashJoin", text)
+        Assert.DoesNotContain("NestedLoop", text)
+
+        // INTEGER 1 / 2 / 3 と DECIMAL 1.0 / 3.00 が一致する（2.5は一致しない）。
+        let _, res = ok (execSql db4 (sql + " ORDER BY a.id"))
+        Assert.Equal<int64 list>([ 1L; 3L ], res.Rows |> Array.map (fun r -> asInt r.[0]) |> List.ofArray))
+
+[<Fact>]
 let ``SqlReference: EXPLAIN ANALYZEは走査と結合の実測行数を返す`` () =
     withSession "explain-analyze" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, k INTEGER)"
@@ -5890,6 +5926,10 @@ let ``SqlReference: EXPLAIN ANALYZEは走査と結合の実測行数を返す`` 
         Assert.Contains("Scan(a, SeqScan) actual=3", text)
         Assert.Contains("Join(INNER, HashJoin, right=b", text)
         Assert.Contains("actual=2", text)
+
+        // 実測行数のあるノードにはノード別の実測時間も付く（包括時間）。
+        let scanLine = lines |> Array.find (fun line -> line.Contains "Scan(a, SeqScan)")
+        Assert.Contains("elapsed=", scanLine)
 
         // 末尾に件数と経過時間の1行が付く。
         Assert.StartsWith("Execution: rows=2 elapsed=", lines.[lines.Length - 1])
@@ -5926,7 +5966,7 @@ let ``SqlReference: EXPLAIN ANALYZEは4つの結合アルゴリズムで実測�
             let joinLine = joinLineOf lines
 
             Assert.Contains(sprintf "Join(INNER, %s," algorithm, joinLine)
-            Assert.EndsWith(sprintf "actual=%d" actual, joinLine)
+            Assert.Contains(sprintf "actual=%d " actual, joinLine + " ")
             Assert.StartsWith(sprintf "Execution: rows=%d " actual, lines.[lines.Length - 1])
             lines
 

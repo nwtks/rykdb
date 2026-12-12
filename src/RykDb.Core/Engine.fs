@@ -325,16 +325,23 @@ module internal Engine =
         | true, n -> Some n
         | false, _ -> None
 
+    /// 実測時間表からノードのタイマー値を引く。
+    let private actualTimeOf (times: System.Collections.Generic.Dictionary<obj, int64>) (tree: Logical) =
+        match times.TryGetValue(box tree) with
+        | true, ticks -> Some ticks
+        | false, _ -> None
+
     /// EXPLAIN ANALYZEの出力行を組み立てる。
     let private explainAnalyzeResult
         (counts: System.Collections.Generic.Dictionary<obj, int64>)
+        (times: System.Collections.Generic.Dictionary<obj, int64>)
         (plan: PlannedQuery)
         (rows: Row array)
         (elapsed: System.TimeSpan)
         (state: ExecState)
         =
         let lines =
-            PlanExplain.explainWithCounts (actualCountOf counts) plan.Tree plan.Input plan.Context
+            PlanExplain.explainWithCounts (actualCountOf counts) (actualTimeOf times) plan.Tree plan.Input plan.Context
 
         let stale =
             staleStatsLine state |> Option.map List.singleton |> Option.defaultValue []
@@ -355,17 +362,18 @@ module internal Engine =
                     let counts =
                         System.Collections.Generic.Dictionary<obj, int64> HashIdentity.Reference
 
+                    let times = System.Collections.Generic.Dictionary<obj, int64> HashIdentity.Reference
                     let clock = System.Diagnostics.Stopwatch.StartNew()
 
                     let executed =
-                        OptimizerExec.execWithCounts plan.Context counts plan.Tree plan.Input
+                        OptimizerExec.execWithCounts plan.Context counts times plan.Tree plan.Input
                         >>= Op.toArrayLimited limits.MaxRows limits.MaxBytes
 
                     clock.Stop()
 
                     match executed with
                     | Error e -> Error e
-                    | Ok rows -> explainAnalyzeResult counts plan rows clock.Elapsed state
+                    | Ok rows -> explainAnalyzeResult counts times plan rows clock.Elapsed state
             finally
                 ctx.Scope.DisposeAll()
 

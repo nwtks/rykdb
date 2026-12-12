@@ -810,8 +810,12 @@ NULLキーは一致しないので、アンチ結合でも左のNULLキー行は
 再構成した述語の列は右側の列マスクへ追加する（`Unloaded`と比較しないため）。
 
 ハッシュ結合は結合キーの順序保持符号化バイト列をキーにする。
-符号化により`compareValuesV`と同じ等値比較を使え、
-たとえば`INTEGER 1`と`DECIMAL 1.0`は同じキーになる。
+符号化は`keyNormalize`（`DISTINCT` / `ValueSet` と同じ）を通すので、
+整数値の`DECIMAL` / `REAL`は`INTEGER`へ、深夜UTCの`TIMESTAMP`は`DATE`へ寄り、
+`INTEGER 1`と`DECIMAL 1.0`は同じキーになる。
+型違いの等値キーは`INTEGER`/`DECIMAL`と`DATE`/`TIMESTAMP`だけをハッシュ結合のキーにする
+（`REAL`が絡む型違いは丸めで`compareValuesV`と`keyNormalize`が食い違い得るため
+入れ子ループで評価する。`JoinStrategy.joinKeyPairsHashNormalized`）。
 INNERでは推定行数の小さい側をbuildし、大きい側を1回だけ流す。
 左をbuildしたときに左が退避した場合は右をbuildする通常の経路へフォールバックする。
 LEFTは左行を保存するため常に右をbuildする。
@@ -838,6 +842,9 @@ LEFTは左行を保存するため常に右をbuildする。
 行数・列NDV・NULL数・数値列の最小/最大・索引prefix NDVをカタログへ保存する。
 テーブル名を省略すると全テーブルが対象になる。
 `SAMPLE n`はreservoir samplingで最大n行（上限10万行）を標本にし、行数は全体を数える。
+標本は固定長配列に保持し、置換はO(1)で行う。
+NDV・索引prefix NDV・NULL数・MCVの件数は標本の割合で全体へ線形スケールする
+（`標本値 × 全体行数 ÷ 標本行数`、上限は全体行数）。
 統計がある場合、`CostModel.estimateRowsWith`は次の値を使う。
 
 - `SeqScan`は実測行数。
@@ -907,6 +914,8 @@ LEFTは左行を保存するため常に右をbuildする。
 - 結合キーにするのは両側が同じ型の列参照である等値だけ
   （`CostModel.isJoinKeyEquality`。実行時の`chooseJoinAlgorithmWith`の`tryPair`と同じ）。
   型が違う等値はresidualとしてだけ評価し、入れ子ループとして見積もる。
+  ただし`INTEGER`/`DECIMAL`と`DATE`/`TIMESTAMP`は正規化キーのハッシュ結合にする
+  （実行時のみ。結合順のDPではINL/マージのキーにしない）。
 - 左が32行以下で右が走査（`Scan`か`Filter`の連なり）で、
   右の索引（主キーを含む）の先頭列が結合キーならINLのコストを使う。
   `JoinOrderItem.Lookupable`が偽ならINLにしない
@@ -973,8 +982,11 @@ INLは左行数 × probe単価（一意0.5 / 非一意0.8）と出力行数で�
 `Scan`は走査方法に応じて主キー・索引・範囲・全走査の実行関数へ振り分ける。
 結合は実際の出力レイアウトと右テーブルのスキーマを別々に扱う。
 
-`EXPLAIN ANALYZE`は`ExecContext.RowCounts`（ノード参照→出力行数）を有効にし、
-`OptimizerExec.countOutput`が`Scan`と`Join`の`Op`を`Op.map`で包んで数える。
+`EXPLAIN ANALYZE`は`ExecContext.RowCounts`（ノード参照→出力行数）と
+`ExecContext.RowTimes`（ノード参照→`Stopwatch`のタイマー値）を有効にし、
+`OptimizerExec.countOutput`が`Scan`と`Join`の`Op`を数える・計時する。
+`RowTimes`は`Op.next`1回分の時間をノードごとに積む包括時間で、
+`EXPLAIN ANALYZE`の`elapsed=`として出る。
 通常の実行では`RowCounts = None`なので包まない。
 推定は`EXPLAIN`と同じ規則で出し、`explainWithCounts`が実測だけを差し込む。
 

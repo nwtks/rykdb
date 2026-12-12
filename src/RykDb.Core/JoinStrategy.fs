@@ -113,6 +113,51 @@ module internal JoinStrategy =
     /// キーの等値は `keyNormalize` で判定する呼び出し側（マーク結合の `IN`）専用。
     let joinKeyPairsComparable = joinKeyPairsWith true
 
+    /// 正規化キーで完全に一致させられる型の対か。
+    /// `keyNormalize` が型を寄せる（INTEGER / DECIMAL, DATE / TIMESTAMP）組み合わせだけ。
+    /// REAL が絡む型違いは、REAL→decimal の15桁丸めで `compareValuesV` と
+    /// `keyNormalize` の等値が食い違い得るため対象外にする（入れ子ループで評価する）。
+    let private hashComparableTypes (lt: DataType) (rt: DataType) =
+        match lt, rt with
+        | DataType.Integer, DataType.Decimal
+        | DataType.Decimal, DataType.Integer
+        | DataType.Date, DataType.Timestamp
+        | DataType.Timestamp, DataType.Date -> true
+        | _ -> false
+
+    /// 左右の列参照を、正規化キーで比較できる結合キー位置の対にする。
+    let private joinHashTryPair (leftSchema: Schema) (rightSchema: Schema) (l: Expr, r: Expr) =
+        match joinColumnIndex leftSchema l, joinColumnIndex rightSchema r with
+        | Some li, Some ri ->
+            match leftSchema.Columns.[li].DataType, rightSchema.Columns.[ri].DataType with
+            | Some lt, Some rt when hashComparableTypes lt rt -> Some(li, ri)
+            | _ -> None
+        | _ -> None
+
+    /// 連言1つから正規化キーの等値対を取り出す。
+    let private joinHashConjunctPair (leftSchema: Schema) (rightSchema: Schema) =
+        function
+        | Expr.Binary(BinaryOp.Eq, a, b) ->
+            match joinHashTryPair leftSchema rightSchema (a, b) with
+            | Some p -> Some p
+            | None -> joinHashTryPair leftSchema rightSchema (b, a)
+        | _ -> None
+
+    /// ONから型違いの正規化等値キーと残差を取り出す。
+    /// ハッシュ結合専用（INL / マージ結合のキーには使わない）。
+    let joinKeyPairsHashNormalized (leftSchema: Schema) (rightSchema: Schema) (on: Expr) =
+        let keyPairs, residual =
+            on
+            |> Predicate.splitConjuncts
+            |> List.fold
+                (fun (keys, residual) conjunct ->
+                    match joinHashConjunctPair leftSchema rightSchema conjunct with
+                    | Some(li, ri) -> (li, ri) :: keys, residual
+                    | None -> keys, conjunct :: residual)
+                ([], [])
+
+        joinKeysOf keyPairs residual
+
     /// 結合キーと候補列が同じ集合か（大文字小文字を無視）。
     let private joinLookupCovers (keyNames: string list) (cols: string list) =
         List.length cols = List.length keyNames
@@ -462,7 +507,13 @@ module internal JoinStrategy =
                 joinKeyPairs leftSchema rightSchema on
 
         match keyPairs with
-        | None -> JoinAlgorithm.NestedLoop, None, None
+        | None ->
+            if mixed then
+                JoinAlgorithm.NestedLoop, None, None
+            else
+                match joinKeyPairsHashNormalized leftSchema rightSchema on with
+                | Some keys -> JoinAlgorithm.HashJoin, Some keys, None
+                | None -> JoinAlgorithm.NestedLoop, None, None
         | Some keys when mixed -> JoinAlgorithm.HashJoin, Some keys, None
         | Some keys ->
             match inlLookupOf statsOf rightSchema rightTable rightTree keys with

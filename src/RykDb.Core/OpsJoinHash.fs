@@ -49,11 +49,11 @@ module internal OpsJoinHash =
     let private MaxPartitionSplits = 128
 
     /// 結合キーを順序保持符号化する。
-    /// ハッシュの等値判定をSQLの比較（`SqlValue.compareValuesV`）と一致させる:
-    /// NaNは単一のビットパターンに正規化され、DECIMALの1.0と1.00は同じキーになる。
+    /// ハッシュの等値判定をSQLの等値（`DISTINCT` / `ValueSet` と同じ `keyNormalize`）と一致させる:
+    /// 整数値のDECIMAL / REALはINTEGERへ、深夜UTCのTIMESTAMPはDATEへ寄せる。
     /// パーティション分割も同じ符号化を使うので、等しいキーは必ず同じパーティションに入る。
     let private encodeKey (row: Row) (keys: int array) =
-        KeyBuilder.ofValues (OpsJoinShared.keyOf row keys)
+        OpsJoinShared.encodeNormalizedKey row keys
 
     /// 左行を右幅までNULLで埋める。
     let private joinPadded (rightWidth: int) (lrow: Row) =

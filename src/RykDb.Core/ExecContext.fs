@@ -54,6 +54,9 @@ type internal ExecContext =
         /// Noneのときは計測しない（通常の実行経路）。
         /// クエリごとに作る可変の台帳で、`OptimizerExec.execWithCounts` だけが入れる。
         RowCounts: System.Collections.Generic.Dictionary<obj, int64> option
+        /// EXPLAIN ANALYZEの実測時間（`Logical` のノード参照 -> `Stopwatch.GetTimestamp` の差）。
+        /// 親ノードの値は子の時間を含む（包括時間）。Noneなら計測しない。
+        RowTimes: System.Collections.Generic.Dictionary<obj, int64> option
     }
 
 module internal ExecContext =
@@ -90,6 +93,7 @@ module internal ExecContext =
             CorrelatedPlans = System.Collections.Generic.Dictionary<string, obj>()
             Origins = emptyOrigins ()
             RowCounts = None
+            RowTimes = None
         }
 
     /// 結合順の戦略を差し替える（A/B・診断用）。
