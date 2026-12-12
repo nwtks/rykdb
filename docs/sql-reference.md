@@ -1024,6 +1024,9 @@ SELECT id FROM a UNION SELECT id FROM b INTERSECT SELECT id FROM c;
 `SELECT ALL`は既定（重複を残す）の明示で、`DISTINCT`と逆。
 等値の判定はSQLの比較に従う（`DECIMAL`の`1.0`と`1.00`は同じ値、`REAL`の`-0.0`と`0.0`も同じ）。
 `COUNT(DISTINCT)` / `GROUP BY` / ハッシュ結合のキーも同じ等値を使う。
+単一テーブルで`DISTINCT`の射影が主キーまたは索引の先頭列に一致する場合、
+その順で走査して隣接する重複だけを捨てる（ハッシュ集合と退避を使わない）。
+複合索引が非UNIQUEなら主キー列をtie-breakerとして順序に含める。
 
 ```sql
 SELECT DISTINCT dept_id, name FROM people;

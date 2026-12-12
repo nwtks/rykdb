@@ -442,6 +442,29 @@ let ``ScanOptimization: 逆順走査はSSTableをまたいでも可視な最新�
         Assert.Equal<int64 list>([ 993L; 983L; 973L ], intsOf desc2 |> List.choose id)
         ok (session.Close()))
 
+[<Fact>]
+let ``ScanOptimization: DISTINCTは索引順の走査でストリーミングする`` () =
+    withSession "a3-distinct-ordered"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        let values =
+            [ 1..100 ]
+            |> List.map (fun i -> sprintf "(%d,%d)" i (i % 10))
+            |> String.concat ","
+
+        let db2 = exec db1 ("INSERT INTO t VALUES " + values)
+        let db2 = exec db2 "CREATE INDEX ix_v ON t (v)"
+        let plan = planText db2 "SELECT DISTINCT v FROM t LIMIT 5"
+        Assert.Contains("IndexRangeScan(ix_v", plan)
+        Assert.DoesNotContain("SeqScan", plan)
+
+        let r = query db2 "SELECT DISTINCT v FROM t LIMIT 5"
+        Assert.Equal<int>(5, r.Rows.Length)
+
+        let distinct = intsOf r |> List.choose id |> List.distinct |> List.length
+        Assert.Equal<int>(5, distinct)
+
 // ---------------------------------------------------------------------------
 // A5: GROUP BY の索引順ストリーミング
 // ---------------------------------------------------------------------------

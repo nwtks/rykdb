@@ -477,6 +477,47 @@ module internal PlanBuilderSelect =
     /// GROUP BYを索引順で読むように走査を差し替える。
     let private groupOrderedTreeOf = groupOrderedTreeLoop []
 
+    /// DISTINCTの射影が単純な列参照なら、その列順の索引走査へ差し替える。
+    /// LIMIT/ORDER BYが無くても、索引順ならDistinctをストリーミングできる。
+    let private distinctOrderedTreeOf (ctx: ExecContext) (stmt: SelectStatement) (schema: Schema) (tree: Logical) =
+        if not stmt.Distinct || List.isEmpty stmt.Items then
+            tree
+        else
+            let names =
+                stmt.Items |> List.map (fun item -> columnNameOfInput schema item.Expression)
+
+            if names |> List.exists Option.isNone then
+                tree
+            else
+                let names = names |> List.choose id
+
+                match stmt.From with
+                | Some(TableSource.Named r) when List.isEmpty stmt.Joins ->
+                    match baseSeqScanOf tree with
+                    | Some scanName ->
+                        Catalog.findTable r.Name ctx.Catalog
+                        |> Option.bind (fun defn ->
+                            match Catalog.toSchema defn with
+                            | Error _ -> None
+                            | Ok table ->
+                                let table =
+                                    { table with
+                                        Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
+                                    }
+
+                                let binding: TableBinding =
+                                    {
+                                        Ref = r
+                                        RealName = r.Name
+                                        Schema = table
+                                    }
+
+                                ScanPlanner.chooseOrderedScan ctx.Catalog binding names)
+                        |> Option.map (fun method -> replaceSeqScanWith scanName method tree)
+                        |> Option.defaultValue tree
+                    | None -> tree
+                | _ -> tree
+
     /// 集約ノードの子をMAXの逆順端点走査へ置き換える。
     let private maxEndpointTreeOf (ctx: ExecContext) (stmt: SelectStatement) (schema: Schema) =
         function
@@ -658,6 +699,7 @@ module internal PlanBuilderSelect =
             let! withAgg = applyAggregate allSchema stmt filtered
             let withAgg = minEndpointTreeOf ctx stmt allSchema withAgg
             let withAgg = maxEndpointTreeOf ctx stmt allSchema withAgg
+            let withAgg = distinctOrderedTreeOf ctx stmt allSchema withAgg
             let withAgg, streamOrder = groupOrderedTreeOf ctx stmt allSchema withAgg
             let! withSorted = applySort ctx stmt allSchema streamOrder withAgg
             let! projected = projectedTreeOf allSchema stmt withSorted

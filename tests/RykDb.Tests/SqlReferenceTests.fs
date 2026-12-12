@@ -5648,7 +5648,7 @@ let ``SqlReference: EXPLAINは実行せずに計画を返す`` () =
         )
 
         Assert.Equal<string list>(
-            [ "Distinct"; "  Project(t.v)"; "    Scan(t, SeqScan)" ],
+            [ "Distinct"; "  Project(t.v)"; "    Scan(t, IndexRangeScan(ix, ..*))" ],
             planOf "EXPLAIN SELECT DISTINCT v FROM t"
         )
 

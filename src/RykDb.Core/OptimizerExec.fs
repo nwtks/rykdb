@@ -105,7 +105,11 @@ module internal OptimizerExec =
     /// テーブル名からスキーマを引く（見つからなければNone）。
     let private tableOfContext (ctx: ExecContext) (name: string) =
         match ExecContext.schemaOf name ctx with
-        | Ok schema -> Some schema
+        | Ok schema ->
+            Some
+                { schema with
+                    Indexes = Catalog.indexSchemasOf schema.Name ctx.Catalog
+                }
         | Error _ -> None
 
     /// 列参照をスキーマの列名へ解決する（式ならNone）。
