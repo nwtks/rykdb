@@ -493,7 +493,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         | _ -> SessionTransactionChange.NoChange
 
     /// 統計が古くなったテーブル（無ければNone）。
-    /// 変更行数が下限以上で、行数の20%以上が変わったものを最も古い順に選ぶ。
+    /// 変更行数が下限以上で、行数の20%以上が変わったものを変更行数の多い順に選ぶ。
     let staleTableOfAutoAnalyze (catalog: Catalog) =
         let minChanges = options.AutoAnalyzeMinChanges
 
@@ -506,9 +506,12 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             |> List.tryHead
             |> Option.map _.Table
 
-    /// 統計が古ければ1テーブルだけ自動ANALYZEする。
+    /// 統計が古ければ1テーブルだけ自動ANALYZEする（best effort）。
     /// 失敗しても元の文の結果は変えない（次回以降に再試行する）。
     /// <remarks>
+    /// `DbError` だけでなく例外（`OnAnalyzeProgress` のコールバックなど）も握る。
+    /// 例外を呼び出し側へ伝えると、COMMIT済みの文の結果が
+    /// `executeStatements` の変換で `InternalError` に変わってしまう。
     /// 接続ローカル（`TxnState`）は書き換えない。
     /// transaction外の状態は常に `TxnState.None`（`StatsDeltas` は空）で、
     /// 統計の更新はホストの確定状態にだけ載る。
@@ -517,17 +520,16 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// （自動ANALYZEは `Session.writeGate` の外で走る）。
     /// </remarks>
     let autoAnalyzeIfNeeded (baseLimits: ResultLimits) =
-        currentLocal ()
-        >>= fun state ->
-            if TxnState.inTransaction state then
-                ret ()
-            else
+        protect (fun () ->
+            match currentLocal () with
+            | Ok state when not (TxnState.inTransaction state) ->
                 match staleTableOfAutoAnalyze host.Committed.Catalog with
-                | None -> ret ()
                 | Some table ->
-                    match host.Analyze state (limitsOfBudget baseLimits initialBudget) (Some table, Some 10000) with
-                    | Ok _ -> ret ()
-                    | Error _ -> ret ()
+                    host.Analyze state (limitsOfBudget baseLimits initialBudget) (Some table, Some 10000)
+                    |> ignore
+                | None -> ()
+            | _ -> ())
+        |> ignore
 
     /// 接続内で文を直列化する経路。
     /// 文を1つずつ実行し、成功するたびに接続ローカルの状態を更新する。
@@ -555,9 +557,9 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         executed
         >>= fun result ->
             if mayChangeStats then
-                autoAnalyzeIfNeeded baseLimits |> Result.map (fun () -> result)
-            else
-                ret result
+                autoAnalyzeIfNeeded baseLimits
+
+            ret result
 
     /// 読み取り経路の文を順に実行する。
     /// バッチの登録を渡して、文ごとの登録を作らない。
@@ -858,6 +860,9 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         lock writeGate (fun () ->
             currentLocal ()
             >>= fun state -> host.Commit state >>= fun (outcome, _) -> applyCommitOutcome outcome)
+        >>= fun () ->
+            autoAnalyzeIfNeeded limits
+            ret ()
 
     /// ROLLBACK。
     /// <remarks>
@@ -903,6 +908,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                     else
                         ret ()
 
+                state.Lease |> Option.iter _.Release()
                 let closeResult = if ownsHost then host.Close() else ret ()
                 closeOutcome rollback closeResult)
 

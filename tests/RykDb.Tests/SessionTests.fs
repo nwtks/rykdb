@@ -1591,6 +1591,61 @@ let ``Session: 自動ANALYZEは走査中のBEGINを上書きしない`` () =
         session.Close() |> ignore
 
 [<Fact>]
+let ``Session: 自動ANALYZEの失敗は文の結果を変えない`` () =
+    // 自動ANALYZEはbest effort。progressコールバックの例外でCOMMIT済みの文を
+    // エラーにしてはいけない（executeStatementsがInternalErrorへ変換してしまう）。
+    let mutable armed = false
+    let mutable calls = 0
+
+    let options =
+        { SessionOptions.Default with
+            AutoAnalyzeMinChanges = 1L
+            OnAnalyzeProgress =
+                Some(fun _ ->
+                    calls <- calls + 1
+
+                    if armed then
+                        failwith "progress boom")
+        }
+
+    withDiskSessionOptions options "session-auto-analyze-best-effort" (fun session ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (session.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
+        ok (session.Execute "ANALYZE t") |> ignore
+        Assert.True(calls > 0, "ANALYZEの進捗が呼ばれていません")
+
+        armed <- true
+
+        let inserted = ok (session.Execute "INSERT INTO t VALUES (2, 20)")
+        Assert.Equal<int>(1, inserted.RowsAffected)
+        Assert.Equal(2L, scalar session "SELECT COUNT(*) FROM t"))
+
+[<Fact>]
+let ``Session: APIのCommitでも自動ANALYZEが走る`` () =
+    let options =
+        { SessionOptions.Default with
+            AutoAnalyzeMinChanges = 1L
+        }
+
+    withDiskSessionOptions options "session-auto-analyze-api-commit" (fun session ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (session.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
+        ok (session.Execute "ANALYZE t") |> ignore
+        ok (session.Begin())
+        ok (session.Execute "INSERT INTO t VALUES (2, 20)") |> ignore
+        ok (session.Commit())
+
+        let plan =
+            ok (session.Execute "EXPLAIN SELECT * FROM t")
+            |> fun r -> r.Rows |> Array.map (fun row -> asText row.[0]) |> String.concat "\n"
+
+        Assert.DoesNotContain("Stats stale", plan))
+
+[<Fact>]
 let ``Session: 並行commitをCloseして再オープンしても読める`` () =
     withDir "session-group-commit" (fun dir ->
         let session = ok (Session.OpenWith dir)

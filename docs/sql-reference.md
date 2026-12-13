@@ -1392,8 +1392,9 @@ ANALYZE [TABLE] [table_name] [SAMPLE n];
     `EXPLAIN`は推定が古いテーブルを`Stats stale: t(+12)`のように示す。
     `ANALYZE`でそのテーブルの行数は0に戻る（収集開始後にcommitされた分だけは残る）。
 - `SessionOptions.AutoAnalyzeMinChanges`（既定1000、0で無効）を超える変更があり、
-  かつ行数の20%以上が変わったテーブルは、DML/COMMITの後に1テーブルだけ自動で`ANALYZE`する。
-  自動解析は`SAMPLE 10000`で行い、失敗しても文の結果は変えない。
+  かつ行数の20%以上が変わったテーブルは、DML/COMMITの後に1テーブルだけ自動で`ANALYZE`する
+  （ライブラリAPIの`Session.Commit()`も同じ）。
+  自動解析は`SAMPLE 10000`で行い、失敗（`OnAnalyzeProgress`の例外を含む）しても文の結果は変えない。
   自動解析の走査も全件を読むため、大きな表ではその文の応答時間が伸びる。
   自動解析は接続のtransaction状態（BEGIN / COMMIT）を変更しない。
 - `ANALYZE`は二相で動く。

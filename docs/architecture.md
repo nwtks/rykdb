@@ -953,7 +953,8 @@ NULL数とMCVの件数は標本の割合で全体へ線形スケールする。
 確定したINSERT/DELETEは`TableStats.RowCount`を増減し、UPDATEは行数を変えない。
 COMMITしたDMLが触った行数は`TableStats.Changes`に積む。
 `SessionOptions.AutoAnalyzeMinChanges`（既定1000）以上で行数の20%以上が変わったテーブルは、
-DML/COMMITの後に1テーブルだけ`ANALYZE SAMPLE 10000`を自動実行する（失敗しても文は成功のまま）。
+DML/COMMITの後に1テーブルだけ`ANALYZE SAMPLE 10000`を自動実行する
+（失敗や`OnAnalyzeProgress`の例外があっても文は成功のまま。ライブラリAPIの`Commit()`も対象）。
 自動実行は`Session.writeGate`の外で走るが、接続ローカルの`TxnState`は書き換えない。
 ANALYZE開始時に捕捉した状態を書き戻すと、走査中に同じ接続で始まったBEGINやCOMMIT、Closeを上書きしてしまう。
 
@@ -1601,8 +1602,9 @@ WAL追記が成功してもfsyncが失敗した場合、commitは適用済みだ
 `Commit`は`CommitOutcome.CommittedUnsynced`へ変換する。
 `Session`は接続をtransaction外へ進めてからエラーを返す
 （適用済みを捨ててErrorだけ返すと、接続ローカルが「transaction中」のままhostと分断する）。
-fsyncの失敗は`CommitDurability`が記憶し、以後のすべての操作が同じエラーで失敗する
-（SQLの`ROLLBACK`だけはtransactionを閉じるために受け付ける）。
+fsyncの失敗は`CommitDurability`が記憶し、以後のSQLの操作は同じエラーで失敗する
+（SQLの`ROLLBACK`だけはtransactionを閉じるために受け付ける。
+ライブラリAPIの`Begin()` / `Commit()` / `Rollback()` / `TableNames()` / `Close()`はこのゲートを受けない。§11.5）。
 
 `CommitDurability.Recover`（公開は`Session.RecoverDurability`）は失敗状態を解除できる。
 失敗状態では新しいcommitを受け付けないためWALは変わっておらず、

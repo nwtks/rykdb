@@ -748,6 +748,21 @@ let ``DatabaseHost: 放棄されたtransactionは読み取りでもmanagerから
         Assert.True host.Committed.Manager.Active.IsEmpty)
 
 [<Fact>]
+let ``DatabaseHost: 閉じたホストのSession.Closeでもtransactionの登録が外れる`` () =
+    withDbHost "host-close-release" (fun host session ->
+        let runtime = host.Committed.Store.Runtime
+        let root = host.Committed.Root
+
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (session.Begin())
+        Assert.Equal(1, runtime.SnapshotCount root)
+
+        ok (host.Close())
+        Assert.True(session.InTransaction, "host.Close で接続ローカルは閉じない前提が崩れています")
+        ok (session.Close())
+        Assert.Equal(0, runtime.SnapshotCount root))
+
+[<Fact>]
 let ``DatabaseHost: fsync失敗後でもRecoverDurabilityで書き込みを再開できる`` () =
     withDir "durability-recover" (fun root ->
         let mutable failSync = false
