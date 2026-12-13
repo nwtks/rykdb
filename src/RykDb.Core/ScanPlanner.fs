@@ -754,28 +754,11 @@ module internal ScanPlanner =
         List.length columns >= List.length wanted
         && List.forall2 (fun w c -> SqlName.equal w c) wanted (List.truncate wanted.Length columns)
 
-    /// ORDER BYを満たす全走査（主キー範囲または索引範囲）を選ぶ。
-    /// LIMIT付きのORDER BYで、先頭から必要な行だけを読むために使う。
-    let chooseOrderedScan (catalog: Catalog) (b: TableBinding) (orderNames: string list) =
-        if List.isEmpty orderNames then
-            None
-        else
-            let tn = refName b
-            let pkNames = b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)
-
-            if not (List.isEmpty pkNames) && prefixMatches orderNames pkNames then
-                Some(ScanMethod.RangeScan(tn, [||], None))
-            else
-                Catalog.indexesOf b.RealName catalog
-                |> List.filter (fun index -> prefixMatches orderNames (indexDefOrderColumns pkNames index))
-                |> List.sortByDescending (fun index -> List.length (indexDefOrderColumns pkNames index))
-                |> List.tryHead
-                |> Option.map (fun index -> ScanMethod.IndexRangeScan(index.IndexName, [||], None))
-
-    /// 前置の等値/範囲から逆順走査の (下限, 上限) キーを左から順に積み上げる（末尾再帰）。
+    /// 先頭列から順にWHEREの等値・範囲を辿り、走査の (下限, 上限) キーを左から積み上げる（末尾再帰）。
     /// 等値が続く限り両方のキーを伸ばし、範囲に当たったら上限と下限をそれぞれ採用する。
+    /// 昇順は下限から、降順は上限から読むので、両方向で同じキーを使う。
     [<TailCall>]
-    let rec private descendingKeysLoop
+    let rec private orderedKeysLoop
         (lowers: SqlValue list)
         (uppers: SqlValue list)
         (b: TableBinding)
@@ -793,7 +776,7 @@ module internal ScanPlanner =
             toKey lowers, toKey uppers
         | c :: rest ->
             match scanFindValue b predicates tn c with
-            | Some v -> descendingKeysLoop (v :: lowers) (v :: uppers) b predicates tn rest
+            | Some v -> orderedKeysLoop (v :: lowers) (v :: uppers) b predicates tn rest
             | None ->
                 let lo, hi = rangeBounds (tn.ToLowerInvariant()) c predicates
                 let lo = lo |> Option.filter (fun v -> scanTypeMatches b.Schema c v)
@@ -814,10 +797,33 @@ module internal ScanPlanner =
 
                 toKey lowers, toKey uppers
 
-    /// 先頭列から順にWHEREの等値・範囲を辿り、逆順走査の下限・上限キーを作る。
-    /// 先頭列に条件が無ければどちらもNone（末尾から全件を読む）。
-    let private descendingKeysOf (b: TableBinding) (predicates: Expr list) (tn: string) (columns: string list) =
-        descendingKeysLoop [] [] b predicates tn columns
+    /// 先頭列から順にWHEREの等値・範囲を辿り、走査の下限・上限キーを作る。
+    /// 先頭列に条件が無ければどちらもNone（全件を読む）。
+    let private orderedKeysOf = orderedKeysLoop [] []
+
+    /// ORDER BYを満たす全走査（主キー範囲または索引範囲）を選ぶ。
+    /// LIMIT付きのORDER BYで、先頭から必要な行だけを読むために使う。
+    /// WHEREの等値/範囲があれば走査の境界として引き継ぎ、不要な行を読まない。
+    let chooseOrderedScan (catalog: Catalog) (b: TableBinding) (predicates: Expr list) (orderNames: string list) =
+        if List.isEmpty orderNames then
+            None
+        else
+            let tn = refName b
+            let pkNames = b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)
+
+            if not (List.isEmpty pkNames) && prefixMatches orderNames pkNames then
+                let lower, upper = orderedKeysOf b predicates tn pkNames
+                Some(ScanMethod.RangeScan(tn, Option.defaultValue [||] lower, upper))
+            else
+                Catalog.indexesOf b.RealName catalog
+                |> List.filter (fun index -> prefixMatches orderNames (indexDefOrderColumns pkNames index))
+                |> List.sortByDescending (fun index -> List.length (indexDefOrderColumns pkNames index))
+                |> List.tryHead
+                |> Option.map (fun index ->
+                    let lower, upper =
+                        orderedKeysOf b predicates tn (indexDefOrderColumns pkNames index)
+
+                    ScanMethod.IndexRangeScan(index.IndexName, Option.defaultValue [||] lower, upper))
 
     /// ORDER BYを満たす逆順走査（主キーまたは索引）を選ぶ。
     /// WHEREの上限があればその位置から読み始める。
@@ -829,7 +835,7 @@ module internal ScanPlanner =
             let pkNames = b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)
 
             if not (List.isEmpty pkNames) && prefixMatches orderNames pkNames then
-                let lower, upper = descendingKeysOf b predicates tn pkNames
+                let lower, upper = orderedKeysOf b predicates tn pkNames
                 Some(ScanMethod.RangeScanDesc(tn, lower, upper))
             else
                 Catalog.indexSchemasOf b.RealName catalog
@@ -837,7 +843,7 @@ module internal ScanPlanner =
                     let columns = indexOrderColumns pkNames idx
 
                     if prefixMatches orderNames columns then
-                        let lower, upper = descendingKeysOf b predicates tn columns
+                        let lower, upper = orderedKeysOf b predicates tn columns
                         Some(ScanMethod.IndexRangeScanDesc(idx.Name, lower, upper))
                     else
                         None)

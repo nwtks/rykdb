@@ -520,7 +520,7 @@ module internal PlanBuilderSelect =
                                     Schema = table
                                 }
 
-                            ScanPlanner.chooseOrderedScan ctx.Catalog binding names)
+                            ScanPlanner.chooseOrderedScan ctx.Catalog binding (JoinBuild.filterPredicatesOf tree) names)
                     |> Option.map (fun scanMethod -> replaceSeqScanWith scanName scanMethod tree, Some names)
                     |> Option.defaultValue (tree, None)
                 | None -> tree, None
@@ -598,7 +598,11 @@ module internal PlanBuilderSelect =
                                             Schema = table
                                         }
 
-                                    ScanPlanner.chooseOrderedScan ctx.Catalog binding names)
+                                    ScanPlanner.chooseOrderedScan
+                                        ctx.Catalog
+                                        binding
+                                        (JoinBuild.filterPredicatesOf tree)
+                                        names)
                             |> Option.map (fun method -> replaceSeqScanWith scanName method tree, Some names)
                             |> Option.defaultValue (tree, None)
                         | None -> tree, None

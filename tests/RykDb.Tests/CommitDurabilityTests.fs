@@ -163,3 +163,25 @@ let ``CommitDurability: 失敗時に後から登録された位置もRecoverが�
     Assert.True durable.Failure.IsNone
     // 失敗時の pending まで Recover が同期する。
     Assert.Equal<WalState>(later, targets.[targets.Count - 1])
+
+[<Fact>]
+let ``CommitDurability: syncが例外を投げてもFailedになりAwaitが止まらない`` () =
+    // SyncWal の契約は Result だが、例外を投げる実装でも
+    // Leading のまま残して以後の Await を永久に待たせてはいけない。
+    let durable = CommitDurability(fun _ -> failwith "sync boom")
+    let failed = pos 70L 10
+    let leader = System.Threading.Tasks.Task.Run(fun () -> durable.Await failed)
+
+    try
+        Assert.True(leader.Wait 5000, "syncの例外でAwaitが止まりました")
+    with :? System.AggregateException as e ->
+        Assert.Fail(sprintf "Awaitが例外を投げました: %s" e.InnerException.Message)
+
+    match leader.Result with
+    | Error _ -> ()
+    | Ok() -> Assert.Fail "syncの例外がエラーになりません"
+
+    Assert.True durable.Failure.IsSome
+
+    // 失敗状態の Await は待たずに同じエラーを返す。
+    expectError "失敗状態のAwaitが成功しました" (durable.Await failed)

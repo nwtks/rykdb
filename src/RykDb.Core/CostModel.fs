@@ -45,6 +45,13 @@ module internal CostModel =
     [<Literal>]
     let private LikeTextSelectivity = 0.2
 
+    /// セミ / アンチ結合の一致率の見積り。
+    type internal SemiJoinEstimate =
+        /// 左行のうち一致する割合（等値結合の選択性）。
+        | MatchedFraction of float option
+        /// 1組の行ペアがONを満たす確率（内側の行数から少なくとも1回一致する確率へ変換する）。
+        | PairProbability of float
+
     /// 見積りの作業項目（明示スタック。「深さ優先の後置評価」を末尾再帰で回す）。
     type internal EstimateWork =
         | Visit of Logical
@@ -56,10 +63,10 @@ module internal CostModel =
         /// 結合の適用（結合の種類・等値選択性・等値キーを持つか）。
         /// 等値キーが無い結合は直積として `左 * 右` で見積る。
         | ApplyJoin of JoinKind * float option * bool
-        /// セミ / アンチ結合の適用（アンチならtrue, 結合の選択性）。
-        | ApplySemiJoin of bool * float option
-        /// 集合演算の適用（演算の種類・枝の数）。
-        | ApplySetOp of SetOperationKind * int
+        /// セミ / アンチ結合の適用（アンチならtrue, 一致率の見積り）。
+        | ApplySemiJoin of bool * SemiJoinEstimate
+        /// 集合演算の適用（演算の種類・枝の数・枝ごとの異なり行数の上限）。
+        | ApplySetOp of SetOperationKind * int * float option list
         /// GROUP BYの出力行数（子の行数からグループ数を見積る）。
         | ApplyGroupBy of Expr list
         /// DISTINCTの出力行数（子の行数から異なり行数を見積る）。
@@ -98,11 +105,62 @@ module internal CostModel =
             | _ -> None
         | _ -> None
 
-    /// 列参照1つのNDV（統計が無ければNone）。
-    let private ndvOfExpr (statsOf: string -> TableStats option) (expr: Expr) =
+    /// 数値リテラル。
+    let private numericLiteral =
+        literalOf >> Option.bind (SqlValueCompare.asNumeric >> Option.map float)
+
+    /// 算術式を剥がしながらNDVの上限を積む（末尾再帰）。
+    /// `x % k` は k 以下、`x + c` / `x - c` / `x * c` / `x / k` は x のNDV以下。
+    [<TailCall>]
+    let rec private ndvBoundLoop (bound: float option) (statsOf: string -> TableStats option) (expr: Expr) =
         match columnWithStatsOf statsOf expr with
-        | Some(_, column) when column.NDV > 0L -> Some(float column.NDV)
-        | _ -> None
+        | Some(_, column) when column.NDV > 0L ->
+            let ndv = float column.NDV
+
+            Some(
+                match bound with
+                | Some b -> min ndv b
+                | None -> ndv
+            )
+        | _ ->
+            match expr with
+            | Expr.Binary(BinaryOp.Mod, x, divisor) ->
+                match numericLiteral divisor with
+                | Some k when k <> 0.0 ->
+                    let next =
+                        Some(
+                            match bound with
+                            | Some b -> min b (abs k)
+                            | None -> abs k
+                        )
+
+                    ndvBoundLoop next statsOf x
+                | _ -> None
+            | Expr.Binary((BinaryOp.Add | BinaryOp.Sub | BinaryOp.Mul), x, _) -> ndvBoundLoop bound statsOf x
+            | Expr.Binary(BinaryOp.Div, x, divisor) ->
+                match numericLiteral divisor with
+                | Some k when k <> 0.0 ->
+                    let next =
+                        match columnWithStatsOf statsOf x with
+                        | Some(_, column) ->
+                            match column.Min, column.Max with
+                            | Some lo, Some hi ->
+                                let buckets = System.Math.Ceiling((hi - lo) / abs k) + 1.0
+
+                                Some(
+                                    match bound with
+                                    | Some b -> min b buckets
+                                    | None -> buckets
+                                )
+                            | _ -> bound
+                        | None -> bound
+
+                    ndvBoundLoop next statsOf x
+                | _ -> None
+            | _ -> None
+
+    /// 列参照と単純な算術式のNDV（統計が無ければNone）。
+    let private ndvOfExpr = ndvBoundLoop None
 
     /// 式の並びが作る組の異なり数（全列にNDVがあるときだけ）。
     let private ndvProductOfExprs (statsOf: string -> TableStats option) (exprs: Expr list) =
@@ -124,6 +182,18 @@ module internal CostModel =
             None
         else
             stats.Columns |> List.map (fun c -> float c.NDV) |> List.fold (*) 1.0 |> Some
+
+    /// 枝の出力行数の上限（出力列のNDVの積）。
+    /// ソート・上限・フィルタは透過する。集約など他のノードはNone。
+    [<TailCall>]
+    let rec private distinctBoundOf (statsOf: string -> TableStats option) (tree: Logical) =
+        match tree with
+        | Logical.Project(items, _) -> ndvProductOfExprs statsOf (items |> List.map _.Expression)
+        | Logical.Scan(name, _) -> statsOf name |> Option.bind ndvProductOfStats
+        | Logical.Sort(_, child)
+        | Logical.Limit(_, _, child)
+        | Logical.Filter(_, child) -> distinctBoundOf statsOf child
+        | _ -> None
 
     /// 結合キーに使える等値か（両側が同じ型の列参照）。
     /// 実行時の `chooseJoinAlgorithmWith` が結合キーにする条件（`tryPair`）と同じで、
@@ -593,13 +663,80 @@ module internal CostModel =
             | Some literal -> rangeToLiteralWithStats statsOf rangeSelectivity b literal (flipComparison op)
             | None -> defaultSelectivity
 
+    /// 列の数値範囲と非NULL率（統計が無い・数値でなければNone）。
+    let private rangeOfExpr (statsOf: string -> TableStats option) (expr: Expr) =
+        match columnWithStatsOf statsOf expr with
+        | Some(stats, column) ->
+            match column.Min, column.Max with
+            | Some lo, Some hi -> Some(1.0 - nullRate stats column, lo, hi)
+            | _ -> None
+        | None -> None
+
+    /// 一様分布の2範囲について、A > B となる確率。
+    let private greaterProbability (aMin: float) (aMax: float) (bMin: float) (bMax: float) =
+        let widthA = aMax - aMin
+        let widthB = bMax - bMin
+
+        if widthA <= 0.0 && widthB <= 0.0 then
+            if aMin > bMin then 1.0 else 0.0
+        elif widthA <= 0.0 then
+            max 0.0 (min 1.0 ((aMin - bMin) / widthB))
+        elif widthB <= 0.0 then
+            max 0.0 (min 1.0 ((aMax - bMin) / widthA))
+        else
+            let lower = max aMin bMin
+            let upper = min aMax bMax
+
+            let middle =
+                if upper > lower then
+                    ((upper - aMin) ** 2.0 - (lower - aMin) ** 2.0) / (2.0 * widthA)
+                else
+                    0.0
+
+            let certain = max 0.0 (bMax - max bMin aMax)
+            max 0.0 (min 1.0 ((middle + certain) / widthB))
+
+    /// 2列の範囲比較が1組の行ペアで成立する確率（min/maxの一様分布から見積る）。
+    /// 非数値・統計なしならNone。
+    let private rangePairProbability (statsOf: string -> TableStats option) (op: BinaryOp) (a: Expr) (b: Expr) =
+        match rangeOfExpr statsOf a, rangeOfExpr statsOf b with
+        | Some(nullA, aMin, aMax), Some(nullB, bMin, bMax) ->
+            let probability =
+                match op with
+                | BinaryOp.Gt
+                | BinaryOp.Ge -> greaterProbability aMin aMax bMin bMax
+                | BinaryOp.Lt
+                | BinaryOp.Le -> 1.0 - greaterProbability bMin bMax aMin aMax
+                | _ -> DefaultSelectivity
+
+            Some(nullA * nullB * probability)
+        | _ -> None
+
+    /// 結合のONが1組の行ペアで成立する確率。
+    /// 等値はNDV、異なるテーブルの範囲比較はmin/maxの一様分布、リテラル比較は範囲選択性で見積る。
+    /// 見積れない連言は既定の0.1で穴埋めする（全部見積れなければNone）。
+    let private pairSelectivityOf (statsOf: string -> TableStats option) (on: Expr) =
+        let estimates =
+            Predicate.splitConjuncts on
+            |> List.map (function
+                | Expr.Binary(BinaryOp.Eq, _, _) as conjunct -> equalitySelectivity statsOf conjunct
+                | Expr.Binary(BinaryOp.Gt | BinaryOp.Ge | BinaryOp.Lt | BinaryOp.Le as op, a, b) ->
+                    match qualifierOf a, qualifierOf b with
+                    | Some qa, Some qb when not (SqlName.equal qa qb) -> rangePairProbability statsOf op a b
+                    | _ -> Some(rangeComparisonSelectivity statsOf RangeSelectivity DefaultSelectivity op a b)
+                | _ -> None)
+
+        if estimates |> List.forall Option.isNone then
+            None
+        else
+            estimates
+            |> List.map (Option.defaultValue DefaultSelectivity)
+            |> List.fold (*) 1.0
+            |> Some
+
     /// 否定述語の選択性を反転する。
     let private selectivityWithNegation (neg: bool) (value: float) =
         if neg then max 0.0 (1.0 - value) else value
-
-    /// 数値リテラル。
-    let private numericLiteral =
-        literalOf >> Option.bind (SqlValueCompare.asNumeric >> Option.map float)
 
     /// BETWEENの選択性（ヒストグラム優先、無ければmin/maxの線形補間）。
     let private betweenSelectivity
@@ -689,16 +826,20 @@ module internal CostModel =
         (neg: bool)
         =
         let selectivity =
-            let baseSelectivity =
-                match literalOf pattern with
-                | Some(SqlValue.Text text) when text.EndsWith("%", System.StringComparison.Ordinal) ->
-                    if text.Length <= 1 then 1.0 else LikePrefixSelectivity
-                | Some(SqlValue.Text _) -> LikeTextSelectivity
-                | _ -> defaultSelectivity
+            match literalOf pattern with
+            | Some(SqlValue.Text text) when text.IndexOf('%') < 0 && text.IndexOf('_') < 0 ->
+                eqToLiteralWithStats statsOf defaultSelectivity x (SqlValue.Text text)
+            | literal ->
+                let baseSelectivity =
+                    match literal with
+                    | Some(SqlValue.Text text) when text.EndsWith("%", System.StringComparison.Ordinal) ->
+                        if text.Length <= 1 then 1.0 else LikePrefixSelectivity
+                    | Some(SqlValue.Text _) -> LikeTextSelectivity
+                    | _ -> defaultSelectivity
 
-            match columnWithStatsOf statsOf x with
-            | Some(stats, column) -> baseSelectivity * (1.0 - nullRate stats column)
-            | None -> baseSelectivity
+                match columnWithStatsOf statsOf x with
+                | Some(stats, column) -> baseSelectivity * (1.0 - nullRate stats column)
+                | None -> baseSelectivity
 
         selectivityWithNegation neg selectivity
 
@@ -783,6 +924,9 @@ module internal CostModel =
             | Expr.InSet(x, set, neg) -> inSetSelectivity statsOf DefaultSelectivity x set neg :: acc, []
             | Expr.Like(x, pattern, neg, _) -> likeSelectivity statsOf DefaultSelectivity x pattern neg :: acc, []
             | Expr.IsNull(x, neg) -> isNullSelectivity statsOf DefaultSelectivity x neg :: acc, []
+            | Expr.FuncCall("COALESCE", [ Expr.InSet(x, set, neg); Expr.Literal(Literal.Bool false) ])
+            | Expr.FuncCall("COALESCE", [ Expr.Literal(Literal.Bool false); Expr.InSet(x, set, neg) ]) ->
+                inSetSelectivity statsOf DefaultSelectivity x set neg :: acc, []
             | _ -> DefaultSelectivity :: acc, []
 
     /// 値スタックの先頭を最終選択性とする（空なら空積の1）。
@@ -868,6 +1012,82 @@ module internal CostModel =
             | Some nullFactor, Some ndv when ndv > 0L -> Some(nullFactor / float ndv)
             | _ -> None
 
+    /// 同一列への範囲比較の下限/上限。
+    type private ColumnRangeBound =
+        | RangeLower of SqlValue
+        | RangeUpper of SqlValue
+
+    /// 比較演算子と値から範囲境界を作る（Gt/Geは下限、Lt/Leは上限）。
+    let private boundOf (op: BinaryOp) (value: SqlValue) =
+        if op = BinaryOp.Gt || op = BinaryOp.Ge then
+            RangeLower value
+        else
+            RangeUpper value
+
+    /// 連言が列とリテラルの範囲比較なら (列, 下限/上限) を返す。
+    /// BETWEENは1つの連言から下限と上限の両方を返す（NOT BETWEENは対象外）。
+    let private rangeBoundsOf =
+        function
+        | Expr.Binary(op, a, b) when op = BinaryOp.Gt || op = BinaryOp.Ge || op = BinaryOp.Lt || op = BinaryOp.Le ->
+            match Schema.tryAsColumnRef a, literalOf b with
+            | Some column, Some value -> Some(column, [ boundOf op value ])
+            | _ ->
+                match literalOf a, Schema.tryAsColumnRef b with
+                | Some value, Some column -> Some(column, [ boundOf (flipComparison op) value ])
+                | _ -> None
+        | Expr.Between(x, low, high, false) ->
+            match Schema.tryAsColumnRef x, literalOf low, literalOf high with
+            | Some column, Some lo, Some hi -> Some(column, [ RangeLower lo; RangeUpper hi ])
+            | _ -> None
+        | _ -> None
+
+    /// 2つの値の比較（比較できなければNone）。
+    let private compareRangeValues (a: SqlValue) (b: SqlValue) =
+        match SqlValueCompare.compareValuesV a b with
+        | DbOk n -> Some n
+        | DbErr _ -> None
+
+    /// 同一列の複数の範囲比較を、最も狭い下限/上限の交差1回で見積る。
+    /// 下限が上限を超えるなら0。比較できない値はNone（連言の積に任せる）。
+    let private groupedRangeSelectivity
+        (statsOf: string -> TableStats option)
+        (columnExpr: Expr)
+        (bounds: ColumnRangeBound list)
+        =
+        let tightened =
+            bounds
+            |> List.fold
+                (fun acc bound ->
+                    match acc with
+                    | None -> None
+                    | Some(lo, hi) ->
+                        match bound with
+                        | RangeLower value ->
+                            match lo with
+                            | None -> Some(Some value, hi)
+                            | Some current ->
+                                compareRangeValues value current
+                                |> Option.map (fun n -> Some(if n > 0 then value else current), hi)
+                        | RangeUpper value ->
+                            match hi with
+                            | None -> Some(lo, Some value)
+                            | Some current ->
+                                compareRangeValues value current
+                                |> Option.map (fun n -> lo, Some(if n < 0 then value else current)))
+                (Some(None, None))
+
+        match tightened with
+        | None -> None
+        | Some(Some lo, Some hi) ->
+            match compareRangeValues lo hi with
+            | Some n when n > 0 -> Some 0.0
+            | Some _ ->
+                Some(betweenSelectivity statsOf RangeSelectivity columnExpr (Expr.Value lo) (Expr.Value hi) false)
+            | None -> None
+        | Some(Some lo, None) -> Some(rangeToLiteralWithStats statsOf RangeSelectivity columnExpr lo BinaryOp.Ge)
+        | Some(None, Some hi) -> Some(rangeToLiteralWithStats statsOf RangeSelectivity columnExpr hi BinaryOp.Le)
+        | Some(None, None) -> None
+
     /// 連言の選択性を左から順に掛ける（明示スタックの後置評価）。
     let private computeConjunctSelectivity (statsOf: string -> TableStats option) =
         function
@@ -881,10 +1101,11 @@ module internal CostModel =
             selectivityLoop statsOf [] work
 
     /// WHEREの連言から選択性を推定する。
+    /// 同じ列への範囲比較が2つ以上あるときは、独立積ではなく下限/上限の交差で見積る。
     let private filterSelectivity (statsOf: string -> TableStats option) (e: Expr) =
         let conjuncts = Predicate.splitConjuncts e
 
-        let groups =
+        let equalityGroups =
             conjuncts
             |> List.indexed
             |> List.choose (fun (i, conjunct) ->
@@ -894,8 +1115,8 @@ module internal CostModel =
                     |> Option.map (fun table -> i, table.ToLowerInvariant(), column, value)))
             |> List.groupBy (fun (_, table, _, _) -> table)
 
-        let matched, factors =
-            groups
+        let equalityMatched, equalityFactors =
+            equalityGroups
             |> List.fold
                 (fun (matched: Set<int>, factors: float list) (table, items) ->
                     let items = items |> List.map (fun (i, _, column, value) -> i, column, value)
@@ -906,6 +1127,32 @@ module internal CostModel =
                         Set.union matched indices, selectivity :: factors
                     | None -> matched, factors)
                 (Set.empty, [])
+
+        let rangeGroups =
+            conjuncts
+            |> List.indexed
+            |> List.filter (fun (i, _) -> not (Set.contains i equalityMatched))
+            |> List.choose (fun (i, conjunct) ->
+                rangeBoundsOf conjunct |> Option.map (fun (column, bounds) -> i, column, bounds))
+            |> List.groupBy (fun (_, column, _) ->
+                column.Qualifier |> Option.map _.ToLowerInvariant(), column.Name.ToLowerInvariant())
+
+        let matched, factors =
+            rangeGroups
+            |> List.fold
+                (fun (matched: Set<int>, factors: float list) (_, items) ->
+                    if List.length items < 2 then
+                        matched, factors
+                    else
+                        let column = items |> List.head |> fun (_, c, _) -> c
+                        let bounds = items |> List.collect (fun (_, _, b) -> b)
+
+                        match groupedRangeSelectivity statsOf (Expr.Column column) bounds with
+                        | Some selectivity ->
+                            let indices = items |> List.map (fun (i, _, _) -> i) |> Set.ofList
+                            Set.union matched indices, selectivity :: factors
+                        | None -> matched, factors)
+                (equalityMatched, equalityFactors)
 
         if Set.isEmpty matched then
             computeConjunctSelectivity statsOf conjuncts
@@ -1172,6 +1419,9 @@ module internal CostModel =
         ]
 
     /// セミ/アンチ結合の子と選択性の作業項目。
+    /// 等値キーがあれば一致率、無ければ行ペアの一致確率を使う。
+    /// ONは外側の列と内側（Derived）の列を参照する。内側の別名は右部分木の文脈でしか
+    /// 解決できないため、外側で見つからなければ内側の統計へ回す。
     let private semiJoinWorkOf
         (statsOf: string -> TableStats option)
         (isAnti: bool)
@@ -1179,13 +1429,35 @@ module internal CostModel =
         (left: Logical)
         (right: Logical)
         =
-        [ Visit left; Visit right; ApplySemiJoin(isAnti, joinSelectivity statsOf on) ]
+        let statsOfOn =
+            match right with
+            | Logical.Derived plan ->
+                fun name ->
+                    match statsOf name with
+                    | Some stats -> Some stats
+                    | None -> ExecContext.statsOf name plan.Context
+            | _ -> statsOf
+
+        let estimate =
+            match joinSelectivity statsOfOn on with
+            | Some selectivity -> MatchedFraction(Some selectivity)
+            | None ->
+                match pairSelectivityOf statsOfOn on with
+                | Some probability -> PairProbability probability
+                | None -> MatchedFraction None
+
+        [ Visit left; Visit right; ApplySemiJoin(isAnti, estimate) ]
 
     /// 集合演算の枝と合計の作業項目。
     let private setOpWorkOf (kind: SetOperationKind) (branches: PlannedQuery list) =
+        let bounds =
+            branches
+            |> List.map (fun (branch: PlannedQuery) ->
+                distinctBoundOf (fun name -> ExecContext.statsOf name branch.Context) branch.Tree)
+
         branches
         |> List.map (fun (branch: PlannedQuery) -> VisitInContext(branch.Context, branch.Tree))
-        |> fun work -> work @ [ ApplySetOp(kind, branches.Length) ]
+        |> fun work -> work @ [ ApplySetOp(kind, branches.Length, bounds) ]
 
     /// 論理ノードを1段展開し、更新後の値スタックと追加する作業項目を返す。
     let private visitNode (statsOf: string -> TableStats option) (values: float list) =
@@ -1256,29 +1528,36 @@ module internal CostModel =
         | values -> System.Double.PositiveInfinity :: values
 
     /// セミ / アンチ結合の行数を値スタックへ適用する（値が足りなければinfinity）。
-    /// 選択性が不明なときは既定の一致率（0.1）を使い、アンチを0行にしない。
-    let private applySemiJoinValues (isAnti: bool) (selectivity: float option) =
+    /// 一致率が不明なときは既定の一致率（0.1）を使い、アンチを0行にしない。
+    /// 行ペアの一致確率は、内側の行数で「少なくとも1回一致する」確率へ変換する。
+    let private applySemiJoinValues (isAnti: bool) (estimate: SemiJoinEstimate) =
         function
         | r :: l :: tail ->
             let matched =
-                match selectivity with
-                | Some sel when System.Double.IsFinite l && System.Double.IsFinite r ->
+                if System.Double.IsFinite l && System.Double.IsFinite r then
                     if l <= 0.0 || r <= 0.0 then
                         0.0
                     else
-                        min l (max 0.0 (l * sel))
-                | _ when System.Double.IsFinite l && System.Double.IsFinite r ->
-                    if l <= 0.0 || r <= 0.0 then 0.0 else l * DefaultSelectivity
-                | _ when System.Double.IsFinite l -> l * DefaultSelectivity
-                | _ -> System.Double.PositiveInfinity
+                        match estimate with
+                        | MatchedFraction(Some sel) -> min l (max 0.0 (l * sel))
+                        | MatchedFraction None -> l * DefaultSelectivity
+                        | PairProbability probability ->
+                            let probability = max 0.0 (min 1.0 probability)
+                            let matchedFraction = 1.0 - System.Math.Pow(1.0 - probability, r)
+                            min l (max 0.0 (l * matchedFraction))
+                elif System.Double.IsFinite l then
+                    l * DefaultSelectivity
+                else
+                    System.Double.PositiveInfinity
 
             let rows = if isAnti then max 0.0 (l - matched) else matched
+            let rows = if isAnti && l > 0.0 then max 1.0 rows else rows
             rows :: tail
         | values -> System.Double.PositiveInfinity :: values
 
     /// 集合演算の行数を値スタックへ適用する。
-    /// UNION ALL / UNION は合計、INTERSECT は最小、EXCEPT は左（先頭の枝）の行数。
-    let private applySetOpValues (kind: SetOperationKind) (n: int) (values: float list) =
+    /// UNION ALL は合計。UNION / INTERSECT / EXCEPT は枝ごとの異なり行数の上限で重複除去を見積る。
+    let private applySetOpValues (kind: SetOperationKind) (n: int) (bounds: float option list) (values: float list) =
         if n <= 0 then
             0.0 :: values
         else
@@ -1287,12 +1566,27 @@ module internal CostModel =
             if List.length taken <> n then
                 System.Double.PositiveInfinity :: values
             else
+                let effective =
+                    if List.length bounds = n then
+                        List.map2
+                            (fun rows bound ->
+                                match bound with
+                                | Some b -> min rows b
+                                | None -> rows)
+                            taken
+                            (List.rev bounds)
+                    else
+                        taken
+
                 let rows =
                     match kind with
-                    | SetOperationKind.UnionAll
-                    | SetOperationKind.Union -> List.sum taken
-                    | SetOperationKind.Intersect -> List.min taken
-                    | SetOperationKind.Except -> List.last taken
+                    | SetOperationKind.UnionAll -> List.sum taken
+                    | SetOperationKind.Union -> min (List.sum taken) (List.sum effective)
+                    | SetOperationKind.Intersect -> List.min effective
+                    | SetOperationKind.Except ->
+                        let left = List.last effective
+                        let right = effective |> List.take (n - 1) |> List.sum
+                        max 0.0 (left - right)
 
                 rows :: remaining
 
@@ -1360,9 +1654,9 @@ module internal CostModel =
         | ApplyFilter predicate :: rest -> estimateRowsLoop statsOf (applyFilterValues statsOf predicate values) rest
         | ApplyJoin(kind, selectivity, hasEquality) :: rest ->
             estimateRowsLoop statsOf (applyJoinValues kind selectivity hasEquality values) rest
-        | ApplySemiJoin(isAnti, selectivity) :: rest ->
-            estimateRowsLoop statsOf (applySemiJoinValues isAnti selectivity values) rest
-        | ApplySetOp(kind, n) :: rest -> estimateRowsLoop statsOf (applySetOpValues kind n values) rest
+        | ApplySemiJoin(isAnti, estimate) :: rest ->
+            estimateRowsLoop statsOf (applySemiJoinValues isAnti estimate values) rest
+        | ApplySetOp(kind, n, bounds) :: rest -> estimateRowsLoop statsOf (applySetOpValues kind n bounds values) rest
         | ApplyGroupBy groupBy :: rest -> estimateRowsLoop statsOf (applyGroupByValues statsOf groupBy values) rest
         | ApplyDistinct child :: rest -> estimateRowsLoop statsOf (applyDistinctValues statsOf child values) rest
 

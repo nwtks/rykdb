@@ -555,3 +555,129 @@ let ``CostModel.estimateRowsWith: INサブクエリは値集合の個数とNULL�
     // 空・内側NULLのNOT INはTRUEにならない（非定数述語の下限で1行）。
     Assert.Equal(1.0, CostModel.estimateRowsWith statsOf (filter (membership 100 false) true), 9)
     Assert.Equal(1.0, CostModel.estimateRowsWith statsOf (filter (membership 40 true) true), 9)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: 同じ列のAND範囲は下限と上限の交差で見積る`` () =
+    let stats =
+        tableStats "t" 1000L [ colStats "v" 1000L 0L (Some 0.0) (Some 1000.0) ] []
+
+    let statsOf name = if name = "t" then Some stats else None
+    let scan = Logical.Scan("t", ScanMethod.SeqScan)
+    let v = Expr.Column { Qualifier = Some "t"; Name = "v" }
+
+    let cmp op value =
+        Expr.Binary(op, v, Expr.Literal(Literal.Int value))
+
+    let filter predicate = Logical.Filter(predicate, scan)
+
+    // [250, 750) = 500行（独立な積なら 0.75 * 0.75 = 562.5）。
+    Assert.Equal(
+        500.0,
+        CostModel.estimateRowsWith
+            statsOf
+            (filter (Expr.Binary(BinaryOp.And, cmp BinaryOp.Ge 250L, cmp BinaryOp.Lt 750L))),
+        9
+    )
+
+    // 冗長な下限は狭い方だけ（800行。積なら720）。
+    Assert.Equal(
+        800.0,
+        CostModel.estimateRowsWith
+            statsOf
+            (filter (Expr.Binary(BinaryOp.And, cmp BinaryOp.Ge 100L, cmp BinaryOp.Ge 200L))),
+        9
+    )
+
+    // 下限が上限を超える範囲は0（非定数述語の下限で1行）。
+    Assert.Equal(
+        1.0,
+        CostModel.estimateRowsWith
+            statsOf
+            (filter (Expr.Binary(BinaryOp.And, cmp BinaryOp.Gt 700L, cmp BinaryOp.Lt 300L))),
+        9
+    )
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: COALESCEで包んだEXISTSのIN集合も見積る`` () =
+    let stats = tableStats "t" 10000L [ colStats "v" 100L 0L None None ] []
+    let statsOf name = if name = "t" then Some stats else None
+    let scan = Logical.Scan("t", ScanMethod.SeqScan)
+
+    let membership =
+        {
+            Id = "set"
+            Count = 100
+            HasNull = false
+            Contains = fun _ -> DbOk TruthValue.True
+            Release = ignore
+        }
+
+    let inSet =
+        Expr.InSet(Expr.Column { Qualifier = Some "t"; Name = "v" }, membership, false)
+
+    let predicate =
+        Expr.FuncCall("COALESCE", [ inSet; Expr.Literal(Literal.Bool false) ])
+
+    // 集合がNDVを覆うので全行（COALESCEを既定の0.1にしない）。
+    Assert.Equal(10000.0, CostModel.estimateRowsWith statsOf (Logical.Filter(predicate, scan)), 9)
+
+    // NOT EXISTSはTRUEにならない（非定数述語の下限で1行）。
+    Assert.Equal(1.0, CostModel.estimateRowsWith statsOf (Logical.Filter(Expr.Unary(UnaryOp.Not, predicate), scan)), 9)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: 非等値セミとアンチは行ペアの一致確率で見積る`` () =
+    let leftStats =
+        tableStats "l" 1000L [ colStats "a" 100L 0L (Some 0.0) (Some 100.0) ] []
+
+    let rightStats = tableStats "r" 4L [ colStats "b" 4L 0L (Some 0.0) (Some 100.0) ] []
+
+    let statsOf name =
+        match name with
+        | "l" -> Some leftStats
+        | "r" -> Some rightStats
+        | _ -> None
+
+    let on =
+        Expr.Binary(
+            BinaryOp.Gt,
+            Expr.Column { Qualifier = Some "r"; Name = "b" },
+            Expr.Column { Qualifier = Some "l"; Name = "a" }
+        )
+
+    let left = Logical.Scan("l", ScanMethod.SeqScan)
+    let right = Logical.Scan("r", ScanMethod.SeqScan)
+
+    // 一様分布でP(b > a) = 0.5、内側4行なので 1 - 0.5^4 = 0.9375。
+    Assert.Equal(937.5, CostModel.estimateRowsWith statsOf (Logical.SemiJoin(on, left, right)), 9)
+    Assert.Equal(62.5, CostModel.estimateRowsWith statsOf (Logical.AntiJoin(on, left, right)), 9)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: ワイルドカードの無いLIKEは等値で見積る`` () =
+    let stats = tableStats "t" 1000L [ colStats "k" 1000L 0L None None ] []
+    let statsOf name = if name = "t" then Some stats else None
+    let scan = Logical.Scan("t", ScanMethod.SeqScan)
+
+    let predicate =
+        Expr.Like(Expr.Column { Qualifier = Some "t"; Name = "k" }, Expr.Literal(Literal.String "abc"), false, None)
+
+    // NDV 1000の等値なので1行（LIKEの既定0.2なら200行）。
+    Assert.Equal(1.0, CostModel.estimateRowsWith statsOf (Logical.Filter(predicate, scan)), 9)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: 算術式のNDVでGROUP BYとDISTINCTを上限化する`` () =
+    let stats =
+        tableStats "t" 10000L [ colStats "v" 10000L 0L (Some 0.0) (Some 10000.0) ] []
+
+    let statsOf name = if name = "t" then Some stats else None
+    let scan = Logical.Scan("t", ScanMethod.SeqScan)
+    let v = Expr.Column { Qualifier = Some "t"; Name = "v" }
+
+    let modulo = Expr.Binary(BinaryOp.Mod, v, Expr.Literal(Literal.Int 10L))
+    Assert.Equal(10.0, CostModel.estimateRowsWith statsOf (Logical.Aggregate([ modulo ], [], scan)))
+
+    let projected = Logical.Project([ { Expression = modulo; Alias = None } ], scan)
+    Assert.Equal(10.0, CostModel.estimateRowsWith statsOf (Logical.Distinct projected))
+
+    // 0..10000 を 10000 で割ると2通り。
+    let divided = Expr.Binary(BinaryOp.Div, v, Expr.Literal(Literal.Int 10000L))
+    Assert.Equal(2.0, CostModel.estimateRowsWith statsOf (Logical.Aggregate([ divided ], [], scan)))

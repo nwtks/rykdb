@@ -1022,3 +1022,58 @@ let ``ScanOptimization: 前置範囲の後のORDER BYもSortを省く`` () =
             query db7 "SELECT id FROM ix WHERE a = 1 AND b BETWEEN 2 AND 5 ORDER BY b DESC, id DESC LIMIT 3"
 
         Assert.Equal<int64 array>([| 159L; 158L; 157L |], indexRows.Rows |> Array.map (fun r -> asInt r.[0]))
+
+// ---------------------------------------------------------------------------
+// A16: ORDER BY + LIMIT の昇順走査はWHEREの範囲境界を引き継ぐ
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: ORDER BYの昇順走査はWHEREの範囲境界を引き継ぐ`` () =
+    withSession "a16-ordered-bounds"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
+
+        let db3 =
+            [ 1..40 ]
+            |> List.fold (fun db i -> exec db (sprintf "INSERT INTO t VALUES (%d,%d)" i (i % 20))) db2
+
+        let db4 = exec db3 "ANALYZE t"
+
+        // 索引列: 範囲が表の25%以上なのでSeqScanから索引順へ差し替わる。
+        // 差し替えてもWHEREの範囲を境界として引き継ぐ（..* の全走査にしない）。
+        let indexPlan =
+            planText db4 "SELECT v FROM t WHERE v >= 0 AND v < 15 ORDER BY v LIMIT 3"
+
+        Assert.Contains("IndexRangeScan(ix_v, 0..15)", indexPlan)
+        Assert.DoesNotContain("Sort", indexPlan)
+
+        Assert.Equal<Option<int64> list>(
+            [ Some 0L; Some 0L; Some 1L ],
+            intsOf (query db4 "SELECT v FROM t WHERE v >= 0 AND v < 15 ORDER BY v LIMIT 3")
+        )
+
+        // 主キー: 同じくRangeScanの下限・上限を引き継ぐ。
+        let pkPlan =
+            planText db4 "SELECT id FROM t WHERE id >= 20 AND id < 35 ORDER BY id LIMIT 3"
+
+        Assert.Contains("RangeScan(20..35)", pkPlan)
+        Assert.DoesNotContain("Sort", pkPlan)
+
+        Assert.Equal<Option<int64> list>(
+            [ Some 20L; Some 21L; Some 22L ],
+            intsOf (query db4 "SELECT id FROM t WHERE id >= 20 AND id < 35 ORDER BY id LIMIT 3")
+        )
+
+        // GROUP BYの索引順ストリーミングも同じ境界を使う。
+        let groupPlan =
+            planText db4 "SELECT v, COUNT(*) FROM t WHERE v >= 0 AND v < 15 GROUP BY v ORDER BY v LIMIT 3"
+
+        Assert.Contains("IndexRangeScan(ix_v, 0..15)", groupPlan)
+        Assert.DoesNotContain("Sort", groupPlan)
+
+        // DESCは従来どおり上限から読む。
+        let descPlan =
+            planText db4 "SELECT id FROM t WHERE id >= 20 AND id < 35 ORDER BY id DESC LIMIT 3"
+
+        Assert.Contains("RangeScanDesc(20..35)", descPlan)

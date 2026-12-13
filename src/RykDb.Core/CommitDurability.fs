@@ -83,7 +83,7 @@ type internal CommitDurability(sync: WalState -> Result<unit, DbError>) =
         | SyncStep.SyncFail e -> err e
         | SyncStep.SyncWait -> awaitLoop pos
         | SyncStep.SyncLead target ->
-            let result = sync target
+            let result = protect (fun () -> sync target) >>= id
 
             lock gate (fun () ->
                 state <-
@@ -151,7 +151,7 @@ type internal CommitDurability(sync: WalState -> Result<unit, DbError>) =
         | RecoverStep.RecoverNotNeeded -> ret ()
         | RecoverStep.RecoverFail e -> err e
         | RecoverStep.RecoverLead pos ->
-            let result = sync pos
+            let result = protect (fun () -> sync pos) >>= id
 
             lock gate (fun () ->
                 state <-

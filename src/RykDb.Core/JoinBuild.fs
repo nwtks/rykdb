@@ -253,7 +253,8 @@ module internal JoinBuild =
         | Logical.Limit(_, _, child) -> filterPredicatesOfLoop acc child
         | _ -> acc
 
-    let private filterPredicatesOf = filterPredicatesOfLoop []
+    /// 木に残っているFilter述語（ORDER BYの走査境界を導く用）。
+    let filterPredicatesOf = filterPredicatesOfLoop []
 
     /// 積んだ述語を内側から順にFilterで包む。
     let private wrapWithPredicates (predicates: Expr list) (node: Logical) =
@@ -360,7 +361,7 @@ module internal JoinBuild =
                     |> Option.bind (fun binding ->
                         match orderNamesOf schema keys with
                         | Some names ->
-                            ScanPlanner.chooseOrderedScan ctx.Catalog binding names
+                            ScanPlanner.chooseOrderedScan ctx.Catalog binding (filterPredicatesOf tree) names
                             |> Option.map (fun method -> method, names, false, binding)
                         | None ->
                             match orderNamesDescOf schema keys with

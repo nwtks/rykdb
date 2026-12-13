@@ -3282,6 +3282,41 @@ let ``SqlReference: EXPLAINに集合演算のノードが出る`` () =
         Assert.True(hasNode "Except" "EXPLAIN SELECT id FROM a EXCEPT SELECT id FROM a"))
 
 [<Fact>]
+let ``SqlReference: 集合演算は枝ごとの異なり行数で重複除去を見積る`` () =
+    withSession "setop-estimate" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        let db2 =
+            exec db1 "INSERT INTO a VALUES (1,1),(2,2),(3,3),(4,4),(5,1),(6,2),(7,1),(8,2)"
+
+        let db3 = exec db2 "ANALYZE a"
+
+        let planLines (sql: string) =
+            let _, plan = ok (execSql db3 ("EXPLAIN " + sql))
+            plan.Rows |> Array.map (fun r -> asText r.[0])
+
+        let nodeLine (node: string) (sql: string) =
+            planLines sql |> Array.find (fun line -> line.TrimStart().StartsWith node)
+
+        // 8行ずつでも、枝ごとの異なり行数（v=4, id=8）の合計12が上限（合計16ではない）。
+        Assert.Contains("rows=12", nodeLine "Union " "SELECT v FROM a UNION SELECT id FROM a")
+        // 左の異なり4行 - 右の異なり1行 = 3。
+        Assert.Contains("rows=3", nodeLine "Except" "SELECT v FROM a EXCEPT SELECT id FROM a WHERE id = 1")
+        // min(4, 8) = 4。
+        Assert.Contains("rows=4", nodeLine "Intersect" "SELECT v FROM a INTERSECT SELECT id FROM a")
+
+        // 実行結果は従来どおり。
+        let _, unionRows =
+            ok (execSql db3 "SELECT COUNT(*) FROM (SELECT v FROM a UNION SELECT id FROM a) t")
+
+        Assert.Equal<int64>(8L, asInt unionRows.Rows.[0].[0])
+
+        let _, exceptRows =
+            ok (execSql db3 "SELECT COUNT(*) FROM (SELECT v FROM a EXCEPT SELECT id FROM a WHERE id = 1) t")
+
+        Assert.Equal<int64>(3L, asInt exceptRows.Rows.[0].[0]))
+
+[<Fact>]
 let ``SqlReference: RIGHT JOINはエラーになりINNER JOINとして実行されない`` () =
     withSession "p0-right-join" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
