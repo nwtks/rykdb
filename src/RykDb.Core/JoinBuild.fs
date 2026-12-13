@@ -76,6 +76,73 @@ module internal JoinBuild =
                 | Error _ -> None
             | None -> None)
 
+    /// 走査が先頭から等値で固定している列数（Sort省略の判定に使う）。
+    let private scanFixedPrefixLength =
+        function
+        | ScanMethod.PkPrefixScan(columns, _) -> columns.Length
+        | ScanMethod.PkPrefixRangeScan(columns, _, _) -> max 0 (columns.Length - 1)
+        | ScanMethod.PkLookup values -> values.Length
+        | ScanMethod.IndexLookup(_, values) -> values.Length
+        | _ -> 0
+
+    /// 降順走査の下限・上限キーが同じか（等値で固定されているときtrue）。
+    let private samePrefix (lower: SqlValue array option) (upper: SqlValue array option) =
+        match lower, upper with
+        | Some l, Some u when l.Length = u.Length -> l = u
+        | _ -> false
+
+    /// 降順走査が等値で固定している先頭列数（両端のキーが同じとき）。
+    let private descScanFixedPrefixLength =
+        function
+        | ScanMethod.RangeScanDesc(_, lower, upper) when samePrefix lower upper -> lower |> Option.map Array.length
+        | ScanMethod.IndexRangeScanDesc(_, lower, upper) when samePrefix lower upper -> lower |> Option.map Array.length
+        | _ -> None
+
+    /// Filterを剥がして走査方法を探す。
+    [<TailCall>]
+    let rec private baseScanMethodOf =
+        function
+        | Logical.Filter(_, child) -> baseScanMethodOf child
+        | Logical.Scan(_, method) -> Some method
+        | _ -> None
+
+    /// Filterを剥がして走査ノード（名前と方法）を探す。
+    [<TailCall>]
+    let rec private baseScanNodeOf =
+        function
+        | Logical.Filter(_, child) -> baseScanNodeOf child
+        | Logical.Scan(name, method) -> Some(name, method)
+        | _ -> None
+
+    /// 単一テーブル走査の自然順から、先頭の等値固定列を除いた並びを返す。
+    /// 先頭が等値で固定なら、その列を除いた並びでも Sort を省略できる。
+    let private scanOrderAfterFixedOfSingleTable (ctx: ExecContext) (stmt: SelectStatement) (tree: Logical) =
+        match stmt.From with
+        | Some(TableSource.Named r) when List.isEmpty stmt.Joins && not stmt.Distinct ->
+            match baseScanMethodOf tree, Catalog.findTable r.Name ctx.Catalog with
+            | Some method, Some defn ->
+                match Catalog.toSchema defn with
+                | Ok table ->
+                    let table =
+                        { table with
+                            Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
+                        }
+
+                    let fixedCount = scanFixedPrefixLength method
+
+                    if fixedCount = 0 then
+                        None
+                    else
+                        ScanPlanner.scanOrder (fun _ -> Some table) tree
+                        |> Option.bind (fun order ->
+                            if List.length order <= fixedCount then
+                                None
+                            else
+                                Some(List.skip fixedCount order))
+                | Error _ -> None
+            | _ -> None
+        | _ -> None
+
     /// 解決済みキーが走査順の先頭と一致するか。
     /// 主キー・索引は一意でなくても、先頭の一致だけでORDER BYを満たせる
     /// （後続の列は同値内の並びを決めるだけ）。
@@ -92,6 +159,14 @@ module internal JoinBuild =
         names |> List.forall (fun (_, keyDirection) -> keyDirection = direction)
         && List.length order >= List.length names
         && List.forall2 (fun (name, _) o -> SqlName.equal name o) names (List.truncate names.Length order)
+
+    /// 解決済みORDER BYキーが昇順の走査順の先頭と一致するか。
+    let private matchesAscendingOrder (schema: Schema) (resolved: (int * SortDirection) list) (order: string list) =
+        sortMatchesScanOrder SortDirection.Ascending schema order resolved
+
+    /// 解決済みORDER BYキーが降順の走査順の先頭と一致するか。
+    let private matchesDescendingOrder (schema: Schema) (resolved: (int * SortDirection) list) (order: string list) =
+        sortMatchesScanOrder SortDirection.Descending schema order resolved
 
     /// ORDER BYを省略できるか。
     /// 走査が自然順（主キーまたは索引）を返し、ORDER BYの先頭がその列順と一致するなら省略する。
@@ -113,13 +188,22 @@ module internal JoinBuild =
             let matchesAscending =
                 match scanOrderOfSingleTable ctx stmt tree with
                 | Some order when List.isEmpty order -> true
-                | Some order -> sortMatchesScanOrder SortDirection.Ascending schema order resolved
+                | Some order ->
+                    matchesAscendingOrder schema resolved order
+                    || match scanOrderAfterFixedOfSingleTable ctx stmt tree with
+                       | Some dropped -> matchesAscendingOrder schema resolved dropped
+                       | None -> false
                 | None -> false
 
             let matchesDescending =
                 match scanOrderDescOfSingleTable ctx stmt tree with
                 | Some order when List.isEmpty order -> true
-                | Some order -> sortMatchesScanOrder SortDirection.Descending schema order resolved
+                | Some order ->
+                    matchesDescendingOrder schema resolved order
+                    || match baseScanMethodOf tree |> Option.bind descScanFixedPrefixLength with
+                       | Some fixedCount when List.length order > fixedCount ->
+                           matchesDescendingOrder schema resolved (List.skip fixedCount order)
+                       | _ -> false
                 | None -> false
 
             matchesAscending || matchesDescending
@@ -214,7 +298,13 @@ module internal JoinBuild =
                 | ScanMethod.SeqScan -> true
                 | _ ->
                     match ScanPlanner.scanOrder (fun _ -> Some table) (Logical.Scan(name, existing)) with
-                    | Some order -> scanOrderStartsWith orderNames order
+                    | Some order ->
+                        let fixedCount = scanFixedPrefixLength existing
+
+                        scanOrderStartsWith orderNames order
+                        || fixedCount > 0
+                           && List.length order > fixedCount
+                           && scanOrderStartsWith orderNames (List.skip fixedCount order)
                     | None -> false
 
             if replace then
@@ -264,8 +354,23 @@ module internal JoinBuild =
                         | None ->
                             match orderNamesDescOf schema keys with
                             | Some names ->
-                                ScanPlanner.chooseOrderedScanDesc ctx.Catalog binding (filterPredicatesOf tree) names
-                                |> Option.map (fun method -> method, names, true, binding)
+                                let chosen =
+                                    ScanPlanner.chooseOrderedScanDesc
+                                        ctx.Catalog
+                                        binding
+                                        (filterPredicatesOf tree)
+                                        names
+
+                                match chosen with
+                                | Some method -> Some(method, names, true, binding)
+                                | None ->
+                                    match baseScanNodeOf tree with
+                                    | Some(scanName, existing) ->
+                                        match descScanOfExisting scanName existing with
+                                        | Some method when Option.isSome (descScanFixedPrefixLength method) ->
+                                            Some(method, names, true, binding)
+                                        | _ -> None
+                                    | None -> None
                             | None -> None)
                 | _ -> None
 

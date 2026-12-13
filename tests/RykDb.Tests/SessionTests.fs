@@ -29,6 +29,41 @@ let ``Session: 解析キャッシュはDDL後のスキーマ変更を反映す�
         let third = query db3 "SELECT * FROM t"
         Assert.Equal<int>(1, third.Rows.Length))
 
+[<Fact>]
+let ``Session: 計画キャッシュは単純なSELECTだけを使いDDL後に再計画する`` () =
+    withSession "plan-cache" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (a INTEGER PRIMARY KEY, b INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20)"
+        let run (db: Session) (sql: string) = ok (db.Execute sql)
+
+        Assert.Equal(0, db2.SelectPlanCacheCount)
+        run db2 "SELECT * FROM t" |> ignore
+        Assert.Equal(1, db2.SelectPlanCacheCount)
+        // 同じSQLは同じエントリを使う。
+        run db2 "SELECT * FROM t" |> ignore
+        Assert.Equal(1, db2.SelectPlanCacheCount)
+
+        run db2 "SELECT a FROM t WHERE a = 1" |> ignore
+        Assert.Equal(2, db2.SelectPlanCacheCount)
+
+        // サブクエリ・派生テーブル・集合演算・パラメータ付きはキャッシュしない。
+        run db2 "SELECT COUNT(*) FROM t WHERE a IN (SELECT a FROM t)" |> ignore
+        run db2 "SELECT * FROM (SELECT a FROM t) x" |> ignore
+        run db2 "SELECT a FROM t UNION ALL SELECT a FROM t" |> ignore
+        ok (db2.Execute("SELECT * FROM t WHERE a = ?", [| SqlValue.Int 1L |])) |> ignore
+        Assert.Equal(2, db2.SelectPlanCacheCount)
+
+        // DDL後はカタログが変わるので、同じSQLでも新しいスキーマで計画し直す。
+        let db3 = exec db2 "ALTER TABLE t ADD COLUMN c INTEGER DEFAULT 7"
+        let afterDdl = run db3 "SELECT * FROM t"
+        Assert.Equal<string array>([| "a"; "b"; "c" |], afterDdl.Columns)
+        Assert.Equal<int>(2, afterDdl.Rows.Length)
+
+        // DML後も最新の行が見える（キャッシュされた計画でもcurrentのsnapshotで読む）。
+        let db4 = exec db3 "INSERT INTO t VALUES (3,30,70)"
+        let count = run db4 "SELECT COUNT(*) FROM t"
+        Assert.Equal<int64>(3L, asInt count.Rows.[0].[0]))
+
 let private withDiskSession (tag: string) (f: Session -> unit) =
     withDir tag (fun dir ->
         let session = ok (Session.OpenWith dir)

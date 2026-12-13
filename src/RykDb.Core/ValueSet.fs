@@ -145,6 +145,9 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
     /// 破棄済みか。
     let mutable disposed = false
 
+    /// 保持している値の個数（NULLを除く）。
+    let totalCount = blocks |> Array.sumBy _.Count
+
     /// 退避ブロックの行を配列へ読み込む。
     [<TailCall>]
     let rec readBlockFill (block: ValueBlock) (src: Source) (rows: SqlValue array) (i: int) =
@@ -247,6 +250,9 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
     /// 空か（NULLだけの集合は空だが、`ValueSet` 側が `HasNull` で区別する）。
     member _.IsEmpty = blocks.Length = 0
 
+    /// 保持している値の個数（NULLを除く）。
+    member _.Count = totalCount
+
     /// 値を含むか（SQLの等値）。
     member _.Contains(v: SqlValue) =
         lock gate (fun () ->
@@ -316,6 +322,15 @@ type internal ValueSet internal (storage: ValueSetStorage, hasNull: bool) =
             DbOk TruthValue.Unknown
         else
             foundIn storage v |> truthOfFound hasNull
+
+    /// 集合の値の個数（NULLを除く）。
+    member _.Count =
+        match storage with
+        | ValueSetStorage.InMemory rows -> rows.Length
+        | ValueSetStorage.OnDisk store -> store.Count
+
+    /// 集合がNULLを含むか。
+    member _.HasNull = hasNull
 
     interface System.IDisposable with
         member _.Dispose() =

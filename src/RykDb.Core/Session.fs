@@ -205,6 +205,13 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 解析結果キャッシュの上限（超えたら全消し）。
     let parseCacheCapacity = 128
 
+    /// 単純なSELECTの計画キャッシュ。
+    /// 対象はサブクエリ・派生テーブル・集合演算を含まないSELECTだけで、
+    /// カタログ参照が変わると無効になる（DDL・統計更新・書き込みのcommitで入れ替わる）。
+    /// キーは解析キャッシュが返す `Statement` の参照。
+    let selectPlanCache =
+        System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan> HashIdentity.Reference
+
     /// 実行中の読み取り数（Closeは0になるまで待つ）。
     let mutable readers = 0
 
@@ -544,6 +551,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     [<TailCall>]
     let rec runReadLoop
         (baseLimits: ResultLimits)
+        (usePlanCache: bool)
         (readState: Committed)
         (registration: ActiveRegistration)
         (budget: ResultBudget)
@@ -557,19 +565,34 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                     Registration = Some registration
                 }
 
-            match Engine.executeStatementWithLimits (limitsOfBudget baseLimits budget) stmt state with
+            let limits = limitsOfBudget baseLimits budget
+
+            let executed =
+                if usePlanCache then
+                    Engine.executeReadStatementWithPlanCache limits selectPlanCache stmt state
+                else
+                    Engine.executeStatementWithLimits limits stmt state
+
+            match executed with
             | Ok(_, result) ->
-                runReadLoop baseLimits readState registration (consumeBudget result budget) (result :: acc) tail
+                runReadLoop
+                    baseLimits
+                    usePlanCache
+                    readState
+                    registration
+                    (consumeBudget result budget)
+                    (result :: acc)
+                    tail
             | Error e -> err e
 
     /// 読み取り経路。
     /// SELECT / EXPLAINだけを、捕捉したスナップショットに対してロックなしで実行する。
-    let runRead (baseLimits: ResultLimits) (statements: Statement list) =
+    let runRead (baseLimits: ResultLimits) (usePlanCache: bool) (statements: Statement list) =
         match tryEnterRead () with
         | Ok None -> runExclusive baseLimits statements
         | Ok(Some(readState, registration, lease)) ->
             try
-                runReadLoop baseLimits readState registration initialBudget [] statements
+                runReadLoop baseLimits usePlanCache readState registration initialBudget [] statements
                 >>= fun results -> ret (summarize results, SessionTransactionChange.NoChange)
             finally
                 exitRead lease
@@ -593,10 +616,10 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// `Close` が永久に待つなど後続の操作が壊れる。
     /// `Session` の境界で `InternalError` に変換し、例外を送らない契約にする。
     /// </remarks>
-    let executeStatements (baseLimits: ResultLimits) (statements: Statement list) =
+    let executeStatements (baseLimits: ResultLimits) (usePlanCache: bool) (statements: Statement list) =
         try
             if isReadOnlyBatch statements then
-                runRead baseLimits statements
+                runRead baseLimits usePlanCache statements
             else
                 runExclusive baseLimits statements
         with ex ->
@@ -628,7 +651,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                 >>= fun statements ->
                     match host.DurabilityFailure with
                     | Some e when not (List.forall isClosingStatement statements) -> err e
-                    | _ -> executeStatements baseLimits statements
+                    | _ -> executeStatements baseLimits (parameters.Length = 0) statements
 
     /// トランザクションを始める（読み取り専用かどうかを指定する）。
     let beginTransaction (readOnly: bool) =
@@ -719,6 +742,9 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     member _.LastCompactionError =
         host.Committed.Store.Host |> Option.bind _.LastCompactionError
 
+    /// 計画キャッシュのエントリ数（テスト用）。
+    member internal _.SelectPlanCacheCount = selectPlanCache.Count
+
     /// テーブル一覧を返す。
     member _.TableNames() =
         lock stateGate (fun () ->
@@ -790,26 +816,6 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     member _.Execute(sql: string, parameters: SqlValue array, cancel: System.Threading.CancellationToken) =
         execute (limitsWithCancel cancel) sql parameters |> Result.map fst
 
-    /// 解析済みの1文を実行する（テスト・ベンチ用。`Execute` と同じゲートを通る）。
-    member internal _.ExecuteStatement(stmt: Statement) =
-        if isClosed () then
-            err (closedError ())
-        else
-            match host.DurabilityFailure with
-            | Some e when not (isClosingStatement stmt) -> err e
-            | _ -> executeStatements limits [ stmt ] |> Result.map fst
-
-    /// SELECTの計画だけを組み立てる（テスト・ベンチ用）。
-    /// <remarks>
-    /// 書き込みを挟まない用途に限る（固定snapshotをActiveSnapshotに登録しない）。
-    /// </remarks>
-    member internal _.PrepareSelect(stmt: SelectStatement) =
-        Engine.prepareSelect stmt (ExecState.ofCommitted host.Committed)
-
-    /// 結合順の戦略を指定して SELECTの計画だけを組み立てる（テスト・ベンチ用）。
-    member internal _.PrepareSelectWith(strategy: JoinOrderStrategy, stmt: SelectStatement) =
-        Engine.prepareSelectWith strategy stmt (ExecState.ofCommitted host.Committed)
-
     /// トランザクションを始める。
     member _.Begin() = beginTransaction false
 
@@ -864,3 +870,23 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
 
     interface System.IDisposable with
         member this.Dispose() = this.Close() |> ignore
+
+    /// 解析済みの1文を実行する（テスト・ベンチ用。`Execute` と同じゲートを通る）。
+    member internal _.ExecuteStatement(stmt: Statement) =
+        if isClosed () then
+            err (closedError ())
+        else
+            match host.DurabilityFailure with
+            | Some e when not (isClosingStatement stmt) -> err e
+            | _ -> executeStatements limits false [ stmt ] |> Result.map fst
+
+    /// SELECTの計画だけを組み立てる（テスト・ベンチ用）。
+    /// <remarks>
+    /// 書き込みを挟まない用途に限る（固定snapshotをActiveSnapshotに登録しない）。
+    /// </remarks>
+    member internal _.PrepareSelect(stmt: SelectStatement) =
+        Engine.prepareSelect stmt (ExecState.ofCommitted host.Committed)
+
+    /// 結合順の戦略を指定して SELECTの計画だけを組み立てる（テスト・ベンチ用）。
+    member internal _.PrepareSelectWith(strategy: JoinOrderStrategy, stmt: SelectStatement) =
+        Engine.prepareSelectWith strategy stmt (ExecState.ofCommitted host.Committed)

@@ -496,7 +496,8 @@ Lexerは型名を識別子として返し、パーサーの型テーブルが解
 - `?`は字句解析時に出現順の`Token.Param`になる。
   `parseStatementsWith`が引数の値へ置換し、以後はリテラルと同じ経路で実行する。
 - パラメータなしのSQLは`Session`が解析結果（AST）を最大128件キャッシュする。
-  計画は毎回現在のカタログ・統計から組み立てるので、DDLの後も安全に再利用できる。
+  計画は読み取り経路の単純なSELECTだけ別途キャッシュし（最大64件）、
+  それ以外は毎回現在のカタログ・統計から組み立てる。
 - `*`と`t.*`は別名を取らない。
   修飾子には列名または`*`だけが許可される。
 
@@ -523,6 +524,19 @@ Lexerは型名を識別子として返し、パーサーの型テーブルが解
 子ノードの列挙は構文上のスコープに従い、
 外側の束縛や集約がサブクエリ内部へ混入しないようにする。
 計画時に`Plan`がサブクエリを定数・値集合・相関実行へ置き換える。
+
+読み取り経路（`Session.Execute(sql)`、パラメータなし）の単純なSELECTは、
+`Session`が計画を最大64件キャッシュする
+（`Engine.executeReadStatementWithPlanCache`）。
+
+- 対象はサブクエリ・派生テーブル・集合演算を含まないSELECTだけ。
+  サブクエリは計画時に結果（`Expr.InSet`等）を抱えるため対象外。
+- キーは解析キャッシュが返す`Statement`の参照。
+  実行ごとに現在のsnapshot / Txn / Scope / 予算を差し替え、
+  計画時に固定した`Schemas` / `ScanNeeds` / `JoinPlans`だけを再利用する。
+- カタログ参照が変わると無効（DDL・統計更新・書き込みのcommitで入れ替わる）。
+  上限を超えたら全消しする。
+- `ExecuteStatement`（テスト・ベンチ）と`RowReader`（ストリーミング）は対象外。
 
 ## 4. 型と順序保持エンコーディング
 
@@ -2246,6 +2260,7 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 - 非被覆索引はヒット行ごとに主キーlookupを行う。
 - ORDER BYのSort省略/索引順走査は単一テーブルが対象。
   昇順は非UNIQUE索引の主キーtie-breakerまで、降順は境界付き`RangeScanDesc` / `IndexRangeScanDesc`を使う。
+  等値前置で先頭列が固定されている場合は、その後ろの列の昇順・降順ORDER BYもSortを省く。
   `DISTINCT`のストリーミングは`LIMIT`か`ORDER BY`の一致があるときだけ選ぶ。
 - top-NはLIMIT 64以下をメモリ保持し、それ以上は通常の外部ソートに切り替える。
 - 複合主キーの前置等値は`PkPrefixScan`、等値前置の次の列の範囲/INは`PkPrefixRangeScan` / `PkPrefixInLookup`で読む。

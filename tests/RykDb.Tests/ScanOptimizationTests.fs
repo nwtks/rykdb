@@ -831,3 +831,131 @@ let ``ScanOptimization: 既存の索引範囲でもMIN・MAXは先頭1行で打�
         Assert.Contains("RangeScanDesc(100..200)", betweenPlan)
         Assert.Contains("Limit(offset=0, count=1)", betweenPlan)
         Assert.Equal(200L, scalar db4 "SELECT MAX(id) FROM t WHERE id BETWEEN 100 AND 200")
+
+// ---------------------------------------------------------------------------
+// A13: INサブクエリの選択性（値集合の濃度とNULL有無）
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: INサブクエリは集合の濃度で推定する`` () =
+    withSession "a13-in-subquery-estimate"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE q (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE TABLE r (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        let db3 =
+            exec
+                db2
+                ("INSERT INTO q VALUES "
+                 + (String.concat "," [ for i in 1..1000 -> sprintf "(%d,%d)" i (i % 10) ]))
+
+        let db4 =
+            exec
+                db3
+                ("INSERT INTO r VALUES "
+                 + (String.concat "," [ for i in 1..10 -> sprintf "(%d,%d)" i (i % 10) ]))
+
+        let db5 = exec db4 "ANALYZE q"
+        let db6 = exec db5 "ANALYZE r"
+
+        let allPlan = planText db6 "SELECT COUNT(*) FROM q WHERE q.v IN (SELECT r.v FROM r)"
+        Assert.Contains("rows=1000", allPlan)
+        Assert.Equal(1000L, scalar db6 "SELECT COUNT(*) FROM q WHERE q.v IN (SELECT r.v FROM r)")
+
+        let notPlan =
+            planText db6 "SELECT COUNT(*) FROM q WHERE q.v NOT IN (SELECT r.v FROM r WHERE r.v > 5)"
+
+        Assert.Contains("rows=600", notPlan)
+        Assert.Equal(600L, scalar db6 "SELECT COUNT(*) FROM q WHERE q.v NOT IN (SELECT r.v FROM r WHERE r.v > 5)")
+
+        // 内側にNULLがあるNOT INはTRUEにならない。
+        let db7 = exec db6 "INSERT INTO r VALUES (11, NULL)"
+        let db8 = exec db7 "ANALYZE r"
+        Assert.Equal(0L, scalar db8 "SELECT COUNT(*) FROM q WHERE q.v NOT IN (SELECT r.v FROM r)")
+
+// ---------------------------------------------------------------------------
+// A14: 前置等値の後のORDER BYはSortを省く
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: 前置等値の後のORDER BYはSortを省く`` () =
+    withSession "a14-prefix-order"
+    <| fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE cp (a INTEGER, b INTEGER, c INTEGER, PRIMARY KEY (a,b,c))"
+
+        let db2 =
+            exec
+                db1
+                ("INSERT INTO cp VALUES "
+                 + (String.concat "," [ for i in 1..999 -> sprintf "(%d,%d,%d)" (i / 100) (i / 10 % 10) (i % 10) ]))
+
+        let db3 = exec db2 "ANALYZE cp"
+
+        // 主キー前置等値の次の列から始まるORDER BYは、主キー順のまま満たせる。
+        for sql in
+            [
+                "SELECT b, c FROM cp WHERE a = 1 ORDER BY b"
+                "SELECT b, c FROM cp WHERE a = 1 ORDER BY b, c"
+            ] do
+            Assert.DoesNotContain("Sort(", planText db3 sql)
+
+        let rows = query db3 "SELECT b, c FROM cp WHERE a = 1 ORDER BY b, c"
+        Assert.Equal<int>(100, rows.Rows.Length)
+
+        let pairs = rows.Rows |> Array.map (fun row -> asInt row.[0], asInt row.[1])
+
+        Assert.Equal<(int64 * int64) array>(
+            [|
+                for b in 0L .. 9L do
+                    for c in 0L .. 9L -> (b, c)
+            |],
+            pairs
+        )
+
+        // 索引の等値前置でも、索引順の残り（主キー）でORDER BYできる。
+        let db4 = exec db3 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db5 = exec db4 "CREATE INDEX ix_v ON t (v)"
+
+        let db6 =
+            exec
+                db5
+                ("INSERT INTO t VALUES "
+                 + (String.concat "," [ for i in 1..1000 -> sprintf "(%d,%d)" i (i % 10) ]))
+
+        let db7 = exec db6 "ANALYZE t"
+        let indexPlan = planText db7 "SELECT id, v FROM t WHERE v = 5 ORDER BY id"
+        Assert.DoesNotContain("Sort(", indexPlan)
+        Assert.Contains("IndexLookup(ix_v, 5)", indexPlan)
+
+        let ids = query db7 "SELECT id FROM t WHERE v = 5 ORDER BY id" |> _.Rows
+        Assert.Equal<int64 array>([| for i in 0L .. 99L -> 5L + i * 10L |], ids |> Array.map (fun r -> asInt r.[0]))
+
+        // 範囲（等値前置でない）と降順はSortを残す。
+        Assert.Contains("Sort(", planText db7 "SELECT id FROM t WHERE id > 1 ORDER BY v")
+        Assert.Contains("Sort(", planText db3 "SELECT b FROM cp WHERE a > 1 ORDER BY b")
+
+        // 降順も等値前置を保ったまま読める（主キー前置）。
+        let descPlan =
+            planText db3 "SELECT b, c FROM cp WHERE a = 1 ORDER BY b DESC, c DESC LIMIT 3"
+
+        Assert.Contains("RangeScanDesc(1..1)", descPlan)
+        Assert.DoesNotContain("Sort(", descPlan)
+
+        let descRows =
+            query db3 "SELECT b, c FROM cp WHERE a = 1 ORDER BY b DESC, c DESC LIMIT 3"
+
+        let descPairs = descRows.Rows |> Array.map (fun row -> asInt row.[0], asInt row.[1])
+        Assert.Equal<(int64 * int64) array>([| (9L, 9L); (9L, 8L); (9L, 7L) |], descPairs)
+
+        // 索引の等値前置でも降順で読める。
+        let indexDesc =
+            planText db7 "SELECT id, v FROM t WHERE v = 5 ORDER BY id DESC LIMIT 3"
+
+        Assert.Contains("IndexRangeScanDesc(ix_v, 5..5)", indexDesc)
+        Assert.DoesNotContain("Sort(", indexDesc)
+
+        let indexIds =
+            query db7 "SELECT id FROM t WHERE v = 5 ORDER BY id DESC LIMIT 3" |> _.Rows
+
+        Assert.Equal<int64 array>([| 995L; 985L; 975L |], indexIds |> Array.map (fun r -> asInt r.[0]))

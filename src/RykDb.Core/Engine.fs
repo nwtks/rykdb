@@ -5,7 +5,38 @@
 namespace RykDb.Core
 
 module internal Engine =
-    /// snapshot・transaction・カタログを反映した文脈を作る。
+    /// 読み取り経路のSELECT計画キャッシュの1エントリ。
+    /// カタログ参照が変わったら捨てる（DDL・統計更新の両方で無効になる）。
+    type CachedSelectPlan =
+        { Catalog: Catalog; Plan: PlannedQuery }
+
+    /// 計画キャッシュの上限（超えたら全消し）。
+    [<Literal>]
+    let private PlanCacheCapacity = 64
+
+    /// 式にサブクエリが無いか（計画キャッシュ対象の判定用）。
+    let private exprOk (e: Expr) = not (Expr.hasAnySubquery e)
+
+    /// 実テーブル参照か（派生テーブルは計画時に文脈を抱えるため対象外）。
+    let private sourceOk =
+        function
+        | TableSource.Named _ -> true
+        | TableSource.Derived _ -> false
+
+    /// 計画キャッシュに載せられるSELECTか。
+    /// サブクエリ・派生テーブル・集合演算は計画時に実行結果や文脈を抱えるため対象外。
+    let private cacheableSelect (stmt: SelectStatement) =
+        List.isEmpty stmt.SetOperations
+        && Option.forall sourceOk stmt.From
+        && stmt.Joins |> List.forall (fun j -> sourceOk j.Table && exprOk j.On)
+        && stmt.Items |> List.forall (fun item -> exprOk item.Expression)
+        && Option.forall exprOk stmt.Where
+        && stmt.GroupBy |> List.forall exprOk
+        && Option.forall exprOk stmt.Having
+        && stmt.OrderBy |> List.forall (fun key -> exprOk key.Expression)
+        && Option.forall exprOk stmt.Limit
+        && Option.forall exprOk stmt.Offset
+
     let private baseContextOf
         (cancel: System.Threading.CancellationToken)
         (decorrelate: bool)
@@ -186,6 +217,59 @@ module internal Engine =
             try
                 Plan.runSelect stmt ctx
                 >>= fun (columns, op) -> materializeSelect limits columns op state
+            finally
+                ctx.Scope.DisposeAll()
+
+    /// SELECTを実行する。`cache` があれば単純なSELECTの計画を再利用する。
+    /// キャッシュはカタログ参照が同じ間だけ有効（DDL・統計更新で無効）。
+    let private runSelectWithCache
+        (limits: ResultLimits)
+        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, CachedSelectPlan> option)
+        (key: obj)
+        (stmt: SelectStatement)
+        (txn: Transaction)
+        (state: ExecState)
+        =
+        contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
+        >>= fun ctx ->
+            try
+                let planResult =
+                    match cache with
+                    | Some c when cacheableSelect stmt ->
+                        match c.TryGetValue key with
+                        | true, entry when obj.ReferenceEquals(entry.Catalog, state.Catalog) -> Ok entry.Plan
+                        | _ ->
+                            Plan.explainSelect stmt ctx
+                            >>= fun plan ->
+                                let plan =
+                                    { plan with
+                                        Context = OptimizerExec.prepareContext plan.Context plan.Input plan.Tree
+                                    }
+
+                                if c.Count >= PlanCacheCapacity then
+                                    c.Clear()
+
+                                c.[key] <- { Catalog = state.Catalog; Plan = plan }
+                                ret plan
+                    | _ -> Plan.explainSelect stmt ctx
+
+                planResult
+                >>= fun plan ->
+                    let template = plan.Context
+
+                    let execCtx =
+                        { ctx with
+                            Schemas = template.Schemas
+                            ScanNeeds = template.ScanNeeds
+                            JoinPlans = template.JoinPlans
+                            CorrelatedPlans = template.CorrelatedPlans
+                            JoinOrder = template.JoinOrder
+                            Decorrelate = template.Decorrelate
+                        }
+
+                    OptimizerExec.exec execCtx plan.Tree plan.Input
+                    |> Result.map (fun op -> plan.Header.Columns |> Array.map _.Name, op)
+                    >>= fun (columns, op) -> materializeSelect limits columns op state
             finally
                 ctx.Scope.DisposeAll()
 
@@ -537,6 +621,27 @@ module internal Engine =
                 run ()
             else
                 state.Store.Runtime.WithShared run
+
+    /// 読み取り経路用: 単純なSELECTは計画キャッシュを使う。
+    /// transaction中やキャッシュ対象外は通常経路へ。
+    let executeReadStatementWithPlanCache
+        (limits: ResultLimits)
+        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, CachedSelectPlan>)
+        (stmt: Statement)
+        (state: ExecState)
+        =
+        match stmt, state.Active with
+        | Statement.Select sel, None when cacheableSelect sel ->
+            let mgr, txn = TransactionManager.beginTxn state.Manager
+            let registration, owns = selectRegistration txn state state.Registration
+            let startState = selectStartState mgr registration state
+
+            try
+                runSelectWithCache limits (Some cache) (box stmt) sel txn startState
+                |> Result.map (fun (_, result) -> state, result)
+            finally
+                unregisterIfOwned registration owns state
+        | _ -> executeStatementWithLimits limits stmt state
 
     /// 接続のtransaction登録を解除する。
     let private unregisterActive (state: ExecState) =

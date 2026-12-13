@@ -511,3 +511,47 @@ let ``CostModel.estimateRowsWith: GROUP BYとDISTINCTはNDVで上限化する`` 
     let projected = Logical.Project([ { Expression = v; Alias = None } ], scan)
     let distinct = Logical.Distinct projected
     Assert.Equal(5.0, CostModel.estimateRowsWith statsOf distinct)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: 複合主キー前置範囲は両端包含で見積る`` () =
+    let stats = tableStats "cp" 1000L [ colStats "a" 11L 0L (Some 0.0) (Some 10.0) ] []
+
+    let statsOf name =
+        if name = "cp" then Some stats else None
+
+    let range =
+        Logical.Scan("cp", ScanMethod.PkPrefixRangeScan([ "a" ], [| SqlValue.Int 1L |], Some [| SqlValue.Int 2L |]))
+
+    // 前置なし1000行 × (幅 1/10 + 両端包含の1値分 1/11)
+    Assert.Equal(1000.0 * (1.0 / 10.0 + 1.0 / 11.0), CostModel.estimateRowsWith statsOf range, 6)
+
+    let keys = [| [| SqlValue.Int 1L |]; [| SqlValue.Int 2L |] |]
+    let inLookup = Logical.Scan("cp", ScanMethod.PkPrefixInLookup([ "a" ], keys))
+    // キー2件 × 1000/11
+    Assert.Equal(2.0 * 1000.0 / 11.0, CostModel.estimateRowsWith statsOf inLookup, 6)
+
+[<Fact>]
+let ``CostModel.estimateRowsWith: INサブクエリは値集合の個数とNULL有無で見積る`` () =
+    let stats = tableStats "t" 10000L [ colStats "v" 100L 0L None None ] []
+    let statsOf name = if name = "t" then Some stats else None
+    let scan = Logical.Scan("t", ScanMethod.SeqScan)
+
+    let membership count hasNull =
+        {
+            Id = "set"
+            Count = count
+            HasNull = hasNull
+            Contains = fun _ -> DbOk TruthValue.True
+            Release = ignore
+        }
+
+    let filter (set: Membership) (neg: bool) =
+        Logical.Filter(Expr.InSet(Expr.Column { Qualifier = Some "t"; Name = "v" }, set, neg), scan)
+
+    // 集合が列NDVを覆えば全行。NOT INは残り。
+    Assert.Equal(10000.0, CostModel.estimateRowsWith statsOf (filter (membership 100 false) false))
+    Assert.Equal(6000.0, CostModel.estimateRowsWith statsOf (filter (membership 40 false) true), 9)
+
+    // 空・内側NULLのNOT INはTRUEにならない（非定数述語の下限で1行）。
+    Assert.Equal(1.0, CostModel.estimateRowsWith statsOf (filter (membership 100 false) true), 9)
+    Assert.Equal(1.0, CostModel.estimateRowsWith statsOf (filter (membership 40 true) true), 9)

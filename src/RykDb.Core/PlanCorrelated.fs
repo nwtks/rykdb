@@ -303,6 +303,8 @@ module internal PlanCorrelated =
     let private membershipOf (id: string) (set: ValueSet) =
         {
             Id = id
+            Count = set.Count
+            HasNull = set.HasNull
             Contains = set.Contains
             Release = fun () -> (set :> System.IDisposable).Dispose()
         }

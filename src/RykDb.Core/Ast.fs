@@ -167,6 +167,10 @@ type internal Membership =
         /// 式のキー（GROUP BY・集約スロットの照合）で集合の同一性を表す。
         /// 内容の異なる2つのINサブクエリが同じキーにならないよう、計画時に1つずつ振る。
         Id: string
+        /// 集合に含まれる値の個数（NULLを除く）。行数の見積りに使う。
+        Count: int
+        /// 集合がNULLを含むか。`NOT IN` はNULLを含むとTRUEにならない。
+        HasNull: bool
         /// 値を含むか（SQLの3値論理。NULLを含む集合ではUNKNOWNがあり得る）。
         Contains: SqlValue -> DbResult<TruthValue>
         /// 集合のリソースを解放する（メモリなら何もしない）。多重呼び出しは安全。

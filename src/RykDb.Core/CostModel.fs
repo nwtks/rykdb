@@ -653,6 +653,33 @@ module internal CostModel =
 
             selectivityWithNegation neg (min 1.0 total)
 
+    /// INサブクエリ（値集合）の選択性。
+    /// 集合の値の個数を外側の列NDVで割る。`NOT IN`は内側にNULLがあるとTRUEが無い。
+    let private inSetSelectivity
+        (statsOf: string -> TableStats option)
+        (defaultSelectivity: float)
+        (x: Expr)
+        (set: Membership)
+        (neg: bool)
+        =
+        let selectivity =
+            match columnWithStatsOf statsOf x with
+            | Some(stats, column) when column.NDV > 0L ->
+                let nonNull = 1.0 - nullRate stats column
+                let fraction = min 1.0 (float set.Count / float column.NDV)
+
+                if neg then
+                    if set.HasNull then 0.0 else nonNull * (1.0 - fraction)
+                else
+                    nonNull * fraction
+            | _ ->
+                if neg then
+                    if set.HasNull then 0.0 else 1.0 - defaultSelectivity
+                else
+                    defaultSelectivity
+
+        max 0.0 (min 1.0 selectivity)
+
     /// LIKEの選択性（前方一致 / 部分一致 / その他の既定値）。
     let private likeSelectivity
         (statsOf: string -> TableStats option)
@@ -753,6 +780,7 @@ module internal CostModel =
             | Expr.Unary(UnaryOp.Not, x) -> acc, [ VisitConjunct x; ApplyNot ]
             | Expr.Between(x, low, high, neg) -> betweenSelectivity statsOf RangeSelectivity x low high neg :: acc, []
             | Expr.InList(x, items, neg) -> inListSelectivity statsOf DefaultSelectivity x items neg :: acc, []
+            | Expr.InSet(x, set, neg) -> inSetSelectivity statsOf DefaultSelectivity x set neg :: acc, []
             | Expr.Like(x, pattern, neg, _) -> likeSelectivity statsOf DefaultSelectivity x pattern neg :: acc, []
             | Expr.IsNull(x, neg) -> isNullSelectivity statsOf DefaultSelectivity x neg :: acc, []
             | _ -> DefaultSelectivity :: acc, []
@@ -1017,7 +1045,7 @@ module internal CostModel =
             | None, None -> 1.0
 
         let floor = if column.NDV > 0L then 1.0 / float column.NDV else 0.0
-        max floor (max 0.0 (min 1.0 raw))
+        max 0.0 (min 1.0 (raw + floor))
 
     /// 複合主キーの前置範囲の行数（前置部分の行数 × 範囲列の割合）。
     let private pkPrefixRangeRowsOf
