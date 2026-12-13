@@ -150,6 +150,14 @@ let ``Catalog.save / load: 統計を往復し、removeTableで消える`` () =
                 RowBytes = 40.0
                 SampleRows = 2L
                 PrimaryKeyPrefixNDV = [ 3L ]
+                ColumnPairs =
+                    [
+                        {
+                            Left = "id"
+                            Right = "name"
+                            NDV = 2L
+                        }
+                    ]
             }
 
         let c = Catalog.addStats stats Catalog.Empty
@@ -172,6 +180,7 @@ let ``Catalog.save / load: 統計を往復し、removeTableで消える`` () =
         Assert.Equal(40.0, s.RowBytes, 3)
         Assert.Equal<int64>(2L, s.SampleRows)
         Assert.Equal<int64 list>([ 3L ], s.PrimaryKeyPrefixNDV)
+        Assert.Equal<int64>(2L, (List.exactlyOne s.ColumnPairs).NDV)
 
         Assert.True(
             Catalog.findStats "people" (Catalog.removeTable "people" loaded)

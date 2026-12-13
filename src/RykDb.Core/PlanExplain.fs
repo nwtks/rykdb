@@ -134,9 +134,29 @@ module internal PlanExplain =
                 ""
         | _ -> ""
 
+    /// 全走査を索引キーだけで賄えるときの索引名（無ければNone）。
+    let private indexOnlyNameOf (item: ExplainItem) (name: string) =
+        if not item.Context.IndexOnly then
+            None
+        else
+            match item.Context.ScanNeeds.TryGetValue(box item.Tree) with
+            | true, mask ->
+                match ExecContext.indexOnlyOf item.Context name mask with
+                | Ok(Some index) -> Some index.Name
+                | _ -> None
+            | _ -> None
+
     /// Scanノードの表示を作る。
     let private scanTextOf (item: ExplainItem) (name: string) (method: ScanMethod) =
-        sprintf "Scan(%s)%s" (explainScanText name method) (explainFetchSuffix item name method)
+        let text =
+            match method with
+            | ScanMethod.SeqScan ->
+                match indexOnlyNameOf item name with
+                | Some indexName -> sprintf "Scan(%s, IndexOnlyScan(%s))" name indexName
+                | None -> sprintf "Scan(%s)" (explainScanText name method)
+            | _ -> sprintf "Scan(%s)" (explainScanText name method)
+
+        text + explainFetchSuffix item name method
 
     /// Valuesノードの表示を作る（空なら`Values`）。
     let private valuesTextOf (values: Row) =

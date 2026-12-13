@@ -842,6 +842,79 @@ let ``SqlReference: DMLは列統計の最小最大とヒストグラム外側の
         Assert.Equal(1.0, rowsOf db5 "WHERE v <= -1"))
 
 [<Fact>]
+let ``SqlReference: 大量のDMLの後は統計を自動で取り直す`` () =
+    withSession "stats-auto-analyze" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        let valuesOf first count =
+            [ first .. first + count - 1 ]
+            |> List.map (fun i -> sprintf "(%d,%d)" i (i % 100))
+            |> String.concat ","
+
+        let db2 = exec db1 ("INSERT INTO t VALUES " + valuesOf 1 1000)
+        let db3 = exec db2 "ANALYZE t"
+
+        let planOf db sql =
+            let _, plan = ok (execSql db ("EXPLAIN " + sql))
+
+            plan.Rows |> Array.map (fun row -> asText row.[0]) |> String.concat "\n"
+
+        Assert.DoesNotContain("Stats stale", planOf db3 "SELECT * FROM t")
+
+        // 変更行数が下限(1000)未満なら古いまま。
+        let db4 = exec db3 ("INSERT INTO t VALUES " + valuesOf 1001 100)
+        Assert.Contains("Stats stale", planOf db4 "SELECT * FROM t")
+
+        // さらに1000行入れると、次の文で自動ANALYZEされる。
+        let db5 = exec db4 ("INSERT INTO t VALUES " + valuesOf 1101 1000)
+        Assert.DoesNotContain("Stats stale", planOf db5 "SELECT * FROM t")
+        Assert.Contains("rows=2100", planOf db5 "SELECT * FROM t"))
+
+[<Fact>]
+let ``SqlReference: 複合等値は列ペアNDVで相関を見積る`` () =
+    withSession "stats-column-pairs" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, x INTEGER, y INTEGER)"
+
+        let values =
+            [ 1..10000 ]
+            |> List.map (fun i -> sprintf "(%d,%d,%d)" i (i % 100) (i % 100))
+            |> String.concat ","
+
+        let db2 = exec db1 ("INSERT INTO t VALUES " + values)
+        let db3, analyzed = execRes db2 "ANALYZE t"
+        Assert.Contains("x,y=100", asText analyzed.Rows.[0].[9])
+
+        let _, plan = ok (execSql db3 "EXPLAIN SELECT * FROM t WHERE x = 1 AND y = 1")
+        let lines = plan.Rows |> Array.map (fun row -> asText row.[0])
+        let filterLine = lines |> Array.find (fun line -> line.Contains "Filter(")
+        // 独立と仮定すると 10000 * (1/100) * (1/100) = 1行。
+        // 相関（x=y）を反映すると 10000 * (1/100) = 100行。
+        Assert.InRange(plannedRows filterLine, 80.0, 120.0))
+
+[<Fact>]
+let ``SqlReference: 2列の等値結合は列ペアNDVで相関を見積る`` () =
+    withSession "stats-column-pairs-join" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY, x INTEGER, y INTEGER)"
+        let db2 = exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, x INTEGER, y INTEGER)"
+
+        let values =
+            [ 1..1000 ]
+            |> List.map (fun i -> sprintf "(%d,%d,%d)" i (i % 10) (i % 10))
+            |> String.concat ","
+
+        let db3 = exec db2 ("INSERT INTO a VALUES " + values)
+        let db4 = exec db3 ("INSERT INTO b VALUES " + values)
+        let db5 = exec db4 "ANALYZE"
+
+        let _, plan =
+            ok (execSql db5 "EXPLAIN SELECT COUNT(*) FROM a JOIN b ON a.x = b.x AND a.y = b.y")
+
+        let lines = plan.Rows |> Array.map (fun row -> asText row.[0])
+        let joinLine = lines |> Array.find (fun line -> line.Contains "Join(")
+        Assert.Contains("sel=0.1", joinLine)
+        Assert.InRange(plannedRows joinLine, 80000.0, 120000.0))
+
+[<Fact>]
 let ``SqlReference: ANALYZEはテーブルの統計を再収集する`` () =
     withSession "analyze" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
@@ -865,6 +938,7 @@ let ``SqlReference: ANALYZEはテーブルの統計を再収集する`` () =
                 "indexes"
                 "histograms"
                 "mcv"
+                "pairs"
                 "row_bytes"
                 "analyzed_at"
             ],
@@ -878,11 +952,13 @@ let ``SqlReference: ANALYZEはテーブルの統計を再収集する`` () =
         Assert.Contains("v:", asText analyzed.Rows.[0].[7])
         // 2回以上現れた値は頻出値として残す（vは10が2回）。
         Assert.Equal<string>("v:1", asText analyzed.Rows.[0].[8])
+        // 2列の組の異なり数（3行とも異なる）。
+        Assert.Equal<string>("id,v=3", asText analyzed.Rows.[0].[9])
         // 1行の管理メモリ概算（型別サイズ + 24Bヘッダ）が入る。
         // INTEGER 2列 = 24 + 2*8 + 24 + 24。
-        Assert.Equal<int64>(88L, asInt analyzed.Rows.[0].[9])
+        Assert.Equal<int64>(88L, asInt analyzed.Rows.[0].[10])
         // 収集時刻が入る。
-        Assert.False(System.String.IsNullOrEmpty(asText analyzed.Rows.[0].[10]))
+        Assert.False(System.String.IsNullOrEmpty(asText analyzed.Rows.[0].[11]))
 
         let _ = exec db3 "ANALYZE TABLE t;"
         let _ = exec db3 "ANALYZE t"
@@ -5672,12 +5748,32 @@ let ``SqlReference: EXPLAINは実行せずに計画を返す`` () =
             planOf "EXPLAIN SELECT * FROM t WHERE v LIKE 'a%'"
         )
 
+        // 最初のワイルドカードの手前までは索引範囲で絞る。
+        Assert.Equal<string list>(
+            [
+                "Project(*)"
+                "  Filter((t.v LIKE 'a_c%'))"
+                "    Scan(t, IndexRangeScan(ix, 'a'..'b'))"
+            ],
+            planOf "EXPLAIN SELECT * FROM t WHERE v LIKE 'a_c%'"
+        )
+
+        Assert.Equal<string list>(
+            [
+                "Project(*)"
+                "  Filter((t.v LIKE 'abc%def'))"
+                "    Scan(t, IndexRangeScan(ix, 'abc'..'abd'))"
+            ],
+            planOf "EXPLAIN SELECT * FROM t WHERE v LIKE 'abc%def'"
+        )
+
         // 集約・DISTINCT・ORDER BY / LIMITの適用順
+        // （ORDER BYが無いので、vと主キーだけで足りる走査は索引だけで返す）
         Assert.Equal<string list>(
             [
                 "Project(t.v, COUNT(*))"
                 "  Aggregate(group by [t.v], aggregates [COUNT(*)])"
-                "    Scan(t, SeqScan)"
+                "    Scan(t, IndexOnlyScan(ix))"
             ],
             planOf "EXPLAIN SELECT v, COUNT(*) FROM t GROUP BY v"
         )

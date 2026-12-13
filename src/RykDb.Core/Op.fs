@@ -148,7 +148,7 @@ module internal Op =
 
     /// 一定間隔でキャンセルを確認しながら、ソースの行をそのまま流す（`cancellable` の走査）。
     /// 確認は「このOpが1行返すたび」に行うので、元の走査がフィルタで行を捨てている間も進む。
-    /// カウンタは継続間で共有する（Opはone-shotなので競合しない）。
+    /// カウンタは継続へ値として渡す（Opはone-shotなので共有の可変状態は不要）。
     /// <remarks>
     /// 次段は `compute` の遅延の中で `OpStep` に詰めて返すため、行ごとに1段だけ進み、
     /// 再帰が深く積み上がることはない。
@@ -157,21 +157,19 @@ module internal Op =
     let rec private cancellableLoop
         (cancel: System.Threading.CancellationToken)
         (interval: int)
-        (pulls: int ref)
+        (count: int)
         (cur: Op)
         =
         compute (fun () ->
-            pulls.Value <- pulls.Value + 1
-            let checkDue = pulls.Value >= interval
-
-            if checkDue then
-                pulls.Value <- 0
+            let nextCount = count + 1
+            let checkDue = nextCount >= interval
+            let count = if checkDue then 0 else nextCount
 
             if checkDue && cancel.IsCancellationRequested then
                 OpStep.OpError(DbError.cancelled "クエリはキャンセルされました")
             else
                 match next cur with
-                | OpStep.OpRow(row, nxt) -> OpStep.OpRow(row, cancellableLoop cancel interval pulls nxt)
+                | OpStep.OpRow(row, nxt) -> OpStep.OpRow(row, cancellableLoop cancel interval count nxt)
                 | other -> other)
 
     /// 一定間隔でキャンセルを確認する（キャンセル済みなら `Cancelled` を返す）。
@@ -180,7 +178,7 @@ module internal Op =
         if not cancel.CanBeCanceled then
             src
         else
-            cancellableLoop cancel (max 1 checkEvery) (ref 0) src
+            cancellableLoop cancel (max 1 checkEvery) 0 src
 
     /// 上限超過のエラーを作る。
     let private resultTooLarge (maxRows: int64) (maxBytes: int64) =

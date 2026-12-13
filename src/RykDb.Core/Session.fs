@@ -39,6 +39,10 @@ type SessionOptions =
         Cancel: System.Threading.CancellationToken
         /// ANALYZEの進捗（処理名, 処理済み行数）。
         OnAnalyzeProgress: (string * int64 -> unit) option
+        /// 統計が古くなったテーブルを自動でANALYZEする変更行数の下限。
+        /// 0で無効。行数の20%以上が変わった場合だけ対象にする。
+        /// 自動ANALYZEは`SAMPLE 10000`で行い、失敗しても文自体は成功のままにする。
+        AutoAnalyzeMinChanges: int64
     }
 
     /// 既定値（結果100万行 / 256MiB、作業256MiB、ソート受け皿64MiB）。
@@ -52,6 +56,7 @@ type SessionOptions =
             Decorrelate = true
             Cancel = System.Threading.CancellationToken.None
             OnAnalyzeProgress = None
+            AutoAnalyzeMinChanges = 1000L
         }
 
 module internal SessionOptions =
@@ -65,6 +70,8 @@ module internal SessionOptions =
             DbError.capacity "WorkMemBytesは -1（無制限）以上でなければなりません" |> err
         elif options.SortBufferBytes < -1L then
             DbError.capacity "SortBufferBytesは -1（無制限）以上でなければなりません" |> err
+        elif options.AutoAnalyzeMinChanges < 0L then
+            DbError.capacity "AutoAnalyzeMinChangesは0以上でなければなりません" |> err
         else
             ret ()
 
@@ -471,18 +478,66 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         | true, false -> SessionTransactionChange.Ended
         | _ -> SessionTransactionChange.NoChange
 
+    /// 統計が古くなったテーブル（無ければNone）。
+    /// 変更行数が下限以上で、行数の20%以上が変わったものを最も古い順に選ぶ。
+    let staleTableOfAutoAnalyze (catalog: Catalog) =
+        let minChanges = options.AutoAnalyzeMinChanges
+
+        if minChanges <= 0L then
+            None
+        else
+            catalog.Stats
+            |> List.filter (fun s -> s.Changes >= minChanges && (s.RowCount <= 0L || s.Changes * 5L >= s.RowCount))
+            |> List.sortByDescending (fun s -> s.Changes)
+            |> List.tryHead
+            |> Option.map _.Table
+
+    /// 統計が古ければ1テーブルだけ自動ANALYZEする。
+    /// 失敗しても元の文の結果は変えない（次回以降に再試行する）。
+    let autoAnalyzeIfNeeded (baseLimits: ResultLimits) =
+        currentLocal ()
+        >>= fun state ->
+            if TxnState.inTransaction state then
+                ret ()
+            else
+                match staleTableOfAutoAnalyze host.Committed.Catalog with
+                | None -> ret ()
+                | Some table ->
+                    match host.Analyze state (limitsOfBudget baseLimits initialBudget) (Some table, Some 10000) with
+                    | Ok(next, _) ->
+                        setLocalTxn next
+                        ret ()
+                    | Error _ -> ret ()
+
     /// 接続内で文を直列化する経路。
     /// 文を1つずつ実行し、成功するたびに接続ローカルの状態を更新する。
     /// transaction中のSELECT / DMLはhostのwriteGateを取らない。
     /// WALのfsync待ちはhostがwriteGateの外で行う。
     let runExclusive (baseLimits: ResultLimits) (statements: Statement list) =
-        lock writeGate (fun () ->
-            currentLocal ()
-            >>= fun state ->
-                let wasInTransaction = TxnState.inTransaction state
+        let executed =
+            lock writeGate (fun () ->
+                currentLocal ()
+                >>= fun state ->
+                    let wasInTransaction = TxnState.inTransaction state
 
-                runExclusiveLoop baseLimits setLocalTxn initialBudget [] state statements
-                >>= fun results -> ret (summarize results, transactionChange wasInTransaction (inTransaction ())))
+                    runExclusiveLoop baseLimits setLocalTxn initialBudget [] state statements
+                    >>= fun results -> ret (summarize results, transactionChange wasInTransaction (inTransaction ())))
+
+        let mayChangeStats =
+            statements
+            |> List.exists (function
+                | Statement.Insert _
+                | Statement.Update _
+                | Statement.Delete _
+                | Statement.Commit -> true
+                | _ -> false)
+
+        executed
+        >>= fun result ->
+            if mayChangeStats then
+                autoAnalyzeIfNeeded baseLimits |> Result.map (fun () -> result)
+            else
+                ret result
 
     /// 読み取り経路の文を順に実行する。
     /// バッチの登録を渡して、文ごとの登録を作らない。

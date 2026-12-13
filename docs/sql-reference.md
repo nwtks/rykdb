@@ -590,6 +590,10 @@ FROM → JOIN → WHERE → GROUP BY → 集約 → HAVING → ORDER BY
 | 単一主キー列の範囲（下限のみ・上限のみ・両方）   | `RangeScan`         |
 | 使用可能な条件がない                             | `SeqScan`           |
 
+`ORDER BY` / `LIMIT` / `OFFSET`が無く、必要な列が「索引列 + 主キー」に収まる場合は、
+行本体を読まずに索引キーだけで返す（`IndexOnlyScan`）。
+主キー列だけが必要な場合と、索引に無い列が必要な場合は`SeqScan`/`RangeScan`のまま。
+
 `ANALYZE`の統計があるテーブルでは、候補の索引ごとに推定行数を比べ、
 索引で十分に絞れない場合（既定では推定行数が表の1/4を超える場合）は`SeqScan`を選ぶ。
 索引が複数ある場合はMCV（単一列）・索引prefix NDVの小さい候補を優先する。
@@ -612,7 +616,10 @@ SELECT * FROM t WHERE a = 1 AND b = 2; -- IndexLookup
 
 範囲走査は下限・上限のどちらか一方だけでも使う。
 `<` / `<=`だけでも索引範囲になる。
-`LIKE 'prefix%'`は末尾の`%`だけで`_`を含まない場合に範囲へ変換する。
+`LIKE`は最初のワイルドカード（`%` / `_`）の手前までを索引範囲へ変換する
+（例: `LIKE 'ab_c%'`は`['ab', 'ac')`、`LIKE 'abc%def'`は`['abc', 'abd')`）。
+先頭がワイルドカードのパターン（`LIKE '%abc'`）は`SeqScan`とFilterで評価する。
+`ESCAPE`付きの`LIKE`は索引範囲にしない。
 列参照を含まない定数式（`1 + 1`、`CAST(1 AS INTEGER)`など）も等値・範囲の値に使える。
 `IN`リストと、同じ列の等値だけを`OR`で並べた条件は、キーごとの等値引きを連結して読む。
 キーは`IN`の並び順に引く（`ORDER BY`が無ければ行順は保証されない）。
@@ -963,23 +970,23 @@ plan
 
 主なノードは次のとおり。
 
-| ノード      | 内容                                                                                                                                                                                               |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Scan`      | `SeqScan`、`PkLookup`、`PkPrefixScan`、`PkPrefixRangeScan`、`PkPrefixInLookup`、`PkInLookup`、`IndexLookup`、`IndexInLookup`、`RangeScan`、`RangeScanDesc`、`IndexRangeScan`、`IndexRangeScanDesc` |
-| `Filter`    | 検査条件                                                                                                                                                                                           |
-| `Project`   | 射影                                                                                                                                                                                               |
-| `Join`      | 結合種類とアルゴリズム                                                                                                                                                                             |
-| `Aggregate` | グループと集約                                                                                                                                                                                     |
-| `Having`    | 集約後の述語                                                                                                                                                                                       |
-| `Distinct`  | 重複除去                                                                                                                                                                                           |
-| `Sort`      | 並び替え                                                                                                                                                                                           |
-| `Limit`     | 件数制限                                                                                                                                                                                           |
-| `Values`    | `FROM`なしの入力                                                                                                                                                                                   |
-| `Derived`   | 派生テーブル                                                                                                                                                                                       |
-| `UnionAll`  | UNION ALL                                                                                                                                                                                          |
-| `Union`     | UNION                                                                                                                                                                                              |
-| `Intersect` | INTERSECT                                                                                                                                                                                          |
-| `Except`    | EXCEPT                                                                                                                                                                                             |
+| ノード      | 内容                                                                                                                                                                                                                |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Scan`      | `SeqScan`、`IndexOnlyScan`、`PkLookup`、`PkPrefixScan`、`PkPrefixRangeScan`、`PkPrefixInLookup`、`PkInLookup`、`IndexLookup`、`IndexInLookup`、`RangeScan`、`RangeScanDesc`、`IndexRangeScan`、`IndexRangeScanDesc` |
+| `Filter`    | 検査条件                                                                                                                                                                                                            |
+| `Project`   | 射影                                                                                                                                                                                                                |
+| `Join`      | 結合種類とアルゴリズム                                                                                                                                                                                              |
+| `Aggregate` | グループと集約                                                                                                                                                                                                      |
+| `Having`    | 集約後の述語                                                                                                                                                                                                        |
+| `Distinct`  | 重複除去                                                                                                                                                                                                            |
+| `Sort`      | 並び替え                                                                                                                                                                                                            |
+| `Limit`     | 件数制限                                                                                                                                                                                                            |
+| `Values`    | `FROM`なしの入力                                                                                                                                                                                                    |
+| `Derived`   | 派生テーブル                                                                                                                                                                                                        |
+| `UnionAll`  | UNION ALL                                                                                                                                                                                                           |
+| `Union`     | UNION                                                                                                                                                                                                               |
+| `Intersect` | INTERSECT                                                                                                                                                                                                           |
+| `Except`    | EXCEPT                                                                                                                                                                                                              |
 
 ### 7.11集合演算（UNION / INTERSECT / EXCEPT）
 
@@ -1321,11 +1328,14 @@ ANALYZE [TABLE] [table_name] [SAMPLE n];
 実数や負数を`SAMPLE`に渡すと`SyntaxError`。
 
 - 結合順、結合アルゴリズム、走査基数、Filter選択性の見積りに使う。
-- 結果は`table` / `rows` / `columns` / `ndv` / `nulls` / `ranges` / `indexes` / `histograms` / `mcv` / `row_bytes` / `analyzed_at`の1行
+- 結果は`table` / `rows` / `columns` / `ndv` / `nulls` / `ranges` / `indexes` / `histograms` / `mcv` / `pairs` / `row_bytes` / `analyzed_at`の1行
   （全テーブルならテーブルごとに1行）。
   - `ndv`は`列=異なり値数`、`nulls`は`列=NULL数`の並び。
   - `ranges`は数値列の`列=[最小,最大]`、`indexes`は`索引名=[prefix NDV…]`。
   - 主キー先頭k列のprefix NDVも収集し、`PkPrefixScan`の行数推定に使う（列NDVの積より相関を反映する）。
+  - `pairs`は2列の組の異なり数`左,右=NDV`（主キー・索引列を優先した最大8列で最大28組）。
+    2列の等値条件（`x=1 AND y=2`）と2列の等値結合の選択性に使い、列間の相関を反映する。
+    列ペアは4096行の一様標本から推定し、全体へスケールする。
 - `histograms`は数値列の等頻度ヒストグラムの`列:境界数`（標本を持たない列は出さない）。
   - `mcv`は頻出値の`列:件数`（2回以上現れた値を多い順に最大32個）。
   - `row_bytes`は1行の管理メモリ概算の平均（バイト）。
@@ -1360,6 +1370,10 @@ ANALYZE [TABLE] [table_name] [SAMPLE n];
     確定したINSERT/DELETEは`RowCount`を増減し、`Changes`に変更行数を積む。
     `EXPLAIN`は推定が古いテーブルを`Stats stale: t(+12)`のように示す。
     `ANALYZE`でそのテーブルの行数は0に戻る（収集開始後にcommitされた分だけは残る）。
+- `SessionOptions.AutoAnalyzeMinChanges`（既定1000、0で無効）を超える変更があり、
+  かつ行数の20%以上が変わったテーブルは、DML/COMMITの後に1テーブルだけ自動で`ANALYZE`する。
+  自動解析は`SAMPLE 10000`で行い、失敗しても文の結果は変えない。
+  自動解析の走査も全件を読むため、大きな表ではその文の応答時間が伸びる。
 - `ANALYZE`は二相で動く。
   走査は読み取りsnapshot上で行い、その間の書き込みとDDLを待たない。
   統計の適用だけが短い書き込み排他の内側になる。

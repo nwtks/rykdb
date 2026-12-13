@@ -59,9 +59,9 @@ module internal CatalogSerialization =
     [<Literal>]
     let private StatsMcvVersion = 5uy
 
-    /// 標本行数と主キーprefix NDVを持つ最新バージョン。
+    /// 標本行数・主キーprefix NDV・列ペアNDVを持つ最新バージョン。
     [<Literal>]
-    let private StatsFormatVersion = 6uy
+    let private StatsFormatVersion = 7uy
 
     /// 列定義の制約フラグを組み立てる。
     let private columnFlags (c: ColumnDefinition) =
@@ -337,6 +337,10 @@ module internal CatalogSerialization =
         |> Writer.int64LE s.SampleRows
         |> Writer.varint (uint64 s.PrimaryKeyPrefixNDV.Length)
         |> fun w -> s.PrimaryKeyPrefixNDV |> List.fold (fun w ndv -> Writer.int64LE ndv w) w
+        |> Writer.varint (uint64 s.ColumnPairs.Length)
+        |> fun w ->
+            s.ColumnPairs
+            |> List.fold (fun w pair -> w |> Writer.str pair.Left |> Writer.str pair.Right |> Writer.int64LE pair.NDV) w
         |> Writer.toArray
 
     /// 列統計を読む。
@@ -458,6 +462,7 @@ module internal CatalogSerialization =
             PrimaryKeyPrefixNDV = []
             Columns = emptyColumnStats cols
             Indexes = emptyIndexStats indexDefs
+            ColumnPairs = []
             AnalyzedAt = None
             Changes = 0L
             RowBytes = 0.0
@@ -524,6 +529,22 @@ module internal CatalogSerialization =
         else
             readMcvColumns columnCount cur
 
+    /// 列ペアNDV1件（左列・右列・組の数）。
+    let private readColumnPair (c: Cursor) =
+        result {
+            let! left, c1 = Reader.readStr c
+            let! right, c2 = Reader.readStr c1
+            let! ndv, c3 = Reader.readInt64LE c2
+
+            return
+                {
+                    Left = left
+                    Right = right
+                    NDV = ndv
+                },
+                c3
+        }
+
     /// 統計の末尾フィールド（解析時刻・変更数・行幅・MCV・標本行数・主キーprefix NDV）を読み取る。
     let private readStatsTail (tag: byte) (columnCount: int) (cur: Cursor) =
         result {
@@ -540,7 +561,14 @@ module internal CatalogSerialization =
                 else
                     ret ([], cur)
 
-            return (analyzedAt, changes, rowBytes, mcvs, sampleRows, primaryKeyPrefixNdv), cur
+            let! columnPairs, cur =
+                if tag >= 7uy then
+                    Reader.readVarint cur
+                    >>= fun (count, c1) -> Reader.readItems readColumnPair count c1
+                else
+                    ret ([], cur)
+
+            return (analyzedAt, changes, rowBytes, mcvs, sampleRows, primaryKeyPrefixNdv, columnPairs), cur
         }
 
     /// 列統計へ拡張フィールドを畳み込む。
@@ -577,6 +605,7 @@ module internal CatalogSerialization =
         (mcvs: (string * int64) list list)
         (sampleRows: int64)
         (primaryKeyPrefixNdv: int64 list)
+        (columnPairs: ColumnPairStats list)
         =
         { baseStats with
             Columns = applyColumnExtras baseStats.Columns columnExtras mcvs
@@ -586,6 +615,7 @@ module internal CatalogSerialization =
             RowBytes = rowBytes
             SampleRows = sampleRows
             PrimaryKeyPrefixNDV = primaryKeyPrefixNdv
+            ColumnPairs = columnPairs
         }
 
     /// 統計の拡張タグが既知か検査する。
@@ -607,11 +637,20 @@ module internal CatalogSerialization =
             let! indexExtras, cur =
                 Reader.readItems readIndexExtras (uint64 baseStats.Indexes.Length) cur
 
-            let! (analyzedAt, changes, rowBytes, mcvs, sampleRows, primaryKeyPrefixNdv), cur =
+            let! (analyzedAt, changes, rowBytes, mcvs, sampleRows, primaryKeyPrefixNdv, columnPairs), cur =
                 readStatsTail tag baseStats.Columns.Length cur
 
             return
-                (columnExtras, indexExtras, analyzedAt, changes, rowBytes, mcvs, sampleRows, primaryKeyPrefixNdv), cur
+                (columnExtras,
+                 indexExtras,
+                 analyzedAt,
+                 changes,
+                 rowBytes,
+                 mcvs,
+                 sampleRows,
+                 primaryKeyPrefixNdv,
+                 columnPairs),
+                cur
         }
 
     /// カーソルが末尾にあることを検査する。
@@ -629,7 +668,15 @@ module internal CatalogSerialization =
             result {
                 let! extras, cur = readStatsExtras baseStats afterIndexes
 
-                let columnExtras, indexExtras, analyzedAt, changes, rowBytes, mcvs, sampleRows, primaryKeyPrefixNdv =
+                let (columnExtras,
+                     indexExtras,
+                     analyzedAt,
+                     changes,
+                     rowBytes,
+                     mcvs,
+                     sampleRows,
+                     primaryKeyPrefixNdv,
+                     columnPairs) =
                     extras
 
                 let! () = ensureCursorEnd cur
@@ -645,6 +692,7 @@ module internal CatalogSerialization =
                         mcvs
                         sampleRows
                         primaryKeyPrefixNdv
+                        columnPairs
             }
 
     /// バイト列からテーブル統計を復元する。

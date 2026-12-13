@@ -21,6 +21,15 @@ module internal StatsCollector =
     [<Literal>]
     let private MaxSampleRows = 100_000
 
+    /// 列ペアNDV用の行reservoir（全体の先頭ではなく一様標本）。
+    /// ANALYZEの所要時間を抑えるため、列NDVの標本より小さくする。
+    [<Literal>]
+    let private PairSampleRows = 4096
+
+    /// 列ペアNDVを取る列数の上限（8列なら28組）。
+    [<Literal>]
+    let private PairMaxColumns = 8
+
     /// ヒストグラムの標本数。
     [<Literal>]
     let private HistogramSamples = 1024
@@ -124,6 +133,11 @@ module internal StatsCollector =
             let rounded = int64 (System.Math.Round estimate)
             min totalRows (max sampled rounded)
 
+    /// 列ペアreservoirの状態（reservoir内件数・走査件数・乱数状態）。
+    /// 走査ループから値として引き回す（共有の可変状態を持たない）。
+    [<Struct>]
+    type private PairReservoirState = { Count: int; Seen: int64; Rng: int64 }
+
     /// 統計収集で共有する可変のアキュムレータ一式。
     /// 1回のANALYZEの間だけ使う（モジュールスコープには置かない）。
     type private StatsAccumulators =
@@ -144,6 +158,10 @@ module internal StatsCollector =
             Indexes: (IndexDefinition * int array * System.Collections.Generic.Dictionary<string, int64> array) list
             /// 主キー列の位置とprefixごとのキー集合。
             PrimaryKey: (int array * System.Collections.Generic.Dictionary<string, int64> array) option
+            /// 列ペアNDV用に選んだ列位置（最大8列）。
+            PairPositions: int array
+            /// 列ペアNDV用の行reservoir。
+            PairSamples: Row array
         }
 
     /// 索引ごとの列位置とprefixキー集合を作る（解決できない索引は除外）。
@@ -173,6 +191,23 @@ module internal StatsCollector =
             let columns = positions |> Array.map (fun i -> schemaColumns.[i].Name)
             Some(positions, Array.init columns.Length (fun _ -> System.Collections.Generic.Dictionary<string, int64>()))
 
+    /// 列ペアNDVを取る列位置（主キー・索引列を優先し、最大8列）。
+    let private pairPositionsOf (schemaColumns: ColumnDefinition array) (schema: TableSchema) (state: ExecState) =
+        let positionOf name =
+            schemaColumns |> Array.tryFindIndex (fun c -> SqlName.equal c.Name name)
+
+        let preferred =
+            schema.PrimaryKey
+            @ (Catalog.indexesOf schema.Name state.Catalog
+               |> List.collect (fun i -> i.Columns |> List.choose positionOf))
+
+        let rest = [ 0 .. schemaColumns.Length - 1 ]
+
+        preferred @ rest
+        |> List.distinct
+        |> List.truncate PairMaxColumns
+        |> Array.ofList
+
     /// テーブルの列と索引からアキュムレータを作る。
     let private createStatsAccumulators (schema: TableSchema) (state: ExecState) =
         let schemaColumns = schema.Columns |> Array.ofList
@@ -188,6 +223,8 @@ module internal StatsCollector =
             NumericRng = System.Collections.Generic.Dictionary<int, int64>()
             Indexes = indexes
             PrimaryKey = primaryKeyAccumulatorOf schemaColumns schema
+            PairPositions = pairPositionsOf schemaColumns schema state
+            PairSamples = Array.zeroCreate PairSampleRows
         }
 
     /// 文字列キーの出現数を1増やす（なければ1）。
@@ -298,9 +335,30 @@ module internal StatsCollector =
                 else
                     accumulateValue acc histogramSamples i value)
 
-    /// 1行を統計の辞書へ加算する。
-    let private accumulateRow (acc: StatsAccumulators) (histogramSamples: int) (row: Row) =
+    /// 列ペアNDV用のreservoirへ1行加える（状態は値として返す）。
+    let private accumulatePairSample (samples: Row array) (state: PairReservoirState) (row: Row) =
+        let seen = state.Seen + 1L
+
+        if state.Count < samples.Length then
+            samples.[state.Count] <- row
+
+            { state with
+                Count = state.Count + 1
+                Seen = seen
+            }
+        else
+            let rng = nextRandom state.Rng
+            let j = randomIndex rng seen
+
+            if j < samples.Length then
+                samples.[j] <- row
+
+            { state with Seen = seen; Rng = rng }
+
+    /// 1行を統計の辞書へ加算する（列ペアreservoirの状態を更新して返す）。
+    let private accumulateRow (acc: StatsAccumulators) (histogramSamples: int) (state: PairReservoirState) (row: Row) =
         accumulateColumns acc histogramSamples row
+        let state = accumulatePairSample acc.PairSamples state row
 
         for _, positions, sets in acc.Indexes do
             accumulateIndexKeys positions sets row
@@ -309,15 +367,19 @@ module internal StatsCollector =
         | Some(positions, sets) -> accumulateIndexKeys positions sets row
         | None -> ()
 
+        state
+
     /// 走査を全件消費して統計を加算する（末尾再帰）。
+    /// reservoirの状態は引数と戻り値で引き回す（共有の可変状態を使わない）。
     [<TailCall>]
     let rec private consumeScan
         (cancel: System.Threading.CancellationToken)
         (progress: (string * int64 -> unit) option)
         (tableName: string)
-        (accumulate: Row -> unit)
+        (accumulate: PairReservoirState -> Row -> PairReservoirState)
         (totalBytes: float)
         (count: int64)
+        (state: PairReservoirState)
         (scan: SstScan)
         =
         if count % ProgressIntervalRows = 0L && cancel.IsCancellationRequested then
@@ -331,16 +393,14 @@ module internal StatsCollector =
             | Error e ->
                 SstScan.dispose scan
                 err e
-            | Ok None -> ret (count, totalBytes)
+            | Ok None -> ret (count, totalBytes, state)
             | Ok(Some(entry, rest)) ->
-                SstEntry.value entry |> Option.iter accumulate
-
-                let totalBytes =
+                let state, totalBytes =
                     match SstEntry.value entry with
-                    | Some row -> totalBytes + float (ValueCodec.managedRowBytes row)
-                    | None -> totalBytes
+                    | Some row -> accumulate state row, totalBytes + float (ValueCodec.managedRowBytes row)
+                    | None -> state, totalBytes
 
-                consumeScan cancel progress tableName accumulate totalBytes (count + 1L) rest
+                consumeScan cancel progress tableName accumulate totalBytes (count + 1L) state rest
 
     /// reservoir samplingで標本を集める（末尾再帰）。
     /// 標本は固定長配列に保持し、置換は O(1) で行う
@@ -387,41 +447,38 @@ module internal StatsCollector =
 
                         sampleScan cancel progress tableName reservoir count sampleCount rng rest
 
-    /// サンプルの有無に応じて走査を回し、(全体行数, 標本数, 行バイト合計) を返す。
+    /// サンプルの有無に応じて走査を回し、(全体行数, 標本数, 行バイト合計, reservoir状態) を返す。
     let private collectScanTotals
         (tableName: string)
         (cancel: System.Threading.CancellationToken)
         (progress: (string * int64 -> unit) option)
         (sample: int option)
-        (accumulate: Row -> unit)
+        (accumulate: PairReservoirState -> Row -> PairReservoirState)
+        (initialState: PairReservoirState)
         (scan: SstScan)
         =
         match sample |> Option.map (min MaxSampleRows) with
         | None ->
             result {
-                let! count, bytes = consumeScan cancel progress tableName accumulate 0.0 0L scan
-                return count, count, bytes
+                let! count, bytes, state =
+                    consumeScan cancel progress tableName accumulate 0.0 0L initialState scan
+
+                return count, count, bytes, state
             }
         | Some n ->
             let reservoir: Row array = Array.zeroCreate n
 
             sampleScan cancel progress tableName reservoir 0L 0 1L scan
             |> Result.map (fun (count, sampleCount) ->
-                for i in 0 .. sampleCount - 1 do
-                    accumulate reservoir.[i]
+                let state =
+                    Seq.init sampleCount (fun i -> reservoir.[i])
+                    |> Seq.fold accumulate initialState
 
                 let bytes =
-                    if sampleCount <= 0 then
-                        0.0
-                    else
-                        let mutable total = 0.0
+                    Seq.init sampleCount (fun i -> reservoir.[i])
+                    |> Seq.sumBy (fun row -> float (ValueCodec.managedRowBytes row))
 
-                        for i in 0 .. sampleCount - 1 do
-                            total <- total + float (ValueCodec.managedRowBytes reservoir.[i])
-
-                        total
-
-                count, sampleCount, bytes)
+                count, sampleCount, bytes, state)
 
     /// 1列の統計を組み立てる。
     let private columnStatsOf
@@ -492,6 +549,79 @@ module internal StatsCollector =
     let private buildIndexStats (totalRows: int64) (sampleSize: int64) =
         List.map (indexStatsOf totalRows sampleSize)
 
+    /// 列位置のNULL率（範囲外なら0）。
+    let private nullRateOf (columns: ColumnStats array) (totalRows: int64) (position: int) =
+        if position < columns.Length && totalRows > 0L then
+            float columns.[position].Nulls / float totalRows
+        else
+            0.0
+
+    /// 列ペアNDVを組み立てる（reservoir標本から全体へスケールする）。
+    let private buildColumnPairs
+        (schemaColumns: ColumnDefinition array)
+        (columns: ColumnStats list)
+        (totalRows: int64)
+        (acc: StatsAccumulators)
+        (pairCount: int)
+        =
+        let positions = acc.PairPositions
+
+        if pairCount < 2 || positions.Length < 2 || totalRows <= 0L then
+            []
+        else
+            let rows = Array.sub acc.PairSamples 0 pairCount
+            let columnArray = Array.ofList columns
+
+            [
+                for a in 0 .. positions.Length - 2 do
+                    for b in a + 1 .. positions.Length - 1 do
+                        let leftPos = positions.[a]
+                        let rightPos = positions.[b]
+                        let counts = System.Collections.Generic.Dictionary<string, int64>()
+
+                        for row in rows do
+                            if leftPos < row.Length && rightPos < row.Length then
+                                let left = row.[leftPos]
+                                let right = row.[rightPos]
+
+                                if not (SqlValue.isNull left) && not (SqlValue.isNull right) then
+                                    let leftText = SqlLiteral.toSqlLiteral left
+                                    let rightText = SqlLiteral.toSqlLiteral right
+
+                                    let key =
+                                        string leftText.Length
+                                        + ":"
+                                        + leftText
+                                        + "|"
+                                        + string rightText.Length
+                                        + ":"
+                                        + rightText
+
+                                    bumpCount counts key
+
+                        let nonNull = counts.Values |> Seq.sum
+
+                        if nonNull > 0L then
+                            let nonNullRows =
+                                max
+                                    1L
+                                    (int64 (
+                                        float totalRows
+                                        * (1.0 - nullRateOf columnArray totalRows leftPos)
+                                        * (1.0 - nullRateOf columnArray totalRows rightPos)
+                                    ))
+
+                            let ndv = estimateNdv nonNullRows nonNull counts
+
+                            if ndv > 1L then
+                                yield
+                                    {
+                                        Left = schemaColumns.[leftPos].Name
+                                        Right = schemaColumns.[rightPos].Name
+                                        NDV = ndv
+                                    }
+            ]
+
     /// 収集結果のレコードを組み立てる。
     let private statsOf
         (schema: TableSchema)
@@ -500,6 +630,7 @@ module internal StatsCollector =
         (primaryKeyPrefixNdv: int64 list)
         (columns: ColumnStats list)
         (indexes: IndexStats list)
+        (columnPairs: ColumnPairStats list)
         (rowBytes: float)
         =
         {
@@ -509,6 +640,7 @@ module internal StatsCollector =
             PrimaryKeyPrefixNDV = primaryKeyPrefixNdv
             Columns = columns
             Indexes = indexes
+            ColumnPairs = columnPairs
             AnalyzedAt = Some System.DateTimeOffset.UtcNow
             Changes = 0L
             RowBytes = rowBytes
@@ -532,9 +664,10 @@ module internal StatsCollector =
             let histogramBuckets = HistogramBuckets
             let! scan = RowStore.scan schema.Storage [||] 0 state.Store
             let accumulate = accumulateRow acc histogramSamples
+            let initialPairState = { Count = 0; Seen = 0L; Rng = 1L }
 
-            let! totalRows, sampleSize, rowBytesTotal =
-                collectScanTotals defn.Name cancel progress sample accumulate scan
+            let! totalRows, sampleSize, rowBytesTotal, pairState =
+                collectScanTotals defn.Name cancel progress sample accumulate initialPairState scan
 
             let rowBytes =
                 if sampleSize <= 0L then
@@ -547,6 +680,9 @@ module internal StatsCollector =
 
             let indexes = buildIndexStats totalRows sampleSize acc.Indexes
 
+            let columnPairs =
+                buildColumnPairs (schema.Columns |> Array.ofList) columns totalRows acc pairState.Count
+
             let primaryKeyPrefixNdv =
                 match acc.PrimaryKey with
                 | Some(_, sets) ->
@@ -556,7 +692,7 @@ module internal StatsCollector =
                 | None -> []
 
             progress |> Option.iter (fun report -> report (defn.Name, totalRows))
-            return statsOf schema totalRows sampleSize primaryKeyPrefixNdv columns indexes rowBytes
+            return statsOf schema totalRows sampleSize primaryKeyPrefixNdv columns indexes columnPairs rowBytes
         }
 
     /// テーブルの列名が収集時と一致するか（大文字小文字は区別しない）。
@@ -646,6 +782,7 @@ module internal AnalyzeResult =
             "indexes"
             "histograms"
             "mcv"
+            "pairs"
             "row_bytes"
             "analyzed_at"
         |]
@@ -695,6 +832,12 @@ module internal AnalyzeResult =
         |> List.map (fun c -> sprintf "%s:%d" c.Name (List.length c.Mcv))
         |> String.concat ","
 
+    /// 列ペアのNDVを `左,右=NDV` の並びにする。
+    let private pairNdvText (s: TableStats) =
+        s.ColumnPairs
+        |> List.map (fun p -> sprintf "%s,%s=%d" p.Left p.Right p.NDV)
+        |> String.concat ";"
+
     /// 解析時刻をISO 8601で表す。
     let private analyzedAtText (s: TableStats) =
         match s.AnalyzedAt with
@@ -713,6 +856,7 @@ module internal AnalyzeResult =
             SqlValue.Text(indexPrefixText s)
             SqlValue.Text(histogramText s)
             SqlValue.Text(mcvText s)
+            SqlValue.Text(pairNdvText s)
             SqlValue.Int(int64 (System.Math.Round s.RowBytes))
             SqlValue.Text(analyzedAtText s)
         |]

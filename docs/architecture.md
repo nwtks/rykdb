@@ -732,6 +732,9 @@ WHERE述語の配置は参照範囲で決まる。
    非UNIQUE索引の順序には主キー列をtie-breakerとして含める。
    transaction中の書き込みは、未確定の行をキー降順にマージして返す。
 9. それ以外は`SeqScan`。
+   ただし`ORDER BY` / `LIMIT` / `OFFSET`が無く、`ScanNeeds`の列マスクが「索引列 + 主キー」に収まる場合は、
+   実行時に索引の全走査（`IndexOnlyScan`）へ差し替え、行本体の復号とfetchを省く。
+   主キー列だけが必要な場合はテーブルキーが最小なので`SeqScan`のまま。
 
 定数側には、列参照を含まない定数式（`1 + 1` や `CAST(1 AS INTEGER)` など）も使える。
 `ANALYZE`の統計があるテーブルでは、候補の索引ごとに推定行数を比べ、
@@ -739,7 +742,8 @@ WHERE述語の配置は参照範囲で決まる。
 索引が複数ある場合はMCV（単一列）・索引prefix NDVの小さい候補を優先する。
 上限だけの範囲は、その列より前の索引prefixから上限までを走査する。
 
-`LIKE 'prefix%'`で末尾以外に`%`と`_`がなければ`[prefix, prefix+1)`の範囲走査へ変換する。
+`LIKE`は最初のワイルドカードの手前までを`[prefix, prefix+1)`の範囲走査へ変換する
+（`LIKE 'ab_c%'`なら`ab..ac`。`ESCAPE`付きと先頭ワイルドカードは対象外）。
 それ以外のLIKEは`SeqScan`とFilterで評価する。
 
 索引の等値走査は符号化`prefix`に対して`[prefix, prefix ++ 0xFF)`を使う。
@@ -898,6 +902,7 @@ NULL数とMCVの件数は標本の割合で全体へ線形スケールする。
 - `PkPrefixScan`は主キー先頭列のNDVの積で見積る（統計が欠けた列は0.1で穴埋め）。
 - 等値結合は`(1 - NULL率_左) * (1 - NULL率_右) / max(NDV_左, NDV_右)`。
   同じテーブル対の複合等値で索引prefixがあれば、そのprefix NDVを使う。
+  索引prefixが無い2列の等値結合は、列ペアNDVがあればそれを使う。
   統計が揃わない部分は既定の0.1で穴埋めする（片側だけ統計があれば既知側のNDVの逆数に0.1を掛ける）。
   全体が不明なら従来の`min(左, 右)`。
 - 派生テーブルは内側の文脈（別名ごとの統計）で内側の木を見積る。
@@ -910,6 +915,8 @@ NULL数とMCVの件数は標本の割合で全体へ線形スケールする。
   セミ/アンチ結合の選択性が不明なときは既定の一致率0.1を使い、アンチを0行にしない。
 - `Filter`は等値ならMCV（頻出値の実測割合、無ければNDV）、
   数値範囲ならmin/maxと等頻度ヒストグラム、`BETWEEN`/`IN`/`LIKE`/`IS NULL`を見る。
+  同じテーブルの2列等値は列ペアNDVがあるときだけ `1/列ペアNDV` で見積る（列NDVの積にしない）。
+  3列以上で索引prefixが完全一致する場合も、そのprefix NDVを使う。
   `IN`は各値の選択性の和、`OR`は和集合、`NOT`は補集合、真偽値リテラルは1/0として扱う。
   ヒストグラムは`ANALYZE`が最大1024標本から選ぶ32個の等頻度境界で、保存形は並びのまま
   （値以下の境界の割合をCDFとする）。
@@ -917,6 +924,7 @@ NULL数とMCVの件数は標本の割合で全体へ線形スケールする。
   MCVに無い値はNULLとMCVの割合を除いた残りを均等に割る。
 
 列統計（NDV・min/max・ヒストグラム・MCV）は原則として`ANALYZE`が作る。
+`ColumnPairs`（主キー・索引列を優先した最大8列の2列組NDV）は4096行の一様標本から推定し、2列等値の相関に使う。
 ただしCOMMITする行を使った増分更新を行う。
 
 - 数値列のmin/maxは、txnの行の値で外側へ広げる（INSERT/UPDATEどちらでも）。
@@ -926,6 +934,8 @@ NULL数とMCVの件数は標本の割合で全体へ線形スケールする。
 
 確定したINSERT/DELETEは`TableStats.RowCount`を増減し、UPDATEは行数を変えない。
 COMMITしたDMLが触った行数は`TableStats.Changes`に積む。
+`SessionOptions.AutoAnalyzeMinChanges`（既定1000）以上で行数の20%以上が変わったテーブルは、
+DML/COMMITの後に1テーブルだけ`ANALYZE SAMPLE 10000`を自動実行する（失敗しても文は成功のまま）。
 
 - 実行中の行数増減と変更行数は`TxnState.StatsDeltas`（接続ローカル）に持ち、
   明示transactionでもCOMMITまで文を跨いで残る
@@ -943,8 +953,8 @@ COMMITしたDMLが触った行数は`TableStats.Changes`に積む。
      `Changes`は収集開始後のcommit分だけを残し（収集を始めたカタログとの差分）、
      収集前の未反映行数は0に戻す。
 - `EXPLAIN`は0より大きいテーブルを`Stats stale: t(+12)`として示す。
-- 保存形はtag 6（末尾に`AnalyzedAt`・`Changes`・`RowBytes`・MCV・`SampleRows`・主キーprefix NDVを追加）。
-  旧tag 5はMCVまで読み、`SampleRows=0`/prefix NDV空として扱う。
+- 保存形はtag 7（末尾に`AnalyzedAt`・`Changes`・`RowBytes`・MCV・`SampleRows`・主キーprefix NDV・列ペアNDVを追加）。
+  旧tag 6は列ペアNDV空、旧tag 5はMCVまで読み`SampleRows=0`/prefix NDV空として扱う。
   tag 1〜4は欠けるフィールドを0として読む。
 
 `ALTER TABLE`の`ADD COLUMN` / `DROP COLUMN`は行の形が変わるため統計を削除する。

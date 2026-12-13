@@ -539,6 +539,7 @@ let tableStats (table: string) (rows: int64) (columns: ColumnStats list) (indexe
         PrimaryKeyPrefixNDV = []
         Columns = columns
         Indexes = indexes
+        ColumnPairs = []
         AnalyzedAt = None
         Changes = 0L
         RowBytes = 0.0

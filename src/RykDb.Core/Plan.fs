@@ -720,6 +720,9 @@ module internal Plan =
         (ctx: ExecContext)
         (stmt: SelectStatement)
         =
+        let indexOnly = List.isEmpty stmt.OrderBy && stmt.Limit.IsNone && stmt.Offset.IsNone
+        let ctx = ExecContext.withIndexOnly indexOnly ctx
+
         if List.isEmpty stmt.SetOperations then
             planSimpleCWith runner outer k ctx stmt
         else
@@ -774,7 +777,8 @@ module internal Plan =
     /// サブクエリは計画時に解決するため、実際に評価されるものがある
     /// （通常のSELECTと同じ計画経路を通る）。
     let explainSelect (stmt: SelectStatement) (ctx: ExecContext) =
-        planCoreCWith runSubquery [] ret ctx stmt
+        let indexOnly = List.isEmpty stmt.OrderBy && stmt.Limit.IsNone && stmt.Offset.IsNone
+        planCoreCWith runSubquery [] ret (ExecContext.withIndexOnly indexOnly ctx) stmt
 
     /// DML式評価用の外側スコープを作る。
     let private dmlScopes (schema: Schema) =

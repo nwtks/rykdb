@@ -61,6 +61,10 @@ type internal ExecContext =
         /// EXPLAIN ANALYZEの実測時間（`Logical` のノード参照 -> `Stopwatch.GetTimestamp` の差）。
         /// 親ノードの値は子の時間を含む（包括時間）。Noneなら計測しない。
         RowTimes: System.Collections.Generic.Dictionary<obj, int64> option
+        /// 全走査を索引キーだけで賄える場合に索引走査へ差し替えてよいか。
+        /// ORDER BY / LIMIT / OFFSETが無く、出力順に依存しない文だけで有効にする。
+        /// （計画時の並び順判定と実行時の走査が食い違わないようにするため）
+        IndexOnly: bool
     }
 
 module internal ExecContext =
@@ -103,7 +107,11 @@ module internal ExecContext =
             Origins = emptyOrigins ()
             RowCounts = None
             RowTimes = None
+            IndexOnly = false
         }
+
+    /// 索引だけの全走査を許可する（ORDER BY / LIMITの無い文だけ）。
+    let withIndexOnly (enabled: bool) (ctx: ExecContext) = { ctx with IndexOnly = enabled }
 
     /// 結合順の戦略を差し替える（A/B・診断用）。
     let withJoinOrder (strategy: JoinOrderStrategy) (ctx: ExecContext) = { ctx with JoinOrder = strategy }
@@ -164,6 +172,51 @@ module internal ExecContext =
         result {
             let! schema = schemaOf table ctx
             return! RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema limit mask ctx.Visible (Some ctx.Scope) ctx.Txn
+        }
+
+    /// 索引列がスキーマ列配列のどの位置にあるか（存在しなければNone）。
+    let private indexColumnPositions (columns: ColumnDefinition array) (idx: IndexSchema) =
+        idx.Columns
+        |> List.map (fun name -> columns |> Array.tryFindIndex (fun c -> SqlName.equal c.Name name))
+
+    /// 全走査を索引キーだけで賄える索引（無ければNone）。
+    /// <remarks>
+    /// 必要な列が「索引列 + 主キー」に収まるなら、行本体を読まずに索引キーだけで返せる。
+    /// 主キー列だけが必要な場合はテーブルキー（主キー）のほうが小さいので対象外。
+    /// 複数候補は列数が少ない索引を優先する（キーが小さい）。
+    /// </remarks>
+    let indexOnlyOf (ctx: ExecContext) (table: string) (mask: bool array) =
+        result {
+            let! schema = schemaOf table ctx
+            let columns = Array.ofList schema.Columns
+
+            let needed =
+                mask
+                |> Array.indexed
+                |> Array.choose (fun (i, needed) -> if needed && i < columns.Length then Some i else None)
+                |> Set.ofArray
+
+            let primary = Set.ofList schema.PrimaryKey
+
+            if Set.isSubset needed primary then
+                return None
+            else
+                let covering =
+                    Catalog.indexSchemasOf schema.Name ctx.Catalog
+                    |> List.choose (fun idx ->
+                        let positions = indexColumnPositions columns idx
+
+                        if positions |> List.forall Option.isSome then
+                            let covered = Set.union primary (positions |> List.choose id |> Set.ofList)
+
+                            if Set.isSubset needed covered then Some idx else None
+                        else
+                            None)
+
+                return
+                    covering
+                    |> List.sortBy (fun idx -> idx.Columns.Length, idx.Name.ToLowerInvariant())
+                    |> List.tryHead
         }
 
     /// 主キーの前置一致（複合主キーの先頭からの等値）を走査する（列マスク付き）。

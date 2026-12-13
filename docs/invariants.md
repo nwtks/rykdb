@@ -405,6 +405,7 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 - 統計が無い・古い場合は見積りが粗くなるだけで、クエリ結果は変わらない。
 - 列統計は`ANALYZE`が作り、COMMITする行でmin/maxとヒストグラム外側を広げるだけの増分更新を行う
   （純粋なINSERTでは`Nulls`と既存MCV件数も加算、NDVは更新しない）。
+  2列の相関用の`ColumnPairs`は`ANALYZE`の標本から作り、統計と同じ寿命で消える。
   確定したINSERT/DELETEは`RowCount`を増減し、`Changes`を積む。
   UPDATEは行数を変えない。
 
@@ -727,6 +728,8 @@ ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだ�
 - 統計の書き込みは助言情報として扱い、write-write競合と競合履歴から外す。
 - 統計の無いテーブルは数えない。
 - `ANALYZE`は収集開始時のカタログとの差分だけを`Changes`に残す（INV-70）。
+- 変更行数が`SessionOptions.AutoAnalyzeMinChanges`以上で行数の20%以上なら、
+  DML/COMMITの後に1テーブルだけ自動`ANALYZE`する（失敗しても文は成功）。
 - 旧形式の統計も読み込める（未保存のフィールドは既定値として扱う）。
 
 担保: `TxnState.StatsDeltas`、`Catalog.putStatsInTxn`、`Transaction.putAdvisory`。

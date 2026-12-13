@@ -58,6 +58,17 @@ type internal ColumnStats =
         Mcv: (string * int64) list
     }
 
+/// 2列の組み合わせの異なり数（列間の相関を見積るため）。
+type internal ColumnPairStats =
+    {
+        /// 列名（スキーマの宣言順で左）。
+        Left: string
+        /// 列名（スキーマの宣言順で右）。
+        Right: string
+        /// 両方がNULLでない行での異なる組の数。
+        NDV: int64
+    }
+
 /// 索引の統計。
 type internal IndexStats =
     {
@@ -69,9 +80,9 @@ type internal IndexStats =
 
 /// `ANALYZE` が収集するテーブル統計。
 /// <remarks>
-/// 統計は手動で更新する。INSERT / UPDATE / DELETEでは自動更新しない。
-/// 代わりに、コミットしたDMLが触った行数を `Changes` に積み、
-/// `EXPLAIN` が「推定が古い」ことを示せるようにする（`ANALYZE` で0に戻る）。
+/// 統計の基本は `ANALYZE` で取る。DMLのCOMMITではmin/maxなどの限られた増分更新だけを行い、
+/// コミットしたDMLが触った行数を `Changes` に積む。
+/// `Changes` は `EXPLAIN` の「推定が古い」表示と、自動ANALYZEの判定に使う（`ANALYZE` で0に戻る）。
 /// </remarks>
 type internal TableStats =
     {
@@ -83,6 +94,8 @@ type internal TableStats =
         PrimaryKeyPrefixNDV: int64 list
         Columns: ColumnStats list
         Indexes: IndexStats list
+        /// 2列の組み合わせの異なる組（最大8列の範囲で収集）。空は未収集。
+        ColumnPairs: ColumnPairStats list
         /// 統計を収集した時刻（UTC）。
         AnalyzedAt: System.DateTimeOffset option
         /// この統計を取った後にコミットされたDMLの行数（0なら新鮮）。

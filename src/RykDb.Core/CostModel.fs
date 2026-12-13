@@ -252,6 +252,25 @@ module internal CostModel =
                 else
                     None))
 
+    /// 2列の組み合わせNDV（無ければNone）。
+    let private pairNdvOf
+        (statsOf: string -> TableStats option)
+        (table: string)
+        (leftName: string)
+        (rightName: string)
+        =
+        statsOf table
+        |> Option.bind (fun stats ->
+            stats.ColumnPairs
+            |> List.tryPick (fun pair ->
+                if
+                    SqlName.equal pair.Left leftName && SqlName.equal pair.Right rightName
+                    || SqlName.equal pair.Left rightName && SqlName.equal pair.Right leftName
+                then
+                    Some pair.NDV
+                else
+                    None))
+
     /// 左右の索引prefix NDVのうち大きい方。
     let private joinIndexNdv
         (statsOf: string -> TableStats option)
@@ -304,9 +323,22 @@ module internal CostModel =
         let leftNames = items |> List.map fst
         let rightNames = items |> List.map snd
 
+        let pairNdv =
+            match items with
+            | [ leftA, rightA; leftB, rightB ] ->
+                [
+                    pairNdvOf statsOf leftTable leftA leftB
+                    pairNdvOf statsOf rightTable rightA rightB
+                ]
+                |> List.choose id
+                |> List.sortDescending
+                |> List.tryHead
+            | _ -> None
+
         match
             joinNullFactor statsOf (leftTable, rightTable) leftNames rightNames,
             joinIndexNdv statsOf (leftTable, rightTable) leftNames rightNames
+            |> Option.orElse pairNdv
         with
         | Some nullFactor, Some ndv when ndv > 0L -> Some(nullFactor / float ndv)
         | _ -> joinPerColumnSelectivity statsOf (leftTable, rightTable) leftNames rightNames
@@ -745,18 +777,118 @@ module internal CostModel =
         | ApplyOr :: rest -> selectivityLoop statsOf (applyOrValues values) rest
         | ApplyNot :: rest -> selectivityLoop statsOf (applyNotValues values) rest
 
-    /// WHEREの連言から選択性を推定する。
-    /// 連言を平坦化し、左から順に掛ける作業項目を作る。
-    let private filterSelectivity (statsOf: string -> TableStats option) (e: Expr) =
-        let work =
-            match Predicate.splitConjuncts e with
-            | [] -> []
-            | first :: rest ->
+    /// 片側が修飾付き列参照、もう片側が非NULLリテラルの等値を分解する。
+    let private columnLiteralOf (x: Expr) (y: Expr) =
+        match Schema.tryAsColumnRef x with
+        | Some(c: ColumnRef) when c.Qualifier.IsSome ->
+            match literalOf y with
+            | Some v when not (SqlValue.isNull v) -> Some(c, v)
+            | _ -> None
+        | _ -> None
+
+    /// 等値述語（列 = 非NULLリテラル）を列参照と値に分解する。
+    let private equalityLiteralOf =
+        function
+        | Expr.Binary(BinaryOp.Eq, a, b) ->
+            match columnLiteralOf a b with
+            | Some item -> Some item
+            | None -> columnLiteralOf b a
+        | _ -> None
+
+    /// 同じテーブルの複合等値の選択性。
+    /// 索引prefix NDV（全列が一致するとき）または列ペアNDVを使う。
+    let private groupedEqualitySelectivity
+        (statsOf: string -> TableStats option)
+        (table: string)
+        (items: (ColumnRef * SqlValue) list)
+        =
+        let names = items |> List.map (fun (c, _) -> c.Name)
+        let distinctNames = names |> List.distinctBy _.ToLowerInvariant()
+
+        if distinctNames.Length <> names.Length || distinctNames.Length < 2 then
+            None
+        else
+            let nullFactors =
+                items
+                |> List.map (fun (c, _) ->
+                    joinStatsFor statsOf table c.Name
+                    |> Option.map (fun (stats, column) -> 1.0 - nullRate stats column))
+
+            let nullFactor =
+                if nullFactors |> List.forall Option.isSome then
+                    Some(nullFactors |> List.choose id |> List.fold (*) 1.0)
+                else
+                    None
+
+            let indexNdv =
+                statsOf table
+                |> Option.bind (fun stats ->
+                    stats.Indexes
+                    |> List.filter (fun index ->
+                        index.Columns.Length = distinctNames.Length
+                        && sameNameSet index.Columns distinctNames)
+                    |> List.choose (fun index -> index.PrefixNDV |> List.tryItem (distinctNames.Length - 1))
+                    |> List.sortDescending
+                    |> List.tryHead)
+
+            let pairNdv =
+                match distinctNames with
+                | [ left; right ] -> pairNdvOf statsOf table left right
+                | _ -> None
+
+            match nullFactor, indexNdv |> Option.orElse pairNdv with
+            | Some nullFactor, Some ndv when ndv > 0L -> Some(nullFactor / float ndv)
+            | _ -> None
+
+    /// 連言の選択性を左から順に掛ける（明示スタックの後置評価）。
+    let private computeConjunctSelectivity (statsOf: string -> TableStats option) =
+        function
+        | [] -> 1.0
+        | first :: rest ->
+            let work =
                 rest
                 |> List.fold (fun acc conjunct -> ApplyAnd :: VisitConjunct conjunct :: acc) [ VisitConjunct first ]
                 |> List.rev
 
-        selectivityLoop statsOf [] work
+            selectivityLoop statsOf [] work
+
+    /// WHEREの連言から選択性を推定する。
+    let private filterSelectivity (statsOf: string -> TableStats option) (e: Expr) =
+        let conjuncts = Predicate.splitConjuncts e
+
+        let groups =
+            conjuncts
+            |> List.indexed
+            |> List.choose (fun (i, conjunct) ->
+                equalityLiteralOf conjunct
+                |> Option.bind (fun (column, value) ->
+                    column.Qualifier
+                    |> Option.map (fun table -> i, table.ToLowerInvariant(), column, value)))
+            |> List.groupBy (fun (_, table, _, _) -> table)
+
+        let matched, factors =
+            groups
+            |> List.fold
+                (fun (matched: Set<int>, factors: float list) (table, items) ->
+                    let items = items |> List.map (fun (i, _, column, value) -> i, column, value)
+
+                    match groupedEqualitySelectivity statsOf table (items |> List.map (fun (_, c, v) -> c, v)) with
+                    | Some selectivity ->
+                        let indices = items |> List.map (fun (i, _, _) -> i) |> Set.ofList
+                        Set.union matched indices, selectivity :: factors
+                    | None -> matched, factors)
+                (Set.empty, [])
+
+        if Set.isEmpty matched then
+            computeConjunctSelectivity statsOf conjuncts
+        else
+            let residual =
+                conjuncts
+                |> List.indexed
+                |> List.filter (fun (i, _) -> not (Set.contains i matched))
+                |> List.map (fun (_, conjunct) -> selectivityLoop statsOf [] [ VisitConjunct conjunct ])
+
+            factors @ residual |> List.fold (*) 1.0
 
     /// 統計付きの列NDV。
     let private ndvOfName (stats: TableStats) (name: string) =

@@ -159,18 +159,23 @@ module internal ScanPlanner =
     let private likePrefixBounds (prefix: string) =
         Some(SqlValue.Text prefix), likeUpperOf prefix
 
+    /// LIKEパターンの先頭から、最初のワイルドカード（`%` / `_`）までを取り出す。
+    /// ワイルドカードが無ければパターン全体（`LIKE`は等値と同じ）。
+    let private likeLiteralPrefixOf (pattern: string) =
+        let stop =
+            pattern
+            |> Seq.tryFindIndex (fun c -> c = '%' || c = '_')
+            |> Option.defaultValue pattern.Length
+
+        pattern.Substring(0, stop)
+
     /// LIKEのprefixから上下界を取り出す。
+    /// 途中にワイルドカードがあっても、その手前までは索引範囲で絞れる。
     let private likeBoundsOf (tn: string) (colName: string) (x: Expr) (p: Expr) =
         match colOf tn x, constantOf p with
         | Some n, Some(SqlValue.Text pattern) when SqlName.equal n colName ->
-            if
-                pattern.EndsWith "%"
-                && not (pattern.Contains "_")
-                && pattern.IndexOf "%" = pattern.Length - 1
-            then
-                Some(likePrefixBounds (pattern.Substring(0, pattern.Length - 1)))
-            else
-                None
+            let prefix = likeLiteralPrefixOf pattern
+            if prefix = "" then None else Some(likePrefixBounds prefix)
         | _ -> None
 
     /// 連言1つから上下界の更新候補を求める（無関係な述語はNone）。

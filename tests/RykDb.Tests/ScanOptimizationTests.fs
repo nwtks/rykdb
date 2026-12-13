@@ -597,3 +597,68 @@ let ``ScanOptimization: EXPLAINは統計があるときだけcostを出す`` () 
         let withStats = planText db3 "SELECT * FROM t WHERE id = 2"
         Assert.Contains("cost=", withStats)
         Assert.Contains("rows=", withStats)
+
+// ---------------------------------------------------------------------------
+// A9: 索引キーだけで足りる全走査（IndexOnlyScan）とLIKE prefix
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: 索引列だけのSELECTは索引キーだけで返す`` () =
+    withSession "a9-index-only"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, w INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
+        let db3 = exec db2 "INSERT INTO t VALUES (1,'a',10),(2,'b',20),(3,NULL,30)"
+
+        let plan = planText db3 "SELECT v FROM t"
+        Assert.Contains("IndexOnlyScan(ix_v)", plan)
+        Assert.DoesNotContain("+ Fetch", plan)
+
+        let values db =
+            query db "SELECT v FROM t"
+            |> _.Rows
+            |> Array.map (fun row ->
+                match row.[0] with
+                | SqlValue.Null -> None
+                | v -> Some(asText v))
+            |> Array.sort
+            |> Array.toList
+
+        Assert.Equal<Option<string> list>([ None; Some "a"; Some "b" ], values db3)
+
+        // 主キーだけ・索引に無い列はテーブル全走査のまま。
+        Assert.Contains("SeqScan", planText db3 "SELECT id FROM t")
+        Assert.DoesNotContain("IndexOnlyScan", planText db3 "SELECT id FROM t")
+        Assert.Contains("SeqScan", planText db3 "SELECT w FROM t")
+        Assert.DoesNotContain("IndexOnlyScan", planText db3 "SELECT w FROM t")
+
+        // transactionの未確定行も索引走査のマージで見える。
+        let db4 = exec db3 "BEGIN"
+        let db5 = exec db4 "INSERT INTO t VALUES (4,'c',40)"
+        let db6 = exec db5 "DELETE FROM t WHERE id = 1"
+        Assert.Equal<Option<string> list>([ None; Some "b"; Some "c" ], values db6)
+        let db7 = exec db6 "ROLLBACK"
+        Assert.Equal<Option<string> list>([ None; Some "a"; Some "b" ], values db7)
+
+[<Fact>]
+let ``ScanOptimization: LIKEは最初のワイルドカードまでを索引範囲にする`` () =
+    withSession "a9-like-prefix"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
+
+        let db3 =
+            exec db2 "INSERT INTO t VALUES (1,'abc'),(2,'abcd'),(3,'axc'),(4,'b'),(5,'')"
+
+        let plan = planText db3 "SELECT id FROM t WHERE v LIKE 'a_c%'"
+        Assert.Contains("IndexRangeScan(ix_v, 'a'..'b')", plan)
+        Assert.DoesNotContain("SeqScan", plan)
+
+        let ids db sql =
+            query db sql |> _.Rows |> Array.map (fun row -> asInt row.[0]) |> Array.sort
+
+        Assert.Equal<int64 array>([| 1L; 2L; 3L |], ids db3 "SELECT id FROM t WHERE v LIKE 'a_c%'")
+        Assert.Equal<int64 array>([| 1L; 2L |], ids db3 "SELECT id FROM t WHERE v LIKE 'ab%'")
+
+        // 先頭がワイルドカードなら索引範囲にはしない（全走査または索引の全走査）。
+        Assert.DoesNotContain("IndexRangeScan", planText db3 "SELECT id FROM t WHERE v LIKE '%bc'")
