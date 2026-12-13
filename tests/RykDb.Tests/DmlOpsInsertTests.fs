@@ -93,7 +93,7 @@ let private insertRow (store: RowStore) (schema: TableSchema) (txn: Transaction)
 let ``DmlOpsInsert.insert: INSERTは行を追加する`` () =
     withStore "ins" (fun store ->
         let mgr = TransactionManager.create ()
-        let mgr, txn = TransactionManager.beginTxn mgr
+        let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
 
         let txn, n =
             ok (
@@ -116,7 +116,7 @@ let ``DmlOpsInsert.insert: INSERTは行を追加する`` () =
 let ``DmlOpsInsert.insert: INSERTは列順を明示できる`` () =
     withStore "inscols" (fun store ->
         let mgr = TransactionManager.create ()
-        let mgr, txn = TransactionManager.beginTxn mgr
+        let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
 
         // name, idの順で渡す
         let txn, _ =
@@ -160,7 +160,7 @@ let ``DmlOpsInsert.insert: INSERTはDEFAULTで不足列を埋める`` () =
 
     withStore "ins-default" (fun store ->
         let mgr = TransactionManager.create ()
-        let mgr, txn = TransactionManager.beginTxn mgr
+        let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
 
         let txn, n =
             ok (DmlOpsInsert.insert schema (Some [ "id" ]) [ [ Expr.Literal(Literal.Int 1L) ] ] (ctxOf store txn))
@@ -175,7 +175,7 @@ let ``DmlOpsInsert.insert: INSERTはDEFAULTで不足列を埋める`` () =
 let ``DmlOpsInsert.insert: 索引エントリの値は空になる`` () =
     withStore "dml-index-empty" (fun store ->
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
         let txn = insertRow store usersWithEmailIndex txn (rowOf 1 "a@example.com" 10) |> ok
 
         let slots = Transaction.slotsOf (Keyspace.index "users_email") txn
@@ -220,7 +220,7 @@ let ``DmlOpsInsert.insert: NOT NULL制約違反は弾かれる`` () =
 
     withStore "dml-not-null" (fun store ->
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
         // emailがNULL
         let bad = [| SqlValue.Int 1L; SqlValue.Null; SqlValue.Int 20L |]
 
@@ -230,7 +230,7 @@ let ``DmlOpsInsert.insert: NOT NULL制約違反は弾かれる`` () =
 let ``DmlOpsInsert.insert: 同じINSERT文で主キーが重複したらエラー`` () =
     withStore "ins-pk-dup" (fun store ->
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
 
         let duplicate =
             [
@@ -277,7 +277,7 @@ let ``DmlOpsInsert.insert: INSERTは評価できないDEFAULTをエラーにす�
         }
 
     withStore "ins-default-bad" (fun store ->
-        let _, txn = TransactionManager.beginTxn (TransactionManager.create ())
+        let _, txn = ok (TransactionManager.beginTxnChecked (TransactionManager.create ()))
 
         // 値を渡していない列のDEFAULTは評価される。評価エラーはNULLで握り潰さない。
         expectError
@@ -292,7 +292,7 @@ let ``DmlOpsInsert.insert: INSERTの列数不一致はエラー`` () =
     withStore "insbad" (fun store ->
         let _ = ctxOf store
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
         let bad = [ [ Expr.Literal(Literal.Int 1L); Expr.Literal(Literal.String "x") ] ]
         expectError "列数不一致が OK になっています" (DmlOpsInsert.insert plainPeopleSchema (Some [ "id" ]) bad (ctxOf store txn)))
 
@@ -300,7 +300,7 @@ let ``DmlOpsInsert.insert: INSERTの列数不一致はエラー`` () =
 let ``DmlOpsInsert.insert: 列数が違う行は弾かれる`` () =
     withStore "dml-insert-width" (fun store ->
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
 
         expectErrorKind
             ErrorKind.SyntaxError
@@ -312,7 +312,7 @@ let ``DmlOpsInsert.insert: INSERTの値の評価失敗はエラー`` () =
     withStore "ins-eval" (fun store ->
         let _ = ctxOf store
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
 
         // 定数式として評価できない列参照
         let bad = [ [ col "nope" ] ]
@@ -323,7 +323,7 @@ let ``DmlOpsInsert.insert: INSERTの型強制失敗はエラー`` () =
     withStore "ins-coerce" (fun store ->
         let _ = ctxOf store
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
 
         // INTEGER列へ数値でない文字列は強制できない
         let bad = [ [ Expr.Literal(Literal.String "abc") ] ]
@@ -349,7 +349,7 @@ let ``DmlOpsInsert.insert: transaction上限を超えるとCapacityError`` () =
 let ``DmlOpsInsert.insertSelect: 選択結果の主キーが重複したらエラー`` () =
     withStore "ins-select-pk-dup" (fun store ->
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
 
         let source =
             Op.ofArray

@@ -435,12 +435,28 @@ module internal TransactionManager =
         }
 
     /// 指定した上限でtransactionを始める。
-    let beginTxnWithLimit (limit: int64 option) (manager: TransactionManager) =
+    let private beginTxnWithLimit (limit: int64 option) (manager: TransactionManager) =
         let txn = txnWithLimit limit manager
         registerTxn txn manager, txn
 
-    /// 現在の「DBの時刻」でtransactionを始める。
-    let beginTxn = beginTxnWithLimit None
+    /// TxnIdが枯渇していればエラー。
+    let private txnIdExhaustedError () =
+        DbError.capacity "Transaction IDが上限（UInt64.MaxValue）に達したため、新しいtransactionを開始できません"
+        |> err
+
+    /// TxnIdの飽和を検査してtransactionを始める。
+    /// <remarks>
+    /// `TxnId` は `Active` のキーなので、`UInt64.MaxValue` から回り込むと
+    /// 進行中のtransactionと衝突し得る。本番経路はこちらを使う。
+    /// </remarks>
+    let beginTxnCheckedWithLimit (limit: int64 option) (manager: TransactionManager) =
+        if uint64 manager.NextTxnId = System.UInt64.MaxValue then
+            txnIdExhaustedError ()
+        else
+            ret (beginTxnWithLimit limit manager)
+
+    /// TxnIdの飽和を検査してtransactionを始める。
+    let beginTxnChecked = beginTxnCheckedWithLimit None
 
     /// 読み取り専用transactionを始める（`BEGIN READ ONLY`）。
     /// <remarks>
@@ -448,10 +464,17 @@ module internal TransactionManager =
     /// repeatable readはsnapshot登録が保つ（`ActiveRegistrationKind.ReadOnlyTransaction`）。
     /// TxnIdだけは消費する（診断とリースの識別用）。
     /// </remarks>
-    let beginReadOnly (manager: TransactionManager) =
+    let private beginReadOnly (manager: TransactionManager) =
         let snap = snapshotOfManager manager
         let txn = Transaction.create manager.NextTxnId snap
         consumeTxnId manager, txn
+
+    /// TxnIdの飽和を検査して読み取り専用transactionを始める。
+    let beginReadOnlyChecked (manager: TransactionManager) =
+        if uint64 manager.NextTxnId = System.UInt64.MaxValue then
+            txnIdExhaustedError ()
+        else
+            ret (beginReadOnly manager)
 
     /// 多重集合に記録された最古のsnapshot（activeが無ければNone）。
     let private oldestCountedSnapshot (manager: TransactionManager) =

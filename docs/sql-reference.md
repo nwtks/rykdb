@@ -1540,7 +1540,10 @@ ok (session.Close())
 破棄する場合は`Rollback()`を呼ぶ。
 
 - `Close()`後の操作は`InternalError`。
+- 読み取り専用transactionの`Commit()` / `Rollback()`もDBを閉じた後はエラーになる
+  （接続ローカルは閉じる）。
 - `Close()`は進行中のtransactionをrollbackする。
+- `RecoverDurability()`はfsync失敗を回復する。成功すると以後の`Execute` / `TryOpenReader`が再び受け付けられる。
 - `Close()`せずに参照を失った`Session`のtransactionは、GC後の次の書き込み時に破棄される
   （二度とcommitできない。放置すると古いsnapshotがGC境界を止め続けるため）。
 - `Session`は`IDisposable`で、`Dispose()`と`Close()`は同じ経路。
@@ -1611,6 +1614,10 @@ fsyncの失敗後はSQLの`Execute` / `TryOpenReader`が同じエラーで拒否
 ライブラリAPIの`Begin()` / `Commit()` / `Rollback()` / `TableNames()` / `Close()`はこのゲートを受けない。
 autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー」になり得るため、
 エラーを受け取ってもその文が適用されていないとは限らない。
+
+`Session.RecoverDurability()`が成功すると失敗状態を解除できる。
+失敗状態ではWALが変わらないため、最後に失敗した位置をfsyncし直す。
+失敗位置が不明な場合はエラーになる。
 
 `BEGIN ISOLATION LEVEL` / `SET TRANSACTION` / `SAVEPOINT`は未対応。
 

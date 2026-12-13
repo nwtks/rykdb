@@ -450,7 +450,14 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         | Statement.Commit ->
             host.Commit state
             >>= fun (outcome, result) -> commitOutcome setState result outcome
-        | Statement.Rollback -> host.Rollback state
+        | Statement.Rollback ->
+            match host.Rollback state with
+            | Ok result -> Ok result
+            | Error e ->
+                if state.ReadOnly then
+                    setState TxnState.None
+
+                err e
         | Statement.Analyze(name, sample) when not (TxnState.inTransaction state) ->
             host.Analyze state (limitsOfBudget baseLimits budget) (name, sample)
         | stmt when TxnState.inTransaction state -> host.ExecuteLocal state (limitsOfBudget baseLimits budget) stmt
@@ -743,6 +750,18 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// WALへcommit済みのため書き込みは継続できるが、SSTable化が失敗している。
     member _.LastFlushError = host.Committed.Store.Engine.LastFlushError
 
+    /// fsync失敗からの回復を試みる。
+    /// <remarks>
+    /// fsync失敗後は `Execute` / `TryOpenReader` が同じエラーで拒否される。
+    /// この呼び出しが成功すると、失敗時点のWAL位置を同期し直して通常の書き込みへ戻る。
+    /// 失敗位置が不明な場合とClose後はエラーを返す。
+    /// </remarks>
+    member _.RecoverDurability() =
+        if isClosed () then
+            err (closedError ())
+        else
+            host.RecoverDurability()
+
     /// 直近のbackground compactionの失敗（成功したらNone）。
     /// 同期compactionで開いた場合は常にNone。
     member _.LastCompactionError =
@@ -843,11 +862,21 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// ROLLBACK。
     /// <remarks>
     /// transactionが無い場合は何もしない（自動rollback済みでも後始末を失敗させない）。
+    /// DBが閉じている場合でも、読み取り専用transactionは接続ローカルを閉じてからエラーを返す。
     /// </remarks>
     member _.Rollback() =
         lock writeGate (fun () ->
             currentLocal ()
-            >>= fun state -> host.Rollback state |> Result.map (fun (next, _) -> setLocalTxn next))
+            >>= fun state ->
+                match host.Rollback state with
+                | Ok(next, _) ->
+                    setLocalTxn next
+                    ret ()
+                | Error e ->
+                    if state.ReadOnly then
+                        setLocalTxn TxnState.None
+
+                    err e)
 
     /// このセッションを閉じる。
     /// <remarks>
@@ -867,7 +896,10 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
 
                 let rollback =
                     if TxnState.inTransaction state then
-                        host.Rollback state |> Result.map ignore
+                        match host.Rollback state with
+                        | Ok _ -> ret ()
+                        | Error _ when host.IsClosed -> ret ()
+                        | Error e -> err e
                     else
                         ret ()
 

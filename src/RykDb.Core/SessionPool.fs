@@ -36,11 +36,21 @@ type SessionPool private (host: DatabaseHost, options: SessionOptions) =
             |> Result.map (fun host -> new SessionPool(host, options))
 
     /// 接続用のSessionを作る。使い終わったら `Session.Close` する。
-    member _.CreateSession() =
+    /// <remarks>
+    /// `cancel` を渡すと、そのSessionの `SessionOptions.Cancel` を置き換える。
+    /// サーバのシャットダウン時に実行中の走査を止めるために使う。
+    /// </remarks>
+    member _.CreateSession(?cancel: System.Threading.CancellationToken) =
         lock gate (fun () ->
             match lifecycle with
             | PoolLifecycle.Closed -> err (DbError.internalError "SessionPoolは閉じられています")
-            | PoolLifecycle.Open -> ret (Session.Create(host, options, false)))
+            | PoolLifecycle.Open ->
+                let sessionOptions =
+                    match cancel with
+                    | Some token when token.CanBeCanceled -> { options with Cancel = token }
+                    | _ -> options
+
+                ret (Session.Create(host, sessionOptions, false)))
 
     /// DB全体を閉じる（接続中のSessionは以後エラーになる）。
     member _.Close() =

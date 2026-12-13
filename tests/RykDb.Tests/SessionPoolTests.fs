@@ -673,3 +673,25 @@ let ``SessionPool: 閉じた後の操作はエラーになる`` () =
         expectErrorKind ErrorKind.InternalError "Close 後の Execute" (session.Execute "SELECT 1")
         expectErrorKind ErrorKind.InternalError "閉じた pool の CreateSession" (pool.CreateSession())
         session.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: CreateSessionのキャンセルトークンはセッション既定になる`` () =
+    withPool "pool-cancel-token" (fun pool ->
+        use cts = new System.Threading.CancellationTokenSource()
+        let session = ok (pool.CreateSession(cancel = cts.Token))
+
+        try
+            ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+            |> ignore
+
+            let values = [ for i in 1..5000 -> sprintf "(%d, %d)" i i ] |> String.concat ","
+
+            ok (session.Execute(sprintf "INSERT INTO t VALUES %s" values)) |> ignore
+
+            cts.Cancel()
+
+            match session.Execute "SELECT COUNT(*) FROM t" with
+            | Ok r -> Assert.Fail(sprintf "キャンセルされずに完了しました: %A" r.Rows)
+            | Error e -> Assert.Equal(ErrorKind.Cancelled, e.Kind)
+        finally
+            session.Close() |> ignore)

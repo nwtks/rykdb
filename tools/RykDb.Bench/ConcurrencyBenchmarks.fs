@@ -72,10 +72,14 @@ type ConcurrencyBenchmarks() =
         System.Threading.Tasks.Task.WaitAll(tasks |> Array.map (fun t -> t :> System.Threading.Tasks.Task))
         tasks |> Array.sumBy (fun t -> t.Result)
 
+    /// 接続を順に使って `CommitsPerInvocation` 回のautocommitを行う。
     let runCommits (sessions: Session array) =
-        for session in sessions do
-            let id = nextId ()
-            exec session (sprintf "INSERT INTO w VALUES (%d, %d)" id id)
+        let perSession = CommitsPerInvocation / sessions.Length
+
+        for _ in 1..perSession do
+            for session in sessions do
+                let id = nextId ()
+                exec session (sprintf "INSERT INTO w VALUES (%d, %d)" id id)
 
     [<GlobalSetup>]
     member _.Setup() =

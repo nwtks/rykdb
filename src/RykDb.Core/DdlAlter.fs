@@ -94,9 +94,8 @@ module internal DdlAlter =
         (build: Transaction -> Result<Transaction, DbError>)
         (state: ExecState)
         =
-        let mgr, txn = TransactionManager.beginTxn state.Manager
-
         result {
+            let! mgr, txn = TransactionManager.beginTxnChecked state.Manager
             let! txn2 = build txn
 
             let! store, mgr2 =

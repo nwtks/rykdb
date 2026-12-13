@@ -81,6 +81,7 @@ type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<s
                 Version = Version.Empty
                 ManifestNumber = 0L<manifestNo>
                 ActiveSnapshot = 0UL
+                LastCommitSeqNo = 0UL
                 LastCompactionError = None
                 Generation = 0L
             }
@@ -267,7 +268,7 @@ let ``RowStore: keyspaceは1本のLSMの接頭辞で分離される`` () =
     withDir "rs7" (fun dir ->
         let store = RowStore.openStore dir |> ok
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
         let row = rowOf 1 "a@x.com" 1
         let txn = insertRow store txn usersWithEmailIndex row |> ok
         let store = commitInto store 1UL txn
@@ -295,7 +296,7 @@ let ``RowStore.scanKeys: 値を復号せずキーだけ返す`` () =
     withDir "rs-scan-keys" (fun dir ->
         let store = RowStore.openStore dir |> ok
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
         let row = rowOf 1 "a@x.com" 1
         let txn = insertRow store txn usersWithEmailIndex row |> ok
         let store = commitInto store 1UL txn
@@ -375,7 +376,7 @@ let ``RowStore.openStore: 開く途中で失敗してもロックを解放する
         // SSTableを1つ作って閉じる（closeがmemtableをflushする）。
         let store = ok (RowStore.openStore dir)
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
         let txn = insertRow store txn usersSchema (rowOf 1 "a@example.com" 10) |> ok
         let store = commitInto store 1UL txn
         ok (RowStore.close store)
@@ -464,7 +465,7 @@ let ``RowStore.commitToStoreWith: 別ハンドルのactive snapshotをGC境界�
                 NextSeqNo = 11UL
             }
 
-        let mgr, txn = TransactionManager.beginTxn mgr
+        let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
         let txn = Transaction.put "t:a" (intKey 1) (intRow 1) txn
 
         // 同じDBを開いた別ハンドルがsnapshot 5で読み始めている状態。
@@ -488,7 +489,7 @@ let ``RowStore.commitToStoreWith: 自分の登録はGC境界から除外する``
                 NextSeqNo = 11UL
             }
 
-        let mgr, txn = TransactionManager.beginTxn mgr
+        let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
         let txn = Transaction.put "t:a" (intKey 1) (intRow 1) txn
 
         // 自分（これからcommitするtransaction）の登録は除外し、他の登録だけを見る。
@@ -524,7 +525,7 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも全件を消す``
                 LastCommitSeqNo = 8201UL
             }
 
-        let mgr, _ = TransactionManager.beginTxn mgr
+        let mgr, _ = ok (TransactionManager.beginTxnChecked mgr)
         let store, _mgr = ok (RowStore.clearKeyspaceChunks mgr space store)
         let rows = ok (RowStore.scan space [||] 0 store) |> SstScan.toArray |> ok
         Assert.Empty rows)
@@ -560,7 +561,7 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも走査のハン�
                     LastCommitSeqNo = 8201UL
                 }
 
-            let mgr, _ = TransactionManager.beginTxn mgr
+            let mgr, _ = ok (TransactionManager.beginTxnChecked mgr)
             let store, _mgr = ok (RowStore.clearKeyspaceChunks mgr space store)
 
             // 走査のcontinuationが残っていれば、同じSSTableを排他で開けない。

@@ -20,7 +20,7 @@ let private commitInto (store: RowStore) (mgr: TransactionManager) (txn: Transac
 
 /// alice(20) / bob(30) の2行を入れてcommitする（UPDATEの土台）。
 let private seedPeople (store: RowStore) (mgr: TransactionManager) =
-    let mgr, txn = TransactionManager.beginTxn mgr
+    let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
 
     let txn, _ =
         ok (
@@ -160,7 +160,7 @@ let ``DmlOpsUpdate.updateWith: UPDATEはWHEREに合う行だけを変える`` ()
         let mgr0 = seedPeople store (TransactionManager.create ())
         // ageが25以上の行のageを1増やす。mgr0を引き継ぐ
         //（新しいTransactionManagerはSeqNoが1から始まり、更新が消える）。
-        let mgr1, txn1 = TransactionManager.beginTxn mgr0
+        let mgr1, txn1 = ok (TransactionManager.beginTxnChecked mgr0)
         let ctx = ctxOf store txn1
 
         let txn1, n =
@@ -186,11 +186,11 @@ let ``DmlOpsUpdate.updateWith: UPDATEはWHEREに合う行だけを変える`` ()
 let ``DmlOpsUpdate.updateWith: 索引列が変わらない更新では索引エントリを書かない`` () =
     withStore "dml-index-skip" (fun store ->
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
         let row = rowOf 1 "a@example.com" 10
         commitAt store 1UL (insertRow store usersWithEmailIndex txn row |> ok)
 
-        let _, updateTxn = TransactionManager.beginTxn mgr
+        let _, updateTxn = ok (TransactionManager.beginTxnChecked mgr)
 
         // email（索引列）はそのまま、ageだけ変える。
         let sameKey =
@@ -225,7 +225,7 @@ let ``DmlOpsUpdate.updateWith: UNIQUE検査は文開始時のスロットを1回
 
     withStore "upd-unique-slots" (fun store ->
         let mgr = TransactionManager.create ()
-        let mgr, txn = TransactionManager.beginTxn mgr
+        let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
 
         let rows =
             [ 1..40 ]
@@ -239,7 +239,7 @@ let ``DmlOpsUpdate.updateWith: UNIQUE検査は文開始時のスロットを1回
         let txn, _ = ok (DmlOpsInsert.insert schema None rows (ctxOf store txn))
         let mgr = commitInto store mgr txn
         // transactionに大量の索引スロットを持たせる。
-        let _, txn2 = TransactionManager.beginTxn mgr
+        let _, txn2 = ok (TransactionManager.beginTxnChecked mgr)
 
         let txn2 =
             [ 1..2000 ]

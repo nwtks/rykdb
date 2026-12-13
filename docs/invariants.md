@@ -240,6 +240,8 @@ Bits.Length = BitCount / 8
 - 自動`ANALYZE`は`Session.writeGate`の外で走るが、接続ローカルの状態（`TxnState`）を書き換えない
   （走査中のBEGIN / COMMIT / Closeを上書きしない。ANALYZE開始時に捕捉した状態を書き戻さない）。
 - `Close`は読み取りleaseが0になるまで待つ。接続の読み取り数は他接続の分を含まない。
+- 読み取りのsnapshot取得は、捕捉後に公開されたcommitを`LastCommitSeqNo`で検出して取り直す（INV-68）。
+- 放棄されたtransactionの回収は、書き込みだけでなく読み取りのsnapshot取得でも行う（INV-17/22）。
 
 担保: `Session.stateGate` / `Session.writeGate` / `DatabaseHost.stateGate` / `DatabaseHost.writeGate`、
 snapshot登録の種別（`Transaction` / `ReadOnlyTransaction` / `Statement`）、`TransactionExists`、`AcquireReadSnapshot`。
@@ -638,11 +640,17 @@ commitが適用済みなら、fsyncが失敗してもその結果を捨てない
 適用済みの結果と永続化エラーは区別して呼び出し元へ伝える。
 BEGIN / ROLLBACKと失敗した文はWALを進めないのでfsyncを待たない。
 
-担保: `DatabaseHost.serialized`の`(runの値, 永続化エラー)`、`CommitOutcome.CommittedUnsynced`、`Session`の接続ローカル更新。
+fsyncの失敗状態は`CommitDurability.Recover`（公開は`Session.RecoverDurability`）で解除できる。
+失敗状態では新しいcommitを受け付けないためWALは変わっておらず、
+最後に失敗した位置をfsyncし直せば永続化は回復する。失敗位置が不明なら回復できない。
+
+担保: `DatabaseHost.serialized`の`(runの値, 永続化エラー)`、`CommitOutcome.CommittedUnsynced`、`Session`の接続ローカル更新、`CommitDurability.Recover`。
 
 回帰テストは`DatabaseHost: fsync失敗のCOMMITは適用済みをCommittedUnsyncedで返す`、
 `DatabaseHost: fsync失敗後もBEGINとROLLBACKは成功する`、
-`Session: fsync失敗のCOMMITはtransactionを閉じてからエラーを返す`を検査する。
+`Session: fsync失敗のCOMMITはtransactionを閉じてからエラーを返す`、
+`DatabaseHost: fsync失敗後でもRecoverDurabilityで書き込みを再開できる`、
+`CommitDurability: Recoverは最後に失敗した位置を同期し直す`を検査する。
 
 ### INV-47: 集約後の式はGROUP BY値と集約値だけを参照できる
 
@@ -972,11 +980,15 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
 
 読み取りのVersion pinは、捕捉したsnapshotと整合しなければならない。
 捕捉後にcommitが入ったVersionをpinした場合は、leaseを返してcommitted stateを取り直す。
-`ActiveSnapshot = 0`は全版を残すため対象外とする。
+判定は`PublishedState.LastCommitSeqNo`（公開済みcommitの単調増加値）で行う。
+`ActiveSnapshot`は新しい登録で下がる（非単調）ため、境界の比較だけでは
+「高い境界でcompactionした後に登録で境界が下がった」場合を見落とす。
+`ActiveSnapshot = 0`の全版保持でも、commit SeqNoが進んでいれば取り直す。
 
-担保: `DatabaseHost.snapshotNeedsRetry`、`AcquireReadSnapshotWith`。
+担保: `DatabaseHost.snapshotNeedsRetry`、`AcquireReadSnapshotWith`、`PublishedState.LastCommitSeqNo`。
 
-回帰: `DatabaseHost: 読み取りsnapshotはcapture後のcommitを検出して取り直す`。
+回帰: `DatabaseHost: 読み取りsnapshotはcapture後のcommitを検出して取り直す` /
+`DatabaseHost: 読み取りsnapshotはGC境界が下がっても捕捉後のcommitを取り直す`。
 
 ### INV-70: ANALYZEは書き込みとDDLを止めず、適用時にカタログを再検証する
 
@@ -1173,6 +1185,16 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 `キャンセル: SessionOptionsのトークンはSELECTにも効く` /
 `キャンセル: キャンセル済みトークンでも構文エラーは構文エラーになる` /
 `Op.cancellable: 間隔ごとに確認し、キャンセル済みならCancelledを返す`。
+
+### INV-79: TxnIdの飽和を検出してtransactionを開始しない
+
+`TxnId`は`Active`のキーなので、`UInt64.MaxValue`から回り込むと進行中のtransactionと衝突し得る。
+本番経路は`beginTxnChecked` / `beginReadOnlyChecked` / `beginTxnCheckedWithLimit`を使い、
+`NextTxnId = UInt64.MaxValue`なら`CapacityError`にする。
+
+担保: `TransactionManager.beginTxnChecked` / `beginReadOnlyChecked`。
+
+回帰: `TransactionManager.beginTxnChecked: TxnIdが上限ならCapacityError`。
 
 ## 既知の未対応
 

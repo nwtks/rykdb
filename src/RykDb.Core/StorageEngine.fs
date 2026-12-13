@@ -596,6 +596,7 @@ module internal StorageEngine =
             Version = engine.Version
             ManifestNumber = engine.ManifestNumber
             ActiveSnapshot = engine.ActiveSnapshot
+            LastCommitSeqNo = lastSeqNoOf engine
             LastCompactionError = None
             Generation = 0L
         }

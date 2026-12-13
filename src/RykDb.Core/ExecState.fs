@@ -433,10 +433,10 @@ module internal ExecState =
         (chunk: 'a list)
         (st: ExecState)
         =
-        let mgr, txn =
-            TransactionManager.beginTxnWithLimit (System.Int64.MaxValue |> Some) st.Manager
-
         result {
+            let! mgr, txn =
+                TransactionManager.beginTxnCheckedWithLimit (System.Int64.MaxValue |> Some) st.Manager
+
             let! txn2 = foldOk apply txn chunk
 
             let! store, mgr2 =

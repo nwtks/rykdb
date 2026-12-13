@@ -97,6 +97,12 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         | true, txnId -> drainAbandoned abandoned true (TransactionManager.abortId txnId manager)
         | _ -> manager, changed
 
+    /// 放棄されたtransactionをmanagerから外す（無ければNone）。
+    let reclaimAbandonedManager (manager: TransactionManager) =
+        match drainAbandoned abandoned false manager with
+        | manager, true -> Some manager
+        | _, false -> None
+
     /// 放棄された接続のtransactionをmanagerから外す（`writeGate` の内側で呼ぶ）。
     /// <remarks>
     /// 接続がCloseされずにGCされるとそのtransactionは二度とcommitできない。
@@ -104,12 +110,12 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     /// finalizerはキューに積むだけなのでgateで止まらない。`abortId` は冪等。
     /// </remarks>
     let reclaimAbandoned (current: Committed) =
-        match drainAbandoned abandoned false current.Manager with
-        | manager, true ->
+        match reclaimAbandonedManager current.Manager with
+        | Some manager ->
             let next = { current with Manager = manager }
             publish next
             next
-        | _, false -> current
+        | None -> current
 
     /// run前後のWAL状態からfsync待ちの位置を求める。
     let walPositionOf (before: Committed) (after: Committed) =
@@ -177,11 +183,24 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         }
 
     /// 読み取り開始を記録し、確定状態を返す（Close後はエラー）。
+    /// <remarks>
+    /// 読み取り時にも放棄されたtransactionを回収する。
+    /// 書き込みが続かないワークロードでも `Active` とGC境界に古いsnapshotが残らない。
+    /// 回収はstateGateの内側で行い、確定状態の更新と同時に公開する。
+    /// </remarks>
     let enterRead () =
         lock stateGate (fun () ->
             match lifecycle with
             | HostLifecycle.Closed _ -> Error(closedError ())
             | HostLifecycle.Running state ->
+                let state =
+                    match reclaimAbandonedManager state.Manager with
+                    | Some manager ->
+                        let next = { state with Manager = manager }
+                        lifecycle <- HostLifecycle.Running next
+                        next
+                    | None -> state
+
                 readers <- readers + 1
                 Ok state)
 
@@ -217,17 +236,18 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
 
         registration, lease
 
-    /// pinしたVersionのGC境界が、捕捉したsnapshotより後のcommitを示すか。
+    /// pinしたVersionが、捕捉したsnapshotより後の書き込みを公開しているか。
     /// <remarks>
-    /// commitは `ActiveSnapshot = commitSeq + 1` 以上を公開する。
-    /// captureの後にcommitが公開された場合だけ、そのVersionは捕捉時のsnapshotに
-    /// 必要な版をGCで落としている可能性がある。
-    /// 0は「全版を残す」なので常に安全側とする。
+    /// `LastCommitSeqNo`は公開済みcommitの単調増加値なので、
+    /// 「捕捉後にcommitが公開されたか」を境界の増減に関係なく検出できる。
+    /// `ActiveSnapshot`は新しい登録で下がる（非単調）ため、これだけでは
+    /// 「高い境界でGCした後に境界が下がった」場合を見落とす。
+    /// GC境界の比較は防御として残す（0は「全版を残す」なので安全側）。
     /// </remarks>
     let snapshotNeedsRetry (capturedSeq: uint64) (published: PublishedState) =
-        published.ActiveSnapshot <> 0UL
-        && capturedSeq <> System.UInt64.MaxValue
-        && published.ActiveSnapshot > capturedSeq + 1UL
+        capturedSeq <> System.UInt64.MaxValue
+        && (published.LastCommitSeqNo > capturedSeq
+            || published.ActiveSnapshot <> 0UL && published.ActiveSnapshot > capturedSeq + 1UL)
 
     /// 捕捉したsnapshotが古ければpinを解放して再試行する。
     let retryIfStale (state: Committed) (store: RowStore) (versionLease: System.IDisposable) =
@@ -330,20 +350,22 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
 
     /// transactionとsnapshot登録を作る（読み取り専用はActiveに入れない）。
     let beginTransaction (root: string) (readOnly: bool) (current: Committed) =
-        let mgr, txn =
+        let begun =
             if readOnly then
-                TransactionManager.beginReadOnly current.Manager
+                TransactionManager.beginReadOnlyChecked current.Manager
             else
-                TransactionManager.beginTxn current.Manager
+                TransactionManager.beginTxnChecked current.Manager
 
-        let kind =
-            if readOnly then
-                ActiveRegistrationKind.ReadOnlyTransaction
-            else
-                ActiveRegistrationKind.Transaction
+        begun
+        >>= fun (mgr, txn) ->
+            let kind =
+                if readOnly then
+                    ActiveRegistrationKind.ReadOnlyTransaction
+                else
+                    ActiveRegistrationKind.Transaction
 
-        let registration = current.Store.Runtime.Register(root, txn.Snapshot.SeqNo, kind)
-        mgr, txn, registration
+            let registration = current.Store.Runtime.Register(root, txn.Snapshot.SeqNo, kind)
+            ret (mgr, txn, registration)
 
     /// BEGIN直後の接続ローカル状態を作る。
     let beginLocalState (fresh: Catalog) (txn: Transaction) (lease: RegistrationLease) (readOnly: bool) =
@@ -370,18 +392,18 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         (current: Committed)
         =
         current.Store.Runtime.WithShared(fun () ->
-            let mgr, txn, registration = beginTransaction root readOnly current
-
-            match Catalog.load current.Store with
-            | Error e ->
-                current.Store.Runtime.Unregister registration
-                err e
-            | Ok fresh ->
-                let lease = RegistrationLease(registration, (fun () -> abandoned.Enqueue txn.TxnId))
-                let next = { current with Manager = mgr }
-                publish next
-                let nextLocal = beginLocalState fresh txn lease readOnly
-                ret (next, (nextLocal, StatementResult.Empty)))
+            beginTransaction root readOnly current
+            >>= fun (mgr, txn, registration) ->
+                match Catalog.load current.Store with
+                | Error e ->
+                    current.Store.Runtime.Unregister registration
+                    err e
+                | Ok fresh ->
+                    let lease = RegistrationLease(registration, (fun () -> abandoned.Enqueue txn.TxnId))
+                    let next = { current with Manager = mgr }
+                    publish next
+                    let nextLocal = beginLocalState fresh txn lease readOnly
+                    ret (next, (nextLocal, StatementResult.Empty)))
 
     /// 接続のleaseを解放し、transactionの結果を確定状態へ公開する。
     let releaseAndPublish (local: TxnState) (next: ExecState) =
@@ -463,8 +485,23 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
             | HostLifecycle.Running state
             | HostLifecycle.Closed state -> state)
 
+    /// 閉じているか。
+    member _.IsClosed =
+        lock stateGate (fun () ->
+            match lifecycle with
+            | HostLifecycle.Closed _ -> true
+            | HostLifecycle.Running _ -> false)
+
     /// 永続化（WALのfsync）の失敗。失敗後は全接続がエラーを返す。
     member _.DurabilityFailure = durability.Failure
+
+    /// fsyncの失敗を回復する（最後に失敗したWAL位置を同じ手順で同期し直す）。
+    /// 成功すると以後の書き込みが再び受け付けられる。Close後はエラー。
+    member this.RecoverDurability() =
+        if this.IsClosed then
+            err (closedError ())
+        else
+            durability.Recover()
 
     /// 読み取り用のcommitted stateとVersion全ファイルのpinを1回で返す
     /// （返したleaseをDisposeするまでGCから守る）。
@@ -549,7 +586,11 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         | None -> err (DbError.internalError "コミットするtransactionがありません")
         | Some _ when local.ReadOnly ->
             local.Lease |> Option.iter _.Release()
-            ret (CommitOutcome.Committed TxnState.None, StatementResult.Empty)
+
+            match snapshot () with
+            | HostLifecycle.Closed _ ->
+                ret (CommitOutcome.RolledBack(TxnState.None, closedError ()), StatementResult.Empty)
+            | HostLifecycle.Running _ -> ret (CommitOutcome.Committed TxnState.None, StatementResult.Empty)
         | Some _ ->
             serialized (commitResultOf local)
             >>= fun (outcome, result as value, durability) ->
@@ -568,7 +609,10 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         | None -> ret (local, StatementResult.Empty)
         | Some _ when local.ReadOnly ->
             local.Lease |> Option.iter _.Release()
-            ret (TxnState.None, StatementResult.Empty)
+
+            match snapshot () with
+            | HostLifecycle.Closed _ -> err (closedError ())
+            | HostLifecycle.Running _ -> ret (TxnState.None, StatementResult.Empty)
         | Some _ -> serialized (rollbackResultOf local) |> Result.map fst
 
     /// DB全体を閉じる

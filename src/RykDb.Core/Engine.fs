@@ -153,15 +153,16 @@ module internal Engine =
         if state.Active.IsSome then
             err (DbError.internalError "transaction中のSELECTはRowReaderで開けません")
         else
-            let mgr, txn = TransactionManager.beginTxn state.Manager
-            let registration, owns = selectRegistration txn state existing
-            let startState = selectStartState mgr registration state
+            TransactionManager.beginTxnChecked state.Manager
+            >>= fun (mgr, txn) ->
+                let registration, owns = selectRegistration txn state existing
+                let startState = selectStartState mgr registration state
 
-            try
-                openSelectRun budget cancel decorrelate startState txn registration owns stmt state
-            with _ ->
-                unregisterIfOwned registration owns state
-                reraise ()
+                try
+                    openSelectRun budget cancel decorrelate startState txn registration owns stmt state
+                with _ ->
+                    unregisterIfOwned registration owns state
+                    reraise ()
 
     /// SELECTの計画だけを組み立てる（実行しない）。
     /// <remarks>
@@ -611,16 +612,17 @@ module internal Engine =
                 let running = state.Pending |> Option.defaultValue activeTxn
                 runStatement limits running state stmt
         | None ->
-            let mgr, txn = TransactionManager.beginTxn state.Manager
-            let isReadOnly = isReadOnlyStatement stmt
+            TransactionManager.beginTxnChecked state.Manager
+            >>= fun (mgr, txn) ->
+                let isReadOnly = isReadOnlyStatement stmt
 
-            let run () =
-                runImplicitStatement limits stmt isReadOnly mgr txn state
+                let run () =
+                    runImplicitStatement limits stmt isReadOnly mgr txn state
 
-            if isDdlStatement stmt || isReadOnly then
-                run ()
-            else
-                state.Store.Runtime.WithShared run
+                if isDdlStatement stmt || isReadOnly then
+                    run ()
+                else
+                    state.Store.Runtime.WithShared run
 
     /// 読み取り経路用: 単純なSELECTは計画キャッシュを使う。
     /// transaction中やキャッシュ対象外は通常経路へ。
@@ -632,15 +634,16 @@ module internal Engine =
         =
         match stmt, state.Active with
         | Statement.Select sel, None when cacheableSelect sel ->
-            let mgr, txn = TransactionManager.beginTxn state.Manager
-            let registration, owns = selectRegistration txn state state.Registration
-            let startState = selectStartState mgr registration state
+            TransactionManager.beginTxnChecked state.Manager
+            >>= fun (mgr, txn) ->
+                let registration, owns = selectRegistration txn state state.Registration
+                let startState = selectStartState mgr registration state
 
-            try
-                runSelectWithCache limits (Some cache) (box stmt) sel txn startState
-                |> Result.map (fun (_, result) -> state, result)
-            finally
-                unregisterIfOwned registration owns state
+                try
+                    runSelectWithCache limits (Some cache) (box stmt) sel txn startState
+                    |> Result.map (fun (_, result) -> state, result)
+                finally
+                    unregisterIfOwned registration owns state
         | _ -> executeStatementWithLimits limits stmt state
 
     /// 接続のtransaction登録を解除する。

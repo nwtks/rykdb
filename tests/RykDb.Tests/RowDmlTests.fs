@@ -139,7 +139,7 @@ let private ageIndex =
 let ``RowDml.scanByPrimaryKeyRange: 上限を超える行と範囲外の書き込みは結果に混ざらない`` () =
     withStore "dml-range-txn" (fun store ->
         let mgr = TransactionManager.create ()
-        let _, txn0 = TransactionManager.beginTxn mgr
+        let _, txn0 = ok (TransactionManager.beginTxnChecked mgr)
 
         let txn0 =
             [ 1; 2; 3; 4; 5 ]
@@ -152,7 +152,7 @@ let ``RowDml.scanByPrimaryKeyRange: 上限を超える行と範囲外の書き�
         commitInto store 1UL txn0
 
         // 範囲の外（5の削除、0 / 6の追加）も同じtransactionに積む。
-        let _, txn1 = TransactionManager.beginTxn mgr
+        let _, txn1 = ok (TransactionManager.beginTxnChecked mgr)
 
         let txn1 =
             deleteRow store usersWithEmailIndex txn1 (rowOf 5 "u5@example.com" 5) |> ok
@@ -185,7 +185,7 @@ let ``RowDml.scanByPrimaryKeyRange: 上限を超える行と範囲外の書き�
 let ``RowDml.scanByIndexPrefix: 索引キーから索引列と主キーを復元する`` () =
     withStore "dml-index-row" (fun store ->
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
 
         let txn =
             [ 1, "a@example.com", 10; 2, "b@example.com", 20 ]
@@ -219,7 +219,7 @@ let ``RowDml.scanByIndexPrefix: 索引キーから索引列と主キーを復元
 let ``RowDml.scanByIndexPrefix: マスクした列はUnloadedになる`` () =
     withStore "dml-index-mask" (fun store ->
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
         let txn = insertRow store usersWithEmailIndex txn (rowOf 1 "a@example.com" 10) |> ok
         commitInto store 1UL txn
 
@@ -247,7 +247,7 @@ let ``RowDml.scanByIndexPrefix: マスクした列はUnloadedになる`` () =
 let ``RowDml.scanByIndexPrefix: transactionの索引書き込みもキーでoverlayする`` () =
     withStore "dml-index-txn" (fun store ->
         let mgr = TransactionManager.create ()
-        let _, txn = TransactionManager.beginTxn mgr
+        let _, txn = ok (TransactionManager.beginTxnChecked mgr)
         let txn = insertRow store usersWithEmailIndex txn (rowOf 1 "a@example.com" 10) |> ok
 
         let rows =
@@ -272,7 +272,7 @@ let ``RowDml.scanByIndexPrefix: transactionの索引書き込みもキーでover
 let ``RowDml.scanByIndexPrefix: storeのキーより前の書き込みを先に返す`` () =
     withStore "dml-index-prefix-replay" (fun store ->
         let mgr = TransactionManager.create ()
-        let _, txn0 = TransactionManager.beginTxn mgr
+        let _, txn0 = ok (TransactionManager.beginTxnChecked mgr)
 
         let txn0 =
             insertRow store usersWithAgeIndex txn0 (rowOf 2 "u2@example.com" 15) |> ok
@@ -281,7 +281,7 @@ let ``RowDml.scanByIndexPrefix: storeのキーより前の書き込みを先に�
 
         // 同じ索引値で主キーが小さい行をtransactionに積む
         // （storeの索引キーより前になるので、storeを先読みして戻す必要がある）。
-        let _, txn1 = TransactionManager.beginTxn mgr
+        let _, txn1 = ok (TransactionManager.beginTxnChecked mgr)
 
         let txn1 =
             insertRow store usersWithAgeIndex txn1 (rowOf 1 "u1@example.com" 15) |> ok
@@ -343,7 +343,7 @@ let ``RowDml.scanByIndexPrefix: 索引キーの復号に失敗しても走査を
         let store = openStoreWith dir (DiskStorageEngine engine :> IStorageEngine)
 
         // prefixだけの不正なスロット（行の復号でCorruptionError）を先頭に置く。
-        let _, txn = TransactionManager.beginTxn (TransactionManager.create ())
+        let _, txn = ok (TransactionManager.beginTxnChecked (TransactionManager.create ()))
         let prefix = ok (KeyBuilder.ofValues [ SqlValue.Text "a" ])
 
         let slots =
@@ -382,7 +382,7 @@ let ``RowDml.scanByIndexPrefix: 索引キーの復号に失敗しても走査を
 let ``RowDml.scanByIndexRange: transactionの索引書き込みをstoreのキー間に挿入する`` () =
     withStore "dml-index-range-insert" (fun store ->
         let mgr = TransactionManager.create ()
-        let _, txn0 = TransactionManager.beginTxn mgr
+        let _, txn0 = ok (TransactionManager.beginTxnChecked mgr)
 
         let txn0 =
             [ 1, 10; 2, 20; 3, 30 ]
@@ -394,7 +394,7 @@ let ``RowDml.scanByIndexRange: transactionの索引書き込みをstoreのキー
 
         commitInto store 1UL txn0
 
-        let _, txn1 = TransactionManager.beginTxn mgr
+        let _, txn1 = ok (TransactionManager.beginTxnChecked mgr)
 
         let txn1 =
             insertRow store usersWithAgeIndex txn1 (rowOf 4 "u4@example.com" 15) |> ok
@@ -424,7 +424,7 @@ let ``RowDml.scanByIndexRange: transactionの索引書き込みをstoreのキー
 let ``RowDml.scanByIndexRange: 削除した行の索引エントリを残さずにoverlayする`` () =
     withStore "dml-index-range-delete" (fun store ->
         let mgr = TransactionManager.create ()
-        let _, txn0 = TransactionManager.beginTxn mgr
+        let _, txn0 = ok (TransactionManager.beginTxnChecked mgr)
 
         let txn0 =
             [ 1, 10; 2, 20; 3, 30 ]
@@ -436,14 +436,14 @@ let ``RowDml.scanByIndexRange: 削除した行の索引エントリを残さず�
 
         commitInto store 1UL txn0
 
-        let _, txn1 = TransactionManager.beginTxn mgr
+        let _, txn1 = ok (TransactionManager.beginTxnChecked mgr)
 
         let txn1 =
             deleteRow store usersWithAgeIndex txn1 (rowOf 2 "u2@example.com" 20) |> ok
 
         commitInto store 7UL txn1
 
-        let _, txn2 = TransactionManager.beginTxn mgr
+        let _, txn2 = ok (TransactionManager.beginTxnChecked mgr)
 
         let txn2 =
             insertRow store usersWithAgeIndex txn2 (rowOf 4 "u4@example.com" 25) |> ok

@@ -89,3 +89,77 @@ let ``CommitDurability: 同時待機でもfsyncは1回だけ`` () =
     System.Threading.Tasks.Task.WaitAll(tasks |> Array.map (fun t -> t :> System.Threading.Tasks.Task))
     tasks |> Array.iter (fun t -> ok t.Result)
     Assert.Equal(1, syncs)
+
+[<Fact>]
+let ``CommitDurability: Recoverは最後に失敗した位置を同期し直す`` () =
+    let mutable failSync = true
+    let targets = ResizeArray<WalState>()
+
+    let durable =
+        CommitDurability(fun target ->
+            targets.Add target
+
+            if failSync then
+                err (DbError.internalError "fsync failed")
+            else
+                ret ())
+
+    let failed = pos 50L 10
+    durable.Register failed
+    expectError "最初のfsyncは失敗する" (durable.Await failed)
+    Assert.True durable.Failure.IsSome
+
+    failSync <- false
+    ok (durable.Recover())
+    Assert.True durable.Failure.IsNone
+    Assert.Equal<WalState>(failed, targets.[targets.Count - 1])
+
+    // 回復後は通常のcommitを続けられる。
+    let next = pos 50L 20
+    durable.Register next
+    ok (durable.Await next)
+
+    // 失敗していないときのRecoverは何もしない。
+    ok (durable.Recover())
+
+[<Fact>]
+let ``CommitDurability: 失敗時に後から登録された位置もRecoverが覆う`` () =
+    let syncEntered = new System.Threading.ManualResetEventSlim false
+    let releaseSync = new System.Threading.ManualResetEventSlim false
+    let targets = ResizeArray<WalState>()
+    let mutable failSync = true
+
+    let durable =
+        CommitDurability(fun target ->
+            targets.Add target
+            syncEntered.Set()
+            releaseSync.Wait()
+
+            if failSync then
+                err (DbError.internalError "fsync failed")
+            else
+                ret ())
+
+    let first = pos 60L 10
+    let later = pos 60L 30
+    durable.Register first
+
+    let leader =
+        System.Threading.Tasks.Task.Factory.StartNew(
+            (fun () -> durable.Await first),
+            System.Threading.Tasks.TaskCreationOptions.LongRunning
+        )
+
+    Assert.True(syncEntered.Wait 5000, "fsync が始まりません")
+
+    // Leading 中に後から登録された位置は pending に残る。
+    durable.Register later
+    releaseSync.Set()
+    expectError "最初のfsyncは失敗する" leader.Result
+    Assert.True durable.Failure.IsSome
+
+    failSync <- false
+    ok (durable.Recover())
+    Assert.True durable.Failure.IsNone
+    // 失敗時の pending まで Recover が同期する。
+    Assert.Equal<WalState>(later, targets.[targets.Count - 1])

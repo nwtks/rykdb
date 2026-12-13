@@ -128,7 +128,7 @@ let ``Transaction.put / remove: Buffersに反映される`` () =
 [<Fact>]
 let ``Transaction.put: 同じtransaction内の二重書き込みは1件になる`` () =
     let mgr = TransactionManager.create ()
-    let _, txn = TransactionManager.beginTxn mgr
+    let _, txn = ok (TransactionManager.beginTxnChecked mgr)
     let txn = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] txn
     let txn = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 99L |] txn
     let batches, _ = Transaction.toEntries 1UL txn
@@ -225,16 +225,16 @@ let ``Transaction.writeKeys: 書き込みキーを返す`` () =
 [<Fact>]
 let ``Transaction: read-onlyなtransactionはkeysが空`` () =
     let mgr = TransactionManager.create ()
-    let _, txn = TransactionManager.beginTxn mgr
+    let _, txn = ok (TransactionManager.beginTxnChecked mgr)
     Assert.Empty(Transaction.writeKeys txn)
 
 [<Fact>]
 let ``Transaction.putAdvisory: 競合キーにもLastCommittedにも入らない`` () =
     let mgr0 = TransactionManager.create ()
     // readerが居る間はLastCommittedが掃除されないので、履歴に残るかを見られる。
-    let mgr1, reader = TransactionManager.beginTxn mgr0
-    let mgr2, txnA = TransactionManager.beginTxn mgr1
-    let mgr3, txnB = TransactionManager.beginTxn mgr2
+    let mgr1, reader = ok (TransactionManager.beginTxnChecked mgr0)
+    let mgr2, txnA = ok (TransactionManager.beginTxnChecked mgr1)
+    let mgr3, txnB = ok (TransactionManager.beginTxnChecked mgr2)
     let key = [| 1uy |]
     let txnA = Transaction.putAdvisory "c:stats:t" key [| SqlValue.Int 1L |] txnA
     let txnB = Transaction.putAdvisory "c:stats:t" key [| SqlValue.Int 2L |] txnB
@@ -261,7 +261,7 @@ let ``TransactionManager.activeSnapshot: 最古のactive snapshotを返す`` () 
     // activeが無ければ「次のSeqNo」
     Assert.Equal<uint64>(1UL, TransactionManager.activeSnapshot mgr)
 
-    let mgr1, t1 = TransactionManager.beginTxn mgr
+    let mgr1, t1 = ok (TransactionManager.beginTxnChecked mgr)
     Assert.Equal<uint64>(0UL, TransactionManager.activeSnapshot mgr1)
 
     let t1 = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] t1
@@ -269,8 +269,8 @@ let ``TransactionManager.activeSnapshot: 最古のactive snapshotを返す`` () 
     Assert.Equal<uint64>(2UL, TransactionManager.activeSnapshot mgr2)
 
     // t2 (snapshot 1) が残っている間は、t3がcommitしても境界は1のまま
-    let mgr3, t2 = TransactionManager.beginTxn mgr2
-    let mgr4, t3 = TransactionManager.beginTxn mgr3
+    let mgr3, t2 = ok (TransactionManager.beginTxnChecked mgr2)
+    let mgr4, t3 = ok (TransactionManager.beginTxnChecked mgr3)
     let t3 = Transaction.put "t:y" [| 2uy |] [| SqlValue.Int 2L |] t3
     let mgr5, _, _ = TransactionManager.commit t3 mgr4 |> ok
     Assert.Equal<uint64>(1UL, TransactionManager.activeSnapshot mgr5)
@@ -289,8 +289,8 @@ let ``TransactionManager.activeSnapshot: 最古のactive snapshotを返す`` () 
 [<Fact>]
 let ``TransactionManager.status: 長いtransactionがある間はLastCommittedのキー数が見える`` () =
     let mgr = TransactionManager.create ()
-    let mgr, reader = TransactionManager.beginTxn mgr
-    let mgr, writer = TransactionManager.beginTxn mgr
+    let mgr, reader = ok (TransactionManager.beginTxnChecked mgr)
+    let mgr, writer = ok (TransactionManager.beginTxnChecked mgr)
     let writer = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] writer
     let mgr, commitSeq, _ = ok (TransactionManager.commit writer mgr)
     let observed = TransactionManager.status mgr
@@ -302,7 +302,7 @@ let ``TransactionManager.status: 長いtransactionがある間はLastCommitted�
 
     // readerを捨てて次のcommitをすると、LastCommittedが掃除される
     let mgr = TransactionManager.abort reader mgr
-    let mgr, t = TransactionManager.beginTxn mgr
+    let mgr, t = ok (TransactionManager.beginTxnChecked mgr)
     let mgr, _, _ = ok (TransactionManager.commit t mgr)
     Assert.Equal(0, (TransactionManager.status mgr).LastCommittedKeys)
 
@@ -313,7 +313,7 @@ let ``TransactionManager.commit: バッファ上限を超えるとcommitでき�
             MaxTransactionBytes = 1L
         }
 
-    let mgr, txn = TransactionManager.beginTxn mgr
+    let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
     let txn = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] txn
     expectErrorKind ErrorKind.CapacityError "上限を超えた transaction を commit できてしまう" (TransactionManager.commit txn mgr)
 
@@ -326,7 +326,7 @@ let ``TransactionManager.commit: SeqNoの上限に達するとCapacityError`` ()
             LastCommitSeqNo = System.UInt64.MaxValue - 2UL
         }
 
-    let mgr, txn = TransactionManager.beginTxn mgr
+    let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
 
     let txn =
         txn
@@ -343,7 +343,7 @@ let ``TransactionManager.commit: SeqNoの上限に達するとCapacityError`` ()
             LastCommitSeqNo = System.UInt64.MaxValue - 3UL
         }
 
-    let mgr, txn = TransactionManager.beginTxn mgr
+    let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
 
     let txn =
         txn
@@ -354,15 +354,15 @@ let ``TransactionManager.commit: SeqNoの上限に達するとCapacityError`` ()
     Assert.Equal<uint64>(System.UInt64.MaxValue - 1UL, commitSeq)
     Assert.Equal<uint64>(System.UInt64.MaxValue, mgr.NextSeqNo)
 
-    let mgr, txn = TransactionManager.beginTxn mgr
+    let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
     let txn = Transaction.put "t:x" [| 3uy |] [| SqlValue.Int 3L |] txn
     expectErrorKind ErrorKind.CapacityError "NextSeqNo が上限のときに commit できてしまう" (TransactionManager.commit txn mgr)
 
 [<Fact>]
 let ``TransactionManager.commit: 解放したUNIQUE予約は競合しない`` () =
     let mgr0 = TransactionManager.create ()
-    let mgr1, txnA = TransactionManager.beginTxn mgr0
-    let mgr2, txnB = TransactionManager.beginTxn mgr1
+    let mgr1, txnA = ok (TransactionManager.beginTxnChecked mgr0)
+    let mgr2, txnB = ok (TransactionManager.beginTxnChecked mgr1)
     let keyX = KeyBuilder.ofValues [| SqlValue.Text "x" |] |> ok
     let keyY = KeyBuilder.ofValues [| SqlValue.Text "y" |] |> ok
 
@@ -380,8 +380,8 @@ let ``TransactionManager.commit: 解放したUNIQUE予約は競合しない`` ()
 [<Fact>]
 let ``TransactionManager.commit: UNIQUEの論理予約が競合する`` () =
     let mgr0 = TransactionManager.create ()
-    let mgr1, txnA = TransactionManager.beginTxn mgr0
-    let mgr2, txnB = TransactionManager.beginTxn mgr1
+    let mgr1, txnA = ok (TransactionManager.beginTxnChecked mgr0)
+    let mgr2, txnB = ok (TransactionManager.beginTxnChecked mgr1)
     let key = KeyBuilder.ofValues [| SqlValue.Text "x@example.com" |] |> ok
     let txnA = Transaction.reserveUnique "idx_email" key txnA
     let txnB = Transaction.reserveUnique "idx_email" key txnB
@@ -396,7 +396,7 @@ let ``TransactionManager.commit: commit済みSeqNoを表す`` () =
     let mgr = TransactionManager.create ()
     Assert.Equal<uint64>(0UL, currentSeqNo mgr)
 
-    let mgr, txn = TransactionManager.beginTxn mgr
+    let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
     let txn = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] txn
     let mgr, seq1, _ = TransactionManager.commit txn mgr |> ok
     let snap = snapshot mgr
@@ -407,13 +407,13 @@ let ``TransactionManager.commit: commit済みSeqNoを表す`` () =
 [<Fact>]
 let ``TransactionManager.commit: 同じキーを2つのtransactionが書くと後者がConflictError`` () =
     let mgr = TransactionManager.create ()
-    let mgr, t1 = TransactionManager.beginTxn mgr
+    let mgr, t1 = ok (TransactionManager.beginTxnChecked mgr)
     let t1 = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] t1
     let mgr, _, _ = TransactionManager.commit t1 mgr |> ok
     // t2はsnapshotを撮ってからt3に同じキーを書かれた
-    let mgr, t2 = TransactionManager.beginTxn mgr
+    let mgr, t2 = ok (TransactionManager.beginTxnChecked mgr)
     let t2 = Transaction.put "t:y" [| 1uy |] [| SqlValue.Int 2L |] t2
-    let mgr, t3 = TransactionManager.beginTxn mgr
+    let mgr, t3 = ok (TransactionManager.beginTxnChecked mgr)
     let t3 = Transaction.put "t:y" [| 1uy |] [| SqlValue.Int 3L |] t3
     let mgr, _, _ = TransactionManager.commit t3 mgr |> ok
     expectErrorKind ErrorKind.ConflictError "write-write 競合を検出できなかった" (TransactionManager.commit t2 mgr)
@@ -421,8 +421,8 @@ let ``TransactionManager.commit: 同じキーを2つのtransactionが書くと�
 [<Fact>]
 let ``TransactionManager.commit: 競合メッセージはkeyspaceの内訳を示す`` () =
     let mgr0 = TransactionManager.create ()
-    let mgr1, txnA = TransactionManager.beginTxn mgr0
-    let mgr2, txnB = TransactionManager.beginTxn mgr1
+    let mgr1, txnA = ok (TransactionManager.beginTxnChecked mgr0)
+    let mgr2, txnB = ok (TransactionManager.beginTxnChecked mgr1)
     let txnA = Transaction.put "t:people" [| 1uy |] [| SqlValue.Int 1L |] txnA
     let txnB = Transaction.put "t:people" [| 1uy |] [| SqlValue.Int 2L |] txnB
     let mgr3, _, _ = ok (TransactionManager.commit txnA mgr2)
@@ -434,10 +434,10 @@ let ``TransactionManager.commit: 競合メッセージはkeyspaceの内訳を示
 let ``TransactionManager.commit: 別keyspaceの同じキーは衝突しない`` () =
     // 論理keyspaceが違えば物理キーも接頭辞で分かれるので衝突しない
     let mgr = TransactionManager.create ()
-    let mgr, t1 = TransactionManager.beginTxn mgr
+    let mgr, t1 = ok (TransactionManager.beginTxnChecked mgr)
     let t1 = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] t1
     let mgr, seq1, _ = TransactionManager.commit t1 mgr |> ok
-    let mgr, t2 = TransactionManager.beginTxn mgr
+    let mgr, t2 = ok (TransactionManager.beginTxnChecked mgr)
     let t2 = Transaction.put "i:x" [| 1uy |] [| SqlValue.Int 2L |] t2
     let _, seq2, _ = TransactionManager.commit t2 mgr |> ok
     Assert.True(seq2 > seq1)
@@ -451,10 +451,10 @@ let ``TransactionManager.commit: 履歴の上限を超えると古いsnapshotの
             MaxLastCommittedKeys = 3
         }
 
-    let mgr, old = TransactionManager.beginTxn mgr
+    let mgr, old = ok (TransactionManager.beginTxnChecked mgr)
 
     let commitKey i (mgr: TransactionManager) =
-        let mgr, t = TransactionManager.beginTxn mgr
+        let mgr, t = ok (TransactionManager.beginTxnChecked mgr)
         let t = Transaction.put "t:x" [| byte i |] [| SqlValue.Int(int64 i) |] t
         let mgr, _, _ = ok (TransactionManager.commit t mgr)
         mgr
@@ -471,14 +471,14 @@ let ``TransactionManager.commit: 履歴の上限を超えると古いsnapshotの
     | Error e -> Assert.Equal<ErrorKind>(ErrorKind.ConflictError, e.Kind)
 
     // floorを超えた新しいtransactionは通常どおりcommitできる。
-    let mgr, t = TransactionManager.beginTxn mgr
+    let mgr, t = ok (TransactionManager.beginTxnChecked mgr)
     let t = Transaction.put "t:x" [| 10uy |] [| SqlValue.Int 10L |] t
     TransactionManager.commit t mgr |> ok |> ignore
 
 [<Fact>]
 let ``TransactionManager.commit: activeが無ければcommit直後にLastCommittedを捨てる`` () =
     let mgr = TransactionManager.create ()
-    let mgr, t1 = TransactionManager.beginTxn mgr
+    let mgr, t1 = ok (TransactionManager.beginTxnChecked mgr)
     let t1 = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] t1
     let mgr, seq1, _ = TransactionManager.commit t1 mgr |> ok
     // 衝突し得るactiveなtransactionが居ないので、commit直後に捨てられる
@@ -486,12 +486,12 @@ let ``TransactionManager.commit: activeが無ければcommit直後にLastCommitt
     Assert.Equal<uint64>(seq1, mgr.LastCommitSeqNo)
 
     // 次のcommitでも空のまま
-    let mgr, t2 = TransactionManager.beginTxn mgr
+    let mgr, t2 = ok (TransactionManager.beginTxnChecked mgr)
     let mgr, _, _ = TransactionManager.commit t2 mgr |> ok
     Assert.Equal<int>(0, mgr.LastCommitted.Count)
 
     // commit済みキーへの後続の書き込みは競合しない（snapshotがcommit後）
-    let mgr, t3 = TransactionManager.beginTxn mgr
+    let mgr, t3 = ok (TransactionManager.beginTxnChecked mgr)
     let t3 = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 2L |] t3
     let mgr, seq3, _ = TransactionManager.commit t3 mgr |> ok
     Assert.True(seq3 > seq1)
@@ -500,22 +500,22 @@ let ``TransactionManager.commit: activeが無ければcommit直後にLastCommitt
 [<Fact>]
 let ``TransactionManager.commit: 古いsnapshotのtransactionが居る間は掃除しない`` () =
     let mgr = TransactionManager.create ()
-    let mgr, old = TransactionManager.beginTxn mgr
-    let mgr, t = TransactionManager.beginTxn mgr
+    let mgr, old = ok (TransactionManager.beginTxnChecked mgr)
+    let mgr, t = ok (TransactionManager.beginTxnChecked mgr)
     let w = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] t
-    let mgr, _, _ = TransactionManager.commit w mgr |> ok
+    let mgr, _, _ = ok (TransactionManager.commit w mgr)
     // old (snapshot 0) が生きている間は、衝突検出のために版を残す
     Assert.True(mgr.LastCommitted.ContainsKey(Transaction.conflictKey "t:x" [| 1uy |]))
 
     let mgr = TransactionManager.abort old mgr
-    let mgr, t2 = TransactionManager.beginTxn mgr
+    let mgr, t2 = ok (TransactionManager.beginTxnChecked mgr)
     let mgr, _, _ = TransactionManager.commit t2 mgr |> ok
     Assert.Equal<int>(0, mgr.LastCommitted.Count)
 
 [<Fact>]
 let ``TransactionManager.commit: abort済みtransactionのcommitはエラー`` () =
     let mgr = TransactionManager.create ()
-    let mgr, txn = TransactionManager.beginTxn mgr
+    let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
     let mgr = TransactionManager.abort txn mgr
     // Activeから消えているので内部エラーになる
     expectErrorKind ErrorKind.InternalError "abort 済みの commit" (TransactionManager.commit txn mgr)
@@ -523,8 +523,8 @@ let ``TransactionManager.commit: abort済みtransactionのcommitはエラー`` (
 [<Fact>]
 let ``TransactionManager.abortId: snapshotの多重集合からも外れる`` () =
     let mgr = TransactionManager.create ()
-    let mgr, a = TransactionManager.beginTxn mgr
-    let mgr, b = TransactionManager.beginTxn mgr
+    let mgr, a = ok (TransactionManager.beginTxnChecked mgr)
+    let mgr, b = ok (TransactionManager.beginTxnChecked mgr)
     Assert.Equal<uint64>(a.Snapshot.SeqNo, (TransactionManager.status mgr).OldestActiveSnapshot)
     validate mgr |> ok
 
@@ -540,8 +540,8 @@ let ``TransactionManager.abortId: snapshotの多重集合からも外れる`` ()
 [<Fact>]
 let ``TransactionManager.abort: 最後のactiveをabortすると境界が進む`` () =
     let mgr = TransactionManager.create ()
-    let mgr, a = TransactionManager.beginTxn mgr
-    let mgr, b = TransactionManager.beginTxn mgr
+    let mgr, a = ok (TransactionManager.beginTxnChecked mgr)
+    let mgr, b = ok (TransactionManager.beginTxnChecked mgr)
     let w = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] a
     let mgr, _, _ = ok (TransactionManager.commit w mgr)
     // bは同じsnapshotのままなので境界は変わらない。
@@ -555,7 +555,7 @@ let ``TransactionManager.abort: 最後のactiveをabortすると境界が進む`
 [<Fact>]
 let ``TransactionManager.abortId: 存在しないTxnIdは無視し、activeだけを外す`` () =
     let mgr = TransactionManager.create ()
-    let mgr, txn = TransactionManager.beginTxn mgr
+    let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
     // 未登録のTxnId（放棄されたtransactionの二重通知など）は何もしない
     let untouched = TransactionManager.abortId (txn.TxnId + 100UL<txnId>) mgr
     Assert.Equal(1, untouched.Active.Count)
@@ -564,7 +564,7 @@ let ``TransactionManager.abortId: 存在しないTxnIdは無視し、activeだ�
 [<Fact>]
 let ``TransactionManager.abort: abortは何も残さない`` () =
     let mgr = TransactionManager.create ()
-    let mgr, txn = TransactionManager.beginTxn mgr
+    let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
     let txn = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] txn
     Assert.Equal(1, activeCount mgr)
 
@@ -588,7 +588,8 @@ let ``TransactionManager: NextSeqNoの逆転を検出`` () =
 
 [<Fact>]
 let ``TransactionManager: Activeのsnapshotが未来なら検出`` () =
-    let mgr, txn = TransactionManager.beginTxn (TransactionManager.create ())
+    let mgr, txn =
+        ok (TransactionManager.beginTxnChecked (TransactionManager.create ()))
 
     let broken =
         { mgr with
@@ -624,7 +625,7 @@ let ``TransactionManager: begin/put/commit/abortを繰り返しても不変条�
     for _ in 1..200 do
         match random.Next 3 with
         | 0 ->
-            let next, txn = TransactionManager.beginTxn mgr
+            let next, txn = ok (TransactionManager.beginTxnChecked mgr)
             mgr <- next
             active <- txn :: active
         | 1 ->
@@ -646,3 +647,30 @@ let ``TransactionManager: begin/put/commit/abortを繰り返しても不変条�
             | [] -> ()
 
         ok (validate mgr) |> ignore
+
+[<Fact>]
+let ``TransactionManager.beginTxnChecked: TxnIdが上限ならCapacityError`` () =
+    let exhausted =
+        { TransactionManager.create () with
+            NextTxnId = System.UInt64.MaxValue * 1UL<txnId>
+        }
+
+    expectErrorKind
+        ErrorKind.CapacityError
+        "書き込みtransactionの飽和を検出しませんでした"
+        (TransactionManager.beginTxnChecked exhausted)
+
+    expectErrorKind
+        ErrorKind.CapacityError
+        "読み取り専用transactionの飽和を検出しませんでした"
+        (TransactionManager.beginReadOnlyChecked exhausted)
+
+    // 上限の1つ手前までは開始できる。
+    let remaining =
+        { TransactionManager.create () with
+            NextTxnId = (System.UInt64.MaxValue - 1UL) * 1UL<txnId>
+        }
+
+    let mgr, txn = ok (TransactionManager.beginTxnChecked remaining)
+    Assert.Equal<TxnId>((System.UInt64.MaxValue - 1UL) * 1UL<txnId>, txn.TxnId)
+    Assert.Equal<TxnId>(System.UInt64.MaxValue * 1UL<txnId>, mgr.NextTxnId)

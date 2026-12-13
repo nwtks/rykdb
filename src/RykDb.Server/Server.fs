@@ -159,8 +159,13 @@ let private handleClientSession (onLog: string -> unit) (session: Session) (clie
 /// 切断時は `Session.Close` がその接続のtransactionをrollbackするので、
 /// 他接続のtransactionを巻き戻すことはない。
 /// </remarks>
-let private handleClient (onLog: string -> unit) (pool: SessionPool) (client: System.Net.Sockets.TcpClient) =
-    match pool.CreateSession() with
+let private handleClient
+    (onLog: string -> unit)
+    (pool: SessionPool)
+    (cancel: System.Threading.CancellationToken)
+    (client: System.Net.Sockets.TcpClient)
+    =
+    match pool.CreateSession(cancel = cancel) with
     | Error e -> sprintf "接続用のSessionを作れません: %s" (DbError.toDisplayString e) |> onLog
     | Ok session ->
         try
@@ -174,13 +179,14 @@ let private handleClient (onLog: string -> unit) (pool: SessionPool) (client: Sy
 let private handleConnection
     (onLog: string -> unit)
     (pool: SessionPool)
+    (cancel: System.Threading.CancellationToken)
     (clients: System.Collections.Concurrent.ConcurrentDictionary<int, System.Net.Sockets.TcpClient>)
     (handlers: System.Collections.Concurrent.ConcurrentDictionary<int, System.Threading.Tasks.Task>)
     (clientId: int)
     (client: System.Net.Sockets.TcpClient)
     =
     try
-        handleClient (fun m -> sprintf "[%d] %s" clientId m |> onLog) pool client
+        handleClient (fun m -> sprintf "[%d] %s" clientId m |> onLog) pool cancel client
     with ex ->
         sprintf "[%d] 例外: %s" clientId ex.Message |> onLog
 
@@ -205,6 +211,7 @@ let private acceptOne
     (pool: SessionPool)
     (listener: System.Net.Sockets.TcpListener)
     (onLog: string -> unit)
+    (cancel: System.Threading.CancellationToken)
     (clients: System.Collections.Concurrent.ConcurrentDictionary<int, System.Net.Sockets.TcpClient>)
     (handlers: System.Collections.Concurrent.ConcurrentDictionary<int, System.Threading.Tasks.Task>)
     =
@@ -218,16 +225,20 @@ let private acceptOne
 
     clients.[cid] <- client
     sprintf "[%d] 接続されました" cid |> onLog
-    handlers.[cid] <- System.Threading.Tasks.Task.Run(fun () -> handleConnection onLog pool clients handlers cid client)
+
+    handlers.[cid] <-
+        System.Threading.Tasks.Task.Run(fun () -> handleConnection onLog pool cancel clients handlers cid client)
 
 /// 停止処理（listener・クライアント・ハンドラ・poolの後始末）。
 let private shutdown
     (pool: SessionPool)
     (listener: System.Net.Sockets.TcpListener)
+    (queryCancel: System.Threading.CancellationTokenSource)
     (clients: System.Collections.Concurrent.ConcurrentDictionary<int, System.Net.Sockets.TcpClient>)
     (handlers: System.Collections.Concurrent.ConcurrentDictionary<int, System.Threading.Tasks.Task>)
     =
     listener.Stop()
+    queryCancel.Cancel()
 
     for client in clients.Values do
         try
@@ -262,9 +273,11 @@ let serve
     let handlers =
         System.Collections.Concurrent.ConcurrentDictionary<int, System.Threading.Tasks.Task>()
 
+    use queryCancel = new System.Threading.CancellationTokenSource()
+
     while not stop.IsCancellationRequested do
         try
-            acceptOne pool listener onLog clients handlers
+            acceptOne pool listener onLog queryCancel.Token clients handlers
         with
         | :? System.ObjectDisposedException -> ()
         | :? System.InvalidOperationException when stop.IsCancellationRequested -> ()
@@ -274,4 +287,4 @@ let serve
             if not stop.IsCancellationRequested then
                 sprintf "接続処理で例外: %s" ex.Message |> onLog
 
-    shutdown pool listener clients handlers
+    shutdown pool listener queryCancel clients handlers

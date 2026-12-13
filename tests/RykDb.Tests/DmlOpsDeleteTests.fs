@@ -20,7 +20,7 @@ let private commitInto (store: RowStore) (mgr: TransactionManager) (txn: Transac
 
 /// alice(20) / bob(30) の2行を入れてcommitする（DELETEの土台）。
 let private seedPeople (store: RowStore) (mgr: TransactionManager) =
-    let mgr, txn = TransactionManager.beginTxn mgr
+    let mgr, txn = ok (TransactionManager.beginTxnChecked mgr)
 
     let txn, _ =
         ok (
@@ -61,7 +61,7 @@ let ``DmlOpsDelete.deleteWith: DELETEはWHEREに合う行を消す`` () =
         // seedのTransactionManagerを引き継ぐ
         //（新しいTransactionManagerはSeqNoが1から始まり、tombstoneが消える）。
         let mgr0 = seedPeople store (TransactionManager.create ())
-        let mgr1, txn1 = TransactionManager.beginTxn mgr0
+        let mgr1, txn1 = ok (TransactionManager.beginTxnChecked mgr0)
         let ctx = ctxOf store txn1
 
         let txn2, n =

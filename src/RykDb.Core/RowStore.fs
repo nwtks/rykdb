@@ -170,14 +170,23 @@ module internal RowStore =
     let private activeSnapshotOf (activeSnapshot: uint64) (current: uint64) =
         if activeSnapshot = 0UL then current else activeSnapshot
 
-    /// GC境界だけを公開状態へ反映する。
-    let private publishedSnapshotOf (activeSnapshot: uint64) (current: PublishedState) =
+    /// commit SeqNoを公開状態へ反映する（0は現状維持、後退はさせない）。
+    let private lastCommitSeqNoOf (lastCommitSeqNo: uint64) (current: PublishedState) =
+        if lastCommitSeqNo = 0UL then
+            current.LastCommitSeqNo
+        else
+            max current.LastCommitSeqNo lastCommitSeqNo
+
+    /// GC境界とcommit SeqNoを公開状態へ反映する。
+    let private publishedSnapshotOf (lastCommitSeqNo: uint64) (activeSnapshot: uint64) (current: PublishedState) =
         { current with
             ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
+            LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
         }
 
-    /// flush後のVersion / manifest / GC境界を公開状態へ反映する。
+    /// flush後のVersion / manifest / GC境界 / commit SeqNoを公開状態へ反映する。
     let private publishedAfterFlushOf
+        (lastCommitSeqNo: uint64)
         (activeSnapshot: uint64)
         (flushedState: PublishedState)
         (current: PublishedState)
@@ -186,10 +195,16 @@ module internal RowStore =
             Version = flushedState.Version
             ManifestNumber = flushedState.ManifestNumber
             ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
+            LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
         }
 
-    /// 書き込み後の状態をflushして公開する（GC境界を明示的に受け取る）。
-    let private flushAndPublish (activeSnapshot: uint64) (bumped: IStorageEngine) (host: VersionCoordinator) =
+    /// 書き込み後の状態をflushして公開する（GC境界とcommit SeqNoを明示的に受け取る）。
+    let private flushAndPublish
+        (lastCommitSeqNo: uint64)
+        (activeSnapshot: uint64)
+        (bumped: IStorageEngine)
+        (host: VersionCoordinator)
+        =
         host.WithInstallGate(fun () ->
             let state = host.Current
             let hinted = bumped.WithHostState state
@@ -197,30 +212,39 @@ module internal RowStore =
             hinted.FlushIfNeeded host.AllocateFileNumber
             |> Result.map (fun (flushed, didFlush) ->
                 let flushedState = flushed.PublishedState
-                host.Publish(publishedAfterFlushOf activeSnapshot flushedState) |> ignore
+
+                host.Publish(publishedAfterFlushOf lastCommitSeqNo activeSnapshot flushedState)
+                |> ignore
+
                 flushed, didFlush))
 
     /// 書き込み後のengineをflushし、必要ならホストへ公開する。
-    let private afterWrite (activeSnapshot: uint64) (bumped: IStorageEngine) (store: RowStore) =
+    let private afterWrite
+        (lastCommitSeqNo: uint64)
+        (activeSnapshot: uint64)
+        (bumped: IStorageEngine)
+        (store: RowStore)
+        =
         match store.Host with
         | None ->
             match bumped.MaybeFlush() with
             | Ok(flushed, _) -> { store with Engine = flushed }
             | Error _ -> { store with Engine = bumped }
         | Some host ->
-            match flushAndPublish activeSnapshot bumped host with
+            match flushAndPublish lastCommitSeqNo activeSnapshot bumped host with
             | Ok(flushed, didFlush) ->
                 if didFlush || host.LastCompactionError.IsSome then
                     host.Signal()
 
                 { store with Engine = flushed }
             | Error _ ->
-                host.Publish(publishedSnapshotOf activeSnapshot) |> ignore
+                host.Publish(publishedSnapshotOf lastCommitSeqNo activeSnapshot) |> ignore
                 { store with Engine = bumped }
 
-    /// Entryを論理keyspaceの接頭辞付きで書き込む。
+    /// Entryを論理keyspaceの接頭辞付きで書き込む（commit SeqNoも公開状態へ反映する）。
     /// 複数keyspaceの書き込みも同じWALバッチに入るため、途中で分断されない。
-    let writeBatchesWithSnapshotWith
+    let private writeBatchesWithCommitSeqWith
+        (lastCommitSeqNo: uint64)
         (deferDurability: bool)
         (activeSnapshot: uint64)
         (batches: (string * Entry array) list)
@@ -236,7 +260,11 @@ module internal RowStore =
             writeEngineBatchOf deferDurability physicalEntries engine
             >>= fun updated ->
                 let bumped = bumpEngineSeqNo physicalEntries updated store
-                ret (afterWrite activeSnapshot bumped store)
+                ret (afterWrite lastCommitSeqNo activeSnapshot bumped store)
+
+    /// Entryを論理keyspaceの接頭辞付きで書き込む。
+    /// commit SeqNoを更新しない書き込み（カタログ保存・DDLの後始末）はこちらを使う。
+    let writeBatchesWithSnapshotWith = writeBatchesWithCommitSeqWith 0UL
 
     /// 自分のactive snapshotと他storeの最古snapshotの小さい方をGC境界にする。
     let private commitSnapshotOf
@@ -272,7 +300,9 @@ module internal RowStore =
                 let snapshot =
                     commitSnapshotOf root (TransactionManager.activeSnapshot manager) registration store
 
-                let! next = writeBatchesWithSnapshotWith deferDurability snapshot batches store
+                let! next =
+                    writeBatchesWithCommitSeqWith manager.LastCommitSeqNo deferDurability snapshot batches store
+
                 return next, manager
             })
 
@@ -473,15 +503,14 @@ module internal RowStore =
         (currentStore: RowStore)
         (currentMgr: TransactionManager)
         =
-        let mgr0, txn =
-            TransactionManager.beginTxnWithLimit (System.Int64.MaxValue |> Some) currentMgr
-
-        foldOk (fun t key -> ret (Transaction.remove space key t)) txn chunk
-        |> Result.bind (fun txn2 ->
-            TransactionManager.commit txn2 mgr0
-            |> Result.bind (fun (mgr1, _, batches) ->
-                writeBatchesWithSnapshotWith false 0UL batches currentStore
-                |> Result.map (fun store1 -> store1, mgr1)))
+        TransactionManager.beginTxnCheckedWithLimit (System.Int64.MaxValue |> Some) currentMgr
+        >>= fun (mgr0, txn) ->
+            foldOk (fun t key -> ret (Transaction.remove space key t)) txn chunk
+            |> Result.bind (fun txn2 ->
+                TransactionManager.commit txn2 mgr0
+                |> Result.bind (fun (mgr1, _, batches) ->
+                    writeBatchesWithCommitSeqWith mgr1.LastCommitSeqNo false 0UL batches currentStore
+                    |> Result.map (fun store1 -> store1, mgr1)))
 
     /// 1チャンクずつtombstoneを書き、次のキーから走査し直す（末尾再帰）。
     [<TailCall>]
@@ -572,8 +601,12 @@ module internal RowStore =
         if not options.BackgroundCompaction then
             None
         else
+            let published = PublishedState.initial engine.Version engine.ManifestNumber
+
             new VersionCoordinator(
-                PublishedState.initial engine.Version engine.ManifestNumber,
+                { published with
+                    LastCommitSeqNo = StorageEngine.lastSeqNoOf engine
+                },
                 (fun () -> runtime.OldestExcept(root, None)),
                 coordinatorStorageOf engine options
             )

@@ -743,6 +743,9 @@ type internal PublishedState =
         ManifestNumber: ManifestNumber
         /// commit時に更新されるGC境界。0は「全版を残す」。
         ActiveSnapshot: uint64
+        /// 最後に公開したcommitのSeqNo（読み取りsnapshotの再取得判定用）。
+        /// 0は未commit（起動直後）。
+        LastCommitSeqNo: uint64
         /// 直近のcompactionの失敗（成功したらNone）。
         LastCompactionError: DbError option
         /// publishのたびに増える世代番号。
@@ -750,12 +753,13 @@ type internal PublishedState =
     }
 
 module internal PublishedState =
-    /// 初期状態（Generation 0、GC境界0 = 全版を残す）。
+    /// 初期状態（Generation 0、GC境界0 = 全版を残す、commit SeqNo 0）。
     let initial (version: Version) (manifestNumber: ManifestNumber) =
         {
             Version = version
             ManifestNumber = manifestNumber
             ActiveSnapshot = 0UL
+            LastCommitSeqNo = 0UL
             LastCompactionError = None
             Generation = 0L
         }

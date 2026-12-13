@@ -202,6 +202,7 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
                 Version = Version.Empty
                 ManifestNumber = 0L<manifestNo>
                 ActiveSnapshot = 0UL
+                LastCommitSeqNo = 0UL
                 LastCompactionError = None
                 Generation = 0L
             }

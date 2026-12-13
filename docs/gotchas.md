@@ -749,11 +749,19 @@ pinしたVersionが捕捉時のsnapshotより後のGC境界を持ち得る。
 そのVersionでは、そのsnapshotで見えていた版が既に落ちている。
 
 `AcquireReadSnapshot`はcommitted stateを捕捉し、現在のVersionをpinし、
-`PublishedState.ActiveSnapshot`が捕捉したsnapshot + 1を超えていなければ採用する。
+`PublishedState.LastCommitSeqNo`が捕捉したsnapshotを超えていなければ採用する。
 超えていればleaseを返して取り直す（`DatabaseHost.snapshotNeedsRetry`）。
 文ごとのsnapshot登録は実行中だけではなく、バッチ全体の実行中をregistryへ固定する。
 
 文の終端でsnapshot登録とVersion pinを解放する。
+
+- ❌ `PublishedState.ActiveSnapshot`だけを見て「捕捉後のcommit」を判定する。
+  `ActiveSnapshot`は新しい登録で下がるため、境界 C+2 のcompactionが C の版を落とした後、
+  C+1 の登録で境界が C+1 に下がると、`C+1 > C+1` が偽になって取り直さない。
+  古いsnapshotで行が消える（実測: 一時テストで 0 行）。
+- ✅ `PublishedState.LastCommitSeqNo`（公開済みcommitの単調増加値）で判定する。
+  `ActiveSnapshot`の比較は防御として残す。
+- 回帰: `DatabaseHost: 読み取りsnapshotはGC境界が下がっても捕捉後のcommitを取り直す`。
 
 ### 8.5 background compaction
 
@@ -778,6 +786,12 @@ fsync失敗を待機者だけに返さず、失敗位置とエラーを共有す
 
 DDLのCatalog保存、backfill、DROP後始末はdeferred書き込みにする。
 Catalog保存をhost経由で行うと同じWAL位置を2回fsyncする。
+
+- ✅ fsync失敗は`CommitDurability.Recover`（公開は`Session.RecoverDurability`）で解除する。
+  失敗状態では書き込みを受け付けないのでWALは変わっておらず、
+  最後に失敗した位置をfsyncし直せば回復する。失敗位置が不明ならエラー。
+- 回帰: `DatabaseHost: fsync失敗後でもRecoverDurabilityで書き込みを再開できる` /
+  `CommitDurability: Recoverは最後に失敗した位置を同期し直す`。
 
 ### 8.7 Session境界の例外
 
@@ -827,6 +841,22 @@ snapshot登録も`try/finally`で解除する。
 - 回帰: `Session: 自動ANALYZEは走査中のBEGINを上書きしない`
   （テーブルkeyspaceの走査だけをゲートで止め、走査中の`Begin()`が終了後も`InTransaction`のままであることを検査する。
   修正を外すと落ちることを実測済み）。
+
+### 8.11 放棄transactionの回収とTxnIdの飽和
+
+- 回収は書き込み（`DatabaseHost.serialized`）だけでなく、読み取りのsnapshot取得
+  （`DatabaseHost.enterRead`）でも行う。書き込みが無いと`Active`が残り、GC境界が古いままになる。
+- `TxnId`は`UInt64.MaxValue`で回るので、本番経路は`beginTxnChecked` / `beginReadOnlyChecked`を使う。
+  上限なら`CapacityError`にして`Active`のキー衝突を防ぐ。
+
+回帰: `DatabaseHost: 放棄されたtransactionは読み取りでもmanagerから回収される` /
+`TransactionManager.beginTxnChecked: TxnIdが上限ならCapacityError`。
+
+### 8.12 サーバの停止とクエリのキャンセル
+
+- 停止時はまず接続が共有するキャンセルトークンをキャンセルする。
+  長い走査が`Cancelled`で終わり、読み取りleaseが解放されてから`SessionPool.Close`する。
+  キャンセルしないと、`host.Close`の読み取りdrainが走査の終了まで待ち続ける。
 
 ## 9. F#とビルド
 

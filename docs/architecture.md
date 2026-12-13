@@ -1603,6 +1603,11 @@ WAL追記が成功してもfsyncが失敗した場合、commitは適用済みだ
 （適用済みを捨ててErrorだけ返すと、接続ローカルが「transaction中」のままhostと分断する）。
 fsyncの失敗は`CommitDurability`が記憶し、以後のすべての操作が同じエラーで失敗する
 （SQLの`ROLLBACK`だけはtransactionを閉じるために受け付ける）。
+
+`CommitDurability.Recover`（公開は`Session.RecoverDurability`）は失敗状態を解除できる。
+失敗状態では新しいcommitを受け付けないためWALは変わっておらず、
+最後に失敗した位置を同じ手順でfsyncし直せば永続化は回復する。
+失敗位置が不明な場合（WAL位置の登録前の失敗）はエラーを返す。
 BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たない。
 
 ### 7.6 Sessionのtransactionモデル
@@ -1657,8 +1662,11 @@ BEGIN・COMMIT・ROLLBACK・DDL・Closeはホストの`writeGate`で直列化す
 
 読み取り時はcommitted stateとVersion pinを取得する。
 状態の捕捉とpinの間にcommitが入ると、pinしたVersionのGC境界が捕捉時のsnapshotより先へ進み得る。
-`AcquireReadSnapshot`はpinした`PublishedState.ActiveSnapshot`が`snapshot + 1`を超えていれば、
+`AcquireReadSnapshot`はpinした`PublishedState.LastCommitSeqNo`が捕捉したsnapshotを超えていれば、
 leaseを返してcommitted stateを取り直す。
+`ActiveSnapshot`は新しい登録で下がる（非単調）ため、境界の比較だけでは
+「高い境界でcompactionした後に登録で境界が下がった」場合を見落とす。
+`LastCommitSeqNo`は公開済みcommitの単調増加値なので、この後退に影響されない。
 取得を分けたままにすると間にcompactionが入り、必要な版が回収されるためである。
 
 `DatabaseHost`は読み取りleaseの数を数え、`Close`は0になるまで待ってからストアを閉じる。
@@ -1762,6 +1770,8 @@ WALとMANIFESTはプロセス間排他を持たない。
 - finalizerはキューに積むだけで、`writeGate`などのロックを取らない。
 - 次の書き込み（`DatabaseHost.serialized`）が`writeGate`の内側でキューを回収し、
   `TransactionManager.abortId`で`Active`から外してmanagerを公開する。
+- 回収は書き込みのほか、読み取りのsnapshot取得（`DatabaseHost.enterRead`）でも行う。
+  書き込みが続かないワークロードでも`Active`とGC境界に古いsnapshotが残らない。
 - `abortId`は冪等で、既にcommit/abort済みのTxnIdは無視される。
 - 明示的に解放済み（commit / rollback / Close）のリースは通知しない。
 
@@ -2141,6 +2151,8 @@ compaction workerの停止・memtableのflush・WALのfsync・ProcessLockの解�
 （WALの削除は次回起動時。詳細は§8.7）。
 
 Close後のExecute・BEGIN・COMMIT・ROLLBACKはエラーになる。
+読み取り専用transactionのCOMMITは`RolledBack`として接続ローカルを閉じ、
+ROLLBACKもローカルを閉じてからエラーを返す（閉じたDBに残るtransactionを残さない）。
 二重Closeはno-opである。
 
 ## 10. ファイルレイアウト
@@ -2191,6 +2203,7 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
   （`SessionOptions.Cancel`より優先。§5.2「キャンセルとタイムアウト」）。
 - `TryOpenReader`は単一SELECTを1行ずつ読み、結果上限を適用しない。
 - `Execute`は複数文を順に実行する。結果を返す文が1つだけならその結果、それ以外は`RowsAffected`の合計を返す。
+- `RecoverDurability()`はfsync失敗を回復する（§7.5）。失敗時点のWAL位置をfsyncし直す。
 
 ### 11.2 CLI REPL
 
@@ -2214,6 +2227,10 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 `-a`は待ち受けアドレスで、省略時は`127.0.0.1`になる。
 サーバは1接続1Taskで処理する。
 全接続で1つの`SessionPool`を共有し、接続ごとに専用の`Session`を作る。
+
+停止時は受付を止めて接続を閉じる前に、接続が共有するキャンセルトークンをキャンセルする。
+実行中の走査は`Cancelled`で終わり、読み取りleaseが解放されてから`SessionPool.Close`する
+（キャンセルしないと、長い走査が終わるまでCloseが待ち続ける）。
 
 応答形式は次のとおりである。
 

@@ -11,6 +11,13 @@ type private SyncStep =
     | SyncLead of WalState
     | SyncFail of DbError
 
+/// `Recover` の判断結果。
+[<RequireQualifiedAccess>]
+type private RecoverStep =
+    | RecoverNotNeeded
+    | RecoverLead of WalState
+    | RecoverFail of DbError
+
 /// グループコミットの進行状態。
 /// <remarks>
 /// `gate` の内側だけで遷移する。
@@ -24,7 +31,8 @@ type private SyncState =
     /// 先頭の待機者が `target` までfsyncしている。
     | Leading of WalState option * WalState * WalState option
     /// fsyncに失敗した（以後の全待機者に同じエラーを返す）。
-    | Failed of DbError
+    /// 2番目は失敗したWAL位置（不明ならNone）。`Recover` は同じ位置を同期し直す。
+    | Failed of DbError * WalState option
 
 /// 複数のcommitのWAL位置をまとめ、リーダーが1回だけfsyncする。
 /// 先に登録された位置を後から登録された位置が包含する場合、後者だけを同期すればよい。
@@ -60,7 +68,7 @@ type internal CommitDurability(sync: WalState -> Result<unit, DbError>) =
         let step =
             lock gate (fun () ->
                 match state with
-                | SyncState.Failed e -> SyncStep.SyncFail e
+                | SyncState.Failed(e, _) -> SyncStep.SyncFail e
                 | SyncState.Idle(synced, _) when covers pos synced -> SyncStep.SyncDone
                 | SyncState.Idle(synced, pending) ->
                     let target = laterOr pos pending
@@ -84,7 +92,13 @@ type internal CommitDurability(sync: WalState -> Result<unit, DbError>) =
                         match state with
                         | SyncState.Leading(synced, _, pending) -> SyncState.Idle(Some(laterOr target synced), pending)
                         | current -> current
-                    | Error e -> SyncState.Failed e
+                    | Error e ->
+                        let failed =
+                            match state with
+                            | SyncState.Leading(_, _, pending) -> laterOr target pending
+                            | _ -> target
+
+                        SyncState.Failed(e, Some failed)
 
                 System.Threading.Monitor.PulseAll gate)
 
@@ -94,7 +108,7 @@ type internal CommitDurability(sync: WalState -> Result<unit, DbError>) =
     member _.Failure =
         lock gate (fun () ->
             match state with
-            | SyncState.Failed e -> Some e
+            | SyncState.Failed(e, _) -> Some e
             | SyncState.Idle _
             | SyncState.Leading _ -> None)
 
@@ -114,6 +128,46 @@ type internal CommitDurability(sync: WalState -> Result<unit, DbError>) =
             | SyncState.Leading(synced, target, pending) ->
                 state <- SyncState.Leading(synced, target, Some(laterOr pos pending))
             | SyncState.Failed _ -> ())
+
+    /// 指定位置を同期し直して失敗状態を解除する。
+    /// <remarks>
+    /// 失敗状態では書き込みを受け付けないので、WALは失敗時から変わらない。
+    /// 最後に失敗した位置を同じ手順でfsyncし直せれば、永続化は回復する。
+    /// 失敗位置が不明（登録前の失敗）なら回復できない。
+    /// 既に失敗状態でなければ何もしない。
+    /// </remarks>
+    member _.Recover() =
+        let step =
+            lock gate (fun () ->
+                match state with
+                | SyncState.Failed(_, Some pos) ->
+                    state <- SyncState.Leading(None, pos, None)
+                    RecoverStep.RecoverLead pos
+                | SyncState.Failed(e, None) -> RecoverStep.RecoverFail e
+                | SyncState.Idle _
+                | SyncState.Leading _ -> RecoverStep.RecoverNotNeeded)
+
+        match step with
+        | RecoverStep.RecoverNotNeeded -> ret ()
+        | RecoverStep.RecoverFail e -> err e
+        | RecoverStep.RecoverLead pos ->
+            let result = sync pos
+
+            lock gate (fun () ->
+                state <-
+                    match result with
+                    | Ok() -> SyncState.Idle(Some pos, None)
+                    | Error e ->
+                        let failed =
+                            match state with
+                            | SyncState.Leading(_, _, pending) -> laterOr pos pending
+                            | _ -> pos
+
+                        SyncState.Failed(e, Some failed)
+
+                System.Threading.Monitor.PulseAll gate)
+
+            result
 
     /// 指定位置まで同期済みになるまで待つ。
     /// 最初の待機者がリーダーとなり、登録済みの最大位置まで同期する。

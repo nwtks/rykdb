@@ -480,7 +480,7 @@ let ``DatabaseHost: 上限を超えたtransactionのCOMMITも自動でrollback�
     let store = openStoreWith "" (memoryEngine ())
 
     let manager, txn =
-        TransactionManager.beginTxnWithLimit (Some 1L) (TransactionManager.create ())
+        ok (TransactionManager.beginTxnCheckedWithLimit (Some 1L) (TransactionManager.create ()))
 
     let txn = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] txn
 
@@ -629,6 +629,159 @@ let ``DatabaseHost: 読み取りsnapshotはcapture後のcommitを検出して取
         finally
             first.Close() |> ignore
             second.Close() |> ignore)
+
+[<Fact>]
+let ``DatabaseHost: 読み取りsnapshotはGC境界が下がっても捕捉後のcommitを取り直す`` () =
+    // 捕捉 C → commit C+1 → 境界 C+2 の compaction → C+1 の登録 → commit C+2（境界 C+1）
+    // の順でも、C の版が既にGC済みなら取り直さなければならない。
+    withDir "host-snapshot-retry-lowered" (fun dir ->
+        let engineOptions =
+            { StorageEngineOpenOptions.Default with
+                MemLimitBytes = Some 1
+                Compaction =
+                    { CompactionOptions.Defaults with
+                        L0CompactionTrigger = 1
+                    }
+            }
+
+        let options =
+            { RowStoreOptions.Background with
+                EngineOptions = engineOptions
+            }
+
+        let store = ok (RowStore.openStoreWithOptions options dir)
+        let host = ok (DatabaseHost.openWithStore dir store None)
+        let writer = Session.Create(host, SessionOptions.Default, false)
+        let holder = Session.Create(host, SessionOptions.Default, false)
+
+        try
+            ok (writer.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+            |> ignore
+
+            ok (writer.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
+            let captured = host.Committed.Manager.LastCommitSeqNo
+            let mutable first = true
+
+            let hook () =
+                if first then
+                    first <- false
+
+                    // C+1: v=11。GC境界は C+2 まで進む。
+                    ok (writer.Execute "UPDATE t SET v = 11 WHERE id = 1") |> ignore
+
+                    // 境界 C+2 の compaction で v=10（C の版）を落とす。
+                    for _ in 1..8 do
+                        host.Committed.Store.Host.Value.RunCycleOnce()
+
+                    // C+1 の登録で以後の commit の境界を C+1 に下げる。
+                    ok (holder.Begin()) |> ignore
+
+                    // C+2 を commit。published ActiveSnapshot は min(C+3, C+1) = C+1。
+                    ok (writer.Execute "UPDATE t SET v = 12 WHERE id = 1") |> ignore
+
+            let readState, registration, lease = ok (host.AcquireReadSnapshotWith(hook))
+
+            let stmt = ok (Parser.parseStatements "SELECT v FROM t WHERE id = 1") |> List.head
+
+            let state =
+                { ExecState.ofCommitted readState with
+                    Registration = Some registration
+                }
+
+            let _, result =
+                ok (Engine.executeStatementWithLimits ResultLimits.Unlimited stmt state)
+
+            lease.Dispose()
+            ok (holder.Rollback()) |> ignore
+
+            // 捕捉後の commit が公開されているので取り直し、最新の v=12 が見える。
+            Assert.True(
+                readState.Manager.LastCommitSeqNo > captured,
+                sprintf "snapshot が取り直されていません（captured=%d, returned=%d）" captured readState.Manager.LastCommitSeqNo
+            )
+
+            Assert.Equal(1, result.Rows.Length)
+            Assert.Equal<int64>(12L, asInt result.Rows.[0].[0])
+        finally
+            writer.Close() |> ignore
+            holder.Close() |> ignore
+            host.Close() |> ignore)
+
+[<Fact>]
+let ``DatabaseHost: 閉じた後の読み取り専用COMMITはエラーになりtransactionを閉じる`` () =
+    withDbHost "closed-readonly-commit" (fun host session ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (session.Begin(true)) |> ignore
+        ok (host.Close()) |> ignore
+
+        expectErrorKind ErrorKind.InternalError "Close後の読み取り専用COMMITが成功しました" (session.Commit())
+        Assert.False(session.InTransaction, "COMMIT後もtransaction中です"))
+
+[<Fact>]
+let ``DatabaseHost: 閉じた後の読み取り専用ROLLBACKはエラーになりtransactionを閉じる`` () =
+    withDbHost "closed-readonly-rollback" (fun host session ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (session.Begin(true)) |> ignore
+        ok (host.Close()) |> ignore
+
+        expectErrorKind ErrorKind.InternalError "Close後の読み取り専用ROLLBACKが成功しました" (session.Rollback())
+        Assert.False(session.InTransaction, "ROLLBACK後もtransaction中です"))
+
+[<Fact>]
+let ``DatabaseHost: 閉じた後の読み取り専用SQL ROLLBACKも接続ローカルを閉じる`` () =
+    withDbHost "closed-readonly-sql-rollback" (fun host session ->
+        ok (session.Execute "BEGIN READ ONLY") |> ignore
+        ok (host.Close()) |> ignore
+
+        expectErrorKind ErrorKind.InternalError "Close後のSQL ROLLBACKが成功しました" (session.Execute "ROLLBACK")
+        Assert.False(session.InTransaction, "SQL ROLLBACK後もtransaction中です"))
+
+[<Fact>]
+let ``DatabaseHost: 放棄されたtransactionは読み取りでもmanagerから回収される`` () =
+    withDbHost "reg-abandon-read" (fun host session ->
+        Assert.True(abandonTransaction host)
+        Assert.Equal(1, host.Committed.Manager.Active.Count)
+
+        collectGarbage ()
+        // 書き込みが無くても、読み取りの snapshot 取得で回収される。
+        ok (session.Execute "SELECT 1") |> ignore
+        Assert.True host.Committed.Manager.Active.IsEmpty)
+
+[<Fact>]
+let ``DatabaseHost: fsync失敗後でもRecoverDurabilityで書き込みを再開できる`` () =
+    withDir "durability-recover" (fun root ->
+        let mutable failSync = false
+
+        let durable =
+            CommitDurability(fun _ ->
+                if failSync then
+                    err (DbError.io (System.IO.IOException "fsync failed"))
+                else
+                    ret ())
+
+        let host = ok (DatabaseHost.openWith root (Some durable))
+
+        let execute local sql =
+            host.ExecuteNonTransaction local ResultLimits.Unlimited (parseOneOk sql)
+
+        try
+            ok (execute TxnState.None "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+            |> ignore
+
+            failSync <- true
+            expectError "fsync失敗の書き込み" (execute TxnState.None "INSERT INTO t VALUES (1, 10)")
+            Assert.True host.DurabilityFailure.IsSome
+
+            // 失敗後はWALが変わらないので、同じ位置をfsyncし直せば回復できる。
+            failSync <- false
+            ok (host.RecoverDurability())
+            Assert.True host.DurabilityFailure.IsNone
+
+            ok (execute TxnState.None "INSERT INTO t VALUES (2, 20)") |> ignore
+            let _, found = ok (execute TxnState.None "SELECT id FROM t WHERE v = 20")
+            Assert.Equal<int>(1, found.Rows.Length)
+        finally
+            host.Close() |> ignore)
 
 [<Fact>]
 let ``DatabaseHost: DDLの可否は文を跨ぐ明示transactionの登録だけで決まる`` () =
