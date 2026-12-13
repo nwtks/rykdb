@@ -954,6 +954,8 @@ NULL数とMCVの件数は標本の割合で全体へ線形スケールする。
 COMMITしたDMLが触った行数は`TableStats.Changes`に積む。
 `SessionOptions.AutoAnalyzeMinChanges`（既定1000）以上で行数の20%以上が変わったテーブルは、
 DML/COMMITの後に1テーブルだけ`ANALYZE SAMPLE 10000`を自動実行する（失敗しても文は成功のまま）。
+自動実行は`Session.writeGate`の外で走るが、接続ローカルの`TxnState`は書き換えない。
+ANALYZE開始時に捕捉した状態を書き戻すと、走査中に同じ接続で始まったBEGINやCOMMIT、Closeを上書きしてしまう。
 
 - 実行中の行数増減と変更行数は`TxnState.StatsDeltas`（接続ローカル）に持ち、
   明示transactionでもCOMMITまで文を跨いで残る

@@ -813,6 +813,21 @@ snapshot登録も`try/finally`で解除する。
 バッチの登録を文ごとに作り直すと、登録・解除のコストが倍になる。
 `SnapshotRegistry`はbucketを削除しないので、登録・解除にロックを取らない。
 
+### 8.10 自動ANALYZEは接続ローカルを書き戻さない
+
+自動`ANALYZE`は`Session.writeGate`の外で走る（文の実行が終わってから続けて実行するが、gateは文の実行だけを囲む）。
+
+- ❌ ANALYZE開始時に`currentLocal()`で捕捉した状態を、終了後に`setLocalTxn`で書き戻す。
+  走査中に同じ接続で`BEGIN`すると、捕捉済みの`Active = None`で上書きされ、
+  transactionが静かに失われる（以後のDMLがautocommitになり、COMMITは「コミットするtransactionがありません」）。
+  `COMMIT`の後に書き戻すと、managerから消えたtransactionが接続に復活する。
+  `Close`の後なら`LocalSession.Closed`を`Open`へ戻してしまう。
+- ✅ transaction外の`TxnState`は常に`None`（`StatsDeltas`は空）なので、
+  自動ANALYZEは接続ローカルを書かない。統計はホストの確定状態にだけ載る。
+- 回帰: `Session: 自動ANALYZEは走査中のBEGINを上書きしない`
+  （テーブルkeyspaceの走査だけをゲートで止め、走査中の`Begin()`が終了後も`InTransaction`のままであることを検査する。
+  修正を外すと落ちることを実測済み）。
+
 ## 9. F#とビルド
 
 ### 9.1名前衝突

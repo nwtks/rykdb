@@ -237,6 +237,8 @@ Bits.Length = BitCount / 8
 - 文を跨ぐ書き込み可能な明示transactionがある間はDDLを拒否する。
 - 読み取り・読み取り専用transaction・暗黙transactionはDDLの可否に影響せず、GC境界にだけ寄与する。
 - `BEGIN READ ONLY`は同じ接続の書き込み（DML・ANALYZE・DDL）を拒否し、他の接続のDDLを拒否も待ちもしない。
+- 自動`ANALYZE`は`Session.writeGate`の外で走るが、接続ローカルの状態（`TxnState`）を書き換えない
+  （走査中のBEGIN / COMMIT / Closeを上書きしない。ANALYZE開始時に捕捉した状態を書き戻さない）。
 - `Close`は読み取りleaseが0になるまで待つ。接続の読み取り数は他接続の分を含まない。
 
 担保: `Session.stateGate` / `Session.writeGate` / `DatabaseHost.stateGate` / `DatabaseHost.writeGate`、
@@ -245,7 +247,8 @@ snapshot登録の種別（`Transaction` / `ReadOnlyTransaction` / `Statement`）
 回帰テストは読み取り中の書き込み・書き込み中の読み取り・
 明示transaction中のSELECT / DMLが他の接続の書き込みを待たないこと・
 DDL排他中のSELECTとストリーミングSELECT・Close待ち（接続/host）・並行snapshot・同一Sessionの並行使用・
-BEGINが書き込みを待ちSELECTを待たないこと・読み取り専用transactionがDDLを拒否しないことを検査する。
+BEGINが書き込みを待ちSELECTを待たないこと・読み取り専用transactionがDDLを拒否しないこと・
+自動ANALYZEが走査中のBEGINを上書きしないことを検査する。
 ロック規約は決定的テストで検査し、ランダムなストレステストは行わない。
 
 ### INV-17: leaseの所有権

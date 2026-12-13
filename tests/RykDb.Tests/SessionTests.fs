@@ -91,6 +91,11 @@ type private EngineGates() =
     member val ScanEntered = new System.Threading.ManualResetEventSlim false
     member val WriteEntered = new System.Threading.ManualResetEventSlim false
 
+    /// 走査の開始キーを見てブロックするかを決めるフィルタ（既定はすべてブロック）。
+    member val ScanFilter: byte array -> bool = (fun _ -> true) with get, set
+
+    member this.ShouldBlockScan(startKey: byte array) = this.ScanFilter startKey
+
     member this.BlockScans() =
         this.ScanEntered.Reset()
         scanGate.Reset()
@@ -118,23 +123,31 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
 
         member _.ScanAtValues startKey limit visible needsValues =
-            gates.ScanEntered.Set()
-            gates.WaitScan()
+            if gates.ShouldBlockScan startKey then
+                gates.ScanEntered.Set()
+                gates.WaitScan()
+
             inner.ScanAtValues startKey limit visible needsValues
 
         member _.ScanAtMasked startKey limit mask visible =
-            gates.ScanEntered.Set()
-            gates.WaitScan()
+            if gates.ShouldBlockScan startKey then
+                gates.ScanEntered.Set()
+                gates.WaitScan()
+
             inner.ScanAtMasked startKey limit mask visible
 
         member _.ScanDescValues startKey endKey limit visible needsValues =
-            gates.ScanEntered.Set()
-            gates.WaitScan()
+            if gates.ShouldBlockScan(defaultArg startKey [||]) then
+                gates.ScanEntered.Set()
+                gates.WaitScan()
+
             inner.ScanDescValues startKey endKey limit visible needsValues
 
         member _.ScanDescMasked startKey endKey limit mask visible =
-            gates.ScanEntered.Set()
-            gates.WaitScan()
+            if gates.ShouldBlockScan(defaultArg startKey [||]) then
+                gates.ScanEntered.Set()
+                gates.WaitScan()
+
             inner.ScanDescMasked startKey endKey limit mask visible
 
         member _.WriteBatch entries =
@@ -1531,6 +1544,51 @@ let ``Session: パラメータでも主キー検索の計画になる`` () =
 
         let text = plan.Rows |> Array.map (fun row -> asText row.[0]) |> String.concat "\n"
         Assert.Contains("PkLookup(2)", text))
+
+[<Fact>]
+let ``Session: 自動ANALYZEは走査中のBEGINを上書きしない`` () =
+    // 自動ANALYZEはSession.writeGateの外で走る。ANALYZE開始時に捕捉した接続状態を
+    // 書き戻すと、走査中に始まったBEGINがActive=Noneで上書きされる。
+    let gates = EngineGates()
+    let root = "mem:" + System.Guid.NewGuid().ToString "N"
+    let store = openStoreWith "" (GatedEngine(gates, memoryEngine ()) :> IStorageEngine)
+
+    let options =
+        { SessionOptions.Default with
+            AutoAnalyzeMinChanges = 1L
+        }
+
+    let session = ok (Session.OpenWithStore(root, options, store))
+
+    try
+        ok (session.Execute "CREATE TABLE race (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (session.Execute "INSERT INTO race VALUES (1,1),(2,2),(3,3)") |> ignore
+        ok (session.Execute "ANALYZE") |> ignore
+
+        // ANALYZEのテーブル走査だけを止める（カタログの読み込みは通す）。
+        let tablePrefix = Keyspace.prefix "t:race"
+        gates.BlockScans()
+        gates.ScanFilter <- fun startKey -> KeyBuilder.startsWithPrefix startKey tablePrefix
+
+        let writer =
+            startDedicated (fun () -> session.Execute "INSERT INTO race VALUES (4,4)")
+
+        try
+            Assert.True(gates.ScanEntered.Wait 5000, "自動ANALYZEの走査が始まりません")
+            ok (session.Begin())
+            Assert.True(session.InTransaction, "BEGIN が効いていません")
+        finally
+            gates.ResumeScans()
+
+        Assert.True(writer.Wait 10000, "INSERT が完了しません")
+        ok writer.Result |> ignore
+        Assert.True(session.InTransaction, "自動ANALYZE が走査中の BEGIN を上書きしました")
+        ok (session.Rollback())
+    finally
+        gates.ResumeScans()
+        session.Close() |> ignore
 
 [<Fact>]
 let ``Session: 並行commitをCloseして再オープンしても読める`` () =

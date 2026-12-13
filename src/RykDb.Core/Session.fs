@@ -501,6 +501,14 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
 
     /// 統計が古ければ1テーブルだけ自動ANALYZEする。
     /// 失敗しても元の文の結果は変えない（次回以降に再試行する）。
+    /// <remarks>
+    /// 接続ローカル（`TxnState`）は書き換えない。
+    /// transaction外の状態は常に `TxnState.None`（`StatsDeltas` は空）で、
+    /// 統計の更新はホストの確定状態にだけ載る。
+    /// ここでANALYZE開始時に捕捉した状態を書き戻すと、
+    /// 走査中に同じ接続で始まったBEGINやCOMMIT、Closeを上書きしてしまう
+    /// （自動ANALYZEは `Session.writeGate` の外で走る）。
+    /// </remarks>
     let autoAnalyzeIfNeeded (baseLimits: ResultLimits) =
         currentLocal ()
         >>= fun state ->
@@ -511,9 +519,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                 | None -> ret ()
                 | Some table ->
                     match host.Analyze state (limitsOfBudget baseLimits initialBudget) (Some table, Some 10000) with
-                    | Ok(next, _) ->
-                        setLocalTxn next
-                        ret ()
+                    | Ok _ -> ret ()
                     | Error _ -> ret ()
 
     /// 接続内で文を直列化する経路。
