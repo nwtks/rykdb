@@ -76,26 +76,37 @@ module internal JoinBuild =
                 | Error _ -> None
             | None -> None)
 
+    /// 2つのキー配列の先頭から一致する要素数（末尾再帰）。
+    [<TailCall>]
+    let rec private commonPrefixCount (lower: SqlValue array) (i: int) (n: int) (u: SqlValue array) =
+        if i < n && lower.[i] = u.[i] then
+            commonPrefixCount lower (i + 1) n u
+        else
+            i
+
+    /// 下限・上限の先頭から一致する列数（共通プレフィックスは等値で固定）。
+    let private commonPrefixLength (lower: SqlValue array) (upper: SqlValue array option) =
+        match upper with
+        | None -> 0
+        | Some u -> commonPrefixCount lower 0 (min lower.Length u.Length) u
+
     /// 走査が先頭から等値で固定している列数（Sort省略の判定に使う）。
     let private scanFixedPrefixLength =
         function
         | ScanMethod.PkPrefixScan(columns, _) -> columns.Length
-        | ScanMethod.PkPrefixRangeScan(columns, _, _) -> max 0 (columns.Length - 1)
+        | ScanMethod.PkPrefixRangeScan(columns, lower, upper) ->
+            max (max 0 (columns.Length - 1)) (commonPrefixLength lower upper)
         | ScanMethod.PkLookup values -> values.Length
         | ScanMethod.IndexLookup(_, values) -> values.Length
+        | ScanMethod.RangeScan(_, lower, upper) -> commonPrefixLength lower upper
+        | ScanMethod.IndexRangeScan(_, lower, upper) -> commonPrefixLength lower upper
         | _ -> 0
 
-    /// 降順走査の下限・上限キーが同じか（等値で固定されているときtrue）。
-    let private samePrefix (lower: SqlValue array option) (upper: SqlValue array option) =
-        match lower, upper with
-        | Some l, Some u when l.Length = u.Length -> l = u
-        | _ -> false
-
-    /// 降順走査が等値で固定している先頭列数（両端のキーが同じとき）。
+    /// 降順走査が等値で固定している先頭列数（両端の共通プレフィックス）。
     let private descScanFixedPrefixLength =
         function
-        | ScanMethod.RangeScanDesc(_, lower, upper) when samePrefix lower upper -> lower |> Option.map Array.length
-        | ScanMethod.IndexRangeScanDesc(_, lower, upper) when samePrefix lower upper -> lower |> Option.map Array.length
+        | ScanMethod.RangeScanDesc(_, lower, upper) -> lower |> Option.map (fun l -> commonPrefixLength l upper)
+        | ScanMethod.IndexRangeScanDesc(_, lower, upper) -> lower |> Option.map (fun l -> commonPrefixLength l upper)
         | _ -> None
 
     /// Filterを剥がして走査方法を探す。
@@ -201,7 +212,7 @@ module internal JoinBuild =
                 | Some order ->
                     matchesDescendingOrder schema resolved order
                     || match baseScanMethodOf tree |> Option.bind descScanFixedPrefixLength with
-                       | Some fixedCount when List.length order > fixedCount ->
+                       | Some fixedCount when fixedCount > 0 && List.length order > fixedCount ->
                            matchesDescendingOrder schema resolved (List.skip fixedCount order)
                        | _ -> false
                 | None -> false
@@ -367,7 +378,9 @@ module internal JoinBuild =
                                     match baseScanNodeOf tree with
                                     | Some(scanName, existing) ->
                                         match descScanOfExisting scanName existing with
-                                        | Some method when Option.isSome (descScanFixedPrefixLength method) ->
+                                        | Some method when
+                                            descScanFixedPrefixLength method |> Option.exists (fun n -> n > 0)
+                                            ->
                                             Some(method, names, true, binding)
                                         | _ -> None
                                     | None -> None

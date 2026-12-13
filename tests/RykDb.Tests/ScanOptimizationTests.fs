@@ -959,3 +959,66 @@ let ``ScanOptimization: 前置等値の後のORDER BYはSortを省く`` () =
             query db7 "SELECT id FROM t WHERE v = 5 ORDER BY id DESC LIMIT 3" |> _.Rows
 
         Assert.Equal<int64 array>([| 995L; 985L; 975L |], indexIds |> Array.map (fun r -> asInt r.[0]))
+
+// ---------------------------------------------------------------------------
+// A15: 前置範囲（等値前置 + 範囲）の後のORDER BYもSortを省く
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: 前置範囲の後のORDER BYもSortを省く`` () =
+    withSession "a15-prefix-range-order"
+    <| fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE cp (a INTEGER, b INTEGER, c INTEGER, PRIMARY KEY (a,b,c))"
+
+        let db2 =
+            exec
+                db1
+                ("INSERT INTO cp VALUES "
+                 + (String.concat "," [ for i in 1..999 -> sprintf "(%d,%d,%d)" (i / 100) (i / 10 % 10) (i % 10) ]))
+
+        let db3 = exec db2 "ANALYZE cp"
+
+        let ascPlan =
+            planText db3 "SELECT b, c FROM cp WHERE a = 1 AND b BETWEEN 2 AND 5 ORDER BY b"
+
+        Assert.Contains("PkPrefixRangeScan(1, 2..1, 5)", ascPlan)
+        Assert.DoesNotContain("Sort(", ascPlan)
+
+        let descPlan =
+            planText db3 "SELECT b, c FROM cp WHERE a = 1 AND b BETWEEN 2 AND 5 ORDER BY b DESC, c DESC LIMIT 3"
+
+        Assert.Contains("RangeScanDesc(1, 2..1, 5)", descPlan)
+        Assert.DoesNotContain("Sort(", descPlan)
+
+        let descRows =
+            query db3 "SELECT b, c FROM cp WHERE a = 1 AND b BETWEEN 2 AND 5 ORDER BY b DESC, c DESC LIMIT 3"
+
+        let descPairs = descRows.Rows |> Array.map (fun row -> asInt row.[0], asInt row.[1])
+        Assert.Equal<(int64 * int64) array>([| (5L, 9L); (5L, 8L); (5L, 7L) |], descPairs)
+
+        // 範囲列より後ろを並べる場合はSortが必要。
+        Assert.Contains("Sort(", planText db3 "SELECT b, c FROM cp WHERE a = 1 AND b BETWEEN 2 AND 5 ORDER BY c")
+
+        // 索引の等値前置 + 範囲でも同じ。
+        let db4 = exec db3 "CREATE TABLE ix (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER)"
+        let db5 = exec db4 "CREATE INDEX ix_ab ON ix (a, b)"
+
+        let db6 =
+            exec
+                db5
+                ("INSERT INTO ix VALUES "
+                 + (String.concat "," [ for i in 1..999 -> sprintf "(%d,%d,%d)" i (i / 100) (i / 10 % 10) ]))
+
+        let db7 = exec db6 "ANALYZE ix"
+
+        let indexPlan =
+            planText db7 "SELECT id, a, b FROM ix WHERE a = 1 AND b BETWEEN 2 AND 5 ORDER BY b DESC, id DESC LIMIT 3"
+
+        Assert.Contains("IndexRangeScanDesc(ix_ab, 1, 2..1, 5)", indexPlan)
+        Assert.DoesNotContain("Sort(", indexPlan)
+
+        let indexRows =
+            query db7 "SELECT id FROM ix WHERE a = 1 AND b BETWEEN 2 AND 5 ORDER BY b DESC, id DESC LIMIT 3"
+
+        Assert.Equal<int64 array>([| 159L; 158L; 157L |], indexRows.Rows |> Array.map (fun r -> asInt r.[0]))

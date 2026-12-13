@@ -741,7 +741,9 @@ LEFT JOIN depts d ON p.dept_id = d.id;
 - `WHERE`の等値前置（複合主キー/索引の先頭列の等値）で先頭が固定されている場合、
   その後の列の`ORDER BY`も昇順・降順とも索引順で満たせる（`Sort`なし）。
   例: `WHERE a = 1 ORDER BY b`は主キー`(a,b,c)`順、`WHERE v = 5 ORDER BY id`は索引`(v)`の後ろの主キー順。
-  範囲（`a > 1`など）は先頭が固定されないため対象外。
+  等値前置に続く範囲列から始まる`ORDER BY`も対象
+  （`WHERE a = 1 AND b BETWEEN 2 AND 5 ORDER BY b DESC`）。
+  範囲（`a > 1`など）だけでは先頭が固定されないため対象外。
 - `DISTINCT` + `ORDER BY` + `LIMIT`も、射影が単純な列参照なら索引順のストリーミング重複除去で`Sort`を省く。
   `DISTINCT`だけ（`ORDER BY` / `LIMIT`なし）の場合は索引の全走査へは置き換えない。
 - `MAX(主キー先頭列)`と`MAX(索引先頭列)`は逆順端点の先頭1行で求める。

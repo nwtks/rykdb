@@ -2261,6 +2261,7 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 - ORDER BYのSort省略/索引順走査は単一テーブルが対象。
   昇順は非UNIQUE索引の主キーtie-breakerまで、降順は境界付き`RangeScanDesc` / `IndexRangeScanDesc`を使う。
   等値前置で先頭列が固定されている場合は、その後ろの列の昇順・降順ORDER BYもSortを省く。
+  等値前置に続く範囲列から始まるORDER BYも対象（範囲列より後ろはSortが必要）。
   `DISTINCT`のストリーミングは`LIMIT`か`ORDER BY`の一致があるときだけ選ぶ。
 - top-NはLIMIT 64以下をメモリ保持し、それ以上は通常の外部ソートに切り替える。
 - 複合主キーの前置等値は`PkPrefixScan`、等値前置の次の列の範囲/INは`PkPrefixRangeScan` / `PkPrefixInLookup`で読む。
