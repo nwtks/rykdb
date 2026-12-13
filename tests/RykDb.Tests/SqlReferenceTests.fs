@@ -5768,18 +5768,17 @@ let ``SqlReference: EXPLAINは実行せずに計画を返す`` () =
         )
 
         // 集約・DISTINCT・ORDER BY / LIMITの適用順
-        // （ORDER BYが無いので、vと主キーだけで足りる走査は索引だけで返す）
         Assert.Equal<string list>(
             [
                 "Project(t.v, COUNT(*))"
                 "  Aggregate(group by [t.v], aggregates [COUNT(*)])"
-                "    Scan(t, IndexOnlyScan(ix))"
+                "    Scan(t, SeqScan)"
             ],
             planOf "EXPLAIN SELECT v, COUNT(*) FROM t GROUP BY v"
         )
 
         Assert.Equal<string list>(
-            [ "Distinct"; "  Project(t.v)"; "    Scan(t, IndexRangeScan(ix, ..*))" ],
+            [ "Distinct"; "  Project(t.v)"; "    Scan(t, SeqScan)" ],
             planOf "EXPLAIN SELECT DISTINCT v FROM t"
         )
 

@@ -54,15 +54,23 @@ module internal ScanPlanner =
 
     /// 索引走査が返す列順。一意索引は索引列そのまま、非一意索引は同じキー内の順序を
     /// 決める主キー列を末尾に補う（LSMのキーは索引列 + 主キー列のバイト順）。
-    let private indexOrderColumns (pkNames: string list) (idx: IndexSchema) =
-        if idx.Unique then
-            idx.Columns
+    let private orderColumnsOf (columns: string list) (unique: bool) (pkNames: string list) =
+        if unique then
+            columns
         else
             let missing =
                 pkNames
-                |> List.filter (fun name -> idx.Columns |> List.forall (fun c -> not (SqlName.equal c name)))
+                |> List.filter (fun name -> columns |> List.forall (fun c -> not (SqlName.equal c name)))
 
-            idx.Columns @ missing
+            columns @ missing
+
+    /// 索引スキーマの走査順。
+    let private indexOrderColumns (pkNames: string list) (idx: IndexSchema) =
+        orderColumnsOf idx.Columns idx.Unique pkNames
+
+    /// 索引定義（カタログ）の走査順。
+    let private indexDefOrderColumns (pkNames: string list) (idx: IndexDefinition) =
+        orderColumnsOf idx.Columns idx.Unique pkNames
 
     /// 索引走査の列順を返す。
     let private indexOrderOf (tableOf: string -> TableSchema option) (name: string) (indexName: string) =
@@ -759,8 +767,8 @@ module internal ScanPlanner =
                 Some(ScanMethod.RangeScan(tn, [||], None))
             else
                 Catalog.indexesOf b.RealName catalog
-                |> List.filter (fun index -> prefixMatches orderNames index.Columns)
-                |> List.sortByDescending (fun index -> List.length index.Columns)
+                |> List.filter (fun index -> prefixMatches orderNames (indexDefOrderColumns pkNames index))
+                |> List.sortByDescending (fun index -> List.length (indexDefOrderColumns pkNames index))
                 |> List.tryHead
                 |> Option.map (fun index -> ScanMethod.IndexRangeScan(index.IndexName, [||], None))
 
@@ -849,7 +857,7 @@ module internal ScanPlanner =
     /// 走査キーの位置に等値リテラルが入っているか。
     let private scanMatches (names: string list) (values: SqlValue array) (name: string) (value: SqlValue) =
         names
-        |> List.tryFindIndex (fun n -> SqlName.equal n name)
+        |> List.tryFindIndex (SqlName.equal name)
         |> Option.exists (fun pos ->
             pos < values.Length
             && match SqlValueCompare.compareValuesV values.[pos] value with
@@ -879,9 +887,98 @@ module internal ScanPlanner =
             |> Option.exists (fun idx -> scanMatches idx.Columns values name value)
         | _ -> false
 
+    /// 走査キー配列の指定列の値が、すべて値の集合に含まれるか。
+    let private keysWithinValues
+        (names: string list)
+        (keys: SqlValue array array)
+        (name: string)
+        (wanted: SqlValue list)
+        =
+        names
+        |> List.tryFindIndex (SqlName.equal name)
+        |> Option.exists (fun pos ->
+            keys.Length > 0
+            && keys
+               |> Array.forall (fun key ->
+                   pos < key.Length
+                   && wanted
+                      |> List.exists (fun v ->
+                          match SqlValueCompare.compareValuesV key.[pos] v with
+                          | DbOk 0 -> true
+                          | _ -> false)))
+
+    /// 走査が列の値をINリストの集合内に制限するか。
+    let private scanImpliesIn
+        (b: TableBinding)
+        (catalog: Catalog)
+        (method: ScanMethod)
+        (name: string)
+        (wanted: SqlValue list)
+        =
+        match method with
+        | ScanMethod.PkInLookup keys ->
+            let pkNames = b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)
+            keysWithinValues pkNames keys name wanted
+        | ScanMethod.PkPrefixInLookup(columns, keys) -> keysWithinValues columns keys name wanted
+        | ScanMethod.IndexInLookup(indexName, keys) ->
+            Catalog.findIndex indexName catalog
+            |> Option.exists (fun idx -> keysWithinValues idx.Columns keys name wanted)
+        | _ -> false
+
+    /// 値比較が期待する関係ならtrue（比較不能ならfalse）。
+    let private compareOk (expected: int -> bool) (a: SqlValue) (b: SqlValue) =
+        match SqlValueCompare.compareValuesV a b with
+        | DbOk c -> expected c
+        | _ -> false
+
+    /// 走査キーの指定位置が [lo, hi]（両端包含）の内側にあるか。
+    /// 上限キーが無い・その位置が無いときは下限だけを検査する。
+    let private withinBounds
+        (lo: SqlValue)
+        (hi: SqlValue)
+        (lower: SqlValue array)
+        (upper: SqlValue array option)
+        (pos: int)
+        =
+        pos < lower.Length
+        && compareOk (fun c -> c >= 0) lower.[pos] lo
+        && upper
+           |> Option.bind (fun u -> if pos < u.Length then Some u.[pos] else None)
+           |> Option.exists (fun up -> compareOk (fun c -> c <= 0) up hi)
+
+    /// 走査が列を [lo, hi]（両端包含）の内側に制限するか。
+    /// 単一列の範囲走査（`RangeScan` / `IndexRangeScan`）は推定を Filter の範囲選択性に委ねるため対象外。
+    let private scanImpliesBetween (method: ScanMethod) (name: string) (lo: SqlValue) (hi: SqlValue) =
+        match method with
+        | ScanMethod.PkPrefixRangeScan(columns, lower, upper) ->
+            columns
+            |> List.tryFindIndex (SqlName.equal name)
+            |> Option.exists (withinBounds lo hi lower upper)
+        | _ -> false
+
     /// 走査方法が同じ等値条件を保証するか。
     /// `PkLookup` / `IndexLookup` が吸収済みの `col = 定数` をFilterから落とすために使う
     /// （残しても結果は変わらないが、行ごとに二重評価になる）。
     let impliedByScan (catalog: Catalog) (b: TableBinding) (method: ScanMethod) (predicate: Expr) =
-        equalityOf ((refName b).ToLowerInvariant()) predicate
-        |> Option.exists (fun (name, value) -> scanImpliesOf catalog b method name value)
+        let tn = (refName b).ToLowerInvariant()
+
+        let byEquality =
+            equalityOf tn predicate
+            |> Option.exists (fun (name, value) -> scanImpliesOf catalog b method name value)
+
+        let byIn =
+            match inValuesCandidateOf tn predicate with
+            | Some(name, values) ->
+                let values = values |> List.filter (fun v -> not (SqlValue.isNull v))
+                not (List.isEmpty values) && scanImpliesIn b catalog method name values
+            | None -> false
+
+        let byBetween =
+            match predicate with
+            | Expr.Between(x, lo, hi, false) ->
+                match colOf tn x, constantOf lo, constantOf hi with
+                | Some name, Some l, Some h -> scanImpliesBetween method name l h
+                | _ -> false
+            | _ -> false
+
+        byEquality || byIn || byBetween

@@ -193,10 +193,8 @@ module internal JoinStrategy =
     /// 結合キーと候補列が同じ集合か（大文字小文字を無視）。
     let private joinLookupCovers (keyNames: string list) (cols: string list) =
         List.length cols = List.length keyNames
-        && cols
-           |> List.forall (fun c -> keyNames |> List.exists (fun k -> SqlName.equal c k))
-        && keyNames
-           |> List.forall (fun k -> cols |> List.exists (fun c -> SqlName.equal c k))
+        && cols |> List.forall (fun c -> keyNames |> List.exists (SqlName.equal c))
+        && keyNames |> List.forall (fun k -> cols |> List.exists (SqlName.equal k))
 
     /// キー長に対応するprefix NDVを返す（欠けていれば最大値）。
     let private joinLookupNdvOf (keyNames: string list) (c: JoinLookupCandidate) =

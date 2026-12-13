@@ -603,16 +603,19 @@ let ``ScanOptimization: EXPLAINは統計があるときだけcostを出す`` () 
 // ---------------------------------------------------------------------------
 
 [<Fact>]
-let ``ScanOptimization: 索引列だけのSELECTは索引キーだけで返す`` () =
-    withSession "a9-index-only"
+let ``ScanOptimization: 被覆列だけの全走査はSeqScanのまま返す`` () =
+    withSession "a9-covered-seqscan"
     <| fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, w INTEGER)"
         let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
         let db3 = exec db2 "INSERT INTO t VALUES (1,'a',10),(2,'b',20),(3,NULL,30)"
 
+        // 索引キーだけで足りても、全走査を索引の全走査へは置き換えない
+        // （列マスクを適用したSeqScanのほうが速い）。
         let plan = planText db3 "SELECT v FROM t"
-        Assert.Contains("IndexOnlyScan(ix_v)", plan)
-        Assert.DoesNotContain("+ Fetch", plan)
+        Assert.Contains("Scan(t, SeqScan)", plan)
+        Assert.DoesNotContain("IndexOnlyScan", plan)
+        Assert.DoesNotContain("IndexRangeScan", plan)
 
         let values db =
             query db "SELECT v FROM t"
@@ -628,11 +631,9 @@ let ``ScanOptimization: 索引列だけのSELECTは索引キーだけで返す``
 
         // 主キーだけ・索引に無い列はテーブル全走査のまま。
         Assert.Contains("SeqScan", planText db3 "SELECT id FROM t")
-        Assert.DoesNotContain("IndexOnlyScan", planText db3 "SELECT id FROM t")
         Assert.Contains("SeqScan", planText db3 "SELECT w FROM t")
-        Assert.DoesNotContain("IndexOnlyScan", planText db3 "SELECT w FROM t")
 
-        // transactionの未確定行も索引走査のマージで見える。
+        // transactionの未確定行も全走査のマージで見える。
         let db4 = exec db3 "BEGIN"
         let db5 = exec db4 "INSERT INTO t VALUES (4,'c',40)"
         let db6 = exec db5 "DELETE FROM t WHERE id = 1"
@@ -662,3 +663,171 @@ let ``ScanOptimization: LIKEは最初のワイルドカードまでを索引範�
 
         // 先頭がワイルドカードなら索引範囲にはしない（全走査または索引の全走査）。
         Assert.DoesNotContain("IndexRangeScan", planText db3 "SELECT id FROM t WHERE v LIKE '%bc'")
+
+// ---------------------------------------------------------------------------
+// A10: 走査が保証する IN / OR / BETWEEN は Filter から落とす
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: 走査が保証するIN・ORはFilterから落とす`` () =
+    withSession "a10-implied-predicates"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
+
+        let db3 =
+            exec
+                db2
+                ("INSERT INTO t VALUES "
+                 + (String.concat "," [ for i in 1..100 -> sprintf "(%d,%d)" i i ]))
+
+        let db4 = exec db3 "ANALYZE t"
+
+        let idsOf db sql =
+            query db sql |> _.Rows |> Array.map (fun row -> asInt row.[0]) |> Array.sort
+
+        let pkPlan = planText db4 "SELECT * FROM t WHERE id IN (1,2,3)"
+        Assert.Contains("PkInLookup(1; 2; 3)", pkPlan)
+        Assert.DoesNotContain("Filter(", pkPlan)
+        Assert.Equal<int64 array>([| 1L; 2L; 3L |], idsOf db4 "SELECT id FROM t WHERE id IN (1,2,3)")
+
+        let idxPlan = planText db4 "SELECT * FROM t WHERE v IN (1,2,3)"
+        Assert.Contains("IndexInLookup(ix_v, 1; 2; 3)", idxPlan)
+        Assert.DoesNotContain("Filter(", idxPlan)
+
+        let orPlan = planText db4 "SELECT * FROM t WHERE v = 1 OR v = 2"
+        Assert.Contains("IndexInLookup(ix_v, 1; 2)", orPlan)
+        Assert.DoesNotContain("Filter(", orPlan)
+
+        let rangePlan = planText db4 "SELECT * FROM t WHERE v BETWEEN 2 AND 4"
+        Assert.Contains("IndexRangeScan(ix_v, 2..4)", rangePlan)
+        // 単一列の範囲走査は Filter の範囲選択性を推定に使うため残す。
+        Assert.Contains("Filter((t.v BETWEEN 2 AND 4))", rangePlan)
+        Assert.Equal<int64 array>([| 2L; 3L; 4L |], idsOf db4 "SELECT id FROM t WHERE v BETWEEN 2 AND 4")
+
+        // 走査が保証しない残りの述語はFilterに残る。
+        let mixed = planText db4 "SELECT * FROM t WHERE v IN (1,2,3) AND v > 2"
+        Assert.Contains("Filter(", mixed)
+        Assert.Equal<int64 array>([| 3L |], idsOf db4 "SELECT id FROM t WHERE v IN (1,2,3) AND v > 2")
+
+[<Fact>]
+let ``ScanOptimization: 複合主キーの前置INと前置BETWEENもFilterから落とす`` () =
+    withSession "a10-pk-prefix-implied"
+    <| fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE cp (a INTEGER, b INTEGER, c INTEGER, PRIMARY KEY (a,b,c))"
+
+        let db2 =
+            exec
+                db1
+                ("INSERT INTO cp VALUES "
+                 + (String.concat "," [ for i in 1..1000 -> sprintf "(%d,%d,%d)" (i / 100) (i / 10 % 10) (i % 10) ]))
+
+        let inPlan = planText db2 "SELECT * FROM cp WHERE a IN (1,2)"
+        Assert.Contains("PkPrefixInLookup(1; 2)", inPlan)
+        Assert.DoesNotContain("Filter(", inPlan)
+        Assert.Equal(200L, scalar db2 "SELECT COUNT(*) FROM cp WHERE a IN (1,2)")
+
+        let prefixInPlan = planText db2 "SELECT * FROM cp WHERE a = 1 AND b IN (2,3)"
+        Assert.Contains("PkPrefixInLookup(1, 2; 1, 3)", prefixInPlan)
+        Assert.DoesNotContain("Filter(", prefixInPlan)
+
+        let rangePlan = planText db2 "SELECT * FROM cp WHERE a BETWEEN 1 AND 2"
+        Assert.Contains("PkPrefixRangeScan(1..2)", rangePlan)
+        Assert.DoesNotContain("Filter(", rangePlan)
+        Assert.Equal(200L, scalar db2 "SELECT COUNT(*) FROM cp WHERE a BETWEEN 1 AND 2")
+
+// ---------------------------------------------------------------------------
+// A11: 昇順ORDER BYのPK tie-breakerとDISTINCTストリーム
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: 昇順ORDER BYも非UNIQUE索引のPK tie-breakerでSortを省く`` () =
+    withSession "a11-order-asc-tiebreak"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE ds (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_dsv ON ds (v)"
+
+        let db3 =
+            exec
+                db2
+                ("INSERT INTO ds VALUES "
+                 + (String.concat "," [ for i in 1..100 -> sprintf "(%d,%d)" i (i % 10) ]))
+
+        let db4 = exec db3 "ANALYZE ds"
+
+        let ascPlan = planText db4 "SELECT id, v FROM ds ORDER BY v, id LIMIT 5"
+        Assert.Contains("IndexRangeScan(ix_dsv", ascPlan)
+        Assert.DoesNotContain("Sort(", ascPlan)
+
+        let rows = query db4 "SELECT id, v FROM ds ORDER BY v, id LIMIT 5" |> _.Rows
+        Assert.Equal<int64 array>([| 10L; 20L; 30L; 40L; 50L |], rows |> Array.map (fun r -> asInt r.[0]))
+        Assert.Equal<int64 array>([| 0L; 0L; 0L; 0L; 0L |], rows |> Array.map (fun r -> asInt r.[1]))
+
+        // 方向が混ざる並びは索引順に一致しないのでSortが残る。
+        Assert.Contains("Sort(", planText db4 "SELECT id, v FROM ds ORDER BY v, id DESC LIMIT 5")
+
+[<Fact>]
+let ``ScanOptimization: DISTINCT + ORDER BY + LIMIT は索引ストリームでSortを省く`` () =
+    withSession "a11-distinct-stream"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE ds (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_dsv ON ds (v)"
+
+        let db3 =
+            exec
+                db2
+                ("INSERT INTO ds VALUES "
+                 + (String.concat "," [ for i in 1..100 -> sprintf "(%d,%d)" i (i % 10) ]))
+
+        let db4 = exec db3 "ANALYZE ds"
+
+        let streamed = planText db4 "SELECT DISTINCT v FROM ds ORDER BY v LIMIT 3"
+        Assert.Contains("IndexRangeScan(ix_dsv", streamed)
+        Assert.Contains("Distinct", streamed)
+        Assert.DoesNotContain("Sort(", streamed)
+
+        let values = query db4 "SELECT DISTINCT v FROM ds ORDER BY v LIMIT 3" |> _.Rows
+        Assert.Equal<int64 array>([| 0L; 1L; 2L |], values |> Array.map (fun r -> asInt r.[0]))
+
+        // LIMITだけなら索引ストリームで先頭だけ読む。
+        let limited = planText db4 "SELECT DISTINCT v FROM ds LIMIT 3"
+        Assert.Contains("IndexRangeScan(ix_dsv", limited)
+
+        // LIMITもORDER BYも無いときはSeqScanのまま（索引の全走査より速い）。
+        let full = planText db4 "SELECT DISTINCT v FROM ds"
+        Assert.Contains("Scan(ds, SeqScan)", full)
+
+// ---------------------------------------------------------------------------
+// A12: 既に索引範囲のMIN / MAXも先頭1行で打ち切る
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: 既存の索引範囲でもMIN・MAXは先頭1行で打ち切る`` () =
+    withSession "a12-endpoint-index-range"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
+
+        let db3 =
+            exec
+                db2
+                ("INSERT INTO t VALUES "
+                 + (String.concat "," [ for i in 1..1000 -> sprintf "(%d,%d)" i i ]))
+
+        let db4 = exec db3 "ANALYZE t"
+
+        let minPlan = planText db4 "SELECT MIN(v) FROM t WHERE v > 900"
+        Assert.Contains("IndexRangeScan(ix_v, 900..*)", minPlan)
+        Assert.Contains("Limit(offset=0, count=1)", minPlan)
+        Assert.Equal(901L, scalar db4 "SELECT MIN(v) FROM t WHERE v > 900")
+
+        let maxPlan = planText db4 "SELECT MAX(v) FROM t WHERE v < 100"
+        Assert.Contains("IndexRangeScanDesc(ix_v, *..100)", maxPlan)
+        Assert.Contains("Limit(offset=0, count=1)", maxPlan)
+        Assert.Equal(99L, scalar db4 "SELECT MAX(v) FROM t WHERE v < 100")
+
+        let betweenPlan = planText db4 "SELECT MAX(id) FROM t WHERE id BETWEEN 100 AND 200"
+        Assert.Contains("RangeScanDesc(100..200)", betweenPlan)
+        Assert.Contains("Limit(offset=0, count=1)", betweenPlan)
+        Assert.Equal(200L, scalar db4 "SELECT MAX(id) FROM t WHERE id BETWEEN 100 AND 200")

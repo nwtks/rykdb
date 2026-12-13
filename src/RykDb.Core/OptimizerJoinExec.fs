@@ -379,15 +379,6 @@ module internal OptimizerJoinExec =
         | Some 0 -> ret Op.Empty
         | hint -> opOfScanMethod ctx name mask (defaultArg hint 0) preFilter method
 
-    /// 全走査を索引キーだけで賄えるなら、索引の全走査へ差し替える。
-    let private indexOnlyMethodOf (ctx: ExecContext) (name: string) (mask: bool array) =
-        function
-        | ScanMethod.SeqScan as method when ctx.IndexOnly ->
-            match ExecContext.indexOnlyOf ctx name mask with
-            | Ok(Some index) -> ScanMethod.IndexLookup(index.Name, [||])
-            | _ -> method
-        | method -> method
-
     /// 走査ノードをOpに変換する（件数ヒントと列マスクを適用）。
     /// キャンセルが指定されていれば、行を返す境界で確認する。
     let execScan
@@ -399,7 +390,6 @@ module internal OptimizerJoinExec =
         (hint: int option)
         =
         let mask = scanMaskFor node ctx name
-        let method = indexOnlyMethodOf ctx name mask method
 
         opOfScanHint ctx name mask method preFilter hint
         |> Result.map (ExecContext.cancellable ctx)

@@ -233,7 +233,7 @@ module internal DdlAlter =
             do!
                 if
                     defn.ForeignKeys
-                    |> List.exists (fun fk -> fk.Columns |> List.exists (fun c -> SqlName.equal c name))
+                    |> List.exists (fun fk -> fk.Columns |> List.exists (SqlName.equal name))
                 then
                     err (DbError.constraintViolation (sprintf "列%sは外部キーで使われているため削除できません" name))
                 else
@@ -246,7 +246,7 @@ module internal DdlAlter =
                         t.ForeignKeys
                         |> List.exists (fun fk ->
                             SqlName.equal fk.ParentTable defn.Name
-                            && fk.ParentColumns |> List.exists (fun c -> SqlName.equal c name)))
+                            && fk.ParentColumns |> List.exists (SqlName.equal name)))
                 then
                     err (DbError.constraintViolation (sprintf "列%sは外部キーの参照先になっているため削除できません" name))
                 else
@@ -257,7 +257,7 @@ module internal DdlAlter =
     let private validateDropColumnIndex (withIndexes: TableSchema) (name: string) =
         match
             withIndexes.Indexes
-            |> List.tryFind (fun idx -> idx.Columns |> List.exists (fun c -> SqlName.equal c name))
+            |> List.tryFind (fun idx -> idx.Columns |> List.exists (SqlName.equal name))
         with
         | Some idx when Catalog.isReservedIndexName idx.Name ->
             err (DbError.constraintViolation (sprintf "列%sはUNIQUE制約で使われているため削除できません" name))

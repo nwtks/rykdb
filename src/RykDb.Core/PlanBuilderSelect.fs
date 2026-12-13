@@ -218,6 +218,71 @@ module internal PlanBuilderSelect =
     let private replaceSeqScanWith (name: string) (method: ScanMethod) (tree: Logical) =
         replaceSeqScanLoop name method [] tree
 
+    /// Filterを剥がして走査ノード（名前と方法）を探す。
+    [<TailCall>]
+    let rec private baseScanNodeOf =
+        function
+        | Logical.Filter(_, child) -> baseScanNodeOf child
+        | Logical.Scan(name, method) -> Some(name, method)
+        | _ -> None
+
+    /// 走査ノードの走査方法を差し替える（Filterは保つ）。
+    [<TailCall>]
+    let rec private replaceScanMethodLoop (predicates: Expr list) (name: string) (method: ScanMethod) =
+        function
+        | Logical.Scan(n, _) when SqlName.equal n name -> wrapWithPredicates predicates (Logical.Scan(n, method))
+        | Logical.Filter(p, child) -> replaceScanMethodLoop (p :: predicates) name method child
+        | other -> wrapWithPredicates predicates other
+
+    /// Filterを保ったまま走査方法を差し替える。
+    let private replaceScanMethodWith = replaceScanMethodLoop []
+
+    /// 昇順の走査方法が先頭に返す列（主キー先頭 / 索引先頭）。
+    let private ascendingLeadingColumnOf (table: TableSchema) =
+        function
+        | ScanMethod.RangeScan _
+        | ScanMethod.PkPrefixScan _
+        | ScanMethod.PkPrefixRangeScan _ -> TableSchema.primaryKeyColumns table |> Array.tryHead
+        | ScanMethod.IndexRangeScan(indexName, _, _) ->
+            table.Indexes
+            |> List.tryFind (fun idx -> SqlName.equal idx.Name indexName)
+            |> Option.bind (fun idx -> List.tryHead idx.Columns)
+        | _ -> None
+
+    /// 昇順の範囲走査を降順の走査へ変換する（既に降順ならそのまま）。
+    /// 境界は両端包含のまま引き継ぐ（厳密な比較はFilterが担う）。
+    let private descendingOf =
+        function
+        | ScanMethod.RangeScan(name, lower, upper) ->
+            Some(ScanMethod.RangeScanDesc(name, (if lower.Length = 0 then None else Some lower), upper))
+        | ScanMethod.IndexRangeScan(indexName, lower, upper) ->
+            Some(ScanMethod.IndexRangeScanDesc(indexName, (if lower.Length = 0 then None else Some lower), upper))
+        | ScanMethod.RangeScanDesc _
+        | ScanMethod.IndexRangeScanDesc _ as method -> Some method
+        | _ -> None
+
+    /// 降順の走査方法が先頭に返す列（主キー先頭 / 索引先頭）。
+    let private descendingLeadingColumnOf (table: TableSchema) =
+        function
+        | ScanMethod.RangeScanDesc _ -> TableSchema.primaryKeyColumns table |> Array.tryHead
+        | ScanMethod.IndexRangeScanDesc(indexName, _, _) ->
+            table.Indexes
+            |> List.tryFind (fun idx -> SqlName.equal idx.Name indexName)
+            |> Option.bind (fun idx -> List.tryHead idx.Columns)
+        | _ -> None
+
+    /// 端点最適化で使うテーブル定義（索引込み）。
+    let private endpointTableOf (ctx: ExecContext) (r: TableRef) =
+        Catalog.findTable r.Name ctx.Catalog
+        |> Option.bind (fun defn ->
+            match Catalog.toSchema defn with
+            | Error _ -> None
+            | Ok table ->
+                Some
+                    { table with
+                        Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
+                    })
+
     /// MINの引数の列を、主キー先頭または索引先頭の昇順で先頭から読める走査方法へ変換する。
     let private minEndpointScanOf (displaySchema: Schema) (table: TableSchema) (column: ColumnRef) (scanName: string) =
         match Schema.resolve column displaySchema with
@@ -260,6 +325,7 @@ module internal PlanBuilderSelect =
     /// MIN(列) を索引端点（先頭1行）で求める子木を作る。
     /// 単一テーブル・GROUP BYなし・MINが1つだけのときに限る。
     /// 主キー先頭列なら主キー順、そうでなければ列が先頭の索引を使う。
+    /// 既に昇順の索引走査が選ばれている場合は先頭1行で打ち切るだけでよい。
     let private minEndpointChildOf
         (ctx: ExecContext)
         (stmt: SelectStatement)
@@ -274,29 +340,35 @@ module internal PlanBuilderSelect =
             && qualifierMatches column r
             && not (hasOuterRefs schema stmt)
             ->
-            match baseSeqScanOf child with
-            | Some scanName ->
-                let methodOpt =
-                    match Catalog.findTable r.Name ctx.Catalog with
-                    | None -> None
-                    | Some defn ->
-                        match Catalog.toSchema defn with
-                        | Error _ -> None
-                        | Ok table ->
-                            let table =
-                                { table with
-                                    Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
-                                }
-
-                            minEndpointScanOf (Schema.ofTable r.Name r.Alias table) table column scanName
-
-                match methodOpt with
-                | Some scanMethod ->
-                    let scan = replaceSeqScanWith scanName scanMethod child
-                    let notNull = Expr.IsNull(Expr.Column column, true)
-                    Logical.Limit(0, 1, Logical.Filter(notNull, scan))
-                | None -> child
+            match baseScanNodeOf child with
             | None -> child
+            | Some(scanName, method) ->
+                match endpointTableOf ctx r with
+                | None -> child
+                | Some table ->
+                    let displaySchema = Schema.ofTable r.Name r.Alias table
+
+                    match Schema.resolve column displaySchema with
+                    | Error _ -> child
+                    | Ok index ->
+                        let col = table.Columns.[index]
+                        let notNull = Expr.IsNull(Expr.Column column, true)
+
+                        if not (minEndpointTypeOk col.DataType) then
+                            child
+                        else
+                            match method with
+                            | ScanMethod.SeqScan ->
+                                match minEndpointScanOf displaySchema table column scanName with
+                                | Some scanMethod ->
+                                    let scan = replaceSeqScanWith scanName scanMethod child
+                                    Logical.Limit(0, 1, Logical.Filter(notNull, scan))
+                                | None -> child
+                            | _ ->
+                                match ascendingLeadingColumnOf table method with
+                                | Some leading when SqlName.equal leading col.Name ->
+                                    Logical.Limit(0, 1, Logical.Filter(notNull, child))
+                                | _ -> child
         | _ -> child
 
     /// MINが1つだけで、引数が単純な列参照ならその列を返す。
@@ -334,6 +406,7 @@ module internal PlanBuilderSelect =
                         | _ -> None)
 
     /// MAX(列) を主キー先頭または索引先頭の逆順端点（先頭1行）で求める子木を作る。
+    /// 既に昇順の範囲走査が選ばれている場合は境界を引き継いで降順走査へ変換する。
     let private maxEndpointChildOf
         (ctx: ExecContext)
         (stmt: SelectStatement)
@@ -348,29 +421,38 @@ module internal PlanBuilderSelect =
             && qualifierMatches column r
             && not (hasOuterRefs schema stmt)
             ->
-            match baseSeqScanOf child with
-            | Some scanName ->
-                let methodOpt =
-                    match Catalog.findTable r.Name ctx.Catalog with
-                    | None -> None
-                    | Some defn ->
-                        match Catalog.toSchema defn with
-                        | Error _ -> None
-                        | Ok table ->
-                            let table =
-                                { table with
-                                    Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
-                                }
-
-                            maxEndpointScanOf (Schema.ofTable r.Name r.Alias table) table column scanName
-
-                match methodOpt with
-                | Some scanMethod ->
-                    let scan = replaceSeqScanWith scanName scanMethod child
-                    let notNull = Expr.IsNull(Expr.Column column, true)
-                    Logical.Limit(0, 1, Logical.Filter(notNull, scan))
-                | None -> child
+            match baseScanNodeOf child with
             | None -> child
+            | Some(scanName, method) ->
+                match endpointTableOf ctx r with
+                | None -> child
+                | Some table ->
+                    let displaySchema = Schema.ofTable r.Name r.Alias table
+
+                    match Schema.resolve column displaySchema with
+                    | Error _ -> child
+                    | Ok index ->
+                        let col = table.Columns.[index]
+                        let notNull = Expr.IsNull(Expr.Column column, true)
+
+                        if not (minEndpointTypeOk col.DataType) then
+                            child
+                        else
+                            match method with
+                            | ScanMethod.SeqScan ->
+                                match maxEndpointScanOf displaySchema table column scanName with
+                                | Some scanMethod ->
+                                    let scan = replaceSeqScanWith scanName scanMethod child
+                                    Logical.Limit(0, 1, Logical.Filter(notNull, scan))
+                                | None -> child
+                            | _ ->
+                                match descendingOf method with
+                                | Some descMethod when
+                                    Option.exists (SqlName.equal col.Name) (descendingLeadingColumnOf table descMethod)
+                                    ->
+                                    let scan = replaceScanMethodWith scanName descMethod child
+                                    Logical.Limit(0, 1, Logical.Filter(notNull, scan))
+                                | _ -> child
         | _ -> child
 
     /// 列参照をスキーマの列名へ解決する。
@@ -478,45 +560,49 @@ module internal PlanBuilderSelect =
     let private groupOrderedTreeOf = groupOrderedTreeLoop []
 
     /// DISTINCTの射影が単純な列参照なら、その列順の索引走査へ差し替える。
-    /// LIMIT/ORDER BYが無くても、索引順ならDistinctをストリーミングできる。
+    /// LIMITがあるか ORDER BY がその列順に一致するときだけ差し替える（索引の全走査は SeqScan より遅いため）。
+    /// 差し替えた場合は保証される並び（SELECT項目の列）を返す。
     let private distinctOrderedTreeOf (ctx: ExecContext) (stmt: SelectStatement) (schema: Schema) (tree: Logical) =
         if not stmt.Distinct || List.isEmpty stmt.Items then
-            tree
+            tree, None
         else
             let names =
                 stmt.Items |> List.map (fun item -> columnNameOfInput schema item.Expression)
 
             if names |> List.exists Option.isNone then
-                tree
+                tree, None
             else
                 let names = names |> List.choose id
 
-                match stmt.From with
-                | Some(TableSource.Named r) when List.isEmpty stmt.Joins ->
-                    match baseSeqScanOf tree with
-                    | Some scanName ->
-                        Catalog.findTable r.Name ctx.Catalog
-                        |> Option.bind (fun defn ->
-                            match Catalog.toSchema defn with
-                            | Error _ -> None
-                            | Ok table ->
-                                let table =
-                                    { table with
-                                        Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
-                                    }
+                if stmt.Limit.IsNone && not (orderMatchesPrefix stmt names) then
+                    tree, None
+                else
+                    match stmt.From with
+                    | Some(TableSource.Named r) when List.isEmpty stmt.Joins ->
+                        match baseSeqScanOf tree with
+                        | Some scanName ->
+                            Catalog.findTable r.Name ctx.Catalog
+                            |> Option.bind (fun defn ->
+                                match Catalog.toSchema defn with
+                                | Error _ -> None
+                                | Ok table ->
+                                    let table =
+                                        { table with
+                                            Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
+                                        }
 
-                                let binding: TableBinding =
-                                    {
-                                        Ref = r
-                                        RealName = r.Name
-                                        Schema = table
-                                    }
+                                    let binding =
+                                        {
+                                            Ref = r
+                                            RealName = r.Name
+                                            Schema = table
+                                        }
 
-                                ScanPlanner.chooseOrderedScan ctx.Catalog binding names)
-                        |> Option.map (fun method -> replaceSeqScanWith scanName method tree)
-                        |> Option.defaultValue tree
-                    | None -> tree
-                | _ -> tree
+                                    ScanPlanner.chooseOrderedScan ctx.Catalog binding names)
+                            |> Option.map (fun method -> replaceSeqScanWith scanName method tree, Some names)
+                            |> Option.defaultValue (tree, None)
+                        | None -> tree, None
+                    | _ -> tree, None
 
     /// 集約ノードの子をMAXの逆順端点走査へ置き換える。
     let private maxEndpointTreeOf (ctx: ExecContext) (stmt: SelectStatement) (schema: Schema) =
@@ -699,8 +785,9 @@ module internal PlanBuilderSelect =
             let! withAgg = applyAggregate allSchema stmt filtered
             let withAgg = minEndpointTreeOf ctx stmt allSchema withAgg
             let withAgg = maxEndpointTreeOf ctx stmt allSchema withAgg
-            let withAgg = distinctOrderedTreeOf ctx stmt allSchema withAgg
-            let withAgg, streamOrder = groupOrderedTreeOf ctx stmt allSchema withAgg
+            let withAgg, distinctOrder = distinctOrderedTreeOf ctx stmt allSchema withAgg
+            let withAgg, groupOrder = groupOrderedTreeOf ctx stmt allSchema withAgg
+            let streamOrder = groupOrder |> Option.orElse distinctOrder
             let! withSorted = applySort ctx stmt allSchema streamOrder withAgg
             let! projected = projectedTreeOf allSchema stmt withSorted
             return! applyLimit stmt projected

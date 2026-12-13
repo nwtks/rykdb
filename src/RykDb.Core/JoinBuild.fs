@@ -182,6 +182,22 @@ module internal JoinBuild =
         List.length order >= List.length wanted
         && List.forall2 SqlName.equal wanted (List.truncate wanted.Length order)
 
+    /// 既存の走査を降順へ置き換える方法を作る。
+    /// 走査が吸収済みの述語（Filterから消えた等値/範囲）を失わないよう、
+    /// 既定の降順走査ではなく既存走査の境界を優先して引き継ぐ。
+    let private descScanOfExisting (name: string) =
+        function
+        | ScanMethod.RangeScan(_, lower, upper) ->
+            Some(ScanMethod.RangeScanDesc(name, (if lower.Length = 0 then None else Some lower), upper))
+        | ScanMethod.IndexRangeScan(indexName, lower, upper) ->
+            Some(ScanMethod.IndexRangeScanDesc(indexName, (if lower.Length = 0 then None else Some lower), upper))
+        | ScanMethod.PkLookup values -> Some(ScanMethod.RangeScanDesc(name, Some values, Some values))
+        | ScanMethod.PkPrefixScan(_, prefix) -> Some(ScanMethod.RangeScanDesc(name, Some prefix, Some prefix))
+        | ScanMethod.PkPrefixRangeScan(_, lower, upper) -> Some(ScanMethod.RangeScanDesc(name, Some lower, upper))
+        | ScanMethod.IndexLookup(indexName, values) ->
+            Some(ScanMethod.IndexRangeScanDesc(indexName, Some values, Some values))
+        | _ -> None
+
     /// 既に選ばれている走査がORDER BYの自然順と一致するなら、降順走査へ置き換える。
     /// SeqScanは常に置き換え、範囲/索引走査は自然順が一致する場合だけ置き換える。
     [<TailCall>]
@@ -201,7 +217,11 @@ module internal JoinBuild =
                     | Some order -> scanOrderStartsWith orderNames order
                     | None -> false
 
-            wrapWithPredicates predicates (Logical.Scan(name, if replace then method else existing))
+            if replace then
+                let method = descScanOfExisting name existing |> Option.defaultValue method
+                wrapWithPredicates predicates (Logical.Scan(name, method))
+            else
+                wrapWithPredicates predicates (Logical.Scan(name, existing))
         | Logical.Filter(predicate, child) ->
             replaceOrderedScanLoop (predicate :: predicates) method orderNames table child
         | other -> wrapWithPredicates predicates other

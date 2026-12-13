@@ -201,7 +201,7 @@ module internal SqlName =
         function
         | [] -> None
         | name :: tail ->
-            if seen |> List.exists (fun s -> equal s name) then
+            if seen |> List.exists (equal name) then
                 Some name
             else
                 duplicateLoop (name :: seen) tail

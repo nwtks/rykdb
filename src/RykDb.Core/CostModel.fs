@@ -980,6 +980,76 @@ module internal CostModel =
 
                 max 1.0 (rows * selectivity)
 
+    /// 前置範囲の境界値を数値として取り出す。
+    /// 配列長が列数と一致しない（前置だけの上限など）場合はNone。
+    let private boundNumeric (width: int) (values: SqlValue array) =
+        if values.Length = width then
+            SqlValueCompare.asNumeric values.[values.Length - 1] |> Option.map float
+        else
+            None
+
+    /// 範囲列の値が [lo, hi] に入る割合。
+    /// ヒストグラム → min/max 線形補間 → 既定値（1/3）の順で見積もり、0にはしない。
+    let private rangeFractionOf (stats: TableStats) (column: ColumnStats) (lo: float option) (hi: float option) =
+        let raw =
+            match lo, hi with
+            | Some l, Some h ->
+                match histogramCdf stats column.Histogram h, histogramCdf stats column.Histogram l with
+                | Some hc, Some lc -> hc - lc
+                | _ ->
+                    match column.Min, column.Max with
+                    | Some mn, Some mx when mx > mn -> (h - l) / (mx - mn)
+                    | _ -> RangeSelectivity
+            | Some l, None ->
+                match histogramCdf stats column.Histogram l with
+                | Some lc -> 1.0 - lc
+                | None ->
+                    match column.Min, column.Max with
+                    | Some mn, Some mx when mx > mn -> (mx - l) / (mx - mn)
+                    | _ -> RangeSelectivity
+            | None, Some h ->
+                match histogramCdf stats column.Histogram h with
+                | Some hc -> hc
+                | None ->
+                    match column.Min, column.Max with
+                    | Some mn, Some mx when mx > mn -> (h - mn) / (mx - mn)
+                    | _ -> RangeSelectivity
+            | None, None -> 1.0
+
+        let floor = if column.NDV > 0L then 1.0 / float column.NDV else 0.0
+        max floor (max 0.0 (min 1.0 raw))
+
+    /// 複合主キーの前置範囲の行数（前置部分の行数 × 範囲列の割合）。
+    let private pkPrefixRangeRowsOf
+        (rows: float)
+        (stats: TableStats)
+        (columns: string list)
+        (lower: SqlValue array)
+        (upper: SqlValue array option)
+        =
+        let prefix = List.take (max 0 (columns.Length - 1)) columns
+
+        let prefixRows =
+            if List.isEmpty prefix then
+                rows
+            else
+                pkPrefixRowsOf rows stats prefix
+
+        let fraction =
+            match List.tryLast columns with
+            | Some name ->
+                match stats.Columns |> List.tryFind (fun c -> SqlName.equal c.Name name) with
+                | Some column ->
+                    rangeFractionOf
+                        stats
+                        column
+                        (boundNumeric columns.Length lower)
+                        (upper |> Option.bind (boundNumeric columns.Length))
+                | None -> RangeSelectivity
+            | None -> RangeSelectivity
+
+        max 1.0 (prefixRows * fraction)
+
     /// 統計がある走査の基本行数。
     let private scanRowsWithStatsOf (stats: TableStats) =
         let rows = float stats.RowCount
@@ -987,14 +1057,18 @@ module internal CostModel =
         function
         | ScanMethod.PkLookup _ -> 1.0
         | ScanMethod.PkPrefixScan(columns, _) -> pkPrefixRowsOf rows stats columns
-        | ScanMethod.PkPrefixRangeScan(columns, _, _)
-        | ScanMethod.PkPrefixInLookup(columns, _) ->
+        | ScanMethod.PkPrefixRangeScan(columns, lower, upper) -> pkPrefixRangeRowsOf rows stats columns lower upper
+        | ScanMethod.PkPrefixInLookup(columns, keys) ->
             let prefix = List.take (max 0 (columns.Length - 1)) columns
 
-            if List.isEmpty prefix then
-                rows
-            else
-                pkPrefixRowsOf rows stats prefix
+            let prefixRows =
+                if List.isEmpty prefix then
+                    rows
+                else
+                    pkPrefixRowsOf rows stats prefix
+
+            let perKey = pkPrefixRowsOf rows stats columns
+            min prefixRows (max 1.0 (float keys.Length * perKey))
         | ScanMethod.PkInLookup keys ->
             if rows <= 0.0 then
                 0.0
