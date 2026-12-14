@@ -1227,6 +1227,46 @@ commitは、自分のsnapshotより後にそれらのキーまたはkeyspaceへ�
 `SessionPool: 子INSERTが先にcommitしたら親DELETEのcommitは外部キー競合になる` /
 `SessionPool: 外部キーの読み取り依存は親キー単位で判定する`。
 
+### INV-81: SERIALIZABLEは読み取り足跡をcommit時に検証する
+
+`SERIALIZABLE`のtransactionは、読み取り足跡を`ReadTracker`へ記録する。
+commit時は、自分のsnapshotより後にその足跡へ書き込みがcommitされていれば
+`ConflictError`（「直列化の競合」）にする。
+
+- 主キーの点読みは完全キー、表・索引の範囲走査はkeyspaceを記録する。
+- 読み取り足跡は外部キーの読み取り依存と同じ検証器（`TransactionManager.findReadConflicts`）を通る。
+- Snapshot Isolationのtransactionは`ReadTracker`を持たず、外部キー依存だけを検証する。
+- 読み取り足跡はsavepointのROLLBACK TOでも戻さない（観測した以上、検証に含める）。
+- `txn`に自身の書き込みがあるキーの点読みはstoreを読まないので記録しない
+  （write-write競合が同じキーを守る）。
+
+担保: `Transaction.ReadTracker` / `recordReadKey` / `recordReadScope` /
+`readKeys` / `readScopes`、`RowDml`の読み取り入口（点読み・表走査・索引走査）、
+`TransactionManager.findReadConflicts`。
+
+回帰: `TransactionManager.commit: SERIALIZABLEは点読みへの並行書き込みを競合にする` /
+`TransactionManager.commit: Snapshotは点読みへの並行書き込みを競合にしない` /
+`TransactionManager.commit: SERIALIZABLEはkeyspaceスコープへの並行書き込みを競合にする` /
+`SessionPool: SERIALIZABLEはwrite skewを拒否する` /
+`SessionPool: SERIALIZABLEは範囲読みへの並行挿入を競合にする` /
+`SessionPool: SERIALIZABLEの点読みは無関係なキーへの書き込みと競合しない`。
+
+### INV-82: SAVEPOINTは書き込み状態だけを戻し、読み取り足跡は残す
+
+`SAVEPOINT name`はバッファ・UNIQUE予約・助言キー・`ApproxBytes`・外部キー依存のスナップショットを積む。
+`ROLLBACK TO name`はその状態へ戻し、より新しいsavepointを捨てる（対象のsavepointは残る）。
+`RELEASE name`は対象とより新しいsavepointを捨てる。
+読み取り足跡（SERIALIZABLE）は`ROLLBACK TO`でも戻さない。
+savepointは書き込み可能な明示transactionだけで使え、外や読み取り専用では`SyntaxError`。
+
+担保: `Transaction.savepoint` / `rollbackTo` / `releaseSavepoint`、
+`Session.runSavepoint`。
+
+回帰: `Transaction: SAVEPOINTはROLLBACK TOでバッファと予約を戻す` /
+`Parser: SAVEPOINTとROLLBACK TOとRELEASE` /
+`SessionPool: SAVEPOINTはROLLBACK TOで行を戻す` /
+`SessionPool: SAVEPOINTはtransactionの外ではエラーになる`。
+
 ## 既知の未対応
 
 ### 番号の統一

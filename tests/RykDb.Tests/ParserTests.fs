@@ -359,7 +359,7 @@ let ``Parser: トランザクション制御`` () =
     // xUnitのIsTypeはF# のオーバーロード解決が噛み合わないため、
     // パターンマッチで検証する。
     (match parseOneOk "BEGIN" with
-     | Statement.Begin false -> ()
+     | Statement.Begin(false, IsolationLevel.Snapshot) -> ()
      | other -> failActual "BEGIN ではない" other)
 
     (match parseOneOk "COMMIT" with
@@ -379,7 +379,7 @@ let ``Parser: BEGIN READ ONLYは読み取り専用のtransactionになる`` () =
             "START TRANSACTION READ ONLY"
         ] do
         match parseOneOk sql with
-        | Statement.Begin true -> ()
+        | Statement.Begin(true, IsolationLevel.Snapshot) -> ()
         | other -> failActual (sprintf "%s が読み取り専用になっていない" sql) other
 
     for sql in [ "BEGIN READ WRITE"; "BEGIN READ"; "START TRANSACTION READ" ] do
@@ -388,12 +388,65 @@ let ``Parser: BEGIN READ ONLYは読み取り専用のtransactionになる`` () =
 [<Fact>]
 let ``Parser: トランザクションの別綴り`` () =
     (match parseOneOk "BEGIN TRANSACTION" with
-     | Statement.Begin false -> ()
+     | Statement.Begin(false, IsolationLevel.Snapshot) -> ()
      | other -> failActual "BEGIN ではない" other)
 
     (match parseOneOk "START TRANSACTION" with
-     | Statement.Begin false -> ()
+     | Statement.Begin(false, IsolationLevel.Snapshot) -> ()
      | other -> failActual "START ではない" other)
+
+[<Fact>]
+let ``Parser: BEGIN ISOLATION LEVEL SERIALIZABLE`` () =
+    for sql in
+        [
+            "BEGIN ISOLATION LEVEL SERIALIZABLE"
+            "BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE"
+            "START TRANSACTION ISOLATION LEVEL SERIALIZABLE"
+            "BEGIN READ ONLY ISOLATION LEVEL SERIALIZABLE"
+        ] do
+        match parseOneOk sql with
+        | Statement.Begin(_, IsolationLevel.Serializable) -> ()
+        | other -> failActual (sprintf "%s がSERIALIZABLEになっていない" sql) other
+
+    for sql in [ "BEGIN ISOLATION LEVEL SNAPSHOT"; "BEGIN READ ONLY ISOLATION LEVEL SNAPSHOT" ] do
+        match parseOneOk sql with
+        | Statement.Begin(_, IsolationLevel.Snapshot) -> ()
+        | other -> failActual (sprintf "%s がSNAPSHOTになっていない" sql) other
+
+    for sql in [ "BEGIN ISOLATION LEVEL"; "BEGIN ISOLATION LEVEL READ COMMITTED" ] do
+        expectErrorKind ErrorKind.SyntaxError (sprintf "%s が通った" sql) (parseStatement sql)
+
+[<Fact>]
+let ``Parser: SAVEPOINTとROLLBACK TOとRELEASE`` () =
+    (match parseOneOk "SAVEPOINT s1" with
+     | Statement.Savepoint "s1" -> ()
+     | other -> failActual "SAVEPOINT ではない" other)
+
+    (match parseOneOk "ROLLBACK TO s1" with
+     | Statement.RollbackTo "s1" -> ()
+     | other -> failActual "ROLLBACK TO ではない" other)
+
+    (match parseOneOk "ROLLBACK TO SAVEPOINT s1" with
+     | Statement.RollbackTo "s1" -> ()
+     | other -> failActual "ROLLBACK TO SAVEPOINT ではない" other)
+
+    (match parseOneOk "ROLLBACK WORK TO SAVEPOINT s1" with
+     | Statement.RollbackTo "s1" -> ()
+     | other -> failActual "ROLLBACK WORK TO ではない" other)
+
+    (match parseOneOk "RELEASE s1" with
+     | Statement.ReleaseSavepoint "s1" -> ()
+     | other -> failActual "RELEASE ではない" other)
+
+    (match parseOneOk "RELEASE SAVEPOINT s1" with
+     | Statement.ReleaseSavepoint "s1" -> ()
+     | other -> failActual "RELEASE SAVEPOINT ではない" other)
+
+    expectErrorKind ErrorKind.SyntaxError "SAVEPOINTに名前なし" (parseStatement "SAVEPOINT")
+
+    expectErrorKind ErrorKind.SyntaxError "ROLLBACK TOに名前なし" (parseStatement "ROLLBACK TO")
+
+    expectErrorKind ErrorKind.SyntaxError "RELEASEに名前なし" (parseStatement "RELEASE")
 
     (match parseOneOk "COMMIT WORK" with
      | Statement.Commit -> ()

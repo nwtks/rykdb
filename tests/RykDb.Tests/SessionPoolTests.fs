@@ -811,3 +811,174 @@ let ``SessionPool: Diagnosticsはactive transactionのsnapshot ageを返す`` ()
         finally
             a.Close() |> ignore
             b.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: SERIALIZABLEはwrite skewを拒否する`` () =
+    withPool "pool-serializable-skew" (fun pool ->
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (1, 10), (2, 20)") |> ignore
+
+            ok (a.Execute "BEGIN ISOLATION LEVEL SERIALIZABLE") |> ignore
+            Assert.Equal(10L, scalar a "SELECT v FROM t WHERE id = 1")
+
+            ok (b.Execute "BEGIN ISOLATION LEVEL SERIALIZABLE") |> ignore
+            Assert.Equal(20L, scalar b "SELECT v FROM t WHERE id = 2")
+
+            ok (a.Execute "UPDATE t SET v = 999 WHERE id = 2") |> ignore
+            ok (b.Execute "UPDATE t SET v = 111 WHERE id = 1") |> ignore
+
+            ok (a.Execute "COMMIT") |> ignore
+            expectErrorKind ErrorKind.ConflictError "write skewのCOMMIT" (b.Execute "COMMIT")
+
+            // bは自動rollback済み。aの更新だけが残る。
+            Assert.Equal(10L, scalar a "SELECT v FROM t WHERE id = 1")
+            Assert.Equal(999L, scalar a "SELECT v FROM t WHERE id = 2")
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: SERIALIZABLEは範囲読みへの並行挿入を競合にする`` () =
+    withPool "pool-serializable-phantom" (fun pool ->
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (1, 10), (2, 20)") |> ignore
+
+            ok (a.Execute "BEGIN ISOLATION LEVEL SERIALIZABLE") |> ignore
+            Assert.Equal(2L, scalar a "SELECT COUNT(*) FROM t")
+
+            ok (b.Execute "INSERT INTO t VALUES (3, 30)") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (4, 40)") |> ignore
+            expectErrorKind ErrorKind.ConflictError "範囲読み後のCOMMIT" (a.Execute "COMMIT")
+
+            Assert.Equal(3L, scalar a "SELECT COUNT(*) FROM t")
+            Assert.Equal(0L, scalar a "SELECT COUNT(*) FROM t WHERE id = 4")
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: SERIALIZABLEの点読みは無関係なキーへの書き込みと競合しない`` () =
+    withPool "pool-serializable-point-precision" (fun pool ->
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t1 (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
+            ok (a.Execute "CREATE TABLE t2 (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
+            ok (a.Execute "INSERT INTO t1 VALUES (1, 10), (2, 20)") |> ignore
+
+            ok (a.Execute "BEGIN ISOLATION LEVEL SERIALIZABLE") |> ignore
+            Assert.Equal(10L, scalar a "SELECT v FROM t1 WHERE id = 1")
+
+            // aが読んだのは t1 のキー1だけ。キー2への書き込みは競合しない。
+            ok (b.Execute "UPDATE t1 SET v = 99 WHERE id = 2") |> ignore
+            ok (a.Execute "INSERT INTO t2 VALUES (1, 1)") |> ignore
+            ok (a.Execute "COMMIT") |> ignore
+
+            Assert.Equal(99L, scalar a "SELECT v FROM t1 WHERE id = 2")
+            Assert.Equal(1L, scalar a "SELECT COUNT(*) FROM t2")
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: SAVEPOINTはROLLBACK TOで行を戻す`` () =
+    withPool "pool-savepoint" (fun pool ->
+        let a = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
+            ok (a.Execute "BEGIN") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
+            ok (a.Execute "SAVEPOINT s1") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (2, 20)") |> ignore
+            ok (a.Execute "ROLLBACK TO s1") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (3, 30)") |> ignore
+            ok (a.Execute "COMMIT") |> ignore
+
+            Assert.Equal(2L, scalar a "SELECT COUNT(*) FROM t")
+            Assert.Equal(0L, scalar a "SELECT COUNT(*) FROM t WHERE id = 2")
+            Assert.Equal(1L, scalar a "SELECT COUNT(*) FROM t WHERE id = 3")
+        finally
+            a.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: SAVEPOINTはtransactionの外ではエラーになる`` () =
+    withPool "pool-savepoint-outside" (fun pool ->
+        let a = ok (pool.CreateSession())
+
+        try
+            expectErrorKind ErrorKind.SyntaxError "transaction外のSAVEPOINT" (a.Execute "SAVEPOINT s1")
+            expectErrorKind ErrorKind.SyntaxError "transaction外のROLLBACK TO" (a.Execute "ROLLBACK TO s1")
+            expectErrorKind ErrorKind.SyntaxError "transaction外のRELEASE" (a.Execute "RELEASE s1")
+        finally
+            a.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: snapshot ageの上限を超えたtransactionはCapacityErrorになる`` () =
+    withDir "pool-snapshot-age" (fun dir ->
+        let options =
+            { SessionOptions.Default with
+                MaxSnapshotAge = 0L
+            }
+
+        let pool = ok (SessionPool.OpenWith(dir, options))
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
+            ok (a.Execute "BEGIN") |> ignore
+            ok (b.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
+
+            expectErrorKind ErrorKind.CapacityError "古いsnapshotのSELECT" (a.Execute "SELECT COUNT(*) FROM t")
+
+            // ROLLBACKはsnapshot ageの検査を通さない。
+            ok (a.Execute "ROLLBACK") |> ignore
+            Assert.Equal(1L, scalar a "SELECT COUNT(*) FROM t")
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore
+            pool.Close() |> ignore)
+
+[<Fact>]
+let ``Session: WithTransactionは競合したtransactionを再試行する`` () =
+    withPool "pool-with-transaction" (fun pool ->
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (1, 0)") |> ignore
+
+            let mutable attempts = 0
+
+            let result =
+                a.WithTransaction(
+                    IsolationLevel.Snapshot,
+                    2,
+                    fun () ->
+                        attempts <- attempts + 1
+
+                        if attempts = 1 then
+                            // 最初の試行だけ、aのsnapshot取得後にbが同じ行をcommitする。
+                            ok (b.Execute "UPDATE t SET v = v + 1 WHERE id = 1") |> ignore
+
+                        a.Execute "UPDATE t SET v = v + 1 WHERE id = 1" |> Result.map ignore
+                )
+
+            ok result
+            Assert.Equal(2, attempts)
+            Assert.Equal(2L, scalar a "SELECT v FROM t WHERE id = 1")
+            Assert.False(a.InTransaction)
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore)

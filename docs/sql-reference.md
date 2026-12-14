@@ -73,9 +73,12 @@ ddl        ::= CREATE TABLE [IF NOT EXISTS] ident "(" table_element { "," table_
              | ALTER INDEX ident RENAME TO ident
              | ANALYZE [TABLE] [ident] [SAMPLE n]
 
-transaction ::= BEGIN [TRANSACTION] [READ ONLY] | START TRANSACTION [READ ONLY]
+transaction ::= BEGIN [TRANSACTION] [READ ONLY] [ISOLATION LEVEL { SNAPSHOT | SERIALIZABLE }]
+              | START TRANSACTION [READ ONLY] [ISOLATION LEVEL { SNAPSHOT | SERIALIZABLE }]
               | COMMIT [WORK] [TRANSACTION] | END
-              | ROLLBACK [WORK] [TRANSACTION]
+              | ROLLBACK [WORK] [TRANSACTION] [TO [SAVEPOINT] ident]
+              | SAVEPOINT ident
+              | RELEASE [SAVEPOINT] ident
 
 show       ::= SHOW TABLES
              | SHOW INDEXES FROM ident
@@ -1516,14 +1519,37 @@ DELETE FROM t WHERE id = 1;
 ROLLBACK;
 ```
 
+分離レベルとsavepointを使う例。
+
+```sql
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT COUNT(*) FROM t;
+COMMIT;
+
+BEGIN;
+INSERT INTO t VALUES (1, 'a');
+SAVEPOINT s1;
+INSERT INTO t VALUES (2, 'b');
+ROLLBACK TO s1;
+INSERT INTO t VALUES (3, 'c');
+COMMIT;
+```
+
 別綴りは次のとおり。
 
 - `BEGIN TRANSACTION`、`START TRANSACTION`
 - `COMMIT WORK`、`COMMIT TRANSACTION`、`END`（`COMMIT WORK TRANSACTION`も受理）
 - `ROLLBACK WORK`、`ROLLBACK TRANSACTION`（`ROLLBACK WORK TRANSACTION`も受理）
+- `ROLLBACK [WORK|TRANSACTION] TO [SAVEPOINT] s`
+- `RELEASE [SAVEPOINT] s`
 
 `BEGIN`を重ねても新しいtransactionは開始しない。
 明示transaction中にはDDLを実行できない（同一接続では`SyntaxError`）。
+
+`ISOLATION LEVEL`は`BEGIN` / `START TRANSACTION`の後ろにだけ書ける。
+省略時は`SNAPSHOT`（Snapshot Isolation）。
+`SERIALIZABLE`は読み取り依存をcommit時に検証する直列化可能なtransactionになる（§11.5）。
+`SET TRANSACTION`は未対応。
 
 `BEGIN READ ONLY`（および`START TRANSACTION READ ONLY`）は読み取り専用のtransactionを開始する。
 
@@ -1539,6 +1565,17 @@ ROLLBACK;
 
 transactionが無い状態の`ROLLBACK`は何もしない（成功する）。
 `COMMIT`は`InternalError`になる。
+
+`SAVEPOINT s`はtransaction内にセーブポイントを作る。
+
+- `ROLLBACK TO [SAVEPOINT] s`はs時点のバッファ・UNIQUE予約・外部キー依存を復元し、
+  sより後に作ったsavepointを捨てる。
+  s自体は残る。
+- `RELEASE [SAVEPOINT] s`はsとsより後に作ったsavepointを捨てる。
+- 同名のsavepointは新しい方が優先され、新しい方を解放すると古い方が見える。
+- transactionの外や読み取り専用transactionでは`SyntaxError`。
+- SERIALIZABLEの読み取り足跡はROLLBACK TOでも戻さない
+  （transactionが観測した以上、直列化検証には含める必要がある）。
 
 1 transactionの書き込みバッファ上限は256MiB。
 `UPDATE` / `DELETE`の対象行を溜め込む作業メモリも同じ上限へ計上する。
@@ -1564,6 +1601,18 @@ ok (session.Close())
 
 読み取り専用のtransactionは`session.Begin(true)`で始める
 （SQLの`BEGIN READ ONLY`と同じ）。
+分離レベルを指定する場合は`session.Begin(IsolationLevel.Serializable)`
+または`session.Begin(false, IsolationLevel.Serializable)`を使う。
+`WithTransaction`はtransactionを開始し、`ConflictError`のときに全体を再試行する。
+
+```fsharp
+let result =
+    session.WithTransaction(IsolationLevel.Serializable, 3, fun () ->
+        session.Execute "UPDATE t SET v = v + 1 WHERE id = 1"
+        |> Result.map ignore)
+```
+
+`body`は再試行で複数回呼ばれるので、DB外の副作用を持たせないこと。
 
 破棄する場合は`Rollback()`を呼ぶ。
 
@@ -1608,7 +1657,10 @@ transaction外の書き込み、BEGIN、COMMIT、ROLLBACK、CloseはDB全体で�
 
 ### 11.5隔離レベル
 
-分離レベルはSnapshot Isolationで固定する。
+既定はSnapshot Isolationで、`BEGIN ... ISOLATION LEVEL SERIALIZABLE`で
+直列化可能を選べる。
+
+Snapshot Isolationの性質:
 
 - 他のtransactionの未commit変更は見えない。
 - transaction内で同じ行を読み直すと、後続のcommitは見えない。
@@ -1629,7 +1681,23 @@ Snapshot Isolationは直列化可能ではない。
 2つのtransactionが同じ行を読み、それぞれ別の行を更新すると、
 両方commitできて「読んだ条件」を両方が破る状態（write skew）を作り得る。
 
-ただし外部キーの参照整合性は、検査の読み取り依存をcommit時に検証して守る。
+### SERIALIZABLE
+
+`SERIALIZABLE`は読み取り足跡を記録し、commit時に後続の書き込みと交差しないことを検証する
+（楽観的直列化）。
+
+- 点読み（主キーlookup）はキー単位、表・索引の範囲走査はkeyspace単位で記録する。
+- 自分のsnapshotより後に読み取り足跡へ書き込みがcommitされていれば`ConflictError`
+  （メッセージは「直列化の競合」）。
+- write skewとphantomを防ぐ。
+  読み取り専用transactionはcommitしないので検証しない。
+- 範囲走査はkeyspace単位なので、同じ表・索引への無関係な並行書き込みとも競合し得る
+  （正しさを優先した保守的な判定）。
+- 読み取り足跡はsavepointのROLLBACK TOでは戻さない。
+
+### 外部キーの参照整合性
+
+Snapshot Isolationでも、外部キー検査の読み取り依存はcommit時に検証して守る。
 
 - 子のINSERT / UPDATEは読んだ親行のキーを記録する。
   snapshotより後にその親行が書き換え・削除されていれば`ConflictError`。
@@ -1658,7 +1726,7 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 失敗状態ではWALが変わらないため、最後に失敗した位置をfsyncし直す。
 失敗位置が不明な場合はエラーになる。
 
-`BEGIN ISOLATION LEVEL` / `SET TRANSACTION` / `SAVEPOINT`は未対応。
+`SET TRANSACTION`は未対応（分離レベルは`BEGIN`句で指定する）。
 
 ### 11.6複数文の実行
 
@@ -1696,34 +1764,39 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 
 主なエラー例を示す。
 
-| SQLまたは操作                  | メッセージ                                                                                      |
-| ------------------------------ | ----------------------------------------------------------------------------------------------- |
-| 存在しないテーブルの参照       | `テーブル 'nosuch' が存在しません`                                                              |
-| 主キーなしのCREATE TABLE       | `テーブルtに主キーがありません`                                                                 |
-| 重複したテーブル名             | `テーブルtは既に存在します`                                                                     |
-| NOT NULL違反                   | `NOT NULL制約に違反: t.n`                                                                       |
-| 型変換失敗                     | `''abc'' は 'INTEGER' に変換できません`                                                         |
-| 0除算                          | `0での除算は定義されていません`                                                                 |
-| BOOLEANとINTEGERの比較         | `型 'BOOLEAN' と 'INTEGER' は比較できません`                                                    |
-| スカラーサブクエリが複数行     | `スカラーサブクエリが2行以上を返しました`                                                       |
-| 列数の違う集合演算             | `UNION ALLの列数が一致しません`（種類名が入る）                                                 |
-| テーブル別名付きDML            | `INSERT / UPDATE / DELETEの対象テーブルに別名は使えません（別名を外してください）`              |
-| 逆向きの`IF`句                 | `CREATE TABLEではIF NOT EXISTSを使ってください` / `DROP TABLEではIF EXISTSを使ってください`     |
-| 数値直後の識別子               | `numeric literal is followed by an identifier: 0x`                                              |
-| COUNT以外の集約の`*`           | `MINに * は使えません（* を使えるのはCOUNT(*) だけです）`                                       |
-| SAMPLEに整数以外               | `SAMPLEには正の整数が必要です`                                                                  |
-| REALの結果が無限大             | `数値演算の結果が表現可能な範囲を超えました` / `SUMの結果がREALの範囲を超えました`              |
-| LATERAL                        | `LATERALは未対応です（LATERAL JOINは使えません。別名にする場合はASを付けてください）`           |
-| CROSS JOINのON                 | `CROSS JOINにONは書けません（条件を付けるならINNER JOIN ... ONを使ってください）`               |
-| カンマ結合                     | `カンマ結合は未対応です（JOIN ... ONまたはCROSS JOINを使ってください）`                         |
-| 単純CASE                       | `単純CASE（CASE式WHEN ...）は未対応です（CASE WHEN条件THEN ... を使ってください）`              |
-| 集約の引数が2個以上            | `SUMの引数は1個です（2個渡されました）`                                                         |
-| 引用した`"cast"`               | `未知のスカラー関数 'CAST' です`（引用識別子はCAST構文にならない）                              |
-| 3部名（`a.b.c`）               | `3部名（a.b.c）は未対応です（テーブル別名または列の別名を使ってください）`                      |
-| ORDER BYの`*`                  | `'*' はここでは使えません`                                                                      |
-| `DEFAULT`の重複                | `DEFAULTは1回だけ指定できます`                                                                  |
-| `DISTINCT ALL`                 | `SELECTにDISTINCTとALLは同時に書けません`                                                       |
-| 読み取り専用transaction中のDML | `読み取り専用のtransactionでは書き込みできません。COMMITまたはROLLBACKしてから実行してください` |
+| SQLまたは操作                      | メッセージ                                                                                              |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| 存在しないテーブルの参照           | `テーブル 'nosuch' が存在しません`                                                                      |
+| 主キーなしのCREATE TABLE           | `テーブルtに主キーがありません`                                                                         |
+| 重複したテーブル名                 | `テーブルtは既に存在します`                                                                             |
+| NOT NULL違反                       | `NOT NULL制約に違反: t.n`                                                                               |
+| 型変換失敗                         | `''abc'' は 'INTEGER' に変換できません`                                                                 |
+| 0除算                              | `0での除算は定義されていません`                                                                         |
+| BOOLEANとINTEGERの比較             | `型 'BOOLEAN' と 'INTEGER' は比較できません`                                                            |
+| スカラーサブクエリが複数行         | `スカラーサブクエリが2行以上を返しました`                                                               |
+| 列数の違う集合演算                 | `UNION ALLの列数が一致しません`（種類名が入る）                                                         |
+| テーブル別名付きDML                | `INSERT / UPDATE / DELETEの対象テーブルに別名は使えません（別名を外してください）`                      |
+| 逆向きの`IF`句                     | `CREATE TABLEではIF NOT EXISTSを使ってください` / `DROP TABLEではIF EXISTSを使ってください`             |
+| 数値直後の識別子                   | `numeric literal is followed by an identifier: 0x`                                                      |
+| COUNT以外の集約の`*`               | `MINに * は使えません（* を使えるのはCOUNT(*) だけです）`                                               |
+| SAMPLEに整数以外                   | `SAMPLEには正の整数が必要です`                                                                          |
+| REALの結果が無限大                 | `数値演算の結果が表現可能な範囲を超えました` / `SUMの結果がREALの範囲を超えました`                      |
+| LATERAL                            | `LATERALは未対応です（LATERAL JOINは使えません。別名にする場合はASを付けてください）`                   |
+| CROSS JOINのON                     | `CROSS JOINにONは書けません（条件を付けるならINNER JOIN ... ONを使ってください）`                       |
+| カンマ結合                         | `カンマ結合は未対応です（JOIN ... ONまたはCROSS JOINを使ってください）`                                 |
+| 単純CASE                           | `単純CASE（CASE式WHEN ...）は未対応です（CASE WHEN条件THEN ... を使ってください）`                      |
+| 集約の引数が2個以上                | `SUMの引数は1個です（2個渡されました）`                                                                 |
+| 引用した`"cast"`                   | `未知のスカラー関数 'CAST' です`（引用識別子はCAST構文にならない）                                      |
+| 3部名（`a.b.c`）                   | `3部名（a.b.c）は未対応です（テーブル別名または列の別名を使ってください）`                              |
+| ORDER BYの`*`                      | `'*' はここでは使えません`                                                                              |
+| `DEFAULT`の重複                    | `DEFAULTは1回だけ指定できます`                                                                          |
+| `DISTINCT ALL`                     | `SELECTにDISTINCTとALLは同時に書けません`                                                               |
+| 読み取り専用transaction中のDML     | `読み取り専用のtransactionでは書き込みできません。COMMITまたはROLLBACKしてから実行してください`         |
+| transaction外のSAVEPOINT           | `transactionの外ではセーブポイントを使えません`                                                         |
+| 読み取り専用transactionのSAVEPOINT | `読み取り専用transactionではセーブポイントを使えません`                                                 |
+| 存在しないSAVEPOINT                | `セーブポイント 's1' が存在しません`                                                                    |
+| 古いsnapshot                       | `transactionのsnapshotが古すぎます（上限 N commit）。ROLLBACKして新しいtransactionでやり直してください` |
+| SERIALIZABLEの読み取り競合         | `Transaction Nが直列化の競合を検出しました（例: ...）`                                                  |
 
 未対応の後置句は専用エラーにならず、文の区切りエラーとして報告される場合がある。
 `TEXT`値の変換エラーは値を引用符付きで表示するため引用符が二重になる。
@@ -1775,8 +1848,7 @@ match session.Execute("SELECT COUNT(*) FROM big_table", cts.Token) with
 - DMLの対象テーブル別名
   （`INSERT INTO t AS x` / `UPDATE t AS x` / `DELETE FROM t AS x`）
 - DMLの対象テーブルへのサブクエリ
-- `SAVEPOINT`
-- 分離レベル指定
+- `SET TRANSACTION`（分離レベルは`BEGIN`句で指定する）
 - 列型の変更（`ALTER TABLE ... ALTER COLUMN ... TYPE`）
 - `TRUNCATE`、`RETURNING`
 - ユーザ定義関数、トリガー、ビュー、ストアドプロシージャ
@@ -1800,6 +1872,9 @@ match session.Execute("SELECT COUNT(*) FROM big_table", cts.Token) with
 
 `SessionOptions.MaxResultRows` / `MaxResultBytes`で最終結果の上限を、
 `WorkMemBytes` / `SortBufferBytes` / `SpillDirectory`で作業領域を変更できる。
+`MaxSnapshotAge`は明示transactionのsnapshotが古くなってよいcommit数の上限
+（既定`-1`で無制限）。
+超えたtransactionの次の文は`CapacityError`になり、`ROLLBACK`だけは受け付ける。
 数値上限は`-1`で無制限。
 
 旧形式のデータベースは開けない。

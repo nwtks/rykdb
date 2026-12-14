@@ -108,7 +108,9 @@ module internal RowDml =
         =
         match Transaction.tryFind (tableSpace schema) key txn with
         | Some slot -> ret (maskedSlotRowOf mask slot)
-        | None -> RowStore.getAtMasked (tableSpace schema) key mask visible store
+        | None ->
+            Transaction.recordReadKey (tableSpace schema) key txn
+            RowStore.getAtMasked (tableSpace schema) key mask visible store
 
     /// 主キーで既存行を列マスク付きで取り出す。
     let getByPrimaryKeyWithTxnMask
@@ -311,6 +313,7 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
+        Transaction.recordReadScope (tableSpace schema) txn
         let slots = Transaction.slotsOf (tableSpace schema) txn
         let mask = maskWithSlotsOf mask slots schema.PrimaryKey
 
@@ -401,6 +404,8 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
+        Transaction.recordReadScope (tableSpace schema) txn
+
         result {
             let! startBytes = KeyBuilder.ofValues startKey
             let! endBytes = KeyBuilder.ofOptionalValues endKey
@@ -422,6 +427,8 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
+        Transaction.recordReadScope (tableSpace schema) txn
+
         result {
             let! startBytes = KeyBuilder.ofValues startKey
             let! endBytes = KeyBuilder.ofOptionalValues endKey
@@ -626,6 +633,7 @@ module internal RowDml =
         (txn: Transaction)
         =
         let keyspace = tableSpace schema
+        Transaction.recordReadScope keyspace txn
         let slots = Transaction.slotsOf keyspace txn
 
         if List.isEmpty slots then
@@ -674,6 +682,8 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
+        Transaction.recordReadScope (tableSpace schema) txn
+
         result {
             let! startBytes = KeyBuilder.ofValues prefix
             let upper = KeyBuilder.equalityPrefixUpper startBytes
@@ -944,6 +954,8 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
+        Transaction.recordReadScope (indexSpace index) txn
+
         scanByIndexPrefixWithSlots
             store
             schema
@@ -993,6 +1005,8 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
+        Transaction.recordReadScope (indexSpace index) txn
+
         result {
             let! lowerBytes = KeyBuilder.ofValues lower
             let! upperBytes = KeyBuilder.ofOptionalValues upper
@@ -1080,6 +1094,7 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
+        Transaction.recordReadScope (indexSpace index) txn
         let slots = Transaction.slotsOf (indexSpace index) txn
 
         if List.isEmpty slots then

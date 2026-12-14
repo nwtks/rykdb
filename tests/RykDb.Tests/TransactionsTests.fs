@@ -795,3 +795,71 @@ let ``TransactionManager.commit: 古いsnapshotが残っている間は履歴を
     Assert.Empty(mgr.LastWriteByKeyspace)
     Assert.True(mgr.HistoryGcThreshold > 21UL)
     validate mgr |> ok
+
+[<Fact>]
+let ``TransactionManager.commit: SERIALIZABLEは点読みへの並行書き込みを競合にする`` () =
+    let mgr1, reader =
+        TransactionManager.beginTxnCheckedWithIsolation IsolationLevel.Serializable (TransactionManager.create ())
+        |> ok
+
+    Transaction.recordReadKey "t:x" [| 1uy |] reader
+
+    let mgr2, writer = TransactionManager.beginTxnChecked mgr1 |> ok
+    let writer = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 2L |] writer
+    let mgr3, _, _ = TransactionManager.commit writer mgr2 |> ok
+
+    let reader = Transaction.put "t:y" [| 1uy |] [| SqlValue.Int 1L |] reader
+    let e = errorOf (TransactionManager.commit reader mgr3)
+    Assert.Equal<ErrorKind>(ErrorKind.ConflictError, e.Kind)
+    Assert.Contains("直列化", e.Message)
+
+[<Fact>]
+let ``TransactionManager.commit: Snapshotは点読みへの並行書き込みを競合にしない`` () =
+    let mgr1, reader =
+        TransactionManager.beginTxnChecked (TransactionManager.create ()) |> ok
+
+    Transaction.recordReadKey "t:x" [| 1uy |] reader
+
+    let mgr2, writer = TransactionManager.beginTxnChecked mgr1 |> ok
+    let writer = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 2L |] writer
+    let mgr3, _, _ = TransactionManager.commit writer mgr2 |> ok
+
+    let reader = Transaction.put "t:y" [| 1uy |] [| SqlValue.Int 1L |] reader
+    TransactionManager.commit reader mgr3 |> ok |> ignore
+
+[<Fact>]
+let ``TransactionManager.commit: SERIALIZABLEはkeyspaceスコープへの並行書き込みを競合にする`` () =
+    let mgr1, reader =
+        TransactionManager.beginTxnCheckedWithIsolation IsolationLevel.Serializable (TransactionManager.create ())
+        |> ok
+
+    Transaction.recordReadScope "t:x" reader
+
+    let mgr2, writer = TransactionManager.beginTxnChecked mgr1 |> ok
+    let writer = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 2L |] writer
+    let mgr3, _, _ = TransactionManager.commit writer mgr2 |> ok
+
+    let reader = Transaction.put "t:y" [| 1uy |] [| SqlValue.Int 1L |] reader
+    let e = errorOf (TransactionManager.commit reader mgr3)
+    Assert.Equal<ErrorKind>(ErrorKind.ConflictError, e.Kind)
+    Assert.Contains("直列化", e.Message)
+
+[<Fact>]
+let ``Transaction: SAVEPOINTはROLLBACK TOでバッファと予約を戻す`` () =
+    let txn = Transaction.create 1UL<txnId> { SeqNo = 0UL }
+    let txn = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] txn
+    let txn = Transaction.savepoint "s1" txn
+    let txn = Transaction.put "t:x" [| 2uy |] [| SqlValue.Int 2L |] txn
+    let txn = Transaction.reserveUnique "ix" [| 9uy |] txn
+
+    let txn = Transaction.rollbackTo "s1" txn |> ok
+    Assert.True(Transaction.tryFind "t:x" [| 2uy |] txn |> Option.isNone)
+    Assert.True(Transaction.tryFind "t:x" [| 1uy |] txn |> Option.isSome)
+    Assert.True txn.Reservations.IsEmpty
+    Assert.Equal(1, txn.Savepoints.Length)
+
+    let txn = Transaction.releaseSavepoint "s1" txn |> ok
+    Assert.True txn.Savepoints.IsEmpty
+
+    let e = errorOf (Transaction.rollbackTo "missing" txn)
+    Assert.Equal<ErrorKind>(ErrorKind.NameError, e.Kind)

@@ -403,12 +403,12 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
             ret (next.Committed, (next.Txn, result))
 
     /// transactionとsnapshot登録を作る（読み取り専用はActiveに入れない）。
-    let beginTransaction (root: string) (readOnly: bool) (current: Committed) =
+    let beginTransaction (root: string) (readOnly: bool) (isolation: IsolationLevel) (current: Committed) =
         let begun =
             if readOnly then
-                TransactionManager.beginReadOnlyChecked current.Manager
+                TransactionManager.beginReadOnlyCheckedWithIsolation isolation current.Manager
             else
-                TransactionManager.beginTxnChecked current.Manager
+                TransactionManager.beginTxnCheckedWithIsolation isolation current.Manager
 
         begun
         >>= fun (mgr, txn) ->
@@ -443,10 +443,11 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         (abandoned: System.Collections.Concurrent.ConcurrentQueue<TxnId>)
         (publish: Committed -> unit)
         (readOnly: bool)
+        (isolation: IsolationLevel)
         (current: Committed)
         =
         current.Store.Runtime.WithShared(fun () ->
-            beginTransaction root readOnly current
+            beginTransaction root readOnly isolation current
             >>= fun (mgr, txn, registration) ->
                 match Catalog.load current.Store with
                 | Error e ->
@@ -616,11 +617,11 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
 
     /// 明示transactionを始める（接続ローカルの状態を返す）。
     /// 既にtransaction中なら何もしない。
-    member _.Begin(local: TxnState, readOnly: bool) =
+    member _.Begin(local: TxnState, readOnly: bool, isolation: IsolationLevel) =
         if TxnState.inTransaction local then
             ret local
         else
-            serialized (beginRun root abandoned publish readOnly)
+            serialized (beginRun root abandoned publish readOnly isolation)
             |> Result.map (fun ((nextLocal, _), _) -> nextLocal)
 
     /// COMMIT。

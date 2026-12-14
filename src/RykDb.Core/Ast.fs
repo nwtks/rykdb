@@ -447,8 +447,14 @@ and [<RequireQualifiedAccess; NoComparison; NoEquality>] internal Statement =
     | ShowCreateTable of string
     | AlterTable of AlterTable
     | Analyze of string option * int option
-    /// `BEGIN [TRANSACTION] [READ ONLY]`。
+    /// `BEGIN [TRANSACTION] [READ ONLY] [ISOLATION LEVEL ...]`。
     /// 読み取り専用ならDMLとDDLを拒否し、DDLの可否判定（`TransactionExists`）でも数えない。
-    | Begin of readOnly: bool
+    | Begin of readOnly: bool * isolation: IsolationLevel
     | Commit
     | Rollback
+    /// `SAVEPOINT name`。
+    | Savepoint of string
+    /// `ROLLBACK TO [SAVEPOINT] name`。
+    | RollbackTo of string
+    /// `RELEASE [SAVEPOINT] name`。
+    | ReleaseSavepoint of string

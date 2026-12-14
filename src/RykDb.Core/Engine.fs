@@ -511,7 +511,10 @@ module internal Engine =
             |> Result.map (fun result -> state, result)
         | Statement.Begin _
         | Statement.Commit
-        | Statement.Rollback -> ret state |> noRows
+        | Statement.Rollback
+        | Statement.Savepoint _
+        | Statement.RollbackTo _
+        | Statement.ReleaseSavepoint _ -> ret state |> noRows
         | Statement.Analyze _ ->
             runDdlWithState state (fun _ -> err (DbError.internalError "ANALYZEはDatabaseHost経由で実行してください"))
 

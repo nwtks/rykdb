@@ -112,17 +112,38 @@ module internal Parser =
             else
                 fail "READの後ろにはONLYが必要です" st
 
-    /// `[READ ONLY]` と文末を読んでBEGIN文を組み立てる。
-    let private beginStatement (readOnly: bool) (st: PState) =
-        eatOptionalSemicolon st
-        |> Result.map (fun (_, st) -> Statement.Begin readOnly, st)
+    /// `[ISOLATION LEVEL {SNAPSHOT | SERIALIZABLE}]`。
+    let private parseIsolationLevel (st: PState) =
+        if not (isIdentName "ISOLATION" st) then
+            ret (IsolationLevel.Snapshot, st)
+        else
+            let st = advance st
 
-    /// BEGIN [TRANSACTION] [READ ONLY]
+            if isIdentName "LEVEL" st then
+                let st = advance st
+
+                if isIdentName "SNAPSHOT" st then
+                    ret (IsolationLevel.Snapshot, advance st)
+                elif isIdentName "SERIALIZABLE" st then
+                    ret (IsolationLevel.Serializable, advance st)
+                else
+                    fail "ISOLATION LEVELにはSNAPSHOTまたはSERIALIZABLEを指定してください" st
+            else
+                fail "ISOLATIONの後ろにはLEVELが必要です" st
+
+    /// `[READ ONLY] [ISOLATION LEVEL ...]` と文末を読んでBEGIN文を組み立てる。
+    let private beginStatement (readOnly: bool) (st: PState) =
+        parseIsolationLevel st
+        >>= fun (isolation, st) ->
+            eatOptionalSemicolon st
+            |> Result.map (fun (_, st) -> Statement.Begin(readOnly, isolation), st)
+
+    /// BEGIN [TRANSACTION] [READ ONLY] [ISOLATION LEVEL ...]
     let private parseBegin (st: PState) =
         parseReadOnlySuffix (advance st |> eatIdentName "TRANSACTION")
         >>= fun (readOnly, st) -> beginStatement readOnly st
 
-    /// START TRANSACTION [READ ONLY]
+    /// START TRANSACTION [READ ONLY] [ISOLATION LEVEL ...]
     let private parseStartTransaction (st: PState) =
         let st = advance st
 
@@ -192,9 +213,38 @@ module internal Parser =
         |> eatOptionalSemicolon
         |> Result.map (fun (_, st) -> Statement.Commit, st)
 
-    /// ROLLBACK [WORK|TRANSACTION]
+    /// ROLLBACK [WORK|TRANSACTION] [TO [SAVEPOINT] name]
     let private parseRollback (st: PState) =
-        parseTxnEndSuffix st |> Result.map (fun (_, st) -> Statement.Rollback, st)
+        let st = advance st |> eatIdentName "WORK" |> eatIdentName "TRANSACTION"
+
+        if isIdentName "TO" st then
+            let st = advance st |> eatIdentName "SAVEPOINT"
+
+            result {
+                let! name, st = parseIdent st
+                let! _, st = eatOptionalSemicolon st
+                return Statement.RollbackTo name, st
+            }
+        else
+            eatOptionalSemicolon st |> Result.map (fun (_, st) -> Statement.Rollback, st)
+
+    /// SAVEPOINT name
+    let private parseSavepoint (st: PState) =
+        result {
+            let! name, st = parseIdent (advance st)
+            let! _, st = eatOptionalSemicolon st
+            return Statement.Savepoint name, st
+        }
+
+    /// RELEASE [SAVEPOINT] name
+    let private parseReleaseSavepoint (st: PState) =
+        let st = advance st |> eatIdentName "SAVEPOINT"
+
+        result {
+            let! name, st = parseIdent st
+            let! _, st = eatOptionalSemicolon st
+            return Statement.ReleaseSavepoint name, st
+        }
 
     /// 1文を読む（文の種類で分岐する）。
     let private parseOne (st: PState) =
@@ -221,6 +271,8 @@ module internal Parser =
         | Token.Keyword "COMMIT" -> parseCommit st
         | Token.Keyword "END" -> parseEnd st
         | Token.Keyword "ROLLBACK" -> parseRollback st
+        | Token.Ident name when name.ToUpperInvariant() = "SAVEPOINT" -> parseSavepoint st
+        | Token.Ident name when name.ToUpperInvariant() = "RELEASE" -> parseReleaseSavepoint st
         | Token.Ident name when Set.contains (name.ToUpperInvariant()) SetOperationWords ->
             fail "集合演算の前にはSELECTが必要です" st
         | _ -> fail "文の開始として解釈できません" st

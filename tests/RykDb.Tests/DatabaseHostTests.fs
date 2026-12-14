@@ -326,7 +326,7 @@ let ``DatabaseHost: fsync失敗のCOMMITは適用済みをCommittedUnsyncedで�
             ok (execute TxnState.None "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
             |> ignore
 
-            let local = ok (host.Begin(TxnState.None, false))
+            let local = ok (host.Begin(TxnState.None, false, IsolationLevel.Snapshot))
             let local2, _ = ok (execute local "INSERT INTO t VALUES (1, 10)")
             failSync <- true
 
@@ -372,7 +372,7 @@ let ``DatabaseHost: fsync失敗後もBEGINとROLLBACKは成功する`` () =
 
             // BEGIN / ROLLBACKはWALを書かないので成功する
             // （修正前はfsync待ちで失敗し、managerにghost transactionが残った）。
-            let local = ok (host.Begin(TxnState.None, false))
+            let local = ok (host.Begin(TxnState.None, false, IsolationLevel.Snapshot))
             Assert.True(TxnState.inTransaction local)
             ok (host.Rollback local) |> ignore
             Assert.True host.Committed.Manager.Active.IsEmpty

@@ -148,6 +148,12 @@ module internal TxnState =
     /// transaction中か。
     let inTransaction (state: TxnState) = state.Active.IsSome
 
+    /// 現在のtransaction（未commitの変更を含む）。
+    let currentTxn (state: TxnState) =
+        match state.Pending with
+        | Some pending -> Some pending
+        | None -> state.Active
+
 /// 1回の文実行の入力（確定状態 + 接続ローカルのtransaction + 実行中の登録）。
 /// <remarks>
 /// `Registration` は実行中の文（暗黙transactionを含む）の一時的な登録で、確定状態には載らない。

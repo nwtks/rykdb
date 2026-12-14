@@ -1605,6 +1605,19 @@ INSERT後に別の値へ更新・削除した値は競合しない。
   keyspace数はテーブル・索引の数に比例するため、履歴全体より小さい。
 - 競合メッセージは外部キー整合性の競合であることを示す。
 
+`SERIALIZABLE`のtransactionは別に読み取り足跡（`Transaction.Reads` / `ReadTracker`）を記録し、
+commit時に上記と同じ履歴と突き合わせる。
+
+- 主キーの点読みは完全キーを`ReadTracker`へ記録する（txnに自身の書き込みがあれば読まない）。
+- 表の走査（全走査・範囲・prefix・降順）は表のkeyspaceを記録する。
+- 索引の走査（prefix・範囲・降順）は索引のkeyspaceを記録する。
+  被覆外の列をfetchする場合は主キーlookupが完全キーを記録する。
+- commit時の検証は外部キー依存と`ReadTracker`を合わせた
+  `Transaction.readKeys` / `readScopes` を使う。
+- 競合メッセージは「直列化の競合」になる。
+- 範囲走査はkeyspace単位なので、同じ表・索引への無関係な並行書き込みとも競合し得る。
+- 読み取り足跡はsavepointのROLLBACK TOでは戻さない。
+
 `LastCommitted`は最古のactive snapshotより前の履歴をcommitごとに捨てるが、
 長いtransactionが居ると履歴が伸び続ける。
 そこで保持するキー数に上限（`MaxLastCommittedKeys`、既定65,536）を置く。
@@ -1696,6 +1709,15 @@ BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たな�
   COMMIT / ROLLBACKはsnapshot登録を外すだけでmanagerに触れない。
 - COMMITは競合検査と採番を行う。
 - ROLLBACKはバッファと予約だけを破棄する。
+- `SAVEPOINT name`はバッファ・UNIQUE予約・助言キー・`ApproxBytes`・外部キー依存のスナップショットを積む。
+  `ROLLBACK TO [SAVEPOINT] name`はその状態へ戻してより新しいsavepointを捨て、
+  `RELEASE [SAVEPOINT] name`は対象とより新しいsavepointを捨てる。
+  読み取り足跡（SERIALIZABLE）は`ROLLBACK TO`でも戻さない。
+  savepointは書き込み可能な明示transactionだけで使える（外や読み取り専用では`SyntaxError`）。
+- `SessionOptions.MaxSnapshotAge`が0以上なら、明示transactionの
+  `LastCommitSeqNo - Snapshot.SeqNo`が上限を超えたとき、
+  閉じる文（COMMIT / ROLLBACK）以外は`CapacityError`になる。
+  検査は`Session.runExclusiveLoop`の文境界で行い、`ROLLBACK`は常に受け付ける。
 - BEGIN以降のSELECT / DMLは接続ローカルの`TxnState`だけを更新し、
   ホストの`writeGate`を取らない（他の接続の書き込みを待たない）。
 - COMMITがwrite-write競合または書き込みバッファの上限超過で失敗した場合は
@@ -2371,10 +2393,14 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 
 #### 12.2.3並行性とトランザクション
 
-- 分離レベルはSnapshot Isolationに固定する。
+- 既定の分離レベルはSnapshot Isolationで、`BEGIN ... ISOLATION LEVEL SERIALIZABLE`で
+  読み取り依存をcommit時に検証する楽観的直列化を選べる。
   Snapshot Isolationは直列化可能ではない。
   同じ行を読んでから別の行を更新する2つのtransactionはwrite skewを起こし得る。
-- `SAVEPOINT`、分離レベル指定、`READ WRITE`の指定は未対応。
+  SERIALIZABLEの範囲走査はkeyspace単位で記録するため、
+  同じ表・索引への無関係な並行書き込みとも競合し得る。
+- `SAVEPOINT`は書き込み可能な明示transactionで使える。
+  `SET TRANSACTION`と`READ WRITE`の指定は未対応。
 - マルチプロセスでの同時更新はサポートしない。
   transactionとleaseはプロセス内だけに保持する。
 - 1つのtransactionを複数スレッドで共有しない

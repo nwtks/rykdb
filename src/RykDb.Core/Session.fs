@@ -43,6 +43,10 @@ type SessionOptions =
         /// 0で無効。行数の20%以上が変わった場合だけ対象にする。
         /// 自動ANALYZEは`SAMPLE 10000`で行い、失敗しても文自体は成功のままにする。
         AutoAnalyzeMinChanges: int64
+        /// 明示transactionのsnapshotが古くなってよいcommit数の上限。
+        /// 超えたtransactionの次の文は `CapacityError` になる。
+        /// `-1` で無制限（`-2` 以下はエラー）。
+        MaxSnapshotAge: int64
     }
 
     /// 既定値（結果100万行 / 256MiB、作業256MiB、ソート受け皿64MiB）。
@@ -57,6 +61,7 @@ type SessionOptions =
             Cancel = System.Threading.CancellationToken.None
             OnAnalyzeProgress = None
             AutoAnalyzeMinChanges = 1000L
+            MaxSnapshotAge = -1L
         }
 
 module internal SessionOptions =
@@ -72,6 +77,8 @@ module internal SessionOptions =
             DbError.capacity "SortBufferBytesは -1（無制限）以上でなければなりません" |> err
         elif options.AutoAnalyzeMinChanges < 0L then
             DbError.capacity "AutoAnalyzeMinChangesは0以上でなければなりません" |> err
+        elif options.MaxSnapshotAge < -1L then
+            DbError.capacity "MaxSnapshotAgeは -1（無制限）以上でなければなりません" |> err
         else
             ret ()
 
@@ -439,6 +446,17 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             setState next
             err e
 
+    /// セーブポイント操作を接続ローカルのtransactionへ適用する。
+    let runSavepoint (state: TxnState) (op: Transaction -> Result<Transaction, DbError>) =
+        if state.ReadOnly then
+            DbError.create ErrorKind.SyntaxError "読み取り専用transactionではセーブポイントを使えません" |> err
+        else
+            match TxnState.currentTxn state with
+            | Some txn ->
+                op txn
+                |> Result.map (fun next -> { state with Pending = Some next }, StatementResult.Empty)
+            | None -> DbError.create ErrorKind.SyntaxError "transactionの外ではセーブポイントを使えません" |> err
+
     /// 1文をホストへ振り分けて実行する。
     let executeExclusiveStatement
         (baseLimits: ResultLimits)
@@ -448,8 +466,8 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         (state: TxnState)
         =
         function
-        | Statement.Begin readOnly ->
-            host.Begin(state, readOnly)
+        | Statement.Begin(readOnly, isolation) ->
+            host.Begin(state, readOnly, isolation)
             |> Result.map (fun next -> next, StatementResult.Empty)
         | Statement.Commit ->
             host.Commit state
@@ -462,6 +480,9 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                     setState TxnState.None
 
                 err e
+        | Statement.Savepoint name -> runSavepoint state (fun txn -> ret (Transaction.savepoint name txn))
+        | Statement.RollbackTo name -> runSavepoint state (Transaction.rollbackTo name)
+        | Statement.ReleaseSavepoint name -> runSavepoint state (Transaction.releaseSavepoint name)
         | Statement.Analyze(name, sample) when not (TxnState.inTransaction state) ->
             host.Analyze state (limitsOfBudget baseLimits budget) (name, sample)
         | stmt when TxnState.inTransaction state ->
@@ -471,6 +492,17 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                 stmt
                 (if usePlanCache then Some selectPlanCache else None)
         | stmt -> host.ExecuteNonTransaction state (limitsOfBudget baseLimits budget) stmt
+
+    /// snapshot age の上限を超えているか。
+    let snapshotAgeExceeded (state: TxnState) =
+        if options.MaxSnapshotAge < 0L then
+            false
+        else
+            match state.Active with
+            | Some txn ->
+                let age = host.Committed.Manager.LastCommitSeqNo - txn.Snapshot.SeqNo
+                age > uint64 options.MaxSnapshotAge
+            | None -> false
 
     /// 接続内で文を1つずつ直列化して実行する（末尾再帰）。
     /// transaction中のSELECT / DMLはホストのwriteGateを取らず、
@@ -489,20 +521,34 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         function
         | [] -> ret (List.rev acc)
         | stmt :: tail ->
-            match executeExclusiveStatement baseLimits setState usePlanCache budget state stmt with
-            | Ok(next, result) ->
-                setState next
+            let isClosing =
+                match stmt with
+                | Statement.Commit
+                | Statement.Rollback -> true
+                | _ -> false
 
-                runExclusiveLoop
-                    baseLimits
-                    setState
-                    usePlanCache
-                    (consumeBudget result budget)
-                    (result :: acc)
-                    next
-                    tail
+            if not isClosing && snapshotAgeExceeded state then
+                DbError.capacity (
+                    sprintf
+                        "transactionのsnapshotが古すぎます（上限 %d commit）。ROLLBACKして新しいtransactionでやり直してください"
+                        options.MaxSnapshotAge
+                )
+                |> err
+            else
+                match executeExclusiveStatement baseLimits setState usePlanCache budget state stmt with
+                | Ok(next, result) ->
+                    setState next
 
-            | Error e -> err e
+                    runExclusiveLoop
+                        baseLimits
+                        setState
+                        usePlanCache
+                        (consumeBudget result budget)
+                        (result :: acc)
+                        next
+                        tail
+
+                | Error e -> err e
 
     /// 実行前後のtransaction状態から遷移を判定する。
     let transactionChange (wasInTransaction: bool) (nowInTransaction: bool) =
@@ -691,12 +737,12 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                     | Some e when not (List.forall isClosingStatement statements) -> err e
                     | _ -> executeStatements baseLimits (parameters.Length = 0) statements
 
-    /// トランザクションを始める（読み取り専用かどうかを指定する）。
-    let beginTransaction (readOnly: bool) =
+    /// トランザクションを始める（読み取り専用かどうかと分離レベルを指定する）。
+    let beginTransaction (readOnly: bool) (isolation: IsolationLevel) =
         lock writeGate (fun () ->
             currentLocal ()
             >>= fun state ->
-                host.Begin(state, readOnly)
+                host.Begin(state, readOnly, isolation)
                 |> Result.map (fun next ->
                     setLocalTxn next
                     ()))
@@ -733,6 +779,98 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         | Error e, _ -> err e
         | Ok(), Error e -> err e
         | Ok(), Ok() -> ret ()
+
+    /// COMMIT。
+    /// <remarks>
+    /// write-write競合で失敗した場合、hostがtransactionをabortする。
+    /// 接続はtransaction外へ戻り、`ConflictError` が返る
+    /// （同じsnapshotのまま再COMMITしても永久に競合するため）。
+    /// </remarks>
+    let commit () =
+        lock writeGate (fun () ->
+            currentLocal ()
+            >>= fun state -> host.Commit state >>= fun (outcome, _) -> applyCommitOutcome outcome)
+        >>= fun () ->
+            autoAnalyzeIfNeeded limits
+            ret ()
+
+    /// ROLLBACK。
+    /// <remarks>
+    /// transactionが無い場合は何もしない（自動rollback済みでも後始末を失敗させない）。
+    /// DBが閉じている場合でも、読み取り専用transactionは接続ローカルを閉じてからエラーを返す。
+    /// </remarks>
+    let rollback () =
+        lock writeGate (fun () ->
+            currentLocal ()
+            >>= fun state ->
+                match host.Rollback state with
+                | Ok(next, _) ->
+                    setLocalTxn next
+                    ret ()
+                | Error e ->
+                    if state.ReadOnly then
+                        setLocalTxn TxnState.None
+
+                    err e)
+
+    /// transactionを開始し、競合時にbodyを再試行する（末尾再帰）。
+    [<TailCall>]
+    let rec withTransactionRetry
+        (isolation: IsolationLevel)
+        (maxRetries: int)
+        (attempt: int)
+        (body: unit -> Result<'T, DbError>)
+        =
+        match beginTransaction false isolation with
+        | Error e -> Error e
+        | Ok() ->
+            match body () with
+            | Error e ->
+                rollback () |> ignore
+
+                if e.Kind = ErrorKind.ConflictError && attempt < maxRetries then
+                    withTransactionRetry isolation maxRetries (attempt + 1) body
+                else
+                    Error e
+            | Ok value ->
+                match commit () with
+                | Ok() -> Ok value
+                | Error e ->
+                    rollback () |> ignore
+
+                    if e.Kind = ErrorKind.ConflictError && attempt < maxRetries then
+                        withTransactionRetry isolation maxRetries (attempt + 1) body
+                    else
+                        Error e
+
+    /// このセッションを閉じる。
+    /// <remarks>
+    /// 進行中のtransactionはrollbackしてから閉じる。
+    /// 実行中の読み取りがある場合は、それらが完了するまで待つ。
+    /// 二重Closeは安全。Close後の呼び出しはエラーになる。
+    /// `Session.OpenWith` で開いたセッション（ホストを所有）はDB全体を閉じる。
+    /// `SessionPool.CreateSession` で作ったセッションは、自分のtransactionをrollbackするだけで、
+    /// DBは `SessionPool.Close` まで開いたままになる。
+    /// </remarks>
+    let close () =
+        lock writeGate (fun () ->
+            match captureForClose () with
+            | None -> ret ()
+            | Some state ->
+                drainReaders ()
+
+                let rollback =
+                    if TxnState.inTransaction state then
+                        match host.Rollback state with
+                        | Ok _ -> ret ()
+                        | Error _ when host.IsClosed -> ret ()
+                        | Error e -> err e
+                    else
+                        ret ()
+
+                state.Lease |> Option.iter _.Release()
+                let closeResult = if ownsHost then host.Close() else ret ()
+                closeOutcome rollback closeResult)
 
     /// DBを開く（background compaction有効、既定の上限）。
     static member OpenWith(root: string) =
@@ -889,11 +1027,32 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         execute (limitsWithCancel cancel) sql parameters |> Result.map fst
 
     /// トランザクションを始める。
-    member _.Begin() = beginTransaction false
+    member _.Begin() =
+        beginTransaction false IsolationLevel.Snapshot
 
     /// トランザクションを始める。
     /// `readOnly` がtrueならDMLとDDLを拒否し、DDLの可否判定でも数えない。
-    member _.Begin(readOnly: bool) = beginTransaction readOnly
+    member _.Begin(readOnly: bool) =
+        beginTransaction readOnly IsolationLevel.Snapshot
+
+    /// トランザクションを始める（分離レベルを指定する）。
+    member _.Begin(isolation: IsolationLevel) = beginTransaction false isolation
+
+    /// トランザクションを始める（読み取り専用と分離レベルを指定する）。
+    member _.Begin(readOnly: bool, isolation: IsolationLevel) = beginTransaction readOnly isolation
+
+    /// transactionを開始し、競合時は全体を再試行する。
+    /// `body` は同じ接続で文を実行し、DB外の副作用を持たないこと
+    /// （再試行でbodyが複数回呼ばれる）。
+    member _.WithTransaction<'T>(isolation: IsolationLevel, maxRetries: int, body: unit -> Result<'T, DbError>) =
+        if maxRetries < 0 then
+            DbError.capacity "maxRetriesは0以上でなければなりません" |> err
+        else
+            withTransactionRetry isolation maxRetries 0 body
+
+    /// Snapshot Isolationでtransactionを開始し、競合時は最大3回まで再試行する。
+    member this.WithTransaction<'T>(body: unit -> Result<'T, DbError>) : Result<'T, DbError> =
+        this.WithTransaction(IsolationLevel.Snapshot, 3, body)
 
     /// COMMIT。
     /// <remarks>
@@ -901,32 +1060,14 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 接続はtransaction外へ戻り、`ConflictError` が返る
     /// （同じsnapshotのまま再COMMITしても永久に競合するため）。
     /// </remarks>
-    member _.Commit() =
-        lock writeGate (fun () ->
-            currentLocal ()
-            >>= fun state -> host.Commit state >>= fun (outcome, _) -> applyCommitOutcome outcome)
-        >>= fun () ->
-            autoAnalyzeIfNeeded limits
-            ret ()
+    member _.Commit() = commit ()
 
     /// ROLLBACK。
     /// <remarks>
     /// transactionが無い場合は何もしない（自動rollback済みでも後始末を失敗させない）。
     /// DBが閉じている場合でも、読み取り専用transactionは接続ローカルを閉じてからエラーを返す。
     /// </remarks>
-    member _.Rollback() =
-        lock writeGate (fun () ->
-            currentLocal ()
-            >>= fun state ->
-                match host.Rollback state with
-                | Ok(next, _) ->
-                    setLocalTxn next
-                    ret ()
-                | Error e ->
-                    if state.ReadOnly then
-                        setLocalTxn TxnState.None
-
-                    err e)
+    member _.Rollback() = rollback ()
 
     /// このセッションを閉じる。
     /// <remarks>
@@ -937,25 +1078,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// `SessionPool.CreateSession` で作ったセッションは、自分のtransactionをrollbackするだけで、
     /// DBは `SessionPool.Close` まで開いたままになる。
     /// </remarks>
-    member _.Close() =
-        lock writeGate (fun () ->
-            match captureForClose () with
-            | None -> ret ()
-            | Some state ->
-                drainReaders ()
-
-                let rollback =
-                    if TxnState.inTransaction state then
-                        match host.Rollback state with
-                        | Ok _ -> ret ()
-                        | Error _ when host.IsClosed -> ret ()
-                        | Error e -> err e
-                    else
-                        ret ()
-
-                state.Lease |> Option.iter _.Release()
-                let closeResult = if ownsHost then host.Close() else ret ()
-                closeOutcome rollback closeResult)
+    member _.Close() = close ()
 
     interface System.IDisposable with
         member this.Dispose() = this.Close() |> ignore

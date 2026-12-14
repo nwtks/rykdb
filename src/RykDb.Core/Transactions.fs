@@ -14,6 +14,12 @@
 
 namespace RykDb.Core
 
+/// 競合検出用のキー文字列。
+module internal ConflictKeys =
+    /// 「(keyspace, キー)」を1本の文字列に畳む。
+    let ofKey (keyspace: string) (key: byte array) =
+        keyspace + ":" + System.Convert.ToBase64String key
+
 /// 読み取りの可視性境界。
 /// これより大きいSeqNoの書き込みは見えない。
 type internal Snapshot = { SeqNo: SeqNo }
@@ -21,6 +27,42 @@ type internal Snapshot = { SeqNo: SeqNo }
 module internal Snapshot =
     /// このsnapshotから見えるSeqNoか（Optionで「制限なし」を表す）。
     let toVisible (snap: Snapshot) = Some snap.SeqNo
+
+/// SERIALIZABLEの読み取り足跡。
+/// transactionのコピー間で共有するmutableな作業領域で、
+/// commit時に `ReadDependencies` / `ReadScopes` と合わせて検証する。
+[<Sealed>]
+type internal ReadTracker() =
+    let keys = System.Collections.Generic.HashSet<string> System.StringComparer.Ordinal
+
+    let scopes =
+        System.Collections.Generic.HashSet<string> System.StringComparer.Ordinal
+
+    /// 記録したキー。
+    member _.Keys = keys :> seq<string>
+
+    /// 記録したkeyspace。
+    member _.Scopes = scopes :> seq<string>
+
+    /// 点読みしたキーを記録する。
+    member _.AddKey (keyspace: string) (key: byte array) =
+        keys.Add(ConflictKeys.ofKey keyspace key) |> ignore
+
+    /// 範囲読みしたkeyspaceを記録する。
+    member _.AddScope(keyspace: string) = scopes.Add keyspace |> ignore
+
+/// SAVEPOINT時点のtransaction状態。
+/// 読み取り足跡とsavepoint自身は含めない
+/// （読み取りはROLLBACK TO後も「観測した」ままにする）。
+type internal SavepointState =
+    {
+        Buffers: Map<string, Map<byte array, SqlValue array option>>
+        ApproxBytes: int64
+        Reservations: Map<string, int>
+        AdvisoryKeys: Set<string>
+        ReadDependencies: Set<string>
+        ReadScopes: Set<string>
+    }
 
 /// 書き込み中のtransaction。
 /// commitまでDBから見えない。
@@ -48,6 +90,12 @@ type internal Transaction =
         /// 外部キー検査が走査した子テーブルのkeyspace。
         /// 親DELETEの子走査のように範囲全体を読んだことを表す。
         ReadScopes: Set<string>
+        /// 分離レベル。
+        Isolation: IsolationLevel
+        /// SERIALIZABLEの読み取り足跡（SnapshotではNone）。
+        Reads: ReadTracker option
+        /// SAVEPOINTのスタック（新しい順）。
+        Savepoints: (string * SavepointState) list
         /// このtransactionが保持できるバッファの上限。
         LimitBytes: int64
     }
@@ -70,7 +118,7 @@ module internal Transaction =
     let private MapNodeOverheadBytes = 24L
 
     /// 書き込み可能なtransactionを作る。
-    let create (txnId: TxnId) (snap: Snapshot) =
+    let createWithIsolation (isolation: IsolationLevel) (txnId: TxnId) (snap: Snapshot) =
         {
             TxnId = txnId
             Snapshot = snap
@@ -80,8 +128,19 @@ module internal Transaction =
             AdvisoryKeys = Set.empty
             ReadDependencies = Set.empty
             ReadScopes = Set.empty
+            Isolation = isolation
+            Reads =
+                if isolation = IsolationLevel.Serializable then
+                    Some(ReadTracker())
+                else
+                    None
+            Savepoints = []
             LimitBytes = DefaultLimitBytes
         }
+
+    /// 書き込み可能なtransactionを作る（既定はSnapshot Isolation）。
+    let create (txnId: TxnId) (snap: Snapshot) =
+        createWithIsolation IsolationLevel.Snapshot txnId snap
 
     /// transactionのバッファ1スロット（Mapノード・キー配列・行・値を含む）のヒープ上の概算サイズ。
     /// `Entry.managedBytes` はTreapノードの分も数えるので使わない（バッファはMap）。
@@ -180,8 +239,7 @@ module internal Transaction =
 
     /// 「(keyspace, キー)」を競合検出用の文字列1本に畳む。
     /// Mapのキーはbyte[]でも構造比較で並ぶので、文字列化は一意性を保てる。
-    let conflictKey (keyspace: string) (key: byte array) =
-        keyspace + ":" + System.Convert.ToBase64String key
+    let conflictKey (keyspace: string) (key: byte array) = ConflictKeys.ofKey keyspace key
 
     /// 外部キー検査が読んだ親キーを記録する。
     /// 同じキーを複数回読んでも1件だけを計上する。
@@ -206,6 +264,92 @@ module internal Transaction =
                 ReadScopes = Set.add keyspace txn.ReadScopes
                 ApproxBytes = txn.ApproxBytes + stringKeyBytes keyspace
             }
+
+    /// SERIALIZABLEの点読みを記録する（Snapshotでは何もしない）。
+    let recordReadKey (keyspace: string) (key: byte array) (txn: Transaction) =
+        match txn.Reads with
+        | Some reads -> reads.AddKey keyspace key
+        | None -> ()
+
+    /// SERIALIZABLEの範囲読みを記録する（Snapshotでは何もしない）。
+    let recordReadScope (keyspace: string) (txn: Transaction) =
+        match txn.Reads with
+        | Some reads -> reads.AddScope keyspace
+        | None -> ()
+
+    /// commit時に検証する読み取りキー（外部キー依存 + SERIALIZABLEの点読み）。
+    let readKeys (txn: Transaction) =
+        match txn.Reads with
+        | None -> txn.ReadDependencies
+        | Some reads ->
+            let set = System.Collections.Generic.HashSet<string>(txn.ReadDependencies)
+            set.UnionWith reads.Keys
+            Set.ofSeq set
+
+    /// commit時に検証する読み取りkeyspace（外部キー依存 + SERIALIZABLEの範囲読み）。
+    let readScopes (txn: Transaction) =
+        match txn.Reads with
+        | None -> txn.ReadScopes
+        | Some reads ->
+            let set = System.Collections.Generic.HashSet<string>(txn.ReadScopes)
+            set.UnionWith reads.Scopes
+            Set.ofSeq set
+
+    /// SAVEPOINT時点の状態を作る。
+    let private savepointStateOf (txn: Transaction) =
+        {
+            Buffers = txn.Buffers
+            ApproxBytes = txn.ApproxBytes
+            Reservations = txn.Reservations
+            AdvisoryKeys = txn.AdvisoryKeys
+            ReadDependencies = txn.ReadDependencies
+            ReadScopes = txn.ReadScopes
+        }
+
+    /// SAVEPOINTを積む（同名は新しい方が優先される）。
+    let savepoint (name: string) (txn: Transaction) =
+        { txn with
+            Savepoints = (name, savepointStateOf txn) :: txn.Savepoints
+        }
+
+    /// 名前でsavepointの位置を探す（新しい順）。
+    let private findSavepoint (name: string) (txn: Transaction) =
+        txn.Savepoints
+        |> List.tryFindIndex (fun (candidate, _) -> SqlName.equal candidate name)
+
+    /// セーブポイント名が存在しないエラー。
+    let private missingSavepointError (name: string) =
+        DbError.name (sprintf "セーブポイント '%s' が存在しません" name) |> err
+
+    /// SAVEPOINTまでロールバックする。
+    /// バッファ・予約・外部キー依存を戻し、より新しいsavepointを捨てる。
+    /// 読み取り足跡（SERIALIZABLE）は観測済みなので戻さない。
+    let rollbackTo (name: string) (txn: Transaction) =
+        match findSavepoint name txn with
+        | None -> missingSavepointError name
+        | Some index ->
+            let _, state = txn.Savepoints.[index]
+
+            ret
+                { txn with
+                    Buffers = state.Buffers
+                    ApproxBytes = state.ApproxBytes
+                    Reservations = state.Reservations
+                    AdvisoryKeys = state.AdvisoryKeys
+                    ReadDependencies = state.ReadDependencies
+                    ReadScopes = state.ReadScopes
+                    Savepoints = List.skip index txn.Savepoints
+                }
+
+    /// SAVEPOINTを解放する（そのsavepointと後から作ったものを捨てる）。
+    let releaseSavepoint (name: string) (txn: Transaction) =
+        match findSavepoint name txn with
+        | None -> missingSavepointError name
+        | Some index ->
+            ret
+                { txn with
+                    Savepoints = List.skip (index + 1) txn.Savepoints
+                }
 
     /// 助言キーを登録したtransaction（既存ならそのまま）。
     let private addAdvisoryKey (advisoryKey: string) (txn: Transaction) =
@@ -468,16 +612,24 @@ module internal TransactionManager =
         }
 
     /// 上限を適用したtransaction。
-    let private txnWithLimit (limit: int64 option) (manager: TransactionManager) =
+    let private txnWithLimitAndIsolation
+        (isolation: IsolationLevel)
+        (limit: int64 option)
+        (manager: TransactionManager)
+        =
         let snap = snapshotOfManager manager
 
-        { Transaction.create manager.NextTxnId snap with
+        { Transaction.createWithIsolation isolation manager.NextTxnId snap with
             LimitBytes = Option.defaultValue manager.MaxTransactionBytes limit
         }
 
-    /// 指定した上限でtransactionを始める。
-    let private beginTxnWithLimit (limit: int64 option) (manager: TransactionManager) =
-        let txn = txnWithLimit limit manager
+    /// 指定した上限と分離レベルでtransactionを始める。
+    let private beginTxnWithLimitAndIsolation
+        (isolation: IsolationLevel)
+        (limit: int64 option)
+        (manager: TransactionManager)
+        =
+        let txn = txnWithLimitAndIsolation isolation limit manager
         registerTxn txn manager, txn
 
     /// TxnIdが枯渇していればエラー。
@@ -497,11 +649,23 @@ module internal TransactionManager =
     /// `TxnId` は `Active` のキーなので、`UInt64.MaxValue` から回り込むと
     /// 進行中のtransactionと衝突し得る。本番経路はこちらを使う。
     /// </remarks>
-    let beginTxnCheckedWithLimit (limit: int64 option) (manager: TransactionManager) =
+    let beginTxnCheckedWithLimitAndIsolation
+        (isolation: IsolationLevel)
+        (limit: int64 option)
+        (manager: TransactionManager)
+        =
         checkTxnIdAvailable manager
-        |> Result.map (fun () -> beginTxnWithLimit limit manager)
+        |> Result.map (fun () -> beginTxnWithLimitAndIsolation isolation limit manager)
 
-    /// TxnIdの飽和を検査してtransactionを始める。
+    /// TxnIdの飽和を検査して指定した分離レベルでtransactionを始める。
+    let beginTxnCheckedWithIsolation (isolation: IsolationLevel) (manager: TransactionManager) =
+        beginTxnCheckedWithLimitAndIsolation isolation None manager
+
+    /// TxnIdの飽和を検査してtransactionを始める（Snapshot Isolation）。
+    let beginTxnCheckedWithLimit (limit: int64 option) (manager: TransactionManager) =
+        beginTxnCheckedWithLimitAndIsolation IsolationLevel.Snapshot limit manager
+
+    /// TxnIdの飽和を検査してtransactionを始める（Snapshot Isolation）。
     let beginTxnChecked = beginTxnCheckedWithLimit None
 
     /// 読み取り専用transactionを始める（`BEGIN READ ONLY`）。
@@ -510,14 +674,19 @@ module internal TransactionManager =
     /// repeatable readはsnapshot登録が保つ（`ActiveRegistrationKind.ReadOnlyTransaction`）。
     /// TxnIdだけは消費する（診断とリースの識別用）。
     /// </remarks>
-    let private beginReadOnly (manager: TransactionManager) =
+    let private beginReadOnlyWithIsolation (isolation: IsolationLevel) (manager: TransactionManager) =
         let snap = snapshotOfManager manager
-        let txn = Transaction.create manager.NextTxnId snap
+        let txn = Transaction.createWithIsolation isolation manager.NextTxnId snap
         consumeTxnId manager, txn
 
     /// TxnIdの飽和を検査して読み取り専用transactionを始める。
+    let beginReadOnlyCheckedWithIsolation (isolation: IsolationLevel) (manager: TransactionManager) =
+        checkTxnIdAvailable manager
+        |> Result.map (fun () -> beginReadOnlyWithIsolation isolation manager)
+
+    /// TxnIdの飽和を検査して読み取り専用transactionを始める（Snapshot Isolation）。
     let beginReadOnlyChecked (manager: TransactionManager) =
-        checkTxnIdAvailable manager |> Result.map (fun () -> beginReadOnly manager)
+        beginReadOnlyCheckedWithIsolation IsolationLevel.Snapshot manager
 
     /// 多重集合に記録された最古のsnapshot（activeが無ければNone）。
     let private oldestCountedSnapshot (manager: TransactionManager) =
@@ -570,23 +739,27 @@ module internal TransactionManager =
                 | None -> false)
 
     /// snapshotより後に、txnが読んだキーまたはkeyspaceへ書かれた競合を列挙する。
-    /// キーは外部キーの親行、keyspaceは親DELETEが走査した子テーブルを表す。
+    /// キーは外部キーの親行とSERIALIZABLEの点読み、keyspaceは親DELETEが走査した
+    /// 子テーブルとSERIALIZABLEの範囲読みを表す。
     let private findReadConflicts (manager: TransactionManager) (txn: Transaction) =
-        let keyConflicts =
-            txn.ReadDependencies
-            |> Set.filter (fun k ->
-                match manager.LastCommitted |> Map.tryFind k with
-                | Some seq -> isConflictAfter txn.Snapshot.SeqNo seq
-                | None -> false)
+        if Set.isEmpty (Transaction.writeKeys txn) then
+            []
+        else
+            let keyConflicts =
+                Transaction.readKeys txn
+                |> Set.filter (fun k ->
+                    match manager.LastCommitted |> Map.tryFind k with
+                    | Some seq -> isConflictAfter txn.Snapshot.SeqNo seq
+                    | None -> false)
 
-        let scopeConflicts =
-            txn.ReadScopes
-            |> Set.filter (fun ks ->
-                match manager.LastWriteByKeyspace |> Map.tryFind ks with
-                | Some seq -> isConflictAfter txn.Snapshot.SeqNo seq
-                | None -> false)
+            let scopeConflicts =
+                Transaction.readScopes txn
+                |> Set.filter (fun ks ->
+                    match manager.LastWriteByKeyspace |> Map.tryFind ks with
+                    | Some seq -> isConflictAfter txn.Snapshot.SeqNo seq
+                    | None -> false)
 
-        Set.union keyConflicts scopeConflicts |> Set.toList
+            Set.union keyConflicts scopeConflicts |> Set.toList
 
     /// 既存より新しいSeqNoだけを履歴へ記録する。
     let private keepNewestSeqOf (seq: SeqNo) (acc: Map<string, SeqNo>) (k: string) =
@@ -718,7 +891,13 @@ module internal TransactionManager =
 
         let examples = examples + if conflicting.Length > 3 then ", ..." else ""
 
-        sprintf "Transaction %dが外部キー整合性の競合を検出しました（例: %s）" txn.TxnId examples
+        let label =
+            if txn.Isolation = IsolationLevel.Serializable then
+                "直列化の競合"
+            else
+                "外部キー整合性の競合"
+
+        sprintf "Transaction %dが%sを検出しました（例: %s）" txn.TxnId label examples
         |> DbError.conflict
         |> err
 
