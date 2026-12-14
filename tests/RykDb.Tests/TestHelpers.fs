@@ -208,8 +208,28 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
             }
 
         member _.WalState = None
-        member _.SyncWal _ = ret ()
         member _.LastFlushError = None
+
+        member _.Diagnostics =
+            {
+                MemtableBytes = int64 (Memtable.approxBytes state.Mem)
+                MemtableLimitBytes = 0L
+                WalFileCount = 0
+                WalBytes = 0L
+                OrphanFileCount = 0
+            }
+
+        member _.SyncWal _ = ret ()
+
+        member this.Verify() =
+            ret
+                {
+                    FilesChecked = 0
+                    BlocksChecked = 0
+                    EntriesChecked = 0L
+                }
+
+        member this.FlushNow _ = ret (this :> IStorageEngine, None)
 
         member _.GetAtMasked key mask visible =
             Memtable.getVisible key visible state.Mem
@@ -336,8 +356,15 @@ type WriteRecordingEngine(writes: ResizeArray<string>, inner: IStorageEngine) =
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = inner.WalState
-        member _.SyncWal position = inner.SyncWal position
         member _.LastFlushError = inner.LastFlushError
+        member _.Diagnostics = inner.Diagnostics
+        member _.SyncWal position = inner.SyncWal position
+        member _.Verify() = inner.Verify()
+
+        member _.FlushNow allocate =
+            inner.FlushNow allocate
+            |> Result.map (fun (next, error) -> WriteRecordingEngine(writes, next) :> IStorageEngine, error)
+
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
 
         member _.ScanAtValues startKey limit visible needsValues =

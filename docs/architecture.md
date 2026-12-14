@@ -2189,6 +2189,32 @@ Closeは次の順で行う。
 キャンセルは出力ファイル境界で確認する。
 巨大な出力ファイルや長いブロック読み取り中のcloseは待つ可能性がある。
 
+### 8.8 ストレージ保全API
+
+`Session`は運用・検証用に次の操作を公開する。
+
+- `Session.Flush()`: 確定済みmemtableを上限に関係なくSSTableへ書き出す。
+  - 接続ローカルの未commit transactionは変更しない（確定状態だけをflushする）。
+  - WALをrotateし、background compactionが有効ならworkerへ通知する。
+    空のmemtableなら何もしない。
+  - 失敗時は`LastFlushError`に残してエラーを返す。
+    採番済みのファイル番号は巻き戻さず、失敗状態を公開して同じ番号を再利用しない。
+  - 接続の`writeGate`とホストの`writeGate`を通る。
+    fsync失敗状態では実行を拒否する。
+- `Session.StorageDiagnostics()`: レベルごとのファイル数・バイト数、memtable量、L0数、
+  WAL本数・バイト数、compaction workerの稼働、直近のflush/compaction失敗、
+  検疫ディレクトリ（`.orphans`）のファイル数を返す。
+  - 各値は同一時点の原子的な組ではなく、取得順のbest effortである。
+  - ファイル数・サイズの取得に失敗しても例外にせず0として返す。
+- `Session.Verify()`: 現行Versionが参照する全SSTableを、snapshotのVersion pinを保持したまま検証する。
+  - 各ファイルを`SstableReader.openPartial`で開き直し、Footer・Meta・Bloom・Indexを検証する。
+  - `SstableReader.verifyBlocks`が全データブロックのCRC・キー順・件数・MaxSeqNoを検証し、
+    MANIFESTのメタデータ（件数・MaxSeqNo・キー範囲）との一致も確認する。
+  - 読み取り専用で、破損を検出しても修復・削除はしない。
+    検証中のcompactionによるファイル削除はVersion pinが防ぐ。
+  - 破損はファイル名を付けた`CorruptionError`、ファイル消失は`IoError`として返す。
+  - `StorageVerifyReport`（検証ファイル数・ブロック数・エントリ数・検疫ファイル数）を返す。
+
 ## 9. データフロー
 
 ### 9.1読み取り
@@ -2299,7 +2325,8 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 
 ### 11.1ライブラリAPI
 
-公開APIは`Session`、`SessionPool`、`SessionOptions`、`RowReader`である。
+公開APIは`Session`、`SessionPool`、`SessionOptions`、`RowReader`、
+`StorageDiagnostics`、`StorageVerifyReport`である。
 使用例は[README](../README.md)の「ライブラリAPI」を参照する。
 
 - `SessionOptions`で結果上限・作業メモリ・ソートバッファ・退避先を指定できる（既定値は§5.3）。
@@ -2311,6 +2338,9 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 - `TryOpenReader`は単一SELECTを1行ずつ読み、結果上限を適用しない。
 - `Execute`は複数文を順に実行する。結果を返す文が1つだけならその結果、それ以外は`RowsAffected`の合計を返す。
 - `RecoverDurability()`はfsync失敗を回復する（§7.5）。失敗時点のWAL位置をfsyncし直す。
+- `Flush()`は確定済みmemtableをSSTableへ明示的にflushする。
+- `StorageDiagnostics()`はレベル構成・memtable・WAL・compaction状態の診断値を返す。
+- `Verify()`は現行Versionの全SSTableの全データブロックを検証する（読み取り専用・修復なし。§8.8）。
 
 ### 11.2 CLI REPL
 
@@ -2319,9 +2349,10 @@ dotnet run --project src/RykDb.Cli -- ./mydata
 dotnet run --project src/RykDb.Cli -- -f script.sql ./mydata
 ```
 
-対話モードには`.tables`・`.schema`・`.indexes [テーブル]`・`.begin`・`.commit`・`.rollback`・
-`.help`・`.exit`・`.quit`がある。
+対話モードには`.tables`・`.schema`・`.indexes [テーブル]`・`.stats`・`.flush`・`.verify`・
+`.begin`・`.commit`・`.rollback`・`.help`・`.exit`・`.quit`がある。
 `.schema`は`SHOW CREATE TABLE`、`.indexes`は`SHOW INDEXES FROM`を実行する。
+`.stats`は`StorageDiagnostics()`、`.flush`は`Flush()`、`.verify`は`Verify()`を実行する。
 通常のSELECTは`TryOpenReader`で1行ずつ表示する。
 ファイル実行は最初のエラーで終了する。
 
@@ -2379,8 +2410,11 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 - `ANALYZE`を実行していないテーブルは統計が無く、走査方法から得る粗い見積りになる。
 - 統計は行数・列NDV・NULL数・数値min/max・等頻度ヒストグラム・頻出値・索引prefix NDV・平均行幅で、
   列間の相関とI/Oは見積もらない。
-- 統計はDMLで自動更新しない（`SAMPLE n`も含め手動`ANALYZE`のみ）。
-  COMMITしたDMLの行数を`TableStats.Changes`に積み、`EXPLAIN`が古いことを示す。
+- 列統計（NDV・min/max・ヒストグラム・MCV）は原則として手動`ANALYZE`で作る。
+  COMMITしたDMLは行数・変更行数と数値列のmin/max（ヒストグラム外側）を増分更新し、
+  INSERTはNULL数と既存MCV件数も加える（NDVは更新せず、`EXPLAIN`が古いことを示す）。
+  変更が`AutoAnalyzeMinChanges`（既定1000、0で無効）を超え、行数の20%以上が変わったテーブルは、
+  `SAMPLE 10000`で1テーブルだけ自動`ANALYZE`する。
   `ALTER TABLE`の`ADD` / `DROP COLUMN`は統計を削除し、`RENAME` / `ALTER COLUMN`は保持する。
 - MVCCの古い版はactive snapshotがある間はcompactionで回収されない。
 - 非被覆索引はヒット行ごとに主キーlookupを行う。
@@ -2397,7 +2431,8 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 
 #### 12.2.2読み取りと破損検出
 
-- 部分読みのため、`LIMIT`で到達しない後続ファイルやブロックの破損は検出しない。
+- 部分読みのため、通常の走査では`LIMIT`で到達しない後続ファイルやブロックの破損は検出しない。
+  明示的な`Session.Verify()`は現行Versionの全SSTableの全データブロックを検証する（修復はしない）。
 - 全体チェックサムは持たない。
 - 通常の`Execute`は最終結果を配列へmaterializeする。
 - 結果上限を超えると部分結果を返さず`CapacityError`になる。

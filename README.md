@@ -56,6 +56,9 @@ db> .exit
 | `.tables`               | テーブル一覧                              |
 | `.schema`               | `CREATE TABLE`文の一覧                    |
 | `.indexes` [table]      | 索引一覧（省略時は全テーブル）            |
+| `.stats`                | ストレージ診断を表示                      |
+| `.flush`                | 確定済みmemtableをSSTableへflush          |
+| `.verify`               | SSTableの全データブロックを検証           |
 | `.begin`                | transactionを開始                         |
 | `.commit` / `.rollback` | 開いているtransactionを確定／ロールバック |
 | `.help`                 | コマンド一覧                              |
@@ -129,6 +132,11 @@ match ok (session.TryOpenReader "SELECT id, v FROM t ORDER BY id") with
 | None -> ()
 
 // SELECTだけのExecuteは複数スレッドから並行に呼べる（transaction外の書き込みは直列化される）。
+
+// ストレージ保全: 確定済みmemtableの明示flush、診断、全ブロック検証（読み取り専用・修復なし）。
+ok (session.Flush())
+let diagnostics = session.StorageDiagnostics()
+let verifyReport = ok (session.Verify())
 ok (session.Close())
 ```
 

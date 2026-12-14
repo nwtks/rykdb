@@ -39,8 +39,15 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = inner.WalState
-        member _.SyncWal position = inner.SyncWal position
         member _.LastFlushError = inner.LastFlushError
+        member _.Diagnostics = inner.Diagnostics
+        member _.SyncWal position = inner.SyncWal position
+        member _.Verify() = inner.Verify()
+
+        member _.FlushNow allocate =
+            inner.FlushNow allocate
+            |> Result.map (fun (next, error) -> GatedEngine(gates, next) :> IStorageEngine, error)
+
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
 
         member _.ScanAtValues startKey limit visible needsValues =
@@ -140,8 +147,14 @@ type private ThrowingEngine(gate: ThrowingGate, inner: IStorageEngine) =
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = inner.WalState
-        member _.SyncWal position = inner.SyncWal position
         member _.LastFlushError = inner.LastFlushError
+        member _.Diagnostics = inner.Diagnostics
+        member _.SyncWal position = inner.SyncWal position
+        member _.Verify() = inner.Verify()
+
+        member _.FlushNow allocate =
+            inner.FlushNow allocate
+            |> Result.map (fun (next, error) -> ThrowingEngine(gate, next) :> IStorageEngine, error)
 
         member _.GetAtMasked key mask visible =
             if gate.Armed then

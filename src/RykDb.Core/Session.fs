@@ -1040,6 +1040,70 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             DdlPending = host.DdlPending
         }
 
+    /// ストレージの診断スナップショット（レベル構成・memtable・WAL・compaction状態）。
+    member _.StorageDiagnostics() =
+        let state = host.Committed
+        let engine = state.Store.Engine
+        let engineDiagnostics = engine.Diagnostics
+
+        let version =
+            match state.Store.Host with
+            | Some coordinator -> coordinator.Current.Version
+            | None -> engine.PublishedState.Version
+
+        let levelFiles = version.Files |> Array.map Array.length
+        let levelBytes = version.Files |> Array.map (Array.sumBy _.Size)
+        let l0Files = if levelFiles.Length = 0 then 0 else levelFiles.[0]
+
+        let compactionRunning =
+            state.Store.Host |> Option.exists (fun coordinator -> coordinator.IsWorking)
+
+        {
+            LevelFiles = levelFiles
+            LevelBytes = levelBytes
+            MemtableBytes = engineDiagnostics.MemtableBytes
+            MemtableLimitBytes = engineDiagnostics.MemtableLimitBytes
+            L0Files = l0Files
+            WalFileCount = engineDiagnostics.WalFileCount
+            WalBytes = engineDiagnostics.WalBytes
+            CompactionRunning = compactionRunning
+            LastFlushError = engine.LastFlushError
+            LastCompactionError = state.Store.Host |> Option.bind _.LastCompactionError
+            OrphanFileCount = engineDiagnostics.OrphanFileCount
+        }
+
+    /// 確定済みmemtableを強制的にSSTableへflushする。
+    /// 接続ローカルの未commit transactionは変更しない。
+    /// 失敗時は直近の失敗を `LastFlushError` に残してエラーを返す。
+    member _.Flush() =
+        lock writeGate (fun () ->
+            currentLocal ()
+            >>= fun _ ->
+                match host.DurabilityFailure with
+                | Some e -> err e
+                | None -> host.Flush())
+
+    /// 現在のVersionが参照するすべてのSSTableの全データブロックを検証する。
+    /// 読み取り専用で、破損を検出しても修復はしない。
+    /// 実行中はsnapshotのVersionをpinし、検証中にcompactionがファイルを削除しないようにする。
+    member _.Verify() =
+        if isClosed () then
+            err (closedError ())
+        else
+            host.AcquireReadSnapshotWith()
+            >>= fun (readState, _, lease) ->
+                try
+                    readState.Store.Engine.Verify()
+                    |> Result.map (fun stats ->
+                        {
+                            FilesChecked = stats.FilesChecked
+                            BlocksChecked = stats.BlocksChecked
+                            EntriesChecked = stats.EntriesChecked
+                            OrphanFileCount = readState.Store.Engine.Diagnostics.OrphanFileCount
+                        })
+                finally
+                    lease.Dispose()
+
     /// fsync失敗からの回復を試みる。
     /// <remarks>
     /// fsync失敗後は `Execute` / `TryOpenReader` が同じエラーで拒否される。

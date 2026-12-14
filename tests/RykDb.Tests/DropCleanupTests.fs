@@ -12,8 +12,15 @@ type private FailingScanEngine(inner: IStorageEngine) =
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = inner.WalState
-        member _.SyncWal position = inner.SyncWal position
         member _.LastFlushError = inner.LastFlushError
+        member _.Diagnostics = inner.Diagnostics
+        member _.SyncWal position = inner.SyncWal position
+        member _.Verify() = inner.Verify()
+
+        member _.FlushNow allocate =
+            inner.FlushNow allocate
+            |> Result.map (fun (next, error) -> FailingScanEngine(next) :> IStorageEngine, error)
+
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
 
         member _.ScanAtValues _startKey _limit _visible _needsValues =

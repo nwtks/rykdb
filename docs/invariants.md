@@ -1303,6 +1303,25 @@ DDLは実行中の書き込みtransactionが終わるのを`DdlWaitTimeoutMs`ま
 `SessionPool: DDLの待機がタイムアウトするとConflictErrorになる` /
 `SessionPool: transaction中のDDLは他接続でConflictError`。
 
+### INV-85: ストレージ保全APIは確定状態と読み取り一貫性を壊さない
+
+`Session.Flush()`は確定済みmemtableだけをflushし、接続ローカルの未commit transactionを変更しない。
+空のmemtableでは何もしない。失敗しても採番済みファイル番号を巻き戻さず、`LastFlushError`に残す。
+
+`Session.StorageDiagnostics()`は状態を変更せず、取得順のbest effortの値を返す。
+
+`Session.Verify()`は現行Versionをpinした読み取り専用操作で、
+全SSTableの全データブロックとMANIFESTメタデータを検証する。
+破損を修復・削除しない。
+
+担保: `RowStore.flushNow`、`StorageEngine.flushNowWith` / `verifyAll` / `diagnosticsOf`、
+`DatabaseHost.Flush`、`Session.Flush` / `StorageDiagnostics` / `Verify`、`SstableReader.verifyBlocks`。
+
+回帰: `Session: Flushは確定memtableをSSTへ書き出し診断に反映する` /
+`Session: Flushは未commitのtransaction状態を変えない` /
+`Session: Verifyは現行Versionの全ブロックを検証し破損を検出する` /
+`SstableReader.verifyBlocks: 未読の壊れたブロックを検出する`。
+
 ## 既知の未対応
 
 ### 番号の統一

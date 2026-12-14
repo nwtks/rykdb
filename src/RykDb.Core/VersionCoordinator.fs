@@ -738,6 +738,14 @@ type internal VersionCoordinator
     /// 直近のcompactionの失敗（成功したらNone）。
     member _.LastCompactionError = stateCell.[stateKey].LastCompactionError
 
+    /// compaction workerが処理中または起床待ちか（診断用）。
+    member _.IsWorking =
+        match workerCell.[workerKey] with
+        | WorkerState.Running(_, activity) -> activity <> VersionCoordinatorHelpers.Idle
+        | WorkerState.NotStarted
+        | WorkerState.Starting _
+        | WorkerState.Stopped -> false
+
     /// install / MANIFEST追記を直列化する。
     member _.WithInstallGate(f: unit -> 'T) =
         VersionCoordinatorHelpers.withGate installGate f
@@ -802,10 +810,6 @@ type internal VersionCoordinator
 
         VersionCoordinatorHelpers.sweepFiles storage.DeleteFile fileRefs
 
-    /// テスト用: compactionサイクルを1回だけ同期的に実行する（workerは起動しない）。
-    member internal _.RunCycleOnce() =
-        VersionCoordinatorHelpers.runCycle cycleCtx installCtx 1
-
     /// テスト用: workerが未起動・停止、または処理中でないか。
     member internal _.IsIdle =
         match workerCell.[workerKey] with
@@ -813,6 +817,10 @@ type internal VersionCoordinator
         | WorkerState.NotStarted
         | WorkerState.Starting _
         | WorkerState.Stopped -> true
+
+    /// テスト用: compactionサイクルを1回だけ同期的に実行する（workerは起動しない）。
+    member internal _.RunCycleOnce() =
+        VersionCoordinatorHelpers.runCycle cycleCtx installCtx 1
 
     /// テスト用: 「signalを消費した後にPendingだけが残った」状態を作る。
     /// `Shutdown` がPendingを見て起床を省略するとworker joinが永久に待つので、

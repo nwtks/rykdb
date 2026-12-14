@@ -572,3 +572,35 @@ let ``SstableReader.rangeScanPartial: ブロック内のキーが昇順でなけ
             ErrorKind.CorruptionError
             "降順のブロックは CorruptionError"
             (SstScan.toArray (SstableReader.rangeScanPartial [||] 0 info)))
+
+[<Fact>]
+let ``SstableReader.verifyBlocks: 正常なファイルのブロック数と件数を返す`` () =
+    let entries = sstEntries 300
+    let path = writeTempSst (ok (buildSstable 0.01 entries))
+    let partial = ok (SstableReader.openPartial path)
+    let stats = ok (SstableReader.verifyBlocks partial)
+    Assert.True(partial.Index.Length > 1, "複数ブロックのファイルで検証する")
+    Assert.Equal(partial.Index.Length, stats.BlocksChecked)
+    Assert.Equal(int64 entries.Length, stats.EntriesChecked)
+
+[<Fact>]
+let ``SstableReader.verifyBlocks: 未読の壊れたブロックを検出する`` () =
+    withDir "sst-verify-corrupt" (fun dir ->
+        let path = System.IO.Path.Combine(dir, "1.sst")
+        System.IO.File.WriteAllBytes(path, ok (buildSstable 0.01 (sstEntries 300)))
+        let partial = ok (SstableReader.openPartial path)
+        // openPartialはデータブロックを読まない。ブロックを壊してもopenは通る。
+        let data = System.IO.File.ReadAllBytes path
+        let lastBlock = partial.Index.[partial.Index.Length - 1]
+        data.[lastBlock.Offset] <- data.[lastBlock.Offset] ^^^ 0xFFuy
+        System.IO.File.WriteAllBytes(path, data)
+        expectErrorKind ErrorKind.CorruptionError "未読の最終ブロックの破損をverifyBlocksが検出する" (SstableReader.verifyBlocks partial))
+
+[<Fact>]
+let ``SstableReader.verifyBlocks: ファイルが失われていればIoError`` () =
+    withDir "sst-verify-missing" (fun dir ->
+        let path = System.IO.Path.Combine(dir, "1.sst")
+        System.IO.File.WriteAllBytes(path, ok (buildSstable 0.01 (sstEntries 10)))
+        let partial = ok (SstableReader.openPartial path)
+        System.IO.File.Delete path
+        expectErrorKind ErrorKind.IoError "検証中にファイルがなければIoError" (SstableReader.verifyBlocks partial))

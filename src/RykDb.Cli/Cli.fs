@@ -31,6 +31,9 @@ let private printHelp () =
     printfn "  .tables             テーブル一覧"
     printfn "  .schema             CREATE TABLE 文の一覧"
     printfn "  .indexes [テーブル] 索引一覧（省略時は全テーブル）"
+    printfn "  .stats              ストレージ診断を表示"
+    printfn "  .flush              確定済みmemtableをSSTableへflush"
+    printfn "  .verify             SSTableの全データブロックを検証"
     printfn "  .begin              transactionを開始"
     printfn "  .commit             現在のtransactionをcommit"
     printfn "  .rollback           現在のtransactionを破棄"
@@ -226,6 +229,47 @@ let private showIndexes (session: Session) (table: string option) =
 
     true
 
+/// `.stats` の表示。
+let private showStorageDiagnostics (session: Session) =
+    let d = session.StorageDiagnostics()
+    printfn "level files: %s" (System.String.Join(", ", d.LevelFiles))
+    printfn "level bytes: %s" (System.String.Join(", ", d.LevelBytes))
+    printfn "memtable: %d / %d bytes" d.MemtableBytes d.MemtableLimitBytes
+    printfn "L0 files: %d" d.L0Files
+    printfn "WAL: %d files, %d bytes" d.WalFileCount d.WalBytes
+    printfn "compaction: %s" (if d.CompactionRunning then "実行中/待機中" else "停止")
+    printfn "orphans: %d" d.OrphanFileCount
+
+    d.LastFlushError
+    |> Option.iter (fun e -> printfn "last flush error: %s" (DbError.toDisplayString e))
+
+    d.LastCompactionError
+    |> Option.iter (fun e -> printfn "last compaction error: %s" (DbError.toDisplayString e))
+
+    true
+
+/// `.flush` の表示。
+let private showFlush (session: Session) =
+    match session.Flush() with
+    | Ok() -> printfn "(flushしました)"
+    | Error e -> printError e
+
+    true
+
+/// `.verify` の表示。
+let private showVerify (session: Session) =
+    match session.Verify() with
+    | Ok report ->
+        printfn
+            "検証OK: files=%d blocks=%d entries=%d orphans=%d"
+            report.FilesChecked
+            report.BlocksChecked
+            report.EntriesChecked
+            report.OrphanFileCount
+    | Error e -> printError e
+
+    true
+
 /// transaction制御コマンドの結果を表示する。
 let private showTransactionResult (message: string) (result: Result<unit, DbError>) =
     match result with
@@ -246,6 +290,9 @@ let private dotCommand (session: Session) (line: string) =
     | [| ".schema" |] -> showSchema session
     | [| IndexesCommand |] -> showIndexes session None
     | [| IndexesCommand; table |] -> showIndexes session (Some table)
+    | [| ".stats" |] -> showStorageDiagnostics session
+    | [| ".flush" |] -> showFlush session
+    | [| ".verify" |] -> showVerify session
     | [| ".begin" |] -> showTransactionResult "(beginしました)" (session.Begin())
     | [| ".commit" |] -> showTransactionResult "(commitしました)" (session.Commit())
     | [| ".rollback" |] -> showTransactionResult "(rollbackしました)" (session.Rollback())

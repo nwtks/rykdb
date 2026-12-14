@@ -64,6 +64,47 @@ type TransactionDiagnostics =
         DdlPending: bool
     }
 
+/// ストレージの診断スナップショット。
+/// 各値は同時刻の原子的な組ではなく、取得順のbest effortな値である。
+type StorageDiagnostics =
+    {
+        /// レベルごとのSSTableファイル数（L0..L6）。
+        LevelFiles: int array
+        /// レベルごとのSSTable合計バイト数（L0..L6）。
+        LevelBytes: int64 array
+        /// memtableの概算バイト数。
+        MemtableBytes: int64
+        /// memtableの上限バイト数。
+        MemtableLimitBytes: int64
+        /// L0のSSTableファイル数。
+        L0Files: int
+        /// DBディレクトリ内のWALファイル数。
+        WalFileCount: int
+        /// DBディレクトリ内のWALファイルの合計バイト数。
+        WalBytes: int64
+        /// background compaction workerが処理中または起床待ちか。
+        CompactionRunning: bool
+        /// 直近のflush失敗（成功したらNone）。
+        LastFlushError: DbError option
+        /// 直近のbackground compaction失敗（成功したらNone）。
+        LastCompactionError: DbError option
+        /// 検疫ディレクトリ（.orphans）のファイル数。
+        OrphanFileCount: int
+    }
+
+/// `Session.Verify()` の結果。
+type StorageVerifyReport =
+    {
+        /// 検証したSSTableファイル数。
+        FilesChecked: int
+        /// 検証したデータブロック数。
+        BlocksChecked: int
+        /// 検証したエントリ数。
+        EntriesChecked: int64
+        /// 検証時の検疫ディレクトリ（.orphans）のファイル数。
+        OrphanFileCount: int
+    }
+
 /// - 書き込み・BEGIN / COMMIT / ROLLBACK・DDLは `writeGate` で直列化する。
 /// - 明示transaction内のSELECT / DMLは接続ローカルの状態だけを更新し、`writeGate` を取らない。
 /// - 読み取りは `writeGate` を取らず、確定状態のスナップショットを見る。
@@ -442,6 +483,15 @@ type internal DatabaseHost
             publish next.Committed
             ret (next.Committed, (next.Txn, result))
 
+    /// 確定状態のmemtableをflushし、ホストへ公開する。
+    /// 失敗しても採番済みの状態を公開し、flushエラーを値として返す。
+    let flushResultOf (current: Committed) =
+        RowStore.flushNow current.Store
+        >>= fun (store, flushError) ->
+            let next = { current with Store = store }
+            publish next
+            ret (next, flushError)
+
     /// transactionとsnapshot登録を作る（読み取り専用はActiveに入れない）。
     let beginTransaction (root: string) (readOnly: bool) (isolation: IsolationLevel) (current: Committed) =
         let begun =
@@ -699,6 +749,17 @@ type internal DatabaseHost
     /// transaction以外の文（SELECT / DML / DDL）を実行する。
     member _.ExecuteNonTransaction (local: TxnState) (limits: ResultLimits) (stmt: Statement) =
         serialized (executeStatementResultOf local limits stmt) >>= failOnDurability
+
+    /// 確定済みmemtableを強制的にSSTableへflushする。
+    /// 接続ローカルの未commit transactionは変更しない。
+    /// flush失敗は `LastFlushError` に残し、呼び出し側へエラーを返す。
+    member _.Flush() =
+        serialized flushResultOf
+        >>= fun (flushError, durabilityError) ->
+            match flushError, durabilityError with
+            | Some e, _ -> err e
+            | None, Some e -> err e
+            | None, None -> ret ()
 
     /// DDLを待機バリア付きで実行する。
     /// <remarks>

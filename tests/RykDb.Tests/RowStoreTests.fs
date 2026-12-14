@@ -87,8 +87,28 @@ type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<s
             }
 
         member _.WalState = None
-        member _.SyncWal _ = ret ()
         member _.LastFlushError = None
+
+        member _.Diagnostics =
+            {
+                MemtableBytes = 0L
+                MemtableLimitBytes = 0L
+                WalFileCount = 0
+                WalBytes = 0L
+                OrphanFileCount = 0
+            }
+
+        member _.SyncWal _ = ret ()
+
+        member this.Verify() =
+            ret
+                {
+                    FilesChecked = 0
+                    BlocksChecked = 0
+                    EntriesChecked = 0L
+                }
+
+        member this.FlushNow _ = ret (this :> IStorageEngine, None)
         member _.GetAtMasked _ _ _ = ret None
         member _.ScanAtValues _ _ _ _ = ret SstScan.Empty
         member _.ScanAtMasked _ _ _ _ = ret SstScan.Empty

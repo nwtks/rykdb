@@ -36,7 +36,7 @@ module internal Recovery =
 
     /// 参照されていないSSTableを退避するディレクトリ名。
     [<Literal>]
-    let private QuarantineDirName = ".orphans"
+    let QuarantineDirName = ".orphans"
 
     /// 孤児を検疫に保持する期間（日）。過ぎたらopen時に削除する。
     [<Literal>]

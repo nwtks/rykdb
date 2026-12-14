@@ -139,8 +139,15 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = inner.WalState
-        member _.SyncWal position = inner.SyncWal position
         member _.LastFlushError = inner.LastFlushError
+        member _.Diagnostics = inner.Diagnostics
+        member _.SyncWal position = inner.SyncWal position
+        member _.Verify() = inner.Verify()
+
+        member _.FlushNow allocate =
+            inner.FlushNow allocate
+            |> Result.map (fun (next, error) -> GatedEngine(gates, next) :> IStorageEngine, error)
+
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
 
         member _.ScanAtValues startKey limit visible needsValues =
@@ -248,8 +255,14 @@ type private ThrowingEngine(gate: ThrowingGate, inner: IStorageEngine) =
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = inner.WalState
-        member _.SyncWal position = inner.SyncWal position
         member _.LastFlushError = inner.LastFlushError
+        member _.Diagnostics = inner.Diagnostics
+        member _.SyncWal position = inner.SyncWal position
+        member _.Verify() = inner.Verify()
+
+        member _.FlushNow allocate =
+            inner.FlushNow allocate
+            |> Result.map (fun (next, error) -> ThrowingEngine(gate, next) :> IStorageEngine, error)
 
         member _.GetAtMasked key mask visible =
             if gate.Armed then
@@ -365,6 +378,107 @@ let ``Session: flush / compactionの直近の失敗を公開する`` () =
         Assert.True(session.LastFlushError.IsNone)
         // 同期compactionのSessionはworkerを持たないため常にNone。
         Assert.True(session.LastCompactionError.IsNone))
+
+[<Fact>]
+let ``Session: Flushは確定memtableをSSTへ書き出し診断に反映する`` () =
+    withDir "session-flush" (fun dir ->
+        let session = ok (Session.OpenWithSync(dir, SessionOptions.Default))
+
+        try
+            ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+            |> ignore
+
+            ok (session.Execute "INSERT INTO t VALUES (1, 10), (2, 20)") |> ignore
+
+            let before = session.StorageDiagnostics()
+            Assert.Equal(Levels.Count, before.LevelFiles.Length)
+            Assert.Equal(0, before.L0Files)
+            Assert.True(before.MemtableBytes > 0L, "flush前はmemtableにデータがある")
+            Assert.True(before.WalFileCount >= 1)
+            Assert.True(before.WalBytes > 0L)
+            Assert.False(before.CompactionRunning)
+            Assert.True(before.LastFlushError.IsNone)
+            Assert.True(before.LastCompactionError.IsNone)
+
+            ok (session.Flush())
+
+            let after = session.StorageDiagnostics()
+            Assert.Equal(1, after.L0Files)
+            Assert.Equal(1, after.LevelFiles.[0])
+            Assert.True(after.LevelBytes.[0] > 0L)
+            Assert.Equal(0L, after.MemtableBytes)
+            Assert.True(after.WalFileCount >= before.WalFileCount)
+            Assert.True(after.LastFlushError.IsNone)
+
+            let result = ok (session.Execute "SELECT COUNT(*) FROM t")
+            Assert.Equal<int64>(2L, asInt result.Rows.[0].[0])
+        finally
+            session.Close() |> ignore
+
+        // flush済みの内容は再オープン後も読める。
+        let reopened = ok (Session.OpenWithSync(dir, SessionOptions.Default))
+
+        try
+            let result = ok (reopened.Execute "SELECT COUNT(*) FROM t")
+            Assert.Equal<int64>(2L, asInt result.Rows.[0].[0])
+        finally
+            reopened.Close() |> ignore)
+
+[<Fact>]
+let ``Session: Flushは未commitのtransaction状態を変えない`` () =
+    withDir "session-flush-txn" (fun dir ->
+        let session = ok (Session.OpenWithSync(dir, SessionOptions.Default))
+
+        try
+            ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+
+            ok (session.Execute "INSERT INTO t VALUES (1)") |> ignore
+            ok (session.Begin())
+            ok (session.Execute "INSERT INTO t VALUES (2)") |> ignore
+            ok (session.Flush())
+            ok (session.Rollback())
+
+            let result = ok (session.Execute "SELECT id FROM t ORDER BY id")
+            Assert.Equal<int>(1, result.Rows.Length)
+            Assert.Equal<int64>(1L, asInt result.Rows.[0].[0])
+        finally
+            session.Close() |> ignore)
+
+[<Fact>]
+let ``Session: Verifyは現行Versionの全ブロックを検証し破損を検出する`` () =
+    withDir "session-verify" (fun dir ->
+        let session = ok (Session.OpenWithSync(dir, SessionOptions.Default))
+
+        try
+            ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
+
+            let values = [ for i in 1..300 -> sprintf "(%d, 'v%d')" i i ] |> String.concat ","
+
+            ok (session.Execute("INSERT INTO t VALUES " + values)) |> ignore
+            ok (session.Flush())
+
+            let report = ok (session.Verify())
+            Assert.Equal(1, report.FilesChecked)
+            Assert.True(report.BlocksChecked >= 2, "複数ブロックを検証する")
+            Assert.True(report.EntriesChecked > 300L, "行とカタログを含む")
+            Assert.Equal(0, report.OrphanFileCount)
+
+            let sstPath =
+                System.IO.Directory.GetFiles(dir, "*" + FileMetaData.SstExtension)
+                |> Array.exactlyOne
+
+            // データブロックの先頭を壊す。openPartialではなくVerifyが読んで検出する。
+            let bytes = System.IO.File.ReadAllBytes sstPath
+            bytes.[0] <- bytes.[0] ^^^ 0xFFuy
+            System.IO.File.WriteAllBytes(sstPath, bytes)
+
+            match session.Verify() with
+            | Error e ->
+                Assert.Equal(ErrorKind.CorruptionError, e.Kind)
+                Assert.Contains(System.IO.Path.GetFileName sstPath, e.Message)
+            | Ok _ -> Assert.Fail "破損したSSTableをVerifyが検出しませんでした"
+        finally
+            session.Close() |> ignore)
 
 [<Fact>]
 let ``Session: 複数文の結果はSELECTが1つならその結果、それ以外は合計`` () =

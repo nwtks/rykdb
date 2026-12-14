@@ -21,6 +21,15 @@ type internal SstReadInfo =
         MaxSeqNo: SeqNo
     }
 
+/// SSTableの全データブロックを検証した結果。
+type internal SstVerifyStats =
+    {
+        /// 検証したブロック数。
+        BlocksChecked: int
+        /// 検証したエントリ数。
+        EntriesChecked: int64
+    }
+
 module internal SstableReader =
     /// 配列に空きがなければ成長させる。
     let private growItems (items: 'Item array) (count: int) =
@@ -345,6 +354,70 @@ module internal SstableReader =
             err (DbError.corruption "Sstable: 前のブロックのLastKeyより小さいキーで始まっています")
         else
             ret entries
+
+    /// 全データブロックを検証するループ本体。
+    /// 各ブロックのCRC・キー順・索引との一致を確認し、合計件数とMaxSeqNoをFooterと突き合わせる。
+    [<TailCall>]
+    let rec private verifyBlocksLoop
+        (stream: System.IO.FileStream)
+        (i: int)
+        (total: int64)
+        (maxSeq: SeqNo)
+        (partial: SstReadInfo)
+        =
+        if i >= partial.Index.Length then
+            if total <> partial.EntryCount then
+                err (DbError.corruption "Sstable: ブロックのエントリ数がFooterと一致しません")
+            elif maxSeq <> partial.MaxSeqNo then
+                err (DbError.corruption "Sstable: MaxSeqNoがFooterと一致しません")
+            else
+                ret
+                    {
+                        BlocksChecked = partial.Index.Length
+                        EntriesChecked = total
+                    }
+        else
+            let ie = partial.Index.[i]
+            let bytes = readRegion stream (int64 ie.Offset) ie.Length
+
+            match parseBlockAt RawValues bytes 0 ie.Length with
+            | Error e -> err e
+            | Ok entries ->
+                match validateParsedBlock i partial entries with
+                | Error e -> err e
+                | Ok entries ->
+                    let blockMax = entries |> Array.fold (fun acc e -> max acc (SstEntry.seqNo e)) 0UL
+                    verifyBlocksLoop stream (i + 1) (total + int64 entries.Length) (max maxSeq blockMax) partial
+
+    /// 全データブロックを読み、CRC・キー順・件数・MaxSeqNoを検証する。
+    /// 値は復号しない（破損検出専用）。openPartial済みのメタデータを前提とする。
+    let verifyBlocks (partial: SstReadInfo) =
+        if partial.Index.Length = 0 then
+            if partial.EntryCount = 0L then
+                if partial.MaxSeqNo = 0UL then
+                    ret
+                        {
+                            BlocksChecked = 0
+                            EntriesChecked = 0L
+                        }
+                else
+                    err (DbError.corruption "Sstable: MaxSeqNoがFooterと一致しません")
+            else
+                err (DbError.corruption "Sstable: エントリ数と索引の有無が一致しません")
+        else
+            protect (fun () ->
+                use stream =
+                    new System.IO.FileStream(
+                        partial.Path,
+                        System.IO.FileMode.Open,
+                        System.IO.FileAccess.Read,
+                        System.IO.FileShare.Read,
+                        IoBuffer.Bytes,
+                        System.IO.FileOptions.SequentialScan
+                    )
+
+                verifyBlocksLoop stream 0 0L 0UL partial)
+            >>= id
 
     /// 生バイトから1ブロックを解析する。
     let private parseRawBlock (mode: ValueMode) (raw: byte array) (startOffset: int) (i: int) (partial: SstReadInfo) =

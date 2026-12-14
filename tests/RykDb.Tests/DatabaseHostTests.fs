@@ -40,8 +40,15 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = inner.WalState
-        member _.SyncWal position = inner.SyncWal position
         member _.LastFlushError = inner.LastFlushError
+        member _.Diagnostics = inner.Diagnostics
+        member _.SyncWal position = inner.SyncWal position
+        member _.Verify() = inner.Verify()
+
+        member _.FlushNow allocate =
+            inner.FlushNow allocate
+            |> Result.map (fun (next, error) -> GatedEngine(gates, next) :> IStorageEngine, error)
+
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
 
         member _.ScanAtValues startKey limit visible needsValues =
@@ -173,12 +180,19 @@ type private WalSyncingEngine(state: WalSyncingState, walSize: int64, inner: ISt
         member _.ActiveSnapshot = inner.ActiveSnapshot
         member _.PublishedState = inner.PublishedState
         member _.WalState = Some { FileNumber = 1L; Size = walSize }
+        member _.LastFlushError = inner.LastFlushError
+        member _.Diagnostics = inner.Diagnostics
 
         member _.SyncWal position =
             state.Syncs.Add position
             ret ()
 
-        member _.LastFlushError = inner.LastFlushError
+        member _.Verify() = inner.Verify()
+
+        member _.FlushNow allocate =
+            inner.FlushNow allocate
+            |> Result.map (fun (next, error) -> WalSyncingEngine(state, walSize, next) :> IStorageEngine, error)
+
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
 
         member _.ScanAtValues startKey limit visible needsValues =

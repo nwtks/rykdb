@@ -30,6 +30,24 @@ type internal StorageRuntime() =
         with get () = lastFlushError.[stateKey]
         and set (value: DbError option) = lastFlushError.[stateKey] <- value
 
+/// ストレージの診断値（memtable・WAL・検疫）。取得はbest effort。
+type internal StorageEngineDiagnostics =
+    {
+        MemtableBytes: int64
+        MemtableLimitBytes: int64
+        WalFileCount: int
+        WalBytes: int64
+        OrphanFileCount: int
+    }
+
+/// 全SSTableのブロック検証結果。
+type internal StorageVerifyStats =
+    {
+        FilesChecked: int
+        BlocksChecked: int
+        EntriesChecked: int64
+    }
+
 /// RowStoreが使うStorageEngineの操作面。
 /// テストではメモリ実装に差し替えられる。
 type internal IStorageEngine =
@@ -43,10 +61,17 @@ type internal IStorageEngine =
     abstract PublishedState: PublishedState
     /// 現在のWAL位置。メモリエンジンはNone。
     abstract WalState: WalState option
-    /// WALを指定位置までfsyncする。WALを持たないengineはOk()を返す。
-    abstract SyncWal: position: WalState -> Result<unit, DbError>
     /// 直近のflush失敗（成功したらNone）。
     abstract LastFlushError: DbError option
+    /// ストレージの診断値（memtable・WAL・検疫）。
+    abstract Diagnostics: StorageEngineDiagnostics
+    /// WALを指定位置までfsyncする。WALを持たないengineはOk()を返す。
+    abstract SyncWal: position: WalState -> Result<unit, DbError>
+    /// すべてのSSTableの全データブロックを検証する。
+    abstract Verify: unit -> Result<StorageVerifyStats, DbError>
+    /// memtableを上限に関係なくflushする。空なら何もしない。
+    /// 失敗時も採番済みファイル番号を反映したengineとエラーを返す。
+    abstract FlushNow: allocateFileNumber: (unit -> FileNumber) -> Result<IStorageEngine * DbError option, DbError>
 
     /// 列マスクに従って必要な列だけ復号して1行を引く。
     abstract GetAtMasked:
@@ -381,6 +406,20 @@ module internal StorageEngine =
             else
                 ret (engine, false))
 
+    /// memtableが空でなければ、上限に関係なくflushする（明示flush用）。
+    /// 失敗しても採番して進めたengineを返し、エラーは別に返す。
+    let flushNowWith (allocateFileNumber: unit -> FileNumber) (engine: StorageEngine) =
+        withRuntimeGate engine (fun () ->
+            if Memtable.isEmpty engine.Mem then
+                ret (engine, None)
+            else
+                let engine = engineWithFileNumber (allocateFileNumber ()) engine
+
+                flush engine
+                |> function
+                    | Ok flushed -> ret (flushed, None)
+                    | Error(bumped, e) -> ret (bumped, Some e))
+
     /// compaction用にファイルの部分読みスキャンを開く。
     let private scanOfFile (engine: StorageEngine) (f: FileMetaData) =
         readInfoIn f engine
@@ -590,6 +629,82 @@ module internal StorageEngine =
 
         max stored own
 
+    /// ストレージの診断値を集める（ファイル数やサイズはbest effort）。
+    let diagnosticsOf (engine: StorageEngine) =
+        let walFileCount, walBytes =
+            match Wal.walFiles engine.Dir with
+            | Ok files ->
+                let bytes =
+                    match protect (fun () -> files |> List.sumBy (fun p -> System.IO.FileInfo(p).Length)) with
+                    | Ok n -> n
+                    | Error _ -> 0L
+
+                List.length files, bytes
+            | Error _ -> 0, 0L
+
+        let orphanFileCount =
+            let quarantine = System.IO.Path.Combine(engine.Dir, Recovery.QuarantineDirName)
+
+            match
+                protect (fun () ->
+                    if System.IO.Directory.Exists quarantine then
+                        System.IO.Directory.GetFiles(quarantine).Length
+                    else
+                        0)
+            with
+            | Ok n -> n
+            | Error _ -> 0
+
+        {
+            MemtableBytes = int64 (Memtable.approxBytes engine.Mem)
+            MemtableLimitBytes = int64 engine.MemLimitBytes
+            WalFileCount = walFileCount
+            WalBytes = walBytes
+            OrphanFileCount = orphanFileCount
+        }
+
+    /// ファイル番号を付けたエラーに変換する。
+    let private withFileNumber (fileNumber: FileNumber) (e: DbError) =
+        { e with
+            Message = sprintf "SSTable %s: %s" (FileNames.numbered fileNumber + FileMetaData.SstExtension) e.Message
+        }
+
+    /// 1ファイルのMANIFESTメタデータと全ブロックを検証する。
+    let private verifyFile (engine: StorageEngine) (f: FileMetaData) =
+        let inFile = withFileNumber f.FileNumber
+
+        SstableReader.openPartial (FileMetaData.path engine.Dir f.FileNumber)
+        |> Result.mapError inFile
+        >>= fun info ->
+            if info.EntryCount <> f.EntryCount then
+                DbError.corruption "MANIFESTのEntryCountとファイルが一致しません" |> inFile |> err
+            elif info.MaxSeqNo <> f.MaxSeqNo then
+                DbError.corruption "MANIFESTのMaxSeqNoとファイルが一致しません" |> inFile |> err
+            elif
+                Bytes.compare info.MinKey f.Smallest <> 0
+                || Bytes.compare info.MaxKey f.Largest <> 0
+            then
+                DbError.corruption "MANIFESTのキー範囲とファイルが一致しません" |> inFile |> err
+            else
+                SstableReader.verifyBlocks info
+                |> Result.mapError inFile
+                |> Result.map (fun stats -> stats.BlocksChecked, stats.EntriesChecked)
+
+    /// 現在のVersionが参照するすべてのSSTableを検証する。
+    let verifyAll (engine: StorageEngine) =
+        Version.allFiles engine.Version
+        |> foldOk
+            (fun (files, blocks, entries) f ->
+                verifyFile engine f
+                |> Result.map (fun (b, e) -> files + 1, blocks + b, entries + e))
+            (0, 0, 0L)
+        |> Result.map (fun (files, blocks, entries) ->
+            {
+                FilesChecked = files
+                BlocksChecked = blocks
+                EntriesChecked = entries
+            })
+
     /// MANIFESTに反映済みの状態。
     let publishedStateOf (engine: StorageEngine) =
         {
@@ -617,8 +732,14 @@ type internal DiskStorageEngine(engine: StorageEngine) =
         member _.ActiveSnapshot = engine.ActiveSnapshot
         member _.PublishedState = StorageEngine.publishedStateOf engine
         member _.WalState = Some engine.Wal
-        member _.SyncWal position = Wal.sync engine.Dir position
         member _.LastFlushError = engine.Runtime.LastFlushError
+        member _.Diagnostics = StorageEngine.diagnosticsOf engine
+        member _.SyncWal position = Wal.sync engine.Dir position
+        member _.Verify() = StorageEngine.verifyAll engine
+
+        member _.FlushNow allocateFileNumber =
+            StorageEngine.flushNowWith allocateFileNumber engine
+            |> Result.map (fun (next, errorOpt) -> DiskStorageEngine next :> IStorageEngine, errorOpt)
 
         member _.GetAtMasked (key: byte array) (mask: bool array) (visible: uint64 option) =
             StorageEngine.getAtMasked key mask visible engine

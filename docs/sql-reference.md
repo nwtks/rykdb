@@ -1632,7 +1632,13 @@ let result =
 - 読み取り専用transactionの`Commit()` / `Rollback()`もDBを閉じた後はエラーになる
   （接続ローカルは閉じる）。
 - `Close()`は進行中のtransactionをrollbackする。
-- `RecoverDurability()`はfsync失敗を回復する。成功すると以後の`Execute` / `TryOpenReader`が再び受け付けられる。
+- `RecoverDurability()`はfsync失敗を回復する。
+  成功すると以後の`Execute` / `TryOpenReader`が再び受け付けられる。
+- `Flush()`は確定済みmemtableをSSTableへ明示的に書き出す。
+  接続の未commit transactionは変更しない。
+- `StorageDiagnostics()`はレベル構成・memtable・WAL・compaction状態の診断値を返す。
+- `Verify()`は現行Versionの全SSTableの全データブロックを検証する（読み取り専用・修復なし）。
+  破損はファイル名付きの`CorruptionError`、ファイル消失は`IoError`になる。
 - `Close()`せずに参照を失った`Session`のtransactionは、GC後の次の書き込み時に破棄される
   （二度とcommitできない。放置すると古いsnapshotがGC境界を止め続けるため）。
 - `Session`は`IDisposable`で、`Dispose()`と`Close()`は同じ経路。
