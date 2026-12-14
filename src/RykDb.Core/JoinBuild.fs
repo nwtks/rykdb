@@ -339,9 +339,127 @@ module internal JoinBuild =
         | Logical.Filter(predicate, child) -> replaceScanMethodWith (predicate :: predicates) name method child
         | other -> wrapWithPredicates predicates other
 
+    /// スキーマの列名を大文字小文字を無視して引く。
+    let private columnOfName (schema: TableSchema) (name: string) =
+        schema.Columns
+        |> List.tryFind (fun c -> SqlName.equal c.Name name)
+        |> Option.map _.Name
+
+    /// 文が参照する列名（小文字）。`*`の射影・未解決の名前・サブクエリを含む場合は
+    /// 被覆を判定できないのでNone。
+    /// この段階の文は束縛前で、列参照が `Expr.Name`（裸の名前）のことがあるため、
+    /// テーブルの列名へ解決してから集める。
+    let private neededColumnNamesOf (schema: TableSchema) (stmt: SelectStatement) =
+        let exprs =
+            (stmt.Items |> List.map _.Expression)
+            @ (stmt.Where |> Option.toList)
+            @ stmt.GroupBy
+            @ (stmt.Having |> Option.toList)
+            @ (stmt.OrderBy |> List.map _.Expression)
+
+        let hasStarProjection =
+            stmt.Items
+            |> List.exists (fun item ->
+                match item.Expression with
+                | Expr.Star
+                | Expr.QualifiedStar _ -> true
+                | _ -> false)
+
+        let hasUnresolvedName =
+            exprs
+            |> List.exists (
+                Expr.fold
+                    (fun found node ->
+                        found
+                        || match node with
+                           | Expr.Name name -> (columnOfName schema name).IsNone
+                           | _ -> false)
+                    false
+            )
+
+        if
+            hasStarProjection
+            || hasUnresolvedName
+            || exprs |> List.exists Expr.hasAnySubquery
+        then
+            None
+        else
+            exprs
+            |> List.collect (
+                Expr.fold
+                    (fun acc node ->
+                        match node with
+                        | Expr.Column c -> c.Name :: acc
+                        | Expr.Name name -> (columnOfName schema name |> Option.toList) @ acc
+                        | _ -> acc)
+                    []
+            )
+            |> List.map _.ToLowerInvariant()
+            |> Set.ofList
+            |> Some
+
+    /// 索引走査の索引名（索引を使わない走査ならNone）。
+    let private indexNameOf =
+        function
+        | ScanMethod.IndexLookup(name, _) -> Some name
+        | ScanMethod.IndexInLookup(name, _) -> Some name
+        | ScanMethod.IndexRangeScan(name, _, _) -> Some name
+        | ScanMethod.IndexRangeScanDesc(name, _, _) -> Some name
+        | _ -> None
+
+    /// 走査が文の参照列を索引列 + 主キーで賄えるか（非索引走査は全列を返すのでtrue）。
+    let private scanCoversColumnsOf
+        (ctx: ExecContext)
+        (binding: TableBinding)
+        (method: ScanMethod)
+        (needed: Set<string>)
+        =
+        match indexNameOf method with
+        | None -> true
+        | Some indexName ->
+            Catalog.indexSchemasOf binding.RealName ctx.Catalog
+            |> List.tryFind (fun idx -> SqlName.equal idx.Name indexName)
+            |> Option.map (fun idx ->
+                let pkNames =
+                    binding.Schema.PrimaryKey
+                    |> List.choose (fun i -> binding.Schema.Columns |> List.tryItem i |> Option.map _.Name)
+
+                let available = idx.Columns @ pkNames |> List.map _.ToLowerInvariant() |> Set.ofList
+                Set.isSubset needed available)
+            |> Option.defaultValue false
+
+    /// LIMITが無くても索引順の走査へ差し替えてよいか。
+    /// 参照列が索引 + 主キーで被覆され、かつWHEREが全走査の1/4未満には絞らないときだけ許す
+    /// （選択的な索引引きがあるなら、その走査 + Sort のほうが読む行数が少ない）。
+    let allowsOrderedScanWithoutLimit
+        (ctx: ExecContext)
+        (stmt: SelectStatement)
+        (binding: TableBinding)
+        (method: ScanMethod)
+        (predicates: Expr list)
+        =
+        let covered =
+            match neededColumnNamesOf binding.Schema stmt with
+            | Some needed -> scanCoversColumnsOf ctx binding method needed
+            | None -> false
+
+        if not covered then
+            false
+        elif List.isEmpty predicates then
+            true
+        else
+            let statsOf name = ExecContext.statsOf name ctx
+
+            let selectivity =
+                predicates
+                |> List.map (CostSelectivity.filterSelectivity statsOf)
+                |> List.fold (*) 1.0
+
+            selectivity >= 0.25
+
     /// テーブル参照を実テーブルの束縛へ解決する（解決できなければNone）。
     /// 索引も添える（吸収済み述語の再構成と走査順の判定に使う）。
-    let private tryBindingOf (ctx: ExecContext) (r: TableRef) =
+    let tryBindingOf (ctx: ExecContext) (r: TableRef) =
         Catalog.findTable r.Name ctx.Catalog
         |> Option.bind (fun defn ->
             match Catalog.toSchema defn with
@@ -386,21 +504,26 @@ module internal JoinBuild =
 
     /// 定数のLIMITとOFFSETの合計（読む必要がある行数）を取り出す。
     let private pageSizeOf (stmt: SelectStatement) =
-        match intLiteralOf stmt.Limit, intLiteralOf stmt.Offset with
-        | Some limit, Some offset -> Some(limit + offset)
-        | _ -> None
+        match stmt.Limit with
+        | None -> None
+        | Some _ ->
+            match intLiteralOf stmt.Limit, intLiteralOf stmt.Offset with
+            | Some limit, Some offset -> Some(limit + offset)
+            | _ -> None
 
     /// 既存の索引/範囲走査がORDER BYの自然順と違うとき、索引順の走査へ差し替える。
     /// 既存走査が吸収した等値はFilterへ戻して再評価し、結果を変えない。
     /// LIMIT件に届くまでに読むと見積れる行数が、元の走査の出力行数より少ないときだけ選ぶ。
-    let private alternateOrderedScanOf
+    let private alternateOrderedScanCoreOf
+        (choose: TableBinding -> Expr list -> string list -> ScanMethod option)
+        (orderNames: Schema -> SortKey list -> string list option)
         (ctx: ExecContext)
         (stmt: SelectStatement)
         (schema: Schema)
         (keys: SortKey list)
         (tree: Logical)
         =
-        match stmt.From, baseScanNodeOf tree, orderNamesOf schema keys, pageSizeOf stmt with
+        match stmt.From, baseScanNodeOf tree, orderNames schema keys, pageSizeOf stmt with
         | Some(TableSource.Named _), Some(_, ScanMethod.SeqScan), _, _ -> tree
         | Some(TableSource.Named r), Some(scanName, existing), Some names, Some page ->
             tryBindingOf ctx r
@@ -433,14 +556,36 @@ module internal JoinBuild =
                             if expectedRows >= baseRows then
                                 None
                             else
-                                ScanPlanner.chooseOrderedScan ctx.Catalog binding predicates names
-                                |> Option.map (fun method -> method, absorbed))
+                                choose binding predicates names |> Option.map (fun method -> method, absorbed))
             |> Option.map (fun (method, absorbed) -> replaceScanMethodWith absorbed scanName method tree)
             |> Option.defaultValue tree
         | _ -> tree
 
-    /// LIMIT付きのORDER BYで、先頭から読める主キー/索引走査へSeqScanを置き換える。
+    /// 昇順のORDER BYに対する代替索引順の走査。
+    let private alternateOrderedScanOf ctx stmt schema keys tree =
+        alternateOrderedScanCoreOf
+            (fun binding predicates names -> ScanPlanner.chooseOrderedScan ctx.Catalog binding predicates names)
+            orderNamesOf
+            ctx
+            stmt
+            schema
+            keys
+            tree
+
+    /// 降順のORDER BYに対する代替索引順の走査。
+    let private alternateOrderedScanDescOf ctx stmt schema keys tree =
+        alternateOrderedScanCoreOf
+            (fun binding predicates names -> ScanPlanner.chooseOrderedScanDesc ctx.Catalog binding predicates names)
+            orderNamesDescOf
+            ctx
+            stmt
+            schema
+            keys
+            tree
+
+    /// ORDER BYを満たす主キー/索引走査へSeqScanを置き換える。
     /// 置き換えた走査の自然順を `sortIsRedundant` が認識し、Sortを省ける。
+    /// LIMITが無いときは、参照列が索引 + 主キーで被覆されるときだけ差し替える。
     let tryOrderedScan
         (ctx: ExecContext)
         (stmt: SelectStatement)
@@ -448,7 +593,7 @@ module internal JoinBuild =
         (keys: SortKey list)
         (tree: Logical)
         =
-        if stmt.Limit.IsNone || not (List.isEmpty stmt.Joins) || stmt.Distinct then
+        if not (List.isEmpty stmt.Joins) || stmt.Distinct then
             tree
         else
             let ordered =
@@ -473,12 +618,36 @@ module internal JoinBuild =
                         Indexes = Catalog.indexSchemasOf binding.RealName ctx.Catalog
                     }
 
-                replaceOrderedScanLoop [] method names table tree
-            | Some(method, _, false, _) ->
+                let replaceable =
+                    match baseScanNodeOf tree with
+                    | Some(scanName, existing) -> shouldReplaceOrderedScanOf names table scanName existing
+                    | None -> true
+
+                if replaceable then
+                    if
+                        stmt.Limit.IsSome
+                        || allowsOrderedScanWithoutLimit ctx stmt binding method (filterPredicatesOf tree)
+                    then
+                        replaceOrderedScanLoop [] method names table tree
+                    else
+                        tree
+                else
+                    alternateOrderedScanDescOf ctx stmt schema keys tree
+            | Some(method, _, false, binding) ->
                 match baseScanNodeOf tree with
-                | Some(_, ScanMethod.SeqScan) -> replaceSeqScanWith method tree
+                | Some(_, ScanMethod.SeqScan) ->
+                    if
+                        stmt.Limit.IsSome
+                        || allowsOrderedScanWithoutLimit ctx stmt binding method (filterPredicatesOf tree)
+                    then
+                        replaceSeqScanWith method tree
+                    else
+                        tree
                 | _ -> alternateOrderedScanOf ctx stmt schema keys tree
-            | None -> alternateOrderedScanOf ctx stmt schema keys tree
+            | None ->
+                match orderNamesOf schema keys with
+                | Some _ -> alternateOrderedScanOf ctx stmt schema keys tree
+                | None -> alternateOrderedScanDescOf ctx stmt schema keys tree
 
     /// 束縛の参照名（別名があれば別名）。
     let bindingName =

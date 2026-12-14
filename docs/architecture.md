@@ -707,8 +707,15 @@ WHEREの等値・範囲は走査の下限・上限として引き継ぎ、昇順
 （`ScanPlanner.chooseOrderedScan` / `chooseOrderedScanDesc`。範囲外の先頭行を読み飛ばさない）。
 別の索引で絞った既存の索引/範囲走査があるときも、ORDER BYの索引順で読む方が
 LIMIT件に届くまでに読む行数が少ないと見積れるなら、索引順の走査へ差し替える
-（`JoinBuild.alternateOrderedScanOf`）。走査が吸収した等値はFilterへ戻して再評価し、
+（`JoinBuild.alternateOrderedScanOf` / `alternateOrderedScanDescOf`）。
+走査が吸収した等値はFilterへ戻して再評価し、
 期待行数（`LIMIT+OFFSET` ÷ 選択性）が元の走査の推定出力より小さいときだけ選ぶ。
+この判断はLIMITがあるときだけ行う（`pageSizeOf`はLIMITが無ければNone）。
+LIMITが無い場合も、参照列（SELECT・WHERE・ORDER BY）が索引列 + 主キーで被覆され、
+WHEREが全体の1/4未満には絞らないときに限り、SeqScanを索引順の走査へ差し替えてSortを省く
+（`JoinBuild.allowsOrderedScanWithoutLimit`）。
+未束縛の`Expr.Name`はテーブルの列名へ解決してから判定する。
+GROUP BY / DISTINCT の索引順ストリーミングも同じ条件でLIMITなしに広げる。
 
 LIMITとOFFSETは0以上の定数式で、整数として評価される。
 負数や`REAL` / `DECIMAL`はエラーになる。
@@ -805,6 +812,10 @@ DMLの候補走査（`Engine.indexCandidateScan`）も同じ規則を使う。
 `MAX`は同じ列の`RangeScanDesc` / `IndexRangeScanDesc`（下限なし）先頭1行で求める（`maxEndpointTreeOf`）。
 既に索引の範囲走査が選ばれている場合も、MINは昇順走査を先頭1行で打ち切り、
 MAXは既存の境界を引き継いで降順走査へ変換して先頭1行で打ち切る。
+MIN/MAXだけを同時に集約するときは、列（と方向）ごとの端点走査を`UnionAll`で1行ずつまとめ、
+その上で集約する（`endpointUnionTreeOf`）。
+端点行は他の行より列の値が外側にあるため和集合の上でもMIN/MAXは変わらない。
+WHEREの範囲は端点走査の境界として引き継ぎ、`COUNT(*)`など他の集約が混ざる場合は対象外。
 WHERE全体は呼び出し側で再評価する。
 
 #### 結合アルゴリズム

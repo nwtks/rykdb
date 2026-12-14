@@ -519,15 +519,15 @@ let ``ScanOptimization: GROUP BY + ORDER BY + LIMITは索引順でSortを省く`
         Assert.Equal<int64>(3L, asInt r.Rows.[1].[1])
 
 [<Fact>]
-let ``ScanOptimization: LIMITが無ければGROUP BYは全走査+Sortのまま`` () =
+let ``ScanOptimization: LIMITが無くても被覆されるGROUP BYは索引ストリームでSortを省く`` () =
     withSession "a5-group-no-limit"
     <| fun db0 ->
         let db1 = exec db0 "CREATE TABLE g (id INTEGER PRIMARY KEY, v INTEGER)"
         let db2 = exec db1 "CREATE INDEX ix_v ON g (v)"
         let db3 = exec db2 "INSERT INTO g VALUES (1,10),(2,20)"
         let plan = planText db3 "SELECT v, COUNT(*) FROM g GROUP BY v ORDER BY v"
-        Assert.Contains("SeqScan", plan)
-        Assert.Contains("Sort", plan)
+        Assert.Contains("IndexRangeScan(ix_v", plan)
+        Assert.DoesNotContain("Sort", plan)
 
         let r = query db3 "SELECT v, COUNT(*) FROM g GROUP BY v ORDER BY v"
         Assert.Equal<int>(2, r.Rows.Length)
@@ -794,9 +794,10 @@ let ``ScanOptimization: DISTINCT + ORDER BY + LIMIT は索引ストリームでS
         let limited = planText db4 "SELECT DISTINCT v FROM ds LIMIT 3"
         Assert.Contains("IndexRangeScan(ix_dsv", limited)
 
-        // LIMITもORDER BYも無いときはSeqScanのまま（索引の全走査より速い）。
+        // LIMITもORDER BYも無いときも、被覆される列なら索引ストリームで重複を除く。
         let full = planText db4 "SELECT DISTINCT v FROM ds"
-        Assert.Contains("Scan(ds, SeqScan)", full)
+        Assert.Contains("IndexRangeScan(ix_dsv", full)
+        Assert.DoesNotContain("Sort(", full)
 
 // ---------------------------------------------------------------------------
 // A12: 既に索引範囲のMIN / MAXも先頭1行で打ち切る
@@ -931,8 +932,9 @@ let ``ScanOptimization: 前置等値の後のORDER BYはSortを省く`` () =
         let ids = query db7 "SELECT id FROM t WHERE v = 5 ORDER BY id" |> _.Rows
         Assert.Equal<int64 array>([| for i in 0L .. 99L -> 5L + i * 10L |], ids |> Array.map (fun r -> asInt r.[0]))
 
-        // 範囲（等値前置でない）と降順はSortを残す。
-        Assert.Contains("Sort(", planText db7 "SELECT id FROM t WHERE id > 1 ORDER BY v")
+        // 被覆されない射影（*）は索引ストリームへ差し替えずSortを残す。
+        Assert.Contains("Sort(", planText db7 "SELECT * FROM t WHERE id > 1 ORDER BY v")
+        // 索引順が無い列のORDER BYもSortを残す。
         Assert.Contains("Sort(", planText db3 "SELECT b FROM cp WHERE a > 1 ORDER BY b")
 
         // 降順も等値前置を保ったまま読める（主キー前置）。
@@ -1162,3 +1164,149 @@ let ``ScanOptimization: 派生テーブルとの結合は内側の統計で見�
 
         // 内側の別名 x の NDV（20）で 1/20 を見積る（既定の0.1で穴埋めしない）。
         Assert.Contains("sel=0.05", plan)
+
+// ---------------------------------------------------------------------------
+// A19: 別索引の絞り込み + ORDER BY DESC も索引順の代替を選ぶ
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: 別索引の絞り込みとORDER BY DESCは索引順の代替を選ぶ`` () =
+    withSession "a19-alternate-ordered-desc"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, w INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
+        let db3 = exec db2 "CREATE INDEX ix_w ON t (w)"
+
+        let db4 =
+            [ 0..19999 ]
+            |> List.fold
+                (fun db i -> exec db (sprintf "INSERT INTO t VALUES (%d,%d,%d)" i ((i * 7919) % 20000) (i % 50)))
+                db3
+
+        let db5 = exec db4 "ANALYZE t"
+        let sql = "SELECT v FROM t WHERE w = 5 ORDER BY v DESC LIMIT 5"
+        let plan = planText db5 sql
+        Assert.Contains("IndexRangeScanDesc(ix_v", plan)
+        Assert.Contains("w = 5", plan)
+        Assert.DoesNotContain("Sort(", plan)
+        Assert.DoesNotContain("IndexLookup(ix_w", plan)
+
+        let rows = query db5 sql
+        Assert.Equal<int>(5, rows.Rows.Length)
+        let ordered = rows.Rows |> Array.map (fun row -> asInt row.[0])
+
+        Assert.Equal<int64 array>(ordered |> Array.sortDescending, ordered)
+
+        // 絞り込みが強い（0.2%）場合は索引引き + Sort のまま。
+        let db6 = exec db5 "CREATE TABLE u (id INTEGER PRIMARY KEY, v INTEGER, x INTEGER)"
+        let db7 = exec db6 "CREATE INDEX iu_v ON u (v)"
+        let db8 = exec db7 "CREATE INDEX iu_x ON u (x)"
+
+        let db9 =
+            [ 0..19999 ]
+            |> List.fold
+                (fun db i -> exec db (sprintf "INSERT INTO u VALUES (%d,%d,%d)" i ((i * 7919) % 20000) (i % 500)))
+                db8
+
+        let db10 = exec db9 "ANALYZE u"
+
+        let narrowPlan = planText db10 "SELECT v FROM u WHERE x = 5 ORDER BY v DESC LIMIT 5"
+
+        Assert.Contains("IndexLookup(iu_x, 5)", narrowPlan)
+        Assert.Contains("Sort(", narrowPlan)
+
+// ---------------------------------------------------------------------------
+// A20: MIN と MAX の同時集約は列ごとの端点をUnionAllして求める
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: MINとMAXの同時集約は端点走査のUnionAllで求める`` () =
+    withSession "a20-min-max-union"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, w INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
+        let db3 = exec db2 "CREATE INDEX ix_w ON t (w)"
+
+        let db4 =
+            exec
+                db3
+                ("INSERT INTO t VALUES "
+                 + String.concat "," [ for i in 1..1000 -> sprintf "(%d,%d,%d)" i (i % 97) (i % 13) ])
+
+        let db5 = exec db4 "ANALYZE t"
+
+        let sql = "SELECT MIN(v), MAX(v) FROM t"
+        let plan = planText db5 sql
+        Assert.Contains("UnionAll", plan)
+        Assert.Contains("IndexRangeScan(ix_v", plan)
+        Assert.Contains("IndexRangeScanDesc(ix_v", plan)
+
+        let r = query db5 sql
+        Assert.Equal<int>(1, r.Rows.Length)
+        Assert.Equal<int64>(0L, asInt r.Rows.[0].[0])
+        Assert.Equal<int64>(96L, asInt r.Rows.[0].[1])
+
+        // 列が違っても端点を分ければ同じ結果になる。
+        let mixed = query db5 "SELECT MIN(v), MAX(w), MAX(v) FROM t" |> _.Rows
+        Assert.Equal<int64>(0L, asInt mixed.[0].[0])
+        Assert.Equal<int64>(12L, asInt mixed.[0].[1])
+        Assert.Equal<int64>(96L, asInt mixed.[0].[2])
+
+        // WHEREの範囲は走査の境界として引き継ぐ。
+        let bounded =
+            query db5 "SELECT MIN(v), MAX(v) FROM t WHERE v BETWEEN 10 AND 90" |> _.Rows
+
+        Assert.Equal<int64>(10L, asInt bounded.[0].[0])
+        Assert.Equal<int64>(90L, asInt bounded.[0].[1])
+
+        // NULLだけの列はNULL（別列の端点行を混ぜてもMINはNULL）。
+        let db6 = exec db5 "CREATE TABLE n (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER)"
+        let db7 = exec db6 "INSERT INTO n VALUES (1,10,NULL),(2,20,NULL)"
+        let db8 = exec db7 "CREATE INDEX ia ON n (a)"
+        let db9 = exec db8 "ANALYZE n"
+        let nulls = query db9 "SELECT MIN(a), MAX(b) FROM n" |> _.Rows
+        Assert.Equal<int64>(10L, asInt nulls.[0].[0])
+        Assert.Equal<SqlValue>(SqlValue.Null, nulls.[0].[1])
+
+        // 空表は(NULL, NULL)。
+        let db10 = exec db9 "CREATE TABLE e (id INTEGER PRIMARY KEY, x INTEGER)"
+        let db11 = exec db10 "CREATE INDEX ie ON e (x)"
+        let db12 = exec db11 "ANALYZE e"
+        let empty = query db12 "SELECT MIN(x), MAX(x) FROM e" |> _.Rows
+        Assert.Equal<SqlValue>(SqlValue.Null, empty.[0].[0])
+        Assert.Equal<SqlValue>(SqlValue.Null, empty.[0].[1])
+
+// ---------------------------------------------------------------------------
+// A21: LIMITが無くても被覆されるORDER BYは索引ストリームでSortを省く
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: LIMITが無くても被覆されるORDER BYは索引ストリームになる`` () =
+    withSession "a21-order-no-limit"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, w INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
+
+        let db3 =
+            exec
+                db2
+                ("INSERT INTO t VALUES "
+                 + String.concat "," [ for i in 1..500 -> sprintf "(%d,%d,%d)" i (i % 10) (i % 7) ])
+
+        let db4 = exec db3 "ANALYZE t"
+
+        // vは索引 + 主キーで被覆されるので、LIMITなしでも索引順に読む。
+        let plan = planText db4 "SELECT v FROM t ORDER BY v"
+        Assert.Contains("IndexRangeScan(ix_v", plan)
+        Assert.DoesNotContain("Sort(", plan)
+
+        let values =
+            query db4 "SELECT v FROM t ORDER BY v"
+            |> _.Rows
+            |> Array.map (fun r -> asInt r.[0])
+
+        Assert.Equal<int64 array>(values |> Array.sort, values)
+
+        // wは被覆されないのでSeqScan + Sortのまま。
+        let uncovered = planText db4 "SELECT w FROM t ORDER BY v"
+        Assert.Contains("Sort(", uncovered)

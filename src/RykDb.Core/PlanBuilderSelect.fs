@@ -486,7 +486,14 @@ module internal PlanBuilderSelect =
             && List.forall2 SqlName.equal wanted (List.truncate wanted.Length order))
 
     /// 単一テーブルのSeqScanを、namesの順を満たす索引走査へ差し替える。
-    let private orderedScanWithOf (ctx: ExecContext) (stmt: SelectStatement) (names: string list) (tree: Logical) =
+    /// LIMITが無いときは `allowWithoutLimit` が許す走査（参照列が被覆される等）だけ選ぶ。
+    let private orderedScanWithOf
+        (ctx: ExecContext)
+        (stmt: SelectStatement)
+        (allowWithoutLimit: TableBinding -> ScanMethod -> bool)
+        (names: string list)
+        (tree: Logical)
+        =
         match stmt.From with
         | Some(TableSource.Named r) when List.isEmpty stmt.Joins ->
             match baseSeqScanOf tree with
@@ -508,7 +515,8 @@ module internal PlanBuilderSelect =
                                 Schema = table
                             }
 
-                        ScanPlanner.chooseOrderedScan ctx.Catalog binding (JoinBuild.filterPredicatesOf tree) names)
+                        ScanPlanner.chooseOrderedScan ctx.Catalog binding (JoinBuild.filterPredicatesOf tree) names
+                        |> Option.filter (fun scanMethod -> stmt.Limit.IsSome || allowWithoutLimit binding scanMethod))
                 |> Option.map (fun scanMethod -> replaceSeqScanWith scanName scanMethod tree, Some names)
                 |> Option.defaultValue (tree, None)
             | None -> tree, None
@@ -519,10 +527,16 @@ module internal PlanBuilderSelect =
     /// 単一テーブルでSeqScan（Filter越しを含む）のときだけ差し替える。
     /// 差し替えた場合は保証される並び（GROUP BY列）を返す。
     let private orderedScanFor (ctx: ExecContext) (stmt: SelectStatement) (names: string list) (tree: Logical) =
-        if stmt.Limit.IsNone || not (orderMatchesPrefix stmt names) then
+        if not (orderMatchesPrefix stmt names) then
             tree, None
         else
-            orderedScanWithOf ctx stmt names tree
+            orderedScanWithOf
+                ctx
+                stmt
+                (fun binding method ->
+                    JoinBuild.allowsOrderedScanWithoutLimit ctx stmt binding method (JoinBuild.filterPredicatesOf tree))
+                names
+                tree
 
     /// Havingの外側の部品を、内側の木へ内側から順に包み直す。並び順の保証はそのまま引き継ぐ。
     let private rewrapHaving
@@ -572,10 +586,16 @@ module internal PlanBuilderSelect =
             else
                 let names = names |> List.choose id
 
-                if stmt.Limit.IsNone && not (orderMatchesPrefix stmt names) then
-                    tree, None
-                else
-                    orderedScanWithOf ctx stmt names tree
+                let allowWithoutLimit binding method =
+                    orderMatchesPrefix stmt names
+                    || JoinBuild.allowsOrderedScanWithoutLimit
+                        ctx
+                        stmt
+                        binding
+                        method
+                        (JoinBuild.filterPredicatesOf tree)
+
+                orderedScanWithOf ctx stmt allowWithoutLimit names tree
 
     /// 集約ノードの子を端点走査へ置き換える（MIN/MAXで共有）。
     let private endpointTreeOf
@@ -602,6 +622,112 @@ module internal PlanBuilderSelect =
 
     /// 集約ノードの子をMINの索引端点走査へ置き換える。
     let private minEndpointTreeOf = endpointTreeOf minColumnOf minEndpointChildOf
+
+    /// MIN/MAXの端点走査を1つ求める（SeqScanを境界付き走査へ差し替える）。
+    let private endpointScanMethodOf
+        (ctx: ExecContext)
+        (stmt: SelectStatement)
+        (schema: Schema)
+        (child: Logical)
+        (binding: TableBinding option)
+        (predicates: Expr list)
+        (isMax: bool)
+        (column: ColumnRef)
+        =
+        match endpointTargetOf ctx stmt schema column child with
+        | Some(table, displaySchema, _, scanName, ScanMethod.SeqScan, _) ->
+            let bounded =
+                binding
+                |> Option.bind (fun b ->
+                    if isMax then
+                        ScanPlanner.chooseOrderedScanDesc ctx.Catalog b predicates [ column.Name ]
+                    else
+                        ScanPlanner.chooseOrderedScan ctx.Catalog b predicates [ column.Name ])
+
+            let method =
+                bounded
+                |> Option.orElse (
+                    if isMax then
+                        maxEndpointScanOf displaySchema table column scanName
+                    else
+                        minEndpointScanOf displaySchema table column scanName
+                )
+
+            method |> Option.map (fun scanMethod -> isMax, column, scanName, scanMethod)
+        | _ -> None
+
+    /// 集約呼び出し1つから端点走査を取り出す（MIN/MAXだけ）。
+    let private endpointOf
+        (ctx: ExecContext)
+        (stmt: SelectStatement)
+        (schema: Schema)
+        (child: Logical)
+        (binding: TableBinding option)
+        (predicates: Expr list)
+        =
+        function
+        | AggFunc.Min, false, false, Expr.Column column ->
+            endpointScanMethodOf ctx stmt schema child binding predicates false column
+        | AggFunc.Max, false, false, Expr.Column column ->
+            endpointScanMethodOf ctx stmt schema child binding predicates true column
+        | _ -> None
+
+    /// MIN/MAXだけの集約で、列ごとの端点走査を1行ずつUnionAllし、上で集約する子木を作る。
+    /// 端点最適化の対象外が1つでもあれば元の子を返す。
+    /// 端点半分の行は他の行より列の値が外側にあるため、和集合の上でMIN/MAXを取っても結果は変わらない。
+    let private endpointUnionChildOf
+        (ctx: ExecContext)
+        (stmt: SelectStatement)
+        (schema: Schema)
+        (aggs: (AggFunc * bool * bool * Expr) list)
+        (child: Logical)
+        =
+        let predicates = JoinBuild.filterPredicatesOf child
+
+        let binding =
+            match stmt.From with
+            | Some(TableSource.Named r) -> JoinBuild.tryBindingOf ctx r
+            | _ -> None
+
+        if List.length aggs < 2 then
+            child
+        else
+            let endpoints =
+                aggs |> List.map (endpointOf ctx stmt schema child binding predicates)
+
+            if endpoints |> List.exists Option.isNone then
+                child
+            else
+                let branches =
+                    endpoints
+                    |> List.choose id
+                    |> List.distinctBy (fun (isMax, column, _, _) -> isMax, column.Name.ToLowerInvariant())
+                    |> List.map (fun (_, column, scanName, method) ->
+                        let scan = replaceSeqScanWith scanName method child
+
+                        {
+                            Output = schema
+                            Header = schema
+                            Input = schema
+                            Context = ctx
+                            Tree = Logical.Limit(0, 1, Logical.Filter(Expr.IsNull(Expr.Column column, true), scan))
+                        })
+
+                Logical.SetOp(SetOperationKind.UnionAll, branches)
+
+    /// MIN/MAXだけの集約を、端点走査のUnionAllで求める。
+    let private endpointUnionTreeOf (ctx: ExecContext) (stmt: SelectStatement) (schema: Schema) =
+        function
+        | Logical.Aggregate([], aggs, child) ->
+            Logical.Aggregate([], aggs, endpointUnionChildOf ctx stmt schema aggs child)
+        | Logical.Having(h, aggs, groupBy, Logical.Aggregate([], innerAggs, child)) ->
+            Logical.Having(
+                h,
+                aggs,
+                groupBy,
+                Logical.Aggregate([], innerAggs, endpointUnionChildOf ctx stmt schema innerAggs child)
+            )
+        | tree -> tree
 
     /// 星をスキーマの列式へ展開する（失敗したら元の式）。
     let private starColumnsOf (schema: Schema) (e: Expr) =
@@ -748,6 +874,7 @@ module internal PlanBuilderSelect =
         result {
             let! filtered = JoinBuild.withPredicates remaining joined
             let! withAgg = applyAggregate allSchema stmt filtered
+            let withAgg = endpointUnionTreeOf ctx stmt allSchema withAgg
             let withAgg = minEndpointTreeOf ctx stmt allSchema withAgg
             let withAgg = maxEndpointTreeOf ctx stmt allSchema withAgg
             let withAgg, distinctOrder = distinctOrderedTreeOf ctx stmt allSchema withAgg

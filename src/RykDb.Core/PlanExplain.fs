@@ -487,14 +487,20 @@ module internal PlanExplain =
                 let _, children = explainDescribe (OutputSchemaMemo()) item
 
                 let work =
-                    (children |> List.map VisitCost) @ (FinishCost(item, children.Length) :: rest)
+                    (children |> List.map VisitCost) @ FinishCost(item, children.Length) :: rest
 
                 estimatedCostLoop cache values work
         | FinishCost(item, count) :: rest ->
             let taken, remaining = List.splitAt count values
             let statsOf = JoinPlan.statsOfContext item.Context
             let rows = CostRows.estimateRowsWith statsOf item.Tree
-            let total = rows + List.sum taken
+
+            let childRows =
+                match item.Tree with
+                | Logical.Limit(offset, n, _) when n >= 0 -> min (List.sum taken) (float (offset + n))
+                | _ -> List.sum taken
+
+            let total = rows + childRows
             cache.[box item.Tree] <- total
             estimatedCostLoop cache (total :: remaining) rest
 
