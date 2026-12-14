@@ -30,39 +30,45 @@ module internal DdlAlter =
     /// keyspaceの走査を畳み込んでtransactionに積む。
     [<TailCall>]
     let rec private rewriteSpaceLoop
+        (cancel: System.Threading.CancellationToken)
         (space: string)
         (transform: Row -> Result<Row option, DbError>)
         (txn: Transaction)
         (scan: SstScan)
         =
-        match SstScan.next scan with
-        | Ok None -> ret txn
-        | Ok(Some(e, rest)) ->
-            match SstEntry.value e with
-            | None -> rewriteSpaceLoop space transform txn rest
-            | Some row ->
-                match transform row with
-                | Ok None -> rewriteSpaceLoop space transform txn rest
-                | Ok(Some next) ->
-                    match Transaction.put space (SstEntry.key e) next txn |> Transaction.checkLimit with
-                    | Ok txn2 -> rewriteSpaceLoop space transform txn2 rest
+        if cancel.IsCancellationRequested then
+            err (DbError.cancelled "ALTER TABLEはキャンセルされました")
+        else
+            match SstScan.next scan with
+            | Ok None -> ret txn
+            | Ok(Some(e, rest)) ->
+                match SstEntry.value e with
+                | None -> rewriteSpaceLoop cancel space transform txn rest
+                | Some row ->
+                    match transform row with
+                    | Ok None -> rewriteSpaceLoop cancel space transform txn rest
+                    | Ok(Some next) ->
+                        match Transaction.put space (SstEntry.key e) next txn |> Transaction.checkLimit with
+                        | Ok txn2 -> rewriteSpaceLoop cancel space transform txn2 rest
+                        | Error e -> err e
                     | Error e -> err e
-                | Error e -> err e
-        | Error e -> err e
+            | Error e -> err e
 
     /// keyspaceの全行を変換してtransactionに積む。
     /// `transform` がNoneを返した行は書き換えない（対象外・変換済み）。
     let private rewriteSpace
+        (cancel: System.Threading.CancellationToken)
         (space: string)
         (transform: Row -> Result<Row option, DbError>)
         (txn: Transaction)
         (store: RowStore)
         =
         RowStore.scan space [||] 0 store
-        >>= SstScan.withScan (rewriteSpaceLoop space transform txn)
+        >>= SstScan.withScan (rewriteSpaceLoop cancel space transform txn)
 
     /// テーブルkeyspaceの行変換器を作る。
-    let private rewriteTableOf (schema: TableSchema) = rewriteSpace schema.Storage
+    let private rewriteTableOf (cancel: System.Threading.CancellationToken) (schema: TableSchema) =
+        rewriteSpace cancel schema.Storage
 
     /// 上限超過エラーにALTER用の説明を足す。
     let private alterCapacityOf (e: DbError) =
@@ -183,7 +189,7 @@ module internal DdlAlter =
         (state: ExecState)
         (txn: Transaction)
         =
-        rewriteTableOf schema transform txn state.Store
+        rewriteTableOf state.Cancel schema transform txn state.Store
         |> Result.map (fun txn -> txn |> Catalog.putTableInTxn nextDefn |> Catalog.removeStatsInTxn tableName)
 
     /// 列追加の行書き換えtransactionを組み立てる。
@@ -524,24 +530,32 @@ module internal DdlAlter =
 
     /// 走査で位置 `pos` の列値がNULLの行を見つけたらエラーにする。
     [<TailCall>]
-    let rec private checkNoNullRows (pos: int) (name: string) (scan: SstScan) =
-        match SstScan.next scan with
-        | Ok None -> ret ()
-        | Ok(Some(e, rest)) ->
-            match SstEntry.value e with
-            | Some row when row.Length > pos && SqlValue.isNull row.[pos] ->
-                sprintf "列%sにNULLの行があるためNOT NULLにできません" name
-                |> DbError.constraintViolation
-                |> err
-            | _ -> checkNoNullRows pos name rest
-        | Error e -> err e
+    let rec private checkNoNullRows
+        (cancel: System.Threading.CancellationToken)
+        (pos: int)
+        (name: string)
+        (scan: SstScan)
+        =
+        if cancel.IsCancellationRequested then
+            err (DbError.cancelled "ALTER TABLEはキャンセルされました")
+        else
+            match SstScan.next scan with
+            | Ok None -> ret ()
+            | Ok(Some(e, rest)) ->
+                match SstEntry.value e with
+                | Some row when row.Length > pos && SqlValue.isNull row.[pos] ->
+                    sprintf "列%sにNULLの行があるためNOT NULLにできません" name
+                    |> DbError.constraintViolation
+                    |> err
+                | _ -> checkNoNullRows cancel pos name rest
+            | Error e -> err e
 
     /// 既存行の列位置 `pos` にNULLが無いことを確かめる（その列だけを復号する）。
     let private checkNoNulls (schema: TableSchema) (pos: int) (name: string) (state: ExecState) =
         let mask = Array.init schema.Columns.Length (fun i -> i = pos)
 
         RowStore.scanAtRawMasked schema.Storage [||] 0 mask None None state.Store
-        >>= SstScan.withScan (checkNoNullRows pos name)
+        >>= SstScan.withScan (checkNoNullRows state.Cancel pos name)
 
     /// `ALTER [COLUMN] 列SET NOT NULL`（既存行のNULLとNULLを返すDEFAULTを拒否する）。
     let private alterSetNotNull (defn: TableDefinition) (schema: TableSchema) (name: string) (state: ExecState) =

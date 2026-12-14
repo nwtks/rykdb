@@ -984,11 +984,14 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
 `ActiveSnapshot`は新しい登録で下がる（非単調）ため、境界の比較だけでは
 「高い境界でcompactionした後に登録で境界が下がった」場合を見落とす。
 `ActiveSnapshot = 0`の全版保持でも、commit SeqNoが進んでいれば取り直す。
+再取得が上限（8回）を超えたら`writeGate`の内側で捕捉し、必ず前進する。
 
-担保: `DatabaseHost.snapshotNeedsRetry`、`AcquireReadSnapshotWith`、`PublishedState.LastCommitSeqNo`。
+担保: `DatabaseHost.snapshotNeedsRetry`、`AcquireReadSnapshotWith`、`PublishedState.LastCommitSeqNo`、
+`SnapshotRetryLimit` / `acquireQuiescent`。
 
 回帰: `DatabaseHost: 読み取りsnapshotはcapture後のcommitを検出して取り直す` /
-`DatabaseHost: 読み取りsnapshotはGC境界が下がっても捕捉後のcommitを取り直す`。
+`DatabaseHost: 読み取りsnapshotはGC境界が下がっても捕捉後のcommitを取り直す` /
+`DatabaseHost: 捕捉が連続して古ければwriteGate下で捕捉する`。
 
 ### INV-70: ANALYZEは書き込みとDDLを止めず、適用時にカタログを再検証する
 
@@ -1170,6 +1173,10 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 - トークンが`CanBeCanceled`でなければ、キャンセル確認を挿入しない（通常経路の割当を増やさない）。
 - `UPDATE` / `DELETE`は候補の収集より後では中断せず、部分更新を残さない。
 - 中断した`ANALYZE`は統計を更新しない。
+- DDLも中断できる。
+  `CREATE INDEX`のbackfillと`DROP`の後始末はチャンク境界、
+  `ALTER TABLE`の行走査とNOT NULL検査、UNIQUE索引の検査は行の境界で確認する。
+  `DROP`の後始末はbest effortで、中断しても論理削除は成立し、残りは起動時のジャーナル回収で完了する。
 - 実行中の読み取りを中断しても、snapshot登録と走査の資源は1回だけ解放される（INV-01）。
 - 呼び出し単位のトークンは`SessionOptions.Cancel`より優先され、その呼び出しだけに効く。
 
@@ -1184,6 +1191,7 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 `キャンセル: UPDATEの候補走査を中断しても行は書き換わらない` /
 `キャンセル: SessionOptionsのトークンはSELECTにも効く` /
 `キャンセル: キャンセル済みトークンでも構文エラーは構文エラーになる` /
+`キャンセル: キャンセル済みトークンのDDLはCancelledを返す` /
 `Op.cancellable: 間隔ごとに確認し、キャンセル済みならCancelledを返す`。
 
 ### INV-79: TxnIdの飽和を検出してtransactionを開始しない

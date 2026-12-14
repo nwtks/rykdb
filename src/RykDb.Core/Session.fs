@@ -215,6 +215,9 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 実行中の読み取り数（Closeは0になるまで待つ）。
     let mutable readers = 0
 
+    /// 自動ANALYZEの実行中フラグ（同じ接続の複数スレッドで二重に走らせない）。
+    let mutable autoAnalyzeRunning = 0
+
     /// `SessionOptions` を実行用の上限へ変換したもの。
     let limits =
         {
@@ -364,7 +367,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             | LocalSession.Closed -> err (closedError ())
             | LocalSession.Open state when TxnState.inTransaction state -> ret None
             | LocalSession.Open _ ->
-                host.AcquireReadSnapshot()
+                host.AcquireReadSnapshotWith()
                 >>= fun (readState, registration, lease) ->
                     readers <- readers + 1
                     ret (Some(readState, registration, lease)))
@@ -440,6 +443,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     let executeExclusiveStatement
         (baseLimits: ResultLimits)
         (setState: TxnState -> unit)
+        (usePlanCache: bool)
         (budget: ResultBudget)
         (state: TxnState)
         =
@@ -460,7 +464,12 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                 err e
         | Statement.Analyze(name, sample) when not (TxnState.inTransaction state) ->
             host.Analyze state (limitsOfBudget baseLimits budget) (name, sample)
-        | stmt when TxnState.inTransaction state -> host.ExecuteLocal state (limitsOfBudget baseLimits budget) stmt
+        | stmt when TxnState.inTransaction state ->
+            host.ExecuteLocalWithPlanCache
+                state
+                (limitsOfBudget baseLimits budget)
+                stmt
+                (if usePlanCache then Some selectPlanCache else None)
         | stmt -> host.ExecuteNonTransaction state (limitsOfBudget baseLimits budget) stmt
 
     /// 接続内で文を1つずつ直列化して実行する（末尾再帰）。
@@ -472,6 +481,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     let rec runExclusiveLoop
         (baseLimits: ResultLimits)
         (setState: TxnState -> unit)
+        (usePlanCache: bool)
         (budget: ResultBudget)
         (acc: StatementResult list)
         (state: TxnState)
@@ -479,10 +489,19 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         function
         | [] -> ret (List.rev acc)
         | stmt :: tail ->
-            match executeExclusiveStatement baseLimits setState budget state stmt with
+            match executeExclusiveStatement baseLimits setState usePlanCache budget state stmt with
             | Ok(next, result) ->
                 setState next
-                runExclusiveLoop baseLimits setState (consumeBudget result budget) (result :: acc) next tail
+
+                runExclusiveLoop
+                    baseLimits
+                    setState
+                    usePlanCache
+                    (consumeBudget result budget)
+                    (result :: acc)
+                    next
+                    tail
+
             | Error e -> err e
 
     /// 実行前後のtransaction状態から遷移を判定する。
@@ -520,29 +539,33 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// （自動ANALYZEは `Session.writeGate` の外で走る）。
     /// </remarks>
     let autoAnalyzeIfNeeded (baseLimits: ResultLimits) =
-        protect (fun () ->
-            match currentLocal () with
-            | Ok state when not (TxnState.inTransaction state) ->
-                match staleTableOfAutoAnalyze host.Committed.Catalog with
-                | Some table ->
-                    host.Analyze state (limitsOfBudget baseLimits initialBudget) (Some table, Some 10000)
-                    |> ignore
-                | None -> ()
-            | _ -> ())
-        |> ignore
+        if System.Threading.Interlocked.CompareExchange(&autoAnalyzeRunning, 1, 0) = 0 then
+            try
+                protect (fun () ->
+                    match currentLocal () with
+                    | Ok state when not (TxnState.inTransaction state) ->
+                        match staleTableOfAutoAnalyze host.Committed.Catalog with
+                        | Some table ->
+                            host.Analyze state (limitsOfBudget baseLimits initialBudget) (Some table, Some 10000)
+                            |> ignore
+                        | None -> ()
+                    | _ -> ())
+                |> ignore
+            finally
+                System.Threading.Interlocked.Exchange(&autoAnalyzeRunning, 0) |> ignore
 
     /// 接続内で文を直列化する経路。
     /// 文を1つずつ実行し、成功するたびに接続ローカルの状態を更新する。
     /// transaction中のSELECT / DMLはhostのwriteGateを取らない。
     /// WALのfsync待ちはhostがwriteGateの外で行う。
-    let runExclusive (baseLimits: ResultLimits) (statements: Statement list) =
+    let runExclusive (baseLimits: ResultLimits) (usePlanCache: bool) (statements: Statement list) =
         let executed =
             lock writeGate (fun () ->
                 currentLocal ()
                 >>= fun state ->
                     let wasInTransaction = TxnState.inTransaction state
 
-                    runExclusiveLoop baseLimits setLocalTxn initialBudget [] state statements
+                    runExclusiveLoop baseLimits setLocalTxn usePlanCache initialBudget [] state statements
                     >>= fun results -> ret (summarize results, transactionChange wasInTransaction (inTransaction ())))
 
         let mayChangeStats =
@@ -604,7 +627,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// SELECT / EXPLAINだけを、捕捉したスナップショットに対してロックなしで実行する。
     let runRead (baseLimits: ResultLimits) (usePlanCache: bool) (statements: Statement list) =
         match tryEnterRead () with
-        | Ok None -> runExclusive baseLimits statements
+        | Ok None -> runExclusive baseLimits usePlanCache statements
         | Ok(Some(readState, registration, lease)) ->
             try
                 runReadLoop baseLimits usePlanCache readState registration initialBudget [] statements
@@ -636,7 +659,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             if isReadOnlyBatch statements then
                 runRead baseLimits usePlanCache statements
             else
-                runExclusive baseLimits statements
+                runExclusive baseLimits usePlanCache statements
         with ex ->
             err (DbError.internalError ex.Message)
 

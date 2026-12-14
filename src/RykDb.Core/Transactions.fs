@@ -652,6 +652,12 @@ module internal TransactionManager =
             ret ()
 
     /// このcommitに割り当てるSeqNo。
+    /// <remarks>
+    /// 予約のみのcommitは物理エントリを持たない（`allocatedNext`が進まない）が、
+    /// 1つSeqNoを消費する。
+    /// 採番が進まないと、同じsnapshotの別transactionが後から予約しても
+    /// `LastCommitted`のSeqNoが「snapshotより後」にならず、同時予約を検出できない。
+    /// </remarks>
     let private allocateCommitSeq (txn: Transaction) (manager: TransactionManager) (allocatedNext: SeqNo) =
         if Map.isEmpty txn.Reservations then
             allocatedNext - 1UL

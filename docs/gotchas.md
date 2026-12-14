@@ -768,6 +768,11 @@ pinしたVersionが捕捉時のsnapshotより後のGC境界を持ち得る。
 compaction workerは`TaskCreationOptions.LongRunning`で専用スレッドへ起動する。
 スレッドプールの空きに依存しない。
 
+同期compaction（`DatabaseHost.openWith` / `Session.OpenWithSync`、テスト・ベンチ専用）は
+coordinatorを持たず、読み取りのVersion pinもない。
+`DeferDeletes = true`が入力を起動時まで残すため直列利用では動くが、
+compactionと並行読み取りの安全は保証しない。公開APIはbackground compactionだけを使う。
+
 workerの起動状態とIdle、Busy、Pendingは`WorkerState`の1セルで管理する。
 busyとpendingを別セルで読むとIdle判定が完了前にtrueになる。
 
@@ -841,8 +846,18 @@ snapshot登録も`try/finally`で解除する。
 - 回帰: `Session: 自動ANALYZEは走査中のBEGINを上書きしない`
   （テーブルkeyspaceの走査だけをゲートで止め、走査中の`Begin()`が終了後も`InTransaction`のままであることを検査する。
   修正を外すと落ちることを実測済み）。
+- 同じ接続の複数スレッドが同時に自動ANALYZEを始めないよう、`Session`の実行中フラグで1本化する
+  （統計は冪等なので実害はないが、二重走査を避ける）。
 
-### 8.11 放棄transactionの回収とTxnIdの飽和
+### 8.11 読み取りsnapshotの再取得上限
+
+- 捕捉→pinの間にcommitが続くと、`LastCommitSeqNo`の比較で再取得が繰り返される。
+  上限（`SnapshotRetryLimit = 8`）を超えたら`writeGate`の内側で捕捉する。
+  commit/DDLは`writeGate`を取るので、捕捉とpinの間に入れず必ず前進する。
+  無制限に`Thread.Yield`を回すと、高頻度commit下でCPUを浪費する。
+- 回帰: `DatabaseHost: 捕捉が連続して古ければwriteGate下で捕捉する`。
+
+### 8.12 放棄transactionの回収とTxnIdの飽和
 
 - 回収は書き込み（`DatabaseHost.serialized`）だけでなく、読み取りのsnapshot取得
   （`DatabaseHost.enterRead`）でも行う。書き込みが無いと`Active`が残り、GC境界が古いままになる。
@@ -852,7 +867,7 @@ snapshot登録も`try/finally`で解除する。
 回帰: `DatabaseHost: 放棄されたtransactionは読み取りでもmanagerから回収される` /
 `TransactionManager.beginTxnChecked: TxnIdが上限ならCapacityError`。
 
-### 8.12 サーバの停止とクエリのキャンセル
+### 8.13 サーバの停止とクエリのキャンセル
 
 - 停止時はまず接続が共有するキャンセルトークンをキャンセルする。
   長い走査が`Cancelled`で終わり、読み取りleaseが解放されてから`SessionPool.Close`する。

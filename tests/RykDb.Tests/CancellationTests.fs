@@ -171,3 +171,24 @@ let ``Op.cancellable: 間隔ごとに確認し、キャンセル済みならCanc
     // キャンセルできないトークンは元のOpをそのまま返す
     let same = Op.cancellable CancellationToken.None 1 (Op.ofArray rows)
     Assert.Equal<int>(3, (ok (Op.toArray same)).Length)
+
+[<Fact>]
+let ``キャンセル: キャンセル済みトークンのDDLはCancelledを返す`` () =
+    withSession "cancel-ddl" (fun db ->
+        ok (db.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
+
+        ok (db.Execute "INSERT INTO t VALUES (1, 10), (2, 20)") |> ignore
+        use cts = new CancellationTokenSource()
+        cts.Cancel()
+
+        match db.Execute("CREATE INDEX ix ON t (v)", cts.Token) with
+        | Ok _ -> Assert.Fail "CREATE INDEXがキャンセルされずに完了しました"
+        | Error e -> Assert.Equal(ErrorKind.Cancelled, e.Kind)
+
+        match db.Execute("ALTER TABLE t ADD COLUMN c INTEGER", cts.Token) with
+        | Ok _ -> Assert.Fail "ALTER TABLEがキャンセルされずに完了しました"
+        | Error e -> Assert.Equal(ErrorKind.Cancelled, e.Kind)
+
+        // キャンセル後も通常のDDLは続けられる。
+        ok (db.Execute "CREATE INDEX ix ON t (v)") |> ignore
+        ok (db.Execute "ALTER TABLE t ADD COLUMN c INTEGER") |> ignore)

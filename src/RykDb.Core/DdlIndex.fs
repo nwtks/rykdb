@@ -104,29 +104,37 @@ module internal DdlIndex =
 
     /// 索引キーの重複を走査して検査する。
     [<TailCall>]
-    let rec private checkUniqueEntries (idx: IndexSchema) (previous: byte array option) (scan: SstScan) =
-        match SstScan.next scan with
-        | Ok None -> ret ()
-        | Ok(Some(e, rest)) ->
-            match OrderPreserving.readValues idx.Columns.Length (Cursor.create (SstEntry.key e)) with
-            | Ok(values, _) ->
-                if values |> Array.exists SqlValue.isNull then
-                    checkUniqueEntries idx previous rest
-                else
-                    match KeyBuilder.ofValues values with
-                    | Ok prefix ->
-                        match previous with
-                        | Some before when Bytes.compare before prefix = 0 ->
-                            err (DbError.constraintViolation (sprintf "UNIQUE制約に違反: %s" idx.Name))
-                        | _ -> checkUniqueEntries idx (Some prefix) rest
-                    | Error e -> err e
+    let rec private checkUniqueEntries
+        (cancel: System.Threading.CancellationToken)
+        (idx: IndexSchema)
+        (previous: byte array option)
+        (scan: SstScan)
+        =
+        if cancel.IsCancellationRequested then
+            err (DbError.cancelled "UNIQUE索引の検査はキャンセルされました")
+        else
+            match SstScan.next scan with
+            | Ok None -> ret ()
+            | Ok(Some(e, rest)) ->
+                match OrderPreserving.readValues idx.Columns.Length (Cursor.create (SstEntry.key e)) with
+                | Ok(values, _) ->
+                    if values |> Array.exists SqlValue.isNull then
+                        checkUniqueEntries cancel idx previous rest
+                    else
+                        match KeyBuilder.ofValues values with
+                        | Ok prefix ->
+                            match previous with
+                            | Some before when Bytes.compare before prefix = 0 ->
+                                err (DbError.constraintViolation (sprintf "UNIQUE制約に違反: %s" idx.Name))
+                            | _ -> checkUniqueEntries cancel idx (Some prefix) rest
+                        | Error e -> err e
+                | Error e -> err e
             | Error e -> err e
-        | Error e -> err e
 
     /// 索引keyspaceのUNIQUE制約を検査する。
-    let private checkUniqueIndex (idx: IndexSchema) (store: RowStore) =
+    let private checkUniqueIndex (idx: IndexSchema) (store: RowStore) (cancel: System.Threading.CancellationToken) =
         RowStore.scanKeys idx.Storage [||] 0 store
-        >>= SstScan.withScan (checkUniqueEntries idx None)
+        >>= SstScan.withScan (checkUniqueEntries cancel idx None)
 
     /// 後始末の失敗を無視してkeyspaceを空にする。
     let private clearSpaceIgnoringError (space: string) (state: ExecState) =
@@ -139,7 +147,7 @@ module internal DdlIndex =
         if not idx.Unique then
             ret state
         else
-            match checkUniqueIndex idx state.Store with
+            match checkUniqueIndex idx state.Store state.Cancel with
             | Ok() -> ret state
             | Error e ->
                 clearSpaceIgnoringError idx.Storage state |> ignore

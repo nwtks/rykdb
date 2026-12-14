@@ -392,6 +392,22 @@ let ``TransactionManager.commit: UNIQUEの論理予約が競合する`` () =
     Assert.Contains("UNIQUE idx_email", e.Message)
 
 [<Fact>]
+let ``TransactionManager.commit: 予約のみでもSeqNoを1つ消費する`` () =
+    // 物理エントリが無くてもcommitの時刻は進む。
+    // 進めないと同じsnapshotの同時予約を検出できない（allocateCommitSeqのmax）。
+    let mgr0 = TransactionManager.create ()
+    let mgr1, txn = ok (TransactionManager.beginTxnChecked mgr0)
+    let key = KeyBuilder.ofValues [| SqlValue.Text "reserved@example.com" |] |> ok
+    let txn = Transaction.reserveUnique "idx_email" key txn
+
+    let mgr2, commitSeq, batches = ok (TransactionManager.commit txn mgr1)
+
+    Assert.Empty batches
+    Assert.Equal<uint64>(1UL, commitSeq)
+    Assert.Equal<uint64>(1UL, mgr2.LastCommitSeqNo)
+    Assert.Equal<uint64>(2UL, mgr2.NextSeqNo)
+
+[<Fact>]
 let ``TransactionManager.commit: commit済みSeqNoを表す`` () =
     let mgr = TransactionManager.create ()
     Assert.Equal<uint64>(0UL, currentSeqNo mgr)

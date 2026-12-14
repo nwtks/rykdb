@@ -160,6 +160,8 @@ type internal ExecState =
         Txn: TxnState
         /// 実行中の文のActiveSnapshot登録（暗黙transaction・DDLの排他判定用）。
         Registration: ActiveRegistration option
+        /// 文のキャンセルトークン（DDLのチャンク境界で確認する）。
+        Cancel: System.Threading.CancellationToken
     }
 
     member this.Root = this.Committed.Root
@@ -188,6 +190,7 @@ module internal ExecState =
             Committed = state
             Txn = TxnState.None
             Registration = None
+            Cancel = System.Threading.CancellationToken.None
         }
 
     /// ヒストグラムの外側の境界を新しい最小/最大へ広げる（上限64個）。
@@ -487,13 +490,16 @@ module internal ExecState =
     /// Opをチャンク単位で消費する（全件を実体化しない）。
     [<TailCall>]
     let rec applyOpChunks (apply: Transaction -> Row -> Result<Transaction, DbError>) (op: Op) (state: ExecState) =
-        match takeOpChunk BackfillChunkRows op with
-        | Ok([], _) -> ret state
-        | Ok(chunk, rest) ->
-            match commitChunk apply chunk state with
-            | Ok st' -> applyOpChunks apply rest st'
+        if state.Cancel.IsCancellationRequested then
+            err (DbError.cancelled "DDLはキャンセルされました")
+        else
+            match takeOpChunk BackfillChunkRows op with
+            | Ok([], _) -> ret state
+            | Ok(chunk, rest) ->
+                match commitChunk apply chunk state with
+                | Ok st' -> applyOpChunks apply rest st'
+                | Error e -> err e
             | Error e -> err e
-        | Error e -> err e
 
     /// keyspaceの全エントリをチャンク単位でtombstone消去する。
     /// <remarks>
@@ -504,27 +510,30 @@ module internal ExecState =
     /// </remarks>
     [<TailCall>]
     let rec private clearSpaceChunksLoop (startKey: byte array) (space: string) (state: ExecState) =
-        match RowStore.scanKeys space startKey 0 state.Store with
-        | Ok scan ->
-            match takeScanChunk BackfillChunkRows scan with
-            | Ok(chunk, rest) ->
-                SstScan.dispose rest
+        if state.Cancel.IsCancellationRequested then
+            err (DbError.cancelled "keyspaceの消去はキャンセルされました")
+        else
+            match RowStore.scanKeys space startKey 0 state.Store with
+            | Ok scan ->
+                match takeScanChunk BackfillChunkRows scan with
+                | Ok(chunk, rest) ->
+                    SstScan.dispose rest
 
-                match List.tryLast chunk with
-                | None -> ret state
-                | Some lastEntry ->
-                    let lastKey = SstEntry.key lastEntry
+                    match List.tryLast chunk with
+                    | None -> ret state
+                    | Some lastEntry ->
+                        let lastKey = SstEntry.key lastEntry
 
-                    match
-                        commitChunk
-                            (fun txn key -> ret (Transaction.remove space key txn))
-                            (chunk |> List.map SstEntry.key)
-                            state
-                    with
-                    | Ok st' -> clearSpaceChunksLoop lastKey space st'
-                    | Error e -> err e
+                        match
+                            commitChunk
+                                (fun txn key -> ret (Transaction.remove space key txn))
+                                (chunk |> List.map SstEntry.key)
+                                state
+                        with
+                        | Ok st' -> clearSpaceChunksLoop lastKey space st'
+                        | Error e -> err e
+                | Error e -> err e
             | Error e -> err e
-        | Error e -> err e
 
     /// keyspaceをチャンク単位で全消去する（DDL用）。
     let clearSpaceChunksResult = clearSpaceChunksLoop [||]

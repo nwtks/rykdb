@@ -41,6 +41,11 @@ type internal CommitOutcome =
 /// - `Close` は他接続の読み取りが終わるまで待ってからストアを閉じる。
 /// </remarks>
 type internal DatabaseHost(root: string, state: Committed, ?commitDurability: CommitDurability) =
+    /// 捕捉→pinの再試行回数の上限。
+    /// 超えたら `writeGate` で書き込みを止めて捕捉し、必ず前進させる。
+    [<Literal>]
+    let SnapshotRetryLimit = 8
+
     /// ライフサイクル（確定状態とClose状態）を保護する短いロック。
     let stateGate = obj ()
 
@@ -77,6 +82,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
             Committed = committed
             Txn = local
             Registration = local.Lease |> Option.map _.Registration
+            Cancel = System.Threading.CancellationToken.None
         }
 
     /// Close後は何もしない（呼び出しはすべてwriteGateの内側でClosedを確認済み）。
@@ -266,23 +272,43 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         else
             { state with Store = store }
 
+    /// `writeGate` の内側で読み取りsnapshotを捕捉する。
+    /// 捕捉中はcommit/DDLが入れないので、再試行なしで整合する。
+    let acquireQuiescent () =
+        lock writeGate (fun () ->
+            match enterRead () with
+            | Error e -> err e
+            | Ok state ->
+                let store, versionLease = pinSnapshot None state.Store
+                let readState = readStateOf state store
+                let registration, lease = snapshotLease readState versionLease
+                ret (readState, registration, lease))
+
     /// 読み取り用のsnapshotとVersion pinを取得する（古ければ取り直す）。
+    /// 連続して古い場合は `writeGate` 下の捕捉へ切り替える。
     [<TailCall>]
-    let rec acquire (beforePin: (unit -> unit) option) =
+    let rec acquireWithRetries (attempts: int) (beforePin: (unit -> unit) option) =
         match enterRead () with
         | Error e -> err e
         | Ok state ->
             let store, versionLease = pinSnapshot beforePin state.Store
 
             if retryIfStale state store versionLease then
-                acquire beforePin
+                if attempts >= SnapshotRetryLimit then
+                    acquireQuiescent ()
+                else
+                    acquireWithRetries (attempts + 1) beforePin
             else
                 let readState = readStateOf state store
                 let registration, lease = snapshotLease readState versionLease
                 ret (readState, registration, lease)
 
+    let acquire = acquireWithRetries 0
+
     /// transaction内の文を読み取りsnapshot上で実行し、leaseを必ず解放する。
+    /// `cache` があればSELECTの計画を再利用する（transaction中も有効）。
     let executeLocalOnSnapshot
+        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan> option)
         (local: TxnState)
         (limits: ResultLimits)
         (stmt: Statement)
@@ -290,8 +316,14 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         (lease: System.IDisposable)
         =
         try
-            Engine.executeStatementWithLimits limits stmt (execStateOf readState local)
-            |> Result.map (fun (next, result) -> next.Txn, result)
+            let state = execStateOf readState local
+
+            let executed =
+                match cache with
+                | Some c -> Engine.executeReadStatementWithPlanCache limits c stmt state
+                | None -> Engine.executeStatementWithLimits limits stmt state
+
+            executed |> Result.map (fun (next, result) -> next.Txn, result)
         finally
             lease.Dispose()
 
@@ -517,11 +549,6 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     /// </remarks>
     member _.AcquireReadSnapshotWith(?beforePin: unit -> unit) = acquire beforePin
 
-    /// 読み取り用のcommitted stateとVersion pin、バッチの登録を返す。
-    /// 登録は文の実行でも再利用し、文ごとの二重登録を避ける
-    /// （エンジンは`ExecState.Registration`があれば自分の登録を作らない）。
-    member this.AcquireReadSnapshot() = this.AcquireReadSnapshotWith()
-
     /// 明示transactionの中の文（SELECT / DML）を、ホストの `writeGate` を取らずに実行する。
     /// <remarks>
     /// transactionの変更は接続ローカルの `TxnState` にしかなく、共有するManagerを進めない。
@@ -531,12 +558,17 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     /// DDLはEngineがtransaction中として拒否する。
     /// 文を跨ぐtransactionがある間は、他の接続のDDLも `TransactionExists` で拒否される。
     /// </remarks>
-    member this.ExecuteLocal (local: TxnState) (limits: ResultLimits) (stmt: Statement) =
+    member this.ExecuteLocalWithPlanCache
+        (local: TxnState)
+        (limits: ResultLimits)
+        (stmt: Statement)
+        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan> option)
+        =
         match local.Active with
         | None -> err (DbError.internalError "transactionがありません")
         | Some _ ->
-            this.AcquireReadSnapshot()
-            >>= fun (readState, _registration, lease) -> executeLocalOnSnapshot local limits stmt readState lease
+            this.AcquireReadSnapshotWith()
+            >>= fun (readState, _, lease) -> executeLocalOnSnapshot cache local limits stmt readState lease
 
     /// transaction以外の文（SELECT / DML / DDL）を実行する。
     member _.ExecuteNonTransaction (local: TxnState) (limits: ResultLimits) (stmt: Statement) =
@@ -553,8 +585,8 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         match local.Active with
         | Some _ -> err (DbError.internalError "transaction中のANALYZEはEngineが拒否します")
         | None ->
-            this.AcquireReadSnapshot()
-            >>= fun (readState, _registration, lease) ->
+            this.AcquireReadSnapshotWith()
+            >>= fun (readState, _, lease) ->
                 collectStatsOnSnapshot table sample limits readState lease
                 >>= fun stats ->
                     AnalyzeResult.rows stats
@@ -696,7 +728,12 @@ module internal DatabaseHost =
         }
 
     /// background compactionを無効にして開く（同期compaction）。
-    let openWith (root: string) (commitDurability: CommitDurability option) =
+    /// <remarks>
+    /// テスト・ベンチ専用。VersionCoordinatorを持たないため読み取りのVersion pinがなく、
+    /// compactionと並行読み取りの安全は保証しない（`DeferDeletes` が入力を起動時まで残す）。
+    /// 公開APIは `openWithBackground`（`Session.OpenWith`）だけを使う。
+    /// </remarks>
+    let internal openWith (root: string) (commitDurability: CommitDurability option) =
         result {
             let! store = RowStore.openStore root
             return! openWithStore root store commitDurability

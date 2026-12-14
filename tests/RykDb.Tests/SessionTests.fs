@@ -64,6 +64,27 @@ let ``Session: 計画キャッシュは単純なSELECTだけを使いDDL後に�
         let count = run db4 "SELECT COUNT(*) FROM t"
         Assert.Equal<int64>(3L, asInt count.Rows.[0].[0]))
 
+[<Fact>]
+let ``Session: transaction内のSELECTも計画キャッシュを使う`` () =
+    withSession "txn-plan-cache" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (a INTEGER PRIMARY KEY, b INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 10), (2, 20)"
+        let db3 = exec db2 "BEGIN"
+        let run (db: Session) (sql: string) = ok (db.Execute sql)
+
+        Assert.Equal(0, db3.SelectPlanCacheCount)
+        run db3 "SELECT b FROM t WHERE a = 1" |> ignore
+        Assert.Equal(1, db3.SelectPlanCacheCount)
+        // 同じtransaction内の同じSQLは計画を再利用する。
+        run db3 "SELECT b FROM t WHERE a = 1" |> ignore
+        Assert.Equal(1, db3.SelectPlanCacheCount)
+
+        // 未commitの変更も見える（計画はtransactionのsnapshotで実行される）。
+        run db3 "INSERT INTO t VALUES (3, 30)" |> ignore
+        let count = run db3 "SELECT COUNT(*) FROM t"
+        Assert.Equal<int64>(3L, asInt count.Rows.[0].[0])
+        ok (db3.Rollback()) |> ignore)
+
 let private withDiskSession (tag: string) (f: Session -> unit) =
     withDir tag (fun dir ->
         let session = ok (Session.OpenWith dir)

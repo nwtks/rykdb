@@ -555,14 +555,14 @@ let ``DatabaseHost: active transactionはsnapshot registryに登録され、comm
         Assert.True((runtime.OldestExcept(root, None)).IsNone))
 
 [<Fact>]
-let ``DatabaseHost: AcquireReadSnapshotはバッチのsnapshotをGC境界に固定する`` () =
+let ``DatabaseHost: AcquireReadSnapshotWithはバッチのsnapshotをGC境界に固定する`` () =
     // 文ごとの登録は文の実行中しか無いため、文と文の間の境界はバッチのleaseが担う。
     withDbHost "reg-read-batch" (fun host session ->
         let runtime = host.Committed.Store.Runtime
         let root = host.Committed.Root
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
 
-        let readState, _registration, readLease = ok (host.AcquireReadSnapshot())
+        let readState, _registration, readLease = ok (host.AcquireReadSnapshotWith())
 
         try
             let batchSnapshot = readState.Manager.LastCommitSeqNo
@@ -1055,3 +1055,30 @@ let ``DatabaseHost: Closeは他接続の読み取りが終わるまで待つ`` (
         match closing.Result with
         | Ok() -> ()
         | Error e -> Assert.Fail(sprintf "Close が失敗しました: %s" (DbError.toDisplayString e)))
+
+[<Fact>]
+let ``DatabaseHost: 捕捉が連続して古ければwriteGate下で捕捉する`` () =
+    withBackgroundHost "host-snapshot-retry-limit" (fun host ->
+        let writer = Session.Create(host, SessionOptions.Default, false)
+
+        try
+            ok (writer.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+            |> ignore
+
+            ok (writer.Execute "INSERT INTO t VALUES (0, 0)") |> ignore
+            let mutable hooks = 0
+
+            let hook () =
+                hooks <- hooks + 1
+
+                ok (writer.Execute(sprintf "INSERT INTO t VALUES (%d, %d)" hooks hooks))
+                |> ignore
+
+            let readState, _registration, lease = ok (host.AcquireReadSnapshotWith(hook))
+            lease.Dispose()
+
+            // 上限（8回）を超えたらhookなしのwriteGate下の捕捉に切り替わる。
+            Assert.Equal(9, hooks)
+            Assert.Equal<uint64>(host.Committed.Manager.LastCommitSeqNo, readState.Manager.LastCommitSeqNo)
+        finally
+            writer.Close() |> ignore)

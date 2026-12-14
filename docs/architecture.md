@@ -525,9 +525,9 @@ Lexerは型名を識別子として返し、パーサーの型テーブルが解
 外側の束縛や集約がサブクエリ内部へ混入しないようにする。
 計画時に`Plan`がサブクエリを定数・値集合・相関実行へ置き換える。
 
-読み取り経路（`Session.Execute(sql)`、パラメータなし）の単純なSELECTは、
+読み取り経路（`Session.Execute(sql)`、パラメータなし）と明示transaction内の単純なSELECTは、
 `Session`が計画を最大64件キャッシュする
-（`Engine.executeReadStatementWithPlanCache`）。
+（`Engine.executeReadStatementWithPlanCache` / `DatabaseHost.ExecuteLocalWithPlanCache`）。
 
 - 対象はサブクエリ・派生テーブル・集合演算を含まないSELECTだけ。
   サブクエリは計画時に結果（`Expr.InSet`等）を抱えるため対象外。
@@ -536,6 +536,9 @@ Lexerは型名を識別子として返し、パーサーの型テーブルが解
   計画時に固定した`Schemas` / `ScanNeeds` / `JoinPlans`だけを再利用する。
 - カタログ参照が変わると無効（DDL・統計更新・書き込みのcommitで入れ替わる）。
   上限を超えたら全消しする。
+- transaction内はBEGIN時のカタログ参照（`Txn.CatalogAtBegin`）が安定しているため、
+  同じtransactionの反復SELECTで再利用される。
+  transactionを跨ぐとBEGINごとに新しいカタログ参照になるため無効になる。
 - `ExecuteStatement`（テスト・ベンチ）と`RowReader`（ストリーミング）は対象外。
 
 ## 4. 型と順序保持エンコーディング
@@ -1182,6 +1185,10 @@ F#の`seq { }`は列挙子を内部状態として持つため使わず、
 - キャンセルは`Cancelled`として返し、部分結果を返さない。
 - `UPDATE` / `DELETE`は候補を集めてから書き込むため、候補収集の中断で部分更新は残らない。
 - `ANALYZE`は `StatsCollector` が進捗間隔で確認し、統計を適用せずに`Cancelled`を返す。
+- DDLもチャンク境界・行走査で確認する。`CREATE INDEX`のbackfillと`DROP`の後始末は
+  `ExecState`のチャンク境界、`ALTER TABLE`の全行書き換え・NOT NULL検査、UNIQUE索引の検査は行走査で`Cancelled`を返す。
+  `DROP`の後始末はbest effortで、キャンセルしても論理削除は成功し、
+  残りは起動時のジャーナル回収で完了する。
 - 解析と計画の途中（構文解析・結合順の選択）は中断できない。
   計画時に評価される非相関サブクエリの走査はキャンセルできる。
 - 呼び出し単位のトークン（`Execute(sql, cancel)` / `TryOpenReader(sql, cancel)`）は
@@ -1548,6 +1555,8 @@ UNIQUE索引は論理予約キー`@unique:<索引名>:<base64(索引値)>`を使
 commitの競合検査には最終状態に残る予約だけを使うため、
 INSERT後に別の値へ更新・削除した値は競合しない。
 `NULL`を含むUNIQUE値は予約しない。
+予約のみのcommitも物理エントリを持たないが、1つSeqNoを消費する（`allocateCommitSeq`）。
+採番が進まないと同じsnapshotの同時予約を検出できない。
 
 競合時の`ConflictError`は競合キーの件数と先頭3件の内訳を示す。
 物理キーはkeyspace（`t:<表>`、`i:<索引>`）、UNIQUEの予約は`UNIQUE <索引名>`と表示する。
@@ -1682,6 +1691,8 @@ leaseを返してcommitted stateを取り直す。
 「高い境界でcompactionした後に登録で境界が下がった」場合を見落とす。
 `LastCommitSeqNo`は公開済みcommitの単調増加値なので、この後退に影響されない。
 取得を分けたままにすると間にcompactionが入り、必要な版が回収されるためである。
+高頻度のcommitで再取得が繰り返される場合は、上限（8回）で打ち切って
+`writeGate`の内側で捕捉する（commit/DDLが入れないので必ず前進する）。
 
 `DatabaseHost`は読み取りleaseの数を数え、`Close`は0になるまで待ってからストアを閉じる。
 接続ごとの`Session.readers`は自分の読み取りしか見ないため、
@@ -2321,6 +2332,10 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
   transactionとleaseはプロセス内だけに保持する。
 - 1つのtransactionを複数スレッドで共有しない
   （SELECTだけのExecuteは複数スレッドから並行に呼べる）。
+- 同期compactionモード（`DatabaseHost.openWith` / `Session.OpenWithSync`）はテスト・ベンチ専用。
+  VersionCoordinatorを持たず読み取りのVersion pinもないため、compactionと並行読み取りの安全は保証しない
+  （`DeferDeletes = true`が入力を起動時まで残す）。
+  公開APIはbackground compaction（`Session.OpenWith`）だけを使う。
 - transaction外の書き込みとBEGIN・COMMIT・ROLLBACK・DDL・CloseはDB全体で直列化する。
   並行書き込みのスループットは1本に制限される。
 - 文を跨ぐ書き込み可能なtransactionが残っている間、DDLは待たずに`ConflictError`になる。

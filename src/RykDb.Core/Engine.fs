@@ -484,6 +484,8 @@ module internal Engine =
 
     /// 1文をtransaction付きで実行する。
     let private runStatement (limits: ResultLimits) (txn: Transaction) (state: ExecState) =
+        let state = { state with Cancel = limits.Cancel }
+
         function
         | Statement.Select stmt -> runSelect limits stmt txn state
         | Statement.Insert stmt -> runDml limits stmt.Table.Name txn state id (runInsert stmt)
@@ -633,6 +635,9 @@ module internal Engine =
         (state: ExecState)
         =
         match stmt, state.Active with
+        | Statement.Select sel, Some activeTxn when cacheableSelect sel ->
+            let running = state.Pending |> Option.defaultValue activeTxn
+            runSelectWithCache limits (Some cache) (box stmt) sel running state
         | Statement.Select sel, None when cacheableSelect sel ->
             TransactionManager.beginTxnChecked state.Manager
             >>= fun (mgr, txn) ->
