@@ -96,6 +96,9 @@ type internal TableStats =
         Indexes: IndexStats list
         /// 2列の組み合わせの異なる組（最大8列の範囲で収集）。空は未収集。
         ColumnPairs: ColumnPairStats list
+        /// テキスト列の前方一致見積り用の値標本（列名と値の等間隔な並び、最大128件）。
+        /// 空は未収集。
+        TextSamples: (string * string list) list
         /// 統計を収集した時刻（UTC）。
         AnalyzedAt: System.DateTimeOffset option
         /// この統計を取った後にコミットされたDMLの行数（0なら新鮮）。

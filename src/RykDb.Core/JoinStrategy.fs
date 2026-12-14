@@ -353,7 +353,7 @@ module internal JoinStrategy =
     /// `ScanPlanner.impliedByScan` は `PkLookup` / `IndexLookup` が保証する等値を`Filter` から除くため、
     /// INLではresidualに戻さないと結果が変わる。
     /// 索引が見つからない・値の数が合わないなど再構成できないときはNoneを返し、INLにしない。
-    let private absorbedPredicates (rightTable: TableSchema) (rightName: string) =
+    let absorbedPredicates (rightTable: TableSchema) (rightName: string) =
         function
         | ScanMethod.PkLookup values -> absorbedPkPredicates rightTable rightName values
         | ScanMethod.IndexLookup(indexName, values) -> absorbedIndexPredicates rightTable rightName indexName values

@@ -514,10 +514,13 @@ module internal PlanExplain =
             ""
 
     /// 結合の選択性の表示を作る。
+    /// 右がDerivedならONの内側別名を内側の文脈で解決する（推定と同じ規則）。
     let private selectivityTextOf (statsOf: string -> TableStats option) =
         function
-        | Logical.Join(_, _, on, _, _) ->
-            match CostSelectivity.joinSelectivity statsOf on with
+        | Logical.Join(_, _, on, _, right) ->
+            let statsOfOn = CostRows.statsOfWithDerived statsOf right
+
+            match CostSelectivity.joinSelectivity statsOfOn on with
             | Some selectivity -> sprintf " sel=%.4g" selectivity
             | None -> ""
         | _ -> ""

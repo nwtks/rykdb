@@ -21,33 +21,6 @@ module internal CostRows =
     [<Literal>]
     let private IndexLookupRowsDivisor = 10.0
 
-    /// セミ / アンチ結合の一致率の見積り。
-    type private SemiJoinEstimate =
-        /// 左行のうち一致する割合（等値結合の選択性）。
-        | MatchedFraction of float option
-        /// 1組の行ペアがONを満たす確率（内側の行数から少なくとも1回一致する確率へ変換する）。
-        | PairProbability of float
-
-    /// 見積りの作業項目（明示スタック。「深さ優先の後置評価」を末尾再帰で回す）。
-    type private EstimateWork =
-        | Visit of Logical
-        /// 内側の文脈（派生テーブル・集合演算の枝）の統計で部分木を評価する。
-        | VisitInContext of ExecContext * Logical
-        /// 内側の文脈から外側の統計取得関数へ戻す。
-        | RestoreContext of (string -> TableStats option)
-        | ApplyFilter of Expr
-        /// 結合の適用（結合の種類・等値選択性・等値キーを持つか）。
-        /// 等値キーが無い結合は直積として `左 * 右` で見積る。
-        | ApplyJoin of JoinKind * float option * bool
-        /// セミ / アンチ結合の適用（アンチならtrue, 一致率の見積り）。
-        | ApplySemiJoin of bool * SemiJoinEstimate
-        /// 集合演算の適用（演算の種類・枝の数・枝ごとの異なり行数の上限）。
-        | ApplySetOp of SetOperationKind * int * float option list
-        /// GROUP BYの出力行数（子の行数からグループ数を見積る）。
-        | ApplyGroupBy of Expr list
-        /// DISTINCTの出力行数（子の行数から異なり行数を見積る）。
-        | ApplyDistinct of Logical
-
     /// 統計付きの列NDV。
     let private ndvOfName (stats: TableStats) (name: string) =
         stats.Columns
@@ -161,24 +134,21 @@ module internal CostRows =
     let private rawRangeFractionOf (stats: TableStats) (column: ColumnStats) (lo: float option) (hi: float option) =
         match lo, hi with
         | Some l, Some h ->
-            match
-                CostSelectivity.histogramCdf stats column.Histogram h,
-                CostSelectivity.histogramCdf stats column.Histogram l
-            with
+            match CostSelectivity.histogramCdf stats column h, CostSelectivity.histogramCdf stats column l with
             | Some hc, Some lc -> hc - lc
             | _ ->
                 match column.Min, column.Max with
                 | Some mn, Some mx when mx > mn -> (h - l) / (mx - mn)
                 | _ -> CostSelectivity.RangeSelectivity
         | Some l, None ->
-            match CostSelectivity.histogramCdf stats column.Histogram l with
+            match CostSelectivity.histogramCdf stats column l with
             | Some lc -> 1.0 - lc
             | None ->
                 match column.Min, column.Max with
                 | Some mn, Some mx when mx > mn -> (mx - l) / (mx - mn)
                 | _ -> CostSelectivity.RangeSelectivity
         | None, Some h ->
-            match CostSelectivity.histogramCdf stats column.Histogram h with
+            match CostSelectivity.histogramCdf stats column h with
             | Some hc -> hc
             | None ->
                 match column.Min, column.Max with
@@ -291,7 +261,71 @@ module internal CostRows =
     let private hasJoinEquality (on: Expr) =
         not (List.isEmpty (CostSelectivity.joinGroupsOf on))
 
+    /// 実行に影響しないラッパを剥がして走査元テーブルを探す（末尾再帰）。
+    [<TailCall>]
+    let rec private baseScanTableOf =
+        function
+        | Logical.Scan(name, _) -> Some name
+        | Logical.Project(_, child)
+        | Logical.Filter(_, child)
+        | Logical.Sort(_, child)
+        | Logical.Distinct child
+        | Logical.Having(_, _, _, child)
+        | Logical.Limit(_, _, child) -> baseScanTableOf child
+        | _ -> None
+
+    /// 派生テーブルの列の統計。
+    /// 内側の別名（例: `d`）はどの文脈にも登録されないため、
+    /// 派生計画の走査元テーブルの統計で代用する（射影が同名の列なら一致する）。
+    let private derivedStatsOf (plan: PlannedQuery) (name: string) =
+        match ExecContext.statsOf name plan.Context with
+        | Some stats -> Some stats
+        | None ->
+            match baseScanTableOf plan.Tree with
+            | Some baseName -> ExecContext.statsOf baseName plan.Context
+            | None -> None
+
+    /// ONを評価する統計取得関数（内側Derivedの文脈をfallbackに）。
+    /// ONは外側の列と内側の列を参照するが、内側の別名は右部分木の文脈でしか
+    /// 解決できないため、外側で見つからなければ内側の統計へ回す。
+    let statsOfWithDerived (statsOf: string -> TableStats option) =
+        function
+        | Logical.Derived plan ->
+            fun name ->
+                match statsOf name with
+                | Some stats -> Some stats
+                | None -> derivedStatsOf plan name
+        | _ -> statsOf
+
+    /// セミ / アンチ結合の一致率の見積り。
+    type private SemiJoinEstimate =
+        /// 左行のうち一致する割合（等値結合の選択性）。
+        | MatchedFraction of float option
+        /// 1組の行ペアがONを満たす確率（内側の行数から少なくとも1回一致する確率へ変換する）。
+        | PairProbability of float
+
+    /// 見積りの作業項目（明示スタック。「深さ優先の後置評価」を末尾再帰で回す）。
+    type private EstimateWork =
+        | Visit of Logical
+        /// 内側の文脈（派生テーブル・集合演算の枝）の統計で部分木を評価する。
+        | VisitInContext of ExecContext * Logical
+        /// 内側の文脈から外側の統計取得関数へ戻す。
+        | RestoreContext of (string -> TableStats option)
+        | ApplyFilter of Expr
+        /// 結合の適用（結合の種類・等値選択性・等値キーを持つか）。
+        /// 等値キーが無い結合は直積として `左 * 右` で見積る。
+        | ApplyJoin of JoinKind * float option * bool
+        /// セミ / アンチ結合の適用（アンチならtrue, 一致率の見積り）。
+        | ApplySemiJoin of bool * SemiJoinEstimate
+        /// 集合演算の適用（演算の種類・枝の数・枝ごとの異なり行数の上限）。
+        | ApplySetOp of SetOperationKind * int * float option list
+        /// GROUP BYの出力行数（子の行数からグループ数を見積る）。
+        | ApplyGroupBy of Expr list
+        /// DISTINCTの出力行数（子の行数から異なり行数を見積る）。
+        | ApplyDistinct of Logical
+
     /// JOINの子と選択性の作業項目。
+    /// 等値キーが無いINNER / LEFTは行ペアの一致確率（非等値）で見積る。
     let private joinWorkOf
         (statsOf: string -> TableStats option)
         (kind: JoinKind)
@@ -299,21 +333,18 @@ module internal CostRows =
         (left: Logical)
         (right: Logical)
         =
-        [
-            Visit left
-            Visit right
-            ApplyJoin(kind, CostSelectivity.joinSelectivity statsOf on, hasJoinEquality on)
-        ]
+        let statsOfOn = statsOfWithDerived statsOf right
 
-    /// セミ/アンチのONを評価する統計取得関数（内側Derivedの文脈をfallbackに）。
-    let private semiStatsOfOn (statsOf: string -> TableStats option) =
-        function
-        | Logical.Derived plan ->
-            fun name ->
-                match statsOf name with
-                | Some stats -> Some stats
-                | None -> ExecContext.statsOf name plan.Context
-        | _ -> statsOf
+        let selectivity =
+            match CostSelectivity.joinSelectivity statsOfOn on with
+            | Some selectivity -> Some selectivity
+            | None ->
+                match kind with
+                | JoinKind.Inner
+                | JoinKind.Left -> CostSelectivity.pairSelectivityOf statsOfOn on
+                | JoinKind.Cross -> None
+
+        [ Visit left; Visit right; ApplyJoin(kind, selectivity, hasJoinEquality on) ]
 
     /// セミ/アンチの一致率見積り（等値 → 行ペア確率 → 不明）。
     let private semiEstimateOf (statsOf: string -> TableStats option) (on: Expr) =
@@ -335,7 +366,7 @@ module internal CostRows =
         (left: Logical)
         (right: Logical)
         =
-        let statsOfOn = semiStatsOfOn statsOf right
+        let statsOfOn = statsOfWithDerived statsOf right
         let estimate = semiEstimateOf statsOfOn on
         [ Visit left; Visit right; ApplySemiJoin(isAnti, estimate) ]
 

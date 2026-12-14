@@ -331,18 +331,32 @@ module internal JoinBuild =
             replaceOrderedScanLoop (predicate :: predicates) method orderNames table child
         | other -> wrapWithPredicates predicates other
 
+    /// 走査方法を差し替える（Filterは残して再評価する）。末尾再帰。
+    [<TailCall>]
+    let rec private replaceScanMethodWith (predicates: Expr list) (name: string) (method: ScanMethod) =
+        function
+        | Logical.Scan(n, _) when SqlName.equal n name -> wrapWithPredicates predicates (Logical.Scan(n, method))
+        | Logical.Filter(predicate, child) -> replaceScanMethodWith (predicate :: predicates) name method child
+        | other -> wrapWithPredicates predicates other
+
     /// テーブル参照を実テーブルの束縛へ解決する（解決できなければNone）。
+    /// 索引も添える（吸収済み述語の再構成と走査順の判定に使う）。
     let private tryBindingOf (ctx: ExecContext) (r: TableRef) =
         Catalog.findTable r.Name ctx.Catalog
         |> Option.bind (fun defn ->
             match Catalog.toSchema defn with
             | Error _ -> None
             | Ok table ->
+                let schema: TableSchema =
+                    { table with
+                        Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
+                    }
+
                 Some
                     {
                         Ref = r
                         RealName = r.Name
-                        Schema = table
+                        Schema = schema
                     })
 
     /// 降順のORDER BYに対する走査候補を選ぶ（索引順が無ければ既存走査の境界を引き継ぐ）。
@@ -360,6 +374,70 @@ module internal JoinBuild =
                     Some(method, names, true, binding)
                 | _ -> None
             | None -> None
+
+    /// 定数式が非負の整数リテラルなら値を返す。
+    let private intLiteralOf =
+        function
+        | Some e ->
+            match CostModel.literalOf e with
+            | Some(SqlValue.Int n) -> Some(int n)
+            | _ -> None
+        | None -> Some 0
+
+    /// 定数のLIMITとOFFSETの合計（読む必要がある行数）を取り出す。
+    let private pageSizeOf (stmt: SelectStatement) =
+        match intLiteralOf stmt.Limit, intLiteralOf stmt.Offset with
+        | Some limit, Some offset -> Some(limit + offset)
+        | _ -> None
+
+    /// 既存の索引/範囲走査がORDER BYの自然順と違うとき、索引順の走査へ差し替える。
+    /// 既存走査が吸収した等値はFilterへ戻して再評価し、結果を変えない。
+    /// LIMIT件に届くまでに読むと見積れる行数が、元の走査の出力行数より少ないときだけ選ぶ。
+    let private alternateOrderedScanOf
+        (ctx: ExecContext)
+        (stmt: SelectStatement)
+        (schema: Schema)
+        (keys: SortKey list)
+        (tree: Logical)
+        =
+        match stmt.From, baseScanNodeOf tree, orderNamesOf schema keys, pageSizeOf stmt with
+        | Some(TableSource.Named _), Some(_, ScanMethod.SeqScan), _, _ -> tree
+        | Some(TableSource.Named r), Some(scanName, existing), Some names, Some page ->
+            tryBindingOf ctx r
+            |> Option.bind (fun binding ->
+                if not (SqlName.equal scanName binding.RealName) then
+                    None
+                else
+                    match JoinStrategy.absorbedPredicates binding.Schema binding.RealName existing with
+                    | None -> None
+                    | Some absorbed ->
+                        let predicates = filterPredicatesOf tree @ absorbed
+                        let statsOf name = ExecContext.statsOf name ctx
+
+                        let selectivity =
+                            predicates
+                            |> List.map (CostSelectivity.filterSelectivity statsOf)
+                            |> List.fold (*) 1.0
+
+                        let tableRows =
+                            statsOf binding.RealName
+                            |> Option.map (fun stats -> float stats.RowCount)
+                            |> Option.defaultValue System.Double.PositiveInfinity
+
+                        if selectivity <= 0.0 || not (System.Double.IsFinite tableRows) then
+                            None
+                        else
+                            let expectedRows = min tableRows (float page / selectivity)
+                            let baseRows = CostRows.estimateRowsWith statsOf tree
+
+                            if expectedRows >= baseRows then
+                                None
+                            else
+                                ScanPlanner.chooseOrderedScan ctx.Catalog binding predicates names
+                                |> Option.map (fun method -> method, absorbed))
+            |> Option.map (fun (method, absorbed) -> replaceScanMethodWith absorbed scanName method tree)
+            |> Option.defaultValue tree
+        | _ -> tree
 
     /// LIMIT付きのORDER BYで、先頭から読める主キー/索引走査へSeqScanを置き換える。
     /// 置き換えた走査の自然順を `sortIsRedundant` が認識し、Sortを省ける。
@@ -396,8 +474,11 @@ module internal JoinBuild =
                     }
 
                 replaceOrderedScanLoop [] method names table tree
-            | Some(method, _, false, _) -> replaceSeqScanWith method tree
-            | None -> tree
+            | Some(method, _, false, _) ->
+                match baseScanNodeOf tree with
+                | Some(_, ScanMethod.SeqScan) -> replaceSeqScanWith method tree
+                | _ -> alternateOrderedScanOf ctx stmt schema keys tree
+            | None -> alternateOrderedScanOf ctx stmt schema keys tree
 
     /// 束縛の参照名（別名があれば別名）。
     let bindingName =

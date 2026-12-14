@@ -38,6 +38,10 @@ module internal StatsCollector =
     [<Literal>]
     let private HistogramBuckets = 32
 
+    /// テキスト標本の最大件数。
+    [<Literal>]
+    let private TextSampleLimit = 128
+
     /// 等頻度の境界位置を選ぶ。
     let private histogramBoundaries (buckets: int) (values: float array) =
         let last = values.Length - 1
@@ -646,6 +650,38 @@ module internal StatsCollector =
         else
             None
 
+    /// SQLリテラル表記の引用符を外す（'' は ' に戻す）。
+    let private unquoteLiteral (literal: string) =
+        if literal.Length >= 2 && literal.[0] = '\'' && literal.[literal.Length - 1] = '\'' then
+            literal.Substring(1, literal.Length - 2).Replace("''", "'")
+        else
+            literal
+
+    /// テキスト列の前方一致見積り用に、異なる値を並び順のまま等間隔で間引く。
+    /// 列の集合キーはSQLリテラル表記（`'...'`）なので、引用符を外して保存する。
+    let private buildTextSamples (schemaColumns: ColumnDefinition array) (acc: StatsAccumulators) =
+        schemaColumns
+        |> Array.indexed
+        |> Array.choose (fun (i, col) ->
+            if col.DataType <> DataType.Text then
+                None
+            else
+                let values = acc.ColumnSets.[i].Keys |> Seq.sort |> Seq.toArray
+
+                if values.Length = 0 then
+                    None
+                else
+                    let take = min TextSampleLimit values.Length
+                    let step = max 1 (values.Length / take)
+
+                    let samples =
+                        [
+                            for k in 0 .. take - 1 -> values.[min (values.Length - 1) (k * step)] |> unquoteLiteral
+                        ]
+
+                    Some(col.Name, samples))
+        |> List.ofArray
+
     /// 列ペアNDVを組み立てる（reservoir標本から全体へスケールする）。
     let private buildColumnPairs
         (schemaColumns: ColumnDefinition array)
@@ -683,6 +719,7 @@ module internal StatsCollector =
         (columns: ColumnStats list)
         (indexes: IndexStats list)
         (columnPairs: ColumnPairStats list)
+        (textSamples: (string * string list) list)
         (rowBytes: float)
         =
         {
@@ -693,6 +730,7 @@ module internal StatsCollector =
             Columns = columns
             Indexes = indexes
             ColumnPairs = columnPairs
+            TextSamples = textSamples
             AnalyzedAt = Some System.DateTimeOffset.UtcNow
             Changes = 0L
             RowBytes = rowBytes
@@ -746,7 +784,10 @@ module internal StatsCollector =
 
             let primaryKeyPrefixNdv = primaryKeyPrefixNdvOf totalRows sampleSize acc.PrimaryKey
             progress |> Option.iter (fun report -> report (defn.Name, totalRows))
-            return statsOf schema totalRows sampleSize primaryKeyPrefixNdv columns indexes columnPairs rowBytes
+            let textSamples = buildTextSamples (schema.Columns |> Array.ofList) acc
+
+            return
+                statsOf schema totalRows sampleSize primaryKeyPrefixNdv columns indexes columnPairs textSamples rowBytes
         }
 
     /// テーブルの列名が収集時と一致するか（大文字小文字は区別しない）。

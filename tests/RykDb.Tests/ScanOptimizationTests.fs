@@ -1077,3 +1077,88 @@ let ``ScanOptimization: ORDER BYの昇順走査はWHEREの範囲境界を引き�
             planText db4 "SELECT id FROM t WHERE id >= 20 AND id < 35 ORDER BY id DESC LIMIT 3"
 
         Assert.Contains("RangeScanDesc(20..35)", descPlan)
+
+// ---------------------------------------------------------------------------
+// A17: 別索引の絞り込み + ORDER BY は索引順の代替を選ぶ
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: 別索引の絞り込みとORDER BYは索引順の代替を選ぶ`` () =
+    withSession "a17-alternate-ordered"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, w INTEGER)"
+        let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
+        let db3 = exec db2 "CREATE INDEX ix_w ON t (w)"
+
+        let db4 =
+            [ 0..19999 ]
+            |> List.fold
+                (fun db i -> exec db (sprintf "INSERT INTO t VALUES (%d,%d,%d)" i ((i * 7919) % 20000) (i % 50)))
+                db3
+
+        let db5 = exec db4 "ANALYZE t"
+
+        // w=5 は2%（400/20000）。w で絞ってから400行をソートするより、
+        // ix_v を先頭から読んで w=5 で絞るほうが読む行数が少ない。
+        let sql = "SELECT v FROM t WHERE w = 5 ORDER BY v LIMIT 5"
+        let plan = planText db5 sql
+        Assert.Contains("IndexRangeScan(ix_v", plan)
+        Assert.Contains("w = 5", plan)
+        Assert.DoesNotContain("Sort(", plan)
+        Assert.DoesNotContain("IndexLookup(ix_w", plan)
+
+        // 結果は v の昇順で5件（フィルタを取りこぼさない）。
+        let rows = query db5 sql
+        Assert.Equal<int>(5, rows.Rows.Length)
+        let ordered = rows.Rows |> Array.map (fun row -> asInt row.[0])
+
+        Assert.Equal<int64 array>(ordered |> Array.sort, ordered)
+
+        // 絞り込みが強い（0.2%）場合は索引引き + Sort のほうが少ない行数で済む。
+        let db6 = exec db5 "CREATE TABLE u (id INTEGER PRIMARY KEY, v INTEGER, x INTEGER)"
+        let db7 = exec db6 "CREATE INDEX iu_v ON u (v)"
+        let db8 = exec db7 "CREATE INDEX iu_x ON u (x)"
+
+        let db9 =
+            [ 0..19999 ]
+            |> List.fold
+                (fun db i -> exec db (sprintf "INSERT INTO u VALUES (%d,%d,%d)" i ((i * 7919) % 20000) (i % 500)))
+                db8
+
+        let db10 = exec db9 "ANALYZE u"
+
+        let narrowPlan = planText db10 "SELECT v FROM u WHERE x = 5 ORDER BY v LIMIT 5"
+
+        Assert.Contains("IndexLookup(iu_x, 5)", narrowPlan)
+        Assert.Contains("Sort(", narrowPlan)
+
+// ---------------------------------------------------------------------------
+// A18: 派生テーブルとの結合は内側の統計で見積る
+// ---------------------------------------------------------------------------
+
+[<Fact>]
+let ``ScanOptimization: 派生テーブルとの結合は内側の統計で見積る`` () =
+    withSession "a18-derived-join-stats"
+    <| fun db0 ->
+        let db1 = exec db0 "CREATE TABLE d (id INTEGER PRIMARY KEY, name TEXT)"
+        let db2 = exec db1 "CREATE TABLE f (id INTEGER PRIMARY KEY, k INTEGER)"
+
+        let db3 =
+            exec
+                db2
+                ("INSERT INTO d VALUES "
+                 + (String.concat "," [ for i in 1..20 -> sprintf "(%d,'b%d')" i i ]))
+
+        let db4 =
+            exec
+                db3
+                ("INSERT INTO f VALUES "
+                 + (String.concat "," [ for i in 1..2000 -> sprintf "(%d,%d)" i (i % 20 + 1) ]))
+
+        let db5 = exec db4 "ANALYZE"
+
+        let plan =
+            planText db5 "SELECT COUNT(*) FROM f JOIN (SELECT id FROM d WHERE id <= 10) AS x ON f.k = x.id"
+
+        // 内側の別名 x の NDV（20）で 1/20 を見積る（既定の0.1で穴埋めしない）。
+        Assert.Contains("sel=0.05", plan)

@@ -541,6 +541,7 @@ let tableStats (table: string) (rows: int64) (columns: ColumnStats list) (indexe
         Columns = columns
         Indexes = indexes
         ColumnPairs = []
+        TextSamples = []
         AnalyzedAt = None
         Changes = 0L
         RowBytes = 0.0

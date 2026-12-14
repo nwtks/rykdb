@@ -344,24 +344,50 @@ module internal CostSelectivity =
         let fraction = if span <= 0.0 then 0.0 else (v - values.[i]) / span
         (float i + fraction) / float last
 
+    /// 区間 [lo, hi] のうち v が何割の位置にあるか（範囲外は0/1に丸める）。
+    let private fractionWithin (v: float) (lo: float) (hi: float) =
+        let span = hi - lo
+
+        if span <= 0.0 then
+            0.0
+        else
+            max 0.0 (min 1.0 ((v - lo) / span))
+
     /// ヒストグラムの累積分布を返す（未収集ならNone）。
     /// 等頻度ヒストグラムの境界は `バケット数 + 1` 個ある。
     /// 境界の間は線形補間する（区分一定だと狭い範囲が同じバケットに落ちたとき0になり、
     /// 0行の推定が結合全体へ伝播する）。
+    /// 標本の最小/最大は真の最小/最大より内側にあるため、最初と最後のバケットは
+    /// 列のMin/Maxを錨にして線形に割り当てる（`v < 100`が1行になるのを防ぐ）。
     /// 標本統計では最小/最大の外側を完全な0/1にしない。
-    let histogramCdf (stats: TableStats) (histogram: float list) (v: float) =
+    let histogramCdf (stats: TableStats) (column: ColumnStats) (v: float) =
         let tail = sampledTailOf stats |> Option.defaultValue 0.0
 
-        match histogram with
+        match column.Histogram with
         | [] -> None
         | [ single ] -> Some(if v < single then tail else 1.0 - tail)
         | _ ->
-            let values = Array.ofList histogram
+            let values = Array.ofList column.Histogram
             let last = values.Length - 1
+            let bucket = 1.0 / float last
 
-            if v <= values.[0] then Some tail
-            elif v >= values.[last] then Some(1.0 - tail)
-            else Some(interpolatedCdfOf values v)
+            if last = 1 then
+                match column.Min, column.Max with
+                | Some minValue, Some maxValue when maxValue > minValue -> Some(fractionWithin v minValue maxValue)
+                | _ -> Some(if v < values.[1] then tail else 1.0 - tail)
+            elif v <= values.[1] then
+                match column.Min with
+                | Some minValue when minValue < values.[1] -> Some(fractionWithin v minValue values.[1] * bucket)
+                | _ when v <= values.[0] -> Some tail
+                | _ -> Some(interpolatedCdfOf values v)
+            elif v >= values.[last - 1] then
+                match column.Max with
+                | Some maxValue when maxValue > values.[last - 1] ->
+                    Some(1.0 - bucket + fractionWithin v values.[last - 1] maxValue * bucket)
+                | _ when v >= values.[last] -> Some(1.0 - tail)
+                | _ -> Some(interpolatedCdfOf values v)
+            else
+                Some(interpolatedCdfOf values v)
 
     /// ヒストグラムの累積分布から範囲選択性を求める。
     let private cdfSelectivityOf (op: BinaryOp) (cdf: float) (rangeSelectivity: float) =
@@ -400,7 +426,7 @@ module internal CostSelectivity =
             let v = float n
 
             let selectivity =
-                match histogramCdf stats column.Histogram v with
+                match histogramCdf stats column v with
                 | Some cdf -> cdfSelectivityOf op cdf rangeSelectivity
                 | None ->
                     match column.Min, column.Max with
@@ -538,7 +564,7 @@ module internal CostSelectivity =
             with
             | Some(stats, column), Some lo, Some hi ->
                 let value =
-                    match histogramCdf stats column.Histogram hi, histogramCdf stats column.Histogram lo with
+                    match histogramCdf stats column hi, histogramCdf stats column lo with
                     | Some highCdf, Some lowCdf -> max 0.0 (min 1.0 (highCdf - lowCdf))
                     | _ ->
                         match column.Min, column.Max with
@@ -604,6 +630,19 @@ module internal CostSelectivity =
 
         max 0.0 (min 1.0 selectivity)
 
+    /// テキスト標本の前方一致の割合（標本が無ければNone）。
+    /// 標本で0件でも0にせず、1標本分の下限を残す。
+    let private textPrefixFractionOf (stats: TableStats) (columnName: string) (prefix: string) =
+        stats.TextSamples
+        |> List.tryFind (fun (name, values) -> not (List.isEmpty values) && SqlName.equal name columnName)
+        |> Option.map (fun (_, values) ->
+            let matches =
+                values
+                |> List.filter (fun v -> v.StartsWith(prefix, System.StringComparison.Ordinal))
+                |> List.length
+
+            max (1.0 / float (values.Length + 1)) (float matches / float values.Length))
+
     /// LIKEの選択性（前方一致 / 部分一致 / その他の既定値）。
     let private likeSelectivity
         (statsOf: string -> TableStats option)
@@ -616,6 +655,22 @@ module internal CostSelectivity =
             match CostModel.literalOf pattern with
             | Some(SqlValue.Text text) when text.IndexOf('%') < 0 && text.IndexOf('_') < 0 ->
                 eqToLiteralWithStats statsOf defaultSelectivity x (SqlValue.Text text)
+            | Some(SqlValue.Text text) when
+                text.Length > 1
+                && text.EndsWith("%", System.StringComparison.Ordinal)
+                && text.IndexOf('%') = text.Length - 1
+                && text.IndexOf('_') < 0
+                ->
+                let prefix = text.Substring(0, text.Length - 1)
+
+                match CostModel.columnWithStatsOf statsOf x with
+                | Some(stats, column) ->
+                    let nonNull = 1.0 - CostModel.nullRate stats column
+
+                    match textPrefixFractionOf stats column.Name prefix with
+                    | Some fraction -> nonNull * fraction
+                    | None -> nonNull * LikePrefixSelectivity
+                | None -> LikePrefixSelectivity
             | literal ->
                 let baseSelectivity =
                     match literal with
@@ -799,17 +854,17 @@ module internal CostSelectivity =
             | Some nullFactor, Some ndv when ndv > 0L -> Some(nullFactor / float ndv)
             | _ -> None
 
-    /// 同一列への範囲比較の下限/上限。
+    /// 同一列への範囲比較の下限/上限。`strict`は `<` / `>` の境界を表す。
     type private ColumnRangeBound =
-        | RangeLower of SqlValue
-        | RangeUpper of SqlValue
+        | RangeLower of value: SqlValue * strict: bool
+        | RangeUpper of value: SqlValue * strict: bool
 
     /// 比較演算子と値から範囲境界を作る（Gt/Geは下限、Lt/Leは上限）。
     let private boundOf (op: BinaryOp) (value: SqlValue) =
         if op = BinaryOp.Gt || op = BinaryOp.Ge then
-            RangeLower value
+            RangeLower(value, op = BinaryOp.Gt)
         else
-            RangeUpper value
+            RangeUpper(value, op = BinaryOp.Lt)
 
     /// 連言が列とリテラルの範囲比較なら (列, 下限/上限) を返す。
     /// BETWEENは1つの連言から下限と上限の両方を返す（NOT BETWEENは対象外）。
@@ -824,7 +879,7 @@ module internal CostSelectivity =
                 | _ -> None
         | Expr.Between(x, low, high, false) ->
             match Schema.tryAsColumnRef x, CostModel.literalOf low, CostModel.literalOf high with
-            | Some column, Some lo, Some hi -> Some(column, [ RangeLower lo; RangeUpper hi ])
+            | Some column, Some lo, Some hi -> Some(column, [ RangeLower(lo, false); RangeUpper(hi, false) ])
             | _ -> None
         | _ -> None
 
@@ -840,13 +895,13 @@ module internal CostSelectivity =
         | None -> None
         | Some(lo, hi) ->
             match bound with
-            | RangeLower value ->
+            | RangeLower(value, _) ->
                 match lo with
                 | None -> Some(Some value, hi)
                 | Some current ->
                     compareRangeValues value current
                     |> Option.map (fun n -> Some(if n > 0 then value else current), hi)
-            | RangeUpper value ->
+            | RangeUpper(value, _) ->
                 match hi with
                 | None -> Some(lo, Some value)
                 | Some current ->
@@ -947,25 +1002,78 @@ module internal CostSelectivity =
                     | None -> matched, factors)
             (matched, equalityFactors)
 
+    /// 単一列の等値で固定された列の値（列キー → 等値の位置と値）。
+    let private equalityValuesOf (groups: (string * (int * string * ColumnRef * SqlValue) list) list) =
+        groups
+        |> List.collect snd
+        |> List.groupBy (fun (_, _, column, _) ->
+            column.Qualifier |> Option.map _.ToLowerInvariant(), column.Name.ToLowerInvariant())
+        |> List.choose (fun (key, items) ->
+            match items with
+            | [ i, _, _, value ] -> Some(key, (i, value))
+            | _ -> None)
+        |> Map.ofList
+
+    /// 範囲境界を等値の値で評価する（比較できなければNone）。
+    let private boundHoldsOf (value: SqlValue) =
+        function
+        | RangeLower(lo, strict) ->
+            compareRangeValues value lo
+            |> Option.map (fun n -> if strict then n > 0 else n >= 0)
+        | RangeUpper(hi, strict) ->
+            compareRangeValues value hi
+            |> Option.map (fun n -> if strict then n < 0 else n <= 0)
+
+    /// 等値で固定された列の範囲グループを判定する。
+    /// 戻り値は (矛盾, 等値に吸収する位置集合, 残す範囲グループ)。
+    /// 範囲を満たす境界は等値の含意なので選択性へ掛けない。
+    let private splitRangesByEquality
+        (equalities: Map<(string option * string), int * SqlValue>)
+        (groups: ((string option * string) * (int * ColumnRef * ColumnRangeBound list) list) list)
+        =
+        groups
+        |> List.fold
+            (fun (conflict: bool, absorbed: Set<int>, remaining) ((key, items) as group) ->
+                match equalities.TryFind key with
+                | None -> conflict, absorbed, group :: remaining
+                | Some(_, value) ->
+                    let indices = items |> List.map (fun (i, _, _) -> i) |> Set.ofList
+                    let bounds = items |> List.collect (fun (_, _, b) -> b)
+                    let results = bounds |> List.map (boundHoldsOf value)
+
+                    if results |> List.exists (fun r -> r = Some false) then
+                        true, Set.union absorbed indices, remaining
+                    elif results |> List.forall Option.isSome then
+                        conflict, Set.union absorbed indices, remaining
+                    else
+                        conflict, absorbed, group :: remaining)
+            (false, Set.empty, [])
+
     /// WHEREの連言から選択性を推定する。
     /// 同じ列への範囲比較が2つ以上あるときは、独立積ではなく下限/上限の交差で見積る。
+    /// 同じ列の等値があるときは、範囲を等値の値で判定する（`w = 0 AND w > 0` は0行）。
     let filterSelectivity (statsOf: string -> TableStats option) (e: Expr) =
         let conjuncts = Predicate.splitConjuncts e
+        let equalityGroups = equalityGroupsOf conjuncts
+        let equalityMatched, equalityFactors = equalityFactorsOf statsOf equalityGroups
 
-        let equalityMatched, equalityFactors =
-            equalityGroupsOf conjuncts |> equalityFactorsOf statsOf
-
-        let matched, factors =
+        let conflicted, absorbed, remaining =
             rangeGroupsOf conjuncts equalityMatched
-            |> rangeFactorsOf statsOf equalityMatched equalityFactors
+            |> splitRangesByEquality (equalityValuesOf equalityGroups)
 
-        if Set.isEmpty matched then
-            computeConjunctSelectivity statsOf conjuncts
+        if conflicted then
+            0.0
         else
-            let residual =
-                conjuncts
-                |> List.indexed
-                |> List.filter (fun (i, _) -> not (Set.contains i matched))
-                |> List.map (fun (_, conjunct) -> selectivityLoop statsOf [] [ VisitConjunct conjunct ])
+            let matched, factors =
+                rangeFactorsOf statsOf (Set.union equalityMatched absorbed) equalityFactors remaining
 
-            factors @ residual |> List.fold (*) 1.0
+            if Set.isEmpty matched then
+                computeConjunctSelectivity statsOf conjuncts
+            else
+                let residual =
+                    conjuncts
+                    |> List.indexed
+                    |> List.filter (fun (i, _) -> not (Set.contains i matched))
+                    |> List.map (fun (_, conjunct) -> selectivityLoop statsOf [] [ VisitConjunct conjunct ])
+
+                factors @ residual |> List.fold (*) 1.0
