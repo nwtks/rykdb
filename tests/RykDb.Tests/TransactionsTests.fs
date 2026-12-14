@@ -87,6 +87,33 @@ let private validate (m: TransactionManager) =
                 fail "ConflictFloor より古い履歴が残っている"
 
         do!
+            if
+                m.LastWriteByKeyspace
+                |> Map.forall (fun _ seq -> seq > 0UL && seq <= m.LastCommitSeqNo)
+            then
+                ret ()
+            else
+                fail "LastWriteByKeyspace の SeqNo が範囲外"
+
+        do!
+            if
+                m.ConflictFloor = 0UL
+                || m.LastWriteByKeyspace |> Map.forall (fun _ seq -> seq >= m.ConflictFloor)
+            then
+                ret ()
+            else
+                fail "ConflictFloor より古い keyspace 履歴が残っている"
+
+        do!
+            if
+                m.LastCommitSeqNo = System.UInt64.MaxValue
+                || m.HistoryGcThreshold <= m.LastCommitSeqNo + 1UL
+            then
+                ret ()
+            else
+                fail "HistoryGcThreshold が LastCommitSeqNo + 1 より未来"
+
+        do!
             let expected =
                 m.Active
                 |> Map.fold (fun acc _ txn -> addSnapshotCountForTest txn.Snapshot.SeqNo acc) Map.empty
@@ -690,3 +717,81 @@ let ``TransactionManager.beginTxnChecked: TxnIdが上限ならCapacityError`` ()
     let mgr, txn = ok (TransactionManager.beginTxnChecked remaining)
     Assert.Equal<TxnId>((System.UInt64.MaxValue - 1UL) * 1UL<txnId>, txn.TxnId)
     Assert.Equal<TxnId>(System.UInt64.MaxValue * 1UL<txnId>, mgr.NextTxnId)
+
+[<Fact>]
+let ``TransactionManager.commit: 外部キーで読んだ親キーの並行更新は競合する`` () =
+    // 子INSERTは親行の存在を読む。その後に別のtransactionが親行を書き換えると、
+    // 子のcommitは参照整合性の競合として拒否される。
+    let mgr1, reader =
+        TransactionManager.beginTxnChecked (TransactionManager.create ()) |> ok
+
+    let reader = Transaction.addReadDependency "t:parent" [| 1uy |] reader
+
+    let mgr2, writer = TransactionManager.beginTxnChecked mgr1 |> ok
+    let writer = Transaction.put "t:parent" [| 1uy |] [| SqlValue.Int 2L |] writer
+    let mgr3, _, _ = TransactionManager.commit writer mgr2 |> ok
+
+    let reader = Transaction.put "t:child" [| 1uy |] [| SqlValue.Int 1L |] reader
+    let e = errorOf (TransactionManager.commit reader mgr3)
+    Assert.Equal<ErrorKind>(ErrorKind.ConflictError, e.Kind)
+    Assert.Contains("外部キー", e.Message)
+
+[<Fact>]
+let ``TransactionManager.commit: 親DELETEが走査した子keyspaceへの並行書き込みは競合する`` () =
+    // 親DELETEは子テーブル全体（または索引prefix）を走査する。
+    // その走査中に別のtransactionが子行を書くと、親のcommitは競合として拒否される。
+    let mgr1, reader =
+        TransactionManager.beginTxnChecked (TransactionManager.create ()) |> ok
+
+    let reader = Transaction.addReadScope "t:child" reader
+
+    let mgr2, writer = TransactionManager.beginTxnChecked mgr1 |> ok
+    let writer = Transaction.put "t:child" [| 1uy |] [| SqlValue.Int 1L |] writer
+    let mgr3, _, _ = TransactionManager.commit writer mgr2 |> ok
+
+    let reader = Transaction.put "t:parent" [| 1uy |] [| SqlValue.Int 2L |] reader
+    let e = errorOf (TransactionManager.commit reader mgr3)
+    Assert.Equal<ErrorKind>(ErrorKind.ConflictError, e.Kind)
+    Assert.Contains("外部キー", e.Message)
+
+[<Fact>]
+let ``TransactionManager.commit: 無関係な親キーへの書き込みは外部キー競合にならない`` () =
+    let mgr1, reader =
+        TransactionManager.beginTxnChecked (TransactionManager.create ()) |> ok
+
+    let reader = Transaction.addReadDependency "t:parent" [| 1uy |] reader
+
+    let mgr2, writer = TransactionManager.beginTxnChecked mgr1 |> ok
+    let writer = Transaction.put "t:parent" [| 2uy |] [| SqlValue.Int 2L |] writer
+    let mgr3, _, _ = TransactionManager.commit writer mgr2 |> ok
+
+    let reader = Transaction.put "t:child" [| 1uy |] [| SqlValue.Int 1L |] reader
+    TransactionManager.commit reader mgr3 |> ok |> ignore
+
+[<Fact>]
+let ``TransactionManager.commit: 古いsnapshotが残っている間は履歴を保ち、解放後に捨てる`` () =
+    // 最古のsnapshotが変わらない間は LastCommitted の全件filterを省略する。
+    // 履歴の内容が欠けないことと、activeが消えた次のcommitで捨てられることを検査する。
+    let mgr1, reader =
+        TransactionManager.beginTxnChecked (TransactionManager.create ()) |> ok
+
+    let commitKey i (mgr: TransactionManager) =
+        let mgr, t = TransactionManager.beginTxnChecked mgr |> ok
+        let t = Transaction.put "t:x" [| byte i |] [| SqlValue.Int(int64 i) |] t
+        let mgr, _, _ = TransactionManager.commit t mgr |> ok
+        mgr
+
+    let mgr = [ 1..20 ] |> List.fold (fun m i -> commitKey i m) mgr1
+    Assert.Equal(20, mgr.LastCommitted.Count)
+    Assert.Equal(0UL, mgr.HistoryGcThreshold)
+    Assert.True(mgr.LastWriteByKeyspace |> Map.containsKey "t:x")
+    validate mgr |> ok
+
+    let mgr = TransactionManager.abort reader mgr
+    Assert.True(mgr.Active.IsEmpty)
+
+    let mgr = commitKey 21 mgr
+    Assert.Empty(mgr.LastCommitted)
+    Assert.Empty(mgr.LastWriteByKeyspace)
+    Assert.True(mgr.HistoryGcThreshold > 21UL)
+    validate mgr |> ok

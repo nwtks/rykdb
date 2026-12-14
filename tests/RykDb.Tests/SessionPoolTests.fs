@@ -695,3 +695,119 @@ let ``SessionPool: CreateSessionのキャンセルトークンはセッション
             | Error e -> Assert.Equal(ErrorKind.Cancelled, e.Kind)
         finally
             session.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: 親DELETEが先にcommitしたら子INSERTのcommitは外部キー競合になる`` () =
+    withPool "pool-fk-delete-first" (fun pool ->
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE parent (id INTEGER PRIMARY KEY, v INTEGER)")
+            |> ignore
+
+            ok (a.Execute "CREATE TABLE child (id INTEGER PRIMARY KEY, p INTEGER REFERENCES parent(id))")
+            |> ignore
+
+            ok (a.Execute "INSERT INTO parent VALUES (1, 10)") |> ignore
+
+            ok (a.Execute "BEGIN") |> ignore
+            ok (a.Execute "INSERT INTO child VALUES (1, 1)") |> ignore
+
+            ok (b.Execute "BEGIN") |> ignore
+            ok (b.Execute "DELETE FROM parent WHERE id = 1") |> ignore
+            ok (b.Execute "COMMIT") |> ignore
+
+            expectErrorKind ErrorKind.ConflictError "子INSERTのCOMMIT" (a.Execute "COMMIT")
+
+            Assert.Equal(0L, scalar a "SELECT COUNT(*) FROM child")
+            Assert.Equal(0L, scalar a "SELECT COUNT(*) FROM parent")
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: 子INSERTが先にcommitしたら親DELETEのcommitは外部キー競合になる`` () =
+    withPool "pool-fk-insert-first" (fun pool ->
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE parent (id INTEGER PRIMARY KEY, v INTEGER)")
+            |> ignore
+
+            ok (a.Execute "CREATE TABLE child (id INTEGER PRIMARY KEY, p INTEGER REFERENCES parent(id))")
+            |> ignore
+
+            ok (a.Execute "INSERT INTO parent VALUES (1, 10)") |> ignore
+
+            ok (a.Execute "BEGIN") |> ignore
+            ok (a.Execute "INSERT INTO child VALUES (1, 1)") |> ignore
+
+            ok (b.Execute "BEGIN") |> ignore
+            ok (b.Execute "DELETE FROM parent WHERE id = 1") |> ignore
+
+            ok (a.Execute "COMMIT") |> ignore
+            expectErrorKind ErrorKind.ConflictError "親DELETEのCOMMIT" (b.Execute "COMMIT")
+
+            Assert.Equal(1L, scalar a "SELECT COUNT(*) FROM child")
+            Assert.Equal(1L, scalar a "SELECT COUNT(*) FROM parent")
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: 外部キーの読み取り依存は親キー単位で判定する`` () =
+    withPool "pool-fk-key-precision" (fun pool ->
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE parent (id INTEGER PRIMARY KEY, v INTEGER)")
+            |> ignore
+
+            ok (a.Execute "CREATE TABLE child (id INTEGER PRIMARY KEY, p INTEGER REFERENCES parent(id))")
+            |> ignore
+
+            ok (a.Execute "INSERT INTO parent VALUES (1, 10), (2, 20)") |> ignore
+
+            ok (a.Execute "BEGIN") |> ignore
+            ok (a.Execute "INSERT INTO child VALUES (1, 1)") |> ignore
+
+            // 子が読んだのは親キー1だけ。親キー2への書き込みは競合しない。
+            ok (b.Execute "BEGIN") |> ignore
+            ok (b.Execute "UPDATE parent SET v = 99 WHERE id = 2") |> ignore
+            ok (b.Execute "COMMIT") |> ignore
+
+            ok (a.Execute "COMMIT") |> ignore
+            Assert.Equal(1L, scalar a "SELECT COUNT(*) FROM child")
+            Assert.Equal(99L, scalar a "SELECT v FROM parent WHERE id = 2")
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: Diagnosticsはactive transactionのsnapshot ageを返す`` () =
+    withPool "pool-diagnostics" (fun pool ->
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
+            ok (a.Execute "BEGIN") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
+            ok (b.Execute "INSERT INTO t VALUES (2, 20)") |> ignore
+
+            let d = a.Diagnostics()
+            Assert.Equal(1, d.ActiveWriteTransactions)
+            Assert.True(d.SnapshotAge >= 1UL)
+            Assert.True(d.LastCommittedKeys >= 1)
+            Assert.True(d.LastWriteKeyspaces >= 1)
+
+            ok (a.Execute "COMMIT") |> ignore
+            let d2 = a.Diagnostics()
+            Assert.Equal(0, d2.ActiveWriteTransactions)
+            Assert.Equal(0UL, d2.SnapshotAge)
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore)

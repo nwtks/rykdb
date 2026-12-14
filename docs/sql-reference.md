@@ -1629,6 +1629,17 @@ Snapshot Isolationは直列化可能ではない。
 2つのtransactionが同じ行を読み、それぞれ別の行を更新すると、
 両方commitできて「読んだ条件」を両方が破る状態（write skew）を作り得る。
 
+ただし外部キーの参照整合性は、検査の読み取り依存をcommit時に検証して守る。
+
+- 子のINSERT / UPDATEは読んだ親行のキーを記録する。
+  snapshotより後にその親行が書き換え・削除されていれば`ConflictError`。
+- 親のDELETEは走査した子テーブルのkeyspaceを記録する。
+  snapshotより後にその子テーブルへ書き込みがcommitされていれば`ConflictError`。
+- 親キー単位の依存は、無関係な親行への書き込みと競合しない。
+  子テーブルkeyspaceの依存は、同じ子テーブルへの並行書き込みと競合する（保守的）。
+- 競合したtransactionは自動的にrollbackされ、接続は自動コミット状態へ戻る。
+  新しいtransactionでやり直す。
+
 競合以外の理由（WALのI/Oなど）でCOMMITが失敗した場合、transactionは開いたまま残る。
 WALは書きかけの末尾を切り捨ててから再追記するため、同じtransactionをそのまま再COMMITできる。
 

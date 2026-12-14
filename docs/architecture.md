@@ -1521,6 +1521,16 @@ compactionはtombstoneを最下位レベルで回収する。
 後続行はまだ書かれていないので参照できない。
 子スキーマ・列位置・maskは文単位で1回だけ準備する（`ForeignKey.prepareChildChecks`）。
 
+外部キー検査は読み取り依存としてcommit時に検証する。
+子INSERT / UPDATEは親行の完全キー（`Transaction.ReadDependencies`）を、
+親DELETEは子テーブルのkeyspace（`Transaction.ReadScopes`）を記録する。
+commit時、自分のsnapshotより後にそれらのキーまたはkeyspaceへ書き込みが
+commitされていれば`ConflictError`にする（`TransactionManager.findReadConflicts`）。
+これにより、子INSERTと親DELETEが互いの未commit変更を見ずに両方commitして
+参照整合性を壊す状態（Snapshot Isolationのwrite skew）を防ぐ。
+親キーの依存は無関係な親行への書き込みと競合しない。
+子テーブルkeyspaceの依存は同じ子テーブルへの並行書き込みと競合する（保守的）。
+
 親の`DELETE`が複数行に渡るときは、子を索引（または主キー）で引ける場合に限り、
 親が16行（`ForeignKey.MaxParentLookups`）以下なら1行ずつ索引prefix + `LIMIT 1`で検査する
 （`ForeignKey.checkParentDeletes`）。
@@ -1585,10 +1595,23 @@ INSERT後に別の値へ更新・削除した値は競合しない。
 競合時の`ConflictError`は競合キーの件数と先頭3件の内訳を示す。
 物理キーはkeyspace（`t:<表>`、`i:<索引>`）、UNIQUEの予約は`UNIQUE <索引名>`と表示する。
 
+外部キー検査の読み取り依存もcommit時に検査する。
+
+- `Transaction.ReadDependencies`の各キー（子INSERTが読んだ親行）は
+  `LastCommitted`の同じキーがsnapshotより後なら競合する。
+- `Transaction.ReadScopes`の各keyspace（親DELETEが走査した子テーブル）は
+  `LastWriteByKeyspace`の最終書き込みSeqNoがsnapshotより後なら競合する。
+- `LastWriteByKeyspace`はcommitごとに物理バッチのkeyspaceをcommit SeqNoで更新する。
+  keyspace数はテーブル・索引の数に比例するため、履歴全体より小さい。
+- 競合メッセージは外部キー整合性の競合であることを示す。
+
 `LastCommitted`は最古のactive snapshotより前の履歴をcommitごとに捨てるが、
 長いtransactionが居ると履歴が伸び続ける。
 そこで保持するキー数に上限（`MaxLastCommittedKeys`、既定65,536）を置く。
 
+- GC境界が前回の切り詰め境界（`HistoryGcThreshold`）と同じ間は、
+  履歴に境界より古いキーが残っていないため全件filterを省略する。
+  長いsnapshotが残っている間もcommitのコストは今回の書き込み数に比例する。
 - 上限を超えたcommitは、そのcommitのキーだけを残して古い履歴を捨て、
   `ConflictFloor = commitSeq`を進める。
 - `ConflictFloor`より古いsnapshotのtransactionが書き込みをcommitしようとすると

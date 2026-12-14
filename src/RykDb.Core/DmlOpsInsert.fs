@@ -258,9 +258,7 @@ module internal DmlOpsInsert =
         (row: Row)
         =
         insertWithKeyPrepared pkBytes txn schema accesses row
-        >>= fun next ->
-            ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks row
-            |> Result.map (fun () -> next)
+        >>= fun next -> ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks row
 
     /// 1行を制約検査してtransactionへ積む。
     /// 外部キーの検査は `insert` / `insertSelect` が文単位で準備したものを使う。

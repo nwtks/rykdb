@@ -32,6 +32,28 @@ type internal CommitOutcome =
 /// 1つの `RowStore` と `TransactionManager` を全接続で共有し、
 /// 各 `Session` は自分だけのtransactionを持つ。
 /// - 確定状態（`Committed`）はここが唯一の持ち主。
+/// トランザクションと競合履歴の診断スナップショット。
+/// `SnapshotAge` は最古の書き込みtransactionのsnapshotと最新commitの差（commit数）。
+type TransactionDiagnostics =
+    {
+        /// commit待ちの書き込みtransaction数（読み取り専用transactionは含まない）。
+        ActiveWriteTransactions: int
+        /// 最古のactive snapshot（書き込みtransactionが無ければ LastCommitSeqNo + 1）。
+        OldestActiveSnapshot: uint64
+        /// 最古の書き込みtransactionが保持しているsnapshotの古さ（commit数）。
+        SnapshotAge: uint64
+        /// 最後にcommitされたSeqNo。
+        LastCommitSeqNo: uint64
+        /// 競合履歴に保持しているキー数。
+        LastCommittedKeys: int
+        /// 競合履歴に保持しているkeyspace数。
+        LastWriteKeyspaces: int
+        /// 履歴を破棄した境界。
+        ConflictFloor: uint64
+        /// `LastCommitted` を最後に切り詰めたGC境界。
+        HistoryGcThreshold: uint64
+    }
+
 /// - 書き込み・BEGIN / COMMIT / ROLLBACK・DDLは `writeGate` で直列化する。
 /// - 明示transaction内のSELECT / DMLは接続ローカルの状態だけを更新し、`writeGate` を取らない。
 /// - 読み取りは `writeGate` を取らず、確定状態のスナップショットを見る。

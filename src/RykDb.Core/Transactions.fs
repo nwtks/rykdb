@@ -42,6 +42,12 @@ type internal Transaction =
         /// 物理エントリはcommitで書くが、write-write競合の判定と `LastCommitted` には入れない
         /// （commitは `writeGate` で直列なので、統計は最新カタログから畳み込めば正しい）。
         AdvisoryKeys: Set<string>
+        /// 外部キー検査が読んだ親キー（`conflictKey`）。
+        /// commit時に、snapshotより後に同じキーへの書き込みが無いことを検査する。
+        ReadDependencies: Set<string>
+        /// 外部キー検査が走査した子テーブルのkeyspace。
+        /// 親DELETEの子走査のように範囲全体を読んだことを表す。
+        ReadScopes: Set<string>
         /// このtransactionが保持できるバッファの上限。
         LimitBytes: int64
     }
@@ -72,6 +78,8 @@ module internal Transaction =
             ApproxBytes = 0L
             Reservations = Map.empty
             AdvisoryKeys = Set.empty
+            ReadDependencies = Set.empty
+            ReadScopes = Set.empty
             LimitBytes = DefaultLimitBytes
         }
 
@@ -148,8 +156,7 @@ module internal Transaction =
 
     /// 上限超過時のエラー。
     let overLimitError (txn: Transaction) =
-        sprintf "transactionの書き込みバッファが上限（%dバイト）を超えました" txn.LimitBytes
-        |> DbError.capacity
+        sprintf "transactionのバッファが上限（%dバイト）を超えました" txn.LimitBytes |> DbError.capacity
 
     /// 上限内ならtransactionを返し、超えていればCapacityError。
     let checkLimit (txn: Transaction) =
@@ -175,6 +182,30 @@ module internal Transaction =
     /// Mapのキーはbyte[]でも構造比較で並ぶので、文字列化は一意性を保てる。
     let conflictKey (keyspace: string) (key: byte array) =
         keyspace + ":" + System.Convert.ToBase64String key
+
+    /// 外部キー検査が読んだ親キーを記録する。
+    /// 同じキーを複数回読んでも1件だけを計上する。
+    let addReadDependency (keyspace: string) (key: byte array) (txn: Transaction) =
+        let k = conflictKey keyspace key
+
+        if Set.contains k txn.ReadDependencies then
+            txn
+        else
+            { txn with
+                ReadDependencies = Set.add k txn.ReadDependencies
+                ApproxBytes = txn.ApproxBytes + stringKeyBytes k
+            }
+
+    /// 外部キー検査が走査した子テーブルのkeyspaceを記録する。
+    /// 同じkeyspaceを複数回走査しても1件だけを計上する。
+    let addReadScope (keyspace: string) (txn: Transaction) =
+        if Set.contains keyspace txn.ReadScopes then
+            txn
+        else
+            { txn with
+                ReadScopes = Set.add keyspace txn.ReadScopes
+                ApproxBytes = txn.ApproxBytes + stringKeyBytes keyspace
+            }
 
     /// 助言キーを登録したtransaction（既存ならそのまま）。
     let private addAdvisoryKey (advisoryKey: string) (txn: Transaction) =
@@ -316,7 +347,9 @@ type internal TransactionStatus =
         ActiveCount: int
         OldestActiveSnapshot: uint64
         LastCommittedKeys: int
+        LastWriteKeyspaces: int
         ConflictFloor: SeqNo
+        HistoryGcThreshold: SeqNo
     }
 
 /// transactionを管理し、commit orderの一意性とwrite-write競合を保証する。
@@ -345,6 +378,12 @@ type internal TransactionManager =
         /// これより古いsnapshotのtransactionは、破棄済みの履歴と競合し得るので
         /// 書き込みをcommitできない（`ConflictError`）。
         ConflictFloor: SeqNo
+        /// `LastCommitted` を最後に切り詰めたGC境界。
+        /// 境界が変わらない間は全件filterを省略できる。
+        HistoryGcThreshold: SeqNo
+        /// keyspaceごとの最後の書き込みSeqNo。
+        /// 外部キー検査が子テーブル全体を走査した場合の競合検証に使う。
+        LastWriteByKeyspace: Map<string, SeqNo>
         /// `LastCommitted` に保持するキー数の上限。
         /// 超えたら今回のcommitのキーだけを残し、`ConflictFloor` を進める。
         MaxLastCommittedKeys: int
@@ -366,6 +405,8 @@ module internal TransactionManager =
             MaxTransactionBytes = Transaction.DefaultLimitBytes
             ActiveSnapshotCounts = Map.empty
             ConflictFloor = 0UL
+            HistoryGcThreshold = 0UL
+            LastWriteByKeyspace = Map.empty
             MaxLastCommittedKeys = DefaultMaxLastCommittedKeys
         }
 
@@ -508,7 +549,9 @@ module internal TransactionManager =
             ActiveCount = manager.Active.Count
             OldestActiveSnapshot = activeSnapshot manager
             LastCommittedKeys = manager.LastCommitted.Count
+            LastWriteKeyspaces = manager.LastWriteByKeyspace.Count
             ConflictFloor = manager.ConflictFloor
+            HistoryGcThreshold = manager.HistoryGcThreshold
         }
 
     /// 履歴のSeqNoがsnapshotより後か。
@@ -525,6 +568,25 @@ module internal TransactionManager =
                 match lastCommitted |> Map.tryFind k with
                 | Some seq -> isConflictAfter snapSeq seq
                 | None -> false)
+
+    /// snapshotより後に、txnが読んだキーまたはkeyspaceへ書かれた競合を列挙する。
+    /// キーは外部キーの親行、keyspaceは親DELETEが走査した子テーブルを表す。
+    let private findReadConflicts (manager: TransactionManager) (txn: Transaction) =
+        let keyConflicts =
+            txn.ReadDependencies
+            |> Set.filter (fun k ->
+                match manager.LastCommitted |> Map.tryFind k with
+                | Some seq -> isConflictAfter txn.Snapshot.SeqNo seq
+                | None -> false)
+
+        let scopeConflicts =
+            txn.ReadScopes
+            |> Set.filter (fun ks ->
+                match manager.LastWriteByKeyspace |> Map.tryFind ks with
+                | Some seq -> isConflictAfter txn.Snapshot.SeqNo seq
+                | None -> false)
+
+        Set.union keyConflicts scopeConflicts |> Set.toList
 
     /// 既存より新しいSeqNoだけを履歴へ記録する。
     let private keepNewestSeqOf (seq: SeqNo) (acc: Map<string, SeqNo>) (k: string) =
@@ -639,19 +701,43 @@ module internal TransactionManager =
         |> DbError.conflict
         |> err
 
+    /// 競合キーを人が読める形へ縮める（keyspace単体なら接頭辞を付ける）。
+    let private describeReadConflictKey (key: string) =
+        if key.IndexOf ':' >= 0 then
+            Transaction.describeConflictKey key
+        else
+            "keyspace " + key
+
+    /// 外部キー検査の読み取り依存と、後続commitが競合したエラー。
+    let private integrityConflictError (txn: Transaction) (conflicting: string list) =
+        let examples =
+            conflicting
+            |> List.truncate 3
+            |> List.map describeReadConflictKey
+            |> String.concat ", "
+
+        let examples = examples + if conflicting.Length > 3 then ", ..." else ""
+
+        sprintf "Transaction %dが外部キー整合性の競合を検出しました（例: %s）" txn.TxnId examples
+        |> DbError.conflict
+        |> err
+
     /// 競合履歴を保持できないほどsnapshotが古いか。
     let private isStaleSnapshot (txn: Transaction) (manager: TransactionManager) =
         txn.Snapshot.SeqNo < manager.ConflictFloor
         && not (Set.isEmpty (Transaction.writeKeys txn))
 
-    /// write-write競合と、競合履歴を保持できないほど古いsnapshotを検査する。
+    /// write-write競合、読み取り依存の競合、履歴を保持できない古いsnapshotを検査する。
     let private checkCommitConflicts (txn: Transaction) (manager: TransactionManager) =
         let conflicting = findWriteConflicts manager.LastCommitted txn.Snapshot.SeqNo txn
+        let readConflicting = findReadConflicts manager txn
 
         if isStaleSnapshot txn manager then
             staleSnapshotError txn
         elif not (List.isEmpty conflicting) then
             conflictError txn conflicting
+        elif not (List.isEmpty readConflicting) then
+            integrityConflictError txn readConflicting
         else
             ret ()
 
@@ -689,6 +775,8 @@ module internal TransactionManager =
         updateLastCommittedWith baseHistory commitSeq batches txn
 
     /// 今回のcommitより後に必要な履歴だけを残す。
+    /// `HistoryGcThreshold` が変わらない間は、前回のfilterで境界より古いキーが
+    /// 残っていないため全件filterを省略する。
     let private boundedHistory
         (txn: Transaction)
         (manager: TransactionManager)
@@ -697,10 +785,12 @@ module internal TransactionManager =
         (gcThreshold: SeqNo)
         =
         if gcThreshold > commitSeq then
-            Map.empty
+            Map.empty, gcThreshold
+        elif gcThreshold <= manager.HistoryGcThreshold then
+            historyWithOf txn batches commitSeq manager.LastCommitted, manager.HistoryGcThreshold
         else
-            historyWithOf txn batches commitSeq manager.LastCommitted
-            |> fun updated -> filterOldHistory updated gcThreshold
+            let updated = historyWithOf txn batches commitSeq manager.LastCommitted
+            filterOldHistory updated gcThreshold, gcThreshold
 
     /// 上限超過時に今回分だけ残した履歴とConflictFloor。
     let private capHistory
@@ -711,19 +801,6 @@ module internal TransactionManager =
         =
         historyWithOf txn batches commitSeq Map.empty, max manager.ConflictFloor commitSeq
 
-    /// 履歴が上限を超えたら今回分だけ残し、`ConflictFloor` をcommitSeqへ進める。
-    let private cappedHistory
-        (txn: Transaction)
-        (manager: TransactionManager)
-        (batches: (string * Entry array) list)
-        (commitSeq: SeqNo)
-        (unbounded: Map<string, SeqNo>)
-        =
-        if unbounded.Count > manager.MaxLastCommittedKeys then
-            capHistory txn manager batches commitSeq
-        else
-            unbounded, manager.ConflictFloor
-
     /// 今回のcommit後のGC境界。
     let private gcThresholdOf (manager: TransactionManager) (commitSeq: SeqNo) =
         activeSnapshot
@@ -731,7 +808,21 @@ module internal TransactionManager =
                 LastCommitSeqNo = commitSeq
             }
 
-    /// 今回のcommitの履歴とConflictFloor。
+    /// keyspaceごとの最終書き込みSeqNoを今回分で更新する。
+    let private keyspacesOf
+        (manager: TransactionManager)
+        (batches: (string * Entry array) list)
+        (commitSeq: SeqNo)
+        (gcThreshold: SeqNo)
+        =
+        if gcThreshold > commitSeq then
+            Map.empty
+        else
+            batches
+            |> List.fold (fun acc (ks, _) -> Map.add ks commitSeq acc) manager.LastWriteByKeyspace
+            |> Map.filter (fun _ seq -> seq >= gcThreshold)
+
+    /// 今回のcommitの履歴・ConflictFloor・適用したGC境界・keyspace履歴。
     let private historyOf
         (txn: Transaction)
         (manager: TransactionManager)
@@ -739,8 +830,14 @@ module internal TransactionManager =
         (commitSeq: SeqNo)
         (gcThreshold: SeqNo)
         =
-        let unbounded = boundedHistory txn manager batches commitSeq gcThreshold
-        cappedHistory txn manager batches commitSeq unbounded
+        let unbounded, thresholdAfter =
+            boundedHistory txn manager batches commitSeq gcThreshold
+
+        if unbounded.Count > manager.MaxLastCommittedKeys then
+            let capped, conflictFloor = capHistory txn manager batches commitSeq
+            capped, conflictFloor, commitSeq
+        else
+            unbounded, manager.ConflictFloor, thresholdAfter
 
     /// commit後のmanagerを組み立てる。
     let private stagedManagerOf
@@ -750,14 +847,18 @@ module internal TransactionManager =
         (commitSeq: SeqNo)
         (gcThreshold: SeqNo)
         =
-        let lastCommitted, conflictFloor =
+        let lastCommitted, conflictFloor, historyGc =
             historyOf txn manager batches commitSeq gcThreshold
+
+        let lastWriteByKeyspace = keyspacesOf manager batches commitSeq historyGc
 
         { manager with
             NextSeqNo = commitSeq + 1UL
             LastCommitted = lastCommitted
+            LastWriteByKeyspace = lastWriteByKeyspace
             LastCommitSeqNo = commitSeq
             ConflictFloor = conflictFloor
+            HistoryGcThreshold = historyGc
         }
 
     /// 検査済みのcommitを適用して(manager, commitSeq, batches)を返す。

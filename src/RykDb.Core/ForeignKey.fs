@@ -257,7 +257,7 @@ module internal ForeignKey =
             (System.String.Join(", ", fk.ParentColumns))
         |> DbError.constraintViolation
 
-    /// 準備済みの検査1つで子行を検査する。
+    /// 準備済みの検査1つで子行を検査し、読んだ親キーをtxnへ記録する。
     let private checkChildOne
         (store: RowStore)
         (visible: uint64 option)
@@ -270,7 +270,7 @@ module internal ForeignKey =
             let! values = valuesAt check.ChildPositions row
 
             if values |> Array.exists SqlValue.isNull then
-                return ()
+                return txn
             else
                 let! key = KeyBuilder.ofValues values
 
@@ -278,13 +278,14 @@ module internal ForeignKey =
                     RowDml.getByPrimaryKeyBytesWithTxnMask store check.Parent key check.ProbeMask visible txn
 
                 if found.IsSome then
-                    return ()
+                    return Transaction.addReadDependency check.Parent.Storage key txn
                 else
                     return! childViolationOf schema check.Definition |> err
         }
 
     /// 準備済みの検査で1行を検査する。
     /// 外部キー列にNULLを含む行は参照しない（MATCH SIMPLE）。
+    /// 返り値のtransactionには、読んだ親キーが `ReadDependencies` として積まれる。
     let checkChildRow
         (store: RowStore)
         (visible: uint64 option)
@@ -294,10 +295,9 @@ module internal ForeignKey =
         (row: Row)
         =
         checks
-        |> List.map (checkChildOne store visible txn schema)
-        |> List.map (fun check -> check row)
-        |> all
-        |> Result.map ignore
+        |> List.fold
+            (fun acc check -> acc >>= fun current -> checkChildOne store visible current schema check row)
+            (ret txn)
 
     /// 子テーブルの実行用スキーマを準備する。
     let private childSchemaOf (catalog: Catalog) (childDefn: TableDefinition) =
@@ -601,6 +601,8 @@ module internal ForeignKey =
     /// 1行ずつlookup（prefix + LIMIT 1）する方が子全体を読むより安い。
     /// 索引を持たない子や行数が多い場合は、削除対象の親キーを集合にして
     /// 子を1回だけ走査する。
+    /// 検査で読んだ子テーブルのkeyspaceは `ReadScopes` としてtxnへ記録し、
+    /// commit時に並行する子の書き込みを競合として拒否する。
     /// </remarks>
     let checkParentDeletes
         (store: RowStore)
@@ -609,12 +611,21 @@ module internal ForeignKey =
         (txn: Transaction)
         (schema: TableSchema)
         (checks: ParentDeleteCheck list)
+        (rows: Row list)
         =
-        function
-        | [ row ] -> checkParentDelete store visible scope txn schema checks row
+        let txnWithScopes =
+            if List.isEmpty rows then
+                txn
+            else
+                checks
+                |> List.fold (fun current check -> Transaction.addReadScope check.Child.Storage current) txn
+
+        match rows with
+        | [ row ] -> checkParentDelete store visible scope txnWithScopes schema checks row
         | rows ->
             checks
-            |> List.map (checkParentDeleteForCheck store visible scope txn schema)
+            |> List.map (checkParentDeleteForCheck store visible scope txnWithScopes schema)
             |> List.map (fun check -> check rows)
             |> all
             |> Result.map ignore
+        |> Result.map (fun () -> txnWithScopes)

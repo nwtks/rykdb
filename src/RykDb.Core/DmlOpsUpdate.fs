@@ -390,9 +390,7 @@ module internal DmlOpsUpdate =
         (oldRow: Row, newRow: Row)
         =
         updateRowPrepared current schema accesses oldRow newRow
-        >>= fun next ->
-            ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks newRow
-            |> Result.map (fun () -> next)
+        >>= fun next -> ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks newRow
 
     /// 収集した更新をtransactionへ適用する（行ごとに外部キーを検査する）。
     let private applyUpdates

@@ -175,9 +175,9 @@ module internal DmlOpsDelete =
         }
 
     /// 収集した行をtombstoneで削除する。
-    let private applyDeletes (schema: TableSchema) (accesses: IndexAccess list) (rows: Row list) (ctx: ExecContext) =
+    let private applyDeletes (schema: TableSchema) (accesses: IndexAccess list) (rows: Row list) (txn: Transaction) =
         rows
-        |> foldOk (fun txn row -> deleteRowPrepared txn schema accesses row) ctx.Txn
+        |> foldOk (fun current row -> deleteRowPrepared current schema accesses row) txn
 
     /// 親検査を通してからtombstoneを適用する。
     let private finishDelete
@@ -188,9 +188,11 @@ module internal DmlOpsDelete =
         (ctx: ExecContext)
         =
         result {
-            do! ForeignKey.checkParentDeletes ctx.Store ctx.Visible ctx.Scope ctx.Txn schema checks rows
-            let! txn2 = applyDeletes schema accesses rows ctx
-            return txn2, List.length rows
+            let! txn2 =
+                ForeignKey.checkParentDeletes ctx.Store ctx.Visible ctx.Scope ctx.Txn schema checks rows
+
+            let! txn3 = applyDeletes schema accesses rows txn2
+            return txn3, List.length rows
         }
 
     /// DELETE。

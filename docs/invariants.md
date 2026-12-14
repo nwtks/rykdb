@@ -1204,6 +1204,29 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 
 回帰: `TransactionManager.beginTxnChecked: TxnIdが上限ならCapacityError`。
 
+### INV-80: 外部キー検査の読み取りはcommit時に検証する
+
+外部キー検査が読んだ親キーと子テーブルのkeyspaceは、transactionの`ReadDependencies` / `ReadScopes`へ記録する。
+commitは、自分のsnapshotより後にそれらのキーまたはkeyspaceへ書き込みがcommitされていれば`ConflictError`にする。
+これにより、子INSERTと親DELETEが互いの未commit変更を見ずに両方commitして
+参照整合性を壊す状態を作れない。
+
+- 子INSERT / UPDATEは、親行の完全キーを記録する。
+- 親DELETEは、子テーブルのkeyspaceを記録する（lookup / 範囲 / 全走査のいずれも）。
+- 親キー単位の依存は、無関係な親行への書き込みと競合しない。
+- 子テーブルkeyspaceの依存は、同じ子テーブルへの並行書き込みと競合する（保守的）。
+
+担保: `Transaction.addReadDependency` / `addReadScope`、
+`ForeignKey.checkChildRow` / `checkParentDeletes`、
+`TransactionManager.findReadConflicts`、`LastWriteByKeyspace`。
+
+回帰: `TransactionManager.commit: 外部キーで読んだ親キーの並行更新は競合する` /
+`TransactionManager.commit: 親DELETEが走査した子keyspaceへの並行書き込みは競合する` /
+`TransactionManager.commit: 無関係な親キーへの書き込みは外部キー競合にならない` /
+`SessionPool: 親DELETEが先にcommitしたら子INSERTのcommitは外部キー競合になる` /
+`SessionPool: 子INSERTが先にcommitしたら親DELETEのcommitは外部キー競合になる` /
+`SessionPool: 外部キーの読み取り依存は親キー単位で判定する`。
+
 ## 既知の未対応
 
 ### 番号の統一

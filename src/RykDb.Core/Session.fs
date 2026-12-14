@@ -775,6 +775,36 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// WALへcommit済みのため書き込みは継続できるが、SSTable化が失敗している。
     member _.LastFlushError = host.Committed.Store.Engine.LastFlushError
 
+    /// 直近のbackground compactionの失敗（成功したらNone）。
+    /// 同期compactionで開いた場合は常にNone。
+    member _.LastCompactionError =
+        host.Committed.Store.Host |> Option.bind _.LastCompactionError
+
+    /// 計画キャッシュのエントリ数（テスト用）。
+    member internal _.SelectPlanCacheCount = selectPlanCache.Count
+
+    /// トランザクションと競合履歴の診断スナップショット。
+    /// 長いtransactionがあると `SnapshotAge` が大きくなり、GCと履歴が滞留する。
+    member _.Diagnostics() =
+        let status = TransactionManager.status host.Committed.Manager
+
+        let snapshotAge =
+            if status.ActiveCount = 0 then
+                0UL
+            else
+                status.LastCommitSeqNo - status.OldestActiveSnapshot
+
+        {
+            ActiveWriteTransactions = status.ActiveCount
+            OldestActiveSnapshot = status.OldestActiveSnapshot
+            SnapshotAge = snapshotAge
+            LastCommitSeqNo = status.LastCommitSeqNo
+            LastCommittedKeys = status.LastCommittedKeys
+            LastWriteKeyspaces = status.LastWriteKeyspaces
+            ConflictFloor = status.ConflictFloor
+            HistoryGcThreshold = status.HistoryGcThreshold
+        }
+
     /// fsync失敗からの回復を試みる。
     /// <remarks>
     /// fsync失敗後は `Execute` / `TryOpenReader` が同じエラーで拒否される。
@@ -786,14 +816,6 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             err (closedError ())
         else
             host.RecoverDurability()
-
-    /// 直近のbackground compactionの失敗（成功したらNone）。
-    /// 同期compactionで開いた場合は常にNone。
-    member _.LastCompactionError =
-        host.Committed.Store.Host |> Option.bind _.LastCompactionError
-
-    /// 計画キャッシュのエントリ数（テスト用）。
-    member internal _.SelectPlanCacheCount = selectPlanCache.Count
 
     /// テーブル一覧を返す。
     member _.TableNames() =
