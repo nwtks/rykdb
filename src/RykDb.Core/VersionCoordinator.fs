@@ -180,6 +180,21 @@ module private VersionCoordinatorHelpers =
     /// retired済み・pin0のファイル状態。
     let private retiredEmptyFile = { Pins = 0; Retired = true }
 
+    /// 参照状態を削除してファイルを消す（失敗したらretired状態で戻す）。
+    let private deleteRemovedFileOf
+        (deleteFile: FileNumber -> bool)
+        (fileRefs: System.Collections.Concurrent.ConcurrentDictionary<FileNumber, FileRefState>)
+        (fileNumber: FileNumber)
+        (state: FileRefState)
+        =
+        if fileRefs.TryRemove(System.Collections.Generic.KeyValuePair(fileNumber, state)) then
+            if not (deleteFile fileNumber) then
+                fileRefs.TryAdd(fileNumber, retiredEmptyFile) |> ignore
+
+            true
+        else
+            false
+
     /// retiredファイルを削除し、失敗したら状態を戻す。
     let private removeRetiredFile
         (deleteFile: FileNumber -> bool)
@@ -187,13 +202,7 @@ module private VersionCoordinatorHelpers =
         (fileNumber: FileNumber)
         (state: FileRefState)
         =
-        if fileRefs.TryRemove(System.Collections.Generic.KeyValuePair(fileNumber, zeroPinnedFileStateOf state)) then
-            if not (deleteFile fileNumber) then
-                fileRefs.TryAdd(fileNumber, retiredEmptyFile) |> ignore
-
-            true
-        else
-            false
+        deleteRemovedFileOf deleteFile fileRefs fileNumber (zeroPinnedFileStateOf state)
 
     /// ファイルの参照を減らすループ本体。
     [<TailCall>]
@@ -245,9 +254,7 @@ module private VersionCoordinatorHelpers =
         (pair: System.Collections.Generic.KeyValuePair<FileNumber, FileRefState>)
         =
         if pair.Value.Retired && pair.Value.Pins = 0 then
-            if fileRefs.TryRemove(System.Collections.Generic.KeyValuePair(pair.Key, pair.Value)) then
-                if not (deleteFile pair.Key) then
-                    fileRefs.TryAdd(pair.Key, retiredEmptyFile) |> ignore
+            deleteRemovedFileOf deleteFile fileRefs pair.Key pair.Value |> ignore
 
     /// retiredかつ参照0のファイルを削除する（失敗したら次回に再試行）。
     let sweepFiles
@@ -528,6 +535,18 @@ module private VersionCoordinatorHelpers =
         |> List.forall (fun f -> Set.contains f.FileNumber currentNumbers)
         && oldestNow >= baseState.ActiveSnapshot
 
+    /// LastCompactionErrorだけを更新する。
+    let private publishErrorOf
+        (stateCell: System.Collections.Concurrent.ConcurrentDictionary<string, PublishedState>)
+        (stateKey: string)
+        (error: DbError option)
+        =
+        publish stateCell stateKey (fun state ->
+            { state with
+                LastCompactionError = error
+            })
+        |> ignore
+
     /// GC境界を下げて公開する（入力の消失・snapshotの前進でインストールできないとき）。
     /// スキップ理由を消すと診断も再試行要求も失われるので、競合エラーとして残す。
     let private publishSkippedInstall
@@ -572,11 +591,7 @@ module private VersionCoordinatorHelpers =
 
     /// インストール失敗を記録する（出力は残す。MANIFESTを読めないときは孤児として扱う）。
     let private publishInstallFailure (ctx: InstallContext) (error: DbError) =
-        publish ctx.StateCell ctx.StateKey (fun state ->
-            { state with
-                LastCompactionError = Some error
-            })
-        |> ignore
+        publishErrorOf ctx.StateCell ctx.StateKey (Some error)
 
     /// MANIFEST番号だけ判明した不明インストールを記録する。
     let private publishUnknownInstall (ctx: InstallContext) (error: DbError) (manifestNumber: ManifestNumber) =
@@ -586,6 +601,16 @@ module private VersionCoordinatorHelpers =
                 LastCompactionError = Some error
             })
         |> ignore
+
+    /// CompactionInstallの結果を公開状態へ反映する。
+    let private applyInstallOutcomeOf (ctx: InstallContext) (result: CompactionResult) =
+        function
+        | CompactionInstall.Outcome.Installed(version, manifestNumber) ->
+            publishInstalled ctx result version manifestNumber
+        | CompactionInstall.Outcome.NotInstalled error -> publishInstallFailure ctx error
+        | CompactionInstall.Outcome.Unknown(error, Some manifestNumber) ->
+            publishUnknownInstall ctx error manifestNumber
+        | CompactionInstall.Outcome.Unknown(error, None) -> publishInstallFailure ctx error
 
     /// compaction結果をMANIFESTへ反映する。
     let private install (ctx: InstallContext) (baseState: PublishedState, result: CompactionResult) =
@@ -597,21 +622,14 @@ module private VersionCoordinatorHelpers =
             if not (canInstall currentNumbers baseState result oldestNow) then
                 publishSkippedInstall ctx baseState result oldestNow
             else
-                match
-                    CompactionInstall.apply
-                        ctx.Storage.ApplyManifest
-                        ctx.Storage.OpenManifest
-                        ctx.Storage.DeleteOutputs
-                        current.ManifestNumber
-                        current.Version
-                        result
-                with
-                | CompactionInstall.Outcome.Installed(version, manifestNumber) ->
-                    publishInstalled ctx result version manifestNumber
-                | CompactionInstall.Outcome.NotInstalled error -> publishInstallFailure ctx error
-                | CompactionInstall.Outcome.Unknown(error, Some manifestNumber) ->
-                    publishUnknownInstall ctx error manifestNumber
-                | CompactionInstall.Outcome.Unknown(error, None) -> publishInstallFailure ctx error)
+                CompactionInstall.apply
+                    ctx.Storage.ApplyManifest
+                    ctx.Storage.OpenManifest
+                    ctx.Storage.DeleteOutputs
+                    current.ManifestNumber
+                    current.Version
+                    result
+                |> applyInstallOutcomeOf ctx result)
 
         sweepFiles ctx.Storage.DeleteFile ctx.FileRefs
 
@@ -623,25 +641,16 @@ module private VersionCoordinatorHelpers =
             (fun () -> allocateFileNumber ctx.StateCell ctx.StateKey)
             (fun () -> ctx.Cancel.IsCancellationRequested)
 
-    /// compactionエラーを記録してsweepする。
-    let private publishCompactionError (ctx: CycleContext) (error: DbError) =
-        publish ctx.StateCell ctx.StateKey (fun state ->
-            { state with
-                LastCompactionError = Some error
-            })
-        |> ignore
-
+    /// エラー状態を公開してから参照0のファイルをsweepする。
+    let private publishAndSweepOf (ctx: CycleContext) (error: DbError option) =
+        publishErrorOf ctx.StateCell ctx.StateKey error
         sweepFiles ctx.Storage.DeleteFile ctx.FileRefs
+
+    /// compactionエラーを記録してsweepする。
+    let private publishCompactionError (ctx: CycleContext) (error: DbError) = publishAndSweepOf ctx (Some error)
 
     /// 出力が無いサイクルを記録してsweepする。
-    let private publishNoCompaction (ctx: CycleContext) =
-        publish ctx.StateCell ctx.StateKey (fun state ->
-            { state with
-                LastCompactionError = None
-            })
-        |> ignore
-
-        sweepFiles ctx.Storage.DeleteFile ctx.FileRefs
+    let private publishNoCompaction (ctx: CycleContext) = publishAndSweepOf ctx None
 
     /// compactionを最大 `remaining` 回まわす。
     [<TailCall>]

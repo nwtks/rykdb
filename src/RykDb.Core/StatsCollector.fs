@@ -98,6 +98,31 @@ module internal StatsCollector =
         else
             (nulls * totalRows + sampleSize / 2L) / sampleSize
 
+    /// 標本の1回値・2回値の数を数える。
+    let private singletonDoubletonOf (counts: System.Collections.Generic.Dictionary<string, int64>) =
+        counts
+        |> Seq.fold
+            (fun (f1: int64, f2: int64) kv ->
+                if kv.Value = 1L then f1 + 1L, f2
+                elif kv.Value = 2L then f1, f2 + 1L
+                else f1, f2)
+            (0L, 0L)
+
+    /// Chao1推定量（重複があれば補正、全値が1回なら線形スケール）。
+    let private ndvEstimateOf
+        (sampled: int64)
+        (singletons: int64)
+        (doubletons: int64)
+        (totalRows: int64)
+        (sampleSize: int64)
+        =
+        if doubletons > 0L then
+            float sampled + float singletons * float singletons / (2.0 * float doubletons)
+        elif singletons = sampled then
+            float sampled * float totalRows / float sampleSize
+        else
+            float sampled + float singletons * float (singletons - 1L) / 2.0
+
     /// 標本の異なり値数を全体へ推定する。
     /// 単純な線形スケール（観測NDV × 全体行数 ÷ 標本行数）は、
     /// 観測NDVが標本サイズに近い列（重複の多い列）で大きく過大評価する。
@@ -113,23 +138,8 @@ module internal StatsCollector =
         if sampleSize <= 0L || sampleSize >= totalRows || sampled <= 0L then
             sampled
         else
-            let singletons, doubletons =
-                counts
-                |> Seq.fold
-                    (fun (f1: int64, f2: int64) kv ->
-                        if kv.Value = 1L then f1 + 1L, f2
-                        elif kv.Value = 2L then f1, f2 + 1L
-                        else f1, f2)
-                    (0L, 0L)
-
-            let estimate =
-                if doubletons > 0L then
-                    float sampled + float singletons * float singletons / (2.0 * float doubletons)
-                elif singletons = sampled then
-                    float sampled * float totalRows / float sampleSize
-                else
-                    float sampled + float singletons * float (singletons - 1L) / 2.0
-
+            let singletons, doubletons = singletonDoubletonOf counts
+            let estimate = ndvEstimateOf sampled singletons doubletons totalRows sampleSize
             let rounded = int64 (System.Math.Round estimate)
             min totalRows (max sampled rounded)
 
@@ -369,6 +379,15 @@ module internal StatsCollector =
 
         state
 
+    /// 進捗間隔でキャンセルが要求されたか。
+    let private cancelledAt (cancel: System.Threading.CancellationToken) (count: int64) =
+        count % ProgressIntervalRows = 0L && cancel.IsCancellationRequested
+
+    /// 進捗間隔なら報告する。
+    let private reportProgress (progress: (string * int64 -> unit) option) (tableName: string) (count: int64) =
+        if count % ProgressIntervalRows = 0L then
+            progress |> Option.iter (fun report -> report (tableName, count))
+
     /// 走査を全件消費して統計を加算する（末尾再帰）。
     /// reservoirの状態は引数と戻り値で引き回す（共有の可変状態を使わない）。
     [<TailCall>]
@@ -382,12 +401,11 @@ module internal StatsCollector =
         (state: PairReservoirState)
         (scan: SstScan)
         =
-        if count % ProgressIntervalRows = 0L && cancel.IsCancellationRequested then
+        if cancelledAt cancel count then
             SstScan.dispose scan
             err (DbError.cancelled "ANALYZEはキャンセルされました")
         else
-            if count % ProgressIntervalRows = 0L then
-                progress |> Option.iter (fun report -> report (tableName, count))
+            reportProgress progress tableName count
 
             match SstScan.next scan with
             | Error e ->
@@ -416,12 +434,11 @@ module internal StatsCollector =
         (rng: int64)
         (scan: SstScan)
         =
-        if count % ProgressIntervalRows = 0L && cancel.IsCancellationRequested then
+        if cancelledAt cancel count then
             SstScan.dispose scan
             err (DbError.cancelled "ANALYZEはキャンセルされました")
         else
-            if count % ProgressIntervalRows = 0L then
-                progress |> Option.iter (fun report -> report (tableName, count))
+            reportProgress progress tableName count
 
             match SstScan.next scan with
             | Error e ->
@@ -447,6 +464,30 @@ module internal StatsCollector =
 
                         sampleScan cancel progress tableName reservoir count sampleCount rng rest
 
+    /// 標本走査から (全体行数, 標本数, 行バイト合計, reservoir状態) を求める。
+    let private sampledTotalsOf
+        (tableName: string)
+        (cancel: System.Threading.CancellationToken)
+        (progress: (string * int64 -> unit) option)
+        (n: int)
+        (accumulate: PairReservoirState -> Row -> PairReservoirState)
+        (initialState: PairReservoirState)
+        (scan: SstScan)
+        =
+        let reservoir: Row array = Array.zeroCreate n
+
+        sampleScan cancel progress tableName reservoir 0L 0 1L scan
+        |> Result.map (fun (count, sampleCount) ->
+            let state =
+                Seq.init sampleCount (fun i -> reservoir.[i])
+                |> Seq.fold accumulate initialState
+
+            let bytes =
+                Seq.init sampleCount (fun i -> reservoir.[i])
+                |> Seq.sumBy (fun row -> float (ValueCodec.managedRowBytes row))
+
+            count, int64 sampleCount, bytes, state)
+
     /// サンプルの有無に応じて走査を回し、(全体行数, 標本数, 行バイト合計, reservoir状態) を返す。
     let private collectScanTotals
         (tableName: string)
@@ -465,20 +506,7 @@ module internal StatsCollector =
 
                 return count, count, bytes, state
             }
-        | Some n ->
-            let reservoir: Row array = Array.zeroCreate n
-
-            sampleScan cancel progress tableName reservoir 0L 0 1L scan
-            |> Result.map (fun (count, sampleCount) ->
-                let state =
-                    Seq.init sampleCount (fun i -> reservoir.[i])
-                    |> Seq.fold accumulate initialState
-
-                let bytes =
-                    Seq.init sampleCount (fun i -> reservoir.[i])
-                    |> Seq.sumBy (fun row -> float (ValueCodec.managedRowBytes row))
-
-                count, sampleCount, bytes, state)
+        | Some n -> sampledTotalsOf tableName cancel progress n accumulate initialState scan
 
     /// 1列の統計を組み立てる。
     let private columnStatsOf
@@ -556,6 +584,68 @@ module internal StatsCollector =
         else
             0.0
 
+    /// 列ペアのキー（長さ付きの2値を連結）。
+    let private pairKeyOf (left: SqlValue) (right: SqlValue) =
+        let leftText = SqlLiteral.toSqlLiteral left
+        let rightText = SqlLiteral.toSqlLiteral right
+
+        string leftText.Length
+        + ":"
+        + leftText
+        + "|"
+        + string rightText.Length
+        + ":"
+        + rightText
+
+    /// 1組の列位置の非NULL値の組を数える。
+    let private pairCountsOf (rows: Row array) (leftPos: int) (rightPos: int) =
+        let counts = System.Collections.Generic.Dictionary<string, int64>()
+
+        for row in rows do
+            if leftPos < row.Length && rightPos < row.Length then
+                let left = row.[leftPos]
+                let right = row.[rightPos]
+
+                if not (SqlValue.isNull left) && not (SqlValue.isNull right) then
+                    bumpCount counts (pairKeyOf left right)
+
+        counts
+
+    /// 1組の列ペア統計を組み立てる（NDVが1以下ならNone）。
+    let private columnPairOf
+        (schemaColumns: ColumnDefinition array)
+        (columnArray: ColumnStats array)
+        (totalRows: int64)
+        (leftPos: int)
+        (rightPos: int)
+        (counts: System.Collections.Generic.Dictionary<string, int64>)
+        =
+        let nonNull = counts.Values |> Seq.sum
+
+        if nonNull > 0L then
+            let nonNullRows =
+                max
+                    1L
+                    (int64 (
+                        float totalRows
+                        * (1.0 - nullRateOf columnArray totalRows leftPos)
+                        * (1.0 - nullRateOf columnArray totalRows rightPos)
+                    ))
+
+            let ndv = estimateNdv nonNullRows nonNull counts
+
+            if ndv > 1L then
+                Some
+                    {
+                        Left = schemaColumns.[leftPos].Name
+                        Right = schemaColumns.[rightPos].Name
+                        NDV = ndv
+                    }
+            else
+                None
+        else
+            None
+
     /// 列ペアNDVを組み立てる（reservoir標本から全体へスケールする）。
     let private buildColumnPairs
         (schemaColumns: ColumnDefinition array)
@@ -577,49 +667,11 @@ module internal StatsCollector =
                     for b in a + 1 .. positions.Length - 1 do
                         let leftPos = positions.[a]
                         let rightPos = positions.[b]
-                        let counts = System.Collections.Generic.Dictionary<string, int64>()
+                        let counts = pairCountsOf rows leftPos rightPos
 
-                        for row in rows do
-                            if leftPos < row.Length && rightPos < row.Length then
-                                let left = row.[leftPos]
-                                let right = row.[rightPos]
-
-                                if not (SqlValue.isNull left) && not (SqlValue.isNull right) then
-                                    let leftText = SqlLiteral.toSqlLiteral left
-                                    let rightText = SqlLiteral.toSqlLiteral right
-
-                                    let key =
-                                        string leftText.Length
-                                        + ":"
-                                        + leftText
-                                        + "|"
-                                        + string rightText.Length
-                                        + ":"
-                                        + rightText
-
-                                    bumpCount counts key
-
-                        let nonNull = counts.Values |> Seq.sum
-
-                        if nonNull > 0L then
-                            let nonNullRows =
-                                max
-                                    1L
-                                    (int64 (
-                                        float totalRows
-                                        * (1.0 - nullRateOf columnArray totalRows leftPos)
-                                        * (1.0 - nullRateOf columnArray totalRows rightPos)
-                                    ))
-
-                            let ndv = estimateNdv nonNullRows nonNull counts
-
-                            if ndv > 1L then
-                                yield
-                                    {
-                                        Left = schemaColumns.[leftPos].Name
-                                        Right = schemaColumns.[rightPos].Name
-                                        NDV = ndv
-                                    }
+                        match columnPairOf schemaColumns columnArray totalRows leftPos rightPos counts with
+                        | Some pair -> yield pair
+                        | None -> ()
             ]
 
     /// 収集結果のレコードを組み立てる。
@@ -646,6 +698,19 @@ module internal StatsCollector =
             RowBytes = rowBytes
         }
 
+    /// 標本1行あたりの管理メモリ（標本が無ければ0）。
+    let private sampleRowBytesOf (sampleSize: int64) (rowBytesTotal: float) =
+        if sampleSize <= 0L then
+            0.0
+        else
+            rowBytesTotal / float sampleSize
+
+    /// 主キーprefixごとのNDV。
+    let private primaryKeyPrefixNdvOf (totalRows: int64) (sampleSize: int64) =
+        function
+        | Some(_, sets) -> sets |> Array.map (estimateNdv totalRows sampleSize) |> List.ofArray
+        | None -> []
+
     /// テーブルの行数、列NDV・NULL数・数値範囲、索引prefix NDVを収集する。
     /// `sample` がSome nならreservoir samplingでn行だけを標本にする。
     let private collectStats
@@ -669,11 +734,7 @@ module internal StatsCollector =
             let! totalRows, sampleSize, rowBytesTotal, pairState =
                 collectScanTotals defn.Name cancel progress sample accumulate initialPairState scan
 
-            let rowBytes =
-                if sampleSize <= 0L then
-                    0.0
-                else
-                    rowBytesTotal / float sampleSize
+            let rowBytes = sampleRowBytesOf sampleSize rowBytesTotal
 
             let columns =
                 buildColumnStats (schema.Columns |> Array.ofList) acc totalRows sampleSize histogramBuckets
@@ -683,14 +744,7 @@ module internal StatsCollector =
             let columnPairs =
                 buildColumnPairs (schema.Columns |> Array.ofList) columns totalRows acc pairState.Count
 
-            let primaryKeyPrefixNdv =
-                match acc.PrimaryKey with
-                | Some(_, sets) ->
-                    sets
-                    |> Array.map (fun set -> estimateNdv totalRows sampleSize set)
-                    |> List.ofArray
-                | None -> []
-
+            let primaryKeyPrefixNdv = primaryKeyPrefixNdvOf totalRows sampleSize acc.PrimaryKey
             progress |> Option.iter (fun report -> report (defn.Name, totalRows))
             return statsOf schema totalRows sampleSize primaryKeyPrefixNdv columns indexes columnPairs rowBytes
         }

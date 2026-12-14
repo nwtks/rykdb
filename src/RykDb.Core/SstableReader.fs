@@ -22,6 +22,15 @@ type internal SstReadInfo =
     }
 
 module internal SstableReader =
+    /// 配列に空きがなければ成長させる。
+    let private growItems (items: 'Item array) (count: int) =
+        if count < items.Length then
+            items
+        else
+            let grown = Array.zeroCreate<'Item>(max 16 (items.Length * 2))
+            Array.blit items 0 grown 0 count
+            grown
+
     /// カーソルを末尾まで読み、配列へ詰める。
     [<TailCall>]
     let rec private readItem
@@ -39,14 +48,7 @@ module internal SstableReader =
         else
             match step c state with
             | Ok(c', item, state') ->
-                let items =
-                    if count < items.Length then
-                        items
-                    else
-                        let grown = Array.zeroCreate<'Item>(max 16 (items.Length * 2))
-                        Array.blit items 0 grown 0 count
-                        grown
-
+                let items = growItems items count
                 items.[count] <- item
                 readItem step c' state' (count + 1) items
             | Error e -> err e
@@ -112,6 +114,21 @@ module internal SstableReader =
         else
             readItems (fun c _ -> decodeIndexEntry c) (Cursor.create bytes) ()
 
+    /// 索引エントリの重なり・順序の判定。
+    type private IndexOrder =
+        | IndexOverlap
+        | IndexOutOfOrder
+        | IndexOrdered
+
+    /// 前エントリとの重なりとLastKeyの昇順を判定する。
+    let private indexOrderOf (prev: SstIndexEntry) (entry: SstIndexEntry) =
+        if int64 entry.Offset < int64 prev.Offset + int64 prev.Length then
+            IndexOverlap
+        elif Bytes.compare prev.LastKey entry.LastKey > 0 then
+            IndexOutOfOrder
+        else
+            IndexOrdered
+
     /// 索引エントリの範囲と順序を検証する。
     [<TailCall>]
     let rec private validateIndex (footerStart: int64) (prev: SstIndexEntry option) =
@@ -125,12 +142,10 @@ module internal SstableReader =
             else
                 match prev with
                 | Some prevEntry ->
-                    if int64 entry.Offset < int64 prevEntry.Offset + int64 prevEntry.Length then
-                        err (DbError.corruption "Sstable: 索引の範囲が重なっています")
-                    elif Bytes.compare prevEntry.LastKey entry.LastKey > 0 then
-                        err (DbError.corruption "Sstable: 索引のLastKeyが昇順ではありません")
-                    else
-                        validateIndex footerStart (Some entry) rest
+                    match indexOrderOf prevEntry entry with
+                    | IndexOverlap -> err (DbError.corruption "Sstable: 索引の範囲が重なっています")
+                    | IndexOutOfOrder -> err (DbError.corruption "Sstable: 索引のLastKeyが昇順ではありません")
+                    | IndexOrdered -> validateIndex footerStart (Some entry) rest
                 | None -> validateIndex footerStart (Some entry) rest
 
     /// 索引エントリの範囲と順序を検証する。
@@ -161,6 +176,42 @@ module internal SstableReader =
             else
                 None
 
+    /// 読み出したメタデータを検証してSstReadInfoを組み立てる。
+    let private partialInfoOf
+        (path: string)
+        (footerStart: int64)
+        (footer: SstFooterInfo)
+        (metaBytes: byte array)
+        (bloomBytes: byte array)
+        (indexBytes: byte array)
+        =
+        result {
+            let! minKey, maxKey = readMinMaxKey metaBytes
+            let! bloom = readBloomBytes bloomBytes
+            let! indexEntries = parseIndexBytes indexBytes
+
+            if
+                Hashing.checksumChunks [| metaBytes; bloomBytes; indexBytes |]
+                <> footer.MetadataChecksum
+            then
+                return! err (DbError.corruption "Sstable: 部分読みメタデータのチェックサム不一致")
+            else if (footer.EntryCount = 0) <> (indexEntries.Length = 0) then
+                return! err (DbError.corruption "Sstable: エントリ数と索引の有無が一致しません")
+            else
+                do! validateIndexEntries footerStart indexEntries
+
+                return
+                    {
+                        Path = path
+                        Index = indexEntries
+                        MinKey = minKey
+                        MaxKey = maxKey
+                        Bloom = bloom
+                        EntryCount = int64 footer.EntryCount
+                        MaxSeqNo = footer.MaxSeqNo
+                    }
+        }
+
     /// 部分読みのメタデータを読んでSstReadInfoを作る。
     let private readPartialInfo (stream: System.IO.FileStream) (path: string) =
         match readFooter stream SstableFooter.FooterSize with
@@ -171,33 +222,7 @@ module internal SstableReader =
                 let metaBytes = readRegion stream (int64 footer.MetaOff) footer.MetaLen
                 let bloomBytes = readRegion stream (int64 footer.BloomOff) footer.BloomLen
                 let indexBytes = readRegion stream (int64 footer.IndexOff) footer.IndexLen
-
-                result {
-                    let! minKey, maxKey = readMinMaxKey metaBytes
-                    let! bloom = readBloomBytes bloomBytes
-                    let! indexEntries = parseIndexBytes indexBytes
-
-                    if
-                        Hashing.checksumChunks [| metaBytes; bloomBytes; indexBytes |]
-                        <> footer.MetadataChecksum
-                    then
-                        return! err (DbError.corruption "Sstable: 部分読みメタデータのチェックサム不一致")
-                    else if (footer.EntryCount = 0) <> (indexEntries.Length = 0) then
-                        return! err (DbError.corruption "Sstable: エントリ数と索引の有無が一致しません")
-                    else
-                        do! validateIndexEntries footerStart indexEntries
-
-                        return
-                            {
-                                Path = path
-                                Index = indexEntries
-                                MinKey = minKey
-                                MaxKey = maxKey
-                                Bloom = bloom
-                                EntryCount = int64 footer.EntryCount
-                                MaxSeqNo = footer.MaxSeqNo
-                            }
-                }
+                partialInfoOf path footerStart footer metaBytes bloomBytes indexBytes
 
     /// ファイルの一部だけを読んでSSTableを開く。
     /// footer / index / Bloom / metaだけを読み、データブロックは必要になったとき読む。
@@ -229,52 +254,64 @@ module internal SstableReader =
         | SkipValues
         | MaskValues of bool array * bool
 
-    /// ブロック内の1エントリを復号する（値の扱いはmodeで決める）。
-    let private decodeBlockEntry (mode: ValueMode) (c: Cursor) (prev: byte array) =
+    /// ブロックエントリのヘッダを読む（接頭辞長・キー末尾長・値長）。
+    let private readBlockEntryHeader (c: Cursor) (prev: byte array) =
         result {
             let! shared, c = Reader.readVarint c
 
             if shared > uint64 prev.Length then
                 return! err (DbError.corruption "Sstable: 接頭辞長が直前のキーを超えています")
-
-            let! nonShared, c = Reader.readVarint c
-
-            if nonShared > uint64 System.Int32.MaxValue then
-                return! err (DbError.corruption "Sstable: キー長が不正です")
             else
-                let sharedLength = int shared
-                let tailLength = int nonShared
+                let! nonShared, c = Reader.readVarint c
 
-                if tailLength > System.Int32.MaxValue - sharedLength then
+                if nonShared > uint64 System.Int32.MaxValue then
                     return! err (DbError.corruption "Sstable: キー長が不正です")
                 else
-                    let! valueLen, c = Reader.readVarint c
+                    let sharedLength = int shared
+                    let tailLength = int nonShared
 
-                    if valueLen > uint64 System.Int32.MaxValue then
-                        return! err (DbError.corruption "Sstable: 値長が不正です")
+                    if tailLength > System.Int32.MaxValue - sharedLength then
+                        return! err (DbError.corruption "Sstable: キー長が不正です")
                     else
-                        let key = Array.zeroCreate<byte>(sharedLength + tailLength)
-                        Array.blit prev 0 key 0 sharedLength
+                        let! valueLen, c = Reader.readVarint c
 
-                        return!
-                            Reader.copyBytesInto key sharedLength tailLength c
-                            >>= fun c ->
-                                if Bytes.compare prev key > 0 then
-                                    err (DbError.corruption "Sstable: ブロック内のキーが昇順ではありません")
-                                else
-                                    match mode with
-                                    | DecodeValues ->
-                                        SstEntry.decodeValueAt (int valueLen) c
-                                        >>= fun (seqNo, value, c) -> ret (c, SstEntry.make key seqNo value, key)
-                                    | RawValues ->
-                                        SstEntry.decodeRawValueAt (int valueLen) c
-                                        >>= fun (seqNo, raw, c) -> ret (c, SstEntry.makeRaw key seqNo raw, key)
-                                    | SkipValues ->
-                                        SstEntry.decodeSkippedValueAt (int valueLen) c
-                                        >>= fun (seqNo, value, c) -> ret (c, SstEntry.make key seqNo value, key)
-                                    | MaskValues(mask, keepsNothing) ->
-                                        SstEntry.decodeMaskedValueAt mask keepsNothing (int valueLen) c
-                                        >>= fun (seqNo, value, c) -> ret (c, SstEntry.make key seqNo value, key)
+                        if valueLen > uint64 System.Int32.MaxValue then
+                            return! err (DbError.corruption "Sstable: 値長が不正です")
+                        else
+                            return c, sharedLength, tailLength, int valueLen
+        }
+
+    /// 値の扱いを mode に従って復号する。
+    let private decodeValueByMode (mode: ValueMode) (key: byte array) (valueLen: int) (c: Cursor) =
+        match mode with
+        | DecodeValues ->
+            SstEntry.decodeValueAt valueLen c
+            |> Result.map (fun (seqNo, value, c) -> c, SstEntry.make key seqNo value)
+        | RawValues ->
+            SstEntry.decodeRawValueAt valueLen c
+            |> Result.map (fun (seqNo, raw, c) -> c, SstEntry.makeRaw key seqNo raw)
+        | SkipValues ->
+            SstEntry.decodeSkippedValueAt valueLen c
+            |> Result.map (fun (seqNo, value, c) -> c, SstEntry.make key seqNo value)
+        | MaskValues(mask, keepsNothing) ->
+            SstEntry.decodeMaskedValueAt mask keepsNothing valueLen c
+            |> Result.map (fun (seqNo, value, c) -> c, SstEntry.make key seqNo value)
+
+    /// ブロック内の1エントリを復号する（値の扱いはmodeで決める）。
+    let private decodeBlockEntry (mode: ValueMode) (c: Cursor) (prev: byte array) =
+        result {
+            let! c, sharedLength, tailLength, valueLen = readBlockEntryHeader c prev
+            let key = Array.zeroCreate<byte>(sharedLength + tailLength)
+            Array.blit prev 0 key 0 sharedLength
+
+            return!
+                Reader.copyBytesInto key sharedLength tailLength c
+                >>= fun c ->
+                    if Bytes.compare prev key > 0 then
+                        err (DbError.corruption "Sstable: ブロック内のキーが昇順ではありません")
+                    else
+                        decodeValueByMode mode key valueLen c
+                        |> Result.map (fun (c, entry) -> c, entry, key)
         }
 
     /// バッファ内の範囲にある1ブロックをエントリ列へ復元する。
@@ -293,6 +330,22 @@ module internal SstableReader =
                 Cursor.createSlice data payloadStart payloadLen
                 >>= fun payload -> readItems (decodeBlockEntry mode) payload [||]
 
+    /// 解析したブロックが索引のLastKeyと前ブロックの範囲と整合するか。
+    let private validateParsedBlock (i: int) (partial: SstReadInfo) (entries: SstEntry array) =
+        if
+            entries.Length = 0
+            || Bytes.compare (SstEntry.key entries.[entries.Length - 1]) partial.Index.[i].LastKey
+               <> 0
+        then
+            err (DbError.corruption "Sstable: 索引のLastKeyとブロックが一致しません")
+        elif
+            i > 0
+            && Bytes.compare partial.Index.[i - 1].LastKey (SstEntry.key entries.[0]) > 0
+        then
+            err (DbError.corruption "Sstable: 前のブロックのLastKeyより小さいキーで始まっています")
+        else
+            ret entries
+
     /// 生バイトから1ブロックを解析する。
     let private parseRawBlock (mode: ValueMode) (raw: byte array) (startOffset: int) (i: int) (partial: SstReadInfo) =
         let ie = partial.Index.[i]
@@ -301,20 +354,7 @@ module internal SstableReader =
         if relativeOffset < 0 || ie.Length < 0 || relativeOffset > raw.Length - ie.Length then
             err (DbError.corruption "Sstable: 索引範囲が読み込みブロックの範囲外です")
         else
-            parseBlockAt mode raw relativeOffset ie.Length
-            >>= fun entries ->
-                if
-                    entries.Length = 0
-                    || Bytes.compare (SstEntry.key entries.[entries.Length - 1]) ie.LastKey <> 0
-                then
-                    err (DbError.corruption "Sstable: 索引のLastKeyとブロックが一致しません")
-                elif
-                    i > 0
-                    && Bytes.compare partial.Index.[i - 1].LastKey (SstEntry.key entries.[0]) > 0
-                then
-                    err (DbError.corruption "Sstable: 前のブロックのLastKeyより小さいキーで始まっています")
-                else
-                    ret entries
+            parseBlockAt mode raw relativeOffset ie.Length >>= validateParsedBlock i partial
 
     /// 最大batchBlocks個分の生バイトをまとめて読む。
     let private readRawBatch (stream: Lazy<System.IO.FileStream>) (batchBlocks: int) (i: int) (partial: SstReadInfo) =
@@ -446,6 +486,27 @@ module internal SstableReader =
                     ))
                 (fun () -> closeScanStream stream)
 
+    /// 最初のバッチを読んで走査を開始する。
+    let private startRangeScanOf
+        (stream: Lazy<System.IO.FileStream>)
+        (mode: ValueMode)
+        (startKey: byte array)
+        (limit: int)
+        (batchBlocks: int)
+        (startBlock: int)
+        (partial: SstReadInfo)
+        =
+        SstScan.ofStepWithClose
+            (fun () ->
+                match readRawBatch stream batchBlocks startBlock partial with
+                | Error e ->
+                    closeScanStream stream
+                    err e
+                | Ok(raw, startOffset, batchEnd) ->
+                    SstScan.next (
+                        loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd 0 startBlock partial
+                    ))
+            (fun () -> closeScanStream stream)
 
     /// 部分読みしたreaderからstartKey以降を遅延生成する。
     /// ブロックは最大8個まとめて1回のopenで読み、解析は必要になったときだけ行う。
@@ -470,28 +531,7 @@ module internal SstableReader =
             closeScanStream stream
             SstScan.Empty
         else
-            SstScan.ofStepWithClose
-                (fun () ->
-                    match readRawBatch stream batchBlocks startBlock partial with
-                    | Error e ->
-                        closeScanStream stream
-                        err e
-                    | Ok(raw, startOffset, batchEnd) ->
-                        SstScan.next (
-                            loadBlock
-                                stream
-                                mode
-                                startKey
-                                limit
-                                batchBlocks
-                                raw
-                                startOffset
-                                batchEnd
-                                0
-                                startBlock
-                                partial
-                        ))
-                (fun () -> closeScanStream stream)
+            startRangeScanOf stream mode startKey limit batchBlocks startBlock partial
 
     /// 値を復号せずに走査する（compaction用）。
     let rangeScanPartialRaw = rangeScanPartialWith RawValues
@@ -516,14 +556,32 @@ module internal SstableReader =
             Pos: int
         }
 
-    /// 逆順走査用に索引が指すブロックを読む。
-    let private readReverseBlock (indexEntry: SstIndexEntry) (partial: SstReadInfo) =
+    /// 索引エントリが指すブロックを読む。
+    let private readBlockOf (path: string) (indexEntry: SstIndexEntry) =
         protect (fun () ->
-            use stream = System.IO.File.OpenRead partial.Path
+            use stream = System.IO.File.OpenRead path
             stream.Seek(int64 indexEntry.Offset, System.IO.SeekOrigin.Begin) |> ignore
             let buffer = Array.zeroCreate<byte> indexEntry.Length
             stream.ReadExactly(buffer, 0, buffer.Length)
             buffer)
+
+    /// 逆順走査用に索引が指すブロックを読む。
+    let private readReverseBlock (indexEntry: SstIndexEntry) (partial: SstReadInfo) =
+        readBlockOf partial.Path indexEntry
+
+    /// 逆順走査でエントリが範囲外か（上限超えは飛ばす、下限未満は終了）。
+    let private descEntryRange (startKey: byte array option) (endKey: byte array option) (e: SstEntry) =
+        let belowLower =
+            match startKey with
+            | Some k -> Bytes.compare (SstEntry.key e) k < 0
+            | None -> false
+
+        let tooHigh =
+            match endKey with
+            | Some k -> Bytes.compare (SstEntry.key e) k > 0
+            | None -> false
+
+        tooHigh, belowLower
 
     /// 逆順走査の次エントリ（キー降順。同一キーのSeqNo順は問わない）。
     /// ブロックは末尾から1つずつ読み、`endKey` より大きいキーは飛ばす。
@@ -538,16 +596,7 @@ module internal SstableReader =
         if state.Pos >= 0 then
             let e = state.Entries.[state.Pos]
             let nextState = { state with Pos = state.Pos - 1 }
-
-            let belowLower =
-                match startKey with
-                | Some k -> Bytes.compare (SstEntry.key e) k < 0
-                | None -> false
-
-            let tooHigh =
-                match endKey with
-                | Some k -> Bytes.compare (SstEntry.key e) k > 0
-                | None -> false
+            let tooHigh, belowLower = descEntryRange startKey endKey e
 
             if tooHigh then
                 descNext mode startKey endKey partial nextState
@@ -649,27 +698,8 @@ module internal SstableReader =
         | None -> true
         | Some bloom -> Hashing.hashBytes key |> Hashing.mix |> BloomFilter.mightContain bloom
 
-    /// 索引上でキー以上になる最初のエントリを二分探索する。
-    [<TailCall>]
-    let rec private searchIndex (key: byte array) (lo: int) (hi: int) (partial: SstReadInfo) =
-        if lo >= hi then
-            lo
-        else
-            let mid = lo + (hi - lo) / 2
-
-            if Bytes.compare partial.Index.[mid].LastKey key < 0 then
-                searchIndex key (mid + 1) hi partial
-            else
-                searchIndex key lo mid partial
-
     /// 索引エントリが指すブロックを読む。
-    let private readIndexBlock (indexEntry: SstIndexEntry) (partial: SstReadInfo) =
-        protect (fun () ->
-            use stream = System.IO.File.OpenRead partial.Path
-            stream.Seek(int64 indexEntry.Offset, System.IO.SeekOrigin.Begin) |> ignore
-            let buffer = Array.zeroCreate<byte> indexEntry.Length
-            stream.ReadExactly(buffer, 0, buffer.Length)
-            buffer)
+    let private readIndexBlock (indexEntry: SstIndexEntry) (partial: SstReadInfo) = readBlockOf partial.Path indexEntry
 
     /// ブロック内のvarintを読む。
     [<TailCall>]
@@ -693,6 +723,17 @@ module internal SstableReader =
     /// 指定位置のvarintを読む。
     let private readVarintAt = readVarintGo 0 0UL
 
+    /// ブロックエントリの3つのvarintを読む（失敗ならNone）。
+    let private readLookupVarints (data: byte array) (payloadLen: int) (pos: int) =
+        let struct (ok1, shared, p1) = readVarintAt data payloadLen pos
+        let struct (ok2, tailLen, p2) = readVarintAt data payloadLen p1
+        let struct (ok3, valueLen, p3) = readVarintAt data payloadLen p2
+
+        if ok1 && ok2 && ok3 then
+            Some(shared, tailLen, valueLen, p3)
+        else
+            None
+
     /// ブロック内の1エントリのヘッダを読み、接頭辞長・キー末尾長・キー開始位置・値長を返す。
     let private readLookupHeader
         (data: byte array)
@@ -700,30 +741,27 @@ module internal SstableReader =
         (prev: byte array)
         (pos: int)
         : Result<struct (int * int * int * int), DbError> =
-        let struct (ok1, shared, p1) = readVarintAt data payloadLen pos
-        let struct (ok2, tailLen, p2) = readVarintAt data payloadLen p1
-        let struct (ok3, valueLen, p3) = readVarintAt data payloadLen p2
-
-        if not (ok1 && ok2 && ok3) then
-            err (DbError.corruption "Sstable: ブロックのvarintが不正です")
-        elif shared > uint64 prev.Length then
-            err (DbError.corruption "Sstable: 接頭辞長が直前のキーを超えています")
-        elif
-            tailLen > uint64 System.Int32.MaxValue
-            || int tailLen > System.Int32.MaxValue - int shared
-        then
-            err (DbError.corruption "Sstable: キー長が不正です")
-        elif int tailLen > payloadLen - p3 then
-            err (DbError.corruption "Sstable: キーがブロックの終端を超えています")
-        else
-            let sharedLength = int shared
-            let tailLength = int tailLen
-            let valuePos = p3 + tailLength
-
-            if valueLen > uint64 System.Int32.MaxValue || int valueLen > payloadLen - valuePos then
-                err (DbError.corruption "Sstable: 値がブロックの終端を超えています")
+        match readLookupVarints data payloadLen pos with
+        | None -> err (DbError.corruption "Sstable: ブロックのvarintが不正です")
+        | Some(shared, tailLen, valueLen, p3) ->
+            if shared > uint64 prev.Length then
+                err (DbError.corruption "Sstable: 接頭辞長が直前のキーを超えています")
+            elif
+                tailLen > uint64 System.Int32.MaxValue
+                || int tailLen > System.Int32.MaxValue - int shared
+            then
+                err (DbError.corruption "Sstable: キー長が不正です")
+            elif int tailLen > payloadLen - p3 then
+                err (DbError.corruption "Sstable: キーがブロックの終端を超えています")
             else
-                ret struct (sharedLength, tailLength, p3, int valueLen)
+                let sharedLength = int shared
+                let tailLength = int tailLen
+                let valuePos = p3 + tailLength
+
+                if valueLen > uint64 System.Int32.MaxValue || int valueLen > payloadLen - valuePos then
+                    err (DbError.corruption "Sstable: 値がブロックの終端を超えています")
+                else
+                    ret struct (sharedLength, tailLength, p3, int valueLen)
 
     /// 値部分を復号する（列マスクを適用する場合がある）。
     let private decodeLookupValue
@@ -745,6 +783,18 @@ module internal SstableReader =
             Array.blit prev 0 entryKey 0 sharedLength
             Array.blit data keyStart entryKey sharedLength tailLength
             ret (entryKey, valuePos, valueLength)
+
+    /// 可視ならエントリを返す。
+    let private visibleEntryOf (visible: uint64 option) (entryKey: byte array) (seqNo: uint64) (value: Row option) =
+        let isVisible =
+            match visible with
+            | Some s -> seqNo <= s
+            | None -> true
+
+        if isVisible then
+            Some(SstEntry.make entryKey seqNo value)
+        else
+            None
 
     /// ブロック内を先頭から走査してキーを探す。
     [<TailCall>]
@@ -789,14 +839,9 @@ module internal SstableReader =
                     else
                         match decodeLookupValue data mask keepsNothing valuePos valueLength with
                         | Ok(seqNo, value, _) ->
-                            let isVisible =
-                                match visible with
-                                | Some s -> seqNo <= s
-                                | None -> true
-
-                            if isVisible then
-                                ret (Some(SstEntry.make entryKey seqNo value))
-                            else
+                            match visibleEntryOf visible entryKey seqNo value with
+                            | Some e -> ret (Some e)
+                            | None ->
                                 scanLookupBlock
                                     key
                                     mask
@@ -860,7 +905,7 @@ module internal SstableReader =
         if not (mayContainPartial key partial) then
             ret None
         else
-            findIndexEntry key mask visible (searchIndex key 0 partial.Index.Length partial) partial
+            findIndexEntry key mask visible (searchBlock key 0 partial.Index.Length partial) partial
 
     /// 列マスクに従って必要な列だけ復号して1キーを検索する。
     let lookupMasked (key: byte array) (mask: bool array) (visible: uint64 option) (partial: SstReadInfo) =

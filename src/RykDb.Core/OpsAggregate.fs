@@ -173,24 +173,25 @@ module internal OpsAggregate =
             | Some v when not (SqlValue.isNull v) -> Some v
             | _ -> None
 
+    /// REAL加算の非有限を検査する。
+    let private aggRealSumOf (sum: double) (finiteInputs: bool) =
+        if not (System.Double.IsFinite sum) && finiteInputs then
+            DbErr(DbError.constraintViolation "SUMの結果がREALの範囲を超えました")
+        else
+            DbOk sum
+
     /// REALの加算（非有限を検査する）。
     let private aggAddReal (acc: Acc) (bump: Acc) (newSeen: Map<SqlValue, SqlValue>) (f: double) =
         let sum = acc.SumReal + float acc.SumDecimal + f
 
-        if
-            not (System.Double.IsFinite sum)
-            && System.Double.IsFinite acc.SumReal
-            && System.Double.IsFinite f
-        then
-            DbErr(DbError.constraintViolation "SUMの結果がREALの範囲を超えました")
-        else
-            DbOk
-                { bump with
-                    SawReal = true
-                    SumReal = sum
-                    SumDecimal = 0M
-                    Seen = newSeen
-                }
+        aggRealSumOf sum (System.Double.IsFinite acc.SumReal && System.Double.IsFinite f)
+        |> DbResult.map (fun sum ->
+            { bump with
+                SawReal = true
+                SumReal = sum
+                SumDecimal = 0M
+                Seen = newSeen
+            })
 
     /// DECIMALの加算（範囲超過を検査する）。
     let private aggAddDecimal (a: decimal) (b: decimal) =
@@ -207,14 +208,12 @@ module internal OpsAggregate =
         if acc.SawReal then
             let sum = acc.SumReal + float d
 
-            if not (System.Double.IsFinite sum) && System.Double.IsFinite acc.SumReal then
-                DbErr(DbError.constraintViolation "SUMの結果がREALの範囲を超えました")
-            else
-                DbOk
-                    { bump with
-                        SumReal = sum
-                        Seen = newSeen
-                    }
+            aggRealSumOf sum (System.Double.IsFinite acc.SumReal)
+            |> DbResult.map (fun sum ->
+                { bump with
+                    SumReal = sum
+                    Seen = newSeen
+                })
         else
             aggAddDecimal acc.SumDecimal d
             |> DbResult.map (fun sum ->
@@ -235,35 +234,28 @@ module internal OpsAggregate =
             | None -> DbErr(DbError.internalError "数値の変換に失敗しました（内部不整合）")
         | _ -> aggSumTypeError acc v
 
+    /// 比較結果が更新条件なら新しい値を採用する（MIN/MAXで共有）。
+    let private aggBetterValueOf (better: int -> bool) (cur: SqlValue option) (v: SqlValue) =
+        match cur with
+        | None -> DbOk(Some v)
+        | Some c ->
+            match SqlValueCompare.compareValuesV v c with
+            | DbErr e -> DbErr e
+            | DbOk x -> if better x then DbOk(Some v) else DbOk cur
+
     /// MINを更新する。
     let private aggAddMin (bump: Acc) (newSeen: Map<SqlValue, SqlValue>) (cur: SqlValue option) (v: SqlValue) =
         let updated = { bump with Seen = newSeen }
 
-        match cur with
-        | None -> DbOk { updated with Min = Some v }
-        | Some c ->
-            match SqlValueCompare.compareValuesV v c with
-            | DbErr e -> DbErr e
-            | DbOk x ->
-                if x < 0 then
-                    DbOk { updated with Min = Some v }
-                else
-                    DbOk updated
+        aggBetterValueOf (fun x -> x < 0) cur v
+        |> DbResult.map (fun min -> { updated with Min = min })
 
     /// MAXを更新する。
     let private aggAddMax (bump: Acc) (newSeen: Map<SqlValue, SqlValue>) (cur: SqlValue option) (v: SqlValue) =
         let updated = { bump with Seen = newSeen }
 
-        match cur with
-        | None -> DbOk { updated with Max = Some v }
-        | Some c ->
-            match SqlValueCompare.compareValuesV v c with
-            | DbErr e -> DbErr e
-            | DbOk x ->
-                if x > 0 then
-                    DbOk { updated with Max = Some v }
-                else
-                    DbOk updated
+        aggBetterValueOf (fun x -> x > 0) cur v
+        |> DbResult.map (fun max -> { updated with Max = max })
 
     /// 1つの値をアキュムレータへ畳み込む。
     let private aggAddValue (acc: Acc) (bump: Acc) (v: SqlValue) (newSeen: Map<SqlValue, SqlValue>) =
@@ -439,6 +431,20 @@ module internal OpsAggregate =
             SeenRuns = []
         }
 
+    /// 退避済みSeenをマージして確定アキュムレータを作る。
+    let private aggMergeSpilledSeenOf (budget: MemoryBudget) (acc: Acc) =
+        let paths = acc.SeenRuns
+
+        match aggSortedSeenOf budget paths with
+        | Error e ->
+            aggForgetRuns budget paths
+            DbErr e
+        | Ok sorted ->
+            aggForgetRuns budget paths
+
+            aggFoldDistinct (aggEmptyAcc acc.Kind) None sorted
+            |> DbResult.map (fun final -> { final with SeenRuns = [] })
+
     /// 退避済みDISTINCT値をマージして確定させる。
     let private aggFinalizeAcc (budget: MemoryBudget) (acc: Acc) =
         if List.isEmpty acc.SeenRuns then
@@ -446,18 +452,7 @@ module internal OpsAggregate =
         else
             match aggFlushSeen budget acc with
             | DbErr e -> DbErr e
-            | DbOk acc ->
-                let paths = acc.SeenRuns
-
-                match aggSortedSeenOf budget paths with
-                | Error e ->
-                    aggForgetRuns budget paths
-                    DbErr e
-                | Ok sorted ->
-                    aggForgetRuns budget paths
-
-                    aggFoldDistinct (aggEmptyAcc acc.Kind) None sorted
-                    |> DbResult.map (fun final -> { final with SeenRuns = [] })
+            | DbOk acc -> aggMergeSpilledSeenOf budget acc
 
     /// バケットのアキュムレータを確定する。
     let private aggFinalizeBucket (budget: MemoryBudget) (bucket: Acc list) =
@@ -553,6 +548,12 @@ module internal OpsAggregate =
     /// 退避行からGROUP BYキー部分を取り出す。
     let private aggFrameRowOf (f: SqlValue array) = Array.sub f 1 (f.Length - 1)
 
+    /// 退避行から連番とGROUP BYキー部分を取り出す。
+    let private aggFramePartsOf (f: Row) =
+        match f.[0] with
+        | SqlValue.Int s -> Ok(s, aggFrameRowOf f)
+        | _ -> err (DbError.internalError "GROUP BYの退避行が不正です")
+
     /// 退避行からGROUP BYキーを復元する。
     let private aggKeyOfFrame
         (resolve: Prepared)
@@ -560,9 +561,8 @@ module internal OpsAggregate =
         (normalizeKey: SqlValue array -> SqlValue array)
         (f: SqlValue array)
         =
-        match f.[0] with
-        | SqlValue.Int _ -> aggKeyOf resolve groupBy normalizeKey (aggFrameRowOf f)
-        | _ -> err (DbError.internalError "GROUP BYの退避行が不正です")
+        aggFramePartsOf f
+        |> Result.bind (fun (_, row) -> aggKeyOf resolve groupBy normalizeKey row)
 
     /// 空のバケットを作る。
     let private aggNewBucket = List.map (fun (f, _, _, _) -> aggEmptyAcc f)
@@ -598,9 +598,8 @@ module internal OpsAggregate =
         struct (_, accs: Acc list, first: int64)
         (f: Row)
         =
-        match f.[0] with
-        | SqlValue.Int s -> aggAddFrameRow resolve groupBy aggs budget accs first s (aggFrameRowOf f)
-        | _ -> err (DbError.internalError "GROUP BYの退避行が不正です")
+        aggFramePartsOf f
+        |> Result.bind (fun (s, row) -> aggAddFrameRow resolve groupBy aggs budget accs first s row)
 
     /// SeenRunsのバイト数を見積もる。
     let private aggSeenRunBytes (bucket: Acc list) =
@@ -652,20 +651,25 @@ module internal OpsAggregate =
         ExtSort.sortRows ctx.Budget () (fun () _ -> DbOk()) aggCompareFirst rows
         |> Result.map (Op.map (fun f -> DbOk(aggFrameRowOf f)))
 
+    /// グループ表をパーティションへ書き出してライターを閉じる。
+    let private aggWriteAndCloseOf (ctx: AggContext) (writer: SpillRun.PartitionWriter) (startSeq: int64) (start: Op) =
+        match aggWriteExternal ctx writer startSeq start with
+        | Error e -> aggAbandon writer e
+        | Ok _ ->
+            match aggCloseWriter writer with
+            | Error e -> err e
+            | Ok() -> ret ()
+
     /// グループ表をパーティションへ退避し、マージ済みの遅延Opを返す。
     let private aggExternalize (ctx: AggContext) (startSeq: int64) (start: Op) =
         let stamp = System.Guid.NewGuid().ToString "N"
 
         SpillRun.openPartitions ctx.Budget.Directory stamp 0 SpillRun.Partitions
         >>= fun writer ->
-            match aggWriteExternal ctx writer startSeq start with
-            | Error e -> aggAbandon writer e
-            | Ok _ ->
-                match aggCloseWriter writer with
-                | Error e -> err e
-                | Ok() ->
-                    aggSeedsOf ctx
-                    >>= fun seeds -> aggGroupExternal ctx stamp writer seeds >>= aggSortExternal ctx
+            aggWriteAndCloseOf ctx writer startSeq start
+            >>= fun () ->
+                aggSeedsOf ctx
+                >>= fun seeds -> aggGroupExternal ctx stamp writer seeds >>= aggSortExternal ctx
 
     /// 既存バケットへ1行を畳み込む。
     let private aggAddExistingOf (ctx: AggContext) (bucket: Acc list) (row: Row) =
@@ -779,6 +783,11 @@ module internal OpsAggregate =
         =
         aggRun (aggContextOf budget schema groupBy aggs) src
 
+    /// バケットを確定して出力行を作る（順序付き集約で共有）。
+    let private aggOrderedOutputOf (ctx: AggContext) (outKey: SqlValue array) (bucket: Acc list) =
+        aggFinalizeBucket ctx.Budget bucket
+        |> Result.map (fun finalAccs -> Array.append outKey (finalAccs |> List.map aggFinishAcc |> List.toArray))
+
     /// 入力がグループキー順に並んでいるときのストリーミング集約。
     /// 隣接行の符号化キーが変わったら前のグループを確定して出す。
     let rec private aggOrderedLoop
@@ -799,13 +808,9 @@ module internal OpsAggregate =
                     else
                         OpStep.OpDone
                 | Some _ ->
-                    match aggFinalizeBucket ctx.Budget bucket with
+                    match aggOrderedOutputOf ctx outKey bucket with
                     | Error e -> OpStep.OpError e
-                    | Ok finalAccs ->
-                        let outRow =
-                            Array.append outKey (finalAccs |> List.map aggFinishAcc |> List.toArray)
-
-                        OpStep.OpRow(outRow, Op.Empty)
+                    | Ok outRow -> OpStep.OpRow(outRow, Op.Empty)
             | OpStep.OpRow(row, nxt) ->
                 match aggKeyOfRow ctx.Resolve ctx.GroupBy row with
                 | DbErr e -> OpStep.OpError e
@@ -821,12 +826,9 @@ module internal OpsAggregate =
                             | DbErr e -> OpStep.OpError e
                             | DbOk next -> Op.next (aggOrderedLoop ctx (Some bytes) outKey next nxt)
                         | Some _ ->
-                            match aggFinalizeBucket ctx.Budget bucket with
+                            match aggOrderedOutputOf ctx outKey bucket with
                             | Error e -> OpStep.OpError e
-                            | Ok finalAccs ->
-                                let outRow =
-                                    Array.append outKey (finalAccs |> List.map aggFinishAcc |> List.toArray)
-
+                            | Ok outRow ->
                                 let nextBucket = aggNewBucket ctx.Aggs
 
                                 match aggAddExistingOf ctx nextBucket row with

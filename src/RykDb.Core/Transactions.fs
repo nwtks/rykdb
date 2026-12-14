@@ -444,16 +444,21 @@ module internal TransactionManager =
         DbError.capacity "Transaction IDが上限（UInt64.MaxValue）に達したため、新しいtransactionを開始できません"
         |> err
 
+    /// TxnIdが枯渇していればエラー。
+    let private checkTxnIdAvailable (manager: TransactionManager) =
+        if uint64 manager.NextTxnId = System.UInt64.MaxValue then
+            txnIdExhaustedError ()
+        else
+            ret ()
+
     /// TxnIdの飽和を検査してtransactionを始める。
     /// <remarks>
     /// `TxnId` は `Active` のキーなので、`UInt64.MaxValue` から回り込むと
     /// 進行中のtransactionと衝突し得る。本番経路はこちらを使う。
     /// </remarks>
     let beginTxnCheckedWithLimit (limit: int64 option) (manager: TransactionManager) =
-        if uint64 manager.NextTxnId = System.UInt64.MaxValue then
-            txnIdExhaustedError ()
-        else
-            ret (beginTxnWithLimit limit manager)
+        checkTxnIdAvailable manager
+        |> Result.map (fun () -> beginTxnWithLimit limit manager)
 
     /// TxnIdの飽和を検査してtransactionを始める。
     let beginTxnChecked = beginTxnCheckedWithLimit None
@@ -471,10 +476,7 @@ module internal TransactionManager =
 
     /// TxnIdの飽和を検査して読み取り専用transactionを始める。
     let beginReadOnlyChecked (manager: TransactionManager) =
-        if uint64 manager.NextTxnId = System.UInt64.MaxValue then
-            txnIdExhaustedError ()
-        else
-            ret (beginReadOnly manager)
+        checkTxnIdAvailable manager |> Result.map (fun () -> beginReadOnly manager)
 
     /// 多重集合に記録された最古のsnapshot（activeが無ければNone）。
     let private oldestCountedSnapshot (manager: TransactionManager) =
@@ -524,6 +526,12 @@ module internal TransactionManager =
                 | Some seq -> isConflictAfter snapSeq seq
                 | None -> false)
 
+    /// 既存より新しいSeqNoだけを履歴へ記録する。
+    let private keepNewestSeqOf (seq: SeqNo) (acc: Map<string, SeqNo>) (k: string) =
+        match acc |> Map.tryFind k with
+        | Some old when old >= seq -> acc
+        | _ -> Map.add k seq acc
+
     /// 1エントリのSeqNoを履歴へ記録する（助言は除外）。
     let private recordEntrySeq (ks: string) (txn: Transaction) (acc: Map<string, SeqNo>) (e: Entry) =
         let k = Transaction.conflictKey ks e.Key
@@ -531,9 +539,7 @@ module internal TransactionManager =
         if Set.contains k txn.AdvisoryKeys then
             acc
         else
-            match acc |> Map.tryFind k with
-            | Some old when old >= e.SeqNo -> acc
-            | _ -> Map.add k e.SeqNo acc
+            keepNewestSeqOf e.SeqNo acc k
 
     /// 物理エントリのSeqNoを履歴へ記録する（助言は除外）。
     let private physicalLastCommitted
@@ -546,9 +552,7 @@ module internal TransactionManager =
 
     /// 1予約のSeqNoを履歴へ記録する。
     let private recordReservationSeq (commitSeq: SeqNo) (acc: Map<string, SeqNo>) (k: string) =
-        match acc |> Map.tryFind k with
-        | Some old when old >= commitSeq -> acc
-        | _ -> Map.add k commitSeq acc
+        keepNewestSeqOf commitSeq acc k
 
     /// UNIQUE予約のSeqNoを履歴へ記録する。
     let private reservationLastCommitted (lastCommitted: Map<string, SeqNo>) (commitSeq: SeqNo) (txn: Transaction) =
@@ -664,8 +668,8 @@ module internal TransactionManager =
         else
             max (allocatedNext - 1UL) (manager.LastCommitSeqNo + 1UL)
 
-    /// commitしたtransactionをactiveから外したmanager。
-    let private withoutActive (txn: Transaction) (manager: TransactionManager) =
+    /// transactionをactiveとsnapshot多重集合から外す。
+    let private removeFromActiveOf (txn: Transaction) (manager: TransactionManager) =
         { manager with
             Active = Map.remove txn.TxnId manager.Active
             ActiveSnapshotCounts = removeSnapshotCount txn.Snapshot.SeqNo manager.ActiveSnapshotCounts
@@ -674,6 +678,15 @@ module internal TransactionManager =
     /// 境界より古い履歴を捨てたもの。
     let private filterOldHistory (lastCommitted: Map<string, SeqNo>) (gcThreshold: SeqNo) =
         lastCommitted |> Map.filter (fun _ seq -> seq >= gcThreshold)
+
+    /// 今回分の履歴を記録する（基底の履歴を受け取る）。
+    let private historyWithOf
+        (txn: Transaction)
+        (batches: (string * Entry array) list)
+        (commitSeq: SeqNo)
+        (baseHistory: Map<string, SeqNo>)
+        =
+        updateLastCommittedWith baseHistory commitSeq batches txn
 
     /// 今回のcommitより後に必要な履歴だけを残す。
     let private boundedHistory
@@ -686,7 +699,7 @@ module internal TransactionManager =
         if gcThreshold > commitSeq then
             Map.empty
         else
-            updateLastCommittedWith manager.LastCommitted commitSeq batches txn
+            historyWithOf txn batches commitSeq manager.LastCommitted
             |> fun updated -> filterOldHistory updated gcThreshold
 
     /// 上限超過時に今回分だけ残した履歴とConflictFloor。
@@ -696,7 +709,7 @@ module internal TransactionManager =
         (batches: (string * Entry array) list)
         (commitSeq: SeqNo)
         =
-        updateLastCommittedWith Map.empty commitSeq batches txn, max manager.ConflictFloor commitSeq
+        historyWithOf txn batches commitSeq Map.empty, max manager.ConflictFloor commitSeq
 
     /// 履歴が上限を超えたら今回分だけ残し、`ConflictFloor` をcommitSeqへ進める。
     let private cappedHistory
@@ -751,7 +764,7 @@ module internal TransactionManager =
     let private commitStaged (txn: Transaction) (manager: TransactionManager) =
         let batches, allocatedNext = Transaction.toEntries manager.NextSeqNo txn
         let commitSeq = allocateCommitSeq txn manager allocatedNext
-        let staged = withoutActive txn manager
+        let staged = removeFromActiveOf txn manager
         let gcThreshold = gcThresholdOf staged commitSeq
         let updated = stagedManagerOf txn staged batches commitSeq gcThreshold
         ret (updated, commitSeq, batches)
@@ -772,11 +785,7 @@ module internal TransactionManager =
     /// TxnIdをactiveから外したmanager（存在しなければそのまま）。
     let private withoutTxnId (txnId: TxnId) (manager: TransactionManager) =
         match Map.tryFind txnId manager.Active with
-        | Some txn ->
-            { manager with
-                Active = Map.remove txnId manager.Active
-                ActiveSnapshotCounts = removeSnapshotCount txn.Snapshot.SeqNo manager.ActiveSnapshotCounts
-            }
+        | Some txn -> removeFromActiveOf txn manager
         | None -> manager
 
     /// TxnIdだけでactiveから外す。

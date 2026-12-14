@@ -30,40 +30,31 @@ type internal BushyNode =
     }
 
 module internal JoinBuild =
+    /// 単一テーブル・JOINなし・DISTINCTなしのときのテーブルスキーマ（索引込み）。
+    let private singleTableSchemaOf (ctx: ExecContext) (stmt: SelectStatement) =
+        match stmt.From with
+        | Some(TableSource.Named r) when List.isEmpty stmt.Joins && not stmt.Distinct ->
+            Catalog.findTable r.Name ctx.Catalog
+            |> Option.bind (fun defn ->
+                match Catalog.toSchema defn with
+                | Ok table ->
+                    Some
+                        { table with
+                            Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
+                        }
+                | Error _ -> None)
+        | _ -> None
+
     /// 単一テーブル走査の自然順（主キーまたは索引の列順）を引く。
     /// 単一テーブル・JOINなし・DISTINCTなしのときだけ判定する。
     let private scanOrderOfSingleTable (ctx: ExecContext) (stmt: SelectStatement) (tree: Logical) =
-        match stmt.From with
-        | Some(TableSource.Named r) when List.isEmpty stmt.Joins && not stmt.Distinct ->
-            Catalog.findTable r.Name ctx.Catalog
-            |> Option.bind (fun defn ->
-                match Catalog.toSchema defn with
-                | Ok table ->
-                    let table =
-                        { table with
-                            Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
-                        }
-
-                    ScanPlanner.scanOrder (fun _ -> Some table) tree
-                | Error _ -> None)
-        | _ -> None
+        singleTableSchemaOf ctx stmt
+        |> Option.bind (fun table -> ScanPlanner.scanOrder (fun _ -> Some table) tree)
 
     /// 単一テーブル走査の逆順（キー降順）を引く。
     let private scanOrderDescOfSingleTable (ctx: ExecContext) (stmt: SelectStatement) (tree: Logical) =
-        match stmt.From with
-        | Some(TableSource.Named r) when List.isEmpty stmt.Joins && not stmt.Distinct ->
-            Catalog.findTable r.Name ctx.Catalog
-            |> Option.bind (fun defn ->
-                match Catalog.toSchema defn with
-                | Ok table ->
-                    let table =
-                        { table with
-                            Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
-                        }
-
-                    ScanPlanner.scanOrderDesc (fun _ -> Some table) tree
-                | Error _ -> None)
-        | _ -> None
+        singleTableSchemaOf ctx stmt
+        |> Option.bind (fun table -> ScanPlanner.scanOrderDesc (fun _ -> Some table) tree)
 
     /// ORDER BYキーを列位置と方向へ解決する。
     let private resolveSortKeys (schema: Schema) (keys: SortKey list) =
@@ -128,30 +119,19 @@ module internal JoinBuild =
     /// 単一テーブル走査の自然順から、先頭の等値固定列を除いた並びを返す。
     /// 先頭が等値で固定なら、その列を除いた並びでも Sort を省略できる。
     let private scanOrderAfterFixedOfSingleTable (ctx: ExecContext) (stmt: SelectStatement) (tree: Logical) =
-        match stmt.From with
-        | Some(TableSource.Named r) when List.isEmpty stmt.Joins && not stmt.Distinct ->
-            match baseScanMethodOf tree, Catalog.findTable r.Name ctx.Catalog with
-            | Some method, Some defn ->
-                match Catalog.toSchema defn with
-                | Ok table ->
-                    let table =
-                        { table with
-                            Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
-                        }
+        match singleTableSchemaOf ctx stmt, baseScanMethodOf tree with
+        | Some table, Some method ->
+            let fixedCount = scanFixedPrefixLength method
 
-                    let fixedCount = scanFixedPrefixLength method
-
-                    if fixedCount = 0 then
+            if fixedCount = 0 then
+                None
+            else
+                ScanPlanner.scanOrder (fun _ -> Some table) tree
+                |> Option.bind (fun order ->
+                    if List.length order <= fixedCount then
                         None
                     else
-                        ScanPlanner.scanOrder (fun _ -> Some table) tree
-                        |> Option.bind (fun order ->
-                            if List.length order <= fixedCount then
-                                None
-                            else
-                                Some(List.skip fixedCount order))
-                | Error _ -> None
-            | _ -> None
+                        Some(List.skip fixedCount order))
         | _ -> None
 
     /// 解決済みキーが走査順の先頭と一致するか。
@@ -179,6 +159,41 @@ module internal JoinBuild =
     let private matchesDescendingOrder (schema: Schema) (resolved: (int * SortDirection) list) (order: string list) =
         sortMatchesScanOrder SortDirection.Descending schema order resolved
 
+    /// 昇順の走査順がORDER BYを満たすか（等値固定列のドロップを含む）。
+    let private ascendingOrderMatchesOf
+        (ctx: ExecContext)
+        (stmt: SelectStatement)
+        (schema: Schema)
+        (resolved: (int * SortDirection) list)
+        (tree: Logical)
+        =
+        match scanOrderOfSingleTable ctx stmt tree with
+        | Some order when List.isEmpty order -> true
+        | Some order ->
+            matchesAscendingOrder schema resolved order
+            || match scanOrderAfterFixedOfSingleTable ctx stmt tree with
+               | Some dropped -> matchesAscendingOrder schema resolved dropped
+               | None -> false
+        | None -> false
+
+    /// 降順の走査順がORDER BYを満たすか（等値固定列のドロップを含む）。
+    let private descendingOrderMatchesOf
+        (ctx: ExecContext)
+        (stmt: SelectStatement)
+        (schema: Schema)
+        (resolved: (int * SortDirection) list)
+        (tree: Logical)
+        =
+        match scanOrderDescOfSingleTable ctx stmt tree with
+        | Some order when List.isEmpty order -> true
+        | Some order ->
+            matchesDescendingOrder schema resolved order
+            || match baseScanMethodOf tree |> Option.bind descScanFixedPrefixLength with
+               | Some fixedCount when fixedCount > 0 && List.length order > fixedCount ->
+                   matchesDescendingOrder schema resolved (List.skip fixedCount order)
+               | _ -> false
+        | None -> false
+
     /// ORDER BYを省略できるか。
     /// 走査が自然順（主キーまたは索引）を返し、ORDER BYの先頭がその列順と一致するなら省略する。
     /// 走査方法は `ScanPlanner.scanOrder` が保証する順序だけを使う。
@@ -196,28 +211,8 @@ module internal JoinBuild =
         else
             let resolved = resolved |> List.choose id
 
-            let matchesAscending =
-                match scanOrderOfSingleTable ctx stmt tree with
-                | Some order when List.isEmpty order -> true
-                | Some order ->
-                    matchesAscendingOrder schema resolved order
-                    || match scanOrderAfterFixedOfSingleTable ctx stmt tree with
-                       | Some dropped -> matchesAscendingOrder schema resolved dropped
-                       | None -> false
-                | None -> false
-
-            let matchesDescending =
-                match scanOrderDescOfSingleTable ctx stmt tree with
-                | Some order when List.isEmpty order -> true
-                | Some order ->
-                    matchesDescendingOrder schema resolved order
-                    || match baseScanMethodOf tree |> Option.bind descScanFixedPrefixLength with
-                       | Some fixedCount when fixedCount > 0 && List.length order > fixedCount ->
-                           matchesDescendingOrder schema resolved (List.skip fixedCount order)
-                       | _ -> false
-                | None -> false
-
-            matchesAscending || matchesDescending
+            ascendingOrderMatchesOf ctx stmt schema resolved tree
+            || descendingOrderMatchesOf ctx stmt schema resolved tree
 
     /// ORDER BYの列式を、指定方向の出力列名へ解決する。
     let private orderNamesWith (direction: SortDirection) (schema: Schema) (keys: SortKey list) =
@@ -294,6 +289,26 @@ module internal JoinBuild =
             Some(ScanMethod.IndexRangeScanDesc(indexName, Some values, Some values))
         | _ -> None
 
+    /// 既存走査を降順へ差し替えるべきか（SeqScanは常に、範囲/索引は自然順が一致するときだけ）。
+    let private shouldReplaceOrderedScanOf
+        (orderNames: string list)
+        (table: TableSchema)
+        (name: string)
+        (existing: ScanMethod)
+        =
+        match existing with
+        | ScanMethod.SeqScan -> true
+        | _ ->
+            match ScanPlanner.scanOrder (fun _ -> Some table) (Logical.Scan(name, existing)) with
+            | Some order ->
+                let fixedCount = scanFixedPrefixLength existing
+
+                scanOrderStartsWith orderNames order
+                || fixedCount > 0
+                   && List.length order > fixedCount
+                   && scanOrderStartsWith orderNames (List.skip fixedCount order)
+            | None -> false
+
     /// 既に選ばれている走査がORDER BYの自然順と一致するなら、降順走査へ置き換える。
     /// SeqScanは常に置き換え、範囲/索引走査は自然順が一致する場合だけ置き換える。
     [<TailCall>]
@@ -305,19 +320,7 @@ module internal JoinBuild =
         =
         function
         | Logical.Scan(name, existing) ->
-            let replace =
-                match existing with
-                | ScanMethod.SeqScan -> true
-                | _ ->
-                    match ScanPlanner.scanOrder (fun _ -> Some table) (Logical.Scan(name, existing)) with
-                    | Some order ->
-                        let fixedCount = scanFixedPrefixLength existing
-
-                        scanOrderStartsWith orderNames order
-                        || fixedCount > 0
-                           && List.length order > fixedCount
-                           && scanOrderStartsWith orderNames (List.skip fixedCount order)
-                    | None -> false
+            let replace = shouldReplaceOrderedScanOf orderNames table name existing
 
             if replace then
                 let method = descScanOfExisting name existing |> Option.defaultValue method
@@ -342,6 +345,22 @@ module internal JoinBuild =
                         Schema = table
                     })
 
+    /// 降順のORDER BYに対する走査候補を選ぶ（索引順が無ければ既存走査の境界を引き継ぐ）。
+    let private descendingCandidateOf (ctx: ExecContext) (binding: TableBinding) (names: string list) (tree: Logical) =
+        let chosen =
+            ScanPlanner.chooseOrderedScanDesc ctx.Catalog binding (filterPredicatesOf tree) names
+
+        match chosen with
+        | Some method -> Some(method, names, true, binding)
+        | None ->
+            match baseScanNodeOf tree with
+            | Some(scanName, existing) ->
+                match descScanOfExisting scanName existing with
+                | Some method when descScanFixedPrefixLength method |> Option.exists (fun n -> n > 0) ->
+                    Some(method, names, true, binding)
+                | _ -> None
+            | None -> None
+
     /// LIMIT付きのORDER BYで、先頭から読める主キー/索引走査へSeqScanを置き換える。
     /// 置き換えた走査の自然順を `sortIsRedundant` が認識し、Sortを省ける。
     let tryOrderedScan
@@ -365,26 +384,7 @@ module internal JoinBuild =
                             |> Option.map (fun method -> method, names, false, binding)
                         | None ->
                             match orderNamesDescOf schema keys with
-                            | Some names ->
-                                let chosen =
-                                    ScanPlanner.chooseOrderedScanDesc
-                                        ctx.Catalog
-                                        binding
-                                        (filterPredicatesOf tree)
-                                        names
-
-                                match chosen with
-                                | Some method -> Some(method, names, true, binding)
-                                | None ->
-                                    match baseScanNodeOf tree with
-                                    | Some(scanName, existing) ->
-                                        match descScanOfExisting scanName existing with
-                                        | Some method when
-                                            descScanFixedPrefixLength method |> Option.exists (fun n -> n > 0)
-                                            ->
-                                            Some(method, names, true, binding)
-                                        | _ -> None
-                                    | None -> None
+                            | Some names -> descendingCandidateOf ctx binding names tree
                             | None -> None)
                 | _ -> None
 
@@ -540,28 +540,31 @@ module internal JoinBuild =
         && not (Set.isEmpty (Set.intersect refs leftNames))
         && not (Set.isEmpty (Set.intersect refs rightNames))
 
-    /// 両方を参照するON述語を集める。
-    let private collectOns (env: BushyEnv) (both: Set<string>) (left: BushyNode) (right: BushyNode) =
-        env.OnPredicates
+    /// 両方の部分木を参照する述語を集める（ON / WHEREで共有）。
+    let private collectCrossPredicatesOf
+        (predicates: (int * Set<string> * Expr) array)
+        (both: Set<string>)
+        (leftNames: Set<string>)
+        (rightNames: Set<string>)
+        (initialUsed: Set<int>)
+        =
+        predicates
         |> Array.fold
             (fun (take, used) (k, refs, e) ->
-                if not (Set.contains k used) && crossesNames both left.Names right.Names refs then
+                if not (Set.contains k used) && crossesNames both leftNames rightNames refs then
                     e :: take, Set.add k used
                 else
                     take, used)
-            ([], right.UsedOn)
+            ([], initialUsed)
+
+    /// 両方を参照するON述語を集める。
+    let private collectOns (env: BushyEnv) (both: Set<string>) (left: BushyNode) (right: BushyNode) =
+        collectCrossPredicatesOf env.OnPredicates both left.Names right.Names right.UsedOn
 
     /// 両方を参照するWHERE述語を集める。
     let private collectWheres (env: BushyEnv) (both: Set<string>) (left: BushyNode) (right: BushyNode) =
-        env.JoinPredicates
-        |> Array.indexed
-        |> Array.fold
-            (fun (take, used) (k, (refs, p)) ->
-                if not (Set.contains k used) && crossesNames both left.Names right.Names refs then
-                    p :: take, Set.add k used
-                else
-                    take, used)
-            ([], right.UsedWhere)
+        let predicates = env.JoinPredicates |> Array.mapi (fun k (refs, p) -> k, refs, p)
+        collectCrossPredicatesOf predicates both left.Names right.Names right.UsedWhere
 
     /// 集めた述語からON式を作る。
     let private joinOnOf (wheres: Expr list) (ons: Expr list) =

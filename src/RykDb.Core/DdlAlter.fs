@@ -117,29 +117,25 @@ module internal DdlAlter =
             return committedStateOf catalog store mgr2 state
         }
 
+    /// 条件が真なら指定のエラーを返す。
+    let private rejectIfWith (error: unit -> DbError) (condition: bool) =
+        if condition then err (error ()) else ret ()
+
+    /// 条件が真なら制約違反エラーを返す。
+    let private rejectIf (message: string) (condition: bool) =
+        rejectIfWith (fun () -> DbError.constraintViolation message) condition
+
     /// ADD COLUMNで指定できない制約を拒否する。
     let private validateAddedColumnFlags (col: ColumnDefinition) =
         result {
-            do!
-                if col.Constraint.PrimaryKey then
-                    err (DbError.constraintViolation "ALTER TABLE ... ADD COLUMNでPRIMARY KEYは指定できません")
-                else
-                    ret ()
+            do! rejectIf "ALTER TABLE ... ADD COLUMNでPRIMARY KEYは指定できません" col.Constraint.PrimaryKey
 
             do!
-                if col.Constraint.References.IsSome then
-                    err (DbError.constraintViolation "ALTER TABLE ... ADD COLUMNでREFERENCESは指定できません（テーブルを作り直してください）")
-                else
-                    ret ()
+                rejectIf
+                    "ALTER TABLE ... ADD COLUMNでREFERENCESは指定できません（テーブルを作り直してください）"
+                    col.Constraint.References.IsSome
 
-            do!
-                if col.Constraint.Unique then
-                    err (
-                        DbError.constraintViolation
-                            "ALTER TABLE ... ADD COLUMNでUNIQUEは指定できません（CREATE UNIQUE INDEXを使ってください）"
-                    )
-                else
-                    ret ()
+            do! rejectIf "ALTER TABLE ... ADD COLUMNでUNIQUEは指定できません（CREATE UNIQUE INDEXを使ってください）" col.Constraint.Unique
         }
 
     /// ADD COLUMNの制約を検証する。
@@ -148,18 +144,16 @@ module internal DdlAlter =
             do! DdlDefault.validateColumnDefault col
 
             do!
-                if (TableSchema.indexOf schema col.Name).IsSome then
-                    err (DbError.name (sprintf "列%sは既に存在します" col.Name))
-                else
-                    ret ()
+                rejectIfWith
+                    (fun () -> DbError.name (sprintf "列%sは既に存在します" col.Name))
+                    (TableSchema.indexOf schema col.Name).IsSome
 
             do! validateAddedColumnFlags col
 
             do!
-                if col.Constraint.NotNull && col.Constraint.Default.IsNone then
-                    err (DbError.constraintViolation (sprintf "NOT NULL列%sを追加するにはDEFAULTが必要です" col.Name))
-                else
-                    ret ()
+                rejectIf
+                    (sprintf "NOT NULL列%sを追加するにはDEFAULTが必要です" col.Name)
+                    (col.Constraint.NotNull && col.Constraint.Default.IsNone)
         }
 
     /// 列を追加するときの既存行の値。
@@ -171,14 +165,21 @@ module internal DdlAlter =
             >>= fun value -> SqlValue.coerce col.DataType value
         | None -> ret SqlValue.Null
 
+    /// 行幅を検査して変換を適用する（想定外の幅はCorruptionError）。
+    let private widthCheckedTransformOf
+        (schema: TableSchema)
+        (oldWidth: int)
+        (newWidth: int)
+        (transform: Row -> Row)
+        (row: Row)
+        =
+        if row.Length = newWidth then ret None
+        elif row.Length = oldWidth then ret (Some(transform row))
+        else widthError schema row oldWidth
+
     /// 列追加時に既存行へ既定値を付ける。
-    let private addColumnTransform (schema: TableSchema) (oldWidth: int) (newWidth: int) (pad: SqlValue) (row: Row) =
-        if row.Length = newWidth then
-            ret None
-        elif row.Length = oldWidth then
-            ret (Some(Array.append row [| pad |]))
-        else
-            widthError schema row oldWidth
+    let private addColumnTransform (schema: TableSchema) (oldWidth: int) (newWidth: int) (pad: SqlValue) =
+        widthCheckedTransformOf schema oldWidth newWidth (fun row -> Array.append row [| pad |])
 
     /// 行を書き換えてカタログと統計をtransactionへ記録する。
     let private rewriteAndRecord
@@ -192,6 +193,19 @@ module internal DdlAlter =
         rewriteTableOf state.Cancel schema transform txn state.Store
         |> Result.map (fun txn -> txn |> Catalog.putTableInTxn nextDefn |> Catalog.removeStatsInTxn tableName)
 
+    /// 行書き換えtransactionを組み立てる（ADD / DROP COLUMNで共有）。
+    let private rewriteBuildOf
+        (tableName: string)
+        (withIndexes: TableSchema)
+        (columns: ColumnDefinition list)
+        (nextDefn: TableDefinition)
+        (transform: Row -> Result<Row option, DbError>)
+        (state: ExecState)
+        (txn: Transaction)
+        =
+        let nextSchema = { withIndexes with Columns = columns }
+        rewriteAndRecord tableName nextSchema nextDefn transform state txn
+
     /// 列追加の行書き換えtransactionを組み立てる。
     let private addColumnBuild
         (tableName: string)
@@ -201,12 +215,7 @@ module internal DdlAlter =
         (state: ExecState)
         (txn: Transaction)
         =
-        let nextSchema =
-            { withIndexes with
-                Columns = nextDefn.Columns
-            }
-
-        rewriteAndRecord tableName nextSchema nextDefn transform state txn
+        rewriteBuildOf tableName withIndexes nextDefn.Columns nextDefn transform state txn
 
     /// 列を追加し、既存行へ既定値を付ける。
     let private alterAddColumn
@@ -236,26 +245,20 @@ module internal DdlAlter =
     let private validateDropColumnForeignKeys (defn: TableDefinition) (name: string) (state: ExecState) =
         result {
             do!
-                if
-                    defn.ForeignKeys
-                    |> List.exists (fun fk -> fk.Columns |> List.exists (SqlName.equal name))
-                then
-                    err (DbError.constraintViolation (sprintf "列%sは外部キーで使われているため削除できません" name))
-                else
-                    ret ()
+                rejectIf
+                    (sprintf "列%sは外部キーで使われているため削除できません" name)
+                    (defn.ForeignKeys
+                     |> List.exists (fun fk -> fk.Columns |> List.exists (SqlName.equal name)))
 
             do!
-                if
-                    state.Catalog.Tables
-                    |> List.exists (fun t ->
-                        t.ForeignKeys
-                        |> List.exists (fun fk ->
-                            SqlName.equal fk.ParentTable defn.Name
-                            && fk.ParentColumns |> List.exists (SqlName.equal name)))
-                then
-                    err (DbError.constraintViolation (sprintf "列%sは外部キーの参照先になっているため削除できません" name))
-                else
-                    ret ()
+                rejectIf
+                    (sprintf "列%sは外部キーの参照先になっているため削除できません" name)
+                    (state.Catalog.Tables
+                     |> List.exists (fun t ->
+                         t.ForeignKeys
+                         |> List.exists (fun fk ->
+                             SqlName.equal fk.ParentTable defn.Name
+                             && fk.ParentColumns |> List.exists (SqlName.equal name))))
         }
 
     /// 削除する列が索引で使われていないことを検査する。
@@ -279,24 +282,15 @@ module internal DdlAlter =
         (state: ExecState)
         =
         result {
-            do!
-                if schema.PrimaryKey |> List.contains pos then
-                    err (DbError.constraintViolation (sprintf "主キー列%sは削除できません（主キーはLSMのキーに使われています）" name))
-                else
-                    ret ()
-
+            do! rejectIf (sprintf "主キー列%sは削除できません（主キーはLSMのキーに使われています）" name) (schema.PrimaryKey |> List.contains pos)
             do! validateDropColumnForeignKeys defn name state
             do! validateDropColumnIndex withIndexes name
         }
 
     /// 列削除時に既存行から1列を除く。
-    let private dropColumnTransform (schema: TableSchema) (oldWidth: int) (newWidth: int) (pos: int) (row: Row) =
-        if row.Length = newWidth then
-            ret None
-        elif row.Length = oldWidth then
-            ret (Some(Array.init newWidth (fun i -> row.[if i < pos then i else i + 1])))
-        else
-            widthError schema row oldWidth
+    let private dropColumnTransform (schema: TableSchema) (oldWidth: int) (newWidth: int) (pos: int) =
+        widthCheckedTransformOf schema oldWidth newWidth (fun row ->
+            Array.init newWidth (fun i -> row.[if i < pos then i else i + 1]))
 
     /// 列削除の行書き換えtransactionを組み立てる。
     let private dropColumnBuild
@@ -308,12 +302,7 @@ module internal DdlAlter =
         (state: ExecState)
         (txn: Transaction)
         =
-        let nextSchema =
-            { withIndexes with
-                Columns = newColumns
-            }
-
-        rewriteAndRecord tableName nextSchema nextDefn transform state txn
+        rewriteBuildOf tableName withIndexes newColumns nextDefn transform state txn
 
     /// 列を削除し、既存行から値を取り除く。
     let private alterDropColumn
@@ -343,25 +332,34 @@ module internal DdlAlter =
             return! commitRewrite (Catalog.addTable nextDefn (Catalog.removeStats defn.Name state.Catalog)) build state
         }
 
-    /// 列名の変更を、その列を参照する子テーブルの外部キーへ伝播させる。
-    let private renameReferencingTables (tableName: string) (rename: string -> string) (catalog: Catalog) =
+    /// 他テーブルのFK定義を書き換える（変更が無ければ除外）。
+    let private referencingTablesOf
+        (selfName: string)
+        (rewrite: ForeignKeyDefinition -> ForeignKeyDefinition)
+        (catalog: Catalog)
+        =
         catalog.Tables
-        |> List.filter (fun t -> not (SqlName.equal t.Name tableName))
+        |> List.filter (fun t -> not (SqlName.equal t.Name selfName))
         |> List.choose (fun t ->
-            let renamed =
-                t.ForeignKeys
-                |> List.map (fun fk ->
-                    if SqlName.equal fk.ParentTable tableName then
-                        { fk with
-                            ParentColumns = fk.ParentColumns |> List.map rename
-                        }
-                    else
-                        fk)
+            let fks = t.ForeignKeys |> List.map rewrite
 
-            if renamed = t.ForeignKeys then
+            if fks = t.ForeignKeys then
                 None
             else
-                Some { t with ForeignKeys = renamed })
+                Some { t with ForeignKeys = fks })
+
+    /// 列名の変更を、その列を参照する子テーブルの外部キーへ伝播させる。
+    let private renameReferencingTables (tableName: string) (rename: string -> string) (catalog: Catalog) =
+        referencingTablesOf
+            tableName
+            (fun fk ->
+                if SqlName.equal fk.ParentTable tableName then
+                    { fk with
+                        ParentColumns = fk.ParentColumns |> List.map rename
+                    }
+                else
+                    fk)
+            catalog
 
     /// 列名の変更を1列へ適用する。
     let private renameColumn (oldName: string) (newName: string) (column: string) =
@@ -409,6 +407,17 @@ module internal DdlAlter =
 
         nextDefn, nextIndexes
 
+    /// カタログ/transactionへ索引と参照テーブルを順に畳み込む。
+    let private foldIndexesAndTablesOf
+        (addIndex: IndexDefinition -> 'c -> 'c)
+        (addTable: TableDefinition -> 'c -> 'c)
+        (initial: 'c)
+        (indexes: IndexDefinition list)
+        (tables: TableDefinition list)
+        =
+        tables
+        |> List.fold (fun acc t -> addTable t acc) (indexes |> List.fold (fun acc i -> addIndex i acc) initial)
+
     /// 列名変更のtransactionを組み立てる。
     let private renameColumnBuild
         (selfName: string)
@@ -417,13 +426,12 @@ module internal DdlAlter =
         (referencing: TableDefinition list)
         (txn: Transaction)
         =
-        referencing
-        |> List.fold
-            (fun t childDefn -> Catalog.putTableInTxn childDefn t)
-            (nextIndexes
-             |> List.fold
-                 (fun t idx -> Catalog.putIndexInTxn idx t)
-                 (txn |> Catalog.putTableInTxn nextDefn |> Catalog.removeStatsInTxn selfName))
+        foldIndexesAndTablesOf
+            Catalog.putIndexInTxn
+            Catalog.putTableInTxn
+            (txn |> Catalog.putTableInTxn nextDefn |> Catalog.removeStatsInTxn selfName)
+            nextIndexes
+            referencing
         |> ret
 
     /// 列名変更後のカタログを組み直す。
@@ -436,13 +444,18 @@ module internal DdlAlter =
         (referencing: TableDefinition list)
         (state: ExecState)
         =
-        referencing
-        |> List.fold
-            (fun cat t -> Catalog.addTable t cat)
-            (nextIndexes
-             |> List.fold
-                 (fun cat i -> Catalog.addIndex i cat)
-                 (Catalog.addTable nextDefn (Catalog.renameStatsColumn oldName newName defn.Name state.Catalog)))
+        foldIndexesAndTablesOf
+            Catalog.addIndex
+            Catalog.addTable
+            (Catalog.addTable nextDefn (Catalog.renameStatsColumn oldName newName defn.Name state.Catalog))
+            nextIndexes
+            referencing
+
+    /// 新しい列名が別の列と衝突するか。
+    let private duplicateColumnNameOf (schema: TableSchema) (pos: int) (newName: string) =
+        schema.Columns
+        |> List.indexed
+        |> List.exists (fun (i, c) -> i <> pos && SqlName.equal c.Name newName)
 
     /// 列名を変更する（行は書き換えない）。
     let private alterRenameColumn
@@ -456,14 +469,9 @@ module internal DdlAlter =
             let! pos = TableSchema.requireIndexOf schema oldName
 
             do!
-                if
-                    schema.Columns
-                    |> List.indexed
-                    |> List.exists (fun (i, c) -> i <> pos && SqlName.equal c.Name newName)
-                then
-                    err (DbError.name (sprintf "列%sは既に存在します" newName))
-                else
-                    ret ()
+                rejectIfWith
+                    (fun () -> DbError.name (sprintf "列%sは既に存在します" newName))
+                    (duplicateColumnNameOf schema pos newName)
 
             let nextDefn, nextIndexes = renamedColumnParts defn schema pos oldName newName state
 
@@ -486,6 +494,16 @@ module internal DdlAlter =
     /// 列の制約だけをカタログで更新する（行は書き換えない）。
     let private saveColumnDefinition (next: TableDefinition) (state: ExecState) =
         ExecState.saved (Catalog.addTable next state.Catalog) state
+
+    /// 列の制約だけを差し替えたテーブル定義を作る。
+    let private columnWithConstraintOf name update (defn: TableDefinition) =
+        mapColumnDefinition
+            name
+            (fun c ->
+                { c with
+                    Constraint = update c.Constraint
+                })
+            defn
 
     /// `ALTER [COLUMN] 列SET DEFAULT式`。
     let private alterSetDefault
@@ -515,16 +533,7 @@ module internal DdlAlter =
     let private alterDropDefault (defn: TableDefinition) (schema: TableSchema) (name: string) (state: ExecState) =
         result {
             let! _ = TableSchema.requireIndexOf schema name
-
-            let next =
-                mapColumnDefinition
-                    name
-                    (fun c ->
-                        { c with
-                            Constraint = { c.Constraint with Default = None }
-                        })
-                    defn
-
+            let next = columnWithConstraintOf name (fun c -> { c with Default = None }) defn
             return! saveColumnDefinition next state
         }
 
@@ -576,7 +585,7 @@ module internal DdlAlter =
                 else
                     checkNoNulls schema pos name state
 
-            return! saveColumnDefinition (mapColumnDefinition name (fun _ -> next) defn) state
+            return! saveColumnDefinition (columnWithConstraintOf name (fun c -> { c with NotNull = true }) defn) state
         }
 
     /// `ALTER [COLUMN] 列DROP NOT NULL`（主キー列は拒否する）。
@@ -590,15 +599,7 @@ module internal DdlAlter =
                 else
                     ret ()
 
-            let next =
-                mapColumnDefinition
-                    name
-                    (fun c ->
-                        { c with
-                            Constraint = { c.Constraint with NotNull = false }
-                        })
-                    defn
-
+            let next = columnWithConstraintOf name (fun c -> { c with NotNull = false }) defn
             return! saveColumnDefinition next state
         }
 
@@ -647,21 +648,14 @@ module internal DdlAlter =
 
     /// 改名したテーブルを参照している他のテーブルのFK定義を書き換える。
     let private renamedReferencingTables (oldName: string) (newName: string) (state: ExecState) =
-        state.Catalog.Tables
-        |> List.filter (fun t -> not (SqlName.equal t.Name oldName))
-        |> List.choose (fun t ->
-            let fks =
-                t.ForeignKeys
-                |> List.map (fun fk ->
-                    if SqlName.equal fk.ParentTable oldName then
-                        { fk with ParentTable = newName }
-                    else
-                        fk)
-
-            if fks = t.ForeignKeys then
-                None
-            else
-                Some { t with ForeignKeys = fks })
+        referencingTablesOf
+            oldName
+            (fun fk ->
+                if SqlName.equal fk.ParentTable oldName then
+                    { fk with ParentTable = newName }
+                else
+                    fk)
+            state.Catalog
 
     /// 改名に合わせてカタログを組み直す（定義・索引・参照FK・統計）。
     let private catalogAfterRename
@@ -762,10 +756,9 @@ module internal DdlAlter =
             do! Keyspace.validateName "索引" newName
 
             do!
-                if Catalog.isReservedIndexName newName then
-                    err (DbError.name (sprintf "索引名%sは予約されています" newName))
-                else
-                    ret ()
+                rejectIfWith
+                    (fun () -> DbError.name (sprintf "索引名%sは予約されています" newName))
+                    (Catalog.isReservedIndexName newName)
 
             do!
                 match Catalog.findIndex newName state.Catalog with
