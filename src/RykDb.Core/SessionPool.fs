@@ -32,7 +32,7 @@ type SessionPool private (host: DatabaseHost, options: SessionOptions) =
     static member OpenWith(root: string, options: SessionOptions) =
         SessionOptions.validate options
         >>= fun () ->
-            DatabaseHost.openWithBackground root None
+            DatabaseHost.openWithBackgroundWith root None options.DurabilityMode options.CommitBatchDelayMicros
             |> Result.map (fun host -> new SessionPool(host, options))
 
     /// 接続用のSessionを作る。使い終わったら `Session.Close` する。

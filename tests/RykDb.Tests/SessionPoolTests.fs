@@ -982,3 +982,125 @@ let ``Session: WithTransactionは競合したtransactionを再試行する`` () 
         finally
             a.Close() |> ignore
             b.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: DDLはDdlWaitTimeoutMsまで書き込みtransactionを待つ`` () =
+    withDir "pool-ddl-wait" (fun dir ->
+        let options =
+            { SessionOptions.Default with
+                DdlWaitTimeoutMs = 2000L
+            }
+
+        let pool = ok (SessionPool.OpenWith(dir, options))
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+        let c = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+            ok (a.Execute "BEGIN") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (1)") |> ignore
+
+            let ddl = startDedicated (fun () -> b.Execute "CREATE INDEX ix ON t (id)")
+
+            let mutable waited = 0
+
+            while not (b.Diagnostics().DdlPending) && waited < 200 do
+                System.Threading.Thread.Sleep 10
+                waited <- waited + 10
+
+            Assert.True(b.Diagnostics().DdlPending, "DDLが待機を始めません")
+
+            // 待機中は新しい書き込みtransactionを拒否する。
+            expectErrorKind ErrorKind.ConflictError "DDL待機中のBEGIN" (c.Execute "BEGIN")
+            // 読み取り専用transactionは拒否しない。
+            ok (c.Execute "BEGIN READ ONLY") |> ignore
+            ok (c.Execute "ROLLBACK") |> ignore
+
+            ok (a.Execute "COMMIT") |> ignore
+            Assert.True(ddl.Wait 5000, "DDLが完了しません")
+
+            match ddl.Result with
+            | Ok _ -> ()
+            | Error e -> Assert.Fail(sprintf "DDLが失敗しました: %s" (DbError.toDisplayString e))
+
+            Assert.False(b.Diagnostics().DdlPending)
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore
+            c.Close() |> ignore
+            pool.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: DDLの待機がタイムアウトするとConflictErrorになる`` () =
+    withDir "pool-ddl-timeout" (fun dir ->
+        let options =
+            { SessionOptions.Default with
+                DdlWaitTimeoutMs = 50L
+            }
+
+        let pool = ok (SessionPool.OpenWith(dir, options))
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+            ok (a.Execute "BEGIN") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (1)") |> ignore
+
+            expectErrorKind ErrorKind.ConflictError "DDLの待機タイムアウト" (b.Execute "CREATE INDEX ix ON t (id)")
+
+            ok (a.Execute "COMMIT") |> ignore
+            ok (b.Execute "CREATE INDEX ix ON t (id)") |> ignore
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore
+            pool.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: autocommit DMLの実行は他の接続の書き込みを止めない`` () =
+    withGatedHost "pool-dml-during-scan" (fun _host first second gates ->
+        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (first.Execute "INSERT INTO t VALUES (1, 10), (2, 20)") |> ignore
+        gates.BlockScans()
+
+        let updater = startDedicated (fun () -> first.Execute "UPDATE t SET v = v + 10")
+        Assert.True(gates.ScanEntered.Wait 5000, "UPDATEの走査が始まりません")
+
+        // UPDATEが走査で止まっている間でも、他接続のautocommit INSERTは完了する。
+        let inserted = ok (second.Execute "INSERT INTO t VALUES (3, 30)")
+        Assert.Equal(1, inserted.RowsAffected)
+
+        gates.ResumeScans()
+        Assert.True(updater.Wait 10000, "UPDATEが完了しません")
+
+        match updater.Result with
+        | Ok _ -> ()
+        | Error e -> Assert.Fail(sprintf "UPDATEが失敗しました: %s" (DbError.toDisplayString e))
+
+        Assert.Equal(20L, scalar first "SELECT v FROM t WHERE id = 1")
+        Assert.Equal(30L, scalar first "SELECT v FROM t WHERE id = 2")
+        Assert.Equal(30L, scalar first "SELECT v FROM t WHERE id = 3")
+        Assert.Equal(3L, scalar first "SELECT COUNT(*) FROM t"))
+
+[<Fact>]
+let ``SessionPool: DurabilityModeとCommitBatchDelayを指定して開ける`` () =
+    withDir "pool-durability-options" (fun dir ->
+        let options =
+            { SessionOptions.Default with
+                DurabilityMode = DurabilityMode.Off
+                CommitBatchDelayMicros = 100
+            }
+
+        let pool = ok (SessionPool.OpenWith(dir, options))
+        let a = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (1)") |> ignore
+            Assert.Equal(1L, scalar a "SELECT COUNT(*) FROM t")
+        finally
+            a.Close() |> ignore
+            pool.Close() |> ignore)

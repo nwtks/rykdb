@@ -47,6 +47,16 @@ type SessionOptions =
         /// 超えたtransactionの次の文は `CapacityError` になる。
         /// `-1` で無制限（`-2` 以下はエラー）。
         MaxSnapshotAge: int64
+        /// autocommit DMLが競合したときに文全体を再試行する回数。
+        /// 0で再試行しない。
+        MaxAutoRetries: int
+        /// DDLが実行中の書き込みtransactionを待つ時間（ミリ秒）。
+        /// 0で待たずに`ConflictError`、`-1`で無制限に待つ。
+        DdlWaitTimeoutMs: int64
+        /// commitの永続化モード（既定はFull）。
+        DurabilityMode: DurabilityMode
+        /// グループコミットのリーダーがfsync前に待つ時間（マイクロ秒。既定0）。
+        CommitBatchDelayMicros: int
     }
 
     /// 既定値（結果100万行 / 256MiB、作業256MiB、ソート受け皿64MiB）。
@@ -62,6 +72,10 @@ type SessionOptions =
             OnAnalyzeProgress = None
             AutoAnalyzeMinChanges = 1000L
             MaxSnapshotAge = -1L
+            MaxAutoRetries = 5
+            DdlWaitTimeoutMs = 0L
+            DurabilityMode = DurabilityMode.Full
+            CommitBatchDelayMicros = 0
         }
 
 module internal SessionOptions =
@@ -79,6 +93,12 @@ module internal SessionOptions =
             DbError.capacity "AutoAnalyzeMinChangesは0以上でなければなりません" |> err
         elif options.MaxSnapshotAge < -1L then
             DbError.capacity "MaxSnapshotAgeは -1（無制限）以上でなければなりません" |> err
+        elif options.MaxAutoRetries < 0 then
+            DbError.capacity "MaxAutoRetriesは0以上でなければなりません" |> err
+        elif options.DdlWaitTimeoutMs < -1L then
+            DbError.capacity "DdlWaitTimeoutMsは -1（無制限）以上でなければなりません" |> err
+        elif options.CommitBatchDelayMicros < 0 then
+            DbError.capacity "CommitBatchDelayMicrosは0以上でなければなりません" |> err
         else
             ret ()
 
@@ -457,6 +477,78 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                 |> Result.map (fun next -> { state with Pending = Some next }, StatementResult.Empty)
             | None -> DbError.create ErrorKind.SyntaxError "transactionの外ではセーブポイントを使えません" |> err
 
+    /// 書き込み先のデータを読む文か。
+    let isDmlStatement =
+        function
+        | Statement.Insert _
+        | Statement.Update _
+        | Statement.Delete _ -> true
+        | _ -> false
+
+    /// 排他が必要なDDLか。
+    let isDdlStatement =
+        function
+        | Statement.CreateTable _
+        | Statement.DropTable _
+        | Statement.CreateIndex _
+        | Statement.DropIndex _
+        | Statement.AlterIndex _
+        | Statement.AlterTable _ -> true
+        | _ -> false
+
+    [<TailCall>]
+    let rec attemptAutoCommitDml
+        (setState: TxnState -> unit)
+        (stmt: Statement)
+        (limits: ResultLimits)
+        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan> option)
+        (current: TxnState)
+        (attempts: int)
+        =
+        match host.BeginImplicit current with
+        | Error e when e.Kind = ErrorKind.ConflictError && attempts < options.MaxAutoRetries ->
+            System.Threading.Thread.Yield() |> ignore
+            attemptAutoCommitDml setState stmt limits cache current (attempts + 1)
+        | Error e -> err e
+        | Ok local ->
+            match host.ExecuteLocalWithPlanCache local limits stmt cache with
+            | Error e ->
+                host.Rollback local |> ignore
+                err e
+            | Ok(local2, result) ->
+                match host.Commit local2 with
+                | Error e ->
+                    host.Rollback local2 |> ignore
+                    err e
+                | Ok(outcome, _) ->
+                    match outcome with
+                    | CommitOutcome.Committed next -> ret (next, result)
+                    | CommitOutcome.CommittedUnsynced(next, e) ->
+                        setState next
+                        err e
+                    | CommitOutcome.RolledBack(next, e) ->
+                        setState next
+
+                        if e.Kind = ErrorKind.ConflictError && attempts < options.MaxAutoRetries then
+                            System.Threading.Thread.Yield() |> ignore
+                            attemptAutoCommitDml setState stmt limits cache next (attempts + 1)
+                        else
+                            err e
+
+    /// autocommit DMLを暗黙transactionで実行し、競合時は文全体を再試行する。
+    /// 文の実行はホストの `writeGate` を取らず、BEGINとCOMMITだけが短くgateを取る。
+    let executeAutoCommitDml
+        (baseLimits: ResultLimits)
+        (setState: TxnState -> unit)
+        (usePlanCache: bool)
+        (budget: ResultBudget)
+        (state: TxnState)
+        (stmt: Statement)
+        =
+        let limits = limitsOfBudget baseLimits budget
+        let cache = if usePlanCache then Some selectPlanCache else None
+        attemptAutoCommitDml setState stmt limits cache state 0
+
     /// 1文をホストへ振り分けて実行する。
     let executeExclusiveStatement
         (baseLimits: ResultLimits)
@@ -485,12 +577,16 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         | Statement.ReleaseSavepoint name -> runSavepoint state (Transaction.releaseSavepoint name)
         | Statement.Analyze(name, sample) when not (TxnState.inTransaction state) ->
             host.Analyze state (limitsOfBudget baseLimits budget) (name, sample)
+        | stmt when not (TxnState.inTransaction state) && isDmlStatement stmt ->
+            executeAutoCommitDml baseLimits setState usePlanCache budget state stmt
         | stmt when TxnState.inTransaction state ->
             host.ExecuteLocalWithPlanCache
                 state
                 (limitsOfBudget baseLimits budget)
                 stmt
                 (if usePlanCache then Some selectPlanCache else None)
+        | stmt when isDdlStatement stmt ->
+            host.ExecuteDdl state (limitsOfBudget baseLimits budget) stmt options.DdlWaitTimeoutMs
         | stmt -> host.ExecuteNonTransaction state (limitsOfBudget baseLimits budget) stmt
 
     /// snapshot age の上限を超えているか。
@@ -882,7 +978,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         >>= fun () ->
             SpillRun.sweepStale options.SpillDirectory
 
-            DatabaseHost.openWithBackground root None
+            DatabaseHost.openWithBackgroundWith root None options.DurabilityMode options.CommitBatchDelayMicros
             |> Result.map (fun host -> new Session(host, options, true))
 
     /// テスト・ベンチ用: 同期compactionで開く（ホストを所有する）。
@@ -941,6 +1037,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             LastWriteKeyspaces = status.LastWriteKeyspaces
             ConflictFloor = status.ConflictFloor
             HistoryGcThreshold = status.HistoryGcThreshold
+            DdlPending = host.DdlPending
         }
 
     /// fsync失敗からの回復を試みる。

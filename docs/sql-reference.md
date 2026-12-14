@@ -1589,6 +1589,18 @@ transactionが無い状態の`ROLLBACK`は何もしない（成功する）。
 `Begin`を呼ばない`Execute`は文ごとにtransactionを開始し、自動commitする。
 複数文を渡した場合も、明示transaction中でなければ文ごとにcommitする。
 
+autocommitのDML（`INSERT` / `UPDATE` / `DELETE`）は、暗黙transactionのsnapshot上で
+文を実行してからcommitする。
+
+- 文の実行はDB全体の`writeGate`を取らない。
+  BEGINとCOMMITだけが短く直列化される。
+  長い走査のUPDATE / DELETEが他の接続の書き込みを止めない。
+- commitが競合した場合は文全体を新しいsnapshotで再試行する（最大`MaxAutoRetries`回、既定5）。
+  再試行で成功しなければ`ConflictError`になる。
+- 文自体がエラー（制約違反など）になった場合は暗黙transactionをrollbackし、
+  部分的な変更を残さない。
+- 開始時にDDLが待機・実行中なら`ConflictError`になる（必要なら再試行する）。
+
 ### 11.3ライブラリAPI
 
 ```fsharp
@@ -1640,7 +1652,8 @@ let session = ok (pool.CreateSession())
 明示transactionは接続ごとに独立し、未commitの変更を別の接続からは見られない。
 
 読み取りだけのSELECTは複数接続・スレッドから並行実行できる。
-transaction外の書き込み、BEGIN、COMMIT、ROLLBACK、CloseはDB全体で直列化する。
+autocommit DMLは暗黙transactionで実行され、文の実行は他の書き込みを待たない。
+BEGIN、COMMIT、ROLLBACK、CloseはDB全体で直列化する。
 明示transaction内のSELECT / DMLは接続内で直列化され、他接続の書き込みを待たない。
 
 - 読み取りは呼び出し開始時点のsnapshotを見る。
@@ -1648,9 +1661,11 @@ transaction外の書き込み、BEGIN、COMMIT、ROLLBACK、CloseはDB全体で�
   明示transaction中のSELECTは自transactionの未commit書き込みが見え、
   他接続の書き込みを待たない。
 - DMLは実行中の読み取りを待たない。
-  DDL（CREATE / DROP / ALTER / ANALYZE）は書き込みとBEGINの完了を待ち、
-  書き込み可能な明示transactionがあれば`ConflictError`になる。
-  読み取り専用transactionは拒否しない。読み取りは待たない。
+  DDL（CREATE / DROP / ALTER）は書き込みとBEGINの完了を待つ。
+  `DdlWaitTimeoutMs`（既定0）が0なら、書き込み可能なtransactionが残っているとき
+  待たずに`ConflictError`になる。正なら最大そのミリ秒数待ち、`-1`なら無制限に待つ。
+  待機中は新しい書き込みtransactionの開始を拒否し（`ConflictError`）、
+  読み取り専用transactionは拒否しない。待機・実行中は`Session.Diagnostics().DdlPending`がtrueになる。
 - 読み取り完了を待つのは`Session.Close()`と`SessionPool.Close()` / `DatabaseHost.Close()`。
   接続の`Session.Close()`はその接続の読み取りを、
   `SessionPool.Close()` / `DatabaseHost.Close()`は全接続の読み取りを待つ。
@@ -1797,6 +1812,8 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 | 存在しないSAVEPOINT                | `セーブポイント 's1' が存在しません`                                                                    |
 | 古いsnapshot                       | `transactionのsnapshotが古すぎます（上限 N commit）。ROLLBACKして新しいtransactionでやり直してください` |
 | SERIALIZABLEの読み取り競合         | `Transaction Nが直列化の競合を検出しました（例: ...）`                                                  |
+| DDL待機中の書き込み開始            | `DDLを実行中のためtransactionを開始できません。DDLの完了後にやり直してください`                         |
+| DDL待機タイムアウト                | `実行中のtransactionが終わるのを待ちましたがタイムアウトしました`                                       |
 
 未対応の後置句は専用エラーにならず、文の区切りエラーとして報告される場合がある。
 `TEXT`値の変換エラーは値を引用符付きで表示するため引用符が二重になる。
@@ -1875,6 +1892,11 @@ match session.Execute("SELECT COUNT(*) FROM big_table", cts.Token) with
 `MaxSnapshotAge`は明示transactionのsnapshotが古くなってよいcommit数の上限
 （既定`-1`で無制限）。
 超えたtransactionの次の文は`CapacityError`になり、`ROLLBACK`だけは受け付ける。
+`MaxAutoRetries`はautocommit DMLの競合再試行回数（既定5）。
+`DdlWaitTimeoutMs`はDDLが書き込みtransactionを待つミリ秒数（既定0=待たない、`-1`=無制限）。
+`DurabilityMode`は`Full`（既定、commitごとにfsync）、`Normal`（commitではfsyncせずCloseで同期。
+クラッシュで直近commitを失い得る）、`Off`（fsyncしない。テスト用）。
+`CommitBatchDelayMicros`はグループコミットのリーダーがfsync前に待つマイクロ秒数（既定0）。
 数値上限は`-1`で無制限。
 
 旧形式のデータベースは開けない。

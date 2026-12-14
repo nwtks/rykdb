@@ -153,7 +153,7 @@ let private collectGarbage () =
 /// background compactionを有効にしたディスクのhostを一時ディレクトリで開く。
 let private withBackgroundHost (tag: string) (f: DatabaseHost -> unit) =
     withDir tag (fun dir ->
-        let host = ok (DatabaseHost.openWithBackground dir None)
+        let host = ok (DatabaseHost.openWithBackgroundWith dir None DurabilityMode.Full 0)
 
         try
             f host

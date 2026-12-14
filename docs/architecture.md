@@ -1720,6 +1720,12 @@ BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たな�
   検査は`Session.runExclusiveLoop`の文境界で行い、`ROLLBACK`は常に受け付ける。
 - BEGIN以降のSELECT / DMLは接続ローカルの`TxnState`だけを更新し、
   ホストの`writeGate`を取らない（他の接続の書き込みを待たない）。
+- autocommit DMLは`BeginImplicit` → `ExecuteLocalWithPlanCache` → `Commit` で実行する。
+  `BeginImplicit`は確定状態のカタログをそのまま使い、DBからの`Catalog.load`をしない。
+  文の実行はホストの`writeGate`を取らず、BEGINとCOMMITだけが短くgateを通る。
+  commitが競合したら文全体を新しいsnapshotで最大`MaxAutoRetries`回まで再試行し、
+  文自体のエラーでは暗黙transactionをrollbackする。
+  再試行で成功しなければ`ConflictError`を返す。
 - COMMITがwrite-write競合または書き込みバッファの上限超過で失敗した場合は
   transactionをabortして接続をtransaction外へ戻す
   （再試行してもcommitできないため。`CommitOutcome.RolledBack`）。
@@ -1735,22 +1741,25 @@ BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たな�
 ### 7.7同時実行制御
 
 読み取りは不変snapshotを掴むだけなのでロックを取らない。
-transaction外の書き込みはホストのgateで直列化する。
+autocommit DMLは文の実行をホストの`writeGate`の外で行い、BEGINとCOMMITだけを直列化する。
 
-| レイヤー       | 制御                                                                 |
-| -------------- | -------------------------------------------------------------------- |
-| 不変レコード   | snapshot参照はロック不要                                             |
-| `Session`      | transaction状態と読み取り数を接続ごとに管理                          |
-| `DatabaseHost` | 複数Session間で書き込み・BEGIN・COMMIT・ROLLBACK・DDL・Closeを直列化 |
-| `RootRuntime`  | DDLの排他と、書き込み・BEGINの共有ロック（読み取りは取らない）       |
-| MVCC           | snapshot可視性と競合検査                                             |
-| keyspace       | 論理空間を接頭辞で分離                                               |
+| レイヤー       | 制御                                                                        |
+| -------------- | --------------------------------------------------------------------------- |
+| 不変レコード   | snapshot参照はロック不要                                                    |
+| `Session`      | transaction状態と読み取り数を接続ごとに管理                                 |
+| `DatabaseHost` | BEGIN・COMMIT・ROLLBACK・DDL・Closeを直列化。DDLは書き込みtransactionを待つ |
+| `RootRuntime`  | DDLの排他と、書き込み・BEGINの共有ロック（読み取りは取らない）              |
+| MVCC           | snapshot可視性と競合検査                                                    |
+| keyspace       | 論理空間を接頭辞で分離                                                      |
 
 SELECTだけのバッチは接続間で並行実行できる。
-明示transaction内のSELECT / DMLも、ホストの`writeGate`を取らずに接続内で直列化して実行する。
+明示transaction内のSELECT / DMLも、autocommit DMLの文実行も、
+ホストの`writeGate`を取らずに実行する。
 更新は接続ローカルの`TxnState`（`Pending` / `StatsDeltas`）だけであり、
 共有するManagerを進めないため、他の接続の書き込みを待つ必要がない。
-BEGIN・COMMIT・ROLLBACK・DDL・Closeはホストの`writeGate`で直列化する。
+autocommit DMLのBEGINとCOMMIT、明示transactionのBEGIN・COMMIT・ROLLBACK、
+DDL、Closeはホストの`writeGate`で直列化する。
+長い`UPDATE` / `DELETE`の走査はgateの外で進むため、他の接続の書き込みを止めない。
 
 読み取り時はcommitted stateとVersion pinを取得する。
 状態の捕捉とpinの間にcommitが入ると、pinしたVersionのGC境界が捕捉時のsnapshotより先へ進み得る。
@@ -1774,13 +1783,17 @@ CREATE INDEXはテーブルを走査して索引エントリを作る。
 backfill中に通常の書き込みが入ると索引の追加漏れや削除漏れが起きるため、
 DDLはDBごとの`RootRuntime`で排他する。
 
-1. 排他ゲートを取得する。
-2. 文を跨いで残っている書き込み可能な明示transaction（BEGINのまま）があればDDLを拒否する。
+1. `DatabaseHost.ExecuteDdl`が`ddlPending`を立て、書き込みtransactionが居なくなるまで待つ
+   （`DdlWaitTimeoutMs`。0なら即`ConflictError`、正ならそのミリ秒数、負なら無制限）。
+   待機中は新しい書き込みtransactionの開始を拒否し、読み取り専用transactionは許す。
+   待機はホストの`writeGate`を取る前に行う（書き込みtransactionのCOMMITを止めないため）。
+2. `writeGate`を取ってから排他ゲートを取得し、念のため残存transactionを確認する。
 3. 索引keyspaceを後始末ジャーナル（`.drop-cleanup`）へ書く。
 4. 古い索引エントリのtombstoneを作る。
 5. 8192行・目安8MiBずつbackfillをコミットする。
    走査は索引列と主キーだけを復号する（`RowDml.scanByPrimaryKeyMasked`）。
 6. カタログへ索引定義を保存し、ジャーナルから索引keyspaceを外す。
+7. `ddlPending`を下ろして待機者を起こす。
 
 `ALTER TABLE ... RENAME TO` / `ALTER INDEX ... RENAME TO`はカタログだけを更新する。
 テーブル改名では暗黙UNIQUE索引も新しいテーブル名の連番へ改名し、
@@ -2409,14 +2422,24 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
   VersionCoordinatorを持たず読み取りのVersion pinもないため、compactionと並行読み取りの安全は保証しない
   （`DeferDeletes = true`が入力を起動時まで残す）。
   公開APIはbackground compaction（`Session.OpenWith`）だけを使う。
-- transaction外の書き込みとBEGIN・COMMIT・ROLLBACK・DDL・CloseはDB全体で直列化する。
-  並行書き込みのスループットは1本に制限される。
-- 文を跨ぐ書き込み可能なtransactionが残っている間、DDLは待たずに`ConflictError`になる。
+- autocommit DMLはsnapshot上で文を実行し、BEGINとCOMMITだけをDB全体で直列化する。
+  文の実行は他の接続の書き込みを待たない。
+  commit競合時は最大`MaxAutoRetries`回まで文全体を再試行する。
+- BEGIN・COMMIT・ROLLBACK・DDL・CloseはDB全体で直列化する。
+  commitの直列化により並行書き込みのスループットは1本に制限されるが、
+  長い文の走査はその区間に入らない。
+- DDLは`DdlWaitTimeoutMs`まで書き込みtransactionの終了を待つ（既定0は待たない）。
+  待機中は新しい書き込みtransactionを拒否する。
 - 長いtransaction（読み取り専用を含む）が残っている間、
   そのsnapshotより古い版はcompactionで回収されない。
 
 #### 12.2.4耐久性
 
+- `SessionOptions.DurabilityMode`は`Full`（既定、commitごとにfsync）、
+  `Normal`（commitではfsyncせずCloseで同期。クラッシュで直近commitを失い得る）、
+  `Off`（fsyncしない。テスト用）を選べる。
+- `CommitBatchDelayMicros`はグループコミットのリーダーがfsync前に待つ時間（既定0）。
+  指定すると登録済みのcommitをまとめてfsyncしやすくなる。
 - ディレクトリfsyncは標準機能だけでは実行できないため、
   新規ファイル作成やrotateの削除は電源故障で欠ける可能性がある。
 - 完全なディレクトリ同期にはプラットフォーム固有のディレクトリ操作が必要。

@@ -17,6 +17,61 @@ let private pos (fileNumber: FileNumber) (size: int) : WalState =
     { FileNumber = fileNumber; Size = size }
 
 [<Fact>]
+let ``CommitDurability: Normalはcommitで同期せずCloseで同期する`` () =
+    let mutable syncs = 0
+
+    let durable =
+        CommitDurability(
+            (fun _ ->
+                syncs <- syncs + 1
+                ret ()),
+            durabilityMode = DurabilityMode.Normal
+        )
+
+    let target = pos 50L 10
+    durable.Register target
+    ok (durable.Await target)
+    Assert.Equal(0, syncs)
+    Assert.True durable.Failure.IsNone
+    Assert.True (durable.SyncOnClose target).IsNone
+    Assert.Equal(1, syncs)
+
+[<Fact>]
+let ``CommitDurability: OffはCloseでも同期しない`` () =
+    let mutable syncs = 0
+
+    let durable =
+        CommitDurability(
+            (fun _ ->
+                syncs <- syncs + 1
+                ret ()),
+            durabilityMode = DurabilityMode.Off
+        )
+
+    let target = pos 60L 10
+    durable.Register target
+    ok (durable.Await target)
+    Assert.True (durable.SyncOnClose target).IsNone
+    Assert.Equal(0, syncs)
+
+[<Fact>]
+let ``CommitDurability: BatchDelay付きでも同期に成功する`` () =
+    let mutable syncs = 0
+
+    let durable =
+        CommitDurability(
+            (fun _ ->
+                syncs <- syncs + 1
+                ret ()),
+            batchDelayMicros = 100
+        )
+
+    let target = pos 70L 10
+    durable.Register target
+    ok (durable.Await target)
+    Assert.Equal(1, syncs)
+
+[<Fact>]
 let ``CommitDurability: 複数登録を1回のfsyncにまとめる`` () =
     let mutable syncs = 0
     let targets = ResizeArray<WalState>()

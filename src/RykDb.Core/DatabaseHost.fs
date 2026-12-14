@@ -27,6 +27,14 @@ type internal CommitOutcome =
     | CommittedUnsynced of next: TxnState * error: DbError
     | RolledBack of next: TxnState * error: DbError
 
+/// DDLのtransaction待機ループの1ステップ。
+[<RequireQualifiedAccess>]
+type private DdlWaitStep =
+    | Done
+    | Closed
+    | Timeout
+    | Wait
+
 /// 同一DBを共有する複数の `Session`（接続）のコミット状態。
 /// <remarks>
 /// 1つの `RowStore` と `TransactionManager` を全接続で共有し、
@@ -52,6 +60,8 @@ type TransactionDiagnostics =
         ConflictFloor: uint64
         /// `LastCommitted` を最後に切り詰めたGC境界。
         HistoryGcThreshold: uint64
+        /// DDLが書き込みtransactionの終了を待機中、またはDDLを実行中か。
+        DdlPending: bool
     }
 
 /// - 書き込み・BEGIN / COMMIT / ROLLBACK・DDLは `writeGate` で直列化する。
@@ -62,7 +72,14 @@ type TransactionDiagnostics =
 /// - 閉じるのは所有者だけ（`SessionPool.Close` / 単独の `Session.Close`）。
 /// - `Close` は他接続の読み取りが終わるまで待ってからストアを閉じる。
 /// </remarks>
-type internal DatabaseHost(root: string, state: Committed, ?commitDurability: CommitDurability) =
+type internal DatabaseHost
+    (
+        root: string,
+        state: Committed,
+        ?commitDurability: CommitDurability,
+        ?durabilityMode: DurabilityMode,
+        ?commitBatchDelayMicros: int
+    ) =
     /// 捕捉→pinの再試行回数の上限。
     /// 超えたら `writeGate` で書き込みを止めて捕捉し、必ず前進させる。
     [<Literal>]
@@ -73,6 +90,13 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
 
     /// 書き込み・transaction操作・Closeを直列化するロック。
     let writeGate = obj ()
+
+    /// DDL実行を直列化するロック。
+    let ddlGate = obj ()
+
+    /// 実行中または待機中のDDLがあるか（stateGateで保護）。
+    /// trueの間は新しい書き込みtransactionの開始を拒否する。
+    let mutable ddlPending = false
 
     /// 放棄された接続のtransactionのTxnId（finalizerが積む）。
     let abandoned = System.Collections.Concurrent.ConcurrentQueue<TxnId>()
@@ -86,7 +110,12 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     let durability =
         match commitDurability with
         | Some d -> d
-        | None -> CommitDurability state.Store.Engine.SyncWal
+        | None ->
+            CommitDurability(
+                state.Store.Engine.SyncWal,
+                ?durabilityMode = durabilityMode,
+                ?batchDelayMicros = commitBatchDelayMicros
+            )
 
     /// ホストのライフサイクル（Running / Closed）。
     /// 確定状態はtransactionを持たない（型で保証される）。
@@ -94,6 +123,15 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
 
     /// Close後の操作のエラー。
     let closedError () = DbError.internalError "データベースは閉じられています"
+
+    let busyError () =
+        DbError.conflict "実行中のtransactionがあります。COMMITまたはROLLBACKしてからDDLを実行してください"
+
+    let timeoutError () =
+        DbError.conflict "実行中のtransactionが終わるのを待ちましたがタイムアウトしました"
+
+    let conflictDdlError () =
+        DbError.conflict "DDLを実行中のためtransactionを開始できません。DDLの完了後にやり直してください"
 
     /// 現在のライフサイクルを読む。
     let snapshot () = lock stateGate (fun () -> lifecycle)
@@ -112,7 +150,9 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         lock stateGate (fun () ->
             match lifecycle with
             | HostLifecycle.Running _ -> lifecycle <- HostLifecycle.Running state
-            | HostLifecycle.Closed _ -> ())
+            | HostLifecycle.Closed _ -> ()
+
+            System.Threading.Monitor.PulseAll stateGate)
 
     /// 放棄されたtransactionをmanagerから外すループ。
     [<TailCall>]
@@ -433,12 +473,10 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         }
 
     /// BEGINの本体（接続ローカルの状態を作る）。
-    /// <remarks>
-    /// 読み取り専用のtransactionは `Active` に入れず、登録種別も `ReadOnlyTransaction` にする。
-    /// 書き込みをしないのでcommitの競合検査が不要で、DDLを拒否する必要もない。
-    /// snapshot登録がrepeatable readとGC境界を担う。
-    /// </remarks>
-    let beginRun
+    /// `loadCatalog` がtrueならストアからカタログを読み直す（明示BEGIN）。
+    /// 暗黙transactionは確定状態のカタログをそのまま使う（読み直しの走査を避ける）。
+    let beginRunWithCatalog
+        (loadCatalog: bool)
         (root: string)
         (abandoned: System.Collections.Concurrent.ConcurrentQueue<TxnId>)
         (publish: Committed -> unit)
@@ -449,7 +487,13 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
         current.Store.Runtime.WithShared(fun () ->
             beginTransaction root readOnly isolation current
             >>= fun (mgr, txn, registration) ->
-                match Catalog.load current.Store with
+                let loaded =
+                    if loadCatalog then
+                        Catalog.load current.Store
+                    else
+                        Ok current.Catalog
+
+                match loaded with
                 | Error e ->
                     current.Store.Runtime.Unregister registration
                     err e
@@ -459,6 +503,12 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
                     publish next
                     let nextLocal = beginLocalState fresh txn lease readOnly
                     ret (next, (nextLocal, StatementResult.Empty)))
+
+    /// 明示transactionのBEGIN本体。
+    /// 読み取り専用のtransactionは `Active` に入れず、登録種別も `ReadOnlyTransaction` にする。
+    /// 書き込みをしないのでcommitの競合検査が不要で、DDLを拒否する必要もない。
+    /// snapshot登録がrepeatable readとGC境界を担う。
+    let beginRun = beginRunWithCatalog true
 
     /// 接続のleaseを解放し、transactionの結果を確定状態へ公開する。
     let releaseAndPublish (local: TxnState) (next: ExecState) =
@@ -501,7 +551,10 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
             match snapshot () with
             | HostLifecycle.Closed _ -> None
             | HostLifecycle.Running current ->
-                lock stateGate (fun () -> lifecycle <- HostLifecycle.Closed current)
+                lock stateGate (fun () ->
+                    lifecycle <- HostLifecycle.Closed current
+                    System.Threading.Monitor.PulseAll stateGate)
+
                 Some current)
 
     /// 実行中の読み取りが終わるまで待つ。
@@ -513,12 +566,7 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     /// Close前のWALを同期し、失敗を返す。
     let syncWalOnClose (state: Committed) =
         match state.Store.Engine.WalState with
-        | Some pos ->
-            durability.Register pos
-
-            match durability.Await pos with
-            | Error e -> Some e
-            | Ok() -> None
+        | Some pos -> durability.SyncOnClose pos
         | None -> None
 
     /// 残っているtransactionをmanagerから外す。
@@ -532,6 +580,58 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
                 |> List.fold (fun m (_, txn) -> TransactionManager.abort txn m) state.Manager
 
             { state with Manager = mgr }
+
+    [<TailCall>]
+    let rec awaitDrainDdl (limits: ResultLimits) (deadline: int64 option) =
+        if limits.Cancel.IsCancellationRequested then
+            DbError.create ErrorKind.Cancelled "DDLの待機がキャンセルされました" |> err
+        else
+            let step =
+                lock stateGate (fun () ->
+                    match lifecycle with
+                    | HostLifecycle.Closed _ -> DdlWaitStep.Closed
+                    | HostLifecycle.Running current ->
+                        let current = reclaimAbandoned current
+
+                        if Map.isEmpty current.Manager.Active then
+                            DdlWaitStep.Done
+                        else
+                            let expired =
+                                match deadline with
+                                | Some d -> System.Diagnostics.Stopwatch.GetTimestamp() >= d
+                                | None -> false
+
+                            if expired then
+                                DdlWaitStep.Timeout
+                            else
+                                let waitMs =
+                                    match deadline with
+                                    | None -> 50
+                                    | Some d ->
+                                        let remaining = d - System.Diagnostics.Stopwatch.GetTimestamp()
+                                        let ms = remaining * 1000L / System.Diagnostics.Stopwatch.Frequency
+                                        int (max 1L (min 50L ms))
+
+                                System.Threading.Monitor.Wait(stateGate, waitMs) |> ignore
+                                DdlWaitStep.Wait)
+
+            match step with
+            | DdlWaitStep.Done -> ret ()
+            | DdlWaitStep.Closed -> err (closedError ())
+            | DdlWaitStep.Timeout -> err (timeoutError ())
+            | DdlWaitStep.Wait -> awaitDrainDdl limits deadline
+
+    let guardedBegin (readOnly: bool) (isolation: IsolationLevel) (current: Committed) =
+        if not readOnly && lock stateGate (fun () -> ddlPending) then
+            conflictDdlError () |> err
+        else
+            beginRun root abandoned publish readOnly isolation current
+
+    let guardedBeginImplicit (current: Committed) =
+        if lock stateGate (fun () -> ddlPending) then
+            conflictDdlError () |> err
+        else
+            beginRunWithCatalog false root abandoned publish false IsolationLevel.Snapshot current
 
     /// 現在のcommitted state（Close後は最後のstate）。
     member _.Committed =
@@ -549,6 +649,9 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
 
     /// 永続化（WALのfsync）の失敗。失敗後は全接続がエラーを返す。
     member _.DurabilityFailure = durability.Failure
+
+    /// DDLが待機中または実行中か。
+    member _.DdlPending = lock stateGate (fun () -> ddlPending)
 
     /// fsyncの失敗を回復する（最後に失敗したWAL位置を同じ手順で同期し直す）。
     /// 成功すると以後の書き込みが再び受け付けられる。Close後はエラー。
@@ -597,6 +700,50 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
     member _.ExecuteNonTransaction (local: TxnState) (limits: ResultLimits) (stmt: Statement) =
         serialized (executeStatementResultOf local limits stmt) >>= failOnDurability
 
+    /// DDLを待機バリア付きで実行する。
+    /// <remarks>
+    /// - `timeoutMs = 0` なら、書き込みtransactionが残っているときは待たずに`ConflictError`。
+    /// - 正なら、残っている書き込みtransactionが終わるまで最大`timeoutMs`ミリ秒待つ。
+    /// - 負なら、キャンセルされるまで待つ。
+    /// 待機はホストの`writeGate`を取る前に行う（書き込みtransactionのcommitを止めないため）。
+    /// `ddlPending`中は新しい書き込みtransactionの開始を拒否し、既存transactionのdrain後に
+    /// `writeGate`を取ってDDLを実行する。
+    /// </remarks>
+    member _.ExecuteDdl (local: TxnState) (limits: ResultLimits) (stmt: Statement) (timeoutMs: int64) =
+        lock ddlGate (fun () ->
+            let admitted =
+                lock stateGate (fun () ->
+                    match lifecycle with
+                    | HostLifecycle.Closed _ -> Error(closedError ())
+                    | HostLifecycle.Running current ->
+                        let current = reclaimAbandoned current
+
+                        if not (Map.isEmpty current.Manager.Active) && timeoutMs = 0L then
+                            Error(busyError ())
+                        else
+                            ddlPending <- true
+                            Ok())
+
+            match admitted with
+            | Error e -> err e
+            | Ok() ->
+                try
+                    let deadline =
+                        if timeoutMs > 0L then
+                            Some(
+                                System.Diagnostics.Stopwatch.GetTimestamp()
+                                + timeoutMs * (System.Diagnostics.Stopwatch.Frequency / 1000L)
+                            )
+                        else
+                            None
+
+                    awaitDrainDdl limits deadline
+                    >>= fun () -> serialized (executeStatementResultOf local limits stmt) >>= failOnDurability
+                finally
+                    lock stateGate (fun () ->
+                        ddlPending <- false
+                        System.Threading.Monitor.PulseAll stateGate))
+
     /// ANALYZEを二相で実行する。
     /// <remarks>
     /// 1. 読み取りsnapshot上で統計を収集する（ホストの `writeGate` を取らない）。
@@ -617,11 +764,22 @@ type internal DatabaseHost(root: string, state: Committed, ?commitDurability: Co
 
     /// 明示transactionを始める（接続ローカルの状態を返す）。
     /// 既にtransaction中なら何もしない。
+    /// DDLの待機・実行中は新しい書き込みtransactionの開始を拒否する。
     member _.Begin(local: TxnState, readOnly: bool, isolation: IsolationLevel) =
         if TxnState.inTransaction local then
             ret local
         else
-            serialized (beginRun root abandoned publish readOnly isolation)
+            serialized (guardedBegin readOnly isolation)
+            |> Result.map (fun ((nextLocal, _), _) -> nextLocal)
+
+    /// 暗黙transaction（autocommit DML）を始める。
+    /// カタログは確定状態のものをそのまま使う（DBからの読み直しは行わない）。
+    /// DDLの待機・実行中は拒否する。
+    member _.BeginImplicit(local: TxnState) =
+        if TxnState.inTransaction local then
+            ret local
+        else
+            serialized guardedBeginImplicit
             |> Result.map (fun ((nextLocal, _), _) -> nextLocal)
 
     /// COMMIT。
@@ -714,6 +872,8 @@ module internal DatabaseHost =
         (catalog: Catalog)
         (manager: TransactionManager)
         (commitDurability: CommitDurability option)
+        (durabilityMode: DurabilityMode)
+        (commitBatchDelayMicros: int)
         =
         new DatabaseHost(
             root,
@@ -724,13 +884,21 @@ module internal DatabaseHost =
                 Manager = manager
                 DeferDurability = true
             },
-            ?commitDurability = commitDurability
+            ?commitDurability = commitDurability,
+            ?durabilityMode = Some durabilityMode,
+            ?commitBatchDelayMicros = Some commitBatchDelayMicros
         )
 
-    /// 与えたストアでDBを開く。
+    /// 与えたストアでDBを開く（永続化モードとグループコミット待機を指定）。
     /// カタログ読込・DROP後始末・background workerの開始まで行う。
     /// 失敗した場合はストアを閉じる。
-    let openWithStore (root: string) (store: RowStore) (commitDurability: CommitDurability option) =
+    let private openWithStoreWith
+        (root: string)
+        (store: RowStore)
+        (commitDurability: CommitDurability option)
+        (durabilityMode: DurabilityMode)
+        (commitBatchDelayMicros: int)
+        =
         match Catalog.load store with
         | Error e ->
             RowStore.close store |> ignore
@@ -740,15 +908,26 @@ module internal DatabaseHost =
             let store, mgr = recoverStore store catalog seeded
             let manager = seedManagerAt store mgr
             RowStore.startBackground store
-            constructHost root store catalog manager commitDurability |> ret
 
-    /// background compactionを有効にして開く（公開APIの `Session` が使う）。
+            constructHost root store catalog manager commitDurability durabilityMode commitBatchDelayMicros
+            |> ret
+
+    /// background compactionを有効にして開く（永続化設定を指定）。
     /// 同じrootはプロセス内で1つしか開けない。
-    let openWithBackground (root: string) (commitDurability: CommitDurability option) =
+    let openWithBackgroundWith
+        (root: string)
+        (commitDurability: CommitDurability option)
+        (durabilityMode: DurabilityMode)
+        (commitBatchDelayMicros: int)
+        =
         result {
             let! store = RowStore.openStoreWithBackground root
-            return! openWithStore root store commitDurability
+            return! openWithStoreWith root store commitDurability durabilityMode commitBatchDelayMicros
         }
+
+    /// 与えたストアでDBを開く（既定の永続化設定）。
+    let internal openWithStore (root: string) (store: RowStore) (commitDurability: CommitDurability option) =
+        openWithStoreWith root store commitDurability DurabilityMode.Full 0
 
     /// background compactionを無効にして開く（同期compaction）。
     /// <remarks>

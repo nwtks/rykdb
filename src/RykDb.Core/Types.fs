@@ -32,6 +32,17 @@ type IsolationLevel =
     /// 読み取り依存をcommit時に検証する直列化可能。
     | Serializable
 
+/// commitの永続化モード。
+[<RequireQualifiedAccess>]
+type DurabilityMode =
+    /// コミットごとにWALをfsyncする（既定）。
+    | Full
+    /// コミットごとのfsyncはせず、Closeで同期する。
+    /// クラッシュで直近のcommitを失い得る。
+    | Normal
+    /// fsyncしない（テスト用）。クラッシュで任意のcommitを失い得る。
+    | Off
+
 /// 実行時の値。
 /// NULLは他のすべての型と区別できる特別なケースとして持つ。
 [<RequireQualifiedAccess>]

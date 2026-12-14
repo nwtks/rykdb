@@ -1267,6 +1267,42 @@ savepointは書き込み可能な明示transactionだけで使え、外や読み
 `SessionPool: SAVEPOINTはROLLBACK TOで行を戻す` /
 `SessionPool: SAVEPOINTはtransactionの外ではエラーになる`。
 
+### INV-83: autocommit DMLは文全体を再試行し、部分変更を残さない
+
+autocommitのDMLは暗黙transactionを開始し、snapshot上で文を実行してからcommitする。
+文の実行はホストの`writeGate`を取らず、BEGINとCOMMITだけが直列化される。
+
+- commitが競合したら文全体を新しいsnapshotで最大`MaxAutoRetries`回まで再試行する。
+- 文の実行がエラーになったら暗黙transactionをrollbackし、部分変更を残さない。
+- 再試行で成功しなければ`ConflictError`を返し、接続はtransaction外のまま。
+- `CommittedUnsynced`（fsync失敗）はcommit済みなので再試行しない。
+- `BeginImplicit`は確定状態のカタログをそのまま使い、DBからの`Catalog.load`をしない
+  （走査を増やさず、走査ゲート中でも開始できる）。
+
+担保: `Session.executeAutoCommitDml`、`DatabaseHost.BeginImplicit` / `beginRunWithCatalog`、
+`CommitOutcome`。
+
+回帰: `SessionPool: autocommit DMLの実行は他の接続の書き込みを止めない` /
+`Session: WithTransactionは競合したtransactionを再試行する`。
+
+### INV-84: DDLはwriteGateを取る前に書き込みtransactionを待つ
+
+DDLは実行中の書き込みtransactionが終わるのを`DdlWaitTimeoutMs`まで待つ。
+待機はホストの`writeGate`を取る前に行い、書き込みtransactionのCOMMITを止めない。
+
+- 待機・実行中は`ddlPending`がtrueで、新しい書き込みtransactionの開始を拒否する
+  （読み取り専用transactionは許す）。
+- 書き込みtransactionが居ないことを確認してから`writeGate`と`RootRuntime`排他を取る。
+- timeout 0は待たずに`ConflictError`、正はタイムアウトで`ConflictError`、負は無制限に待つ。
+- Closeされた場合は待機を解除して`InternalError`を返す。
+
+担保: `DatabaseHost.ExecuteDdl` / `Begin` / `BeginImplicit` / `publish`（`PulseAll`）、
+`Session.isDdlStatement`。
+
+回帰: `SessionPool: DDLはDdlWaitTimeoutMsまで書き込みtransactionを待つ` /
+`SessionPool: DDLの待機がタイムアウトするとConflictErrorになる` /
+`SessionPool: transaction中のDDLは他接続でConflictError`。
+
 ## 既知の未対応
 
 ### 番号の統一
