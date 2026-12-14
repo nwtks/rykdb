@@ -109,7 +109,7 @@ module internal JoinPlan =
         =
         match algorithm, kind with
         | JoinAlgorithm.HashJoin, (JoinKind.Inner | JoinKind.Cross) ->
-            if CostModel.estimateRowsWith statsOf left < CostModel.estimateRowsWith statsOf right then
+            if CostRows.estimateRowsWith statsOf left < CostRows.estimateRowsWith statsOf right then
                 HashBuildLeft
             else
                 HashBuildRight
@@ -140,7 +140,7 @@ module internal JoinPlan =
             match JoinStrategy.joinKeyPairs leftSchema rightSchema on with
             | Some strict ->
                 let stats = statsOfContext ctx
-                let leftRows = CostModel.estimateRowsWith stats left
+                let leftRows = CostRows.estimateRowsWith stats left
 
                 if leftRows > JoinStrategy.InlMaxOuterRows then
                     None

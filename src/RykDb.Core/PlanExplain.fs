@@ -233,8 +233,8 @@ module internal PlanExplain =
         match buildSide with
         | HashBuildLeft -> "HashJoin(left)"
         | HashBuildRight ->
-            let leftRows = CostModel.estimateRowsWith statsOf left
-            let rightRows = CostModel.estimateRowsWith statsOf right
+            let leftRows = CostRows.estimateRowsWith statsOf left
+            let rightRows = CostRows.estimateRowsWith statsOf right
             let buildRows = min leftRows rightRows
 
             let buildRowBytes =
@@ -493,7 +493,7 @@ module internal PlanExplain =
         | FinishCost(item, count) :: rest ->
             let taken, remaining = List.splitAt count values
             let statsOf = JoinPlan.statsOfContext item.Context
-            let rows = CostModel.estimateRowsWith statsOf item.Tree
+            let rows = CostRows.estimateRowsWith statsOf item.Tree
             let total = rows + List.sum taken
             cache.[box item.Tree] <- total
             estimatedCostLoop cache (total :: remaining) rest
@@ -517,7 +517,7 @@ module internal PlanExplain =
     let private selectivityTextOf (statsOf: string -> TableStats option) =
         function
         | Logical.Join(_, _, on, _, _) ->
-            match CostModel.joinSelectivity statsOf on with
+            match CostSelectivity.joinSelectivity statsOf on with
             | Some selectivity -> sprintf " sel=%.4g" selectivity
             | None -> ""
         | _ -> ""
@@ -528,7 +528,7 @@ module internal PlanExplain =
             ""
         else
             let statsOf = JoinPlan.statsOfContext item.Context
-            let rows = CostModel.estimateRowsWith statsOf item.Tree
+            let rows = CostRows.estimateRowsWith statsOf item.Tree
             rowsTextOf rows + selectivityTextOf statsOf item.Tree
 
     /// `Stopwatch` のタイマー値をミリ秒の表示へ変換する。

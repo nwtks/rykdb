@@ -612,7 +612,7 @@ module internal ScanPlanner =
         match Predicate.joinConjuncts predicates with
         | None -> rows
         | Some predicate ->
-            CostModel.estimateRowsWith statsOf (Logical.Filter(predicate, Logical.Scan(refName b, ScanMethod.SeqScan)))
+            CostRows.estimateRowsWith statsOf (Logical.Filter(predicate, Logical.Scan(refName b, ScanMethod.SeqScan)))
 
     /// 走査方法1つの推定行数。
     let private scanRowsOfStats
@@ -624,7 +624,7 @@ module internal ScanPlanner =
         =
         function
         | ScanMethod.PkLookup _ -> 1.0
-        | ScanMethod.PkPrefixScan(columns, _) -> CostModel.pkPrefixRowsOf (float stats.RowCount) stats columns
+        | ScanMethod.PkPrefixScan(columns, _) -> CostRows.pkPrefixRowsOf (float stats.RowCount) stats columns
         | ScanMethod.PkPrefixRangeScan _
         | ScanMethod.PkPrefixInLookup _ -> filteredRowsOf statsOf b predicates
         | ScanMethod.PkInLookup keys ->

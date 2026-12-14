@@ -560,7 +560,7 @@ module internal JoinStrategy =
         | Some keys when mixed -> JoinAlgorithm.HashJoin, Some keys, None
         | Some keys ->
             match inlLookupOf statsOf rightSchema rightTable rightTree keys with
-            | Some(target, leftIndices, rightPreds) when CostModel.estimateRowsWith statsOf leftTree <= InlMaxOuterRows ->
+            | Some(target, leftIndices, rightPreds) when CostRows.estimateRowsWith statsOf leftTree <= InlMaxOuterRows ->
                 let residual = Option.toList keys.Residual @ rightPreds |> Predicate.joinConjuncts
                 JoinAlgorithm.IndexNestedLoop target, Some { keys with Residual = residual }, Some leftIndices
             | _ -> joinFallbackOf tableOf leftTree rightTree leftSchema rightSchema keys

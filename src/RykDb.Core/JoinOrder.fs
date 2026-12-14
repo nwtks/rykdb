@@ -354,7 +354,7 @@ module internal JoinOrder =
 
     /// 辺の選択性（未設定は0.1）。
     let private selectivityOf (edge: JoinOrderEdge) =
-        edge.Selectivity |> Option.defaultValue CostModel.DefaultSelectivity
+        edge.Selectivity |> Option.defaultValue CostSelectivity.DefaultSelectivity
 
     /// 選択性を掛けて行数を求める（0行は0、それ以外は最低1行）。
     let private rowsAfterSelectivity (baseRows: float) (edges: JoinOrderEdge list) =

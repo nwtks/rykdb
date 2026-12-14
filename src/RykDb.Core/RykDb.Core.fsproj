@@ -106,6 +106,8 @@
     <Compile Include="Binder.fs" />
     <Compile Include="Logical.fs" />
     <Compile Include="CostModel.fs" />
+    <Compile Include="CostSelectivity.fs" />
+    <Compile Include="CostRows.fs" />
     <Compile Include="ScanPlanner.fs" />
     <Compile Include="JoinStrategy.fs" />
     <Compile Include="JoinOrder.fs" />

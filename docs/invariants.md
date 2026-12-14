@@ -889,7 +889,7 @@ ALTERの行の書き換えはDMLの`TableSchema.validateRow`を通らないた�
 - 別の列どうし（`t.a = t.b`）は独立な列として`1/max(NDV)`。
 - 統計が無いときは1.0（行を減らさない）。
 
-担保: `CostModel.equalityPredicateSelectivity`。
+担保: `CostSelectivity.filterSelectivity`。
 
 回帰: `SqlReference: 同じ列どうしの等値は行を減らさない見積りになる`。
 

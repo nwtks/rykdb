@@ -330,14 +330,16 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 #### 15. 論理計画
 
-| モジュール     | 役割                                   |
-| -------------- | -------------------------------------- |
-| `Binder`       | 列参照の修飾・解決                     |
-| `Logical`      | 論理代数のノード                       |
-| `CostModel`    | 統計からの選択性・行数・行幅・スピル量 |
-| `ScanPlanner`  | テーブル束縛・走査方法・走査順         |
-| `JoinStrategy` | 結合キー・結合アルゴリズム             |
-| `JoinOrder`    | Selinger DP・貪欲・bushyの結合順       |
+| モジュール        | 役割                               |
+| ----------------- | ---------------------------------- |
+| `Binder`          | 列参照の修飾・解決                 |
+| `Logical`         | 論理代数のノード                   |
+| `CostModel`       | 見積りの定数・型・共有プリミティブ |
+| `CostSelectivity` | 結合・述語・WHEREの選択性推定      |
+| `CostRows`        | 走査・論理木の行数見積り           |
+| `ScanPlanner`     | テーブル束縛・走査方法・走査順     |
+| `JoinStrategy`    | 結合キー・結合アルゴリズム         |
+| `JoinOrder`       | Selinger DP・貪欲・bushyの結合順   |
 
 #### 16. 計画構築
 
@@ -917,7 +919,7 @@ NULL数とMCVの件数は標本の割合で全体へ線形スケールする。
 数値ヒストグラムは等頻度境界（32バケット + 1境界）で、境界の間は線形補間する。
 標本統計では最小/最大・ヒストグラムの外側を 1/(SAMPLE+1) の裾として残す
 （`TableStats.SampleRows`で全件解析と区別する）。
-統計がある場合、`CostModel.estimateRowsWith`は次の値を使う。
+統計がある場合、`CostRows.estimateRowsWith`は次の値を使う。
 
 - `SeqScan`は実測行数。
 - `PkLookup`は1。`IndexLookup`は索引prefix NDVの逆数、範囲走査は数値範囲・

@@ -187,7 +187,7 @@ module internal PlanBuilderPredicates =
 
     /// 走査の推定行数を並べる。
     let private estimatesOf (scans: Logical array) (statsOf: string -> TableStats option) =
-        scans |> Array.map (CostModel.estimateRowsWith statsOf)
+        scans |> Array.map (CostRows.estimateRowsWith statsOf)
 
     /// FROMがないときだけ定数述語を残す。
     let private constantPredsFor
