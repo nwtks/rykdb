@@ -333,7 +333,7 @@ let ``RowDml.scanByIndexPrefix: 索引キーの復号に失敗しても走査を
                 SstEntry.make secondPhysical 2UL (Some [||])
             |]
 
-        let f = ok (FileMetaData.writeSstable dir 10L 0 0.01 2 entries)
+        let f = ok (writeSstable dir 10L 0 0.01 2 entries)
 
         let engine =
             { engine with

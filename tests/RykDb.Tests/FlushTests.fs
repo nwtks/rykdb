@@ -11,13 +11,24 @@ open RykDb.TestHelpers
 let private memWithOneRow () =
     Memtable.insert (Entry.put (intKey 1) 1UL (intRow 1)) Memtable.Empty
 
+let private flush (dir: string) (manifestNumber: ManifestNumber) (version: Version) (mem: Memtable) (wal: WalState) =
+    Flush.flushWithOptions
+        dir
+        manifestNumber
+        version
+        mem
+        wal
+        BlockCompression.None
+        (BclStorageSync.Instance :> IStorageSync)
+        None
+
 [<Fact>]
 let ``Flush.flush: SSTableを書き、MANIFESTとWALを進める`` () =
     withDir "flush-applied" (fun dir ->
         let version, manifestNumber = ok (Manifest.openVerified dir)
         let wal = { FileNumber = 1L; Size = 0L }
 
-        match Flush.flush dir manifestNumber version (memWithOneRow ()) wal with
+        match flush dir manifestNumber version (memWithOneRow ()) wal with
         | Flush.Outcome.Flushed(flushedVersion, flushedManifestNumber, newWal) ->
             Assert.Equal<ManifestNumber>(manifestNumber, flushedManifestNumber)
             Assert.Equal<FileNumber list>([ 1L ], Version.allFiles flushedVersion |> List.map _.FileNumber)
@@ -37,7 +48,7 @@ let ``Flush.flush: MANIFESTへ追記できないときは出力SSTを残さな�
         System.IO.Directory.GetFiles(dir, "MANIFEST-*")
         |> Array.iter System.IO.File.Delete
 
-        match Flush.flush dir manifestNumber version (memWithOneRow ()) wal with
+        match flush dir manifestNumber version (memWithOneRow ()) wal with
         | Flush.Outcome.NotFlushed(bumped, error) ->
             Assert.Equal<int64>(2L, bumped.NextFileNumber)
             Assert.Equal<ErrorKind>(ErrorKind.CorruptionError, error.Kind)
@@ -53,7 +64,7 @@ let ``Flush.flush: WAL切り替えに失敗してもMANIFEST反映済みのVersi
         // 次のWAL番号2をディレクトリで塞ぎ、Wal.createを失敗させる。
         System.IO.Directory.CreateDirectory(Wal.path dir 2L) |> ignore
 
-        match Flush.flush dir manifestNumber version (memWithOneRow ()) wal with
+        match flush dir manifestNumber version (memWithOneRow ()) wal with
         | Flush.Outcome.FlushedWithRotateError(flushedVersion, flushedManifestNumber, error) ->
             Assert.Equal<ManifestNumber>(manifestNumber, flushedManifestNumber)
             Assert.Equal<FileNumber list>([ 1L ], Version.allFiles flushedVersion |> List.map _.FileNumber)
@@ -67,6 +78,6 @@ let ``Flush.flush: 空のmemtableは何もしない`` () =
     withDir "flush-empty" (fun dir ->
         let version, manifestNumber = ok (Manifest.openVerified dir)
 
-        match Flush.flush dir manifestNumber version Memtable.Empty { FileNumber = 1L; Size = 0L } with
+        match flush dir manifestNumber version Memtable.Empty { FileNumber = 1L; Size = 0L } with
         | Flush.Outcome.Nothing -> ()
         | other -> failActual "Nothing ではない" other)

@@ -272,17 +272,42 @@ module internal Compaction =
         | Sequence current -> current, Sequence(current + 1L)
         | Allocator allocate as supply -> allocate (), supply
 
+    /// compaction出力の書き出し設定。
+    type private WriteOptions =
+        {
+            Compression: BlockCompression
+            Sync: IStorageSync
+            Cache: BlockCache option
+        }
+
+    /// 既定の書き出し設定（無圧縮・BCL同期・キャッシュなし）。
+    let private defaultWriteOptions =
+        {
+            Compression = BlockCompression.None
+            Sync = BclStorageSync.Instance :> IStorageSync
+            Cache = None
+        }
+
     /// 溜めたチャンクを1ファイルとして書き出す。
-    let private flushChunk (dir: string) (options: CompactionOptions) (plan: CompactionPlan) (fileNumber: FileNumber) =
+    let private flushChunk
+        (dir: string)
+        (options: CompactionOptions)
+        (write: WriteOptions)
+        (plan: CompactionPlan)
+        (fileNumber: FileNumber)
+        =
         function
         | [] -> ret None
         | chunk ->
-            FileMetaData.writeSstable
+            FileMetaData.writeSstableWithOptions
                 dir
                 fileNumber
                 plan.OutputLevel
                 options.BloomFalsePositiveRate
                 (List.length chunk)
+                write.Compression
+                write.Sync
+                write.Cache
                 (List.rev chunk)
             |> Result.map Some
 
@@ -335,12 +360,13 @@ module internal Compaction =
     let private flushAndAdd
         (dir: string)
         (options: CompactionOptions)
+        (write: WriteOptions)
         (plan: CompactionPlan)
         (fileNumber: FileNumber)
         (chunk: SstEntry list)
         (added: FileMetaData list)
         =
-        match flushChunk dir options plan fileNumber chunk with
+        match flushChunk dir options write plan fileNumber chunk with
         | Error e ->
             deleteCompactOutputs dir added
             err e
@@ -351,6 +377,7 @@ module internal Compaction =
     let rec private pump
         (dir: string)
         (options: CompactionOptions)
+        (write: WriteOptions)
         (plan: CompactionPlan)
         (activeSnapshot: uint64)
         (supply: FileNumberSupply)
@@ -375,7 +402,7 @@ module internal Compaction =
             | Ok NextGroupDone ->
                 let fileNumber, _ = takeFileNumber supply
 
-                match flushAndAdd dir options plan fileNumber chunk added with
+                match flushAndAdd dir options write plan fileNumber chunk added with
                 | Error e -> err e
                 | Ok added' -> ret (finish plan allInputs added' droppedVersions droppedTombstones)
             | Ok(NextGroup(kept, dropped, tombstones, rest)) ->
@@ -385,12 +412,13 @@ module internal Compaction =
                 if shouldSplitChunkOf options chunk chunkBytes keptBytes then
                     let fileNumber, supply = takeFileNumber supply
 
-                    match flushAndAdd dir options plan fileNumber chunk added with
+                    match flushAndAdd dir options write plan fileNumber chunk added with
                     | Error e -> err e
                     | Ok added' ->
                         pump
                             dir
                             options
+                            write
                             plan
                             activeSnapshot
                             supply
@@ -407,6 +435,7 @@ module internal Compaction =
                     pump
                         dir
                         options
+                        write
                         plan
                         activeSnapshot
                         supply
@@ -424,6 +453,7 @@ module internal Compaction =
     let private runPump
         (dir: string)
         (options: CompactionOptions)
+        (write: WriteOptions)
         (plan: CompactionPlan)
         (activeSnapshot: uint64)
         (supply: FileNumberSupply)
@@ -434,7 +464,7 @@ module internal Compaction =
         let dropTombstones = plan.OutputLevel >= options.DropTombstonesBelowLevel
 
         try
-            pump dir options plan activeSnapshot supply shouldStop allInputs dropTombstones merge [] 0L [] 0 0
+            pump dir options write plan activeSnapshot supply shouldStop allInputs dropTombstones merge [] 0L [] 0 0
         finally
             SstMerge.dispose merge
 
@@ -547,6 +577,7 @@ module internal Compaction =
     let private runOpenedScans
         (dir: string)
         (options: CompactionOptions)
+        (write: WriteOptions)
         (plan: CompactionPlan)
         (activeSnapshot: uint64)
         (supply: FileNumberSupply)
@@ -558,7 +589,7 @@ module internal Compaction =
         | Some scans ->
             result {
                 let! merge = openMerge scans
-                return! runPump dir options plan activeSnapshot supply shouldStop allInputs merge
+                return! runPump dir options write plan activeSnapshot supply shouldStop allInputs merge
             }
 
     /// 選択したレベルのcompactionを実行する。
@@ -566,6 +597,7 @@ module internal Compaction =
         (dir: string)
         (version: Version)
         (options: CompactionOptions)
+        (write: WriteOptions)
         (plan: CompactionPlan)
         (activeSnapshot: uint64)
         (supply: FileNumberSupply)
@@ -575,7 +607,7 @@ module internal Compaction =
         result {
             let! inputs, nextFiles = selectInputs version plan.Level options.MaxInputFiles
             let! opened = openInputs openScan shouldStop [] (inputs @ nextFiles)
-            return! runOpenedScans dir options plan activeSnapshot supply shouldStop (inputs @ nextFiles) opened
+            return! runOpenedScans dir options write plan activeSnapshot supply shouldStop (inputs @ nextFiles) opened
         }
 
     /// 1回のLeveled compactionを行う（ストリーミング）。
@@ -590,20 +622,21 @@ module internal Compaction =
         (dir: string)
         (version: Version)
         (options: CompactionOptions)
+        (write: WriteOptions)
         (activeSnapshot: uint64)
         (supply: FileNumberSupply)
         (openScan: FileMetaData -> Result<SstScan, DbError>)
         (shouldStop: unit -> bool)
         =
         match pickCompaction options version with
-        | Some plan -> compactPlan dir version options plan activeSnapshot supply openScan shouldStop
+        | Some plan -> compactPlan dir version options write plan activeSnapshot supply openScan shouldStop
         | None -> ret EmptyCompactResult
 
-    /// バックグラウンドcompaction。
+    /// バックグラウンドcompaction（書き出し設定を指定する）。
     /// ファイル番号は [allocateFileNumber] から取得する。
     /// `shouldStop` がtrueを返したら、作成済みの出力を削除し、
     /// 入力の走査を閉じて空の結果を返す（MANIFESTには何も書かない）。
-    let compactWith
+    let compactWithConfig
         (dir: string)
         (version: Version)
         (options: CompactionOptions)
@@ -611,17 +644,37 @@ module internal Compaction =
         (openScan: FileMetaData -> Result<SstScan, DbError>)
         (allocateFileNumber: unit -> FileNumber)
         (shouldStop: unit -> bool)
+        (compression: BlockCompression)
+        (sync: IStorageSync)
+        (cache: BlockCache option)
         =
-        runCompact dir version options activeSnapshot (Allocator allocateFileNumber) openScan shouldStop
+        let write =
+            {
+                Compression = compression
+                Sync = sync
+                Cache = cache
+            }
 
-    /// 同期compaction。
+        runCompact dir version options write activeSnapshot (Allocator allocateFileNumber) openScan shouldStop
+
+    /// 同期compaction（書き出し設定を指定する）。
     /// ファイル番号は [nextFileNumber] から1ずつ採番する。
-    let compact
+    let compactSyncWithConfig
         (dir: string)
         (version: Version)
         (options: CompactionOptions)
         (activeSnapshot: uint64)
         (nextFileNumber: FileNumber)
         (openScan: FileMetaData -> Result<SstScan, DbError>)
+        (compression: BlockCompression)
+        (sync: IStorageSync)
+        (cache: BlockCache option)
         =
-        runCompact dir version options activeSnapshot (Sequence nextFileNumber) openScan (fun () -> false)
+        let write =
+            {
+                Compression = compression
+                Sync = sync
+                Cache = cache
+            }
+
+        runCompact dir version options write activeSnapshot (Sequence nextFileNumber) openScan (fun () -> false)

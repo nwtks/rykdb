@@ -21,6 +21,8 @@
     <Compile Include="Writer.fsi" />
     <Compile Include="Writer.fs" />
     <Compile Include="Serialization.fs" />
+    <Compile Include="BlockCache.fs" />
+    <Compile Include="StorageSync.fs" />
     <Compile Include="KeyCodec.fs" />
     <!-- 4. ストレージ -->
     <Compile Include="Memtable.fsi" />
@@ -158,6 +160,7 @@
     <Compile Include="Engine.fs" />
     <!-- 25. ホスト -->
     <Compile Include="CommitDurability.fs" />
+    <Compile Include="Backup.fs" />
     <Compile Include="DatabaseHost.fs" />
     <!-- 26. 接続 -->
     <Compile Include="Session.fs" />

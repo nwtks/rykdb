@@ -19,7 +19,7 @@ let private mkSst (dir: string) (num: int64) (level: int) (entries: Entry list) 
         |> List.map (fun e -> SstEntry.make e.Key e.SeqNo e.Value)
         |> List.toArray
 
-    FileMetaData.writeSstable dir num level 0.01 sstEntries.Length sstEntries |> ok
+    writeSstable dir num level 0.01 sstEntries.Length sstEntries |> ok
 
 /// SSTableの本文を書き換え、メタデータ・Footerのチェックサムを合わせ直す。
 /// 「開けるが中身が壊れたファイル」を作る

@@ -104,15 +104,71 @@ module internal SstableWriter =
                 block.[length + 3] <- byte (sum >>> 24 &&& 0xFFu)
                 block)
 
+    /// ブロック本体を圧縮し、(codec, payload) を返す。
+    /// 圧縮後の方が大きければ codec=0（無圧縮）にフォールバックする。
+    let private compressedBlockOf (compression: BlockCompression) (inner: byte array) =
+        if compression = BlockCompression.None then
+            0uy, inner
+        else
+            let codec, compressed =
+                let writeWith (stream: System.IO.Stream) =
+                    stream.Write(inner, 0, inner.Length)
+                    stream.Dispose()
+
+                match compression with
+                | BlockCompression.Deflate ->
+                    let ms = new System.IO.MemoryStream()
+
+                    writeWith (
+                        new System.IO.Compression.DeflateStream(
+                            ms,
+                            System.IO.Compression.CompressionLevel.Fastest,
+                            true
+                        )
+                    )
+                    |> ignore
+
+                    1uy, ms.ToArray()
+                | BlockCompression.Brotli ->
+                    let ms = new System.IO.MemoryStream()
+
+                    writeWith (
+                        new System.IO.Compression.BrotliStream(ms, System.IO.Compression.CompressionLevel.Fastest, true)
+                    )
+                    |> ignore
+
+                    2uy, ms.ToArray()
+                | BlockCompression.None -> 0uy, inner
+
+            let overhead = 1 + Writer.varintLength (uint64 inner.Length)
+
+            if compressed.Length + overhead >= inner.Length then
+                0uy, inner
+            else
+                codec, compressed
+
+    /// v7のデータブロック囲み `[codec:u8][uncompressedLen:varint][payload]` を作る。
+    let private encodeBlock (compression: BlockCompression) (inner: byte array) =
+        let codec, payload = compressedBlockOf compression inner
+
+        Writer.build
+            [
+                Writer.writeByte codec
+                Writer.varint (uint64 inner.Length)
+                Writer.writeBytes payload
+            ]
+
     /// ブロックをストリームへ書き出し、索引要素を返す。
     let private writeBlock
         (stream: System.IO.Stream)
+        (compression: BlockCompression)
         (offset: int)
         (indexEntries: SstIndexEntry list)
         (entries: SstEntry array)
         =
         buildBlock entries
-        >>= fun data ->
+        >>= fun inner ->
+            let data = encodeBlock compression inner
             let nextOffset = int64 offset + int64 data.Length
 
             if nextOffset > int64 System.Int32.MaxValue then
@@ -143,6 +199,7 @@ module internal SstableWriter =
     /// 残っているブロックを書き出し、(データ長, 索引) を返す。
     let private flushPendingBlock
         (stream: System.IO.Stream)
+        (compression: BlockCompression)
         (offset: int)
         (indexEntries: SstIndexEntry list)
         (entries: SstEntry list)
@@ -150,7 +207,10 @@ module internal SstableWriter =
         if List.isEmpty entries then
             ret (offset, indexEntries)
         else
-            entries |> List.rev |> List.toArray |> writeBlock stream offset indexEntries
+            entries
+            |> List.rev
+            |> List.toArray
+            |> writeBlock stream compression offset indexEntries
 
     /// メタ（先頭・末尾キー）を符号化する。
     let private metaBytesOf (firstKey: byte array option) (lastKey: byte array option) =
@@ -239,6 +299,7 @@ module internal SstableWriter =
     /// ブロック列・Bloom・索引・フッターを書き出し、結果を返す。
     let private finishWrite
         (stream: System.IO.Stream)
+        (compression: BlockCompression)
         (bloom: BloomFilter.BloomBuilder)
         (firstKey: byte array option)
         (lastKey: byte array option)
@@ -248,7 +309,7 @@ module internal SstableWriter =
         (indexEntries: SstIndexEntry list)
         (entries: SstEntry list)
         =
-        flushPendingBlock stream offset indexEntries entries
+        flushPendingBlock stream compression offset indexEntries entries
         >>= fun (dataSize, indexEntries) ->
             buildTail bloom count firstKey lastKey dataSize indexEntries
             >>= fun tail ->
@@ -268,6 +329,7 @@ module internal SstableWriter =
     [<TailCall>]
     let rec private writeLoop
         (stream: System.IO.Stream)
+        (compression: BlockCompression)
         (bloom: BloomFilter.BloomBuilder)
         (e: System.Collections.Generic.IEnumerator<SstEntry>)
         (firstKey: byte array option)
@@ -281,9 +343,14 @@ module internal SstableWriter =
         (entries: SstEntry list)
         =
         if blockCount >= EntriesPerBlock then
-            match entries |> List.rev |> List.toArray |> writeBlock stream offset indexEntries with
+            match
+                entries
+                |> List.rev
+                |> List.toArray
+                |> writeBlock stream compression offset indexEntries
+            with
             | Ok(nextOffset, indexEntries') ->
-                writeLoop stream bloom e firstKey lastKey maxSeqNo count 0 nextOffset indexEntries' prev []
+                writeLoop stream compression bloom e firstKey lastKey maxSeqNo count 0 nextOffset indexEntries' prev []
             | Error e -> err e
         elif e.MoveNext() then
             let item = e.Current
@@ -294,6 +361,7 @@ module internal SstableWriter =
             | _ ->
                 writeLoop
                     stream
+                    compression
                     bloom
                     e
                     (match firstKey with
@@ -308,9 +376,9 @@ module internal SstableWriter =
                     (Some item)
                     (item :: entries)
         else
-            finishWrite stream bloom firstKey lastKey maxSeqNo count offset indexEntries entries
+            finishWrite stream compression bloom firstKey lastKey maxSeqNo count offset indexEntries entries
 
-    /// エントリ列をSSTable v6としてstreamに書き出し、書き込んだ結果を返す。
+    /// エントリ列をSSTable v7としてstreamに書き出し、書き込んだ結果を返す。
     /// <remarks>
     /// 入力は `seq` で1回だけ列挙する（memtableのflushが全件を配列にしないため）。
     /// キー順であることの検証は書き込みと同時に行う（失敗時は呼び出し側が部分ファイルを消す）。
@@ -319,12 +387,13 @@ module internal SstableWriter =
     /// 実件数がこれを超えてもfalse negativeは出ない（誤検出率が上がるだけ）。
     /// I/O例外は呼び出し側の `protect` が処理する。
     /// </remarks>
-    let writeTo
+    let writeToWithCompression
         (stream: System.IO.Stream)
+        (blockCompression: BlockCompression)
         (bloomFalsePositiveRate: float)
         (expectedEntries: int)
         (entries: SstEntry seq)
         =
         let bloom = BloomFilter.BloomBuilder(max 1 expectedEntries, bloomFalsePositiveRate)
         use e = entries.GetEnumerator()
-        writeLoop stream bloom e None None 0UL 0L 0 0 [] None []
+        writeLoop stream blockCompression bloom e None None 0UL 0L 0 0 [] None []

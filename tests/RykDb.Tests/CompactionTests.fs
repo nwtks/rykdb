@@ -15,7 +15,7 @@ let private mkSst (dir: string) (num: int64) (level: int) (entries: Entry list) 
         |> List.map (fun e -> SstEntry.make e.Key e.SeqNo e.Value)
         |> List.toArray
 
-    FileMetaData.writeSstable dir num level 0.01 sstEntries.Length sstEntries |> ok
+    writeSstable dir num level 0.01 sstEntries.Length sstEntries |> ok
 
 /// 書いたSSTableを開く（検証用。値は復号する）。
 let private openBack (dir: string) (f: FileMetaData) =
@@ -36,9 +36,49 @@ let private pickFirstLevel =
         MaxLevelBytes = Array.create Levels.Count 0L
     }
 
+let private compact
+    (dir: string)
+    (version: Version)
+    (options: CompactionOptions)
+    (activeSnapshot: uint64)
+    (nextFileNumber: FileNumber)
+    (openScan: FileMetaData -> Result<SstScan, DbError>)
+    =
+    Compaction.compactSyncWithConfig
+        dir
+        version
+        options
+        activeSnapshot
+        nextFileNumber
+        openScan
+        BlockCompression.None
+        (BclStorageSync.Instance :> IStorageSync)
+        None
+
+let private compactWith
+    (dir: string)
+    (version: Version)
+    (options: CompactionOptions)
+    (activeSnapshot: uint64)
+    (openScan: FileMetaData -> Result<SstScan, DbError>)
+    (allocateFileNumber: unit -> FileNumber)
+    (shouldStop: unit -> bool)
+    =
+    Compaction.compactWithConfig
+        dir
+        version
+        options
+        activeSnapshot
+        openScan
+        allocateFileNumber
+        shouldStop
+        BlockCompression.None
+        (BclStorageSync.Instance :> IStorageSync)
+        None
+
 /// 1回compactして結果だけ返す。
 let private compactAll (dir: string) (version: Version) (activeSnapshot: uint64) (options: CompactionOptions) =
-    ok (Compaction.compact dir version options activeSnapshot 100L (openBackRaw dir))
+    ok (compact dir version options activeSnapshot 100L (openBackRaw dir))
 
 let private entryOf (i: int) =
     Entry.put (intKey i) (uint64 i) (intRow i)
@@ -118,7 +158,7 @@ let ``Compaction.compactWith: 停止したら出力を残さず入力の走査�
             checks.Value > 2
 
         let result, _ =
-            Compaction.compactWith dir version options 0UL (openBackRaw dir) (fun () -> 900L) shouldStop
+            compactWith dir version options 0UL (openBackRaw dir) (fun () -> 900L) shouldStop
             |> ok
 
         Assert.Equal(3, checks.Value)
@@ -172,7 +212,7 @@ let ``Compaction.compactWith: 同一キーのグループ途中でも停止で�
             checks.Value > 2
 
         let result, _ =
-            Compaction.compactWith dir version options 0UL (openBackRaw dir) (fun () -> 900L) shouldStop
+            compactWith dir version options 0UL (openBackRaw dir) (fun () -> 900L) shouldStop
             |> ok
 
         Assert.Empty result.Added
@@ -675,7 +715,7 @@ let ``Compaction.compact: 出力の書き込みに失敗したらErrorを返す`
         let version = Version.addFile f Version.Empty
         // 存在しないディレクトリを出力先にする → 書き込みがIoErrorで失敗する
         let missing = System.IO.Path.Combine(dir, "missing")
-        let r = Compaction.compact missing version pickFirstLevel 0UL 100L (openBackRaw dir)
+        let r = compact missing version pickFirstLevel 0UL 100L (openBackRaw dir)
         expectErrorKind ErrorKind.IoError "書き込み失敗は IoError になる" r
         // 入力ファイルは消さない（削除は呼び出し側の責務）
         Assert.True(System.IO.File.Exists(FileMetaData.path dir 10L)))
@@ -686,7 +726,7 @@ let ``Compaction.compact: 入力の読み込みに失敗したらそのエラー
         let f = fmd 10L 1 1 1
         let version = Version.addFile f Version.Empty
         let broken (_: FileMetaData) = err (DbError.corruption "壊れたSSTable")
-        let r = Compaction.compact dir version pickFirstLevel 0UL 100L broken
+        let r = compact dir version pickFirstLevel 0UL 100L broken
         expectErrorKind ErrorKind.CorruptionError "読み込みエラーはそのまま伝播する" r)
 
 [<Fact>]
@@ -720,5 +760,5 @@ let ``Compaction.compact: Smallest > Largestの入力はCorruptionErrorになる
                 L0CompactionTrigger = 1
             }
 
-        let r = Compaction.compact dir version options 0UL 100L (openBackRaw dir)
+        let r = compact dir version options 0UL 100L (openBackRaw dir)
         expectErrorKind ErrorKind.CorruptionError "壊れたキー範囲は CorruptionError になる" r)

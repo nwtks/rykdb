@@ -124,6 +124,41 @@ module internal RowDml =
         KeyBuilder.ofValues key
         >>= fun bytes -> getByPrimaryKeyBytesWithTxnMask store schema bytes mask visible txn
 
+    /// 複数の符号化済み主キーで既存行を列マスク付きで取り出す。
+    /// transactionの未commit行を優先し、無いキーだけをストレージへまとめて引く。
+    let getManyByPrimaryKeyBytesWithTxnMask
+        (store: RowStore)
+        (schema: TableSchema)
+        (keys: byte array array)
+        (mask: bool array)
+        (visible: uint64 option)
+        (txn: Transaction)
+        =
+        let keyspace = tableSpace schema
+        let results = Array.zeroCreate<Row option> keys.Length
+
+        let missing =
+            keys
+            |> Array.mapi (fun i key ->
+                match Transaction.tryFind keyspace key txn with
+                | Some slot ->
+                    results.[i] <- maskedSlotRowOf mask slot
+                    None
+                | None ->
+                    Transaction.recordReadKey keyspace key txn
+                    Some(i, key))
+            |> Array.choose id
+
+        if Array.isEmpty missing then
+            ret results
+        else
+            let missingKeys = missing |> Array.map snd
+
+            RowStore.getManyAtMasked keyspace missingKeys mask visible store
+            |> Result.map (fun rows ->
+                missing |> Array.iteri (fun j (i, _) -> results.[i] <- rows.[j])
+                results)
+
     /// 幅ぶんのUnloaded行を作る。
     let private unloadedRowOf (width: int) = Array.create width SqlValue.Unloaded
 

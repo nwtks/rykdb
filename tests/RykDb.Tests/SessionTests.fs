@@ -141,6 +141,8 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
         member _.WalState = inner.WalState
         member _.LastFlushError = inner.LastFlushError
         member _.Diagnostics = inner.Diagnostics
+        member _.SyncBackend = inner.SyncBackend
+        member _.BackgroundFlushEnabled = inner.BackgroundFlushEnabled
         member _.SyncWal position = inner.SyncWal position
         member _.Verify() = inner.Verify()
 
@@ -149,6 +151,8 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
             |> Result.map (fun (next, error) -> GatedEngine(gates, next) :> IStorageEngine, error)
 
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
+
+        member _.GetManyMasked keys mask visible = inner.GetManyMasked keys mask visible
 
         member _.ScanAtValues startKey limit visible needsValues =
             if gates.ShouldBlockScan startKey then
@@ -205,6 +209,8 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
             inner.FlushIfNeeded allocate
             |> Result.map (fun (next, flushed) -> GatedEngine(gates, next) :> IStorageEngine, flushed)
 
+        member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
+
         member _.MaybeFlush() =
             inner.MaybeFlush()
             |> Result.map (fun (next, error) -> GatedEngine(gates, next) :> IStorageEngine, error)
@@ -257,6 +263,8 @@ type private ThrowingEngine(gate: ThrowingGate, inner: IStorageEngine) =
         member _.WalState = inner.WalState
         member _.LastFlushError = inner.LastFlushError
         member _.Diagnostics = inner.Diagnostics
+        member _.SyncBackend = inner.SyncBackend
+        member _.BackgroundFlushEnabled = inner.BackgroundFlushEnabled
         member _.SyncWal position = inner.SyncWal position
         member _.Verify() = inner.Verify()
 
@@ -269,6 +277,12 @@ type private ThrowingEngine(gate: ThrowingGate, inner: IStorageEngine) =
                 failwith "test: engine read failure"
 
             inner.GetAtMasked key mask visible
+
+        member _.GetManyMasked keys mask visible =
+            if gate.Armed then
+                failwith "test: engine read failure"
+
+            inner.GetManyMasked keys mask visible
 
         member _.ScanAtValues startKey limit visible needsValues =
             if gate.Armed then
@@ -314,6 +328,8 @@ type private ThrowingEngine(gate: ThrowingGate, inner: IStorageEngine) =
         member _.FlushIfNeeded allocate =
             inner.FlushIfNeeded allocate
             |> Result.map (fun (next, flushed) -> ThrowingEngine(gate, next) :> IStorageEngine, flushed)
+
+        member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
 
         member _.MaybeFlush() =
             inner.MaybeFlush()

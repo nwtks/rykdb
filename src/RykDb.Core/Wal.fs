@@ -260,28 +260,15 @@ module internal Wal =
     /// Sessionのグループコミットで、複数のcommitを1回のfsyncにまとめるために使う。
     let appendDeferred = appendCore false
 
-    /// 既存のWALファイルを開いてfsyncする。
-    let private syncCore (walPath: string) =
-        protect (fun () ->
-            use fs =
-                new System.IO.FileStream(
-                    walPath,
-                    System.IO.FileMode.Open,
-                    System.IO.FileAccess.ReadWrite,
-                    System.IO.FileShare.ReadWrite
-                )
-
-            fs.Flush true)
-
     /// WALの現在位置までfsyncする。
     /// rotateで古いWALが削除済みの場合は、削除前に同期済みなので成功として扱う。
-    let sync (dir: string) (state: WalState) =
+    let syncWithBackend (dir: string) (state: WalState) (backend: IStorageSync) =
         let walPath = path dir state.FileNumber
 
         if not (System.IO.File.Exists walPath) then
             ret ()
         else
-            match syncCore walPath with
+            match backend.SyncFile walPath with
             | Error _ when not (System.IO.File.Exists walPath) -> ret ()
             | result -> result
 
@@ -438,8 +425,8 @@ module internal Wal =
             else
                 [])
 
-    /// WALファイルを作る（v2のファイルヘッダーを書いてfsyncする）。
-    let create (dir: string) (fileNumber: FileNumber) =
+    /// WALファイルを作る（v2のファイルヘッダーを書いてfsyncし、ディレクトリも同期する）。
+    let createWithBackend (dir: string) (fileNumber: FileNumber) (backend: IStorageSync) =
         protect (fun () ->
             use fs =
                 new System.IO.FileStream(
@@ -451,12 +438,15 @@ module internal Wal =
 
             let header = header ()
             fs.Write(header, 0, header.Length)
-            fs.Flush true
+            fs.Flush true)
 
-            {
-                FileNumber = fileNumber
-                Size = int64 header.Length
-            })
+        >>= fun () ->
+            backend.SyncDirectory dir
+            |> Result.map (fun () ->
+                {
+                    FileNumber = fileNumber
+                    Size = int64 (header ()).Length
+                })
 
     /// 新しいWALファイル番号に切り替える（flush後に呼ぶ）。
     let rotate (state: WalState) =

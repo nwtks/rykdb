@@ -90,6 +90,16 @@ type StorageDiagnostics =
         LastCompactionError: DbError option
         /// 検疫ディレクトリ（.orphans）のファイル数。
         OrphanFileCount: int
+        /// ブロックキャッシュのヒット数。
+        CacheHits: int64
+        /// ブロックキャッシュのミス数。
+        CacheMisses: int64
+        /// ブロックキャッシュの追い出し数。
+        CacheEvictions: int64
+        /// ブロックキャッシュが保持しているバイト数。
+        CacheBytes: int64
+        /// ブロックキャッシュの上限バイト数。
+        CacheCapacityBytes: int64
     }
 
 /// `Session.Verify()` の結果。
@@ -761,6 +771,44 @@ type internal DatabaseHost
             | None, Some e -> err e
             | None, None -> ret ()
 
+    /// 確定済み内容を新しいディレクトリへオンラインバックアップする。
+    /// writeGate中にflushし、VersionをpinしてからSSTableをコピーする。
+    member _.BackupTo(targetDir: string) =
+        lock writeGate (fun () ->
+            match snapshot () with
+            | HostLifecycle.Closed _ -> err (closedError ())
+            | HostLifecycle.Running current ->
+                let current = reclaimAbandoned current
+                let store, lease = RowStore.acquireSnapshot current.Store
+
+                try
+                    RowStore.flushNow store
+                    >>= fun (flushedStore, flushError) ->
+                        let next = { current with Store = flushedStore }
+                        publish next
+
+                        match flushError with
+                        | Some e -> err e
+                        | None ->
+                            let version, pinLease =
+                                match next.Store.Host with
+                                | Some coordinator ->
+                                    let state, pin = coordinator.AcquireCall()
+                                    state.Version, Some pin
+                                | None -> flushedStore.Engine.PublishedState.Version, None
+
+                            try
+                                Backup.backupHost
+                                    root
+                                    version
+                                    next.Manager.LastCommitSeqNo
+                                    targetDir
+                                    flushedStore.Engine.SyncBackend
+                            finally
+                                pinLease |> Option.iter _.Dispose()
+                finally
+                    lease.Dispose())
+
     /// DDLを待機バリア付きで実行する。
     /// <remarks>
     /// - `timeoutMs = 0` なら、書き込みtransactionが残っているときは待たずに`ConflictError`。
@@ -973,16 +1021,22 @@ module internal DatabaseHost =
             constructHost root store catalog manager commitDurability durabilityMode commitBatchDelayMicros
             |> ret
 
-    /// background compactionを有効にして開く（永続化設定を指定）。
+    /// background compactionを有効にして開く（永続化設定とエンジン設定を指定）。
     /// 同じrootはプロセス内で1つしか開けない。
-    let openWithBackgroundWith
+    let openWithBackgroundWithOptions
         (root: string)
         (commitDurability: CommitDurability option)
         (durabilityMode: DurabilityMode)
         (commitBatchDelayMicros: int)
+        (engineOptions: StorageEngineOpenOptions)
         =
         result {
-            let! store = RowStore.openStoreWithBackground root
+            let storeOptions =
+                { RowStoreOptions.Background with
+                    EngineOptions = engineOptions
+                }
+
+            let! store = RowStore.openStoreWithBackgroundOptions storeOptions root
             return! openWithStoreWith root store commitDurability durabilityMode commitBatchDelayMicros
         }
 
@@ -990,14 +1044,18 @@ module internal DatabaseHost =
     let internal openWithStore (root: string) (store: RowStore) (commitDurability: CommitDurability option) =
         openWithStoreWith root store commitDurability DurabilityMode.Full 0
 
-    /// background compactionを無効にして開く（同期compaction）。
-    /// <remarks>
-    /// テスト・ベンチ専用。VersionCoordinatorを持たないため読み取りのVersion pinがなく、
-    /// compactionと並行読み取りの安全は保証しない（`DeferDeletes` が入力を起動時まで残す）。
-    /// 公開APIは `openWithBackground`（`Session.OpenWith`）だけを使う。
-    /// </remarks>
-    let internal openWith (root: string) (commitDurability: CommitDurability option) =
+    /// background compactionを無効にして、指定したエンジン設定で開く（同期compaction）。
+    let internal openWithOptions
+        (root: string)
+        (commitDurability: CommitDurability option)
+        (engineOptions: StorageEngineOpenOptions)
+        =
         result {
-            let! store = RowStore.openStore root
+            let storeOptions =
+                { RowStoreOptions.Default with
+                    EngineOptions = engineOptions
+                }
+
+            let! store = RowStore.openStoreWithBackgroundOptions storeOptions root
             return! openWithStore root store commitDurability
         }

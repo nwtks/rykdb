@@ -1322,6 +1322,61 @@ DDLは実行中の書き込みtransactionが終わるのを`DdlWaitTimeoutMs`ま
 `Session: Verifyは現行Versionの全ブロックを検証し破損を検出する` /
 `SstableReader.verifyBlocks: 未読の壊れたブロックを検出する`。
 
+### INV-86: ブロックキャッシュは正しさに依存しない
+
+`BlockCache`はSSTableの展開済みデータブロックをパスとブロックオフセットの組で保持する。
+別パスの同じオフセットを混同してはならず、容量0で無効になり、上限を超えたら古いブロックを追い出す。
+キャッシュのヒット・ミス・追い出し・使用バイトは診断用で、値の正しさは常にSSTableの内容と
+チェックサム検証から決まる。
+
+担保: `BlockCache`、`SstReadInfo.Cache`、`SstableReader`のブロック読取、`StorageRuntime.Cache`。
+
+回帰: `BlockCache: 別パスの同じオフセットを混同しない` /
+`BlockCache: 上限を超えたら古いブロックを追い出す` /
+`SstableReader: キャッシュからファイル削除後もブロックを読める`。
+
+### INV-87: 凍結memtableはVersionと同時に公開・回収する
+
+background flushが有効なとき、上限を超えたactive memtableは`FrozenMemtable`として
+`PublishedState.Frozen`へ移し、読み取りはactiveと凍結memtableを同じマージで扱う。
+workerは`Frozen`の除去とVersion更新を同じCASで行い、Versionだけが新しくなって凍結分を失う状態を作らない。
+`FlushNow`と`Close`は凍結分を古い順にflushし、失敗時は未flush分を残す。
+背景flushはWALを即時にはrotateしないが、crash時はWAL再生で復元できる。
+
+担保: `StorageEngine.freezeIfNeeded` / `flushAllStep`、`EngineScan.scanAtWithMemsWithCache`、
+`EngineScan.scanDescAtWithMemsWithCache`、`VersionCoordinator.flushFrozenOnce`、`RowStore.flushAndPublish`。
+
+回帰: `Session: BackgroundFlushはcommitをSST同期で待たせず凍結memtableを読める` /
+`VersionCoordinator: compaction失敗は周期的にbackoffして再試行する`。
+
+### INV-88: Backup/Restoreは確定状態を検証してから公開する
+
+`Session.BackupTo`は確定済みVersionのSSTableをコピーし、単一スナップショットのMANIFESTと
+CURRENT、レイアウトマーカーを持つ独立DBを一時ディレクトリに作ってからrenameする。
+接続の未commit transactionは含めない。
+コピーした各SSTableはサイズと全ブロックを検証する。
+`Backup.RestoreFrom`はターゲットが存在しないことを確認し、一時ディレクトリでDBを開いて
+全ブロックを検証してからrenameする。
+失敗時は一時ディレクトリを削除し、既存ターゲットを変更しない。
+
+担保: `Backup.copySstable` / `copyBackup`、`Manifest.writeSnapshotDatabase`、`Backup.RestoreFrom`、`Session.BackupTo`。
+
+回帰: `Session: BackupToは未commitを含めずRestoreFromで復元できる`。
+
+### INV-89: SSTable圧縮はv7で互換性と破損検出を保つ
+
+SSTable v7のデータブロックは`[codec][uncompressedLen][payload]`を持ち、内側の
+`[entries][crc32c]`はv6と同じである。
+v7リーダーはv6も読める。
+展開後の長さ・伸縮比率・実長の検証に失敗した場合は`CorruptionError`とし、
+圧縮データによる過大な割当を行わない。伸縮しないブロックは無圧縮codecで保存できる。
+
+担保: `SstableFormat`、`SstableWriter.writeToWithCompression`、`SstableReader.decodeStoredBlock`、
+`SstableReader.verifyBlocks`。
+
+回帰: `Sstable: DeflateとBrotliで往復でき圧縮される` /
+`Session: BlockCompressionの設定でSSTableサイズが変わる`。
+
 ## 既知の未対応
 
 ### 番号の統一

@@ -68,6 +68,10 @@ module internal ExecContext =
     [<Literal>]
     let private CancelCheckRows = 1024
 
+    /// バッチfetchの1回で引く行数。
+    [<Literal>]
+    let private FetchBatchSize = 64
+
     /// クエリ開始時の空のtxnを作る。
     let private initialTxn () =
         Transaction.create 0UL<txnId> { SeqNo = 0UL }
@@ -375,6 +379,15 @@ module internal ExecContext =
             else
                 row.[i])
 
+    /// 索引行から主キーの符号化バイト列を作る。
+    let private keyOfRow (pkPositions: int array) (row: Row) =
+        let pk = primaryKeyValuesOf pkPositions row
+
+        if hasUnloadedPk pk then
+            err (DbError.internalError "索引fetch: 主キーが復号されていません")
+        else
+            KeyBuilder.ofValues pk
+
     /// 索引fetchで1行の主キーを組み立てて本体を引く。
     let private fetchOneRow
         (ctx: ExecContext)
@@ -383,15 +396,10 @@ module internal ExecContext =
         (pkPositions: int array)
         (row: Row)
         =
-        let pk = primaryKeyValuesOf pkPositions row
-
-        if hasUnloadedPk pk then
-            err (DbError.internalError "索引fetch: 主キーが復号されていません")
-        else
-            KeyBuilder.ofValues pk
-            >>= fun keyBytes ->
-                RowDml.getByPrimaryKeyBytesWithTxnMask ctx.Store schema keyBytes fetchMask ctx.Visible ctx.Txn
-                |> Result.map (Option.map (mergeFetchedRowOf schema.Columns.Length fetchMask row))
+        keyOfRow pkPositions row
+        >>= fun keyBytes ->
+            RowDml.getByPrimaryKeyBytesWithTxnMask ctx.Store schema keyBytes fetchMask ctx.Visible ctx.Txn
+            |> Result.map (Option.map (mergeFetchedRowOf schema.Columns.Length fetchMask row))
 
     /// 索引fetchの1ステップ結果。
     type private FetchAction =
@@ -442,12 +450,112 @@ module internal ExecContext =
     /// 主キー列の位置を配列にする。
     let private pkPositionsOf (schema: TableSchema) = schema.PrimaryKey |> Array.ofList
 
+    /// 入力Opから取り出したフェッチ対象の塊。
+    type private FetchChunk =
+        | FetchChunk of Row array * byte array array * Op option * DbError option
+        | FetchChunkDone
+        | FetchChunkError of DbError
+
+    /// 入力Opから最大FetchBatchSize行を先読みし、主キーを符号化する再帰本体。
+    /// 更新後の次Opと保留エラーを返す。
+    [<TailCall>]
+    let rec private collectFetchChunkLoop
+        (pkPositions: int array)
+        (rows: Row list)
+        (keys: byte array list)
+        (nextOp: Op option)
+        (error: DbError option)
+        =
+        if rows.Length >= FetchBatchSize then
+            rows, keys, nextOp, error
+        else
+            match nextOp with
+            | None -> rows, keys, nextOp, error
+            | Some current ->
+                match Op.next current with
+                | OpStep.OpDone -> rows, keys, None, error
+                | OpStep.OpError e -> rows, keys, None, Some e
+                | OpStep.OpRow(row, next) ->
+                    match keyOfRow pkPositions row with
+                    | Error e -> rows, keys, None, Some e
+                    | Ok key -> collectFetchChunkLoop pkPositions (row :: rows) (key :: keys) (Some next) error
+
+    /// 入力Opから最大FetchBatchSize行を先読みし、主キーを符号化する。
+    let private collectFetchChunk (pkPositions: int array) (op: Op) =
+        let rows, keys, nextOp, error =
+            collectFetchChunkLoop pkPositions [] [] (Some op) None
+
+        match error with
+        | Some e when rows.Length = 0 -> FetchChunkError e
+        | Some e -> FetchChunk(rows |> List.rev |> List.toArray, keys |> List.rev |> List.toArray, None, Some e)
+        | None when rows.Length = 0 -> FetchChunkDone
+        | None -> FetchChunk(rows |> List.rev |> List.toArray, keys |> List.rev |> List.toArray, nextOp, None)
+
+    /// 索引fetchのバッチ版Op。
+    /// 一部の呼び出しは `Op.compute` の thunk と `Op.append` の子Op構築内で行うため、
+    /// 遅延評価の構造上そのまま直接の末尾呼び出しにはできない。
+    [<TailCall>]
+    let rec private fetchBatchGo
+        (ctx: ExecContext)
+        (fetchMask: bool array)
+        (schema: TableSchema)
+        (pkPositions: int array)
+        (op: Op)
+        =
+        Op.compute (fun () -> fetchBatchAdvance ctx fetchMask schema pkPositions op)
+
+    /// 索引fetchのバッチ版1ステップ。
+    and private fetchBatchAdvance
+        (ctx: ExecContext)
+        (fetchMask: bool array)
+        (schema: TableSchema)
+        (pkPositions: int array)
+        (op: Op)
+        =
+        match collectFetchChunk pkPositions op with
+        | FetchChunkDone -> OpStep.OpDone
+        | FetchChunkError e -> OpStep.OpError e
+        | FetchChunk(rows, keys, nextOp, pendingError) ->
+            match RowDml.getManyByPrimaryKeyBytesWithTxnMask ctx.Store schema keys fetchMask ctx.Visible ctx.Txn with
+            | Error _ ->
+                let fallback =
+                    match pendingError with
+                    | Some e -> Op.append (Op.ofArray rows) (Op.compute (fun () -> OpStep.OpError e))
+                    | None ->
+                        match nextOp with
+                        | Some next -> Op.append (Op.ofArray rows) (fetchBatchGo ctx fetchMask schema pkPositions next)
+                        | None -> Op.ofArray rows
+
+                Op.next (fetchGo ctx fetchMask schema pkPositions fallback)
+            | Ok fetchedRows ->
+                let merged =
+                    rows
+                    |> Array.mapi (fun i row ->
+                        fetchedRows.[i]
+                        |> Option.map (mergeFetchedRowOf schema.Columns.Length fetchMask row))
+                    |> Array.choose id
+
+                let rest =
+                    match pendingError with
+                    | Some e -> Op.compute (fun () -> OpStep.OpError e)
+                    | None ->
+                        match nextOp with
+                        | Some next -> fetchBatchGo ctx fetchMask schema pkPositions next
+                        | None -> Op.Empty
+
+                let mergedOp = Op.append (Op.ofArray merged) rest
+
+                match Op.next mergedOp with
+                | OpStep.OpRow(row, next) -> OpStep.OpRow(row, next)
+                | OpStep.OpDone -> OpStep.OpDone
+                | OpStep.OpError e -> OpStep.OpError e
+
     /// 索引スキャンで被覆できなかった列を、同じスナップショットの主キーlookupで埋める。
     /// 表行が見つからない索引エントリ（防御）は行ごと捨てる。
     let fetchMissing (ctx: ExecContext) (table: string) (fetchMask: bool array) (op: Op) =
         result {
             let! schema = schemaOf table ctx
-            return fetchGo ctx fetchMask schema (pkPositionsOf schema) op
+            return fetchBatchGo ctx fetchMask schema (pkPositionsOf schema) op
         }
 
     /// 1行をOpにする。

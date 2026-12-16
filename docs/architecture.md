@@ -208,7 +208,9 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 | モジュール           | 役割                                                                  |
 | -------------------- | --------------------------------------------------------------------- |
+| `BlockCache`         | SSTableデータブロックの有界キャッシュ（容量0で無効）                  |
 | `Memtable`           | 永続Treap                                                             |
+| `StorageSync`        | `IStorageSync`、既定BCL同期、`NativeStorageSync`、`DurabilityProfile` |
 | `Wal`                | 論理WAL v2、フレームCRC、torn tail                                    |
 | `BloomFilter`        | Bloom filterの構築・判定・直列化                                      |
 | `SstScan`            | SSTable走査、k-wayマージ                                              |
@@ -224,8 +226,11 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 | `Recovery`           | 起動時のMANIFEST・SSTable・WAL復旧                                    |
 | `StorageEngine`      | LSMツリーの公開層。flush、WAL fsync、読み取り                         |
 | `CoordinatorStorage` | background compactionのストレージ操作を`VersionCoordinator`へ公開する |
+| `Backup`             | オンラインバックアップと検証付きリストア                              |
 
-`StorageEngineOpenOptions`はmemtable上限・compaction設定・削除延期をまとめる。
+`StorageEngineOpenOptions`はmemtable上限・compaction設定・削除延期に加え、
+圧縮方式・ブロックキャッシュ上限・同期バックエンド・background flush・
+compaction workerの周期/backoff/レート・L0 slowdown/stopしきい値をまとめる。
 `RowStoreOptions.EngineOptions`として`StorageEngine.openDatabaseWithOptions`へ渡す。
 
 #### 5. トランザクション
@@ -1895,6 +1900,11 @@ WALとMANIFESTはプロセス間排他を持たない。
 | Bloom filter誤検出率 |          1% |
 | レベル数             | 7（L0〜L6） |
 
+`SessionOptions`のストレージ設定は、圧縮方式（既定`Deflate`）、ブロックキャッシュ上限（既定16MiB）、
+クラッシュ保証（既定`ProcessCrash`）、background flush（既定有効）、
+compaction workerの起床間隔（既定1000ms）とレート上限（既定無制限）、
+L0のslowdown/stopしきい値（既定無効）である。
+
 ### 8.1 Memtable
 
 memtableは永続Treapである。
@@ -1908,6 +1918,12 @@ Treapは挿入パスのノードを明示スタックに積み、引き返しな
 走査は左→自身→右を作業リストへ積む遅延`Seq`で行い、余分なメモリは木の高さ分だけである。
 ポイント検索は`rangeScan`ではなく`getVisible`でO(log n)とする。
 
+background flushが有効な場合、上限を超えたactive memtableは`FrozenMemtable`として`PublishedState`へ移し、
+新しいactive memtableへ切り替える。
+読み取りはactiveと凍結memtableを同じキー順マージへ含め、ポイント検索でも両方から最新の可視版を選ぶ。
+workerは凍結memtableをSSTableへ書いてMANIFESTへ反映し、`Frozen`からの除去とVersion更新を同じCASで公開する。
+`Session.Flush()`と`Close`は凍結分を古い順に同期flushする。
+
 ### 8.2 SSTable
 
 SSTableはブロック単位の形式である。
@@ -1917,7 +1933,7 @@ SSTableはブロック単位の形式である。
 [Meta block]
 [Bloom filter]
 [Index block]
-[Footer v6]
+[Footer v6 or v7]
 ```
 
 ブロック内のエントリは直前エントリとの共通接頭辞を共有する。
@@ -1933,6 +1949,13 @@ entry =
 [entry]*
 [block checksum:4]
 ```
+
+v7のデータブロックは外側に`[codec:u8][uncompressedLen:varint][payload]`を持ち、
+内側の`[entries][crc32c]`は従来と同じである。
+codecは0=無圧縮、1=Deflate、2=Brotliで、`SessionOptions.BlockCompression`が既定値を決める（既定はDeflate）。
+伸縮しないブロックは無圧縮で保存する。
+展開長・伸縮比率・実長の検証に失敗した場合は`CorruptionError`にする。
+v7リーダーはv6も読める。
 
 ブロックは128エントリを目安に分割する。
 チェックサムはCRC32C（slicing-by-8）である。
@@ -1952,6 +1975,9 @@ Bloom filterのビット数は`expectedEntries`の見積りから決める。
 
 `Sstable.openPartial`はFooter・Meta・Bloom filter・Indexだけを読み込み、
 データブロックは必要になったときだけ開く。
+読み取りは`SstReadInfo.Cache`に紐づく`BlockCache`（パスとブロックオフセットのキー）を経由し、
+容量超過時はFIFO近似で古いブロックを追い出す。
+キャッシュは正しさに依存せず、容量0で無効になる。
 
 IndexはmetadataChecksumで守られるが、チェックサムごと作り直されたファイルに備え、
 open時に「各ブロックの範囲がfooterStart以内・重なりなし・`LastKey`が昇順」と
@@ -2172,14 +2198,23 @@ installは「publish → retire」の順なので、pin後に状態が変わら�
 workerはinstall後に入力ファイルをretireし、refcountが0になったファイルだけ削除する。
 
 compactionの失敗は`LastCompactionError`に残し、
-次のwrite（flushが起きなくても）または明示的な`Signal`で再試行する。
+次のwrite（flushが起きなくても）、周期的起床、または明示的な`Signal`で再試行する。
+失敗時の再試行は指数backoffで間隔を広げ、成功または新しいSignalで起動間隔へ戻す。
+compaction出力は`CompactionBytesPerSecond`で平均レートを制限できる。
+L0ファイル数は`L0SlowdownThreshold`で書き込みを待たせ、`L0StopThreshold`で`CapacityError`にする。
 失敗してもMANIFESTの状態とファイル番号は巻き戻さない。
+
+background flushのworkerはcompactionより先に`PublishedState.Frozen`を処理する。
+凍結memtableのSSTable書き出しは`installGate`の外で行い、SSTable名と位置を確定してから
+`installGate`内でMANIFESTへ反映する。
+`Frozen`の除去とVersion更新は同じ公開更新で行い、古い読み取りがVersionだけ新しく
+なって凍結分を失う状態を作らない。
 
 Closeは次の順で行う。
 
 1. compaction workerを停止してjoinする。
 2. 最新の`PublishedState`をengineへ反映する。
-3. memtableをflushする。
+3. 凍結memtableとactive memtableを古い順にflushする。
 4. WALをfsyncする（削除は次の起動時の復旧検証後に回す）。
 5. ProcessLockを解放する。
 
@@ -2195,15 +2230,17 @@ Closeは次の順で行う。
 
 - `Session.Flush()`: 確定済みmemtableを上限に関係なくSSTableへ書き出す。
   - 接続ローカルの未commit transactionは変更しない（確定状態だけをflushする）。
+  - background flushで溜まった凍結memtableも古い順にflushする。
   - WALをrotateし、background compactionが有効ならworkerへ通知する。
-    空のmemtableなら何もしない。
+    空のmemtableで凍結分も無ければ何もしない。
   - 失敗時は`LastFlushError`に残してエラーを返す。
     採番済みのファイル番号は巻き戻さず、失敗状態を公開して同じ番号を再利用しない。
   - 接続の`writeGate`とホストの`writeGate`を通る。
     fsync失敗状態では実行を拒否する。
 - `Session.StorageDiagnostics()`: レベルごとのファイル数・バイト数、memtable量、L0数、
   WAL本数・バイト数、compaction workerの稼働、直近のflush/compaction失敗、
-  検疫ディレクトリ（`.orphans`）のファイル数を返す。
+  検疫ディレクトリ（`.orphans`）のファイル数、ブロックキャッシュのヒット/ミス/追い出し/
+  使用バイト/容量を返す。
   - 各値は同一時点の原子的な組ではなく、取得順のbest effortである。
   - ファイル数・サイズの取得に失敗しても例外にせず0として返す。
 - `Session.Verify()`: 現行Versionが参照する全SSTableを、snapshotのVersion pinを保持したまま検証する。
@@ -2214,6 +2251,13 @@ Closeは次の順で行う。
     検証中のcompactionによるファイル削除はVersion pinが防ぐ。
   - 破損はファイル名を付けた`CorruptionError`、ファイル消失は`IoError`として返す。
   - `StorageVerifyReport`（検証ファイル数・ブロック数・エントリ数・検疫ファイル数）を返す。
+- `Session.BackupTo(targetDir)`: 確定済み状態のSSTableをコピーし、単一スナップショットの
+  MANIFESTとCURRENT、レイアウトマーカーを持つ独立DBを作る。
+  接続の未commit transactionは含めない。
+  各SSTableはコピー後にサイズと全ブロックを検証する。
+- `Backup.RestoreFrom(backupDir, targetDir)`: ターゲットが存在しないことを確認し、
+  一時ディレクトリで開いて全ブロックを検証してからrenameする。
+  失敗時は一時ディレクトリを消す。
 
 ## 9. データフロー
 
@@ -2243,7 +2287,7 @@ Bloom filterと最小キー・最大キーの比較で候補ファイルを枝�
 4. 全keyspaceのエントリを単一WriteBatchへまとめる
 5. WALへBegin/Batch/Commitを追記する
 6. Memtableへ適用する
-7. memtableが上限を超えたらflushしてL0へ出力する
+7. memtableが上限を超えたらflushしてL0へ出力する（background flush有効時は凍結してworkerへ任せる）
 8. レベルが閾値を超えたらcompactionする
 ```
 

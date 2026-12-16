@@ -33,16 +33,17 @@ module internal CoordinatorStorage =
         let applyManifest manifestNumber version edit =
             match manifestApplyHook |> Option.bind (fun hook -> hook edit) with
             | Some result -> result
-            | None -> Manifest.logAndApplyWithOutcome dir manifestNumber version edit
+            | None -> Manifest.logAndApplyWithSync dir manifestNumber version edit engine.Sync
 
-        let openManifest () = Manifest.openVerified dir
+        let openManifest () =
+            Manifest.openVerifiedWithSync dir engine.Sync
 
         let openScanWithHook (f: FileMetaData) =
             Option.iter (fun hook -> hook f) scanHook
             StorageEngine.openScan dir f
 
         let compact version activeSnapshot allocateFileNumber shouldStop =
-            Compaction.compactWith
+            Compaction.compactWithConfig
                 dir
                 version
                 engine.Compaction
@@ -50,6 +51,9 @@ module internal CoordinatorStorage =
                 openScanWithHook
                 allocateFileNumber
                 shouldStop
+                engine.Compression
+                engine.Sync
+                (Some engine.Runtime.Cache)
             |> Result.map fst
 
         let deleteOutputs files =

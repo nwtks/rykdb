@@ -501,7 +501,7 @@ CASE WHEN age > 30 THEN 'senior'
 END
 ```
 
-単純`CASE`（`CASE式WHEN値THEN ...`）は未対応で`SyntaxError`。
+単純`CASE`（`CASE 式 WHEN 値 THEN ...`）は未対応で`SyntaxError`。
 式とサブクエリの入れ子には深さ制限を設けない。
 
 ## 7. SELECT
@@ -1805,7 +1805,7 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 | LATERAL                            | `LATERALは未対応です（LATERAL JOINは使えません。別名にする場合はASを付けてください）`                   |
 | CROSS JOINのON                     | `CROSS JOINにONは書けません（条件を付けるならINNER JOIN ... ONを使ってください）`                       |
 | カンマ結合                         | `カンマ結合は未対応です（JOIN ... ONまたはCROSS JOINを使ってください）`                                 |
-| 単純CASE                           | `単純CASE（CASE式WHEN ...）は未対応です（CASE WHEN条件THEN ... を使ってください）`                      |
+| 単純CASE                           | `単純CASE（CASE 式 WHEN ...）は未対応です（CASE WHEN 条件 THEN ... を使ってください）`                  |
 | 集約の引数が2個以上                | `SUMの引数は1個です（2個渡されました）`                                                                 |
 | 引用した`"cast"`                   | `未知のスカラー関数 'CAST' です`（引用識別子はCAST構文にならない）                                      |
 | 3部名（`a.b.c`）                   | `3部名（a.b.c）は未対応です（テーブル別名または列の別名を使ってください）`                              |
@@ -1859,7 +1859,7 @@ match session.Execute("SELECT COUNT(*) FROM big_table", cts.Token) with
 - CTE、再帰クエリ
 - ウィンドウ関数、`FILTER`句
 - 単純CASE
-  （`CASE式WHEN値THEN ...`。`CASE WHEN条件THEN ...`を使う）
+  （`CASE 式 WHEN 値 THEN ...`。`CASE WHEN 条件 THEN ...`を使う）
 - `CHECK` / `COLLATE` / `GENERATED` / `TABLESAMPLE`
 - 式索引・部分索引・降順/`INCLUDE`列（`CREATE INDEX`の列は識別子のみ）
 - `IS DISTINCT FROM`

@@ -1,7 +1,9 @@
 # クラッシュ整合性
 
 RykDbのクラッシュ整合性の契約と復旧手順をまとめる。
-実装は .NET BCLに限定し、ディレクトリfsync・P/Invoke・プラットフォーム固有の操作は使わない。
+既定の`DurabilityProfile.ProcessCrash`はBCLのファイルfsyncだけを使い、ディレクトリ同期はしない。
+電源断水準を要求する場合は`DurabilityProfile.PowerLoss`へ`IStorageSync`実装を渡す。
+`NativeStorageSync`はLinux/macOS/WindowsのネイティブAPIをオプトインで使う。
 
 ## 1. 保証レベル
 
@@ -13,19 +15,25 @@ RykDbのクラッシュ整合性の契約と復旧手順をまとめる。
 
 BCLはディレクトリのfsyncを公開しない
 （`File.OpenHandle` / `FileStream`でディレクトリを開くと`UnauthorizedAccessException`）。
-そのためC2/C3で`CURRENT`やファイル名の永続化を保証できない。
+そのため既定の`ProcessCrash`ではC2/C3で`CURRENT`やファイル名の永続化を保証できない。
+`DurabilityProfile.PowerLoss`にディレクトリ同期対応バックエンドを渡すと、
+WAL / MANIFEST / SSTableの新規作成や削除の前に`IStorageSync.SyncDirectory`を呼び、
+そのバックエンドの保証範囲でC2/C3を満たす。
+`SupportsDirectorySync = false`のバックエンドを`PowerLoss`に指定した場合はopen時にエラーになる。
 
 WALのfsyncが失敗したCOMMITは適用済みだが、`CommitOutcome.CommittedUnsynced`としてエラーを返す。
 成功したCOMMITではないためC1の対象外。
 
 ## 2. 永続化の境界
 
-| 操作                     | 使用するAPI                       | 意味                                                        |
-| ------------------------ | --------------------------------- | ----------------------------------------------------------- |
-| 既存ファイルへの追記     | `FileStream.Flush(true)`          | ファイルデータを安定媒体へ書き出す                          |
-| SSTable / MANIFESTの作成 | 書き込み後に`Flush(true)`         | 内容を永続化する（名前の永続化は保証しない）                |
-| `CURRENT`の更新          | `CURRENT.A` / `CURRENT.B`の二世代 | manifest名とそのCRCを書き、renameせずに番号の新しい方を選ぶ |
-| 不要ファイルの削除       | `File.Delete`                     | 即時には行わず、復旧検証後のGCに回す                        |
+| 操作                     | 使用するAPI                        | 意味                                                                    |
+| ------------------------ | ---------------------------------- | ----------------------------------------------------------------------- |
+| 既存ファイルへの追記     | `FileStream.Flush(true)`           | ファイルデータを安定媒体へ書き出す                                      |
+| SSTable / MANIFESTの作成 | 書き込み後のfsyncと`SyncDirectory` | 内容を永続化する。`PowerLoss`ではファイル名も同期する                   |
+| `CURRENT`の更新          | `CURRENT.A` / `CURRENT.B`の二世代  | manifest名とそのCRCを書き、renameせずに番号の新しい方を選ぶ             |
+| 不要ファイルの削除       | `File.Delete`                      | 即時には行わず、復旧検証後のGCに回す                                    |
+| ファイル内容の同期       | `IStorageSync.SyncFile`            | WALのcommit fsync。既定は`Flush(true)`、macOSのPowerLossは`F_FULLFSYNC` |
+| ディレクトリの同期       | `IStorageSync.SyncDirectory`       | 既定はno-op。`PowerLoss`では新規ファイル名の永続化に使う                |
 
 ## 3. 復旧の手順
 
@@ -103,17 +111,27 @@ SSTableに未反映のWALはこの数を超えても残す。
 - `Session.Verify()` / `SstableReader.verifyBlocks`:
   現行Versionの全SSTableの全データブロックを読み、CRC・キー順・件数・MaxSeqNo・
   MANIFESTメタデータの一致を検証する（読み取り専用・修復なし）。
+- `tests/RykDb.Tests/Phase1StorageTests.fs`:
+  `NativeStorageSync`のファイル・ディレクトリ同期、
+  ディレクトリ同期失敗の`LastFlushError`への反映と再試行、
+  `BackupTo` / `RestoreFrom`、ブロックキャッシュ、圧縮v7を検査する。
+- `tests/RykDb.Tests/Phase2StorageTests.fs`:
+  background flushの凍結memtable、周期的なcompaction再試行、L0上限による書き込み拒否を検査する。
 - テストコードなし:
-  `Flush` / `File.Move` / `File.Delete`の順序を記録するテスト用フック、
-  子プロセスをkillする試験、
+  OSの電源断そのものの模擬、子プロセスをkillする試験、
   復旧中の再クラッシュ（CC-10）の自動試験。
 
 ## 8. 残る限界
 
-- 新規DB作成直後、最初のファイル名が永続化される前の電源断。
-- WAL rotate直後の新WAL名、MANIFEST snapshotの新ファイル名、SSTableの新ファイル名の消失。
-- 遅延削除で古い世代を削除した後の電源断。
-- macOSの`F_FULLFSYNC`に相当する保証はない（`Flush(true)`はfsyncのみ）。
-
-これらはC2/C3の範囲で、C1の保証には影響しない。
-厳密な電源断耐久性が必要なら、ディレクトリfsyncをプラットフォーム別プラグインとして追加する（実装範囲外）。
+- 既定の`ProcessCrash`では、新規DB作成直後やWAL rotate直後の新ファイル名、
+  MANIFEST snapshotの新ファイル名、SSTableの新ファイル名、遅延削除後の消失を保証しない。
+  これらはC2/C3の範囲で、C1の保証には影響しない。
+- 電源断水準が必要な場合は`DurabilityProfile.PowerLoss`とディレクトリ同期対応の
+  `IStorageSync`を指定する。
+  未対応OSで`NativeStorageSync`を使うと `SupportsDirectorySync = false`になり、
+  `SessionOptions.validate`がエラーを返す。
+- バックグラウンドflushはWALを即時にはrotateしないため、明示的な`Flush` / `Close`まで
+  同じWALに追記が続く。
+  クラッシュ時はWAL再生で復元できるが、WALサイズはflush頻度に依存する。
+- OSの電源断そのものの模擬は行っていない。
+  同期順序と失敗伝播はテスト用`IStorageSync`のフックで検査する。

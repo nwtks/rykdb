@@ -24,7 +24,7 @@ let ``FileMetaData.Zero: 空メタデータ`` () =
 let ``FileMetaData.writeSstable: 書き出してメタデータを返す`` () =
     withDir "fmd-write" (fun dir ->
         let entries = sstEntries 5
-        let fmd = ok (FileMetaData.writeSstable dir 1L 0 0.01 entries.Length entries)
+        let fmd = ok (writeSstable dir 1L 0 0.01 entries.Length entries)
         Assert.Equal(1L, fmd.FileNumber)
         Assert.Equal(0, fmd.Level)
         Assert.Equal(5L, fmd.EntryCount)
@@ -39,10 +39,7 @@ let ``FileMetaData.writeSstable: キー順でない入力はエラー`` () =
                 SstEntry.make (intKey 1) 2UL (Some [| SqlValue.Int 1L |])
             |]
 
-        expectErrorKind
-            ErrorKind.InternalError
-            "キー順でない入力はエラーになるはず"
-            (FileMetaData.writeSstable dir 1L 0 0.01 bad.Length bad)
+        expectErrorKind ErrorKind.InternalError "キー順でない入力はエラーになるはず" (writeSstable dir 1L 0 0.01 bad.Length bad)
         // 失敗時に部分ファイルを残さない（次のopenで孤児扱いされるのを防ぐ）
         Assert.False(System.IO.File.Exists(FileMetaData.path dir 1L)))
 
@@ -54,7 +51,7 @@ let ``FileMetaData.writeSstable: 書き込み失敗はIoError`` () =
         expectErrorKind
             ErrorKind.IoError
             "存在しないディレクトリへの書き込みはエラーになるはず"
-            (let entries = sstEntries 3 in FileMetaData.writeSstable missing 1L 0 0.01 entries.Length entries))
+            (let entries = sstEntries 3 in writeSstable missing 1L 0 0.01 entries.Length entries))
 
 [<Fact>]
 let ``FileMetaData.mightContain: 範囲内ならtrue`` () =

@@ -10,7 +10,7 @@ namespace RykDb.Core
 
 /// 1つのDBが共有する実行時状態。
 /// `StorageEngine` の不変コピー間で参照を共有し、DBの寿命と一緒に回収する。
-type internal StorageRuntime() =
+type internal StorageRuntime(cacheBytes: int64) =
     /// flush / compaction / closeを直列化するgate。
     let gate = new System.Threading.SemaphoreSlim(1, 1)
 
@@ -23,14 +23,17 @@ type internal StorageRuntime() =
 
     do lastFlushError.[stateKey] <- None
 
+    let cache = BlockCache(cacheBytes)
+
     member _.Gate = gate
+    member _.Cache = cache
 
     /// 直近のflushの失敗（成功したらNone）。
     member _.LastFlushError
         with get () = lastFlushError.[stateKey]
         and set (value: DbError option) = lastFlushError.[stateKey] <- value
 
-/// ストレージの診断値（memtable・WAL・検疫）。取得はbest effort。
+/// ストレージの診断値（memtable・WAL・検疫・キャッシュ）。取得はbest effort。
 type internal StorageEngineDiagnostics =
     {
         MemtableBytes: int64
@@ -38,6 +41,11 @@ type internal StorageEngineDiagnostics =
         WalFileCount: int
         WalBytes: int64
         OrphanFileCount: int
+        CacheHits: int64
+        CacheMisses: int64
+        CacheEvictions: int64
+        CacheBytes: int64
+        CacheCapacityBytes: int64
     }
 
 /// 全SSTableのブロック検証結果。
@@ -63,8 +71,13 @@ type internal IStorageEngine =
     abstract WalState: WalState option
     /// 直近のflush失敗（成功したらNone）。
     abstract LastFlushError: DbError option
-    /// ストレージの診断値（memtable・WAL・検疫）。
+    /// ストレージの診断値（memtable・WAL・検疫・キャッシュ）。
     abstract Diagnostics: StorageEngineDiagnostics
+    /// ファイル・ディレクトリ同期のバックエンド。
+    abstract SyncBackend: IStorageSync
+    /// background flushが有効か。
+    abstract BackgroundFlushEnabled: bool
+
     /// WALを指定位置までfsyncする。WALを持たないengineはOk()を返す。
     abstract SyncWal: position: WalState -> Result<unit, DbError>
     /// すべてのSSTableの全データブロックを検証する。
@@ -76,6 +89,10 @@ type internal IStorageEngine =
     /// 列マスクに従って必要な列だけ復号して1行を引く。
     abstract GetAtMasked:
         key: byte array -> mask: bool array -> visible: uint64 option -> Result<SstEntry option, DbError>
+
+    /// 複数キーを列マスク付きで引く（結果は入力と同じ順序）。
+    abstract GetManyMasked:
+        keys: byte array array -> mask: bool array -> visible: uint64 option -> Result<SstEntry option array, DbError>
 
     /// 行の値が必要ないときは `needsValues = false`（値を作らず空の行を返す）。
     abstract ScanAtValues:
@@ -116,6 +133,8 @@ type internal IStorageEngine =
     /// 上限超過時はflushだけを行う（compactionはしない）。
     /// 戻り値のboolは「実際にflushしたか」。
     abstract FlushIfNeeded: allocateFileNumber: (unit -> FileNumber) -> Result<IStorageEngine * bool, DbError>
+    /// 上限超過時にmemtableを凍結する（background flushが有効な場合だけ）。
+    abstract FreezeIfNeeded: unit -> Result<IStorageEngine * FrozenMemtable option, DbError>
     /// 上限超過時にflushし、flush後のengineと失敗を返す。
     abstract MaybeFlush: unit -> Result<IStorageEngine * DbError option, DbError>
     /// memtableをflushしてWALをfsyncする。
@@ -130,6 +149,24 @@ type internal StorageEngineOpenOptions =
         Compaction: CompactionOptions
         /// compactionの入力をすぐ削除せず、起動時の検証後に回すか。
         DeferDeletes: bool
+        /// SSTableのデータブロック圧縮方式。
+        Compression: BlockCompression
+        /// ブロックキャッシュの上限バイト数（0で無効）。
+        BlockCacheBytes: int64
+        /// ファイル・ディレクトリ同期のバックエンド。
+        SyncBackend: IStorageSync
+        /// 上限超過時にmemtableを凍結してbackground flushを任せるか。
+        BackgroundFlush: bool
+        /// compaction workerの定期起床間隔（ミリ秒。0で無効）。
+        CompactionIntervalMs: int
+        /// compaction失敗時の指数的backoffの上限（ミリ秒）。
+        CompactionMaxBackoffMs: int
+        /// compaction出力の平均レート上限（バイト/秒。0で無制限）。
+        CompactionBytesPerSecond: int64
+        /// L0ファイル数がこの値以上なら書き込みを待つ（0で無効）。
+        L0SlowdownThreshold: int
+        /// L0ファイル数がこの値以上なら書き込みを拒否する（0で無効）。
+        L0StopThreshold: int
     }
 
 [<RequireQualifiedAccess>]
@@ -139,6 +176,15 @@ module internal StorageEngineOpenOptions =
             MemLimitBytes = None
             Compaction = CompactionOptions.Defaults
             DeferDeletes = true
+            Compression = BlockCompression.Deflate
+            BlockCacheBytes = 16L * 1024L * 1024L
+            SyncBackend = BclStorageSync.Instance :> IStorageSync
+            BackgroundFlush = false
+            CompactionIntervalMs = 1000
+            CompactionMaxBackoffMs = 30000
+            CompactionBytesPerSecond = 0L
+            L0SlowdownThreshold = 0
+            L0StopThreshold = 0
         }
 
 /// StorageEngineの不変状態。
@@ -166,11 +212,19 @@ type internal StorageEngine =
         DeferDeletes: bool
         /// コンパクションの設定
         Compaction: CompactionOptions
+        /// SSTableのデータブロック圧縮方式。
+        Compression: BlockCompression
+        /// ファイル・ディレクトリ同期のバックエンド。
+        Sync: IStorageSync
+        /// まだSSTableへ書き出していない凍結memtable（古い順）。
+        Frozen: FrozenMemtable list
+        /// 上限超過時にmemtableを凍結してbackground flushを任せるか。
+        BackgroundFlush: bool
         /// 最古のactive snapshotのSeqNo。
         /// GCは「これより新しい版」と「これ以下の最新1版」を残す（Compaction.gcGroup）。
         /// 0は「全版を残す」。
         ActiveSnapshot: uint64
-        /// DBごとの実行時状態（書き込みGate）。
+        /// DBごとの実行時状態（書き込みGate・キャッシュ）。
         Runtime: StorageRuntime
     }
 
@@ -195,8 +249,13 @@ module internal StorageEngine =
         FileMetaData.readInfo dir f
         >>= fun info -> ret (SstableReader.rangeScanPartialRaw [||] 0 info)
 
-    /// ファイルの読み取り用メタデータを引く。
-    let private readInfoIn (f: FileMetaData) (engine: StorageEngine) = FileMetaData.readInfo engine.Dir f
+    /// ファイルの読み取り用メタデータを引き、キャッシュを紐づける。
+    let private readInfoIn (f: FileMetaData) (engine: StorageEngine) =
+        FileMetaData.readInfo engine.Dir f
+        |> Result.map (fun info ->
+            { info with
+                Cache = Some engine.Runtime.Cache
+            })
 
     /// 1ファイルを列マスク付きでルックアップする。
     let private lookupAtMasked
@@ -228,13 +287,73 @@ module internal StorageEngine =
     let private maskedMemEntry (mask: bool array) (e: Entry) =
         SstEntry.make e.Key e.SeqNo (e.Value |> Option.map (SqlValue.maskRow mask))
 
+    /// このengineが読むmemtable（active + 凍結、新しい順）。
+    let private memsOf (engine: StorageEngine) =
+        engine.Mem :: (engine.Frozen |> List.rev |> List.map _.Mem)
+
+    /// 複数memtableから可視な最新版を選ぶループ本体。
+    [<TailCall>]
+    let rec private visibleMemEntryLoop (key: byte array) (visible: uint64 option) (best: Entry option) =
+        function
+        | [] -> best
+        | mem :: rest ->
+            match Memtable.getVisible key visible mem with
+            | None -> visibleMemEntryLoop key visible best rest
+            | Some e ->
+                match best with
+                | Some b when b.SeqNo >= e.SeqNo -> visibleMemEntryLoop key visible best rest
+                | _ -> visibleMemEntryLoop key visible (Some e) rest
+
+    /// active + 凍結memtableから可視版を引く。
+    let private visibleMemEntry (key: byte array) (visible: uint64 option) (engine: StorageEngine) =
+        visibleMemEntryLoop key visible None (memsOf engine)
+
     /// 列マスク付きのポイントルックアップ。
     let getAtMasked (key: byte array) (mask: bool array) (visible: uint64 option) (engine: StorageEngine) =
-        match Memtable.getVisible key visible engine.Mem with
+        match visibleMemEntry key visible engine with
         | Some e -> ret (Some(maskedMemEntry mask e))
         | None ->
             Version.filesForPointLookup key engine.Version
             |> probeAtMasked key mask visible engine
+
+    /// 複数キールックアップの再帰本体。
+    /// 最初のエラーを返す（成功ならNone）。
+    [<TailCall>]
+    let rec private getManyMaskedLoop
+        (keys: byte array array)
+        (mask: bool array)
+        (visible: uint64 option)
+        (engine: StorageEngine)
+        (results: SstEntry option array)
+        (i: int)
+        =
+        if i >= keys.Length then
+            None
+        else
+            let key = keys.[i]
+
+            match visibleMemEntry key visible engine with
+            | Some e ->
+                results.[i] <- Some(maskedMemEntry mask e)
+                getManyMaskedLoop keys mask visible engine results (i + 1)
+            | None ->
+                match
+                    Version.filesForPointLookup key engine.Version
+                    |> probeAtMasked key mask visible engine
+                with
+                | Ok entry ->
+                    results.[i] <- entry
+                    getManyMaskedLoop keys mask visible engine results (i + 1)
+                | Error e -> Some e
+
+    /// 複数キーのポイントルックアップ。
+    /// まず全キーをmemtableで引き、残りをSSTableのBloom/キャッシュ経由で引く。
+    let getManyMasked (keys: byte array array) (mask: bool array) (visible: uint64 option) (engine: StorageEngine) =
+        let results = Array.zeroCreate<SstEntry option> keys.Length
+
+        match getManyMaskedLoop keys mask visible engine results 0 with
+        | Some e -> err e
+        | None -> ret results
 
     /// 範囲ルックアップ。
     let private scanAtWith
@@ -244,7 +363,15 @@ module internal StorageEngine =
         (visible: uint64 option)
         (engine: StorageEngine)
         =
-        EngineScan.scanAtWith engine.Dir engine.Version engine.Mem startKey limit maskOpt visible
+        EngineScan.scanAtWithMemsWithCache
+            engine.Dir
+            engine.Version
+            (memsOf engine)
+            startKey
+            limit
+            maskOpt
+            visible
+            (Some engine.Runtime.Cache)
 
     /// 範囲ルックアップ（`needsValues = true` なら値を復号し、falseなら空の行を返す）。
     let scanAtValues (startKey: byte array) (limit: int) (visible: uint64 option) (needsValues: bool) =
@@ -262,7 +389,16 @@ module internal StorageEngine =
         (visible: uint64 option)
         (engine: StorageEngine)
         =
-        EngineScan.scanDescAtWith engine.Dir engine.Version engine.Mem startKey endKey limit maskOpt visible
+        EngineScan.scanDescAtWithMemsWithCache
+            engine.Dir
+            engine.Version
+            (memsOf engine)
+            startKey
+            endKey
+            limit
+            maskOpt
+            visible
+            (Some engine.Runtime.Cache)
 
     /// 末尾からの逆順ルックアップ（`needsValues = false` なら値を復号しない）。
     let scanDescAtValues
@@ -356,7 +492,15 @@ module internal StorageEngine =
     /// memtableが空なら何もしない（WALも切り替えない）。
     /// 失敗時は「次に採番するファイル番号を進めたengine」とエラーを返す。
     let private flushCore (engine: StorageEngine) =
-        Flush.flush engine.Dir engine.ManifestNumber engine.Version engine.Mem engine.Wal
+        Flush.flushWithOptions
+            engine.Dir
+            engine.ManifestNumber
+            engine.Version
+            engine.Mem
+            engine.Wal
+            engine.Compression
+            engine.Sync
+            (Some engine.Runtime.Cache)
         |> applyFlushOutcome engine
 
     /// flushを実行し、失敗をDBの診断欄へ残す。
@@ -375,12 +519,12 @@ module internal StorageEngine =
         not (Memtable.isEmpty engine.Mem)
         && Memtable.approxBytes engine.Mem >= engine.MemLimitBytes
 
-    /// 採番したファイル番号をVersionへ反映する。
+    /// 採番したファイル番号をVersionへ反映する（後退させない）。
     let private engineWithFileNumber (fileNumber: FileNumber) (engine: StorageEngine) =
         { engine with
             Version =
                 { engine.Version with
-                    NextFileNumber = fileNumber
+                    NextFileNumber = max engine.Version.NextFileNumber fileNumber
                 }
         }
 
@@ -406,23 +550,63 @@ module internal StorageEngine =
             else
                 ret (engine, false))
 
+    /// 凍結memtableとactive memtableを古い順にflushする。
+    /// `allocateFileNumber` は現在のengineを受けて次のファイル番号を返す。
+    [<TailCall>]
+    let rec private flushAllStep (allocateFileNumber: StorageEngine -> FileNumber) (current: StorageEngine) =
+        match current.Frozen with
+        | batch :: rest ->
+            let numbered =
+                engineWithFileNumber (max current.Version.NextFileNumber (allocateFileNumber current)) current
+
+            let target =
+                { numbered with
+                    Mem = batch.Mem
+                    Frozen = rest
+                }
+
+            match flush target with
+            | Ok flushed -> flushAllStep allocateFileNumber { flushed with Frozen = rest }
+            | Error(bumped, e) -> ret (bumped, Some e)
+        | [] ->
+            if Memtable.isEmpty current.Mem then
+                ret (current, None)
+            else
+                let numbered =
+                    engineWithFileNumber (max current.Version.NextFileNumber (allocateFileNumber current)) current
+
+                match flush numbered with
+                | Ok flushed -> ret (flushed, None)
+                | Error(bumped, e) -> ret (bumped, Some e)
+
     /// memtableが空でなければ、上限に関係なくflushする（明示flush用）。
     /// 失敗しても採番して進めたengineを返し、エラーは別に返す。
     let flushNowWith (allocateFileNumber: unit -> FileNumber) (engine: StorageEngine) =
+        withRuntimeGate engine (fun () -> flushAllStep (fun _ -> allocateFileNumber ()) engine)
+
+    /// memtableが上限に達していればactive memtableを凍結し、background flush待ちへ移す。
+    let freezeIfNeeded (engine: StorageEngine) =
         withRuntimeGate engine (fun () ->
-            if Memtable.isEmpty engine.Mem then
+            if not engine.BackgroundFlush || not (shouldFlush engine) then
                 ret (engine, None)
             else
-                let engine = engineWithFileNumber (allocateFileNumber ()) engine
+                let batch =
+                    {
+                        Id = int64 engine.NextSeqNo
+                        Mem = engine.Mem
+                    }
 
-                flush engine
-                |> function
-                    | Ok flushed -> ret (flushed, None)
-                    | Error(bumped, e) -> ret (bumped, Some e))
+                let next =
+                    { engine with
+                        Mem = Memtable.Empty
+                        Frozen = engine.Frozen @ [ batch ]
+                    }
 
-    /// compaction用にファイルの部分読みスキャンを開く。
+                ret (next, Some batch))
+
+    /// compaction用にファイルの部分読みスキャンを開く（キャッシュは使わない）。
     let private scanOfFile (engine: StorageEngine) (f: FileMetaData) =
-        readInfoIn f engine
+        FileMetaData.readInfo engine.Dir f
         >>= fun info -> ret (SstableReader.rangeScanPartialRaw [||] 0 info)
 
     /// 追加されたファイルの最大番号の次を返す。
@@ -469,8 +653,9 @@ module internal StorageEngine =
     let private applyCompactionResult (engine: StorageEngine) (compactionResult: CompactionResult) =
         let outcome =
             CompactionInstall.apply
-                (Manifest.logAndApplyWithOutcome engine.Dir)
-                (fun () -> Manifest.openVerified engine.Dir)
+                (fun manifestNumber version edit ->
+                    Manifest.logAndApplyWithSync engine.Dir manifestNumber version edit engine.Sync)
+                (fun () -> Manifest.openVerifiedWithSync engine.Dir engine.Sync)
                 (fun files -> FileMetaData.deleteObsolete engine.Dir files |> ignore)
                 engine.ManifestNumber
                 engine.Version
@@ -501,13 +686,16 @@ module internal StorageEngine =
     /// 入力はファイル全体を読まず、ブロック単位で読む（部分読みリーダー）。
     let private compactOnce (engine: StorageEngine) =
         match
-            Compaction.compact
+            Compaction.compactSyncWithConfig
                 engine.Dir
                 engine.Version
                 engine.Compaction
                 engine.ActiveSnapshot
                 engine.Version.NextFileNumber
                 (scanOfFile engine)
+                engine.Compression
+                engine.Sync
+                (Some engine.Runtime.Cache)
         with
         | Error e -> Error(engine, e)
         | Ok(compactionResult, _) ->
@@ -535,7 +723,7 @@ module internal StorageEngine =
                 ret (engine, None))
 
     /// 空のengineを組み立てる。
-    let private emptyEngine (dir: string) =
+    let private emptyEngine (options: StorageEngineOpenOptions) (dir: string) =
         {
             Dir = dir
             ManifestNumber = 1L<manifestNo>
@@ -547,8 +735,12 @@ module internal StorageEngine =
             MemLimitBytes = DefaultMemLimitBytes
             DeferDeletes = true
             Compaction = CompactionOptions.Defaults
+            Compression = options.Compression
+            Sync = options.SyncBackend
+            Frozen = []
+            BackgroundFlush = options.BackgroundFlush
             ActiveSnapshot = 0UL
-            Runtime = StorageRuntime()
+            Runtime = StorageRuntime(options.BlockCacheBytes)
         }
 
     /// 起動オプションを復旧済みengineへ適用する。
@@ -560,11 +752,12 @@ module internal StorageEngine =
                 | None -> engine.MemLimitBytes
             Compaction = options.Compaction
             DeferDeletes = options.DeferDeletes
+            BackgroundFlush = options.BackgroundFlush
         }
 
     /// 復旧済みの状態から起動時のエンジンを作る。
     let private engineOfRecovered (options: StorageEngineOpenOptions) (dir: string) (state: RecoveredState) =
-        { emptyEngine dir with
+        { emptyEngine options dir with
             ManifestNumber = state.ManifestNumber
             Version = state.Version
             Wal = state.Wal
@@ -578,7 +771,8 @@ module internal StorageEngine =
     /// 参照SSTableが欠けたVersionは、MANIFESTの履歴を遡って復旧する。
     /// 残っているWALはすべて再生する（古いWALの再適用はSeqNoで解決する）。
     let openDatabaseWithOptions (options: StorageEngineOpenOptions) (dir: string) =
-        Recovery.recover dir |> Result.map (engineOfRecovered options dir)
+        Recovery.recoverWithSync dir options.SyncBackend
+        |> Result.map (engineOfRecovered options dir)
 
     /// データベースを開く（新規なら作る）。
     /// [memLimitBytes] を指定するとmemtableの上限を差し替える。
@@ -595,12 +789,13 @@ module internal StorageEngine =
         | Ok size -> size = engine.Wal.Size
         | Error _ -> false
 
-    /// flushしてWALを同期する。
+    /// 凍結memtableとactive memtableをflushしてWALを同期する。
     let private closeCore (engine: StorageEngine) =
         result {
-            match flush engine with
+            match flushAllStep (fun current -> current.Version.NextFileNumber) engine with
             | Error(_, e) -> return! err e
-            | Ok flushed -> do! Wal.sync flushed.Dir flushed.Wal
+            | Ok(_, Some e) -> return! err e
+            | Ok(flushed, None) -> do! Wal.syncWithBackend flushed.Dir flushed.Wal flushed.Sync
         }
 
     /// データベースを閉じる（memtableをflushしてWALをfsyncする）。
@@ -655,12 +850,19 @@ module internal StorageEngine =
             | Ok n -> n
             | Error _ -> 0
 
+        let cache = engine.Runtime.Cache
+
         {
             MemtableBytes = int64 (Memtable.approxBytes engine.Mem)
             MemtableLimitBytes = int64 engine.MemLimitBytes
             WalFileCount = walFileCount
             WalBytes = walBytes
             OrphanFileCount = orphanFileCount
+            CacheHits = cache.Hits
+            CacheMisses = cache.Misses
+            CacheEvictions = cache.Evictions
+            CacheBytes = cache.Bytes
+            CacheCapacityBytes = cache.CapacityBytes
         }
 
     /// ファイル番号を付けたエラーに変換する。
@@ -713,6 +915,7 @@ module internal StorageEngine =
             ActiveSnapshot = engine.ActiveSnapshot
             LastCommitSeqNo = lastSeqNoOf engine
             LastCompactionError = None
+            Frozen = engine.Frozen
             Generation = 0L
         }
 
@@ -722,6 +925,7 @@ module internal StorageEngine =
             Version = state.Version
             ManifestNumber = state.ManifestNumber
             ActiveSnapshot = state.ActiveSnapshot
+            Frozen = state.Frozen
         }
 
 /// 実ディスクのStorageEngineをIStorageEngineとして公開する。
@@ -734,7 +938,12 @@ type internal DiskStorageEngine(engine: StorageEngine) =
         member _.WalState = Some engine.Wal
         member _.LastFlushError = engine.Runtime.LastFlushError
         member _.Diagnostics = StorageEngine.diagnosticsOf engine
-        member _.SyncWal position = Wal.sync engine.Dir position
+        member _.SyncBackend = engine.Sync
+        member _.BackgroundFlushEnabled = engine.BackgroundFlush
+
+        member _.SyncWal position =
+            Wal.syncWithBackend engine.Dir position engine.Sync
+
         member _.Verify() = StorageEngine.verifyAll engine
 
         member _.FlushNow allocateFileNumber =
@@ -743,6 +952,9 @@ type internal DiskStorageEngine(engine: StorageEngine) =
 
         member _.GetAtMasked (key: byte array) (mask: bool array) (visible: uint64 option) =
             StorageEngine.getAtMasked key mask visible engine
+
+        member _.GetManyMasked (keys: byte array array) (mask: bool array) (visible: uint64 option) =
+            StorageEngine.getManyMasked keys mask visible engine
 
         member _.ScanAtValues (startKey: byte array) (limit: int) (visible: uint64 option) (needsValues: bool) =
             StorageEngine.scanAtValues startKey limit visible needsValues engine
@@ -792,6 +1004,10 @@ type internal DiskStorageEngine(engine: StorageEngine) =
         member _.FlushIfNeeded(allocateFileNumber: unit -> FileNumber) =
             StorageEngine.flushIfNeededWith allocateFileNumber engine
             |> Result.map (fun (next, flushed) -> DiskStorageEngine next :> IStorageEngine, flushed)
+
+        member _.FreezeIfNeeded() =
+            StorageEngine.freezeIfNeeded engine
+            |> Result.map (fun (next, batchOpt) -> DiskStorageEngine next :> IStorageEngine, batchOpt)
 
         member _.MaybeFlush() =
             StorageEngine.maybeFlush engine

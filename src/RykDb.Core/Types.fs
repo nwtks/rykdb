@@ -43,6 +43,16 @@ type DurabilityMode =
     /// fsyncしない（テスト用）。クラッシュで任意のcommitを失い得る。
     | Off
 
+/// SSTableのデータブロック圧縮方式。
+[<RequireQualifiedAccess>]
+type BlockCompression =
+    /// 圧縮しない（囲みヘッダーだけ付ける）。
+    | None
+    /// Deflate（BCL）。
+    | Deflate
+    /// Brotli（BCL）。
+    | Brotli
+
 /// 実行時の値。
 /// NULLは他のすべての型と区別できる特別なケースとして持つ。
 [<RequireQualifiedAccess>]

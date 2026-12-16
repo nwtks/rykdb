@@ -28,7 +28,10 @@ let ``SstableWriter.writeTo: 入力のseqは1回だけ列挙する`` () =
         }
 
     use stream = new System.IO.MemoryStream()
-    let info = ok (SstableWriter.writeTo stream 0.01 items.Length once)
+
+    let info =
+        ok (SstableWriter.writeToWithCompression stream BlockCompression.None 0.01 items.Length once)
+
     Assert.Equal(1, enumerations)
     Assert.Equal<int64>(5L, info.EntryCount)
     Assert.Equal<byte array>(intKey 1, info.FirstKey)
@@ -46,7 +49,9 @@ let ``SstableWriter.writeTo: 見積りより実件数が多くてもBloomはfals
 
     use stream = new System.IO.MemoryStream()
     // 見積り1件で200件を書く（BloomBuilderは件数超過を許容する）。
-    let info = ok (SstableWriter.writeTo stream 0.01 1 items)
+    let info =
+        ok (SstableWriter.writeToWithCompression stream BlockCompression.None 0.01 1 items)
+
     let bloom = expectSome "Bloom" info.Bloom
 
     items

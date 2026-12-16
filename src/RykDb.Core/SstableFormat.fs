@@ -38,15 +38,20 @@ module internal SstableFooter =
     [<Literal>]
     let Magic = "RykDbSST"
 
-    /// 書き出すファイルのバージョン（6）。
+    /// 書き出すファイルのバージョン（7）。
+    /// v7は各データブロックを `[codec:u8][uncompressedLen:varint][payload]` の囲みで書く。
     /// ブロック末尾とメタデータ（meta / Bloom / index）・FooterをCRC32Cで検証する。
     /// 全体チェックサムは持たず、部分読みでは読まなかったブロックは検証されない。
     [<Literal>]
-    let private Version = 6
+    let private Version = 7
 
-    /// 読み取れる下限バージョン。
+    /// 読み取れる下限バージョン（6は囲みなしの生ブロック）。
     [<Literal>]
     let private MinReadableVersion = 6
+
+    /// 現在書き出すバージョン。
+    [<Literal>]
+    let CurrentVersion = 7
 
     /// 最新Footerの固定長（本体80 + Footerチェックサム4）。
     [<Literal>]

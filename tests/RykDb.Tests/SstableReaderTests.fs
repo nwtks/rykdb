@@ -271,6 +271,8 @@ let ``SstableReader: lookupMaskedは値長が範囲外のブロックをCorrupti
         let info: SstReadInfo =
             {
                 Path = path
+                FormatVersion = 6
+                Cache = None
                 Index =
                     [|
                         {
@@ -374,7 +376,7 @@ let ``SstableReader.openPartial: マジック不一致はCorruptionError`` () =
 let ``SstableReader.openPartial: 未対応バージョンはCorruptionError`` () =
     let data = ok (buildSstable 0.01 (sstEntries 3))
     let bad = Array.copy data
-    bad.[bad.Length - SstableFooter.FooterSize + 8] <- 7uy
+    bad.[bad.Length - SstableFooter.FooterSize + 8] <- byte (SstableFooter.CurrentVersion + 1)
     fixFooterChecksum bad
     expectErrorKind ErrorKind.CorruptionError "未対応バージョンはエラーになるはず" (SstableReader.openPartial (writeTempSst bad))
 
@@ -553,6 +555,8 @@ let ``SstableReader.rangeScanPartial: ブロック内のキーが昇順でなけ
         let info =
             {
                 Path = path
+                FormatVersion = 6
+                Cache = None
                 Index =
                     [|
                         {

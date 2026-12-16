@@ -204,6 +204,7 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
                 ActiveSnapshot = 0UL
                 LastCommitSeqNo = 0UL
                 LastCompactionError = None
+                Frozen = []
                 Generation = 0L
             }
 
@@ -217,11 +218,18 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
                 WalFileCount = 0
                 WalBytes = 0L
                 OrphanFileCount = 0
+                CacheHits = 0L
+                CacheMisses = 0L
+                CacheEvictions = 0L
+                CacheBytes = 0L
+                CacheCapacityBytes = 0L
             }
 
+        member _.SyncBackend = BclStorageSync.Instance :> IStorageSync
+        member _.BackgroundFlushEnabled = false
         member _.SyncWal _ = ret ()
 
-        member this.Verify() =
+        member _.Verify() =
             ret
                 {
                     FilesChecked = 0
@@ -237,6 +245,17 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
                 let value = e.Value |> Option.map (SqlValue.maskRow mask)
                 SstEntry.make e.Key e.SeqNo value)
             |> ret
+
+        member this.GetManyMasked keys mask visible =
+            let self = this :> IStorageEngine
+
+            keys
+            |> Array.fold
+                (fun acc key ->
+                    acc
+                    >>= fun entries -> self.GetAtMasked key mask visible |> Result.map (fun entry -> entry :: entries))
+                (ret [])
+            |> Result.map (List.rev >> List.toArray)
 
         member _.ScanAtValues startKey limit visible needsValues =
             let entries =
@@ -325,6 +344,7 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
         member this.WithHostState _ = this :> IStorageEngine
 
         member this.FlushIfNeeded _ = ret (this :> IStorageEngine, false)
+        member this.FreezeIfNeeded() = ret (this :> IStorageEngine, None)
 
         member _.MaybeFlush() =
             ret (MemoryStorageEngine state :> IStorageEngine, None)
@@ -358,6 +378,8 @@ type WriteRecordingEngine(writes: ResizeArray<string>, inner: IStorageEngine) =
         member _.WalState = inner.WalState
         member _.LastFlushError = inner.LastFlushError
         member _.Diagnostics = inner.Diagnostics
+        member _.SyncBackend = inner.SyncBackend
+        member _.BackgroundFlushEnabled = inner.BackgroundFlushEnabled
         member _.SyncWal position = inner.SyncWal position
         member _.Verify() = inner.Verify()
 
@@ -366,6 +388,8 @@ type WriteRecordingEngine(writes: ResizeArray<string>, inner: IStorageEngine) =
             |> Result.map (fun (next, error) -> WriteRecordingEngine(writes, next) :> IStorageEngine, error)
 
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
+
+        member _.GetManyMasked keys mask visible = inner.GetManyMasked keys mask visible
 
         member _.ScanAtValues startKey limit visible needsValues =
             inner.ScanAtValues startKey limit visible needsValues
@@ -403,6 +427,8 @@ type WriteRecordingEngine(writes: ResizeArray<string>, inner: IStorageEngine) =
         member _.FlushIfNeeded allocate =
             inner.FlushIfNeeded allocate
             |> Result.map (fun (next, flushed) -> WriteRecordingEngine(writes, next) :> IStorageEngine, flushed)
+
+        member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
 
         member _.MaybeFlush() =
             inner.MaybeFlush()
@@ -911,7 +937,7 @@ let buildSstable (bloomFalsePositiveRate: float) (entries: SstEntry array) =
     let build () =
         use stream = new System.IO.MemoryStream()
 
-        SstableWriter.writeTo stream bloomFalsePositiveRate entries.Length entries
+        SstableWriter.writeToWithCompression stream BlockCompression.None bloomFalsePositiveRate entries.Length entries
         |> Result.map (fun _ -> stream.ToArray())
 
     match protect build with
@@ -1201,3 +1227,23 @@ let scalar (session: Session) (sql: string) =
 let ensureDirectory (dir: string) =
     if not (System.IO.Directory.Exists dir) then
         System.IO.Directory.CreateDirectory dir |> ignore
+
+/// 既定（無圧縮・BCL同期）でSSTableを書き出す。
+let writeSstable
+    (dir: string)
+    (fileNumber: FileNumber)
+    (level: int)
+    (bloomFalsePositiveRate: float)
+    (expectedEntries: int)
+    (entries: SstEntry seq)
+    =
+    FileMetaData.writeSstableWithOptions
+        dir
+        fileNumber
+        level
+        bloomFalsePositiveRate
+        expectedEntries
+        BlockCompression.None
+        (BclStorageSync.Instance :> IStorageSync)
+        None
+        entries

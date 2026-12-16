@@ -8,6 +8,9 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
+let private recover (dir: string) =
+    Recovery.recoverWithSync dir (BclStorageSync.Instance :> IStorageSync)
+
 [<Fact>]
 let ``Recovery.recover: WALの不完全な末尾を切り詰めて次のcommitを失わない`` () =
     withDir "recovery-wal-tail" (fun dir ->
@@ -31,9 +34,8 @@ let ``Recovery.recover: WALの不完全な末尾を切り詰めて次のcommit�
             fs.Write(garbage, 0, garbage.Length)
             fs.Flush true
 
-        let recovered = ok (Recovery.recover dir)
+        let recovered = ok (recover dir)
         Assert.True((Memtable.getVisible (intKey 1) None recovered.Mem).IsSome, "WALのcommitが再生されていません")
-
         Assert.Equal<int64>(recovered.Wal.Size, System.IO.FileInfo(Wal.path dir recovered.Wal.FileNumber).Length)
 
         let reopened = ok (StorageEngine.openDatabaseWith None dir)
@@ -57,23 +59,20 @@ let ``Recovery.recover: MANIFESTが参照するSSTableが無ければCorruptionE
         let _ =
             Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile (fmd 1L 0 1 1))
 
-        expectErrorKind ErrorKind.CorruptionError "欠落したSSTableを黙って捨てない" (Recovery.recover dir))
+        expectErrorKind ErrorKind.CorruptionError "欠落したSSTableを黙って捨てない" (recover dir))
 
 [<Fact>]
 let ``Recovery.recover: 参照されないSSTableを検疫し、保持期間を過ぎたら削除する`` () =
     withDir "recovery-orphan" (fun dir ->
         let _ = ok (StorageEngine.openDatabaseWith None dir)
-
         let entries = [| SstEntry.make (intKey 1) 1UL (Some(intRow 1)) |]
-
-        let _ = FileMetaData.writeSstable dir 999L 0 0.01 entries.Length entries |> ok
-
-        ok (Recovery.recover dir) |> ignore
+        let _ = writeSstable dir 999L 0 0.01 entries.Length entries |> ok
+        ok (recover dir) |> ignore
 
         let quarantine = System.IO.Path.Combine(dir, ".orphans")
         let orphan = System.IO.Path.Combine(quarantine, "000999.sst")
         Assert.True(System.IO.File.Exists orphan, "孤児が検疫へ移されていません")
 
         System.IO.File.SetLastWriteTimeUtc(orphan, System.DateTime.UtcNow.AddDays -8.0)
-        ok (Recovery.recover dir) |> ignore
+        ok (recover dir) |> ignore
         Assert.False(System.IO.File.Exists orphan, "保持期間を過ぎた孤児が残っています"))

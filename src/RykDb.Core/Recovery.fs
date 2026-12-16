@@ -248,6 +248,7 @@ module internal Recovery =
         (version: Version)
         (diskMaxFile: FileNumber)
         (replays: WalReplay list)
+        (sync: IStorageSync)
         =
         match List.tryLast replays with
         | Some replay ->
@@ -256,7 +257,7 @@ module internal Recovery =
                     FileNumber = replay.FileNumber
                     Size = replay.GoodSize
                 }
-        | None -> Wal.create dir (max version.NextFileNumber (diskMaxFile + 1L))
+        | None -> Wal.createWithBackend dir (max version.NextFileNumber (diskMaxFile + 1L)) sync
 
     /// 復旧した部品から起動時の状態を組み立てる。
     let private recoveredStateOf
@@ -287,10 +288,10 @@ module internal Recovery =
     /// データベースを開くための状態を復旧する（新規なら作る）。
     /// 参照SSTableが欠けたVersionは、MANIFESTの履歴を遡って復旧する。
     /// 残っているWALはすべて再生する（古いWALの再適用はSeqNoで解決する）。
-    let recover (dir: string) =
+    let recoverWithSync (dir: string) (sync: IStorageSync) =
         result {
-            let! version, manifestNumber = Manifest.openVerified dir
-            Manifest.collectGarbage dir manifestNumber ManifestRetention
+            let! version, manifestNumber = Manifest.openVerifiedWithSync dir sync
+            Manifest.collectGarbageWithSync dir manifestNumber ManifestRetention sync
             do! quarantineOrphans dir version
             sweepOrphans dir
             let! version' = hydrateVersion dir version
@@ -302,7 +303,7 @@ module internal Recovery =
                 replayWals dir diskMax Memtable.Empty 0UL 0UL<txnId> [] walNumbers
 
             collectObsoleteWals dir diskMax replays
-            let! walState = walStateAfterReplay dir version' diskMaxFile replays
-
+            let! walState = walStateAfterReplay dir version' diskMaxFile replays sync
+            do! sync.SyncDirectory dir
             return recoveredStateOf version' manifestNumber walState mem walMax diskMax diskMaxFile walMaxTxn
         }

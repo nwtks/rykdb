@@ -591,7 +591,16 @@ type CompactionBenchmarks() =
                 |]
 
             let meta =
-                FileMetaData.writeSstable dir (int64 (10 + file)) 0 0.01 entries.Length entries
+                FileMetaData.writeSstableWithOptions
+                    dir
+                    (int64 (10 + file))
+                    0
+                    0.01
+                    entries.Length
+                    BlockCompression.None
+                    (BclStorageSync.Instance :> IStorageSync)
+                    None
+                    entries
                 |> Check.ok
 
             current <- Version.addFile meta current
@@ -605,7 +614,16 @@ type CompactionBenchmarks() =
     [<Benchmark>]
     member this.CompactL0() =
         let result, _ =
-            Compaction.compact dir version CompactionOptions.Defaults 0UL 100L this.OpenScan
+            Compaction.compactSyncWithConfig
+                dir
+                version
+                CompactionOptions.Defaults
+                0UL
+                100L
+                this.OpenScan
+                BlockCompression.None
+                (BclStorageSync.Instance :> IStorageSync)
+                None
             |> Check.ok
 
         added <- result.Added

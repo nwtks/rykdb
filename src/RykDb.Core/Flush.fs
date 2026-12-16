@@ -27,18 +27,33 @@ module internal Flush =
         | FlushedWithRotateError of version: Version * manifestNumber: ManifestNumber * error: DbError
 
     /// memtableをL0のSSTableとして書き出す。
-    let private writeMemtableSstable (dir: string) (fileNumber: FileNumber) (mem: Memtable) =
+    let writeMemtableSstable
+        (dir: string)
+        (fileNumber: FileNumber)
+        (compression: BlockCompression)
+        (sync: IStorageSync)
+        (cache: BlockCache option)
+        (mem: Memtable)
+        =
         Memtable.rangeScan [||] 0 mem
         |> Seq.map (fun e -> SstEntry.make e.Key e.SeqNo e.Value)
-        |> FileMetaData.writeSstable dir fileNumber 0 BloomFilter.DefaultFalsePositiveRate (Memtable.count mem)
+        |> FileMetaData.writeSstableWithOptions
+            dir
+            fileNumber
+            0
+            BloomFilter.DefaultFalsePositiveRate
+            (Memtable.count mem)
+            compression
+            sync
+            cache
 
     /// WALを同期して次のWALへ切り替える。
     /// 旧WALは削除しない（新しいWALやSSTableの名前が失われたときの復旧元として残す）。
-    let private rotateWal (dir: string) (wal: WalState) =
+    let private rotateWal (dir: string) (wal: WalState) (sync: IStorageSync) =
         result {
-            do! Wal.sync dir wal
+            do! Wal.syncWithBackend dir wal sync
             let next = Wal.rotate wal
-            let! created = Wal.create dir next.FileNumber
+            let! created = Wal.createWithBackend dir next.FileNumber sync
             return created
         }
 
@@ -61,14 +76,23 @@ module internal Flush =
     /// MANIFESTの反映結果が不明な場合でも、同じファイル番号を再利用して
     /// MANIFESTが参照するSSTableを上書きしないため。
     /// </remarks>
-    let flush (dir: string) (manifestNumber: ManifestNumber) (version: Version) (mem: Memtable) (wal: WalState) =
+    let flushWithOptions
+        (dir: string)
+        (manifestNumber: ManifestNumber)
+        (version: Version)
+        (mem: Memtable)
+        (wal: WalState)
+        (compression: BlockCompression)
+        (sync: IStorageSync)
+        (cache: BlockCache option)
+        =
         if Memtable.isEmpty mem then
             Outcome.Nothing
         else
             let fileNumber = version.NextFileNumber
             let bumped = bumpNextFileNumber fileNumber version
 
-            match writeMemtableSstable dir fileNumber mem with
+            match writeMemtableSstable dir fileNumber compression sync cache mem with
             | Error e -> Outcome.NotFlushed(bumped, e)
             | Ok meta ->
                 match Manifest.logAndApplyWithOutcome dir manifestNumber version (VersionEdit.addFile meta) with
@@ -77,7 +101,7 @@ module internal Flush =
                     Outcome.NotFlushed(bumped, e)
                 | ManifestApplyResult.Unknown e -> Outcome.Uncertain(bumped, e)
                 | ManifestApplyResult.Applied(appliedVersion, appliedManifestNumber) ->
-                    match rotateWal dir wal with
+                    match rotateWal dir wal sync with
                     | Ok newWal ->
                         Outcome.Flushed(
                             { appliedVersion with

@@ -83,6 +83,7 @@ type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<s
                 ActiveSnapshot = 0UL
                 LastCommitSeqNo = 0UL
                 LastCompactionError = None
+                Frozen = []
                 Generation = 0L
             }
 
@@ -96,11 +97,18 @@ type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<s
                 WalFileCount = 0
                 WalBytes = 0L
                 OrphanFileCount = 0
+                CacheHits = 0L
+                CacheMisses = 0L
+                CacheEvictions = 0L
+                CacheBytes = 0L
+                CacheCapacityBytes = 0L
             }
 
+        member _.SyncBackend = BclStorageSync.Instance :> IStorageSync
+        member _.BackgroundFlushEnabled = false
         member _.SyncWal _ = ret ()
 
-        member this.Verify() =
+        member _.Verify() =
             ret
                 {
                     FilesChecked = 0
@@ -110,6 +118,7 @@ type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<s
 
         member this.FlushNow _ = ret (this :> IStorageEngine, None)
         member _.GetAtMasked _ _ _ = ret None
+        member _.GetManyMasked keys _ _ = ret (Array.create keys.Length None)
         member _.ScanAtValues _ _ _ _ = ret SstScan.Empty
         member _.ScanAtMasked _ _ _ _ = ret SstScan.Empty
         member _.ScanDescValues _ _ _ _ _ = ret SstScan.Empty
@@ -120,6 +129,7 @@ type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<s
         member this.WithActiveSnapshot _ = this :> IStorageEngine
         member this.WithHostState _ = this :> IStorageEngine
         member this.FlushIfNeeded _ = ret (this :> IStorageEngine, false)
+        member this.FreezeIfNeeded() = ret (this :> IStorageEngine, None)
         member this.MaybeFlush() = ret (this :> IStorageEngine, None)
 
         member _.Close() =
@@ -188,7 +198,7 @@ let ``RowStore: compaction失敗後もflush結果を保持し、再起動でcomm
                 [| Entry.put (intKey key) (uint64 key) (intRow key) |]
                 |> Array.map (fun e -> SstEntry.make e.Key e.SeqNo e.Value)
 
-            FileMetaData.writeSstable dir num 0 0.01 entries.Length entries |> ok
+            writeSstable dir num 0 0.01 entries.Length entries |> ok
 
         let f1 = mk 10L 1
         let f2 = mk 11L 2
@@ -242,7 +252,7 @@ let ``RowStore: compaction失敗で中断した走査は入力SSTableのハン�
                 [| Entry.put (intKey key) (uint64 key) (intRow key) |]
                 |> Array.map (fun e -> SstEntry.make e.Key e.SeqNo e.Value)
 
-            FileMetaData.writeSstable dir num 0 0.01 entries.Length entries |> ok
+            writeSstable dir num 0 0.01 entries.Length entries |> ok
 
         let f1 = mk 10L 1
         let f2 = mk 11L 2

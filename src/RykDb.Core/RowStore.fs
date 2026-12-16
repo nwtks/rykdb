@@ -119,7 +119,7 @@ module internal RowStore =
     /// レイアウトのformatマーカーのバージョン。
     /// 索引エントリの値は空で、索引列と主キーはキーから復号する。
     [<Literal>]
-    let private FormatVersion = "rykdb-prefixed-v2"
+    let FormatVersion = "rykdb-prefixed-v2"
 
     /// 論理keyspace名は物理キーの接頭辞で表すため、エンジンは常に1本。
     let ensure (store: RowStore) = ret store.Engine
@@ -196,6 +196,7 @@ module internal RowStore =
             ManifestNumber = flushedState.ManifestNumber
             ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
             LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
+            Frozen = flushedState.Frozen
         }
 
     /// 書き込み後の状態をflushして公開する（GC境界とcommit SeqNoを明示的に受け取る）。
@@ -209,14 +210,32 @@ module internal RowStore =
             let state = host.Current
             let hinted = bumped.WithHostState state
 
-            hinted.FlushIfNeeded host.AllocateFileNumber
-            |> Result.map (fun (flushed, didFlush) ->
-                let flushedState = flushed.PublishedState
+            if hinted.BackgroundFlushEnabled then
+                hinted.FreezeIfNeeded()
+                |> Result.map (fun (next, batchOpt) ->
+                    match batchOpt with
+                    | Some batch ->
+                        host.Publish(fun current ->
+                            { current with
+                                Frozen = current.Frozen @ [ batch ]
+                                ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
+                                LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
+                            })
+                        |> ignore
 
-                host.Publish(publishedAfterFlushOf lastCommitSeqNo activeSnapshot flushedState)
-                |> ignore
+                        next, true
+                    | None ->
+                        host.Publish(publishedSnapshotOf lastCommitSeqNo activeSnapshot) |> ignore
+                        next, false)
+            else
+                hinted.FlushIfNeeded host.AllocateFileNumber
+                |> Result.map (fun (flushed, didFlush) ->
+                    let flushedState = flushed.PublishedState
 
-                flushed, didFlush))
+                    host.Publish(publishedAfterFlushOf lastCommitSeqNo activeSnapshot flushedState)
+                    |> ignore
+
+                    flushed, didFlush))
 
     /// 書き込み後のengineをflushし、必要ならホストへ公開する。
     let private afterWrite
@@ -281,12 +300,16 @@ module internal RowStore =
         if Array.isEmpty physicalEntries then
             ret store
         else
-            let engine = store.Engine.WithActiveSnapshot activeSnapshot
+            match store.Host with
+            | Some host -> host.CheckWritePressure()
+            | None -> ret ()
+            >>= fun () ->
+                let engine = store.Engine.WithActiveSnapshot activeSnapshot
 
-            writeEngineBatchOf deferDurability physicalEntries engine
-            >>= fun updated ->
-                let bumped = bumpEngineSeqNo physicalEntries updated store
-                ret (afterWrite lastCommitSeqNo activeSnapshot bumped store)
+                writeEngineBatchOf deferDurability physicalEntries engine
+                >>= fun updated ->
+                    let bumped = bumpEngineSeqNo physicalEntries updated store
+                    ret (afterWrite lastCommitSeqNo activeSnapshot bumped store)
 
     /// Entryを論理keyspaceの接頭辞付きで書き込む。
     /// commit SeqNoを更新しない書き込み（カタログ保存・DDLの後始末）はこちらを使う。
@@ -362,6 +385,26 @@ module internal RowStore =
                 let! e = ensure store
                 let! sst = e.GetAtMasked (Keyspace.prefixedKey keyspace key) mask visible
                 return Option.bind SstEntry.value sst
+            }
+        finally
+            lease.Dispose()
+
+    /// keyspaceから複数キーを列マスク付きで読む（SeqNo制限つき）。
+    let getManyAtMasked
+        (keyspace: string)
+        (keys: byte array array)
+        (mask: bool array)
+        (visible: uint64 option)
+        (store: RowStore)
+        =
+        let store, lease = acquireSnapshot store
+        let physicalKeys = keys |> Array.map (Keyspace.prefixedKey keyspace)
+
+        try
+            result {
+                let! e = ensure store
+                let! ssts = e.GetManyMasked physicalKeys mask visible
+                return ssts |> Array.map (Option.bind SstEntry.value)
             }
         finally
             lease.Dispose()
@@ -617,6 +660,38 @@ module internal RowStore =
         | Some factory -> factory engine
         | None -> CoordinatorStorage.disk engine None None
 
+    /// background flushで凍結memtableをSSTableへ書き出すcallbackを作る。
+    let private frozenFlushOf (engine: StorageEngine) =
+        {
+            WriteFrozen =
+                fun fileNumber (batch: FrozenMemtable) ->
+                    match
+                        Flush.writeMemtableSstable
+                            engine.Dir
+                            fileNumber
+                            engine.Compression
+                            engine.Sync
+                            (Some engine.Runtime.Cache)
+                            batch.Mem
+                    with
+                    | Ok meta ->
+                        engine.Runtime.LastFlushError <- None
+                        ret meta
+                    | Error e ->
+                        engine.Runtime.LastFlushError <- Some e
+                        err e
+        }
+
+    /// StorageEngineの起動設定からworkerのscheduleを作る。
+    let private scheduleOf (options: StorageEngineOpenOptions) =
+        {
+            WakeIntervalMs = options.CompactionIntervalMs
+            MaxBackoffMs = options.CompactionMaxBackoffMs
+            BytesPerSecond = options.CompactionBytesPerSecond
+            L0SlowdownThreshold = options.L0SlowdownThreshold
+            L0StopThreshold = options.L0StopThreshold
+        }
+
     /// background compaction用のcoordinatorを作る（無効ならNone）。
     let private createCoordinator
         (root: string)
@@ -634,7 +709,9 @@ module internal RowStore =
                     LastCommitSeqNo = StorageEngine.lastSeqNoOf engine
                 },
                 (fun () -> runtime.OldestExcept(root, None)),
-                coordinatorStorageOf engine options
+                coordinatorStorageOf engine options,
+                schedule = scheduleOf options.EngineOptions,
+                frozenFlush = frozenFlushOf engine
             )
             |> Some
 
@@ -709,8 +786,9 @@ module internal RowStore =
     /// 既定は同期compaction。
     let openStore = openStoreCore false RowStoreOptions.Default
 
-    /// background compactionを有効にして開く。
-    let openStoreWithBackground = openStoreCore false RowStoreOptions.Background
+    /// background compactionを有効にして、指定したエンジン設定で開く。
+    /// background workerは呼び出し側が `startBackground` で開始する。
+    let openStoreWithBackgroundOptions (options: RowStoreOptions) (root: string) = openStoreCore false options root
 
     /// 既に開いているstoreを「クラッシュで失った」ことにして開き直す（テスト用）。
     /// 本番経路では使わない（二重に開くとmemtableが分かれて古い行を読む）。

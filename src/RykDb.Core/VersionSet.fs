@@ -71,6 +71,8 @@ module internal FileMetaData =
                 Some
                     {
                         Path = path dir fileNumber
+                        FormatVersion = SstableFooter.CurrentVersion
+                        Cache = None
                         Index = info.Index
                         MinKey = info.FirstKey
                         MaxKey = info.LastKey
@@ -93,15 +95,19 @@ module internal FileMetaData =
     /// （memtableのflushが全件を配列にしないため）。
     /// `expectedEntries` はBloom filterのビット数を決める見積り。
     /// 失敗時（キー順違反・書き込み失敗・空の入力）は部分ファイルを消してからエラーを返す。
-    let writeSstable
+    let writeSstableWithOptions
         (dir: string)
         (fileNumber: FileNumber)
         (level: int)
         (bloomFalsePositiveRate: float)
         (expectedEntries: int)
+        (compression: BlockCompression)
+        (sync: IStorageSync)
+        (cache: BlockCache option)
         (entries: SstEntry seq)
         =
         let target = path dir fileNumber
+        cache |> Option.iter (fun c -> c.InvalidatePath target)
 
         let written =
             protect (fun () ->
@@ -115,11 +121,12 @@ module internal FileMetaData =
                         System.IO.FileOptions.SequentialScan
                     )
 
-                SstableWriter.writeTo fs bloomFalsePositiveRate expectedEntries entries
+                SstableWriter.writeToWithCompression fs compression bloomFalsePositiveRate expectedEntries entries
                 |> Result.map (fun info ->
                     fs.Flush true
                     info))
             >>= id
+            >>= fun info -> sync.SyncDirectory dir |> Result.map (fun () -> info)
 
         match written with
         | Error e ->

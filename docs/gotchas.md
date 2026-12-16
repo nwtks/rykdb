@@ -451,6 +451,38 @@ Unknown installの判定でMANIFESTを読み直した場合、復元された`ma
 
 `withResource`で継続を包み、自然終端、破棄、エラーのどこで止まっても1回だけ解放する。
 
+### 4.9 背景flushの凍結memtable
+
+background flushで上限を超えたactive memtableは`FrozenMemtable`として`PublishedState.Frozen`へ移す。
+読み取りはactiveと凍結memtableを同じマージへ含め、ポイント検索も複数memtableから最新の可視版を選ぶ。
+片方だけを見ると、commit直後にデータが消えたように見えたり、rollback済みに見えたりする。
+
+workerは凍結memtableのSSTableを`installGate`の外で書き、`installGate`内でMANIFESTへ反映する。
+`Frozen`からの除去とVersion更新は同じ公開更新で行う。
+Versionだけ新しくして凍結分を残すと重複し、逆に先に凍結分を消すとデータを失う。
+`FlushNow`と`Close`は凍結分を古い順にflushし、失敗時は未flush分を残す。
+
+回帰: `Phase2StorageTests.fs`の`BackgroundFlush`テスト。
+
+### 4.10 IStorageSyncの同期呼び出し
+
+`SstableWriter`の書き出しは`IStorageSync`を直接呼ばない。
+`FileMetaData.writeSstableWithOptions`は書き込み後に`SyncDirectory`を呼ぶ。
+ディレクトリ同期を差し替えるテストで`SyncFile`だけをフックすると何も起きない。
+同様にMANIFESTとWALの作成・rotateは`SyncDirectory`、WALのcommit fsyncは`SyncFile`を通る。
+同期バックエンドを注入するテストは、どちらの操作がどこで呼ばれるかを確認してフックする。
+
+`SupportsDirectorySync = false`のバックエンドを`DurabilityProfile.PowerLoss`へ渡すと
+`SessionOptions.validate`がエラーにする。
+プロファイルはopen時に一度だけ解決する。
+
+### 4.11 Backup/Restoreの検証
+
+`Backup.RestoreFrom`は一時ディレクトリでDBを開いて全ブロックを検証してからrenameする。
+検証せずにrenameすると、壊れたバックアップを正常なDBとして公開してしまう。
+バックアップ先・リストア先が既に存在する場合は拒否し、失敗時は一時ディレクトリを消す。
+`BackupTo`は確定済みVersionのSSTableだけをコピーし、接続の未commit transactionを含めない。
+
 ## 5. MVCC・transaction
 
 ### 5.1 SeqNo

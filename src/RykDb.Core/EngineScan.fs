@@ -50,9 +50,16 @@ module internal EngineScan =
         | Ok(Some(e, nxt)) -> ret (SstMerge.insert index e nxt merge)
         | Error e -> err e
 
+    /// 読み取り情報にブロックキャッシュを紐づける。
+    let private attachCache (cache: BlockCache option) (info: SstReadInfo) =
+        match cache with
+        | Some c -> { info with Cache = Some c }
+        | None -> info
+
     /// 未オープンのファイルを開き、先頭1件をマージへ登録する。
     let private openPending
         (dir: string)
+        (cache: BlockCache option)
         (startKey: byte array)
         (maskOpt: bool array option)
         (index: int)
@@ -60,18 +67,25 @@ module internal EngineScan =
         (merge: SstMerge)
         =
         FileMetaData.readInfo dir f
+        |> Result.map (attachCache cache)
         >>= fun info -> scanOfPending startKey maskOpt info |> ret
         >>= insertFirstOf index merge
 
     /// 現在の最上位より小さいキー範囲のファイルを先に開く。
     [<TailCall>]
-    let rec private prepareScan (dir: string) (startKey: byte array) (maskOpt: bool array option) (merge: SstMerge) =
+    let rec private prepareScan
+        (dir: string)
+        (cache: BlockCache option)
+        (startKey: byte array)
+        (maskOpt: bool array option)
+        (merge: SstMerge)
+        =
         function
         | [] -> ret (merge, [])
         | (index, bound, f) :: rest as pending ->
             if shouldOpenPending bound merge then
-                match openPending dir startKey maskOpt index f merge with
-                | Ok merge' -> prepareScan dir startKey maskOpt merge' rest
+                match openPending dir cache startKey maskOpt index f merge with
+                | Ok merge' -> prepareScan dir cache startKey maskOpt merge' rest
                 | Error e -> err e
             else
                 ret (merge, pending)
@@ -120,6 +134,7 @@ module internal EngineScan =
     /// マージから可視・最新・非tombstoneの1件を取り出す。
     let rec private stepScanState
         (dir: string)
+        (cache: BlockCache option)
         (startKey: byte array)
         (limit: int)
         (maskOpt: bool array option)
@@ -130,14 +145,14 @@ module internal EngineScan =
             closeScanState state
             ret None
         else
-            match prepareScan dir startKey maskOpt state.Merge state.Pending with
+            match prepareScan dir cache startKey maskOpt state.Merge state.Pending with
             | Ok(ready, remaining) ->
                 match SstMerge.next ready with
                 | Ok None -> ret None
                 | Ok(Some(e, merge')) ->
                     if shouldSkipOf visible state.EmittedKey e then
                         skippedState remaining merge' state
-                        |> stepScanState dir startKey limit maskOpt visible
+                        |> stepScanState dir cache startKey limit maskOpt visible
                     else
                         let appended = appendedOf e
                         let advanced = advancedState remaining merge' (SstEntry.key e) appended state
@@ -147,12 +162,12 @@ module internal EngineScan =
                                 e,
                                 SstScan.ofState
                                     advanced
-                                    (stepScanState dir startKey limit maskOpt visible)
+                                    (stepScanState dir cache startKey limit maskOpt visible)
                                     closeScanState
                             )
                             |> ret
                         else
-                            stepScanState dir startKey limit maskOpt visible advanced
+                            stepScanState dir cache startKey limit maskOpt visible advanced
                 | Error e -> err e
             | Error e -> err e
 
@@ -164,12 +179,12 @@ module internal EngineScan =
             startKey
 
     /// 開始キー以降のファイルを、開始位置とともに列挙する。
-    let private pendingFilesOf (startKey: byte array) (version: Version) =
+    let private pendingFilesOf (startKey: byte array) (version: Version) (firstSource: int) =
         Version.allFiles version
         |> List.filter (fun f -> Bytes.compare f.Largest startKey >= 0)
         |> List.map (fun f -> sourceBound startKey f, f)
         |> List.sortWith (fun (a, _) (b, _) -> Bytes.compare a b)
-        |> List.mapi (fun i (bound, f) -> i + 1, bound, f)
+        |> List.mapi (fun i (bound, f) -> i + firstSource, bound, f)
 
     /// memtableの行へ列マスクを適用した列挙を作る。
     let private maskedMemSeqOf (startKey: byte array) (maskOpt: bool array option) (mem: Memtable) =
@@ -211,6 +226,22 @@ module internal EngineScan =
     let private seqToScan (rows: SstEntry seq) =
         rows.GetEnumerator() |> pullFromEnumerator
 
+    /// 複数memtableの昇順走査ソースを作る。
+    let private memScansAscOf (startKey: byte array) (maskOpt: bool array option) (mems: Memtable list) =
+        mems
+        |> List.map (fun mem -> seqToScan (maskedMemSeqOf startKey maskOpt mem))
+        |> Array.ofList
+
+    /// 複数memtableの降順走査ソースを作る。
+    let private memScansDescOf
+        (startKey: byte array option)
+        (endKey: byte array option)
+        (maskOpt: bool array option)
+        (mems: Memtable list)
+        =
+        mems
+        |> List.map (fun mem -> seqToScan (maskedMemSeqDescOf startKey endKey maskOpt mem))
+
     /// 走査の初期状態。
     let private initialScanStateOf (pending: (int * byte array * FileMetaData) list) (merge: SstMerge) =
         {
@@ -230,6 +261,54 @@ module internal EngineScan =
     /// ヒープは1回だけ組み、以降は「取り出したソースの続きを戻す」だけにする
     /// （行ごとにソース列から作り直すとO(行数 × ファイル数logファイル数) になる）。
     /// マージとヒープは `SstMerge`（SstScan.fs）に集約する。
+    let scanAtWithMemsWithCache
+        (dir: string)
+        (version: Version)
+        (mems: Memtable list)
+        (startKey: byte array)
+        (limit: int)
+        (maskOpt: bool array option)
+        (visible: uint64 option)
+        (cache: BlockCache option)
+        =
+        let memScans = memScansAscOf startKey maskOpt mems
+        let pendingFiles = pendingFilesOf startKey version memScans.Length
+
+        match SstMerge.ofScans memScans with
+        | Error e -> err e
+        | Ok merge ->
+            SstScan.ofState
+                (initialScanStateOf pendingFiles merge)
+                (stepScanState dir cache startKey limit maskOpt visible)
+                closeScanState
+            |> ret
+
+    /// 複数memtableをマージする範囲ルックアップ（キャッシュなし）。
+    let scanAtWithMems
+        (dir: string)
+        (version: Version)
+        (mems: Memtable list)
+        (startKey: byte array)
+        (limit: int)
+        (maskOpt: bool array option)
+        (visible: uint64 option)
+        =
+        scanAtWithMemsWithCache dir version mems startKey limit maskOpt visible None
+
+    /// 範囲ルックアップ（単一memtable・キャッシュ付き）。
+    let scanAtWithCache
+        (dir: string)
+        (version: Version)
+        (mem: Memtable)
+        (startKey: byte array)
+        (limit: int)
+        (maskOpt: bool array option)
+        (visible: uint64 option)
+        (cache: BlockCache option)
+        =
+        scanAtWithMemsWithCache dir version [ mem ] startKey limit maskOpt visible cache
+
+    /// 範囲ルックアップ（キャッシュなし）。
     let scanAtWith
         (dir: string)
         (version: Version)
@@ -239,23 +318,7 @@ module internal EngineScan =
         (maskOpt: bool array option)
         (visible: uint64 option)
         =
-        let pendingFiles = pendingFilesOf startKey version
-        let memSeq = maskedMemSeqOf startKey maskOpt mem
-
-        match SstScan.next (seqToScan memSeq) with
-        | Ok None ->
-            SstScan.ofState
-                (initialScanStateOf pendingFiles SstMerge.Empty)
-                (stepScanState dir startKey limit maskOpt visible)
-                closeScanState
-            |> ret
-        | Ok(Some(e, nxt)) ->
-            SstScan.ofState
-                (initialScanStateOf pendingFiles (SstMerge.insert 0 e nxt SstMerge.Empty))
-                (stepScanState dir startKey limit maskOpt visible)
-                closeScanState
-            |> ret
-        | Error e -> err e
+        scanAtWithCache dir version mem startKey limit maskOpt visible None
 
     /// 逆順走査の状態。
     type private DescScanState = { Merge: SstMerge; Count: int }
@@ -292,20 +355,24 @@ module internal EngineScan =
     /// 逆順マージの初期状態を作る（全ファイルを開く）。
     let private openDescSources
         (dir: string)
+        (cache: BlockCache option)
         (startKey: byte array option)
         (endKey: byte array option)
         (maskOpt: bool array option)
-        (mem: Memtable)
+        (mems: Memtable list)
         (files: FileMetaData list)
         =
+        let memScans = memScansDescOf startKey endKey maskOpt mems
+
         files
         |> List.fold
             (fun acc f ->
                 acc
                 >>= fun scans ->
                     FileMetaData.readInfo dir f
+                    |> Result.map (attachCache cache)
                     >>= fun info -> ret (scanOfPendingDesc startKey endKey maskOpt info :: scans))
-            (ret [ seqToScan (maskedMemSeqDescOf startKey endKey maskOpt mem) ])
+            (ret (List.rev memScans))
         |> Result.map (List.rev >> Array.ofList)
 
     /// 可視な最新版を選ぶ（可視でなければNone）。
@@ -387,19 +454,20 @@ module internal EngineScan =
 
     /// `[startKey, endKey]` をキー降順に走査する。
     /// 同一キーは1行にまとめ、可視な最新版がtombstoneならそのキーを出さない。
-    let scanDescAtWith
+    let scanDescAtWithMemsWithCache
         (dir: string)
         (version: Version)
-        (mem: Memtable)
+        (mems: Memtable list)
         (startKey: byte array option)
         (endKey: byte array option)
         (limit: int)
         (maskOpt: bool array option)
         (visible: uint64 option)
+        (cache: BlockCache option)
         =
         let files = pendingFilesDescOf startKey endKey version
 
-        openDescSources dir startKey endKey maskOpt mem files
+        openDescSources dir cache startKey endKey maskOpt mems files
         >>= fun scans ->
             SstMerge.ofScansDesc scans
             >>= fun merge ->
@@ -410,3 +478,43 @@ module internal EngineScan =
                         SstScan.ofState { Merge = merge; Count = 0 } (stepScanDesc startKey limit visible) (fun state ->
                             SstMerge.dispose state.Merge)
                     )
+
+    /// 複数memtableをマージする逆順ルックアップ（キャッシュなし）。
+    let scanDescAtWithMems
+        (dir: string)
+        (version: Version)
+        (mems: Memtable list)
+        (startKey: byte array option)
+        (endKey: byte array option)
+        (limit: int)
+        (maskOpt: bool array option)
+        (visible: uint64 option)
+        =
+        scanDescAtWithMemsWithCache dir version mems startKey endKey limit maskOpt visible None
+
+    /// 逆順の範囲ルックアップ（単一memtable・キャッシュ付き）。
+    let scanDescAtWithCache
+        (dir: string)
+        (version: Version)
+        (mem: Memtable)
+        (startKey: byte array option)
+        (endKey: byte array option)
+        (limit: int)
+        (maskOpt: bool array option)
+        (visible: uint64 option)
+        (cache: BlockCache option)
+        =
+        scanDescAtWithMemsWithCache dir version [ mem ] startKey endKey limit maskOpt visible cache
+
+    /// 逆順の範囲ルックアップ（キャッシュなし）。
+    let scanDescAtWith
+        (dir: string)
+        (version: Version)
+        (mem: Memtable)
+        (startKey: byte array option)
+        (endKey: byte array option)
+        (limit: int)
+        (maskOpt: bool array option)
+        (visible: uint64 option)
+        =
+        scanDescAtWithCache dir version mem startKey endKey limit maskOpt visible None

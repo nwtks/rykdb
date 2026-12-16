@@ -4,6 +4,8 @@ src/RykDb.Core/Decorrelate.fs|rewriteNode|rewriteNode|call
 src/RykDb.Core/EngineScan.fs|pullFromEnumerator|pullFromEnumerator|call
 src/RykDb.Core/EngineScan.fs|stepScanDesc|stepScanDesc|call
 src/RykDb.Core/EngineScan.fs|stepScanState|stepScanState|call
+src/RykDb.Core/ExecContext.fs|fetchBatchGo/fetchBatchAdvance|fetchBatchAdvance|call
+src/RykDb.Core/ExecContext.fs|fetchBatchGo/fetchBatchAdvance|fetchBatchGo|call
 src/RykDb.Core/ExecContext.fs|fetchGo/fetchAdvance|fetchAdvance|call
 src/RykDb.Core/ExecContext.fs|fetchGo/fetchAdvance|fetchGo|call
 src/RykDb.Core/Expr.fs|rewriteLoop|rewriteLoop|call

@@ -13,6 +13,10 @@ namespace RykDb.Core
 type internal SstReadInfo =
     {
         Path: string
+        /// ファイル形式のバージョン（ブロックの囲み・圧縮の有無を決める）。
+        FormatVersion: int
+        /// このファイルに紐づくブロックキャッシュ（Noneならキャッシュしない）。
+        Cache: BlockCache option
         Index: SstIndexEntry array
         MinKey: byte array
         MaxKey: byte array
@@ -31,6 +35,10 @@ type internal SstVerifyStats =
     }
 
 module internal SstableReader =
+    /// 展開後のブロック長の上限（破損による巨大割当を防ぐ）。
+    [<Literal>]
+    let private MaxBlockBytes = 64 * 1024 * 1024
+
     /// 配列に空きがなければ成長させる。
     let private growItems (items: 'Item array) (count: int) =
         if count < items.Length then
@@ -171,6 +179,121 @@ module internal SstableReader =
             stream.ReadExactly(buffer, 0, length)
             buffer
 
+    /// 圧縮ストリームを期待長ちょうどまで展開する再帰本体。
+    /// 更新後の総バイト数と「期待長を超えたか」を返す。
+    [<TailCall>]
+    let rec private decompressPump
+        (stream: System.IO.Stream)
+        (output: System.IO.MemoryStream)
+        (buffer: byte array)
+        (expectedLen: int)
+        (total: int)
+        =
+        let allowed = expectedLen - total + 1
+        let read = stream.Read(buffer, 0, min buffer.Length allowed)
+
+        if read <= 0 then
+            total, false
+        else
+            let total = total + read
+
+            if total > expectedLen then
+                total, true
+            else
+                output.Write(buffer, 0, read)
+                decompressPump stream output buffer expectedLen total
+
+    /// 圧縮ペイロードを期待長ちょうどのブロックへ展開する。
+    let private decompressBlock (codec: byte) (payload: byte array) (expectedLen: int) =
+        try
+            use input = new System.IO.MemoryStream(payload, false)
+
+            use stream =
+                if codec = 1uy then
+                    new System.IO.Compression.DeflateStream(input, System.IO.Compression.CompressionMode.Decompress)
+                    :> System.IO.Stream
+                else
+                    new System.IO.Compression.BrotliStream(input, System.IO.Compression.CompressionMode.Decompress)
+                    :> System.IO.Stream
+
+            let output = new System.IO.MemoryStream(expectedLen)
+            let buffer = Array.zeroCreate<byte> 8192
+            let total, tooLong = decompressPump stream output buffer expectedLen 0
+
+            if tooLong || total <> expectedLen then
+                err (DbError.corruption "Sstable: ブロックの展開長が一致しません")
+            else
+                ret (output.ToArray())
+        with
+        | :? System.IO.InvalidDataException as e -> err (DbError.corruption ("Sstable: ブロックの圧縮データが不正です: " + e.Message))
+        | :? System.IO.IOException as e -> err (DbError.io e)
+        | e -> err (DbError.internalError e.Message)
+
+    /// 保存されたブロックの囲みを解いて、チェックサム付きの生ブロックへ戻す。
+    let private decodeStoredBlock (formatVersion: int) (data: byte array) (offset: int) (length: int) =
+        if offset < 0 || length < 0 || offset > data.Length - length then
+            err (DbError.corruption "Sstable: ブロック範囲が不正です")
+        elif formatVersion <= 6 then
+            ret (Array.sub data offset length)
+        elif length < 2 then
+            err (DbError.corruption "Sstable: 圧縮ブロックが短すぎます")
+        else
+            let codec = data.[offset]
+
+            Cursor.createSlice data (offset + 1) (length - 1)
+            >>= fun c ->
+                Reader.readVarint c
+                >>= fun (rawLen, c) ->
+                    let ratioLimit = int64 length * 1024L + 1024L
+
+                    if rawLen < 4UL || rawLen > uint64 MaxBlockBytes || int64 rawLen > ratioLimit then
+                        err (DbError.corruption "Sstable: 展開後のブロック長が不正です")
+                    else
+                        let remaining = Cursor.remaining c
+
+                        Reader.readBytes remaining c
+                        >>= fun (payload, _) ->
+                            match codec with
+                            | 0uy ->
+                                if payload.Length <> int rawLen then
+                                    err (DbError.corruption "Sstable: 無圧縮ブロックの長さが一致しません")
+                                else
+                                    ret payload
+                            | 1uy
+                            | 2uy -> decompressBlock codec payload (int rawLen)
+                            | _ -> err (DbError.corruption "Sstable: 未知のブロック圧縮方式です")
+
+    /// 索引エントリが指すブロックをファイルから読む。
+    let private readBlockOf (path: string) (indexEntry: SstIndexEntry) =
+        protect (fun () ->
+            use stream = System.IO.File.OpenRead path
+            stream.Seek(int64 indexEntry.Offset, System.IO.SeekOrigin.Begin) |> ignore
+            let buffer = Array.zeroCreate<byte> indexEntry.Length
+            stream.ReadExactly(buffer, 0, buffer.Length)
+            buffer)
+
+    /// キャッシュにあれば展開済みブロックを返す。
+    let private cachedBlockOf (partial: SstReadInfo) (indexEntry: SstIndexEntry) =
+        partial.Cache
+        |> Option.bind (fun cache -> cache.TryGet(partial.Path, indexEntry.Offset))
+
+    /// 展開済みブロックをキャッシュへ入れる。
+    let private cacheBlockOf (partial: SstReadInfo) (indexEntry: SstIndexEntry) (data: byte array) =
+        partial.Cache
+        |> Option.iter (fun cache -> cache.Add(partial.Path, indexEntry.Offset, data))
+
+    /// ブロックを読み、圧縮を解き、キャッシュを使って返す。
+    let private readDecodedBlock (partial: SstReadInfo) (indexEntry: SstIndexEntry) =
+        match cachedBlockOf partial indexEntry with
+        | Some data -> ret data
+        | None ->
+            readBlockOf partial.Path indexEntry
+            >>= fun stored ->
+                decodeStoredBlock partial.FormatVersion stored 0 stored.Length
+                >>= fun data ->
+                    cacheBlockOf partial indexEntry data
+                    ret data
+
     /// Footerを読む。
     let private readFooter (stream: System.IO.FileStream) (size: int) =
         let start = stream.Length - int64 size
@@ -212,6 +335,8 @@ module internal SstableReader =
                 return
                     {
                         Path = path
+                        FormatVersion = footer.Version
+                        Cache = None
                         Index = indexEntries
                         MinKey = minKey
                         MaxKey = maxKey
@@ -378,16 +503,20 @@ module internal SstableReader =
                     }
         else
             let ie = partial.Index.[i]
-            let bytes = readRegion stream (int64 ie.Offset) ie.Length
+            let stored = readRegion stream (int64 ie.Offset) ie.Length
 
-            match parseBlockAt RawValues bytes 0 ie.Length with
+            match decodeStoredBlock partial.FormatVersion stored 0 stored.Length with
             | Error e -> err e
-            | Ok entries ->
-                match validateParsedBlock i partial entries with
+            | Ok bytes ->
+                match parseBlockAt RawValues bytes 0 bytes.Length with
                 | Error e -> err e
                 | Ok entries ->
-                    let blockMax = entries |> Array.fold (fun acc e -> max acc (SstEntry.seqNo e)) 0UL
-                    verifyBlocksLoop stream (i + 1) (total + int64 entries.Length) (max maxSeq blockMax) partial
+                    match validateParsedBlock i partial entries with
+                    | Error e -> err e
+                    | Ok entries ->
+                        let blockMax = entries |> Array.fold (fun acc e -> max acc (SstEntry.seqNo e)) 0UL
+
+                        verifyBlocksLoop stream (i + 1) (total + int64 entries.Length) (max maxSeq blockMax) partial
 
     /// 全データブロックを読み、CRC・キー順・件数・MaxSeqNoを検証する。
     /// 値は復号しない（破損検出専用）。openPartial済みのメタデータを前提とする。
@@ -422,29 +551,51 @@ module internal SstableReader =
     /// 生バイトから1ブロックを解析する。
     let private parseRawBlock (mode: ValueMode) (raw: byte array) (startOffset: int) (i: int) (partial: SstReadInfo) =
         let ie = partial.Index.[i]
-        let relativeOffset = ie.Offset - startOffset
 
-        if relativeOffset < 0 || ie.Length < 0 || relativeOffset > raw.Length - ie.Length then
-            err (DbError.corruption "Sstable: 索引範囲が読み込みブロックの範囲外です")
-        else
-            parseBlockAt mode raw relativeOffset ie.Length >>= validateParsedBlock i partial
+        match cachedBlockOf partial ie with
+        | Some inner -> parseBlockAt mode inner 0 inner.Length >>= validateParsedBlock i partial
+        | None ->
+            if raw.Length = 0 then
+                readDecodedBlock partial ie
+                >>= fun inner -> parseBlockAt mode inner 0 inner.Length >>= validateParsedBlock i partial
+            else
+                let relativeOffset = ie.Offset - startOffset
+
+                if relativeOffset < 0 || ie.Length < 0 || relativeOffset > raw.Length - ie.Length then
+                    err (DbError.corruption "Sstable: 索引範囲が読み込みブロックの範囲外です")
+                else
+                    decodeStoredBlock partial.FormatVersion raw relativeOffset ie.Length
+                    >>= fun inner ->
+                        cacheBlockOf partial ie inner
+                        parseBlockAt mode inner 0 inner.Length >>= validateParsedBlock i partial
 
     /// 最大batchBlocks個分の生バイトをまとめて読む。
     let private readRawBatch (stream: Lazy<System.IO.FileStream>) (batchBlocks: int) (i: int) (partial: SstReadInfo) =
         let batchEnd = min (i + batchBlocks) partial.Index.Length
-        let startOffset = partial.Index.[i].Offset
-        let endEntry = partial.Index.[batchEnd - 1]
-        let total = int64 endEntry.Offset + int64 endEntry.Length - int64 startOffset
 
-        if total < 0L || total > int64 System.Int32.MaxValue then
-            err (DbError.corruption "Sstable: 索引範囲が不正です")
+        let allCached =
+            i < batchEnd
+            && partial.Cache
+               |> Option.exists (fun cache ->
+                   seq { i .. batchEnd - 1 }
+                   |> Seq.forall (fun block -> cache.Contains(partial.Path, partial.Index.[block].Offset)))
+
+        if allCached then
+            ret ([||], 0, batchEnd)
         else
-            protect (fun () ->
-                let s = stream.Value
-                s.Seek(int64 startOffset, System.IO.SeekOrigin.Begin) |> ignore
-                let buffer = Array.zeroCreate<byte>(int total)
-                s.ReadExactly(buffer, 0, int total)
-                buffer, startOffset, batchEnd)
+            let startOffset = partial.Index.[i].Offset
+            let endEntry = partial.Index.[batchEnd - 1]
+            let total = int64 endEntry.Offset + int64 endEntry.Length - int64 startOffset
+
+            if total < 0L || total > int64 System.Int32.MaxValue then
+                err (DbError.corruption "Sstable: 索引範囲が不正です")
+            else
+                protect (fun () ->
+                    let s = stream.Value
+                    s.Seek(int64 startOffset, System.IO.SeekOrigin.Begin) |> ignore
+                    let buffer = Array.zeroCreate<byte>(int total)
+                    s.ReadExactly(buffer, 0, int total)
+                    buffer, startOffset, batchEnd)
 
     /// 開いたファイルストリームを閉じる。
     let private closeScanStream (stream: Lazy<System.IO.FileStream>) =
@@ -629,18 +780,9 @@ module internal SstableReader =
             Pos: int
         }
 
-    /// 索引エントリが指すブロックを読む。
-    let private readBlockOf (path: string) (indexEntry: SstIndexEntry) =
-        protect (fun () ->
-            use stream = System.IO.File.OpenRead path
-            stream.Seek(int64 indexEntry.Offset, System.IO.SeekOrigin.Begin) |> ignore
-            let buffer = Array.zeroCreate<byte> indexEntry.Length
-            stream.ReadExactly(buffer, 0, buffer.Length)
-            buffer)
-
     /// 逆順走査用に索引が指すブロックを読む。
     let private readReverseBlock (indexEntry: SstIndexEntry) (partial: SstReadInfo) =
-        readBlockOf partial.Path indexEntry
+        readDecodedBlock partial indexEntry
 
     /// 逆順走査でエントリが範囲外か（上限超えは飛ばす、下限未満は終了）。
     let private descEntryRange (startKey: byte array option) (endKey: byte array option) (e: SstEntry) =
@@ -772,7 +914,7 @@ module internal SstableReader =
         | Some bloom -> Hashing.hashBytes key |> Hashing.mix |> BloomFilter.mightContain bloom
 
     /// 索引エントリが指すブロックを読む。
-    let private readIndexBlock (indexEntry: SstIndexEntry) (partial: SstReadInfo) = readBlockOf partial.Path indexEntry
+    let private readIndexBlock (indexEntry: SstIndexEntry) (partial: SstReadInfo) = readDecodedBlock partial indexEntry
 
     /// ブロック内のvarintを読む。
     [<TailCall>]

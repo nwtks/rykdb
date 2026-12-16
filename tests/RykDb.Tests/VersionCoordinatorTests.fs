@@ -994,6 +994,8 @@ let ``VersionCoordinator: Unknownで適用済みなら現在VersionのReadInfo�
     let readInfo =
         {
             Path = "sentinel.sst"
+            FormatVersion = 6
+            Cache = None
             Index = [||]
             MinKey = added.Smallest
             MaxKey = added.Largest

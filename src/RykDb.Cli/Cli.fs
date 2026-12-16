@@ -34,6 +34,8 @@ let private printHelp () =
     printfn "  .stats              ストレージ診断を表示"
     printfn "  .flush              確定済みmemtableをSSTableへflush"
     printfn "  .verify             SSTableの全データブロックを検証"
+    printfn "  .backup <dir>       オンラインバックアップを作成"
+    printfn "  .restore <src> <dst> バックアップからリストア（dstは存在しないこと）"
     printfn "  .begin              transactionを開始"
     printfn "  .commit             現在のtransactionをcommit"
     printfn "  .rollback           現在のtransactionを破棄"
@@ -240,6 +242,14 @@ let private showStorageDiagnostics (session: Session) =
     printfn "compaction: %s" (if d.CompactionRunning then "実行中/待機中" else "停止")
     printfn "orphans: %d" d.OrphanFileCount
 
+    printfn
+        "cache: hits=%d misses=%d evictions=%d bytes=%d / %d"
+        d.CacheHits
+        d.CacheMisses
+        d.CacheEvictions
+        d.CacheBytes
+        d.CacheCapacityBytes
+
     d.LastFlushError
     |> Option.iter (fun e -> printfn "last flush error: %s" (DbError.toDisplayString e))
 
@@ -270,6 +280,23 @@ let private showVerify (session: Session) =
 
     true
 
+/// `.backup <dir>` の表示。
+let private showBackup (session: Session) (path: string) =
+    match session.BackupTo path with
+    | Ok report ->
+        printfn "バックアップOK: files=%d bytes=%d seq=%d" report.FilesCopied report.BytesCopied report.SnapshotSeqNo
+    | Error e -> printError e
+
+    true
+
+/// `.restore <src> <dst>` の表示。
+let private showRestore (backupDir: string) (targetDir: string) =
+    match Backup.restoreFrom backupDir targetDir with
+    | Ok() -> printfn "(restoreしました)"
+    | Error e -> printError e
+
+    true
+
 /// transaction制御コマンドの結果を表示する。
 let private showTransactionResult (message: string) (result: Result<unit, DbError>) =
     match result with
@@ -293,6 +320,8 @@ let private dotCommand (session: Session) (line: string) =
     | [| ".stats" |] -> showStorageDiagnostics session
     | [| ".flush" |] -> showFlush session
     | [| ".verify" |] -> showVerify session
+    | [| ".backup"; path |] -> showBackup session path
+    | [| ".restore"; backupDir; targetDir |] -> showRestore backupDir targetDir
     | [| ".begin" |] -> showTransactionResult "(beginしました)" (session.Begin())
     | [| ".commit" |] -> showTransactionResult "(commitしました)" (session.Commit())
     | [| ".rollback" |] -> showTransactionResult "(rollbackしました)" (session.Rollback())

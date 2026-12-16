@@ -42,6 +42,8 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
         member _.WalState = inner.WalState
         member _.LastFlushError = inner.LastFlushError
         member _.Diagnostics = inner.Diagnostics
+        member _.SyncBackend = inner.SyncBackend
+        member _.BackgroundFlushEnabled = inner.BackgroundFlushEnabled
         member _.SyncWal position = inner.SyncWal position
         member _.Verify() = inner.Verify()
 
@@ -50,6 +52,7 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
             |> Result.map (fun (next, error) -> GatedEngine(gates, next) :> IStorageEngine, error)
 
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
+        member _.GetManyMasked keys mask visible = inner.GetManyMasked keys mask visible
 
         member _.ScanAtValues startKey limit visible needsValues =
             gates.ScanEntered.Set()
@@ -97,6 +100,8 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
         member _.FlushIfNeeded allocate =
             inner.FlushIfNeeded allocate
             |> Result.map (fun (next, flushed) -> GatedEngine(gates, next) :> IStorageEngine, flushed)
+
+        member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
 
         member _.MaybeFlush() =
             inner.MaybeFlush()
@@ -157,10 +162,21 @@ let private collectGarbage () =
     System.GC.WaitForPendingFinalizers()
     System.GC.Collect()
 
+let private openWith (root: string) (commitDurability: CommitDurability option) =
+    DatabaseHost.openWithOptions root commitDurability StorageEngineOpenOptions.Default
+
 /// background compactionを有効にしたディスクのhostを一時ディレクトリで開く。
 let private withBackgroundHost (tag: string) (f: DatabaseHost -> unit) =
     withDir tag (fun dir ->
-        let host = ok (DatabaseHost.openWithBackgroundWith dir None DurabilityMode.Full 0)
+        let host =
+            ok (
+                DatabaseHost.openWithBackgroundWithOptions
+                    dir
+                    None
+                    DurabilityMode.Full
+                    0
+                    StorageEngineOpenOptions.Default
+            )
 
         try
             f host
@@ -182,6 +198,8 @@ type private WalSyncingEngine(state: WalSyncingState, walSize: int64, inner: ISt
         member _.WalState = Some { FileNumber = 1L; Size = walSize }
         member _.LastFlushError = inner.LastFlushError
         member _.Diagnostics = inner.Diagnostics
+        member _.SyncBackend = inner.SyncBackend
+        member _.BackgroundFlushEnabled = inner.BackgroundFlushEnabled
 
         member _.SyncWal position =
             state.Syncs.Add position
@@ -194,6 +212,7 @@ type private WalSyncingEngine(state: WalSyncingState, walSize: int64, inner: ISt
             |> Result.map (fun (next, error) -> WalSyncingEngine(state, walSize, next) :> IStorageEngine, error)
 
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
+        member _.GetManyMasked keys mask visible = inner.GetManyMasked keys mask visible
 
         member _.ScanAtValues startKey limit visible needsValues =
             inner.ScanAtValues startKey limit visible needsValues
@@ -232,6 +251,8 @@ type private WalSyncingEngine(state: WalSyncingState, walSize: int64, inner: ISt
             inner.FlushIfNeeded allocate
             |> Result.map (fun (next, flushed) -> WalSyncingEngine(state, walSize, next) :> IStorageEngine, flushed)
 
+        member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
+
         member _.MaybeFlush() =
             inner.MaybeFlush()
             |> Result.map (fun (next, error) -> WalSyncingEngine(state, walSize, next) :> IStorageEngine, error)
@@ -260,7 +281,7 @@ let ``DatabaseHost: 同時commitのWAL位置をwriteGateの内側で登録しfsy
 
                 ret ())
 
-        let host = ok (DatabaseHost.openWith root (Some durable))
+        let host = ok (openWith root (Some durable))
 
         let execute sql =
             host.ExecuteNonTransaction TxnState.None ResultLimits.Unlimited (parseOneOk sql)
@@ -331,7 +352,7 @@ let ``DatabaseHost: fsync失敗のCOMMITは適用済みをCommittedUnsyncedで�
                 else
                     ret ())
 
-        let host = ok (DatabaseHost.openWith root (Some durable))
+        let host = ok (openWith root (Some durable))
 
         let execute local sql =
             host.ExecuteNonTransaction local ResultLimits.Unlimited (parseOneOk sql)
@@ -372,7 +393,7 @@ let ``DatabaseHost: fsync失敗後もBEGINとROLLBACKは成功する`` () =
                 else
                     ret ())
 
-        let host = ok (DatabaseHost.openWith root (Some durable))
+        let host = ok (openWith root (Some durable))
 
         let execute sql =
             host.ExecuteNonTransaction TxnState.None ResultLimits.Unlimited (parseOneOk sql)
@@ -405,7 +426,7 @@ let ``DatabaseHost: fsync失敗のCOMMITはtransactionを閉じてからエラ�
                 else
                     ret ())
 
-        let host = ok (DatabaseHost.openWith root (Some durable))
+        let host = ok (openWith root (Some durable))
         let session = Session.Create(host, SessionOptions.Default, true)
 
         try
@@ -438,7 +459,7 @@ let ``DatabaseHost: fsync失敗後でもSQLのROLLBACKはtransactionを閉じる
                 else
                     ret ())
 
-        let host = ok (DatabaseHost.openWith root (Some durable))
+        let host = ok (openWith root (Some durable))
         let session = Session.Create(host, SessionOptions.Default, true)
 
         let execute local sql =
@@ -788,7 +809,7 @@ let ``DatabaseHost: fsync失敗後でもRecoverDurabilityで書き込みを再�
                 else
                     ret ())
 
-        let host = ok (DatabaseHost.openWith root (Some durable))
+        let host = ok (openWith root (Some durable))
 
         let execute local sql =
             host.ExecuteNonTransaction local ResultLimits.Unlimited (parseOneOk sql)

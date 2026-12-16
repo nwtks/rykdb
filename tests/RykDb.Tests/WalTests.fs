@@ -8,10 +8,16 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
+let private create (dir: string) (fileNumber: FileNumber) =
+    Wal.createWithBackend dir fileNumber (BclStorageSync.Instance :> IStorageSync)
+
 /// ディレクトリを用意してWALを1つ作る（ディスク経路のテスト用）。
 let private freshWal (dir: string) =
     ensureDirectory dir
-    ok (Wal.create dir 1L)
+    ok (create dir 1L)
+
+let private sync (dir: string) (state: WalState) =
+    Wal.syncWithBackend dir state (BclStorageSync.Instance :> IStorageSync)
 
 [<Fact>]
 let ``Wal.append: 書きかけの末尾を切り捨ててから追記する`` () =
@@ -178,9 +184,9 @@ let ``Wal.walFiles: 存在しないディレクトリのwalFilesは空`` () =
 [<Fact>]
 let ``Wal: deferred appendの位置をfsyncでき、削除済みファイルは同期済み扱い`` () =
     withDir "wal-deferred-sync" (fun dir ->
-        let state = ok (Wal.create dir 1L)
+        let state = ok (create dir 1L)
         let state = ok (Wal.appendDeferred dir [ WalRecord.Commit 1UL<txnId> ] state)
         Assert.True(state.Size > 0)
-        ok (Wal.sync dir state)
+        ok (sync dir state)
         Assert.True(System.IO.File.Exists(Wal.path dir 1L))
-        ok (Wal.sync dir { state with FileNumber = 999L }))
+        ok (sync dir { state with FileNumber = 999L }))

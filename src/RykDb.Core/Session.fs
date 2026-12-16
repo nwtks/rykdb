@@ -57,6 +57,24 @@ type SessionOptions =
         DurabilityMode: DurabilityMode
         /// グループコミットのリーダーがfsync前に待つ時間（マイクロ秒。既定0）。
         CommitBatchDelayMicros: int
+        /// SSTableのデータブロック圧縮方式（既定はDeflate）。
+        BlockCompression: BlockCompression
+        /// ブロックキャッシュの上限バイト数（0で無効。既定16MiB）。
+        BlockCacheBytes: int64
+        /// クラッシュ時の永続化保証レベル（既定はProcessCrash）。
+        DurabilityProfile: DurabilityProfile
+        /// 上限超過時にmemtableを凍結してbackground flushを任せるか。
+        BackgroundFlush: bool
+        /// compaction workerの定期起床間隔（ミリ秒。0で無効）。
+        CompactionIntervalMs: int
+        /// compaction失敗時の指数的backoffの上限（ミリ秒）。
+        CompactionMaxBackoffMs: int
+        /// compaction出力の平均レート上限（バイト/秒。0で無制限）。
+        CompactionBytesPerSecond: int64
+        /// L0ファイル数がこの値以上なら書き込みを待つ（0で無効）。
+        L0SlowdownThreshold: int
+        /// L0ファイル数がこの値以上なら書き込みを拒否する（0で無効）。
+        L0StopThreshold: int
     }
 
     /// 既定値（結果100万行 / 256MiB、作業256MiB、ソート受け皿64MiB）。
@@ -76,6 +94,15 @@ type SessionOptions =
             DdlWaitTimeoutMs = 0L
             DurabilityMode = DurabilityMode.Full
             CommitBatchDelayMicros = 0
+            BlockCompression = BlockCompression.Deflate
+            BlockCacheBytes = 16L * 1024L * 1024L
+            DurabilityProfile = DurabilityProfile.ProcessCrash
+            BackgroundFlush = true
+            CompactionIntervalMs = 1000
+            CompactionMaxBackoffMs = 30000
+            CompactionBytesPerSecond = 0L
+            L0SlowdownThreshold = 0
+            L0StopThreshold = 0
         }
 
 module internal SessionOptions =
@@ -99,8 +126,40 @@ module internal SessionOptions =
             DbError.capacity "DdlWaitTimeoutMsは -1（無制限）以上でなければなりません" |> err
         elif options.CommitBatchDelayMicros < 0 then
             DbError.capacity "CommitBatchDelayMicrosは0以上でなければなりません" |> err
+        elif options.BlockCacheBytes < 0L then
+            DbError.capacity "BlockCacheBytesは0以上でなければなりません" |> err
+        elif options.CompactionIntervalMs < 0 then
+            DbError.capacity "CompactionIntervalMsは0以上でなければなりません" |> err
+        elif options.CompactionMaxBackoffMs < 0 then
+            DbError.capacity "CompactionMaxBackoffMsは0以上でなければなりません" |> err
+        elif options.CompactionBytesPerSecond < 0L then
+            DbError.capacity "CompactionBytesPerSecondは0以上でなければなりません" |> err
+        elif options.L0SlowdownThreshold < 0 then
+            DbError.capacity "L0SlowdownThresholdは0以上でなければなりません" |> err
+        elif options.L0StopThreshold < 0 then
+            DbError.capacity "L0StopThresholdは0以上でなければなりません" |> err
+        elif
+            match options.DurabilityProfile with
+            | DurabilityProfile.PowerLoss sync -> not sync.SupportsDirectorySync
+            | DurabilityProfile.ProcessCrash -> false
+        then
+            DbError.typeError "DurabilityProfile.PowerLossにはディレクトリ同期対応のバックエンドが必要です" |> err
         else
             ret ()
+
+    /// SessionOptionsからStorageEngineの起動設定を作る。
+    let engineOptionsOf (options: SessionOptions) =
+        { StorageEngineOpenOptions.Default with
+            Compression = options.BlockCompression
+            BlockCacheBytes = options.BlockCacheBytes
+            SyncBackend = DurabilityProfile.syncOf options.DurabilityProfile
+            BackgroundFlush = options.BackgroundFlush
+            CompactionIntervalMs = options.CompactionIntervalMs
+            CompactionMaxBackoffMs = options.CompactionMaxBackoffMs
+            CompactionBytesPerSecond = options.CompactionBytesPerSecond
+            L0SlowdownThreshold = options.L0SlowdownThreshold
+            L0StopThreshold = options.L0StopThreshold
+        }
 
 /// `RowReader` の読み取り状態。
 /// <remarks>
@@ -978,7 +1037,12 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         >>= fun () ->
             SpillRun.sweepStale options.SpillDirectory
 
-            DatabaseHost.openWithBackgroundWith root None options.DurabilityMode options.CommitBatchDelayMicros
+            DatabaseHost.openWithBackgroundWithOptions
+                root
+                None
+                options.DurabilityMode
+                options.CommitBatchDelayMicros
+                (SessionOptions.engineOptionsOf options)
             |> Result.map (fun host -> new Session(host, options, true))
 
     /// テスト・ベンチ用: 同期compactionで開く（ホストを所有する）。
@@ -987,7 +1051,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         >>= fun () ->
             SpillRun.sweepStale options.SpillDirectory
 
-            DatabaseHost.openWith root None
+            DatabaseHost.openWithOptions root None (SessionOptions.engineOptionsOf options)
             |> Result.map (fun host -> new Session(host, options, true))
 
     /// テスト・内部用: 既に開いた `RowStore` からSessionを作る（ホストを所有する）。
@@ -1070,6 +1134,11 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             LastFlushError = engine.LastFlushError
             LastCompactionError = state.Store.Host |> Option.bind _.LastCompactionError
             OrphanFileCount = engineDiagnostics.OrphanFileCount
+            CacheHits = engineDiagnostics.CacheHits
+            CacheMisses = engineDiagnostics.CacheMisses
+            CacheEvictions = engineDiagnostics.CacheEvictions
+            CacheBytes = engineDiagnostics.CacheBytes
+            CacheCapacityBytes = engineDiagnostics.CacheCapacityBytes
         }
 
     /// 確定済みmemtableを強制的にSSTableへflushする。
@@ -1082,6 +1151,16 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                 match host.DurabilityFailure with
                 | Some e -> err e
                 | None -> host.Flush())
+
+    /// 確定済み内容を新しいディレクトリへオンラインバックアップする。
+    /// 接続の未commit transactionは含めない。
+    member _.BackupTo(targetDir: string) =
+        lock writeGate (fun () ->
+            currentLocal ()
+            >>= fun _ ->
+                match host.DurabilityFailure with
+                | Some e -> err e
+                | None -> host.BackupTo(targetDir))
 
     /// 現在のVersionが参照するすべてのSSTableの全データブロックを検証する。
     /// 読み取り専用で、破損を検出しても修復はしない。

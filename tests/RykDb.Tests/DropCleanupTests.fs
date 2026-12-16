@@ -14,6 +14,8 @@ type private FailingScanEngine(inner: IStorageEngine) =
         member _.WalState = inner.WalState
         member _.LastFlushError = inner.LastFlushError
         member _.Diagnostics = inner.Diagnostics
+        member _.SyncBackend = inner.SyncBackend
+        member _.BackgroundFlushEnabled = inner.BackgroundFlushEnabled
         member _.SyncWal position = inner.SyncWal position
         member _.Verify() = inner.Verify()
 
@@ -22,6 +24,7 @@ type private FailingScanEngine(inner: IStorageEngine) =
             |> Result.map (fun (next, error) -> FailingScanEngine(next) :> IStorageEngine, error)
 
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
+        member _.GetManyMasked keys mask visible = inner.GetManyMasked keys mask visible
 
         member _.ScanAtValues _startKey _limit _visible _needsValues =
             err (DbError.create ErrorKind.IoError "injected scan failure")
@@ -55,6 +58,8 @@ type private FailingScanEngine(inner: IStorageEngine) =
         member _.FlushIfNeeded allocate =
             inner.FlushIfNeeded allocate
             |> Result.map (fun (next, flushed) -> FailingScanEngine(next) :> IStorageEngine, flushed)
+
+        member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
 
         member _.MaybeFlush() =
             inner.MaybeFlush()
