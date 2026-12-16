@@ -608,3 +608,183 @@ let ``SstableReader.verifyBlocks: ファイルが失われていればIoError`` 
         let partial = ok (SstableReader.openPartial path)
         System.IO.File.Delete path
         expectErrorKind ErrorKind.IoError "検証中にファイルがなければIoError" (SstableReader.verifyBlocks partial))
+
+[<Fact>]
+let ``SstableReader: キャッシュからファイル削除後もブロックを読める`` () =
+    withDir "sst-cache-delete" (fun dir ->
+        let path = System.IO.Path.Combine(dir, "1.sst")
+        System.IO.File.WriteAllBytes(path, ok (buildSstable 0.01 (sstEntries 300)))
+        let partial = ok (SstableReader.openPartial path)
+        let cache = BlockCache(1024L * 1024L)
+        let cached = { partial with Cache = Some cache }
+        let first = ok (readEntries cached)
+        Assert.Equal(300, first.Length)
+
+        for entry in partial.Index do
+            Assert.True(cache.Contains(path, entry.Offset), "読み終えたブロックがキャッシュにありません")
+
+        System.IO.File.Delete path
+        let second = ok (readEntries cached)
+        Assert.Equal(first.Length, second.Length)
+
+        let toText entry =
+            SstEntry.value entry
+            |> expectSome "値"
+            |> Array.map SqlLiteral.toSqlLiteral
+            |> String.concat ","
+
+        let expected = first |> Array.map toText |> Array.ofSeq
+        let actual = second |> Array.map toText |> Array.ofSeq
+        Assert.Equal<string array>(expected, actual))
+
+[<Fact>]
+let ``SstableReader: 壊れた圧縮ブロックを拒否する`` () =
+    withDir "sst-compressed-corrupt" (fun dir ->
+        let entries =
+            Array.init 30 (fun i ->
+                SstEntry.make
+                    (intKey i)
+                    (uint64 (i + 1))
+                    (Some [| SqlValue.Int(int64 i); SqlValue.Text(System.String('a', 256)) |]))
+            |> Array.sortWith SstEntry.compare
+
+        let path = System.IO.Path.Combine(dir, "1.sst")
+
+        let _ =
+            protect (fun () ->
+                use stream =
+                    new System.IO.FileStream(path, System.IO.FileMode.CreateNew, System.IO.FileAccess.Write)
+
+                SstableWriter.writeToWithCompression stream BlockCompression.Deflate 0.01 entries.Length entries
+                |> Result.map (fun info ->
+                    stream.Flush true
+                    info))
+            |> ok
+            |> ok
+
+        let partial = ok (SstableReader.openPartial path)
+        let block = partial.Index.[0]
+        let data = System.IO.File.ReadAllBytes path
+        Assert.Equal(1uy, data.[block.Offset])
+        // 先頭ブロックの圧縮ペイロードの1バイトを壊す。
+        let _, payloadStart = readVarintAtBytes data (block.Offset + 1)
+        data.[payloadStart + 1] <- data.[payloadStart + 1] ^^^ 0xFFuy
+        System.IO.File.WriteAllBytes(path, data)
+
+        expectErrorKind
+            ErrorKind.CorruptionError
+            "壊れた圧縮ブロックを読み取れました"
+            (SstScan.toArray (SstableReader.rangeScanPartial [||] 0 partial))
+
+        expectErrorKind
+            ErrorKind.CorruptionError
+            "壊れた圧縮ブロックをverifyBlocksが検出しませんでした"
+            (SstableReader.verifyBlocks partial))
+
+[<Fact>]
+let ``SstableReader: 展開長が不正な圧縮ブロックを拒否する`` () =
+    withDir "sst-compressed-bad-len" (fun dir ->
+        let entries = sstEntries 30
+        let path = System.IO.Path.Combine(dir, "1.sst")
+
+        let _ =
+            protect (fun () ->
+                use stream =
+                    new System.IO.FileStream(path, System.IO.FileMode.CreateNew, System.IO.FileAccess.Write)
+
+                SstableWriter.writeToWithCompression stream BlockCompression.Deflate 0.01 entries.Length entries
+                |> Result.map (fun info ->
+                    stream.Flush true
+                    info))
+            |> ok
+            |> ok
+
+        let partial = ok (SstableReader.openPartial path)
+        let block = partial.Index.[0]
+        let data = System.IO.File.ReadAllBytes path
+        // codec=1、展開長varintを巨大な値に差し替える。
+        data.[block.Offset] <- 1uy
+        data.[block.Offset + 1] <- 0xFFuy
+        data.[block.Offset + 2] <- 0xFFuy
+        data.[block.Offset + 3] <- 0xFFuy
+        data.[block.Offset + 4] <- 0x7Fuy
+        System.IO.File.WriteAllBytes(path, data)
+
+        expectErrorKind
+            ErrorKind.CorruptionError
+            "展開長が不正なブロックを読み取れました"
+            (SstScan.toArray (SstableReader.rangeScanPartial [||] 0 partial)))
+
+[<Fact>]
+let ``SstableReader: 短すぎる圧縮ブロックを拒否する`` () =
+    withDir "sst-compressed-short" (fun dir ->
+        let path = System.IO.Path.Combine(dir, "short.sst")
+        System.IO.File.WriteAllBytes(path, [| 1uy |])
+
+        let info =
+            {
+                Path = path
+                FormatVersion = 7
+                Cache = None
+                Index =
+                    [|
+                        {
+                            LastKey = intKey 1
+                            Offset = 0
+                            Length = 1
+                        }
+                    |]
+                MinKey = intKey 1
+                MaxKey = intKey 1
+                Bloom = None
+                EntryCount = 1L
+                MaxSeqNo = 1UL
+            }
+
+        expectErrorKind
+            ErrorKind.CorruptionError
+            "短すぎる圧縮ブロックを読み取れました"
+            (SstScan.toArray (SstableReader.rangeScanPartial [||] 0 info)))
+
+[<Fact>]
+let ``SstableReader.verifyBlocks: 空の索引では件数とMaxSeqNoを検証する`` () =
+    let info entryCount maxSeq =
+        {
+            Path = ""
+            FormatVersion = 7
+            Cache = None
+            Index = [||]
+            MinKey = [||]
+            MaxKey = [||]
+            Bloom = None
+            EntryCount = entryCount
+            MaxSeqNo = maxSeq
+        }
+
+    let stats = ok (SstableReader.verifyBlocks (info 0L 0UL))
+    Assert.Equal(0, stats.BlocksChecked)
+    Assert.Equal(0L, stats.EntriesChecked)
+    expectErrorKind ErrorKind.CorruptionError "件数不一致を拒否しません" (SstableReader.verifyBlocks (info 1L 0UL))
+    expectErrorKind ErrorKind.CorruptionError "MaxSeqNo不一致を拒否しません" (SstableReader.verifyBlocks (info 0L 1UL))
+
+[<Fact>]
+let ``SstableReader.verifyBlocks: Footerと不一致な件数やMaxSeqNoを拒否する`` () =
+    let entries = sstEntries 300
+    let path = writeTempSst (ok (buildSstable 0.01 entries))
+    let partial = ok (SstableReader.openPartial path)
+
+    expectErrorKind
+        ErrorKind.CorruptionError
+        "FooterのEntryCountと不一致を拒否しません"
+        (SstableReader.verifyBlocks
+            { partial with
+                EntryCount = partial.EntryCount + 1L
+            })
+
+    expectErrorKind
+        ErrorKind.CorruptionError
+        "FooterのMaxSeqNoと不一致を拒否しません"
+        (SstableReader.verifyBlocks
+            { partial with
+                MaxSeqNo = partial.MaxSeqNo + 1UL
+            })

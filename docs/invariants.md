@@ -877,7 +877,7 @@ ALTERの行の書き換えはDMLの`TableSchema.validateRow`を通らないた�
 
 担保: `DatabaseHost.AcquireReadSnapshot`の`Statement`種別、`Session.exitRead`、Sessionの`finally`、INV-68の再検証。
 
-回帰: `DatabaseHost: AcquireReadSnapshotはバッチのsnapshotをGC境界に固定する` /
+回帰: `DatabaseHost: AcquireReadSnapshotWithはバッチのsnapshotをGC境界に固定する` /
 `Session: 実行中のDDL中でも他接続のSELECTは完了する`。
 
 ### INV-61: 同じ列どうしの等値の選択性はNULL率だけを掛ける

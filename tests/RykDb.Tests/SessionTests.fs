@@ -103,6 +103,29 @@ let private withDiskSessionOptions options (tag: string) (f: Session -> unit) =
         finally
             session.Close() |> ignore)
 
+/// SSTableの書き込み時に呼ばれるディレクトリ同期だけをゲートで止める同期バックエンド。
+/// WALのfsync（SyncFile）は即時に成功させる。
+type private GatedDirectorySync() =
+    let armed = new System.Threading.ManualResetEventSlim false
+    let release = new System.Threading.ManualResetEventSlim false
+    let entered = new System.Threading.ManualResetEventSlim false
+
+    member _.Entered = entered
+    member _.Arm() = armed.Set()
+    member _.Release() = release.Set()
+
+    interface IStorageSync with
+        member _.SyncFile _ = ret ()
+
+        member _.SyncDirectory _ =
+            if armed.IsSet then
+                entered.Set()
+                release.Wait 10000 |> ignore
+
+            ret ()
+
+        member _.SupportsDirectorySync = true
+
 /// 走査と書き込みを任意のタイミングで止めるためのゲート。
 /// 並行性テストで「読み取りが書き込み中に進む」ことを決定的に確かめる。
 type private EngineGates() =
@@ -495,6 +518,194 @@ let ``Session: Verifyは現行Versionの全ブロックを検証し破損を検�
             | Ok _ -> Assert.Fail "破損したSSTableをVerifyが検出しませんでした"
         finally
             session.Close() |> ignore)
+
+[<Fact>]
+let ``Session: BackupToは未commitを含めずRestoreFromで復元できる`` () =
+    withDir "session-backup" (fun dir ->
+        let dbDir = System.IO.Path.Combine(dir, "db")
+        let backupDir = System.IO.Path.Combine(dir, "backup")
+        let restoreDir = System.IO.Path.Combine(dir, "restored")
+        let session = ok (Session.OpenWith dbDir)
+
+        try
+            ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
+            ok (session.Execute "INSERT INTO t VALUES (1, 'a'), (2, 'b')") |> ignore
+            ok (session.Begin())
+            ok (session.Execute "INSERT INTO t VALUES (3, 'uncommitted')") |> ignore
+            let report = ok (session.BackupTo backupDir)
+            Assert.True(report.FilesCopied > 0)
+            Assert.True(report.BytesCopied > 0L)
+            Assert.True(report.SnapshotSeqNo > 0UL)
+            ok (session.Rollback())
+        finally
+            session.Close() |> ignore
+
+        ok (Backup.restoreFrom backupDir restoreDir)
+        let restored = ok (Session.OpenWithSync(restoreDir, SessionOptions.Default))
+
+        try
+            let result = ok (restored.Execute "SELECT id, v FROM t ORDER BY id")
+            Assert.Equal<int>(2, result.Rows.Length)
+            Assert.Equal<int64>(1L, asInt result.Rows.[0].[0])
+            Assert.Equal<int64>(2L, asInt result.Rows.[1].[0])
+        finally
+            restored.Close() |> ignore)
+
+[<Fact>]
+let ``Session: BackupToは既存のバックアップ先を拒否する`` () =
+    withDir "session-backup-exists" (fun dir ->
+        let dbDir = System.IO.Path.Combine(dir, "db")
+        let backupDir = System.IO.Path.Combine(dir, "backup")
+        System.IO.Directory.CreateDirectory backupDir |> ignore
+        let keep = System.IO.Path.Combine(backupDir, "keep.txt")
+        System.IO.File.WriteAllText(keep, "keep")
+        let session = ok (Session.OpenWith dbDir)
+
+        try
+            ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+            ok (session.Execute "INSERT INTO t VALUES (1)") |> ignore
+            expectErrorKind ErrorKind.IoError "既存のバックアップ先を拒否しません" (session.BackupTo backupDir)
+            Assert.Equal<string>("keep", System.IO.File.ReadAllText keep)
+
+            Assert.False(
+                System.IO.Directory.GetDirectories dir
+                |> Array.exists (fun p -> System.IO.Path.GetFileName(p).StartsWith "backup.tmp-")
+            )
+        finally
+            session.Close() |> ignore)
+
+[<Fact>]
+let ``Session: BackupToはコピーに失敗したら一時ディレクトリを消す`` () =
+    withDir "session-backup-copy-fail" (fun dir ->
+        let dbDir = System.IO.Path.Combine(dir, "db")
+        let backupDir = System.IO.Path.Combine(dir, "backup")
+        let session = ok (Session.OpenWith dbDir)
+
+        try
+            ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
+            ok (session.Execute "INSERT INTO t VALUES (1, 'a')") |> ignore
+            ok (session.Flush())
+
+            let sstPath =
+                System.IO.Directory.GetFiles(dbDir, "*" + FileMetaData.SstExtension)
+                |> Array.exactlyOne
+
+            let bytes = System.IO.File.ReadAllBytes sstPath
+            bytes.[0] <- bytes.[0] ^^^ 0xFFuy
+            System.IO.File.WriteAllBytes(sstPath, bytes)
+
+            expectErrorKind ErrorKind.CorruptionError "壊れたSSTableをバックアップしました" (session.BackupTo backupDir)
+            Assert.False(System.IO.Directory.Exists backupDir)
+
+            Assert.False(
+                System.IO.Directory.GetDirectories dir
+                |> Array.exists (fun p -> System.IO.Path.GetFileName(p).StartsWith "backup.tmp-")
+            )
+        finally
+            session.Close() |> ignore)
+
+[<Fact>]
+let ``Session: BackgroundFlushはcommitをSST同期で待たせず凍結memtableを読める`` () =
+    withDir "session-bg-flush" (fun dir ->
+        let gated = GatedDirectorySync()
+
+        let engineOptions =
+            { StorageEngineOpenOptions.Default with
+                MemLimitBytes = Some 1
+                BackgroundFlush = true
+                SyncBackend = gated :> IStorageSync
+                CompactionIntervalMs = 0
+            }
+
+        let storeOptions =
+            { RowStoreOptions.Background with
+                EngineOptions = engineOptions
+            }
+
+        let store = ok (RowStore.openStoreWithBackgroundOptions storeOptions dir)
+        let host = expectSome "store.Host" store.Host
+        let session = ok (Session.OpenWithStore(dir, SessionOptions.Default, store))
+
+        let waitIdle () =
+            Assert.True(System.Threading.SpinWait.SpinUntil((fun () -> host.IsIdle), 10000), "workerがidleになりません")
+
+        try
+            ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
+            waitIdle ()
+            Assert.Empty host.Current.Frozen
+            let l0Before = session.StorageDiagnostics().L0Files
+            gated.Arm()
+
+            let insertTask =
+                System.Threading.Tasks.Task.Run(fun () -> session.Execute "INSERT INTO t VALUES (1, 'a')")
+
+            Assert.True(insertTask.Wait 5000, "INSERTがSSTのディレクトリ同期を待っています")
+            ok insertTask.Result |> ignore
+            Assert.True(gated.Entered.Wait 5000, "背景flushがSST書き込みへ進みません")
+
+            // 凍結中のmemtableから読める。
+            let descending = ok (session.Execute "SELECT id, v FROM t ORDER BY id DESC")
+            Assert.Equal<int>(1, descending.Rows.Length)
+            Assert.Equal<int64>(1L, asInt descending.Rows.[0].[0])
+
+            gated.Release()
+
+            Assert.True(
+                System.Threading.SpinWait.SpinUntil((fun () -> session.StorageDiagnostics().L0Files > l0Before), 10000),
+                "凍結memtableがL0へflushされません"
+            )
+
+            waitIdle ()
+            Assert.Empty host.Current.Frozen
+        finally
+            gated.Release()
+            session.Close() |> ignore
+
+        let reopened = ok (Session.OpenWithSync(dir, SessionOptions.Default))
+
+        try
+            let result = ok (reopened.Execute "SELECT id FROM t ORDER BY id")
+            Assert.Equal<int>(1, result.Rows.Length)
+            Assert.Equal<int64>(1L, asInt result.Rows.[0].[0])
+        finally
+            reopened.Close() |> ignore)
+
+[<Fact>]
+let ``Session: BlockCompressionの設定でSSTableサイズが変わる`` () =
+    withDir "session-compression" (fun dir ->
+        let sstBytes (sub: string) (compression: BlockCompression) =
+            let dbDir = System.IO.Path.Combine(dir, sub)
+
+            let session =
+                ok (
+                    Session.OpenWithSync(
+                        dbDir,
+                        { SessionOptions.Default with
+                            BlockCompression = compression
+                        }
+                    )
+                )
+
+            try
+                ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
+                let text = System.String('a', 200)
+
+                let values = [ for i in 1..100 -> sprintf "(%d, '%s')" i text ] |> String.concat ","
+
+                ok (session.Execute("INSERT INTO t VALUES " + values)) |> ignore
+                ok (session.Flush())
+            finally
+                session.Close() |> ignore
+
+            System.IO.Directory.GetFiles(dbDir, "*" + FileMetaData.SstExtension)
+            |> Array.sumBy (fun p -> System.IO.FileInfo(p).Length)
+
+        let noneSize = sstBytes "none" BlockCompression.None
+        let deflateSize = sstBytes "deflate" BlockCompression.Deflate
+        let brotliSize = sstBytes "brotli" BlockCompression.Brotli
+        Assert.True(noneSize > 0L, "無圧縮のSSTableがありません")
+        Assert.True(deflateSize < noneSize, sprintf "Deflateが無圧縮より小さくありません（%d >= %d）" deflateSize noneSize)
+        Assert.True(brotliSize < noneSize, sprintf "Brotliが無圧縮より小さくありません（%d >= %d）" brotliSize noneSize))
 
 [<Fact>]
 let ``Session: 複数文の結果はSELECTが1つならその結果、それ以外は合計`` () =
@@ -1822,3 +2033,234 @@ let ``Session: 並行commitをCloseして再オープンしても読める`` () 
             Assert.Equal<int>(16, selected.Rows.Length)
         finally
             reopened.Close() |> ignore)
+
+[<Fact>]
+let ``SessionOptions: 不正な上限値と設定を拒否する`` () =
+    ok (SessionOptions.validate SessionOptions.Default)
+
+    ok (
+        SessionOptions.validate
+            { SessionOptions.Default with
+                MaxResultRows = -1L
+                MaxResultBytes = -1L
+                WorkMemBytes = -1L
+                SortBufferBytes = -1L
+                AutoAnalyzeMinChanges = 0L
+                MaxSnapshotAge = -1L
+                MaxAutoRetries = 0
+                DdlWaitTimeoutMs = -1L
+                CommitBatchDelayMicros = 0
+                BlockCacheBytes = 0L
+                CompactionIntervalMs = 0
+                CompactionMaxBackoffMs = 0
+                CompactionBytesPerSecond = 0L
+                L0SlowdownThreshold = 0
+                L0StopThreshold = 0
+            }
+    )
+
+    let cases =
+        [
+            { SessionOptions.Default with
+                MaxResultRows = -2L
+            },
+            ErrorKind.CapacityError,
+            "MaxResultRows"
+            { SessionOptions.Default with
+                MaxResultBytes = -2L
+            },
+            ErrorKind.CapacityError,
+            "MaxResultBytes"
+            { SessionOptions.Default with
+                WorkMemBytes = -2L
+            },
+            ErrorKind.CapacityError,
+            "WorkMemBytes"
+            { SessionOptions.Default with
+                SortBufferBytes = -2L
+            },
+            ErrorKind.CapacityError,
+            "SortBufferBytes"
+            { SessionOptions.Default with
+                AutoAnalyzeMinChanges = -1L
+            },
+            ErrorKind.CapacityError,
+            "AutoAnalyzeMinChanges"
+            { SessionOptions.Default with
+                MaxSnapshotAge = -2L
+            },
+            ErrorKind.CapacityError,
+            "MaxSnapshotAge"
+            { SessionOptions.Default with
+                MaxAutoRetries = -1
+            },
+            ErrorKind.CapacityError,
+            "MaxAutoRetries"
+            { SessionOptions.Default with
+                DdlWaitTimeoutMs = -2L
+            },
+            ErrorKind.CapacityError,
+            "DdlWaitTimeoutMs"
+            { SessionOptions.Default with
+                CommitBatchDelayMicros = -1
+            },
+            ErrorKind.CapacityError,
+            "CommitBatchDelayMicros"
+            { SessionOptions.Default with
+                BlockCacheBytes = -1L
+            },
+            ErrorKind.CapacityError,
+            "BlockCacheBytes"
+            { SessionOptions.Default with
+                CompactionIntervalMs = -1
+            },
+            ErrorKind.CapacityError,
+            "CompactionIntervalMs"
+            { SessionOptions.Default with
+                CompactionMaxBackoffMs = -1
+            },
+            ErrorKind.CapacityError,
+            "CompactionMaxBackoffMs"
+            { SessionOptions.Default with
+                CompactionBytesPerSecond = -1L
+            },
+            ErrorKind.CapacityError,
+            "CompactionBytesPerSecond"
+            { SessionOptions.Default with
+                L0SlowdownThreshold = -1
+            },
+            ErrorKind.CapacityError,
+            "L0SlowdownThreshold"
+            { SessionOptions.Default with
+                L0StopThreshold = -1
+            },
+            ErrorKind.CapacityError,
+            "L0StopThreshold"
+
+            { SessionOptions.Default with
+                DurabilityProfile = DurabilityProfile.PowerLoss(BclStorageSync.Instance :> IStorageSync)
+            },
+            ErrorKind.TypeError,
+            "DurabilityProfile.PowerLoss"
+        ]
+
+    for options, kind, label in cases do
+        match SessionOptions.validate options with
+        | Ok() -> Assert.Fail(sprintf "%s を拒否しませんでした" label)
+        | Error e ->
+            Assert.Equal<ErrorKind>(kind, e.Kind)
+            Assert.Contains(label, e.Message)
+
+/// GetManyMaskedだけを失敗させ、1件ずつの読み取りへフォールバックするかを検査する。
+type private GetManyFailingEngine(calls: int ref, inner: IStorageEngine) =
+    interface IStorageEngine with
+        member _.NextSeqNo = inner.NextSeqNo
+        member _.LastSeqNo = inner.LastSeqNo
+        member _.ActiveSnapshot = inner.ActiveSnapshot
+        member _.PublishedState = inner.PublishedState
+        member _.WalState = inner.WalState
+        member _.LastFlushError = inner.LastFlushError
+        member _.Diagnostics = inner.Diagnostics
+        member _.SyncBackend = inner.SyncBackend
+        member _.BackgroundFlushEnabled = inner.BackgroundFlushEnabled
+        member _.SyncWal position = inner.SyncWal position
+        member _.Verify() = inner.Verify()
+
+        member _.FlushNow allocate =
+            inner.FlushNow allocate
+            |> Result.map (fun (next, error) -> GetManyFailingEngine(calls, next) :> IStorageEngine, error)
+
+        member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
+
+        member _.GetManyMasked _ _ _ =
+            calls.Value <- calls.Value + 1
+            err (DbError.create ErrorKind.IoError "injected getMany failure")
+
+        member _.ScanAtValues startKey limit visible needsValues =
+            inner.ScanAtValues startKey limit visible needsValues
+
+        member _.ScanAtMasked startKey limit mask visible =
+            inner.ScanAtMasked startKey limit mask visible
+
+        member _.ScanDescValues startKey endKey limit visible needsValues =
+            inner.ScanDescValues startKey endKey limit visible needsValues
+
+        member _.ScanDescMasked startKey endKey limit mask visible =
+            inner.ScanDescMasked startKey endKey limit mask visible
+
+        member _.WriteBatch entries =
+            inner.WriteBatch entries
+            |> Result.map (fun next -> GetManyFailingEngine(calls, next) :> IStorageEngine)
+
+        member _.WriteBatchDeferred entries =
+            inner.WriteBatchDeferred entries
+            |> Result.map (fun next -> GetManyFailingEngine(calls, next) :> IStorageEngine)
+
+        member _.WithNextSeqNo next =
+            GetManyFailingEngine(calls, inner.WithNextSeqNo next) :> IStorageEngine
+
+        member _.WithActiveSnapshot snapshot =
+            GetManyFailingEngine(calls, inner.WithActiveSnapshot snapshot) :> IStorageEngine
+
+        member _.WithHostState state =
+            GetManyFailingEngine(calls, inner.WithHostState state) :> IStorageEngine
+
+        member _.FlushIfNeeded allocate =
+            inner.FlushIfNeeded allocate
+            |> Result.map (fun (next, flushed) -> GetManyFailingEngine(calls, next) :> IStorageEngine, flushed)
+
+        member _.FreezeIfNeeded() =
+            inner.FreezeIfNeeded()
+            |> Result.map (fun (next, batch) -> GetManyFailingEngine(calls, next) :> IStorageEngine, batch)
+
+        member _.MaybeFlush() =
+            inner.MaybeFlush()
+            |> Result.map (fun (next, error) -> GetManyFailingEngine(calls, next) :> IStorageEngine, error)
+
+        member _.Close() = inner.Close()
+
+[<Fact>]
+let ``Session: バッチ索引fetchが失敗したら1行ずつ取り直して続行する`` () =
+    let calls = ref 0
+    let root = "mem:" + System.Guid.NewGuid().ToString "N"
+
+    let store =
+        openStoreWith "" (GetManyFailingEngine(calls, memoryEngine ()) :> IStorageEngine)
+
+    let session = ok (Session.OpenWithStore(root, SessionOptions.Default, store))
+
+    try
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)")
+        |> ignore
+
+        ok (session.Execute "CREATE INDEX ix_k ON t (k)") |> ignore
+
+        let values =
+            [ for i in 1..80 -> sprintf "(%d, %d, %d)" i (i % 4) i ] |> String.concat ","
+
+        ok (session.Execute("INSERT INTO t VALUES " + values)) |> ignore
+        let updated = ok (session.Execute "UPDATE t SET v = v + 100 WHERE k = 1")
+        Assert.Equal(20, updated.RowsAffected)
+        Assert.True(calls.Value > 0, "バッチ取得が呼ばれていません")
+        let result = ok (session.Execute "SELECT COUNT(*) FROM t WHERE v >= 100")
+        Assert.Equal<int64>(20L, asInt result.Rows.[0].[0])
+    finally
+        session.Close() |> ignore
+
+[<Fact>]
+let ``Session: バッチ索引fetchは64行を超える候補も処理する`` () =
+    withSession "batch-index-fetch-multi" (fun session ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, k INTEGER, v INTEGER)")
+        |> ignore
+
+        ok (session.Execute "CREATE INDEX ix_k ON t (k)") |> ignore
+
+        let values =
+            [ for i in 1..80 -> sprintf "(%d, %d, %d)" i (i % 4) i ] |> String.concat ","
+
+        ok (session.Execute("INSERT INTO t VALUES " + values)) |> ignore
+        let updated = ok (session.Execute "UPDATE t SET v = v + 100 WHERE k = 1")
+        Assert.Equal(20, updated.RowsAffected)
+        let result = ok (session.Execute "SELECT MIN(v), MAX(v) FROM t WHERE k = 1")
+        Assert.Equal<int64>(101L, asInt result.Rows.[0].[0])
+        Assert.Equal<int64>(177L, asInt result.Rows.[0].[1]))

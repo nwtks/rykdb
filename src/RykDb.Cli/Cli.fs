@@ -15,41 +15,52 @@ let private IndexesCommand = ".indexes"
 [<Literal>]
 let private NoTablesMessage = "(テーブルはありません)"
 
-/// 指定した色で1行を表示し、色を元に戻す。
-let private coloredLine (color: System.ConsoleColor) (emit: string -> unit) (line: string) =
-    System.Console.ForegroundColor <- color
-    emit line
-    System.Console.ResetColor()
+/// 指定した色で1行を表示する。
+/// 出力先が標準出力・標準エラー出力のときだけ色を切り替える。
+let private coloredLine (color: System.ConsoleColor) (writer: System.IO.TextWriter) (line: string) =
+    if
+        obj.ReferenceEquals(writer, System.Console.Out)
+        || obj.ReferenceEquals(writer, System.Console.Error)
+    then
+        let previous = System.Console.ForegroundColor
 
-/// エラーを赤色で表示する。
-let printError (e: DbError) =
-    coloredLine System.ConsoleColor.Red (fun m -> eprintfn "エラー: %s" m) (DbError.toDisplayString e)
+        try
+            System.Console.ForegroundColor <- color
+            writer.WriteLine line
+        finally
+            System.Console.ForegroundColor <- previous
+    else
+        writer.WriteLine line
+
+/// エラーを赤色で指定の出力先へ表示する。
+let printError (err: System.IO.TextWriter) (e: DbError) =
+    coloredLine System.ConsoleColor.Red err (sprintf "エラー: %s" (DbError.toDisplayString e))
 
 /// `.help` の表示。
-let private printHelp () =
-    printfn "コマンド:"
-    printfn "  .tables             テーブル一覧"
-    printfn "  .schema             CREATE TABLE 文の一覧"
-    printfn "  .indexes [テーブル] 索引一覧（省略時は全テーブル）"
-    printfn "  .stats              ストレージ診断を表示"
-    printfn "  .flush              確定済みmemtableをSSTableへflush"
-    printfn "  .verify             SSTableの全データブロックを検証"
-    printfn "  .backup <dir>       オンラインバックアップを作成"
-    printfn "  .restore <src> <dst> バックアップからリストア（dstは存在しないこと）"
-    printfn "  .begin              transactionを開始"
-    printfn "  .commit             現在のtransactionをcommit"
-    printfn "  .rollback           現在のtransactionを破棄"
-    printfn "  .exit               終了"
-    printfn ""
-    printfn "それ以外はSQLとして実行します(`;` で即実行)。"
+let private printHelp (out: System.IO.TextWriter) =
+    out.WriteLine "コマンド:"
+    out.WriteLine "  .tables             テーブル一覧"
+    out.WriteLine "  .schema             CREATE TABLE 文の一覧"
+    out.WriteLine "  .indexes [テーブル] 索引一覧（省略時は全テーブル）"
+    out.WriteLine "  .stats              ストレージ診断を表示"
+    out.WriteLine "  .flush              確定済みmemtableをSSTableへflush"
+    out.WriteLine "  .verify             SSTableの全データブロックを検証"
+    out.WriteLine "  .backup <dir>       オンラインバックアップを作成"
+    out.WriteLine "  .restore <src> <dst> バックアップからリストア（dstは存在しないこと）"
+    out.WriteLine "  .begin              transactionを開始"
+    out.WriteLine "  .commit             現在のtransactionをcommit"
+    out.WriteLine "  .rollback           現在のtransactionを破棄"
+    out.WriteLine "  .exit               終了"
+    out.WriteLine ""
+    out.WriteLine "それ以外はSQLとして実行します(`;` で即実行)。"
     true
 
 /// REPLの開始バナーを表示する。
-let private banner (root: string) =
-    printfn "RykDb REPL"
-    printfn "DB: %s" root
-    printfn "`.help` でコマンド一覧、`.exit` で終了"
-    printfn ""
+let private banner (out: System.IO.TextWriter) (root: string) =
+    out.WriteLine "RykDb REPL"
+    out.WriteLine("DB: " + root)
+    out.WriteLine "`.help` でコマンド一覧、`.exit` で終了"
+    out.WriteLine ""
 
 /// バッファに溜めた断片を1文として確定し、piecesに追加する。
 let private flushPieces (buf: System.Text.StringBuilder) (pieces: ResizeArray<string>) =
@@ -183,22 +194,22 @@ let runScript (out: System.IO.TextWriter) (session: Session) (sql: string) =
     splitStatements sql |> runScriptLoop out session
 
 /// `.tables` の表示。
-let private showTables (session: Session) =
+let private showTables (out: System.IO.TextWriter) (err: System.IO.TextWriter) (session: Session) =
     match session.TableNames() with
-    | Error e -> printError e
+    | Error e -> printError err e
     | Ok names ->
         if List.isEmpty names then
-            printfn "%s" NoTablesMessage
+            out.WriteLine NoTablesMessage
         else
-            names |> List.iter (fun n -> printfn "  %s" n)
+            names |> List.iter (fun n -> out.WriteLine("  " + n))
 
     true
 
 /// `.schema` の表示（全テーブルの `SHOW CREATE TABLE`）。
-let private showSchema (session: Session) =
+let private showSchema (out: System.IO.TextWriter) (err: System.IO.TextWriter) (session: Session) =
     match session.TableNames() with
-    | Error e -> printError e
-    | Ok [] -> printfn "%s" NoTablesMessage
+    | Error e -> printError err e
+    | Ok [] -> out.WriteLine NoTablesMessage
     | Ok names ->
         names
         |> List.iter (fun name ->
@@ -207,141 +218,164 @@ let private showSchema (session: Session) =
                 result.Rows
                 |> Array.iter (fun row ->
                     match row.[1] with
-                    | SqlValue.Text sql -> printfn "%s;" sql
-                    | other -> printfn "%A" other)
+                    | SqlValue.Text sql -> out.WriteLine(sql + ";")
+                    | other -> out.WriteLine(sprintf "%A" other))
 
-                printfn ""
-            | Error e -> printError e)
+                out.WriteLine ""
+            | Error e -> printError err e)
 
     true
 
 /// `.indexes [テーブル]` の表示。
-let private showIndexes (session: Session) (table: string option) =
+let private showIndexes
+    (out: System.IO.TextWriter)
+    (err: System.IO.TextWriter)
+    (session: Session)
+    (table: string option)
+    =
     let showOne name =
-        match executeSql System.Console.Out session (sprintf "SHOW INDEXES FROM %s" name) with
+        match executeSql out session (sprintf "SHOW INDEXES FROM %s" name) with
         | Ok() -> ()
-        | Error e -> printError e
+        | Error e -> printError err e
 
     match table with
     | Some name -> showOne name
     | None ->
         match session.TableNames() with
-        | Error e -> printError e
+        | Error e -> printError err e
         | Ok names -> names |> List.iter showOne
 
     true
 
 /// `.stats` の表示。
-let private showStorageDiagnostics (session: Session) =
+let private showStorageDiagnostics (out: System.IO.TextWriter) (session: Session) =
     let d = session.StorageDiagnostics()
-    printfn "level files: %s" (System.String.Join(", ", d.LevelFiles))
-    printfn "level bytes: %s" (System.String.Join(", ", d.LevelBytes))
-    printfn "memtable: %d / %d bytes" d.MemtableBytes d.MemtableLimitBytes
-    printfn "L0 files: %d" d.L0Files
-    printfn "WAL: %d files, %d bytes" d.WalFileCount d.WalBytes
-    printfn "compaction: %s" (if d.CompactionRunning then "実行中/待機中" else "停止")
-    printfn "orphans: %d" d.OrphanFileCount
+    out.WriteLine("level files: " + System.String.Join(", ", d.LevelFiles))
+    out.WriteLine("level bytes: " + System.String.Join(", ", d.LevelBytes))
+    out.WriteLine(sprintf "memtable: %d / %d bytes" d.MemtableBytes d.MemtableLimitBytes)
+    out.WriteLine(sprintf "L0 files: %d" d.L0Files)
+    out.WriteLine(sprintf "WAL: %d files, %d bytes" d.WalFileCount d.WalBytes)
 
-    printfn
-        "cache: hits=%d misses=%d evictions=%d bytes=%d / %d"
-        d.CacheHits
-        d.CacheMisses
-        d.CacheEvictions
-        d.CacheBytes
-        d.CacheCapacityBytes
+    out.WriteLine("compaction: " + (if d.CompactionRunning then "実行中/待機中" else "停止"))
+
+    out.WriteLine(sprintf "orphans: %d" d.OrphanFileCount)
+
+    out.WriteLine(
+        sprintf
+            "cache: hits=%d misses=%d evictions=%d bytes=%d / %d"
+            d.CacheHits
+            d.CacheMisses
+            d.CacheEvictions
+            d.CacheBytes
+            d.CacheCapacityBytes
+    )
 
     d.LastFlushError
-    |> Option.iter (fun e -> printfn "last flush error: %s" (DbError.toDisplayString e))
+    |> Option.iter (fun e -> out.WriteLine("last flush error: " + DbError.toDisplayString e))
 
     d.LastCompactionError
-    |> Option.iter (fun e -> printfn "last compaction error: %s" (DbError.toDisplayString e))
+    |> Option.iter (fun e -> out.WriteLine("last compaction error: " + DbError.toDisplayString e))
 
     true
 
 /// `.flush` の表示。
-let private showFlush (session: Session) =
+let private showFlush (out: System.IO.TextWriter) (err: System.IO.TextWriter) (session: Session) =
     match session.Flush() with
-    | Ok() -> printfn "(flushしました)"
-    | Error e -> printError e
+    | Ok() -> out.WriteLine "(flushしました)"
+    | Error e -> printError err e
 
     true
 
 /// `.verify` の表示。
-let private showVerify (session: Session) =
+let private showVerify (out: System.IO.TextWriter) (err: System.IO.TextWriter) (session: Session) =
     match session.Verify() with
     | Ok report ->
-        printfn
-            "検証OK: files=%d blocks=%d entries=%d orphans=%d"
-            report.FilesChecked
-            report.BlocksChecked
-            report.EntriesChecked
-            report.OrphanFileCount
-    | Error e -> printError e
+        out.WriteLine(
+            sprintf
+                "検証OK: files=%d blocks=%d entries=%d orphans=%d"
+                report.FilesChecked
+                report.BlocksChecked
+                report.EntriesChecked
+                report.OrphanFileCount
+        )
+    | Error e -> printError err e
 
     true
 
 /// `.backup <dir>` の表示。
-let private showBackup (session: Session) (path: string) =
+let private showBackup (out: System.IO.TextWriter) (err: System.IO.TextWriter) (session: Session) (path: string) =
     match session.BackupTo path with
     | Ok report ->
-        printfn "バックアップOK: files=%d bytes=%d seq=%d" report.FilesCopied report.BytesCopied report.SnapshotSeqNo
-    | Error e -> printError e
+        out.WriteLine(
+            sprintf "バックアップOK: files=%d bytes=%d seq=%d" report.FilesCopied report.BytesCopied report.SnapshotSeqNo
+        )
+    | Error e -> printError err e
 
     true
 
 /// `.restore <src> <dst>` の表示。
-let private showRestore (backupDir: string) (targetDir: string) =
+let private showRestore
+    (out: System.IO.TextWriter)
+    (err: System.IO.TextWriter)
+    (backupDir: string)
+    (targetDir: string)
+    =
     match Backup.restoreFrom backupDir targetDir with
-    | Ok() -> printfn "(restoreしました)"
-    | Error e -> printError e
+    | Ok() -> out.WriteLine "(restoreしました)"
+    | Error e -> printError err e
 
     true
 
 /// transaction制御コマンドの結果を表示する。
-let private showTransactionResult (message: string) (result: Result<unit, DbError>) =
+let private showTransactionResult
+    (out: System.IO.TextWriter)
+    (err: System.IO.TextWriter)
+    (message: string)
+    (result: Result<unit, DbError>)
+    =
     match result with
-    | Ok() -> printfn "%s" message
-    | Error e -> printError e
+    | Ok() -> out.WriteLine message
+    | Error e -> printError err e
 
     true
 
 /// ドットコマンドを実行する（false は終了）。
-let private dotCommand (session: Session) (line: string) =
+let private dotCommand (out: System.IO.TextWriter) (err: System.IO.TextWriter) (session: Session) (line: string) =
     let parts = line.Split(' ', System.StringSplitOptions.RemoveEmptyEntries)
 
     match parts with
     | [| ".exit" |]
     | [| ".quit" |] -> false
-    | [| ".help" |] -> printHelp ()
-    | [| ".tables" |] -> showTables session
-    | [| ".schema" |] -> showSchema session
-    | [| IndexesCommand |] -> showIndexes session None
-    | [| IndexesCommand; table |] -> showIndexes session (Some table)
-    | [| ".stats" |] -> showStorageDiagnostics session
-    | [| ".flush" |] -> showFlush session
-    | [| ".verify" |] -> showVerify session
-    | [| ".backup"; path |] -> showBackup session path
-    | [| ".restore"; backupDir; targetDir |] -> showRestore backupDir targetDir
-    | [| ".begin" |] -> showTransactionResult "(beginしました)" (session.Begin())
-    | [| ".commit" |] -> showTransactionResult "(commitしました)" (session.Commit())
-    | [| ".rollback" |] -> showTransactionResult "(rollbackしました)" (session.Rollback())
+    | [| ".help" |] -> printHelp out
+    | [| ".tables" |] -> showTables out err session
+    | [| ".schema" |] -> showSchema out err session
+    | [| IndexesCommand |] -> showIndexes out err session None
+    | [| IndexesCommand; table |] -> showIndexes out err session (Some table)
+    | [| ".stats" |] -> showStorageDiagnostics out session
+    | [| ".flush" |] -> showFlush out err session
+    | [| ".verify" |] -> showVerify out err session
+    | [| ".backup"; path |] -> showBackup out err session path
+    | [| ".restore"; backupDir; targetDir |] -> showRestore out err backupDir targetDir
+    | [| ".begin" |] -> showTransactionResult out err "(beginしました)" (session.Begin())
+    | [| ".commit" |] -> showTransactionResult out err "(commitしました)" (session.Commit())
+    | [| ".rollback" |] -> showTransactionResult out err "(rollbackしました)" (session.Rollback())
     | _ ->
-        coloredLine System.ConsoleColor.Yellow (fun m -> printfn "%s" m) "未知のコマンドです(`.help` でコマンド一覧)"
+        coloredLine System.ConsoleColor.Yellow out "未知のコマンドです(`.help` でコマンド一覧)"
         true
 
 /// 1行をドットコマンドまたはSQLとして実行する（falseは終了）。
-let private execOne (session: Session) (sql: string) =
+let private execOne (out: System.IO.TextWriter) (err: System.IO.TextWriter) (session: Session) (sql: string) =
     let trimmed = sql.Trim()
 
     if System.String.IsNullOrWhiteSpace trimmed then
         true
     elif trimmed.StartsWith "." then
-        dotCommand session trimmed
+        dotCommand out err session trimmed
     else
-        match executeSql System.Console.Out session trimmed with
+        match executeSql out session trimmed with
         | Ok() -> true
         | Error e ->
-            printError e
+            printError err e
             true
 
 /// 入力行を実行可能な文と未完了の保持文に分ける（末尾が `;` なら全て実行対象）。
@@ -360,25 +394,30 @@ let private splitForRun (merged: string) =
             pieces.[0 .. last - 1], pieces.[last..last]
 
 /// 対話ループを実行する（入力を溜めて `;` で実行）。
-let private runRepl (session: Session) =
+let private runRepl
+    (out: System.IO.TextWriter)
+    (err: System.IO.TextWriter)
+    (input: System.IO.TextReader)
+    (session: Session)
+    =
     let mutable running = true
     let mutable buffer = ""
 
     while running do
-        System.Console.Write(
+        out.Write(
             if System.String.IsNullOrWhiteSpace buffer then
                 "db> "
             else
                 " -> "
         )
 
-        match System.Console.ReadLine() with
+        match input.ReadLine() with
         | null -> running <- false
         | line ->
             let trimmed = line.Trim()
 
             if System.String.IsNullOrWhiteSpace buffer && trimmed.StartsWith "." then
-                running <- execOne session trimmed
+                running <- execOne out err session trimmed
             else
                 let merged =
                     if System.String.IsNullOrWhiteSpace buffer then
@@ -390,37 +429,45 @@ let private runRepl (session: Session) =
 
                 for sql in toRun do
                     if running then
-                        running <- execOne session sql
+                        running <- execOne out err session sql
 
                 buffer <- if Array.isEmpty toKeep then "" else toKeep.[0]
 
 /// SQLファイルを読み込んで順に実行する。
-let private runFile (session: Session) (path: string) =
+let private runFile (out: System.IO.TextWriter) (err: System.IO.TextWriter) (session: Session) (path: string) =
     if not (System.IO.File.Exists path) then
         let e = sprintf "ファイル%sがありません" path |> DbError.notFound
-        printError e
+        printError err e
         Error e
     else
         let sql = System.IO.File.ReadAllText path
 
-        match runScript System.Console.Out session sql with
+        match runScript out session sql with
         | Ok() -> Ok()
         | Error e ->
-            printError e
+            printError err e
             Error e
 
 /// セッションを開いた後の実行（ファイルモードまたはREPL）。
-let runSession (session: Session) (root: string) (fileIndex: int option) (argv: string array) =
+let runSession
+    (out: System.IO.TextWriter)
+    (err: System.IO.TextWriter)
+    (input: System.IO.TextReader)
+    (session: Session)
+    (root: string)
+    (fileIndex: int option)
+    (argv: string array)
+    =
     try
         match fileIndex with
         | Some i when i + 1 >= argv.Length -> Error(DbError.create ErrorKind.SyntaxError "--file にはファイル名が必要です")
-        | Some i -> runFile session argv.[i + 1]
+        | Some i -> runFile out err session argv.[i + 1]
         | None ->
-            banner root
-            runRepl session
+            banner out root
+            runRepl out err input session
             Ok()
     with ex ->
-        eprintfn "内部エラー: %s" ex.Message
+        err.WriteLine(sprintf "内部エラー: %s" ex.Message)
         Error(DbError.internalError ex.Message)
 
 /// 終了前の後始末（未commitのtransactionを捨ててセッションを閉じる）。

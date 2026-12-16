@@ -116,6 +116,22 @@ let private coordinatorWith (files: FileMetaData list) (storage: CoordinatorStor
 
     new VersionCoordinator(PublishedState.initial version 1L<manifestNo>, (fun () -> None), storage)
 
+let private coordinatorWithFrozen (batches: FrozenMemtable list) (storage: CoordinatorStorage) (ops: FrozenFlushOps) =
+    let initial =
+        { PublishedState.initial Version.Empty 1L<manifestNo> with
+            Frozen = batches
+        }
+
+    new VersionCoordinator(initial, (fun () -> None), storage, frozenFlush = ops)
+
+let private coordinatorWithSchedule (version: Version) (storage: CoordinatorStorage) (schedule: CoordinatorSchedule) =
+    new VersionCoordinator(
+        PublishedState.initial version 1L<manifestNo>,
+        (fun () -> None),
+        storage,
+        schedule = schedule
+    )
+
 [<Fact>]
 let ``background compaction: flush後にL0がbackgroundでcompactionされる`` () =
     withDir "bg-compact" (fun dir ->
@@ -1101,3 +1117,221 @@ let ``VersionCoordinator: Pendingが残った状態でもShutdownが完了する
         Assert.True(closing.Wait 10000, "Pending が残っていると Shutdown が完了しません")
     finally
         host.Shutdown()
+
+[<Fact>]
+let ``VersionCoordinator: 凍結memtableをSSTableへ反映して公開する（ストレージ非依存）`` () =
+    let batch = { Id = 1L; Mem = Memtable.Empty }
+    let meta = fmd 10L 0 1 2
+    let state = fakeStorageState ()
+    state.ManifestResult <- ManifestApplyResult.Applied(Version.Empty, 2L<manifestNo>)
+    let ops = { WriteFrozen = fun _ _ -> ret meta }
+    let host = coordinatorWithFrozen [ batch ] (fakeStorage state) ops
+    host.RunCycleOnce()
+    Assert.Empty host.Current.Frozen
+    Assert.Equal<FileNumber list>([ meta.FileNumber ], Version.allFiles host.Current.Version |> List.map _.FileNumber)
+    Assert.True host.LastCompactionError.IsNone
+    Assert.Equal(1, state.ApplyCalls.Count)
+    Assert.Empty state.DeletedOutputs
+
+[<Fact>]
+let ``VersionCoordinator: 凍結memtableの書き出し失敗は診断に残して保持する（ストレージ非依存）`` () =
+    let batch = { Id = 1L; Mem = Memtable.Empty }
+    let state = fakeStorageState ()
+
+    let ops =
+        {
+            WriteFrozen = fun _ _ -> Error(DbError.create ErrorKind.IoError "write-failed")
+        }
+
+    let host = coordinatorWithFrozen [ batch ] (fakeStorage state) ops
+    host.RunCycleOnce()
+    Assert.True host.LastCompactionError.IsSome
+    Assert.Equal(1, host.Current.Frozen.Length)
+    Assert.Empty state.ApplyCalls
+
+[<Fact>]
+let ``VersionCoordinator: 凍結memtableのNotAppliedは出力を削除して保持する（ストレージ非依存）`` () =
+    let batch = { Id = 1L; Mem = Memtable.Empty }
+    let meta = fmd 10L 0 1 2
+    let state = fakeStorageState ()
+    state.ManifestResult <- ManifestApplyResult.NotApplied(DbError.create ErrorKind.IoError "injected")
+    let ops = { WriteFrozen = fun _ _ -> ret meta }
+    let host = coordinatorWithFrozen [ batch ] (fakeStorage state) ops
+    host.RunCycleOnce()
+    Assert.Equal<FileNumber list>([ meta.FileNumber ], state.DeletedOutputs |> Seq.toList)
+    Assert.True host.LastCompactionError.IsSome
+    Assert.Equal(1, host.Current.Frozen.Length)
+
+[<Fact>]
+let ``VersionCoordinator: 凍結memtableのUnknownはOpenManifestが含めば公開済みと判定する（ストレージ非依存）`` () =
+    let batch = { Id = 1L; Mem = Memtable.Empty }
+    let meta = fmd 10L 0 1 2
+    let state = fakeStorageState ()
+    state.ManifestResult <- ManifestApplyResult.Unknown(DbError.create ErrorKind.IoError "injected")
+    state.OpenResult <- Ok(Version.addFile meta Version.Empty, 3L<manifestNo>)
+    let ops = { WriteFrozen = fun _ _ -> ret meta }
+    let host = coordinatorWithFrozen [ batch ] (fakeStorage state) ops
+    host.RunCycleOnce()
+    Assert.Empty host.Current.Frozen
+    Assert.True host.LastCompactionError.IsNone
+    Assert.Equal<ManifestNumber>(3L<manifestNo>, host.Current.ManifestNumber)
+    Assert.Empty state.DeletedOutputs
+
+[<Fact>]
+let ``VersionCoordinator: 凍結memtableのUnknownが未適用ならエラーを残す（ストレージ非依存）`` () =
+    let batch = { Id = 1L; Mem = Memtable.Empty }
+    let meta = fmd 10L 0 1 2
+    let state = fakeStorageState ()
+    state.ManifestResult <- ManifestApplyResult.Unknown(DbError.create ErrorKind.IoError "injected")
+    state.OpenResult <- Ok(Version.Empty, 3L<manifestNo>)
+    let ops = { WriteFrozen = fun _ _ -> ret meta }
+    let host = coordinatorWithFrozen [ batch ] (fakeStorage state) ops
+    host.RunCycleOnce()
+    Assert.True host.LastCompactionError.IsSome
+    Assert.Equal(1, host.Current.Frozen.Length)
+
+[<Fact>]
+let ``VersionCoordinator: 先に公開解除された凍結memtableの出力は削除する（ストレージ非依存）`` () =
+    let batch = { Id = 1L; Mem = Memtable.Empty }
+    let meta = fmd 10L 0 1 2
+    let state = fakeStorageState ()
+    let mutable hostRef: VersionCoordinator option = None
+
+    let ops =
+        {
+            WriteFrozen =
+                fun _ _ ->
+                    hostRef.Value.Publish(fun s -> { s with Frozen = [] }) |> ignore
+                    ret meta
+        }
+
+    let host = coordinatorWithFrozen [ batch ] (fakeStorage state) ops
+    hostRef <- Some host
+    host.RunCycleOnce()
+    Assert.Empty state.ApplyCalls
+    Assert.Equal<FileNumber list>([ meta.FileNumber ], state.DeletedOutputs |> Seq.toList)
+    Assert.Empty host.Current.Frozen
+    Assert.True host.LastCompactionError.IsNone
+
+[<Fact>]
+let ``RowStore: BackgroundFlushで凍結したmemtableをflushNowが書き出す`` () =
+    withDir "bg-frozen-flushnow" (fun dir ->
+        let options =
+            { RowStoreOptions.Background with
+                EngineOptions =
+                    { StorageEngineOpenOptions.Default with
+                        MemLimitBytes = Some 1
+                        BackgroundFlush = true
+                    }
+            }
+
+        let store = ok (RowStore.openStoreWithBackgroundOptions options dir)
+
+        try
+            let host = expectSome "store.Host" store.Host
+
+            let store1 =
+                ok (
+                    RowStore.writeBatchesWithSnapshotWith
+                        false
+                        0UL
+                        [ ("t", [| Entry.put (intKey 1) 1UL (intRow 1) |]) ]
+                        store
+                )
+
+            let store2 =
+                ok (
+                    RowStore.writeBatchesWithSnapshotWith
+                        false
+                        0UL
+                        [ ("t", [| Entry.put (intKey 2) 2UL (intRow 2) |]) ]
+                        store1
+                )
+
+            Assert.Equal(2, host.Current.Frozen.Length)
+            Assert.Equal(0, (Version.filesAt 0 host.Current.Version).Length)
+
+            let flushed, error = ok (RowStore.flushNow store2)
+            Assert.True(error.IsNone, sprintf "flushNowがエラー: %A" error)
+            Assert.Empty host.Current.Frozen
+            Assert.Equal(2, (Version.filesAt 0 host.Current.Version).Length)
+
+            let refreshed =
+                { flushed with
+                    Engine = flushed.Engine.WithHostState host.Current
+                }
+
+            Assert.True((ok (RowStore.getAtMasked "t" (intKey 1) [||] None refreshed)).IsSome)
+            Assert.True((ok (RowStore.getAtMasked "t" (intKey 2) [||] None refreshed)).IsSome)
+        finally
+            RowStore.close store |> ignore)
+
+[<Fact>]
+let ``VersionCoordinator: compaction失敗は周期的にbackoffして再試行する`` () =
+    let mutable attempts = 0
+
+    let storage: CoordinatorStorage =
+        {
+            ApplyManifest = fun _ _ _ -> ManifestApplyResult.NotApplied(DbError.create ErrorKind.IoError "unused")
+            OpenManifest = fun () -> Ok(Version.Empty, 1L<manifestNo>)
+            Compact =
+                fun _ _ _ _ ->
+                    attempts <- attempts + 1
+
+                    if attempts = 1 then
+                        Error(DbError.create ErrorKind.IoError "compact-failed")
+                    else
+                        Ok emptyCompactionResult
+            DeleteOutputs = fun _ -> ()
+            DeleteFile = fun _ -> true
+        }
+
+    let schedule =
+        { CoordinatorSchedule.Default with
+            WakeIntervalMs = 20
+            MaxBackoffMs = 80
+        }
+
+    let host = coordinatorWithSchedule Version.Empty storage schedule
+
+    try
+        host.Start()
+        host.Signal()
+        Assert.True(System.Threading.SpinWait.SpinUntil((fun () -> attempts >= 2), 10000), "backoff後に再試行されません")
+
+        Assert.True(
+            System.Threading.SpinWait.SpinUntil((fun () -> host.LastCompactionError.IsNone), 5000),
+            "再試行後もエラーが残っています"
+        )
+    finally
+        host.Shutdown()
+
+[<Fact>]
+let ``VersionCoordinator: L0StopThresholdを超えると書き込みをCapacityErrorで拒否する（ストレージ非依存）`` () =
+    let state = fakeStorageState ()
+    let version = Version.addFile (fmd 1L 0 1 1) Version.Empty
+
+    let schedule =
+        { CoordinatorSchedule.Default with
+            L0StopThreshold = 1
+        }
+
+    let host = coordinatorWithSchedule version (fakeStorage state) schedule
+    expectErrorKind ErrorKind.CapacityError "L0上限を拒否しません" (host.CheckWritePressure())
+
+[<Fact>]
+let ``VersionCoordinator: L0SlowdownThresholdではしきい値を下回るまで待つ（ストレージ非依存）`` () =
+    let state = fakeStorageState ()
+    let version = Version.addFile (fmd 1L 0 1 1) Version.Empty
+
+    let schedule =
+        { CoordinatorSchedule.Default with
+            L0SlowdownThreshold = 1
+        }
+
+    let host = coordinatorWithSchedule version (fakeStorage state) schedule
+    let waiting = System.Threading.Tasks.Task.Run(fun () -> host.CheckWritePressure())
+    Assert.False(waiting.Wait 50, "L0 slowdownが待機していません")
+    host.Publish(fun s -> { s with Version = Version.Empty }) |> ignore
+    Assert.True(waiting.Wait 5000, "L0 slow downが解消しません")
+    ok waiting.Result

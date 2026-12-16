@@ -198,16 +198,17 @@ module Backup =
 
                     match verified with
                     | Error e -> return! err e
-                    | Ok _ -> do! closed
+                    | Ok _ ->
+                        do! closed
 
-                    do!
-                        protect (fun () -> System.IO.Directory.Move(tmp, target))
-                        |> Result.mapError (fun e ->
-                            { e with
-                                Message = sprintf "リストア先へのrenameに失敗しました: %s" e.Message
-                            })
+                        do!
+                            protect (fun () -> System.IO.Directory.Move(tmp, target))
+                            |> Result.mapError (fun e ->
+                                { e with
+                                    Message = sprintf "リストア先へのrenameに失敗しました: %s" e.Message
+                                })
 
-                    return ()
+                        return ()
                 }
 
             match attempt with

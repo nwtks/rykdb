@@ -46,10 +46,12 @@ let main argv =
 
     match Session.OpenWith root with
     | Error e ->
-        printError e
+        printError System.Console.Error e
         1
     | Ok session ->
-        let outcome = runSession session root fileIndex argv
+        let outcome =
+            runSession System.Console.Out System.Console.Error System.Console.In session root fileIndex argv
+
         closeSession session
 
         match outcome with

@@ -765,3 +765,51 @@ let ``StorageEngine.openDatabaseWith: 孤児のSSTableは削除せず退避す�
 
             Assert.Single(System.IO.Directory.GetFiles(System.IO.Path.Combine(dir, ".orphans")))
             |> ignore))
+
+[<Fact>]
+let ``StorageEngine.getManyMasked: memtableに無いキーをSSTableから引く`` () =
+    withDir "se-getmany-sst" (fun dir ->
+        withEngine dir (fun engine ->
+            let f1 =
+                mkSst dir 10L 0 [ Entry.put (intKey 1) 1UL (intRow 1); Entry.put (intKey 3) 3UL (intRow 3) ]
+
+            let f2 = mkSst dir 11L 0 [ Entry.put (intKey 2) 2UL (intRow 2) ]
+
+            let engine =
+                { engine with
+                    Version = Version.addFile f1 (Version.addFile f2 Version.Empty)
+                }
+
+            let engine =
+                ok (StorageEngine.writeBatch [| Entry.put (intKey 4) 4UL (intRow 4) |] engine)
+
+            let found =
+                ok (
+                    StorageEngine.getManyMasked
+                        [| intKey 1; intKey 2; intKey 3; intKey 4; intKey 99 |]
+                        [| true |]
+                        None
+                        engine
+                )
+
+            Assert.Equal<uint64>(1UL, SstEntry.seqNo (expectSome "found0" found.[0]))
+            Assert.Equal<uint64>(2UL, SstEntry.seqNo (expectSome "found1" found.[1]))
+            Assert.Equal<uint64>(3UL, SstEntry.seqNo (expectSome "found2" found.[2]))
+            Assert.Equal<uint64>(4UL, SstEntry.seqNo (expectSome "found3" found.[3]))
+            Assert.True(found.[4].IsNone)))
+
+[<Fact>]
+let ``StorageEngine.getManyMasked: SSTableを開けないエラーを返す`` () =
+    withDir "se-getmany-error" (fun dir ->
+        withEngine dir (fun engine ->
+            let f1, f2 = twoFilesWithBrokenSecond dir
+
+            let engine =
+                { engine with
+                    Version = Version.addFile f1 (Version.addFile f2 Version.Empty)
+                }
+
+            expectErrorKind
+                ErrorKind.CorruptionError
+                "壊れたSSTableを読み飛ばしました"
+                (StorageEngine.getManyMasked [| intKey 3 |] [| true |] None engine)))

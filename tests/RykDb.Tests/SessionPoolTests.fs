@@ -1119,3 +1119,72 @@ let ``SessionPool: DurabilityModeとCommitBatchDelayを指定して開ける`` (
         finally
             a.Close() |> ignore
             pool.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: autocommit DMLの競合は文全体を再試行する`` () =
+    withGatedHost "pool-autocommit-retry" (fun _host first second gates ->
+        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (first.Execute "INSERT INTO t VALUES (1, 10), (2, 20)") |> ignore
+        gates.BlockScans()
+
+        let updater = startDedicated (fun () -> first.Execute "UPDATE t SET v = v + 1")
+        Assert.True(gates.ScanEntered.Wait 5000, "UPDATEの走査が始まりません")
+
+        // PK引きは走査ゲートを通らないので、1行目だけ先に確定できる。
+        let updated2 = ok (second.Execute "UPDATE t SET v = v + 10 WHERE id = 1")
+        Assert.Equal(1, updated2.RowsAffected)
+
+        gates.ResumeScans()
+        Assert.True(updater.Wait 10000, "UPDATEが完了しません")
+
+        match updater.Result with
+        | Ok _ -> ()
+        | Error e -> Assert.Fail(sprintf "UPDATEが失敗しました: %s" (DbError.toDisplayString e))
+
+        Assert.Equal(21L, scalar first "SELECT v FROM t WHERE id = 1")
+        Assert.Equal(21L, scalar first "SELECT v FROM t WHERE id = 2"))
+
+[<Fact>]
+let ``Session: WithTransactionはbodyのConflictErrorだけを再試行する`` () =
+    withPool "pool-with-transaction-body-error" (fun pool ->
+        let a = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+            let mutable attempts = 0
+
+            let result =
+                a.WithTransaction(
+                    IsolationLevel.Snapshot,
+                    3,
+                    fun () ->
+                        attempts <- attempts + 1
+
+                        if attempts = 1 then
+                            Error(DbError.create ErrorKind.ConflictError "injected conflict")
+                        else
+                            a.Execute "INSERT INTO t VALUES (1)" |> Result.map ignore
+                )
+
+            ok result
+            Assert.Equal(2, attempts)
+            Assert.Equal(1L, scalar a "SELECT COUNT(*) FROM t")
+            Assert.False(a.InTransaction)
+            let mutable attempts2 = 0
+
+            let failed =
+                a.WithTransaction(
+                    IsolationLevel.Snapshot,
+                    3,
+                    fun () ->
+                        attempts2 <- attempts2 + 1
+                        Error(DbError.create ErrorKind.CapacityError "injected")
+                )
+
+            expectErrorKind ErrorKind.CapacityError "非競合エラーで再試行しました" failed
+            Assert.Equal(1, attempts2)
+            Assert.False(a.InTransaction)
+        finally
+            a.Close() |> ignore)

@@ -6667,3 +6667,39 @@ let ``SqlReference: 頻出値（MCV）は等値の行数見積りに使う`` () 
         // 未知の値はMCVの分を除いた残り（10行 / 10値）を使う。
         let rare = planOf db3 "v = 99"
         Assert.True(plannedRows rare < 5.0, rare))
+
+[<Fact>]
+let ``SqlReference: 相関セミ結合は主キーで引く`` () =
+    withSession "semi-pk-nested-loop" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE o (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE TABLE d (id INTEGER PRIMARY KEY, k INTEGER)"
+        let db3 = exec db2 "INSERT INTO o VALUES (1,10),(2,20),(3,30)"
+        let db4 = exec db3 "INSERT INTO d VALUES (1,5),(3,7)"
+        let db5 = exec db4 "ANALYZE"
+
+        let planOf (s: Session) (sql: string) =
+            let _, r = ok (execSql s ("EXPLAIN " + sql))
+            r.Rows |> Array.map (fun row -> asText row.[0])
+
+        let idsOf (s: Session) (sql: string) =
+            let _, r = ok (execSql s sql)
+            r.Rows |> Array.map (fun row -> asInt row.[0])
+
+        let sql =
+            "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM d WHERE d.id = o.id AND d.k < o.v) ORDER BY o.id"
+
+        let plan = planOf db5 sql
+        Assert.True(plan |> Array.exists (fun l -> l.Contains "SemiJoin(IndexNestedLoop(pk)"), sprintf "plan: %A" plan)
+        Assert.Equal<int64 array>([| 1L; 3L |], idsOf db5 sql)
+
+        let antiSql =
+            "SELECT o.id FROM o WHERE NOT EXISTS (SELECT 1 FROM d WHERE d.id = o.id AND d.k < o.v) ORDER BY o.id"
+
+        let antiPlan = planOf db5 antiSql
+
+        Assert.True(
+            antiPlan |> Array.exists (fun l -> l.Contains "AntiJoin(IndexNestedLoop(pk)"),
+            sprintf "plan: %A" antiPlan
+        )
+
+        Assert.Equal<int64 array>([| 2L |], idsOf db5 antiSql))

@@ -280,14 +280,6 @@ module internal Compaction =
             Cache: BlockCache option
         }
 
-    /// 既定の書き出し設定（無圧縮・BCL同期・キャッシュなし）。
-    let private defaultWriteOptions =
-        {
-            Compression = BlockCompression.None
-            Sync = BclStorageSync.Instance :> IStorageSync
-            Cache = None
-        }
-
     /// 溜めたチャンクを1ファイルとして書き出す。
     let private flushChunk
         (dir: string)
