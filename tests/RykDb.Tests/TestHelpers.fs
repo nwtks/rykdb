@@ -711,8 +711,8 @@ let asBool (v: SqlValue) =
     | _ -> failwithf "BOOLEAN ではありません: %A" v
 
 // ---------------------------------------------------------------------------
-// Parserテストの共通ヘルパー（ParserTests / ParserExprTestsで同一実装が
-// 2ファイル分あったものを集約。失敗はfailwith系で総和化する）
+// Parserテストの共通ヘルパー（ParserTests / ParserDdlTests / ParserDmlTests /
+// ParserExprTestsで同一実装が重複しないように集約。失敗はfailwith系で総和化する）
 // ---------------------------------------------------------------------------
 
 /// SQLテキストを1文として解析する。複数文はエラー。

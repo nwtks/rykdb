@@ -1,9 +1,7 @@
 # コーディング規約
 
 RykDbの実装で守る規約を示す。
-設計は [`architecture.md`](architecture.md)、
-不変条件は [`invariants.md`](invariants.md)、
-落とし穴は [`gotchas.md`](gotchas.md) を参照する。
+設計は[`architecture.md`](architecture.md)を参照する。
 
 ## 1. 失敗を値として扱う
 
@@ -190,7 +188,6 @@ base64等の外部形式の復号、workerループ・シャットダウン、`R
 レコード、anonymous record、識別子として使わない。
 
 衝突を避けられない名前はバッククォートで逃がさず、意味が明確な別名にする。
-具体例は [`gotchas.md`](gotchas.md) の予約語に関する節を参照する。
 
 ## 5. クロスプラットフォームのAPIを使う
 

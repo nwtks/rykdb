@@ -3,9 +3,7 @@
 RykDbが受け付けるSQLの文法と意味を示す。
 標準SQLとの主な相違点も併記する。
 
-実装は[`invariants.md`](invariants.md)、
-設計は[`architecture.md`](architecture.md)、
-既知の落とし穴は[`gotchas.md`](gotchas.md)を参照する。
+設計は[`architecture.md`](architecture.md)を参照する。
 
 ## 目次
 
@@ -1876,38 +1874,7 @@ match session.Execute("SELECT COUNT(*) FROM big_table", cts.Token) with
 - `TRUNCATE`、`RETURNING`
 - ユーザ定義関数、トリガー、ビュー、ストアドプロシージャ
 - 名前付きパラメータ
-- パーティショニング、圧縮、暗号化
-
-### 実装上の制約
-
-| 項目               | 制約                                           |
-| ------------------ | ---------------------------------------------- |
-| `LIMIT` / `OFFSET` | 0以上の定数式のみ                              |
-| 型引数             | `DECIMAL(p, s)`の桁数は検証しない              |
-| ソート             | 既定メモリ64MiB。超過分は退避                  |
-| DISTINCT           | 作業メモリ既定256MiB。超過分は退避             |
-| 結合               | 作業メモリ既定256MiB。超過分は退避             |
-| GROUP BY           | 作業メモリ既定256MiB。超過分は退避             |
-| INサブクエリ       | 作業メモリ既定256MiB。超過分は退避             |
-| 最終結果           | 既定で100万行・256MiB。超過時は`CapacityError` |
-| 外部キー           | 親の主キーだけ。即時RESTRICT                   |
-| DDL                | 明示transaction中に実行不可                    |
-
-`SessionOptions.MaxResultRows` / `MaxResultBytes`で最終結果の上限を、
-`WorkMemBytes` / `SortBufferBytes` / `SpillDirectory`で作業領域を変更できる。
-`MaxSnapshotAge`は明示transactionのsnapshotが古くなってよいcommit数の上限
-（既定`-1`で無制限）。
-超えたtransactionの次の文は`CapacityError`になり、`ROLLBACK`だけは受け付ける。
-`MaxAutoRetries`はautocommit DMLの競合再試行回数（既定5）。
-`DdlWaitTimeoutMs`はDDLが書き込みtransactionを待つミリ秒数（既定0=待たない、`-1`=無制限）。
-`DurabilityMode`は`Full`（既定、commitごとにfsync）、`Normal`（commitではfsyncせずCloseで同期。
-クラッシュで直近commitを失い得る）、`Off`（fsyncしない。テスト用）。
-`CommitBatchDelayMicros`はグループコミットのリーダーがfsync前に待つマイクロ秒数（既定0）。
-数値上限は`-1`で無制限。
-
-旧形式のデータベースは開けない。
-形式マーカーが現在の形式（`rykdb-prefixed-v2`）以外なら`CorruptionError`。
-形式マーカーが空の場合は新規データベースとして現在の形式を書き込む。
+- パーティショニング、暗号化
 
 ### 演算の注意
 
@@ -1918,11 +1885,16 @@ match session.Execute("SELECT COUNT(*) FROM big_table", cts.Token) with
 - 有限の`REAL`から`NaN` / `±Infinity`を作る演算（`1e308 * 10`など）と、
   `SUM` / `AVG`の途中結果が`REAL`の範囲を超える場合は`ConstraintViolation`。
 - `1e999`のようなREALリテラルは`±Infinity`として受理する。
-  非有限のREALリテラルは`DEFAULT`に使えないが、
-  式で作った非有限値（`CAST('NaN' AS REAL)`など）は保存できる。
+  非有限のREALリテラルは`DEFAULT`に使えないが、式で作った非有限値（`CAST('NaN' AS REAL)`など）は保存できる。
   `1e-9999`のようなアンダーフローは`0.0`になる。
 - `-0.0`と`+0.0`は同じ値として扱う。
   主キーとUNIQUE索引も同じキーになる。
+
+### 実装上の制約
+
+ソート・DISTINCT・結合・GROUP BY・INサブクエリは作業メモリを超えると一時ファイルへ退避する。
+最終結果が上限を超えると`CapacityError`になる。
+上限の既定値と`SessionOptions`による変更方法は[`architecture.md`](architecture.md) §5.3を参照。
 
 ## 14. 例
 

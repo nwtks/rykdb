@@ -5882,7 +5882,7 @@ let ``SqlReference: EXPLAINは実行せずに計画を返す`` () =
 
 [<Fact>]
 let ``SqlReference: 未対応の構文は明示的なSyntaxError`` () =
-    // §14「構文が未対応のもの」。集合演算とRIGHT / FULL JOINはParserTestsが担当。
+    // §14「構文が未対応のもの」。集合演算とRIGHT / FULL JOINはParserExprTestsが担当。
     withSession "unsupported-syntax" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"
         let db2 = exec db1 "INSERT INTO t VALUES (1, 'a')"

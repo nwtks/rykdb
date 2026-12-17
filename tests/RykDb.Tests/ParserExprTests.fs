@@ -22,6 +22,14 @@ let private parseUpdateOk (sql: string) : UpdateStatement =
         | _ -> None)
         sql
 
+let private parseCreateTableOk (sql: string) : CreateTable =
+    expectVariant
+        "CREATE TABLE"
+        (function
+        | Statement.CreateTable c -> Some c
+        | _ -> None)
+        sql
+
 /// WHERE式の表示文字列（無いときは "(なし)"）。
 let private whereTextOf (sql: string) : string =
     match (parseSelectOk sql).Where with
@@ -592,3 +600,205 @@ let ``Parser: CASTの型引数と構文エラー`` () =
     expectErrorKind ErrorKind.SyntaxError "CASTの型名欠落" (parseStatement "SELECT CAST(a AS) FROM t")
     expectErrorKind ErrorKind.SyntaxError "CASTの閉じ括弧欠落" (parseStatement "SELECT CAST(a AS INTEGER FROM t")
     expectErrorKind ErrorKind.SyntaxError "CASTの型引数の閉じ括弧欠落" (parseStatement "SELECT CAST(a AS DECIMAL(10, 2 FROM t")
+
+[<Fact>]
+let ``Parser: 引用した識別子`` () =
+    let ct =
+        parseCreateTableOk "CREATE TABLE \"my tbl\" (\"id\" INTEGER PRIMARY KEY, \"va lue\" TEXT)"
+
+    Assert.Equal("my tbl", ct.Name)
+    Assert.Equal<string array>([| "id"; "va lue" |], ct.Columns |> List.map _.Name |> List.toArray)
+
+    let sel = parseSelectOk "SELECT \"p\".*, \"p\".\"id\" FROM people AS \"p\""
+    Assert.Equal(Some "p", fromTable sel |> Option.bind (fun t -> t.Alias))
+
+    match sel.Items.[0].Expression with
+    | Expr.QualifiedStar q -> Assert.Equal("p", q)
+    | other -> failActual "QualifiedStar ではない" other
+
+[<Fact>]
+let ``Parser: NULL.* をQualifiedStarにしない`` () =
+    // 修飾子にできるのは識別子だけ。
+    expectErrorKind ErrorKind.SyntaxError "NULL.*" (parseStatement "SELECT NULL.* FROM t")
+
+[<Fact>]
+let ``Parser: リテラルと引用識別子を式として読める`` () =
+    // REAL / NULL / TRUE / FALSEのリテラル
+    parsesOk "SELECT * FROM t WHERE a > 1.5 AND b = NULL AND c = TRUE AND d = FALSE"
+    // 式の中の引用識別子
+    parsesOk "SELECT * FROM t WHERE \"a\" > 1"
+    // 式の中のスター（検証は後段）
+    parsesOk "SELECT * FROM t WHERE *"
+
+[<Fact>]
+let ``Parser: 別名と並び替え・グループ化の複数指定`` () =
+    // ASなしの別名
+    let sel = parseSelectOk "SELECT * FROM t x"
+
+    Assert.Equal(Some "x", fromTable sel |> Option.bind (fun t -> t.Alias))
+
+    // ASなしの引用した別名
+    let sel2 = parseSelectOk "SELECT * FROM t \"x\""
+    Assert.Equal(Some "x", fromTable sel2 |> Option.bind (fun t -> t.Alias))
+
+    // GROUP BY / ORDER BYのカンマ区切り
+    let sel3 = parseSelectOk "SELECT a, COUNT(*) FROM t GROUP BY a, b ORDER BY a, b"
+    Assert.Equal<int>(2, sel3.GroupBy.Length)
+    Assert.Equal<int>(2, sel3.OrderBy.Length)
+
+[<Fact>]
+let ``Parser: UNION / INTERSECT / EXCEPTは集合演算としてパースされる`` () =
+    let kindsOf (sql: string) =
+        (parseSelectOk sql).SetOperations |> List.map _.Kind
+
+    Assert.Equal<SetOperationKind list>([ SetOperationKind.Union ], kindsOf "SELECT a FROM t UNION SELECT a FROM t")
+
+    Assert.Equal<SetOperationKind list>(
+        [ SetOperationKind.Intersect ],
+        kindsOf "SELECT a FROM t INTERSECT SELECT a FROM t"
+    )
+
+    Assert.Equal<SetOperationKind list>([ SetOperationKind.Except ], kindsOf "SELECT a FROM t EXCEPT SELECT a FROM t")
+
+    // ASTは出現順に並ぶ（優先順位は計画時に解釈する）
+    Assert.Equal<SetOperationKind list>(
+        [ SetOperationKind.Intersect; SetOperationKind.Union; SetOperationKind.Except ],
+        kindsOf "SELECT a FROM t INTERSECT SELECT b FROM u UNION SELECT c FROM v EXCEPT SELECT d FROM w"
+    )
+
+    // WHEREの後に来ても集合演算として読む
+    Assert.Equal<SetOperationKind list>(
+        [ SetOperationKind.Union ],
+        kindsOf "SELECT a FROM t WHERE a = 1 UNION SELECT a FROM t"
+    )
+
+    // ALLを受け付けるのはUNIONだけ
+    Assert.Equal<SetOperationKind list>(
+        [ SetOperationKind.UnionAll ],
+        kindsOf "SELECT a FROM t UNION ALL SELECT a FROM t"
+    )
+
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "INTERSECT ALL"
+        (parseStatement "SELECT a FROM t INTERSECT ALL SELECT a FROM t")
+
+    expectErrorKind ErrorKind.SyntaxError "EXCEPT ALL" (parseStatement "SELECT a FROM t EXCEPT ALL SELECT a FROM t")
+
+    // ORDER BY / LIMITは複合文全体に掛かるので、集合演算より後ろにしか書けない
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "ORDER BY の後の UNION ALL"
+        (parseStatement "SELECT a FROM t ORDER BY a UNION ALL SELECT a FROM t")
+
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "LIMIT の後の UNION ALL"
+        (parseStatement "SELECT a FROM t LIMIT 1 UNION ALL SELECT a FROM t")
+
+[<Fact>]
+let ``Parser: UNION ALLは集合演算としてパースされる`` () =
+    // 枝が1つ。末尾のORDER BY / LIMIT / OFFSETは複合文全体に付く。
+    let sel =
+        parseSelectOk "SELECT a FROM t UNION ALL SELECT b FROM u ORDER BY 1 DESC LIMIT 3 OFFSET 1"
+
+    Assert.Equal<int>(1, sel.SetOperations.Length)
+
+    let branch = sel.SetOperations.Head
+    Assert.Equal(SetOperationKind.UnionAll, branch.Kind)
+    Assert.Equal<int>(1, branch.Statement.Items.Length)
+    Assert.True branch.Statement.OrderBy.IsEmpty
+    Assert.True branch.Statement.Limit.IsNone
+    Assert.Equal<int>(1, sel.OrderBy.Length)
+    Assert.Equal(SortDirection.Descending, sel.OrderBy.Head.Direction)
+    Assert.True sel.Limit.IsSome
+    Assert.True sel.Offset.IsSome
+
+    // 3つ以上も連結できる
+    let chained = parseSelectOk "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3"
+    Assert.Equal<int>(2, chained.SetOperations.Length)
+
+    Assert.Equal<SetOperationKind list>(
+        [ SetOperationKind.UnionAll; SetOperationKind.UnionAll ],
+        chained.SetOperations |> List.map _.Kind
+    )
+
+[<Fact>]
+let ``Parser: 列別名が集合演算を飲み込まない`` () =
+    // `UNION` は別名ではなく集合演算として読む。
+    let united = parseSelectOk "SELECT 1 UNION SELECT 2"
+    Assert.Equal(SetOperationKind.Union, united.SetOperations.Head.Kind)
+
+    // UNION ALLは集合演算としてパースされ、2つ目のSELECTが別の文にならない
+    let sel = parseSelectOk "SELECT 1 UNION ALL SELECT 2"
+    Assert.Equal<int>(1, sel.SetOperations.Length)
+    Assert.Equal<int>(1, sel.SetOperations.Head.Statement.Items.Length)
+
+    // ASを付ければ別名として使える
+    let aliased = parseSelectOk "SELECT a AS union FROM t"
+    Assert.Equal<string option>(Some "union", aliased.Items.[0].Alias)
+
+[<Fact>]
+let ``Parser: 未対応のJOINは明示エラー`` () =
+    expectErrorKind ErrorKind.SyntaxError "RIGHT JOIN" (parseStatement "SELECT * FROM t RIGHT JOIN u ON t.id = u.id")
+
+    // 明示ASの別名が付いていても、後ろのRIGHT JOINは別名として飲み込まない
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "AS 別名の後の RIGHT JOIN"
+        (parseStatement "SELECT * FROM t AS x RIGHT JOIN u ON x.id = u.id")
+
+    expectErrorKind ErrorKind.SyntaxError "FULL JOIN" (parseStatement "SELECT * FROM t FULL JOIN u ON t.id = u.id")
+    expectErrorKind ErrorKind.SyntaxError "NATURAL JOIN" (parseStatement "SELECT * FROM t NATURAL JOIN u")
+    expectErrorKind ErrorKind.SyntaxError "USING" (parseStatement "SELECT * FROM t JOIN u USING (id)")
+
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "LATERAL JOIN"
+        (parseStatement "SELECT * FROM t JOIN LATERAL (SELECT 1) AS x ON 1 = 1")
+
+    expectErrorKind ErrorKind.SyntaxError "FROM の LATERAL" (parseStatement "SELECT * FROM LATERAL (SELECT 1) AS x")
+    expectErrorKind ErrorKind.SyntaxError "カンマ結合" (parseStatement "SELECT * FROM t, u")
+    expectErrorKind ErrorKind.SyntaxError "JOIN の後のカンマ" (parseStatement "SELECT * FROM t JOIN u ON 1 = 1, v")
+
+[<Fact>]
+let ``Parser: JOINの種類だけでJOINが無い入力はエラー`` () =
+    // JOINの種類を読んだら、続くJOIN本体まで要求する。
+    expectErrorKind ErrorKind.SyntaxError "FROM の後の LEFT" (parseStatement "SELECT * FROM t LEFT")
+    expectErrorKind ErrorKind.SyntaxError "FROM の後の INNER" (parseStatement "SELECT * FROM t INNER")
+    expectErrorKind ErrorKind.SyntaxError "FROM の後の LEFT OUTER" (parseStatement "SELECT * FROM t LEFT OUTER")
+    expectErrorKind ErrorKind.SyntaxError "FROM の後の CROSS" (parseStatement "SELECT * FROM t CROSS")
+    expectErrorKind ErrorKind.SyntaxError "LEFT の後の WHERE" (parseStatement "SELECT * FROM t LEFT WHERE 1 = 1")
+    expectErrorKind ErrorKind.SyntaxError "INNER の後の ORDER BY" (parseStatement "SELECT * FROM t INNER ORDER BY 1")
+
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "既存 JOIN の後の LEFT"
+        (parseStatement "SELECT * FROM t JOIN u ON 1 = 1 LEFT WHERE 1 = 1")
+
+[<Fact>]
+let ``Parser: CROSS JOIN`` () =
+    let sel = parseSelectOk "SELECT * FROM a CROSS JOIN b CROSS JOIN c"
+    Assert.Equal<int>(2, sel.Joins.Length)
+    Assert.Equal<JoinKind>(JoinKind.Cross, sel.Joins.[0].Kind)
+    Assert.Equal<JoinKind>(JoinKind.Cross, sel.Joins.[1].Kind)
+
+    // CROSS JOINはONを取らない（INNER JOIN ... ON TRUEと同じ意味）。
+    match sel.Joins.[0].On with
+    | Expr.Literal(Literal.Bool true) -> ()
+    | other -> failActual "CROSS JOIN の ON が TRUE ではない" other
+
+    // CROSS JOINにON / USINGは書けない。
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "CROSS JOIN の ON"
+        (parseStatement "SELECT * FROM a CROSS JOIN b ON a.id = b.id")
+
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "CROSS JOIN の USING"
+        (parseStatement "SELECT * FROM a CROSS JOIN b USING (id)")
+
+    // CROSSは裸の別名にできない（ASを付ければ別名にできる）。
+    expectErrorKind ErrorKind.SyntaxError "裸の CROSS 別名" (parseStatement "SELECT a FROM t cross")
+    parseOneOk "SELECT a FROM t AS cross" |> ignore

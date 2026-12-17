@@ -7,10 +7,6 @@ module RykDb.Cli
 
 open RykDb.Core
 
-/// `.indexes` コマンド。
-[<Literal>]
-let private IndexesCommand = ".indexes"
-
 /// テーブルが無いときの表示。
 [<Literal>]
 let private NoTablesMessage = "(テーブルはありません)"
@@ -250,39 +246,34 @@ let private showIndexes
 /// `.stats` の表示。
 let private showStorageDiagnostics (out: System.IO.TextWriter) (session: Session) =
     let d = session.StorageDiagnostics()
-    out.WriteLine("level files: " + System.String.Join(", ", d.LevelFiles))
-    out.WriteLine("level bytes: " + System.String.Join(", ", d.LevelBytes))
-    out.WriteLine(sprintf "memtable: %d / %d bytes" d.MemtableBytes d.MemtableLimitBytes)
-    out.WriteLine(sprintf "L0 files: %d" d.L0Files)
-    out.WriteLine(sprintf "WAL: %d files, %d bytes" d.WalFileCount d.WalBytes)
+    "level files: " + System.String.Join(", ", d.LevelFiles) |> out.WriteLine
+    "level bytes: " + System.String.Join(", ", d.LevelBytes) |> out.WriteLine
 
-    out.WriteLine("compaction: " + (if d.CompactionRunning then "実行中/待機中" else "停止"))
+    sprintf "memtable: %d / %d bytes" d.MemtableBytes d.MemtableLimitBytes
+    |> out.WriteLine
 
-    out.WriteLine(sprintf "orphans: %d" d.OrphanFileCount)
+    sprintf "L0 files: %d" d.L0Files |> out.WriteLine
+    sprintf "WAL: %d files, %d bytes" d.WalFileCount d.WalBytes |> out.WriteLine
 
-    out.WriteLine(
-        sprintf
-            "cache: hits=%d misses=%d evictions=%d bytes=%d / %d"
-            d.CacheHits
-            d.CacheMisses
-            d.CacheEvictions
-            d.CacheBytes
-            d.CacheCapacityBytes
-    )
+    ("compaction: " + if d.CompactionRunning then "実行中/待機中" else "停止")
+    |> out.WriteLine
+
+    sprintf "orphans: %d" d.OrphanFileCount |> out.WriteLine
+
+    sprintf
+        "cache: hits=%d misses=%d evictions=%d bytes=%d / %d"
+        d.CacheHits
+        d.CacheMisses
+        d.CacheEvictions
+        d.CacheBytes
+        d.CacheCapacityBytes
+    |> out.WriteLine
 
     d.LastFlushError
-    |> Option.iter (fun e -> out.WriteLine("last flush error: " + DbError.toDisplayString e))
+    |> Option.iter (fun e -> "last flush error: " + DbError.toDisplayString e |> out.WriteLine)
 
     d.LastCompactionError
-    |> Option.iter (fun e -> out.WriteLine("last compaction error: " + DbError.toDisplayString e))
-
-    true
-
-/// `.flush` の表示。
-let private showFlush (out: System.IO.TextWriter) (err: System.IO.TextWriter) (session: Session) =
-    match session.Flush() with
-    | Ok() -> out.WriteLine "(flushしました)"
-    | Error e -> printError err e
+    |> Option.iter (fun e -> "last compaction error: " + DbError.toDisplayString e |> out.WriteLine)
 
     true
 
@@ -290,14 +281,13 @@ let private showFlush (out: System.IO.TextWriter) (err: System.IO.TextWriter) (s
 let private showVerify (out: System.IO.TextWriter) (err: System.IO.TextWriter) (session: Session) =
     match session.Verify() with
     | Ok report ->
-        out.WriteLine(
-            sprintf
-                "検証OK: files=%d blocks=%d entries=%d orphans=%d"
-                report.FilesChecked
-                report.BlocksChecked
-                report.EntriesChecked
-                report.OrphanFileCount
-        )
+        sprintf
+            "検証OK: files=%d blocks=%d entries=%d orphans=%d"
+            report.FilesChecked
+            report.BlocksChecked
+            report.EntriesChecked
+            report.OrphanFileCount
+        |> out.WriteLine
     | Error e -> printError err e
 
     true
@@ -306,28 +296,14 @@ let private showVerify (out: System.IO.TextWriter) (err: System.IO.TextWriter) (
 let private showBackup (out: System.IO.TextWriter) (err: System.IO.TextWriter) (session: Session) (path: string) =
     match session.BackupTo path with
     | Ok report ->
-        out.WriteLine(
-            sprintf "バックアップOK: files=%d bytes=%d seq=%d" report.FilesCopied report.BytesCopied report.SnapshotSeqNo
-        )
+        sprintf "バックアップOK: files=%d bytes=%d seq=%d" report.FilesCopied report.BytesCopied report.SnapshotSeqNo
+        |> out.WriteLine
     | Error e -> printError err e
 
     true
 
-/// `.restore <src> <dst>` の表示。
-let private showRestore
-    (out: System.IO.TextWriter)
-    (err: System.IO.TextWriter)
-    (backupDir: string)
-    (targetDir: string)
-    =
-    match Backup.restoreFrom backupDir targetDir with
-    | Ok() -> out.WriteLine "(restoreしました)"
-    | Error e -> printError err e
-
-    true
-
-/// transaction制御コマンドの結果を表示する。
-let private showTransactionResult
+/// コマンドの結果を表示する。
+let private showResult
     (out: System.IO.TextWriter)
     (err: System.IO.TextWriter)
     (message: string)
@@ -349,16 +325,17 @@ let private dotCommand (out: System.IO.TextWriter) (err: System.IO.TextWriter) (
     | [| ".help" |] -> printHelp out
     | [| ".tables" |] -> showTables out err session
     | [| ".schema" |] -> showSchema out err session
-    | [| IndexesCommand |] -> showIndexes out err session None
-    | [| IndexesCommand; table |] -> showIndexes out err session (Some table)
+    | [| ".indexes" |] -> showIndexes out err session None
+    | [| ".indexes"; table |] -> showIndexes out err session (Some table)
     | [| ".stats" |] -> showStorageDiagnostics out session
-    | [| ".flush" |] -> showFlush out err session
+    | [| ".flush" |] -> session.Flush() |> showResult out err "(flushしました)"
     | [| ".verify" |] -> showVerify out err session
     | [| ".backup"; path |] -> showBackup out err session path
-    | [| ".restore"; backupDir; targetDir |] -> showRestore out err backupDir targetDir
-    | [| ".begin" |] -> showTransactionResult out err "(beginしました)" (session.Begin())
-    | [| ".commit" |] -> showTransactionResult out err "(commitしました)" (session.Commit())
-    | [| ".rollback" |] -> showTransactionResult out err "(rollbackしました)" (session.Rollback())
+    | [| ".restore"; backupDir; targetDir |] ->
+        Backup.restoreFrom backupDir targetDir |> showResult out err "(restoreしました)"
+    | [| ".begin" |] -> session.Begin() |> showResult out err "(beginしました)"
+    | [| ".commit" |] -> session.Commit() |> showResult out err "(commitしました)"
+    | [| ".rollback" |] -> session.Rollback() |> showResult out err "(rollbackしました)"
     | _ ->
         coloredLine System.ConsoleColor.Yellow out "未知のコマンドです(`.help` でコマンド一覧)"
         true
@@ -404,12 +381,11 @@ let private runRepl
     let mutable buffer = ""
 
     while running do
-        out.Write(
-            if System.String.IsNullOrWhiteSpace buffer then
-                "db> "
-            else
-                " -> "
-        )
+        if System.String.IsNullOrWhiteSpace buffer then
+            "db> "
+        else
+            " -> "
+        |> out.Write
 
         match input.ReadLine() with
         | null -> running <- false
@@ -467,7 +443,7 @@ let runSession
             runRepl out err input session
             Ok()
     with ex ->
-        err.WriteLine(sprintf "内部エラー: %s" ex.Message)
+        sprintf "内部エラー: %s" ex.Message |> err.WriteLine
         Error(DbError.internalError ex.Message)
 
 /// 終了前の後始末（未commitのtransactionを捨ててセッションを閉じる）。

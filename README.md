@@ -137,6 +137,7 @@ match ok (session.TryOpenReader "SELECT id, v FROM t ORDER BY id") with
 ok (session.Flush())
 let diagnostics = session.StorageDiagnostics()
 let verifyReport = ok (session.Verify())
+let txnDiagnostics = session.Diagnostics()  // 書き込みtransaction数・snapshotの古さ・競合履歴
 ok (session.Close())
 ```
 
@@ -154,7 +155,7 @@ Bloom filterの誤検出率とLSMのレベル容量比は固定値で、ワー�
 | [`architecture.md`](docs/architecture.md)             | 内部設計（レイヤ構成・実行モデル・LSM・MVCC・既知の制約） |
 | [`crash-consistency.md`](docs/crash-consistency.md)   | クラッシュ整合性の保証レベル・復旧手順・検証方法          |
 | [`coding-conventions.md`](docs/coding-conventions.md) | コーディング規約（例外・不変・末尾再帰）                  |
-| [`development.md`](docs/development.md)               | ビルド・テスト・品質ゲート                                |
+| [`development.md`](docs/development.md)               | ビルド・テスト・品質ゲート・実装時チェックリスト          |
 | [`invariants.md`](docs/invariants.md)                 | 型で守れない不変条件の一覧と担保方法                      |
 | [`sql-reference.md`](docs/sql-reference.md)           | 対応SQLの文法一覧・型・関数・エラー・既知の制限           |
 | [`gotchas.md`](docs/gotchas.md)                       | 実際に踏んだ落とし穴と対策                                |

@@ -45,6 +45,8 @@
     <Compile Include="SubqueryKeyTests.fs" />
     <Compile Include="LexerTests.fs" />
     <Compile Include="ParserExprTests.fs" />
+    <Compile Include="ParserDmlTests.fs" />
+    <Compile Include="ParserDdlTests.fs" />
     <Compile Include="ParserTests.fs" />
     <Compile Include="TableSchemaTests.fs" />
     <Compile Include="SchemaTests.fs" />

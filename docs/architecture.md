@@ -9,8 +9,8 @@ RykDbは.NET 10とF# 10で実装した組込みRDBMSである。
 - [コーディング規約](coding-conventions.md)
 - [開発ガイド](development.md)
 - [不変条件](invariants.md)
-- [既知の落とし穴と対策](gotchas.md)
 - [クラッシュ整合性](crash-consistency.md)
+- [既知の落とし穴と対策](gotchas.md)
 
 ## 目次
 
@@ -198,19 +198,19 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 #### 3. 符号化
 
-| モジュール      | 役割                                                |
-| --------------- | --------------------------------------------------- |
-| `Writer`        | 不変書き込みバッファ。varint、LE/BE、長さ付き文字列 |
-| `Serialization` | `Reader`、順序保持エンコーディング、`ValueCodec`    |
-| `KeyCodec`      | `KeyBuilder`、主キー/索引キーの符号化               |
+| モジュール      | 役割                                                  |
+| --------------- | ----------------------------------------------------- |
+| `Writer`        | 不変書き込みバッファ。varint、LE/BE、長さ付き文字列   |
+| `Serialization` | `Reader`、順序保持エンコーディング、`ValueCodec`      |
+| `BlockCache`    | SSTableデータブロックの有界キャッシュ（容量0で無効）  |
+| `StorageSync`   | `IStorageSync`、同期バックエンド、`DurabilityProfile` |
+| `KeyCodec`      | `KeyBuilder`、主キー/索引キーの符号化                 |
 
 #### 4. ストレージ
 
 | モジュール           | 役割                                                                  |
 | -------------------- | --------------------------------------------------------------------- |
-| `BlockCache`         | SSTableデータブロックの有界キャッシュ（容量0で無効）                  |
 | `Memtable`           | 永続Treap                                                             |
-| `StorageSync`        | `IStorageSync`、既定BCL同期、`NativeStorageSync`、`DurabilityProfile` |
 | `Wal`                | 論理WAL v2、フレームCRC、torn tail                                    |
 | `BloomFilter`        | Bloom filterの構築・判定・直列化                                      |
 | `SstScan`            | SSTable走査、k-wayマージ                                              |
@@ -1714,23 +1714,18 @@ BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たな�
   COMMIT / ROLLBACKはsnapshot登録を外すだけでmanagerに触れない。
 - COMMITは競合検査と採番を行う。
 - ROLLBACKはバッファと予約だけを破棄する。
-- `SAVEPOINT name`はバッファ・UNIQUE予約・助言キー・`ApproxBytes`・外部キー依存のスナップショットを積む。
-  `ROLLBACK TO [SAVEPOINT] name`はその状態へ戻してより新しいsavepointを捨て、
-  `RELEASE [SAVEPOINT] name`は対象とより新しいsavepointを捨てる。
-  読み取り足跡（SERIALIZABLE）は`ROLLBACK TO`でも戻さない。
-  savepointは書き込み可能な明示transactionだけで使える（外や読み取り専用では`SyntaxError`）。
+- savepointは書き込み状態のスナップショットを積み、読み取り足跡は戻さない。
+  構文と意味は[`sql-reference.md`](sql-reference.md)のSAVEPOINTの節、
+  守る条件と担保は[`invariants.md`](invariants.md)のINV-82を参照する。
 - `SessionOptions.MaxSnapshotAge`が0以上なら、明示transactionの
   `LastCommitSeqNo - Snapshot.SeqNo`が上限を超えたとき、
   閉じる文（COMMIT / ROLLBACK）以外は`CapacityError`になる。
   検査は`Session.runExclusiveLoop`の文境界で行い、`ROLLBACK`は常に受け付ける。
 - BEGIN以降のSELECT / DMLは接続ローカルの`TxnState`だけを更新し、
   ホストの`writeGate`を取らない（他の接続の書き込みを待たない）。
-- autocommit DMLは`BeginImplicit` → `ExecuteLocalWithPlanCache` → `Commit` で実行する。
-  `BeginImplicit`は確定状態のカタログをそのまま使い、DBからの`Catalog.load`をしない。
-  文の実行はホストの`writeGate`を取らず、BEGINとCOMMITだけが短くgateを通る。
-  commitが競合したら文全体を新しいsnapshotで最大`MaxAutoRetries`回まで再試行し、
-  文自体のエラーでは暗黙transactionをrollbackする。
-  再試行で成功しなければ`ConflictError`を返す。
+- autocommit DMLは暗黙transactionで文全体を実行し、競合時は文全体を再試行する。
+  文の実行はホストの`writeGate`を取らず、BEGINとCOMMITだけがgateを通る。
+  条件と担保は[`invariants.md`](invariants.md)のINV-83を参照する。
 - COMMITがwrite-write競合または書き込みバッファの上限超過で失敗した場合は
   transactionをabortして接続をtransaction外へ戻す
   （再試行してもcommitできないため。`CommitOutcome.RolledBack`）。
@@ -2159,6 +2154,7 @@ MANIFESTへ反映する前にクラッシュして残った出力ファイルは
 
 `Session.OpenWith`はフラッシュ後のcompactionをバックグラウンドworkerで行う。
 テスト用の`Session.OpenWithSync`は同期compactionを使う。
+workerはDBごとに1つで、`CompactionIntervalMs`（既定1000ms、0で無効）ごとに周期起床する。
 
 バックグラウンド化の目的はユーザースレッドがcompactionの完了を待たないことにある。
 ディスク処理の合計量は減らないが、p95とtail latencyを抑える。
@@ -2175,7 +2171,8 @@ MANIFESTの再オープンは`StorageEngine.openManifest`を使い、参照SSTab
 MANIFEST追記とVersion公開は`installGate`で直列化し、ファイル番号は単一セルのCASで予約する。
 
 SELECTのみのバッチごとにVersionをpinする。
-pinはVersion単位の参照数で管理し、同じVersionへの複数leaseはファイル数に比例しない。
+pinはVersion単位の参照数で管理し、最初のleaseはファイル数に比例するが、
+同じVersionへの2回目以降のleaseはO(1)でファイル数に比例しない。
 
 走査は`SstScan`自身がVersionのleaseを持ち、Sessionのread leaseより長く保持してもcompactionにファイルを消されない。
 正常終了時は`ScanScope`から登録が外れる。
@@ -2226,38 +2223,11 @@ Closeは次の順で行う。
 
 ### 8.8 ストレージ保全API
 
-`Session`は運用・検証用に次の操作を公開する。
-
-- `Session.Flush()`: 確定済みmemtableを上限に関係なくSSTableへ書き出す。
-  - 接続ローカルの未commit transactionは変更しない（確定状態だけをflushする）。
-  - background flushで溜まった凍結memtableも古い順にflushする。
-  - WALをrotateし、background compactionが有効ならworkerへ通知する。
-    空のmemtableで凍結分も無ければ何もしない。
-  - 失敗時は`LastFlushError`に残してエラーを返す。
-    採番済みのファイル番号は巻き戻さず、失敗状態を公開して同じ番号を再利用しない。
-  - 接続の`writeGate`とホストの`writeGate`を通る。
-    fsync失敗状態では実行を拒否する。
-- `Session.StorageDiagnostics()`: レベルごとのファイル数・バイト数、memtable量、L0数、
-  WAL本数・バイト数、compaction workerの稼働、直近のflush/compaction失敗、
-  検疫ディレクトリ（`.orphans`）のファイル数、ブロックキャッシュのヒット/ミス/追い出し/
-  使用バイト/容量を返す。
-  - 各値は同一時点の原子的な組ではなく、取得順のbest effortである。
-  - ファイル数・サイズの取得に失敗しても例外にせず0として返す。
-- `Session.Verify()`: 現行Versionが参照する全SSTableを、snapshotのVersion pinを保持したまま検証する。
-  - 各ファイルを`SstableReader.openPartial`で開き直し、Footer・Meta・Bloom・Indexを検証する。
-  - `SstableReader.verifyBlocks`が全データブロックのCRC・キー順・件数・MaxSeqNoを検証し、
-    MANIFESTのメタデータ（件数・MaxSeqNo・キー範囲）との一致も確認する。
-  - 読み取り専用で、破損を検出しても修復・削除はしない。
-    検証中のcompactionによるファイル削除はVersion pinが防ぐ。
-  - 破損はファイル名を付けた`CorruptionError`、ファイル消失は`IoError`として返す。
-  - `StorageVerifyReport`（検証ファイル数・ブロック数・エントリ数・検疫ファイル数）を返す。
-- `Session.BackupTo(targetDir)`: 確定済み状態のSSTableをコピーし、単一スナップショットの
-  MANIFESTとCURRENT、レイアウトマーカーを持つ独立DBを作る。
-  接続の未commit transactionは含めない。
-  各SSTableはコピー後にサイズと全ブロックを検証する。
-- `Backup.RestoreFrom(backupDir, targetDir)`: ターゲットが存在しないことを確認し、
-  一時ディレクトリで開いて全ブロックを検証してからrenameする。
-  失敗時は一時ディレクトリを消す。
+`Session`は運用・検証用に`Flush()` / `StorageDiagnostics()` / `Verify()`と、
+バックアップの`BackupTo()` / `Backup.restoreFrom()`を公開する。
+いずれも確定状態だけを扱い、未commit transactionを変更しない。
+APIの詳細は[`sql-reference.md`](sql-reference.md)の11.3ライブラリAPI、
+守る条件と担保は[`invariants.md`](invariants.md)のINV-85 / INV-88を参照する。
 
 ## 9. データフロー
 
@@ -2357,6 +2327,10 @@ ROLLBACKもローカルを閉じてからエラーを返す（閉じたDBに残�
 | `xxxxx.sst`      | データファイル                            |
 | `.orphans/`      | MANIFEST非参照ファイルの退避先（7日保持） |
 
+旧形式のDBは開けない。
+`.rykdb.format`の内容が現在の形式（`rykdb-prefixed-v2`）以外なら`CorruptionError`になる。
+空なら新規DBとして現在の形式を書き込む。
+
 `.drop-cleanup`は後始末が完了したときだけ消す。
 カタログ保存が失敗しても消さない（WALのcommitだけが成立した場合、再起動後のカタログは削除済み）。
 復旧時の後始末に失敗してもopenは止めず、ジャーナルを残して次のopenで再試行する
@@ -2370,13 +2344,15 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 ### 11.1ライブラリAPI
 
 公開APIは`Session`、`SessionPool`、`SessionOptions`、`RowReader`、
-`StorageDiagnostics`、`StorageVerifyReport`である。
+`StorageDiagnostics`、`StorageVerifyReport`、`TransactionDiagnostics`である。
 使用例は[README](../README.md)の「ライブラリAPI」を参照する。
 
 - `SessionOptions`で結果上限・作業メモリ・ソートバッファ・退避先を指定できる（既定値は§5.3）。
   `Decorrelate = false`で相関サブクエリのdecorrelationを無効化できる
   （診断・A/B用。結果は変わらない）。
   `ANALYZE`の進捗通知（`OnAnalyzeProgress`）と、全実行の既定キャンセル（`Cancel`）も指定する。
+  `DurabilityMode`（`Full`既定・commitごとにfsync / `Normal`・Closeで同期 /
+  `Off`・fsyncしない）と`CommitBatchDelayMicros`（既定0、グループコミットの待ち時間）も指定する（§7.5）。
 - `Execute(sql, cancel)` / `TryOpenReader(sql, cancel)`は呼び出し単位のキャンセルトークンを受け取る
   （`SessionOptions.Cancel`より優先。§5.2「キャンセルとタイムアウト」）。
 - `TryOpenReader`は単一SELECTを1行ずつ読み、結果上限を適用しない。
@@ -2384,6 +2360,7 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 - `RecoverDurability()`はfsync失敗を回復する（§7.5）。失敗時点のWAL位置をfsyncし直す。
 - `Flush()`は確定済みmemtableをSSTableへ明示的にflushする。
 - `StorageDiagnostics()`はレベル構成・memtable・WAL・compaction状態の診断値を返す。
+- `Diagnostics()`は書き込みtransaction数・snapshotの古さ・競合履歴の診断値を返す。
 - `Verify()`は現行Versionの全SSTableの全データブロックを検証する（読み取り専用・修復なし。§8.8）。
 
 ### 11.2 CLI REPL
@@ -2434,91 +2411,55 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 
 ### 12.1採用しなかったもの
 
-| 方式                   | 理由                                             |
-| ---------------------- | ------------------------------------------------ |
-| B-Tree                 | LSM-Treeとleveled compactionを採用               |
-| 永続スキップリスト     | 挿入パスとlevel 0の鎖をコピーする実装が複雑      |
-| ページイメージWAL      | 更新内容を記録する論理WALを採用                  |
-| ブロック圧縮・暗号化   | 現在の実装スコープ外                             |
-| lock-freeデータ構造    | 不変値、短いgate、プロセス内直列化で十分         |
-| マルチプロセス同時更新 | ファイル排他、stale lock、部分書き込み検出が複雑 |
+| 方式                   | 理由                                               |
+| ---------------------- | -------------------------------------------------- |
+| B-Tree                 | LSM-Treeとleveled compactionを採用                 |
+| 永続スキップリスト     | 挿入パスとlevel 0の鎖をコピーする実装が複雑        |
+| ページイメージWAL      | 更新内容を記録する論理WALを採用                    |
+| 暗号化                 | 現在の実装スコープ外（ブロック圧縮はv7で実装済み） |
+| lock-freeデータ構造    | 不変値、短いgate、プロセス内直列化で十分           |
+| マルチプロセス同時更新 | ファイル排他、stale lock、部分書き込み検出が複雑   |
 
 ### 12.2現在の制約
 
 #### 12.2.1性能と資源
 
-- background compactionは1DB:1workerで、周期実行はしない。
-- 同じVersionへの並行leaseはO(1)だが、最初のleaseはファイル数に比例する。
-- JOINの右側・DISTINCT・GROUP BYは上限までメモリへ保持し、超過分を退避する。
-- 相関サブクエリは外側行ごとに内側を再計画するため、外側行数と内側走査コストの積がかかる。
-- `ANALYZE`を実行していないテーブルは統計が無く、走査方法から得る粗い見積りになる。
-- 統計は行数・列NDV・NULL数・数値min/max・等頻度ヒストグラム・頻出値・索引prefix NDV・平均行幅で、
-  列間の相関とI/Oは見積もらない。
-- 列統計（NDV・min/max・ヒストグラム・MCV）は原則として手動`ANALYZE`で作る。
-  COMMITしたDMLは行数・変更行数と数値列のmin/max（ヒストグラム外側）を増分更新し、
-  INSERTはNULL数と既存MCV件数も加える（NDVは更新せず、`EXPLAIN`が古いことを示す）。
-  変更が`AutoAnalyzeMinChanges`（既定1000、0で無効）を超え、行数の20%以上が変わったテーブルは、
-  `SAMPLE 10000`で1テーブルだけ自動`ANALYZE`する。
-  `ALTER TABLE`の`ADD` / `DROP COLUMN`は統計を削除し、`RENAME` / `ALTER COLUMN`は保持する。
-- MVCCの古い版はactive snapshotがある間はcompactionで回収されない。
-- 非被覆索引はヒット行ごとに主キーlookupを行う。
-- ORDER BYのSort省略/索引順走査は単一テーブルが対象。
-  昇順は非UNIQUE索引の主キーtie-breakerまで、降順は境界付き`RangeScanDesc` / `IndexRangeScanDesc`を使う。
-  等値前置で先頭列が固定されている場合は、その後ろの列の昇順・降順ORDER BYもSortを省く。
-  等値前置に続く範囲列から始まるORDER BYも対象（範囲列より後ろはSortが必要）。
-  `DISTINCT`のストリーミングは`LIMIT`か`ORDER BY`の一致があるときだけ選ぶ。
-- top-NはLIMIT 64以下をメモリ保持し、それ以上は通常の外部ソートに切り替える。
-- 複合主キーの前置等値は`PkPrefixScan`、等値前置の次の列の範囲/INは`PkPrefixRangeScan` / `PkPrefixInLookup`で読む。
-- `IN`と同一列の等値`OR`は主キー/索引の等値引きを連結して読むが、列違いの`OR`は全走査とFilterになる。
-- MIN/MAXは主キー/索引の端点で読む。
-  既に範囲走査がある場合はMINは先頭1行、MAXは降順へ変換して先頭1行で打ち切る。
+計画・実行・統計・メモリの動作は§5.1と§5.3、compactionの動作は§8.7を参照。
+
+- compaction workerはDBごとに1つで、並列compactionはしない（§8.7）。
+- 同じVersionへの2回目以降のleaseはO(1)だが、最初のleaseはファイル数に比例する（§8.7）。
+- 相関サブクエリのうち書き換えられない形は外側行ごとに内側を実行するため、外側行数と内側走査コストの積がかかる（§5.4）。
+- 統計が無いテーブルは走査方法から得る粗い見積りになる（§5.1）。
+- 見積りは行訪問数を単位とし、I/Oは見積もらない。列間の相関は2列組NDVがある場合だけ反映する（§5.1）。
 
 #### 12.2.2読み取りと破損検出
 
-- 部分読みのため、通常の走査では`LIMIT`で到達しない後続ファイルやブロックの破損は検出しない。
-  明示的な`Session.Verify()`は現行Versionの全SSTableの全データブロックを検証する（修復はしない）。
-- 全体チェックサムは持たない。
-- 通常の`Execute`は最終結果を配列へmaterializeする。
-- 結果上限を超えると部分結果を返さず`CapacityError`になる。
-- ストリーミング読み取りは単一SELECTの`TryOpenReader`だけが対象で、
-  最終結果上限を適用しない。
+- 部分読みのため、通常の走査では`LIMIT`で到達しない後続ファイルやブロックの破損は検出しない（§8.2）。
+  全検証は`Session.Verify()`で行い、修復はしない（§8.8）。
+- SSTable全体のチェックサムは持たない（§8.2）。
+- 結果上限を超えると部分結果を返さず`CapacityError`になる（§5.3）。
+- ストリーミング読み取りは単一SELECTの`TryOpenReader`だけが対象で、最終結果上限を適用しない（§11.1）。
 
 #### 12.2.3並行性とトランザクション
 
-- 既定の分離レベルはSnapshot Isolationで、`BEGIN ... ISOLATION LEVEL SERIALIZABLE`で
-  読み取り依存をcommit時に検証する楽観的直列化を選べる。
-  Snapshot Isolationは直列化可能ではない。
-  同じ行を読んでから別の行を更新する2つのtransactionはwrite skewを起こし得る。
-  SERIALIZABLEの範囲走査はkeyspace単位で記録するため、
-  同じ表・索引への無関係な並行書き込みとも競合し得る。
-- `SAVEPOINT`は書き込み可能な明示transactionで使える。
-  `SET TRANSACTION`と`READ WRITE`の指定は未対応。
-- マルチプロセスでの同時更新はサポートしない。
-  transactionとleaseはプロセス内だけに保持する。
+分離レベル・savepoint・DDL待ちの仕様は§7.3と§7.6〜§7.8を参照。
+
+- Snapshot Isolationは直列化可能ではない。
+  同じ行を読んでから別の行を更新する2つのtransactionはwrite skewを起こし得る（§7.3）。
+- SERIALIZABLEの範囲走査はkeyspace単位で記録するため、同じ表・索引への無関係な並行書き込みとも競合し得る（§7.3）。
+- `SET TRANSACTION`と`READ WRITE`の指定は未対応（§7.6）。
+- マルチプロセスでの同時更新はサポートしない（§7.9）。
 - 1つのtransactionを複数スレッドで共有しない
   （SELECTだけのExecuteは複数スレッドから並行に呼べる）。
 - 同期compactionモード（`DatabaseHost.openWith` / `Session.OpenWithSync`）はテスト・ベンチ専用。
   VersionCoordinatorを持たず読み取りのVersion pinもないため、compactionと並行読み取りの安全は保証しない
   （`DeferDeletes = true`が入力を起動時まで残す）。
-  公開APIはbackground compaction（`Session.OpenWith`）だけを使う。
-- autocommit DMLはsnapshot上で文を実行し、BEGINとCOMMITだけをDB全体で直列化する。
-  文の実行は他の接続の書き込みを待たない。
-  commit競合時は最大`MaxAutoRetries`回まで文全体を再試行する。
-- BEGIN・COMMIT・ROLLBACK・DDL・CloseはDB全体で直列化する。
-  commitの直列化により並行書き込みのスループットは1本に制限されるが、
-  長い文の走査はその区間に入らない。
-- DDLは`DdlWaitTimeoutMs`まで書き込みtransactionの終了を待つ（既定0は待たない）。
-  待機中は新しい書き込みtransactionを拒否する。
-- 長いtransaction（読み取り専用を含む）が残っている間、
-  そのsnapshotより古い版はcompactionで回収されない。
+  公開APIはbackground compaction（`Session.OpenWith`）だけを使う（§8.7）。
+- commitはDB全体で直列化され、並行書き込みのスループットは1本に制限される（§7.7）。
 
 #### 12.2.4耐久性
 
-- `SessionOptions.DurabilityMode`は`Full`（既定、commitごとにfsync）、
-  `Normal`（commitではfsyncせずCloseで同期。クラッシュで直近commitを失い得る）、
-  `Off`（fsyncしない。テスト用）を選べる。
-- `CommitBatchDelayMicros`はグループコミットのリーダーがfsync前に待つ時間（既定0）。
-  指定すると登録済みのcommitをまとめてfsyncしやすくなる。
-- ディレクトリfsyncは標準機能だけでは実行できないため、
-  新規ファイル作成やrotateの削除は電源故障で欠ける可能性がある。
+commitのfsync設定は§11.1、クラッシュ時の保証は[クラッシュ整合性](crash-consistency.md)を参照。
+
+- ディレクトリfsyncは標準機能だけでは実行できないため、新規ファイル作成やrotateの削除は電源故障で欠ける可能性がある。
 - 完全なディレクトリ同期にはプラットフォーム固有のディレクトリ操作が必要。

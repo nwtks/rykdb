@@ -4,7 +4,7 @@ RykDbの型だけでは表現できない不変条件を管理する。
 スマートコンストラクタ、検証関数、型による構築制限、プロパティテスト、実行時検証を組み合わせ、
 壊れた状態を作れないようにするか、検出できるようにする。
 
-設計は [`architecture.md`](architecture.md)、落とし穴は [`gotchas.md`](gotchas.md) を参照する。
+設計は [`architecture.md`](architecture.md)を参照する。
 ここには守るべき条件と検証可能な担保だけを書く。
 条件は内部処理の手順に依存させず、実装を変えても守られる性質として記述する。
 
@@ -72,19 +72,12 @@ transactionのスロットはキーのバイト列昇順（`Bytes.compare`）で
 
 値域が同じでも意味が違う番号を混ぜない。
 特に`ManifestNumber`と`FileNumber`、`TxnId`と`SeqNo`を区別する。
+意味の違う番号どうしは代入できず、直列化の境界でだけ素の値へ変換できる。
 
-- units of measureは`Types.fs`に集約する。
-- 混同しやすい組だけ片側に単位を付ける。
-  `int64<manifestNo>`と`int64`、`uint64<txnId>`と`uint64`は代入できない。
-- 単位は直列化の境界で外す。
-
-| 素の型   | 意味なし                       | 単位付き         |
-| -------- | ------------------------------ | ---------------- |
-| `int64`  | `FileNumber`、`NextFileNumber` | `ManifestNumber` |
-| `uint64` | `SeqNo`、`ActiveSnapshot`      | `TxnId`          |
-
-`Manifest.logAndApply`は`int64<manifestNo>`を要求する。
-リテラルには`1L<manifestNo>`を使う。
+担保: `Types.fs`のunits of measure（`manifestNo` / `txnId`）と`TxnId`略記、
+`int64<manifestNo>` ↔ `int64`（`FileNumber` / `NextFileNumber`）、
+`uint64<txnId>` ↔ `uint64`（`SeqNo` / `ActiveSnapshot`）、
+`Manifest.logAndApply`の`int64<manifestNo>`要求、直列化境界の変換。
 
 ### INV-05: TransactionManagerの状態関係
 
@@ -126,14 +119,15 @@ compaction後に残す行の判定は`Compaction.gcGroup`の結果と一致す�
 どのsnapshotを取っても、compactionの前後で可視行の集合が変わらない。
 残す行のSeqNoは一意である。
 
-プロパティテストはランダムな版・snapshot・tombstoneから、
-件数・SeqNoの一意性・`activeSnapshot`以降の全snapshotで可視行が変わらないことを検査する。
+担保: `Compaction.gcGroup`、ランダムな版・snapshot・tombstoneのプロパティテスト
+（件数・SeqNoの一意性・`activeSnapshot`以降の全snapshotで可視行が変わらないこと）。
 
 ### INV-08: MANIFESTは追記専用で番号が単調
 
-MANIFESTの編集は追記専用とし、MANIFEST番号とファイル番号を巻き戻さない。
-末尾の不完全なレコードはopen時に修復され、再オープン後も同じファイル集合を復元する。
-ローテーションに失敗した場合は追記前のMANIFESTが有効なまま残る。
+MANIFESTは既存の内容を変更せず、新しい状態を追加する。
+MANIFEST番号とファイル番号は巻き戻らない。
+末尾が不完全でも、完全なレコードだけから同じファイル集合が復元される。
+ローテーションに失敗しても追記前のMANIFESTが有効なまま残る。
 
 - `VersionEdit`の符号化はround-tripできる。
 - 追記の結果は`Applied` / `NotApplied` / `Unknown`として区別でき、
@@ -149,7 +143,7 @@ MANIFESTの編集は追記専用とし、MANIFEST番号とファイル番号を�
 任意のバイト位置でWALを切っても、commit済みtransactionのprefixだけを再生する。
 書きかけの末尾を残したまま次のcommitを追記しない。
 WALの位置は2GiBを超えても溢れない。
-flush後の旧WALは起動時GCまで残り、flushの失敗は観測できる。
+flush後の旧WALは直ちに削除されず、回収対象になるまで残る。flushの失敗は観測できる。
 
 担保: `Wal.foldCommitted`、`Recovery.recover`、`Flush.flush`、`StorageEngine.openDatabaseWith`、`WalState.Size`（`int64`）、`StorageRuntime.LastFlushError`。
 
@@ -237,14 +231,14 @@ Bits.Length = BitCount / 8
 - 文を跨ぐ書き込み可能な明示transactionがある間はDDLを拒否する。
 - 読み取り・読み取り専用transaction・暗黙transactionはDDLの可否に影響せず、GC境界にだけ寄与する。
 - `BEGIN READ ONLY`は同じ接続の書き込み（DML・ANALYZE・DDL）を拒否し、他の接続のDDLを拒否も待ちもしない。
-- 自動`ANALYZE`は`Session.writeGate`の外で走るが、接続ローカルの状態（`TxnState`）を書き換えない
-  （走査中のBEGIN / COMMIT / Closeを上書きしない。ANALYZE開始時に捕捉した状態を書き戻さない）。
+- 自動`ANALYZE`は接続ローカルの状態（`TxnState`）を書き換えない（走査中のBEGIN / COMMIT / Closeを上書きしない）。
 - `Close`は読み取りleaseが0になるまで待つ。接続の読み取り数は他接続の分を含まない。
-- 読み取りのsnapshot取得は、捕捉後に公開されたcommitを`LastCommitSeqNo`で検出して取り直す（INV-68）。
+- 読み取りのsnapshot取得は、捕捉後に公開されたcommitを取りこぼさない（INV-68）。
 - 放棄されたtransactionの回収は、書き込みだけでなく読み取りのsnapshot取得でも行う（INV-17/22）。
 
 担保: `Session.stateGate` / `Session.writeGate` / `DatabaseHost.stateGate` / `DatabaseHost.writeGate`、
-snapshot登録の種別（`Transaction` / `ReadOnlyTransaction` / `Statement`）、`TransactionExists`、`AcquireReadSnapshot`。
+snapshot登録の種別（`Transaction` / `ReadOnlyTransaction` / `Statement`）、`TransactionExists`、`AcquireReadSnapshot`、
+`PublishedState.LastCommitSeqNo` / `DatabaseHost.snapshotNeedsRetry`、自動ANALYZEのwriteGate外実行。
 
 回帰テストは読み取り中の書き込み・書き込み中の読み取り・
 明示transaction中のSELECT / DMLが他の接続の書き込みを待たないこと・
@@ -266,18 +260,14 @@ Close後の再openを検査する。
 
 ### INV-22: mutable状態は許可されたスロットだけに残す
 
-`Session.fs`・`SessionPool.fs`・`DatabaseHost.fs`・`CommitDurability.fs`・`Transactions.fs`（`RootRuntime`）に残すmutableは、
-状態discriminated unionを保持するスロット、`readers`カウンタ、SeqNoの高水位だけに制限する。
+可変状態は許可された境界だけに残し、成立してはいけない組み合わせを作らない。
+クエリ局所の可変状態は演算子の寿命に閉じる。
 
-- `CommitDurability.SyncState`: `Idle` / `Leading` / `Failed`
-- `DatabaseHost.HostLifecycle`: `Running of Committed` / `Closed of Committed`
-- `Session.LocalSession`: `Open of TxnState` / `Closed`
-- `SessionPool.PoolLifecycle`: `Open` / `Closed`
-- `RowReader.RowReaderState`: `Reading` / `Exhausted` / `Closed`
-- `RootRuntime.SeqNoHighWater`: 書込みに成功したSeqNoの単調増加の最大値（INV-71）
-
-クエリ局所の例外は`ValueSet.IndexedValues`と`BloomFilter.BloomBuilder`だけにする。
-bool・option・カウンタを別々に保持して成立してはいけない組み合わせを作らない。
+担保: `Session.fs` / `SessionPool.fs` / `DatabaseHost.fs` / `CommitDurability.fs` / `Transactions.fs`（`RootRuntime`）に残すmutableは、
+状態discriminated unionを保持するスロット、`readers`カウンタ、SeqNo高水位だけ
+（`CommitDurability.SyncState`、`DatabaseHost.HostLifecycle`、`Session.LocalSession`、
+`SessionPool.PoolLifecycle`、`RowReader.RowReaderState`、`RootRuntime.SeqNoHighWater`）。
+クエリ局所の例外は`ValueSet.IndexedValues`と`BloomFilter.BloomBuilder`だけ。
 詳細は [`coding-conventions.md`](coding-conventions.md) を参照する。
 
 回帰テストはcommit durability・並行Session・Close・SessionPoolを検査する。
@@ -296,7 +286,6 @@ compactionの公開状態は、Versionの世代・採番・参照中ファイル
 
 プロパティテストは並行読み取り・書き込み・snapshot pin・固定シードの操作列・Generation・採番・
 Versionの妥当性・pin中のファイル存在を検査する。
-プロセス断をランダム操作列へ挿入するテストは未実施である。
 
 ### INV-25: commitのWAL位置はfsync前に登録
 
@@ -323,7 +312,7 @@ transaction中はBEGIN時点のCatalogを、外は最新の確定Catalogを使�
 
 ### INV-18: 式ノードのchildrenとarity
 
-`Expr.plugChildren (Expr.children e) e`は元の式を復元し、子の個数が合わなければ`InternalError`を返す。
+式の子を列挙して組み直すと元の式が復元され、子の個数が合わなければ`InternalError`を返す。
 子の列挙はすべての`Expr` caseを網羅する。
 
 担保: `Expr.children`と`Expr.plugChildren`を`Expr.mapChildrenState`の1つの網羅matchから導出する。
@@ -347,15 +336,12 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 
 ### INV-28: 索引エントリの値は空
 
-索引keyspace `i:<index>`の値は常に空で、論理キーは索引列と主キー列をこの順で連結したものとする。
-
-- 索引エントリを書く経路は、索引値として空を書く。
-- 同じtransaction内の索引書き込みは、そのtransactionの索引スキャンから見える（overlay）。
-- 索引スキャンは索引列と主キーをキーから復号し、被覆外の列は主キーlookupで補う。
-  `Unloaded`を公開しない。
-- 被覆列（索引列 + 主キー）だけを参照するconjunctはfetch前に評価してよいが、WHERE全体は呼び出し側で再評価する。
-- UNIQUE backfillはキーだけを走査して重複を検査する。
-- `ALTER TABLE`はテーブル本体の行だけを書き換える。
+索引エントリの値は空で、論理キーから索引列と主キー列がこの順に復元できる。
+同じtransaction内の索引書き込みは、そのtransactionの索引スキャンから見える。
+被覆外の列は主キーから取得され、`Unloaded`は公開されない。
+被覆列だけを参照する述語をfetch前に評価しても、WHERE全体の意味は変わらない。
+UNIQUE制約はキーだけから判定できる。
+`ALTER TABLE`は索引エントリの内容を変えない。
 
 担保: `RowDml.applyIndexChange` / `DdlIndex.backfillIndex` / `RowKey.indexKey` /
 `opOfIndexScan` / `ExecContext.fetchMissing` / `RowStore.scanKeys`。
@@ -365,8 +351,8 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 
 ### INV-31: INLは右部分木の制約を落とさない
 
-インデックス入れ子ループは右部分木を実行しないため、右の走査が吸収した制約をresidualとして再評価できなければならない。
-再構成できないときはINLを選ばない。
+索引引きで右部分木を実行しない経路では、右走査が吸収した制約と同じ意味が残る。
+同じ意味を再構成できない経路は選ばない。
 再構成した述語の列は右側の列マスクに含まれる。
 
 担保: `ScanPlanner.impliedByScan` / `JoinStrategy.absorbedPredicates` / `JoinStrategy.chooseJoinAlgorithmWith`、`OptimizerJoinExec.execIndexJoin`。
@@ -385,7 +371,7 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 ### INV-33: ハッシュ結合の実行戦略は結果と資源の寿命を変えない
 
 ハッシュ結合のbuild側は結果に影響しない。LEFTは左行を失わない。
-一時パーティションは読み終えた時点で削除され、早期終了でも残らない。
+一時パーティションは不要になった時点で残らず、早期終了でも残らない。
 
 担保: `OpsJoinHash`、`ScanScope`。
 
@@ -396,8 +382,7 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 範囲走査は可視・最新・非tombstoneのエントリだけを返す。
 ポイント検索は最新版をそのまま返し、削除を`Value = None`で示す。
 
-`RowDml`のoverlayは「走査にtombstoneは現れない」ことを前提にする。
-この契約を回帰テストで固定する。
+transactionのoverlayは、走査が返す可視行だけを扱う。
 
 担保: `StorageEngine.scanAtValues` / `scanAtMasked` / `getAtMasked`、`RowStore.getAtMasked`。
 
@@ -405,17 +390,14 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 
 ### INV-35: 統計キーはテーブル定義の寿命に従う
 
-`ANALYZE`が保存する`stats:<table>`は、そのテーブル定義が存在する間だけ有効である。
+統計は、対応するテーブル定義が存在する間だけ有効で、消えたテーブル・列を参照しない。
+列・索引・列間相関の情報は定義と同じ寿命で消え、RENAMEは参照を追随する。
+統計が無い・古い場合でもクエリ結果は変わらず、見積りだけが粗くなる。
+COMMITした行で数値列のmin/maxとヒストグラム外側が広がり、INSERTはNULL数と既存MCV件数も加える
+（NDVは`ANALYZE`まで更新しない）。確定したINSERT/DELETEは`RowCount`を増減し、`Changes`を積む。
+UPDATEは行数を変えない。
 
-- `DROP TABLE`はテーブル・索引・統計を同じカタログ差分で消す。
-- `ALTER TABLE ... ADD COLUMN` / `DROP COLUMN`は統計をtombstoneにする。
-- `RENAME COLUMN`と`ALTER COLUMN`は行を書き換えないため統計を保持し、列名を追随させる。
-- 統計が無い・古い場合は見積りが粗くなるだけで、クエリ結果は変わらない。
-- 列統計は`ANALYZE`が作り、COMMITする行でmin/maxとヒストグラム外側を広げるだけの増分更新を行う
-  （純粋なINSERTでは`Nulls`と既存MCV件数も加算、NDVは更新しない）。
-  2列の相関用の`ColumnPairs`は`ANALYZE`の標本から作り、統計と同じ寿命で消える。
-  確定したINSERT/DELETEは`RowCount`を増減し、`Changes`を積む。
-  UPDATEは行数を変えない。
+担保: `Catalog`の統計キー（`stats:<table>`）とカタログ差分、`StatsCollector.collect` / `apply`。
 
 回帰テストは`SqlReference: ANALYZEの統計は再オープン後も残り、ALTER TABLEで消える`と
 `Catalog.save / load: 統計を往復し、removeTableで消える`を検査する。
@@ -434,8 +416,7 @@ DBとプロセスの寿命にわたる可変キャッシュを持たない。
 
 ### INV-37: マージ結合のキーは連言の位置の対応を保つ
 
-等値キーのペアはONの連言の位置で決まる。
-左右を列名で独立に並べ替えると、名前が一致してもペアが反転し、誤った列同士を比較して静かに0行になる。
+等値キーのペアはONの連言の位置で決まり、列名の一致だけから推測しない。
 対応が崩れる場合や、片側の走査順が結合キーと一致しない場合はマージ結合を選ばない。
 
 担保: `JoinStrategy.mergeKeyOrderFor` / `JoinStrategy.chooseJoinAlgorithmWith`。
@@ -483,14 +464,11 @@ DATEと同日00:00UTCのTIMESTAMP）、格納側と探査側で同じ候補集�
 ### INV-41: 集約の作業メモリは`Seen`を含めて全体で計上する
 
 `COUNT(DISTINCT) ... GROUP BY`の`Seen`はグループごとに持つが、上限は全体で計上する。
-グループ局所に判定するとグループ数に比例して上限を超える。
+上限を超えた行以降は退避され、退避後の畳み込みでも既存グループの状態増分が計上される。
+上限判定のコストはグループ数に依存しない。
 
-- 上限を超えたら、その行以降を退避する。
-- 退避後の畳み込みでも既存グループの状態増分を計上する。
-- 極小の`WorkMem`でも1runあたり最低64値（最大2KiBの超過）までまとめる。
-- 上限判定のコストはグループ数に依存しない。
-
-担保: `seenBytes` / `bucketBytes` / `used`、`Spill.foldEntries`、`Acc.SeenCount`。
+担保: `seenBytes` / `bucketBytes` / `used`、`Spill.foldEntries`、`Acc.SeenCount`、
+1runあたり最低64値（最大2KiBの超過）の退避単位。
 
 回帰テストは`集約: DISTINCTの値が上限を超えても全集約関数が同じ結果`と
 `集約: 最後のスピル以降に溜まったDISTINCT値も結果に含める`を検査する。
@@ -499,8 +477,7 @@ DATEと同日00:00UTCのTIMESTAMP）、格納側と探査側で同じ候補集�
 
 比較が型エラーになる組み合わせ（INTEGERとTEXTなど）は、対象が0行でも計画時に`TypeError`にする。
 
-- 列の宣言型・リテラル・`Expr.Value`・`CAST`から型が決まる比較
-  （Eq/Ne/Lt/Le/Gt/Ge、BETWEEN、INリスト）を対象にする。
+- 列の宣言型・リテラル・`Expr.Value`・`CAST`から型が決まる比較（Eq/Ne/Lt/Le/Gt/Ge、BETWEEN、INリスト）を対象にする。
 - 演算・関数・集約の結果は型を決めないので実行時の判定に委ねる。
 
 担保: `SqlValueCompare.typesComparable`、`EvalPrepare.checkComparableTypes`、`compareValuesV`、
@@ -510,9 +487,9 @@ DATEと同日00:00UTCのTIMESTAMP）、格納側と探査側で同じ候補集�
 
 ### INV-43: 解析用の修飾失敗でON述語を落とさない
 
-結合順の解析でONの修飾に失敗しても、述語を捨てて`on=TRUE`（直積）にしてはならない。
-修飾に失敗したONは実行時と同じエラーを返し、どの結合にも昇格できなかったONは結合の上に残る。
-参照先が判明しないONがあるINNER区間はFROM順に固定する。
+ON述語は修飾に失敗しても捨てられず、直積（`on=TRUE`）に化けない。
+修飾に失敗したONは実行時と同じエラーを返すか、どの結合にも昇格できなければ結合の上に残る。
+参照先が判明しないONがある区間は結合順を変えない。
 
 担保: `Binder.qualify`、`buildJoin`、`Logical.Filter`、`JoinBuildOrder.canReorderOns`。
 
@@ -527,8 +504,6 @@ memtableやtransactionなど保持する側は、渡されたキーと行の複�
 呼び出し側が配列を書き換えても格納内容と順序は変わらない。
 `SstEntry`は読み取り専用ビューで複製せず、走査で得たエントリは保持しない。
 
-複製コスト（1行あたり約0.4µs）より正しさを優先し、commit経路で複製を省く最適化は行わない。
-
 担保: `Entry.takeOwnership`、`Memtable.insert`、`Transaction.setSlot`、`Session.Execute` / `TryOpenReader`、`SqlValue.copyRow`。
 
 回帰テストはキー配列・行配列・BLOBを挿入後に変更してもTree・transaction・RowReaderの結果が変わらないことを検査する。
@@ -536,9 +511,8 @@ memtableやtransactionなど保持する側は、渡されたキーと行の複�
 ### INV-20: Writerのチャンク順
 
 `Writer.Chunks`は先頭が最後に書いたチャンクになる逆順を保つ。
-出力は配列の末尾から埋め、`List.rev`を使わない。
 
-担保: `Writer.fsi`の型隠蔽と`Writer.Empty`・各write関数に限った構築。
+担保: `Writer.fsi`の型隠蔽と`Writer.Empty`・各write関数に限った構築、配列末尾からの書き込み。
 レコード式から`Chunks`を直接組み立てるとコンパイルエラーになる。
 型のdocコメントに逆順であることを明記する。
 
@@ -561,18 +535,16 @@ memtableやtransactionなど保持する側は、渡されたキーと行の複�
 
 ### INV-21: UNIQUEの論理予約
 
-UNIQUE索引の物理キーは「索引値 + 主キー」なので、主キーが違えば同じUNIQUE値でも衝突しない。
-同じUNIQUE値を論理予約キーとしてtransaction中に保持し、commit時に競合を検出する。
+主キーが違えば同じUNIQUE値でも衝突しない。
+同じUNIQUE値はtransaction中に論理予約され、commit時に競合が検出される。
+予約は同じ値をまとめて管理され、transaction内で値が消えれば解放される。
+commitの競合判定は物理書き込みキーと残る予約の両方を見る。
+予約だけのcommitでもSeqNoは進む。
+NULLを含むUNIQUE値は予約しない。
+文内で確定した値の重複も検出する。
 
-- 予約は参照カウントで管理し、同じ値の予約はキー1件にまとまる。
-- transaction内で値が消えたら予約を解放する。
-- commitは物理書き込みキーと残る予約の和集合で競合を判定し、commitした予約をcommit SeqNoで履歴へ登録する。
-- 予約だけのcommitでもSeqNoを進める。
-- NULLを含むUNIQUE値は予約しない。
-- 文内で確定した値の重複も検出する。
-- 予約は物理エントリを持たないため、CREATE UNIQUE INDEXのbackfillは不要である。
-
-担保: `Transaction.reserveUnique` / `releaseUnique` / `writeKeys`、`TransactionManager.commit`、`DmlOpsShared.UniqueGuard`。
+担保: `Transaction.reserveUnique` / `releaseUnique` / `writeKeys`、`TransactionManager.commit`、
+`DmlOpsShared.UniqueGuard`。
 
 回帰テストは予約の重複排除と参照カウント・解放した予約の非競合・論理予約の競合・
 activeなしでの予約破棄・Session間のINSERT/UPDATE・NULL・rollbackを検査する。
@@ -589,15 +561,14 @@ activeなしでの予約破棄・Session間のINSERT/UPDATE・NULL・rollbackを
 
 ### INV-30: 外部キーの参照整合性
 
-外部キーは親テーブルの主キーだけを参照する。
-CREATE TABLEの時点で列名を解決し、`TableDefinition.ForeignKeys`へ保存する。
+外部キーは親テーブルの主キーだけを参照し、定義時に列名が解決される。
 DMLは即時RESTRICTを適用し、検査結果は行数を問わず同じにする。
 
 - 子のINSERT/UPDATEで親行がなければ`ConstraintViolation`を返す。
 - 外部キー列にNULLが含まれる場合は参照を要求しない（MATCH SIMPLEに相当）。
 - 親のDELETEで参照中の子行があれば`ConstraintViolation`を返す。
-- 親の主キーは更新できないため、親側の主キー更新検査は不要である。
-- 検査は行を書いた後のtransaction状態で行い、同一文の先行行は参照でき、後続行は参照できない。
+- 親の主キーは更新できない。
+- 同一文の先行行は参照でき、後続行は参照できない。
 - DROP TABLEは参照先を持つテーブルを拒否する。
 - DROP COLUMNは外部キーに使われる子・親の列を拒否する。
 - RENAME COLUMNは外部キー定義の列名を追随させる。
@@ -638,11 +609,11 @@ transactionが無い状態の`ROLLBACK`は成功し、`COMMIT`だけがエラー
 
 commitが適用済みなら、fsyncが失敗してもその結果を捨てない（WAL再生で復元できる）。
 適用済みの結果と永続化エラーは区別して呼び出し元へ伝える。
-BEGIN / ROLLBACKと失敗した文はWALを進めないのでfsyncを待たない。
+BEGIN / ROLLBACKと失敗した文はfsyncの対象にならない。
 
-fsyncの失敗状態は`CommitDurability.Recover`（公開は`Session.RecoverDurability`）で解除できる。
-失敗状態では新しいcommitを受け付けないためWALは変わっておらず、
-最後に失敗した位置をfsyncし直せば永続化は回復する。失敗位置が不明なら回復できない。
+fsyncの失敗状態は`Session.RecoverDurability`で解除できる。
+失敗状態では新しいcommitを受け付けず、最後に失敗した位置を同期し直せば永続化は回復する。
+失敗位置が不明なら回復できない。
 
 担保: `DatabaseHost.serialized`の`(runの値, 永続化エラー)`、`CommitOutcome.CommittedUnsynced`、`Session`の接続ローカル更新、`CommitDurability.Recover`。
 
@@ -655,7 +626,6 @@ fsyncの失敗状態は`CommitDurability.Recover`（公開は`Session.RecoverDur
 ### INV-47: 集約後の式はGROUP BY値と集約値だけを参照できる
 
 集約後の行は「GROUP BY値 + 集約値」の位置だけに意味がある。
-集約後の式の評価は行ごとに式を書き換えず、コストが行数に比例しない。
 評価できるのはGROUP BY値と集約値への参照だけで、残った列参照は行を1つも評価する前に`NameError`になる。
 表示が同じでも型が違う式（`1`と`1e0`）を同じ集約・GROUP BYとして扱わない。
 `ORDER BY COUNT(*)`・集約の別名・序数・`GROUP BY`式も同じ規則に従う。
@@ -667,15 +637,11 @@ fsyncの失敗状態は`CommitDurability.Recover`（公開は`Session.RecoverDur
 
 ### INV-48: DMLの候補走査はWHEREの十分条件だけを使う
 
-`UPDATE` / `DELETE`の候補走査は`SELECT`と同じ規則で選んでよいが、候補の十分条件にだけ使う。
-行の可否は常に`WHERE`の再評価で決める。
-
-- 走査が広めに返しても結果は変わらない。
-- `WHERE`の連言が相関`EXISTS` / `IN`のセミ/アンチ結合へ置き換えられる形なら、候補走査をその結合で絞ってよい。
-  結果は元の連言と厳密に一致する。
-- `UPDATE` / `DELETE`は候補を文の開始時点の状態で評価してから書き込むため、文内の先行行の更新は見えない。
-- 型検査と列マスクは元の`WHERE`から作る。
-- 修飾・型検査に失敗する`WHERE`は全走査で進め、エラーは元の`WHERE`の検査が返す。
+`UPDATE` / `DELETE`の候補走査は結果を広げる方向にだけ使ってよい。
+行の可否は常に`WHERE`の再評価で決め、走査の選択で結果は変わらない。
+相関`EXISTS` / `IN`のセミ/アンチ結合への置き換えは、元の連言と厳密に一致する場合だけ使う。
+候補は文の開始時点の状態で評価し、文内の先行行の更新は見えない。
+修飾・型検査のエラーは元の`WHERE`のものと同じで、候補走査の選択で変わらない。
 
 担保: `Engine.narrowDmlCandidates`、`checkPrepared` / `checkComparableTypes`。
 
@@ -685,10 +651,10 @@ fsyncの失敗状態は`CommitDurability.Recover`（公開は`Session.RecoverDur
 
 ### INV-49: LEFTを跨ぐINNERはONの参照が閉じるときだけ繰り上げる
 
-`LEFT JOIN`より後ろのINNER（`CROSS JOIN`を含む）を前へ動かしてよいのは、
+`LEFT JOIN`より後ろのINNER（`CROSS JOIN`を含む）の位置を変えてよいのは、
 ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだけである。
-先頭区間の表を1つも参照しないINNER（直積）は繰り上げない。
-繰り上げても中間結果の行数は変わらない。
+先頭区間の表を1つも参照しないINNER（直積）は位置を変えない。
+位置を変えても中間結果の行数は変わらない。
 参照が閉じないINNERは元の位置に残す。
 
 担保: `JoinBuildStep.hoistAcrossLeft`。
@@ -698,16 +664,11 @@ ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだ�
 
 ### INV-50: 結合順の見積りと実行時のアルゴリズム選択は同じ条件を使う
 
-結合順の見積りと実行時のアルゴリズム選択は同じ条件を使う。
-ずれるとDPが実行しないアルゴリズムのコストで順序を決めてしまう。
-
-- 結合キーは両側が同じ型の等値だけとする。
-  型が違う等値はresidualとして評価し、入れ子ループとして見積もる。
-- INLの候補は右部分木が走査のときだけとする。
-- マージ結合の候補は左が走査のときだけとする。
-- 等値キーが1本も無い辺だけなら入れ子ループとして見積もる。
-- INLの索引選択とマージのキー対応は、計画側・実行側が同じ判定を使い、二重実装しない。
-- スピル量の見積りは結合順のコストと`EXPLAIN`で共有する。
+結合順の見積りと実行時のアルゴリズム選択は、同じ結合キー・走査順・索引の条件を使う。
+見積りが選ばないアルゴリズムのコストで順序を決めない。
+型が違う等値は結合キーにせず、residualとして評価する。
+等値キーが無い辺は入れ子ループとして見積もる。
+スピル量の見積りは結合順のコストと`EXPLAIN`で同じ値を使う。
 
 担保: `CostModel.isJoinKeyEquality`、`JoinStrategy.chooseJoinAlgorithmWith` / `joinLookupFor` / `mergeKeyOrderFor` / `InlMaxOuterRows`、
 `JoinOrderItem.Lookupable`、`PlanState.ScanInput`、`CostModel.spilledBuildRows`。
@@ -722,8 +683,8 @@ ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだ�
 
 ### INV-51: 実測行数の計測は`EXPLAIN ANALYZE`だけが有効にする
 
-行数の計測は`EXPLAIN ANALYZE`だけが有効にし、通常経路に計測のラッパを挟まない。
-台帳はクエリごとに結果と一緒に捨てる。
+実測行数は`EXPLAIN ANALYZE`のときだけ結果に現れ、通常の結果を変えない。
+計測の台帳はクエリごとに破棄される。
 
 担保: `ExecContext.RowCounts`（既定`None`）、`OptimizerExec.execWithCounts` / `countOutput`。
 計測の対象は`Scan`と`Join`だけ。
@@ -734,19 +695,16 @@ ONの参照がその`LEFT JOIN`より前の表だけで閉じているときだ�
 
 `TableStats.Changes`は「この統計を取った後に変わった行数」で、`EXPLAIN`の`Stats stale:`の根拠になる。
 統計の鮮度はCOMMITしたDMLだけで進み、ROLLBACKでは戻らない。
+実行中の変更は確定状態に現れず、COMMITと統計更新は同じ確定単位で決まる。
+COMMITした行で数値列のmin/maxとヒストグラム外側が広がる（NDVは`ANALYZE`まで更新しない）。
+統計の書き込みは競合判定に影響しない。
+統計の無いテーブルは数えない。
+`ANALYZE`は収集開始時のカタログとの差分だけを`Changes`に残す（INV-70）。
+変更行数がしきい値を超えたテーブルは自動`ANALYZE`の対象になる（失敗しても文は成功）。
+旧形式の統計も読み込める（未保存のフィールドは既定値として扱う）。
 
-- 実行中の行数は接続ローカルに置き、確定状態には載せない。
-- COMMITと統計の更新は同じtransactionで原子的に決まる。
-  同じCOMMITで、コミットする行を使って数値列のmin/maxとヒストグラム外側を広げる
-  （NDVは`ANALYZE`まで更新しない）。
-- 統計の書き込みは助言情報として扱い、write-write競合と競合履歴から外す。
-- 統計の無いテーブルは数えない。
-- `ANALYZE`は収集開始時のカタログとの差分だけを`Changes`に残す（INV-70）。
-- 変更行数が`SessionOptions.AutoAnalyzeMinChanges`以上で行数の20%以上なら、
-  DML/COMMITの後に1テーブルだけ自動`ANALYZE`する（失敗しても文は成功）。
-- 旧形式の統計も読み込める（未保存のフィールドは既定値として扱う）。
-
-担保: `TxnState.StatsDeltas`、`Catalog.putStatsInTxn`、`Transaction.putAdvisory`。
+担保: `TxnState.StatsDeltas`、`Catalog.putStatsInTxn`、`Transaction.putAdvisory`、
+`StatsCollector.collect` / `apply`、`SessionOptions.AutoAnalyzeMinChanges`。
 
 回帰: `SqlReference: EXPLAINはANALYZE以降の更新行数を示す`。
 
@@ -758,10 +716,10 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 
 - COMMIT済みのprefixは失わない。
 - CURRENTの片方のスロットが壊れても、もう一方からMANIFESTを復旧できる。
-- 参照するSSTableが欠けたVersionは選ばない（存在する最後のVersionを使う）。
-- MANIFESTとcompactionの入力は、起動時の検証が終わるまで削除しない。
+- 参照するSSTableが欠けたVersionは選ばず、存在する最後のVersionを使う。
+- MANIFESTとcompactionの入力は、復旧の検証が終わるまで失わない。
 - WALのフレームヘッダー破損（長さ破損を含む）をtorn writeと誤認せず、`CorruptionError`にする。
-- 起動時は残っているWALをすべて再生し、復旧済みVersionのSSTableに含まれるSeqNo以下は適用しない。
+- 残っているWALはすべて再生され、復旧済みVersionのSSTableに含まれるSeqNo以下は適用しない。
 
 担保: `CURRENT.A` / `CURRENT.B`、`Manifest.openOrCreateWith`、`Manifest.collectGarbage`、WAL v2のヘッダーCRC。
 
@@ -774,11 +732,11 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 
 ### INV-54: 索引の等値検索は接頭辞の上限で切る
 
-`TEXT` / `BLOB`の符号化では、短い値の`prefix`が「その値 + NUL + 続き」のバイト接頭辞になる。
-索引の等値検索は`[prefix, prefix ++ 0xFF)`の範囲に限り、NUL継続値を等値に含めない。
-生の接頭辞一致を索引の等値判定に使わない。
+索引の等値検索はNUL継続値を一致とみなさない。
+`TEXT` / `BLOB`の符号化で短い値の接頭辞がNUL継続値を含むことを、等値判定に使わない。
 
-担保: `KeyBuilder.equalityPrefixUpper` / `inEqualityPrefix`、`RowDml.scanByIndexPrefixWithSlots`。
+担保: `KeyBuilder.equalityPrefixUpper`（`[prefix, prefix ++ 0xFF)`）/ `inEqualityPrefix`、
+`RowDml.scanByIndexPrefixWithSlots`。
 
 回帰: `KeyBuilder.inEqualityPrefix: NUL継続値を等値から除外する` /
 `SqlReference: BLOB索引の等値検索はNUL継続値を返さない` /
@@ -787,10 +745,9 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 
 ### INV-55: 相関サブクエリへ渡す外側行はクエリ入力（FROM順）へ詰め替える
 
-相関サブクエリの外側参照は計画時にクエリ入力（FROM順）の列位置へ解決される。
+相関サブクエリの外側参照はクエリ入力（FROM順）の列を指す。
 実行時の行が結合順を並べ替えた物理順でも、外側参照が別の列を読んではならない。
 評価行に存在しない列は外側参照として解決せず、後続JOINのテーブルを参照した場合は`NameError`にする。
-相関サブクエリを含まない式に行の複製を追加しない。
 
 担保: `OptimizerJoinExec.rowRemap` / `adaptCorrelated`、`PlanScope.substituteOuterGo`。
 
@@ -802,7 +759,7 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 
 `InSet`の同じ構文のサブクエリは、出現が別でも同じキーで一致し、内容の違うサブクエリは別のキーになる。
 入れ子のサブクエリを含む文は一致させない（静かな誤答にせず`NameError`にする）。
-相関`IN`の集合は外側行ごとに作り、識別子を使わない。
+相関`IN`の集合は外側行ごとに独立し、識別子に依存しない。
 
 担保: `SubqueryKey.ofStatement`と`Membership.Id`、`AggExpr.exprKey`。
 
@@ -821,19 +778,17 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 
 ### INV-58: 既定式は保存後に再パースできる形にする
 
-`ColumnDefinition.Default`はカタログへ文字列で保存でき、再オープン時にパースして復元できる形にする。
+`ColumnDefinition.Default`はカタログへ保存して再オープン時に同じ式へ復元できる。
 式として読み戻せない値は`DEFAULT`に指定できない。
+サブクエリ（`Subquery` / `Exists` / `InSubquery` / `CorrelatedSubquery` / `InSet`）と
+`SqlValue.Unloaded`を含む式、非有限`REAL`のリテラルは拒否する。
+`CAST('NaN' AS REAL)`のような式は保存できる。
+`REAL`の式は値を失わない形で保存される。
+既定式はDDL時に評価され、評価エラー・型エラー・`NOT NULL`違反を返す（値は保存しない）。
+実際の値は行を埋めるときに再評価する。
 
-- サブクエリ（`Subquery` / `Exists` / `InSubquery` / `CorrelatedSubquery` / `InSet`）と
-  `SqlValue.Unloaded`を含む式は保存できないため拒否する。
-- 非有限`REAL`のリテラルは式として復元できないため拒否する。
-  `CAST('NaN' AS REAL)`のような式は保存できる。
-- `REAL`は小数点付きで書き、`1.0 / 2`が`(1 / 2)`に化けないようにする。
-- 保存形は読み戻して書き戻しが一致することをDDL時に検査する。
-- 既定式はDDL時に一度評価し、評価エラー・型エラー・`NOT NULL`違反を返す（値は保存しない）。
-  実際の値は行を埋めるときに再評価する。
-
-担保: `Expr.toPersistentString` / `Parser.parseExpression`、`DdlDefault.validateDefaultPersistable`。
+担保: `Expr.toPersistentString` / `Parser.parseExpression`、`DdlDefault.validateDefaultPersistable`、
+保存形の往復検査。
 
 回帰: `SqlReference: DEFAULTに非有限のREALは指定できない` /
 `SqlReference: 非有限REALでも式で書いたDEFAULTは再オープン後も使える` /
@@ -845,14 +800,12 @@ WAL / MANIFEST / compaction入力から最善努力で復旧する。
 
 ### INV-69: 既定値がNULLのNOT NULL列は作れない
 
-`NOT NULL`列の`DEFAULT`が`NULL`になる場合、行を埋めると`NOT NULL`違反になる。
+`NOT NULL`列の`DEFAULT`が`NULL`になるテーブルは作れない。
 `CREATE TABLE`と`ALTER TABLE ... ADD COLUMN`の時点で拒否する。
-`ALTER TABLE`のADD / DROP COLUMNは、`ANALYZE`の統計（`RowCount * RowBytes`）が
-transaction上限以上なら走査前に`CapacityError`を返す。
+`ALTER TABLE`のADD / DROP COLUMNは、統計からtransaction上限の超過が見込まれる場合に走査の前に`CapacityError`を返す。
 RENAME COLUMNは対象外。
 
 担保: `DdlDefault.validateColumnDefault` / `alterEstimateExceedsLimit`。
-ALTERの行の書き換えはDMLの`TableSchema.validateRow`を通らないため、この検査が唯一の防壁になる。
 
 回帰: `SqlReference: ALTER TABLE ADD COLUMNのNOT NULL既定値はNULLを拒否する` /
 `SqlReference: NOT NULL列のDEFAULT NULLはCREATE TABLEでも拒否する` /
@@ -871,9 +824,9 @@ ALTERの行の書き換えはDMLの`TableSchema.validateRow`を通らないた�
 ### INV-60: SELECTのみのバッチは開始時のsnapshotで読む
 
 読み取り専用バッチは開始時のcommitted状態を固定して実行する。
-バッチの開始snapshotは、文と文の間のcommit + compactionでGCされないよう、バッチの間ずっと登録される。
-バッチのsnapshot登録はDDLを拒否せず、DDLも読み取りを待たない。
-例外で抜ける経路でもleaseを返す。
+バッチの開始snapshotは文と文の間のcommit + compactionで失われない。
+バッチのsnapshotはDDLの可否に影響せず、DDLも読み取りを待たない。
+例外で抜ける経路でも資源は1回だけ解放される。
 
 担保: `DatabaseHost.AcquireReadSnapshot`の`Statement`種別、`Session.exitRead`、Sessionの`finally`、INV-68の再検証。
 
@@ -895,9 +848,8 @@ ALTERの行の書き換えはDMLの`TableSchema.validateRow`を通らないた�
 
 ### INV-62: Bushyの区間木には区間内の述語だけを載せる
 
-bushyの区間木には、参照表がすべて区間内にある述語だけを載せる。
-区間外を参照する述語を載せると区間木のスキーマで解決できず`NameError`になる。
-区間外の述語は結合木全体の上で評価する。
+bushyの区間木が参照するのは、参照表がすべて区間内にある述語だけである。
+区間外を参照する述語は区間木の解決対象にせず、結合木全体の上で評価する。
 
 担保: `JoinBuildBushy.bushyResultOf`、`PlanBuilderPredicates.leftoverPredicates`。
 
@@ -931,8 +883,8 @@ bushyの区間木には、参照表がすべて区間内にある述語だけを
 ### INV-65: 相関サブクエリの外側参照は集合演算の枝ごとの入力スキーマで判定する
 
 相関サブクエリが集合演算の枝を持つとき、外側参照は枝ごとの入力スキーマで判定する。
-全枝を連結したスキーマで判定すると、別の枝に同名の表があるだけで外側参照を内側と誤判定し、実行時に`NameError`になる。
-枝の数が文と合わないときは全体の入力（保守的）で埋める。
+別の枝に同名の表があっても外側参照を内側と誤判定しない。
+枝の数が文と合わないときは全体の入力（保守的）で扱う。
 
 担保: `PlanCorrelated.branchSchemasOf` / `PlanCorrelated.branchLeaves` / `PlanScope.substituteStatement`。
 
@@ -940,19 +892,16 @@ bushyの区間木には、参照表がすべて区間内にある述語だけを
 
 ### INV-66: DROPの後始末は失わず、失敗でopenを止めない
 
-DROPの後始末対象はカタログ削除前にジャーナルへ書き、後始末が完了したときだけ消す。
-後始末の失敗やジャーナルの破損でopenを止めない。
+DROPの後始末対象は、カタログ削除より前に記録され、後始末が完了したときだけ解除される。
+後始末の失敗や記録の破損でDBを開けなくならない。
+カタログ保存が失敗しても記録は消えない。
+完了したDROPが別の未完了DROPの対象を消さない。
+`CREATE INDEX`の索引keyspaceもカタログ保存前に記録され、保存後に解除される。
+復旧時はカタログ上のspaceと完了済みspaceを記録から外し、失敗したspaceだけを残す。
+記録を読めない場合もopenは続く。
+`.orphans/`の孤児は保持期間を過ぎたものだけ回収される。
 
-- カタログ保存が失敗してもジャーナルを消さない。
-- 復旧時の後始末に失敗してもopenは止めず、SeqNoを巻き戻さず、ジャーナルを残して次のopenで再試行する。
-- ジャーナルはspace単位で解除し、完了したDROPが別の未完了DROPの対象を消さない。
-- `CREATE INDEX`もbackfillの前に索引keyspaceをジャーナルへ書き、カタログ保存後に取り消す。
-- 起動時はカタログにあるspaceと完了したspaceをジャーナルから外し、失敗したspaceだけを残す。
-- ジャーナルを読めない場合もopenは続ける。
-- `.orphans/`の孤児は7日を過ぎたものを起動時に回収する。
-
-担保: `DropCleanup.remove`、DROP後の後始末ジャーナル、`Manifest.collectGarbage` /
-`Recovery.recover`。
+担保: `DropCleanup.remove`、DROP後の後始末ジャーナル、`Manifest.collectGarbage` / `Recovery.recover`。
 
 回帰: `Session: カタログ保存に失敗したDROPは後始末ジャーナルを残す` /
 `Session: 壊れたDROPジャーナルでもopenは続く` /
@@ -978,16 +927,12 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
 
 ### INV-68: 読み取りのVersion pinは捕捉したsnapshotと整合させる
 
-読み取りのVersion pinは、捕捉したsnapshotと整合しなければならない。
-捕捉後にcommitが入ったVersionをpinした場合は、leaseを返してcommitted stateを取り直す。
-判定は`PublishedState.LastCommitSeqNo`（公開済みcommitの単調増加値）で行う。
-`ActiveSnapshot`は新しい登録で下がる（非単調）ため、境界の比較だけでは
-「高い境界でcompactionした後に登録で境界が下がった」場合を見落とす。
-`ActiveSnapshot = 0`の全版保持でも、commit SeqNoが進んでいれば取り直す。
-再取得が上限（8回）を超えたら`writeGate`の内側で捕捉し、必ず前進する。
+読み取りが見るVersionは、捕捉したsnapshotと整合する。
+捕捉後に公開されたcommitを取りこぼさず、再取得は必ず前進する。
+全版保持（`ActiveSnapshot = 0`）でもcommitが進んでいれば再取得の対象になる。
 
 担保: `DatabaseHost.snapshotNeedsRetry`、`AcquireReadSnapshotWith`、`PublishedState.LastCommitSeqNo`、
-`SnapshotRetryLimit` / `acquireQuiescent`。
+`SnapshotRetryLimit` / `acquireQuiescent`、`ActiveSnapshot`の非単調性の扱い。
 
 回帰: `DatabaseHost: 読み取りsnapshotはcapture後のcommitを検出して取り直す` /
 `DatabaseHost: 読み取りsnapshotはGC境界が下がっても捕捉後のcommitを取り直す` /
@@ -996,12 +941,10 @@ DROPの後始末対象はカタログ削除前にジャーナルへ書き、後�
 ### INV-70: ANALYZEは書き込みとDDLを止めず、適用時にカタログを再検証する
 
 ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない。
-統計は走査開始時のsnapshotで収集し、適用時に最新カタログで再検証する。
-
-- 収集中に消えたテーブル・列が変わったテーブルの統計は適用しない。
-- 索引prefix NDVは現在も存在する索引の分だけ残す。
-- `Changes`は収集開始時のカタログとの差分だけを残す（収集前の未反映行数は0に戻る）。
-- 明示transaction中のANALYZEは`SyntaxError`。
+収集中に消えたテーブル・列が変わったテーブルの統計は適用しない。
+索引prefix NDVは現在も存在する索引の分だけ残す。
+`Changes`は収集開始時のカタログとの差分だけを残す（収集前の未反映行数は0に戻る）。
+明示transaction中のANALYZEは`SyntaxError`。
 
 担保: `DatabaseHost.Analyze`、`StatsCollector.collect` / `apply`。
 
@@ -1010,8 +953,7 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 ### INV-71: 採番の高水位は書込み済みのSeqNoを巻き戻さない
 
-採番の高水位は書込み済みのSeqNoを巻き戻してはならない。
-失敗したDDLのチャンクはflushでディスクへ書かれるため、engineの`NextSeqNo`だけを高水位にすると次のcommitが書込み済みのSeqNoを再利用する。
+採番の高水位は書込み済みのSeqNoを巻き戻さない。
 高水位はDB単位で保持し、プロセス全体には共有しない。
 
 担保: `RootRuntime.SeqNoHighWater`、`RowStore.lastSeqNo`、`TransactionManager.synchronize` / `commitToStoreWith`。
@@ -1106,15 +1048,15 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 
 ### INV-75: 競合履歴は有界にし、古いsnapshotの書き込みを拒否する
 
-`LastCommitted`は最古のactive snapshotより前の履歴を捨てるが、長いtransactionが居ると履歴が伸びる。
+競合履歴は有界で、古いsnapshotの書き込みはcommitできない。
 保持するキー数に上限（`MaxLastCommittedKeys`、既定65,536）を置く。
+上限を超えたcommitは、そのcommitのキーだけを残し、`ConflictFloor`を進める。
+`ConflictFloor`より古いsnapshotのtransactionは`ConflictError`になる。
+読み取り専用transactionとfloor以降に始まったtransactionは影響を受けない。
+`activeSnapshot`は`ActiveSnapshotCounts`（SeqNo -> 件数）の最小キーと一致する。
 
-- 上限を超えたcommitは、そのcommitのキーだけを残し、`ConflictFloor`を`commitSeq`へ進める。
-- `ConflictFloor`より古いsnapshotのtransactionは、書き込みをcommitしようとすると`ConflictError`になる。
-  読み取り専用transactionとfloor以降に始まったtransactionは影響を受けない。
-- `ActiveSnapshotCounts`（SeqNo -> 件数）は`Active`と同時に更新され、`activeSnapshot`はその最小キーと一致する。
-- `TransactionsTests.validate`が「floor <= LastCommitSeqNo」「floor以降だけの履歴」
-  「ActiveSnapshotCountsとActiveの一致」を検査する。
+担保: `TransactionsTests.validate`（floor <= LastCommitSeqNo、floor以降だけの履歴、
+ActiveSnapshotCountsとActiveの一致）、`TransactionManager.commit`。
 
 回帰: `TransactionManager.commit: 履歴の上限を超えると古いsnapshotの書き込みを拒否する` /
 `TransactionManager.abortId: snapshotの多重集合からも外れる` /
@@ -1141,19 +1083,15 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 
 ### INV-77: キー順ストリーミングは入力がキー順であると証明できるときだけ使う
 
-隣接行だけを比べる集約・重複除去（`aggregateOrdered` / `distinctOrdered`）は、
-入力がキー順であることを証明できる場合にだけ使う。
-証明できない場合は順序に依存しない実装（ハッシュ表と退避）を使う。
-どちらを選んでも同じ入力に対して同じ結果を返し、順序を推測で仮定しない。
+隣接行だけを比べる集約・重複除去は、入力がキー順であると証明できる場合にだけ使う。
+証明できない場合も同じ入力に対して同じ結果を返し、順序を推測で仮定しない。
 
-- 覆うべきキーは`GROUP BY`の全式（`DISTINCT`は全出力列）とする。
-- 順序の根拠にしてよいのは、主キー/索引の走査順と、順序を変えない`Filter` / `Limit`だけとする。
-- `ORDER BY`を省略してよいのは、出力順が`ORDER BY`の先頭を満たすと証明できる場合だけとする。
+- 覆うべきキーは`GROUP BY`の全式（`DISTINCT`は全出力列）である。
+- 順序の根拠は、主キー/索引の走査順と、順序を変えない`Filter` / `Limit`だけである。
+- `ORDER BY`を省略できるのは、出力順が`ORDER BY`の先頭を満たすと証明できる場合だけである。
 - キー順を満たさない入力を渡した場合の結果は保証しない（内部APIの契約）。
-- 走査方法ごとに順序を再実装せず、`ScanPlanner.scanOrder`を唯一の根拠にする。
 
-担保: `ScanPlanner.scanOrder` / `scanOrderOfScan`、
-`OptimizerExec.groupOrderCovers` / `distinctOrderCovers`、
+担保: `ScanPlanner.scanOrder` / `scanOrderOfScan`、`OptimizerExec.groupOrderCovers` / `distinctOrderCovers`、
 `OpsAggregate.aggregateOrdered` / `OpsDistinct.distinctOrdered`。
 
 回帰: `ScanOptimization: GROUP BY + ORDER BY + LIMITは索引順でSortを省く` /
@@ -1166,23 +1104,18 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 ### INV-78: キャンセルは部分結果を返さず、成功時の結果を変えない
 
 実行中の文は呼び出し側の`CancellationToken`で中断できる。
-中断は協調的で、結果を返す直前ではなく行を生成する境界で判定する。
-
-- 中断した実行は`Cancelled`を返し、部分結果を返さない。
-- キャンセルされていないときの結果と資源の寿命は、トークンを渡さない場合と同じである。
-- トークンが`CanBeCanceled`でなければ、キャンセル確認を挿入しない（通常経路の割当を増やさない）。
-- `UPDATE` / `DELETE`は候補の収集より後では中断せず、部分更新を残さない。
-- 中断した`ANALYZE`は統計を更新しない。
-- DDLも中断できる。
-  `CREATE INDEX`のbackfillと`DROP`の後始末はチャンク境界、
-  `ALTER TABLE`の行走査とNOT NULL検査、UNIQUE索引の検査は行の境界で確認する。
-  `DROP`の後始末はbest effortで、中断しても論理削除は成立し、残りは起動時のジャーナル回収で完了する。
-- 実行中の読み取りを中断しても、snapshot登録と走査の資源は1回だけ解放される（INV-01）。
-- 呼び出し単位のトークンは`SessionOptions.Cancel`より優先され、その呼び出しだけに効く。
+中断した実行は`Cancelled`を返し、部分結果を返さない。
+キャンセルされていないときの結果と資源の寿命は、トークンを渡さない場合と同じである。
+`CanBeCanceled`でなければ通常経路の割当を増やさない。
+`UPDATE` / `DELETE`は候補収集後に中断せず、部分更新を残さない。
+中断した`ANALYZE`は統計を更新しない。
+DDLも中断でき、中断しても論理削除は成立し、残りは起動時の回収で完了する。
+実行中の読み取りを中断しても、snapshot登録と走査の資源は1回だけ解放される（INV-01）。
+呼び出し単位のトークンは`SessionOptions.Cancel`より優先され、その呼び出しだけに効く。
 
 担保: `ResultLimits.Cancel` / `ExecContext.Cancel` / `ExecContext.cancellable`、
 `Op.cancellable`、`OptimizerJoinExec.execScan`、`DmlCandidateScan.prepare`、
-`StatsCollector.consumeScan` / `sampleScan`。
+`StatsCollector.consumeScan` / `sampleScan`、行生成境界とDDLのチャンク・行境界での確認。
 
 回帰: `キャンセル: キャンセル済みトークンのSELECTはCancelledを返し部分結果を返さない` /
 `キャンセル: 有効なトークンは結果を変えない` /
@@ -1196,25 +1129,20 @@ decorrelationは、意味が厳密に保存できる形だけを書き換えの�
 
 ### INV-79: TxnIdの飽和を検出してtransactionを開始しない
 
-`TxnId`は`Active`のキーなので、`UInt64.MaxValue`から回り込むと進行中のtransactionと衝突し得る。
-本番経路は`beginTxnChecked` / `beginReadOnlyChecked` / `beginTxnCheckedWithLimit`を使い、
-`NextTxnId = UInt64.MaxValue`なら`CapacityError`にする。
+`TxnId`は`Active`のキーなので、回り込んで進行中のtransactionと衝突してはならない。
+上限に達したらtransactionを開始せず`CapacityError`を返す。
 
-担保: `TransactionManager.beginTxnChecked` / `beginReadOnlyChecked`。
+担保: `TransactionManager.beginTxnChecked` / `beginReadOnlyChecked` / `beginTxnCheckedWithLimit`。
 
 回帰: `TransactionManager.beginTxnChecked: TxnIdが上限ならCapacityError`。
 
 ### INV-80: 外部キー検査の読み取りはcommit時に検証する
 
-外部キー検査が読んだ親キーと子テーブルのkeyspaceは、transactionの`ReadDependencies` / `ReadScopes`へ記録する。
-commitは、自分のsnapshotより後にそれらのキーまたはkeyspaceへ書き込みがcommitされていれば`ConflictError`にする。
-これにより、子INSERTと親DELETEが互いの未commit変更を見ずに両方commitして
-参照整合性を壊す状態を作れない。
-
-- 子INSERT / UPDATEは、親行の完全キーを記録する。
-- 親DELETEは、子テーブルのkeyspaceを記録する（lookup / 範囲 / 全走査のいずれも）。
-- 親キー単位の依存は、無関係な親行への書き込みと競合しない。
-- 子テーブルkeyspaceの依存は、同じ子テーブルへの並行書き込みと競合する（保守的）。
+外部キー検査が読んだ親キーと子テーブルは、commit時の競合判定に含まれる。
+自分のsnapshotより後にそれらへ書き込みがcommitされていれば`ConflictError`になる。
+子INSERTと親DELETEが互いの未commit変更を見ずに両方commitして参照整合性を壊す状態を作れない。
+親キー単位の依存は、無関係な親行への書き込みと競合しない。
+子テーブル単位の依存は、同じ子テーブルへの並行書き込みと競合する。
 
 担保: `Transaction.addReadDependency` / `addReadScope`、
 `ForeignKey.checkChildRow` / `checkParentDeletes`、
@@ -1229,16 +1157,11 @@ commitは、自分のsnapshotより後にそれらのキーまたはkeyspaceへ�
 
 ### INV-81: SERIALIZABLEは読み取り足跡をcommit時に検証する
 
-`SERIALIZABLE`のtransactionは、読み取り足跡を`ReadTracker`へ記録する。
-commit時は、自分のsnapshotより後にその足跡へ書き込みがcommitされていれば
-`ConflictError`（「直列化の競合」）にする。
-
-- 主キーの点読みは完全キー、表・索引の範囲走査はkeyspaceを記録する。
-- 読み取り足跡は外部キーの読み取り依存と同じ検証器（`TransactionManager.findReadConflicts`）を通る。
-- Snapshot Isolationのtransactionは`ReadTracker`を持たず、外部キー依存だけを検証する。
-- 読み取り足跡はsavepointのROLLBACK TOでも戻さない（観測した以上、検証に含める）。
-- `txn`に自身の書き込みがあるキーの点読みはstoreを読まないので記録しない
-  （write-write競合が同じキーを守る）。
+`SERIALIZABLE`のtransactionは、読み取り足跡をcommit時の競合判定に含める。
+自分のsnapshotより後に足跡へ書き込みがcommitされていれば`ConflictError`（「直列化の競合」）になる。
+Snapshot Isolationのtransactionは足跡を持たず、外部キー依存だけを検証する。
+足跡はsavepointのROLLBACK TOでも戻さない。
+自身の書き込みがあるキーの点読みは、write-write競合が同じキーを守るため足跡に含めない。
 
 担保: `Transaction.ReadTracker` / `recordReadKey` / `recordReadScope` /
 `readKeys` / `readScopes`、`RowDml`の読み取り入口（点読み・表走査・索引走査）、
@@ -1259,8 +1182,7 @@ commit時は、自分のsnapshotより後にその足跡へ書き込みがcommit
 読み取り足跡（SERIALIZABLE）は`ROLLBACK TO`でも戻さない。
 savepointは書き込み可能な明示transactionだけで使え、外や読み取り専用では`SyntaxError`。
 
-担保: `Transaction.savepoint` / `rollbackTo` / `releaseSavepoint`、
-`Session.runSavepoint`。
+担保: `Transaction.savepoint` / `rollbackTo` / `releaseSavepoint`、`Session.runSavepoint`。
 
 回帰: `Transaction: SAVEPOINTはROLLBACK TOでバッファと予約を戻す` /
 `Parser: SAVEPOINTとROLLBACK TOとRELEASE` /
@@ -1269,35 +1191,29 @@ savepointは書き込み可能な明示transactionだけで使え、外や読み
 
 ### INV-83: autocommit DMLは文全体を再試行し、部分変更を残さない
 
-autocommitのDMLは暗黙transactionを開始し、snapshot上で文を実行してからcommitする。
-文の実行はホストの`writeGate`を取らず、BEGINとCOMMITだけが直列化される。
-
-- commitが競合したら文全体を新しいsnapshotで最大`MaxAutoRetries`回まで再試行する。
-- 文の実行がエラーになったら暗黙transactionをrollbackし、部分変更を残さない。
-- 再試行で成功しなければ`ConflictError`を返し、接続はtransaction外のまま。
-- `CommittedUnsynced`（fsync失敗）はcommit済みなので再試行しない。
-- `BeginImplicit`は確定状態のカタログをそのまま使い、DBからの`Catalog.load`をしない
-  （走査を増やさず、走査ゲート中でも開始できる）。
+autocommitのDMLは、文全体が確定するかまったく適用されないかのどちらかになる。
+競合した文は新しいsnapshotで再試行され、上限を超えたら`ConflictError`になる。
+文エラーは暗黙transactionをrollbackし、部分変更を残さない。
+`CommittedUnsynced`（fsync失敗）はcommit済みなので再試行しない。
+文の実行は他の接続の書き込みを待たない。
 
 担保: `Session.executeAutoCommitDml`、`DatabaseHost.BeginImplicit` / `beginRunWithCatalog`、
-`CommitOutcome`。
+`CommitOutcome`、`SessionOptions.MaxAutoRetries`、`BeginImplicit`の確定Catalog再利用（`Catalog.load`をしない）。
 
 回帰: `SessionPool: autocommit DMLの実行は他の接続の書き込みを止めない` /
 `Session: WithTransactionは競合したtransactionを再試行する`。
 
 ### INV-84: DDLはwriteGateを取る前に書き込みtransactionを待つ
 
-DDLは実行中の書き込みtransactionが終わるのを`DdlWaitTimeoutMs`まで待つ。
-待機はホストの`writeGate`を取る前に行い、書き込みtransactionのCOMMITを止めない。
-
-- 待機・実行中は`ddlPending`がtrueで、新しい書き込みtransactionの開始を拒否する
-  （読み取り専用transactionは許す）。
-- 書き込みtransactionが居ないことを確認してから`writeGate`と`RootRuntime`排他を取る。
-- timeout 0は待たずに`ConflictError`、正はタイムアウトで`ConflictError`、負は無制限に待つ。
-- Closeされた場合は待機を解除して`InternalError`を返す。
+DDLは、実行中の書き込みtransactionが終わるまで待つか、待たずに`ConflictError`になる。
+待機中は新しい書き込みtransactionを開始できない（読み取り専用transactionは許す）。
+書き込みtransactionのCOMMITは待機によって止まらない。
+timeout 0は待たずに`ConflictError`、正はタイムアウトで`ConflictError`、負は無制限に待つ。
+Closeされた場合は待機を解除して`InternalError`を返す。
 
 担保: `DatabaseHost.ExecuteDdl` / `Begin` / `BeginImplicit` / `publish`（`PulseAll`）、
-`Session.isDdlStatement`。
+`Session.isDdlStatement`、`SessionOptions.DdlWaitTimeoutMs`、`ddlPending`、
+writeGate取得前の待機と`RootRuntime`排他。
 
 回帰: `SessionPool: DDLはDdlWaitTimeoutMsまで書き込みtransactionを待つ` /
 `SessionPool: DDLの待機がタイムアウトするとConflictErrorになる` /
@@ -1306,12 +1222,11 @@ DDLは実行中の書き込みtransactionが終わるのを`DdlWaitTimeoutMs`ま
 ### INV-85: ストレージ保全APIは確定状態と読み取り一貫性を壊さない
 
 `Session.Flush()`は確定済みmemtableだけをflushし、接続ローカルの未commit transactionを変更しない。
-空のmemtableでは何もしない。失敗しても採番済みファイル番号を巻き戻さず、`LastFlushError`に残す。
+空のmemtableでは何もしない。失敗しても採番済みファイル番号を巻き戻さず、失敗は観測できる。
 
 `Session.StorageDiagnostics()`は状態を変更せず、取得順のbest effortの値を返す。
 
-`Session.Verify()`は現行Versionをpinした読み取り専用操作で、
-全SSTableの全データブロックとMANIFESTメタデータを検証する。
+`Session.Verify()`は現行Versionをpinした読み取り専用操作で、全SSTableの全データブロックとMANIFESTメタデータを検証する。
 破損を修復・削除しない。
 
 担保: `RowStore.flushNow`、`StorageEngine.flushNowWith` / `verifyAll` / `diagnosticsOf`、
@@ -1324,10 +1239,9 @@ DDLは実行中の書き込みtransactionが終わるのを`DdlWaitTimeoutMs`ま
 
 ### INV-86: ブロックキャッシュは正しさに依存しない
 
-`BlockCache`はSSTableの展開済みデータブロックをパスとブロックオフセットの組で保持する。
-別パスの同じオフセットを混同してはならず、容量0で無効になり、上限を超えたら古いブロックを追い出す。
-キャッシュのヒット・ミス・追い出し・使用バイトは診断用で、値の正しさは常にSSTableの内容と
-チェックサム検証から決まる。
+キャッシュはSSTableのデータブロックをパスとブロックオフセットの組で区別する。
+別パスの同じオフセットを混同せず、容量0で無効になり、上限を超えたら古いブロックを追い出す。
+キャッシュの統計は診断用で、値の正しさは常にSSTableの内容とチェックサムから決まる。
 
 担保: `BlockCache`、`SstReadInfo.Cache`、`SstableReader`のブロック読取、`StorageRuntime.Cache`。
 
@@ -1337,47 +1251,44 @@ DDLは実行中の書き込みtransactionが終わるのを`DdlWaitTimeoutMs`ま
 
 ### INV-87: 凍結memtableはVersionと同時に公開・回収する
 
-background flushが有効なとき、上限を超えたactive memtableは`FrozenMemtable`として
-`PublishedState.Frozen`へ移し、読み取りはactiveと凍結memtableを同じマージで扱う。
-workerは`Frozen`の除去とVersion更新を同じCASで行い、Versionだけが新しくなって凍結分を失う状態を作らない。
-`FlushNow`と`Close`は凍結分を古い順にflushし、失敗時は未flush分を残す。
-背景flushはWALを即時にはrotateしないが、crash時はWAL再生で復元できる。
+background flushが有効なとき、上限を超えたmemtableは読み取りから見え続け、Version更新と同時に公開・回収される。
+Versionだけが新しくなって凍結分を失う状態を作らない。
+`FlushNow`と`Close`は凍結分をすべてflushし、失敗時は未flush分を残す。
+背景flushはWALを即時にrotateしないが、crash時はWAL再生で復元できる。
 
-担保: `StorageEngine.freezeIfNeeded` / `flushAllStep`、`EngineScan.scanAtWithMemsWithCache`、
-`EngineScan.scanDescAtWithMemsWithCache`、`VersionCoordinator.flushFrozenOnce`、`RowStore.flushAndPublish`。
+担保: `StorageEngine.freezeIfNeeded` / `flushAllStep`、`EngineScan.scanAtWithMemsWithCache` /
+`scanDescAtWithMemsWithCache`、`VersionCoordinator.flushFrozenOnce`、`RowStore.flushAndPublish`、
+`FrozenMemtable` / `PublishedState.Frozen`、CASによる同時公開。
 
 回帰: `Session: BackgroundFlushはcommitをSST同期で待たせず凍結memtableを読める` /
 `VersionCoordinator: compaction失敗は周期的にbackoffして再試行する`。
 
 ### INV-88: Backup/Restoreは確定状態を検証してから公開する
 
-`Session.BackupTo`は確定済みVersionのSSTableをコピーし、単一スナップショットのMANIFESTと
-CURRENT、レイアウトマーカーを持つ独立DBを一時ディレクトリに作ってからrenameする。
-接続の未commit transactionは含めない。
-コピーした各SSTableはサイズと全ブロックを検証する。
-`Backup.RestoreFrom`はターゲットが存在しないことを確認し、一時ディレクトリでDBを開いて
-全ブロックを検証してからrenameする。
-失敗時は一時ディレクトリを削除し、既存ターゲットを変更しない。
+バックアップとリストアは確定状態だけを扱い、未commit transactionを含めない。
+コピーしたSSTableは検証され、壊れたバックアップは正常なDBとして公開されない。
+リストア先が存在する場合は変更せず、失敗時は一時ディレクトリを残さない。
 
-担保: `Backup.copySstable` / `copyBackup`、`Manifest.writeSnapshotDatabase`、`Backup.RestoreFrom`、`Session.BackupTo`。
+担保: `Session.BackupTo`、`Backup.copySstable` / `copyBackup` / `restoreFrom`、
+`Manifest.writeSnapshotDatabase`、全ブロック検証と一時ディレクトリの後始末。
 
 回帰: `Session: BackupToは未commitを含めずRestoreFromで復元できる`。
 
 ### INV-89: SSTable圧縮はv7で互換性と破損検出を保つ
 
-SSTable v7のデータブロックは`[codec][uncompressedLen][payload]`を持ち、内側の
-`[entries][crc32c]`はv6と同じである。
-v7リーダーはv6も読める。
-展開後の長さ・伸縮比率・実長の検証に失敗した場合は`CorruptionError`とし、
-圧縮データによる過大な割当を行わない。伸縮しないブロックは無圧縮codecで保存できる。
+SSTable v7はv6を読み取れる。
+圧縮データの展開長・伸縮比率・実長が不正なら`CorruptionError`になる。
+圧縮データによる過大な割当を行わず、伸縮しないブロックは無圧縮で保存できる。
 
-担保: `SstableFormat`、`SstableWriter.writeToWithCompression`、`SstableReader.decodeStoredBlock`、
-`SstableReader.verifyBlocks`。
+担保: `SstableFormat`、`SstableWriter.writeToWithCompression`、`SstableReader.decodeStoredBlock` /
+`verifyBlocks`、v7の`[codec][uncompressedLen][payload]`形式。
 
 回帰: `Sstable: DeflateとBrotliで往復でき圧縮される` /
 `Session: BlockCompressionの設定でSSTableサイズが変わる`。
 
 ## 既知の未対応
+
+- プロセス断をランダム操作列へ挿入するテストは未実施（INV-24）。
 
 ### 番号の統一
 

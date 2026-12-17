@@ -1,26 +1,15 @@
 # 開発で踏んだ落とし穴
 
 この文書は、RykDbの実装で実際に発生したバグと再発防止策をまとめたもの。
-設計・仕様・現在の実装の説明は[`architecture.md`](architecture.md)へ置き、
+設計・仕様・実装の説明は[`architecture.md`](architecture.md)へ置き、
 ここには実際に踏んだ障害とその対策だけを書く。
-不変条件は [`invariants.md`](invariants.md)、
-コーディング規約は [`coding-conventions.md`](coding-conventions.md)、
-検証手順は [`development.md`](development.md) を参照する。
 
-## 1. 基本原則
+## 1. この文書の範囲
 
-- 履歴のある不具合は、まず再現テストを追加する。
-- 失敗は例外ではなく `Result<'T, DbError>` またはホットパス用の `DbResult<'T>`で返す。
-- 同じ走査・再帰・スキーマ解決を複数箇所に実装しない。
-- 可変コレクションは演算子・解析・退避処理ごとの作業領域に閉じ込める。
-  モジュールスコープやクエリ間で共有しない。
-- 内部に保持する配列・キー・行は複製する。
-- クエリの状態は値として進める。
-- 要素数や深さに比例する反復は末尾再帰またはCPSにする。
-- WALへのcommit到達をcommit pointとする。
-  後続のflushやcompactionの失敗でcommit済みの内容を巻き戻さない。
-- 壊れたデータや不整合を空結果・既定値に変換しない。
-- 回帰テスト、ビルド、型監査、TailAuditを実行する。
+ここには実際に踏んだ障害とその対策だけを載せる。
+設計・仕様は[`architecture.md`](architecture.md)、開発手順は[`development.md`](development.md)、
+コーディング規約は[`coding-conventions.md`](coding-conventions.md)を参照する。
+再発防止の知見は回帰テストとともに記録する。
 
 ## 2. Pull演算子と再帰
 
@@ -111,14 +100,15 @@ WHERE pushdownで右部分木の`Filter`を実行せずスキャンへ直接入�
 
 ### 3.3 ORDER BYと集約出力
 
-集約後の出力では修飾列名が残ることがある。
-修飾名を優先し、解決できない場合だけ修飾なしへフォールバックする。
+集約後の`ORDER BY`で修飾名のフォールバックを残すと、
+`ORDER BY u.v`（`u.v`無し）や`FROM t AS x ORDER BY t.v`が別の列を指して静かに並ばなかった。
+修飾名が解決できないときはフォールバックせず`NameError`にする。
 
-`ORDER BY 1`は式ではなく実装側で項目へ置き換える。
-項目番号は1始まりとし、範囲外は構文エラーにする。
+`ORDER BY 1`を式として評価すると、範囲外の序数が定数として通った。
+序数は計画時にSELECT項目へ置き換え、1始まり・範囲外は`SyntaxError`にする。
 
-集約後の`COUNT(*)`、集約別名、序数、GROUP BY式は列参照として評価できない。
-`AggExpr.prepareAggExprs`で、`SELECT`、`HAVING`、`ORDER BY`に共通してGROUP BY値と集約値のスロット参照へ置換する。
+集約後の`COUNT(*)`・集約別名・序数・GROUP BY式を列参照として評価すると`NameError`になった。
+`AggExpr.prepareAggExprs`でSELECT/HAVING/ORDER BY共通のスロット参照へ置換する。
 
 ### 3.4セミ/アンチ結合（EXISTSのdecorrelation）
 
@@ -246,18 +236,17 @@ ValueSetで表せない相関`EXISTS` / `NOT EXISTS`は、`Decorrelate.rewrite`�
 
 ### 3.9結合アルゴリズム
 
-結合アルゴリズムの選択と結合順の見積りを別々の条件にすると、
-DPが前提にしたコストと実際の実行アルゴリズムが食い違う。
+結合アルゴリズムの選択と結合順の見積りに別の条件を使うと、
+DPが実行しないアルゴリズムのコストで順序が決まり、見積りと実行が食い違った。
 両者は同じ条件にする。
 
-- マージ結合は左右が結合キーで昇順かつ左が走査可能な場合だけ選ぶ。
-- 結合キーの連言位置が左右で一致しない場合はマージ結合を選ばない。
-- ハッシュ結合と索引結合は等値列の型が一致する場合だけ使う。
-- 等値キーがない辺は直積とresidualを持つ入れ子ループとして見積る。
-- INLは右部分木が走査可能な場合だけ選ぶ。
-  派生テーブルはINLにしない。
-
-型が異なる等値は結合キーではなくresidualとして評価する。
+- マージ結合を左右が結合キー順でないときに選ぶと、キーの連言位置が反転して0行になった。
+  左右が昇順で左が走査可能なときだけ選ぶ。
+- 型が違う等値をハッシュ/索引の結合キーにするとキーが一致せず0行になった。
+  結合キーにせずresidualとして評価する。
+- INLを右が派生テーブルのときに選ぶと実行できなかった。右部分木が走査可能なときだけ選ぶ。
+- 等値キーが無い辺を等値ありとして見積もるとコストが過小になった。
+  直積とresidualを持つ入れ子ループとして見積もる。
 
 ### 3.10 `SELECT *`のスキーマを保持する
 
@@ -393,8 +382,8 @@ LIMIT終端や索引キーの復号エラーでその場で閉じないと、SST
 `rangeScan`は範囲走査であり、10万行規模ではポイント検索より桁違いに遅くなる。
 memtableには`getVisible`、ストレージにはlookupを使う。
 
-範囲走査ではファイル選択後も`startKey`より前のエントリをスキップする。
-prefix走査では先頭がprefix外でもないか検証する。
+範囲走査でファイル選択後に`startKey`より前のエントリを返すと、prefix検索に別の値が混ざった。
+走査側で`startKey`より前をスキップし、prefix走査では先頭がprefix外でないか検証する。
 
 ### 4.2ファイル番号とレベル
 
@@ -462,7 +451,8 @@ workerは凍結memtableのSSTableを`installGate`の外で書き、`installGate`
 Versionだけ新しくして凍結分を残すと重複し、逆に先に凍結分を消すとデータを失う。
 `FlushNow`と`Close`は凍結分を古い順にflushし、失敗時は未flush分を残す。
 
-回帰: `Phase2StorageTests.fs`の`BackgroundFlush`テスト。
+回帰: `Session: BackgroundFlushはcommitをSST同期で待たせず凍結memtableを読める` /
+`RowStore: BackgroundFlushで凍結したmemtableをflushNowが書き出す`。
 
 ### 4.10 IStorageSyncの同期呼び出し
 
@@ -478,7 +468,7 @@ Versionだけ新しくして凍結分を残すと重複し、逆に先に凍結�
 
 ### 4.11 Backup/Restoreの検証
 
-`Backup.RestoreFrom`は一時ディレクトリでDBを開いて全ブロックを検証してからrenameする。
+`Backup.restoreFrom`は一時ディレクトリでDBを開いて全ブロックを検証してからrenameする。
 検証せずにrenameすると、壊れたバックアップを正常なDBとして公開してしまう。
 バックアップ先・リストア先が既に存在する場合は拒否し、失敗時は一時ディレクトリを消す。
 `BackupTo`は確定済みVersionのSSTableだけをコピーし、接続の未commit transactionを含めない。
@@ -487,8 +477,7 @@ Versionだけ新しくして凍結分を残すと重複し、逆に先に凍結�
 
 ### 5.1 SeqNo
 
-putとdeleteには異なるSeqNoを使う。
-同一キー・同一SeqNoではtombstoneが負ける規則になるため、
+putとdeleteに同じSeqNoを使うと、同一キー・同一SeqNoでtombstoneが負けて削除が見えなくなった。
 書き込みごとに`NextSeqNo`から採番する。
 
 再オープン時はディスク上の最大SeqNoから`NextSeqNo`と`LastCommitSeqNo`を復元する。
@@ -640,22 +629,22 @@ DROP後始末はカタログ削除前にジャーナルへ記録し、一定件�
 
 ### 6.3 IN、LIKE、3値論理
 
-`IN`は一致があればTRUE、一致せずNULL比較があればUNKNOWN、一致せずNULLだけならFALSEとする。
-エラーや不足をfalseへ変換しない。
+`IN`で一致せずNULL比較があるときにFALSEへ落とすと、NULLを含む集合との比較が誤った。
+TRUE / UNKNOWN / FALSEを区別し、エラーや不足をfalseへ変換しない。
 
-LIKEのバックトラックではstar位置とtext位置の両方が進まない遷移を作らない。
+LIKEのバックトラックでstar位置とtext位置が両方進まない遷移を作ると進行不能になった。
 進行不能なら失敗を返す。
 
-定数LIKEパターンは演算子ごとにキャッシュし、行ごとに再コンパイルしない。
+定数LIKEパターンを毎行再コンパイルすると割当が増えた。演算子ごとにキャッシュする。
 
 ### 6.4 ORDER BYの比較不能
 
-`compareValuesForSortV`が`TypeError`になる組合せを0として比較しない。
-INTEGERと±Infinityなど、型クラスが異なる組合せを検出する。
+`compareValuesForSortV`が`TypeError`になる組合せ（INTEGERと±Infinityなど）を0として比較すると、
+ORDER BYが不正な順序で並んだ。型クラスが異なる組合せを検出する。
 
-比較可能性の型クラスは有限REAL、非有限REAL、DECIMAL、DATE、TIMESTAMPなどを分け、
-新しいクラスが現れたら既存クラスとすべて比較する。
-ORDER BY、値集合、マージ結合で共通の判定を使う。
+比較可能性の判定を経路ごとに別実装すると結果が食い違った。
+有限REAL、非有限REAL、DECIMAL、DATE、TIMESTAMPなどを分ける共通判定を
+ORDER BY、値集合、マージ結合で使う。
 
 ### 6.5マージ結合のキー対応
 
@@ -687,33 +676,29 @@ memtable、transaction、内部バッファへ渡すキー、行、BLOBは複製
 
 ### 7.2列マスク
 
-列マスクで復号しなかった列は`SqlValue.Unloaded`で表す。
-SQLのNULLではない。
-
-比較、ソート、DISTINCT、符号化、型問い合わせへ`Unloaded`を渡さない。
+列マスクで復号しなかった列をSQLのNULLとして扱うと、比較や符号化で誤答になった。
+`SqlValue.Unloaded`で表し、比較・ソート・DISTINCT・符号化・型問い合わせへ渡さない。
 最終結果境界でロード済み行へ変換する。
 
-必要な列だけを復号する。
+全列を復号すると定数SELECTや`COUNT(*)`の割当が増えた。必要な列だけを復号する。
 
 - 定数SELECT、`COUNT(*)`、DELETE、索引lookupは参照列だけを復号する。
 - 非被覆索引は主キーで本体をfetchする。
 - 被覆列だけを参照する述語はfetch前に評価できる。
-- conjunctをpreFilterへ移しても元のWHEREへ残して再評価する。
+- conjunctをpreFilterへ移しても元のWHEREへ残して再評価する（落とすと誤答になる）。
 
-範囲走査の上限は`opOfScan`で打ち切る。
-返した行を再読み込みして主キーを再符号化しない。
+範囲走査の上限を守らず、返した行を再読み込みして主キーを再符号化するとI/Oと割当が増えた。
+`opOfScan`で打ち切る。
 
 ### 7.3 DISTINCT集約の退避
 
 finalizeは`SeenRuns`だけでなく、最後のスピル以降に`Seen`へ溜まった値もrunへ書き出してから集計する。
 書き出さないと、最後のスピル以降の値が結果に含まれない。
 
-退避したDISTINCT集約では正規化キーではなく元の値を保持する。
+退避したDISTINCT集約で正規化キーだけをrunへ書くと、元の値の型・スケールが失われて結果が変わった。
+Mapは`正規化キー → 最初に現れた元の値`で持ち、runには元の値を書く。重複判定は正規化キーで行う。
 
-- Mapは`正規化キー → 最初に現れた元の値`
-- 重複判定は正規化キー
-- runには元の値を書き込む
-- finalizeは全runを同時にopenせず、1本ずつ読む
+finalizeで全runを同時にopenするとファイルハンドルを食った。1本ずつ読む。
 
 ### 7.4退避値集合のBloom
 
@@ -724,29 +709,26 @@ ValueSetのBloomはSQL等値の全表現をキーへ含める。
 
 ### 7.5 spillのcloseとflush
 
-成功経路では`SpillRun.closeSinkResult`または`PartitionWriter.Close`のResultを確認する。
-後始末専用の`Sink.Dispose`だけ失敗を握り潰してよい。
+`SpillRun.closeSinkResult`や`PartitionWriter.Close`のResultを握り潰すと、書き出し失敗が成功として扱われた。
+成功経路ではResultを確認する。後始末専用の`Sink.Dispose`だけ失敗を握り潰してよい。
 
-最終flushが失敗した場合はEOFではなく`IoError`へする。
+最終flushの失敗をEOFとして扱うと、書き込みエラーが正常終端に化けた。`IoError`へする。
 
 ### 7.6 runの行長
 
-`SpillRun.readRow`は行長を読んだ時点で確保前に検査する。
-
-- `Int32.MaxValue`を超える値
-- seekableならファイル残量を超える値
-
-は確保せず`CorruptionError`にする。
+`SpillRun.readRow`が行長を確保前に検査しないと、壊れたrunで巨大な確保や範囲外アクセスが起きた。
+`Int32.MaxValue`超、seekableならファイル残量超は確保せず`CorruptionError`にする。
 
 列マスク復号の読み飛ばしと固定長値の読み取りも境界を検査する。
 スピル専用の`readValuesSparse`だけが`Unloaded`を許す。
 
 ### 7.7上限判定で開いたrun
 
-上限判定で開いたrunは容量超過時に途中で捨てない。
+上限判定で開いたrunを容量超過時に捨てると、後で読む経路がハンドルを失った。
 `Spill.loadSpoolLimited`で同期読みし、超過しても`closeSource`する。
 
-`Spill.spool`を`reopen`で読む経路では`forgetSpool`で元の登録を外す。
+`Spill.spool`を`reopen`で読む経路で元の登録を残すとrunが二重に追跡された。
+`forgetSpool`で外す。
 
 ## 8. 並行実行・接続・通信
 
@@ -800,15 +782,11 @@ pinしたVersionが捕捉時のsnapshotより後のGC境界を持ち得る。
 compaction workerは`TaskCreationOptions.LongRunning`で専用スレッドへ起動する。
 スレッドプールの空きに依存しない。
 
-同期compaction（`DatabaseHost.openWith` / `Session.OpenWithSync`、テスト・ベンチ専用）は
-coordinatorを持たず、読み取りのVersion pinもない。
-`DeferDeletes = true`が入力を起動時まで残すため直列利用では動くが、
-compactionと並行読み取りの安全は保証しない。公開APIはbackground compactionだけを使う。
-
 workerの起動状態とIdle、Busy、Pendingは`WorkerState`の1セルで管理する。
 busyとpendingを別セルで読むとIdle判定が完了前にtrueになる。
 
-shutdownではpermitに関係なくsignalを発行する。
+shutdownでpermit待ちのsignalを発行しないとworkerが停止しなかった。
+permitに関係なくsignalを発行する。
 
 ### 8.6 group commitとfsync
 
@@ -922,11 +900,11 @@ snapshot登録も`try/finally`で解除する。
 
 ### 9.2宣言の位置
 
-namespace直下へ値を置かずmoduleへ入れる。
-moduleスコープへDUを`let`束縛しない。
-`type`宣言を使う。
+namespace直下へ値を置くとFS0201でビルドできなかった。moduleへ入れる。
 
-`let private rec`ではなく`let rec private`を書く。
+moduleスコープへDUを`let`束縛すると型として扱えなかった。`type`宣言を使う。
+
+`let private rec`はFS0010になる。`let rec private`を書く。
 
 ### 9.3名前付き引数
 
@@ -963,20 +941,13 @@ MSBuildのincremental stateとファイルロックが競合する。
 
 ### 9.7 SDK更新
 
-TailAuditはソリューション外のため、SDK更新後に個別へリビルドする。
-
-```bash
-dotnet build tools/TailAudit/TailAudit.fsproj -t:Rebuild
-```
+SDK更新後にTailAuditをリビルドしないと、古いアセンブリで監査が走った。
+リビルド手順は[`development.md`](development.md)のtail call監査を参照する。
 
 ### 9.8 FSharp.Core
 
-`DisableImplicitLibraryPacksFolder=true`でNuGetから復元する。
-古いFSharp.Coreキャッシュを消し、lockファイルを再評価する。
-
-```bash
-dotnet restore --force-evaluate
-```
+古いFSharp.Coreキャッシュが残ると復元内容とlockファイルが一致しなかった。
+復元手順は[`development.md`](development.md)の復元を参照する。
 
 ### 9.9演算子の優先順位
 
@@ -1046,137 +1017,3 @@ Linuxでもclose漏れを再現できるテストを用意する。
 
 全体テストが残留ファイル検査で落ちたら、テストホストの途中クラッシュを疑う。
 対象ディレクトリを特定して残留ファイルを掃除したら、対象テストと全体テストを再実行する。
-
-## 11. 実装時チェックリスト
-
-変更の種類ごとに確認する。対象外の項目を無理に適用しない。
-
-### 11.1 Pull演算子・再帰
-
-- [ ] `Op.Step`の第2引数を遅延せず構築していないか
-- [ ] 継続を別ループへ付け替えていないか
-- [ ] 再帰へ`>>=`や`Result.map`を載せていないか
-- [ ] 可変状態をモジュールスコープで共有していないか
-- [ ] 式評価エラーを`Op.Empty`へ変換していないか
-- [ ] `Op.next cur`の次へ`nxt`を渡しているか
-- [ ] `Op.compute`の継続内で`Op.next (loop ...)`と自己再帰していないか
-- [ ] `List.fold Op.append`が左結合で`next`を深くしていないか（`List.foldBack`にする）
-- [ ] キャンセル確認を走査の行境界に置いているか（結果行だけを見ると、全行を捨てる走査が止まらない）
-- [ ] トークンが無効なときに`Op`を包んでいないか（通常経路の割当を増やさない）
-- [ ] 退避runをone-shotとして扱っているか
-- [ ] 要素数に比例する走査を末尾再帰またはCPSで実装しているか
-
-### 11.2計画・実行
-
-- [ ] 下へ渡すスキーマが現在の入力スキーマか
-- [ ] 入れ子JOINへ左部分木の実出力スキーマを渡しているか
-- [ ] JOINの右部分木とpushdown Filterを実行しているか
-- [ ] INLで吸収済み述語と右の列マスクを残しているか
-- [ ] JOINを並べ替えても`SELECT *`がFROM順か
-- [ ] 集約ノードをラップを降りて探しているか
-- [ ] HAVINGだけに現れる集約を集めているか
-- [ ] GROUP BY式を木全体でスロットへ置換しているか
-- [ ] ORDER BYの修飾名・別名・序数を計画時に解決しているか
-- [ ] DISTINCTが射影の後、LIMIT/OFFSETが射影とDISTINCTの後か
-- [ ] 相関サブクエリの再計画・メモ化・EXISTSのValueSet/セミ結合書き換えの条件を確認しているか
-- [ ] 未対応SQL語を別名へ吸収していないか
-- [ ] 0行でも列数、名前解決、集約式、LIKEパターンを検査しているか
-- [ ] テーブル名と別名の重複を大小文字を区別せず検出しているか
-- [ ] 比較不能な型の組合せを行数に関係なく拒否しているか
-- [ ] 結合の見積りと実行時アルゴリズムの条件が揃っているか
-- [ ] LEFT JOINを跨ぐINNERの繰り上げ条件を満たしているか
-- [ ] マージ結合のキーが連言位置で対応しているか
-- [ ] ハッシュ結合のbuild側と退避経路を検証しているか
-- [ ] UNIQUE検査で文開始時のスロットを再利用しているか
-- [ ] 親DELETEの外部キー検査を行数に応じて切り替えているか
-
-### 11.3 Storage・MVCC
-
-- [ ] ポイント検索へ`rangeScan`を使っていないか
-- [ ] SSTable走査のstartKeyとファイル枝刈りを両方適用しているか
-- [ ] ファイル番号を巻き戻していないか
-- [ ] MANIFEST反映が終わるまで入力、旧WAL、旧MANIFESTを削除していないか
-- [ ] `CURRENT.A`/`CURRENT.B`の片方が壊れても他方で開けるか
-- [ ] MANIFESTローテーション後の失敗でも新しい番号を返しているか
-- [ ] 走査資源を継続の破棄でも解放しているか
-- [ ] SSTableのキー順、Footer、ブロック境界を検証しているか
-- [ ] WALがフレーム単位であり、commit済みprefixだけ再生するか
-- [ ] WALヘッダーとフレームヘッダーのCRCを検証しているか
-- [ ] 複数keyspaceを1回のWAL/batchへまとめているか
-- [ ] 古いsnapshotとtombstoneをGCで消していないか
-- [ ] 再オープン時に最大SeqNoを復元しているか
-- [ ] UNIQUE予約を競合検査へ含め、解放漏れがないか
-- [ ] fsync失敗時も適用済みCOMMITを失わずtransactionを閉じるか
-- [ ] SeqNo上限に達したcommitを拒否しているか
-
-### 11.4索引・JOIN・SQL意味論
-
-- [ ] 索引の先頭から連続する等値列だけを選んでいるか
-- [ ] CatalogへIndexSchemaを載せているか
-- [ ] CREATE INDEXがbackfillと再試行を含むか
-- [ ] CREATE INDEXがbackfill前に索引keyspaceをジャーナルへ書き、保存後に取り消すか
-- [ ] DELETEが主キーと全索引へtombstoneを書くか
-- [ ] DROPのカタログと後始末ジャーナルを正しい順序で更新するか
-- [ ] 後始末ジャーナルをspace単位で解除しているか（別のDROPを巻き込まないか）
-- [ ] `IF NOT EXISTS` / `IF EXISTS`のno-opが排他を取らずに返るか
-- [ ] RENAMEが行を移さず、物理名を`StorageName`に固定しているか
-- [ ] 旧名の再作成で物理名と暗黙索引名が衝突しないか
-- [ ] 大文字小文字だけの改名でカタログの新キーを書き、旧キーを消しているか
-- [ ] 行を書き換えないALTER（RENAME / ALTER COLUMN）で統計を捨てていないか
-- [ ] `SHOW` / `DESCRIBE`が読み取りとして扱われ、WALを書かないか
-- [ ] `IN`と`LIKE`が3値論理と進捗を守るか
-- [ ] 相関サブクエリへ外側行をFROM順で詰め替えているか
-- [ ] 集約呼び出しをWHERE、ON、GROUP BYへ置かず検査しているか
-- [ ] `COUNT(*)`以外の集約へ`*`を許していないか
-- [ ] REAL演算とSUM/AVGで非有限を作っていないか
-- [ ] TEXT、REAL、NULLの比較規則を揃えているか
-- [ ] 比較可能性の型クラスをORDER BY、値集合、マージ結合で共有しているか
-- [ ] DISTINCTとGROUP BYの退避キーがSQL等値と一致するか
-- [ ] 集約スロットのキーに表示文字列を使っていないか
-- [ ] 集約後のSELECT、HAVING、ORDER BYがスロット置換を通るか
-- [ ] 0行でも計画時の列数、名前解決、パターン検査を通るか
-- [ ] INLで右の吸収済み述語と列マスクを復元しているか
-- [ ] CASTと暗黙変換を分けているか
-- [ ] 真偽の解釈を同じ関数へ統一しているか
-- [ ] 外部キーを参照先の主キーへ解決し、型と列順を検証しているか
-- [ ] 統計とJOIN順の見積りが実行時アルゴリズムと一致するか
-- [ ] `SET NOT NULL`が既存行のNULLを実際の列位置で検査しているか
-
-### 11.5メモリ・並行・通信
-
-- [ ] 管理メモリ上限とファイルサイズ見積りを混同していないか
-- [ ] 上限超過時に退避runへ移行できるか
-- [ ] 走査をcloseせずに捨てていないか
-- [ ] 内部へ格納する配列と結果へ返す配列を複製しているか
-- [ ] `Unloaded`をNULLとして扱っていないか
-- [ ] 必要な列だけを復号しているか
-- [ ] read snapshotの捕捉とVersion pinのGC境界を再検証しているか
-- [ ] 明示transaction内の文がDatabaseHost.writeGateを取っていないか
-- [ ] 読み取りがDDLの共有ロックを取っていないか
-- [ ] hostのCloseが全接続の読み取りを待っているか
-- [ ] ANALYZEの適用が収集後のカタログ変更を検証しているか
-- [ ] 読み取り専用transactionがDDL判定と`Active`から外れているか
-- [ ] 競合履歴の上限で`ConflictFloor`を進め、古いsnapshotの書き込みを拒否しているか
-- [ ] snapshot登録を文ごとに作り直していないか
-- [ ] 切断時に接続ごとのtransactionだけrollbackしているか
-- [ ] STREAMを`END`または`ERR`まで読み切っているか
-- [ ] fsync失敗を全Sessionへ伝播しているか
-- [ ] fsync失敗後もSQLのROLLBACKを受け付けるか
-- [ ] DDL書き込みをdeferredにしてfsyncを1回へまとめているか
-- [ ] 退避値集合のBloomキーがSQL等値の表現を網羅するか
-- [ ] DISTINCT集約のfinalizeが最後の`Seen`もrunへ含めるか
-- [ ] 集約の`Seen`使用量を全体予算へ計上しているか
-- [ ] Session境界で例外を`InternalError`へ変換しleaseと`readers`を解放しているか
-- [ ] runの行長を確保前に検査しているか
-- [ ] 上限判定で開いたrunを必ず閉じているか
-
-### 11.6 F#・テスト
-
-- [ ] 同名レコード、ケース、フィールドで型推論を誤らせていないか
-- [ ] `.fsi`で公開表現を制限しているか
-- [ ] `[<TailCall>]`と`<Tailcalls>true</Tailcalls>`を正しく使っているか
-- [ ] buildとtestを並行実行していないか
-- [ ] `[<Fact>]`を関数形で定義しているか
-- [ ] ガードを意図的な違反で一度失敗させているか
-- [ ] Fantomas後に再ビルドしているか
-- [ ] TailAuditと回帰テストを単独実行しているか
