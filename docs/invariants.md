@@ -562,20 +562,21 @@ activeなしでの予約破棄・Session間のINSERT/UPDATE・NULL・rollbackを
 ### INV-30: 外部キーの参照整合性
 
 外部キーは親テーブルの主キーだけを参照し、定義時に列名が解決される。
-DMLは即時RESTRICTを適用し、検査結果は行数を問わず同じにする。
+DMLは子の検査を即時に行い、親のDELETEには`ON DELETE`の参照アクションを適用する（INV-96）。
 
 - 子のINSERT/UPDATEで親行がなければ`ConstraintViolation`を返す。
 - 外部キー列にNULLが含まれる場合は参照を要求しない（MATCH SIMPLEに相当）。
-- 親のDELETEで参照中の子行があれば`ConstraintViolation`を返す。
+- 親のDELETEは、`NO ACTION` / `RESTRICT`なら参照中の子行があれば`ConstraintViolation`を返す。
 - 親の主キーは更新できない。
 - 同一文の先行行は参照でき、後続行は参照できない。
 - DROP TABLEは参照先を持つテーブルを拒否する。
 - DROP COLUMNは外部キーに使われる子・親の列を拒否する。
 - RENAME COLUMNは外部キー定義の列名を追随させる。
 
-担保: `ForeignKey.resolveCreatedTable` / `checkChildRow` / `checkParentDelete`、
+担保: `ForeignKey.resolveCreatedTable` / `checkChildRow` / `checkRestrictParentDeletes`、
+`DmlOpsDelete.applyParentDeleteLoop`、
 文単位の準備（`prepareChildChecks` / `prepareParentDeleteChecks`）。
-カタログは末尾に外部キー定義を追加する形式とし、導入前の定義は外部キーなしとして読む。
+カタログは末尾の拡張suffixに外部キー定義と参照アクションを保存し、導入前の定義は外部キーなしとして読む。
 
 回帰テストは参照先省略・NameError・主キー以外・型不一致・複合主キー・カタログ再オープン・
 INSERT/UPDATE/DELETE・自己参照（INSERT / UPDATE / 同一文の先行行）・DROP・RENAME・ADD COLUMNを検査する。
@@ -1145,7 +1146,8 @@ DDLも中断でき、中断しても論理削除は成立し、残りは起動�
 子テーブル単位の依存は、同じ子テーブルへの並行書き込みと競合する。
 
 担保: `Transaction.addReadDependency` / `addReadScope`、
-`ForeignKey.checkChildRow` / `checkParentDeletes`、
+`ForeignKey.checkChildRow` / `checkRestrictParentDeletes` / `collectReferencingChildren`、
+`DmlOpsDelete.applyParentDeleteLoop`、
 `TransactionManager.findReadConflicts`、`LastWriteByKeyspace`。
 
 回帰: `TransactionManager.commit: 外部キーで読んだ親キーの並行更新は競合する` /
@@ -1342,7 +1344,7 @@ suffixが無い旧形式は空の拡張として復号し、未知のタグは`C
 
 `RETURNING`は文の実行前の行と実行後の行の主キー集合の差で対象行を決める。
 
-- `INSERT`は実行前に無かった主キーの行（挿入後）。
+- `INSERT`は実行前に無い主キーの行、または内容が変わった行（挿入後・`ON CONFLICT DO UPDATE`後）。
 - `UPDATE`は実行前にあって更新後も残る主キーの行（更新後）。
 - `DELETE`は実行前の行（削除前）。
 
@@ -1353,6 +1355,40 @@ suffixが無い旧形式は空の拡張として復号し、未知のタグは`C
 `ParserShared.parseTableAlias`（`RETURNING`を別名として消費しない）。
 
 回帰: `SqlReference: RETURNINGは変更後の行を返す`。
+
+### INV-95: ON CONFLICTは対象の制約だけを扱い、更新時も制約を再検査する
+
+`ON CONFLICT`の対象列は主キーまたは`UNIQUE`制約の列と一致しなければならない。
+対象を省略すると全制約を扱い、指定すると一致しない制約の衝突は通常の制約違反になる。
+`DO NOTHING`は衝突行をスキップし、影響行数に数えない。
+`DO UPDATE`は衝突した既存行を1行更新し、影響行数に1を数える。
+代入式の`excluded.列`は挿入予定行の値を指し、それ以外の列参照は既存行を指す。
+`DO UPDATE`は主キー変更を拒否し、`NOT NULL` / `CHECK` / `UNIQUE` / 子の外部キーを再検査する。
+
+担保: `DmlOpsInsert.insertRowConflict` / `applyConflictUpdate` / `validateConflictTarget`、`ParserDml.parseConflictClause`。
+
+回帰: `SqlReference: ON CONFLICT DO NOTHINGは衝突行をスキップする` /
+`SqlReference: ON CONFLICT DO UPDATEは既存行を更新する`。
+
+### INV-96: 外部キーのON DELETE参照アクションは子孫にも適用する
+
+親の削除は、参照する子が残っていれば`NO ACTION`と`RESTRICT`で`ConstraintViolation`にする。
+`CASCADE`は参照する子行を削除し、その子を参照する孫にも再帰的に適用する。
+`SET NULL`は参照する子行の外部キー列を`NULL`にし、列制約（`NOT NULL` / `CHECK`）に違反すればエラーにする。
+削除対象の親行は参照アクションを適用する前にtxnから消し、削除済みの行を再び参照対象にしない。
+読み取った子テーブルのkeyspaceは`ReadScopes`として記録する。
+参照アクションはカタログに保存され、`SHOW CREATE TABLE`は既定以外のアクションを出力する。
+
+担保: `ForeignKey.collectReferencingChildren` / `checkRestrictParentDeletes`、
+`DmlOpsDelete.applyParentDeleteLoop`、`ForeignKey.prepareParentDeleteChecks`、
+`CatalogSerialization`のsuffix tag 5、`EngineMeta.referenceActionsSql`。
+
+回帰: `ForeignKey: ON DELETE CASCADEは子と孫を削除する` /
+`ForeignKey: 自己参照ON DELETE CASCADEは参照行をまとめて削除する` /
+`ForeignKey: ON DELETE SET NULLは子の外部キーをNULLにする` /
+`ForeignKey: ON DELETE SET NULLはNOT NULL列で拒否される` /
+`ForeignKey: ON DELETE RESTRICTとNO ACTIONは参照を拒否する` /
+`ForeignKey: 参照アクションをSHOW CREATE TABLEへ出す`。
 
 ## 既知の未対応
 

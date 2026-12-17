@@ -49,9 +49,14 @@ sort_key   ::= expr [ ASC | DESC ]
 
 explain    ::= EXPLAIN [ANALYZE] SELECT ...
 
+conflict_clause ::= ON CONFLICT [ "(" column_list ")" ]
+                    ( DO NOTHING | DO UPDATE SET assignment { "," assignment } )
+
 insert     ::= INSERT INTO ident [ "(" column_list ")" ]
-               ( VALUES row { "," row } | SELECT ... ) [ RETURNING expr { "," expr } ]
-             | INSERT INTO ident DEFAULT VALUES [ RETURNING expr { "," expr } ]
+               ( VALUES row { "," row } | SELECT ... )
+               [ conflict_clause ] [ RETURNING expr { "," expr } ]
+             | INSERT INTO ident DEFAULT VALUES
+               [ conflict_clause ] [ RETURNING expr { "," expr } ]
 
 update     ::= UPDATE ident SET assignment { "," assignment } [ WHERE expr ]
                [ RETURNING expr { "," expr } ]
@@ -1165,7 +1170,31 @@ GROUP BY name;
 ```
 
 `INSERT INTO t SELECT * FROM t`は開始時点の行だけを複製し、無限に増殖しない。
-`ON CONFLICT`と`ON DUPLICATE KEY UPDATE`は未対応。
+
+### ON CONFLICT
+
+`INSERT`の末尾（`RETURNING`の前）に`ON CONFLICT [(列, ...)] DO NOTHING`または
+`ON CONFLICT [(列, ...)] DO UPDATE SET 列 = 式, ...`を付ける。
+
+```sql
+INSERT INTO people VALUES (1, 'alice', 30)
+ON CONFLICT (id) DO UPDATE SET age = excluded.age;
+
+INSERT INTO people VALUES (1, 'alice', 30) ON CONFLICT DO NOTHING;
+```
+
+- 対象列を省略すると、主キーとすべての`UNIQUE`制約の衝突を扱う。
+- 対象列は主キーまたは`UNIQUE`制約の列と一致する必要がある
+  （一致しなければ`ConstraintViolation`）。
+- 衝突元が対象と一致しない場合は通常の制約違反になる（`PRIMARY KEY` / `UNIQUE`）。
+- `DO NOTHING`は衝突する行をスキップし、`RowsAffected`に数えない。
+- `DO UPDATE`は衝突した既存行を代入式で更新する。
+  代入式の列参照は既存行を指し、`excluded.列`は挿入しようとした行の値を指す。
+  主キーの変更はできない。
+  `NOT NULL` / `CHECK` / `UNIQUE` / 外部キーを再検査する。
+- `DO UPDATE`は影響行数を1と数える。
+- `INSERT ... SELECT`でも同じように使える。
+- `DO UPDATE ... WHERE`と`ON DUPLICATE KEY UPDATE`は未対応。
 
 ### RETURNING
 
@@ -1508,19 +1537,36 @@ CREATE TABLE order_lines (
 親の列を省略すると主キー全列を参照する。
 列を指定する場合は主キーと同じ列数・列順で、子と親の列の型も一致させる（不一致は`TypeError`）。
 
-検査は即時RESTRICTで行う。
+子の検査は即時に行う。
 
 - 子の`INSERT`または`UPDATE`で親行がない場合は`ConstraintViolation`。
 - 外部キーに`NULL`を含む行は参照検査をスキップする。
-- 親の`DELETE`で参照中の子がある場合は拒否する。
-- 親の主キーは更新できない。
 
-参照アクション、MATCH、DEFERRABLE、名前付き制約は未対応。
-参照されている親テーブルは`DROP TABLE`できない。
-外部キー列は`DROP COLUMN`できない。
+参照アクションは`ON DELETE` / `ON UPDATE`で指定する（既定は`NO ACTION`）。
+
+```sql
+CREATE TABLE order_lines (
+  id INTEGER PRIMARY KEY,
+  oid INTEGER REFERENCES order_items (oid) ON DELETE CASCADE
+);
+```
+
+| アクション               | 親の削除時の動作                                       |
+| ------------------------ | ------------------------------------------------------ |
+| `NO ACTION` / `RESTRICT` | 参照中の子があれば`ConstraintViolation`（削除しない）  |
+| `CASCADE`                | 参照中の子を削除し、その子を参照する孫にも再帰的に適用 |
+| `SET NULL`               | 子の外部キー列を`NULL`にする（列制約違反はエラー）     |
+
+- `SET DEFAULT`は未対応。
+- `ON UPDATE`は構文として受理しカタログに保存するが、親の主キー更新自体ができないため現在は動作しない。
+- 親の主キーは更新できない。
+- `MATCH`、`DEFERRABLE`は未対応（名前付き制約は`CHECK`のみ対応）。
+  参照されている親テーブルは`DROP TABLE`できない。
+  外部キー列は`DROP COLUMN`できない。
 
 自己参照も可能。
-ただし参照する行が残る間は親行を削除できない。
+参照アクションを指定しなければ、参照する行が残る間は親行を削除できない
+（`ON DELETE CASCADE`なら参照行もまとめて削除する）。
 
 参照検査は行を書いた後の状態で行う。
 
@@ -1550,6 +1596,7 @@ SHOW CREATE TABLE table_name;
   `create`は再実行できる`CREATE TABLE`文で、
   列制約（`NOT NULL` / `PRIMARY KEY` / `UNIQUE` / `DEFAULT` / `REFERENCES`）と
   テーブル制約（複合主キー・テーブル`UNIQUE`・`FOREIGN KEY`・`CHECK`）を含む。
+  外部キーには`ON DELETE` / `ON UPDATE`の参照アクション（既定以外）も含む。
   型引数（`DECIMAL(10, 2)`など）や`IDENTITY`は`SHOW CREATE TABLE`に含まれない。
   ユーザが作った索引は含まない（`SHOW INDEXES`を使う）。
 
@@ -1914,8 +1961,8 @@ match session.Execute("SELECT COUNT(*) FROM big_table", cts.Token) with
 - `IS DISTINCT FROM`
 - `RIGHT JOIN` / `FULL JOIN`
 - 自然結合、`JOIN ... USING`、カンマ結合
-- `ON CONFLICT`、upsert
-- 外部キーの参照アクション、MATCH、DEFERRABLE（名前付き制約は`CHECK`のみ対応）
+- `ON DUPLICATE KEY UPDATE`、`ON CONFLICT ... DO UPDATE ... WHERE`
+- 外部キーの`MATCH`、`DEFERRABLE`、`SET DEFAULT`（名前付き制約は`CHECK`のみ対応）
 - `UPDATE ... FROM`、`UPDATE / DELETE`のLIMIT、`DELETE ... USING`
 - DMLの対象テーブル別名
   （`INSERT INTO t AS x` / `UPDATE t AS x` / `DELETE FROM t AS x`）

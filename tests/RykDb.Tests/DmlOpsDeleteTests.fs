@@ -24,8 +24,9 @@ let private seedPeople (store: RowStore) (mgr: TransactionManager) =
 
     let txn, _ =
         ok (
-            DmlOpsInsert.insert
+            DmlOpsInsert.insertWithConflict
                 plainPeopleSchema
+                None
                 None
                 [
                     [

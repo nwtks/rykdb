@@ -3,11 +3,14 @@
 //
 //  ・参照先は親テーブルの主キーだけ（列の型も一致させる）。
 //  ・子の外部キー列にNULLを含む行は参照しない（MATCH SIMPLE。SQLの既定）。
-//  ・参照アクションは未対応。RESTRICT（即時検査）だけを行う。
+//  ・ON DELETEの参照アクション: NO ACTION / RESTRICT / CASCADE / SET NULL。
 //      - 子のINSERT / UPDATEは親行の存在を要求する。
 //        検査は「行を書いた後」のtransaction状態で行う（この行自身を親にできる）。
-//      - 親のDELETEは参照している子行があるとConstraintViolation（削除前に行を検査）。
-//    親の主キーはUPDATEできない（`RowDml.updateRow` が拒否する）ので、親のUPDATE検査は要らない。
+//      - 親のDELETEは、RESTRICT / NO ACTIONなら参照している子行があるとConstraintViolation。
+//        CASCADEは参照する子行を削除し、その子を参照する孫にも再帰的に適用する。
+//        SET NULLは参照する子行の外部キー列をNULLにする（列制約は検証する）。
+//    親の主キーはUPDATEできない（`RowDml.updateRow` が拒否する）ので、
+//    ON UPDATEは現在動作しない（構文とカタログには保存する）。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -48,6 +51,8 @@ type internal ParentDeleteCheck =
         ScanMask: bool array
         /// 子行から外部キーの値を取り出す位置。
         ChildPositions: int list
+        /// 親行の削除時の参照アクション。
+        Action: ReferentialAction
     }
 
 module internal ForeignKey =
@@ -349,6 +354,7 @@ module internal ForeignKey =
                     ProbeMask = Array.create child.Columns.Length false
                     ScanMask = scanMaskOf child childPositions
                     ChildPositions = childPositions
+                    Action = fk.OnDelete
                 }
         }
 
@@ -597,16 +603,54 @@ module internal ForeignKey =
         else
             checkParentDeleteByScan store visible scope txn schema check rows
 
-    /// 複数行の親DELETEをまとめて検査する。
-    /// <remarks>
+    /// 子テーブルの全列を読むマスク。
+    let private fullMaskOf (child: TableSchema) = Array.create child.Columns.Length true
+
+    /// 親キー集合に一致する子行を先頭から集める再帰本体。
+    [<TailCall>]
+    let rec private collectChildRowsLoop (check: ParentDeleteCheck) (keys: Set<byte array>) (acc: Row list) (cur: Op) =
+        match Op.next cur with
+        | OpStep.OpError e -> err e
+        | OpStep.OpDone -> ret (List.rev acc)
+        | OpStep.OpRow(row, next) ->
+            match childKeyInSet check keys row with
+            | DbErr e -> err e
+            | DbOk true -> collectChildRowsLoop check keys (row :: acc) next
+            | DbOk false -> collectChildRowsLoop check keys acc next
+
+    /// 親キー集合に一致する子行を全走査で集める（txnの書き込みを含む）。
+    let collectReferencingChildren
+        (store: RowStore)
+        (visible: uint64 option)
+        (scope: ScanScope)
+        (txn: Transaction)
+        (check: ParentDeleteCheck)
+        (parentRows: Row list)
+        =
+        result {
+            let! keys = parentKeySet check parentRows
+
+            if Set.isEmpty keys then
+                return []
+            else
+                let! op =
+                    RowDml.scanByPrimaryKeyWithTxnMask
+                        store
+                        check.Child
+                        -1
+                        (fullMaskOf check.Child)
+                        visible
+                        (Some scope)
+                        txn
+
+                return! collectChildRowsLoop check keys [] op
+        }
+
+    /// RESTRICT / NO ACTIONの子参照を検査する（参照を残していればエラー）。
+    /// 検査で読んだ子テーブルのkeyspaceを `ReadScopes` に記録したtxnを返す。
     /// 子を索引（または主キー）で引ける場合、行数が `MaxParentLookups` 以下なら
     /// 1行ずつlookup（prefix + LIMIT 1）する方が子全体を読むより安い。
-    /// 索引を持たない子や行数が多い場合は、削除対象の親キーを集合にして
-    /// 子を1回だけ走査する。
-    /// 検査で読んだ子テーブルのkeyspaceは `ReadScopes` としてtxnへ記録し、
-    /// commit時に並行する子の書き込みを競合として拒否する。
-    /// </remarks>
-    let checkParentDeletes
+    let checkRestrictParentDeletes
         (store: RowStore)
         (visible: uint64 option)
         (scope: ScanScope)

@@ -106,16 +106,46 @@ let ``Parser: テーブルレベルのFOREIGN KEY`` () =
     | other -> failActual "テーブル制約が違う" other
 
 [<Fact>]
-let ``Parser: 参照アクション・MATCH・名前付き制約は未対応`` () =
-    expectErrorKind
-        ErrorKind.SyntaxError
-        "ON DELETE を受理しました"
-        (parseStatement "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (id) ON DELETE CASCADE)")
+let ``Parser: 参照アクションを読み、MATCH・DEFERRABLE・非CHECKの名前付き制約は拒否する`` () =
+    let ct =
+        parseCreateTableOk
+            "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (id) ON DELETE CASCADE ON UPDATE SET NULL)"
+
+    match ct.Columns.[1].Constraint.References with
+    | Some r ->
+        Assert.Equal(ReferentialAction.Cascade, r.OnDelete)
+        Assert.Equal(ReferentialAction.SetNull, r.OnUpdate)
+    | None -> failActual "REFERENCES がない" None
+
+    let ct2 =
+        parseCreateTableOk
+            "CREATE TABLE c (id INTEGER PRIMARY KEY, x INTEGER, FOREIGN KEY (x) REFERENCES p ON DELETE RESTRICT ON UPDATE NO ACTION)"
+
+    match
+        ct2.Constraints
+        |> List.tryFind (function
+            | TableConstraint.ForeignKey _ -> true
+            | _ -> false)
+    with
+    | Some(TableConstraint.ForeignKey(_, r)) ->
+        Assert.Equal(ReferentialAction.Restrict, r.OnDelete)
+        Assert.Equal(ReferentialAction.NoAction, r.OnUpdate)
+    | _ -> failActual "FOREIGN KEY 制約がない" ct2.Constraints
 
     expectErrorKind
         ErrorKind.SyntaxError
         "MATCH を受理しました"
         (parseStatement "CREATE TABLE c (id INTEGER PRIMARY KEY, x INTEGER, FOREIGN KEY (x) REFERENCES p MATCH FULL)")
+
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "DEFERRABLE を受理しました"
+        (parseStatement "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (id) DEFERRABLE)")
+
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "SET DEFAULT を受理しました"
+        (parseStatement "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (id) ON DELETE SET DEFAULT)")
 
     expectErrorKind
         ErrorKind.SyntaxError

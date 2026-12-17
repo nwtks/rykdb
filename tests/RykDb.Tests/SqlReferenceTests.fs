@@ -3862,6 +3862,88 @@ let ``SqlReference: RETURNINGは変更後の行を返す`` () =
         Assert.Equal<int>(2, all.Rows.Length))
 
 [<Fact>]
+let ``SqlReference: ON CONFLICT DO NOTHINGは衝突行をスキップする`` () =
+    withSession "on-conflict-nothing" (fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT UNIQUE, v INTEGER)"
+
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 'a', 10), (2, 'b', 20)"
+
+        let _, ins =
+            ok (execSql db2 "INSERT INTO t VALUES (1, 'c', 30), (3, 'd', 40) ON CONFLICT DO NOTHING")
+
+        Assert.Equal<int>(1, ins.RowsAffected)
+
+        let _, ins2 =
+            ok (execSql db2 "INSERT INTO t VALUES (4, 'a', 50) ON CONFLICT (name) DO NOTHING")
+
+        Assert.Equal<int>(0, ins2.RowsAffected)
+
+        let _, rows = ok (execSql db2 "SELECT id, name, v FROM t ORDER BY id")
+        Assert.Equal<int>(3, rows.Rows.Length)
+        Assert.Equal<SqlValue array>([| SqlValue.Int 1L; SqlValue.Text "a"; SqlValue.Int 10L |], rows.Rows.[0])
+        Assert.Equal<SqlValue array>([| SqlValue.Int 3L; SqlValue.Text "d"; SqlValue.Int 40L |], rows.Rows.[2]))
+
+[<Fact>]
+let ``SqlReference: ON CONFLICT DO UPDATEは既存行を更新する`` () =
+    withSession "on-conflict-update" (fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT UNIQUE, v INTEGER)"
+
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 'a', 10)"
+
+        let _, upd =
+            ok (
+                execSql
+                    db2
+                    "INSERT INTO t VALUES (1, 'b', 30) ON CONFLICT (id) DO UPDATE SET name = excluded.name, v = v + excluded.v"
+            )
+
+        Assert.Equal<int>(1, upd.RowsAffected)
+
+        let _, rows = ok (execSql db2 "SELECT id, name, v FROM t")
+        Assert.Equal<SqlValue array>([| SqlValue.Int 1L; SqlValue.Text "b"; SqlValue.Int 40L |], rows.Rows.[0])
+
+        let _, upd2 =
+            ok (execSql db2 "INSERT INTO t VALUES (2, 'b', 5) ON CONFLICT (name) DO UPDATE SET v = excluded.v")
+
+        Assert.Equal<int>(1, upd2.RowsAffected)
+
+        let _, rows2 = ok (execSql db2 "SELECT id, v FROM t WHERE id = 1")
+        Assert.Equal<SqlValue array>([| SqlValue.Int 1L; SqlValue.Int 5L |], rows2.Rows.[0])
+
+        let _, ret =
+            ok (
+                execSql
+                    db2
+                    "INSERT INTO t VALUES (1, 'b', 7) ON CONFLICT (id) DO UPDATE SET v = excluded.v RETURNING id, v"
+            )
+
+        Assert.Equal<SqlValue array>([| SqlValue.Int 1L; SqlValue.Int 7L |], ret.Rows.[0])
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "ON CONFLICTの対象に一致する一意制約がない"
+            (execSql db2 "INSERT INTO t VALUES (9, 'z', 1) ON CONFLICT (v) DO NOTHING")
+
+        exec db2 "INSERT INTO t VALUES (2, 'x', 1)" |> ignore
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "DO UPDATE後のUNIQUE再検査"
+            (execSql db2 "INSERT INTO t VALUES (1, 'x', 99) ON CONFLICT (id) DO UPDATE SET name = excluded.name"))
+
+[<Fact>]
+let ``SqlReference: ON CONFLICT DO UPDATEの存在しない列は実行前にエラー`` () =
+    withSession "on-conflict-bad-col" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        expectErrorKind
+            ErrorKind.NameError
+            "存在しない列へのDO UPDATE"
+            (execSql db1 "INSERT INTO t VALUES (1, 10) ON CONFLICT (id) DO UPDATE SET nope = 1"))
+
+[<Fact>]
 let ``SqlReference: IDENTITYは省略時に採番する`` () =
     withSession "identity" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY IDENTITY, v TEXT)"
@@ -6019,10 +6101,7 @@ let ``SqlReference: 未対応の構文は明示的なSyntaxError`` () =
         expectErrorKind ErrorKind.SyntaxError "TRUNCATE" (execSql db2 "TRUNCATE TABLE t")
 
         // DMLの未対応形
-        expectErrorKind
-            ErrorKind.SyntaxError
-            "ON CONFLICT"
-            (execSql db2 "INSERT INTO t VALUES (2, 'b') ON CONFLICT (id) DO NOTHING")
+        expectErrorKind ErrorKind.SyntaxError "DELETE ... USING" (execSql db2 "DELETE FROM t USING t")
 
         // どれも文が実行されていないこと
         let _, rows = ok (execSql db2 "SELECT COUNT(*) FROM t")

@@ -84,7 +84,7 @@ let private pkWhere (schema: TableSchema) (row: Row) =
 
 /// 1行をtransactionに積む（まだDBには入らない）。
 let private insertRow (store: RowStore) (schema: TableSchema) (txn: Transaction) (row: Row) =
-    DmlOpsInsert.insert schema None [ rowExprs row ] (ctxOf store txn)
+    DmlOpsInsert.insertWithConflict schema None None [ rowExprs row ] (ctxOf store txn)
     |> Result.map fst
 
 /// 旧行と新行の差をUPDATE文として適用する。

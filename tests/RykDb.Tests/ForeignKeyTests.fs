@@ -356,6 +356,126 @@ let ``ForeignKey: ALTER TABLE ADD COLUMNでREFERENCESは指定できない`` () 
             (execSql db0 "ALTER TABLE c ADD COLUMN pid2 INTEGER REFERENCES p (id)"))
 
 [<Fact>]
+let ``ForeignKey: ON DELETE CASCADEは子と孫を削除する`` () =
+    withSession "fk-cascade" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+
+        let db2 =
+            exec db1 "CREATE TABLE b (id INTEGER PRIMARY KEY, aid INTEGER REFERENCES a (id) ON DELETE CASCADE)"
+
+        let db3 =
+            exec db2 "CREATE TABLE c (id INTEGER PRIMARY KEY, bid INTEGER REFERENCES b (id) ON DELETE CASCADE)"
+
+        let db4 = exec db3 "INSERT INTO a VALUES (1), (2)"
+        let db5 = exec db4 "INSERT INTO b VALUES (10, 1), (20, 2)"
+        let db6 = exec db5 "INSERT INTO c VALUES (100, 10), (200, 20)"
+        let db7 = exec db6 "DELETE FROM a WHERE id = 1"
+        Assert.Equal<int64>(1L, countOf db7 "a")
+        Assert.Equal<int64>(1L, countOf db7 "b")
+        Assert.Equal<int64>(1L, countOf db7 "c")
+        let _, rows = ok (execSql db7 "SELECT id FROM c")
+        Assert.Equal<SqlValue>(SqlValue.Int 200L, rows.Rows.[0].[0]))
+
+[<Fact>]
+let ``ForeignKey: 自己参照ON DELETE CASCADEは参照行をまとめて削除する`` () =
+    withSession "fk-cascade-self" (fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, mgr INTEGER REFERENCES emp (id) ON DELETE CASCADE)"
+
+        let db2 = exec db1 "INSERT INTO emp VALUES (1, NULL), (2, 1), (3, 2)"
+        let db3 = exec db2 "DELETE FROM emp WHERE id = 1"
+        Assert.Equal<int64>(0L, countOf db3 "emp"))
+
+[<Fact>]
+let ``ForeignKey: ON DELETE SET NULLは子の外部キーをNULLにする`` () =
+    withSession "fk-set-null" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE p (id INTEGER PRIMARY KEY)"
+
+        let db2 =
+            exec db1 "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (id) ON DELETE SET NULL)"
+
+        let db3 = exec db2 "INSERT INTO p VALUES (1)"
+        let db4 = exec db3 "INSERT INTO c VALUES (10, 1), (20, NULL)"
+        let db5 = exec db4 "DELETE FROM p WHERE id = 1"
+        Assert.Equal<int64>(0L, countOf db5 "p")
+        let _, rows = ok (execSql db5 "SELECT id, pid FROM c ORDER BY id")
+        Assert.Equal<SqlValue array>([| SqlValue.Int 10L; SqlValue.Null |], rows.Rows.[0])
+        Assert.Equal<SqlValue array>([| SqlValue.Int 20L; SqlValue.Null |], rows.Rows.[1]))
+
+[<Fact>]
+let ``ForeignKey: ON DELETE SET NULLはNOT NULL列で拒否される`` () =
+    withSession "fk-set-null-notnull" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE p (id INTEGER PRIMARY KEY)"
+
+        let db2 =
+            exec
+                db1
+                "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER NOT NULL REFERENCES p (id) ON DELETE SET NULL)"
+
+        let db3 = exec db2 "INSERT INTO p VALUES (1)"
+        let db4 = exec db3 "INSERT INTO c VALUES (10, 1)"
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "NOT NULL列をSET NULLにできました"
+            (execSql db4 "DELETE FROM p WHERE id = 1")
+
+        Assert.Equal<int64>(1L, countOf db4 "p"))
+
+[<Fact>]
+let ``ForeignKey: ON DELETE RESTRICTとNO ACTIONは参照を拒否する`` () =
+    withSession "fk-restrict-action" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE p (id INTEGER PRIMARY KEY)"
+
+        let db2 =
+            exec db1 "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (id) ON DELETE RESTRICT)"
+
+        let db3 = exec db2 "INSERT INTO p VALUES (1)"
+        let db4 = exec db3 "INSERT INTO c VALUES (10, 1)"
+        expectErrorKind ErrorKind.ConstraintViolation "RESTRICT" (execSql db4 "DELETE FROM p WHERE id = 1")
+
+        let db5 =
+            exec db4 "CREATE TABLE c2 (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (id) ON DELETE NO ACTION)"
+
+        let db6 = exec db5 "INSERT INTO c2 VALUES (20, 1)"
+        expectErrorKind ErrorKind.ConstraintViolation "NO ACTION" (execSql db6 "DELETE FROM p WHERE id = 1"))
+
+[<Fact>]
+let ``ForeignKey: 参照アクションをSHOW CREATE TABLEへ出す`` () =
+    withSession "fk-actions-show" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE p (id INTEGER PRIMARY KEY)"
+
+        let db2 =
+            exec
+                db1
+                "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (id) ON DELETE CASCADE ON UPDATE SET NULL)"
+
+        let _, rows = ok (execSql db2 "SHOW CREATE TABLE c")
+        let sql = asText rows.Rows.[0].[1]
+        Assert.Contains("ON DELETE CASCADE", sql)
+        Assert.Contains("ON UPDATE SET NULL", sql))
+
+[<Fact>]
+let ``ForeignKey: 参照アクションは再オープン後も残る`` () =
+    withDir "fk-actions-persist" (fun dir ->
+        let db1 = ok (Session.OpenWithSync(dir, SessionOptions.Default))
+        let db2 = exec db1 "CREATE TABLE p (id INTEGER PRIMARY KEY)"
+
+        let db3 =
+            exec db2 "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (id) ON DELETE CASCADE)"
+
+        let db4 = exec db3 "INSERT INTO p VALUES (1)"
+        let db5 = exec db4 "INSERT INTO c VALUES (10, 1)"
+        ok (db5.Close()) |> ignore
+        let db6 = ok (Session.OpenWithSync(dir, SessionOptions.Default))
+
+        try
+            let db7 = exec db6 "DELETE FROM p WHERE id = 1"
+            Assert.Equal<int64>(0L, countOf db7 "c")
+        finally
+            ok (db6.Close()) |> ignore)
+
+[<Fact>]
 let ``ForeignKey: カタログを再オープンしても定義が残る`` () =
     withDir "fk-persist" (fun dir ->
         let db1 = ok (Session.OpenWithSync(dir, SessionOptions.Default))

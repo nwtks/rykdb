@@ -280,31 +280,52 @@ module internal Engine =
         |> List.map (fun row -> row |> List.map (Plan.resolveDmlExpr ctx) |> all)
         |> all
 
+    /// ON CONFLICT DO UPDATEの代入式を解決する。
+    let private resolveConflictClause (schema: TableSchema) (conflict: ConflictClause option) (ctx: ExecContext) =
+        match conflict with
+        | None -> ret None
+        | Some c ->
+            match c.Action with
+            | ConflictAction.DoNothing -> ret (Some c)
+            | ConflictAction.DoUpdate assignments ->
+                let target = Schema.ofTable schema.Name None schema
+
+                assignments
+                |> List.map (fun (name, e) -> Plan.resolveDmlExprWith target ctx e |> Result.map (fun e2 -> name, e2))
+                |> all
+                |> Result.map (fun resolved ->
+                    Some
+                        { c with
+                            Action = ConflictAction.DoUpdate resolved
+                        })
+
     /// INSERT ... SELECTの入力を開いて挿入する。
     let private insertSelectRows
         (schema: TableSchema)
         (columns: string list option)
+        (conflict: ConflictClause option)
         (sel: SelectStatement)
         (ctx: ExecContext)
         =
         result {
             let! sourceColumns, op = Plan.runSelect sel ctx
-            return! DmlOpsInsert.insertSelect schema columns sourceColumns.Length op ctx
+            return! DmlOpsInsert.insertSelectWithConflict schema columns conflict sourceColumns.Length op ctx
         }
 
     /// INSERTを実行する。
     let private runInsert (stmt: InsertStatement) (ctx: ExecContext) =
         result {
             let! schema = ExecContext.schemaOf stmt.Table.Name ctx
+            let! conflict = resolveConflictClause schema stmt.Conflict ctx
 
             return!
                 match stmt.Source with
                 | InsertSource.Values rows ->
                     result {
                         let! resolved = resolveInsertValues rows ctx
-                        return! DmlOpsInsert.insert schema stmt.Columns resolved ctx
+                        return! DmlOpsInsert.insertWithConflict schema stmt.Columns conflict resolved ctx
                     }
-                | InsertSource.Select sel -> insertSelectRows schema stmt.Columns sel ctx
+                | InsertSource.Select sel -> insertSelectRows schema stmt.Columns conflict sel ctx
         }
 
     /// UPDATEを実行する。
@@ -380,6 +401,14 @@ module internal Engine =
                     | Error _ -> None)
                 |> Set.ofArray
 
+            let beforeByKey =
+                beforeRows
+                |> Array.choose (fun row ->
+                    match KeyBuilder.ofValues (TableSchema.primaryKeyOf schema row) with
+                    | Ok k -> Some(k, row)
+                    | Error _ -> None)
+                |> Map.ofArray
+
             let rows =
                 match mode with
                 | ReturnDeleted -> beforeRows
@@ -387,7 +416,10 @@ module internal Engine =
                     rows
                     |> Array.filter (fun row ->
                         match KeyBuilder.ofValues (TableSchema.primaryKeyOf schema row) with
-                        | Ok k -> not (Set.contains k beforeKeys)
+                        | Ok k ->
+                            match Map.tryFind k beforeByKey with
+                            | None -> true
+                            | Some beforeRow -> not (Array.forall2 (=) beforeRow row)
                         | Error _ -> false)
                 | ReturnUpdated ->
                     rows

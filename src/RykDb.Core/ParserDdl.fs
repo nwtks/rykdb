@@ -45,17 +45,61 @@ module internal ParserDdl =
         else
             advance st |> typeArgumentsLoop []
 
-    /// 未対応の参照オプションを明示エラーにする。
-    /// 黙って読み飛ばすと制約が無いものとして動いてしまうため。
-    let private rejectUnsupportedReferenceOptions (st: PState) =
+    /// 参照アクションの語を読む。
+    let private parseReferentialAction (st: PState) =
+        if isIdentName "CASCADE" st then
+            ret (ReferentialAction.Cascade, advance st)
+        elif isIdentName "RESTRICT" st then
+            ret (ReferentialAction.Restrict, advance st)
+        elif isIdentName "NO" st then
+            let st1 = advance st
+
+            if isIdentName "ACTION" st1 then
+                ret (ReferentialAction.NoAction, advance st1)
+            else
+                fail "NOの後ろにはACTIONが必要です" st1
+        elif isKeyword "SET" st then
+            let st1 = advance st
+
+            if isKeyword "NULL" st1 then
+                ret (ReferentialAction.SetNull, advance st1)
+            else
+                fail "参照アクションのSETにはNULLを指定してください" st1
+        else
+            fail "参照アクションはCASCADE / RESTRICT / NO ACTION / SET NULLのいずれかです" st
+
+    /// `ON DELETE` / `ON UPDATE` の参照アクションを繰り返し読む。
+    [<TailCall>]
+    let rec private parseReferenceOptionsLoop
+        (onDelete: ReferentialAction option)
+        (onUpdate: ReferentialAction option)
+        (st: PState)
+        =
         if isKeyword "ON" st then
-            fail "参照アクション（ON DELETE / ON UPDATE）は未対応です" st
+            let st1 = advance st
+
+            if isKeyword "DELETE" st1 then
+                if onDelete.IsSome then
+                    fail "ON DELETEは1回だけ指定できます" st1
+                else
+                    match parseReferentialAction (advance st1) with
+                    | Error e -> err e
+                    | Ok(a, st2) -> parseReferenceOptionsLoop (Some a) onUpdate st2
+            elif isKeyword "UPDATE" st1 then
+                if onUpdate.IsSome then
+                    fail "ON UPDATEは1回だけ指定できます" st1
+                else
+                    match parseReferentialAction (advance st1) with
+                    | Error e -> err e
+                    | Ok(a, st2) -> parseReferenceOptionsLoop onDelete (Some a) st2
+            else
+                fail "ONの後ろにはDELETEかUPDATEが必要です" st1
         elif isIdentName "MATCH" st then
             fail "MATCHの指定は未対応です" st
         elif isIdentName "DEFERRABLE" st then
             fail "DEFERRABLEは未対応です" st
         else
-            ret ()
+            ret (defaultArg onDelete ReferentialAction.NoAction, defaultArg onUpdate ReferentialAction.NoAction, st)
 
     /// `REFERENCES親 [(列 [, …])]` の列リスト（省略可）を読む。
     let private parseReferenceColumns (st: PState) =
@@ -64,19 +108,19 @@ module internal ParserDdl =
         else
             ret (None, st)
 
-    /// `REFERENCES親 [(列 [, …])]` を読む。
+    /// `REFERENCES親 [(列 [, …])] [ON DELETE …] [ON UPDATE …]` を読む。
     let private parseReferences (st: PState) =
         result {
             let! parent, st = parseIdent st
             let! columns, st = parseReferenceColumns st
-            do! rejectUnsupportedReferenceOptions st
+            let! onDelete, onUpdate, st = parseReferenceOptionsLoop None None st
 
             return
                 {
                     ParentTable = parent
                     ParentColumns = columns
-                    OnDelete = ReferentialAction.NoAction
-                    OnUpdate = ReferentialAction.NoAction
+                    OnDelete = onDelete
+                    OnUpdate = onUpdate
                 },
                 st
         }

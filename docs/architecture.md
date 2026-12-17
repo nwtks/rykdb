@@ -1258,9 +1258,15 @@ INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時�
   明示値がある列はそのまま使う。
 - `RETURNING`は文の実行前の行を`Engine.returningBeforeRows`で取り、
   実行後の主キー集合と比べて対象行を決める。
-  INSERTは新しい主キー、UPDATEは更新後も残る変更対象の主キー（更新後行）、
-  DELETEは実行前の行を評価する。式は変更後の行に対して`Eval.evalWith`で評価する。
+  INSERTは新しい主キーまたは内容が変わった行、UPDATEは更新後も残る変更対象の主キー（更新後行）、DELETEは実行前の行を評価する。
+  式は変更後の行に対して`Eval.evalWith`で評価する。
   `RETURNING`が無い文では事前走査をしない。
+- `ON CONFLICT`付きのINSERTは衝突有無をtxnの状態から調べる（`DmlOpsInsert.insertRowConflict`）。
+  主キー・UNIQUE索引の順に衝突行を探し、`DO NOTHING`は行をスキップ（影響行数0）、
+  `DO UPDATE`は衝突した既存行を代入式で更新する（影響行数1）。
+  対象列を指定した場合はその主キー/UNIQUE制約の衝突だけを扱い、他の制約の衝突は通常の違反になる。
+  `excluded.列`は挿入予定行の値へ書き換えてから既存行のスキーマで評価する。
+  `DO UPDATE`は主キー変更を拒否し、UPDATEと同じくCHECK・UNIQUE・子の外部キーを再検査する。
 
 ### 5.3メモリと外部処理
 
@@ -1530,11 +1536,13 @@ compactionはtombstoneを最下位レベルで回収する。
 変わっていない定義はエンコード後のバイト列で比較して書き直さず、
 消えた定義はtombstoneで落とす。
 
-外部キーは即時RESTRICTで検査する。
+外部キーは子の検査を即時に行い、親のDELETEには`ON DELETE`の参照アクションを適用する。
 
 - 子のINSERT・INSERT SELECT・UPDATEは外部キーの親行を確認する。
-- 親のDELETEは参照中の子行を確認する。
-- 親の主キー更新は未対応である。
+- 親のDELETEの既定（`NO ACTION` / `RESTRICT`）は参照中の子行があれば`ConstraintViolation`。
+- `CASCADE`は参照中の子行を削除し、その子を参照する孫にも再帰的に適用する。
+- `SET NULL`は参照中の子行の外部キー列を`NULL`へ更新し、列制約（NOT NULL / CHECK）と索引を更新する。
+- 親の主キー更新は未対応である（`ON UPDATE`はセットとカタログ保存のみで、現在は動作しない）。
 
 検査は行を書いた後のtransaction状態で行う。
 自身の主キーを参照する行を挿入でき、同一文の先行行は参照できるが、
@@ -1553,8 +1561,12 @@ commitされていれば`ConflictError`にする（`TransactionManager.findReadC
 
 親の`DELETE`が複数行に渡るときは、子を索引（または主キー）で引ける場合に限り、
 親が16行（`ForeignKey.MaxParentLookups`）以下なら1行ずつ索引prefix + `LIMIT 1`で検査する
-（`ForeignKey.checkParentDeletes`）。
+（`ForeignKey.checkRestrictParentDeletes`）。
 索引を持たない子や16行超は、削除対象の親キーを集合にして子を1回だけ走査する。
+`CASCADE` / `SET NULL`は参照する子行を全走査で集め（`ForeignKey.collectReferencingChildren`）、
+親行の削除後に`DmlOpsDelete.applyParentDeleteLoop`がタスクをスタックで処理する。
+`CASCADE`は子行を先に削除してから子の参照アクションをタスクへ積むため、
+自己参照や循環していても削除済みの行を再び集めない。
 UNIQUEの更新後検査も、一致行を全件配列化せず先頭の更新対象外行で打ち切る。
 
 ## 7. トランザクション

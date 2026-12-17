@@ -66,7 +66,12 @@ let private commitInto (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
 
 /// 1行をtransactionに積む（まだDBには入らない）。
 let private insertRow (store: RowStore) (txn: Transaction) (schema: TableSchema) (row: Row) =
-    DmlOpsInsert.insert schema None [ rowExprs row ] (ExecContext.create store None |> ExecContext.withTransaction txn)
+    DmlOpsInsert.insertWithConflict
+        schema
+        None
+        None
+        [ rowExprs row ]
+        (ExecContext.create store None |> ExecContext.withTransaction txn)
     |> Result.map fst
 
 /// Closeの呼び出しを記録するだけのengine（RowStore.closeのテスト用）。

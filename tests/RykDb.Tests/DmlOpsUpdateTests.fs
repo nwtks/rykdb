@@ -24,8 +24,9 @@ let private seedPeople (store: RowStore) (mgr: TransactionManager) =
 
     let txn, _ =
         ok (
-            DmlOpsInsert.insert
+            DmlOpsInsert.insertWithConflict
                 plainPeopleSchema
+                None
                 None
                 [
                     [
@@ -135,7 +136,7 @@ let private pkWhere (schema: TableSchema) (row: Row) =
 
 /// 1行をtransactionに積む（まだDBには入らない）。
 let private insertRow (store: RowStore) (schema: TableSchema) (txn: Transaction) (row: Row) =
-    DmlOpsInsert.insert schema None [ rowExprs row ] (ctxOf store txn)
+    DmlOpsInsert.insertWithConflict schema None None [ rowExprs row ] (ctxOf store txn)
     |> Result.map fst
 
 /// 旧行と新行の差をUPDATE文として適用する。
@@ -236,7 +237,9 @@ let ``DmlOpsUpdate.updateWith: UNIQUE検査は文開始時のスロットを1回
                     Expr.Literal(Literal.Int(int64 i))
                 ])
 
-        let txn, _ = ok (DmlOpsInsert.insert schema None rows (ctxOf store txn))
+        let txn, _ =
+            ok (DmlOpsInsert.insertWithConflict schema None None rows (ctxOf store txn))
+
         let mgr = commitInto store mgr txn
         // transactionに大量の索引スロットを持たせる。
         let _, txn2 = ok (TransactionManager.beginTxnChecked mgr)

@@ -179,7 +179,122 @@ module internal DmlOpsDelete =
         rows
         |> foldOk (fun current row -> deleteRowPrepared current schema accesses row) txn
 
-    /// 親検査を通してからtombstoneを適用する。
+    /// 子行を主キーと全索引のtombstoneで削除する。
+    let private deleteChildRows (txn: Transaction) (child: TableSchema) (accesses: IndexAccess list) (rows: Row list) =
+        rows
+        |> foldOk
+            (fun current row ->
+                result {
+                    let! key = RowKey.primary child row
+                    let afterMain = Transaction.remove (RowDml.tableSpace child) key current
+                    return! DmlOpsShared.applyAndCheckOf afterMain accesses (Some row) None
+                })
+            txn
+
+    /// 子行の外部キー列をNULLへ更新する（SET NULL）。
+    let private setNullChildRow
+        (ctx: ExecContext)
+        (child: TableSchema)
+        (check: ParentDeleteCheck)
+        (accesses: IndexAccess list)
+        (txn: Transaction)
+        (row: Row)
+        =
+        let values = Array.copy row
+
+        for p in check.ChildPositions do
+            values.[p] <- SqlValue.Null
+
+        result {
+            do! TableSchema.validateRow child values
+
+            let checksExprs =
+                Catalog.findTable child.Name ctx.Catalog
+                |> Option.map (fun defn -> defn.Checks)
+                |> Option.defaultValue []
+
+            do! DmlOpsShared.checkConstraints checksExprs (Schema.ofTable child.Name None child) values
+            let! key = RowKey.primary child values
+            let afterMain = Transaction.put (RowDml.tableSpace child) key values txn
+            return! DmlOpsShared.applyAndCheckOf afterMain accesses (Some row) (Some values)
+        }
+
+    /// CASCADE / SET NULLの1検査を適用する（CASCADEは子の処理タスクを返す）。
+    let private applyActionCheck (ctx: ExecContext) (txn: Transaction) (check: ParentDeleteCheck) (rows: Row list) =
+        result {
+            let! children =
+                ForeignKey.collectReferencingChildren ctx.Store ctx.Visible ctx.Scope txn check rows
+
+            match check.Action with
+            | ReferentialAction.Cascade ->
+                if List.isEmpty children then
+                    return txn, []
+                else
+                    let! accesses = RowDml.prepareIndexAccess check.Child
+                    let! afterDelete = deleteChildRows txn check.Child accesses children
+                    let! childChecks = ForeignKey.prepareParentDeleteChecks ctx.Catalog check.Child
+                    return afterDelete, [ (check.Child, childChecks, children) ]
+            | ReferentialAction.SetNull ->
+                if List.isEmpty children then
+                    return txn, []
+                else
+                    let! accesses = RowDml.prepareIndexAccess check.Child
+
+                    let! after =
+                        children
+                        |> foldOk (fun current row -> setNullChildRow ctx check.Child check accesses current row) txn
+
+                    return after, []
+            | _ -> return txn, []
+        }
+
+    /// 参照アクションのタスク1件を処理する。
+    let private processParentDeleteTask
+        (ctx: ExecContext)
+        (txn: Transaction)
+        (schema: TableSchema, checks: ParentDeleteCheck list, rows: Row list)
+        =
+        if List.isEmpty rows || List.isEmpty checks then
+            ret (txn, [])
+        else
+            let restrictChecks =
+                checks
+                |> List.filter (fun c -> c.Action = ReferentialAction.NoAction || c.Action = ReferentialAction.Restrict)
+
+            let actionChecks =
+                checks
+                |> List.filter (fun c -> c.Action = ReferentialAction.Cascade || c.Action = ReferentialAction.SetNull)
+
+            result {
+                let! txn1 =
+                    ForeignKey.checkRestrictParentDeletes ctx.Store ctx.Visible ctx.Scope txn schema restrictChecks rows
+
+                let txnWithScopes =
+                    actionChecks
+                    |> List.fold (fun current check -> Transaction.addReadScope check.Child.Storage current) txn1
+
+                let! txnAfter, tasks =
+                    actionChecks
+                    |> foldOk
+                        (fun (current, acc) check ->
+                            applyActionCheck ctx current check rows
+                            |> Result.map (fun (next, added) -> next, acc @ added))
+                        (txnWithScopes, [])
+
+                return txnAfter, tasks
+            }
+
+    /// 参照アクションのタスクをスタックで処理する。
+    [<TailCall>]
+    let rec private applyParentDeleteLoop (ctx: ExecContext) (txn: Transaction) =
+        function
+        | [] -> ret txn
+        | task :: rest ->
+            match processParentDeleteTask ctx txn task with
+            | Error e -> err e
+            | Ok(txn2, added) -> applyParentDeleteLoop ctx txn2 (added @ rest)
+
+    /// 親行を削除してから参照アクション（RESTRICT / CASCADE / SET NULL）を適用する。
     let private finishDelete
         (schema: TableSchema)
         (accesses: IndexAccess list)
@@ -188,10 +303,8 @@ module internal DmlOpsDelete =
         (ctx: ExecContext)
         =
         result {
-            let! txn2 =
-                ForeignKey.checkParentDeletes ctx.Store ctx.Visible ctx.Scope ctx.Txn schema checks rows
-
-            let! txn3 = applyDeletes schema accesses rows txn2
+            let! txn2 = applyDeletes schema accesses rows ctx.Txn
+            let! txn3 = applyParentDeleteLoop ctx txn2 [ (schema, checks, rows) ]
             return txn3, List.length rows
         }
 

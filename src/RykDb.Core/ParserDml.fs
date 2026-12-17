@@ -94,6 +94,71 @@ module internal ParserDml =
         else
             ret (None, st)
 
+    /// UPDATE / ON CONFLICT DO UPDATEのSET代入リストを読む。
+    [<TailCall>]
+    let rec private updateAssigns (acc: (string * Expr) list) (st: PState) =
+        match parseIdent st with
+        | Ok(col, st) ->
+            match expectSymbol "=" st with
+            | Ok(_, st) ->
+                match ParserExpr.parseExprValue st with
+                | Ok(e, st) ->
+                    if isSymbol "," st then
+                        advance st |> updateAssigns ((col, e) :: acc)
+                    else
+                        ret (List.rev ((col, e) :: acc), st)
+                | Error e -> err e
+            | Error e -> err e
+        | Error e -> err e
+
+    /// `ON CONFLICT [(列, ...)] DO NOTHING | DO UPDATE SET ...` を読む（無ければNone）。
+    let private parseConflictClause (st: PState) =
+        if not (isKeyword "ON" st) then
+            ret (None, st)
+        else
+            result {
+                let! _, st = expectKeyword "ON" st
+
+                if not (isIdentName "CONFLICT" st) then
+                    return! fail "ONの後ろにはCONFLICTが必要です" st
+                else
+                    let st = advance st
+
+                    let! target, st =
+                        if isSymbol "(" st then
+                            parseParenIdentList st |> Result.map (fun (cols, st) -> Some cols, st)
+                        else
+                            ret (None, st)
+
+                    if not (isIdentName "DO" st) then
+                        return! fail "ON CONFLICTの後ろにはDOが必要です" st
+                    else
+                        let st = advance st
+
+                        if isIdentName "NOTHING" st then
+                            return
+                                Some
+                                    {
+                                        Target = target
+                                        Action = ConflictAction.DoNothing
+                                    },
+                                advance st
+                        elif isKeyword "UPDATE" st then
+                            let! _, st = expectKeyword "UPDATE" st
+                            let! _, st = expectKeyword "SET" st
+                            let! asg, st = updateAssigns [] st
+
+                            return
+                                Some
+                                    {
+                                        Target = target
+                                        Action = ConflictAction.DoUpdate asg
+                                    },
+                                st
+                        else
+                            return! fail "ON CONFLICTの後ろにはDO NOTHINGかDO UPDATEが必要です" st
+            }
+
     /// `INSERT ... DEFAULT VALUES`。
     let private parseInsertDefaultValues (tbl: TableRef) (columns: string list option) (st: PState) =
         match columns with
@@ -102,6 +167,7 @@ module internal ParserDml =
             result {
                 let st = advance st
                 let! _, st = expectKeyword "VALUES" st
+                let! conflict, st = parseConflictClause st
                 let! returning, st = parseReturning st
                 let! _, st = eatOptionalSemicolon st
 
@@ -110,7 +176,7 @@ module internal ParserDml =
                         Table = tbl
                         Columns = None
                         Source = InsertSource.Values [ [] ]
-                        Conflict = None
+                        Conflict = conflict
                         Returning = returning
                     },
                     st
@@ -120,6 +186,7 @@ module internal ParserDml =
     let private parseInsertSelect (tbl: TableRef) (columns: string list option) (st: PState) =
         result {
             let! sel, st = ParserExpr.parseSelectStatementValue st
+            let! conflict, st = parseConflictClause st
             let! returning, st = parseReturning st
             let! _, st = eatOptionalSemicolon st
 
@@ -128,7 +195,7 @@ module internal ParserDml =
                     Table = tbl
                     Columns = columns
                     Source = InsertSource.Select sel
-                    Conflict = None
+                    Conflict = conflict
                     Returning = returning
                 },
                 st
@@ -139,6 +206,7 @@ module internal ParserDml =
         result {
             let! _, st = expectKeyword "VALUES" st
             let! rs, st = insertRows [] st
+            let! conflict, st = parseConflictClause st
             let! returning, st = parseReturning st
             let! _, st = eatOptionalSemicolon st
 
@@ -147,7 +215,7 @@ module internal ParserDml =
                     Table = tbl
                     Columns = columns
                     Source = InsertSource.Values rs
-                    Conflict = None
+                    Conflict = conflict
                     Returning = returning
                 },
                 st
@@ -168,23 +236,6 @@ module internal ParserDml =
             else
                 return! parseInsertValues tbl columns st
         }
-
-    /// UPDATEのSET代入リストを読む。
-    [<TailCall>]
-    let rec private updateAssigns (acc: (string * Expr) list) (st: PState) =
-        match parseIdent st with
-        | Ok(col, st) ->
-            match expectSymbol "=" st with
-            | Ok(_, st) ->
-                match ParserExpr.parseExprValue st with
-                | Ok(e, st) ->
-                    if isSymbol "," st then
-                        advance st |> updateAssigns ((col, e) :: acc)
-                    else
-                        ret (List.rev ((col, e) :: acc), st)
-                | Error e -> err e
-            | Error e -> err e
-        | Error e -> err e
 
     /// WHERE句と文末を読む（UPDATE / DELETEで共有）。
     let private parseWhereAndEnd (st: PState) =

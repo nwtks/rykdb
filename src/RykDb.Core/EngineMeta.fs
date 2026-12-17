@@ -8,15 +8,31 @@ module internal EngineMeta =
     /// 列のSQL型名。
     let private typeOf (col: ColumnDefinition) = DataType.toSqlName col.DataType
 
+    /// 参照アクションのSQL断片（既定のNO ACTIONは省略）。
+    let private referentialActionSql (event: string) =
+        function
+        | ReferentialAction.NoAction -> ""
+        | ReferentialAction.Restrict -> sprintf " ON %s RESTRICT" event
+        | ReferentialAction.Cascade -> sprintf " ON %s CASCADE" event
+        | ReferentialAction.SetNull -> sprintf " ON %s SET NULL" event
+
+    /// ON DELETE / ON UPDATEの参照アクションをSQLにする。
+    let private referenceActionsSql (onDelete: ReferentialAction) (onUpdate: ReferentialAction) =
+        referentialActionSql "DELETE" onDelete + referentialActionSql "UPDATE" onUpdate
+
     /// 列レベルのREFERENCESを `表(列, ...)` または `表` にする。
     let private referencesColumnOf (r: ForeignKeyRef) =
-        match r.ParentColumns with
-        | Some cols -> sprintf "%s(%s)" r.ParentTable (System.String.Join(", ", cols))
-        | None -> r.ParentTable
+        let target =
+            match r.ParentColumns with
+            | Some cols -> sprintf "%s(%s)" r.ParentTable (System.String.Join(", ", cols))
+            | None -> r.ParentTable
+
+        target + referenceActionsSql r.OnDelete r.OnUpdate
 
     /// テーブルレベルの外部キーの参照先を `表(列, ...)` にする。
     let private referencesOf (fk: ForeignKeyDefinition) =
         sprintf "%s(%s)" fk.ParentTable (System.String.Join(", ", fk.ParentColumns))
+        + referenceActionsSql fk.OnDelete fk.OnUpdate
 
     /// 列定義1行分のSQLを組み立てる。
     let private columnSql (defn: TableDefinition) (col: ColumnDefinition) =
