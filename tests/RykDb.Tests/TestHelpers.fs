@@ -154,7 +154,7 @@ let withDir (tag: string) (f: string -> unit) =
                 ()
 
 /// スピルを強制する小さな作業領域（一時ファイルもこのディレクトリへ）。
-/// OpsTests / OpsJoinTests / SpillTestsで共有する。
+/// OpsAggregateTests / OpsDistinctTests / OpsJoin系 / SpillTestsで共有する。
 let tightBudget (dir: string) (bytes: int64) =
     { MemoryBudget.Default with
         Work = bytes
@@ -1163,7 +1163,7 @@ module OpsJoinFixtures =
         if rowsText expected <> rowsText actual then
             Assert.Fail(sprintf "%s: 結果が一致しません\n期待: %s\n実際: %s" label (rowsText expected) (rowsText actual))
 
-/// 演算子のテスト用フィクスチャ（OpsTests / OpsSortTests / OpsDistinctTests / OpsAggregateTestsで共有）。
+/// 演算子のテスト用フィクスチャ（OpsFilterTests / OpsProjectTests / OpsSortTests / OpsDistinctTests / OpsAggregateTestsで共有）。
 module OpsFixtures =
     /// このモジュールのテストは上限なし（スピルしない）経路を検証する。
     /// スピル経路は専用のバジェットで別途テストする。

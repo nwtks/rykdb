@@ -1100,6 +1100,14 @@ module internal RowDml =
             let rowOf = indexRowDecoder schema positions mask
             let! lowerLogical, upperExclusive = descBoundsOf lower upper
 
+            let! slotRows =
+                slots
+                |> List.map (fun (key, value) ->
+                    match value with
+                    | None -> ret (key, None)
+                    | Some _ -> rowOf key |> Result.map (fun row -> key, Some row))
+                |> all
+
             let! scan =
                 RowStore.scanAtRawMaskedDesc (indexSpace index) lower upper 0 [||] visible scope store
 
@@ -1108,10 +1116,10 @@ module internal RowDml =
                     lowerLogical
                     upperExclusive
                     limit
-                    (descMaskRowOf mask)
+                    id
                     SstEntry.key
                     (fun e -> rowOf (SstEntry.key e))
-                    slots
+                    slotRows
                     scan
         }
 

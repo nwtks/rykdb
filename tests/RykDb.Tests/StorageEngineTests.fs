@@ -600,6 +600,73 @@ let ``StorageEngine.maybeFlush: MANIFESTローテーション後のWAL失敗で�
         Assert.True((ok (StorageEngine.getAtMasked (intKey 1) [||] None reopened)).IsSome)
         Assert.True((ok (StorageEngine.getAtMasked (intKey 2) [||] None reopened)).IsSome))
 
+/// 指定回数目の SyncDirectory で MANIFEST を消す同期バックエンド。
+/// 同期 compaction の出力書き出し時に MANIFEST 反映を失敗させるために使う。
+type private ManifestDeletingSync(dir: string, deleteAt: int) =
+    let inner = BclStorageSync.Instance :> IStorageSync
+    let mutable calls = 0
+
+    interface IStorageSync with
+        member _.SyncFile path = inner.SyncFile path
+
+        member _.SyncDirectory path =
+            calls <- calls + 1
+
+            if calls = deleteAt then
+                for manifest in System.IO.Directory.GetFiles(dir, "MANIFEST-*") do
+                    System.IO.File.Delete manifest
+
+            inner.SyncDirectory path
+
+        member _.SupportsDirectorySync = true
+
+[<Fact>]
+let ``StorageEngine.maybeFlush: compactionのMANIFEST反映失敗はflush後のengineを返し出力を残さない`` () =
+    withDir "se-mf-compaction-manifest-missing" (fun dir ->
+        withEngine dir (fun engine ->
+            let f1 = mkSst dir 10L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
+            let f2 = mkSst dir 11L 0 [ Entry.put (intKey 2) 2UL (intRow 2) ]
+            let f3 = mkSst dir 12L 0 [ Entry.put (intKey 3) 3UL (intRow 3) ]
+
+            let version =
+                Version.Empty |> Version.addFile f1 |> Version.addFile f2 |> Version.addFile f3
+
+            let version = { version with NextFileNumber = 100L }
+
+            let engine =
+                { engine with
+                    Version = version
+                    MemLimitBytes = 1
+                    DeferDeletes = false
+                    // flushのSST書き出し(#1)・WAL作成(#2)の後、compaction出力の書き出し(#3)で
+                    // MANIFESTを消す（flushは成功、compactionのMANIFEST反映だけ失敗させる）。
+                    Sync = ManifestDeletingSync(dir, 3) :> IStorageSync
+                }
+
+            let engine =
+                ok (StorageEngine.writeBatch [| Entry.put (intKey 4) 4UL (intRow 4) |] engine)
+
+            let after, compactionError = ok (StorageEngine.maybeFlush engine)
+            Assert.True compactionError.IsSome
+            // flushは成功し、compactionは反映されていない（L0はflush後の4本のまま）。
+            Assert.Equal<FileNumber list>(
+                [ 10L; 11L; 12L; 100L ],
+                Version.filesAt 0 after.Version
+                |> Array.map _.FileNumber
+                |> Array.sort
+                |> Array.toList
+            )
+            // compactionの出力は残さない。
+            Assert.False(System.IO.File.Exists(FileMetaData.path dir 102L))
+            // 失敗しても次の採番は進む（出力番号を再利用しない）。
+            Assert.True(
+                after.Version.NextFileNumber >= 103L,
+                sprintf "NextFileNumber=%d" after.Version.NextFileNumber
+            )
+            // 入力ファイルは削除されない。
+            for num in [ 10L; 11L; 12L ] do
+                Assert.True(System.IO.File.Exists(FileMetaData.path dir num))))
+
 [<Fact>]
 let ``StorageEngine.maybeFlush: MANIFESTへ追記できないときはflushの出力を残さない`` () =
     withDir "flush-manifest-missing" (fun dir ->

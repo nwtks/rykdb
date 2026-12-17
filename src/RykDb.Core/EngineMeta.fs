@@ -42,6 +42,18 @@ module internal EngineMeta =
 
         "  " + System.String.Join(" ", parts)
 
+    /// 列レベルのREFERENCESとして出力済みの外部キーか。
+    let private isColumnReference (defn: TableDefinition) (fk: ForeignKeyDefinition) =
+        match fk.Columns with
+        | [ name ] ->
+            defn.Columns
+            |> List.exists (fun col ->
+                SqlName.equal col.Name name
+                && match col.Constraint.References with
+                   | Some r -> SqlName.equal r.ParentTable fk.ParentTable
+                   | None -> false)
+        | _ -> false
+
     /// テーブルレベルの制約（複合主キー・テーブルUNIQUE・外部キー）のSQL。
     let private tableConstraintSql (defn: TableDefinition) (catalog: Catalog) =
         let compositePk =
@@ -66,6 +78,7 @@ module internal EngineMeta =
 
         let foreignKeys =
             defn.ForeignKeys
+            |> List.filter (fun fk -> not (isColumnReference defn fk))
             |> List.map (fun fk ->
                 sprintf "  FOREIGN KEY (%s) REFERENCES %s" (System.String.Join(", ", fk.Columns)) (referencesOf fk))
 

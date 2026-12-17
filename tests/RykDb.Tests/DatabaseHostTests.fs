@@ -1117,3 +1117,51 @@ let ``DatabaseHost: 捕捉が連続して古ければwriteGate下で捕捉する
             Assert.Equal<uint64>(host.Committed.Manager.LastCommitSeqNo, readState.Manager.LastCommitSeqNo)
         finally
             writer.Close() |> ignore)
+
+[<Fact>]
+let ``Session: fsync失敗のautocommit DMLはCommittedUnsyncedをエラーにしRecoverDurabilityで回復する`` () =
+    withDir "session-autocommit-unsynced" (fun root ->
+        let mutable failSync = false
+
+        let durable =
+            CommitDurability(fun _ ->
+                if failSync then
+                    err (DbError.io (System.IO.IOException "fsync failed"))
+                else
+                    ret ())
+
+        let host = ok (openWith root (Some durable))
+        let session = Session.Create(host, SessionOptions.Default, true)
+
+        try
+            ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+            |> ignore
+
+            failSync <- true
+
+            match session.Execute "INSERT INTO t VALUES (1, 10)" with
+            | Error e ->
+                Assert.Equal<ErrorKind>(ErrorKind.IoError, e.Kind)
+                Assert.True(e.Message.Contains "適用されました", e.Message)
+            | Ok _ -> Assert.Fail "fsync失敗なのにautocommit DMLが成功しました"
+
+            // commitは適用済みなのでtransactionは閉じている。
+            Assert.False session.InTransaction
+            Assert.True host.DurabilityFailure.IsSome
+            // fsync失敗中は後続の文も拒否される。
+            expectError "fsync失敗中のSELECT" (session.Execute "SELECT COUNT(*) FROM t")
+
+            failSync <- false
+            ok (session.RecoverDurability()) |> ignore
+            Assert.True host.DurabilityFailure.IsNone
+            // commitは適用済みなので1行見える。
+            Assert.Equal(1L, scalar session "SELECT COUNT(*) FROM t")
+            ok (session.Execute "INSERT INTO t VALUES (2, 20)") |> ignore
+            Assert.Equal(2L, scalar session "SELECT COUNT(*) FROM t")
+
+            // Close後のRecoverDurabilityはエラーになる。
+            let closed = Session.Create(host, SessionOptions.Default, false)
+            ok (closed.Close()) |> ignore
+            expectError "Close後のRecoverDurability" (closed.RecoverDurability())
+        finally
+            session.Close() |> ignore)

@@ -157,3 +157,52 @@ let ``結合: セミ / アンチ結合のインデックス版は入れ子ルー
 
     for isAnti in [ false; true ] do
         assertSameRows "IndexNestedLoop" (baseline isAnti) (indexed isAnti)
+
+[<Fact>]
+let ``結合: キー無しセミ / アンチ結合は右が退避しても同じ行を返す`` () =
+    let leftRows = diffRows 20261129 80
+    let rightRows = diffRows 20261130 60
+    let on = Expr.Binary(BinaryOp.And, diffKeyEq, diffResidual)
+
+    let baseline isAnti =
+        ok (
+            Op.toArray (
+                ok (
+                    OpsJoinSemiAnti.semiJoin (
+                        semiArgs
+                            MemoryBudget.Unlimited
+                            isAnti
+                            diffLeftSchema
+                            (Op.ofArray leftRows)
+                            diffRightSchema
+                            (Op.ofArray rightRows)
+                            on
+                    )
+                )
+            )
+        )
+
+    for isAnti in [ false; true ] do
+        let expected = baseline isAnti
+
+        withDir "semi-nested-spill" (fun dir ->
+            let spilled =
+                ok (
+                    Op.toArray (
+                        ok (
+                            OpsJoinSemiAnti.semiJoin (
+                                semiArgs
+                                    (tightBudget dir 1L)
+                                    isAnti
+                                    diffLeftSchema
+                                    (Op.ofArray leftRows)
+                                    diffRightSchema
+                                    (Op.ofArray rightRows)
+                                    on
+                            )
+                        )
+                    )
+                )
+
+            assertSameRows "SemiJoin(spill)" expected spilled
+            assertNoLeftovers dir)

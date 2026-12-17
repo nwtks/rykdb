@@ -94,3 +94,74 @@ let ``EngineScan.scanAtWith: limit件を出力した時点で終端になる`` (
 
         Assert.Equal(2, rows.Length)
         Assert.Equal<byte array list>([ intKey 1; intKey 2 ], rows |> Array.map SstEntry.key |> Array.toList))
+
+let private scanDesc
+    (visible: uint64 option)
+    (startKey: byte array option)
+    (endKey: byte array option)
+    (limit: int)
+    (engine: StorageEngine)
+    =
+    EngineScan.scanDescAtWith engine.Dir engine.Version engine.Mem startKey endKey limit None visible
+    |> ok
+    |> SstScan.toArray
+    |> ok
+
+[<Fact>]
+let ``EngineScan.scanDescAtWith: memtableとSSTableをキー降順にマージしtombstoneを飛ばす`` () =
+    withDir "engine-scan-desc" (fun dir ->
+        let engine = ok (StorageEngine.openDatabaseWith (Some 1) dir)
+
+        let engine =
+            ok (
+                StorageEngine.writeBatch
+                    [|
+                        for i in 1..5 do
+                            Entry.put (intKey i) (uint64 i) (intRow i)
+                    |]
+                    engine
+            )
+
+        let engine, flushed = ok (StorageEngine.flushIfNeededWith (fun () -> 6L) engine)
+        Assert.True flushed
+
+        // 4をtombstone化し、2を更新して6を追加する。
+        let engine =
+            ok (
+                StorageEngine.writeBatch
+                    [|
+                        Entry.delete (intKey 4) 7UL
+                        Entry.put (intKey 2) 8UL (intRow 22)
+                        Entry.put (intKey 6) 9UL (intRow 6)
+                    |]
+                    engine
+            )
+
+        let keys (rows: SstEntry array) =
+            rows |> Array.map SstEntry.key |> Array.toList
+
+        Assert.Equal<byte array list>(
+            [ intKey 6; intKey 5; intKey 3; intKey 2; intKey 1 ],
+            scanDesc None None None 0 engine |> keys
+        )
+
+        let latest = scanDesc None None None 0 engine
+
+        match SstEntry.value latest.[3] with
+        | Some [| SqlValue.Int v |] -> Assert.Equal(22L, v)
+        | other -> failActual "intRow 22" other
+
+        // limit件を出した時点で閉じて終端する。
+        Assert.Equal<byte array list>([ intKey 6; intKey 5 ], scanDesc None None None 2 engine |> keys)
+
+        // 下限で止まる（3以上）。
+        Assert.Equal<byte array list>(
+            [ intKey 6; intKey 5; intKey 3 ],
+            scanDesc None (Some(intKey 3)) None 0 engine |> keys
+        )
+
+        // 可視性: visible 6 では tombstone(seq7) と更新(seq8)・追加(seq9) が見えない。
+        Assert.Equal<byte array list>(
+            [ intKey 5; intKey 4; intKey 3; intKey 2; intKey 1 ],
+            scanDesc (Some 6UL) None None 0 engine |> keys
+        ))

@@ -245,3 +245,77 @@ let ``ExtSort.sortRowsWithLimit: スピルしても先頭n行を返す`` () =
             Assert.Equal<int64>(int64 i, asInt rows.[i].[0])
 
         assertNoLeftovers dir)
+
+[<Fact>]
+let ``ExtSort.sortRows: 退避先へ書き込めないときはIoErrorを返す`` () =
+    withDir "extsort-spill-error" (fun dir ->
+        let blocker = System.IO.Path.Combine(dir, "blocker")
+        System.IO.File.WriteAllText(blocker, "x")
+
+        let budget =
+            { MemoryBudget.Default with
+                Sort = 1L
+                Directory = Some blocker
+            }
+
+        let rows = [ 1..5 ] |> List.map (fun i -> row [ SqlValue.Int(int64 i) ]) |> opOfRows
+
+        let cmp (a: Row) (b: Row) =
+            match compareValues a.[0] b.[0] with
+            | Ok c -> c
+            | Error _ -> 0
+
+        expectErrorKind
+            ErrorKind.IoError
+            "退避先がファイルなら IoError"
+            (ExtSort.sortRows budget Map.empty (fun _ _ -> DbOk Map.empty) cmp rows))
+
+[<Fact>]
+let ``ExtSort.sortRowsWithLimit: 負のlimitは空を返し入力と検証のエラーを伝播する`` () =
+    let cmp (a: Row) (b: Row) = compare (asInt a.[0]) (asInt b.[0])
+
+    // メモリ内（inMemory）の負のlimitは空を返す。
+    let memoryRows = opOfRows [ row [ SqlValue.Int 2L ]; row [ SqlValue.Int 1L ] ]
+
+    let memoryEmpty =
+        ok (ExtSort.sortRowsWithLimit MemoryBudget.Unlimited () (fun () _ -> DbOk()) cmp (Some -1) memoryRows)
+        |> Op.toArray
+        |> ok
+
+    Assert.Empty memoryEmpty
+
+    // 退避あり（mergeRuns）の負のlimitも空を返し、runを残さない。
+    withDir "extsort-limit-negative" (fun dir ->
+        let spilledRows =
+            opOfRows [ row [ SqlValue.Int 2L ]; row [ SqlValue.Int 1L ]; row [ SqlValue.Int 0L ] ]
+
+        let spilledEmpty =
+            ok (ExtSort.sortRowsWithLimit (sortBudget dir 1L) () (fun () _ -> DbOk()) cmp (Some -1) spilledRows)
+            |> Op.toArray
+            |> ok
+
+        Assert.Empty spilledEmpty
+        assertNoLeftovers dir)
+
+    // 入力Opのエラー。
+    let failing =
+        Op.compute (fun () -> OpStep.OpError(DbError.io (System.IO.IOException "source failed")))
+
+    expectErrorKind
+        ErrorKind.IoError
+        "入力Opのエラー"
+        (ExtSort.sortRowsWithLimit MemoryBudget.Unlimited () (fun () _ -> DbOk()) cmp (Some 3) failing)
+
+    // 行検証のエラー。
+    let checkFailing = opOfRows [ row [ SqlValue.Int 1L ] ]
+
+    expectErrorKind
+        ErrorKind.IoError
+        "行検証のエラー"
+        (ExtSort.sortRowsWithLimit
+            MemoryBudget.Unlimited
+            ()
+            (fun () _ -> DbErr(DbError.io (System.IO.IOException "check failed")))
+            cmp
+            (Some 3)
+            checkFailing)

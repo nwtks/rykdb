@@ -65,3 +65,25 @@ let ``SpillRun.partitionOfKey: 同じキーは同じパーティション、salt
 
     // 8種類のsaltで全部同じパーティションに落ちるのは極端に低確率。
     Assert.True(indices.Length > 1, "salt を変えてもパーティションが変わっていません")
+
+[<Fact>]
+let ``SpillRun.repartitionRun: keyOfのエラーで入力runと書きかけのパーティションを残さない`` () =
+    withDir "spill-repartition-error" (fun dir ->
+        let rows = [| [| SqlValue.Int 1L |]; [| SqlValue.Int 2L |] |]
+
+        let cmp (a: Row) (b: Row) = compare (asInt a.[0]) (asInt b.[0])
+        let path = ok (SpillRun.writeRun (Some dir) "repartition" 0 cmp None rows)
+
+        let keyOf (row: Row) =
+            if asInt row.[0] = 2L then
+                err (DbError.io (System.IO.IOException "key failed"))
+            else
+                Ok [| 0uy |]
+
+        expectErrorKind
+            ErrorKind.IoError
+            "keyOfのエラーがIoErrorになりません"
+            (SpillRun.repartitionRun (Some dir) "repartition-out" 0 SpillRun.Partitions 0UL keyOf path)
+
+        // 入力runも途中まで書いたパーティションも残らない。
+        Assert.Empty(System.IO.Directory.GetFiles dir))

@@ -1933,6 +1933,29 @@ let ``SqlReference: UPDATE / DELETEは索引・主キーの走査で候補を絞
         Assert.Equal<int64>(0L, asInt left.Rows.[0].[0]))
 
 [<Fact>]
+let ``SqlReference: DMLは複合主キー前置と索引INの候補走査を使う`` () =
+    withSession "dml-scan-prefix-in" (fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE t (a INTEGER, b INTEGER, v INTEGER, PRIMARY KEY (a, b))"
+
+        let db2 = exec db1 "CREATE INDEX ix_v ON t (v)"
+        let db3 = exec db2 "INSERT INTO t VALUES (1,1,10),(1,2,20),(2,1,10),(2,2,30)"
+
+        // 複合主キーの前置等値（PkPrefixScan）で a=1 の2行を更新する。
+        let db4, u1 = ok (execSql db3 "UPDATE t SET v = v + 1 WHERE a = 1")
+        Assert.Equal<int>(2, u1.RowsAffected)
+
+        let _, r1 = ok (execSql db4 "SELECT a, b, v FROM t ORDER BY a, b")
+        Assert.Equal<int64 list>([ 11L; 21L; 10L; 30L ], r1.Rows |> Array.toList |> List.map (fun r -> asInt r.[2]))
+
+        // 索引列のIN（IndexInLookup）で2行を削除する。
+        let db5, d1 = ok (execSql db4 "DELETE FROM t WHERE v IN (10, 30)")
+        Assert.Equal<int>(2, d1.RowsAffected)
+
+        let _, r2 = ok (execSql db5 "SELECT a, b, v FROM t ORDER BY a, b")
+        Assert.Equal<int64 list>([ 11L; 21L ], r2.Rows |> Array.toList |> List.map (fun r -> asInt r.[2])))
+
+[<Fact>]
 let ``SqlReference: SELECT * は全列を返す`` () =
     seeded "sel1" (fun db ->
         let _db5, res = ok (execSql db "SELECT * FROM people ORDER BY id")
@@ -6703,3 +6726,143 @@ let ``SqlReference: 相関セミ結合は主キーで引く`` () =
         )
 
         Assert.Equal<int64 array>([| 2L |], idsOf db5 antiSql))
+
+[<Fact>]
+let ``SqlReference: 集合演算のORDER BYは序数で出力列を参照でき範囲外はエラー`` () =
+    withSession "setop-order-ordinal" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 30), (2, 20)"
+        let db3 = exec db2 "CREATE TABLE u (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db4 = exec db3 "INSERT INTO u VALUES (3, 10)"
+
+        let _, rows =
+            ok (execSql db4 "SELECT id, v FROM t UNION ALL SELECT id, v FROM u ORDER BY 2 DESC")
+
+        Assert.Equal<int64 list>([ 30L; 20L; 10L ], rows.Rows |> Array.toList |> List.map (fun r -> asInt r.[1]))
+
+        // 序数が出力列数を超えたらSyntaxError。
+        expectErrorKind
+            ErrorKind.SyntaxError
+            "集合演算ORDER BYの範囲外序数"
+            (execSql db4 "SELECT id, v FROM t UNION ALL SELECT id, v FROM u ORDER BY 3"))
+
+[<Fact>]
+let ``SqlReference: SHOW CREATE TABLEは複合主キー・UNIQUE・外部キーを再現する`` () =
+    withSession "meta-create-constraints" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE p (a INTEGER, b INTEGER, PRIMARY KEY (a, b))"
+
+        let db2 =
+            exec db1 "CREATE TABLE u (id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, UNIQUE (a, b))"
+
+        let db3 =
+            exec
+                db2
+                "CREATE TABLE c (id INTEGER PRIMARY KEY, pa INTEGER, pb INTEGER, FOREIGN KEY (pa, pb) REFERENCES p (a, b))"
+
+        let db4 = exec db3 "CREATE TABLE p1 (id INTEGER PRIMARY KEY)"
+
+        let db5 =
+            exec db4 "CREATE TABLE c1 (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p1)"
+
+        let db6 =
+            exec db5 "CREATE TABLE c2 (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p1 (id))"
+
+        let ddlOf db table =
+            let _, rows = ok (execSql db (sprintf "SHOW CREATE TABLE %s" table))
+            asText rows.Rows.[0].[1]
+
+        let ddlP = ddlOf db6 "p"
+        let ddlU = ddlOf db6 "u"
+        let ddlC = ddlOf db6 "c"
+        let ddlP1 = ddlOf db6 "p1"
+        let ddlC1 = ddlOf db6 "c1"
+        let ddlC2 = ddlOf db6 "c2"
+
+        Assert.Contains("PRIMARY KEY (a, b)", ddlP)
+        Assert.Contains("UNIQUE (a, b)", ddlU)
+        Assert.Contains("FOREIGN KEY (pa, pb) REFERENCES p(a, b)", ddlC)
+        Assert.Contains("pid INTEGER REFERENCES p1", ddlC1)
+        Assert.Contains("REFERENCES p1(id)", ddlC2)
+
+        // 出力したDDLで作り直しても同じ定義になる。
+        let db7 =
+            [ "c2"; "c1"; "c"; "u"; "p1"; "p" ]
+            |> List.fold (fun d table -> exec d (sprintf "DROP TABLE %s" table)) db6
+
+        let db8 =
+            [ ddlP; ddlU; ddlP1; ddlC1; ddlC2; ddlC ]
+            |> List.fold (fun d ddl -> exec d ddl) db7
+
+        Assert.Equal<string>(ddlP, ddlOf db8 "p")
+        Assert.Equal<string>(ddlU, ddlOf db8 "u")
+        Assert.Equal<string>(ddlC, ddlOf db8 "c")
+        Assert.Equal<string>(ddlC1, ddlOf db8 "c1")
+        Assert.Equal<string>(ddlC2, ddlOf db8 "c2"))
+
+[<Fact>]
+let ``SqlReference: 相関サブクエリのdecorrelation対象外はApplyへフォールバックして同結果`` () =
+    // decorrelationの対象外になる形（逆順の等値・非等値相関・残り述語に外側参照・
+    // 非列の集約引数・LIMIT/派生テーブルを含むEXISTS・3枝以上のUNION ALL）でも
+    // 結果がdecorrelation無効時と一致する。
+    let queries =
+        [
+            // 外側キーが左辺、内側キーが右辺。
+            "SELECT o.id, (SELECT SUM(x.v) FROM c AS x WHERE o.id = x.k1) AS s FROM t AS o ORDER BY o.id"
+            // 等値の相関が無い（非等値だけ）。
+            "SELECT o.id, (SELECT SUM(x.v) FROM c AS x WHERE x.v > o.v) AS s FROM t AS o ORDER BY o.id"
+            // 残りの述語に内側と外側が混在する参照がある。
+            "SELECT o.id, (SELECT SUM(x.v) FROM c AS x WHERE x.k1 = o.id AND x.v > o.v) AS s FROM t AS o ORDER BY o.id"
+            // 集約引数が列参照でない（結果型が不明）。
+            "SELECT o.id, (SELECT SUM(x.v + 1) FROM c AS x WHERE x.k1 = o.id) AS s FROM t AS o ORDER BY o.id"
+            // スカラー集約のSELECT DISTINCT（isPlainScalarAggregateの対象外）。
+            "SELECT o.id, (SELECT DISTINCT SUM(x.v) FROM c AS x WHERE x.k1 = o.id) AS s FROM t AS o ORDER BY o.id"
+            // EXISTSの内側にLIMITがある（木にLimitが残る）。
+            "SELECT o.id FROM t AS o WHERE EXISTS (SELECT 1 FROM c AS x WHERE x.k1 = o.id LIMIT 1) ORDER BY o.id"
+            // EXISTSの内側に派生テーブルがある（木にDerivedが残る）。
+            "SELECT o.id FROM t AS o WHERE EXISTS (SELECT 1 FROM (SELECT k1, v FROM c) AS q WHERE q.k1 = o.id) ORDER BY o.id"
+            // 入れ子の相関EXISTS。
+            "SELECT o.id FROM t AS o WHERE EXISTS (SELECT 1 FROM c AS x WHERE x.k1 = o.id AND EXISTS (SELECT 1 FROM d AS y WHERE y.v = x.v)) ORDER BY o.id"
+            // 3枝以上のUNION ALLを含む相関サブクエリ。
+            "SELECT o.id FROM t AS o WHERE EXISTS (SELECT 1 FROM c AS x WHERE x.k1 = o.id UNION ALL SELECT 1 FROM c AS x WHERE x.k1 = o.id AND x.v = 25 UNION ALL SELECT 1 FROM c AS x WHERE x.k1 = o.id AND x.v = 35) ORDER BY o.id"
+        ]
+
+    withDbHost "decorrelation-fallback" (fun host _owner ->
+        let onSession = Session.Create(host, SessionOptions.Default, false)
+
+        let offSession =
+            Session.Create(
+                host,
+                { SessionOptions.Default with
+                    Decorrelate = false
+                },
+                false
+            )
+
+        let seed =
+            [
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+                "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30)"
+                "CREATE TABLE c (id INTEGER PRIMARY KEY, k1 INTEGER, v INTEGER)"
+                "INSERT INTO c VALUES (1, 1, 15), (2, 1, 25), (3, 2, 35)"
+                "CREATE TABLE d (id INTEGER PRIMARY KEY, v INTEGER)"
+                "INSERT INTO d VALUES (1, 15), (2, 25), (3, 35)"
+            ]
+
+        for sql in seed do
+            ok (onSession.Execute sql) |> ignore
+
+        let textOf (s: Session) (sql: string) =
+            let r = ok (s.Execute sql)
+
+            [|
+                yield "cols=" + String.concat "," r.Columns
+                yield "rows=" + string r.Rows.Length
+                for row in r.Rows do
+                    yield row |> Array.map SqlLiteral.toSqlLiteral |> String.concat ","
+            |]
+
+        for sql in queries do
+            let onText = textOf onSession sql
+            Assert.Equal<string array>(onText, textOf offSession sql)
+            // 全問で0行になっていないことを確かめる（比較が無意味にならない）。
+            Assert.True(onText.Length > 2, sprintf "%s の結果が0行です" sql))

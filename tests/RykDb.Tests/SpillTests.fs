@@ -163,3 +163,36 @@ let ``Spill.spool: 存在しないディレクトリはIoError`` () =
         ErrorKind.IoError
         "存在しない退避先が IoError になりません"
         (Spill.spool budget (Op.ofArray (rowsOf [ 1; 2; 3 ] |> Array.ofList)))
+
+[<Fact>]
+let ``Spill.spool: 入力Opのエラーを伝播し書き出し済みrunを消す`` () =
+    withDir "spill-source-error" (fun dir ->
+        let item i = [| SqlValue.Int(int64 i) |]
+
+        let rec source i =
+            if i <= 2 then
+                Op.compute (fun () -> OpStep.OpRow(item i, source (i + 1)))
+            else
+                Op.compute (fun () -> OpStep.OpError(DbError.io (System.IO.IOException "source failed")))
+
+        // Work=1で1行目を書き出した後にOpErrorになる。
+        expectErrorKind ErrorKind.IoError "入力OpのエラーがIoErrorになりません" (Spill.spool (tightBudget dir 1L) (source 1))
+
+        assertNoLeftovers dir)
+
+[<Fact>]
+let ``Spill.spool: 退避先へ書き込めないときはIoErrorを返す`` () =
+    withDir "spill-write-error" (fun dir ->
+        let blocker = System.IO.Path.Combine(dir, "blocker")
+        System.IO.File.WriteAllText(blocker, "x")
+
+        let budget =
+            { MemoryBudget.Default with
+                Work = 1L
+                Directory = Some blocker
+            }
+
+        expectErrorKind
+            ErrorKind.IoError
+            "退避先がファイルなら IoError"
+            (Spill.spool budget (Op.ofArray (rowsOf [ 1; 2; 3 ] |> Array.ofList))))

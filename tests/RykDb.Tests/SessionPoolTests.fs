@@ -1188,3 +1188,52 @@ let ``Session: WithTransactionはbodyのConflictErrorだけを再試行する`` 
             Assert.False(a.InTransaction)
         finally
             a.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: DDL待機中のautocommit DMLはConflictErrorで再試行し上限で返る`` () =
+    withDir "pool-autocommit-ddl-conflict" (fun dir ->
+        let options =
+            { SessionOptions.Default with
+                DdlWaitTimeoutMs = 2000L
+                MaxAutoRetries = 3
+            }
+
+        let pool = ok (SessionPool.OpenWith(dir, options))
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+        let c = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
+            ok (a.Execute "BEGIN") |> ignore
+            ok (a.Execute "UPDATE t SET v = 11 WHERE id = 1") |> ignore
+
+            let ddl = startDedicated (fun () -> b.Execute "CREATE INDEX ix ON t (v)")
+            let mutable waited = 0
+
+            while not (b.Diagnostics().DdlPending) && waited < 200 do
+                System.Threading.Thread.Sleep 10
+                waited <- waited + 10
+
+            Assert.True(b.Diagnostics().DdlPending, "DDLが待機を開始しません")
+
+            // BeginImplicitがConflictErrorを返すのでMaxAutoRetries回再試行して返る。
+            expectErrorKind ErrorKind.ConflictError "DDL待機中のautocommit DML" (c.Execute "INSERT INTO t VALUES (2, 20)")
+
+            ok (a.Execute "COMMIT") |> ignore
+            Assert.True(ddl.Wait 5000, "DDLが完了しません")
+
+            match ddl.Result with
+            | Ok _ -> ()
+            | Error e -> Assert.Fail(sprintf "DDLが失敗しました: %s" (DbError.toDisplayString e))
+
+            Assert.False(b.Diagnostics().DdlPending)
+            // DDL完了後は再試行先のDMLが成功する。
+            ok (c.Execute "INSERT INTO t VALUES (2, 20)") |> ignore
+            Assert.Equal(2L, scalar c "SELECT COUNT(*) FROM t")
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore
+            c.Close() |> ignore
+            pool.Close() |> ignore)

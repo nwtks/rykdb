@@ -573,3 +573,22 @@ let ``末尾再帰: 演算子チェーンを繰り返し解析できる`` () =
 
     for _ in 1..3 do
         Assert.True((parseSelectOk sql).Where.IsSome)
+
+[<Fact>]
+let ``Parser: CASTの型引数と構文エラー`` () =
+    match (parseSelectOk "SELECT CAST(a AS DECIMAL(10, 2)) FROM t").Items with
+    | [ {
+            Expression = Expr.Cast(_, DataType.Decimal)
+        } ] -> ()
+    | other -> failActual "CAST DECIMAL(10, 2) ではない" other
+
+    match (parseSelectOk "SELECT CAST(a AS TEXT(5)) FROM t").Items with
+    | [ {
+            Expression = Expr.Cast(_, DataType.Text)
+        } ] -> ()
+    | other -> failActual "CAST TEXT(5) ではない" other
+
+    // 型名・閉じ括弧・型引数の閉じ括弧が無い場合はSyntaxError。
+    expectErrorKind ErrorKind.SyntaxError "CASTの型名欠落" (parseStatement "SELECT CAST(a AS) FROM t")
+    expectErrorKind ErrorKind.SyntaxError "CASTの閉じ括弧欠落" (parseStatement "SELECT CAST(a AS INTEGER FROM t")
+    expectErrorKind ErrorKind.SyntaxError "CASTの型引数の閉じ括弧欠落" (parseStatement "SELECT CAST(a AS DECIMAL(10, 2 FROM t")

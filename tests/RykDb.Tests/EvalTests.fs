@@ -546,3 +546,45 @@ let ``Eval.matchesWithV: リテラル述語は1000回でも結果を確保しな
     loop 0
     let allocated = System.GC.GetAllocatedBytesForCurrentThread() - before
     Assert.True(allocated < 1_000L, sprintf "1000 回で %d バイト確保しました" allocated)
+
+[<Fact>]
+let ``Eval.eval: DECIMALの減算と符号違いのオーバーフローを扱う`` () =
+    let arith2 op (l: Literal) (r: Literal) =
+        ev [||] (Expr.Binary(op, Expr.Literal l, Expr.Literal r))
+
+    Assert.Equal(SqlValue.Decimal 3.25M, ok (arith2 BinaryOp.Sub (Literal.Decimal 5.5M) (Literal.Decimal 2.25M)))
+
+    expectErrorKind
+        ErrorKind.ConstraintViolation
+        "DECIMAL 加算のオーバーフロー"
+        (arith2 BinaryOp.Add (Literal.Decimal System.Decimal.MaxValue) (Literal.Decimal 1M))
+
+    expectErrorKind
+        ErrorKind.ConstraintViolation
+        "DECIMAL 減算（負側）のオーバーフロー"
+        (arith2 BinaryOp.Sub (Literal.Decimal System.Decimal.MinValue) (Literal.Decimal 1M))
+
+    expectErrorKind
+        ErrorKind.ConstraintViolation
+        "DECIMAL 減算（正側）のオーバーフロー"
+        (arith2 BinaryOp.Sub (Literal.Decimal System.Decimal.MaxValue) (Literal.Decimal -1M))
+
+    // 整数乗算の桁あふれ判定は負符号の組み合わせも検査する。
+    expectErrorKind
+        ErrorKind.ConstraintViolation
+        "整数乗算（正×負）のオーバーフロー"
+        (arith2 BinaryOp.Mul (Literal.Int System.Int64.MaxValue) (Literal.Int -2L))
+
+    expectErrorKind
+        ErrorKind.ConstraintViolation
+        "整数乗算（負×正）のオーバーフロー"
+        (arith2 BinaryOp.Mul (Literal.Int System.Int64.MinValue) (Literal.Int 2L))
+
+    expectErrorKind
+        ErrorKind.ConstraintViolation
+        "整数乗算（負×負）のオーバーフロー"
+        (arith2 BinaryOp.Mul (Literal.Int System.Int64.MinValue) (Literal.Int -1L))
+
+    match ok (arith2 BinaryOp.Mul (Literal.Decimal -2M) (Literal.Decimal 3M)) with
+    | SqlValue.Decimal r -> Assert.Equal(-6M, r)
+    | v -> failActual "DECIMAL ではありません" v

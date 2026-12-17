@@ -78,3 +78,50 @@ let ``結合: INのキーで引くマーク結合は3値のマーカーを返す
     withDir "mark-join-keyed-spill" (fun dir ->
         Assert.Equal<string array>(expected, markers (tightBudget dir 1L))
         assertNoLeftovers dir)
+
+[<Fact>]
+let ``結合: キー無しマーク結合は右が退避しても同じマーカーを返す`` () =
+    let markerOf (v: SqlValue) =
+        match v with
+        | SqlValue.Bool b -> if b then "TRUE" else "FALSE"
+        | SqlValue.Null -> "NULL"
+        | other -> failwithf "BOOLEAN ではありません: %A" other
+
+    // キー等値を持たないEXISTS相当（非等値相関のみ）。
+    let whereOn = Expr.Binary(BinaryOp.Gt, lcol, rcol)
+
+    let leftRows =
+        [| [| SqlValue.Int 1L |]; [| SqlValue.Int 3L |]; [| SqlValue.Int 5L |] |]
+
+    let rightRows = [| [| SqlValue.Int 2L |]; [| SqlValue.Int 4L |] |]
+
+    let markers (budget: MemoryBudget) =
+        let rows =
+            ok (
+                Op.toArray (
+                    ok (
+                        OpsJoinMark.markJoin
+                            {
+                                Budget = budget
+                                LeftSchema = leftSchema
+                                Left = Op.ofArray leftRows
+                                RightSchema = rightSchema
+                                Right = Op.ofArray rightRows
+                                WhereOn = whereOn
+                                KeyOn = None
+                                NullKey = None
+                            }
+                    )
+                )
+            )
+
+        rows |> Array.map (fun row -> markerOf row.[1])
+
+    // 1>2=false, 3>2/4=true, 5>2/4=true
+    let expected = [| "FALSE"; "TRUE"; "TRUE" |]
+    Assert.Equal<string array>(expected, markers MemoryBudget.Unlimited)
+
+    // 右が退避した場合はブロック単位の入れ子ループで同じ結果になる。
+    withDir "mark-join-nested-spill" (fun dir ->
+        Assert.Equal<string array>(expected, markers (tightBudget dir 1L))
+        assertNoLeftovers dir)

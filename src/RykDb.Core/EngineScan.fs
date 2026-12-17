@@ -433,7 +433,7 @@ module internal EngineScan =
                     SstMerge.dispose rest
                     ret None
                 else
-                    match drainKey key visible (Some first) rest with
+                    match drainKey key visible (betterVisible visible None first) rest with
                     | Error e -> err e
                     | Ok(best, merge') ->
                         let emitted =

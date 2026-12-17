@@ -484,3 +484,98 @@ let ``末尾再帰: 50000段の集約引式でも正規化キーを作れる`` (
     let aggs = [ (AggFunc.Count, false, false, deep) ]
     let r = [| SqlValue.Int 1L |]
     Assert.True(okV ((ok (UnlimitedOps.havingFilter [] aggs (Expr.Literal(Literal.Bool true)))) r))
+
+[<Fact>]
+let ``集約: 未知の列は行が0件でも演算子の構築時にError`` () =
+    // 入力が0行だと集約引式は一度も評価されない。
+    // 列解決は構築時に検査し、行数に依存せずNameErrorにする。
+    expectErrorKind
+        ErrorKind.NameError
+        "aggregate が OK になっています"
+        (UnlimitedOps.aggregate schema2 [ col "nope" ] [ (AggFunc.Count, true, false, Expr.Star) ] Op.Empty)
+
+[<Fact>]
+let ``集約: AggExprの正規化キーはすべての式種別と値型を区別する`` () =
+    let tcol name =
+        Expr.Column { Qualifier = Some "t"; Name = name }
+
+    let lit l = Expr.Literal l
+    let v x = Expr.Value x
+
+    let membership: Membership =
+        {
+            Id = "set1"
+            Count = 2
+            HasNull = false
+            Contains = (fun _ -> DbOk TruthValue.True)
+            Release = (fun () -> ())
+        }
+
+    let groupBy =
+        [
+            tcol "a"
+            Expr.Name "a"
+            Expr.Star
+            Expr.QualifiedStar "t"
+            Expr.Unary(UnaryOp.Neg, tcol "a")
+            Expr.IsNull(tcol "a", false)
+            Expr.IsNull(tcol "a", true)
+            Expr.IsTruth(tcol "a", TruthValue.True, false)
+            Expr.IsTruth(tcol "a", TruthValue.False, true)
+            Expr.Between(tcol "a", lit (Literal.Int 0L), lit (Literal.Int 10L), false)
+            Expr.Between(tcol "a", lit (Literal.Int 0L), lit (Literal.Int 10L), true)
+            Expr.InList(tcol "a", [ lit (Literal.Int 1L); lit (Literal.Int 2L) ], false)
+            Expr.InList(tcol "a", [], true)
+            Expr.Like(tcol "a", lit (Literal.String "x%"), false, None)
+            Expr.Like(tcol "a", lit (Literal.String "x%"), true, Some(tcol "b"))
+            Expr.Case(
+                [ (tcol "a", lit (Literal.Int 1L)); (tcol "b", lit (Literal.Int 2L)) ],
+                Some(lit (Literal.Int 0L))
+            )
+            Expr.Case([ (tcol "a", lit (Literal.Int 1L)) ], None)
+            Expr.FuncCall("UPPER", [ tcol "a" ])
+            Expr.FuncCall("NOW", [])
+            Expr.Cast(tcol "a", DataType.Text)
+            Expr.InSet(tcol "a", membership, false)
+            Expr.InSet(tcol "a", membership, true)
+            Expr.Default
+            // 実数と特殊値、および値型ごとのキー。
+            Expr.Binary(BinaryOp.Add, tcol "a", lit (Literal.Real 2.0))
+            Expr.Binary(BinaryOp.Add, tcol "a", lit (Literal.Real System.Double.NaN))
+            Expr.Binary(BinaryOp.Add, tcol "a", lit (Literal.Real System.Double.PositiveInfinity))
+            Expr.Binary(BinaryOp.Add, tcol "a", lit (Literal.Real System.Double.NegativeInfinity))
+            Expr.Binary(BinaryOp.Add, tcol "a", lit (Literal.Real -0.0))
+            Expr.Binary(BinaryOp.Add, tcol "a", lit (Literal.Decimal 1.5M))
+            Expr.Binary(BinaryOp.Add, tcol "a", lit (Literal.String "it's"))
+            Expr.Binary(BinaryOp.Add, tcol "a", lit (Literal.Blob [| 1uy |]))
+            Expr.Binary(BinaryOp.Add, tcol "a", v (SqlValue.Date(System.DateOnly(2026, 12, 17))))
+            Expr.Binary(
+                BinaryOp.Add,
+                tcol "a",
+                v (SqlValue.Timestamp(System.DateTimeOffset(2026, 12, 17, 1, 2, 3, System.TimeSpan.Zero)))
+            )
+            Expr.Binary(
+                BinaryOp.Add,
+                tcol "a",
+                v (SqlValue.Uuid(System.Guid.Parse "01234567-89ab-cdef-0123-456789abcdef"))
+            )
+            Expr.Binary(BinaryOp.Add, tcol "a", v SqlValue.Unloaded)
+        ]
+
+    let aggs =
+        [
+            (AggFunc.Count, false, false, Expr.Star)
+            (AggFunc.Sum, false, true, tcol "a")
+        ]
+
+    let exprs =
+        [
+            Expr.AggCall(AggFunc.Count, false, Expr.Star)
+            Expr.AggCall(AggFunc.Sum, true, tcol "a")
+            Expr.Name "COUNT(*)"
+            tcol "a"
+            Expr.Binary(BinaryOp.Add, tcol "a", lit (Literal.Int 1L))
+        ]
+
+    let _, slotExprs = ok (AggExpr.prepareAggExprs groupBy aggs exprs)
+    Assert.Equal<int>(exprs.Length, slotExprs.Length)

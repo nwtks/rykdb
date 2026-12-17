@@ -345,3 +345,97 @@ let ``Manifest: ランダムなVersionEditを追記して再オープンして�
             files |> List.map _.FileNumber |> List.sort
 
         Assert.Equal<int64 list>(numbersOf expected, numbersOf (Version.allFiles v2)))
+
+[<Fact>]
+let ``Manifest: 改行なしの書きかけ末尾へ追記すると完全な行まで切り詰める`` () =
+    withDir "manifest-torn-append" (fun dir ->
+        let v0, mn = ok (Manifest.openVerified dir)
+        let v1 = applyEdit dir mn v0 (VersionEdit.addFile (fmd 1L 0 100 199))
+        let path = System.IO.Path.Combine(dir, "MANIFEST-000001")
+        // 書き込みが途中で切れた末尾（改行なし）を模擬する。
+        System.IO.File.AppendAllText(path, "PARTIAL-WRITE-WITHOUT-NEWLINE")
+
+        // appendは不完全な末尾を切り詰めてから追記する。
+        let v2 = applyEdit dir mn v1 (VersionEdit.addFile (fmd 2L 0 200 299))
+        Assert.Equal<int array>([| 2; 0; 0; 0; 0; 0; 0 |], levelCounts v2)
+        let text = System.IO.File.ReadAllText path
+        Assert.DoesNotContain("PARTIAL-WRITE-WITHOUT-NEWLINE", text)
+
+        let reopened, _ = ok (Manifest.openVerified dir)
+        Assert.Equal<int array>([| 2; 0; 0; 0; 0; 0; 0 |], levelCounts reopened))
+
+[<Fact>]
+let ``Manifest: collectGarbageは保持数を超えたMANIFESTと未参照SSTableだけを削除する`` () =
+    withDir "manifest-gc" (fun dir ->
+        let v0, m1 = ok (Manifest.openVerified dir)
+        let f10 = fmd 10L 0 1 2
+        let f11 = fmd 11L 0 3 4
+        let f12 = fmd 12L 0 5 6
+
+        for num in [ 10L; 11L; 12L; 13L ] do
+            System.IO.File.WriteAllBytes(FileMetaData.path dir num, [| 0uy |])
+
+        let forceRotation (manifestNumber: ManifestNumber) =
+            let path = System.IO.Path.Combine(dir, sprintf "MANIFEST-%06d" manifestNumber)
+
+            System.IO.File.AppendAllText(path, System.String('\n', 4 * 1024 * 1024))
+
+        let applyTracked (mn: ManifestNumber) (v: Version) (edit: VersionEdit) =
+            match Manifest.logAndApplyWithOutcome dir mn v edit with
+            | ManifestApplyResult.Applied(next, nextMn) ->
+                touchFiles dir edit
+                next, nextMn
+            | ManifestApplyResult.NotApplied e
+            | ManifestApplyResult.Unknown e ->
+                Assert.Fail(DbError.toDisplayString e)
+                v, mn
+
+        let v1, m1' = applyTracked m1 v0 (VersionEdit.addFile f10)
+        Assert.Equal<ManifestNumber>(m1, m1')
+        forceRotation m1
+        let v2, m2 = applyTracked m1 v1 (VersionEdit.addFile f11)
+        Assert.NotEqual<ManifestNumber>(m1, m2)
+        forceRotation m2
+        let v3, m3 = applyTracked m2 v2 (VersionEdit.addFile f12)
+        forceRotation m3
+
+        let v4, m4 =
+            applyTracked
+                m3
+                v3
+                {
+                    AddedFiles = []
+                    DeletedFiles = [ f10 ]
+                }
+
+        forceRotation m4
+
+        let _, m5 =
+            applyTracked
+                m4
+                v4
+                {
+                    AddedFiles = []
+                    DeletedFiles = [ f12 ]
+                }
+
+        // 保持数を2にすると、新しいm5・m4だけが残る。
+        Manifest.collectGarbageWithSync dir m5 2 (BclStorageSync.Instance :> IStorageSync)
+
+        let manifestExists (n: ManifestNumber) =
+            System.IO.File.Exists(System.IO.Path.Combine(dir, sprintf "MANIFEST-%06d" n))
+
+        Assert.False(manifestExists m1)
+        Assert.False(manifestExists m2)
+        Assert.False(manifestExists m3)
+        Assert.True(manifestExists m4)
+        Assert.True(manifestExists m5)
+
+        // f10はどの保持MANIFESTからも参照されないので削除する。
+        Assert.False(System.IO.File.Exists(FileMetaData.path dir 10L))
+        // f11は含まれる。
+        Assert.True(System.IO.File.Exists(FileMetaData.path dir 11L))
+        // f12は古いm4から参照されるので残す。
+        Assert.True(System.IO.File.Exists(FileMetaData.path dir 12L))
+        // f13はどのMANIFESTからも参照されない真の孤児なので触らない。
+        Assert.True(System.IO.File.Exists(FileMetaData.path dir 13L)))

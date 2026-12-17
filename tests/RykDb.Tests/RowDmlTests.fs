@@ -468,3 +468,153 @@ let ``RowDml.scanByIndexRange: 削除した行の索引エントリを残さず�
         let ids = rows |> Array.toList |> List.map (fun r -> asInt r.[0])
         Assert.Equal<int64 list>([ 10L; 25L; 30L ], ages)
         Assert.Equal<int64 list>([ 1L; 4L; 3L ], ids))
+
+[<Fact>]
+let ``RowDml.scanByPrimaryKeyDesc: transactionの更新・削除・挿入をキー降順でマージする`` () =
+    withStore "dml-desc-txn" (fun store ->
+        let mgr = TransactionManager.create ()
+        let _, txn0 = ok (TransactionManager.beginTxnChecked mgr)
+
+        let txn0 =
+            [ 2; 4; 6; 8; 10 ]
+            |> List.fold
+                (fun t i ->
+                    insertRow store usersWithEmailIndex t (rowOf i (sprintf "u%d@example.com" i) i)
+                    |> ok)
+                txn0
+
+        commitInto store 1UL txn0
+
+        let _, txn1 = ok (TransactionManager.beginTxnChecked mgr)
+
+        let txn1 =
+            updateRow store usersWithEmailIndex txn1 (rowOf 4 "u4@example.com" 4) (rowOf 4 "u4@example.com" 44)
+            |> ok
+
+        let txn1 =
+            deleteRow store usersWithEmailIndex txn1 (rowOf 6 "u6@example.com" 6) |> ok
+
+        let txn1 =
+            [ 1; 5; 12 ]
+            |> List.fold
+                (fun t i ->
+                    insertRow store usersWithEmailIndex t (rowOf i (sprintf "u%d@example.com" i) i)
+                    |> ok)
+                txn1
+
+        // 店に無いキーの削除スロット（tombstone）も降順マージで飛ばす。
+        let txn1 = Transaction.remove usersWithEmailIndex.Storage (intKey 9) txn1
+
+        let desc lower upper limit =
+            RowDml.scanByPrimaryKeyDescWithTxnMask
+                store
+                usersWithEmailIndex
+                lower
+                upper
+                limit
+                (allTrue usersWithEmailIndex)
+                None
+                None
+                txn1
+            |> ok
+            |> Op.toArray
+            |> ok
+            |> Array.toList
+            |> List.map (fun r -> asInt r.[0], asInt r.[2])
+
+        Assert.Equal<(int64 * int64) list>(
+            [ (12L, 12L); (10L, 10L); (8L, 8L); (5L, 5L); (4L, 44L); (2L, 2L); (1L, 1L) ],
+            desc None None 0
+        )
+
+        // limitに達したら走査を閉じて打ち切る。
+        Assert.Equal<(int64 * int64) list>([ (12L, 12L); (10L, 10L); (8L, 8L) ], desc None None 3)
+
+        // 両端包含の範囲 [4, 8] を降順で返す。
+        Assert.Equal<(int64 * int64) list>(
+            [ (8L, 8L); (5L, 5L); (4L, 44L) ],
+            desc (Some [| SqlValue.Int 4L |]) (Some [| SqlValue.Int 8L |]) 0
+        ))
+
+[<Fact>]
+let ``RowDml.scanByPrimaryKeyDesc: storeが空でもtransactionの書き込みだけを降順で返す`` () =
+    withStore "dml-desc-slots-only" (fun store ->
+        let _, txn = ok (TransactionManager.beginTxnChecked (TransactionManager.create ()))
+        let txn = insertRow store usersWithEmailIndex txn (rowOf 3 "u3@example.com" 3) |> ok
+        let txn = insertRow store usersWithEmailIndex txn (rowOf 1 "u1@example.com" 1) |> ok
+        let txn = Transaction.remove usersWithEmailIndex.Storage (intKey 2) txn
+
+        let rows =
+            RowDml.scanByPrimaryKeyDescWithTxnMask
+                store
+                usersWithEmailIndex
+                None
+                None
+                0
+                (allTrue usersWithEmailIndex)
+                None
+                None
+                txn
+            |> ok
+            |> Op.toArray
+            |> ok
+
+        let ids = rows |> Array.toList |> List.map (fun r -> asInt r.[0])
+        Assert.Equal<int64 list>([ 3L; 1L ], ids))
+
+[<Fact>]
+let ``RowDml.scanByIndexDesc: transactionの索引書き込みもキー降順でマージする`` () =
+    withStore "dml-index-desc-txn" (fun store ->
+        let mgr = TransactionManager.create ()
+        let _, txn0 = ok (TransactionManager.beginTxnChecked mgr)
+
+        let txn0 =
+            [ 1, 10; 2, 20; 3, 30 ]
+            |> List.fold
+                (fun t (id, age) ->
+                    insertRow store usersWithAgeIndex t (rowOf id (sprintf "u%d@example.com" id) age)
+                    |> ok)
+                txn0
+
+        commitInto store 1UL txn0
+
+        let _, txn1 = ok (TransactionManager.beginTxnChecked mgr)
+
+        let txn1 =
+            updateRow store usersWithAgeIndex txn1 (rowOf 2 "u2@example.com" 20) (rowOf 2 "u2@example.com" 25)
+            |> ok
+
+        let txn1 =
+            deleteRow store usersWithAgeIndex txn1 (rowOf 3 "u3@example.com" 30) |> ok
+
+        let txn1 =
+            insertRow store usersWithAgeIndex txn1 (rowOf 4 "u4@example.com" 15) |> ok
+
+        let txn1 =
+            insertRow store usersWithAgeIndex txn1 (rowOf 5 "u5@example.com" 20) |> ok
+
+        let desc lower upper limit =
+            RowDml.scanByIndexDescWithTxnMask
+                store
+                usersWithAgeIndex
+                ageIndex
+                lower
+                upper
+                limit
+                (allTrue usersWithAgeIndex)
+                None
+                None
+                txn1
+            |> ok
+            |> Op.toArray
+            |> ok
+            |> Array.toList
+            |> List.map (fun r -> asInt r.[0], asInt r.[2])
+
+        Assert.Equal<(int64 * int64) list>([ (2L, 25L); (5L, 20L); (4L, 15L); (1L, 10L) ], desc None None 0)
+        Assert.Equal<(int64 * int64) list>([ (2L, 25L); (5L, 20L) ], desc None None 2)
+        // 索引値の範囲 [15, 25] を降順で返す。
+        Assert.Equal<(int64 * int64) list>(
+            [ (2L, 25L); (5L, 20L); (4L, 15L) ],
+            desc (Some [| SqlValue.Int 15L |]) (Some [| SqlValue.Int 25L |]) 0
+        ))

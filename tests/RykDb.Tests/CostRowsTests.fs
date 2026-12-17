@@ -652,3 +652,43 @@ let ``CostRows.estimateRowsWith: 算術式のNDVでGROUP BYとDISTINCTを上限�
     // 0..10000 を 10000 で割ると2通り。
     let divided = Expr.Binary(BinaryOp.Div, v, Expr.Literal(Literal.Int 10000L))
     Assert.Equal(2.0, CostRows.estimateRowsWith statsOf (Logical.Aggregate([ divided ], [], scan)))
+
+[<Fact>]
+let ``CostRows.estimateRowsWith: 0行の子のGROUP BY / DISTINCTと空の集合演算は0行`` () =
+    let statsOf name =
+        if name = "empty" then Some emptyStats else None
+
+    let scan = Logical.Scan("empty", ScanMethod.SeqScan)
+
+    let e =
+        Expr.Column
+            {
+                Qualifier = Some "empty"
+                Name = "id"
+            }
+
+    let agg =
+        Logical.Aggregate([ e ], [ (AggFunc.Count, false, false, Expr.Star) ], scan)
+
+    Assert.Equal(0.0, CostRows.estimateRowsWith statsOf agg)
+    Assert.Equal(0.0, CostRows.estimateRowsWith statsOf (Logical.Distinct scan))
+    // 枝が0本の集合演算は0行。
+    Assert.Equal(0.0, CostRows.estimateRowsWith statsOf (Logical.SetOp(SetOperationKind.UnionAll, [])))
+
+    // 統計が無いGROUP BYは子の行数をそのまま使う。
+    let unknownScan = Logical.Scan("unknown", ScanMethod.SeqScan)
+
+    let unknownAgg =
+        Logical.Aggregate(
+            [
+                Expr.Column
+                    {
+                        Qualifier = Some "unknown"
+                        Name = "id"
+                    }
+            ],
+            [ (AggFunc.Count, false, false, Expr.Star) ],
+            unknownScan
+        )
+
+    Assert.Equal(1000.0, CostRows.estimateRowsWith (fun _ -> None) unknownAgg)

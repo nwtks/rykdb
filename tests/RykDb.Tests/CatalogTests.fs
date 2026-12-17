@@ -406,3 +406,77 @@ let ``Catalog.load: 壊れた定義はエラー`` () =
             )
 
         expectError "壊れた索引定義を読めてしまう" (Catalog.load store))
+
+[<Fact>]
+let ``Catalog.save / load: すべての型のDEFAULT値が永続化形式で往復する`` () =
+    withStore "cat-default-all-types" (fun store ->
+        let valueCol name dt value =
+            { col name dt with
+                Constraint =
+                    { ColumnConstraint.Empty with
+                        Default = Some(Expr.Value value)
+                    }
+            }
+
+        let ts = System.DateTimeOffset(2026, 12, 17, 1, 2, 3, System.TimeSpan.Zero)
+
+        let defn =
+            {
+                Name = "t"
+                Columns =
+                    [
+                        pkCol "id" DataType.Integer
+                        valueCol "b" DataType.Boolean (SqlValue.Bool true)
+                        valueCol "bl" DataType.Blob (SqlValue.Blob [| 0x01uy; 0xABuy |])
+                        valueCol "d" DataType.Date (SqlValue.Date(System.DateOnly(2026, 12, 17)))
+                        valueCol "ts" DataType.Timestamp (SqlValue.Timestamp ts)
+                        valueCol "dec" DataType.Decimal (SqlValue.Decimal 1.25M)
+
+                        valueCol
+                            "u"
+                            DataType.Uuid
+                            (SqlValue.Uuid(System.Guid.Parse "01234567-89ab-cdef-0123-456789abcdef"))
+
+                        valueCol "rn" DataType.Real (SqlValue.Real System.Double.NaN)
+                        valueCol "rp" DataType.Real (SqlValue.Real System.Double.PositiveInfinity)
+                        valueCol "rm" DataType.Real (SqlValue.Real System.Double.NegativeInfinity)
+                        valueCol "r2" DataType.Real (SqlValue.Real 2.0)
+                        valueCol "n" DataType.Integer SqlValue.Null
+                    ]
+                PrimaryKeyColumns = [ "id" ]
+                ForeignKeys = []
+                StorageName = None
+            }
+
+        // 永続化形式は再パースで型が変わらない表記を使う。
+        let persistentOf (v: SqlValue) = Expr.toPersistentString (Expr.Value v)
+        Assert.Equal<string>("TRUE", persistentOf (SqlValue.Bool true))
+        Assert.Equal<string>("X'01AB'", persistentOf (SqlValue.Blob [| 0x01uy; 0xABuy |]))
+        Assert.Equal<string>("CAST('2026-12-17' AS DATE)", persistentOf (SqlValue.Date(System.DateOnly(2026, 12, 17))))
+        Assert.Equal<string>("CAST('2026-12-17T01:02:03.0000000Z' AS TIMESTAMP)", persistentOf (SqlValue.Timestamp ts))
+        Assert.Equal<string>("CAST('1.25' AS DECIMAL)", persistentOf (SqlValue.Decimal 1.25M))
+
+        Assert.Equal<string>(
+            "CAST('01234567-89ab-cdef-0123-456789abcdef' AS UUID)",
+            persistentOf (SqlValue.Uuid(System.Guid.Parse "01234567-89ab-cdef-0123-456789abcdef"))
+        )
+
+        Assert.Equal<string>("CAST('NaN' AS REAL)", persistentOf (SqlValue.Real System.Double.NaN))
+        Assert.Equal<string>("CAST('Infinity' AS REAL)", persistentOf (SqlValue.Real System.Double.PositiveInfinity))
+        Assert.Equal<string>("CAST('-Infinity' AS REAL)", persistentOf (SqlValue.Real System.Double.NegativeInfinity))
+        Assert.Equal<string>("2.0", persistentOf (SqlValue.Real 2.0))
+        Assert.Equal<string>("NULL", persistentOf SqlValue.Null)
+
+        let c = Catalog.addTable defn Catalog.Empty
+        let store = ok (Catalog.saveWith false store Catalog.Empty c)
+        let loaded = ok (Catalog.load store)
+
+        match Catalog.findTable "t" loaded with
+        | None -> Assert.Fail "テーブルが読み込まれていません"
+        | Some t ->
+            let persistentDefaults columns =
+                columns
+                |> List.tail
+                |> List.map (fun col -> col.Constraint.Default |> Option.map Expr.toPersistentString)
+
+            Assert.Equal<string option list>(persistentDefaults defn.Columns, persistentDefaults t.Columns))

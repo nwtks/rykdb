@@ -240,3 +240,38 @@ let ``CommitDurability: syncが例外を投げてもFailedになりAwaitが止�
 
     // 失敗状態の Await は待たずに同じエラーを返す。
     expectError "失敗状態のAwaitが成功しました" (durable.Await failed)
+
+[<Fact>]
+let ``CommitDurability: Full以外のRecoverは何もしない`` () =
+    let normal =
+        CommitDurability((fun _ -> failwith "NormalのRecoverは同期しない"), durabilityMode = DurabilityMode.Normal)
+
+    ok (normal.Recover())
+
+    let off =
+        CommitDurability((fun _ -> failwith "OffのRecoverは同期しない"), durabilityMode = DurabilityMode.Off)
+
+    ok (off.Recover())
+
+[<Fact>]
+let ``CommitDurability: Recoverの同期も失敗したらFailedのまま次のRecoverで回復する`` () =
+    let mutable failSync = true
+
+    let durable =
+        CommitDurability(fun _ ->
+            if failSync then
+                err (DbError.io (System.IO.IOException "fsync failed"))
+            else
+                ret ())
+
+    let failed = pos 80L 10
+    durable.Register failed
+    expectError "最初のfsyncは失敗する" (durable.Await failed)
+    expectError "Recover中のfsyncも失敗する" (durable.Recover())
+    Assert.True durable.Failure.IsSome
+
+    failSync <- false
+    ok (durable.Recover())
+    Assert.True durable.Failure.IsNone
+    // 失敗状態でも位置は保たれているので、回復後は同じ位置まで待てる。
+    ok (durable.Await failed)

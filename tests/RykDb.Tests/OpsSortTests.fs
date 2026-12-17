@@ -251,3 +251,15 @@ let ``sortBy: 集約後の行を集約呼び出し・GROUP BY式で並べ替え�
         ErrorKind.NameError
         "集約後に存在しない列を ORDER BY しても OK になっています"
         (OpsSort.sortBy MemoryBudget.Unlimited schema2 groupBy aggs unknown None op)
+
+[<Fact>]
+let ``sortBy: 未知の列は行が0件でも演算子の構築時にError`` () =
+    // 入力が0行だとキーは一度も評価されない。
+    // 列解決は構築時に検査し、行数に依存せずNameErrorにする。
+    let sortKey =
+        {
+            Expression = col "nope"
+            Direction = SortDirection.Ascending
+        }
+
+    expectErrorKind ErrorKind.NameError "sortBy が OK になっています" (UnlimitedOps.sortBy schema2 [ sortKey ] Op.Empty)

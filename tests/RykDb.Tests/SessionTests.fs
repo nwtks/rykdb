@@ -2264,3 +2264,207 @@ let ``Session: バッチ索引fetchは64行を超える候補も処理する`` (
         let result = ok (session.Execute "SELECT MIN(v), MAX(v) FROM t WHERE k = 1")
         Assert.Equal<int64>(101L, asInt result.Rows.[0].[0])
         Assert.Equal<int64>(177L, asInt result.Rows.[0].[1]))
+
+/// 書き込み失敗とSeqNo高水位を切り替えるフラグ。
+type private EngineFault() =
+    member val FailWrites = false with get, set
+    member val SeqHigh = false with get, set
+
+/// 書き込み失敗やSeqNo上限を注入できるエンジン。
+type private FaultedEngine(fault: EngineFault, inner: IStorageEngine) =
+    interface IStorageEngine with
+        member _.NextSeqNo =
+            if fault.SeqHigh then
+                System.UInt64.MaxValue
+            else
+                inner.NextSeqNo
+
+        member _.LastSeqNo =
+            if fault.SeqHigh then
+                System.UInt64.MaxValue - 1UL
+            else
+                inner.LastSeqNo
+
+        member _.ActiveSnapshot = inner.ActiveSnapshot
+        member _.PublishedState = inner.PublishedState
+        member _.WalState = inner.WalState
+        member _.LastFlushError = inner.LastFlushError
+        member _.Diagnostics = inner.Diagnostics
+        member _.SyncBackend = inner.SyncBackend
+        member _.BackgroundFlushEnabled = inner.BackgroundFlushEnabled
+        member _.SyncWal position = inner.SyncWal position
+        member _.Verify() = inner.Verify()
+
+        member _.FlushNow allocate =
+            inner.FlushNow allocate
+            |> Result.map (fun (next, error) -> FaultedEngine(fault, next) :> IStorageEngine, error)
+
+        member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
+        member _.GetManyMasked keys mask visible = inner.GetManyMasked keys mask visible
+
+        member _.ScanAtValues startKey limit visible needsValues =
+            inner.ScanAtValues startKey limit visible needsValues
+
+        member _.ScanAtMasked startKey limit mask visible =
+            inner.ScanAtMasked startKey limit mask visible
+
+        member _.ScanDescValues startKey endKey limit visible needsValues =
+            inner.ScanDescValues startKey endKey limit visible needsValues
+
+        member _.ScanDescMasked startKey endKey limit mask visible =
+            inner.ScanDescMasked startKey endKey limit mask visible
+
+        member _.WriteBatch entries =
+            if fault.FailWrites then
+                err (DbError.io (System.IO.IOException "injected write failure"))
+            else
+                inner.WriteBatch entries
+                |> Result.map (fun next -> FaultedEngine(fault, next) :> IStorageEngine)
+
+        member _.WriteBatchDeferred entries =
+            if fault.FailWrites then
+                err (DbError.io (System.IO.IOException "injected write failure"))
+            else
+                inner.WriteBatchDeferred entries
+                |> Result.map (fun next -> FaultedEngine(fault, next) :> IStorageEngine)
+
+        member _.WithNextSeqNo next =
+            FaultedEngine(fault, inner.WithNextSeqNo next) :> IStorageEngine
+
+        member _.WithActiveSnapshot snapshot =
+            FaultedEngine(fault, inner.WithActiveSnapshot snapshot) :> IStorageEngine
+
+        member _.WithHostState state =
+            FaultedEngine(fault, inner.WithHostState state) :> IStorageEngine
+
+        member _.FlushIfNeeded allocate =
+            inner.FlushIfNeeded allocate
+            |> Result.map (fun (next, flushed) -> FaultedEngine(fault, next) :> IStorageEngine, flushed)
+
+        member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
+
+        member _.MaybeFlush() =
+            inner.MaybeFlush()
+            |> Result.map (fun (next, error) -> FaultedEngine(fault, next) :> IStorageEngine, error)
+
+        member _.Close() = inner.Close()
+
+/// 障害注入エンジンの上にSessionを組み立てる。
+let private withFaultedSession (_tag: string) (f: Session -> EngineFault -> unit) =
+    let fault = EngineFault()
+    let root = "mem:" + System.Guid.NewGuid().ToString "N"
+
+    let store =
+        openStoreWith "" (FaultedEngine(fault, memoryEngine ()) :> IStorageEngine)
+
+    let session = ok (Session.OpenWithStore(root, SessionOptions.Default, store))
+
+    try
+        f session fault
+    finally
+        session.Close() |> ignore
+
+[<Fact>]
+let ``Session: autocommit DMLのcommitがI/Oエラーならrollbackしてエラーを返す`` () =
+    withFaultedSession "autocommit-commit-error" (fun session fault ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (session.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
+        fault.FailWrites <- true
+        expectErrorKind ErrorKind.IoError "commitのI/Oエラー" (session.Execute "UPDATE t SET v = 20 WHERE id = 1")
+        Assert.False session.InTransaction
+        fault.FailWrites <- false
+        Assert.Equal(10L, scalar session "SELECT v FROM t WHERE id = 1")
+        // 障害解消後は通常どおり更新できる。
+        ok (session.Execute "UPDATE t SET v = 20 WHERE id = 1") |> ignore
+        Assert.Equal(20L, scalar session "SELECT v FROM t WHERE id = 1"))
+
+[<Fact>]
+let ``Session: autocommit DMLのcommitがCapacityErrorなら再試行せずrollbackする`` () =
+    withFaultedSession "autocommit-commit-capacity" (fun session fault ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (session.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
+        fault.SeqHigh <- true
+        expectErrorKind ErrorKind.CapacityError "SeqNo枯渇のcommit" (session.Execute "UPDATE t SET v = 20 WHERE id = 1")
+        Assert.False session.InTransaction
+        fault.SeqHigh <- false
+        Assert.Equal(10L, scalar session "SELECT v FROM t WHERE id = 1")
+        ok (session.Execute "UPDATE t SET v = 20 WHERE id = 1") |> ignore
+        Assert.Equal(20L, scalar session "SELECT v FROM t WHERE id = 1"))
+
+[<Fact>]
+let ``Session: ALTER TABLE ADD COLUMNは走査中のキャンセルでCancelledになり行を変えない`` () =
+    withGatedSession "alter-cancel-mid-scan" (fun session gates ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (session.Execute "INSERT INTO t VALUES (1, 10), (2, 20)") |> ignore
+        gates.BlockScans()
+        use cts = new System.Threading.CancellationTokenSource()
+
+        let alter =
+            startDedicated (fun () -> session.Execute("ALTER TABLE t ADD COLUMN c INTEGER", cts.Token))
+
+        Assert.True(gates.ScanEntered.Wait 5000, "ALTERの走査が始まりません")
+        cts.Cancel()
+        gates.ResumeScans()
+        Assert.True(alter.Wait 10000, "ALTERが終わりません")
+
+        match alter.Result with
+        | Error e -> Assert.Equal<ErrorKind>(ErrorKind.Cancelled, e.Kind)
+        | Ok _ -> Assert.Fail "キャンセルされずにALTER TABLEが完了しました"
+
+        // 行もスキーマも変わらない。
+        Assert.Equal(2, (ok (session.Execute "DESCRIBE t")).Rows.Length)
+        Assert.Equal(2L, scalar session "SELECT COUNT(*) FROM t"))
+
+[<Fact>]
+let ``Session: ALTER COLUMN SET NOT NULLは走査中のキャンセルでCancelledになる`` () =
+    withGatedSession "alter-set-not-null-cancel" (fun session gates ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (session.Execute "INSERT INTO t VALUES (1, 10), (2, 20)") |> ignore
+        gates.BlockScans()
+        use cts = new System.Threading.CancellationTokenSource()
+
+        let alter =
+            startDedicated (fun () -> session.Execute("ALTER TABLE t ALTER COLUMN v SET NOT NULL", cts.Token))
+
+        Assert.True(gates.ScanEntered.Wait 5000, "SET NOT NULLの走査が始まりません")
+        cts.Cancel()
+        gates.ResumeScans()
+        Assert.True(alter.Wait 10000, "SET NOT NULLが終わりません")
+
+        match alter.Result with
+        | Error e -> Assert.Equal<ErrorKind>(ErrorKind.Cancelled, e.Kind)
+        | Ok _ -> Assert.Fail "キャンセルされずにSET NOT NULLが完了しました"
+
+        Assert.Equal(2, (ok (session.Execute "DESCRIBE t")).Rows.Length))
+
+[<Fact>]
+let ``Session: ALTER TABLEのcommitがCapacityErrorならALTER用の説明を返す`` () =
+    withFaultedSession "alter-capacity-explain" (fun session fault ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (session.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
+        fault.SeqHigh <- true
+
+        match session.Execute "ALTER TABLE t ADD COLUMN c INTEGER" with
+        | Error e ->
+            Assert.Equal<ErrorKind>(ErrorKind.CapacityError, e.Kind)
+
+            Assert.True(e.Message.Contains "ALTER TABLEは全行を1つのtransactionで書き換えます", e.Message)
+        | Ok _ -> Assert.Fail "CapacityErrorにならずにALTER TABLEが完了しました"
+
+        Assert.False session.InTransaction
+        fault.SeqHigh <- false
+        // 失敗したALTERはスキーマを変えていない。
+        Assert.Equal(2, (ok (session.Execute "DESCRIBE t")).Rows.Length)
+        // 障害解消後は同じALTERを再実行できる。
+        ok (session.Execute "ALTER TABLE t ADD COLUMN c INTEGER") |> ignore
+        Assert.Equal(3, (ok (session.Execute "DESCRIBE t")).Rows.Length))
