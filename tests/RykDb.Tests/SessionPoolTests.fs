@@ -618,7 +618,13 @@ let ``SessionPool: 接続を閉じるとそのtransactionだけrollbackされる
 
 [<Fact>]
 let ``SessionPool: transaction中のDDLは他接続でConflictError`` () =
-    withPool "pool-ddl" (fun pool ->
+    withDir "pool-ddl" (fun dir ->
+        let options =
+            { SessionOptions.Default with
+                DdlWaitTimeoutMs = 0L
+            }
+
+        let pool = ok (SessionPool.OpenWith(dir, options))
         let a = ok (pool.CreateSession())
         let b = ok (pool.CreateSession())
 
@@ -631,7 +637,8 @@ let ``SessionPool: transaction中のDDLは他接続でConflictError`` () =
             ok (b.Execute "CREATE INDEX ix ON t (id)") |> ignore
         finally
             a.Close() |> ignore
-            b.Close() |> ignore)
+            b.Close() |> ignore
+            pool.Close() |> ignore)
 
 [<Fact>]
 let ``SessionPool: RowReaderを開いている間も他接続のDDLは成功する`` () =
@@ -1040,6 +1047,7 @@ let ``SessionPool: DDLはDdlWaitTimeoutMsまで書き込みtransactionを待つ`
             | Error e -> Assert.Fail(sprintf "DDLが失敗しました: %s" (DbError.toDisplayString e))
 
             Assert.False(b.Diagnostics().DdlPending)
+            Assert.Equal(1L, b.Diagnostics().DdlWaitCount)
         finally
             a.Close() |> ignore
             b.Close() |> ignore

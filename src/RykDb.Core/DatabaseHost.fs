@@ -62,6 +62,14 @@ type TransactionDiagnostics =
         HistoryGcThreshold: uint64
         /// DDLが書き込みtransactionの終了を待機中、またはDDLを実行中か。
         DdlPending: bool
+        /// 読み取りsnapshotの再取得回数（捕捉後のcommit検出）。
+        SnapshotRetries: int64
+        /// commitが適用された回数（明示・暗黙transaction）。
+        CommitCount: int64
+        /// 競合でrollbackされたcommitの回数。
+        CommitConflictCount: int64
+        /// DDLが書き込みtransactionの終了を待った回数。
+        DdlWaitCount: int64
     }
 
 /// ストレージの診断スナップショット。
@@ -76,6 +84,10 @@ type StorageDiagnostics =
         MemtableBytes: int64
         /// memtableの上限バイト数。
         MemtableLimitBytes: int64
+        /// 凍結memtableの件数。
+        FrozenCount: int
+        /// 凍結memtableの概算バイト数合計。
+        FrozenBytes: int64
         /// L0のSSTableファイル数。
         L0Files: int
         /// DBディレクトリ内のWALファイル数。
@@ -132,9 +144,13 @@ type internal DatabaseHost
         ?commitBatchDelayMicros: int
     ) =
     /// 捕捉→pinの再試行回数の上限。
-    /// 超えたら `writeGate` で書き込みを止めて捕捉し、必ず前進させる。
+    /// 超えたら公開状態の変化を待ってから再捕捉する（writeGateは取らない）。
     [<Literal>]
     let SnapshotRetryLimit = 8
+
+    /// 再試行の上限後、公開状態の変化を待つ最大時間（ミリ秒）。
+    [<Literal>]
+    let SnapshotRetryWaitMs = 50
 
     /// ライフサイクル（確定状態とClose状態）を保護する短いロック。
     let stateGate = obj ()
@@ -156,6 +172,15 @@ type internal DatabaseHost
     /// `Close` は0になるまで待ってからストアを閉じる。
     /// 接続ごとの `Session.readers` と違い、他接続の読み取りも含めて数える。
     let mutable readers = 0
+
+    /// 確定状態の公開ごとに進む世代（stateGateで保護）。
+    let mutable publishGeneration = 0L
+
+    /// 診断用のカウンタ（`Interlocked`で更新する）。
+    let mutable snapshotRetries = 0L
+    let mutable commitCount = 0L
+    let mutable commitConflictCount = 0L
+    let mutable ddlWaitCount = 0L
 
     /// WALのグループコミット。
     let durability =
@@ -203,7 +228,40 @@ type internal DatabaseHost
             | HostLifecycle.Running _ -> lifecycle <- HostLifecycle.Running state
             | HostLifecycle.Closed _ -> ()
 
+            publishGeneration <- publishGeneration + 1L
             System.Threading.Monitor.PulseAll stateGate)
+
+    /// 公開状態が変わるかタイムアウトするまで待つ（stateGateの内側で呼ぶ）。
+    [<TailCall>]
+    let rec waitForPublishChangeLoop (since: int64) (deadline: int64) =
+        if publishGeneration <> since then
+            ()
+        else
+            match lifecycle with
+            | HostLifecycle.Closed _ -> ()
+            | HostLifecycle.Running _ ->
+                let remaining = deadline - System.Diagnostics.Stopwatch.GetTimestamp()
+
+                if remaining <= 0L then
+                    ()
+                else
+                    let ms =
+                        remaining * 1000L / System.Diagnostics.Stopwatch.Frequency
+                        |> max 1L
+                        |> min 50L
+                        |> int
+
+                    System.Threading.Monitor.Wait(stateGate, ms) |> ignore
+                    waitForPublishChangeLoop since deadline
+
+    /// 再試行の上限後、公開状態の変化を待つ（writeGateは取らない）。
+    let waitForPublishChange (since: int64) =
+        lock stateGate (fun () ->
+            let deadline =
+                System.Diagnostics.Stopwatch.GetTimestamp()
+                + System.Diagnostics.Stopwatch.Frequency * int64 SnapshotRetryWaitMs / 1000L
+
+            waitForPublishChangeLoop since deadline)
 
     /// 放棄されたtransactionをmanagerから外すループ。
     [<TailCall>]
@@ -264,7 +322,28 @@ type internal DatabaseHost
 
                 try
                     match run current with
-                    | Error e -> err e, None
+                    | Error e ->
+                        let lastSeq =
+                            max current.Manager.LastCommitSeqNo current.Store.Runtime.SeqNoHighWater
+
+                        let synced = TransactionManager.synchronize lastSeq current.Manager
+
+                        if
+                            synced.NextSeqNo <> current.Manager.NextSeqNo
+                            || synced.LastCommitSeqNo <> current.Manager.LastCommitSeqNo
+                        then
+                            let store, rebindLease = RowStore.acquireSnapshot current.Store
+
+                            try
+                                publish
+                                    { current with
+                                        Store = store
+                                        Manager = synced
+                                    }
+                            finally
+                                rebindLease.Dispose()
+
+                        err e, None
                     | Ok(next, value) ->
                         let position = walPositionOf current next
                         position |> Option.iter durability.Register
@@ -321,7 +400,7 @@ type internal DatabaseHost
                     | None -> state
 
                 readers <- readers + 1
-                Ok state)
+                Ok(state, publishGeneration))
 
     /// 読み取りの終了を記録し、0になったら `Close` のdrainを起こす。
     let releaseRead () =
@@ -371,6 +450,7 @@ type internal DatabaseHost
     /// 捕捉したsnapshotが古ければpinを解放して再試行する。
     let retryIfStale (state: Committed) (store: RowStore) (versionLease: System.IDisposable) =
         if snapshotNeedsRetry state.Manager.LastCommitSeqNo store.Engine.PublishedState then
+            System.Threading.Interlocked.Increment(&snapshotRetries) |> ignore
             versionLease.Dispose()
             releaseRead ()
             System.Threading.Thread.Yield() |> ignore
@@ -385,30 +465,20 @@ type internal DatabaseHost
         else
             { state with Store = store }
 
-    /// `writeGate` の内側で読み取りsnapshotを捕捉する。
-    /// 捕捉中はcommit/DDLが入れないので、再試行なしで整合する。
-    let acquireQuiescent () =
-        lock writeGate (fun () ->
-            match enterRead () with
-            | Error e -> err e
-            | Ok state ->
-                let store, versionLease = pinSnapshot None state.Store
-                let readState = readStateOf state store
-                let registration, lease = snapshotLease readState versionLease
-                ret (readState, registration, lease))
-
     /// 読み取り用のsnapshotとVersion pinを取得する（古ければ取り直す）。
-    /// 連続して古い場合は `writeGate` 下の捕捉へ切り替える。
+    /// 再試行の上限後は公開状態の変化を待ってから、hookなしで再捕捉する
+    /// （writeGateは取らないので書き込みを止めない）。
     [<TailCall>]
     let rec acquireWithRetries (attempts: int) (beforePin: (unit -> unit) option) =
         match enterRead () with
         | Error e -> err e
-        | Ok state ->
+        | Ok(state, generation) ->
             let store, versionLease = pinSnapshot beforePin state.Store
 
             if retryIfStale state store versionLease then
                 if attempts >= SnapshotRetryLimit then
-                    acquireQuiescent ()
+                    waitForPublishChange generation
+                    acquireWithRetries 0 None
                 else
                     acquireWithRetries (attempts + 1) beforePin
             else
@@ -533,10 +603,11 @@ type internal DatabaseHost
         }
 
     /// BEGINの本体（接続ローカルの状態を作る）。
-    /// `loadCatalog` がtrueならストアからカタログを読み直す（明示BEGIN）。
-    /// 暗黙transactionは確定状態のカタログをそのまま使う（読み直しの走査を避ける）。
-    let beginRunWithCatalog
-        (loadCatalog: bool)
+    /// カタログは確定状態が持つ最新のものを使う（ストアのカタログ走査はしない）。
+    /// 読み取り専用のtransactionは `Active` に入れず、登録種別も `ReadOnlyTransaction` にする。
+    /// 書き込みをしないのでcommitの競合検査が不要で、DDLを拒否する必要もない。
+    /// snapshot登録がrepeatable readとGC境界を担う。
+    let beginRun
         (root: string)
         (abandoned: System.Collections.Concurrent.ConcurrentQueue<TxnId>)
         (publish: Committed -> unit)
@@ -547,28 +618,11 @@ type internal DatabaseHost
         current.Store.Runtime.WithShared(fun () ->
             beginTransaction root readOnly isolation current
             >>= fun (mgr, txn, registration) ->
-                let loaded =
-                    if loadCatalog then
-                        Catalog.load current.Store
-                    else
-                        Ok current.Catalog
-
-                match loaded with
-                | Error e ->
-                    current.Store.Runtime.Unregister registration
-                    err e
-                | Ok fresh ->
-                    let lease = RegistrationLease(registration, (fun () -> abandoned.Enqueue txn.TxnId))
-                    let next = { current with Manager = mgr }
-                    publish next
-                    let nextLocal = beginLocalState fresh txn lease readOnly
-                    ret (next, (nextLocal, StatementResult.Empty)))
-
-    /// 明示transactionのBEGIN本体。
-    /// 読み取り専用のtransactionは `Active` に入れず、登録種別も `ReadOnlyTransaction` にする。
-    /// 書き込みをしないのでcommitの競合検査が不要で、DDLを拒否する必要もない。
-    /// snapshot登録がrepeatable readとGC境界を担う。
-    let beginRun = beginRunWithCatalog true
+                let lease = RegistrationLease(registration, (fun () -> abandoned.Enqueue txn.TxnId))
+                let next = { current with Manager = mgr }
+                publish next
+                let nextLocal = beginLocalState current.Catalog txn lease readOnly
+                ret (next, (nextLocal, StatementResult.Empty)))
 
     /// 接続のleaseを解放し、transactionの結果を確定状態へ公開する。
     let releaseAndPublish (local: TxnState) (next: ExecState) =
@@ -579,9 +633,13 @@ type internal DatabaseHost
     let commitResultOf (local: TxnState) (current: Committed) =
         match Engine.executeCommit (execStateOf current local) with
         | Ok next ->
+            System.Threading.Interlocked.Increment(&commitCount) |> ignore
             releaseAndPublish local next
             ret (next.Committed, (CommitOutcome.Committed next.Txn, StatementResult.Empty))
         | Error e when e.Kind = ErrorKind.ConflictError || e.Kind = ErrorKind.CapacityError ->
+            if e.Kind = ErrorKind.ConflictError then
+                System.Threading.Interlocked.Increment(&commitConflictCount) |> ignore
+
             let rolledBack = Engine.executeRollback (execStateOf current local)
             releaseAndPublish local rolledBack
             ret (rolledBack.Committed, (CommitOutcome.RolledBack(rolledBack.Txn, e), StatementResult.Empty))
@@ -691,7 +749,16 @@ type internal DatabaseHost
         if lock stateGate (fun () -> ddlPending) then
             conflictDdlError () |> err
         else
-            beginRunWithCatalog false root abandoned publish false IsolationLevel.Snapshot current
+            beginRun root abandoned publish false IsolationLevel.Snapshot current
+
+    /// writeGateの外でL0のslowdownを待つ（stopしきい値の拒否は書き込み時に判定する）。
+    let waitForWritePressure () =
+        match snapshot () with
+        | HostLifecycle.Closed _ -> ()
+        | HostLifecycle.Running current ->
+            match current.Store.Host with
+            | Some host -> host.WaitForWritePressure() |> ignore
+            | None -> ()
 
     /// 現在のcommitted state（Close後は最後のstate）。
     member _.Committed =
@@ -712,6 +779,18 @@ type internal DatabaseHost
 
     /// DDLが待機中または実行中か。
     member _.DdlPending = lock stateGate (fun () -> ddlPending)
+
+    /// 診断用カウンタ（読み取りsnapshotの再取得回数）。
+    member _.SnapshotRetryCount = System.Threading.Volatile.Read(&snapshotRetries)
+
+    /// 診断用カウンタ（commitの適用回数）。
+    member _.CommitCount = System.Threading.Volatile.Read(&commitCount)
+
+    /// 診断用カウンタ（競合によるcommit失敗回数）。
+    member _.CommitConflictCount = System.Threading.Volatile.Read(&commitConflictCount)
+
+    /// 診断用カウンタ（DDLが書き込みtransactionを待った回数）。
+    member _.DdlWaitCount = System.Threading.Volatile.Read(&ddlWaitCount)
 
     /// fsyncの失敗を回復する（最後に失敗したWAL位置を同じ手順で同期し直す）。
     /// 成功すると以後の書き込みが再び受け付けられる。Close後はエラー。
@@ -819,6 +898,8 @@ type internal DatabaseHost
     /// `writeGate`を取ってDDLを実行する。
     /// </remarks>
     member _.ExecuteDdl (local: TxnState) (limits: ResultLimits) (stmt: Statement) (timeoutMs: int64) =
+        waitForWritePressure ()
+
         lock ddlGate (fun () ->
             let admitted =
                 lock stateGate (fun () ->
@@ -830,13 +911,17 @@ type internal DatabaseHost
                         if not (Map.isEmpty current.Manager.Active) && timeoutMs = 0L then
                             Error(busyError ())
                         else
+                            let willWait = not (Map.isEmpty current.Manager.Active)
                             ddlPending <- true
-                            Ok())
+                            Ok willWait)
 
             match admitted with
             | Error e -> err e
-            | Ok() ->
+            | Ok willWait ->
                 try
+                    if willWait then
+                        System.Threading.Interlocked.Increment(&ddlWaitCount) |> ignore
+
                     let deadline =
                         if timeoutMs > 0L then
                             Some(
@@ -914,6 +999,8 @@ type internal DatabaseHost
                 ret (CommitOutcome.RolledBack(TxnState.None, closedError ()), StatementResult.Empty)
             | HostLifecycle.Running _ -> ret (CommitOutcome.Committed TxnState.None, StatementResult.Empty)
         | Some _ ->
+            waitForWritePressure ()
+
             serialized (commitResultOf local)
             >>= fun (outcome, result as value, durability) ->
                 match durability with

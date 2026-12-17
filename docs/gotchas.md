@@ -447,12 +447,16 @@ background flushで上限を超えたactive memtableは`FrozenMemtable`として
 片方だけを見ると、commit直後にデータが消えたように見えたり、rollback済みに見えたりする。
 
 workerは凍結memtableのSSTableを`installGate`の外で書き、`installGate`内でMANIFESTへ反映する。
+commit側の`Frozen` / `ActiveSnapshot` / `LastCommitSeqNo`の公開は`installGate`を取らずCASで行う。
+`installGate`を取るとcompactionのMANIFEST fsync中に全commitが止まる。
+`publishSkippedInstall`は並行commitが下げたGC境界を戻さないよう`min`で更新する。
 `Frozen`からの除去とVersion更新は同じ公開更新で行う。
 Versionだけ新しくして凍結分を残すと重複し、逆に先に凍結分を消すとデータを失う。
 `FlushNow`と`Close`は凍結分を古い順にflushし、失敗時は未flush分を残す。
 
 回帰: `Session: BackgroundFlushはcommitをSST同期で待たせず凍結memtableを読める` /
-`RowStore: BackgroundFlushで凍結したmemtableをflushNowが書き出す`。
+`RowStore: BackgroundFlushで凍結したmemtableをflushNowが書き出す` /
+`DatabaseHost: compactionのMANIFEST適用中でも背景flushのcommitは待たない`。
 
 ### 4.10 IStorageSyncの同期呼び出し
 
@@ -559,7 +563,9 @@ CREATE側で使われていない名前を割り当てる（`#2`以降）。
 高水位は`RowStore.lastSeqNo`がengineの`NextSeqNo`、
 書込みに成功した最大SeqNo（`RootRuntime.SeqNoHighWater`）、
 公開済みVersionの`MaxSeqNo`の最大値として求める。
-失敗したDDLのチャンクflushはディスクに書かれるが、ホストのManagerは保存されない。
+失敗したDDLのチャンクflushはディスクに書かれるが、ホストのManagerはtransactionの状態を保存されない。
+エラー時に`DatabaseHost.runUnderWriteGate`が高水位だけ`TransactionManager.synchronize`して公開する。
+同期しないと読み取りsnapshotの再取得が「捕捉より後のcommit」を検出し続けて前進できなくなる。
 engineだけを見ると、次のcommitがflush済みの索引エントリやtombstoneを下回るSeqNoを振り、
 後の索引再作成で古いエントリが勝ってしまう。
 同期ストアはVersionを公開しないため、`SeqNoHighWater`が唯一の記録になる。
@@ -862,10 +868,11 @@ snapshot登録も`try/finally`で解除する。
 ### 8.11 読み取りsnapshotの再取得上限
 
 - 捕捉→pinの間にcommitが続くと、`LastCommitSeqNo`の比較で再取得が繰り返される。
-  上限（`SnapshotRetryLimit = 8`）を超えたら`writeGate`の内側で捕捉する。
-  commit/DDLは`writeGate`を取るので、捕捉とpinの間に入れず必ず前進する。
+  上限（`SnapshotRetryLimit = 8`）を超えたら`stateGate`で公開世代（`publishGeneration`）が進むのを待ち、hookなしで再捕捉する。
+  `writeGate`は取らないので書き込みを止めない。
+  待機は`SnapshotRetryWaitMs`（50ミリ秒）で打ち切り、直前のcommitで世代が進んでいれば即座に再捕捉する。
   無制限に`Thread.Yield`を回すと、高頻度commit下でCPUを浪費する。
-- 回帰: `DatabaseHost: 捕捉が連続して古ければwriteGate下で捕捉する`。
+- 回帰: `DatabaseHost: 捕捉が連続して古ければ待ってhookなしで捕捉する`。
 
 ### 8.12 放棄transactionの回収とTxnIdの飽和
 

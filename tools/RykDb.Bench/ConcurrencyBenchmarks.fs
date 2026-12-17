@@ -11,6 +11,9 @@
 //   * CommitWithoutLongTxn: 同上で長いtransactionが無い場合。
 //   * CommitWithManyActive: 64個の書き込みtransactionを開いてから全部commitする
 //     （`activeSnapshot` の走査コストがactive数に比例する側）。
+//   * ParallelCommitsSameTable: 4接続が同じ表へ並行にautocommitする
+//     （commitの直列化と競合検査の側）。
+//   * ParallelCommitsDisjointTables: 4接続が別々の表へ並行にautocommitする。
 //
 // 使い方:
 //   dotnet run -c Release --project tools/RykDb.Bench -- --class concurrency --quick
@@ -35,10 +38,14 @@ type ConcurrencyBenchmarks() =
     let mutable pool = Unchecked.defaultof<SessionPool>
     let mutable sessions: Session array = [||]
     let mutable longTxn = Unchecked.defaultof<Session>
-    let mutable counter = 0
+    let counter = ref 0
 
     let exec (s: Session) (sql: string) =
         ConcurrencyCheck.ok (s.Execute sql) |> ignore
+
+    /// 並行性ベンチマークの接続数。
+    [<Literal>]
+    let SessionCount = 4
 
     /// 1回の計測で1接続が実行するSELECTの回数。
     [<Literal>]
@@ -53,8 +60,7 @@ type ConcurrencyBenchmarks() =
     let ActiveTransactions = 64
 
     let nextId () =
-        counter <- counter + 1
-        counter
+        System.Threading.Interlocked.Increment counter
 
     let runParallel (sql: string) =
         let tasks =
@@ -81,6 +87,19 @@ type ConcurrencyBenchmarks() =
                 let id = nextId ()
                 exec session (sprintf "INSERT INTO w VALUES (%d, %d)" id id)
 
+    /// 全接続が同時に `QueriesPerSession` 回のautocommit INSERTを行う。
+    let runParallelInserts (tableOf: int -> string) =
+        let tasks =
+            sessions
+            |> Array.mapi (fun index (session: Session) ->
+                System.Threading.Tasks.Task.Run(fun () ->
+                    for _ in 1..QueriesPerSession do
+                        let id = nextId ()
+                        exec session (sprintf "INSERT INTO %s VALUES (%d, %d)" (tableOf index) id id)))
+
+        System.Threading.Tasks.Task.WaitAll(tasks)
+        sessions.Length * QueriesPerSession
+
     [<GlobalSetup>]
     member _.Setup() =
         dir <-
@@ -93,6 +112,9 @@ type ConcurrencyBenchmarks() =
         exec seeder "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         exec seeder "CREATE TABLE w (id INTEGER PRIMARY KEY, v INTEGER)"
 
+        for i in 0 .. SessionCount - 1 do
+            exec seeder (sprintf "CREATE TABLE w%d (id INTEGER PRIMARY KEY, v INTEGER)" i)
+
         for start in 0..2000..19_999 do
             exec seeder "BEGIN"
             let stop = min 19_999 (start + 1999)
@@ -104,7 +126,7 @@ type ConcurrencyBenchmarks() =
             exec seeder "COMMIT"
 
         seeder.Close() |> ConcurrencyCheck.ok |> ignore
-        sessions <- Array.init 4 (fun _ -> ConcurrencyCheck.ok (pool.CreateSession()))
+        sessions <- Array.init SessionCount (fun _ -> ConcurrencyCheck.ok (pool.CreateSession()))
         longTxn <- ConcurrencyCheck.ok (pool.CreateSession())
 
     [<GlobalCleanup>]
@@ -178,3 +200,10 @@ type ConcurrencyBenchmarks() =
         finally
             for session in txns do
                 session.Close() |> ignore
+
+    [<Benchmark>]
+    member _.ParallelCommitsSameTable() = runParallelInserts (fun _ -> "w")
+
+    [<Benchmark>]
+    member _.ParallelCommitsDisjointTables() =
+        runParallelInserts (fun index -> sprintf "w%d" index)

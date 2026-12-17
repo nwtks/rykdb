@@ -1335,3 +1335,34 @@ let ``VersionCoordinator: L0SlowdownThresholdではしきい値を下回るま�
     host.Publish(fun s -> { s with Version = Version.Empty }) |> ignore
     Assert.True(waiting.Wait 5000, "L0 slow downが解消しません")
     ok waiting.Result
+
+[<Fact>]
+let ``VersionCoordinator: WaitForWritePressureはslowdownだけ待ち、stopしきい値では待たない（ストレージ非依存）`` () =
+    let version = Version.addFile (fmd 1L 0 1 1) Version.Empty
+
+    let slowdownHost =
+        coordinatorWithSchedule
+            version
+            (fakeStorage (fakeStorageState ()))
+            { CoordinatorSchedule.Default with
+                L0SlowdownThreshold = 1
+            }
+
+    let waiting =
+        System.Threading.Tasks.Task.Run(fun () -> slowdownHost.WaitForWritePressure())
+
+    Assert.False(waiting.Wait 50, "L0 slowdownが待機していません")
+    slowdownHost.Publish(fun s -> { s with Version = Version.Empty }) |> ignore
+    Assert.True(waiting.Wait 5000, "L0 slow downが解消しません")
+    ok waiting.Result
+
+    let stopHost =
+        coordinatorWithSchedule
+            version
+            (fakeStorage (fakeStorageState ()))
+            { CoordinatorSchedule.Default with
+                L0StopThreshold = 1
+            }
+
+    ok (stopHost.WaitForWritePressure())
+    expectErrorKind ErrorKind.CapacityError "stopしきい値で拒否しません" (stopHost.CheckWritePressureNonBlocking())

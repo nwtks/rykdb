@@ -328,8 +328,9 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
   `JoinByValueSpill`、`SortSpill`
 - 並行性（`ConcurrencyBenchmarks`）:
   `ParallelConstantSelect`、`ParallelSelect`、`ReadOnlyTxnSelect`、
-  `CommitWithoutLongTxn`、`CommitWithLongReadOnlyTxn`、`CommitWithManyActive`
-  （4接続の並行SELECT、長い読み取り専用transaction下のcommit、active 64件下のcommit）
+  `CommitWithoutLongTxn`、`CommitWithLongReadOnlyTxn`、`CommitWithManyActive`、
+  `ParallelCommitsSameTable`、`ParallelCommitsDisjointTables`
+  （4接続の並行SELECT、長い読み取り専用transaction下のcommit、active 64件下のcommit、同一表・別表への並行commit）
 - 式評価・演算子:
   `MatchesLiteralV`、`MatchesColumnV`、`MatchesBinaryV`、
   `MatchesComplexV`、`MatchesComplexJoinedV`、

@@ -50,7 +50,7 @@ type SessionOptions =
         /// autocommit DMLが競合したときに文全体を再試行する回数。
         /// 0で再試行しない。
         MaxAutoRetries: int
-        /// DDLが実行中の書き込みtransactionを待つ時間（ミリ秒）。
+        /// DDLが実行中の書き込みtransactionを待つ時間（ミリ秒。既定5000）。
         /// 0で待たずに`ConflictError`、`-1`で無制限に待つ。
         DdlWaitTimeoutMs: int64
         /// commitの永続化モード（既定はFull）。
@@ -91,7 +91,7 @@ type SessionOptions =
             AutoAnalyzeMinChanges = 1000L
             MaxSnapshotAge = -1L
             MaxAutoRetries = 5
-            DdlWaitTimeoutMs = 0L
+            DdlWaitTimeoutMs = 5000L
             DurabilityMode = DurabilityMode.Full
             CommitBatchDelayMicros = 0
             BlockCompression = BlockCompression.Deflate
@@ -1113,6 +1113,10 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             ConflictFloor = status.ConflictFloor
             HistoryGcThreshold = status.HistoryGcThreshold
             DdlPending = host.DdlPending
+            SnapshotRetries = host.SnapshotRetryCount
+            CommitCount = host.CommitCount
+            CommitConflictCount = host.CommitConflictCount
+            DdlWaitCount = host.DdlWaitCount
         }
 
     /// ストレージの診断スナップショット（レベル構成・memtable・WAL・compaction状態）。
@@ -1133,11 +1137,21 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         let compactionRunning =
             state.Store.Host |> Option.exists (fun coordinator -> coordinator.IsWorking)
 
+        let frozen =
+            match state.Store.Host with
+            | Some coordinator -> coordinator.Current.Frozen
+            | None -> engine.PublishedState.Frozen
+
+        let frozenBytes =
+            frozen |> List.sumBy (fun batch -> int64 (Memtable.approxBytes batch.Mem))
+
         {
             LevelFiles = levelFiles
             LevelBytes = levelBytes
             MemtableBytes = engineDiagnostics.MemtableBytes
             MemtableLimitBytes = engineDiagnostics.MemtableLimitBytes
+            FrozenCount = List.length frozen
+            FrozenBytes = frozenBytes
             L0Files = l0Files
             WalFileCount = engineDiagnostics.WalFileCount
             WalBytes = engineDiagnostics.WalBytes
@@ -1171,7 +1185,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             >>= fun _ ->
                 match host.DurabilityFailure with
                 | Some e -> err e
-                | None -> host.BackupTo(targetDir))
+                | None -> host.BackupTo targetDir)
 
     /// 現在のVersionが参照するすべてのSSTableの全データブロックを検証する。
     /// 読み取り専用で、破損を検出しても修復はしない。

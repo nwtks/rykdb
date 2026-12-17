@@ -1034,6 +1034,129 @@ let ``DatabaseHost: background compactionのinstall後も書き込み文が削�
             session.Close() |> ignore)
 
 [<Fact>]
+let ``DatabaseHost: compactionのMANIFEST適用中でも背景flushのcommitは待たない`` () =
+    withDir "host-commit-install-gate" (fun dir ->
+        let manifestEntered = new System.Threading.ManualResetEventSlim false
+        let releaseManifest = new System.Threading.ManualResetEventSlim false
+        let armed = new System.Threading.ManualResetEventSlim false
+
+        let store =
+            ok (
+                RowStore.openStoreWithOptions
+                    { RowStoreOptions.Background with
+                        EngineOptions =
+                            { StorageEngineOpenOptions.Default with
+                                MemLimitBytes = Some 1
+                                BackgroundFlush = true
+                                CompactionIntervalMs = 0
+                                Compaction =
+                                    { CompactionOptions.Defaults with
+                                        L0CompactionTrigger = 1
+                                    }
+                            }
+                        CoordinatorStorageFactory =
+                            Some(fun engine ->
+                                CoordinatorStorage.disk
+                                    engine
+                                    None
+                                    (Some(fun edit ->
+                                        if not (List.isEmpty edit.DeletedFiles) && armed.IsSet then
+                                            manifestEntered.Set()
+                                            releaseManifest.Wait 30000 |> ignore
+
+                                        None)))
+                    }
+                    dir
+            )
+
+        let host = ok (DatabaseHost.openWithStore dir store None)
+        let session = Session.Create(host, SessionOptions.Default, true)
+        let coordinator = expectSome "store.Host" store.Host
+
+        let waitIdle () =
+            Assert.True(
+                System.Threading.SpinWait.SpinUntil((fun () -> coordinator.IsIdle), 10000),
+                "workerがidleになりません"
+            )
+
+        try
+            ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+            |> ignore
+
+            ok (session.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
+            waitIdle ()
+
+            armed.Set()
+            ok (session.Execute "INSERT INTO t VALUES (2, 20)") |> ignore
+            Assert.True(manifestEntered.Wait 10000, "compactionのMANIFEST適用が始まりません")
+
+            // compactionのMANIFEST適用がinstallGateを保持したまま止まっていても、
+            // 背景flushのcommitはCAS公開だけなので完了しなければならない。
+            let inserted =
+                startDedicated (fun () -> session.Execute "INSERT INTO t VALUES (3, 30)")
+
+            let completed =
+                try
+                    inserted.Wait 2000
+                finally
+                    releaseManifest.Set()
+
+            Assert.True(completed, "commitがcompactionのMANIFEST適用を待っています")
+            Assert.True(inserted.Wait 10000, "commitが完了しません")
+            ok inserted.Result |> ignore
+            waitIdle ()
+
+            let selected = ok (session.Execute "SELECT COUNT(*) FROM t")
+            Assert.Equal<int64>(3L, asInt selected.Rows.[0].[0])
+        finally
+            releaseManifest.Set()
+            session.Close() |> ignore)
+
+[<Fact>]
+let ``DatabaseHost: BEGINは走査ゲートを待たずに確定カタログを使う`` () =
+    withGatedHost "host-begin-catalog" (fun _host first second gates ->
+        ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (first.Execute "INSERT INTO t VALUES (1)") |> ignore
+        gates.BlockScans()
+        let begun = startDedicated (fun () -> second.Begin())
+
+        let completed =
+            try
+                begun.Wait 2000
+            finally
+                gates.ResumeScans()
+
+        Assert.True(completed, "BEGINがストアのカタログ走査を待っています")
+        Assert.True(begun.Wait 10000, "BEGINが完了しません")
+        ok begun.Result
+        let selected = ok (second.Execute "SELECT COUNT(*) FROM t")
+        Assert.Equal<int64>(1L, asInt selected.Rows.[0].[0])
+        ok (second.Rollback()) |> ignore)
+
+[<Fact>]
+let ``DatabaseHost: 診断カウンタはcommitと競合を数える`` () =
+    withDbHost "host-diagnostics-counters" (fun host session ->
+        let other = Session.Create(host, SessionOptions.Default, false)
+
+        try
+            ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+            |> ignore
+
+            ok (session.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
+            Assert.Equal(1L, host.CommitCount)
+            Assert.Equal(0L, host.CommitConflictCount)
+            ok (session.Begin()) |> ignore
+            ok (other.Begin()) |> ignore
+            ok (session.Execute "UPDATE t SET v = 11 WHERE id = 1") |> ignore
+            ok (other.Execute "UPDATE t SET v = 12 WHERE id = 1") |> ignore
+            ok (session.Commit()) |> ignore
+            expectErrorKind ErrorKind.ConflictError "競合commitがConflictErrorになりません" (other.Commit())
+            Assert.Equal(2L, host.CommitCount)
+            Assert.Equal(1L, host.CommitConflictCount)
+        finally
+            other.Close() |> ignore)
+
+[<Fact>]
 let ``DatabaseHost: 型は公開されていない`` () =
     let hostType = typeof<Session>.Assembly.GetType "RykDb.Core.DatabaseHost"
     Assert.NotNull hostType
@@ -1092,7 +1215,7 @@ let ``DatabaseHost: Closeは他接続の読み取りが終わるまで待つ`` (
         | Error e -> Assert.Fail(sprintf "Close が失敗しました: %s" (DbError.toDisplayString e)))
 
 [<Fact>]
-let ``DatabaseHost: 捕捉が連続して古ければwriteGate下で捕捉する`` () =
+let ``DatabaseHost: 捕捉が連続して古ければ待ってhookなしで捕捉する`` () =
     withBackgroundHost "host-snapshot-retry-limit" (fun host ->
         let writer = Session.Create(host, SessionOptions.Default, false)
 
@@ -1112,8 +1235,9 @@ let ``DatabaseHost: 捕捉が連続して古ければwriteGate下で捕捉する
             let readState, _registration, lease = ok (host.AcquireReadSnapshotWith(hook))
             lease.Dispose()
 
-            // 上限（8回）を超えたらhookなしのwriteGate下の捕捉に切り替わる。
+            // 上限（8回）を超えたら公開状態の変化を待ち、hookなしで再捕捉する。
             Assert.Equal(9, hooks)
+            Assert.Equal(9L, host.SnapshotRetryCount)
             Assert.Equal<uint64>(host.Committed.Manager.LastCommitSeqNo, readState.Manager.LastCommitSeqNo)
         finally
             writer.Close() |> ignore)

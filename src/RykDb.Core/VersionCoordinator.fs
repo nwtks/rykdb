@@ -656,7 +656,7 @@ module private VersionCoordinatorHelpers =
 
         publish ctx.StateCell ctx.StateKey (fun state ->
             { state with
-                ActiveSnapshot = oldestNow
+                ActiveSnapshot = min state.ActiveSnapshot oldestNow
                 LastCompactionError = Some reason
             })
         |> ignore
@@ -948,6 +948,31 @@ type internal VersionCoordinator
             && l0 >= scheduleOptions.L0SlowdownThreshold
         then
             VersionCoordinatorHelpers.waitSlowdown stateCell stateKey scheduleOptions.L0SlowdownThreshold
+        else
+            ret ()
+
+    /// 書き込み操作の前に、writeGateの外でL0のslowdownを待つ。
+    /// stopしきい値の拒否は `CheckWritePressureNonBlocking` に残す
+    /// （commitのCapacityError→自動rollbackの扱いを変えないため）。
+    member _.WaitForWritePressure() =
+        let l0 = stateCell.[stateKey].Version.Files.[0].Length
+
+        if scheduleOptions.L0StopThreshold > 0 && l0 >= scheduleOptions.L0StopThreshold then
+            ret ()
+        elif
+            scheduleOptions.L0SlowdownThreshold > 0
+            && l0 >= scheduleOptions.L0SlowdownThreshold
+        then
+            VersionCoordinatorHelpers.waitSlowdown stateCell stateKey scheduleOptions.L0SlowdownThreshold
+        else
+            ret ()
+
+    /// L0のstopしきい値だけを検査する（待たない。commitのgateの内側で呼ぶ）。
+    member _.CheckWritePressureNonBlocking() =
+        let l0 = stateCell.[stateKey].Version.Files.[0].Length
+
+        if scheduleOptions.L0StopThreshold > 0 && l0 >= scheduleOptions.L0StopThreshold then
+            DbError.capacity (sprintf "L0ファイル数が上限に達しました（%d）" l0) |> err
         else
             ret ()
 

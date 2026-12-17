@@ -643,6 +643,10 @@ let ``Session: BackgroundFlushはcommitをSST同期で待たせず凍結memtable
             ok insertTask.Result |> ignore
             Assert.True(gated.Entered.Wait 5000, "背景flushがSST書き込みへ進みません")
 
+            let frozenStats = session.StorageDiagnostics()
+            Assert.Equal(1, frozenStats.FrozenCount)
+            Assert.True(frozenStats.FrozenBytes > 0L, "凍結memtableのバイト数が0です")
+
             // 凍結中のmemtableから読める。
             let descending = ok (session.Execute "SELECT id, v FROM t ORDER BY id DESC")
             Assert.Equal<int>(1, descending.Rows.Length)
@@ -657,6 +661,7 @@ let ``Session: BackgroundFlushはcommitをSST同期で待たせず凍結memtable
 
             waitIdle ()
             Assert.Empty host.Current.Frozen
+            Assert.Equal(0, session.StorageDiagnostics().FrozenCount)
         finally
             gated.Release()
             session.Close() |> ignore
@@ -2036,6 +2041,7 @@ let ``Session: 並行commitをCloseして再オープンしても読める`` () 
 
 [<Fact>]
 let ``SessionOptions: 不正な上限値と設定を拒否する`` () =
+    Assert.Equal(5000L, SessionOptions.Default.DdlWaitTimeoutMs)
     ok (SessionOptions.validate SessionOptions.Default)
 
     ok (

@@ -234,6 +234,8 @@ Bits.Length = BitCount / 8
 - 自動`ANALYZE`は接続ローカルの状態（`TxnState`）を書き換えない（走査中のBEGIN / COMMIT / Closeを上書きしない）。
 - `Close`は読み取りleaseが0になるまで待つ。接続の読み取り数は他接続の分を含まない。
 - 読み取りのsnapshot取得は、捕捉後に公開されたcommitを取りこぼさない（INV-68）。
+- 再取得の上限後も書き込みを止めない（`writeGate`を取らず公開世代を待つ）。
+- L0 slowdownの待機は`writeGate`を取る前に行い、stopしきい値の`CapacityError`は書き込みの内側で返す。
 - 放棄されたtransactionの回収は、書き込みだけでなく読み取りのsnapshot取得でも行う（INV-17/22）。
 
 担保: `Session.stateGate` / `Session.writeGate` / `DatabaseHost.stateGate` / `DatabaseHost.writeGate`、
@@ -264,7 +266,9 @@ Close後の再openを検査する。
 クエリ局所の可変状態は演算子の寿命に閉じる。
 
 担保: `Session.fs` / `SessionPool.fs` / `DatabaseHost.fs` / `CommitDurability.fs` / `Transactions.fs`（`RootRuntime`）に残すmutableは、
-状態discriminated unionを保持するスロット、`readers`カウンタ、SeqNo高水位だけ
+状態discriminated unionを保持するスロット、`readers`カウンタ、SeqNo高水位、
+`DatabaseHost`の公開世代（`publishGeneration`）と診断カウンタ
+（`snapshotRetries` / `commitCount` / `commitConflictCount` / `ddlWaitCount`）だけ
 （`CommitDurability.SyncState`、`DatabaseHost.HostLifecycle`、`Session.LocalSession`、
 `SessionPool.PoolLifecycle`、`RowReader.RowReaderState`、`RootRuntime.SeqNoHighWater`）。
 クエリ局所の例外は`ValueSet.IndexedValues`と`BloomFilter.BloomBuilder`だけ。
@@ -933,11 +937,11 @@ DROPの後始末対象は、カタログ削除より前に記録され、後始�
 全版保持（`ActiveSnapshot = 0`）でもcommitが進んでいれば再取得の対象になる。
 
 担保: `DatabaseHost.snapshotNeedsRetry`、`AcquireReadSnapshotWith`、`PublishedState.LastCommitSeqNo`、
-`SnapshotRetryLimit` / `acquireQuiescent`、`ActiveSnapshot`の非単調性の扱い。
+`SnapshotRetryLimit` / `publishGeneration` / `waitForPublishChange`、`ActiveSnapshot`の非単調性の扱い。
 
 回帰: `DatabaseHost: 読み取りsnapshotはcapture後のcommitを検出して取り直す` /
 `DatabaseHost: 読み取りsnapshotはGC境界が下がっても捕捉後のcommitを取り直す` /
-`DatabaseHost: 捕捉が連続して古ければwriteGate下で捕捉する`。
+`DatabaseHost: 捕捉が連続して古ければ待ってhookなしで捕捉する`。
 
 ### INV-70: ANALYZEは書き込みとDDLを止めず、適用時にカタログを再検証する
 
@@ -957,7 +961,8 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 採番の高水位は書込み済みのSeqNoを巻き戻さない。
 高水位はDB単位で保持し、プロセス全体には共有しない。
 
-担保: `RootRuntime.SeqNoHighWater`、`RowStore.lastSeqNo`、`TransactionManager.synchronize` / `commitToStoreWith`。
+担保: `RootRuntime.SeqNoHighWater`、`RowStore.lastSeqNo`、`TransactionManager.synchronize` / `commitToStoreWith`、
+`DatabaseHost.runUnderWriteGate`のエラー時同期。
 
 回帰: `RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`（同期・Backgroundの両方） /
 `Session: 失敗したUNIQUE backfillの後でも索引は古いエントリを復活させない`。
@@ -1199,11 +1204,12 @@ autocommitのDMLは、文全体が確定するかまったく適用されない�
 `CommittedUnsynced`（fsync失敗）はcommit済みなので再試行しない。
 文の実行は他の接続の書き込みを待たない。
 
-担保: `Session.executeAutoCommitDml`、`DatabaseHost.BeginImplicit` / `beginRunWithCatalog`、
-`CommitOutcome`、`SessionOptions.MaxAutoRetries`、`BeginImplicit`の確定Catalog再利用（`Catalog.load`をしない）。
+担保: `Session.executeAutoCommitDml`、`DatabaseHost.Begin` / `BeginImplicit` / `beginRun`、
+`CommitOutcome`、`SessionOptions.MaxAutoRetries`、明示・暗黙transactionとも確定Catalogを再利用（`Catalog.load`をしない）。
 
 回帰: `SessionPool: autocommit DMLの実行は他の接続の書き込みを止めない` /
-`Session: WithTransactionは競合したtransactionを再試行する`。
+`Session: WithTransactionは競合したtransactionを再試行する` /
+`DatabaseHost: BEGINは走査ゲートを待たずに確定カタログを使う`。
 
 ### INV-84: DDLはwriteGateを取る前に書き込みtransactionを待つ
 
@@ -1211,6 +1217,7 @@ DDLは、実行中の書き込みtransactionが終わるまで待つか、待た
 待機中は新しい書き込みtransactionを開始できない（読み取り専用transactionは許す）。
 書き込みtransactionのCOMMITは待機によって止まらない。
 timeout 0は待たずに`ConflictError`、正はタイムアウトで`ConflictError`、負は無制限に待つ。
+既定は5000ミリ秒。
 Closeされた場合は待機を解除して`InternalError`を返す。
 
 担保: `DatabaseHost.ExecuteDdl` / `Begin` / `BeginImplicit` / `publish`（`PulseAll`）、
@@ -1227,6 +1234,8 @@ writeGate取得前の待機と`RootRuntime`排他。
 空のmemtableでは何もしない。失敗しても採番済みファイル番号を巻き戻さず、失敗は観測できる。
 
 `Session.StorageDiagnostics()`は状態を変更せず、取得順のbest effortの値を返す。
+凍結memtableの件数・バイト数を含む。
+`Session.Diagnostics()`の再取得回数・commit数・競合数・DDL待機回数も状態を変えない累計値である。
 
 `Session.Verify()`は現行Versionをpinした読み取り専用操作で、全SSTableの全データブロックとMANIFESTメタデータを検証する。
 破損を修復・削除しない。
@@ -1237,6 +1246,8 @@ writeGate取得前の待機と`RootRuntime`排他。
 回帰: `Session: Flushは確定memtableをSSTへ書き出し診断に反映する` /
 `Session: Flushは未commitのtransaction状態を変えない` /
 `Session: Verifyは現行Versionの全ブロックを検証し破損を検出する` /
+`Session: BackgroundFlushはcommitをSST同期で待たせず凍結memtableを読める` /
+`DatabaseHost: 診断カウンタはcommitと競合を数える` /
 `SstableReader.verifyBlocks: 未読の壊れたブロックを検出する`。
 
 ### INV-86: ブロックキャッシュは正しさに依存しない
@@ -1389,6 +1400,27 @@ suffixが無い旧形式は空の拡張として復号し、未知のタグは`C
 `ForeignKey: ON DELETE SET NULLはNOT NULL列で拒否される` /
 `ForeignKey: ON DELETE RESTRICTとNO ACTIONは参照を拒否する` /
 `ForeignKey: 参照アクションをSHOW CREATE TABLEへ出す`。
+
+### INV-97: 背景flushのcommit公開はinstallGateを取らない
+
+背景flush有効時のcommitは`Frozen` / `ActiveSnapshot` / `LastCommitSeqNo`だけをCASで公開し、
+MANIFEST・Versionを変更する`installGate`を取らない。
+`installGate`内の更新はCASで無関係なフィールドを保持し、
+installをスキップしたときのGC境界は`min current.ActiveSnapshot oldestNow`で下げる。
+
+担保: `RowStore.flushAndPublish`、`VersionCoordinator.install` / `publishSkippedInstall`。
+
+回帰: `DatabaseHost: compactionのMANIFEST適用中でも背景flushのcommitは待たない`。
+
+### INV-98: L0 backpressureの待機はwriteGateを取らない
+
+commitとDDLは`writeGate`を取る前にL0のslowdownを待つ。
+stopしきい値の`CapacityError`は書き込みの内側で返し、commitの自動rollbackの扱いを変えない。
+
+担保: `DatabaseHost.waitForWritePressure`、`VersionCoordinator.WaitForWritePressure` /
+`CheckWritePressureNonBlocking`。
+
+回帰: `VersionCoordinator: WaitForWritePressureはslowdownだけ待ち、stopしきい値では待たない（ストレージ非依存）`。
 
 ## 既知の未対応
 

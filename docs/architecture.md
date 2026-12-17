@@ -1593,7 +1593,9 @@ COMMIT時にtransaction内の各エントリへ順番にSeqNoを割り当て、
 高水位は`RowStore.lastSeqNo`が求める。
 engineの`NextSeqNo`、`RootRuntime.SeqNoHighWater`（書込みに成功した最大SeqNo）、
 公開済みVersionのファイルが持つ`MaxSeqNo`の最大値を取る。
-失敗したDDLのチャンクはflushでディスクに書かれるが、ホストのManagerは保存しない。
+失敗したDDLのチャンクはflushでディスクに書かれるが、ホストのManagerはtransactionの状態を保存しない。
+エラー時に`DatabaseHost.runUnderWriteGate`が`TransactionManager.synchronize`で高水位だけ同期して公開する。
+同期しないと読み取りsnapshotの再取得が「捕捉より後のcommit」を検出し続けて前進できなくなる。
 書込み済みのSeqNoを高水位に含めないと、次のcommitがそれを再利用し、
 索引エントリやtombstoneと衝突する。
 同期ストアはVersionを公開しないため、`RootRuntime.SeqNoHighWater`がその役目を担う。
@@ -1734,6 +1736,7 @@ BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たな�
 文の実行時だけ両者を`ExecState`へ合成する。
 
 - BEGINは共有のTransactionManagerでtransactionを作る。
+  接続のカタログは確定状態のCatalogを使い、ストアのカタログ走査はしない。
 - `BEGIN READ ONLY`（`Session.Begin(true)`）は読み取り専用にする。
   `TransactionManager.Active`には入れず（commit・採番・競合検査の対象外）、
   snapshot登録の種別を`ReadOnlyTransaction`にしてGC境界だけを固定する。
@@ -1797,7 +1800,8 @@ leaseを返してcommitted stateを取り直す。
 `LastCommitSeqNo`は公開済みcommitの単調増加値なので、この後退に影響されない。
 取得を分けたままにすると間にcompactionが入り、必要な版が回収されるためである。
 高頻度のcommitで再取得が繰り返される場合は、上限（8回）で打ち切って
-`writeGate`の内側で捕捉する（commit/DDLが入れないので必ず前進する）。
+`stateGate`で公開世代（`publishGeneration`）が進むのを待ち、hookなしで再捕捉する。
+`writeGate`は取らないので書き込みを止めない。
 
 `DatabaseHost`は読み取りleaseの数を数え、`Close`は0になるまで待ってからストアを閉じる。
 接続ごとの`Session.readers`は自分の読み取りしか見ないため、
@@ -1811,7 +1815,7 @@ backfill中に通常の書き込みが入ると索引の追加漏れや削除漏
 DDLはDBごとの`RootRuntime`で排他する。
 
 1. `DatabaseHost.ExecuteDdl`が`ddlPending`を立て、書き込みtransactionが居なくなるまで待つ
-   （`DdlWaitTimeoutMs`。0なら即`ConflictError`、正ならそのミリ秒数、負なら無制限）。
+   （`DdlWaitTimeoutMs`。既定5000ミリ秒。0なら即`ConflictError`、正ならそのミリ秒数、負なら無制限）。
    待機中は新しい書き込みtransactionの開始を拒否し、読み取り専用transactionは許す。
    待機はホストの`writeGate`を取る前に行う（書き込みtransactionのCOMMITを止めないため）。
 2. `writeGate`を取ってから排他ゲートを取得し、念のため残存transactionを確認する。
@@ -2231,11 +2235,15 @@ compactionの失敗は`LastCompactionError`に残し、
 失敗時の再試行は指数backoffで間隔を広げ、成功または新しいSignalで起動間隔へ戻す。
 compaction出力は`CompactionBytesPerSecond`で平均レートを制限できる。
 L0ファイル数は`L0SlowdownThreshold`で書き込みを待たせ、`L0StopThreshold`で`CapacityError`にする。
+slowdownの待機はcommit/DDLが`writeGate`を取る前に行い、stopの拒否は書き込みの内側で返す。
 失敗してもMANIFESTの状態とファイル番号は巻き戻さない。
 
 background flushのworkerはcompactionより先に`PublishedState.Frozen`を処理する。
 凍結memtableのSSTable書き出しは`installGate`の外で行い、SSTable名と位置を確定してから
 `installGate`内でMANIFESTへ反映する。
+commit側の`Frozen` / `ActiveSnapshot` / `LastCommitSeqNo`の公開は`installGate`を取らずCASで行う
+（compactionのMANIFEST適用中もcommitを待たせない）。
+installをスキップしたときのGC境界は`min current.ActiveSnapshot oldestNow`で下げ、commitの公開と競合しても戻さない。
 `Frozen`の除去とVersion更新は同じ公開更新で行い、古い読み取りがVersionだけ新しく
 なって凍結分を失う状態を作らない。
 
@@ -2391,8 +2399,8 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 - `Execute`は複数文を順に実行する。結果を返す文が1つだけならその結果、それ以外は`RowsAffected`の合計を返す。
 - `RecoverDurability()`はfsync失敗を回復する（§7.5）。失敗時点のWAL位置をfsyncし直す。
 - `Flush()`は確定済みmemtableをSSTableへ明示的にflushする。
-- `StorageDiagnostics()`はレベル構成・memtable・WAL・compaction状態の診断値を返す。
-- `Diagnostics()`は書き込みtransaction数・snapshotの古さ・競合履歴の診断値を返す。
+- `StorageDiagnostics()`はレベル構成・memtable・凍結memtable・WAL・compaction状態の診断値を返す。
+- `Diagnostics()`は書き込みtransaction数・snapshotの古さ・競合履歴・再取得/commit/競合/DDL待機の回数を返す。
 - `Verify()`は現行Versionの全SSTableの全データブロックを検証する（読み取り専用・修復なし。§8.8）。
 
 ### 11.2 CLI REPL

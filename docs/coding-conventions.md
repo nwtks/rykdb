@@ -76,15 +76,15 @@ base64等の外部形式の復号、workerループ・シャットダウン、`R
 
 既存の可変状態は次の境界に配置する。
 
-| 境界                       | 状態                                                     |
-| -------------------------- | -------------------------------------------------------- |
-| `Session`                  | 接続の`LocalSession`、実行中のreader数、`RowReaderState` |
-| `SessionPool`              | `PoolLifecycle`                                          |
-| `DatabaseHost`             | `HostLifecycle`、確定状態、放棄されたtransaction         |
-| `RootRuntime`              | 書込み済みSeqNoの高水位（`Interlocked`のCAS）            |
-| `CommitDurability`         | グループfsyncの`SyncState`                               |
-| `ValueSet.IndexedValues`   | reader、直近ブロックのキャッシュ、破棄状態               |
-| `BloomFilter.BloomBuilder` | 追加済みハッシュ件数                                     |
+| 境界                       | 状態                                                                     |
+| -------------------------- | ------------------------------------------------------------------------ |
+| `Session`                  | 接続の`LocalSession`、実行中のreader数、`RowReaderState`                 |
+| `SessionPool`              | `PoolLifecycle`                                                          |
+| `DatabaseHost`             | `HostLifecycle`、確定状態、放棄されたtransaction、公開世代、診断カウンタ |
+| `RootRuntime`              | 書込み済みSeqNoの高水位（`Interlocked`のCAS）                            |
+| `CommitDurability`         | グループfsyncの`SyncState`                                               |
+| `ValueSet.IndexedValues`   | reader、直近ブロックのキャッシュ、破棄状態                               |
+| `BloomFilter.BloomBuilder` | 追加済みハッシュ件数                                                     |
 
 可変フィールドには判別共用体を使う。
 たとえば、`RowReader`は別々の`bool`を持たず、`Reading`、`Exhausted`、`Closed`の`RowReaderState`を使う。
@@ -116,13 +116,15 @@ base64等の外部形式の復号、workerループ・シャットダウン、`R
 
 共有状態は短い`lock`または非同期プリミティブで保護する。
 
-- `stateGate`: `Session`の接続状態・reader数、`DatabaseHost`のlifecycle
+- `stateGate`: `Session`の接続状態・reader数、`DatabaseHost`のlifecycle・公開世代
 - `writeGate`: transaction外のbatch、BEGIN、COMMIT、ROLLBACK、DDL、Close
   （明示transaction内のSELECT / DMLは接続ローカルの状態だけを更新するため取らない）
 - `gate`: `ValueSet.IndexedValues`のreaderとブロックキャッシュ
-- `Monitor.Wait` / `PulseAll`: reader終了待ち、グループfsync
+- `Monitor.Wait` / `PulseAll`: reader終了待ち、公開世代待ち、グループfsync
 - `ConcurrentQueue`: `DatabaseHost`が放棄されたtransactionの`TxnId`を回収する
 - `RootRuntime.SeqNoHighWater`: 書込みに成功したSeqNoの単調増加の最大値（`Interlocked`のCAS）
+- `DatabaseHost`の診断カウンタ（`snapshotRetries` / `commitCount` / `commitConflictCount` / `ddlWaitCount`）:
+  `Interlocked`で更新し`Volatile.Read`で読む
 
 可変コレクションは、演算子、解析、統計、退避処理、同期台帳の作業領域に限定する。
 一般的な蓄積には`list` / `array`を優先し、必要な可変コレクションだけを使う。

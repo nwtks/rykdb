@@ -206,28 +206,31 @@ module internal RowStore =
         (bumped: IStorageEngine)
         (host: VersionCoordinator)
         =
-        host.WithInstallGate(fun () ->
-            let state = host.Current
-            let hinted = bumped.WithHostState state
+        let state = host.Current
+        let hinted = bumped.WithHostState state
 
-            if hinted.BackgroundFlushEnabled then
-                hinted.FreezeIfNeeded()
-                |> Result.map (fun (next, batchOpt) ->
-                    match batchOpt with
-                    | Some batch ->
-                        host.Publish(fun current ->
-                            { current with
-                                Frozen = current.Frozen @ [ batch ]
-                                ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
-                                LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
-                            })
-                        |> ignore
+        if hinted.BackgroundFlushEnabled then
+            hinted.FreezeIfNeeded()
+            |> Result.map (fun (next, batchOpt) ->
+                match batchOpt with
+                | Some batch ->
+                    host.Publish(fun current ->
+                        { current with
+                            Frozen = current.Frozen @ [ batch ]
+                            ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
+                            LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
+                        })
+                    |> ignore
 
-                        next, true
-                    | None ->
-                        host.Publish(publishedSnapshotOf lastCommitSeqNo activeSnapshot) |> ignore
-                        next, false)
-            else
+                    next, true
+                | None ->
+                    host.Publish(publishedSnapshotOf lastCommitSeqNo activeSnapshot) |> ignore
+                    next, false)
+        else
+            host.WithInstallGate(fun () ->
+                let state = host.Current
+                let hinted = bumped.WithHostState state
+
                 hinted.FlushIfNeeded host.AllocateFileNumber
                 |> Result.map (fun (flushed, didFlush) ->
                     let flushedState = flushed.PublishedState
@@ -301,7 +304,7 @@ module internal RowStore =
             ret store
         else
             match store.Host with
-            | Some host -> host.CheckWritePressure()
+            | Some host -> host.CheckWritePressureNonBlocking()
             | None -> ret ()
             >>= fun () ->
                 let engine = store.Engine.WithActiveSnapshot activeSnapshot

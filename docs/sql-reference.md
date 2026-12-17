@@ -1732,7 +1732,7 @@ let result =
   成功すると以後の`Execute` / `TryOpenReader`が再び受け付けられる。
 - `Flush()`は確定済みmemtableをSSTableへ明示的に書き出す。
   接続の未commit transactionは変更しない。
-- `StorageDiagnostics()`はレベル構成・memtable・WAL・compaction状態の診断値を返す。
+- `StorageDiagnostics()`はレベル構成・memtable・凍結memtable（件数・バイト数）・WAL・compaction状態の診断値を返す。
 - `Verify()`は現行Versionの全SSTableの全データブロックを検証する（読み取り専用・修復なし）。
   破損はファイル名付きの`CorruptionError`、ファイル消失は`IoError`になる。
 - `Close()`せずに参照を失った`Session`のtransactionは、GC後の次の書き込み時に破棄される
@@ -1764,8 +1764,8 @@ BEGIN、COMMIT、ROLLBACK、CloseはDB全体で直列化する。
   他接続の書き込みを待たない。
 - DMLは実行中の読み取りを待たない。
   DDL（CREATE / DROP / ALTER）は書き込みとBEGINの完了を待つ。
-  `DdlWaitTimeoutMs`（既定0）が0なら、書き込み可能なtransactionが残っているとき
-  待たずに`ConflictError`になる。正なら最大そのミリ秒数待ち、`-1`なら無制限に待つ。
+  `DdlWaitTimeoutMs`（既定5000ミリ秒）が0なら、書き込み可能なtransactionが残っているとき待たずに`ConflictError`になる。
+  正なら最大そのミリ秒数待ち、`-1`なら無制限に待つ。
   待機中は新しい書き込みtransactionの開始を拒否し（`ConflictError`）、
   読み取り専用transactionは拒否しない。待機・実行中は`Session.Diagnostics().DdlPending`がtrueになる。
 - 読み取り完了を待つのは`Session.Close()`と`SessionPool.Close()` / `DatabaseHost.Close()`。
