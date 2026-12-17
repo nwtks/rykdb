@@ -337,27 +337,140 @@ module internal Engine =
         }
 
     /// DMLの共通部分: 文脈を作り、変更をpending transactionに畳んで影響行数を返す。
+    /// RETURNINGの対象行をどう選ぶか。
+    type private ReturningMode =
+        | ReturnInserted
+        | ReturnUpdated
+        | ReturnDeleted
+
+    /// RETURNINGの式を、変更後の行を走査して評価する。
+    /// INSERTは before に無い主キー、UPDATEは before にある主キー、
+    /// DELETEは before の行そのものを評価する。
+    let private returningResult
+        (ctx: ExecContext)
+        (schema: TableSchema)
+        (items: Expr list)
+        (mode: ReturningMode)
+        (beforeRows: Row array)
+        (txn: Transaction)
+        =
+        result {
+            let target = Schema.ofTable schema.Name None schema
+            let prepared = EvalPrepare.prepare target items
+
+            let! rows =
+                match
+                    RowDml.scanByPrimaryKeyWithTxnMask
+                        ctx.Store
+                        schema
+                        -1
+                        (Array.create schema.Columns.Length true)
+                        ctx.Visible
+                        (Some ctx.Scope)
+                        txn
+                with
+                | Error e -> Error e
+                | Ok op -> Op.toArrayLimited -1L -1L op
+
+            let beforeKeys =
+                beforeRows
+                |> Array.map (TableSchema.primaryKeyOf schema >> KeyBuilder.ofValues)
+                |> Array.choose (function
+                    | Ok k -> Some k
+                    | Error _ -> None)
+                |> Set.ofArray
+
+            let rows =
+                match mode with
+                | ReturnDeleted -> beforeRows
+                | ReturnInserted ->
+                    rows
+                    |> Array.filter (fun row ->
+                        match KeyBuilder.ofValues (TableSchema.primaryKeyOf schema row) with
+                        | Ok k -> not (Set.contains k beforeKeys)
+                        | Error _ -> false)
+                | ReturnUpdated ->
+                    rows
+                    |> Array.filter (fun row ->
+                        match KeyBuilder.ofValues (TableSchema.primaryKeyOf schema row) with
+                        | Ok k -> Set.contains k beforeKeys
+                        | Error _ -> false)
+
+            let evaluated =
+                rows
+                |> Array.map (fun row ->
+                    items
+                    |> List.map (fun e -> Eval.evalWith prepared row e)
+                    |> all
+                    |> Result.map List.toArray)
+
+            let! values = evaluated |> all
+            let columns = items |> List.map Expr.toDisplayString |> List.toArray
+            return! StatementResult.ofRows values.Length columns (List.toArray values)
+        }
+
+    /// RETURNING用に、文の実行前の行を走査する。
+    let private returningBeforeRows (ctx: ExecContext) (schema: TableSchema) (where: Expr option) =
+        result {
+            let target = Schema.ofTable schema.Name None schema
+            let! whereE, evalWhere, _, scan = DmlCandidateScan.prepare schema target where ctx
+            let! rows = scan (Array.create schema.Columns.Length true)
+            let! rows = Op.toArrayLimited -1L -1L rows
+            let resolve = EvalPrepare.prepare target (whereE |> Option.toList)
+
+            return
+                rows
+                |> Array.choose (fun row ->
+                    match evalWhere with
+                    | Some e ->
+                        match Eval.matchesWithV resolve row e with
+                        | DbOk true -> Some row
+                        | _ -> None
+                    | None -> Some row)
+        }
+
     let private runDml
         (limits: ResultLimits)
         (table: string)
         (txn: Transaction)
         (state: ExecState)
         (rowDeltaOf: int -> int)
+        (returning: Expr list option)
+        (returningMode: ReturningMode)
+        (returningRows: ExecContext -> Result<Row array, DbError>)
         (run: ExecContext -> Result<(Transaction * int), DbError>)
         =
         contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
         >>= fun ctx ->
             try
                 result {
-                    let! outcome = run ctx
-                    let txn2, n = outcome
+                    match returning with
+                    | None ->
+                        let! outcome = run ctx
+                        let txn2, n = outcome
 
-                    let next =
-                        { state with
-                            Txn = { state.Txn with Pending = Some txn2 }
-                        }
+                        let next =
+                            { state with
+                                Txn = { state.Txn with Pending = Some txn2 }
+                            }
 
-                    return ExecState.addStatsDelta table n (rowDeltaOf n) next, StatementResult.affected n
+                        return ExecState.addStatsDelta table n (rowDeltaOf n) next, StatementResult.affected n
+                    | Some items ->
+                        let! beforeRows = returningRows ctx
+                        let! outcome = run ctx
+                        let txn2, n = outcome
+
+                        let next =
+                            { state with
+                                Txn = { state.Txn with Pending = Some txn2 }
+                            }
+
+                        let! result =
+                            match ExecContext.schemaOf table ctx with
+                            | Error e -> Error e
+                            | Ok schema -> returningResult ctx schema items returningMode beforeRows txn2
+
+                        return ExecState.addStatsDelta table n (rowDeltaOf n) next, result
                 }
             finally
                 ctx.Scope.DisposeAll()
@@ -488,9 +601,45 @@ module internal Engine =
 
         function
         | Statement.Select stmt -> runSelect limits stmt txn state
-        | Statement.Insert stmt -> runDml limits stmt.Table.Name txn state id (runInsert stmt)
-        | Statement.Update stmt -> runDml limits stmt.Table.Name txn state (fun _ -> 0) (runUpdate stmt)
-        | Statement.Delete stmt -> runDml limits stmt.Table.Name txn state (fun n -> -n) (runDelete stmt)
+        | Statement.Insert stmt ->
+            runDml
+                limits
+                stmt.Table.Name
+                txn
+                state
+                id
+                stmt.Returning
+                ReturnInserted
+                (fun ctx ->
+                    ExecContext.schemaOf stmt.Table.Name ctx
+                    >>= fun schema -> returningBeforeRows ctx schema None)
+                (runInsert stmt)
+        | Statement.Update stmt ->
+            runDml
+                limits
+                stmt.Table.Name
+                txn
+                state
+                (fun _ -> 0)
+                stmt.Returning
+                ReturnUpdated
+                (fun ctx ->
+                    ExecContext.schemaOf stmt.Table.Name ctx
+                    >>= fun schema -> returningBeforeRows ctx schema stmt.Where)
+                (runUpdate stmt)
+        | Statement.Delete stmt ->
+            runDml
+                limits
+                stmt.Table.Name
+                txn
+                state
+                (fun n -> -n)
+                stmt.Returning
+                ReturnDeleted
+                (fun ctx ->
+                    ExecContext.schemaOf stmt.Table.Name ctx
+                    >>= fun schema -> returningBeforeRows ctx schema stmt.Where)
+                (runDelete stmt)
         | Statement.CreateTable c -> DdlTable.createTable c |> runDdl state
         | Statement.DropTable(n, ifE) -> DdlTable.dropTable n ifE |> runDdl state
         | Statement.AlterTable a -> DdlAlter.alterTable a |> runDdl state

@@ -923,6 +923,13 @@ moduleスコープへDUを`let`束縛すると型として扱えなかった。`
 
 ローカル`let rec`には属性を付けられないため、モジュールレベルへhoistする。
 
+`result { ... return! f ... }`の再帰は`[<TailCall>]`を付けてもFS3569にならないが、
+計算式のクロージャ内で`ReturnFromFinal`を呼んだ後の`call`になり、`tail.`は生成されない
+（TailAuditは非末尾として検出する）。
+`Delay`を持つ計算式（`result { }`）の中で再帰する関数は、`match`で書き直して
+自己再帰を`Result`を消費しない末尾位置に置く
+（`CatalogSerialization.readTypeArgsLoop` / `readTableSuffixesLoop`）。
+
 CPSの継続`k`を別の関数へ渡し、その関数の内側で`k`を呼ぶと、
 共有ジェネリックでは引数個数の違う`tail.`がportable tailcallヘルパー経由になり、
 1段ごとにスタックフレームが残る。

@@ -121,6 +121,10 @@ ok (session.TableNames())         // [ "t" ]
 let filtered = ok (session.Execute("SELECT id, v FROM t WHERE v > ?", [| SqlValue.Int 10L |]))
 printfn "%A" filtered.Rows        // [|[|Int 2L; Int 20L|]|]
 
+// 名前付きパラメータ: SQL中の:nameはMapの同じ名前の値へ置き換えられる。
+let named = ok (session.Execute("SELECT id, v FROM t WHERE v > :min", Map [ "min", SqlValue.Int 10L ]))
+printfn "%A" named.Rows           // [|[|Int 2L; Int 20L|]|]
+
 // 単一SELECTを1行ずつ読む場合はTryOpenReaderを使う（結果上限の対象外）。
 // TryOpenReader(sql, parameters)も同じように?を使える。
 // 複数文・非SELECT・transaction中はNoneが返る。
@@ -146,17 +150,15 @@ ok (session.Close())
 性能は[`tools/RykDb.Bench`](tools/RykDb.Bench)で測定する
 （手順は[`development.md`](docs/development.md)を参照）。
 数値はマシン・ビルド構成・データ量に依存する。
-Bloom filterの誤検出率とLSMのレベル容量比は固定値で、ワークロード向けの調整はしていない。
 
 ## 付属ドキュメント
 
 | ファイル                                              | 内容                                                      |
 | ----------------------------------------------------- | --------------------------------------------------------- |
+| [`sql-reference.md`](docs/sql-reference.md)           | 対応SQLの文法一覧・型・関数・エラー・既知の制限           |
 | [`architecture.md`](docs/architecture.md)             | 内部設計（レイヤ構成・実行モデル・LSM・MVCC・既知の制約） |
-| [`crash-consistency.md`](docs/crash-consistency.md)   | クラッシュ整合性の保証レベル・復旧手順・検証方法          |
 | [`coding-conventions.md`](docs/coding-conventions.md) | コーディング規約（例外・不変・末尾再帰）                  |
 | [`development.md`](docs/development.md)               | ビルド・テスト・品質ゲート・実装時チェックリスト          |
 | [`invariants.md`](docs/invariants.md)                 | 型で守れない不変条件の一覧と担保方法                      |
-| [`sql-reference.md`](docs/sql-reference.md)           | 対応SQLの文法一覧・型・関数・エラー・既知の制限           |
+| [`crash-consistency.md`](docs/crash-consistency.md)   | クラッシュ整合性の保証レベル・復旧手順・検証方法          |
 | [`gotchas.md`](docs/gotchas.md)                       | 実際に踏んだ落とし穴と対策                                |
-| [`AGENTS.md`](AGENTS.md)                              | 開発指針（各ドキュメントへの案内）                        |

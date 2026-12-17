@@ -311,10 +311,16 @@ let ``SqlReference: DECIMAL(10, 2) は再オープン後も使える`` () =
         let db2 = exec db1 "INSERT INTO t VALUES (1, 1.5)"
         ok (db2.Close())
 
-        // 型引数はカタログに保存されないが、列型（DECIMAL）と値はそのまま使える
+        // 型引数はカタログに保存され、再オープン後も検査される
         let db3 = openDb dir
         let _, r = ok (execSql db3 "SELECT v FROM t")
         Assert.Equal<SqlValue>(SqlValue.Decimal 1.5M, r.Rows.[0].[0])
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "再オープン後もDECIMAL(10, 2)を検査する"
+            (execSql db3 "INSERT INTO t VALUES (2, 123456789.12)")
+
         ok (db3.Close()))
 
 [<Fact>]
@@ -575,6 +581,16 @@ let ``SqlReference: ALTER TABLE ADD COLUMNの制約`` () =
 
         expectErrorKind
             ErrorKind.ConstraintViolation
+            "CHECK の追加"
+            (execSql db1 "ALTER TABLE t ADD COLUMN c INTEGER CHECK (c > 0)")
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "IDENTITY の追加"
+            (execSql db1 "ALTER TABLE t ADD COLUMN n2 INTEGER IDENTITY")
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
             "DEFAULT なしの NOT NULL"
             (execSql db1 "ALTER TABLE t ADD COLUMN n INTEGER NOT NULL")
 
@@ -678,6 +694,7 @@ let ``SqlReference: ALTERは統計からtransaction上限の超過を見積も�
                 PrimaryKeyColumns = [ "id" ]
                 ForeignKeys = []
                 StorageName = None
+                Checks = []
             }
 
         let stats =
@@ -3806,13 +3823,114 @@ let ``SqlReference: 型の別綴りはすべて受理される`` () =
         Assert.Equal<DataType>(DataType.Uuid, ok (SqlValueCompare.dataType rows.Rows.[0].[2])))
 
 [<Fact>]
-let ``SqlReference: DECIMAL(3, 1) は値を丸めない`` () =
-    // §3: 型引数は読み取られるだけで、丸めも検証も行わない。
-    withSession "typeargs-no-round" (fun db0 ->
+let ``SqlReference: DECIMAL(3, 1) は収まらない値を拒否する`` () =
+    // §3: 型引数は精度・位取りとして検証し、丸めない。
+    withSession "typeargs-check" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, n DECIMAL(3, 1))"
-        let db2 = exec db1 "INSERT INTO t VALUES (1, 12345.6789)"
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "DECIMAL(3,1) の範囲外"
+            (execSql db1 "INSERT INTO t VALUES (1, 12345.6789)")
+
+        let db2 = exec db1 "INSERT INTO t VALUES (2, 12.3)"
         let _, rows = ok (execSql db2 "SELECT n FROM t")
-        Assert.Equal<SqlValue>(SqlValue.Decimal 12345.6789M, rows.Rows.[0].[0]))
+        Assert.Equal<SqlValue>(SqlValue.Decimal 12.3M, rows.Rows.[0].[0])
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "DECIMAL(3,1) の位取り超過"
+            (execSql db2 "INSERT INTO t VALUES (3, 1.23)"))
+
+[<Fact>]
+let ``SqlReference: RETURNINGは変更後の行を返す`` () =
+    withSession "returning" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 10), (2, 20)"
+
+        let _, ins = ok (execSql db2 "INSERT INTO t VALUES (3, 30) RETURNING id, v")
+        Assert.Equal<SqlValue array>([| SqlValue.Int 3L; SqlValue.Int 30L |], ins.Rows.[0])
+
+        let _, upd = ok (execSql db2 "UPDATE t SET v = 99 WHERE id = 2 RETURNING id, v")
+        Assert.Equal<SqlValue array>([| SqlValue.Int 2L; SqlValue.Int 99L |], upd.Rows.[0])
+
+        let _, del = ok (execSql db2 "DELETE FROM t WHERE id = 1 RETURNING id")
+        Assert.Equal<SqlValue array>([| SqlValue.Int 1L |], del.Rows.[0])
+
+        // WHEREなしのDELETEでもRETURNINGを使える（RETURNINGを別名として消費しない）
+        let _, all = ok (execSql db2 "DELETE FROM t RETURNING id")
+        Assert.Equal<int>(2, all.Rows.Length))
+
+[<Fact>]
+let ``SqlReference: IDENTITYは省略時に採番する`` () =
+    withSession "identity" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY IDENTITY, v TEXT)"
+        let db2 = exec db1 "INSERT INTO t (v) VALUES ('a'), ('b')"
+        let _, rows = ok (execSql db2 "SELECT id, v FROM t ORDER BY id")
+
+        Assert.Equal<SqlValue array>([| SqlValue.Int 1L; SqlValue.Text "a" |], rows.Rows.[0])
+        Assert.Equal<SqlValue array>([| SqlValue.Int 2L; SqlValue.Text "b" |], rows.Rows.[1])
+
+        let db3 = exec db2 "INSERT INTO t (v) VALUES ('c')"
+        let _, rows = ok (execSql db3 "SELECT MAX(id) FROM t")
+        Assert.Equal<SqlValue>(SqlValue.Int 3L, rows.Rows.[0].[0]))
+
+[<Fact>]
+let ``SqlReference: IDENTITYは初期値と増分を指定できる`` () =
+    withSession "identity-spec" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY IDENTITY(10, 5), v TEXT)"
+        let db2 = exec db1 "INSERT INTO t (v) VALUES ('a'), ('b')"
+        let _, rows = ok (execSql db2 "SELECT id FROM t ORDER BY id")
+        Assert.Equal<SqlValue>(SqlValue.Int 10L, rows.Rows.[0].[0])
+        Assert.Equal<SqlValue>(SqlValue.Int 15L, rows.Rows.[1].[0]))
+
+[<Fact>]
+let ``SqlReference: 名前付きパラメータを使える`` () =
+    withSession "named-param" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 10), (2, 20)"
+
+        let result =
+            ok (db2.Execute("SELECT v FROM t WHERE id = :id", Map.ofList [ ("id", SqlValue.Int 2L) ]))
+
+        Assert.Equal<SqlValue>(SqlValue.Int 20L, result.Rows.[0].[0])
+
+        expectErrorKind
+            ErrorKind.SyntaxError
+            "未指定の名前付きパラメータ"
+            (db2.Execute("SELECT v FROM t WHERE id = :missing", Map.empty)))
+
+[<Fact>]
+let ``SqlReference: CHECK制約はFALSEだけを拒否する`` () =
+    withSession "check-constraint" (fun db0 ->
+        let db1 =
+            exec
+                db0
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, CHECK (v > 0), CONSTRAINT positive CHECK (v < 100))"
+
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 5)"
+        let db3 = exec db2 "INSERT INTO t VALUES (2, NULL)"
+        expectErrorKind ErrorKind.ConstraintViolation "CHECK の範囲外" (execSql db3 "INSERT INTO t VALUES (3, 0)")
+        expectErrorKind ErrorKind.ConstraintViolation "名前付きCHECK の範囲外" (execSql db3 "INSERT INTO t VALUES (4, 100)")
+
+        let _, rows = ok (execSql db3 "SELECT id FROM t ORDER BY id")
+        Assert.Equal<int>(2, rows.Rows.Length))
+
+[<Fact>]
+let ``SqlReference: CHECK制約はUPDATEでも検査される`` () =
+    withSession "check-update" (fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER CHECK (v >= 0))"
+
+        let db2 = exec db1 "INSERT INTO t VALUES (1, 1)"
+
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "UPDATE のCHECK違反"
+            (execSql db2 "UPDATE t SET v = -1 WHERE id = 1")
+
+        let _, rows = ok (execSql db2 "SELECT v FROM t")
+        Assert.Equal<SqlValue>(SqlValue.Int 1L, rows.Rows.[0].[0]))
 
 [<Fact>]
 let ``SqlReference: 未知の型名は受け付けない`` () =
@@ -5901,7 +6019,10 @@ let ``SqlReference: 未対応の構文は明示的なSyntaxError`` () =
         expectErrorKind ErrorKind.SyntaxError "TRUNCATE" (execSql db2 "TRUNCATE TABLE t")
 
         // DMLの未対応形
-        expectErrorKind ErrorKind.SyntaxError "RETURNING" (execSql db2 "DELETE FROM t RETURNING id")
+        expectErrorKind
+            ErrorKind.SyntaxError
+            "ON CONFLICT"
+            (execSql db2 "INSERT INTO t VALUES (2, 'b') ON CONFLICT (id) DO NOTHING")
 
         // どれも文が実行されていないこと
         let _, rows = ok (execSql db2 "SELECT COUNT(*) FROM t")

@@ -50,11 +50,12 @@ sort_key   ::= expr [ ASC | DESC ]
 explain    ::= EXPLAIN [ANALYZE] SELECT ...
 
 insert     ::= INSERT INTO ident [ "(" column_list ")" ]
-               ( VALUES row { "," row } | SELECT ... )
-             | INSERT INTO ident DEFAULT VALUES
+               ( VALUES row { "," row } | SELECT ... ) [ RETURNING expr { "," expr } ]
+             | INSERT INTO ident DEFAULT VALUES [ RETURNING expr { "," expr } ]
 
 update     ::= UPDATE ident SET assignment { "," assignment } [ WHERE expr ]
-delete     ::= DELETE FROM ident [ WHERE expr ]
+               [ RETURNING expr { "," expr } ]
+delete     ::= DELETE FROM ident [ WHERE expr ] [ RETURNING expr { "," expr } ]
 
 ddl        ::= CREATE TABLE [IF NOT EXISTS] ident "(" table_element { "," table_element } ")"
              | CREATE [UNIQUE] INDEX [IF NOT EXISTS] ident ON ident "(" column_list ")"
@@ -198,12 +199,15 @@ x'0a1b'
 
 ### 型引数
 
-`DECIMAL(10, 2)`の型引数は構文上読まれるだけ。
-丸めも桁数検証も行わない。
+`DECIMAL(p, s)`の型引数は精度と位取りとして検証し、カタログに保存する。
+`p`は1から28、`s`は0から`p`の範囲。
+値が精度を超えるか、位取りより細かい桁を持つ場合は`ConstraintViolation`になる（丸めない）。
+`DECIMAL`以外に型引数を付けるとエラー。
 
 ```sql
 CREATE TABLE t (v DECIMAL(3, 1));
-INSERT INTO t VALUES (12345.6789); -- 丸めずに保持
+INSERT INTO t VALUES (12.3);      -- 成功
+INSERT INTO t VALUES (12345.6789); -- ConstraintViolation
 ```
 
 ### 型への自動変換
@@ -285,8 +289,20 @@ session.Execute(sql, parameters)
 - `VALUES`、述語、`HAVING`、`LIMIT`、`OFFSET`、`LIKE`パターンなどに使える。
 - 値をSQL文字列へ連結しないため、SQLインジェクションを防ぐ。
 - 個数不一致、`SqlValue.Unloaded`、nullの`TEXT` / `BLOB`、null配列は`TypeError`。
-- 名前付きパラメータは未対応。
 - `EXPLAIN`でも定数パラメータを計画に使える。
+
+### 名前付きパラメータ
+
+`:name`は名前付きパラメータ。
+`Session.Execute(sql, Map<string, SqlValue>)`で値を渡す。
+
+```fsharp
+session.Execute("SELECT id FROM people WHERE age >= :min", Map [ "min", SqlValue.Int 20L ])
+```
+
+- `?`と`:name`は混在できない。
+- 値を渡さなかった名前は`SyntaxError`。
+- 位置パラメータと同じく値は式として埋め込む。
 
 ### 文字数
 
@@ -1099,14 +1115,15 @@ SELECT DISTINCT dept_id, name FROM people;
 
 ```sql
 INSERT INTO table [(column, ...)]
-VALUES (expr, ...)[, (expr, ...) ...];
+VALUES (expr, ...)[, (expr, ...) ...] [RETURNING expr, ...];
 
-INSERT INTO table [(column, ...)] SELECT ...;
-INSERT INTO table DEFAULT VALUES;
+INSERT INTO table [(column, ...)] SELECT ... [RETURNING expr, ...];
+INSERT INTO table DEFAULT VALUES [RETURNING expr, ...];
 ```
 
 - 列リストを省略するとテーブル定義順に値を並べる。
 - 列リストにない列には`DEFAULT`、または`NULL`を入れる。
+- `IDENTITY`列を省略すると、その列の既存行の最大値に増分を足した値で採番する。
 - `VALUES`の要素には定数式とサブクエリを使える。
   列参照は使えない。
 - 値は列の型へ変換する。
@@ -1150,12 +1167,27 @@ GROUP BY name;
 `INSERT INTO t SELECT * FROM t`は開始時点の行だけを複製し、無限に増殖しない。
 `ON CONFLICT`と`ON DUPLICATE KEY UPDATE`は未対応。
 
+### RETURNING
+
+`INSERT` / `UPDATE` / `DELETE`の末尾に`RETURNING expr, ...`を付けると、
+変更された行に対して式を評価した結果を返す。
+
+```sql
+INSERT INTO people VALUES (4, 'dave', 20) RETURNING id, name;
+UPDATE people SET age = age + 1 WHERE id = 1 RETURNING id, age;
+DELETE FROM people WHERE id = 4 RETURNING id;
+```
+
+- `INSERT`は挿入した行、 `UPDATE`は更新後の行、 `DELETE`は削除前の行を返す。
+- 列名は式の表示文字列（`id`、`COUNT(*)`など）。
+- `RETURNING`の式は変更後の行に対して評価する（`UPDATE`の`SET`結果を参照できる）。
+
 ## 9. UPDATEとDELETE
 
 ### UPDATE
 
 ```sql
-UPDATE table SET column = expr [, ...] [WHERE expr];
+UPDATE table SET column = expr [, ...] [WHERE expr] [RETURNING expr, ...];
 ```
 
 - 式は更新前の行に対して評価する。
@@ -1176,7 +1208,7 @@ UPDATE people SET salary = salary * 1.1;
 ### DELETE
 
 ```sql
-DELETE FROM table [WHERE expr];
+DELETE FROM table [WHERE expr] [RETURNING expr, ...];
 ```
 
 - `WHERE`を省略すると全行を削除する。
@@ -1202,6 +1234,8 @@ CREATE TABLE [IF NOT EXISTS] table (
   [, UNIQUE (column [, ...])]
   [, FOREIGN KEY (column [, ...])
      REFERENCES table [(column [, ...])]]
+  [, CHECK (expr)]
+  [, CONSTRAINT name CHECK (expr)]
 );
 ```
 
@@ -1225,6 +1259,8 @@ CREATE TABLE people (
 | `DEFAULT`     | 値省略時に定数式を使う                                  |
 | `REFERENCES`  | 外部キーを定義                                          |
 | `FOREIGN KEY` | 複合外部キーを定義                                      |
+| `CHECK`       | 条件が`FALSE`の行を拒否（`NULL` / UNKNOWNは通す）       |
+| `IDENTITY`    | 値省略時に列の最大値 + 増分を採番（`INTEGER`列のみ）    |
 
 主キーは省略できない。
 列レベルとテーブルレベルの併用、複数の主キー定義は拒否する。
@@ -1249,8 +1285,23 @@ CREATE TABLE people (
 `IF NOT EXISTS`はこの綴りだけを受理する。
 `IF EXISTS`は`SyntaxError`（`CREATE`と`DROP`の取り違えを防ぐ）。
 
+`CHECK (expr)`は列制約・テーブル制約のどちらにも書ける。
+`CONSTRAINT name CHECK (expr)`の名前付き制約は`CHECK`だけが対応する（名前は違反メッセージに使う）。
+式はサブクエリを含めず、列参照はテーブルの列に解決できる必要がある。
+`CHECK`は`FALSE`のときだけ違反（`TRUE` / UNKNOWNは通過）。
+`INSERT`と`UPDATE`で行ごとに検査する。
+
+`IDENTITY`は`INTEGER`列にだけ付けられ、`DEFAULT`とは併用できない。
+`IDENTITY(seed, increment)`で初期値と増分を指定する（既定は`1, 1`）。
+値を省略した行は、その列の既存行の最大値に増分を足した値で採番する。
+増分に`0`は指定できない。
+
 ```sql
-CREATE TABLE t (id INTEGER PRIMARY KEY, name NOT NULL);
+CREATE TABLE t (
+  id INTEGER PRIMARY KEY IDENTITY,
+  name TEXT NOT NULL,
+  CHECK (id > 0)
+);
 ```
 
 ### 10.2 CREATE INDEX
@@ -1309,7 +1360,7 @@ ALTER TABLE table ALTER [COLUMN] column_name DROP NOT NULL;
   既存行には`DEFAULT`、または`NULL`を設定する。
 - `NOT NULL`には`DEFAULT`が必要。
   既定値の評価結果が`NULL`になる場合は拒否する。
-  主キー、UNIQUE、外部キー制約の追加はできない。
+  主キー、UNIQUE、外部キー、CHECK、IDENTITY制約の追加はできない。
 
 #### DROP COLUMN
 
@@ -1498,8 +1549,8 @@ SHOW CREATE TABLE table_name;
 - `SHOW CREATE TABLE t`は`table` / `create`を1行返す。
   `create`は再実行できる`CREATE TABLE`文で、
   列制約（`NOT NULL` / `PRIMARY KEY` / `UNIQUE` / `DEFAULT` / `REFERENCES`）と
-  テーブル制約（複合主キー・テーブル`UNIQUE`・`FOREIGN KEY`）を含む。
-  型引数（`DECIMAL(10, 2)`など）は保存していないため省略される。
+  テーブル制約（複合主キー・テーブル`UNIQUE`・`FOREIGN KEY`・`CHECK`）を含む。
+  型引数（`DECIMAL(10, 2)`など）や`IDENTITY`は`SHOW CREATE TABLE`に含まれない。
   ユーザが作った索引は含まない（`SHOW INDEXES`を使う）。
 
 ## 11. トランザクション
@@ -1858,22 +1909,21 @@ match session.Execute("SELECT COUNT(*) FROM big_table", cts.Token) with
 - ウィンドウ関数、`FILTER`句
 - 単純CASE
   （`CASE 式 WHEN 値 THEN ...`。`CASE WHEN 条件 THEN ...`を使う）
-- `CHECK` / `COLLATE` / `GENERATED` / `TABLESAMPLE`
+- `COLLATE` / `GENERATED` / `TABLESAMPLE`
 - 式索引・部分索引・降順/`INCLUDE`列（`CREATE INDEX`の列は識別子のみ）
 - `IS DISTINCT FROM`
 - `RIGHT JOIN` / `FULL JOIN`
 - 自然結合、`JOIN ... USING`、カンマ結合
 - `ON CONFLICT`、upsert
-- 外部キーの参照アクション、MATCH、DEFERRABLE、名前付き制約
+- 外部キーの参照アクション、MATCH、DEFERRABLE（名前付き制約は`CHECK`のみ対応）
 - `UPDATE ... FROM`、`UPDATE / DELETE`のLIMIT、`DELETE ... USING`
 - DMLの対象テーブル別名
   （`INSERT INTO t AS x` / `UPDATE t AS x` / `DELETE FROM t AS x`）
 - DMLの対象テーブルへのサブクエリ
 - `SET TRANSACTION`（分離レベルは`BEGIN`句で指定する）
 - 列型の変更（`ALTER TABLE ... ALTER COLUMN ... TYPE`）
-- `TRUNCATE`、`RETURNING`
+- `TRUNCATE`
 - ユーザ定義関数、トリガー、ビュー、ストアドプロシージャ
-- 名前付きパラメータ
 - パーティショニング、暗号化
 
 ### 演算の注意

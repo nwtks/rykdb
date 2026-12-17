@@ -5,19 +5,55 @@
 namespace RykDb.Core
 
 module internal DdlTable =
-    /// 全列のDEFAULTを検証する。
+    /// 全列のDEFAULT・型引数・IDENTITYを検証する。
     let private validateColumnDefaults (schema: TableSchema) =
         schema.Columns
-        |> List.map DdlDefault.validateColumnDefault
+        |> List.map (fun col ->
+            result {
+                do! TableSchema.validateTypeArguments col
+
+                match col.Constraint.Identity with
+                | Some _ when col.DataType <> DataType.Integer ->
+                    return! sprintf "IDENTITYはINTEGER列にだけ指定できます" |> DbError.constraintViolation |> err
+                | Some _ when col.Constraint.Default.IsSome ->
+                    return! sprintf "IDENTITYとDEFAULTは同時に指定できません" |> DbError.constraintViolation |> err
+                | Some spec when spec.Increment = 0L ->
+                    return! sprintf "IDENTITYの増分に0は指定できません" |> DbError.constraintViolation |> err
+                | _ ->
+                    do! DdlDefault.validateColumnDefault col
+                    return ()
+            })
         |> all
         |> Result.map ignore
 
-    /// CREATE TABLEの名前・既定値・外部キーを検証し、外部キー定義を返す。
+    /// CHECK制約を検証してカタログ用の形へ集める。
+    let private validateChecks (c: CreateTable) (schema: TableSchema) =
+        let columnChecks =
+            schema.Columns
+            |> List.choose (fun col -> col.Constraint.Check |> Option.map (fun e -> None, e))
+
+        let tableChecks =
+            c.Constraints
+            |> List.choose (function
+                | TableConstraint.Check(name, expr) -> Some(name, expr)
+                | _ -> None)
+
+        columnChecks @ tableChecks
+        |> List.map (fun (name, expr) ->
+            let label = name |> Option.defaultWith (fun () -> Expr.toDisplayString expr)
+
+            DdlDefault.validateCheck (sprintf "CHECK制約%s" label) expr schema
+            |> Result.map (fun () -> name, expr))
+        |> all
+
+    /// CREATE TABLEの名前・既定値・型引数・CHECK・外部キーを検証する。
     let private validateCreateTable (c: CreateTable) (schema: TableSchema) (state: ExecState) =
         result {
             do! Keyspace.validateName "テーブル" c.Name
             do! validateColumnDefaults schema
-            return! ForeignKey.resolveCreatedTable state.Catalog schema c
+            let! checks = validateChecks c schema
+            let! foreignKeys = ForeignKey.resolveCreatedTable state.Catalog schema c
+            return checks, foreignKeys
         }
 
     /// CREATE TABLEのカタログ定義。
@@ -97,8 +133,12 @@ module internal DdlTable =
         | None, _ ->
             result {
                 let! schema = TableSchema.ofCreateTable c
-                let! foreignKeys = validateCreateTable c schema state
-                let tableDefn = createTableDefinition c schema foreignKeys state
+                let! checks, foreignKeys = validateCreateTable c schema state
+
+                let tableDefn =
+                    { createTableDefinition c schema foreignKeys state with
+                        Checks = checks
+                    }
 
                 let implicitIndexes =
                     implicitUniqueColumns c schema |> implicitUniqueIndexes c state

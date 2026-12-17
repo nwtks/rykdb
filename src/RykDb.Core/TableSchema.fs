@@ -143,6 +143,7 @@ module internal TableSchema =
                     Columns = markPrimaryKeyColumns pkNames c.Columns
                     PrimaryKey = pk
                     Indexes = []
+
                 }
         }
 
@@ -168,6 +169,59 @@ module internal TableSchema =
                     else
                         ret ())
                 ()
+
+    /// DECIMAL(p, s) の引数を検証する。
+    /// p は 1..28（.NET decimal の精度）、s は 0..p。
+    let validateTypeArguments (col: ColumnDefinition) =
+        if col.DataType <> DataType.Decimal then
+            if col.TypeArguments.IsEmpty then
+                ret ()
+            else
+                sprintf "%s以外に型引数は指定できません" (DataType.toSqlName col.DataType)
+                |> DbError.constraintViolation
+                |> err
+        else
+            match col.TypeArguments with
+            | [] -> ret ()
+            | [ ("n", p); ("n", s) ] ->
+                if p < 1 || p > 28 then
+                    sprintf "列%sのDECIMALの精度は1から28で指定してください" col.Name
+                    |> DbError.constraintViolation
+                    |> err
+                elif s < 0 || s > p then
+                    sprintf "列%sのDECIMALの位取りは0から精度の範囲で指定してください" col.Name
+                    |> DbError.constraintViolation
+                    |> err
+                else
+                    ret ()
+            | _ ->
+                sprintf "列%sのDECIMALの型引数は(精度, 位取り)で指定してください" col.Name
+                |> DbError.constraintViolation
+                |> err
+
+    /// 値が列の型引数（DECIMAL(p,s)）に収まるか検査する。
+    /// 丸めは行わず、収まらない場合はConstraintViolation。
+    let checkTypeArguments (col: ColumnDefinition) (value: SqlValue) =
+        match col.DataType, col.TypeArguments, value with
+        | DataType.Decimal, [ "n", p; "n", s ], SqlValue.Decimal d ->
+            let bits = System.Decimal.GetBits d
+            let scale = bits.[3] >>> 16 &&& 0x7F
+
+            if scale > s then
+                sprintf "列%sの値はDECIMAL(%d, %d)に収まりません" col.Name p s
+                |> DbError.constraintViolation
+                |> err
+            else
+                let scaled = System.Decimal.Round(System.Decimal.Abs d, s)
+                let limit = pown 10M (p - s)
+
+                if scaled >= limit then
+                    sprintf "列%sの値はDECIMAL(%d, %d)に収まりません" col.Name p s
+                    |> DbError.constraintViolation
+                    |> err
+                else
+                    ret ()
+        | _ -> ret ()
 
     /// 主キー部分だけ取り出す。
     let primaryKeyOf (schema: TableSchema) (row: Row) =

@@ -47,6 +47,22 @@ module internal DmlOpsShared =
         | Some w -> Eval.matchesWithV resolve row w
         | None -> DbOk true
 
+    /// CHECK制約を検査する。
+    /// SQL標準に従い、FALSEのときだけ違反（TRUE / UNKNOWNは通過）。
+    let checkConstraints (checks: (string option * Expr) list) (schema: Schema) (row: Row) =
+        checks
+        |> foldOk
+            (fun () (name, expr) ->
+                match Eval.eval schema row expr with
+                | Error e -> err e
+                | Ok value ->
+                    if EvalValue.truthOfValue value = TruthValue.False then
+                        let label = name |> Option.defaultWith (fun () -> Expr.toDisplayString expr)
+                        sprintf "CHECK制約に違反: %s" label |> DbError.constraintViolation |> err
+                    else
+                        ret ())
+            ()
+
     /// 行のバイト数を見積もる。
     let rowByteCount (row: Row) = int64 (ValueCodec.managedRowBytes row)
 

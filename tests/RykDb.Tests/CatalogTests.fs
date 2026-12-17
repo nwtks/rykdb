@@ -107,6 +107,7 @@ let ``Catalog.toSchema: 主キー列が存在しない場合はエラー`` () =
             PrimaryKeyColumns = [ "nope" ]
             ForeignKeys = []
             StorageName = None
+            Checks = []
         }
 
     expectError "存在しない主キー列で復元できました" (Catalog.toSchema bad)
@@ -230,6 +231,7 @@ let ``Catalog.save / load: DEFAULT式は保存・再読込しても復元され�
                 PrimaryKeyColumns = [ "id" ]
                 ForeignKeys = []
                 StorageName = None
+                Checks = []
             }
 
         let store =
@@ -446,6 +448,7 @@ let ``Catalog.save / load: すべての型のDEFAULT値が永続化形式で往�
                 PrimaryKeyColumns = [ "id" ]
                 ForeignKeys = []
                 StorageName = None
+                Checks = []
             }
 
         // 永続化形式は再パースで型が変わらない表記を使う。

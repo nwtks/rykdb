@@ -278,11 +278,11 @@ compaction workerの周期/backoff/レート・L0 slowdown/stopしきい値を�
 
 #### 10. カタログ
 
-| モジュール             | 役割                                    |
-| ---------------------- | --------------------------------------- |
-| `CatalogTypes`         | テーブル/索引定義、外部キー、統計型     |
-| `CatalogSerialization` | カタログの符号化・復号、DEFAULT式の往復 |
-| `Catalog`              | カタログの読み書き、統計、スキーマ変換  |
+| モジュール             | 役割                                         |
+| ---------------------- | -------------------------------------------- |
+| `CatalogTypes`         | テーブル/索引定義、外部キー、統計型          |
+| `CatalogSerialization` | カタログの符号化・復号、式の往復、拡張suffix |
+| `Catalog`              | カタログの読み書き、統計、スキーマ変換       |
 
 #### 11. スカラー関数
 
@@ -1248,6 +1248,19 @@ INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時�
 - UPDATEとDELETEは対象行を溜め込むメモリをtransactionの上限（`Transaction.LimitBytes`）へ計上する。
   DELETEはFKの親検査を1回にまとめるため候補を全件揃えてから消すので、収集の段階で上限を検査する。
   超過時は対象を書き込む前に`CapacityError`を返す。
+- `CHECK`制約は`DmlOpsShared.checkConstraints`が行の書き込み前に評価する。
+  `FALSE`のときだけ`ConstraintViolation`にし、`TRUE`とUNKNOWNは通す。
+  式と名前は`TableDefinition.Checks`から引く。
+- 列の型引数（`DECIMAL(p, s)`）は`SqlValue.coerce`の後で`TableSchema.checkTypeArguments`が検査する。
+  丸めはせず、精度超過・位取り超過は`ConstraintViolation`にする。
+- `IDENTITY`列は省略時に`DmlOpsInsert.fillIdentityValues`が採番する。
+  行ごとに、同じtransaction内の既存行の最大値に増分を足した値を入れる。
+  明示値がある列はそのまま使う。
+- `RETURNING`は文の実行前の行を`Engine.returningBeforeRows`で取り、
+  実行後の主キー集合と比べて対象行を決める。
+  INSERTは新しい主キー、UPDATEは更新後も残る変更対象の主キー（更新後行）、
+  DELETEは実行前の行を評価する。式は変更後の行に対して`Eval.evalWith`で評価する。
+  `RETURNING`が無い文では事前走査をしない。
 
 ### 5.3メモリと外部処理
 
@@ -1482,7 +1495,9 @@ NULLキーは一致しない（ハッシュ結合のキーから外す）ので�
 `ALTER TABLE RENAME TO` / `ALTER INDEX RENAME TO`は論理名だけを変え、
 物理名を`StorageName`に固定して行と索引エントリを移さない。
 派生名が既に使われているとき（旧名の再作成）は`#2`以降を付けて一意にする。
-カタログの保存形は末尾のtag 1に`StorageName`を持つ（無ければ旧形式）。
+カタログのテーブル保存形は末尾に拡張suffixを持つ（無ければ旧形式）。
+tag 1 = `StorageName`、tag 2 = 列の型引数、tag 3 = `CHECK`制約、tag 4 = `IDENTITY`、tag 5 = 外部キーの参照アクションを保存する。
+未知のタグは`CorruptionError`にする。
 
 索引エントリの値は空で、行全体を複製しない。
 索引スキャンはキーから索引列と主キーを復号し、必要な列だけを主キーlookupで取得する。
@@ -1509,7 +1524,7 @@ compactionはtombstoneを最下位レベルで回収する。
 スキーマ変更後の値は新しい`Catalog`として返し、読み取りは不変スナップショットから行う。
 
 カタログは`__catalog__`keyspaceへ永続化する。
-起動時にロードし、テーブル定義・主キー・索引・外部キーを再構築する。
+起動時にロードし、テーブル定義・主キー・索引・外部キー・型引数・CHECK・IDENTITYを再構築する。
 
 保存は変更のあった定義と消えた定義の差分だけを書く。
 変わっていない定義はエンコード後のバイト列で比較して書き直さず、
@@ -1846,6 +1861,11 @@ DDL完了後に始まるtransactionは必ず新しいカタログを見る。
 既定式は`CREATE TABLE` / `ALTER TABLE ... ADD COLUMN`の時点で一度評価し、
 列型への変換と`NOT NULL`を満たすことを検査する（値は保存しない）。
 実際の値は行を埋めるとき（INSERT / ALTER）に再評価する。
+
+`CHECK`制約の式も`Expr.toPersistentString`で保存し、DDL時にサブクエリ不可・往復・列解決を検査する。
+列レベルの`CHECK`はテーブルレベルの制約へ揃える。
+`IDENTITY`は`INTEGER`列にだけ指定でき、`DEFAULT`との併用と増分0を拒否する。
+`CHECK`と`IDENTITY`は`ALTER TABLE ... ADD COLUMN`では指定できない。
 
 `ALTER TABLE`のADD / DROP COLUMNは全行を1つのtransactionで書き換える。
 `ANALYZE`の統計（`RowCount * RowBytes`）が1 transactionの上限以上なら、

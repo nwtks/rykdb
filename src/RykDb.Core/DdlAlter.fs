@@ -136,6 +136,12 @@ module internal DdlAlter =
                     col.Constraint.References.IsSome
 
             do! rejectIf "ALTER TABLE ... ADD COLUMNでUNIQUEは指定できません（CREATE UNIQUE INDEXを使ってください）" col.Constraint.Unique
+            do! rejectIf "ALTER TABLE ... ADD COLUMNでCHECKは指定できません（テーブルを作り直してください）" col.Constraint.Check.IsSome
+
+            do!
+                rejectIf
+                    "ALTER TABLE ... ADD COLUMNでIDENTITYは指定できません（CREATE TABLEで指定してください）"
+                    col.Constraint.Identity.IsSome
         }
 
     /// ADD COLUMNの制約を検証する。

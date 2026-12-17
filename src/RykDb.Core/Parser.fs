@@ -325,7 +325,7 @@ module internal Parser =
             ret ()
 
     /// トークン列を文の列にする。
-    let private parseTokens (parameters: SqlValue array) (tokens: TokenItem array) =
+    let private parseTokens (parameters: SqlValue array) (named: Map<string, SqlValue>) (tokens: TokenItem array) =
         result {
             do! checkParameterCount parameters tokens
 
@@ -336,6 +336,7 @@ module internal Parser =
                         Tokens = tokens
                         Pos = 0
                         Parameters = parameters
+                        NamedParameters = named
                         InDefault = false
                     }
         }
@@ -344,7 +345,12 @@ module internal Parser =
     /// `?` は出現順に `parameters` の値へ置き換える。
     let parseStatementsWith (parameters: SqlValue array) (sql: string) =
         Lexer.tokenize sql
-        >>= fun tokens -> parseTokens parameters (Array.ofList tokens)
+        >>= fun tokens -> parseTokens parameters Map.empty (Array.ofList tokens)
+
+    /// 名前付きパラメータ（`:name`）も受け付ける。
+    let parseStatementsWithNamed (parameters: SqlValue array) (named: Map<string, SqlValue>) (sql: string) =
+        Lexer.tokenize sql
+        >>= fun tokens -> parseTokens parameters named (Array.ofList tokens)
 
     /// SQLテキストを1文以上へ分解してASTにする（パラメータなし）。
     let parseStatements (sql: string) = parseStatementsWith [||] sql
@@ -370,6 +376,7 @@ module internal Parser =
                     Tokens = Array.ofList tokens
                     Pos = 0
                     Parameters = [||]
+                    NamedParameters = Map.empty
                     InDefault = false
                 }
 

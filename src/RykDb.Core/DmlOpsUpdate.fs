@@ -97,7 +97,10 @@ module internal DmlOpsUpdate =
 
                 match SqlValue.coerce colDef.DataType value with
                 | Error e -> DbErr e
-                | Ok coerced -> gatherWithLoop ((i, coerced) :: acc) schema rest restIdx evalOne
+                | Ok coerced ->
+                    match TableSchema.checkTypeArguments colDef coerced with
+                    | Error e -> DbErr e
+                    | Ok() -> gatherWithLoop ((i, coerced) :: acc) schema rest restIdx evalOne
         | _ -> DbOk acc
 
     /// 値式を列位置に対応付け、型強制して(位置, 値)のリストにする。
@@ -389,8 +392,16 @@ module internal DmlOpsUpdate =
         (current: Transaction)
         (oldRow: Row, newRow: Row)
         =
-        updateRowPrepared current schema accesses oldRow newRow
-        >>= fun next -> ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks newRow
+        result {
+            let checksExprs =
+                Catalog.findTable schema.Name ctx.Catalog
+                |> Option.map (fun defn -> defn.Checks)
+                |> Option.defaultValue []
+
+            do! DmlOpsShared.checkConstraints checksExprs (Schema.ofTable schema.Name None schema) newRow
+            let! next = updateRowPrepared current schema accesses oldRow newRow
+            return! ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks newRow
+        }
 
     /// 収集した更新をtransactionへ適用する（行ごとに外部キーを検査する）。
     let private applyUpdates

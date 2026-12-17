@@ -263,7 +263,21 @@ and internal ForeignKeyRef =
     {
         ParentTable: string
         ParentColumns: string list option
+        /// 親行の削除時の動作（既定はNoAction）。
+        OnDelete: ReferentialAction
+        /// 親の主キー更新時の動作（既定はNoAction）。
+        OnUpdate: ReferentialAction
     }
+
+/// 外部キーの参照アクション。
+and [<RequireQualifiedAccess>] internal ReferentialAction =
+    | NoAction
+    | Restrict
+    | Cascade
+    | SetNull
+
+/// IDENTITY列の初期値と増分。
+and internal IdentitySpec = { Seed: int64; Increment: int64 }
 
 and internal ColumnConstraint =
     {
@@ -274,6 +288,10 @@ and internal ColumnConstraint =
         /// 列レベルの `REFERENCES`（外部キー）。
         /// テーブル作成時にテーブルレベルの外部キーへ揃える（カタログには列制約として保存しない）。
         References: ForeignKeyRef option
+        /// `IDENTITY`。値省略時にカウンタから採番する。
+        Identity: IdentitySpec option
+        /// 列レベルの `CHECK`。テーブルレベルへ正規化して保存する。
+        Check: Expr option
     }
 
     static member Empty =
@@ -283,6 +301,8 @@ and internal ColumnConstraint =
             Unique = false
             Default = None
             References = None
+            Identity = None
+            Check = None
         }
 
 and internal ColumnDefinition =
@@ -290,7 +310,7 @@ and internal ColumnDefinition =
         Name: string
         DataType: DataType
         /// 宣言された型引数（`DECIMAL(10, 2)` の10と2など）。
-        /// RykDbは精度・位取りに使わないため、カタログには保存しない（再オープン後は空）。
+        /// カタログの拡張suffixに保存し、挿入・更新時に検証する。
         TypeArguments: (string * int) list
         Constraint: ColumnConstraint
     }
@@ -300,6 +320,8 @@ and [<RequireQualifiedAccess>] internal TableConstraint =
     | UniqueColumns of string list
     /// `FOREIGN KEY (列 [, …]) REFERENCES親 [(列 [, …])]`
     | ForeignKey of columns: string list * reference: ForeignKeyRef
+    /// `CHECK (式)`。名前付き制約は名前を添える。
+    | Check of name: string option * expression: Expr
 
 and internal CreateTable =
     {
@@ -317,11 +339,24 @@ and [<RequireQualifiedAccess>] internal InsertSource =
     /// 選択結果の行を1行ずつ挿入する（実行時に計画・評価する）。
     | Select of SelectStatement
 
+and [<RequireQualifiedAccess>] internal ConflictAction =
+    | DoNothing
+    | DoUpdate of assignments: (string * Expr) list
+
+and internal ConflictClause =
+    {
+        /// 冲突ターゲット列（省略時は全てのPK/UNIQUE）。
+        Target: string list option
+        Action: ConflictAction
+    }
+
 and internal InsertStatement =
     {
         Table: TableRef
         Columns: string list option
         Source: InsertSource
+        Conflict: ConflictClause option
+        Returning: Expr list option
     }
 
 and internal UpdateStatement =
@@ -329,9 +364,15 @@ and internal UpdateStatement =
         Table: TableRef
         Assignments: (string * Expr) list
         Where: Expr option
+        Returning: Expr list option
     }
 
-and internal DeleteStatement = { Table: TableRef; Where: Expr option }
+and internal DeleteStatement =
+    {
+        Table: TableRef
+        Where: Expr option
+        Returning: Expr list option
+    }
 
 /// 集合演算の種類。
 /// `INTERSECT` は `UNION` / `EXCEPT` より強く結合し、

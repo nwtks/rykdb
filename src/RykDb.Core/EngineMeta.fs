@@ -82,7 +82,16 @@ module internal EngineMeta =
             |> List.map (fun fk ->
                 sprintf "  FOREIGN KEY (%s) REFERENCES %s" (System.String.Join(", ", fk.Columns)) (referencesOf fk))
 
-        compositePk @ tableUnique @ foreignKeys
+        let checks =
+            defn.Checks
+            |> List.map (fun (name, expr) ->
+                let body = sprintf "CHECK (%s)" (Expr.toPersistentString expr)
+
+                match name with
+                | Some n -> sprintf "  CONSTRAINT %s %s" n body
+                | None -> "  " + body)
+
+        compositePk @ tableUnique @ foreignKeys @ checks
 
     /// `SHOW CREATE TABLE` の1行分（再実行できるDDL文字列）。
     let private createTableSql (defn: TableDefinition) (catalog: Catalog) =

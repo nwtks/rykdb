@@ -1286,6 +1286,74 @@ SSTable v7はv6を読み取れる。
 回帰: `Sstable: DeflateとBrotliで往復でき圧縮される` /
 `Session: BlockCompressionの設定でSSTableサイズが変わる`。
 
+### INV-90: カタログのテーブル拡張suffixは旧形式を読み未知タグを拒否する
+
+テーブル定義の拡張情報（`StorageName`・型引数・`CHECK`・`IDENTITY`・外部キーの参照アクション）は
+カタログのバイト列末尾にタグ付きsuffixで保存する。
+suffixが無い旧形式は空の拡張として復号し、未知のタグは`CorruptionError`にする。
+式は`Expr.toPersistentString`で保存し、`Parser.parseExpression`で復元する。
+
+担保: `CatalogSerialization.encodeTable` / `decodeTable` / `readTableSuffixesLoop`、`decodePersistedExpr`。
+
+回帰: `Catalog.save / load: 保存したカタログを読み込める` /
+`Catalog.save / load: StorageNameを往復する` /
+`SqlReference: DECIMAL(10, 2) は再オープン後も使える`。
+
+### INV-91: CHECK制約はFALSEだけを拒否し、DDL時に式を検証する
+
+`CHECK`制約は`FALSE`のときだけ`ConstraintViolation`にし、`TRUE`とUNKNOWNは通す。
+式はサブクエリ・実行時値を含まず、列参照がテーブルの列に解決でき、保存形への往復が一致することを`CREATE TABLE`時に検査する。
+列レベルの`CHECK`はテーブルレベルの制約へ揃える。
+`INSERT`と`UPDATE`は行の書き込み前に`TableDefinition.Checks`の全制約を評価する。
+`ALTER TABLE ... ADD COLUMN`では`CHECK`を指定できない。
+
+担保: `TableSchema.ofCreateTable`、`DdlDefault.validateCheck`、`DmlOpsShared.checkConstraints`、
+`DdlAlter.validateAddedColumnFlags`。
+
+回帰: `SqlReference: CHECK制約はFALSEだけを拒否する` /
+`SqlReference: CHECK制約はUPDATEでも検査される`。
+
+### INV-92: DECIMALの型引数は保存し、値を丸めずに検査する
+
+`DECIMAL(p, s)`の型引数はカタログに保存する。
+`p`は1..28、`s`は0..pで、それ以外はDDLエラーにする。
+`DECIMAL`以外の型に型引数を付けるとDDLエラーにする。
+値は変換後に`TableSchema.checkTypeArguments`が検査し、位取り超過・精度超過は`ConstraintViolation`にする
+（丸めない）。
+
+担保: `TableSchema.validateTypeArguments` / `checkTypeArguments`、`CatalogSerialization`のsuffix tag 2。
+
+回帰: `SqlReference: DECIMAL(3, 1) は収まらない値を拒否する` /
+`SqlReference: DECIMAL(10, 2) は再オープン後も使える`。
+
+### INV-93: IDENTITYは行ごとに既存最大値と増分で採番する
+
+`IDENTITY`列は`INTEGER`列にだけ指定でき、`DEFAULT`との併用と増分0を拒否する。
+値を省略した行は、同じtransaction内の既存行の最大値に増分を足した値で採番する。
+同じ文の複数行はそれぞれ異なる値になる。
+明示値がある列はそのまま使い、次の採番は既存行の最大値から求める。
+
+担保: `DdlTable.validateColumnDefaults`、`DmlOpsInsert.fillIdentityValues` / `nextIdentityValue`。
+
+回帰: `SqlReference: IDENTITYは省略時に採番する` /
+`SqlReference: IDENTITYは初期値と増分を指定できる`。
+
+### INV-94: RETURNINGは変更された行だけを変更後の状態で返す
+
+`RETURNING`は文の実行前の行と実行後の行の主キー集合の差で対象行を決める。
+
+- `INSERT`は実行前に無かった主キーの行（挿入後）。
+- `UPDATE`は実行前にあって更新後も残る主キーの行（更新後）。
+- `DELETE`は実行前の行（削除前）。
+
+式は変更後の行に対して評価し、列名は式の表示文字列にする。
+`RETURNING`の無い文では事前走査をしない。
+
+担保: `Engine.returningBeforeRows` / `returningResult` / `ReturningMode`、`ParserDml.parseReturning`、
+`ParserShared.parseTableAlias`（`RETURNING`を別名として消費しない）。
+
+回帰: `SqlReference: RETURNINGは変更後の行を返す`。
+
 ## 既知の未対応
 
 - プロセス断をランダム操作列へ挿入するテストは未実施（INV-24）。

@@ -7,6 +7,24 @@ namespace RykDb.Core
 open ParserShared
 
 module internal ParserDml =
+    /// `RETURNING 式 [, ...]` を読む（無ければNone）。
+    [<TailCall>]
+    let rec private returningItems (acc: Expr list) (st: PState) =
+        match ParserExpr.parseExprValue st with
+        | Error e -> err e
+        | Ok(e, st) ->
+            if isSymbol "," st then
+                returningItems (e :: acc) (advance st)
+            else
+                ret (Some(List.rev (e :: acc)), st)
+
+    /// RETURNING句を読む（無ければNone）。
+    let private parseReturning (st: PState) =
+        if isIdentName "RETURNING" st then
+            returningItems [] (advance st)
+        else
+            ret (None, st)
+
     /// INSERT / UPDATE / DELETEの対象テーブル。
     /// 別名は受理しない（列解決に使われず、`WHERE x.id` だけがNameErrorになる
     /// 中途半端な状態を避けるため、パース時点で明示エラーにする）。
@@ -84,6 +102,7 @@ module internal ParserDml =
             result {
                 let st = advance st
                 let! _, st = expectKeyword "VALUES" st
+                let! returning, st = parseReturning st
                 let! _, st = eatOptionalSemicolon st
 
                 return
@@ -91,6 +110,8 @@ module internal ParserDml =
                         Table = tbl
                         Columns = None
                         Source = InsertSource.Values [ [] ]
+                        Conflict = None
+                        Returning = returning
                     },
                     st
             }
@@ -99,6 +120,7 @@ module internal ParserDml =
     let private parseInsertSelect (tbl: TableRef) (columns: string list option) (st: PState) =
         result {
             let! sel, st = ParserExpr.parseSelectStatementValue st
+            let! returning, st = parseReturning st
             let! _, st = eatOptionalSemicolon st
 
             return
@@ -106,6 +128,8 @@ module internal ParserDml =
                     Table = tbl
                     Columns = columns
                     Source = InsertSource.Select sel
+                    Conflict = None
+                    Returning = returning
                 },
                 st
         }
@@ -115,6 +139,7 @@ module internal ParserDml =
         result {
             let! _, st = expectKeyword "VALUES" st
             let! rs, st = insertRows [] st
+            let! returning, st = parseReturning st
             let! _, st = eatOptionalSemicolon st
 
             return
@@ -122,6 +147,8 @@ module internal ParserDml =
                     Table = tbl
                     Columns = columns
                     Source = InsertSource.Values rs
+                    Conflict = None
+                    Returning = returning
                 },
                 st
         }
@@ -163,8 +190,9 @@ module internal ParserDml =
     let private parseWhereAndEnd (st: PState) =
         result {
             let! whereE, st = ParserExpr.parseWhereValue st
+            let! returning, st = parseReturning st
             let! _, st = eatOptionalSemicolon st
-            return whereE, st
+            return whereE, returning, st
         }
 
     /// UPDATE文を読む。
@@ -174,13 +202,14 @@ module internal ParserDml =
             let! tbl, st = parseTableRef st
             let! _, st = expectKeyword "SET" st
             let! asg, st = updateAssigns [] st
-            let! whereE, st = parseWhereAndEnd st
+            let! whereE, returning, st = parseWhereAndEnd st
 
             return
                 {
                     Table = tbl
                     Assignments = asg
                     Where = whereE
+                    Returning = returning
                 },
                 st
         }
@@ -199,6 +228,13 @@ module internal ParserDml =
             let! _, st = expectKeyword "FROM" st
             let! tbl, st = parseTableRef st
             do! rejectDeleteUsing st
-            let! whereE, st = parseWhereAndEnd st
-            return { Table = tbl; Where = whereE }, st
+            let! whereE, returning, st = parseWhereAndEnd st
+
+            return
+                {
+                    Table = tbl
+                    Where = whereE
+                    Returning = returning
+                },
+                st
         }

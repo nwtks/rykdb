@@ -892,6 +892,17 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                     | Some e when not (List.forall isClosingStatement statements) -> err e
                     | _ -> executeStatements baseLimits (parameters.Length = 0) statements
 
+    /// 名前付きパラメータ（`:name`）付きで文を実行する。
+    let executeNamed (baseLimits: ResultLimits) (sql: string) (named: Map<string, SqlValue>) =
+        if isClosed () then
+            err (closedError ())
+        else
+            Parser.parseStatementsWithNamed [||] named sql
+            >>= fun statements ->
+                match host.DurabilityFailure with
+                | Some e when not (List.forall isClosingStatement statements) -> err e
+                | _ -> executeStatements baseLimits false statements
+
     /// トランザクションを始める（読み取り専用かどうかと分離レベルを指定する）。
     let beginTransaction (readOnly: bool) (isolation: IsolationLevel) =
         lock writeGate (fun () ->
@@ -1265,6 +1276,15 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// トークンは `SessionOptions.Cancel` より優先され、この呼び出しだけに効く。
     member _.Execute(sql: string, parameters: SqlValue array, cancel: System.Threading.CancellationToken) =
         execute (limitsWithCancel cancel) sql parameters |> Result.map fst
+
+    /// 名前付きパラメータ付きで単一文または複数文を実行する。
+    /// <remarks>
+    /// SQL中の `:name` は `parameters` の同じ名前の値へ置き換えられる。
+    /// 値は `Expr.Value` として埋め込むため、SQLの構文は変わらない。
+    /// `?` と `:name` の混在はできない。
+    /// </remarks>
+    member _.Execute(sql: string, parameters: Map<string, SqlValue>) =
+        executeNamed limits sql parameters |> Result.map fst
 
     /// トランザクションを始める。
     member _.Begin() =

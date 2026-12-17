@@ -89,3 +89,23 @@ module internal DdlDefault =
     /// 既定値の保存形と評価結果を検証する。
     let validateColumnDefault (col: ColumnDefinition) =
         validateDefaultPersistable col >>= fun () -> validateDefaultValue col
+
+    /// CHECK式が保存可能で、列参照が解決できることを検証する。
+    let validateCheck (label: string) (expr: Expr) (schema: TableSchema) =
+        result {
+            if hasNonPersistableDefaultNode expr then
+                return! sprintf "%sにサブクエリや実行時の値は指定できません" label |> DbError.constraintViolation |> err
+            else
+                let text = Expr.toPersistentString expr
+
+                match Parser.parseExpression text with
+                | Error e -> return! sprintf "%sを保存できません: %s" label e.Message |> DbError.constraintViolation |> err
+                | Ok reparsed ->
+                    if Expr.toPersistentString reparsed <> text then
+                        return! sprintf "%sを保存できません（式が往復しません）" label |> DbError.constraintViolation |> err
+                    else
+                        EvalPrepare.prepare (Schema.ofTable schema.Name None schema) [ reparsed ]
+                        |> ignore
+
+                        return ()
+        }

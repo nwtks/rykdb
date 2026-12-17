@@ -13,6 +13,10 @@ type internal ForeignKeyDefinition =
         ParentTable: string
         /// 親テーブル側の列名（親の主キーと同順。作成時に解決済み）
         ParentColumns: string list
+        /// 親行の削除時の動作（旧形式はNoAction）。
+        OnDelete: ReferentialAction
+        /// 親の主キー更新時の動作（旧形式はNoAction）。
+        OnUpdate: ReferentialAction
     }
 
 /// テーブルの定義（永続化の対象）。
@@ -27,6 +31,8 @@ type internal TableDefinition =
         /// 物理keyspace名の上書き（RENAME後も行の置き場所を変えない）。
         /// Noneは論理名から導出する（`t:<Name>`）。
         StorageName: string option
+        /// テーブルレベルのCHECK制約（旧形式は空）。
+        Checks: (string option * Expr) list
     }
 
 /// 索引の定義（永続化の対象）。

@@ -194,6 +194,7 @@ module internal Catalog =
             PrimaryKeyColumns = TableSchema.primaryKeyColumns schema |> List.ofArray
             ForeignKeys = []
             StorageName = storageOverride schema
+            Checks = []
         }
 
     /// TableSchemaと外部キー定義から永続化形を作る。

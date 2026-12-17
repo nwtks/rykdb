@@ -161,6 +161,8 @@ module internal ForeignKey =
             Columns = columns
             ParentTable = r.ParentTable
             ParentColumns = resolvedKey
+            OnDelete = r.OnDelete
+            OnUpdate = r.OnUpdate
         }
 
     /// 1つの外部キー定義を検証して保存形へ解決する。

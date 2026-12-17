@@ -13,6 +13,8 @@ type internal PState =
         Tokens: TokenItem array
         Pos: int
         Parameters: SqlValue array
+        /// `:name` の名前付きパラメータの値。
+        NamedParameters: Map<string, SqlValue>
         /// 列定義の `DEFAULT` 式を読んでいる途中か。
         /// `NOT NULL` などの制約の開始で式を終えるために使う（`NOT IN` などは述語のまま）。
         InDefault: bool
@@ -228,12 +230,14 @@ module internal ParserShared =
     /// 集合演算の語（UNIONなど）はここでは消費もエラーもしない
     /// （`SELECT ... FROM t UNION ALL ...` を後段の集合演算の規則で扱うため）。
     /// `USING` はここでは消費せず、呼び出し側がJOIN / DELETEの文脈に応じてエラーにする。
+    /// `RETURNING` は `DELETE FROM t RETURNING ...` の句として後段で読む。
     let parseTableAlias (st: PState) =
         if isKeyword "AS" st then
             advance st |> parseIdent |> Result.map (fun (a, st) -> Some a, st)
         else
             match peek st with
             | Token.Ident s when s.ToUpperInvariant() = "USING" -> ret (None, st)
+            | Token.Ident s when s.ToUpperInvariant() = "RETURNING" -> ret (None, st)
             | Token.Ident s when Set.contains (s.ToUpperInvariant()) SetOperationWords -> ret (None, st)
             | Token.Ident s when Set.contains (s.ToUpperInvariant()) SupportedJoinWords -> ret (None, st)
             | Token.Ident s when Set.contains (s.ToUpperInvariant()) UnsupportedJoinWords ->

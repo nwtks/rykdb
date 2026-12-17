@@ -57,9 +57,41 @@ module internal DmlOpsInsert =
 
         match col.Constraint.Default with
         | Some d ->
-            Eval.eval Schema.Empty [||] d
-            >>= fun value -> SqlValue.coerce col.DataType value
+            result {
+                let! value = Eval.eval Schema.Empty [||] d
+                let! coerced = SqlValue.coerce col.DataType value
+                do! TableSchema.checkTypeArguments col coerced
+                return coerced
+            }
         | None -> ret SqlValue.Null
+
+    /// IDENTITY列の次の値を求める。
+    /// 既存行の最大値 + 増分を使う（再オープン後も単調）。
+    let private nextIdentityValue
+        (ctx: ExecContext)
+        (txn: Transaction)
+        (schema: TableSchema)
+        (i: int)
+        (spec: IdentitySpec)
+        =
+        let mask = Array.create schema.Columns.Length false
+        mask.[i] <- true
+
+        RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema -1 mask ctx.Visible (Some ctx.Scope) txn
+        >>= Op.toArrayLimited -1L -1L
+        |> Result.map (fun rows ->
+            let maxValue =
+                rows
+                |> Array.choose (fun row ->
+                    match row.[i] with
+                    | SqlValue.Int v -> Some v
+                    | _ -> None)
+                |> Array.fold max System.Int64.MinValue
+
+            if maxValue = System.Int64.MinValue then
+                spec.Seed
+            else
+                maxValue + spec.Increment)
 
     /// 省略された列を埋める既定値の並び。
     /// 値が指定された列の位置は `assembleRow` が上書きするのでNULLを置く。
@@ -72,6 +104,23 @@ module internal DmlOpsInsert =
                 ret SqlValue.Null
             else
                 evalDefaultValue schema i)
+        |> all
+        |> Result.map List.toArray
+
+    /// IDENTITY列を現在のtxnの状態から採番して行へ反映する。
+    let private fillIdentityValues
+        (ctx: ExecContext)
+        (txn: Transaction)
+        (schema: TableSchema)
+        (supplied: Set<int>)
+        (row: Row)
+        =
+        schema.Columns
+        |> List.mapi (fun i col ->
+            match col.Constraint.Identity with
+            | Some _ when Set.contains i supplied -> ret row.[i]
+            | Some spec -> nextIdentityValue ctx txn schema i spec |> Result.map SqlValue.Int
+            | None -> ret row.[i])
         |> all
         |> Result.map List.toArray
 
@@ -257,8 +306,16 @@ module internal DmlOpsInsert =
         (pkBytes: byte array)
         (row: Row)
         =
-        insertWithKeyPrepared pkBytes txn schema accesses row
-        >>= fun next -> ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks row
+        result {
+            let checksExprs =
+                Catalog.findTable schema.Name ctx.Catalog
+                |> Option.map (fun defn -> defn.Checks)
+                |> Option.defaultValue []
+
+            do! DmlOpsShared.checkConstraints checksExprs (Schema.ofTable schema.Name None schema) row
+            let! next = insertWithKeyPrepared pkBytes txn schema accesses row
+            return! ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks row
+        }
 
     /// 1行を制約検査してtransactionへ積む。
     /// 外部キーの検査は `insert` / `insertSelect` が文単位で準備したものを使う。
@@ -290,12 +347,8 @@ module internal DmlOpsInsert =
         (ctx: ExecContext)
         =
         result {
-            let! row =
-                schema.Columns
-                |> List.mapi (fun i _ -> evalDefaultValue schema i)
-                |> all
-                |> Result.map List.toArray
-
+            let! row = defaultValuesOf schema Set.empty
+            let! row = fillIdentityValues ctx ctx.Txn schema Set.empty row
             let! txn, _ = insertRow ctx schema accesses checks ctx.Txn guard row
             return txn, 1
         }
@@ -322,8 +375,13 @@ module internal DmlOpsInsert =
         match vs, ixs with
         | [], [] -> ret acc
         | v :: rest, i :: restIdx ->
-            match SqlValue.coerce schema.Columns.[i].DataType v with
-            | Ok coerced -> assembleGather schema idxs values ((i, coerced) :: acc) rest restIdx
+            let col = schema.Columns.[i]
+
+            match SqlValue.coerce col.DataType v with
+            | Ok coerced ->
+                match TableSchema.checkTypeArguments col coerced with
+                | Ok() -> assembleGather schema idxs values ((i, coerced) :: acc) rest restIdx
+                | Error e -> err e
             | Error e -> err e
         | _ -> err (insertWidthMismatch idxs values)
 
@@ -387,6 +445,7 @@ module internal DmlOpsInsert =
         result {
             let! provided = insertEvalValues schema idxs values evalConstant
             let! row = assembleRow schema idxs defaults provided
+            let! row = fillIdentityValues ctx txn schema (Set.ofList idxs) row
             let! txn2, guard2 = insertRow ctx schema accesses checks txn guard row
             return txn2, guard2
         }
@@ -442,8 +501,11 @@ module internal DmlOpsInsert =
         (row: Row)
         (ctx: ExecContext)
         =
-        assembleRow schema idxs defaults row
-        >>= insertRow ctx schema accesses checks txn guard
+        result {
+            let! row = assembleRow schema idxs defaults row
+            let! row = fillIdentityValues ctx txn schema (Set.ofList idxs) row
+            return! insertRow ctx schema accesses checks txn guard row
+        }
 
     /// INSERT ... SELECTの選択結果を1行ずつ挿入する再帰本体。
     [<TailCall>]

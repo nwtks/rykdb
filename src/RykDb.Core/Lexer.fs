@@ -17,6 +17,8 @@ type internal Token =
     /// 値はSQLテキスト中の出現順（0始まり）。
     /// 実際の値への置き換えはパーサが行う。
     | Param of int
+    /// `:name` の名前付きパラメータ。
+    | NamedParam of string
     /// 記号・演算子
     | Symbol of string
     | Eos
@@ -427,6 +429,17 @@ module internal Lexer =
         | '/' -> ret (Token.Symbol "/", advanceBy 1 s)
         | '%' -> ret (Token.Symbol "%", advanceBy 1 s)
         | '?' -> ret (Token.Param paramIndex, advanceBy 1 s)
+        | ':' when next <> '\000' && isIdentStart next ->
+            let endIndex = scanIdentEnd input n (s.Index + 1)
+            let name = input.Substring(s.Index + 1, endIndex - s.Index - 1)
+
+            ret (
+                Token.NamedParam name,
+                { s with
+                    Index = endIndex
+                    Column = s.Column + (endIndex - s.Index)
+                }
+            )
         | ';' -> ret (Token.Symbol ";", advanceBy 1 s)
         | ',' -> ret (Token.Symbol ",", advanceBy 1 s)
         | '.' -> ret (Token.Symbol ".", advanceBy 1 s)

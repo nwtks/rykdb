@@ -28,9 +28,19 @@ module internal ParserDdl =
                     st)
         | Error e -> err e
 
+    /// 型引数の開始か（`(` の直後が整数リテラルのときだけ）。
+    /// CHECK (...) の括弧を型引数と誤判定しないため。
+    let private isTypeArgumentsAhead (st: PState) =
+        isSymbol "(" st
+        && st.Pos + 1 < st.Tokens.Length
+        && match st.Tokens.[st.Pos + 1].Token with
+           | Token.IntLit _ -> true
+           | Token.Ident _ -> true
+           | _ -> false
+
     /// DECIMAL(10, 2)のような型引数を読む。
     let private parseTypeArguments (st: PState) =
-        if not (isSymbol "(" st) then
+        if not (isTypeArgumentsAhead st) then
             ret ([], st)
         else
             advance st |> typeArgumentsLoop []
@@ -65,6 +75,8 @@ module internal ParserDdl =
                 {
                     ParentTable = parent
                     ParentColumns = columns
+                    OnDelete = ReferentialAction.NoAction
+                    OnUpdate = ReferentialAction.NoAction
                 },
                 st
         }
@@ -114,6 +126,59 @@ module internal ParserDdl =
             )
         | Error e -> err e
 
+    /// 列レベルの `UNIQUE` を読む。
+    let private parseUniqueConstraintColumn (c: ColumnConstraint) (st: PState) =
+        ret (Some { c with Unique = true }, advance st)
+
+    /// `IDENTITY [(seed, increment)]` を読む。
+    let private parseIdentity (c: ColumnConstraint) (st: PState) =
+        let st = advance st
+
+        if not (isSymbol "(" st) then
+            ret (
+                Some
+                    { c with
+                        Identity = Some { Seed = 1L; Increment = 1L }
+                    },
+                st
+            )
+        else
+            match expectSymbol "(" st with
+            | Error e -> err e
+            | Ok(_, st) ->
+                match ParserExpr.parseExprValue st with
+                | Error e -> err e
+                | Ok(seed, st) ->
+                    match expectSymbol "," st with
+                    | Error e -> err e
+                    | Ok(_, st) ->
+                        match ParserExpr.parseExprValue st with
+                        | Error e -> err e
+                        | Ok(increment, st) ->
+                            match expectSymbol ")" st with
+                            | Error e -> err e
+                            | Ok(_, st) ->
+                                match seed, increment with
+                                | Expr.Literal(Literal.Int seed), Expr.Literal(Literal.Int increment) ->
+                                    ret (
+                                        Some
+                                            { c with
+                                                Identity = Some { Seed = seed; Increment = increment }
+                                            },
+                                        st
+                                    )
+                                | _ -> fail "IDENTITYの初期値と増分は整数リテラルで指定してください" st
+
+    /// 列レベルの `CHECK (式)` を読む（CHECKは予約語ではない）。
+    let private parseColumnCheck (c: ColumnConstraint) (st: PState) =
+        result {
+            let st = advance st
+            let! _, st = expectSymbol "(" st
+            let! expr, st = ParserExpr.parseExprValue st
+            let! _, st = expectSymbol ")" st
+            return Some { c with Check = Some expr }, st
+        }
+
     /// 列制約を1つ読む（制約が無ければNone）。
     let private parseOneColumnConstraint (c: ColumnConstraint) (st: PState) =
         if isKeyword "NOT" st then
@@ -121,9 +186,13 @@ module internal ParserDdl =
         elif isKeyword "PRIMARY" st then
             parsePrimaryKeyColumnConstraint c st
         elif isKeyword "UNIQUE" st then
-            ret (Some { c with Unique = true }, advance st)
+            parseUniqueConstraintColumn c st
         elif isKeyword "DEFAULT" st then
             parseColumnDefault c st
+        elif isIdentName "CHECK" st then
+            parseColumnCheck c st
+        elif isIdentName "IDENTITY" st then
+            parseIdentity c st
         elif isIdentName "REFERENCES" st then
             parseColumnReferences c st
         else
@@ -144,6 +213,8 @@ module internal ParserDdl =
         | Token.Keyword "PRIMARY"
         | Token.Keyword "UNIQUE"
         | Token.Keyword "DEFAULT" -> true
+        | Token.Ident s when s.ToUpperInvariant() = "CHECK" -> true
+        | Token.Ident s when s.ToUpperInvariant() = "IDENTITY" -> true
         | Token.Ident s when s.ToUpperInvariant() = "REFERENCES" -> true
         | _ -> false
 
@@ -226,14 +297,40 @@ module internal ParserDdl =
                 |> parseReferences
                 |> Result.map (fun (r, st3) -> TableConstraint.ForeignKey(fkCols, r), st3)
 
-    /// テーブル制約（PRIMARY KEY / UNIQUE / FOREIGN KEY）を1つ読む。
+    /// `CHECK (式)` を読む（CHECKは予約語ではない）。
+    let private parseCheckConstraint (name: string option) (st: PState) =
+        result {
+            let st = advance st
+            let! _, st = expectSymbol "(" st
+            let! expr, st = ParserExpr.parseExprValue st
+            let! _, st = expectSymbol ")" st
+            return TableConstraint.Check(name, expr), st
+        }
+
+    /// 名前付き制約の名前を読む（CONSTRAINTは予約語ではない）。
+    let private parseConstraintName (st: PState) =
+        result {
+            let! name, st = parseIdent (advance st)
+            return name, st
+        }
+
+    /// テーブル制約（PRIMARY KEY / UNIQUE / FOREIGN KEY / CHECK）を1つ読む。
     let private parseTableConstraint (st: PState) =
         if isKeyword "PRIMARY" st then
             parsePrimaryKeyConstraint st
         elif isKeyword "UNIQUE" st then
             parseUniqueConstraint st
         elif isIdentName "CONSTRAINT" st then
-            fail "名前付き制約（CONSTRAINT）は未対応です" st
+            result {
+                let! name, st = parseConstraintName st
+
+                if isIdentName "CHECK" st then
+                    return! parseCheckConstraint (Some name) st
+                else
+                    return! fail "名前付き制約はCHECKだけ対応しています" st
+            }
+        elif isIdentName "CHECK" st then
+            parseCheckConstraint None st
         elif isForeignKeyStart st then
             parseForeignKeyConstraint st
         else
@@ -245,6 +342,7 @@ module internal ParserDdl =
         let isConstraint =
             isKeyword "PRIMARY" st
             || isKeyword "UNIQUE" st
+            || isIdentName "CHECK" st
             || isIdentName "CONSTRAINT" st
             || isForeignKeyStart st
 

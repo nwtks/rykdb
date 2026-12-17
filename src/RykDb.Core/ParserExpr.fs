@@ -179,6 +179,10 @@ module internal ParserExpr =
             match Array.tryItem i st.Parameters with
             | Some v -> k (Expr.Value v, advance st)
             | None -> fail (sprintf "パラメータ ?%d が指定されていません" (i + 1)) st
+        | Token.NamedParam name ->
+            match Map.tryFind name st.NamedParameters with
+            | Some v -> k (Expr.Value v, advance st)
+            | None -> fail (sprintf "パラメータ :%s が指定されていません" name) st
         | Token.Keyword "CASE" -> parseCaseC st k
         | Token.Symbol "*" -> k (Expr.Star, advance st)
         | Token.Keyword "EXISTS" -> parseExistsC st k

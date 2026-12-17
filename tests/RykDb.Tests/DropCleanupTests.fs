@@ -114,6 +114,7 @@ let ``DropCleanupRecovery: カタログに現れたspaceは掃除せずジャー
                 PrimaryKeyColumns = [ "id" ]
                 ForeignKeys = []
                 StorageName = None
+                Checks = []
             }
 
         let catalog = Catalog.addTable defn (ok (Catalog.load store))
