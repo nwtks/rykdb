@@ -1638,8 +1638,8 @@ INSERT後に別の値へ更新・削除した値は競合しない。
 - `Transaction.ReadDependencies`の各キー（子INSERTが読んだ親行）は
   `LastCommitted`の同じキーがsnapshotより後なら競合する。
 - `Transaction.ReadRanges`の各範囲（親DELETEが子の検査で読んだ主キー・索引）は
-  `LastCommitted`のキーが範囲内かつsnapshotより後なら競合する。
-- `Transaction.ReadScopes`の各keyspace（範囲を持たない呼び出し）は
+  `RangeHistory`のキーが範囲内かつsnapshotより後なら競合する。
+- `Transaction.ReadScopes`の各keyspace（範囲を持たない経路。現行の本番経路はすべて`ReadRanges`を使う）は
   `LastWriteByKeyspace`の最終書き込みSeqNoがsnapshotより後なら競合する。
 - `LastWriteByKeyspace`はcommitごとに物理バッチのkeyspaceをcommit SeqNoで更新する。
   keyspace数はテーブル・索引の数に比例するため、履歴全体より小さい。
@@ -1666,8 +1666,8 @@ commit時に上記と同じ履歴と突き合わせる。
 - 範囲外のキーへの無関係な並行書き込みとは競合しない。
 - 読み取り足跡はsavepointのROLLBACK TOでは戻さない。
 
-`LastCommitted`は最古のactive snapshotより前の履歴をcommitごとに捨てるが、
-長いtransactionが居ると履歴が伸び続ける。
+競合履歴（`LastCommitted`と`RangeHistory`）は最古のactive snapshotより前の履歴を
+commitごとに捨てるが、長いtransactionが居ると履歴が伸び続ける。
 そこで保持するキー数に上限（`MaxLastCommittedKeys`、既定65,536）を置く。
 
 - GC境界が前回の切り詰め境界（`HistoryGcThreshold`）と同じ間は、

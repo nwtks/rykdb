@@ -960,9 +960,9 @@ fsync失敗状態を解除できないと、以後の書き込みを再開でき
 回帰: `DatabaseHost: fsync失敗後でもRecoverDurabilityで書き込みを再開できる` /
 `CommitDurability: Recoverは最後に失敗した位置を同期し直す`。
 
-### 8.21 `LastCommitted`がactive snapshotの古い間伸び続ける
+### 8.21 競合履歴がactive snapshotの古い間伸び続ける
 
-`LastCommitted`はactive snapshotが古い間は伸び続け、長い書き込みtransactionが居ると、その間の全commitのキーが残り、履歴が伸び続けた。
+`LastCommitted`と`RangeHistory`はactive snapshotが古い間は伸び続け、長い書き込みtransactionが居ると、その間の全commitのキーが残り、履歴が伸び続けた。
 
 `MaxLastCommittedKeys`を超えたcommitは今回のキーだけを残し、`ConflictFloor`を進める。
 floorより古いsnapshotの書き込みは`ConflictError`になる（読み取り専用は対象外）。
@@ -1009,13 +1009,15 @@ transaction外の`TxnState`は常に`None`（`StatsDeltas`は空）なので、�
 
 外部キー親DELETEで子をlookupできる経路でもkeyspace全体の読み取りを記録すると、SERIALIZABLEの精度が落ちる。
 
-`canLookup`経路はNULLを除いた親行ごとの索引prefix範囲（または主キー点）を記録し、全走査経路だけ全体範囲にする。
+`canLookup`経路はNULLを除いた親行ごとの索引prefix範囲（または主キー点）を記録し、全走査経路と`CASCADE` / `SET NULL`は子テーブルまたは索引全体の範囲にする。
 
-### 8.28 `LastCommitted`のキーを単純な文字列比較で範囲判定すると誤判定する
+### 8.28 `LastCommitted`の文字列キーで範囲判定すると誤判定する
 
-`LastCommitted`のキーを単純な文字列比較で範囲判定すると、範囲の競合を誤判定する。
+`LastCommitted`のキーは`keyspace + ":" + base64(key)`の文字列で、単純な文字列比較はエンコード済みキーのバイト順を保たないため、範囲の競合を誤判定する。
 
-`keyspace + ":" + base64(key)`を末尾の`:`で分割し、base64を復号してから境界と比較する。
+範囲の競合は`RangeHistory`（`KeyHistory`の永続Treap、キーは生バイト列）を`Bytes.compare`で境界付き走査する（`TransactionManager.findRangeConflicts` / `KeyHistory.rangeScan`）。`LastCommitted`の文字列から範囲判定する経路に戻さない。
+
+回帰: `TransactionManager.commit: 範囲競合検査は対象keyspaceのキーだけを走査する` / `TransactionManager.commit: 範囲境界内のキーだけを走査する`。
 
 ### 8.29 範囲の競合を`ConflictFloor`の検査前に確定成功とすると古いsnapshotが`ConflictError`にならない
 

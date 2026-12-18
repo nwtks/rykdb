@@ -479,9 +479,9 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 ### INV-80: 外部キー検査の読み取りはcommit時に検証する
 
-外部キー検査が読んだ親キーと子テーブルへの並行書き込みは、commit時に`ConflictError`になる。
+外部キー検査が読んだ親キーと子の範囲への並行書き込みは、commit時に`ConflictError`になる。
 
-担保: `Transaction.addReadDependency` / `addReadScope`、`ForeignKey.checkChildRow` / `checkRestrictParentDeletes` / `collectReferencingChildren`、`DmlOpsDelete.applyParentDeleteLoop`、`TransactionManager.findReadConflicts`、`TransactionManager.commit: 外部キーで読んだ親キーの並行更新は競合する`、`SessionPool: 外部キーの読み取り依存は親キー単位で判定する`。
+担保: `Transaction.addReadDependency` / `addReadRange` / `addReadScope`、`ForeignKey.addRestrictReadRanges` / `checkChildRow` / `checkRestrictParentDeletes` / `collectReferencingChildren`、`DmlOpsDelete.applyParentDeleteLoop`、`TransactionManager.findReadConflicts` / `findRangeConflicts`、`TransactionManager.commit: 外部キーで読んだ親キーの並行更新は競合する`、`SessionPool: 外部キーの読み取り依存は親キー単位で判定する`、`SessionPool: 外部キーの子索引参照は対象の外部キー値だけを競合にする`。
 
 ### INV-81: SERIALIZABLEは読み取り足跡をcommit時に検証する
 

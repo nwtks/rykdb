@@ -711,7 +711,7 @@ module internal ForeignKey =
         }
 
     /// RESTRICT / NO ACTIONの子参照を検査する（参照を残していればエラー）。
-    /// 検査で読んだ子テーブルのkeyspaceを `ReadScopes` に記録したtxnを返す。
+    /// 検査で読んだ子の範囲を `ReadRanges` に記録したtxnを返す。
     /// 子を索引（または主キー）で引ける場合、行数が `MaxParentLookups` 以下なら
     /// 1行ずつlookup（prefix + LIMIT 1）する方が子全体を読むより安い。
     let checkRestrictParentDeletes

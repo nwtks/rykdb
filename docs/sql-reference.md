@@ -1810,7 +1810,7 @@ Snapshot Isolationの性質:
 - 競合または書き込みバッファ上限超過でCOMMITが失敗したtransactionは自動的にrollbackされ、
   接続は自動コミット状態へ戻る。
   同じsnapshotでは再試行しても永久に競合し、上限は減らないため、transaction全体を最初からやり直す。
-- `LastCommitted`の履歴は上限（既定65,536キー）で有界にする。
+- 競合履歴（`LastCommitted`と`RangeHistory`）は上限（既定65,536キー）で有界にする。
   上限を超えると古い履歴を捨て、その境界（`ConflictFloor`）より古いsnapshotの
   書き込みtransactionは`ConflictError`になる。
   長く開いたままの書き込みtransactionは、多くのcommitを挟むとcommitできなくなるので、
@@ -1828,13 +1828,17 @@ Snapshot Isolationは直列化可能ではない。
 
 - 点読み（主キーlookup）は完全キー単位、表・索引の範囲走査・prefix走査・降順走査は
   エンコード済みキーの境界付き範囲（`ReadRange`）で記録する。
-- 外部キー検査の親DELETEも、子を引いた主キー・索引の範囲を記録する。
+- 外部キー検査の親DELETEも、子の検査で読んだ主キー・索引の範囲を記録する
+  （全走査する場合は全体範囲）。
 - 自分のsnapshotより後に読み取り足跡のキー・範囲へ書き込みがcommitされていれば`ConflictError`
   （メッセージは「直列化の競合」）。
 - write skewとphantomを防ぐ。
   読み取り専用transactionはcommitしないので検証しない。
 - 範囲外への無関係な並行書き込みとは競合しない。
-  範囲の競合判定は`LastCommitted`履歴（上限65,536キー）の線形走査で行う。
+  範囲の競合判定は`RangeHistory`（`LastCommitted`をkeyspaceで分けた順序付き副索引・永続Treap）を
+  読み取り足跡のkeyspaceについて境界付きで走査する
+  （`KeyHistory.rangeScan`、O(log n + 範囲内キー数)）。
+  走査したキー数は`Session.Diagnostics().RangeConflictScannedKeys`で観測できる。
 - 読み取り足跡はsavepointのROLLBACK TOでは戻さない。
 
 ### 外部キーの参照整合性
@@ -1843,10 +1847,13 @@ Snapshot Isolationでも、外部キー検査の読み取り依存はcommit時�
 
 - 子のINSERT / UPDATEは読んだ親行のキーを記録する。
   snapshotより後にその親行が書き換え・削除されていれば`ConflictError`。
-- 親のDELETEは走査した子テーブルのkeyspaceを記録する。
-  snapshotより後にその子テーブルへ書き込みがcommitされていれば`ConflictError`。
+- 親のDELETEは検査で読んだ子の範囲を記録する。
+  子を索引（または主キー）で引ける場合は親行ごとの索引prefix範囲（または主キー点）、
+  全走査する場合と`CASCADE` / `SET NULL`は子テーブルまたは索引全体の範囲を記録する。
+  snapshotより後にその範囲へ書き込みがcommitされていれば`ConflictError`。
 - 親キー単位の依存は、無関係な親行への書き込みと競合しない。
-  子テーブルkeyspaceの依存は、同じ子テーブルへの並行書き込みと競合する（保守的）。
+  子の範囲依存は、範囲外への無関係な並行書き込みと競合しない。
+  全走査時の全体範囲は、同じ子テーブルへの並行書き込みと競合する（保守的）。
 - 競合したtransactionは自動的にrollbackされ、接続は自動コミット状態へ戻る。
   新しいtransactionでやり直す。
 
