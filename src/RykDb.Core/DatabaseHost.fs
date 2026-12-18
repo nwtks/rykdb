@@ -35,6 +35,45 @@ type private DdlWaitStep =
     | Timeout
     | Wait
 
+/// Group commitの1要求の結果。
+type private CommitReply =
+    {
+        Outcome: CommitOutcome
+        Result: StatementResult
+        Position: WalState option
+    }
+
+/// Group commit待ちの要求。
+type private CommitRequest =
+    {
+        Local: TxnState
+        Completion: System.Threading.Tasks.TaskCompletionSource<Result<CommitReply, DbError>>
+    }
+
+/// Group commitで書き込む準備ができた1transaction。
+type private PreparedCommit =
+    {
+        Request: CommitRequest
+        Local: TxnState
+        Batches: (string * Entry array) list
+        CommitSeq: SeqNo
+        Snapshot: uint64
+    }
+
+/// Group commitの台帳。
+type private CommitBatchPlan =
+    {
+        Current: Committed
+        CommittedRequests: PreparedCommit list
+        RolledBackRequests: (CommitRequest * DbError) list
+        FailedRequests: (CommitRequest * DbError) list
+    }
+
+/// Group commitの書き込み結果。
+type private CommitBatchOutcome =
+    | CommitBatchWritten of CommitBatchPlan * RowStore * WalState option
+    | CommitBatchFailed of CommitBatchPlan * DbError
+
 /// 同一DBを共有する複数の `Session`（接続）のコミット状態。
 /// <remarks>
 /// 1つの `RowStore` と `TransactionManager` を全接続で共有し、
@@ -68,6 +107,10 @@ type TransactionDiagnostics =
         CommitCount: int64
         /// 競合でrollbackされたcommitの回数。
         CommitConflictCount: int64
+        /// 1件以上のcommitをWALへまとめたバッチの回数。
+        CommitBatches: int64
+        /// 1つのcommitバッチに含まれた最大commit数。
+        MaxCommitBatchSize: int64
         /// DDLが書き込みtransactionの終了を待った回数。
         DdlWaitCount: int64
     }
@@ -127,9 +170,10 @@ type StorageVerifyReport =
         OrphanFileCount: int
     }
 
-/// - 書き込み・BEGIN / COMMIT / ROLLBACK・DDLは `writeGate` で直列化する。
-/// - 明示transaction内のSELECT / DMLは接続ローカルの状態だけを更新し、`writeGate` を取らない。
-/// - 読み取りは `writeGate` を取らず、確定状態のスナップショットを見る。
+/// - COMMITは`commitQueue`で待機し、leaderが最大`CommitGroupMax`件をまとめて`commitGate`と`managerGate`で適用する。
+/// - BEGIN / ROLLBACKは`managerGate`、DDL / Close / Backup / Flushは`writeGate`と`commitGate`で直列化する。
+/// - 明示transaction内のSELECT / DMLと暗黙DMLの文実行は、いずれのgateも取らない。
+/// - 読み取りはgateを取らず、`stateGate`でsnapshot登録してからVersion pinを取る。
 /// - WALのfsyncはホスト単位で1回にまとめる（`CommitDurability`）。
 /// - ストアを開くのも閉じるのもこの型（`OpenWithBackground` / `Close`）。
 /// - 閉じるのは所有者だけ（`SessionPool.Close` / 単独の `Session.Close`）。
@@ -144,7 +188,7 @@ type internal DatabaseHost
         ?commitBatchDelayMicros: int
     ) =
     /// 捕捉→pinの再試行回数の上限。
-    /// 超えたら公開状態の変化を待ってから再捕捉する（writeGateは取らない）。
+    /// 超えたら公開状態の変化を待ってから再捕捉する（writeGate / commitGateは取らない）。
     [<Literal>]
     let SnapshotRetryLimit = 8
 
@@ -152,11 +196,21 @@ type internal DatabaseHost
     [<Literal>]
     let SnapshotRetryWaitMs = 50
 
+    /// Group commitで1回にまとめる要求数。
+    [<Literal>]
+    let CommitGroupMax = 64
+
     /// ライフサイクル（確定状態とClose状態）を保護する短いロック。
     let stateGate = obj ()
 
-    /// 書き込み・transaction操作・Closeを直列化するロック。
+    /// Close/Backup/Flush/DDLなどの保守操作を直列化するロック。
     let writeGate = obj ()
+
+    /// Group commitのbatchを直列化するロック。
+    let commitGate = obj ()
+
+    /// Managerを変更する操作（BEGIN/ROLLBACK/commit）を直列化するロック。
+    let managerGate = obj ()
 
     /// DDL実行を直列化するロック。
     let ddlGate = obj ()
@@ -176,10 +230,16 @@ type internal DatabaseHost
     /// 確定状態の公開ごとに進む世代（stateGateで保護）。
     let mutable publishGeneration = 0L
 
+    /// Group commitの待ち行列とleader選出。
+    let commitQueue = System.Collections.Concurrent.ConcurrentQueue<CommitRequest>()
+    let mutable commitLeader = 0
+
     /// 診断用のカウンタ（`Interlocked`で更新する）。
     let mutable snapshotRetries = 0L
     let mutable commitCount = 0L
     let mutable commitConflictCount = 0L
+    let mutable commitBatches = 0L
+    let mutable maxCommitBatchSize = 0L
     let mutable ddlWaitCount = 0L
 
     /// WALのグループコミット。
@@ -254,7 +314,7 @@ type internal DatabaseHost
                     System.Threading.Monitor.Wait(stateGate, ms) |> ignore
                     waitForPublishChangeLoop since deadline
 
-    /// 再試行の上限後、公開状態の変化を待つ（writeGateは取らない）。
+    /// 再試行の上限後、公開状態の変化を待つ（writeGate / commitGateは取らない）。
     let waitForPublishChange (since: int64) =
         lock stateGate (fun () ->
             let deadline =
@@ -310,46 +370,48 @@ type internal DatabaseHost
             | Ok() -> ret (value, None)
             | Error e -> ret (value, Some e)
 
-    /// writeGateの内側でrunを実行し、WAL位置を記録する。
+    /// 保守操作のgateの内側でrunを実行し、WAL位置を記録する。
     let runUnderWriteGate (run: Committed -> Result<Committed * 'a, DbError>) =
         lock writeGate (fun () ->
-            match snapshot () with
-            | HostLifecycle.Closed _ -> err (closedError ()), None
-            | HostLifecycle.Running current ->
-                let current = reclaimAbandoned current
-                let store, lease = RowStore.acquireSnapshot current.Store
-                let current = { current with Store = store }
+            lock commitGate (fun () ->
+                lock managerGate (fun () ->
+                    match snapshot () with
+                    | HostLifecycle.Closed _ -> err (closedError ()), None
+                    | HostLifecycle.Running current ->
+                        let current = reclaimAbandoned current
+                        let store, lease = RowStore.acquireSnapshot current.Store
+                        let current = { current with Store = store }
 
-                try
-                    match run current with
-                    | Error e ->
-                        let lastSeq =
-                            max current.Manager.LastCommitSeqNo current.Store.Runtime.SeqNoHighWater
+                        try
+                            match run current with
+                            | Error e ->
+                                let lastSeq =
+                                    max current.Manager.LastCommitSeqNo current.Store.Runtime.SeqNoHighWater
 
-                        let synced = TransactionManager.synchronize lastSeq current.Manager
+                                let synced = TransactionManager.synchronize lastSeq current.Manager
 
-                        if
-                            synced.NextSeqNo <> current.Manager.NextSeqNo
-                            || synced.LastCommitSeqNo <> current.Manager.LastCommitSeqNo
-                        then
-                            let store, rebindLease = RowStore.acquireSnapshot current.Store
+                                if
+                                    synced.NextSeqNo <> current.Manager.NextSeqNo
+                                    || synced.LastCommitSeqNo <> current.Manager.LastCommitSeqNo
+                                then
+                                    let store, rebindLease = RowStore.acquireSnapshot current.Store
 
-                            try
-                                publish
-                                    { current with
-                                        Store = store
-                                        Manager = synced
-                                    }
-                            finally
-                                rebindLease.Dispose()
+                                    try
+                                        publish
+                                            { current with
+                                                Store = store
+                                                Manager = synced
+                                            }
+                                    finally
+                                        rebindLease.Dispose()
 
-                        err e, None
-                    | Ok(next, value) ->
-                        let position = walPositionOf current next
-                        position |> Option.iter durability.Register
-                        ret value, position
-                finally
-                    lease.Dispose())
+                                err e, None
+                            | Ok(next, value) ->
+                                let position = walPositionOf current next
+                                position |> Option.iter durability.Register
+                                ret value, position
+                        finally
+                            lease.Dispose())))
 
     /// writeGateの内側で実行し、WALを進めたときだけfsyncをgateの外で待つ。
     /// <remarks>
@@ -380,11 +442,13 @@ type internal DatabaseHost
                     release ()
         }
 
-    /// 読み取り開始を記録し、確定状態を返す（Close後はエラー）。
+    /// 読み取り開始を記録し、確定状態とGC境界登録を返す（Close後はエラー）。
     /// <remarks>
     /// 読み取り時にも放棄されたtransactionを回収する。
     /// 書き込みが続かないワークロードでも `Active` とGC境界に古いsnapshotが残らない。
     /// 回収はstateGateの内側で行い、確定状態の更新と同時に公開する。
+    /// snapshot登録はVersion pinより前にstateGateの内側で行い、
+    /// 捕捉後に始まったcommit/compactionが捕捉時点のsnapshotをGC対象にしないようにする。
     /// </remarks>
     let enterRead () =
         lock stateGate (fun () ->
@@ -399,8 +463,11 @@ type internal DatabaseHost
                         next
                     | None -> state
 
+                let registration =
+                    state.Store.Runtime.Register(root, state.Manager.LastCommitSeqNo, ActiveRegistrationKind.Statement)
+
                 readers <- readers + 1
-                Ok(state, publishGeneration))
+                Ok(state, registration, publishGeneration))
 
     /// 読み取りの終了を記録し、0になったら `Close` のdrainを起こす。
     let releaseRead () =
@@ -410,20 +477,18 @@ type internal DatabaseHost
             if readers = 0 then
                 System.Threading.Monitor.PulseAll stateGate)
 
-    /// 捕捉したsnapshotのVersionをpinする（例外時は読み取り数を戻す）。
-    let pinSnapshot (beforePin: (unit -> unit) option) (store: RowStore) =
+    /// 捕捉したsnapshotのVersionをpinする（例外時は登録と読み取り数を戻す）。
+    let pinSnapshot (beforePin: (unit -> unit) option) (state: Committed) (registration: ActiveRegistration) =
         try
             beforePin |> Option.iter (fun hook -> hook ())
-            RowStore.acquireSnapshot store
+            RowStore.acquireSnapshot state.Store
         with _ ->
+            state.Store.Runtime.Unregister registration
             releaseRead ()
             reraise ()
 
-    /// 読み取り用の登録と、3つの資源を1回だけ解放するleaseを作る。
-    let snapshotLease (readState: Committed) (versionLease: System.IDisposable) =
-        let registration =
-            readState.Store.Runtime.Register(root, readState.Manager.LastCommitSeqNo, ActiveRegistrationKind.Statement)
-
+    /// 読み取りの3つの資源（登録・Version pin・読み取り数）を1回だけ解放するleaseを作る。
+    let snapshotLease (registration: ActiveRegistration) (versionLease: System.IDisposable) =
         let registrationLease = RegistrationLease registration
 
         let lease =
@@ -447,11 +512,22 @@ type internal DatabaseHost
         && (published.LastCommitSeqNo > capturedSeq
             || published.ActiveSnapshot <> 0UL && published.ActiveSnapshot > capturedSeq + 1UL)
 
-    /// 捕捉したsnapshotが古ければpinを解放して再試行する。
-    let retryIfStale (state: Committed) (store: RowStore) (versionLease: System.IDisposable) =
-        if snapshotNeedsRetry state.Manager.LastCommitSeqNo store.Engine.PublishedState then
+    /// 捕捉したsnapshotが古ければpinと登録を解放して再試行する。
+    let retryIfStale
+        (state: Committed)
+        (registration: ActiveRegistration)
+        (store: RowStore)
+        (versionLease: System.IDisposable)
+        =
+        let published =
+            match store.Host with
+            | Some host -> host.Current
+            | None -> store.Engine.PublishedState
+
+        if snapshotNeedsRetry state.Manager.LastCommitSeqNo published then
             System.Threading.Interlocked.Increment(&snapshotRetries) |> ignore
             versionLease.Dispose()
+            state.Store.Runtime.Unregister registration
             releaseRead ()
             System.Threading.Thread.Yield() |> ignore
             true
@@ -472,10 +548,10 @@ type internal DatabaseHost
     let rec acquireWithRetries (attempts: int) (beforePin: (unit -> unit) option) =
         match enterRead () with
         | Error e -> err e
-        | Ok(state, generation) ->
-            let store, versionLease = pinSnapshot beforePin state.Store
+        | Ok(state, registration, generation) ->
+            let store, versionLease = pinSnapshot beforePin state registration
 
-            if retryIfStale state store versionLease then
+            if retryIfStale state registration store versionLease then
                 if attempts >= SnapshotRetryLimit then
                     waitForPublishChange generation
                     acquireWithRetries 0 None
@@ -483,10 +559,46 @@ type internal DatabaseHost
                     acquireWithRetries (attempts + 1) beforePin
             else
                 let readState = readStateOf state store
-                let registration, lease = snapshotLease readState versionLease
+                let registration, lease = snapshotLease registration versionLease
                 ret (readState, registration, lease)
 
     let acquire = acquireWithRetries 0
+
+    /// 明示transaction内の文用: 登録はtransaction自身が持つのでVersion pinだけを取る。
+    /// transactionの登録がsnapshotを守るため、再取得は不要。
+    let acquireForTxn () =
+        let entered =
+            lock stateGate (fun () ->
+                match lifecycle with
+                | HostLifecycle.Closed _ -> Error(closedError ())
+                | HostLifecycle.Running state ->
+                    let state =
+                        match reclaimAbandonedManager state.Manager with
+                        | Some manager ->
+                            let next = { state with Manager = manager }
+                            lifecycle <- HostLifecycle.Running next
+                            next
+                        | None -> state
+
+                    readers <- readers + 1
+                    Ok state)
+
+        match entered with
+        | Error e -> err e
+        | Ok state ->
+            try
+                let store, versionLease = RowStore.acquireSnapshot state.Store
+                let readState = readStateOf state store
+
+                let lease =
+                    once (fun () ->
+                        versionLease.Dispose()
+                        releaseRead ())
+
+                ret (readState, lease)
+            with _ ->
+                releaseRead ()
+                reraise ()
 
     /// transaction内の文を読み取りsnapshot上で実行し、leaseを必ず解放する。
     /// `cache` があればSELECTの計画を再利用する（transaction中も有効）。
@@ -629,22 +741,6 @@ type internal DatabaseHost
         local.Lease |> Option.iter _.Release()
         publish next.Committed
 
-    /// COMMITの実行結果をCommitOutcomeへ変換する。
-    let commitResultOf (local: TxnState) (current: Committed) =
-        match Engine.executeCommit (execStateOf current local) with
-        | Ok next ->
-            System.Threading.Interlocked.Increment(&commitCount) |> ignore
-            releaseAndPublish local next
-            ret (next.Committed, (CommitOutcome.Committed next.Txn, StatementResult.Empty))
-        | Error e when e.Kind = ErrorKind.ConflictError || e.Kind = ErrorKind.CapacityError ->
-            if e.Kind = ErrorKind.ConflictError then
-                System.Threading.Interlocked.Increment(&commitConflictCount) |> ignore
-
-            let rolledBack = Engine.executeRollback (execStateOf current local)
-            releaseAndPublish local rolledBack
-            ret (rolledBack.Committed, (CommitOutcome.RolledBack(rolledBack.Txn, e), StatementResult.Empty))
-        | Error e -> err e
-
     /// fsync失敗をCommitOutcome.CommittedUnsyncedへ変換する。
     let commitDurabilityError (e: DbError) (result: StatementResult) =
         function
@@ -663,17 +759,328 @@ type internal DatabaseHost
         releaseAndPublish local next
         ret (next.Committed, (next.Txn, StatementResult.Empty))
 
+    /// Managerを変更する操作（BEGIN/ROLLBACK）を直列化して実行する。
+    let withManagerGate (run: Committed -> Result<Committed * 'a, DbError>) =
+        lock managerGate (fun () ->
+            match snapshot () with
+            | HostLifecycle.Closed _ -> err (closedError ())
+            | HostLifecycle.Running current ->
+                let current = reclaimAbandoned current
+                run current)
+
+    let completeCommitRequest (request: CommitRequest) (result: Result<CommitReply, DbError>) =
+        request.Completion.TrySetResult result |> ignore
+
+    let abortRequestTransactions (manager: TransactionManager) (locals: TxnState list) =
+        locals
+        |> List.fold
+            (fun current local ->
+                match local.Active with
+                | Some active ->
+                    let txn = local.Pending |> Option.defaultValue active
+                    TransactionManager.abort txn current
+                | None -> current)
+            manager
+
+    let countConflictRollbacks (rolledBack: (CommitRequest * DbError) list) =
+        let count =
+            rolledBack
+            |> List.filter (fun (_, e) -> e.Kind = ErrorKind.ConflictError)
+            |> List.length
+
+        if count > 0 then
+            System.Threading.Interlocked.Add(&commitConflictCount, int64 count) |> ignore
+
+    [<TailCall>]
+    let rec raiseMaxCommitBatchSize (size: int64) (current: int64) =
+        if size > current then
+            let seen =
+                System.Threading.Interlocked.CompareExchange(&maxCommitBatchSize, size, current)
+
+            if seen <> current then
+                raiseMaxCommitBatchSize size seen
+
+    let recordCommitBatchSize (size: int64) =
+        System.Threading.Interlocked.Increment(&commitBatches) |> ignore
+        raiseMaxCommitBatchSize size (System.Threading.Volatile.Read(&maxCommitBatchSize))
+
+    let prepareCommitOf (current: Committed) (local: TxnState) =
+        match local.Active with
+        | None -> err (DbError.internalError "コミットするtransactionがありません")
+        | Some active ->
+            let txn = local.Pending |> Option.defaultValue active
+            let execState = execStateOf current local
+            let txn, catalog = ExecState.prepareCommitStats txn execState
+
+            RowStore.prepareCommitToStore root execState.Registration current.Manager txn current.Store
+            |> Result.map (fun (manager, commitSeq, batches, snapshot) ->
+                manager, catalog, commitSeq, batches, snapshot)
+
+    [<TailCall>]
+    let rec planCommitRequests (plan: CommitBatchPlan) (requests: CommitRequest list) =
+        match requests with
+        | [] -> plan
+        | request :: rest ->
+            let local = request.Local
+
+            match prepareCommitOf plan.Current local with
+            | Ok(manager, catalog, commitSeq, batches, snapshot) ->
+                let nextCurrent =
+                    { plan.Current with
+                        Manager = manager
+                        Catalog = catalog
+                    }
+
+                let prepared =
+                    {
+                        Request = request
+                        Local = local
+                        Batches = batches
+                        CommitSeq = commitSeq
+                        Snapshot = snapshot
+                    }
+
+                planCommitRequests
+                    { plan with
+                        Current = nextCurrent
+                        CommittedRequests = prepared :: plan.CommittedRequests
+                    }
+                    rest
+            | Error e when e.Kind = ErrorKind.ConflictError || e.Kind = ErrorKind.CapacityError ->
+                let manager = abortRequestTransactions plan.Current.Manager [ local ]
+                let nextCurrent = { plan.Current with Manager = manager }
+
+                planCommitRequests
+                    { plan with
+                        Current = nextCurrent
+                        RolledBackRequests = (request, e) :: plan.RolledBackRequests
+                    }
+                    rest
+            | Error e ->
+                planCommitRequests
+                    { plan with
+                        FailedRequests = (request, e) :: plan.FailedRequests
+                    }
+                    rest
+
+    let processCommitBatch (batch: CommitRequest list) =
+        lock commitGate (fun () ->
+            lock managerGate (fun () ->
+                match snapshot () with
+                | HostLifecycle.Closed _ ->
+                    let e = closedError ()
+
+                    for request in batch do
+                        completeCommitRequest request (Error e)
+                | HostLifecycle.Running current ->
+                    let current = reclaimAbandoned current
+                    let store, lease = RowStore.acquireSnapshot current.Store
+                    let current = { current with Store = store }
+
+                    try
+                        let initialPlan =
+                            {
+                                Current = current
+                                CommittedRequests = []
+                                RolledBackRequests = []
+                                FailedRequests = []
+                            }
+
+                        let outcome =
+                            current.Store.Runtime.WithShared(fun () ->
+                                let plan = planCommitRequests initialPlan batch
+                                let plans = List.rev plan.CommittedRequests
+
+                                if List.isEmpty plans then
+                                    CommitBatchWritten(plan, current.Store, None)
+                                else
+                                    let combinedBatches = plans |> List.collect (fun p -> p.Batches)
+
+                                    let last = List.last plans
+
+                                    match
+                                        RowStore.writeBatchesWithCommitSeqWith
+                                            last.CommitSeq
+                                            current.DeferDurability
+                                            last.Snapshot
+                                            combinedBatches
+                                            current.Store
+                                    with
+                                    | Ok nextStore ->
+                                        let position = walPositionOf current { current with Store = nextStore }
+
+                                        CommitBatchWritten(plan, nextStore, position)
+                                    | Error e -> CommitBatchFailed(plan, e))
+
+                        match outcome with
+                        | CommitBatchWritten(plan, nextStore, position) ->
+                            let plans = List.rev plan.CommittedRequests
+                            let rolledBack = List.rev plan.RolledBackRequests
+                            let failed = List.rev plan.FailedRequests
+
+                            for prepared in plans do
+                                prepared.Local.Lease |> Option.iter _.Release()
+
+                            for request, _ in rolledBack do
+                                request.Local.Lease |> Option.iter _.Release()
+
+                            position |> Option.iter durability.Register
+
+                            if not (List.isEmpty plans) || not (List.isEmpty rolledBack) then
+                                publish { plan.Current with Store = nextStore }
+
+                            if not (List.isEmpty plans) then
+                                System.Threading.Interlocked.Add(&commitCount, int64 plans.Length) |> ignore
+                                recordCommitBatchSize (int64 plans.Length)
+
+                            countConflictRollbacks rolledBack
+
+                            for prepared in plans do
+                                completeCommitRequest
+                                    prepared.Request
+                                    (Ok
+                                        {
+                                            Outcome = CommitOutcome.Committed TxnState.None
+                                            Result = StatementResult.Empty
+                                            Position = position
+                                        })
+
+                            for request, e in rolledBack do
+                                completeCommitRequest
+                                    request
+                                    (Ok
+                                        {
+                                            Outcome = CommitOutcome.RolledBack(TxnState.None, e)
+                                            Result = StatementResult.Empty
+                                            Position = None
+                                        })
+
+                            for request, e in failed do
+                                completeCommitRequest request (Error e)
+                        | CommitBatchFailed(plan, e) when e.Kind = ErrorKind.CapacityError ->
+                            let plans = List.rev plan.CommittedRequests
+                            let rolledBack = List.rev plan.RolledBackRequests
+                            let failed = List.rev plan.FailedRequests
+
+                            let consumedLocals =
+                                (plans |> List.map (fun p -> p.Local))
+                                @ (rolledBack |> List.map (fun (r, _) -> r.Local))
+
+                            let manager = abortRequestTransactions current.Manager consumedLocals
+
+                            for prepared in plans do
+                                prepared.Local.Lease |> Option.iter _.Release()
+
+                            for request, _ in rolledBack do
+                                request.Local.Lease |> Option.iter _.Release()
+
+                            if not (List.isEmpty plans) || not (List.isEmpty rolledBack) then
+                                publish { current with Manager = manager }
+
+                            countConflictRollbacks rolledBack
+
+                            for prepared in plans do
+                                completeCommitRequest
+                                    prepared.Request
+                                    (Ok
+                                        {
+                                            Outcome = CommitOutcome.RolledBack(TxnState.None, e)
+                                            Result = StatementResult.Empty
+                                            Position = None
+                                        })
+
+                            for request, rollbackError in rolledBack do
+                                completeCommitRequest
+                                    request
+                                    (Ok
+                                        {
+                                            Outcome = CommitOutcome.RolledBack(TxnState.None, rollbackError)
+                                            Result = StatementResult.Empty
+                                            Position = None
+                                        })
+
+                            for request, requestError in failed do
+                                completeCommitRequest request (Error requestError)
+                        | CommitBatchFailed(plan, e) ->
+                            let plans = List.rev plan.CommittedRequests
+                            let rolledBack = List.rev plan.RolledBackRequests
+                            let failed = List.rev plan.FailedRequests
+                            let rolledBackLocals = rolledBack |> List.map (fun (r, _) -> r.Local)
+                            let manager = abortRequestTransactions current.Manager rolledBackLocals
+
+                            for request, _ in rolledBack do
+                                request.Local.Lease |> Option.iter _.Release()
+
+                            if not (List.isEmpty rolledBack) then
+                                publish { current with Manager = manager }
+
+                            countConflictRollbacks rolledBack
+
+                            for request, rollbackError in rolledBack do
+                                completeCommitRequest
+                                    request
+                                    (Ok
+                                        {
+                                            Outcome = CommitOutcome.RolledBack(TxnState.None, rollbackError)
+                                            Result = StatementResult.Empty
+                                            Position = None
+                                        })
+
+                            for prepared in plans do
+                                completeCommitRequest prepared.Request (Error e)
+
+                            for request, requestError in failed do
+                                completeCommitRequest request (Error requestError)
+                    finally
+                        lease.Dispose()))
+
+    let safeProcessCommitBatch (batch: CommitRequest list) =
+        try
+            processCommitBatch batch
+        with e ->
+            let error = DbError.internalError (sprintf "commit処理で例外が発生しました: %s" e.Message)
+
+            for request in batch do
+                completeCommitRequest request (Error error)
+
+    [<TailCall>]
+    let rec drainCommitBatchLoop (remaining: int) (acc: CommitRequest list) =
+        if remaining <= 0 then
+            List.rev acc
+        else
+            match commitQueue.TryDequeue() with
+            | true, request -> drainCommitBatchLoop (remaining - 1) (request :: acc)
+            | _ -> List.rev acc
+
+    let drainCommitBatch () = drainCommitBatchLoop CommitGroupMax []
+
+    [<TailCall>]
+    let rec runCommitLeaderLoop () =
+        let batch = drainCommitBatch ()
+
+        if List.isEmpty batch then
+            System.Threading.Interlocked.Exchange(&commitLeader, 0) |> ignore
+
+            if not commitQueue.IsEmpty then
+                if System.Threading.Interlocked.CompareExchange(&commitLeader, 1, 0) = 0 then
+                    runCommitLeaderLoop ()
+        else
+            safeProcessCommitBatch batch
+            runCommitLeaderLoop ()
+
     /// Close時にlifecycleをClosedへ遷移させ、旧stateを返す（二重CloseはNone）。
     let captureForClose () =
         lock writeGate (fun () ->
-            match snapshot () with
-            | HostLifecycle.Closed _ -> None
-            | HostLifecycle.Running current ->
-                lock stateGate (fun () ->
-                    lifecycle <- HostLifecycle.Closed current
-                    System.Threading.Monitor.PulseAll stateGate)
+            lock commitGate (fun () ->
+                lock managerGate (fun () ->
+                    match snapshot () with
+                    | HostLifecycle.Closed _ -> None
+                    | HostLifecycle.Running current ->
+                        lock stateGate (fun () ->
+                            lifecycle <- HostLifecycle.Closed current
+                            System.Threading.Monitor.PulseAll stateGate)
 
-                Some current)
+                        Some current)))
 
     /// 実行中の読み取りが終わるまで待つ。
     let drainReaders () =
@@ -789,6 +1196,12 @@ type internal DatabaseHost
     /// 診断用カウンタ（競合によるcommit失敗回数）。
     member _.CommitConflictCount = System.Threading.Volatile.Read(&commitConflictCount)
 
+    /// 診断用カウンタ（commitバッチ回数）。
+    member _.CommitBatches = System.Threading.Volatile.Read(&commitBatches)
+
+    /// 診断用カウンタ（最大commitバッチサイズ）。
+    member _.MaxCommitBatchSize = System.Threading.Volatile.Read(&maxCommitBatchSize)
+
     /// 診断用カウンタ（DDLが書き込みtransactionを待った回数）。
     member _.DdlWaitCount = System.Threading.Volatile.Read(&ddlWaitCount)
 
@@ -823,7 +1236,7 @@ type internal DatabaseHost
     /// DDLはEngineがtransaction中として拒否する。
     /// 文を跨ぐtransactionがある間は、他の接続のDDLも `TransactionExists` で拒否される。
     /// </remarks>
-    member this.ExecuteLocalWithPlanCache
+    member _.ExecuteLocalWithPlanCache
         (local: TxnState)
         (limits: ResultLimits)
         (stmt: Statement)
@@ -832,8 +1245,8 @@ type internal DatabaseHost
         match local.Active with
         | None -> err (DbError.internalError "transactionがありません")
         | Some _ ->
-            this.AcquireReadSnapshotWith()
-            >>= fun (readState, _, lease) -> executeLocalOnSnapshot cache local limits stmt readState lease
+            acquireForTxn ()
+            >>= fun (readState, lease) -> executeLocalOnSnapshot cache local limits stmt readState lease
 
     /// transaction以外の文（SELECT / DML / DDL）を実行する。
     member _.ExecuteNonTransaction (local: TxnState) (limits: ResultLimits) (stmt: Statement) =
@@ -851,9 +1264,9 @@ type internal DatabaseHost
             | None, None -> ret ()
 
     /// 確定済み内容を新しいディレクトリへオンラインバックアップする。
-    /// writeGate中にflushし、VersionをpinしてからSSTableをコピーする。
+    /// 保守gate中にflushし、VersionをpinしてからSSTableをコピーする。
     member _.BackupTo(targetDir: string) =
-        lock writeGate (fun () ->
+        let backupLocked () =
             match snapshot () with
             | HostLifecycle.Closed _ -> err (closedError ())
             | HostLifecycle.Running current ->
@@ -886,7 +1299,9 @@ type internal DatabaseHost
                             finally
                                 pinLease |> Option.iter _.Dispose()
                 finally
-                    lease.Dispose())
+                    lease.Dispose()
+
+        lock writeGate (fun () -> lock commitGate (fun () -> lock managerGate backupLocked))
 
     /// DDLを待機バリア付きで実行する。
     /// <remarks>
@@ -963,8 +1378,8 @@ type internal DatabaseHost
         if TxnState.inTransaction local then
             ret local
         else
-            serialized (guardedBegin readOnly isolation)
-            |> Result.map (fun ((nextLocal, _), _) -> nextLocal)
+            withManagerGate (guardedBegin readOnly isolation)
+            |> Result.map (fun (_, (nextLocal, _)) -> nextLocal)
 
     /// 暗黙transaction（autocommit DML）を始める。
     /// カタログは確定状態のものをそのまま使う（DBからの読み直しは行わない）。
@@ -973,8 +1388,8 @@ type internal DatabaseHost
         if TxnState.inTransaction local then
             ret local
         else
-            serialized guardedBeginImplicit
-            |> Result.map (fun ((nextLocal, _), _) -> nextLocal)
+            withManagerGate guardedBeginImplicit
+            |> Result.map (fun (_, (nextLocal, _)) -> nextLocal)
 
     /// COMMIT。
     /// 接続のtransactionを共有のManagerで確定する。
@@ -1001,11 +1416,26 @@ type internal DatabaseHost
         | Some _ ->
             waitForWritePressure ()
 
-            serialized (commitResultOf local)
-            >>= fun (outcome, result as value, durability) ->
-                match durability with
-                | None -> ret value
-                | Some e -> commitDurabilityError e result outcome
+            let request =
+                {
+                    Local = local
+                    Completion = System.Threading.Tasks.TaskCompletionSource<Result<CommitReply, DbError>>()
+                }
+
+            commitQueue.Enqueue request
+
+            if System.Threading.Interlocked.CompareExchange(&commitLeader, 1, 0) = 0 then
+                runCommitLeaderLoop ()
+
+            match request.Completion.Task.GetAwaiter().GetResult() with
+            | Error e -> err e
+            | Ok reply ->
+                match reply.Position with
+                | None -> ret (reply.Outcome, reply.Result)
+                | Some pos ->
+                    match durability.Await pos with
+                    | Ok() -> ret (reply.Outcome, reply.Result)
+                    | Error e -> commitDurabilityError e reply.Result reply.Outcome
 
     /// ROLLBACK。
     /// 接続のtransactionを捨てる。
@@ -1022,7 +1452,9 @@ type internal DatabaseHost
             match snapshot () with
             | HostLifecycle.Closed _ -> err (closedError ())
             | HostLifecycle.Running _ -> ret (TxnState.None, StatementResult.Empty)
-        | Some _ -> serialized (rollbackResultOf local) |> Result.map fst
+        | Some _ ->
+            withManagerGate (rollbackResultOf local)
+            |> Result.map (fun (_, result) -> result)
 
     /// DB全体を閉じる
     /// （memtableをflushし、WALを削除し、プロセスロックを解放する）。

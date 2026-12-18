@@ -845,6 +845,48 @@ let ``TransactionManager.commit: SERIALIZABLEはkeyspaceスコープへの並行
     Assert.Contains("直列化", e.Message)
 
 [<Fact>]
+let ``TransactionManager.commit: SERIALIZABLEは範囲内の並行書き込みだけを競合にする`` () =
+    let mgr1, reader =
+        TransactionManager.beginTxnCheckedWithIsolation IsolationLevel.Serializable (TransactionManager.create ())
+        |> ok
+
+    Transaction.recordReadRange
+        {
+            Keyspace = "t:x"
+            Lower = KeyBound.Inclusive [| 10uy |]
+            Upper = KeyBound.Exclusive [| 20uy |]
+        }
+        reader
+
+    // 範囲外（上限の排他境界）への書き込みは競合しない。
+    let mgr2, writer = TransactionManager.beginTxnChecked mgr1 |> ok
+    let writer = Transaction.put "t:x" [| 20uy |] [| SqlValue.Int 2L |] writer
+    let mgr3, _, _ = TransactionManager.commit writer mgr2 |> ok
+    let reader = Transaction.put "t:y" [| 1uy |] [| SqlValue.Int 1L |] reader
+    let mgr4, _, _ = TransactionManager.commit reader mgr3 |> ok
+
+    // 範囲内への書き込みは直列化の競合になる。
+    let mgr5, reader2 =
+        TransactionManager.beginTxnCheckedWithIsolation IsolationLevel.Serializable mgr4
+        |> ok
+
+    Transaction.recordReadRange
+        {
+            Keyspace = "t:x"
+            Lower = KeyBound.Inclusive [| 10uy |]
+            Upper = KeyBound.Exclusive [| 20uy |]
+        }
+        reader2
+
+    let mgr6, writer2 = TransactionManager.beginTxnChecked mgr5 |> ok
+    let writer2 = Transaction.put "t:x" [| 15uy |] [| SqlValue.Int 2L |] writer2
+    let mgr7, _, _ = TransactionManager.commit writer2 mgr6 |> ok
+    let reader2 = Transaction.put "t:z" [| 1uy |] [| SqlValue.Int 1L |] reader2
+    let e = errorOf (TransactionManager.commit reader2 mgr7)
+    Assert.Equal<ErrorKind>(ErrorKind.ConflictError, e.Kind)
+    Assert.Contains("直列化", e.Message)
+
+[<Fact>]
 let ``Transaction: SAVEPOINTはROLLBACK TOでバッファと予約を戻す`` () =
     let txn = Transaction.create 1UL<txnId> { SeqNo = 0UL }
     let txn = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 1L |] txn

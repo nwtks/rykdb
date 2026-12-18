@@ -291,7 +291,7 @@ module internal RowStore =
 
     /// Entryを論理keyspaceの接頭辞付きで書き込む（commit SeqNoも公開状態へ反映する）。
     /// 複数keyspaceの書き込みも同じWALバッチに入るため、途中で分断されない。
-    let private writeBatchesWithCommitSeqWith
+    let writeBatchesWithCommitSeqWith
         (lastCommitSeqNo: uint64)
         (deferDurability: bool)
         (activeSnapshot: uint64)
@@ -328,6 +328,24 @@ module internal RowStore =
         match store.Runtime.OldestExcept(root, registration) with
         | Some other -> min own other
         | None -> own
+
+    /// commitの競合検査・採番・エンコードをstoreへ書かずに準備する。
+    /// Group commitのleaderが複数transactionを順に検証するために使う。
+    let prepareCommitToStore
+        (root: string)
+        (registration: ActiveRegistration option)
+        (mgr: TransactionManager)
+        (txn: Transaction)
+        (store: RowStore)
+        =
+        let mgr = TransactionManager.synchronize (lastSeqNo store) mgr
+
+        TransactionManager.commit txn mgr
+        |> Result.map (fun (manager, commitSeq, batches) ->
+            let snapshot =
+                commitSnapshotOf root (TransactionManager.activeSnapshot manager) registration store
+
+            manager, commitSeq, batches, snapshot)
 
     /// commitしてバッチをStoreに書き込む。
     /// 戻り値は (書き込み後のStore, commit後のManager)。

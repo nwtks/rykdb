@@ -269,9 +269,18 @@ module internal DmlOpsDelete =
                 let! txn1 =
                     ForeignKey.checkRestrictParentDeletes ctx.Store ctx.Visible ctx.Scope txn schema restrictChecks rows
 
-                let txnWithScopes =
+                let txnWithRanges =
                     actionChecks
-                    |> List.fold (fun current check -> Transaction.addReadScope check.Child.Storage current) txn1
+                    |> List.fold
+                        (fun current check ->
+                            Transaction.addReadRange
+                                {
+                                    Keyspace = check.Child.Storage
+                                    Lower = KeyBound.Unbounded
+                                    Upper = KeyBound.Unbounded
+                                }
+                                current)
+                        txn1
 
                 let! txnAfter, tasks =
                     actionChecks
@@ -279,7 +288,7 @@ module internal DmlOpsDelete =
                         (fun (current, acc) check ->
                             applyActionCheck ctx current check rows
                             |> Result.map (fun (next, added) -> next, acc @ added))
-                        (txnWithScopes, [])
+                        (txnWithRanges, [])
 
                 return txnAfter, tasks
             }

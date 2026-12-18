@@ -28,9 +28,25 @@ module internal Snapshot =
     /// このsnapshotから見えるSeqNoか（Optionで「制限なし」を表す）。
     let toVisible (snap: Snapshot) = Some snap.SeqNo
 
+/// 範囲読み取りの境界。
+/// キーはkeyspace接頭辞を除いた論理キーで比較する。
+[<RequireQualifiedAccess>]
+type internal KeyBound =
+    | Unbounded
+    | Inclusive of byte array
+    | Exclusive of byte array
+
+/// SERIALIZABLE / 外部キー検査が読んだ範囲。
+type internal ReadRange =
+    {
+        Keyspace: string
+        Lower: KeyBound
+        Upper: KeyBound
+    }
+
 /// SERIALIZABLEの読み取り足跡。
 /// transactionのコピー間で共有するmutableな作業領域で、
-/// commit時に `ReadDependencies` / `ReadScopes` と合わせて検証する。
+/// commit時に `ReadDependencies` / `ReadScopes` / `ReadRanges` と合わせて検証する。
 [<Sealed>]
 type internal ReadTracker() =
     let keys = System.Collections.Generic.HashSet<string> System.StringComparer.Ordinal
@@ -38,11 +54,16 @@ type internal ReadTracker() =
     let scopes =
         System.Collections.Generic.HashSet<string> System.StringComparer.Ordinal
 
+    let ranges = System.Collections.Generic.List<ReadRange>()
+
     /// 記録したキー。
     member _.Keys = keys :> seq<string>
 
     /// 記録したkeyspace。
     member _.Scopes = scopes :> seq<string>
+
+    /// 記録した範囲。
+    member _.Ranges = ranges :> seq<ReadRange>
 
     /// 点読みしたキーを記録する。
     member _.AddKey (keyspace: string) (key: byte array) =
@@ -50,6 +71,9 @@ type internal ReadTracker() =
 
     /// 範囲読みしたkeyspaceを記録する。
     member _.AddScope(keyspace: string) = scopes.Add keyspace |> ignore
+
+    /// 範囲読みした範囲を記録する。
+    member _.AddRange(range: ReadRange) = ranges.Add range
 
 /// SAVEPOINT時点のtransaction状態。
 /// 読み取り足跡とsavepoint自身は含めない
@@ -62,6 +86,7 @@ type internal SavepointState =
         AdvisoryKeys: Set<string>
         ReadDependencies: Set<string>
         ReadScopes: Set<string>
+        ReadRanges: ReadRange list
     }
 
 /// 書き込み中のtransaction。
@@ -90,6 +115,8 @@ type internal Transaction =
         /// 外部キー検査が走査した子テーブルのkeyspace。
         /// 親DELETEの子走査のように範囲全体を読んだことを表す。
         ReadScopes: Set<string>
+        /// 外部キー検査が読んだ範囲（キー範囲指定・索引前置など）。
+        ReadRanges: ReadRange list
         /// 分離レベル。
         Isolation: IsolationLevel
         /// SERIALIZABLEの読み取り足跡（SnapshotではNone）。
@@ -128,6 +155,7 @@ module internal Transaction =
             AdvisoryKeys = Set.empty
             ReadDependencies = Set.empty
             ReadScopes = Set.empty
+            ReadRanges = []
             Isolation = isolation
             Reads =
                 if isolation = IsolationLevel.Serializable then
@@ -254,6 +282,31 @@ module internal Transaction =
                 ApproxBytes = txn.ApproxBytes + stringKeyBytes k
             }
 
+    let private boundEquals (a: KeyBound) (b: KeyBound) =
+        match a, b with
+        | KeyBound.Unbounded, KeyBound.Unbounded -> true
+        | KeyBound.Inclusive x, KeyBound.Inclusive y
+        | KeyBound.Exclusive x, KeyBound.Exclusive y -> Bytes.compare x y = 0
+        | _ -> false
+
+    /// 2つの範囲が同じか。
+    let rangeEquals (a: ReadRange) (b: ReadRange) =
+        System.String.Equals(a.Keyspace, b.Keyspace, System.StringComparison.Ordinal)
+        && boundEquals a.Lower b.Lower
+        && boundEquals a.Upper b.Upper
+
+    let private boundBytes =
+        function
+        | KeyBound.Unbounded -> 0L
+        | KeyBound.Inclusive b
+        | KeyBound.Exclusive b -> int64 b.Length
+
+    let private rangeBytes (range: ReadRange) =
+        stringKeyBytes range.Keyspace
+        + MapNodeOverheadBytes
+        + boundBytes range.Lower
+        + boundBytes range.Upper
+
     /// 外部キー検査が走査した子テーブルのkeyspaceを記録する。
     /// 同じkeyspaceを複数回走査しても1件だけを計上する。
     let addReadScope (keyspace: string) (txn: Transaction) =
@@ -263,6 +316,16 @@ module internal Transaction =
             { txn with
                 ReadScopes = Set.add keyspace txn.ReadScopes
                 ApproxBytes = txn.ApproxBytes + stringKeyBytes keyspace
+            }
+
+    /// 外部キー検査が読んだキー範囲を記録する。
+    let addReadRange (range: ReadRange) (txn: Transaction) =
+        if txn.ReadRanges |> List.exists (fun r -> rangeEquals r range) then
+            txn
+        else
+            { txn with
+                ReadRanges = range :: txn.ReadRanges
+                ApproxBytes = txn.ApproxBytes + rangeBytes range
             }
 
     /// SERIALIZABLEの点読みを記録する（Snapshotでは何もしない）。
@@ -275,6 +338,12 @@ module internal Transaction =
     let recordReadScope (keyspace: string) (txn: Transaction) =
         match txn.Reads with
         | Some reads -> reads.AddScope keyspace
+        | None -> ()
+
+    /// SERIALIZABLEの範囲読みを記録する（Snapshotでは何もしない）。
+    let recordReadRange (range: ReadRange) (txn: Transaction) =
+        match txn.Reads with
+        | Some reads -> reads.AddRange range
         | None -> ()
 
     /// commit時に検証する読み取りキー（外部キー依存 + SERIALIZABLEの点読み）。
@@ -295,6 +364,12 @@ module internal Transaction =
             set.UnionWith reads.Scopes
             Set.ofSeq set
 
+    /// commit時に検証する読み取り範囲（外部キー依存 + SERIALIZABLEの範囲読み）。
+    let readRanges (txn: Transaction) =
+        match txn.Reads with
+        | None -> txn.ReadRanges
+        | Some reads -> txn.ReadRanges @ (reads.Ranges |> Seq.toList)
+
     /// SAVEPOINT時点の状態を作る。
     let private savepointStateOf (txn: Transaction) =
         {
@@ -304,6 +379,7 @@ module internal Transaction =
             AdvisoryKeys = txn.AdvisoryKeys
             ReadDependencies = txn.ReadDependencies
             ReadScopes = txn.ReadScopes
+            ReadRanges = txn.ReadRanges
         }
 
     /// SAVEPOINTを積む（同名は新しい方が優先される）。
@@ -338,6 +414,7 @@ module internal Transaction =
                     AdvisoryKeys = state.AdvisoryKeys
                     ReadDependencies = state.ReadDependencies
                     ReadScopes = state.ReadScopes
+                    ReadRanges = state.ReadRanges
                     Savepoints = List.skip index txn.Savepoints
                 }
 
@@ -741,6 +818,58 @@ module internal TransactionManager =
     /// snapshotより後に、txnが読んだキーまたはkeyspaceへ書かれた競合を列挙する。
     /// キーは外部キーの親行とSERIALIZABLEの点読み、keyspaceは親DELETEが走査した
     /// 子テーブルとSERIALIZABLEの範囲読みを表す。
+    /// 範囲がキーを含むか。
+    let private rangeContains (range: ReadRange) (key: byte array) =
+        let lowerOk =
+            match range.Lower with
+            | KeyBound.Unbounded -> true
+            | KeyBound.Inclusive b -> Bytes.compare key b >= 0
+            | KeyBound.Exclusive b -> Bytes.compare key b > 0
+
+        let upperOk =
+            match range.Upper with
+            | KeyBound.Unbounded -> true
+            | KeyBound.Inclusive b -> Bytes.compare key b <= 0
+            | KeyBound.Exclusive b -> Bytes.compare key b < 0
+
+        lowerOk && upperOk
+
+    /// 競合キー文字列からkeyspaceとbase64キー部分に分ける。
+    let private splitConflictKey (key: string) =
+        match key.LastIndexOf ':' with
+        | -1 -> None
+        | i -> Some(key.Substring(0, i), key.Substring(i + 1))
+
+    /// snapshotより後に、txnが読んだ範囲内のキーへ書かれた競合を列挙する。
+    let private findRangeConflicts (manager: TransactionManager) (txn: Transaction) =
+        let ranges = Transaction.readRanges txn
+
+        if List.isEmpty ranges then
+            []
+        else
+            let byKeyspace = ranges |> List.groupBy (fun r -> r.Keyspace) |> Map.ofList
+
+            manager.LastCommitted
+            |> Map.toList
+            |> List.choose (fun (conflictKey, seq) ->
+                if not (isConflictAfter txn.Snapshot.SeqNo seq) then
+                    None
+                else
+                    match splitConflictKey conflictKey with
+                    | None -> None
+                    | Some(keyspace, encoded) ->
+                        match Map.tryFind keyspace byKeyspace with
+                        | None -> None
+                        | Some ranges ->
+                            match
+                                try
+                                    Some(System.Convert.FromBase64String encoded)
+                                with _ ->
+                                    None
+                            with
+                            | Some key when ranges |> List.exists (fun r -> rangeContains r key) -> Some conflictKey
+                            | _ -> None)
+
     let private findReadConflicts (manager: TransactionManager) (txn: Transaction) =
         if Set.isEmpty (Transaction.writeKeys txn) then
             []
@@ -759,7 +888,10 @@ module internal TransactionManager =
                     | Some seq -> isConflictAfter txn.Snapshot.SeqNo seq
                     | None -> false)
 
-            Set.union keyConflicts scopeConflicts |> Set.toList
+            let rangeConflicts = findRangeConflicts manager txn
+
+            Set.unionMany [ keyConflicts; scopeConflicts; Set.ofList rangeConflicts ]
+            |> Set.toList
 
     /// 既存より新しいSeqNoだけを履歴へ記録する。
     let private keepNewestSeqOf (seq: SeqNo) (acc: Map<string, SeqNo>) (k: string) =

@@ -1000,6 +1000,7 @@ DML/COMMITの後に1テーブルだけ`ANALYZE SAMPLE 10000`を自動実行す�
 （失敗や`OnAnalyzeProgress`の例外があっても文は成功のまま。ライブラリAPIの`Commit()`も対象）。
 自動実行は`Session.writeGate`の外で走るが、接続ローカルの`TxnState`は書き換えない。
 ANALYZE開始時に捕捉した状態を書き戻すと、走査中に同じ接続で始まったBEGINやCOMMIT、Closeを上書きしてしまう。
+同じ接続の複数スレッドが同時に開始しないよう、`Session`の実行中フラグで1本化する（統計は冪等なので二重走査を避けるだけ）。
 
 - 実行中の行数増減と変更行数は`TxnState.StatsDeltas`（接続ローカル）に持ち、
   明示transactionでもCOMMITまで文を跨いで残る
@@ -1403,7 +1404,7 @@ NULLキーは一致しない（ハッシュ結合のキーから外す）ので�
 実行は等値キーがあればハッシュ結合、なければ入れ子ループ。
 右が作業メモリを超えたときは左を64行ずつのブロックに溜めて右をブロックごとに1回流す。
 マージ結合はセミ/アンチ用の実行器を持たないのでハッシュ結合で代替する。
-置き換えの条件はINV-72を参照する。置き換えない形は従来のApplyに残る。
+置き換えは意味を保存できる形だけに限り、置き換えない形は従来のApplyに残る（INV-72）。
 
 単一の集約呼び出しを投影するスカラー相関サブクエリ（`(SELECT MAX(v) FROM u WHERE u.k = t.k)`）は、
 `Aggregate(groupBy = 相関キー)` + `LeftJoin` へ置き換える（`DecorrelateScalar.scalarSourceOf`）。
@@ -1551,13 +1552,16 @@ compactionはtombstoneを最下位レベルで回収する。
 
 外部キー検査は読み取り依存としてcommit時に検証する。
 子INSERT / UPDATEは親行の完全キー（`Transaction.ReadDependencies`）を、
-親DELETEは子テーブルのkeyspace（`Transaction.ReadScopes`）を記録する。
-commit時、自分のsnapshotより後にそれらのキーまたはkeyspaceへ書き込みが
+親DELETEの検査は子テーブルの主キー・索引の範囲（`Transaction.ReadRanges`）を記録する。
+commit時、自分のsnapshotより後にそれらのキー・範囲へ書き込みが
 commitされていれば`ConflictError`にする（`TransactionManager.findReadConflicts`）。
 これにより、子INSERTと親DELETEが互いの未commit変更を見ずに両方commitして
 参照整合性を壊す状態（Snapshot Isolationのwrite skew）を防ぐ。
 親キーの依存は無関係な親行への書き込みと競合しない。
-子テーブルkeyspaceの依存は同じ子テーブルへの並行書き込みと競合する（保守的）。
+子テーブルの範囲依存も境界外への並行書き込みとは競合しない。
+`canLookup`で子を引ける親DELETEは行ごとの索引prefix範囲（または主キー点）を、
+全走査する場合は子テーブル・索引全体を表す範囲を記録する。
+複数の範囲は`Transaction.ReadRanges`として保存し、savepointのROLLBACK TOでは戻さない。
 
 親の`DELETE`が複数行に渡るときは、子を索引（または主キー）で引ける場合に限り、
 親が16行（`ForeignKey.MaxParentLookups`）以下なら1行ずつ索引prefix + `LIMIT 1`で検査する
@@ -1633,7 +1637,9 @@ INSERT後に別の値へ更新・削除した値は競合しない。
 
 - `Transaction.ReadDependencies`の各キー（子INSERTが読んだ親行）は
   `LastCommitted`の同じキーがsnapshotより後なら競合する。
-- `Transaction.ReadScopes`の各keyspace（親DELETEが走査した子テーブル）は
+- `Transaction.ReadRanges`の各範囲（親DELETEが子の検査で読んだ主キー・索引）は
+  `LastCommitted`のキーが範囲内かつsnapshotより後なら競合する。
+- `Transaction.ReadScopes`の各keyspace（範囲を持たない呼び出し）は
   `LastWriteByKeyspace`の最終書き込みSeqNoがsnapshotより後なら競合する。
 - `LastWriteByKeyspace`はcommitごとに物理バッチのkeyspaceをcommit SeqNoで更新する。
   keyspace数はテーブル・索引の数に比例するため、履歴全体より小さい。
@@ -1643,13 +1649,18 @@ INSERT後に別の値へ更新・削除した値は競合しない。
 commit時に上記と同じ履歴と突き合わせる。
 
 - 主キーの点読みは完全キーを`ReadTracker`へ記録する（txnに自身の書き込みがあれば読まない）。
-- 表の走査（全走査・範囲・prefix・降順）は表のkeyspaceを記録する。
-- 索引の走査（prefix・範囲・降順）は索引のkeyspaceを記録する。
+- 表の走査（全走査・範囲・prefix・降順）は、エンコード済み主キーの境界
+  （全走査は`Unbounded`、prefixは`equalityPrefixUpper`を排他上限とする）を
+  `ReadRange`として記録する。
+- 索引の走査（prefix・範囲・降順）は索引keyspaceの境界付き`ReadRange`を記録する。
   被覆外の列をfetchする場合は主キーlookupが完全キーを記録する。
 - commit時の検証は外部キー依存と`ReadTracker`を合わせた
-  `Transaction.readKeys` / `readScopes` を使う。
+  `Transaction.readKeys` / `readScopes` / `readRanges` を使う。
+- 範囲の競合は`LastCommitted`の各キーを範囲境界と比較して求める
+  （`TransactionManager.findRangeConflicts`）。
+  履歴は最大65,536キーなので現行版は線形走査で十分とし、必要なら索引化する。
 - 競合メッセージは「直列化の競合」になる。
-- 範囲走査はkeyspace単位なので、同じ表・索引への無関係な並行書き込みとも競合し得る。
+- 範囲外のキーへの無関係な並行書き込みとは競合しない。
 - 読み取り足跡はsavepointのROLLBACK TOでは戻さない。
 
 `LastCommitted`は最古のactive snapshotより前の履歴をcommitごとに捨てるが、
@@ -1699,9 +1710,17 @@ fsync自体は`IStorageEngine.SyncWal`に委譲する。
 ディスクエンジンは`Wal.sync dir position`を呼び、WALを持たないエンジンは`Ok()`を返す。
 
 DDL（カタログ保存・backfill・DROP後の消去）もdeferred書き込みにし、
-`DatabaseHost.serialized`のグループコミットがWAL位置ごとに1回だけfsyncする。
+`DatabaseHost.serialized`がWAL位置ごとに1回だけfsyncする。
 カタログ保存が独自にfsyncすると同じ位置を再fsyncするため、
 `Catalog.saveWith`の`deferDurability`はホスト経由ではtrueにする。
+
+複数の書き込みtransactionのCOMMITは`DatabaseHost`のcommit queueで待機し、
+leaderが最大`CommitGroupMax`（64）件をqueue順に検証・採番する。
+検証は先行requestの変更を含むManagerで順に行い、成功したrequestの物理バッチを結合して
+1回のWALバッチ（Begin / Batch / Commit）で原子に書き込む。
+成功分と競合rollback分は1回の公開で反映し、成功分は同じWAL位置のfsyncを1回だけ待つ。
+WAL書き込みが容量超過なら消費したrequestをすべてrollbackし、その他のWALエラーでは
+成功予定だったrequestをactiveのまま呼び出し側へ返して再COMMITできる。
 
 WAL追記が成功した時点でCOMMIT成立とする。
 その後のmemtable flushが失敗してもWALから再生できるため`Error`にせず、
@@ -1771,37 +1790,53 @@ BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たな�
 ### 7.7同時実行制御
 
 読み取りは不変snapshotを掴むだけなのでロックを取らない。
-autocommit DMLは文の実行をホストの`writeGate`の外で行い、BEGINとCOMMITだけを直列化する。
+autocommit DMLは文の実行をホストのgateの外で行い、BEGIN/COMMITだけを短く直列化する。
 
-| レイヤー       | 制御                                                                        |
-| -------------- | --------------------------------------------------------------------------- |
-| 不変レコード   | snapshot参照はロック不要                                                    |
-| `Session`      | transaction状態と読み取り数を接続ごとに管理                                 |
-| `DatabaseHost` | BEGIN・COMMIT・ROLLBACK・DDL・Closeを直列化。DDLは書き込みtransactionを待つ |
-| `RootRuntime`  | DDLの排他と、書き込み・BEGINの共有ロック（読み取りは取らない）              |
-| MVCC           | snapshot可視性と競合検査                                                    |
-| keyspace       | 論理空間を接頭辞で分離                                                      |
+| レイヤー       | 制御                                                                                                                                                                     |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 不変レコード   | snapshot参照はロック不要                                                                                                                                                 |
+| `Session`      | transaction状態と読み取り数を接続ごとに管理                                                                                                                              |
+| `DatabaseHost` | `managerGate`でBEGIN・ROLLBACK、`commitGate`でcommitバッチ（最大64件のグループコミット）、`writeGate`でDDL・Close・Backup・Flushを直列化。DDLは書き込みtransactionを待つ |
+| `RootRuntime`  | DDLの排他と、書き込み・BEGINの共有ロック（読み取りは取らない）。snapshot登録とGC境界を管理                                                                               |
+| MVCC           | snapshot可視性と競合検査                                                                                                                                                 |
+| keyspace       | 論理空間を接頭辞で分離                                                                                                                                                   |
 
 SELECTだけのバッチは接続間で並行実行できる。
 明示transaction内のSELECT / DMLも、autocommit DMLの文実行も、
-ホストの`writeGate`を取らずに実行する。
+ホストのいずれのgateも取らずに実行する。
 更新は接続ローカルの`TxnState`（`Pending` / `StatsDeltas`）だけであり、
 共有するManagerを進めないため、他の接続の書き込みを待つ必要がない。
-autocommit DMLのBEGINとCOMMIT、明示transactionのBEGIN・COMMIT・ROLLBACK、
-DDL、Closeはホストの`writeGate`で直列化する。
+
+ロックは用途ごとに分ける。
+
+- `managerGate`: `TransactionManager`を変更するBEGIN・ROLLBACK・commit leaderの検証と採番を直列化する。
+- `commitGate`: commitバッチの実行を直列化する。DDL・Close・Backup・Flushは`writeGate`の後でこのgateも取る。
+- `writeGate`: DDL・Close・Backup・Flushなどの保守操作を直列化する。
+- `stateGate`: ライフサイクル・readers・ddlPending・publishGenerationを短く保護する。
+
+取得順序は`writeGate` → `commitGate` → `managerGate` → `RootRuntime` → `stateGate`に固定する
+（commit leaderは`commitGate` → `managerGate` → `RootRuntime` → `stateGate`）。
+readerは`stateGate`だけを取り、その中で`RootRuntime`や`commitGate`を取らない。
+`Close` / `Backup`の捕捉は`writeGate` → `commitGate` → `managerGate` → `stateGate`の順で行う。
+WALのfsync待ちやL0 backpressureの待機はgateの外で行い、ほかの接続を止めない。
+
+autocommit DMLのBEGINは`managerGate`、COMMITは`commitQueue`で待機し、先頭のleaderが最大`CommitGroupMax`（64）件をまとめてグループコミットする。
+明示transactionのBEGIN・ROLLBACKも`managerGate`、COMMITも同じcommit queueを通る。
+DDL・Close・Backup・Flushは`writeGate`と`commitGate`で直列化する。
 長い`UPDATE` / `DELETE`の走査はgateの外で進むため、他の接続の書き込みを止めない。
 
-読み取り時はcommitted stateとVersion pinを取得する。
-状態の捕捉とpinの間にcommitが入ると、pinしたVersionのGC境界が捕捉時のsnapshotより先へ進み得る。
-`AcquireReadSnapshot`はpinした`PublishedState.LastCommitSeqNo`が捕捉したsnapshotを超えていれば、
-leaseを返してcommitted stateを取り直す。
-`ActiveSnapshot`は新しい登録で下がる（非単調）ため、境界の比較だけでは
-「高い境界でcompactionした後に登録で境界が下がった」場合を見落とす。
-`LastCommitSeqNo`は公開済みcommitの単調増加値なので、この後退に影響されない。
-取得を分けたままにすると間にcompactionが入り、必要な版が回収されるためである。
+読み取り時はcommitted stateの捕捉とVersion pinを取得する。
+捕捉は`stateGate`内で行い、同じcritical sectionで`SnapshotRegistry`へ捕捉SeqNoの`Statement`登録も行う（`DatabaseHost.enterRead`）。
+登録が捕捉より先に確定するため、その後のcommitやcompactionはGC境界を捕捉SeqNo以下に保ち、間に必要な版が回収されない。
+捕捉後に公開されたcommitを検出するため、pin後にホストの`Current.LastCommitSeqNo`（hostが無い同期engineでは`PublishedState.LastCommitSeqNo`）が捕捉SeqNoを超えていれば、
+登録とleaseを解放してcommitted stateを取り直す。
+`ActiveSnapshot`は新しい登録で下がる（非単調）ため境界比較には使わず、単調増加の`LastCommitSeqNo`で判定する。
 高頻度のcommitで再取得が繰り返される場合は、上限（8回）で打ち切って
 `stateGate`で公開世代（`publishGeneration`）が進むのを待ち、hookなしで再捕捉する。
-`writeGate`は取らないので書き込みを止めない。
+`writeGate`も`commitGate`も取らないので書き込みを止めない。
+待機は`SnapshotRetryWaitMs`（50ミリ秒）で打ち切り、直前のcommitで世代が進んでいれば即座に再捕捉する
+（無制限に`Thread.Yield`を回すと高頻度commit下でCPUを浪費する）。
+明示transaction内の文はBEGIN時の登録を共有するため、文ごとの登録はせずVersion pinだけを取る（`acquireForTxn`）。
 
 `DatabaseHost`は読み取りleaseの数を数え、`Close`は0になるまで待ってからストアを閉じる。
 接続ごとの`Session.readers`は自分の読み取りしか見ないため、
@@ -2191,6 +2226,7 @@ MANIFESTへ反映する前にクラッシュして残った出力ファイルは
 `Session.OpenWith`はフラッシュ後のcompactionをバックグラウンドworkerで行う。
 テスト用の`Session.OpenWithSync`は同期compactionを使う。
 workerはDBごとに1つで、`CompactionIntervalMs`（既定1000ms、0で無効）ごとに周期起床する。
+workerは`TaskCreationOptions.LongRunning`で専用スレッドへ起動し、スレッドプールの空きに依存しない。
 
 バックグラウンド化の目的はユーザースレッドがcompactionの完了を待たないことにある。
 ディスク処理の合計量は減らないが、p95とtail latencyを抑える。
@@ -2266,6 +2302,9 @@ Closeは次の順で行う。
 `Session`は運用・検証用に`Flush()` / `StorageDiagnostics()` / `Verify()`と、
 バックアップの`BackupTo()` / `Backup.restoreFrom()`を公開する。
 いずれも確定状態だけを扱い、未commit transactionを変更しない。
+`BackupTo`は確定済みVersionのSSTableだけをコピーする。
+`Backup.restoreFrom`は一時ディレクトリでDBを開いて全ブロックを検証してからrenameし、
+バックアップ先・リストア先が既に存在する場合は拒否し、失敗時は一時ディレクトリを消す。
 APIの詳細は[`sql-reference.md`](sql-reference.md)の11.3ライブラリAPI、
 守る条件と担保は[`invariants.md`](invariants.md)のINV-85 / INV-88を参照する。
 
@@ -2486,7 +2525,7 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 
 - Snapshot Isolationは直列化可能ではない。
   同じ行を読んでから別の行を更新する2つのtransactionはwrite skewを起こし得る（§7.3）。
-- SERIALIZABLEの範囲走査はkeyspace単位で記録するため、同じ表・索引への無関係な並行書き込みとも競合し得る（§7.3）。
+- SERIALIZABLEの範囲競合判定は`LastCommitted`履歴の線形走査で、履歴上限（65,536キー）に比例する（§7.3）。
 - `SET TRANSACTION`と`READ WRITE`の指定は未対応（§7.6）。
 - マルチプロセスでの同時更新はサポートしない（§7.9）。
 - 1つのtransactionを複数スレッドで共有しない
@@ -2495,7 +2534,7 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
   VersionCoordinatorを持たず読み取りのVersion pinもないため、compactionと並行読み取りの安全は保証しない
   （`DeferDeletes = true`が入力を起動時まで残す）。
   公開APIはbackground compaction（`Session.OpenWith`）だけを使う（§8.7）。
-- commitはDB全体で直列化され、並行書き込みのスループットは1本に制限される（§7.7）。
+- commitの検証・採番はDB全体で1本だが、待機中のcommitはグループコミットで1回のWALバッチとfsyncにまとめられる（§7.7）。
 
 #### 12.2.4耐久性
 

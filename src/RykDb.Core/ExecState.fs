@@ -360,10 +360,14 @@ module internal ExecState =
                     }
             }
 
+    /// commit前にstats差分をtransactionとカタログへ適用する。
+    /// Group commitのleaderが複数transactionを順に準備するために使う。
+    let prepareCommitStats (txn: Transaction) (state: ExecState) = applyStatsDeltas txn state
+
     /// transactionをmanagerで確定し、確定状態を返す。
     let commitTransaction (txn: Transaction) (state: ExecState) =
         result {
-            let txn, catalog = applyStatsDeltas txn state
+            let txn, catalog = prepareCommitStats txn state
 
             let! store, manager =
                 RowStore.commitToStoreWith

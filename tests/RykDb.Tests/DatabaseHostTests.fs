@@ -14,9 +14,12 @@ open RykDb.TestHelpers
 type private EngineGates() =
     let scanGate = new System.Threading.ManualResetEventSlim true
     let writeGate = new System.Threading.ManualResetEventSlim true
+    let writeEntryCounts = System.Collections.Generic.List<int>()
 
     member val ScanEntered = new System.Threading.ManualResetEventSlim false
     member val WriteEntered = new System.Threading.ManualResetEventSlim false
+    member _.WriteEntryCounts = writeEntryCounts
+    member _.RecordWriteEntryCount(count: int) = writeEntryCounts.Add count
 
     member this.BlockScans() =
         this.ScanEntered.Reset()
@@ -77,6 +80,7 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
         member _.WriteBatch entries =
             gates.WriteEntered.Set()
             gates.WaitWrite()
+            gates.RecordWriteEntryCount entries.Length
 
             inner.WriteBatch entries
             |> Result.map (fun next -> GatedEngine(gates, next) :> IStorageEngine)
@@ -84,6 +88,7 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
         member _.WriteBatchDeferred entries =
             gates.WriteEntered.Set()
             gates.WaitWrite()
+            gates.RecordWriteEntryCount entries.Length
 
             inner.WriteBatchDeferred entries
             |> Result.map (fun next -> GatedEngine(gates, next) :> IStorageEngine)
@@ -610,6 +615,28 @@ let ``DatabaseHost: AcquireReadSnapshotWithはバッチのsnapshotをGC境界に
         Assert.True((runtime.OldestExcept(root, None)).IsNone))
 
 [<Fact>]
+let ``DatabaseHost: 読み取りsnapshotはVersion pinより前にGC境界へ登録される`` () =
+    withDbHost "host-snapshot-preregister" (fun host session ->
+        let runtime = host.Committed.Store.Runtime
+        let root = host.Committed.Root
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+        ok (session.Execute "INSERT INTO t VALUES (1)") |> ignore
+        let mutable registeredDuringPin = false
+
+        let hook () =
+            registeredDuringPin <-
+                match runtime.OldestExcept(root, None) with
+                | Some _ -> true
+                | None -> false
+
+        let _, _registration, lease = ok (host.AcquireReadSnapshotWith(beforePin = hook))
+        Assert.True registeredDuringPin
+        Assert.Equal<Option<uint64>>(Some(host.Committed.Manager.LastCommitSeqNo), runtime.OldestExcept(root, None))
+
+        lease.Dispose()
+        Assert.True((runtime.OldestExcept(root, None)).IsNone))
+
+[<Fact>]
 let ``DatabaseHost: 読み取りsnapshotはcapture後のcommitを検出して取り直す`` () =
     withBackgroundHost "host-snapshot-retry" (fun host ->
         let first = Session.Create(host, SessionOptions.Default, false)
@@ -1132,6 +1159,59 @@ let ``DatabaseHost: BEGINは走査ゲートを待たずに確定カタログを�
         let selected = ok (second.Execute "SELECT COUNT(*) FROM t")
         Assert.Equal<int64>(1L, asInt selected.Rows.[0].[0])
         ok (second.Rollback()) |> ignore)
+
+[<Fact>]
+let ``DatabaseHost: 待機中のcommitは1回のWALバッチにまとめて適用される`` () =
+    withGatedHost "host-group-commit" (fun host first second gates ->
+        let third = Session.Create(host, SessionOptions.Default, false)
+        let fourth = Session.Create(host, SessionOptions.Default, false)
+        let sessions = [| first; second; third; fourth |]
+
+        try
+            ok (first.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+            |> ignore
+
+            for i, session in Array.indexed sessions do
+                ok (session.Begin()) |> ignore
+
+                ok (session.Execute(sprintf "INSERT INTO t VALUES (%d, %d)" (i + 1) i))
+                |> ignore
+
+            gates.WriteEntryCounts.Clear()
+            gates.BlockWrites()
+
+            let commits =
+                sessions
+                |> Array.map (fun session -> startDedicated (fun () -> session.Commit()))
+
+            Assert.True(gates.WriteEntered.Wait 5000, "commit書き込みが始まりません")
+            gates.ResumeWrites()
+
+            Assert.True(
+                System.Threading.Tasks.Task.WaitAll(
+                    commits |> Array.map (fun t -> t :> System.Threading.Tasks.Task),
+                    10000
+                ),
+                "commitが完了しません"
+            )
+
+            for task in commits do
+                ok task.Result |> ignore
+
+            Assert.Equal<int64>(4L, scalar first "SELECT COUNT(*) FROM t")
+
+            Assert.True(
+                gates.WriteEntryCounts |> Seq.exists (fun count -> count >= 2),
+                sprintf "commitが1つのWALバッチにまとまっていません: %A" (Seq.toList gates.WriteEntryCounts)
+            )
+
+            let diagnostics = first.Diagnostics()
+            Assert.True(diagnostics.CommitBatches >= 1L)
+            Assert.True(diagnostics.MaxCommitBatchSize >= 2L)
+        finally
+            gates.ResumeWrites()
+            third.Close() |> ignore
+            fourth.Close() |> ignore)
 
 [<Fact>]
 let ``DatabaseHost: 診断カウンタはcommitと競合を数える`` () =

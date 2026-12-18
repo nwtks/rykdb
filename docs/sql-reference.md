@@ -919,7 +919,7 @@ SELECT id FROM t WHERE EXISTS (
 - `WHERE`をセミ/アンチ結合へ潰せない位置（`SELECT`項目、`OR`配下、`CASE`の条件）の
   相関`EXISTS` / `IN`は、マーク結合として実行する。
   サブクエリの位置はマーカー列の参照に置き換わり、`EXPLAIN`では
-  `MarkJoin(HashJoin, as __mark0, where=..., in=..., null=...)`として表示される。
+  `MarkJoin(HashJoin, as __mark0, where=..., in=..., null=...) [EXISTS/IN->MARK]`として表示される。
   相関が非等値でも`IN`のキーが比較できる型の列どうしの等値なら、
   `MarkJoin(HashJoin(in), ...)`としてキーで内側を引く
   （`INTEGER`と`DECIMAL`のように型が違っても、値が等しければ一致する）。
@@ -1033,6 +1033,8 @@ plan
 - 実測行数と実測時間は`Scan`と`Join`だけに付く（他のノードは推定`rows=`のみ）。
 - `IndexNestedLoop`は右部分木を実行しないため、右の`Scan`に`actual=`は付かない。
 - `LIMIT`などで途中終了した場合は、実際に取り出された行数になる。
+- 書き換えで作ったノードには`[EXISTS->SEMI]` / `[IN->SEMI]` / `[NOT-IN->ANTI]` /
+  `[NOT-EXISTS->ANTI]` / `[SCALAR->LEFT]` / `[EXISTS/IN->MARK]`を付ける（`EXPLAIN`でも同じ）。
 - 結果はmaterializeするが返さず、件数だけを`Execution`行に出す。
   `SessionOptions`の結果上限は通常の`SELECT`と同じように効く。
 
@@ -1688,8 +1690,9 @@ transactionが無い状態の`ROLLBACK`は何もしない（成功する）。
 autocommitのDML（`INSERT` / `UPDATE` / `DELETE`）は、暗黙transactionのsnapshot上で
 文を実行してからcommitする。
 
-- 文の実行はDB全体の`writeGate`を取らない。
-  BEGINとCOMMITだけが短く直列化される。
+- 文の実行はホストのgateを取らない。
+  BEGINは`managerGate`、COMMITはcommit queueで待機し、先頭のleaderが最大64件をまとめて
+  1回のWALバッチで適用する（グループコミット）。
   長い走査のUPDATE / DELETEが他の接続の書き込みを止めない。
 - commitが競合した場合は文全体を新しいsnapshotで再試行する（最大`MaxAutoRetries`回、既定5）。
   再試行で成功しなければ`ConflictError`になる。
@@ -1755,7 +1758,7 @@ let session = ok (pool.CreateSession())
 
 読み取りだけのSELECTは複数接続・スレッドから並行実行できる。
 autocommit DMLは暗黙transactionで実行され、文の実行は他の書き込みを待たない。
-BEGIN、COMMIT、ROLLBACK、CloseはDB全体で直列化する。
+BEGIN・ROLLBACKは`managerGate`、COMMITはcommit queueで並行に受け付けてleaderがまとめて適用し（グループコミット）、DDL・Close・Backup・FlushはDB全体で直列化する。
 明示transaction内のSELECT / DMLは接続内で直列化され、他接続の書き込みを待たない。
 
 - 読み取りは呼び出し開始時点のsnapshotを見る。
@@ -1803,13 +1806,15 @@ Snapshot Isolationは直列化可能ではない。
 `SERIALIZABLE`は読み取り足跡を記録し、commit時に後続の書き込みと交差しないことを検証する
 （楽観的直列化）。
 
-- 点読み（主キーlookup）はキー単位、表・索引の範囲走査はkeyspace単位で記録する。
-- 自分のsnapshotより後に読み取り足跡へ書き込みがcommitされていれば`ConflictError`
+- 点読み（主キーlookup）は完全キー単位、表・索引の範囲走査・prefix走査・降順走査は
+  エンコード済みキーの境界付き範囲（`ReadRange`）で記録する。
+- 外部キー検査の親DELETEも、子を引いた主キー・索引の範囲を記録する。
+- 自分のsnapshotより後に読み取り足跡のキー・範囲へ書き込みがcommitされていれば`ConflictError`
   （メッセージは「直列化の競合」）。
 - write skewとphantomを防ぐ。
   読み取り専用transactionはcommitしないので検証しない。
-- 範囲走査はkeyspace単位なので、同じ表・索引への無関係な並行書き込みとも競合し得る
-  （正しさを優先した保守的な判定）。
+- 範囲外への無関係な並行書き込みとは競合しない。
+  範囲の競合判定は`LastCommitted`履歴（上限65,536キー）の線形走査で行う。
 - 読み取り足跡はsavepointのROLLBACK TOでは戻さない。
 
 ### 外部キーの参照整合性

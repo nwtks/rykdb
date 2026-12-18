@@ -588,6 +588,70 @@ module internal ForeignKey =
     let private canLookup (check: ParentDeleteCheck) (rowCount: int) =
         (check.Index.IsSome || check.PrimaryKeyMatches) && rowCount <= MaxParentLookups
 
+    /// 親DELETEの検査経路に合わせて読む子の範囲を記録する。
+    /// lookupは索引prefixまたは主キー点の範囲、全走査は子テーブル（または索引）全体。
+    let private addRestrictReadRanges (txn: Transaction) (check: ParentDeleteCheck) (rows: Row list) =
+        if List.isEmpty rows then
+            ret txn
+        else if canLookup check rows.Length then
+            rows
+            |> List.fold
+                (fun acc row ->
+                    acc
+                    >>= fun current ->
+                        valuesAt check.ParentPositions row
+                        >>= fun values ->
+                            if values |> Array.exists SqlValue.isNull then
+                                ret current
+                            else
+                                match check.Index with
+                                | Some idx ->
+                                    KeyBuilder.ofValues values
+                                    |> Result.map (fun prefix ->
+                                        Transaction.addReadRange
+                                            {
+                                                Keyspace = RowDml.indexSpace idx
+                                                Lower = KeyBound.Inclusive prefix
+                                                Upper = KeyBound.Exclusive(KeyBuilder.equalityPrefixUpper prefix)
+                                            }
+                                            current)
+                                | None when check.PrimaryKeyMatches ->
+                                    KeyBuilder.ofValues values
+                                    |> Result.map (fun key ->
+                                        Transaction.addReadRange
+                                            {
+                                                Keyspace = check.Child.Storage
+                                                Lower = KeyBound.Inclusive key
+                                                Upper = KeyBound.Inclusive key
+                                            }
+                                            current)
+                                | None ->
+                                    ret (
+                                        Transaction.addReadRange
+                                            {
+                                                Keyspace = check.Child.Storage
+                                                Lower = KeyBound.Unbounded
+                                                Upper = KeyBound.Unbounded
+                                            }
+                                            current
+                                    ))
+                (ret txn)
+        else
+            let space =
+                match check.Index with
+                | Some idx -> RowDml.indexSpace idx
+                | None -> check.Child.Storage
+
+            ret (
+                Transaction.addReadRange
+                    {
+                        Keyspace = space
+                        Lower = KeyBound.Unbounded
+                        Upper = KeyBound.Unbounded
+                    }
+                    txn
+            )
+
     /// 1つの参照関係について複数行の親DELETEを検査する。
     let private checkParentDeleteForCheck
         (store: RowStore)
@@ -659,19 +723,15 @@ module internal ForeignKey =
         (checks: ParentDeleteCheck list)
         (rows: Row list)
         =
-        let txnWithScopes =
-            if List.isEmpty rows then
-                txn
-            else
+        checks
+        |> List.fold (fun acc check -> acc >>= fun current -> addRestrictReadRanges current check rows) (ret txn)
+        >>= fun txnWithRanges ->
+            match rows with
+            | [ row ] -> checkParentDelete store visible scope txnWithRanges schema checks row
+            | rows ->
                 checks
-                |> List.fold (fun current check -> Transaction.addReadScope check.Child.Storage current) txn
-
-        match rows with
-        | [ row ] -> checkParentDelete store visible scope txnWithScopes schema checks row
-        | rows ->
-            checks
-            |> List.map (checkParentDeleteForCheck store visible scope txnWithScopes schema)
-            |> List.map (fun check -> check rows)
-            |> all
-            |> Result.map ignore
-        |> Result.map (fun () -> txnWithScopes)
+                |> List.map (checkParentDeleteForCheck store visible scope txnWithRanges schema)
+                |> List.map (fun check -> check rows)
+                |> all
+                |> Result.map ignore
+            |> Result.map (fun () -> txnWithRanges)

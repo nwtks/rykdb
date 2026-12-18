@@ -231,6 +231,8 @@ F# のFS0842に注意する。
 メモリ上のストレージを使うテストは`withStore` / `withSession`を使う。
 WAL、MANIFEST、永続化などディスク固有の挙動は`withDir`と
 `RowStore.openStore`または`Session.OpenWithSync`を使って直接検証する。
+全体テストが残留ファイル検査で落ちたら、テストホストの途中クラッシュを疑う。
+対象ディレクトリを特定して残留ファイルを掃除したら、対象テストと全体テストを再実行する。
 
 テストファイルは`.fsproj`のCompile順に登録する。
 原則としてソースファイルと同じ順序にする。
@@ -376,10 +378,10 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
 - [ ] SDK更新時はTailAuditを個別にリビルドした
 - [ ] `dotnet run --project tools/UnusedAudit`がexit0
 - [ ] 新規private宣言はベースライン更新前に内容を確認した
-- [ ] 不変条件を変更した場合は [`invariants.md`](invariants.md) と対応テストを更新した
+- [ ] 不変条件を変更した場合は [`invariants.md`](invariants.md) の記述ルールと対応テストに従って更新した
 - [ ] 不変条件を型で表せない箇所は`.fsi`で公開表現を制限した
 - [ ] 性能に影響する変更はベンチマークの変更前後を測定した
-- [ ] 再発防止の知見を [`gotchas.md`](gotchas.md) に追記した
+- [ ] 再発防止の知見を [`gotchas.md`](gotchas.md) の記述ルールに従って追記した
 
 ## 6. 実装時チェックリスト
 

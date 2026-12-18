@@ -5758,7 +5758,7 @@ let ``SqlReference: 深いサブクエリの入れ子も実行できる`` () =
     // Windowsのワーカースレッドは既定で1MiBスタック。Linuxの8MiBでは
     // 1段ごとにフレームが残る退行を見逃すため、同じ1MiBの専用スレッドで実行する。
     // 継続`k`を共有ジェネリックのヘルパーへ渡すと portable tailcall 経由になり
-    // 1段ごとにフレームが残る（gotchas §9.5）。
+    // 1段ごとにフレームが残る。
     let mutable failure: exn = null
 
     let thread =

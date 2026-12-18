@@ -912,6 +912,60 @@ let ``SessionPool: SERIALIZABLEの点読みは無関係なキーへの書き込�
             b.Close() |> ignore)
 
 [<Fact>]
+let ``SessionPool: SERIALIZABLEは範囲読みの範囲外への並行挿入と競合しない`` () =
+    withPool "pool-serializable-range-precision" (fun pool ->
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (10, 1), (20, 1)") |> ignore
+            ok (a.Execute "BEGIN ISOLATION LEVEL SERIALIZABLE") |> ignore
+            Assert.Equal(2L, scalar a "SELECT COUNT(*) FROM t WHERE id BETWEEN 10 AND 20")
+
+            // 範囲外への書き込みは競合しない。
+            ok (b.Execute "INSERT INTO t VALUES (25, 1)") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (30, 1)") |> ignore
+            ok (a.Execute "COMMIT") |> ignore
+
+            // 範囲内への書き込みは競合になる。
+            ok (a.Execute "BEGIN ISOLATION LEVEL SERIALIZABLE") |> ignore
+            Assert.Equal(2L, scalar a "SELECT COUNT(*) FROM t WHERE id BETWEEN 10 AND 20")
+
+            ok (b.Execute "INSERT INTO t VALUES (15, 1)") |> ignore
+            ok (a.Execute "INSERT INTO t VALUES (31, 1)") |> ignore
+            expectErrorKind ErrorKind.ConflictError "範囲内への並行挿入と競合しません" (a.Execute "COMMIT")
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore)
+
+[<Fact>]
+let ``SessionPool: 外部キーの子索引参照は対象の外部キー値だけを競合にする`` () =
+    withPool "pool-fk-range-precision" (fun pool ->
+        let a = ok (pool.CreateSession())
+        let b = ok (pool.CreateSession())
+
+        try
+            ok (a.Execute "CREATE TABLE p (id INTEGER PRIMARY KEY)") |> ignore
+
+            ok (a.Execute "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id))")
+            |> ignore
+
+            ok (a.Execute "CREATE INDEX ix_c_pid ON c (pid)") |> ignore
+            ok (a.Execute "INSERT INTO p VALUES (1), (2)") |> ignore
+            ok (a.Execute "BEGIN") |> ignore
+            ok (a.Execute "DELETE FROM p WHERE id = 1") |> ignore
+
+            // 削除する親キー1ではなく、別の親キー2を参照する子の挿入は競合しない。
+            ok (b.Execute "INSERT INTO c VALUES (10, 2)") |> ignore
+            ok (a.Execute "COMMIT") |> ignore
+            Assert.Equal(1L, scalar a "SELECT COUNT(*) FROM p")
+            Assert.Equal(1L, scalar a "SELECT COUNT(*) FROM c")
+        finally
+            a.Close() |> ignore
+            b.Close() |> ignore)
+
+[<Fact>]
 let ``SessionPool: SAVEPOINTはROLLBACK TOで行を戻す`` () =
     withPool "pool-savepoint" (fun pool ->
         let a = ok (pool.CreateSession())

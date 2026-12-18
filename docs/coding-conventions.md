@@ -76,15 +76,15 @@ base64等の外部形式の復号、workerループ・シャットダウン、`R
 
 既存の可変状態は次の境界に配置する。
 
-| 境界                       | 状態                                                                     |
-| -------------------------- | ------------------------------------------------------------------------ |
-| `Session`                  | 接続の`LocalSession`、実行中のreader数、`RowReaderState`                 |
-| `SessionPool`              | `PoolLifecycle`                                                          |
-| `DatabaseHost`             | `HostLifecycle`、確定状態、放棄されたtransaction、公開世代、診断カウンタ |
-| `RootRuntime`              | 書込み済みSeqNoの高水位（`Interlocked`のCAS）                            |
-| `CommitDurability`         | グループfsyncの`SyncState`                                               |
-| `ValueSet.IndexedValues`   | reader、直近ブロックのキャッシュ、破棄状態                               |
-| `BloomFilter.BloomBuilder` | 追加済みハッシュ件数                                                     |
+| 境界                       | 状態                                                                                               |
+| -------------------------- | -------------------------------------------------------------------------------------------------- |
+| `Session`                  | 接続の`LocalSession`、実行中のreader数、`RowReaderState`                                           |
+| `SessionPool`              | `PoolLifecycle`                                                                                    |
+| `DatabaseHost`             | `HostLifecycle`、確定状態、放棄されたtransaction、公開世代、commit queue・leader選出、診断カウンタ |
+| `RootRuntime`              | 書込み済みSeqNoの高水位（`Interlocked`のCAS）                                                      |
+| `CommitDurability`         | グループfsyncの`SyncState`                                                                         |
+| `ValueSet.IndexedValues`   | reader、直近ブロックのキャッシュ、破棄状態                                                         |
+| `BloomFilter.BloomBuilder` | 追加済みハッシュ件数                                                                               |
 
 可変フィールドには判別共用体を使う。
 たとえば、`RowReader`は別々の`bool`を持たず、`Reading`、`Exhausted`、`Closed`の`RowReaderState`を使う。
@@ -116,21 +116,29 @@ base64等の外部形式の復号、workerループ・シャットダウン、`R
 
 共有状態は短い`lock`または非同期プリミティブで保護する。
 
-- `stateGate`: `Session`の接続状態・reader数、`DatabaseHost`のlifecycle・公開世代
-- `writeGate`: transaction外のbatch、BEGIN、COMMIT、ROLLBACK、DDL、Close
-  （明示transaction内のSELECT / DMLは接続ローカルの状態だけを更新するため取らない）
+- `stateGate`: `Session`の接続状態・reader数、`DatabaseHost`のlifecycle・readers・ddlPending・publishGeneration（短いcritical sectionだけ）
+- `writeGate`: DDL・Close・Backup・Flushなどの保守操作とtransaction外のbatch管理
+  （明示transaction内のSELECT / DMLとautocommit DMLの文実行はgateを取らない）
+- `commitGate`: commitバッチの実行（leader）と、DDL・Close・Backup・Flushとの排他
+- `managerGate`: `TransactionManager`を変更するBEGIN・ROLLBACK・commit leaderの検証と採番
 - `gate`: `ValueSet.IndexedValues`のreaderとブロックキャッシュ
 - `Monitor.Wait` / `PulseAll`: reader終了待ち、公開世代待ち、グループfsync
 - `ConcurrentQueue`: `DatabaseHost`が放棄されたtransactionの`TxnId`を回収する
+- `DatabaseHost.commitLeader`: group commit leader選出（`Interlocked.CompareExchange`）
 - `RootRuntime.SeqNoHighWater`: 書込みに成功したSeqNoの単調増加の最大値（`Interlocked`のCAS）
-- `DatabaseHost`の診断カウンタ（`snapshotRetries` / `commitCount` / `commitConflictCount` / `ddlWaitCount`）:
+- `DatabaseHost`の診断カウンタ（`snapshotRetries` / `commitCount` / `commitConflictCount` / `commitBatches` / `maxCommitBatchSize` / `ddlWaitCount`）:
   `Interlocked`で更新し`Volatile.Read`で読む
+
+ゲートの取得順は`writeGate` → `commitGate` → `managerGate` → `RootRuntime` → `stateGate`に固定する
+（commit leaderは`commitGate` → `managerGate` → `RootRuntime` → `stateGate`）。
+fsync待ちやL0 backpressure待ちはgateの外で行う。
 
 可変コレクションは、演算子、解析、統計、退避処理、同期台帳の作業領域に限定する。
 一般的な蓄積には`list` / `array`を優先し、必要な可変コレクションだけを使う。
 
 - `Dictionary` / `HashSet`: GROUP BY、DISTINCT、ハッシュ結合、ANALYZE
-- `ResizeArray`: ハッシュ結合のバケット、退避ブロック、CLIの出力断片
+- `ResizeArray`: ハッシュ結合のバケット、退避ブロック、CLIの出力断片、`ReadTracker.ranges`
+  （transaction所有の読み取り足跡で、savepointのROLLBACK TOでも減らさない）
 - `ConcurrentDictionary`: 共有の実行・参照・ファイル台帳
 - `ImmutableDictionary`: 計画時に確定した列マスクやJOIN計画
 

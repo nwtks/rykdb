@@ -1116,6 +1116,8 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             SnapshotRetries = host.SnapshotRetryCount
             CommitCount = host.CommitCount
             CommitConflictCount = host.CommitConflictCount
+            CommitBatches = host.CommitBatches
+            MaxCommitBatchSize = host.MaxCommitBatchSize
             DdlWaitCount = host.DdlWaitCount
         }
 

@@ -348,7 +348,14 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
-        Transaction.recordReadScope (tableSpace schema) txn
+        Transaction.recordReadRange
+            {
+                Keyspace = tableSpace schema
+                Lower = KeyBound.Unbounded
+                Upper = KeyBound.Unbounded
+            }
+            txn
+
         let slots = Transaction.slotsOf (tableSpace schema) txn
         let mask = maskWithSlotsOf mask slots schema.PrimaryKey
 
@@ -439,11 +446,21 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
-        Transaction.recordReadScope (tableSpace schema) txn
-
         result {
             let! startBytes = KeyBuilder.ofValues startKey
             let! endBytes = KeyBuilder.ofOptionalValues endKey
+
+            Transaction.recordReadRange
+                {
+                    Keyspace = tableSpace schema
+                    Lower = KeyBound.Inclusive startBytes
+                    Upper =
+                        endBytes
+                        |> Option.map KeyBound.Inclusive
+                        |> Option.defaultValue KeyBound.Unbounded
+                }
+                txn
+
             return! pkRangeScanWithTxnOf store schema startBytes endBytes limit mask visible scope txn
         }
 
@@ -462,12 +479,22 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
-        Transaction.recordReadScope (tableSpace schema) txn
-
         result {
             let! startBytes = KeyBuilder.ofValues startKey
             let! endBytes = KeyBuilder.ofOptionalValues endKey
             let endBytes = endBytes |> Option.map KeyBuilder.equalityPrefixUpper
+
+            Transaction.recordReadRange
+                {
+                    Keyspace = tableSpace schema
+                    Lower = KeyBound.Inclusive startBytes
+                    Upper =
+                        endBytes
+                        |> Option.map KeyBound.Exclusive
+                        |> Option.defaultValue KeyBound.Unbounded
+                }
+                txn
+
             return! pkRangeScanWithTxnOf store schema startBytes endBytes limit mask visible scope txn
         }
 
@@ -668,14 +695,33 @@ module internal RowDml =
         (txn: Transaction)
         =
         let keyspace = tableSpace schema
-        Transaction.recordReadScope keyspace txn
-        let slots = Transaction.slotsOf keyspace txn
 
-        if List.isEmpty slots then
-            RowStore.scanAtRawMaskedDesc keyspace lower upper limit mask visible scope store
-            |> Result.map (primaryScanOpOf schema)
-        else
-            primaryDescWithSlotsOf store keyspace lower upper limit mask visible scope slots
+        result {
+            let! lowerLogical, upperExclusive = descBoundsOf lower upper
+
+            Transaction.recordReadRange
+                {
+                    Keyspace = keyspace
+                    Lower =
+                        lowerLogical
+                        |> Option.map KeyBound.Inclusive
+                        |> Option.defaultValue KeyBound.Unbounded
+                    Upper =
+                        upperExclusive
+                        |> Option.map KeyBound.Exclusive
+                        |> Option.defaultValue KeyBound.Unbounded
+                }
+                txn
+
+            let slots = Transaction.slotsOf keyspace txn
+
+            if List.isEmpty slots then
+                return!
+                    RowStore.scanAtRawMaskedDesc keyspace lower upper limit mask visible scope store
+                    |> Result.map (primaryScanOpOf schema)
+            else
+                return! primaryDescWithSlotsOf store keyspace lower upper limit mask visible scope slots
+        }
 
     /// 主キー前置範囲の行をOpにする（上限は排他）。
     let private prefixRowsOf (schema: TableSchema) (prefix: byte array) (upper: byte array) (scan: SstScan) =
@@ -717,12 +763,18 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
-        Transaction.recordReadScope (tableSpace schema) txn
-
         result {
             let! startBytes = KeyBuilder.ofValues prefix
             let upper = KeyBuilder.equalityPrefixUpper startBytes
             let inPrefix = KeyBuilder.inEqualityPrefix startBytes upper
+
+            Transaction.recordReadRange
+                {
+                    Keyspace = tableSpace schema
+                    Lower = KeyBound.Inclusive startBytes
+                    Upper = KeyBound.Exclusive upper
+                }
+                txn
 
             let slots =
                 Transaction.slotsOf (tableSpace schema) txn
@@ -989,18 +1041,29 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
-        Transaction.recordReadScope (indexSpace index) txn
+        result {
+            let! prefix = KeyBuilder.ofValues values
 
-        scanByIndexPrefixWithSlots
-            store
-            schema
-            index
-            values
-            limit
-            mask
-            visible
-            scope
-            (Transaction.slotsOf (indexSpace index) txn)
+            Transaction.recordReadRange
+                {
+                    Keyspace = indexSpace index
+                    Lower = KeyBound.Inclusive prefix
+                    Upper = KeyBound.Exclusive(KeyBuilder.equalityPrefixUpper prefix)
+                }
+                txn
+
+            return!
+                scanByIndexPrefixWithSlots
+                    store
+                    schema
+                    index
+                    values
+                    limit
+                    mask
+                    visible
+                    scope
+                    (Transaction.slotsOf (indexSpace index) txn)
+        }
 
     /// 索引キーが範囲内か。
     let private inIndexRange (lowerBytes: byte array) (upperBytes: byte array option) (key: byte array) =
@@ -1040,11 +1103,21 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
-        Transaction.recordReadScope (indexSpace index) txn
-
         result {
             let! lowerBytes = KeyBuilder.ofValues lower
             let! upperBytes = KeyBuilder.ofOptionalValues upper
+
+            Transaction.recordReadRange
+                {
+                    Keyspace = indexSpace index
+                    Lower = KeyBound.Inclusive lowerBytes
+                    Upper =
+                        upperBytes
+                        |> Option.map (KeyBuilder.equalityPrefixUpper >> KeyBound.Exclusive)
+                        |> Option.defaultValue KeyBound.Unbounded
+                }
+                txn
+
             let slots = indexRangeSlotsOf index lowerBytes upperBytes txn
 
             return!
@@ -1137,10 +1210,27 @@ module internal RowDml =
         (scope: ScanScope option)
         (txn: Transaction)
         =
-        Transaction.recordReadScope (indexSpace index) txn
-        let slots = Transaction.slotsOf (indexSpace index) txn
+        result {
+            let! lowerLogical, upperExclusive = descBoundsOf lower upper
 
-        if List.isEmpty slots then
-            indexDescPlainOf store schema index lower upper limit mask visible scope
-        else
-            indexDescWithSlotsOf store schema index lower upper limit mask visible scope slots
+            Transaction.recordReadRange
+                {
+                    Keyspace = indexSpace index
+                    Lower =
+                        lowerLogical
+                        |> Option.map KeyBound.Inclusive
+                        |> Option.defaultValue KeyBound.Unbounded
+                    Upper =
+                        upperExclusive
+                        |> Option.map KeyBound.Exclusive
+                        |> Option.defaultValue KeyBound.Unbounded
+                }
+                txn
+
+            let slots = Transaction.slotsOf (indexSpace index) txn
+
+            if List.isEmpty slots then
+                return! indexDescPlainOf store schema index lower upper limit mask visible scope
+            else
+                return! indexDescWithSlotsOf store schema index lower upper limit mask visible scope slots
+        }
