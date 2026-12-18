@@ -228,7 +228,7 @@ Linux、Windows、macOSのCIが成功することをクロスプラットフォ�
 
 ### 行の型は`Row`で表す
 
-行（1行分の`SqlValue`配列）は`Row`（[`LoadedRow.fs`](../src/RykDb.Core/LoadedRow.fs)）で表す。
+行（1行分の`SqlValue`配列）は`Row`（[`LoadedRow.fs`](../src/RykDb.Core/Base/LoadedRow.fs)）で表す。
 `SqlValue array`を直接書かない。
 
 - 行を受ける・返す関数の引数と戻り値は`Row`を使う。
