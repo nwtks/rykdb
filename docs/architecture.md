@@ -2068,6 +2068,10 @@ open時に「各ブロックの範囲がfooterStart以内・重なりなし・`L
 3. 該当ブロックを読み、可視版を探す。
 4. 可視版がブロック末尾にない場合のみ、同じキーを含む次のブロックを読む。
 
+複数キーのポイント検索（`StorageEngine.getManyMasked` / `SstableReader.lookupManyMasked`）は、
+キーを開始ブロックでグループ化し、同じブロックに入るキーをブロック1回の読みで解決する。
+ミスしたキーは候補ファイルの順に次のファイルへ進める。
+
 SSTable全体のチェックサムは持たない。
 実際に読んだブロックとFooter・Meta・Bloom filter・Indexのチェックサムだけを検証する。
 
@@ -2276,6 +2280,11 @@ compaction出力は`CompactionBytesPerSecond`で平均レートを制限でき�
 L0ファイル数は`L0SlowdownThreshold`で書き込みを待たせ、`L0StopThreshold`で`CapacityError`にする。
 slowdownの待機はcommit/DDLが`writeGate`を取る前に行い、stopの拒否は書き込みの内側で返す。
 失敗してもMANIFESTの状態とファイル番号は巻き戻さない。
+
+`CompactionWorkers`（既定1）が2以上ならcompaction workerを複数起動し、独立した入力を並列にcompactionする。
+各workerは候補の入力ファイル番号を`ConcurrentDictionary`で予約し、予約済みを除いたVersionからジョブを選ぶ。
+installは`installGate`下で、削除対象を除く同レベルの既存ファイルと出力のキー範囲が重ならないことも検査し、
+重なる場合はinstallをスキップして出力を削除する（L1以降の非重複不変条件を守る）。
 
 凍結memtableのflushはcompaction workerから分離した専用workerが担う。
 SSTable書き出しは`installGate`の外で行い、SSTable名と位置を確定してから
@@ -2513,7 +2522,8 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 
 計画・実行・統計・メモリの動作は§5.1と§5.3、compactionの動作は§8.7を参照。
 
-- compaction workerはDBごとに1つで、並列compactionはしない（§8.7）。
+- compaction workerは既定1本で、`CompactionWorkers`で複数本にできる（§8.7）。
+  並列時も出力範囲の重複検査でL1以降の非重複を守る。
 - 同じVersionへの2回目以降のleaseはO(1)だが、最初のleaseはファイル数に比例する（§8.7）。
 - 相関サブクエリのうち書き換えられない形は外側行ごとに内側を実行するため、外側行数と内側走査コストの積がかかる（§5.4）。
 - 統計が無いテーブルは走査方法から得る粗い見積りになる（§5.1）。

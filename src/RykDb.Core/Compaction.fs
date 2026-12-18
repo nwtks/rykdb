@@ -80,6 +80,14 @@ type internal CompactionResult =
         DroppedTombstones: int
     }
 
+/// 並列compaction用の1ジョブ。
+type internal CompactionJob =
+    {
+        Level: int
+        OutputLevel: int
+        Inputs: FileMetaData list
+    }
+
 module internal Compaction =
     /// L0の超過度（ファイル数）。
     let private l0ExcessRatio (options: CompactionOptions) (count: int) =
@@ -648,6 +656,93 @@ module internal Compaction =
             }
 
         runCompact dir version options write activeSnapshot (Allocator allocateFileNumber) openScan shouldStop
+
+    /// 空のcompaction結果（公開用）。
+    let emptyResult = fst EmptyCompactResult
+
+    /// 予約済みファイルを除いたVersionから次のジョブを選ぶ（無ければNone）。
+    /// 予約済みファイルを除くことで、並列workerが同じ入力や同じキー範囲を選ばないようにする。
+    let chooseJob (options: CompactionOptions) (version: Version) (isReserved: FileNumber -> bool) =
+        let available =
+            { version with
+                Files =
+                    version.Files
+                    |> Array.map (fun files -> files |> Array.filter (fun f -> not (isReserved f.FileNumber)))
+            }
+
+        match pickCompaction options available with
+        | None -> None
+        | Some plan ->
+            match selectInputs available plan.Level options.MaxInputFiles with
+            | Ok(inputs, nextFiles) ->
+                Some
+                    {
+                        Level = plan.Level
+                        OutputLevel = plan.OutputLevel
+                        Inputs = inputs @ nextFiles
+                    }
+            | Error _ -> None
+
+    /// 予約済み入力を除いてcompactionを1回実行する（並列compaction用）。
+    /// 入力を予約できたときだけ実行し、予約できなければ空を返す。
+    let compactJobWithConfig
+        (dir: string)
+        (options: CompactionOptions)
+        (activeSnapshot: uint64)
+        (openScan: FileMetaData -> Result<SstScan, DbError>)
+        (allocateFileNumber: unit -> FileNumber)
+        (shouldStop: unit -> bool)
+        (compression: BlockCompression)
+        (sync: IStorageSync)
+        (cache: BlockCache option)
+        (version: Version)
+        (isReserved: FileNumber -> bool)
+        (tryReserve: FileMetaData list -> bool)
+        (releaseReserved: FileMetaData list -> unit)
+        =
+        let write =
+            {
+                Compression = compression
+                Sync = sync
+                Cache = cache
+            }
+
+        match chooseJob options version isReserved with
+        | None -> ret emptyResult
+        | Some job ->
+            if tryReserve job.Inputs then
+                let plan =
+                    {
+                        Level = job.Level
+                        OutputLevel = job.OutputLevel
+                    }
+
+                let outcome =
+                    result {
+                        let! opened = openInputs openScan shouldStop [] job.Inputs
+
+                        let! compacted, _ =
+                            runOpenedScans
+                                dir
+                                options
+                                write
+                                plan
+                                activeSnapshot
+                                (Allocator allocateFileNumber)
+                                shouldStop
+                                job.Inputs
+                                opened
+
+                        return compacted
+                    }
+
+                match outcome with
+                | Ok compacted -> ret compacted
+                | Error e ->
+                    releaseReserved job.Inputs
+                    err e
+            else
+                ret emptyResult
 
     /// 同期compaction（書き出し設定を指定する）。
     /// ファイル番号は [nextFileNumber] から1ずつ採番する。

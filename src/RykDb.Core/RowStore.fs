@@ -596,11 +596,11 @@ module internal RowStore =
         TransactionManager.beginTxnCheckedWithLimit (System.Int64.MaxValue |> Some) currentMgr
         >>= fun (mgr0, txn) ->
             foldOk (fun t key -> ret (Transaction.remove space key t)) txn chunk
-            |> Result.bind (fun txn2 ->
+            >>= fun txn2 ->
                 TransactionManager.commit txn2 mgr0
-                |> Result.bind (fun (mgr1, _, batches) ->
+                >>= fun (mgr1, _, batches) ->
                     writeBatchesWithCommitSeqWith mgr1.LastCommitSeqNo false 0UL batches currentStore
-                    |> Result.map (fun store1 -> store1, mgr1)))
+                    |> Result.map (fun store1 -> store1, mgr1)
 
     /// 1チャンクずつtombstoneを書き、次のキーから走査し直す（末尾再帰）。
     [<TailCall>]
@@ -713,6 +713,7 @@ module internal RowStore =
             L0StopThreshold = options.L0StopThreshold
             MaxFrozenCount = options.MaxFrozenCount
             MaxFrozenBytes = options.MaxFrozenBytes
+            CompactionWorkers = options.CompactionWorkers
         }
 
     /// background compaction用のcoordinatorを作る（無効ならNone）。

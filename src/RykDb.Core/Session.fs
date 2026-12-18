@@ -79,6 +79,8 @@ type SessionOptions =
         MaxFrozenCount: int
         /// 凍結memtableの合計バイト上限（0で無効）。
         MaxFrozenBytes: int64
+        /// 並列compactionのworker数（1で単一worker）。
+        CompactionWorkers: int
     }
 
     /// 既定値（結果100万行 / 256MiB、作業256MiB、ソート受け皿64MiB）。
@@ -109,6 +111,7 @@ type SessionOptions =
             L0StopThreshold = 0
             MaxFrozenCount = 8
             MaxFrozenBytes = 256L * 1024L * 1024L
+            CompactionWorkers = 1
         }
 
 module internal SessionOptions =
@@ -148,6 +151,8 @@ module internal SessionOptions =
             DbError.capacity "MaxFrozenCountは0以上でなければなりません" |> err
         elif options.MaxFrozenBytes < 0L then
             DbError.capacity "MaxFrozenBytesは0以上でなければなりません" |> err
+        elif options.CompactionWorkers < 1 then
+            DbError.capacity "CompactionWorkersは1以上でなければなりません" |> err
         elif
             match options.DurabilityProfile with
             | DurabilityProfile.PowerLoss sync -> not sync.SupportsDirectorySync
@@ -171,6 +176,7 @@ module internal SessionOptions =
             L0StopThreshold = options.L0StopThreshold
             MaxFrozenCount = options.MaxFrozenCount
             MaxFrozenBytes = options.MaxFrozenBytes
+            CompactionWorkers = options.CompactionWorkers
         }
 
 /// `RowReader` の読み取り状態。

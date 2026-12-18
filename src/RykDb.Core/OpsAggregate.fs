@@ -561,8 +561,7 @@ module internal OpsAggregate =
         (normalizeKey: SqlValue array -> SqlValue array)
         (f: SqlValue array)
         =
-        aggFramePartsOf f
-        |> Result.bind (fun (_, row) -> aggKeyOf resolve groupBy normalizeKey row)
+        aggFramePartsOf f >>= fun (_, row) -> aggKeyOf resolve groupBy normalizeKey row
 
     /// 空のバケットを作る。
     let private aggNewBucket = List.map (fun (f, _, _, _) -> aggEmptyAcc f)
@@ -599,7 +598,7 @@ module internal OpsAggregate =
         (f: Row)
         =
         aggFramePartsOf f
-        |> Result.bind (fun (s, row) -> aggAddFrameRow resolve groupBy aggs budget accs first s row)
+        >>= fun (s, row) -> aggAddFrameRow resolve groupBy aggs budget accs first s row
 
     /// SeenRunsのバイト数を見積もる。
     let private aggSeenRunBytes (bucket: Acc list) =
@@ -853,4 +852,4 @@ module internal OpsAggregate =
         let ctx = aggContextOf budget schema groupBy aggs
 
         EvalPrepare.checkPrepared ctx.Resolve
-        |> Result.bind (fun () -> ret (aggOrderedLoop ctx None [||] [] src))
+        |> Result.map (fun () -> aggOrderedLoop ctx None [||] [] src)

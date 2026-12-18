@@ -866,6 +866,52 @@ let ``StorageEngine.getManyMasked: memtableに無いキーをSSTableから引く
             Assert.True(found.[4].IsNone)))
 
 [<Fact>]
+let ``StorageEngine.getManyMasked: 同じブロックの複数キーとブロックを跨ぐキーを正しく引く`` () =
+    withDir "se-getmany-blocks" (fun dir ->
+        withEngine dir (fun engine ->
+            // 128件/ブロックなので300件は3ブロックに跨がる。
+            let entries = [ for i in 1..300 -> Entry.put (intKey i) (uint64 i) (intRow i) ]
+            let f = mkSst dir 10L 0 entries
+
+            let engine =
+                { engine with
+                    Version = Version.addFile f Version.Empty
+                }
+
+            let ks = [| 5; 130; 2; 128; 129; 256; 257; 300; 999 |]
+
+            let found =
+                ok (StorageEngine.getManyMasked (ks |> Array.map intKey) [| true |] None engine)
+
+            ks
+            |> Array.iteri (fun i k ->
+                if k <= 300 then
+                    Assert.Equal<uint64>(uint64 k, SstEntry.seqNo (expectSome "found" found.[i]))
+                else
+                    Assert.True(found.[i].IsNone))
+
+            // 1件ずつの取得と同じ結果になる。
+            ks
+            |> Array.iteri (fun i k ->
+                match ok (StorageEngine.getAtMasked (intKey k) [| true |] None engine), found.[i] with
+                | Some e, Some batch ->
+                    Assert.Equal<uint64>(SstEntry.seqNo e, SstEntry.seqNo batch)
+
+                    Assert.Equal<SqlValue array>(
+                        SstEntry.value e |> expectSome "value",
+                        SstEntry.value batch |> expectSome "value"
+                    )
+                | None, None -> ()
+                | single, batch ->
+                    Assert.Fail(
+                        sprintf
+                            "1件ずつと結果が一致しません: k=%d single=%A batch=%A"
+                            k
+                            (single |> Option.isSome)
+                            (batch |> Option.isSome)
+                    ))))
+
+[<Fact>]
 let ``StorageEngine.getManyMasked: SSTableを開けないエラーを返す`` () =
     withDir "se-getmany-error" (fun dir ->
         withEngine dir (fun engine ->

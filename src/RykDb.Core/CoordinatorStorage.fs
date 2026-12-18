@@ -10,6 +10,17 @@ type internal CoordinatorStorage =
         OpenManifest: unit -> Result<Version * ManifestNumber, DbError>
         /// compactionを1回実行する（MANIFEST反映・ファイル削除は行わない）。
         Compact: Version -> uint64 -> (unit -> FileNumber) -> (unit -> bool) -> Result<CompactionResult, DbError>
+        /// 予約済み入力を除いてcompactionを1回実行する（並列compaction用）。
+        /// 入力の予約に成功したときだけ実行する。
+        CompactReserved:
+            Version
+                -> uint64
+                -> (unit -> FileNumber)
+                -> (unit -> bool)
+                -> (FileNumber -> bool)
+                -> (FileMetaData list -> bool)
+                -> (FileMetaData list -> unit)
+                -> Result<CompactionResult, DbError>
         /// 採用しなかった出力ファイルを削除する（失敗は無視する）。
         DeleteOutputs: FileMetaData list -> unit
         /// 不要になった入力ファイルを1つ削除する。削除できたらtrue。
@@ -56,6 +67,22 @@ module internal CoordinatorStorage =
                 (Some engine.Runtime.Cache)
             |> Result.map fst
 
+        let compactReserved version activeSnapshot allocateFileNumber shouldStop isReserved tryReserve releaseReserved =
+            Compaction.compactJobWithConfig
+                dir
+                engine.Compaction
+                activeSnapshot
+                openScanWithHook
+                allocateFileNumber
+                shouldStop
+                engine.Compression
+                engine.Sync
+                (Some engine.Runtime.Cache)
+                version
+                isReserved
+                tryReserve
+                releaseReserved
+
         let deleteOutputs files =
             FileMetaData.deleteObsolete dir files |> ignore
 
@@ -77,6 +104,7 @@ module internal CoordinatorStorage =
             ApplyManifest = applyManifest
             OpenManifest = openManifest
             Compact = compact
+            CompactReserved = compactReserved
             DeleteOutputs = deleteOutputs
             DeleteFile = deleteFile
         }

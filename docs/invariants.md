@@ -614,3 +614,9 @@ L0のslowdownは待機するが、stopしきい値では待たずに`CapacityErr
 凍結memtableの件数・合計バイトが上限に達したら、書き込みはflushが完了するまで待つか`CapacityError`で拒否され、上限を超えて凍結分が増え続けない。
 
 担保: `CoordinatorSchedule.MaxFrozenCount` / `MaxFrozenBytes`、`VersionCoordinator.CheckWritePressure` / `WaitForWritePressure` / `CheckWritePressureNonBlocking`、`VersionCoordinator: 凍結memtableが上限なら書き込みをCapacityErrorで拒否する（ストレージ非依存）`、`VersionCoordinator: WaitForWritePressureは凍結memtableが減るまで待つ（ストレージ非依存）`。
+
+### INV-103: 並列compactionは入力を重ねず、出力を重ねない
+
+並列compactionの各workerは入力ファイルを予約して重複を避け、install時にも同レベルの既存ファイルと出力のキー範囲が重なる場合はinstallをスキップしてL1以降の非重複を守る。
+
+担保: `Compaction.chooseJob` / `compactJobWithConfig`、`VersionCoordinator.tryReserveInputs` / `releaseReservedInputs` / `outputsOverlap`、`CoordinatorStorage.CompactReserved`、`VersionCoordinator: CompactionWorkers=2は独立入力を並列にcompactionする（ストレージ非依存）`。

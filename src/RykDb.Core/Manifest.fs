@@ -93,9 +93,7 @@ module internal Manifest =
     /// base64の1行からVersionEditを復元する（チェックサム検証付き）。
     let private decodeEdit (line: string) =
         try
-            System.Convert.FromBase64String line
-            |> payloadOfFrame
-            |> Result.bind VersionEdit.decode
+            System.Convert.FromBase64String line |> payloadOfFrame >>= VersionEdit.decode
         with
         | :? System.FormatException as e -> err (sprintf "manifestのbase64が不正: %s" e.Message |> DbError.corruption)
         | e -> err (sprintf "manifestのレコードが不正: %s" e.Message |> DbError.corruption)

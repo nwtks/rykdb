@@ -867,7 +867,7 @@ module internal JoinBuild =
         (k: BushyNode -> Result<'r, DbError>)
         =
         match tree with
-        | JoinOrderTree.Leaf name -> leafNodeOf env name usedOn usedWhere |> Result.bind k
+        | JoinOrderTree.Leaf name -> leafNodeOf env name usedOn usedWhere >>= k
         | JoinOrderTree.Branch(l, r) ->
             foldBushy env l usedOn usedWhere (fun left ->
                 foldBushy env r left.UsedOn left.UsedWhere (fun right -> joinBushy env left right (rightNameOf r) |> k))

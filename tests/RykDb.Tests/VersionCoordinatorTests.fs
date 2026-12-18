@@ -101,6 +101,7 @@ let private fakeStorage (state: FakeCoordinatorStorage) : CoordinatorStorage =
                 | result -> result
         OpenManifest = fun () -> state.OpenResult
         Compact = fun _ _ _ _ -> state.CompactResult
+        CompactReserved = fun _ _ _ _ _ _ _ -> state.CompactResult
         DeleteOutputs = fun files -> files |> List.iter (fun f -> state.DeletedOutputs.Add f.FileNumber)
         DeleteFile =
             fun fileNumber ->
@@ -1282,6 +1283,7 @@ let ``VersionCoordinator: compaction失敗は周期的にbackoffして再試行�
                         Error(DbError.create ErrorKind.IoError "compact-failed")
                     else
                         Ok emptyCompactionResult
+            CompactReserved = fun _ _ _ _ _ _ _ -> Ok emptyCompactionResult
             DeleteOutputs = fun _ -> ()
             DeleteFile = fun _ -> true
         }
@@ -1416,3 +1418,68 @@ let ``VersionCoordinator: WaitForWritePressureは凍結memtableが減るまで�
     host.Publish(fun s -> { s with Frozen = [] }) |> ignore
     Assert.True(waiting.Wait 5000, "凍結memtableのbackpressureが解消しません")
     ok waiting.Result
+
+[<Fact>]
+let ``VersionCoordinator: CompactionWorkers=2は独立入力を並列にcompactionする（ストレージ非依存）`` () =
+    let f1 = fmd 10L 0 1 2
+    let f2 = fmd 11L 0 3 4
+    let version = Version.addFile f1 (Version.addFile f2 Version.Empty)
+
+    // 2つのworkerが同時にCompactReservedへ入ることをバリアで確認する。
+    let both = new System.Threading.CountdownEvent(2)
+    let mutable concurrent = 0
+
+    let storage: CoordinatorStorage =
+        {
+            ApplyManifest =
+                fun _ version edit -> ManifestApplyResult.Applied(VersionEdit.apply version edit, 1L<manifestNo>)
+            OpenManifest = fun () -> Ok(version, 1L<manifestNo>)
+            Compact = fun _ _ _ _ -> Ok emptyCompactionResult
+            CompactReserved =
+                fun v _ _ _ isReserved tryReserve _ ->
+                    match v.Files.[0] |> Array.tryFind (fun f -> not (isReserved f.FileNumber)) with
+                    | None -> Ok emptyCompactionResult
+                    | Some f ->
+                        if tryReserve [ f ] then
+                            both.Signal() |> ignore
+
+                            if both.Wait 2000 then
+                                System.Threading.Interlocked.Exchange(&concurrent, 1) |> ignore
+
+                            Ok
+                                {
+                                    Added =
+                                        [
+                                            { f with
+                                                FileNumber = 100L + f.FileNumber
+                                                Level = 1
+                                            }
+                                        ]
+                                    Removed = [ f ]
+                                    DroppedVersions = 0
+                                    DroppedTombstones = 0
+                                }
+                        else
+                            Ok emptyCompactionResult
+            DeleteOutputs = fun _ -> ()
+            DeleteFile = fun _ -> true
+        }
+
+    let schedule =
+        { CoordinatorSchedule.Default with
+            WakeIntervalMs = 20
+            CompactionWorkers = 2
+        }
+
+    let host = coordinatorWithSchedule version storage schedule
+
+    try
+        host.Start()
+        host.Signal()
+        Assert.True(SpinWait.SpinUntil((fun () -> concurrent = 1), 10000), "2つのcompactionが並列に実行されません")
+        Assert.True(SpinWait.SpinUntil((fun () -> host.IsIdle), 10000), "workerがidleになりません")
+        let v = host.Current.Version
+        Assert.Equal(0, v.Files.[0].Length)
+        Assert.Equal(2, v.Files.[1].Length)
+    finally
+        host.Shutdown()

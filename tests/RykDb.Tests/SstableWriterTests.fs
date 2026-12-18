@@ -84,7 +84,7 @@ let private writeCompressedSst (dir: string) (name: string) (compression: BlockC
             |> Result.map (fun info ->
                 stream.Flush true
                 info))
-        |> Result.bind id
+        >>= id
 
     path, ok info
 

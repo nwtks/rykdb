@@ -171,6 +171,8 @@ type internal StorageEngineOpenOptions =
         MaxFrozenCount: int
         /// 凍結memtableの合計バイト上限（0で無効）。
         MaxFrozenBytes: int64
+        /// 並列compactionのworker数（1で単一worker）。
+        CompactionWorkers: int
     }
 
 [<RequireQualifiedAccess>]
@@ -191,6 +193,7 @@ module internal StorageEngineOpenOptions =
             L0StopThreshold = 0
             MaxFrozenCount = 8
             MaxFrozenBytes = 256L * 1024L * 1024L
+            CompactionWorkers = 1
         }
 
 /// StorageEngineの不変状態。
@@ -271,7 +274,7 @@ module internal StorageEngine =
         (engine: StorageEngine)
         (f: FileMetaData)
         =
-        readInfoIn f engine |> Result.bind (SstableReader.lookupMasked key mask visible)
+        readInfoIn f engine >>= SstableReader.lookupMasked key mask visible
 
     /// 列マスク付きポイントルックアップのファイル走査本体。
     [<TailCall>]
@@ -322,44 +325,78 @@ module internal StorageEngine =
             Version.filesForPointLookup key engine.Version
             |> probeAtMasked key mask visible engine
 
-    /// 複数キールックアップの再帰本体。
-    /// 最初のエラーを返す（成功ならNone）。
-    [<TailCall>]
-    let rec private getManyMaskedLoop
-        (keys: byte array array)
+    /// 1ラウンドのファイル走査（ミスしたキーを次の候補ファイルへ回す）。
+    let private probeFilesMaskedRound
+        (results: SstEntry option array)
         (mask: bool array)
         (visible: uint64 option)
         (engine: StorageEngine)
-        (results: SstEntry option array)
-        (i: int)
+        (work: (int * byte array * FileMetaData list) list)
         =
-        if i >= keys.Length then
-            None
-        else
-            let key = keys.[i]
+        work
+        |> List.choose (fun (i, key, files) ->
+            match files with
+            | f :: rest -> Some(f, (i, key, rest))
+            | [] -> None)
+        |> List.groupBy (fun (f, _) -> f.FileNumber)
+        |> List.fold
+            (fun acc (_, items) ->
+                acc
+                >>= fun nextWork ->
+                    let f = items |> List.head |> fst
+                    let entries = items |> List.map snd
+                    let batchKeys = entries |> List.map (fun (_, key, _) -> key) |> List.toArray
 
-            match visibleMemEntry key visible engine with
-            | Some e ->
-                results.[i] <- Some(maskedMemEntry mask e)
-                getManyMaskedLoop keys mask visible engine results (i + 1)
-            | None ->
-                match
-                    Version.filesForPointLookup key engine.Version
-                    |> probeAtMasked key mask visible engine
-                with
-                | Ok entry ->
-                    results.[i] <- entry
-                    getManyMaskedLoop keys mask visible engine results (i + 1)
-                | Error e -> Some e
+                    readInfoIn f engine
+                    >>= fun info ->
+                        SstableReader.lookupManyMasked batchKeys mask visible info
+                        >>= fun found ->
+                            List.zip entries (found |> Array.toList)
+                            |> List.fold
+                                (fun acc2 ((i, key, rest), e) ->
+                                    acc2
+                                    >>= (fun acc3 ->
+                                        match e with
+                                        | Some entry ->
+                                            results.[i] <- Some entry
+                                            ret acc3
+                                        | None ->
+                                            match rest with
+                                            | [] -> ret acc3
+                                            | _ -> ret ((i, key, rest) :: acc3)))
+                                (ret nextWork))
+            (ret [])
+
+    /// 候補ファイルごとにキーをまとめて引き、ミスしたキーは次の候補ファイルへ進める。
+    [<TailCall>]
+    let rec private probeFilesMasked
+        (results: SstEntry option array)
+        (mask: bool array)
+        (visible: uint64 option)
+        (engine: StorageEngine)
+        (work: (int * byte array * FileMetaData list) list)
+        =
+        match probeFilesMaskedRound results mask visible engine work with
+        | Error e -> err e
+        | Ok [] -> ret results
+        | Ok nextWork -> probeFilesMasked results mask visible engine nextWork
 
     /// 複数キーのポイントルックアップ。
-    /// まず全キーをmemtableで引き、残りをSSTableのBloom/キャッシュ経由で引く。
+    /// まず全キーをmemtableで引き、残りは候補ファイルごとにまとめてブロック単位で引く
+    /// （同じファイルに入るキーは `SstableReader.lookupManyMasked` で1回のブロック読みへ集約する）。
     let getManyMasked (keys: byte array array) (mask: bool array) (visible: uint64 option) (engine: StorageEngine) =
         let results = Array.zeroCreate<SstEntry option> keys.Length
 
-        match getManyMaskedLoop keys mask visible engine results 0 with
-        | Some e -> err e
-        | None -> ret results
+        keys
+        |> Array.mapi (fun i key ->
+            match visibleMemEntry key visible engine with
+            | Some e ->
+                results.[i] <- Some(maskedMemEntry mask e)
+                None
+            | None -> Some(i, key, Version.filesForPointLookup key engine.Version))
+        |> Array.choose id
+        |> Array.toList
+        |> probeFilesMasked results mask visible engine
 
     /// 範囲ルックアップ。
     let private scanAtWith
