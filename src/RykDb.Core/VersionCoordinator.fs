@@ -27,6 +27,10 @@ type internal CoordinatorSchedule =
         L0SlowdownThreshold: int
         /// L0ファイル数がこの値以上なら書き込みを拒否する（0で無効）。
         L0StopThreshold: int
+        /// 凍結memtable数の上限（0で無効）。
+        MaxFrozenCount: int
+        /// 凍結memtableの合計バイト上限（0で無効）。
+        MaxFrozenBytes: int64
     }
 
 module internal CoordinatorSchedule =
@@ -37,6 +41,8 @@ module internal CoordinatorSchedule =
             BytesPerSecond = 0L
             L0SlowdownThreshold = 0
             L0StopThreshold = 0
+            MaxFrozenCount = 8
+            MaxFrozenBytes = 256L * 1024L * 1024L
         }
 
 /// 凍結memtableをSSTableへ書き出すcallback。
@@ -536,6 +542,40 @@ module private VersionCoordinatorHelpers =
                 attachStart workerCell workerKey task
         | _ -> ()
 
+    /// workerを1本起動する（二重起動は無視する）。
+    /// 長時間ブロックして回り続ける専用スレッドにする
+    /// （スレッドプールだと混雑時に `WaitingToRun` のままcompactionが開始されないことがある）。
+    let startWorker
+        (stateCell: System.Collections.Concurrent.ConcurrentDictionary<string, PublishedState>)
+        (stateKey: string)
+        (wakeIntervalMs: int)
+        (maxBackoffMs: int)
+        (workerCell: System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>)
+        (workerKey: string)
+        (signal: System.Threading.SemaphoreSlim)
+        (cancel: System.Threading.CancellationTokenSource)
+        (runCycle: int -> unit)
+        =
+        if claimStart workerCell workerKey then
+            System.Threading.Tasks.Task.Factory.StartNew(
+                (fun () ->
+                    coordinatorStep
+                        signal
+                        cancel
+                        (updateActivity workerCell workerKey)
+                        runCycle
+                        (publish stateCell stateKey)
+                        (fun () -> stateCell.[stateKey])
+                        (fun () -> finishWork workerCell workerKey)
+                        wakeIntervalMs
+                        (max 100 maxBackoffMs)
+                        wakeIntervalMs),
+                System.Threading.CancellationToken.None,
+                System.Threading.Tasks.TaskCreationOptions.LongRunning,
+                System.Threading.Tasks.TaskScheduler.Default
+            )
+            |> attachStart workerCell workerKey
+
     /// 停止状態へ遷移できたか。
     let private tryStopWorker
         (workerCell: System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>)
@@ -840,6 +880,58 @@ module private VersionCoordinatorHelpers =
                         if not ctx.Cancel.IsCancellationRequested then
                             runCycle ctx installCtx (remaining - 1)
 
+    /// 凍結memtableだけをflushするループ（compaction workerと分離して実行する）。
+    [<TailCall>]
+    let rec flushFrozenLoop (ctx: CycleContext) (installCtx: InstallContext) (remaining: int) =
+        if remaining <= 0 || ctx.Cancel.IsCancellationRequested then
+            ()
+        else
+            let state = ctx.StateCell.[ctx.StateKey]
+
+            if not (List.isEmpty state.Frozen) && ctx.FrozenFlush.IsSome then
+                if flushFrozenOnce ctx installCtx then
+                    flushFrozenLoop ctx installCtx (remaining - 1)
+            else
+                ()
+
+    /// 凍結memtableの件数と合計バイト。
+    let frozenPressure
+        (stateKey: string)
+        (stateCell: System.Collections.Concurrent.ConcurrentDictionary<string, PublishedState>)
+        =
+        let frozen = stateCell.[stateKey].Frozen
+
+        let bytes =
+            frozen |> List.sumBy (fun batch -> int64 (Memtable.approxBytes batch.Mem))
+
+        List.length frozen, bytes
+
+    /// 凍結memtableが上限に達しているか。
+    let frozenOverLimit
+        (maxFrozenCount: int)
+        (maxFrozenBytes: int64)
+        (stateKey: string)
+        (stateCell: System.Collections.Concurrent.ConcurrentDictionary<string, PublishedState>)
+        =
+        let count, bytes = frozenPressure stateKey stateCell
+
+        maxFrozenCount > 0 && count >= maxFrozenCount
+        || maxFrozenBytes > 0L && bytes >= maxFrozenBytes
+
+    /// 凍結memtableが上限を下回るまで待つ（flush workerが drain する）。
+    [<TailCall>]
+    let rec waitFrozen
+        (maxFrozenCount: int)
+        (maxFrozenBytes: int64)
+        (stateKey: string)
+        (stateCell: System.Collections.Concurrent.ConcurrentDictionary<string, PublishedState>)
+        =
+        if frozenOverLimit maxFrozenCount maxFrozenBytes stateKey stateCell then
+            System.Threading.Thread.Sleep 1
+            waitFrozen maxFrozenCount maxFrozenBytes stateKey stateCell
+        else
+            ret ()
+
 /// background compactionの共有状態。
 /// `initial` はopen直後のMANIFEST反映済み状態。
 type internal VersionCoordinator
@@ -857,6 +949,9 @@ type internal VersionCoordinator
 
     /// worker状態を入れるセルのキー。
     let workerKey = "worker"
+
+    /// 凍結flush worker状態を入れるセルのキー。
+    let flushWorkerKey = "flushWorker"
 
     /// 公開状態（1セル）。
     let stateCell =
@@ -879,6 +974,18 @@ type internal VersionCoordinator
 
     do workerCell.[workerKey] <- WorkerState.NotStarted
 
+    /// 凍結flush workerのライフサイクルとactivity（compactionと分離）。
+    let flushWorkerCell =
+        System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>()
+
+    do flushWorkerCell.[flushWorkerKey] <- WorkerState.NotStarted
+
+    /// 凍結flush workerを停止するためのtoken。
+    let flushCancel = new System.Threading.CancellationTokenSource()
+
+    /// 凍結flush workerを起こすシグナル。
+    let flushSignal = new System.Threading.SemaphoreSlim(0, System.Int32.MaxValue)
+
     /// MANIFEST反映・採番・installを直列化するgate。
     let installGate = new System.Threading.SemaphoreSlim(1, 1)
 
@@ -899,7 +1006,7 @@ type internal VersionCoordinator
             FileRefs = fileRefs
         }
 
-    /// compactionサイクルへ渡す共通文脈。
+    /// compactionサイクルへ渡す共通文脈（凍結flushは専用workerが担う）。
     let cycleCtx: CycleContext =
         {
             Storage = storage
@@ -907,8 +1014,15 @@ type internal VersionCoordinator
             StateKey = stateKey
             Cancel = cancel
             FileRefs = fileRefs
-            FrozenFlush = frozenFlush
+            FrozenFlush = None
             BytesPerSecond = scheduleOptions.BytesPerSecond
+        }
+
+    /// 凍結flushサイクルへ渡す共通文脈。
+    let flushCycleCtx: CycleContext =
+        { cycleCtx with
+            Cancel = flushCancel
+            FrozenFlush = frozenFlush
         }
 
     /// 現在の状態。
@@ -920,6 +1034,14 @@ type internal VersionCoordinator
     /// compaction workerが処理中または起床待ちか（診断用）。
     member _.IsWorking =
         match workerCell.[workerKey] with
+        | WorkerState.Running(_, activity) -> activity <> VersionCoordinatorHelpers.Idle
+        | WorkerState.NotStarted
+        | WorkerState.Starting _
+        | WorkerState.Stopped -> false
+
+    /// 凍結flush workerが処理中または起床待ちか（診断用）。
+    member _.IsFlushing =
+        match flushWorkerCell.[flushWorkerKey] with
         | WorkerState.Running(_, activity) -> activity <> VersionCoordinatorHelpers.Idle
         | WorkerState.NotStarted
         | WorkerState.Starting _
@@ -937,12 +1059,21 @@ type internal VersionCoordinator
     member _.AllocateFileNumber() =
         VersionCoordinatorHelpers.allocateFileNumber stateCell stateKey
 
-    /// L0ファイル数に応じて書き込みを待つ・拒否する。
+    /// L0ファイル数・凍結memtableに応じて書き込みを待つ・拒否する。
     member _.CheckWritePressure() =
         let l0 = stateCell.[stateKey].Version.Files.[0].Length
 
         if scheduleOptions.L0StopThreshold > 0 && l0 >= scheduleOptions.L0StopThreshold then
             DbError.capacity (sprintf "L0ファイル数が上限に達しました（%d）" l0) |> err
+        elif
+            VersionCoordinatorHelpers.frozenOverLimit
+                scheduleOptions.MaxFrozenCount
+                scheduleOptions.MaxFrozenBytes
+                stateKey
+                stateCell
+        then
+            let count, bytes = VersionCoordinatorHelpers.frozenPressure stateKey stateCell
+            DbError.capacity (sprintf "凍結memtableが上限に達しました（%d件, %dバイト）" count bytes) |> err
         elif
             scheduleOptions.L0SlowdownThreshold > 0
             && l0 >= scheduleOptions.L0SlowdownThreshold
@@ -951,7 +1082,7 @@ type internal VersionCoordinator
         else
             ret ()
 
-    /// 書き込み操作の前に、writeGateの外でL0のslowdownを待つ。
+    /// 書き込み操作の前に、writeGateの外でL0・凍結memtableのslowdownを待つ。
     /// stopしきい値の拒否は `CheckWritePressureNonBlocking` に残す
     /// （commitのCapacityError→自動rollbackの扱いを変えないため）。
     member _.WaitForWritePressure() =
@@ -960,6 +1091,18 @@ type internal VersionCoordinator
         if scheduleOptions.L0StopThreshold > 0 && l0 >= scheduleOptions.L0StopThreshold then
             ret ()
         elif
+            VersionCoordinatorHelpers.frozenOverLimit
+                scheduleOptions.MaxFrozenCount
+                scheduleOptions.MaxFrozenBytes
+                stateKey
+                stateCell
+        then
+            VersionCoordinatorHelpers.waitFrozen
+                scheduleOptions.MaxFrozenCount
+                scheduleOptions.MaxFrozenBytes
+                stateKey
+                stateCell
+        elif
             scheduleOptions.L0SlowdownThreshold > 0
             && l0 >= scheduleOptions.L0SlowdownThreshold
         then
@@ -967,12 +1110,21 @@ type internal VersionCoordinator
         else
             ret ()
 
-    /// L0のstopしきい値だけを検査する（待たない。commitのgateの内側で呼ぶ）。
+    /// L0・凍結memtableのstopしきい値だけを検査する（待たない。commitのgateの内側で呼ぶ）。
     member _.CheckWritePressureNonBlocking() =
         let l0 = stateCell.[stateKey].Version.Files.[0].Length
 
         if scheduleOptions.L0StopThreshold > 0 && l0 >= scheduleOptions.L0StopThreshold then
             DbError.capacity (sprintf "L0ファイル数が上限に達しました（%d）" l0) |> err
+        elif
+            VersionCoordinatorHelpers.frozenOverLimit
+                scheduleOptions.MaxFrozenCount
+                scheduleOptions.MaxFrozenBytes
+                stateKey
+                stateCell
+        then
+            let count, bytes = VersionCoordinatorHelpers.frozenPressure stateKey stateCell
+            DbError.capacity (sprintf "凍結memtableが上限に達しました（%d件, %dバイト）" count bytes) |> err
         else
             ret ()
 
@@ -987,41 +1139,56 @@ type internal VersionCoordinator
     member _.AcquireCall() =
         VersionCoordinatorHelpers.acquireCall storage.DeleteFile stateCell stateKey versionPins fileRefs
 
-    /// compaction workerへ起床を通知する（既に起床要求があれば追加しない）。
+    /// compaction workerと凍結flush workerへ起床を通知する。
     member _.Signal() =
         VersionCoordinatorHelpers.signalWork
             (fun () -> VersionCoordinatorHelpers.markPending workerCell workerKey)
             signal
 
-    /// workerを起動する。長時間ブロックして回り続ける専用スレッドにする
-    /// （スレッドプールだと混雑時に `WaitingToRun` のままcompactionが開始されないことがある）。
-    /// 二重起動は無視する。
+        VersionCoordinatorHelpers.signalWork
+            (fun () -> VersionCoordinatorHelpers.markPending flushWorkerCell flushWorkerKey)
+            flushSignal
+
+    /// compaction workerと凍結flush workerを起動する（二重起動は無視する）。
     member _.Start() =
-        if VersionCoordinatorHelpers.claimStart workerCell workerKey then
-            System.Threading.Tasks.Task.Factory.StartNew(
-                (fun () ->
-                    VersionCoordinatorHelpers.coordinatorStep
-                        signal
-                        cancel
-                        (VersionCoordinatorHelpers.updateActivity workerCell workerKey)
-                        (VersionCoordinatorHelpers.runCycle cycleCtx installCtx)
-                        (VersionCoordinatorHelpers.publish stateCell stateKey)
-                        (fun () -> stateCell.[stateKey])
-                        (fun () -> VersionCoordinatorHelpers.finishWork workerCell workerKey)
-                        scheduleOptions.WakeIntervalMs
-                        (max 100 scheduleOptions.MaxBackoffMs)
-                        scheduleOptions.WakeIntervalMs),
-                System.Threading.CancellationToken.None,
-                System.Threading.Tasks.TaskCreationOptions.LongRunning,
-                System.Threading.Tasks.TaskScheduler.Default
-            )
-            |> VersionCoordinatorHelpers.attachStart workerCell workerKey
+        VersionCoordinatorHelpers.startWorker
+            stateCell
+            stateKey
+            scheduleOptions.WakeIntervalMs
+            scheduleOptions.MaxBackoffMs
+            workerCell
+            workerKey
+            signal
+            cancel
+            (VersionCoordinatorHelpers.runCycle cycleCtx installCtx)
+
+        VersionCoordinatorHelpers.startWorker
+            stateCell
+            stateKey
+            scheduleOptions.WakeIntervalMs
+            scheduleOptions.MaxBackoffMs
+            flushWorkerCell
+            flushWorkerKey
+            flushSignal
+            flushCancel
+            (fun n ->
+                VersionCoordinatorHelpers.flushFrozenLoop flushCycleCtx installCtx n
+
+                VersionCoordinatorHelpers.signalWork
+                    (fun () -> VersionCoordinatorHelpers.markPending workerCell workerKey)
+                    signal)
 
     /// workerを停止し、実行中ならjoinしてから参照0のファイルをsweepする。
     member _.Shutdown() =
         let task = VersionCoordinatorHelpers.claimShutdown workerCell workerKey
+
+        let flushTask =
+            VersionCoordinatorHelpers.claimShutdown flushWorkerCell flushWorkerKey
+
         cancel.Cancel()
+        flushCancel.Cancel()
         signal.Release() |> ignore
+        flushSignal.Release() |> ignore
 
         task
         |> Option.iter (fun t ->
@@ -1030,19 +1197,34 @@ type internal VersionCoordinator
             with _ ->
                 ())
 
+        flushTask
+        |> Option.iter (fun t ->
+            try
+                t.Wait()
+            with _ ->
+                ())
+
         VersionCoordinatorHelpers.sweepFiles storage.DeleteFile fileRefs
 
-    /// テスト用: workerが未起動・停止、または処理中でないか。
+    /// テスト用: 両workerが未起動・停止、または処理中でないか。
     member internal _.IsIdle =
-        match workerCell.[workerKey] with
-        | WorkerState.Running(_, activity) -> activity = VersionCoordinatorHelpers.Idle
-        | WorkerState.NotStarted
-        | WorkerState.Starting _
-        | WorkerState.Stopped -> true
+        let idleOf (cell: System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>) key =
+            match cell.[key] with
+            | WorkerState.Running(_, activity) -> activity = VersionCoordinatorHelpers.Idle
+            | WorkerState.NotStarted
+            | WorkerState.Starting _
+            | WorkerState.Stopped -> true
 
-    /// テスト用: compactionサイクルを1回だけ同期的に実行する（workerは起動しない）。
+        idleOf workerCell workerKey && idleOf flushWorkerCell flushWorkerKey
+
+    /// テスト用: 凍結flush + compactionサイクルを1回だけ同期的に実行する（workerは起動しない）。
     member internal _.RunCycleOnce() =
-        VersionCoordinatorHelpers.runCycle cycleCtx installCtx 1
+        let ctx =
+            { cycleCtx with
+                FrozenFlush = frozenFlush
+            }
+
+        VersionCoordinatorHelpers.runCycle ctx installCtx 1
 
     /// テスト用: 「signalを消費した後にPendingだけが残った」状態を作る。
     /// `Shutdown` がPendingを見て起床を省略するとworker joinが永久に待つので、

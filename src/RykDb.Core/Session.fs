@@ -75,6 +75,10 @@ type SessionOptions =
         L0SlowdownThreshold: int
         /// L0ファイル数がこの値以上なら書き込みを拒否する（0で無効）。
         L0StopThreshold: int
+        /// 凍結memtable数の上限（0で無効）。
+        MaxFrozenCount: int
+        /// 凍結memtableの合計バイト上限（0で無効）。
+        MaxFrozenBytes: int64
     }
 
     /// 既定値（結果100万行 / 256MiB、作業256MiB、ソート受け皿64MiB）。
@@ -103,6 +107,8 @@ type SessionOptions =
             CompactionBytesPerSecond = 0L
             L0SlowdownThreshold = 0
             L0StopThreshold = 0
+            MaxFrozenCount = 8
+            MaxFrozenBytes = 256L * 1024L * 1024L
         }
 
 module internal SessionOptions =
@@ -138,6 +144,10 @@ module internal SessionOptions =
             DbError.capacity "L0SlowdownThresholdは0以上でなければなりません" |> err
         elif options.L0StopThreshold < 0 then
             DbError.capacity "L0StopThresholdは0以上でなければなりません" |> err
+        elif options.MaxFrozenCount < 0 then
+            DbError.capacity "MaxFrozenCountは0以上でなければなりません" |> err
+        elif options.MaxFrozenBytes < 0L then
+            DbError.capacity "MaxFrozenBytesは0以上でなければなりません" |> err
         elif
             match options.DurabilityProfile with
             | DurabilityProfile.PowerLoss sync -> not sync.SupportsDirectorySync
@@ -159,6 +169,8 @@ module internal SessionOptions =
             CompactionBytesPerSecond = options.CompactionBytesPerSecond
             L0SlowdownThreshold = options.L0SlowdownThreshold
             L0StopThreshold = options.L0StopThreshold
+            MaxFrozenCount = options.MaxFrozenCount
+            MaxFrozenBytes = options.MaxFrozenBytes
         }
 
 /// `RowReader` の読み取り状態。

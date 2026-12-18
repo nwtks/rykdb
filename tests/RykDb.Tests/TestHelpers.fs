@@ -1048,6 +1048,8 @@ module OpsJoinFixtures =
                     RightSchema = rightSchema
                     Residual = residual
                     LookupRows = lookupRows
+                    LookupBatch = None
+                    BatchSize = 0
                 }
 
         let leftJoinIndexed leftSchema left leftKeys rightSchema residual lookupRows =
@@ -1059,6 +1061,8 @@ module OpsJoinFixtures =
                     RightSchema = rightSchema
                     Residual = residual
                     LookupRows = lookupRows
+                    LookupBatch = None
+                    BatchSize = 0
                 }
 
     let leftSchema = outSchema [ outCol "lid" (Some "l") (Some DataType.Integer) ]

@@ -1656,10 +1656,10 @@ commit時に上記と同じ履歴と突き合わせる。
   被覆外の列をfetchする場合は主キーlookupが完全キーを記録する。
 - commit時の検証は外部キー依存と`ReadTracker`を合わせた
   `Transaction.readKeys` / `readScopes` / `readRanges` を使う。
-- 範囲の競合は`LastCommittedByKeyspace`（`LastCommitted`をkeyspaceで分けた副索引）のうち、
-  読み取り足跡が持つkeyspaceのキーだけを範囲境界と比較して求める
-  （`TransactionManager.findRangeConflicts`）。
-  範囲を持たないkeyspaceのキーは走査しない。
+- 範囲の競合は`RangeHistory`（`LastCommitted`をkeyspaceで分けた順序付き副索引・永続Treap）のうち、
+  読み取り足跡が持つkeyspaceを境界付きで走査して求める
+  （`TransactionManager.findRangeConflicts` / `KeyHistory.rangeScan`）。
+  範囲を持たないkeyspaceのキーは走査せず、範囲内のキーだけをO(log n + 範囲内キー数)で検査する。
   走査したキー数は`Session.Diagnostics().RangeConflictScannedKeys`で観測できる。
   履歴は最大65,536キーで、GC境界で両方の履歴を同じく剪定する。
 - 競合メッセージは「直列化の競合」になる。
@@ -2277,9 +2277,11 @@ L0ファイル数は`L0SlowdownThreshold`で書き込みを待たせ、`L0StopTh
 slowdownの待機はcommit/DDLが`writeGate`を取る前に行い、stopの拒否は書き込みの内側で返す。
 失敗してもMANIFESTの状態とファイル番号は巻き戻さない。
 
-background flushのworkerはcompactionより先に`PublishedState.Frozen`を処理する。
-凍結memtableのSSTable書き出しは`installGate`の外で行い、SSTable名と位置を確定してから
+凍結memtableのflushはcompaction workerから分離した専用workerが担う。
+SSTable書き出しは`installGate`の外で行い、SSTable名と位置を確定してから
 `installGate`内でMANIFESTへ反映する。
+`MaxFrozenCount` / `MaxFrozenBytes`で凍結memtableの量に上限を置き、
+上限時は`WaitForWritePressure`でflush完了を待ち、`CheckWritePressureNonBlocking`は`CapacityError`を返す。
 commit側の`Frozen` / `ActiveSnapshot` / `LastCommitSeqNo`の公開は`installGate`を取らずCASで行う
 （compactionのMANIFEST適用中もcommitを待たせない）。
 installをスキップしたときのGC境界は`min current.ActiveSnapshot oldestNow`で下げ、commitの公開と競合しても戻さない。
@@ -2288,7 +2290,7 @@ installをスキップしたときのGC境界は`min current.ActiveSnapshot olde
 
 Closeは次の順で行う。
 
-1. compaction workerを停止してjoinする。
+1. compaction workerと凍結flush workerを停止してjoinする。
 2. 最新の`PublishedState`をengineへ反映する。
 3. 凍結memtableとactive memtableを古い順にflushする。
 4. WALをfsyncする（削除は次の起動時の復旧検証後に回す）。
@@ -2531,7 +2533,7 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 
 - Snapshot Isolationは直列化可能ではない。
   同じ行を読んでから別の行を更新する2つのtransactionはwrite skewを起こし得る（§7.3）。
-- SERIALIZABLEの範囲競合判定は`LastCommitted`履歴の線形走査で、履歴上限（65,536キー）に比例する（§7.3）。
+- SERIALIZABLEの範囲競合判定はkeyspace別の順序付き履歴を境界付きで走査する（§7.3）。
 - `SET TRANSACTION`と`READ WRITE`の指定は未対応（§7.6）。
 - マルチプロセスでの同時更新はサポートしない（§7.9）。
 - 1つのtransactionを複数スレッドで共有しない

@@ -167,6 +167,10 @@ type internal StorageEngineOpenOptions =
         L0SlowdownThreshold: int
         /// L0ファイル数がこの値以上なら書き込みを拒否する（0で無効）。
         L0StopThreshold: int
+        /// 凍結memtable数の上限（0で無効）。
+        MaxFrozenCount: int
+        /// 凍結memtableの合計バイト上限（0で無効）。
+        MaxFrozenBytes: int64
     }
 
 [<RequireQualifiedAccess>]
@@ -185,6 +189,8 @@ module internal StorageEngineOpenOptions =
             CompactionBytesPerSecond = 0L
             L0SlowdownThreshold = 0
             L0StopThreshold = 0
+            MaxFrozenCount = 8
+            MaxFrozenBytes = 256L * 1024L * 1024L
         }
 
 /// StorageEngineの不変状態。

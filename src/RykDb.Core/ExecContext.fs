@@ -574,3 +574,22 @@ module internal ExecContext =
 
             return rowOpOf row
         }
+
+    /// 複数の主キーを1回のsnapshot leaseでまとめて引き、Opの配列を返す。
+    /// 順序は入力のキー順（見つからないキーは空Op）。
+    let byPrimaryKeyManyMasked (ctx: ExecContext) (table: string) (keys: SqlValue array array) (mask: bool array) =
+        result {
+            let! schema = schemaOf table ctx
+            let! encoded = keys |> Array.map KeyBuilder.ofValues |> all
+
+            let! rows =
+                RowDml.getManyByPrimaryKeyBytesWithTxnMask
+                    ctx.Store
+                    schema
+                    (encoded |> List.toArray)
+                    mask
+                    ctx.Visible
+                    ctx.Txn
+
+            return rows |> Array.map rowOpOf
+        }

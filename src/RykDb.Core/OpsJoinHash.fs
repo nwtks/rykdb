@@ -15,6 +15,10 @@ type internal JoinProbeContext<'Key> =
         Residual: Expr option
         KeyFor: Row -> Result<'Key, DbError>
         LookupRows: 'Key -> Result<Op, DbError>
+        /// バッチ版のlookup（指定時は左行をブロック単位でまとめて引く）。
+        LookupBatch: ('Key array -> Result<Op array, DbError>) option
+        /// 1バッチの左行数（0ならLookupRowsを1件ずつ呼ぶ）。
+        BatchSize: int
     }
 
 /// ハッシュ結合の共通引数。
@@ -60,23 +64,124 @@ module internal OpsJoinHash =
     let private joinPadded (rightWidth: int) (lrow: Row) =
         OpsJoinShared.padWithNulls lrow rightWidth
 
+    /// バッチlookupの結果を左行へ対応付ける（NULLキーや結果不足は空Op）。
+    [<TailCall>]
+    let rec private attachProbeBatchRows (acc: (Row * Op) list) (entries: (Row * 'Key option) list) (ops: Op list) =
+        match entries, ops with
+        | [], _ -> List.rev acc
+        | (lrow, None) :: rest, _ -> attachProbeBatchRows ((lrow, Op.Empty) :: acc) rest ops
+        | (lrow, Some _) :: rest, op :: restOps -> attachProbeBatchRows ((lrow, op) :: acc) rest restOps
+        | (lrow, Some _) :: rest, [] -> attachProbeBatchRows ((lrow, Op.Empty) :: acc) rest []
+
     /// 結合キーで右側を引く走査（`joinProbe` の左行側）。
+    /// バッチlookupが指定されれば左行をブロック単位で集めて1回で引く。
     let rec private joinProbeLoop (ctx: JoinProbeContext<'Key>) (rightWidth: int) (resolve: Prepared) (cur: Op) =
-        Op.pull
-            (fun lrow lnext ->
-                if OpsJoinShared.hasNullKey lrow ctx.LeftKeys then
-                    if ctx.IsLeft then
-                        OpStep.OpRow(joinPadded rightWidth lrow, joinProbeLoop ctx rightWidth resolve lnext)
+        match ctx.LookupBatch with
+        | Some _ -> joinProbeBatch ctx rightWidth resolve ctx.BatchSize [] cur
+        | None ->
+            Op.pull
+                (fun lrow lnext ->
+                    if OpsJoinShared.hasNullKey lrow ctx.LeftKeys then
+                        if ctx.IsLeft then
+                            OpStep.OpRow(joinPadded rightWidth lrow, joinProbeLoop ctx rightWidth resolve lnext)
+                        else
+                            Op.next (joinProbeLoop ctx rightWidth resolve lnext)
                     else
-                        Op.next (joinProbeLoop ctx rightWidth resolve lnext)
-                else
-                    match ctx.KeyFor lrow with
-                    | Error e -> OpStep.OpError e
-                    | Ok key ->
-                        match ctx.LookupRows key with
+                        match ctx.KeyFor lrow with
                         | Error e -> OpStep.OpError e
-                        | Ok rows -> Op.next (joinProbeEmit ctx rightWidth resolve lrow lnext rows false))
-            cur
+                        | Ok key ->
+                            match ctx.LookupRows key with
+                            | Error e -> OpStep.OpError e
+                            | Ok rows ->
+                                Op.next (
+                                    joinProbeEmit
+                                        ctx
+                                        rightWidth
+                                        resolve
+                                        lrow
+                                        (fun () -> joinProbeLoop ctx rightWidth resolve lnext)
+                                        rows
+                                        false
+                                ))
+                cur
+
+    /// バッチ結果を左行順にemitする。
+    and private joinProbeBatchEmit
+        (ctx: JoinProbeContext<'Key>)
+        (rightWidth: int)
+        (resolve: Prepared)
+        (pending: (Row * Op) list)
+        (finalNext: Op)
+        (lrow: Row)
+        (rows: Op)
+        =
+        joinProbeEmit
+            ctx
+            rightWidth
+            resolve
+            lrow
+            (fun () -> joinProbeBatchContinue ctx rightWidth resolve pending finalNext)
+            rows
+            false
+
+    /// ブロックの残りを順にemitする。
+    and private joinProbeBatchContinue
+        (ctx: JoinProbeContext<'Key>)
+        (rightWidth: int)
+        (resolve: Prepared)
+        (pending: (Row * Op) list)
+        (finalNext: Op)
+        =
+        Op.compute (fun () ->
+            match pending with
+            | [] -> Op.next (joinProbeLoop ctx rightWidth resolve finalNext)
+            | (lrow, rows) :: rest -> Op.next (joinProbeBatchEmit ctx rightWidth resolve rest finalNext lrow rows))
+
+    /// 集めたブロックを1回のバッチlookupで引いて左行順にemitする。
+    and private flushProbeBatch
+        (ctx: JoinProbeContext<'Key>)
+        (rightWidth: int)
+        (resolve: Prepared)
+        (acc: (Row * 'Key option) list)
+        (cur: Op)
+        =
+        let entries = acc |> List.rev
+        let keys = entries |> List.choose snd |> List.toArray
+
+        match ctx.LookupBatch.Value keys with
+        | Error e -> Op.compute (fun () -> OpStep.OpError e)
+        | Ok ops ->
+            Op.compute (fun () ->
+                match attachProbeBatchRows [] entries (ops |> Array.toList) with
+                | [] -> Op.next cur
+                | (lrow, rows) :: rest -> Op.next (joinProbeBatchEmit ctx rightWidth resolve rest cur lrow rows))
+
+    /// 左行をブロック単位で集めてバッチlookupする。
+    and private joinProbeBatch
+        (ctx: JoinProbeContext<'Key>)
+        (rightWidth: int)
+        (resolve: Prepared)
+        (remaining: int)
+        (acc: (Row * 'Key option) list)
+        (cur: Op)
+        =
+        if remaining <= 0 then
+            flushProbeBatch ctx rightWidth resolve acc cur
+        else
+            Op.compute (fun () ->
+                match Op.next cur with
+                | OpStep.OpDone -> Op.next (flushProbeBatch ctx rightWidth resolve acc cur)
+                | OpStep.OpError e -> OpStep.OpError e
+                | OpStep.OpRow(lrow, lnext) ->
+                    if OpsJoinShared.hasNullKey lrow ctx.LeftKeys then
+                        Op.next (joinProbeBatch ctx rightWidth resolve (remaining - 1) ((lrow, None) :: acc) lnext)
+                    else
+                        match ctx.KeyFor lrow with
+                        | Error e -> OpStep.OpError e
+                        | Ok key ->
+                            Op.next (
+                                joinProbeBatch ctx rightWidth resolve (remaining - 1) ((lrow, Some key) :: acc) lnext
+                            ))
 
     /// 結合キーで引いた右行を評価する（`joinProbe` の右行側）。
     and private joinProbeEmit
@@ -84,7 +189,7 @@ module internal OpsJoinHash =
         (rightWidth: int)
         (resolve: Prepared)
         (lrow: Row)
-        (lnext: Op)
+        (next: unit -> Op)
         (rows: Op)
         (matched: bool)
         =
@@ -93,15 +198,15 @@ module internal OpsJoinHash =
             | OpStep.OpError e -> OpStep.OpError e
             | OpStep.OpDone ->
                 if ctx.IsLeft && not matched then
-                    OpStep.OpRow(joinPadded rightWidth lrow, joinProbeLoop ctx rightWidth resolve lnext)
+                    OpStep.OpRow(joinPadded rightWidth lrow, next ())
                 else
-                    Op.next (joinProbeLoop ctx rightWidth resolve lnext)
+                    Op.next (next ())
             | OpStep.OpRow(rrow, rest) ->
                 match OpsJoinShared.residualMatches resolve lrow rrow ctx.Residual with
                 | DbErr e -> OpStep.OpError e
-                | DbOk false -> Op.next (joinProbeEmit ctx rightWidth resolve lrow lnext rest matched)
+                | DbOk false -> Op.next (joinProbeEmit ctx rightWidth resolve lrow next rest matched)
                 | DbOk true ->
-                    OpStep.OpRow(Array.append lrow rrow, joinProbeEmit ctx rightWidth resolve lrow lnext rest true))
+                    OpStep.OpRow(Array.append lrow rrow, joinProbeEmit ctx rightWidth resolve lrow next rest true))
 
     /// ハッシュ結合 / インデックス入れ子ループの共通ループ。
     /// `keyFor` は左行からルックアップ用のキーを作る
@@ -178,6 +283,8 @@ module internal OpsJoinHash =
                     Residual = run.Context.Residual
                     KeyFor = fun row -> encodeKey run.Context.FloatKeys row run.Context.LeftKeys
                     LookupRows = lookupHash table
+                    LookupBatch = None
+                    BatchSize = 0
                 }
             |> ret
 
@@ -373,6 +480,8 @@ module internal OpsJoinHash =
                         Residual = run.Context.Residual
                         KeyFor = fun row -> encodeKey run.Context.FloatKeys row run.Context.LeftKeys
                         LookupRows = lookupHash table
+                        LookupBatch = None
+                        BatchSize = 0
                     }
                 |> HashJoinEmit
                 |> ret

@@ -603,8 +603,14 @@ L0のslowdownは待機するが、stopしきい値では待たずに`CapacityErr
 
 担保: `Transaction.addReadRange` / `recordReadRange`、`TransactionManager.findRangeConflicts`、`TransactionManager.commit: SERIALIZABLEは範囲内の並行書き込みだけを競合にする`、`SessionPool: SERIALIZABLEは範囲読みへの並行挿入を競合にする`、`SessionPool: SERIALIZABLEは範囲読みの範囲外への並行挿入と競合しない`、`SessionPool: 外部キーの子索引参照は対象の外部キー値だけを競合にする`。
 
-### INV-101: 範囲競合検査は範囲を持つkeyspaceの履歴だけを走査する
+### INV-101: 範囲競合検査は範囲境界内のキーだけを走査する
 
-`SERIALIZABLE`の範囲競合検査は、読み取り足跡が持つkeyspaceに属する競合履歴だけを走査し、範囲を持たないkeyspaceのキーを走査しない。
+`SERIALIZABLE`の範囲競合検査は、読み取り足跡が持つkeyspaceのうち記録した境界内のキーだけを走査し、範囲外・別keyspaceのキーを走査しない。
 
-担保: `TransactionManager.LastCommittedByKeyspace` / `updateHistoryBoth` / `filterOldHistoryBoth` / `findRangeConflicts`、`TransactionManager.status` / `Session.Diagnostics().RangeConflictScannedKeys`、`TransactionManager.commit: 範囲競合検査は対象keyspaceのキーだけを走査する`。
+担保: `KeyHistory.rangeScan` / `add` / `filterSeq`、`TransactionManager.RangeHistory` / `updateHistoryBoth` / `filterOldHistoryBoth` / `findRangeConflicts`、`TransactionManager.status` / `Session.Diagnostics().RangeConflictScannedKeys`、`TransactionManager.commit: 範囲競合検査は対象keyspaceのキーだけを走査する`、`TransactionManager.commit: 範囲境界内のキーだけを走査する`。
+
+### INV-102: 凍結memtableの上限は書き込みを止める
+
+凍結memtableの件数・合計バイトが上限に達したら、書き込みはflushが完了するまで待つか`CapacityError`で拒否され、上限を超えて凍結分が増え続けない。
+
+担保: `CoordinatorSchedule.MaxFrozenCount` / `MaxFrozenBytes`、`VersionCoordinator.CheckWritePressure` / `WaitForWritePressure` / `CheckWritePressureNonBlocking`、`VersionCoordinator: 凍結memtableが上限なら書き込みをCapacityErrorで拒否する（ストレージ非依存）`、`VersionCoordinator: WaitForWritePressureは凍結memtableが減るまで待つ（ストレージ非依存）`。

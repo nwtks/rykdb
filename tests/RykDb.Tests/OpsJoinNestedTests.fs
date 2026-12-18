@@ -198,6 +198,64 @@ let ``結合: 退避入れ子ループは複数ブロックでも全行を返す
         assertNoLeftovers dir)
 
 [<Fact>]
+let ``結合: バッチlookupはブロック境界をまたいでも同じ結果を返す`` () =
+    // 64行のバッチ境界をまたぐ左行（100行）で、1件ずつ引く経路と同じ結果になることを固定する。
+    let leftRows = diffRows 20261218 100
+    let rightRows = diffRows 20261219 60
+    let keys = [| 0; 1 |]
+
+    let lookupBatch (keyList: SqlValue array array) =
+        let rec go acc rest =
+            match rest with
+            | [] -> Ok(acc |> List.rev |> List.toArray)
+            | key :: tail ->
+                match diffLookup rightRows keys key with
+                | Error e -> Error e
+                | Ok op -> go (op :: acc) tail
+
+        go [] (keyList |> Array.toList)
+
+    let perRow =
+        ok (
+            Op.toArray (
+                ok (
+                    OpsJoinNested.innerJoinIndexed
+                        {
+                            LeftSchema = diffLeftSchema
+                            Left = Op.ofArray leftRows
+                            LeftKeys = keys
+                            RightSchema = diffRightSchema
+                            Residual = Some diffResidual
+                            LookupRows = diffLookup rightRows keys
+                            LookupBatch = None
+                            BatchSize = 0
+                        }
+                )
+            )
+        )
+
+    let batched =
+        ok (
+            Op.toArray (
+                ok (
+                    OpsJoinNested.innerJoinIndexed
+                        {
+                            LeftSchema = diffLeftSchema
+                            Left = Op.ofArray leftRows
+                            LeftKeys = keys
+                            RightSchema = diffRightSchema
+                            Residual = Some diffResidual
+                            LookupRows = diffLookup rightRows keys
+                            LookupBatch = Some lookupBatch
+                            BatchSize = 64
+                        }
+                )
+            )
+        )
+
+    assertSameRows "BatchIndexNestedLoop" perRow batched
+
+[<Fact>]
 let ``結合: 退避入れ子ループのLEFT JOINはブロックごとに未一致行をNULL拡張する`` () =
     withDir "join-nested-blocks-left" (fun dir ->
         let left = Op.ofArray [| for i in 0..129 -> [| SqlValue.Int(int64 (i % 10)) |] |]

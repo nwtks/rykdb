@@ -5,6 +5,10 @@
 namespace RykDb.Core
 
 module internal OptimizerJoinExec =
+    /// 1バッチでまとめて引く左行数。
+    [<Literal>]
+    let private LookupBatchSize = 64
+
     /// 評価行を論理スキーマ（FROM順）の行へ写す関数。
     /// 評価スキーマの列がすべて論理スキーマに属するときだけ作る
     /// （集約後など行の形が違うスキーマでは `None`）。
@@ -301,12 +305,10 @@ module internal OptimizerJoinExec =
         let combined = List.foldBack Op.append ops Op.Empty
         if limit > 0 then Op.take limit combined else combined
 
-    /// 主キーINリストを1つずつ引いて連結する。
+    /// 主キーINリストを1回のsnapshot leaseでまとめて引いて連結する。
     let private pkInOp (ctx: ExecContext) (name: string) (keys: SqlValue array array) (mask: bool array) (limit: int) =
-        keys
-        |> Seq.map (fun values -> ExecContext.byPrimaryKeyMasked ctx name values mask)
-        |> all
-        |> Result.map (appendOpsLimited limit)
+        ExecContext.byPrimaryKeyManyMasked ctx name keys mask
+        |> Result.map (Array.toList >> appendOpsLimited limit)
 
     /// 主キー前置INリストを1つずつ引いて連結する。
     let private pkPrefixInOp
@@ -422,6 +424,8 @@ module internal OptimizerJoinExec =
         (left: Op)
         (keys: JoinKeys)
         (lookupRows: Row -> Result<Op, DbError>)
+        (lookupBatch: (SqlValue array array -> Result<Op array, DbError>) option)
+        (batchSize: int)
         =
         OpsJoinNested.innerJoinIndexed
             {
@@ -431,6 +435,8 @@ module internal OptimizerJoinExec =
                 RightSchema = frame.RightSchema
                 Residual = keys.Residual
                 LookupRows = lookupRows
+                LookupBatch = lookupBatch
+                BatchSize = batchSize
             }
 
     /// LEFTのインデックス結合。
@@ -439,6 +445,8 @@ module internal OptimizerJoinExec =
         (left: Op)
         (keys: JoinKeys)
         (lookupRows: Row -> Result<Op, DbError>)
+        (lookupBatch: (SqlValue array array -> Result<Op array, DbError>) option)
+        (batchSize: int)
         =
         OpsJoinNested.leftJoinIndexed
             {
@@ -448,14 +456,23 @@ module internal OptimizerJoinExec =
                 RightSchema = frame.RightSchema
                 Residual = keys.Residual
                 LookupRows = lookupRows
+                LookupBatch = lookupBatch
+                BatchSize = batchSize
             }
 
     /// 索引検索の結果を左行と結合する。
-    let private joinWithLookup (frame: JoinFrame) (left: Op) (keys: JoinKeys) (lookupRows: Row -> Result<Op, DbError>) =
+    let private joinWithLookup
+        (frame: JoinFrame)
+        (left: Op)
+        (keys: JoinKeys)
+        (lookupRows: Row -> Result<Op, DbError>)
+        (lookupBatch: (SqlValue array array -> Result<Op array, DbError>) option)
+        (batchSize: int)
+        =
         match frame.Kind with
         | JoinKind.Inner
-        | JoinKind.Cross -> innerJoinWithLookup frame left keys lookupRows
-        | JoinKind.Left -> leftJoinWithLookup frame left keys lookupRows
+        | JoinKind.Cross -> innerJoinWithLookup frame left keys lookupRows lookupBatch batchSize
+        | JoinKind.Left -> leftJoinWithLookup frame left keys lookupRows lookupBatch batchSize
 
     /// 走査の列マスクを取得する（無ければ全列）。
     let private scanMaskOf (ctx: ExecContext) (schema: Schema) =
@@ -494,8 +511,16 @@ module internal OptimizerJoinExec =
         (keys: JoinKeys)
         (rightMask: bool array)
         =
-        joinWithLookup frame left keys (fun keyValues ->
-            ExecContext.byPrimaryKeyMasked ctx frame.RightName keyValues rightMask)
+        let lookupBatch keys =
+            ExecContext.byPrimaryKeyManyMasked ctx frame.RightName keys rightMask
+
+        joinWithLookup
+            frame
+            left
+            keys
+            (fun keyValues -> ExecContext.byPrimaryKeyMasked ctx frame.RightName keyValues rightMask)
+            (Some lookupBatch)
+            LookupBatchSize
 
     /// 索引引きのインデックス入れ子ループ。
     let private execIndexJoinByIndex
@@ -510,7 +535,8 @@ module internal OptimizerJoinExec =
             let! scanMask, fetchMask =
                 ExecContext.indexAccessMasks ctx frame.RightName indexName rightMask
 
-            return! joinWithLookup frame left keys (lookupIndexRows ctx frame.RightName indexName scanMask fetchMask)
+            return!
+                joinWithLookup frame left keys (lookupIndexRows ctx frame.RightName indexName scanMask fetchMask) None 0
         }
 
     /// 結合キーが確定したインデックス入れ子ループをアルゴリズム別に実行する。

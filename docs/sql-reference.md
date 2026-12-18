@@ -1738,6 +1738,8 @@ let result =
 - `SessionOptions.DurabilityMode`はcommitの永続化方式を選ぶ
   （`Full`既定はcommitごとにfsync、`Normal`はClose時の1回だけ、`Off`はfsyncしない）。
   `CommitBatchDelayMicros`（既定0）でグループコミットのリーダーがfsync前に待つ時間を指定できる。
+- `MaxFrozenCount`（既定8）と`MaxFrozenBytes`（既定256MiB）は凍結memtableの上限。
+  上限に達すると書き込みはflushの完了を待ち、待てない経路は`CapacityError`になる（0で無効）。
 - `Flush()`は確定済みmemtableをSSTableへ明示的に書き出す。
   接続の未commit transactionは変更しない。
 - `StorageDiagnostics()`はレベル構成・memtable・凍結memtable（件数・バイト数）・WAL・compaction状態の診断値を返す。

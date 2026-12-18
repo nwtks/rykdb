@@ -24,6 +24,10 @@ type internal IndexedJoinContext =
         RightSchema: Schema
         Residual: Expr option
         LookupRows: Row -> Result<Op, DbError>
+        /// バッチ版のlookup（指定時は左行をブロック単位でまとめて引く）。
+        LookupBatch: (SqlValue array array -> Result<Op array, DbError>) option
+        /// 1バッチの左行数（0ならLookupRowsを1件ずつ呼ぶ）。
+        BatchSize: int
     }
 
 module internal OpsJoinNested =
@@ -325,6 +329,8 @@ module internal OpsJoinNested =
             Residual = ctx.Residual
             KeyFor = fun row -> Ok(OpsJoinShared.keyOf row ctx.LeftKeys)
             LookupRows = ctx.LookupRows
+            LookupBatch = ctx.LookupBatch
+            BatchSize = ctx.BatchSize
         }
 
     /// 索引入れ子ループの共通本体。

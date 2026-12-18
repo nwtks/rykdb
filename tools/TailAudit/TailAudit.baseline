@@ -26,8 +26,12 @@ src/RykDb.Core/OpsDistinct.fs|distinctProbe|distinctProbe|call
 src/RykDb.Core/OpsJoinHash.fs|buildLeftProbe/buildLeftEmit|buildLeftEmit|call
 src/RykDb.Core/OpsJoinHash.fs|buildLeftProbe/buildLeftEmit|buildLeftProbe|call
 src/RykDb.Core/OpsJoinHash.fs|hashJoinWorkOp|hashJoinWorkOp|call
-src/RykDb.Core/OpsJoinHash.fs|joinProbeLoop/joinProbeEmit|joinProbeEmit|call
-src/RykDb.Core/OpsJoinHash.fs|joinProbeLoop/joinProbeEmit|joinProbeLoop|call
+src/RykDb.Core/OpsJoinHash.fs|joinProbeLoop/joinProbeBatchEmit/joinProbeBatchContinue/flushProbeBatch/joinProbeBatch/joinProbeEmit|flushProbeBatch|call
+src/RykDb.Core/OpsJoinHash.fs|joinProbeLoop/joinProbeBatchEmit/joinProbeBatchContinue/flushProbeBatch/joinProbeBatch/joinProbeEmit|joinProbeBatchContinue|call
+src/RykDb.Core/OpsJoinHash.fs|joinProbeLoop/joinProbeBatchEmit/joinProbeBatchContinue/flushProbeBatch/joinProbeBatch/joinProbeEmit|joinProbeBatchEmit|call
+src/RykDb.Core/OpsJoinHash.fs|joinProbeLoop/joinProbeBatchEmit/joinProbeBatchContinue/flushProbeBatch/joinProbeBatch/joinProbeEmit|joinProbeBatch|call
+src/RykDb.Core/OpsJoinHash.fs|joinProbeLoop/joinProbeBatchEmit/joinProbeBatchContinue/flushProbeBatch/joinProbeBatch/joinProbeEmit|joinProbeEmit|call
+src/RykDb.Core/OpsJoinHash.fs|joinProbeLoop/joinProbeBatchEmit/joinProbeBatchContinue/flushProbeBatch/joinProbeBatch/joinProbeEmit|joinProbeLoop|call
 src/RykDb.Core/OpsJoinHash.fs|onExhausted|onExhausted|call
 src/RykDb.Core/OpsJoinMark.fs|markBlockLoad/markBlockStart/markBlockScan/markBlockEmit|markBlockEmit|call
 src/RykDb.Core/OpsJoinMark.fs|markBlockLoad/markBlockStart/markBlockScan/markBlockEmit|markBlockLoad|call

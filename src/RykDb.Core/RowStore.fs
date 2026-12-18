@@ -711,6 +711,8 @@ module internal RowStore =
             BytesPerSecond = options.CompactionBytesPerSecond
             L0SlowdownThreshold = options.L0SlowdownThreshold
             L0StopThreshold = options.L0StopThreshold
+            MaxFrozenCount = options.MaxFrozenCount
+            MaxFrozenBytes = options.MaxFrozenBytes
         }
 
     /// background compaction用のcoordinatorを作る（無効ならNone）。

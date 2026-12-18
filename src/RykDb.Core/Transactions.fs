@@ -20,6 +20,185 @@ module internal ConflictKeys =
     let ofKey (keyspace: string) (key: byte array) =
         keyspace + ":" + System.Convert.ToBase64String key
 
+/// keyspace内のキー履歴（byte[]キー → SeqNo）。
+/// 永続Treapで範囲走査をO(log n + 範囲内キー数)にする。
+type internal KeyHistory =
+    {
+        Key: byte array
+        SeqNo: SeqNo
+        Priority: uint64
+        Left: KeyHistory option
+        Right: KeyHistory option
+    }
+
+module internal KeyHistory =
+    /// キーから決定的な優先度を導く。
+    let private priorityOf (key: byte array) = Hashing.mix (Hashing.hashBytes key)
+
+    /// 左の脊柱をスタックへ積む（根が手前）。
+    [<TailCall>]
+    let rec private pushLeft (stack: KeyHistory list) =
+        function
+        | None -> stack
+        | Some n -> pushLeft (n :: stack) n.Left
+
+    /// lower以上の最小ノードへの経路をスタックへ積む。
+    [<TailCall>]
+    let rec private descendLower (lower: byte array) (stack: KeyHistory list) =
+        function
+        | None -> stack
+        | Some n ->
+            if Bytes.compare n.Key lower < 0 then
+                descendLower lower stack n.Right
+            else
+                descendLower lower (n :: stack) n.Left
+
+    /// 範囲を昇順に走査する。
+    [<TailCall>]
+    let rec private scanFrom
+        (upperOk: byte array -> bool)
+        (lowerOk: byte array -> bool)
+        (acc: (byte array * SeqNo) list)
+        =
+        function
+        | [] -> List.rev acc
+        | n :: rest ->
+            if not (upperOk n.Key) then
+                List.rev acc
+            else
+                let acc' = if lowerOk n.Key then (n.Key, n.SeqNo) :: acc else acc
+                scanFrom upperOk lowerOk acc' (pushLeft rest n.Right)
+
+    /// 下限境界を満たすか（lowerは(境界キー, 排他か)、Noneは無境界）。
+    let private lowerOk (lower: byte array option * bool) (key: byte array) =
+        match fst lower with
+        | None -> true
+        | Some l ->
+            let c = Bytes.compare key l
+            if snd lower then c > 0 else c >= 0
+
+    /// 上限境界を満たすか（upperは(境界キー, 排他か)、Noneは無境界）。
+    let private upperOk (upper: byte array option * bool) (key: byte array) =
+        match fst upper with
+        | None -> true
+        | Some u ->
+            let c = Bytes.compare key u
+            if snd upper then c < 0 else c <= 0
+
+    /// 範囲内の(キー, SeqNo)を昇順で返す。
+    /// lower/upperは(境界キー, 排他か)。Noneは無境界。
+    let rangeScan (lower: byte array option * bool) (upper: byte array option * bool) (root: KeyHistory option) =
+        let stack =
+            match fst lower with
+            | None -> pushLeft [] root
+            | Some l -> descendLower l [] root
+
+        scanFrom (upperOk upper) (lowerOk lower) [] stack
+
+    /// 探索経路を巻き戻して部分木を組み直す（既存キーのSeqNoは除外して返す）。
+    [<TailCall>]
+    let rec private unwind
+        (left: KeyHistory option)
+        (right: KeyHistory option)
+        (stack: KeyHistory list)
+        (key: byte array)
+        (oldSeq: SeqNo option)
+        =
+        match stack with
+        | [] -> left, right, oldSeq
+        | r :: rest ->
+            if Bytes.compare r.Key key < 0 then
+                unwind (Some { r with Right = left }) right rest key oldSeq
+            else
+                unwind left (Some { r with Left = right }) rest key oldSeq
+
+    /// キーで木を分け、既存キーのSeqNoを取り除く。
+    [<TailCall>]
+    let rec private down (node: KeyHistory option) (stack: KeyHistory list) (key: byte array) (oldSeq: SeqNo option) =
+        match node with
+        | None -> unwind None None stack key oldSeq
+        | Some r ->
+            let c = Bytes.compare r.Key key
+
+            if c = 0 then
+                let newest =
+                    match oldSeq with
+                    | Some o -> max o r.SeqNo
+                    | None -> r.SeqNo
+
+                unwind r.Left r.Right stack key (Some newest)
+            elif c < 0 then
+                down r.Right (r :: stack) key oldSeq
+            else
+                down r.Left (r :: stack) key oldSeq
+
+    [<TailCall>]
+    let rec private rebuild (stack: (KeyHistory * bool) list) (node: KeyHistory option) =
+        match stack with
+        | [] -> node
+        | (r, wentLeft) :: rest ->
+            let rebuilt =
+                if wentLeft then
+                    Some { r with Left = node }
+                else
+                    Some { r with Right = node }
+
+            rebuild rest rebuilt
+
+    [<TailCall>]
+    let rec private descend (key: byte array) (seq: SeqNo) (p: uint64) (stack: (KeyHistory * bool) list) =
+        function
+        | None ->
+            Some
+                {
+                    Key = key
+                    SeqNo = seq
+                    Priority = p
+                    Left = None
+                    Right = None
+                }
+            |> rebuild stack
+        | Some r ->
+            let c = Bytes.compare key r.Key
+
+            if c = 0 then
+                (if r.SeqNo >= seq then
+                     Some r
+                 else
+                     Some { r with SeqNo = seq })
+                |> rebuild stack
+            elif p > r.Priority then
+                let left, right, old = down (Some r) [] key None
+
+                let seq' =
+                    match old with
+                    | Some o -> max o seq
+                    | None -> seq
+
+                Some
+                    {
+                        Key = key
+                        SeqNo = seq'
+                        Priority = p
+                        Left = left
+                        Right = right
+                    }
+                |> rebuild stack
+            elif c < 0 then
+                descend key seq p ((r, true) :: stack) r.Left
+            else
+                descend key seq p ((r, false) :: stack) r.Right
+
+    /// 1キーを挿入した新しい根を返す（既存より新しいSeqNoだけ残す）。
+    let add (key: byte array) (seq: SeqNo) (root: KeyHistory option) =
+        descend key seq (priorityOf key) [] root
+
+    /// 境界より古いSeqNoを捨てた木を返す。
+    let filterSeq (threshold: SeqNo) (root: KeyHistory option) =
+        rangeScan (None, false) (None, false) root
+        |> List.filter (fun (_, s) -> s >= threshold)
+        |> List.fold (fun acc (k, s) -> add k s acc) None
+
 /// 読み取りの可視性境界。
 /// これより大きいSeqNoの書き込みは見えない。
 type internal Snapshot = { SeqNo: SeqNo }
@@ -587,10 +766,10 @@ type internal TransactionManager =
         /// そのため、最古のactive snapshotより前の履歴はcommitごとに削除できる。
         /// active transactionがなければ履歴は不要なので、commit直後に空になる。
         LastCommitted: Map<string, SeqNo>
-        /// `LastCommitted` をkeyspaceで分けた副索引。
-        /// SERIALIZABLEの範囲競合検査は、範囲を持つkeyspaceのキーだけを走査する。
+        /// `LastCommitted` をkeyspaceで分けた順序付き副索引。
+        /// SERIALIZABLEの範囲競合検査は、範囲を持つkeyspaceのキーだけをTreapで走査する。
         /// 点読みの競合検査は元の `LastCommitted` を使う（内容は同じ）。
-        LastCommittedByKeyspace: Map<string, Map<string, SeqNo>>
+        RangeHistory: Map<string, KeyHistory option>
         /// 直近のcommitで範囲競合検査が走査したキー数（診断用）。
         LastRangeConflictScanKeys: int
         /// アクティブなtransaction（TxnId -> 開始時の状態）。
@@ -629,7 +808,7 @@ module internal TransactionManager =
             NextSeqNo = 1UL
             NextTxnId = 1UL<txnId>
             LastCommitted = Map.empty
-            LastCommittedByKeyspace = Map.empty
+            RangeHistory = Map.empty
             LastRangeConflictScanKeys = 0
             Active = Map.empty
             LastCommitSeqNo = 0UL
@@ -826,30 +1005,18 @@ module internal TransactionManager =
                 | Some seq -> isConflictAfter snapSeq seq
                 | None -> false)
 
-    /// snapshotより後に、txnが読んだキーまたはkeyspaceへ書かれた競合を列挙する。
-    /// キーは外部キーの親行とSERIALIZABLEの点読み、keyspaceは親DELETEが走査した
-    /// 子テーブルとSERIALIZABLEの範囲読みを表す。
-    /// 範囲がキーを含むか。
-    let private rangeContains (range: ReadRange) (key: byte array) =
-        let lowerOk =
-            match range.Lower with
-            | KeyBound.Unbounded -> true
-            | KeyBound.Inclusive b -> Bytes.compare key b >= 0
-            | KeyBound.Exclusive b -> Bytes.compare key b > 0
-
-        let upperOk =
-            match range.Upper with
-            | KeyBound.Unbounded -> true
-            | KeyBound.Inclusive b -> Bytes.compare key b <= 0
-            | KeyBound.Exclusive b -> Bytes.compare key b < 0
-
-        lowerOk && upperOk
-
     /// 競合キー文字列からkeyspaceとbase64キー部分に分ける。
     let private splitConflictKey (key: string) =
         match key.LastIndexOf ':' with
         | -1 -> None
         | i -> Some(key.Substring(0, i), key.Substring(i + 1))
+
+    /// 読み取り範囲の境界を(KeyHistory.rangeScan用の境界キー, 排他か)へ変換する。
+    let private boundOf =
+        function
+        | KeyBound.Unbounded -> None, false
+        | KeyBound.Inclusive b -> Some b, false
+        | KeyBound.Exclusive b -> Some b, true
 
     /// snapshotより後に、txnが読んだ範囲内のキーへ書かれた競合を列挙する。
     /// 戻り値は(競合キー, 走査したキー数)。
@@ -866,34 +1033,30 @@ module internal TransactionManager =
                 byKeyspace
                 |> Map.toList
                 |> List.choose (fun (keyspace, ranges) ->
-                    manager.LastCommittedByKeyspace
+                    manager.RangeHistory
                     |> Map.tryFind keyspace
-                    |> Option.map (fun entries -> entries, ranges))
+                    |> Option.bind id
+                    |> Option.map (fun tree -> keyspace, Some tree, ranges))
 
-            let scanned = targets |> List.sumBy (fun (entries, _) -> entries.Count)
-
-            let conflicts =
+            let results =
                 targets
-                |> List.collect (fun (entries, ranges) ->
-                    entries
-                    |> Map.toList
-                    |> List.choose (fun (conflictKey, seq) ->
-                        if not (isConflictAfter txn.Snapshot.SeqNo seq) then
-                            None
-                        else
-                            match splitConflictKey conflictKey with
-                            | Some(_, encoded) ->
-                                match
-                                    try
-                                        Some(System.Convert.FromBase64String encoded)
-                                    with _ ->
-                                        None
-                                with
-                                | Some key when ranges |> List.exists (fun r -> rangeContains r key) ->
-                                    Some conflictKey
-                                | _ -> None
-                            | None -> None))
+                |> List.map (fun (keyspace, tree, ranges) ->
+                    ranges
+                    |> List.map (fun range ->
+                        let entries = KeyHistory.rangeScan (boundOf range.Lower) (boundOf range.Upper) tree
 
+                        let conflicts =
+                            entries
+                            |> List.choose (fun (key, seq) ->
+                                if isConflictAfter txn.Snapshot.SeqNo seq then
+                                    Some(Transaction.conflictKey keyspace key)
+                                else
+                                    None)
+
+                        conflicts, entries.Length))
+
+            let scanned = results |> List.sumBy (List.sumBy snd)
+            let conflicts = results |> List.collect (List.collect fst)
             conflicts, scanned
 
     /// snapshotより後に、txnが読んだキーまたはkeyspaceへ書かれた競合を列挙する。
@@ -928,8 +1091,8 @@ module internal TransactionManager =
         | Some old when old >= seq -> acc
         | _ -> Map.add k seq acc
 
-    /// フラット履歴とkeyspace別履歴の組。
-    type private HistoryPair = Map<string, SeqNo> * Map<string, Map<string, SeqNo>>
+    /// フラット履歴とkeyspace別順序履歴の組。
+    type private HistoryPair = Map<string, SeqNo> * Map<string, KeyHistory option>
 
     /// 1エントリのSeqNoを両方の履歴へ記録する（助言は除外）。
     let private recordEntrySeqBoth (ks: string) (txn: Transaction) ((flat, byKs): HistoryPair) (e: Entry) =
@@ -941,23 +1104,32 @@ module internal TransactionManager =
             let byKs' =
                 byKs
                 |> Map.change ks (function
-                    | Some m -> Some(keepNewestSeqOf e.SeqNo m k)
-                    | None -> Some(keepNewestSeqOf e.SeqNo Map.empty k))
+                    | Some tree -> Some(KeyHistory.add e.Key e.SeqNo tree)
+                    | None -> Some(KeyHistory.add e.Key e.SeqNo None))
 
             keepNewestSeqOf e.SeqNo flat k, byKs'
 
     /// 1予約のSeqNoを両方の履歴へ記録する。
     let private recordReservationSeqBoth (commitSeq: SeqNo) ((flat, byKs): HistoryPair) (k: string) =
-        let ks =
+        let ks, encoded =
             match splitConflictKey k with
-            | Some(space, _) -> space
-            | None -> ""
+            | Some pair -> pair
+            | None -> k, ""
 
         let byKs' =
-            byKs
-            |> Map.change ks (function
-                | Some m -> Some(keepNewestSeqOf commitSeq m k)
-                | None -> Some(keepNewestSeqOf commitSeq Map.empty k))
+            let decoded =
+                try
+                    Some(System.Convert.FromBase64String encoded)
+                with _ ->
+                    None
+
+            match decoded with
+            | Some keyBytes ->
+                byKs
+                |> Map.change ks (function
+                    | Some tree -> Some(KeyHistory.add keyBytes commitSeq tree)
+                    | None -> Some(KeyHistory.add keyBytes commitSeq None))
+            | None -> byKs
 
         keepNewestSeqOf commitSeq flat k, byKs'
 
@@ -1117,8 +1289,8 @@ module internal TransactionManager =
 
         let byKs' =
             byKs
-            |> Map.map (fun _ m -> m |> Map.filter (fun _ seq -> seq >= gcThreshold))
-            |> Map.filter (fun _ m -> not (Map.isEmpty m))
+            |> Map.map (fun _ tree -> KeyHistory.filterSeq gcThreshold tree)
+            |> Map.filter (fun _ tree -> tree.IsSome)
 
         flat', byKs'
 
@@ -1144,11 +1316,11 @@ module internal TransactionManager =
         if gcThreshold > commitSeq then
             (Map.empty, Map.empty), gcThreshold
         elif gcThreshold <= manager.HistoryGcThreshold then
-            historyWithOf txn batches commitSeq (manager.LastCommitted, manager.LastCommittedByKeyspace),
+            historyWithOf txn batches commitSeq (manager.LastCommitted, manager.RangeHistory),
             manager.HistoryGcThreshold
         else
             let updated =
-                historyWithOf txn batches commitSeq (manager.LastCommitted, manager.LastCommittedByKeyspace)
+                historyWithOf txn batches commitSeq (manager.LastCommitted, manager.RangeHistory)
 
             filterOldHistoryBoth updated gcThreshold, gcThreshold
 
@@ -1207,7 +1379,7 @@ module internal TransactionManager =
         (commitSeq: SeqNo)
         (gcThreshold: SeqNo)
         =
-        let (lastCommitted, lastCommittedByKeyspace), conflictFloor, historyGc =
+        let (lastCommitted, rangeHistory), conflictFloor, historyGc =
             historyOf txn manager batches commitSeq gcThreshold
 
         let lastWriteByKeyspace = keyspacesOf manager batches commitSeq historyGc
@@ -1215,7 +1387,7 @@ module internal TransactionManager =
         { manager with
             NextSeqNo = commitSeq + 1UL
             LastCommitted = lastCommitted
-            LastCommittedByKeyspace = lastCommittedByKeyspace
+            RangeHistory = rangeHistory
             LastWriteByKeyspace = lastWriteByKeyspace
             LastCommitSeqNo = commitSeq
             ConflictFloor = conflictFloor

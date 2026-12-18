@@ -1366,3 +1366,53 @@ let ``VersionCoordinator: WaitForWritePressureはslowdownだけ待ち、stopし�
 
     ok (stopHost.WaitForWritePressure())
     expectErrorKind ErrorKind.CapacityError "stopしきい値で拒否しません" (stopHost.CheckWritePressureNonBlocking())
+
+[<Fact>]
+let ``VersionCoordinator: 凍結memtableが上限なら書き込みをCapacityErrorで拒否する（ストレージ非依存）`` () =
+    let batch = { Id = 1L; Mem = Memtable.Empty }
+
+    let initial =
+        { PublishedState.initial Version.Empty 1L<manifestNo> with
+            Frozen = [ batch ]
+        }
+
+    let host =
+        new VersionCoordinator(
+            initial,
+            (fun () -> None),
+            fakeStorage (fakeStorageState ()),
+            schedule =
+                { CoordinatorSchedule.Default with
+                    MaxFrozenCount = 1
+                }
+        )
+
+    expectErrorKind ErrorKind.CapacityError "凍結数の上限を拒否しません" (host.CheckWritePressure())
+    expectErrorKind ErrorKind.CapacityError "凍結数の上限を拒否しません" (host.CheckWritePressureNonBlocking())
+
+[<Fact>]
+let ``VersionCoordinator: WaitForWritePressureは凍結memtableが減るまで待つ（ストレージ非依存）`` () =
+    let batch = { Id = 1L; Mem = Memtable.Empty }
+
+    let initial =
+        { PublishedState.initial Version.Empty 1L<manifestNo> with
+            Frozen = [ batch ]
+        }
+
+    let host =
+        new VersionCoordinator(
+            initial,
+            (fun () -> None),
+            fakeStorage (fakeStorageState ()),
+            schedule =
+                { CoordinatorSchedule.Default with
+                    MaxFrozenCount = 1
+                }
+        )
+
+    let waiting = System.Threading.Tasks.Task.Run(fun () -> host.WaitForWritePressure())
+    Assert.False(waiting.Wait 50, "凍結memtableのbackpressureが待機していません")
+
+    host.Publish(fun s -> { s with Frozen = [] }) |> ignore
+    Assert.True(waiting.Wait 5000, "凍結memtableのbackpressureが解消しません")
+    ok waiting.Result

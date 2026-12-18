@@ -323,7 +323,7 @@ let ``TransactionManager.status: 長いtransactionがある間はLastCommitted�
     let observed = TransactionManager.status mgr
     Assert.Equal(1, observed.ActiveCount)
     Assert.Equal(1, observed.LastCommittedKeys)
-    Assert.Equal(1, mgr.LastCommittedByKeyspace.Count)
+    Assert.Equal(1, mgr.RangeHistory.Count)
     Assert.Equal<uint64>(reader.Snapshot.SeqNo, observed.OldestActiveSnapshot)
     Assert.Equal<uint64>(commitSeq, observed.LastCommitSeqNo)
     Assert.Equal<uint64>(mgr.NextSeqNo, observed.NextSeqNo)
@@ -333,7 +333,7 @@ let ``TransactionManager.status: 長いtransactionがある間はLastCommitted�
     let mgr, t = ok (TransactionManager.beginTxnChecked mgr)
     let mgr, _, _ = ok (TransactionManager.commit t mgr)
     Assert.Equal(0, (TransactionManager.status mgr).LastCommittedKeys)
-    Assert.Equal(0, mgr.LastCommittedByKeyspace.Count)
+    Assert.Equal(0, mgr.RangeHistory.Count)
 
 [<Fact>]
 let ``TransactionManager.commit: 範囲競合検査は対象keyspaceのキーだけを走査する`` () =
@@ -369,6 +369,36 @@ let ``TransactionManager.commit: 範囲競合検査は対象keyspaceのキーだ
     // 範囲を持つ"t:b"の1キーだけを走査する。
     Assert.Equal(102, (TransactionManager.status mgr).LastCommittedKeys)
     Assert.Equal(1, (TransactionManager.status mgr).RangeConflictScannedKeys)
+    TransactionManager.abort holder mgr |> ignore
+
+[<Fact>]
+let ``TransactionManager.commit: 範囲境界内のキーだけを走査する`` () =
+    let mgr = TransactionManager.create ()
+    let mgr, holder = ok (TransactionManager.beginTxnChecked mgr)
+    let mgr, writer = ok (TransactionManager.beginTxnChecked mgr)
+
+    let writer =
+        [ 1..100 ]
+        |> List.fold (fun acc i -> Transaction.put "t:x" [| byte i |] [| SqlValue.Int(int64 i) |] acc) writer
+
+    let mgr, _, _ = ok (TransactionManager.commit writer mgr)
+
+    let mgr, reader =
+        TransactionManager.beginTxnCheckedWithIsolation IsolationLevel.Serializable mgr
+        |> ok
+
+    Transaction.recordReadRange
+        {
+            Keyspace = "t:x"
+            Lower = KeyBound.Inclusive [| 10uy |]
+            Upper = KeyBound.Exclusive [| 20uy |]
+        }
+        reader
+
+    let reader = Transaction.put "t:z" [| 1uy |] [| SqlValue.Int 1L |] reader
+    let mgr, _, _ = ok (TransactionManager.commit reader mgr)
+    // 100キー中、範囲[10, 20)の10キーだけを走査する。
+    Assert.Equal(10, (TransactionManager.status mgr).RangeConflictScannedKeys)
     TransactionManager.abort holder mgr |> ignore
 
 [<Fact>]
