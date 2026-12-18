@@ -2423,7 +2423,7 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 ### 11.1ライブラリAPI
 
 公開APIは`Session`、`SessionPool`、`SessionOptions`、`RowReader`、
-`StorageDiagnostics`、`StorageVerifyReport`、`TransactionDiagnostics`である。
+`StorageDiagnostics`、`StorageVerifyReport`、`TransactionDiagnostics`、`BackupReport`である。
 使用例は[README](../README.md)の「ライブラリAPI」を参照する。
 
 - `SessionOptions`で結果上限・作業メモリ・ソートバッファ・退避先を指定できる（既定値は§5.3）。
@@ -2441,6 +2441,8 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 - `StorageDiagnostics()`はレベル構成・memtable・凍結memtable・WAL・compaction状態の診断値を返す。
 - `Diagnostics()`は書き込みtransaction数・snapshotの古さ・競合履歴・再取得/commit/競合/DDL待機の回数を返す。
 - `Verify()`は現行Versionの全SSTableの全データブロックを検証する（読み取り専用・修復なし。§8.8）。
+- `BackupTo()`は確定済みVersionのSSTableをコピーしてオンラインバックアップを作る（§8.8）。
+- `Backup.restoreFrom()`はバックアップを一時ディレクトリで検証してからリストアする（§8.8）。
 
 ### 11.2 CLI REPL
 
@@ -2450,9 +2452,10 @@ dotnet run --project src/RykDb.Cli -- -f script.sql ./mydata
 ```
 
 対話モードには`.tables`・`.schema`・`.indexes [テーブル]`・`.stats`・`.flush`・`.verify`・
-`.begin`・`.commit`・`.rollback`・`.help`・`.exit`・`.quit`がある。
+`.backup <dir>`・`.restore <src> <dst>`・`.begin`・`.commit`・`.rollback`・`.help`・`.exit`・`.quit`がある。
 `.schema`は`SHOW CREATE TABLE`、`.indexes`は`SHOW INDEXES FROM`を実行する。
 `.stats`は`StorageDiagnostics()`、`.flush`は`Flush()`、`.verify`は`Verify()`を実行する。
+`.backup`は`BackupTo()`、`.restore`は`Backup.restoreFrom()`を実行する（§8.8）。
 通常のSELECTは`TryOpenReader`で1行ずつ表示する。
 ファイル実行は最初のエラーで終了する。
 

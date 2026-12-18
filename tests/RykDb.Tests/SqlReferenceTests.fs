@@ -1367,6 +1367,38 @@ let ``SqlReference: SHOW CREATE TABLEのDDLで同じテーブルを作り直せ�
         expectErrorKind ErrorKind.NotFound "存在しないテーブルの SHOW CREATE TABLE" (execSql db3 "SHOW CREATE TABLE nope"))
 
 [<Fact>]
+let ``SqlReference: SHOW CREATE TABLEは型引数とIDENTITYを再現する`` () =
+    withSession "meta-create-typeargs-identity" (fun db0 ->
+        let db1 =
+            exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY IDENTITY(10, 5), v DECIMAL(10, 2), n INTEGER IDENTITY)"
+
+        let _, rows = ok (execSql db1 "SHOW CREATE TABLE t")
+        let ddl = asText rows.Rows.[0].[1]
+        Assert.Contains("DECIMAL(10, 2)", ddl)
+        Assert.Contains("IDENTITY(10, 5)", ddl)
+        Assert.Contains("n INTEGER IDENTITY", ddl)
+
+        let db2 = exec db1 "DROP TABLE t"
+        let db3 = exec db2 ddl
+        let db4 = exec db3 "INSERT INTO t (v) VALUES (1.5), (2.5)"
+        let _, rows = ok (execSql db4 "SELECT id, n, v FROM t ORDER BY id")
+        Assert.Equal<SqlValue>(SqlValue.Int 10L, rows.Rows.[0].[0])
+        Assert.Equal<SqlValue>(SqlValue.Int 15L, rows.Rows.[1].[0])
+        Assert.Equal<SqlValue>(SqlValue.Int 1L, rows.Rows.[0].[1])
+        Assert.Equal<SqlValue>(SqlValue.Int 2L, rows.Rows.[1].[1])
+        Assert.Equal<SqlValue>(SqlValue.Decimal 1.5M, rows.Rows.[0].[2])
+
+        // 型引数とIDENTITYの指定は再作成後も効く。
+        expectErrorKind
+            ErrorKind.ConstraintViolation
+            "再作成後もDECIMAL(10, 2)を検査する"
+            (execSql db4 "INSERT INTO t (v) VALUES (123456789.12)")
+
+        // 出力DDLは再作成後も同じ（往復で形が変わらない）。
+        let _, rows = ok (execSql db4 "SHOW CREATE TABLE t")
+        Assert.Equal<string>(ddl, asText rows.Rows.[0].[1]))
+
+[<Fact>]
 let ``SqlReference: ALTER TABLE RENAME TOは行と索引を保持し旧名を作り直せる`` () =
     withDir "alter-rename-table" (fun dir ->
         let db0 = openDb dir

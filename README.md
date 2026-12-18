@@ -51,18 +51,20 @@ db> .exit
 
 - ドットコマンド:
 
-| コマンド                | 説明                                      |
-| ----------------------- | ----------------------------------------- |
-| `.tables`               | テーブル一覧                              |
-| `.schema`               | `CREATE TABLE`文の一覧                    |
-| `.indexes` [table]      | 索引一覧（省略時は全テーブル）            |
-| `.stats`                | ストレージ診断を表示                      |
-| `.flush`                | 確定済みmemtableをSSTableへflush          |
-| `.verify`               | SSTableの全データブロックを検証           |
-| `.begin`                | transactionを開始                         |
-| `.commit` / `.rollback` | 開いているtransactionを確定／ロールバック |
-| `.help`                 | コマンド一覧                              |
-| `.exit` / `.quit`       | 終了（`Close`してmemtableをflushする）    |
+| コマンド                | 説明                                            |
+| ----------------------- | ----------------------------------------------- |
+| `.tables`               | テーブル一覧                                    |
+| `.schema`               | `CREATE TABLE`文の一覧                          |
+| `.indexes` [table]      | 索引一覧（省略時は全テーブル）                  |
+| `.stats`                | ストレージ診断を表示                            |
+| `.flush`                | 確定済みmemtableをSSTableへflush                |
+| `.verify`               | SSTableの全データブロックを検証                 |
+| `.backup <dir>`         | オンラインバックアップを作成                    |
+| `.restore <src> <dst>`  | バックアップからリストア（dstは存在しないこと） |
+| `.begin`                | transactionを開始                               |
+| `.commit` / `.rollback` | 開いているtransactionを確定／ロールバック       |
+| `.help`                 | コマンド一覧                                    |
+| `.exit` / `.quit`       | 終了（`Close`してmemtableをflushする）          |
 
 - スクリプト実行:
 
@@ -142,6 +144,13 @@ ok (session.Flush())
 let diagnostics = session.StorageDiagnostics()
 let verifyReport = ok (session.Verify())
 let txnDiagnostics = session.Diagnostics()  // 書き込みtransaction数・snapshotの古さ・競合履歴
+
+// オンラインバックアップ（未commitは含めない）と検証付きリストア。
+// バックアップ先・リストア先は存在しないディレクトリを指定する。
+let backup = ok (session.BackupTo "./mydata.bak")
+printfn "%d files, %d bytes, seq=%d" backup.FilesCopied backup.BytesCopied backup.SnapshotSeqNo
+ok (Backup.restoreFrom "./mydata.bak" "./restored")
+
 ok (session.Close())
 ```
 

@@ -8,6 +8,14 @@ module internal EngineMeta =
     /// 列のSQL型名。
     let private typeOf (col: ColumnDefinition) = DataType.toSqlName col.DataType
 
+    /// 列のSQL型名（DECIMAL(p, s)の型引数を含む）。
+    let private typeSql (col: ColumnDefinition) =
+        match col.TypeArguments with
+        | [] -> typeOf col
+        | args ->
+            let values = args |> List.map (fun (_, n) -> string n)
+            sprintf "%s(%s)" (typeOf col) (System.String.Join(", ", values))
+
     /// 参照アクションのSQL断片（既定のNO ACTIONは省略）。
     let private referentialActionSql (event: string) =
         function
@@ -41,11 +49,15 @@ module internal EngineMeta =
         let parts =
             [
                 col.Name
-                typeOf col
+                typeSql col
                 if col.Constraint.NotNull && not col.Constraint.PrimaryKey then
                     "NOT NULL"
                 if col.Constraint.PrimaryKey && not isCompositePk then
                     "PRIMARY KEY"
+                match col.Constraint.Identity with
+                | Some { Seed = 1L; Increment = 1L } -> "IDENTITY"
+                | Some { Seed = seed; Increment = increment } -> sprintf "IDENTITY(%d, %d)" seed increment
+                | None -> ()
                 if col.Constraint.Unique then
                     "UNIQUE"
                 match col.Constraint.Default with
