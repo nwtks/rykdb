@@ -33,7 +33,7 @@ type internal ExprSide =
     | ExprInner
     | ExprOuter
 
-module internal DecorrelateShared =
+module internal DecorrelateTypes =
     /// スカラー相関のLEFT JOIN別名と生成列名の接頭辞。
     [<Literal>]
     let ScalarPrefix = "__corr"

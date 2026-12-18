@@ -207,8 +207,7 @@ type QueryBenchmarks() =
         let plannedRows =
             try
                 let op =
-                    OptimizerExec.exec lookupPlan.Context lookupPlan.Tree lookupPlan.Input
-                    |> Check.ok
+                    PlanExec.exec lookupPlan.Context lookupPlan.Tree lookupPlan.Input |> Check.ok
 
                 rowCount op
             finally
@@ -312,7 +311,7 @@ type QueryBenchmarks() =
         let ctx = lookupPlan.Context
 
         try
-            let op = OptimizerExec.exec ctx lookupPlan.Tree lookupPlan.Input |> Check.ok
+            let op = PlanExec.exec ctx lookupPlan.Tree lookupPlan.Input |> Check.ok
             (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op |> Check.ok).Length
         finally
             ctx.Scope.DisposeAll()
@@ -377,7 +376,7 @@ type QueryBenchmarks() =
     /// DPと貪欲の差はこの4つを比べる。
     member private _.RunPlanned(plan: PlannedQuery) =
         try
-            let op = OptimizerExec.exec plan.Context plan.Tree plan.Input |> Check.ok
+            let op = PlanExec.exec plan.Context plan.Tree plan.Input |> Check.ok
 
             (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op |> Check.ok).Length
         finally
@@ -567,9 +566,9 @@ type CompactionBenchmarks() =
     let mutable added: FileMetaData list = []
 
     member private _.OpenScan(f: FileMetaData) =
-        match SstableReader.openPartial (FileMetaData.path dir f.FileNumber) with
+        match SstReader.openPartial (FileMetaData.path dir f.FileNumber) with
         | Error e -> Error e
-        | Ok partial -> Ok(SstableReader.rangeScanPartialRaw [||] 0 partial)
+        | Ok partial -> Ok(SstReader.rangeScanPartialRaw [||] 0 partial)
 
     [<GlobalSetup>]
     member _.Setup() =

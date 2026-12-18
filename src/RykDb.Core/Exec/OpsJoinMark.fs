@@ -204,7 +204,7 @@ module internal OpsJoinMark =
 
     /// 退避版: 左を64行ずつのブロックに溜める。
     let rec private markBlockLoad (run: MarkBlockRun) (acc: Row list) (cur: Op) =
-        if acc.Length >= OpsJoinShared.SpilledBlockRows then
+        if acc.Length >= JoinKeyCodec.SpilledBlockRows then
             markBlockStart run (List.rev acc |> List.toArray) cur
         else
             Op.compute (fun () ->
@@ -350,7 +350,7 @@ module internal OpsJoinMark =
     let markJoin (ctx: MarkNestedContext) =
         let exprs = ctx.WhereOn :: (Option.toList ctx.KeyOn @ Option.toList ctx.NullKey)
 
-        match OpsJoinShared.checkExprs ctx.LeftSchema ctx.RightSchema exprs with
+        match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema exprs with
         | Error e -> err e
         | Ok() ->
             Spill.spool ctx.Budget ctx.Right
@@ -414,10 +414,10 @@ module internal OpsJoinMark =
     let rec private markHashRows (ctx: MarkHashContext) (table: HashTable) (resolve: Prepared) (cur: Op) =
         Op.pull
             (fun lrow lnext ->
-                if OpsJoinShared.hasNullKey lrow ctx.LeftKeys then
+                if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
                     OpStep.OpRow(markFalseRowOf lrow, markHashRows ctx table resolve lnext)
                 else
-                    match OpsJoinShared.encodeNormalizedKey lrow ctx.LeftKeys with
+                    match JoinKeyCodec.encodeNormalizedKey lrow ctx.LeftKeys with
                     | Error e -> OpStep.OpError e
                     | Ok key ->
                         match table.TryGetValue key with
@@ -446,7 +446,7 @@ module internal OpsJoinMark =
             else
                 let rrow = bucket.[i]
 
-                match OpsJoinShared.residualMatches resolve lrow rrow ctx.Residual with
+                match JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual with
                 | DbErr e -> OpStep.OpError e
                 | DbOk false -> Op.next (markHashProbe ctx table resolve lrow lnext bucket (i + 1) matched hasUnknown)
                 | DbOk true ->
@@ -458,11 +458,11 @@ module internal OpsJoinMark =
 
     /// ハッシュ版の残差評価器を準備する。
     let private markHashResolveOf (ctx: MarkHashContext) =
-        EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (OpsJoinShared.residualExprs ctx.Residual)
+        EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (JoinKeyCodec.residualExprs ctx.Residual)
 
     /// メモリに収まった右からハッシュ表を組み、マーク走査を返す。
     let private markHashMemory (ctx: MarkHashContext) (rightRows: Row array) =
-        OpsJoinSemiAnti.semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows ctx.RightKeys
+        OpsJoinSemiAnti.semiHashBuild JoinKeyCodec.encodeNormalizedKey rightRows ctx.RightKeys
         |> Result.map (fun table -> markHashRows ctx table (markHashResolveOf ctx) ctx.Left)
 
     /// 退避した右をブロック読み込みするマーク走査を返す。
@@ -484,7 +484,7 @@ module internal OpsJoinMark =
     let markJoinHash (ctx: MarkHashContext) =
         let exprs = ctx.WhereOn :: (Option.toList ctx.KeyOn @ Option.toList ctx.NullKey)
 
-        match OpsJoinShared.checkExprs ctx.LeftSchema ctx.RightSchema exprs with
+        match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema exprs with
         | Error e -> err e
         | Ok() ->
             Spill.spool ctx.Budget ctx.Right
@@ -524,12 +524,12 @@ module internal OpsJoinMark =
         (resolve: Prepared)
         (lrow: Row)
         =
-        if OpsJoinShared.hasNullKey lrow ctx.LeftKeys then
+        if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
             match markAnyRow resolve ctx.WhereOn lrow allRows 0 with
             | DbErr e -> Error e
             | DbOk hit -> Ok(markValue false hit)
         else
-            match OpsJoinShared.encodeNormalizedKey lrow ctx.LeftKeys with
+            match JoinKeyCodec.encodeNormalizedKey lrow ctx.LeftKeys with
             | Error e -> Error e
             | Ok key ->
                 let matched =
@@ -571,11 +571,11 @@ module internal OpsJoinMark =
     /// 右側のNULLキー行を集める。
     let private markKeyedNullRowsOf (ctx: MarkKeyedContext) (rightRows: Row array) =
         rightRows
-        |> Array.filter (fun rrow -> OpsJoinShared.hasNullKey rrow ctx.RightKeys)
+        |> Array.filter (fun rrow -> JoinKeyCodec.hasNullKey rrow ctx.RightKeys)
 
     /// キー引き版のメモリ側: ハッシュ表とNULL行を作って走査を返す。
     let private markKeyedMemory (ctx: MarkKeyedContext) (rightRows: Row array) =
-        OpsJoinSemiAnti.semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows ctx.RightKeys
+        OpsJoinSemiAnti.semiHashBuild JoinKeyCodec.encodeNormalizedKey rightRows ctx.RightKeys
         |> Result.map (fun table ->
             markKeyedRows ctx table (markKeyedNullRowsOf ctx rightRows) rightRows (markKeyedResolveOf ctx) ctx.Left)
 
@@ -603,7 +603,7 @@ module internal OpsJoinMark =
     /// 左右のキー列の型が同じときだけ選ばれる（符号化の等値がSQLの等値と一致するため）。
     /// 右が作業メモリを超えたら、`markJoin` と同じブロック単位の入れ子ループへ落とす。
     let markJoinKeyed (ctx: MarkKeyedContext) =
-        match OpsJoinShared.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.WhereOn; ctx.KeyOn; ctx.NullKey ] with
+        match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.WhereOn; ctx.KeyOn; ctx.NullKey ] with
         | Error e -> err e
         | Ok() ->
             Spill.spool ctx.Budget ctx.Right

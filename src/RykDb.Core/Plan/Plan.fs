@@ -728,7 +728,7 @@ module internal Plan =
     /// 計画を実行して(ヘッダ, Op)を返す。
     /// 継続は受け取らない。
     let private executePlan (plan: PlannedQuery) =
-        OptimizerExec.exec plan.Context plan.Tree plan.Input
+        PlanExec.exec plan.Context plan.Tree plan.Input
         |> Result.map (fun op -> plan.Header, op)
 
     /// サブクエリを解決してから論理木を組んで実行する（CPS）。

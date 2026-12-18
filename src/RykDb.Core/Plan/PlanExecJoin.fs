@@ -4,7 +4,7 @@
 
 namespace RykDb.Core
 
-module internal OptimizerJoinExec =
+module internal PlanExecJoin =
     /// 1バッチでまとめて引く左行数。
     [<Literal>]
     let private LookupBatchSize = 64

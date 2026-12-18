@@ -229,9 +229,9 @@ module internal OpsJoinMerge =
         (lrow: Row)
         (rrow: Row)
         =
-        if OpsJoinShared.hasNullKey lrow run.Context.LeftKeys then
+        if JoinKeyCodec.hasNullKey lrow run.Context.LeftKeys then
             advanceMergeLeft run.IsLeft padded loop lside rside lrow
-        elif OpsJoinShared.hasNullKey rrow run.Context.RightKeys then
+        elif JoinKeyCodec.hasNullKey rrow run.Context.RightKeys then
             advanceMergeRight loop lside rside
         else
             match compareKeyVectors 0 run.Context.LeftKeys lrow run.Context.RightKeys rrow with
@@ -255,7 +255,7 @@ module internal OpsJoinMerge =
 
     /// マージ結合で左行を右幅までNULLで埋める。
     let private mergePadded (rightWidth: int) (lrow: Row) =
-        OpsJoinShared.padWithNulls lrow rightWidth
+        JoinKeyCodec.padWithNulls lrow rightWidth
 
     /// マージ結合で残った入力を捨てるOp。
     let private mergeDrainOp =
@@ -373,7 +373,7 @@ module internal OpsJoinMerge =
             Op.compute (fun () ->
                 let lrow = leftRows.[rowIndex]
 
-                match OpsJoinShared.residualMatches run.Resolve lrow rrow run.Context.Residual with
+                match JoinKeyCodec.residualMatches run.Resolve lrow rrow run.Context.Residual with
                 | DbErr e -> OpStep.OpError e
                 | DbOk false -> Op.next (mergeJoinRightRow run leftRows matched (rowIndex + 1) rrow rest)
                 | DbOk true ->
@@ -450,7 +450,7 @@ module internal OpsJoinMerge =
                 else
                     Op.next (mergeJoinNextLeft run lspool rspool lnext rnext lrest)
             | OpStep.OpRow(rrow, rrest) ->
-                match OpsJoinShared.residualMatches run.Resolve lrow rrow run.Context.Residual with
+                match JoinKeyCodec.residualMatches run.Resolve lrow rrow run.Context.Residual with
                 | DbErr e -> OpStep.OpError e
                 | DbOk false -> Op.next (mergeJoinNextRight run lspool rspool lnext rnext lrow lrest rrest matched)
                 | DbOk true ->
@@ -461,7 +461,7 @@ module internal OpsJoinMerge =
 
     /// 残差述語を評価するための準備を作る。
     let private resolveOf (leftSchema: Schema) (rightSchema: Schema) (residual: Expr option) =
-        EvalPrepare.prepare (Schema.concat leftSchema rightSchema) (OpsJoinShared.residualExprs residual)
+        EvalPrepare.prepare (Schema.concat leftSchema rightSchema) (JoinKeyCodec.residualExprs residual)
 
     /// マージ結合。両入力は結合キーで昇順に並んでいる必要がある
     /// （`JoinStrategy.chooseJoinAlgorithmWith` が走査の並び順を確認して選ぶ）。
@@ -482,7 +482,7 @@ module internal OpsJoinMerge =
 
     /// 残差を検査してマージ結合を組み立てる。
     let private checkedMergeJoinWithOf (isLeft: bool) (ctx: MergeJoinContext) =
-        match OpsJoinShared.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
+        match JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
         | Error e -> err e
         | Ok() -> ret (mergeJoinWith isLeft ctx)
 

@@ -218,7 +218,7 @@ module internal DmlCandidateScan =
         (right: PlannedQuery)
         (ctx: ExecContext)
         =
-        OptimizerExec.exec right.Context right.Tree right.Input
+        PlanExec.exec right.Context right.Tree right.Input
         >>= fun rightOp ->
             let rightSchema = right.Output
 

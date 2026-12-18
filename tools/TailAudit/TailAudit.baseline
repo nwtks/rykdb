@@ -81,7 +81,6 @@ src/RykDb.Core/Exec/Spill.fs|reopenOpenNext/reopenStream|reopenOpenNext|call
 src/RykDb.Core/Exec/Spill.fs|reopenOpenNext/reopenStream|reopenStream|call
 src/RykDb.Core/Plan/Decorrelate.fs|rewriteNode|rewriteNode|call
 src/RykDb.Core/Plan/JoinBuild.fs|foldBushy|foldBushy|call
-src/RykDb.Core/Plan/OptimizerExec.fs|timeOutput|timeOutput|call
 src/RykDb.Core/Plan/Plan.fs|mapC|mapC|call
 src/RykDb.Core/Plan/Plan.fs|resolveSourcesLoop/resolveSourcesC/resolveScalarSubqueryC/resolveExtractedExistsC/resolveExistsSubqueryC/resolveInSubqueryC/resolveLeafC/resolveExprC/resolveOptionC/resolveSelectC/planSimpleCWith/planSetTerm/finishCompound/planCompoundCWith/planCoreCWith|finishCompound|call
 src/RykDb.Core/Plan/Plan.fs|resolveSourcesLoop/resolveSourcesC/resolveScalarSubqueryC/resolveExtractedExistsC/resolveExistsSubqueryC/resolveInSubqueryC/resolveLeafC/resolveExprC/resolveOptionC/resolveSelectC/planSimpleCWith/planSetTerm/finishCompound/planCompoundCWith/planCoreCWith|planCoreCWith|call
@@ -94,6 +93,7 @@ src/RykDb.Core/Plan/Plan.fs|resolveSourcesLoop/resolveSourcesC/resolveScalarSubq
 src/RykDb.Core/Plan/Plan.fs|resolveSourcesLoop/resolveSourcesC/resolveScalarSubqueryC/resolveExtractedExistsC/resolveExistsSubqueryC/resolveInSubqueryC/resolveLeafC/resolveExprC/resolveOptionC/resolveSelectC/planSimpleCWith/planSetTerm/finishCompound/planCompoundCWith/planCoreCWith|resolveSourcesLoop|call
 src/RykDb.Core/Plan/Plan.fs|runSubquery|runSubquery|bare
 src/RykDb.Core/Plan/Plan.fs|traverseC|traverseC|call
+src/RykDb.Core/Plan/PlanExec.fs|timeOutput|timeOutput|call
 src/RykDb.Core/SqlSyntax/Expr.fs|rewriteLoop|rewriteLoop|call
 src/RykDb.Core/SqlSyntax/ParserExpr.fs|parseExprC/parseExprBpC/parseExprLoopC/parsePrefixC/parsePrimaryC/parseCaseC/parseCaseBranchesC/parseExistsC/parseParenExprC/parseNamedPrimaryC/parseCastExprC/parseCallBodyC/parseExprListLoop/parseExprListC/parseInPredicateBodyC/parseSelectStatementC/parseSelectCoreC/parseSetOperationsC/parseSelectItemsLoop/parseSelectItemsC/parseSelectItemC/parseSourceC/parseSelectCoreTailC/parseJoinsLoop/parseJoinsC/parseWhereC/parseGroupByC/parseGroupByItemsLoop/parseGroupByItemsC/parseHavingC/parseOrderByC/parseOrderByItemsLoop/parseOrderByItemsC/parseLimitOffsetC|parseCaseBranchesC|call
 src/RykDb.Core/SqlSyntax/ParserExpr.fs|parseExprC/parseExprBpC/parseExprLoopC/parsePrefixC/parsePrimaryC/parseCaseC/parseCaseBranchesC/parseExistsC/parseParenExprC/parseNamedPrimaryC/parseCastExprC/parseCallBodyC/parseExprListLoop/parseExprListC/parseInPredicateBodyC/parseSelectStatementC/parseSelectCoreC/parseSetOperationsC/parseSelectItemsLoop/parseSelectItemsC/parseSelectItemC/parseSourceC/parseSelectCoreTailC/parseJoinsLoop/parseJoinsC/parseWhereC/parseGroupByC/parseGroupByItemsLoop/parseGroupByItemsC/parseHavingC/parseOrderByC/parseOrderByItemsLoop/parseOrderByItemsC/parseLimitOffsetC|parseExprBpC|call
@@ -115,7 +115,7 @@ src/RykDb.Core/SqlSyntax/ParserExpr.fs|parseExprC/parseExprBpC/parseExprLoopC/pa
 src/RykDb.Core/Storage/EngineScan.fs|pullFromEnumerator|pullFromEnumerator|call
 src/RykDb.Core/Storage/EngineScan.fs|stepScanDesc|stepScanDesc|call
 src/RykDb.Core/Storage/EngineScan.fs|stepScanState|stepScanState|call
+src/RykDb.Core/Storage/SstReader.fs|descStep|descStep|call
+src/RykDb.Core/Storage/SstReader.fs|loadBlock/scanEntries|loadBlock|call
+src/RykDb.Core/Storage/SstReader.fs|loadBlock/scanEntries|scanEntries|call
 src/RykDb.Core/Storage/SstScan.fs|wrapWithResource|wrapWithResource|call
-src/RykDb.Core/Storage/SstableReader.fs|descStep|descStep|call
-src/RykDb.Core/Storage/SstableReader.fs|loadBlock/scanEntries|loadBlock|call
-src/RykDb.Core/Storage/SstableReader.fs|loadBlock/scanEntries|scanEntries|call

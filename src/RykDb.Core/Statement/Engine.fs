@@ -190,7 +190,7 @@ module internal Engine =
         | Ok plan ->
             ret
                 { plan with
-                    Context = OptimizerExec.prepareContext plan.Context plan.Input plan.Tree
+                    Context = PlanExec.prepareContext plan.Context plan.Input plan.Tree
                 }
         | Error e ->
             ctx.Scope.DisposeAll()
@@ -244,7 +244,7 @@ module internal Engine =
                             >>= fun plan ->
                                 let plan =
                                     { plan with
-                                        Context = OptimizerExec.prepareContext plan.Context plan.Input plan.Tree
+                                        Context = PlanExec.prepareContext plan.Context plan.Input plan.Tree
                                     }
 
                                 if c.Count >= PlanCacheCapacity then
@@ -268,7 +268,7 @@ module internal Engine =
                             Decorrelate = template.Decorrelate
                         }
 
-                    OptimizerExec.exec execCtx plan.Tree plan.Input
+                    PlanExec.exec execCtx plan.Tree plan.Input
                     |> Result.map (fun op -> plan.Header.Columns |> Array.map _.Name, op)
                     >>= fun (columns, op) -> materializeSelect limits columns op state
             finally
@@ -616,7 +616,7 @@ module internal Engine =
                     let clock = System.Diagnostics.Stopwatch.StartNew()
 
                     let executed =
-                        OptimizerExec.execWithCounts plan.Context counts times plan.Tree plan.Input
+                        PlanExec.execWithCounts plan.Context counts times plan.Tree plan.Input
                         >>= Op.toArrayLimited limits.MaxRows limits.MaxBytes
 
                     clock.Stop()

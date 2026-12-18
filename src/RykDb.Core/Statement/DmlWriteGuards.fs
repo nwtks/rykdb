@@ -14,7 +14,7 @@ type internal UniqueGuard =
         Added: Map<string, Map<byte array, SqlValue array>>
     }
 
-module internal DmlOpsShared =
+module internal DmlWriteGuards =
     /// 行の書き換えを積むときの1行あたりの管理メモリ上乗せ（バイト）。
     /// 演算子の退避・ハッシュ表用の `ValueCodec.RowOverheadBytes` とは構造が違うため別値。
     [<Literal>]

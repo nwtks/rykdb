@@ -25,7 +25,7 @@ type internal SstWriteInfo =
         Bloom: BloomFilter option
     }
 
-module internal SstableWriter =
+module internal SstWriter =
     /// 1ブロックあたりのエントリ数。
     [<Literal>]
     let private EntriesPerBlock = 128
@@ -282,7 +282,7 @@ module internal SstableWriter =
         stream.Write(indexBytes, 0, indexBytes.Length)
 
         let footer =
-            SstableFooter.encodeFooter
+            SstFormat.encodeFooter
                 maxSeqNo
                 (int indexOff)
                 indexBytes.Length

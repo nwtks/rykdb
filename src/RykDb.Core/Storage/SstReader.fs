@@ -34,7 +34,7 @@ type internal SstVerifyStats =
         EntriesChecked: int64
     }
 
-module internal SstableReader =
+module internal SstReader =
     /// 展開後のブロック長の上限（破損による巨大割当を防ぐ）。
     [<Literal>]
     let private MaxBlockBytes = 64 * 1024 * 1024
@@ -303,7 +303,7 @@ module internal SstableReader =
         else
             let bytes = readRegion stream start size
 
-            if System.Text.Encoding.ASCII.GetString(bytes, 0, SstableFooter.Magic.Length) = SstableFooter.Magic then
+            if System.Text.Encoding.ASCII.GetString(bytes, 0, SstFormat.Magic.Length) = SstFormat.Magic then
                 Some(start, bytes)
             else
                 None
@@ -348,10 +348,10 @@ module internal SstableReader =
 
     /// 部分読みのメタデータを読んでSstReadInfoを作る。
     let private readPartialInfo (stream: System.IO.FileStream) (path: string) =
-        match readFooter stream SstableFooter.FooterSize with
+        match readFooter stream SstFormat.FooterSize with
         | None -> err (DbError.corruption "Sstable: Footerがありません")
         | Some(footerStart, footerBytes) ->
-            SstableFooter.parseFooterBytes footerStart footerBytes
+            SstFormat.parseFooterBytes footerStart footerBytes
             >>= fun footer ->
                 let metaBytes = readRegion stream (int64 footer.MetaOff) footer.MetaLen
                 let bloomBytes = readRegion stream (int64 footer.BloomOff) footer.BloomLen

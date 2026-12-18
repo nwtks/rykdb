@@ -39,9 +39,9 @@ module internal EngineScan =
     /// 部分読み走査をマスクに応じて開く。
     let private scanOfPending (startKey: byte array) (maskOpt: bool array option) (info: SstReadInfo) =
         match maskOpt with
-        | None -> SstableReader.rangeScanPartial startKey 0 info
-        | Some mask when mask.Length = 0 -> SstableReader.rangeScanPartialSkipped startKey 0 info
-        | Some mask -> SstableReader.rangeScanPartialMasked mask startKey 0 info
+        | None -> SstReader.rangeScanPartial startKey 0 info
+        | Some mask when mask.Length = 0 -> SstReader.rangeScanPartialSkipped startKey 0 info
+        | Some mask -> SstReader.rangeScanPartialMasked mask startKey 0 info
 
     /// 走査の先頭1件をマージへ登録する。
     let private insertFirstOf (index: int) (merge: SstMerge) (scan: SstScan) =
@@ -348,9 +348,9 @@ module internal EngineScan =
         (info: SstReadInfo)
         =
         match maskOpt with
-        | None -> SstableReader.rangeScanDescPartial startKey endKey info
-        | Some mask when mask.Length = 0 -> SstableReader.rangeScanDescPartialSkipped startKey endKey info
-        | Some mask -> SstableReader.rangeScanDescPartialMasked mask startKey endKey info
+        | None -> SstReader.rangeScanDescPartial startKey endKey info
+        | Some mask when mask.Length = 0 -> SstReader.rangeScanDescPartialSkipped startKey endKey info
+        | Some mask -> SstReader.rangeScanDescPartialMasked mask startKey endKey info
 
     /// 逆順マージの初期状態を作る（全ファイルを開く）。
     let private openDescSources

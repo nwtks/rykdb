@@ -30,7 +30,7 @@ let ``SstableWriter.writeTo: 入力のseqは1回だけ列挙する`` () =
     use stream = new System.IO.MemoryStream()
 
     let info =
-        ok (SstableWriter.writeToWithCompression stream BlockCompression.None 0.01 items.Length once)
+        ok (SstWriter.writeToWithCompression stream BlockCompression.None 0.01 items.Length once)
 
     Assert.Equal(1, enumerations)
     Assert.Equal<int64>(5L, info.EntryCount)
@@ -50,7 +50,7 @@ let ``SstableWriter.writeTo: 見積りより実件数が多くてもBloomはfals
     use stream = new System.IO.MemoryStream()
     // 見積り1件で200件を書く（BloomBuilderは件数超過を許容する）。
     let info =
-        ok (SstableWriter.writeToWithCompression stream BlockCompression.None 0.01 1 items)
+        ok (SstWriter.writeToWithCompression stream BlockCompression.None 0.01 1 items)
 
     let bloom = expectSome "Bloom" info.Bloom
 
@@ -80,7 +80,7 @@ let private writeCompressedSst (dir: string) (name: string) (compression: BlockC
                     System.IO.FileShare.None
                 )
 
-            SstableWriter.writeToWithCompression stream compression 0.01 entries.Length entries
+            SstWriter.writeToWithCompression stream compression 0.01 entries.Length entries
             |> Result.map (fun info ->
                 stream.Flush true
                 info))
@@ -105,11 +105,11 @@ let ``Sstable: DeflateとBrotliで往復でき圧縮される`` () =
         for label, path, codec in [ "Deflate", deflatePath, 1uy; "Brotli", brotliPath, 2uy ] do
             let size = System.IO.FileInfo(path).Length
             Assert.True(size < noneInfo.Size, sprintf "%sが無圧縮より小さくありません（%d >= %d）" label size noneInfo.Size)
-            let partial = ok (SstableReader.openPartial path)
+            let partial = ok (SstReader.openPartial path)
             Assert.Equal(7, partial.FormatVersion)
             let raw = System.IO.File.ReadAllBytes path
             Assert.True(raw.[partial.Index.[0].Offset] = codec, sprintf "%sのコーデックが想定と違います" label)
-            let decoded = ok (SstableReader.rangeScanPartial [||] 0 partial |> SstScan.toArray)
+            let decoded = ok (SstReader.rangeScanPartial [||] 0 partial |> SstScan.toArray)
             Assert.Equal(entries.Length, decoded.Length)
 
             for i in 0 .. entries.Length - 1 do

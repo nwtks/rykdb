@@ -53,7 +53,7 @@ module internal DmlOpsUpdate =
 
         schema.Indexes
         |> List.filter (indexTouchesTargets schema targetSet)
-        |> DmlOpsShared.baseSlotsOf ctx
+        |> DmlWriteGuards.baseSlotsOf ctx
 
     /// UPDATEの検査と準備（対象位置・式・型・UNIQUEスロット）。
     let private prepareUpdate
@@ -65,7 +65,7 @@ module internal DmlOpsUpdate =
         (ctx: ExecContext)
         =
         result {
-            let targetSchema = DmlOpsShared.targetSchemaOf schema
+            let targetSchema = DmlWriteGuards.targetSchemaOf schema
             let assignExprs = List.map snd assignments
 
             let resolve =
@@ -117,7 +117,7 @@ module internal DmlOpsUpdate =
         (row: Row)
         =
         gatherWith schema assignExprs targets (Eval.evalWithV resolve row)
-        |> DbResult.map (fun filled -> DmlOpsShared.scatter row.Length filled (fun i -> row.[i]))
+        |> DbResult.map (fun filled -> DmlWriteGuards.scatter row.Length filled (fun i -> row.[i]))
 
     /// 更新対象行の新しい行を作り、追加のバイト数を返す。
     let private updateRowWithBytes
@@ -132,9 +132,9 @@ module internal DmlOpsUpdate =
         | DbOk newRow ->
             DbOk(
                 newRow,
-                DmlOpsShared.rowByteCount row
-                + DmlOpsShared.rowByteCount newRow
-                + DmlOpsShared.RowOverheadBytes
+                DmlWriteGuards.rowByteCount row
+                + DmlWriteGuards.rowByteCount newRow
+                + DmlWriteGuards.RowOverheadBytes
             )
 
     /// UPDATEの対象行を走査して収集する（末尾再帰）。
@@ -154,7 +154,7 @@ module internal DmlOpsUpdate =
         | OpStep.OpError e -> err e
         | OpStep.OpDone -> ret (List.rev acc)
         | OpStep.OpRow(row, next) ->
-            match DmlOpsShared.matchesWhere resolve row where with
+            match DmlWriteGuards.matchesWhere resolve row where with
             | DbErr e -> err e
             | DbOk false -> collectUpdateRow schema resolve assignExprs where targets limitBytes acc bytes next
             | DbOk true ->
@@ -163,7 +163,7 @@ module internal DmlOpsUpdate =
                 | DbOk(newRow, addedBytes) ->
                     let bytes = bytes + addedBytes
 
-                    match DmlOpsShared.checkRowLimit "UPDATE" limitBytes bytes with
+                    match DmlWriteGuards.checkRowLimit "UPDATE" limitBytes bytes with
                     | Error e -> err e
                     | Ok() ->
                         collectUpdateRow
@@ -200,7 +200,7 @@ module internal DmlOpsUpdate =
             |> Set.ofList
 
         let targetPositions = Set.ofList targets
-        let pkMask = DmlOpsShared.primaryKeyMask schema
+        let pkMask = DmlWriteGuards.primaryKeyMask schema
         updatedPks, targetPositions, pkMask
 
     /// 索引のキー列位置を求める。
@@ -380,7 +380,7 @@ module internal DmlOpsUpdate =
             do! ensureSamePrimaryKey schema oldRow newRow
             let! key = RowKey.primary schema newRow
             let afterMain = Transaction.put (RowDml.tableSpace schema) key newRow txn
-            return! DmlOpsShared.applyAndCheckOf afterMain accesses (Some oldRow) (Some newRow)
+            return! DmlWriteGuards.applyAndCheckOf afterMain accesses (Some oldRow) (Some newRow)
         }
 
     /// 1行を更新し、子の外部キーを検査する。
@@ -398,7 +398,7 @@ module internal DmlOpsUpdate =
                 |> Option.map (fun defn -> defn.Checks)
                 |> Option.defaultValue []
 
-            do! DmlOpsShared.checkConstraints checksExprs (Schema.ofTable schema.Name None schema) newRow
+            do! DmlWriteGuards.checkConstraints checksExprs (Schema.ofTable schema.Name None schema) newRow
             let! next = updateRowPrepared current schema accesses oldRow newRow
             return! ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks newRow
         }

@@ -116,7 +116,7 @@ module internal Recovery =
         match f.ReadInfo with
         | Some _ -> ret f
         | None ->
-            SstableReader.openPartial (FileMetaData.path dir f.FileNumber)
+            SstReader.openPartial (FileMetaData.path dir f.FileNumber)
             |> Result.map (fun info -> { f with ReadInfo = Some info })
 
     /// 1レベルのReadInfoを埋める。

@@ -14,9 +14,9 @@ module internal DecorrelateSemi =
         (on: Expr)
         =
         not (Expr.hasAnySubquery on)
-        && DecorrelateShared.treeResolvable childSchema child
-        && wrappers |> List.forall (DecorrelateShared.exprResolvable childSchema)
-        && DecorrelateShared.exprResolvable (Schema.concat leftSchema childSchema) on
+        && DecorrelateTypes.treeResolvable childSchema child
+        && wrappers |> List.forall (DecorrelateTypes.exprResolvable childSchema)
+        && DecorrelateTypes.exprResolvable (Schema.concat leftSchema childSchema) on
 
     /// EXISTSのメタデータから結合素材を作る。
     let private existsSourceFromInfo (leftSchema: Schema) (info: CorrelatedPlanInfo) =
@@ -24,10 +24,10 @@ module internal DecorrelateSemi =
         | CorrelatedKind.Exists, [ 1 ] ->
             let plan = info.Plan
 
-            match DecorrelateShared.peeledPlanOf plan with
+            match DecorrelateTypes.peeledPlanOf plan with
             | Some(Some on, child, wrappers, childSchema) ->
                 if existsOnValid leftSchema childSchema child wrappers on then
-                    Some(on, DecorrelateShared.derivedRightOf plan child childSchema)
+                    Some(on, DecorrelateTypes.derivedRightOf plan child childSchema)
                 else
                     None
             | _ -> None
@@ -44,7 +44,7 @@ module internal DecorrelateSemi =
     /// 相関INのONが解決できるか。
     let private inOnResolvable (leftSchema: Schema) (childSchema: Schema) =
         function
-        | Some on -> DecorrelateShared.exprResolvable (Schema.concat leftSchema childSchema) on
+        | Some on -> DecorrelateTypes.exprResolvable (Schema.concat leftSchema childSchema) on
         | None -> false
 
     /// 相関INの結合述語が安全か（サブクエリ残り・木・列解決）。
@@ -59,9 +59,9 @@ module internal DecorrelateSemi =
         =
         not (Expr.hasAnySubquery innerKey)
         && not (whereConjuncts |> List.exists Expr.hasAnySubquery)
-        && DecorrelateShared.treeResolvable childSchema child
-        && DecorrelateShared.exprResolvable childSchema innerKey
-        && DecorrelateShared.exprResolvable leftSchema leftExpr
+        && DecorrelateTypes.treeResolvable childSchema child
+        && DecorrelateTypes.exprResolvable childSchema innerKey
+        && DecorrelateTypes.exprResolvable leftSchema leftExpr
         && inOnResolvable leftSchema childSchema on
 
     /// 相関INの結合述語（内側WHERE + 左辺 = 内側キー）。
@@ -87,7 +87,7 @@ module internal DecorrelateSemi =
 
         if inCorrelationValid childSchema leftSchema child innerKey leftExpr whereConjuncts on then
             on
-            |> Option.map (fun on -> on, DecorrelateShared.derivedRightOf plan child childSchema)
+            |> Option.map (fun on -> on, DecorrelateTypes.derivedRightOf plan child childSchema)
         else
             None
 
@@ -97,7 +97,7 @@ module internal DecorrelateSemi =
         | CorrelatedKind.InSubquery false, [ 1 ], Some leftExpr ->
             let plan = info.Plan
 
-            match DecorrelateShared.peeledPlanOf plan with
+            match DecorrelateTypes.peeledPlanOf plan with
             | Some(whereOpt, child, [ innerKey ], childSchema) ->
                 inSourceFromPeeled leftSchema leftExpr plan whereOpt child innerKey childSchema
             | _ -> None
@@ -153,7 +153,7 @@ module internal DecorrelateSemi =
 
         if inCorrelationValid childSchema leftSchema child innerExpr leftExpr whereConjuncts on then
             on
-            |> Option.map (fun on -> on, DecorrelateShared.derivedRightOf plan child childSchema)
+            |> Option.map (fun on -> on, DecorrelateTypes.derivedRightOf plan child childSchema)
         else
             None
 
@@ -163,7 +163,7 @@ module internal DecorrelateSemi =
         | CorrelatedKind.InSubquery n, [ 1 ], Some leftExpr when n = negated ->
             let plan = info.Plan
 
-            match DecorrelateShared.peeledPlanOf plan with
+            match DecorrelateTypes.peeledPlanOf plan with
             | Some(whereOpt, child, [ innerExpr ], childSchema) ->
                 antiInSourceFromPeeled leftSchema leftExpr plan whereOpt child innerExpr childSchema
             | _ -> None

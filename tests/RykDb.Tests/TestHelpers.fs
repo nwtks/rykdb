@@ -937,7 +937,7 @@ let buildSstable (bloomFalsePositiveRate: float) (entries: SstEntry array) =
     let build () =
         use stream = new System.IO.MemoryStream()
 
-        SstableWriter.writeToWithCompression stream BlockCompression.None bloomFalsePositiveRate entries.Length entries
+        SstWriter.writeToWithCompression stream BlockCompression.None bloomFalsePositiveRate entries.Length entries
         |> Result.map (fun _ -> stream.ToArray())
 
     match protect build with

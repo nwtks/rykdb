@@ -33,7 +33,7 @@ type internal SstFooterInfo =
         MetadataChecksum: uint32
     }
 
-module internal SstableFooter =
+module internal SstFormat =
     /// SSTableファイルのマジック文字列。
     [<Literal>]
     let Magic = "RykDbSST"

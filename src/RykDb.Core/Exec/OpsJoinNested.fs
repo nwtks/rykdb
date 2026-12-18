@@ -129,7 +129,7 @@ module internal OpsJoinNested =
 
     /// 未一致の左行を右幅までNULLで埋める。
     let private spilledPaddedRowOf (ctx: NestedJoinContext) (leftRows: Row array) (i: int) =
-        OpsJoinShared.padWithNulls leftRows.[i] (nestedWidthOf ctx)
+        JoinKeyCodec.padWithNulls leftRows.[i] (nestedWidthOf ctx)
 
     let rec private spilledBlockLoad
         (ctx: NestedJoinContext)
@@ -139,7 +139,7 @@ module internal OpsJoinNested =
         (acc: Row list)
         (cur: Op)
         =
-        if acc.Length >= OpsJoinShared.SpilledBlockRows then
+        if acc.Length >= JoinKeyCodec.SpilledBlockRows then
             spilledBlockStart ctx isLeft spool resolve (List.rev acc |> List.toArray) cur
         else
             Op.compute (fun () ->
@@ -256,7 +256,7 @@ module internal OpsJoinNested =
     /// 右側は内側ループごとに先頭から引き直す。
     /// 一致が無い左行は捨て、ON句の評価が失敗したらクエリ全体をErrorで落とす。
     let innerJoin (ctx: NestedJoinContext) =
-        match OpsJoinShared.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.On ] with
+        match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.On ] with
         | Error e -> err e
         | Ok() ->
             Spill.spool ctx.Budget ctx.Right
@@ -293,7 +293,7 @@ module internal OpsJoinNested =
         if matched then
             leftJoinRows ctx resolve rightRows width lnext
         else
-            Op.emit (OpsJoinShared.padWithNulls lrow width) (leftJoinRows ctx resolve rightRows width lnext)
+            Op.emit (JoinKeyCodec.padWithNulls lrow width) (leftJoinRows ctx resolve rightRows width lnext)
 
     /// LEFT結合（左右とも配列）。
     let private leftJoinArrays (ctx: NestedJoinContext) (rightRows: Row array) =
@@ -310,7 +310,7 @@ module internal OpsJoinNested =
     /// 左の行に右が1行も無ければNULLで埋める。
     /// ON句の評価が失敗したらクエリ全体をErrorで落とす。
     let leftJoin (ctx: NestedJoinContext) =
-        match OpsJoinShared.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.On ] with
+        match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.On ] with
         | Error e -> err e
         | Ok() ->
             Spill.spool ctx.Budget ctx.Right
@@ -327,7 +327,7 @@ module internal OpsJoinNested =
             LeftKeys = ctx.LeftKeys
             RightSchema = ctx.RightSchema
             Residual = ctx.Residual
-            KeyFor = fun row -> Ok(OpsJoinShared.keyOf row ctx.LeftKeys)
+            KeyFor = fun row -> Ok(JoinKeyCodec.keyOf row ctx.LeftKeys)
             LookupRows = ctx.LookupRows
             LookupBatch = ctx.LookupBatch
             BatchSize = ctx.BatchSize
@@ -335,7 +335,7 @@ module internal OpsJoinNested =
 
     /// 索引入れ子ループの共通本体。
     let private indexedJoinWith (isLeft: bool) (ctx: IndexedJoinContext) =
-        match OpsJoinShared.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
+        match JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
         | Error e -> err e
         | Ok() -> ret (OpsJoinHash.joinProbe (indexedProbeOf isLeft ctx))
 

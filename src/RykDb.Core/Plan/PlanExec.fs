@@ -43,7 +43,7 @@ type internal ExecStep =
     | EvalNode of Logical * Schema * int option * Expr option
     | ApplyOp of Op
 
-module internal OptimizerExec =
+module internal PlanExec =
     /// ノードの出力行数を1増やす。
     let private bumpRowCount (counts: System.Collections.Generic.Dictionary<obj, int64>) (key: obj) =
         let current =
@@ -275,7 +275,7 @@ module internal OptimizerExec =
         keys
         |> List.map (fun k ->
             { k with
-                Expression = OptimizerJoinExec.adaptCorrelated root childSchema k.Expression
+                Expression = PlanExecJoin.adaptCorrelated root childSchema k.Expression
             })
 
     /// 射影項目の相関サブクエリへ行の写しを挟む。
@@ -283,7 +283,7 @@ module internal OptimizerExec =
         items
         |> List.map (fun i ->
             { i with
-                Expression = OptimizerJoinExec.adaptCorrelated root childSchema i.Expression
+                Expression = PlanExecJoin.adaptCorrelated root childSchema i.Expression
             })
 
     /// OFFSET / LIMIT をOpへ適用する。
@@ -321,7 +321,7 @@ module internal OptimizerExec =
         match node with
         | Logical.Join(kind, name, on, lTree, rTree) ->
             let frame, leftSchema =
-                OptimizerJoinFrames.buildJoinFrame ctx root memo inSchema node kind name on lTree rTree
+                PlanExecJoinFrames.buildJoinFrame ctx root memo inSchema node kind name on lTree rTree
 
             run ctx root memo (joinEvalFrameOf frame :: frames) (EvalNode(lTree, leftSchema, None, None))
         | Logical.SemiJoin(on, lTree, rTree)
@@ -329,12 +329,12 @@ module internal OptimizerExec =
             let isAnti = isAntiJoin node
 
             let frame, leftSchema =
-                OptimizerJoinFrames.buildSemiAntiFrame ctx root memo inSchema node isAnti on lTree rTree
+                PlanExecJoinFrames.buildSemiAntiFrame ctx root memo inSchema node isAnti on lTree rTree
 
             run ctx root memo (SemiJoinRightFrame frame :: frames) (EvalNode(lTree, leftSchema, None, None))
         | Logical.MarkJoin(markerName, whereOn, keyOn, nullKey, lTree, rTree) ->
             let frame, leftSchema =
-                OptimizerJoinFrames.buildMarkFrame
+                PlanExecJoinFrames.buildMarkFrame
                     ctx
                     root
                     memo
@@ -365,7 +365,7 @@ module internal OptimizerExec =
                 (SetOpFrame(kind, ctx, root, [], rest) :: frames)
                 (EvalNode(plan.Tree, plan.Input, None, None))
         | Logical.Scan(name, method) ->
-            match OptimizerJoinExec.execScan node ctx name method preFilter hint with
+            match PlanExecJoin.execScan node ctx name method preFilter hint with
             | Ok op -> run ctx root memo frames (ApplyOp(countOutput ctx node op))
             | Error e -> err e
         | Logical.Filter(p, child) ->
@@ -374,7 +374,7 @@ module internal OptimizerExec =
 
             match remainingExpr with
             | Some rest ->
-                let rest = OptimizerJoinExec.adaptCorrelated root childSchema rest
+                let rest = PlanExecJoin.adaptCorrelated root childSchema rest
 
                 run
                     ctx
@@ -474,13 +474,13 @@ module internal OptimizerExec =
             | Ok projected -> run ctx root memo rest (ApplyOp projected)
             | Error e -> err e
         | JoinIndexLeftFrame frame ->
-            match OptimizerJoinExec.execIndexJoin ctx frame op with
+            match PlanExecJoin.execIndexJoin ctx frame op with
             | Ok joined -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node joined))
             | Error e -> err e
         | JoinRightFrame frame ->
             run ctx root memo (JoinApplyFrame(frame, op) :: rest) (EvalNode(frame.Right, frame.RightSchema, None, None))
         | JoinApplyFrame(frame, leftOp) ->
-            match OptimizerJoinExec.execJoin ctx frame leftOp op with
+            match PlanExecJoin.execJoin ctx frame leftOp op with
             | Ok joined -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node joined))
             | Error e -> err e
         | SemiJoinRightFrame frame ->
@@ -491,7 +491,7 @@ module internal OptimizerExec =
                 (SemiJoinApplyFrame(frame, op) :: rest)
                 (EvalNode(frame.Right, frame.RightSchema, None, None))
         | SemiJoinApplyFrame(frame, leftOp) ->
-            match OptimizerJoinExec.execSemiAntiJoin ctx frame leftOp op with
+            match PlanExecJoin.execSemiAntiJoin ctx frame leftOp op with
             | Ok filtered -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node filtered))
             | Error e -> err e
         | MarkJoinRightFrame frame ->
@@ -502,7 +502,7 @@ module internal OptimizerExec =
                 (MarkJoinApplyFrame(frame, op) :: rest)
                 (EvalNode(frame.Right, frame.RightSchema, None, None))
         | MarkJoinApplyFrame(frame, leftOp) ->
-            match OptimizerJoinExec.execMarkJoin ctx frame leftOp op with
+            match PlanExecJoin.execMarkJoin ctx frame leftOp op with
             | Ok marked -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node marked))
             | Error e -> err e
         | SetOpFrame(kind, outerCtx, outerRoot, doneOps, []) ->
@@ -564,7 +564,7 @@ module internal OptimizerExec =
         (right: Logical)
         =
         let frame, _ =
-            OptimizerJoinFrames.buildJoinFrame baseCtx root memo inSchema node kind name on left right
+            PlanExecJoinFrames.buildJoinFrame baseCtx root memo inSchema node kind name on left right
 
         box node, box frame
 

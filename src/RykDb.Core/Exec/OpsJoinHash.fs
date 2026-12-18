@@ -58,11 +58,11 @@ module internal OpsJoinHash =
     /// 整数値のDECIMAL / REALはINTEGERへ、深夜UTCのTIMESTAMPはDATEへ寄せる。
     /// パーティション分割も同じ符号化を使うので、等しいキーは必ず同じパーティションに入る。
     let private encodeKey (floatKeys: bool array) (row: Row) (keys: int array) =
-        OpsJoinShared.encodeHashKey row keys floatKeys
+        JoinKeyCodec.encodeHashKey row keys floatKeys
 
     /// 左行を右幅までNULLで埋める。
     let private joinPadded (rightWidth: int) (lrow: Row) =
-        OpsJoinShared.padWithNulls lrow rightWidth
+        JoinKeyCodec.padWithNulls lrow rightWidth
 
     /// バッチlookupの結果を左行へ対応付ける（NULLキーや結果不足は空Op）。
     [<TailCall>]
@@ -81,7 +81,7 @@ module internal OpsJoinHash =
         | None ->
             Op.pull
                 (fun lrow lnext ->
-                    if OpsJoinShared.hasNullKey lrow ctx.LeftKeys then
+                    if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
                         if ctx.IsLeft then
                             OpStep.OpRow(joinPadded rightWidth lrow, joinProbeLoop ctx rightWidth resolve lnext)
                         else
@@ -173,7 +173,7 @@ module internal OpsJoinHash =
                 | OpStep.OpDone -> Op.next (flushProbeBatch ctx rightWidth resolve acc cur)
                 | OpStep.OpError e -> OpStep.OpError e
                 | OpStep.OpRow(lrow, lnext) ->
-                    if OpsJoinShared.hasNullKey lrow ctx.LeftKeys then
+                    if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
                         Op.next (joinProbeBatch ctx rightWidth resolve (remaining - 1) ((lrow, None) :: acc) lnext)
                     else
                         match ctx.KeyFor lrow with
@@ -202,7 +202,7 @@ module internal OpsJoinHash =
                 else
                     Op.next (next ())
             | OpStep.OpRow(rrow, rest) ->
-                match OpsJoinShared.residualMatches resolve lrow rrow ctx.Residual with
+                match JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual with
                 | DbErr e -> OpStep.OpError e
                 | DbOk false -> Op.next (joinProbeEmit ctx rightWidth resolve lrow next rest matched)
                 | DbOk true ->
@@ -219,9 +219,7 @@ module internal OpsJoinHash =
         let rightWidth = ctx.RightSchema.Columns.Length
 
         let resolve =
-            EvalPrepare.prepare
-                (Schema.concat ctx.LeftSchema ctx.RightSchema)
-                (OpsJoinShared.residualExprs ctx.Residual)
+            EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (JoinKeyCodec.residualExprs ctx.Residual)
 
         joinProbeLoop ctx rightWidth resolve ctx.Left
 
@@ -248,7 +246,7 @@ module internal OpsJoinHash =
 
     /// 右行1つをハッシュ表へ登録する。
     let private addRightRowOf (table: HashTable) (floatKeys: bool array) (rightKeys: int array) (rrow: Row) =
-        if OpsJoinShared.hasNullKey rrow rightKeys then
+        if JoinKeyCodec.hasNullKey rrow rightKeys then
             OkUnit
         else
             match encodeKey floatKeys rrow rightKeys with
@@ -661,7 +659,7 @@ module internal OpsJoinHash =
 
     /// ハッシュ結合の共通本体。`isLeft` だけがINNER / LEFTの差。
     let private hashJoinWith (isLeft: bool) (ctx: HashJoinContext) =
-        match OpsJoinShared.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
+        match JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
         | Error e -> err e
         | Ok() ->
             let run =
@@ -687,7 +685,7 @@ module internal OpsJoinHash =
     let rec private buildLeftProbe (ctx: HashJoinContext) (table: HashTable) (resolve: Prepared) (cur: Op) =
         Op.pull
             (fun rrow rnext ->
-                if OpsJoinShared.hasNullKey rrow ctx.RightKeys then
+                if JoinKeyCodec.hasNullKey rrow ctx.RightKeys then
                     Op.next (buildLeftProbe ctx table resolve rnext)
                 else
                     match encodeKey ctx.FloatKeys rrow ctx.RightKeys with
@@ -712,7 +710,7 @@ module internal OpsJoinHash =
             | OpStep.OpError e -> OpStep.OpError e
             | OpStep.OpDone -> Op.next (buildLeftProbe ctx table resolve rnext)
             | OpStep.OpRow(lrow, rest) ->
-                match OpsJoinShared.residualMatches resolve lrow rrow ctx.Residual with
+                match JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual with
                 | DbErr e -> OpStep.OpError e
                 | DbOk false -> Op.next (buildLeftEmit ctx table resolve rrow rnext rest)
                 | DbOk true -> OpStep.OpRow(Array.append lrow rrow, buildLeftEmit ctx table resolve rrow rnext rest))
@@ -721,9 +719,7 @@ module internal OpsJoinHash =
     /// 右行ごとに左の一致行を引き、`左行 ++ 右行` の順で返す（列順は通常のJOINと同じ）。
     let private joinProbeBuildLeft (ctx: HashJoinContext) (table: HashTable) =
         let resolve =
-            EvalPrepare.prepare
-                (Schema.concat ctx.LeftSchema ctx.RightSchema)
-                (OpsJoinShared.residualExprs ctx.Residual)
+            EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (JoinKeyCodec.residualExprs ctx.Residual)
 
         buildLeftProbe ctx table resolve ctx.Right
 
@@ -731,7 +727,7 @@ module internal OpsJoinHash =
     /// 左が小さい場合のメモリ使用量を右のサイズから切り離す。
     /// 左が上限を超えて退避したときは、右をbuildする通常の経路へフォールバックする。
     let innerJoinHashBuildLeft (ctx: HashJoinContext) =
-        match OpsJoinShared.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
+        match JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
         | Error e -> err e
         | Ok() ->
             Spill.spool ctx.Budget ctx.Left

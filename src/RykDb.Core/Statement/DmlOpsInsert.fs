@@ -39,7 +39,7 @@ module internal DmlOpsInsert =
         let unique = uniqueAccesses accesses
 
         {
-            BaseSlots = DmlOpsShared.baseSlotsOf ctx (unique |> List.map _.Index)
+            BaseSlots = DmlWriteGuards.baseSlotsOf ctx (unique |> List.map _.Index)
             Added = unique |> List.map (fun a -> a.Index.Name, Map.empty) |> Map.ofList
         }
 
@@ -383,7 +383,7 @@ module internal DmlOpsInsert =
         (txn: Transaction)
         (ctx: ExecContext)
         =
-        let pkMask = DmlOpsShared.primaryKeyMask schema
+        let pkMask = DmlWriteGuards.primaryKeyMask schema
         let pk = TableSchema.primaryKeyOf schema row
 
         KeyBuilder.ofValues pk
@@ -404,7 +404,7 @@ module internal DmlOpsInsert =
         result {
             do! TableSchema.validateRow schema row
             let next = Transaction.put (RowDml.tableSpace schema) key row txn
-            return! DmlOpsShared.applyAndCheckOf next accesses None (Some row)
+            return! DmlWriteGuards.applyAndCheckOf next accesses None (Some row)
         }
 
     /// 行を書き込み、その後の状態で子の外部キーを検査する。
@@ -423,7 +423,7 @@ module internal DmlOpsInsert =
                 |> Option.map (fun defn -> defn.Checks)
                 |> Option.defaultValue []
 
-            do! DmlOpsShared.checkConstraints checksExprs (Schema.ofTable schema.Name None schema) row
+            do! DmlWriteGuards.checkConstraints checksExprs (Schema.ofTable schema.Name None schema) row
             let! next = insertWithKeyPrepared pkBytes txn schema accesses row
             return! ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks row
         }
@@ -529,7 +529,7 @@ module internal DmlOpsInsert =
                 |> List.map (fun (i, e) -> evalConflictValue schema prepared existing i e |> Result.map (fun v -> i, v))
                 |> all
 
-            let newRow = DmlOpsShared.scatter existing.Length filled (fun i -> existing.[i])
+            let newRow = DmlWriteGuards.scatter existing.Length filled (fun i -> existing.[i])
             do! TableSchema.validateRow schema newRow
 
             let changedPk =
@@ -551,13 +551,13 @@ module internal DmlOpsInsert =
                     |> Option.map (fun defn -> defn.Checks)
                     |> Option.defaultValue []
 
-                do! DmlOpsShared.checkConstraints checksExprs targetSchema newRow
+                do! DmlWriteGuards.checkConstraints checksExprs targetSchema newRow
                 do! checkConflictUpdateUnique ctx schema accesses newRow txn
                 let! key = RowKey.primary schema newRow
                 let afterMain = Transaction.put (RowDml.tableSpace schema) key newRow txn
 
                 let! afterIdx =
-                    DmlOpsShared.applyAndCheckOf afterMain accesses (Some existing) (Some newRow)
+                    DmlWriteGuards.applyAndCheckOf afterMain accesses (Some existing) (Some newRow)
 
                 return! ForeignKey.checkChildRow ctx.Store ctx.Visible afterIdx schema checks newRow
         }
@@ -688,7 +688,7 @@ module internal DmlOpsInsert =
             err (insertWidthMismatch idxs values)
         else
             assembleGather schema idxs values [] (List.ofArray values) idxs
-            |> Result.map (fun filled -> DmlOpsShared.scatter schema.Columns.Length filled (fun i -> defaults.[i]))
+            |> Result.map (fun filled -> DmlWriteGuards.scatter schema.Columns.Length filled (fun i -> defaults.[i]))
 
     /// INSERTの値式を1つずつ評価して列順の配列へ集める再帰本体。
     [<TailCall>]

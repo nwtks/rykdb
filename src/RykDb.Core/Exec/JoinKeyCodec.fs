@@ -4,7 +4,7 @@
 
 namespace RykDb.Core
 
-module internal OpsJoinShared =
+module internal JoinKeyCodec =
 
     /// 退避した右を左ブロックごとに流すときの左ブロック行数。
     let SpilledBlockRows = 64

@@ -61,8 +61,8 @@ module Backup =
                 if actualSize <> expectedSize then
                     DbError.corruption "バックアップ: コピーしたSSTableのサイズが一致しません" |> err
                 else
-                    SstableReader.openPartial dst
-                    >>= fun info -> SstableReader.verifyBlocks info |> Result.map (fun _ -> actualSize)
+                    SstReader.openPartial dst
+                    >>= fun info -> SstReader.verifyBlocks info |> Result.map (fun _ -> actualSize)
 
     /// SSTableを先頭から順にコピーし、件数とバイト数を返す。
     [<TailCall>]

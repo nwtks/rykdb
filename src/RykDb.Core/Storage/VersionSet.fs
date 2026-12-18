@@ -55,7 +55,7 @@ module internal FileMetaData =
     let readInfo (dir: string) (f: FileMetaData) =
         match f.ReadInfo with
         | Some info -> ret info
-        | None -> SstableReader.openPartial (path dir f.FileNumber)
+        | None -> SstReader.openPartial (path dir f.FileNumber)
 
     /// 書き出し結果からSSTableのメタデータを組み立てる。
     let private ofChunk (dir: string) (fileNumber: FileNumber) (level: int) (info: SstWriteInfo) =
@@ -71,7 +71,7 @@ module internal FileMetaData =
                 Some
                     {
                         Path = path dir fileNumber
-                        FormatVersion = SstableFooter.CurrentVersion
+                        FormatVersion = SstFormat.CurrentVersion
                         Cache = None
                         Index = info.Index
                         MinKey = info.FirstKey
@@ -121,7 +121,7 @@ module internal FileMetaData =
                         System.IO.FileOptions.SequentialScan
                     )
 
-                SstableWriter.writeToWithCompression fs compression bloomFalsePositiveRate expectedEntries entries
+                SstWriter.writeToWithCompression fs compression bloomFalsePositiveRate expectedEntries entries
                 |> Result.map (fun info ->
                     fs.Flush true
                     info))

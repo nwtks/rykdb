@@ -4,53 +4,6 @@
 
 namespace RykDb.Core
 
-/// 文の実行結果。
-/// <remarks>
-/// コンストラクタは非公開。構築は `Empty` / `Create` / `Affected` / `OfRows` だけ。
-/// `Create` は復号済みの `LoadedRow` だけを受け取るので、 `SqlValue.Unloaded` を含む結果は型として作れない。
-/// </remarks>
-[<Sealed>]
-type StatementResult internal (rowsAffected: int, columns: string array, rows: Row array) =
-    static member Empty = StatementResult(0, [||], [||])
-
-    /// 更新・削除などの対象件数（SELECTでは行数）。
-    member _.RowsAffected = rowsAffected
-
-    /// 列名（行を持たない結果では空）。
-    member _.Columns = columns
-
-    /// 復号済みの行（`LoadedRow` で検証済み）。
-    member _.Rows = rows
-
-    member _.ToDisplayLines() =
-        if Array.isEmpty columns then
-            [ sprintf "(%d rows)" rowsAffected ]
-        else
-            let header = System.String.Join(" | ", columns)
-
-            let body =
-                rows
-                |> Array.map (Array.map SqlLiteral.toSqlLiteral >> String.concat ", " >> fun s -> "  " + s)
-
-            header :: System.String('-', header.Length) :: Array.toList body
-
-module internal StatementResult =
-    /// 復号済みの行から作る（結果行の正規の構築経路）。
-    let create (rowsAffected: int) (columns: string array) (rows: LoadedRow array) =
-        StatementResult(rowsAffected, columns, rows |> Array.map _.toArray)
-
-    /// 行を持たない結果（DML / DDL / バッチの集約）。
-    let affected (rowsAffected: int) =
-        StatementResult(rowsAffected, [||], [||])
-
-    /// 生の行から作る。復号済みかを検査する。
-    let ofRows (rowsAffected: int) (columns: string array) (rows: Row array) =
-        rows
-        |> Array.map LoadedRow.create
-        |> all
-        |> Result.map (fun loaded ->
-            StatementResult(rowsAffected, columns, loaded |> List.toArray |> Array.map _.toArray))
-
 /// SELECT結果の上限。
 /// `Int64.MaxValue` は無制限。0は1行も許さない。
 type internal ResultLimits =
@@ -89,70 +42,6 @@ type internal SelectStream =
         /// `Scope` の破棄とsnapshot登録の解除。複数回呼んでも安全。
         Cleanup: unit -> unit
     }
-
-/// 確定済み（commit済み）のDB状態。
-/// <remarks>
-/// 接続ローカルのtransactionを持たない。
-/// 「確定状態にtransactionが載っている」状態を型で作れないようにするため、
-/// transactionは `TxnState`、実行時の合成は `ExecState` に分ける。
-/// </remarks>
-type internal Committed =
-    {
-        Root: string
-        Store: RowStore
-        Catalog: Catalog
-        Manager: TransactionManager
-        /// WALのfsyncをSessionのグループコミットに任せるか。
-        DeferDurability: bool
-    }
-
-/// 接続ローカルのtransaction状態。
-/// <remarks>
-/// 確定状態（`Committed`）は `DatabaseHost` が共有し、ここには接続だけが持つ transactionを置く。
-///`Snapshot.SeqNo` はBEGIN時に固定されるので、実行のたびに最新のStoreへ載せ替えても
-/// 可視性（repeatable read）は変わらない。
-/// </remarks>
-type internal TxnState =
-    {
-        /// BEGIN時点のカタログ。transaction中はDDLが拒否されるので変化しない。
-        CatalogAtBegin: Catalog
-        /// 明示transaction。
-        Active: Transaction option
-        /// 未commitの変更を積んだtransaction。
-        Pending: Transaction option
-        /// 進行中transactionのActiveSnapshot登録のリース。
-        /// 接続（`Session`）がCloseされずにGCされた場合も、
-        /// 最後のリースが回収された時点で登録が外れる（`RegistrationLease`）。
-        Lease: RegistrationLease option
-        /// COMMIT前のDMLが触った行数と行数増減（小文字のテーブル名 -> (変更行数, 行数増減)）。
-        /// 接続ローカルに置くので、明示transactionでも文を跨いで残る。
-        /// COMMITで統計の `Changes` / `RowCount` に畳み込み、ROLLBACKで捨てる。
-        StatsDeltas: Map<string, int64 * int64>
-        /// 読み取り専用のtransaction（`BEGIN READ ONLY`）。
-        /// 書き込み・DDLを拒否し、`TransactionManager.Active` にも入らない。
-        ReadOnly: bool
-    }
-
-module internal TxnState =
-    /// transactionを持たない状態。
-    let None: TxnState =
-        {
-            CatalogAtBegin = Catalog.Empty
-            Active = None
-            Pending = None
-            Lease = None
-            StatsDeltas = Map.empty
-            ReadOnly = false
-        }
-
-    /// transaction中か。
-    let inTransaction (state: TxnState) = state.Active.IsSome
-
-    /// 現在のtransaction（未commitの変更を含む）。
-    let currentTxn (state: TxnState) =
-        match state.Pending with
-        | Some pending -> Some pending
-        | None -> state.Active
 
 /// 1回の文実行の入力（確定状態 + 接続ローカルのtransaction + 実行中の登録）。
 /// <remarks>

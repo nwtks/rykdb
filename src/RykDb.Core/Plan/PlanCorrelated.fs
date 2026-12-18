@@ -332,7 +332,7 @@ module internal PlanCorrelated =
 
     /// 計画を実行してOpを返す。
     let private execPlanOp (plan: PlannedQuery) =
-        OptimizerExec.exec plan.Context plan.Tree plan.Input
+        PlanExec.exec plan.Context plan.Tree plan.Input
 
     /// スカラーサブクエリの非相関実行に使う先頭行。
     /// 0行は `None`、2行以上は `ConstraintViolation`。

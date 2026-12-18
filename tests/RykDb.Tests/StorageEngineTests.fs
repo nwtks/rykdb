@@ -27,15 +27,11 @@ let private mkSst (dir: string) (num: int64) (level: int) (entries: Entry list) 
 let private patchSstable (dir: string) (fileNumber: FileNumber) (patch: byte array -> unit) =
     let path = FileMetaData.path dir fileNumber
     let data = System.IO.File.ReadAllBytes path
-    let footerStart = data.Length - SstableFooter.FooterSize
+    let footerStart = data.Length - SstFormat.FooterSize
 
     let readI64 offset =
         [ 0..7 ]
-        |> List.fold
-            (fun acc i ->
-                acc
-                ||| (int64 data.[data.Length - SstableFooter.FooterSize + offset + i] <<< i * 8))
-            0L
+        |> List.fold (fun acc i -> acc ||| (int64 data.[data.Length - SstFormat.FooterSize + offset + i] <<< i * 8)) 0L
 
     let writeU32 offset (value: uint32) =
         for i in 0..3 do
@@ -52,9 +48,9 @@ let private patchSstable (dir: string) (fileNumber: FileNumber) (patch: byte arr
     writeU32 76 metadataChecksum
 
     let footerChecksum =
-        Hashing.checksum (Array.sub data footerStart (SstableFooter.FooterSize - 4))
+        Hashing.checksum (Array.sub data footerStart (SstFormat.FooterSize - 4))
 
-    writeU32 (SstableFooter.FooterSize - 4) footerChecksum
+    writeU32 (SstFormat.FooterSize - 4) footerChecksum
 
     System.IO.File.WriteAllBytes(path, data)
 
@@ -72,7 +68,7 @@ let private twoFilesWithBrokenSecond (dir: string) =
     let f2 =
         mkSst dir 11L 0 [ Entry.put (intKey 3) 3UL (intRow 3); Entry.put (intKey 4) 4UL (intRow 4) ]
 
-    patchSstable dir 11L (fun data -> data.[data.Length - SstableFooter.FooterSize] <- 0x00uy)
+    patchSstable dir 11L (fun data -> data.[data.Length - SstFormat.FooterSize] <- 0x00uy)
 
     let f2 = { f2 with ReadInfo = None }
     f1, f2
@@ -170,7 +166,7 @@ let ``StorageEngine.getAtMasked: 壊れたブロックはCorruptionError`` () =
                 mkSst dir 10L 0 [ Entry.put (intKey 1) 1UL (intRow 1); Entry.put (intKey 2) 2UL (intRow 2) ]
 
             // ブロック末尾のチェックサムを壊す（Footerのチェックサムは合わせ直す）
-            let block = (ok (SstableReader.openPartial (FileMetaData.path dir 10L))).Index.[0]
+            let block = (ok (SstReader.openPartial (FileMetaData.path dir 10L))).Index.[0]
 
             patchSstable dir 10L (fun data ->
                 let at = block.Offset + block.Length - 4
@@ -403,7 +399,7 @@ let ``StorageEngine.getAtMasked / scanAtMasked: 必要なブロックだけを�
 
             // 2番目のブロックの内部を壊す（ブロックのチェックサムも合わなくなる）。
             let path = FileMetaData.path dir 10L
-            let reader = ok (SstableReader.openPartial path)
+            let reader = ok (SstReader.openPartial path)
             let block = reader.Index.[1]
             let data = System.IO.File.ReadAllBytes path
             data.[block.Offset + 2] <- data.[block.Offset + 2] ^^^ 0xFFuy
@@ -700,7 +696,7 @@ let ``StorageEngine.openDatabaseWith: 書き込み後に壊れたファイルは
     withDir "se-hydrate-corrupt" (fun dir ->
         let _f = mkSst dir 10L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
         // `ReadInfo` は書き込み時点の内容なので、後から壊してもopen中のhydrateで初めて検出する。
-        patchSstable dir 10L (fun data -> data.[data.Length - SstableFooter.FooterSize] <- 0x00uy)
+        patchSstable dir 10L (fun data -> data.[data.Length - SstFormat.FooterSize] <- 0x00uy)
         expectErrorKind ErrorKind.CorruptionError "再オープンで Footer の破損を検出する" (StorageEngine.openDatabaseWith None dir))
 
 [<Fact>]

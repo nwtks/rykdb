@@ -14,7 +14,7 @@ module internal DecorrelateMark =
 
     /// マーク結合の右側（内側の計画）を子ノードから組み立てる。
     let private markRightOf (info: CorrelatedPlanInfo) (child: Logical) (childSchema: Schema) =
-        DecorrelateShared.derivedRightOf info.Plan child childSchema
+        DecorrelateTypes.derivedRightOf info.Plan child childSchema
 
     /// マーク結合のWHERE述語（Filterが無ければTRUE）。
     let private markWhereOnOf =
@@ -32,13 +32,13 @@ module internal DecorrelateMark =
         (whereOn: Expr)
         =
         not (Expr.hasAnySubquery whereOn)
-        && DecorrelateShared.treeResolvable childSchema child
-        && wrappers |> List.forall (DecorrelateShared.exprResolvable childSchema)
-        && DecorrelateShared.exprResolvable (Schema.concat leftSchema childSchema) whereOn
+        && DecorrelateTypes.treeResolvable childSchema child
+        && wrappers |> List.forall (DecorrelateTypes.exprResolvable childSchema)
+        && DecorrelateTypes.exprResolvable (Schema.concat leftSchema childSchema) whereOn
 
     /// `EXISTS` のマーク結合素材。キー等値とNULL条件は持たない（2値）。
     let private markExistsSourceOf (leftSchema: Schema) (slot: int) (info: CorrelatedPlanInfo) =
-        match DecorrelateShared.peeledPlanOf info.Plan with
+        match DecorrelateTypes.peeledPlanOf info.Plan with
         | Some(whereOpt, child, wrappers, childSchema) ->
             let whereOn = markWhereOnOf whereOpt
 
@@ -69,12 +69,12 @@ module internal DecorrelateMark =
 
         not (Expr.hasAnySubquery innerKey)
         && not (whereConjuncts |> List.exists Expr.hasAnySubquery)
-        && DecorrelateShared.treeResolvable childSchema child
-        && DecorrelateShared.exprResolvable childSchema innerKey
-        && DecorrelateShared.exprResolvable leftSchema leftExpr
-        && DecorrelateShared.exprResolvable joined whereOn
-        && DecorrelateShared.exprResolvable joined keyOn
-        && DecorrelateShared.exprResolvable joined nullKey
+        && DecorrelateTypes.treeResolvable childSchema child
+        && DecorrelateTypes.exprResolvable childSchema innerKey
+        && DecorrelateTypes.exprResolvable leftSchema leftExpr
+        && DecorrelateTypes.exprResolvable joined whereOn
+        && DecorrelateTypes.exprResolvable joined keyOn
+        && DecorrelateTypes.exprResolvable joined nullKey
 
     /// 剥がした計画からINのマーク結合素材を作る。
     let private markInSourceFromPeeled
@@ -104,7 +104,7 @@ module internal DecorrelateMark =
     /// `IN` のマーク結合素材。
     /// キー等値とNULL条件を持つ（3値）。
     let private markInSourceOf (leftSchema: Schema) (slot: int) (info: CorrelatedPlanInfo) =
-        match info.Left, DecorrelateShared.peeledPlanOf info.Plan with
+        match info.Left, DecorrelateTypes.peeledPlanOf info.Plan with
         | Some leftExpr, Some(whereOpt, child, [ innerKey ], childSchema) ->
             markInSourceFromPeeled leftSchema slot info leftExpr whereOpt child innerKey childSchema
         | _ -> None

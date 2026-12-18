@@ -115,7 +115,7 @@ module internal DmlOpsDelete =
         (ctx: ExecContext)
         =
         result {
-            let targetSchema = DmlOpsShared.targetSchemaOf schema
+            let targetSchema = DmlWriteGuards.targetSchemaOf schema
             let resolve = EvalPrepare.prepare targetSchema (Option.toList evalWhere)
             do! EvalPrepare.checkPrepared resolve
             do! checkDeleteTypes targetSchema where qualifiedWhere
@@ -144,9 +144,10 @@ module internal DmlOpsDelete =
             | DbErr e -> err e
             | DbOk false -> collectDeleteRow acc bytes next limitBytes matched
             | DbOk true ->
-                let bytes = bytes + DmlOpsShared.rowByteCount row + DmlOpsShared.RowOverheadBytes
+                let bytes =
+                    bytes + DmlWriteGuards.rowByteCount row + DmlWriteGuards.RowOverheadBytes
 
-                match DmlOpsShared.checkRowLimit "DELETE" limitBytes bytes with
+                match DmlWriteGuards.checkRowLimit "DELETE" limitBytes bytes with
                 | Error e -> err e
                 | Ok() -> collectDeleteRow (row :: acc) bytes next limitBytes matched
 
@@ -171,7 +172,7 @@ module internal DmlOpsDelete =
         result {
             let! key = RowKey.primary schema oldRow
             let next = removeMainRowOf schema key txn
-            return! DmlOpsShared.applyAndCheckOf next accesses (Some oldRow) None
+            return! DmlWriteGuards.applyAndCheckOf next accesses (Some oldRow) None
         }
 
     /// 収集した行をtombstoneで削除する。
@@ -187,7 +188,7 @@ module internal DmlOpsDelete =
                 result {
                     let! key = RowKey.primary child row
                     let afterMain = Transaction.remove (RowDml.tableSpace child) key current
-                    return! DmlOpsShared.applyAndCheckOf afterMain accesses (Some row) None
+                    return! DmlWriteGuards.applyAndCheckOf afterMain accesses (Some row) None
                 })
             txn
 
@@ -213,10 +214,10 @@ module internal DmlOpsDelete =
                 |> Option.map (fun defn -> defn.Checks)
                 |> Option.defaultValue []
 
-            do! DmlOpsShared.checkConstraints checksExprs (Schema.ofTable child.Name None child) values
+            do! DmlWriteGuards.checkConstraints checksExprs (Schema.ofTable child.Name None child) values
             let! key = RowKey.primary child values
             let afterMain = Transaction.put (RowDml.tableSpace child) key values txn
-            return! DmlOpsShared.applyAndCheckOf afterMain accesses (Some row) (Some values)
+            return! DmlWriteGuards.applyAndCheckOf afterMain accesses (Some row) (Some values)
         }
 
     /// CASCADE / SET NULLの1検査を適用する（CASCADEは子の処理タスクを返す）。
@@ -335,7 +336,7 @@ module internal DmlOpsDelete =
 
             let! rows =
                 collectDeleteRows ctx.Txn.LimitBytes mask scan (fun row ->
-                    DmlOpsShared.matchesWhere resolve row evalWhere)
+                    DmlWriteGuards.matchesWhere resolve row evalWhere)
 
             return! finishDelete schema accesses checks rows ctx
         }

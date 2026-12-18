@@ -4,7 +4,7 @@
 
 namespace RykDb.Core
 
-module internal OptimizerJoinFrames =
+module internal PlanExecJoinFrames =
     /// セミ/アンチ結合の実行フレームのレコードを組み立てる。
     let private makeSemiAntiFrame
         (node: Logical)
@@ -42,7 +42,7 @@ module internal OptimizerJoinFrames =
 
     /// ONの相関サブクエリを結合後スキーマへ詰め替える。
     let private adaptedOnOf (root: Schema) (leftSchema: Schema) (rightSchema: Schema) (on: Expr) =
-        OptimizerJoinExec.adaptCorrelated root (Schema.concat leftSchema rightSchema) on
+        PlanExecJoin.adaptCorrelated root (Schema.concat leftSchema rightSchema) on
 
     /// セミ/アンチ結合の実行フレームを組み立てる。
     /// 右は派生テーブル（decorrelationが作る）を想定し、マージ結合はハッシュ結合へ落とす。
@@ -64,7 +64,7 @@ module internal OptimizerJoinFrames =
 
     /// Expr option の相関サブクエリへ行の写しを挟む。
     let private adaptExprOption (root: Schema) (joined: Schema) (e: Expr option) =
-        e |> Option.map (OptimizerJoinExec.adaptCorrelated root joined)
+        e |> Option.map (PlanExecJoin.adaptCorrelated root joined)
 
     /// JoinKeysの残差を実行時の列並びへ詰め替える。
     let private adaptJoinKeys (root: Schema) (joined: Schema) (keys: JoinKeys option) =
@@ -83,7 +83,7 @@ module internal OptimizerJoinFrames =
         (nullKey: Expr option)
         (keys: JoinKeys option)
         =
-        let whereOn = OptimizerJoinExec.adaptCorrelated root joined whereOn
+        let whereOn = PlanExecJoin.adaptCorrelated root joined whereOn
         let keyOn = adaptExprOption root joined keyOn
         let nullKey = adaptExprOption root joined nullKey
         let keys = adaptJoinKeys root joined keys
@@ -224,7 +224,7 @@ module internal OptimizerJoinFrames =
 
     /// 結合のONとキー残差を、実行時の列並びへ詰め替える。
     let private adaptJoinInputs (root: Schema) (evalSchema: Schema) (on: Expr) (keys: JoinKeys option) =
-        let on = OptimizerJoinExec.adaptCorrelated root evalSchema on
+        let on = PlanExecJoin.adaptCorrelated root evalSchema on
         let keys = adaptJoinKeys root evalSchema keys
         on, keys
 

@@ -6239,7 +6239,7 @@ let ``SqlReference: 貪欲な結合順でもDPと同じ結果になる`` () =
 
         let run plan =
             try
-                let op = ok (OptimizerExec.exec plan.Context plan.Tree plan.Input)
+                let op = ok (PlanExec.exec plan.Context plan.Tree plan.Input)
 
                 (op |> Op.toArray |> ok)
                 |> Array.map (Array.map SqlLiteral.toSqlLiteral >> String.concat ",")
@@ -6274,7 +6274,7 @@ let ``SqlReference: bushy計画でもDPと同じ結果になる`` () =
 
         let run plan =
             try
-                let op = ok (OptimizerExec.exec plan.Context plan.Tree plan.Input)
+                let op = ok (PlanExec.exec plan.Context plan.Tree plan.Input)
 
                 (op |> Op.toArray |> ok)
                 |> Array.map (Array.map SqlLiteral.toSqlLiteral >> String.concat ",")
@@ -6383,7 +6383,7 @@ let ``SqlReference: bushy計画でも区間外を参照するWHEREが使える``
         Assert.True(hasBushyJoin plan.Tree, sprintf "%A" plan.Tree)
 
         try
-            let op = ok (OptimizerExec.exec plan.Context plan.Tree plan.Input)
+            let op = ok (PlanExec.exec plan.Context plan.Tree plan.Input)
 
             let rows =
                 (op |> Op.toArray |> ok)

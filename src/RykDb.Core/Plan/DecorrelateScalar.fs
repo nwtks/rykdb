@@ -47,7 +47,7 @@ module internal DecorrelateScalar =
         function
         | Expr.Binary(BinaryOp.Eq, a, b) ->
             match
-                DecorrelateShared.sideOf childSchema leftSchema a, DecorrelateShared.sideOf childSchema leftSchema b
+                DecorrelateTypes.sideOf childSchema leftSchema a, DecorrelateTypes.sideOf childSchema leftSchema b
             with
             | Some ExprSide.ExprInner, Some ExprSide.ExprOuter -> Some(a, b)
             | Some ExprSide.ExprOuter, Some ExprSide.ExprInner -> Some(b, a)
@@ -79,16 +79,16 @@ module internal DecorrelateScalar =
     /// 直積に落とさないようにする（外側のキー側の NDV は使える）。
     let private corrKeyColumn (slot: int) (childSchema: Schema) (innerKey: Expr) =
         {
-            Name = DecorrelateShared.scalarKeyColumnName slot
-            Qualifier = Some DecorrelateShared.ScalarPrefix
+            Name = DecorrelateTypes.scalarKeyColumnName slot
+            Qualifier = Some DecorrelateTypes.ScalarPrefix
             DataType = columnTypeOf childSchema innerKey
         }
 
     /// スカラー相関集約の集約値列。
     let private corrValColumn (slot: int) (childSchema: Schema) (arg: Expr) (f: AggFunc) =
         {
-            Name = DecorrelateShared.scalarValueColumnName slot
-            Qualifier = Some DecorrelateShared.ScalarPrefix
+            Name = DecorrelateTypes.scalarValueColumnName slot
+            Qualifier = Some DecorrelateTypes.ScalarPrefix
             DataType = aggregateResultType (columnTypeOf childSchema arg) f
         }
 
@@ -129,18 +129,18 @@ module internal DecorrelateScalar =
         let output = scalarAggregateSchema slot childSchema innerKey arg f
         let innerTree = innerTreeOf others child
         let aggNode = Logical.Aggregate([ innerKey ], [ aggSpec ], innerTree)
-        DecorrelateShared.derivedRightOf plan aggNode output
+        DecorrelateTypes.derivedRightOf plan aggNode output
 
     /// 残り述語がすべて内側か。
     let private othersInnerOf (childSchema: Schema) (leftSchema: Schema) (others: Expr list) =
         others
-        |> List.forall (fun c -> DecorrelateShared.sideOf childSchema leftSchema c = Some ExprSide.ExprInner)
+        |> List.forall (fun c -> DecorrelateTypes.sideOf childSchema leftSchema c = Some ExprSide.ExprInner)
 
     /// 集約引数の側（STARは内側）。
     let private argSideOf (childSchema: Schema) (leftSchema: Schema) =
         function
         | Expr.Star -> Some ExprSide.ExprInner
-        | arg -> DecorrelateShared.sideOf childSchema leftSchema arg
+        | arg -> DecorrelateTypes.sideOf childSchema leftSchema arg
 
     /// スカラー相関集約の置換が安全か
     /// （残り述語・集約引数・木・外側キーが解決できるか）。
@@ -154,23 +154,23 @@ module internal DecorrelateScalar =
         =
         othersInnerOf childSchema leftSchema others
         && argSideOf childSchema leftSchema arg = Some ExprSide.ExprInner
-        && DecorrelateShared.treeResolvable childSchema child
-        && DecorrelateShared.exprResolvable leftSchema outerKey
+        && DecorrelateTypes.treeResolvable childSchema child
+        && DecorrelateTypes.exprResolvable leftSchema outerKey
 
     /// スカラー相関集約のONと値列参照を作る。
     let private scalarRefsOf (slot: int) (outerKey: Expr) =
         let keyRef =
             Expr.Column
                 {
-                    Qualifier = Some DecorrelateShared.ScalarPrefix
-                    Name = DecorrelateShared.scalarKeyColumnName slot
+                    Qualifier = Some DecorrelateTypes.ScalarPrefix
+                    Name = DecorrelateTypes.scalarKeyColumnName slot
                 }
 
         let valueRef =
             Expr.Column
                 {
-                    Qualifier = Some DecorrelateShared.ScalarPrefix
-                    Name = DecorrelateShared.scalarValueColumnName slot
+                    Qualifier = Some DecorrelateTypes.ScalarPrefix
+                    Name = DecorrelateTypes.scalarValueColumnName slot
                 }
 
         Expr.Binary(BinaryOp.Eq, outerKey, keyRef), valueRef
@@ -208,9 +208,9 @@ module internal DecorrelateScalar =
 
     /// スカラー相関集約の計画から置換素材を作る。
     let private scalarSourceFromPlan (leftSchema: Schema) (slot: int) (plan: PlannedQuery) =
-        match DecorrelateShared.peelToAggregate plan.Tree with
+        match DecorrelateTypes.peelToAggregate plan.Tree with
         | Some([], [ f, star, distinct, arg ], aggChild) ->
-            match DecorrelateShared.peelNode [] aggChild with
+            match DecorrelateTypes.peelNode [] aggChild with
             | Some(whereOpt, child, wrappers) when wrappers.IsEmpty ->
                 scalarSourceFromPeeled leftSchema slot plan whereOpt child f star distinct arg
             | _ -> None

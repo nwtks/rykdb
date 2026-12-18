@@ -105,7 +105,7 @@ module internal OpsJoinSemiAnti =
         (acc: Row list)
         (cur: Op)
         =
-        if acc.Length >= OpsJoinShared.SpilledBlockRows then
+        if acc.Length >= JoinKeyCodec.SpilledBlockRows then
             semiBlockStart ctx spool resolve (List.rev acc |> List.toArray) cur
         else
             Op.compute (fun () ->
@@ -198,7 +198,7 @@ module internal OpsJoinSemiAnti =
         (rightKeys: int array)
         (rrow: Row)
         =
-        if OpsJoinShared.hasNullKey rrow rightKeys then
+        if JoinKeyCodec.hasNullKey rrow rightKeys then
             OkUnit
         else
             match encode rrow rightKeys with
@@ -270,7 +270,7 @@ module internal OpsJoinSemiAnti =
     /// セミ/アンチ結合（入れ子ループ）。
     /// 右は先頭から引き直す。メモリに載らない右はブロック単位で流す。
     let semiJoin (ctx: SemiJoinContext) =
-        match OpsJoinShared.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.On ] with
+        match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.On ] with
         | Error e -> err e
         | Ok() ->
             Spill.spool ctx.Budget ctx.Right
@@ -280,7 +280,7 @@ module internal OpsJoinSemiAnti =
 
     /// ハッシュ候補の残差を評価する。
     let private semiHashMatchOf (ctx: SemiHashContext) (resolve: Prepared) (lrow: Row) (rrow: Row) =
-        OpsJoinShared.residualMatches resolve lrow rrow ctx.Residual
+        JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual
 
     /// キー一致の候補を1つずつ残差で確かめる。
     /// 自己再帰は `Op.next` の引数なので末尾ではない（候補はバケット内だけ）。
@@ -322,10 +322,10 @@ module internal OpsJoinSemiAnti =
     and private semiHashRows (ctx: SemiHashContext) (table: HashTable) (resolve: Prepared) (cur: Op) =
         Op.pull
             (fun lrow lnext ->
-                if OpsJoinShared.hasNullKey lrow ctx.LeftKeys then
+                if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
                     semiHashResult ctx table resolve false lrow lnext
                 else
-                    match OpsJoinShared.encodeNormalizedKey lrow ctx.LeftKeys with
+                    match JoinKeyCodec.encodeNormalizedKey lrow ctx.LeftKeys with
                     | Error e -> OpStep.OpError e
                     | Ok key ->
                         match table.TryGetValue key with
@@ -335,11 +335,11 @@ module internal OpsJoinSemiAnti =
 
     /// ハッシュ版の残差評価器を準備する。
     let private semiHashResolveOf (ctx: SemiHashContext) =
-        EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (OpsJoinShared.residualExprs ctx.Residual)
+        EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (JoinKeyCodec.residualExprs ctx.Residual)
 
     /// メモリ上の右でハッシュprobeする。
     let private semiHashMemoryOf (ctx: SemiHashContext) (rightRows: Row array) =
-        semiHashBuild OpsJoinShared.encodeNormalizedKey rightRows ctx.RightKeys
+        semiHashBuild JoinKeyCodec.encodeNormalizedKey rightRows ctx.RightKeys
         |> Result.map (fun table -> semiHashRows ctx table (semiHashResolveOf ctx) ctx.Left)
 
     /// ハッシュ版から入れ子ループ版の引数を作る。
@@ -362,7 +362,7 @@ module internal OpsJoinSemiAnti =
     /// セミ/アンチ結合（ハッシュ結合。右をbuildする）。
     /// 右が退避した場合はハッシュ表を作れないので、ブロック単位の入れ子ループへ落とす。
     let semiJoinHash (ctx: SemiHashContext) =
-        match OpsJoinShared.checkExprs ctx.LeftSchema ctx.RightSchema (OpsJoinShared.residualExprs ctx.Residual) with
+        match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema (JoinKeyCodec.residualExprs ctx.Residual) with
         | Error e -> err e
         | Ok() ->
             Spill.spool ctx.Budget ctx.Right
@@ -377,7 +377,7 @@ module internal OpsJoinSemiAnti =
             | OpStep.OpError e -> OpStep.OpError e
             | OpStep.OpDone -> semiIndexedResult ctx resolve false lrow lnext
             | OpStep.OpRow(rrow, rest) ->
-                match OpsJoinShared.residualMatches resolve lrow rrow ctx.Residual with
+                match JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual with
                 | DbErr e -> OpStep.OpError e
                 | DbOk true -> semiIndexedResult ctx resolve true lrow lnext
                 | DbOk false -> Op.next (semiIndexedProbe ctx resolve lrow lnext rest))
@@ -401,21 +401,21 @@ module internal OpsJoinSemiAnti =
     and private semiIndexedLoop (ctx: SemiIndexedContext) (resolve: Prepared) (cur: Op) =
         Op.pull
             (fun lrow lnext ->
-                if OpsJoinShared.hasNullKey lrow ctx.LeftKeys then
+                if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
                     semiIndexedResult ctx resolve false lrow lnext
                 else
-                    match ctx.LookupRows(OpsJoinShared.keyOf lrow ctx.LeftKeys) with
+                    match ctx.LookupRows(JoinKeyCodec.keyOf lrow ctx.LeftKeys) with
                     | Error e -> OpStep.OpError e
                     | Ok rows -> Op.next (semiIndexedProbe ctx resolve lrow lnext rows))
             cur
 
     /// 索引版の残差評価器を準備する。
     let private semiIndexedResolveOf (ctx: SemiIndexedContext) =
-        EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (OpsJoinShared.residualExprs ctx.Residual)
+        EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (JoinKeyCodec.residualExprs ctx.Residual)
 
     /// セミ/アンチ結合（インデックス入れ子ループ）。
     /// 右は索引 / 主キーで引き、一致が1行見つかった時点で残りを読まない。
     let semiJoinIndexed (ctx: SemiIndexedContext) =
-        match OpsJoinShared.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
+        match JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
         | Error e -> err e
         | Ok() -> ret (semiIndexedLoop ctx (semiIndexedResolveOf ctx) ctx.Left)

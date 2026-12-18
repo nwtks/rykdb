@@ -51,7 +51,7 @@ let ``OptimizerExec.exec: 右が結合の部分木（bushy）でも実行でき�
 
         let rows =
             try
-                let op = ok (OptimizerExec.exec plan.Context tree plan.Input)
+                let op = ok (PlanExec.exec plan.Context tree plan.Input)
                 ok (Op.toArray op) |> Array.map (fun row -> asInt row.[0])
             finally
                 plan.Context.Scope.DisposeAll()
@@ -72,7 +72,7 @@ let ``OptimizerExec.exec: RangeScanは主キー範囲の走査として実行で
                 ScanMethod.RangeScan("ix_people_age", [| SqlValue.Int 1L |], Some [| SqlValue.Int 9L |])
             )
 
-        let rows = ok (Op.toArray (ok (OptimizerExec.exec ctx tree schema)))
+        let rows = ok (Op.toArray (ok (PlanExec.exec ctx tree schema)))
         Assert.Empty rows)
 
 [<Fact>]
@@ -91,7 +91,7 @@ let ``OptimizerExec.exec: Join右側のスキーマが引けなくても空ス�
                 Logical.Scan("people", ScanMethod.SeqScan)
             )
 
-        let rows = ok (Op.toArray (ok (OptimizerExec.exec ctx tree schema)))
+        let rows = ok (Op.toArray (ok (PlanExec.exec ctx tree schema)))
         Assert.Empty rows)
 
 [<Fact>]
@@ -121,8 +121,7 @@ let ``OptimizerExec.exec: Filterの下のラッパーを透過する`` () =
             ]
 
         for w in wrappers do
-            let rows =
-                ok (Op.toArray (ok (OptimizerExec.exec ctx (Logical.Filter(p, w)) schema)))
+            let rows = ok (Op.toArray (ok (PlanExec.exec ctx (Logical.Filter(p, w)) schema)))
 
             Assert.Empty rows)
 
@@ -147,11 +146,9 @@ let ``OptimizerExec.exec: 列マスクを1回だけ求め、execは再利用す�
                 |> Array.map (fun r -> r |> Array.map SqlLiteral.toSqlLiteral |> String.concat ",")
                 |> String.concat "|"
 
-            let first =
-                ok (Op.toArray (ok (OptimizerExec.exec plan.Context plan.Tree plan.Input)))
+            let first = ok (Op.toArray (ok (PlanExec.exec plan.Context plan.Tree plan.Input)))
 
-            let second =
-                ok (Op.toArray (ok (OptimizerExec.exec plan.Context plan.Tree plan.Input)))
+            let second = ok (Op.toArray (ok (PlanExec.exec plan.Context plan.Tree plan.Input)))
 
             Assert.Equal<string>(textOf first, textOf second)
             Assert.Equal<int>(2, first.Length)
@@ -179,11 +176,9 @@ let ``OptimizerExec.exec: 結合プランも計画時に決めて再利用する
                 |> Array.map (fun r -> r |> Array.map SqlLiteral.toSqlLiteral |> String.concat ",")
                 |> String.concat "|"
 
-            let first =
-                ok (Op.toArray (ok (OptimizerExec.exec plan.Context plan.Tree plan.Input)))
+            let first = ok (Op.toArray (ok (PlanExec.exec plan.Context plan.Tree plan.Input)))
 
-            let second =
-                ok (Op.toArray (ok (OptimizerExec.exec plan.Context plan.Tree plan.Input)))
+            let second = ok (Op.toArray (ok (PlanExec.exec plan.Context plan.Tree plan.Input)))
 
             Assert.Equal<string>(textOf first, textOf second)
             Assert.Equal<int>(2, first.Length)
@@ -206,7 +201,7 @@ let ``OptimizerExec.exec: Joinの左右でエラーになった木はErrorを返
                 Logical.Scan("people", ScanMethod.SeqScan)
             )
 
-        expectError "左部分木の失敗が伝播していません" (OptimizerExec.exec ctx badLeft schema)
+        expectError "左部分木の失敗が伝播していません" (PlanExec.exec ctx badLeft schema)
 
         // 右部分木の実行が失敗する（unwindのError経路）
         let badRight =
@@ -218,7 +213,7 @@ let ``OptimizerExec.exec: Joinの左右でエラーになった木はErrorを返
                 Logical.Scan("missing", ScanMethod.SeqScan)
             )
 
-        expectError "右部分木の失敗が伝播していません" (OptimizerExec.exec ctx badRight schema)
+        expectError "右部分木の失敗が伝播していません" (PlanExec.exec ctx badRight schema)
 
         // 右部分木のmaterializeが失敗する（join実行時のError経路）。
         // 行があるValuesにできない式を評価させる（行が無いと評価されない）。
@@ -228,7 +223,7 @@ let ``OptimizerExec.exec: Joinの左右でエラーになった木はErrorを返
         let badJoin =
             Logical.Join(JoinKind.Inner, "people", on, Logical.Scan("people", ScanMethod.SeqScan), failingRight)
 
-        expectError "右の評価失敗が join で伝播していません" (OptimizerExec.exec ctx badJoin schema))
+        expectError "右の評価失敗が join で伝播していません" (PlanExec.exec ctx badJoin schema))
 
 [<Fact>]
 let ``末尾再帰: 50000段の論理木でも列マスクを求められる`` () =
@@ -241,4 +236,4 @@ let ``末尾再帰: 50000段の論理木でも列マスクを求められる`` (
 
         // scanNeedsMasksが明示スタックで深い木をたどること。
         // 行の取り出しはOpの深さに比例するため行わず、演算子の組み立てまでを確かめる。
-        ok (OptimizerExec.exec ctx tree Schema.Empty) |> ignore)
+        ok (PlanExec.exec ctx tree Schema.Empty) |> ignore)

@@ -256,7 +256,7 @@ module internal StorageEngine =
     /// compactionはキー・SeqNo・削除タグしか見ないので、値は復号せずスライスのまま渡す。
     let openScan (dir: string) (f: FileMetaData) =
         FileMetaData.readInfo dir f
-        >>= fun info -> ret (SstableReader.rangeScanPartialRaw [||] 0 info)
+        >>= fun info -> ret (SstReader.rangeScanPartialRaw [||] 0 info)
 
     /// ファイルの読み取り用メタデータを引き、キャッシュを紐づける。
     let private readInfoIn (f: FileMetaData) (engine: StorageEngine) =
@@ -274,7 +274,7 @@ module internal StorageEngine =
         (engine: StorageEngine)
         (f: FileMetaData)
         =
-        readInfoIn f engine >>= SstableReader.lookupMasked key mask visible
+        readInfoIn f engine >>= SstReader.lookupMasked key mask visible
 
     /// 列マスク付きポイントルックアップのファイル走査本体。
     [<TailCall>]
@@ -349,7 +349,7 @@ module internal StorageEngine =
 
                     readInfoIn f engine
                     >>= fun info ->
-                        SstableReader.lookupManyMasked batchKeys mask visible info
+                        SstReader.lookupManyMasked batchKeys mask visible info
                         >>= fun found ->
                             List.zip entries (found |> Array.toList)
                             |> List.fold
@@ -650,7 +650,7 @@ module internal StorageEngine =
     /// compaction用にファイルの部分読みスキャンを開く（キャッシュは使わない）。
     let private scanOfFile (engine: StorageEngine) (f: FileMetaData) =
         FileMetaData.readInfo engine.Dir f
-        >>= fun info -> ret (SstableReader.rangeScanPartialRaw [||] 0 info)
+        >>= fun info -> ret (SstReader.rangeScanPartialRaw [||] 0 info)
 
     /// 追加されたファイルの最大番号の次を返す。
     let private nextFileNumberAfter (version: Version) (result: CompactionResult) =
@@ -918,7 +918,7 @@ module internal StorageEngine =
     let private verifyFile (engine: StorageEngine) (f: FileMetaData) =
         let inFile = withFileNumber f.FileNumber
 
-        SstableReader.openPartial (FileMetaData.path engine.Dir f.FileNumber)
+        SstReader.openPartial (FileMetaData.path engine.Dir f.FileNumber)
         |> Result.mapError inFile
         >>= fun info ->
             if info.EntryCount <> f.EntryCount then
@@ -931,7 +931,7 @@ module internal StorageEngine =
             then
                 DbError.corruption "MANIFESTのキー範囲とファイルが一致しません" |> inFile |> err
             else
-                SstableReader.verifyBlocks info
+                SstReader.verifyBlocks info
                 |> Result.mapError inFile
                 |> Result.map (fun stats -> stats.BlocksChecked, stats.EntriesChecked)
 
