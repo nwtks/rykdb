@@ -11,62 +11,6 @@
 
 namespace RykDb.Core
 
-/// レベルごとの容量上限（バイト）。
-type internal CompactionOptions =
-    {
-        /// 各レベルの上限。L1からL6まで10倍ずつ。
-        MaxLevelBytes: int64 array
-        /// L0のファイル数がこの数以上になったらL0 → L1のcompactionを行う
-        L0CompactionTrigger: int
-        /// 1回のcompactionでseedとするファイル数の目安（重なり閉包により超えうる）
-        MaxInputFiles: int
-        /// 出力SSTableファイルの目標バイト数（概算値で近似するため厳密ではない）
-        OutputFileTargetBytes: int64
-        /// このレベル以下（最下位側）へ降ろすcompactionでtombstoneを消すか（既定値 = 最下位）
-        /// <remarks>
-        /// 最下位以外を指定すると、上位レベルに残る旧版を確認せずにtombstoneを落としてデータが復活し得る
-        /// （LevelDBのIsBaseLevelForKey相当の検査がないため）。
-        /// 変更する場合は入力選択に上位レベルの重なり検査を追加すること。
-        /// </remarks>
-        DropTombstonesBelowLevel: int
-        /// Bloom filterの誤検出率
-        BloomFalsePositiveRate: float
-    }
-
-module internal CompactionOptions =
-    /// L0からL1へcompactionするファイル数の既定値。
-    [<Literal>]
-    let private DefaultL0CompactionTrigger = 4
-
-    /// 1回のcompactionでseedとするファイル数の既定値。
-    [<Literal>]
-    let private DefaultMaxInputFiles = 32
-
-    /// 既定値。
-    /// L0はファイル数がL0CompactionTriggerに達したらL1へcompactionする。
-    let Defaults =
-        let mib = 1024L * 1024L
-
-        let limits =
-            [|
-                0L
-                10L * mib
-                100L * mib
-                1024L * mib
-                10240L * mib
-                102400L * mib
-                1048576L * mib
-            |]
-
-        {
-            MaxLevelBytes = limits
-            L0CompactionTrigger = DefaultL0CompactionTrigger
-            MaxInputFiles = DefaultMaxInputFiles
-            OutputFileTargetBytes = 4L * mib
-            DropTombstonesBelowLevel = Levels.Max
-            BloomFalsePositiveRate = BloomFilter.DefaultFalsePositiveRate
-        }
-
 /// compaction 1回の結果。
 type internal CompactionResult =
     {
@@ -80,81 +24,8 @@ type internal CompactionResult =
         DroppedTombstones: int
     }
 
-/// 並列compaction用の1ジョブ。
-type internal CompactionJob =
-    {
-        Level: int
-        OutputLevel: int
-        Inputs: FileMetaData list
-    }
-
 module internal Compaction =
-    /// L0の超過度（ファイル数）。
-    let private l0ExcessRatio (options: CompactionOptions) (count: int) =
-        let trigger = options.L0CompactionTrigger
-
-        if trigger <= 0 then
-            if count = 0 then 0.0 else System.Double.PositiveInfinity
-        else
-            float count / float trigger
-
-    /// L1以降の超過度（バイト数）。
-    let private levelExcessRatio (options: CompactionOptions) (level: int) (files: FileMetaData array) =
-        let limit = options.MaxLevelBytes.[level]
-
-        if limit <= 0L then
-            if Array.isEmpty files then
-                0.0
-            else
-                System.Double.PositiveInfinity
-        else
-            float (files |> Array.sumBy _.Size) / float limit
-
-    /// レベルごとの超過度（1未満なら未超過）。
-    /// L0はファイル数、L1以降はバイト数で測る。単位が違うので比で比較する。
-    let private excessRatio (options: CompactionOptions) (v: Version) (level: int) =
-        if level = 0 then
-            l0ExcessRatio options v.Files.[0].Length
-        else
-            levelExcessRatio options level v.Files.[level]
-
-    /// 現在の最良候補より超過していれば更新する。
-    let private betterLevelOf (options: CompactionOptions) (v: Version) best level =
-        let ratio = excessRatio options v level
-
-        if ratio < 1.0 then
-            best
-        else
-            match best with
-            | Some(_, prevRatio) when prevRatio >= ratio -> best
-            | _ -> Some(level, ratio)
-
-    /// 最も超過しているレベルを選ぶ（同点なら小さいレベルを優先）。
-    /// 最小レベル固定だとL0が常に閾値超えのときL1以降が飢餓する。
-    let private findCompactionLevel (options: CompactionOptions) (v: Version) =
-        [ 0 .. Levels.Max ]
-        |> List.fold (betterLevelOf options v) None
-        |> Option.map fst
-
-    /// コンパクションの候補。
-    type private CompactionPlan =
-        {
-            /// 入力となるレベル
-            Level: int
-            /// 出力を置くレベル
-            OutputLevel: int
-        }
-
-    /// 次にcompactionするレベルを選ぶ。
-    let private pickCompaction (options: CompactionOptions) (v: Version) =
-        match findCompactionLevel options v with
-        | None -> None
-        | Some level ->
-            Some
-                {
-                    Level = level
-                    OutputLevel = min (level + 1) Levels.Max
-                }
+    open CompactionPolicy
 
     /// 何も追加・削除しなかったときの結果。
     let private EmptyCompactResult =
@@ -468,76 +339,6 @@ module internal Compaction =
         finally
             SstMerge.dispose merge
 
-    /// ファイルがキー範囲と重なるか。
-    let private inRange (minKey: byte array) (maxKey: byte array) (f: FileMetaData) =
-        Bytes.compare f.Largest minKey >= 0 && Bytes.compare f.Smallest maxKey <= 0
-
-    /// ファイルのキー範囲を現在の境界へ広げる。
-    let private widen (mn: byte array, mx: byte array) (f: FileMetaData) =
-        let mn' = if Bytes.compare f.Smallest mn <= 0 then f.Smallest else mn
-        let mx' = if Bytes.compare f.Largest mx >= 0 then f.Largest else mx
-        mn', mx'
-
-    /// ファイル列のキー範囲を求める（空ならCorruptionError）。
-    let private boundsOf (files: FileMetaData array) =
-        match Array.tryHead files with
-        | None -> err (DbError.corruption "compactionの入力ファイルが空です（MANIFESTのキー範囲が不正）")
-        | Some first -> ret (files |> Array.fold widen (first.Smallest, first.Largest))
-
-    /// キー範囲と重なるファイルだけを残す。
-    let private filesInRange (minKey: byte array) (maxKey: byte array) (files: FileMetaData array) =
-        files |> Array.filter (inRange minKey maxKey)
-
-    /// 境界が動かなければ打ち切り。
-    let private boundsUnchanged
-        (minBound: byte array)
-        (maxBound: byte array)
-        (minKey: byte array)
-        (maxKey: byte array)
-        =
-        Bytes.compare minKey minBound = 0 && Bytes.compare maxKey maxBound = 0
-
-    /// 境界が動かなくなるまで入力ファイルを広げる。
-    [<TailCall>]
-    let rec private expand
-        (current: FileMetaData array)
-        (next: FileMetaData array)
-        (minBound: byte array)
-        (maxBound: byte array)
-        =
-        let inputs = filesInRange minBound maxBound current
-        let nextFiles = filesInRange minBound maxBound next
-        let found = Array.append inputs nextFiles
-
-        match boundsOf found with
-        | Ok(minKey', maxKey') ->
-            if boundsUnchanged minBound maxBound minKey' maxKey' then
-                ret (inputs |> Array.toList, nextFiles |> Array.toList)
-            else
-                expand current next minKey' maxKey'
-        | Error e -> err e
-
-    /// 出力先レベルのファイルを返す（最下位なら空）。
-    let private nextLevelFilesOf (version: Version) (level: int) =
-        let nextLevel = level + 1
-
-        if nextLevel > Levels.Max then
-            [||]
-        else
-            Version.filesAt nextLevel version
-
-    /// 指定レベルのcompaction入力を選ぶ。
-    let private selectInputs (version: Version) (level: int) (maxFiles: int) =
-        let current = Version.filesAt level version
-        let seed = current |> Array.toList |> List.truncate maxFiles
-
-        match seed with
-        | [] -> ret ([], [])
-        | _ ->
-            Array.ofList seed
-            |> boundsOf
-            >>= fun (minBound, maxBound) -> expand current (nextLevelFilesOf version level) minBound maxBound
-
     /// 開いた走査をすべて閉じる。
     let private disposeScans = List.iter SstScan.dispose
 
@@ -659,29 +460,6 @@ module internal Compaction =
 
     /// 空のcompaction結果（公開用）。
     let emptyResult = fst EmptyCompactResult
-
-    /// 予約済みファイルを除いたVersionから次のジョブを選ぶ（無ければNone）。
-    /// 予約済みファイルを除くことで、並列workerが同じ入力や同じキー範囲を選ばないようにする。
-    let chooseJob (options: CompactionOptions) (version: Version) (isReserved: FileNumber -> bool) =
-        let available =
-            { version with
-                Files =
-                    version.Files
-                    |> Array.map (fun files -> files |> Array.filter (fun f -> not (isReserved f.FileNumber)))
-            }
-
-        match pickCompaction options available with
-        | None -> None
-        | Some plan ->
-            match selectInputs available plan.Level options.MaxInputFiles with
-            | Ok(inputs, nextFiles) ->
-                Some
-                    {
-                        Level = plan.Level
-                        OutputLevel = plan.OutputLevel
-                        Inputs = inputs @ nextFiles
-                    }
-            | Error _ -> None
 
     /// 予約済み入力を除いてcompactionを1回実行する（並列compaction用）。
     /// 入力を予約できたときだけ実行し、予約できなければ空を返す。

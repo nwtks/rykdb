@@ -1,6 +1,6 @@
 # RykDb tail 監査ベースライン（dotnet run --project tools/TailAudit -- --update で再生成）
 # 形式: ファイル相対|グループ|呼出先|種別 — 行番号は含めない（行が動いても一致する）
-src/RykDb.Core/Data/RowStore.fs|scanWithinPrefixLoop|scanWithinPrefixLoop|call
+src/RykDb.Core/Data/RowStoreScan.fs|scanWithinPrefixLoop|scanWithinPrefixLoop|call
 src/RykDb.Core/Exec/ExecContext.fs|fetchBatchGo/fetchBatchAdvance|fetchBatchAdvance|call
 src/RykDb.Core/Exec/ExecContext.fs|fetchBatchGo/fetchBatchAdvance|fetchBatchGo|call
 src/RykDb.Core/Exec/ExecContext.fs|fetchGo/fetchAdvance|fetchAdvance|call
@@ -67,20 +67,20 @@ src/RykDb.Core/Exec/OpsJoinSemiAnti.fs|semiIndexedProbe/semiIndexedResult/semiIn
 src/RykDb.Core/Exec/OpsJoinSemiAnti.fs|semiJoinRows|semiJoinRows|call
 src/RykDb.Core/Exec/OpsSetOp.fs|dedupeKeyed|dedupeKeyed|call
 src/RykDb.Core/Exec/OpsSetOp.fs|mergeStep|mergeStep|call
-src/RykDb.Core/Exec/RowDml.fs|indexScanEmitSlots/indexScanAdvanceSlots|indexScanAdvanceSlots|call
-src/RykDb.Core/Exec/RowDml.fs|indexScanEmitSlots/indexScanAdvanceSlots|indexScanEmitSlots|call
-src/RykDb.Core/Exec/RowDml.fs|indexScanPull/indexScanAdvanceScan/decodedIndexStep|indexScanAdvanceScan|call
-src/RykDb.Core/Exec/RowDml.fs|indexScanPull/indexScanAdvanceScan/decodedIndexStep|indexScanPull|call
-src/RykDb.Core/Exec/RowDml.fs|mergeDescGo|mergeDescGo|call
-src/RykDb.Core/Exec/RowDml.fs|opOfScanEmit/opOfScanPull|opOfScanEmit|call
-src/RykDb.Core/Exec/RowDml.fs|opOfScanEmit/opOfScanPull|opOfScanPull|call
-src/RykDb.Core/Exec/RowDml.fs|overlayEmitRemaining|overlayEmitRemaining|call
-src/RykDb.Core/Exec/RowDml.fs|overlayMerge|overlayMerge|call
+src/RykDb.Core/Exec/RowDmlAccess.fs|mergeDescGo|mergeDescGo|call
+src/RykDb.Core/Exec/RowDmlAccess.fs|opOfScanEmit/opOfScanPull|opOfScanEmit|call
+src/RykDb.Core/Exec/RowDmlAccess.fs|opOfScanEmit/opOfScanPull|opOfScanPull|call
+src/RykDb.Core/Exec/RowDmlIndex.fs|indexScanEmitSlots/indexScanAdvanceSlots|indexScanAdvanceSlots|call
+src/RykDb.Core/Exec/RowDmlIndex.fs|indexScanEmitSlots/indexScanAdvanceSlots|indexScanEmitSlots|call
+src/RykDb.Core/Exec/RowDmlIndex.fs|indexScanPull/indexScanAdvanceScan/decodedIndexStep|indexScanAdvanceScan|call
+src/RykDb.Core/Exec/RowDmlIndex.fs|indexScanPull/indexScanAdvanceScan/decodedIndexStep|indexScanPull|call
+src/RykDb.Core/Exec/RowDmlPrimary.fs|overlayEmitRemaining|overlayEmitRemaining|call
+src/RykDb.Core/Exec/RowDmlPrimary.fs|overlayMerge|overlayMerge|call
 src/RykDb.Core/Exec/Spill.fs|foldPartitionOp|foldPartitionOp|call
 src/RykDb.Core/Exec/Spill.fs|reopenOpenNext/reopenStream|reopenOpenNext|call
 src/RykDb.Core/Exec/Spill.fs|reopenOpenNext/reopenStream|reopenStream|call
 src/RykDb.Core/Plan/Decorrelate.fs|rewriteNode|rewriteNode|call
-src/RykDb.Core/Plan/JoinBuild.fs|foldBushy|foldBushy|call
+src/RykDb.Core/Plan/JoinItem.fs|foldBushy|foldBushy|call
 src/RykDb.Core/Plan/Plan.fs|mapC|mapC|call
 src/RykDb.Core/Plan/Plan.fs|resolveSourcesLoop/resolveSourcesC/resolveScalarSubqueryC/resolveExtractedExistsC/resolveExistsSubqueryC/resolveInSubqueryC/resolveLeafC/resolveExprC/resolveOptionC/resolveSelectC/planSimpleCWith/planSetTerm/finishCompound/planCompoundCWith/planCoreCWith|finishCompound|call
 src/RykDb.Core/Plan/Plan.fs|resolveSourcesLoop/resolveSourcesC/resolveScalarSubqueryC/resolveExtractedExistsC/resolveExistsSubqueryC/resolveInSubqueryC/resolveLeafC/resolveExprC/resolveOptionC/resolveSelectC/planSimpleCWith/planSetTerm/finishCompound/planCompoundCWith/planCoreCWith|planCoreCWith|call
@@ -115,7 +115,7 @@ src/RykDb.Core/SqlSyntax/ParserExpr.fs|parseExprC/parseExprBpC/parseExprLoopC/pa
 src/RykDb.Core/Storage/EngineScan.fs|pullFromEnumerator|pullFromEnumerator|call
 src/RykDb.Core/Storage/EngineScan.fs|stepScanDesc|stepScanDesc|call
 src/RykDb.Core/Storage/EngineScan.fs|stepScanState|stepScanState|call
-src/RykDb.Core/Storage/SstReader.fs|descStep|descStep|call
-src/RykDb.Core/Storage/SstReader.fs|loadBlock/scanEntries|loadBlock|call
-src/RykDb.Core/Storage/SstReader.fs|loadBlock/scanEntries|scanEntries|call
+src/RykDb.Core/Storage/SstRange.fs|descStep|descStep|call
+src/RykDb.Core/Storage/SstRange.fs|loadBlock/scanEntries|loadBlock|call
+src/RykDb.Core/Storage/SstRange.fs|loadBlock/scanEntries|scanEntries|call
 src/RykDb.Core/Storage/SstScan.fs|wrapWithResource|wrapWithResource|call

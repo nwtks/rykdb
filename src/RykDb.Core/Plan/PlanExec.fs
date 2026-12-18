@@ -365,7 +365,7 @@ module internal PlanExec =
                 (SetOpFrame(kind, ctx, root, [], rest) :: frames)
                 (EvalNode(plan.Tree, plan.Input, None, None))
         | Logical.Scan(name, method) ->
-            match PlanExecJoin.execScan node ctx name method preFilter hint with
+            match PlanExecScan.execScan node ctx name method preFilter hint with
             | Ok op -> run ctx root memo frames (ApplyOp(countOutput ctx node op))
             | Error e -> err e
         | Logical.Filter(p, child) ->

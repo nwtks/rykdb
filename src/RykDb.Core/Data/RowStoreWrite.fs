@@ -1,0 +1,258 @@
+// ===========================================================================
+// RowStoreWrite — WALバッチ・commit・flush・公開。
+// ===========================================================================
+
+namespace RykDb.Core
+
+module internal RowStoreWrite =
+    /// engineの次SeqNoから、保存済みSeqNoを求める。
+    let private ownSeqNoOf (engine: IStorageEngine) =
+        if engine.NextSeqNo = 0UL then
+            0UL
+        else
+            engine.NextSeqNo - 1UL
+
+    /// 保存済みのSeqNo（= 次に採番する値 - 1）。
+    /// <remarks>
+    /// engineのNextSeqNoだけでなく、書込みに成功したSeqNoの高水位
+    /// （`RootRuntime.SeqNoHighWater`）と、engineが保存済みの最大SeqNo（`IStorageEngine.LastSeqNo`）も含める。
+    /// 失敗したDDLのチャンクflushはVersionを進めるが、Managerは進まない。
+    /// engineの値だけを見ると、次のcommitが既にディスクに書かれたSeqNoを再利用し、
+    /// 同じキーの索引エントリやtombstoneが新しい書き込みに勝ってしまう。
+    /// </remarks>
+    let lastSeqNo (store: RowStore) =
+        max (max store.Engine.LastSeqNo store.Runtime.SeqNoHighWater) (ownSeqNoOf store.Engine)
+
+    /// 1Entryへkeyspace接頭辞を付ける。
+    let private physicalEntryOf (keyspace: string) (e: Entry) =
+        { e with
+            Key = Keyspace.prefixedKey keyspace e.Key
+        }
+
+    /// keyspace接頭辞を付けた物理Entry列にする。
+    let private physicalEntriesOf =
+        List.collect (fun (keyspace, entries) -> entries |> Array.toList |> List.map (physicalEntryOf keyspace))
+        >> Array.ofList
+
+    /// 永続化の有無を選んでWALバッチを書く。
+    let private writeEngineBatchOf (deferDurability: bool) (entries: Entry array) (engine: IStorageEngine) =
+        if deferDurability then
+            engine.WriteBatchDeferred entries
+        else
+            engine.WriteBatch entries
+
+    /// 書き込み後のSeqNoを進め、書き込み済み高水位を記録する。
+    let private bumpEngineSeqNo (physicalEntries: Entry array) (updated: IStorageEngine) (store: RowStore) =
+        let maxSeq = Entry.maxSeqNo physicalEntries
+        store.Runtime.AdvanceSeqNoHighWater maxSeq
+        updated.WithNextSeqNo(max updated.NextSeqNo (maxSeq + 1UL))
+
+    /// 明示的なGC境界だけを上書きする（0は現状維持）。
+    let private activeSnapshotOf (activeSnapshot: uint64) (current: uint64) =
+        if activeSnapshot = 0UL then current else activeSnapshot
+
+    /// commit SeqNoを公開状態へ反映する（0は現状維持、後退はさせない）。
+    let private lastCommitSeqNoOf (lastCommitSeqNo: uint64) (current: PublishedState) =
+        if lastCommitSeqNo = 0UL then
+            current.LastCommitSeqNo
+        else
+            max current.LastCommitSeqNo lastCommitSeqNo
+
+    /// GC境界とcommit SeqNoを公開状態へ反映する。
+    let private publishedSnapshotOf (lastCommitSeqNo: uint64) (activeSnapshot: uint64) (current: PublishedState) =
+        { current with
+            ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
+            LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
+        }
+
+    /// flush後のVersion / manifest / GC境界 / commit SeqNoを公開状態へ反映する。
+    let private publishedAfterFlushOf
+        (lastCommitSeqNo: uint64)
+        (activeSnapshot: uint64)
+        (flushedState: PublishedState)
+        (current: PublishedState)
+        =
+        { current with
+            Version = flushedState.Version
+            ManifestNumber = flushedState.ManifestNumber
+            ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
+            LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
+            Frozen = flushedState.Frozen
+        }
+
+    /// 書き込み後の状態をflushして公開する（GC境界とcommit SeqNoを明示的に受け取る）。
+    let private flushAndPublish
+        (lastCommitSeqNo: uint64)
+        (activeSnapshot: uint64)
+        (bumped: IStorageEngine)
+        (host: VersionCoordinator)
+        =
+        let state = host.Current
+        let hinted = bumped.WithHostState state
+
+        if hinted.BackgroundFlushEnabled then
+            hinted.FreezeIfNeeded()
+            |> Result.map (fun (next, batchOpt) ->
+                match batchOpt with
+                | Some batch ->
+                    host.Publish(fun current ->
+                        { current with
+                            Frozen = current.Frozen @ [ batch ]
+                            ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
+                            LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
+                        })
+                    |> ignore
+
+                    next, true
+                | None ->
+                    host.Publish(publishedSnapshotOf lastCommitSeqNo activeSnapshot) |> ignore
+                    next, false)
+        else
+            host.WithInstallGate(fun () ->
+                let state = host.Current
+                let hinted = bumped.WithHostState state
+
+                hinted.FlushIfNeeded host.AllocateFileNumber
+                |> Result.map (fun (flushed, didFlush) ->
+                    let flushedState = flushed.PublishedState
+
+                    host.Publish(publishedAfterFlushOf lastCommitSeqNo activeSnapshot flushedState)
+                    |> ignore
+
+                    flushed, didFlush))
+
+    /// 書き込み後のengineをflushし、必要ならホストへ公開する。
+    let private afterWrite
+        (lastCommitSeqNo: uint64)
+        (activeSnapshot: uint64)
+        (bumped: IStorageEngine)
+        (store: RowStore)
+        =
+        match store.Host with
+        | None ->
+            match bumped.MaybeFlush() with
+            | Ok(flushed, _) -> { store with Engine = flushed }
+            | Error _ -> { store with Engine = bumped }
+        | Some host ->
+            match flushAndPublish lastCommitSeqNo activeSnapshot bumped host with
+            | Ok(flushed, didFlush) ->
+                if didFlush || host.LastCompactionError.IsSome then
+                    host.Signal()
+
+                { store with Engine = flushed }
+            | Error _ ->
+                host.Publish(publishedSnapshotOf lastCommitSeqNo activeSnapshot) |> ignore
+                { store with Engine = bumped }
+
+    /// 確定済みmemtableを上限に関係なくflushする（明示flush用）。
+    /// 空のmemtableなら何もしない。失敗時も採番済みファイル番号を反映したstoreを返し、
+    /// エラーを別に返す。
+    let flushNow (store: RowStore) =
+        match store.Host with
+        | None ->
+            let engine = store.Engine
+
+            engine.FlushNow(fun () -> engine.PublishedState.Version.NextFileNumber)
+            |> Result.map (fun (next, errorOpt) -> { store with Engine = next }, errorOpt)
+        | Some host ->
+            host.WithInstallGate(fun () ->
+                let state = host.Current
+                let hinted = store.Engine.WithHostState state
+
+                hinted.FlushNow host.AllocateFileNumber
+                |> Result.map (fun (flushed, errorOpt) ->
+                    let flushedState = flushed.PublishedState
+
+                    host.Publish(publishedAfterFlushOf 0UL 0UL flushedState) |> ignore
+
+                    if errorOpt.IsNone then
+                        host.Signal()
+
+                    { store with Engine = flushed }, errorOpt))
+
+    /// Entryを論理keyspaceの接頭辞付きで書き込む（commit SeqNoも公開状態へ反映する）。
+    /// 複数keyspaceの書き込みも同じWALバッチに入るため、途中で分断されない。
+    let writeBatchesWithCommitSeqWith
+        (lastCommitSeqNo: uint64)
+        (deferDurability: bool)
+        (activeSnapshot: uint64)
+        (batches: (string * Entry array) list)
+        (store: RowStore)
+        =
+        let physicalEntries = physicalEntriesOf batches
+
+        if Array.isEmpty physicalEntries then
+            ret store
+        else
+            match store.Host with
+            | Some host -> host.CheckWritePressureNonBlocking()
+            | None -> ret ()
+            >>= fun () ->
+                let engine = store.Engine.WithActiveSnapshot activeSnapshot
+
+                writeEngineBatchOf deferDurability physicalEntries engine
+                >>= fun updated ->
+                    let bumped = bumpEngineSeqNo physicalEntries updated store
+                    ret (afterWrite lastCommitSeqNo activeSnapshot bumped store)
+
+    /// Entryを論理keyspaceの接頭辞付きで書き込む。
+    /// commit SeqNoを更新しない書き込み（カタログ保存・DDLの後始末）はこちらを使う。
+    let writeBatchesWithSnapshotWith = writeBatchesWithCommitSeqWith 0UL
+
+    /// 自分のactive snapshotと他storeの最古snapshotの小さい方をGC境界にする。
+    let private commitSnapshotOf
+        (root: string)
+        (own: uint64)
+        (registration: ActiveRegistration option)
+        (store: RowStore)
+        =
+        match store.Runtime.OldestExcept(root, registration) with
+        | Some other -> min own other
+        | None -> own
+
+    /// commitの競合検査・採番・エンコードをstoreへ書かずに準備する。
+    /// Group commitのleaderが複数transactionを順に検証するために使う。
+    let prepareCommitToStore
+        (root: string)
+        (registration: ActiveRegistration option)
+        (mgr: TransactionManager)
+        (txn: Transaction)
+        (store: RowStore)
+        =
+        let mgr = TransactionManager.synchronize (lastSeqNo store) mgr
+
+        TransactionManager.commit txn mgr
+        |> Result.map (fun (manager, commitSeq, batches) ->
+            let snapshot =
+                commitSnapshotOf root (TransactionManager.activeSnapshot manager) registration store
+
+            manager, commitSeq, batches, snapshot)
+
+    /// commitしてバッチをStoreに書き込む。
+    /// 戻り値は (書き込み後のStore, commit後のManager)。
+    /// Active / Pendingのようなstateフィールドの更新は呼び出し側で行う
+    /// （backfillIndexはトランザクションを外さないため触らない）。
+    /// GC境界は「自分のactive snapshot」と「同じDBを開いている他のstoreのactive snapshot」の最小値。
+    /// 後者はDBのactive snapshot登録から集約する（`registration` は自分自身の登録で、除外する）。
+    /// 書き込みはDBのRootRuntimeの共有ロックを取り、DDLの排他と交差しないようにする。
+    let commitToStoreWith
+        (deferDurability: bool)
+        (root: string)
+        (registration: ActiveRegistration option)
+        (mgr: TransactionManager)
+        (txn: Transaction)
+        (store: RowStore)
+        =
+        store.Runtime.WithShared(fun () ->
+            result {
+                let mgr = TransactionManager.synchronize (lastSeqNo store) mgr
+                let! manager, _, batches = TransactionManager.commit txn mgr
+
+                let snapshot =
+                    commitSnapshotOf root (TransactionManager.activeSnapshot manager) registration store
+
+                let! next =
+                    writeBatchesWithCommitSeqWith manager.LastCommitSeqNo deferDurability snapshot batches store
+
+                return next, manager
+            })

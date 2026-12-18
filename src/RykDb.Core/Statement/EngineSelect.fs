@@ -1,0 +1,152 @@
+// ===========================================================================
+// EngineSelect — 実行文脈の構築とストリーミングSELECT・計画準備。
+// ===========================================================================
+
+namespace RykDb.Core
+
+module internal EngineSelect =
+    let private baseContextOf
+        (cancel: System.Threading.CancellationToken)
+        (decorrelate: bool)
+        (txn: Transaction)
+        (state: ExecState)
+        =
+        ExecContext.create state.Store (Snapshot.toVisible txn.Snapshot)
+        |> ExecContext.withTransaction txn
+        |> ExecContext.withCatalog state.Catalog
+        |> ExecContext.withDecorrelate decorrelate
+        |> ExecContext.withCancel cancel
+
+    /// 予算とScopeを反映した文脈を作る。
+    let private budgetContextOf (budget: MemoryBudget) (ctx: ExecContext) =
+        ExecContext.withBudget { budget with Scope = Some ctx.Scope } ctx
+
+    /// テーブルのschemaを実行文脈へ登録する。
+    let private addTable (state: ExecState) (ctx: ExecContext) (t: TableDefinition) =
+        Catalog.toSchema t
+        >>= fun schema ->
+            let withIndexes =
+                { schema with
+                    Indexes = Catalog.indexSchemasOf t.Name state.Catalog
+                }
+
+            ret (ExecContext.withSchema t.Name withIndexes ctx)
+
+    /// 確定カタログの全テーブルを登録した実行文脈を作る。
+    let contextOf
+        (budget: MemoryBudget)
+        (cancel: System.Threading.CancellationToken)
+        (decorrelate: bool)
+        (state: ExecState)
+        (txn: Transaction)
+        =
+        let ctx = baseContextOf cancel decorrelate txn state |> budgetContextOf budget
+        state.Catalog.Tables |> foldOk (addTable state) ctx
+
+    /// 自前で作ったsnapshot登録だけを解除する。
+    let unregisterIfOwned (registration: ActiveRegistration) (owns: bool) (state: ExecState) =
+        if owns then
+            state.Store.Runtime.Unregister registration
+
+    /// 走査のScopeと自前登録を解放する。
+    let private cleanupSelectRun (registration: ActiveRegistration) (owns: bool) (ctx: ExecContext) (state: ExecState) =
+        ctx.Scope.DisposeAll()
+        unregisterIfOwned registration owns state
+
+    /// 計画結果からストリーミングSELECTのハンドルを作る。
+    let private selectRunResult
+        (registration: ActiveRegistration)
+        (owns: bool)
+        (columns: string array)
+        (op: Op)
+        (ctx: ExecContext)
+        (state: ExecState)
+        =
+        ret
+            {
+                Columns = columns
+                Op = op
+                Scope = ctx.Scope
+                Cleanup = fun () -> cleanupSelectRun registration owns ctx state
+            }
+
+    /// ストリーミングSELECTを開く（読み取りはDDLの排他を取らない）。
+    /// registrationは呼び出し側が既に持っているバッチの登録（Noneなら自分で作る）。
+    let private openSelectRun
+        (budget: MemoryBudget)
+        (cancel: System.Threading.CancellationToken)
+        (decorrelate: bool)
+        (startState: ExecState)
+        (txn: Transaction)
+        (registration: ActiveRegistration)
+        (ownsRegistration: bool)
+        (stmt: SelectStatement)
+        (state: ExecState)
+        =
+        match contextOf budget cancel decorrelate startState txn with
+        | Error e ->
+            unregisterIfOwned registration ownsRegistration state
+            err e
+        | Ok ctx ->
+            match Plan.runSelect stmt ctx with
+            | Error e ->
+                cleanupSelectRun registration ownsRegistration ctx state
+                err e
+            | Ok(columns, op) -> selectRunResult registration ownsRegistration columns op ctx state
+
+    /// バッチ登録を再利用するか、文専用の登録を作る。
+    let selectRegistration (txn: Transaction) (state: ExecState) =
+        function
+        | Some r -> r, false
+        | None -> state.Store.Runtime.Register(state.Root, txn.Snapshot.SeqNo, ActiveRegistrationKind.Statement), true
+
+    /// 開始transactionと登録を反映した実行状態を作る。
+    let selectStartState (mgr: TransactionManager) (registration: ActiveRegistration) (state: ExecState) =
+        { state with
+            Committed = { state.Committed with Manager = mgr }
+            Registration = Some registration
+        }
+
+    /// SELECTをmaterializeせずにストリーミング用のOpとして開く。
+    /// 呼び出し側は返された `Cleanup` を必ず呼び、snapshot登録と走査を解放する。
+    /// `existing` にバッチの登録を渡すと、文ごとの重複登録を作らない（解放もしない）。
+    let openSelect
+        (budget: MemoryBudget)
+        (cancel: System.Threading.CancellationToken)
+        (decorrelate: bool)
+        (stmt: SelectStatement)
+        (existing: ActiveRegistration option)
+        (state: ExecState)
+        =
+        if state.Active.IsSome then
+            err (DbError.internalError "transaction中のSELECTはRowReaderで開けません")
+        else
+            TransactionManager.beginTxnChecked state.Manager
+            >>= fun (mgr, txn) ->
+                let registration, owns = selectRegistration txn state existing
+                let startState = selectStartState mgr registration state
+
+                try
+                    openSelectRun budget cancel decorrelate startState txn registration owns stmt state
+                with _ ->
+                    unregisterIfOwned registration owns state
+                    reraise ()
+
+    /// Opの結果を上限付きで材料化し、出力境界の行を作る。
+    let materializeSelect (limits: ResultLimits) (columns: string array) (op: Op) (state: ExecState) =
+        Op.toArrayLimited limits.MaxRows limits.MaxBytes op
+        >>= (Array.map (SqlValue.copyRow >> LoadedRow.create)
+             >> Array.toList
+             >> all
+             >> Result.map (fun checkedRows ->
+                 state, StatementResult.create checkedRows.Length columns (List.toArray checkedRows)))
+
+    /// SELECTを実行して結果をmaterializeする。
+    let runSelect (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
+        contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
+        >>= fun ctx ->
+            try
+                Plan.runSelect stmt ctx
+                >>= fun (columns, op) -> materializeSelect limits columns op state
+            finally
+                ctx.Scope.DisposeAll()

@@ -672,7 +672,7 @@ type internal DatabaseHost
         (result: StatementResult)
         (current: Committed)
         =
-        StatsCollector.apply readState.Catalog stats (execStateOf current local)
+        StatsApply.apply readState.Catalog stats (execStateOf current local)
         >>= fun next ->
             publish next.Committed
             ret (next.Committed, (next.Txn, result))

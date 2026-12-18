@@ -1036,13 +1036,13 @@ let ``SqlReference: 標本NDVは重複があればChao1で推定する`` () =
                 yield sprintf "t%d" i, 3L
         ]
     // 63 + 37^2 / (2*18) = 101.027...
-    Assert.Equal<int64>(101L, StatsCollector.estimateNdv 10000L 100L (counts mixed))
+    Assert.Equal<int64>(101L, StatsMath.estimateNdv 10000L 100L (counts mixed))
 
     // 全値が1回ずつ（一意キー）なら線形スケールする。
     let unique = [ for i in 1..100 -> sprintf "u%d" i, 1L ]
-    Assert.Equal<int64>(10000L, StatsCollector.estimateNdv 10000L 100L (counts unique))
+    Assert.Equal<int64>(10000L, StatsMath.estimateNdv 10000L 100L (counts unique))
     // 全件解析なら観測値をそのまま使う。
-    Assert.Equal<int64>(100L, StatsCollector.estimateNdv 100L 100L (counts unique))
+    Assert.Equal<int64>(100L, StatsMath.estimateNdv 100L 100L (counts unique))
 
 [<Fact>]
 let ``SqlReference: ANALYZEのヒストグラムは主キー昇順でも低値に偏らない`` () =
