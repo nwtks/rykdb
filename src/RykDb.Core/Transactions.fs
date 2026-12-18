@@ -569,6 +569,8 @@ type internal TransactionStatus =
         OldestActiveSnapshot: uint64
         LastCommittedKeys: int
         LastWriteKeyspaces: int
+        /// 直近のcommitで範囲競合検査が走査したキー数。
+        RangeConflictScannedKeys: int
         ConflictFloor: SeqNo
         HistoryGcThreshold: SeqNo
     }
@@ -585,6 +587,12 @@ type internal TransactionManager =
         /// そのため、最古のactive snapshotより前の履歴はcommitごとに削除できる。
         /// active transactionがなければ履歴は不要なので、commit直後に空になる。
         LastCommitted: Map<string, SeqNo>
+        /// `LastCommitted` をkeyspaceで分けた副索引。
+        /// SERIALIZABLEの範囲競合検査は、範囲を持つkeyspaceのキーだけを走査する。
+        /// 点読みの競合検査は元の `LastCommitted` を使う（内容は同じ）。
+        LastCommittedByKeyspace: Map<string, Map<string, SeqNo>>
+        /// 直近のcommitで範囲競合検査が走査したキー数（診断用）。
+        LastRangeConflictScanKeys: int
         /// アクティブなtransaction（TxnId -> 開始時の状態）。
         /// 書き込みは `Transaction` 側の不変更新で行い、ここには開始時の値を置く。
         Active: Map<TxnId, Transaction>
@@ -621,6 +629,8 @@ module internal TransactionManager =
             NextSeqNo = 1UL
             NextTxnId = 1UL<txnId>
             LastCommitted = Map.empty
+            LastCommittedByKeyspace = Map.empty
+            LastRangeConflictScanKeys = 0
             Active = Map.empty
             LastCommitSeqNo = 0UL
             MaxTransactionBytes = Transaction.DefaultLimitBytes
@@ -796,6 +806,7 @@ module internal TransactionManager =
             OldestActiveSnapshot = activeSnapshot manager
             LastCommittedKeys = manager.LastCommitted.Count
             LastWriteKeyspaces = manager.LastWriteByKeyspace.Count
+            RangeConflictScannedKeys = manager.LastRangeConflictScanKeys
             ConflictFloor = manager.ConflictFloor
             HistoryGcThreshold = manager.HistoryGcThreshold
         }
@@ -841,38 +852,55 @@ module internal TransactionManager =
         | i -> Some(key.Substring(0, i), key.Substring(i + 1))
 
     /// snapshotより後に、txnが読んだ範囲内のキーへ書かれた競合を列挙する。
+    /// 戻り値は(競合キー, 走査したキー数)。
+    /// keyspace別履歴を使い、範囲を持つkeyspaceのキーだけを走査する。
     let private findRangeConflicts (manager: TransactionManager) (txn: Transaction) =
         let ranges = Transaction.readRanges txn
 
         if List.isEmpty ranges then
-            []
+            [], 0
         else
             let byKeyspace = ranges |> List.groupBy (fun r -> r.Keyspace) |> Map.ofList
 
-            manager.LastCommitted
-            |> Map.toList
-            |> List.choose (fun (conflictKey, seq) ->
-                if not (isConflictAfter txn.Snapshot.SeqNo seq) then
-                    None
-                else
-                    match splitConflictKey conflictKey with
-                    | None -> None
-                    | Some(keyspace, encoded) ->
-                        match Map.tryFind keyspace byKeyspace with
-                        | None -> None
-                        | Some ranges ->
-                            match
-                                try
-                                    Some(System.Convert.FromBase64String encoded)
-                                with _ ->
-                                    None
-                            with
-                            | Some key when ranges |> List.exists (fun r -> rangeContains r key) -> Some conflictKey
-                            | _ -> None)
+            let targets =
+                byKeyspace
+                |> Map.toList
+                |> List.choose (fun (keyspace, ranges) ->
+                    manager.LastCommittedByKeyspace
+                    |> Map.tryFind keyspace
+                    |> Option.map (fun entries -> entries, ranges))
 
+            let scanned = targets |> List.sumBy (fun (entries, _) -> entries.Count)
+
+            let conflicts =
+                targets
+                |> List.collect (fun (entries, ranges) ->
+                    entries
+                    |> Map.toList
+                    |> List.choose (fun (conflictKey, seq) ->
+                        if not (isConflictAfter txn.Snapshot.SeqNo seq) then
+                            None
+                        else
+                            match splitConflictKey conflictKey with
+                            | Some(_, encoded) ->
+                                match
+                                    try
+                                        Some(System.Convert.FromBase64String encoded)
+                                    with _ ->
+                                        None
+                                with
+                                | Some key when ranges |> List.exists (fun r -> rangeContains r key) ->
+                                    Some conflictKey
+                                | _ -> None
+                            | None -> None))
+
+            conflicts, scanned
+
+    /// snapshotより後に、txnが読んだキーまたはkeyspaceへ書かれた競合を列挙する。
+    /// 戻り値は(競合キー, 範囲検査で走査したキー数)。
     let private findReadConflicts (manager: TransactionManager) (txn: Transaction) =
         if Set.isEmpty (Transaction.writeKeys txn) then
-            []
+            [], 0
         else
             let keyConflicts =
                 Transaction.readKeys txn
@@ -888,10 +916,11 @@ module internal TransactionManager =
                     | Some seq -> isConflictAfter txn.Snapshot.SeqNo seq
                     | None -> false)
 
-            let rangeConflicts = findRangeConflicts manager txn
+            let rangeConflicts, scanned = findRangeConflicts manager txn
 
             Set.unionMany [ keyConflicts; scopeConflicts; Set.ofList rangeConflicts ]
             |> Set.toList
+            |> fun conflicts -> conflicts, scanned
 
     /// 既存より新しいSeqNoだけを履歴へ記録する。
     let private keepNewestSeqOf (seq: SeqNo) (acc: Map<string, SeqNo>) (k: string) =
@@ -899,43 +928,53 @@ module internal TransactionManager =
         | Some old when old >= seq -> acc
         | _ -> Map.add k seq acc
 
-    /// 1エントリのSeqNoを履歴へ記録する（助言は除外）。
-    let private recordEntrySeq (ks: string) (txn: Transaction) (acc: Map<string, SeqNo>) (e: Entry) =
+    /// フラット履歴とkeyspace別履歴の組。
+    type private HistoryPair = Map<string, SeqNo> * Map<string, Map<string, SeqNo>>
+
+    /// 1エントリのSeqNoを両方の履歴へ記録する（助言は除外）。
+    let private recordEntrySeqBoth (ks: string) (txn: Transaction) ((flat, byKs): HistoryPair) (e: Entry) =
         let k = Transaction.conflictKey ks e.Key
 
         if Set.contains k txn.AdvisoryKeys then
-            acc
+            flat, byKs
         else
-            keepNewestSeqOf e.SeqNo acc k
+            let byKs' =
+                byKs
+                |> Map.change ks (function
+                    | Some m -> Some(keepNewestSeqOf e.SeqNo m k)
+                    | None -> Some(keepNewestSeqOf e.SeqNo Map.empty k))
 
-    /// 物理エントリのSeqNoを履歴へ記録する（助言は除外）。
-    let private physicalLastCommitted
-        (lastCommitted: Map<string, SeqNo>)
-        (batches: (string * Entry array) list)
-        (txn: Transaction)
-        =
-        batches
-        |> List.fold (fun acc (ks, entries) -> entries |> Array.fold (recordEntrySeq ks txn) acc) lastCommitted
+            keepNewestSeqOf e.SeqNo flat k, byKs'
 
-    /// 1予約のSeqNoを履歴へ記録する。
-    let private recordReservationSeq (commitSeq: SeqNo) (acc: Map<string, SeqNo>) (k: string) =
-        keepNewestSeqOf commitSeq acc k
+    /// 1予約のSeqNoを両方の履歴へ記録する。
+    let private recordReservationSeqBoth (commitSeq: SeqNo) ((flat, byKs): HistoryPair) (k: string) =
+        let ks =
+            match splitConflictKey k with
+            | Some(space, _) -> space
+            | None -> ""
 
-    /// UNIQUE予約のSeqNoを履歴へ記録する。
-    let private reservationLastCommitted (lastCommitted: Map<string, SeqNo>) (commitSeq: SeqNo) (txn: Transaction) =
-        txn.Reservations
-        |> Map.fold (fun acc k _ -> recordReservationSeq commitSeq acc k) lastCommitted
+        let byKs' =
+            byKs
+            |> Map.change ks (function
+                | Some m -> Some(keepNewestSeqOf commitSeq m k)
+                | None -> Some(keepNewestSeqOf commitSeq Map.empty k))
 
-    /// 今回のcommitのキーを履歴へ記録する（UNIQUE予約を含む）。
+        keepNewestSeqOf commitSeq flat k, byKs'
+
+    /// 今回のcommitのキーを両方の履歴へ記録する（UNIQUE予約を含む）。
     /// 助言の書き込み（`AdvisoryKeys`）は履歴に残さない（競合判定に使わないため）。
-    let private updateLastCommittedWith
-        (lastCommitted: Map<string, SeqNo>)
+    let private updateHistoryBoth
+        ((flat, byKs): HistoryPair)
         (commitSeq: SeqNo)
         (batches: (string * Entry array) list)
         (txn: Transaction)
         =
-        physicalLastCommitted lastCommitted batches txn
-        |> fun physical -> reservationLastCommitted physical commitSeq txn
+        let flat', byKs' =
+            batches
+            |> List.fold (fun acc (ks, entries) -> entries |> Array.fold (recordEntrySeqBoth ks txn) acc) (flat, byKs)
+
+        txn.Reservations
+        |> Map.fold (fun acc k _ -> recordReservationSeqBoth commitSeq acc k) (flat', byKs')
 
     /// バッファに積まれたエントリ数。
     let private bufferedEntryCount (txn: Transaction) =
@@ -1041,7 +1080,7 @@ module internal TransactionManager =
     /// write-write競合、読み取り依存の競合、履歴を保持できない古いsnapshotを検査する。
     let private checkCommitConflicts (txn: Transaction) (manager: TransactionManager) =
         let conflicting = findWriteConflicts manager.LastCommitted txn.Snapshot.SeqNo txn
-        let readConflicting = findReadConflicts manager txn
+        let readConflicting, scanned = findReadConflicts manager txn
 
         if isStaleSnapshot txn manager then
             staleSnapshotError txn
@@ -1050,7 +1089,7 @@ module internal TransactionManager =
         elif not (List.isEmpty readConflicting) then
             integrityConflictError txn readConflicting
         else
-            ret ()
+            ret scanned
 
     /// このcommitに割り当てるSeqNo。
     /// <remarks>
@@ -1072,18 +1111,25 @@ module internal TransactionManager =
             ActiveSnapshotCounts = removeSnapshotCount txn.Snapshot.SeqNo manager.ActiveSnapshotCounts
         }
 
-    /// 境界より古い履歴を捨てたもの。
-    let private filterOldHistory (lastCommitted: Map<string, SeqNo>) (gcThreshold: SeqNo) =
-        lastCommitted |> Map.filter (fun _ seq -> seq >= gcThreshold)
+    /// 境界より古い履歴を両方から捨てたもの。
+    let private filterOldHistoryBoth ((flat, byKs): HistoryPair) (gcThreshold: SeqNo) =
+        let flat' = flat |> Map.filter (fun _ seq -> seq >= gcThreshold)
 
-    /// 今回分の履歴を記録する（基底の履歴を受け取る）。
+        let byKs' =
+            byKs
+            |> Map.map (fun _ m -> m |> Map.filter (fun _ seq -> seq >= gcThreshold))
+            |> Map.filter (fun _ m -> not (Map.isEmpty m))
+
+        flat', byKs'
+
+    /// 今回分の履歴を両方へ記録する（基底の履歴を受け取る）。
     let private historyWithOf
         (txn: Transaction)
         (batches: (string * Entry array) list)
         (commitSeq: SeqNo)
-        (baseHistory: Map<string, SeqNo>)
+        (baseHistory: HistoryPair)
         =
-        updateLastCommittedWith baseHistory commitSeq batches txn
+        updateHistoryBoth baseHistory commitSeq batches txn
 
     /// 今回のcommitより後に必要な履歴だけを残す。
     /// `HistoryGcThreshold` が変わらない間は、前回のfilterで境界より古いキーが
@@ -1096,12 +1142,15 @@ module internal TransactionManager =
         (gcThreshold: SeqNo)
         =
         if gcThreshold > commitSeq then
-            Map.empty, gcThreshold
+            (Map.empty, Map.empty), gcThreshold
         elif gcThreshold <= manager.HistoryGcThreshold then
-            historyWithOf txn batches commitSeq manager.LastCommitted, manager.HistoryGcThreshold
+            historyWithOf txn batches commitSeq (manager.LastCommitted, manager.LastCommittedByKeyspace),
+            manager.HistoryGcThreshold
         else
-            let updated = historyWithOf txn batches commitSeq manager.LastCommitted
-            filterOldHistory updated gcThreshold, gcThreshold
+            let updated =
+                historyWithOf txn batches commitSeq (manager.LastCommitted, manager.LastCommittedByKeyspace)
+
+            filterOldHistoryBoth updated gcThreshold, gcThreshold
 
     /// 上限超過時に今回分だけ残した履歴とConflictFloor。
     let private capHistory
@@ -1110,7 +1159,7 @@ module internal TransactionManager =
         (batches: (string * Entry array) list)
         (commitSeq: SeqNo)
         =
-        historyWithOf txn batches commitSeq Map.empty, max manager.ConflictFloor commitSeq
+        historyWithOf txn batches commitSeq (Map.empty, Map.empty), max manager.ConflictFloor commitSeq
 
     /// 今回のcommit後のGC境界。
     let private gcThresholdOf (manager: TransactionManager) (commitSeq: SeqNo) =
@@ -1144,7 +1193,7 @@ module internal TransactionManager =
         let unbounded, thresholdAfter =
             boundedHistory txn manager batches commitSeq gcThreshold
 
-        if unbounded.Count > manager.MaxLastCommittedKeys then
+        if (fst unbounded).Count > manager.MaxLastCommittedKeys then
             let capped, conflictFloor = capHistory txn manager batches commitSeq
             capped, conflictFloor, commitSeq
         else
@@ -1158,7 +1207,7 @@ module internal TransactionManager =
         (commitSeq: SeqNo)
         (gcThreshold: SeqNo)
         =
-        let lastCommitted, conflictFloor, historyGc =
+        let (lastCommitted, lastCommittedByKeyspace), conflictFloor, historyGc =
             historyOf txn manager batches commitSeq gcThreshold
 
         let lastWriteByKeyspace = keyspacesOf manager batches commitSeq historyGc
@@ -1166,6 +1215,7 @@ module internal TransactionManager =
         { manager with
             NextSeqNo = commitSeq + 1UL
             LastCommitted = lastCommitted
+            LastCommittedByKeyspace = lastCommittedByKeyspace
             LastWriteByKeyspace = lastWriteByKeyspace
             LastCommitSeqNo = commitSeq
             ConflictFloor = conflictFloor
@@ -1173,13 +1223,20 @@ module internal TransactionManager =
         }
 
     /// 検査済みのcommitを適用して(manager, commitSeq, batches)を返す。
-    let private commitStaged (txn: Transaction) (manager: TransactionManager) =
+    let private commitStaged (txn: Transaction) (manager: TransactionManager) (rangeScanKeys: int) =
         let batches, allocatedNext = Transaction.toEntries manager.NextSeqNo txn
         let commitSeq = allocateCommitSeq txn manager allocatedNext
         let staged = removeFromActiveOf txn manager
         let gcThreshold = gcThresholdOf staged commitSeq
         let updated = stagedManagerOf txn staged batches commitSeq gcThreshold
-        ret (updated, commitSeq, batches)
+
+        ret (
+            { updated with
+                LastRangeConflictScanKeys = rangeScanKeys
+            },
+            commitSeq,
+            batches
+        )
 
     /// commitする。
     /// 1. transaction開始時のsnapshotより後に、同じキーへのcommitがあれば競合とする。
@@ -1192,7 +1249,7 @@ module internal TransactionManager =
     let commit (txn: Transaction) (manager: TransactionManager) =
         checkCommitPreconditions txn manager
         >>= fun () -> checkCommitConflicts txn manager
-        >>= fun () -> commitStaged txn manager
+        >>= fun scanned -> commitStaged txn manager scanned
 
     /// TxnIdをactiveから外したmanager（存在しなければそのまま）。
     let private withoutTxnId (txnId: TxnId) (manager: TransactionManager) =

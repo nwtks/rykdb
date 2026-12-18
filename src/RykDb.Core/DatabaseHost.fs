@@ -95,6 +95,8 @@ type TransactionDiagnostics =
         LastCommittedKeys: int
         /// 競合履歴に保持しているkeyspace数。
         LastWriteKeyspaces: int
+        /// 直近のcommitで範囲競合検査が走査したキー数。
+        RangeConflictScannedKeys: int
         /// 履歴を破棄した境界。
         ConflictFloor: uint64
         /// `LastCommitted` を最後に切り詰めたGC境界。

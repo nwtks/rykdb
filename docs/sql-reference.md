@@ -1741,6 +1741,8 @@ let result =
 - `Flush()`は確定済みmemtableをSSTableへ明示的に書き出す。
   接続の未commit transactionは変更しない。
 - `StorageDiagnostics()`はレベル構成・memtable・凍結memtable（件数・バイト数）・WAL・compaction状態の診断値を返す。
+- `Diagnostics()`は書き込みtransaction数・snapshotの古さ・競合履歴・
+  範囲競合検査が走査したキー数（`RangeConflictScannedKeys`）・再取得/commit/競合/DDL待機の回数を返す。
 - `Verify()`は現行Versionの全SSTableの全データブロックを検証する（読み取り専用・修復なし）。
   破損はファイル名付きの`CorruptionError`、ファイル消失は`IoError`になる。
 - `BackupTo(targetDir)`は確定済み内容を新しいディレクトリへオンラインバックアップする。

@@ -602,3 +602,9 @@ L0のslowdownは待機するが、stopしきい値では待たずに`CapacityErr
 `SERIALIZABLE`の走査と外部キーの親DELETE検査は、記録した範囲内への並行書き込みだけを競合にし、範囲外への書き込みは競合にしない。
 
 担保: `Transaction.addReadRange` / `recordReadRange`、`TransactionManager.findRangeConflicts`、`TransactionManager.commit: SERIALIZABLEは範囲内の並行書き込みだけを競合にする`、`SessionPool: SERIALIZABLEは範囲読みへの並行挿入を競合にする`、`SessionPool: SERIALIZABLEは範囲読みの範囲外への並行挿入と競合しない`、`SessionPool: 外部キーの子索引参照は対象の外部キー値だけを競合にする`。
+
+### INV-101: 範囲競合検査は範囲を持つkeyspaceの履歴だけを走査する
+
+`SERIALIZABLE`の範囲競合検査は、読み取り足跡が持つkeyspaceに属する競合履歴だけを走査し、範囲を持たないkeyspaceのキーを走査しない。
+
+担保: `TransactionManager.LastCommittedByKeyspace` / `updateHistoryBoth` / `filterOldHistoryBoth` / `findRangeConflicts`、`TransactionManager.status` / `Session.Diagnostics().RangeConflictScannedKeys`、`TransactionManager.commit: 範囲競合検査は対象keyspaceのキーだけを走査する`。

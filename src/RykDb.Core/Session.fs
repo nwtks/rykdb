@@ -555,6 +555,12 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         | Statement.AlterTable _ -> true
         | _ -> false
 
+    /// 競合再試行の待機（指数backoff: 1, 2, 4, 8, 16ミリ秒で上限）。
+    /// 高頻度の競合でThread.YieldのspinがCPUを食うのを防ぐ。
+    let backoffForRetry (attempt: int) =
+        let shift = min (max attempt 0) 4
+        System.Threading.Thread.Sleep(1 <<< shift)
+
     [<TailCall>]
     let rec attemptAutoCommitDml
         (setState: TxnState -> unit)
@@ -566,7 +572,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         =
         match host.BeginImplicit current with
         | Error e when e.Kind = ErrorKind.ConflictError && attempts < options.MaxAutoRetries ->
-            System.Threading.Thread.Yield() |> ignore
+            backoffForRetry attempts
             attemptAutoCommitDml setState stmt limits cache current (attempts + 1)
         | Error e -> err e
         | Ok local ->
@@ -589,7 +595,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                         setState next
 
                         if e.Kind = ErrorKind.ConflictError && attempts < options.MaxAutoRetries then
-                            System.Threading.Thread.Yield() |> ignore
+                            backoffForRetry attempts
                             attemptAutoCommitDml setState stmt limits cache next (attempts + 1)
                         else
                             err e
@@ -995,6 +1001,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                 rollback () |> ignore
 
                 if e.Kind = ErrorKind.ConflictError && attempt < maxRetries then
+                    backoffForRetry attempt
                     withTransactionRetry isolation maxRetries (attempt + 1) body
                 else
                     Error e
@@ -1005,6 +1012,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                     rollback () |> ignore
 
                     if e.Kind = ErrorKind.ConflictError && attempt < maxRetries then
+                        backoffForRetry attempt
                         withTransactionRetry isolation maxRetries (attempt + 1) body
                     else
                         Error e
@@ -1110,6 +1118,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
             LastCommitSeqNo = status.LastCommitSeqNo
             LastCommittedKeys = status.LastCommittedKeys
             LastWriteKeyspaces = status.LastWriteKeyspaces
+            RangeConflictScannedKeys = status.RangeConflictScannedKeys
             ConflictFloor = status.ConflictFloor
             HistoryGcThreshold = status.HistoryGcThreshold
             DdlPending = host.DdlPending

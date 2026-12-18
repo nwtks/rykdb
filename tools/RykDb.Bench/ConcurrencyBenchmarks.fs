@@ -14,6 +14,10 @@
 //   * ParallelCommitsSameTable: 4接続が同じ表へ並行にautocommitする
 //     （commitの直列化と競合検査の側）。
 //   * ParallelCommitsDisjointTables: 4接続が別々の表へ並行にautocommitする。
+//   * SerializableRangeConflict: SERIALIZABLEの範囲読みを開いたまま範囲内の
+//     並行書き込みを行い、commitが直列化競合になるまでを測る。
+//   * ReadersDuringCommits: commitが進行中の読み取りレイテンシ。
+//   * DdlDuringWrites: DDLが書き込みtransactionを待つ間も他接続が書き込めるか。
 //
 // 使い方:
 //   dotnet run -c Release --project tools/RykDb.Bench -- --class concurrency --quick
@@ -111,9 +115,20 @@ type ConcurrencyBenchmarks() =
 
         exec seeder "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"
         exec seeder "CREATE TABLE w (id INTEGER PRIMARY KEY, v INTEGER)"
+        exec seeder "CREATE TABLE r (id INTEGER PRIMARY KEY, v INTEGER)"
 
         for i in 0 .. SessionCount - 1 do
             exec seeder (sprintf "CREATE TABLE w%d (id INTEGER PRIMARY KEY, v INTEGER)" i)
+
+        for start in 0..1000..1_999 do
+            exec seeder "BEGIN"
+
+            let values =
+                [ for i in start .. min 1_999 (start + 999) -> sprintf "(%d, %d)" i (i % 100) ]
+                |> String.concat ", "
+
+            exec seeder (sprintf "INSERT INTO r VALUES %s" values)
+            exec seeder "COMMIT"
 
         for start in 0..2000..19_999 do
             exec seeder "BEGIN"
@@ -207,3 +222,77 @@ type ConcurrencyBenchmarks() =
     [<Benchmark>]
     member _.ParallelCommitsDisjointTables() =
         runParallelInserts (fun index -> sprintf "w%d" index)
+
+    /// SERIALIZABLEの範囲読みを開いたまま、範囲内のキーへ並行書き込みする。
+    /// 範囲競合検査が走査するキー数と競合検出のコストを見る。
+    [<Benchmark>]
+    member _.SerializableRangeConflict() =
+        let reader = ConcurrencyCheck.ok (pool.CreateSession())
+
+        try
+            exec reader "BEGIN ISOLATION LEVEL SERIALIZABLE"
+            exec reader "SELECT COUNT(*) FROM r WHERE id >= 0 AND id < 100000"
+
+            let tasks =
+                sessions
+                |> Array.map (fun session ->
+                    System.Threading.Tasks.Task.Run(fun () ->
+                        for _ in 1..QueriesPerSession do
+                            let id = 2000 + nextId ()
+                            exec session (sprintf "INSERT INTO r VALUES (%d, %d)" id id)))
+
+            System.Threading.Tasks.Task.WaitAll tasks
+
+            match reader.Execute "COMMIT" with
+            | Error e when e.Kind = ErrorKind.ConflictError -> 1
+            | Ok _ -> 0
+            | Error e -> failwith (DbError.toDisplayString e)
+        finally
+            reader.Close() |> ignore
+
+    /// commitが進行中の読み取りレイテンシ。
+    [<Benchmark>]
+    member _.ReadersDuringCommits() =
+        let writer = sessions.[0]
+
+        let commitTask =
+            System.Threading.Tasks.Task.Run(fun () ->
+                for _ in 1..CommitsPerInvocation do
+                    let id = nextId ()
+                    exec writer (sprintf "INSERT INTO w VALUES (%d, %d)" id id))
+
+        let mutable rows = 0L
+
+        for _ in 1..QueriesPerSession do
+            let result: StatementResult =
+                ConcurrencyCheck.ok (sessions.[1].Execute "SELECT COUNT(*) FROM t")
+
+            rows <- rows + int64 (Array.length result.Rows)
+
+        commitTask.Wait()
+        rows
+
+    /// DDLが書き込みtransactionの終了を待つ間も、他接続の書き込みが継続するか。
+    [<Benchmark>]
+    member _.DdlDuringWrites() =
+        let ddlSession = sessions.[0]
+
+        let ddlTask =
+            System.Threading.Tasks.Task.Run(fun () ->
+                let name = sprintf "d%d" (nextId ())
+                let sql = sprintf "CREATE TABLE %s (id INTEGER PRIMARY KEY)" name
+                let mutable finished = false
+
+                while not finished do
+                    match ddlSession.Execute sql with
+                    | Ok _ -> finished <- true
+                    | Error e when e.Kind = ErrorKind.ConflictError -> System.Threading.Thread.Yield() |> ignore
+                    | Error e -> failwith (DbError.toDisplayString e))
+
+        for session in sessions.[1..] do
+            for _ in 1..QueriesPerSession do
+                let id = nextId ()
+                exec session (sprintf "INSERT INTO w VALUES (%d, %d)" id id)
+
+        ddlTask.Wait()
+        sessions.Length * QueriesPerSession

@@ -323,6 +323,7 @@ let ``TransactionManager.status: 長いtransactionがある間はLastCommitted�
     let observed = TransactionManager.status mgr
     Assert.Equal(1, observed.ActiveCount)
     Assert.Equal(1, observed.LastCommittedKeys)
+    Assert.Equal(1, mgr.LastCommittedByKeyspace.Count)
     Assert.Equal<uint64>(reader.Snapshot.SeqNo, observed.OldestActiveSnapshot)
     Assert.Equal<uint64>(commitSeq, observed.LastCommitSeqNo)
     Assert.Equal<uint64>(mgr.NextSeqNo, observed.NextSeqNo)
@@ -332,6 +333,43 @@ let ``TransactionManager.status: 長いtransactionがある間はLastCommitted�
     let mgr, t = ok (TransactionManager.beginTxnChecked mgr)
     let mgr, _, _ = ok (TransactionManager.commit t mgr)
     Assert.Equal(0, (TransactionManager.status mgr).LastCommittedKeys)
+    Assert.Equal(0, mgr.LastCommittedByKeyspace.Count)
+
+[<Fact>]
+let ``TransactionManager.commit: 範囲競合検査は対象keyspaceのキーだけを走査する`` () =
+    let mgr = TransactionManager.create ()
+    // 履歴を残すためのreader（snapshot 0）。
+    let mgr, holder = ok (TransactionManager.beginTxnChecked mgr)
+    let mgr, writer = ok (TransactionManager.beginTxnChecked mgr)
+
+    let writer =
+        [ 1..100 ]
+        |> List.fold (fun acc i -> Transaction.put "t:a" [| byte i |] [| SqlValue.Int(int64 i) |] acc) writer
+
+    let writer = Transaction.put "t:b" [| 1uy |] [| SqlValue.Int 1L |] writer
+    let mgr, _, _ = ok (TransactionManager.commit writer mgr)
+
+    // writerのcommitより後のsnapshotなので競合しない。
+    let mgr, reader =
+        TransactionManager.beginTxnCheckedWithIsolation IsolationLevel.Serializable mgr
+        |> ok
+
+    Transaction.recordReadRange
+        {
+            Keyspace = "t:b"
+            Lower = KeyBound.Unbounded
+            Upper = KeyBound.Unbounded
+        }
+        reader
+
+    // 競合検査を走らせるための書き込み（別keyspace）。
+    let reader = Transaction.put "t:z" [| 1uy |] [| SqlValue.Int 1L |] reader
+    let mgr, _, _ = ok (TransactionManager.commit reader mgr)
+    // 全履歴は102キー（writerの101 + readerの書き込み1）だが、
+    // 範囲を持つ"t:b"の1キーだけを走査する。
+    Assert.Equal(102, (TransactionManager.status mgr).LastCommittedKeys)
+    Assert.Equal(1, (TransactionManager.status mgr).RangeConflictScannedKeys)
+    TransactionManager.abort holder mgr |> ignore
 
 [<Fact>]
 let ``TransactionManager.commit: バッファ上限を超えるとcommitできない`` () =

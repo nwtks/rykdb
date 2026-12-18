@@ -1656,9 +1656,12 @@ commit時に上記と同じ履歴と突き合わせる。
   被覆外の列をfetchする場合は主キーlookupが完全キーを記録する。
 - commit時の検証は外部キー依存と`ReadTracker`を合わせた
   `Transaction.readKeys` / `readScopes` / `readRanges` を使う。
-- 範囲の競合は`LastCommitted`の各キーを範囲境界と比較して求める
+- 範囲の競合は`LastCommittedByKeyspace`（`LastCommitted`をkeyspaceで分けた副索引）のうち、
+  読み取り足跡が持つkeyspaceのキーだけを範囲境界と比較して求める
   （`TransactionManager.findRangeConflicts`）。
-  履歴は最大65,536キーなので現行版は線形走査で十分とし、必要なら索引化する。
+  範囲を持たないkeyspaceのキーは走査しない。
+  走査したキー数は`Session.Diagnostics().RangeConflictScannedKeys`で観測できる。
+  履歴は最大65,536キーで、GC境界で両方の履歴を同じく剪定する。
 - 競合メッセージは「直列化の競合」になる。
 - 範囲外のキーへの無関係な並行書き込みとは競合しない。
 - 読み取り足跡はsavepointのROLLBACK TOでは戻さない。
@@ -2439,7 +2442,7 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 - `RecoverDurability()`はfsync失敗を回復する（§7.5）。失敗時点のWAL位置をfsyncし直す。
 - `Flush()`は確定済みmemtableをSSTableへ明示的にflushする。
 - `StorageDiagnostics()`はレベル構成・memtable・凍結memtable・WAL・compaction状態の診断値を返す。
-- `Diagnostics()`は書き込みtransaction数・snapshotの古さ・競合履歴・再取得/commit/競合/DDL待機の回数を返す。
+- `Diagnostics()`は書き込みtransaction数・snapshotの古さ・競合履歴・範囲競合検査の走査キー数・再取得/commit/競合/DDL待機の回数を返す。
 - `Verify()`は現行Versionの全SSTableの全データブロックを検証する（読み取り専用・修復なし。§8.8）。
 - `BackupTo()`は確定済みVersionのSSTableをコピーしてオンラインバックアップを作る（§8.8）。
 - `Backup.restoreFrom()`はバックアップを一時ディレクトリで検証してからリストアする（§8.8）。
