@@ -1,5 +1,6 @@
 // ===========================================================================
 // JoinStrategy — 結合キーと結合アルゴリズムの選択。
+// 依存: CostRows / DataType / Expr / Logical / Predicate / ScanMethod / ScanPlanner / Schema / SqlName / SqlValueCompare
 // ===========================================================================
 
 namespace RykDb.Core

@@ -1,5 +1,6 @@
 // ===========================================================================
 // DmlOpsDelete — DELETEの実装（候補収集と親検査）。
+// 依存: Catalog / DmlWriteGuards / EvalPrepare / Expr / ForeignKey / Op / RowDml / RowKey / Schema / SqlValue / TableSchema / Transaction
 // ===========================================================================
 
 namespace RykDb.Core

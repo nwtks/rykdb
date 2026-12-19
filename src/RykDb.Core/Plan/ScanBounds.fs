@@ -1,5 +1,6 @@
 // ===========================================================================
 // ScanBounds — 述語から走査境界・索引キー・主キー範囲・走査順を抽出する。
+// 依存: CostModel / Eval / Expr / Predicate / ScanMethod / Schema / SqlName / SqlValue / SqlValueCompare / TableSchema
 // ===========================================================================
 
 namespace RykDb.Core

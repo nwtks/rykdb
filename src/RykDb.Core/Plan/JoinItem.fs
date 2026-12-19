@@ -1,5 +1,6 @@
 // ===========================================================================
 // JoinItem — 結合順候補の材料・交差述語の収集・bushy木の畳み込み。
+// 依存: CostModel / DbError / Expr / JoinOrder / JoinStrategy / Logical / Predicate / ScanPlanner / Schema / SqlName / TableSchema
 // ===========================================================================
 
 namespace RykDb.Core

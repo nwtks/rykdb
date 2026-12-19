@@ -1,3 +1,8 @@
+// ===========================================================================
+// RowDmlIndex — 索引を使った読み取り（prefix・範囲・降順）。
+// 依存: Bytes / Cursor / DbError / KeyBuilder / Op / OrderPreserving / RowDmlAccess / RowStore / SqlValue / SstEntry / SstScan / Transaction
+// ===========================================================================
+
 namespace RykDb.Core
 
 module internal RowDmlIndex =

@@ -1,5 +1,6 @@
 // ===========================================================================
 // CoordinatorInstall — compaction install結果の公開・入力予約。
+// 依存: Bytes / CompactionInstall / CoordinatorPins / DbError / Version
 // ===========================================================================
 
 namespace RykDb.Core

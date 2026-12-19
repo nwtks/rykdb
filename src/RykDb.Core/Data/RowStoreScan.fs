@@ -1,5 +1,6 @@
 // ===========================================================================
 // RowStoreScan — keyspaceの読み取り・走査・消去。
+// 依存: Engine / KeyBuilder / Keyspace / RowStoreTypes / RowStoreWrite / SstEntry / SstScan / Transaction / TransactionManager
 // ===========================================================================
 
 namespace RykDb.Core

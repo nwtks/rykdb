@@ -1,5 +1,6 @@
 // ===========================================================================
 // PlanBuilderAggregate — 集約・GROUP BY・HAVINGの修飾と集約木の組み立て。
+// 依存: AggExpr / Alias / Binder / DbError / Expr / Logical
 // ===========================================================================
 
 namespace RykDb.Core

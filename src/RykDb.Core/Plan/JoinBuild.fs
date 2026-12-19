@@ -1,5 +1,6 @@
 // ===========================================================================
 // JoinBuild — 結合順の材料・bushy木・結合ノードの組み立て。
+// 依存: Binder / CostModel / DbError / Eval / Expr / JoinBuildOrdered / JoinBuildSort / JoinItem / JoinStrategy / Logical / Predicate / ScanPlanner / Schema / SqlName / SqlValue
 // ===========================================================================
 
 namespace RykDb.Core

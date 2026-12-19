@@ -1,5 +1,6 @@
 // ===========================================================================
 // RowStoreOpen — RowStoreのformat検証・オープン・クローズ。
+// 依存: CoordinatorStorage / DbError / Engine / Flush / ProcessLock / PublishedState / RowStoreOptions / StorageEngine
 // ===========================================================================
 
 namespace RykDb.Core

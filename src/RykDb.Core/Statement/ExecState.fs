@@ -1,5 +1,6 @@
 // ===========================================================================
 // ExecState — 実行結果・上限・実行状態の型。
+// 依存: Catalog / DbError / MemoryBudget / Op / RowStore / SqlLiteral / SqlValue / SqlValueCompare / SstEntry / SstScan / Transaction / TransactionManager / TxnState / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core

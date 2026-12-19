@@ -1,5 +1,6 @@
 // ===========================================================================
 // PlanBuilderPredicates — WHERE述語の分類、走査、残り述語の組み立て。
+// 依存: Binder / Catalog / CostRows / ExecContext / JoinBuild / Predicate / SqlName
 // ===========================================================================
 
 namespace RykDb.Core

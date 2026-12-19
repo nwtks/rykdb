@@ -1,5 +1,6 @@
 // ===========================================================================
 // OpsSort — 並べ替え。
+// 依存: AggExpr / Eval / EvalPrepare / ExtSort / Op / Schema / SqlValue / SqlValueCompare
 // ===========================================================================
 
 namespace RykDb.Core

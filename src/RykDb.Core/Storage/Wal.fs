@@ -1,5 +1,6 @@
 // ===========================================================================
 // WAL（Write-Ahead Log）— 論理ログ。
+// 依存: Bytes / Cursor / DbError / Entry / FileNames / Hashing / Reader / Writer
 // Begin / Batch / Commit / Abortを記録し、open時に再生する。
 // ファイル先頭: [magic:8][version:u32LE][headerCRC:u32LE]
 // 1フレーム    : [payloadLength:u32LE][payloadCRC:u32LE][headerCRC:u32LE][payload]

@@ -1,5 +1,6 @@
 // ===========================================================================
 // Flush — memtableをL0のSSTableへ書き出し、MANIFESTとWALを進める。
+// 依存: BloomFilter / FileMetaData / Manifest / Memtable / SstEntry / VersionEdit / Wal
 //
 // 順序: SSTableを書く -> MANIFESTへ追記する -> WALを同期して次へ切り替える。
 // MANIFESTを先に書かないと、クラッシュ時に「MANIFESTは新しいがSSTableは無い」 = データ損失になる。

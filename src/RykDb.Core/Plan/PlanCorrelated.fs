@@ -1,5 +1,6 @@
 // ===========================================================================
 // PlanCorrelated — 相関サブクエリの判定・実行・登録と、集合演算の枝スキーマ。
+// 依存: DbError / Expr / KeyBuilder / Logical / Op / PlanExec / PlanScope / Predicate / Schema / SqlName / SqlValue / ValueSet
 // ===========================================================================
 
 namespace RykDb.Core

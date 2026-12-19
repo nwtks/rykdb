@@ -1,5 +1,6 @@
 // ===========================================================================
 // JoinPlan — 結合の実行プラン（アルゴリズム・キー・build側）。
+// 依存: CostRows / ExecContext / JoinStrategy / Logical / OutputSchema / Predicate
 // ===========================================================================
 
 namespace RykDb.Core

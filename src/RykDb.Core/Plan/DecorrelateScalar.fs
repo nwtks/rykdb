@@ -1,5 +1,6 @@
 // ===========================================================================
 // DecorrelateScalar — スカラー相関集約をLeftJoin + Aggregateの素材へ変換する。
+// 依存: AggFunc / DataType / DecorrelateTypes / Expr / Logical / OutputSchema / Predicate / Schema
 // ===========================================================================
 
 namespace RykDb.Core

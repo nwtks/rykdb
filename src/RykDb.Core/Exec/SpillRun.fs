@@ -12,6 +12,7 @@
 //
 // 開いたファイルは `ScanScope` に登録する。
 // 早期終了・エラーでも `Engine` の `Scope.DisposeAll()` が閉じる。
+// 依存: Cursor / DbError / Hashing / IoBuffer / ValueCodec / Writer
 // ===========================================================================
 
 namespace RykDb.Core

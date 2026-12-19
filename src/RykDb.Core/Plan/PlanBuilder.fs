@@ -1,5 +1,6 @@
 // ===========================================================================
 // PlanBuilder — 論理代数の組み立て（公開入口）。
+// 依存: DbError / JoinBuild / JoinBuildPlan / PlanBuilderPredicates / PlanBuilderSelect
 // ===========================================================================
 
 namespace RykDb.Core

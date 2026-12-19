@@ -1,5 +1,6 @@
 // ===========================================================================
 // JoinBuildOrder — 結合辺、ON述語の分類、結合順戦略、緩和計画。
+// 依存: Binder / CostModel / JoinBuild / JoinBuildTypes / JoinOrder / JoinStrategy
 // ===========================================================================
 
 namespace RykDb.Core

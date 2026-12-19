@@ -1,5 +1,6 @@
 // ===========================================================================
 // CompactionInstall — compaction結果のMANIFEST反映を1か所に集約する。
+// 依存: Version / VersionEdit
 //
 // 同期compaction（StorageEngine）とbackground compaction（VersionCoordinator）が
 // 同じ順序（MANIFESTを先に書き、追記に失敗したときだけ出力を消す）と

@@ -1,5 +1,6 @@
 // ===========================================================================
 // InsertConflict — ON CONFLICTを含むINSERT行ループとINSERT ... SELECT。
+// 依存: Catalog / DbError / DmlWriteGuards / Eval / EvalPrepare / Expr / ForeignKey / InsertUnique / InsertValues / KeyBuilder / Op / RowDml / RowKey / Schema / SqlName / SqlValue / TableSchema / Transaction
 // ===========================================================================
 
 namespace RykDb.Core

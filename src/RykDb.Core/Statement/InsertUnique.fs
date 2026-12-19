@@ -1,5 +1,6 @@
 // ===========================================================================
 // InsertUnique — 主キー・UNIQUE制約の重複検査と行の書き込み。
+// 依存: Catalog / DbError / DmlWriteGuards / ForeignKey / KeyBuilder / Op / RowDml / Schema / SqlValue / TableSchema / Transaction
 // ===========================================================================
 
 namespace RykDb.Core

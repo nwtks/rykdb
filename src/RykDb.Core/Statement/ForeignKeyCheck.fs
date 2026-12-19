@@ -1,5 +1,6 @@
 // ===========================================================================
 // ForeignKeyCheck — 子行の参照検査と親削除のRESTRICT/CASCADE補助。
+// 依存: Catalog / DbError / ForeignKeyDef / KeyBuilder / Op / RowDml / SqlValue / SqlValueCompare / TableSchema / Transaction
 // ===========================================================================
 
 namespace RykDb.Core

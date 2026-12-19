@@ -1,5 +1,6 @@
 // ===========================================================================
 // OpsDistinct — DISTINCT。
+// 依存: Bytes / DbError / DbResult / ExtSort / KeyBuilder / MemoryBudget / Op / Spill / SpillRun / SqlValue / SqlValueCompare / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core

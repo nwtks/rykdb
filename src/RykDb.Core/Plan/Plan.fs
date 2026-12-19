@@ -1,5 +1,6 @@
 // ===========================================================================
 // Plan — SELECTの計画（CPS相互再帰）と実行の入口（`runSelect`）。
+// 依存: DbError / Expr / PlanCorrelated / PlanExec / PlanScope / PlanSetOp / PlanSources / PlanSubquery / Schema
 // ===========================================================================
 
 namespace RykDb.Core

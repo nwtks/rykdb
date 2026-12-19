@@ -1,5 +1,6 @@
 // ===========================================================================
 // OpsJoinMerge — マージ結合。
+// 依存: DbError / EvalPrepare / JoinKeyCodec / MemoryBudget / Op / Schema / Spill / SpillRun / SqlValueCompare / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core

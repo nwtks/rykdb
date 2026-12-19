@@ -1,5 +1,6 @@
 // ===========================================================================
 // EngineDml — INSERT / UPDATE / DELETE / RETURNING の実行とDDL補助。
+// 依存: DbError / DmlCandidateScan / DmlOpsDelete / DmlOpsInsert / DmlOpsUpdate / EngineSelect / Eval / EvalPrepare / ExecContext / ExecState / Expr / KeyBuilder / Op / Plan / RowDml / Schema / StatementResult / TableSchema
 // ===========================================================================
 
 namespace RykDb.Core

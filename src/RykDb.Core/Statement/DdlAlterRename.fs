@@ -1,5 +1,6 @@
 // ===========================================================================
 // DdlAlterRename — ALTER TABLE RENAME / ALTER INDEX RENAME と参照の張り替え。
+// 依存: Catalog / DbError / DdlAlterColumn / ExecState / Keyspace / SqlName / TableSchema
 // ===========================================================================
 
 namespace RykDb.Core

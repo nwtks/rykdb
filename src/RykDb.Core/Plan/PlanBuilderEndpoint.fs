@@ -1,5 +1,6 @@
 // ===========================================================================
 // PlanBuilderEndpoint — MIN/MAXの端点走査・木の書き換え。
+// 依存: AggFunc / Catalog / DataType / Expr / JoinBuild / Logical / ScanMethod / ScanPlanner / Schema / SqlName / TableSchema
 // ===========================================================================
 
 namespace RykDb.Core

@@ -1,5 +1,6 @@
 // ===========================================================================
 // OptimizerJoinFrames — 結合の実行フレーム（JoinFrame / SemiAntiFrame / MarkJoinFrame）の組み立て。
+// 依存: JoinPlan / JoinStrategy / Logical / OutputSchema / PlanExecJoin / Schema
 // ===========================================================================
 
 namespace RykDb.Core

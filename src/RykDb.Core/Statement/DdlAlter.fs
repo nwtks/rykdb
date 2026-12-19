@@ -1,5 +1,6 @@
 // ===========================================================================
 // DdlAlter — ALTER TABLE / ALTER INDEX の振り分け。
+// 依存: Catalog / DbError / DdlAlterColumn / DdlAlterRename / ExecState
 // ===========================================================================
 
 namespace RykDb.Core

@@ -1,5 +1,6 @@
 // ===========================================================================
 // EngineMeta — SHOW / DESCRIBEの読み取り専用メタデータ。
+// 依存: Catalog / DataType / DbError / Expr / SqlName / SqlValue / StatementResult
 // ===========================================================================
 
 namespace RykDb.Core

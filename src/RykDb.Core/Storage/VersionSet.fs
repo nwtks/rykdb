@@ -1,3 +1,8 @@
+// ===========================================================================
+// VersionSet — VersionとSSTableメタデータの管理。
+// 依存: Bytes / Cursor / DbError / FileNames / IoBuffer / Reader / SstFormat / SstReader / SstWriter / Writer
+// ===========================================================================
+
 namespace RykDb.Core
 
 /// 1つのSSTableのメタデータ。

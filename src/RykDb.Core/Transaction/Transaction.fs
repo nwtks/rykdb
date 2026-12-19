@@ -10,6 +10,7 @@
 // 書き込みはバッファに貯め、commit時に一度だけengineへ流す
 // （read-your-writes・abort残留なし・commit order一意）。
 // keyspace単位の並列性はRowStoreが持つ。
+// 依存: Bytes / ConflictKeys / DbError / Entry / SqlName / SqlValue / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core

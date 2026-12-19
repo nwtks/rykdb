@@ -1,5 +1,6 @@
 // ===========================================================================
 // Engine — 文の実行層（文の振り分け・暗黙transaction・COMMIT/ROLLBACK）。
+// 依存: DbError / DdlAlter / DdlIndex / DdlTable / EngineDml / EngineExplain / EngineMeta / EnginePlanCache / EngineSelect / ExecContext / ExecState / Snapshot / StatementResult / TransactionManager
 // ===========================================================================
 
 namespace RykDb.Core

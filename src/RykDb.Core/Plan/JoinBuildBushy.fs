@@ -1,5 +1,6 @@
 // ===========================================================================
 // JoinBuildBushy — bushy計画の試行と区間外述語の残し方。
+// 依存: JoinBuild / JoinBuildTypes / JoinOrderBushy / Logical / Predicate
 // ===========================================================================
 
 namespace RykDb.Core

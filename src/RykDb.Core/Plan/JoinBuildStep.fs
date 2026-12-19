@@ -1,5 +1,6 @@
 // ===========================================================================
 // JoinBuildStep — ON述語の昇格、結合順の積み上げ、LEFT JOIN越しの前倒し。
+// 依存: DbError / Expr / JoinBuild / JoinBuildTypes / Logical / Predicate
 // ===========================================================================
 
 namespace RykDb.Core

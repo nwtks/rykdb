@@ -1,5 +1,7 @@
 // ===========================================================================
 // OpsJoinMark — マーク結合（真偽値として使うEXISTS / IN）。
+// 依存: Eval / EvalPrepare / Expr / JoinKeyCodec / Op / OpsJoinSemiAnti / Schema / Spill / SqlValue
+// 例外: マーク結合の状態機械は1ファイルに残す（<=800行）。
 // ===========================================================================
 
 namespace RykDb.Core

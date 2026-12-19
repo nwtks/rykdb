@@ -1,3 +1,8 @@
+// ===========================================================================
+// Memtable — memtable（Entry・Treap・可視性つき探索）。
+// 依存: Bytes / Cursor / DbError / Hashing / KeyOrder / Reader / SqlValue / ValueCodec / Writer
+// ===========================================================================
+
 namespace RykDb.Core
 
 /// memtableの1エントリ。

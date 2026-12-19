@@ -1,5 +1,6 @@
 // ===========================================================================
 // ScanMethod — 走査方法の候補生成・統計/規則ベース選択・含意判定。
+// 依存: Catalog / CostRows / Expr / Logical / Predicate / ScanBounds / Schema / SqlLiteral / SqlName / SqlValue / SqlValueCompare
 // ===========================================================================
 
 namespace RykDb.Core

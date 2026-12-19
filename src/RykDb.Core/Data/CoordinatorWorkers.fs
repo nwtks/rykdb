@@ -1,5 +1,6 @@
 // ===========================================================================
 // CoordinatorWorkers — worker状態・activity・signal・cycle実行。
+// 依存: CoordinatorInstall / CoordinatorPins / DbError / Memtable / Version / VersionEdit
 // ===========================================================================
 
 namespace RykDb.Core

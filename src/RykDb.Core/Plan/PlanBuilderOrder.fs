@@ -1,5 +1,6 @@
 // ===========================================================================
 // PlanBuilderOrder — 順序走査の書き換えとORDER BYの並び替え。
+// 依存: Alias / Binder / Catalog / DbError / Expr / JoinBuild / Logical / PlanBuilderEndpoint / ScanPlanner / Schema / SqlName
 // ===========================================================================
 
 namespace RykDb.Core

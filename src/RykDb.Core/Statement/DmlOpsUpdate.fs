@@ -1,5 +1,6 @@
 // ===========================================================================
 // DmlOpsUpdate — UPDATEの実装。
+// 依存: Catalog / DbError / DbResult / DmlWriteGuards / Eval / EvalPrepare / ForeignKey / KeyBuilder / Op / RowDml / RowKey / Schema / SqlName / SqlValue / TableSchema / Transaction
 // ===========================================================================
 
 namespace RykDb.Core

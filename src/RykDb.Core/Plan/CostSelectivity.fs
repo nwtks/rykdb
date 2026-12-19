@@ -1,5 +1,6 @@
 // ===========================================================================
 // CostSelectivity — 結合・述語・WHEREの選択性推定。
+// 依存: CostJoin / CostModel / CostPredicate / Expr / Schema / SqlValue
 // ===========================================================================
 
 namespace RykDb.Core

@@ -7,6 +7,7 @@
 // keyspaceはキーの前方一致する接頭辞で分離する。
 // 別keyspaceのキーが混ざらないよう、走査は接頭辞の境界で停止し、返すキーから接頭辞を外す。
 // 行は列順のSqlValue配列。保存時ValueCodecでバイト列に変換する。
+// 依存: RowStoreOpen / RowStoreScan / RowStoreTypes / RowStoreWrite
 // ===========================================================================
 
 namespace RykDb.Core

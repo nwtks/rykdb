@@ -1,5 +1,6 @@
 // ===========================================================================
 // JoinOrder — INNER結合区間の結合順を決める（貪欲法とSelinger DP）。
+// 依存: CostModel / CostSelectivity / JoinStrategy / SpillRun / SqlName
 // ===========================================================================
 
 namespace RykDb.Core

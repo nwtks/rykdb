@@ -1,5 +1,6 @@
 // ===========================================================================
 // OptimizerJoinExec — 結合と索引走査の実行（Opの組み立て）。
+// 依存: DbError / ExecContext / Expr / Logical / OpsJoinHash / OpsJoinMark / OpsJoinMerge / OpsJoinNested / OpsJoinSemiAnti / PlanExecScan / ScanNeeds / Schema / SqlValue
 // ===========================================================================
 
 namespace RykDb.Core

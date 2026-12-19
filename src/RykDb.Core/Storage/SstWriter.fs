@@ -1,5 +1,6 @@
 // ===========================================================================
 // SSTableの書き出し — ブロック・Bloom filter・索引・Footerの生成。
+// 依存: BloomFilter / DbError / Hashing / SstEntry / SstFormat / Writer
 // ===========================================================================
 
 namespace RykDb.Core

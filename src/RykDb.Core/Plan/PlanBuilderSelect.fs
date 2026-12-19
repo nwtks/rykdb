@@ -1,5 +1,6 @@
 // ===========================================================================
 // PlanBuilderSelect — 集約・並び・投影・LIMITの組み立て。
+// 依存: Binder / JoinBuild / Logical / PlanBuilderAggregate / PlanBuilderEndpoint / PlanBuilderOrder
 // ===========================================================================
 
 namespace RykDb.Core

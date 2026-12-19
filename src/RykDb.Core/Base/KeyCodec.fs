@@ -1,5 +1,6 @@
 // ===========================================================================
 // KeyCodec — キー符号化・行値符号化。
+// 依存: Bytes / Cursor / DbError / OrderPreserving / Reader / SqlValue / SqlValueCompare / Writer
 // ===========================================================================
 
 namespace RykDb.Core

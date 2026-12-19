@@ -1,5 +1,6 @@
 // ===========================================================================
 // EnginePlanCache — SELECT計画キャッシュと計画準備（prepareSelect）。
+// 依存: EngineSelect / ExecContext / Expr / MemoryBudget / Plan / PlanExec / Transaction
 // ===========================================================================
 
 namespace RykDb.Core

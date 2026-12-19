@@ -1,5 +1,6 @@
 // ===========================================================================
 // Recovery — 起動時にMANIFEST・SSTable・WALからLSMの状態を復元する。
+// 依存: FileMetaData / Manifest / Memtable / SstReader / Version / Wal
 //
 // 順序: MANIFESTを開く -> MANIFEST GC -> 孤児を検疫 -> 期限切れの孤児を回収
 //       -> ReadInfoを復元 -> WALを再生 -> 不要なWALを回収 -> WAL状態を決める。

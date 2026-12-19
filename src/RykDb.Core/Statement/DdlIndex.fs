@@ -1,5 +1,6 @@
 // ===========================================================================
 // DdlIndex — CREATE / DROP INDEXとbackfill。
+// 依存: Bytes / Catalog / Cursor / DbError / DdlStorageName / DropCleanup / ExecState / KeyBuilder / Keyspace / OrderPreserving / RowDml / RowKey / RowStore / SqlName / SqlValue / SstEntry / SstScan / TableSchema / Transaction
 // ===========================================================================
 
 namespace RykDb.Core

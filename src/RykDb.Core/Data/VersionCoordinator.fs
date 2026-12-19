@@ -10,6 +10,7 @@
 //   ファイル番号採番はConcurrentDictionaryのCASで行う。
 // * 読み取りはSELECTのみのバッチ単位でVersion全ファイルをpinする。
 //   installは入力をretiredにし、refcountが0になってから実ファイルを消す。
+// 依存: CoordinatorInstall / CoordinatorPins / CoordinatorSchedule / CoordinatorWorkers / DbError / Version
 // ===========================================================================
 
 namespace RykDb.Core

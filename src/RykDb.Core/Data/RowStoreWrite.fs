@@ -1,5 +1,6 @@
 // ===========================================================================
 // RowStoreWrite — WALバッチ・commit・flush・公開。
+// 依存: Engine / Entry / Keyspace / PublishedState / TransactionManager
 // ===========================================================================
 
 namespace RykDb.Core

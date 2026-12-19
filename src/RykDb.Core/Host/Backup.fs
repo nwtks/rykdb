@@ -1,3 +1,8 @@
+// ===========================================================================
+// Backup — DBスナップショットのバックアップと検証。
+// 依存: DbError / Engine / FileMetaData / IoBuffer / Manifest / ProcessLock / RowStore / SstReader / Version
+// ===========================================================================
+
 namespace RykDb.Core
 
 /// バックアップの結果。

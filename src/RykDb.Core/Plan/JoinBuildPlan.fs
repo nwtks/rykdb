@@ -1,5 +1,6 @@
 // ===========================================================================
 // JoinBuildPlan — 区間計画の適用とFROM / JOINの積み上げ。
+// 依存: CostModel / CostRows / JoinBuild / JoinBuildBushy / JoinBuildOrder / JoinBuildStep / JoinBuildTypes / Logical / Schema
 // ===========================================================================
 
 namespace RykDb.Core

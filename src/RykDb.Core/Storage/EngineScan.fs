@@ -1,5 +1,6 @@
 // ===========================================================================
 // EngineScan — memtableとSSTableをキー順の1本の走査にマージする。
+// 依存: Bytes / FileMetaData / Memtable / SqlValue / SstEntry / SstMerge / SstReader / SstScan / Version
 //
 // visibleによる可視性、同一キーの古い版の読み飛ばし、tombstoneの除外、
 // limitでの打ち切りはこのモジュールが担う。

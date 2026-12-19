@@ -1,5 +1,6 @@
 // ===========================================================================
 // EngineSelect — 実行文脈の構築とストリーミングSELECT・計画準備。
+// 依存: Catalog / DbError / ExecContext / LoadedRow / Op / Plan / Snapshot / SqlValue / StatementResult / TransactionManager
 // ===========================================================================
 
 namespace RykDb.Core

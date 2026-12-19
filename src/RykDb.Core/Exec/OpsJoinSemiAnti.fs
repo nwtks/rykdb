@@ -1,5 +1,6 @@
 // ===========================================================================
 // OpsJoinSemiAnti — セミ / アンチ結合（EXISTS / NOT EXISTSのdecorrelation）。
+// 依存: Eval / EvalPrepare / JoinKeyCodec / Op / Schema / Spill
 // ===========================================================================
 
 namespace RykDb.Core

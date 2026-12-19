@@ -1,3 +1,8 @@
+// ===========================================================================
+// RowDmlPrimary — 主キーを使った読み取り（点・範囲・降順）。
+// 依存: Bytes / DbError / KeyBuilder / Op / RowDmlAccess / RowKey / RowStore / SqlValue / SstEntry / Transaction
+// ===========================================================================
+
 namespace RykDb.Core
 
 module internal RowDmlPrimary =

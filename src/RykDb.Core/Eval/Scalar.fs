@@ -1,3 +1,8 @@
+// ===========================================================================
+// Scalar — スカラー関数・LIKE・型変換の評価。
+// 依存: DbError / SqlLiteral / SqlValue / SqlValueCompare
+// ===========================================================================
+
 namespace RykDb.Core
 
 module internal Scalar =

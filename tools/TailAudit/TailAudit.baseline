@@ -1,6 +1,7 @@
 # RykDb tail 監査ベースライン（dotnet run --project tools/TailAudit -- --update で再生成）
 # 形式: ファイル相対|グループ|呼出先|種別 — 行番号は含めない（行が動いても一致する）
 src/RykDb.Core/Data/RowStoreScan.fs|scanWithinPrefixLoop|scanWithinPrefixLoop|call
+src/RykDb.Core/Exec/AggregateState.fs|aggEmitGroups|aggEmitGroups|call
 src/RykDb.Core/Exec/ExecContext.fs|fetchBatchGo/fetchBatchAdvance|fetchBatchAdvance|call
 src/RykDb.Core/Exec/ExecContext.fs|fetchBatchGo/fetchBatchAdvance|fetchBatchGo|call
 src/RykDb.Core/Exec/ExecContext.fs|fetchGo/fetchAdvance|fetchAdvance|call
@@ -14,7 +15,6 @@ src/RykDb.Core/Exec/Op.fs|rowsFromResize|rowsFromResize|call
 src/RykDb.Core/Exec/Op.fs|rowsFrom|rowsFrom|call
 src/RykDb.Core/Exec/Op.fs|skip|skip|call
 src/RykDb.Core/Exec/Op.fs|take|take|call
-src/RykDb.Core/Exec/OpsAggregate.fs|aggEmitGroups|aggEmitGroups|call
 src/RykDb.Core/Exec/OpsAggregate.fs|aggOrderedLoop|aggOrderedLoop|call
 src/RykDb.Core/Exec/OpsDistinct.fs|distinctOrderedLoop|distinctOrderedLoop|call
 src/RykDb.Core/Exec/OpsDistinct.fs|distinctProbe|distinctProbe|call

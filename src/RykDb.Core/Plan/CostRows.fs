@@ -1,5 +1,6 @@
 // ===========================================================================
 // CostRows — 統計からの行数見積り（走査・論理木の畳み込み）。
+// 依存: CostModel / CostSelectivity / ExecContext / Logical / ScanMethod / SqlLiteral / SqlName / SqlValueCompare
 // ===========================================================================
 
 namespace RykDb.Core

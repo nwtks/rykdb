@@ -1,5 +1,6 @@
 // ===========================================================================
 // DdlAlterColumn — ALTER TABLE の列操作（追加・削除・DEFAULT・NOT NULL）と共通基盤。
+// 依存: Catalog / DbError / DdlDefault / Eval / ExecState / RowStore / Schema / SqlName / SqlValue / SstEntry / SstScan / TableSchema / Transaction / TransactionManager
 // ===========================================================================
 
 namespace RykDb.Core

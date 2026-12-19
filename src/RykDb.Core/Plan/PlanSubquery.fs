@@ -1,5 +1,6 @@
 // ===========================================================================
 // PlanSubquery — スカラー・EXISTS・INサブクエリの計画結果変換と相関実行。
+// 依存: DbError / Eval / EvalPrepare / Expr / PlanCorrelated / PlanScope / Schema / SubqueryKey
 // ===========================================================================
 
 namespace RykDb.Core

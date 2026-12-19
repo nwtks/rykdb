@@ -6,6 +6,7 @@
 // 行の等値はDISTINCTと同じ `SqlValueCompare.keyNormalize` + KeyBuilderの符号化キーで判定する。
 // INTERSECT / EXCEPTは両入力を符号化キー順に整列し（ExtSortが上限超過を退避する）、
 // 重複を落としてから1行ずつ突き合わせる。
+// 依存: Bytes / DbError / ExtSort / KeyBuilder / Op / OpsDistinct / SqlValue / SqlValueCompare
 // ===========================================================================
 
 namespace RykDb.Core

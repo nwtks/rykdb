@@ -1,3 +1,8 @@
+// ===========================================================================
+// DatabaseHost — 接続ホストのライフサイクル・コミット・DDL・診断。
+// 依存: AnalyzeResult / Backup / Catalog / DbError / DropCleanupRecovery / Engine / ExecState / RowStore / RowStoreOptions / Snapshot / StatementResult / StatsApply / StatsCollector / TransactionManager / TxnState
+// ===========================================================================
+
 namespace RykDb.Core
 
 /// `DatabaseHost` のライフサイクル。

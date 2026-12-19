@@ -1,3 +1,8 @@
+// ===========================================================================
+// Eval — 式評価機（CPS）と公開入口。
+// 依存: DbError / DbResult / EvalPrepare / EvalValue / Expr / Scalar / SqlName / SqlValue / TruthValue
+// ===========================================================================
+
 namespace RykDb.Core
 
 /// 式評価機（CPS）と公開入口。

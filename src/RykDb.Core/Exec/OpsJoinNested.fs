@@ -1,5 +1,6 @@
 // ===========================================================================
 // OpsJoinNested — 入れ子ループ / 索引入れ子ループのJOIN。
+// 依存: Eval / EvalPrepare / JoinKeyCodec / Op / OpsJoinHash / Schema / Spill
 // ===========================================================================
 
 namespace RykDb.Core

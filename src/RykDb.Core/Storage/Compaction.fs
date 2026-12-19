@@ -1,5 +1,6 @@
 // ===========================================================================
 // Compaction — Leveled compactionと不要バージョンの回収（GC）。
+// 依存: Bytes / CompactionPolicy / FileMetaData / SstEntry / SstMerge / SstScan
 //
 // L0はキー域が重なる複数ファイル、L1以降は「1ファイル = 1キー域」。
 // 1回のcompaction: 入力選択 →

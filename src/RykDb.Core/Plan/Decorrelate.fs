@@ -1,5 +1,6 @@
 // ===========================================================================
 // Decorrelate — 論理木を辿り、相関サブクエリを結合へ置き換える。
+// 依存: DecorrelateMark / DecorrelateScalar / DecorrelateSemi / DecorrelateTypes / Expr / Logical / OutputSchema / Predicate
 // ===========================================================================
 
 namespace RykDb.Core

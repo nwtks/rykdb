@@ -1,5 +1,6 @@
 // ===========================================================================
 // DmlOpsShared — INSERT / UPDATE / DELETEが共有する検査と小道具。
+// 依存: Bytes / DbError / Eval / EvalValue / Expr / KeyBuilder / RowDml / Schema / SqlValue / Transaction / TruthValue / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core

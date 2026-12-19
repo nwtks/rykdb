@@ -1,5 +1,6 @@
 // ===========================================================================
 // CostPredicate — 単一述語の選択性推定。
+// 依存: CostModel / Expr / Schema / SqlLiteral / SqlName / SqlValue / SqlValueCompare
 // ===========================================================================
 
 namespace RykDb.Core

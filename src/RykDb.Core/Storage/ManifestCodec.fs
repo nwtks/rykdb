@@ -1,5 +1,6 @@
 // ===========================================================================
 // ManifestCodec — MANIFESTレコードとCURRENTスロットの符号化・読み書き。
+// 依存: Bytes / DbError / FileNames / Hashing / VersionEdit / Writer
 // ===========================================================================
 
 namespace RykDb.Core

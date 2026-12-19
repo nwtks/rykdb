@@ -1,5 +1,6 @@
 // ===========================================================================
 // PlanSources — 派生テーブル・FROM/JOIN解決・集合演算の計画補助。
+// 依存: DbError / Decorrelate / ExecContext / PlanBuilder / PlanBuilderSelect / PlanSetOp / Schema / SelectProjection
 // ===========================================================================
 
 namespace RykDb.Core

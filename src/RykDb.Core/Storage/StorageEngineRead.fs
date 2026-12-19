@@ -1,5 +1,6 @@
 // ===========================================================================
 // StorageEngineRead — StorageEngineの読み取り経路。
+// 依存: EngineScan / FileMetaData / Memtable / SqlValue / SstEntry / SstReader / Version
 //
 // 探索は「memtable -> L0（新しい順）-> L1以降（レベル順）」の順。
 // 各ステップでBloom filterとVersionSetのkey rangeで枝刈りする。

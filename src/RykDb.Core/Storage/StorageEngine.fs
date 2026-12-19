@@ -1,5 +1,6 @@
 // ===========================================================================
 // StorageEngine — LSMツリーを1本公開する層（1DB = ここが1本）。
+// 依存: Bytes / CompactionOptions / DbError / FileMetaData / FileNames / Memtable / Recovery / SstReader / StorageEngineOpenOptions / StorageEngineRead / StorageEngineWrite / Version / Wal
 //
 // 探索は「memtable -> L0（新しい順）-> L1以降（レベル順）」の順。
 // 各ステップでBloom filterとVersionSetのkey rangeで枝刈りする。

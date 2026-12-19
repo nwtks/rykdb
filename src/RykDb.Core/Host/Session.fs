@@ -9,6 +9,7 @@
 //   読み取りは入口で状態とスナップショット（ファイルpin）を同じ短いロック区間で取る。
 // * Closeは実行中の読み取りが終わるのを待つ。1つのSessionは1つの論理接続。
 // * Executeは複数文を順に実行し、途中で失敗してもそれ以前に成功した文の状態は失わない。
+// 依存: DatabaseHost / DbError / DurabilityProfile / Engine / ExecState / LoadedRow / MemoryBudget / Memtable / Op / Parser / PublishedState / Snapshot / SpillRun / SqlValue / StatementResult / StorageEngineOpenOptions / Transaction / TransactionManager / TxnState / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core

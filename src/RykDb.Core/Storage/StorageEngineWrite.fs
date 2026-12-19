@@ -1,5 +1,6 @@
 // ===========================================================================
 // StorageEngineWrite — StorageEngineの書き込み経路。
+// 依存: Compaction / CompactionInstall / FileMetaData / Flush / Manifest / Memtable / SstReader / Version / Wal
 //
 // writeBatch、flush、freeze、compactionの適用を扱う。
 // ===========================================================================

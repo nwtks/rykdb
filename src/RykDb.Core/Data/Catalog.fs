@@ -1,5 +1,6 @@
 // ===========================================================================
 // Catalog — スキーマ（テーブル・索引）の管理と永続化の入口。
+// 依存: CatalogSerialization / DbError / Entry / Keyspace / RowStore / SqlName / SqlValue / SstEntry / SstScan / TableSchema / Transaction
 // ===========================================================================
 
 namespace RykDb.Core

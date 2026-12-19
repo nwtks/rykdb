@@ -1,5 +1,6 @@
 // ===========================================================================
 // EngineExplain — EXPLAIN と EXPLAIN ANALYZE の実行。
+// 依存: Catalog / EngineSelect / LoadedRow / Op / Plan / PlanExec / PlanExplain / SqlValue / StatementResult
 // ===========================================================================
 
 namespace RykDb.Core

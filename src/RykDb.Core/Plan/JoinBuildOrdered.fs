@@ -1,5 +1,6 @@
 // ===========================================================================
 // JoinBuildOrdered — 順序走査への置き換え・代替索引走査・被覆判定。
+// 依存: Catalog / CostSelectivity / ExecContext / Expr / JoinBuildSort / Logical / ScanMethod / ScanPlanner / Schema / SqlName
 // ===========================================================================
 
 namespace RykDb.Core

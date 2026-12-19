@@ -1,3 +1,8 @@
+// ===========================================================================
+// CoordinatorStorage — VersionCoordinatorが使うストレージ操作の契約。
+// 依存: Compaction / FileMetaData / Manifest / StorageEngine
+// ===========================================================================
+
 namespace RykDb.Core
 
 /// VersionCoordinatorが使うストレージ操作。

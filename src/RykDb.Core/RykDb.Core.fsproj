@@ -59,6 +59,7 @@
     <Compile Include="Transaction/ReadTracker.fs" />
     <Compile Include="Transaction/KeyHistory.fs" />
     <Compile Include="Transaction/Transaction.fs" />
+    <Compile Include="Transaction/TransactionConflict.fs" />
     <Compile Include="Transaction/TransactionManager.fs" />
     <Compile Include="Transaction/TransactionRegistration.fs" />
     <!-- L3 Runtime: DBロック・プロセスロック -->
@@ -107,6 +108,7 @@
     <Compile Include="Exec/SpillRun.fs" />
     <Compile Include="Exec/Spill.fs" />
     <Compile Include="Exec/ExtSort.fs" />
+    <Compile Include="Exec/ValueSetStorage.fs" />
     <Compile Include="Exec/ValueSet.fs" />
     <Compile Include="Exec/RowDmlAccess.fs" />
     <Compile Include="Exec/RowDmlPrimary.fs" />
@@ -114,6 +116,7 @@
     <Compile Include="Exec/RowDml.fs" />
     <Compile Include="Exec/JoinKeyCodec.fs" />
     <Compile Include="Exec/OpsJoinMerge.fs" />
+    <Compile Include="Exec/OpsJoinHashSpill.fs" />
     <Compile Include="Exec/OpsJoinHash.fs" />
     <Compile Include="Exec/OpsJoinNested.fs" />
     <Compile Include="Exec/OpsJoinSemiAnti.fs" />
@@ -123,6 +126,7 @@
     <Compile Include="Exec/OpsSort.fs" />
     <Compile Include="Exec/OpsDistinct.fs" />
     <Compile Include="Exec/OpsSetOp.fs" />
+    <Compile Include="Exec/AggregateState.fs" />
     <Compile Include="Exec/OpsAggregate.fs" />
     <Compile Include="Exec/ExecContext.fs" />
     <!-- L8 Plan: 論理計画・計画構築・物理計画・実行 -->
@@ -174,6 +178,7 @@
     <Compile Include="Plan/PlanSubquery.fs" />
     <Compile Include="Plan/PlanSources.fs" />
     <Compile Include="Plan/Plan.fs" />
+    <Compile Include="Plan/PlanExplainNode.fs" />
     <Compile Include="Plan/PlanExplain.fs" />
     <!-- L9 Statement: DML・DDL・統計・エンジン -->
     <Compile Include="Statement/TxnState.fs" />
@@ -190,6 +195,7 @@
     <Compile Include="Statement/DmlOpsDelete.fs" />
     <Compile Include="Statement/DmlCandidateScan.fs" />
     <Compile Include="Statement/StatsMath.fs" />
+    <Compile Include="Statement/StatsSampling.fs" />
     <Compile Include="Statement/StatsCollector.fs" />
     <Compile Include="Statement/StatsApply.fs" />
     <Compile Include="Statement/AnalyzeResult.fs" />

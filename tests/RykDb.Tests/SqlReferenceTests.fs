@@ -6237,11 +6237,13 @@ let ``SqlReference: 貪欲な結合順でもDPと同じ結果になる`` () =
             | Statement.Select s -> s
             | other -> failwithf "SELECT ではありません: %A" other
 
-        let run plan =
+        let run (plan: PlannedQuery) =
             try
                 let op = ok (PlanExec.exec plan.Context plan.Tree plan.Input)
 
-                (op |> Op.toArray |> ok)
+                op
+                |> Op.toArray
+                |> ok
                 |> Array.map (Array.map SqlLiteral.toSqlLiteral >> String.concat ",")
             finally
                 plan.Context.Scope.DisposeAll()
@@ -6272,11 +6274,13 @@ let ``SqlReference: bushy計画でもDPと同じ結果になる`` () =
             | Statement.Select s -> s
             | other -> failwithf "SELECT ではありません: %A" other
 
-        let run plan =
+        let run (plan: PlannedQuery) =
             try
                 let op = ok (PlanExec.exec plan.Context plan.Tree plan.Input)
 
-                (op |> Op.toArray |> ok)
+                op
+                |> Op.toArray
+                |> ok
                 |> Array.map (Array.map SqlLiteral.toSqlLiteral >> String.concat ",")
                 |> Array.sort
             finally

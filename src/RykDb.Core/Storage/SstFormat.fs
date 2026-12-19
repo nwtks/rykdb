@@ -1,5 +1,6 @@
 // ===========================================================================
 // SSTableのファイル形式 — 定数・Footer・読み取りメタデータ。
+// 依存: Cursor / DbError / Hashing / Reader / Writer
 //
 //   [Block 0]...[Block N-1][Meta][Bloom][Index][Footer 84 bytes]
 //

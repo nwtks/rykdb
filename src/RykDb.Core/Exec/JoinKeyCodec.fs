@@ -1,5 +1,6 @@
 // ===========================================================================
 // OpsJoinShared — 結合の共通ヘルパー。
+// 依存: DbError / Eval / EvalPrepare / KeyBuilder / Schema / SqlValue / SqlValueCompare
 // ===========================================================================
 
 namespace RykDb.Core

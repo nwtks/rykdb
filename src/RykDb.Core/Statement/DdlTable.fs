@@ -1,5 +1,6 @@
 // ===========================================================================
 // DdlTable — CREATE / DROP TABLE。
+// 依存: Catalog / DataType / DbError / DdlDefault / DdlStorageName / DropCleanup / ExecState / Expr / ForeignKey / Keyspace / SqlName / TableSchema
 // ===========================================================================
 
 namespace RykDb.Core

@@ -1,5 +1,6 @@
 // ===========================================================================
 // SstReader — SSTableの開梱・Footer/索引解析・全体検証と公開ファサード。
+// 依存: BloomFilter / Bytes / Cursor / DbError / Hashing / IoBuffer / Reader / SstBlock / SstEntry / SstFormat / SstLookup / SstRange
 // ===========================================================================
 
 namespace RykDb.Core

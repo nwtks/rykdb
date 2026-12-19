@@ -1,3 +1,8 @@
+// ===========================================================================
+// ExecContext — 実行時の文脈（Catalog・Store・Transaction・統計など）。
+// 依存: Catalog / DbError / KeyBuilder / MemoryBudget / Op / RowDml / SqlName / SqlValue / Transaction
+// ===========================================================================
+
 namespace RykDb.Core
 
 /// INNER結合区間の並べ替え戦略。

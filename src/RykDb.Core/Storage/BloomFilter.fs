@@ -1,3 +1,8 @@
+// ===========================================================================
+// BloomFilter — SSTableのBloom filter（偽陽性のみ許す判定）。
+// 依存: Cursor / DbError / Hashing / Reader / Writer
+// ===========================================================================
+
 namespace RykDb.Core
 
 /// SSTableのBloom filter。
