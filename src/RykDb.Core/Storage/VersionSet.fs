@@ -134,13 +134,13 @@ module internal FileMetaData =
             >>= fun info -> sync.SyncDirectory dir |> Result.map (fun () -> info)
 
         match written with
+        | Ok info when info.EntryCount = 0L ->
+            deletePartial target
+            DbError.internalError "Sstable: 空のエントリ列は書き出せません" |> err
+        | Ok info -> ret (ofChunk dir fileNumber level info)
         | Error e ->
             deletePartial target
             err e
-        | Ok info when info.EntryCount = 0L ->
-            deletePartial target
-            err (DbError.internalError "Sstable: 空のエントリ列は書き出せません")
-        | Ok info -> ret (ofChunk dir fileNumber level info)
 
     /// ファイルを1つ削除する（存在しなければ何もしない）。
     let private deleteFile (dir: string) (fileNumber: FileNumber) =
@@ -319,7 +319,7 @@ module internal VersionEdit =
         Reader.readVarint c
         >>= fun (v, c) ->
             if v > uint64 System.Int64.MaxValue then
-                err (sprintf "VersionEdit: %sが大きすぎます" label |> DbError.corruption)
+                sprintf "VersionEdit: %sが大きすぎます" label |> DbError.corruption |> err
             else
                 ret (int64 v, c)
 
@@ -331,7 +331,7 @@ module internal VersionEdit =
         Reader.readVarint c
         >>= fun (v, c) ->
             if v > uint64 Levels.Max then
-                err (sprintf "VersionEdit: レベル%dが範囲外です" v |> DbError.corruption)
+                sprintf "VersionEdit: レベル%dが範囲外です" v |> DbError.corruption |> err
             else
                 ret (int v, c)
 
@@ -385,7 +385,7 @@ module internal VersionEdit =
                 elif tag = TagDeleted then
                     decodeDeleted c
                 else
-                    err (sprintf "VersionEdit: 不明なタグ%d" tag |> DbError.corruption)
+                    sprintf "VersionEdit: 不明なタグ%d" tag |> DbError.corruption |> err
 
             return c, file, tag = TagAdded
         }

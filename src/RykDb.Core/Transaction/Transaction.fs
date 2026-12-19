@@ -138,7 +138,7 @@ module internal Transaction =
 
     /// キーと行を複製して所有権を移す。
     let private copySlot (key: byte array) (slot: SqlValue array option) =
-        Array.copy key, slot |> Option.map SqlValue.copyRow
+        Array.copy key, slot |> Option.map Row.copyRow
 
     /// keyspaceのバッファ（無ければ空）。
     let private bufferOf (keyspace: string) (txn: Transaction) =

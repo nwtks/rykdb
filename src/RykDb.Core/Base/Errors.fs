@@ -52,7 +52,7 @@ type DbError =
 [<RequireQualifiedAccess>]
 module DbError =
     /// 位置も詳細も持たないエラーを作る。
-    let create (kind: ErrorKind) (message: string) =
+    let inline create (kind: ErrorKind) (message: string) =
         {
             Kind = kind
             Message = message
@@ -62,7 +62,7 @@ module DbError =
 
     /// 構文エラー。
     /// 字句・構文解析器が持つ位置（行・列）を伴う。
-    let syntax (message: string) (position: Position) =
+    let inline syntax (message: string) (position: Position) =
         {
             Kind = ErrorKind.SyntaxError
             Message = message
@@ -103,7 +103,7 @@ module DbError =
     let inline internalError (message: string) = create ErrorKind.InternalError message
 
     /// .NETのI/O例外をDbErrorに包む。
-    let io (e: exn) =
+    let inline io (e: exn) =
         {
             Kind = ErrorKind.IoError
             Message = e.Message
@@ -112,7 +112,7 @@ module DbError =
         }
 
     /// ユーザー向けの表示用メッセージ。
-    let toDisplayString (e: DbError) =
+    let inline toDisplayString (e: DbError) =
         match e.Position, e.Detail with
         | Some p, _ -> sprintf "%s (位置 %d行 %d列)" e.Message p.Line p.Column
         | None, Some d -> sprintf "%s [%s]" e.Message d
@@ -224,7 +224,7 @@ module internal ResultOps =
 
     /// 状態付きの畳み込み。最初のErrorで打ち切る。
     /// 空の列は `Ok state` を返す。
-    let foldOk (step: 's -> 'a -> Result<'s, DbError>) (state: 's) (src: 'a seq) =
+    let inline foldOk (step: 's -> 'a -> Result<'s, DbError>) (state: 's) (src: 'a seq) =
         Seq.fold
             (fun acc item ->
                 match acc with
@@ -234,7 +234,7 @@ module internal ResultOps =
             src
 
     /// .NETのI/O APIは例外を送出するため、そこだけResultへ包む境界。
-    let protect (f: unit -> 'a) =
+    let inline protect (f: unit -> 'a) =
         try
             Ok(f ())
         with

@@ -9,15 +9,6 @@ open RykDb.Core
 open RykDb.TestHelpers
 
 [<Fact>]
-let ``SqlValue.ensureLoaded: Unloadedは結果境界でエラー`` () =
-    Assert.Equal<SqlValue array>([| SqlValue.Int 1L |], ok (SqlValue.ensureLoaded [| SqlValue.Int 1L |]))
-
-    expectErrorKind
-        ErrorKind.InternalError
-        "Unloaded が結果に漏れている"
-        (SqlValue.ensureLoaded [| SqlValue.Int 1L; SqlValue.Unloaded |])
-
-[<Fact>]
 let ``SqlValue.normalizeFloat: NaNと-0.0以外はそのまま返す`` () =
     Assert.Equal(1.5, SqlValue.normalizeFloat 1.5)
 

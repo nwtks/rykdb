@@ -32,7 +32,7 @@ module internal RowStoreScan =
             lease
 
     /// keyspaceから列マスク付きで読む（SeqNo制限つき）。
-    let getAtMasked (keyspace: string) (key: byte array) (mask: bool array) (visible: uint64 option) (store: RowStore) =
+    let getAtMasked (keyspace: string) (key: byte array) (mask: Mask) (visible: uint64 option) (store: RowStore) =
         let store, lease = acquireSnapshot store
 
         try
@@ -48,7 +48,7 @@ module internal RowStoreScan =
     let getManyAtMasked
         (keyspace: string)
         (keys: byte array array)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (store: RowStore)
         =
@@ -142,7 +142,7 @@ module internal RowStoreScan =
         (keyspace: string)
         (startKey: byte array)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (store: RowStore)
@@ -164,7 +164,7 @@ module internal RowStoreScan =
         (startKey: SqlValue array option)
         (endKey: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (store: RowStore)

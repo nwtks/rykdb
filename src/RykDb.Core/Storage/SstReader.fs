@@ -46,16 +46,16 @@ module internal SstReader =
                 || off > int64 System.Int32.MaxValue
                 || len > int64 System.Int32.MaxValue
             then
-                return! err (DbError.corruption "Sstable: 索引の位置が不正です")
-            else
-                let entry =
-                    {
-                        LastKey = lastKey
-                        Offset = int off
-                        Length = int len
-                    }
+                return! DbError.corruption "Sstable: 索引の位置が不正です" |> err
 
-                return c3, entry, ()
+            let entry =
+                {
+                    LastKey = lastKey
+                    Offset = int off
+                    Length = int len
+                }
+
+            return c3, entry, ()
         }
 
     /// 索引バイト列をエントリ配列にする。
@@ -89,13 +89,13 @@ module internal SstReader =
             let endPos = int64 entry.Offset + int64 entry.Length
 
             if endPos > footerStart then
-                err (DbError.corruption "Sstable: 索引の範囲がファイル外です")
+                DbError.corruption "Sstable: 索引の範囲がファイル外です" |> err
             else
                 match prev with
                 | Some prevEntry ->
                     match indexOrderOf prevEntry entry with
-                    | IndexOverlap -> err (DbError.corruption "Sstable: 索引の範囲が重なっています")
-                    | IndexOutOfOrder -> err (DbError.corruption "Sstable: 索引のLastKeyが昇順ではありません")
+                    | IndexOverlap -> DbError.corruption "Sstable: 索引の範囲が重なっています" |> err
+                    | IndexOutOfOrder -> DbError.corruption "Sstable: 索引のLastKeyが昇順ではありません" |> err
                     | IndexOrdered -> validateIndex footerStart (Some entry) rest
                 | None -> validateIndex footerStart (Some entry) rest
 
@@ -145,30 +145,31 @@ module internal SstReader =
                 Hashing.checksumChunks [| metaBytes; bloomBytes; indexBytes |]
                 <> footer.MetadataChecksum
             then
-                return! err (DbError.corruption "Sstable: 部分読みメタデータのチェックサム不一致")
-            else if (footer.EntryCount = 0) <> (indexEntries.Length = 0) then
-                return! err (DbError.corruption "Sstable: エントリ数と索引の有無が一致しません")
-            else
-                do! validateIndexEntries footerStart indexEntries
+                return! DbError.corruption "Sstable: 部分読みメタデータのチェックサム不一致" |> err
 
-                return
-                    {
-                        Path = path
-                        FormatVersion = footer.Version
-                        Cache = None
-                        Index = indexEntries
-                        MinKey = minKey
-                        MaxKey = maxKey
-                        Bloom = bloom
-                        EntryCount = int64 footer.EntryCount
-                        MaxSeqNo = footer.MaxSeqNo
-                    }
+            if (footer.EntryCount = 0) <> (indexEntries.Length = 0) then
+                return! DbError.corruption "Sstable: エントリ数と索引の有無が一致しません" |> err
+
+            do! validateIndexEntries footerStart indexEntries
+
+            return
+                {
+                    Path = path
+                    FormatVersion = footer.Version
+                    Cache = None
+                    Index = indexEntries
+                    MinKey = minKey
+                    MaxKey = maxKey
+                    Bloom = bloom
+                    EntryCount = int64 footer.EntryCount
+                    MaxSeqNo = footer.MaxSeqNo
+                }
         }
 
     /// 部分読みのメタデータを読んでSstReadInfoを作る。
     let private readPartialInfo (stream: System.IO.FileStream) (path: string) =
         match readFooter stream SstFormat.FooterSize with
-        | None -> err (DbError.corruption "Sstable: Footerがありません")
+        | None -> DbError.corruption "Sstable: Footerがありません" |> err
         | Some(footerStart, footerBytes) ->
             SstFormat.parseFooterBytes footerStart footerBytes
             >>= fun footer ->
@@ -197,9 +198,9 @@ module internal SstReader =
         =
         if i >= partial.Index.Length then
             if total <> partial.EntryCount then
-                err (DbError.corruption "Sstable: ブロックのエントリ数がFooterと一致しません")
+                DbError.corruption "Sstable: ブロックのエントリ数がFooterと一致しません" |> err
             elif maxSeq <> partial.MaxSeqNo then
-                err (DbError.corruption "Sstable: MaxSeqNoがFooterと一致しません")
+                DbError.corruption "Sstable: MaxSeqNoがFooterと一致しません" |> err
             else
                 ret
                     {
@@ -211,17 +212,16 @@ module internal SstReader =
             let stored = readRegion stream (int64 ie.Offset) ie.Length
 
             match SstBlock.decodeStoredBlock partial.FormatVersion stored 0 stored.Length with
-            | Error e -> err e
             | Ok bytes ->
                 match SstBlock.parseBlockAt RawValues bytes 0 bytes.Length with
-                | Error e -> err e
                 | Ok entries ->
                     match SstBlock.validateParsedBlock i partial entries with
-                    | Error e -> err e
                     | Ok entries ->
                         let blockMax = entries |> Array.fold (fun acc e -> max acc (SstEntry.seqNo e)) 0UL
-
                         verifyBlocksLoop stream (i + 1) (total + int64 entries.Length) (max maxSeq blockMax) partial
+                    | Error e -> err e
+                | Error e -> err e
+            | Error e -> err e
 
     /// 全データブロックを読み、CRC・キー順・件数・MaxSeqNoを検証する。
     /// 値は復号しない（破損検出専用）。openPartial済みのメタデータを前提とする。
@@ -235,9 +235,9 @@ module internal SstReader =
                             EntriesChecked = 0L
                         }
                 else
-                    err (DbError.corruption "Sstable: MaxSeqNoがFooterと一致しません")
+                    DbError.corruption "Sstable: MaxSeqNoがFooterと一致しません" |> err
             else
-                err (DbError.corruption "Sstable: エントリ数と索引の有無が一致しません")
+                DbError.corruption "Sstable: エントリ数と索引の有無が一致しません" |> err
         else
             protect (fun () ->
                 use stream =
@@ -252,37 +252,3 @@ module internal SstReader =
 
                 verifyBlocksLoop stream 0 0L 0UL partial)
             >>= id
-
-    /// 値を復号せずに走査する（compaction用）。
-    let rangeScanPartialRaw = SstRange.rangeScanPartialRaw
-
-    /// 値を復号せず、空の行だけを返す（列が不要なクエリ用）。
-    let rangeScanPartialSkipped = SstRange.rangeScanPartialSkipped
-
-    /// 列マスクに従って必要な列だけ復号する。
-    /// 「どの列も要らない」は走査の構築時に1回だけ判定する。
-    let rangeScanPartialMasked = SstRange.rangeScanPartialMasked
-
-    /// 値を復号しながら走査する（通常のクエリ・検証用）。
-    let rangeScanPartial = SstRange.rangeScanPartial
-
-    /// 逆順走査（値なし）。
-    let rangeScanDescPartialSkipped = SstRange.rangeScanDescPartialSkipped
-
-    /// 逆順走査（生値・compaction用）。
-    let rangeScanDescPartialRaw = SstRange.rangeScanDescPartialRaw
-
-    /// 逆順走査（列マスク付き）。
-    let rangeScanDescPartialMasked = SstRange.rangeScanDescPartialMasked
-
-    /// 逆順走査（値を復号する）。
-    let rangeScanDescPartial = SstRange.rangeScanDescPartial
-
-    /// 列マスクに従って必要な列だけ復号して1キーを検索する。
-    let lookupMasked = SstLookup.lookupMasked
-
-    /// 複数キーをブロック単位でまとめて検索する（部分読み）。
-    /// 同じブロックに入るキーはブロックを1回だけ読み、その中で各キーを解決する。
-    /// 戻り値は keys と同じ順（見つからないキーは None）。
-    /// 可視版がブロック末尾で見つからない場合は、既存検索と同じく次ブロックへ続ける。
-    let lookupManyMasked = SstLookup.lookupManyMasked

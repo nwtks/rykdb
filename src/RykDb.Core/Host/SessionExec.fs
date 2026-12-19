@@ -75,7 +75,7 @@ module internal SessionExec =
             | None ->
                 validateParameters parameters
                 >>= fun () ->
-                    let parameters = SqlValue.copyRow parameters
+                    let parameters = Row.copyRow parameters
 
                     match parseStatementsFor runtime parameters sql with
                     | Ok [ Statement.Select stmt ] -> openReaderOnSnapshot runtime baseLimits stmt
@@ -394,7 +394,7 @@ module internal SessionExec =
         else
             validateParameters parameters
             >>= fun () ->
-                let parameters = SqlValue.copyRow parameters
+                let parameters = Row.copyRow parameters
 
                 parseStatementsFor runtime parameters sql
                 >>= fun statements ->

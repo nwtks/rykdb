@@ -136,7 +136,7 @@ module internal EngineSelect =
     /// Opの結果を上限付きで材料化し、出力境界の行を作る。
     let materializeSelect (limits: ResultLimits) (columns: string array) (op: Op) (state: ExecState) =
         Op.toArrayLimited limits.MaxRows limits.MaxBytes op
-        >>= (Array.map (SqlValue.copyRow >> LoadedRow.create)
+        >>= (Array.map (Row.copyRow >> LoadedRow.create)
              >> Array.toList
              >> all
              >> Result.map (fun checkedRows ->

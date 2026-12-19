@@ -49,6 +49,12 @@ module private BenchText =
     let ofInt (i: int) =
         sprintf "value-%08d-0123456789abcdef0123456789abcdef" i
 
+module private BenchKey =
+    let intKey (i: int) =
+        OrderPreserving.writeValue (SqlValue.Int(int64 i)) Writer.Empty
+        |> Result.map Writer.toArray
+        |> Check.ok
+
 /// クエリ系のベンチマーク。
 /// シードは1回だけ行い、その後は同じDBを読み続ける。
 [<MemoryDiagnoser>]
@@ -568,7 +574,7 @@ type CompactionBenchmarks() =
     member private _.OpenScan(f: FileMetaData) =
         match SstReader.openPartial (FileMetaData.path dir f.FileNumber) with
         | Error e -> Error e
-        | Ok partial -> Ok(SstReader.rangeScanPartialRaw [||] 0 partial)
+        | Ok partial -> Ok(SstRange.rangeScanPartialRaw [||] 0 partial)
 
     [<GlobalSetup>]
     member _.Setup() =
@@ -584,7 +590,7 @@ type CompactionBenchmarks() =
                         let id = i * fileCount + file
 
                         SstEntry.make
-                            (KeyBuilder.ofValues [ SqlValue.Int(int64 id) ] |> Check.ok)
+                            (BenchKey.intKey id)
                             (uint64 (file + 1))
                             (Some [| SqlValue.Int(int64 id); SqlValue.Text(BenchText.ofInt id) |])
                 |]
@@ -879,15 +885,14 @@ type IndexBenchmarks() =
 type StorageBenchmarks() =
     let mutable store = Unchecked.defaultof<RowStore>
     let mutable root = ""
-    let key = KeyBuilder.ofValues [ SqlValue.Int 12345L ] |> Check.ok
+    let key = BenchKey.intKey 12345
     let physicalKey = Keyspace.prefixedKey "t" key
     let mask = [| true; true |]
 
     let entries () =
         [|
             for i in 0..19_999 ->
-                let k = KeyBuilder.ofValues [ SqlValue.Int(int64 i) ] |> Check.ok
-
+                let k = BenchKey.intKey i
                 Entry.put k (uint64 i + 1UL) [| SqlValue.Int(int64 i); SqlValue.Int(int64 (i % 100)) |]
         |]
 

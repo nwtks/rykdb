@@ -369,26 +369,6 @@ let ``順序保持: 複合キーのペアでキー順とタプル比較順が一
         )
 
 [<Fact>]
-let ``順序保持: EntryとSstEntryの並びが一致する`` () =
-    let random = System.Random 20261111
-
-    let makeEntry key seqNo =
-        Entry.put key seqNo [| SqlValue.Int(int64 seqNo) |]
-
-    for _ in 1..2000 do
-        let keyA = KeyBuilder.ofValues [ SqlValue.Int(int64 (random.Next 100)) ] |> ok
-        let keyB = KeyBuilder.ofValues [ SqlValue.Int(int64 (random.Next 100)) ] |> ok
-        let seqA = uint64 (random.Next 10)
-        let seqB = uint64 (random.Next 10)
-
-        let eA = makeEntry keyA seqA
-        let eB = makeEntry keyB seqB
-        let sA = SstEntry.make keyA seqA (Some [| SqlValue.Int(int64 seqA) |])
-        let sB = SstEntry.make keyB seqB (Some [| SqlValue.Int(int64 seqB) |])
-
-        Assert.Equal(sign (Entry.compareKeys eA eB), sign (SstEntry.compare sA sB))
-
-[<Fact>]
 let ``順序保持: KeyOrderは反対称で推移的`` () =
     let random = System.Random 20261112
 

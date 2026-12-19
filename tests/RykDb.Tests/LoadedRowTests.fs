@@ -2,15 +2,20 @@
 // LoadedRow.fs（結果境界の行）
 // ===========================================================================
 
-// ===========================================================================
-// Types.fs（3値論理・値の比較）
-// ===========================================================================
-
 module RykDb.LoadedRowTests
 
 open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
+
+[<Fact>]
+let ``Row.ensureLoaded: Unloadedは結果境界でエラー`` () =
+    Assert.Equal<SqlValue array>([| SqlValue.Int 1L |], ok (Row.ensureLoaded [| SqlValue.Int 1L |]))
+
+    expectErrorKind
+        ErrorKind.InternalError
+        "Unloaded が結果に漏れている"
+        (Row.ensureLoaded [| SqlValue.Int 1L; SqlValue.Unloaded |])
 
 [<Fact>]
 let ``LoadedRow.create: Unloadedを含む行はInternalError`` () =

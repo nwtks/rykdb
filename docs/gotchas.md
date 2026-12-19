@@ -744,7 +744,7 @@ TEXTとBLOBは埋め込みの`0x00`をエスケープするため短い値の符
 キー、行、BLOBを複製せずにmemtable、transaction、内部バッファへ渡すと、呼び出し側の配列変更が内部状態へ伝播する。
 
 memtable、transaction、内部バッファへ渡す値は複製する。
-`StatementResult.Rows`と`RowReader`は内部配列とは別の配列とBLOBを返し、`SqlValue.copyRow`で行とBLOBを複製する。
+`StatementResult.Rows`と`RowReader`は内部配列とは別の配列とBLOBを返し、`Row.copyRow`で行とBLOBを複製する。
 
 ### 7.2 復号しなかった列をSQLのNULLとして扱うと誤答になる
 

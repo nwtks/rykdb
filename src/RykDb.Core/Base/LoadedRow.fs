@@ -5,8 +5,54 @@
 
 namespace RykDb.Core
 
+/// 列マスク。位置ごとに復号して保持する列（true）と読み飛ばす列（false）を表す。
+/// 走査・復号・DMLで必要列を渡すときは `bool array` ではなくこの型を使う。
+type Mask = bool array
+
 /// 行（1行分の`SqlValue`配列）。メモリ上は配列のまま持ち回る。
 type Row = SqlValue array
+
+module internal Row =
+    /// 行を結果として返すときに内部の配列と切り離す（Blobも複製する）。
+    /// 結果の境界（`StatementResult` / `RowReader`）は必ずここを通る。
+    let inline copyRow (row: Row) =
+        Array.map
+            (function
+            | SqlValue.Blob b -> SqlValue.Blob(Array.copy b)
+            | other -> other)
+            row
+
+    /// 行の不要列を `Unloaded` に置き換える（復号済みの行にマスクを適用する）。
+    let inline maskRow (mask: Mask) (row: Row) =
+        if mask.Length = 0 then
+            [||]
+        elif row.Length = 0 then
+            Array.create mask.Length SqlValue.Unloaded
+        else
+            Array.mapi
+                (fun i v ->
+                    if i < mask.Length && not mask.[i] then
+                        SqlValue.Unloaded
+                    else
+                        v)
+                row
+
+    /// 復号していない列の最初の位置を探す。
+    [<TailCall>]
+    let rec private firstUnloaded (i: int) (row: Row) =
+        if i >= row.Length then
+            None
+        else
+            match row.[i] with
+            | SqlValue.Unloaded -> Some i
+            | _ -> firstUnloaded (i + 1) row
+
+    /// 列マスクのプレースホルダが結果に漏れていないか検査する。
+    /// 結果の境界では `LoadedRow.create` がこれを呼ぶ（直接呼ぶのはそこだけ）。
+    let ensureLoaded (row: Row) =
+        match firstUnloaded 0 row with
+        | None -> ret row
+        | Some i -> sprintf "復号していない列がクエリ結果に含まれています（列位置: %d）" i |> DbError.internalError |> err
 
 /// 復号済みの行。
 /// `SqlValue.Unloaded` を含まないことが構築時に保証される。
@@ -39,4 +85,4 @@ type LoadedRow =
 module internal LoadedRow =
     /// 復号済みであることを検査して行を作る。
     /// `SqlValue.Unloaded` が混ざっていれば `InternalError`。
-    let create = SqlValue.ensureLoaded >> Result.map LoadedRow
+    let create = Row.ensureLoaded >> Result.map LoadedRow

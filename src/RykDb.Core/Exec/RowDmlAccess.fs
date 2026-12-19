@@ -61,11 +61,11 @@ module internal RowDmlAccess =
         covered
 
     /// 被覆外で必要な列のマスクを作る。
-    let private fetchMaskOf (mask: bool array) (covered: bool array) =
+    let private fetchMaskOf (mask: Mask) (covered: Mask) =
         Array.init covered.Length (fun i -> i < mask.Length && mask.[i] && not covered.[i])
 
     /// マスクに列を足したコピーを返す（共有しているマスクを書き換えない）。
-    let private widenMask (mask: bool array) (indices: int seq) =
+    let private widenMask (mask: Mask) (indices: int seq) =
         let copy = Array.copy mask
 
         for i in indices do
@@ -75,7 +75,7 @@ module internal RowDmlAccess =
         copy
 
     /// 被覆外の列をfetchするならscanMaskへ主キーを足す。
-    let private scanMaskOf (mask: bool array) (primaryKey: int list) (needsFetch: bool) =
+    let private scanMaskOf (mask: Mask) (primaryKey: int list) (needsFetch: bool) =
         if needsFetch then widenMask mask primaryKey else mask
 
     /// 索引スキャンで使うmaskと、本体からfetchする列のmaskを返す。
@@ -84,7 +84,7 @@ module internal RowDmlAccess =
     /// 被覆外の列が必要な場合は、スキャン時に主キーを復号できるようscanMaskにPKを足し、
     /// fetchMaskに「必要かつ被覆外」の列を立てる。
     /// </remarks>
-    let indexAccessMasks (schema: TableSchema) (index: IndexSchema) (mask: bool array) =
+    let indexAccessMasks (schema: TableSchema) (index: IndexSchema) (mask: Mask) =
         indexAndPrimaryIndices schema index
         |> Result.map (fun positions ->
             let covered = coveredMaskOf schema positions
@@ -93,8 +93,7 @@ module internal RowDmlAccess =
             scanMaskOf mask schema.PrimaryKey needsFetch, fetchMask)
 
     /// txnスロットの行をマスクして返す。
-    let maskedSlotRowOf (mask: bool array) (slot: Row option) =
-        slot |> Option.map (SqlValue.maskRow mask)
+    let maskedSlotRowOf (mask: Mask) (slot: Row option) = slot |> Option.map (Row.maskRow mask)
 
     /// 幅ぶんのUnloaded行を作る。
     let private unloadedRowOf (width: int) = Array.create width SqlValue.Unloaded
@@ -156,7 +155,7 @@ module internal RowDmlAccess =
             int (min (int64 System.Int32.MaxValue) (int64 limit + int64 (deletionCountOf slots)))
 
     /// txnスロットがあればmaskへ主キーを足す。
-    let maskWithSlotsOf (mask: bool array) (slots: 'a list) (primaryKey: int list) =
+    let maskWithSlotsOf (mask: Mask) (slots: 'a list) (primaryKey: int list) =
         if List.isEmpty slots then
             mask
         else

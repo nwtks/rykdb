@@ -36,22 +36,21 @@ module internal SstRange =
                         closeScanStream stream
                         err e
                     | Ok entries ->
-                        SstScan.next (
-                            scanEntries
-                                stream
-                                mode
-                                startKey
-                                limit
-                                batchBlocks
-                                raw
-                                startOffset
-                                batchEnd
-                                count
-                                (i + 1)
-                                partial
-                                0
-                                entries
-                        ))
+                        scanEntries
+                            stream
+                            mode
+                            startKey
+                            limit
+                            batchBlocks
+                            raw
+                            startOffset
+                            batchEnd
+                            count
+                            (i + 1)
+                            partial
+                            0
+                            entries
+                        |> SstScan.next)
                 (fun () -> closeScanStream stream)
         else
             SstScan.ofStepWithClose
@@ -61,9 +60,8 @@ module internal SstRange =
                         closeScanStream stream
                         err e
                     | Ok(raw, startOffset, batchEnd) ->
-                        SstScan.next (
-                            loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd count i partial
-                        ))
+                        loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd count i partial
+                        |> SstScan.next)
                 (fun () -> closeScanStream stream)
 
     /// 読み込み済みブロックの残りエントリを走査する。
@@ -90,22 +88,21 @@ module internal SstRange =
         elif Bytes.compare (SstEntry.key entries.[pos]) startKey < 0 then
             SstScan.ofStepWithClose
                 (fun () ->
-                    SstScan.next (
-                        scanEntries
-                            stream
-                            mode
-                            startKey
-                            limit
-                            batchBlocks
-                            raw
-                            startOffset
-                            batchEnd
-                            count
-                            i
-                            partial
-                            (pos + 1)
-                            entries
-                    ))
+                    scanEntries
+                        stream
+                        mode
+                        startKey
+                        limit
+                        batchBlocks
+                        raw
+                        startOffset
+                        batchEnd
+                        count
+                        i
+                        partial
+                        (pos + 1)
+                        entries
+                    |> SstScan.next)
                 (fun () -> closeScanStream stream)
         else
             SstScan.ofArray
@@ -114,9 +111,8 @@ module internal SstRange =
                 count
                 limit
                 (fun nextCount ->
-                    SstScan.next (
-                        loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd nextCount i partial
-                    ))
+                    loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd nextCount i partial
+                    |> SstScan.next)
                 (fun () -> closeScanStream stream)
 
     /// 最初のバッチを読んで走査を開始する。
@@ -132,13 +128,12 @@ module internal SstRange =
         SstScan.ofStepWithClose
             (fun () ->
                 match SstBlock.readRawBatch stream batchBlocks startBlock partial with
+                | Ok(raw, startOffset, batchEnd) ->
+                    loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd 0 startBlock partial
+                    |> SstScan.next
                 | Error e ->
                     closeScanStream stream
-                    err e
-                | Ok(raw, startOffset, batchEnd) ->
-                    SstScan.next (
-                        loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd 0 startBlock partial
-                    ))
+                    err e)
             (fun () -> closeScanStream stream)
 
     /// 部分読みしたreaderからstartKey以降を遅延生成する。
@@ -174,7 +169,7 @@ module internal SstRange =
 
     /// 列マスクに従って必要な列だけ復号する。
     /// 「どの列も要らない」は走査の構築時に1回だけ判定する。
-    let rangeScanPartialMasked (mask: bool array) =
+    let rangeScanPartialMasked (mask: Mask) =
         let keepsNothing = mask.Length = 0 || Array.forall not mask
         rangeScanPartialWith (MaskValues(mask, keepsNothing))
 
@@ -234,10 +229,8 @@ module internal SstRange =
             let blockIndex = state.Block - 1
 
             match readReverseBlock partial.Index.[blockIndex] partial with
-            | Error e -> err e
             | Ok raw ->
                 match SstBlock.parseBlockAt mode raw 0 raw.Length with
-                | Error e -> err e
                 | Ok entries ->
                     descNext
                         mode
@@ -249,6 +242,8 @@ module internal SstRange =
                             Entries = entries
                             Pos = entries.Length - 1
                         }
+                | Error e -> err e
+            | Error e -> err e
 
     /// 逆順走査の1段（`rangeScanDescPartialWith` の走査関数）。
     /// 継続そのものを `SstScan.ofState` へ渡すため自己参照が要り、
@@ -261,10 +256,10 @@ module internal SstRange =
         (state: DescReadState)
         =
         match descNext mode startKey endKey partial state with
-        | Error e -> err e
-        | Ok None -> ret None
         | Ok(Some(entry, nextState)) ->
             ret (Some(entry, SstScan.ofState nextState (descStep mode startKey endKey partial) (fun _ -> ())))
+        | Ok None -> ret None
+        | Error e -> err e
 
     /// `[startKey, endKey]` をキー降順で走査する（値を復号する）。
     let private rangeScanDescPartialWith
@@ -298,13 +293,9 @@ module internal SstRange =
     let rangeScanDescPartialSkipped (startKey: byte array option) (endKey: byte array option) (partial: SstReadInfo) =
         rangeScanDescPartialWith SkipValues startKey endKey partial
 
-    /// 逆順走査（生値・compaction用）。
-    let rangeScanDescPartialRaw (startKey: byte array option) (endKey: byte array option) (partial: SstReadInfo) =
-        rangeScanDescPartialWith RawValues startKey endKey partial
-
     /// 逆順走査（列マスク付き）。
     let rangeScanDescPartialMasked
-        (mask: bool array)
+        (mask: Mask)
         (startKey: byte array option)
         (endKey: byte array option)
         (partial: SstReadInfo)

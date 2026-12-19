@@ -329,7 +329,7 @@ module internal PlanExecJoin =
         (frame: JoinFrame)
         (left: Op)
         (keys: JoinKeys)
-        (rightMask: bool array)
+        (rightMask: Mask)
         =
         let lookupBatch keys =
             ExecContext.byPrimaryKeyManyMasked ctx frame.RightName keys rightMask
@@ -348,7 +348,7 @@ module internal PlanExecJoin =
         (frame: JoinFrame)
         (left: Op)
         (keys: JoinKeys)
-        (rightMask: bool array)
+        (rightMask: Mask)
         (indexName: string)
         =
         result {

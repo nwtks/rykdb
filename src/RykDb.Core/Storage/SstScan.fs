@@ -43,7 +43,7 @@ type internal SstScan =
 
 module internal SstScan =
     /// ステップ関数から走査を作る（資源は持たない）。
-    let ofStep (step: unit -> Result<(SstEntry * SstScan) option, DbError>) = SstScan(step, ignore)
+    let private ofStep (step: unit -> Result<(SstEntry * SstScan) option, DbError>) = SstScan(step, ignore)
 
     /// ファイルなど資源を持つステップ走査を作る。
     /// `Dispose` で `close` を呼ぶので、途中で捨ててもハンドルが残らない。
@@ -68,10 +68,10 @@ module internal SstScan =
         StateScan(box state, (fun o -> step (unbox<'s> o)), (fun o -> close (unbox<'s> o)))
 
     /// filter走査を作る。
-    let ofFilter (predicate: SstEntry -> bool) (scan: SstScan) = FilterScan(scan, [ predicate ])
+    let private ofFilter (predicate: SstEntry -> bool) (scan: SstScan) = FilterScan(scan, [ predicate ])
 
     /// スコープ登録された走査を作る。
-    let ofScoped (key: obj) (scope: ScanScope) (scan: SstScan) = ScopedScan(scan, scope, key)
+    let private ofScoped (key: obj) (scope: ScanScope) (scan: SstScan) = ScopedScan(scan, scope, key)
 
     /// 終端（これ以上要素は無い）。
     let Empty = ofStep (fun () -> ret None)
@@ -235,11 +235,11 @@ type internal MergeNode =
 /// 完全に同じエントリが複数ソースにある場合はソース順で安定させる。
 /// 壊れたブロックは「そのソースの次を読む」時点でErrorになる。
 /// </remarks>
-type internal SstMerge = private SstMerge of descending: bool * MergeNode
+type internal SstMerge = private SstMerge of bool * MergeNode
 
 module internal SstMerge =
     /// 空のマージ（すぐ終端）。
-    let Empty = SstMerge(false, MergeEmpty)
+    let private Empty = SstMerge(false, MergeEmpty)
 
     /// 空の逆順マージ（キー降順）。
     let EmptyDesc = SstMerge(true, MergeEmpty)
@@ -324,10 +324,10 @@ module internal SstMerge =
 
     /// 走査の先頭1件をマージのソースとして登録する。
     let private ofScanEntry (descending: bool) (source: int) (scan: SstScan) =
-        match SstScan.next scan with
-        | Ok None -> ret (SstMerge(descending, MergeEmpty))
-        | Ok(Some(entry, rest)) -> ret (insertWith descending source entry rest (SstMerge(descending, MergeEmpty)))
-        | Error e -> err e
+        SstScan.next scan
+        >>= function
+            | None -> ret (SstMerge(descending, MergeEmpty))
+            | Some(entry, rest) -> ret (insertWith descending source entry rest (SstMerge(descending, MergeEmpty)))
 
     /// 2つの左偏ヒープを合成する。
     let private mergeHeaps (descending: bool) (first: MergeNode) (second: MergeNode) =

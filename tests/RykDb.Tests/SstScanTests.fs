@@ -33,12 +33,14 @@ let private drainMerge (merge: SstMerge) =
 let private oneShotScan (label: string) (scan: SstScan) =
     let used = ref false
 
-    SstScan.ofStep (fun () ->
+    let step (_: unit) =
         if used.Value then
             failwithf "SstScan を 2 回消費しました: %s" label
 
         used.Value <- true
-        SstScan.next scan)
+        SstScan.next scan
+
+    SstScan.ofState () step ignore
 
 // ---------------------------------------------------------------------------
 // SstScan

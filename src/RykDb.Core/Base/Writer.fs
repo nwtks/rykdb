@@ -135,5 +135,5 @@ module internal Writer =
 
     /// 書き出し手順を左から順に適用して1本のバイト列にする。
     /// 要素はWriter.varint xのような部分適用で書ける。
-    let build funs =
+    let build (funs: (Writer -> Writer) list) =
         funs |> List.fold (fun w f -> f w) Empty |> toArray

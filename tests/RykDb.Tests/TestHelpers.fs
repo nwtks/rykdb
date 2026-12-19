@@ -173,15 +173,13 @@ let assertNoLeftovers (dir: string) =
 let scanOfEntries (items: seq<SstEntry>) =
     let e = items.GetEnumerator()
 
-    let rec loop () =
-        SstScan.ofStep (fun () ->
-            if e.MoveNext() then
-                ret (Some(e.Current, loop ()))
-            else
-                (e :> System.IDisposable).Dispose() |> ignore
-                ret None)
+    let rec step (_: unit) =
+        if e.MoveNext() then
+            ret (Some(e.Current, SstScan.ofState () step ignore))
+        else
+            ret None
 
-    loop ()
+    SstScan.ofState () step (fun (_: unit) -> (e :> System.IDisposable).Dispose())
 
 /// テスト用メモリエンジンのkeyspaceごとの永続状態。
 /// ディスクのWAL replay相当で、storeを作り直しても内容が見える。
@@ -242,7 +240,7 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
         member _.GetAtMasked key mask visible =
             Memtable.getVisible key visible state.Mem
             |> Option.map (fun e ->
-                let value = e.Value |> Option.map (SqlValue.maskRow mask)
+                let value = e.Value |> Option.map (Row.maskRow mask)
                 SstEntry.make e.Key e.SeqNo value)
             |> ret
 
@@ -280,18 +278,28 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
             |> ret
 
         member _.ScanDescValues startKey endKey limit visible needsValues =
-            EngineScan.scanDescAtWith
+            EngineScan.scanDescAtWithMemsWithCache
                 ""
                 Version.Empty
-                state.Mem
+                [ state.Mem ]
                 startKey
                 endKey
                 limit
                 (if needsValues then None else Some [||])
                 visible
+                None
 
         member _.ScanDescMasked startKey endKey limit mask visible =
-            EngineScan.scanDescAtWith "" Version.Empty state.Mem startKey endKey limit (Some mask) visible
+            EngineScan.scanDescAtWithMemsWithCache
+                ""
+                Version.Empty
+                [ state.Mem ]
+                startKey
+                endKey
+                limit
+                (Some mask)
+                visible
+                None
 
         member _.ScanAtMasked startKey limit mask visible =
             let entries =
@@ -840,10 +848,26 @@ let randomValue () =
 let compareValues (a: SqlValue) (b: SqlValue) =
     SqlValueCompare.compareValuesV a b |> DbResult.toResult
 
+/// SQLの照合順序における型の順位。
+/// 異なる型を並べ替えるときの決定的なタイブレークに使う。
+/// 数値3種は互いに数値比較されるので、ここでは型タグの符号で決めてよい。
+let private rank =
+    function
+    | DataType.Null -> 0
+    | DataType.Boolean -> 1
+    | DataType.Integer -> 2
+    | DataType.Real -> 3
+    | DataType.Decimal -> 4
+    | DataType.Date -> 5
+    | DataType.Timestamp -> 6
+    | DataType.Text -> 7
+    | DataType.Blob -> 8
+    | DataType.Uuid -> 9
+
 /// テスト用の全順序。型順位 → 同一型内はSQL比較。
 let compareForSort (a: SqlValue) (b: SqlValue) =
-    let ra = a |> SqlValueCompare.dataType |> ok |> DataType.rank
-    let rb = b |> SqlValueCompare.dataType |> ok |> DataType.rank
+    let ra = a |> SqlValueCompare.dataType |> ok |> rank
+    let rb = b |> SqlValueCompare.dataType |> ok |> rank
 
     if ra <> rb then
         compare ra rb

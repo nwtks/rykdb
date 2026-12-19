@@ -41,15 +41,15 @@
     <Compile Include="Storage/SstLookup.fs" />
     <Compile Include="Storage/SstReader.fs" />
     <Compile Include="Storage/VersionSet.fs" />
-    <Compile Include="Storage/PublishedState.fs" />
-    <Compile Include="Storage/EngineScan.fs" />
     <Compile Include="Storage/ManifestCodec.fs" />
     <Compile Include="Storage/Manifest.fs" />
+    <Compile Include="Storage/PublishedState.fs" />
     <Compile Include="Storage/CompactionPolicy.fs" />
     <Compile Include="Storage/Compaction.fs" />
     <Compile Include="Storage/CompactionInstall.fs" />
     <Compile Include="Storage/Flush.fs" />
     <Compile Include="Storage/Recovery.fs" />
+    <Compile Include="Storage/EngineScan.fs" />
     <Compile Include="Storage/StorageEngineTypes.fs" />
     <Compile Include="Storage/StorageEngineRead.fs" />
     <Compile Include="Storage/StorageEngineWrite.fs" />

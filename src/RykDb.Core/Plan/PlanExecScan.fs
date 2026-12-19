@@ -13,7 +13,7 @@ module internal PlanExecScan =
         | Some p -> OpsFilter.filter (Schema.ofTable name None (OutputSchema.defaultSchema ctx name)) p op
 
     /// 必要なら非被覆列をfetchする。
-    let private fetchIndexMissing (ctx: ExecContext) (name: string) (fetchMask: bool array) (op: Op) =
+    let private fetchIndexMissing (ctx: ExecContext) (name: string) (fetchMask: Mask) (op: Op) =
         if fetchMask |> Array.exists id then
             ExecContext.fetchMissing ctx name fetchMask op
         else
@@ -26,9 +26,9 @@ module internal PlanExecScan =
         (ctx: ExecContext)
         (name: string)
         (indexName: string)
-        (mask: bool array)
+        (mask: Mask)
         (preFilter: Expr option)
-        (build: bool array -> Result<Op, DbError>)
+        (build: Mask -> Result<Op, DbError>)
         =
         result {
             let! scanMask, fetchMask = ExecContext.indexAccessMasks ctx name indexName mask
@@ -44,7 +44,7 @@ module internal PlanExecScan =
         (indexName: string)
         (values: SqlValue array)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (preFilter: Expr option)
         =
         execIndexScan ctx name indexName mask preFilter (fun scanMask ->
@@ -58,7 +58,7 @@ module internal PlanExecScan =
         (lower: SqlValue array)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (preFilter: Expr option)
         =
         execIndexScan ctx name indexName mask preFilter (fun scanMask ->
@@ -72,7 +72,7 @@ module internal PlanExecScan =
         (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (preFilter: Expr option)
         =
         execIndexScan ctx name indexName mask preFilter (fun scanMask ->
@@ -85,18 +85,12 @@ module internal PlanExecScan =
         if limit > 0 then Op.take limit combined else combined
 
     /// 主キーINリストを1回のsnapshot leaseでまとめて引いて連結する。
-    let private pkInOp (ctx: ExecContext) (name: string) (keys: SqlValue array array) (mask: bool array) (limit: int) =
+    let private pkInOp (ctx: ExecContext) (name: string) (keys: SqlValue array array) (mask: Mask) (limit: int) =
         ExecContext.byPrimaryKeyManyMasked ctx name keys mask
         |> Result.map (Array.toList >> appendOpsLimited limit)
 
     /// 主キー前置INリストを1つずつ引いて連結する。
-    let private pkPrefixInOp
-        (ctx: ExecContext)
-        (name: string)
-        (keys: SqlValue array array)
-        (mask: bool array)
-        (limit: int)
-        =
+    let private pkPrefixInOp (ctx: ExecContext) (name: string) (keys: SqlValue array array) (mask: Mask) (limit: int) =
         keys
         |> Seq.map (fun values -> ExecContext.pkPrefixMasked ctx name values 0 mask)
         |> all
@@ -108,7 +102,7 @@ module internal PlanExecScan =
         (name: string)
         (indexName: string)
         (keys: SqlValue array array)
-        (mask: bool array)
+        (mask: Mask)
         (limit: int)
         (preFilter: Expr option)
         =
@@ -118,13 +112,7 @@ module internal PlanExecScan =
         |> Result.map (appendOpsLimited limit)
 
     /// 走査方法ごとのOpを組み立てる。
-    let private opOfScanMethod
-        (ctx: ExecContext)
-        (name: string)
-        (mask: bool array)
-        (limit: int)
-        (preFilter: Expr option)
-        =
+    let private opOfScanMethod (ctx: ExecContext) (name: string) (mask: Mask) (limit: int) (preFilter: Expr option) =
         function
         | ScanMethod.SeqScan -> ExecContext.tableMasked ctx name limit mask
         | ScanMethod.PkLookup values -> ExecContext.byPrimaryKeyMasked ctx name values mask
@@ -152,7 +140,7 @@ module internal PlanExecScan =
     let private opOfScanHint
         (ctx: ExecContext)
         (name: string)
-        (mask: bool array)
+        (mask: Mask)
         (method: ScanMethod)
         (preFilter: Expr option)
         =
@@ -180,8 +168,8 @@ module internal PlanExecScan =
         (ctx: ExecContext)
         (rightName: string)
         (indexName: string)
-        (scanMask: bool array)
-        (fetchMask: bool array)
+        (scanMask: Mask)
+        (fetchMask: Mask)
         (keyValues: SqlValue array)
         =
         result {

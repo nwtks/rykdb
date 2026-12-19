@@ -17,7 +17,7 @@ type internal ChildCheck =
         /// 親テーブルの実行用スキーマ。
         Parent: TableSchema
         /// 存在確認だけに使うmask（全列false）。
-        ProbeMask: bool array
+        ProbeMask: Mask
     }
 
 /// 親行の削除を止める子側の参照検査。
@@ -36,9 +36,9 @@ type internal ParentDeleteCheck =
         /// 外部キーの列が子の主キーと同順か。
         PrimaryKeyMatches: bool
         /// 存在確認だけに使うmask（全列false）。
-        ProbeMask: bool array
+        ProbeMask: Mask
         /// 子の全走査で使うmask（外部キー列 + 主キー）。
-        ScanMask: bool array
+        ScanMask: Mask
         /// 子行から外部キーの値を取り出す位置。
         ChildPositions: int list
         /// 親行の削除時の参照アクション。

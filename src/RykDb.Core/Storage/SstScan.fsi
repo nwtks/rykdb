@@ -12,7 +12,6 @@ type internal SstScan =
 
 module internal SstScan =
     val Empty: SstScan
-    val ofStep: (unit -> Result<(SstEntry * SstScan) option, DbError>) -> SstScan
     val ofStepWithClose: (unit -> Result<(SstEntry * SstScan) option, DbError>) -> (unit -> unit) -> SstScan
 
     val ofArray:
@@ -25,8 +24,6 @@ module internal SstScan =
             SstScan
 
     val ofState<'s> : 's -> ('s -> Result<(SstEntry * SstScan) option, DbError>) -> ('s -> unit) -> SstScan
-    val ofFilter: (SstEntry -> bool) -> SstScan -> SstScan
-    val ofScoped: obj -> ScanScope -> SstScan -> SstScan
     val next: SstScan -> Result<(SstEntry * SstScan) option, DbError>
     val dispose: SstScan -> unit
     val withResource: System.IDisposable -> SstScan -> SstScan
@@ -40,7 +37,6 @@ module internal SstScan =
 type internal SstMerge
 
 module internal SstMerge =
-    val Empty: SstMerge
     val EmptyDesc: SstMerge
     val insert: int -> SstEntry -> SstScan -> SstMerge -> SstMerge
     val ofScans: SstScan array -> Result<SstMerge, DbError>

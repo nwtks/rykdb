@@ -84,12 +84,11 @@ type internal IStorageEngine =
     abstract FlushNow: allocateFileNumber: (unit -> FileNumber) -> Result<IStorageEngine * DbError option, DbError>
 
     /// 列マスクに従って必要な列だけ復号して1行を引く。
-    abstract GetAtMasked:
-        key: byte array -> mask: bool array -> visible: uint64 option -> Result<SstEntry option, DbError>
+    abstract GetAtMasked: key: byte array -> mask: Mask -> visible: uint64 option -> Result<SstEntry option, DbError>
 
     /// 複数キーを列マスク付きで引く（結果は入力と同じ順序）。
     abstract GetManyMasked:
-        keys: byte array array -> mask: bool array -> visible: uint64 option -> Result<SstEntry option array, DbError>
+        keys: byte array array -> mask: Mask -> visible: uint64 option -> Result<SstEntry option array, DbError>
 
     /// 行の値が必要ないときは `needsValues = false`（値を作らず空の行を返す）。
     abstract ScanAtValues:
@@ -97,7 +96,7 @@ type internal IStorageEngine =
 
     /// 列マスクに従って必要な列だけ復号する。
     abstract ScanAtMasked:
-        startKey: byte array -> limit: int -> mask: bool array -> visible: uint64 option -> Result<SstScan, DbError>
+        startKey: byte array -> limit: int -> mask: Mask -> visible: uint64 option -> Result<SstScan, DbError>
 
     /// 末尾（endKey以下）からキー降順で走査する。
     abstract ScanDescValues:
@@ -113,7 +112,7 @@ type internal IStorageEngine =
         startKey: byte array option ->
         endKey: byte array option ->
         limit: int ->
-        mask: bool array ->
+        mask: Mask ->
         visible: uint64 option ->
             Result<SstScan, DbError>
 

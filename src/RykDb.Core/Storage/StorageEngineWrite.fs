@@ -202,7 +202,7 @@ module internal StorageEngineWrite =
     /// compaction用にファイルの部分読みスキャンを開く（キャッシュは使わない）。
     let private scanOfFile (engine: StorageEngine) (f: FileMetaData) =
         FileMetaData.readInfo engine.Dir f
-        >>= fun info -> ret (SstReader.rangeScanPartialRaw [||] 0 info)
+        >>= fun info -> ret (SstRange.rangeScanPartialRaw [||] 0 info)
 
     /// 追加されたファイルの最大番号の次を返す。
     let private nextFileNumberAfter (version: Version) (result: CompactionResult) =

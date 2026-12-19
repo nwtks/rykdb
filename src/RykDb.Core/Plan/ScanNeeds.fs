@@ -206,7 +206,7 @@ module internal ScanNeeds =
     /// 作業項目1つを処理し、確定したScanのマスクと残りの作業リストを返す。
     let private processScanNeedsJob
         (memo: OutputSchemaMemo)
-        (masks: (obj * bool array) list)
+        (masks: (obj * Mask) list)
         (item: ScanNeedsJob)
         (rest: ScanNeedsJob list)
         =
@@ -247,7 +247,7 @@ module internal ScanNeeds =
     /// 必要列を後方伝播する作業を末尾再帰で処理する。
     /// 明示スタックなので木の形に依存せずスタックは一定。
     [<TailCall>]
-    let rec private scanNeedsLoop (memo: OutputSchemaMemo) (masks: (obj * bool array) list) =
+    let rec private scanNeedsLoop (memo: OutputSchemaMemo) (masks: (obj * Mask) list) =
         function
         | [] -> masks
         | item :: rest ->
@@ -264,18 +264,18 @@ module internal ScanNeeds =
         }
 
     /// 同じScanのマスクをORで統合して参照等価の辞書を作る。
-    let private maskDictionaryOf (entries: (obj * bool array) list) =
+    let private maskDictionaryOf (entries: (obj * Mask) list) =
         let pairs =
-            (System.Collections.Generic.Dictionary<obj, bool array> HashIdentity.Reference, entries)
+            (System.Collections.Generic.Dictionary<obj, Mask> HashIdentity.Reference, entries)
             ||> List.fold (fun dict (key, mask) ->
                 match dict.TryGetValue key with
                 | true, existing -> dict.[key] <- Array.map2 (||) existing mask
                 | false, _ -> dict.[key] <- mask
 
                 dict)
-            |> Seq.map (fun kv -> System.Collections.Generic.KeyValuePair<obj, bool array>(kv.Key, kv.Value))
+            |> Seq.map (fun kv -> System.Collections.Generic.KeyValuePair<obj, Mask>(kv.Key, kv.Value))
 
-        System.Collections.Immutable.ImmutableDictionary.CreateRange<obj, bool array>(HashIdentity.Reference, pairs)
+        System.Collections.Immutable.ImmutableDictionary.CreateRange<obj, Mask>(HashIdentity.Reference, pairs)
 
     /// 出力列の必要集合を後方伝播し、各Scanの列マスクを求める。
     /// `Logical` は参照等価の `obj` キーで覚える（構造比較はできない）。

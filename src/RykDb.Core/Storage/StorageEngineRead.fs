@@ -15,7 +15,7 @@ module internal StorageEngineRead =
     /// compactionはキー・SeqNo・削除タグしか見ないので、値は復号せずスライスのまま渡す。
     let openScan (dir: string) (f: FileMetaData) =
         FileMetaData.readInfo dir f
-        >>= fun info -> ret (SstReader.rangeScanPartialRaw [||] 0 info)
+        >>= fun info -> ret (SstRange.rangeScanPartialRaw [||] 0 info)
 
     /// ファイルの読み取り用メタデータを引き、キャッシュを紐づける。
     let private readInfoIn (f: FileMetaData) (engine: StorageEngine) =
@@ -28,21 +28,16 @@ module internal StorageEngineRead =
     /// 1ファイルを列マスク付きでルックアップする。
     let private lookupAtMasked
         (key: byte array)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (engine: StorageEngine)
         (f: FileMetaData)
         =
-        readInfoIn f engine >>= SstReader.lookupMasked key mask visible
+        readInfoIn f engine >>= SstLookup.lookupMasked key mask visible
 
     /// 列マスク付きポイントルックアップのファイル走査本体。
     [<TailCall>]
-    let rec private probeAtMasked
-        (key: byte array)
-        (mask: bool array)
-        (visible: uint64 option)
-        (engine: StorageEngine)
-        =
+    let rec private probeAtMasked (key: byte array) (mask: Mask) (visible: uint64 option) (engine: StorageEngine) =
         function
         | [] -> ret None
         | f :: rest ->
@@ -52,8 +47,8 @@ module internal StorageEngineRead =
             | Error e -> err e
 
     /// memtableの行へ列マスクを適用する。
-    let private maskedMemEntry (mask: bool array) (e: Entry) =
-        SstEntry.make e.Key e.SeqNo (e.Value |> Option.map (SqlValue.maskRow mask))
+    let private maskedMemEntry (mask: Mask) (e: Entry) =
+        SstEntry.make e.Key e.SeqNo (e.Value |> Option.map (Row.maskRow mask))
 
     /// このengineが読むmemtable（active + 凍結、新しい順）。
     let private memsOf (engine: StorageEngine) =
@@ -77,7 +72,7 @@ module internal StorageEngineRead =
         visibleMemEntryLoop key visible None (memsOf engine)
 
     /// 列マスク付きのポイントルックアップ。
-    let getAtMasked (key: byte array) (mask: bool array) (visible: uint64 option) (engine: StorageEngine) =
+    let getAtMasked (key: byte array) (mask: Mask) (visible: uint64 option) (engine: StorageEngine) =
         match visibleMemEntry key visible engine with
         | Some e -> ret (Some(maskedMemEntry mask e))
         | None ->
@@ -87,7 +82,7 @@ module internal StorageEngineRead =
     /// 1ラウンドのファイル走査（ミスしたキーを次の候補ファイルへ回す）。
     let private probeFilesMaskedRound
         (results: SstEntry option array)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (engine: StorageEngine)
         (work: (int * byte array * FileMetaData list) list)
@@ -108,7 +103,7 @@ module internal StorageEngineRead =
 
                     readInfoIn f engine
                     >>= fun info ->
-                        SstReader.lookupManyMasked batchKeys mask visible info
+                        SstLookup.lookupManyMasked batchKeys mask visible info
                         >>= fun found ->
                             List.zip entries (found |> Array.toList)
                             |> List.fold
@@ -130,7 +125,7 @@ module internal StorageEngineRead =
     [<TailCall>]
     let rec private probeFilesMasked
         (results: SstEntry option array)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (engine: StorageEngine)
         (work: (int * byte array * FileMetaData list) list)
@@ -142,8 +137,8 @@ module internal StorageEngineRead =
 
     /// 複数キーのポイントルックアップ。
     /// まず全キーをmemtableで引き、残りは候補ファイルごとにまとめてブロック単位で引く
-    /// （同じファイルに入るキーは `SstReader.lookupManyMasked` で1回のブロック読みへ集約する）。
-    let getManyMasked (keys: byte array array) (mask: bool array) (visible: uint64 option) (engine: StorageEngine) =
+    /// （同じファイルに入るキーは `SstLookup.lookupManyMasked` で1回のブロック読みへ集約する）。
+    let getManyMasked (keys: byte array array) (mask: Mask) (visible: uint64 option) (engine: StorageEngine) =
         let results = Array.zeroCreate<SstEntry option> keys.Length
 
         keys
@@ -161,7 +156,7 @@ module internal StorageEngineRead =
     let private scanAtWith
         (startKey: byte array)
         (limit: int)
-        (maskOpt: bool array option)
+        (maskOpt: Mask option)
         (visible: uint64 option)
         (engine: StorageEngine)
         =
@@ -180,14 +175,14 @@ module internal StorageEngineRead =
         scanAtWith startKey limit (if needsValues then None else Some [||]) visible
 
     /// 範囲ルックアップ（列マスクに従って必要な列だけ復号する）。
-    let scanAtMasked (startKey: byte array) (limit: int) (mask: bool array) = scanAtWith startKey limit (Some mask)
+    let scanAtMasked (startKey: byte array) (limit: int) (mask: Mask) = scanAtWith startKey limit (Some mask)
 
     /// 末尾からの逆順ルックアップ。
     let private scanDescAtWith
         (startKey: byte array option)
         (endKey: byte array option)
         (limit: int)
-        (maskOpt: bool array option)
+        (maskOpt: Mask option)
         (visible: uint64 option)
         (engine: StorageEngine)
         =
@@ -218,7 +213,7 @@ module internal StorageEngineRead =
         (startKey: byte array option)
         (endKey: byte array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (engine: StorageEngine)
         =

@@ -154,7 +154,7 @@ module internal RowDmlIndex =
         indexScanPull rowOf inRange slotArr slotCount scan 0
 
     /// 索引キーから値を復号する（余分なバイトはCorruptionError）。
-    let private decodeIndexKeyOf (mask: bool array) (count: int) (key: byte array) =
+    let private decodeIndexKeyOf (mask: Mask) (count: int) (key: byte array) =
         OrderPreserving.readValuesMasked mask count (Cursor.create key)
         >>= fun (values, rest) ->
             if not (Cursor.atEnd rest) then
@@ -163,7 +163,7 @@ module internal RowDmlIndex =
                 ret values
 
     /// 復号対象の位置だけを立てたコンパクトなmaskを作る。
-    let private compactMaskOf (positions: int array) (mask: bool array) =
+    let private compactMaskOf (positions: int array) (mask: Mask) =
         positions |> Array.map (fun p -> p >= 0 && p < mask.Length && mask.[p])
 
     /// 復号した値を表幅の行へ戻す。
@@ -175,7 +175,7 @@ module internal RowDmlIndex =
     /// 索引キーから表幅の行を組み立てる関数を作る。
     /// `positions` は「索引列 + 主キー列」の表内位置。
     /// mask falseの列は復号せず `Unloaded` のままにする。
-    let private indexRowDecoder (schema: TableSchema) (positions: int list) (mask: bool array) (key: byte array) =
+    let private indexRowDecoder (schema: TableSchema) (positions: int list) (mask: Mask) (key: byte array) =
         let positions' = Array.ofList positions
 
         decodeIndexKeyOf (compactMaskOf positions' mask) positions'.Length key
@@ -185,7 +185,7 @@ module internal RowDmlIndex =
     let private indexRowsOf
         (schema: TableSchema)
         (positions: int list)
-        (mask: bool array)
+        (mask: Mask)
         (inRange: byte array -> bool)
         (slots: (byte array * Row option) list)
         (scan: SstScan)
@@ -203,7 +203,7 @@ module internal RowDmlIndex =
         (startBytes: byte array)
         (inRange: byte array -> bool)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (slots: (byte array * Row option) list)
@@ -233,7 +233,7 @@ module internal RowDmlIndex =
         (index: IndexSchema)
         (values: SqlValue array)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (slots: (byte array * Row option) list)
@@ -254,7 +254,7 @@ module internal RowDmlIndex =
         (index: IndexSchema)
         (values: SqlValue array)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -316,7 +316,7 @@ module internal RowDmlIndex =
         (lower: SqlValue array)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -360,7 +360,7 @@ module internal RowDmlIndex =
         (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         =
@@ -381,7 +381,7 @@ module internal RowDmlIndex =
         (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (slots: (byte array * Row option) list)
@@ -423,7 +423,7 @@ module internal RowDmlIndex =
         (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)

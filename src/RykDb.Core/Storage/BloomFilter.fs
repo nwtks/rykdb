@@ -154,28 +154,28 @@ module internal BloomFilter =
             let! version, c = Reader.readByte c
 
             if version <> Version then
-                return! err (sprintf "BloomFilter: 未対応のバージョン %d" version |> DbError.corruption)
+                return! sprintf "BloomFilter: 未対応のバージョン %d" version |> DbError.corruption |> err
 
             let! hashCount, c = Reader.readByte c
             let! count, c = Reader.readVarint c
             let! bitCount, c = Reader.readVarint c
 
             if bitCount = 0UL || bitCount > uint64 System.Int32.MaxValue then
-                return! err (DbError.corruption "BloomFilter: ビット数が異常です")
+                return! DbError.corruption "BloomFilter: ビット数が異常です" |> err
 
             if bitCount % 8UL <> 0UL then
-                return! err (DbError.corruption "BloomFilter: ビット数が8の倍数ではありません")
+                return! DbError.corruption "BloomFilter: ビット数が8の倍数ではありません" |> err
 
             if hashCount = 0uy then
-                return! err (DbError.corruption "BloomFilter: ハッシュ数が0です")
+                return! DbError.corruption "BloomFilter: ハッシュ数が0です" |> err
 
             if count > uint64 System.Int32.MaxValue then
-                return! err (DbError.corruption "BloomFilter: 要素数が大きすぎます")
+                return! DbError.corruption "BloomFilter: 要素数が大きすぎます" |> err
 
             let! bits, c = Reader.readBytes (int (bitCount / 8UL)) c
 
             if not (Cursor.atEnd c) then
-                return! err (DbError.corruption "BloomFilter: 末尾に余分なデータがあります")
+                return! DbError.corruption "BloomFilter: 末尾に余分なデータがあります" |> err
 
             return
                 {

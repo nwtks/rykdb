@@ -216,7 +216,7 @@ module internal Bytes =
 /// memtableの `Entry` とSSTableの `SstEntry` は必ずこれを経由する。
 module internal KeyOrder =
     /// キー昇順、同一キーならSeqNo降順で比較する。
-    let compare (keyA: byte array) (seqA: SeqNo) (keyB: byte array) (seqB: SeqNo) =
+    let inline compare (keyA: byte array) (seqA: SeqNo) (keyB: byte array) (seqB: SeqNo) =
         match Bytes.compare keyA keyB with
         | 0 -> compare seqB seqA
         | c -> c
@@ -255,7 +255,7 @@ type internal TruthValue =
 module internal TruthValue =
     /// SQLの3値論理のAND。
     /// FALSEが一つでもあればFALSE、それ以外はUNKNOWNを返す。
-    let and2 (a: TruthValue) (b: TruthValue) =
+    let inline and2 (a: TruthValue) (b: TruthValue) =
         if a = TruthValue.False || b = TruthValue.False then
             TruthValue.False
         elif a = TruthValue.Unknown || b = TruthValue.Unknown then
@@ -265,7 +265,7 @@ module internal TruthValue =
 
     /// SQLの3値論理のOR。
     /// TRUEが一つでもあればTRUE。
-    let or2 (a: TruthValue) (b: TruthValue) =
+    let inline or2 (a: TruthValue) (b: TruthValue) =
         if a = TruthValue.True || b = TruthValue.True then
             TruthValue.True
         elif a = TruthValue.Unknown || b = TruthValue.Unknown then
@@ -288,22 +288,6 @@ type internal DataType =
     | Uuid
 
 module internal DataType =
-    /// SQLの照合順序における型の順位。
-    /// 異なる型を並べ替えるときの決定的なタイブレークに使う。
-    /// 数値3種は互いに数値比較されるので、ここでは型タグの符号で決めてよい。
-    let internal rank =
-        function
-        | DataType.Null -> 0
-        | DataType.Boolean -> 1
-        | DataType.Integer -> 2
-        | DataType.Real -> 3
-        | DataType.Decimal -> 4
-        | DataType.Date -> 5
-        | DataType.Timestamp -> 6
-        | DataType.Text -> 7
-        | DataType.Blob -> 8
-        | DataType.Uuid -> 9
-
     /// カタログへ保存する型タグ。
     /// SQL照合順の `rank` とは独立に固定する（既存のカタログとの互換性を保つ）。
     [<Literal>]
@@ -353,8 +337,8 @@ module internal DataType =
 
     /// タグから型を復元する。
     /// 範囲外ならInternalError。
-    let fromTag =
-        function
+    let inline fromTag (t: byte) =
+        match t with
         | TagNull -> ret DataType.Null
         | TagBoolean -> ret DataType.Boolean
         | TagInteger -> ret DataType.Integer
@@ -365,11 +349,11 @@ module internal DataType =
         | TagText -> ret DataType.Text
         | TagBlob -> ret DataType.Blob
         | TagUuid -> ret DataType.Uuid
-        | other -> err (sprintf "カタログの型タグ%dは未知です" (int other) |> DbError.corruption)
+        | other -> sprintf "カタログの型タグ%dは未知です" (int other) |> DbError.corruption |> err
 
     /// SQLの型名（DDLの読み書きに使う正準表記）。
-    let toSqlName =
-        function
+    let inline toSqlName (t: DataType) =
+        match t with
         | DataType.Null -> "NULL"
         | DataType.Boolean -> "BOOLEAN"
         | DataType.Integer -> "INTEGER"

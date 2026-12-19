@@ -8,9 +8,8 @@ namespace RykDb.Core
 module internal SstLookup =
     /// Bloom filterでキーが含まれ得るかを判定する。
     let private mayContainPartial (key: byte array) (partial: SstReadInfo) =
-        match partial.Bloom with
-        | None -> true
-        | Some bloom -> Hashing.hashBytes key |> Hashing.mix |> BloomFilter.mightContain bloom
+        partial.Bloom
+        |> Option.forall (fun bloom -> Hashing.hashBytes key |> Hashing.mix |> BloomFilter.mightContain bloom)
 
     /// 索引エントリが指すブロックを読む。
     let private readIndexBlock (indexEntry: SstIndexEntry) (partial: SstReadInfo) =
@@ -52,35 +51,29 @@ module internal SstLookup =
     /// ブロック内の1エントリのヘッダを読み、接頭辞長・キー末尾長・キー開始位置・値長を返す。
     let private readLookupHeader (data: byte array) (payloadLen: int) (prev: byte array) (pos: int) =
         match readLookupVarints data payloadLen pos with
-        | None -> err (DbError.corruption "Sstable: ブロックのvarintが不正です")
         | Some(shared, tailLen, valueLen, p3) ->
             if shared > uint64 prev.Length then
-                err (DbError.corruption "Sstable: 接頭辞長が直前のキーを超えています")
+                DbError.corruption "Sstable: 接頭辞長が直前のキーを超えています" |> err
             elif
                 tailLen > uint64 System.Int32.MaxValue
                 || int tailLen > System.Int32.MaxValue - int shared
             then
-                err (DbError.corruption "Sstable: キー長が不正です")
+                DbError.corruption "Sstable: キー長が不正です" |> err
             elif int tailLen > payloadLen - p3 then
-                err (DbError.corruption "Sstable: キーがブロックの終端を超えています")
+                DbError.corruption "Sstable: キーがブロックの終端を超えています" |> err
             else
                 let sharedLength = int shared
                 let tailLength = int tailLen
                 let valuePos = p3 + tailLength
 
                 if valueLen > uint64 System.Int32.MaxValue || int valueLen > payloadLen - valuePos then
-                    err (DbError.corruption "Sstable: 値がブロックの終端を超えています")
+                    DbError.corruption "Sstable: 値がブロックの終端を超えています" |> err
                 else
                     ret struct (sharedLength, tailLength, p3, int valueLen)
+        | None -> DbError.corruption "Sstable: ブロックのvarintが不正です" |> err
 
     /// 値部分を復号する（列マスクを適用する場合がある）。
-    let private decodeLookupValue
-        (data: byte array)
-        (mask: bool array)
-        (keepsNothing: bool)
-        (valuePos: int)
-        (valueLen: int)
-        =
+    let private decodeLookupValue (data: byte array) (mask: Mask) (keepsNothing: bool) (valuePos: int) (valueLen: int) =
         Cursor.createSlice data valuePos valueLen
         >>= SstEntry.decodeMaskedValueAt mask keepsNothing valueLen
 
@@ -96,10 +89,7 @@ module internal SstLookup =
 
     /// 可視ならエントリを返す。
     let private visibleEntryOf (visible: uint64 option) (entryKey: byte array) (seqNo: uint64) (value: Row option) =
-        let isVisible =
-            match visible with
-            | Some s -> seqNo <= s
-            | None -> true
+        let isVisible = visible |> Option.forall (fun s -> seqNo <= s)
 
         if isVisible then
             Some(SstEntry.make entryKey seqNo value)
@@ -110,7 +100,7 @@ module internal SstLookup =
     [<TailCall>]
     let rec private scanLookupBlock
         (key: byte array)
-        (mask: bool array)
+        (mask: Mask)
         (keepsNothing: bool)
         (visible: uint64 option)
         (indexEntry: SstIndexEntry)
@@ -121,15 +111,14 @@ module internal SstLookup =
         =
         if pos >= payloadLen then
             if Bytes.compare prev indexEntry.LastKey <> 0 then
-                err (DbError.corruption "Sstable: 索引のLastKeyとブロックが一致しません")
+                DbError.corruption "Sstable: 索引のLastKeyとブロックが一致しません" |> err
             else
                 ret None
         else
             match readLookupEntry data payloadLen prev pos with
-            | Error e -> err e
             | Ok(entryKey, valuePos, valueLength) ->
                 if Bytes.compare prev entryKey > 0 then
-                    err (DbError.corruption "Sstable: ブロック内のキーが昇順ではありません")
+                    DbError.corruption "Sstable: ブロック内のキーが昇順ではありません" |> err
                 else
                     let ordering = Bytes.compare entryKey key
 
@@ -163,6 +152,7 @@ module internal SstLookup =
                                     entryKey
                                     (valuePos + valueLength)
                         | Error e -> err e
+            | Error e -> err e
 
     /// 1ブロックを読み、チェックサムを検証して(data, payloadLen)を返す。
     let private readLookupBlock (indexEntry: SstIndexEntry) (partial: SstReadInfo) =
@@ -172,16 +162,16 @@ module internal SstLookup =
             let payloadLen = n - 4
 
             if n < 4 then
-                err (DbError.corruption "Sstable: ブロックにチェックサムがありません")
+                DbError.corruption "Sstable: ブロックにチェックサムがありません" |> err
             elif Hashing.checksumRange data 0 payloadLen <> Bytes.readLE32 data payloadLen then
-                err (DbError.corruption "Sstable: ブロックのチェックサム不一致")
+                DbError.corruption "Sstable: ブロックのチェックサム不一致" |> err
             else
                 ret (data, payloadLen)
 
     /// 1ブロックを検索する（チェックサムを検証してから走査）。
     let private lookupIndexEntry
         (key: byte array)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (indexEntry: SstIndexEntry)
         (partial: SstReadInfo)
@@ -195,7 +185,7 @@ module internal SstLookup =
     [<TailCall>]
     let rec private findIndexEntry
         (key: byte array)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (i: int)
         (partial: SstReadInfo)
@@ -217,20 +207,16 @@ module internal SstLookup =
     /// 部分読みで1キーを検索する。
     /// 同一キーの複数版はSeqNo降順で並ぶので、最初の可視版を返す。
     /// 可視版がブロック末尾まで無い場合は、次のブロックに古い版が続く可能性があるため読み進める。
-    let private lookupWith (key: byte array) (mask: bool array) (visible: uint64 option) (partial: SstReadInfo) =
+    let lookupMasked (key: byte array) (mask: Mask) (visible: uint64 option) (partial: SstReadInfo) =
         if not (mayContainPartial key partial) then
             ret None
         else
             findIndexEntry key mask visible (SstBlock.searchBlock key 0 partial.Index.Length partial) partial
 
-    /// 列マスクに従って必要な列だけ復号して1キーを検索する。
-    let lookupMasked (key: byte array) (mask: bool array) (visible: uint64 option) (partial: SstReadInfo) =
-        lookupWith key mask visible partial
-
     /// ブロック内の1キーを検索し、次ブロックへ回すキーをcarriedへ積む。
     let private scanLookupGroupItem
         (results: SstEntry option array)
-        (mask: bool array)
+        (mask: Mask)
         (keepsNothing: bool)
         (visible: uint64 option)
         (partial: SstReadInfo)
@@ -255,7 +241,7 @@ module internal SstLookup =
     /// 1ブロックのキー群を検索し、次ブロックへ回すキーを返す。
     let private scanLookupGroup
         (results: SstEntry option array)
-        (mask: bool array)
+        (mask: Mask)
         (keepsNothing: bool)
         (visible: uint64 option)
         (partial: SstReadInfo)
@@ -289,7 +275,7 @@ module internal SstLookup =
     [<TailCall>]
     let rec private scanLookupGroups
         (results: SstEntry option array)
-        (mask: bool array)
+        (mask: Mask)
         (keepsNothing: bool)
         (visible: uint64 option)
         (partial: SstReadInfo)
@@ -304,14 +290,14 @@ module internal SstLookup =
                 scanLookupGroups results mask keepsNothing visible partial rest
             else
                 match scanLookupGroup results mask keepsNothing visible partial block group with
-                | Error e -> err e
                 | Ok carried -> scanLookupGroups results mask keepsNothing visible partial (List.rev carried @ rest)
+                | Error e -> err e
 
     /// 複数キーをブロック単位でまとめて検索する（部分読み）。
     /// 同じブロックに入るキーはブロックを1回だけ読み、その中で各キーを解決する。
     /// 戻り値は keys と同じ順（見つからないキーは None）。
     /// 可視版がブロック末尾で見つからない場合は、既存検索と同じく次ブロックへ続ける。
-    let lookupManyMasked (keys: byte array array) (mask: bool array) (visible: uint64 option) (partial: SstReadInfo) =
+    let lookupManyMasked (keys: byte array array) (mask: Mask) (visible: uint64 option) (partial: SstReadInfo) =
         let results = Array.create keys.Length None
         let keepsNothing = mask.Length = 0 || Array.forall not mask
 

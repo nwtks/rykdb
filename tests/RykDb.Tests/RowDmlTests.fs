@@ -64,7 +64,7 @@ let private ctxOf (store: RowStore) (txn: Transaction) =
     ExecContext.create store None |> ExecContext.withTransaction txn
 
 /// 主キー走査（DMLの候補行を開く）。
-let private scanPrimary (ctx: ExecContext) (schema: TableSchema) (mask: bool array) =
+let private scanPrimary (ctx: ExecContext) (schema: TableSchema) (mask: Mask) =
     RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
 
 /// 行の主キーが一致するWHERE式（複合主キーはANDで連結）。

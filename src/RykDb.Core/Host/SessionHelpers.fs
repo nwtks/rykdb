@@ -122,7 +122,7 @@ module internal SessionHelpers =
 
     /// パラメータに `SqlValue.Unloaded`（内部専用の未復号マーカー）が含まれていないか検査する。
     /// 呼び出し側が誤って内部値を持ち込むと、行のマスク漏れと同じ事故になるため拒否する。
-    /// `Blob` の配列は呼び出し側と共有しない（`SqlValue.copyRow` で複製する）。
+    /// `Blob` の配列は呼び出し側と共有しない（`Row.copyRow` で複製する）。
     let validateParameters (parameters: SqlValue array) =
         if isNull parameters then
             err (DbError.typeError "parametersにnullは指定できません")

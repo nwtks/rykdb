@@ -36,7 +36,7 @@ type internal ExecContext =
         /// 各 `Logical.Scan` が必要とする列（true = 復号する）。
         /// `Logical` はこのファイルより後に定義されるため、参照等価の `obj` キーで持つ。
         /// `PlanExec.exec` がクエリ開始時に構築する（クエリ中は不変）。
-        ScanNeeds: System.Collections.Immutable.ImmutableDictionary<obj, bool array>
+        ScanNeeds: System.Collections.Immutable.ImmutableDictionary<obj, Mask>
         /// 結合ノード（`Logical.Join`）の実行プラン（`JoinPlan.JoinFrame`）。
         /// 型をこのファイルより前には置けないので `obj` で包む。
         /// `PlanExec.prepareContext` が計画時に埋め、`buildJoinFrame` が再利用する。
@@ -83,7 +83,7 @@ module internal ExecContext =
 
     /// 参照等価の空のScanNeedsを作る。
     let private emptyScanNeeds () =
-        System.Collections.Immutable.ImmutableDictionary.Create<obj, bool array> HashIdentity.Reference
+        System.Collections.Immutable.ImmutableDictionary.Create<obj, Mask> HashIdentity.Reference
 
     /// 参照等価の空のJoinPlansを作る。
     let private emptyJoinPlans () =
@@ -169,7 +169,7 @@ module internal ExecContext =
         | Error _ -> None
 
     /// テーブルを全走査する（列マスク付き）。
-    let tableMasked (ctx: ExecContext) (table: string) (limit: int) (mask: bool array) =
+    let tableMasked (ctx: ExecContext) (table: string) (limit: int) (mask: Mask) =
         result {
             let! schema = schemaOf table ctx
             return! RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema limit mask ctx.Visible (Some ctx.Scope) ctx.Txn
@@ -177,7 +177,7 @@ module internal ExecContext =
 
 
     /// 主キーの前置一致（複合主キーの先頭からの等値）を走査する（列マスク付き）。
-    let pkPrefixMasked (ctx: ExecContext) (table: string) (prefix: SqlValue array) (limit: int) (mask: bool array) =
+    let pkPrefixMasked (ctx: ExecContext) (table: string) (prefix: SqlValue array) (limit: int) (mask: Mask) =
         result {
             let! schema = schemaOf table ctx
 
@@ -200,7 +200,7 @@ module internal ExecContext =
         (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         =
         result {
             let! schema = schemaOf table ctx
@@ -225,7 +225,7 @@ module internal ExecContext =
         (startKey: SqlValue array)
         (endKey: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         =
         result {
             let! schema = schemaOf table ctx
@@ -251,7 +251,7 @@ module internal ExecContext =
         (startKey: SqlValue array)
         (endKey: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         =
         result {
             let! schema = schemaOf table ctx
@@ -282,7 +282,7 @@ module internal ExecContext =
         (indexName: string)
         (keyValues: SqlValue array)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         =
         result {
             let! schema = schemaOf table ctx
@@ -310,7 +310,7 @@ module internal ExecContext =
         (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         =
         result {
             let! schema = schemaOf table ctx
@@ -337,7 +337,7 @@ module internal ExecContext =
         (lower: SqlValue array)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         =
         result {
             let! schema = schemaOf table ctx
@@ -359,7 +359,7 @@ module internal ExecContext =
 
     /// 索引スキャン用のmaskを計算する。
     /// 返り値は (スキャンmask, 本体からfetchする列のmask)。
-    let indexAccessMasks (ctx: ExecContext) (table: string) (indexName: string) (mask: bool array) =
+    let indexAccessMasks (ctx: ExecContext) (table: string) (indexName: string) (mask: Mask) =
         result {
             let! schema = schemaOf table ctx
             let! idx = indexByNameOf table schema indexName
@@ -377,7 +377,7 @@ module internal ExecContext =
             | _ -> false)
 
     /// fetchした列だけを差し替えて行を統合する。
-    let private mergeFetchedRowOf (width: int) (fetchMask: bool array) (row: Row) (fetched: Row) =
+    let private mergeFetchedRowOf (width: int) (fetchMask: Mask) (row: Row) (fetched: Row) =
         Array.init width (fun i ->
             if i < fetchMask.Length && fetchMask.[i] then
                 fetched.[i]
@@ -396,7 +396,7 @@ module internal ExecContext =
     /// 索引fetchで1行の主キーを組み立てて本体を引く。
     let private fetchOneRow
         (ctx: ExecContext)
-        (fetchMask: bool array)
+        (fetchMask: Mask)
         (schema: TableSchema)
         (pkPositions: int array)
         (row: Row)
@@ -414,7 +414,7 @@ module internal ExecContext =
     /// fetch結果から次の動作を決める（再帰は呼び出し側へ残す）。
     let private fetchActionOf
         (ctx: ExecContext)
-        (fetchMask: bool array)
+        (fetchMask: Mask)
         (schema: TableSchema)
         (pkPositions: int array)
         (row: Row)
@@ -429,7 +429,7 @@ module internal ExecContext =
     [<TailCall>]
     let rec private fetchGo
         (ctx: ExecContext)
-        (fetchMask: bool array)
+        (fetchMask: Mask)
         (schema: TableSchema)
         (pkPositions: int array)
         (op: Op)
@@ -439,7 +439,7 @@ module internal ExecContext =
     /// 索引fetchの1ステップを進める。
     and private fetchAdvance
         (ctx: ExecContext)
-        (fetchMask: bool array)
+        (fetchMask: Mask)
         (schema: TableSchema)
         (pkPositions: int array)
         (current: Op)
@@ -502,7 +502,7 @@ module internal ExecContext =
     [<TailCall>]
     let rec private fetchBatchGo
         (ctx: ExecContext)
-        (fetchMask: bool array)
+        (fetchMask: Mask)
         (schema: TableSchema)
         (pkPositions: int array)
         (op: Op)
@@ -512,7 +512,7 @@ module internal ExecContext =
     /// 索引fetchのバッチ版1ステップ。
     and private fetchBatchAdvance
         (ctx: ExecContext)
-        (fetchMask: bool array)
+        (fetchMask: Mask)
         (schema: TableSchema)
         (pkPositions: int array)
         (op: Op)
@@ -557,7 +557,7 @@ module internal ExecContext =
 
     /// 索引スキャンで被覆できなかった列を、同じスナップショットの主キーlookupで埋める。
     /// 表行が見つからない索引エントリ（防御）は行ごと捨てる。
-    let fetchMissing (ctx: ExecContext) (table: string) (fetchMask: bool array) (op: Op) =
+    let fetchMissing (ctx: ExecContext) (table: string) (fetchMask: Mask) (op: Op) =
         result {
             let! schema = schemaOf table ctx
             return fetchBatchGo ctx fetchMask schema (pkPositionsOf schema) op
@@ -570,7 +570,7 @@ module internal ExecContext =
         | Some row -> Op.ofRow row
 
     /// 主キーで1行を列マスク付きで引く。
-    let byPrimaryKeyMasked (ctx: ExecContext) (table: string) (key: SqlValue array) (mask: bool array) =
+    let byPrimaryKeyMasked (ctx: ExecContext) (table: string) (key: SqlValue array) (mask: Mask) =
         result {
             let! schema = schemaOf table ctx
 
@@ -582,7 +582,7 @@ module internal ExecContext =
 
     /// 複数の主キーを1回のsnapshot leaseでまとめて引き、Opの配列を返す。
     /// 順序は入力のキー順（見つからないキーは空Op）。
-    let byPrimaryKeyManyMasked (ctx: ExecContext) (table: string) (keys: SqlValue array array) (mask: bool array) =
+    let byPrimaryKeyManyMasked (ctx: ExecContext) (table: string) (keys: SqlValue array array) (mask: Mask) =
         result {
             let! schema = schemaOf table ctx
             let! encoded = keys |> Array.map KeyBuilder.ofValues |> all

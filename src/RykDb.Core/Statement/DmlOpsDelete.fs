@@ -64,13 +64,13 @@ module internal DmlOpsDelete =
                 resolvedColumnsMask width resolved
 
     /// 主キー列をマスクへ含める。
-    let private markPrimaryKeyColumns (schema: TableSchema) (mask: bool array) =
+    let private markPrimaryKeyColumns (schema: TableSchema) (mask: Mask) =
         for i in schema.PrimaryKey do
             if i >= 0 && i < mask.Length then
                 mask.[i] <- true
 
     /// 索引列をマスクへ含める。
-    let private markIndexColumns (schema: TableSchema) (mask: bool array) =
+    let private markIndexColumns (schema: TableSchema) (mask: Mask) =
         for idx in schema.Indexes do
             for name in idx.Columns do
                 match TableSchema.indexOf schema name with
@@ -78,14 +78,14 @@ module internal DmlOpsDelete =
                 | _ -> ()
 
     /// 親削除検査で使う列をマスクへ含める。
-    let private markParentCheckColumns (checks: ParentDeleteCheck list) (mask: bool array) =
+    let private markParentCheckColumns (checks: ParentDeleteCheck list) (mask: Mask) =
         for check in checks do
             for i in check.ParentPositions do
                 if i >= 0 && i < mask.Length then
                     mask.[i] <- true
 
     /// 主キー・索引・FK親検査に必要な列をマスクへ含める。
-    let private markRequiredColumns (schema: TableSchema) (checks: ParentDeleteCheck list) (mask: bool array) =
+    let private markRequiredColumns (schema: TableSchema) (checks: ParentDeleteCheck list) (mask: Mask) =
         markPrimaryKeyColumns schema mask
         markIndexColumns schema mask
         markParentCheckColumns checks mask
@@ -155,8 +155,8 @@ module internal DmlOpsDelete =
     /// DELETEの候補行を開いて集める。
     let private collectDeleteRows
         (limitBytes: int64)
-        (mask: bool array)
-        (scan: bool array -> Result<Op, DbError>)
+        (mask: Mask)
+        (scan: Mask -> Result<Op, DbError>)
         (matched: Row -> DbResult<bool>)
         =
         result {
@@ -329,7 +329,7 @@ module internal DmlOpsDelete =
         (evalWhere: Expr option)
         (qualifiedWhere: Expr option)
         (ctx: ExecContext)
-        (scan: bool array -> Result<Op, DbError>)
+        (scan: Mask -> Result<Op, DbError>)
         =
         result {
             let! resolve, accesses, checks, mask =

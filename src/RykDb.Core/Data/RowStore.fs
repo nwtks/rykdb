@@ -64,13 +64,13 @@ module internal RowStore =
 
     let acquireSnapshot (store: RowStore) = RowStoreScan.acquireSnapshot store
 
-    let getAtMasked (keyspace: string) (key: byte array) (mask: bool array) (visible: uint64 option) (store: RowStore) =
+    let getAtMasked (keyspace: string) (key: byte array) (mask: Mask) (visible: uint64 option) (store: RowStore) =
         RowStoreScan.getAtMasked keyspace key mask visible store
 
     let getManyAtMasked
         (keyspace: string)
         (keys: byte array array)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (store: RowStore)
         =
@@ -80,7 +80,7 @@ module internal RowStore =
         (keyspace: string)
         (startKey: byte array)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (store: RowStore)
@@ -92,7 +92,7 @@ module internal RowStore =
         (startKey: SqlValue array option)
         (endKey: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (store: RowStore)

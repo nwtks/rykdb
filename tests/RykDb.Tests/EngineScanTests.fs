@@ -9,7 +9,7 @@ open RykDb.Core
 open RykDb.TestHelpers
 
 let private scanKeys (visible: uint64 option) (engine: StorageEngine) =
-    EngineScan.scanAtWith engine.Dir engine.Version engine.Mem [||] 0 None visible
+    EngineScan.scanAtWithMemsWithCache engine.Dir engine.Version [ engine.Mem ] [||] 0 None visible None
     |> ok
     |> SstScan.toArray
     |> ok
@@ -59,7 +59,7 @@ let ``EngineScan.scanAtWith: visibleで古い版を選び、tombstoneを返さ�
         Assert.Equal<byte array list>([ intKey 1; intKey 2 ], scanKeys (Some 2UL) engine)
 
         let latest =
-            EngineScan.scanAtWith engine.Dir engine.Version engine.Mem [||] 0 None None
+            EngineScan.scanAtWithMemsWithCache engine.Dir engine.Version [ engine.Mem ] [||] 0 None None None
             |> ok
             |> SstScan.toArray
             |> ok
@@ -87,7 +87,7 @@ let ``EngineScan.scanAtWith: limit件を出力した時点で終端になる`` (
             )
 
         let rows =
-            EngineScan.scanAtWith engine.Dir engine.Version engine.Mem [||] 2 None None
+            EngineScan.scanAtWithMemsWithCache engine.Dir engine.Version [ engine.Mem ] [||] 2 None None None
             |> ok
             |> SstScan.toArray
             |> ok
@@ -102,7 +102,16 @@ let private scanDesc
     (limit: int)
     (engine: StorageEngine)
     =
-    EngineScan.scanDescAtWith engine.Dir engine.Version engine.Mem startKey endKey limit None visible
+    EngineScan.scanDescAtWithMemsWithCache
+        engine.Dir
+        engine.Version
+        [ engine.Mem ]
+        startKey
+        endKey
+        limit
+        None
+        visible
+        None
     |> ok
     |> SstScan.toArray
     |> ok

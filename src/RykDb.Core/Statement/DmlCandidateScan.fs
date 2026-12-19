@@ -77,7 +77,7 @@ module internal DmlCandidateScan =
         | Some p -> OpsFilter.filter (Schema.ofTable table.Name None table) p op
 
     /// 必要なら主キーから足りない列を取り補う。
-    let private fetchMissingIfNeeded (schemaName: string) (fetchMask: bool array) (op: Op) (ctx: ExecContext) =
+    let private fetchMissingIfNeeded (schemaName: string) (fetchMask: Mask) (op: Op) (ctx: ExecContext) =
         if fetchMask |> Array.exists id then
             ExecContext.fetchMissing ctx schemaName fetchMask op
         else
@@ -86,11 +86,11 @@ module internal DmlCandidateScan =
     /// 索引走査を開き、足りない列を主キーから取り補う。
     let private indexCandidateScan
         (schemaName: string)
-        (mask: bool array)
+        (mask: Mask)
         (indexName: string)
         (preFilter: Expr option)
         (ctx: ExecContext)
-        (build: bool array -> Result<Op, DbError>)
+        (build: Mask -> Result<Op, DbError>)
         =
         result {
             let! table = ExecContext.schemaOf schemaName ctx
@@ -106,7 +106,7 @@ module internal DmlCandidateScan =
         (method: ScanMethod)
         (ctx: ExecContext)
         (preFilterOf: string -> Expr option)
-        (mask: bool array)
+        (mask: Mask)
         =
         match method with
         | ScanMethod.SeqScan ->

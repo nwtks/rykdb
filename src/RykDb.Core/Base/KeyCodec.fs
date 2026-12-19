@@ -10,24 +10,24 @@ namespace RykDb.Core
 module internal KeyBuilder =
     /// 値の並びを1本のキーに符号化する。
     /// `SqlValue.Unloaded` が混ざっている場合は `InternalError`。
-    let ofValues (values: SqlValue seq) =
+    let inline ofValues (values: SqlValue seq) =
         values
         |> foldOk (fun w v -> OrderPreserving.writeValue v w) Writer.Empty
         |> Result.map Writer.toArray
 
     /// 省略可能な値の並びを符号化する（`None` はそのまま `None`）。
-    let ofOptionalValues =
-        function
+    let inline ofOptionalValues (values: SqlValue array option) =
+        match values with
         | Some vs -> ofValues vs |> Result.map Some
         | None -> ret None
 
     /// 索引キー（索引列 + 主キー列）。
     /// 主キーは行を一意に特定するために末尾へ追加する。
-    let ofIndexAndPrimary (indexCols: SqlValue seq) (primaryCols: SqlValue seq) =
-        let appendCols = foldOk (fun w v -> OrderPreserving.writeValue v w)
-
-        appendCols Writer.Empty indexCols
-        >>= fun withIndex -> appendCols withIndex primaryCols |> Result.map Writer.toArray
+    let inline ofIndexAndPrimary (indexCols: SqlValue seq) (primaryCols: SqlValue seq) =
+        foldOk (fun w v -> OrderPreserving.writeValue v w) Writer.Empty indexCols
+        >>= fun withIndex ->
+            foldOk (fun w v -> OrderPreserving.writeValue v w) withIndex primaryCols
+            |> Result.map Writer.toArray
 
     /// プレフィックス一致を先頭から辿る。
     [<TailCall>]
@@ -53,11 +53,11 @@ module internal KeyBuilder =
     /// 索引キーは `prefix` の後ろに主キーの型タグ（すべて0xFF未満）が続くため、
     /// 次のバイトが0xFFのキーだけを等値検索から除外すればよい。
     /// </remarks>
-    let equalityPrefixUpper (prefix: byte array) = Array.append prefix [| 0xFFuy |]
+    let inline equalityPrefixUpper (prefix: byte array) = Array.append prefix [| 0xFFuy |]
 
     /// キーが等値接頭辞の範囲 `[prefix, upper)` に入るか。
     /// `upper` は `equalityPrefixUpper prefix` で作る。
-    let inEqualityPrefix (prefix: byte array) (upper: byte array) (key: byte array) =
+    let inline inEqualityPrefix (prefix: byte array) (upper: byte array) (key: byte array) =
         Bytes.compare key prefix >= 0 && Bytes.compare key upper < 0
 
 /// 行ペイロード用のコンパクト符号化。
@@ -70,39 +70,39 @@ module internal ValueCodec =
 
     /// UUIDの符号化サイズ（型タグ + 16バイト）。
     [<Literal>]
-    let UuidEncodedBytes = 17
+    let private UuidEncodedBytes = 17
 
     /// INTEGER / REAL / DATE / TIMESTAMPの符号化サイズ（型タグ + 8バイト）。
     [<Literal>]
-    let FixedValueEncodedBytes = 9
+    let private FixedValueEncodedBytes = 9
 
     /// TEXT / BLOBの符号化サイズのうち型タグと長さの分。
     [<Literal>]
-    let VariablePrefixBytes = 5
+    let private VariablePrefixBytes = 5
 
     /// 参照型のオブジェクトヘッダ2つ分（SqlValue本体 + string / 配列）。
     [<Literal>]
-    let TextBlobValueBytes = 48
+    let private TextBlobValueBytes = 48
 
     /// 大きな値（DECIMAL / TIMESTAMP / UUID）の本体。
     [<Literal>]
-    let LargeValueBytes = 32
+    let private LargeValueBytes = 32
 
     /// 小さな値（BOOL / INT / REAL / DATE）の本体。
     [<Literal>]
-    let SmallValueBytes = 24
+    let private SmallValueBytes = 24
 
     /// 配列ヘッダ（64bit .NET）。
     [<Literal>]
-    let ArrayHeaderBytes = 24
+    let private ArrayHeaderBytes = 24
 
     /// 配列スロット1つ（参照）。
     [<Literal>]
-    let SlotBytes = 8
+    let private SlotBytes = 8
 
     /// UTF-16の1文字。
     [<Literal>]
-    let CharBytes = 2
+    let private CharBytes = 2
 
     // 行ペイロードの型タグ。
     // Unloadedはスピル専用のプレースホルダ。
@@ -182,7 +182,7 @@ module internal ValueCodec =
             |> ret
         | SqlValue.Timestamp t -> writeTagged TagTimestamp w |> Writer.int64LE t.UtcTicks |> ret
         | SqlValue.Uuid g -> writeTagged TagUuid w |> Writer.writeBytes (g.ToByteArray()) |> ret
-        | SqlValue.Unloaded -> err (DbError.internalError "SqlValue.Unloadedは符号化できません")
+        | SqlValue.Unloaded -> DbError.internalError "SqlValue.Unloadedは符号化できません" |> err
 
     /// DECIMALの32バイトを復号する（スケールとflagsを検証する）。
     let private readDecimalValue (c: Cursor) =
@@ -198,7 +198,7 @@ module internal ValueCodec =
             let scale = flags >>> 16 &&& 0xFFu
 
             if scale > uint32 SqlValueCompare.DecimalMaxScale || flags &&& 0x7F00FFFFu <> 0u then
-                err (DbError.corruption "ValueCodec: DECIMALのビット列が不正です")
+                DbError.corruption "ValueCodec: DECIMALのビット列が不正です" |> err
             else
                 ret (System.Decimal bits |> SqlValue.Decimal, c)
 
@@ -212,7 +212,7 @@ module internal ValueCodec =
                 days < int64 System.DateOnly.MinValue.DayNumber
                 || days > int64 System.DateOnly.MaxValue.DayNumber
             then
-                err (DbError.corruption "ValueCodec: DATEの範囲が不正です")
+                DbError.corruption "ValueCodec: DATEの範囲が不正です" |> err
             else
                 ret (SqlValue.Date(System.DateOnly.FromDayNumber(int days)), c)
 
@@ -221,7 +221,7 @@ module internal ValueCodec =
         Reader.readInt64LE c
         >>= fun (ticks, c) ->
             if ticks < 0L || ticks > System.DateTimeOffset.MaxValue.Ticks then
-                err (DbError.corruption "ValueCodec: TIMESTAMPの範囲が不正です")
+                DbError.corruption "ValueCodec: TIMESTAMPの範囲が不正です" |> err
             else
                 ret (System.DateTimeOffset(ticks, System.TimeSpan.Zero) |> SqlValue.Timestamp, c)
 
@@ -255,7 +255,7 @@ module internal ValueCodec =
                 let! bs, c = Reader.readBytes 16 c
                 return System.Guid bs |> SqlValue.Uuid, c
             | TagUnloaded when allowUnloaded -> return SqlValue.Unloaded, c
-            | _ -> return! err (sprintf "ValueCodec: 不明な型タグ%d" (int tag) |> DbError.corruption)
+            | _ -> return! sprintf "ValueCodec: 不明な型タグ%d" (int tag) |> DbError.corruption |> err
         }
 
     /// 値の並びをまとめて書き出す。
@@ -344,7 +344,7 @@ module internal ValueCodec =
             let bytes = g.ToByteArray()
             Array.blit bytes 0 out (pos + 1) 16
             ret (pos + UuidEncodedBytes)
-        | SqlValue.Unloaded -> err (DbError.internalError "SqlValue.Unloadedは符号化できません")
+        | SqlValue.Unloaded -> DbError.internalError "SqlValue.Unloadedは符号化できません" |> err
 
     /// 値の並びを出力配列へ直接書く。次の位置を返す。
     /// `SqlValue.Unloaded` が混ざっている場合は `InternalError`。
@@ -422,7 +422,7 @@ module internal ValueCodec =
         Reader.readVarint c
         >>= fun (n, c) ->
             if n > uint64 System.Int32.MaxValue || n > uint64 (Cursor.remaining c) then
-                err (DbError.corruption "ValueCodec: 値の長さが不正です")
+                DbError.corruption "ValueCodec: 値の長さが不正です" |> err
             else
                 ret (Cursor.advance (int n) c)
 
@@ -447,11 +447,11 @@ module internal ValueCodec =
             | TagText
             | TagBlob -> skipLengthPrefixed c
             | TagUuid -> skipFixed 16 c
-            | _ -> err (sprintf "ValueCodec: 不明な型タグ%d" (int tag) |> DbError.corruption)
+            | _ -> sprintf "ValueCodec: 不明な型タグ%d" (int tag) |> DbError.corruption |> err
 
     /// マスク付きで配列へ値を読み込む本体（falseの列は読み飛ばす）。
     [<TailCall>]
-    let rec private fillReadValuesMasked (mask: bool array) (values: SqlValue array) (count: int) (i: int) (c: Cursor) =
+    let rec private fillReadValuesMasked (mask: Mask) (values: SqlValue array) (count: int) (i: int) (c: Cursor) =
         if i >= count then
             ret (values, c)
         else if i < mask.Length && not mask.[i] then
@@ -472,7 +472,7 @@ module internal ValueCodec =
 
     /// 列マスクに従って値の並びを復号する。
     /// `mask.[i] = false` の列は `SqlValue.Unloaded` を置き、読み飛ばす。
-    let readValuesMasked (mask: bool array) (c: Cursor) =
+    let readValuesMasked (mask: Mask) (c: Cursor) =
         result {
             let! n, c = Reader.readVarint c
 

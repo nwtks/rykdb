@@ -91,7 +91,7 @@ module internal SstWriter =
         let total = blockLength [||] 0 0L entries
 
         if total > int64 System.Int32.MaxValue - 4L then
-            err (DbError.internalError "Sstable: ブロックが大きすぎます")
+            DbError.internalError "Sstable: ブロックが大きすぎます" |> err
         else
             let length = int total
             let block = Array.zeroCreate<byte>(length + 4)
@@ -105,6 +105,10 @@ module internal SstWriter =
                 block.[length + 3] <- byte (sum >>> 24 &&& 0xFFu)
                 block)
 
+    let private writeWith (inner: byte array) (stream: System.IO.Stream) =
+        stream.Write(inner, 0, inner.Length)
+        stream.Dispose()
+
     /// ブロック本体を圧縮し、(codec, payload) を返す。
     /// 圧縮後の方が大きければ codec=0（無圧縮）にフォールバックする。
     let private compressedBlockOf (compression: BlockCompression) (inner: byte array) =
@@ -112,30 +116,20 @@ module internal SstWriter =
             0uy, inner
         else
             let codec, compressed =
-                let writeWith (stream: System.IO.Stream) =
-                    stream.Write(inner, 0, inner.Length)
-                    stream.Dispose()
-
                 match compression with
                 | BlockCompression.Deflate ->
                     let ms = new System.IO.MemoryStream()
 
-                    writeWith (
-                        new System.IO.Compression.DeflateStream(
-                            ms,
-                            System.IO.Compression.CompressionLevel.Fastest,
-                            true
-                        )
-                    )
+                    new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionLevel.Fastest, true)
+                    |> writeWith inner
                     |> ignore
 
                     1uy, ms.ToArray()
                 | BlockCompression.Brotli ->
                     let ms = new System.IO.MemoryStream()
 
-                    writeWith (
-                        new System.IO.Compression.BrotliStream(ms, System.IO.Compression.CompressionLevel.Fastest, true)
-                    )
+                    new System.IO.Compression.BrotliStream(ms, System.IO.Compression.CompressionLevel.Fastest, true)
+                    |> writeWith inner
                     |> ignore
 
                     2uy, ms.ToArray()
@@ -173,7 +167,7 @@ module internal SstWriter =
             let nextOffset = int64 offset + int64 data.Length
 
             if nextOffset > int64 System.Int32.MaxValue then
-                err (DbError.internalError "Sstable: ファイルが大きすぎます")
+                DbError.internalError "Sstable: ファイルが大きすぎます" |> err
             else
                 stream.Write(data, 0, data.Length)
 
@@ -255,7 +249,7 @@ module internal SstWriter =
         let indexBytes = indexBytesOf index
 
         if indexOff + int64 indexBytes.Length > int64 System.Int32.MaxValue then
-            err (DbError.internalError "Sstable: ファイルが大きすぎます")
+            DbError.internalError "Sstable: ファイルが大きすぎます" |> err
         else
             ret
                 {
@@ -358,7 +352,7 @@ module internal SstWriter =
             bloom.Add(SstEntry.key item)
 
             match prev with
-            | Some p when SstEntry.compare p item > 0 -> err (DbError.internalError "Sstable: エントリがキー順に並んでいません")
+            | Some p when SstEntry.compare p item > 0 -> DbError.internalError "Sstable: エントリがキー順に並んでいません" |> err
             | _ ->
                 writeLoop
                     stream

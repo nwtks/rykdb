@@ -11,7 +11,7 @@ module internal RowDmlPrimary =
         (store: RowStore)
         (schema: TableSchema)
         (key: byte array)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (txn: Transaction)
         =
@@ -26,7 +26,7 @@ module internal RowDmlPrimary =
         (store: RowStore)
         (schema: TableSchema)
         (key: SqlValue array)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (txn: Transaction)
         =
@@ -39,7 +39,7 @@ module internal RowDmlPrimary =
         (store: RowStore)
         (schema: TableSchema)
         (keys: byte array array)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (txn: Transaction)
         =
@@ -78,7 +78,7 @@ module internal RowDmlPrimary =
         (store: RowStore)
         (schema: TableSchema)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         =
@@ -91,7 +91,7 @@ module internal RowDmlPrimary =
         (store: RowStore)
         (schema: TableSchema)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         =
         scanByPrimaryKeyScopedMask store schema limit mask visible None
@@ -186,7 +186,7 @@ module internal RowDmlPrimary =
         (store: RowStore)
         (schema: TableSchema)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -240,7 +240,7 @@ module internal RowDmlPrimary =
     let private scanPrimaryKeyRange
         (store: RowStore)
         (schema: TableSchema)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (lowerBytes: byte array)
@@ -257,7 +257,7 @@ module internal RowDmlPrimary =
         (startBytes: byte array)
         (endBytes: byte array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -278,7 +278,7 @@ module internal RowDmlPrimary =
         (startKey: SqlValue array)
         (endKey: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -311,7 +311,7 @@ module internal RowDmlPrimary =
         (startKey: SqlValue array)
         (endKey: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -336,11 +336,8 @@ module internal RowDmlPrimary =
         }
 
     /// 降順マージでスロット行へ列マスクを適用する。
-    let private descMaskRowOf (mask: bool array) (row: Row) =
-        if Array.isEmpty mask then
-            row
-        else
-            SqlValue.maskRow mask row
+    let private descMaskRowOf (mask: Mask) (row: Row) =
+        if Array.isEmpty mask then row else Row.maskRow mask row
 
     /// txnスロットがあるときの主キー降順走査（マージ経路）。
     let private primaryDescWithSlotsOf
@@ -349,7 +346,7 @@ module internal RowDmlPrimary =
         (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (slots: (byte array * Row option) list)
@@ -383,7 +380,7 @@ module internal RowDmlPrimary =
         (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -438,7 +435,7 @@ module internal RowDmlPrimary =
     let private scanPrimaryKeyPrefix
         (store: RowStore)
         (schema: TableSchema)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (prefix: byte array)
@@ -455,7 +452,7 @@ module internal RowDmlPrimary =
         (schema: TableSchema)
         (prefix: SqlValue array)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)

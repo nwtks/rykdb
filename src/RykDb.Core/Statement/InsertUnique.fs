@@ -51,7 +51,7 @@ module internal InsertUnique =
         (ctx: ExecContext)
         (idx: IndexSchema)
         (values: SqlValue array)
-        (pkMask: bool array)
+        (pkMask: Mask)
         (pk: SqlValue array)
         (slots: (byte array * Row option) list)
         =
@@ -97,7 +97,7 @@ module internal InsertUnique =
         (ctx: ExecContext)
         (guard: UniqueGuard)
         (added: Map<string, Map<byte array, SqlValue array>>)
-        (pkMask: bool array)
+        (pkMask: Mask)
         (pk: SqlValue array)
         (idx: IndexSchema)
         (values: SqlValue array)
@@ -118,7 +118,7 @@ module internal InsertUnique =
         (guard: UniqueGuard)
         (ctx: ExecContext)
         (added: Map<string, Map<byte array, SqlValue array>>)
-        (pkMask: bool array)
+        (pkMask: Mask)
         (pk: SqlValue array)
         (access: IndexAccess)
         =
@@ -140,7 +140,7 @@ module internal InsertUnique =
         (guard: UniqueGuard)
         (ctx: ExecContext)
         (added: Map<string, Map<byte array, SqlValue array>>)
-        (pkMask: bool array)
+        (pkMask: Mask)
         (pk: SqlValue array)
         (pkBytes: byte array)
         =

@@ -109,7 +109,7 @@ let ``Sstable: DeflateとBrotliで往復でき圧縮される`` () =
             Assert.Equal(7, partial.FormatVersion)
             let raw = System.IO.File.ReadAllBytes path
             Assert.True(raw.[partial.Index.[0].Offset] = codec, sprintf "%sのコーデックが想定と違います" label)
-            let decoded = ok (SstReader.rangeScanPartial [||] 0 partial |> SstScan.toArray)
+            let decoded = ok (SstRange.rangeScanPartial [||] 0 partial |> SstScan.toArray)
             Assert.Equal(entries.Length, decoded.Length)
 
             for i in 0 .. entries.Length - 1 do

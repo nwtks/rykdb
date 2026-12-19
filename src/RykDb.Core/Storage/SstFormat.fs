@@ -133,9 +133,9 @@ module internal SstFormat =
             let! footerChecksum, _ = Reader.readUInt32LE c
 
             if Hashing.checksumRange footerBytes 0 FooterChecksumLength <> footerChecksum then
-                return! err (DbError.corruption "Sstable: Footerのチェックサム不一致")
+                return! DbError.corruption "Sstable: Footerのチェックサム不一致" |> err
             else if maxSeqNo < 0L then
-                return! err (DbError.corruption "Sstable: FooterのMaxSeqNoが負です")
+                return! DbError.corruption "Sstable: FooterのMaxSeqNoが負です" |> err
             else if
                 not (fitsInt indexOff)
                 || not (fitsInt indexLen)
@@ -145,7 +145,7 @@ module internal SstFormat =
                 || not (fitsInt metaLen)
                 || not (fitsInt entryCount)
             then
-                return! err (DbError.corruption "Sstable: Footerの値が大きすぎます")
+                return! DbError.corruption "Sstable: Footerの値が大きすぎます" |> err
             else
                 return
                     System.Text.Encoding.ASCII.GetString magicBytes,
@@ -166,16 +166,16 @@ module internal SstFormat =
     /// Footerの内容を検証する。
     let private validateFooter (magic: string) (footerStart: int64) (footer: SstFooterInfo) =
         if magic <> Magic then
-            err (DbError.corruption "Sstable: マジックが違います")
+            DbError.corruption "Sstable: マジックが違います" |> err
         elif footer.Version < MinReadableVersion || footer.Version > Version then
-            err (sprintf "Sstable: 未対応のバージョン%d" footer.Version |> DbError.corruption)
+            sprintf "Sstable: 未対応のバージョン%d" footer.Version |> DbError.corruption |> err
         elif
             footerStart < 0L
             || int64 footer.MetaOff + int64 footer.MetaLen <> int64 footer.BloomOff
             || int64 footer.BloomOff + int64 footer.BloomLen <> int64 footer.IndexOff
             || int64 footer.IndexOff + int64 footer.IndexLen <> footerStart
         then
-            err (DbError.corruption "Sstable: Footerの範囲が不正です")
+            DbError.corruption "Sstable: Footerの範囲が不正です" |> err
         else
             ret footer
 

@@ -21,11 +21,11 @@ module internal StorageEngine =
     let openScan (dir: string) (f: FileMetaData) = StorageEngineRead.openScan dir f
 
     /// 列マスク付きのポイントルックアップ。
-    let getAtMasked (key: byte array) (mask: bool array) (visible: uint64 option) (engine: StorageEngine) =
+    let getAtMasked (key: byte array) (mask: Mask) (visible: uint64 option) (engine: StorageEngine) =
         StorageEngineRead.getAtMasked key mask visible engine
 
     /// 複数キーのポイントルックアップ。
-    let getManyMasked (keys: byte array array) (mask: bool array) (visible: uint64 option) (engine: StorageEngine) =
+    let getManyMasked (keys: byte array array) (mask: Mask) (visible: uint64 option) (engine: StorageEngine) =
         StorageEngineRead.getManyMasked keys mask visible engine
 
     /// 範囲ルックアップ（`needsValues = true` なら値を復号し、falseなら空の行を返す）。
@@ -33,7 +33,7 @@ module internal StorageEngine =
         StorageEngineRead.scanAtValues startKey limit visible needsValues
 
     /// 範囲ルックアップ（列マスクに従って必要な列だけ復号する）。
-    let scanAtMasked (startKey: byte array) (limit: int) (mask: bool array) =
+    let scanAtMasked (startKey: byte array) (limit: int) (mask: Mask) =
         StorageEngineRead.scanAtMasked startKey limit mask
 
     /// 末尾からの逆順ルックアップ（`needsValues = false` なら値を復号しない）。
@@ -52,7 +52,7 @@ module internal StorageEngine =
         (startKey: byte array option)
         (endKey: byte array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (engine: StorageEngine)
         =
@@ -321,16 +321,16 @@ type internal DiskStorageEngine(engine: StorageEngine) =
             StorageEngine.flushNowWith allocateFileNumber engine
             |> Result.map (fun (next, errorOpt) -> DiskStorageEngine next :> IStorageEngine, errorOpt)
 
-        member _.GetAtMasked (key: byte array) (mask: bool array) (visible: uint64 option) =
+        member _.GetAtMasked (key: byte array) (mask: Mask) (visible: uint64 option) =
             StorageEngine.getAtMasked key mask visible engine
 
-        member _.GetManyMasked (keys: byte array array) (mask: bool array) (visible: uint64 option) =
+        member _.GetManyMasked (keys: byte array array) (mask: Mask) (visible: uint64 option) =
             StorageEngine.getManyMasked keys mask visible engine
 
         member _.ScanAtValues (startKey: byte array) (limit: int) (visible: uint64 option) (needsValues: bool) =
             StorageEngine.scanAtValues startKey limit visible needsValues engine
 
-        member _.ScanAtMasked (startKey: byte array) (limit: int) (mask: bool array) (visible: uint64 option) =
+        member _.ScanAtMasked (startKey: byte array) (limit: int) (mask: Mask) (visible: uint64 option) =
             StorageEngine.scanAtMasked startKey limit mask visible engine
 
         member _.ScanDescValues
@@ -346,7 +346,7 @@ type internal DiskStorageEngine(engine: StorageEngine) =
             (startKey: byte array option)
             (endKey: byte array option)
             (limit: int)
-            (mask: bool array)
+            (mask: Mask)
             (visible: uint64 option)
             =
             StorageEngine.scanDescAtMasked startKey endKey limit mask visible engine

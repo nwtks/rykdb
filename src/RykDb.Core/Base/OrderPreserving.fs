@@ -207,7 +207,7 @@ module internal OrderPreserving =
             |> Writer.writeBytes (guidToOrderedBytes g)
             |> writeTerminator
             |> ret
-        | SqlValue.Unloaded -> err (DbError.internalError "SqlValue.Unloadedは符号化できません")
+        | SqlValue.Unloaded -> DbError.internalError "SqlValue.Unloadedは符号化できません" |> err
 
     /// 固定長フィールドの終端（0x00）を検証する。
     let private expectTerminator (c: Cursor) =
@@ -216,7 +216,7 @@ module internal OrderPreserving =
             if b = 0uy then
                 ret c'
             else
-                err (DbError.corruption (sprintf "OrderPreserving: 終端が不正です(0x%02X)" b))
+                sprintf "OrderPreserving: 終端が不正です(0x%02X)" b |> DbError.corruption |> err
 
     /// int64の順序写像を戻す。
     let private unmapInt64 (u: uint64) = int64 (u - 0x8000000000000000UL)
@@ -264,7 +264,7 @@ module internal OrderPreserving =
         let finish = Cursor.endPos c
 
         match scanEscapedPayload d finish start 0 with
-        | ValueNone -> err (DbError.corruption "OrderPreserving: 文字列の終端がありません")
+        | ValueNone -> DbError.corruption "OrderPreserving: 文字列の終端がありません" |> err
         | ValueSome struct (terminator, length) ->
             let out = Array.zeroCreate<byte> length
             fillEscapedPayload d out terminator start 0
@@ -329,12 +329,12 @@ module internal OrderPreserving =
     /// DECIMALの符号・指数・桁から値を組み立てる。
     let private decimalOfParts (sign: byte) (exponentBits: uint64) (digits: byte array) (c: Cursor) =
         if sign <> 0uy && sign <> 1uy then
-            err (DbError.corruption "OrderPreserving: DECIMALの符号が不正です")
+            DbError.corruption "OrderPreserving: DECIMALの符号が不正です" |> err
         else
             let negative = sign = 0uy
 
             match decimalDigitsValid negative digits 0 with
-            | ValueNone -> err (DbError.corruption "OrderPreserving: DECIMALの桁が不正です")
+            | ValueNone -> DbError.corruption "OrderPreserving: DECIMALの桁が不正です" |> err
             | ValueSome() ->
                 let count = lastNonZeroDigit negative digits (DecimalMaxDigits - 1) + 1
 
@@ -344,7 +344,7 @@ module internal OrderPreserving =
                     let rawExponent = unmapInt64 exponentBits
 
                     if rawExponent = System.Int64.MinValue then
-                        err (DbError.corruption "OrderPreserving: DECIMALの指数が不正です")
+                        DbError.corruption "OrderPreserving: DECIMALの指数が不正です" |> err
                     else
                         let exponent = if negative then -rawExponent else rawExponent
                         let scale = int64 count - exponent
@@ -354,14 +354,14 @@ module internal OrderPreserving =
                             pad > int64 (DecimalMaxDigits - count)
                             || scale > int64 SqlValueCompare.DecimalMaxScale
                         then
-                            err (DbError.corruption "OrderPreserving: DECIMALのスケールが不正です")
+                            DbError.corruption "OrderPreserving: DECIMALのスケールが不正です" |> err
                         else
                             let total = count + int pad
                             let effectiveScale = max 0L scale
                             let struct (hi, mid, lo) = accumulateDigits negative digits total 0 0UL 0UL 0UL
 
                             if hi > 0xFFFFFFFFUL then
-                                err (DbError.corruption "OrderPreserving: DECIMALの桁数が大きすぎます")
+                                DbError.corruption "OrderPreserving: DECIMALの桁数が大きすぎます" |> err
                             else
                                 let flags =
                                     uint32 (int effectiveScale) <<< 16 ||| if negative then 0x80000000u else 0u
@@ -390,7 +390,7 @@ module internal OrderPreserving =
                     days < int64 System.DateOnly.MinValue.DayNumber
                     || days > int64 System.DateOnly.MaxValue.DayNumber
                 then
-                    err (DbError.corruption "OrderPreserving: DATEの範囲が不正です")
+                    DbError.corruption "OrderPreserving: DATEの範囲が不正です" |> err
                 else
                     ret (SqlValue.Date(System.DateOnly.FromDayNumber(int days)), c2)
 
@@ -403,7 +403,7 @@ module internal OrderPreserving =
                 let ticks = unmapInt64 u
 
                 if ticks < 0L || ticks > System.DateTimeOffset.MaxValue.Ticks then
-                    err (DbError.corruption "OrderPreserving: TIMESTAMPの範囲が不正です")
+                    DbError.corruption "OrderPreserving: TIMESTAMPの範囲が不正です" |> err
                 else
                     ret (SqlValue.Timestamp(System.DateTimeOffset(ticks, System.TimeSpan.Zero)), c2)
 
@@ -439,12 +439,12 @@ module internal OrderPreserving =
                 |> Result.map (fun (bs, c2) -> SqlValue.Text(System.Text.Encoding.UTF8.GetString bs), c2)
             | Tag.Blob -> readEscapedPayload c1 |> Result.map (fun (bs, c2) -> SqlValue.Blob bs, c2)
             | Tag.Uuid -> readOrderedUuid c1
-            | _ -> err (DbError.corruption (sprintf "OrderPreserving: 不明な型タグ%d" (int tag)))
+            | _ -> sprintf "OrderPreserving: 不明な型タグ%d" (int tag) |> DbError.corruption |> err
 
     /// 値をcount件復号する。
     /// `mask` がSomeのとき、falseの位置は値を作らず `SqlValue.Unloaded` を置く。
     [<TailCall>]
-    let rec private readValuesLoop (i: int) (acc: SqlValue list) (mask: bool array option) (count: int) (c: Cursor) =
+    let rec private readValuesLoop (i: int) (acc: SqlValue list) (mask: Mask option) (count: int) (c: Cursor) =
         if i >= count then
             ret (List.rev acc |> Array.ofList, c)
         else
@@ -462,13 +462,13 @@ module internal OrderPreserving =
     /// 値をcount件復号する（末尾の余りは消費しない）。
     let readValues (count: int) (c: Cursor) =
         if count < 0 then
-            err (DbError.corruption "OrderPreserving: 復号する値の個数が負です")
+            DbError.corruption "OrderPreserving: 復号する値の個数が負です" |> err
         else
             readValuesLoop 0 [] None count c
 
     /// マスク付きで値をcount件復号する。
-    let readValuesMasked (mask: bool array) (count: int) (c: Cursor) =
+    let readValuesMasked (mask: Mask) (count: int) (c: Cursor) =
         if count < 0 then
-            err (DbError.corruption "OrderPreserving: 復号する値の個数が負です")
+            DbError.corruption "OrderPreserving: 復号する値の個数が負です" |> err
         else
             readValuesLoop 0 [] (Some mask) count c

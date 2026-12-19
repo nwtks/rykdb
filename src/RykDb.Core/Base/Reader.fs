@@ -11,29 +11,29 @@ module internal IoBuffer =
     let Bytes = 64 * 1024
 
 module internal Reader =
-    /// 破損として読取り失敗を返す。
-    let private eof msg = err (DbError.corruption msg)
-
     /// 1バイト読む（末尾超過は `CorruptionError`）。
-    let readByte (c: Cursor) =
+    let inline readByte (c: Cursor) =
         if Cursor.atEnd c then
-            eof "Reader: 読み取り位置が末尾を超えました"
+            "Reader: 読み取り位置が末尾を超えました" |> DbError.corruption |> err
         else
             ret ((Cursor.data c).[Cursor.pos c], Cursor.advance 1 c)
 
     /// `count` バイトを新しい配列へ読む。
-    let readBytes (count: int) (c: Cursor) =
+    let inline readBytes (count: int) (c: Cursor) =
         let d = Cursor.data c
         let p = Cursor.pos c
         let e = Cursor.endPos c
 
         if count < 0 || p < 0 || e < p || e > d.Length || count > e - p then
-            eof (sprintf "Reader: %dバイトを読み取れません（残り%d）" count (Cursor.remaining c))
+            sprintf "Reader: %dバイトを読み取れません（残り%d）" count (Cursor.remaining c)
+            |> DbError.corruption
+            |> err
         else
             ret (Array.sub d p count, Cursor.advance count c)
 
     /// BOOLを1バイトから読む（0以外はtrue）。
-    let readBool = readByte >> Result.map (fun (b, c) -> b <> 0uy, c)
+    let inline readBool (c: Cursor) =
+        readByte c |> Result.map (fun (b, c') -> b <> 0uy, c')
 
     /// 呼び出し側の配列へ読み取る（読み取り用の配列を確保しない）。
     let copyBytesInto (dest: byte array) (destOffset: int) (count: int) (c: Cursor) =
@@ -50,7 +50,9 @@ module internal Reader =
             || e > d.Length
             || count > e - p
         then
-            eof (sprintf "Reader: %dバイトを読み取れません（残り%d）" count (Cursor.remaining c))
+            sprintf "Reader: %dバイトを読み取れません（残り%d）" count (Cursor.remaining c)
+            |> DbError.corruption
+            |> err
         else
             Array.blit d p dest destOffset count
             ret (Cursor.advance count c)
@@ -67,13 +69,13 @@ module internal Reader =
             if shift = 63 && payload > 1uy then
                 ValueNone
             else
-                let acc = acc ||| (uint64 payload <<< shift)
+                let acc' = acc ||| (uint64 payload <<< shift)
                 let next = Cursor.advance 1 c
 
                 if b &&& 0x80uy <> 0uy then
-                    decodeVarintV (shift + 7) acc next
+                    decodeVarintV (shift + 7) acc' next
                 else
-                    ValueSome struct (acc, next)
+                    ValueSome struct (acc', next)
 
     /// 符号なしLEB128を読む。
     let private readVarintV = decodeVarintV 0 0UL
@@ -81,14 +83,14 @@ module internal Reader =
     /// 符号なしLEB128を読む。
     let readVarint (c: Cursor) =
         match readVarintV c with
-        | ValueSome struct (v, c) -> ret (v, c)
-        | ValueNone -> eof "Reader: varintが不正です（長すぎるか末尾を超えました）"
+        | ValueSome struct (v, c') -> ret (v, c')
+        | ValueNone -> "Reader: varintが不正です（長すぎるか末尾を超えました）" |> DbError.corruption |> err
 
     /// リトルエンディアン8バイト。
     /// 値ごとに配列を作らない（行のデコードで最も呼ばれる）。
-    let readInt64LE (c: Cursor) =
+    let inline readInt64LE (c: Cursor) =
         if Cursor.endPos c - Cursor.pos c < 8 then
-            eof "Reader: 読み取り位置が末尾を超えました"
+            "Reader: 読み取り位置が末尾を超えました" |> DbError.corruption |> err
         else
             let d = Cursor.data c
             let p = Cursor.pos c
@@ -106,9 +108,9 @@ module internal Reader =
             ret (v, Cursor.advance 8 c)
 
     /// リトルエンディアン4バイト（符号なし）を読む。
-    let readUInt32LE (c: Cursor) =
+    let inline readUInt32LE (c: Cursor) =
         if Cursor.endPos c - Cursor.pos c < 4 then
-            eof "Reader: 読み取り位置が末尾を超えました"
+            "Reader: 読み取り位置が末尾を超えました" |> DbError.corruption |> err
         else
             let d = Cursor.data c
             let p = Cursor.pos c
@@ -123,9 +125,9 @@ module internal Reader =
 
     /// ビッグエンディアン8バイト（符号なし）。
     /// 順序保持された整数の復元。
-    let readUint64BE (c: Cursor) =
+    let inline readUint64BE (c: Cursor) =
         if Cursor.endPos c - Cursor.pos c < 8 then
-            eof "Reader: 読み取り位置が末尾を超えました"
+            "Reader: 読み取り位置が末尾を超えました" |> DbError.corruption |> err
         else
             let d = Cursor.data c
             let p = Cursor.pos c
@@ -143,18 +145,18 @@ module internal Reader =
             ret (v, Cursor.advance 8 c)
 
     /// 長さ付きバイト列を読む（`Writer.lengthPrefixed` の逆）。
-    let readLengthPrefixed (c: Cursor) =
+    let inline readLengthPrefixed (c: Cursor) =
         readVarint c
-        >>= fun (n, c) ->
+        >>= fun (n, c') ->
             if n > uint64 System.Int32.MaxValue then
-                eof (sprintf "Reader: 長すぎる長さ指定%d" n)
+                sprintf "Reader: 長すぎる長さ指定%d" n |> DbError.corruption |> err
             else
-                readBytes (int n) c
+                readBytes (int n) c'
 
     /// 長さ付きUTF-8文字列を読む（Writer.strの逆）。
-    let readStr =
-        readLengthPrefixed
-        >> Result.map (fun (bs, c) -> System.Text.Encoding.UTF8.GetString bs, c)
+    let inline readStr (c: Cursor) =
+        readLengthPrefixed c
+        |> Result.map (fun (bs, c') -> System.Text.Encoding.UTF8.GetString bs, c')
 
     /// 残り件数だけ読み出してリストへ積む本体。
     [<TailCall>]

@@ -59,7 +59,7 @@ type RowReader internal (columns: string array, op: Op, release: unit -> unit) =
                 releaseTo Exhausted
                 ret None
             | OpStep.OpRow(row, nxt) ->
-                match LoadedRow.create (SqlValue.copyRow row) with
+                match LoadedRow.create (Row.copyRow row) with
                 | Error e ->
                     releaseTo Closed
                     err e

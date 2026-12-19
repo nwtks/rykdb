@@ -33,7 +33,7 @@ type internal ValueMode =
     | DecodeValues
     | RawValues
     | SkipValues
-    | MaskValues of bool array * bool
+    | MaskValues of Mask * bool
 
 module internal SstBlock =
     /// 展開後のブロック長の上限（破損による巨大割当を防ぐ）。
@@ -52,11 +52,11 @@ module internal SstBlock =
     /// カーソルを末尾まで読み、配列へ詰める。
     [<TailCall>]
     let rec private readItem
+        (count: int)
+        (items: 'Item array)
         (step: Cursor -> 'State -> Result<Cursor * 'Item * 'State, DbError>)
         (c: Cursor)
         (state: 'State)
-        (count: int)
-        (items: 'Item array)
         =
         if Cursor.atEnd c then
             if count = items.Length then
@@ -68,7 +68,7 @@ module internal SstBlock =
             | Ok(c', item, state') ->
                 let items = growItems items count
                 items.[count] <- item
-                readItem step c' state' (count + 1) items
+                readItem (count + 1) items step c' state'
             | Error e -> err e
 
     /// Cursorから終端まで1件ずつ読み出して配列にまとめる。
@@ -76,7 +76,7 @@ module internal SstBlock =
     /// `(cursor, state) -> Result<cursor * 要素 * state, DbError>` として受け取る。
     /// 状態が要らないときはunitを渡す。
     let readItems (step: Cursor -> 'State -> Result<Cursor * 'Item * 'State, DbError>) (c: Cursor) (state: 'State) =
-        readItem step c state 0 (Array.zeroCreate<'Item> 128)
+        readItem 0 (Array.zeroCreate<'Item> 128) step c state
 
     /// 圧縮ストリームを期待長ちょうどまで展開する再帰本体。
     /// 更新後の総バイト数と「期待長を超えたか」を返す。
@@ -120,22 +120,23 @@ module internal SstBlock =
             let total, tooLong = decompressPump stream output buffer expectedLen 0
 
             if tooLong || total <> expectedLen then
-                err (DbError.corruption "Sstable: ブロックの展開長が一致しません")
+                DbError.corruption "Sstable: ブロックの展開長が一致しません" |> err
             else
                 ret (output.ToArray())
         with
-        | :? System.IO.InvalidDataException as e -> err (DbError.corruption ("Sstable: ブロックの圧縮データが不正です: " + e.Message))
-        | :? System.IO.IOException as e -> err (DbError.io e)
-        | e -> err (DbError.internalError e.Message)
+        | :? System.IO.InvalidDataException as e ->
+            "Sstable: ブロックの圧縮データが不正です: " + e.Message |> DbError.corruption |> err
+        | :? System.IO.IOException as e -> DbError.io e |> err
+        | e -> DbError.internalError e.Message |> err
 
     /// 保存されたブロックの囲みを解いて、チェックサム付きの生ブロックへ戻す。
     let decodeStoredBlock (formatVersion: int) (data: byte array) (offset: int) (length: int) =
         if offset < 0 || length < 0 || offset > data.Length - length then
-            err (DbError.corruption "Sstable: ブロック範囲が不正です")
+            DbError.corruption "Sstable: ブロック範囲が不正です" |> err
         elif formatVersion <= 6 then
             ret (Array.sub data offset length)
         elif length < 2 then
-            err (DbError.corruption "Sstable: 圧縮ブロックが短すぎます")
+            DbError.corruption "Sstable: 圧縮ブロックが短すぎます" |> err
         else
             let codec = data.[offset]
 
@@ -146,7 +147,7 @@ module internal SstBlock =
                     let ratioLimit = int64 length * 1024L + 1024L
 
                     if rawLen < 4UL || rawLen > uint64 MaxBlockBytes || int64 rawLen > ratioLimit then
-                        err (DbError.corruption "Sstable: 展開後のブロック長が不正です")
+                        DbError.corruption "Sstable: 展開後のブロック長が不正です" |> err
                     else
                         let remaining = Cursor.remaining c
 
@@ -155,12 +156,12 @@ module internal SstBlock =
                             match codec with
                             | 0uy ->
                                 if payload.Length <> int rawLen then
-                                    err (DbError.corruption "Sstable: 無圧縮ブロックの長さが一致しません")
+                                    DbError.corruption "Sstable: 無圧縮ブロックの長さが一致しません" |> err
                                 else
                                     ret payload
                             | 1uy
                             | 2uy -> decompressBlock codec payload (int rawLen)
-                            | _ -> err (DbError.corruption "Sstable: 未知のブロック圧縮方式です")
+                            | _ -> DbError.corruption "Sstable: 未知のブロック圧縮方式です" |> err
 
     /// 索引エントリが指すブロックをファイルから読む。
     let private readBlockOf (path: string) (indexEntry: SstIndexEntry) =
@@ -173,13 +174,11 @@ module internal SstBlock =
 
     /// キャッシュにあれば展開済みブロックを返す。
     let private cachedBlockOf (partial: SstReadInfo) (indexEntry: SstIndexEntry) =
-        partial.Cache
-        |> Option.bind (fun cache -> cache.TryGet(partial.Path, indexEntry.Offset))
+        partial.Cache |> Option.bind _.TryGet(partial.Path, indexEntry.Offset)
 
     /// 展開済みブロックをキャッシュへ入れる。
     let private cacheBlockOf (partial: SstReadInfo) (indexEntry: SstIndexEntry) (data: byte array) =
-        partial.Cache
-        |> Option.iter (fun cache -> cache.Add(partial.Path, indexEntry.Offset, data))
+        partial.Cache |> Option.iter _.Add(partial.Path, indexEntry.Offset, data)
 
     /// ブロックを読み、圧縮を解き、キャッシュを使って返す。
     let readDecodedBlock (partial: SstReadInfo) (indexEntry: SstIndexEntry) =
@@ -212,25 +211,25 @@ module internal SstBlock =
             let! shared, c = Reader.readVarint c
 
             if shared > uint64 prev.Length then
-                return! err (DbError.corruption "Sstable: 接頭辞長が直前のキーを超えています")
-            else
-                let! nonShared, c = Reader.readVarint c
+                return! DbError.corruption "Sstable: 接頭辞長が直前のキーを超えています" |> err
 
-                if nonShared > uint64 System.Int32.MaxValue then
-                    return! err (DbError.corruption "Sstable: キー長が不正です")
-                else
-                    let sharedLength = int shared
-                    let tailLength = int nonShared
+            let! nonShared, c = Reader.readVarint c
 
-                    if tailLength > System.Int32.MaxValue - sharedLength then
-                        return! err (DbError.corruption "Sstable: キー長が不正です")
-                    else
-                        let! valueLen, c = Reader.readVarint c
+            if nonShared > uint64 System.Int32.MaxValue then
+                return! DbError.corruption "Sstable: キー長が不正です" |> err
 
-                        if valueLen > uint64 System.Int32.MaxValue then
-                            return! err (DbError.corruption "Sstable: 値長が不正です")
-                        else
-                            return c, sharedLength, tailLength, int valueLen
+            let sharedLength = int shared
+            let tailLength = int nonShared
+
+            if tailLength > System.Int32.MaxValue - sharedLength then
+                return! DbError.corruption "Sstable: キー長が不正です" |> err
+
+            let! valueLen, c = Reader.readVarint c
+
+            if valueLen > uint64 System.Int32.MaxValue then
+                return! DbError.corruption "Sstable: 値長が不正です" |> err
+
+            return c, sharedLength, tailLength, int valueLen
         }
 
     /// 値の扱いを mode に従って復号する。
@@ -260,7 +259,7 @@ module internal SstBlock =
                 Reader.copyBytesInto key sharedLength tailLength c
                 >>= fun c ->
                     if Bytes.compare prev key > 0 then
-                        err (DbError.corruption "Sstable: ブロック内のキーが昇順ではありません")
+                        DbError.corruption "Sstable: ブロック内のキーが昇順ではありません" |> err
                     else
                         decodeValueByMode mode key valueLen c
                         |> Result.map (fun (c, entry) -> c, entry, key)
@@ -270,14 +269,14 @@ module internal SstBlock =
     /// 末尾4バイトのチェックサムを検証する。
     let parseBlockAt (mode: ValueMode) (data: byte array) (offset: int) (length: int) =
         if offset < 0 || length < 4 || offset > data.Length - length then
-            err (DbError.corruption "Sstable: ブロック範囲が不正です")
+            DbError.corruption "Sstable: ブロック範囲が不正です" |> err
         else
             let payloadLen = length - 4
             let payloadStart = offset
             let stored = Bytes.readLE32 data (payloadStart + payloadLen)
 
             if Hashing.checksumRange data payloadStart payloadLen <> stored then
-                err (DbError.corruption "Sstable: ブロックのチェックサム不一致")
+                DbError.corruption "Sstable: ブロックのチェックサム不一致" |> err
             else
                 Cursor.createSlice data payloadStart payloadLen
                 >>= fun payload -> readItems (decodeBlockEntry mode) payload [||]
@@ -289,12 +288,12 @@ module internal SstBlock =
             || Bytes.compare (SstEntry.key entries.[entries.Length - 1]) partial.Index.[i].LastKey
                <> 0
         then
-            err (DbError.corruption "Sstable: 索引のLastKeyとブロックが一致しません")
+            DbError.corruption "Sstable: 索引のLastKeyとブロックが一致しません" |> err
         elif
             i > 0
             && Bytes.compare partial.Index.[i - 1].LastKey (SstEntry.key entries.[0]) > 0
         then
-            err (DbError.corruption "Sstable: 前のブロックのLastKeyより小さいキーで始まっています")
+            DbError.corruption "Sstable: 前のブロックのLastKeyより小さいキーで始まっています" |> err
         else
             ret entries
 
@@ -312,7 +311,7 @@ module internal SstBlock =
                 let relativeOffset = ie.Offset - startOffset
 
                 if relativeOffset < 0 || ie.Length < 0 || relativeOffset > raw.Length - ie.Length then
-                    err (DbError.corruption "Sstable: 索引範囲が読み込みブロックの範囲外です")
+                    DbError.corruption "Sstable: 索引範囲が読み込みブロックの範囲外です" |> err
                 else
                     decodeStoredBlock partial.FormatVersion raw relativeOffset ie.Length
                     >>= fun inner ->
@@ -338,7 +337,7 @@ module internal SstBlock =
             let total = int64 endEntry.Offset + int64 endEntry.Length - int64 startOffset
 
             if total < 0L || total > int64 System.Int32.MaxValue then
-                err (DbError.corruption "Sstable: 索引範囲が不正です")
+                DbError.corruption "Sstable: 索引範囲が不正です" |> err
             else
                 protect (fun () ->
                     let s = stream.Value

@@ -37,10 +37,6 @@ module internal Entry =
     let maxSeqNo (entries: Entry seq) =
         entries |> Seq.fold (fun acc e -> max acc e.SeqNo) 0UL
 
-    /// キーの昇順、同一キーはSeqNoの降順（新しい版が先）。
-    let compareKeys (a: Entry) (b: Entry) =
-        KeyOrder.compare a.Key a.SeqNo b.Key b.SeqNo
-
     /// 1エントリを長さ付きで符号化する。
     let private encodeEntry (e: Entry) =
         let header =
@@ -51,15 +47,12 @@ module internal Entry =
                     Writer.lengthPrefixed e.Key
                 ]
 
-        let body =
-            match e.Value with
-            | Some values when not e.Value.IsNone ->
-                ValueCodec.writeValues values Writer.Empty
-                |> Result.map (fun vw ->
-                    Writer.build [ Writer.writeBytes header; Writer.writeBytes (Writer.toArray vw) ])
-            | _ -> ret header
-
-        body |> Result.map (fun b -> Writer.build [ Writer.lengthPrefixed b ])
+        match e.Value with
+        | Some values when not e.Value.IsNone ->
+            ValueCodec.writeValues values Writer.Empty
+            |> Result.map (fun vw -> Writer.build [ Writer.writeBytes header; Writer.writeBytes (Writer.toArray vw) ])
+        | _ -> ret header
+        |> Result.map (fun b -> Writer.build [ Writer.lengthPrefixed b ])
 
     /// 1エントリを復号する
     /// （フレームのチェックサムは呼び出し側で検証済み）。
@@ -110,7 +103,7 @@ module internal Entry =
             let! count, c = Reader.readVarint c
 
             if count > uint64 System.Int32.MaxValue then
-                return! err (sprintf "Wal: バッチのエントリ数が大きすぎます(%d)" count |> DbError.corruption)
+                return! sprintf "Wal: バッチのエントリ数が大きすぎます(%d)" count |> DbError.corruption |> err
             else
                 let! items, _ = Reader.readItems readOne count c
                 return LanguagePrimitives.UInt64WithMeasure<txnId> rawTxnId, List.toArray items
@@ -128,13 +121,17 @@ type internal Treap =
     }
 
 module internal Treap =
+    /// キーの昇順、同一キーはSeqNoの降順（新しい版が先）。
+    let private compareKeys (a: Entry) (b: Entry) =
+        KeyOrder.compare a.Key a.SeqNo b.Key b.SeqNo
+
     /// 探索スタックを巻き戻し、左右の部分木を組み直す。
     [<TailCall>]
     let rec private unwind (left: Treap option) (right: Treap option) (stack: Treap list) (target: Entry) =
         match stack with
         | [] -> left, right
         | r :: rest ->
-            if Entry.compareKeys r.Entry target < 0 then
+            if compareKeys r.Entry target < 0 then
                 unwind (Some { r with Right = left }) right rest target
             else
                 unwind left (Some { r with Left = right }) rest target
@@ -145,7 +142,7 @@ module internal Treap =
         match node with
         | None -> unwind None None stack target
         | Some r ->
-            if Entry.compareKeys r.Entry target < 0 then
+            if compareKeys r.Entry target < 0 then
                 down r.Right (r :: stack) target
             else
                 down r.Left (r :: stack) target
@@ -159,13 +156,11 @@ module internal Treap =
         match stack with
         | [] -> node
         | (r, wentLeft) :: rest ->
-            let rebuilt =
-                if wentLeft then
-                    Some { r with Left = node }
-                else
-                    Some { r with Right = node }
-
-            rebuild rest rebuilt
+            if wentLeft then
+                Some { r with Left = node }
+            else
+                Some { r with Right = node }
+            |> rebuild rest
 
     /// 優先度に従って挿入位置を探し、ノードを組み込む。
     [<TailCall>]
@@ -192,7 +187,7 @@ module internal Treap =
                         Right = right
                     }
                 |> rebuild stack
-            else if Entry.compareKeys e r.Entry < 0 then
+            else if compareKeys e r.Entry < 0 then
                 descend e p ((r, true) :: stack) r.Left
             else
                 descend e p ((r, false) :: stack) r.Right
@@ -283,19 +278,9 @@ module internal Treap =
         | EmitDesc e :: rest -> Some(e, struct (rest, count + 1))
         | VisitDesc None :: rest -> rangeScanDescStep startKey endKey limit struct (rest, count)
         | VisitDesc(Some r) :: rest ->
-            let belowLower =
-                match startKey with
-                | Some k -> Bytes.compare r.Entry.Key k < 0
-                | None -> false
-
-            let tooHigh =
-                match endKey with
-                | Some k -> Bytes.compare r.Entry.Key k > 0
-                | None -> false
-
-            if belowLower then
+            if Option.exists (fun k -> Bytes.compare r.Entry.Key k < 0) startKey then
                 rangeScanDescStep startKey endKey limit struct (VisitDesc r.Right :: rest, count)
-            elif tooHigh then
+            elif Option.exists (fun k -> Bytes.compare r.Entry.Key k > 0) endKey then
                 rangeScanDescStep startKey endKey limit struct (VisitDesc r.Left :: rest, count)
             else
                 rangeScanDescStep
@@ -337,7 +322,7 @@ module internal Memtable =
     let private takeOwnership (given: Entry) =
         { given with
             Key = Array.copy given.Key
-            Value = given.Value |> Option.map SqlValue.copyRow
+            Value = given.Value |> Option.map Row.copyRow
         }
 
     /// memtableが1エントリを保持するのに要するヒープ上の概算サイズ。
@@ -370,11 +355,7 @@ module internal Memtable =
 
     /// 可視な最新版を返す（ポイントルックアップ）。
     let getVisible (key: byte array) (visible: uint64 option) (mem: Memtable) =
-        let bound =
-            match visible with
-            | Some v -> v
-            | None -> System.UInt64.MaxValue
-
+        let bound = Option.defaultValue System.UInt64.MaxValue visible
         Treap.tryFindVisible key bound mem.Root
 
     /// startKey以降をキー昇順（同一キーはSeqNo降順）で遅延生成する。

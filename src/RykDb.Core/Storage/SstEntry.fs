@@ -138,10 +138,10 @@ module internal SstEntry =
     /// エントリのヘッダ（SeqNoと削除タグ）を読む。
     let private decodeHeader (c: Cursor) =
         match readSeqNo c with
-        | ValueNone -> err (DbError.corruption "Sstable: SeqNoのvarintが不正です")
+        | ValueNone -> DbError.corruption "Sstable: SeqNoのvarintが不正です" |> err
         | ValueSome struct (seqNo, c) ->
             if Cursor.pos c >= Cursor.endPos c then
-                err (DbError.corruption "Sstable: 値タグがありません")
+                DbError.corruption "Sstable: 値タグがありません" |> err
             else
                 let tag = (Cursor.data c).[Cursor.pos c]
                 ret (seqNo, tag, Cursor.advance 1 c)
@@ -156,15 +156,8 @@ module internal SstEntry =
             elif tag = SstValueTag.Value then
                 return seqNo, Some values
             else
-                return! err (sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption)
+                return! sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
         }
-
-    /// 値部分を復元する。
-    /// キーは呼び出し側が付ける。
-    let decodeValue (data: byte array) =
-        Cursor.create data
-        |> decodeHeader
-        >>= fun (seqNo, tag, c) -> decodePayload seqNo tag c
 
     /// 値部分をカーソルから直接復元する。
     /// `length` バイトを消費した次のカーソルも返す。
@@ -182,28 +175,28 @@ module internal SstEntry =
     let decodeSkippedValueAt (length: int) (c: Cursor) =
         Cursor.splitAt length c
         >>= fun (value, rest) ->
-            match decodeHeader value with
-            | Ok(seqNo, SstValueTag.Tombstone, _) -> ret (seqNo, None, rest)
-            | Ok(seqNo, SstValueTag.Value, _) -> ret (seqNo, Some Array.empty<SqlValue>, rest)
-            | Ok(_, tag, _) -> err (sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption)
-            | Error e -> err e
+            decodeHeader value
+            >>= function
+                | seqNo, SstValueTag.Tombstone, _ -> ret (seqNo, None, rest)
+                | seqNo, SstValueTag.Value, _ -> ret (seqNo, Some Array.empty<SqlValue>, rest)
+                | _, tag, _ -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
 
     /// 列マスクに従って値を復号する。
     /// `mask` がfalseの列は `SqlValue.Unloaded` を置き、値本体を読み飛ばす。
     /// `keepsNothing` は「どの列も必要ない」の事前計算（行ごとにforallしない）。
-    let decodeMaskedValueAt (mask: bool array) (keepsNothing: bool) (length: int) (c: Cursor) =
+    let decodeMaskedValueAt (mask: Mask) (keepsNothing: bool) (length: int) (c: Cursor) =
         Cursor.splitAt length c
         >>= fun (value, rest) ->
-            match decodeHeader value with
-            | Ok(seqNo, SstValueTag.Tombstone, _) -> ret (seqNo, None, rest)
-            | Ok(seqNo, SstValueTag.Value, payload) ->
-                if keepsNothing then
-                    ret (seqNo, Some(Array.create mask.Length SqlValue.Unloaded), rest)
-                else
-                    ValueCodec.readValuesMasked mask payload
-                    |> Result.map (fun (values, _) -> seqNo, Some values, rest)
-            | Ok(_, tag, _) -> err (sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption)
-            | Error e -> err e
+            decodeHeader value
+            >>= function
+                | seqNo, SstValueTag.Tombstone, _ -> ret (seqNo, None, rest)
+                | seqNo, SstValueTag.Value, payload ->
+                    if keepsNothing then
+                        ret (seqNo, Some(Array.create mask.Length SqlValue.Unloaded), rest)
+                    else
+                        ValueCodec.readValuesMasked mask payload
+                        |> Result.map (fun (values, _) -> seqNo, Some values, rest)
+                | _, tag, _ -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
 
     /// 符号化された値の位置を返す（復号しない）。
     /// `length` バイトを消費した次のカーソルも返す。
@@ -213,7 +206,7 @@ module internal SstEntry =
             decodeHeader value
             >>= fun (seqNo, tag, payload) ->
                 if tag <> SstValueTag.Tombstone && tag <> SstValueTag.Value then
-                    err (sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption)
+                    sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
                 else
                     let rawStart = Cursor.pos payload - 1
 
@@ -226,24 +219,6 @@ module internal SstEntry =
                         },
                         rest
                     )
-
-    /// 符号化された値を復号する（復号済みならそのまま）。
-    let decoded (e: SstEntry) =
-        match e.RawValue with
-        | None -> ret e.Value
-        | Some raw ->
-            if raw.Length < 1 || raw.Offset < 0 || raw.Offset > raw.Buffer.Length - raw.Length then
-                err (DbError.corruption "Sstable: 値スライスが不正です")
-            else
-                let tag = raw.Buffer.[raw.Offset]
-
-                if tag = SstValueTag.Tombstone then
-                    ret None
-                elif tag = SstValueTag.Value then
-                    Cursor.createSlice raw.Buffer (raw.Offset + 1) (raw.Length - 1)
-                    >>= (ValueCodec.readValues >> Result.map (fst >> Some))
-                else
-                    err (sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption)
 
     /// 1エントリの符号化後のおおよそのバイト数。
     /// compactionの出力をバイト幅で分けるための見積りで、実際のSSTableサイズとは厳密には一致しない。

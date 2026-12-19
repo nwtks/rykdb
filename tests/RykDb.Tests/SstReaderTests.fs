@@ -78,7 +78,7 @@ let private refreshMetadataChecksums (bytes: byte array) =
 
 /// 先頭から全エントリを配列で返す（全件必要ならこちら）。
 let private readEntries (partial: SstReadInfo) =
-    SstReader.rangeScanPartial [||] 0 partial |> SstScan.toArray
+    SstRange.rangeScanPartial [||] 0 partial |> SstScan.toArray
 
 [<Fact>]
 let ``SstableReader: 構築と全件走査の往復`` () =
@@ -107,8 +107,15 @@ let ``SstableReader: rawスキャンは復号なしで同じ値・削除タグ�
         ok (SstReader.openPartial (writeTempSst (ok (buildSstable 0.01 entries))))
 
     let decoded = ok (readEntries reader)
-    let raw = ok (SstReader.rangeScanPartialRaw [||] 0 reader |> SstScan.toArray)
+    let raw = ok (SstRange.rangeScanPartialRaw [||] 0 reader |> SstScan.toArray)
     Assert.Equal(decoded.Length, raw.Length)
+
+    // 値部分を符号化して比較する（rawエントリを復号せずに確かめる）。
+    let encodedValue (e: SstEntry) =
+        let length = SstEntry.encodedValueLength e
+        let buffer = Array.zeroCreate<byte> length
+        SstEntry.writeValueTo buffer 0 e |> ok |> ignore
+        buffer
 
     for i in 0 .. decoded.Length - 1 do
         let d = decoded.[i]
@@ -116,7 +123,7 @@ let ``SstableReader: rawスキャンは復号なしで同じ値・削除タグ�
         Assert.Equal<byte array>(SstEntry.key d, SstEntry.key r)
         Assert.Equal<uint64>(SstEntry.seqNo d, SstEntry.seqNo r)
         Assert.Equal<bool>(SstEntry.isDelete d, SstEntry.isDelete r)
-        Assert.Equal<SqlValue array option>(SstEntry.value d, ok (SstEntry.decoded r))
+        Assert.Equal<byte array>(encodedValue d, encodedValue r)
 
 [<Fact>]
 let ``SstableReader: 列マスクで必要な列だけ復号する`` () =
@@ -129,7 +136,7 @@ let ``SstableReader: 列マスクで必要な列だけ復号する`` () =
         ok (SstReader.openPartial (writeTempSst (ok (buildSstable 0.01 entries))))
 
     let masked =
-        SstReader.rangeScanPartialMasked [| true; false; true |] [||] 0 reader
+        SstRange.rangeScanPartialMasked [| true; false; true |] [||] 0 reader
         |> SstScan.toArray
         |> ok
 
@@ -149,7 +156,7 @@ let ``SstableReader: lookupMaskedは必要な列だけ復号する`` () =
         ok (SstReader.openPartial (writeTempSst (ok (buildSstable 0.01 entries))))
 
     let found =
-        ok (SstReader.lookupMasked (intKey 1) [| true; false; true |] None reader)
+        ok (SstLookup.lookupMasked (intKey 1) [| true; false; true |] None reader)
 
     Assert.True found.IsSome
     let values = SstEntry.value (expectSome "SstEntry" found) |> expectSome "値"
@@ -291,7 +298,7 @@ let ``SstableReader: lookupMaskedは値長が範囲外のブロックをCorrupti
         expectErrorKind
             ErrorKind.CorruptionError
             "値長が範囲外のブロックは CorruptionError"
-            (SstReader.lookupMasked lookupKey [||] None info))
+            (SstLookup.lookupMasked lookupKey [||] None info))
 
 [<Fact>]
 let ``SstableReader.openPartial: 全件・limit・lookupが全読みと一致する`` () =
@@ -301,7 +308,7 @@ let ``SstableReader.openPartial: 全件・limit・lookupが全読みと一致す
         System.IO.File.WriteAllBytes(path, ok (buildSstable 0.01 entries))
 
         let partial = ok (SstReader.openPartial path)
-        let all = ok (SstReader.rangeScanPartial [||] 0 partial |> SstScan.toArray)
+        let all = ok (SstRange.rangeScanPartial [||] 0 partial |> SstScan.toArray)
         Assert.Equal<int>(entries.Length, all.Length)
         Assert.Equal<int>(0, Bytes.compare (SstEntry.key entries.[0]) (SstEntry.key all.[0]))
 
@@ -310,15 +317,15 @@ let ``SstableReader.openPartial: 全件・limit・lookupが全読みと一致す
             Bytes.compare (SstEntry.key entries.[entries.Length - 1]) (SstEntry.key all.[all.Length - 1])
         )
 
-        let limited = ok (SstReader.rangeScanPartial [||] 10 partial |> SstScan.toArray)
+        let limited = ok (SstRange.rangeScanPartial [||] 10 partial |> SstScan.toArray)
         Assert.Equal<int>(10, limited.Length)
 
-        match ok (SstReader.lookupMasked (intKey 150) [||] None partial) with
+        match ok (SstLookup.lookupMasked (intKey 150) [||] None partial) with
         | Some e -> Assert.Equal<uint64>(151UL, SstEntry.seqNo e)
         | None -> Assert.Fail "lookup が行を見つけられません"
 
         // 可視性: SeqNo 2ではキー150（SeqNo 151）は見えない
-        Assert.True((ok (SstReader.lookupMasked (intKey 150) [||] (Some 2UL) partial)).IsNone))
+        Assert.True((ok (SstLookup.lookupMasked (intKey 150) [||] (Some 2UL) partial)).IsNone))
 
 [<Fact>]
 let ``SstableReader.openPartial: Metaが壊れていればCorruptionError`` () =
@@ -361,7 +368,7 @@ let ``SstableReader.openPartial: チェックサム不一致は読み出し時�
     expectErrorKind
         ErrorKind.CorruptionError
         "チェックサム不一致はエラーになるはず"
-        (SstReader.rangeScanPartial [||] 0 partial |> SstScan.toArray)
+        (SstRange.rangeScanPartial [||] 0 partial |> SstScan.toArray)
 
 [<Fact>]
 let ``SstableReader.openPartial: マジック不一致はCorruptionError`` () =
@@ -462,7 +469,7 @@ let ``SstableReader.openPartial: 壊れたブロックは読み出し時にCorru
         expectErrorKind
             ErrorKind.CorruptionError
             "部分読みでも壊れたブロックを検出する"
-            (SstReader.rangeScanPartial [||] 0 partial |> SstScan.toArray))
+            (SstRange.rangeScanPartial [||] 0 partial |> SstScan.toArray))
 
 [<Fact>]
 let ``SstableReader.openPartial: FooterのMaxSeqNoが負ならCorruptionError`` () =
@@ -569,7 +576,7 @@ let ``SstableReader.rangeScanPartial: ブロック内のキーが昇順でなけ
         expectErrorKind
             ErrorKind.CorruptionError
             "降順のブロックは CorruptionError"
-            (SstScan.toArray (SstReader.rangeScanPartial [||] 0 info)))
+            (SstScan.toArray (SstRange.rangeScanPartial [||] 0 info)))
 
 [<Fact>]
 let ``SstableReader.verifyBlocks: 正常なファイルのブロック数と件数を返す`` () =
@@ -668,7 +675,7 @@ let ``SstableReader: 壊れた圧縮ブロックを拒否する`` () =
         expectErrorKind
             ErrorKind.CorruptionError
             "壊れた圧縮ブロックを読み取れました"
-            (SstScan.toArray (SstReader.rangeScanPartial [||] 0 partial))
+            (SstScan.toArray (SstRange.rangeScanPartial [||] 0 partial))
 
         expectErrorKind ErrorKind.CorruptionError "壊れた圧縮ブロックをverifyBlocksが検出しませんでした" (SstReader.verifyBlocks partial))
 
@@ -704,7 +711,7 @@ let ``SstableReader: 展開長が不正な圧縮ブロックを拒否する`` ()
         expectErrorKind
             ErrorKind.CorruptionError
             "展開長が不正なブロックを読み取れました"
-            (SstScan.toArray (SstReader.rangeScanPartial [||] 0 partial)))
+            (SstScan.toArray (SstRange.rangeScanPartial [||] 0 partial)))
 
 [<Fact>]
 let ``SstableReader: 短すぎる圧縮ブロックを拒否する`` () =
@@ -735,7 +742,7 @@ let ``SstableReader: 短すぎる圧縮ブロックを拒否する`` () =
         expectErrorKind
             ErrorKind.CorruptionError
             "短すぎる圧縮ブロックを読み取れました"
-            (SstScan.toArray (SstReader.rangeScanPartial [||] 0 info)))
+            (SstScan.toArray (SstRange.rangeScanPartial [||] 0 info)))
 
 [<Fact>]
 let ``SstableReader.verifyBlocks: 空の索引では件数とMaxSeqNoを検証する`` () =

@@ -16,6 +16,7 @@ let ``SstEntry.make / compare: 同キーはSeqNo降順`` () =
     Assert.True(SstEntry.compare b a < 0 || SstEntry.compare b a = 0)
 
 [<Fact>]
-let ``SstEntry.decodeValue: 不明な値タグはCorruptionError`` () =
+let ``SstEntry.decodeValueAt: 不明な値タグはCorruptionError`` () =
     // SeqNo=1・タグ=2（0/1以外）・要素数=0
-    expectErrorKind ErrorKind.CorruptionError "不明な値タグはエラー" (SstEntry.decodeValue [| 1uy; 2uy; 0uy |])
+    let data = [| 1uy; 2uy; 0uy |]
+    expectErrorKind ErrorKind.CorruptionError "不明な値タグはエラー" (SstEntry.decodeValueAt data.Length (Cursor.create data))

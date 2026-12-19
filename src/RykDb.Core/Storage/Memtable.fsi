@@ -20,7 +20,6 @@ module internal Entry =
     val put: byte array -> SeqNo -> SqlValue array -> Entry
     val delete: byte array -> SeqNo -> Entry
     val maxSeqNo: seq<Entry> -> SeqNo
-    val compareKeys: Entry -> Entry -> int
     val encodeBatch: TxnId -> Entry array -> Result<byte array, DbError>
     val decodeBatch: byte array -> Result<TxnId * Entry array, DbError>
 

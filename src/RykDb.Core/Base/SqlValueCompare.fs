@@ -29,8 +29,8 @@ module internal SqlValueCompare =
     let private DecimalMinMagnitudeAsFloat = 1e-28
 
     /// 値の型。`Unloaded`（列マスクのプレースホルダ）は型を持たないためエラー。
-    let dataType =
-        function
+    let inline dataType (v: SqlValue) =
+        match v with
         | SqlValue.Null -> ret DataType.Null
         | SqlValue.Bool _ -> ret DataType.Boolean
         | SqlValue.Int _ -> ret DataType.Integer
@@ -41,7 +41,7 @@ module internal SqlValueCompare =
         | SqlValue.Timestamp _ -> ret DataType.Timestamp
         | SqlValue.Decimal _ -> ret DataType.Decimal
         | SqlValue.Uuid _ -> ret DataType.Uuid
-        | SqlValue.Unloaded -> err (DbError.internalError "復号していない列の型を参照しました")
+        | SqlValue.Unloaded -> DbError.internalError "復号していない列の型を参照しました" |> err
 
     /// 比較エラーの表示用の型名。
     /// `Unloaded` は比較前に弾かれるが、表示側でも例外にしない。
@@ -74,8 +74,8 @@ module internal SqlValueCompare =
 
     /// TEXTとして取り出す。
     /// それ以外はNone。
-    let asText =
-        function
+    let inline asText (v: SqlValue) =
+        match v with
         | SqlValue.Text s -> Some s
         | _ -> None
 

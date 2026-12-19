@@ -1962,7 +1962,7 @@ open時に「各ブロックの範囲がfooterStart以内・重なりなし・`L
 3. 該当ブロックを読み、可視版を探す。
 4. 可視版がブロック末尾にない場合のみ、同じキーを含む次のブロックを読む。
 
-複数キーのポイント検索（`StorageEngine.getManyMasked` / `SstReader.lookupManyMasked`）は、
+複数キーのポイント検索（`StorageEngine.getManyMasked` / `SstLookup.lookupManyMasked`）は、
 キーを開始ブロックでグループ化し、同じブロックに入るキーをブロック1回の読みで解決する。
 ミスしたキーは候補ファイルの順に次のファイルへ進める。
 

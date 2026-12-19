@@ -78,8 +78,8 @@ module internal Wal =
         Writer.build [ Writer.writeByte tag; Writer.uint64BE (uint64 txnId) ]
 
     /// レコードをバイト列にする。
-    let private encodePayload (r: WalRecord) =
-        match r with
+    let private encodePayload =
+        function
         | WalRecord.Begin txnId -> ret (txnRecord TagBegin txnId)
         | WalRecord.Commit txnId -> ret (txnRecord TagCommit txnId)
         | WalRecord.Abort txnId -> ret (txnRecord TagAbort txnId)
@@ -107,7 +107,7 @@ module internal Wal =
                 let! bs, _ = Reader.readBytes (Cursor.remaining c) c
                 let! txnId, entries = Entry.decodeBatch bs
                 return WalRecord.Batch(txnId, entries)
-            | _ -> return! err (sprintf "Wal: 不明なレコード種別%d" (int tag) |> DbError.corruption)
+            | _ -> return! sprintf "Wal: 不明なレコード種別%d" (int tag) |> DbError.corruption |> err
         }
 
     /// ファイル番号からWALのファイル名を作る。
@@ -154,7 +154,7 @@ module internal Wal =
             let prefix = Array.sub header 0 magicBytes.Length
 
             if prefix <> magicBytes then
-                err (DbError.corruption "Wal: 不明な形式です（v1のWALは読み取れません）")
+                DbError.corruption "Wal: 不明な形式です（v1のWALは読み取れません）" |> err
             elif headerBytes < HeaderLength then
                 ret false
             else
@@ -162,7 +162,7 @@ module internal Wal =
                 let checksum = Bytes.readLE32 header 12
 
                 if version <> FormatVersion || Hashing.checksumRange header 0 12 <> checksum then
-                    err (DbError.corruption "Wal: ファイルヘッダーのチェックサム不一致")
+                    DbError.corruption "Wal: ファイルヘッダーのチェックサム不一致" |> err
                 else
                     ret true
 
@@ -194,7 +194,7 @@ module internal Wal =
     /// 記録済みサイズに合わせてファイル末尾を整える（書きかけの末尾は切り捨てる）。
     let private alignWalLength (fs: System.IO.FileStream) (expected: int64) =
         if fs.Length < expected then
-            err (DbError.corruption "Wal: 記録よりファイルが短くなっています")
+            DbError.corruption "Wal: 記録よりファイルが短くなっています" |> err
         else
             if fs.Length > expected then
                 fs.SetLength expected
@@ -208,14 +208,14 @@ module internal Wal =
             let bytes = header ()
             fs.Seek(0L, System.IO.SeekOrigin.Begin) |> ignore
             fs.Write(bytes, 0, bytes.Length)
-            Ok bytes.Length
+            ret bytes.Length
         else
             detectFormat fs
             >>= fun complete ->
                 if complete then
-                    Ok 0
+                    ret 0
                 else
-                    err (DbError.corruption "Wal: ファイルヘッダーが不完全です")
+                    DbError.corruption "Wal: ファイルヘッダーが不完全です" |> err
 
     /// 追記本体。
     /// フレーム単位で書き、書きかけの末尾は切り捨ててから追記する。
@@ -234,18 +234,15 @@ module internal Wal =
 
                 let expected = int64 state.Size
 
-                match alignWalLength fs expected with
-                | Error e -> err e
-                | Ok() ->
-                    match ensureWalHeader fs expected with
-                    | Error e -> err e
-                    | Ok headerBytes ->
+                alignWalLength fs expected
+                >>= fun () ->
+                    ensureWalHeader fs expected
+                    >>= fun headerBytes ->
                         let startPosition = if expected = 0L then int64 headerBytes else expected
                         fs.Seek(startPosition, System.IO.SeekOrigin.Begin) |> ignore
 
-                        match writeAll fs 0 records with
-                        | Error e -> err e
-                        | Ok written ->
+                        writeAll fs 0 records
+                        >>= fun written ->
                             fs.Flush sync
 
                             ret
@@ -302,14 +299,14 @@ module internal Wal =
             let headerChecksum = Bytes.readLE32 header 8
 
             if Hashing.checksumRange header 0 8 <> headerChecksum then
-                err (DbError.corruption "Wal: フレームヘッダーのチェックサム不一致")
+                DbError.corruption "Wal: フレームヘッダーのチェックサム不一致" |> err
             else
                 let remaining = fs.Length - fs.Position
 
                 if length > uint64 remaining then
                     ret None
                 elif length > uint64 System.Int32.MaxValue then
-                    err (DbError.corruption "Wal: フレーム長が不正です")
+                    DbError.corruption "Wal: フレーム長が不正です" |> err
                 else
                     let payload = Array.zeroCreate<byte>(int length)
                     let payloadBytes = readAtMost fs payload
@@ -317,7 +314,7 @@ module internal Wal =
                     if payloadBytes < payload.Length then
                         ret None
                     elif Hashing.checksum payload <> payloadChecksum then
-                        err (DbError.corruption "Wal: チェックサム不一致")
+                        DbError.corruption "Wal: チェックサム不一致" |> err
                     else
                         decodePayload payload |> Result.map Some
 
@@ -327,11 +324,11 @@ module internal Wal =
         let positionBefore = fs.Position
 
         match readFrameFrom fs with
-        | Ok None -> ret (state, positionBefore)
         | Ok(Some record) ->
             match step state record with
             | Ok next -> foldFrames fs step next
             | Error e -> err e
+        | Ok None -> ret (state, positionBefore)
         | Error e -> err e
 
     /// 1レコードをpending表へ反映し、(pending, 最大txnId, 状態) を返す。
@@ -377,17 +374,17 @@ module internal Wal =
                         System.IO.FileShare.Read
                     )
 
-                match detectFormat fs with
-                | Error e -> err e
-                | Ok false -> ret (initial, 0UL<txnId>, 0L)
-                | Ok true ->
-                    fs.Position <- int64 HeaderLength
+                detectFormat fs
+                >>= function
+                    | false -> ret (initial, 0UL<txnId>, 0L)
+                    | true ->
+                        fs.Position <- int64 HeaderLength
 
-                    foldFrames
-                        fs
-                        (fun state record -> ret (applyRecord step state record))
-                        (Map.empty, 0UL<txnId>, initial)
-                    |> Result.map (fun ((_, maxTxnId, state), goodSize) -> state, maxTxnId, goodSize))
+                        foldFrames
+                            fs
+                            (fun state record -> ret (applyRecord step state record))
+                            (Map.empty, 0UL<txnId>, initial)
+                        |> Result.map (fun ((_, maxTxnId, state), goodSize) -> state, maxTxnId, goodSize))
         >>= id
 
     /// 最後の完全なフレームの終端までファイルを切り詰め、WalStateのSizeを合わせる。
@@ -395,13 +392,13 @@ module internal Wal =
     /// 後続のcommitが見えなくなるため、open時に必ず呼ぶ。
     let truncateTo (dir: string) (goodSize: int64) (state: WalState) =
         if goodSize < 0L then
-            err (DbError.internalError "Wal: ファイルサイズが範囲外です")
+            DbError.internalError "Wal: ファイルサイズが範囲外です" |> err
         else
             let p = path dir state.FileNumber
 
             protect (fun () ->
                 if not (System.IO.File.Exists p) then
-                    err (DbError.create ErrorKind.IoError (sprintf "WALが見つかりません: %s" p))
+                    sprintf "WALが見つかりません: %s" p |> DbError.create ErrorKind.IoError |> err
                 else
                     use fs =
                         new System.IO.FileStream(

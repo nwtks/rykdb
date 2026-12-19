@@ -186,7 +186,7 @@ module internal DmlOpsUpdate =
         (where: Expr option)
         (targets: int list)
         (ctx: ExecContext)
-        (scan: bool array -> Result<Op, DbError>)
+        (scan: Mask -> Result<Op, DbError>)
         =
         result {
             let! scan = scan (Array.create schema.Columns.Length true)
@@ -271,7 +271,7 @@ module internal DmlOpsUpdate =
         (schema: TableSchema)
         (updatedPks: Set<SqlValue array>)
         (slots: (byte array * Row option) list)
-        (pkMask: bool array)
+        (pkMask: Mask)
         (idx: IndexSchema)
         (values: SqlValue array)
         (ctx: ExecContext)
@@ -300,7 +300,7 @@ module internal DmlOpsUpdate =
         (schema: TableSchema)
         (updatedPks: Set<SqlValue array>)
         (slots: (byte array * Row option) list)
-        (pkMask: bool array)
+        (pkMask: Mask)
         (idx: IndexSchema)
         (positions: int list)
         (changed: Row list)
@@ -322,7 +322,7 @@ module internal DmlOpsUpdate =
         (baseSlots: Map<string, (byte array * Row option) list>)
         (updatedPks: Set<SqlValue array>)
         (targetPositions: Set<int>)
-        (pkMask: bool array)
+        (pkMask: Mask)
         (updates: (Row * Row) list)
         (idx: IndexSchema)
         (ctx: ExecContext)
@@ -440,7 +440,7 @@ module internal DmlOpsUpdate =
         (targets: int list)
         (uniqueSlots: Map<string, (byte array * Row option) list>)
         (ctx: ExecContext)
-        (scan: bool array -> Result<Op, DbError>)
+        (scan: Mask -> Result<Op, DbError>)
         =
         result {
             let! updates = collectUpdates schema resolve assignExprs evalWhere targets ctx scan
@@ -462,7 +462,7 @@ module internal DmlOpsUpdate =
         (evalWhere: Expr option)
         (qualifiedWhere: Expr option)
         (ctx: ExecContext)
-        (scan: bool array -> Result<Op, DbError>)
+        (scan: Mask -> Result<Op, DbError>)
         =
         result {
             let! assignExprs, resolve, targets, uniqueSlots =

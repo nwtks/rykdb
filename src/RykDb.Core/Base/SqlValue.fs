@@ -17,6 +17,24 @@ module internal SqlValue =
     /// 共有の `false`。
     let FalseValue = SqlValue.Bool false
 
+    /// 正のquiet NaNのビットパターン。
+    /// .NETのDouble.NaNは符号ビットが立った負のNaNなので、
+    /// そのままキーにすると「負のNaN」とみなされ、順序保持が壊れる。
+    [<Literal>]
+    let private CanonicalNaNBits = 0x7FF8000000000000L
+
+    /// キー符号化に使う正のquiet NaN。
+    /// .NETの `Double.NaN` は符号ビットが立つため、そのままキーにすると順序が崩れる。
+    let canonicalNaN = System.BitConverter.Int64BitsToDouble CanonicalNaNBits
+
+    /// int64の下限をfloatで表した値（境界判定用）。
+    [<Literal>]
+    let private Int64MinAsFloat = -9223372036854775808.0
+
+    /// int64の上限の1つ上をfloatで表した値（境界判定用）。
+    [<Literal>]
+    let private Int64MaxAsFloat = 9223372036854775808.0
+
     /// boolを共有済みのSqlValue.Boolへ変換する。
     let inline ofBool (b: bool) = if b then TrueValue else FalseValue
 
@@ -26,60 +44,11 @@ module internal SqlValue =
         | SqlValue.Null -> true
         | _ -> false
 
-    /// 行を結果として返すときに内部の配列と切り離す（Blobも複製する）。
-    /// 結果の境界（`StatementResult` / `RowReader`）は必ずここを通る。
-    let copyRow =
-        Array.map (function
-            | SqlValue.Blob b -> SqlValue.Blob(Array.copy b)
-            | other -> other)
-
-    /// 行の不要列を `Unloaded` に置き換える（復号済みの行にマスクを適用する）。
-    let maskRow (mask: bool array) (row: SqlValue array) =
-        if mask.Length = 0 then
-            [||]
-        elif row.Length = 0 then
-            Array.create mask.Length SqlValue.Unloaded
-        else
-            Array.mapi
-                (fun i v ->
-                    if i < mask.Length && not mask.[i] then
-                        SqlValue.Unloaded
-                    else
-                        v)
-                row
-
-    /// 復号していない列の最初の位置を探す。
-    [<TailCall>]
-    let rec private firstUnloaded (i: int) (row: SqlValue array) =
-        if i >= row.Length then
-            None
-        else
-            match row.[i] with
-            | SqlValue.Unloaded -> Some i
-            | _ -> firstUnloaded (i + 1) row
-
-    /// 列マスクのプレースホルダが結果に漏れていないか検査する。
-    /// 結果の境界では `LoadedRow.create` がこれを呼ぶ（直接呼ぶのはそこだけ）。
-    let ensureLoaded (row: SqlValue array) =
-        match firstUnloaded 0 row with
-        | None -> ret row
-        | Some i -> err (DbError.internalError (sprintf "復号していない列がクエリ結果に含まれています（列位置: %d）" i))
-
-    /// 正のquiet NaNのビットパターン。
-    /// .NETのDouble.NaNは符号ビットが立った負のNaNなので、
-    /// そのままキーにすると「負のNaN」とみなされ、順序保持が壊れる。
-    [<Literal>]
-    let private CanonicalNaNBits = 0x7FF8000000000000L
-
-    /// キー符号化に使う正のquiet NaN。
-    /// .NETの `Double.NaN` は符号ビットが立つため、そのままキーにすると順序が崩れる。
-    let private canonicalNaN = System.BitConverter.Int64BitsToDouble CanonicalNaNBits
-
     /// 浮動小数点数を単一のビットパターンに正規化する。
     /// - NaNは単一のビットパターンに揃える（キー符号化の順序を一意にする）。
     /// - -0.0は +0.0に揃える
     /// （compareValuesVが両者を等しいと扱うため、キーやDISTINCTの符号化でも同じ値にする）。
-    let normalizeFloat (f: float) =
+    let inline normalizeFloat (f: float) =
         if System.Double.IsNaN f then canonicalNaN
         elif f = 0.0 then 0.0
         else f
@@ -88,8 +57,8 @@ module internal SqlValue =
     let inline vReal (v: float) = normalizeFloat v |> SqlValue.Real
 
     /// 関数・制約メッセージ用の簡潔な表示（SQLリテラルではなく）。
-    let toDisplayString =
-        function
+    let inline toDisplayString (v: SqlValue) =
+        match v with
         | SqlValue.Null -> "NULL"
         | SqlValue.Bool b -> if b then "true" else "false"
         | SqlValue.Int i -> i.ToString System.Globalization.CultureInfo.InvariantCulture
@@ -106,14 +75,6 @@ module internal SqlValue =
         | SqlValue.Decimal d -> d.ToString System.Globalization.CultureInfo.InvariantCulture
         | SqlValue.Uuid g -> g.ToString("D", System.Globalization.CultureInfo.InvariantCulture)
         | SqlValue.Unloaded -> SqlValueFormat.UnloadedDisplay
-
-    /// int64の下限をfloatで表した値（境界判定用）。
-    [<Literal>]
-    let private Int64MinAsFloat = -9223372036854775808.0
-
-    /// int64の上限の1つ上をfloatで表した値（境界判定用）。
-    [<Literal>]
-    let private Int64MaxAsFloat = 9223372036854775808.0
 
     /// TEXTをDATEとして解釈する（失敗はNone）。
     let private tryParseDate (s: string) =

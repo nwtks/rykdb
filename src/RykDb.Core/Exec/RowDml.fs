@@ -18,14 +18,14 @@ module internal RowDml =
 
     let prepareIndexAccess (schema: TableSchema) = RowDmlAccess.prepareIndexAccess schema
 
-    let indexAccessMasks (schema: TableSchema) (index: IndexSchema) (mask: bool array) =
+    let indexAccessMasks (schema: TableSchema) (index: IndexSchema) (mask: Mask) =
         RowDmlAccess.indexAccessMasks schema index mask
 
     let getByPrimaryKeyBytesWithTxnMask
         (store: RowStore)
         (schema: TableSchema)
         (key: byte array)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (txn: Transaction)
         =
@@ -35,7 +35,7 @@ module internal RowDml =
         (store: RowStore)
         (schema: TableSchema)
         (key: SqlValue array)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (txn: Transaction)
         =
@@ -45,7 +45,7 @@ module internal RowDml =
         (store: RowStore)
         (schema: TableSchema)
         (keys: byte array array)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (txn: Transaction)
         =
@@ -55,7 +55,7 @@ module internal RowDml =
         (store: RowStore)
         (schema: TableSchema)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         =
         RowDmlPrimary.scanByPrimaryKeyMasked store schema limit mask visible
@@ -64,7 +64,7 @@ module internal RowDml =
         (store: RowStore)
         (schema: TableSchema)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -77,7 +77,7 @@ module internal RowDml =
         (startKey: SqlValue array)
         (endKey: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -90,7 +90,7 @@ module internal RowDml =
         (startKey: SqlValue array)
         (endKey: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -103,7 +103,7 @@ module internal RowDml =
         (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -115,7 +115,7 @@ module internal RowDml =
         (schema: TableSchema)
         (prefix: SqlValue array)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -128,7 +128,7 @@ module internal RowDml =
         (index: IndexSchema)
         (values: SqlValue array)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (slots: (byte array * Row option) list)
@@ -141,7 +141,7 @@ module internal RowDml =
         (index: IndexSchema)
         (values: SqlValue array)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -155,7 +155,7 @@ module internal RowDml =
         (lower: SqlValue array)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)
@@ -169,7 +169,7 @@ module internal RowDml =
         (lower: SqlValue array option)
         (upper: SqlValue array option)
         (limit: int)
-        (mask: bool array)
+        (mask: Mask)
         (visible: uint64 option)
         (scope: ScanScope option)
         (txn: Transaction)

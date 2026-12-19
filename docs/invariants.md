@@ -47,7 +47,7 @@ RykDbの型だけでは表現できない不変条件と、その検証可能な
 
 公開APIが返す行・配列・Blobは内部データと独立し、呼び出し側の変更がDBの内容と順序に影響しない。
 
-担保: `SqlValue.copyRow`、`Engine.runSelect`、`RowReader.TryRead`。返した行を書き換えてもDBの内容が変わらないことを検査する回帰テスト。
+担保: `Row.copyRow`、`Engine.runSelect`、`RowReader.TryRead`。返した行を書き換えてもDBの内容が変わらないことを検査する回帰テスト。
 
 ### INV-03: エントリ順序は単一の定義を使う
 
@@ -257,7 +257,7 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 memtableやtransactionなど保持する側は、渡されたキーと行の複製を所有し、呼び出し側の変更で内容と順序が変わらない。
 
-担保: `Entry.takeOwnership`、`Memtable.insert`、`Transaction.setSlot`、`Session.Execute` / `TryOpenReader`、`SqlValue.copyRow`。キー配列・行配列・BLOBを挿入後に変更しても結果が変わらないことを検査する回帰テスト。
+担保: `Entry.takeOwnership`、`Memtable.insert`、`Transaction.setSlot`、`Session.Execute` / `TryOpenReader`、`Row.copyRow`。キー配列・行配列・BLOBを挿入後に変更しても結果が変わらないことを検査する回帰テスト。
 
 ### INV-20: Writerのチャンク順
 
@@ -391,7 +391,7 @@ COMMITが適用済みならfsyncが失敗しても結果を捨てず、適用済
 
 構造が不整合なSSTableは、チェックサムが正しくても`CorruptionError`として拒否される。
 
-担保: `decodeBlockEntry` / `scanLookupBlock` / `parseRawBlock` / `SstReader.openPartial`、`SstReader.rangeScanPartial: ブロック内のキーが昇順でなければCorruptionError`、`SstReader.openPartial: FooterのMaxSeqNoが負ならCorruptionError`、`SstReader.openPartial: エントリ数と索引の有無が食い違えばCorruptionError`。
+担保: `decodeBlockEntry` / `scanLookupBlock` / `parseRawBlock` / `SstReader.openPartial`、`SstRange.rangeScanPartial: ブロック内のキーが昇順でなければCorruptionError`、`SstReader.openPartial: FooterのMaxSeqNoが負ならCorruptionError`、`SstReader.openPartial: エントリ数と索引の有無が食い違えばCorruptionError`。
 
 ### INV-65: 相関サブクエリの外側参照は集合演算の枝ごとに判定する
 
