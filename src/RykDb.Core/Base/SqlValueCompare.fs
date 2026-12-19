@@ -8,6 +8,26 @@ namespace RykDb.Core
 /// SQL値の型・正規化・比較。
 /// `SqlValue` モジュールから再公開する内部モジュール。
 module internal SqlValueCompare =
+    /// REALをdecimalへ変換できる絶対値の上限。
+    /// System.Decimalの最大値（約7.9228e28）より少し小さい安全側の値。
+    [<Literal>]
+    let DecimalMaxAsFloat = 7.9e28
+
+    /// decimalの最大スケール（最大桁数は29）。
+    [<Literal>]
+    let DecimalMaxScale = 28
+
+    /// decimalの末尾の0を落とすための除数（スケール28を保つ）。
+    /// decimalリテラルをモジュール初期化で直接構築すると、F#コンパイラが
+    /// 不正なmaxstackを出力するため、文字列から構築する。
+    let DecimalNormalizationDivisor =
+        System.Decimal.Parse("1.0000000000000000000000000000", System.Globalization.CultureInfo.InvariantCulture)
+
+    /// REALをdecimalで比較できる絶対値の下限（decimalの最小正値）。
+    /// これ未満の極小値はdecimalでは0に潰れるためfloatで比較する。
+    [<Literal>]
+    let private DecimalMinMagnitudeAsFloat = 1e-28
+
     /// 値の型。`Unloaded`（列マスクのプレースホルダ）は型を持たないためエラー。
     let dataType =
         function
@@ -30,26 +50,6 @@ module internal SqlValueCompare =
         | Ok t -> DataType.toSqlName t
         | Error _ -> SqlValueFormat.UnloadedDisplay
 
-    /// REALをdecimalへ変換できる絶対値の上限。
-    /// System.Decimalの最大値（約7.9228e28）より少し小さい安全側の値。
-    [<Literal>]
-    let DecimalMaxAsFloat = 7.9e28
-
-    /// decimalの最大スケール（最大桁数は29）。
-    [<Literal>]
-    let DecimalMaxScale = 28
-
-    /// decimalの末尾の0を落とすための除数（スケール28を保つ）。
-    /// decimalリテラルをモジュール初期化で直接構築すると、F#コンパイラが
-    /// 不正なmaxstackを出力するため、文字列から構築する。
-    let DecimalNormalizationDivisor =
-        System.Decimal.Parse("1.0000000000000000000000000000", System.Globalization.CultureInfo.InvariantCulture)
-
-    /// REALをdecimalで比較できる絶対値の下限（decimalの最小正値）。
-    /// これ未満の極小値はdecimalでは0に潰れるためfloatで比較する。
-    [<Literal>]
-    let private DecimalMinMagnitudeAsFloat = 1e-28
-
     /// REALがdecimalへ安全に変換できる範囲かを返す。
     /// 変換自体が例外を送出し得るため、境界判定をここへ集約する。
     let private fitsDecimal (f: float) =
@@ -57,8 +57,7 @@ module internal SqlValueCompare =
         && System.Math.Abs f <= DecimalMaxAsFloat
 
     /// REALがdecimalで表せる範囲かを返す。
-    /// `SqlValue` の暗黙変換からも参照するため internal。
-    let internal isDecimalRepresentable =
+    let isDecimalRepresentable =
         function
         | SqlValue.Real f -> fitsDecimal f
         | _ -> true

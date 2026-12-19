@@ -42,6 +42,7 @@
     <Compile Include="RecoveryTests.fs" />
     <Compile Include="StorageEngineTests.fs" />
     <Compile Include="TransactionTests.fs" />
+    <Compile Include="TransactionConflictTests.fs" />
     <Compile Include="TransactionManagerTests.fs" />
     <Compile Include="AstTests.fs" />
     <Compile Include="ExprTests.fs" />
@@ -65,9 +66,11 @@
     <Compile Include="SpillRunTests.fs" />
     <Compile Include="SpillTests.fs" />
     <Compile Include="ExtSortTests.fs" />
+    <Compile Include="ValueSetStorageTests.fs" />
     <Compile Include="ValueSetTests.fs" />
     <Compile Include="RowDmlTests.fs" />
     <Compile Include="OpsJoinMergeTests.fs" />
+    <Compile Include="OpsJoinHashSpillTests.fs" />
     <Compile Include="OpsJoinHashTests.fs" />
     <Compile Include="OpsJoinNestedTests.fs" />
     <Compile Include="OpsJoinSemiAntiTests.fs" />
@@ -77,6 +80,7 @@
     <Compile Include="OpsProjectTests.fs" />
     <Compile Include="OpsSortTests.fs" />
     <Compile Include="OpsDistinctTests.fs" />
+    <Compile Include="AggregateStateTests.fs" />
     <Compile Include="OpsAggregateTests.fs" />
     <Compile Include="ExecContextTests.fs" />
     <Compile Include="BinderTests.fs" />
@@ -94,6 +98,7 @@
     <Compile Include="PlanBuilderTests.fs" />
     <Compile Include="PlanExecTests.fs" />
     <Compile Include="PlanTests.fs" />
+    <Compile Include="PlanExplainNodeTests.fs" />
     <Compile Include="PlanExplainTests.fs" />
     <Compile Include="ForeignKeyTests.fs" />
     <Compile Include="DmlOpsInsertTests.fs" />
@@ -103,6 +108,8 @@
     <Compile Include="CommitDurabilityTests.fs" />
     <Compile Include="BackupTests.fs" />
     <Compile Include="DatabaseHostTests.fs" />
+    <Compile Include="SessionOptionsTests.fs" />
+    <Compile Include="RowReaderTests.fs" />
     <Compile Include="SessionTests.fs" />
     <Compile Include="SessionPoolTests.fs" />
     <Compile Include="SqlReferenceTests.fs" />

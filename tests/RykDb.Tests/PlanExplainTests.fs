@@ -1,5 +1,5 @@
 // ===========================================================================
-// PlanExplain.fsのテスト（論理代数の実行とEXPLAIN）
+// PlanExplain.fsのテスト（論理木のEXPLAIN行組み立て）
 // ===========================================================================
 
 module RykDb.PlanExplainTests
@@ -24,35 +24,5 @@ let ``PlanExplain.explain: 論理木を1行1ノードで表示する`` () =
 
         Assert.Equal<string list>(
             [ "Project(*)"; "  Filter((people.age > 30))"; "    Scan(people, SeqScan)" ],
-            PlanExplain.explain tree Schema.Empty ctx
-        ))
-
-[<Fact>]
-let ``PlanExplain.explain: 結合アルゴリズムも表示する`` () =
-    withStore "pl-explain-join" (fun store ->
-        let ctx = ctxOf store
-
-        let stmt =
-            selectOf
-                [ { Expression = Expr.Star; Alias = None } ]
-                (Some { Name = "people"; Alias = None })
-                [
-                    {
-                        Kind = JoinKind.Inner
-                        Table = TableSource.Named { Name = "orders"; Alias = None }
-                        On = Expr.Binary(BinaryOp.Eq, pCol "id", oCol "person_id")
-                    }
-                ]
-                None
-
-        let tree = ok (PlanBuilder.buildLogicalWith ctx stmt Map.empty)
-
-        Assert.Equal<string list>(
-            [
-                "Project(*)"
-                "  Join(INNER, HashJoin, right=orders, on=(people.id = orders.person_id))"
-                "    Scan(people, SeqScan)"
-                "    Scan(orders, SeqScan)"
-            ],
             PlanExplain.explain tree Schema.Empty ctx
         ))

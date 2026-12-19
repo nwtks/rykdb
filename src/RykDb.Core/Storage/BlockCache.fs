@@ -101,7 +101,7 @@ type private BlockCacheShard(maxBytes: int64) =
 type internal BlockCache(maxBytes: int64) =
     let shardCount = 16
     let perShard = if maxBytes <= 0L then 0L else maxBytes / int64 shardCount
-    let shards = Array.init shardCount (fun _ -> BlockCacheShard(perShard))
+    let shards = Array.init shardCount (fun _ -> BlockCacheShard perShard)
 
     let shardOf (path: string) (offset: int) =
         let h = path.GetHashCode() * 397 ^^^ offset

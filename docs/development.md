@@ -259,7 +259,9 @@ WAL、MANIFEST、永続化などディスク固有の挙動は`withDir`と
 
 - `SqlReferenceTests`: [`sql-reference.md`](sql-reference.md) の節順
 - `DatabaseTests` / `ServerTests` / `CliTests`: 操作とプロトコルの流れ
-- `SessionTests`: `Session`、`SessionOptions`、`RowReader`
+- `SessionTests`: `Session`
+- `SessionOptionsTests`: `SessionOptions`
+- `RowReaderTests`: `RowReader`
 - `CancellationTests`: クエリのキャンセル（`CancellationToken`）と`Op.cancellable`
 
 乱数を使うテストはシードを固定し、失敗を再現できるようにする。

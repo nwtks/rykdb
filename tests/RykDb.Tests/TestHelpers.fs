@@ -154,7 +154,7 @@ let withDir (tag: string) (f: string -> unit) =
                 ()
 
 /// スピルを強制する小さな作業領域（一時ファイルもこのディレクトリへ）。
-/// OpsAggregateTests / OpsDistinctTests / OpsJoin系 / SpillTestsで共有する。
+/// OpsAggregateTests / AggregateStateTests / OpsDistinctTests / OpsJoin系 / OpsJoinHashSpillTests / SpillTestsで共有する。
 let tightBudget (dir: string) (bytes: int64) =
     { MemoryBudget.Default with
         Work = bytes
@@ -944,7 +944,7 @@ let buildSstable (bloomFalsePositiveRate: float) (entries: SstEntry array) =
     | Ok result -> result
     | Error e -> Error e
 
-/// OpsJoinのテスト用フィクスチャ（OpsJoinTests / OpsJoinHashTests / OpsJoinMergeTestsで共有）。
+/// OpsJoinのテスト用フィクスチャ（OpsJoinTests / OpsJoinHashTests / OpsJoinHashSpillTests / OpsJoinMergeTestsで共有）。
 module OpsJoinFixtures =
     /// このモジュールのテストは上限なし（スピルしない）経路を検証する。
     /// スピル経路は専用のバジェットで別途テストする。
@@ -1167,7 +1167,7 @@ module OpsJoinFixtures =
         if rowsText expected <> rowsText actual then
             Assert.Fail(sprintf "%s: 結果が一致しません\n期待: %s\n実際: %s" label (rowsText expected) (rowsText actual))
 
-/// 演算子のテスト用フィクスチャ（OpsFilterTests / OpsProjectTests / OpsSortTests / OpsDistinctTests / OpsAggregateTestsで共有）。
+/// 演算子のテスト用フィクスチャ（OpsFilterTests / OpsProjectTests / OpsSortTests / OpsDistinctTests / OpsAggregateTests / AggregateStateTestsで共有）。
 module OpsFixtures =
     /// このモジュールのテストは上限なし（スピルしない）経路を検証する。
     /// スピル経路は専用のバジェットで別途テストする。
