@@ -170,6 +170,9 @@ pipeは関数側を末尾位置として継承する。
 - `DatabaseTests`: `Session`経由のDB全体の通し経路
 - `CrashConsistencyTests`: CURRENTスロット、WAL、SSTable、compaction復旧
 - `OpsJoinTests`: `OpsJoinNested` / `OpsJoinHash` / `OpsJoinMerge` のアルゴリズム間の同一性
+- `KeyEncodingTests`: 保存キー符号化のgolden vector
+- `ScanOptimizationTests`: 走査最適化のE2Eテスト
+- `CancellationTests`: クエリのキャンセル（`CancellationToken`）と`Op.cancellable`
 - `CliTests`: CLI全体
 - `ServerTests`: サーバの接続とプロトコル全体
 

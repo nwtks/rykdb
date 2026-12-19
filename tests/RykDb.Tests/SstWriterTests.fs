@@ -1,8 +1,8 @@
 // ===========================================================================
-// SstableWriter.fsのテスト（書き出し）
+// SstWriter.fsのテスト（書き出し）
 // ===========================================================================
 
-module RykDb.SstableWriterTests
+module RykDb.SstWriterTests
 
 open Xunit
 open RykDb.Core

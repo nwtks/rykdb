@@ -1,8 +1,8 @@
 // ===========================================================================
-// OptimizerExec.fsのテスト（実行・列マスク・結合プラン）
+// PlanExec.fsのテスト（実行・列マスク・結合プラン）
 // ===========================================================================
 
-module RykDb.OptimizerExecTests
+module RykDb.PlanExecTests
 
 open Xunit
 open RykDb.Core

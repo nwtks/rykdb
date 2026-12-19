@@ -114,8 +114,8 @@ SSTableに未反映のWALはこの数を超えても残す。
 - `tests/RykDb.Tests/StorageSyncTests.fs` / `tests/RykDb.Tests/BackupTests.fs`:
   `NativeStorageSync`のファイル・ディレクトリ同期、`DurabilityProfile`の検証、
   `BackupTo` / `Backup.restoreFrom`、壊れたバックアップの拒否と一時ディレクトリの後始末を検査する。
-- `tests/RykDb.Tests/BlockCacheTests.fs` / `tests/RykDb.Tests/SstableWriterTests.fs` /
-  `tests/RykDb.Tests/SstableReaderTests.fs`: ブロックキャッシュと圧縮v7の往復・破損検出を検査する。
+- `tests/RykDb.Tests/BlockCacheTests.fs` / `tests/RykDb.Tests/SstWriterTests.fs` /
+  `tests/RykDb.Tests/SstReaderTests.fs`: ブロックキャッシュと圧縮v7の往復・破損検出を検査する。
 - `tests/RykDb.Tests/SessionTests.fs` / `tests/RykDb.Tests/VersionCoordinatorTests.fs`:
   background flushの凍結memtable、周期的なcompaction再試行、L0上限による書き込み拒否を検査する。
 - テストコードなし:

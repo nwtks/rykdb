@@ -1,8 +1,8 @@
 // ===========================================================================
-// Engine.fsのテスト: INSERT / UPDATE / DELETE
+// StatementResult.fsのテスト（結果の行列表現）
 // ===========================================================================
 
-module RykDb.EngineTests
+module RykDb.StatementResultTests
 
 open Xunit
 open RykDb.Core

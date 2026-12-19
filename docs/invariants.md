@@ -26,14 +26,14 @@ RykDbの型だけでは表現できない不変条件と、その検証可能な
 
 ## 担保の種類
 
-| 種類           | 意味                                                             | 例                                                 |
-| -------------- | ---------------------------------------------------------------- | -------------------------------------------------- |
-| 型             | discriminated union、record、newtype、units of measureで表現する | `SqlValue`、`DataType`、`TruthValue`               |
-| コンストラクタ | ケースやレコードを隠し、許可された関数だけで構築する             | `Op.fsi`、`Writer.fsi`                             |
-| `validate`     | テストから呼ぶ検証関数                                           | `TestHelpers.validateVersion`、`TransactionsTests` |
-| プロパティ     | ランダム入力で性質を検査する                                     | 順序、ランダム操作列                               |
-| 構築制限       | `.fsi`でレコードやunion caseを隠す                               | `Op`、`SstScan`、`Cursor`、`Memtable`              |
-| 実行時検証     | 本番経路で不正な状態を検出する                                   | チェックサム、キー順、範囲                         |
+| 種類           | 意味                                                             | 例                                                       |
+| -------------- | ---------------------------------------------------------------- | -------------------------------------------------------- |
+| 型             | discriminated union、record、newtype、units of measureで表現する | `SqlValue`、`DataType`、`TruthValue`                     |
+| コンストラクタ | ケースやレコードを隠し、許可された関数だけで構築する             | `Op.fsi`、`Writer.fsi`                                   |
+| `validate`     | テストから呼ぶ検証関数                                           | `TestHelpers.validateVersion`、`TransactionManagerTests` |
+| プロパティ     | ランダム入力で性質を検査する                                     | 順序、ランダム操作列                                     |
+| 構築制限       | `.fsi`でレコードやunion caseを隠す                               | `Op`、`SstScan`、`Cursor`、`Memtable`                    |
+| 実行時検証     | 本番経路で不正な状態を検出する                                   | チェックサム、キー順、範囲                               |
 
 ## データ構造と所有権
 
@@ -65,7 +65,7 @@ RykDbの型だけでは表現できない不変条件と、その検証可能な
 
 新しい書き込みに割り当てるSeqNoは、既に確定または採番されたどのSeqNoよりも大きい。
 
-担保: `TransactionsTests.fs`のprivate `validate`、`RowStore.lastSeqNo`。初期状態・SeqNoの逆転・begin/put/commit/abortの反復を検査する回帰テスト。
+担保: `TransactionManagerTests.fs`のprivate `validate`、`RowStore.lastSeqNo`。初期状態・SeqNoの逆転・begin/put/commit/abortの反復を検査する回帰テスト。
 
 ### INV-06: Versionのレベルとキー範囲は整合する
 
@@ -451,7 +451,7 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 競合履歴が上限を超えると、その時点で古くなったsnapshotの書き込みは`ConflictError`になる。
 
-担保: `TransactionsTests.validate`、`TransactionManager.commit`、`TransactionManager.commit: 履歴の上限を超えると古いsnapshotの書き込みを拒否する`、`TransactionManager.abort: 最後のactiveをabortすると境界が進む`。
+担保: `TransactionManagerTests.validate`、`TransactionManager.commit`、`TransactionManager.commit: 履歴の上限を超えると古いsnapshotの書き込みを拒否する`、`TransactionManager.abort: 最後のactiveをabortすると境界が進む`。
 
 ### INV-76: 論理名と物理keyspaceを分け、RENAMEは行を移さない
 

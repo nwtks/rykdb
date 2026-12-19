@@ -1,8 +1,8 @@
 // ===========================================================================
-// SstableReader.fsのテスト（部分読み・走査・ポイント検索）
+// SstReader.fsのテスト（部分読み・走査・ポイント検索）
 // ===========================================================================
 
-module RykDb.SstableReaderTests
+module RykDb.SstReaderTests
 
 open Xunit
 open RykDb.Core

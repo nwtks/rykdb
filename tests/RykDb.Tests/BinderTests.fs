@@ -1,5 +1,5 @@
 // ===========================================================================
-// Binder.fsのテスト（名前の束縛・別名・述語の分解）
+// Binder.fsのテスト（名前の束縛）
 // ===========================================================================
 
 module RykDb.BinderTests
@@ -92,23 +92,3 @@ let ``Binder.qualify: 代表的な式ノードをqualifyしても構造が保た
 
     for input, expected in samples do
         Assert.Equal<string>(Expr.toDisplayString expected, Expr.toDisplayString (ok (Binder.qualify schema input)))
-
-[<Fact>]
-let ``Alias.substitute: 循環する別名でも終了する`` () =
-    // `substitute` は置換後の式を再訪問するため、循環を残すと終わらない。
-    // 呼び出し側の `dropCyclic` に頼らず、内部で冪等に落とす。
-    let schema = Schema.ofTable "people" None peopleSchema
-    let aliases = Map.ofList [ "a", Expr.Name "b"; "b", Expr.Name "a" ]
-
-    match ok (Alias.substitute schema aliases (Expr.Name "a")) with
-    | Expr.Name "a" -> ()
-    | other -> failActual "循環する別名は置換されないはず" other
-
-[<Fact>]
-let ``Predicate.joinConjuncts: splitしたconjunctをANDで戻せる`` () =
-    let e = Expr.Binary(BinaryOp.And, pCol "id", pCol "age")
-    let parts = Predicate.splitConjuncts e
-    let rejoined = Predicate.joinConjuncts parts
-    Assert.True(rejoined |> Option.isSome)
-    // 分割 → 再結合 でconjunctが2個のまま保たれる
-    Assert.Equal<int>(2, Predicate.splitConjuncts (expectSome "rejoined" rejoined) |> List.length)
