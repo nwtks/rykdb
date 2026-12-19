@@ -1,5 +1,5 @@
 // ===========================================================================
-// OptimizerExec — 論理代数をpull演算子へ変換して実行する。
+// PlanExec — 論理代数をpull演算子へ変換して実行する。
 // 依存: Catalog / ExecContext / Logical / Op / OpsAggregate / OpsDistinct / OpsFilter / OpsProject / OpsSetOp / OpsSort / OutputSchema / PlanExecJoin / PlanExecJoinFrames / PlanExecScan / Predicate / ScanMethod / ScanNeeds / ScanPlanner / Schema / TableSchema
 // 例外: 論理木の評価フレームと実行ディスパッチを単一ファイルに残す（<=800行）。
 // ===========================================================================

@@ -1,5 +1,5 @@
 // ===========================================================================
-// Transactions — MVCCのsnapshot・採番・write-write競合検出。
+// Transaction — 接続ローカルのtransaction（snapshot・バッファ・予約・savepoint）。
 //
 // 1. 採番: コミット済みの論理時計を1つに並ばせる（「DBの時刻」）
 // 2. 可視性: snapshot = SeqNo <= Sの書き込みだけ見える。
@@ -55,7 +55,7 @@ type internal Transaction =
         Reservations: Map<string, int>
         /// 競合検査をしない「助言」の書き込みキー（統計の鮮度など）。
         /// 物理エントリはcommitで書くが、write-write競合の判定と `LastCommitted` には入れない
-        /// （commitは `writeGate` で直列なので、統計は最新カタログから畳み込めば正しい）。
+        /// （commitは `WriteGate` で直列なので、統計は最新カタログから畳み込めば正しい）。
         AdvisoryKeys: Set<string>
         /// 外部キー検査が読んだ親キー（`conflictKey`）。
         /// commit時に、snapshotより後に同じキーへの書き込みが無いことを検査する。

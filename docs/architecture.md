@@ -56,7 +56,7 @@ flowchart TB
     subgraph ROW["行ストア層"]
         RS["RowStore"]
         CAT["Catalog / TableSchema"]
-        TX["Transactions"]
+        TX["Transaction"]
     end
 
     subgraph ST["ストレージ層"]
@@ -145,17 +145,17 @@ flowchart TB
 
 依存は上位層から下位層へ一方向に流れる。
 
-| 層               | モジュール例                                                                                | 知っている層                                        |
-| ---------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| インターフェース | `Session`、CLI、Server                                                                      | 全層                                                |
-| 実行             | `Engine`、`Binder`、`PlanBuilder`、`OptimizerExec`、`OpsFilter`、`OpsAggregate`、`OpsJoin*` | RowStore、Catalog、Transactions                     |
-| 行ストア         | `RowStore`、`RowDml`、`Catalog`、`VersionCoordinator`                                       | StorageEngine、Compaction、VersionSet、Transactions |
-| トランザクション | `Transactions`                                                                              | Memtable.Entry、Types、Errors                       |
-| ストレージ       | `StorageEngine`と配下                                                                       | Types、Serialization、Errors                        |
-| SQL              | Lexer、Parser、Ast                                                                          | Types、Errors                                       |
+| 層               | モジュール例                                                                            | 知っている層                                       |
+| ---------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| インターフェース | `Session`、CLI、Server                                                                  | 全層                                               |
+| 実行             | `Engine`、`Binder`、`PlanBuilder`、`PlanExec`、`OpsFilter`、`OpsAggregate`、`OpsJoin*`  | RowStore、Catalog、Transaction                     |
+| 行ストア         | `RowStore`、`RowDml`、`Catalog`、`VersionCoordinator`                                   | StorageEngine、Compaction、VersionSet、Transaction |
+| トランザクション | `Transaction`、`TransactionManager`、`TransactionConflict`、`ReadTracker`、`KeyHistory` | Memtable.Entry、Types、Errors                      |
+| ストレージ       | `StorageEngine`と配下                                                                   | Types、Reader、OrderPreserving、Errors             |
+| SQL              | Lexer、Parser、Ast                                                                      | Types、Errors                                      |
 
-`Transactions`は`RowStore`を参照しない。
-依存方向は`RowDml / RowStore -> Transactions -> Memtable.Entry`である。
+`Transaction`層は`RowStore`を参照しない。
+依存方向は`RowDml / RowStore -> TransactionManager -> Memtable.Entry`である。
 `RowDml`が行と索引を`Transaction`へ積み、
 `Engine`がコミット時に`TransactionManager.commit`の結果を
 `RowStore.commitToStoreWith`へ渡す。
@@ -176,270 +176,162 @@ storeのopen/closeとcommitted stateは`DatabaseHost`が管理する。
 
 ### 主要モジュール（依存レイヤー別）
 
-依存の下位から上位へ26層に分ける。
-層はコンパイル順に並び、上位層は下位層だけを参照する。
+`src/RykDb.Core`は責務の下位から上位へ10層に分ける。
+層はディレクトリと`RykDb.Core.fsproj`のコンパイル順（L0→L10）で表し、上位層は下位層だけを参照する。
+namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表す。
+各ファイルは先頭に「モジュール名 — 責務1行」「依存: ...」のヘッダーを置く（[coding-conventions.md](coding-conventions.md) §7）。
 
-#### 1. 基盤
+#### L0 Base（`Base/`） — 基盤
 
-| モジュール        | 役割                                                                           |
-| ----------------- | ------------------------------------------------------------------------------ |
-| `Errors`          | `DbError`、`ErrorKind`、`DbResult`、`protect`                                  |
-| `Types`           | 値・型・3値論理の定義、書式、名前比較、バイト順                                |
-| `SqlValueCompare` | SQL値の型・正規化・比較                                                        |
-| `SqlValue`        | SQL値モジュール。変換・表示・行操作。`SqlValueCompare` を再公開                |
-| `LoadedRow`       | 行の型エイリアス`Row`と、結果境界の`LoadedRow`（`Unloaded`を含む行を拒否する） |
-| `ScanScope`       | クエリ単位の資源台帳。走査・一時ファイルの後始末                               |
+| モジュール                              | 役割                                                         |
+| --------------------------------------- | ------------------------------------------------------------ |
+| `Errors`                                | `DbError`、`ErrorKind`、`DbResult`、`ResultOps`（`protect`） |
+| `Types`                                 | 値型・番号型・3値論理・書式・名前比較・バイト順              |
+| `SqlValueCompare`                       | SQL値の型・正規化・順序比較                                  |
+| `SqlValue`                              | SQL値の型・変換・表示・行操作（`SqlValueCompare`を再公開）   |
+| `LoadedRow`                             | 結果境界の行（`Row`）と`Unloaded`を通さない`LoadedRow`       |
+| `StatementResult`                       | 文の実行結果（復号済み行だけを保持）                         |
+| `ScanScope`                             | クエリ単位の資源台帳                                         |
+| `Cursor`（`.fsi`） / `Writer`（`.fsi`） | 読み取りカーソル・不変チャンク書き込み                       |
+| `Reader`                                | カーソルからのプリミティブ読み取りと共通I/Oバッファ          |
+| `OrderPreserving`                       | 順序保持符号化（SQL比較順 = バイト順）                       |
+| `Hashing`                               | FNV-1a 64bit・splitmix64・CRC32C                             |
+| `KeyCodec`                              | `KeyBuilder`、`ValueCodec`（キー・行値符号化）               |
 
-#### 2. カーソル
+#### L1 Storage（`Storage/`） — ストレージ
 
-| モジュール | 役割                                       |
-| ---------- | ------------------------------------------ |
-| `Cursor`   | 読み取りカーソル。範囲検証、前進、スライス |
+| モジュール                                                                          | 役割                                                       |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `BlockCache` / `StorageSync`                                                        | ブロックキャッシュ、ファイル・ディレクトリ同期バックエンド |
+| `Memtable`（`.fsi`）                                                                | memtable（Entry・Treap・可視性探索）                       |
+| `Wal`                                                                               | 論理WAL v2（フレームCRC・torn tail）                       |
+| `BloomFilter`                                                                       | Bloom filterの構築・判定・直列化                           |
+| `SstEntry`（`.fsi`）                                                                | SSTableエントリ（値スライス・復号・比較）                  |
+| `SstScan`（`.fsi`）                                                                 | SSTableの遅延走査と`SstMerge`（k-way merge）               |
+| `SstFormat` / `SstWriter` / `SstBlock`                                              | SSTable形式、書き出し、ブロック復号（圧縮・検証）          |
+| `SstRange` / `SstLookup` / `SstReader`                                              | 範囲走査、点検索、開梱・Footer/索引解析・公開ファサード    |
+| `VersionSet` / `PublishedState`                                                     | レベル構成・`VersionEdit`・公開状態と凍結memtable          |
+| `EngineScan`                                                                        | memtableとSSTableのキー順マージ走査                        |
+| `ManifestCodec` / `Manifest`                                                        | MANIFEST符号化・CURRENT、追記・ロールバック・GC            |
+| `CompactionPolicy` / `Compaction` / `CompactionInstall`                             | 入力選択、leveled compactionとGC、MANIFEST反映             |
+| `Flush` / `Recovery`                                                                | memtableのSSTable化、起動時の復元                          |
+| `StorageEngineTypes` / `StorageEngineRead` / `StorageEngineWrite` / `StorageEngine` | LSMツリー公開層の型・読み・書き・開閉と検証                |
+| `CoordinatorStorage`                                                                | background compactionのストレージ操作契約                  |
 
-#### 3. 符号化
-
-| モジュール      | 役割                                                  |
-| --------------- | ----------------------------------------------------- |
-| `Writer`        | 不変書き込みバッファ。varint、LE/BE、長さ付き文字列   |
-| `Serialization` | `Reader`、順序保持エンコーディング、`ValueCodec`      |
-| `BlockCache`    | SSTableデータブロックの有界キャッシュ（容量0で無効）  |
-| `StorageSync`   | `IStorageSync`、同期バックエンド、`DurabilityProfile` |
-| `KeyCodec`      | `KeyBuilder`、主キー/索引キーの符号化                 |
-
-#### 4. ストレージ
-
-| モジュール           | 役割                                                                  |
-| -------------------- | --------------------------------------------------------------------- |
-| `Memtable`           | 永続Treap                                                             |
-| `Wal`                | 論理WAL v2、フレームCRC、torn tail                                    |
-| `BloomFilter`        | Bloom filterの構築・判定・直列化                                      |
-| `SstScan`            | SSTable走査、k-wayマージ                                              |
-| `SstableFormat`      | Footer、ブロック、索引、Bloomの形式                                   |
-| `SstableWriter`      | SSTableの書き出し                                                     |
-| `SstableReader`      | 部分読み、ポイント検索、範囲走査                                      |
-| `VersionSet`         | レベル構成、`VersionEdit`、CURRENT                                    |
-| `EngineScan`         | memtableとSSTableのk-wayマージ走査                                    |
-| `Manifest`           | MANIFESTの追記・復旧・GC                                              |
-| `Compaction`         | leveled compaction、GC、停止                                          |
-| `CompactionInstall`  | compaction結果のMANIFEST反映（同期・background共通）                  |
-| `Flush`              | memtableのSSTable化、MANIFEST追記、WAL rotate                         |
-| `Recovery`           | 起動時のMANIFEST・SSTable・WAL復旧                                    |
-| `StorageEngine`      | LSMツリーの公開層。flush、WAL fsync、読み取り                         |
-| `CoordinatorStorage` | background compactionのストレージ操作を`VersionCoordinator`へ公開する |
-| `Backup`             | オンラインバックアップと検証付きリストア                              |
-
-`StorageEngineOpenOptions`はmemtable上限・compaction設定・削除延期に加え、
-圧縮方式・ブロックキャッシュ上限・同期バックエンド・background flush・
-compaction workerの周期/backoff/レート・L0 slowdown/stopしきい値をまとめる。
+`StorageEngineOpenOptions`はmemtable上限・compaction設定・削除延期に加え、圧縮方式・ブロックキャッシュ上限・同期バックエンド・background flush・compaction worker・L0 slowdown/stopしきい値をまとめる。
 `RowStoreOptions.EngineOptions`として`StorageEngine.openDatabaseWithOptions`へ渡す。
 
-#### 5. トランザクション
+#### L2 Transaction（`Transaction/`） — トランザクション
 
-| モジュール                | 役割                                                          |
-| ------------------------- | ------------------------------------------------------------- |
-| `Transactions`            | `Transaction`、`TransactionManager`、MVCC、snapshot、競合検出 |
-| `TransactionRegistration` | snapshot登録の種別とライフサイクル                            |
+| モジュール                | 役割                                                                            |
+| ------------------------- | ------------------------------------------------------------------------------- |
+| `ReadTracker`             | 読み取り足跡・競合キー・範囲境界                                                |
+| `KeyHistory`              | keyspace内のキー履歴（永続Treap）                                               |
+| `Transaction`             | 接続ローカルのtransaction（snapshot・バッファ・予約・savepoint）                |
+| `TransactionConflict`     | commit時の競合検出（write-write・範囲・読み取り依存・SERIALIZABLE）とエラー生成 |
+| `TransactionManager`      | commit順序・履歴GC・commit/abort                                                |
+| `TransactionRegistration` | snapshot登録の種別とリースの生存管理                                            |
 
-#### 6. 行ストア
+#### L3 Runtime（`Runtime/`） — DBロック
 
-| モジュール           | 役割                                                                               |
-| -------------------- | ---------------------------------------------------------------------------------- |
-| `RootRuntime`        | root単位の読み書きロックとDDL排他                                                  |
-| `ProcessLock`        | プロセス間排他                                                                     |
-| `VersionCoordinator` | Versionのpin/retireとbackground worker。ストレージ操作は`CoordinatorStorage`へ委譲 |
-| `RowStore`           | 論理keyspace、行/索引エントリの書き込み、走査、復旧                                |
+| モジュール    | 役割                                       |
+| ------------- | ------------------------------------------ |
+| `RootRuntime` | root単位の読み書きロックとSeqNo高水位      |
+| `ProcessLock` | 同一DBの二重オープンを防ぐプロセス間ロック |
 
-#### 7. SQL構文
+#### L4 SqlSyntax（`SqlSyntax/`） — SQL構文
 
-| モジュール     | 役割                       |
-| -------------- | -------------------------- |
-| `Ast`          | 構文木の型（式、文、DDL）  |
-| `Expr`         | 式の走査・書き換え・表示   |
-| `SubqueryKey`  | サブクエリの一意キー       |
-| `Lexer`        | 字句解析、予約語           |
-| `ParserShared` | パーサー共通状態とヘルパー |
-| `ParserExpr`   | 式とSELECT                 |
-| `ParserDml`    | INSERT/UPDATE/DELETE       |
-| `ParserDdl`    | CREATE/DROP/ALTER          |
-| `Parser`       | 文の分岐と公開API          |
+| モジュール                                   | 役割                                                               |
+| -------------------------------------------- | ------------------------------------------------------------------ |
+| `Ast` / `Expr`                               | SQL文・句・式の構文木と表示・走査                                  |
+| `SubqueryKey`                                | サブクエリの出現ごとの構文キー                                     |
+| `Lexer`                                      | 字句解析、予約語                                                   |
+| `ParserShared`                               | パーサー共通の字句ヘルパー                                         |
+| `ParserExpr`                                 | 式（Pratt + CPS）とSELECTの構文規則（CPS例外・800行以下）          |
+| `ParserDml` / `ParserDdlTypes` / `ParserDdl` | INSERT/UPDATE/DELETE、DDLの型・制約・REFERENCES、CREATE/DROP/ALTER |
+| `Parser`                                     | 文の分岐、トランザクション・メタデータ文、公開API                  |
 
-#### 8. スキーマ
+#### L5 Data（`Data/`） — スキーマ・カタログ・行ストア
 
-| モジュール    | 役割                                    |
-| ------------- | --------------------------------------- |
-| `TableSchema` | テーブル/索引スキーマ、主キー・索引位置 |
-| `Schema`      | クエリ出力スキーマ、列解決、`*`展開     |
+| モジュール                                                                                                  | 役割                                                                 |
+| ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `Keyspace`                                                                                                  | 物理keyspace名の生成と検証                                           |
+| `CoordinatorTypes` / `CoordinatorPins` / `CoordinatorInstall` / `CoordinatorWorkers` / `VersionCoordinator` | VersionCoordinatorの型、pin/採番、install、worker、公開状態          |
+| `RowStoreTypes` / `RowStoreOpen` / `RowStoreWrite` / `RowStoreScan` / `RowStore`                            | RowStoreの型、open/close、write/commit/flush、scan/clear、ファサード |
+| `TableSchema` / `Schema` / `RowKey`                                                                         | テーブル・索引スキーマ、出力スキーマ、主キー・索引キー               |
+| `CatalogTypes` / `CatalogSchemaCodec` / `CatalogStatsCodec` / `CatalogSerialization` / `Catalog`            | カタログ型、定義・統計の符号化、保存・読み込み                       |
 
-#### 9. 行キー
+#### L6 Eval（`Eval/`） — 式評価
 
-| モジュール | 役割                        |
-| ---------- | --------------------------- |
-| `RowKey`   | 行から主キー/索引キーを生成 |
+| モジュール    | 役割                                                     |
+| ------------- | -------------------------------------------------------- |
+| `Scalar`      | LIKE照合、スカラー関数、型変換                           |
+| `EvalPrepare` | `Prepared`、列解決・LIKEコンパイル・比較可能性の静的検査 |
+| `EvalValue`   | スカラー値の演算・比較・3値論理                          |
+| `Eval`        | CPS評価機と公開入口                                      |
+| `AggExpr`     | 集約式のスロット置換と正規化                             |
 
-#### 10. カタログ
+#### L7 Exec（`Exec/`） — 実行演算子・実行状態
 
-| モジュール             | 役割                                         |
-| ---------------------- | -------------------------------------------- |
-| `CatalogTypes`         | テーブル/索引定義、外部キー、統計型          |
-| `CatalogSerialization` | カタログの符号化・復号、式の往復、拡張suffix |
-| `Catalog`              | カタログの読み書き、統計、スキーマ変換       |
+| モジュール                                                                                                | 役割                                                                            |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `Op`（`.fsi`） / `SpillRun` / `Spill` / `ExtSort`                                                         | pull演算子、退避run、作業メモリ予算とパーティション、外部マージソート           |
+| `ValueSetStorage` / `ValueSet`                                                                            | IN値集合のストレージ（配列・ブロック索引・Bloom）と構築                         |
+| `RowDmlAccess` / `RowDmlPrimary` / `RowDmlIndex` / `RowDml`                                               | 行DMLの読み取り（索引アクセス・主キー・索引・公開ファサード）                   |
+| `JoinKeyCodec`                                                                                            | 結合キーの符号化・NULL判定・残差述語                                            |
+| `OpsJoinMerge` / `OpsJoinHashSpill` / `OpsJoinHash` / `OpsJoinNested` / `OpsJoinSemiAnti` / `OpsJoinMark` | 各結合演算子（ハッシュは退避と本体に分割。マーク結合は状態機械例外・800行以下） |
+| `OpsFilter` / `OpsProject` / `OpsSort` / `OpsDistinct` / `OpsSetOp`                                       | 葉演算子（`OpsFilter`/`OpsProject`は極小例外）・ソート・DISTINCT・集合演算      |
+| `AggregateState` / `OpsAggregate`                                                                         | 集約アキュムレータと退避、GROUP BY / HAVINGの実行                               |
+| `ExecContext`                                                                                             | 実行時の文脈（Catalog・Store・Transaction・統計・予算・scope）                  |
 
-#### 11. スカラー関数
+#### L8 Plan（`Plan/`） — 論理計画・計画構築・物理計画・実行
 
-| モジュール | 役割                                          |
-| ---------- | --------------------------------------------- |
-| `Scalar`   | LIKE照合、UPPER/LOWER/ROUNDなどのスカラー関数 |
+| モジュール                                                                                                                                                   | 役割                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| `Binder` / `Alias` / `Predicate`                                                                                                                             | 列参照の修飾、別名解決、述語の平坦化                                              |
+| `Logical`                                                                                                                                                    | 論理代数のノードと計画情報                                                        |
+| `CostModel` / `CostPredicate` / `CostJoin` / `CostSelectivity` / `CostRows`                                                                                  | 見積りの共有部品、述語・結合・WHERE選択性、行数見積り                             |
+| `ScanBounds` / `ScanMethod` / `ScanPlanner`                                                                                                                  | 走査境界・索引キー、走査方法の選択、テーブル束縛                                  |
+| `JoinStrategy` / `JoinOrder` / `JoinOrderBushy`                                                                                                              | 結合アルゴリズム、貪欲法とSelinger DP、bushy結合順                                |
+| `JoinBuildSort` / `JoinBuildOrdered` / `JoinItem` / `JoinBuild` / `JoinBuildTypes` / `JoinBuildStep` / `JoinBuildOrder` / `JoinBuildBushy` / `JoinBuildPlan` | 結合計画の材料、順序走査・ON昇格・区間計画・bushy・統合                           |
+| `PlanBuilderPredicates` / `PlanBuilderAggregate` / `PlanBuilderEndpoint` / `PlanBuilderOrder` / `PlanBuilderSelect` / `PlanBuilder`                          | 述語・集約・端点走査・並び・SELECT句の構築と入口                                  |
+| `OutputSchema` / `ScanNeeds` / `JoinPlan`                                                                                                                    | 出力スキーマ、列マスクの後方伝播、結合実行計画                                    |
+| `DecorrelateTypes` / `DecorrelateSemi` / `DecorrelateScalar` / `DecorrelateMark` / `Decorrelate`                                                             | 相関サブクエリのメタデータと結合への書き換え                                      |
+| `PlanExecScan` / `PlanExecJoin` / `PlanExecJoinFrames` / `PlanExec`                                                                                          | 走査・結合のOp組み立て、実行フレーム、実行状態機械（`PlanExec`は例外・800行以下） |
+| `PlanScope` / `PlanCorrelated` / `PlanSetOp` / `PlanSubquery` / `PlanSources` / `Plan`                                                                       | 外側スコープ、相関実行、集合演算、サブクエリ、FROM/JOIN解決、計画入口             |
+| `PlanExplainNode` / `PlanExplain`                                                                                                                            | EXPLAINのノード表記と、コスト・実測値の付加                                       |
 
-#### 12. 式評価
+#### L9 Statement（`Statement/`） — 文実行・統計・DML・DDL・エンジン
 
-| モジュール    | 役割                                                        |
-| ------------- | ----------------------------------------------------------- |
-| `EvalPrepare` | `Prepared`、列解決・LIKEコンパイル、比較可能性の静的検査    |
-| `EvalValue`   | 算術・比較・3値論理・単項/二項・BETWEEN/IN/LIKEの値ヘルパー |
-| `Eval`        | CPS評価機と公開入口。`EvalPrepare` / `EvalValue` を再公開   |
+| モジュール                                                                                   | 役割                                                                     |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `TxnState` / `ExecState`                                                                     | 確定状態・接続ローカルtransaction、実行結果・上限・実行状態              |
+| `ForeignKeyDef` / `ForeignKeyCheck` / `ForeignKey`                                           | 外部キー定義、子行・親削除検査、公開ファサード                           |
+| `DmlWriteGuards` / `InsertValues` / `InsertUnique` / `InsertConflict` / `DmlOpsInsert`       | DML共通検査、INSERT準備、UNIQUE検査、ON CONFLICT、公開ファサード         |
+| `DmlOpsUpdate` / `DmlOpsDelete` / `DmlCandidateScan`                                         | UPDATE、DELETE、候補行選択                                               |
+| `StatsMath` / `StatsSampling` / `StatsCollector` / `StatsApply` / `AnalyzeResult`            | 統計計算、ANALYZE標本、収集・集計、カタログ適用、表示行                  |
+| `DropCleanup` / `DdlDefault` / `DdlStorageName` / `DdlTable` / `DdlIndex`                    | DROP後始末、既定値、物理名、TABLE/INDEXのDDL                             |
+| `DdlAlterColumn` / `DdlAlterRename` / `DdlAlter`                                             | ALTER TABLEの列操作、RENAME、振り分け                                    |
+| `EngineMeta` / `EngineSelect` / `EnginePlanCache` / `EngineDml` / `EngineExplain` / `Engine` | メタデータ、SELECT実行と計画、計画キャッシュ、DML、EXPLAIN、文実行の入口 |
 
-#### 13. 実行演算子
+#### L10 Host（`Host/`） — 接続・ホスト
 
-| モジュール        | 役割                                           |
-| ----------------- | ---------------------------------------------- |
-| `Op`              | pull演算子の不変型と基本操作                   |
-| `SpillRun`        | 退避runの読み書き、パーティション              |
-| `Spill`           | 作業メモリ予算、`RowSpool`、パーティション分割 |
-| `ExtSort`         | 外部マージソート                               |
-| `ValueSet`        | INサブクエリの値集合。メモリ配列と退避ファイル |
-| `OpsJoinShared`   | 結合キーの正規化符号化と共通ユーティリティ     |
-| `OpsJoinMerge`    | マージ結合                                     |
-| `OpsJoinHash`     | ハッシュ結合                                   |
-| `OpsJoinNested`   | 入れ子ループ結合                               |
-| `OpsJoinSemiAnti` | セミ/アンチ結合                                |
-| `OpsJoinMark`     | マーク結合                                     |
-| `AggExpr`         | 集約式のスロット置換と正規化                   |
-| `OpsFilter`       | 述語フィルタ                                   |
-| `OpsProject`      | 射影                                           |
-| `OpsSort`         | ソート                                         |
-| `OpsDistinct`     | DISTINCT                                       |
-| `OpsSetOp`        | 集合演算                                       |
-| `OpsAggregate`    | 集約                                           |
+| モジュール                                                            | 役割                                                                          |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `CommitDurability` / `Backup`                                         | グループfsync、オンラインバックアップ                                         |
+| `HostTypes`                                                           | ライフサイクル・commit結果・commit要求・診断型                                |
+| `HostRuntime`                                                         | ゲート・ライフサイクル・queue・カウンタ・WALグループfsyncの共有状態と低層操作 |
+| `HostSnapshot`                                                        | 読み取りsnapshot・Version pin・lease・再試行                                  |
+| `HostCommit`                                                          | BEGIN / COMMIT / ROLLBACKとgroup commit（キュー・leader・batch適用）          |
+| `HostDdl`                                                             | DDLの待機バリア・実行とANALYZEの二相実行                                      |
+| `HostMaintenance`                                                     | flush・backup・closeとWAL同期・transaction中断・回復                          |
+| `DatabaseHost`                                                        | クラス殻と公開メンバの委譲、開くための静的関数                                |
+| `SessionOptions`（`.fsi`） / `RowReader`（`.fsi`）                    | 接続設定と結果リーダー（公開型）                                              |
+| `SessionTypes` / `SessionHelpers` / `SessionExec` / `SessionServices` | 接続の実行状態、純粋ヘルパー、実行ループ、診断・flush・verify                 |
+| `Session`（`.fsi`） / `SessionPool`                                   | 公開エントリポイント（クラス殻と委譲）、接続プール                            |
 
-#### 14. DML
-
-| モジュール     | 役割                                                                   |
-| -------------- | ---------------------------------------------------------------------- |
-| `RowDml`       | 行と索引エントリを`Transaction`へ積む低層プリミティブ。txn overlay走査 |
-| `ForeignKey`   | 外部キー検査                                                           |
-| `ExecContext`  | 実行コンテキスト（store/catalog/txn/schema/budget/scope）              |
-| `DmlOpsShared` | DML共通。`UniqueGuard`、マスク、scatter                                |
-| `DmlOpsInsert` | INSERT                                                                 |
-| `DmlOpsUpdate` | UPDATE                                                                 |
-| `DmlOpsDelete` | DELETE                                                                 |
-
-#### 15. 論理計画
-
-| モジュール        | 役割                               |
-| ----------------- | ---------------------------------- |
-| `Binder`          | 列参照の修飾・解決                 |
-| `Logical`         | 論理代数のノード                   |
-| `CostModel`       | 見積りの定数・型・共有プリミティブ |
-| `CostSelectivity` | 結合・述語・WHEREの選択性推定      |
-| `CostRows`        | 走査・論理木の行数見積り           |
-| `ScanPlanner`     | テーブル束縛・走査方法・走査順     |
-| `JoinStrategy`    | 結合キー・結合アルゴリズム         |
-| `JoinOrder`       | Selinger DP・貪欲・bushyの結合順   |
-
-#### 16. 計画構築
-
-| モジュール              | 役割                                                                                |
-| ----------------------- | ----------------------------------------------------------------------------------- |
-| `JoinBuild`             | 結合計画の材料（`SourceBinding`、`BushyEnv`、`joinItem`、`buildJoin`、`foldBushy`） |
-| `JoinBuildTypes`        | 結合構築の型                                                                        |
-| `JoinBuildStep`         | 結合の昇格と区間処理                                                                |
-| `JoinBuildOrder`        | 結合順の適用                                                                        |
-| `JoinBuildBushy`        | bushy木の構築                                                                       |
-| `JoinBuildPlan`         | 結合計画の組み立て                                                                  |
-| `PlanBuilderPredicates` | 述語分類と統計参照                                                                  |
-| `PlanBuilderSelect`     | SELECT句・集約・並びの構築                                                          |
-| `PlanBuilder`           | 論理計画の入口                                                                      |
-
-#### 17. 物理計画
-
-| モジュール     | 役割                                     |
-| -------------- | ---------------------------------------- |
-| `OutputSchema` | 論理木の出力スキーマとメモ               |
-| `ScanNeeds`    | 後方伝播の列マスク                       |
-| `JoinPlan`     | 結合フレーム型、build側、セミ/アンチ計画 |
-
-#### 18. 相関解除
-
-| モジュール          | 役割                               |
-| ------------------- | ---------------------------------- |
-| `DecorrelateShared` | 相関解除の共通型・判定             |
-| `DecorrelateSemi`   | EXISTS/INをセミ結合へ              |
-| `DecorrelateScalar` | スカラー集約をLeftJoin+Aggregateへ |
-| `DecorrelateMark`   | SELECT句・OR配下をマーク結合へ     |
-| `Decorrelate`       | 相関解除の入口と木の書き換え       |
-
-#### 19. 物理実行
-
-| モジュール            | 役割                                                |
-| --------------------- | --------------------------------------------------- |
-| `OptimizerJoinExec`   | 結合実行（nested/hash/merge/index/semi/mark）       |
-| `OptimizerJoinFrames` | 結合フレームの組み立て                              |
-| `OptimizerExec`       | 論理木からOpへの実行状態機械。EXPLAIN ANALYZEの計数 |
-
-#### 20. 計画仕上げ
-
-| モジュール       | 役割                                             |
-| ---------------- | ------------------------------------------------ |
-| `PlanScope`      | 外側スコープ                                     |
-| `PlanCorrelated` | 相関サブクエリの実行・メモ化・`ValueSet`         |
-| `PlanSetOp`      | 集合演算の計画                                   |
-| `Plan`           | SELECT/DMLの計画入口。派生テーブルと文の組み立て |
-| `PlanExplain`    | EXPLAIN/EXPLAIN ANALYZEの表示                    |
-
-#### 21. 実行状態
-
-| モジュール         | 役割                                                |
-| ------------------ | --------------------------------------------------- |
-| `DmlCandidateScan` | UPDATE/DELETEの候補走査と相関絞り込み               |
-| `ExecState`        | 実行結果・上限・実行状態・commit/rollbackの状態遷移 |
-
-#### 22. 統計
-
-| モジュール       | 役割                                 |
-| ---------------- | ------------------------------------ |
-| `StatsCollector` | ANALYZEの収集・適用と`AnalyzeResult` |
-
-#### 23. DDL
-
-| モジュール       | 役割                        |
-| ---------------- | --------------------------- |
-| `DropCleanup`    | DROP後始末ジャーナル        |
-| `DdlDefault`     | DEFAULT値の検証と永続化     |
-| `DdlStorageName` | 物理keyspace名の一意割当    |
-| `DdlTable`       | CREATE/DROP TABLE           |
-| `DdlIndex`       | CREATE/DROP INDEXとbackfill |
-| `DdlAlter`       | ALTER TABLE/INDEX           |
-
-#### 24. エンジン
-
-| モジュール   | 役割                                                 |
-| ------------ | ---------------------------------------------------- |
-| `EngineMeta` | SHOW TABLES/INDEXES、DESCRIBE、SHOW CREATE TABLE     |
-| `Engine`     | 文実行の入口。SELECT/DML/DDLの振り分けと結果の材料化 |
-
-#### 25. ホスト
-
-| モジュール         | 役割                                                           |
-| ------------------ | -------------------------------------------------------------- |
-| `CommitDurability` | グループコミットfsync。実fsyncは`IStorageEngine.SyncWal`へ委譲 |
-| `DatabaseHost`     | store/catalog/transactionの共有、writeGate、snapshot取得       |
-
-#### 26. 接続
-
-| モジュール    | 役割                                                   |
-| ------------- | ------------------------------------------------------ |
-| `Session`     | 接続ローカルのtransaction、SELECT/Execute、`RowReader` |
-| `SessionPool` | 接続プールと共有hostのライフサイクル                   |
+`DatabaseHost`の可変状態は`HostRuntime`、`Session`の接続ローカル状態は`SessionRuntime`に集約する。
+ゲートの取得順は`WriteGate` → `CommitGate` → `ManagerGate` → `RootRuntime` → `StateGate`に固定する。
 
 ### F#コンパイル順
 
@@ -453,7 +345,7 @@ SQL処理は次のパイプラインで進む。
 
 ```text
 Ast -> Expr -> Lexer -> ParserExpr -> ParserDml / ParserDdl -> Parser -> Binder
-    -> ScanPlanner / JoinStrategy -> JoinOrder -> PlanBuilder -> Plan -> OptimizerExec
+    -> ScanPlanner / JoinStrategy -> JoinOrder -> PlanBuilder -> Plan -> PlanExec
 ```
 
 ### 3.1 Lexer
@@ -624,7 +516,7 @@ flowchart LR
     AST["AST"] --> BIND["Binder: 名前束縛"]
     BIND --> LOGICAL["PlanBuilder: 論理代数"]
     LOGICAL --> ORDER["JoinOrder: INNER区間の結合順"]
-    ORDER --> PHYSICAL["ScanPlanner / JoinStrategy / OptimizerExec: 走査と結合"]
+    ORDER --> PHYSICAL["ScanPlanner / JoinStrategy / PlanExec: 走査と結合"]
     PHYSICAL --> OP["Op"]
 ```
 
@@ -636,7 +528,7 @@ flowchart LR
 3. `ScanPlanner.chooseScanMethod`が主キー・索引・範囲走査を選択する。
 4. `PlanBuilder.buildLogicalWith`が論理代数を組み立て、
    INNER区間は`JoinOrder`が並べ替える。
-5. `OptimizerExec.exec`が論理代数を`Op`へ変換する。
+5. `PlanExec.exec`が論理代数を`Op`へ変換する。
 
 #### サブクエリ
 
@@ -793,7 +685,7 @@ WHERE述語の配置は参照範囲で決まる。
 
 非被覆索引のヒット行は主キーlookupで値を取得する。
 `Logical.Filter`のconjunctのうち索引列と主キーだけを参照するものは
-`OptimizerJoinExec.execIndexScan`がfetchの前に適用し、捨てられる行のlookupを避ける。
+`PlanExecScan.execIndexScan`がfetchの前に適用し、捨てられる行のlookupを避ける。
 DMLの候補走査（`Engine.indexCandidateScan`）も同じ規則を使う。
 
 `IN`リストの各キーは独立した等値引きの`Op`を作り、`Op.append`で連結する
@@ -804,7 +696,7 @@ DMLの候補走査（`Engine.indexCandidateScan`）も同じ規則を使う。
 
 `GROUP BY`の列が`ORDER BY`の先頭（昇順）と一致し`LIMIT`があるときは、
 `PlanBuilderSelect.orderedScanFor`が`GROUP BY`列を先頭とする主キー/索引の全走査へ差し替え、`Sort`を省略する。
-実行側の`OptimizerExec`は子の走査順がグループキー順なら
+実行側の`PlanExec`は子の走査順がグループキー順なら
 `OpsAggregate.aggregateOrdered`（隣接キーの比較だけでストリーミング集約）を選ぶ。
 同一キーの行は継続内の`while`ループで畳み込み、再帰でスタックを伸ばさない。
 `DISTINCT`も子の走査順が全列順なら`OpsDistinct.distinctOrdered`を使う。
@@ -998,7 +890,7 @@ COMMITしたDMLが触った行数は`TableStats.Changes`に積む。
 `SessionOptions.AutoAnalyzeMinChanges`（既定1000）以上で行数の20%以上が変わったテーブルは、
 DML/COMMITの後に1テーブルだけ`ANALYZE SAMPLE 10000`を自動実行する
 （失敗や`OnAnalyzeProgress`の例外があっても文は成功のまま。ライブラリAPIの`Commit()`も対象）。
-自動実行は`Session.writeGate`の外で走るが、接続ローカルの`TxnState`は書き換えない。
+自動実行は`SessionRuntime.WriteGate`の外で走るが、接続ローカルの`TxnState`は書き換えない。
 ANALYZE開始時に捕捉した状態を書き戻すと、走査中に同じ接続で始まったBEGINやCOMMIT、Closeを上書きしてしまう。
 同じ接続の複数スレッドが同時に開始しないよう、`Session`の実行中フラグで1本化する（統計は冪等なので二重走査を避けるだけ）。
 
@@ -1012,8 +904,8 @@ ANALYZE開始時に捕捉した状態を書き戻すと、走査中に同じ接�
   （同じ表の別行を更新する2つのtransactionが偽の競合にならないようにする）。
   commitは書き込みロックで直列なので、統計は最新カタログへ畳み込めば正しい。
 - `ANALYZE`は二相で実行する。
-  1. 読み取りsnapshot上で統計を収集する（ホストの`writeGate`を取らない。書き込みとDDLは並行できる）。
-  2. 最新カタログへ統計を適用する（短い`writeGate`）。
+  1. 読み取りsnapshot上で統計を収集する（ホストの`WriteGate`を取らない。書き込みとDDLは並行できる）。
+  2. 最新カタログへ統計を適用する（短い`WriteGate`）。
      収集の間にテーブルが消えた、または列が変わった統計は適用しない。
      `Changes`は収集開始後のcommit分だけを残し（収集を始めたカタログとの差分）、
      収集前の未反映行数は0に戻す。
@@ -1068,7 +960,7 @@ ANALYZE開始時に捕捉した状態を書き戻すと、走査中に同じ接�
 - 複数索引の選択はprefix NDVが小さい索引を優先する。
 - `JoinBuildOrder`は左深木を基本に組み立てる（`Bushy`のときは1段の分割木）。
   `Logical.Join`の右は結合の部分木も許容し、
-  `OptimizerJoinFrames`は`OutputSchema.outputOf`で部分木の出力スキーマを作業リストで求め、
+  `PlanExecJoinFrames`は`OutputSchema.outputOf`で部分木の出力スキーマを作業リストで求め、
   INLを無効化して実行する（bushyの土台）。
 
 コストの単位は時間ではなく行訪問数である。
@@ -1117,7 +1009,7 @@ INLは左行数 × probe単価（一意0.5 / 非一意0.8）と出力行数で�
 
 `EXPLAIN ANALYZE`は`ExecContext.RowCounts`（ノード参照→出力行数）と
 `ExecContext.RowTimes`（ノード参照→`Stopwatch`のタイマー値）を有効にし、
-`OptimizerExec.countOutput`が`Scan`と`Join`の`Op`を数える・計時する。
+`PlanExec.countOutput`が`Scan`と`Join`の`Op`を数える・計時する。
 `RowTimes`は`Op.next`1回分の時間をノードごとに積む包括時間で、
 `EXPLAIN ANALYZE`の`elapsed=`として出る。
 通常の実行では`RowCounts = None`なので包まない。
@@ -1161,10 +1053,10 @@ JOINを並べ替えても`SELECT *`の列順はFROM順を保つ。
 
 - `ScanNeeds`（各`Logical.Scan`の列マスク）と
   `JoinPlans`（各`Logical.Join`のアルゴリズム・結合キー・build側）を
-  `OptimizerExec.prepareContext`が計画時に1回だけ求める。
-- `OptimizerExec.exec`は空なら求める（通常の1回実行の経路）。
+  `PlanExec.prepareContext`が計画時に1回だけ求める。
+- `PlanExec.exec`は空なら求める（通常の1回実行の経路）。
   `Engine.prepareSelect`は計画時に埋めるので、
-  `OptimizerExec.exec`を繰り返しても再計算しない。
+  `PlanExec.exec`を繰り返しても再計算しない。
 - `JoinPlans`は`Logical`ノードの参照をキーにした`obj`辞書として持つ
   （`JoinFrame`は`JoinPlan`の内部型で、`ExecContext`より後にコンパイルされるため）。
 
@@ -1206,7 +1098,7 @@ F#の`seq { }`は列挙子を内部状態として持つため使わず、
 
 クエリのキャンセルは協調的に行う。
 トークンは`ResultLimits.Cancel`から`ExecContext.Cancel`へ渡り、
-走査を組み立てる`OptimizerJoinExec.execScan`と`DmlCandidateScan`が
+走査を組み立てる`PlanExecScan.execScan`と`DmlCandidateScan`が
 `Op.cancellable`で包む。
 
 - 確認は走査が行を返すたびに一定間隔（1024行）で行う。
@@ -1234,7 +1126,7 @@ INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時�
   検査は行を書いた後の状態で行うので、自分自身を参照する行を挿入できる
   （同一文の後続行はまだ見えない）。
 - 親の削除検査は`ForeignKey.prepareParentDeleteChecks`で準備する。
-- INSERTのUNIQUE検査は文の開始時に`DmlOpsShared.UniqueGuard`を1つ作る。
+- INSERTのUNIQUE検査は文の開始時に`DmlWriteGuards.UniqueGuard`を1つ作る。
   `BaseSlots`は文開始時の索引スロットを1回だけ`Transaction.slotsOf`で変換したもので、
   行ごとの`Map.toList`＋再ソート（`O(txn log txn)`）を避ける。
   `Added`は文内で確定した「UNIQUEキー→主キー」の不変`Map`で、後続行との重複を`O(log n)`で見つける。
@@ -1249,12 +1141,12 @@ INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時�
 - UPDATEとDELETEは対象行を溜め込むメモリをtransactionの上限（`Transaction.LimitBytes`）へ計上する。
   DELETEはFKの親検査を1回にまとめるため候補を全件揃えてから消すので、収集の段階で上限を検査する。
   超過時は対象を書き込む前に`CapacityError`を返す。
-- `CHECK`制約は`DmlOpsShared.checkConstraints`が行の書き込み前に評価する。
+- `CHECK`制約は`DmlWriteGuards.checkConstraints`が行の書き込み前に評価する。
   `FALSE`のときだけ`ConstraintViolation`にし、`TRUE`とUNKNOWNは通す。
   式と名前は`TableDefinition.Checks`から引く。
 - 列の型引数（`DECIMAL(p, s)`）は`SqlValue.coerce`の後で`TableSchema.checkTypeArguments`が検査する。
   丸めはせず、精度超過・位取り超過は`ConstraintViolation`にする。
-- `IDENTITY`列は省略時に`DmlOpsInsert.fillIdentityValues`が採番する。
+- `IDENTITY`列は省略時に`InsertValues.fillIdentityValues`が採番する。
   行ごとに、同じtransaction内の既存行の最大値に増分を足した値を入れる。
   明示値がある列はそのまま使う。
 - `RETURNING`は文の実行前の行を`Engine.returningBeforeRows`で取り、
@@ -1262,7 +1154,7 @@ INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時�
   INSERTは新しい主キーまたは内容が変わった行、UPDATEは更新後も残る変更対象の主キー（更新後行）、DELETEは実行前の行を評価する。
   式は変更後の行に対して`Eval.evalWith`で評価する。
   `RETURNING`が無い文では事前走査をしない。
-- `ON CONFLICT`付きのINSERTは衝突有無をtxnの状態から調べる（`DmlOpsInsert.insertRowConflict`）。
+- `ON CONFLICT`付きのINSERTは衝突有無をtxnの状態から調べる（`InsertConflict.insertRowConflict`）。
   主キー・UNIQUE索引の順に衝突行を探し、`DO NOTHING`は行をスキップ（影響行数0）、
   `DO UPDATE`は衝突した既存行を代入式で更新する（影響行数1）。
   対象列を指定した場合はその主キー/UNIQUE制約の衝突だけを扱い、他の制約の衝突は通常の違反になる。
@@ -1375,7 +1267,7 @@ JOINのONは並べ替え用の解析で修飾に失敗しても述語を落と�
 
 相関サブクエリの外側行は、式を評価する演算子の行（結合順を並べ替えた物理順）ではなく
 クエリの入力スキーマ（FROM順）へ詰め替えて渡す
-（`OptimizerJoinExec.rowRemap` / `adaptCorrelated`）。
+（`PlanExecJoin.rowRemap` / `adaptCorrelated`）。
 結合順を変えても外側参照が別の列を読まない。
 詰め替えは相関サブクエリを含む式にだけ行い、含まない式では行を複製しない。
 外側行に存在しない列（結合途中の行から後続テーブルを参照した場合）は`SqlValue.Unloaded`で埋め、
@@ -1575,7 +1467,7 @@ UNIQUEの更新後検査も、一致行を全件配列化せず先頭の更新�
 
 ## 7. トランザクション
 
-`Transactions`は採番、可視性、競合検出を担当する。
+トランザクション層（`Transaction` / `TransactionManager` / `TransactionConflict`）は採番、可視性、競合検出を担当する。
 
 ### 7.1採番
 
@@ -1598,7 +1490,7 @@ COMMIT時にtransaction内の各エントリへ順番にSeqNoを割り当て、
 engineの`NextSeqNo`、`RootRuntime.SeqNoHighWater`（書込みに成功した最大SeqNo）、
 公開済みVersionのファイルが持つ`MaxSeqNo`の最大値を取る。
 失敗したDDLのチャンクはflushでディスクに書かれるが、ホストのManagerはtransactionの状態を保存しない。
-エラー時に`DatabaseHost.runUnderWriteGate`が`TransactionManager.synchronize`で高水位だけ同期して公開する。
+エラー時に`HostRuntime.runUnderWriteGate`が`TransactionManager.synchronize`で高水位だけ同期して公開する。
 同期しないと読み取りsnapshotの再取得が「捕捉より後のcommit」を検出し続けて前進できなくなる。
 書込み済みのSeqNoを高水位に含めないと、次のcommitがそれを再利用し、
 索引エントリやtombstoneと衝突する。
@@ -1713,7 +1605,7 @@ fsync自体は`IStorageEngine.SyncWal`に委譲する。
 ディスクエンジンは`Wal.sync dir position`を呼び、WALを持たないエンジンは`Ok()`を返す。
 
 DDL（カタログ保存・backfill・DROP後の消去）もdeferred書き込みにし、
-`DatabaseHost.serialized`がWAL位置ごとに1回だけfsyncする。
+`HostRuntime.serialized`がWAL位置ごとに1回だけfsyncする。
 カタログ保存が独自にfsyncすると同じ位置を再fsyncするため、
 `Catalog.saveWith`の`deferDurability`はホスト経由ではtrueにする。
 
@@ -1734,7 +1626,7 @@ WAL追記が失敗した場合、engineの状態は進めない。
 同じtransactionを再COMMITできる。
 
 WAL追記が成功してもfsyncが失敗した場合、commitは適用済みだが永続化は保証されない。
-`DatabaseHost.serialized`はrunの結果を捨てずに`(値, 永続化エラー)`として返し、
+`HostRuntime.serialized`はrunの結果を捨てずに`(値, 永続化エラー)`として返し、
 `Commit`は`CommitOutcome.CommittedUnsynced`へ変換する。
 `Session`は接続をtransaction外へ進めてからエラーを返す
 （適用済みを捨ててErrorだけ返すと、接続ローカルが「transaction中」のままhostと分断する）。
@@ -1772,11 +1664,11 @@ BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たな�
 - `SessionOptions.MaxSnapshotAge`が0以上なら、明示transactionの
   `LastCommitSeqNo - Snapshot.SeqNo`が上限を超えたとき、
   閉じる文（COMMIT / ROLLBACK）以外は`CapacityError`になる。
-  検査は`Session.runExclusiveLoop`の文境界で行い、`ROLLBACK`は常に受け付ける。
+  検査は`SessionExec.runExclusiveLoop`の文境界で行い、`ROLLBACK`は常に受け付ける。
 - BEGIN以降のSELECT / DMLは接続ローカルの`TxnState`だけを更新し、
-  ホストの`writeGate`を取らない（他の接続の書き込みを待たない）。
+  ホストの`WriteGate`を取らない（他の接続の書き込みを待たない）。
 - autocommit DMLは暗黙transactionで文全体を実行し、競合時は文全体を再試行する。
-  文の実行はホストの`writeGate`を取らず、BEGINとCOMMITだけがgateを通る。
+  文の実行はホストの`WriteGate`を取らず、BEGINとCOMMITだけがgateを通る。
   条件と担保は[`invariants.md`](invariants.md)のINV-83を参照する。
 - COMMITがwrite-write競合または書き込みバッファの上限超過で失敗した場合は
   transactionをabortして接続をtransaction外へ戻す
@@ -1795,14 +1687,14 @@ BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たな�
 読み取りは不変snapshotを掴むだけなのでロックを取らない。
 autocommit DMLは文の実行をホストのgateの外で行い、BEGIN/COMMITだけを短く直列化する。
 
-| レイヤー       | 制御                                                                                                                                                                     |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 不変レコード   | snapshot参照はロック不要                                                                                                                                                 |
-| `Session`      | transaction状態と読み取り数を接続ごとに管理                                                                                                                              |
-| `DatabaseHost` | `managerGate`でBEGIN・ROLLBACK、`commitGate`でcommitバッチ（最大64件のグループコミット）、`writeGate`でDDL・Close・Backup・Flushを直列化。DDLは書き込みtransactionを待つ |
-| `RootRuntime`  | DDLの排他と、書き込み・BEGINの共有ロック（読み取りは取らない）。snapshot登録とGC境界を管理                                                                               |
-| MVCC           | snapshot可視性と競合検査                                                                                                                                                 |
-| keyspace       | 論理空間を接頭辞で分離                                                                                                                                                   |
+| レイヤー      | 制御                                                                                                                                                                     |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 不変レコード  | snapshot参照はロック不要                                                                                                                                                 |
+| `Session`     | transaction状態と読み取り数を接続ごとに管理                                                                                                                              |
+| `HostRuntime` | `ManagerGate`でBEGIN・ROLLBACK、`CommitGate`でcommitバッチ（最大64件のグループコミット）、`WriteGate`でDDL・Close・Backup・Flushを直列化。DDLは書き込みtransactionを待つ |
+| `RootRuntime` | DDLの排他と、書き込み・BEGINの共有ロック（読み取りは取らない）。snapshot登録とGC境界を管理                                                                               |
+| MVCC          | snapshot可視性と競合検査                                                                                                                                                 |
+| keyspace      | 論理空間を接頭辞で分離                                                                                                                                                   |
 
 SELECTだけのバッチは接続間で並行実行できる。
 明示transaction内のSELECT / DMLも、autocommit DMLの文実行も、
@@ -1811,38 +1703,40 @@ SELECTだけのバッチは接続間で並行実行できる。
 共有するManagerを進めないため、他の接続の書き込みを待つ必要がない。
 
 ロックは用途ごとに分ける。
+`HostRuntime`がホスト共有の`StateGate` / `WriteGate` / `CommitGate` / `ManagerGate` / `DdlGate`を持ち、
+`SessionRuntime`が接続ごとの`StateGate` / `WriteGate`を持つ。
 
-- `managerGate`: `TransactionManager`を変更するBEGIN・ROLLBACK・commit leaderの検証と採番を直列化する。
-- `commitGate`: commitバッチの実行を直列化する。DDL・Close・Backup・Flushは`writeGate`の後でこのgateも取る。
-- `writeGate`: DDL・Close・Backup・Flushなどの保守操作を直列化する。
-- `stateGate`: ライフサイクル・readers・ddlPending・publishGenerationを短く保護する。
+- `ManagerGate`: `TransactionManager`を変更するBEGIN・ROLLBACK・commit leaderの検証と採番を直列化する。
+- `CommitGate`: commitバッチの実行を直列化する。DDL・Close・Backup・Flushは`WriteGate`の後でこのgateも取る。
+- `WriteGate`: DDL・Close・Backup・Flushなどの保守操作を直列化する。`SessionRuntime.WriteGate`は接続内の書き込み・transaction操作・Closeを直列化する。
+- `StateGate`: ライフサイクル・Readers・DdlPending・PublishGenerationを短く保護する。`SessionRuntime.StateGate`は接続ローカルの状態とreader数を保護する。
 
-取得順序は`writeGate` → `commitGate` → `managerGate` → `RootRuntime` → `stateGate`に固定する
-（commit leaderは`commitGate` → `managerGate` → `RootRuntime` → `stateGate`）。
-readerは`stateGate`だけを取り、その中で`RootRuntime`や`commitGate`を取らない。
-`Close` / `Backup`の捕捉は`writeGate` → `commitGate` → `managerGate` → `stateGate`の順で行う。
+取得順序は`WriteGate` → `CommitGate` → `ManagerGate` → `RootRuntime` → `StateGate`に固定する
+（commit leaderは`CommitGate` → `ManagerGate` → `RootRuntime` → `StateGate`）。
+readerは`StateGate`だけを取り、その中で`RootRuntime`や`CommitGate`を取らない。
+`Close` / `Backup`の捕捉は`WriteGate` → `CommitGate` → `ManagerGate` → `StateGate`の順で行う。
 WALのfsync待ちやL0 backpressureの待機はgateの外で行い、ほかの接続を止めない。
 
-autocommit DMLのBEGINは`managerGate`、COMMITは`commitQueue`で待機し、先頭のleaderが最大`CommitGroupMax`（64）件をまとめてグループコミットする。
-明示transactionのBEGIN・ROLLBACKも`managerGate`、COMMITも同じcommit queueを通る。
-DDL・Close・Backup・Flushは`writeGate`と`commitGate`で直列化する。
+autocommit DMLのBEGINは`ManagerGate`、COMMITは`CommitQueue`で待機し、先頭のleaderが最大`CommitGroupMax`（64）件をまとめてグループコミットする。
+明示transactionのBEGIN・ROLLBACKも`ManagerGate`、COMMITも同じcommit queueを通る。
+DDL・Close・Backup・Flushは`WriteGate`と`CommitGate`で直列化する。
 長い`UPDATE` / `DELETE`の走査はgateの外で進むため、他の接続の書き込みを止めない。
 
 読み取り時はcommitted stateの捕捉とVersion pinを取得する。
-捕捉は`stateGate`内で行い、同じcritical sectionで`SnapshotRegistry`へ捕捉SeqNoの`Statement`登録も行う（`DatabaseHost.enterRead`）。
+捕捉は`StateGate`内で行い、同じcritical sectionで`SnapshotRegistry`へ捕捉SeqNoの`Statement`登録も行う（`HostSnapshot.enterRead`）。
 登録が捕捉より先に確定するため、その後のcommitやcompactionはGC境界を捕捉SeqNo以下に保ち、間に必要な版が回収されない。
 捕捉後に公開されたcommitを検出するため、pin後にホストの`Current.LastCommitSeqNo`（hostが無い同期engineでは`PublishedState.LastCommitSeqNo`）が捕捉SeqNoを超えていれば、
 登録とleaseを解放してcommitted stateを取り直す。
 `ActiveSnapshot`は新しい登録で下がる（非単調）ため境界比較には使わず、単調増加の`LastCommitSeqNo`で判定する。
 高頻度のcommitで再取得が繰り返される場合は、上限（8回）で打ち切って
-`stateGate`で公開世代（`publishGeneration`）が進むのを待ち、hookなしで再捕捉する。
-`writeGate`も`commitGate`も取らないので書き込みを止めない。
+`StateGate`で公開世代（`PublishGeneration`）が進むのを待ち、hookなしで再捕捉する。
+`WriteGate`も`CommitGate`も取らないので書き込みを止めない。
 待機は`SnapshotRetryWaitMs`（50ミリ秒）で打ち切り、直前のcommitで世代が進んでいれば即座に再捕捉する
 （無制限に`Thread.Yield`を回すと高頻度commit下でCPUを浪費する）。
 明示transaction内の文はBEGIN時の登録を共有するため、文ごとの登録はせずVersion pinだけを取る（`acquireForTxn`）。
 
 `DatabaseHost`は読み取りleaseの数を数え、`Close`は0になるまで待ってからストアを閉じる。
-接続ごとの`Session.readers`は自分の読み取りしか見ないため、
+接続ごとの`SessionRuntime.Readers`は自分の読み取りしか見ないため、
 他の接続が読み取り中に`SessionPool.Close` / `DatabaseHost.Close`を呼んでも
 走査中のSSTableが消えないようにする。
 
@@ -1852,17 +1746,17 @@ CREATE INDEXはテーブルを走査して索引エントリを作る。
 backfill中に通常の書き込みが入ると索引の追加漏れや削除漏れが起きるため、
 DDLはDBごとの`RootRuntime`で排他する。
 
-1. `DatabaseHost.ExecuteDdl`が`ddlPending`を立て、書き込みtransactionが居なくなるまで待つ
+1. `HostDdl.executeDdl`が`DdlPending`を立て、書き込みtransactionが居なくなるまで待つ
    （`DdlWaitTimeoutMs`。既定5000ミリ秒。0なら即`ConflictError`、正ならそのミリ秒数、負なら無制限）。
    待機中は新しい書き込みtransactionの開始を拒否し、読み取り専用transactionは許す。
-   待機はホストの`writeGate`を取る前に行う（書き込みtransactionのCOMMITを止めないため）。
-2. `writeGate`を取ってから排他ゲートを取得し、念のため残存transactionを確認する。
+   待機はホストの`WriteGate`を取る前に行う（書き込みtransactionのCOMMITを止めないため）。
+2. `WriteGate`を取ってから排他ゲートを取得し、念のため残存transactionを確認する。
 3. 索引keyspaceを後始末ジャーナル（`.drop-cleanup`）へ書く。
 4. 古い索引エントリのtombstoneを作る。
 5. 8192行・目安8MiBずつbackfillをコミットする。
    走査は索引列と主キーだけを復号する（`RowDml.scanByPrimaryKeyMasked`）。
 6. カタログへ索引定義を保存し、ジャーナルから索引keyspaceを外す。
-7. `ddlPending`を下ろして待機者を起こす。
+7. `DdlPending`を下ろして待機者を起こす。
 
 `ALTER TABLE ... RENAME TO` / `ALTER INDEX ... RENAME TO`はカタログだけを更新する。
 テーブル改名では暗黙UNIQUE索引も新しいテーブル名の連番へ改名し、
@@ -1885,8 +1779,8 @@ DDLが書き込む新しい版はsnapshotより後のSeqNoなので見えず、
 DDLが不要にした版は`SnapshotRegistry`のGC境界が残す。
 GC境界は種別を問わずすべての登録の最小snapshotを使う。
 
-SELECTのみのバッチは`DatabaseHost.AcquireReadSnapshot`がバッチのsnapshotも`Statement`種別で登録し、
-`Session.exitRead`まで維持する。
+SELECTのみのバッチは`HostSnapshot`（`AcquireReadSnapshotWith`）がバッチのsnapshotも`Statement`種別で登録し、
+`SessionExec.exitRead`まで維持する。
 文ごとの登録はその文の実行中しかないため、
 文と文の間にcommit + compactionが入るとバッチ開始時の版がGCされ得る。
 バッチの登録は`Statement`種別なので、DDLは拒否せず、読み取りもDDLを待たない。
@@ -1903,7 +1797,7 @@ rootの正規化は`RootKey.normalize`がプロセス内でキャッシュする
 DDL完了後に始まるtransactionは必ず新しいカタログを見る。
 
 `ANALYZE`はDDLの1つだが、全表走査を排他の外で行う。
-収集は読み取りsnapshot上で行い、統計の適用だけを短い`writeGate`の内側で行う（§5.1）。
+収集は読み取りsnapshot上で行い、統計の適用だけを短い`WriteGate`の内側で行う（§5.1）。
 そのため`ANALYZE`の走査中も、他の接続の書き込みとDDLは進める。
 
 列の`DEFAULT`はカタログへ`Expr.toPersistentString`の文字列で保存し、
@@ -1947,11 +1841,11 @@ WALとMANIFESTはプロセス間排他を持たない。
 （メモリリーク）。
 
 - `RegistrationLease`のfinalizerはsnapshot登録を外し、
-  未解放なら`DatabaseHost`へ`TxnId`を通知する。
-- finalizerはキューに積むだけで、`writeGate`などのロックを取らない。
-- 次の書き込み（`DatabaseHost.serialized`）が`writeGate`の内側でキューを回収し、
+  未解放なら`HostRuntime.Abandoned`へ`TxnId`を通知する。
+- finalizerはキューに積むだけで、`WriteGate`などのロックを取らない。
+- 次の書き込み（`HostRuntime.serialized`）が`WriteGate`の内側でキューを回収し、
   `TransactionManager.abortId`で`Active`から外してmanagerを公開する。
-- 回収は書き込みのほか、読み取りのsnapshot取得（`DatabaseHost.enterRead`）でも行う。
+- 回収は書き込みのほか、読み取りのsnapshot取得（`HostSnapshot.enterRead`）でも行う。
   書き込みが続かないワークロードでも`Active`とGC境界に古いsnapshotが残らない。
 - `abortId`は冪等で、既にcommit/abort済みのTxnIdは無視される。
 - 明示的に解放済み（commit / rollback / Close）のリースは通知しない。
@@ -2029,7 +1923,7 @@ v7リーダーはv6も読める。
 ブロックは128エントリを目安に分割する。
 チェックサムはCRC32C（slicing-by-8）である。
 
-書き出し（`SstableWriter.writeTo`）は入力の`seq`を1回だけ列挙し、
+書き出し（`SstWriter.writeToWithCompression`）は入力の`seq`を1回だけ列挙し、
 ブロックとBloom filterを同時に構築する（キー列を溜めない）。
 Bloom filterのビット数は`expectedEntries`の見積りから決める。
 実件数がこれを超えてもfalse negativeは出ず、誤検出率が上がるだけである。
@@ -2068,7 +1962,7 @@ open時に「各ブロックの範囲がfooterStart以内・重なりなし・`L
 3. 該当ブロックを読み、可視版を探す。
 4. 可視版がブロック末尾にない場合のみ、同じキーを含む次のブロックを読む。
 
-複数キーのポイント検索（`StorageEngine.getManyMasked` / `SstableReader.lookupManyMasked`）は、
+複数キーのポイント検索（`StorageEngine.getManyMasked` / `SstReader.lookupManyMasked`）は、
 キーを開始ブロックでグループ化し、同じブロックに入るキーをブロック1回の読みで解決する。
 ミスしたキーは候補ファイルの順に次のファイルへ進める。
 
@@ -2270,7 +2164,7 @@ installは「publish → retire」の順なので、pin後に状態が変わら�
 文の実行中はleaseでpinする。
 `install`はcoordinatorのVersionだけを進め、確定状態の`RowStore`は最後のcommit時点のVersionを指したまま残る。
 載せ替えないと次のDMLの走査がcompactionの`retire`と`sweep`で削除済みのファイルを開いてしまう
-（`DatabaseHost.serialized`が防ぐ）。
+（`HostRuntime.serialized`が防ぐ）。
 workerはinstall後に入力ファイルをretireし、refcountが0になったファイルだけ削除する。
 
 compactionの失敗は`LastCompactionError`に残し、
@@ -2278,7 +2172,7 @@ compactionの失敗は`LastCompactionError`に残し、
 失敗時の再試行は指数backoffで間隔を広げ、成功または新しいSignalで起動間隔へ戻す。
 compaction出力は`CompactionBytesPerSecond`で平均レートを制限できる。
 L0ファイル数は`L0SlowdownThreshold`で書き込みを待たせ、`L0StopThreshold`で`CapacityError`にする。
-slowdownの待機はcommit/DDLが`writeGate`を取る前に行い、stopの拒否は書き込みの内側で返す。
+slowdownの待機はcommit/DDLが`WriteGate`を取る前に行い、stopの拒否は書き込みの内側で返す。
 失敗してもMANIFESTの状態とファイル番号は巻き戻さない。
 
 `CompactionWorkers`（既定1）が2以上ならcompaction workerを複数起動し、独立した入力を並列にcompactionする。
@@ -2332,7 +2226,7 @@ SQL文字列
 -> Parser
 -> Binder
 -> PlanBuilder
--> ScanPlanner / JoinStrategy / OptimizerExec
+-> ScanPlanner / JoinStrategy / PlanExec
 -> Op
 -> Engine.runSelect
 -> 結果行
@@ -2364,7 +2258,7 @@ memtableを保持して次回再試行するか、flush後のengineとcompaction
 
 ```text
 Session.OpenWith
--> DatabaseHost.OpenWithBackground
+-> DatabaseHost.openWithBackgroundWithOptions
 -> RowStore.openStoreWithBackground
 -> ProcessLockを取得
 -> レイアウトマーカーを検証
@@ -2548,7 +2442,7 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 - マルチプロセスでの同時更新はサポートしない（§7.9）。
 - 1つのtransactionを複数スレッドで共有しない
   （SELECTだけのExecuteは複数スレッドから並行に呼べる）。
-- 同期compactionモード（`DatabaseHost.openWith` / `Session.OpenWithSync`）はテスト・ベンチ専用。
+- 同期compactionモード（`DatabaseHost.openWithOptions` / `Session.OpenWithSync`）はテスト・ベンチ専用。
   VersionCoordinatorを持たず読み取りのVersion pinもないため、compactionと並行読み取りの安全は保証しない
   （`DeferDeletes = true`が入力を起動時まで残す）。
   公開APIはbackground compaction（`Session.OpenWith`）だけを使う（§8.7）。

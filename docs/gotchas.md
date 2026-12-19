@@ -265,7 +265,7 @@ NULL条件に「左辺が`NULL`」を忘れると、`IN`が`NULL`ではなく`FA
 
 内側の計画を外側の文脈で`tableOf`を引いて立てると、別名が解決できない。
 
-内側の計画は `OptimizerExec.exec right.Context right.Tree right.Input` でOpにする。
+内側の計画は `PlanExec.exec right.Context right.Tree right.Input` でOpにする。
 
 回帰: `SqlReference: DMLの相関サブクエリはdecorrelationの有無で結果が変わらない`。
 
@@ -357,10 +357,10 @@ Memory分岐も同じsaltで16本へ分ける。
 
 `RowDml.scanByIndexPrefixWithTxnMask`が行ごとに`Transaction.slotsOf`を呼ぶと、`Map.toList`と`Bytes.compare`による再ソートが行数分走り、一括INSERTがO(n² log n)になる。
 
-- 文の開始時に`DmlOpsShared.UniqueGuard`を作り、`BaseSlots`を1回だけ変換する。
+- 文の開始時に`DmlWriteGuards.UniqueGuard`を作り、`BaseSlots`を1回だけ変換する。
 - 文内で確定したキーは不変Mapの`Added`へ積み、後続行はそこを先に見る。
 - ストア走査は`RowDml.scanByIndexPrefixWithSlots`に`BaseSlots`を渡す。
-- UPDATEのUNIQUE検査も`DmlOpsShared.baseSlotsOf`で文開始時のスロットを1回だけ作り、変更行ごとの`Transaction.slotsOf`を避ける。索引列を代入しないUPDATEでは作らない。
+- UPDATEのUNIQUE検査も`DmlWriteGuards.baseSlotsOf`で文開始時のスロットを1回だけ作り、変更行ごとの`Transaction.slotsOf`を避ける。索引列を代入しないUPDATEでは作らない。
 - 主キーの重複は`UniqueGuard`ではなく、同じ文の先行行を含む累積`Transaction`で検査する（`checkUnique`が`txn`を受け取る。ガードはUNIQUE索引だけを追跡する）。
 
 回帰: `SqlReference: 明示transactionのINSERTは前の文のUNIQUE値も見る` /
@@ -645,13 +645,13 @@ CREATE側で使われていない名前を割り当てる（`#2`以降）。
 失敗したDDLのチャンクflushはディスクに書かれるが、ホストのManagerはtransactionの状態を保存されない。
 このとき高水位を`TransactionManager.synchronize`しないと、読み取りsnapshotの再取得が「捕捉より後のcommit」を検出し続けて前進できず、次のcommitがflush済みの索引エントリやtombstoneを下回るSeqNoを振って古いエントリが勝つ。
 
-エラー時に`DatabaseHost.runUnderWriteGate`が高水位だけ`TransactionManager.synchronize`して公開する。
+エラー時に`HostRuntime.runUnderWriteGate`が高水位だけ`TransactionManager.synchronize`して公開する。
 
-### 5.16 finalizerが`writeGate`を待つと他のオブジェクトの回収が遅れる
+### 5.16 finalizerが`WriteGate`を待つと他のオブジェクトの回収が遅れる
 
-finalizerは任意のスレッドで走り、`writeGate`を待つと他のオブジェクトの回収を遅らせる。
+finalizerは任意のスレッドで走り、`WriteGate`を待つと他のオブジェクトの回収を遅らせる。
 
-`RegistrationLease`のfinalizerは`TxnId`を`ConcurrentQueue`へ積むだけとし、`DatabaseHost.serialized`が`writeGate`内で回収する（finalizerから公開状態やmanagerを直接変更しない）。
+`RegistrationLease`のfinalizerは`TxnId`を`ConcurrentQueue`へ積むだけとし、`HostRuntime.serialized`が`WriteGate`内で回収する（finalizerから公開状態やmanagerを直接変更しない）。
 
 ### 5.17 二重通知やcommit済みのTxnIdを回収すると壊れる
 
@@ -855,9 +855,9 @@ Session.Closeでclosed状態を先に確定せず、実行中のreaderが0にな
 closed状態を先に確定し、実行中のreaderが0になるまで待ってからrollbackとcloseを行う。
 読取り側のtransactionはローカルtransactionへ書き戻さない。
 
-### 8.5 接続ごとの`Session.readers`だけでは他接続の読み取りを守れない
+### 8.5 接続ごとの`SessionRuntime.Readers`だけでは他接続の読み取りを守れない
 
-接続ごとの`Session.readers`だけでは他接続の読み取りを守れず、`DatabaseHost.Close` / `SessionPool.Close`で走査中のSSTableが消え得る。
+接続ごとの`SessionRuntime.Readers`だけでは他接続の読み取りを守れず、`DatabaseHost.Close` / `SessionPool.Close`で走査中のSSTableが消え得る。
 
 `DatabaseHost`も読み取りleaseを数え、全接続の読み取りが終わるまで待ってからストアを閉じる。
 
@@ -865,7 +865,7 @@ closed状態を先に確定し、実行中のreaderが0になるまで待って�
 
 捕捉→Version pin→登録の順にすると、pinと登録の間にcompactionが入り、登録時点では捕捉SeqNoより古い版が既に落ちている。
 
-登録を捕捉と同時に`stateGate`内で確定し、その後にVersion pinを取る。
+登録を捕捉と同時に`StateGate`内で確定し、その後にVersion pinを取る。
 
 回帰: `DatabaseHost: 読み取りsnapshotはVersion pinより前にGC境界へ登録される`。
 
@@ -939,9 +939,9 @@ WAL書き込みの任意のエラーで成功予定requestをすべてrollback�
 
 容量エラーは消費したrequestをすべてrollbackするが、それ以外のWALエラーは成功予定requestをactiveのまま返す（呼び出し側が再COMMITできる）。
 
-### 8.18 leader選出でqueueが空と判断して`commitLeader`を0に戻すだけにすると要求を失う
+### 8.18 leader選出でqueueが空と判断して`CommitLeader`を0に戻すだけにすると要求を失う
 
-leader選出でqueueが空と判断して`commitLeader`を0に戻すだけにすると、直前に積まれた要求を失う。
+leader選出でqueueが空と判断して`CommitLeader`を0に戻すだけにすると、直前に積まれた要求を失う。
 
 戻した後に再確認し、`CompareExchange`でleaderを再取得する。
 
@@ -979,9 +979,9 @@ transaction外の`TxnState`は常に`None`（`StatsDeltas`は空）なので、�
 
 ### 8.23 放棄transactionの回収を書き込みだけで行うと読み取りで`Active`が残る
 
-放棄transactionの回収を書き込み（`DatabaseHost.serialized`）だけで行うと、書き込みが無い場合に`Active`が残り、GC境界が古いままになる。
+放棄transactionの回収を書き込み（`HostRuntime.serialized`）だけで行うと、書き込みが無い場合に`Active`が残り、GC境界が古いままになる。
 
-読み取りのsnapshot取得（`DatabaseHost.enterRead`）でも回収する。
+読み取りのsnapshot取得（`HostSnapshot.enterRead`）でも回収する。
 
 回帰: `DatabaseHost: 放棄されたtransactionは読み取りでもmanagerから回収される`。
 

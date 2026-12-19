@@ -226,7 +226,7 @@ module internal RowDmlIndex =
 
     /// 索引の値に一致する全行を引く（txnのスロットを明示渡し）。
     /// `slots` は文の開始時に1回だけ作った `Transaction.slotsOf` の結果を受け取る。
-    /// 文内で追加した行は呼び出し側のガードが別途見る（DmlOpsSharedのUniqueGuard）。
+    /// 文内で追加した行は呼び出し側のガードが別途見る（DmlWriteGuardsのUniqueGuard）。
     let scanByIndexPrefixWithSlots
         (store: RowStore)
         (schema: TableSchema)

@@ -142,7 +142,7 @@ module internal StorageEngineRead =
 
     /// 複数キーのポイントルックアップ。
     /// まず全キーをmemtableで引き、残りは候補ファイルごとにまとめてブロック単位で引く
-    /// （同じファイルに入るキーは `SstableReader.lookupManyMasked` で1回のブロック読みへ集約する）。
+    /// （同じファイルに入るキーは `SstReader.lookupManyMasked` で1回のブロック読みへ集約する）。
     let getManyMasked (keys: byte array array) (mask: bool array) (visible: uint64 option) (engine: StorageEngine) =
         let results = Array.zeroCreate<SstEntry option> keys.Length
 

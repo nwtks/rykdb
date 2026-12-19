@@ -1693,7 +1693,7 @@ autocommitのDML（`INSERT` / `UPDATE` / `DELETE`）は、暗黙transactionのsn
 文を実行してからcommitする。
 
 - 文の実行はホストのgateを取らない。
-  BEGINは`managerGate`、COMMITはcommit queueで待機し、先頭のleaderが最大64件をまとめて
+  BEGINは`ManagerGate`、COMMITはcommit queueで待機し、先頭のleaderが最大64件をまとめて
   1回のWALバッチで適用する（グループコミット）。
   長い走査のUPDATE / DELETEが他の接続の書き込みを止めない。
 - commitが競合した場合は文全体を新しいsnapshotで再試行する（最大`MaxAutoRetries`回、既定5）。
@@ -1778,7 +1778,7 @@ let session = ok (pool.CreateSession())
 
 読み取りだけのSELECTは複数接続・スレッドから並行実行できる。
 autocommit DMLは暗黙transactionで実行され、文の実行は他の書き込みを待たない。
-BEGIN・ROLLBACKは`managerGate`、COMMITはcommit queueで並行に受け付けてleaderがまとめて適用し（グループコミット）、DDL・Close・Backup・FlushはDB全体で直列化する。
+BEGIN・ROLLBACKは`ManagerGate`、COMMITはcommit queueで並行に受け付けてleaderがまとめて適用し（グループコミット）、DDL・Close・Backup・FlushはDB全体で直列化する。
 明示transaction内のSELECT / DMLは接続内で直列化され、他接続の書き込みを待たない。
 
 - 読み取りは呼び出し開始時点のsnapshotを見る。

@@ -76,15 +76,16 @@ base64等の外部形式の復号、workerループ・シャットダウン、`R
 
 既存の可変状態は次の境界に配置する。
 
-| 境界                       | 状態                                                                                               |
-| -------------------------- | -------------------------------------------------------------------------------------------------- |
-| `Session`                  | 接続の`LocalSession`、実行中のreader数、`RowReaderState`                                           |
-| `SessionPool`              | `PoolLifecycle`                                                                                    |
-| `DatabaseHost`             | `HostLifecycle`、確定状態、放棄されたtransaction、公開世代、commit queue・leader選出、診断カウンタ |
-| `RootRuntime`              | 書込み済みSeqNoの高水位（`Interlocked`のCAS）                                                      |
-| `CommitDurability`         | グループfsyncの`SyncState`                                                                         |
-| `ValueSet.IndexedValues`   | reader、直近ブロックのキャッシュ、破棄状態                                                         |
-| `BloomFilter.BloomBuilder` | 追加済みハッシュ件数                                                                               |
+| 境界                       | 状態                                                                                                                           |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `SessionRuntime`           | 接続の`LocalSession`、実行中のreader数、自動ANALYZEフラグ、解析・計画キャッシュ（`StateGate` / `WriteGate`で保護）             |
+| `RowReader`                | `RowReaderState`                                                                                                               |
+| `SessionPool`              | `PoolLifecycle`                                                                                                                |
+| `HostRuntime`              | `HostLifecycle`、確定状態、放棄されたtransaction、reader数、公開世代、commit queue・leader選出、診断カウンタ、WALグループfsync |
+| `RootRuntime`              | 書込み済みSeqNoの高水位（`Interlocked`のCAS）                                                                                  |
+| `CommitDurability`         | グループfsyncの`SyncState`                                                                                                     |
+| `ValueSet.IndexedValues`   | reader、直近ブロックのキャッシュ、破棄状態                                                                                     |
+| `BloomFilter.BloomBuilder` | 追加済みハッシュ件数                                                                                                           |
 
 可変フィールドには判別共用体を使う。
 たとえば、`RowReader`は別々の`bool`を持たず、`Reading`、`Exhausted`、`Closed`の`RowReaderState`を使う。
@@ -116,21 +117,21 @@ base64等の外部形式の復号、workerループ・シャットダウン、`R
 
 共有状態は短い`lock`または非同期プリミティブで保護する。
 
-- `stateGate`: `Session`の接続状態・reader数、`DatabaseHost`のlifecycle・readers・ddlPending・publishGeneration（短いcritical sectionだけ）
-- `writeGate`: DDL・Close・Backup・Flushなどの保守操作とtransaction外のbatch管理
-  （明示transaction内のSELECT / DMLとautocommit DMLの文実行はgateを取らない）
-- `commitGate`: commitバッチの実行（leader）と、DDL・Close・Backup・Flushとの排他
-- `managerGate`: `TransactionManager`を変更するBEGIN・ROLLBACK・commit leaderの検証と採番
+- `StateGate`: `SessionRuntime`の接続状態・Readers、`HostRuntime`のLifecycle・Readers・DdlPending・PublishGeneration（短いcritical sectionだけ）
+- `WriteGate`: DDL・Close・Backup・Flushなどの保守操作とtransaction外のbatch管理
+  （`SessionRuntime.WriteGate`と`HostRuntime.WriteGate`の二段。明示transaction内のSELECT / DMLとautocommit DMLの文実行はhostのgateを取らない）
+- `CommitGate`: commitバッチの実行（leader）と、DDL・Close・Backup・Flushとの排他
+- `ManagerGate`: `TransactionManager`を変更するBEGIN・ROLLBACK・commit leaderの検証と採番
 - `gate`: `ValueSet.IndexedValues`のreaderとブロックキャッシュ
 - `Monitor.Wait` / `PulseAll`: reader終了待ち、公開世代待ち、グループfsync
-- `ConcurrentQueue`: `DatabaseHost`が放棄されたtransactionの`TxnId`を回収する
-- `DatabaseHost.commitLeader`: group commit leader選出（`Interlocked.CompareExchange`）
+- `ConcurrentQueue`: `HostRuntime.Abandoned`が放棄されたtransactionの`TxnId`を、`HostRuntime.CommitQueue`がgroup commitの要求を回収する
+- `HostRuntime.CommitLeader`: group commit leader選出（`Interlocked.CompareExchange`）
 - `RootRuntime.SeqNoHighWater`: 書込みに成功したSeqNoの単調増加の最大値（`Interlocked`のCAS）
-- `DatabaseHost`の診断カウンタ（`snapshotRetries` / `commitCount` / `commitConflictCount` / `commitBatches` / `maxCommitBatchSize` / `ddlWaitCount`）:
+- `HostRuntime`の診断カウンタ（`SnapshotRetries` / `CommitCount` / `CommitConflictCount` / `CommitBatches` / `MaxCommitBatchSize` / `DdlWaitCount`）:
   `Interlocked`で更新し`Volatile.Read`で読む
 
-ゲートの取得順は`writeGate` → `commitGate` → `managerGate` → `RootRuntime` → `stateGate`に固定する
-（commit leaderは`commitGate` → `managerGate` → `RootRuntime` → `stateGate`）。
+ゲートの取得順は`WriteGate` → `CommitGate` → `ManagerGate` → `RootRuntime` → `StateGate`に固定する
+（commit leaderは`CommitGate` → `ManagerGate` → `RootRuntime` → `StateGate`）。
 fsync待ちやL0 backpressure待ちはgateの外で行う。
 
 可変コレクションは、演算子、解析、統計、退避処理、同期台帳の作業領域に限定する。

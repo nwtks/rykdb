@@ -355,7 +355,7 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
 これによりバックグラウンドcompactionのタイミングを測定結果から除く。
 
 計画と実行を分けるシナリオでは、`Session.PrepareSelect`（internal）で計画だけを作り、
-`OptimizerExec.exec`と`Op.toArrayLimited`を繰り返す。
+`PlanExec.exec`と`Op.toArrayLimited`を繰り返す。
 実行ごとに`Scope.DisposeAll()`を呼ぶ。
 
 割当値はReleaseビルドの最適化と割当除去の影響を受ける。
@@ -493,7 +493,7 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
 - [ ] `Unloaded`をNULLとして扱っていないか
 - [ ] 必要な列だけを復号しているか
 - [ ] read snapshotの捕捉とVersion pinのGC境界を再検証しているか
-- [ ] 明示transaction内の文がDatabaseHost.writeGateを取っていないか
+- [ ] 明示transaction内の文がHostRuntime.WriteGateを取っていないか
 - [ ] 読み取りがDDLの共有ロックを取っていないか
 - [ ] hostのCloseが全接続の読み取りを待っているか
 - [ ] ANALYZEの適用が収集後のカタログ変更を検証しているか
@@ -508,7 +508,7 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
 - [ ] 退避値集合のBloomキーがSQL等値の表現を網羅するか
 - [ ] DISTINCT集約のfinalizeが最後の`Seen`もrunへ含めるか
 - [ ] 集約の`Seen`使用量を全体予算へ計上しているか
-- [ ] Session境界で例外を`InternalError`へ変換しleaseと`readers`を解放しているか
+- [ ] Session境界で例外を`InternalError`へ変換しleaseと`Readers`を解放しているか
 - [ ] runの行長を確保前に検査しているか
 - [ ] 上限判定で開いたrunを必ず閉じているか
 

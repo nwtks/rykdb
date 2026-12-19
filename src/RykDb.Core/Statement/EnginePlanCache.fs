@@ -44,7 +44,7 @@ module internal EnginePlanCache =
     /// <remarks>
     /// ベンチ・診断用の入口。
     /// 返した計画の `Context` はsnapshotを固定したまま再利用できるので、
-    /// `OptimizerExec.exec` + `Op.toArrayLimited` を繰り返せば
+    /// `PlanExec.exec` + `Op.toArrayLimited` を繰り返せば
     /// 「parse / planを除いた実行」だけを測れる。
     /// 実行のたびに `plan.Context.Scope.DisposeAll()` を呼ぶこと。
     /// snapshotを登録しないため、読み取りの間に書き込みが入る用途には使わない。

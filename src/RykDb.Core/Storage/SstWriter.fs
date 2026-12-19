@@ -5,7 +5,7 @@
 
 namespace RykDb.Core
 
-/// `SstableWriter.writeTo` の結果。
+/// `SstWriter.writeToWithCompression` の結果。
 /// 入力が `seq` なので、書き出しに成功してから先頭・末尾のキーを数え直せない。
 /// `FileMetaData.writeSstable` がこれを `FileMetaData` に載せる。
 /// `Index` / `Bloom` は書き出しと同時に得られるので、

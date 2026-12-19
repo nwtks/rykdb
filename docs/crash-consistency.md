@@ -108,7 +108,7 @@ SSTableに未反映のWALはこの数を超えても残す。
   不完全ヘッダーからの再作成、
   書きかけ末尾の切り捨て、
   deferred appendの同期を検査する。
-- `Session.Verify()` / `SstableReader.verifyBlocks`:
+- `Session.Verify()` / `SstReader.verifyBlocks`:
   現行Versionの全SSTableの全データブロックを読み、CRC・キー順・件数・MaxSeqNo・
   MANIFESTメタデータの一致を検証する（読み取り専用・修復なし）。
 - `tests/RykDb.Tests/StorageSyncTests.fs` / `tests/RykDb.Tests/BackupTests.fs`:

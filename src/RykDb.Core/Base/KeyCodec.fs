@@ -64,7 +64,7 @@ module internal KeyBuilder =
 /// キーと異なり、行値には順序保持が不要なのでvarintで詰めて小さくする。
 module internal ValueCodec =
     /// 演算子の退避・ハッシュ表のエントリ1件あたりの管理メモリ上乗せ（バイト）。
-    /// DMLの書き換えバッファは `DmlOpsShared.RowOverheadBytes`（24L）を使う。
+    /// DMLの書き換えバッファは `DmlWriteGuards.RowOverheadBytes`（24L）を使う。
     [<Literal>]
     let RowOverheadBytes = 32L
 

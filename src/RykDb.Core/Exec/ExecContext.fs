@@ -35,11 +35,11 @@ type internal ExecContext =
         Scope: ScanScope
         /// 各 `Logical.Scan` が必要とする列（true = 復号する）。
         /// `Logical` はこのファイルより後に定義されるため、参照等価の `obj` キーで持つ。
-        /// `OptimizerExec.exec` がクエリ開始時に構築する（クエリ中は不変）。
+        /// `PlanExec.exec` がクエリ開始時に構築する（クエリ中は不変）。
         ScanNeeds: System.Collections.Immutable.ImmutableDictionary<obj, bool array>
         /// 結合ノード（`Logical.Join`）の実行プラン（`JoinPlan.JoinFrame`）。
         /// 型をこのファイルより前には置けないので `obj` で包む。
-        /// `OptimizerExec.prepareContext` が計画時に埋め、`buildJoinFrame` が再利用する。
+        /// `PlanExec.prepareContext` が計画時に埋め、`buildJoinFrame` が再利用する。
         JoinPlans: System.Collections.Immutable.ImmutableDictionary<obj, obj>
         /// 演算子が使ってよいメモリ作業領域とスピル先。
         /// クエリ開始時に1回だけ決まる。
@@ -61,7 +61,7 @@ type internal ExecContext =
         Origins: System.Collections.Generic.Dictionary<obj, string>
         /// EXPLAIN ANALYZEの実測行数（`Logical` のノード参照 -> 出力行数）。
         /// Noneのときは計測しない（通常の実行経路）。
-        /// クエリごとに作る可変の台帳で、`OptimizerExec.execWithCounts` だけが入れる。
+        /// クエリごとに作る可変の台帳で、`PlanExec.execWithCounts` だけが入れる。
         RowCounts: System.Collections.Generic.Dictionary<obj, int64> option
         /// EXPLAIN ANALYZEの実測時間（`Logical` のノード参照 -> `Stopwatch.GetTimestamp` の差）。
         /// 親ノードの値は子の時間を含む（包括時間）。Noneなら計測しない。

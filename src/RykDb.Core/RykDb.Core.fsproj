@@ -216,7 +216,22 @@
     <!-- L10 Host: ホスト・接続 -->
     <Compile Include="Host/CommitDurability.fs" />
     <Compile Include="Host/Backup.fs" />
+    <Compile Include="Host/HostTypes.fs" />
+    <Compile Include="Host/HostRuntime.fs" />
+    <Compile Include="Host/HostSnapshot.fs" />
+    <Compile Include="Host/HostCommit.fs" />
+    <Compile Include="Host/HostDdl.fs" />
+    <Compile Include="Host/HostMaintenance.fs" />
     <Compile Include="Host/DatabaseHost.fs" />
+    <Compile Include="Host/SessionOptions.fsi" />
+    <Compile Include="Host/SessionOptions.fs" />
+    <Compile Include="Host/RowReader.fsi" />
+    <Compile Include="Host/RowReader.fs" />
+    <Compile Include="Host/SessionTypes.fs" />
+    <Compile Include="Host/SessionHelpers.fs" />
+    <Compile Include="Host/SessionExec.fs" />
+    <Compile Include="Host/SessionServices.fs" />
+    <Compile Include="Host/Session.fsi" />
     <Compile Include="Host/Session.fs" />
     <Compile Include="Host/SessionPool.fs" />
   </ItemGroup>

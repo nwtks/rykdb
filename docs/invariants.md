@@ -133,7 +133,7 @@ Bloom filterは`BitCount % 8 = 0`かつ`Bits.Length = BitCount / 8`を満たし�
 
 接続ローカルのtransactionと読み取り数は、その接続の操作からだけ観測・変更できる。
 
-担保: `Session.stateGate` / `Session.writeGate`、`DatabaseHost.stateGate` / `DatabaseHost.writeGate`。同一Sessionの並行使用・並行snapshot・読み取り中の書き込みを検査する回帰テスト。
+担保: `SessionRuntime.StateGate` / `SessionRuntime.WriteGate`、`HostRuntime.StateGate` / `HostRuntime.WriteGate`。同一Sessionの並行使用・並行snapshot・読み取り中の書き込みを検査する回帰テスト。
 
 ### INV-17: leaseの所有権
 
@@ -151,7 +151,7 @@ installされたVersionが参照するファイルは存在し、そのVersion�
 
 fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永続化される対象に含まれる。
 
-担保: `CommitDurability.Register` / `Await`、`DatabaseHost.serialized`。同時の3commitが2回のfsyncにまとまり、最後のfsyncが3番目のWAL位置まで届くことを検査する回帰テスト。
+担保: `CommitDurability.Register` / `Await`、`HostRuntime.serialized`。同時の3commitが2回のfsyncにまとまり、最後のfsyncが3番目のWAL位置まで届くことを検査する回帰テスト。
 
 ### INV-26: 接続ローカルのtransactionは確定状態と分離される
 
@@ -177,7 +177,7 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 索引引きで右部分木を実行しない経路でも、右走査が吸収した制約と同じ意味が結果に残る。
 
-担保: `ScanPlanner.impliedByScan`、`JoinStrategy.absorbedPredicates` / `JoinStrategy.chooseJoinAlgorithmWith`、`OptimizerJoinExec.execIndexJoin`。右のpk lookup / index lookupが残存述語を保存することを検査する回帰テスト。
+担保: `ScanPlanner.impliedByScan`、`JoinStrategy.absorbedPredicates` / `JoinStrategy.chooseJoinAlgorithmWith`、`PlanExecJoin.execIndexJoin`。右のpk lookup / index lookupが残存述語を保存することを検査する回帰テスト。
 
 ### INV-32: 射影の`*`は論理スキーマ順である
 
@@ -225,7 +225,7 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 `DISTINCT`・`GROUP BY`・ハッシュ結合はSQLの等値で行をまとめ、退避後も同じ等値で重複排除する。
 
-担保: `KeyBuilder.ofValues`、`OpsDistinct.distinct` / `OpsAggregate.aggregate`、`OpsJoinShared.encodeNormalizedKey`、`SqlReference: DISTINCTはDECIMALのスケール違いを同じ値とみなす`、`集約: 退避してもDECIMALのスケール違いを同じグループにする`、`SqlReference: DISTINCT集約は退避しても型の違う同じ値を1つに数える`。
+担保: `KeyBuilder.ofValues`、`OpsDistinct.distinct` / `OpsAggregate.aggregate`、`JoinKeyCodec.encodeNormalizedKey`、`SqlReference: DISTINCTはDECIMALのスケール違いを同じ値とみなす`、`集約: 退避してもDECIMALのスケール違いを同じグループにする`、`SqlReference: DISTINCT集約は退避しても型の違う同じ値を1つに数える`。
 
 ### INV-40: 有限のREALから非有限値を作らない
 
@@ -277,7 +277,7 @@ memtableやtransactionなど保持する側は、渡されたキーと行の複�
 
 主キーが違うだけでは同じUNIQUE値が衝突せず、同じUNIQUE値の競合はcommit時に検出される。
 
-担保: `Transaction.reserveUnique` / `releaseUnique` / `writeKeys`、`TransactionManager.commit`、`DmlOpsShared.UniqueGuard`。Session間のINSERT/UPDATE・rollbackを検査する回帰テスト。
+担保: `Transaction.reserveUnique` / `releaseUnique` / `writeKeys`、`TransactionManager.commit`、`DmlWriteGuards.UniqueGuard`。Session間のINSERT/UPDATE・rollbackを検査する回帰テスト。
 
 ### INV-23: 結果行はLoadedRow
 
@@ -301,13 +301,13 @@ memtableやtransactionなど保持する側は、渡されたキーと行の複�
 
 write-write競合または書き込みバッファの上限超過でCOMMITに失敗したtransactionは、接続をtransaction外へ戻す。
 
-担保: `DatabaseHost.Commit`、`CommitOutcome.RolledBack`、`SessionPool: 競合したCOMMITはtransactionを自動的にrollbackする`、`SessionPool: SQLのCOMMIT競合でもtransactionが閉じる`、`DatabaseHost: 上限を超えたtransactionのCOMMITも自動でrollbackする`。
+担保: `HostCommit.commit`、`CommitOutcome.RolledBack`、`SessionPool: 競合したCOMMITはtransactionを自動的にrollbackする`、`SessionPool: SQLのCOMMIT競合でもtransactionが閉じる`、`DatabaseHost: 上限を超えたtransactionのCOMMITも自動でrollbackする`。
 
 ### INV-46: fsync失敗で適用済みのCOMMITの結果を捨てない
 
 COMMITが適用済みならfsyncが失敗しても結果を捨てず、適用済みであることを永続化エラーと区別して伝える。
 
-担保: `DatabaseHost.serialized`、`CommitOutcome.CommittedUnsynced`、`DatabaseHost: fsync失敗のCOMMITは適用済みをCommittedUnsyncedで返す`、`DatabaseHost: fsync失敗のCOMMITはtransactionを閉じてからエラーを返す`。
+担保: `HostRuntime.serialized`、`CommitOutcome.CommittedUnsynced`、`DatabaseHost: fsync失敗のCOMMITは適用済みをCommittedUnsyncedで返す`、`DatabaseHost: fsync失敗のCOMMITはtransactionを閉じてからエラーを返す`。
 
 ### INV-47: 集約後の式はGROUP BY値と集約値だけを参照できる
 
@@ -331,7 +331,7 @@ COMMITが適用済みならfsyncが失敗しても結果を捨てず、適用済
 
 実測行数は`EXPLAIN ANALYZE`の結果にだけ現れ、通常の結果を変えない。
 
-担保: `ExecContext.RowCounts`、`OptimizerExec.execWithCounts` / `countOutput`、`SqlReference: EXPLAIN ANALYZEは走査と結合の実測行数を返す`。
+担保: `ExecContext.RowCounts`、`PlanExec.execWithCounts` / `countOutput`、`SqlReference: EXPLAIN ANALYZEは走査と結合の実測行数を返す`。
 
 ### INV-52: 統計の鮮度はCOMMITしたDMLだけで進む
 
@@ -355,7 +355,7 @@ COMMITが適用済みならfsyncが失敗しても結果を捨てず、適用済
 
 相関サブクエリの外側参照はクエリ入力（FROM順）の列を指し、結合順を並べ替えても別の列を取り違えない。
 
-担保: `OptimizerJoinExec.rowRemap` / `adaptCorrelated`、`PlanScope.substituteOuterGo`、`SqlReference: 相関サブクエリは結合順を並べ替えても外側行を取り違えない`、`SqlReference: 相関サブクエリの未対応形`。
+担保: `PlanExecJoin.rowRemap` / `adaptCorrelated`、`PlanScope.substituteOuterGo`、`SqlReference: 相関サブクエリは結合順を並べ替えても外側行を取り違えない`、`SqlReference: 相関サブクエリの未対応形`。
 
 ### INV-57: 集約呼び出しは集約を置ける位置でのみ評価する
 
@@ -385,13 +385,13 @@ COMMITが適用済みならfsyncが失敗しても結果を捨てず、適用済
 
 読み取り専用バッチは開始時のcommitted状態を固定して実行し、文と文の間のcommitやcompactionでそのsnapshotを失わない。
 
-担保: `DatabaseHost.AcquireReadSnapshot`の`Statement`種別、`Session.exitRead`、`DatabaseHost: AcquireReadSnapshotWithはバッチのsnapshotをGC境界に固定する`。
+担保: `DatabaseHost.AcquireReadSnapshotWith`の`Statement`種別、`SessionExec.exitRead`、`DatabaseHost: AcquireReadSnapshotWithはバッチのsnapshotをGC境界に固定する`。
 
 ### INV-64: 細工されたSSTableは構造不整合をCorruptionErrorにする
 
 構造が不整合なSSTableは、チェックサムが正しくても`CorruptionError`として拒否される。
 
-担保: `decodeBlockEntry` / `scanLookupBlock` / `parseRawBlock` / `SstableReader.openPartial`、`SstableReader.rangeScanPartial: ブロック内のキーが昇順でなければCorruptionError`、`SstableReader.openPartial: FooterのMaxSeqNoが負ならCorruptionError`、`SstableReader.openPartial: エントリ数と索引の有無が食い違えばCorruptionError`。
+担保: `decodeBlockEntry` / `scanLookupBlock` / `parseRawBlock` / `SstReader.openPartial`、`SstReader.rangeScanPartial: ブロック内のキーが昇順でなければCorruptionError`、`SstReader.openPartial: FooterのMaxSeqNoが負ならCorruptionError`、`SstReader.openPartial: エントリ数と索引の有無が食い違えばCorruptionError`。
 
 ### INV-65: 相関サブクエリの外側参照は集合演算の枝ごとに判定する
 
@@ -415,13 +415,13 @@ DROPの後始末対象は、後始末が完了するまで失われない。
 
 読み取りが見るVersionは捕捉したsnapshotと整合し、捕捉後に公開されたcommitやcompactionで必要な版を失わない。
 
-担保: `DatabaseHost.enterRead` / `snapshotNeedsRetry` / `acquireForTxn`、`AcquireReadSnapshotWith`、`DatabaseHost: 読み取りsnapshotはVersion pinより前にGC境界へ登録される`、`DatabaseHost: 読み取りsnapshotはcapture後のcommitを検出して取り直す`、`DatabaseHost: 読み取りsnapshotはGC境界が下がっても捕捉後のcommitを取り直す`。
+担保: `HostSnapshot.enterRead` / `snapshotNeedsRetry` / `acquireForTxn`、`AcquireReadSnapshotWith`、`DatabaseHost: 読み取りsnapshotはVersion pinより前にGC境界へ登録される`、`DatabaseHost: 読み取りsnapshotはcapture後のcommitを検出して取り直す`、`DatabaseHost: 読み取りsnapshotはGC境界が下がっても捕捉後のcommitを取り直す`。
 
 ### INV-70: ANALYZEは書き込みとDDLを止めない
 
 ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない。
 
-担保: `DatabaseHost.Analyze`、`StatsCollector.collect` / `apply`、`Session: ANALYZEの走査中でも他接続は書き込める`。
+担保: `HostDdl.analyze`、`StatsCollector.collect` / `apply`、`Session: ANALYZEの走査中でも他接続は書き込める`。
 
 ### INV-71: 採番の高水位は書き込み済みSeqNoを巻き戻さない
 
@@ -445,7 +445,7 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 `SHOW TABLES` / `SHOW INDEXES` / `DESCRIBE` / `SHOW CREATE TABLE`はカタログの不変値だけを読み、ストア・WAL・transactionを変更しない。
 
-担保: `EngineMeta`、`Engine.isReadOnlyStatement` / `Session.isReadOnlyBatch`、`StatementResult.OfRows`、`SqlReference: SHOW / DESCRIBEがスキーマを返す`、`SqlReference: SHOW CREATE TABLEのDDLで同じテーブルを作り直せる`、`Parser: SHOW / DESCRIBEを受理する`。
+担保: `EngineMeta`、`Engine.isReadOnlyStatement` / `SessionHelpers.isReadOnlyBatch`、`StatementResult.OfRows`、`SqlReference: SHOW / DESCRIBEがスキーマを返す`、`SqlReference: SHOW CREATE TABLEのDDLで同じテーブルを作り直せる`、`Parser: SHOW / DESCRIBEを受理する`。
 
 ### INV-75: 競合履歴は有界で古いsnapshotの書き込みを拒否する
 
@@ -463,13 +463,13 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 集約と重複除去の結果は、入力の順序についての推測に依存しない。
 
-担保: `ScanPlanner.scanOrder` / `scanOrderOfScan`、`OptimizerExec.groupOrderCovers` / `distinctOrderCovers`、`OpsAggregate.aggregateOrdered` / `OpsDistinct.distinctOrdered`、`ScanOptimization: GROUP BY + ORDER BY + LIMITは索引順でSortを省く`、`ScanOptimization: ORDER BYがGROUP BYと違えばSortは残る`、`集約: キー順入力のストリーミング集約は同値グループを1行にまとめる`、`distinct: キー順入力のストリーミング重複除去は隣接する重複を落とす`。
+担保: `ScanPlanner.scanOrder` / `scanOrderOfScan`、`PlanExec.groupOrderCovers` / `distinctOrderCovers`、`OpsAggregate.aggregateOrdered` / `OpsDistinct.distinctOrdered`、`ScanOptimization: GROUP BY + ORDER BY + LIMITは索引順でSortを省く`、`ScanOptimization: ORDER BYがGROUP BYと違えばSortは残る`、`集約: キー順入力のストリーミング集約は同値グループを1行にまとめる`、`distinct: キー順入力のストリーミング重複除去は隣接する重複を落とす`。
 
 ### INV-78: キャンセルは部分結果を返さない
 
 実行中の文をキャンセルすると`Cancelled`を返し、部分結果や部分更新を残さない。
 
-担保: `ResultLimits.Cancel` / `ExecContext.Cancel` / `ExecContext.cancellable`、`Op.cancellable`、`OptimizerJoinExec.execScan`、`DmlCandidateScan.prepare`、`キャンセル: キャンセル済みトークンのSELECTはCancelledを返し部分結果を返さない`、`キャンセル: UPDATEの候補走査を中断しても行は書き換わらない`。
+担保: `ResultLimits.Cancel` / `ExecContext.Cancel` / `ExecContext.cancellable`、`Op.cancellable`、`PlanExecScan.execScan`、`DmlCandidateScan.prepare`、`キャンセル: キャンセル済みトークンのSELECTはCancelledを返し部分結果を返さない`、`キャンセル: UPDATEの候補走査を中断しても行は書き換わらない`。
 
 ### INV-79: TxnIdの飽和を検出してtransactionを開始しない
 
@@ -481,7 +481,7 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 外部キー検査が読んだ親キーと子の範囲への並行書き込みは、commit時に`ConflictError`になる。
 
-担保: `Transaction.addReadDependency` / `addReadRange` / `addReadScope`、`ForeignKey.addRestrictReadRanges` / `checkChildRow` / `checkRestrictParentDeletes` / `collectReferencingChildren`、`DmlOpsDelete.applyParentDeleteLoop`、`TransactionManager.findReadConflicts` / `findRangeConflicts`、`TransactionManager.commit: 外部キーで読んだ親キーの並行更新は競合する`、`SessionPool: 外部キーの読み取り依存は親キー単位で判定する`、`SessionPool: 外部キーの子索引参照は対象の外部キー値だけを競合にする`。
+担保: `Transaction.addReadDependency` / `addReadRange` / `addReadScope`、`ForeignKeyCheck.addRestrictReadRanges` / `checkChildRow` / `checkRestrictParentDeletes` / `collectReferencingChildren`、`DmlOpsDelete.applyParentDeleteLoop`、`TransactionManager.findReadConflicts` / `findRangeConflicts`、`TransactionManager.commit: 外部キーで読んだ親キーの並行更新は競合する`、`SessionPool: 外部キーの読み取り依存は親キー単位で判定する`、`SessionPool: 外部キーの子索引参照は対象の外部キー値だけを競合にする`。
 
 ### INV-81: SERIALIZABLEは読み取り足跡をcommit時に検証する
 
@@ -493,19 +493,19 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 `ROLLBACK TO name`はsavepoint時点の書き込み状態だけを戻し、読み取り足跡を戻さない。
 
-担保: `Transaction.savepoint` / `rollbackTo`、`Session.runSavepoint`、`Transaction: SAVEPOINTはROLLBACK TOでバッファと予約を戻す`、`SessionPool: SAVEPOINTはROLLBACK TOで行を戻す`。
+担保: `Transaction.savepoint` / `rollbackTo`、`SessionHelpers.runSavepoint`、`Transaction: SAVEPOINTはROLLBACK TOでバッファと予約を戻す`、`SessionPool: SAVEPOINTはROLLBACK TOで行を戻す`。
 
 ### INV-83: autocommit DMLは文全体が確定するか適用されないか
 
 autocommitのDMLは、文全体が確定するかまったく適用されないかのどちらかで、部分変更を残さない。
 
-担保: `Session.executeAutoCommitDml`、`DatabaseHost.Begin` / `BeginImplicit` / `beginRun`、`CommitOutcome`、`SessionOptions.MaxAutoRetries`、`Session: WithTransactionは競合したtransactionを再試行する`。
+担保: `SessionExec.attemptAutoCommitDml`、`HostCommit.beginTxn` / `beginImplicit` / `beginRun`、`CommitOutcome`、`SessionOptions.MaxAutoRetries`、`Session: WithTransactionは競合したtransactionを再試行する`。
 
 ### INV-84: DDLは実行中の書き込みtransactionと排他する
 
 DDLは実行中の書き込みtransactionが終わるまで待つか、待てなければ`ConflictError`になり、待機は`DdlWaitTimeoutMs`で打ち切られる。
 
-担保: `DatabaseHost.ExecuteDdl` / `Begin` / `BeginImplicit`、`Session.isDdlStatement`、`SessionOptions.DdlWaitTimeoutMs`、`SessionPool: DDLはDdlWaitTimeoutMsまで書き込みtransactionを待つ`、`SessionPool: DDLの待機がタイムアウトするとConflictErrorになる`、`SessionPool: transaction中のDDLは他接続でConflictError`。
+担保: `HostDdl.executeDdl` / `HostCommit.beginTxn` / `beginImplicit`、`SessionHelpers.isDdlStatement`、`SessionOptions.DdlWaitTimeoutMs`、`SessionPool: DDLはDdlWaitTimeoutMsまで書き込みtransactionを待つ`、`SessionPool: DDLの待機がタイムアウトするとConflictErrorになる`、`SessionPool: transaction中のDDLは他接続でConflictError`。
 
 ### INV-85: ストレージ保全APIは確定状態だけを扱う
 
@@ -517,7 +517,7 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 ブロックキャッシュのヒット・ミス・追い出しはクエリ結果を変えず、値の正しさは常にSSTableの内容とチェックサムで決まる。
 
-担保: `BlockCache`、`SstReadInfo.Cache`、`SstableReader`のブロック読取、`StorageRuntime.Cache`、`BlockCache: 別パスの同じオフセットを混同しない`、`SstableReader: キャッシュからファイル削除後もブロックを読める`。
+担保: `BlockCache`、`SstReadInfo.Cache`、`SstReader`のブロック読取、`StorageRuntime.Cache`、`BlockCache: 別パスの同じオフセットを混同しない`、`SstReader: キャッシュからファイル削除後もブロックを読める`。
 
 ### INV-87: 凍結memtableはVersionと同時に公開・回収する
 
@@ -535,7 +535,7 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 圧縮SSTableの展開長・伸縮比率・実長が不正なら`CorruptionError`になる。
 
-担保: `SstableFormat`、`SstableWriter.writeToWithCompression`、`SstableReader.decodeStoredBlock` / `verifyBlocks`、`Sstable: DeflateとBrotliで往復でき圧縮される`、`Session: BlockCompressionの設定でSSTableサイズが変わる`。
+担保: `SstFormat`、`SstWriter.writeToWithCompression`、`SstReader.decodeStoredBlock` / `verifyBlocks`、`Sstable: DeflateとBrotliで往復でき圧縮される`、`Session: BlockCompressionの設定でSSTableサイズが変わる`。
 
 ### INV-90: カタログは旧形式を読み未知の拡張タグを拒否する
 
@@ -547,7 +547,7 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 `CHECK`制約は`FALSE`のときだけ`ConstraintViolation`にし、`TRUE`とUNKNOWNは通す。
 
-担保: `TableSchema.ofCreateTable`、`DdlDefault.validateCheck`、`DmlOpsShared.checkConstraints`、`SqlReference: CHECK制約はFALSEだけを拒否する`、`SqlReference: CHECK制約はUPDATEでも検査される`。
+担保: `TableSchema.ofCreateTable`、`DdlDefault.validateCheck`、`DmlWriteGuards.checkConstraints`、`SqlReference: CHECK制約はFALSEだけを拒否する`、`SqlReference: CHECK制約はUPDATEでも検査される`。
 
 ### INV-92: DECIMALの型引数は値を丸めずに検査する
 
@@ -559,7 +559,7 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 `IDENTITY`列の値を省略した行は、同じtransaction内の既存行の最大値に増分を足した値で採番され、同じ文の複数行は異なる値になる。
 
-担保: `DdlTable.validateColumnDefaults`、`DmlOpsInsert.fillIdentityValues` / `nextIdentityValue`、`SqlReference: IDENTITYは省略時に採番する`、`SqlReference: IDENTITYは初期値と増分を指定できる`。
+担保: `DdlTable.validateColumnDefaults`、`InsertValues.fillIdentityValues` / `nextIdentityValue`、`SqlReference: IDENTITYは省略時に採番する`、`SqlReference: IDENTITYは初期値と増分を指定できる`。
 
 ### INV-94: RETURNINGは変更された行だけを変更後の状態で返す
 
@@ -571,7 +571,7 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 `ON CONFLICT`は対象に指定した主キーまたは`UNIQUE`制約の衝突だけを扱い、一致しない制約の衝突は通常の制約違反になる。
 
-担保: `DmlOpsInsert.validateConflictTarget` / `insertRowConflict` / `applyConflictUpdate`、`ParserDml.parseConflictClause`、`SqlReference: ON CONFLICT DO NOTHINGは衝突行をスキップする`、`SqlReference: ON CONFLICT DO UPDATEは既存行を更新する`。
+担保: `InsertConflict.validateConflictTarget` / `insertRowConflict` / `applyConflictUpdate`、`ParserDml.parseConflictClause`、`SqlReference: ON CONFLICT DO NOTHINGは衝突行をスキップする`、`SqlReference: ON CONFLICT DO UPDATEは既存行を更新する`。
 
 ### INV-96: 外部キーのON DELETE参照アクションは子孫にも適用する
 
@@ -589,13 +589,13 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 L0のslowdownは待機するが、stopしきい値では待たずに`CapacityError`を返す。
 
-担保: `DatabaseHost.waitForWritePressure`、`VersionCoordinator.WaitForWritePressure` / `CheckWritePressureNonBlocking`、`VersionCoordinator: WaitForWritePressureはslowdownだけ待ち、stopしきい値では待たない（ストレージ非依存）`。
+担保: `HostRuntime.waitForWritePressure`、`VersionCoordinator.WaitForWritePressure` / `CheckWritePressureNonBlocking`、`VersionCoordinator: WaitForWritePressureはslowdownだけ待ち、stopしきい値では待たない（ストレージ非依存）`。
 
 ### INV-99: グループコミットは待機中のCOMMITを1回のWALバッチで原子適用する
 
 待機中の書き込みCOMMITは1回のWALバッチで原子的に適用される。
 
-担保: `DatabaseHost.commitQueue` / `drainCommitBatch` / `planCommitRequests` / `processCommitBatch` / `runCommitLeaderLoop`、`RowStore.writeBatchesWithCommitSeqWith`、`DatabaseHost: 待機中のcommitは1回のWALバッチにまとめて適用される`。
+担保: `HostRuntime.CommitQueue` / `HostCommit.drainCommitBatch` / `planCommitRequests` / `processCommitBatch` / `runCommitLeaderLoop`、`RowStore.writeBatchesWithCommitSeqWith`、`DatabaseHost: 待機中のcommitは1回のWALバッチにまとめて適用される`。
 
 ### INV-100: 範囲依存は境界内の書き込みだけを競合にする
 
