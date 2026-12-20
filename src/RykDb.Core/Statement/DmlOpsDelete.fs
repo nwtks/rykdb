@@ -15,16 +15,6 @@ module internal DmlOpsDelete =
             |> Option.toList
             |> foldOk (fun () e -> EvalPrepare.checkComparableTypes targetSchema e) ()
 
-    /// WHERE式から列参照を集める。
-    let private whereRefs =
-        Expr.fold
-            (fun acc x ->
-                match x with
-                | Expr.Column c -> c :: acc
-                | Expr.Name n -> { Qualifier = None; Name = n } :: acc
-                | _ -> acc)
-            []
-
     /// 列参照を位置へ解決する（修飾付きが駄目なら非修飾で再試行）。
     let private resolveWhereRef (targetSchema: Schema) (r: ColumnRef) =
         match Schema.resolve r targetSchema with
@@ -36,7 +26,7 @@ module internal DmlOpsDelete =
 
     /// WHERE式の列参照を解決する（解決不能はNone）。
     let private resolveWhereRefs (targetSchema: Schema) (w: Expr) =
-        w |> whereRefs |> List.map (resolveWhereRef targetSchema)
+        w |> Expr.columnRefsWithNames |> List.map (resolveWhereRef targetSchema)
 
     /// 解決済みの列位置からマスクを作る。
     let private resolvedColumnsMask (width: int) (resolved: int option list) =

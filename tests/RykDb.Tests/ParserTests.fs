@@ -11,7 +11,7 @@ open RykDb.TestHelpers
 
 /// 全ての文をパースする（1文でも複数文でも使う）。
 let private parseStatementsOk (sql: string) =
-    match Parser.parseStatements sql with
+    match Parser.parseStatementsWith [||] sql with
     | Ok statements -> statements
     | Error e -> failwithf "パースできません: %s" (DbError.toDisplayString e)
 
@@ -37,12 +37,12 @@ let ``Parser: SHOW / DESCRIBEを受理する`` () =
     | [ Statement.Describe "t" ] -> ()
     | other -> failActual "DESCRIBE TABLE t" other
 
-    expectErrorKind ErrorKind.SyntaxError "SHOW の未知の対象" (Parser.parseStatements "SHOW NOPE")
-    expectErrorKind ErrorKind.SyntaxError "SHOW INDEXES の FROM 不足" (Parser.parseStatements "SHOW INDEXES t")
+    expectErrorKind ErrorKind.SyntaxError "SHOW の未知の対象" (Parser.parseStatementsWith [||] "SHOW NOPE")
+    expectErrorKind ErrorKind.SyntaxError "SHOW INDEXES の FROM 不足" (Parser.parseStatementsWith [||] "SHOW INDEXES t")
 
 [<Fact>]
 let ``Parser: 複数文`` () =
-    match ok (Parser.parseStatements "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1);") with
+    match ok (Parser.parseStatementsWith [||] "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1);") with
     | [ Statement.CreateTable _; Statement.Insert _ ] -> ()
     | other -> failActual "想定外の文列" other
 
@@ -71,7 +71,7 @@ let ``Parser: パラメータの個数が一致しないときはTypeError`` () 
 let ``Parser: 複数文は ; で区切る`` () =
     expectErrorKind ErrorKind.SyntaxError "区切りなし" (parseStatement "SELECT a FROM t SELECT a FROM t")
 
-    Assert.Equal<int>(2, (ok (Parser.parseStatements "SELECT a FROM t; SELECT a FROM t")).Length)
+    Assert.Equal<int>(2, (ok (Parser.parseStatementsWith [||] "SELECT a FROM t; SELECT a FROM t")).Length)
 
 [<Fact>]
 let ``Parser: トランザクション制御`` () =
@@ -349,7 +349,7 @@ let ``末尾再帰: 大量の文を分解できる`` () =
     let sql =
         System.String.Join(";", Array.init n (fun i -> sprintf "SELECT a FROM t%d WHERE a = %d" (i % 7) i))
 
-    Assert.Equal(n, (ok (Parser.parseStatements sql)).Length)
+    Assert.Equal(n, (ok (Parser.parseStatementsWith [||] sql)).Length)
 
     // SAMPLEの直後が整数ならテーブル名を省略した節として読む
     match parseOneOk "ANALYZE SAMPLE 10" with

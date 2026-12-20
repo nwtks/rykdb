@@ -84,15 +84,15 @@ module internal ParserDdlTypes =
                     fail "ON DELETEは1回だけ指定できます" st1
                 else
                     match parseReferentialAction (advance st1) with
-                    | Error e -> err e
                     | Ok(a, st2) -> parseReferenceOptionsLoop (Some a) onUpdate st2
+                    | Error e -> err e
             elif isKeyword "UPDATE" st1 then
                 if onUpdate.IsSome then
                     fail "ON UPDATEは1回だけ指定できます" st1
                 else
                     match parseReferentialAction (advance st1) with
-                    | Error e -> err e
                     | Ok(a, st2) -> parseReferenceOptionsLoop onDelete (Some a) st2
+                    | Error e -> err e
             else
                 fail "ONの後ろにはDELETEかUPDATEが必要です" st1
         elif isIdentName "MATCH" st then
@@ -141,26 +141,26 @@ module internal ParserDdlTypes =
         if c.Default.IsSome then
             fail "DEFAULTは1回だけ指定できます" st
         else
-            match ParserExpr.parseExprValue { advance st with InDefault = true } with
-            | Ok(e, st) -> ret (Some { c with Default = Some e }, { st with InDefault = false })
-            | Error e -> err e
+            ParserExpr.parseExprValue { advance st with InDefault = true }
+            >>= fun (e, st) -> ret (Some { c with Default = Some e }, { st with InDefault = false })
 
     /// `REFERENCES親` を読む。
     let private parseColumnReferences (c: ColumnConstraint) (st: PState) =
-        match advance st |> parseReferences with
-        | Ok(r, st) -> ret (Some { c with References = Some r }, st)
-        | Error e -> err e
+        advance st
+        |> parseReferences
+        >>= fun (r, st) -> ret (Some { c with References = Some r }, st)
 
     /// `NOT NULL` 制約を読む。
     let private parseNotNullConstraint (c: ColumnConstraint) (st: PState) =
-        match advance st |> expectKeyword "NULL" with
-        | Ok(_, st) -> ret (Some { c with NotNull = true }, st)
-        | Error e -> err e
+        advance st
+        |> expectKeyword "NULL"
+        >>= fun (_, st) -> ret (Some { c with NotNull = true }, st)
 
     /// `PRIMARY KEY` 制約を読む（主キーは暗黙にNOT NULL）。
     let private parsePrimaryKeyColumnConstraint (c: ColumnConstraint) (st: PState) =
-        match advance st |> expectKeyword "KEY" with
-        | Ok(_, st) ->
+        advance st
+        |> expectKeyword "KEY"
+        >>= fun (_, st) ->
             ret (
                 Some
                     { c with
@@ -169,7 +169,6 @@ module internal ParserDdlTypes =
                     },
                 st
             )
-        | Error e -> err e
 
     /// 列レベルの `UNIQUE` を読む。
     let private parseUniqueConstraintColumn (c: ColumnConstraint) (st: PState) =
@@ -179,40 +178,31 @@ module internal ParserDdlTypes =
     let private parseIdentity (c: ColumnConstraint) (st: PState) =
         let st = advance st
 
-        if not (isSymbol "(" st) then
-            ret (
-                Some
-                    { c with
-                        Identity = Some { Seed = 1L; Increment = 1L }
-                    },
-                st
-            )
-        else
-            match expectSymbol "(" st with
-            | Error e -> err e
-            | Ok(_, st) ->
-                match ParserExpr.parseExprValue st with
-                | Error e -> err e
-                | Ok(seed, st) ->
-                    match expectSymbol "," st with
-                    | Error e -> err e
-                    | Ok(_, st) ->
-                        match ParserExpr.parseExprValue st with
-                        | Error e -> err e
-                        | Ok(increment, st) ->
-                            match expectSymbol ")" st with
-                            | Error e -> err e
-                            | Ok(_, st) ->
-                                match seed, increment with
-                                | Expr.Literal(Literal.Int seed), Expr.Literal(Literal.Int increment) ->
-                                    ret (
-                                        Some
-                                            { c with
-                                                Identity = Some { Seed = seed; Increment = increment }
-                                            },
-                                        st
-                                    )
-                                | _ -> fail "IDENTITYの初期値と増分は整数リテラルで指定してください" st
+        result {
+            if not (isSymbol "(" st) then
+                return
+                    Some
+                        { c with
+                            Identity = Some { Seed = 1L; Increment = 1L }
+                        },
+                    st
+            else
+                let! _, st = expectSymbol "(" st
+                let! seed, st = ParserExpr.parseExprValue st
+                let! _, st = expectSymbol "," st
+                let! increment, st = ParserExpr.parseExprValue st
+                let! _, st = expectSymbol ")" st
+
+                match seed, increment with
+                | Expr.Literal(Literal.Int seed), Expr.Literal(Literal.Int increment) ->
+                    return
+                        Some
+                            { c with
+                                Identity = Some { Seed = seed; Increment = increment }
+                            },
+                        st
+                | _ -> return! fail "IDENTITYの初期値と増分は整数リテラルで指定してください" st
+        }
 
     /// 列レベルの `CHECK (式)` を読む（CHECKは予約語ではない）。
     let private parseColumnCheck (c: ColumnConstraint) (st: PState) =
@@ -247,9 +237,9 @@ module internal ParserDdlTypes =
     [<TailCall>]
     let rec private columnConstraintLoop (c: ColumnConstraint) (st: PState) =
         match parseOneColumnConstraint c st with
-        | Error e -> err e
-        | Ok(None, st) -> ret (c, st)
         | Ok(Some c, st) -> columnConstraintLoop c st
+        | Ok(None, st) -> ret (c, st)
+        | Error e -> err e
 
     /// 型が省略され、制約だけが続く位置か。
     let private isConstraintOnlyAhead (st: PState) =

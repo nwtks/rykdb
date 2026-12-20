@@ -23,7 +23,7 @@ let ``DbError.create: KindとMessageを持つ`` () =
 
 [<Fact>]
 let ``DbError.syntax: 位置を持つ`` () =
-    let e = DbError.syntax "bad" pos
+    let e = DbError.syntax pos "bad"
     Assert.Equal(ErrorKind.SyntaxError, e.Kind)
     Assert.Equal(Some pos, e.Position)
 
@@ -49,7 +49,7 @@ let ``DbError.io: 例外を包む`` () =
 
 [<Fact>]
 let ``DbError.toDisplayString: 位置あり`` () =
-    let e = DbError.syntax "bad" pos
+    let e = DbError.syntax pos "bad"
     Assert.Equal("bad (位置 7行 3列)", DbError.toDisplayString e)
 
 [<Fact>]

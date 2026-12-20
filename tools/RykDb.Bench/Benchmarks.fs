@@ -182,7 +182,7 @@ type QueryBenchmarks() =
         session <- Session.OpenWithSync(root, SessionOptions.Default) |> Check.ok
 
         let select =
-            match Parser.parseStatements pointSql with
+            match Parser.parseStatementsWith [||] pointSql with
             | Ok [ Statement.Select stmt ] -> stmt
             | Ok _ -> failwith "PointLookup の SQL は SELECT 1文である必要があります"
             | Error e -> failwith (DbError.toDisplayString e)
@@ -191,7 +191,7 @@ type QueryBenchmarks() =
         lookupPlan <- session.PrepareSelect select |> Check.ok
 
         let selectOf sql =
-            match Parser.parseStatements sql with
+            match Parser.parseStatementsWith [||] sql with
             | Ok [ Statement.Select stmt ] -> stmt
             | Ok _ -> failwithf "1文の SELECT である必要があります: %s" sql
             | Error e -> failwith (DbError.toDisplayString e)
@@ -298,7 +298,7 @@ type QueryBenchmarks() =
     /// ここではパーサの変更を直接A/Bするために単体で測る。
     [<Benchmark>]
     member _.ParsePoint() =
-        (Parser.parseStatements pointSql |> Check.ok).Length
+        (Parser.parseStatementsWith [||] pointSql |> Check.ok).Length
 
     /// parse済みの文をそのまま実行する（lexer / parserとSessionのゲートを通らない）。
     /// `PointLookup` との差がparseのコストになる。

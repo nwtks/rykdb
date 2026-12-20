@@ -166,7 +166,7 @@ module internal Lexer =
         if depth <= 0 then
             ret s
         elif s.Index >= n then
-            err (DbError.syntax "unclosed comment" s.Position)
+            DbError.syntax s.Position "unclosed comment" |> err
         elif s.Index + 1 < n && input.[s.Index] = '/' && input.[s.Index + 1] = '*' then
             skipBlockComment input n (depth + 1) (advance input (advance input s))
         elif s.Index + 1 < n && input.[s.Index] = '*' && input.[s.Index + 1] = '/' then
@@ -233,12 +233,12 @@ module internal Lexer =
         let closeIdx = findQuoteEnd input n contentStart
 
         if closeIdx < 0 then
-            err (DbError.syntax "unclosed binary literal" startPos)
+            DbError.syntax startPos "unclosed binary literal" |> err
         else
             let digitCount = closeIdx - contentStart
 
             if digitCount % 2 <> 0 then
-                err (DbError.syntax "binary literal has odd length" startPos)
+                DbError.syntax startPos "binary literal has odd length" |> err
             else
                 let values =
                     Array.init (digitCount / 2) (fun k ->
@@ -247,8 +247,10 @@ module internal Lexer =
 
                 if Array.exists (fun v -> v < 0) values then
                     let hex = input.Substring(contentStart, digitCount)
-                    let msg = sprintf "binary literal contains non-hex character: %s" hex
-                    err (DbError.syntax msg startPos)
+
+                    sprintf "binary literal contains non-hex character: %s" hex
+                    |> DbError.syntax startPos
+                    |> err
                 else
                     ret (Token.BlobLit(Array.map byte values), advanceBy (digitCount + 3) s)
 
@@ -334,7 +336,7 @@ module internal Lexer =
                 )
             with
             | true, v -> ret (Token.RealLit v, endState)
-            | _ -> err (DbError.syntax (sprintf "failed to parse real: %s" text) startPos)
+            | _ -> sprintf "failed to parse real: %s" text |> DbError.syntax startPos |> err
         else
             match
                 System.Int64.TryParse(
@@ -344,7 +346,7 @@ module internal Lexer =
                 )
             with
             | true, v -> ret (Token.IntLit v, endState)
-            | _ -> err (DbError.syntax (sprintf "failed to parse integer: %s" text) startPos)
+            | _ -> sprintf "failed to parse integer: %s" text |> DbError.syntax startPos |> err
 
     /// 数値リテラルを読む（整数 / 実数 / 指数表記）。
     let private scanNumber (input: string) (n: int) (startPos: Position) (s: LexState) =
@@ -355,7 +357,10 @@ module internal Lexer =
 
         if followedByIdent then
             let text = input.Substring(s.Index, afterExponent.Index - s.Index + 1)
-            err (DbError.syntax (sprintf "numeric literal is followed by an identifier: %s" text) startPos)
+
+            sprintf "numeric literal is followed by an identifier: %s" text
+            |> DbError.syntax startPos
+            |> err
         else
             let text = input.Substring(s.Index, afterExponent.Index - s.Index)
             numberToken text hasFraction hasExponent afterExponent startPos
@@ -388,7 +393,7 @@ module internal Lexer =
         (start: LexState)
         =
         match scanDelimited input n delim start with
-        | None -> err (DbError.syntax unclosedMsg position)
+        | None -> DbError.syntax position unclosedMsg |> err
         | Some(closeState, sawDouble) ->
             let raw = input.Substring(start.Index + 1, closeState.Index - start.Index - 1)
 
@@ -450,7 +455,7 @@ module internal Lexer =
         | '.' -> ret (Token.Symbol ".", advanceBy 1 s)
         | '(' -> ret (Token.Symbol "(", advanceBy 1 s)
         | ')' -> ret (Token.Symbol ")", advanceBy 1 s)
-        | c -> err (DbError.syntax (sprintf "unexpected character '%c'" c) startPos)
+        | c -> sprintf "unexpected character '%c'" c |> DbError.syntax startPos |> err
 
     /// 1トークンを読む。
     /// 読み後は次の位置を返す。

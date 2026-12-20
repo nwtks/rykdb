@@ -71,10 +71,12 @@
     <Compile Include="SqlSyntax/SubqueryKey.fs" />
     <Compile Include="SqlSyntax/Lexer.fs" />
     <Compile Include="SqlSyntax/ParserShared.fs" />
+    <Compile Include="SqlSyntax/ParserPratt.fs" />
     <Compile Include="SqlSyntax/ParserExpr.fs" />
     <Compile Include="SqlSyntax/ParserDml.fs" />
     <Compile Include="SqlSyntax/ParserDdlTypes.fs" />
     <Compile Include="SqlSyntax/ParserDdl.fs" />
+    <Compile Include="SqlSyntax/ParserTxnMeta.fs" />
     <Compile Include="SqlSyntax/Parser.fs" />
     <!-- L5 Data: スキーマ・カタログ・行ストア -->
     <Compile Include="Data/Keyspace.fs" />

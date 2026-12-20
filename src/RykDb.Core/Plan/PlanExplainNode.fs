@@ -149,14 +149,10 @@ module internal PlanExplainNode =
 
     /// `Plan` がEXISTSをValueSetへ置き換えた印（`Membership.Id` の接頭辞）を含む式か。
     let private hasExistsInSetRewrite =
-        Expr.fold
-            (fun found x ->
-                found
-                || match x with
-                   | Expr.InSet(_, set, false) ->
-                       set.Id.StartsWith(PlanCorrelated.ExistsMembershipPrefix, System.StringComparison.Ordinal)
-                   | _ -> false)
-            false
+        Expr.exists (function
+            | Expr.InSet(_, set, false) ->
+                set.Id.StartsWith(PlanCorrelated.ExistsMembershipPrefix, System.StringComparison.Ordinal)
+            | _ -> false)
 
     /// Filterノードの表示を作る。
     let private filterTextOf (predicate: Expr) =

@@ -13,30 +13,24 @@ module internal DdlDefault =
         match col.Constraint.Default with
         | None -> false
         | Some d ->
-            Expr.fold
-                (fun found node ->
-                    found
-                    || match node with
-                       | Expr.Literal(Literal.Real f) -> not (System.Double.IsFinite f)
-                       | Expr.Value(SqlValue.Real f) -> not (System.Double.IsFinite f)
-                       | _ -> false)
-                false
+            Expr.exists
+                (function
+                | Expr.Literal(Literal.Real f) -> not (System.Double.IsFinite f)
+                | Expr.Value(SqlValue.Real f) -> not (System.Double.IsFinite f)
+                | _ -> false)
                 d
 
     /// カタログへ保存できない（または再パースで意味が変わる）ノードを含むか。
     let private hasNonPersistableDefaultNode (d: Expr) =
-        Expr.fold
-            (fun found node ->
-                found
-                || match node with
-                   | Expr.Subquery _
-                   | Expr.Exists _
-                   | Expr.InSubquery _
-                   | Expr.CorrelatedSubquery _
-                   | Expr.InSet(_, _, _)
-                   | Expr.Value _ -> true
-                   | _ -> false)
-            false
+        Expr.exists
+            (function
+            | Expr.Subquery _
+            | Expr.Exists _
+            | Expr.InSubquery _
+            | Expr.CorrelatedSubquery _
+            | Expr.InSet(_, _, _)
+            | Expr.Value _ -> true
+            | _ -> false)
             d
 
     /// 既定値が永続化できることを確かめる。

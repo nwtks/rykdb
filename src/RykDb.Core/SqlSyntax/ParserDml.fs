@@ -8,38 +8,19 @@ namespace RykDb.Core
 open ParserShared
 
 module internal ParserDml =
-    /// `RETURNING 式 [, ...]` を読む（無ければNone）。
-    [<TailCall>]
-    let rec private returningItems (acc: Expr list) (st: PState) =
-        match ParserExpr.parseExprValue st with
-        | Error e -> err e
-        | Ok(e, st) ->
-            if isSymbol "," st then
-                returningItems (e :: acc) (advance st)
-            else
-                ret (Some(List.rev (e :: acc)), st)
-
-    /// RETURNING句を読む（無ければNone）。
-    let private parseReturning (st: PState) =
-        if isIdentName "RETURNING" st then
-            returningItems [] (advance st)
-        else
-            ret (None, st)
-
     /// INSERT / UPDATE / DELETEの対象テーブル。
     /// 別名は受理しない（列解決に使われず、`WHERE x.id` だけがNameErrorになる
     /// 中途半端な状態を避けるため、パース時点で明示エラーにする）。
-    let parseTableRef (st: PState) =
+    let private parseTableRef (st: PState) =
         match peek st with
         | Token.Symbol "(" -> fail "INSERT / UPDATE / DELETEの対象テーブルにサブクエリは使えません" st
         | _ ->
-            match parseIdent st with
-            | Error e -> err e
-            | Ok(name, st) ->
-                match parseTableAlias st with
-                | Error e -> err e
-                | Ok(None, st) -> ret ({ Name = name; Alias = None }, st)
-                | Ok(Some _, st) -> fail "INSERT / UPDATE / DELETEの対象テーブルに別名は使えません（別名を外してください）" st
+            parseIdent st
+            >>= fun (name, st) ->
+                parseTableAlias st
+                >>= function
+                    | None, st -> ret ({ Name = name; Alias = None }, st)
+                    | Some _, st -> fail "INSERT / UPDATE / DELETEの対象テーブルに別名は使えません（別名を外してください）" st
 
     /// 次のトークンが値の区切り（`,` または `)`）か。
     let private insertLiteralEnds (st: PState) =
@@ -114,10 +95,10 @@ module internal ParserDml =
 
     /// `ON CONFLICT [(列, ...)] DO NOTHING | DO UPDATE SET ...` を読む（無ければNone）。
     let private parseConflictClause (st: PState) =
-        if not (isKeyword "ON" st) then
-            ret (None, st)
-        else
-            result {
+        result {
+            if not (isKeyword "ON" st) then
+                return None, st
+            else
                 let! _, st = expectKeyword "ON" st
 
                 if not (isIdentName "CONFLICT" st) then
@@ -158,7 +139,25 @@ module internal ParserDml =
                                 st
                         else
                             return! fail "ON CONFLICTの後ろにはDO NOTHINGかDO UPDATEが必要です" st
-            }
+        }
+
+    /// `RETURNING 式 [, ...]` を読む（無ければNone）。
+    [<TailCall>]
+    let rec private returningItems (acc: Expr list) (st: PState) =
+        match ParserExpr.parseExprValue st with
+        | Ok(e, st) ->
+            if isSymbol "," st then
+                returningItems (e :: acc) (advance st)
+            else
+                ret (Some(List.rev (e :: acc)), st)
+        | Error e -> err e
+
+    /// RETURNING句を読む（無ければNone）。
+    let private parseReturning (st: PState) =
+        if isIdentName "RETURNING" st then
+            returningItems [] (advance st)
+        else
+            ret (None, st)
 
     /// `INSERT ... DEFAULT VALUES`。
     let private parseInsertDefaultValues (tbl: TableRef) (columns: string list option) (st: PState) =

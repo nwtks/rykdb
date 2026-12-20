@@ -8,8 +8,6 @@ namespace RykDb.Core
 open ParserShared
 
 module internal ParserDdl =
-    open ParserDdlTypes
-
     /// `IF [NOT] EXISTS` を読む。
     /// 戻り値は `(IF句があるか, NOTがあるか)`。
     /// `CREATE ... IF NOT EXISTS` と `DROP ... IF EXISTS` を取り違えないよう、
@@ -54,14 +52,14 @@ module internal ParserDdl =
     let private parseForeignKeyConstraint (st: PState) =
         let st1 = advance st
 
-        match advance st1 |> parseParenIdentList with
-        | Error e -> err e
-        | Ok(fkCols, st2) ->
+        advance st1
+        |> parseParenIdentList
+        >>= fun (fkCols, st2) ->
             if not (isIdentName "REFERENCES" st2) then
                 fail "FOREIGN KEYの後ろにはREFERENCESが必要です" st2
             else
                 advance st2
-                |> parseReferences
+                |> ParserDdlTypes.parseReferences
                 |> Result.map (fun (r, st3) -> TableConstraint.ForeignKey(fkCols, r), st3)
 
     /// `CHECK (式)` を読む（CHECKは予約語ではない）。
@@ -98,7 +96,7 @@ module internal ParserDdl =
             }
         elif isIdentName "CHECK" st then
             parseCheckConstraint None st
-        elif isForeignKeyStart st then
+        elif ParserDdlTypes.isForeignKeyStart st then
             parseForeignKeyConstraint st
         else
             fail "制約ではありません" st
@@ -111,13 +109,14 @@ module internal ParserDdl =
             || isKeyword "UNIQUE" st
             || isIdentName "CHECK" st
             || isIdentName "CONSTRAINT" st
-            || isForeignKeyStart st
+            || ParserDdlTypes.isForeignKeyStart st
 
         let next =
             if isConstraint then
                 parseTableConstraint st |> Result.map (fun (c, st) -> cols, c :: constrs, st)
             else
-                parseColumnDefinition st |> Result.map (fun (c, st) -> c :: cols, constrs, st)
+                ParserDdlTypes.parseColumnDefinition st
+                |> Result.map (fun (c, st) -> c :: cols, constrs, st)
 
         match next with
         | Ok(cols, constrs, st) ->
@@ -228,7 +227,7 @@ module internal ParserDdl =
         let st = advance st |> optionalColumnKeyword
 
         result {
-            let! col, st = parseColumnDefinition st
+            let! col, st = ParserDdlTypes.parseColumnDefinition st
             let! _, st = eatOptionalSemicolon st
 
             return

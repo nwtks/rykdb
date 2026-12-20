@@ -54,7 +54,7 @@ module internal DecorrelateTypes =
 
     /// 式の列参照がスキーマで解決できるか。
     let exprResolvable (schema: Schema) (e: Expr) =
-        Expr.fold (fun ok x -> ok && exprResolvableLeaf schema x) true e
+        Expr.forall (exprResolvableLeaf schema) e
 
     /// 論理木の式が外側参照を持たないかを末尾再帰で検査する。
     [<TailCall>]
@@ -132,16 +132,6 @@ module internal DecorrelateTypes =
             Some(whereOpt, child, wrappers, OutputSchema.outputOf plan.Context plan.Input child)
         | None -> None
 
-    /// 式の列参照を集める。
-    let private columnRefsOf =
-        Expr.fold
-            (fun acc x ->
-                match x with
-                | Expr.Column c -> c :: acc
-                | Expr.Name n -> { Qualifier = None; Name = n } :: acc
-                | _ -> acc)
-            []
-
     /// 列参照が内側スキーマで解決できるか。
     let private innerHitOf (inner: Schema) (r: ColumnRef) = Schema.resolve r inner |> Result.isOk
 
@@ -164,4 +154,4 @@ module internal DecorrelateTypes =
         if Expr.hasAnySubquery e then
             None
         else
-            sideOfRefs inner outer (columnRefsOf e)
+            sideOfRefs inner outer (Expr.columnRefsWithNames e)

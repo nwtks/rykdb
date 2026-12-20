@@ -62,7 +62,7 @@ module DbError =
 
     /// 構文エラー。
     /// 字句・構文解析器が持つ位置（行・列）を伴う。
-    let inline syntax (message: string) (position: Position) =
+    let inline syntax (position: Position) (message: string) =
         {
             Kind = ErrorKind.SyntaxError
             Message = message

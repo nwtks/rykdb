@@ -62,13 +62,9 @@ module internal JoinBuild =
 
     /// 裸の列名があるか。
     let private hasBareNameOf =
-        Expr.fold
-            (fun found e ->
-                found
-                || match e with
-                   | Expr.Name _ -> true
-                   | _ -> false)
-            false
+        Expr.exists (function
+            | Expr.Name _ -> true
+            | _ -> false)
 
     /// 修飾子付き列参照のテーブル名（小文字）を集める。
     let private qualifiedNamesOf =

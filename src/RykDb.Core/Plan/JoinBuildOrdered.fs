@@ -142,13 +142,9 @@ module internal JoinBuildOrdered =
         let hasUnresolvedName =
             exprs
             |> List.exists (
-                Expr.fold
-                    (fun found node ->
-                        found
-                        || match node with
-                           | Expr.Name name -> (columnOfName schema name).IsNone
-                           | _ -> false)
-                    false
+                Expr.exists (function
+                    | Expr.Name name -> (columnOfName schema name).IsNone
+                    | _ -> false)
             )
 
         if

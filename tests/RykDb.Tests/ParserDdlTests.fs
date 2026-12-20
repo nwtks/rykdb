@@ -10,7 +10,7 @@ open RykDb.TestHelpers
 
 /// 全ての文をパースする（1文でも複数文でも使う）。
 let private parseStatementsOk (sql: string) =
-    match Parser.parseStatements sql with
+    match Parser.parseStatementsWith [||] sql with
     | Ok statements -> statements
     | Error e -> failwithf "パースできません: %s" (DbError.toDisplayString e)
 
@@ -301,7 +301,10 @@ let ``Parser: ALTER COLUMNのSET / DROP DEFAULTとNOT NULLを受理する`` () =
     | AlterTableAction.DropNotNull "v" -> ()
     | other -> failActual "DROP NOT NULL" other
 
-    expectErrorKind ErrorKind.SyntaxError "SET の未知の対象" (Parser.parseStatements "ALTER TABLE t ALTER COLUMN v SET NOPE")
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "SET の未知の対象"
+        (Parser.parseStatementsWith [||] "ALTER TABLE t ALTER COLUMN v SET NOPE")
 
 [<Fact>]
 let ``Parser: ALTER TABLE / ALTER INDEXのRENAME TOを受理する`` () =
@@ -318,4 +321,7 @@ let ``Parser: ALTER TABLE / ALTER INDEXのRENAME TOを受理する`` () =
         Assert.Equal<string>("iy", a.NewName)
     | other -> failActual "ALTER INDEX" other
 
-    expectErrorKind ErrorKind.SyntaxError "ALTER INDEX の RENAME 不足" (Parser.parseStatements "ALTER INDEX ix TO iy")
+    expectErrorKind
+        ErrorKind.SyntaxError
+        "ALTER INDEX の RENAME 不足"
+        (Parser.parseStatementsWith [||] "ALTER INDEX ix TO iy")

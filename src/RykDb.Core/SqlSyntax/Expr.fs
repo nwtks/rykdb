@@ -49,8 +49,8 @@ module internal ExprSteps =
         }
 
     /// 式1つ分の手順を、後続の手順の前に展開する（自分では再帰しない）。
-    let expand (d: Dialect) (next: Step list) (e: Expr) : Step list =
-        match e with
+    let private expand (d: Dialect) (next: Step list) =
+        function
         | Expr.Literal l -> Literal l.ToSqlValue :: next
         | Expr.Value v -> Value v :: next
         | Expr.Column c -> d.Column c @ next
@@ -73,7 +73,7 @@ module internal ExprSteps =
         | Expr.Subquery _
         | Expr.Exists _
         | Expr.InSubquery _
-        | Expr.CorrelatedSubquery _ -> d.Opaque e @ next
+        | Expr.CorrelatedSubquery _ as e -> d.Opaque e @ next
 
     /// 手順を末尾再帰で書き出す（式の深さに依存せずスタックは一定）。
     [<TailCall>]
@@ -329,6 +329,15 @@ module internal Expr =
     /// 走査順は「根 → 子を左から右へ」。
     let fold (f: 's -> Expr -> 's) (state: 's) (root: Expr) = foldExprStack f state [ root ]
 
+    /// 式中のいずれかのノードが述語に一致するか。
+    /// foldと同じく全ノードを訪問する（短絡しない）。
+    let exists (f: Expr -> bool) (root: Expr) =
+        fold (fun found e -> found || f e) false root
+
+    /// 式中のすべてのノードが述語に一致するか。
+    /// foldと同じく全ノードを訪問する（短絡しない）。
+    let forall (f: Expr -> bool) (root: Expr) = fold (fun ok e -> ok && f e) true root
+
     /// 式中のすべての列参照を列挙する。
     /// 束縛と空き列判定に使う。
     /// 末尾再帰の明示スタック走査。
@@ -341,56 +350,53 @@ module internal Expr =
             []
         >> List.rev
 
+    /// 式中の列参照を列挙する（`Expr.Name` は修飾子なしの列参照として扱う）。
+    /// パーサがWHERE / ORDER BYの裸の名前を `Name` にするため、束縛前の式で使う。
+    /// `columnRefs` は `Name` を無視するのに対し、この関数は含める。
+    let columnRefsWithNames =
+        fold
+            (fun acc e ->
+                match e with
+                | Expr.Column c -> c :: acc
+                | Expr.Name n -> { Qualifier = None; Name = n } :: acc
+                | _ -> acc)
+            []
+        >> List.rev
+
     /// 式に集計呼び出しが含まれるか。
     /// GROUP BYの妥当性判定に使う。
     /// 短絡評価の早期打ち切りは失われるが、結果は論理ORで同じ。
     let isAggregate =
-        fold
-            (fun found e ->
-                found
-                || match e with
-                   | Expr.AggCall _ -> true
-                   | _ -> false)
-            false
+        exists (function
+            | Expr.AggCall _ -> true
+            | _ -> false)
 
     /// 式に相関サブクエリが含まれるか。
     /// WHEREの押し下げや、行の形が変わる位置での拒否判定に使う。
     let hasCorrelated =
-        fold
-            (fun found e ->
-                found
-                || match e with
-                   | Expr.CorrelatedSubquery _ -> true
-                   | _ -> false)
-            false
+        exists (function
+            | Expr.CorrelatedSubquery _ -> true
+            | _ -> false)
 
     /// 式にサブクエリ（相関・非相関）が含まれるか。
     /// 列マスクの解析では、外側参照を列挙できないため保守的に全列を必要とする。
     let hasAnySubquery =
-        fold
-            (fun found e ->
-                found
-                || match e with
-                   | Expr.Subquery _
-                   | Expr.Exists _
-                   | Expr.InSubquery _
-                   | Expr.CorrelatedSubquery _ -> true
-                   | _ -> false)
-            false
+        exists (function
+            | Expr.Subquery _
+            | Expr.Exists _
+            | Expr.InSubquery _
+            | Expr.CorrelatedSubquery _ -> true
+            | _ -> false)
 
     /// 式に未解決のサブクエリが含まれるか。
     /// 含まれない式はサブクエリ解決で書き換える必要がないため、
     /// 計画時のAST再構築を省略する判定に使う。
     let hasSubquery =
-        fold
-            (fun found e ->
-                found
-                || match e with
-                   | Expr.Subquery _
-                   | Expr.Exists _
-                   | Expr.InSubquery _ -> true
-                   | _ -> false)
-            false
+        exists (function
+            | Expr.Subquery _
+            | Expr.Exists _
+            | Expr.InSubquery _ -> true
+            | _ -> false)
 
     /// 表示項目をStringBuilderへ書き出す。
     let private displayPut (sb: System.Text.StringBuilder) (s: string) = sb.Append s |> ignore

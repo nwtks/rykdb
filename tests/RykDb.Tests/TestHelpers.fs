@@ -716,7 +716,7 @@ let asBool (v: SqlValue) =
 
 /// SQLテキストを1文として解析する。複数文はエラー。
 let parseStatement (sql: string) =
-    Parser.parseStatements sql
+    Parser.parseStatementsWith [||] sql
     >>= fun stmts ->
         match stmts with
         | [ s ] -> ret s
@@ -752,7 +752,7 @@ let whereOf (sql: string) : Expr =
 /// テスト用にSQLを1文へ解析して `Session.ExecuteStatement` へ渡す。
 /// 複数文は公開APIの `Session.Execute` で扱う。
 let execSql (session: Session) (sql: string) : Result<Session * StatementResult, DbError> =
-    match Parser.parseStatements sql with
+    match Parser.parseStatementsWith [||] sql with
     | Error e -> Error e
     | Ok [] -> Ok(session, StatementResult.Empty)
     | Ok [ stmt ] -> session.ExecuteStatement stmt |> Result.map (fun result -> session, result)

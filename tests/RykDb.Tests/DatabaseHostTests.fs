@@ -733,7 +733,8 @@ let ``DatabaseHost: 読み取りsnapshotはGC境界が下がっても捕捉後�
 
             let readState, registration, lease = ok (host.AcquireReadSnapshotWith(hook))
 
-            let stmt = ok (Parser.parseStatements "SELECT v FROM t WHERE id = 1") |> List.head
+            let stmt =
+                ok (Parser.parseStatementsWith [||] "SELECT v FROM t WHERE id = 1") |> List.head
 
             let state =
                 { ExecState.ofCommitted readState with

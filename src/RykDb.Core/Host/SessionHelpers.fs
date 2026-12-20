@@ -137,7 +137,7 @@ module internal SessionHelpers =
                 match runtime.ParseCache.TryGetValue sql with
                 | true, statements -> ret statements
                 | false, _ ->
-                    Parser.parseStatements sql
+                    Parser.parseStatementsWith [||] sql
                     >>= fun statements ->
                         if runtime.ParseCache.Count >= ParseCacheCapacity then
                             runtime.ParseCache.Clear()

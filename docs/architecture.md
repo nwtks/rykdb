@@ -241,15 +241,17 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 
 #### L4 SqlSyntax（`SqlSyntax/`） — SQL構文
 
-| モジュール                                   | 役割                                                               |
-| -------------------------------------------- | ------------------------------------------------------------------ |
-| `Ast` / `Expr`                               | SQL文・句・式の構文木と表示・走査                                  |
-| `SubqueryKey`                                | サブクエリの出現ごとの構文キー                                     |
-| `Lexer`                                      | 字句解析、予約語                                                   |
-| `ParserShared`                               | パーサー共通の字句ヘルパー                                         |
-| `ParserExpr`                                 | 式（Pratt + CPS）とSELECTの構文規則（CPS例外・800行以下）          |
-| `ParserDml` / `ParserDdlTypes` / `ParserDdl` | INSERT/UPDATE/DELETE、DDLの型・制約・REFERENCES、CREATE/DROP/ALTER |
-| `Parser`                                     | 文の分岐、トランザクション・メタデータ文、公開API                  |
+| モジュール                                   | 役割                                                                |
+| -------------------------------------------- | ------------------------------------------------------------------- |
+| `Ast` / `Expr`                               | SQL文・句・式の構文木と表示・走査                                   |
+| `SubqueryKey`                                | サブクエリの出現ごとの構文キー                                      |
+| `Lexer`                                      | 字句解析、予約語                                                    |
+| `ParserShared`                               | パーサー共通の字句ヘルパー                                          |
+| `ParserPratt`                                | 式の結合強度と中置演算子の表（Pratt）                               |
+| `ParserExpr`                                 | 式（Pratt + CPS）とSELECTの構文規則（CPS例外・800行以下）           |
+| `ParserDml` / `ParserDdlTypes` / `ParserDdl` | INSERT/UPDATE/DELETE、DDLの型・制約・REFERENCES、CREATE/DROP/ALTER  |
+| `ParserTxnMeta`                              | トランザクション制御とEXPLAIN / ANALYZE / SHOW / DESCRIBEの構文規則 |
+| `Parser`                                     | 文の分岐、公開API                                                   |
 
 #### L5 Data（`Data/`） — スキーマ・カタログ・行ストア
 
@@ -344,7 +346,7 @@ F#はファイルをプロジェクトの列挙順に評価する。
 SQL処理は次のパイプラインで進む。
 
 ```text
-Ast -> Expr -> Lexer -> ParserExpr -> ParserDml / ParserDdl -> Parser -> Binder
+Ast -> Expr -> Lexer -> ParserExpr -> ParserDml / ParserDdl / ParserTxnMeta -> Parser -> Binder
     -> ScanPlanner / JoinStrategy -> JoinOrder -> PlanBuilder -> Plan -> PlanExec
 ```
 
@@ -373,17 +375,19 @@ Lexerは型名を識別子として返し、パーサーの型テーブルが解
 
 構文規則は責務ごとに分ける。
 
-| モジュール   | 担当                                                                             |
-| ------------ | -------------------------------------------------------------------------------- |
-| `ParserExpr` | 式（Pratt）とSELECT                                                              |
-| `ParserDml`  | `INSERT` / `UPDATE` / `DELETE`                                                   |
-| `ParserDdl`  | `CREATE` / `DROP` / `ALTER`（列定義・制約を含む）                                |
-| `Parser`     | 文の分岐、トランザクション・`EXPLAIN` / `ANALYZE` / `SHOW` / `DESCRIBE`、公開API |
+| モジュール      | 担当                                                              |
+| --------------- | ----------------------------------------------------------------- |
+| `ParserExpr`    | 式（Pratt）とSELECT                                               |
+| `ParserDml`     | `INSERT` / `UPDATE` / `DELETE`                                    |
+| `ParserDdl`     | `CREATE` / `DROP` / `ALTER`（列定義・制約を含む）                 |
+| `ParserTxnMeta` | トランザクション制御と`EXPLAIN` / `ANALYZE` / `SHOW` / `DESCRIBE` |
+| `Parser`        | 文の分岐、公開API                                                 |
 
 式とSELECTは継続渡しの再帰下降パーサーで読む。
-文やDML・DDLは値を返す関数で実装する。
+文やDML・DDL・TxnMetaは値を返す関数で実装する。
 
 式の優先順位はPratt方式（precedence climbing）で処理する。
+結合強度と中置演算子の表は`ParserPratt`に置き、`ParserExpr`から参照する。
 継続は`Expr * PState -> Result<'r, DbError>`として渡し、必ず末尾位置で呼ぶ。
 継続をヒープ上の値として保持するため、式やサブクエリの深さにスタックを依存させない。
 深さ上限は設けない。

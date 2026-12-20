@@ -160,6 +160,17 @@ let ``Expr.columnRefs: 各ノードから列参照を集める`` () =
     Assert.Empty(Expr.columnRefs (Expr.Binary(BinaryOp.Add, name "a", literal (Literal.Int 1L))))
 
 [<Fact>]
+let ``Expr.columnRefsWithNames: 裸の名前を非修飾の列参照として集める`` () =
+    let e =
+        Expr.Binary(BinaryOp.Add, column (Some "t") "a", Expr.Binary(BinaryOp.Add, name "b", literal (Literal.Int 1L)))
+
+    let got = Expr.columnRefsWithNames e |> List.map (fun c -> c.Display)
+    Assert.Equal<string list>([ "t.a"; "b" ], got)
+
+    // columnRefsはNameを無視する（既存の契約）
+    Assert.Equal<string list>([ "t.a" ], Expr.columnRefs e |> List.map (fun c -> c.Display))
+
+[<Fact>]
 let ``Expr.toDisplayString: InListとCaseの表示が壊れない（回帰）`` () =
     let inList =
         Expr.InList(name "a", [ literal (Literal.Int 1L); literal (Literal.Int 2L) ], false)

@@ -22,16 +22,6 @@ module internal ScanNeeds =
             | Ok i -> Some i
             | Error _ -> None
 
-    /// 式が直接参照する列参照を集める。
-    let private exprRefsOf =
-        Expr.fold
-            (fun acc x ->
-                match x with
-                | Expr.Column c -> c :: acc
-                | Expr.Name n -> { Qualifier = None; Name = n } :: acc
-                | _ -> acc)
-            []
-
     /// 列参照の位置を求める（解決不能はNone）。
     let private resolvedRefsOf (schema: Schema) (refs: ColumnRef list) =
         refs |> List.map (scanResolveRef schema)
@@ -48,7 +38,7 @@ module internal ScanNeeds =
         if Expr.hasAnySubquery e then
             scanAllColumns schema
         else
-            resolvedSetOf schema (resolvedRefsOf schema (exprRefsOf e))
+            resolvedSetOf schema (resolvedRefsOf schema (Expr.columnRefsWithNames e))
 
     /// 複数の式が参照する列位置を合わせる。
     let private scanRefsOfAll (schema: Schema) (exprs: Expr list) =

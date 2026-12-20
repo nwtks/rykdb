@@ -36,16 +36,6 @@ module internal PlanCorrelated =
         | OuterSide
         | OtherSide
 
-    /// 式の列参照を集める（非修飾名は修飾子なしとして扱う）。
-    let private exprRefsOf =
-        Expr.fold
-            (fun acc x ->
-                match x with
-                | Expr.Column c -> c :: acc
-                | Expr.Name n -> { Qualifier = None; Name = n } :: acc
-                | _ -> acc)
-            []
-
     /// 列参照のスコープを判定する。
     /// 内側に同名のテーブルがある場合は、列が無くても内側（SQLのスコープ規則）。
     let private refSideOf (inner: Schema) (scopes: OuterScope list) (r: ColumnRef) =
@@ -62,7 +52,7 @@ module internal PlanCorrelated =
         if Expr.hasAnySubquery e then
             None
         else
-            match e |> exprRefsOf |> List.map (refSideOf inner scopes) with
+            match e |> Expr.columnRefsWithNames |> List.map (refSideOf inner scopes) with
             | [] -> None
             | sides when List.forall ((=) InnerSide) sides -> Some InnerSide
             | sides when List.forall ((=) OuterSide) sides -> Some OuterSide
@@ -76,14 +66,11 @@ module internal PlanCorrelated =
     /// 式に、内側にも直近の外側にも解決できない列参照が含まれるか。
     /// EXISTSの投影を置き換えるときに、未知の列のエラーを隠さないために使う。
     let private hasUnknownRef (inner: Schema) (scopes: OuterScope list) (e: Expr) =
-        Expr.fold
-            (fun found x ->
-                found
-                || match x with
-                   | Expr.Column c -> refHasUnknown inner scopes c
-                   | Expr.Name n -> refHasUnknown inner scopes { Qualifier = None; Name = n }
-                   | _ -> false)
-            false
+        Expr.exists
+            (function
+            | Expr.Column c -> refHasUnknown inner scopes c
+            | Expr.Name n -> refHasUnknown inner scopes { Qualifier = None; Name = n }
+            | _ -> false)
             e
 
     /// 1つの列参照が直近の外側を指すか。
@@ -92,14 +79,11 @@ module internal PlanCorrelated =
 
     /// 式に直近の外側スコープへの参照が含まれるか。
     let private hasOuterRef (inner: Schema) (scopes: OuterScope list) (e: Expr) =
-        Expr.fold
-            (fun found x ->
-                found
-                || match x with
-                   | Expr.Column c -> refHasOuter inner scopes c
-                   | Expr.Name n -> refHasOuter inner scopes { Qualifier = None; Name = n }
-                   | _ -> false)
-            false
+        Expr.exists
+            (function
+            | Expr.Column c -> refHasOuter inner scopes c
+            | Expr.Name n -> refHasOuter inner scopes { Qualifier = None; Name = n }
+            | _ -> false)
             e
 
     /// 直近の外側スコープの先頭テーブル（FROMの先頭）だけのスキーマ。
@@ -130,7 +114,7 @@ module internal PlanCorrelated =
             match firstTableSchema s.Schema with
             | None -> false
             | Some first ->
-                let refs = exprRefsOf e
+                let refs = Expr.columnRefsWithNames e
 
                 not refs.IsEmpty
                 && refs |> List.forall (fun r -> Schema.resolve r first |> Result.isOk)
