@@ -112,7 +112,7 @@ module Backup =
                     do!
                         protect (fun () ->
                             let path = System.IO.Path.Combine(tmp, ProcessLock.FormatFileName)
-                            let data = System.Text.Encoding.UTF8.GetBytes(RowStore.FormatVersion + "\n")
+                            let data = System.Text.Encoding.UTF8.GetBytes(RowStoreOpen.FormatVersion + "\n")
 
                             use fs =
                                 new System.IO.FileStream(

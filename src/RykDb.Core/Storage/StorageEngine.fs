@@ -15,83 +15,6 @@ module internal StorageEngine =
     [<Literal>]
     let private DefaultMemLimitBytes = 64 * 1024 * 1024
 
-    /// バックグラウンドcompaction用の走査。
-    /// ファイルの先頭から全件を遅延して読む。
-    /// compactionはキー・SeqNo・削除タグしか見ないので、値は復号せずスライスのまま渡す。
-    let openScan (dir: string) (f: FileMetaData) = StorageEngineRead.openScan dir f
-
-    /// 列マスク付きのポイントルックアップ。
-    let getAtMasked (key: byte array) (mask: Mask) (visible: uint64 option) (engine: StorageEngine) =
-        StorageEngineRead.getAtMasked key mask visible engine
-
-    /// 複数キーのポイントルックアップ。
-    let getManyMasked (keys: byte array array) (mask: Mask) (visible: uint64 option) (engine: StorageEngine) =
-        StorageEngineRead.getManyMasked keys mask visible engine
-
-    /// 範囲ルックアップ（`needsValues = true` なら値を復号し、falseなら空の行を返す）。
-    let scanAtValues (startKey: byte array) (limit: int) (visible: uint64 option) (needsValues: bool) =
-        StorageEngineRead.scanAtValues startKey limit visible needsValues
-
-    /// 範囲ルックアップ（列マスクに従って必要な列だけ復号する）。
-    let scanAtMasked (startKey: byte array) (limit: int) (mask: Mask) =
-        StorageEngineRead.scanAtMasked startKey limit mask
-
-    /// 末尾からの逆順ルックアップ（`needsValues = false` なら値を復号しない）。
-    let scanDescAtValues
-        (startKey: byte array option)
-        (endKey: byte array option)
-        (limit: int)
-        (visible: uint64 option)
-        (needsValues: bool)
-        (engine: StorageEngine)
-        =
-        StorageEngineRead.scanDescAtValues startKey endKey limit visible needsValues engine
-
-    /// 末尾からの逆順ルックアップ（列マスク付き）。
-    let scanDescAtMasked
-        (startKey: byte array option)
-        (endKey: byte array option)
-        (limit: int)
-        (mask: Mask)
-        (visible: uint64 option)
-        (engine: StorageEngine)
-        =
-        StorageEngineRead.scanDescAtMasked startKey endKey limit mask visible engine
-
-    /// バッチをWALへ追記してfsyncまで行う。
-    let writeBatch (entries: Entry array) (engine: StorageEngine) =
-        StorageEngineWrite.writeBatch entries engine
-
-    /// WALへの追記だけ行い、fsyncはSessionのグループコミットに任せる。
-    let writeBatchDeferred (entries: Entry array) (engine: StorageEngine) =
-        StorageEngineWrite.writeBatchDeferred entries engine
-
-    /// memtableが上限に達していればflushする
-    /// （compactionはしない。background compactionはworkerが行う）。
-    /// 上限に達していなければ何もしない。
-    /// flush / WAL rotateは同じkeyspaceのwriteBatch / closeと競合させないため、
-    /// ディレクトリ単位のGateの内側で行う。
-    /// flush自体の失敗は `LastFlushError` に記録し、ResultはOk（未flush）として返す。
-    /// WALへの書き込みが成功した時点でcommitは成立しているため、
-    /// 呼び出し側の `RowStore` は失敗前のmemtableを保持して次のwriteで再試行する。
-    /// background compactionの有効時はRowStoreがこちらを呼び、MANIFEST反映後にworkerを起こす。
-    /// 戻り値のboolは「実際にflushしたか」。
-    let flushIfNeededWith (allocateFileNumber: unit -> FileNumber) (engine: StorageEngine) =
-        StorageEngineWrite.flushIfNeededWith allocateFileNumber engine
-
-    /// memtableが空でなければ、上限に関係なくflushする（明示flush用）。
-    /// 失敗しても採番して進めたengineを返し、エラーは別に返す。
-    let flushNowWith (allocateFileNumber: unit -> FileNumber) (engine: StorageEngine) =
-        StorageEngineWrite.flushNowWith allocateFileNumber engine
-
-    /// memtableが上限に達していればactive memtableを凍結し、background flush待ちへ移す。
-    let freezeIfNeeded (engine: StorageEngine) =
-        StorageEngineWrite.freezeIfNeeded engine
-
-    /// memtableが上限に達していればflushし、続けてcompactionする（同期版）。
-    /// compactionの失敗はflush後のengineと一緒に返す。
-    let maybeFlush (engine: StorageEngine) = StorageEngineWrite.maybeFlush engine
-
     /// 空のengineを組み立てる。
     let private emptyEngine (options: StorageEngineOpenOptions) (dir: string) =
         {
@@ -110,7 +33,7 @@ module internal StorageEngine =
             Frozen = []
             BackgroundFlush = options.BackgroundFlush
             ActiveSnapshot = 0UL
-            Runtime = StorageRuntime(options.BlockCacheBytes)
+            Runtime = StorageRuntime options.BlockCacheBytes
         }
 
     /// 起動オプションを復旧済みengineへ適用する。
@@ -143,15 +66,6 @@ module internal StorageEngine =
     let openDatabaseWithOptions (options: StorageEngineOpenOptions) (dir: string) =
         Recovery.recoverWithSync dir options.SyncBackend
         |> Result.map (engineOfRecovered options dir)
-
-    /// データベースを開く（新規なら作る）。
-    /// [memLimitBytes] を指定するとmemtableの上限を差し替える。
-    let openDatabaseWith (memLimitBytes: int option) (dir: string) =
-        openDatabaseWithOptions
-            { StorageEngineOpenOptions.Default with
-                MemLimitBytes = memLimitBytes
-            }
-            dir
 
     /// このハンドルが最新のwriterか（WALサイズが記録と一致するか）。
     let private isLatestWriterOf (engine: StorageEngine) =
@@ -318,20 +232,20 @@ type internal DiskStorageEngine(engine: StorageEngine) =
         member _.Verify() = StorageEngine.verifyAll engine
 
         member _.FlushNow allocateFileNumber =
-            StorageEngine.flushNowWith allocateFileNumber engine
+            StorageEngineWrite.flushNowWith allocateFileNumber engine
             |> Result.map (fun (next, errorOpt) -> DiskStorageEngine next :> IStorageEngine, errorOpt)
 
         member _.GetAtMasked (key: byte array) (mask: Mask) (visible: uint64 option) =
-            StorageEngine.getAtMasked key mask visible engine
+            StorageEngineRead.getAtMasked key mask visible engine
 
         member _.GetManyMasked (keys: byte array array) (mask: Mask) (visible: uint64 option) =
-            StorageEngine.getManyMasked keys mask visible engine
+            StorageEngineRead.getManyMasked keys mask visible engine
 
         member _.ScanAtValues (startKey: byte array) (limit: int) (visible: uint64 option) (needsValues: bool) =
-            StorageEngine.scanAtValues startKey limit visible needsValues engine
+            StorageEngineRead.scanAtValues startKey limit visible needsValues engine
 
         member _.ScanAtMasked (startKey: byte array) (limit: int) (mask: Mask) (visible: uint64 option) =
-            StorageEngine.scanAtMasked startKey limit mask visible engine
+            StorageEngineRead.scanAtMasked startKey limit mask visible engine
 
         member _.ScanDescValues
             (startKey: byte array option)
@@ -340,7 +254,7 @@ type internal DiskStorageEngine(engine: StorageEngine) =
             (visible: uint64 option)
             (needsValues: bool)
             =
-            StorageEngine.scanDescAtValues startKey endKey limit visible needsValues engine
+            StorageEngineRead.scanDescAtValues startKey endKey limit visible needsValues engine
 
         member _.ScanDescMasked
             (startKey: byte array option)
@@ -349,14 +263,14 @@ type internal DiskStorageEngine(engine: StorageEngine) =
             (mask: Mask)
             (visible: uint64 option)
             =
-            StorageEngine.scanDescAtMasked startKey endKey limit mask visible engine
+            StorageEngineRead.scanDescAtMasked startKey endKey limit mask visible engine
 
         member _.WriteBatch(entries: Entry array) =
-            StorageEngine.writeBatch entries engine
+            StorageEngineWrite.writeBatch entries engine
             |> Result.map (fun next -> DiskStorageEngine next :> IStorageEngine)
 
         member _.WriteBatchDeferred(entries: Entry array) =
-            StorageEngine.writeBatchDeferred entries engine
+            StorageEngineWrite.writeBatchDeferred entries engine
             |> Result.map (fun next -> DiskStorageEngine next :> IStorageEngine)
 
         member _.WithNextSeqNo(nextSeqNo: SeqNo) =
@@ -373,15 +287,11 @@ type internal DiskStorageEngine(engine: StorageEngine) =
             DiskStorageEngine(StorageEngine.withHostStateOf engine state) :> IStorageEngine
 
         member _.FlushIfNeeded(allocateFileNumber: unit -> FileNumber) =
-            StorageEngine.flushIfNeededWith allocateFileNumber engine
+            StorageEngineWrite.flushIfNeededWith allocateFileNumber engine
             |> Result.map (fun (next, flushed) -> DiskStorageEngine next :> IStorageEngine, flushed)
 
         member _.FreezeIfNeeded() =
-            StorageEngine.freezeIfNeeded engine
+            StorageEngineWrite.freezeIfNeeded engine
             |> Result.map (fun (next, batchOpt) -> DiskStorageEngine next :> IStorageEngine, batchOpt)
-
-        member _.MaybeFlush() =
-            StorageEngine.maybeFlush engine
-            |> Result.map (fun (next, error) -> DiskStorageEngine next :> IStorageEngine, error)
 
         member _.Close() = StorageEngine.close engine

@@ -353,10 +353,6 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
 
         member this.FlushIfNeeded _ = ret (this :> IStorageEngine, false)
         member this.FreezeIfNeeded() = ret (this :> IStorageEngine, None)
-
-        member _.MaybeFlush() =
-            ret (MemoryStorageEngine state :> IStorageEngine, None)
-
         member _.Close() = ret ()
 
 /// メモリ上のStorageEngineを作る（`Session` を直接組み立てるテストにも使う）。
@@ -437,11 +433,6 @@ type WriteRecordingEngine(writes: ResizeArray<string>, inner: IStorageEngine) =
             |> Result.map (fun (next, flushed) -> WriteRecordingEngine(writes, next) :> IStorageEngine, flushed)
 
         member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
-
-        member _.MaybeFlush() =
-            inner.MaybeFlush()
-            |> Result.map (fun (next, error) -> WriteRecordingEngine(writes, next) :> IStorageEngine, error)
-
         member _.Close() = inner.Close()
 
 /// 書き込み履歴つきのメモリengineを作る。

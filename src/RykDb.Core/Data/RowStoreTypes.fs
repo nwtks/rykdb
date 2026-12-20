@@ -6,7 +6,7 @@
 namespace RykDb.Core
 
 /// RowStoreの開き方。
-/// `BackgroundCompaction = false` は同期compaction。
+/// `BackgroundCompaction = false` は同期flush（background workerなし）。
 type internal RowStoreOptions =
     {
         BackgroundCompaction: bool
@@ -17,7 +17,7 @@ type internal RowStoreOptions =
     }
 
 module internal RowStoreOptions =
-    /// 既定の設定（同期compaction、メモリ上限なし）。
+    /// 既定の設定（同期flush、メモリ上限なし）。
     let Default =
         {
             BackgroundCompaction = false
@@ -25,7 +25,7 @@ module internal RowStoreOptions =
             CoordinatorStorageFactory = None
         }
 
-    /// 背景compactionを有効にした設定。
+    /// background compactionを有効にした設定。
     let Background =
         { Default with
             BackgroundCompaction = true

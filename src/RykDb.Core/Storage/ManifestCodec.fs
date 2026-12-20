@@ -12,7 +12,7 @@ module internal ManifestCodec =
 
     /// manifestファイル名の接頭辞。
     [<Literal>]
-    let ManifestPrefix = "MANIFEST-"
+    let private ManifestPrefix = "MANIFEST-"
 
     /// CURRENTのAスロット。
     [<Literal>]
@@ -31,7 +31,7 @@ module internal ManifestCodec =
         System.IO.Path.Combine(dir, fileName manifestNumber)
 
     /// manifestのファイル名から番号を取り出す。
-    let parseManifestNumber (path: string) =
+    let private parseManifestNumber (path: string) =
         let name = System.IO.Path.GetFileName path
 
         if name.StartsWith(ManifestPrefix, System.StringComparison.Ordinal) then
@@ -42,7 +42,7 @@ module internal ManifestCodec =
             None
 
     /// CURRENTスロットの内容を符号化する（manifest名 + CRC）。
-    let encodeCurrentSlot (manifestNumber: ManifestNumber) =
+    let private encodeCurrentSlot (manifestNumber: ManifestNumber) =
         let name = fileName manifestNumber
         let checksum = Hashing.checksum (System.Text.Encoding.UTF8.GetBytes name)
         sprintf "%s %08X\n" name checksum
@@ -70,34 +70,34 @@ module internal ManifestCodec =
         >>= fun () -> writeCurrentSlot dir CurrentSlotB manifestNumber sync
 
     /// base64フレームからペイロードを取り出す（長さとチェックサムを検証）。
-    let payloadOfFrame (frame: byte array) =
+    let private payloadOfFrame (frame: byte array) =
         if frame.Length < 4 then
-            err (DbError.corruption "manifestのレコードが短すぎます")
+            DbError.corruption "manifestのレコードが短すぎます" |> err
         else
             let payload = Array.sub frame 4 (frame.Length - 4)
 
             if Hashing.checksum payload <> Bytes.readLE32 frame 0 then
-                err (DbError.corruption "manifestのレコードのチェックサム不一致")
+                DbError.corruption "manifestのレコードのチェックサム不一致" |> err
             else
                 ret payload
 
     /// base64の1行からVersionEditを復元する（チェックサム検証付き）。
-    let decodeEdit (line: string) =
+    let private decodeEdit (line: string) =
         try
             System.Convert.FromBase64String line |> payloadOfFrame >>= VersionEdit.decode
         with
-        | :? System.FormatException as e -> err (sprintf "manifestのbase64が不正: %s" e.Message |> DbError.corruption)
-        | e -> err (sprintf "manifestのレコードが不正: %s" e.Message |> DbError.corruption)
+        | :? System.FormatException as e -> sprintf "manifestのbase64が不正: %s" e.Message |> DbError.corruption |> err
+        | e -> sprintf "manifestのレコードが不正: %s" e.Message |> DbError.corruption |> err
 
     /// 空行（空白だけの行）か。
-    let isBlankLine (line: string) = line.Trim() = ""
+    let private isBlankLine (line: string) = line.Trim() = ""
 
     /// 残りがすべて空行か。
-    let onlyBlankLinesAfter = List.forall isBlankLine
+    let private onlyBlankLinesAfter = List.forall isBlankLine
 
     /// manifestの行を順にデコードし、末尾の途中行を検出する。
     [<TailCall>]
-    let rec decodeLines (acc: VersionEdit list) =
+    let rec private decodeLines (acc: VersionEdit list) =
         function
         | [] -> ret (List.rev acc, false)
         | line: string :: rest ->
@@ -110,10 +110,10 @@ module internal ManifestCodec =
                 | Error e -> err e
 
     /// 空でない行があるか。
-    let hasContentOf = List.exists (not << isBlankLine)
+    let private hasContentOf = List.exists (not << isBlankLine)
 
     /// manifestファイルの行を読む。
-    let read (dir: string) (manifestNumber: ManifestNumber) =
+    let private read (dir: string) (manifestNumber: ManifestNumber) =
         let path = manifestPath dir manifestNumber
 
         if System.IO.File.Exists path then
@@ -125,12 +125,12 @@ module internal ManifestCodec =
 
     /// manifestを保護して読み、デコード結果と末尾の状態を返す。
     let readAll (dir: string) (manifestNumber: ManifestNumber) =
-        match protect (fun () -> read dir manifestNumber) with
-        | Ok(Ok lines) ->
-            decodeLines [] lines
-            |> Result.map (fun (edits, truncated) -> edits, truncated, hasContentOf lines)
-        | Ok(Error e)
-        | Error e -> err e
+        protect (fun () -> read dir manifestNumber)
+        >>= id
+        >>= function
+            | lines ->
+                decodeLines [] lines
+                |> Result.map (fun (edits, truncated) -> edits, truncated, hasContentOf lines)
 
     /// MANIFESTの1レコード。
     /// [checksum:u32LE][VersionEdit本体] のフレームをbase64にして1行にする。
@@ -155,7 +155,7 @@ module internal ManifestCodec =
         | Error _ -> []
 
     /// CURRENTスロットのチェックサムを読む。
-    let slotChecksumOf (text: string) =
+    let private slotChecksumOf (text: string) =
         match
             System.Int64.TryParse(
                 text,
@@ -167,14 +167,14 @@ module internal ManifestCodec =
         | false, _ -> None
 
     /// 名前とチェックサムが一致すればmanifest番号を返す。
-    let checkedManifestNumberOf (name: string) (checksum: uint32) =
+    let private checkedManifestNumberOf (name: string) (checksum: uint32) =
         if Hashing.checksum (System.Text.Encoding.UTF8.GetBytes name) <> checksum then
             None
         else
             parseManifestNumber name
 
     /// CURRENTスロットの本文からmanifest番号を取り出す（不正ならNone）。
-    let parseCurrentSlotText (text: string) =
+    let private parseCurrentSlotText (text: string) =
         let parts = text.Split([| ' ' |], System.StringSplitOptions.RemoveEmptyEntries)
 
         if parts.Length <> 2 then

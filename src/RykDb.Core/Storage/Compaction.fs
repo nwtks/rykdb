@@ -26,8 +26,6 @@ type internal CompactionResult =
     }
 
 module internal Compaction =
-    open CompactionPolicy
-
     /// 何も追加・削除しなかったときの結果。
     let private EmptyCompactResult =
         {
@@ -239,10 +237,10 @@ module internal Compaction =
         (added: FileMetaData list)
         =
         match flushChunk dir options write plan fileNumber chunk with
+        | Ok meta -> ret (appendMeta added meta)
         | Error e ->
             deleteCompactOutputs dir added
             err e
-        | Ok meta -> Ok(appendMeta added meta)
 
     /// グループを出力ファイルへ書き出す（末尾再帰）。
     [<TailCall>]
@@ -387,12 +385,12 @@ module internal Compaction =
         (allInputs: FileMetaData list)
         =
         function
-        | None -> ret EmptyCompactResult
         | Some scans ->
             result {
                 let! merge = openMerge scans
                 return! runPump dir options write plan activeSnapshot supply shouldStop allInputs merge
             }
+        | None -> ret EmptyCompactResult
 
     /// 選択したレベルのcompactionを実行する。
     let private compactPlan
@@ -407,7 +405,9 @@ module internal Compaction =
         (shouldStop: unit -> bool)
         =
         result {
-            let! inputs, nextFiles = selectInputs version plan.Level options.MaxInputFiles
+            let! inputs, nextFiles =
+                CompactionPolicy.selectInputs version plan.Level options.MaxInputFiles
+
             let! opened = openInputs openScan shouldStop [] (inputs @ nextFiles)
             return! runOpenedScans dir options write plan activeSnapshot supply shouldStop (inputs @ nextFiles) opened
         }
@@ -430,7 +430,7 @@ module internal Compaction =
         (openScan: FileMetaData -> Result<SstScan, DbError>)
         (shouldStop: unit -> bool)
         =
-        match pickCompaction options version with
+        match CompactionPolicy.pickCompaction options version with
         | Some plan -> compactPlan dir version options write plan activeSnapshot supply openScan shouldStop
         | None -> ret EmptyCompactResult
 
@@ -459,9 +459,6 @@ module internal Compaction =
 
         runCompact dir version options write activeSnapshot (Allocator allocateFileNumber) openScan shouldStop
 
-    /// 空のcompaction結果（公開用）。
-    let emptyResult = fst EmptyCompactResult
-
     /// 予約済み入力を除いてcompactionを1回実行する（並列compaction用）。
     /// 入力を予約できたときだけ実行し、予約できなければ空を返す。
     let compactJobWithConfig
@@ -486,8 +483,7 @@ module internal Compaction =
                 Cache = cache
             }
 
-        match chooseJob options version isReserved with
-        | None -> ret emptyResult
+        match CompactionPolicy.chooseJob options version isReserved with
         | Some job ->
             if tryReserve job.Inputs then
                 let plan =
@@ -521,11 +517,12 @@ module internal Compaction =
                     releaseReserved job.Inputs
                     err e
             else
-                ret emptyResult
+                ret (fst EmptyCompactResult)
+        | None -> ret (fst EmptyCompactResult)
 
     /// 同期compaction（書き出し設定を指定する）。
     /// ファイル番号は [nextFileNumber] から1ずつ採番する。
-    let compactSyncWithConfig
+    let internal compactSyncWithConfig
         (dir: string)
         (version: Version)
         (options: CompactionOptions)

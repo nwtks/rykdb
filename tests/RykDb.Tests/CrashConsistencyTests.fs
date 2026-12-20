@@ -14,15 +14,21 @@ open RykDb.TestHelpers
 
 /// memtable上限1で開く（書き込みごとにflushさせる）。
 let private openEngine (dir: string) =
-    ok (StorageEngine.openDatabaseWith (Some 1) dir)
+    ok (
+        StorageEngine.openDatabaseWithOptions
+            { StorageEngineOpenOptions.Default with
+                MemLimitBytes = Some 1
+            }
+            dir
+    )
 
 /// B+treeではなくLSMのSSTableを1行書く。
 let private writeRow (engine: StorageEngine) (i: int) =
-    ok (StorageEngine.writeBatch [| Entry.put (intKey i) (uint64 i) (intRow i) |] engine)
+    ok (StorageEngineWrite.writeBatch [| Entry.put (intKey i) (uint64 i) (intRow i) |] engine)
 
 /// 行が見えるか。
 let private hasRow (engine: StorageEngine) (i: int) =
-    (ok (StorageEngine.getAtMasked (intKey i) [||] None engine)).IsSome
+    (ok (StorageEngineRead.getAtMasked (intKey i) [||] None engine)).IsSome
 
 /// 最新のSSTableのパス。
 let private newestSstable (dir: string) =
@@ -39,32 +45,62 @@ let private deleteSstable (dir: string) (fileNumber: FileNumber) =
 [<Fact>]
 let ``CrashConsistency: CURRENTの片方を壊しても再オープンできる`` () =
     withDir "cc-current-slot" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith (Some 1) dir)
+        let engine =
+            ok (
+                StorageEngine.openDatabaseWithOptions
+                    { StorageEngineOpenOptions.Default with
+                        MemLimitBytes = Some 1
+                    }
+                    dir
+            )
+
         let engine = writeRow engine 1
         ok (StorageEngine.close engine)
 
         // 片方のスロットを壊す。もう片方のスロットが同じmanifestを指している。
         File.WriteAllText(Path.Combine(dir, "CURRENT.A"), "broken")
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
+
+        let reopened =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
         Assert.True(hasRow reopened 1, "残った CURRENT スロットから復旧できません"))
 
 [<Fact>]
 let ``CrashConsistency: CURRENTの両スロットが失われてもMANIFESTから復旧する`` () =
     withDir "cc-current-both" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith (Some 1) dir)
+        let engine =
+            ok (
+                StorageEngine.openDatabaseWithOptions
+                    { StorageEngineOpenOptions.Default with
+                        MemLimitBytes = Some 1
+                    }
+                    dir
+            )
+
         let engine = writeRow engine 1
         ok (StorageEngine.close engine)
 
         // スロットを両方消す。MANIFESTファイルは残っている。
         File.Delete(Path.Combine(dir, "CURRENT.A"))
         File.Delete(Path.Combine(dir, "CURRENT.B"))
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
+
+        let reopened =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
         Assert.True(hasRow reopened 1, "MANIFEST からの最終手段の復旧が効きません"))
 
 [<Fact>]
 let ``CrashConsistency: CURRENTが指さない新しいMANIFESTは採用しない`` () =
     withDir "cc-uncommitted-manifest" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith (Some 1) dir)
+        let engine =
+            ok (
+                StorageEngine.openDatabaseWithOptions
+                    { StorageEngineOpenOptions.Default with
+                        MemLimitBytes = Some 1
+                    }
+                    dir
+            )
+
         let engine = writeRow engine 1
         ok (StorageEngine.close engine)
 
@@ -78,7 +114,9 @@ let ``CrashConsistency: CURRENTが指さない新しいMANIFESTは採用しな�
         File.WriteAllText(Path.Combine(dir, "MANIFEST-000009"), System.Convert.ToBase64String frame + "\n")
 
         // スロットが指すMANIFESTを優先し、未反映の新しいMANIFESTを採用しない。
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
+        let reopened =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
         Assert.Equal<ManifestNumber>(1L<manifestNo>, reopened.ManifestNumber)
         Assert.True(hasRow reopened 1, "未反映の MANIFEST を採用して行が消えました"))
 
@@ -87,7 +125,7 @@ let ``CrashConsistency: 最新WALの名前が失われてもflush済みデータ
     withDir "cc-wal-name-loss" (fun dir ->
         let engine = openEngine dir
         let engine = writeRow engine 1
-        let engine, error = ok (StorageEngine.maybeFlush engine)
+        let engine, error = ok (StorageEngineWrite.maybeFlush engine)
         Assert.True(error.IsNone, "flush が失敗しました")
 
         // 2行目はflush前のWALにだけ存在する。
@@ -97,7 +135,10 @@ let ``CrashConsistency: 最新WALの名前が失われてもflush済みデータ
 
         // 新しいWALの名前が失われた状況を模す。
         File.Delete newestWal
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
+
+        let reopened =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
         Assert.True(hasRow reopened 1, "flush 済みの行が WAL の名前消失で消えました")
         Assert.False(hasRow reopened 2, "失われた WAL の未 flush 行が見えています"))
 
@@ -106,22 +147,27 @@ let ``CrashConsistency: 新しいSSTableの名前が失われてもWALから復�
     withDir "cc-sst-name-loss" (fun dir ->
         let engine = openEngine dir
         let engine = writeRow engine 1
-        let engine, error = ok (StorageEngine.maybeFlush engine)
+        let engine, error = ok (StorageEngineWrite.maybeFlush engine)
         Assert.True(error.IsNone, "1 回目の flush が失敗しました")
 
         let engine = writeRow engine 2
-        let _, error = ok (StorageEngine.maybeFlush engine)
+        let _, error = ok (StorageEngineWrite.maybeFlush engine)
         Assert.True(error.IsNone, "2 回目の flush が失敗しました")
 
         // 2行目を含むSSTableの名前が失われた状況を模す。
         let lost = newestSstable dir
         File.Delete lost
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
+
+        let reopened =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
         Assert.True(hasRow reopened 1, "1 行目が復旧していません")
         Assert.True(hasRow reopened 2, "失われた SSTable の行が WAL から復旧していません")
 
         // 復旧を2回繰り返しても同じmanifestを指し、結果が変わらない。
-        let second = ok (StorageEngine.openDatabaseWith None dir)
+        let second =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
         Assert.Equal(reopened.ManifestNumber, second.ManifestNumber)
         Assert.True(hasRow second 1)
         Assert.True(hasRow second 2))
@@ -129,11 +175,18 @@ let ``CrashConsistency: 新しいSSTableの名前が失われてもWALから復�
 [<Fact>]
 let ``CrashConsistency: compactionの出力名が失われても前のVersionと入力から復旧する`` () =
     withDir "cc-compaction-output-loss" (fun dir ->
-        let mutable engine = ok (StorageEngine.openDatabaseWith (Some 1) dir)
+        let mutable engine =
+            ok (
+                StorageEngine.openDatabaseWithOptions
+                    { StorageEngineOpenOptions.Default with
+                        MemLimitBytes = Some 1
+                    }
+                    dir
+            )
 
         for i in 1..3 do
             engine <- writeRow engine i
-            let next, error = ok (StorageEngine.maybeFlush engine)
+            let next, error = ok (StorageEngineWrite.maybeFlush engine)
             engine <- next
             Assert.True(error.IsNone, sprintf "%d 回目の flush が失敗しました" i)
 
@@ -144,7 +197,7 @@ let ``CrashConsistency: compactionの出力名が失われても前のVersionと
         Assert.Equal(3, inputs.Length)
 
         engine <- writeRow engine 4
-        let next, error = ok (StorageEngine.maybeFlush engine)
+        let next, error = ok (StorageEngineWrite.maybeFlush engine)
         engine <- next
         Assert.True(error.IsNone, "compaction が失敗しました")
 
@@ -160,7 +213,8 @@ let ``CrashConsistency: compactionの出力名が失われても前のVersionと
         // compactionの出力名が失われた状況を模す。
         outputs |> List.iter (deleteSstable dir)
 
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
+        let reopened =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
 
         for i in 1..4 do
             Assert.True(hasRow reopened i, sprintf "%d 行目が入力から復旧していません" i))
@@ -181,4 +235,4 @@ let ``CrashConsistency: WAL v2のフレームヘッダー破損はCorruptionErro
         expectErrorKind
             ErrorKind.CorruptionError
             "壊れたフレームヘッダーを torn write として黙って捨てない"
-            (StorageEngine.openDatabaseWith None dir))
+            (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir))

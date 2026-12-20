@@ -69,9 +69,18 @@ type internal CompactionJob =
         Inputs: FileMetaData list
     }
 
+/// コンパクションの候補。
+type internal CompactionPlan =
+    {
+        /// 入力となるレベル
+        Level: int
+        /// 出力を置くレベル
+        OutputLevel: int
+    }
+
 module internal CompactionPolicy =
     /// L0の超過度（ファイル数）。
-    let l0ExcessRatio (options: CompactionOptions) (count: int) =
+    let private l0ExcessRatio (options: CompactionOptions) (count: int) =
         let trigger = options.L0CompactionTrigger
 
         if trigger <= 0 then
@@ -80,7 +89,7 @@ module internal CompactionPolicy =
             float count / float trigger
 
     /// L1以降の超過度（バイト数）。
-    let levelExcessRatio (options: CompactionOptions) (level: int) (files: FileMetaData array) =
+    let private levelExcessRatio (options: CompactionOptions) (level: int) (files: FileMetaData array) =
         let limit = options.MaxLevelBytes.[level]
 
         if limit <= 0L then
@@ -93,14 +102,14 @@ module internal CompactionPolicy =
 
     /// レベルごとの超過度（1未満なら未超過）。
     /// L0はファイル数、L1以降はバイト数で測る。単位が違うので比で比較する。
-    let excessRatio (options: CompactionOptions) (v: Version) (level: int) =
+    let private excessRatio (options: CompactionOptions) (v: Version) (level: int) =
         if level = 0 then
             l0ExcessRatio options v.Files.[0].Length
         else
             levelExcessRatio options level v.Files.[level]
 
     /// 現在の最良候補より超過していれば更新する。
-    let betterLevelOf (options: CompactionOptions) (v: Version) best level =
+    let private betterLevelOf (options: CompactionOptions) (v: Version) best level =
         let ratio = excessRatio options v level
 
         if ratio < 1.0 then
@@ -112,60 +121,52 @@ module internal CompactionPolicy =
 
     /// 最も超過しているレベルを選ぶ（同点なら小さいレベルを優先）。
     /// 最小レベル固定だとL0が常に閾値超えのときL1以降が飢餓する。
-    let findCompactionLevel (options: CompactionOptions) (v: Version) =
+    let private findCompactionLevel (options: CompactionOptions) (v: Version) =
         [ 0 .. Levels.Max ]
         |> List.fold (betterLevelOf options v) None
         |> Option.map fst
 
-    /// コンパクションの候補。
-    type CompactionPlan =
-        {
-            /// 入力となるレベル
-            Level: int
-            /// 出力を置くレベル
-            OutputLevel: int
-        }
-
     /// 次にcompactionするレベルを選ぶ。
     let pickCompaction (options: CompactionOptions) (v: Version) =
-        match findCompactionLevel options v with
-        | None -> None
-        | Some level ->
-            Some(
-                {
-                    Level = level
-                    OutputLevel = min (level + 1) Levels.Max
-                }
-                : CompactionPlan
-            )
+        findCompactionLevel options v
+        |> Option.map (fun level ->
+            {
+                Level = level
+                OutputLevel = min (level + 1) Levels.Max
+            })
 
     /// ファイルがキー範囲と重なるか。
-    let inRange (minKey: byte array) (maxKey: byte array) (f: FileMetaData) =
+    let private inRange (minKey: byte array) (maxKey: byte array) (f: FileMetaData) =
         Bytes.compare f.Largest minKey >= 0 && Bytes.compare f.Smallest maxKey <= 0
 
     /// ファイルのキー範囲を現在の境界へ広げる。
-    let widen (mn: byte array, mx: byte array) (f: FileMetaData) =
+    let private widen (mn: byte array, mx: byte array) (f: FileMetaData) =
         let mn' = if Bytes.compare f.Smallest mn <= 0 then f.Smallest else mn
         let mx' = if Bytes.compare f.Largest mx >= 0 then f.Largest else mx
         mn', mx'
 
     /// ファイル列のキー範囲を求める（空ならCorruptionError）。
-    let boundsOf (files: FileMetaData array) =
+    let private boundsOf (files: FileMetaData array) =
         match Array.tryHead files with
-        | None -> err (DbError.corruption "compactionの入力ファイルが空です（MANIFESTのキー範囲が不正）")
         | Some first -> ret (files |> Array.fold widen (first.Smallest, first.Largest))
+        | None -> DbError.corruption "compactionの入力ファイルが空です（MANIFESTのキー範囲が不正）" |> err
 
     /// キー範囲と重なるファイルだけを残す。
-    let filesInRange (minKey: byte array) (maxKey: byte array) (files: FileMetaData array) =
+    let private filesInRange (minKey: byte array) (maxKey: byte array) (files: FileMetaData array) =
         files |> Array.filter (inRange minKey maxKey)
 
     /// 境界が動かなければ打ち切り。
-    let boundsUnchanged (minBound: byte array) (maxBound: byte array) (minKey: byte array) (maxKey: byte array) =
+    let private boundsUnchanged
+        (minBound: byte array)
+        (maxBound: byte array)
+        (minKey: byte array)
+        (maxKey: byte array)
+        =
         Bytes.compare minKey minBound = 0 && Bytes.compare maxKey maxBound = 0
 
     /// 境界が動かなくなるまで入力ファイルを広げる。
     [<TailCall>]
-    let rec expand
+    let rec private expand
         (current: FileMetaData array)
         (next: FileMetaData array)
         (minBound: byte array)
@@ -184,7 +185,7 @@ module internal CompactionPolicy =
         | Error e -> err e
 
     /// 出力先レベルのファイルを返す（最下位なら空）。
-    let nextLevelFilesOf (version: Version) (level: int) =
+    let private nextLevelFilesOf (version: Version) (level: int) =
         let nextLevel = level + 1
 
         if nextLevel > Levels.Max then
@@ -214,17 +215,13 @@ module internal CompactionPolicy =
                     |> Array.map (fun files -> files |> Array.filter (fun f -> not (isReserved f.FileNumber)))
             }
 
-        match pickCompaction options available with
-        | None -> None
-        | Some plan ->
-            match selectInputs available plan.Level options.MaxInputFiles with
-            | Ok(inputs, nextFiles) ->
-                Some(
-                    {
-                        Level = plan.Level
-                        OutputLevel = plan.OutputLevel
-                        Inputs = inputs @ nextFiles
-                    }
-                    : CompactionJob
-                )
-            | Error _ -> None
+        pickCompaction options available
+        |> Option.bind (fun plan ->
+            selectInputs available plan.Level options.MaxInputFiles
+            |> Result.toOption
+            |> Option.map (fun (inputs, nextFiles) ->
+                {
+                    Level = plan.Level
+                    OutputLevel = plan.OutputLevel
+                    Inputs = inputs @ nextFiles
+                }))

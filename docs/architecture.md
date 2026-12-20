@@ -1597,7 +1597,7 @@ COMMITが成功するまで更新はストレージへ見えない。
 
 物理LSMツリーは1本である。
 テーブル・索引・カタログのエントリを接頭辞付きの単一配列へまとめ、
-`StorageEngine.writeBatch`へ1回渡す。
+`StorageEngineWrite.writeBatch`へ1回渡す。
 
 WALは`Begin / Batch / Commit`を1回の追記呼び出しで記録し、最後にfsyncする（フレームは個別に書く）。
 このためテーブルだけがコミットされ索引だけが残る中間状態は作れない。
@@ -1962,7 +1962,7 @@ open時に「各ブロックの範囲がfooterStart以内・重なりなし・`L
 3. 該当ブロックを読み、可視版を探す。
 4. 可視版がブロック末尾にない場合のみ、同じキーを含む次のブロックを読む。
 
-複数キーのポイント検索（`StorageEngine.getManyMasked` / `SstLookup.lookupManyMasked`）は、
+複数キーのポイント検索（`StorageEngineRead.getManyMasked` / `SstLookup.lookupManyMasked`）は、
 キーを開始ブロックでグループ化し、同じブロックに入るキーをブロック1回の読みで解決する。
 ミスしたキーは候補ファイルの順に次のファイルへ進める。
 
@@ -2125,7 +2125,8 @@ MANIFESTへ反映する前にクラッシュして残った出力ファイルは
 ### 8.7バックグラウンドcompaction
 
 `Session.OpenWith`はフラッシュ後のcompactionをバックグラウンドworkerで行う。
-テスト用の`Session.OpenWithSync`は同期compactionを使う。
+テスト・ベンチ用の`Session.OpenWithSync`はbackground workerを持たず、write時に同期flushだけを行う
+（compactionは自動では行わない。テストから`StorageEngineWrite.maybeFlush`を直接呼ぶ）。
 workerはDBごとに1つで、`CompactionIntervalMs`（既定1000ms、0で無効）ごとに周期起床する。
 workerは`TaskCreationOptions.LongRunning`で専用スレッドへ起動し、スレッドプールの空きに依存しない。
 
@@ -2135,7 +2136,7 @@ workerは`TaskCreationOptions.LongRunning`で専用スレッドへ起動し、�
 `VersionCoordinator`はMANIFEST反映済みの`PublishedState`、ファイルごとのpin/retired状態、worker状態を保持する。
 MANIFEST・SSTable・compactionは直接操作せず、`CoordinatorStorage`の`ApplyManifest` / `OpenManifest` / `Compact` / `DeleteOutputs` / `DeleteFile`だけを使う。
 MANIFEST追記の結果（`Applied` / `NotApplied` / `Unknown`）の扱いは`CompactionInstall.apply`に集約し、
-同期compactionも同じ関数を使う（Unknownの再オープン判定を両経路で共有する）。
+テスト用の`StorageEngineWrite.maybeFlush`経由の同期compactionも同じ関数を使う（Unknownの再オープン判定を両経路で共有する）。
 ディスク実装は`CoordinatorStorage.disk`が`StorageEngine` / `Manifest` / `Compaction`へ委譲する。
 テストで走査やMANIFEST適用を差し替えるときは、`RowStoreOptions.CoordinatorStorageFactory`で`CoordinatorStorage`を組み立てる。
 この分離により、`VersionCoordinator`のテストはfake storageでディスクI/Oなしに実行できる。
@@ -2442,7 +2443,9 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 - マルチプロセスでの同時更新はサポートしない（§7.9）。
 - 1つのtransactionを複数スレッドで共有しない
   （SELECTだけのExecuteは複数スレッドから並行に呼べる）。
-- 同期compactionモード（`DatabaseHost.openWithOptions` / `Session.OpenWithSync`）はテスト・ベンチ専用。
+- 同期flushモード（`DatabaseHost.openWithOptions` / `Session.OpenWithSync`）はテスト・ベンチ専用。
+  write時はflushだけでcompactionは自動では行わない
+  （同期compactionはテストが`StorageEngineWrite.maybeFlush`を直接呼ぶ）。
   VersionCoordinatorを持たず読み取りのVersion pinもないため、compactionと並行読み取りの安全は保証しない
   （`DeferDeletes = true`が入力を起動時まで残す）。
   公開APIはbackground compaction（`Session.OpenWith`）だけを使う（§8.7）。

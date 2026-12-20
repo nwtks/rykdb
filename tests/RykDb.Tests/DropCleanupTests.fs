@@ -60,11 +60,6 @@ type private FailingScanEngine(inner: IStorageEngine) =
             |> Result.map (fun (next, flushed) -> FailingScanEngine(next) :> IStorageEngine, flushed)
 
         member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
-
-        member _.MaybeFlush() =
-            inner.MaybeFlush()
-            |> Result.map (fun (next, error) -> FailingScanEngine(next) :> IStorageEngine, error)
-
         member _.Close() = inner.Close()
 
 [<Fact>]

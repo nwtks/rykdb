@@ -233,11 +233,6 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
             |> Result.map (fun (next, flushed) -> GatedEngine(gates, next) :> IStorageEngine, flushed)
 
         member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
-
-        member _.MaybeFlush() =
-            inner.MaybeFlush()
-            |> Result.map (fun (next, error) -> GatedEngine(gates, next) :> IStorageEngine, error)
-
         member _.Close() = inner.Close()
 
 /// ゲート付きメモリエンジンの上にSessionを組み立ててテストする。
@@ -353,11 +348,6 @@ type private ThrowingEngine(gate: ThrowingGate, inner: IStorageEngine) =
             |> Result.map (fun (next, flushed) -> ThrowingEngine(gate, next) :> IStorageEngine, flushed)
 
         member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
-
-        member _.MaybeFlush() =
-            inner.MaybeFlush()
-            |> Result.map (fun (next, error) -> ThrowingEngine(gate, next) :> IStorageEngine, error)
-
         member _.Close() = inner.Close()
 
 /// 例外を投げられるエンジンの上にhost / sessionを組み立てる。
@@ -415,7 +405,7 @@ let ``Session: flush / compactionの直近の失敗を公開する`` () =
         |> ignore
 
         Assert.True(session.LastFlushError.IsNone)
-        // 同期compactionのSessionはworkerを持たないため常にNone。
+        // background compaction無効のSessionはworkerを持たないため常にNone。
         Assert.True(session.LastCompactionError.IsNone))
 
 [<Fact>]
@@ -641,7 +631,7 @@ let ``Session: BackgroundFlushはcommitをSST同期で待たせず凍結memtable
 
             Assert.True(insertTask.Wait 5000, "INSERTがSSTのディレクトリ同期を待っています")
             ok insertTask.Result |> ignore
-            Assert.True(gated.Entered.Wait 5000, "背景flushがSST書き込みへ進みません")
+            Assert.True(gated.Entered.Wait 5000, "background flushがSST書き込みへ進みません")
 
             let frozenStats = session.StorageDiagnostics()
             Assert.Equal(1, frozenStats.FrozenCount)
@@ -1740,10 +1730,6 @@ type private GetManyFailingEngine(calls: int ref, inner: IStorageEngine) =
             inner.FreezeIfNeeded()
             |> Result.map (fun (next, batch) -> GetManyFailingEngine(calls, next) :> IStorageEngine, batch)
 
-        member _.MaybeFlush() =
-            inner.MaybeFlush()
-            |> Result.map (fun (next, error) -> GetManyFailingEngine(calls, next) :> IStorageEngine, error)
-
         member _.Close() = inner.Close()
 
 [<Fact>]
@@ -1869,11 +1855,6 @@ type private FaultedEngine(fault: EngineFault, inner: IStorageEngine) =
             |> Result.map (fun (next, flushed) -> FaultedEngine(fault, next) :> IStorageEngine, flushed)
 
         member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
-
-        member _.MaybeFlush() =
-            inner.MaybeFlush()
-            |> Result.map (fun (next, error) -> FaultedEngine(fault, next) :> IStorageEngine, error)
-
         member _.Close() = inner.Close()
 
 /// 障害注入エンジンの上にSessionを組み立てる。

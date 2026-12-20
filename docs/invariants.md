@@ -195,7 +195,7 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 範囲走査は可視・最新・非tombstoneのエントリだけを返し、ポイント検索は削除を`Value = None`で示す。
 
-担保: `StorageEngine.scanAtValues` / `scanAtMasked` / `getAtMasked`、`RowStore.getAtMasked`、`StorageEngine: 走査はtombstoneを返さず、ポイント検索は削除をValue = Noneで返す`。
+担保: `StorageEngineRead.scanAtValues` / `scanAtMasked` / `getAtMasked`、`RowStore.getAtMasked`、`StorageEngine: 走査はtombstoneを返さず、ポイント検索は削除をValue = Noneで返す`。
 
 ### INV-35: 統計キーはテーブル定義の寿命に従う
 
@@ -511,7 +511,7 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 `Session.Flush()` / `StorageDiagnostics()` / `Verify()`は確定状態だけを扱い、接続ローカルの未commit transactionを変更しない。
 
-担保: `RowStore.flushNow`、`StorageEngine.flushNowWith` / `verifyAll` / `diagnosticsOf`、`DatabaseHost.Flush`、`Session.Flush` / `StorageDiagnostics` / `Verify`、`Session: Flushは未commitのtransaction状態を変えない`、`Session: Verifyは現行Versionの全ブロックを検証し破損を検出する`。
+担保: `RowStore.flushNow`、`StorageEngineWrite.flushNowWith` / `verifyAll` / `diagnosticsOf`、`DatabaseHost.Flush`、`Session.Flush` / `StorageDiagnostics` / `Verify`、`Session: Flushは未commitのtransaction状態を変えない`、`Session: Verifyは現行Versionの全ブロックを検証し破損を検出する`。
 
 ### INV-86: ブロックキャッシュは正しさに依存しない
 
@@ -523,7 +523,7 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 上限を超えて凍結したmemtableは読み取りから見え続け、Version更新と同時に公開・回収され、Versionだけが新しくなって凍結分を失わない。
 
-担保: `StorageEngine.freezeIfNeeded` / `flushAllStep`、`EngineScan.scanAtWithMemsWithCache` / `scanDescAtWithMemsWithCache`、`VersionCoordinator.flushFrozenOnce`、`RowStore.flushAndPublish`、`FrozenMemtable` / `PublishedState.Frozen`、`Session: BackgroundFlushはcommitをSST同期で待たせず凍結memtableを読める`。
+担保: `StorageEngineWrite.freezeIfNeeded` / `flushAllStep`、`EngineScan.scanAtWithMemsWithCache` / `scanDescAtWithMemsWithCache`、`VersionCoordinator.flushFrozenOnce`、`RowStore.flushAndPublish`、`FrozenMemtable` / `PublishedState.Frozen`、`Session: BackgroundFlushはcommitをSST同期で待たせず凍結memtableを読める`。
 
 ### INV-88: Backup/Restoreは確定状態を検証してから公開する
 
@@ -579,11 +579,11 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 担保: `ForeignKey.collectReferencingChildren` / `checkRestrictParentDeletes`、`DmlOpsDelete.applyParentDeleteLoop`、`ForeignKey.prepareParentDeleteChecks`、`ForeignKey: ON DELETE CASCADEは子と孫を削除する`、`ForeignKey: ON DELETE SET NULLは子の外部キーをNULLにする`。
 
-### INV-97: 背景flushのcommitはMANIFEST適用を待たない
+### INV-97: background flushのcommitはMANIFEST適用を待たない
 
-背景flush有効時のcommitは、compactionのMANIFEST適用中でも待たない。
+background flush有効時のcommitは、compactionのMANIFEST適用中でも待たない。
 
-担保: `RowStore.flushAndPublish`、`VersionCoordinator.install` / `publishSkippedInstall`、`DatabaseHost: compactionのMANIFEST適用中でも背景flushのcommitは待たない`。
+担保: `RowStore.flushAndPublish`、`VersionCoordinator.install` / `publishSkippedInstall`、`DatabaseHost: compactionのMANIFEST適用中でもbackground flushのcommitは待たない`。
 
 ### INV-98: L0 backpressureはslowdownだけ待つ
 

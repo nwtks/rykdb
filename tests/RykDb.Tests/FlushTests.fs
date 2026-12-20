@@ -25,7 +25,9 @@ let private flush (dir: string) (manifestNumber: ManifestNumber) (version: Versi
 [<Fact>]
 let ``Flush.flush: SSTableを書き、MANIFESTとWALを進める`` () =
     withDir "flush-applied" (fun dir ->
-        let version, manifestNumber = ok (Manifest.openVerified dir)
+        let version, manifestNumber =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let wal = { FileNumber = 1L; Size = 0L }
 
         match flush dir manifestNumber version (memWithOneRow ()) wal with
@@ -41,7 +43,9 @@ let ``Flush.flush: SSTableを書き、MANIFESTとWALを進める`` () =
 [<Fact>]
 let ``Flush.flush: MANIFESTへ追記できないときは出力SSTを残さない`` () =
     withDir "flush-not-applied" (fun dir ->
-        let version, manifestNumber = ok (Manifest.openVerified dir)
+        let version, manifestNumber =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let wal = { FileNumber = 1L; Size = 0L }
 
         // MANIFESTを消して追記を失敗させる（CURRENTはFlushでは読まない）。
@@ -58,7 +62,9 @@ let ``Flush.flush: MANIFESTへ追記できないときは出力SSTを残さな�
 [<Fact>]
 let ``Flush.flush: WAL切り替えに失敗してもMANIFEST反映済みのVersionを返す`` () =
     withDir "flush-wal-fail" (fun dir ->
-        let version, manifestNumber = ok (Manifest.openVerified dir)
+        let version, manifestNumber =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let wal = { FileNumber = 1L; Size = 0L }
 
         // 次のWAL番号2をディレクトリで塞ぎ、Wal.createを失敗させる。
@@ -76,7 +82,8 @@ let ``Flush.flush: WAL切り替えに失敗してもMANIFEST反映済みのVersi
 [<Fact>]
 let ``Flush.flush: 空のmemtableは何もしない`` () =
     withDir "flush-empty" (fun dir ->
-        let version, manifestNumber = ok (Manifest.openVerified dir)
+        let version, manifestNumber =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
 
         match flush dir manifestNumber version Memtable.Empty { FileNumber = 1L; Size = 0L } with
         | Flush.Outcome.Nothing -> ()

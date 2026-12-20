@@ -457,7 +457,7 @@ MANIFESTへ反映してから出力ファイルを削除する。
 
 テーブルと全索引の更新を別々のバッチへ分けると、テーブルだけが先に見える状態や索引だけが失敗する状態ができる。
 
-テーブルと全索引の更新を1つの`Entry array`へまとめ、`StorageEngine.writeBatch`を1回だけ呼ぶ。
+テーブルと全索引の更新を1つの`Entry array`へまとめ、`StorageEngineWrite.writeBatch`を1回だけ呼ぶ。
 
 ### 4.6 MANIFESTが参照するSSTableの欠落を黙って除くと空DBとして扱う
 
@@ -471,7 +471,7 @@ MANIFESTが参照するSSTableが欠落したときに黙ってVersionから除�
 
 flush成功後にcompactionが失敗したときにpre-flush engineへ戻すと、flush済みのデータがVersionから消える。
 
-maybeFlushはflush成功後のcompaction失敗でもflush済みengineを返す。
+テスト用の`StorageEngineWrite.maybeFlush`はflush成功後のcompaction失敗でもflush済みengineを返す。
 flush失敗時だけpre-flush engineへ戻す。
 
 ### 4.8 compaction停止時に走査・削除・ハンドル解放を怠ると資源が残る
@@ -506,7 +506,7 @@ Unknown installの判定でMANIFESTを読み直した後、復元された`manif
 
 `withResource`で継続を包み、自然終端、破棄、エラーのどこで止まっても1回だけ解放する。
 
-### 4.13 背景flushのactiveと凍結memtableを片方だけ見るとデータが消えたように見える
+### 4.13 background flushのactiveと凍結memtableを片方だけ見るとデータが消えたように見える
 
 background flushでactive memtableを凍結したとき、読み取りがactiveと凍結memtableの片方だけを見ると、commit直後にデータが消えたように見えたり、rollback済みに見えたりする。
 
@@ -521,7 +521,7 @@ background flushでactive memtableを凍結したとき、読み取りがactive�
 書き出しは`installGate`の外で行い、SSTable名と位置を確定してから`installGate`内でMANIFESTへ反映する。
 commit側の`Frozen` / `ActiveSnapshot` / `LastCommitSeqNo`の公開は`installGate`を取らずCASで行う。
 
-回帰: `DatabaseHost: compactionのMANIFEST適用中でも背景flushのcommitは待たない`。
+回帰: `DatabaseHost: compactionのMANIFEST適用中でもbackground flushのcommitは待たない`。
 
 ### 4.15 `publishSkippedInstall`が並行commitの下げたGC境界を戻す
 

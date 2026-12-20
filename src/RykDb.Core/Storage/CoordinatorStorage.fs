@@ -37,6 +37,95 @@ type internal CoordinatorStorageFactory = StorageEngine -> CoordinatorStorage
 
 [<RequireQualifiedAccess>]
 module internal CoordinatorStorage =
+    /// MANIFESTへ編集を追記し、適用結果を返す（テスト用フック付き）。
+    let private applyManifest
+        (dir: string)
+        (engine: StorageEngine)
+        (manifestApplyHook: (VersionEdit -> ManifestApplyResult option) option)
+        (manifestNumber: ManifestNumber)
+        (version: Version)
+        (edit: VersionEdit)
+        =
+        manifestApplyHook
+        |> Option.bind (fun hook -> hook edit)
+        |> Option.defaultWith (fun () -> Manifest.logAndApplyWithSync dir manifestNumber version edit engine.Sync)
+
+    /// MANIFESTを検証付きで開き直す。
+    let private openManifest (dir: string) (engine: StorageEngine) =
+        Manifest.openVerifiedWithSync dir engine.Sync
+
+    /// SSTableのスキャンを開く（テスト用フック付き）。
+    let private openScanWithHook (dir: string) (scanHook: (FileMetaData -> unit) option) (f: FileMetaData) =
+        Option.iter (fun hook -> hook f) scanHook
+        StorageEngineRead.openScan dir f
+
+    /// compactionを1回実行する（MANIFEST反映・ファイル削除は行わない）。
+    let private compact
+        (dir: string)
+        (engine: StorageEngine)
+        (openScan: FileMetaData -> _)
+        (version: Version)
+        (activeSnapshot: uint64)
+        (allocateFileNumber: unit -> FileNumber)
+        (shouldStop: unit -> bool)
+        =
+        Compaction.compactWithConfig
+            dir
+            version
+            engine.Compaction
+            activeSnapshot
+            openScan
+            allocateFileNumber
+            shouldStop
+            engine.Compression
+            engine.Sync
+            (Some engine.Runtime.Cache)
+        |> Result.map fst
+
+    /// 予約済み入力を除いてcompactionを1回実行する（並列compaction用）。
+    let private compactReserved
+        (dir: string)
+        (engine: StorageEngine)
+        (openScan: FileMetaData -> _)
+        (version: Version)
+        (activeSnapshot: uint64)
+        (allocateFileNumber: unit -> FileNumber)
+        (shouldStop: unit -> bool)
+        (isReserved: FileNumber -> bool)
+        (tryReserve: FileMetaData list -> bool)
+        (releaseReserved: FileMetaData list -> unit)
+        =
+        Compaction.compactJobWithConfig
+            dir
+            engine.Compaction
+            activeSnapshot
+            openScan
+            allocateFileNumber
+            shouldStop
+            engine.Compression
+            engine.Sync
+            (Some engine.Runtime.Cache)
+            version
+            isReserved
+            tryReserve
+            releaseReserved
+
+    /// 採用しなかった出力ファイルを削除する（失敗は無視する）。
+    let private deleteOutputs (dir: string) (files: FileMetaData list) =
+        FileMetaData.deleteObsolete dir files |> ignore
+
+    /// 不要になった入力ファイルを1つ削除する。削除できたらtrue。
+    let private deleteFile (dir: string) (engine: StorageEngine) (fileNumber: FileNumber) =
+        if engine.DeferDeletes then
+            true
+        else
+            protect (fun () ->
+                let path = FileMetaData.path dir fileNumber
+
+                if System.IO.File.Exists path then
+                    System.IO.File.Delete path)
+            |> Result.isOk
+
     /// ディスクLSM用の実装。
     /// [manifestApplyHook] はテスト用で、Some を返したら通常のMANIFEST追記を行わない。
     let disk
@@ -45,71 +134,13 @@ module internal CoordinatorStorage =
         (manifestApplyHook: (VersionEdit -> ManifestApplyResult option) option)
         =
         let dir = engine.Dir
-
-        let applyManifest manifestNumber version edit =
-            match manifestApplyHook |> Option.bind (fun hook -> hook edit) with
-            | Some result -> result
-            | None -> Manifest.logAndApplyWithSync dir manifestNumber version edit engine.Sync
-
-        let openManifest () =
-            Manifest.openVerifiedWithSync dir engine.Sync
-
-        let openScanWithHook (f: FileMetaData) =
-            Option.iter (fun hook -> hook f) scanHook
-            StorageEngine.openScan dir f
-
-        let compact version activeSnapshot allocateFileNumber shouldStop =
-            Compaction.compactWithConfig
-                dir
-                version
-                engine.Compaction
-                activeSnapshot
-                openScanWithHook
-                allocateFileNumber
-                shouldStop
-                engine.Compression
-                engine.Sync
-                (Some engine.Runtime.Cache)
-            |> Result.map fst
-
-        let compactReserved version activeSnapshot allocateFileNumber shouldStop isReserved tryReserve releaseReserved =
-            Compaction.compactJobWithConfig
-                dir
-                engine.Compaction
-                activeSnapshot
-                openScanWithHook
-                allocateFileNumber
-                shouldStop
-                engine.Compression
-                engine.Sync
-                (Some engine.Runtime.Cache)
-                version
-                isReserved
-                tryReserve
-                releaseReserved
-
-        let deleteOutputs files =
-            FileMetaData.deleteObsolete dir files |> ignore
-
-        let deleteFile fileNumber =
-            if engine.DeferDeletes then
-                true
-            else
-                match
-                    protect (fun () ->
-                        let path = FileMetaData.path dir fileNumber
-
-                        if System.IO.File.Exists path then
-                            System.IO.File.Delete path)
-                with
-                | Ok() -> true
-                | Error _ -> false
+        let openScan = openScanWithHook dir scanHook
 
         {
-            ApplyManifest = applyManifest
-            OpenManifest = openManifest
-            Compact = compact
-            CompactReserved = compactReserved
-            DeleteOutputs = deleteOutputs
-            DeleteFile = deleteFile
+            ApplyManifest = applyManifest dir engine manifestApplyHook
+            OpenManifest = fun () -> openManifest dir engine
+            Compact = compact dir engine openScan
+            CompactReserved = compactReserved dir engine openScan
+            DeleteOutputs = deleteOutputs dir
+            DeleteFile = deleteFile dir engine
         }

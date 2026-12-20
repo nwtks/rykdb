@@ -14,11 +14,6 @@ namespace RykDb.Core
 
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
 module internal RowStore =
-    /// レイアウトのformatマーカーのバージョン。
-    /// 索引エントリの値は空で、索引列と主キーはキーから復号する。
-    [<Literal>]
-    let FormatVersion = RowStoreOpen.FormatVersion
-
     /// 論理keyspace名は物理キーの接頭辞で表すため、エンジンは常に1本。
     let ensure (store: RowStore) = RowStoreTypes.ensure store
 

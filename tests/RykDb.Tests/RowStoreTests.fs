@@ -135,7 +135,6 @@ type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<s
         member this.WithHostState _ = this :> IStorageEngine
         member this.FlushIfNeeded _ = ret (this :> IStorageEngine, false)
         member this.FreezeIfNeeded() = ret (this :> IStorageEngine, None)
-        member this.MaybeFlush() = ret (this :> IStorageEngine, None)
 
         member _.Close() =
             closed.Add name
@@ -144,111 +143,6 @@ type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<s
                 err (DbError.internalError "close failed")
             else
                 ret ()
-
-[<Fact>]
-let ``RowStore: compaction失敗後もflush結果を保持し、再起動でcommitを失わない`` () =
-    withDir "rowstore-compaction-fail" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
-
-        let mk (num: int64) (key: int) =
-            let entries =
-                [| Entry.put (intKey key) (uint64 key) (intRow key) |]
-                |> Array.map (fun e -> SstEntry.make e.Key e.SeqNo e.Value)
-
-            writeSstable dir num 0 0.01 entries.Length entries |> ok
-
-        let f1 = mk 10L 1
-        let f2 = mk 11L 2
-        let f3 = mk 12L 3
-
-        // f2を開けるが壊れたファイルにする（データブロックのチェックサム不一致）
-        let path = FileMetaData.path dir 11L
-        let data = System.IO.File.ReadAllBytes path
-        data.[0] <- data.[0] ^^^ 0xFFuy
-        System.IO.File.WriteAllBytes(path, data)
-
-        let version =
-            Version.Empty |> Version.addFile f1 |> Version.addFile f2 |> Version.addFile f3
-
-        let engine =
-            { engine with
-                Version = { version with NextFileNumber = 100L }
-                MemLimitBytes = 1
-            }
-
-        let store = openStoreWith dir (DiskStorageEngine engine :> IStorageEngine)
-
-        // 1回目のwriteでflush + compactionが走り、compactionはf2で失敗する。
-        let store =
-            ok (
-                RowStore.writeBatchesWithSnapshotWith
-                    false
-                    0UL
-                    [ ("t", [| Entry.put (intKey 5) 5UL (intRow 5) |]) ]
-                    store
-            )
-
-        // 2回目のwriteはflush済みの新しいWALに載る。
-        ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ ("t", [| Entry.put (intKey 6) 6UL (intRow 6) |]) ] store)
-        |> ignore
-
-        // クラッシュ相当: 同じディレクトリを開き直す。
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
-        let key5 = Keyspace.prefixedKey "t" (intKey 5)
-        let key6 = Keyspace.prefixedKey "t" (intKey 6)
-        Assert.True((ok (StorageEngine.getAtMasked key5 [||] None reopened)).IsSome)
-        Assert.True((ok (StorageEngine.getAtMasked key6 [||] None reopened)).IsSome))
-
-[<Fact>]
-let ``RowStore: compaction失敗で中断した走査は入力SSTableのハンドルを残さない`` () =
-    withDir "rowstore-compaction-handles" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
-
-        let mk (num: int64) (key: int) =
-            let entries =
-                [| Entry.put (intKey key) (uint64 key) (intRow key) |]
-                |> Array.map (fun e -> SstEntry.make e.Key e.SeqNo e.Value)
-
-            writeSstable dir num 0 0.01 entries.Length entries |> ok
-
-        let f1 = mk 10L 1
-        let f2 = mk 11L 2
-        let f3 = mk 12L 3
-
-        // f2を開けるが壊れたファイルにする（データブロックのチェックサム不一致）。
-        let path = FileMetaData.path dir 11L
-        let data = System.IO.File.ReadAllBytes path
-        data.[0] <- data.[0] ^^^ 0xFFuy
-        System.IO.File.WriteAllBytes(path, data)
-
-        let version =
-            Version.Empty |> Version.addFile f1 |> Version.addFile f2 |> Version.addFile f3
-
-        let engine =
-            { engine with
-                Version = { version with NextFileNumber = 100L }
-                MemLimitBytes = 1
-            }
-
-        let store = openStoreWith dir (DiskStorageEngine engine :> IStorageEngine)
-        // flush後のcompactionはf2で失敗し、他の入力の走査は途中で捨てられる。
-        ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ ("t", [| Entry.put (intKey 5) 5UL (intRow 5) |]) ] store)
-        |> ignore
-
-        // 捨てた走査がハンドルを残していると共有違反になる。
-        // Linuxは開いたままでも削除・renameできるため、この検査が無いとWindowsだけで露見する。
-        for num in [ 10L; 11L; 12L ] do
-            use _ =
-                new System.IO.FileStream(
-                    FileMetaData.path dir num,
-                    System.IO.FileMode.Open,
-                    System.IO.FileAccess.ReadWrite,
-                    System.IO.FileShare.None
-                )
-
-            ()
-
-        RowStore.close store |> ignore)
 
 [<Fact>]
 let ``RowStore: keyspaceは1本のLSMの接頭辞で分離される`` () =

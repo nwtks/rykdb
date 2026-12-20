@@ -16,8 +16,6 @@ type internal ManifestApplyResult =
     | Unknown of error: DbError
 
 module internal Manifest =
-    open ManifestCodec
-
     /// ディレクトリを作る（既にあれば何もしない）。
     let private ensureDirectory (dir: string) =
         protect (fun () ->
@@ -30,14 +28,17 @@ module internal Manifest =
 
     /// 既存の最大番号より1つ大きいmanifest番号を返す。
     let private nextManifestNumber (dir: string) (current: ManifestNumber) =
-        protect (fun () -> manifestNumbersOf dir |> List.fold max current |> (+) 1L<manifestNo>)
+        protect (fun () ->
+            ManifestCodec.manifestNumbersOf dir
+            |> List.fold max current
+            |> (+) 1L<manifestNo>)
 
     /// 空のMANIFESTファイルを作る。
     let private createEmptyManifestFile (dir: string) (manifestNumber: ManifestNumber) (sync: IStorageSync) =
         protect (fun () ->
             use fs =
                 new System.IO.FileStream(
-                    manifestPath dir manifestNumber,
+                    ManifestCodec.manifestPath dir manifestNumber,
                     System.IO.FileMode.Create,
                     System.IO.FileAccess.Write,
                     System.IO.FileShare.Read
@@ -51,7 +52,7 @@ module internal Manifest =
         result {
             let manifestNumber = 1L<manifestNo>
             do! createEmptyManifestFile dir manifestNumber sync
-            do! writeCurrentSlotsBoth dir manifestNumber sync
+            do! ManifestCodec.writeCurrentSlotsBoth dir manifestNumber sync
             return Version.Empty, manifestNumber
         }
 
@@ -61,7 +62,7 @@ module internal Manifest =
             AddedFiles = Version.allFiles version
             DeletedFiles = []
         }
-        |> encodeEdit
+        |> ManifestCodec.encodeEdit
         |> System.Text.Encoding.UTF8.GetBytes
 
     /// Version全体を新しいmanifestに書き出す（スナップショット）。
@@ -71,7 +72,7 @@ module internal Manifest =
 
             use fs =
                 new System.IO.FileStream(
-                    manifestPath dir manifestNumber,
+                    ManifestCodec.manifestPath dir manifestNumber,
                     System.IO.FileMode.Create,
                     System.IO.FileAccess.Write,
                     System.IO.FileShare.Read
@@ -86,7 +87,7 @@ module internal Manifest =
         result {
             let manifestNumber = 1L<manifestNo>
             do! writeSnapshot dir manifestNumber version sync
-            do! writeCurrentSlotsBoth dir manifestNumber sync
+            do! ManifestCodec.writeCurrentSlotsBoth dir manifestNumber sync
             return manifestNumber
         }
 
@@ -154,7 +155,7 @@ module internal Manifest =
         result {
             let! nextNumber = nextManifestNumber dir manifestNumber
             let! _ = writeSnapshot dir nextNumber version sync
-            let! _ = writeCurrentSlotsBoth dir nextNumber sync
+            let! _ = ManifestCodec.writeCurrentSlotsBoth dir nextNumber sync
             return version, nextNumber
         }
 
@@ -173,15 +174,15 @@ module internal Manifest =
             |> Option.defaultValue (DbError.corruption "有効なMANIFESTが見つかりません")
             |> err
         | (manifestNumber, _) :: rest ->
-            match readAll dir manifestNumber with
-            | Error e -> tryCandidates dir isValid hasSsts sync (Some e) rest
+            match ManifestCodec.readAll dir manifestNumber with
             | Ok(edits, truncated, hasContent) ->
                 let best, historyLength = candidateVersionOf isValid hasSsts hasContent edits
 
                 match best with
-                | None -> tryCandidates dir isValid hasSsts sync lastError rest
                 | Some(index, version) when not truncated && index = historyLength - 1 -> ret (version, manifestNumber)
                 | Some(_, version) -> recoveredCandidateOf dir manifestNumber version sync
+                | None -> tryCandidates dir isValid hasSsts sync lastError rest
+            | Error e -> tryCandidates dir isValid hasSsts sync (Some e) rest
 
     /// CURRENT候補を優先し、失敗したらMANIFEST候補で復旧する。
     let private openWithCandidates
@@ -196,7 +197,7 @@ module internal Manifest =
         | [] ->
             if List.isEmpty fallback then
                 if hasSsts then
-                    err (DbError.corruption "CURRENTが無いのにSSTableが残っています（データ損失の恐れ）")
+                    DbError.corruption "CURRENTが無いのにSSTableが残っています（データ損失の恐れ）" |> err
                 else
                     createInitialManifest dir sync
             else
@@ -215,7 +216,15 @@ module internal Manifest =
         result {
             let! _ = ensureDirectory dir
             let! hasSsts = hasSstFiles dir
-            return! openWithCandidates dir isValid hasSsts (readCurrentCandidates dir) (readManifestCandidates dir) sync
+
+            return!
+                openWithCandidates
+                    dir
+                    isValid
+                    hasSsts
+                    (ManifestCodec.readCurrentCandidates dir)
+                    (ManifestCodec.readManifestCandidates dir)
+                    sync
         }
 
     /// Versionが参照するSSTableがすべて存在するか。
@@ -252,33 +261,30 @@ module internal Manifest =
             return version, manifestNumber
         }
 
-    let openVerified (dir: string) =
-        openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync)
-
     /// デコードした編集をVersionへ順に適用する。
     let private applyAll = List.fold VersionEdit.apply Version.Empty
 
     /// 1つのMANIFESTが参照するファイル番号。
     let private fileNumbersOfManifest (dir: string) (manifestNumber: ManifestNumber) =
-        match readAll dir manifestNumber with
+        match ManifestCodec.readAll dir manifestNumber with
         | Ok(edits, _, _) -> applyAll edits |> Version.allFiles |> List.map _.FileNumber |> Set.ofList
         | Error _ -> Set.empty
 
     /// 残っているMANIFESTが参照するファイル番号の和集合。
     /// まだ削除していないcompaction入力を孤児として退避しないために使う。
     let referencedFileNumbers (dir: string) =
-        manifestNumbersOf dir
+        ManifestCodec.manifestNumbersOf dir
         |> List.fold (fun acc manifestNumber -> Set.union acc (fileNumbersOfManifest dir manifestNumber)) Set.empty
 
     /// 1つのMANIFESTから番号と参照ファイル集合の組を作る（読めなければNone）。
     let private decodeEntryOf (dir: string) (manifestNumber: ManifestNumber) =
-        match readAll dir manifestNumber with
-        | Error _ -> None
+        match ManifestCodec.readAll dir manifestNumber with
         | Ok(edits, _, _) ->
             let files =
                 applyAll edits |> Version.allFiles |> List.map _.FileNumber |> Set.ofList
 
             Some(manifestNumber, files)
+        | Error _ -> None
 
     /// 全MANIFESTを読み、番号ごとの参照ファイル集合を集める（読めない番号で打ち切る）。
     [<TailCall>]
@@ -287,8 +293,8 @@ module internal Manifest =
         | [] -> Some(List.rev acc)
         | manifestNumber :: rest ->
             match decodeEntryOf dir manifestNumber with
-            | None -> None
             | Some entry -> decodeAll dir (entry :: acc) rest
+            | None -> None
 
     /// 保持するMANIFEST番号。
     let private keptSetOf (sorted: ManifestNumber list) (keepCount: int) (activeManifestNumber: ManifestNumber) =
@@ -320,7 +326,7 @@ module internal Manifest =
         entries
         |> List.map fst
         |> List.filter (fun manifestNumber -> not (Set.contains manifestNumber keptSet))
-        |> List.iter (fun manifestNumber -> deleteIfExists (manifestPath dir manifestNumber))
+        |> List.iter (fun manifestNumber -> deleteIfExists (ManifestCodec.manifestPath dir manifestNumber))
 
     /// 保持中のMANIFESTから参照されないSSTableを削除する。
     let private deleteSsts (dir: string) (droppedFiles: Set<FileNumber>) (keptFiles: Set<FileNumber>) =
@@ -338,7 +344,7 @@ module internal Manifest =
         (keepCount: int)
         (sync: IStorageSync)
         =
-        let sorted = manifestNumbersOf dir
+        let sorted = ManifestCodec.manifestNumbersOf dir
 
         match decodeAll dir [] sorted with
         | None -> ()
@@ -354,9 +360,6 @@ module internal Manifest =
             deleteManifests dir keptSet entries
             deleteSsts dir droppedFiles keptFiles
             sync.SyncDirectory dir |> ignore
-
-    let collectGarbage (dir: string) (activeManifestNumber: ManifestNumber) (keepCount: int) =
-        collectGarbageWithSync dir activeManifestNumber keepCount (BclStorageSync.Instance :> IStorageSync)
 
     /// 末尾の改行まで遡って、完全な行の終端位置を返す。
     [<TailCall>]
@@ -408,7 +411,7 @@ module internal Manifest =
             if exists then
                 protect (fun () -> readOldLength path)
             else
-                sprintf "MANIFESTが見つかりません: %s" (fileName manifestNumber)
+                sprintf "MANIFESTが見つかりません: %s" (ManifestCodec.fileName manifestNumber)
                 |> DbError.corruption
                 |> err
 
@@ -433,13 +436,10 @@ module internal Manifest =
 
     /// 追記前の長さと内容から、レコードが実際に書き込まれたかを判定する。
     let private recordWasWritten (path: string) (oldLength: int64) (data: byte array) (expectedLine: string) =
-        match
-            protect (fun () ->
-                System.IO.FileInfo(path).Length = oldLength + int64 data.Length
-                && endsWithLineOf path expectedLine)
-        with
-        | Ok written -> written
-        | Error _ -> false
+        protect (fun () ->
+            System.IO.FileInfo(path).Length = oldLength + int64 data.Length
+            && endsWithLineOf path expectedLine)
+        |> Result.defaultValue false
 
     /// ファイルを追記前の長さまで切り詰める。
     let private rollback (path: string) (oldLength: int64) =
@@ -480,14 +480,14 @@ module internal Manifest =
     /// それにも失敗した場合だけ `AppendUncertain` を返す。
     /// </remarks>
     let private append (dir: string) (manifestNumber: ManifestNumber) (edit: VersionEdit) =
-        let path = manifestPath dir manifestNumber
+        let path = ManifestCodec.manifestPath dir manifestNumber
 
         match oldLengthOf path manifestNumber with
-        | Error e -> Error(AppendRejected e)
         | Ok oldLength ->
-            let text = encodeEdit edit
+            let text = ManifestCodec.encodeEdit edit
             let data = System.Text.Encoding.UTF8.GetBytes text
             appendResultOf path oldLength data (text.TrimEnd '\n')
+        | Error e -> Error(AppendRejected e)
 
     /// 追加ファイルを考慮した次ファイル番号。
     let private bumpedNextFileNumberOf (version: Version) (edit: VersionEdit) (next: Version) =
@@ -507,7 +507,10 @@ module internal Manifest =
 
     /// レコードのバイト長。
     let private recordLengthOf (edit: VersionEdit) =
-        encodeEdit edit |> System.Text.Encoding.UTF8.GetByteCount |> int64
+        edit
+        |> ManifestCodec.encodeEdit
+        |> System.Text.Encoding.UTF8.GetByteCount
+        |> int64
 
     /// MANIFESTの現在のサイズ（無ければ0）。
     let private manifestSizeOf (path: string) =
@@ -520,18 +523,22 @@ module internal Manifest =
     /// 上書きするCURRENTスロット（古い方、同値ならA）。
     let private currentSlotTargetOf a b =
         match a, b with
-        | Some x, Some y -> if x <= y then CurrentSlotA else CurrentSlotB
-        | Some _, None -> CurrentSlotB
-        | None, Some _ -> CurrentSlotA
-        | None, None -> CurrentSlotA
+        | Some x, Some y ->
+            if x <= y then
+                ManifestCodec.CurrentSlotA
+            else
+                ManifestCodec.CurrentSlotB
+        | Some _, None -> ManifestCodec.CurrentSlotB
+        | None, Some _ -> ManifestCodec.CurrentSlotA
+        | None, None -> ManifestCodec.CurrentSlotA
 
     /// CURRENTのA/Bスロットを更新する。
     /// 現在の有効なスロットのうち古い方（同値ならA）を上書きする。
     /// renameを使わないので、CURRENTの耐久性がrenameに依存しない。
     let private writeCurrentSlots (dir: string) (manifestNumber: ManifestNumber) (sync: IStorageSync) =
-        let a = readCurrentSlot dir CurrentSlotA
-        let b = readCurrentSlot dir CurrentSlotB
-        writeCurrentSlot dir (currentSlotTargetOf a b) manifestNumber sync
+        let a = ManifestCodec.readCurrentSlot dir ManifestCodec.CurrentSlotA
+        let b = ManifestCodec.readCurrentSlot dir ManifestCodec.CurrentSlotB
+        ManifestCodec.writeCurrentSlot dir (currentSlotTargetOf a b) manifestNumber sync
 
     /// ローテーション先のmanifest番号を返す。
     let private rotatedNumberOf (dir: string) (manifestNumber: ManifestNumber) (bumped: Version) (sync: IStorageSync) =
@@ -545,8 +552,8 @@ module internal Manifest =
     /// 新しいMANIFESTへスナップショットを書き、CURRENTを切り替える。
     let private rotateAndApply (dir: string) (manifestNumber: ManifestNumber) (bumped: Version) (sync: IStorageSync) =
         match rotatedNumberOf dir manifestNumber bumped sync with
-        | Error e -> ManifestApplyResult.NotApplied e
         | Ok nextNumber -> ManifestApplyResult.Applied(bumped, nextNumber)
+        | Error e -> ManifestApplyResult.NotApplied e
 
     /// 追記結果を反映結果へ変換する。
     let private appendOutcomeOf (dir: string) (manifestNumber: ManifestNumber) (bumped: Version) (edit: VersionEdit) =
@@ -569,12 +576,10 @@ module internal Manifest =
         =
         let bumped = bumpedVersionOf version edit
         let recordLength = recordLengthOf edit
-        let path = manifestPath dir manifestNumber
+        let path = ManifestCodec.manifestPath dir manifestNumber
 
         match manifestSizeOf path with
-        | Error e -> ManifestApplyResult.NotApplied e
-        | Ok size when size + recordLength > MaxManifestBytes -> rotateAndApply dir manifestNumber bumped sync
+        | Ok size when size + recordLength > ManifestCodec.MaxManifestBytes ->
+            rotateAndApply dir manifestNumber bumped sync
         | Ok _ -> appendOutcomeOf dir manifestNumber bumped edit
-
-    let logAndApplyWithOutcome (dir: string) (manifestNumber: ManifestNumber) (version: Version) (edit: VersionEdit) =
-        logAndApplyWithSync dir manifestNumber version edit (BclStorageSync.Instance :> IStorageSync)
+        | Error e -> ManifestApplyResult.NotApplied e

@@ -45,7 +45,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                 (SessionOptions.engineOptionsOf options)
             |> Result.map (fun host -> new Session(host, options, true))
 
-    /// テスト・ベンチ用: 同期compactionで開く（ホストを所有する）。
+    /// テスト・ベンチ用: background compaction無効（同期flush）で開く（ホストを所有する）。
     static member internal OpenWithSync(root: string, options: SessionOptions) =
         SessionOptions.validate options
         >>= fun () ->
@@ -74,7 +74,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     member _.LastFlushError = SessionServices.lastFlushError runtime
 
     /// 直近のbackground compactionの失敗（成功したらNone）。
-    /// 同期compactionで開いた場合は常にNone。
+    /// background compaction無効で開いた場合は常にNone。
     member _.LastCompactionError = SessionServices.lastCompactionError runtime
 
     /// 計画キャッシュのエントリ数（テスト用）。

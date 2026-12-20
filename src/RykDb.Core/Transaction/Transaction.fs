@@ -3,7 +3,7 @@
 //
 // 1. 採番: コミット済みの論理時計を1つに並ばせる（「DBの時刻」）
 // 2. 可視性: snapshot = SeqNo <= Sの書き込みだけ見える。
-//    StorageEngine.getAtMasked / scanAtWithがSeqNoで絞るので実装はフィルタ1つだけ
+//    StorageEngineRead.getAtMasked / scanAtWithがSeqNoで絞るので実装はフィルタ1つだけ
 // 3. 競合検出: 同じキーに書いたら後からcommitした方を失敗させる
 //    （first-committer-wins）
 //

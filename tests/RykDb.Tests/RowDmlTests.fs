@@ -309,7 +309,8 @@ let ``RowDml.scanByIndexPrefix: 索引キーの復号に失敗しても走査を
     // scopeを持たない走査（ScanScope任せにできない）で復号エラーになっても、
     // 開いたSSTableのFileStreamを残さない。
     withDir "dml-index-decode-close" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
+        let engine =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
 
         let index =
             usersWithEmailIndex.Indexes |> List.find (fun i -> i.Name = "users_email")

@@ -9,7 +9,9 @@ open RykDb.Core
 open RykDb.TestHelpers
 
 let private withEngine (dir: string) (f: StorageEngine -> unit) =
-    let engine = ok (StorageEngine.openDatabaseWith None dir)
+    let engine =
+        ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
     f engine
 
 /// 与えたエントリ列をSSTableとして書き、メタデータを返す。
@@ -74,7 +76,7 @@ let private twoFilesWithBrokenSecond (dir: string) =
     f1, f2
 
 [<Fact>]
-let ``StorageEngine.getAtMasked: 古いsnapshotはSSTable内の見える版まで戻る`` () =
+let ``StorageEngineRead.getAtMasked: 古いsnapshotはSSTable内の見える版まで戻る`` () =
     withDir "se-snapshot" (fun dir ->
         withEngine dir (fun engine ->
             let f =
@@ -86,7 +88,7 @@ let ``StorageEngine.getAtMasked: 古いsnapshotはSSTable内の見える版ま�
                 }
 
             // snapshot 4には最新版seq5は見えず、1つ古いseq3が見える
-            match ok (StorageEngine.getAtMasked (intKey 1) [| true |] (Some 4UL) engine) with
+            match ok (StorageEngineRead.getAtMasked (intKey 1) [| true |] (Some 4UL) engine) with
             | Some e -> Assert.Equal<uint64>(3UL, SstEntry.seqNo e)
             | None -> Assert.Fail "seq3 が見えるはず"))
 
@@ -104,7 +106,7 @@ let ``StorageEngine: 走査はtombstoneを返さず、ポイント検索は削�
             // memtable: 1は生存、2は削除（seq 3が最新）
             let engine =
                 ok (
-                    StorageEngine.writeBatch
+                    StorageEngineWrite.writeBatch
                         [|
                             Entry.put (intKey 1) 1UL (intRow 1)
                             Entry.put (intKey 2) 2UL (intRow 2)
@@ -117,16 +119,19 @@ let ``StorageEngine: 走査はtombstoneを返さず、ポイント検索は削�
                 ok scan |> SstScan.toArray |> ok |> Array.toList |> List.map SstEntry.key
 
             let expectTombstone key (engine: StorageEngine) =
-                match ok (StorageEngine.getAtMasked key [| true |] None engine) with
+                match ok (StorageEngineRead.getAtMasked key [| true |] None engine) with
                 | Some e ->
                     Assert.True((SstEntry.value e).IsNone, sprintf "tombstone ではなく値が返りました: %A" (SstEntry.key e))
                 | None -> Assert.Fail "エンジンは tombstone を Value = None で返すはず"
 
-            Assert.Equal<byte array list>([ intKey 1 ], keysOf (StorageEngine.scanAtValues [||] 0 None true engine))
+            Assert.Equal<byte array list>(
+                [ intKey 1 ],
+                keysOf (StorageEngineRead.scanAtValues [||] 0 None true engine)
+            )
 
             Assert.Equal<byte array list>(
                 [ intKey 1 ],
-                keysOf (StorageEngine.scanAtMasked [||] 0 [| true |] None engine)
+                keysOf (StorageEngineRead.scanAtMasked [||] 0 [| true |] None engine)
             )
 
             expectTombstone (intKey 2) engine
@@ -152,14 +157,14 @@ let ``StorageEngine: 走査はtombstoneを返さず、ポイント検索は削�
 
             Assert.Equal<byte array list>(
                 [ intKey 1; intKey 4 ],
-                keysOf (StorageEngine.scanAtValues [||] 0 None true engine)
+                keysOf (StorageEngineRead.scanAtValues [||] 0 None true engine)
             )
 
             expectTombstone (intKey 3) engine
             expectTombstone (intKey 5) engine))
 
 [<Fact>]
-let ``StorageEngine.getAtMasked: 壊れたブロックはCorruptionError`` () =
+let ``StorageEngineRead.getAtMasked: 壊れたブロックはCorruptionError`` () =
     withDir "se-bad-block" (fun dir ->
         withEngine dir (fun engine ->
             let f =
@@ -183,10 +188,10 @@ let ``StorageEngine.getAtMasked: 壊れたブロックはCorruptionError`` () =
             expectErrorKind
                 ErrorKind.CorruptionError
                 "壊れたブロックは CorruptionError"
-                (StorageEngine.getAtMasked (intKey 1) [||] None engine)))
+                (StorageEngineRead.getAtMasked (intKey 1) [||] None engine)))
 
 [<Fact>]
-let ``StorageEngine.scanAtValues: 多数のファイルをキー昇順にマージする`` () =
+let ``StorageEngineRead.scanAtValues: 多数のファイルをキー昇順にマージする`` () =
     withDir "se-many-files" (fun dir ->
         withEngine dir (fun engine ->
             // 32ファイル × 2エントリ。左偏ヒープのマージ（明示スタック）を多ソースで通す。
@@ -208,7 +213,9 @@ let ``StorageEngine.scanAtValues: 多数のファイルをキー昇順にマー�
                 }
 
             let got =
-                ok (StorageEngine.scanAtValues [||] 0 None true engine) |> SstScan.toArray |> ok
+                ok (StorageEngineRead.scanAtValues [||] 0 None true engine)
+                |> SstScan.toArray
+                |> ok
 
             let expected = [ 2..2..64 ] @ [ 102..2..164 ]
             Assert.Equal(expected.Length, got.Length)
@@ -218,7 +225,7 @@ let ``StorageEngine.scanAtValues: 多数のファイルをキー昇順にマー�
                 Assert.True(Bytes.compare (SstEntry.key got.[i]) (intKey n) = 0, sprintf "位置 %d が %d ではありません" i n))))
 
 [<Fact>]
-let ``StorageEngine.scanAtMasked: memtableが空でもSSTableだけを走査できる`` () =
+let ``StorageEngineRead.scanAtMasked: memtableが空でもSSTableだけを走査できる`` () =
     withDir "se-file-only" (fun dir ->
         withEngine dir (fun engine ->
             // Close後や再オープン直後は「SSTableだけ / memtable空」になる。
@@ -232,7 +239,7 @@ let ``StorageEngine.scanAtMasked: memtableが空でもSSTableだけを走査で�
                 }
 
             let got =
-                ok (StorageEngine.scanAtMasked [||] 0 [| true |] None engine)
+                ok (StorageEngineRead.scanAtMasked [||] 0 [| true |] None engine)
                 |> SstScan.toArray
                 |> ok
 
@@ -241,7 +248,7 @@ let ``StorageEngine.scanAtMasked: memtableが空でもSSTableだけを走査で�
             Assert.Equal<byte array>(intKey 2, SstEntry.key got.[1])))
 
 [<Fact>]
-let ``StorageEngine.scanAtMasked: 先頭1件だけなら全件を実体化しない`` () =
+let ``StorageEngineRead.scanAtMasked: 先頭1件だけなら全件を実体化しない`` () =
     withDir "se-lazy-pull" (fun dir ->
         withEngine dir (fun engine ->
             // 2000件 = 16ブロック。先頭1件の走査が全ブロックを読まないことを確保量で見る。
@@ -257,20 +264,26 @@ let ``StorageEngine.scanAtMasked: 先頭1件だけなら全件を実体化しな
 
             // SstReadInfoの読み込みを先に済ませる（計測からindex/Bloomの解析を除く）。
             let all =
-                ok (StorageEngine.scanAtMasked [||] 0 [||] None engine) |> SstScan.toArray |> ok
+                ok (StorageEngineRead.scanAtMasked [||] 0 [||] None engine)
+                |> SstScan.toArray
+                |> ok
 
             Assert.Equal<int>(2000, all.Length)
 
             let before = System.GC.GetAllocatedBytesForCurrentThread()
 
             let first =
-                ok (StorageEngine.scanAtMasked [||] 1 [||] None engine) |> SstScan.toArray |> ok
+                ok (StorageEngineRead.scanAtMasked [||] 1 [||] None engine)
+                |> SstScan.toArray
+                |> ok
 
             let firstBytes = System.GC.GetAllocatedBytesForCurrentThread() - before
             let fullBefore = System.GC.GetAllocatedBytesForCurrentThread()
 
             let full =
-                ok (StorageEngine.scanAtMasked [||] 0 [||] None engine) |> SstScan.toArray |> ok
+                ok (StorageEngineRead.scanAtMasked [||] 0 [||] None engine)
+                |> SstScan.toArray
+                |> ok
 
             let fullBytes = System.GC.GetAllocatedBytesForCurrentThread() - fullBefore
             Assert.Equal<int>(1, first.Length)
@@ -282,7 +295,7 @@ let ``StorageEngine.scanAtMasked: 先頭1件だけなら全件を実体化しな
             )))
 
 [<Fact>]
-let ``StorageEngine.scanAtMasked: limitの終端で走査のファイルを閉じる`` () =
+let ``StorageEngineRead.scanAtMasked: limitの終端で走査のファイルを閉じる`` () =
     withDir "se-limit-close" (fun dir ->
         withEngine dir (fun engine ->
             let f =
@@ -293,7 +306,7 @@ let ``StorageEngine.scanAtMasked: limitの終端で走査のファイルを閉�
                     Version = Version.Empty |> Version.addFile f
                 }
 
-            let scan = ok (StorageEngine.scanAtMasked [||] 1 [| true |] None engine)
+            let scan = ok (StorageEngineRead.scanAtMasked [||] 1 [| true |] None engine)
 
             let rest =
                 match SstScan.next scan with
@@ -317,7 +330,7 @@ let ``StorageEngine.scanAtMasked: limitの終端で走査のファイルを閉�
             ()))
 
 [<Fact>]
-let ``StorageEngine.scanAtMasked: limit 1は後続の壊れたファイルを開かない`` () =
+let ``StorageEngineRead.scanAtMasked: limit 1は後続の壊れたファイルを開かない`` () =
     withDir "se-lazy-open" (fun dir ->
         withEngine dir (fun engine ->
             let f1, f2 = twoFilesWithBrokenSecond dir
@@ -329,7 +342,7 @@ let ``StorageEngine.scanAtMasked: limit 1は後続の壊れたファイルを開
 
             // 先頭1行はファイル10だけで足りる。ファイル11の下限はキー3なので開かない。
             let scanned =
-                ok (StorageEngine.scanAtMasked (intKey 1) 1 [| true |] None engine)
+                ok (StorageEngineRead.scanAtMasked (intKey 1) 1 [| true |] None engine)
                 |> SstScan.toArray
                 |> ok
 
@@ -340,11 +353,11 @@ let ``StorageEngine.scanAtMasked: limit 1は後続の壊れたファイルを開
             expectErrorKind
                 ErrorKind.CorruptionError
                 "必要なファイルの破損は検出する"
-                (ok (StorageEngine.scanAtMasked (intKey 1) 10 [| true |] None engine)
+                (ok (StorageEngineRead.scanAtMasked (intKey 1) 10 [| true |] None engine)
                  |> SstScan.toArray)))
 
 [<Fact>]
-let ``StorageEngine.scanAtMasked: 制限なしの走査も読んだ時点で破損を検出する`` () =
+let ``StorageEngineRead.scanAtMasked: 制限なしの走査も読んだ時点で破損を検出する`` () =
     withDir "se-lazy-open" (fun dir ->
         withEngine dir (fun engine ->
             let f1, f2 = twoFilesWithBrokenSecond dir
@@ -359,10 +372,10 @@ let ``StorageEngine.scanAtMasked: 制限なしの走査も読んだ時点で破�
             expectErrorKind
                 ErrorKind.CorruptionError
                 "制限なしの走査は壊れたファイルを検出する"
-                (ok (StorageEngine.scanAtMasked [||] 0 [||] None engine) |> SstScan.toArray)))
+                (ok (StorageEngineRead.scanAtMasked [||] 0 [||] None engine) |> SstScan.toArray)))
 
 [<Fact>]
-let ``StorageEngine.scanAtMasked: 欠落ファイルは必要になった時点で検出する`` () =
+let ``StorageEngineRead.scanAtMasked: 欠落ファイルは必要になった時点で検出する`` () =
     withDir "se-missing-open" (fun dir ->
         withEngine dir (fun engine ->
             let f1, f2 = twoFilesWithBrokenSecond dir
@@ -375,7 +388,7 @@ let ``StorageEngine.scanAtMasked: 欠落ファイルは必要になった時点�
 
             // limit 1はファイル11を必要としないので、欠落していても先頭1行は返せる。
             let scanned =
-                ok (StorageEngine.scanAtMasked (intKey 1) 1 [||] None engine)
+                ok (StorageEngineRead.scanAtMasked (intKey 1) 1 [||] None engine)
                 |> SstScan.toArray
                 |> ok
 
@@ -384,11 +397,11 @@ let ``StorageEngine.scanAtMasked: 欠落ファイルは必要になった時点�
             expectErrorKind
                 ErrorKind.IoError
                 "欠落ファイルは必要になれば検出する"
-                (ok (StorageEngine.scanAtMasked (intKey 1) 10 [||] None engine)
+                (ok (StorageEngineRead.scanAtMasked (intKey 1) 10 [||] None engine)
                  |> SstScan.toArray)))
 
 [<Fact>]
-let ``StorageEngine.getAtMasked / scanAtMasked: 必要なブロックだけを部分読みする`` () =
+let ``StorageEngineRead.getAtMasked / scanAtMasked: 必要なブロックだけを部分読みする`` () =
     withDir "se-partial-blocks" (fun dir ->
         withEngine dir (fun engine ->
             // 300件 = 3ブロック（128件ずつ）
@@ -412,38 +425,40 @@ let ``StorageEngine.getAtMasked / scanAtMasked: 必要なブロックだけを�
                 }
 
             // ブロック0のキーは読める
-            Assert.True((ok (StorageEngine.getAtMasked (intKey 1) [||] None engine)).IsSome)
+            Assert.True((ok (StorageEngineRead.getAtMasked (intKey 1) [||] None engine)).IsSome)
             // ブロック1のキーは壊れている
             expectErrorKind
                 ErrorKind.CorruptionError
                 "必要なブロックの破損は検出する"
-                (StorageEngine.getAtMasked (intKey 200) [||] None engine)
+                (StorageEngineRead.getAtMasked (intKey 200) [||] None engine)
             // limit 5はブロック0だけで足りる
             let five =
-                ok (StorageEngine.scanAtMasked [||] 5 [||] None engine) |> SstScan.toArray |> ok
+                ok (StorageEngineRead.scanAtMasked [||] 5 [||] None engine)
+                |> SstScan.toArray
+                |> ok
 
             Assert.Equal<int>(5, five.Length)
             // 全件走査は壊れたブロックのチェックサムで検出する
             expectErrorKind
                 ErrorKind.CorruptionError
                 "全件走査は壊れたブロックを検出する"
-                (ok (StorageEngine.scanAtMasked [||] 0 [||] None engine) |> SstScan.toArray)))
+                (ok (StorageEngineRead.scanAtMasked [||] 0 [||] None engine) |> SstScan.toArray)))
 
 [<Fact>]
-let ``StorageEngine.maybeFlush: flush後にcompactionが不要ならcompactOnceはnoopで返す`` () =
+let ``StorageEngineWrite.maybeFlush: flush後にcompactionが不要ならcompactOnceはnoopで返す`` () =
     withDir "se-mf-noop" (fun dir ->
         withEngine dir (fun engine ->
             let engine = { engine with MemLimitBytes = 1 }
 
             let engine =
-                ok (StorageEngine.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
+                ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
 
-            let after, _ = ok (StorageEngine.maybeFlush engine)
+            let after, _ = ok (StorageEngineWrite.maybeFlush engine)
             // flushした1ファイルがL0に残り、compactionは走っていない
             Assert.Equal(1, (Version.filesAt 0 after.Version).Length)))
 
 [<Fact>]
-let ``StorageEngine.maybeFlush: 4本目のL0でcompactOnceがL0→L1 compactionを実行する`` () =
+let ``StorageEngineWrite.maybeFlush: 4本目のL0でcompactOnceがL0→L1 compactionを実行する`` () =
     withDir "se-mf-run" (fun dir ->
         withEngine dir (fun engine ->
             let f1 = mkSst dir 10L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
@@ -463,9 +478,9 @@ let ``StorageEngine.maybeFlush: 4本目のL0でcompactOnceがL0→L1 compaction�
                 }
 
             let engine =
-                ok (StorageEngine.writeBatch [| Entry.put (intKey 4) 4UL (intRow 4) |] engine)
+                ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 4) 4UL (intRow 4) |] engine)
 
-            let after, _ = ok (StorageEngine.maybeFlush engine)
+            let after, _ = ok (StorageEngineWrite.maybeFlush engine)
             // compactionが走り、L0は空、L1にファイルが存在する
             Assert.Equal(0, (Version.filesAt 0 after.Version).Length)
             Assert.True((Version.filesAt 1 after.Version).Length > 0)
@@ -475,7 +490,7 @@ let ``StorageEngine.maybeFlush: 4本目のL0でcompactOnceがL0→L1 compaction�
             Assert.False(System.IO.File.Exists(FileMetaData.path dir 12L))))
 
 [<Fact>]
-let ``StorageEngine.maybeFlush: compactionが失敗してもflush後のengineを返す`` () =
+let ``StorageEngineWrite.maybeFlush: compactionが失敗してもflush後のengineを返す`` () =
     withDir "se-mf-err" (fun dir ->
         withEngine dir (fun engine ->
             let f1 = mkSst dir 10L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
@@ -499,9 +514,9 @@ let ``StorageEngine.maybeFlush: compactionが失敗してもflush後のengineを
                 }
 
             let engine =
-                ok (StorageEngine.writeBatch [| Entry.put (intKey 4) 4UL (intRow 4) |] engine)
+                ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 4) 4UL (intRow 4) |] engine)
 
-            let after, compactionError = ok (StorageEngine.maybeFlush engine)
+            let after, compactionError = ok (StorageEngineWrite.maybeFlush engine)
             // flushは成功している（memtableは空、L0に4本）
             Assert.True(Memtable.isEmpty after.Mem)
             Assert.Equal(4, (Version.filesAt 0 after.Version).Length)
@@ -513,23 +528,121 @@ let ``StorageEngine.maybeFlush: compactionが失敗してもflush後のengineを
             Assert.True(System.IO.File.Exists(FileMetaData.path dir 12L))))
 
 [<Fact>]
-let ``DiskStorageEngine.MaybeFlush: wrapper経由でも上限超過をflushする`` () =
+let ``StorageEngineWrite.maybeFlush: compaction失敗後もflush結果を保持し、次のwriteと再起動でcommitを失わない`` () =
+    withDir "se-mf-next-write" (fun dir ->
+        let engine =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
+        let f1 = mkSst dir 10L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
+        let f2 = mkSst dir 11L 0 [ Entry.put (intKey 2) 2UL (intRow 2) ]
+        let f3 = mkSst dir 12L 0 [ Entry.put (intKey 3) 3UL (intRow 3) ]
+
+        // f2を開けるが壊れたファイルにする（データブロックのチェックサム不一致）
+        let path = FileMetaData.path dir 11L
+        let data = System.IO.File.ReadAllBytes path
+        data.[0] <- data.[0] ^^^ 0xFFuy
+        System.IO.File.WriteAllBytes(path, data)
+
+        let version =
+            Version.Empty |> Version.addFile f1 |> Version.addFile f2 |> Version.addFile f3
+
+        let engine =
+            { engine with
+                Version = { version with NextFileNumber = 100L }
+                MemLimitBytes = 1
+            }
+
+        // 1回目のwriteでflush + compactionが走り、compactionはf2で失敗する。
+        let engine =
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 5) 5UL (intRow 5) |] engine)
+
+        let engine, compactionError = ok (StorageEngineWrite.maybeFlush engine)
+        Assert.True compactionError.IsSome
+
+        // 2回目のwriteはflush済みの新しいWALに載る。
+        ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 6) 6UL (intRow 6) |] engine)
+        |> ignore
+
+        // クラッシュ相当: 同じディレクトリを開き直す。
+        let reopened =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
+        Assert.True((ok (StorageEngineRead.getAtMasked (intKey 5) [||] None reopened)).IsSome)
+        Assert.True((ok (StorageEngineRead.getAtMasked (intKey 6) [||] None reopened)).IsSome))
+
+[<Fact>]
+let ``StorageEngineWrite.maybeFlush: compaction失敗で中断した走査は入力SSTableのハンドルを残さない`` () =
+    withDir "se-mf-handles" (fun dir ->
+        let engine =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
+        let f1 = mkSst dir 10L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
+        let f2 = mkSst dir 11L 0 [ Entry.put (intKey 2) 2UL (intRow 2) ]
+        let f3 = mkSst dir 12L 0 [ Entry.put (intKey 3) 3UL (intRow 3) ]
+
+        // f2を開けるが壊れたファイルにする（データブロックのチェックサム不一致）。
+        let path = FileMetaData.path dir 11L
+        let data = System.IO.File.ReadAllBytes path
+        data.[0] <- data.[0] ^^^ 0xFFuy
+        System.IO.File.WriteAllBytes(path, data)
+
+        let version =
+            Version.Empty |> Version.addFile f1 |> Version.addFile f2 |> Version.addFile f3
+
+        let engine =
+            { engine with
+                Version = { version with NextFileNumber = 100L }
+                MemLimitBytes = 1
+            }
+
+        let engine =
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 5) 5UL (intRow 5) |] engine)
+
+        // flush後のcompactionはf2で失敗し、他の入力の走査は途中で捨てられる。
+        let engine, compactionError = ok (StorageEngineWrite.maybeFlush engine)
+        Assert.True compactionError.IsSome
+
+        // 捨てた走査がハンドルを残していると共有違反になる。
+        // Linuxは開いたままでも削除・renameできるため、この検査が無いとWindowsだけで露見する。
+        for num in [ 10L; 11L; 12L ] do
+            use _ =
+                new System.IO.FileStream(
+                    FileMetaData.path dir num,
+                    System.IO.FileMode.Open,
+                    System.IO.FileAccess.ReadWrite,
+                    System.IO.FileShare.None
+                )
+
+            ()
+
+        ok (StorageEngine.close engine) |> ignore)
+
+[<Fact>]
+let ``DiskStorageEngine.FlushIfNeeded: wrapper経由でも上限超過をflushする`` () =
     withDir "se-disk-flush" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
+        let engine =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
         let disk = DiskStorageEngine { engine with MemLimitBytes = 1 } :> IStorageEngine
         let disk = ok (disk.WriteBatch [| Entry.put (intKey 1) 1UL (intRow 1) |])
-        let disk, _ = ok (disk.MaybeFlush())
+
+        let disk, flushed =
+            ok (disk.FlushIfNeeded(fun () -> disk.PublishedState.Version.NextFileNumber))
+
+        Assert.True flushed
         Assert.NotEmpty(System.IO.Directory.GetFiles(dir, "*" + FileMetaData.SstExtension))
         Assert.True((ok (disk.GetAtMasked (intKey 1) [||] None)).IsSome))
 
 [<Fact>]
-let ``StorageEngine.maybeFlush: WAL作成に失敗しても旧WALを残し、次のflushで回復する`` () =
+let ``StorageEngineWrite.maybeFlush: WAL作成に失敗しても旧WALを残し、次のflushで回復する`` () =
     withDir "flush-wal-create-fail" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
+        let engine =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
         let engine = { engine with MemLimitBytes = 1 }
 
         let engine =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
 
         let oldWal = Wal.path dir engine.Wal.FileNumber
         let nextWal = Wal.path dir (engine.Wal.FileNumber + 1L)
@@ -537,7 +650,7 @@ let ``StorageEngine.maybeFlush: WAL作成に失敗しても旧WALを残し、次
         // 新しいWALの作成をディレクトリで塞ぐ。
         System.IO.Directory.CreateDirectory(nextWal) |> ignore
 
-        let engine, error = ok (StorageEngine.maybeFlush engine)
+        let engine, error = ok (StorageEngineWrite.maybeFlush engine)
         Assert.True error.IsSome
         Assert.True engine.Runtime.LastFlushError.IsSome
         // 旧WALは削除されず、engineの位置も変わらない。
@@ -548,21 +661,28 @@ let ``StorageEngine.maybeFlush: WAL作成に失敗しても旧WALを残し、次
         System.IO.Directory.Delete nextWal
 
         let engine =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] engine)
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] engine)
 
-        let engine, error = ok (StorageEngine.maybeFlush engine)
+        let engine, error = ok (StorageEngineWrite.maybeFlush engine)
         Assert.True(error.IsNone)
         Assert.True engine.Runtime.LastFlushError.IsNone
-        Assert.True((ok (StorageEngine.getAtMasked (intKey 1) [||] None engine)).IsSome)
-        Assert.True((ok (StorageEngine.getAtMasked (intKey 2) [||] None engine)).IsSome))
+        Assert.True((ok (StorageEngineRead.getAtMasked (intKey 1) [||] None engine)).IsSome)
+        Assert.True((ok (StorageEngineRead.getAtMasked (intKey 2) [||] None engine)).IsSome))
 
 [<Fact>]
-let ``StorageEngine.maybeFlush: MANIFESTローテーション後のWAL失敗でも番号を進めて次のflushを失わない`` () =
+let ``StorageEngineWrite.maybeFlush: MANIFESTローテーション後のWAL失敗でも番号を進めて次のflushを失わない`` () =
     withDir "flush-rotate-manifest-fail" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith (Some 1) dir)
+        let engine =
+            ok (
+                StorageEngine.openDatabaseWithOptions
+                    { StorageEngineOpenOptions.Default with
+                        MemLimitBytes = Some 1
+                    }
+                    dir
+            )
 
         let engine =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
 
         // MANIFESTを上限（4MiB）超に膨らませ、次の追記でローテーションさせる。
         let manifest = System.IO.Path.Combine(dir, "MANIFEST-000001")
@@ -574,7 +694,7 @@ let ``StorageEngine.maybeFlush: MANIFESTローテーション後のWAL失敗で�
         System.IO.Directory.CreateDirectory(nextWal) |> ignore
 
         let engine =
-            match StorageEngine.maybeFlush engine with
+            match StorageEngineWrite.maybeFlush engine with
             | Ok(flushed, Some _) -> flushed
             | Ok(_, None) -> failwith "flush が失敗するはず"
             | Error e -> failwithf "想定外のエラー: %A" e
@@ -585,16 +705,18 @@ let ``StorageEngine.maybeFlush: MANIFESTローテーション後のWAL失敗で�
         System.IO.Directory.Delete nextWal
 
         let engine =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] engine)
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] engine)
 
-        let engine, error = ok (StorageEngine.maybeFlush engine)
+        let engine, error = ok (StorageEngineWrite.maybeFlush engine)
         Assert.True error.IsNone
         ok (StorageEngine.close engine)
 
         // 再オープンで両方のcommitが見える（2行目を失わない）。
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
-        Assert.True((ok (StorageEngine.getAtMasked (intKey 1) [||] None reopened)).IsSome)
-        Assert.True((ok (StorageEngine.getAtMasked (intKey 2) [||] None reopened)).IsSome))
+        let reopened =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
+        Assert.True((ok (StorageEngineRead.getAtMasked (intKey 1) [||] None reopened)).IsSome)
+        Assert.True((ok (StorageEngineRead.getAtMasked (intKey 2) [||] None reopened)).IsSome))
 
 /// 指定回数目の SyncDirectory で MANIFEST を消す同期バックエンド。
 /// 同期 compaction の出力書き出し時に MANIFEST 反映を失敗させるために使う。
@@ -617,7 +739,7 @@ type private ManifestDeletingSync(dir: string, deleteAt: int) =
         member _.SupportsDirectorySync = true
 
 [<Fact>]
-let ``StorageEngine.maybeFlush: compactionのMANIFEST反映失敗はflush後のengineを返し出力を残さない`` () =
+let ``StorageEngineWrite.maybeFlush: compactionのMANIFEST反映失敗はflush後のengineを返し出力を残さない`` () =
     withDir "se-mf-compaction-manifest-missing" (fun dir ->
         withEngine dir (fun engine ->
             let f1 = mkSst dir 10L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
@@ -640,9 +762,9 @@ let ``StorageEngine.maybeFlush: compactionのMANIFEST反映失敗はflush後のe
                 }
 
             let engine =
-                ok (StorageEngine.writeBatch [| Entry.put (intKey 4) 4UL (intRow 4) |] engine)
+                ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 4) 4UL (intRow 4) |] engine)
 
-            let after, compactionError = ok (StorageEngine.maybeFlush engine)
+            let after, compactionError = ok (StorageEngineWrite.maybeFlush engine)
             Assert.True compactionError.IsSome
             // flushは成功し、compactionは反映されていない（L0はflush後の4本のまま）。
             Assert.Equal<FileNumber list>(
@@ -664,14 +786,21 @@ let ``StorageEngine.maybeFlush: compactionのMANIFEST反映失敗はflush後のe
                 Assert.True(System.IO.File.Exists(FileMetaData.path dir num))))
 
 [<Fact>]
-let ``StorageEngine.maybeFlush: MANIFESTへ追記できないときはflushの出力を残さない`` () =
+let ``StorageEngineWrite.maybeFlush: MANIFESTへ追記できないときはflushの出力を残さない`` () =
     withDir "flush-manifest-missing" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith (Some 1) dir)
+        let engine =
+            ok (
+                StorageEngine.openDatabaseWithOptions
+                    { StorageEngineOpenOptions.Default with
+                        MemLimitBytes = Some 1
+                    }
+                    dir
+            )
 
         let engine =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
 
-        let engine, error = ok (StorageEngine.maybeFlush engine)
+        let engine, error = ok (StorageEngineWrite.maybeFlush engine)
         Assert.True error.IsNone
         let sstsBefore = System.IO.Directory.GetFiles(dir, "*" + FileMetaData.SstExtension)
         Assert.Equal(1, sstsBefore.Length)
@@ -681,9 +810,9 @@ let ``StorageEngine.maybeFlush: MANIFESTへ追記できないときはflushの�
             System.IO.File.Delete manifest
 
         let engine =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] engine)
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] engine)
 
-        let engine, error = ok (StorageEngine.maybeFlush engine)
+        let engine, error = ok (StorageEngineWrite.maybeFlush engine)
         Assert.True error.IsSome
         Assert.True engine.Runtime.LastFlushError.IsSome
         // 参照されない出力は残さない（残すと失敗のたびに孤児が増える）。
@@ -692,84 +821,127 @@ let ``StorageEngine.maybeFlush: MANIFESTへ追記できないときはflushの�
         Assert.False(Memtable.isEmpty engine.Mem))
 
 [<Fact>]
-let ``StorageEngine.openDatabaseWith: 書き込み後に壊れたファイルは再オープンで検出する`` () =
+let ``StorageEngine.openDatabaseWithOptions: 書き込み後に壊れたファイルは再オープンで検出する`` () =
     withDir "se-hydrate-corrupt" (fun dir ->
         let _f = mkSst dir 10L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
         // `ReadInfo` は書き込み時点の内容なので、後から壊してもopen中のhydrateで初めて検出する。
         patchSstable dir 10L (fun data -> data.[data.Length - SstFormat.FooterSize] <- 0x00uy)
-        expectErrorKind ErrorKind.CorruptionError "再オープンで Footer の破損を検出する" (StorageEngine.openDatabaseWith None dir))
+
+        expectErrorKind
+            ErrorKind.CorruptionError
+            "再オープンで Footer の破損を検出する"
+            (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir))
 
 [<Fact>]
-let ``StorageEngine.openDatabaseWith: MANIFESTが参照するSSTableが無ければCorruptionError`` () =
+let ``StorageEngine.openDatabaseWithOptions: MANIFESTが参照するSSTableが無ければCorruptionError`` () =
     withDir "re-missing-file" (fun dir ->
         ensureDirectory dir
-        let _ = ok (Manifest.openVerified dir)
 
         let _ =
-            Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile (fmd 1L 0 1 1))
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
 
-        expectErrorKind ErrorKind.CorruptionError "欠落した SSTable を黙って捨てない" (StorageEngine.openDatabaseWith None dir))
+        let _ =
+            Manifest.logAndApplyWithSync
+                dir
+                1L<manifestNo>
+                Version.Empty
+                (VersionEdit.addFile (fmd 1L 0 1 1))
+                (BclStorageSync.Instance :> IStorageSync)
+
+        expectErrorKind
+            ErrorKind.CorruptionError
+            "欠落した SSTable を黙って捨てない"
+            (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir))
 
 [<Fact>]
-let ``StorageEngine.openDatabaseWith: ディスク上の最大ファイル番号の次から採番する`` () =
+let ``StorageEngine.openDatabaseWithOptions: ディスク上の最大ファイル番号の次から採番する`` () =
     withDir "re-next-file" (fun dir ->
         ensureDirectory dir
-        let _ = ok (Manifest.openVerified dir)
+
+        let _ =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let f = mkSst dir 11L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
 
         let _ =
-            Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile f)
+            Manifest.logAndApplyWithSync
+                dir
+                1L<manifestNo>
+                Version.Empty
+                (VersionEdit.addFile f)
+                (BclStorageSync.Instance :> IStorageSync)
 
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
+        let engine =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
         Assert.Equal(12L, engine.Version.NextFileNumber)
         Assert.Equal<int>(1, Version.allFiles engine.Version |> List.length))
 
 [<Fact>]
-let ``StorageEngine.openDatabaseWith: 最大SeqNoはファイルの並び順に関係なく取れる`` () =
+let ``StorageEngine.openDatabaseWithOptions: 最大SeqNoはファイルの並び順に関係なく取れる`` () =
     withDir "re-seqmax" (fun dir ->
         ensureDirectory dir
-        let _ = ok (Manifest.openVerified dir)
+
+        let _ =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
         // SeqNoが「後のファイルで小さくなる」並び（キー順ではfA → fB）
         let fA = mkSst dir 10L 0 [ Entry.put (intKey 1) 5UL (intRow 1) ]
         let fB = mkSst dir 11L 0 [ Entry.put (intKey 2) 3UL (intRow 2) ]
 
-        match Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile fA) with
+        match
+            Manifest.logAndApplyWithSync
+                dir
+                1L<manifestNo>
+                Version.Empty
+                (VersionEdit.addFile fA)
+                (BclStorageSync.Instance :> IStorageSync)
+        with
         | ManifestApplyResult.Applied(v1, m1) ->
-            Manifest.logAndApplyWithOutcome dir m1 v1 (VersionEdit.addFile fB) |> ignore
+            Manifest.logAndApplyWithSync dir m1 v1 (VersionEdit.addFile fB) (BclStorageSync.Instance :> IStorageSync)
+            |> ignore
         | ManifestApplyResult.NotApplied e
         | ManifestApplyResult.Unknown e -> Assert.Fail(DbError.toDisplayString e)
 
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
+        let engine =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
         // 再開後はファイル内の最大SeqNo（5）の次から書ける
         Assert.Equal(6UL, engine.NextSeqNo))
 
 [<Fact>]
-let ``StorageEngine.openDatabaseWith: NextTxnIdはWALの最大txnId + 1から再開する`` () =
+let ``StorageEngine.openDatabaseWithOptions: NextTxnIdはWALの最大txnId + 1から再開する`` () =
     withDir "re-next-txn" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
+        let engine =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
 
         let engine =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
 
         Assert.Equal<TxnId>(2UL<txnId>, engine.NextTxnId)
 
         // WALを再生して採番を巻き戻さない
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
+        let reopened =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
         Assert.Equal<TxnId>(2UL<txnId>, reopened.NextTxnId)
 
         let reopened =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] reopened)
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] reopened)
 
         Assert.Equal<TxnId>(3UL<txnId>, reopened.NextTxnId)
-        Assert.Equal<TxnId>(3UL<txnId>, (ok (StorageEngine.openDatabaseWith None dir)).NextTxnId))
+
+        Assert.Equal<TxnId>(
+            3UL<txnId>,
+            (ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)).NextTxnId
+        ))
 
 [<Fact>]
-let ``StorageEngine.openDatabaseWith: WALの不完全な末尾を切り詰めて次のcommitを失わない`` () =
+let ``StorageEngine.openDatabaseWithOptions: WALの不完全な末尾を切り詰めて次のcommitを失わない`` () =
     withDir "wal-torn-tail" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
+        let engine =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
 
         let engine =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
 
         // フレームヘッダだけを末尾に足し、ペイロードが欠けた状態を作る。
         do
@@ -786,18 +958,22 @@ let ``StorageEngine.openDatabaseWith: WALの不完全な末尾を切り詰めて
             fs.Write(garbage, 0, garbage.Length)
             fs.Flush true
 
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
-        Assert.True((ok (StorageEngine.getAtMasked (intKey 1) [||] None reopened)).IsSome)
+        let reopened =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
+        Assert.True((ok (StorageEngineRead.getAtMasked (intKey 1) [||] None reopened)).IsSome)
 
         let _ =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] reopened)
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] reopened)
 
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
-        Assert.True((ok (StorageEngine.getAtMasked (intKey 1) [||] None reopened)).IsSome)
-        Assert.True((ok (StorageEngine.getAtMasked (intKey 2) [||] None reopened)).IsSome))
+        let reopened =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
+        Assert.True((ok (StorageEngineRead.getAtMasked (intKey 1) [||] None reopened)).IsSome)
+        Assert.True((ok (StorageEngineRead.getAtMasked (intKey 2) [||] None reopened)).IsSome))
 
 [<Fact>]
-let ``StorageEngine.openDatabaseWith: 検疫済みの孤児は保持期間を過ぎたら削除する`` () =
+let ``StorageEngine.openDatabaseWithOptions: 検疫済みの孤児は保持期間を過ぎたら削除する`` () =
     withDir "orphan-sweep" (fun dir ->
         withEngine dir (fun _ -> ())
 
@@ -816,7 +992,7 @@ let ``StorageEngine.openDatabaseWith: 検疫済みの孤児は保持期間を過
             Assert.True(System.IO.File.Exists newPath)))
 
 [<Fact>]
-let ``StorageEngine.openDatabaseWith: 孤児のSSTableは削除せず退避する`` () =
+let ``StorageEngine.openDatabaseWithOptions: 孤児のSSTableは削除せず退避する`` () =
     withDir "re5" (fun dir ->
         withEngine dir (fun _ -> ())
         // MANIFESTに無いファイルを1個置いてから開く
@@ -830,7 +1006,7 @@ let ``StorageEngine.openDatabaseWith: 孤児のSSTableは削除せず退避す�
             |> ignore))
 
 [<Fact>]
-let ``StorageEngine.getManyMasked: memtableに無いキーをSSTableから引く`` () =
+let ``StorageEngineRead.getManyMasked: memtableに無いキーをSSTableから引く`` () =
     withDir "se-getmany-sst" (fun dir ->
         withEngine dir (fun engine ->
             let f1 =
@@ -844,11 +1020,11 @@ let ``StorageEngine.getManyMasked: memtableに無いキーをSSTableから引く
                 }
 
             let engine =
-                ok (StorageEngine.writeBatch [| Entry.put (intKey 4) 4UL (intRow 4) |] engine)
+                ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 4) 4UL (intRow 4) |] engine)
 
             let found =
                 ok (
-                    StorageEngine.getManyMasked
+                    StorageEngineRead.getManyMasked
                         [| intKey 1; intKey 2; intKey 3; intKey 4; intKey 99 |]
                         [| true |]
                         None
@@ -862,7 +1038,7 @@ let ``StorageEngine.getManyMasked: memtableに無いキーをSSTableから引く
             Assert.True(found.[4].IsNone)))
 
 [<Fact>]
-let ``StorageEngine.getManyMasked: 同じブロックの複数キーとブロックを跨ぐキーを正しく引く`` () =
+let ``StorageEngineRead.getManyMasked: 同じブロックの複数キーとブロックを跨ぐキーを正しく引く`` () =
     withDir "se-getmany-blocks" (fun dir ->
         withEngine dir (fun engine ->
             // 128件/ブロックなので300件は3ブロックに跨がる。
@@ -877,7 +1053,7 @@ let ``StorageEngine.getManyMasked: 同じブロックの複数キーとブロッ
             let ks = [| 5; 130; 2; 128; 129; 256; 257; 300; 999 |]
 
             let found =
-                ok (StorageEngine.getManyMasked (ks |> Array.map intKey) [| true |] None engine)
+                ok (StorageEngineRead.getManyMasked (ks |> Array.map intKey) [| true |] None engine)
 
             ks
             |> Array.iteri (fun i k ->
@@ -889,7 +1065,7 @@ let ``StorageEngine.getManyMasked: 同じブロックの複数キーとブロッ
             // 1件ずつの取得と同じ結果になる。
             ks
             |> Array.iteri (fun i k ->
-                match ok (StorageEngine.getAtMasked (intKey k) [| true |] None engine), found.[i] with
+                match ok (StorageEngineRead.getAtMasked (intKey k) [| true |] None engine), found.[i] with
                 | Some e, Some batch ->
                     Assert.Equal<uint64>(SstEntry.seqNo e, SstEntry.seqNo batch)
 
@@ -908,7 +1084,7 @@ let ``StorageEngine.getManyMasked: 同じブロックの複数キーとブロッ
                     ))))
 
 [<Fact>]
-let ``StorageEngine.getManyMasked: SSTableを開けないエラーを返す`` () =
+let ``StorageEngineRead.getManyMasked: SSTableを開けないエラーを返す`` () =
     withDir "se-getmany-error" (fun dir ->
         withEngine dir (fun engine ->
             let f1, f2 = twoFilesWithBrokenSecond dir
@@ -921,4 +1097,4 @@ let ``StorageEngine.getManyMasked: SSTableを開けないエラーを返す`` ()
             expectErrorKind
                 ErrorKind.CorruptionError
                 "壊れたSSTableを読み飛ばしました"
-                (StorageEngine.getManyMasked [| intKey 3 |] [| true |] None engine)))
+                (StorageEngineRead.getManyMasked [| intKey 3 |] [| true |] None engine)))

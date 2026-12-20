@@ -102,11 +102,6 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
             |> Result.map (fun (next, flushed) -> GatedEngine(gates, next) :> IStorageEngine, flushed)
 
         member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
-
-        member _.MaybeFlush() =
-            inner.MaybeFlush()
-            |> Result.map (fun (next, error) -> GatedEngine(gates, next) :> IStorageEngine, error)
-
         member _.Close() = inner.Close()
 
 /// 1つのhostを共有する2接続を、ゲート付きメモリエンジンの上に組み立てる。
@@ -208,11 +203,6 @@ type private ThrowingEngine(gate: ThrowingGate, inner: IStorageEngine) =
             |> Result.map (fun (next, flushed) -> ThrowingEngine(gate, next) :> IStorageEngine, flushed)
 
         member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
-
-        member _.MaybeFlush() =
-            inner.MaybeFlush()
-            |> Result.map (fun (next, error) -> ThrowingEngine(gate, next) :> IStorageEngine, error)
-
         member _.Close() = inner.Close()
 
 /// 例外を投げられるエンジンの上にhost / sessionを組み立てる。

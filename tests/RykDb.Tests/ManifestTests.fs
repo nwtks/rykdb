@@ -12,7 +12,7 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-/// openVerified が参照SSTableの存在を要求するため、追加ファイルのダミーを作る。
+/// openVerifiedWithSync が参照SSTableの存在を要求するため、追加ファイルのダミーを作る。
 let private touchFiles (dir: string) (edit: VersionEdit) =
     edit.AddedFiles
     |> List.iter (fun f ->
@@ -23,7 +23,7 @@ let private touchFiles (dir: string) (edit: VersionEdit) =
 
 /// logAndApplyして新しいVersionを返す（失敗はテストを落とす）。
 let private applyEdit (dir: string) (manifestNumber: ManifestNumber) (version: Version) (edit: VersionEdit) =
-    match Manifest.logAndApplyWithOutcome dir manifestNumber version edit with
+    match Manifest.logAndApplyWithSync dir manifestNumber version edit (BclStorageSync.Instance :> IStorageSync) with
     | ManifestApplyResult.Applied(next, _) ->
         touchFiles dir edit
         next
@@ -42,14 +42,18 @@ let private writeCurrentSlot (dir: string) (slot: string) (manifestNumber: Manif
 [<Fact>]
 let ``Manifest: 新規作成はMANIFEST番号1と空のVersionを返す`` () =
     withDir "manifest-new" (fun dir ->
-        let version, manifestNumber = ok (Manifest.openVerified dir)
+        let version, manifestNumber =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         Assert.Equal<ManifestNumber>(1L<manifestNo>, manifestNumber)
         Assert.Equal<int array>([| 0; 0; 0; 0; 0; 0; 0 |], levelCounts version))
 
 [<Fact>]
 let ``Manifest: 変更を反映して再オープンしても復元できる`` () =
     withDir "manifest-reopen" (fun dir ->
-        let v0, manifestNumber = ok (Manifest.openVerified dir)
+        let v0, manifestNumber =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let v1 = applyEdit dir manifestNumber v0 (VersionEdit.addFile (fmd 1L 0 100 199))
         let v2 = applyEdit dir manifestNumber v1 (VersionEdit.addFile (fmd 2L 1 100 199))
 
@@ -67,7 +71,9 @@ let ``Manifest: 変更を反映して再オープンしても復元できる`` (
         Assert.Equal<int array>([| 0; 1; 0; 0; 0; 0; 0 |], levelCounts v3)
 
         // 再オープンで同じVersionに戻る
-        let reopened, manifestNumber2 = ok (Manifest.openVerified dir)
+        let reopened, manifestNumber2 =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         Assert.Equal<ManifestNumber>(manifestNumber, manifestNumber2)
         Assert.Equal<int array>([| 0; 1; 0; 0; 0; 0; 0 |], levelCounts reopened)
         // 復元されたファイルの番号とキー範囲も一致する
@@ -82,11 +88,15 @@ let ``Manifest: 変更を反映して再オープンしても復元できる`` (
 [<Fact>]
 let ``Manifest: 同じCURRENTをもう一度開いても状態は変わらない`` () =
     withDir "manifest-idempotent" (fun dir ->
-        let v0, mn0 = ok (Manifest.openVerified dir)
+        let v0, mn0 =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         Assert.Empty(Version.allFiles v0)
 
         // 2回目のopenOrCreateは新しいmanifestを作らず同じ番号を指す
-        let v1, mn1 = ok (Manifest.openVerified dir)
+        let v1, mn1 =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         Assert.Equal(mn0, mn1)
         Assert.Empty(Version.allFiles v1)
         Assert.Equal<int array>(levelCounts v0, levelCounts v1))
@@ -94,36 +104,49 @@ let ``Manifest: 同じCURRENTをもう一度開いても状態は変わらない
 [<Fact>]
 let ``Manifest: 末尾の書きかけレコードは読み飛ばす`` () =
     withDir "manifest-bad-record" (fun dir ->
-        let v0, mn = ok (Manifest.openVerified dir)
+        let v0, mn =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let _ = applyEdit dir mn v0 (VersionEdit.addFile (fmd 1L 0 100 199))
         // 末尾に不正なbase64を追記する（クラッシュで書きかけになった追記を模擬）
         System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "MANIFEST-000001"), "!!!not-base64!!!\n")
 
         // 末尾だけなので読み飛ばし、1件目までの状態が残る
-        let reopened, _ = ok (Manifest.openVerified dir)
+        let reopened, _ =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         Assert.Equal<int array>([| 1; 0; 0; 0; 0; 0; 0 |], levelCounts reopened))
 
 [<Fact>]
 let ``Manifest: 末尾の書きかけを修復した後に追記できる`` () =
     withDir "manifest-repair-tail" (fun dir ->
-        let v0, mn0 = ok (Manifest.openVerified dir)
+        let v0, mn0 =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let _ = applyEdit dir mn0 v0 (VersionEdit.addFile (fmd 1L 0 100 199))
         System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "MANIFEST-000001"), "!!!not-base64!!!\n")
 
         // 末尾の書きかけを検出したら、復元できたVersionを新しいMANIFESTに移す。
-        let v1, mn1 = ok (Manifest.openVerified dir)
+        let v1, mn1 =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         Assert.NotEqual<ManifestNumber>(mn0, mn1)
         Assert.Equal<int>(1, Version.allFiles v1 |> List.length)
 
         // 修復後のMANIFESTに追記しても、次の再オープンで両方の編集が残る。
         let _ = applyEdit dir mn1 v1 (VersionEdit.addFile (fmd 2L 0 200 299))
-        let v2, _ = ok (Manifest.openVerified dir)
+
+        let v2, _ =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         Assert.Equal<int array>([| 2; 0; 0; 0; 0; 0; 0 |], levelCounts v2))
 
 [<Fact>]
 let ``Manifest: ローテーション失敗時は旧MANIFESTに編集を残さない`` () =
     withDir "manifest-rotation-failure" (fun dir ->
-        let v0, mn0 = ok (Manifest.openVerified dir)
+        let v0, mn0 =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let big = Array.create (5 * 1024 * 1024) 1uy
 
         let file =
@@ -142,58 +165,96 @@ let ``Manifest: ローテーション失敗時は旧MANIFESTに編集を残さ�
         System.IO.Directory.CreateDirectory(System.IO.Path.Combine(dir, "MANIFEST-000002"))
         |> ignore
 
-        match Manifest.logAndApplyWithOutcome dir mn0 v0 (VersionEdit.addFile file) with
+        match
+            Manifest.logAndApplyWithSync
+                dir
+                mn0
+                v0
+                (VersionEdit.addFile file)
+                (BclStorageSync.Instance :> IStorageSync)
+        with
         | ManifestApplyResult.NotApplied _ -> ()
         | other -> failActual "ローテーション失敗は NotApplied であるべき" other
 
         // NotAppliedは「編集が反映されていない」ことを意味する。旧MANIFESTはそのまま開ける。
-        let v1, mn1 = ok (Manifest.openVerified dir)
+        let v1, mn1 =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         Assert.Equal<ManifestNumber>(mn0, mn1)
         Assert.Empty(Version.allFiles v1)
 
         System.IO.Directory.Delete(System.IO.Path.Combine(dir, "MANIFEST-000002"))
 
         let mn2 =
-            match Manifest.logAndApplyWithOutcome dir mn1 v1 (VersionEdit.addFile file) with
+            match
+                Manifest.logAndApplyWithSync
+                    dir
+                    mn1
+                    v1
+                    (VersionEdit.addFile file)
+                    (BclStorageSync.Instance :> IStorageSync)
+            with
             | ManifestApplyResult.Applied(_, mn2) -> mn2
             | _ -> failwith "unexpected"
 
         Assert.NotEqual<ManifestNumber>(mn1, mn2)
 
         touchFiles dir (VersionEdit.addFile file)
-        let v3, _ = ok (Manifest.openVerified dir)
+
+        let v3, _ =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         Assert.Equal<int>(1, Version.allFiles v3 |> List.length))
 
 [<Fact>]
-let ``Manifest.logAndApplyWithOutcome: 通常の追記はAppliedを返す`` () =
+let ``Manifest.logAndApplyWithSync: 通常の追記はAppliedを返す`` () =
     withDir "manifest-outcome-applied" (fun dir ->
-        let v0, mn0 = ok (Manifest.openVerified dir)
+        let v0, mn0 =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
 
-        match Manifest.logAndApplyWithOutcome dir mn0 v0 (VersionEdit.addFile (fmd 1L 0 100 199)) with
+        match
+            Manifest.logAndApplyWithSync
+                dir
+                mn0
+                v0
+                (VersionEdit.addFile (fmd 1L 0 100 199))
+                (BclStorageSync.Instance :> IStorageSync)
+        with
         | ManifestApplyResult.Applied(v1, mn1) ->
             Assert.Equal<ManifestNumber>(mn0, mn1)
             Assert.Equal<int>(1, Version.allFiles v1 |> List.length)
         | other -> failActual "通常の追記は Applied であるべき" other)
 
 [<Fact>]
-let ``Manifest.logAndApplyWithOutcome: 追記を戻せない場合はUnknown`` () =
+let ``Manifest.logAndApplyWithSync: 追記を戻せない場合はUnknown`` () =
     if not (System.OperatingSystem.IsLinux()) then
         ()
     else
         withDir "manifest-unknown" (fun dir ->
-            let v0, mn0 = ok (Manifest.openVerified dir)
+            let v0, mn0 =
+                ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
             let path = System.IO.Path.Combine(dir, "MANIFEST-000001")
             System.IO.File.Delete path
             System.IO.File.CreateSymbolicLink(path, "/dev/full") |> ignore
 
-            match Manifest.logAndApplyWithOutcome dir mn0 v0 (VersionEdit.addFile (fmd 1L 0 100 199)) with
+            match
+                Manifest.logAndApplyWithSync
+                    dir
+                    mn0
+                    v0
+                    (VersionEdit.addFile (fmd 1L 0 100 199))
+                    (BclStorageSync.Instance :> IStorageSync)
+            with
             | ManifestApplyResult.Unknown _ -> ()
             | other -> failActual "追記もロールバックも失敗したら Unknown であるべき" other)
 
 [<Fact>]
 let ``Manifest: 途中の壊れたレコードはCorruptionError`` () =
     withDir "manifest-mid-corrupt" (fun dir ->
-        let v0, mn = ok (Manifest.openVerified dir)
+        let v0, mn =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let _ = applyEdit dir mn v0 (VersionEdit.addFile (fmd 1L 0 100 199))
         let _ = applyEdit dir mn v0 (VersionEdit.addFile (fmd 2L 0 100 199))
 
@@ -202,12 +263,17 @@ let ``Manifest: 途中の壊れたレコードはCorruptionError`` () =
         let lines = System.IO.File.ReadAllLines path
         System.IO.File.WriteAllLines(path, Array.append [| lines.[0]; "!!!not-base64!!!" |] lines.[1..])
 
-        expectErrorKind ErrorKind.CorruptionError "途中の破損は黙って捨てない" (Manifest.openVerified dir))
+        expectErrorKind
+            ErrorKind.CorruptionError
+            "途中の破損は黙って捨てない"
+            (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync)))
 
 [<Fact>]
 let ``Manifest: 途中のレコードのチェックサム不一致はCorruptionError`` () =
     withDir "manifest-mid-checksum" (fun dir ->
-        let v0, mn = ok (Manifest.openVerified dir)
+        let v0, mn =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let _ = applyEdit dir mn v0 (VersionEdit.addFile (fmd 1L 0 100 199))
         let _ = applyEdit dir mn v0 (VersionEdit.addFile (fmd 2L 0 100 199))
 
@@ -220,17 +286,24 @@ let ``Manifest: 途中のレコードのチェックサム不一致はCorruption
         lines.[0] <- System.Convert.ToBase64String bytes
         System.IO.File.WriteAllLines(path, lines)
 
-        expectErrorKind ErrorKind.CorruptionError "チェックサムで途中の破損を検出する" (Manifest.openVerified dir))
+        expectErrorKind
+            ErrorKind.CorruptionError
+            "チェックサムで途中の破損を検出する"
+            (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync)))
 
 [<Fact>]
 let ``Manifest: 空行は読み飛ばす`` () =
     withDir "manifest-blank-line" (fun dir ->
-        let v0, mn = ok (Manifest.openVerified dir)
+        let v0, mn =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let _ = applyEdit dir mn v0 (VersionEdit.addFile (fmd 1L 0 100 199))
         // 末尾に空行を挟んでも再オープンできる
         System.IO.File.AppendAllText(System.IO.Path.Combine(dir, "MANIFEST-000001"), "\n")
 
-        let reopened, _ = ok (Manifest.openVerified dir)
+        let reopened, _ =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         Assert.Equal<int array>([| 1; 0; 0; 0; 0; 0; 0 |], levelCounts reopened))
 
 [<Fact>]
@@ -240,7 +313,10 @@ let ``Manifest: CURRENTが指すMANIFESTが無ければCorruptionError`` () =
         writeCurrentSlot dir "CURRENT.A" 7L<manifestNo>
 
         // 空のVersionで開くとSSTableが孤児になるので、開かずにエラーにする
-        expectErrorKind ErrorKind.CorruptionError "manifest の欠落はエラーになる" (Manifest.openVerified dir))
+        expectErrorKind
+            ErrorKind.CorruptionError
+            "manifest の欠落はエラーになる"
+            (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync)))
 
 [<Fact>]
 let ``Manifest: CURRENTが無いのにSSTableがあればCorruptionError`` () =
@@ -248,7 +324,10 @@ let ``Manifest: CURRENTが無いのにSSTableがあればCorruptionError`` () =
         ensureDirectory dir
         System.IO.File.WriteAllBytes(System.IO.Path.Combine(dir, "000001.sst"), [| 1uy |])
 
-        expectErrorKind ErrorKind.CorruptionError "SSTable を孤児にしないため開かない" (Manifest.openVerified dir))
+        expectErrorKind
+            ErrorKind.CorruptionError
+            "SSTable を孤児にしないため開かない"
+            (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync)))
 
 [<Fact>]
 let ``Manifest: 中身があるのにVersionが空ならCorruptionError`` () =
@@ -259,12 +338,17 @@ let ``Manifest: 中身があるのにVersionが空ならCorruptionError`` () =
         System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "MANIFEST-000001"), "AAAA\n")
         System.IO.File.WriteAllBytes(System.IO.Path.Combine(dir, "000002.sst"), [| 1uy |])
 
-        expectErrorKind ErrorKind.CorruptionError "SSTable があるのに空の Version はエラー" (Manifest.openVerified dir))
+        expectErrorKind
+            ErrorKind.CorruptionError
+            "SSTable があるのに空の Version はエラー"
+            (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync)))
 
 [<Fact>]
 let ``Manifest: NextFileNumberは追加したファイル番号より必ず大きくなる`` () =
     withDir "manifest-next" (fun dir ->
-        let v0, mn = ok (Manifest.openVerified dir)
+        let v0, mn =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         Assert.Equal(1L, v0.NextFileNumber)
 
         let v1 = applyEdit dir mn v0 (VersionEdit.addFile (fmd 5L 0 0 9))
@@ -281,7 +365,8 @@ let ``Manifest: NextFileNumberは追加したファイル番号より必ず大�
 [<Fact>]
 let ``Manifest: 大きくなったmanifestはスナップショットへローテーションする`` () =
     withDir "manifest-rotate" (fun dir ->
-        let v0, mn0 = ok (Manifest.openVerified dir)
+        let v0, mn0 =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
 
         // 1レコードで4MiBを超える編集を作る。
         let big = Array.create (5 * 1024 * 1024) 1uy
@@ -299,7 +384,14 @@ let ``Manifest: 大きくなったmanifestはスナップショットへロー�
             }
 
         let mn1 =
-            match Manifest.logAndApplyWithOutcome dir mn0 v0 (VersionEdit.addFile file) with
+            match
+                Manifest.logAndApplyWithSync
+                    dir
+                    mn0
+                    v0
+                    (VersionEdit.addFile file)
+                    (BclStorageSync.Instance :> IStorageSync)
+            with
             | ManifestApplyResult.Applied(_, mn1) -> mn1
             | _ -> failwith "unexpected"
 
@@ -307,14 +399,18 @@ let ``Manifest: 大きくなったmanifestはスナップショットへロー�
 
         // 新しいmanifestをCURRENTが指し、Version全体が復元できる。
         touchFiles dir (VersionEdit.addFile file)
-        let v2, mn2 = ok (Manifest.openVerified dir)
+
+        let v2, mn2 =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         Assert.Equal<ManifestNumber>(mn1, mn2)
         Assert.Equal<int>(1, Version.allFiles v2 |> List.length))
 
 [<Fact>]
 let ``Manifest: NextFileNumberがInt64.MaxValueのとき負に回り込まない`` () =
     withDir "manifest-next-max" (fun dir ->
-        let _, mn = ok (Manifest.openVerified dir)
+        let _, mn =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
 
         let v =
             { Version.Empty with
@@ -327,7 +423,9 @@ let ``Manifest: NextFileNumberがInt64.MaxValueのとき負に回り込まない
 [<Fact>]
 let ``Manifest: ランダムなVersionEditを追記して再オープンしても同じファイル集合`` () =
     withDir "manifest-roundtrip-random" (fun dir ->
-        let v0, mn0 = ok (Manifest.openVerified dir)
+        let v0, mn0 =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let random = System.Random 20261115
         let mutable v = v0
         let mutable mn = mn0
@@ -339,7 +437,8 @@ let ``Manifest: ランダムなVersionEditを追記して再オープンして�
             v <- applyEdit dir mn v (VersionEdit.addFile f)
             expected <- f :: expected
 
-        let v2, _ = ok (Manifest.openVerified dir)
+        let v2, _ =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
 
         let numbersOf (files: FileMetaData list) =
             files |> List.map _.FileNumber |> List.sort
@@ -349,7 +448,9 @@ let ``Manifest: ランダムなVersionEditを追記して再オープンして�
 [<Fact>]
 let ``Manifest: 改行なしの書きかけ末尾へ追記すると完全な行まで切り詰める`` () =
     withDir "manifest-torn-append" (fun dir ->
-        let v0, mn = ok (Manifest.openVerified dir)
+        let v0, mn =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let v1 = applyEdit dir mn v0 (VersionEdit.addFile (fmd 1L 0 100 199))
         let path = System.IO.Path.Combine(dir, "MANIFEST-000001")
         // 書き込みが途中で切れた末尾（改行なし）を模擬する。
@@ -361,13 +462,17 @@ let ``Manifest: 改行なしの書きかけ末尾へ追記すると完全な行�
         let text = System.IO.File.ReadAllText path
         Assert.DoesNotContain("PARTIAL-WRITE-WITHOUT-NEWLINE", text)
 
-        let reopened, _ = ok (Manifest.openVerified dir)
+        let reopened, _ =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         Assert.Equal<int array>([| 2; 0; 0; 0; 0; 0; 0 |], levelCounts reopened))
 
 [<Fact>]
 let ``Manifest: collectGarbageは保持数を超えたMANIFESTと未参照SSTableだけを削除する`` () =
     withDir "manifest-gc" (fun dir ->
-        let v0, m1 = ok (Manifest.openVerified dir)
+        let v0, m1 =
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
         let f10 = fmd 10L 0 1 2
         let f11 = fmd 11L 0 3 4
         let f12 = fmd 12L 0 5 6
@@ -381,7 +486,7 @@ let ``Manifest: collectGarbageは保持数を超えたMANIFESTと未参照SSTabl
             System.IO.File.AppendAllText(path, System.String('\n', 4 * 1024 * 1024))
 
         let applyTracked (mn: ManifestNumber) (v: Version) (edit: VersionEdit) =
-            match Manifest.logAndApplyWithOutcome dir mn v edit with
+            match Manifest.logAndApplyWithSync dir mn v edit (BclStorageSync.Instance :> IStorageSync) with
             | ManifestApplyResult.Applied(next, nextMn) ->
                 touchFiles dir edit
                 next, nextMn

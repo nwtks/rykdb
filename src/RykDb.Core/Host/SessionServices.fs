@@ -13,7 +13,7 @@ module internal SessionServices =
         runtime.Host.Committed.Store.Engine.LastFlushError
 
     /// 直近のbackground compactionの失敗（成功したらNone）。
-    /// 同期compactionで開いた場合は常にNone。
+    /// background compaction無効で開いた場合は常にNone。
     let lastCompactionError (runtime: SessionRuntime) =
         runtime.Host.Committed.Store.Host |> Option.bind _.LastCompactionError
 

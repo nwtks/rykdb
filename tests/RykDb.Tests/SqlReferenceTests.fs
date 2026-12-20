@@ -34,7 +34,7 @@ let private plannedRows (text: string) =
             |> float
             |> Some)
 
-/// 同期compactionでディスクのDBを開く（テスト用）。
+/// 同期flush（background compactionなし）でディスクのDBを開く（テスト用）。
 let private openDb (root: string) =
     ok (Session.OpenWithSync(root, SessionOptions.Default))
 

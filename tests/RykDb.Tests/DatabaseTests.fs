@@ -13,7 +13,7 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-/// 同期compactionでディスクのDBを開く（テスト用）。
+/// 同期flush（background compactionなし）でディスクのDBを開く（テスト用）。
 let private openDiskSession (root: string) =
     ok (Session.OpenWithSync(root, SessionOptions.Default))
 
@@ -79,11 +79,6 @@ type private FailingWriteEngine(armed: bool ref, inner: IStorageEngine) =
             |> Result.map (fun (next, flushed) -> FailingWriteEngine(armed, next) :> IStorageEngine, flushed)
 
         member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
-
-        member _.MaybeFlush() =
-            inner.MaybeFlush()
-            |> Result.map (fun (next, error) -> FailingWriteEngine(armed, next) :> IStorageEngine, error)
-
         member _.Close() = inner.Close()
 
 /// 既に開いているハンドルを「クラッシュで失った」ことにして開き直す。

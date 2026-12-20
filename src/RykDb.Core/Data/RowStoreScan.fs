@@ -22,7 +22,6 @@ module internal RowStoreScan =
     /// pinしないように、ここから現行Versionへrebindして使う。
     let acquireSnapshot (store: RowStore) =
         match store.Host with
-        | None -> store, emptyLease ()
         | Some host ->
             let state, lease = host.AcquireCall()
 
@@ -30,6 +29,7 @@ module internal RowStoreScan =
                 Engine = store.Engine.WithHostState state
             },
             lease
+        | None -> store, emptyLease ()
 
     /// keyspaceから列マスク付きで読む（SeqNo制限つき）。
     let getAtMasked (keyspace: string) (key: byte array) (mask: Mask) (visible: uint64 option) (store: RowStore) =

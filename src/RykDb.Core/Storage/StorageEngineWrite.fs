@@ -308,9 +308,9 @@ module internal StorageEngineWrite =
             | Ok compacted -> ret (compacted, None)
             | Error(bumped, e) -> ret (bumped, Some e)
 
-    /// memtableが上限に達していればflushし、続けてcompactionする（同期版）。
+    /// テスト用: memtableが上限に達していればflushし、続けてcompactionする（同期版）。
     /// compactionの失敗はflush後のengineと一緒に返す。
-    let maybeFlush (engine: StorageEngine) =
+    let internal maybeFlush (engine: StorageEngine) =
         withRuntimeGate engine (fun () ->
             if shouldFlush engine then
                 flushAndCompact engine

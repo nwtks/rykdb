@@ -14,10 +14,11 @@ let private recover (dir: string) =
 [<Fact>]
 let ``Recovery.recover: WALの不完全な末尾を切り詰めて次のcommitを失わない`` () =
     withDir "recovery-wal-tail" (fun dir ->
-        let engine = ok (StorageEngine.openDatabaseWith None dir)
+        let engine =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
 
         let engine =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 1) 1UL (intRow 1) |] engine)
 
         // フレームヘッダだけを末尾に足し、ペイロードが欠けた状態を作る。
         do
@@ -38,33 +39,46 @@ let ``Recovery.recover: WALの不完全な末尾を切り詰めて次のcommit�
         Assert.True((Memtable.getVisible (intKey 1) None recovered.Mem).IsSome, "WALのcommitが再生されていません")
         Assert.Equal<int64>(recovered.Wal.Size, System.IO.FileInfo(Wal.path dir recovered.Wal.FileNumber).Length)
 
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
-        Assert.True((ok (StorageEngine.getAtMasked (intKey 1) [||] None reopened)).IsSome)
+        let reopened =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
+        Assert.True((ok (StorageEngineRead.getAtMasked (intKey 1) [||] None reopened)).IsSome)
 
         let reopened =
-            ok (StorageEngine.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] reopened)
+            ok (StorageEngineWrite.writeBatch [| Entry.put (intKey 2) 2UL (intRow 2) |] reopened)
 
         ok (StorageEngine.close reopened)
 
-        let reopened = ok (StorageEngine.openDatabaseWith None dir)
-        Assert.True((ok (StorageEngine.getAtMasked (intKey 1) [||] None reopened)).IsSome)
-        Assert.True((ok (StorageEngine.getAtMasked (intKey 2) [||] None reopened)).IsSome))
+        let reopened =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
+        Assert.True((ok (StorageEngineRead.getAtMasked (intKey 1) [||] None reopened)).IsSome)
+        Assert.True((ok (StorageEngineRead.getAtMasked (intKey 2) [||] None reopened)).IsSome))
 
 [<Fact>]
 let ``Recovery.recover: MANIFESTが参照するSSTableが無ければCorruptionError`` () =
     withDir "recovery-missing-sst" (fun dir ->
         ensureDirectory dir
-        let _ = ok (Manifest.openVerified dir)
 
         let _ =
-            Manifest.logAndApplyWithOutcome dir 1L<manifestNo> Version.Empty (VersionEdit.addFile (fmd 1L 0 1 1))
+            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+
+        let _ =
+            Manifest.logAndApplyWithSync
+                dir
+                1L<manifestNo>
+                Version.Empty
+                (VersionEdit.addFile (fmd 1L 0 1 1))
+                (BclStorageSync.Instance :> IStorageSync)
 
         expectErrorKind ErrorKind.CorruptionError "欠落したSSTableを黙って捨てない" (recover dir))
 
 [<Fact>]
 let ``Recovery.recover: 参照されないSSTableを検疫し、保持期間を過ぎたら削除する`` () =
     withDir "recovery-orphan" (fun dir ->
-        let _ = ok (StorageEngine.openDatabaseWith None dir)
+        let _ =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
         let entries = [| SstEntry.make (intKey 1) 1UL (Some(intRow 1)) |]
         let _ = writeSstable dir 999L 0 0.01 entries.Length entries |> ok
         ok (recover dir) |> ignore

@@ -12,7 +12,7 @@ type Session =
     static member OpenWith: root: string -> Result<Session, DbError>
     /// DBを開く（background compaction有効、指定した上限）。
     static member OpenWith: root: string * options: SessionOptions -> Result<Session, DbError>
-    /// テスト・ベンチ用: 同期compactionで開く（ホストを所有する）。
+    /// テスト・ベンチ用: background compaction無効（同期flush）で開く（ホストを所有する）。
     static member internal OpenWithSync: root: string * options: SessionOptions -> Result<Session, DbError>
 
     /// テスト・内部用: 既に開いた `RowStore` からSessionを作る（ホストを所有する）。

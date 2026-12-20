@@ -263,7 +263,7 @@ module internal DatabaseHost =
     let internal openWithStore (root: string) (store: RowStore) (commitDurability: CommitDurability option) =
         openWithStoreWith root store commitDurability DurabilityMode.Full 0
 
-    /// background compactionを無効にして、指定したエンジン設定で開く（同期compaction）。
+    /// background compactionを無効にして、指定したエンジン設定で開く（同期flush）。
     let internal openWithOptions
         (root: string)
         (commitDurability: CommitDurability option)

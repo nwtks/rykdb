@@ -107,11 +107,6 @@ type private GatedEngine(gates: EngineGates, inner: IStorageEngine) =
             |> Result.map (fun (next, flushed) -> GatedEngine(gates, next) :> IStorageEngine, flushed)
 
         member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
-
-        member _.MaybeFlush() =
-            inner.MaybeFlush()
-            |> Result.map (fun (next, error) -> GatedEngine(gates, next) :> IStorageEngine, error)
-
         member _.Close() = inner.Close()
 
 /// 1つのhostを共有する2接続を、ゲート付きメモリエンジンの上に組み立てる。
@@ -257,11 +252,6 @@ type private WalSyncingEngine(state: WalSyncingState, walSize: int64, inner: ISt
             |> Result.map (fun (next, flushed) -> WalSyncingEngine(state, walSize, next) :> IStorageEngine, flushed)
 
         member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
-
-        member _.MaybeFlush() =
-            inner.MaybeFlush()
-            |> Result.map (fun (next, error) -> WalSyncingEngine(state, walSize, next) :> IStorageEngine, error)
-
         member _.Close() = inner.Close()
 
 [<Fact>]
@@ -1061,7 +1051,7 @@ let ``DatabaseHost: background compactionのinstall後も書き込み文が削�
             session.Close() |> ignore)
 
 [<Fact>]
-let ``DatabaseHost: compactionのMANIFEST適用中でも背景flushのcommitは待たない`` () =
+let ``DatabaseHost: compactionのMANIFEST適用中でもbackground flushのcommitは待たない`` () =
     withDir "host-commit-install-gate" (fun dir ->
         let manifestEntered = new System.Threading.ManualResetEventSlim false
         let releaseManifest = new System.Threading.ManualResetEventSlim false
@@ -1118,7 +1108,7 @@ let ``DatabaseHost: compactionのMANIFEST適用中でも背景flushのcommitは�
             Assert.True(manifestEntered.Wait 10000, "compactionのMANIFEST適用が始まりません")
 
             // compactionのMANIFEST適用がinstallGateを保持したまま止まっていても、
-            // 背景flushのcommitはCAS公開だけなので完了しなければならない。
+            // background flushのcommitはCAS公開だけなので完了しなければならない。
             let inserted =
                 startDedicated (fun () -> session.Execute "INSERT INTO t VALUES (3, 30)")
 

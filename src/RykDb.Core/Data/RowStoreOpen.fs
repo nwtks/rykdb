@@ -1,6 +1,6 @@
 // ===========================================================================
 // RowStoreOpen — RowStoreのformat検証・オープン・クローズ。
-// 依存: CoordinatorStorage / DbError / Engine / Flush / ProcessLock / PublishedState / RowStoreOptions / StorageEngine
+// 依存: DbError / ProcessLock / RootRuntime / RowStoreOptions / StorageEngine / VersionCoordinator
 // ===========================================================================
 
 namespace RykDb.Core
@@ -50,47 +50,6 @@ module internal RowStoreOpen =
                 return! invalidFormatError root
         }
 
-    /// coordinatorが使うstorageを作る。
-    let private coordinatorStorageOf (engine: StorageEngine) (options: RowStoreOptions) =
-        match options.CoordinatorStorageFactory with
-        | Some factory -> factory engine
-        | None -> CoordinatorStorage.disk engine None None
-
-    /// background flushで凍結memtableをSSTableへ書き出すcallbackを作る。
-    let private frozenFlushOf (engine: StorageEngine) =
-        {
-            WriteFrozen =
-                fun fileNumber (batch: FrozenMemtable) ->
-                    match
-                        Flush.writeMemtableSstable
-                            engine.Dir
-                            fileNumber
-                            engine.Compression
-                            engine.Sync
-                            (Some engine.Runtime.Cache)
-                            batch.Mem
-                    with
-                    | Ok meta ->
-                        engine.Runtime.LastFlushError <- None
-                        ret meta
-                    | Error e ->
-                        engine.Runtime.LastFlushError <- Some e
-                        err e
-        }
-
-    /// StorageEngineの起動設定からworkerのscheduleを作る。
-    let private scheduleOf (options: StorageEngineOpenOptions) =
-        {
-            WakeIntervalMs = options.CompactionIntervalMs
-            MaxBackoffMs = options.CompactionMaxBackoffMs
-            BytesPerSecond = options.CompactionBytesPerSecond
-            L0SlowdownThreshold = options.L0SlowdownThreshold
-            L0StopThreshold = options.L0StopThreshold
-            MaxFrozenCount = options.MaxFrozenCount
-            MaxFrozenBytes = options.MaxFrozenBytes
-            CompactionWorkers = options.CompactionWorkers
-        }
-
     /// background compaction用のcoordinatorを作る（無効ならNone）。
     let private createCoordinator
         (root: string)
@@ -101,17 +60,11 @@ module internal RowStoreOpen =
         if not options.BackgroundCompaction then
             None
         else
-            let published = PublishedState.initial engine.Version engine.ManifestNumber
-
-            new VersionCoordinator(
-                { published with
-                    LastCommitSeqNo = StorageEngine.lastSeqNoOf engine
-                },
-                (fun () -> runtime.OldestExcept(root, None)),
-                coordinatorStorageOf engine options,
-                schedule = scheduleOf options.EngineOptions,
-                frozenFlush = frozenFlushOf engine
-            )
+            VersionCoordinator.create
+                engine
+                (fun () -> runtime.OldestExcept(root, None))
+                options.CoordinatorStorageFactory
+                options.EngineOptions
             |> Some
 
     /// ストアの実行時状態（runtimeとbackground coordinator）を作る。
@@ -182,7 +135,7 @@ module internal RowStoreOpen =
         }
 
     /// DBを開く。同じrootが既にこのプロセスで開かれていれば `IoError`。
-    /// 既定は同期compaction。
+    /// 既定は同期flush（background compactionなし）。
     let openStore = openStoreCore false RowStoreOptions.Default
 
     /// background compactionを有効にして、指定したエンジン設定で開く。
@@ -214,10 +167,10 @@ module internal RowStoreOpen =
     /// close対象のengine（hostを止めて現行状態へrebindする）。
     let private engineForClose (store: RowStore) =
         match store.Host with
-        | None -> store.Engine
         | Some host ->
             host.Shutdown()
             store.Engine.WithHostState host.Current
+        | None -> store.Engine
 
     /// プロセス間ロックを外す。
     let private releaseLock (store: RowStore) =

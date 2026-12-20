@@ -5,8 +5,8 @@
 // CIではビルドのみ。実行は手元で `dotnet run -c Release` を使う。
 //
 // 方針:
-//   * クエリ系は `Session.OpenWithSync`（同期compaction）で開き、
-//     背景compactionのタイミングで測定が揺れないようにする。
+//   * クエリ系は `Session.OpenWithSync`（background compactionなしの同期flush）で開き、
+//     background compactionのタイミングで測定が揺れないようにする。
 //   * シード後は一度CloseしてmemtableをSSTableへflushし、
 //     ディスクからの走査を測る（再オープンして測定する）。
 //   * ポイント検索は4段階を同じDBで測れるようにする:

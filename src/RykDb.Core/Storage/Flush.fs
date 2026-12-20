@@ -13,7 +13,7 @@ namespace RykDb.Core
 module internal Flush =
     /// flushの結果。
     [<RequireQualifiedAccess>]
-    type Outcome =
+    type internal Outcome =
         /// memtableが空。何もしない。
         | Nothing
         /// flush済み。Version・MANIFEST番号・新しいWALを返す。
@@ -94,9 +94,8 @@ module internal Flush =
             let bumped = bumpNextFileNumber fileNumber version
 
             match writeMemtableSstable dir fileNumber compression sync cache mem with
-            | Error e -> Outcome.NotFlushed(bumped, e)
             | Ok meta ->
-                match Manifest.logAndApplyWithOutcome dir manifestNumber version (VersionEdit.addFile meta) with
+                match Manifest.logAndApplyWithSync dir manifestNumber version (VersionEdit.addFile meta) sync with
                 | ManifestApplyResult.NotApplied e ->
                     FileMetaData.deleteObsolete dir [ meta ] |> ignore
                     Outcome.NotFlushed(bumped, e)
@@ -117,3 +116,4 @@ module internal Flush =
                             appliedManifestNumber,
                             e
                         )
+            | Error e -> Outcome.NotFlushed(bumped, e)

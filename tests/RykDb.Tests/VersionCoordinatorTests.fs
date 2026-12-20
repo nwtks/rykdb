@@ -320,7 +320,7 @@ let ``background compaction: MANIFESTの結果が不明でも再読で未反映�
             RowStore.close current |> ignore
 
         // 再オープンでき、行も読める。
-        // ここは同期モードで開き、背景compactionの削除と読み取りを競合させない。
+        // ここは同期モードで開き、background compactionの削除と読み取りを競合させない。
         let reopened = ok (RowStore.openStore dir)
         let refreshed = refresh reopened
 

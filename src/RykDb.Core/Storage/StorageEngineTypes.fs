@@ -20,7 +20,7 @@ type internal StorageRuntime(cacheBytes: int64) =
 
     do lastFlushError.[stateKey] <- None
 
-    let cache = BlockCache(cacheBytes)
+    let cache = BlockCache cacheBytes
 
     member _.Gate = gate
     member _.Cache = cache
@@ -131,8 +131,6 @@ type internal IStorageEngine =
     abstract FlushIfNeeded: allocateFileNumber: (unit -> FileNumber) -> Result<IStorageEngine * bool, DbError>
     /// 上限超過時にmemtableを凍結する（background flushが有効な場合だけ）。
     abstract FreezeIfNeeded: unit -> Result<IStorageEngine * FrozenMemtable option, DbError>
-    /// 上限超過時にflushし、flush後のengineと失敗を返す。
-    abstract MaybeFlush: unit -> Result<IStorageEngine * DbError option, DbError>
     /// memtableをflushしてWALをfsyncする。
     abstract Close: unit -> Result<unit, DbError>
 

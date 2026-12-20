@@ -123,6 +123,7 @@ module internal RowStoreWrite =
                     flushed, didFlush))
 
     /// 書き込み後のengineをflushし、必要ならホストへ公開する。
+    /// 同期モード（`Host = None`）はflushだけ行い、compactionは行わない。
     let private afterWrite
         (lastCommitSeqNo: uint64)
         (activeSnapshot: uint64)
@@ -130,10 +131,6 @@ module internal RowStoreWrite =
         (store: RowStore)
         =
         match store.Host with
-        | None ->
-            match bumped.MaybeFlush() with
-            | Ok(flushed, _) -> { store with Engine = flushed }
-            | Error _ -> { store with Engine = bumped }
         | Some host ->
             match flushAndPublish lastCommitSeqNo activeSnapshot bumped host with
             | Ok(flushed, didFlush) ->
@@ -144,17 +141,16 @@ module internal RowStoreWrite =
             | Error _ ->
                 host.Publish(publishedSnapshotOf lastCommitSeqNo activeSnapshot) |> ignore
                 { store with Engine = bumped }
+        | None ->
+            match bumped.FlushIfNeeded(fun () -> bumped.PublishedState.Version.NextFileNumber) with
+            | Ok(flushed, _) -> { store with Engine = flushed }
+            | Error _ -> { store with Engine = bumped }
 
     /// 確定済みmemtableを上限に関係なくflushする（明示flush用）。
     /// 空のmemtableなら何もしない。失敗時も採番済みファイル番号を反映したstoreを返し、
     /// エラーを別に返す。
     let flushNow (store: RowStore) =
         match store.Host with
-        | None ->
-            let engine = store.Engine
-
-            engine.FlushNow(fun () -> engine.PublishedState.Version.NextFileNumber)
-            |> Result.map (fun (next, errorOpt) -> { store with Engine = next }, errorOpt)
         | Some host ->
             host.WithInstallGate(fun () ->
                 let state = host.Current
@@ -163,13 +159,17 @@ module internal RowStoreWrite =
                 hinted.FlushNow host.AllocateFileNumber
                 |> Result.map (fun (flushed, errorOpt) ->
                     let flushedState = flushed.PublishedState
-
                     host.Publish(publishedAfterFlushOf 0UL 0UL flushedState) |> ignore
 
                     if errorOpt.IsNone then
                         host.Signal()
 
                     { store with Engine = flushed }, errorOpt))
+        | None ->
+            let engine = store.Engine
+
+            engine.FlushNow(fun () -> engine.PublishedState.Version.NextFileNumber)
+            |> Result.map (fun (next, errorOpt) -> { store with Engine = next }, errorOpt)
 
     /// Entryを論理keyspaceの接頭辞付きで書き込む（commit SeqNoも公開状態へ反映する）。
     /// 複数keyspaceの書き込みも同じWALバッチに入るため、途中で分断されない。

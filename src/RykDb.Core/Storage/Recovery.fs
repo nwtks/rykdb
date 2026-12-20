@@ -200,10 +200,8 @@ module internal Recovery =
         | [] -> ret (mem, maxSeq, maxTxn, List.rev replays)
         | number :: rest ->
             match Wal.foldCommitted dir number (walFoldStep diskMax) (mem, maxSeq, 0UL) with
-            | Error e -> err e
             | Ok((mem', maxSeq', fileMaxSeq), fileMaxTxn, goodSize) ->
                 match Wal.truncateTo dir goodSize { FileNumber = number; Size = goodSize } with
-                | Error e -> err e
                 | Ok _ ->
                     replayWals
                         dir
@@ -213,6 +211,8 @@ module internal Recovery =
                         (max maxTxn fileMaxTxn)
                         (replayRecordOf number goodSize fileMaxSeq :: replays)
                         rest
+                | Error e -> err e
+            | Error e -> err e
 
     /// 保持するWAL番号（最新のWalRetention本）。
     let private retainedWalNumbersOf =

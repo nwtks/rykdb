@@ -10,7 +10,7 @@
 //   ファイル番号採番はConcurrentDictionaryのCASで行う。
 // * 読み取りはSELECTのみのバッチ単位でVersion全ファイルをpinする。
 //   installは入力をretiredにし、refcountが0になってから実ファイルを消す。
-// 依存: CoordinatorInstall / CoordinatorPins / CoordinatorSchedule / CoordinatorWorkers / DbError / Version
+// 依存: CoordinatorInstall / CoordinatorPins / CoordinatorSchedule / CoordinatorStorage / CoordinatorWorkers / DbError / Flush / PublishedState / StorageEngine / Version
 // ===========================================================================
 
 namespace RykDb.Core
@@ -350,3 +350,65 @@ type internal VersionCoordinator
     /// その回帰を再現するために使う（セマフォには追加しない）。
     member internal _.MarkPendingWithoutSignal() =
         CoordinatorWorkers.markPending workerCell workerKey |> ignore
+
+/// VersionCoordinatorの生成と起動設定。
+module internal VersionCoordinator =
+    /// 凍結memtableをengineの設定でSSTableへ書き出すcallback。
+    let private frozenFlushOf (engine: StorageEngine) =
+        {
+            WriteFrozen =
+                fun fileNumber (batch: FrozenMemtable) ->
+                    match
+                        Flush.writeMemtableSstable
+                            engine.Dir
+                            fileNumber
+                            engine.Compression
+                            engine.Sync
+                            (Some engine.Runtime.Cache)
+                            batch.Mem
+                    with
+                    | Ok meta ->
+                        engine.Runtime.LastFlushError <- None
+                        ret meta
+                    | Error e ->
+                        engine.Runtime.LastFlushError <- Some e
+                        err e
+        }
+
+    /// StorageEngineの起動設定からworkerのscheduleを作る。
+    let private scheduleOf (options: StorageEngineOpenOptions) =
+        {
+            WakeIntervalMs = options.CompactionIntervalMs
+            MaxBackoffMs = options.CompactionMaxBackoffMs
+            BytesPerSecond = options.CompactionBytesPerSecond
+            L0SlowdownThreshold = options.L0SlowdownThreshold
+            L0StopThreshold = options.L0StopThreshold
+            MaxFrozenCount = options.MaxFrozenCount
+            MaxFrozenBytes = options.MaxFrozenBytes
+            CompactionWorkers = options.CompactionWorkers
+        }
+
+    /// coordinatorが使うstorageを作る。
+    let private coordinatorStorageOf (engine: StorageEngine) (factory: CoordinatorStorageFactory option) =
+        match factory with
+        | Some create -> create engine
+        | None -> CoordinatorStorage.disk engine None None
+
+    /// エンジンの現在状態からbackground compaction用のcoordinatorを作る。
+    let create
+        (engine: StorageEngine)
+        (oldestSnapshot: unit -> uint64 option)
+        (storageFactory: CoordinatorStorageFactory option)
+        (options: StorageEngineOpenOptions)
+        =
+        let published = PublishedState.initial engine.Version engine.ManifestNumber
+
+        new VersionCoordinator(
+            { published with
+                LastCommitSeqNo = StorageEngine.lastSeqNoOf engine
+            },
+            oldestSnapshot,
+            coordinatorStorageOf engine storageFactory,
+            schedule = scheduleOf options,
+            frozenFlush = frozenFlushOf engine
+        )

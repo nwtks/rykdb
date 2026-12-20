@@ -14,7 +14,7 @@ namespace RykDb.Core
 module internal CompactionInstall =
     /// MANIFEST反映の結果。
     [<RequireQualifiedAccess>]
-    type Outcome =
+    type internal Outcome =
         /// MANIFESTへ反映済み。
         | Installed of version: Version * manifestNumber: ManifestNumber
         /// 追記前の内容が保たれている。出力は削除済み。
