@@ -34,7 +34,6 @@ module internal SessionServices =
             SnapshotAge = snapshotAge
             LastCommitSeqNo = status.LastCommitSeqNo
             LastCommittedKeys = status.LastCommittedKeys
-            LastWriteKeyspaces = status.LastWriteKeyspaces
             RangeConflictScannedKeys = status.RangeConflictScannedKeys
             ConflictFloor = status.ConflictFloor
             HistoryGcThreshold = status.HistoryGcThreshold

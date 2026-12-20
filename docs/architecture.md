@@ -1531,10 +1531,6 @@ INSERT後に別の値へ更新・削除した値は競合しない。
   `LastCommitted`の同じキーがsnapshotより後なら競合する。
 - `Transaction.ReadRanges`の各範囲（親DELETEが子の検査で読んだ主キー・索引）は
   `RangeHistory`のキーが範囲内かつsnapshotより後なら競合する。
-- `Transaction.ReadScopes`の各keyspace（範囲を持たない経路。現行の本番経路はすべて`ReadRanges`を使う）は
-  `LastWriteByKeyspace`の最終書き込みSeqNoがsnapshotより後なら競合する。
-- `LastWriteByKeyspace`はcommitごとに物理バッチのkeyspaceをcommit SeqNoで更新する。
-  keyspace数はテーブル・索引の数に比例するため、履歴全体より小さい。
 - 競合メッセージは外部キー整合性の競合であることを示す。
 
 `SERIALIZABLE`のtransactionは別に読み取り足跡（`Transaction.Reads` / `ReadTracker`）を記録し、
@@ -1547,7 +1543,7 @@ commit時に上記と同じ履歴と突き合わせる。
 - 索引の走査（prefix・範囲・降順）は索引keyspaceの境界付き`ReadRange`を記録する。
   被覆外の列をfetchする場合は主キーlookupが完全キーを記録する。
 - commit時の検証は外部キー依存と`ReadTracker`を合わせた
-  `Transaction.readKeys` / `readScopes` / `readRanges` を使う。
+  `Transaction.readKeys` / `readRanges` を使う。
 - 範囲の競合は`RangeHistory`（`LastCommitted`をkeyspaceで分けた順序付き副索引・永続Treap）のうち、
   読み取り足跡が持つkeyspaceを境界付きで走査して求める
   （`TransactionManager.findRangeConflicts` / `KeyHistory.rangeScan`）。

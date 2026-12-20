@@ -33,7 +33,6 @@ type internal SavepointState =
         Reservations: Map<string, int>
         AdvisoryKeys: Set<string>
         ReadDependencies: Set<string>
-        ReadScopes: Set<string>
         ReadRanges: ReadRange list
     }
 
@@ -60,9 +59,6 @@ type internal Transaction =
         /// 外部キー検査が読んだ親キー（`conflictKey`）。
         /// commit時に、snapshotより後に同じキーへの書き込みが無いことを検査する。
         ReadDependencies: Set<string>
-        /// 外部キー検査が走査した子テーブルのkeyspace。
-        /// 親DELETEの子走査のように範囲全体を読んだことを表す。
-        ReadScopes: Set<string>
         /// 外部キー検査が読んだ範囲（キー範囲指定・索引前置など）。
         ReadRanges: ReadRange list
         /// 分離レベル。
@@ -102,7 +98,6 @@ module internal Transaction =
             Reservations = Map.empty
             AdvisoryKeys = Set.empty
             ReadDependencies = Set.empty
-            ReadScopes = Set.empty
             ReadRanges = []
             Isolation = isolation
             Reads =
@@ -238,7 +233,7 @@ module internal Transaction =
         | _ -> false
 
     /// 2つの範囲が同じか。
-    let rangeEquals (a: ReadRange) (b: ReadRange) =
+    let private rangeEquals (a: ReadRange) (b: ReadRange) =
         System.String.Equals(a.Keyspace, b.Keyspace, System.StringComparison.Ordinal)
         && boundEquals a.Lower b.Lower
         && boundEquals a.Upper b.Upper
@@ -254,17 +249,6 @@ module internal Transaction =
         + MapNodeOverheadBytes
         + boundBytes range.Lower
         + boundBytes range.Upper
-
-    /// 外部キー検査が走査した子テーブルのkeyspaceを記録する。
-    /// 同じkeyspaceを複数回走査しても1件だけを計上する。
-    let addReadScope (keyspace: string) (txn: Transaction) =
-        if Set.contains keyspace txn.ReadScopes then
-            txn
-        else
-            { txn with
-                ReadScopes = Set.add keyspace txn.ReadScopes
-                ApproxBytes = txn.ApproxBytes + stringKeyBytes keyspace
-            }
 
     /// 外部キー検査が読んだキー範囲を記録する。
     let addReadRange (range: ReadRange) (txn: Transaction) =
@@ -283,12 +267,6 @@ module internal Transaction =
         | None -> ()
 
     /// SERIALIZABLEの範囲読みを記録する（Snapshotでは何もしない）。
-    let recordReadScope (keyspace: string) (txn: Transaction) =
-        match txn.Reads with
-        | Some reads -> reads.AddScope keyspace
-        | None -> ()
-
-    /// SERIALIZABLEの範囲読みを記録する（Snapshotでは何もしない）。
     let recordReadRange (range: ReadRange) (txn: Transaction) =
         match txn.Reads with
         | Some reads -> reads.AddRange range
@@ -297,26 +275,17 @@ module internal Transaction =
     /// commit時に検証する読み取りキー（外部キー依存 + SERIALIZABLEの点読み）。
     let readKeys (txn: Transaction) =
         match txn.Reads with
-        | None -> txn.ReadDependencies
         | Some reads ->
-            let set = System.Collections.Generic.HashSet<string>(txn.ReadDependencies)
+            let set = System.Collections.Generic.HashSet<string> txn.ReadDependencies
             set.UnionWith reads.Keys
             Set.ofSeq set
-
-    /// commit時に検証する読み取りkeyspace（外部キー依存 + SERIALIZABLEの範囲読み）。
-    let readScopes (txn: Transaction) =
-        match txn.Reads with
-        | None -> txn.ReadScopes
-        | Some reads ->
-            let set = System.Collections.Generic.HashSet<string>(txn.ReadScopes)
-            set.UnionWith reads.Scopes
-            Set.ofSeq set
+        | None -> txn.ReadDependencies
 
     /// commit時に検証する読み取り範囲（外部キー依存 + SERIALIZABLEの範囲読み）。
     let readRanges (txn: Transaction) =
         match txn.Reads with
-        | None -> txn.ReadRanges
         | Some reads -> txn.ReadRanges @ (reads.Ranges |> Seq.toList)
+        | None -> txn.ReadRanges
 
     /// SAVEPOINT時点の状態を作る。
     let private savepointStateOf (txn: Transaction) =
@@ -326,7 +295,6 @@ module internal Transaction =
             Reservations = txn.Reservations
             AdvisoryKeys = txn.AdvisoryKeys
             ReadDependencies = txn.ReadDependencies
-            ReadScopes = txn.ReadScopes
             ReadRanges = txn.ReadRanges
         }
 
@@ -343,14 +311,13 @@ module internal Transaction =
 
     /// セーブポイント名が存在しないエラー。
     let private missingSavepointError (name: string) =
-        DbError.name (sprintf "セーブポイント '%s' が存在しません" name) |> err
+        sprintf "セーブポイント '%s' が存在しません" name |> DbError.name |> err
 
     /// SAVEPOINTまでロールバックする。
     /// バッファ・予約・外部キー依存を戻し、より新しいsavepointを捨てる。
     /// 読み取り足跡（SERIALIZABLE）は観測済みなので戻さない。
     let rollbackTo (name: string) (txn: Transaction) =
         match findSavepoint name txn with
-        | None -> missingSavepointError name
         | Some index ->
             let _, state = txn.Savepoints.[index]
 
@@ -361,20 +328,20 @@ module internal Transaction =
                     Reservations = state.Reservations
                     AdvisoryKeys = state.AdvisoryKeys
                     ReadDependencies = state.ReadDependencies
-                    ReadScopes = state.ReadScopes
                     ReadRanges = state.ReadRanges
                     Savepoints = List.skip index txn.Savepoints
                 }
+        | None -> missingSavepointError name
 
     /// SAVEPOINTを解放する（そのsavepointと後から作ったものを捨てる）。
     let releaseSavepoint (name: string) (txn: Transaction) =
         match findSavepoint name txn with
-        | None -> missingSavepointError name
         | Some index ->
             ret
                 { txn with
                     Savepoints = List.skip (index + 1) txn.Savepoints
                 }
+        | None -> missingSavepointError name
 
     /// 助言キーを登録したtransaction（既存ならそのまま）。
     let private addAdvisoryKey (advisoryKey: string) (txn: Transaction) =
@@ -439,7 +406,6 @@ module internal Transaction =
     /// 予約を1件解放したtransaction（存在しなければそのまま）。
     let private releaseReservation (reservation: string) (txn: Transaction) =
         match txn.Reservations |> Map.tryFind reservation with
-        | None -> txn
         | Some 1 ->
             { txn with
                 Reservations = Map.remove reservation txn.Reservations
@@ -449,6 +415,7 @@ module internal Transaction =
             { txn with
                 Reservations = Map.add reservation (count - 1) txn.Reservations
             }
+        | None -> txn
 
     /// UNIQUE索引値の予約を1件解放する。
     /// 存在しない予約は無視する（コミット済み行の旧値を解放する場合など）。

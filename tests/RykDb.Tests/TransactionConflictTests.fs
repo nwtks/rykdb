@@ -170,24 +170,6 @@ let ``TransactionManager.commit: 外部キーで読んだ親キーの並行更�
     Assert.Contains("外部キー", e.Message)
 
 [<Fact>]
-let ``TransactionManager.commit: 親DELETEが走査した子keyspaceへの並行書き込みは競合する`` () =
-    // 親DELETEは子テーブル全体（または索引prefix）を走査する。
-    // その走査中に別のtransactionが子行を書くと、親のcommitは競合として拒否される。
-    let mgr1, reader =
-        TransactionManager.beginTxnChecked (TransactionManager.create ()) |> ok
-
-    let reader = Transaction.addReadScope "t:child" reader
-
-    let mgr2, writer = TransactionManager.beginTxnChecked mgr1 |> ok
-    let writer = Transaction.put "t:child" [| 1uy |] [| SqlValue.Int 1L |] writer
-    let mgr3, _, _ = ok (TransactionManager.commit writer mgr2)
-
-    let reader = Transaction.put "t:parent" [| 1uy |] [| SqlValue.Int 2L |] reader
-    let e = errorOf (TransactionManager.commit reader mgr3)
-    Assert.Equal<ErrorKind>(ErrorKind.ConflictError, e.Kind)
-    Assert.Contains("外部キー", e.Message)
-
-[<Fact>]
 let ``TransactionManager.commit: 無関係な親キーへの書き込みは外部キー競合にならない`` () =
     let mgr1, reader =
         TransactionManager.beginTxnChecked (TransactionManager.create ()) |> ok
@@ -231,23 +213,6 @@ let ``TransactionManager.commit: Snapshotは点読みへの並行書き込みを
 
     let reader = Transaction.put "t:y" [| 1uy |] [| SqlValue.Int 1L |] reader
     TransactionManager.commit reader mgr3 |> ok |> ignore
-
-[<Fact>]
-let ``TransactionManager.commit: SERIALIZABLEはkeyspaceスコープへの並行書き込みを競合にする`` () =
-    let mgr1, reader =
-        TransactionManager.beginTxnCheckedWithIsolation IsolationLevel.Serializable (TransactionManager.create ())
-        |> ok
-
-    Transaction.recordReadScope "t:x" reader
-
-    let mgr2, writer = TransactionManager.beginTxnChecked mgr1 |> ok
-    let writer = Transaction.put "t:x" [| 1uy |] [| SqlValue.Int 2L |] writer
-    let mgr3, _, _ = ok (TransactionManager.commit writer mgr2)
-
-    let reader = Transaction.put "t:y" [| 1uy |] [| SqlValue.Int 1L |] reader
-    let e = errorOf (TransactionManager.commit reader mgr3)
-    Assert.Equal<ErrorKind>(ErrorKind.ConflictError, e.Kind)
-    Assert.Contains("直列化", e.Message)
 
 [<Fact>]
 let ``TransactionManager.commit: SERIALIZABLEは範囲内の並行書き込みだけを競合にする`` () =

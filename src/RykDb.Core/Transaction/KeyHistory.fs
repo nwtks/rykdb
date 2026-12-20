@@ -17,26 +17,23 @@ type internal KeyHistory =
     }
 
 module internal KeyHistory =
-    /// キーから決定的な優先度を導く。
-    let private priorityOf (key: byte array) = Hashing.mix (Hashing.hashBytes key)
-
     /// 左の脊柱をスタックへ積む（根が手前）。
     [<TailCall>]
     let rec private pushLeft (stack: KeyHistory list) =
         function
-        | None -> stack
         | Some n -> pushLeft (n :: stack) n.Left
+        | None -> stack
 
     /// lower以上の最小ノードへの経路をスタックへ積む。
     [<TailCall>]
     let rec private descendLower (lower: byte array) (stack: KeyHistory list) =
         function
-        | None -> stack
         | Some n ->
             if Bytes.compare n.Key lower < 0 then
                 descendLower lower stack n.Right
             else
                 descendLower lower (n :: stack) n.Left
+        | None -> stack
 
     /// 範囲を昇順に走査する。
     [<TailCall>]
@@ -55,53 +52,51 @@ module internal KeyHistory =
                 scanFrom upperOk lowerOk acc' (pushLeft rest n.Right)
 
     /// 下限境界を満たすか（lowerは(境界キー, 排他か)、Noneは無境界）。
-    let private lowerOk (lower: byte array option * bool) (key: byte array) =
+    let private lowerOk (lower: byte array option * bool) =
         match fst lower with
-        | None -> true
         | Some l ->
-            let c = Bytes.compare key l
-            if snd lower then c > 0 else c >= 0
+            fun key ->
+                let c = Bytes.compare key l
+                if snd lower then c > 0 else c >= 0
+        | None -> fun _ -> true
 
     /// 上限境界を満たすか（upperは(境界キー, 排他か)、Noneは無境界）。
-    let private upperOk (upper: byte array option * bool) (key: byte array) =
+    let private upperOk (upper: byte array option * bool) =
         match fst upper with
-        | None -> true
         | Some u ->
-            let c = Bytes.compare key u
-            if snd upper then c < 0 else c <= 0
+            fun key ->
+                let c = Bytes.compare key u
+                if snd upper then c < 0 else c <= 0
+        | None -> fun _ -> true
 
     /// 範囲内の(キー, SeqNo)を昇順で返す。
     /// lower/upperは(境界キー, 排他か)。Noneは無境界。
     let rangeScan (lower: byte array option * bool) (upper: byte array option * bool) (root: KeyHistory option) =
-        let stack =
-            match fst lower with
-            | None -> pushLeft [] root
-            | Some l -> descendLower l [] root
-
-        scanFrom (upperOk upper) (lowerOk lower) [] stack
+        match fst lower with
+        | Some l -> descendLower l [] root
+        | None -> pushLeft [] root
+        |> scanFrom (upperOk upper) (lowerOk lower) []
 
     /// 探索経路を巻き戻して部分木を組み直す（既存キーのSeqNoは除外して返す）。
     [<TailCall>]
     let rec private unwind
-        (left: KeyHistory option)
-        (right: KeyHistory option)
-        (stack: KeyHistory list)
         (key: byte array)
         (oldSeq: SeqNo option)
+        (left: KeyHistory option)
+        (right: KeyHistory option)
         =
-        match stack with
+        function
         | [] -> left, right, oldSeq
         | r :: rest ->
             if Bytes.compare r.Key key < 0 then
-                unwind (Some { r with Right = left }) right rest key oldSeq
+                unwind key oldSeq (Some { r with Right = left }) right rest
             else
-                unwind left (Some { r with Left = right }) rest key oldSeq
+                unwind key oldSeq left (Some { r with Left = right }) rest
 
     /// キーで木を分け、既存キーのSeqNoを取り除く。
     [<TailCall>]
-    let rec private down (node: KeyHistory option) (stack: KeyHistory list) (key: byte array) (oldSeq: SeqNo option) =
-        match node with
-        | None -> unwind None None stack key oldSeq
+    let rec private down (key: byte array) (oldSeq: SeqNo option) (stack: KeyHistory list) =
+        function
         | Some r ->
             let c = Bytes.compare r.Key key
 
@@ -111,49 +106,38 @@ module internal KeyHistory =
                     | Some o -> max o r.SeqNo
                     | None -> r.SeqNo
 
-                unwind r.Left r.Right stack key (Some newest)
+                unwind key (Some newest) r.Left r.Right stack
             elif c < 0 then
-                down r.Right (r :: stack) key oldSeq
+                down key oldSeq (r :: stack) r.Right
             else
-                down r.Left (r :: stack) key oldSeq
+                down key oldSeq (r :: stack) r.Left
+        | None -> unwind key oldSeq None None stack
 
     [<TailCall>]
     let rec private rebuild (stack: (KeyHistory * bool) list) (node: KeyHistory option) =
         match stack with
         | [] -> node
         | (r, wentLeft) :: rest ->
-            let rebuilt =
-                if wentLeft then
-                    Some { r with Left = node }
-                else
-                    Some { r with Right = node }
-
-            rebuild rest rebuilt
+            if wentLeft then
+                Some { r with Left = node }
+            else
+                Some { r with Right = node }
+            |> rebuild rest
 
     [<TailCall>]
-    let rec private descend (key: byte array) (seq: SeqNo) (p: uint64) (stack: (KeyHistory * bool) list) =
+    let rec private descend (p: uint64) (stack: (KeyHistory * bool) list) (key: byte array) (seq: SeqNo) =
         function
-        | None ->
-            Some
-                {
-                    Key = key
-                    SeqNo = seq
-                    Priority = p
-                    Left = None
-                    Right = None
-                }
-            |> rebuild stack
         | Some r ->
             let c = Bytes.compare key r.Key
 
             if c = 0 then
-                (if r.SeqNo >= seq then
-                     Some r
-                 else
-                     Some { r with SeqNo = seq })
+                if r.SeqNo >= seq then
+                    Some r
+                else
+                    Some { r with SeqNo = seq }
                 |> rebuild stack
             elif p > r.Priority then
-                let left, right, old = down (Some r) [] key None
+                let left, right, old = down key None [] (Some r)
 
                 let seq' =
                     match old with
@@ -170,13 +154,26 @@ module internal KeyHistory =
                     }
                 |> rebuild stack
             elif c < 0 then
-                descend key seq p ((r, true) :: stack) r.Left
+                descend p ((r, true) :: stack) key seq r.Left
             else
-                descend key seq p ((r, false) :: stack) r.Right
+                descend p ((r, false) :: stack) key seq r.Right
+        | None ->
+            Some
+                {
+                    Key = key
+                    SeqNo = seq
+                    Priority = p
+                    Left = None
+                    Right = None
+                }
+            |> rebuild stack
+
+    /// キーから決定的な優先度を導く。
+    let private priorityOf (key: byte array) = Hashing.hashBytes key |> Hashing.mix
 
     /// 1キーを挿入した新しい根を返す（既存より新しいSeqNoだけ残す）。
     let add (key: byte array) (seq: SeqNo) (root: KeyHistory option) =
-        descend key seq (priorityOf key) [] root
+        descend (priorityOf key) [] key seq root
 
     /// 境界より古いSeqNoを捨てた木を返す。
     let filterSeq (threshold: SeqNo) (root: KeyHistory option) =

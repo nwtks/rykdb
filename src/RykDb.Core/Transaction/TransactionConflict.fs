@@ -37,21 +37,18 @@ module internal TransactionConflict =
         if List.isEmpty ranges then
             [], 0
         else
-            let byKeyspace = ranges |> List.groupBy (fun r -> r.Keyspace) |> Map.ofList
-
-            let targets =
-                byKeyspace
+            let results =
+                ranges
+                |> List.groupBy (fun r -> r.Keyspace)
+                |> Map.ofList
                 |> Map.toList
-                |> List.choose (fun (keyspace, ranges) ->
+                |> List.choose (fun (keyspace, ranges') ->
                     rangeHistory
                     |> Map.tryFind keyspace
                     |> Option.bind id
-                    |> Option.map (fun tree -> keyspace, Some tree, ranges))
-
-            let results =
-                targets
-                |> List.map (fun (keyspace, tree, ranges) ->
-                    ranges
+                    |> Option.map (fun tree -> keyspace, Some tree, ranges'))
+                |> List.map (fun (keyspace, tree, ranges') ->
+                    ranges'
                     |> List.map (fun range ->
                         let entries = KeyHistory.rangeScan (boundOf range.Lower) (boundOf range.Upper) tree
 
@@ -69,11 +66,10 @@ module internal TransactionConflict =
             let conflicts = results |> List.collect (List.collect fst)
             conflicts, scanned
 
-    /// snapshotより後に、txnが読んだキーまたはkeyspaceへ書かれた競合を列挙する。
+    /// snapshotより後に、txnが読んだキーまたは範囲へ書かれた競合を列挙する。
     /// 戻り値は(競合キー, 範囲検査で走査したキー数)。
     let private findReadConflicts
         (lastCommitted: Map<string, SeqNo>)
-        (lastWriteByKeyspace: Map<string, SeqNo>)
         (rangeHistory: Map<string, KeyHistory option>)
         (txn: Transaction)
         =
@@ -87,16 +83,9 @@ module internal TransactionConflict =
                     | Some seq -> isConflictAfter txn.Snapshot.SeqNo seq
                     | None -> false)
 
-            let scopeConflicts =
-                Transaction.readScopes txn
-                |> Set.filter (fun ks ->
-                    match lastWriteByKeyspace |> Map.tryFind ks with
-                    | Some seq -> isConflictAfter txn.Snapshot.SeqNo seq
-                    | None -> false)
-
             let rangeConflicts, scanned = findRangeConflicts rangeHistory txn
 
-            Set.unionMany [ keyConflicts; scopeConflicts; Set.ofList rangeConflicts ]
+            Set.unionMany [ keyConflicts; Set.ofList rangeConflicts ]
             |> Set.toList
             |> fun conflicts -> conflicts, scanned
 
@@ -162,14 +151,11 @@ module internal TransactionConflict =
     let checkCommitConflicts
         (lastCommitted: Map<string, SeqNo>)
         (rangeHistory: Map<string, KeyHistory option>)
-        (lastWriteByKeyspace: Map<string, SeqNo>)
         (conflictFloor: SeqNo)
         (txn: Transaction)
         =
         let conflicting = findWriteConflicts lastCommitted txn.Snapshot.SeqNo txn
-
-        let readConflicting, scanned =
-            findReadConflicts lastCommitted lastWriteByKeyspace rangeHistory txn
+        let readConflicting, scanned = findReadConflicts lastCommitted rangeHistory txn
 
         if isStaleSnapshot conflictFloor txn then
             staleSnapshotError txn

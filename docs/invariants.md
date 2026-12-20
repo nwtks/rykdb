@@ -481,13 +481,13 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 外部キー検査が読んだ親キーと子の範囲への並行書き込みは、commit時に`ConflictError`になる。
 
-担保: `Transaction.addReadDependency` / `addReadRange` / `addReadScope`、`ForeignKeyCheck.addRestrictReadRanges` / `checkChildRow` / `checkRestrictParentDeletes` / `collectReferencingChildren`、`DmlOpsDelete.applyParentDeleteLoop`、`TransactionManager.findReadConflicts` / `findRangeConflicts`、`TransactionManager.commit: 外部キーで読んだ親キーの並行更新は競合する`、`SessionPool: 外部キーの読み取り依存は親キー単位で判定する`、`SessionPool: 外部キーの子索引参照は対象の外部キー値だけを競合にする`。
+担保: `Transaction.addReadDependency` / `addReadRange`、`ForeignKeyCheck.addRestrictReadRanges` / `checkChildRow` / `checkRestrictParentDeletes` / `collectReferencingChildren`、`DmlOpsDelete.applyParentDeleteLoop`、`TransactionManager.findReadConflicts` / `findRangeConflicts`、`TransactionManager.commit: 外部キーで読んだ親キーの並行更新は競合する`、`SessionPool: 外部キーの読み取り依存は親キー単位で判定する`、`SessionPool: 外部キーの子索引参照は対象の外部キー値だけを競合にする`。
 
 ### INV-81: SERIALIZABLEは読み取り足跡をcommit時に検証する
 
 `SERIALIZABLE`のtransactionは、自分のsnapshotより後に読み取り足跡のキー・範囲へ書き込みがcommitされていれば`ConflictError`（「直列化の競合」）になる。
 
-担保: `Transaction.ReadTracker` / `recordReadKey` / `recordReadRange` / `readKeys` / `readScopes` / `readRanges`、`Transaction.KeyBound` / `ReadRange`、`TransactionManager.findReadConflicts` / `findRangeConflicts`、`TransactionManager.commit: SERIALIZABLEは点読みへの並行書き込みを競合にする`、`SessionPool: SERIALIZABLEはwrite skewを拒否する`、`SessionPool: SERIALIZABLEは範囲読みへの並行挿入を競合にする`、`SessionPool: SERIALIZABLEは範囲読みの範囲外への並行挿入と競合しない`。
+担保: `Transaction.ReadTracker` / `recordReadKey` / `recordReadRange` / `readKeys` / `readRanges`、`Transaction.KeyBound` / `ReadRange`、`TransactionManager.findReadConflicts` / `findRangeConflicts`、`TransactionManager.commit: SERIALIZABLEは点読みへの並行書き込みを競合にする`、`SessionPool: SERIALIZABLEはwrite skewを拒否する`、`SessionPool: SERIALIZABLEは範囲読みへの並行挿入を競合にする`、`SessionPool: SERIALIZABLEは範囲読みの範囲外への並行挿入と競合しない`。
 
 ### INV-82: SAVEPOINTは書き込み状態だけを戻し、読み取り足跡は残す
 

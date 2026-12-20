@@ -127,28 +127,25 @@ module internal Treap =
 
     /// 探索スタックを巻き戻し、左右の部分木を組み直す。
     [<TailCall>]
-    let rec private unwind (left: Treap option) (right: Treap option) (stack: Treap list) (target: Entry) =
-        match stack with
+    let rec private unwind (target: Entry) (left: Treap option) (right: Treap option) =
+        function
         | [] -> left, right
         | r :: rest ->
             if compareKeys r.Entry target < 0 then
-                unwind (Some { r with Right = left }) right rest target
+                unwind target (Some { r with Right = left }) right rest
             else
-                unwind left (Some { r with Left = right }) rest target
+                unwind target left (Some { r with Left = right }) rest
 
     /// 挿入位置へ向かって下降し、経路をスタックに積む。
     [<TailCall>]
-    let rec private down (node: Treap option) (stack: Treap list) (target: Entry) =
-        match node with
-        | None -> unwind None None stack target
+    let rec private down (target: Entry) (stack: Treap list) =
+        function
         | Some r ->
             if compareKeys r.Entry target < 0 then
-                down r.Right (r :: stack) target
+                down target (r :: stack) r.Right
             else
-                down r.Left (r :: stack) target
-
-    /// 根から挿入位置までの経路を分ける。
-    let private split (root: Treap option) (target: Entry) = down root [] target
+                down target (r :: stack) r.Left
+        | None -> unwind target None None stack
 
     /// スタックを積み直して部分木を再構築する。
     [<TailCall>]
@@ -166,18 +163,9 @@ module internal Treap =
     [<TailCall>]
     let rec private descend (e: Entry) (p: uint64) (stack: (Treap * bool) list) =
         function
-        | None ->
-            Some
-                {
-                    Entry = e
-                    Priority = p
-                    Left = None
-                    Right = None
-                }
-            |> rebuild stack
         | Some r ->
             if p > r.Priority then
-                let left, right = split (Some r) e
+                let left, right = down e [] (Some r)
 
                 Some
                     {
@@ -191,6 +179,15 @@ module internal Treap =
                 descend e p ((r, true) :: stack) r.Left
             else
                 descend e p ((r, false) :: stack) r.Right
+        | None ->
+            Some
+                {
+                    Entry = e
+                    Priority = p
+                    Left = None
+                    Right = None
+                }
+            |> rebuild stack
 
     /// Treapの優先度。
     /// キーとSeqNoから決定的に導く。
@@ -199,15 +196,12 @@ module internal Treap =
         Hashing.mix (h ^^^ e.SeqNo * 0x9E3779B97F4A7C15UL) |> Hashing.mix
 
     /// 1エントリを挿入した新しい根を返す。
-    let insert (e: Entry) (root: Treap option) =
-        let p = priority e
-        descend e p [] root
+    let insert (e: Entry) (root: Treap option) = descend e (priority e) [] root
 
     /// キーとSeqNoの上限から、可視な最小ノードを探す。
     [<TailCall>]
     let rec private ceiling (key: byte array) (bound: uint64) (best: Treap option) =
         function
-        | None -> best
         | Some r ->
             let c = Bytes.compare r.Entry.Key key
 
@@ -219,6 +213,7 @@ module internal Treap =
                 ceiling key bound (Some r) r.Left
             else
                 ceiling key bound best r.Right
+        | None -> best
 
     /// 可視な最新版を返す（ポイントルックアップ）。
     /// <remarks>

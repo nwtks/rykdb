@@ -53,7 +53,9 @@ module internal ProcessLock =
                 bucket.[token] <- existing.Value
                 ret (token, existing.Value)
             | Some _ ->
-                err (DbError.create ErrorKind.IoError (sprintf "データベース%sは同じプロセスで既に開かれています。Closeしてから開き直してください" key))
+                sprintf "データベース%sは同じプロセスで既に開かれています。Closeしてから開き直してください" key
+                |> DbError.create ErrorKind.IoError
+                |> err
             | None ->
                 let path = System.IO.Path.Combine(key, FormatFileName)
 
@@ -70,7 +72,9 @@ module internal ProcessLock =
                     bucket.[token] <- stream
                     ret (token, stream)
                 | Error _ ->
-                    err (DbError.create ErrorKind.IoError (sprintf "データベース%sは別のプロセスが開いています（%s）" key FormatFileName))
+                    sprintf "データベース%sは別のプロセスが開いています（%s）" key FormatFileName
+                    |> DbError.create ErrorKind.IoError
+                    |> err
         finally
             Gate.Release() |> ignore
 

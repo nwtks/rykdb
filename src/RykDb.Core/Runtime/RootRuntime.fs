@@ -78,9 +78,9 @@ type internal RootRuntime() =
     member _.OldestExcept(root: string, registration: ActiveRegistration option) =
         snapshots.OldestExcept(root, registration)
 
-    /// そのrootのactive snapshot登録数（診断・テスト用）。
-    member internal _.SnapshotCount(root: string) = snapshots.Count root
-
     /// 文を跨ぐ明示transactionの登録が残っているか（DDLの可否判定）。
     member _.TransactionExists(root: string, registration: ActiveRegistration option) =
         snapshots.TransactionExists(root, registration)
+
+    /// そのrootのactive snapshot登録数（診断・テスト用）。
+    member internal _.SnapshotCount(root: string) = snapshots.Count root

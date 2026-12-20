@@ -111,9 +111,8 @@ type internal SnapshotRegistry() =
         (pair: System.Collections.Generic.KeyValuePair<ActiveRegistration, uint64>)
         (registration: ActiveRegistration option)
         =
-        match registration with
-        | Some reg -> System.Object.ReferenceEquals(reg, pair.Key)
-        | None -> false
+        registration
+        |> Option.exists (fun reg -> System.Object.ReferenceEquals(reg, pair.Key))
 
     /// 登録列から最古のsnapshotを求める（自身は除外）。
     let foldOldest
@@ -152,9 +151,7 @@ type internal SnapshotRegistry() =
     /// そのrootでactiveなsnapshotの最小値。
     /// registrationに自分の登録を渡すと、これからcommitするtransaction自身を除外できる。
     member _.OldestExcept(root: string, registration: ActiveRegistration option) =
-        let key = RootKey.normalize root
-
-        match byRoot.TryGetValue key with
+        match RootKey.normalize root |> byRoot.TryGetValue with
         | true, inner -> foldOldest inner registration
         | _ -> None
 
@@ -168,9 +165,7 @@ type internal SnapshotRegistry() =
     /// 文を跨いで残る書き込み可能な明示transactionだけは待つと止まるため、拒否する対象にする。
     /// </remarks>
     member _.TransactionExists(root: string, registration: ActiveRegistration option) =
-        let key = RootKey.normalize root
-
-        match byRoot.TryGetValue key with
+        match RootKey.normalize root |> byRoot.TryGetValue with
         | true, inner ->
             inner
             |> Seq.exists (fun pair ->
@@ -180,9 +175,7 @@ type internal SnapshotRegistry() =
 
     /// そのrootの登録数（診断・テスト用）。
     member _.Count(root: string) =
-        let key = RootKey.normalize root
-
-        match byRoot.TryGetValue key with
+        match RootKey.normalize root |> byRoot.TryGetValue with
         | true, inner -> inner.Count
         | _ -> 0
 

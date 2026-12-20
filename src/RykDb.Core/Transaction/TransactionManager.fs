@@ -18,7 +18,6 @@ type internal TransactionStatus =
         ActiveCount: int
         OldestActiveSnapshot: uint64
         LastCommittedKeys: int
-        LastWriteKeyspaces: int
         /// 直近のcommitで範囲競合検査が走査したキー数。
         RangeConflictScannedKeys: int
         ConflictFloor: SeqNo
@@ -60,9 +59,6 @@ type internal TransactionManager =
         /// `LastCommitted` を最後に切り詰めたGC境界。
         /// 境界が変わらない間は全件filterを省略できる。
         HistoryGcThreshold: SeqNo
-        /// keyspaceごとの最後の書き込みSeqNo。
-        /// 外部キー検査が子テーブル全体を走査した場合の競合検証に使う。
-        LastWriteByKeyspace: Map<string, SeqNo>
         /// `LastCommitted` に保持するキー数の上限。
         /// 超えたら今回のcommitのキーだけを残し、`ConflictFloor` を進める。
         MaxLastCommittedKeys: int
@@ -71,7 +67,7 @@ type internal TransactionManager =
 module internal TransactionManager =
     /// `LastCommitted` に保持するキー数の既定上限。
     [<Literal>]
-    let DefaultMaxLastCommittedKeys = 65_536
+    let private DefaultMaxLastCommittedKeys = 65_536
 
     /// 初期状態のmanagerを作る。
     let create () =
@@ -87,7 +83,6 @@ module internal TransactionManager =
             ActiveSnapshotCounts = Map.empty
             ConflictFloor = 0UL
             HistoryGcThreshold = 0UL
-            LastWriteByKeyspace = Map.empty
             MaxLastCommittedKeys = DefaultMaxLastCommittedKeys
         }
 
@@ -112,22 +107,19 @@ module internal TransactionManager =
         else
             lastSeq + 1UL
 
-    /// 高水位に合わせたmanagerの状態。
-    let private highWaterState (lastSeq: SeqNo) (manager: TransactionManager) =
-        let next = nextSeqAfter lastSeq
-
-        { manager with
-            NextSeqNo = max manager.NextSeqNo next
-            LastCommitSeqNo = max manager.LastCommitSeqNo lastSeq
-        }
-
     /// engineの高水位（最後に採番されたSeqNo）にManagerを合わせる。
     /// <remarks>
     /// 失敗したDDLの後始末のように、Managerを経由せずengineへ書かれたSeqNoがあっても
     /// 次の採番がそれを巻き戻さないようにする
     /// （巻き戻すと同じキーに同じSeqNoの版ができ、可視性とGCが曖昧になる）。
     /// </remarks>
-    let synchronize (lastSeq: SeqNo) (manager: TransactionManager) = highWaterState lastSeq manager
+    let synchronize (lastSeq: SeqNo) (manager: TransactionManager) =
+        let next = nextSeqAfter lastSeq
+
+        { manager with
+            NextSeqNo = max manager.NextSeqNo next
+            LastCommitSeqNo = max manager.LastCommitSeqNo lastSeq
+        }
 
     /// managerの現在時刻からsnapshotを作る。
     let private snapshotOfManager (manager: TransactionManager) =
@@ -186,7 +178,7 @@ module internal TransactionManager =
     /// `TxnId` は `Active` のキーなので、`UInt64.MaxValue` から回り込むと
     /// 進行中のtransactionと衝突し得る。本番経路はこちらを使う。
     /// </remarks>
-    let beginTxnCheckedWithLimitAndIsolation
+    let private beginTxnCheckedWithLimitAndIsolation
         (isolation: IsolationLevel)
         (limit: int64 option)
         (manager: TransactionManager)
@@ -221,10 +213,6 @@ module internal TransactionManager =
         checkTxnIdAvailable manager
         |> Result.map (fun () -> beginReadOnlyWithIsolation isolation manager)
 
-    /// TxnIdの飽和を検査して読み取り専用transactionを始める（Snapshot Isolation）。
-    let beginReadOnlyChecked (manager: TransactionManager) =
-        beginReadOnlyCheckedWithIsolation IsolationLevel.Snapshot manager
-
     /// 多重集合に記録された最古のsnapshot（activeが無ければNone）。
     let private oldestCountedSnapshot (manager: TransactionManager) =
         if Map.isEmpty manager.ActiveSnapshotCounts then
@@ -248,14 +236,13 @@ module internal TransactionManager =
     /// `LastCommittedKeys` が以後のcommitのキーを保持し続けるため、
     /// その状態を外から観測できるようにする。
     /// </remarks>
-    let internal status (manager: TransactionManager) =
+    let status (manager: TransactionManager) =
         {
             NextSeqNo = manager.NextSeqNo
             LastCommitSeqNo = manager.LastCommitSeqNo
             ActiveCount = manager.Active.Count
             OldestActiveSnapshot = activeSnapshot manager
             LastCommittedKeys = manager.LastCommitted.Count
-            LastWriteKeyspaces = manager.LastWriteByKeyspace.Count
             RangeConflictScannedKeys = manager.LastRangeConflictScanKeys
             ConflictFloor = manager.ConflictFloor
             HistoryGcThreshold = manager.HistoryGcThreshold
@@ -315,21 +302,6 @@ module internal TransactionManager =
 
         keepNewestSeqOf commitSeq flat k, byKs'
 
-    /// 今回のcommitのキーを両方の履歴へ記録する（UNIQUE予約を含む）。
-    /// 助言の書き込み（`AdvisoryKeys`）は履歴に残さない（競合判定に使わないため）。
-    let private updateHistoryBoth
-        ((flat, byKs): HistoryPair)
-        (commitSeq: SeqNo)
-        (batches: (string * Entry array) list)
-        (txn: Transaction)
-        =
-        let flat', byKs' =
-            batches
-            |> List.fold (fun acc (ks, entries) -> entries |> Array.fold (recordEntrySeqBoth ks txn) acc) (flat, byKs)
-
-        txn.Reservations
-        |> Map.fold (fun acc k _ -> recordReservationSeqBoth commitSeq acc k) (flat', byKs')
-
     /// バッファに積まれたエントリ数。
     let private bufferedEntryCount (txn: Transaction) =
         txn.Buffers |> Map.fold (fun acc _ entries -> acc + uint64 entries.Count) 0UL
@@ -356,11 +328,11 @@ module internal TransactionManager =
         sprintf "Transaction %dが存在しません" txn.TxnId |> DbError.internalError |> err
 
     /// バッファ上限超過エラー。
-    let private overLimitCommitError (txn: Transaction) = err (Transaction.overLimitError txn)
+    let private overLimitCommitError (txn: Transaction) = Transaction.overLimitError txn |> err
 
     /// SeqNo枯渇エラー。
     let private seqNoOverflowError () =
-        err (DbError.capacity "SeqNoが上限（UInt64.MaxValue）に達したため、これ以上commitできません")
+        DbError.capacity "SeqNoが上限（UInt64.MaxValue）に達したため、これ以上commitできません" |> err
 
     /// commitの前提（transactionの存在・上限・SeqNo枯渇）を検査する。
     let private checkCommitPreconditions (txn: Transaction) (manager: TransactionManager) =
@@ -404,14 +376,20 @@ module internal TransactionManager =
 
         flat', byKs'
 
-    /// 今回分の履歴を両方へ記録する（基底の履歴を受け取る）。
+    /// 今回のcommitのキーを両方の履歴へ記録する（UNIQUE予約を含む）。
+    /// 助言の書き込み（`AdvisoryKeys`）は履歴に残さない（競合判定に使わないため）。
     let private historyWithOf
         (txn: Transaction)
         (batches: (string * Entry array) list)
         (commitSeq: SeqNo)
-        (baseHistory: HistoryPair)
+        ((flat, byKs): HistoryPair)
         =
-        updateHistoryBoth baseHistory commitSeq batches txn
+        let flat', byKs' =
+            batches
+            |> List.fold (fun acc (ks, entries) -> entries |> Array.fold (recordEntrySeqBoth ks txn) acc) (flat, byKs)
+
+        txn.Reservations
+        |> Map.fold (fun acc k _ -> recordReservationSeqBoth commitSeq acc k) (flat', byKs')
 
     /// 今回のcommitより後に必要な履歴だけを残す。
     /// `HistoryGcThreshold` が変わらない間は、前回のfilterで境界より古いキーが
@@ -450,21 +428,7 @@ module internal TransactionManager =
                 LastCommitSeqNo = commitSeq
             }
 
-    /// keyspaceごとの最終書き込みSeqNoを今回分で更新する。
-    let private keyspacesOf
-        (manager: TransactionManager)
-        (batches: (string * Entry array) list)
-        (commitSeq: SeqNo)
-        (gcThreshold: SeqNo)
-        =
-        if gcThreshold > commitSeq then
-            Map.empty
-        else
-            batches
-            |> List.fold (fun acc (ks, _) -> Map.add ks commitSeq acc) manager.LastWriteByKeyspace
-            |> Map.filter (fun _ seq -> seq >= gcThreshold)
-
-    /// 今回のcommitの履歴・ConflictFloor・適用したGC境界・keyspace履歴。
+    /// 今回のcommitの履歴・ConflictFloor・適用したGC境界。
     let private historyOf
         (txn: Transaction)
         (manager: TransactionManager)
@@ -492,13 +456,10 @@ module internal TransactionManager =
         let (lastCommitted, rangeHistory), conflictFloor, historyGc =
             historyOf txn manager batches commitSeq gcThreshold
 
-        let lastWriteByKeyspace = keyspacesOf manager batches commitSeq historyGc
-
         { manager with
             NextSeqNo = commitSeq + 1UL
             LastCommitted = lastCommitted
             RangeHistory = rangeHistory
-            LastWriteByKeyspace = lastWriteByKeyspace
             LastCommitSeqNo = commitSeq
             ConflictFloor = conflictFloor
             HistoryGcThreshold = historyGc
@@ -534,7 +495,6 @@ module internal TransactionManager =
             TransactionConflict.checkCommitConflicts
                 manager.LastCommitted
                 manager.RangeHistory
-                manager.LastWriteByKeyspace
                 manager.ConflictFloor
                 txn
             >>= fun scanned -> commitStaged txn manager scanned

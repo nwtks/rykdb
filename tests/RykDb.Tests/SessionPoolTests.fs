@@ -814,7 +814,6 @@ let ``SessionPool: Diagnosticsはactive transactionのsnapshot ageを返す`` ()
             Assert.Equal(1, d.ActiveWriteTransactions)
             Assert.True(d.SnapshotAge >= 1UL)
             Assert.True(d.LastCommittedKeys >= 1)
-            Assert.True(d.LastWriteKeyspaces >= 1)
 
             ok (a.Execute "COMMIT") |> ignore
             let d2 = a.Diagnostics()

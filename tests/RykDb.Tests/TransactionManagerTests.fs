@@ -85,24 +85,6 @@ let private validate (m: TransactionManager) =
 
         do!
             if
-                m.LastWriteByKeyspace
-                |> Map.forall (fun _ seq -> seq > 0UL && seq <= m.LastCommitSeqNo)
-            then
-                ret ()
-            else
-                fail "LastWriteByKeyspace の SeqNo が範囲外"
-
-        do!
-            if
-                m.ConflictFloor = 0UL
-                || m.LastWriteByKeyspace |> Map.forall (fun _ seq -> seq >= m.ConflictFloor)
-            then
-                ret ()
-            else
-                fail "ConflictFloor より古い keyspace 履歴が残っている"
-
-        do!
-            if
                 m.LastCommitSeqNo = System.UInt64.MaxValue
                 || m.HistoryGcThreshold <= m.LastCommitSeqNo + 1UL
             then
@@ -478,7 +460,7 @@ let ``TransactionManager.beginTxnChecked: TxnIdが上限ならCapacityError`` ()
     expectErrorKind
         ErrorKind.CapacityError
         "読み取り専用transactionの飽和を検出しませんでした"
-        (TransactionManager.beginReadOnlyChecked exhausted)
+        (TransactionManager.beginReadOnlyCheckedWithIsolation IsolationLevel.Snapshot exhausted)
 
     // 上限の1つ手前までは開始できる。
     let remaining =
@@ -506,7 +488,6 @@ let ``TransactionManager.commit: 古いsnapshotが残っている間は履歴を
     let mgr = [ 1..20 ] |> List.fold (fun m i -> commitKey i m) mgr1
     Assert.Equal(20, mgr.LastCommitted.Count)
     Assert.Equal(0UL, mgr.HistoryGcThreshold)
-    Assert.True(mgr.LastWriteByKeyspace |> Map.containsKey "t:x")
     validate mgr |> ok
 
     let mgr = TransactionManager.abort reader mgr
@@ -514,6 +495,5 @@ let ``TransactionManager.commit: 古いsnapshotが残っている間は履歴を
 
     let mgr = commitKey 21 mgr
     Assert.Empty(mgr.LastCommitted)
-    Assert.Empty(mgr.LastWriteByKeyspace)
     Assert.True(mgr.HistoryGcThreshold > 21UL)
     validate mgr |> ok

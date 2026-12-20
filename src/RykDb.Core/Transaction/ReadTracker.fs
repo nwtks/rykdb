@@ -29,21 +29,14 @@ type internal ReadRange =
 
 /// SERIALIZABLEの読み取り足跡。
 /// transactionのコピー間で共有するmutableな作業領域で、
-/// commit時に `ReadDependencies` / `ReadScopes` / `ReadRanges` と合わせて検証する。
+/// commit時に `ReadDependencies` / `ReadRanges` と合わせて検証する。
 [<Sealed>]
 type internal ReadTracker() =
     let keys = System.Collections.Generic.HashSet<string> System.StringComparer.Ordinal
-
-    let scopes =
-        System.Collections.Generic.HashSet<string> System.StringComparer.Ordinal
-
     let ranges = System.Collections.Generic.List<ReadRange>()
 
     /// 記録したキー。
     member _.Keys = keys :> seq<string>
-
-    /// 記録したkeyspace。
-    member _.Scopes = scopes :> seq<string>
 
     /// 記録した範囲。
     member _.Ranges = ranges :> seq<ReadRange>
@@ -51,9 +44,6 @@ type internal ReadTracker() =
     /// 点読みしたキーを記録する。
     member _.AddKey (keyspace: string) (key: byte array) =
         keys.Add(ConflictKeys.ofKey keyspace key) |> ignore
-
-    /// 範囲読みしたkeyspaceを記録する。
-    member _.AddScope(keyspace: string) = scopes.Add keyspace |> ignore
 
     /// 範囲読みした範囲を記録する。
     member _.AddRange(range: ReadRange) = ranges.Add range
