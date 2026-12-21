@@ -10,10 +10,14 @@
 //   * シード後は一度CloseしてmemtableをSSTableへflushし、
 //     ディスクからの走査を測る（再オープンして測定する）。
 //   * ポイント検索は4段階を同じDBで測れるようにする:
-//       PointLookup（SQL）> PointLookupParsed（parse済みの文）
+//       PointLookup（SQL、計画キャッシュあり）
+//       > PointLookupParsed（parse済みの文、キャッシュなし）
 //       > PointLookupPlanned（計画済みの木）> PointLookupStorage（ストレージ直）
-//     差を取るとparse / plan / 実行の内訳になる。
-//   * parse単体はParsePoint（字句解析 + 構文解析だけ）で直接測る。
+//     PointLookupはSession.Executeの計画キャッシュが効くため、
+//     PointLookupParsedより速いことがある。両者の差はparseコストではなく
+//     計画キャッシュの効果（ヒット vs 毎回の計画）として読む。
+//     parse単体はParsePoint（字句解析 + 構文解析だけ）で直接測る。
+//     4段階の差はコストの単純な内訳分解ではない。
 //   * compactionは内部APIを使い、4本のL0ファイルを1回compactする。
 //     出力は呼び出しごとに削除する（削除時間は測定対象外）。
 // ===========================================================================
@@ -290,18 +294,19 @@ type QueryBenchmarks() =
         BenchEnv.deleteDir offRoot
 
     /// 主キーのポイント検索（SSTableのBloom + 部分読み）。
+    /// `Session.Execute`を使うため、単純SELECTの計画キャッシュが効く。
     [<Benchmark>]
     member this.PointLookup() = this.Exec pointSql
 
     /// 字句解析 + 構文解析だけ（計画・実行はしない）。
-    /// `PointLookup` と `PointLookupParsed` の差がparseのコストになるが、
-    /// ここではパーサの変更を直接A/Bするために単体で測る。
+    /// 4段階の差からparseを切り出すのではなく、パーサ変更のA/Bに使う。
     [<Benchmark>]
     member _.ParsePoint() =
         (Parser.parseStatementsWith [||] pointSql |> Check.ok).Length
 
     /// parse済みの文をそのまま実行する（lexer / parserとSessionのゲートを通らない）。
-    /// `PointLookup` との差がparseのコストになる。
+    /// `Session.ExecuteStatement`を使うため計画キャッシュは効かない。
+    /// `PointLookup` との差はparseコストではなく計画キャッシュの効果を含む。
     [<Benchmark>]
     member _.PointLookupParsed() =
         // 読み取り専用のSELECTは状態を変えないので、同じSessionを使い続けられる。
@@ -309,7 +314,8 @@ type QueryBenchmarks() =
         result.Rows.Length
 
     /// 計画済みの論理木からOpを組み立てて実行する（parseもplanもしない）。
-    /// `PointLookupParsed` との差がプランナのコストになる。
+    /// `PointLookupParsed` との差はプランナのコストになるが、
+    /// 実行経路も異なる（ExecuteStatement vs PlanExec）ため厳密な内訳ではない。
     /// 行のmaterializeは `Op.toArrayLimited` まで
     /// （`Engine.runSelect` の `ensureLoaded` / 行の複製は含まない）。
     [<Benchmark>]

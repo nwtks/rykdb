@@ -74,6 +74,14 @@ module internal JoinOrder =
     [<Literal>]
     let NonUniqueProbeWeight = 0.8
 
+    /// ブロック読み1回あたりの行訪問換算係数（較正用のヒューリスティック）。
+    [<Literal>]
+    let BlockReadCost = 0.5
+
+    /// 1ブロックはキャッシュされるものとして、繰り返し読みから差し引くブロック数。
+    [<Literal>]
+    let CachedBlocks = 1.0
+
     /// bushy計画を使える最小テーブル数。
     [<Literal>]
     let BushyMinTables = 3
@@ -136,6 +144,20 @@ module internal JoinOrder =
             spilled * SpillPenaltyPerRow
             + float SpillRun.Partitions * SpillPenaltyPerPartition
 
+    /// 推定行数からブロック数を求める。
+    let blocksOf (rows: float) =
+        if rows <= 0.0 || not (System.Double.IsFinite rows) then
+            0.0
+        else
+            ceil (rows / CostModel.BlockEntries)
+
+    /// スピルの書き出し・読み直しのブロック数。
+    let spillBlocksOf (buildRows: float) (buildRowBytes: float) (workMemBytes: float) =
+        blocksOf (CostModel.spilledBuildRows buildRows buildRowBytes workMemBytes * 2.0)
+
+    /// ブロック読みを行訪問換算のコストへ変える。
+    let ioCostOf (blocks: float) = blocks * BlockReadCost
+
     /// ハッシュ結合のコスト（build/probeとスピル量）。
     let hashTransitionCost
         (rows: float)
@@ -153,6 +175,11 @@ module internal JoinOrder =
         + newRows
         + BuildProbeCostFactor * buildRows
         + spillPenaltyOf buildRows buildRowBytes workMemBytes
+        + ioCostOf (
+            blocksOf buildRows
+            + blocksOf probeRows
+            + spillBlocksOf buildRows buildRowBytes workMemBytes
+        )
 
     /// 両側の自然順が結合キーで揃っているときの、結合後の出力順。
     let mergeKeyOrder (ordered: string list option) (item: JoinOrderItem) (applicable: JoinOrderEdge list) =
@@ -179,7 +206,8 @@ module internal JoinOrder =
         =
         if leftIsScan then
             mergeKeyOrder ordered item applicable
-            |> Option.map (fun keyOrder -> rows + item.Rows + newRows, Some keyOrder)
+            |> Option.map (fun keyOrder ->
+                rows + item.Rows + newRows + ioCostOf (blocksOf rows + blocksOf item.Rows), Some keyOrder)
         else
             None
 
@@ -233,7 +261,7 @@ module internal JoinOrder =
         =
         if item.Lookupable && rows <= JoinStrategy.InlMaxOuterRows then
             bestIndexFor item applicable
-            |> Option.map (fun index -> rows * probeWeightOf index + newRows, ordered)
+            |> Option.map (fun index -> rows * probeWeightOf index + newRows + ioCostOf (blocksOf rows), ordered)
         else
             None
 
@@ -250,7 +278,8 @@ module internal JoinOrder =
         (newRows: float)
         =
         if List.isEmpty applicable || not (hasHashableOf applicable) then
-            [ (rows * item.Rows + newRows, None) ]
+            let repeated = max 0.0 (rows - 1.0) * max 0.0 (blocksOf item.Rows - CachedBlocks)
+            [ (rows * item.Rows + newRows + ioCostOf repeated, None) ]
         else
             let hashDelta = hashTransitionCost rows rowBytes workMemBytes item newRows
 

@@ -59,6 +59,104 @@ module internal PlanExplain =
     let private estimatedCostOf (cache: System.Collections.Generic.Dictionary<obj, float>) (item: ExplainItem) =
         estimatedCostLoop cache [] [ VisitCost item ]
 
+    /// 推定I/Oの作業項目（子を先に畳む後行評価）。
+    type private IoWork =
+        | VisitIo of ExplainItem
+        | FinishIo of ExplainItem * ExplainItem list
+
+    /// 推定行数からブロック読み数を求める。
+    let private blocksOf (rows: float) =
+        if rows <= 0.0 || not (System.Double.IsFinite rows) then
+            0.0
+        else
+            ceil (rows / CostModel.BlockEntries)
+
+    /// スキーマの行幅（管理メモリ概算）。
+    let private ioRowBytesOf (schema: Schema) =
+        CostModel.rowBytesOfTypes (schema.Columns |> Seq.map _.DataType)
+
+    /// ノード固有のI/O（子のI/Oは既に合計済み）。
+    let private ioOfNode
+        (statsOf: string -> TableStats option)
+        (item: ExplainItem)
+        (children: ExplainItem list)
+        (childIo: float list)
+        =
+        match item.Tree with
+        | Logical.Scan _ -> blocksOf (CostRows.estimateRowsWith statsOf item.Tree)
+        | Logical.Join(_, name, on, left, right) when children.Length = 2 ->
+            let leftRows = CostRows.estimateRowsWith statsOf left
+            let rightRows = CostRows.estimateRowsWith statsOf right
+            let leftSchema = children.[0].Schema
+            let rightSchema = children.[1].Schema
+
+            let rightTable =
+                match OutputSchema.stripWrappers right with
+                | Logical.Derived _
+                | Logical.Join _ -> None
+                | _ -> OutputSchema.tableOf item.Context name
+
+            let algorithm, _, _ =
+                JoinStrategy.chooseJoinAlgorithmWith
+                    statsOf
+                    (OutputSchema.tableOf item.Context)
+                    leftSchema
+                    rightSchema
+                    rightTable
+                    left
+                    right
+                    on
+
+            let rightIo = childIo.[1]
+
+            match algorithm with
+            | JoinAlgorithm.NestedLoop -> max 0.0 (leftRows - 1.0) * rightIo
+            | JoinAlgorithm.IndexNestedLoop _ -> leftRows
+            | JoinAlgorithm.HashJoin ->
+                let buildRows = min leftRows rightRows
+
+                let buildBytes =
+                    if leftRows < rightRows then
+                        ioRowBytesOf leftSchema
+                    else
+                        ioRowBytesOf rightSchema
+
+                let work =
+                    if item.Context.Budget.Work >= 0L then
+                        float item.Context.Budget.Work
+                    else
+                        -1.0
+
+                blocksOf (CostModel.spilledBuildRows buildRows buildBytes work * 2.0)
+            | JoinAlgorithm.MergeJoin -> 0.0
+        | _ -> 0.0
+
+    /// 推定I/Oを明示スタックで畳み込む（末尾再帰）。
+    [<TailCall>]
+    let rec private estimatedIoLoop (cache: System.Collections.Generic.Dictionary<obj, float>) (values: float list) =
+        function
+        | [] ->
+            match values with
+            | v :: _ -> v
+            | [] -> 0.0
+        | VisitIo item :: rest ->
+            match cache.TryGetValue(box item.Tree) with
+            | true, value -> estimatedIoLoop cache (value :: values) rest
+            | false, _ ->
+                let _, children = explainDescribe (OutputSchemaMemo()) item
+                let work = (children |> List.map VisitIo) @ FinishIo(item, children) :: rest
+                estimatedIoLoop cache values work
+        | FinishIo(item, children) :: rest ->
+            let taken, remaining = List.splitAt children.Length values
+            let statsOf = JoinPlan.statsOfContext item.Context
+            let total = List.sum taken + ioOfNode statsOf item children taken
+            cache.[box item.Tree] <- total
+            estimatedIoLoop cache (total :: remaining) rest
+
+    /// サブツリーの推定ブロック読み数。
+    let private estimatedIoOf (cache: System.Collections.Generic.Dictionary<obj, float>) (item: ExplainItem) =
+        estimatedIoLoop cache [] [ VisitIo item ]
+
     /// 推定行数の表示を作る。
     let private rowsTextOf (rows: float) =
         if System.Double.IsFinite rows then
@@ -101,6 +199,7 @@ module internal PlanExplain =
         (actual: Logical -> int64 option)
         (elapsed: Logical -> int64 option)
         (costCache: System.Collections.Generic.Dictionary<obj, float>)
+        (ioCache: System.Collections.Generic.Dictionary<obj, float>)
         (item: ExplainItem)
         (text: string)
         =
@@ -120,6 +219,12 @@ module internal PlanExplain =
             else
                 sprintf " cost=%.0f" (estimatedCostOf costCache item)
 
+        let ioSuffix =
+            if List.isEmpty item.Context.Catalog.Stats then
+                ""
+            else
+                sprintf " io=%.0f" (estimatedIoOf ioCache item)
+
         let originSuffix =
             match item.Context.Origins.TryGetValue(box item.Tree) with
             | true, label -> sprintf " [%s]" label
@@ -130,6 +235,7 @@ module internal PlanExplain =
         + originSuffix
         + explainRowSuffix item
         + costSuffix
+        + ioSuffix
         + actualSuffix
         + elapsedSuffix
 
@@ -139,6 +245,7 @@ module internal PlanExplain =
         (actual: Logical -> int64 option)
         (elapsed: Logical -> int64 option)
         (costCache: System.Collections.Generic.Dictionary<obj, float>)
+        (ioCache: System.Collections.Generic.Dictionary<obj, float>)
         (memo: OutputSchemaMemo)
         (acc: string list)
         =
@@ -146,8 +253,8 @@ module internal PlanExplain =
         | [] -> List.rev acc
         | item :: rest ->
             let text, children = explainDescribe memo item
-            let line = explainLineOf actual elapsed costCache item text
-            explainEmit actual elapsed costCache memo (line :: acc) (children @ rest)
+            let line = explainLineOf actual elapsed costCache ioCache item text
+            explainEmit actual elapsed costCache ioCache memo (line :: acc) (children @ rest)
 
     /// ScanNeedsを求めた文脈を作る。
     let private scanNeedsCtx (ctx: ExecContext) (schema: Schema) (memo: OutputSchemaMemo) (tree: Logical) =
@@ -171,7 +278,10 @@ module internal PlanExplain =
         let costCache =
             System.Collections.Generic.Dictionary<obj, float> HashIdentity.Reference
 
-        explainEmit actual elapsed costCache memo [] [ explainChildItem 0 tree schema ctx ]
+        let ioCache =
+            System.Collections.Generic.Dictionary<obj, float> HashIdentity.Reference
+
+        explainEmit actual elapsed costCache ioCache memo [] [ explainChildItem 0 tree schema ctx ]
 
     /// 論理木をEXPLAIN用の行にする（実行しない。実測行数は添えない）。
     let explain = explainWithCounts (fun _ -> None) (fun _ -> None)

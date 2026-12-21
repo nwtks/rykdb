@@ -360,6 +360,16 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
 `PlanExec.exec`と`Op.toArrayLimited`を繰り返す。
 実行ごとに`Scope.DisposeAll()`を呼ぶ。
 
+`PointLookup`は`Session.Execute`（計画キャッシュあり）、
+`PointLookupParsed`は`Session.ExecuteStatement`（キャッシュなし）を使う。
+両者の差はparseコストではなく計画キャッシュの効果を含む。
+parse単体の比較には`ParsePoint`を使い、4段階の差はコストの単純な内訳分解として読まない。
+
+結合順の較正では、`Session.PrepareSelectWith(JoinOrderStrategy.Greedy, stmt)`（internal）で貪欲計画を作り、
+`PlanExec.execWithCounts`と`PlanExplain.explainWithCounts`で`rows=` / `actual=` / `elapsed=`を並べる。
+CLIの`EXPLAIN ANALYZE`はDP固定なので、貪欲とのA/Bはテストまたはベンチから内部APIで行う。
+同じ計画でも初回と2回目で差が出るため、戦略を交互に複数回測る。
+
 割当値はReleaseビルドの最適化と割当除去の影響を受ける。
 たとえば`EvalBenchmarks`の`Allocated`は構造体化された`Result`の`Ok`を反映しない場合がある。
 `DbResult`の割当は`OpBenchmarks`とクエリ系ベンチマークで確認する。

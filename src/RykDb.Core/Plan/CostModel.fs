@@ -10,6 +10,10 @@ module internal CostModel =
     [<Literal>]
     let private RowHeaderBytes = 24.0
 
+    /// SSTableの1ブロックあたりエントリ数（書き出し時の目安）。
+    [<Literal>]
+    let BlockEntries = 128.0
+
     /// 型が不明な列の管理メモリ概算（バイト）。
     [<Literal>]
     let private UnknownTypeBytes = 16

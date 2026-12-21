@@ -128,9 +128,10 @@ let ``JoinOrder.selinger: 右が走査でなければINLのコストにしない
     let withoutLookup =
         expectSome "DP の計画" (JoinOrder.selingerPlan 1.0 32.0 (Set.singleton "a") None -1.0 edges [ notLookupable ])
 
-    // 右を実行しないINLは1*0.5 + 100 = 100.5、ハッシュは1 + 1000 + 100 + 0.1 = 1101.1。
-    Assert.Equal(100.5, withLookup.Cost, 3)
-    Assert.Equal(1101.1, withoutLookup.Cost, 3)
+    // 右を実行しないINLは1*0.5 + 100 + I/O 0.5 = 101。
+    // ハッシュは1 + 1000 + 100 + 0.1 + I/O(1+8ブロック)*0.5 = 1105.6。
+    Assert.Equal(101.0, withLookup.Cost, 3)
+    Assert.Equal(1105.6, withoutLookup.Cost, 3)
 
 [<Fact>]
 let ``JoinOrder.selinger: 初期テーブルがキー順ならb→cの順を選ぶ`` () =
@@ -168,8 +169,9 @@ let ``JoinOrder.selinger: 型違いのハッシュ辺も直積ではなくハッ
             "DP の計画"
             (JoinOrder.selingerPlan 1.0 32.0 (Set.singleton "a") None -1.0 [ edgeWith (Some 0.1) "a" "b" ] items)
 
-    // ハッシュ = build 1 + probe 1000 + 出力100 + build係数0.1。直積は 1*1000+100。
-    Assert.Equal(1101.1, hashable.Cost, 3)
+    // ハッシュ = build 1 + probe 1000 + 出力100 + build係数0.1 + I/O(1+8ブロック)*0.5。
+    // 直積は 1*1000+100（右が1ブロックなので繰り返し読みの追加は0）。
+    Assert.Equal(1105.6, hashable.Cost, 3)
     Assert.Equal(1100.0, product.Cost, 3)
 
 [<Fact>]
@@ -209,7 +211,9 @@ let ``JoinOrder.selinger: 作業メモリを超えるとスピル分のコスト
 
     let unlimited = plan -1.0
     let spilled = CostModel.spilledBuildRows 1000.0 32.0 1024.0
-    let expected = unlimited.Cost + spilled * 2.0 + float SpillRun.Partitions * 8.0
+    // unlimitedのコストには走査のI/Oが既に含まれる。スピル分のI/Oだけを足す。
+    let io = JoinOrder.ioCostOf (JoinOrder.spillBlocksOf 1000.0 32.0 1024.0)
+    let expected = unlimited.Cost + spilled * 2.0 + float SpillRun.Partitions * 8.0 + io
     Assert.Equal(expected, (plan 1024.0).Cost, 3)
 
 [<Fact>]
@@ -229,9 +233,9 @@ let ``JoinOrder.selinger: 主キーと索引の両方があるとき主キーの
     let plan =
         expectSome "DP の計画" (JoinOrder.selingerPlan 10.0 32.0 (Set.singleton "a") None -1.0 edges [ item ])
 
-    // 主キー（一意）のprobe単価0.5: 10 * 0.5 + 1000 = 1005。
-    // 索引（非一意）なら10 * 0.8 + 1000 = 1008になる。
-    Assert.Equal(1005.0, plan.Cost, 3)
+    // 主キー（一意）のprobe単価0.5: 10 * 0.5 + 1000 + I/O 0.5 = 1005.5。
+    // 索引（非一意）なら10 * 0.8 + 1000 + I/O 0.5 = 1008.5になる。
+    Assert.Equal(1005.5, plan.Cost, 3)
 
 [<Fact>]
 let ``JoinOrder.choose: DPが使えるときはDPの順を返す`` () =

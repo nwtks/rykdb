@@ -54,6 +54,11 @@ module internal JoinOrderBushy =
         + newRows
         + BuildProbeCostFactor * buildRows
         + spillPenaltyOf buildRows buildRowBytes workMemBytes
+        + ioCostOf (
+            blocksOf buildRows
+            + blocksOf (max lRows rRows)
+            + spillBlocksOf buildRows buildRowBytes workMemBytes
+        )
 
     /// 左右の部分木を結合したときの追加コストと行数を返す。
     let splitCost

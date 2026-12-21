@@ -7,8 +7,9 @@
 //   dotnet run -c Release --project tools/RykDb.Bench -- --quick
 //   dotnet run -c Release --project tools/RykDb.Bench -- --dry
 //
-// 既定はクエリ系 + compactionの両方。結果は
-// `BenchmarkDotNet.Artifacts/`（実行時のカレントディレクトリ）に残る。
+// 既定はquery / correlated / scaling / compaction / spill / index / eval / opの8クラス。
+// storage / concurrencyは`--class`で明示指定したときだけ実行する。
+// 結果は`BenchmarkDotNet.Artifacts/`（実行時のカレントディレクトリ）に残る。
 // CIではビルドのみで、このプログラムは実行しない。
 // ===========================================================================
 
