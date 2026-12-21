@@ -166,7 +166,7 @@ module internal Spill =
         | Some row ->
             let size = spoolRowBytes row
 
-            if MemoryBudget.exceeded (limit, used + size) then
+            if used > 0L && MemoryBudget.exceeded (limit, used + size) then
                 SpillRun.closeSource st.Src
                 ret None
             else
@@ -203,7 +203,7 @@ module internal Spill =
         | RowSpool.Memory rows ->
             let used = rows |> Array.sumBy spoolRowBytes
 
-            if MemoryBudget.exceeded (limit, used) then
+            if rows.Length > 1 && MemoryBudget.exceeded (limit, used) then
                 ret None
             else
                 ret (Some rows)
@@ -307,11 +307,18 @@ module internal Spill =
         =
         keyOf row
         >>= fun key ->
-            let isNew = not (dict.ContainsKey key)
-            let current = if isNew then seed () else dict.[key]
+            let found, current =
+                match dict.TryGetValue key with
+                | true, v -> true, v
+                | _ -> false, seed ()
+
             let before = stateBytes current
 
-            if isNew && MemoryBudget.exceeded (budget.Work, used + before) then
+            if
+                not found
+                && dict.Count > 0
+                && MemoryBudget.exceeded (budget.Work, used + before)
+            then
                 ret None
             else
                 add current row
@@ -320,7 +327,7 @@ module internal Spill =
                     let grown = max 0L (stateBytes next - before)
                     let used = used + grown
 
-                    if MemoryBudget.exceeded (budget.Work, used) then
+                    if dict.Count > 1 && MemoryBudget.exceeded (budget.Work, used) then
                         ret None
                     else
                         ret (Some used)
@@ -428,7 +435,7 @@ module internal Spill =
             let byPartition = carriedByPartition salt entries
 
             subs
-            |> List.mapi (fun i (sub, _) ->
+            |> List.mapi (fun i (sub, _, _) ->
                 let carried = byPartition |> Map.tryFind i |> Option.defaultValue []
                 depth + 1, carried, sub))
 

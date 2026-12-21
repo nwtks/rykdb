@@ -90,7 +90,7 @@ module internal OpsJoinHashSpill =
     /// 書き出したパーティションのspoolを作業スコープへ登録する。
     let private registerPartitionSpools (run: HashJoinRun) (writer: SpillRun.PartitionWriter) =
         writer.Paths
-        |> Array.mapi (fun i p -> hashRegister run (RowSpool.Disk([ p ], 0, writer.BytesWritten.[i])))
+        |> Array.mapi (fun i p -> hashRegister run (RowSpool.Disk([ p ], writer.Counts.[i], writer.BytesWritten.[i])))
 
     /// 作業メモリを超えた左のバケットをパーティションへ書き出し、残りを同じ分割へ流す。
     let private spillLeftBuckets (run: HashJoinRun) (keys: int array) (buckets: Row list array) (row: Row) (nxt: Op) =
@@ -169,8 +169,16 @@ module internal OpsJoinHashSpill =
             | Ok _ -> closePartitionsOf writer >>= fun () -> registerPartitionSpools run writer |> ret
 
     /// 再分割後のパーティション対を作る。
-    let private splitPairsOf (depth: int) (salt: uint64) (lparts: RowSpool array) (rparts: RowSpool array) =
+    /// INNER結合では左右どちらかが空の対を、LEFT結合では左が空の対を落とす。
+    let private splitPairsOf
+        (isLeft: bool)
+        (depth: int)
+        (salt: uint64)
+        (lparts: RowSpool array)
+        (rparts: RowSpool array)
+        =
         Array.map2 (fun l r -> depth + 1, salt + 1UL, l, r) lparts rparts
+        |> Array.filter (fun (_, _, l, r) -> Spill.spoolCount l > 0 && (isLeft || Spill.spoolCount r > 0))
         |> Array.toList
 
     /// さらに分割できるか。
@@ -204,7 +212,7 @@ module internal OpsJoinHashSpill =
             (hashKeyBytes run.Context.FloatKeys keys)
             path
         |> Result.map (
-            List.map (fun (p, bytes) -> hashRegister run (RowSpool.Disk([ p ], 0, bytes)))
+            List.map (fun (p, count, bytes) -> hashRegister run (RowSpool.Disk([ p ], count, bytes)))
             >> Array.ofList
         )
 
@@ -228,10 +236,23 @@ module internal OpsJoinHashSpill =
 
     /// 左右のパーティションをsaltを変えて再分割する。
     let hashSplitBoth (run: HashJoinRun) (salt: uint64) (depth: int) lspool rspool =
+        let parentLeft = Spill.spoolCount lspool
+        let parentRight = Spill.spoolCount rspool
+
         match hashRepartitionOne run salt "l" run.Context.LeftKeys lspool with
         | Ok lparts ->
             match hashRepartitionOne run salt "r" run.Context.RightKeys rspool with
-            | Ok rparts -> ret (HashJoinSplit(splitPairsOf depth salt lparts rparts))
+            | Ok rparts ->
+                let pairs = splitPairsOf run.IsLeft depth salt lparts rparts
+
+                let nextDepth =
+                    match pairs with
+                    | [ _, _, l, r ] when Spill.spoolCount l = parentLeft && Spill.spoolCount r = parentRight ->
+                        MaxPartitionDepth
+                    | _ -> depth + 1
+
+                let pairs = pairs |> List.map (fun (_, s, l, r) -> nextDepth, s, l, r)
+                ret (HashJoinSplit pairs)
             | Error e -> err e
         | Error e -> err e
 

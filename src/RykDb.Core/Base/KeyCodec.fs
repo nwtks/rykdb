@@ -291,60 +291,78 @@ module internal ValueCodec =
 
         pos + 8
 
-    /// 1値を出力配列へ直接書く。次の位置を返す。
-    /// エラー時は `out` の内容が不定になる（呼び出し側はバッファを破棄する）。
-    let private writeValueTo (out: byte array) (pos: int) =
+    /// 1値を出力配列へ直接書く（`Unloaded` はタグ10のプレースホルダ）。
+    /// 成功値だけを返し、値ごとの `Result` を作らない。
+    let private writeSparseValueTo (out: byte array) (pos: int) =
         function
         | SqlValue.Null ->
             out.[pos] <- TagNull
-            ret (pos + 1)
+            pos + 1
         | SqlValue.Bool b ->
             out.[pos] <- TagBool
             out.[pos + 1] <- if b then 1uy else 0uy
-            ret (pos + 2)
+            pos + 2
         | SqlValue.Int i ->
             out.[pos] <- TagInt
-            ret (writeInt64LETo out (pos + 1) i)
+            writeInt64LETo out (pos + 1) i
         | SqlValue.Real f ->
             out.[pos] <- TagReal
 
             SqlValue.normalizeFloat f
             |> System.BitConverter.DoubleToInt64Bits
             |> writeInt64LETo out (pos + 1)
-            |> ret
         | SqlValue.Decimal d ->
             out.[pos] <- TagDecimal
 
             normalizeDecimal d
             |> System.Decimal.GetBits
             |> Array.fold (fun p b -> writeInt64LETo out p (int64 b)) (pos + 1)
-            |> ret
         | SqlValue.Text s ->
             let bytes = System.Text.Encoding.UTF8.GetBytes s
             out.[pos] <- TagText
             let p = Writer.writeVarintTo out (pos + 1) (uint64 bytes.Length)
             Array.blit bytes 0 out p bytes.Length
-            ret (p + bytes.Length)
+            p + bytes.Length
         | SqlValue.Blob bs ->
             out.[pos] <- TagBlob
             let p = Writer.writeVarintTo out (pos + 1) (uint64 bs.Length)
             Array.blit bs 0 out p bs.Length
-            ret (p + bs.Length)
+            p + bs.Length
         | SqlValue.Date d ->
             out.[pos] <- TagDate
-
-            d.ToDateTime(System.TimeOnly.MinValue).Ticks
-            |> writeInt64LETo out (pos + 1)
-            |> ret
+            d.ToDateTime(System.TimeOnly.MinValue).Ticks |> writeInt64LETo out (pos + 1)
         | SqlValue.Timestamp t ->
             out.[pos] <- TagTimestamp
-            ret (writeInt64LETo out (pos + 1) t.UtcTicks)
+            writeInt64LETo out (pos + 1) t.UtcTicks
         | SqlValue.Uuid g ->
             out.[pos] <- TagUuid
             let bytes = g.ToByteArray()
             Array.blit bytes 0 out (pos + 1) 16
-            ret (pos + UuidEncodedBytes)
+            pos + UuidEncodedBytes
+        | SqlValue.Unloaded ->
+            out.[pos] <- TagUnloaded
+            pos + 1
+
+    /// 1値を出力配列へ直接書く（`Unloaded` は拒否）。
+    /// エラー時は `out` の内容が不定になる（呼び出し側はバッファを破棄する）。
+    let private writeValueTo (out: byte array) (pos: int) =
+        function
         | SqlValue.Unloaded -> DbError.internalError "SqlValue.Unloadedは符号化できません" |> err
+        | v -> ret (writeSparseValueTo out pos v)
+
+    /// スピル行用に、値の並びを出力配列へ直接書く本体（末尾再帰）。
+    [<TailCall>]
+    let rec private writeSparseValuesLoop (out: byte array) (values: Row) (i: int) (pos: int) =
+        if i >= values.Length then
+            pos
+        else
+            writeSparseValuesLoop out values (i + 1) (writeSparseValueTo out pos values.[i])
+
+    /// スピル行用に、値の並びを出力配列へ直接書く。
+    /// `Unloaded` はタグ10のプレースホルダになる。
+    let writeValuesSparseTo (out: byte array) (pos: int) (values: Row) =
+        let pos = Writer.writeVarintTo out pos (uint64 values.Length)
+        writeSparseValuesLoop out values 0 pos
 
     /// 値の並びを出力配列へ直接書く。次の位置を返す。
     /// `SqlValue.Unloaded` が混ざっている場合は `InternalError`。

@@ -268,8 +268,13 @@ module internal OpsJoinHash =
         (lspool: RowSpool)
         (rspool: RowSpool)
         =
-        if
+        let rightCount = Spill.spoolCount rspool
+
+        if rightCount = 0 then
+            probeHashOf run [||] lspool rspool
+        elif
             canSplit
+            && rightCount > 1
             && MemoryBudget.exceeded (run.Context.Budget.Work, Spill.spoolBytes rspool)
         then
             hashSplitBoth run salt depth lspool rspool
@@ -299,8 +304,11 @@ module internal OpsJoinHash =
 
     /// 退避spoolをすべて忘れて削除する。
     /// 初期パーティション対を作る。
-    let private initialWorkOf (lparts: RowSpool array) (rparts: RowSpool array) =
-        Array.map2 (fun l r -> 0, 1UL, l, r) lparts rparts |> Array.toList
+    /// INNER結合では左右どちらかが空の対を、LEFT結合では左が空の対を落とす。
+    let private initialWorkOf (isLeft: bool) (lparts: RowSpool array) (rparts: RowSpool array) =
+        Array.map2 (fun l r -> 0, 1UL, l, r) lparts rparts
+        |> Array.filter (fun (_, _, l, r) -> Spill.spoolCount l > 0 && (isLeft || Spill.spoolCount r > 0))
+        |> Array.toList
 
     /// 結合結果が尽きたら `cleanup` を呼ぶ（退避したファイルを確実に消す）。
     let rec private onExhausted (cleanup: unit -> unit) (cur: Op) =
@@ -335,10 +343,9 @@ module internal OpsJoinHash =
         >>= fun lparts ->
             hashPartitionSide run SpillRun.Partitions run.Context.RightKeys run.Context.Right
             >>= fun rparts ->
-                ret (
-                    hashJoinWorkOp run 0 (initialWorkOf lparts rparts)
-                    |> onExhausted (cleanupSpoolsOf run)
-                )
+                hashJoinWorkOp run 0 (initialWorkOf run.IsLeft lparts rparts)
+                |> onExhausted (cleanupSpoolsOf run)
+                |> ret
 
     /// 退避した右行を外部ハッシュ結合で処理する。
     let private probeSpilledRightOf (run: HashJoinRun) (spool: RowSpool) =

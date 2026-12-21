@@ -51,6 +51,11 @@ module internal SpillRun =
     [<Literal>]
     let BufferSize = IoBuffer.Bytes
 
+    /// パーティションrun用のバッファサイズ（4 KiB）。
+    /// パーティションは16本を同時に開くため、通常runより小さくして割当を抑える。
+    [<Literal>]
+    let private PartitionBufferSize = 4 * 1024
+
     /// 一時ファイルのプレフィックス（掃除の対象をこれで見分ける）。
     [<Literal>]
     let private Prefix = "rykdb-sort-"
@@ -103,18 +108,22 @@ module internal SpillRun =
     let runPath (dir: string option) (stamp: string) (serial: int) =
         System.IO.Path.Combine(directory dir, sprintf "%s%s-%d%s" Prefix stamp serial RunExt)
 
-    /// runの書き込み口を開く（既存ファイルは作り直す）。
-    let openSink (path: string) =
+    /// 指定バッファサイズでrunの書き込み口を開く（既存ファイルは作り直す）。
+    let private openSinkWithBuffer (bufferSize: int) (path: string) =
         protect (fun () ->
             let fs =
                 new System.IO.FileStream(
                     path,
                     System.IO.FileMode.Create,
                     System.IO.FileAccess.Write,
-                    System.IO.FileShare.None
+                    System.IO.FileShare.None,
+                    1
                 )
 
-            new Sink(new System.IO.BufferedStream(fs, BufferSize) :> System.IO.Stream))
+            new Sink(new System.IO.BufferedStream(fs, bufferSize) :> System.IO.Stream))
+
+    /// runの書き込み口を開く（既存ファイルは作り直す）。
+    let openSink path = openSinkWithBuffer BufferSize path
 
     /// 書き込み口を閉じる（後始末用。失敗は握る）。
     let closeSink (sink: Sink) = (sink :> System.IDisposable).Dispose()
@@ -125,13 +134,7 @@ module internal SpillRun =
     let closeSinkResult (sink: Sink) =
         let flushError = protect (fun () -> sink.Stream.Flush())
         let disposeError = protect (fun () -> (sink :> System.IDisposable).Dispose())
-
-        match flushError with
-        | Error e -> err e
-        | Ok() ->
-            match disposeError with
-            | Error e -> err e
-            | Ok() -> ret ()
+        flushError >>= fun () -> disposeError >>= fun () -> ret ()
 
     /// 複数の書き込み口を閉じる（後始末用。失敗は握る）。
     let private closeSinks = List.iter closeSink
@@ -157,19 +160,19 @@ module internal SpillRun =
     /// 全ての書き込み口を閉じ、最初のエラーだけを返す。
     let private closeSinksResult = closeSinksResultLoop 0 None
 
-    /// 1行をフレーム（varint長 + 符号化）にする。
-    /// 長さを先に求めて1回の `Writer` に書く
-    /// （符号化した本文をもう一度コピーしない）。
-    let private frameRow (row: Row) =
-        let payloadLength = ValueCodec.encodedValuesLength row
-
-        ValueCodec.writeValuesSparse row (Writer.varint (uint64 payloadLength) Writer.Empty)
-        |> Result.map Writer.toArray
-
     /// 1行をrunへ書き出す。
+    /// フレームをプール済みバッファへ直接符号化し、行ごとの配列・Writer連鎖を作らない。
     let writeRow (row: Row) (sink: Sink) =
-        frameRow row
-        >>= fun bytes -> protect (fun () -> sink.Stream.Write(bytes, 0, bytes.Length))
+        let payloadLength = ValueCodec.encodedValuesLength row
+        let total = Writer.varintLength (uint64 payloadLength) + payloadLength
+        let buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(max 1 total)
+
+        try
+            let pos = Writer.writeVarintTo buffer 0 (uint64 payloadLength)
+            let nextPos = ValueCodec.writeValuesSparseTo buffer pos row
+            protect (fun () -> sink.Stream.Write(buffer, 0, nextPos))
+        finally
+            System.Buffers.ArrayPool<byte>.Shared.Return buffer
 
     /// 行をrunへ順に書き出す本体。
     [<TailCall>]
@@ -185,19 +188,24 @@ module internal SpillRun =
     let writeChunk (dir: string option) (stamp: string) (serial: int) (rows: Row array) =
         let path = runPath dir stamp serial
 
-        openSink path
+        let bufferSize =
+            if rows.Length <= 1 then 512
+            elif rows.Length <= 16 then PartitionBufferSize
+            else BufferSize
+
+        openSinkWithBuffer bufferSize path
         >>= fun sink ->
             match writeAllRows rows 0 sink with
-            | Error e ->
-                closeSink sink
-                unlink path
-                err e
             | Ok() ->
                 match closeSinkResult sink with
                 | Ok() -> ret path
                 | Error e ->
                     unlink path
                     err e
+            | Error e ->
+                closeSink sink
+                unlink path
+                err e
 
     /// 整列した行の先頭だけをrunファイルへ書き出す。
     let writeRun
@@ -222,19 +230,19 @@ module internal SpillRun =
     [<TailCall>]
     let rec private readRunVarint (shift: int) (acc: uint64) (s: System.IO.Stream) (lead: byte) =
         if shift > 63 then
-            err (DbError.corruption "Spill: varintが長すぎます")
+            DbError.corruption "Spill: varintが長すぎます" |> err
         elif lead &&& 0x80uy <> 0uy then
             if shift >= 63 then
-                err (DbError.corruption "Spill: varintが長すぎます")
+                DbError.corruption "Spill: varintが長すぎます" |> err
             else
                 let next = s.ReadByte()
 
                 if next < 0 then
-                    err (DbError.corruption "Spill: runファイルが途中で終わりました")
+                    DbError.corruption "Spill: runファイルが途中で終わりました" |> err
                 else
                     readRunVarint (shift + 7) (acc ||| (uint64 (lead &&& 0x7Fuy) <<< shift)) s (byte next)
         elif shift = 63 && lead &&& 0x7Fuy > 1uy then
-            err (DbError.corruption "Spill: varintが長すぎます")
+            DbError.corruption "Spill: varintが長すぎます" |> err
         else
             ret (acc ||| (uint64 (lead &&& 0x7Fuy) <<< shift))
 
@@ -245,19 +253,14 @@ module internal SpillRun =
     [<TailCall>]
     let rec private fillRunBuffer (s: System.IO.Stream) (buffer: byte array) (n: int) (pos: int) =
         if pos >= n then
-            ret buffer
+            ret ()
         else
             let got = s.Read(buffer, pos, n - pos)
 
             if got <= 0 then
-                err (DbError.corruption "Spill: runファイルが途中で終わりました")
+                DbError.corruption "Spill: runファイルが途中で終わりました" |> err
             else
                 fillRunBuffer s buffer n (pos + got)
-
-    /// ストリームからちょうどnバイト読む。
-    let private readExactly (s: System.IO.Stream) (n: int) =
-        let buffer = Array.zeroCreate<byte> n
-        fillRunBuffer s buffer n 0
 
     /// 行の長さが妥当か（Int32範囲内・ファイル残量内）。
     let private validRowLength (s: System.IO.Stream) (len: uint64) =
@@ -265,13 +268,23 @@ module internal SpillRun =
         && not (s.CanSeek && len > uint64 (max 0L (s.Length - s.Position)))
 
     /// 長さだけ読んで行の値を復号する。
+    /// 読み込みバッファは毎回確保せずプールから借りる。
     let private decodeRowAt (s: System.IO.Stream) (len: uint64) =
         if not (validRowLength s len) then
-            err (DbError.corruption "Spill: 行の長さが異常です")
+            DbError.corruption "Spill: 行の長さが異常です" |> err
         else
-            readExactly s (int len)
-            >>= (Cursor.create >> ValueCodec.readValuesSparse)
-            >>= fun (values, _) -> ret (Some values)
+            let n = int len
+            let buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(max 1 n)
+
+            try
+                match fillRunBuffer s buffer n 0 with
+                | Ok() ->
+                    match ValueCodec.readValuesSparse (Cursor.ofRange buffer 0 n) with
+                    | Ok(values, _) -> ret (Some values)
+                    | Error e -> err e
+                | Error e -> err e
+            finally
+                System.Buffers.ArrayPool<byte>.Shared.Return buffer
 
     /// 1行読む。
     /// Noneは終端。
@@ -290,22 +303,37 @@ module internal SpillRun =
     /// 読み込み口を閉じる。
     let closeSource (src: Source) = (src :> System.IDisposable).Dispose()
 
-    /// runファイルを開いて読み込み口を作る。
-    let private openSource (path: string) =
+    /// 指定バッファサイズでrunファイルを開いて読み込み口を作る。
+    let private openSourceWithBuffer (bufferSize: int) (path: string) =
         protect (fun () ->
-            let fs = System.IO.File.OpenRead path
-            new Source(new System.IO.BufferedStream(fs, BufferSize) :> System.IO.Stream))
+            let actualBufferSize =
+                try
+                    let fileLength = System.IO.FileInfo(path).Length
+                    int (max 256L (min (int64 bufferSize) fileLength))
+                with _ ->
+                    bufferSize
+
+            let fs =
+                new System.IO.FileStream(
+                    path,
+                    System.IO.FileMode.Open,
+                    System.IO.FileAccess.Read,
+                    System.IO.FileShare.Read,
+                    1
+                )
+
+            new Source(new System.IO.BufferedStream(fs, actualBufferSize) :> System.IO.Stream))
 
     /// runファイルを開いて先頭1行を読む。
     let openRun (path: string) =
-        openSource path
+        openSourceWithBuffer BufferSize path
         >>= fun src ->
             match readRow src with
+            | Ok head -> ret { Path = path; Src = src; Head = head }
             | Error e ->
                 closeSource src
                 unlink path
                 err e
-            | Ok head -> ret { Path = path; Src = src; Head = head }
 
     /// runを閉じてファイルを消す（尽きた・破棄するとき）。
     /// ストリームを閉じずにファイルだけ消すとハンドルが洩れるので、必ず一緒に閉じる。
@@ -340,24 +368,18 @@ module internal SpillRun =
 
         if deleteRun then closeRun st else closeSource st.Src
 
-    /// キーからパーティション番号を決める。
-    let private partitionOf (count: int) (key: byte array) =
-        if count <= 1 then
-            0
-        else
-            int (Hashing.hashBytes key % uint64 count)
-
     /// 退避キーからパーティション番号を決める。
     /// 再分割では `salt` を混ぜて分け方を変える（同じキー分布で同じ分割に戻らないようにする）。
     /// 呼び出し側と再分割で同じ式を使うため、ここに一本化する。
     let partitionOfKey (salt: uint64) (key: byte array) =
-        partitionOf Partitions (System.BitConverter.GetBytes(Hashing.hashBytes key ^^^ salt))
+        int (Hashing.hashUInt64LE (Hashing.hashBytes key ^^^ salt) % uint64 Partitions)
 
     /// N本のパーティションへ行を振り分けて書き出す。
     /// 書き込み口は構築時にすべて開く（本数は固定なのでfdは有界）。
     [<Sealed>]
     type internal PartitionWriter internal (sinks: Sink array, paths: string array) =
         let bytes = Array.zeroCreate<int64> sinks.Length
+        let counts = Array.zeroCreate<int> sinks.Length
 
         /// パーティションのパスの並び。
         member _.Paths = paths
@@ -365,17 +387,24 @@ module internal SpillRun =
         /// 各パーティションへ書き出した行の管理メモリ概算バイト数。
         member _.BytesWritten = bytes
 
+        /// 各パーティションへ書き出した行数。
+        member _.Counts = counts
+
         /// 指定したパーティションへ1行追記する。
         member _.Write(index: int, row: Row) =
             if index < 0 || index >= sinks.Length then
                 DbError.internalError "Spill: パーティション番号が範囲外です" |> err
             else
-                writeRow row sinks.[index]
-                |> Result.map (fun () ->
+                match writeRow row sinks.[index] with
+                | Ok() ->
                     bytes.[index] <-
                         bytes.[index]
                         + int64 (ValueCodec.managedRowBytes row)
-                        + ValueCodec.RowOverheadBytes)
+                        + ValueCodec.RowOverheadBytes
+
+                    counts.[index] <- counts.[index] + 1
+                    OkUnit
+                | Error e -> err e
 
         /// すべて閉じる（成功経路用。失敗はResultで返す）。
         member _.Close() = closeSinksResult sinks
@@ -401,17 +430,17 @@ module internal SpillRun =
         else
             let path = runPath dir stamp (serial + i)
 
-            match openSink path with
+            match openSinkWithBuffer PartitionBufferSize path with
+            | Ok sink -> openPartitionsLoop dir stamp serial count (i + 1) (sink :: sinks) (path :: paths)
             | Error e ->
                 closeSinks sinks
                 forget paths
                 err e
-            | Ok sink -> openPartitionsLoop dir stamp serial count (i + 1) (sink :: sinks) (path :: paths)
 
     /// パーティション書き込みの口を開く。
     let openPartitions (dir: string option) (stamp: string) (serial: int) (count: int) =
         if count <= 0 then
-            err (DbError.internalError "Spill: パーティション数が0以下です")
+            DbError.internalError "Spill: パーティション数が0以下です" |> err
         else
             openPartitionsLoop dir stamp serial count 0 [] []
 
@@ -424,18 +453,18 @@ module internal SpillRun =
             ret acc
         | Some row ->
             match step acc row with
-            | Error e ->
-                closeSource st.Src
-                err e
             | Ok next ->
                 match readRow st.Src with
-                | Error e ->
-                    closeSource st.Src
-                    err e
+                | Ok(Some head) -> foldRunKeepLoop step next { st with Head = Some head }
                 | Ok None ->
                     closeSource st.Src
                     ret next
-                | Ok(Some head) -> foldRunKeepLoop step next { st with Head = Some head }
+                | Error e ->
+                    closeSource st.Src
+                    err e
+            | Error e ->
+                closeSource st.Src
+                err e
 
     /// 1本のrunを先頭から読み、行ごとに `step` を適用する。
     /// 終端・エラーで閉じるが、ファイルは消さない（分割し直すときに使う）。
@@ -458,7 +487,7 @@ module internal SpillRun =
             unlink path
 
             writer.Paths
-            |> Array.mapi (fun i p -> p, writer.BytesWritten.[i])
+            |> Array.mapi (fun i p -> p, writer.Counts.[i], writer.BytesWritten.[i])
             |> Array.toList
             |> ret
         | Error e ->
@@ -480,16 +509,16 @@ module internal SpillRun =
         (path: string)
         =
         match openPartitions dir stamp serial count with
-        | Error e ->
-            unlink path
-            err e
         | Ok writer ->
             match foldRunKeep path () (fun () -> writeToPartition writer keyOf salt) with
+            | Ok() -> finishRepartition writer path
             | Error e ->
                 writer.Abandon()
                 unlink path
                 err e
-            | Ok() -> finishRepartition writer path
+        | Error e ->
+            unlink path
+            err e
 
     /// 1本のrunをScanScopeに登録する（早期終了・エラー時に削除する）。
     let registerRun (scope: ScanScope option) (path: string) =

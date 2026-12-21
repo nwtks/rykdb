@@ -48,6 +48,19 @@ module internal Hashing =
     let hashBytes (bs: byte array) =
         Array.fold (fun h b -> (h ^^^ uint64 b) * FnvPrime) FnvOffsetBasis bs
 
+    /// 8バイトのリトルエンディアン固定値のFNV-1aハッシュ。
+    /// `hashBytes (BitConverter.GetBytes v)` 相当を配列を作らずに計算する。
+    [<TailCall>]
+    let rec private hashUInt64LELoop (i: int) (h: uint64) (v: uint64) =
+        if i >= 8 then
+            h
+        else
+            let b = v >>> 8 * i &&& 0xFFUL
+            hashUInt64LELoop (i + 1) ((h ^^^ b) * FnvPrime) v
+
+    /// 8バイトのリトルエンディアン固定値のFNV-1aハッシュ。
+    let hashUInt64LE (v: uint64) = hashUInt64LELoop 0 FnvOffsetBasis v
+
     // ---- CRC32C（Castagnoli）----
     // 生成多項式の反射表現は0x82F63B78。
     // WALのフレーム、MANIFESTのレコード、SSTableのブロック / メタデータ / Footerの破損検出に使う
