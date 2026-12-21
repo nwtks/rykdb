@@ -74,27 +74,40 @@ module internal RowStoreScan =
         let key = Array.sub entryKey prefix.Length (entryKey.Length - prefix.Length)
         SstEntry.withKey key e
 
+    /// 接頭辞走査の状態を閉じる。
+    let private scanWithinPrefixClose (state: byte array * SstScan) = SstScan.dispose (snd state)
+
+    /// 接頭辞走査の状態を閉じる（obj版）。
+    let private scanWithinPrefixCloseObj (state: obj) =
+        scanWithinPrefixClose (unbox<byte array * SstScan> state)
+
     /// 接頭辞の境界で走査を止め、キーから接頭辞を外す1ステップ。
-    let rec private scanWithinPrefixLoop (prefix: byte array) (current: SstScan) =
-        match SstScan.next current with
+    /// 状態は (接頭辞, 続きの走査) の組にし、行ごとにクロージャを作らない。
+    let rec private scanWithinPrefixStep (state: byte array * SstScan) =
+        let prefix = fst state
+
+        match SstScan.next (snd state) with
         | Ok None -> ret None
         | Ok(Some(e, rest)) ->
             if not (entryWithinPrefixOf prefix e) then
                 SstScan.dispose rest
                 ret None
             else
+                // step/closeはモジュールレベルの関数をそのまま渡す（行ごとのアダプタクロージャを作らない）。
                 Some(
                     logicalEntryOf prefix e,
-                    SstScan.ofStepWithClose (fun () -> scanWithinPrefixLoop prefix rest) (fun () ->
-                        SstScan.dispose rest)
+                    SstScan.ofObjState (box (prefix, rest)) scanWithinPrefixStepObj scanWithinPrefixCloseObj
                 )
                 |> ret
         | Error e -> err e
 
+    and [<TailCall>] private scanWithinPrefixStepObj (state: obj) =
+        scanWithinPrefixStep (unbox<byte array * SstScan> state)
+
     /// 接頭辞の境界で走査を止め、返すキーから接頭辞を外す。
     /// 途中で捨てられても下流の走査（SSTableのファイルハンドル）を閉じられるようにする。
     let private scanWithinPrefix (prefix: byte array) (scan: SstScan) =
-        SstScan.ofStepWithClose (fun () -> scanWithinPrefixLoop prefix scan) (fun () -> SstScan.dispose scan)
+        SstScan.ofObjState (box (prefix, scan)) scanWithinPrefixStepObj scanWithinPrefixCloseObj
 
     /// acquireSnapshotのleaseを、走査のDisposeまで保持する。
     /// Sessionのread leaseより長く走査を保持してもcompactionにファイルを消されない。

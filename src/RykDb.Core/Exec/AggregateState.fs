@@ -142,18 +142,21 @@ module internal AggregateState =
         (seenKey: SqlValue option)
         (value: SqlValue option)
         =
-        let newSeen, newSeenCount = aggSeenUpdatedOf acc distinct seenKey value
-
-        let updated =
-            { acc with
-                Seen = newSeen
-                SeenCount = newSeenCount
-            }
-
-        if distinct && int64 newSeenCount > aggSeenLimitOf budget then
-            aggSpillSeen budget updated
+        if not distinct then
+            DbOk acc
         else
-            DbOk updated
+            let newSeen, newSeenCount = aggSeenUpdatedOf acc distinct seenKey value
+
+            let updated =
+                { acc with
+                    Seen = newSeen
+                    SeenCount = newSeenCount
+                }
+
+            if int64 newSeenCount > aggSeenLimitOf budget then
+                aggSpillSeen budget updated
+            else
+                DbOk updated
 
     /// 集約に数える値（`*` はNULL 1個、NULLは数えない）。
     let private aggCountedValue (isStar: bool) (value: SqlValue option) =
@@ -259,19 +262,25 @@ module internal AggregateState =
 
     /// 集約1項目のアキュムレータ更新（DISTINCT判定と退避を含む）。
     let private aggAddAcc (budget: MemoryBudget) (acc: Acc) (value: SqlValue option) (isStar: bool) (distinct: bool) =
-        let seenKey = aggSeenKeyOf value
-
-        if aggAlreadySeenOf acc distinct seenKey then
-            DbOk acc
+        if isStar && not distinct then
+            DbOk { acc with Count = acc.Count + 1L }
         else
-            match aggUpdateSeen budget acc distinct seenKey value with
-            | DbErr e -> DbErr e
-            | DbOk a ->
-                match aggCountedValue isStar value with
-                | None -> DbOk a
-                | Some v ->
-                    let bump = { a with Count = a.Count + 1L }
-                    aggAddValue a bump v a.Seen
+            let seenKey = aggSeenKeyOf value
+
+            if aggAlreadySeenOf acc distinct seenKey then
+                DbOk acc
+            else
+                match aggUpdateSeen budget acc distinct seenKey value with
+                | DbErr e -> DbErr e
+                | DbOk a ->
+                    match aggCountedValue isStar value with
+                    | None -> DbOk a
+                    | Some v ->
+                        let bump = { a with Count = a.Count + 1L }
+
+                        match a.Kind with
+                        | AggFunc.Count -> DbOk bump
+                        | _ -> aggAddValue a bump v a.Seen
 
     /// 集約引数を評価して1項目を更新する。
     let private aggAdd
@@ -317,7 +326,12 @@ module internal AggregateState =
         (bucket: Acc list)
         (row: Row)
         =
-        aggAddStep aggs resolve budget row aggs bucket []
+        match aggs, bucket with
+        | [ (_, star, distinct, arg) ], [ acc ] ->
+            match aggAdd resolve budget star distinct arg acc row with
+            | DbErr e -> DbErr e
+            | DbOk next -> DbOk [ next ]
+        | _ -> aggAddStep aggs resolve budget row aggs bucket []
 
     /// アキュムレータをSQL値へ変換する。
     let aggFinishAcc (acc: Acc) =

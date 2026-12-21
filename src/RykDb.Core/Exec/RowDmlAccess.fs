@@ -95,25 +95,23 @@ module internal RowDmlAccess =
     /// txnスロットの行をマスクして返す。
     let maskedSlotRowOf (mask: Mask) (slot: Row option) = slot |> Option.map (Row.maskRow mask)
 
-    /// 幅ぶんのUnloaded行を作る。
-    let private unloadedRowOf (width: int) = Array.create width SqlValue.Unloaded
-
     /// 走査行の幅を検証して列配列にする。
-    let private rowOfFixedWidth (width: int) (row: Row) =
+    /// 空の行（列が不要な走査）は走査単位で共有する `unloadedRow` を使う。
+    let private rowOfFixedWidth (unloadedRow: Row) (width: int) (row: Row) =
         if row.Length = width then
             Ok row
         elif row.Length = 0 then
-            Ok(unloadedRowOf width)
+            Ok unloadedRow
         else
             err (DbError.internalError (sprintf "行の幅が列数と一致しません（%d列、%d値）" width row.Length))
 
     /// 走査から1行ずつOpを組み立てる（emit側）。
     [<TailCall>]
-    let rec private opOfScanEmit (width: int) (take: SstEntry -> bool) (scan: SstScan) =
-        Op.compute (fun () -> opOfScanPull width take scan)
+    let rec private opOfScanEmit (width: int) (unloadedRow: Row) (take: SstEntry -> bool) (scan: SstScan) =
+        Op.compute (fun () -> opOfScanPull width unloadedRow take scan)
 
     /// 走査の1ステップを進め、不要な行はスキップする（pull側）。
-    and private opOfScanPull (width: int) (take: SstEntry -> bool) (current: SstScan) =
+    and private opOfScanPull (width: int) (unloadedRow: Row) (take: SstEntry -> bool) (current: SstScan) =
         match SstScan.next current with
         | Error e ->
             SstScan.dispose current
@@ -126,12 +124,12 @@ module internal RowDmlAccess =
             else
                 match SstEntry.value e with
                 | Some row ->
-                    match rowOfFixedWidth width row with
-                    | Ok values -> OpStep.OpRow(values, opOfScanEmit width take rest)
+                    match rowOfFixedWidth unloadedRow width row with
+                    | Ok values -> OpStep.OpRow(values, opOfScanEmit width unloadedRow take rest)
                     | Error e ->
                         SstScan.dispose rest
                         OpStep.OpError e
-                | None -> opOfScanPull width take rest
+                | None -> opOfScanPull width unloadedRow take rest
 
     /// `SstScan` を `Op` に変換する。
     /// `take` がfalseになった時点で走査を打ち切る（キー昇順なので範囲の上限に使える）。
@@ -139,8 +137,11 @@ module internal RowDmlAccess =
     /// engineの走査はtombstoneを返さない契約（`StorageEngine.scanAtWith` が除外する。
     /// 回帰: `StorageEngine: 走査とポイント検索はtombstoneを返さない`）。
     /// 防御として `Value = None` は読み飛ばし、想定外の行幅は `InternalError` にする。
+    /// 列が不要な走査の空行は、行ごとに配列を作らずこの走査で共有する読み取り専用の配列を返す。
     /// </remarks>
-    let opOfScan (width: int) (take: SstEntry -> bool) (scan: SstScan) = opOfScanEmit width take scan
+    let opOfScan (width: int) (take: SstEntry -> bool) (scan: SstScan) =
+        let unloadedRow = Array.create width SqlValue.Unloaded
+        opOfScanEmit width unloadedRow take scan
 
     /// 削除スロットの件数。
     let private deletionCountOf =

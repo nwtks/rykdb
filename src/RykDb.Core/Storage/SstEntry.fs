@@ -136,75 +136,100 @@ module internal SstEntry =
     let private readSeqNo = readSeqNoLoop 0 0UL
 
     /// エントリのヘッダ（SeqNoと削除タグ）を読む。
-    let private decodeHeader (c: Cursor) =
+    /// 失敗も含めて構造体で返し、行ごとの `Result` 確保を避ける。
+    [<Struct; NoEquality; NoComparison>]
+    type private Header =
+        | HeaderOk of SeqNo * byte * Cursor
+        | HeaderError of DbError
+
+    /// エントリのヘッダ（SeqNoと削除タグ）を読む。
+    let private headerOf (c: Cursor) =
         match readSeqNo c with
-        | ValueNone -> DbError.corruption "Sstable: SeqNoのvarintが不正です" |> err
-        | ValueSome struct (seqNo, c) ->
-            if Cursor.pos c >= Cursor.endPos c then
-                DbError.corruption "Sstable: 値タグがありません" |> err
+        | ValueNone -> DbError.corruption "Sstable: SeqNoのvarintが不正です" |> HeaderError
+        | ValueSome struct (seqNo, afterSeq) ->
+            if Cursor.pos afterSeq >= Cursor.endPos afterSeq then
+                DbError.corruption "Sstable: 値タグがありません" |> HeaderError
             else
-                let tag = (Cursor.data c).[Cursor.pos c]
-                ret (seqNo, tag, Cursor.advance 1 c)
+                let tag = (Cursor.data afterSeq).[Cursor.pos afterSeq]
+                HeaderOk(seqNo, tag, Cursor.advance 1 afterSeq)
+
+    /// 不正な長さの切り出しエラー。
+    let private sliceError (length: int) (c: Cursor) =
+        sprintf "Cursor: %dバイトを切り出せません（残り%dバイト）" length (Cursor.remaining c)
+        |> DbError.corruption
+        |> err
 
     /// 削除タグと値本体を復号する。
-    let private decodePayload (seqNo: SeqNo) (tag: byte) (c: Cursor) =
-        result {
-            let! values, _ = ValueCodec.readValues c
-
+    let private decodePayload (tag: byte) (payload: Cursor) =
+        match ValueCodec.readValues payload with
+        | Ok(values, _) ->
             if tag = SstValueTag.Tombstone then
-                return seqNo, None
+                ret None
             elif tag = SstValueTag.Value then
-                return seqNo, Some values
+                ret (Some values)
             else
-                return! sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
-        }
+                sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
+        | Error e -> err e
+
+    /// 列が必要ない走査で共有する空の値（`Some Array.empty`）。
+    /// 行ごとに `Some` を作らない。
+    let emptyValueOption = Some Array.empty<SqlValue>
 
     /// 値部分をカーソルから直接復元する。
     /// `length` バイトを消費した次のカーソルも返す。
     /// 値の一時配列を作らずにブロックを読み進められる。
     let decodeValueAt (length: int) (c: Cursor) =
-        Cursor.splitAt length c
-        >>= fun (value, rest) ->
-            decodeHeader value
-            >>= fun (seqNo, tag, payload) -> decodePayload seqNo tag payload
-            |> Result.map (fun (seqNo, decoded) -> seqNo, decoded, rest)
+        match Cursor.trySliceAt length c with
+        | ValueNone -> sliceError length c
+        | ValueSome struct (value, rest) ->
+            match headerOf value with
+            | HeaderError e -> err e
+            | HeaderOk(seqNo, tag, payload) ->
+                match decodePayload tag payload with
+                | Ok decoded -> ret (seqNo, decoded, rest)
+                | Error e -> err e
 
     /// 値を復号せず、削除タグだけ見て空の行を返す。
     /// 列が1つも不要なクエリ（COUNT(*) など）用。
     /// `length` バイトを消費した次のカーソルも返す。
     let decodeSkippedValueAt (length: int) (c: Cursor) =
-        Cursor.splitAt length c
-        >>= fun (value, rest) ->
-            decodeHeader value
-            >>= function
-                | seqNo, SstValueTag.Tombstone, _ -> ret (seqNo, None, rest)
-                | seqNo, SstValueTag.Value, _ -> ret (seqNo, Some Array.empty<SqlValue>, rest)
-                | _, tag, _ -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
+        match Cursor.trySliceAt length c with
+        | ValueNone -> sliceError length c
+        | ValueSome struct (value, rest) ->
+            match headerOf value with
+            | HeaderError e -> err e
+            | HeaderOk(seqNo, SstValueTag.Tombstone, _) -> ret (seqNo, None, rest)
+            | HeaderOk(seqNo, SstValueTag.Value, _) -> ret (seqNo, emptyValueOption, rest)
+            | HeaderOk(_, tag, _) -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
 
     /// 列マスクに従って値を復号する。
     /// `mask` がfalseの列は `SqlValue.Unloaded` を置き、値本体を読み飛ばす。
     /// `keepsNothing` は「どの列も必要ない」の事前計算（行ごとにforallしない）。
     let decodeMaskedValueAt (mask: Mask) (keepsNothing: bool) (length: int) (c: Cursor) =
-        Cursor.splitAt length c
-        >>= fun (value, rest) ->
-            decodeHeader value
-            >>= function
-                | seqNo, SstValueTag.Tombstone, _ -> ret (seqNo, None, rest)
-                | seqNo, SstValueTag.Value, payload ->
-                    if keepsNothing then
-                        ret (seqNo, Some(Array.create mask.Length SqlValue.Unloaded), rest)
-                    else
-                        ValueCodec.readValuesMasked mask payload
-                        |> Result.map (fun (values, _) -> seqNo, Some values, rest)
-                | _, tag, _ -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
+        match Cursor.trySliceAt length c with
+        | ValueNone -> sliceError length c
+        | ValueSome struct (value, rest) ->
+            match headerOf value with
+            | HeaderError e -> err e
+            | HeaderOk(seqNo, SstValueTag.Tombstone, _) -> ret (seqNo, None, rest)
+            | HeaderOk(seqNo, SstValueTag.Value, payload) ->
+                if keepsNothing then
+                    ret (seqNo, Some(Array.create mask.Length SqlValue.Unloaded), rest)
+                else
+                    match ValueCodec.readValuesMasked mask payload with
+                    | Ok(values, _) -> ret (seqNo, Some values, rest)
+                    | Error e -> err e
+            | HeaderOk(_, tag, _) -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
 
     /// 符号化された値の位置を返す（復号しない）。
     /// `length` バイトを消費した次のカーソルも返す。
     let decodeRawValueAt (length: int) (c: Cursor) =
-        Cursor.splitAt length c
-        >>= fun (value, rest) ->
-            decodeHeader value
-            >>= fun (seqNo, tag, payload) ->
+        match Cursor.trySliceAt length c with
+        | ValueNone -> sliceError length c
+        | ValueSome struct (value, rest) ->
+            match headerOf value with
+            | HeaderError e -> err e
+            | HeaderOk(seqNo, tag, payload) ->
                 if tag <> SstValueTag.Tombstone && tag <> SstValueTag.Value then
                     sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
                 else

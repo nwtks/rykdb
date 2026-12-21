@@ -24,6 +24,7 @@ module internal SstScan =
             SstScan
 
     val ofState<'s> : 's -> ('s -> Result<(SstEntry * SstScan) option, DbError>) -> ('s -> unit) -> SstScan
+    val ofObjState: obj -> (obj -> Result<(SstEntry * SstScan) option, DbError>) -> (obj -> unit) -> SstScan
     val next: SstScan -> Result<(SstEntry * SstScan) option, DbError>
     val dispose: SstScan -> unit
     val withResource: System.IDisposable -> SstScan -> SstScan

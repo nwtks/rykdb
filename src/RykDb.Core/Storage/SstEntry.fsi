@@ -6,6 +6,17 @@
 namespace RykDb.Core
 
 
+/// SSTableブロック内の値タグ。
+module internal SstValueTag =
+    [<Literal>]
+    val Tombstone: byte = 0uy
+
+    [<Literal>]
+    val Value: byte = 1uy
+
+    [<Literal>]
+    val TagBytes: int = 1
+
 /// ブロック内の符号化された値の位置（削除タグ + 値本体）。
 type internal RawSstValue
 
@@ -23,6 +34,7 @@ module internal SstEntry =
     val isDelete: SstEntry -> bool
     val encodedValueLength: SstEntry -> int
     val writeValueTo: byte array -> int -> SstEntry -> Result<int, DbError>
+    val emptyValueOption: SqlValue array option
     val decodeValueAt: int -> Cursor -> Result<SeqNo * SqlValue array option * Cursor, DbError>
     val decodeSkippedValueAt: int -> Cursor -> Result<SeqNo * SqlValue array option * Cursor, DbError>
     val decodeMaskedValueAt: Mask -> bool -> int -> Cursor -> Result<SeqNo * SqlValue array option * Cursor, DbError>

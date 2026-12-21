@@ -67,6 +67,11 @@ module internal SstScan =
     let ofState<'s> (state: 's) (step: 's -> Result<(SstEntry * SstScan) option, DbError>) (close: 's -> unit) =
         StateScan(box state, (fun o -> step (unbox<'s> o)), (fun o -> close (unbox<'s> o)))
 
+    /// `obj` 状態のまま渡す走査。
+    /// 呼び出し側が型変換を関数内に閉じ込めることで、行ごとのアダプタクロージャを避ける。
+    let ofObjState (state: obj) (step: obj -> Result<(SstEntry * SstScan) option, DbError>) (close: obj -> unit) =
+        StateScan(state, step, close)
+
     /// filter走査を作る。
     let private ofFilter (predicate: SstEntry -> bool) (scan: SstScan) = FilterScan(scan, [ predicate ])
 
@@ -133,9 +138,12 @@ module internal SstScan =
         | Ok None ->
             releaseScope scope
             ret None
-        | Ok(Some(e, rest)) ->
+        | Ok(Some(e, rest)) as result ->
             match filters with
-            | [] -> finishScoped e scope rest
+            | [] ->
+                match scope with
+                | None -> result
+                | Some _ -> finishScoped e scope rest
             | _ ->
                 if allPass filters e then
                     finishScoped e scope (FilterScan(rest, filters))
@@ -331,8 +339,12 @@ module internal SstMerge =
 
     /// 2つの左偏ヒープを合成する。
     let private mergeHeaps (descending: bool) (first: MergeNode) (second: MergeNode) =
-        let picked, rest = descendMerge descending [] first second
-        List.fold (fun acc (head, left) -> node head left acc) rest picked
+        match first, second with
+        | MergeEmpty, heap
+        | heap, MergeEmpty -> heap
+        | _ ->
+            let picked, rest = descendMerge descending [] first second
+            List.fold (fun acc (head, left) -> node head left acc) rest picked
 
     /// 2つのマージヒープを統合する。
     let private unionHeaps (SstMerge(descending, a)) (SstMerge(_, b)) =

@@ -205,65 +205,159 @@ module internal SstBlock =
             else
                 searchBlock startKey lo mid partial
 
-    /// ブロックエントリのヘッダを読む（接頭辞長・キー末尾長・値長）。
-    let private readBlockEntryHeader (c: Cursor) (prev: byte array) =
-        result {
-            let! shared, c = Reader.readVarint c
+    /// ブロック内の可変長整数を読む（読み取り位置だけを返す）。
+    /// 行ごとに `Cursor` の `Result` を作らないための専用パーサ。
+    [<TailCall>]
+    let rec private varintAt (data: byte array) (shift: int) (acc: uint64) (pos: int) (endPos: int) =
+        if shift > 63 || pos >= endPos then
+            ValueNone
+        else
+            let b = data.[pos]
+            let payload = b &&& 0x7Fuy
 
-            if shared > uint64 prev.Length then
-                return! DbError.corruption "Sstable: 接頭辞長が直前のキーを超えています" |> err
+            if shift = 63 && payload > 1uy then
+                ValueNone
+            else
+                let acc = acc ||| (uint64 payload <<< shift)
 
-            let! nonShared, c = Reader.readVarint c
+                if b &&& 0x80uy <> 0uy then
+                    varintAt data (shift + 7) acc (pos + 1) endPos
+                else
+                    ValueSome struct (acc, pos + 1)
 
-            if nonShared > uint64 System.Int32.MaxValue then
-                return! DbError.corruption "Sstable: キー長が不正です" |> err
+    /// 1エントリ復号の結果（割当なしで返す）。
+    [<Struct; NoEquality; NoComparison>]
+    type private BlockEntryStep =
+        | BlockEntry of int * SstEntry * byte array
+        | BlockEntryError of DbError
 
-            let sharedLength = int shared
-            let tailLength = int nonShared
-
-            if tailLength > System.Int32.MaxValue - sharedLength then
-                return! DbError.corruption "Sstable: キー長が不正です" |> err
-
-            let! valueLen, c = Reader.readVarint c
-
-            if valueLen > uint64 System.Int32.MaxValue then
-                return! DbError.corruption "Sstable: 値長が不正です" |> err
-
-            return c, sharedLength, tailLength, int valueLen
-        }
-
-    /// 値の扱いを mode に従って復号する。
-    let private decodeValueByMode (mode: ValueMode) (key: byte array) (valueLen: int) (c: Cursor) =
+    /// 値の扱いを mode に従って復号し、SstEntryを作る。
+    let private decodeEntryValue
+        (mode: ValueMode)
+        (data: byte array)
+        (valuePos: int)
+        (valueLen: int)
+        (key: byte array)
+        =
         match mode with
+        | SkipValues
+        | MaskValues(_, true) ->
+            let valueEnd = valuePos + valueLen
+
+            match varintAt data 0 0UL valuePos valueEnd with
+            | ValueNone -> DbError.corruption "Sstable: SeqNoのvarintが不正です" |> BlockEntryError
+            | ValueSome struct (seqNo, tagPos) ->
+                if tagPos >= valueEnd then
+                    DbError.corruption "Sstable: 値タグがありません" |> BlockEntryError
+                else
+                    match data.[tagPos] with
+                    | SstValueTag.Tombstone -> BlockEntry(valuePos + valueLen, SstEntry.make key seqNo None, key)
+                    | SstValueTag.Value ->
+                        BlockEntry(valuePos + valueLen, SstEntry.make key seqNo SstEntry.emptyValueOption, key)
+                    | tag -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> BlockEntryError
         | DecodeValues ->
-            SstEntry.decodeValueAt valueLen c
-            |> Result.map (fun (seqNo, value, c) -> c, SstEntry.make key seqNo value)
+            let c = Cursor.ofRange data valuePos valueLen
+
+            match SstEntry.decodeValueAt valueLen c with
+            | Ok(seqNo, value, _) -> BlockEntry(valuePos + valueLen, SstEntry.make key seqNo value, key)
+            | Error e -> BlockEntryError e
         | RawValues ->
-            SstEntry.decodeRawValueAt valueLen c
-            |> Result.map (fun (seqNo, raw, c) -> c, SstEntry.makeRaw key seqNo raw)
-        | SkipValues ->
-            SstEntry.decodeSkippedValueAt valueLen c
-            |> Result.map (fun (seqNo, value, c) -> c, SstEntry.make key seqNo value)
-        | MaskValues(mask, keepsNothing) ->
-            SstEntry.decodeMaskedValueAt mask keepsNothing valueLen c
-            |> Result.map (fun (seqNo, value, c) -> c, SstEntry.make key seqNo value)
+            let c = Cursor.ofRange data valuePos valueLen
+
+            match SstEntry.decodeRawValueAt valueLen c with
+            | Ok(seqNo, raw, _) -> BlockEntry(valuePos + valueLen, SstEntry.makeRaw key seqNo raw, key)
+            | Error e -> BlockEntryError e
+        | MaskValues(mask, false) ->
+            let c = Cursor.ofRange data valuePos valueLen
+
+            match SstEntry.decodeMaskedValueAt mask false valueLen c with
+            | Ok(seqNo, value, _) -> BlockEntry(valuePos + valueLen, SstEntry.make key seqNo value, key)
+            | Error e -> BlockEntryError e
 
     /// ブロック内の1エントリを復号する（値の扱いはmodeで決める）。
-    let private decodeBlockEntry (mode: ValueMode) (c: Cursor) (prev: byte array) =
-        result {
-            let! c, sharedLength, tailLength, valueLen = readBlockEntryHeader c prev
-            let key = Array.zeroCreate<byte>(sharedLength + tailLength)
-            Array.blit prev 0 key 0 sharedLength
-
-            return!
-                Reader.copyBytesInto key sharedLength tailLength c
-                >>= fun c ->
-                    if Bytes.compare prev key > 0 then
-                        DbError.corruption "Sstable: ブロック内のキーが昇順ではありません" |> err
+    /// 行ごとの `Result` / `Cursor` の生成を避け、配列の位置で直接読む。
+    let private decodeBlockEntryAt
+        (mode: ValueMode)
+        (data: byte array)
+        (startPos: int)
+        (endPos: int)
+        (prev: byte array)
+        =
+        match varintAt data 0 0UL startPos endPos with
+        | ValueNone -> DbError.corruption "Sstable: ブロックのvarintが不正です" |> BlockEntryError
+        | ValueSome struct (shared, p1) ->
+            if shared > uint64 prev.Length then
+                DbError.corruption "Sstable: 接頭辞長が直前のキーを超えています" |> BlockEntryError
+            else
+                match varintAt data 0 0UL p1 endPos with
+                | ValueNone -> DbError.corruption "Sstable: ブロックのvarintが不正です" |> BlockEntryError
+                | ValueSome struct (nonShared, p2) ->
+                    if nonShared > uint64 System.Int32.MaxValue then
+                        DbError.corruption "Sstable: キー長が不正です" |> BlockEntryError
                     else
-                        decodeValueByMode mode key valueLen c
-                        |> Result.map (fun (c, entry) -> c, entry, key)
-        }
+                        let sharedLength = int shared
+                        let tailLength = int nonShared
+
+                        if tailLength > System.Int32.MaxValue - sharedLength then
+                            DbError.corruption "Sstable: キー長が不正です" |> BlockEntryError
+                        else
+                            match varintAt data 0 0UL p2 endPos with
+                            | ValueNone -> DbError.corruption "Sstable: ブロックのvarintが不正です" |> BlockEntryError
+                            | ValueSome struct (valueLenRaw, p3) ->
+                                if valueLenRaw > uint64 System.Int32.MaxValue then
+                                    DbError.corruption "Sstable: 値長が不正です" |> BlockEntryError
+                                else
+                                    let valueLen = int valueLenRaw
+
+                                    if tailLength > endPos - p3 then
+                                        sprintf "Reader: %dバイトを読み取れません（残り%d）" tailLength (endPos - p3)
+                                        |> DbError.corruption
+                                        |> BlockEntryError
+                                    else
+                                        let valuePos = p3 + tailLength
+
+                                        if valueLen > endPos - valuePos then
+                                            sprintf "Cursor: %dバイトを切り出せません（残り%dバイト）" valueLen (endPos - valuePos)
+                                            |> DbError.corruption
+                                            |> BlockEntryError
+                                        else
+                                            let key = Array.zeroCreate<byte>(sharedLength + tailLength)
+
+                                            if sharedLength > 0 then
+                                                Array.blit prev 0 key 0 sharedLength
+
+                                            if tailLength > 0 then
+                                                Array.blit data p3 key sharedLength tailLength
+
+                                            if Bytes.compare prev key > 0 then
+                                                DbError.corruption "Sstable: ブロック内のキーが昇順ではありません" |> BlockEntryError
+                                            else
+                                                decodeEntryValue mode data valuePos valueLen key
+
+    /// ブロックの全エントリを配列へ復元する（末尾再帰）。
+    [<TailCall>]
+    let rec private parseBlockEntries
+        (mode: ValueMode)
+        (data: byte array)
+        (endPos: int)
+        (pos: int)
+        (prev: byte array)
+        (items: SstEntry array)
+        (count: int)
+        =
+        if pos >= endPos then
+            if count = items.Length then
+                ret items
+            else
+                ret (Array.sub items 0 count)
+        else
+            match decodeBlockEntryAt mode data pos endPos prev with
+            | BlockEntryError e -> err e
+            | BlockEntry(nextPos, entry, key) ->
+                let items = growItems items count
+                items.[count] <- entry
+                parseBlockEntries mode data endPos nextPos key items (count + 1)
+
 
     /// バッファ内の範囲にある1ブロックをエントリ列へ復元する。
     /// 末尾4バイトのチェックサムを検証する。
@@ -278,8 +372,14 @@ module internal SstBlock =
             if Hashing.checksumRange data payloadStart payloadLen <> stored then
                 DbError.corruption "Sstable: ブロックのチェックサム不一致" |> err
             else
-                Cursor.createSlice data payloadStart payloadLen
-                >>= fun payload -> readItems (decodeBlockEntry mode) payload [||]
+                parseBlockEntries
+                    mode
+                    data
+                    (payloadStart + payloadLen)
+                    payloadStart
+                    [||]
+                    (Array.zeroCreate<SstEntry> 128)
+                    0
 
     /// 解析したブロックが索引のLastKeyと前ブロックの範囲と整合するか。
     let validateParsedBlock (i: int) (partial: SstReadInfo) (entries: SstEntry array) =

@@ -399,16 +399,15 @@ module internal ValueCodec =
 
     /// 値の並びを復号する本体。
     let private readValuesWith (allowUnloaded: bool) (c: Cursor) =
-        result {
-            let! n, c = Reader.readVarint c
-
-            if n > uint64 System.Int32.MaxValue || n > uint64 (Cursor.remaining c) then
-                return! sprintf "ValueCodec: 要素数が大きすぎます(%d)" n |> DbError.corruption |> err
+        match Reader.tryReadVarint c with
+        | ValueNone -> DbError.corruption "Reader: varintが不正です（長すぎるか末尾を超えました）" |> err
+        | ValueSome struct (n, c1) ->
+            if n > uint64 System.Int32.MaxValue || n > uint64 (Cursor.remaining c1) then
+                sprintf "ValueCodec: 要素数が大きすぎます(%d)" n |> DbError.corruption |> err
             else
                 let count = int n
                 let values = Array.zeroCreate<SqlValue> count
-                return! fillReadValues allowUnloaded values count 0 c
-        }
+                fillReadValues allowUnloaded values count 0 c1
 
     /// 値の並びを復号する（`writeValues` の逆）。
     /// `Unloaded` は永続化された行には現れない（スピル専用）。
@@ -417,37 +416,42 @@ module internal ValueCodec =
     /// 値の並びを復号する（スピルの `writeValuesSparse` の逆。`Unloaded` を許す）。
     let readValuesSparse = readValuesWith true
 
-    /// 長さ付きの値を読み飛ばす（マスク復号用）。
-    let private skipLengthPrefixed (c: Cursor) =
-        Reader.readVarint c
-        >>= fun (n, c) ->
-            if n > uint64 System.Int32.MaxValue || n > uint64 (Cursor.remaining c) then
-                DbError.corruption "ValueCodec: 値の長さが不正です" |> err
-            else
-                ret (Cursor.advance (int n) c)
+    /// 固定長の値を読み飛ばす（タグ込み。残りが足りなければ `ValueNone`）。
+    let private skipFixedV (n: int) (c: Cursor) =
+        if n < 0 || Cursor.remaining c < 1 + n then
+            ValueNone
+        else
+            ValueSome(Cursor.advance (1 + n) c)
 
-    /// 固定長の値を読み飛ばす（残りが足りなければCorruptionError）。
-    let private skipFixed (n: int) (c: Cursor) =
-        Cursor.splitAt n c >>= fun (_, rest) -> ret rest
-
-    /// 1値を読み飛ばす（マスク復号用）。
+    /// 1値を読み飛ばす（マスク復号用・割当なし）。
     /// 長さを先に確かめずに `Cursor.advance` すると、切り詰められたブロックを
     /// 黙って読み飛ばしてしまう。
-    let private skipValue (c: Cursor) =
-        Reader.readByte c
-        >>= fun (tag, c) ->
-            match tag with
-            | TagNull -> ret c
-            | TagBool -> skipFixed 1 c
+    let private skipValueV (c: Cursor) =
+        let d = Cursor.data c
+        let p = Cursor.pos c
+
+        if p >= Cursor.endPos c then
+            ValueNone
+        else
+            match d.[p] with
+            | TagNull -> ValueSome(Cursor.advance 1 c)
+            | TagBool -> skipFixedV 1 c
             | TagInt
             | TagReal
             | TagDate
-            | TagTimestamp -> skipFixed 8 c
-            | TagDecimal -> skipFixed 32 c
+            | TagTimestamp -> skipFixedV 8 c
+            | TagDecimal -> skipFixedV 32 c
             | TagText
-            | TagBlob -> skipLengthPrefixed c
-            | TagUuid -> skipFixed 16 c
-            | _ -> sprintf "ValueCodec: 不明な型タグ%d" (int tag) |> DbError.corruption |> err
+            | TagBlob ->
+                match Reader.tryReadVarint (Cursor.advance 1 c) with
+                | ValueNone -> ValueNone
+                | ValueSome struct (n, afterLen) ->
+                    if n > uint64 System.Int32.MaxValue || n > uint64 (Cursor.remaining afterLen) then
+                        ValueNone
+                    else
+                        ValueSome(Cursor.advance (int n) afterLen)
+            | TagUuid -> skipFixedV 16 c
+            | _ -> ValueNone
 
     /// マスク付きで配列へ値を読み込む本体（falseの列は読み飛ばす）。
     [<TailCall>]
@@ -455,9 +459,9 @@ module internal ValueCodec =
         if i >= count then
             ret (values, c)
         else if i < mask.Length && not mask.[i] then
-            match skipValue c with
-            | Ok c' -> fillReadValuesMasked mask values count (i + 1) c'
-            | Error e -> err e
+            match skipValueV c with
+            | ValueSome c' -> fillReadValuesMasked mask values count (i + 1) c'
+            | ValueNone -> DbError.corruption "ValueCodec: マスク列の値を読み飛ばせません" |> err
         else
             match readInt c with
             | ValueSome struct (v, c') ->
@@ -473,16 +477,15 @@ module internal ValueCodec =
     /// 列マスクに従って値の並びを復号する。
     /// `mask.[i] = false` の列は `SqlValue.Unloaded` を置き、読み飛ばす。
     let readValuesMasked (mask: Mask) (c: Cursor) =
-        result {
-            let! n, c = Reader.readVarint c
-
-            if n > uint64 System.Int32.MaxValue || n > uint64 (Cursor.remaining c) then
-                return! sprintf "ValueCodec: 要素数が大きすぎます(%d)" n |> DbError.corruption |> err
+        match Reader.tryReadVarint c with
+        | ValueNone -> DbError.corruption "Reader: varintが不正です（長すぎるか末尾を超えました）" |> err
+        | ValueSome struct (n, c1) ->
+            if n > uint64 System.Int32.MaxValue || n > uint64 (Cursor.remaining c1) then
+                sprintf "ValueCodec: 要素数が大きすぎます(%d)" n |> DbError.corruption |> err
             else
                 let count = int n
                 let values = Array.create count SqlValue.Unloaded
-                return! fillReadValuesMasked mask values count 0 c
-        }
+                fillReadValuesMasked mask values count 0 c1
 
     /// 固定長の値の符号化サイズ（型タグ込み）。
     /// TEXT / BLOBは長さ依存なので `None`。

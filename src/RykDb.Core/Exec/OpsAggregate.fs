@@ -46,8 +46,11 @@ module internal OpsAggregate =
 
     /// 入力行からGROUP BYキーを作る。
     let private aggKeyOfRow (resolve: Prepared) (groupBy: Expr list) (row: Row) =
-        let keys = Array.zeroCreate<SqlValue> groupBy.Length
-        aggFillKeys resolve row keys 0 groupBy
+        match groupBy with
+        | [] -> DbOk Array.empty<SqlValue>
+        | _ ->
+            let keys = Array.zeroCreate<SqlValue> groupBy.Length
+            aggFillKeys resolve row keys 0 groupBy
 
     /// GROUP BYキーを符号化する。
     let private aggKeyOf
@@ -56,9 +59,12 @@ module internal OpsAggregate =
         (normalizeKey: SqlValue array -> SqlValue array)
         (r: SqlValue array)
         =
-        match aggKeyOfRow resolve groupBy r with
-        | DbErr e -> err e
-        | DbOk k -> KeyBuilder.ofValues (normalizeKey k)
+        match groupBy with
+        | [] -> ret Array.empty<byte>
+        | _ ->
+            match aggKeyOfRow resolve groupBy r with
+            | DbErr e -> err e
+            | DbOk k -> KeyBuilder.ofValues (normalizeKey k)
 
     /// 退避行に連番を付ける。
     let private aggFrame (s: int64) = Array.append [| SqlValue.Int s |]
@@ -293,12 +299,28 @@ module internal OpsAggregate =
             Resolve = aggResolveOf schema groupBy aggs
             GroupBy = groupBy
             Aggs = aggs
-            NormalizeKey = aggNormalizeKeyOf
+            NormalizeKey = if List.isEmpty groupBy then id else aggNormalizeKeyOf
             SeenBytes = aggSeenBytesOf
             Buckets = aggDictionaryOf<Acc list>()
             OutputKeys = aggDictionaryOf<SqlValue array>()
             FirstSeen = aggDictionaryOf<int64>()
         }
+
+    /// GROUP BYなしのCOUNT(*)用の行数カウント（末尾再帰）。
+    [<TailCall>]
+    let rec private countStarLoop (cur: Op) (count: int64) =
+        match Op.next cur with
+        | OpStep.OpDone -> ret count
+        | OpStep.OpError e -> err e
+        | OpStep.OpRow(_, nxt) -> countStarLoop nxt (count + 1L)
+
+    /// GROUP BYなしのCOUNT(*)だけをストリーミングで数える。
+    /// 行ごとのグループ表・アキュムレータ更新を行わない。
+    let private countStarStream (src: Op) =
+        Op.compute (fun () ->
+            match countStarLoop src 0L with
+            | Ok count -> OpStep.OpRow([| SqlValue.Int count |], Op.Empty)
+            | Error e -> OpStep.OpError e)
 
     /// GROUP BY + 集約。
     /// groupByが空でも集約があれば1グループだけ出す
@@ -316,7 +338,9 @@ module internal OpsAggregate =
         (aggs: (AggFunc * bool * bool * Expr) list)
         (src: Op)
         =
-        aggRun (aggContextOf budget schema groupBy aggs) src
+        match groupBy, aggs with
+        | [], [ (AggFunc.Count, true, false, _) ] -> ret (countStarStream src)
+        | _ -> aggRun (aggContextOf budget schema groupBy aggs) src
 
     /// バケットを確定して出力行を作る（順序付き集約で共有）。
     let private aggOrderedOutputOf (ctx: AggContext) (outKey: SqlValue array) (bucket: Acc list) =

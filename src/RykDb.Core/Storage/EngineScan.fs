@@ -13,8 +13,21 @@ module internal EngineScan =
     /// 遅延走査の状態。
     /// `next` を呼ぶたびに、未オープンのファイルを必要な分だけ開き、
     /// マージから可視・最新・非tombstoneの1件を取り出す。
+    /// 昇順走査の固定設定（走査中は不変）。
+    type private ScanConfig =
+        {
+            Dir: string
+            Cache: BlockCache option
+            StartKey: byte array
+            Limit: int
+            MaskOpt: Mask option
+            Visible: uint64 option
+        }
+
     type private ScanState =
         {
+            /// 開き直しに使う固定設定
+            Config: ScanConfig
             /// まだ開いていないファイル（最小キー昇順）
             Pending: (int * byte array * FileMetaData) list
             /// 現在のk-way merge
@@ -28,8 +41,12 @@ module internal EngineScan =
     /// 走査が持つマージのソースを閉じる。
     let private closeScanState (state: ScanState) = SstMerge.dispose state.Merge
 
+    /// 走査が持つマージのソースを閉じる（obj版）。
+    let private closeScanStateObj (state: obj) = closeScanState (unbox<ScanState> state)
+
     /// limitに達したか。
-    let private limitReachedOf (limit: int) (state: ScanState) = limit > 0 && state.Count >= limit
+    let private limitReachedOf (state: ScanState) =
+        state.Config.Limit > 0 && state.Count >= state.Config.Limit
 
     /// このファイルを先に開くか（現在の最上位より小さいキー範囲なら待つ）。
     let private shouldOpenPending (bound: byte array) (merge: SstMerge) =
@@ -72,6 +89,12 @@ module internal EngineScan =
         >>= fun info -> scanOfPending startKey maskOpt info |> ret
         >>= insertFirstOf index merge
 
+    /// ファイルを開く準備の結果（割当なしで返す）。
+    [<Struct; NoEquality; NoComparison>]
+    type private PrepareStep =
+        | PrepareDone of merge: SstMerge * remaining: (int * byte array * FileMetaData) list
+        | PrepareError of error: DbError
+
     /// 現在の最上位より小さいキー範囲のファイルを先に開く。
     [<TailCall>]
     let rec private prepareScan
@@ -82,14 +105,14 @@ module internal EngineScan =
         (merge: SstMerge)
         =
         function
-        | [] -> ret (merge, [])
+        | [] -> PrepareDone(merge, [])
         | (index, bound, f) :: rest as pending ->
             if shouldOpenPending bound merge then
                 match openPending dir cache startKey maskOpt index f merge with
                 | Ok merge' -> prepareScan dir cache startKey maskOpt merge' rest
-                | Error e -> err e
+                | Error e -> PrepareError e
             else
-                ret (merge, pending)
+                PrepareDone(merge, pending)
 
     /// 直前の出力と同じキーか。
     let private sameKeyAsEmitted (e: SstEntry) =
@@ -133,44 +156,33 @@ module internal EngineScan =
         }
 
     /// マージから可視・最新・非tombstoneの1件を取り出す。
-    let rec private stepScanState
-        (dir: string)
-        (cache: BlockCache option)
-        (startKey: byte array)
-        (limit: int)
-        (maskOpt: Mask option)
-        (visible: uint64 option)
-        (state: ScanState)
-        =
-        if limitReachedOf limit state then
+    let rec private stepScanState (state: ScanState) =
+        let cfg = state.Config
+
+        if limitReachedOf state then
             closeScanState state
             ret None
         else
-            match prepareScan dir cache startKey maskOpt state.Merge state.Pending with
-            | Ok(ready, remaining) ->
+            match prepareScan cfg.Dir cfg.Cache cfg.StartKey cfg.MaskOpt state.Merge state.Pending with
+            | PrepareError e -> err e
+            | PrepareDone(ready, remaining) ->
                 match SstMerge.next ready with
                 | Ok None -> ret None
                 | Ok(Some(e, merge')) ->
-                    if shouldSkipOf visible state.EmittedKey e then
-                        skippedState remaining merge' state
-                        |> stepScanState dir cache startKey limit maskOpt visible
+                    if shouldSkipOf cfg.Visible state.EmittedKey e then
+                        skippedState remaining merge' state |> stepScanState
                     else
                         let appended = appendedOf e
                         let advanced = advancedState remaining merge' (SstEntry.key e) appended state
 
                         if appended then
-                            Some(
-                                e,
-                                SstScan.ofState
-                                    advanced
-                                    (stepScanState dir cache startKey limit maskOpt visible)
-                                    closeScanState
-                            )
+                            Some(e, SstScan.ofObjState (box advanced) stepScanStateObj closeScanStateObj)
                             |> ret
                         else
-                            stepScanState dir cache startKey limit maskOpt visible advanced
+                            stepScanState advanced
                 | Error e -> err e
-            | Error e -> err e
+
+    and [<TailCall>] private stepScanStateObj (state: obj) = stepScanState (unbox<ScanState> state)
 
     /// ファイルの走査開始キーを、要求キーとの大きい方に取る。
     let private sourceBound (startKey: byte array) (f: FileMetaData) =
@@ -239,8 +251,13 @@ module internal EngineScan =
         |> List.map (fun mem -> maskedMemSeqDescOf startKey endKey maskOpt mem |> seqToScan)
 
     /// 走査の初期状態。
-    let private initialScanStateOf (pending: (int * byte array * FileMetaData) list) (merge: SstMerge) =
+    let private initialScanStateOf
+        (config: ScanConfig)
+        (pending: (int * byte array * FileMetaData) list)
+        (merge: SstMerge)
+        =
         {
+            Config = config
             Pending = pending
             Merge = merge
             EmittedKey = None
@@ -270,12 +287,19 @@ module internal EngineScan =
         let memScans = memScansAscOf startKey maskOpt mems
         let pendingFiles = pendingFilesOf startKey version memScans.Length
 
+        let config =
+            {
+                Dir = dir
+                Cache = cache
+                StartKey = startKey
+                Limit = limit
+                MaskOpt = maskOpt
+                Visible = visible
+            }
+
         SstMerge.ofScans memScans
         >>= fun merge ->
-            SstScan.ofState
-                (initialScanStateOf pendingFiles merge)
-                (stepScanState dir cache startKey limit maskOpt visible)
-                closeScanState
+            SstScan.ofObjState (box (initialScanStateOf config pendingFiles merge)) stepScanStateObj closeScanStateObj
             |> ret
 
     /// 逆順走査の状態。

@@ -19,6 +19,11 @@
 //   * ReadersDuringCommits: commitが進行中の読み取りレイテンシ。
 //   * DdlDuringWrites: DDLが書き込みtransactionを待つ間も他接続が書き込めるか。
 //
+// 状態蓄積の防止:
+//   反復ごとに書き込み側の表（w / w0〜w3）を空に戻し、
+//   SerializableRangeConflict は r をシード状態へ戻し、
+//   DdlDuringWrites が作った表を削除する（計測外の IterationSetup / IterationCleanup）。
+//
 // 使い方:
 //   dotnet run -c Release --project tools/RykDb.Bench -- --class concurrency --quick
 // ===========================================================================
@@ -43,6 +48,10 @@ type ConcurrencyBenchmarks() =
     let mutable sessions: Session array = [||]
     let mutable longTxn = Unchecked.defaultof<Session>
     let counter = ref 0
+    /// SerializableRangeConflict の反復後リセットが必要か。
+    let mutable resetRangeTable = false
+    /// DdlDuringWrites が作成した表（反復後に削除する）。
+    let createdTables = System.Collections.Concurrent.ConcurrentQueue<string>()
 
     let exec (s: Session) (sql: string) =
         ConcurrencyCheck.ok (s.Execute sql) |> ignore
@@ -158,6 +167,56 @@ type ConcurrencyBenchmarks() =
         with _ ->
             ()
 
+    /// DdlDuringWrites が反復中に作った表を削除する。
+    member private _.DropCreatedTables() =
+        let s = sessions.[0]
+        let mutable name = null
+
+        while createdTables.TryDequeue(&name) do
+            exec s (sprintf "DROP TABLE %s" name)
+
+    /// 書き込み側の表を空に戻す（反復間の状態蓄積を防ぐ）。
+    member private _.ResetWritableTables() =
+        let s = sessions.[0]
+
+        for name in [ "w"; "w0"; "w1"; "w2"; "w3" ] do
+            exec s (sprintf "DROP TABLE %s" name)
+            exec s (sprintf "CREATE TABLE %s (id INTEGER PRIMARY KEY, v INTEGER)" name)
+
+    /// r をシード直後の状態（id 0〜1999）へ戻す。
+    member private _.ResetRangeTable() =
+        let s = sessions.[0]
+        exec s "DROP TABLE r"
+        exec s "CREATE TABLE r (id INTEGER PRIMARY KEY, v INTEGER)"
+
+        for start in 0..1000..1_999 do
+            exec s "BEGIN"
+
+            let values =
+                [ for i in start .. min 1_999 (start + 999) -> sprintf "(%d, %d)" i (i % 100) ]
+                |> String.concat ", "
+
+            exec s (sprintf "INSERT INTO r VALUES %s" values)
+            exec s "COMMIT"
+
+    /// 反復前に状態を整える（計測外）。
+    [<IterationSetup>]
+    member this.SetupIterationState() =
+        this.DropCreatedTables()
+        this.ResetWritableTables()
+
+        if resetRangeTable then
+            this.ResetRangeTable()
+
+    /// 反復後に状態を整える（計測外）。
+    [<IterationCleanup>]
+    member this.CleanupIterationState() =
+        this.DropCreatedTables()
+
+        if resetRangeTable then
+            this.ResetRangeTable()
+            resetRangeTable <- false
+
     [<Benchmark>]
     member _.ParallelConstantSelect() = runParallel "SELECT 1"
 
@@ -227,6 +286,7 @@ type ConcurrencyBenchmarks() =
     /// 範囲競合検査が走査するキー数と競合検出のコストを見る。
     [<Benchmark>]
     member _.SerializableRangeConflict() =
+        resetRangeTable <- true
         let reader = ConcurrencyCheck.ok (pool.CreateSession())
 
         try
@@ -287,7 +347,9 @@ type ConcurrencyBenchmarks() =
                     match ddlSession.Execute sql with
                     | Ok _ -> finished <- true
                     | Error e when e.Kind = ErrorKind.ConflictError -> System.Threading.Thread.Yield() |> ignore
-                    | Error e -> failwith (DbError.toDisplayString e))
+                    | Error e -> failwith (DbError.toDisplayString e)
+
+                createdTables.Enqueue name)
 
         for session in sessions.[1..] do
             for _ in 1..QueriesPerSession do

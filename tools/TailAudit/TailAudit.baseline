@@ -1,6 +1,6 @@
 # RykDb tail 監査ベースライン（dotnet run --project tools/TailAudit -- --update で再生成）
 # 形式: ファイル相対|グループ|呼出先|種別 — 行番号は含めない（行が動いても一致する）
-src/RykDb.Core/Data/RowStoreScan.fs|scanWithinPrefixLoop|scanWithinPrefixLoop|call
+src/RykDb.Core/Data/RowStoreScan.fs|scanWithinPrefixStep/scanWithinPrefixStepObj|scanWithinPrefixStepObj|bare
 src/RykDb.Core/Exec/AggregateState.fs|aggEmitGroups|aggEmitGroups|call
 src/RykDb.Core/Exec/ExecContext.fs|fetchBatchGo/fetchBatchAdvance|fetchBatchAdvance|call
 src/RykDb.Core/Exec/ExecContext.fs|fetchBatchGo/fetchBatchAdvance|fetchBatchGo|call
@@ -114,7 +114,7 @@ src/RykDb.Core/SqlSyntax/ParserExpr.fs|parseExprC/parseExprBpC/parsePrefixC/pars
 src/RykDb.Core/SqlSyntax/ParserExpr.fs|parseExprC/parseExprBpC/parsePrefixC/parseExprLoopC/parseIsPredicateC/parseInPredicateC/parseInPredicateBodyC/parseBetweenPredicateC/parseLikePredicateC/parsePrimaryC/parseCaseC/parseCaseBranchesC/parseExistsC/parseParenExprC/parseNamedPrimaryC/parseCastExprC/parseCallBodyC/parseExprListLoop/parseExprListC/parseSelectStatementC/parseSelectCoreC/parseSelectItemsLoop/parseSelectItemsC/parseSelectItemC/parseSourceC/parseSelectCoreTailC/parseJoinsLoop/parseJoinsC/parseWhereC/parseGroupByC/parseGroupByItemsLoop/parseGroupByItemsC/parseHavingC/parseSetOperationsC/parseOrderByC/parseOrderByItemsLoop/parseOrderByItemsC/parseLimitOffsetC|parseWhereC|call
 src/RykDb.Core/Storage/EngineScan.fs|pullFromEnumerator|pullFromEnumerator|call
 src/RykDb.Core/Storage/EngineScan.fs|stepScanDesc|stepScanDesc|call
-src/RykDb.Core/Storage/EngineScan.fs|stepScanState|stepScanState|call
+src/RykDb.Core/Storage/EngineScan.fs|stepScanState/stepScanStateObj|stepScanStateObj|bare
 src/RykDb.Core/Storage/SstRange.fs|descStep|descStep|call
 src/RykDb.Core/Storage/SstRange.fs|loadBlock/scanEntries|loadBlock|call
 src/RykDb.Core/Storage/SstRange.fs|loadBlock/scanEntries|scanEntries|call

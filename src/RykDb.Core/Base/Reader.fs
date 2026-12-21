@@ -80,6 +80,9 @@ module internal Reader =
     /// 符号なしLEB128を読む。
     let private readVarintV = decodeVarintV 0 0UL
 
+    /// 失敗を `ValueNone` で返すvarint読み取り（ホットパス用）。
+    let tryReadVarint (c: Cursor) = readVarintV c
+
     /// 符号なしLEB128を読む。
     let readVarint (c: Cursor) =
         match readVarintV c with

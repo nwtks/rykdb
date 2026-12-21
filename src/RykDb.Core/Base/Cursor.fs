@@ -8,9 +8,11 @@ namespace RykDb.Core
 /// 読み取り位置を持つ不変のカーソル。
 /// 前進は新しいCursorを返し、読み取りは例外ではなく `Result` を返す。
 /// <remarks>
+/// 行ごとの復号で `advance` が大量に呼ばれるため、値型にして割当を避ける。
 /// レコードは `Cursor.fsi` で隠す。
 /// 構築は `create` / `createSlice`、前進は `advance` に限る。
 /// </remarks>
+[<Struct>]
 type internal Cursor =
     { Data: byte array; Pos: int; End: int }
 
@@ -43,6 +45,14 @@ module internal Cursor =
                     End = offset + length
                 }
 
+    /// 範囲を検証済みの呼び出し側がカーソルを作る（割当・検証なし）。
+    let ofRange (data: byte array) (offset: int) (length: int) =
+        {
+            Data = data
+            Pos = offset
+            End = offset + length
+        }
+
     /// 読み取り位置を進める。
     /// 範囲の検証は呼び出し側（`Pos < End` の確認）が行う。
     /// Cursorのレコード更新はこの関数の中だけに置く。
@@ -73,3 +83,17 @@ module internal Cursor =
         else
             createSlice (data c) (pos c) length
             |> Result.map (fun taken -> taken, advance length c)
+
+    /// `splitAt` の割当なし版。範囲外は `ValueNone`。
+    let trySliceAt (length: int) (c: Cursor) =
+        if length < 0 || length > remaining c then
+            ValueNone
+        else
+            let taken =
+                {
+                    Data = c.Data
+                    Pos = c.Pos
+                    End = c.Pos + length
+                }
+
+            ValueSome struct (taken, { c with Pos = c.Pos + length })
