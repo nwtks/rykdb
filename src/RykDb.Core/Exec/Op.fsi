@@ -23,6 +23,8 @@ module internal Op =
     val emit: Row -> Op -> Op
     /// 「次に1行を返す関数」から演算子を作る。
     val compute: (unit -> OpStep) -> Op
+    /// 状態と共有ステップ関数から演算子を作る。
+    val ofState: obj -> obj -> (obj -> obj -> OpStep) -> Op
     /// 配列を順に返す演算子。
     val ofArray: Row array -> Op
     /// ResizeArrayをコピーせず順に返す演算子。

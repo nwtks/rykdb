@@ -47,10 +47,13 @@ module internal Row =
             | SqlValue.Unloaded -> Some i
             | _ -> firstUnloaded (i + 1) row
 
+    /// 未復号列の最初の位置を探す（無ければNone）。
+    let firstUnloadedOf (row: Row) = firstUnloaded 0 row
+
     /// 列マスクのプレースホルダが結果に漏れていないか検査する。
     /// 結果の境界では `LoadedRow.create` がこれを呼ぶ（直接呼ぶのはそこだけ）。
     let ensureLoaded (row: Row) =
-        match firstUnloaded 0 row with
+        match firstUnloadedOf row with
         | None -> ret row
         | Some i -> sprintf "復号していない列がクエリ結果に含まれています（列位置: %d）" i |> DbError.internalError |> err
 
@@ -85,4 +88,12 @@ type LoadedRow =
 module internal LoadedRow =
     /// 復号済みであることを検査して行を作る。
     /// `SqlValue.Unloaded` が混ざっていれば `InternalError`。
-    let create = Row.ensureLoaded >> Result.map LoadedRow
+    let inline create (row: Row) =
+        Row.ensureLoaded row |> Result.map LoadedRow
+
+    /// 復号済みなら `ValueSome`、未復号列があれば `ValueNone`。
+    /// 行ごとに `Result` を作らないホットパス用。
+    let inline tryCreate (row: Row) =
+        match Row.firstUnloadedOf row with
+        | None -> ValueSome(LoadedRow row)
+        | Some _ -> ValueNone

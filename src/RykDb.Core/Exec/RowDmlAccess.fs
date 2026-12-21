@@ -105,31 +105,38 @@ module internal RowDmlAccess =
         else
             err (DbError.internalError (sprintf "行の幅が列数と一致しません（%d列、%d値）" width row.Length))
 
-    /// 走査から1行ずつOpを組み立てる（emit側）。
-    [<TailCall>]
-    let rec private opOfScanEmit (width: int) (unloadedRow: Row) (take: SstEntry -> bool) (scan: SstScan) =
-        Op.compute (fun () -> opOfScanPull width unloadedRow take scan)
+    /// 走査Opの固定設定（走査中は不変）。
+    type private ScanPullConfig =
+        {
+            Width: int
+            UnloadedRow: Row
+            Take: SstEntry -> bool
+        }
 
     /// 走査の1ステップを進め、不要な行はスキップする（pull側）。
-    and private opOfScanPull (width: int) (unloadedRow: Row) (take: SstEntry -> bool) (current: SstScan) =
-        match SstScan.next current with
-        | Error e ->
+    /// 自分自身を継続として渡すため `[<TailCall>]` にはできない（TailAudit 既知）。
+    let rec private opOfScanPullState (configObj: obj) (currentObj: obj) =
+        let config = unbox<ScanPullConfig> configObj
+        let current = unbox<SstScan> currentObj
+
+        match SstScan.nextStep current with
+        | SstStepError e ->
             SstScan.dispose current
             OpStep.OpError e
-        | Ok None -> OpStep.OpDone
-        | Ok(Some(e, rest)) ->
-            if not (take e) then
+        | SstStepDone -> OpStep.OpDone
+        | SstStepEntry(e, rest) ->
+            if not (config.Take e) then
                 SstScan.dispose rest
                 OpStep.OpDone
             else
                 match SstEntry.value e with
                 | Some row ->
-                    match rowOfFixedWidth unloadedRow width row with
-                    | Ok values -> OpStep.OpRow(values, opOfScanEmit width unloadedRow take rest)
+                    match rowOfFixedWidth config.UnloadedRow config.Width row with
+                    | Ok values -> OpStep.OpRow(values, Op.ofState configObj (box rest) opOfScanPullState)
                     | Error e ->
                         SstScan.dispose rest
                         OpStep.OpError e
-                | None -> opOfScanPull width unloadedRow take rest
+                | None -> opOfScanPullState configObj (box rest)
 
     /// `SstScan` を `Op` に変換する。
     /// `take` がfalseになった時点で走査を打ち切る（キー昇順なので範囲の上限に使える）。
@@ -141,7 +148,15 @@ module internal RowDmlAccess =
     /// </remarks>
     let opOfScan (width: int) (take: SstEntry -> bool) (scan: SstScan) =
         let unloadedRow = Array.create width SqlValue.Unloaded
-        opOfScanEmit width unloadedRow take scan
+
+        let config =
+            {
+                Width = width
+                UnloadedRow = unloadedRow
+                Take = take
+            }
+
+        Op.ofState (box config) (box scan) opOfScanPullState
 
     /// 削除スロットの件数。
     let private deletionCountOf =

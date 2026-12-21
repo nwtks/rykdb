@@ -32,8 +32,8 @@ module internal EngineScan =
             Pending: (int * byte array * FileMetaData) list
             /// 現在のk-way merge
             Merge: SstMerge
-            /// 直前に出力したキー（同じキーの古い版を読み飛ばす）
-            EmittedKey: byte array option
+            /// 直前に出力したキー（同じキーの古い版を読み飛ばす。未出力はnull）
+            EmittedKey: byte array
             /// 出力済みの件数（limit用。tombstoneは数えない）
             Count: int
         }
@@ -63,10 +63,10 @@ module internal EngineScan =
 
     /// 走査の先頭1件をマージへ登録する。
     let private insertFirstOf (index: int) (merge: SstMerge) (scan: SstScan) =
-        SstScan.next scan
-        >>= function
-            | Some(e, nxt) -> ret (SstMerge.insert index e nxt merge)
-            | None -> ret merge
+        match SstScan.nextStep scan with
+        | SstStepEntry(e, nxt) -> ret (SstMerge.insert index e nxt merge)
+        | SstStepDone -> ret merge
+        | SstStepError e -> err e
 
     /// 読み取り情報にブロックキャッシュを紐づける。
     let private attachCache (cache: BlockCache option) (info: SstReadInfo) =
@@ -115,10 +115,11 @@ module internal EngineScan =
                 PrepareDone(merge, pending)
 
     /// 直前の出力と同じキーか。
-    let private sameKeyAsEmitted (e: SstEntry) =
-        function
-        | Some k -> Bytes.compare k (SstEntry.key e) = 0
-        | None -> false
+    let private sameKeyAsEmitted (e: SstEntry) (emitted: byte array) =
+        if obj.ReferenceEquals(emitted, null) then
+            false
+        else
+            Bytes.compare emitted (SstEntry.key e) = 0
 
     /// snapshotに対して可視かどうかを判定する。
     let private isVisibleEntry (e: SstEntry) =
@@ -127,7 +128,7 @@ module internal EngineScan =
         | None -> true
 
     /// 同じキーか不可視なら読み飛ばす。
-    let private shouldSkipOf (visible: uint64 option) (emitted: byte array option) (e: SstEntry) =
+    let private shouldSkipOf (visible: uint64 option) (emitted: byte array) (e: SstEntry) =
         sameKeyAsEmitted e emitted || not (isVisibleEntry e visible)
 
     /// 読み飛ばした後の状態。
@@ -151,7 +152,7 @@ module internal EngineScan =
         { state with
             Pending = remaining
             Merge = merge
-            EmittedKey = Some key
+            EmittedKey = key
             Count = if appended then state.Count + 1 else state.Count
         }
 
@@ -161,14 +162,14 @@ module internal EngineScan =
 
         if limitReachedOf state then
             closeScanState state
-            ret None
+            SstStepDone
         else
             match prepareScan cfg.Dir cfg.Cache cfg.StartKey cfg.MaskOpt state.Merge state.Pending with
-            | PrepareError e -> err e
+            | PrepareError e -> SstStepError e
             | PrepareDone(ready, remaining) ->
                 match SstMerge.next ready with
-                | Ok None -> ret None
-                | Ok(Some(e, merge')) ->
+                | SstStepDone -> SstStepDone
+                | SstStepEntry(e, merge') ->
                     if shouldSkipOf cfg.Visible state.EmittedKey e then
                         skippedState remaining merge' state |> stepScanState
                     else
@@ -176,11 +177,10 @@ module internal EngineScan =
                         let advanced = advancedState remaining merge' (SstEntry.key e) appended state
 
                         if appended then
-                            Some(e, SstScan.ofObjState (box advanced) stepScanStateObj closeScanStateObj)
-                            |> ret
+                            SstStepEntry(e, SstScan.ofObjState (box advanced) stepScanStateObj closeScanStateObj)
                         else
                             stepScanState advanced
-                | Error e -> err e
+                | SstStepError e -> SstStepError e
 
     and [<TailCall>] private stepScanStateObj (state: obj) = stepScanState (unbox<ScanState> state)
 
@@ -260,7 +260,7 @@ module internal EngineScan =
             Config = config
             Pending = pending
             Merge = merge
-            EmittedKey = None
+            EmittedKey = Unchecked.defaultof<byte array>
             Count = 0
         }
 
@@ -367,9 +367,9 @@ module internal EngineScan =
         match SstMerge.top merge with
         | Some top when Bytes.compare (SstEntry.key top) key = 0 ->
             match SstMerge.next merge with
-            | Ok(Some(entry, rest)) -> drainKey key visible (betterVisible visible best entry) rest
-            | Ok None -> ret (best, SstMerge.EmptyDesc)
-            | Error e -> err e
+            | SstStepEntry(entry, rest) -> drainKey key visible (betterVisible visible best entry) rest
+            | SstStepDone -> ret (best, SstMerge.EmptyDesc)
+            | SstStepError e -> err e
         | _ -> ret (best, merge)
 
     /// 逆順マージを閉じる。
@@ -384,15 +384,15 @@ module internal EngineScan =
         =
         if limit > 0 && state.Count >= limit then
             closeDescState state
-            ret None
+            SstStepDone
         else
             match SstMerge.next state.Merge with
-            | Ok(Some(first, rest)) ->
+            | SstStepEntry(first, rest) ->
                 let key = SstEntry.key first
 
                 if startKey |> Option.exists (fun k -> Bytes.compare key k < 0) then
                     SstMerge.dispose rest
-                    ret None
+                    SstStepDone
                 else
                     match drainKey key visible (betterVisible visible None first) rest with
                     | Ok(best, merge') ->
@@ -409,11 +409,14 @@ module internal EngineScan =
                                     Count = state.Count + 1
                                 }
 
-                            ret (Some(e, SstScan.ofState advanced (stepScanDesc startKey limit visible) closeDescState))
+                            SstStepEntry(
+                                e,
+                                SstScan.ofState advanced (stepScanDesc startKey limit visible) closeDescState
+                            )
                         | None -> stepScanDesc startKey limit visible { Merge = merge'; Count = state.Count }
-                    | Error e -> err e
-            | Ok None -> ret None
-            | Error e -> err e
+                    | Error e -> SstStepError e
+            | SstStepDone -> SstStepDone
+            | SstStepError e -> SstStepError e
 
     /// `[startKey, endKey]` をキー降順に走査する。
     /// 同一キーは1行にまとめ、可視な最新版がtombstoneならそのキーを出さない。

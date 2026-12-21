@@ -13,7 +13,7 @@ let ``ScanScope: 早期終了しても登録した走査を閉じられる`` () 
     let entries = sstEntries 3
     let mutable closed = false
     let close () = closed <- true
-    let loadNext (_: int) = ret None
+    let loadNext (_: int) = SstStepDone
     let scan = SstScan.ofArray entries 0 0 0 loadNext close
     let scope = ScanScope()
     let scoped = SstScan.filter (fun _ -> true) (SstScan.scoped scope scan)

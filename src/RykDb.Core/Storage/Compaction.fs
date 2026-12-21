@@ -110,10 +110,10 @@ module internal Compaction =
                     ret GatherStopped
                 else
                     match SstMerge.next m with
-                    | Ok None -> ret (gatheredOf m state)
-                    | Ok(Some(nxt, rest)) ->
+                    | SstStepDone -> ret (gatheredOf m state)
+                    | SstStepEntry(nxt, rest) ->
                         gatherGroup shouldStop activeSnapshot newest rest (gcStep activeSnapshot newest state nxt)
-                    | Error e -> err e
+                    | SstStepError e -> err e
             | _ -> ret (gatheredOf m state)
 
     type private NextGroup =
@@ -127,15 +127,15 @@ module internal Compaction =
             ret NextGroupStopped
         else
             match SstMerge.next merge with
-            | Ok None -> ret NextGroupDone
-            | Ok(Some(newest, afterNewest)) ->
+            | SstStepDone -> ret NextGroupDone
+            | SstStepEntry(newest, afterNewest) ->
                 match gatherGroup shouldStop activeSnapshot newest afterNewest struct ([], 0, false) with
                 | Ok GatherStopped -> ret NextGroupStopped
                 | Ok(Gathered(rest, keptOlder, dropped)) ->
                     let kept, droppedTombstones = keptGroupOf dropTombstones keptOlder newest
                     ret (NextGroup(kept, dropped, droppedTombstones, rest))
                 | Error e -> err e
-            | Error e -> err e
+            | SstStepError e -> err e
 
     /// 出力ファイル番号の供給方法。
     /// 同期compactionは決まった開始番号から純粋に進め、

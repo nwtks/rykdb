@@ -82,6 +82,17 @@ module internal RowStore =
         =
         RowStoreScan.scanAtRawMasked keyspace startKey limit mask visible scope store
 
+    let scanAtRawMaskedUnstripped
+        (keyspace: string)
+        (startKey: byte array)
+        (limit: int)
+        (mask: Mask)
+        (visible: uint64 option)
+        (scope: ScanScope option)
+        (store: RowStore)
+        =
+        RowStoreScan.scanAtRawMaskedUnstripped keyspace startKey limit mask visible scope store
+
     let scanAtRawMaskedDesc
         (keyspace: string)
         (startKey: SqlValue array option)

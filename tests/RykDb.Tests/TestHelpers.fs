@@ -175,9 +175,9 @@ let scanOfEntries (items: seq<SstEntry>) =
 
     let rec step (_: unit) =
         if e.MoveNext() then
-            ret (Some(e.Current, SstScan.ofState () step ignore))
+            SstStepEntry(e.Current, SstScan.ofState () step ignore)
         else
-            ret None
+            SstStepDone
 
     SstScan.ofState () step (fun (_: unit) -> (e :> System.IDisposable).Dispose())
 

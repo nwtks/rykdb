@@ -5,6 +5,13 @@
 
 namespace RykDb.Core
 
+/// 走査の1ステップ（行ごとの `Result`・`Some`・組を作らない）。
+[<Struct; NoEquality; NoComparison>]
+type internal SstStep<'T> =
+    | SstStepDone
+    | SstStepError of error: DbError
+    | SstStepEntry of entry: SstEntry * next: 'T
+
 /// SSTableの遅延走査。
 /// `next` を呼ぶまでデータブロックを読まず、呼び出しごとに必要なブロックを最大8個まとめて読み、
 /// 解析は1個ずつ行う。
@@ -13,19 +20,13 @@ namespace RykDb.Core
 /// まだ読んでいないデータブロックは検証しない。
 type internal SstScan =
     /// ステップ関数と、途中で捨てられたときの後始末（ファイルを持つ走査だけが使う）。
-    | SstScan of (unit -> Result<(SstEntry * SstScan) option, DbError>) * (unit -> unit)
+    | SstScan of (unit -> SstStep<SstScan>) * (unit -> unit)
     /// 配列内の次の1件を返す状態。
     /// 1件ごとにクロージャを作らず、位置だけを進める。
-    | ArrayScan of
-        SstEntry array *
-        int *
-        int *
-        int *
-        (int -> Result<(SstEntry * SstScan) option, DbError>) *
-        (unit -> unit)
+    | ArrayScan of SstEntry array * int * int * int * (int -> SstStep<SstScan>) * (unit -> unit)
     /// 呼び出し側の状態を共有ステップ関数で進める走査。
     /// 行ごとにクロージャを作らず、状態だけを差し替える。
-    | StateScan of obj * (obj -> Result<(SstEntry * SstScan) option, DbError>) * (obj -> unit)
+    | StateScan of obj * (obj -> SstStep<SstScan>) * (obj -> unit)
     /// 下流scanと述語リストを保持するfilter。
     /// 述語を1つの継続にまとめ、通過行ごとにFilterScanを積み直さない。
     | FilterScan of SstScan * (SstEntry -> bool) list
@@ -43,12 +44,11 @@ type internal SstScan =
 
 module internal SstScan =
     /// ステップ関数から走査を作る（資源は持たない）。
-    let private ofStep (step: unit -> Result<(SstEntry * SstScan) option, DbError>) = SstScan(step, ignore)
+    let private ofStep (step: unit -> SstStep<SstScan>) = SstScan(step, ignore)
 
     /// ファイルなど資源を持つステップ走査を作る。
     /// `Dispose` で `close` を呼ぶので、途中で捨ててもハンドルが残らない。
-    let ofStepWithClose (step: unit -> Result<(SstEntry * SstScan) option, DbError>) (close: unit -> unit) =
-        SstScan(step, close)
+    let ofStepWithClose (step: unit -> SstStep<SstScan>) (close: unit -> unit) = SstScan(step, close)
 
     /// 配列走査を作る。
     let ofArray
@@ -56,7 +56,7 @@ module internal SstScan =
         (pos: int)
         (count: int)
         (limit: int)
-        (loadNext: int -> Result<(SstEntry * SstScan) option, DbError>)
+        (loadNext: int -> SstStep<SstScan>)
         (close: unit -> unit)
         =
         ArrayScan(entries, pos, count, limit, loadNext, close)
@@ -64,13 +64,12 @@ module internal SstScan =
     /// 状態付き走査を作る。
     /// `StateScan` は異なる状態型を1つの型で持つため内部では `obj` を使うが、
     /// キャストはこの関数の中だけに閉じ込める（呼び出し側は型付きのまま書ける）。
-    let ofState<'s> (state: 's) (step: 's -> Result<(SstEntry * SstScan) option, DbError>) (close: 's -> unit) =
+    let ofState<'s> (state: 's) (step: 's -> SstStep<SstScan>) (close: 's -> unit) =
         StateScan(box state, (fun o -> step (unbox<'s> o)), (fun o -> close (unbox<'s> o)))
 
     /// `obj` 状態のまま渡す走査。
     /// 呼び出し側が型変換を関数内に閉じ込めることで、行ごとのアダプタクロージャを避ける。
-    let ofObjState (state: obj) (step: obj -> Result<(SstEntry * SstScan) option, DbError>) (close: obj -> unit) =
-        StateScan(state, step, close)
+    let ofObjState (state: obj) (step: obj -> SstStep<SstScan>) (close: obj -> unit) = StateScan(state, step, close)
 
     /// filter走査を作る。
     let private ofFilter (predicate: SstEntry -> bool) (scan: SstScan) = FilterScan(scan, [ predicate ])
@@ -79,7 +78,7 @@ module internal SstScan =
     let private ofScoped (key: obj) (scope: ScanScope) (scan: SstScan) = ScopedScan(scan, scope, key)
 
     /// 終端（これ以上要素は無い）。
-    let Empty = ofStep (fun () -> ret None)
+    let Empty = ofStep (fun () -> SstStepDone)
 
     /// 台帳から登録を外して閉じる。
     let private releaseScope =
@@ -90,10 +89,10 @@ module internal SstScan =
     /// 残りの走査を台帳の最新版へ差し替える。
     let private finishScoped (e: SstEntry) (scope: (ScanScope * obj) option) (scan: SstScan) =
         match scope with
-        | None -> ret (Some(e, scan))
+        | None -> SstStepEntry(e, scan)
         | Some(scope, key) ->
             scope.Register(key, scan :> System.IDisposable)
-            ret (Some(e, ofScoped key scope scan))
+            SstStepEntry(e, ofScoped key scope scan)
 
     /// 述語をすべて満たすか（行ごとのクロージャを作らない）。
     [<TailCall>]
@@ -102,43 +101,42 @@ module internal SstScan =
         | [] -> true
         | predicate :: rest -> if predicate e then allPass rest e else false
 
-    /// 次の1件。
-    /// Noneは終端。
+    /// 次の1件（割当なしの構造体ステップ）。
     /// フィルタの継続は述語リストとして持ち、すべての再帰呼び出しを末尾に置く。
     [<TailCall>]
-    let rec private nextWithFilters (filters: (SstEntry -> bool) list) (scope: (ScanScope * obj) option) =
+    let rec private nextStepWithFilters (filters: (SstEntry -> bool) list) (scope: (ScanScope * obj) option) =
         function
         | FilterScan(inner, predicates) ->
             match filters with
-            | [] -> nextWithFilters predicates scope inner
-            | _ -> nextWithFilters (predicates @ filters) scope inner
+            | [] -> nextStepWithFilters predicates scope inner
+            | _ -> nextStepWithFilters (predicates @ filters) scope inner
         | SstScan(step, _) -> continueWith filters scope (step ())
         | ArrayScan(entries, pos, count, limit, loadNext, close) ->
             if limit > 0 && count >= limit then
                 close ()
                 releaseScope scope
-                ret None
+                SstStepDone
             elif pos < entries.Length then
                 continueWith
                     filters
                     scope
-                    (ret (Some(entries.[pos], ofArray entries (pos + 1) (count + 1) limit loadNext close)))
+                    (SstStepEntry(entries.[pos], ofArray entries (pos + 1) (count + 1) limit loadNext close))
             else
                 continueWith filters scope (loadNext count)
         | StateScan(state, step, _) -> continueWith filters scope (step state)
-        | ScopedScan(inner, scanScope, key) -> nextWithFilters filters (Some(scanScope, key)) inner
+        | ScopedScan(inner, scanScope, key) -> nextStepWithFilters filters (Some(scanScope, key)) inner
 
     /// 下流scanの結果に、積んだ述語を順に適用する。
     /// すべて通れば、残りの走査にも同じ述語を付け直して返す。
     and [<TailCall>] private continueWith (filters: (SstEntry -> bool) list) (scope: (ScanScope * obj) option) =
         function
-        | Error e ->
+        | SstStepError e ->
             releaseScope scope
-            err e
-        | Ok None ->
+            SstStepError e
+        | SstStepDone ->
             releaseScope scope
-            ret None
-        | Ok(Some(e, rest)) as result ->
+            SstStepDone
+        | SstStepEntry(e, rest) as result ->
             match filters with
             | [] ->
                 match scope with
@@ -148,29 +146,42 @@ module internal SstScan =
                 if allPass filters e then
                     finishScoped e scope (FilterScan(rest, filters))
                 else
-                    nextWithFilters filters scope rest
+                    nextStepWithFilters filters scope rest
 
-    /// 次のエントリを返す（フィルタなしの通常入口）。
-    let next (scan: SstScan) = nextWithFilters [] None scan
+    /// 次のエントリを返す（割当なしの構造体ステップ）。
+    let nextStep (scan: SstScan) = nextStepWithFilters [] None scan
+
+    /// 次のエントリを返す（公開互換API。ホットパスは `nextStep` を使う）。
+    let next (scan: SstScan) =
+        match nextStep scan with
+        | SstStepDone -> ret None
+        | SstStepError e -> err e
+        | SstStepEntry(e, rest) -> ret (Some(e, rest))
 
     /// 明示的に資源を解放する（終端・エラー後の呼び出しも安全）。
     let dispose (scan: SstScan) = (scan :> System.IDisposable).Dispose()
 
-    /// 走査の続きに同じ後始末を付ける。
-    let rec private wrapWithResource (release: unit -> unit) (current: SstScan) =
-        ofStepWithClose
-            (fun () ->
-                match next current with
-                | Ok None ->
-                    release ()
-                    ret None
-                | Ok(Some(e, rest)) -> ret (Some(e, wrapWithResource release rest))
-                | Error e ->
-                    release ()
-                    err e)
-            (fun () ->
-                dispose current
-                release ())
+    /// 資源付き走査の状態を閉じる（今の走査を捨ててから資源を解放）。
+    let private wrapWithResourceClose (state: obj) =
+        let pair = unbox<(unit -> unit) * SstScan> state
+        dispose (snd pair)
+        fst pair ()
+
+    /// 資源付き走査の1ステップ。
+    /// 自分自身を継続として渡すため `[<TailCall>]` にはできない（TailAudit 既知）。
+    let rec private wrapWithResourceStep (state: obj) =
+        let pair = unbox<(unit -> unit) * SstScan> state
+        let release = fst pair
+
+        match nextStep (snd pair) with
+        | SstStepDone ->
+            release ()
+            SstStepDone
+        | SstStepEntry(e, rest) ->
+            SstStepEntry(e, ofObjState (box (release, rest)) wrapWithResourceStep wrapWithResourceClose)
+        | SstStepError e ->
+            release ()
+            SstStepError e
 
     /// 走査に追加の資源（Version pinのleaseなど）を結び付ける。
     /// 資源はDispose・自然終端・エラーのいずれでも1回だけ解放する
@@ -180,7 +191,7 @@ module internal SstScan =
         let holder = ScanScope()
         let key = obj ()
         holder.Register(key, resource)
-        wrapWithResource (fun () -> holder.Release key) scan
+        ofObjState (box ((fun () -> holder.Release key), scan)) wrapWithResourceStep wrapWithResourceClose
 
     /// 走査を使い、成功・失敗・例外のいずれでもDisposeする。
     /// 開いた走査を全件読み切る用途で使う。
@@ -201,15 +212,15 @@ module internal SstScan =
     /// 続き（rest）は次を要求されるまで組み立てない
     /// （ここで組み立てると1回のnextがブロック全体を辿ってしまい、遅延にならない）。
     let emit (rest: unit -> SstScan) (e: SstEntry) =
-        ofStep (fun () -> Some(e, rest ()) |> ret)
+        ofStep (fun () -> SstStepEntry(e, rest ()))
 
     /// 残りを配列へ畳む本体（壊れたブロックに当たったらその場でError）。
     [<TailCall>]
     let rec private drainToArray (acc: SstEntry list) (cur: SstScan) =
-        match next cur with
-        | Ok None -> List.rev acc |> Array.ofList |> ret
-        | Ok(Some(e, nxt)) -> drainToArray (e :: acc) nxt
-        | Error e -> err e
+        match nextStep cur with
+        | SstStepDone -> List.rev acc |> Array.ofList |> ret
+        | SstStepEntry(e, nxt) -> drainToArray (e :: acc) nxt
+        | SstStepError e -> err e
 
     /// 残りを配列に畳む（壊れたブロックに当たったらその場でError）。
     let toArray (scan: SstScan) = withScan (drainToArray []) scan
@@ -332,10 +343,10 @@ module internal SstMerge =
 
     /// 走査の先頭1件をマージのソースとして登録する。
     let private ofScanEntry (descending: bool) (source: int) (scan: SstScan) =
-        SstScan.next scan
-        >>= function
-            | None -> ret (SstMerge(descending, MergeEmpty))
-            | Some(entry, rest) -> ret (insertWith descending source entry rest (SstMerge(descending, MergeEmpty)))
+        match SstScan.nextStep scan with
+        | SstStepDone -> ret (SstMerge(descending, MergeEmpty))
+        | SstStepError e -> err e
+        | SstStepEntry(entry, rest) -> ret (insertWith descending source entry rest (SstMerge(descending, MergeEmpty)))
 
     /// 2つの左偏ヒープを合成する。
     let private mergeHeaps (descending: bool) (first: MergeNode) (second: MergeNode) =
@@ -391,14 +402,14 @@ module internal SstMerge =
     /// ヒープはもう使えないので、残りのソースも閉じる。
     let next (SstMerge(descending, heap)) =
         match heap with
-        | MergeEmpty -> ret None
+        | MergeEmpty -> SstStepDone
         | MergeNode(_, head, left, right) ->
-            match SstScan.next head.Scan with
-            | Error e ->
+            match SstScan.nextStep head.Scan with
+            | SstStepError e ->
                 dispose (SstMerge(descending, heap))
-                err e
-            | Ok None -> ret (Some(head.Entry, SstMerge(descending, mergeHeaps descending left right)))
-            | Ok(Some(entry, rest)) ->
+                SstStepError e
+            | SstStepDone -> SstStepEntry(head.Entry, SstMerge(descending, mergeHeaps descending left right))
+            | SstStepEntry(entry, rest) ->
                 let advanced =
                     {
                         Source = head.Source
@@ -407,4 +418,4 @@ module internal SstMerge =
                     }
 
                 let restHeap = mergeHeaps descending left right |> push descending advanced
-                ret (Some(head.Entry, SstMerge(descending, restHeap)))
+                SstStepEntry(head.Entry, SstMerge(descending, restHeap))

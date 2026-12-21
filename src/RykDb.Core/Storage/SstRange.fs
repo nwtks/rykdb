@@ -34,7 +34,7 @@ module internal SstRange =
                     match SstBlock.parseRawBlock mode raw startOffset i partial with
                     | Error e ->
                         closeScanStream stream
-                        err e
+                        SstStepError e
                     | Ok entries ->
                         scanEntries
                             stream
@@ -50,7 +50,7 @@ module internal SstRange =
                             partial
                             0
                             entries
-                        |> SstScan.next)
+                        |> SstScan.nextStep)
                 (fun () -> closeScanStream stream)
         else
             SstScan.ofStepWithClose
@@ -58,10 +58,10 @@ module internal SstRange =
                     match SstBlock.readRawBatch stream batchBlocks i partial with
                     | Error e ->
                         closeScanStream stream
-                        err e
+                        SstStepError e
                     | Ok(raw, startOffset, batchEnd) ->
                         loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd count i partial
-                        |> SstScan.next)
+                        |> SstScan.nextStep)
                 (fun () -> closeScanStream stream)
 
     /// 読み込み済みブロックの残りエントリを走査する。
@@ -102,7 +102,7 @@ module internal SstRange =
                         partial
                         (pos + 1)
                         entries
-                    |> SstScan.next)
+                    |> SstScan.nextStep)
                 (fun () -> closeScanStream stream)
         else
             SstScan.ofArray
@@ -112,7 +112,7 @@ module internal SstRange =
                 limit
                 (fun nextCount ->
                     loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd nextCount i partial
-                    |> SstScan.next)
+                    |> SstScan.nextStep)
                 (fun () -> closeScanStream stream)
 
     /// 最初のバッチを読んで走査を開始する。
@@ -130,10 +130,10 @@ module internal SstRange =
                 match SstBlock.readRawBatch stream batchBlocks startBlock partial with
                 | Ok(raw, startOffset, batchEnd) ->
                     loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd 0 startBlock partial
-                    |> SstScan.next
+                    |> SstScan.nextStep
                 | Error e ->
                     closeScanStream stream
-                    err e)
+                    SstStepError e)
             (fun () -> closeScanStream stream)
 
     /// 部分読みしたreaderからstartKey以降を遅延生成する。
@@ -257,9 +257,9 @@ module internal SstRange =
         =
         match descNext mode startKey endKey partial state with
         | Ok(Some(entry, nextState)) ->
-            ret (Some(entry, SstScan.ofState nextState (descStep mode startKey endKey partial) (fun _ -> ())))
-        | Ok None -> ret None
-        | Error e -> err e
+            SstStepEntry(entry, SstScan.ofState nextState (descStep mode startKey endKey partial) (fun _ -> ()))
+        | Ok None -> SstStepDone
+        | Error e -> SstStepError e
 
     /// `[startKey, endKey]` をキー降順で走査する（値を復号する）。
     let private rangeScanDescPartialWith

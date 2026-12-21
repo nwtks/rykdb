@@ -35,6 +35,10 @@ type internal Op =
     /// 引数はunitなので遅延評価される。
     /// ソース側が「まだ計算していない」長い系列を表すときは必ずこれを使う。
     | Compute of (unit -> OpStep)
+    /// 状態と共有ステップ関数を持つ遅延演算。
+    /// 行ごとにクロージャを作らず、状態だけを差し替える。
+    /// 2つの状態を直接持つことで、組の確保を避ける。
+    | State of obj * obj * (obj -> obj -> OpStep)
 
 and [<Struct; NoEquality; NoComparison; RequireQualifiedAccess>] internal OpStep =
     | OpDone
@@ -56,6 +60,9 @@ module internal Op =
     /// 関数は1回だけ呼ばれる想定（one-shot）。
     /// 返す値は `OpStep`（成功値は構造体なので `Ok` を確保しない）。
     let compute (f: unit -> OpStep) = Op.Compute f
+
+    /// 状態と共有ステップ関数から演算子を作る。
+    let ofState (state: obj) (extra: obj) (step: obj -> obj -> OpStep) = Op.State(state, extra, step)
 
     /// 配列の残りを順に返す（`ofArray` の走査）。
     let rec private rowsFrom (rows: Row array) (i: int) =
@@ -85,6 +92,7 @@ module internal Op =
         | Op.Done -> OpStep.OpDone
         | Op.Step(row, nxt) -> OpStep.OpRow(row, nxt)
         | Op.Compute f -> f ()
+        | Op.State(state, extra, step) -> step state extra
 
     /// ソースの次の1行を引き出して継続に渡す。
     /// 継続は「行と残りのOp」を受け取り、返した `OpStep` をそのまま返す。
@@ -96,31 +104,44 @@ module internal Op =
             | OpStep.OpError e -> OpStep.OpError e
             | OpStep.OpRow(row, nxt) -> cont row nxt)
 
+    /// 行を1つ変換するステップ本体。
+    /// 自分自身を継続として渡すため `[<TailCall>]` にはできない（TailAudit 既知）。
+    let rec private mapStep (fObj: obj) (curObj: obj) =
+        let f = unbox<Row -> DbResult<Row>> fObj
+        let cur = unbox<Op> curObj
+
+        match next cur with
+        | OpStep.OpDone -> OpStep.OpDone
+        | OpStep.OpError e -> OpStep.OpError e
+        | OpStep.OpRow(row, nxt) ->
+            match f row with
+            | DbErr e -> OpStep.OpError e
+            | DbOk r -> OpStep.OpRow(r, Op.State(fObj, box nxt, mapStep))
+
     /// 行を1つ変換する。
     /// 失敗したら打切ってError。
     /// 変換後の行の「次」はmapを通した残りにする
     /// （nxtをそのまま渡すと変換が1行だけに効き、次から元に戻る）。
-    let rec map (f: Row -> DbResult<Row>) (src: Op) =
-        pull
-            (fun row nxt ->
-                match f row with
-                | DbErr e -> OpStep.OpError e
-                | DbOk r -> OpStep.OpRow(r, map f nxt))
-            src
+    let map (f: Row -> DbResult<Row>) (src: Op) = Op.State(box f, box src, mapStep)
 
-    /// 述語に合う行まで読み飛ばす（`filter` の走査）。
-    let rec private filterSeekMatch (p: Row -> DbResult<bool>) (cur: Op) =
-        pull
-            (fun row nxt ->
-                match p row with
-                | DbOk true -> OpStep.OpRow(row, filterSeekMatch p nxt)
-                | DbOk false -> next (filterSeekMatch p nxt)
-                | DbErr e -> OpStep.OpError e)
-            cur
+    /// 述語に合う行まで読み飛ばすステップ本体。
+    /// 自分自身を継続として渡すため `[<TailCall>]` にはできない（TailAudit 既知）。
+    let rec private filterStep (pObj: obj) (curObj: obj) =
+        let p = unbox<Row -> DbResult<bool>> pObj
+        let cur = unbox<Op> curObj
+
+        match next cur with
+        | OpStep.OpDone -> OpStep.OpDone
+        | OpStep.OpError e -> OpStep.OpError e
+        | OpStep.OpRow(row, nxt) ->
+            match p row with
+            | DbOk true -> OpStep.OpRow(row, Op.State(pObj, box nxt, filterStep))
+            | DbOk false -> filterStep pObj (box nxt)
+            | DbErr e -> OpStep.OpError e
 
     /// 述語で弾く。
     /// 偽の行は読み飛ばして次へ進む。
-    let filter (p: Row -> DbResult<bool>) (src: Op) = filterSeekMatch p src
+    let filter (p: Row -> DbResult<bool>) (src: Op) = Op.State(box p, box src, filterStep)
 
     /// 先頭n行だけ。
     /// n <= 0は0行（`LIMIT 0` は0行）。

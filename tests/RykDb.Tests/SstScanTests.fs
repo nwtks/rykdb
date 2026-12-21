@@ -22,9 +22,9 @@ let private scanOfArray (items: SstEntry array) =
 let private drainMerge (merge: SstMerge) =
     let rec loop (m: SstMerge) (acc: SstEntry list) =
         match SstMerge.next m with
-        | Error e -> failwithf "マージでエラー: %s" (DbError.toDisplayString e)
-        | Ok None -> List.rev acc |> List.toArray
-        | Ok(Some(e, rest)) -> loop rest (e :: acc)
+        | SstStepError e -> failwithf "マージでエラー: %s" (DbError.toDisplayString e)
+        | SstStepDone -> List.rev acc |> List.toArray
+        | SstStepEntry(e, rest) -> loop rest (e :: acc)
 
     loop merge []
 
@@ -38,7 +38,7 @@ let private oneShotScan (label: string) (scan: SstScan) =
             failwithf "SstScan を 2 回消費しました: %s" label
 
         used.Value <- true
-        SstScan.next scan
+        SstScan.nextStep scan
 
     SstScan.ofState () step ignore
 
@@ -123,7 +123,7 @@ let ``SstScan.withScan: 成功・失敗のどちらでもDisposeする`` () =
     let closed = ref 0
 
     let make () =
-        SstScan.ofState () (fun (_: unit) -> ret None) (fun (_: unit) -> closed.Value <- closed.Value + 1)
+        SstScan.ofState () (fun (_: unit) -> SstStepDone) (fun (_: unit) -> closed.Value <- closed.Value + 1)
 
     let okResult = make () |> SstScan.withScan (fun _ -> ret 42)
     Assert.Equal<int>(42, ok okResult)

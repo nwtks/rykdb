@@ -82,7 +82,7 @@ module internal RowDmlPrimary =
         (visible: uint64 option)
         (scope: ScanScope option)
         =
-        RowStore.scanAtRawMasked (RowDmlAccess.tableSpace schema) [||] limit mask visible scope store
+        RowStore.scanAtRawMaskedUnstripped (RowDmlAccess.tableSpace schema) [||] limit mask visible scope store
         |> Result.map (primaryScanOpOf schema)
 
     /// 主キーでprefix走査する（列マスク付き、スコープなし・txnなし）。

@@ -133,14 +133,31 @@ module internal EngineSelect =
                     unregisterIfOwned registration owns state
                     reraise ()
 
+    /// 結果行を境界用にコピーし、復号済みであることを検査して配列へ入れる。
+    [<TailCall>]
+    let rec private copyCheckedRowsInto (rows: Row array) (checkedRows: LoadedRow array) (i: int) =
+        if i >= rows.Length then
+            ret checkedRows
+        else
+            let copied = Row.copyRow rows.[i]
+
+            match LoadedRow.tryCreate copied with
+            | ValueSome loaded ->
+                checkedRows.[i] <- loaded
+                copyCheckedRowsInto rows checkedRows (i + 1)
+            | ValueNone ->
+                match LoadedRow.create copied with
+                | Ok loaded ->
+                    checkedRows.[i] <- loaded
+                    copyCheckedRowsInto rows checkedRows (i + 1)
+                | Error e -> err e
+
     /// Opの結果を上限付きで材料化し、出力境界の行を作る。
     let materializeSelect (limits: ResultLimits) (columns: string array) (op: Op) (state: ExecState) =
         Op.toArrayLimited limits.MaxRows limits.MaxBytes op
-        >>= (Array.map (Row.copyRow >> LoadedRow.create)
-             >> Array.toList
-             >> all
-             >> Result.map (fun checkedRows ->
-                 state, StatementResult.create checkedRows.Length columns (List.toArray checkedRows)))
+        >>= fun rows ->
+            copyCheckedRowsInto rows (Array.zeroCreate<LoadedRow> rows.Length) 0
+            |> Result.map (fun checkedRows -> state, StatementResult.create rows.Length columns checkedRows)
 
     /// SELECTを実行して結果をmaterializeする。
     let runSelect (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =

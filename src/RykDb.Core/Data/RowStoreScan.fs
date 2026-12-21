@@ -74,65 +74,128 @@ module internal RowStoreScan =
         let key = Array.sub entryKey prefix.Length (entryKey.Length - prefix.Length)
         SstEntry.withKey key e
 
-    /// 接頭辞走査の状態を閉じる。
-    let private scanWithinPrefixClose (state: byte array * SstScan) = SstScan.dispose (snd state)
+    /// キーを外すかそのまま返す。
+    let private entryKeyFor (stripKeys: bool) (prefix: byte array) (e: SstEntry) =
+        if stripKeys then logicalEntryOf prefix e else e
 
-    /// 接頭辞走査の状態を閉じる（obj版）。
-    let private scanWithinPrefixCloseObj (state: obj) =
-        scanWithinPrefixClose (unbox<byte array * SstScan> state)
+    /// 走査の寿命まで固定の接頭辞・lease・スコープ登録。
+    type private PrefixLifetime =
+        {
+            Prefix: byte array
+            StripKeys: bool
+            Holder: ScanScope
+            LeaseKey: obj
+            ScopeReg: (ScanScope * obj) option
+        }
 
-    /// 接頭辞の境界で走査を止め、キーから接頭辞を外す1ステップ。
-    /// 状態は (接頭辞, 続きの走査) の組にし、行ごとにクロージャを作らない。
-    let rec private scanWithinPrefixStep (state: byte array * SstScan) =
-        let prefix = fst state
+    /// 走査の自然終端・エラー時に、登録・leaseを解放する。
+    let private releasePrefixState (lifetime: PrefixLifetime) =
+        match lifetime.ScopeReg with
+        | Some(scope, scopeKey) -> scope.Release scopeKey
+        | None -> lifetime.Holder.Release lifetime.LeaseKey
 
-        match SstScan.next (snd state) with
-        | Ok None -> ret None
-        | Ok(Some(e, rest)) ->
-            if not (entryWithinPrefixOf prefix e) then
+    /// 接頭辞付き走査の状態を閉じる（下流走査を閉じてからleaseを返す）。
+    let private prefixResourceClose (state: obj) =
+        let lifetime, scan = unbox<PrefixLifetime * SstScan> state
+
+        match lifetime.ScopeReg with
+        | Some(scope, scopeKey) -> scope.Forget scopeKey
+        | None -> ()
+
+        SstScan.dispose scan
+        lifetime.Holder.Release lifetime.LeaseKey
+
+    /// 接頭辞の境界で走査を止め、続きの走査を同じ寿命情報で包み直す1ステップ。
+    /// スコープがある場合は最新のcontinuationを台帳へ登録し直す。
+    /// 自分自身を継続として渡す自己参照があるため `[<TailCall>]` にはできない（TailAudit 既知）。
+    let rec private prefixResourceStep (state: obj) =
+        let lifetime, scan = unbox<PrefixLifetime * SstScan> state
+
+        match SstScan.nextStep scan with
+        | SstStepDone ->
+            releasePrefixState lifetime
+            SstStepDone
+        | SstStepEntry(e, rest) ->
+            if not (entryWithinPrefixOf lifetime.Prefix e) then
                 SstScan.dispose rest
-                ret None
+                releasePrefixState lifetime
+                SstStepDone
             else
-                // step/closeはモジュールレベルの関数をそのまま渡す（行ごとのアダプタクロージャを作らない）。
-                Some(
-                    logicalEntryOf prefix e,
-                    SstScan.ofObjState (box (prefix, rest)) scanWithinPrefixStepObj scanWithinPrefixCloseObj
-                )
-                |> ret
-        | Error e -> err e
+                let nextScan =
+                    SstScan.ofObjState (box (lifetime, rest)) prefixResourceStep prefixResourceClose
 
-    and [<TailCall>] private scanWithinPrefixStepObj (state: obj) =
-        scanWithinPrefixStep (unbox<byte array * SstScan> state)
+                match lifetime.ScopeReg with
+                | Some(scope, scopeKey) -> scope.Register(scopeKey, nextScan :> System.IDisposable)
+                | None -> ()
 
-    /// 接頭辞の境界で走査を止め、返すキーから接頭辞を外す。
-    /// 途中で捨てられても下流の走査（SSTableのファイルハンドル）を閉じられるようにする。
-    let private scanWithinPrefix (prefix: byte array) (scan: SstScan) =
-        SstScan.ofObjState (box (prefix, scan)) scanWithinPrefixStepObj scanWithinPrefixCloseObj
+                SstStepEntry(entryKeyFor lifetime.StripKeys lifetime.Prefix e, nextScan)
+        | SstStepError e ->
+            releasePrefixState lifetime
+            SstStepError e
 
-    /// acquireSnapshotのleaseを、走査のDisposeまで保持する。
-    /// Sessionのread leaseより長く走査を保持してもcompactionにファイルを消されない。
-    let private withVersionPin (lease: System.IDisposable) =
-        function
-        | Ok scan -> Ok(SstScan.withResource lease scan)
-        | Error e ->
-            lease.Dispose()
-            Error e
+    /// 接頭辞の境界を保ち、必要ならキーから接頭辞を外し、leaseとスコープ登録を走査の寿命まで保持する。
+    let private scanWithinPrefixWithResource
+        (stripKeys: bool)
+        (holder: ScanScope)
+        (leaseKey: obj)
+        (prefix: byte array)
+        (scopeReg: (ScanScope * obj) option)
+        (scan: SstScan)
+        =
+        let lifetime =
+            {
+                Prefix = prefix
+                StripKeys = stripKeys
+                Holder = holder
+                LeaseKey = leaseKey
+                ScopeReg = scopeReg
+            }
 
-    /// keyspaceの走査を開き、接頭辞を外してleaseを保持させる。
-    let private scanKeyspaceWith
+        let wrapped =
+            SstScan.ofObjState (box (lifetime, scan)) prefixResourceStep prefixResourceClose
+
+        match scopeReg with
+        | Some(scope, scopeKey) -> scope.Register(scopeKey, wrapped :> System.IDisposable)
+        | None -> ()
+
+        wrapped
+
+    /// keyspaceの走査を開き、必要なら接頭辞を外してleaseを保持させる。
+    let private scanKeyspaceCore
         (keyspace: string)
+        (stripPrefix: bool)
+        (scope: ScanScope option)
         (openScan: IStorageEngine -> Result<SstScan, DbError>)
         (store: RowStore)
         =
         let prefix = Keyspace.prefix keyspace
         let store, lease = acquireSnapshot store
 
-        result {
-            let! e = RowStoreTypes.ensure store
-            let! scan = openScan e
-            return scanWithinPrefix prefix scan
-        }
-        |> withVersionPin lease
+        let opened =
+            result {
+                let! e = RowStoreTypes.ensure store
+                return! openScan e
+            }
+
+        match opened with
+        | Error e ->
+            lease.Dispose()
+            Error e
+        | Ok scan ->
+            let holder = ScanScope()
+            let leaseKey = obj ()
+            holder.Register(leaseKey, lease)
+            let scopeReg = scope |> Option.map (fun s -> s, obj ())
+            Ok(scanWithinPrefixWithResource stripPrefix holder leaseKey prefix scopeReg scan)
+
+    /// keyspaceの走査を開き、接頭辞を外してleaseを保持させる。
+    let private scanKeyspaceWith
+        (keyspace: string)
+        (scope: ScanScope option)
+        (openScan: IStorageEngine -> Result<SstScan, DbError>)
+        (store: RowStore)
+        =
+        scanKeyspaceCore keyspace true scope openScan store
 
     /// keyspaceをprefixで走査する（最新エントリ。値のfilterはしない）。
     /// 返すキーは接頭辞を外した論理キー。
@@ -147,6 +210,7 @@ module internal RowStoreScan =
         =
         scanKeyspaceWith
             keyspace
+            None
             (fun e -> e.ScanAtValues (Keyspace.prefixedKey keyspace startKey) limit visible needsValues)
             store
 
@@ -160,15 +224,29 @@ module internal RowStoreScan =
         (scope: ScanScope option)
         (store: RowStore)
         =
-        let scan =
-            scanKeyspaceWith
-                keyspace
-                (fun e -> e.ScanAtMasked (Keyspace.prefixedKey keyspace startKey) limit mask visible)
-                store
+        scanKeyspaceWith
+            keyspace
+            scope
+            (fun e -> e.ScanAtMasked (Keyspace.prefixedKey keyspace startKey) limit mask visible)
+            store
 
-        match scope with
-        | Some scope -> scan |> Result.map (SstScan.scoped scope)
-        | None -> scan
+    /// keyspaceを列マスク付きで走査するが、キーから接頭辞を外さない。
+    /// キーを参照せず値だけを使う呼び出し専用（行ごとのキー複製とラッパーを避ける）。
+    let scanAtRawMaskedUnstripped
+        (keyspace: string)
+        (startKey: byte array)
+        (limit: int)
+        (mask: Mask)
+        (visible: uint64 option)
+        (scope: ScanScope option)
+        (store: RowStore)
+        =
+        scanKeyspaceCore
+            keyspace
+            false
+            scope
+            (fun e -> e.ScanAtMasked (Keyspace.prefixedKey keyspace startKey) limit mask visible)
+            store
 
     /// keyspaceを末尾からキー降順で走査する（列マスク付き）。
     /// 返すキーは接頭辞を外した論理キー。keyspaceの外へは出ない。
@@ -199,12 +277,12 @@ module internal RowStoreScan =
                     KeyBuilder.ofValues values
                     |> Result.map (fun logical -> KeyBuilder.equalityPrefixUpper (Array.append prefix logical))
 
-            let! scan =
-                scanKeyspaceWith keyspace (fun e -> e.ScanDescMasked (Some start) (Some end') limit mask visible) store
-
-            match scope with
-            | Some scope -> return SstScan.scoped scope scan
-            | None -> return scan
+            return!
+                scanKeyspaceWith
+                    keyspace
+                    scope
+                    (fun e -> e.ScanDescMasked (Some start) (Some end') limit mask visible)
+                    store
         }
 
     /// 値があるエントリだけを通す。

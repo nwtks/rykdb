@@ -54,7 +54,7 @@ module internal RowDmlIndex =
 
     /// スロットが先にあるとき、読んだ行を戻して再読めるようにする。
     let private replayIndexEntry (e: SstEntry) (rest: SstScan) =
-        SstScan.ofStepWithClose (fun () -> ret (Some(e, rest))) (fun () -> SstScan.dispose rest)
+        SstScan.ofStepWithClose (fun () -> SstStepEntry(e, rest)) (fun () -> SstScan.dispose rest)
 
     /// 索引スキャンを1行ずつ引く。
     [<TailCall>]
