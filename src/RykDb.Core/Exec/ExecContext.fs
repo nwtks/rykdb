@@ -114,6 +114,38 @@ module internal ExecContext =
             RowTimes = None
         }
 
+    /// 計画キャッシュのテンプレートから、現在のsnapshot・transaction・予算で実行する文脈を作る。
+    /// スキーマ・列マスク・結合プランはカタログ参照が同じ間だけテンプレートを再利用する。
+    let forPlanTemplate
+        (store: RowStore)
+        (visible: uint64 option)
+        (catalog: Catalog)
+        (txn: Transaction)
+        (budget: MemoryBudget)
+        (cancel: System.Threading.CancellationToken)
+        (template: ExecContext)
+        =
+        let scope = ScanScope()
+
+        {
+            Store = store
+            Visible = visible
+            Schemas = template.Schemas
+            Catalog = catalog
+            Txn = txn
+            Scope = scope
+            ScanNeeds = template.ScanNeeds
+            JoinPlans = template.JoinPlans
+            Budget = { budget with Scope = Some scope }
+            Cancel = cancel
+            JoinOrder = template.JoinOrder
+            Decorrelate = template.Decorrelate
+            CorrelatedPlans = template.CorrelatedPlans
+            Origins = emptyOrigins ()
+            RowCounts = None
+            RowTimes = None
+        }
+
     /// 結合順の戦略を差し替える（A/B・診断用）。
     let withJoinOrder (strategy: JoinOrderStrategy) (ctx: ExecContext) = { ctx with JoinOrder = strategy }
 

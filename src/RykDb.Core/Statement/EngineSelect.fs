@@ -33,6 +33,21 @@ module internal EngineSelect =
 
             ret (ExecContext.withSchema t.Name withIndexes ctx)
 
+    /// カタログ・transaction・予算を反映した基本文脈を作る（テーブルスキーマはまだ登録しない）。
+    /// 計画キャッシュが命中したときはスキーマ再構築を省き、キャッシュ済みの文脈を使える。
+    let contextBaseOf
+        (budget: MemoryBudget)
+        (cancel: System.Threading.CancellationToken)
+        (decorrelate: bool)
+        (state: ExecState)
+        (txn: Transaction)
+        =
+        baseContextOf cancel decorrelate txn state |> budgetContextOf budget
+
+    /// 確定カタログの全テーブルを実行文脈へ登録する。
+    let withTableSchemas (state: ExecState) (ctx: ExecContext) =
+        state.Catalog.Tables |> foldOk (addTable state) ctx
+
     /// 確定カタログの全テーブルを登録した実行文脈を作る。
     let contextOf
         (budget: MemoryBudget)
@@ -41,8 +56,8 @@ module internal EngineSelect =
         (state: ExecState)
         (txn: Transaction)
         =
-        let ctx = baseContextOf cancel decorrelate txn state |> budgetContextOf budget
-        state.Catalog.Tables |> foldOk (addTable state) ctx
+        let ctx = contextBaseOf budget cancel decorrelate state txn
+        withTableSchemas state ctx
 
     /// 自前で作ったsnapshot登録だけを解除する。
     let unregisterIfOwned (registration: ActiveRegistration) (owns: bool) (state: ExecState) =

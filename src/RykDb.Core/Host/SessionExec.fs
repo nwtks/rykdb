@@ -75,7 +75,11 @@ module internal SessionExec =
             | None ->
                 validateParameters parameters
                 >>= fun () ->
-                    let parameters = Row.copyRow parameters
+                    let parameters =
+                        if parameters.Length = 0 then
+                            parameters
+                        else
+                            Row.copyRow parameters
 
                     match parseStatementsFor runtime parameters sql with
                     | Ok [ Statement.Select stmt ] -> openReaderOnSnapshot runtime baseLimits stmt
@@ -394,24 +398,28 @@ module internal SessionExec =
         else
             validateParameters parameters
             >>= fun () ->
-                let parameters = Row.copyRow parameters
+                let parameters =
+                    if parameters.Length = 0 then
+                        parameters
+                    else
+                        Row.copyRow parameters
 
                 parseStatementsFor runtime parameters sql
                 >>= fun statements ->
                     match runtime.Host.DurabilityFailure with
                     | Some e when not (List.forall isClosingStatement statements) -> err e
-                    | _ -> executeStatements runtime baseLimits (parameters.Length = 0) statements
+                    | _ -> executeStatements runtime baseLimits true statements
 
     /// 名前付きパラメータ（`:name`）付きで文を実行する。
     let executeNamed (runtime: SessionRuntime) (baseLimits: ResultLimits) (sql: string) (named: Map<string, SqlValue>) =
         if isClosed runtime then
             err (closedError ())
         else
-            Parser.parseStatementsWithNamed [||] named sql
+            parseStatementsForNamed runtime named sql
             >>= fun statements ->
                 match runtime.Host.DurabilityFailure with
                 | Some e when not (List.forall isClosingStatement statements) -> err e
-                | _ -> executeStatements runtime baseLimits false statements
+                | _ -> executeStatements runtime baseLimits true statements
 
     /// トランザクションを始める（読み取り専用かどうかと分離レベルを指定する）。
     let beginTransaction (runtime: SessionRuntime) (readOnly: bool) (isolation: IsolationLevel) =

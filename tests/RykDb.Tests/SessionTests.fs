@@ -46,12 +46,23 @@ let ``Session: 計画キャッシュは単純なSELECTだけを使いDDL後に�
         run db2 "SELECT a FROM t WHERE a = 1" |> ignore
         Assert.Equal(2, db2.SelectPlanCacheCount)
 
-        // サブクエリ・派生テーブル・集合演算・パラメータ付きはキャッシュしない。
+        // サブクエリ・派生テーブル・集合演算はキャッシュしない。
         run db2 "SELECT COUNT(*) FROM t WHERE a IN (SELECT a FROM t)" |> ignore
         run db2 "SELECT * FROM (SELECT a FROM t) x" |> ignore
         run db2 "SELECT a FROM t UNION ALL SELECT a FROM t" |> ignore
-        ok (db2.Execute("SELECT * FROM t WHERE a = ?", [| SqlValue.Int 1L |])) |> ignore
         Assert.Equal(2, db2.SelectPlanCacheCount)
+
+        // パラメータ付きも同じSQL・同じ値ならキャッシュする。
+        let paramSql = "SELECT * FROM t WHERE a = ?"
+        ok (db2.Execute(paramSql, [| SqlValue.Int 1L |])) |> ignore
+        Assert.Equal(3, db2.SelectPlanCacheCount)
+        ok (db2.Execute(paramSql, [| SqlValue.Int 1L |])) |> ignore
+        Assert.Equal(3, db2.SelectPlanCacheCount)
+
+        // 値が違えば別エントリとして計画し直し、結果も値に追従する。
+        let different = ok (db2.Execute(paramSql, [| SqlValue.Int 2L |]))
+        Assert.Equal(4, db2.SelectPlanCacheCount)
+        Assert.Equal<int64>(2L, asInt different.Rows.[0].[0])
 
         // DDL後はカタログが変わるので、同じSQLでも新しいスキーマで計画し直す。
         let db3 = exec db2 "ALTER TABLE t ADD COLUMN c INTEGER DEFAULT 7"
@@ -84,6 +95,43 @@ let ``Session: transaction内のSELECTも計画キャッシュを使う`` () =
         let count = run db3 "SELECT COUNT(*) FROM t"
         Assert.Equal<int64>(3L, asInt count.Rows.[0].[0])
         ok (db3.Rollback()) |> ignore)
+
+[<Fact>]
+let ``Session: 名前付きパラメータも同じSQL・同じ値ならキャッシュする`` () =
+    withSession "named-param-cache" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (a INTEGER PRIMARY KEY, b INTEGER)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1,10),(2,20)"
+        let sql = "SELECT b FROM t WHERE a = :a"
+        let named v = Map.ofList [ ("a", SqlValue.Int v) ]
+
+        let first = ok (db2.Execute(sql, named 1L))
+        Assert.Equal(1, db2.SelectPlanCacheCount)
+        Assert.Equal<int64>(10L, asInt first.Rows.[0].[0])
+
+        let second = ok (db2.Execute(sql, named 1L))
+        Assert.Equal(1, db2.SelectPlanCacheCount)
+        Assert.Equal<int64>(10L, asInt second.Rows.[0].[0])
+
+        let different = ok (db2.Execute(sql, named 2L))
+        Assert.Equal(2, db2.SelectPlanCacheCount)
+        Assert.Equal<int64>(20L, asInt different.Rows.[0].[0]))
+
+[<Fact>]
+let ``Session: 計画キャッシュは上限超過で全消しせず最古だけ追い出す`` () =
+    withSession "plan-cache-lru" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE t (a INTEGER PRIMARY KEY)"
+        let db2 = exec db1 "INSERT INTO t VALUES (1),(2)"
+
+        let run (i: int) =
+            ok (db2.Execute(sprintf "SELECT a FROM t WHERE a = %d" i))
+
+        for i in 1..520 do
+            run i |> ignore
+
+        Assert.Equal(512, db2.SelectPlanCacheCount)
+        // 直近のクエリは残っているので、再実行しても件数は増えない。
+        run 520 |> ignore
+        Assert.Equal(512, db2.SelectPlanCacheCount))
 
 let private withDiskSession (tag: string) (f: Session -> unit) =
     withDir tag (fun dir ->

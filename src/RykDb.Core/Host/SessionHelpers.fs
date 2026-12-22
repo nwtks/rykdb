@@ -6,9 +6,9 @@
 namespace RykDb.Core
 
 module internal SessionHelpers =
-    /// 解析結果キャッシュの上限（超えたら全消し）。
+    /// 解析結果キャッシュの上限（超えたら最古の1件を追い出す）。
     [<Literal>]
-    let ParseCacheCapacity = 128
+    let ParseCacheCapacity = 512
 
     /// `SessionOptions` から実行用の上限を作る。
     let private limitsOfOptions (options: SessionOptions) : ResultLimits =
@@ -45,7 +45,7 @@ module internal SessionHelpers =
             OwnsHost = ownsHost
             StateGate = obj ()
             WriteGate = obj ()
-            ParseCache = System.Collections.Generic.Dictionary<string, Statement list>()
+            ParseCache = System.Collections.Generic.Dictionary<obj, ParseCacheEntry>()
             SelectPlanCache =
                 System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan> HashIdentity.Reference
             Limits = limits
@@ -126,26 +126,43 @@ module internal SessionHelpers =
     let validateParameters (parameters: SqlValue array) =
         if isNull parameters then
             err (DbError.typeError "parametersにnullは指定できません")
+        elif parameters.Length = 0 then
+            OkUnit
         else
             validateParameter parameters 0
 
-    /// SQLを解析する（パラメータなしのときは接続内でキャッシュする）。
+    /// SQLを解析する（解析結果は接続内の上限付きLRUキャッシュから再利用する）。
     /// キャッシュするのはASTだけで、計画は毎回現在のカタログ・統計から組み立てる。
+    let private parseCached (runtime: SessionRuntime) (key: obj) (parse: unit -> Result<Statement list, DbError>) =
+        lock runtime.StateGate (fun () ->
+            match runtime.ParseCache.TryGetValue key with
+            | true, entry ->
+                entry.LastUsed <- System.Diagnostics.Stopwatch.GetTimestamp()
+                ret entry.Statements
+            | false, _ ->
+                parse ()
+                >>= fun statements ->
+                    if runtime.ParseCache.Count >= ParseCacheCapacity then
+                        let victim = runtime.ParseCache |> Seq.minBy (fun kv -> kv.Value.LastUsed)
+                        runtime.ParseCache.Remove victim.Key |> ignore
+
+                    runtime.ParseCache.[key] <-
+                        ParseCacheEntry(statements, System.Diagnostics.Stopwatch.GetTimestamp())
+
+                    ret statements)
+
+    /// 位置パラメータ付きSQLを解析する（同じSQL・同じ値なら解析結果を再利用する）。
     let parseStatementsFor (runtime: SessionRuntime) (parameters: SqlValue array) (sql: string) =
         if parameters.Length = 0 then
-            lock runtime.StateGate (fun () ->
-                match runtime.ParseCache.TryGetValue sql with
-                | true, statements -> ret statements
-                | false, _ ->
-                    Parser.parseStatementsWith [||] sql
-                    >>= fun statements ->
-                        if runtime.ParseCache.Count >= ParseCacheCapacity then
-                            runtime.ParseCache.Clear()
-
-                        runtime.ParseCache.[sql] <- statements
-                        ret statements)
+            parseCached runtime (box sql) (fun () -> Parser.parseStatementsWith [||] sql)
         else
-            Parser.parseStatementsWith parameters sql
+            let key = ParameterizedParseKey(sql, parameters) :> obj
+            parseCached runtime key (fun () -> Parser.parseStatementsWith parameters sql)
+
+    /// 名前付きパラメータSQLを解析する（同じSQL・同じ値なら解析結果を再利用する）。
+    let parseStatementsForNamed (runtime: SessionRuntime) (named: Map<string, SqlValue>) (sql: string) =
+        let key = NamedParseKey(sql, named) :> obj
+        parseCached runtime key (fun () -> Parser.parseStatementsWithNamed [||] named sql)
 
     /// 上限から実行用の制限を作る（残予算を反映する）。
     let limitsOfBudget (limits: ResultLimits) (budget: ResultBudget) =

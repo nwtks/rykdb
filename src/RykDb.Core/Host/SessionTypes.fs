@@ -33,6 +33,44 @@ type internal LocalSession =
     | Open of TxnState
     | Closed
 
+/// 解析キャッシュの1エントリ（最終使用時刻つき）。
+[<Sealed>]
+type internal ParseCacheEntry(statements: Statement list, lastUsed: int64) =
+    member _.Statements = statements
+    member val LastUsed = lastUsed with get, set
+
+/// 位置パラメータ付きSQLの解析キャッシュキー。
+[<Sealed>]
+type internal ParameterizedParseKey(sql: string, parameters: SqlValue array) =
+    member _.Sql = sql
+    member _.Parameters = parameters
+
+    override _.Equals o =
+        match o with
+        | :? ParameterizedParseKey as other ->
+            System.String.Equals(sql, other.Sql, System.StringComparison.Ordinal)
+            && parameters = other.Parameters
+        | _ -> false
+
+    override _.GetHashCode() =
+        System.HashCode.Combine(sql.GetHashCode(), hash parameters)
+
+/// 名前付きパラメータSQLの解析キャッシュキー。
+[<Sealed>]
+type internal NamedParseKey(sql: string, parameters: Map<string, SqlValue>) =
+    member _.Sql = sql
+    member _.Parameters = parameters
+
+    override _.Equals o =
+        match o with
+        | :? NamedParseKey as other ->
+            System.String.Equals(sql, other.Sql, System.StringComparison.Ordinal)
+            && parameters = other.Parameters
+        | _ -> false
+
+    override _.GetHashCode() =
+        System.HashCode.Combine(sql.GetHashCode(), hash parameters)
+
 /// 接続が持つ可変状態・ゲート・キャッシュ・実行上限。
 /// <remarks>
 /// 接続ローカル（`Local` / `Readers`）の保護は `StateGate`、
@@ -52,9 +90,10 @@ type internal SessionRuntime =
         StateGate: obj
         /// 書き込み・transaction操作・Closeを接続内で直列化するロック。
         WriteGate: obj
-        /// パラメータなしSQLの解析結果キャッシュ（計画は毎回組み立てる）。
+        /// SQLの解析結果キャッシュ（計画は毎回組み立てる）。
+        /// キーはパラメータなしならSQL文字列、パラメータ付きならSQLと値を含む構造キー。
         /// ASTはスキーマに依存しないので、DDLの後も安全に再利用できる。
-        ParseCache: System.Collections.Generic.Dictionary<string, Statement list>
+        ParseCache: System.Collections.Generic.Dictionary<obj, ParseCacheEntry>
         /// 単純なSELECTの計画キャッシュ。
         SelectPlanCache: System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan>
         /// `SessionOptions` を実行用の上限へ変換したもの。
