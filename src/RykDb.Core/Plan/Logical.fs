@@ -62,12 +62,20 @@ type internal JoinKeys =
         LeftIndices: int array
         /// 右スキーマ内の列位置
         RightIndices: int array
+        /// 左キーの式（`LeftIndices` と同じ長さ、`Some` のキーは式を評価する）
+        LeftExprs: Expr option array
+        /// 右キーの式（`RightIndices` と同じ長さ、`Some` のキーは式を評価する）
+        RightExprs: Expr option array
         /// キーごとに REAL と INTEGER/DECIMAL を数値正規化で比較するか。
         /// true のキーは丸めの誤一致を residual で再検査する。
         FloatKeys: bool array
         /// 等値キー以外のON句
         Residual: Expr option
     }
+
+    member this.HasExpressionKeys =
+        this.LeftExprs |> Array.exists Option.isSome
+        || this.RightExprs |> Array.exists Option.isSome
 
 /// 論理代数（実行方法をまだ決めていない木）。
 [<RequireQualifiedAccess>]

@@ -332,6 +332,7 @@ module internal OpsJoinNested =
             LookupRows = ctx.LookupRows
             LookupBatch = ctx.LookupBatch
             BatchSize = ctx.BatchSize
+            LeftKeyMaybeNull = None
         }
 
     /// 索引入れ子ループの共通本体。

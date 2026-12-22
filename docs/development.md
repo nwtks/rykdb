@@ -356,6 +356,10 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
 データ投入後にCloseして再度開き、stored SSTableを含む状態で計測する。
 これによりバックグラウンドcompactionのタイミングを測定結果から除く。
 
+並行性ベンチマークは、`GlobalSetup`でシード済みのテンプレートDBを作って閉じ、
+反復ごとにディレクトリを複製した新しいDBを`SessionPool.OpenWith`で開き直す。
+複製と開閉は計測外で、行・WAL・SSTable・compaction・履歴が反復をまたいで蓄積しない。
+
 計画と実行を分けるシナリオでは、`Session.PrepareSelect`（internal）で計画だけを作り、
 `PlanExec.exec`と`Op.toArrayLimited`を繰り返す。
 実行ごとに`Scope.DisposeAll()`を呼ぶ。

@@ -91,8 +91,10 @@ module internal PlanExecJoinFrames =
         whereOn, keyOn, nullKey, keys
 
     /// マーク結合で使えないアルゴリズムを実行可能なものへ落とす。
+    /// 式キーのハッシュはマーク結合側が未対応なので入れ子ループへ落とす。
     let private downgradeMarkAlgorithm (keys: JoinKeys option) =
         function
+        | _ when keys |> Option.exists _.HasExpressionKeys -> JoinAlgorithm.NestedLoop, None
         | JoinAlgorithm.MergeJoin -> JoinAlgorithm.HashJoin, keys
         | JoinAlgorithm.IndexNestedLoop _ -> JoinAlgorithm.NestedLoop, None
         | other -> other, keys

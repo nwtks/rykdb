@@ -181,6 +181,66 @@ let ``JoinStrategy.chooseJoinAlgorithm: 左が小さく右を引けるならInde
     | other -> failActual "NestedLoop ではありません" other
 
 [<Fact>]
+let ``JoinStrategy.chooseJoinAlgorithm: 側内の式等値はハッシュ結合のキーにする`` () =
+    let leftTable =
+        {
+            Name = "l"
+            Storage = Keyspace.table "l"
+            Columns = [ col "a" DataType.Integer ]
+            PrimaryKey = [ 0 ]
+            Indexes = []
+        }
+
+    let rightTable =
+        {
+            Name = "r"
+            Storage = Keyspace.table "r"
+            Columns = [ col "a" DataType.Integer; col "t" DataType.Text ]
+            PrimaryKey = [ 0 ]
+            Indexes = []
+        }
+
+    let leftSchema = Schema.ofTable "l" None leftTable
+    let rightSchema = Schema.ofTable "r" None rightTable
+
+    let tableOf name =
+        match name with
+        | "l" -> Some leftTable
+        | "r" -> Some rightTable
+        | _ -> None
+
+    let leftTree = Logical.Scan("l", ScanMethod.SeqScan)
+    let rightTree = Logical.Scan("r", ScanMethod.SeqScan)
+
+    let on =
+        Expr.Binary(
+            BinaryOp.Eq,
+            Expr.Column { Qualifier = Some "l"; Name = "a" },
+            Expr.Binary(BinaryOp.Add, Expr.Column { Qualifier = Some "r"; Name = "a" }, Expr.Literal(Literal.Int 1000L))
+        )
+
+    match chooseJoinAlgorithm tableOf leftSchema rightSchema (Some rightTable) leftTree rightTree on with
+    | JoinAlgorithm.HashJoin, Some keys, None ->
+        Assert.Equal<int>(1, keys.LeftExprs.Length)
+        Assert.True(keys.LeftExprs.[0].IsSome)
+        Assert.True(keys.RightExprs.[0].IsSome)
+        Assert.True keys.Residual.IsSome
+        Assert.False(keys.FloatKeys.[0])
+    | other -> failActual "HashJoin ではありません" other
+
+    // 型が静的に決まらない式は残差の入れ子ループに残す。
+    let unknownType =
+        Expr.Binary(
+            BinaryOp.Eq,
+            Expr.Column { Qualifier = Some "l"; Name = "a" },
+            Expr.FuncCall("ABS", [ Expr.Column { Qualifier = Some "r"; Name = "a" } ])
+        )
+
+    match chooseJoinAlgorithm tableOf leftSchema rightSchema (Some rightTable) leftTree rightTree unknownType with
+    | JoinAlgorithm.NestedLoop, _, _ -> ()
+    | other -> failActual "NestedLoop ではありません" other
+
+[<Fact>]
 let ``JoinStrategy.chooseJoinAlgorithm: 右のPkLookup / IndexLookupは吸収済み述語をresidualに戻す`` () =
     let leftTable =
         {

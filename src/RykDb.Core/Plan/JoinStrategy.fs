@@ -11,6 +11,16 @@ module internal JoinStrategy =
     [<Literal>]
     let InlMaxOuterRows = 32.0
 
+    /// ONから取り出した結合キー対。列位置か式のどちらか一方だけを使う。
+    type private JoinKeyPairSpec =
+        {
+            LeftIndex: int
+            RightIndex: int
+            LeftExpr: Expr option
+            RightExpr: Expr option
+            FloatKey: bool
+        }
+
     /// Filterを剥がしながらScanと述語を探す。
     [<TailCall>]
     let rec private unwrapScanPreds (preds: Expr list) =
@@ -49,7 +59,6 @@ module internal JoinStrategy =
     /// 列参照が一意に指す列位置を返す。
     let private joinColumnIndex (schema: Schema) (expr: Expr) =
         match Schema.tryAsColumnRef expr with
-        | None -> None
         | Some r ->
             let hits =
                 schema.Columns
@@ -59,6 +68,7 @@ module internal JoinStrategy =
             match hits with
             | [| i, _ |] -> Some i
             | _ -> None
+        | None -> None
 
     /// 左右の列参照を結合キー位置の対にする。
     /// `mixed` がfalseなら型が一致するときだけ、trueなら比較できる型ならキーにする。
@@ -86,8 +96,7 @@ module internal JoinStrategy =
         | _ -> None
 
     /// キー対と残差からJoinKeysを作る。
-    /// キー対の3番目は REAL の数値正規化（float mode）を使うか。
-    let private joinKeysOf (keyPairs: (int * int * bool) list) (residual: Expr list) =
+    let private joinKeysOf (keyPairs: JoinKeyPairSpec list) (residual: Expr option) =
         if List.isEmpty keyPairs then
             None
         else
@@ -95,11 +104,23 @@ module internal JoinStrategy =
 
             Some
                 {
-                    LeftIndices = ordered |> List.map (fun (li, _, _) -> li) |> Array.ofList
-                    RightIndices = ordered |> List.map (fun (_, ri, _) -> ri) |> Array.ofList
-                    FloatKeys = ordered |> List.map (fun (_, _, floatKey) -> floatKey) |> Array.ofList
-                    Residual = Predicate.joinConjuncts (List.rev residual)
+                    LeftIndices = ordered |> List.map (fun p -> p.LeftIndex) |> Array.ofList
+                    RightIndices = ordered |> List.map (fun p -> p.RightIndex) |> Array.ofList
+                    LeftExprs = ordered |> List.map (fun p -> p.LeftExpr) |> Array.ofList
+                    RightExprs = ordered |> List.map (fun p -> p.RightExpr) |> Array.ofList
+                    FloatKeys = ordered |> List.map (fun p -> p.FloatKey) |> Array.ofList
+                    Residual = residual
                 }
+
+    /// 列位置だけのキー対を作る。
+    let private columnKeyPair (li: int) (ri: int) (floatKey: bool) =
+        {
+            LeftIndex = li
+            RightIndex = ri
+            LeftExpr = None
+            RightExpr = None
+            FloatKey = floatKey
+        }
 
     /// ONから等値キーと残差を抽出する。
     /// `mixed` がtrueなら型が違っても比較可能ならキーにする。
@@ -110,11 +131,11 @@ module internal JoinStrategy =
             |> List.fold
                 (fun (keys, residual) conjunct ->
                     match joinConjunctPair mixed leftSchema rightSchema conjunct with
-                    | Some(li, ri) -> (li, ri, false) :: keys, residual
+                    | Some(li, ri) -> columnKeyPair li ri false :: keys, residual
                     | None -> keys, conjunct :: residual)
                 ([], [])
 
-        joinKeysOf keyPairs residual
+        joinKeysOf keyPairs (Predicate.joinConjuncts (List.rev residual))
 
     /// ONから同型の等値キーと残差を取り出す。
     let joinKeyPairs = joinKeyPairsWith false
@@ -126,17 +147,7 @@ module internal JoinStrategy =
     /// 正規化キーで完全に一致させられる型の対か。
     /// `keyNormalize` が型を寄せる（INTEGER / DECIMAL, DATE / TIMESTAMP）組み合わせと、
     /// REAL と数値型の組み合わせ（float mode。丸めの誤一致は residual で再検査する）。
-    let private hashComparableTypes (lt: DataType) (rt: DataType) =
-        match lt, rt with
-        | DataType.Integer, DataType.Decimal
-        | DataType.Decimal, DataType.Integer
-        | DataType.Real, DataType.Integer
-        | DataType.Integer, DataType.Real
-        | DataType.Real, DataType.Decimal
-        | DataType.Decimal, DataType.Real
-        | DataType.Date, DataType.Timestamp
-        | DataType.Timestamp, DataType.Date -> true
-        | _ -> false
+    let private hashComparableTypes = JoinKeyCodec.hashComparableTypes
 
     /// 左右の列参照を、正規化キーで比較できる結合キー位置の対にする。
     /// REAL が絡む対は3番目をtrueにし、元の等値を residual で再検査する。
@@ -174,8 +185,31 @@ module internal JoinStrategy =
             | None -> joinHashTryPair leftSchema rightSchema (b, a)
         | _ -> None
 
+    /// 連言1つから式を含む等値キー対を取り出す（両辺とも列の対は除く）。
+    /// 型が静的に分かって比較可能な式だけをキーにし、元の等値は residual で再検査する。
+    let private joinHashExprPair (leftSchema: Schema) (rightSchema: Schema) =
+        function
+        | Expr.Binary(BinaryOp.Eq, a, b) ->
+            if
+                Schema.tryAsColumnRef a |> Option.isSome
+                && Schema.tryAsColumnRef b |> Option.isSome
+            then
+                None
+            else
+                match
+                    JoinKeyCodec.exprSideTypeOf leftSchema rightSchema a,
+                    JoinKeyCodec.exprSideTypeOf leftSchema rightSchema b
+                with
+                | Some(true, ta), Some(false, tb) when ta = tb || hashComparableTypes ta tb ->
+                    Some(a, b, JoinKeyCodec.hashFloatKey ta tb)
+                | Some(false, ta), Some(true, tb) when ta = tb || hashComparableTypes ta tb ->
+                    Some(b, a, JoinKeyCodec.hashFloatKey ta tb)
+                | _ -> None
+        | _ -> None
+
     /// ONから型違いの正規化等値キーと残差を取り出す。
     /// ハッシュ結合専用（INL / マージ結合のキーには使わない）。
+    /// 式キーを含む場合は、退避時のフォールバックでも使えるようON全体を residual に残す。
     let joinKeyPairsHashNormalized (leftSchema: Schema) (rightSchema: Schema) (on: Expr) =
         let keyPairs, residual =
             on
@@ -185,11 +219,34 @@ module internal JoinStrategy =
                     match joinHashConjunctPair leftSchema rightSchema conjunct with
                     | Some(li, ri, floatKey) ->
                         let residual = if floatKey then conjunct :: residual else residual
-                        (li, ri, floatKey) :: keys, residual
-                    | None -> keys, conjunct :: residual)
+                        columnKeyPair li ri floatKey :: keys, residual
+                    | None ->
+                        match joinHashExprPair leftSchema rightSchema conjunct with
+                        | Some(le, re, floatKey) ->
+                            let spec =
+                                {
+                                    LeftIndex = -1
+                                    RightIndex = -1
+                                    LeftExpr = Some le
+                                    RightExpr = Some re
+                                    FloatKey = floatKey
+                                }
+
+                            spec :: keys, conjunct :: residual
+                        | None -> keys, conjunct :: residual)
                 ([], [])
 
-        joinKeysOf keyPairs residual
+        let hasExprKey =
+            keyPairs
+            |> List.exists (fun p -> Option.isSome p.LeftExpr || Option.isSome p.RightExpr)
+
+        let residualExpr =
+            if hasExprKey then
+                Some on
+            else
+                Predicate.joinConjuncts (List.rev residual)
+
+        joinKeysOf keyPairs residualExpr
 
     /// 結合キーと候補列が同じ集合か（大文字小文字を無視）。
     let private joinLookupCovers (keyNames: string list) (cols: string list) =
@@ -295,8 +352,6 @@ module internal JoinStrategy =
         (keyPairs: (string * string) list)
         =
         match leftOrder, rightOrder with
-        | None, _
-        | _, None -> None
         | Some [], Some [] ->
             Some
                 {
@@ -306,6 +361,8 @@ module internal JoinStrategy =
         | Some [], Some rightNames -> mergeKeysByRight keyPairs rightNames
         | Some leftNames, Some [] -> mergeKeysByLeft keyPairs leftNames
         | Some leftNames, Some rightNames -> mergeKeysAligned keyPairs leftNames rightNames
+        | None, _
+        | _, None -> None
 
     /// 走査名で修飾した列参照を作る。
     let private absorbedColumn (rightName: string) (name: string) =
@@ -551,13 +608,6 @@ module internal JoinStrategy =
                 joinKeyPairs leftSchema rightSchema on
 
         match keyPairs with
-        | None ->
-            if mixed then
-                JoinAlgorithm.NestedLoop, None, None
-            else
-                match joinKeyPairsHashNormalized leftSchema rightSchema on with
-                | Some keys -> JoinAlgorithm.HashJoin, Some keys, None
-                | None -> JoinAlgorithm.NestedLoop, None, None
         | Some keys when mixed -> JoinAlgorithm.HashJoin, Some keys, None
         | Some keys ->
             match inlLookupOf statsOf rightSchema rightTable rightTree keys with
@@ -565,6 +615,13 @@ module internal JoinStrategy =
                 let residual = Option.toList keys.Residual @ rightPreds |> Predicate.joinConjuncts
                 JoinAlgorithm.IndexNestedLoop target, Some { keys with Residual = residual }, Some leftIndices
             | _ -> joinFallbackOf tableOf leftTree rightTree leftSchema rightSchema keys
+        | None ->
+            if mixed then
+                JoinAlgorithm.NestedLoop, None, None
+            else
+                match joinKeyPairsHashNormalized leftSchema rightSchema on with
+                | Some keys -> JoinAlgorithm.HashJoin, Some keys, None
+                | None -> JoinAlgorithm.NestedLoop, None, None
 
     /// 結合アルゴリズムを選ぶ。
     /// - 等値キーなし: 入れ子ループ

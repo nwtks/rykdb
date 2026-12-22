@@ -5061,6 +5061,103 @@ let ``SqlReference: 相関NOT INはNULL-awareアンチ結合へ書き換えら�
         ))
 
 [<Fact>]
+let ``SqlReference: 非等値相関のNOT INはまとめて照合しても三値論理を保つ`` () =
+    withSession "not-in-nested-hash" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE ck (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "INSERT INTO ck VALUES (1,10),(2,20),(3,30),(4,10)"
+
+        let ids db sql =
+            let _, rows = ok (execSql db (sql + " ORDER BY id"))
+            rows.Rows |> Array.map (fun r -> asInt r.[0])
+
+        let sql =
+            "SELECT id FROM ck AS o WHERE o.v NOT IN (SELECT x.v FROM ck AS x WHERE x.id <> o.id)"
+
+        // o.v=10は別行に同じ値があるので落ち、20と30は残る。
+        Assert.Equal<int64 array>([| 2L; 3L |], ids db2 sql)
+
+        // 内側にNULLが入ると、残る外側行は無い（UNKNOWN）。
+        let db3 = exec db2 "INSERT INTO ck VALUES (5,NULL)"
+        Assert.Equal<int64 array>([||], ids db3 sql)
+
+        // 内側が空になるなら、左がNULLでもNOT INはTRUE。
+        let db4 = exec db0 "CREATE TABLE one (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db5 = exec db4 "INSERT INTO one VALUES (1,NULL)"
+
+        let _, rows =
+            ok (execSql db5 "SELECT id FROM one AS o WHERE o.v NOT IN (SELECT x.v FROM one AS x WHERE x.id <> o.id)")
+
+        Assert.Equal<int64 array>([| 1L |], rows.Rows |> Array.map (fun r -> asInt r.[0])))
+
+[<Fact>]
+let ``SqlReference: 式を含む等値JOINはハッシュ結合で同じ結果を返す`` () =
+    withSession "expr-hash-join" (fun db0 ->
+        let db1 = exec db0 "CREATE TABLE l (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db2 = exec db1 "CREATE TABLE r (id INTEGER PRIMARY KEY, v INTEGER)"
+        let db3 = exec db2 "INSERT INTO l VALUES (1,10),(2,20),(3,NULL),(4,10),(5,30)"
+        let db4 = exec db3 "INSERT INTO r VALUES (1,0),(2,10),(3,NULL),(4,0)"
+
+        let count db sql =
+            let _, rows = ok (execSql db sql)
+            asInt rows.Rows.[0].[0]
+
+        let planOf db sql =
+            let _, rows = ok (execSql db ("EXPLAIN " + sql))
+            rows.Rows |> Array.map (fun row -> asText row.[0])
+
+        let sql = "SELECT COUNT(*) FROM l JOIN r ON l.v = r.v + 10"
+        let plan = planOf db4 sql
+
+        Assert.True(
+            plan |> Array.exists (fun line -> line.Trim().StartsWith "Join(INNER, HashJoin"),
+            sprintf "plan: %A" plan
+        )
+
+        // 式が右側でも左側でも、式キーでハッシュ結合する。
+        Assert.Equal<int64>(5L, count db4 sql)
+        Assert.Equal<int64>(5L, count db4 "SELECT COUNT(*) FROM l JOIN r ON r.v + 10 = l.v")
+        Assert.Equal<int64>(5L, count db4 "SELECT COUNT(*) FROM l JOIN r ON l.v + 10 = r.v + 20")
+        Assert.Equal<int64>(5L, count db4 "SELECT COUNT(*) FROM l JOIN r ON l.v = r.v + 10.0")
+        // 残差の連言も評価する。
+        Assert.Equal<int64>(1L, count db4 "SELECT COUNT(*) FROM l JOIN r ON l.v = r.v + 10 AND l.id > r.id")
+        // LEFT JOINは一致5行 + NULL拡張2行（l.id=3と5）。
+        Assert.Equal<int64>(7L, count db4 "SELECT COUNT(*) FROM l LEFT JOIN r ON l.v = r.v + 10")
+
+        // 右を大きくしてANALYZEし、左buildのハッシュ結合も式キーで動くことを確認する。
+        let db5 = exec db4 "INSERT INTO r VALUES (5,100),(6,101),(7,102),(8,103)"
+        let db6 = exec db5 "ANALYZE l"
+        let db7 = exec db6 "ANALYZE r"
+        let buildLeftPlan = planOf db7 sql
+
+        Assert.True(
+            buildLeftPlan |> Array.exists (fun line -> line.Contains "HashJoin(left)"),
+            sprintf "plan: %A" buildLeftPlan
+        )
+
+        Assert.Equal<int64>(5L, count db7 sql))
+
+[<Fact>]
+let ``SqlReference: 式キーのハッシュ結合は退避しても同じ結果を返す`` () =
+    withTightMemory "expr-hash-join-spill" (fun session ->
+        ok (session.Execute "CREATE TABLE l (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        ok (session.Execute "CREATE TABLE r (id INTEGER PRIMARY KEY, v INTEGER)")
+        |> ignore
+
+        let leftValues = [ for i in 1..60 -> sprintf "(%d, 7)" i ] |> String.concat ", "
+        let rightValues = [ for i in 1..60 -> sprintf "(%d, 6)" i ] |> String.concat ", "
+        ok (session.Execute(sprintf "INSERT INTO l VALUES %s" leftValues)) |> ignore
+        ok (session.Execute(sprintf "INSERT INTO r VALUES %s" rightValues)) |> ignore
+
+        // 全部同じキーなので再分割しても分かれず、入れ子ループのフォールバックになる。
+        let r = ok (session.Execute "SELECT COUNT(*) FROM l JOIN r ON l.v = r.v + 1")
+        Assert.Equal<int64>(3600L, asInt r.Rows.[0].[0])
+
+        let none = ok (session.Execute "SELECT COUNT(*) FROM l JOIN r ON l.v = r.v + 100")
+        Assert.Equal<int64>(0L, asInt none.Rows.[0].[0]))
+
+[<Fact>]
 let ``SqlReference: SELECT句とOR配下の相関サブクエリはマーク結合になる`` () =
     withSession "mark-join" (fun db0 ->
         let db1 =
@@ -5146,6 +5243,19 @@ let ``SqlReference: SELECT句とOR配下の相関サブクエリはマーク結�
         Assert.Equal<int64 list>(
             [ 1L; 1L; 1L; 1L; 0L ],
             caseRows.Rows |> Array.map (fun r -> asInt r.[1]) |> Array.toList
+        )
+
+        // 式中の等値はマーク結合のハッシュキーにせず、入れ子ループで正しく判定する。
+        let _, exprMarkRows =
+            ok (
+                execSql
+                    db2
+                    "SELECT id, EXISTS (SELECT 1 FROM emp AS x WHERE x.salary + 10 = e.salary) AS m FROM emp AS e ORDER BY id"
+            )
+
+        Assert.Equal<string list>(
+            [ "FALSE"; "TRUE"; "TRUE"; "TRUE"; "TRUE" ],
+            exprMarkRows.Rows |> Array.map (fun r -> textOf r.[1]) |> Array.toList
         ))
 
 [<Fact>]

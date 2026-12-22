@@ -38,9 +38,11 @@ let ``結合: 左buildのハッシュINNER JOINは左の退避時も結果が同
                                 LeftSchema = leftSchema
                                 Left = dupLeft ()
                                 LeftKeys = [| 0 |]
+                                LeftExprs = [||]
                                 RightSchema = rightSchema
                                 Right = dupRight ()
                                 RightKeys = [| 0 |]
+                                RightExprs = [||]
                                 FloatKeys = [| false |]
                                 Residual = None
                             }
@@ -80,9 +82,11 @@ let ``結合: ハッシュ結合は右が上限を超えるとマージ結合へ
                                 LeftSchema = leftSchema
                                 Left = dupLeft ()
                                 LeftKeys = [| 0 |]
+                                LeftExprs = [||]
                                 RightSchema = rightSchema
                                 Right = dupRight ()
                                 RightKeys = [| 0 |]
+                                RightExprs = [||]
                                 FloatKeys = [| false |]
                                 Residual = None
                             }
@@ -148,9 +152,11 @@ let ``結合: 深度上限のフォールバックでも未整列のキーを取
                                 LeftSchema = leftSchema
                                 Left = left
                                 LeftKeys = [| 0 |]
+                                LeftExprs = [||]
                                 RightSchema = rightSchema
                                 Right = right
                                 RightKeys = [| 0 |]
+                                RightExprs = [||]
                                 FloatKeys = [| false |]
                                 Residual = None
                             }
@@ -178,9 +184,11 @@ let ``結合: 深度上限のフォールバックでも未整列のキーを取
                                 LeftSchema = leftSchema
                                 Left = left2
                                 LeftKeys = [| 0 |]
+                                LeftExprs = [||]
                                 RightSchema = rightSchema
                                 Right = right2
                                 RightKeys = [| 0 |]
+                                RightExprs = [||]
                                 FloatKeys = [| false |]
                                 Residual = None
                             }
@@ -222,9 +230,11 @@ let ``結合: ハッシュのLEFT JOINも退避すると結果が同じ`` () =
                                 LeftSchema = leftSchema
                                 Left = dupLeft ()
                                 LeftKeys = [| 0 |]
+                                LeftExprs = [||]
                                 RightSchema = rightSchema
                                 Right = dupRight ()
                                 RightKeys = [| 0 |]
+                                RightExprs = [||]
                                 FloatKeys = [| false |]
                                 Residual = None
                             }
@@ -261,9 +271,11 @@ let ``結合: 左が小さく右が退避しても左はrunに書かない`` () 
                                 LeftSchema = leftSchema
                                 Left = left
                                 LeftKeys = [| 0 |]
+                                LeftExprs = [||]
                                 RightSchema = rightSchema
                                 Right = Op.ofArray rightRows
                                 RightKeys = [| 0 |]
+                                RightExprs = [||]
                                 FloatKeys = [| false |]
                                 Residual = None
                             }
@@ -298,9 +310,11 @@ let ``結合: ハッシュ結合のパーティションは早期終了でも残
                         LeftSchema = leftSchema
                         Left = dupLeft ()
                         LeftKeys = [| 0 |]
+                        LeftExprs = [||]
                         RightSchema = rightSchema
                         Right = dupRight ()
                         RightKeys = [| 0 |]
+                        RightExprs = [||]
                         FloatKeys = [| false |]
                         Residual = None
                     }

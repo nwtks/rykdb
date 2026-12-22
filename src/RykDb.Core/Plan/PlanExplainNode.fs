@@ -317,7 +317,7 @@ module internal PlanExplainNode =
         (right: Logical)
         (whereOn: Expr)
         =
-        let algorithm, _, _ =
+        let algorithm, keys, _ =
             JoinStrategy.chooseJoinAlgorithmWith
                 (JoinPlan.statsOfContext ctx)
                 (OutputSchema.tableOf ctx)
@@ -329,6 +329,7 @@ module internal PlanExplainNode =
                 whereOn
 
         match algorithm with
+        | _ when keys |> Option.exists _.HasExpressionKeys -> JoinAlgorithm.NestedLoop
         | JoinAlgorithm.MergeJoin -> JoinAlgorithm.HashJoin
         | JoinAlgorithm.IndexNestedLoop _ -> JoinAlgorithm.NestedLoop
         | other -> other

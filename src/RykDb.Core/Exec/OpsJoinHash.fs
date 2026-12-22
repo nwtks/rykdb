@@ -29,29 +29,56 @@ module internal OpsJoinHash =
         | None ->
             Op.pull
                 (fun lrow lnext ->
-                    if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
-                        if ctx.IsLeft then
-                            OpStep.OpRow(joinPadded rightWidth lrow, joinProbeLoop ctx rightWidth resolve lnext)
-                        else
-                            Op.next (joinProbeLoop ctx rightWidth resolve lnext)
-                    else
-                        match ctx.KeyFor lrow with
+                    match ctx.LeftKeyMaybeNull with
+                    | Some keyOf ->
+                        match keyOf lrow with
+                        | Ok None -> joinProbeNull ctx rightWidth resolve lrow lnext
+                        | Ok(Some key) -> joinProbeLookup ctx rightWidth resolve lrow lnext key
                         | Error e -> OpStep.OpError e
-                        | Ok key ->
-                            match ctx.LookupRows key with
-                            | Error e -> OpStep.OpError e
-                            | Ok rows ->
-                                Op.next (
-                                    joinProbeEmit
-                                        ctx
-                                        rightWidth
-                                        resolve
-                                        lrow
-                                        (fun () -> joinProbeLoop ctx rightWidth resolve lnext)
-                                        rows
-                                        false
-                                ))
+                    | None ->
+                        if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
+                            joinProbeNull ctx rightWidth resolve lrow lnext
+                        else
+                            match ctx.KeyFor lrow with
+                            | Ok key -> joinProbeLookup ctx rightWidth resolve lrow lnext key
+                            | Error e -> OpStep.OpError e)
                 cur
+
+    /// NULLキーの左行を扱う（INNERは空、LEFTはNULL拡張）。
+    and private joinProbeNull
+        (ctx: JoinProbeContext<'Key>)
+        (rightWidth: int)
+        (resolve: Prepared)
+        (lrow: Row)
+        (lnext: Op)
+        =
+        if ctx.IsLeft then
+            OpStep.OpRow(joinPadded rightWidth lrow, joinProbeLoop ctx rightWidth resolve lnext)
+        else
+            Op.next (joinProbeLoop ctx rightWidth resolve lnext)
+
+    /// キーが決まった左行で右を引いてemitする。
+    and private joinProbeLookup
+        (ctx: JoinProbeContext<'Key>)
+        (rightWidth: int)
+        (resolve: Prepared)
+        (lrow: Row)
+        (lnext: Op)
+        (key: 'Key)
+        =
+        match ctx.LookupRows key with
+        | Ok rows ->
+            Op.next (
+                joinProbeEmit
+                    ctx
+                    rightWidth
+                    resolve
+                    lrow
+                    (fun () -> joinProbeLoop ctx rightWidth resolve lnext)
+                    rows
+                    false
+            )
+        | Error e -> OpStep.OpError e
 
     /// バッチ結果を左行順にemitする。
     and private joinProbeBatchEmit
@@ -97,12 +124,12 @@ module internal OpsJoinHash =
         let keys = entries |> List.choose snd |> List.toArray
 
         match ctx.LookupBatch.Value keys with
-        | Error e -> Op.compute (fun () -> OpStep.OpError e)
         | Ok ops ->
             Op.compute (fun () ->
                 match attachProbeBatchRows [] entries (ops |> Array.toList) with
                 | [] -> Op.next cur
                 | (lrow, rows) :: rest -> Op.next (joinProbeBatchEmit ctx rightWidth resolve rest cur lrow rows))
+        | Error e -> Op.compute (fun () -> OpStep.OpError e)
 
     /// 左行をブロック単位で集めてバッチlookupする。
     and private joinProbeBatch
@@ -121,15 +148,32 @@ module internal OpsJoinHash =
                 | OpStep.OpDone -> Op.next (flushProbeBatch ctx rightWidth resolve acc cur)
                 | OpStep.OpError e -> OpStep.OpError e
                 | OpStep.OpRow(lrow, lnext) ->
-                    if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
-                        Op.next (joinProbeBatch ctx rightWidth resolve (remaining - 1) ((lrow, None) :: acc) lnext)
-                    else
-                        match ctx.KeyFor lrow with
-                        | Error e -> OpStep.OpError e
-                        | Ok key ->
+                    match ctx.LeftKeyMaybeNull with
+                    | Some keyOf ->
+                        match keyOf lrow with
+                        | Ok(Some key) ->
                             Op.next (
                                 joinProbeBatch ctx rightWidth resolve (remaining - 1) ((lrow, Some key) :: acc) lnext
-                            ))
+                            )
+                        | Ok None ->
+                            Op.next (joinProbeBatch ctx rightWidth resolve (remaining - 1) ((lrow, None) :: acc) lnext)
+                        | Error e -> OpStep.OpError e
+                    | None ->
+                        if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
+                            Op.next (joinProbeBatch ctx rightWidth resolve (remaining - 1) ((lrow, None) :: acc) lnext)
+                        else
+                            match ctx.KeyFor lrow with
+                            | Ok key ->
+                                Op.next (
+                                    joinProbeBatch
+                                        ctx
+                                        rightWidth
+                                        resolve
+                                        (remaining - 1)
+                                        ((lrow, Some key) :: acc)
+                                        lnext
+                                )
+                            | Error e -> OpStep.OpError e)
 
     /// 結合キーで引いた右行を評価する（`joinProbe` の右行側）。
     and private joinProbeEmit
@@ -151,10 +195,10 @@ module internal OpsJoinHash =
                     Op.next (next ())
             | OpStep.OpRow(rrow, rest) ->
                 match JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual with
-                | DbErr e -> OpStep.OpError e
-                | DbOk false -> Op.next (joinProbeEmit ctx rightWidth resolve lrow next rest matched)
                 | DbOk true ->
-                    OpStep.OpRow(Array.append lrow rrow, joinProbeEmit ctx rightWidth resolve lrow next rest true))
+                    OpStep.OpRow(Array.append lrow rrow, joinProbeEmit ctx rightWidth resolve lrow next rest true)
+                | DbOk false -> Op.next (joinProbeEmit ctx rightWidth resolve lrow next rest matched)
+                | DbErr e -> OpStep.OpError e)
 
     /// ハッシュ結合 / インデックス入れ子ループの共通ループ。
     /// `keyFor` は左行からルックアップ用のキーを作る
@@ -189,33 +233,46 @@ module internal OpsJoinHash =
             bucket.Add rrow
             table.[key] <- bucket
 
-    /// 右行1つをハッシュ表へ登録する。
-    let private addRightRowOf (table: HashTable) (floatKeys: bool array) (rightKeys: int array) (rrow: Row) =
-        if JoinKeyCodec.hasNullKey rrow rightKeys then
+    /// 右行1つをハッシュ表へ登録する（NULLキーは登録しない）。
+    let private addRightRowOf (table: HashTable) (plan: JoinKeyPlan) (rrow: Row) =
+        if plan.HasExpressions then
+            match JoinKeyCodec.encodeExprKey plan rrow with
+            | Ok(Some key) ->
+                hashAdd table key rrow
+                OkUnit
+            | Ok None -> OkUnit
+            | Error e -> err e
+        elif JoinKeyCodec.hasNullKey rrow plan.Indices then
             OkUnit
         else
-            match encodeKey floatKeys rrow rightKeys with
-            | Error e -> err e
+            match JoinKeyCodec.encodeHashKey rrow plan.Indices plan.FloatKeys with
             | Ok key ->
                 hashAdd table key rrow
                 OkUnit
+            | Error e -> err e
 
     /// 右側のハッシュ表を作る（NULLキーは登録しない）。
-    /// キーは順序保持符号化のバイト列（`encodeKey`）なので、
+    /// キーは順序保持符号化のバイト列（`JoinKeyCodec.encodeHashKey` / `encodeExprKey`）なので、
     /// `SqlValue` の構造的等価とSQLの比較が食い違う値（NaNなど）も正しく一致する。
     /// バケットは右入力の順序を保つ（マージ結合と同じ出力順にするため）。
-    let private buildHashTable (floatKeys: bool array) (rightRows: Row array) (rightKeys: int array) =
+    let private buildHashTable (plan: JoinKeyPlan) (rightRows: Row array) =
         let table =
             System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>> HashIdentity.Structural
 
         rightRows
-        |> foldOk (fun () rrow -> addRightRowOf table floatKeys rightKeys rrow) ()
+        |> foldOk (fun () rrow -> addRightRowOf table plan rrow) ()
         |> Result.map (fun () -> table)
 
     /// メモリ上の右行でハッシュprobeする。
     let private probeMemoryRightOf (run: HashJoinRun) (rightRows: Row array) =
-        buildHashTable run.Context.FloatKeys rightRows run.Context.RightKeys
+        buildHashTable run.RightKey rightRows
         >>= fun table ->
+            let leftKeyMaybeNull =
+                if run.LeftKey.HasExpressions then
+                    Some(fun row -> JoinKeyCodec.encodeExprKey run.LeftKey row)
+                else
+                    None
+
             joinProbe
                 {
                     IsLeft = run.IsLeft
@@ -224,24 +281,29 @@ module internal OpsJoinHash =
                     LeftKeys = run.Context.LeftKeys
                     RightSchema = run.Context.RightSchema
                     Residual = run.Context.Residual
-                    KeyFor = fun row -> encodeKey run.Context.FloatKeys row run.Context.LeftKeys
+                    KeyFor = fun row -> JoinKeyCodec.encodeHashKey row run.Context.LeftKeys run.Context.FloatKeys
                     LookupRows = lookupHash table
                     LookupBatch = None
                     BatchSize = 0
+                    LeftKeyMaybeNull = leftKeyMaybeNull
                 }
             |> ret
 
     /// 右をハッシュ表にして左をprobeする。
     let private probeHashOf (run: HashJoinRun) (rightRows: Row array) (lspool: RowSpool) (rspool: RowSpool) =
-        match buildHashTable run.Context.FloatKeys rightRows run.Context.RightKeys with
-        | Error e -> err e
+        match buildHashTable run.RightKey rightRows with
         | Ok table ->
             Spill.forgetSpool run.Context.Budget.Scope rspool
             Spill.deleteSpool rspool
 
             match Spill.reopen run.Context.Budget.Scope lspool with
-            | Error e -> err e
             | Ok l ->
+                let leftKeyMaybeNull =
+                    if run.LeftKey.HasExpressions then
+                        Some(fun row -> JoinKeyCodec.encodeExprKey run.LeftKey row)
+                    else
+                        None
+
                 joinProbe
                     {
                         IsLeft = run.IsLeft
@@ -250,13 +312,16 @@ module internal OpsJoinHash =
                         LeftKeys = run.Context.LeftKeys
                         RightSchema = run.Context.RightSchema
                         Residual = run.Context.Residual
-                        KeyFor = fun row -> encodeKey run.Context.FloatKeys row run.Context.LeftKeys
+                        KeyFor = fun row -> JoinKeyCodec.encodeHashKey row run.Context.LeftKeys run.Context.FloatKeys
                         LookupRows = lookupHash table
                         LookupBatch = None
                         BatchSize = 0
+                        LeftKeyMaybeNull = leftKeyMaybeNull
                     }
                 |> HashJoinEmit
                 |> ret
+            | Error e -> err e
+        | Error e -> err e
 
     /// パーティション1組を処理する。
     /// メモリに載ればハッシュ表を作ってprobeし、超過なら再分割、深さ上限ならマージ結合へ落とす。
@@ -297,10 +362,11 @@ module internal OpsJoinHash =
                 let canSplit = canSplitOf depth splits
 
                 match hashJoinStep run depth salt canSplit lspool rspool with
-                | Error e -> OpStep.OpError e
                 | Ok(HashJoinEmit op) -> Op.next (Op.append op (hashJoinWorkOp run splits rest))
                 | Ok(HashJoinSplit next) -> Op.next (hashJoinWorkOp run (splits + 1) (next @ rest))
-                | Ok(HashJoinMergeFallback op) -> Op.next (Op.append op (hashJoinWorkOp run splits rest)))
+                | Ok(HashJoinMergeFallback op) -> Op.next (Op.append op (hashJoinWorkOp run splits rest))
+                | Ok(HashJoinNestedFallback op) -> Op.next (Op.append op (hashJoinWorkOp run splits rest))
+                | Error e -> OpStep.OpError e)
 
     /// 退避spoolをすべて忘れて削除する。
     /// 初期パーティション対を作る。
@@ -339,9 +405,9 @@ module internal OpsJoinHash =
     /// `joinWork` は明示スタックで1パーティションずつ処理する。
     /// </remarks>
     let private hashJoinPartitioned (run: HashJoinRun) =
-        hashPartitionLeft run run.Context.LeftKeys run.Context.Left
+        hashPartitionLeft run run.Context.Left
         >>= fun lparts ->
-            hashPartitionSide run SpillRun.Partitions run.Context.RightKeys run.Context.Right
+            hashPartitionSide run SpillRun.Partitions run.RightKey run.Context.Right
             >>= fun rparts ->
                 hashJoinWorkOp run 0 (initialWorkOf run.IsLeft lparts rparts)
                 |> onExhausted (cleanupSpoolsOf run)
@@ -361,12 +427,13 @@ module internal OpsJoinHash =
     /// ハッシュ結合の共通本体。`isLeft` だけがINNER / LEFTの差。
     let private hashJoinWith (isLeft: bool) (ctx: HashJoinContext) =
         match JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
-        | Error e -> err e
         | Ok() ->
             let run =
                 {
                     IsLeft = isLeft
                     Context = ctx
+                    LeftKey = JoinKeyCodec.keyPlanOf ctx.LeftSchema ctx.LeftKeys ctx.LeftExprs ctx.FloatKeys
+                    RightKey = JoinKeyCodec.keyPlanOf ctx.RightSchema ctx.RightKeys ctx.RightExprs ctx.FloatKeys
                     Spools = System.Collections.Generic.List<RowSpool>()
                     Stamp = System.Guid.NewGuid().ToString "N"
                 }
@@ -375,6 +442,7 @@ module internal OpsJoinHash =
             >>= function
                 | RowSpool.Memory rightRows -> probeMemoryRightOf run rightRows
                 | spool -> probeSpilledRightOf run spool
+        | Error e -> err e
 
     /// INNER JOIN（ハッシュ結合）。右側をハッシュ表にする。
     let innerJoinHash = hashJoinWith false
@@ -383,23 +451,46 @@ module internal OpsJoinHash =
     let leftJoinHash = hashJoinWith true
 
     /// 左build版ハッシュ結合のprobe（右行を1つずつ進める）。
-    let rec private buildLeftProbe (ctx: HashJoinContext) (table: HashTable) (resolve: Prepared) (cur: Op) =
+    let rec private buildLeftProbe
+        (ctx: HashJoinContext)
+        (rightKey: JoinKeyPlan)
+        (table: HashTable)
+        (resolve: Prepared)
+        (cur: Op)
+        =
         Op.pull
             (fun rrow rnext ->
-                if JoinKeyCodec.hasNullKey rrow ctx.RightKeys then
-                    Op.next (buildLeftProbe ctx table resolve rnext)
-                else
-                    match encodeKey ctx.FloatKeys rrow ctx.RightKeys with
+                if rightKey.HasExpressions then
+                    match JoinKeyCodec.encodeExprKey rightKey rrow with
+                    | Ok None -> Op.next (buildLeftProbe ctx rightKey table resolve rnext)
+                    | Ok(Some key) -> buildLeftLookup ctx rightKey table resolve rrow rnext key
                     | Error e -> OpStep.OpError e
-                    | Ok key ->
-                        match lookupHash table key with
-                        | Error e -> OpStep.OpError e
-                        | Ok rows -> Op.next (buildLeftEmit ctx table resolve rrow rnext rows))
+                elif JoinKeyCodec.hasNullKey rrow rightKey.Indices then
+                    Op.next (buildLeftProbe ctx rightKey table resolve rnext)
+                else
+                    match JoinKeyCodec.encodeHashKey rrow rightKey.Indices rightKey.FloatKeys with
+                    | Ok key -> buildLeftLookup ctx rightKey table resolve rrow rnext key
+                    | Error e -> OpStep.OpError e)
             cur
+
+    /// 左build版の右行キーで左の一致行を引く。
+    and private buildLeftLookup
+        (ctx: HashJoinContext)
+        (rightKey: JoinKeyPlan)
+        (table: HashTable)
+        (resolve: Prepared)
+        (rrow: Row)
+        (rnext: Op)
+        (key: byte array)
+        =
+        match lookupHash table key with
+        | Ok rows -> Op.next (buildLeftEmit ctx rightKey table resolve rrow rnext rows)
+        | Error e -> OpStep.OpError e
 
     /// 左build版ハッシュ結合の一致行を出す。
     and private buildLeftEmit
         (ctx: HashJoinContext)
+        (rightKey: JoinKeyPlan)
         (table: HashTable)
         (resolve: Prepared)
         (rrow: Row)
@@ -409,35 +500,42 @@ module internal OpsJoinHash =
         Op.compute (fun () ->
             match Op.next rows with
             | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpDone -> Op.next (buildLeftProbe ctx table resolve rnext)
+            | OpStep.OpDone -> Op.next (buildLeftProbe ctx rightKey table resolve rnext)
             | OpStep.OpRow(lrow, rest) ->
                 match JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual with
-                | DbErr e -> OpStep.OpError e
-                | DbOk false -> Op.next (buildLeftEmit ctx table resolve rrow rnext rest)
-                | DbOk true -> OpStep.OpRow(Array.append lrow rrow, buildLeftEmit ctx table resolve rrow rnext rest))
+                | DbOk true ->
+                    OpStep.OpRow(Array.append lrow rrow, buildLeftEmit ctx rightKey table resolve rrow rnext rest)
+                | DbOk false -> Op.next (buildLeftEmit ctx rightKey table resolve rrow rnext rest)
+                | DbErr e -> OpStep.OpError e)
 
     /// 左をハッシュ表にしたINNERハッシュ結合のprobe。
     /// 右行ごとに左の一致行を引き、`左行 ++ 右行` の順で返す（列順は通常のJOINと同じ）。
-    let private joinProbeBuildLeft (ctx: HashJoinContext) (table: HashTable) =
+    let private joinProbeBuildLeft (ctx: HashJoinContext) (rightKey: JoinKeyPlan) (table: HashTable) =
         let resolve =
             EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (JoinKeyCodec.residualExprs ctx.Residual)
 
-        buildLeftProbe ctx table resolve ctx.Right
+        buildLeftProbe ctx rightKey table resolve ctx.Right
 
     /// INNER JOIN（ハッシュ結合）。左側をハッシュ表にし、右を1回だけ流す。
     /// 左が小さい場合のメモリ使用量を右のサイズから切り離す。
     /// 左が上限を超えて退避したときは、右をbuildする通常の経路へフォールバックする。
     let innerJoinHashBuildLeft (ctx: HashJoinContext) =
         match JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
-        | Error e -> err e
         | Ok() ->
+            let leftKey =
+                JoinKeyCodec.keyPlanOf ctx.LeftSchema ctx.LeftKeys ctx.LeftExprs ctx.FloatKeys
+
+            let rightKey =
+                JoinKeyCodec.keyPlanOf ctx.RightSchema ctx.RightKeys ctx.RightExprs ctx.FloatKeys
+
             Spill.spool ctx.Budget ctx.Left
             >>= function
                 | RowSpool.Memory leftRows ->
-                    buildHashTable ctx.FloatKeys leftRows ctx.LeftKeys
-                    >>= fun table -> ret (joinProbeBuildLeft ctx table)
+                    buildHashTable leftKey leftRows
+                    >>= fun table -> ret (joinProbeBuildLeft ctx rightKey table)
                 | spool ->
                     Spill.forgetSpool ctx.Budget.Scope spool
 
                     Spill.reopen ctx.Budget.Scope spool
                     >>= fun leftRows -> innerJoinHash { ctx with Left = leftRows }
+        | Error e -> err e

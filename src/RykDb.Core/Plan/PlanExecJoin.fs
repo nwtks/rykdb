@@ -125,9 +125,11 @@ module internal PlanExecJoin =
                 LeftSchema = frame.LeftSchema
                 Left = left
                 LeftKeys = keys.LeftIndices
+                LeftExprs = keys.LeftExprs
                 RightSchema = frame.RightSchema
                 Right = right
                 RightKeys = keys.RightIndices
+                RightExprs = keys.RightExprs
                 FloatKeys = keys.FloatKeys
                 Residual = keys.Residual
             }
@@ -140,9 +142,11 @@ module internal PlanExecJoin =
                 LeftSchema = frame.LeftSchema
                 Left = left
                 LeftKeys = keys.LeftIndices
+                LeftExprs = keys.LeftExprs
                 RightSchema = frame.RightSchema
                 Right = right
                 RightKeys = keys.RightIndices
+                RightExprs = keys.RightExprs
                 FloatKeys = keys.FloatKeys
                 Residual = keys.Residual
             }
@@ -161,9 +165,11 @@ module internal PlanExecJoin =
                 LeftSchema = frame.LeftSchema
                 Left = left
                 LeftKeys = keys.LeftIndices
+                LeftExprs = keys.LeftExprs
                 RightSchema = frame.RightSchema
                 Right = right
                 RightKeys = keys.RightIndices
+                RightExprs = keys.RightExprs
                 FloatKeys = keys.FloatKeys
                 Residual = keys.Residual
             }

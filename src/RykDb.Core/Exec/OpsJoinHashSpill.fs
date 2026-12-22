@@ -20,6 +20,8 @@ type internal JoinProbeContext<'Key> =
         LookupBatch: ('Key array -> Result<Op array, DbError>) option
         /// 1バッチの左行数（0ならLookupRowsを1件ずつ呼ぶ）。
         BatchSize: int
+        /// 式キーのprobe用（Noneなら `LeftKeys` と `KeyFor` を使う）。
+        LeftKeyMaybeNull: (Row -> Result<'Key option, DbError>) option
     }
 
 /// ハッシュ結合の共通引数。
@@ -29,9 +31,11 @@ type internal HashJoinContext =
         LeftSchema: Schema
         Left: Op
         LeftKeys: int array
+        LeftExprs: Expr option array
         RightSchema: Schema
         Right: Op
         RightKeys: int array
+        RightExprs: Expr option array
         FloatKeys: bool array
         Residual: Expr option
     }
@@ -42,6 +46,8 @@ module internal OpsJoinHashSpill =
         {
             IsLeft: bool
             Context: HashJoinContext
+            LeftKey: JoinKeyPlan
+            RightKey: JoinKeyPlan
             Spools: System.Collections.Generic.List<RowSpool>
             Stamp: string
         }
@@ -53,16 +59,6 @@ module internal OpsJoinHashSpill =
     /// 再分割の総数の上限（1回で両側16本ずつ作る）。
     [<Literal>]
     let private MaxPartitionSplits = 128
-
-    /// 結合キーを順序保持符号化する。
-    /// ハッシュの等値判定をSQLの等値（`DISTINCT` / `ValueSet` と同じ `keyNormalize`）と一致させる:
-    /// 整数値のDECIMAL / REALはINTEGERへ、深夜UTCのTIMESTAMPはDATEへ寄せる。
-    /// パーティション分割も同じ符号化を使うので、等しいキーは必ず同じパーティションに入る。
-    let encodeKey (floatKeys: bool array) (row: Row) (keys: int array) =
-        JoinKeyCodec.encodeHashKey row keys floatKeys
-
-    /// パーティション分割用に結合キーを順序保持符号化する。
-    let private hashKeyBytes (floatKeys: bool array) (keys: int array) (row: Row) = encodeKey floatKeys row keys
 
     /// メモリ上のバケットをPartitionWriterへ書き出す。
     let private writeBucketsOf (writer: SpillRun.PartitionWriter) (buckets: Row list array) =
@@ -76,10 +72,10 @@ module internal OpsJoinHashSpill =
     /// PartitionWriterを閉じ、失敗時はabandonする。
     let private closePartitionsOf (writer: SpillRun.PartitionWriter) =
         match writer.Close() with
+        | Ok() -> ret ()
         | Error e ->
             writer.Abandon()
             err e
-        | Ok() -> ret ()
 
     /// 退避したspoolをスコープへ登録して台帳に積む。
     let private hashRegister (run: HashJoinRun) (spool: RowSpool) =
@@ -93,28 +89,28 @@ module internal OpsJoinHashSpill =
         |> Array.mapi (fun i p -> hashRegister run (RowSpool.Disk([ p ], writer.Counts.[i], writer.BytesWritten.[i])))
 
     /// 作業メモリを超えた左のバケットをパーティションへ書き出し、残りを同じ分割へ流す。
-    let private spillLeftBuckets (run: HashJoinRun) (keys: int array) (buckets: Row list array) (row: Row) (nxt: Op) =
+    let private spillLeftBuckets (run: HashJoinRun) (buckets: Row list array) (row: Row) (nxt: Op) =
         SpillRun.openPartitions run.Context.Budget.Directory run.Stamp 0 SpillRun.Partitions
         >>= fun writer ->
             let written = writeBucketsOf writer buckets
 
             match written with
-            | Error e ->
-                writer.Abandon()
-                err e
             | Ok() ->
                 match
                     Spill.fillPartitions
                         writer
-                        (hashKeyBytes run.Context.FloatKeys keys)
+                        (JoinKeyCodec.encodePlanKey run.LeftKey)
                         (fun _ row -> row)
                         0L
                         (Op.emit row nxt)
                 with
+                | Ok _ -> closePartitionsOf writer >>= fun () -> registerPartitionSpools run writer |> ret
                 | Error e ->
                     writer.Abandon()
                     err e
-                | Ok _ -> closePartitionsOf writer >>= fun () -> registerPartitionSpools run writer |> ret
+            | Error e ->
+                writer.Abandon()
+                err e
 
     /// メモリ上のバケットをMemory spoolへ変換する。
     let private memorySpoolsOf (buckets: Row list array) =
@@ -127,46 +123,40 @@ module internal OpsJoinHashSpill =
 
     /// 左側をメモリバケットへ溜め、上限超過時はspoolへ書き出す。
     [<TailCall>]
-    let rec private hashPartitionLeftGather
-        (run: HashJoinRun)
-        (keys: int array)
-        (buckets: Row list array)
-        (used: int64)
-        (cur: Op)
-        =
+    let rec private hashPartitionLeftGather (run: HashJoinRun) (buckets: Row list array) (used: int64) (cur: Op) =
         match Op.next cur with
         | OpStep.OpError e -> err e
         | OpStep.OpDone -> memorySpoolsOf buckets |> ret
         | OpStep.OpRow(row, nxt) ->
-            match hashKeyBytes run.Context.FloatKeys keys row with
-            | Error e -> err e
+            match JoinKeyCodec.encodePlanKey run.LeftKey row with
             | Ok key ->
                 let size = rowBytesOf row
 
                 if MemoryBudget.exceeded (run.Context.Budget.Work, used + size) then
-                    spillLeftBuckets run keys buckets row nxt
+                    spillLeftBuckets run buckets row nxt
                 else
                     let p = SpillRun.partitionOfKey 0UL key
                     buckets.[p] <- row :: buckets.[p]
-                    hashPartitionLeftGather run keys buckets (used + size) nxt
+                    hashPartitionLeftGather run buckets (used + size) nxt
+            | Error e -> err e
 
     /// 左側をパーティションへ分割する。
     /// まずメモリ上の16バケットへ溜め、作業メモリに収まればrunを作らずに返す。
     /// 超えた時点で溜めた行を `PartitionWriter` へ書き出し、残りを既存経路で分割する
     /// （`Op` はone-shotなので、事前判定のために読み切ってからやり直すことはできない）。
-    let hashPartitionLeft (run: HashJoinRun) (keys: int array) (src: Op) =
+    let hashPartitionLeft (run: HashJoinRun) (src: Op) =
         let buckets = Array.init SpillRun.Partitions (fun _ -> [])
-        hashPartitionLeftGather run keys buckets 0L src
+        hashPartitionLeftGather run buckets 0L src
 
     /// 片側をパーティションへ分割し、spoolとして登録する。
-    let hashPartitionSide (run: HashJoinRun) (serial: int) (keys: int array) (src: Op) =
+    let hashPartitionSide (run: HashJoinRun) (serial: int) (plan: JoinKeyPlan) (src: Op) =
         SpillRun.openPartitions run.Context.Budget.Directory run.Stamp serial SpillRun.Partitions
         >>= fun writer ->
-            match Spill.fillPartitions writer (hashKeyBytes run.Context.FloatKeys keys) (fun _ row -> row) 0L src with
+            match Spill.fillPartitions writer (JoinKeyCodec.encodePlanKey plan) (fun _ row -> row) 0L src with
+            | Ok _ -> closePartitionsOf writer >>= fun () -> registerPartitionSpools run writer |> ret
             | Error e ->
                 writer.Abandon()
                 err e
-            | Ok _ -> closePartitionsOf writer >>= fun () -> registerPartitionSpools run writer |> ret
 
     /// 再分割後のパーティション対を作る。
     /// INNER結合では左右どちらかが空の対を、LEFT結合では左が空の対を落とす。
@@ -188,19 +178,19 @@ module internal OpsJoinHashSpill =
     /// バケットをMemory spool列へ変換する。
     /// メモリ上の行をsalt付きパーティションへ振り分ける。
     [<TailCall>]
-    let rec private splitMemory (salt: uint64) (floatKeys: bool array) (keys: int array) (buckets: Row list array) =
+    let rec private splitMemory (salt: uint64) (plan: JoinKeyPlan) (buckets: Row list array) =
         function
         | [] -> memorySpoolsOf buckets |> ret
         | row :: rest ->
-            match hashKeyBytes floatKeys keys row with
-            | Error e -> err e
+            match JoinKeyCodec.encodePlanKey plan row with
             | Ok key ->
                 let p = SpillRun.partitionOfKey salt key
                 buckets.[p] <- row :: buckets.[p]
-                splitMemory salt floatKeys keys buckets rest
+                splitMemory salt plan buckets rest
+            | Error e -> err e
 
     /// ディスクspoolをsalt付きで再分割する。
-    let private repartitionDiskOf (run: HashJoinRun) (salt: uint64) (side: string) (keys: int array) (path: string) =
+    let private repartitionDiskOf (run: HashJoinRun) (salt: uint64) (side: string) (plan: JoinKeyPlan) (path: string) =
         let callStamp = System.Guid.NewGuid().ToString "N"
 
         SpillRun.repartitionRun
@@ -209,7 +199,7 @@ module internal OpsJoinHashSpill =
             0
             SpillRun.Partitions
             salt
-            (hashKeyBytes run.Context.FloatKeys keys)
+            (JoinKeyCodec.encodePlanKey plan)
             path
         |> Result.map (
             List.map (fun (p, count, bytes) -> hashRegister run (RowSpool.Disk([ p ], count, bytes)))
@@ -217,12 +207,12 @@ module internal OpsJoinHashSpill =
         )
 
     /// 1つのspoolをsalt付きで再分割する。
-    let private hashRepartitionOne (run: HashJoinRun) (salt: uint64) (side: string) (keys: int array) =
+    let private hashRepartitionOne (run: HashJoinRun) (salt: uint64) (side: string) (plan: JoinKeyPlan) =
         function
         | RowSpool.Memory rows ->
             let buckets = Array.init SpillRun.Partitions (fun _ -> [])
-            splitMemory salt run.Context.FloatKeys keys buckets (rows |> Array.toList)
-        | RowSpool.Disk([ path ], _, _) -> repartitionDiskOf run salt side keys path
+            splitMemory salt plan buckets (rows |> Array.toList)
+        | RowSpool.Disk([ path ], _, _) -> repartitionDiskOf run salt side plan path
         | RowSpool.Disk _ -> err (DbError.internalError "hash join: パーティションが複数のrunです")
 
     /// パーティション1組の処理結果。
@@ -233,15 +223,17 @@ module internal OpsJoinHashSpill =
         | HashJoinSplit of (int * uint64 * RowSpool * RowSpool) list
         /// 深さ上限に達したのでマージ結合へフォールバックした。
         | HashJoinMergeFallback of Op
+        /// 式キーのためマージ結合できず入れ子ループへフォールバックした。
+        | HashJoinNestedFallback of Op
 
     /// 左右のパーティションをsaltを変えて再分割する。
     let hashSplitBoth (run: HashJoinRun) (salt: uint64) (depth: int) lspool rspool =
         let parentLeft = Spill.spoolCount lspool
         let parentRight = Spill.spoolCount rspool
 
-        match hashRepartitionOne run salt "l" run.Context.LeftKeys lspool with
+        match hashRepartitionOne run salt "l" run.LeftKey lspool with
         | Ok lparts ->
-            match hashRepartitionOne run salt "r" run.Context.RightKeys rspool with
+            match hashRepartitionOne run salt "r" run.RightKey rspool with
             | Ok rparts ->
                 let pairs = splitPairsOf run.IsLeft depth salt lparts rparts
 
@@ -282,11 +274,11 @@ module internal OpsJoinHashSpill =
     /// 代表値へ1行の結合キーを追加する。
     let private checkOneJoinKeyOf (row: Row) (acc: Result<(int * SqlValue) list, DbError>) (i: int) =
         match acc with
-        | Error e -> Error e
         | Ok rs ->
             match SqlValueCompare.checkComparabilityRep rs row.[i] with
-            | DbErr e -> Error e
-            | DbOk rs' -> Ok rs'
+            | DbOk rs' -> ret rs'
+            | DbErr e -> err e
+        | Error e -> err e
 
     /// 結合キーの代表値で比較可能性を検査する（マージフォールバック用）。
     let private checkJoinKey (keys: int array) (reps: (int * SqlValue) list) (row: Row) =
@@ -307,31 +299,111 @@ module internal OpsJoinHashSpill =
     let private sortByJoinKey (budget: MemoryBudget) (keys: int array) (src: Op) =
         ExtSort.sortRows (sortBudgetOf budget) [] (checkJoinKey keys) (compareKeyRows keys) src
 
-    /// 深さ上限でマージ結合へフォールバックする。
-    let mergeFallbackOf (run: HashJoinRun) (lspool: RowSpool) (rspool: RowSpool) =
-        match Spill.reopen run.Context.Budget.Scope lspool with
-        | Error e -> err e
-        | Ok l ->
-            match sortByJoinKey run.Context.Budget run.Context.LeftKeys l with
-            | Error e -> err e
-            | Ok sortedLeft ->
-                match Spill.reopen run.Context.Budget.Scope rspool with
-                | Error e -> err e
-                | Ok r ->
-                    match sortByJoinKey run.Context.Budget run.Context.RightKeys r with
-                    | Error e -> err e
-                    | Ok sortedRight ->
-                        OpsJoinMerge.mergeJoinWith
-                            run.IsLeft
-                            {
-                                Budget = run.Context.Budget
-                                LeftSchema = run.Context.LeftSchema
-                                Left = sortedLeft
-                                LeftKeys = run.Context.LeftKeys
-                                RightSchema = run.Context.RightSchema
-                                Right = sortedRight
-                                RightKeys = run.Context.RightKeys
-                                Residual = run.Context.Residual
-                            }
-                        |> HashJoinMergeFallback
+    /// 左行に対する右の一致行を集めるループ本体。
+    [<TailCall>]
+    let rec private matchingRowsLoop
+        (i: int)
+        (acc: ResizeArray<Row>)
+        (resolve: Prepared)
+        (on: Expr)
+        (lrow: Row)
+        (rightRows: Row array)
+        =
+        if i >= rightRows.Length then
+            Ok acc
+        else
+            match Eval.matchesJoinedV resolve lrow rightRows.[i] on with
+            | DbOk true ->
+                acc.Add(Array.append lrow rightRows.[i])
+                matchingRowsLoop (i + 1) acc resolve on lrow rightRows
+            | DbOk false -> matchingRowsLoop (i + 1) acc resolve on lrow rightRows
+            | DbErr e -> Error e
+
+    /// 左行に対する右の一致行を集める（フォールバックの入れ子ループ用）。
+    let private matchingRowsOf resolve on lrow rightRows =
+        matchingRowsLoop 0 (ResizeArray<Row>()) resolve on lrow rightRows
+
+    /// 入れ子ループのフォールバックで左行を1つずつ進める。
+    /// 自己再帰は `Op.pull` の継続内（`OpStep.OpRow` の構築引数）なので末尾ではない。
+    let rec private nestedFallbackRows
+        (run: HashJoinRun)
+        (resolve: Prepared)
+        (on: Expr)
+        (rightRows: Row array)
+        (rightWidth: int)
+        (cur: Op)
+        =
+        Op.pull
+            (fun lrow lnext ->
+                match matchingRowsOf resolve on lrow rightRows with
+                | Ok matches ->
+                    if matches.Count = 0 then
+                        if run.IsLeft then
+                            let padded = JoinKeyCodec.padWithNulls lrow rightWidth
+                            OpStep.OpRow(padded, nestedFallbackRows run resolve on rightRows rightWidth lnext)
+                        else
+                            Op.next (nestedFallbackRows run resolve on rightRows rightWidth lnext)
+                    else
+                        Op.next (
+                            Op.append
+                                (Op.ofResizeArray matches)
+                                (nestedFallbackRows run resolve on rightRows rightWidth lnext)
+                        )
+                | Error e -> OpStep.OpError e)
+            cur
+
+    /// 深さ上限で入れ子ループへフォールバックする（式キー用。residualはON全体）。
+    let private nestedFallbackOf (run: HashJoinRun) (lspool: RowSpool) (rspool: RowSpool) =
+        match run.Context.Residual with
+        | Some on ->
+            let resolve =
+                EvalPrepare.prepare (Schema.concat run.Context.LeftSchema run.Context.RightSchema) [ on ]
+
+            let rightWidth = run.Context.RightSchema.Columns.Length
+
+            match Spill.reopen run.Context.Budget.Scope rspool with
+            | Ok rightOp ->
+                match Op.toArray rightOp with
+                | Ok rightRows ->
+                    match Spill.reopen run.Context.Budget.Scope lspool with
+                    | Ok leftOp ->
+                        nestedFallbackRows run resolve on rightRows rightWidth leftOp
+                        |> HashJoinNestedFallback
                         |> ret
+                    | Error e -> err e
+                | Error e -> err e
+            | Error e -> err e
+        | None -> DbError.internalError "式キーのフォールバックにON句がありません" |> err
+
+    /// 深さ上限でマージ結合へフォールバックする。
+    /// 式キーは列位置の比較でソートできないため入れ子ループへ落とす。
+    let mergeFallbackOf (run: HashJoinRun) (lspool: RowSpool) (rspool: RowSpool) =
+        if run.LeftKey.HasExpressions || run.RightKey.HasExpressions then
+            nestedFallbackOf run lspool rspool
+        else
+            match Spill.reopen run.Context.Budget.Scope lspool with
+            | Ok l ->
+                match sortByJoinKey run.Context.Budget run.Context.LeftKeys l with
+                | Ok sortedLeft ->
+                    match Spill.reopen run.Context.Budget.Scope rspool with
+                    | Ok r ->
+                        match sortByJoinKey run.Context.Budget run.Context.RightKeys r with
+                        | Ok sortedRight ->
+                            OpsJoinMerge.mergeJoinWith
+                                run.IsLeft
+                                {
+                                    Budget = run.Context.Budget
+                                    LeftSchema = run.Context.LeftSchema
+                                    Left = sortedLeft
+                                    LeftKeys = run.Context.LeftKeys
+                                    RightSchema = run.Context.RightSchema
+                                    Right = sortedRight
+                                    RightKeys = run.Context.RightKeys
+                                    Residual = run.Context.Residual
+                                }
+                            |> HashJoinMergeFallback
+                            |> ret
+                        | Error e -> err e
+                    | Error e -> err e
+                | Error e -> err e
+            | Error e -> err e
