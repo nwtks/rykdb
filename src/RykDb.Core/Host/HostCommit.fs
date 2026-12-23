@@ -41,7 +41,7 @@ module internal HostCommit =
     /// 読み取り専用のtransactionは `Active` に入れず、登録種別も `ReadOnlyTransaction` にする。
     /// 書き込みをしないのでcommitの競合検査が不要で、DDLを拒否する必要もない。
     /// snapshot登録がrepeatable readとGC境界を担う。
-    let beginRun (runtime: HostRuntime) (readOnly: bool) (isolation: IsolationLevel) (current: Committed) =
+    let private beginRun (runtime: HostRuntime) (readOnly: bool) (isolation: IsolationLevel) (current: Committed) =
         current.Store.Runtime.WithShared(fun () ->
             beginTransaction runtime.Root readOnly isolation current
             >>= fun (mgr, txn, registration) ->
@@ -54,7 +54,7 @@ module internal HostCommit =
                 ret (next, (nextLocal, StatementResult.Empty)))
 
     /// fsync失敗をCommitOutcome.CommittedUnsyncedへ変換する。
-    let commitDurabilityError (e: DbError) (result: StatementResult) =
+    let private commitDurabilityError (e: DbError) (result: StatementResult) =
         function
         | CommitOutcome.Committed next ->
             let unsynced =
@@ -71,10 +71,10 @@ module internal HostCommit =
         HostRuntime.releaseAndPublish runtime local next
         ret (next.Committed, (next.Txn, StatementResult.Empty))
 
-    let completeCommitRequest (request: CommitRequest) (result: Result<CommitReply, DbError>) =
+    let private completeCommitRequest (request: CommitRequest) (result: Result<CommitReply, DbError>) =
         request.Completion.TrySetResult result |> ignore
 
-    let abortRequestTransactions (manager: TransactionManager) (locals: TxnState list) =
+    let private abortRequestTransactions (manager: TransactionManager) (locals: TxnState list) =
         locals
         |> List.fold
             (fun current local ->
@@ -85,7 +85,7 @@ module internal HostCommit =
                 | None -> current)
             manager
 
-    let countConflictRollbacks (runtime: HostRuntime) (rolledBack: (CommitRequest * DbError) list) =
+    let private countConflictRollbacks (runtime: HostRuntime) (rolledBack: (CommitRequest * DbError) list) =
         let count =
             rolledBack
             |> List.filter (fun (_, e) -> e.Kind = ErrorKind.ConflictError)
@@ -96,7 +96,7 @@ module internal HostCommit =
             |> ignore
 
     [<TailCall>]
-    let rec raiseMaxCommitBatchSize (runtime: HostRuntime) (size: int64) (current: int64) =
+    let rec private raiseMaxCommitBatchSize (runtime: HostRuntime) (size: int64) (current: int64) =
         if size > current then
             let seen =
                 System.Threading.Interlocked.CompareExchange(&runtime.MaxCommitBatchSize, size, current)
@@ -104,13 +104,12 @@ module internal HostCommit =
             if seen <> current then
                 raiseMaxCommitBatchSize runtime size seen
 
-    let recordCommitBatchSize (runtime: HostRuntime) (size: int64) =
+    let private recordCommitBatchSize (runtime: HostRuntime) (size: int64) =
         System.Threading.Interlocked.Increment(&runtime.CommitBatches) |> ignore
         raiseMaxCommitBatchSize runtime size (System.Threading.Volatile.Read(&runtime.MaxCommitBatchSize))
 
-    let prepareCommitOf (runtime: HostRuntime) (current: Committed) (local: TxnState) =
+    let private prepareCommitOf (runtime: HostRuntime) (current: Committed) (local: TxnState) =
         match local.Active with
-        | None -> err (DbError.internalError "コミットするtransactionがありません")
         | Some active ->
             let txn = local.Pending |> Option.defaultValue active
             let execState = HostRuntime.execStateOf current local
@@ -119,9 +118,10 @@ module internal HostCommit =
             RowStore.prepareCommitToStore runtime.Root execState.Registration current.Manager txn current.Store
             |> Result.map (fun (manager, commitSeq, batches, snapshot) ->
                 manager, catalog, commitSeq, batches, snapshot)
+        | None -> err (DbError.internalError "コミットするtransactionがありません")
 
     [<TailCall>]
-    let rec planCommitRequests (runtime: HostRuntime) (plan: CommitBatchPlan) (requests: CommitRequest list) =
+    let rec private planCommitRequests (runtime: HostRuntime) (plan: CommitBatchPlan) (requests: CommitRequest list) =
         match requests with
         | [] -> plan
         | request :: rest ->
@@ -170,7 +170,199 @@ module internal HostCommit =
                     }
                     rest
 
-    let processCommitBatch (runtime: HostRuntime) (batch: CommitRequest list) =
+    /// 計画済みのcommit要求を共有ストアへ書き込む。
+    let private writeCommitBatchOutcome (runtime: HostRuntime) (current: Committed) (batch: CommitRequest list) =
+        let initialPlan =
+            {
+                Current = current
+                CommittedRequests = []
+                RolledBackRequests = []
+                FailedRequests = []
+            }
+
+        current.Store.Runtime.WithShared(fun () ->
+            let plan = planCommitRequests runtime initialPlan batch
+            let plans = List.rev plan.CommittedRequests
+
+            if List.isEmpty plans then
+                CommitBatchWritten(plan, current.Store, None)
+            else
+                let combinedBatches = plans |> List.collect (fun p -> p.Batches)
+                let last = List.last plans
+
+                match
+                    RowStore.writeBatchesWithCommitSeqWith
+                        last.CommitSeq
+                        current.DeferDurability
+                        last.Snapshot
+                        combinedBatches
+                        current.Store
+                with
+                | Ok nextStore ->
+                    let position = HostRuntime.walPositionOf current { current with Store = nextStore }
+                    CommitBatchWritten(plan, nextStore, position)
+                | Error e -> CommitBatchFailed(plan, e))
+
+    /// commit適用後の公開・診断・要求完了を処理する。
+    let private finishCommitBatchWritten
+        (runtime: HostRuntime)
+        (plan: CommitBatchPlan)
+        (nextStore: RowStore)
+        (position: WalState option)
+        =
+        let plans = List.rev plan.CommittedRequests
+        let rolledBack = List.rev plan.RolledBackRequests
+        let failed = List.rev plan.FailedRequests
+
+        for prepared in plans do
+            prepared.Local.Lease |> Option.iter _.Release()
+
+        for request, _ in rolledBack do
+            request.Local.Lease |> Option.iter _.Release()
+
+        position |> Option.iter runtime.Durability.Register
+
+        if not (List.isEmpty plans) || not (List.isEmpty rolledBack) then
+            HostRuntime.publish runtime { plan.Current with Store = nextStore }
+
+        if not (List.isEmpty plans) then
+            System.Threading.Interlocked.Add(&runtime.CommitCount, int64 plans.Length)
+            |> ignore
+
+            recordCommitBatchSize runtime (int64 plans.Length)
+
+            for _ in plans do
+                Observability.record OperationKind.Commit
+
+            Observability.info
+                OperationKind.Commit
+                "commitを適用しました"
+                [ ("count", box (int64 plans.Length)) ]
+                runtime.Observability
+
+        countConflictRollbacks runtime rolledBack
+
+        for _, e in rolledBack do
+            Observability.record OperationKind.CommitConflict
+
+            Observability.warn
+                OperationKind.CommitConflict
+                "commitが競合でrollbackされました"
+                [ "code", box e.Code; "message", box e.Message ]
+                runtime.Observability
+
+        for prepared in plans do
+            completeCommitRequest
+                prepared.Request
+                (Ok
+                    {
+                        Outcome = CommitOutcome.Committed TxnState.None
+                        Result = StatementResult.Empty
+                        Position = position
+                    })
+
+        for request, e in rolledBack do
+            completeCommitRequest
+                request
+                (Ok
+                    {
+                        Outcome = CommitOutcome.RolledBack(TxnState.None, e)
+                        Result = StatementResult.Empty
+                        Position = None
+                    })
+
+        for request, e in failed do
+            completeCommitRequest request (Error e)
+
+    /// バッファ上限超過で書き込みに失敗したときの後始末と要求完了。
+    let private finishCommitBatchCapacityFailed
+        (runtime: HostRuntime)
+        (current: Committed)
+        (plan: CommitBatchPlan)
+        (e: DbError)
+        =
+        let plans = List.rev plan.CommittedRequests
+        let rolledBack = List.rev plan.RolledBackRequests
+        let failed = List.rev plan.FailedRequests
+
+        let consumedLocals =
+            (plans |> List.map (fun p -> p.Local))
+            @ (rolledBack |> List.map (fun (r, _) -> r.Local))
+
+        let manager = abortRequestTransactions current.Manager consumedLocals
+
+        for prepared in plans do
+            prepared.Local.Lease |> Option.iter _.Release()
+
+        for request, _ in rolledBack do
+            request.Local.Lease |> Option.iter _.Release()
+
+        if not (List.isEmpty plans) || not (List.isEmpty rolledBack) then
+            HostRuntime.publish runtime { current with Manager = manager }
+
+        countConflictRollbacks runtime rolledBack
+
+        for prepared in plans do
+            completeCommitRequest
+                prepared.Request
+                (Ok
+                    {
+                        Outcome = CommitOutcome.RolledBack(TxnState.None, e)
+                        Result = StatementResult.Empty
+                        Position = None
+                    })
+
+        for request, rollbackError in rolledBack do
+            completeCommitRequest
+                request
+                (Ok
+                    {
+                        Outcome = CommitOutcome.RolledBack(TxnState.None, rollbackError)
+                        Result = StatementResult.Empty
+                        Position = None
+                    })
+
+        for request, requestError in failed do
+            completeCommitRequest request (Error requestError)
+
+    /// その他の書き込み失敗時の後始末と要求完了。
+    let private finishCommitBatchFailed
+        (runtime: HostRuntime)
+        (current: Committed)
+        (plan: CommitBatchPlan)
+        (e: DbError)
+        =
+        let plans = List.rev plan.CommittedRequests
+        let rolledBack = List.rev plan.RolledBackRequests
+        let failed = List.rev plan.FailedRequests
+        let rolledBackLocals = rolledBack |> List.map (fun (r, _) -> r.Local)
+        let manager = abortRequestTransactions current.Manager rolledBackLocals
+
+        for request, _ in rolledBack do
+            request.Local.Lease |> Option.iter _.Release()
+
+        if not (List.isEmpty rolledBack) then
+            HostRuntime.publish runtime { current with Manager = manager }
+
+        countConflictRollbacks runtime rolledBack
+
+        for request, rollbackError in rolledBack do
+            completeCommitRequest
+                request
+                (Ok
+                    {
+                        Outcome = CommitOutcome.RolledBack(TxnState.None, rollbackError)
+                        Result = StatementResult.Empty
+                        Position = None
+                    })
+
+        for prepared in plans do
+            completeCommitRequest prepared.Request (Error e)
+
+        for request, requestError in failed do
+            completeCommitRequest request (Error requestError)
+
+    let private processCommitBatch (runtime: HostRuntime) (batch: CommitRequest list) =
         lock runtime.CommitGate (fun () ->
             lock runtime.ManagerGate (fun () ->
                 match HostRuntime.snapshot runtime with
@@ -185,166 +377,16 @@ module internal HostCommit =
                     let current = { current with Store = store }
 
                     try
-                        let initialPlan =
-                            {
-                                Current = current
-                                CommittedRequests = []
-                                RolledBackRequests = []
-                                FailedRequests = []
-                            }
-
-                        let outcome =
-                            current.Store.Runtime.WithShared(fun () ->
-                                let plan = planCommitRequests runtime initialPlan batch
-                                let plans = List.rev plan.CommittedRequests
-
-                                if List.isEmpty plans then
-                                    CommitBatchWritten(plan, current.Store, None)
-                                else
-                                    let combinedBatches = plans |> List.collect (fun p -> p.Batches)
-
-                                    let last = List.last plans
-
-                                    match
-                                        RowStore.writeBatchesWithCommitSeqWith
-                                            last.CommitSeq
-                                            current.DeferDurability
-                                            last.Snapshot
-                                            combinedBatches
-                                            current.Store
-                                    with
-                                    | Ok nextStore ->
-                                        let position =
-                                            HostRuntime.walPositionOf current { current with Store = nextStore }
-
-                                        CommitBatchWritten(plan, nextStore, position)
-                                    | Error e -> CommitBatchFailed(plan, e))
-
-                        match outcome with
+                        match writeCommitBatchOutcome runtime current batch with
                         | CommitBatchWritten(plan, nextStore, position) ->
-                            let plans = List.rev plan.CommittedRequests
-                            let rolledBack = List.rev plan.RolledBackRequests
-                            let failed = List.rev plan.FailedRequests
-
-                            for prepared in plans do
-                                prepared.Local.Lease |> Option.iter _.Release()
-
-                            for request, _ in rolledBack do
-                                request.Local.Lease |> Option.iter _.Release()
-
-                            position |> Option.iter runtime.Durability.Register
-
-                            if not (List.isEmpty plans) || not (List.isEmpty rolledBack) then
-                                HostRuntime.publish runtime { plan.Current with Store = nextStore }
-
-                            if not (List.isEmpty plans) then
-                                System.Threading.Interlocked.Add(&runtime.CommitCount, int64 plans.Length)
-                                |> ignore
-
-                                recordCommitBatchSize runtime (int64 plans.Length)
-
-                            countConflictRollbacks runtime rolledBack
-
-                            for prepared in plans do
-                                completeCommitRequest
-                                    prepared.Request
-                                    (Ok
-                                        {
-                                            Outcome = CommitOutcome.Committed TxnState.None
-                                            Result = StatementResult.Empty
-                                            Position = position
-                                        })
-
-                            for request, e in rolledBack do
-                                completeCommitRequest
-                                    request
-                                    (Ok
-                                        {
-                                            Outcome = CommitOutcome.RolledBack(TxnState.None, e)
-                                            Result = StatementResult.Empty
-                                            Position = None
-                                        })
-
-                            for request, e in failed do
-                                completeCommitRequest request (Error e)
+                            finishCommitBatchWritten runtime plan nextStore position
                         | CommitBatchFailed(plan, e) when e.Kind = ErrorKind.CapacityError ->
-                            let plans = List.rev plan.CommittedRequests
-                            let rolledBack = List.rev plan.RolledBackRequests
-                            let failed = List.rev plan.FailedRequests
-
-                            let consumedLocals =
-                                (plans |> List.map (fun p -> p.Local))
-                                @ (rolledBack |> List.map (fun (r, _) -> r.Local))
-
-                            let manager = abortRequestTransactions current.Manager consumedLocals
-
-                            for prepared in plans do
-                                prepared.Local.Lease |> Option.iter _.Release()
-
-                            for request, _ in rolledBack do
-                                request.Local.Lease |> Option.iter _.Release()
-
-                            if not (List.isEmpty plans) || not (List.isEmpty rolledBack) then
-                                HostRuntime.publish runtime { current with Manager = manager }
-
-                            countConflictRollbacks runtime rolledBack
-
-                            for prepared in plans do
-                                completeCommitRequest
-                                    prepared.Request
-                                    (Ok
-                                        {
-                                            Outcome = CommitOutcome.RolledBack(TxnState.None, e)
-                                            Result = StatementResult.Empty
-                                            Position = None
-                                        })
-
-                            for request, rollbackError in rolledBack do
-                                completeCommitRequest
-                                    request
-                                    (Ok
-                                        {
-                                            Outcome = CommitOutcome.RolledBack(TxnState.None, rollbackError)
-                                            Result = StatementResult.Empty
-                                            Position = None
-                                        })
-
-                            for request, requestError in failed do
-                                completeCommitRequest request (Error requestError)
-                        | CommitBatchFailed(plan, e) ->
-                            let plans = List.rev plan.CommittedRequests
-                            let rolledBack = List.rev plan.RolledBackRequests
-                            let failed = List.rev plan.FailedRequests
-                            let rolledBackLocals = rolledBack |> List.map (fun (r, _) -> r.Local)
-                            let manager = abortRequestTransactions current.Manager rolledBackLocals
-
-                            for request, _ in rolledBack do
-                                request.Local.Lease |> Option.iter _.Release()
-
-                            if not (List.isEmpty rolledBack) then
-                                HostRuntime.publish runtime { current with Manager = manager }
-
-                            countConflictRollbacks runtime rolledBack
-
-                            for request, rollbackError in rolledBack do
-                                completeCommitRequest
-                                    request
-                                    (Ok
-                                        {
-                                            Outcome = CommitOutcome.RolledBack(TxnState.None, rollbackError)
-                                            Result = StatementResult.Empty
-                                            Position = None
-                                        })
-
-                            for prepared in plans do
-                                completeCommitRequest prepared.Request (Error e)
-
-                            for request, requestError in failed do
-                                completeCommitRequest request (Error requestError)
+                            finishCommitBatchCapacityFailed runtime current plan e
+                        | CommitBatchFailed(plan, e) -> finishCommitBatchFailed runtime current plan e
                     finally
                         lease.Dispose()))
 
-    let safeProcessCommitBatch (runtime: HostRuntime) (batch: CommitRequest list) =
+    let private safeProcessCommitBatch (runtime: HostRuntime) (batch: CommitRequest list) =
         try
             processCommitBatch runtime batch
         with e ->
@@ -354,19 +396,18 @@ module internal HostCommit =
                 completeCommitRequest request (Error error)
 
     [<TailCall>]
-    let rec drainCommitBatchLoop (runtime: HostRuntime) (remaining: int) (acc: CommitRequest list) =
+    let rec private drainCommitBatchLoop (remaining: int) (acc: CommitRequest list) (runtime: HostRuntime) =
         if remaining <= 0 then
             List.rev acc
         else
             match runtime.CommitQueue.TryDequeue() with
-            | true, request -> drainCommitBatchLoop runtime (remaining - 1) (request :: acc)
+            | true, request -> drainCommitBatchLoop (remaining - 1) (request :: acc) runtime
             | _ -> List.rev acc
 
-    let drainCommitBatch (runtime: HostRuntime) =
-        drainCommitBatchLoop runtime HostRuntime.CommitGroupMax []
+    let private drainCommitBatch = drainCommitBatchLoop HostRuntime.CommitGroupMax []
 
     [<TailCall>]
-    let rec runCommitLeaderLoop (runtime: HostRuntime) =
+    let rec private runCommitLeaderLoop (runtime: HostRuntime) =
         let batch = drainCommitBatch runtime
 
         if List.isEmpty batch then
@@ -395,7 +436,7 @@ module internal HostCommit =
     /// 明示transactionを始める（接続ローカルの状態を返す）。
     /// 既にtransaction中なら何もしない。
     /// DDLの待機・実行中は新しい書き込みtransactionの開始を拒否する。
-    let beginTxn (runtime: HostRuntime) (local: TxnState) (readOnly: bool) (isolation: IsolationLevel) =
+    let beginTxn (local: TxnState) (readOnly: bool) (isolation: IsolationLevel) (runtime: HostRuntime) =
         if TxnState.inTransaction local then
             ret local
         else
@@ -405,7 +446,7 @@ module internal HostCommit =
     /// 暗黙transaction（autocommit DML）を始める。
     /// カタログは確定状態のものをそのまま使う（DBからの読み直しは行わない）。
     /// DDLの待機・実行中は拒否する。
-    let beginImplicit (runtime: HostRuntime) (local: TxnState) =
+    let beginImplicit (local: TxnState) (runtime: HostRuntime) =
         if TxnState.inTransaction local then
             ret local
         else
@@ -424,7 +465,7 @@ module internal HostCommit =
     /// 接続をtransaction外へ戻し、`CommitOutcome.CommittedUnsynced` として返す。
     /// それ以外の失敗（WALのI/Oなど）ではtransactionを残す。
     /// </remarks>
-    let commit (runtime: HostRuntime) (local: TxnState) =
+    let commit (local: TxnState) (runtime: HostRuntime) =
         match local.Active with
         | None -> err (DbError.internalError "コミットするtransactionがありません")
         | Some _ when local.ReadOnly ->
@@ -464,7 +505,7 @@ module internal HostCommit =
     /// transactionが無い場合は何もしない（成功）。
     /// COMMITの競合で自動rollback済みでも、後始末のROLLBACKを失敗させない。
     /// </remarks>
-    let rollback (runtime: HostRuntime) (local: TxnState) =
+    let rollback (local: TxnState) (runtime: HostRuntime) =
         match local.Active with
         | None -> ret (local, StatementResult.Empty)
         | Some _ when local.ReadOnly ->
@@ -478,6 +519,6 @@ module internal HostCommit =
             |> Result.map (fun (_, result) -> result)
 
     /// transaction以外の文（SELECT / DML / DDL）を実行する。
-    let executeNonTransaction (runtime: HostRuntime) (local: TxnState) (limits: ResultLimits) (stmt: Statement) =
+    let executeNonTransaction (local: TxnState) (limits: ResultLimits) (stmt: Statement) (runtime: HostRuntime) =
         HostRuntime.serialized runtime (HostRuntime.executeStatementResultOf runtime local limits stmt)
         >>= HostRuntime.failOnDurability

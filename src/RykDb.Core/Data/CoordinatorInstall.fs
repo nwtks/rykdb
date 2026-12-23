@@ -78,6 +78,7 @@ module internal CoordinatorInstall =
                 Version = version
                 ManifestNumber = manifestNumber
                 LastCompactionError = None
+                LastCompactionSucceededTicks = System.DateTimeOffset.UtcNow.Ticks
             })
         |> ignore
 

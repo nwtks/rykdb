@@ -15,70 +15,141 @@ module internal HostMaintenance =
             HostRuntime.publish runtime next
             ret (next, flushError)
 
+    /// flush成功を診断へ記録する。
+    let private recordFlushSucceeded (runtime: HostRuntime) =
+        System.Threading.Interlocked.Exchange(&runtime.LastFlushSucceededTicks, System.DateTimeOffset.UtcNow.Ticks)
+        |> ignore
+
     /// 確定済みmemtableを強制的にSSTableへflushする。
     /// 接続ローカルの未commit transactionは変更しない。
     /// flush失敗は `LastFlushError` に残し、呼び出し側へエラーを返す。
     let flush (runtime: HostRuntime) =
+        let started = System.Diagnostics.Stopwatch.StartNew()
+
         HostRuntime.serialized runtime (flushResultOf runtime)
         >>= fun (flushError, durabilityError) ->
             match flushError, durabilityError with
-            | Some e, _ -> err e
-            | None, Some e -> err e
-            | None, None -> ret ()
+            | Some e, _ ->
+                Observability.error
+                    OperationKind.Flush
+                    "flushに失敗しました"
+                    [ "code", box e.Code; "message", box e.Message ]
+                    runtime.Observability
+
+                err e
+            | None, Some e ->
+                Observability.error
+                    OperationKind.Flush
+                    "flushのWAL同期に失敗しました"
+                    [ "code", box e.Code; "message", box e.Message ]
+                    runtime.Observability
+
+                err e
+            | None, None ->
+                recordFlushSucceeded runtime
+                Observability.recordDuration OperationKind.Flush started.Elapsed.TotalMilliseconds
+
+                Observability.info
+                    OperationKind.Flush
+                    "flushしました"
+                    [ ("elapsedMs", box started.Elapsed.TotalMilliseconds) ]
+                    runtime.Observability
+
+                ret ()
+
+    /// バックアップ対象のVersionをpinしてSSTableをコピーする（leaseを必ず破棄する）。
+    let private backupPinnedVersion
+        (targetDir: string)
+        (runtime: HostRuntime)
+        (next: Committed)
+        (flushedStore: RowStore)
+        =
+        let version, pinLease =
+            match next.Store.Host with
+            | Some coordinator ->
+                let state, pin = coordinator.AcquireCall()
+                state.Version, Some pin
+            | None -> flushedStore.Engine.PublishedState.Version, None
+
+        try
+            Backup.backupHost
+                runtime.Root
+                version
+                next.Manager.LastCommitSeqNo
+                targetDir
+                flushedStore.Engine.SyncBackend
+        finally
+            pinLease |> Option.iter _.Dispose()
+
+    /// バックアップの本体（保守gateの内側で実行する）。
+    let private backupLockedOf (targetDir: string) (runtime: HostRuntime) =
+        match HostRuntime.snapshot runtime with
+        | HostLifecycle.Closed _ -> HostRuntime.closedError () |> err
+        | HostLifecycle.Running current ->
+            let current = HostRuntime.reclaimAbandoned runtime current
+            let store, lease = RowStore.acquireSnapshot current.Store
+
+            try
+                RowStore.flushNow store
+                >>= fun (flushedStore, flushError) ->
+                    let next = { current with Store = flushedStore }
+                    HostRuntime.publish runtime next
+
+                    match flushError with
+                    | Some e -> err e
+                    | None -> backupPinnedVersion targetDir runtime next flushedStore
+            finally
+                lease.Dispose()
+
+    /// 保守gateを順に取得してバックアップを実行する。
+    let private backupToLocked (targetDir: string) (runtime: HostRuntime) =
+        lock runtime.WriteGate (fun () ->
+            lock runtime.CommitGate (fun () -> lock runtime.ManagerGate (fun () -> backupLockedOf targetDir runtime)))
 
     /// 確定済み内容を新しいディレクトリへオンラインバックアップする。
     /// 保守gate中にflushし、VersionをpinしてからSSTableをコピーする。
-    let backupTo (runtime: HostRuntime) (targetDir: string) =
-        let backupLocked () =
-            match HostRuntime.snapshot runtime with
-            | HostLifecycle.Closed _ -> err (HostRuntime.closedError ())
-            | HostLifecycle.Running current ->
-                let current = HostRuntime.reclaimAbandoned runtime current
-                let store, lease = RowStore.acquireSnapshot current.Store
+    let backupTo (targetDir: string) (runtime: HostRuntime) =
+        let started = System.Diagnostics.Stopwatch.StartNew()
+        let result = backupToLocked targetDir runtime
 
-                try
-                    RowStore.flushNow store
-                    >>= fun (flushedStore, flushError) ->
-                        let next = { current with Store = flushedStore }
-                        HostRuntime.publish runtime next
+        match result with
+        | Ok report ->
+            Observability.recordDuration OperationKind.Backup started.Elapsed.TotalMilliseconds
 
-                        match flushError with
-                        | Some e -> err e
-                        | None ->
-                            let version, pinLease =
-                                match next.Store.Host with
-                                | Some coordinator ->
-                                    let state, pin = coordinator.AcquireCall()
-                                    state.Version, Some pin
-                                | None -> flushedStore.Engine.PublishedState.Version, None
+            Observability.info
+                OperationKind.Backup
+                "バックアップを作成しました"
+                [
+                    "files", box report.FilesCopied
+                    "bytes", box report.BytesCopied
+                    "seq", box report.SnapshotSeqNo
+                    "elapsedMs", box started.Elapsed.TotalMilliseconds
+                ]
+                runtime.Observability
+        | Error e ->
+            Observability.error
+                OperationKind.Backup
+                "バックアップに失敗しました"
+                [ "code", box e.Code; "message", box e.Message ]
+                runtime.Observability
 
-                            try
-                                Backup.backupHost
-                                    runtime.Root
-                                    version
-                                    next.Manager.LastCommitSeqNo
-                                    targetDir
-                                    flushedStore.Engine.SyncBackend
-                            finally
-                                pinLease |> Option.iter _.Dispose()
-                finally
-                    lease.Dispose()
+        result
 
-        lock runtime.WriteGate (fun () -> lock runtime.CommitGate (fun () -> lock runtime.ManagerGate backupLocked))
+    /// lifecycleをClosedへ遷移させ、旧stateを返す（二重CloseはNone）。
+    let private transitionToClosed (runtime: HostRuntime) =
+        match HostRuntime.snapshot runtime with
+        | HostLifecycle.Closed _ -> None
+        | HostLifecycle.Running current ->
+            lock runtime.StateGate (fun () ->
+                runtime.Lifecycle <- HostLifecycle.Closed current
+                System.Threading.Monitor.PulseAll runtime.StateGate)
+
+            Some current
 
     /// Close時にlifecycleをClosedへ遷移させ、旧stateを返す（二重CloseはNone）。
     let private captureForClose (runtime: HostRuntime) =
         lock runtime.WriteGate (fun () ->
-            lock runtime.CommitGate (fun () ->
-                lock runtime.ManagerGate (fun () ->
-                    match HostRuntime.snapshot runtime with
-                    | HostLifecycle.Closed _ -> None
-                    | HostLifecycle.Running current ->
-                        lock runtime.StateGate (fun () ->
-                            runtime.Lifecycle <- HostLifecycle.Closed current
-                            System.Threading.Monitor.PulseAll runtime.StateGate)
-
-                        Some current)))
+            lock runtime.CommitGate (fun () -> lock runtime.ManagerGate (fun () -> transitionToClosed runtime)))
 
     /// 実行中の読み取りが終わるまで待つ。
     let private drainReaders (runtime: HostRuntime) =
@@ -129,6 +200,6 @@ module internal HostMaintenance =
     /// 成功すると以後の書き込みが再び受け付けられる。Close後はエラー。
     let recoverDurability (runtime: HostRuntime) =
         if HostRuntime.isClosed runtime then
-            err (HostRuntime.closedError ())
+            HostRuntime.closedError () |> err
         else
             runtime.Durability.Recover()

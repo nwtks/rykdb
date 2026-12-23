@@ -25,10 +25,11 @@ type internal DatabaseHost
         state: Committed,
         ?commitDurability: CommitDurability,
         ?durabilityMode: DurabilityMode,
-        ?commitBatchDelayMicros: int
+        ?commitBatchDelayMicros: int,
+        ?observability: Observability
     ) =
     let runtime =
-        HostRuntime.create root state commitDurability durabilityMode commitBatchDelayMicros
+        HostRuntime.create root state commitDurability durabilityMode commitBatchDelayMicros observability
 
     /// 現在のcommitted state（Close後は最後のstate）。
     member _.Committed = HostRuntime.committed runtime
@@ -61,6 +62,37 @@ type internal DatabaseHost
 
     /// 診断用カウンタ（DDLが書き込みtransactionを待った回数）。
     member _.DdlWaitCount = System.Threading.Volatile.Read(&runtime.DdlWaitCount)
+
+    /// 進行中の読み取りsnapshot数。
+    member _.ActiveReaders = lock runtime.StateGate (fun () -> runtime.Readers)
+
+    /// 直近のflush成功時刻（UTC。成功したことが無ければ `None`）。
+    member _.LastFlushSucceededAtUtc =
+        let ticks = System.Threading.Volatile.Read(&runtime.LastFlushSucceededTicks)
+
+        if ticks = 0L then
+            None
+        else
+            Some(System.DateTimeOffset(ticks, System.TimeSpan.Zero))
+
+    /// 直近のcompaction成功時刻（UTC。成功したことが無ければ `None`）。
+    member _.LastCompactionSucceededAtUtc =
+        let ticks = System.Threading.Volatile.Read(&runtime.LastCompactionSucceededTicks)
+
+        if ticks = 0L then
+            None
+        else
+            Some(System.DateTimeOffset(ticks, System.TimeSpan.Zero))
+
+    /// flush成功を診断へ記録する（内部用）。
+    member internal _.RecordFlushSucceeded() =
+        System.Threading.Interlocked.Exchange(&runtime.LastFlushSucceededTicks, System.DateTimeOffset.UtcNow.Ticks)
+        |> ignore
+
+    /// compaction成功を診断へ記録する（内部用）。
+    member internal _.RecordCompactionSucceeded() =
+        System.Threading.Interlocked.Exchange(&runtime.LastCompactionSucceededTicks, System.DateTimeOffset.UtcNow.Ticks)
+        |> ignore
 
     /// fsyncの失敗を回復する（最後に失敗したWAL位置を同じ手順で同期し直す）。
     /// 成功すると以後の書き込みが再び受け付けられる。Close後はエラー。
@@ -100,7 +132,7 @@ type internal DatabaseHost
 
     /// transaction以外の文（SELECT / DML / DDL）を実行する。
     member _.ExecuteNonTransaction (local: TxnState) (limits: ResultLimits) (stmt: Statement) =
-        HostCommit.executeNonTransaction runtime local limits stmt
+        HostCommit.executeNonTransaction local limits stmt runtime
 
     /// 確定済みmemtableを強制的にSSTableへflushする。
     /// 接続ローカルの未commit transactionは変更しない。
@@ -110,7 +142,7 @@ type internal DatabaseHost
     /// 確定済み内容を新しいディレクトリへオンラインバックアップする。
     /// 保守gate中にflushし、VersionをpinしてからSSTableをコピーする。
     member _.BackupTo(targetDir: string) =
-        HostMaintenance.backupTo runtime targetDir
+        HostMaintenance.backupTo targetDir runtime
 
     /// DDLを待機バリア付きで実行する。
     /// <remarks>
@@ -138,12 +170,12 @@ type internal DatabaseHost
     /// 既にtransaction中なら何もしない。
     /// DDLの待機・実行中は新しい書き込みtransactionの開始を拒否する。
     member _.Begin(local: TxnState, readOnly: bool, isolation: IsolationLevel) =
-        HostCommit.beginTxn runtime local readOnly isolation
+        HostCommit.beginTxn local readOnly isolation runtime
 
     /// 暗黙transaction（autocommit DML）を始める。
     /// カタログは確定状態のものをそのまま使う（DBからの読み直しは行わない）。
     /// DDLの待機・実行中は拒否する。
-    member _.BeginImplicit(local: TxnState) = HostCommit.beginImplicit runtime local
+    member _.BeginImplicit(local: TxnState) = HostCommit.beginImplicit local runtime
 
     /// COMMIT。
     /// 接続のtransactionを共有のManagerで確定する。
@@ -157,7 +189,7 @@ type internal DatabaseHost
     /// 接続をtransaction外へ戻し、`CommitOutcome.CommittedUnsynced` として返す。
     /// それ以外の失敗（WALのI/Oなど）ではtransactionを残す。
     /// </remarks>
-    member _.Commit(local: TxnState) = HostCommit.commit runtime local
+    member _.Commit(local: TxnState) = HostCommit.commit local runtime
 
     /// ROLLBACK。
     /// 接続のtransactionを捨てる。
@@ -165,7 +197,7 @@ type internal DatabaseHost
     /// transactionが無い場合は何もしない（成功）。
     /// COMMITの競合で自動rollback済みでも、後始末のROLLBACKを失敗させない。
     /// </remarks>
-    member _.Rollback(local: TxnState) = HostCommit.rollback runtime local
+    member _.Rollback(local: TxnState) = HostCommit.rollback local runtime
 
     /// DB全体を閉じる
     /// （memtableをflushし、WALを削除し、プロセスロックを解放する）。
@@ -202,6 +234,7 @@ module internal DatabaseHost =
         (commitDurability: CommitDurability option)
         (durabilityMode: DurabilityMode)
         (commitBatchDelayMicros: int)
+        (observability: Observability option)
         =
         new DatabaseHost(
             root,
@@ -214,7 +247,8 @@ module internal DatabaseHost =
             },
             ?commitDurability = commitDurability,
             ?durabilityMode = Some durabilityMode,
-            ?commitBatchDelayMicros = Some commitBatchDelayMicros
+            ?commitBatchDelayMicros = Some commitBatchDelayMicros,
+            ?observability = observability
         )
 
     /// 与えたストアでDBを開く（永続化モードとグループコミット待機を指定）。
@@ -226,6 +260,7 @@ module internal DatabaseHost =
         (commitDurability: CommitDurability option)
         (durabilityMode: DurabilityMode)
         (commitBatchDelayMicros: int)
+        (observability: Observability option)
         =
         match Catalog.load store with
         | Error e ->
@@ -237,7 +272,15 @@ module internal DatabaseHost =
             let manager = seedManagerAt store mgr
             RowStore.startBackground store
 
-            constructHost root store catalog manager commitDurability durabilityMode commitBatchDelayMicros
+            constructHost
+                root
+                store
+                catalog
+                manager
+                commitDurability
+                durabilityMode
+                commitBatchDelayMicros
+                observability
             |> ret
 
     /// background compactionを有効にして開く（永続化設定とエンジン設定を指定）。
@@ -248,6 +291,7 @@ module internal DatabaseHost =
         (durabilityMode: DurabilityMode)
         (commitBatchDelayMicros: int)
         (engineOptions: StorageEngineOpenOptions)
+        (observability: Observability option)
         =
         result {
             let storeOptions =
@@ -256,12 +300,12 @@ module internal DatabaseHost =
                 }
 
             let! store = RowStore.openStoreWithBackgroundOptions storeOptions root
-            return! openWithStoreWith root store commitDurability durabilityMode commitBatchDelayMicros
+            return! openWithStoreWith root store commitDurability durabilityMode commitBatchDelayMicros observability
         }
 
     /// 与えたストアでDBを開く（既定の永続化設定）。
     let internal openWithStore (root: string) (store: RowStore) (commitDurability: CommitDurability option) =
-        openWithStoreWith root store commitDurability DurabilityMode.Full 0
+        openWithStoreWith root store commitDurability DurabilityMode.Full 0 None
 
     /// background compactionを無効にして、指定したエンジン設定で開く（同期flush）。
     let internal openWithOptions

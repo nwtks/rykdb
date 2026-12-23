@@ -39,6 +39,7 @@ type SessionPool private (host: DatabaseHost, options: SessionOptions) =
                 options.DurabilityMode
                 options.CommitBatchDelayMicros
                 (SessionOptions.engineOptionsOf options)
+                (Some options.Observability)
             |> Result.map (fun host -> new SessionPool(host, options))
 
     /// 接続用のSessionを作る。使い終わったら `Session.Close` する。

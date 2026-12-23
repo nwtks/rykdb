@@ -43,6 +43,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
                 options.DurabilityMode
                 options.CommitBatchDelayMicros
                 (SessionOptions.engineOptionsOf options)
+                (Some options.Observability)
             |> Result.map (fun host -> new Session(host, options, true))
 
     /// テスト・ベンチ用: background compaction無効（同期flush）で開く（ホストを所有する）。
@@ -88,6 +89,10 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     member _.StorageDiagnostics() =
         SessionServices.storageDiagnostics runtime
 
+    /// 診断スナップショット（両診断を1つの取得時刻でまとめたもの）。
+    member _.DiagnosticsSnapshot() =
+        SessionServices.diagnosticsSnapshot runtime
+
     /// 確定済みmemtableを強制的にSSTableへflushする。
     /// 接続ローカルの未commit transactionは変更しない。
     /// 失敗時は直近の失敗を `LastFlushError` に残してエラーを返す。
@@ -96,7 +101,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 確定済み内容を新しいディレクトリへオンラインバックアップする。
     /// 接続の未commit transactionは含めない。
     member _.BackupTo(targetDir: string) =
-        SessionServices.backupTo runtime targetDir
+        SessionServices.backupTo targetDir runtime
 
     /// 現在のVersionが参照するすべてのSSTableの全データブロックを検証する。
     /// 読み取り専用で、破損を検出しても修復はしない。
@@ -260,8 +265,8 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 書き込みを挟まない用途に限る（固定snapshotをActiveSnapshotに登録しない）。
     /// </remarks>
     member internal _.PrepareSelect(stmt: SelectStatement) =
-        SessionServices.prepareSelect runtime stmt
+        SessionServices.prepareSelect stmt runtime
 
     /// 結合順の戦略を指定して SELECTの計画だけを組み立てる（テスト・ベンチ用）。
     member internal _.PrepareSelectWith(strategy: JoinOrderStrategy, stmt: SelectStatement) =
-        SessionServices.prepareSelectWith runtime strategy stmt
+        SessionServices.prepareSelectWith strategy stmt runtime

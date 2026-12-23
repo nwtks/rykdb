@@ -12,6 +12,7 @@
     <Compile Include="TestHelpers.fs" />
     <Compile Include="DurabilitySupport.fs" />
     <Compile Include="ErrorsTests.fs" />
+    <Compile Include="ObservabilityTests.fs" />
     <Compile Include="TypesTests.fs" />
     <Compile Include="SqlValueCompareTests.fs" />
     <Compile Include="SqlValueTests.fs" />

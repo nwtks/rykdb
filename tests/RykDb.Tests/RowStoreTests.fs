@@ -88,6 +88,7 @@ type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<s
                 ActiveSnapshot = 0UL
                 LastCommitSeqNo = 0UL
                 LastCompactionError = None
+                LastCompactionSucceededTicks = 0L
                 Frozen = []
                 Generation = 0L
             }

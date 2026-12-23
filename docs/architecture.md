@@ -183,20 +183,21 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 
 #### L0 Base（`Base/`） — 基盤
 
-| モジュール                              | 役割                                                         |
-| --------------------------------------- | ------------------------------------------------------------ |
-| `Errors`                                | `DbError`、`ErrorKind`、`DbResult`、`ResultOps`（`protect`） |
-| `Types`                                 | 値型・番号型・3値論理・書式・名前比較・バイト順              |
-| `SqlValueCompare`                       | SQL値の型・正規化・順序比較                                  |
-| `SqlValue`                              | SQL値の型・変換・表示・行操作（`SqlValueCompare`を再公開）   |
-| `LoadedRow`                             | 結果境界の行（`Row`）と`Unloaded`を通さない`LoadedRow`       |
-| `StatementResult`                       | 文の実行結果（復号済み行だけを保持）                         |
-| `ScanScope`                             | クエリ単位の資源台帳                                         |
-| `Cursor`（`.fsi`） / `Writer`（`.fsi`） | 読み取りカーソル・不変チャンク書き込み                       |
-| `Reader`                                | カーソルからのプリミティブ読み取りと共通I/Oバッファ          |
-| `OrderPreserving`                       | 順序保持符号化（SQL比較順 = バイト順）                       |
-| `Hashing`                               | FNV-1a 64bit・splitmix64・CRC32C                             |
-| `KeyCodec`                              | `KeyBuilder`、`ValueCodec`（キー・行値符号化）               |
+| モジュール                              | 役割                                                                           |
+| --------------------------------------- | ------------------------------------------------------------------------------ |
+| `Errors`                                | `DbError`（安定コード付き）、`ErrorKind`、`DbResult`、`ResultOps`（`protect`） |
+| `Observability`                         | 運用観測の境界（`Meter`と構造化ログ。BCLのみ）                                 |
+| `Types`                                 | 値型・番号型・3値論理・書式・名前比較・バイト順                                |
+| `SqlValueCompare`                       | SQL値の型・正規化・順序比較                                                    |
+| `SqlValue`                              | SQL値の型・変換・表示・行操作（`SqlValueCompare`を再公開）                     |
+| `LoadedRow`                             | 結果境界の行（`Row`）と`Unloaded`を通さない`LoadedRow`                         |
+| `StatementResult`                       | 文の実行結果（復号済み行だけを保持）                                           |
+| `ScanScope`                             | クエリ単位の資源台帳                                                           |
+| `Cursor`（`.fsi`） / `Writer`（`.fsi`） | 読み取りカーソル・不変チャンク書き込み                                         |
+| `Reader`                                | カーソルからのプリミティブ読み取りと共通I/Oバッファ                            |
+| `OrderPreserving`                       | 順序保持符号化（SQL比較順 = バイト順）                                         |
+| `Hashing`                               | FNV-1a 64bit・splitmix64・CRC32C                                               |
+| `KeyCodec`                              | `KeyBuilder`、`ValueCodec`（キー・行値符号化）                                 |
 
 #### L1 Storage（`Storage/`） — ストレージ
 
@@ -2347,7 +2348,8 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 ### 11.1ライブラリAPI
 
 公開APIは`Session`、`SessionPool`、`SessionOptions`、`RowReader`、
-`StorageDiagnostics`、`StorageVerifyReport`、`TransactionDiagnostics`、`BackupReport`である。
+`StorageDiagnostics`、`StorageVerifyReport`、`TransactionDiagnostics`、`DiagnosticsSnapshot`、`BackupReport`、
+`Observability`、`LogEntry`である。
 使用例は[README](../README.md)の「ライブラリAPI」を参照する。
 
 - `SessionOptions`で結果上限・作業メモリ・ソートバッファ・退避先を指定できる（既定値は§5.3）。
@@ -2364,6 +2366,8 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 - `Flush()`は確定済みmemtableをSSTableへ明示的にflushする。
 - `StorageDiagnostics()`はレベル構成・memtable・凍結memtable・WAL・compaction状態の診断値を返す。
 - `Diagnostics()`は書き込みtransaction数・snapshotの古さ・競合履歴・範囲競合検査の走査キー数・再取得/commit/競合/DDL待機の回数を返す。
+- `DiagnosticsSnapshot()`は両診断を1つの取得時刻でまとめたもの（進行中読み取り数・ディスク使用量・直近のflush/compaction成功時刻を含む）。
+- `SessionOptions.Observability`で運用観測を設定する（`Meter`名`RykDb`への記録と構造化ログコールバック。既定はログなし）。
 - `Verify()`は現行Versionの全SSTableの全データブロックを検証する（読み取り専用・修復なし。§8.8）。
 - `BackupTo()`は確定済みVersionのSSTableをコピーしてオンラインバックアップを作る（§8.8）。
 - `Backup.restoreFrom()`はバックアップを一時ディレクトリで検証してからリストアする（§8.8）。
@@ -2378,7 +2382,7 @@ dotnet run --project src/RykDb.Cli -- -f script.sql ./mydata
 対話モードには`.tables`・`.schema`・`.indexes [テーブル]`・`.stats`・`.flush`・`.verify`・
 `.backup <dir>`・`.restore <src> <dst>`・`.begin`・`.commit`・`.rollback`・`.help`・`.exit`・`.quit`がある。
 `.schema`は`SHOW CREATE TABLE`、`.indexes`は`SHOW INDEXES FROM`を実行する。
-`.stats`は`StorageDiagnostics()`、`.flush`は`Flush()`、`.verify`は`Verify()`を実行する。
+`.stats`は`DiagnosticsSnapshot()`、`.flush`は`Flush()`、`.verify`は`Verify()`を実行する。
 `.backup`は`BackupTo()`、`.restore`は`Backup.restoreFrom()`を実行する（§8.8）。
 通常のSELECTは`TryOpenReader`で1行ずつ表示する。
 ファイル実行は最初のエラーで終了する。
@@ -2399,19 +2403,23 @@ dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
 
 応答形式は次のとおりである。
 
-| 応答                   | 意味                          |
-| ---------------------- | ----------------------------- |
-| `OK <行数>\t<列名>...` | 成功                          |
-| `STREAM\t<列名>...`    | ストリーミングSELECT開始      |
-| `ERR <メッセージ>`     | エラー                        |
-| `END`                  | ストリーム終了                |
-| `HALT`                 | 接続終了（`.exit` / `.quit`） |
+| 応答                        | 意味                                          |
+| --------------------------- | --------------------------------------------- |
+| `OK <行数>\t<列名>...`      | 成功                                          |
+| `STREAM\t<列名>...`         | ストリーミングSELECT開始                      |
+| `ERR <コード> <メッセージ>` | エラー（コードは`RYKDB_*`。旧形式も受理する） |
+| `END`                       | ストリーム終了                                |
+| `HALT`                      | 接続終了（`.exit` / `.quit`）                 |
 
 `.stream <SQL>`は単一SELECTを`TryOpenReader`で開き、行を蓄積せずに返す。
 複数文・非SELECT・明示transaction中は通常の`OK`または`ERR`へフォールバックする。
 
 列名はカンマや改行を含んでも壊れないようパーセントエンコードする。
 データの改行・CR・バックスラッシュはエスケープして1行応答を維持する。
+
+サーバコマンドとして`.ping`・`.tables`・`.stats`・`.verify`・`.connections`・`.disconnect <ID>`・`.stream <SQL>`・`.exit`を受け付ける。
+接続上限は`--max-connections N`（0で無制限）で指定し、上限に達した接続は閉じる。
+`SIGTERM`でも優雅に停止する（`Ctrl+C`と同じ経路）。
 
 ## 12. 設計判断と既知の制約
 

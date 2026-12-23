@@ -45,6 +45,12 @@ type internal HostRuntime =
         mutable CommitBatches: int64
         mutable MaxCommitBatchSize: int64
         mutable DdlWaitCount: int64
+        /// 直近のflush成功時刻のUTC ticks（0は成功なし。`Interlocked`で更新する）。
+        mutable LastFlushSucceededTicks: int64
+        /// 直近のcompaction成功時刻のUTC ticks（0は成功なし。`Interlocked`で更新する）。
+        mutable LastCompactionSucceededTicks: int64
+        /// 運用観測（メトリクスと構造化ログ）。
+        Observability: Observability
         /// WALのグループコミット。
         Durability: CommitDurability
         /// ホストのライフサイクル（Running / Closed）。
@@ -73,6 +79,7 @@ module internal HostRuntime =
         (commitDurability: CommitDurability option)
         (durabilityMode: DurabilityMode option)
         (commitBatchDelayMicros: int option)
+        (observability: Observability option)
         =
         let durability =
             match commitDurability with
@@ -103,6 +110,9 @@ module internal HostRuntime =
             CommitBatches = 0L
             MaxCommitBatchSize = 0L
             DdlWaitCount = 0L
+            LastFlushSucceededTicks = 0L
+            LastCompactionSucceededTicks = 0L
+            Observability = observability |> Option.defaultValue Observability.Default
             Durability = durability
             Lifecycle =
                 HostLifecycle.Running

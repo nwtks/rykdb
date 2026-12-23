@@ -70,6 +70,9 @@ let private okRows (r: Reply) =
     | Failure m ->
         Assert.Fail(sprintf "サーバがエラーを返しました: %s" m)
         [], []
+    | FailureWithCode(_, _, m) ->
+        Assert.Fail(sprintf "サーバがエラーを返しました: %s" m)
+        [], []
     | Halt ->
         Assert.Fail "サーバが HALT を返しました"
         [], []
@@ -166,6 +169,7 @@ let ``Server: loopbackでSQLが通る`` () =
 
         // エラーはERRで返る（HALTしない）
         match client.Send "SELECT * FROM nope" with
+        | FailureWithCode(_, _, m) -> Assert.Contains("nope", m)
         | Failure m -> Assert.Contains("nope", m)
         | other -> failActual "ERR を期待しましたが" other
 
@@ -739,6 +743,7 @@ let ``Server: 接続間でwrite-write競合を検出する`` () =
         okRows (clientA.Send "COMMIT") |> ignore
 
         match clientB.Send "COMMIT" with
+        | FailureWithCode(_, _, m) -> Assert.Contains("競合", m)
         | Failure m -> Assert.Contains("競合", m)
         | other -> failActual "競合エラーを期待しましたが" other
 
@@ -765,6 +770,7 @@ let ``Server: transaction中のDDLは他接続でConflictErrorになる`` () =
         use clientB = new RykDbClient("127.0.0.1", port)
 
         match clientB.Send "CREATE INDEX ix ON t (id)" with
+        | FailureWithCode(_, _, m) -> Assert.Contains("transaction", m)
         | Failure m -> Assert.Contains("transaction", m)
         | other -> failActual "ConflictError を期待しましたが" other
 
@@ -937,6 +943,7 @@ let ``Server: .streamはSessionOptionsの結果上限を適用しない`` () =
 
         // 通常のSELECTは上限で失敗する。
         match client.Send "SELECT id FROM t ORDER BY id" with
+        | FailureWithCode(_, _, m) -> Assert.Contains("上限", m)
         | Failure m -> Assert.Contains("上限", m)
         | other -> failActual "通常 SELECT が上限エラーになりません" other
 
@@ -1050,3 +1057,59 @@ let ``Server: transaction中の .stream SELECTはOKにフォールバックす�
 
         writer.WriteLine ".ping"
         Assert.Equal<string>("OK 0\tpong", reader.ReadLine()))
+
+[<Fact>]
+let ``Server: ERRはコード付きで返りClientがKindを復元する`` () =
+    withServer (fun client ->
+        match client.Send "SELECT * FROM nope" with
+        | FailureWithCode(code, kind, message) ->
+            Assert.Equal("RYKDB_NAME", code)
+            Assert.Equal(ErrorKind.NameError, kind)
+            Assert.Contains("nope", message)
+        | other -> failActual "コード付きERRを期待しましたが" other)
+
+[<Fact>]
+let ``Server: .statsと.verifyと.connectionsを返す`` () =
+    withServer (fun client ->
+        okRows (client.Send "CREATE TABLE t (id INTEGER PRIMARY KEY)") |> ignore
+
+        let _, statsRows = okRows (client.Send ".stats")
+        Assert.Contains(statsRows, fun r -> r.Contains "captured=")
+        Assert.Contains(statsRows, fun r -> r.Contains "levelFiles=")
+
+        let _, verifyRows = okRows (client.Send ".verify")
+        Assert.Contains(verifyRows, fun r -> r.Contains "files=")
+
+        let _, connRows = okRows (client.Send ".connections")
+        Assert.False(List.isEmpty connRows))
+
+[<Fact>]
+let ``Server: .disconnectで他接続を切断できる`` () =
+    withTestServer "tcp-disconnect" (fun port ->
+        use clientA = new RykDbClient("127.0.0.1", port)
+        use clientB = new RykDbClient("127.0.0.1", port)
+
+        match clientA.Send ".ping" with
+        | Rows([ "pong" ], []) -> ()
+        | other -> failActual "ping が一致しません" other
+
+        match clientB.Send ".ping" with
+        | Rows([ "pong" ], []) -> ()
+        | other -> failActual "ping が一致しません" other
+
+        let _, connRows = okRows (clientA.Send ".connections")
+        Assert.Equal(2, connRows.Length)
+
+        // 自分以外の接続（B）を切断する。IDは一覧の2行目。
+        let targetId = connRows.[1].Trim()
+
+        match clientA.Send(sprintf ".disconnect %s" targetId) with
+        | Affected 1 -> ()
+        | other -> failActual ".disconnect が成功しませんでした" other
+
+        // Bは切断される（HALTまたは切断）。
+        match clientB.Send ".ping" with
+        | Halt -> ()
+        | Failure _ -> ()
+        | FailureWithCode _ -> ()
+        | other -> failActual "切断された接続が応答しました" other)

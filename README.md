@@ -51,20 +51,20 @@ db> .exit
 
 - ドットコマンド:
 
-| コマンド                | 説明                                            |
-| ----------------------- | ----------------------------------------------- |
-| `.tables`               | テーブル一覧                                    |
-| `.schema`               | `CREATE TABLE`文の一覧                          |
-| `.indexes` [table]      | 索引一覧（省略時は全テーブル）                  |
-| `.stats`                | ストレージ診断を表示                            |
-| `.flush`                | 確定済みmemtableをSSTableへflush                |
-| `.verify`               | SSTableの全データブロックを検証                 |
-| `.backup <dir>`         | オンラインバックアップを作成                    |
-| `.restore <src> <dst>`  | バックアップからリストア（dstは存在しないこと） |
-| `.begin`                | transactionを開始                               |
-| `.commit` / `.rollback` | 開いているtransactionを確定／ロールバック       |
-| `.help`                 | コマンド一覧                                    |
-| `.exit` / `.quit`       | 終了（`Close`してmemtableをflushする）          |
+| コマンド                | 説明                                                       |
+| ----------------------- | ---------------------------------------------------------- |
+| `.tables`               | テーブル一覧                                               |
+| `.schema`               | `CREATE TABLE`文の一覧                                     |
+| `.indexes` [table]      | 索引一覧（省略時は全テーブル）                             |
+| `.stats`                | 診断スナップショットを表示（ストレージ＋トランザクション） |
+| `.flush`                | 確定済みmemtableをSSTableへflush                           |
+| `.verify`               | SSTableの全データブロックを検証                            |
+| `.backup <dir>`         | オンラインバックアップを作成                               |
+| `.restore <src> <dst>`  | バックアップからリストア（dstは存在しないこと）            |
+| `.begin`                | transactionを開始                                          |
+| `.commit` / `.rollback` | 開いているtransactionを確定／ロールバック                  |
+| `.help`                 | コマンド一覧                                               |
+| `.exit` / `.quit`       | 終了（`Close`してmemtableをflushする）                     |
 
 - スクリプト実行:
 
@@ -83,11 +83,14 @@ dotnet run --project src/RykDb.Server -- -p 7090 ./mydata
 ```
 RykDb Server listening on 127.0.0.1:7090
 DB: ./mydata
-Ctrl+C で終了します。
+Ctrl+C / SIGTERMで終了します。
 ```
 
 待ち受けアドレスは`-a <アドレス>`で変更できる（既定は`127.0.0.1`）。
 `-a 0.0.0.0`は全インターフェースで待ち受ける。
+接続上限は`--max-connections N`で指定できる（既定は無制限）。
+サーバコマンドとして`.ping`・`.tables`・`.stats`・`.verify`・`.connections`・`.disconnect <ID>`・`.stream <SQL>`・`.exit`を受け付ける。
+エラー応答は`ERR <コード> <メッセージ>`形式で、コードは`RYKDB_*`の安定コードである。
 複数のクライアントが同時に接続でき、SELECTは接続間で並行に実行される。
 明示transaction（`BEGIN` / `COMMIT` / `ROLLBACK`）は接続ごとに独立しており、他接続の未commitの行は見えない。
 切断時はその接続のtransactionだけがrollbackされる。
@@ -144,6 +147,7 @@ ok (session.Flush())
 let diagnostics = session.StorageDiagnostics()
 let verifyReport = ok (session.Verify())
 let txnDiagnostics = session.Diagnostics()  // 書き込みtransaction数・snapshotの古さ・競合履歴
+let snapshot = session.DiagnosticsSnapshot()  // 両診断を1つの取得時刻でまとめたもの（ディスク使用量・成功時刻を含む）
 
 // オンラインバックアップ（未commitは含めない）と検証付きリストア。
 // バックアップ先・リストア先は存在しないディレクトリを指定する。

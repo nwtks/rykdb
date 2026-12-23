@@ -6,7 +6,7 @@
 //   OK <行数>               DMLなど列を持たない成功
 //   STREAM\t<列名,...>      ストリーミングSELECTのヘッダ(続く行がデータ、ENDで終端)
 //   END                     STREAMの終端
-//   ERR <メッセージ>        失敗
+//   ERR <コード> <メッセージ> 失敗（コードは `RYKDB_*`。旧形式 `ERR <メッセージ>` も受理する）
 //   HALT                    接続終了
 //
 // データ行の中のバックスラッシュ・改行・CRは `\\` / `\n` / `\r` にエスケープする
@@ -60,6 +60,22 @@ module Protocol =
     /// ストリーミングSELECTの接頭辞（SQL付き）。
     [<Literal>]
     let StreamPrefix = ".stream "
+
+    /// 診断コマンド。
+    [<Literal>]
+    let StatsCommand = ".stats"
+
+    /// 検証コマンド。
+    [<Literal>]
+    let VerifyCommand = ".verify"
+
+    /// 接続一覧コマンド。
+    [<Literal>]
+    let ConnectionsCommand = ".connections"
+
+    /// 接続強制切断コマンドの接頭辞（ID付き）。
+    [<Literal>]
+    let DisconnectPrefix = ".disconnect "
 
     /// 列名の区切り文字。
     [<Literal>]
@@ -131,8 +147,11 @@ module Protocol =
     let streamHeader (columns: string array) =
         sprintf "%s%s" StreamTag (columnsSuffix columns)
 
-    /// ERR応答の1行。
-    let errLine (message: string) = sprintf "%s %s" ErrTag message
+    /// ERR応答の1行（コード付き）。
+    let errLine (code: string) (message: string) = sprintf "%s %s %s" ErrTag code message
+
+    /// コードなしのERR応答（サーバ内部の簡易エラー用）。
+    let errLinePlain (message: string) = sprintf "%s %s" ErrTag message
 
     /// カンマ区切りの列名をURLデコードしてリストにする。
     let parseColumns (text: string) =
@@ -161,5 +180,22 @@ module Protocol =
         | true, count when count >= 0 -> Some(columns, count)
         | _ -> None
 
-    /// ERR行からメッセージを取り出す。
-    let errMessage (line: string) = line.Substring(ErrTag.Length).Trim()
+    /// ERR行からコードとメッセージを取り出す。
+    /// 旧形式（コードなし）は空コードでメッセージだけを返す。
+    let parseErrLine (line: string) =
+        let rest = line.Substring(ErrTag.Length).Trim()
+        let space = rest.IndexOf ' '
+
+        if space > 0 then
+            let code = rest.Substring(0, space)
+            let message = rest.Substring(space + 1).Trim()
+
+            if code.StartsWith("RYKDB_", System.StringComparison.Ordinal) && message.Length > 0 then
+                code, message
+            else
+                "", rest
+        else
+            "", rest
+
+    /// ERR行からメッセージを取り出す（コード付き形式ではコードを除く）。
+    let errMessage (line: string) = snd (parseErrLine line)

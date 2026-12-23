@@ -446,15 +446,15 @@ let ``Session: ハンドルなしで連続実行できる`` () =
 let ``Session: flush / compactionの直近の失敗を公開する`` () =
     withDiskSession "session-diagnostics" (fun session ->
         // 正常に開いた直後はどちらも失敗していない。
-        Assert.True(session.LastFlushError.IsNone)
-        Assert.True(session.LastCompactionError.IsNone)
+        Assert.True session.LastFlushError.IsNone
+        Assert.True session.LastCompactionError.IsNone
 
         ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
         |> ignore
 
-        Assert.True(session.LastFlushError.IsNone)
+        Assert.True session.LastFlushError.IsNone
         // background compaction無効のSessionはworkerを持たないため常にNone。
-        Assert.True(session.LastCompactionError.IsNone))
+        Assert.True session.LastCompactionError.IsNone)
 
 [<Fact>]
 let ``Session: Flushは確定memtableをSSTへ書き出し診断に反映する`` () =
@@ -473,9 +473,9 @@ let ``Session: Flushは確定memtableをSSTへ書き出し診断に反映する`
             Assert.True(before.MemtableBytes > 0L, "flush前はmemtableにデータがある")
             Assert.True(before.WalFileCount >= 1)
             Assert.True(before.WalBytes > 0L)
-            Assert.False(before.CompactionRunning)
-            Assert.True(before.LastFlushError.IsNone)
-            Assert.True(before.LastCompactionError.IsNone)
+            Assert.False before.CompactionRunning
+            Assert.True before.LastFlushError.IsNone
+            Assert.True before.LastCompactionError.IsNone
 
             ok (session.Flush())
 
@@ -485,10 +485,18 @@ let ``Session: Flushは確定memtableをSSTへ書き出し診断に反映する`
             Assert.True(after.LevelBytes.[0] > 0L)
             Assert.Equal(0L, after.MemtableBytes)
             Assert.True(after.WalFileCount >= before.WalFileCount)
-            Assert.True(after.LastFlushError.IsNone)
+            Assert.True after.LastFlushError.IsNone
 
             let result = ok (session.Execute "SELECT COUNT(*) FROM t")
             Assert.Equal<int64>(2L, asInt result.Rows.[0].[0])
+
+            // 診断スナップショットは両診断と追加項目を持つ。
+            let snap = session.DiagnosticsSnapshot()
+            Assert.True(snap.CapturedAtUtc > System.DateTimeOffset.MinValue)
+            Assert.Equal(after.L0Files, snap.Storage.L0Files)
+            Assert.True(snap.Transaction.CommitCount >= 1L)
+            Assert.True(snap.DiskBytes > 0L, "ディスク使用量が正でなければならない")
+            Assert.True(snap.LastFlushSucceededAtUtc.IsSome, "flush成功時刻が記録される")
         finally
             session.Close() |> ignore
 

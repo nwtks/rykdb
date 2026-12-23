@@ -135,8 +135,8 @@ let private writeResult (out: System.IO.TextWriter) (r: StatementResult) =
 
         for row in r.Rows do
             match row.[0] with
-            | SqlValue.Text line -> out.WriteLine("  " + line)
-            | other -> out.WriteLine("  " + SqlLiteral.toSqlLiteral other)
+            | SqlValue.Text line -> "  " + line |> out.WriteLine
+            | other -> "  " + SqlLiteral.toSqlLiteral other |> out.WriteLine
     else
         r.ToDisplayLines() |> List.iter out.WriteLine
 
@@ -151,7 +151,7 @@ let rec private writeReaderLoop (out: System.IO.TextWriter) (reader: RowReader) 
         |> _.toArray
         |> Array.map SqlLiteral.toSqlLiteral
         |> String.concat ", "
-        |> fun text -> out.WriteLine("  " + text)
+        |> fun text -> "  " + text |> out.WriteLine
 
         writeReaderLoop out reader
 
@@ -197,7 +197,7 @@ let private showTables (out: System.IO.TextWriter) (err: System.IO.TextWriter) (
         if List.isEmpty names then
             out.WriteLine NoTablesMessage
         else
-            names |> List.iter (fun n -> out.WriteLine("  " + n))
+            names |> List.iter (fun n -> "  " + n |> out.WriteLine)
 
     true
 
@@ -214,8 +214,8 @@ let private showSchema (out: System.IO.TextWriter) (err: System.IO.TextWriter) (
                 result.Rows
                 |> Array.iter (fun row ->
                     match row.[1] with
-                    | SqlValue.Text sql -> out.WriteLine(sql + ";")
-                    | other -> out.WriteLine(sprintf "%A" other))
+                    | SqlValue.Text sql -> sql + ";" |> out.WriteLine
+                    | other -> sprintf "%A" other |> out.WriteLine)
 
                 out.WriteLine ""
             | Error e -> printError err e)
@@ -243,17 +243,25 @@ let private showIndexes
 
     true
 
-/// `.stats` の表示。
+/// `.stats` の表示（診断スナップショット全体）。
 let private showStorageDiagnostics (out: System.IO.TextWriter) (session: Session) =
-    let d = session.StorageDiagnostics()
+    let snap = session.DiagnosticsSnapshot()
+    let d = snap.Storage
+    let t = snap.Transaction
+    sprintf "captured: %s" (snap.CapturedAtUtc.ToString "o") |> out.WriteLine
     "level files: " + System.String.Join(", ", d.LevelFiles) |> out.WriteLine
     "level bytes: " + System.String.Join(", ", d.LevelBytes) |> out.WriteLine
 
     sprintf "memtable: %d / %d bytes" d.MemtableBytes d.MemtableLimitBytes
     |> out.WriteLine
 
+    sprintf "frozen: %d files, %d bytes" d.FrozenCount d.FrozenBytes
+    |> out.WriteLine
+
     sprintf "L0 files: %d" d.L0Files |> out.WriteLine
     sprintf "WAL: %d files, %d bytes" d.WalFileCount d.WalBytes |> out.WriteLine
+    sprintf "disk: %d bytes" snap.DiskBytes |> out.WriteLine
+    sprintf "readers: %d" snap.ActiveReaders |> out.WriteLine
 
     ("compaction: " + if d.CompactionRunning then "実行中/待機中" else "停止")
     |> out.WriteLine
@@ -268,6 +276,34 @@ let private showStorageDiagnostics (out: System.IO.TextWriter) (session: Session
         d.CacheBytes
         d.CacheCapacityBytes
     |> out.WriteLine
+
+    sprintf
+        "txn: active=%d snapshotAge=%d lastCommitSeq=%d committedKeys=%d rangeScanned=%d floor=%d gc=%d ddlPending=%b"
+        t.ActiveWriteTransactions
+        t.SnapshotAge
+        t.LastCommitSeqNo
+        t.LastCommittedKeys
+        t.RangeConflictScannedKeys
+        t.ConflictFloor
+        t.HistoryGcThreshold
+        t.DdlPending
+    |> out.WriteLine
+
+    sprintf
+        "counters: commits=%d conflicts=%d batches=%d maxBatch=%d snapshotRetries=%d ddlWaits=%d"
+        t.CommitCount
+        t.CommitConflictCount
+        t.CommitBatches
+        t.MaxCommitBatchSize
+        t.SnapshotRetries
+        t.DdlWaitCount
+    |> out.WriteLine
+
+    snap.LastFlushSucceededAtUtc
+    |> Option.iter (fun at -> sprintf "last flush ok: %s" (at.ToString "o") |> out.WriteLine)
+
+    snap.LastCompactionSucceededAtUtc
+    |> Option.iter (fun at -> sprintf "last compaction ok: %s" (at.ToString "o") |> out.WriteLine)
 
     d.LastFlushError
     |> Option.iter (fun e -> "last flush error: " + DbError.toDisplayString e |> out.WriteLine)

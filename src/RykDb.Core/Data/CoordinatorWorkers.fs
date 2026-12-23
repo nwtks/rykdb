@@ -367,6 +367,7 @@ module internal CoordinatorWorkers =
                                         ManifestNumber = manifestNumber
                                         Frozen = s.Frozen |> List.filter (fun f -> f.Id <> batch.Id)
                                         LastCompactionError = None
+                                        LastCompactionSucceededTicks = System.DateTimeOffset.UtcNow.Ticks
                                     })
                                 |> ignore
 
@@ -387,6 +388,7 @@ module internal CoordinatorWorkers =
                                             ManifestNumber = manifestNumber
                                             Frozen = s.Frozen |> List.filter (fun f -> f.Id <> batch.Id)
                                             LastCompactionError = None
+                                            LastCompactionSucceededTicks = System.DateTimeOffset.UtcNow.Ticks
                                         })
                                     |> ignore
 

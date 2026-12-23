@@ -25,6 +25,31 @@ let private StreamBufferBytes = 1024
 [<Literal>]
 let private ShutdownWaitMs = 10000
 
+/// 接続数の既定上限（0で無制限）。
+[<Literal>]
+let DefaultMaxConnections = 0
+
+/// 受信タイムアウト（ミリ秒）。
+[<Literal>]
+let private ReceiveTimeoutMs = 30000
+
+/// 送信タイムアウト（ミリ秒）。
+[<Literal>]
+let private SendTimeoutMs = 30000
+
+/// サーバ設定。
+type ServerOptions =
+    {
+        /// 同時接続数の上限（0で無制限）。
+        MaxConnections: int
+    }
+
+    /// 既定値（無制限）。
+    static member Default =
+        {
+            MaxConnections = DefaultMaxConnections
+        }
+
 /// 1行をSQLリテラル列へ変換し、エスケープして応答文字列にする。
 let private rowLine =
     Array.map SqlLiteral.toSqlLiteral >> String.concat "," >> escapeLine
@@ -70,26 +95,25 @@ let private sendStatementResult (writer: System.IO.StreamWriter) (result: Statem
     else
         sendRows writer result.Columns result.Rows
 
+/// DbErrorをERR応答として送る（コード付き）。
+let private sendError (writer: System.IO.StreamWriter) (e: DbError) =
+    errLine e.Code (DbError.toDisplayString e) |> sendLine writer
+
 /// STREAMのデータ行をENDまで送る（末尾再帰）。
 [<TailCall>]
 let rec private streamRows (writer: System.IO.StreamWriter) (rowReader: RowReader) =
     match rowReader.TryRead() with
-    | Error e -> errLine (DbError.toDisplayString e) |> sendLine writer
-    | Ok None -> sendLine writer EndTag
     | Ok(Some row) ->
         if sendLine writer (rowLine row.toArray) then
             streamRows writer rowReader
         else
             false
+    | Ok None -> sendLine writer EndTag
+    | Error e -> sendError writer e
 
 /// `.stream` 要求を処理し、SELECTをmaterializeせずSTREAMで返す。
 let private sendStream (writer: System.IO.StreamWriter) (session: Session) (sql: string) =
     match session.TryOpenReader sql with
-    | Error e -> errLine (DbError.toDisplayString e) |> sendLine writer
-    | Ok None ->
-        match session.Execute sql with
-        | Error e -> errLine (DbError.toDisplayString e) |> sendLine writer
-        | Ok result -> sendStatementResult writer result
     | Ok(Some rowReader) ->
         use _ = rowReader
         let header = streamHeader rowReader.Columns
@@ -98,9 +122,88 @@ let private sendStream (writer: System.IO.StreamWriter) (session: Session) (sql:
             false
         else
             streamRows writer rowReader
+    | Ok None ->
+        match session.Execute sql with
+        | Ok result -> sendStatementResult writer result
+        | Error e -> sendError writer e
+    | Error e -> sendError writer e
+
+/// `.stats` 応答（診断スナップショットを1行ずつ返す）。
+let private sendStats (writer: System.IO.StreamWriter) (session: Session) =
+    let snap = session.DiagnosticsSnapshot()
+    let d = snap.Storage
+    let t = snap.Transaction
+
+    let lines =
+        [|
+            sprintf "captured=%s" (snap.CapturedAtUtc.ToString("o"))
+            sprintf "levelFiles=%s" (System.String.Join(",", d.LevelFiles))
+            sprintf "levelBytes=%s" (System.String.Join(",", d.LevelBytes))
+            sprintf "memtable=%d/%d" d.MemtableBytes d.MemtableLimitBytes
+            sprintf "frozen=%d/%d" d.FrozenCount d.FrozenBytes
+            sprintf "l0=%d" d.L0Files
+            sprintf "wal=%d/%d" d.WalFileCount d.WalBytes
+            sprintf "disk=%d" snap.DiskBytes
+            sprintf "readers=%d" snap.ActiveReaders
+            sprintf "compactionRunning=%b" d.CompactionRunning
+            sprintf "orphans=%d" d.OrphanFileCount
+            sprintf "cacheHits=%d" d.CacheHits
+            sprintf "cacheMisses=%d" d.CacheMisses
+            sprintf "cacheEvictions=%d" d.CacheEvictions
+            sprintf "txnActive=%d" t.ActiveWriteTransactions
+            sprintf "snapshotAge=%d" t.SnapshotAge
+            sprintf "lastCommitSeq=%d" t.LastCommitSeqNo
+            sprintf "commits=%d" t.CommitCount
+            sprintf "conflicts=%d" t.CommitConflictCount
+            sprintf "batches=%d" t.CommitBatches
+            sprintf "maxBatch=%d" t.MaxCommitBatchSize
+            sprintf "snapshotRetries=%d" t.SnapshotRetries
+            sprintf "ddlWaits=%d" t.DdlWaitCount
+            sprintf "ddlPending=%b" t.DdlPending
+        |]
+
+    sendRows writer [| "stat" |] (lines |> Array.map (fun s -> [| SqlValue.Text s |]))
+
+/// `.verify` 応答。
+let private sendVerify (writer: System.IO.StreamWriter) (session: Session) =
+    match session.Verify() with
+    | Ok report ->
+        let lines =
+            [|
+                sprintf "files=%d" report.FilesChecked
+                sprintf "blocks=%d" report.BlocksChecked
+                sprintf "entries=%d" report.EntriesChecked
+                sprintf "orphans=%d" report.OrphanFileCount
+            |]
+
+        sendRows writer [| "verify" |] (lines |> Array.map (fun s -> [| SqlValue.Text s |]))
+    | Error e -> sendError writer e
+
+/// 接続台帳（ID -> クライアント）。
+type private ConnectionRegistry = System.Collections.Concurrent.ConcurrentDictionary<int, System.Net.Sockets.TcpClient>
+
+/// 接続一覧を返す（ID昇順）。
+let private connectionIds (clients: ConnectionRegistry) = clients.Keys |> Seq.sort |> Seq.toArray
+
+/// 指定IDの接続を強制切断する（見つからなければfalse）。
+let private disconnectConnection (clients: ConnectionRegistry) (id: int) =
+    match clients.TryGetValue id with
+    | true, client ->
+        try
+            client.Close()
+        with _ ->
+            ()
+
+        true
+    | _ -> false
 
 /// 1行のコマンド / SQLを処理する（falseなら接続を終わる）。
-let private handleClientLine (writer: System.IO.StreamWriter) (session: Session) (sql: string) =
+let private handleClientLine
+    (writer: System.IO.StreamWriter)
+    (session: Session)
+    (clients: ConnectionRegistry)
+    (sql: string)
+    =
     if sql.Length = 0 then
         affectedHeader 0 |> sendLine writer
     else
@@ -111,23 +214,46 @@ let private handleClientLine (writer: System.IO.StreamWriter) (session: Session)
         | PingCommand -> okHeader 0 [| "pong" |] |> sendLine writer
         | TablesCommand ->
             match session.TableNames() with
-            | Error e -> errLine (DbError.toDisplayString e) |> sendLine writer
             | Ok names ->
                 if List.isEmpty names then
                     affectedHeader 0 |> sendLine writer
                 else
                     let rows = names |> List.map (fun n -> [| SqlValue.Text n |]) |> List.toArray
                     sendRows writer [| "tables" |] rows
-        | StreamCommand -> errLine (sprintf "%sにはSQLが必要です" StreamCommand) |> sendLine writer
+            | Error e -> sendError writer e
+        | StatsCommand -> sendStats writer session
+        | VerifyCommand -> sendVerify writer session
+        | ConnectionsCommand ->
+            let ids = connectionIds clients
+            let rows = ids |> Array.map (fun id -> [| SqlValue.Int(int64 id) |])
+            sendRows writer [| "id" |] rows
+        | StreamCommand -> errLinePlain (sprintf "%sにはSQLが必要です" StreamCommand) |> sendLine writer
+        | _ when sql.StartsWith(DisconnectPrefix, System.StringComparison.Ordinal) ->
+            let arg = sql.Substring(DisconnectPrefix.Length).Trim()
+
+            match System.Int32.TryParse arg with
+            | true, id ->
+                if disconnectConnection clients id then
+                    affectedHeader 1 |> sendLine writer
+                else
+                    errLinePlain (sprintf "接続 %d は見つかりません" id) |> sendLine writer
+            | _ ->
+                errLinePlain (sprintf "%sには接続IDが必要です" (DisconnectPrefix.Trim()))
+                |> sendLine writer
         | _ when sql.StartsWith(StreamPrefix, System.StringComparison.Ordinal) ->
             sendStream writer session (sql.Substring(StreamPrefix.Length).Trim())
         | _ ->
             match session.Execute sql with
-            | Error e -> errLine (DbError.toDisplayString e) |> sendLine writer
             | Ok result -> sendStatementResult writer result
+            | Error e -> sendError writer e
 
 /// 1接続の入力を読み、コマンド / SQLを順に処理する。
-let private handleClientSession (onLog: string -> unit) (session: Session) (client: System.Net.Sockets.TcpClient) =
+let private handleClientSession
+    (onLog: string -> unit)
+    (session: Session)
+    (clients: ConnectionRegistry)
+    (client: System.Net.Sockets.TcpClient)
+    =
     use stream = client.GetStream()
 
     use reader =
@@ -146,7 +272,7 @@ let private handleClientSession (onLog: string -> unit) (session: Session) (clie
         if isNull line then
             running <- false
         else
-            running <- handleClientLine writer session (line.Trim())
+            running <- handleClientLine writer session clients (line.Trim())
 
     if session.InTransaction then
         match session.Rollback() with
@@ -163,17 +289,18 @@ let private handleClient
     (onLog: string -> unit)
     (pool: SessionPool)
     (cancel: System.Threading.CancellationToken)
+    (clients: ConnectionRegistry)
     (client: System.Net.Sockets.TcpClient)
     =
     match pool.CreateSession(cancel = cancel) with
-    | Error e -> sprintf "接続用のSessionを作れません: %s" (DbError.toDisplayString e) |> onLog
     | Ok session ->
         try
-            handleClientSession onLog session client
+            handleClientSession onLog session clients client
         finally
             match session.Close() with
             | Ok() -> ()
             | Error e -> sprintf "接続の後始末に失敗しました: %s" (DbError.toDisplayString e) |> onLog
+    | Error e -> sprintf "接続用のSessionを作れません: %s" (DbError.toDisplayString e) |> onLog
 
 /// 1接続の処理と後始末を行い、接続台帳から登録を解除する。
 let private handleConnection
@@ -186,7 +313,7 @@ let private handleConnection
     (client: System.Net.Sockets.TcpClient)
     =
     try
-        handleClient (fun m -> sprintf "[%d] %s" clientId m |> onLog) pool cancel client
+        handleClient (fun m -> sprintf "[%d] %s" clientId m |> onLog) pool cancel clients client
     with ex ->
         sprintf "[%d] 例外: %s" clientId ex.Message |> onLog
 
@@ -207,7 +334,9 @@ let mutable private clientId = 0
 let private idGate = obj ()
 
 /// 1接続を受け付け、接続ごとのハンドラを起動する。
+/// 上限に達したら接続を閉じてログに残す（ハンドラは起動しない）。
 let private acceptOne
+    (options: ServerOptions)
     (pool: SessionPool)
     (listener: System.Net.Sockets.TcpListener)
     (onLog: string -> unit)
@@ -216,18 +345,27 @@ let private acceptOne
     (handlers: System.Collections.Concurrent.ConcurrentDictionary<int, System.Threading.Tasks.Task>)
     =
     let client = listener.AcceptTcpClient()
-    client.ReceiveTimeout <- 30000
+    client.ReceiveTimeout <- ReceiveTimeoutMs
+    client.SendTimeout <- SendTimeoutMs
 
-    let cid =
-        lock idGate (fun () ->
-            clientId <- clientId + 1
-            clientId)
+    if options.MaxConnections > 0 && clients.Count >= options.MaxConnections then
+        sprintf "接続上限に達したため切断しました（上限=%d）" options.MaxConnections |> onLog
 
-    clients.[cid] <- client
-    sprintf "[%d] 接続されました" cid |> onLog
+        try
+            client.Close()
+        with _ ->
+            ()
+    else
+        let cid =
+            lock idGate (fun () ->
+                clientId <- clientId + 1
+                clientId)
 
-    handlers.[cid] <-
-        System.Threading.Tasks.Task.Run(fun () -> handleConnection onLog pool cancel clients handlers cid client)
+        clients.[cid] <- client
+        sprintf "[%d] 接続されました" cid |> onLog
+
+        handlers.[cid] <-
+            System.Threading.Tasks.Task.Run(fun () -> handleConnection onLog pool cancel clients handlers cid client)
 
 /// 停止処理（listener・クライアント・ハンドラ・poolの後始末）。
 let private shutdown
@@ -253,8 +391,9 @@ let private shutdown
 
     pool.Close() |> ignore
 
-/// 接続を受け付け、停止要求まで並行処理する。
-let serve
+/// 設定付きで接続を受け付け、停止要求まで並行処理する。
+let serveWithOptions
+    (options: ServerOptions)
     (pool: SessionPool)
     (listener: System.Net.Sockets.TcpListener)
     (stop: System.Threading.CancellationToken)
@@ -277,7 +416,7 @@ let serve
 
     while not stop.IsCancellationRequested do
         try
-            acceptOne pool listener onLog queryCancel.Token clients handlers
+            acceptOne options pool listener onLog queryCancel.Token clients handlers
         with
         | :? System.ObjectDisposedException -> ()
         | :? System.InvalidOperationException when stop.IsCancellationRequested -> ()
@@ -288,3 +427,12 @@ let serve
                 sprintf "接続処理で例外: %s" ex.Message |> onLog
 
     shutdown pool listener queryCancel clients handlers
+
+/// 接続を受け付け、停止要求まで並行処理する。
+let serve
+    (pool: SessionPool)
+    (listener: System.Net.Sockets.TcpListener)
+    (stop: System.Threading.CancellationToken)
+    (onLog: string -> unit)
+    =
+    serveWithOptions ServerOptions.Default pool listener stop onLog

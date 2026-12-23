@@ -6,8 +6,6 @@
 namespace RykDb.Core
 
 module internal SessionServices =
-    open SessionHelpers
-
     /// 直近のflush失敗（成功したらNone）。
     let lastFlushError (runtime: SessionRuntime) =
         runtime.Host.Committed.Store.Engine.LastFlushError
@@ -17,10 +15,26 @@ module internal SessionServices =
     let lastCompactionError (runtime: SessionRuntime) =
         runtime.Host.Committed.Store.Host |> Option.bind _.LastCompactionError
 
-    /// トランザクションと競合履歴の診断スナップショット。
-    /// 長いtransactionがあると `SnapshotAge` が大きくなり、GCと履歴が滞留する。
-    let diagnostics (runtime: SessionRuntime) : TransactionDiagnostics =
-        let status = TransactionManager.status runtime.Host.Committed.Manager
+    /// DBディレクトリの合計バイト数（best effort。読めないファイルは0として数える）。
+    let private diskBytesOf (root: string) =
+        match protect (fun () -> System.IO.Directory.Exists root) with
+        | Ok true ->
+            match
+                protect (fun () ->
+                    System.IO.Directory.EnumerateFiles(root, "*", System.IO.SearchOption.AllDirectories)
+                    |> Seq.sumBy (fun p ->
+                        match protect (fun () -> System.IO.FileInfo(p).Length) with
+                        | Ok n -> n
+                        | Error _ -> 0L))
+            with
+            | Ok n -> n
+            | Error _ -> 0L
+        | Ok false -> 0L
+        | Error _ -> 0L
+
+    /// `Committed` からトランザクション診断を作る（スナップショット用）。
+    let private diagnosticsOf (state: Committed) (host: DatabaseHost) =
+        let status = TransactionManager.status state.Manager
 
         let snapshotAge =
             if status.ActiveCount = 0 then
@@ -37,18 +51,22 @@ module internal SessionServices =
             RangeConflictScannedKeys = status.RangeConflictScannedKeys
             ConflictFloor = status.ConflictFloor
             HistoryGcThreshold = status.HistoryGcThreshold
-            DdlPending = runtime.Host.DdlPending
-            SnapshotRetries = runtime.Host.SnapshotRetryCount
-            CommitCount = runtime.Host.CommitCount
-            CommitConflictCount = runtime.Host.CommitConflictCount
-            CommitBatches = runtime.Host.CommitBatches
-            MaxCommitBatchSize = runtime.Host.MaxCommitBatchSize
-            DdlWaitCount = runtime.Host.DdlWaitCount
+            DdlPending = host.DdlPending
+            SnapshotRetries = host.SnapshotRetryCount
+            CommitCount = host.CommitCount
+            CommitConflictCount = host.CommitConflictCount
+            CommitBatches = host.CommitBatches
+            MaxCommitBatchSize = host.MaxCommitBatchSize
+            DdlWaitCount = host.DdlWaitCount
         }
 
-    /// ストレージの診断スナップショット（レベル構成・memtable・WAL・compaction状態）。
-    let storageDiagnostics (runtime: SessionRuntime) : StorageDiagnostics =
-        let state = runtime.Host.Committed
+    /// トランザクションと競合履歴の診断スナップショット。
+    /// 長いtransactionがあると `SnapshotAge` が大きくなり、GCと履歴が滞留する。
+    let diagnostics (runtime: SessionRuntime) =
+        diagnosticsOf runtime.Host.Committed runtime.Host
+
+    /// `Committed` からストレージ診断を作る（スナップショット用）。
+    let private storageDiagnosticsOf (state: Committed) =
         let engine = state.Store.Engine
         let engineDiagnostics = engine.Diagnostics
 
@@ -93,12 +111,47 @@ module internal SessionServices =
             CacheCapacityBytes = engineDiagnostics.CacheCapacityBytes
         }
 
+    /// ストレージの診断スナップショット（レベル構成・memtable・WAL・compaction状態）。
+    let storageDiagnostics (runtime: SessionRuntime) =
+        storageDiagnosticsOf runtime.Host.Committed
+
+    /// 直近のcompaction成功時刻を求める（coordinatorの記録が無ければホスト側の記録を使う）。
+    let private lastCompactionSucceededOf (state: Committed) (host: DatabaseHost) =
+        match state.Store.Host with
+        | Some coordinator ->
+            let ticks = coordinator.Current.LastCompactionSucceededTicks
+
+            if ticks = 0L then
+                host.LastCompactionSucceededAtUtc
+            else
+                Some(System.DateTimeOffset(ticks, System.TimeSpan.Zero))
+        | None -> host.LastCompactionSucceededAtUtc
+
+    /// 診断スナップショット（トランザクション診断とストレージ診断を1つの取得時刻でまとめる）。
+    /// <remarks>
+    /// `Committed` を1回だけ捕捉して両診断を作るため、取得中にcommitが入っても
+    /// 世代は混ざらない。カウンタとディスク使用量は取得順のbest effort。
+    /// </remarks>
+    let diagnosticsSnapshot (runtime: SessionRuntime) =
+        let capturedAt = System.DateTimeOffset.UtcNow
+        let state = runtime.Host.Committed
+
+        {
+            CapturedAtUtc = capturedAt
+            Transaction = diagnosticsOf state runtime.Host
+            Storage = storageDiagnosticsOf state
+            ActiveReaders = runtime.Host.ActiveReaders
+            DiskBytes = diskBytesOf state.Root
+            LastFlushSucceededAtUtc = runtime.Host.LastFlushSucceededAtUtc
+            LastCompactionSucceededAtUtc = lastCompactionSucceededOf state runtime.Host
+        }
+
     /// 確定済みmemtableを強制的にSSTableへflushする。
     /// 接続ローカルの未commit transactionは変更しない。
     /// 失敗時は直近の失敗を `LastFlushError` に残してエラーを返す。
     let flush (runtime: SessionRuntime) =
         lock runtime.WriteGate (fun () ->
-            currentLocal runtime
+            SessionHelpers.currentLocal runtime
             >>= fun _ ->
                 match runtime.Host.DurabilityFailure with
                 | Some e -> err e
@@ -106,34 +159,65 @@ module internal SessionServices =
 
     /// 確定済み内容を新しいディレクトリへオンラインバックアップする。
     /// 接続の未commit transactionは含めない。
-    let backupTo (runtime: SessionRuntime) (targetDir: string) =
+    let backupTo (targetDir: string) (runtime: SessionRuntime) =
         lock runtime.WriteGate (fun () ->
-            currentLocal runtime
+            SessionHelpers.currentLocal runtime
             >>= fun _ ->
                 match runtime.Host.DurabilityFailure with
                 | Some e -> err e
                 | None -> runtime.Host.BackupTo targetDir)
 
+    /// 取得したread snapshotのVersionをpinしたままSSTableを検証する。
+    let private verifyWithLease (readState: Committed) (lease: System.IDisposable) =
+        try
+            readState.Store.Engine.Verify()
+            |> Result.map (fun stats ->
+                {
+                    FilesChecked = stats.FilesChecked
+                    BlocksChecked = stats.BlocksChecked
+                    EntriesChecked = stats.EntriesChecked
+                    OrphanFileCount = readState.Store.Engine.Diagnostics.OrphanFileCount
+                })
+        finally
+            lease.Dispose()
+
     /// 現在のVersionが参照するすべてのSSTableの全データブロックを検証する。
     /// 読み取り専用で、破損を検出しても修復はしない。
     /// 実行中はsnapshotのVersionをpinし、検証中にcompactionがファイルを削除しないようにする。
     let verify (runtime: SessionRuntime) =
-        if isClosed runtime then
-            err (closedError ())
-        else
-            runtime.Host.AcquireReadSnapshotWith()
-            >>= fun (readState, _, lease) ->
-                try
-                    readState.Store.Engine.Verify()
-                    |> Result.map (fun stats ->
-                        {
-                            FilesChecked = stats.FilesChecked
-                            BlocksChecked = stats.BlocksChecked
-                            EntriesChecked = stats.EntriesChecked
-                            OrphanFileCount = readState.Store.Engine.Diagnostics.OrphanFileCount
-                        })
-                finally
-                    lease.Dispose()
+        let started = System.Diagnostics.Stopwatch.StartNew()
+
+        let result =
+            if SessionHelpers.isClosed runtime then
+                SessionHelpers.closedError () |> err
+            else
+                runtime.Host.AcquireReadSnapshotWith()
+                >>= fun (readState, _, lease) -> verifyWithLease readState lease
+
+        match result with
+        | Ok report ->
+            Observability.recordDuration OperationKind.Verify started.Elapsed.TotalMilliseconds
+
+            Observability.info
+                OperationKind.Verify
+                "検証しました"
+                [
+                    "files", box report.FilesChecked
+                    "blocks", box report.BlocksChecked
+                    "entries", box report.EntriesChecked
+                    "elapsedMs", box started.Elapsed.TotalMilliseconds
+                ]
+                runtime.Options.Observability
+
+            result
+        | Error e ->
+            Observability.error
+                OperationKind.Verify
+                "検証に失敗しました"
+                [ "code", box e.Code; "message", box e.Message ]
+                runtime.Options.Observability
+
+            result
 
     /// fsync失敗からの回復を試みる。
     /// <remarks>
@@ -142,8 +226,8 @@ module internal SessionServices =
     /// 失敗位置が不明な場合とClose後はエラーを返す。
     /// </remarks>
     let recoverDurability (runtime: SessionRuntime) =
-        if isClosed runtime then
-            err (closedError ())
+        if SessionHelpers.isClosed runtime then
+            SessionHelpers.closedError () |> err
         else
             runtime.Host.RecoverDurability()
 
@@ -151,16 +235,16 @@ module internal SessionServices =
     let tableNames (runtime: SessionRuntime) =
         lock runtime.StateGate (fun () ->
             match runtime.Local with
-            | LocalSession.Closed -> err (closedError ())
+            | LocalSession.Closed -> SessionHelpers.closedError () |> err
             | LocalSession.Open _ -> ret (runtime.Host.Committed.Catalog.Tables |> List.map _.Name))
 
     /// SELECTの計画だけを組み立てる（テスト・ベンチ用）。
     /// <remarks>
     /// 書き込みを挟まない用途に限る（固定snapshotをActiveSnapshotに登録しない）。
     /// </remarks>
-    let prepareSelect (runtime: SessionRuntime) (stmt: SelectStatement) =
+    let prepareSelect (stmt: SelectStatement) (runtime: SessionRuntime) =
         Engine.prepareSelect stmt (ExecState.ofCommitted runtime.Host.Committed)
 
     /// 結合順の戦略を指定して SELECTの計画だけを組み立てる（テスト・ベンチ用）。
-    let prepareSelectWith (runtime: SessionRuntime) (strategy: JoinOrderStrategy) (stmt: SelectStatement) =
+    let prepareSelectWith (strategy: JoinOrderStrategy) (stmt: SelectStatement) (runtime: SessionRuntime) =
         Engine.prepareSelectWith strategy stmt (ExecState.ofCommitted runtime.Host.Committed)

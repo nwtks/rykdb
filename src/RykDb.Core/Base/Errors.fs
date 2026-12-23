@@ -44,6 +44,9 @@ type ErrorKind =
 type DbError =
     {
         Kind: ErrorKind
+        /// 機械可読の安定コード（例: `RYKDB_CONFLICT`）。
+        /// ワイヤ上でも保持し、クライアントが `Kind` を復元できるようにする。
+        Code: string
         Message: string
         Position: Position option
         Detail: string option
@@ -51,10 +54,44 @@ type DbError =
 
 [<RequireQualifiedAccess>]
 module DbError =
+    /// `ErrorKind` から安定コードを作る。
+    /// コードはワイヤ互換の契約であり、文言を変えても変えない。
+    let inline codeOfKind (kind: ErrorKind) =
+        match kind with
+        | ErrorKind.SyntaxError -> "RYKDB_SYNTAX"
+        | ErrorKind.NameError -> "RYKDB_NAME"
+        | ErrorKind.TypeError -> "RYKDB_TYPE"
+        | ErrorKind.ConstraintViolation -> "RYKDB_CONSTRAINT"
+        | ErrorKind.NotFound -> "RYKDB_NOT_FOUND"
+        | ErrorKind.AlreadyExists -> "RYKDB_ALREADY_EXISTS"
+        | ErrorKind.CapacityError -> "RYKDB_CAPACITY"
+        | ErrorKind.CorruptionError -> "RYKDB_CORRUPTION"
+        | ErrorKind.ConflictError -> "RYKDB_CONFLICT"
+        | ErrorKind.IoError -> "RYKDB_IO"
+        | ErrorKind.Cancelled -> "RYKDB_CANCELLED"
+        | ErrorKind.InternalError -> "RYKDB_INTERNAL"
+
+    /// 安定コードから `ErrorKind` を復元する（未知コードは `InternalError`）。
+    let inline kindOfCode (code: string) =
+        match code with
+        | "RYKDB_SYNTAX" -> ErrorKind.SyntaxError
+        | "RYKDB_NAME" -> ErrorKind.NameError
+        | "RYKDB_TYPE" -> ErrorKind.TypeError
+        | "RYKDB_CONSTRAINT" -> ErrorKind.ConstraintViolation
+        | "RYKDB_NOT_FOUND" -> ErrorKind.NotFound
+        | "RYKDB_ALREADY_EXISTS" -> ErrorKind.AlreadyExists
+        | "RYKDB_CAPACITY" -> ErrorKind.CapacityError
+        | "RYKDB_CORRUPTION" -> ErrorKind.CorruptionError
+        | "RYKDB_CONFLICT" -> ErrorKind.ConflictError
+        | "RYKDB_IO" -> ErrorKind.IoError
+        | "RYKDB_CANCELLED" -> ErrorKind.Cancelled
+        | _ -> ErrorKind.InternalError
+
     /// 位置も詳細も持たないエラーを作る。
     let inline create (kind: ErrorKind) (message: string) =
         {
             Kind = kind
+            Code = codeOfKind kind
             Message = message
             Position = None
             Detail = None
@@ -65,6 +102,7 @@ module DbError =
     let inline syntax (position: Position) (message: string) =
         {
             Kind = ErrorKind.SyntaxError
+            Code = codeOfKind ErrorKind.SyntaxError
             Message = message
             Position = Some position
             Detail = None
@@ -106,6 +144,7 @@ module DbError =
     let inline io (e: exn) =
         {
             Kind = ErrorKind.IoError
+            Code = codeOfKind ErrorKind.IoError
             Message = e.Message
             Position = None
             Detail = Some(e.GetType().Name)

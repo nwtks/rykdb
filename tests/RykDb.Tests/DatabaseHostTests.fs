@@ -176,6 +176,7 @@ let private withBackgroundHost (tag: string) (f: DatabaseHost -> unit) =
                     DurabilityMode.Full
                     0
                     StorageEngineOpenOptions.Default
+                    None
             )
 
         try

@@ -9,6 +9,7 @@
   <ItemGroup>
     <!-- L0 Base: 基盤 -->
     <Compile Include="Base/Errors.fs" />
+    <Compile Include="Base/Observability.fs" />
     <Compile Include="Base/Types.fs" />
     <Compile Include="Base/SqlValueCompare.fs" />
     <Compile Include="Base/SqlValue.fs" />

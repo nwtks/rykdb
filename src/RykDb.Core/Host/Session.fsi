@@ -34,6 +34,8 @@ type Session =
     member Diagnostics: unit -> TransactionDiagnostics
     /// ストレージの診断スナップショット。
     member StorageDiagnostics: unit -> StorageDiagnostics
+    /// 診断スナップショット（両診断を1つの取得時刻でまとめたもの）。
+    member DiagnosticsSnapshot: unit -> DiagnosticsSnapshot
     /// 確定済みmemtableを強制的にSSTableへflushする。
     member Flush: unit -> Result<unit, DbError>
     /// 確定済み内容を新しいディレクトリへオンラインバックアップする。

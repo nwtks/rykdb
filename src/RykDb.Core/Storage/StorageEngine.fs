@@ -200,6 +200,7 @@ module internal StorageEngine =
             ActiveSnapshot = engine.ActiveSnapshot
             LastCommitSeqNo = lastSeqNoOf engine
             LastCompactionError = None
+            LastCompactionSucceededTicks = 0L
             Frozen = engine.Frozen
             Generation = 0L
         }

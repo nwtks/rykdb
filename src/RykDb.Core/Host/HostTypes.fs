@@ -157,6 +157,30 @@ type StorageDiagnostics =
         CacheCapacityBytes: int64
     }
 
+/// 診断スナップショット（トランザクション診断とストレージ診断を1つの取得時刻でまとめたもの）。
+/// <remarks>
+/// `CapturedAtUtc` は取得開始時刻（UTC）。
+/// `Transaction` と `Storage` は同じ `Committed` から取得するため、
+/// 取得中にcommitが入っても世代は混ざらない（カウンタは取得順のbest effort）。
+/// </remarks>
+type DiagnosticsSnapshot =
+    {
+        /// 取得開始時刻（UTC）。
+        CapturedAtUtc: System.DateTimeOffset
+        /// トランザクション診断。
+        Transaction: TransactionDiagnostics
+        /// ストレージ診断。
+        Storage: StorageDiagnostics
+        /// 進行中の読み取りsnapshot数（`AcquireReadSnapshot` のlease数）。
+        ActiveReaders: int
+        /// DBディレクトリの合計バイト数（SSTable + WAL + MANIFEST + その他、best effort）。
+        DiskBytes: int64
+        /// 直近のflush成功時刻（UTC。成功したことが無ければ `None`）。
+        LastFlushSucceededAtUtc: System.DateTimeOffset option
+        /// 直近のcompaction成功時刻（UTC。成功したことが無ければ `None`）。
+        LastCompactionSucceededAtUtc: System.DateTimeOffset option
+    }
+
 /// `Session.Verify()` の結果。
 type StorageVerifyReport =
     {

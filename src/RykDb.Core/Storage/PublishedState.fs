@@ -23,6 +23,8 @@ type internal PublishedState =
         LastCommitSeqNo: uint64
         /// 直近のcompactionの失敗（成功したらNone）。
         LastCompactionError: DbError option
+        /// 直近のcompaction成功時刻のUTC ticks（0は成功なし）。
+        LastCompactionSucceededTicks: int64
         /// まだSSTableへ書き出していない凍結memtable（古い順）。
         Frozen: FrozenMemtable list
         /// publishのたびに増える世代番号。
@@ -38,6 +40,7 @@ module internal PublishedState =
             ActiveSnapshot = 0UL
             LastCommitSeqNo = 0UL
             LastCompactionError = None
+            LastCompactionSucceededTicks = 0L
             Frozen = []
             Generation = 0L
         }

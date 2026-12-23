@@ -7,6 +7,7 @@
 
 module RykDb.Client
 
+open RykDb.Core
 open RykDb.Protocol
 
 /// 読み書きのバッファサイズ（バイト）。
@@ -34,7 +35,18 @@ type Reply =
     /// STREAM / `.stream` の応答。行はコールバックで受け取り、ここには件数だけ残す。
     | Streamed of columns: string list * rows: int
     | Failure of string
+    /// コード付きERR（`DbError.Code` と復元した `Kind` を保持する）。
+    | FailureWithCode of code: string * kind: ErrorKind * message: string
     | Halt
+
+/// ERR行をReplyへ変換する（コードがあれば `FailureWithCode`、無ければ `Failure`）。
+let private failureOfErrLine (line: string) =
+    let code, message = parseErrLine line
+
+    if System.String.IsNullOrEmpty code then
+        Failure message
+    else
+        FailureWithCode(code, DbError.kindOfCode code, message)
 
 /// STREAM応答の行をonRowへ渡しながらENDまで読む（末尾再帰）。
 [<TailCall>]
@@ -45,12 +57,12 @@ let rec private readStreamRows
     (count: int)
     =
     match tryReadLine () with
-    | None -> Failure TruncatedMessage
     | Some line when line = EndTag -> Streamed(columns, count)
-    | Some line when line.StartsWith(ErrTag, System.StringComparison.Ordinal) -> Failure(errMessage line)
+    | Some line when line.StartsWith(ErrTag, System.StringComparison.Ordinal) -> failureOfErrLine line
     | Some line ->
         onRow (unescapeLine line)
         readStreamRows tryReadLine columns onRow (count + 1)
+    | None -> Failure TruncatedMessage
 
 /// 通常OKにフォールバックした場合の行をonRowへ渡しながら読む（末尾再帰）。
 [<TailCall>]
@@ -65,10 +77,10 @@ let rec private readFallbackRows
         Streamed(columns, count)
     else
         match tryReadLine () with
-        | None -> Failure TruncatedMessage
         | Some line ->
             onRow (unescapeLine line)
             readFallbackRows tryReadLine columns onRow count (remaining - 1)
+        | None -> Failure TruncatedMessage
 
 /// TCP経由のSQLクライアント。
 type RykDbClient(host: string, port: int) =
@@ -100,17 +112,17 @@ type RykDbClient(host: string, port: int) =
             Rows(columns, List.rev acc)
         else
             match tryReadLine () with
-            | None -> Failure TruncatedMessage
             | Some row -> readRows columns (remaining - 1) (unescapeLine row :: acc)
+            | None -> Failure TruncatedMessage
 
     /// STREAMのデータ行をENDまで読み、Rowsを返す。
     [<TailCall>]
     let rec readStream (columns: string list) (acc: string list) =
         match tryReadLine () with
-        | None -> Failure TruncatedMessage
         | Some line when line = EndTag -> Rows(columns, List.rev acc)
-        | Some line when line.StartsWith(ErrTag, System.StringComparison.Ordinal) -> Failure(errMessage line)
+        | Some line when line.StartsWith(ErrTag, System.StringComparison.Ordinal) -> failureOfErrLine line
         | Some line -> readStream columns (unescapeLine line :: acc)
+        | None -> Failure TruncatedMessage
 
     /// 1行を送信し、応答タグをReplyに変換する。
     member _.Send(line: string) =
@@ -118,9 +130,8 @@ type RykDbClient(host: string, port: int) =
         writer.Flush()
 
         match tryReadLine () with
-        | None -> Halt
         | Some h when h.StartsWith HaltTag -> Halt
-        | Some h when h.StartsWith ErrTag -> Failure(errMessage h)
+        | Some h when h.StartsWith ErrTag -> failureOfErrLine h
         | Some h when
             h = StreamTag
             || h.StartsWith(StreamTag + ColumnSeparator, System.StringComparison.Ordinal)
@@ -132,6 +143,7 @@ type RykDbClient(host: string, port: int) =
             | Some(columns, count) -> readRows columns count []
             | None -> Failure(sprintf InvalidResponseHeaderFormat h)
         | Some h -> Failure(sprintf InvalidResponseFormat h)
+        | None -> Halt
 
     /// 単一SELECTを `.stream` で要求し、行ごとに `onRow` へ渡す。
     /// サーバが通常のOKにフォールバックした場合も、その行を `onRow` に渡す。
@@ -150,9 +162,8 @@ type RykDbClient(host: string, port: int) =
         writer.Flush()
 
         match tryReadLine () with
-        | None -> Halt
         | Some h when h.StartsWith HaltTag -> Halt
-        | Some h when h.StartsWith ErrTag -> Failure(errMessage h)
+        | Some h when h.StartsWith ErrTag -> failureOfErrLine h
         | Some h when
             h = StreamTag
             || h.StartsWith(StreamTag + ColumnSeparator, System.StringComparison.Ordinal)
@@ -165,6 +176,7 @@ type RykDbClient(host: string, port: int) =
             | Some([], affected) -> Affected affected
             | Some(columns, count) -> readFallbackRows tryReadLine columns onRow count count
         | Some h -> Failure(sprintf InvalidResponseFormat h)
+        | None -> Halt
 
     /// 接続を閉じ、関連リソースを解放する。
     member this.Close() =

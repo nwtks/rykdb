@@ -202,6 +202,7 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
                 ActiveSnapshot = 0UL
                 LastCommitSeqNo = 0UL
                 LastCompactionError = None
+                LastCompactionSucceededTicks = 0L
                 Frozen = []
                 Generation = 0L
             }

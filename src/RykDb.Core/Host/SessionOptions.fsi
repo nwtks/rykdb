@@ -61,6 +61,8 @@ type SessionOptions =
         MaxFrozenBytes: int64
         /// 並列compactionのworker数。
         CompactionWorkers: int
+        /// 運用観測（メトリクスと構造化ログ）の設定。
+        Observability: Observability
     }
 
     /// 既定値（結果100万行 / 256MiB、作業256MiB、ソート受け皿64MiB）。
