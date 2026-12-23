@@ -183,6 +183,12 @@ module internal Recovery =
             GoodSize = goodSize
         }
 
+    /// テスト用の復旧チェックポイントを通知する。
+    let private checkpoint (hook: (string -> unit) option) (name: string) =
+        match hook with
+        | Some f -> f name
+        | None -> ()
+
     /// すべてのWALをファイル番号順に再生し、各WALの最後の完全なフレームまで切り詰める。
     /// 古いWALは、新しいWALやSSTableの名前が失われたときの復旧元として残す。
     /// [diskMax] 以下のSeqNoは復旧済みVersionのSSTableに含まれているので適用しない
@@ -191,6 +197,7 @@ module internal Recovery =
     let rec private replayWals
         (dir: string)
         (diskMax: SeqNo)
+        (hook: (string -> unit) option)
         (mem: Memtable)
         (maxSeq: SeqNo)
         (maxTxn: TxnId)
@@ -201,11 +208,16 @@ module internal Recovery =
         | number :: rest ->
             match Wal.foldCommitted dir number (walFoldStep diskMax) (mem, maxSeq, 0UL) with
             | Ok((mem', maxSeq', fileMaxSeq), fileMaxTxn, goodSize) ->
+                checkpoint hook (sprintf "wal-replay-read:%d" number)
+
                 match Wal.truncateTo dir goodSize { FileNumber = number; Size = goodSize } with
                 | Ok _ ->
+                    checkpoint hook (sprintf "wal-replay-truncated:%d" number)
+
                     replayWals
                         dir
                         diskMax
+                        hook
                         mem'
                         maxSeq'
                         (max maxTxn fileMaxTxn)
@@ -289,22 +301,33 @@ module internal Recovery =
     /// データベースを開くための状態を復旧する（新規なら作る）。
     /// 参照SSTableが欠けたVersionは、MANIFESTの履歴を遡って復旧する。
     /// 残っているWALはすべて再生する（古いWALの再適用はSeqNoで解決する）。
-    let recoverWithSync (dir: string) (sync: IStorageSync) =
+    /// [hook] はテスト用で、復旧の各チェックポイントで呼ばれる（Noneなら何もしない）。
+    let recoverWithSyncWithHook (dir: string) (sync: IStorageSync) (hook: (string -> unit) option) =
         result {
             let! version, manifestNumber = Manifest.openVerifiedWithSync dir sync
+            checkpoint hook "manifest-open"
             Manifest.collectGarbageWithSync dir manifestNumber ManifestRetention sync
+            checkpoint hook "manifest-gc"
             do! quarantineOrphans dir version
+            checkpoint hook "orphan-quarantine"
             sweepOrphans dir
+            checkpoint hook "orphan-sweep"
             let! version' = hydrateVersion dir version
+            checkpoint hook "hydrate"
             let! diskMaxFile = maxFileNumberOnDisk dir
             let! walNumbers = walNumbersOnDisk dir
+            checkpoint hook "wal-enumerated"
             let diskMax = maxSeqNoOnDisk version'
 
             let! mem, walMax, walMaxTxn, replays =
-                replayWals dir diskMax Memtable.Empty 0UL 0UL<txnId> [] walNumbers
+                replayWals dir diskMax hook Memtable.Empty 0UL 0UL<txnId> [] walNumbers
 
             collectObsoleteWals dir diskMax replays
+            checkpoint hook "wal-collected"
             let! walState = walStateAfterReplay dir version' diskMaxFile replays sync
+            checkpoint hook "wal-state-ready"
+            checkpoint hook "before-final-sync"
             do! sync.SyncDirectory dir
+            checkpoint hook "after-final-sync"
             return recoveredStateOf version' manifestNumber walState mem walMax diskMax diskMaxFile walMaxTxn
         }

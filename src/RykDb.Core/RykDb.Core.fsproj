@@ -241,6 +241,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="RykDb.Tests" />
     <InternalsVisibleTo Include="RykDb.Bench" />
+    <InternalsVisibleTo Include="RykDb.DurabilityWorker" />
   </ItemGroup>
 
 </Project>

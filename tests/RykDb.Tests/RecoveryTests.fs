@@ -9,7 +9,7 @@ open RykDb.Core
 open RykDb.TestHelpers
 
 let private recover (dir: string) =
-    Recovery.recoverWithSync dir (BclStorageSync.Instance :> IStorageSync)
+    Recovery.recoverWithSyncWithHook dir (BclStorageSync.Instance :> IStorageSync) None
 
 [<Fact>]
 let ``Recovery.recover: WALの不完全な末尾を切り詰めて次のcommitを失わない`` () =

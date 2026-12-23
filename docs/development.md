@@ -175,6 +175,12 @@ pipeは関数側を末尾位置として継承する。
 - `CancellationTests`: クエリのキャンセル（`CancellationToken`）と`Op.cancellable`
 - `CliTests`: CLI全体
 - `ServerTests`: サーバの接続とプロトコル全体
+- `SyncOrderTests`: `IStorageSync`の呼び出し順序と失敗伝播
+- `DurabilityImageTests`: 電源断モデルの耐久画像（イベント適用とprefix再生）
+- `PowerLossTests`: 全同期イベント境界の耐久画像から復旧できること
+- `DurabilityTests`: 子プロセスworkerをkillしたときの耐久性
+- `RecoveryCrashTests`: 復旧中に再クラッシュしたときの復旧（CC-10）
+- `DurabilitySupport`: 上記の耐久性実証で共有するヘルパー（テストモジュールではない）
 
 SQLの構文と意味論は`SqlReferenceTests.fs`にまとめ、テスト名には`SqlReference:`を付ける。
 
@@ -208,6 +214,25 @@ dotnet test --no-build --blame-hang --blame-hang-timeout 120s \
   - CURRENTのA/Bスロット、WAL / SSTable名、compaction出力、
     WAL v2フレームヘッダーの破損から復旧できることを検証する。
   - 復旧を繰り返しても同じmanifestを指す冪等性を検証する。
+- 耐久性実証（`SyncOrderTests` / `DurabilityImageTests` / `PowerLossTests` /
+  `DurabilityTests` / `RecoveryCrashTests`）
+  - `SyncOrderTests`: 記録した`IStorageSync`で同期順序を契約として固定し、
+    各同期位置の`IoError`注入で失敗伝播を検証する。
+  - `PowerLossTests`: `PowerLoss`＋`NativeStorageSync`に記録とスナップショットを挟み、
+    同期イベントprefixごとの耐久画像を生成して復旧を検証する。
+  - `DurabilityTests` / `RecoveryCrashTests`: `tools/RykDb.DurabilityWorker`を子プロセスとして起動する。
+    テスト実行と同じ構成（Debug/Release）でビルドされたdllを
+    リポジトリルートの`tools/RykDb.DurabilityWorker/bin/<構成>/net10.0/`から探す。
+    ソリューション（またはProjectReference）でworkerがビルド済みであること。
+  - 子プロセスはstdoutの行プロトコル（`READY` / `ACK <txn>` / `PHASE <name>` /
+    `IN_TXN <txn>` / `CHECKPOINT <name>` / `ERR <message>`）で同期を取り、
+    `Process.Kill(true)`（UnixはSIGKILL、WindowsはTerminateProcess）または
+    `Environment.Exit`で止める。
+  - 連続kill試験は環境変数`RYKDB_DURABILITY_SOAK=1`でラウンド数を増やせる
+    （既定3、soakは10）。
+    全テストの実行時間に余裕を取るときはこれを使う。
+  - `RecoveryCrashTests`は内部の`StorageEngineOpenOptions.RecoveryHook`で
+    復旧のチェックポイントを跨いで再クラッシュさせる。
 
 ### テストの書き方
 

@@ -64,7 +64,7 @@ module internal StorageEngine =
     /// 参照SSTableが欠けたVersionは、MANIFESTの履歴を遡って復旧する。
     /// 残っているWALはすべて再生する（古いWALの再適用はSeqNoで解決する）。
     let openDatabaseWithOptions (options: StorageEngineOpenOptions) (dir: string) =
-        Recovery.recoverWithSync dir options.SyncBackend
+        Recovery.recoverWithSyncWithHook dir options.SyncBackend options.RecoveryHook
         |> Result.map (engineOfRecovered options dir)
 
     /// このハンドルが最新のwriterか（WALサイズが記録と一致するか）。

@@ -86,7 +86,8 @@ SSTableに未反映のWALはこの数を超えても残す。
 - CC-2: 未COMMITの行が見えない。
 - CC-3: テスト専用の`TestHelpers.validateVersion`を通る。
 - CC-4: MANIFESTが参照するSSTableが存在し、Footer・索引・読んだブロックのCRCが正しい。
-- CC-5: `NextFileNumber`がディスク上の全ファイル番号より大きい。
+- CC-5: `NextFileNumber`がディスク上の全SSTableのファイル番号より大きい
+  （WALは`Wal.rotate`で独立した連番を使うため対象にしない）。
 - CC-6: 復旧を2回繰り返しても同じ結果になる（冪等）。
 - CC-7: 参照されないファイルは削除せず`.orphans/`へ退避する。
   古いMANIFESTが参照するファイルは残す。退避時にmtimeを更新し、7日を過ぎたものを起動時に回収する。
@@ -118,9 +119,34 @@ SSTableに未反映のWALはこの数を超えても残す。
   `tests/RykDb.Tests/SstReaderTests.fs`: ブロックキャッシュと圧縮v7の往復・破損検出を検査する。
 - `tests/RykDb.Tests/SessionTests.fs` / `tests/RykDb.Tests/VersionCoordinatorTests.fs`:
   background flushの凍結memtable、周期的なcompaction再試行、L0上限による書き込み拒否を検査する。
-- テストコードなし:
-  OSの電源断そのものの模擬、子プロセスをkillする試験、
-  復旧中の再クラッシュ（CC-10）の自動試験。
+- `tests/RykDb.Tests/SyncOrderTests.fs`:
+  `IStorageSync`の記録バックエンドで、COMMIT前のWAL `SyncFile`、
+  flushのSSTable `SyncDirectory` → 旧WAL `SyncFile` → 新WAL `SyncDirectory` の順序、
+  Close時のWAL同期を検査する。
+  各同期位置で`IoError`を注入し、エラーが返ることと確定済み行が失われないことを検査する。
+- `tests/RykDb.Tests/DurabilityImageTests.fs`:
+  電源断モデルの耐久画像（`SyncFile`は名前を確定させず内容だけ更新し、
+  `SyncDirectory`でディレクトリ全体を確定する。
+  イベントprefixごとに画像を再生する）を検査する。
+- `tests/RykDb.Tests/PowerLossTests.fs`:
+  `DurabilityProfile.PowerLoss`＋`NativeStorageSync`を包んだ`ModelSync`で
+  同期イベントごとのスナップショットを記録し、全prefixの耐久画像から復旧できることを検査する。
+  対象はSQL（txn・autocommit・UPDATE/DELETE・ROLLBACK・CREATE INDEX・ALTER・Flush）と flush / L0→L1 compaction。
+  モデルの前提（ファイル内容のfsync後に`SyncDirectory`を行う）は
+  SyncOrderTestsで固定する。
+- `tests/RykDb.Tests/DurabilityTests.fs` / `tools/RykDb.DurabilityWorker`:
+  workerを子プロセスとして起動し、ACK / PHASEを待って`Process.Kill`
+  （UnixはSIGKILL、WindowsはTerminateProcess）する。
+  連続commit・autocommit・未COMMIT transaction・Flush・CREATE INDEX・ALTER・
+  連続kill後の復旧と、ACK済みcommitの可視性・transactionのall-or-nothing・
+  索引/スキーマの整合性を検査する。
+  `RYKDB_DURABILITY_SOAK=1`で連続killのラウンド数を増やせる。
+- `tests/RykDb.Tests/RecoveryCrashTests.fs`:
+  `StorageEngineOpenOptions.RecoveryHook`（テスト専用、既定`None`）で復旧の
+  チェックポイント（manifest-open / manifest-gc / orphan-quarantine / orphan-sweep /
+  hydrate / wal-enumerated / WAL再生前後 / wal-collected / wal-state-ready /
+  最終SyncDirectory前後）でworkerを即終了し、次のopenでCC-1〜CC-9を満たすことと、
+  二重再クラッシュ後の復旧を検査する。
 
 ## 8. 残る限界
 
@@ -134,5 +160,8 @@ SSTableに未反映のWALはこの数を超えても残す。
 - バックグラウンドflushはWALを即時にはrotateしないため、明示的な`Flush` / `Close`まで
   同じWALに追記が続く。
   クラッシュ時はWAL再生で復元できるが、WALサイズはflush頻度に依存する。
-- OSの電源断そのものの模擬は行っていない。
-  同期順序と失敗伝播はテスト用`IStorageSync`のフックで検査する。
+- 実ハードウェアの電源断そのものは自動テストで模擬しない。
+  C1は子プロセスのkillで実証し、C2/C3は同期イベントごとの耐久画像を再現する
+  テスト用モデルで実証する。
+  モデルは「ディレクトリ同期は原子的」「ファイル内容はfsync後にディレクトリ同期を行う」
+  という本ドキュメントの契約を前提にする。

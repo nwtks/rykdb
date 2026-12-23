@@ -9,5 +9,6 @@
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/RykDb.Bench/RykDb.Bench.fsproj" />
+    <Project Path="tools/RykDb.DurabilityWorker/RykDb.DurabilityWorker.fsproj" />
   </Folder>
 </Solution>

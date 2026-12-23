@@ -167,6 +167,8 @@ type internal StorageEngineOpenOptions =
         MaxFrozenBytes: int64
         /// 並列compactionのworker数（1で単一worker）。
         CompactionWorkers: int
+        /// テスト用: 復旧のチェックポイントで呼ばれる（Noneなら何もしない）。
+        RecoveryHook: (string -> unit) option
     }
 
 [<RequireQualifiedAccess>]
@@ -188,6 +190,7 @@ module internal StorageEngineOpenOptions =
             MaxFrozenCount = 8
             MaxFrozenBytes = 256L * 1024L * 1024L
             CompactionWorkers = 1
+            RecoveryHook = None
         }
 
 /// StorageEngineの不変状態。

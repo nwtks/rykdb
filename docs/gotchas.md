@@ -1148,3 +1148,11 @@ SSTable走査を終端、エラー、Disposeで閉じないと、Windowsでは�
 Fantomasで整形した後に再ビルドしないと、改行や括弧の変化でF#コンパイラのFS0020が現れることがある。
 
 整形後は必ず再ビルドする。
+
+### 10.5 耐久性workerのクラッシュ注入は`Environment.Exit`か`Process.Kill`で行う
+
+`protect`は例外を`DbError`に変換するため、`IStorageSync`や`RecoveryHook`のコールバックで例外を投げてもプロセスクラッシュにならずエラー処理に落ちる。
+クラッシュを注入するworkerは`Environment.Exit`（再クラッシュ）か、親からの`Process.Kill(true)`（SIGKILL / TerminateProcess）を使う。
+
+また`ModelSync`のディレクトリスナップショットは、DBが開いている間`.rykdb.format`を`FileShare.None`でロックしているため読めないファイルを飛ばす。
+`.rykdb.format`は固定のバージョンマーカーなので、耐久画像からの再オープン時に再作成される。
