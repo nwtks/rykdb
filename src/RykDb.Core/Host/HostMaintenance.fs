@@ -12,7 +12,7 @@ module internal HostMaintenance =
         RowStore.flushNow current.Store
         >>= fun (store, flushError) ->
             let next = { current with Store = store }
-            HostRuntime.publish runtime next
+            HostRuntime.publish next runtime
             ret (next, flushError)
 
     /// flush成功を診断へ記録する。
@@ -26,7 +26,7 @@ module internal HostMaintenance =
     let flush (runtime: HostRuntime) =
         let started = System.Diagnostics.Stopwatch.StartNew()
 
-        HostRuntime.serialized runtime (flushResultOf runtime)
+        HostRuntime.serialized (flushResultOf runtime) runtime
         >>= fun (flushError, durabilityError) ->
             match flushError, durabilityError with
             | Some e, _ ->
@@ -52,6 +52,60 @@ module internal HostMaintenance =
                 Observability.info
                     OperationKind.Flush
                     "flushしました"
+                    [ ("elapsedMs", box started.Elapsed.TotalMilliseconds) ]
+                    runtime.Observability
+
+                ret ()
+
+    /// flush後にcoordinatorの強制compactionを実行し、同期した状態を公開する。
+    let private vacuumRunOf (runtime: HostRuntime) (current: Committed) =
+        RowStore.flushNow current.Store
+        >>= fun (store, flushError) ->
+            let next = { current with Store = store }
+            HostRuntime.publish next runtime
+
+            match flushError with
+            | Some e -> err e
+            | None ->
+                match store.Host with
+                | Some coordinator ->
+                    coordinator.Vacuum()
+                    |> Result.map (fun () ->
+                        let synced =
+                            { store with
+                                Engine = store.Engine.WithHostState coordinator.Current
+                            }
+
+                        let final = { next with Store = synced }
+                        HostRuntime.publish final runtime
+                        final, ())
+                | None -> ret (next, ())
+
+    /// 確定済みmemtableをflushし、閾値に関係なく全レベルを強制compactionする（VACUUM）。
+    /// 古い版とtombstoneを回収する。期限切れの検疫済み孤児も削除する（best effort）。
+    /// 同期オープン（`Host = None`）では強制compactionは行わず、flushだけを行う。
+    let vacuum (runtime: HostRuntime) =
+        let started = System.Diagnostics.Stopwatch.StartNew()
+
+        HostRuntime.serialized (vacuumRunOf runtime) runtime
+        >>= fun ((), durabilityError) ->
+            match durabilityError with
+            | Some e ->
+                Observability.error
+                    OperationKind.Compaction
+                    "vacuumのWAL同期に失敗しました"
+                    [ "code", box e.Code; "message", box e.Message ]
+                    runtime.Observability
+
+                err e
+            | None ->
+                recordFlushSucceeded runtime
+                Recovery.collectExpiredOrphans runtime.Root
+                Observability.recordDuration OperationKind.Compaction started.Elapsed.TotalMilliseconds
+
+                Observability.info
+                    OperationKind.Compaction
+                    "vacuumしました"
                     [ ("elapsedMs", box started.Elapsed.TotalMilliseconds) ]
                     runtime.Observability
 
@@ -86,14 +140,14 @@ module internal HostMaintenance =
         match HostRuntime.snapshot runtime with
         | HostLifecycle.Closed _ -> HostRuntime.closedError () |> err
         | HostLifecycle.Running current ->
-            let current = HostRuntime.reclaimAbandoned runtime current
+            let current = HostRuntime.reclaimAbandoned current runtime
             let store, lease = RowStore.acquireSnapshot current.Store
 
             try
                 RowStore.flushNow store
                 >>= fun (flushedStore, flushError) ->
                     let next = { current with Store = flushedStore }
-                    HostRuntime.publish runtime next
+                    HostRuntime.publish next runtime
 
                     match flushError with
                     | Some e -> err e

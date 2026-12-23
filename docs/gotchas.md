@@ -543,6 +543,17 @@ commit側の`Frozen` / `ActiveSnapshot` / `LastCommitSeqNo`の公開は`installG
 
 回帰: `RowStore: BackgroundFlushで凍結したmemtableをflushNowが書き出す`。
 
+### 4.18 VACUUMの完了判定に予約済みを除いた候補を使うとworker実行中に即終わる
+
+VACUUMの完了判定に予約済みを除いた候補（`chooseForceJob ... isReserved`）を使うと、
+workerが入力を予約している間に「候補なし」と判定されてVACUUMが何もせず終わる。
+
+完了判定は予約を見ない`CompactionPolicy.hasForceJob`で行い、
+予約できなかった回は`Busy`として1ミリ秒おきに最大5秒再試行する。
+`compactOnceOf`も単一workerで予約する（VACUUMと入力を共有しないため）。
+
+回帰: `OpsSqlTests.VACUUMは全レベルを最下位へ寄せ、削除済みの版を回収する`。
+
 ## 5. MVCC・transaction
 
 ### 5.1 putとdeleteに同じSeqNoを使うとtombstoneが負けて削除が見えなくなる

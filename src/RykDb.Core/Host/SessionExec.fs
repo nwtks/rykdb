@@ -169,7 +169,11 @@ module internal SessionExec =
         | Statement.RollbackTo name -> runSavepoint state (Transaction.rollbackTo name)
         | Statement.ReleaseSavepoint name -> runSavepoint state (Transaction.releaseSavepoint name)
         | Statement.Analyze(name, sample) when not (TxnState.inTransaction state) ->
-            runtime.Host.Analyze state (limitsOfBudget baseLimits budget) (name, sample)
+            runtime.Host.Analyze state (limitsOfBudget baseLimits budget) name sample
+        | Statement.Checkpoint when not (TxnState.inTransaction state) ->
+            runtime.Host.Flush() |> Result.map (fun () -> state, StatementResult.Empty)
+        | Statement.Vacuum when not (TxnState.inTransaction state) ->
+            runtime.Host.Vacuum() |> Result.map (fun () -> state, StatementResult.Empty)
         | stmt when not (TxnState.inTransaction state) && isDmlStatement stmt ->
             executeAutoCommitDml runtime baseLimits setState usePlanCache budget state stmt
         | stmt when TxnState.inTransaction state ->
@@ -254,7 +258,8 @@ module internal SessionExec =
                             runtime.Host.Analyze
                                 state
                                 (limitsOfBudget baseLimits runtime.InitialBudget)
-                                (Some table, Some 10000)
+                                (Some table)
+                                (Some 10000)
                             |> ignore
                         | None -> ()
                     | _ -> ())

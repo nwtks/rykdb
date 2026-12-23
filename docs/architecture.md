@@ -256,13 +256,13 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 
 #### L5 Data（`Data/`） — スキーマ・カタログ・行ストア
 
-| モジュール                                                                                                  | 役割                                                                 |
-| ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `Keyspace`                                                                                                  | 物理keyspace名の生成と検証                                           |
-| `CoordinatorTypes` / `CoordinatorPins` / `CoordinatorInstall` / `CoordinatorWorkers` / `VersionCoordinator` | VersionCoordinatorの型、pin/採番、install、worker、公開状態          |
-| `RowStoreTypes` / `RowStoreOpen` / `RowStoreWrite` / `RowStoreScan` / `RowStore`                            | RowStoreの型、open/close、write/commit/flush、scan/clear、ファサード |
-| `TableSchema` / `Schema` / `RowKey`                                                                         | テーブル・索引スキーマ、出力スキーマ、主キー・索引キー               |
-| `CatalogTypes` / `CatalogSchemaCodec` / `CatalogStatsCodec` / `CatalogSerialization` / `Catalog`            | カタログ型、定義・統計の符号化、保存・読み込み                       |
+| モジュール                                                                                                                       | 役割                                                                   |
+| -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `Keyspace`                                                                                                                       | 物理keyspace名の生成と検証                                             |
+| `CoordinatorTypes` / `CoordinatorPins` / `CoordinatorInstall` / `CoordinatorCycle` / `CoordinatorWorkers` / `VersionCoordinator` | VersionCoordinatorの型、pin/採番、install、cycle実行、worker、公開状態 |
+| `RowStoreTypes` / `RowStoreOpen` / `RowStoreWrite` / `RowStoreScan` / `RowStore`                                                 | RowStoreの型、open/close、write/commit/flush、scan/clear、ファサード   |
+| `TableSchema` / `Schema` / `RowKey`                                                                                              | テーブル・索引スキーマ、出力スキーマ、主キー・索引キー                 |
+| `CatalogTypes` / `CatalogSchemaCodec` / `CatalogStatsCodec` / `CatalogSerialization` / `Catalog`                                 | カタログ型、定義・統計の符号化、保存・読み込み                         |
 
 #### L6 Eval（`Eval/`） — 式評価
 
@@ -2194,6 +2194,11 @@ slowdownの待機はcommit/DDLが`WriteGate`を取る前に行い、stopの拒�
 
 `CompactionWorkers`（既定1）が2以上ならcompaction workerを複数起動し、独立した入力を並列にcompactionする。
 各workerは候補の入力ファイル番号を`ConcurrentDictionary`で予約し、予約済みを除いたVersionからジョブを選ぶ。
+予約は単一workerでも行う（SQLの`VACUUM`と入力を共有しないため）。
+`VACUUM`（§10.8）は`HostMaintenance.vacuum`がflushした後、`VersionCoordinator.Vacuum`で
+`CompactionPolicy.chooseForceJob`（閾値に関係なく最下位より上のレベルを選ぶ）を繰り返し適用し、
+`installGate`と予約をworkerと共有する。
+予約競合時は1ミリ秒おきに最大5秒待って再試行する。
 installは`installGate`下で、削除対象を除く同レベルの既存ファイルと出力のキー範囲が重ならないことも検査し、
 重なる場合はinstallをスキップして出力を削除する（L1以降の非重複不変条件を守る）。
 
@@ -2349,7 +2354,7 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 
 公開APIは`Session`、`SessionPool`、`SessionOptions`、`RowReader`、
 `StorageDiagnostics`、`StorageVerifyReport`、`TransactionDiagnostics`、`DiagnosticsSnapshot`、`BackupReport`、
-`Observability`、`LogEntry`である。
+`Observability`、`LogEntry`、`SessionConfig`である。
 使用例は[README](../README.md)の「ライブラリAPI」を参照する。
 
 - `SessionOptions`で結果上限・作業メモリ・ソートバッファ・退避先を指定できる（既定値は§5.3）。
@@ -2358,12 +2363,21 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
   `ANALYZE`の進捗通知（`OnAnalyzeProgress`）と、全実行の既定キャンセル（`Cancel`）も指定する。
   `DurabilityMode`（`Full`既定・commitごとにfsync / `Normal`・Closeで同期 /
   `Off`・fsyncしない）と`CommitBatchDelayMicros`（既定0、グループコミットの待ち時間）も指定する（§7.5）。
+  memtable上限とcompaction形状は`MemLimitBytes`（既定64MiB）・`L0CompactionTrigger`（既定4）・
+  `MaxLevelBytes`（L0..L6の7要素）・`OutputFileTargetBytes`・`MaxCompactionInputFiles`で指定する。
+- `SessionConfig`は設定ファイル（フラットなJSON）と`RYKDB_*`環境変数から`SessionOptions`を作る。
+  キーは`SessionOptions`のcamelCase名（例: `memLimitBytes`）、環境変数は`RYKDB_` + UPPER_SNAKE
+  （例: `RYKDB_MEM_LIMIT_BYTES`）。
+  未知キーと型不正はエラー。
+  優先順位は環境変数 > 設定ファイル > 既定値。
 - `Execute(sql, cancel)` / `TryOpenReader(sql, cancel)`は呼び出し単位のキャンセルトークンを受け取る
   （`SessionOptions.Cancel`より優先。§5.2「キャンセルとタイムアウト」）。
 - `TryOpenReader`は単一SELECTを1行ずつ読み、結果上限を適用しない。
 - `Execute`は複数文を順に実行する。結果を返す文が1つだけならその結果、それ以外は`RowsAffected`の合計を返す。
 - `RecoverDurability()`はfsync失敗を回復する（§7.5）。失敗時点のWAL位置をfsyncし直す。
-- `Flush()`は確定済みmemtableをSSTableへ明示的にflushする。
+- `Flush()`は確定済みmemtableをSSTableへ明示的にflushする（SQLの`CHECKPOINT`と同じ）。
+- `VACUUM`（SQL）はflushし、閾値に関係なく全レベルを強制compactionして古い版とtombstoneを回収する
+  （[sql-reference.md](sql-reference.md) §10.8）。
 - `StorageDiagnostics()`はレベル構成・memtable・凍結memtable・WAL・compaction状態の診断値を返す。
 - `Diagnostics()`は書き込みtransaction数・snapshotの古さ・競合履歴・範囲競合検査の走査キー数・再取得/commit/競合/DDL待機の回数を返す。
 - `DiagnosticsSnapshot()`は両診断を1つの取得時刻でまとめたもの（進行中読み取り数・ディスク使用量・直近のflush/compaction成功時刻を含む）。
@@ -2377,7 +2391,10 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 ```bash
 dotnet run --project src/RykDb.Cli -- ./mydata
 dotnet run --project src/RykDb.Cli -- -f script.sql ./mydata
+dotnet run --project src/RykDb.Cli -- --config rykdb.json ./mydata
 ```
+
+`--config`で設定ファイル（JSON）を読み、`RYKDB_*`環境変数で上書きできる（§11.1）。
 
 対話モードには`.tables`・`.schema`・`.indexes [テーブル]`・`.stats`・`.flush`・`.verify`・
 `.backup <dir>`・`.restore <src> <dst>`・`.begin`・`.commit`・`.rollback`・`.help`・`.exit`・`.quit`がある。
@@ -2391,9 +2408,11 @@ dotnet run --project src/RykDb.Cli -- -f script.sql ./mydata
 
 ```bash
 dotnet run --project src/RykDb.Server -- -p 7090 -a 0.0.0.0 ./mydata
+dotnet run --project src/RykDb.Server -- --config rykdb.json --max-connections 128 ./mydata
 ```
 
 `-a`は待ち受けアドレスで、省略時は`127.0.0.1`になる。
+`--config`は設定ファイル（JSON）、`--max-connections`は同時接続数の上限（0で無制限）を指定する。
 サーバは1接続1Taskで処理する。
 全接続で1つの`SessionPool`を共有し、接続ごとに専用の`Session`を作る。
 

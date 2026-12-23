@@ -14,13 +14,13 @@ module internal HostSnapshot =
     /// snapshot登録はVersion pinより前にStateGateの内側で行い、
     /// 捕捉後に始まったcommit/compactionが捕捉時点のsnapshotをGC対象にしないようにする。
     /// </remarks>
-    let enterRead (runtime: HostRuntime) =
+    let private enterRead (runtime: HostRuntime) =
         lock runtime.StateGate (fun () ->
             match runtime.Lifecycle with
             | HostLifecycle.Closed _ -> Error(HostRuntime.closedError ())
             | HostLifecycle.Running state ->
                 let state =
-                    match HostRuntime.reclaimAbandonedManager runtime state.Manager with
+                    match HostRuntime.reclaimAbandonedManager state.Manager runtime with
                     | Some manager ->
                         let next = { state with Manager = manager }
                         runtime.Lifecycle <- HostLifecycle.Running next
@@ -38,7 +38,7 @@ module internal HostSnapshot =
                 Ok(state, registration, runtime.PublishGeneration))
 
     /// 読み取りの終了を記録し、0になったら `Close` のdrainを起こす。
-    let releaseRead (runtime: HostRuntime) =
+    let private releaseRead (runtime: HostRuntime) =
         lock runtime.StateGate (fun () ->
             runtime.Readers <- runtime.Readers - 1
 
@@ -46,7 +46,7 @@ module internal HostSnapshot =
                 System.Threading.Monitor.PulseAll runtime.StateGate)
 
     /// 捕捉したsnapshotのVersionをpinする（例外時は登録と読み取り数を戻す）。
-    let pinSnapshot
+    let private pinSnapshot
         (runtime: HostRuntime)
         (beforePin: (unit -> unit) option)
         (state: Committed)
@@ -61,7 +61,11 @@ module internal HostSnapshot =
             reraise ()
 
     /// 読み取りの3つの資源（登録・Version pin・読み取り数）を1回だけ解放するleaseを作る。
-    let snapshotLease (runtime: HostRuntime) (registration: ActiveRegistration) (versionLease: System.IDisposable) =
+    let private snapshotLease
+        (runtime: HostRuntime)
+        (registration: ActiveRegistration)
+        (versionLease: System.IDisposable)
+        =
         let registrationLease = RegistrationLease registration
 
         let lease =
@@ -80,13 +84,13 @@ module internal HostSnapshot =
     /// 「高い境界でGCした後に境界が下がった」場合を見落とす。
     /// GC境界の比較は防御として残す（0は「全版を残す」なので安全側）。
     /// </remarks>
-    let snapshotNeedsRetry (capturedSeq: uint64) (published: PublishedState) =
+    let private snapshotNeedsRetry (capturedSeq: uint64) (published: PublishedState) =
         capturedSeq <> System.UInt64.MaxValue
         && (published.LastCommitSeqNo > capturedSeq
             || published.ActiveSnapshot <> 0UL && published.ActiveSnapshot > capturedSeq + 1UL)
 
     /// 捕捉したsnapshotが古ければpinと登録を解放して再試行する。
-    let retryIfStale
+    let private retryIfStale
         (runtime: HostRuntime)
         (state: Committed)
         (registration: ActiveRegistration)
@@ -109,7 +113,7 @@ module internal HostSnapshot =
             false
 
     /// pinしたstoreを反映した読み取り状態を作る。
-    let readStateOf (state: Committed) (store: RowStore) =
+    let private readStateOf (state: Committed) (store: RowStore) =
         if obj.ReferenceEquals(store, state.Store) then
             state
         else
@@ -119,15 +123,14 @@ module internal HostSnapshot =
     /// 再試行の上限後は公開状態の変化を待ってから、hookなしで再捕捉する
     /// （WriteGateは取らないので書き込みを止めない）。
     [<TailCall>]
-    let rec acquireWithRetries (runtime: HostRuntime) (attempts: int) (beforePin: (unit -> unit) option) =
+    let rec private acquireWithRetries (runtime: HostRuntime) (attempts: int) (beforePin: (unit -> unit) option) =
         match enterRead runtime with
-        | Error e -> err e
         | Ok(state, registration, generation) ->
             let store, versionLease = pinSnapshot runtime beforePin state registration
 
             if retryIfStale runtime state registration store versionLease then
                 if attempts >= HostRuntime.SnapshotRetryLimit then
-                    HostRuntime.waitForPublishChange runtime generation
+                    HostRuntime.waitForPublishChange generation runtime
                     acquireWithRetries runtime 0 None
                 else
                     acquireWithRetries runtime (attempts + 1) beforePin
@@ -135,20 +138,21 @@ module internal HostSnapshot =
                 let readState = readStateOf state store
                 let registration, lease = snapshotLease runtime registration versionLease
                 ret (readState, registration, lease)
+        | Error e -> err e
 
     /// 読み取り用のsnapshotとVersion pinを取得する。
-    let acquire (runtime: HostRuntime) (beforePin: (unit -> unit) option) = acquireWithRetries runtime 0 beforePin
+    let acquire (beforePin: (unit -> unit) option) (runtime: HostRuntime) = acquireWithRetries runtime 0 beforePin
 
     /// 明示transaction内の文用: 登録はtransaction自身が持つのでVersion pinだけを取る。
     /// transactionの登録がsnapshotを守るため、再取得は不要。
-    let acquireForTxn (runtime: HostRuntime) =
+    let private acquireForTxn (runtime: HostRuntime) =
         let entered =
             lock runtime.StateGate (fun () ->
                 match runtime.Lifecycle with
                 | HostLifecycle.Closed _ -> Error(HostRuntime.closedError ())
                 | HostLifecycle.Running state ->
                     let state =
-                        match HostRuntime.reclaimAbandonedManager runtime state.Manager with
+                        match HostRuntime.reclaimAbandonedManager state.Manager runtime with
                         | Some manager ->
                             let next = { state with Manager = manager }
                             runtime.Lifecycle <- HostLifecycle.Running next
@@ -159,7 +163,6 @@ module internal HostSnapshot =
                     Ok state)
 
         match entered with
-        | Error e -> err e
         | Ok state ->
             try
                 let store, versionLease = RowStore.acquireSnapshot state.Store
@@ -174,10 +177,11 @@ module internal HostSnapshot =
             with _ ->
                 releaseRead runtime
                 reraise ()
+        | Error e -> err e
 
     /// transaction内の文を読み取りsnapshot上で実行し、leaseを必ず解放する。
     /// `cache` があればSELECTの計画を再利用する（transaction中も有効）。
-    let executeLocalOnSnapshot
+    let private executeLocalOnSnapshot
         (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan> option)
         (local: TxnState)
         (limits: ResultLimits)
@@ -199,14 +203,14 @@ module internal HostSnapshot =
 
     /// 明示transactionの中の文（SELECT / DML）を、ホストの `WriteGate` を取らずに実行する。
     let executeLocalWithPlanCache
-        (runtime: HostRuntime)
         (local: TxnState)
         (limits: ResultLimits)
         (stmt: Statement)
         (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan> option)
+        (runtime: HostRuntime)
         =
         match local.Active with
-        | None -> err (DbError.internalError "transactionがありません")
         | Some _ ->
             acquireForTxn runtime
             >>= fun (readState, lease) -> executeLocalOnSnapshot cache local limits stmt readState lease
+        | None -> DbError.internalError "transactionがありません" |> err

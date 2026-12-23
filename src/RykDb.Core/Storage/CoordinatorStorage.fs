@@ -26,6 +26,19 @@ type internal CoordinatorStorage =
                 -> (FileMetaData list -> bool)
                 -> (FileMetaData list -> unit)
                 -> Result<CompactionResult, DbError>
+        /// 閾値に関係なく強制compactionを1回実行する（VACUUM用）。
+        /// 入力を予約できたときだけ実行する。
+        CompactForce:
+            Version
+                -> uint64
+                -> (unit -> FileNumber)
+                -> (unit -> bool)
+                -> (FileNumber -> bool)
+                -> (FileMetaData list -> bool)
+                -> (FileMetaData list -> unit)
+                -> Result<CompactionResult, DbError>
+        /// 強制compactionの対象ファイルがあるか（VACUUM用。予約は見ない）。
+        HasForceJob: Version -> bool
         /// 採用しなかった出力ファイルを削除する（失敗は無視する）。
         DeleteOutputs: FileMetaData list -> unit
         /// 不要になった入力ファイルを1つ削除する。削除できたらtrue。
@@ -110,6 +123,34 @@ module internal CoordinatorStorage =
             tryReserve
             releaseReserved
 
+    /// 予約済み入力を除いてcompactionを1回実行する（VACUUM用・強制）。
+    let private compactForce
+        (dir: string)
+        (engine: StorageEngine)
+        (openScan: FileMetaData -> _)
+        (version: Version)
+        (activeSnapshot: uint64)
+        (allocateFileNumber: unit -> FileNumber)
+        (shouldStop: unit -> bool)
+        (isReserved: FileNumber -> bool)
+        (tryReserve: FileMetaData list -> bool)
+        (releaseReserved: FileMetaData list -> unit)
+        =
+        Compaction.compactForcedJobWithConfig
+            dir
+            engine.Compaction
+            activeSnapshot
+            openScan
+            allocateFileNumber
+            shouldStop
+            engine.Compression
+            engine.Sync
+            (Some engine.Runtime.Cache)
+            version
+            isReserved
+            tryReserve
+            releaseReserved
+
     /// 採用しなかった出力ファイルを削除する（失敗は無視する）。
     let private deleteOutputs (dir: string) (files: FileMetaData list) =
         FileMetaData.deleteObsolete dir files |> ignore
@@ -141,6 +182,8 @@ module internal CoordinatorStorage =
             OpenManifest = fun () -> openManifest dir engine
             Compact = compact dir engine openScan
             CompactReserved = compactReserved dir engine openScan
+            CompactForce = compactForce dir engine openScan
+            HasForceJob = CompactionPolicy.hasForceJob
             DeleteOutputs = deleteOutputs dir
             DeleteFile = deleteFile dir engine
         }

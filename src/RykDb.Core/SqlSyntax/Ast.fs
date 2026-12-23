@@ -480,9 +480,11 @@ and [<RequireQualifiedAccess; NoComparison; NoEquality>] internal Statement =
     | Delete of DeleteStatement
     | CreateTable of CreateTable
     | DropTable of string * bool
+    | AlterTable of AlterTable
     | CreateIndex of CreateIndex
     | DropIndex of string * bool
     | AlterIndex of AlterIndex
+    | Analyze of string option * int option
     /// `SHOW TABLES`。
     | ShowTables
     /// `SHOW INDEXES FROMテーブル`。
@@ -491,8 +493,12 @@ and [<RequireQualifiedAccess; NoComparison; NoEquality>] internal Statement =
     | Describe of string
     /// `SHOW CREATE TABLEテーブル`。
     | ShowCreateTable of string
-    | AlterTable of AlterTable
-    | Analyze of string option * int option
+    /// `SHOW STATUS`。診断値の一覧（name / value）を返す。
+    | ShowStatus
+    /// `CHECKPOINT`。確定済みmemtableをSSTableへflushする。
+    | Checkpoint
+    /// `VACUUM`。flushし、閾値に関係なく全レベルを強制compactionして古い版とtombstoneを回収する。
+    | Vacuum
     /// `BEGIN [TRANSACTION] [READ ONLY] [ISOLATION LEVEL ...]`。
     /// 読み取り専用ならDMLとDDLを拒否し、DDLの可否判定（`TransactionExists`）でも数えない。
     | Begin of readOnly: bool * isolation: IsolationLevel

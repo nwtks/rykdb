@@ -179,6 +179,10 @@ module internal EngineMeta =
             |> StatementResult.ofRows 0 [| "column"; "type"; "nullable"; "primary_key"; "unique"; "default" |]
 
 
+    /// `SHOW STATUS` の結果（name / value の2列）。
+    let showStatus (rows: Row array) =
+        StatementResult.ofRows 0 [| "name"; "value" |] rows
+
     /// `SHOW CREATE TABLE` のDDL文字列。
     let showCreateTable (table: string) (catalog: Catalog) =
         match Catalog.findTable table catalog with

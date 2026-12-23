@@ -10,7 +10,7 @@
 //   ファイル番号採番はConcurrentDictionaryのCASで行う。
 // * 読み取りはSELECTのみのバッチ単位でVersion全ファイルをpinする。
 //   installは入力をretiredにし、refcountが0になってから実ファイルを消す。
-// 依存: CoordinatorInstall / CoordinatorPins / CoordinatorSchedule / CoordinatorStorage / CoordinatorWorkers / DbError / Flush / PublishedState / StorageEngine / Version
+// 依存: CoordinatorCycle / CoordinatorInstall / CoordinatorPins / CoordinatorSchedule / CoordinatorStorage / CoordinatorWorkers / DbError / Flush / PublishedState / StorageEngine / Version
 // ===========================================================================
 
 namespace RykDb.Core
@@ -273,7 +273,7 @@ type internal VersionCoordinator
             workerKey
             signal
             cancel
-            (CoordinatorWorkers.runCycle cycleCtx installCtx)
+            (CoordinatorCycle.runCycle cycleCtx installCtx)
 
         CoordinatorWorkers.startWorker
             stateCell
@@ -285,8 +285,7 @@ type internal VersionCoordinator
             flushSignal
             flushCancel
             (fun n ->
-                CoordinatorWorkers.flushFrozenLoop flushCycleCtx installCtx n
-
+                CoordinatorCycle.flushFrozenLoop flushCycleCtx installCtx n
                 CoordinatorWorkers.signalWork (fun () -> CoordinatorWorkers.markPending workerCell workerKey) signal
 
                 extraWorkerCells
@@ -305,12 +304,11 @@ type internal VersionCoordinator
                 workerKey
                 extraWorkerSignals.[i]
                 extraWorkerCancels.[i]
-                (CoordinatorWorkers.runCycle extraCycleCtxs.[i] installCtx)
+                (CoordinatorCycle.runCycle extraCycleCtxs.[i] installCtx)
 
     /// workerを停止し、実行中ならjoinしてから参照0のファイルをsweepする。
     member _.Shutdown() =
         let task = CoordinatorWorkers.claimShutdown workerCell workerKey
-
         let flushTask = CoordinatorWorkers.claimShutdown flushWorkerCell flushWorkerKey
 
         let extraTasks =
@@ -330,6 +328,11 @@ type internal VersionCoordinator
         extraTasks |> Array.iter CoordinatorWorkers.joinTask
         CoordinatorPins.sweepFiles storage.DeleteFile fileRefs
 
+    /// 閾値に関係なく全レベルを強制compactionする（VACUUM用・同期）。
+    /// 古い版とtombstoneを回収する。workerと入力を共有しないよう予約して実行する。
+    member _.Vacuum() =
+        CoordinatorCycle.vacuumLoop cycleCtx installCtx
+
     /// テスト用: 全workerが未起動・停止、または処理中でないか。
     member internal _.IsIdle =
         CoordinatorWorkers.workerIdle workerKey workerCell
@@ -343,7 +346,7 @@ type internal VersionCoordinator
                 FrozenFlush = frozenFlush
             }
 
-        CoordinatorWorkers.runCycle ctx installCtx 1
+        CoordinatorCycle.runCycle ctx installCtx 1
 
     /// テスト用: 「signalを消費した後にPendingだけが残った」状態を作る。
     /// `Shutdown` がPendingを見て起床を省略するとworker joinが永久に待つので、

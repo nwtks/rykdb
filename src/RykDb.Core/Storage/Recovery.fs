@@ -112,6 +112,10 @@ module internal Recovery =
                         System.IO.File.Delete path))
         |> ignore
 
+    /// 検疫済みの孤児を保持期間後に削除する（失敗は無視するbest effort）。
+    /// VACUUMからも呼べるように公開する。
+    let collectExpiredOrphans (dir: string) = sweepOrphans dir
+
     /// SSTableのReadInfoを1つ埋める。
     let private hydrateFile (dir: string) (f: FileMetaData) =
         match f.ReadInfo with

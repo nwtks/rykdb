@@ -49,7 +49,7 @@ module internal HostCommit =
                     RegistrationLease(registration, (fun () -> runtime.Abandoned.Enqueue txn.TxnId))
 
                 let next = { current with Manager = mgr }
-                HostRuntime.publish runtime next
+                HostRuntime.publish next runtime
                 let nextLocal = beginLocalState current.Catalog txn lease readOnly
                 ret (next, (nextLocal, StatementResult.Empty)))
 
@@ -68,7 +68,7 @@ module internal HostCommit =
     /// ROLLBACKの本体（共有状態を戻し、接続ローカルをtransaction外へする）。
     let private rollbackResultOf (runtime: HostRuntime) (local: TxnState) (current: Committed) =
         let next = Engine.executeRollback (HostRuntime.execStateOf current local)
-        HostRuntime.releaseAndPublish runtime local next
+        HostRuntime.releaseAndPublish local next runtime
         ret (next.Committed, (next.Txn, StatementResult.Empty))
 
     let private completeCommitRequest (request: CommitRequest) (result: Result<CommitReply, DbError>) =
@@ -223,7 +223,7 @@ module internal HostCommit =
         position |> Option.iter runtime.Durability.Register
 
         if not (List.isEmpty plans) || not (List.isEmpty rolledBack) then
-            HostRuntime.publish runtime { plan.Current with Store = nextStore }
+            HostRuntime.publish { plan.Current with Store = nextStore } runtime
 
         if not (List.isEmpty plans) then
             System.Threading.Interlocked.Add(&runtime.CommitCount, int64 plans.Length)
@@ -298,7 +298,7 @@ module internal HostCommit =
             request.Local.Lease |> Option.iter _.Release()
 
         if not (List.isEmpty plans) || not (List.isEmpty rolledBack) then
-            HostRuntime.publish runtime { current with Manager = manager }
+            HostRuntime.publish { current with Manager = manager } runtime
 
         countConflictRollbacks runtime rolledBack
 
@@ -342,7 +342,7 @@ module internal HostCommit =
             request.Local.Lease |> Option.iter _.Release()
 
         if not (List.isEmpty rolledBack) then
-            HostRuntime.publish runtime { current with Manager = manager }
+            HostRuntime.publish { current with Manager = manager } runtime
 
         countConflictRollbacks runtime rolledBack
 
@@ -372,7 +372,7 @@ module internal HostCommit =
                     for request in batch do
                         completeCommitRequest request (Error e)
                 | HostLifecycle.Running current ->
-                    let current = HostRuntime.reclaimAbandoned runtime current
+                    let current = HostRuntime.reclaimAbandoned current runtime
                     let store, lease = RowStore.acquireSnapshot current.Store
                     let current = { current with Store = store }
 
@@ -440,7 +440,7 @@ module internal HostCommit =
         if TxnState.inTransaction local then
             ret local
         else
-            HostRuntime.withManagerGate runtime (guardedBegin runtime readOnly isolation)
+            HostRuntime.withManagerGate (guardedBegin runtime readOnly isolation) runtime
             |> Result.map (fun (_, (nextLocal, _)) -> nextLocal)
 
     /// 暗黙transaction（autocommit DML）を始める。
@@ -450,7 +450,7 @@ module internal HostCommit =
         if TxnState.inTransaction local then
             ret local
         else
-            HostRuntime.withManagerGate runtime (guardedBeginImplicit runtime)
+            HostRuntime.withManagerGate (guardedBeginImplicit runtime) runtime
             |> Result.map (fun (_, (nextLocal, _)) -> nextLocal)
 
     /// COMMIT。
@@ -515,10 +515,12 @@ module internal HostCommit =
             | HostLifecycle.Closed _ -> err (HostRuntime.closedError ())
             | HostLifecycle.Running _ -> ret (TxnState.None, StatementResult.Empty)
         | Some _ ->
-            HostRuntime.withManagerGate runtime (rollbackResultOf runtime local)
+            HostRuntime.withManagerGate (rollbackResultOf runtime local) runtime
             |> Result.map (fun (_, result) -> result)
 
     /// transaction以外の文（SELECT / DML / DDL）を実行する。
     let executeNonTransaction (local: TxnState) (limits: ResultLimits) (stmt: Statement) (runtime: HostRuntime) =
-        HostRuntime.serialized runtime (HostRuntime.executeStatementResultOf runtime local limits stmt)
+        HostRuntime.serialized
+            (fun current -> HostRuntime.executeStatementResultOf local limits stmt current runtime)
+            runtime
         >>= HostRuntime.failOnDurability

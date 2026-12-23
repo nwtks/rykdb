@@ -280,7 +280,8 @@ module internal SessionHelpers =
             | Statement.ShowTables
             | Statement.ShowIndexes _
             | Statement.Describe _
-            | Statement.ShowCreateTable _ -> true
+            | Statement.ShowCreateTable _
+            | Statement.ShowStatus -> true
             | _ -> false)
 
     /// fsync失敗後でも受け付ける文（transactionを閉じるROLLBACKだけ）。

@@ -30,7 +30,7 @@ module internal HostDdl =
         =
         StatsApply.apply readState.Catalog stats (HostRuntime.execStateOf current local)
         >>= fun next ->
-            HostRuntime.publish runtime next.Committed
+            HostRuntime.publish next.Committed runtime
             ret (next.Committed, (next.Txn, result))
 
     [<TailCall>]
@@ -43,7 +43,7 @@ module internal HostDdl =
                     match runtime.Lifecycle with
                     | HostLifecycle.Closed _ -> DdlWaitStep.Closed
                     | HostLifecycle.Running current ->
-                        let current = HostRuntime.reclaimAbandoned runtime current
+                        let current = HostRuntime.reclaimAbandoned current runtime
 
                         if Map.isEmpty current.Manager.Active then
                             DdlWaitStep.Done
@@ -69,8 +69,8 @@ module internal HostDdl =
 
             match step with
             | DdlWaitStep.Done -> ret ()
-            | DdlWaitStep.Closed -> err (HostRuntime.closedError ())
-            | DdlWaitStep.Timeout -> err (HostRuntime.timeoutError ())
+            | DdlWaitStep.Closed -> HostRuntime.closedError () |> err
+            | DdlWaitStep.Timeout -> HostRuntime.timeoutError () |> err
             | DdlWaitStep.Wait -> awaitDrainDdl runtime limits deadline
 
     /// DDLを待機バリア付きで実行する。
@@ -83,11 +83,11 @@ module internal HostDdl =
     /// `WriteGate`を取ってDDLを実行する。
     /// </remarks>
     let executeDdl
-        (runtime: HostRuntime)
         (local: TxnState)
         (limits: ResultLimits)
         (stmt: Statement)
         (timeoutMs: int64)
+        (runtime: HostRuntime)
         =
         HostRuntime.waitForWritePressure runtime
 
@@ -97,7 +97,7 @@ module internal HostDdl =
                     match runtime.Lifecycle with
                     | HostLifecycle.Closed _ -> Error(HostRuntime.closedError ())
                     | HostLifecycle.Running current ->
-                        let current = HostRuntime.reclaimAbandoned runtime current
+                        let current = HostRuntime.reclaimAbandoned current runtime
 
                         if not (Map.isEmpty current.Manager.Active) && timeoutMs = 0L then
                             Error(HostRuntime.busyError ())
@@ -107,7 +107,6 @@ module internal HostDdl =
                             Ok willWait)
 
             match admitted with
-            | Error e -> err e
             | Ok willWait ->
                 try
                     if willWait then
@@ -124,12 +123,15 @@ module internal HostDdl =
 
                     awaitDrainDdl runtime limits deadline
                     >>= fun () ->
-                        HostRuntime.serialized runtime (HostRuntime.executeStatementResultOf runtime local limits stmt)
+                        HostRuntime.serialized
+                            (fun current -> HostRuntime.executeStatementResultOf local limits stmt current runtime)
+                            runtime
                         >>= HostRuntime.failOnDurability
                 finally
                     lock runtime.StateGate (fun () ->
                         runtime.DdlPending <- false
-                        System.Threading.Monitor.PulseAll runtime.StateGate))
+                        System.Threading.Monitor.PulseAll runtime.StateGate)
+            | Error e -> err e)
 
     /// ANALYZEを二相で実行する。
     /// <remarks>
@@ -139,19 +141,20 @@ module internal HostDdl =
     ///    収集の間にテーブルが消えた、または列が変わった統計は適用しない。
     /// </remarks>
     let analyze
-        (runtime: HostRuntime)
         (local: TxnState)
         (limits: ResultLimits)
-        (table: string option, sample: int option)
+        (table: string option)
+        (sample: int option)
+        (runtime: HostRuntime)
         =
         match local.Active with
-        | Some _ -> err (DbError.internalError "transaction中のANALYZEはEngineが拒否します")
+        | Some _ -> DbError.internalError "transaction中のANALYZEはEngineが拒否します" |> err
         | None ->
-            HostSnapshot.acquire runtime None
+            HostSnapshot.acquire None runtime
             >>= fun (readState, _, lease) ->
                 collectStatsOnSnapshot table sample limits readState lease
                 >>= fun stats ->
                     AnalyzeResult.rows stats
                     >>= fun result ->
-                        HostRuntime.serialized runtime (applyStatsResult runtime readState local stats result)
+                        HostRuntime.serialized (applyStatsResult runtime readState local stats result) runtime
                         >>= HostRuntime.failOnDurability

@@ -87,7 +87,9 @@ transaction ::= BEGIN [TRANSACTION] [READ ONLY] [ISOLATION LEVEL { SNAPSHOT | SE
 show       ::= SHOW TABLES
              | SHOW INDEXES FROM ident
              | SHOW CREATE TABLE ident
+             | SHOW STATUS
 describe   ::= DESCRIBE [TABLE] ident
+maintenance ::= CHECKPOINT | VACUUM
 ```
 
 複数の文は`;`で区切る。
@@ -1600,12 +1602,18 @@ SHOW TABLES;
 SHOW INDEXES FROM table_name;
 DESCRIBE [TABLE] table_name;
 SHOW CREATE TABLE table_name;
+SHOW STATUS;
 ```
 
 いずれも読み取り専用で、書き込みtransactionを開かない。
 `BEGIN READ ONLY`の中でも実行できる。
 
 - `SHOW TABLES`は`table`列にテーブル名を名前順で返す。
+- `SHOW STATUS`は`name` / `value`（いずれもTEXT）で診断値を返す。
+  `active_write_transactions`・`last_commit_seq`・`history_keys`・`memtable_bytes`・
+  `memtable_limit_bytes`・`wal_files`・`wal_bytes`・`level_files`（L0..L6のカンマ区切り）・
+  `level_bytes`・`orphan_files`・`cache_hits`・`cache_misses`・`cache_bytes`・
+  `cache_capacity_bytes`を返す。transactionの中でも実行できる。
 - `SHOW INDEXES FROM t`は`index` / `unique`（BOOLEAN） / `columns`（カンマ区切り）を返す。
   暗黙の`UNIQUE`索引も含む。存在しないテーブルは`NotFound`。
 - `DESCRIBE t`は`column` / `type` / `nullable` / `primary_key` / `unique` / `default`を列の宣言順で返す。
@@ -1619,6 +1627,26 @@ SHOW CREATE TABLE table_name;
   `IDENTITY`は初期値と増分が既定の`(1, 1)`なら`IDENTITY`、それ以外なら`IDENTITY(seed, increment)`と出力する。
   出力したDDLは再実行でき、型引数とIDENTITYの指定もそのまま再現される。
   ユーザが作った索引は含まない（`SHOW INDEXES`を使う）。
+
+### 10.8運用文（CHECKPOINT / VACUUM）
+
+```sql
+CHECKPOINT;
+VACUUM;
+```
+
+いずれも書き込みtransactionの外でだけ実行でき、transactionの中では`SyntaxError`になる。
+確定済みmemtableはそのままでは影響を受けない（未commitのtransactionはflushしない）。
+
+- `CHECKPOINT`は確定済みmemtableをSSTableへflushする（`Session.Flush()`と同じ）。
+  WALをローテートし、以降の読み取りはflush後のSSTableを見る。
+- `VACUUM`はflushしたうえで、閾値に関係なく全レベルのファイルを強制compactionして最下位レベルへ寄せる。
+  古い版とtombstoneを回収し、削除済みの行の領域を空ける。
+  保持期間を過ぎた検疫済みの孤児（`.orphans`）も削除する。
+  background compactionと入力を予約で共有するため、workerの完了を待って続きを行う
+  （最大5秒待って打ち切る。workerが処理中の間は部分的に寄せた状態で返る）。
+  同期オープン（テスト・ベンチ用の`Session.OpenWithSync`）では強制compactionは行わず、flushだけを行う。
+- いずれも`SessionResult`の列・行は空（`RowsAffected = 0`）を返す。
 
 ## 11. トランザクション
 
@@ -1670,7 +1698,7 @@ COMMIT;
 `BEGIN READ ONLY`（および`START TRANSACTION READ ONLY`）は読み取り専用のtransactionを開始する。
 
 - 開始時点のsnapshotを固定し、COMMIT / ROLLBACKまで同じ版を見る（repeatable read）。
-- 同一接続のDML（`INSERT` / `UPDATE` / `DELETE`）と`ANALYZE`は`SyntaxError`になる。
+- 同一接続のDML（`INSERT` / `UPDATE` / `DELETE`）と`ANALYZE` / `CHECKPOINT` / `VACUUM`は`SyntaxError`になる。
   DDLは通常のtransaction中と同じく`SyntaxError`。
   `SELECT` / `EXPLAIN`とメタデータ参照（`SHOW` / `DESCRIBE`）は実行できる。
 - 書き込まないので、他の接続のDDLを拒否しない（`ConflictError`にならない）。

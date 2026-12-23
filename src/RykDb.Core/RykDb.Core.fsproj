@@ -84,6 +84,7 @@
     <Compile Include="Data/CoordinatorTypes.fs" />
     <Compile Include="Data/CoordinatorPins.fs" />
     <Compile Include="Data/CoordinatorInstall.fs" />
+    <Compile Include="Data/CoordinatorCycle.fs" />
     <Compile Include="Data/CoordinatorWorkers.fs" />
     <Compile Include="Data/VersionCoordinator.fs" />
     <Compile Include="Data/RowStoreTypes.fs" />
@@ -226,9 +227,8 @@
     <Compile Include="Host/HostDdl.fs" />
     <Compile Include="Host/HostMaintenance.fs" />
     <Compile Include="Host/DatabaseHost.fs" />
-    <Compile Include="Host/SessionOptions.fsi" />
     <Compile Include="Host/SessionOptions.fs" />
-    <Compile Include="Host/RowReader.fsi" />
+    <Compile Include="Host/SessionConfig.fs" />
     <Compile Include="Host/RowReader.fs" />
     <Compile Include="Host/SessionTypes.fs" />
     <Compile Include="Host/SessionHelpers.fs" />

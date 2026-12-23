@@ -1,12 +1,12 @@
 // ===========================================================================
-// CoordinatorWorkers — worker状態・activity・signal・cycle実行。
-// 依存: CoordinatorInstall / CoordinatorPins / DbError / Memtable / Version / VersionEdit
+// CoordinatorWorkers — worker状態・activity・signal・待機。
+// 依存: CoordinatorPins / DbError / Memtable / Version
 // ===========================================================================
 
 namespace RykDb.Core
 
 /// VersionCoordinatorの共通処理。
-/// workerのライフサイクル・activity・signal・flush/compactionサイクル。
+/// workerのライフサイクル・activity・signal・待機。
 module internal CoordinatorWorkers =
     /// workerのactivityビット。
     [<Literal>]
@@ -29,7 +29,7 @@ module internal CoordinatorWorkers =
 
     /// workerのactivityを更新するループ本体。
     [<TailCall>]
-    let rec updateActivity
+    let rec private updateActivity
         (workerCell: System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>)
         (workerKey: string)
         (update: int -> int)
@@ -91,7 +91,7 @@ module internal CoordinatorWorkers =
             signal.Release() |> ignore
 
     /// 実行中の要求を片付ける。
-    let finishWork
+    let private finishWork
         (workerCell: System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>)
         (workerKey: string)
         =
@@ -107,10 +107,51 @@ module internal CoordinatorWorkers =
             LastCompactionError = Some(DbError.internalError e.Message)
         }
 
+    /// このステップでcycleを回すべきか（シグナル・エラー・凍結memtable）。
+    let private shouldRunOf (signaled: bool) (state: PublishedState) =
+        signaled || state.LastCompactionError.IsSome || not (List.isEmpty state.Frozen)
+
+    /// cycleを1回実行し、activityとエラー状態を片付ける。
+    let private runStepIfNeeded
+        (updateActivityF: (int -> int) -> int)
+        (runCycle: int -> unit)
+        (publishF: (PublishedState -> PublishedState) -> PublishedState)
+        (finishWorkF: unit -> unit)
+        =
+        updateActivityF busyActivityOf |> ignore
+
+        try
+            runCycle 4
+        with e ->
+            publishF (compactionErrorStateOf e) |> ignore
+
+        finishWorkF ()
+
+    /// 次回の待機時間を求める（compactionエラー時はバックオフする）。
+    let private nextWaitOf
+        (shouldRun: bool)
+        (currentF: unit -> PublishedState)
+        (waitMs: int)
+        (baseIntervalMs: int)
+        (maxBackoffMs: int)
+        =
+        if shouldRun && (currentF ()).LastCompactionError.IsSome then
+            let currentWait = if waitMs <= 0 then 100 else waitMs
+
+            let doubled =
+                if currentWait > System.Int32.MaxValue / 2 then
+                    System.Int32.MaxValue
+                else
+                    currentWait * 2
+
+            min doubled (max 100 maxBackoffMs)
+        else
+            baseIntervalMs
+
     /// workerループの1ステップ。
     /// シグナルを待ち、タイムアウト時はエラー・凍結memtableの有無だけを見て再試行する。
     [<TailCall>]
-    let rec coordinatorStep
+    let rec private coordinatorStep
         (signal: System.Threading.SemaphoreSlim)
         (cancel: System.Threading.CancellationTokenSource)
         (updateActivityF: (int -> int) -> int)
@@ -132,34 +173,12 @@ module internal CoordinatorWorkers =
         if cancel.IsCancellationRequested then
             ()
         else
-            let state = currentF ()
-
-            let shouldRun =
-                signaled || state.LastCompactionError.IsSome || not (List.isEmpty state.Frozen)
+            let shouldRun = shouldRunOf signaled (currentF ())
 
             if shouldRun then
-                updateActivityF busyActivityOf |> ignore
+                runStepIfNeeded updateActivityF runCycle publishF finishWorkF
 
-                try
-                    runCycle 4
-                with e ->
-                    publishF (compactionErrorStateOf e) |> ignore
-
-                finishWorkF ()
-
-            let nextWait =
-                if shouldRun && (currentF ()).LastCompactionError.IsSome then
-                    let currentWait = if waitMs <= 0 then 100 else waitMs
-
-                    let doubled =
-                        if currentWait > System.Int32.MaxValue / 2 then
-                            System.Int32.MaxValue
-                        else
-                            currentWait * 2
-
-                    min doubled (max 100 maxBackoffMs)
-                else
-                    baseIntervalMs
+            let nextWait = nextWaitOf shouldRun currentF waitMs baseIntervalMs maxBackoffMs
 
             coordinatorStep
                 signal
@@ -191,7 +210,7 @@ module internal CoordinatorWorkers =
 
     /// worker起動を予約する。
     [<TailCall>]
-    let rec claimStart
+    let rec private claimStart
         (workerCell: System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>)
         (workerKey: string)
         =
@@ -210,7 +229,7 @@ module internal CoordinatorWorkers =
 
     /// 起動したtaskをworker状態へ結び付ける。
     [<TailCall>]
-    let rec attachStart
+    let rec private attachStart
         (workerCell: System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>)
         (workerKey: string)
         (task: System.Threading.Tasks.Task)
@@ -309,154 +328,6 @@ module internal CoordinatorWorkers =
     /// workerが処理中または起床待ちか（診断用）。
     let workerBusy (workerKey: string) (cell: System.Collections.Concurrent.ConcurrentDictionary<string, WorkerState>) =
         not (workerIdle workerKey cell)
-
-    /// compactionを1回実行する。
-    /// 並列worker時は入力を予約し、他のworkerと同じ入力・範囲を重ねない。
-    let private compactOnceOf (ctx: CycleContext) (baseState: PublishedState) =
-        if ctx.CompactionWorkers > 1 then
-            ctx.Storage.CompactReserved
-                baseState.Version
-                baseState.ActiveSnapshot
-                (fun () -> CoordinatorPins.allocateFileNumber ctx.StateCell ctx.StateKey)
-                (fun () -> ctx.Cancel.IsCancellationRequested)
-                ctx.IsReserved
-                ctx.TryReserveInputs
-                ctx.ReleaseReserved
-        else
-            ctx.Storage.Compact
-                baseState.Version
-                baseState.ActiveSnapshot
-                (fun () -> CoordinatorPins.allocateFileNumber ctx.StateCell ctx.StateKey)
-                (fun () -> ctx.Cancel.IsCancellationRequested)
-
-    /// 凍結memtableを1件SSTableへ書き、MANIFESTへ反映して公開する。
-    /// 戻り値は「次の凍結memtableへ進んでよいか」。
-    let private flushFrozenOnce (ctx: CycleContext) (installCtx: InstallContext) =
-        match ctx.FrozenFlush with
-        | None -> false
-        | Some ops ->
-            let state = ctx.StateCell.[ctx.StateKey]
-
-            match state.Frozen with
-            | [] -> false
-            | batch :: _ ->
-                let fileNumber = CoordinatorPins.allocateFileNumber ctx.StateCell ctx.StateKey
-
-                match ops.WriteFrozen fileNumber batch with
-                | Error e ->
-                    CoordinatorInstall.publishErrorOf ctx.StateCell ctx.StateKey (Some e)
-                    false
-                | Ok meta ->
-                    CoordinatorPins.withGate installCtx.InstallGate (fun () ->
-                        let current = ctx.StateCell.[ctx.StateKey]
-
-                        if not (current.Frozen |> List.exists (fun f -> f.Id = batch.Id)) then
-                            ctx.Storage.DeleteOutputs [ meta ]
-                            true
-                        else
-                            match
-                                ctx.Storage.ApplyManifest
-                                    current.ManifestNumber
-                                    current.Version
-                                    (VersionEdit.addFile meta)
-                            with
-                            | ManifestApplyResult.Applied(version, manifestNumber) ->
-                                CoordinatorPins.publish ctx.StateCell ctx.StateKey (fun s ->
-                                    { s with
-                                        Version = version
-                                        ManifestNumber = manifestNumber
-                                        Frozen = s.Frozen |> List.filter (fun f -> f.Id <> batch.Id)
-                                        LastCompactionError = None
-                                        LastCompactionSucceededTicks = System.DateTimeOffset.UtcNow.Ticks
-                                    })
-                                |> ignore
-
-                                true
-                            | ManifestApplyResult.NotApplied e ->
-                                ctx.Storage.DeleteOutputs [ meta ]
-                                CoordinatorInstall.publishErrorOf ctx.StateCell ctx.StateKey (Some e)
-                                false
-                            | ManifestApplyResult.Unknown e ->
-                                match ctx.Storage.OpenManifest() with
-                                | Ok(version, manifestNumber) when
-                                    Version.allFiles version
-                                    |> List.exists (fun f -> f.FileNumber = meta.FileNumber)
-                                    ->
-                                    CoordinatorPins.publish ctx.StateCell ctx.StateKey (fun s ->
-                                        { s with
-                                            Version = version
-                                            ManifestNumber = manifestNumber
-                                            Frozen = s.Frozen |> List.filter (fun f -> f.Id <> batch.Id)
-                                            LastCompactionError = None
-                                            LastCompactionSucceededTicks = System.DateTimeOffset.UtcNow.Ticks
-                                        })
-                                    |> ignore
-
-                                    true
-                                | _ ->
-                                    CoordinatorInstall.publishErrorOf ctx.StateCell ctx.StateKey (Some e)
-                                    false)
-
-    /// エラー状態を公開してから参照0のファイルをsweepする。
-    let private publishAndSweepOf (ctx: CycleContext) (error: DbError option) =
-        CoordinatorInstall.publishErrorOf ctx.StateCell ctx.StateKey error
-        CoordinatorPins.sweepFiles ctx.Storage.DeleteFile ctx.FileRefs
-
-    /// compactionエラーを記録してsweepする。
-    let private publishCompactionError (ctx: CycleContext) (error: DbError) = publishAndSweepOf ctx (Some error)
-
-    /// 出力が無いサイクルを記録してsweepする。
-    let private publishNoCompaction (ctx: CycleContext) = publishAndSweepOf ctx None
-
-    /// compactionを最大 `remaining` 回まわす。
-    /// 凍結memtableがあればcompactionより先にflushする。
-    [<TailCall>]
-    let rec runCycle (ctx: CycleContext) (installCtx: InstallContext) (remaining: int) =
-        if remaining <= 0 then
-            ()
-        else
-            let baseState = ctx.StateCell.[ctx.StateKey]
-
-            if not (List.isEmpty baseState.Frozen) && ctx.FrozenFlush.IsSome then
-                if flushFrozenOnce ctx installCtx && not ctx.Cancel.IsCancellationRequested then
-                    runCycle ctx installCtx (remaining - 1)
-            else
-                match compactOnceOf ctx baseState with
-                | Error e -> publishCompactionError ctx e
-                | Ok result ->
-                    try
-                        if List.isEmpty result.Added && List.isEmpty result.Removed then
-                            publishNoCompaction ctx
-                        else
-                            CoordinatorInstall.install installCtx (baseState, result)
-                    finally
-                        ctx.ReleaseReserved result.Removed
-
-                    if ctx.BytesPerSecond > 0L then
-                        let bytes = result.Added |> List.sumBy _.Size
-
-                        if bytes > 0L then
-                            let waitMs = min 60000L (bytes * 1000L / ctx.BytesPerSecond)
-
-                            if waitMs > 0L then
-                                ctx.Cancel.Token.WaitHandle.WaitOne(int waitMs) |> ignore
-
-                    if not ctx.Cancel.IsCancellationRequested then
-                        runCycle ctx installCtx (remaining - 1)
-
-    /// 凍結memtableだけをflushするループ（compaction workerと分離して実行する）。
-    [<TailCall>]
-    let rec flushFrozenLoop (ctx: CycleContext) (installCtx: InstallContext) (remaining: int) =
-        if remaining <= 0 || ctx.Cancel.IsCancellationRequested then
-            ()
-        else
-            let state = ctx.StateCell.[ctx.StateKey]
-
-            if not (List.isEmpty state.Frozen) && ctx.FrozenFlush.IsSome then
-                if flushFrozenOnce ctx installCtx then
-                    flushFrozenLoop ctx installCtx (remaining - 1)
-            else
-                ()
 
     /// 凍結memtableの件数と合計バイト。
     let frozenPressure

@@ -66,7 +66,7 @@ module internal HostRuntime =
 
     /// 再試行の上限後、公開状態の変化を待つ最大時間（ミリ秒）。
     [<Literal>]
-    let SnapshotRetryWaitMs = 50
+    let private SnapshotRetryWaitMs = 50
 
     /// Group commitで1回にまとめる要求数。
     [<Literal>]
@@ -150,7 +150,7 @@ module internal HostRuntime =
         }
 
     /// Close後は何もしない（呼び出しはすべてWriteGateの内側でClosedを確認済み）。
-    let publish (runtime: HostRuntime) (state: Committed) =
+    let publish (state: Committed) (runtime: HostRuntime) =
         lock runtime.StateGate (fun () ->
             match runtime.Lifecycle with
             | HostLifecycle.Running _ -> runtime.Lifecycle <- HostLifecycle.Running state
@@ -182,7 +182,7 @@ module internal HostRuntime =
 
     /// 公開状態が変わるかタイムアウトするまで待つ（StateGateの内側で呼ぶ）。
     [<TailCall>]
-    let rec waitForPublishChangeLoop (runtime: HostRuntime) (since: int64) (deadline: int64) =
+    let rec private waitForPublishChangeLoop (runtime: HostRuntime) (since: int64) (deadline: int64) =
         if runtime.PublishGeneration <> since then
             ()
         else
@@ -204,7 +204,7 @@ module internal HostRuntime =
                     waitForPublishChangeLoop runtime since deadline
 
     /// 再試行の上限後、公開状態の変化を待つ（WriteGate / CommitGateは取らない）。
-    let waitForPublishChange (runtime: HostRuntime) (since: int64) =
+    let waitForPublishChange (since: int64) (runtime: HostRuntime) =
         lock runtime.StateGate (fun () ->
             let deadline =
                 System.Diagnostics.Stopwatch.GetTimestamp()
@@ -214,7 +214,7 @@ module internal HostRuntime =
 
     /// 放棄されたtransactionをmanagerから外すループ。
     [<TailCall>]
-    let rec drainAbandoned
+    let rec private drainAbandoned
         (abandoned: System.Collections.Concurrent.ConcurrentQueue<TxnId>)
         (changed: bool)
         (manager: TransactionManager)
@@ -224,7 +224,7 @@ module internal HostRuntime =
         | _ -> manager, changed
 
     /// 放棄されたtransactionをmanagerから外す（無ければNone）。
-    let reclaimAbandonedManager (runtime: HostRuntime) (manager: TransactionManager) =
+    let reclaimAbandonedManager (manager: TransactionManager) (runtime: HostRuntime) =
         match drainAbandoned runtime.Abandoned false manager with
         | manager, true -> Some manager
         | _, false -> None
@@ -235,11 +235,11 @@ module internal HostRuntime =
     /// `Active` に残すと `activeSnapshot` が下がらず、`LastCommitted` がキーを保持し続ける。
     /// finalizerはキューに積むだけなのでgateで止まらない。`abortId` は冪等。
     /// </remarks>
-    let reclaimAbandoned (runtime: HostRuntime) (current: Committed) =
-        match reclaimAbandonedManager runtime current.Manager with
+    let reclaimAbandoned (current: Committed) (runtime: HostRuntime) =
+        match reclaimAbandonedManager current.Manager runtime with
         | Some manager ->
             let next = { current with Manager = manager }
-            publish runtime next
+            publish next runtime
             next
         | None -> current
 
@@ -251,28 +251,32 @@ module internal HostRuntime =
             after.Store.Engine.WalState
 
     /// gate外でfsyncを待ち、失敗を永続化エラーとして返す。
-    let awaitDurability (runtime: HostRuntime) (value: 'a) position =
+    let private awaitDurability (runtime: HostRuntime) (value: 'a) (position: WalState option) =
         match position with
-        | None -> ret (value, None)
         | Some pos ->
             match runtime.Durability.Await pos with
             | Ok() -> ret (value, None)
             | Error e -> ret (value, Some e)
+        | None -> ret (value, None)
 
     /// 保守操作のgateの内側でrunを実行し、WAL位置を記録する。
-    let runUnderWriteGate (runtime: HostRuntime) (run: Committed -> Result<Committed * 'a, DbError>) =
+    let private runUnderWriteGate (runtime: HostRuntime) (run: Committed -> Result<Committed * 'a, DbError>) =
         lock runtime.WriteGate (fun () ->
             lock runtime.CommitGate (fun () ->
                 lock runtime.ManagerGate (fun () ->
                     match snapshot runtime with
-                    | HostLifecycle.Closed _ -> err (closedError ()), None
+                    | HostLifecycle.Closed _ -> closedError () |> err, None
                     | HostLifecycle.Running current ->
-                        let current = reclaimAbandoned runtime current
+                        let current = reclaimAbandoned current runtime
                         let store, lease = RowStore.acquireSnapshot current.Store
                         let current = { current with Store = store }
 
                         try
                             match run current with
+                            | Ok(next, value) ->
+                                let position = walPositionOf current next
+                                position |> Option.iter runtime.Durability.Register
+                                ret value, position
                             | Error e ->
                                 let lastSeq =
                                     max current.Manager.LastCommitSeqNo current.Store.Runtime.SeqNoHighWater
@@ -287,19 +291,15 @@ module internal HostRuntime =
 
                                     try
                                         publish
-                                            runtime
                                             { current with
                                                 Store = store
                                                 Manager = synced
                                             }
+                                            runtime
                                     finally
                                         rebindLease.Dispose()
 
                                 err e, None
-                            | Ok(next, value) ->
-                                let position = walPositionOf current next
-                                position |> Option.iter runtime.Durability.Register
-                                ret value, position
                         finally
                             lease.Dispose())))
 
@@ -312,15 +312,15 @@ module internal HostRuntime =
     /// （COMMIT済みなのに「transaction中」のまま残る）。
     /// BEGIN / ROLLBACKと失敗した文はWALを進めないので待たない。
     /// </remarks>
-    let serialized (runtime: HostRuntime) (run: Committed -> Result<Committed * 'a, DbError>) =
+    let serialized (run: Committed -> Result<Committed * 'a, DbError>) (runtime: HostRuntime) =
         let outcome, position = runUnderWriteGate runtime run
 
         match outcome with
-        | Error e -> err e
         | Ok value -> awaitDurability runtime value position
+        | Error e -> err e
 
     /// 1回限りの解放を記録するキー。
-    let onceGuardKey = "done"
+    let private onceGuardKey = "done"
 
     /// 二重Disposeで読み取り数を2回減らさないための1回限りの解放。
     let once (release: unit -> unit) =
@@ -333,12 +333,12 @@ module internal HostRuntime =
         }
 
     /// Managerを変更する操作（BEGIN/ROLLBACK）を直列化して実行する。
-    let withManagerGate (runtime: HostRuntime) (run: Committed -> Result<Committed * 'a, DbError>) =
+    let withManagerGate (run: Committed -> Result<Committed * 'a, DbError>) (runtime: HostRuntime) =
         lock runtime.ManagerGate (fun () ->
             match snapshot runtime with
-            | HostLifecycle.Closed _ -> err (closedError ())
+            | HostLifecycle.Closed _ -> closedError () |> err
             | HostLifecycle.Running current ->
-                let current = reclaimAbandoned runtime current
+                let current = reclaimAbandoned current runtime
                 run current)
 
     /// WriteGateの外でL0のslowdownを待つ（stopしきい値の拒否は書き込み時に判定する）。
@@ -351,13 +351,13 @@ module internal HostRuntime =
             | None -> ()
 
     /// 文の実行結果から、次回の接続ローカル状態を作る。
-    let nextLocalOf (local: TxnState) (next: ExecState) =
+    let private nextLocalOf (local: TxnState) (next: ExecState) =
         { next.Txn with
             Lease = if next.Registration.IsSome then local.Lease else None
         }
 
     /// 文の実行結果を確定状態へ反映する（transactionが残る場合はManagerだけ）。
-    let publishStatement
+    let private publishStatement
         (runtime: HostRuntime)
         (current: Committed)
         (next: ExecState)
@@ -365,20 +365,20 @@ module internal HostRuntime =
         (result: StatementResult)
         =
         if next.Active.IsNone && next.Pending.IsNone then
-            publish runtime next.Committed
+            publish next.Committed runtime
             ret (next.Committed, (nextLocal, result))
         else
             let committed = { current with Manager = next.Manager }
-            publish runtime committed
+            publish committed runtime
             ret (committed, (nextLocal, result))
 
     /// 非transaction文の実行本体。
     let executeStatementResultOf
-        (runtime: HostRuntime)
         (local: TxnState)
         (limits: ResultLimits)
         (stmt: Statement)
         (current: Committed)
+        (runtime: HostRuntime)
         =
         Engine.executeStatementWithLimits limits stmt (execStateOf current local)
         >>= fun (next, result) -> publishStatement runtime current next (nextLocalOf local next) result
@@ -386,10 +386,10 @@ module internal HostRuntime =
     /// 永続化失敗をエラーに変換する（適用済みの文は取り消さない）。
     let failOnDurability (value: 'a, durability: DbError option) =
         match durability with
-        | None -> ret value
         | Some e -> err e
+        | None -> ret value
 
     /// 接続のleaseを解放し、transactionの結果を確定状態へ公開する。
-    let releaseAndPublish (runtime: HostRuntime) (local: TxnState) (next: ExecState) =
+    let releaseAndPublish (local: TxnState) (next: ExecState) (runtime: HostRuntime) =
         local.Lease |> Option.iter _.Release()
-        publish runtime next.Committed
+        publish next.Committed runtime

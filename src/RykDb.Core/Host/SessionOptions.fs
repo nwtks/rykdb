@@ -73,6 +73,16 @@ type SessionOptions =
         MaxFrozenBytes: int64
         /// 並列compactionのworker数（1で単一worker）。
         CompactionWorkers: int
+        /// memtableのメモリ上限（バイト。既定64MiB、0以下はエラー）。
+        MemLimitBytes: int
+        /// L0のファイル数がこの数以上になったらL0 → L1のcompactionを行います。
+        L0CompactionTrigger: int
+        /// レベルごとの容量上限（バイト。L0..L6の7要素）。
+        MaxLevelBytes: int64 array
+        /// 出力SSTableファイルの目標バイト数（概算）。
+        OutputFileTargetBytes: int64
+        /// 1回のcompactionでseedとするファイル数の目安。
+        MaxCompactionInputFiles: int
         /// 運用観測（メトリクスと構造化ログ）の設定。
         Observability: Observability
     }
@@ -106,6 +116,11 @@ type SessionOptions =
             MaxFrozenCount = 8
             MaxFrozenBytes = 256L * 1024L * 1024L
             CompactionWorkers = 1
+            MemLimitBytes = 64 * 1024 * 1024
+            L0CompactionTrigger = CompactionOptions.Defaults.L0CompactionTrigger
+            MaxLevelBytes = CompactionOptions.Defaults.MaxLevelBytes
+            OutputFileTargetBytes = CompactionOptions.Defaults.OutputFileTargetBytes
+            MaxCompactionInputFiles = CompactionOptions.Defaults.MaxInputFiles
             Observability = Observability.Default
         }
 
@@ -148,6 +163,18 @@ module internal SessionOptions =
             DbError.capacity "MaxFrozenBytesは0以上でなければなりません" |> err
         elif options.CompactionWorkers < 1 then
             DbError.capacity "CompactionWorkersは1以上でなければなりません" |> err
+        elif options.MemLimitBytes <= 0 then
+            DbError.capacity "MemLimitBytesは1以上でなければなりません" |> err
+        elif options.L0CompactionTrigger < 1 then
+            DbError.capacity "L0CompactionTriggerは1以上でなければなりません" |> err
+        elif options.MaxLevelBytes.Length <> Levels.Count then
+            DbError.capacity (sprintf "MaxLevelBytesは%d要素でなければなりません" Levels.Count) |> err
+        elif options.MaxLevelBytes |> Array.exists (fun n -> n < 0L) then
+            DbError.capacity "MaxLevelBytesは0以上でなければなりません" |> err
+        elif options.OutputFileTargetBytes <= 0L then
+            DbError.capacity "OutputFileTargetBytesは1以上でなければなりません" |> err
+        elif options.MaxCompactionInputFiles < 1 then
+            DbError.capacity "MaxCompactionInputFilesは1以上でなければなりません" |> err
         elif
             match options.DurabilityProfile with
             | DurabilityProfile.PowerLoss sync -> not sync.SupportsDirectorySync
@@ -160,6 +187,14 @@ module internal SessionOptions =
     /// SessionOptionsからStorageEngineの起動設定を作る。
     let engineOptionsOf (options: SessionOptions) =
         { StorageEngineOpenOptions.Default with
+            MemLimitBytes = Some options.MemLimitBytes
+            Compaction =
+                { CompactionOptions.Defaults with
+                    MaxLevelBytes = options.MaxLevelBytes
+                    L0CompactionTrigger = options.L0CompactionTrigger
+                    MaxInputFiles = options.MaxCompactionInputFiles
+                    OutputFileTargetBytes = options.OutputFileTargetBytes
+                }
             Compression = options.BlockCompression
             BlockCacheBytes = options.BlockCacheBytes
             SyncBackend = DurabilityProfile.syncOf options.DurabilityProfile

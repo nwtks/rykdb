@@ -74,6 +74,24 @@ dotnet run --project src/RykDb.Cli -- -f schema.sql ./mydata
 
 スクリプト実行のSELECTも結果セットを保持せず1行ずつ表示し、最初のエラーで停止する。
 
+- 運用SQL文:
+
+```sql
+CHECKPOINT;  -- 確定済みmemtableをSSTableへflush
+VACUUM;      -- flushし、全レベルを強制compactionして古い版とtombstoneを回収
+SHOW STATUS; -- 診断値（name / value）を返す
+```
+
+- 設定ファイルと環境変数:
+
+```bash
+dotnet run --project src/RykDb.Cli -- --config rykdb.json ./mydata
+RYKDB_MEM_LIMIT_BYTES=134217728 dotnet run --project src/RykDb.Cli -- ./mydata
+```
+
+設定ファイルはフラットなJSON（キーは`SessionOptions`のcamelCase名、例: `{"memLimitBytes": 134217728}`）。
+環境変数は`RYKDB_` + UPPER_SNAKE（例: `RYKDB_MEM_LIMIT_BYTES`）で、設定ファイルより優先される。
+
 ### TCPサーバを起動
 
 ```bash
@@ -89,6 +107,7 @@ Ctrl+C / SIGTERMで終了します。
 待ち受けアドレスは`-a <アドレス>`で変更できる（既定は`127.0.0.1`）。
 `-a 0.0.0.0`は全インターフェースで待ち受ける。
 接続上限は`--max-connections N`で指定できる（既定は無制限）。
+設定ファイルは`--config <JSON>`、環境変数は`RYKDB_*`で指定する（CLIと同じ）。
 サーバコマンドとして`.ping`・`.tables`・`.stats`・`.verify`・`.connections`・`.disconnect <ID>`・`.stream <SQL>`・`.exit`を受け付ける。
 エラー応答は`ERR <コード> <メッセージ>`形式で、コードは`RYKDB_*`の安定コードである。
 複数のクライアントが同時に接続でき、SELECTは接続間で並行に実行される。

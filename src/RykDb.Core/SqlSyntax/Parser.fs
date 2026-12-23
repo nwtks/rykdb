@@ -37,6 +37,8 @@ module internal Parser =
         | Token.Ident name when name.ToUpperInvariant() = "START" -> ParserTxnMeta.parseStartTransaction st
         | Token.Ident name when name.ToUpperInvariant() = "SAVEPOINT" -> ParserTxnMeta.parseSavepoint st
         | Token.Ident name when name.ToUpperInvariant() = "RELEASE" -> ParserTxnMeta.parseReleaseSavepoint st
+        | Token.Ident name when name.ToUpperInvariant() = "CHECKPOINT" -> advance st |> ParserTxnMeta.parseCheckpoint
+        | Token.Ident name when name.ToUpperInvariant() = "VACUUM" -> advance st |> ParserTxnMeta.parseVacuum
         | Token.Ident name when Set.contains (name.ToUpperInvariant()) SetOperationWords ->
             fail "集合演算の前にはSELECTが必要です" st
         | _ -> fail "文の開始として解釈できません" st

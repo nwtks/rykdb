@@ -102,6 +102,8 @@ let private fakeStorage (state: FakeCoordinatorStorage) : CoordinatorStorage =
         OpenManifest = fun () -> state.OpenResult
         Compact = fun _ _ _ _ -> state.CompactResult
         CompactReserved = fun _ _ _ _ _ _ _ -> state.CompactResult
+        CompactForce = fun _ _ _ _ _ _ _ -> state.CompactResult
+        HasForceJob = fun _ -> false
         DeleteOutputs = fun files -> files |> List.iter (fun f -> state.DeletedOutputs.Add f.FileNumber)
         DeleteFile =
             fun fileNumber ->
@@ -1275,15 +1277,17 @@ let ``VersionCoordinator: compaction失敗は周期的にbackoffして再試行�
         {
             ApplyManifest = fun _ _ _ -> ManifestApplyResult.NotApplied(DbError.create ErrorKind.IoError "unused")
             OpenManifest = fun () -> Ok(Version.Empty, 1L<manifestNo>)
-            Compact =
-                fun _ _ _ _ ->
+            Compact = fun _ _ _ _ -> Ok emptyCompactionResult
+            CompactReserved =
+                fun _ _ _ _ _ _ _ ->
                     attempts <- attempts + 1
 
                     if attempts = 1 then
                         Error(DbError.create ErrorKind.IoError "compact-failed")
                     else
                         Ok emptyCompactionResult
-            CompactReserved = fun _ _ _ _ _ _ _ -> Ok emptyCompactionResult
+            CompactForce = fun _ _ _ _ _ _ _ -> Ok emptyCompactionResult
+            HasForceJob = fun _ -> false
             DeleteOutputs = fun _ -> ()
             DeleteFile = fun _ -> true
         }
@@ -1435,6 +1439,8 @@ let ``VersionCoordinator: CompactionWorkers=2は独立入力を並列にcompacti
                 fun _ version edit -> ManifestApplyResult.Applied(VersionEdit.apply version edit, 1L<manifestNo>)
             OpenManifest = fun () -> Ok(version, 1L<manifestNo>)
             Compact = fun _ _ _ _ -> Ok emptyCompactionResult
+            CompactForce = fun _ _ _ _ _ _ _ -> Ok emptyCompactionResult
+            HasForceJob = fun _ -> false
             CompactReserved =
                 fun v _ _ _ isReserved tryReserve _ ->
                     match v.Files.[0] |> Array.tryFind (fun f -> not (isReserved f.FileNumber)) with

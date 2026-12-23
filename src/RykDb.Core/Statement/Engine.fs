@@ -20,6 +20,37 @@ module internal Engine =
     /// 状態だけを返すDDL結果にする。
     let private noRows = Result.map (fun s -> s, StatementResult.Empty)
 
+    /// `SHOW STATUS` の行（name / value）。
+    /// ストレージとトランザクションの診断値を、どの実行経路でも取得できる範囲で並べる。
+    let private statusRowsOf (state: ExecState) =
+        let engine = state.Store.Engine
+        let d = engine.Diagnostics
+        let version = engine.PublishedState.Version
+        let status = TransactionManager.status state.Manager
+        let levelFiles = version.Files |> Array.map (fun files -> string files.Length)
+
+        let levelBytes =
+            version.Files |> Array.map (fun files -> string (files |> Array.sumBy _.Size))
+
+        [
+            "active_write_transactions", string status.ActiveCount
+            "last_commit_seq", string status.LastCommitSeqNo
+            "history_keys", string status.LastCommittedKeys
+            "memtable_bytes", string d.MemtableBytes
+            "memtable_limit_bytes", string d.MemtableLimitBytes
+            "wal_files", string d.WalFileCount
+            "wal_bytes", string d.WalBytes
+            "level_files", System.String.Join(",", levelFiles)
+            "level_bytes", System.String.Join(",", levelBytes)
+            "orphan_files", string d.OrphanFileCount
+            "cache_hits", string d.CacheHits
+            "cache_misses", string d.CacheMisses
+            "cache_bytes", string d.CacheBytes
+            "cache_capacity_bytes", string d.CacheCapacityBytes
+        ]
+        |> List.map (fun (name, value) -> [| SqlValue.Text name; SqlValue.Text value |])
+        |> Array.ofList
+
     /// 1文をtransaction付きで実行する。
     let private runStatement (limits: ResultLimits) (txn: Transaction) (state: ExecState) =
         let state = { state with Cancel = limits.Cancel }
@@ -83,6 +114,9 @@ module internal Engine =
         | Statement.ShowCreateTable table ->
             EngineMeta.showCreateTable table state.Catalog
             |> Result.map (fun result -> state, result)
+        | Statement.ShowStatus ->
+            EngineMeta.showStatus (statusRowsOf state)
+            |> Result.map (fun result -> state, result)
         | Statement.Begin _
         | Statement.Commit
         | Statement.Rollback
@@ -90,7 +124,11 @@ module internal Engine =
         | Statement.RollbackTo _
         | Statement.ReleaseSavepoint _ -> ret state |> noRows
         | Statement.Analyze _ ->
-            runDdlWithState state (fun _ -> err (DbError.internalError "ANALYZEはDatabaseHost経由で実行してください"))
+            runDdlWithState state (fun _ -> DbError.internalError "ANALYZEはDatabaseHost経由で実行してください" |> err)
+        | Statement.Checkpoint ->
+            runDdlWithState state (fun _ -> DbError.internalError "CHECKPOINTはDatabaseHost経由で実行してください" |> err)
+        | Statement.Vacuum ->
+            runDdlWithState state (fun _ -> DbError.internalError "VACUUMはDatabaseHost経由で実行してください" |> err)
 
     /// 実行開始時の状態を作る。
     let private startStateOf (mgr: TransactionManager) (registration: ActiveRegistration) (state: ExecState) =
@@ -141,7 +179,8 @@ module internal Engine =
         | Statement.ShowTables
         | Statement.ShowIndexes _
         | Statement.Describe _
-        | Statement.ShowCreateTable _ -> true
+        | Statement.ShowCreateTable _
+        | Statement.ShowStatus -> true
         | _ -> false
 
     /// DDLかどうか（DDLと読み取りは共有ロックを取らない）。

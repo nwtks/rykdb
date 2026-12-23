@@ -225,3 +225,31 @@ module internal CompactionPolicy =
                     OutputLevel = plan.OutputLevel
                     Inputs = inputs @ nextFiles
                 }))
+
+    /// 強制compactionの候補を選ぶ（VACUUM用）。
+    /// 閾値に関係なく、最下位（L6）より上のレベルに予約されていないファイルがあれば
+    /// 最も上のレベルを選び、次のレベルへ併合する。
+    let chooseForceJob (options: CompactionOptions) (version: Version) (isReserved: FileNumber -> bool) =
+        let available =
+            { version with
+                Files =
+                    version.Files
+                    |> Array.map (fun files -> files |> Array.filter (fun f -> not (isReserved f.FileNumber)))
+            }
+
+        [ 0 .. Levels.Max - 1 ]
+        |> List.tryFind (fun level -> not (Array.isEmpty available.Files.[level]))
+        |> Option.bind (fun level ->
+            selectInputs available level options.MaxInputFiles
+            |> Result.toOption
+            |> Option.map (fun (inputs, nextFiles) ->
+                {
+                    Level = level
+                    OutputLevel = level + 1
+                    Inputs = inputs @ nextFiles
+                }))
+
+    /// 強制compactionの対象ファイルがあるか（VACUUM用。予約済みかどうかは見ない）。
+    let hasForceJob (version: Version) =
+        [ 0 .. Levels.Max - 1 ]
+        |> List.exists (fun level -> not (Array.isEmpty version.Files.[level]))

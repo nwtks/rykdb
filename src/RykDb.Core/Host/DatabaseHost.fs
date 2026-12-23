@@ -111,7 +111,7 @@ type internal DatabaseHost
     /// pinしたVersionは捕捉時のsnapshotより後のGC境界を持つ。
     /// その場合は新しいcommitted stateを取り直す。
     /// </remarks>
-    member _.AcquireReadSnapshotWith(?beforePin: unit -> unit) = HostSnapshot.acquire runtime beforePin
+    member _.AcquireReadSnapshotWith(?beforePin: unit -> unit) = HostSnapshot.acquire beforePin runtime
 
     /// 明示transactionの中の文（SELECT / DML）を、ホストの `WriteGate` を取らずに実行する。
     /// <remarks>
@@ -128,7 +128,7 @@ type internal DatabaseHost
         (stmt: Statement)
         (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan> option)
         =
-        HostSnapshot.executeLocalWithPlanCache runtime local limits stmt cache
+        HostSnapshot.executeLocalWithPlanCache local limits stmt cache runtime
 
     /// transaction以外の文（SELECT / DML / DDL）を実行する。
     member _.ExecuteNonTransaction (local: TxnState) (limits: ResultLimits) (stmt: Statement) =
@@ -138,6 +138,10 @@ type internal DatabaseHost
     /// 接続ローカルの未commit transactionは変更しない。
     /// flush失敗は `LastFlushError` に残し、呼び出し側へエラーを返す。
     member _.Flush() = HostMaintenance.flush runtime
+
+    /// VACUUM: flushし、閾値に関係なく全レベルを強制compactionする。
+    /// 接続ローカルの未commit transactionは変更しない。
+    member _.Vacuum() = HostMaintenance.vacuum runtime
 
     /// 確定済み内容を新しいディレクトリへオンラインバックアップする。
     /// 保守gate中にflushし、VersionをpinしてからSSTableをコピーする。
@@ -154,7 +158,7 @@ type internal DatabaseHost
     /// `WriteGate`を取ってDDLを実行する。
     /// </remarks>
     member _.ExecuteDdl (local: TxnState) (limits: ResultLimits) (stmt: Statement) (timeoutMs: int64) =
-        HostDdl.executeDdl runtime local limits stmt timeoutMs
+        HostDdl.executeDdl local limits stmt timeoutMs runtime
 
     /// ANALYZEを二相で実行する。
     /// <remarks>
@@ -163,8 +167,8 @@ type internal DatabaseHost
     /// 2. 最新のカタログへ統計を適用する（短い `WriteGate`）。
     ///    収集の間にテーブルが消えた、または列が変わった統計は適用しない。
     /// </remarks>
-    member _.Analyze (local: TxnState) (limits: ResultLimits) (table: string option, sample: int option) =
-        HostDdl.analyze runtime local limits (table, sample)
+    member _.Analyze (local: TxnState) (limits: ResultLimits) (table: string option) (sample: int option) =
+        HostDdl.analyze local limits table sample runtime
 
     /// 明示transactionを始める（接続ローカルの状態を返す）。
     /// 既にtransaction中なら何もしない。

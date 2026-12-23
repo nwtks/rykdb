@@ -117,7 +117,7 @@ module internal ParserTxnMeta =
             return Statement.ShowCreateTable table, st
         }
 
-    /// `SHOW TABLES` / `SHOW INDEXES FROMテーブル` / `SHOW CREATE TABLEテーブル`。
+    /// `SHOW TABLES` / `SHOW INDEXES FROMテーブル` / `SHOW CREATE TABLEテーブル` / `SHOW STATUS`。
     let parseShow (st: PState) =
         if isIdentName "TABLES" st then
             eatOptionalSemicolon (advance st)
@@ -126,8 +126,21 @@ module internal ParserTxnMeta =
             parseShowIndexes st
         elif isKeyword "CREATE" st then
             parseShowCreateTable st
+        elif isIdentName "STATUS" st then
+            eatOptionalSemicolon (advance st)
+            |> Result.map (fun (_, st) -> Statement.ShowStatus, st)
         else
-            fail "SHOWの後ろにはTABLES / INDEXES FROM / CREATE TABLEが必要です" st
+            fail "SHOWの後ろにはTABLES / INDEXES FROM / CREATE TABLE / STATUSが必要です" st
+
+    /// `CHECKPOINT`。
+    /// 確定済みmemtableをSSTableへflushする。
+    let parseCheckpoint (st: PState) =
+        eatOptionalSemicolon st |> Result.map (fun (_, st) -> Statement.Checkpoint, st)
+
+    /// `VACUUM`。
+    /// flushし、閾値に関係なく全レベルを強制compactionする。
+    let parseVacuum (st: PState) =
+        eatOptionalSemicolon st |> Result.map (fun (_, st) -> Statement.Vacuum, st)
 
     /// `DESCRIBE [TABLE] テーブル`。
     let parseDescribe (st: PState) =
