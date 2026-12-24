@@ -227,17 +227,21 @@ module internal CompactionPolicy =
                 }))
 
     /// 強制compactionの候補を選ぶ（VACUUM用）。
-    /// 閾値に関係なく、最下位（L6）より上のレベルに予約されていないファイルがあれば
-    /// 最も上のレベルを選び、次のレベルへ併合する。
-    let chooseForceJob (options: CompactionOptions) (version: Version) (isReserved: FileNumber -> bool) =
+    /// 閾値に関係なく、選べるファイルがある最も上のレベルを選ぶ。
+    /// 最下位（L6）しか残っていない場合はL6を自己compactionし、
+    /// 古い版とtombstoneを回収する。
+    /// `isReserved` はレベルとファイル番号を受け取り、選んではいけないファイルを表す
+    /// （VACUUMは同じ実行で作った最下位の出力を飛ばす）。
+    let chooseForceJob (options: CompactionOptions) (version: Version) (isReserved: int -> FileNumber -> bool) =
         let available =
             { version with
                 Files =
                     version.Files
-                    |> Array.map (fun files -> files |> Array.filter (fun f -> not (isReserved f.FileNumber)))
+                    |> Array.mapi (fun level files ->
+                        files |> Array.filter (fun f -> not (isReserved level f.FileNumber)))
             }
 
-        [ 0 .. Levels.Max - 1 ]
+        [ 0 .. Levels.Max ]
         |> List.tryFind (fun level -> not (Array.isEmpty available.Files.[level]))
         |> Option.bind (fun level ->
             selectInputs available level options.MaxInputFiles
@@ -245,11 +249,13 @@ module internal CompactionPolicy =
             |> Option.map (fun (inputs, nextFiles) ->
                 {
                     Level = level
-                    OutputLevel = level + 1
+                    OutputLevel = min (level + 1) Levels.Max
                     Inputs = inputs @ nextFiles
                 }))
 
-    /// 強制compactionの対象ファイルがあるか（VACUUM用。予約済みかどうかは見ない）。
-    let hasForceJob (version: Version) =
-        [ 0 .. Levels.Max - 1 ]
-        |> List.exists (fun level -> not (Array.isEmpty version.Files.[level]))
+    /// 強制compactionの対象ファイルがあるか（VACUUM用）。
+    /// 予約済みかどうかは見ない（worker実行中に即終わらないため）。
+    /// `skip` は同じVACUUM実行で作った最下位の出力を除くための判定である。
+    let hasForceJob (version: Version) (skip: int -> FileNumber -> bool) =
+        [ 0 .. Levels.Max ]
+        |> List.exists (fun level -> version.Files.[level] |> Array.exists (fun f -> not (skip level f.FileNumber)))

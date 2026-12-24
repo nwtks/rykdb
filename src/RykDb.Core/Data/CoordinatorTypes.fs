@@ -91,4 +91,6 @@ type internal CycleContext =
         TryReserveInputs: FileMetaData list -> bool
         /// 入力ファイルの予約を解放する。
         ReleaseReserved: FileMetaData list -> unit
+        /// 運用観測（background flush / compactionのメトリクスとログ）。
+        Observability: Observability
     }

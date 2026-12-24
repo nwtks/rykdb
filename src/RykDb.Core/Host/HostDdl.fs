@@ -6,6 +6,26 @@
 namespace RykDb.Core
 
 module internal HostDdl =
+    /// DDL / ANALYZEの実行結果を観測へ記録する。
+    let private observeStatement<'T>
+        (runtime: HostRuntime)
+        (kind: OperationKind)
+        (successMessage: string)
+        (failureMessage: string)
+        (elapsedMs: float)
+        (result: Result<'T, DbError>)
+        =
+        match result with
+        | Ok _ ->
+            Observability.recordDuration kind elapsedMs
+            Observability.info kind successMessage [ ("elapsedMs", box elapsedMs) ] runtime.Observability
+        | Error e ->
+            Observability.error
+                kind
+                failureMessage
+                [ "code", box e.Code; "message", box e.Message ]
+                runtime.Observability
+
     /// 読み取りsnapshot上で統計を収集し、leaseを必ず解放する。
     let private collectStatsOnSnapshot
         (table: string option)
@@ -33,45 +53,96 @@ module internal HostDdl =
             HostRuntime.publish next.Committed runtime
             ret (next.Committed, (next.Txn, result))
 
+    /// StateGate内でDDL待機の次のステップを判定する（必要なら待機する）。
+    let private ddlWaitStepOf (runtime: HostRuntime) (deadline: int64 option) =
+        lock runtime.StateGate (fun () ->
+            match runtime.Lifecycle with
+            | HostLifecycle.Closed _ -> DdlWaitStep.Closed
+            | HostLifecycle.Running current ->
+                let current = HostRuntime.reclaimAbandoned current runtime
+
+                if Map.isEmpty current.Manager.Active then
+                    DdlWaitStep.Done
+                else
+                    let expired =
+                        match deadline with
+                        | Some d -> System.Diagnostics.Stopwatch.GetTimestamp() >= d
+                        | None -> false
+
+                    if expired then
+                        DdlWaitStep.Timeout
+                    else
+                        let waitMs =
+                            match deadline with
+                            | None -> 50
+                            | Some d ->
+                                let remaining = d - System.Diagnostics.Stopwatch.GetTimestamp()
+                                let ms = remaining * 1000L / System.Diagnostics.Stopwatch.Frequency
+                                int (max 1L (min 50L ms))
+
+                        System.Threading.Monitor.Wait(runtime.StateGate, waitMs) |> ignore
+                        DdlWaitStep.Wait)
+
     [<TailCall>]
     let rec private awaitDrainDdl (runtime: HostRuntime) (limits: ResultLimits) (deadline: int64 option) =
         if limits.Cancel.IsCancellationRequested then
             DbError.create ErrorKind.Cancelled "DDLの待機がキャンセルされました" |> err
         else
-            let step =
-                lock runtime.StateGate (fun () ->
-                    match runtime.Lifecycle with
-                    | HostLifecycle.Closed _ -> DdlWaitStep.Closed
-                    | HostLifecycle.Running current ->
-                        let current = HostRuntime.reclaimAbandoned current runtime
-
-                        if Map.isEmpty current.Manager.Active then
-                            DdlWaitStep.Done
-                        else
-                            let expired =
-                                match deadline with
-                                | Some d -> System.Diagnostics.Stopwatch.GetTimestamp() >= d
-                                | None -> false
-
-                            if expired then
-                                DdlWaitStep.Timeout
-                            else
-                                let waitMs =
-                                    match deadline with
-                                    | None -> 50
-                                    | Some d ->
-                                        let remaining = d - System.Diagnostics.Stopwatch.GetTimestamp()
-                                        let ms = remaining * 1000L / System.Diagnostics.Stopwatch.Frequency
-                                        int (max 1L (min 50L ms))
-
-                                System.Threading.Monitor.Wait(runtime.StateGate, waitMs) |> ignore
-                                DdlWaitStep.Wait)
+            let step = ddlWaitStepOf runtime deadline
 
             match step with
             | DdlWaitStep.Done -> ret ()
             | DdlWaitStep.Closed -> HostRuntime.closedError () |> err
             | DdlWaitStep.Timeout -> HostRuntime.timeoutError () |> err
             | DdlWaitStep.Wait -> awaitDrainDdl runtime limits deadline
+
+    /// StateGate内でDDLの受け入れを判定し、受け入れた場合はDdlPendingを立てる。
+    let private admitDdl (runtime: HostRuntime) (timeoutMs: int64) =
+        lock runtime.StateGate (fun () ->
+            match runtime.Lifecycle with
+            | HostLifecycle.Closed _ -> HostRuntime.closedError () |> err
+            | HostLifecycle.Running current ->
+                let current = HostRuntime.reclaimAbandoned current runtime
+
+                if not (Map.isEmpty current.Manager.Active) && timeoutMs = 0L then
+                    HostRuntime.busyError () |> err
+                else
+                    let willWait = not (Map.isEmpty current.Manager.Active)
+                    runtime.DdlPending <- true
+                    ret willWait)
+
+    /// 受け入れ済みのDDLをdrainしてから実行する（必ずDdlPendingを下ろす）。
+    let private runAdmittedDdl
+        (local: TxnState)
+        (limits: ResultLimits)
+        (stmt: Statement)
+        (timeoutMs: int64)
+        (willWait: bool)
+        (runtime: HostRuntime)
+        =
+        try
+            if willWait then
+                System.Threading.Interlocked.Increment(&runtime.DdlWaitCount) |> ignore
+
+            let deadline =
+                if timeoutMs > 0L then
+                    Some(
+                        System.Diagnostics.Stopwatch.GetTimestamp()
+                        + timeoutMs * (System.Diagnostics.Stopwatch.Frequency / 1000L)
+                    )
+                else
+                    None
+
+            awaitDrainDdl runtime limits deadline
+            >>= fun () ->
+                HostRuntime.serialized
+                    (fun current -> HostRuntime.executeStatementResultOf local limits stmt current runtime)
+                    runtime
+                >>= HostRuntime.failOnDurability
+        finally
+            lock runtime.StateGate (fun () ->
+                runtime.DdlPending <- false
+                System.Threading.Monitor.PulseAll runtime.StateGate)
 
     /// DDLを待機バリア付きで実行する。
     /// <remarks>
@@ -90,48 +161,33 @@ module internal HostDdl =
         (runtime: HostRuntime)
         =
         HostRuntime.waitForWritePressure runtime
+        let started = System.Diagnostics.Stopwatch.StartNew()
 
-        lock runtime.DdlGate (fun () ->
-            let admitted =
-                lock runtime.StateGate (fun () ->
-                    match runtime.Lifecycle with
-                    | HostLifecycle.Closed _ -> Error(HostRuntime.closedError ())
-                    | HostLifecycle.Running current ->
-                        let current = HostRuntime.reclaimAbandoned current runtime
+        let result =
+            lock runtime.DdlGate (fun () ->
+                match admitDdl runtime timeoutMs with
+                | Ok willWait -> runAdmittedDdl local limits stmt timeoutMs willWait runtime
+                | Error e -> err e)
 
-                        if not (Map.isEmpty current.Manager.Active) && timeoutMs = 0L then
-                            Error(HostRuntime.busyError ())
-                        else
-                            let willWait = not (Map.isEmpty current.Manager.Active)
-                            runtime.DdlPending <- true
-                            Ok willWait)
+        observeStatement runtime OperationKind.Ddl "DDLを実行しました" "DDLに失敗しました" started.Elapsed.TotalMilliseconds result
+        result
 
-            match admitted with
-            | Ok willWait ->
-                try
-                    if willWait then
-                        System.Threading.Interlocked.Increment(&runtime.DdlWaitCount) |> ignore
-
-                    let deadline =
-                        if timeoutMs > 0L then
-                            Some(
-                                System.Diagnostics.Stopwatch.GetTimestamp()
-                                + timeoutMs * (System.Diagnostics.Stopwatch.Frequency / 1000L)
-                            )
-                        else
-                            None
-
-                    awaitDrainDdl runtime limits deadline
-                    >>= fun () ->
-                        HostRuntime.serialized
-                            (fun current -> HostRuntime.executeStatementResultOf local limits stmt current runtime)
-                            runtime
-                        >>= HostRuntime.failOnDurability
-                finally
-                    lock runtime.StateGate (fun () ->
-                        runtime.DdlPending <- false
-                        System.Threading.Monitor.PulseAll runtime.StateGate)
-            | Error e -> err e)
+    /// 読み取りsnapshot上で統計を収集し、最新カタログへ適用する。
+    let private analyzeOnSnapshot
+        (local: TxnState)
+        (limits: ResultLimits)
+        (table: string option)
+        (sample: int option)
+        (runtime: HostRuntime)
+        =
+        HostSnapshot.acquire None runtime
+        >>= fun (readState, _, lease) ->
+            collectStatsOnSnapshot table sample limits readState lease
+            >>= fun stats ->
+                AnalyzeResult.rows stats
+                >>= fun result ->
+                    HostRuntime.serialized (applyStatsResult runtime readState local stats result) runtime
+                    >>= HostRuntime.failOnDurability
 
     /// ANALYZEを二相で実行する。
     /// <remarks>
@@ -147,14 +203,19 @@ module internal HostDdl =
         (sample: int option)
         (runtime: HostRuntime)
         =
-        match local.Active with
-        | Some _ -> DbError.internalError "transaction中のANALYZEはEngineが拒否します" |> err
-        | None ->
-            HostSnapshot.acquire None runtime
-            >>= fun (readState, _, lease) ->
-                collectStatsOnSnapshot table sample limits readState lease
-                >>= fun stats ->
-                    AnalyzeResult.rows stats
-                    >>= fun result ->
-                        HostRuntime.serialized (applyStatsResult runtime readState local stats result) runtime
-                        >>= HostRuntime.failOnDurability
+        let started = System.Diagnostics.Stopwatch.StartNew()
+
+        let result =
+            match local.Active with
+            | Some _ -> DbError.internalError "transaction中のANALYZEはEngineが拒否します" |> err
+            | None -> analyzeOnSnapshot local limits table sample runtime
+
+        observeStatement
+            runtime
+            OperationKind.Analyze
+            "ANALYZEを実行しました"
+            "ANALYZEに失敗しました"
+            started.Elapsed.TotalMilliseconds
+            result
+
+        result

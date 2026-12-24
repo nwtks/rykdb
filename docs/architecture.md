@@ -329,7 +329,7 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 | `HostDdl`                                                             | DDLの待機バリア・実行とANALYZEの二相実行                                      |
 | `HostMaintenance`                                                     | flush・backup・closeとWAL同期・transaction中断・回復                          |
 | `DatabaseHost`                                                        | クラス殻と公開メンバの委譲、開くための静的関数                                |
-| `SessionOptions`（`.fsi`） / `RowReader`（`.fsi`）                    | 接続設定と結果リーダー（公開型）                                              |
+| `SessionOptions` / `SessionConfig` / `RowReader`                      | 接続設定、設定ファイル・環境変数の読み込み、結果リーダー（公開型）            |
 | `SessionTypes` / `SessionHelpers` / `SessionExec` / `SessionServices` | 接続の実行状態、純粋ヘルパー、実行ループ、診断・flush・verify                 |
 | `Session`（`.fsi`） / `SessionPool`                                   | 公開エントリポイント（クラス殻と委譲）、接続プール                            |
 
@@ -2196,9 +2196,12 @@ slowdownの待機はcommit/DDLが`WriteGate`を取る前に行い、stopの拒�
 各workerは候補の入力ファイル番号を`ConcurrentDictionary`で予約し、予約済みを除いたVersionからジョブを選ぶ。
 予約は単一workerでも行う（SQLの`VACUUM`と入力を共有しないため）。
 `VACUUM`（§10.8）は`HostMaintenance.vacuum`がflushした後、`VersionCoordinator.Vacuum`で
-`CompactionPolicy.chooseForceJob`（閾値に関係なく最下位より上のレベルを選ぶ）を繰り返し適用し、
+`CompactionPolicy.chooseForceJob`（閾値に関係なく上のレベルから選び、L6だけ残ればL6の自己compaction）を繰り返し適用し、
 `installGate`と予約をworkerと共有する。
-予約競合時は1ミリ秒おきに最大5秒待って再試行する。
+同じVACUUM実行で作った最下位の出力は選び直さない（他のファイルを順に処理する）。
+予約競合と並行installによるスキップは1ミリ秒おきに最大5秒待って再試行する。
+installに失敗した場合（MANIFEST失敗）は`VACUUM`がエラーを返す。
+VACUUMは`WriteGate`を保持して他の接続の書き込みをブロックする。
 installは`installGate`下で、削除対象を除く同レベルの既存ファイルと出力のキー範囲が重ならないことも検査し、
 重なる場合はinstallをスキップして出力を削除する（L1以降の非重複不変条件を守る）。
 
@@ -2382,6 +2385,9 @@ CLI、TCPサーバ、ライブラリはすべて`Session`または`SessionPool`�
 - `Diagnostics()`は書き込みtransaction数・snapshotの古さ・競合履歴・範囲競合検査の走査キー数・再取得/commit/競合/DDL待機の回数を返す。
 - `DiagnosticsSnapshot()`は両診断を1つの取得時刻でまとめたもの（進行中読み取り数・ディスク使用量・直近のflush/compaction成功時刻を含む）。
 - `SessionOptions.Observability`で運用観測を設定する（`Meter`名`RykDb`への記録と構造化ログコールバック。既定はログなし）。
+  commit / commit_conflict / flush / compaction / backup / verify / ddl / analyze を記録し、
+  backgroundのflush・compactionもworkerから記録する。
+  構造化ログのコールバックは`CommitGate`・`ManagerGate`の外で呼ぶ。
 - `Verify()`は現行Versionの全SSTableの全データブロックを検証する（読み取り専用・修復なし。§8.8）。
 - `BackupTo()`は確定済みVersionのSSTableをコピーしてオンラインバックアップを作る（§8.8）。
 - `Backup.restoreFrom()`はバックアップを一時ディレクトリで検証してからリストアする（§8.8）。

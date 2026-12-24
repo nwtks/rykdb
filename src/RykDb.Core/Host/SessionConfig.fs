@@ -199,22 +199,25 @@ module SessionConfig =
         | _ -> sprintf "不明な設定キーです: %s" key |> DbError.name |> err
 
     /// JSONの値1つを文字列へ直す（数値は生テキスト、真偽は true/false、配列はカンマ区切り）。
-    let private jsonValueText (e: System.Text.Json.JsonElement) =
+    let private jsonValueText (key: string) (e: System.Text.Json.JsonElement) =
         match e.ValueKind with
-        | System.Text.Json.JsonValueKind.Number -> Some(e.GetRawText())
-        | System.Text.Json.JsonValueKind.String -> Some(e.GetString())
-        | System.Text.Json.JsonValueKind.True -> Some "true"
-        | System.Text.Json.JsonValueKind.False -> Some "false"
+        | System.Text.Json.JsonValueKind.Number -> ret (Some(e.GetRawText()))
+        | System.Text.Json.JsonValueKind.String -> ret (Some(e.GetString()))
+        | System.Text.Json.JsonValueKind.True -> ret (Some "true")
+        | System.Text.Json.JsonValueKind.False -> ret (Some "false")
         | System.Text.Json.JsonValueKind.Array ->
             e.EnumerateArray()
-            |> Seq.map (fun x ->
-                if x.ValueKind = System.Text.Json.JsonValueKind.Number then
-                    x.GetRawText()
-                else
-                    x.GetString())
-            |> String.concat ","
-            |> Some
-        | _ -> None
+            |> Seq.fold
+                (fun acc x ->
+                    acc
+                    >>= fun parts ->
+                        match x.ValueKind with
+                        | System.Text.Json.JsonValueKind.Number -> ret (x.GetRawText() :: parts)
+                        | System.Text.Json.JsonValueKind.String -> ret (x.GetString() :: parts)
+                        | _ -> sprintf "設定 %s の配列要素は数値または文字列でなければなりません" key |> DbError.typeError |> err)
+                (ret [])
+            |> Result.map (fun parts -> Some(System.String.Join(",", List.rev parts)))
+        | _ -> ret None
 
     /// 設定ファイルのJSONテキストを (キー, 値) の列へ解析する（未知キーはエラー）。
     let private parseConfigJson (text: string) =
@@ -224,22 +227,27 @@ module SessionConfig =
             if doc.RootElement.ValueKind <> System.Text.Json.JsonValueKind.Object then
                 DbError.typeError "設定ファイルはJSONオブジェクトでなければなりません" |> err
             else
-                let entries =
-                    doc.RootElement.EnumerateObject()
-                    |> Seq.map (fun p -> p.Name, jsonValueText p.Value)
-                    |> Seq.toList
+                doc.RootElement.EnumerateObject()
+                |> Seq.fold
+                    (fun acc p ->
+                        acc
+                        >>= fun entries ->
+                            jsonValueText p.Name p.Value
+                            |> Result.map (fun value -> (p.Name, value) :: entries))
+                    (ret [])
+                |> Result.map List.rev
+                >>= fun entries ->
+                    let unknown =
+                        entries
+                        |> List.map fst
+                        |> List.filter (fun k -> not (List.contains k knownKeys))
 
-                let unknown =
-                    entries
-                    |> List.map fst
-                    |> List.filter (fun k -> not (List.contains k knownKeys))
-
-                if not (List.isEmpty unknown) then
-                    sprintf "不明な設定キーです: %s" (System.String.Join(", ", unknown))
-                    |> DbError.name
-                    |> err
-                else
-                    ret entries
+                    if not (List.isEmpty unknown) then
+                        sprintf "不明な設定キーです: %s" (System.String.Join(", ", unknown))
+                        |> DbError.name
+                        |> err
+                    else
+                        ret entries
         with :? System.Text.Json.JsonException as e ->
             sprintf "設定ファイルのJSONが不正です: %s" e.Message
             |> DbError.create ErrorKind.TypeError

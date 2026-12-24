@@ -551,8 +551,14 @@ workerが入力を予約している間に「候補なし」と判定されてVA
 完了判定は予約を見ない`CompactionPolicy.hasForceJob`で行い、
 予約できなかった回は`Busy`として1ミリ秒おきに最大5秒再試行する。
 `compactOnceOf`も単一workerで予約する（VACUUMと入力を共有しないため）。
+L6の自己compactionでは、同じVACUUM実行で作った出力を選び直すと同じファイルを繰り返すため、
+完了判定と選択の両方で最下位の出力だけを除く（`producedSkip`）。
+installがスキップされた場合は並行workerとの競合として再試行し、MANIFEST適用に失敗した場合はVACUUMがエラーを返す。
+VACUUMは公開状態の古いGC境界に引きずられないよう、登録済みの最古snapshotから境界を計算し直す（`vacuumActiveSnapshot`）。
 
-回帰: `OpsSqlTests.VACUUMは全レベルを最下位へ寄せ、削除済みの版を回収する`。
+回帰: `OpsSqlTests.VACUUMは全レベルを最下位へ寄せ、削除済みの版を回収する` /
+`OpsSqlTests.VACUUMは最下位レベルの古い版とtombstoneも回収する` /
+`VersionCoordinator: VACUUMはinstallできなければエラーを返す（ストレージ非依存）`。
 
 ## 5. MVCC・transaction
 

@@ -167,6 +167,8 @@ type internal StorageEngineOpenOptions =
         MaxFrozenBytes: int64
         /// 並列compactionのworker数（1で単一worker）。
         CompactionWorkers: int
+        /// 運用観測（background flush / compactionのメトリクスとログ）。
+        Observability: Observability
         /// テスト用: 復旧のチェックポイントで呼ばれる（Noneなら何もしない）。
         RecoveryHook: (string -> unit) option
     }
@@ -190,6 +192,7 @@ module internal StorageEngineOpenOptions =
             MaxFrozenCount = 8
             MaxFrozenBytes = 256L * 1024L * 1024L
             CompactionWorkers = 1
+            Observability = Observability.Default
             RecoveryHook = None
         }
 

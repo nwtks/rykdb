@@ -68,6 +68,7 @@ type private FakeCoordinatorStorage =
         DeletedOutputs: ResizeArray<FileNumber>
         DeletedFiles: ResizeArray<FileNumber>
         mutable DeleteSucceeds: bool
+        mutable ForceJobAvailable: bool
     }
 
 let private emptyCompactionResult =
@@ -87,6 +88,7 @@ let private fakeStorageState () =
         DeletedOutputs = ResizeArray()
         DeletedFiles = ResizeArray()
         DeleteSucceeds = true
+        ForceJobAvailable = false
     }
 
 let private fakeStorage (state: FakeCoordinatorStorage) : CoordinatorStorage =
@@ -103,7 +105,7 @@ let private fakeStorage (state: FakeCoordinatorStorage) : CoordinatorStorage =
         Compact = fun _ _ _ _ -> state.CompactResult
         CompactReserved = fun _ _ _ _ _ _ _ -> state.CompactResult
         CompactForce = fun _ _ _ _ _ _ _ -> state.CompactResult
-        HasForceJob = fun _ -> false
+        HasForceJob = fun _ _ -> state.ForceJobAvailable
         DeleteOutputs = fun files -> files |> List.iter (fun f -> state.DeletedOutputs.Add f.FileNumber)
         DeleteFile =
             fun fileNumber ->
@@ -1287,7 +1289,7 @@ let ``VersionCoordinator: compaction失敗は周期的にbackoffして再試行�
                     else
                         Ok emptyCompactionResult
             CompactForce = fun _ _ _ _ _ _ _ -> Ok emptyCompactionResult
-            HasForceJob = fun _ -> false
+            HasForceJob = fun _ _ -> false
             DeleteOutputs = fun _ -> ()
             DeleteFile = fun _ -> true
         }
@@ -1440,7 +1442,7 @@ let ``VersionCoordinator: CompactionWorkers=2は独立入力を並列にcompacti
             OpenManifest = fun () -> Ok(version, 1L<manifestNo>)
             Compact = fun _ _ _ _ -> Ok emptyCompactionResult
             CompactForce = fun _ _ _ _ _ _ _ -> Ok emptyCompactionResult
-            HasForceJob = fun _ -> false
+            HasForceJob = fun _ _ -> false
             CompactReserved =
                 fun v _ _ _ isReserved tryReserve _ ->
                     match v.Files.[0] |> Array.tryFind (fun f -> not (isReserved f.FileNumber)) with
@@ -1489,3 +1491,80 @@ let ``VersionCoordinator: CompactionWorkers=2は独立入力を並列にcompacti
         Assert.Equal(2, v.Files.[1].Length)
     finally
         host.Shutdown()
+
+[<Fact>]
+let ``VersionCoordinator: VACUUMはinstallできなければエラーを返す（ストレージ非依存）`` () =
+    let removed = fmd 1L 6 1 1
+    let added = fmd 10L 6 1 2
+    let state = fakeStorageState ()
+    state.ForceJobAvailable <- true
+
+    state.CompactResult <-
+        Ok
+            { emptyCompactionResult with
+                Added = [ added ]
+                Removed = [ removed ]
+            }
+
+    state.ManifestResult <- ManifestApplyResult.NotApplied(DbError.create ErrorKind.IoError "injected")
+    let host = coordinatorWith [ removed ] (fakeStorage state)
+
+    match host.Vacuum() with
+    | Error e -> Assert.Equal(ErrorKind.IoError, e.Kind)
+    | Ok() -> Assert.Fail "VACUUMはinstall失敗をエラーにするはず"
+
+    Assert.True host.LastCompactionError.IsSome
+
+[<Fact>]
+let ``VersionCoordinator: background flushとcompactionを観測へ記録する（ストレージ非依存）`` () =
+    let flushEntries = ResizeArray<LogEntry>()
+    let batch = { Id = 1L; Mem = Memtable.Empty }
+    let meta = fmd 10L 0 1 2
+    let flushState = fakeStorageState ()
+    flushState.ManifestResult <- ManifestApplyResult.Applied(Version.Empty, 2L<manifestNo>)
+    let ops = { WriteFrozen = fun _ _ -> ret meta }
+    let published = PublishedState.initial Version.Empty 1L<manifestNo>
+
+    let flushHost =
+        new VersionCoordinator(
+            { published with Frozen = [ batch ] },
+            (fun () -> None),
+            fakeStorage flushState,
+            frozenFlush = ops,
+            observability =
+                {
+                    OnLog = Some(fun e -> flushEntries.Add e)
+                }
+        )
+
+    flushHost.RunCycleOnce()
+    Assert.Contains(flushEntries, fun e -> e.Operation = "flush" && e.Level = "info")
+
+    let compactionEntries = ResizeArray<LogEntry>()
+    let removed = fmd 1L 0 1 1
+    let added = fmd 10L 1 1 2
+    let state = fakeStorageState ()
+
+    state.CompactResult <-
+        Ok
+            { emptyCompactionResult with
+                Added = [ added ]
+                Removed = [ removed ]
+            }
+
+    state.ManifestResult <- ManifestApplyResult.Applied(Version.Empty, 2L<manifestNo>)
+    let version = Version.addFile removed Version.Empty
+
+    let compactionHost =
+        new VersionCoordinator(
+            PublishedState.initial version 1L<manifestNo>,
+            (fun () -> None),
+            fakeStorage state,
+            observability =
+                {
+                    OnLog = Some(fun e -> compactionEntries.Add e)
+                }
+        )
+
+    compactionHost.RunCycleOnce()
+    Assert.Contains(compactionEntries, fun e -> e.Operation = "compaction" && e.Level = "info")

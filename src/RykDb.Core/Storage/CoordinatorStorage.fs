@@ -28,17 +28,18 @@ type internal CoordinatorStorage =
                 -> Result<CompactionResult, DbError>
         /// 閾値に関係なく強制compactionを1回実行する（VACUUM用）。
         /// 入力を予約できたときだけ実行する。
+        /// 引数の述語はレベルとファイル番号を受け取り、選んではいけないファイルを表す。
         CompactForce:
             Version
                 -> uint64
                 -> (unit -> FileNumber)
                 -> (unit -> bool)
-                -> (FileNumber -> bool)
+                -> (int -> FileNumber -> bool)
                 -> (FileMetaData list -> bool)
                 -> (FileMetaData list -> unit)
                 -> Result<CompactionResult, DbError>
         /// 強制compactionの対象ファイルがあるか（VACUUM用。予約は見ない）。
-        HasForceJob: Version -> bool
+        HasForceJob: Version -> (int -> FileNumber -> bool) -> bool
         /// 採用しなかった出力ファイルを削除する（失敗は無視する）。
         DeleteOutputs: FileMetaData list -> unit
         /// 不要になった入力ファイルを1つ削除する。削除できたらtrue。
@@ -124,6 +125,7 @@ module internal CoordinatorStorage =
             releaseReserved
 
     /// 予約済み入力を除いてcompactionを1回実行する（VACUUM用・強制）。
+    /// `isReserved` はレベルとファイル番号を受け取る。
     let private compactForce
         (dir: string)
         (engine: StorageEngine)
@@ -132,7 +134,7 @@ module internal CoordinatorStorage =
         (activeSnapshot: uint64)
         (allocateFileNumber: unit -> FileNumber)
         (shouldStop: unit -> bool)
-        (isReserved: FileNumber -> bool)
+        (isReserved: int -> FileNumber -> bool)
         (tryReserve: FileMetaData list -> bool)
         (releaseReserved: FileMetaData list -> unit)
         =

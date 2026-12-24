@@ -47,6 +47,13 @@ let ``SessionConfig.fromFile: 型が不正な値はエラー`` () =
         | Ok _ -> Assert.Fail "不正な値はエラーになるはず")
 
 [<Fact>]
+let ``SessionConfig.fromFile: 配列要素の型が不正ならエラー`` () =
+    withConfigFile "cfg-bad-array" """{"maxLevelBytes": [true]}""" (fun path ->
+        match SessionConfig.fromFile SessionOptions.Default path with
+        | Error e -> Assert.Equal(ErrorKind.TypeError, e.Kind)
+        | Ok _ -> Assert.Fail "配列要素の型が不正ならエラーになるはず")
+
+[<Fact>]
 let ``SessionConfig.fromFile: 存在しないファイルはエラー`` () =
     withDir "cfg-missing" (fun dir ->
         let path = System.IO.Path.Combine(dir, "nope.json")

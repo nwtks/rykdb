@@ -95,6 +95,44 @@ let ``VACUUMは全レベルを最下位へ寄せ、削除済みの版を回収�
             session.Close() |> ignore)
 
 [<Fact>]
+let ``VACUUMは最下位レベルの古い版とtombstoneも回収する`` () =
+    withDir "ops-vacuum-l6" (fun dir ->
+        let pool = ok (SessionPool.OpenWith dir)
+        let db = ok (pool.CreateSession())
+        let reader = ok (pool.CreateSession())
+
+        try
+            ok (db.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
+
+            ok (db.Execute "INSERT INTO t VALUES (1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')")
+            |> ignore
+
+            ok (db.Execute "CHECKPOINT") |> ignore
+            ok (db.Execute "VACUUM") |> ignore
+
+            // リーダーのsnapshotが古い間に削除すると、最下位レベルに旧値とtombstoneが残る。
+            ok (reader.Execute "BEGIN READ ONLY") |> ignore
+            ok (db.Execute "DELETE FROM t WHERE id = 1") |> ignore
+            ok (db.Execute "CHECKPOINT") |> ignore
+            ok (db.Execute "VACUUM") |> ignore
+            let before = db.StorageDiagnostics()
+            let bottom = before.LevelFiles.Length - 1
+            Assert.True(before.LevelFiles.[bottom] >= 1, "最下位レベルにファイルがありません")
+            let bytesBefore = before.LevelBytes.[bottom]
+
+            // リーダーが終了した後は、最下位レベルの自己compactionで旧値とtombstoneを回収する。
+            ok (reader.Execute "ROLLBACK") |> ignore
+            ok (db.Execute "VACUUM") |> ignore
+            let after = db.StorageDiagnostics()
+            Assert.True(after.LevelBytes.[bottom] < bytesBefore, "最下位レベルの不要な版が回収されていません")
+            let count = ok (db.Execute "SELECT COUNT(*) FROM t")
+            Assert.Equal<int64>(0L, asInt count.Rows.[0].[0])
+        finally
+            db.Close() |> ignore
+            reader.Close() |> ignore
+            pool.Close() |> ignore)
+
+[<Fact>]
 let ``SHOW STATUSは診断値のnameとvalueを返す`` () =
     withDir "ops-show-status" (fun dir ->
         let session = ok (Session.OpenWith(dir, SessionOptions.Default))

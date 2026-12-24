@@ -6,6 +6,36 @@
 namespace RykDb.Core
 
 module internal HostCommit =
+    /// commitバッチの観測イベント（ロックの外で記録する）。
+    type private CommitObservations =
+        {
+            Committed: int64
+            Conflicts: DbError list
+        }
+
+    let private noObservations = { Committed = 0L; Conflicts = [] }
+
+    /// commitバッチの観測を記録する（CommitGate / ManagerGate の外で呼ぶ）。
+    let private emitCommitObservations (runtime: HostRuntime) (observations: CommitObservations) =
+        if observations.Committed > 0L then
+            Observability.recordCount OperationKind.Commit observations.Committed
+
+            Observability.info
+                OperationKind.Commit
+                "commitを適用しました"
+                [ ("count", box observations.Committed) ]
+                runtime.Observability
+
+        if not (List.isEmpty observations.Conflicts) then
+            Observability.recordCount OperationKind.CommitConflict (int64 observations.Conflicts.Length)
+
+            for e in observations.Conflicts do
+                Observability.warn
+                    OperationKind.CommitConflict
+                    "commitが競合でrollbackされました"
+                    [ "code", box e.Code; "message", box e.Message ]
+                    runtime.Observability
+
     /// transactionとsnapshot登録を作る（読み取り専用はActiveに入れない）。
     let private beginTransaction (root: string) (readOnly: bool) (isolation: IsolationLevel) (current: Committed) =
         let begun =
@@ -118,7 +148,7 @@ module internal HostCommit =
             RowStore.prepareCommitToStore runtime.Root execState.Registration current.Manager txn current.Store
             |> Result.map (fun (manager, commitSeq, batches, snapshot) ->
                 manager, catalog, commitSeq, batches, snapshot)
-        | None -> err (DbError.internalError "コミットするtransactionがありません")
+        | None -> DbError.internalError "コミットするtransactionがありません" |> err
 
     [<TailCall>]
     let rec private planCommitRequests (runtime: HostRuntime) (plan: CommitBatchPlan) (requests: CommitRequest list) =
@@ -231,30 +261,12 @@ module internal HostCommit =
 
             recordCommitBatchSize runtime (int64 plans.Length)
 
-            for _ in plans do
-                Observability.record OperationKind.Commit
-
-            Observability.info
-                OperationKind.Commit
-                "commitを適用しました"
-                [ ("count", box (int64 plans.Length)) ]
-                runtime.Observability
-
         countConflictRollbacks runtime rolledBack
-
-        for _, e in rolledBack do
-            Observability.record OperationKind.CommitConflict
-
-            Observability.warn
-                OperationKind.CommitConflict
-                "commitが競合でrollbackされました"
-                [ "code", box e.Code; "message", box e.Message ]
-                runtime.Observability
 
         for prepared in plans do
             completeCommitRequest
                 prepared.Request
-                (Ok
+                (ret
                     {
                         Outcome = CommitOutcome.Committed TxnState.None
                         Result = StatementResult.Empty
@@ -264,7 +276,7 @@ module internal HostCommit =
         for request, e in rolledBack do
             completeCommitRequest
                 request
-                (Ok
+                (ret
                     {
                         Outcome = CommitOutcome.RolledBack(TxnState.None, e)
                         Result = StatementResult.Empty
@@ -272,7 +284,12 @@ module internal HostCommit =
                     })
 
         for request, e in failed do
-            completeCommitRequest request (Error e)
+            completeCommitRequest request (err e)
+
+        {
+            Committed = int64 plans.Length
+            Conflicts = rolledBack |> List.map snd
+        }
 
     /// バッファ上限超過で書き込みに失敗したときの後始末と要求完了。
     let private finishCommitBatchCapacityFailed
@@ -305,7 +322,7 @@ module internal HostCommit =
         for prepared in plans do
             completeCommitRequest
                 prepared.Request
-                (Ok
+                (ret
                     {
                         Outcome = CommitOutcome.RolledBack(TxnState.None, e)
                         Result = StatementResult.Empty
@@ -315,7 +332,7 @@ module internal HostCommit =
         for request, rollbackError in rolledBack do
             completeCommitRequest
                 request
-                (Ok
+                (ret
                     {
                         Outcome = CommitOutcome.RolledBack(TxnState.None, rollbackError)
                         Result = StatementResult.Empty
@@ -323,7 +340,12 @@ module internal HostCommit =
                     })
 
         for request, requestError in failed do
-            completeCommitRequest request (Error requestError)
+            completeCommitRequest request (err requestError)
+
+        {
+            Committed = 0L
+            Conflicts = rolledBack |> List.map snd
+        }
 
     /// その他の書き込み失敗時の後始末と要求完了。
     let private finishCommitBatchFailed
@@ -349,7 +371,7 @@ module internal HostCommit =
         for request, rollbackError in rolledBack do
             completeCommitRequest
                 request
-                (Ok
+                (ret
                     {
                         Outcome = CommitOutcome.RolledBack(TxnState.None, rollbackError)
                         Result = StatementResult.Empty
@@ -357,10 +379,15 @@ module internal HostCommit =
                     })
 
         for prepared in plans do
-            completeCommitRequest prepared.Request (Error e)
+            completeCommitRequest prepared.Request (err e)
 
         for request, requestError in failed do
-            completeCommitRequest request (Error requestError)
+            completeCommitRequest request (err requestError)
+
+        {
+            Committed = 0L
+            Conflicts = rolledBack |> List.map snd
+        }
 
     let private processCommitBatch (runtime: HostRuntime) (batch: CommitRequest list) =
         lock runtime.CommitGate (fun () ->
@@ -370,7 +397,9 @@ module internal HostCommit =
                     let e = HostRuntime.closedError ()
 
                     for request in batch do
-                        completeCommitRequest request (Error e)
+                        completeCommitRequest request (err e)
+
+                    noObservations
                 | HostLifecycle.Running current ->
                     let current = HostRuntime.reclaimAbandoned current runtime
                     let store, lease = RowStore.acquireSnapshot current.Store
@@ -387,13 +416,24 @@ module internal HostCommit =
                         lease.Dispose()))
 
     let private safeProcessCommitBatch (runtime: HostRuntime) (batch: CommitRequest list) =
-        try
-            processCommitBatch runtime batch
-        with e ->
-            let error = DbError.internalError (sprintf "commit処理で例外が発生しました: %s" e.Message)
+        let observations =
+            try
+                processCommitBatch runtime batch
+            with e ->
+                let error = sprintf "commit処理で例外が発生しました: %s" e.Message |> DbError.internalError
 
-            for request in batch do
-                completeCommitRequest request (Error error)
+                for request in batch do
+                    completeCommitRequest request (err error)
+
+                Observability.error
+                    OperationKind.Commit
+                    "commit処理で例外が発生しました"
+                    [ ("message", box e.Message) ]
+                    runtime.Observability
+
+                noObservations
+
+        emitCommitObservations runtime observations
 
     [<TailCall>]
     let rec private drainCommitBatchLoop (remaining: int) (acc: CommitRequest list) (runtime: HostRuntime) =
@@ -467,7 +507,6 @@ module internal HostCommit =
     /// </remarks>
     let commit (local: TxnState) (runtime: HostRuntime) =
         match local.Active with
-        | None -> err (DbError.internalError "コミットするtransactionがありません")
         | Some _ when local.ReadOnly ->
             local.Lease |> Option.iter _.Release()
 
@@ -490,14 +529,15 @@ module internal HostCommit =
                 runCommitLeaderLoop runtime
 
             match request.Completion.Task.GetAwaiter().GetResult() with
-            | Error e -> err e
             | Ok reply ->
                 match reply.Position with
-                | None -> ret (reply.Outcome, reply.Result)
                 | Some pos ->
                     match runtime.Durability.Await pos with
                     | Ok() -> ret (reply.Outcome, reply.Result)
                     | Error e -> commitDurabilityError e reply.Result reply.Outcome
+                | None -> ret (reply.Outcome, reply.Result)
+            | Error e -> err e
+        | None -> DbError.internalError "コミットするtransactionがありません" |> err
 
     /// ROLLBACK。
     /// 接続のtransactionを捨てる。
@@ -507,7 +547,6 @@ module internal HostCommit =
     /// </remarks>
     let rollback (local: TxnState) (runtime: HostRuntime) =
         match local.Active with
-        | None -> ret (local, StatementResult.Empty)
         | Some _ when local.ReadOnly ->
             local.Lease |> Option.iter _.Release()
 
@@ -517,6 +556,7 @@ module internal HostCommit =
         | Some _ ->
             HostRuntime.withManagerGate (rollbackResultOf runtime local) runtime
             |> Result.map (fun (_, result) -> result)
+        | None -> ret (local, StatementResult.Empty)
 
     /// transaction以外の文（SELECT / DML / DDL）を実行する。
     let executeNonTransaction (local: TxnState) (limits: ResultLimits) (stmt: Statement) (runtime: HostRuntime) =

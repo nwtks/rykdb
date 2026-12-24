@@ -77,12 +77,13 @@ module Observability =
     let private histogramOf (name: string) =
         durations.GetOrAdd(name, fun n -> meter.CreateHistogram<double>(sprintf "rykdb.%s.duration_ms" n))
 
-    /// 操作の発生を1回数える。
-    let record (kind: OperationKind) =
-        try
-            (counterOf (OperationKind.name kind)).Add 1L
-        with _ ->
-            ()
+    /// 操作の発生を指定回数数える（0以下は何もしない）。
+    let recordCount (kind: OperationKind) (count: int64) =
+        if count > 0L then
+            try
+                (counterOf (OperationKind.name kind)).Add count
+            with _ ->
+                ()
 
     /// 操作の発生と所要時間（ミリ秒）を記録する。
     let recordDuration (kind: OperationKind) (elapsedMs: float) =

@@ -207,4 +207,5 @@ module internal SessionOptions =
             MaxFrozenCount = options.MaxFrozenCount
             MaxFrozenBytes = options.MaxFrozenBytes
             CompactionWorkers = options.CompactionWorkers
+            Observability = options.Observability
         }

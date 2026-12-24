@@ -8,6 +8,16 @@ namespace RykDb.Core
 /// VersionCoordinatorの共通処理。
 /// compaction installの結果反映と入力ファイル予約。
 module internal CoordinatorInstall =
+    /// compaction installの結果。
+    [<RequireQualifiedAccess>]
+    type internal InstallOutcome =
+        /// MANIFESTへ反映して公開した。
+        | Installed
+        /// 並行install・snapshotの前進でスキップした（再試行可能）。
+        | Skipped of reason: DbError
+        /// MANIFESTの適用に失敗した（公開状態へ記録済み）。
+        | Failed of error: DbError
+
     /// Versionが参照するファイル番号集合。
     let private fileNumbersOf (version: Version) =
         Version.allFiles version |> List.map _.FileNumber |> Set.ofList
@@ -66,6 +76,8 @@ module internal CoordinatorInstall =
             })
         |> ignore
 
+        reason
+
     /// MANIFESTに反映済みのVersionを公開し、削除済みファイルをretireする。
     let private publishInstalled
         (ctx: InstallContext)
@@ -103,10 +115,16 @@ module internal CoordinatorInstall =
         function
         | CompactionInstall.Outcome.Installed(version, manifestNumber) ->
             publishInstalled ctx result version manifestNumber
-        | CompactionInstall.Outcome.NotInstalled error -> publishInstallFailure ctx error
+            InstallOutcome.Installed
+        | CompactionInstall.Outcome.NotInstalled error ->
+            publishInstallFailure ctx error
+            InstallOutcome.Failed error
         | CompactionInstall.Outcome.Unknown(error, Some manifestNumber) ->
             publishUnknownInstall ctx error manifestNumber
-        | CompactionInstall.Outcome.Unknown(error, None) -> publishInstallFailure ctx error
+            InstallOutcome.Failed error
+        | CompactionInstall.Outcome.Unknown(error, None) ->
+            publishInstallFailure ctx error
+            InstallOutcome.Failed error
 
     /// 出力ファイルが現在Versionの同レベルファイル（削除対象を除く）とキー範囲で重なるか。
     /// L1以降はファイルのキー範囲が重ならない不変条件があるので、並列compactionの
@@ -124,27 +142,30 @@ module internal CoordinatorInstall =
                    && Bytes.compare existing.Largest added.Smallest >= 0))
 
     /// compaction結果をMANIFESTへ反映する。
+    /// スキップと失敗を`InstallOutcome`で区別して返す（診断へも残る）。
     let install (ctx: InstallContext) (baseState: PublishedState, result: CompactionResult) =
-        CoordinatorPins.withGate ctx.InstallGate (fun () ->
-            let current = ctx.StateCell.[ctx.StateKey]
-            let currentNumbers = fileNumbersOf current.Version
-            let oldestNow = oldestSnapshotAt ctx current
+        let outcome =
+            CoordinatorPins.withGate ctx.InstallGate (fun () ->
+                let current = ctx.StateCell.[ctx.StateKey]
+                let currentNumbers = fileNumbersOf current.Version
+                let oldestNow = oldestSnapshotAt ctx current
 
-            if not (canInstall currentNumbers baseState result oldestNow) then
-                publishSkippedInstall ctx baseState result oldestNow
-            elif outputsOverlap current.Version result then
-                publishSkippedInstall ctx baseState result oldestNow
-            else
-                CompactionInstall.apply
-                    ctx.Storage.ApplyManifest
-                    ctx.Storage.OpenManifest
-                    ctx.Storage.DeleteOutputs
-                    current.ManifestNumber
-                    current.Version
-                    result
-                |> applyInstallOutcomeOf ctx result)
+                if not (canInstall currentNumbers baseState result oldestNow) then
+                    publishSkippedInstall ctx baseState result oldestNow |> InstallOutcome.Skipped
+                elif outputsOverlap current.Version result then
+                    publishSkippedInstall ctx baseState result oldestNow |> InstallOutcome.Skipped
+                else
+                    CompactionInstall.apply
+                        ctx.Storage.ApplyManifest
+                        ctx.Storage.OpenManifest
+                        ctx.Storage.DeleteOutputs
+                        current.ManifestNumber
+                        current.Version
+                        result
+                    |> applyInstallOutcomeOf ctx result)
 
         CoordinatorPins.sweepFiles ctx.Storage.DeleteFile ctx.FileRefs
+        outcome
 
     /// 入力ファイルを1つずつ予約するループ本体（失敗時は予約済みの番号を返す）。
     [<TailCall>]

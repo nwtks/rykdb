@@ -6,6 +6,7 @@ module RykDb.ObservabilityTests
 
 open Xunit
 open RykDb.Core
+open RykDb.TestHelpers
 
 [<Fact>]
 let ``OperationKind.name: 全種別に名前がある`` () =
@@ -20,7 +21,7 @@ let ``OperationKind.name: 全種別に名前がある`` () =
 
 [<Fact>]
 let ``Observability.record: リスナーなしでも例外にならない`` () =
-    Observability.record OperationKind.Commit
+    Observability.recordCount OperationKind.Commit 3L
     Observability.recordDuration OperationKind.Flush 1.5
 
 [<Fact>]
@@ -42,6 +43,30 @@ let ``Observability.log: コールバックの例外を握る`` () =
 
     // 例外が脱出しないこと
     Observability.error OperationKind.Backup "失敗" [] obs
+
+[<Fact>]
+let ``Observability: commitとDDLとANALYZEを記録する`` () =
+    withDir "obs-ops" (fun dir ->
+        let entries = System.Collections.Generic.List<LogEntry>()
+
+        let options =
+            { SessionOptions.Default with
+                Observability = { OnLog = Some(fun e -> entries.Add e) }
+            }
+
+        let session = ok (Session.OpenWith(dir, options))
+
+        try
+            ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)")
+            |> ignore
+
+            ok (session.Execute "INSERT INTO t VALUES (1, 10)") |> ignore
+            ok (session.Execute "ANALYZE t") |> ignore
+            Assert.Contains(entries, fun e -> e.Operation = "ddl" && e.Level = "info")
+            Assert.Contains(entries, fun e -> e.Operation = "commit" && e.Level = "info")
+            Assert.Contains(entries, fun e -> e.Operation = "analyze" && e.Level = "info")
+        finally
+            session.Close() |> ignore)
 
 [<Fact>]
 let ``DbError.codeOfKindとkindOfCode: 往復する`` () =

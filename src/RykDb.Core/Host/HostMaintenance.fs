@@ -87,29 +87,34 @@ module internal HostMaintenance =
     let vacuum (runtime: HostRuntime) =
         let started = System.Diagnostics.Stopwatch.StartNew()
 
-        HostRuntime.serialized (vacuumRunOf runtime) runtime
-        >>= fun ((), durabilityError) ->
-            match durabilityError with
-            | Some e ->
-                Observability.error
-                    OperationKind.Compaction
-                    "vacuumのWAL同期に失敗しました"
-                    [ "code", box e.Code; "message", box e.Message ]
-                    runtime.Observability
+        let result =
+            HostRuntime.serialized (vacuumRunOf runtime) runtime
+            >>= fun ((), durabilityError) ->
+                match durabilityError with
+                | Some e -> err e
+                | None -> ret ()
 
-                err e
-            | None ->
-                recordFlushSucceeded runtime
-                Recovery.collectExpiredOrphans runtime.Root
-                Observability.recordDuration OperationKind.Compaction started.Elapsed.TotalMilliseconds
+        match result with
+        | Ok() ->
+            recordFlushSucceeded runtime
+            Recovery.collectExpiredOrphans runtime.Root
+            Observability.recordDuration OperationKind.Compaction started.Elapsed.TotalMilliseconds
 
-                Observability.info
-                    OperationKind.Compaction
-                    "vacuumしました"
-                    [ ("elapsedMs", box started.Elapsed.TotalMilliseconds) ]
-                    runtime.Observability
+            Observability.info
+                OperationKind.Compaction
+                "vacuumしました"
+                [ ("elapsedMs", box started.Elapsed.TotalMilliseconds) ]
+                runtime.Observability
 
-                ret ()
+            ret ()
+        | Error e ->
+            Observability.error
+                OperationKind.Compaction
+                "vacuumに失敗しました"
+                [ "code", box e.Code; "message", box e.Message ]
+                runtime.Observability
+
+            err e
 
     /// バックアップ対象のVersionをpinしてSSTableをコピーする（leaseを必ず破棄する）。
     let private backupPinnedVersion

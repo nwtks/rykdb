@@ -1641,10 +1641,13 @@ VACUUM;
 - `CHECKPOINT`は確定済みmemtableをSSTableへflushする（`Session.Flush()`と同じ）。
   WALをローテートし、以降の読み取りはflush後のSSTableを見る。
 - `VACUUM`はflushしたうえで、閾値に関係なく全レベルのファイルを強制compactionして最下位レベルへ寄せる。
-  古い版とtombstoneを回収し、削除済みの行の領域を空ける。
+  最下位レベル（L6）に残ったファイルも自己compactionし、古い版とtombstoneを回収して削除済みの行の領域を空ける。
   保持期間を過ぎた検疫済みの孤児（`.orphans`）も削除する。
   background compactionと入力を予約で共有するため、workerの完了を待って続きを行う
   （最大5秒待って打ち切る。workerが処理中の間は部分的に寄せた状態で返る）。
+  強制compactionのinstallに失敗した場合はエラーを返す
+  （並行installとの競合によるスキップは再試行する）。
+  VACUUMは実行中`WriteGate`を保持し、他の接続の書き込みをブロックする。
   同期オープン（テスト・ベンチ用の`Session.OpenWithSync`）では強制compactionは行わず、flushだけを行う。
 - いずれも`SessionResult`の列・行は空（`RowsAffected = 0`）を返す。
 

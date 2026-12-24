@@ -23,9 +23,11 @@ type internal VersionCoordinator
         oldestSnapshot: unit -> uint64 option,
         storage: CoordinatorStorage,
         ?schedule: CoordinatorSchedule,
-        ?frozenFlush: FrozenFlushOps
+        ?frozenFlush: FrozenFlushOps,
+        ?observability: Observability
     ) =
     let scheduleOptions = defaultArg schedule CoordinatorSchedule.Default
+    let observabilityValue = defaultArg observability Observability.Default
 
     /// 公開状態を入れるセルのキー。
     let stateKey = "current"
@@ -107,6 +109,7 @@ type internal VersionCoordinator
             IsReserved = fun n -> reservedInputs.ContainsKey n
             TryReserveInputs = CoordinatorInstall.tryReserveInputs reservedInputs
             ReleaseReserved = CoordinatorInstall.releaseReservedInputs reservedInputs
+            Observability = observabilityValue
         }
 
     /// 並列compactionの追加worker数（worker 0はこのクラスの既存worker）。
@@ -273,7 +276,7 @@ type internal VersionCoordinator
             workerKey
             signal
             cancel
-            (CoordinatorCycle.runCycle cycleCtx installCtx)
+            (fun n -> CoordinatorCycle.runCycle n installCtx cycleCtx)
 
         CoordinatorWorkers.startWorker
             stateCell
@@ -285,7 +288,7 @@ type internal VersionCoordinator
             flushSignal
             flushCancel
             (fun n ->
-                CoordinatorCycle.flushFrozenLoop flushCycleCtx installCtx n
+                CoordinatorCycle.flushFrozenLoop n installCtx flushCycleCtx
                 CoordinatorWorkers.signalWork (fun () -> CoordinatorWorkers.markPending workerCell workerKey) signal
 
                 extraWorkerCells
@@ -304,7 +307,7 @@ type internal VersionCoordinator
                 workerKey
                 extraWorkerSignals.[i]
                 extraWorkerCancels.[i]
-                (CoordinatorCycle.runCycle extraCycleCtxs.[i] installCtx)
+                (fun n -> CoordinatorCycle.runCycle n installCtx extraCycleCtxs.[i])
 
     /// workerを停止し、実行中ならjoinしてから参照0のファイルをsweepする。
     member _.Shutdown() =
@@ -331,7 +334,7 @@ type internal VersionCoordinator
     /// 閾値に関係なく全レベルを強制compactionする（VACUUM用・同期）。
     /// 古い版とtombstoneを回収する。workerと入力を共有しないよう予約して実行する。
     member _.Vacuum() =
-        CoordinatorCycle.vacuumLoop cycleCtx installCtx
+        CoordinatorCycle.vacuumLoop installCtx cycleCtx
 
     /// テスト用: 全workerが未起動・停止、または処理中でないか。
     member internal _.IsIdle =
@@ -341,12 +344,10 @@ type internal VersionCoordinator
 
     /// テスト用: 凍結flush + compactionサイクルを1回だけ同期的に実行する（workerは起動しない）。
     member internal _.RunCycleOnce() =
-        let ctx =
-            { cycleCtx with
-                FrozenFlush = frozenFlush
-            }
-
-        CoordinatorCycle.runCycle ctx installCtx 1
+        { cycleCtx with
+            FrozenFlush = frozenFlush
+        }
+        |> CoordinatorCycle.runCycle 1 installCtx
 
     /// テスト用: 「signalを消費した後にPendingだけが残った」状態を作る。
     /// `Shutdown` がPendingを見て起床を省略するとworker joinが永久に待つので、
@@ -413,5 +414,6 @@ module internal VersionCoordinator =
             oldestSnapshot,
             coordinatorStorageOf engine storageFactory,
             schedule = scheduleOf options,
-            frozenFlush = frozenFlushOf engine
+            frozenFlush = frozenFlushOf engine,
+            observability = options.Observability
         )

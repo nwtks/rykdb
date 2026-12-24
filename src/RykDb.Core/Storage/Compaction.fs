@@ -461,8 +461,9 @@ module internal Compaction =
 
     /// 選んだジョブをcompactionし、入力を予約できたときだけ実行する。
     /// 予約できなければ空を返す。
+    /// `isReserved` はレベルとファイル番号を受け取り、選んではいけないファイルを表す。
     let private compactJobBy
-        (choose: Version -> (FileNumber -> bool) -> CompactionJob option)
+        (choose: Version -> (int -> FileNumber -> bool) -> CompactionJob option)
         (dir: string)
         (options: CompactionOptions)
         (activeSnapshot: uint64)
@@ -473,7 +474,7 @@ module internal Compaction =
         (sync: IStorageSync)
         (cache: BlockCache option)
         (version: Version)
-        (isReserved: FileNumber -> bool)
+        (isReserved: int -> FileNumber -> bool)
         (tryReserve: FileMetaData list -> bool)
         (releaseReserved: FileMetaData list -> unit)
         =
@@ -539,7 +540,7 @@ module internal Compaction =
         (releaseReserved: FileMetaData list -> unit)
         =
         compactJobBy
-            (CompactionPolicy.chooseJob options)
+            (fun version reserved -> CompactionPolicy.chooseJob options version (reserved 0))
             dir
             options
             activeSnapshot
@@ -550,7 +551,7 @@ module internal Compaction =
             sync
             cache
             version
-            isReserved
+            (fun _ n -> isReserved n)
             tryReserve
             releaseReserved
 
@@ -567,7 +568,7 @@ module internal Compaction =
         (sync: IStorageSync)
         (cache: BlockCache option)
         (version: Version)
-        (isReserved: FileNumber -> bool)
+        (isReserved: int -> FileNumber -> bool)
         (tryReserve: FileMetaData list -> bool)
         (releaseReserved: FileMetaData list -> unit)
         =
