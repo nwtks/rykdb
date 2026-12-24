@@ -145,7 +145,7 @@ module internal HostCommit =
             let execState = HostRuntime.execStateOf current local
             let txn, catalog = ExecState.prepareCommitStats txn execState
 
-            RowStore.prepareCommitToStore runtime.Root execState.Registration current.Manager txn current.Store
+            RowStoreWrite.prepareCommitToStore runtime.Root execState.Registration current.Manager txn current.Store
             |> Result.map (fun (manager, commitSeq, batches, snapshot) ->
                 manager, catalog, commitSeq, batches, snapshot)
         | None -> DbError.internalError "コミットするtransactionがありません" |> err
@@ -221,7 +221,7 @@ module internal HostCommit =
                 let last = List.last plans
 
                 match
-                    RowStore.writeBatchesWithCommitSeqWith
+                    RowStoreWrite.writeBatchesWithCommitSeqWith
                         last.CommitSeq
                         current.DeferDurability
                         last.Snapshot
@@ -402,7 +402,7 @@ module internal HostCommit =
                     noObservations
                 | HostLifecycle.Running current ->
                     let current = HostRuntime.reclaimAbandoned current runtime
-                    let store, lease = RowStore.acquireSnapshot current.Store
+                    let store, lease = RowStoreScan.acquireSnapshot current.Store
                     let current = { current with Store = store }
 
                     try

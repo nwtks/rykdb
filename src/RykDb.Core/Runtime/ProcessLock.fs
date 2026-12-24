@@ -100,7 +100,7 @@ module internal ProcessLock =
 
 /// プロセスロックを保持する1本分の寿命。
 /// <remarks>
-/// ロックの解放は `ForceRelease` だけ（`RowStore.close` とエラー経路が呼ぶ）。
+/// ロックの解放は `ForceRelease` だけ（`RowStoreOpen.close` とエラー経路が呼ぶ）。
 /// 二重解放は `ProcessLock.release` の台帳で無害になる。
 /// DBを開閉する所有者は `DatabaseHost` 1つなので、接続ごとの所有者トークンは持たない。
 /// </remarks>

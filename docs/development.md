@@ -258,7 +258,7 @@ F# のFS0842に注意する。
 
 メモリ上のストレージを使うテストは`withStore` / `withSession`を使う。
 WAL、MANIFEST、永続化などディスク固有の挙動は`withDir`と
-`RowStore.openStore`または`Session.OpenWithSync`を使って直接検証する。
+`RowStoreOpen.openStore`または`Session.OpenWithSync`を使って直接検証する。
 全体テストが残留ファイル検査で落ちたら、テストホストの途中クラッシュを疑う。
 対象ディレクトリを特定して残留ファイルを掃除したら、対象テストと全体テストを再実行する。
 

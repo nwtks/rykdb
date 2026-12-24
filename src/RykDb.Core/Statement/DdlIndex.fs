@@ -134,7 +134,7 @@ module internal DdlIndex =
 
     /// 索引keyspaceのUNIQUE制約を検査する。
     let private checkUniqueIndex (idx: IndexSchema) (store: RowStore) (cancel: System.Threading.CancellationToken) =
-        RowStore.scanKeys idx.Storage [||] 0 store
+        RowStoreScan.scanKeys idx.Storage [||] 0 store
         >>= SstScan.withScan (checkUniqueEntries cancel idx None)
 
     /// 後始末の失敗を無視してkeyspaceを空にする。
@@ -160,7 +160,7 @@ module internal DdlIndex =
         | None -> ret state
         | Some defn ->
             result {
-                let! schema = Catalog.toSchema defn
+                let! schema = Catalog.toTableSchema defn
 
                 let withIndex =
                     { schema with

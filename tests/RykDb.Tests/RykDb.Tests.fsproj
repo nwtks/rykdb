@@ -61,6 +61,7 @@
     <Compile Include="SchemaTests.fs" />
     <Compile Include="RowKeyTests.fs" />
     <Compile Include="CatalogTests.fs" />
+    <Compile Include="CatalogStoreTests.fs" />
     <Compile Include="ScalarTests.fs" />
     <Compile Include="EvalPrepareTests.fs" />
     <Compile Include="EvalTests.fs" />

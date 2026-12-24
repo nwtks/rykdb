@@ -85,7 +85,7 @@ type private FailingWriteEngine(armed: bool ref, inner: IStorageEngine) =
 /// 未commitのtransaction / WAL再生の検証に使う。
 let private openWithTakingOver (root: string) =
     result {
-        let! store = RowStore.openStoreTakingOver root
+        let! store = RowStoreOpen.openStoreTakingOver root
         return! Session.OpenWithStore(root, SessionOptions.Default, store)
     }
 
@@ -434,7 +434,7 @@ let ``Session: 失敗したUNIQUE backfillの後でも索引は古いエント�
             // 各チャンクがすぐflushされるようmemtableを極小にする。
             let store =
                 ok (
-                    RowStore.openStoreWithOptions
+                    RowStoreOpen.openStoreWithOptions
                         { options with
                             EngineOptions =
                                 { options.EngineOptions with
@@ -532,18 +532,19 @@ let ``Session: CREATE INDEXは残った索引エントリを消してからbackf
             |> ok
 
         let staleValue: Row = Array.empty
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
 
         let store =
             ok (
-                RowStore.writeBatchesWithSnapshotWith
+                RowStoreWrite.writeBatchesWithCommitSeqWith
+                    0UL
                     false
                     0UL
                     [ (Keyspace.index "ix_a", [| Entry.put staleKey 1UL staleValue |]) ]
                     store
             )
 
-        ok (RowStore.close store)
+        ok (RowStoreOpen.close store)
 
         let db0 = openDiskSession dir
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER)"
@@ -560,11 +561,12 @@ let ``Session: カタログ保存前に落ちたCREATE INDEXの孤児をopen時�
             KeyBuilder.ofIndexAndPrimary [| SqlValue.Int 999L |] [| SqlValue.Int 999L |]
             |> ok
 
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
 
         let store =
             ok (
-                RowStore.writeBatchesWithSnapshotWith
+                RowStoreWrite.writeBatchesWithCommitSeqWith
+                    0UL
                     false
                     0UL
                     [ (Keyspace.index "ix_a", [| Entry.put staleKey 1UL Array.empty |]) ]
@@ -572,7 +574,7 @@ let ``Session: カタログ保存前に落ちたCREATE INDEXの孤児をopen時�
             )
 
         ok (DropCleanup.add store.Root [ Keyspace.index "ix_a" ])
-        ok (RowStore.close store)
+        ok (RowStoreOpen.close store)
 
         let db0 = openDiskSession dir
         // openでジャーナルが片付けられている。
@@ -629,34 +631,39 @@ let ``Session: DROP TABLEは索引keyspaceの孤児エントリも消す`` () =
             KeyBuilder.ofIndexAndPrimary [| SqlValue.Int 999L |] [| SqlValue.Int 999L |]
             |> ok
 
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
 
         let store =
             ok (
-                RowStore.writeBatchesWithSnapshotWith
+                RowStoreWrite.writeBatchesWithCommitSeqWith
+                    0UL
                     false
                     0UL
                     [ (Keyspace.index "ix_g", [| Entry.put staleKey 1000UL (Array.empty: Row) |]) ]
                     store
             )
 
-        ok (RowStore.close store)
+        ok (RowStoreOpen.close store)
 
         let db4 = openDiskSession dir
         let db5 = exec db4 "DROP TABLE t"
         ok (db5.Close())
 
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
 
         let indexRows =
-            ok (RowStore.scan (Keyspace.index "ix_g") [||] 0 store) |> SstScan.toArray |> ok
+            ok (RowStoreScan.scan (Keyspace.index "ix_g") [||] 0 store)
+            |> SstScan.toArray
+            |> ok
 
         let tableRows =
-            ok (RowStore.scan (Keyspace.table "t") [||] 0 store) |> SstScan.toArray |> ok
+            ok (RowStoreScan.scan (Keyspace.table "t") [||] 0 store)
+            |> SstScan.toArray
+            |> ok
 
         Assert.Empty indexRows
         Assert.Empty tableRows
-        ok (RowStore.close store))
+        ok (RowStoreOpen.close store))
 
 [<Fact>]
 let ``Session: 中断したDROPの後始末をopen時に再開する`` () =
@@ -668,36 +675,40 @@ let ``Session: 中断したDROPの後始末をopen時に再開する`` () =
         ok (db3.Close())
 
         // カタログ削除直後・keyspace後始末前にクラッシュした状態を作る。
-        let store = ok (RowStore.openStore dir)
-        let previous = ok (Catalog.load store)
+        let store = ok (RowStoreOpen.openStore dir)
+        let previous = ok (CatalogStore.load store)
         let next = Catalog.removeTable "t" previous
-        let store = ok (Catalog.saveWith false store previous next)
+        let store = ok (CatalogStore.saveWith false store previous next)
         ok (DropCleanup.add store.Root [ Keyspace.table "t"; Keyspace.index "ix_a" ])
-        ok (RowStore.close store)
+        ok (RowStoreOpen.close store)
 
         // open時にジャーナルを検出して後始末を再開する。
         let db4 = openDiskSession dir
         Assert.Empty(ok (db4.TableNames()))
         ok (db4.Close())
 
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
 
         let tableRows =
-            ok (RowStore.scan (Keyspace.table "t") [||] 0 store) |> SstScan.toArray |> ok
+            ok (RowStoreScan.scan (Keyspace.table "t") [||] 0 store)
+            |> SstScan.toArray
+            |> ok
 
         let indexRows =
-            ok (RowStore.scan (Keyspace.index "ix_a") [||] 0 store) |> SstScan.toArray |> ok
+            ok (RowStoreScan.scan (Keyspace.index "ix_a") [||] 0 store)
+            |> SstScan.toArray
+            |> ok
 
         Assert.Empty tableRows
         Assert.Empty indexRows
         Assert.Empty(ok (DropCleanup.pending store.Root))
-        ok (RowStore.close store))
+        ok (RowStoreOpen.close store))
 
 [<Fact>]
 let ``Session: カタログ保存に失敗したDROPは後始末ジャーナルを残す`` () =
     withDir "drop-cleanup-save-fail" (fun dir ->
         let armed = ref false
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
 
         let wrapped =
             { store with
@@ -911,11 +922,12 @@ let ``Session: カタログ破損で開くのに失敗してもロックを解�
         let db1 = exec db0 "CREATE TABLE t (id INTEGER PRIMARY KEY)"
         ok (db1.Close())
 
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
 
         let store =
             ok (
-                RowStore.writeBatchesWithSnapshotWith
+                RowStoreWrite.writeBatchesWithCommitSeqWith
+                    0UL
                     false
                     0UL
                     [
@@ -930,13 +942,13 @@ let ``Session: カタログ破損で開くのに失敗してもロックを解�
                     store
             )
 
-        ok (RowStore.close store)
+        ok (RowStoreOpen.close store)
 
         expectError "壊れたカタログを読めてしまう" (Session.OpenWithSync(dir, SessionOptions.Default))
 
         // 失敗したopenがロックを残していると、ここでIoErrorになる。
-        let store = ok (RowStore.openStore dir)
-        ok (RowStore.close store))
+        let store = ok (RowStoreOpen.openStore dir)
+        ok (RowStoreOpen.close store))
 
 [<Fact>]
 let ``Session: プロセス再起動を模してDiskから復元できる`` () =

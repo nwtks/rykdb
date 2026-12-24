@@ -12,7 +12,7 @@ module internal JoinBuildSort =
         | Some(TableSource.Named r) when List.isEmpty stmt.Joins && not stmt.Distinct ->
             Catalog.findTable r.Name ctx.Catalog
             |> Option.bind (fun defn ->
-                match Catalog.toSchema defn with
+                match Catalog.toTableSchema defn with
                 | Ok table ->
                     Some
                         { table with

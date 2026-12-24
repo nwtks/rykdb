@@ -117,7 +117,7 @@ module internal DropCleanupRecovery =
         function
         | [] -> ret (current, 0)
         | space :: tail as remaining ->
-            match RowStore.clearKeyspaceChunks (snd current) space (fst current) with
+            match RowStoreScan.clearKeyspaceChunks (snd current) space (fst current) with
             | Ok next -> clear next tail
             | Error _ -> ret (current, List.length remaining)
 

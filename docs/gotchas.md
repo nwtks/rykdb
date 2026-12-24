@@ -1085,7 +1085,7 @@ moduleスコープへDUを`let`束縛すると型として扱えなかった。
 
 `result { ... return! f ... }`の再帰は`[<TailCall>]`を付けてもFS3569にならないが、計算式のクロージャ内で`ReturnFromFinal`を呼んだ後の`call`になり、`tail.`は生成されない（TailAuditは非末尾として検出する）。
 
-`Delay`を持つ計算式（`result { }`）の中で再帰する関数は、`match`で書き直して自己再帰を`Result`を消費しない末尾位置に置く（`CatalogSerialization.readTypeArgsLoop` / `readTableSuffixesLoop`）。
+`Delay`を持つ計算式（`result { }`）の中で再帰する関数は、`match`で書き直して自己再帰を`Result`を消費しない末尾位置に置く（`CatalogSchemaCodec.readTypeArgsLoop` / `readTableSuffixesLoop`）。
 
 ### 9.8 CPSの継続を別の関数へ渡すとportable tailcallでスタックフレームが残る
 

@@ -26,6 +26,18 @@ module internal CatalogStatsCodec =
     [<Literal>]
     let private StatsMcvVersion = 5uy
 
+    /// 標本行数・主キーprefix NDVを持つ最小バージョン。
+    [<Literal>]
+    let private StatsSampleVersion = 6uy
+
+    /// 列ペアNDVを持つ最小バージョン。
+    [<Literal>]
+    let private StatsColumnPairsVersion = 7uy
+
+    /// テキスト標本を持つ最小バージョン。
+    [<Literal>]
+    let private StatsTextSamplesVersion = 8uy
+
     /// 標本行数・主キーprefix NDV・列ペアNDV・テキスト標本を持つ最新バージョン。
     [<Literal>]
     let private StatsFormatVersion = 8uy
@@ -288,15 +300,6 @@ module internal CatalogStatsCodec =
                  None),
             c)
 
-    /// 行幅（tag >= 4）。
-    let private readRowBytes (cur: Cursor) =
-        Reader.readInt64LE cur
-        |> Result.map (fun (bits, c) -> System.BitConverter.Int64BitsToDouble bits, c)
-
-    /// 列ごとのMCV（tag >= 5）。
-    let private readMcvColumns (columnCount: int) (cur: Cursor) =
-        Reader.readItems readMcv (uint64 columnCount) cur
-
     /// 解析時刻（tag >= 2）。
     let private readAnalyzedAtField (tag: byte) (cur: Cursor) =
         if tag < StatsAnalyzedAtVersion then
@@ -312,11 +315,20 @@ module internal CatalogStatsCodec =
             Reader.readInt64LE cur
 
     /// 行幅（tag >= 4）。
+    let private readRowBytes (cur: Cursor) =
+        Reader.readInt64LE cur
+        |> Result.map (fun (bits, c) -> System.BitConverter.Int64BitsToDouble bits, c)
+
+    /// 行幅（tag >= 4）。
     let private readRowBytesField (tag: byte) (cur: Cursor) =
         if tag < StatsRowBytesVersion then
             ret (0.0, cur)
         else
             readRowBytes cur
+
+    /// 列ごとのMCV（tag >= 5）。
+    let private readMcvColumns (columnCount: int) (cur: Cursor) =
+        Reader.readItems readMcv (uint64 columnCount) cur
 
     /// 列ごとのMCV（tag >= 5）。
     let private readMcvField (tag: byte) (columnCount: int) (cur: Cursor) =
@@ -325,10 +337,25 @@ module internal CatalogStatsCodec =
         else
             readMcvColumns columnCount cur
 
+    /// 標本行数（tag >= 6）。
+    let private readSampleRowsField (tag: byte) (cur: Cursor) =
+        if tag >= StatsSampleVersion then
+            Reader.readInt64LE cur
+        else
+            ret (0L, cur)
+
+    /// 主キーprefix NDV（tag >= 6）。
+    let private readPrimaryKeyPrefixNdvField (tag: byte) (cur: Cursor) =
+        if tag >= StatsSampleVersion then
+            Reader.readVarint cur
+            >>= fun (count, c1) -> Reader.readItems Reader.readInt64LE count c1
+        else
+            ret ([], cur)
+
     /// 列ペアNDV1件（左列・右列・組の数）。
-    let private readColumnPair (c: Cursor) =
+    let private readColumnPair (cur: Cursor) =
         result {
-            let! left, c1 = Reader.readStr c
+            let! left, c1 = Reader.readStr cur
             let! right, c2 = Reader.readStr c1
             let! ndv, c3 = Reader.readInt64LE c2
 
@@ -341,14 +368,30 @@ module internal CatalogStatsCodec =
                 c3
         }
 
+    /// 列ペアNDV（tag >= 7）。
+    let private readColumnPairsField (tag: byte) (cur: Cursor) =
+        if tag >= StatsColumnPairsVersion then
+            Reader.readVarint cur
+            >>= fun (count, c1) -> Reader.readItems readColumnPair count c1
+        else
+            ret ([], cur)
+
     /// 列のテキスト標本（列名と値の並び）を読む（タグ8）。
-    let private readTextSamples (c: Cursor) =
-        Reader.readStr c
-        >>= fun (name, c1) ->
-            Reader.readVarint c1
-            >>= fun (count, c2) ->
-                Reader.readItems Reader.readStr count c2
-                |> Result.map (fun (values, c3) -> (name, values), c3)
+    let private readTextSamples (cur: Cursor) =
+        result {
+            let! name, c1 = Reader.readStr cur
+            let! count, c2 = Reader.readVarint c1
+            let! values, c3 = Reader.readItems Reader.readStr count c2
+            return (name, values), c3
+        }
+
+    /// テキスト標本（tag >= 8）。
+    let private readTextSamplesField (tag: byte) (cur: Cursor) =
+        if tag >= StatsTextSamplesVersion then
+            Reader.readVarint cur
+            >>= fun (count, c1) -> Reader.readItems readTextSamples count c1
+        else
+            ret ([], cur)
 
     /// 統計の末尾フィールド（解析時刻・変更数・行幅・MCV・標本行数・主キーprefix NDV）を読み取る。
     let private readStatsTail (tag: byte) (columnCount: int) (cur: Cursor) =
@@ -357,29 +400,10 @@ module internal CatalogStatsCodec =
             let! changes, cur = readChangesField tag cur
             let! rowBytes, cur = readRowBytesField tag cur
             let! mcvs, cur = readMcvField tag columnCount cur
-            let! sampleRows, cur = if tag >= 6uy then Reader.readInt64LE cur else ret (0L, cur)
-
-            let! primaryKeyPrefixNdv, cur =
-                if tag >= 6uy then
-                    Reader.readVarint cur
-                    >>= fun (count, c1) -> Reader.readItems Reader.readInt64LE count c1
-                else
-                    ret ([], cur)
-
-            let! columnPairs, cur =
-                if tag >= 7uy then
-                    Reader.readVarint cur
-                    >>= fun (count, c1) -> Reader.readItems readColumnPair count c1
-                else
-                    ret ([], cur)
-
-            let! textSamples, cur =
-                if tag >= 8uy then
-                    Reader.readVarint cur
-                    >>= fun (count, c1) -> Reader.readItems readTextSamples count c1
-                else
-                    ret ([], cur)
-
+            let! sampleRows, cur = readSampleRowsField tag cur
+            let! primaryKeyPrefixNdv, cur = readPrimaryKeyPrefixNdvField tag cur
+            let! columnPairs, cur = readColumnPairsField tag cur
+            let! textSamples, cur = readTextSamplesField tag cur
             return (analyzedAt, changes, rowBytes, mcvs, sampleRows, primaryKeyPrefixNdv, columnPairs, textSamples), cur
         }
 
@@ -437,7 +461,7 @@ module internal CatalogStatsCodec =
         if isKnownStatsTag tag then
             ret ()
         else
-            err (sprintf "統計の形式が不明です: %d" tag |> DbError.corruption)
+            sprintf "統計の形式が不明です: %d" tag |> DbError.corruption |> err
 
     /// 統計の拡張フィールドを読み取る（タグ検査を含む）。
     let private readStatsExtras (baseStats: TableStats) (afterIndexes: Cursor) =
@@ -473,7 +497,7 @@ module internal CatalogStatsCodec =
         if Cursor.atEnd cur then
             ret ()
         else
-            err (DbError.corruption "統計の末尾に余分なデータがあります")
+            DbError.corruption "統計の末尾に余分なデータがあります" |> err
 
     /// 統計の末尾に付く拡張フィールドを復号し、基本統計へ畳み込む。
     let private decodeStatsExtras (baseStats: TableStats) (afterIndexes: Cursor) =

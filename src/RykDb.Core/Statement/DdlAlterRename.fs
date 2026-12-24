@@ -103,9 +103,11 @@ module internal DdlAlterRename =
         (txn: Transaction)
         =
         foldIndexesAndTablesOf
-            Catalog.putIndexInTxn
-            Catalog.putTableInTxn
-            (txn |> Catalog.putTableInTxn nextDefn |> Catalog.removeStatsInTxn selfName)
+            CatalogStore.putIndexInTxn
+            CatalogStore.putTableInTxn
+            (txn
+             |> CatalogStore.putTableInTxn nextDefn
+             |> CatalogStore.removeStatsInTxn selfName)
             nextIndexes
             referencing
         |> ret

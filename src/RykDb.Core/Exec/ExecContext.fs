@@ -191,7 +191,7 @@ module internal ExecContext =
             | Some key -> ret ctx.Schemas.[key]
             | None ->
                 match Catalog.findTable name ctx.Catalog with
-                | Some t -> Catalog.toSchema t
+                | Some t -> Catalog.toTableSchema t
                 | None -> err (sprintf "テーブル '%s' が存在しません" name |> DbError.name)
 
     /// テーブルの統計を引く（別名はスキーマ経由で実テーブル名へ解決する）。

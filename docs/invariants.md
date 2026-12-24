@@ -65,7 +65,7 @@ RykDbの型だけでは表現できない不変条件と、その検証可能な
 
 新しい書き込みに割り当てるSeqNoは、既に確定または採番されたどのSeqNoよりも大きい。
 
-担保: `TransactionManagerTests.fs`のprivate `validate`、`RowStore.lastSeqNo`。初期状態・SeqNoの逆転・begin/put/commit/abortの反復を検査する回帰テスト。
+担保: `TransactionManagerTests.fs`のprivate `validate`、`RowStoreWrite.lastSeqNo`。初期状態・SeqNoの逆転・begin/put/commit/abortの反復を検査する回帰テスト。
 
 ### INV-06: Versionのレベルとキー範囲は整合する
 
@@ -145,7 +145,7 @@ process lockとtransactionのleaseは所有者が一意に決まり、最後のl
 
 installされたVersionが参照するファイルは存在し、そのVersionを参照している間は削除されない。参照がなくなったファイルは削除される。
 
-担保: `VersionCoordinator`のpin / release、`SstScan.withResource`、`RowStore.getAtMasked`。並行読み取り・書き込み・snapshot pin・pin中のファイル存在を検査するプロパティテスト。
+担保: `VersionCoordinator`のpin / release、`SstScan.withResource`、`RowStoreScan.getAtMasked`。並行読み取り・書き込み・snapshot pin・pin中のファイル存在を検査するプロパティテスト。
 
 ### INV-25: 待機中のcommitは最後のfsyncで覆われる
 
@@ -171,7 +171,7 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 索引エントリの値は空で、論理キーから索引列と主キー列がこの順に復元できる。
 
-担保: `RowDml.applyIndexChange` / `DdlIndex.backfillIndex`、`RowKey.indexKey`、`RowStore.scanKeys`。索引値が空であること・キー復号を検査する回帰テスト。
+担保: `RowDml.applyIndexChange` / `DdlIndex.backfillIndex`、`RowKey.indexKey`、`RowStoreScan.scanKeys`。索引値が空であること・キー復号を検査する回帰テスト。
 
 ### INV-31: INLは右部分木の制約を落とさない
 
@@ -195,7 +195,7 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 範囲走査は可視・最新・非tombstoneのエントリだけを返し、ポイント検索は削除を`Value = None`で示す。
 
-担保: `StorageEngineRead.scanAtValues` / `scanAtMasked` / `getAtMasked`、`RowStore.getAtMasked`、`StorageEngine: 走査はtombstoneを返さず、ポイント検索は削除をValue = Noneで返す`。
+担保: `StorageEngineRead.scanAtValues` / `scanAtMasked` / `getAtMasked`、`RowStoreScan.getAtMasked`、`StorageEngine: 走査はtombstoneを返さず、ポイント検索は削除をValue = Noneで返す`。
 
 ### INV-35: 統計キーはテーブル定義の寿命に従う
 
@@ -337,7 +337,7 @@ COMMITが適用済みならfsyncが失敗しても結果を捨てず、適用済
 
 統計の鮮度はCOMMITしたDMLだけで進み、ROLLBACKでは戻らない。
 
-担保: `TxnState.StatsDeltas`、`Catalog.putStatsInTxn`、`Transaction.putAdvisory`、`StatsCollector.collect` / `apply`、`SessionOptions.AutoAnalyzeMinChanges`、`SqlReference: EXPLAINはANALYZE以降の更新行数を示す`。
+担保: `TxnState.StatsDeltas`、`CatalogStore.putStatsInTxn`、`Transaction.putAdvisory`、`StatsCollector.collect` / `apply`、`SessionOptions.AutoAnalyzeMinChanges`、`SqlReference: EXPLAINはANALYZE以降の更新行数を示す`。
 
 ### INV-53: クラッシュ復旧はCOMMIT済みprefixを保持する
 
@@ -427,7 +427,7 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 採番の高水位は書き込み済みのSeqNoを巻き戻さない。
 
-担保: `RootRuntime.SeqNoHighWater`、`RowStore.lastSeqNo`、`TransactionManager.synchronize` / `commitToStoreWith`、`RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`、`Session: 失敗したUNIQUE backfillの後でも索引は古いエントリを復活させない`。
+担保: `RootRuntime.SeqNoHighWater`、`RowStoreWrite.lastSeqNo`、`TransactionManager.synchronize` / `commitToStoreWith`、`RowStoreWrite.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`、`Session: 失敗したUNIQUE backfillの後でも索引は古いエントリを復活させない`。
 
 ### INV-72: 相関サブクエリの書き換えは結果を変えない
 
@@ -511,7 +511,7 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 `Session.Flush()` / `StorageDiagnostics()` / `Verify()`は確定状態だけを扱い、接続ローカルの未commit transactionを変更しない。
 
-担保: `RowStore.flushNow`、`StorageEngineWrite.flushNowWith` / `verifyAll` / `diagnosticsOf`、`DatabaseHost.Flush`、`Session.Flush` / `StorageDiagnostics` / `Verify`、`Session: Flushは未commitのtransaction状態を変えない`、`Session: Verifyは現行Versionの全ブロックを検証し破損を検出する`。
+担保: `RowStoreWrite.flushNow`、`StorageEngineWrite.flushNowWith` / `verifyAll` / `diagnosticsOf`、`DatabaseHost.Flush`、`Session.Flush` / `StorageDiagnostics` / `Verify`、`Session: Flushは未commitのtransaction状態を変えない`、`Session: Verifyは現行Versionの全ブロックを検証し破損を検出する`。
 
 ### INV-86: ブロックキャッシュは正しさに依存しない
 
@@ -541,7 +541,7 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 カタログは拡張を持たない旧形式を拡張なしとして読み、未知の拡張タグを`CorruptionError`で拒否する。
 
-担保: `CatalogSerialization.encodeTable` / `decodeTable` / `readTableSuffixesLoop`、`decodePersistedExpr`、`Catalog.save / load: 保存したカタログを読み込める`、`Catalog.save / load: StorageNameを往復する`。
+担保: `CatalogSchemaCodec.encodeTable` / `decodeTable` / `readTableSuffixesLoop`、`decodePersistedExpr`、`Catalog.save / load: 保存したカタログを読み込める`、`Catalog.save / load: StorageNameを往復する`。
 
 ### INV-91: CHECK制約はFALSEだけを拒否する
 
@@ -595,7 +595,7 @@ L0のslowdownは待機するが、stopしきい値では待たずに`CapacityErr
 
 待機中の書き込みCOMMITは1回のWALバッチで原子的に適用される。
 
-担保: `HostRuntime.CommitQueue` / `HostCommit.drainCommitBatch` / `planCommitRequests` / `processCommitBatch` / `runCommitLeaderLoop`、`RowStore.writeBatchesWithCommitSeqWith`、`DatabaseHost: 待機中のcommitは1回のWALバッチにまとめて適用される`。
+担保: `HostRuntime.CommitQueue` / `HostCommit.drainCommitBatch` / `planCommitRequests` / `processCommitBatch` / `runCommitLeaderLoop`、`RowStoreWrite.writeBatchesWithCommitSeqWith`、`DatabaseHost: 待機中のcommitは1回のWALバッチにまとめて適用される`。
 
 ### INV-100: 範囲依存は境界内の書き込みだけを競合にする
 

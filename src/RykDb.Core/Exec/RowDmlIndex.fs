@@ -212,7 +212,7 @@ module internal RowDmlIndex =
             let! positions = RowDmlAccess.indexAndPrimaryIndices schema index
 
             let! scan =
-                RowStore.scanAtRawMasked
+                RowStoreScan.scanAtRawMasked
                     (RowDmlAccess.indexSpace index)
                     startBytes
                     (RowDmlAccess.storeLimitFor limit slots)
@@ -368,7 +368,15 @@ module internal RowDmlIndex =
             let! positions = RowDmlAccess.indexAndPrimaryIndices schema index
 
             let! scan =
-                RowStore.scanAtRawMaskedDesc (RowDmlAccess.indexSpace index) lower upper limit [||] visible scope store
+                RowStoreScan.scanAtRawMaskedDesc
+                    (RowDmlAccess.indexSpace index)
+                    lower
+                    upper
+                    limit
+                    [||]
+                    visible
+                    scope
+                    store
 
             return indexRowsOf schema positions mask (fun _ -> true) [] scan limit
         }
@@ -400,7 +408,7 @@ module internal RowDmlIndex =
                 |> all
 
             let! scan =
-                RowStore.scanAtRawMaskedDesc (RowDmlAccess.indexSpace index) lower upper 0 [||] visible scope store
+                RowStoreScan.scanAtRawMaskedDesc (RowDmlAccess.indexSpace index) lower upper 0 [||] visible scope store
 
             return
                 RowDmlAccess.mergeDescSlotsOp

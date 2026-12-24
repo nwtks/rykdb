@@ -64,7 +64,7 @@ module internal DdlTable =
         (foreignKeys: ForeignKeyDefinition list)
         (state: ExecState)
         =
-        { Catalog.toDefinitionWithForeignKeys schema foreignKeys with
+        { Catalog.toTableDefinitionWithForeignKeys schema foreignKeys with
             StorageName = Some(DdlStorageName.uniqueStorage (Keyspace.table c.Name) state.Catalog)
         }
 
@@ -172,7 +172,7 @@ module internal DdlTable =
 
     /// 削除対象のテーブルと索引のkeyspaceを列挙する。
     let private spacesOfDroppedTable (defn: TableDefinition) (state: ExecState) =
-        Catalog.toSchema defn
+        Catalog.toTableSchema defn
         |> Result.map (fun schema ->
             let withIndexes =
                 { schema with

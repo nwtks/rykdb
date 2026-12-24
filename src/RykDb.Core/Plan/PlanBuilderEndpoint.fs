@@ -100,7 +100,7 @@ module internal PlanBuilderEndpoint =
     let private endpointTableOf (ctx: ExecContext) (r: TableRef) =
         Catalog.findTable r.Name ctx.Catalog
         |> Option.bind (fun defn ->
-            match Catalog.toSchema defn with
+            match Catalog.toTableSchema defn with
             | Error _ -> None
             | Ok table ->
                 Some

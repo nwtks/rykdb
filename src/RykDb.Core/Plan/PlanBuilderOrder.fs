@@ -57,7 +57,7 @@ module internal PlanBuilderOrder =
             | Some scanName ->
                 Catalog.findTable r.Name ctx.Catalog
                 |> Option.bind (fun defn ->
-                    match Catalog.toSchema defn with
+                    match Catalog.toTableSchema defn with
                     | Error _ -> None
                     | Ok table ->
                         let table =

@@ -24,6 +24,60 @@ module internal RowStoreWrite =
     let lastSeqNo (store: RowStore) =
         max (max store.Engine.LastSeqNo store.Runtime.SeqNoHighWater) (ownSeqNoOf store.Engine)
 
+    /// 明示的なGC境界だけを上書きする（0は現状維持）。
+    let private activeSnapshotOf (activeSnapshot: uint64) (current: uint64) =
+        if activeSnapshot = 0UL then current else activeSnapshot
+
+    /// commit SeqNoを公開状態へ反映する（0は現状維持、後退はさせない）。
+    let private lastCommitSeqNoOf (lastCommitSeqNo: uint64) (current: PublishedState) =
+        if lastCommitSeqNo = 0UL then
+            current.LastCommitSeqNo
+        else
+            max current.LastCommitSeqNo lastCommitSeqNo
+
+    /// flush後のVersion / manifest / GC境界 / commit SeqNoを公開状態へ反映する。
+    let private publishedAfterFlushOf
+        (lastCommitSeqNo: uint64)
+        (activeSnapshot: uint64)
+        (flushedState: PublishedState)
+        (current: PublishedState)
+        =
+        { current with
+            Version = flushedState.Version
+            ManifestNumber = flushedState.ManifestNumber
+            ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
+            LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
+            Frozen = flushedState.Frozen
+        }
+
+    /// InstallGate内でFlushNowを実行し、結果を公開する。
+    let private flushNowHost (store: RowStore) (host: VersionCoordinator) =
+        host.WithInstallGate(fun () ->
+            let state = host.Current
+            let hinted = store.Engine.WithHostState state
+
+            hinted.FlushNow host.AllocateFileNumber
+            |> Result.map (fun (flushed, errorOpt) ->
+                let flushedState = flushed.PublishedState
+                host.Publish(publishedAfterFlushOf 0UL 0UL flushedState) |> ignore
+
+                if errorOpt.IsNone then
+                    host.Signal()
+
+                { store with Engine = flushed }, errorOpt))
+
+    /// 確定済みmemtableを上限に関係なくflushする（明示flush用）。
+    /// 空のmemtableなら何もしない。失敗時も採番済みファイル番号を反映したstoreを返し、
+    /// エラーを別に返す。
+    let flushNow (store: RowStore) =
+        match store.Host with
+        | Some host -> flushNowHost store host
+        | None ->
+            let engine = store.Engine
+
+            engine.FlushNow(fun () -> engine.PublishedState.Version.NextFileNumber)
+            |> Result.map (fun (next, errorOpt) -> { store with Engine = next }, errorOpt)
+
     /// 1Entryへkeyspace接頭辞を付ける。
     let private physicalEntryOf (keyspace: string) (e: Entry) =
         { e with
@@ -48,16 +102,20 @@ module internal RowStoreWrite =
         store.Runtime.AdvanceSeqNoHighWater maxSeq
         updated.WithNextSeqNo(max updated.NextSeqNo (maxSeq + 1UL))
 
-    /// 明示的なGC境界だけを上書きする（0は現状維持）。
-    let private activeSnapshotOf (activeSnapshot: uint64) (current: uint64) =
-        if activeSnapshot = 0UL then current else activeSnapshot
-
-    /// commit SeqNoを公開状態へ反映する（0は現状維持、後退はさせない）。
-    let private lastCommitSeqNoOf (lastCommitSeqNo: uint64) (current: PublishedState) =
-        if lastCommitSeqNo = 0UL then
-            current.LastCommitSeqNo
-        else
-            max current.LastCommitSeqNo lastCommitSeqNo
+    /// 凍結memtableを追加してGC境界とcommit SeqNoを公開する。
+    let private publishFrozenBatch
+        (lastCommitSeqNo: uint64)
+        (activeSnapshot: uint64)
+        (batch: FrozenMemtable)
+        (host: VersionCoordinator)
+        =
+        host.Publish(fun current ->
+            { current with
+                Frozen = current.Frozen @ [ batch ]
+                ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
+                LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
+            })
+        |> ignore
 
     /// GC境界とcommit SeqNoを公開状態へ反映する。
     let private publishedSnapshotOf (lastCommitSeqNo: uint64) (activeSnapshot: uint64) (current: PublishedState) =
@@ -66,20 +124,25 @@ module internal RowStoreWrite =
             LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
         }
 
-    /// flush後のVersion / manifest / GC境界 / commit SeqNoを公開状態へ反映する。
-    let private publishedAfterFlushOf
+    /// InstallGate内でFlushIfNeededを実行し、結果を公開する。
+    let private flushAndPublishSync
         (lastCommitSeqNo: uint64)
         (activeSnapshot: uint64)
-        (flushedState: PublishedState)
-        (current: PublishedState)
+        (bumped: IStorageEngine)
+        (host: VersionCoordinator)
         =
-        { current with
-            Version = flushedState.Version
-            ManifestNumber = flushedState.ManifestNumber
-            ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
-            LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
-            Frozen = flushedState.Frozen
-        }
+        host.WithInstallGate(fun () ->
+            let state = host.Current
+            let hinted = bumped.WithHostState state
+
+            hinted.FlushIfNeeded host.AllocateFileNumber
+            |> Result.map (fun (flushed, didFlush) ->
+                let flushedState = flushed.PublishedState
+
+                host.Publish(publishedAfterFlushOf lastCommitSeqNo activeSnapshot flushedState)
+                |> ignore
+
+                flushed, didFlush))
 
     /// 書き込み後の状態をflushして公開する（GC境界とcommit SeqNoを明示的に受け取る）。
     let private flushAndPublish
@@ -96,31 +159,30 @@ module internal RowStoreWrite =
             |> Result.map (fun (next, batchOpt) ->
                 match batchOpt with
                 | Some batch ->
-                    host.Publish(fun current ->
-                        { current with
-                            Frozen = current.Frozen @ [ batch ]
-                            ActiveSnapshot = activeSnapshotOf activeSnapshot current.ActiveSnapshot
-                            LastCommitSeqNo = lastCommitSeqNoOf lastCommitSeqNo current
-                        })
-                    |> ignore
-
+                    publishFrozenBatch lastCommitSeqNo activeSnapshot batch host
                     next, true
                 | None ->
                     host.Publish(publishedSnapshotOf lastCommitSeqNo activeSnapshot) |> ignore
                     next, false)
         else
-            host.WithInstallGate(fun () ->
-                let state = host.Current
-                let hinted = bumped.WithHostState state
+            flushAndPublishSync lastCommitSeqNo activeSnapshot bumped host
 
-                hinted.FlushIfNeeded host.AllocateFileNumber
-                |> Result.map (fun (flushed, didFlush) ->
-                    let flushedState = flushed.PublishedState
+    /// coordinatorがある場合の書き込み後処理（flush結果の公開とworker通知）。
+    let private afterWriteHost
+        (lastCommitSeqNo: uint64)
+        (activeSnapshot: uint64)
+        (bumped: IStorageEngine)
+        (host: VersionCoordinator)
+        =
+        match flushAndPublish lastCommitSeqNo activeSnapshot bumped host with
+        | Ok(flushed, didFlush) ->
+            if didFlush || host.LastCompactionError.IsSome then
+                host.Signal()
 
-                    host.Publish(publishedAfterFlushOf lastCommitSeqNo activeSnapshot flushedState)
-                    |> ignore
-
-                    flushed, didFlush))
+            flushed
+        | Error _ ->
+            host.Publish(publishedSnapshotOf lastCommitSeqNo activeSnapshot) |> ignore
+            bumped
 
     /// 書き込み後のengineをflushし、必要ならホストへ公開する。
     /// 同期モード（`Host = None`）はflushだけ行い、compactionは行わない。
@@ -132,44 +194,13 @@ module internal RowStoreWrite =
         =
         match store.Host with
         | Some host ->
-            match flushAndPublish lastCommitSeqNo activeSnapshot bumped host with
-            | Ok(flushed, didFlush) ->
-                if didFlush || host.LastCompactionError.IsSome then
-                    host.Signal()
-
-                { store with Engine = flushed }
-            | Error _ ->
-                host.Publish(publishedSnapshotOf lastCommitSeqNo activeSnapshot) |> ignore
-                { store with Engine = bumped }
+            { store with
+                Engine = afterWriteHost lastCommitSeqNo activeSnapshot bumped host
+            }
         | None ->
             match bumped.FlushIfNeeded(fun () -> bumped.PublishedState.Version.NextFileNumber) with
             | Ok(flushed, _) -> { store with Engine = flushed }
             | Error _ -> { store with Engine = bumped }
-
-    /// 確定済みmemtableを上限に関係なくflushする（明示flush用）。
-    /// 空のmemtableなら何もしない。失敗時も採番済みファイル番号を反映したstoreを返し、
-    /// エラーを別に返す。
-    let flushNow (store: RowStore) =
-        match store.Host with
-        | Some host ->
-            host.WithInstallGate(fun () ->
-                let state = host.Current
-                let hinted = store.Engine.WithHostState state
-
-                hinted.FlushNow host.AllocateFileNumber
-                |> Result.map (fun (flushed, errorOpt) ->
-                    let flushedState = flushed.PublishedState
-                    host.Publish(publishedAfterFlushOf 0UL 0UL flushedState) |> ignore
-
-                    if errorOpt.IsNone then
-                        host.Signal()
-
-                    { store with Engine = flushed }, errorOpt))
-        | None ->
-            let engine = store.Engine
-
-            engine.FlushNow(fun () -> engine.PublishedState.Version.NextFileNumber)
-            |> Result.map (fun (next, errorOpt) -> { store with Engine = next }, errorOpt)
 
     /// Entryを論理keyspaceの接頭辞付きで書き込む（commit SeqNoも公開状態へ反映する）。
     /// 複数keyspaceの書き込みも同じWALバッチに入るため、途中で分断されない。
@@ -195,10 +226,6 @@ module internal RowStoreWrite =
                 >>= fun updated ->
                     let bumped = bumpEngineSeqNo physicalEntries updated store
                     ret (afterWrite lastCommitSeqNo activeSnapshot bumped store)
-
-    /// Entryを論理keyspaceの接頭辞付きで書き込む。
-    /// commit SeqNoを更新しない書き込み（カタログ保存・DDLの後始末）はこちらを使う。
-    let writeBatchesWithSnapshotWith = writeBatchesWithCommitSeqWith 0UL
 
     /// 自分のactive snapshotと他storeの最古snapshotの小さい方をGC境界にする。
     let private commitSnapshotOf

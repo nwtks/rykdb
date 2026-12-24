@@ -143,7 +143,7 @@ module internal CoordinatorInstall =
 
     /// compaction結果をMANIFESTへ反映する。
     /// スキップと失敗を`InstallOutcome`で区別して返す（診断へも残る）。
-    let install (ctx: InstallContext) (baseState: PublishedState, result: CompactionResult) =
+    let install (result: CompactionResult) (baseState: PublishedState) (ctx: InstallContext) =
         let outcome =
             CoordinatorPins.withGate ctx.InstallGate (fun () ->
                 let current = ctx.StateCell.[ctx.StateKey]
@@ -174,12 +174,12 @@ module internal CoordinatorInstall =
         (added: FileNumber list)
         =
         function
-        | [] -> Ok added
+        | [] -> None
         | n :: tail ->
             if reservedInputs.TryAdd(n, 0uy) then
                 reserveInputsLoop reservedInputs (n :: added) tail
             else
-                Error added
+                Some added
 
     /// 入力ファイルを予約する（1つでも予約済みがあれば何も予約せずfalse）。
     let tryReserveInputs
@@ -187,8 +187,8 @@ module internal CoordinatorInstall =
         (files: FileMetaData list)
         =
         match files |> List.map _.FileNumber |> reserveInputsLoop reservedInputs [] with
-        | Ok _ -> true
-        | Error added ->
+        | None -> true
+        | Some added ->
             added |> List.iter (fun n -> reservedInputs.TryRemove n |> ignore)
             false
 

@@ -78,8 +78,8 @@ let ``DropCleanup: removeは完了したspaceだけを外す`` () =
 [<Fact>]
 let ``DropCleanupRecovery: 後始末に失敗してもジャーナルを残して続行する`` () =
     withDir "drop-cleanup-fail" (fun dir ->
-        let store = ok (RowStore.openStore dir)
-        let catalog = ok (Catalog.load store)
+        let store = ok (RowStoreOpen.openStore dir)
+        let catalog = ok (CatalogStore.load store)
         ok (DropCleanup.add store.Root [ "t:gone" ])
 
         let failing =
@@ -95,12 +95,12 @@ let ``DropCleanupRecovery: 後始末に失敗してもジャーナルを残し�
         // openを止めず、ジャーナルは次のopenのために残す。
         Assert.Equal<string list>([ "t:gone" ], ok (DropCleanup.pending dir))
         Assert.Equal<string>(store.Root, (fst recovered).Root)
-        ok (RowStore.close store) |> ignore)
+        ok (RowStoreOpen.close store) |> ignore)
 
 [<Fact>]
 let ``DropCleanupRecovery: カタログに現れたspaceは掃除せずジャーナルから外す`` () =
     withDir "drop-cleanup-settled" (fun dir ->
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
 
         let defn =
             {
@@ -112,7 +112,7 @@ let ``DropCleanupRecovery: カタログに現れたspaceは掃除せずジャー
                 Checks = []
             }
 
-        let catalog = Catalog.addTable defn (ok (Catalog.load store))
+        let catalog = Catalog.addTable defn (ok (CatalogStore.load store))
         // CREATE INDEXがカタログ保存後に取り消し損ねたジャーナルを模す。
         ok (DropCleanup.add store.Root [ "t:kept" ])
 
@@ -122,4 +122,4 @@ let ``DropCleanupRecovery: カタログに現れたspaceは掃除せずジャー
         // カタログにあるので掃除せず、ジャーナルからだけ外す。
         Assert.Empty(ok (DropCleanup.pending dir))
         Assert.Equal<string>(store.Root, (fst recovered).Root)
-        ok (RowStore.close store) |> ignore)
+        ok (RowStoreOpen.close store) |> ignore)

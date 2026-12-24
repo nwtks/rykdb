@@ -95,6 +95,29 @@ module internal CoordinatorCycle =
             else
                 max state.ActiveSnapshot nextSeqNo
 
+    /// VACUUMの強制compaction結果をインストールし、続行可否を返す。
+    let private installVacuumResult
+        (ctx: CycleContext)
+        (installCtx: InstallContext)
+        (state: PublishedState)
+        (result: CompactionResult)
+        =
+        let beforeVersion = state.Version
+
+        try
+            match CoordinatorInstall.install result state installCtx with
+            | CoordinatorInstall.InstallOutcome.Installed ->
+                let afterVersion = ctx.StateCell.[ctx.StateKey].Version
+
+                if obj.ReferenceEquals(beforeVersion, afterVersion) then
+                    ret VacuumOutcome.Done
+                else
+                    ret (VacuumOutcome.Installed(result.Added |> List.map _.FileNumber))
+            | CoordinatorInstall.InstallOutcome.Skipped _ -> ret VacuumOutcome.Busy
+            | CoordinatorInstall.InstallOutcome.Failed e -> err e
+        finally
+            ctx.ReleaseReserved result.Removed
+
     /// VACUUMの1ステップ: 強制compactionを1回行う。
     let private vacuumStep (ctx: CycleContext) (installCtx: InstallContext) (produced: Set<FileNumber>) =
         let state = ctx.StateCell.[ctx.StateKey]
@@ -105,36 +128,19 @@ module internal CoordinatorCycle =
             let selectable level fileNumber =
                 ctx.IsReserved fileNumber || producedSkip produced level fileNumber
 
-            match
-                ctx.Storage.CompactForce
-                    state.Version
-                    (vacuumActiveSnapshot installCtx state)
-                    (fun () -> CoordinatorPins.allocateFileNumber ctx.StateCell ctx.StateKey)
-                    (fun () -> ctx.Cancel.IsCancellationRequested)
-                    selectable
-                    ctx.TryReserveInputs
-                    ctx.ReleaseReserved
-            with
-            | Ok result ->
+            ctx.Storage.CompactForce
+                state.Version
+                (vacuumActiveSnapshot installCtx state)
+                (fun () -> CoordinatorPins.allocateFileNumber ctx.StateCell ctx.StateKey)
+                (fun () -> ctx.Cancel.IsCancellationRequested)
+                selectable
+                ctx.TryReserveInputs
+                ctx.ReleaseReserved
+            >>= fun result ->
                 if List.isEmpty result.Added && List.isEmpty result.Removed then
                     ret VacuumOutcome.Busy
                 else
-                    let beforeVersion = state.Version
-
-                    try
-                        match CoordinatorInstall.install installCtx (state, result) with
-                        | CoordinatorInstall.InstallOutcome.Installed ->
-                            let afterVersion = ctx.StateCell.[ctx.StateKey].Version
-
-                            if obj.ReferenceEquals(beforeVersion, afterVersion) then
-                                ret VacuumOutcome.Done
-                            else
-                                ret (VacuumOutcome.Installed(result.Added |> List.map _.FileNumber))
-                        | CoordinatorInstall.InstallOutcome.Skipped _ -> ret VacuumOutcome.Busy
-                        | CoordinatorInstall.InstallOutcome.Failed e -> err e
-                    finally
-                        ctx.ReleaseReserved result.Removed
-            | Error e -> err e
+                    installVacuumResult ctx installCtx state result
 
     /// workerとの予約競合時に再試行する回数（1ミリ秒間隔）。
     [<Literal>]
@@ -223,6 +229,24 @@ module internal CoordinatorCycle =
                 CoordinatorInstall.publishErrorOf ctx.StateCell ctx.StateKey (Some e)
                 err e
 
+    /// 書き出した凍結memtableのmetaをInstallGate内で反映する。
+    let private publishFrozenMeta
+        (ctx: CycleContext)
+        (installCtx: InstallContext)
+        (batchId: int64)
+        (meta: FileMetaData)
+        =
+        CoordinatorPins.withGate installCtx.InstallGate (fun () ->
+            let current = ctx.StateCell.[ctx.StateKey]
+
+            if not (current.Frozen |> List.exists (fun f -> f.Id = batchId)) then
+                ctx.Storage.DeleteOutputs [ meta ]
+                FrozenFlushOutcome.Skipped
+            else
+                match publishFrozenFlushResult ctx batchId meta with
+                | Ok() -> FrozenFlushOutcome.Flushed
+                | Error e -> FrozenFlushOutcome.Failed e)
+
     /// 凍結memtableを1件SSTableへ書き、MANIFESTへ反映して公開する。
     let private flushFrozenOnce (ctx: CycleContext) (installCtx: InstallContext) =
         match ctx.FrozenFlush with
@@ -235,17 +259,7 @@ module internal CoordinatorCycle =
                 let fileNumber = CoordinatorPins.allocateFileNumber ctx.StateCell ctx.StateKey
 
                 match ops.WriteFrozen fileNumber batch with
-                | Ok meta ->
-                    CoordinatorPins.withGate installCtx.InstallGate (fun () ->
-                        let current = ctx.StateCell.[ctx.StateKey]
-
-                        if not (current.Frozen |> List.exists (fun f -> f.Id = batch.Id)) then
-                            ctx.Storage.DeleteOutputs [ meta ]
-                            FrozenFlushOutcome.Skipped
-                        else
-                            match publishFrozenFlushResult ctx batch.Id meta with
-                            | Ok() -> FrozenFlushOutcome.Flushed
-                            | Error e -> FrozenFlushOutcome.Failed e)
+                | Ok meta -> publishFrozenMeta ctx installCtx batch.Id meta
                 | Error e ->
                     CoordinatorInstall.publishErrorOf ctx.StateCell ctx.StateKey (Some e)
                     FrozenFlushOutcome.Failed e
@@ -262,24 +276,24 @@ module internal CoordinatorCycle =
     /// 出力が無いサイクルを記録してsweepする。
     let private publishNoCompaction (ctx: CycleContext) = publishAndSweepOf ctx None
 
-    /// 1回のcompaction結果を公開し、レート制限のために待機する。
-    /// 出力が無い（対象が無かった）場合はNoneを返す。
-    let private applyCompactionResult
+    /// compaction結果をインストールする（出力が無ければNone）。予約は必ず解放する。
+    let private installCompactionResult
         (ctx: CycleContext)
         (installCtx: InstallContext)
         (baseState: PublishedState)
         (result: CompactionResult)
         =
-        let installResult =
-            try
-                if List.isEmpty result.Added && List.isEmpty result.Removed then
-                    publishNoCompaction ctx
-                    None
-                else
-                    Some(CoordinatorInstall.install installCtx (baseState, result))
-            finally
-                ctx.ReleaseReserved result.Removed
+        try
+            if List.isEmpty result.Added && List.isEmpty result.Removed then
+                publishNoCompaction ctx
+                None
+            else
+                Some(CoordinatorInstall.install result baseState installCtx)
+        finally
+            ctx.ReleaseReserved result.Removed
 
+    /// 出力バイト数に応じてレート制限のために待機する。
+    let private waitCompactionRateLimit (ctx: CycleContext) (result: CompactionResult) =
         if ctx.BytesPerSecond > 0L then
             let bytes = result.Added |> List.sumBy _.Size
 
@@ -289,6 +303,16 @@ module internal CoordinatorCycle =
                 if waitMs > 0L then
                     ctx.Cancel.Token.WaitHandle.WaitOne(int waitMs) |> ignore
 
+    /// 1回のcompaction結果を公開し、レート制限のために待機する。
+    /// 出力が無い（対象が無かった）場合はNoneを返す。
+    let private applyCompactionResult
+        (ctx: CycleContext)
+        (installCtx: InstallContext)
+        (baseState: PublishedState)
+        (result: CompactionResult)
+        =
+        let installResult = installCompactionResult ctx installCtx baseState result
+        waitCompactionRateLimit ctx result
         installResult
 
     /// compaction結果とinstall結果を観測へ記録する。

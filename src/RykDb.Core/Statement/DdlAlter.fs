@@ -21,7 +21,7 @@ module internal DdlAlter =
         | None -> err (sprintf "テーブル%sが存在しません" a.Table |> DbError.notFound)
         | Some defn ->
             result {
-                let! schema = Catalog.toSchema defn
+                let! schema = Catalog.toTableSchema defn
 
                 let withIndexes =
                     { schema with

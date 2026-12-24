@@ -197,9 +197,9 @@ module Backup =
                                         )))
                             (ret ())
 
-                    let! store = RowStore.openStore tmp
+                    let! store = RowStoreOpen.openStore tmp
                     let verified = store.Engine.Verify()
-                    let closed = RowStore.close store
+                    let closed = RowStoreOpen.close store
 
                     match verified with
                     | Error e -> return! err e

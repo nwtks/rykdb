@@ -268,7 +268,7 @@ module internal HostRuntime =
                     | HostLifecycle.Closed _ -> closedError () |> err, None
                     | HostLifecycle.Running current ->
                         let current = reclaimAbandoned current runtime
-                        let store, lease = RowStore.acquireSnapshot current.Store
+                        let store, lease = RowStoreScan.acquireSnapshot current.Store
                         let current = { current with Store = store }
 
                         try
@@ -287,7 +287,7 @@ module internal HostRuntime =
                                     synced.NextSeqNo <> current.Manager.NextSeqNo
                                     || synced.LastCommitSeqNo <> current.Manager.LastCommitSeqNo
                                 then
-                                    let store, rebindLease = RowStore.acquireSnapshot current.Store
+                                    let store, rebindLease = RowStoreScan.acquireSnapshot current.Store
 
                                     try
                                         publish

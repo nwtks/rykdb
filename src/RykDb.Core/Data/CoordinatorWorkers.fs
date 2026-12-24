@@ -64,7 +64,7 @@ module internal CoordinatorWorkers =
         =
         match workerCell.[workerKey] with
         | WorkerState.NotStarted
-        | WorkerState.Stopped -> true
+        | WorkerState.Stopped
         | WorkerState.Starting true -> true
         | WorkerState.Starting false ->
             if workerCell.TryUpdate(workerKey, startingWithPending, WorkerState.Starting false) then

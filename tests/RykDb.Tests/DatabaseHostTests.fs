@@ -548,7 +548,7 @@ let ``DatabaseHost: 上限を超えたtransactionのCOMMITも自動でrollback�
 
         Assert.True host.Committed.Manager.Active.IsEmpty
     finally
-        RowStore.close store |> ignore
+        RowStoreOpen.close store |> ignore
 
 [<Fact>]
 let ``DatabaseHost: active transactionはsnapshot registryに登録され、commit / rollback / Closeで外れる`` () =
@@ -702,7 +702,7 @@ let ``DatabaseHost: 読み取りsnapshotはGC境界が下がっても捕捉後�
                 EngineOptions = engineOptions
             }
 
-        let store = ok (RowStore.openStoreWithOptions options dir)
+        let store = ok (RowStoreOpen.openStoreWithOptions options dir)
         let host = ok (DatabaseHost.openWithStore dir store None)
         let writer = Session.Create(host, SessionOptions.Default, false)
         let holder = Session.Create(host, SessionOptions.Default, false)
@@ -964,7 +964,7 @@ let ``DatabaseHost: DDLのカタログ保存後もManagerの採番は保存済�
         // テーブル + 暗黙UNIQUE索引でカタログに2エントリ書く。
         let session = exec session "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT UNIQUE)"
         let committed = host.Committed
-        let lastSeq = RowStore.lastSeqNo committed.Store
+        let lastSeq = RowStoreWrite.lastSeqNo committed.Store
         // カタログはTransactionを介さず採番するが、Managerは保存済みSeqNoに追随する
         // （追随しないと次のcommitがカタログと同じSeqNoを再利用する）。
         Assert.True(lastSeq > 0UL)
@@ -974,7 +974,7 @@ let ``DatabaseHost: DDLのカタログ保存後もManagerの採番は保存済�
         // データを書いてもSeqNoは単調に増え、Managerと一致し続ける。
         let session = exec session "INSERT INTO t VALUES (1, 'a')"
         let committed = host.Committed
-        let lastSeq2 = RowStore.lastSeqNo committed.Store
+        let lastSeq2 = RowStoreWrite.lastSeqNo committed.Store
         Assert.True(lastSeq2 > lastSeq)
         Assert.Equal<uint64>(lastSeq2, committed.Manager.LastCommitSeqNo)
         Assert.Equal<uint64>(lastSeq2 + 1UL, committed.Manager.NextSeqNo)
@@ -982,7 +982,7 @@ let ``DatabaseHost: DDLのカタログ保存後もManagerの採番は保存済�
         // 続けてDDLしても同じ関係が保たれる。
         let _ = exec session "CREATE TABLE u (id INTEGER PRIMARY KEY)"
         let committed = host.Committed
-        let lastSeq3 = RowStore.lastSeqNo committed.Store
+        let lastSeq3 = RowStoreWrite.lastSeqNo committed.Store
         Assert.Equal<uint64>(lastSeq3, committed.Manager.LastCommitSeqNo)
         Assert.Equal<uint64>(lastSeq3 + 1UL, committed.Manager.NextSeqNo))
 
@@ -993,7 +993,7 @@ let ``DatabaseHost: background compactionのinstall後も書き込み文が削�
 
         let store =
             ok (
-                RowStore.openStoreWithOptions
+                RowStoreOpen.openStoreWithOptions
                     { RowStoreOptions.Background with
                         EngineOptions =
                             { StorageEngineOpenOptions.Default with
@@ -1061,7 +1061,7 @@ let ``DatabaseHost: compactionのMANIFEST適用中でもbackground flushのcommi
 
         let store =
             ok (
-                RowStore.openStoreWithOptions
+                RowStoreOpen.openStoreWithOptions
                     { RowStoreOptions.Background with
                         EngineOptions =
                             { StorageEngineOpenOptions.Default with

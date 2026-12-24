@@ -703,18 +703,18 @@ let ``SqlReference: ALTERは統計からtransaction上限の超過を見積も�
             }
 
         // 小さなデータでも、ANALYZEの統計が上限超過を示せば書き換えを始めない。
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
 
         let store =
             ok (
-                Catalog.saveWith
+                CatalogStore.saveWith
                     false
                     store
                     Catalog.Empty
                     (Catalog.addStats stats (Catalog.addTable defn Catalog.Empty))
             )
 
-        ok (RowStore.close store)
+        ok (RowStoreOpen.close store)
 
         let session = ok (Session.OpenWithSync(dir, SessionOptions.Default))
 
@@ -1179,8 +1179,8 @@ let ``SqlReference: ANALYZEの統計は再オープン後も残り、ALTER TABLE
         let s1 = exec s1 "ANALYZE t"
         ok (s1.Close()) |> ignore
 
-        let store = ok (RowStore.openStore dir)
-        let loaded = ok (Catalog.load store)
+        let store = ok (RowStoreOpen.openStore dir)
+        let loaded = ok (CatalogStore.load store)
         let stats = expectSome "t の統計" (Catalog.findStats "t" loaded)
         Assert.Equal<int64>(2L, stats.RowCount)
         let idColumn = stats.Columns |> List.find (fun c -> c.Name = "id")
@@ -1188,17 +1188,17 @@ let ``SqlReference: ANALYZEの統計は再オープン後も残り、ALTER TABLE
         Assert.Equal<int64>(2L, idColumn.NDV)
         Assert.Equal<int64>(2L, vColumn.NDV)
         Assert.False(List.isEmpty vColumn.Histogram)
-        ok (RowStore.close store) |> ignore
+        ok (RowStoreOpen.close store) |> ignore
 
         // ALTER TABLEは統計を削除する（行の形が変わるため）。
         let s2 = ok (Session.OpenWithSync(dir, SessionOptions.Default))
         let s2 = exec s2 "ALTER TABLE t ADD COLUMN x INTEGER"
         ok (s2.Close()) |> ignore
 
-        let store2 = ok (RowStore.openStore dir)
-        let loaded2 = ok (Catalog.load store2)
+        let store2 = ok (RowStoreOpen.openStore dir)
+        let loaded2 = ok (CatalogStore.load store2)
         Assert.True(Catalog.findStats "t" loaded2 |> Option.isNone)
-        ok (RowStore.close store2) |> ignore)
+        ok (RowStoreOpen.close store2) |> ignore)
 
 [<Fact>]
 let ``SqlReference: ALTER TABLEはtransaction中に実行できない`` () =
@@ -1442,13 +1442,15 @@ let ``SqlReference: ALTER TABLE RENAME TOは行と索引を保持し旧名を作
         Assert.Equal<int64>(1L, asInt kept.Rows.[0].[0])
         ok (db8.Close())
 
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
 
         let oldSpace =
-            ok (RowStore.scan (Keyspace.table "t") [||] 0 store) |> SstScan.toArray |> ok
+            ok (RowStoreScan.scan (Keyspace.table "t") [||] 0 store)
+            |> SstScan.toArray
+            |> ok
 
         Assert.Empty oldSpace
-        ok (RowStore.close store))
+        ok (RowStoreOpen.close store))
 
 [<Fact>]
 let ``SqlReference: ALTER INDEX RENAME TOは索引エントリを保持する`` () =

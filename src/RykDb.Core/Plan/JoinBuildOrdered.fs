@@ -232,7 +232,7 @@ module internal JoinBuildOrdered =
     let tryBindingOf (ctx: ExecContext) (r: TableRef) =
         Catalog.findTable r.Name ctx.Catalog
         |> Option.bind (fun defn ->
-            match Catalog.toSchema defn with
+            match Catalog.toTableSchema defn with
             | Error _ -> None
             | Ok table ->
                 let schema: TableSchema =

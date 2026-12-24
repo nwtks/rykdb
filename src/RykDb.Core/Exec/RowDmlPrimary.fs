@@ -19,7 +19,7 @@ module internal RowDmlPrimary =
         | Some slot -> ret (RowDmlAccess.maskedSlotRowOf mask slot)
         | None ->
             Transaction.recordReadKey (RowDmlAccess.tableSpace schema) key txn
-            RowStore.getAtMasked (RowDmlAccess.tableSpace schema) key mask visible store
+            RowStoreScan.getAtMasked (RowDmlAccess.tableSpace schema) key mask visible store
 
     /// 主キーで既存行を列マスク付きで取り出す。
     let getByPrimaryKeyWithTxnMask
@@ -63,7 +63,7 @@ module internal RowDmlPrimary =
         else
             let missingKeys = missing |> Array.map snd
 
-            RowStore.getManyAtMasked keyspace missingKeys mask visible store
+            RowStoreScan.getManyAtMasked keyspace missingKeys mask visible store
             |> Result.map (fun rows ->
                 missing |> Array.iteri (fun j (i, _) -> results.[i] <- rows.[j])
                 results)
@@ -82,7 +82,7 @@ module internal RowDmlPrimary =
         (visible: uint64 option)
         (scope: ScanScope option)
         =
-        RowStore.scanAtRawMaskedUnstripped (RowDmlAccess.tableSpace schema) [||] limit mask visible scope store
+        RowStoreScan.scanAtRawMaskedUnstripped (RowDmlAccess.tableSpace schema) [||] limit mask visible scope store
         |> Result.map (primaryScanOpOf schema)
 
     /// 主キーでprefix走査する（列マスク付き、スコープなし・txnなし）。
@@ -247,7 +247,7 @@ module internal RowDmlPrimary =
         (upperBytes: byte array option)
         (limit: int)
         =
-        RowStore.scanAtRawMasked (RowDmlAccess.tableSpace schema) lowerBytes limit mask visible scope store
+        RowStoreScan.scanAtRawMasked (RowDmlAccess.tableSpace schema) lowerBytes limit mask visible scope store
         |> Result.map (rangeScanOpOf schema lowerBytes upperBytes limit)
 
     /// 符号化済みの主キー範囲を、txnのスロットを重ねて走査する。
@@ -355,7 +355,7 @@ module internal RowDmlPrimary =
             let! lowerLogical, upperExclusive = RowDmlAccess.descBoundsOf lower upper
 
             let! scan =
-                RowStore.scanAtRawMaskedDesc keyspace lower upper 0 mask visible scope store
+                RowStoreScan.scanAtRawMaskedDesc keyspace lower upper 0 mask visible scope store
 
             return
                 RowDmlAccess.mergeDescSlotsOp
@@ -408,7 +408,7 @@ module internal RowDmlPrimary =
 
             if List.isEmpty slots then
                 return!
-                    RowStore.scanAtRawMaskedDesc keyspace lower upper limit mask visible scope store
+                    RowStoreScan.scanAtRawMaskedDesc keyspace lower upper limit mask visible scope store
                     |> Result.map (primaryScanOpOf schema)
             else
                 return! primaryDescWithSlotsOf store keyspace lower upper limit mask visible scope slots
@@ -442,7 +442,7 @@ module internal RowDmlPrimary =
         (upper: byte array)
         (limit: int)
         =
-        RowStore.scanAtRawMasked (RowDmlAccess.tableSpace schema) prefix limit mask visible scope store
+        RowStoreScan.scanAtRawMasked (RowDmlAccess.tableSpace schema) prefix limit mask visible scope store
         |> Result.map (prefixScanOpOf schema prefix upper limit)
 
     /// 主キーの前置一致（複合主キーの先頭から連続する等値）を走査する（txnの書き込みを含む）。

@@ -216,9 +216,9 @@ module internal CatalogSchemaCodec =
         |> Writer.toArray
 
     /// 外部キー定義を読む（参照アクションはsuffixで上書きする）。
-    let private readForeignKey (c: Cursor) =
+    let private readForeignKey (cur: Cursor) =
         result {
-            let! colCount, c1 = Reader.readVarint c
+            let! colCount, c1 = Reader.readVarint cur
             let! cols, c2 = Reader.readItems Reader.readStr colCount c1
             let! parent, c3 = Reader.readStr c2
             let! parentCount, c4 = Reader.readVarint c3
@@ -261,9 +261,9 @@ module internal CatalogSchemaCodec =
         }
 
     /// カタログの列定義1件を復号する。
-    let private decodeColumn (c: Cursor) =
+    let private decodeColumn (cur: Cursor) =
         result {
-            let! name, c1 = Reader.readStr c
+            let! name, c1 = Reader.readStr cur
             let! tag, c2 = Reader.readByte c1
             let! flags, c3 = Reader.readByte c2
             let! defaultText, c4 = Reader.readStr c3
@@ -316,16 +316,16 @@ module internal CatalogSchemaCodec =
 
     /// 型引数の並びを末尾再帰で読む。
     [<TailCall>]
-    let rec private readTypeArgsLoop (n: uint64) (acc: (string * int) list) (c: Cursor) =
+    let rec private readTypeArgsLoop (n: uint64) (acc: (string * int) list) (cur: Cursor) =
         if n = 0UL then
-            ret (List.rev acc, c)
+            ret (List.rev acc, cur)
         else
-            match Reader.readStr c with
-            | Error e -> err e
+            match Reader.readStr cur with
             | Ok(name, c1) ->
                 match Reader.readVarint c1 with
-                | Error e -> err e
                 | Ok(value, c2) -> readTypeArgsLoop (n - 1UL) ((name, int value) :: acc) c2
+                | Error e -> err e
+            | Error e -> err e
 
     /// 型引数1列分を読む。
     let private readTypeArgsOfColumn (cur: Cursor) =
@@ -386,47 +386,47 @@ module internal CatalogSchemaCodec =
 
     /// テーブル拡張suffixを末尾まで末尾再帰で読む。
     [<TailCall>]
-    let rec private readTableSuffixesLoop (acc: TableSuffixes) (c: Cursor) =
-        if Cursor.atEnd c then
+    let rec private readTableSuffixesLoop (acc: TableSuffixes) (cur: Cursor) =
+        if Cursor.atEnd cur then
             ret acc
         else
-            match Reader.readByte c with
-            | Error e -> err e
+            match Reader.readByte cur with
             | Ok(tag, c1) ->
                 match tag with
                 | StorageSuffixTag ->
                     match Reader.readStr c1 with
-                    | Error e -> err e
                     | Ok(storage, c2) -> readTableSuffixesLoop { acc with Storage = Some storage } c2
+                    | Error e -> err e
                 | TypeArgsSuffixTag ->
                     match Reader.readVarint c1 with
-                    | Error e -> err e
                     | Ok(count, c2) ->
                         match Reader.readItems readTypeArgsOfColumn count c2 with
-                        | Error e -> err e
                         | Ok(items, c3) -> readTableSuffixesLoop { acc with TypeArgs = items } c3
+                        | Error e -> err e
+                    | Error e -> err e
                 | ChecksSuffixTag ->
                     match Reader.readVarint c1 with
-                    | Error e -> err e
                     | Ok(count, c2) ->
                         match Reader.readItems readCheck count c2 with
-                        | Error e -> err e
                         | Ok(items, c3) -> readTableSuffixesLoop { acc with Checks = items } c3
+                        | Error e -> err e
+                    | Error e -> err e
                 | IdentitySuffixTag ->
                     match Reader.readVarint c1 with
-                    | Error e -> err e
                     | Ok(count, c2) ->
                         match Reader.readItems readIdentity count c2 with
-                        | Error e -> err e
                         | Ok(items, c3) -> readTableSuffixesLoop { acc with Identity = items } c3
+                        | Error e -> err e
+                    | Error e -> err e
                 | FkActionsSuffixTag ->
                     match Reader.readVarint c1 with
-                    | Error e -> err e
                     | Ok(count, c2) ->
                         match Reader.readItems readFkActions count c2 with
-                        | Error e -> err e
                         | Ok(items, c3) -> readTableSuffixesLoop { acc with FkActions = items } c3
+                        | Error e -> err e
+                    | Error e -> err e
                 | other -> sprintf "カタログのテーブル拡張タグ %dは未知です" (int other) |> DbError.corruption |> err
+            | Error e -> err e
 
     /// テーブル拡張suffixを末尾まで読む（旧形式は空のまま）。
     let private readTableSuffixes (cur: Cursor) =

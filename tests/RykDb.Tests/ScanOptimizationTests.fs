@@ -422,7 +422,7 @@ let ``ScanOptimization: 逆順走査はSSTableをまたいでも可視な最新�
 
         let store =
             ok (
-                RowStore.openStoreWithOptions
+                RowStoreOpen.openStoreWithOptions
                     { options with
                         EngineOptions =
                             { options.EngineOptions with

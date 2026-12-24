@@ -64,7 +64,7 @@ module internal DdlAlterColumn =
         (txn: Transaction)
         (store: RowStore)
         =
-        RowStore.scan space [||] 0 store
+        RowStoreScan.scan space [||] 0 store
         >>= SstScan.withScan (rewriteSpaceLoop cancel space transform txn)
 
     /// テーブルkeyspaceの行変換器を作る。
@@ -102,7 +102,7 @@ module internal DdlAlterColumn =
             let! txn2 = build txn
 
             let! store, mgr2 =
-                RowStore.commitToStoreWith
+                RowStoreWrite.commitToStoreWith
                     state.DeferDurability
                     state.Root
                     state.ActiveRegistration
@@ -194,7 +194,10 @@ module internal DdlAlterColumn =
         (txn: Transaction)
         =
         rewriteTableOf state.Cancel schema transform txn state.Store
-        |> Result.map (fun txn -> txn |> Catalog.putTableInTxn nextDefn |> Catalog.removeStatsInTxn tableName)
+        |> Result.map (fun txn ->
+            txn
+            |> CatalogStore.putTableInTxn nextDefn
+            |> CatalogStore.removeStatsInTxn tableName)
 
     /// 行書き換えtransactionを組み立てる（ADD / DROP COLUMNで共有）。
     let private rewriteBuildOf
@@ -407,7 +410,7 @@ module internal DdlAlterColumn =
     let private checkNoNulls (schema: TableSchema) (pos: int) (name: string) (state: ExecState) =
         let mask = Array.init schema.Columns.Length (fun i -> i = pos)
 
-        RowStore.scanAtRawMasked schema.Storage [||] 0 mask None None state.Store
+        RowStoreScan.scanAtRawMasked schema.Storage [||] 0 mask None None state.Store
         >>= SstScan.withScan (checkNoNullRows state.Cancel pos name)
 
     /// `ALTER [COLUMN] 列SET NOT NULL`（既存行のNULLとNULLを返すDEFAULTを拒否する）。

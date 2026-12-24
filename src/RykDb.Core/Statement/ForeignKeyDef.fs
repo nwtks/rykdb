@@ -40,7 +40,7 @@ module internal ForeignKeyDef =
             ret schema
         else
             match Catalog.findTable r.ParentTable catalog with
-            | Some defn -> Catalog.toSchema defn
+            | Some defn -> Catalog.toTableSchema defn
             | None -> err (DbError.name (sprintf "参照先テーブル%sが存在しません" r.ParentTable))
 
     /// 参照先の列が主キーと同順でないときのエラー。

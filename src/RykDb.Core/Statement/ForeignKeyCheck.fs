@@ -55,7 +55,7 @@ module internal ForeignKeyCheck =
     /// 参照先テーブルのschemaを引く。
     let private parentSchemaOf (catalog: Catalog) (table: string) =
         match Catalog.findTable table catalog with
-        | Some defn -> Catalog.toSchema defn
+        | Some defn -> Catalog.toTableSchema defn
         | None -> err (DbError.name (sprintf "参照先テーブル%sが存在しません" table))
 
     /// 1つの外部キー定義から子行の検査を準備する。
@@ -153,7 +153,7 @@ module internal ForeignKeyCheck =
 
     /// 子テーブルの実行用スキーマを準備する。
     let private childSchemaOf (catalog: Catalog) (childDefn: TableDefinition) =
-        Catalog.toSchema childDefn
+        Catalog.toTableSchema childDefn
         |> Result.map (fun s ->
             { s with
                 Indexes = Catalog.indexSchemasOf childDefn.Name catalog

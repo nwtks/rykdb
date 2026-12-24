@@ -96,7 +96,7 @@ let ``StorageEngineRead.getAtMasked: 古いsnapshotはSSTable内の見える版�
 /// <remarks>
 /// `Dml` のoverlayは「走査はtombstoneを返さない」ことを前提にしている
 /// （返ってきたら捨てる防御分岐はあるが、通常経路では通らない）。
-/// ポイント検索は最新版が削除なら `Value = None` を返し、`RowStore.getAtMasked` がNoneにする。
+/// ポイント検索は最新版が削除なら `Value = None` を返し、`RowStoreScan.getAtMasked` がNoneにする。
 /// memtableとSSTableの両方で、その契約を固定する。
 /// </remarks>
 [<Fact>]

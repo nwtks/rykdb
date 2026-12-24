@@ -62,7 +62,7 @@ let private rowOf (id: int) (email: string) (age: int) =
 /// transactionのバッファをDBに流し込む。
 let private commitInto (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
     let batches = Transaction.toEntries nextSeq txn |> fst
-    RowStore.writeBatchesWithSnapshotWith false 0UL batches store |> ok
+    RowStoreWrite.writeBatchesWithCommitSeqWith 0UL false 0UL batches store |> ok
 
 /// 1行をtransactionに積む（まだDBには入らない）。
 let private insertRow (store: RowStore) (txn: Transaction) (schema: TableSchema) (row: Row) =
@@ -74,7 +74,7 @@ let private insertRow (store: RowStore) (txn: Transaction) (schema: TableSchema)
         (ExecContext.create store None |> ExecContext.withTransaction txn)
     |> Result.map fst
 
-/// Closeの呼び出しを記録するだけのengine（RowStore.closeのテスト用）。
+/// Closeの呼び出しを記録するだけのengine（RowStoreOpen.closeのテスト用）。
 type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<string>) =
     interface IStorageEngine with
         member _.NextSeqNo = 0UL
@@ -148,7 +148,7 @@ type private CloseTrackingEngine(name: string, fail: bool, closed: ResizeArray<s
 [<Fact>]
 let ``RowStore: keyspaceは1本のLSMの接頭辞で分離される`` () =
     withDir "rs7" (fun dir ->
-        let store = RowStore.openStore dir |> ok
+        let store = RowStoreOpen.openStore dir |> ok
         let mgr = TransactionManager.create ()
         let _, txn = ok (TransactionManager.beginTxnChecked mgr)
         let row = rowOf 1 "a@x.com" 1
@@ -158,12 +158,12 @@ let ``RowStore: keyspaceは1本のLSMの接頭辞で分離される`` () =
         Assert.Empty(System.IO.Directory.GetDirectories dir)
 
         let tableRows =
-            ok (RowStore.scan (Keyspace.table "users") [||] 0 store)
+            ok (RowStoreScan.scan (Keyspace.table "users") [||] 0 store)
             |> SstScan.toArray
             |> ok
 
         let indexRows =
-            ok (RowStore.scan (Keyspace.index "users_email") [||] 0 store)
+            ok (RowStoreScan.scan (Keyspace.index "users_email") [||] 0 store)
             |> SstScan.toArray
             |> ok
 
@@ -171,12 +171,12 @@ let ``RowStore: keyspaceは1本のLSMの接頭辞で分離される`` () =
         Assert.Single indexRows |> ignore
         Assert.Equal<byte array>(intKey 1, SstEntry.key tableRows.[0])
 
-        ok (RowStore.close store))
+        ok (RowStoreOpen.close store))
 
 [<Fact>]
-let ``RowStore.scanKeys: 値を復号せずキーだけ返す`` () =
+let ``RowStoreScan.scanKeys: 値を復号せずキーだけ返す`` () =
     withDir "rs-scan-keys" (fun dir ->
-        let store = RowStore.openStore dir |> ok
+        let store = RowStoreOpen.openStore dir |> ok
         let mgr = TransactionManager.create ()
         let _, txn = ok (TransactionManager.beginTxnChecked mgr)
         let row = rowOf 1 "a@x.com" 1
@@ -184,7 +184,7 @@ let ``RowStore.scanKeys: 値を復号せずキーだけ返す`` () =
         let store = commitInto store 1UL txn
 
         let rows =
-            ok (RowStore.scanKeys (Keyspace.table "users") [||] 0 store)
+            ok (RowStoreScan.scanKeys (Keyspace.table "users") [||] 0 store)
             |> SstScan.toArray
             |> ok
 
@@ -195,7 +195,7 @@ let ``RowStore.scanKeys: 値を復号せずキーだけ返す`` () =
         | Some values -> Assert.Empty values
         | None -> failwith "scanKeys が tombstone を返しました"
 
-        ok (RowStore.close store))
+        ok (RowStoreOpen.close store))
 
 [<Fact>]
 let ``RowStore: formatマーカーがプロセス間ロックを兼ねる`` () =
@@ -216,12 +216,12 @@ let ``RowStore: formatマーカーがプロセス間ロックを兼ねる`` () =
             with :? System.IO.IOException ->
                 false
 
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
         Assert.True(System.IO.File.Exists formatPath)
         Assert.False(System.IO.File.Exists(System.IO.Path.Combine(dir, ".rykdb.lock")))
         Assert.False(canLockExternally ())
 
-        ok (RowStore.close store)
+        ok (RowStoreOpen.close store)
         Assert.True(canLockExternally ())
         Assert.Equal("rykdb-prefixed-v2", System.IO.File.ReadAllText(formatPath).Trim()))
 
@@ -230,11 +230,11 @@ let ``RowStore: v1のformatマーカーは明示エラー`` () =
     withDir "rs-format-v1" (fun dir ->
         let formatPath = System.IO.Path.Combine(dir, ".rykdb.format")
         System.IO.File.WriteAllText(formatPath, "rykdb-prefixed-v1\n")
-        expectErrorKind ErrorKind.CorruptionError "v1 の DB を開けてしまった" (RowStore.openStore dir)
+        expectErrorKind ErrorKind.CorruptionError "v1 の DB を開けてしまった" (RowStoreOpen.openStore dir)
         Assert.Equal("rykdb-prefixed-v1", System.IO.File.ReadAllText(formatPath).Trim()))
 
 [<Fact>]
-let ``RowStore.openStore: ロック失敗時はformatマーカーを書き換えない`` () =
+let ``RowStoreOpen.openStore: ロック失敗時はformatマーカーを書き換えない`` () =
     withDir "rs-format-lock-fail" (fun dir ->
         let formatPath = System.IO.Path.Combine(dir, ".rykdb.format")
         System.IO.File.WriteAllText(formatPath, "keep-me\n")
@@ -248,20 +248,20 @@ let ``RowStore.openStore: ロック失敗時はformatマーカーを書き換え
                     System.IO.FileShare.None
                 )
 
-            expectErrorKind ErrorKind.IoError "ロック中の DB を開けてしまった" (RowStore.openStore dir)
+            expectErrorKind ErrorKind.IoError "ロック中の DB を開けてしまった" (RowStoreOpen.openStore dir)
 
         Assert.Equal("keep-me", System.IO.File.ReadAllText(formatPath).Trim()))
 
 [<Fact>]
-let ``RowStore.openStore: 開く途中で失敗してもロックを解放する`` () =
+let ``RowStoreOpen.openStore: 開く途中で失敗してもロックを解放する`` () =
     withDir "rs-open-fail-lock" (fun dir ->
         // SSTableを1つ作って閉じる（closeがmemtableをflushする）。
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
         let mgr = TransactionManager.create ()
         let _, txn = ok (TransactionManager.beginTxnChecked mgr)
         let txn = insertRow store txn usersSchema (rowOf 1 "a@example.com" 10) |> ok
         let store = commitInto store 1UL txn
-        ok (RowStore.close store)
+        ok (RowStoreOpen.close store)
 
         // Footerのmagicを壊す（MANIFESTから復元したファイルはopen時にhydrateする）。
         let sst = System.IO.Directory.GetFiles(dir, "*.sst") |> Array.exactlyOne
@@ -270,12 +270,12 @@ let ``RowStore.openStore: 開く途中で失敗してもロックを解放する
         let magicOffset = broken.Length - SstFormat.FooterSize
         broken.[magicOffset] <- broken.[magicOffset] ^^^ 0xFFuy
         System.IO.File.WriteAllBytes(sst, broken)
-        expectErrorKind ErrorKind.CorruptionError "壊れた SSTable を開けてしまった" (RowStore.openStore dir)
+        expectErrorKind ErrorKind.CorruptionError "壊れた SSTable を開けてしまった" (RowStoreOpen.openStore dir)
 
         // 失敗時にロックを残していれば、2回目はIoError（同じプロセスで開いている）になる。
         System.IO.File.WriteAllBytes(sst, original)
-        let reopened = ok (RowStore.openStore dir)
-        ok (RowStore.close reopened))
+        let reopened = ok (RowStoreOpen.openStore dir)
+        ok (RowStoreOpen.close reopened))
 
 [<Fact>]
 let ``RowStore: 前方一致するkeyspace名でもキーが混ざらない`` () =
@@ -285,7 +285,8 @@ let ``RowStore: 前方一致するkeyspace名でもキーが混ざらない`` ()
 
         let store =
             ok (
-                RowStore.writeBatchesWithSnapshotWith
+                RowStoreWrite.writeBatchesWithCommitSeqWith
+                    0UL
                     false
                     0UL
                     [
@@ -295,8 +296,8 @@ let ``RowStore: 前方一致するkeyspace名でもキーが混ざらない`` ()
                     store
             )
 
-        let rowsA = ok (RowStore.scan spaceA [||] 0 store) |> SstScan.toArray |> ok
-        let rowsB = ok (RowStore.scan spaceB [||] 0 store) |> SstScan.toArray |> ok
+        let rowsA = ok (RowStoreScan.scan spaceA [||] 0 store) |> SstScan.toArray |> ok
+        let rowsB = ok (RowStoreScan.scan spaceB [||] 0 store) |> SstScan.toArray |> ok
         Assert.Equal(1, rowsA.Length)
         Assert.Equal(1, rowsB.Length)
         Assert.Equal(Some(intRow 1), SstEntry.value rowsA.[0])
@@ -305,21 +306,23 @@ let ``RowStore: 前方一致するkeyspace名でもキーが混ざらない`` ()
 [<Fact>]
 let ``RowStore: 複数keyspaceの書き込みは1回のWALバッチで回復する`` () =
     withDir "rs-atomic-wal" (fun dir ->
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
         let b1 = "t:a", [| Entry.put (intKey 1) 1UL (intRow 1) |]
         let b2 = "t:b", [| Entry.put (intKey 2) 2UL (intRow 2) |]
-        ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ b1; b2 ] store) |> ignore
+
+        ok (RowStoreWrite.writeBatchesWithCommitSeqWith 0UL false 0UL [ b1; b2 ] store)
+        |> ignore
 
         // closeせずに開き直す（WALだけが残ったクラッシュ状態）。
-        let reopened = ok (RowStore.openStoreTakingOver dir)
-        Assert.Equal(Some(intRow 1), ok (RowStore.getAtMasked "t:a" (intKey 1) [| true |] None reopened))
-        Assert.Equal(Some(intRow 2), ok (RowStore.getAtMasked "t:b" (intKey 2) [| true |] None reopened))
+        let reopened = ok (RowStoreOpen.openStoreTakingOver dir)
+        Assert.Equal(Some(intRow 1), ok (RowStoreScan.getAtMasked "t:a" (intKey 1) [| true |] None reopened))
+        Assert.Equal(Some(intRow 2), ok (RowStoreScan.getAtMasked "t:b" (intKey 2) [| true |] None reopened))
 
-        ok (RowStore.close reopened)
-        ok (RowStore.close store))
+        ok (RowStoreOpen.close reopened)
+        ok (RowStoreOpen.close store))
 
 [<Fact>]
-let ``RowStore.close: engineの失敗を返してCloseを呼ぶ`` () =
+let ``RowStoreOpen.close: engineの失敗を返してCloseを呼ぶ`` () =
     let closed = ResizeArray<string>()
 
     let store =
@@ -331,14 +334,14 @@ let ``RowStore.close: engineの失敗を返してCloseを呼ぶ`` () =
             Runtime = RootRuntime()
         }
 
-    let outcome = RowStore.close store
+    let outcome = RowStoreOpen.close store
     expectError "close は失敗を返す" outcome
     Assert.Contains("a", closed)
 
 [<Fact>]
-let ``RowStore.commitToStoreWith: 別ハンドルのactive snapshotをGC境界に使う`` () =
+let ``RowStoreWrite.commitToStoreWith: 別ハンドルのactive snapshotをGC境界に使う`` () =
     withDir "commit-boundary" (fun dir ->
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
 
         // 既にSeqNo 10までcommit済みのハンドル（SeqNo 11から採番する）。
         let mgr =
@@ -352,18 +355,18 @@ let ``RowStore.commitToStoreWith: 別ハンドルのactive snapshotをGC境界�
 
         // 同じDBを開いた別ハンドルがsnapshot 5で読み始めている状態。
         let other = store.Runtime.Register(dir, 5UL, ActiveRegistrationKind.Statement)
-        let committed, _ = ok (RowStore.commitToStoreWith false dir None mgr txn store)
-        let engine = ok (RowStore.ensure committed)
+        let committed, _ = ok (RowStoreWrite.commitToStoreWith false dir None mgr txn store)
+        let engine = ok (RowStoreTypes.ensure committed)
         // 自ハンドルだけなら12（LastCommitSeqNo 11 + 1）だが、別ハンドルの5が下限になる。
         Assert.Equal(5UL, engine.ActiveSnapshot)
 
         store.Runtime.Unregister other
-        RowStore.close committed |> ok)
+        RowStoreOpen.close committed |> ok)
 
 [<Fact>]
-let ``RowStore.commitToStoreWith: 自分の登録はGC境界から除外する`` () =
+let ``RowStoreWrite.commitToStoreWith: 自分の登録はGC境界から除外する`` () =
     withDir "commit-boundary-self" (fun dir ->
-        let store = ok (RowStore.openStore dir)
+        let store = ok (RowStoreOpen.openStore dir)
 
         let mgr =
             { TransactionManager.create () with
@@ -379,16 +382,16 @@ let ``RowStore.commitToStoreWith: 自分の登録はGC境界から除外する``
             store.Runtime.Register(dir, txn.Snapshot.SeqNo, ActiveRegistrationKind.Transaction)
 
         let committed, _ =
-            ok (RowStore.commitToStoreWith false dir (Some own) mgr txn store)
+            ok (RowStoreWrite.commitToStoreWith false dir (Some own) mgr txn store)
 
-        let engine = ok (RowStore.ensure committed)
+        let engine = ok (RowStoreTypes.ensure committed)
         Assert.Equal(12UL, engine.ActiveSnapshot)
 
         store.Runtime.Unregister own
-        RowStore.close committed |> ok)
+        RowStoreOpen.close committed |> ok)
 
 [<Fact>]
-let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも全件を消す`` () =
+let ``RowStoreScan.clearKeyspaceChunks: チャンクを跨いでも全件を消す`` () =
     withStore "clear-chunks" (fun store ->
         let space = Keyspace.table "t"
 
@@ -398,7 +401,7 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも全件を消す``
             [| for i in 0..8200 -> Entry.put (intKey i) (uint64 (i + 1)) (intRow i) |]
 
         let store =
-            ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ (space, entries) ] store)
+            ok (RowStoreWrite.writeBatchesWithCommitSeqWith 0UL false 0UL [ (space, entries) ] store)
 
         // 既存エントリより大きいSeqNoからtombstoneを採番する（実運用の再オープン相当）。
         let mgr =
@@ -408,17 +411,17 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも全件を消す``
             }
 
         let mgr, _ = ok (TransactionManager.beginTxnChecked mgr)
-        let store, _mgr = ok (RowStore.clearKeyspaceChunks mgr space store)
-        let rows = ok (RowStore.scan space [||] 0 store) |> SstScan.toArray |> ok
+        let store, _mgr = ok (RowStoreScan.clearKeyspaceChunks mgr space store)
+        let rows = ok (RowStoreScan.scan space [||] 0 store) |> SstScan.toArray |> ok
         Assert.Empty rows)
 
 [<Fact>]
-let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも走査のハンドルを残さない`` () =
+let ``RowStoreScan.clearKeyspaceChunks: チャンクを跨いでも走査のハンドルを残さない`` () =
     withDir "clear-chunks-handles" (fun dir ->
         // memtable上限を1にして、すべてのチャンクをSSTableに落とす。
         let store =
             ok (
-                RowStore.openStoreWithOptions
+                RowStoreOpen.openStoreWithOptions
                     { RowStoreOptions.Default with
                         EngineOptions =
                             { StorageEngineOpenOptions.Default with
@@ -435,7 +438,7 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも走査のハン�
                 [| for i in 0..8200 -> Entry.put (intKey i) (uint64 (i + 1)) (intRow i) |]
 
             let store =
-                ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ (space, entries) ] store)
+                ok (RowStoreWrite.writeBatchesWithCommitSeqWith 0UL false 0UL [ (space, entries) ] store)
 
             let mgr =
                 { TransactionManager.create () with
@@ -444,7 +447,7 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも走査のハン�
                 }
 
             let mgr, _ = ok (TransactionManager.beginTxnChecked mgr)
-            let store, _mgr = ok (RowStore.clearKeyspaceChunks mgr space store)
+            let store, _mgr = ok (RowStoreScan.clearKeyspaceChunks mgr space store)
 
             // 走査のcontinuationが残っていれば、同じSSTableを排他で開けない。
             let files = System.IO.Directory.GetFiles(dir, "*" + FileMetaData.SstExtension)
@@ -461,17 +464,17 @@ let ``RowStore.clearKeyspaceChunks: チャンクを跨いでも走査のハン�
 
                 ()
 
-            RowStore.close store |> ignore
+            RowStoreOpen.close store |> ignore
         finally
-            RowStore.close store |> ignore)
+            RowStoreOpen.close store |> ignore)
 
 [<Fact>]
-let ``RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`` () =
+let ``RowStoreWrite.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`` () =
     let check (tag: string) (options: RowStoreOptions) =
         withDir tag (fun dir ->
             let store =
                 ok (
-                    RowStore.openStoreWithOptions
+                    RowStoreOpen.openStoreWithOptions
                         { options with
                             EngineOptions =
                                 { options.EngineOptions with
@@ -485,7 +488,14 @@ let ``RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`` () =
             let entry = Entry.put key 500UL [| SqlValue.Int 7L |]
 
             let store =
-                ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ (Keyspace.table "t", [| entry |]) ] store)
+                ok (
+                    RowStoreWrite.writeBatchesWithCommitSeqWith
+                        0UL
+                        false
+                        0UL
+                        [ (Keyspace.table "t", [| entry |]) ]
+                        store
+                )
 
             // engineのNextSeqNoが戻った状態（失敗したDDLでホストが保存しない状態）でも、
             // 書込み済みのSeqNoを下回らない。
@@ -494,17 +504,17 @@ let ``RowStore.lastSeqNo: 書込み済みのSeqNoを巻き戻さない`` () =
                     Engine = store.Engine.WithNextSeqNo(1UL)
                 }
 
-            Assert.True(RowStore.lastSeqNo stale >= 500UL, sprintf "lastSeqNo=%d" (RowStore.lastSeqNo stale))
+            Assert.True(RowStoreWrite.lastSeqNo stale >= 500UL, sprintf "lastSeqNo=%d" (RowStoreWrite.lastSeqNo stale))
 
             // 高水位を共有しない新しいRuntimeにしても、engineが保存済みのSeqNoを返す。
             let staleWithoutHighWater = { stale with Runtime = RootRuntime() }
 
             Assert.True(
-                RowStore.lastSeqNo staleWithoutHighWater >= 500UL,
-                sprintf "lastSeqNo=%d" (RowStore.lastSeqNo staleWithoutHighWater)
+                RowStoreWrite.lastSeqNo staleWithoutHighWater >= 500UL,
+                sprintf "lastSeqNo=%d" (RowStoreWrite.lastSeqNo staleWithoutHighWater)
             )
 
-            ok (RowStore.close store))
+            ok (RowStoreOpen.close store))
 
     check "last-seq-sync" RowStoreOptions.Default
     check "last-seq-version" RowStoreOptions.Background

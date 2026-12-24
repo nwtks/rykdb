@@ -54,7 +54,7 @@ module internal HostSnapshot =
         =
         try
             beforePin |> Option.iter (fun hook -> hook ())
-            RowStore.acquireSnapshot state.Store
+            RowStoreScan.acquireSnapshot state.Store
         with _ ->
             state.Store.Runtime.Unregister registration
             releaseRead runtime
@@ -165,7 +165,7 @@ module internal HostSnapshot =
         match entered with
         | Ok state ->
             try
-                let store, versionLease = RowStore.acquireSnapshot state.Store
+                let store, versionLease = RowStoreScan.acquireSnapshot state.Store
                 let readState = readStateOf state store
 
                 let lease =

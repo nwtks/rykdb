@@ -24,7 +24,7 @@ module internal EngineSelect =
 
     /// テーブルのschemaを実行文脈へ登録する。
     let private addTable (state: ExecState) (ctx: ExecContext) (t: TableDefinition) =
-        Catalog.toSchema t
+        Catalog.toTableSchema t
         >>= fun schema ->
             let withIndexes =
                 { schema with

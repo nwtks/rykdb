@@ -260,7 +260,7 @@ let ``PlanBuilder.buildLogicalWith: 主キー順のORDER BYはSortを作らな�
         let ctx =
             ctxOf store
             |> ExecContext.withCatalog (
-                Catalog.addTable (Catalog.toDefinitionWithForeignKeys peopleSchema []) Catalog.Empty
+                Catalog.addTable (Catalog.toTableDefinitionWithForeignKeys peopleSchema []) Catalog.Empty
             )
 
         let baseStmt =
@@ -287,7 +287,7 @@ let ``PlanBuilder.buildLogicalWith: 主キー以外・降順のORDER BYはSort�
         let ctx =
             ctxOf store
             |> ExecContext.withCatalog (
-                Catalog.addTable (Catalog.toDefinitionWithForeignKeys peopleSchema []) Catalog.Empty
+                Catalog.addTable (Catalog.toTableDefinitionWithForeignKeys peopleSchema []) Catalog.Empty
             )
 
         let baseStmt =
@@ -315,7 +315,7 @@ let ``PlanBuilder.buildLogicalWith: 複合主キーの先頭列の昇順ならSo
         let ctx =
             ctxOf store
             |> ExecContext.withCatalog (
-                Catalog.addTable (Catalog.toDefinitionWithForeignKeys composite []) Catalog.Empty
+                Catalog.addTable (Catalog.toTableDefinitionWithForeignKeys composite []) Catalog.Empty
             )
 
         let baseStmt =
@@ -582,7 +582,7 @@ let ``PlanBuilder.buildLogicalWith: INNERの後に続くLEFT JOINも積まれる
 [<Fact>]
 let ``PlanBuilder.buildLogicalWith: LIMIT付きORDER BYは索引順の走査にする`` () =
     withStore "sort-index-order" (fun store ->
-        let defn = Catalog.toDefinitionWithForeignKeys peopleSchema []
+        let defn = Catalog.toTableDefinitionWithForeignKeys peopleSchema []
         let idx = indexDefinition "people" peopleSchema.Indexes.[0]
 
         let ctx =

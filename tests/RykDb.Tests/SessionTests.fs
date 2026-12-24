@@ -668,7 +668,7 @@ let ``Session: BackgroundFlushはcommitをSST同期で待たせず凍結memtable
                 EngineOptions = engineOptions
             }
 
-        let store = ok (RowStore.openStoreWithBackgroundOptions storeOptions dir)
+        let store = ok (RowStoreOpen.openStoreWithBackgroundOptions storeOptions dir)
         let host = expectSome "store.Host" store.Host
         let session = ok (Session.OpenWithStore(dir, SessionOptions.Default, store))
 

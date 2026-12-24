@@ -15,7 +15,10 @@ let private ctxOf (store: RowStore) (txn: Transaction) =
 /// commitしてstoreへ流し込む。引き継いだTransactionManagerを返す。
 let private commitInto (store: RowStore) (mgr: TransactionManager) (txn: Transaction) =
     let mgr2, _, batches = ok (TransactionManager.commit txn mgr)
-    ok (RowStore.writeBatchesWithSnapshotWith false 0UL batches store) |> ignore
+
+    ok (RowStoreWrite.writeBatchesWithCommitSeqWith 0UL false 0UL batches store)
+    |> ignore
+
     mgr2
 
 /// alice(20) / bob(30) の2行を入れてcommitする（DELETEの土台）。

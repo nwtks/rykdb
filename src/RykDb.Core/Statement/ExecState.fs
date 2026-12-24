@@ -212,7 +212,7 @@ module internal ExecState =
                             RowCount = max 0L (stats.RowCount + rowDelta)
                         }
 
-                    Catalog.putStatsInTxn next txn, Catalog.addStats next catalog
+                    CatalogStore.putStatsInTxn next txn, Catalog.addStats next catalog
                 | _ -> txn, catalog)
             (txn, state.Committed.Catalog)
 
@@ -260,7 +260,7 @@ module internal ExecState =
             let txn, catalog = prepareCommitStats txn state
 
             let! store, manager =
-                RowStore.commitToStoreWith
+                RowStoreWrite.commitToStoreWith
                     state.Committed.DeferDurability
                     state.Committed.Root
                     state.Registration
@@ -288,7 +288,7 @@ module internal ExecState =
     let saved (next: Catalog) (state: ExecState) =
         result {
             let! store =
-                Catalog.saveWith state.DeferDurability state.Committed.Store state.Committed.Catalog next
+                CatalogStore.saveWith state.DeferDurability state.Committed.Store state.Committed.Catalog next
 
             return
                 { state with
@@ -296,7 +296,8 @@ module internal ExecState =
                         { state.Committed with
                             Store = store
                             Catalog = next
-                            Manager = TransactionManager.synchronize (RowStore.lastSeqNo store) state.Committed.Manager
+                            Manager =
+                                TransactionManager.synchronize (RowStoreWrite.lastSeqNo store) state.Committed.Manager
                         }
                 }
         }
@@ -343,7 +344,7 @@ module internal ExecState =
             let! txn2 = foldOk apply txn chunk
 
             let! store, mgr2 =
-                RowStore.commitToStoreWith st.DeferDurability st.Root st.ActiveRegistration mgr txn2 st.Store
+                RowStoreWrite.commitToStoreWith st.DeferDurability st.Root st.ActiveRegistration mgr txn2 st.Store
 
             return
                 { st with
@@ -405,7 +406,7 @@ module internal ExecState =
     /// <remarks>
     /// 同じkeyspaceを走査しながら書くため、1チャンク書くたびに新しいstoreで `lastKey` から走査し直す。
     /// 走査中にcompactionがファイルを消しても、古いスナップショットのファイルを開き続けない。
-    /// 起動時の後始末は `RowStore.clearKeyspaceChunks` を使う
+    /// 起動時の後始末は `RowStoreScan.clearKeyspaceChunks` を使う
     /// （その時点には `ExecState` が無い）。
     /// </remarks>
     [<TailCall>]
@@ -413,7 +414,7 @@ module internal ExecState =
         if state.Cancel.IsCancellationRequested then
             err (DbError.cancelled "keyspaceの消去はキャンセルされました")
         else
-            match RowStore.scanKeys space startKey 0 state.Store with
+            match RowStoreScan.scanKeys space startKey 0 state.Store with
             | Ok scan ->
                 match takeScanChunk BackfillChunkRows scan with
                 | Ok(chunk, rest) ->

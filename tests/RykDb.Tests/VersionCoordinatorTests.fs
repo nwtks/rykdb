@@ -11,7 +11,7 @@ open RykDb.Core
 open RykDb.TestHelpers
 
 let private openBackgroundWith dir options =
-    ok (RowStore.openStoreWithOptions options dir)
+    ok (RowStoreOpen.openStoreWithOptions options dir)
 
 let private engineOptions (memLimit: int option) (compaction: CompactionOptions) (deferDeletes: bool) =
     { StorageEngineOpenOptions.Default with
@@ -44,7 +44,14 @@ let private waitIdle (host: VersionCoordinator) =
     Assert.True(SpinWait.SpinUntil((fun () -> host.IsIdle), 10000), "worker が idle になりません")
 
 let private writeWithSeq (store: RowStore) (seqNo: SeqNo) (i: int) =
-    ok (RowStore.writeBatchesWithSnapshotWith false 0UL [ ("t", [| Entry.put (intKey i) seqNo (intRow i) |]) ] store)
+    ok (
+        RowStoreWrite.writeBatchesWithCommitSeqWith
+            0UL
+            false
+            0UL
+            [ ("t", [| Entry.put (intKey i) seqNo (intRow i) |]) ]
+            store
+    )
 
 let private writeOne (store: RowStore) (i: int) = writeWithSeq store (uint64 i) i
 
@@ -155,9 +162,9 @@ let ``background compaction: flush後にL0がbackgroundでcompactionされる`` 
             Assert.True((Version.filesAt 1 state.Version).Length > 0)
 
             let refreshed = refresh current
-            Assert.True((ok (RowStore.getAtMasked "t" (intKey 1) [||] None refreshed)).IsSome)
+            Assert.True((ok (RowStoreScan.getAtMasked "t" (intKey 1) [||] None refreshed)).IsSome)
         finally
-            RowStore.close store |> ignore)
+            RowStoreOpen.close store |> ignore)
 
 [<Fact>]
 let ``background compaction: compaction中でも次のwriteが返る`` () =
@@ -187,7 +194,7 @@ let ``background compaction: compaction中でも次のwriteが返る`` () =
             Assert.True(stopwatch.ElapsedMilliseconds < 1000, "commit が compaction を待っています")
         finally
             release.Set()
-            RowStore.close current |> ignore)
+            RowStoreOpen.close current |> ignore)
 
 [<Fact>]
 let ``background compaction: pin中にretireされた入力があってもlease解放で壊れない`` () =
@@ -230,9 +237,9 @@ let ``background compaction: pin中にretireされた入力があってもlease�
             let refreshed = refresh current
 
             for i in 1..4 do
-                Assert.True((ok (RowStore.getAtMasked "t" (intKey i) [||] None refreshed)).IsSome)
+                Assert.True((ok (RowStoreScan.getAtMasked "t" (intKey i) [||] None refreshed)).IsSome)
         finally
-            RowStore.close store |> ignore)
+            RowStoreOpen.close store |> ignore)
 
 [<Fact>]
 let ``background compaction: 途中で捨てた走査があってもcompactionを継続できる`` () =
@@ -257,7 +264,7 @@ let ``background compaction: 途中で捨てた走査があってもcompaction�
             Assert.NotEmpty pinned
 
             // 1件だけ読んで残りの走査を捨てる（DROP後始末と同じ形）。
-            let scan = ok (RowStore.scanKeys "t" [||] 0 latest)
+            let scan = ok (RowStoreScan.scanKeys "t" [||] 0 latest)
 
             let rest =
                 match SstScan.next scan with
@@ -283,9 +290,9 @@ let ``background compaction: 途中で捨てた走査があってもcompaction�
             let refreshed = refresh current
 
             for i in 1..4 do
-                Assert.True((ok (RowStore.getAtMasked "t" (intKey i) [||] None refreshed)).IsSome)
+                Assert.True((ok (RowStoreScan.getAtMasked "t" (intKey i) [||] None refreshed)).IsSome)
         finally
-            RowStore.close store |> ignore)
+            RowStoreOpen.close store |> ignore)
 
 [<Fact>]
 let ``background compaction: MANIFESTの結果が不明でも再読で未反映を判定する`` () =
@@ -321,17 +328,17 @@ let ``background compaction: MANIFESTの結果が不明でも再読で未反映�
             // 出力の削除は CoordinatorStorage の責務。
             // `VersionCoordinator: 未適用のUnknownは出力を削除する（ストレージ非依存）` で検証する。
         finally
-            RowStore.close current |> ignore
+            RowStoreOpen.close current |> ignore
 
         // 再オープンでき、行も読める。
         // ここは同期モードで開き、background compactionの削除と読み取りを競合させない。
-        let reopened = ok (RowStore.openStore dir)
+        let reopened = ok (RowStoreOpen.openStore dir)
         let refreshed = refresh reopened
 
         for i in 1..4 do
-            Assert.True((ok (RowStore.getAtMasked "t" (intKey i) [||] None refreshed)).IsSome)
+            Assert.True((ok (RowStoreScan.getAtMasked "t" (intKey i) [||] None refreshed)).IsSome)
 
-        ok (RowStore.close reopened) |> ignore)
+        ok (RowStoreOpen.close reopened) |> ignore)
 
 [<Fact>]
 let ``background compaction: 古いstoreからのpoint lookupも削除済みファイルを踏まない`` () =
@@ -350,11 +357,11 @@ let ``background compaction: 古いstoreからのpoint lookupも削除済みフ�
             // 古いVersionをpinすると削除済みの入力SSTableを開いてしまう。
             for i in 1..4 do
                 Assert.True(
-                    (ok (RowStore.getAtMasked "t" (intKey i) [| true |] None current)).IsSome,
+                    (ok (RowStoreScan.getAtMasked "t" (intKey i) [| true |] None current)).IsSome,
                     sprintf "key %d が読み取れませんでした" i
                 )
         finally
-            RowStore.close current |> ignore)
+            RowStoreOpen.close current |> ignore)
 
 [<Fact>]
 let ``background compaction: 走査はread leaseより長くVersionをpinする`` () =
@@ -371,8 +378,8 @@ let ``background compaction: 走査はread leaseより長くVersionをpinする`
             waitIdle host
 
             // 現在のVersionを取得し、走査だけがpinを持つ状態にする。
-            let snapStore, lease = RowStore.acquireSnapshot current
-            let scan = ok (RowStore.scan "t" [||] 0 snapStore)
+            let snapStore, lease = RowStoreScan.acquireSnapshot current
+            let scan = ok (RowStoreScan.scan "t" [||] 0 snapStore)
             lease.Dispose()
 
             // 同じキーを新しいSeqNoで書き、compactionの入力をretiredにする。
@@ -386,7 +393,7 @@ let ``background compaction: 走査はread leaseより長くVersionをpinする`
             let rows = ok (SstScan.toArray scan)
             Assert.Equal(4, rows.Length)
         finally
-            RowStore.close store |> ignore)
+            RowStoreOpen.close store |> ignore)
 
 [<Fact>]
 let ``background compaction: install後に再オープンしても行が残る`` () =
@@ -400,17 +407,17 @@ let ``background compaction: install後に再オープンしても行が残る``
                 current <- writeOne current i
 
             waitIdle (expectSome "store.Host" store.Host)
-            RowStore.close current |> ok |> ignore
+            RowStoreOpen.close current |> ok |> ignore
 
-            let reopened = ok (RowStore.openStore dir)
+            let reopened = ok (RowStoreOpen.openStore dir)
             let refreshed = refresh reopened
 
             for i in 1..4 do
-                Assert.True((ok (RowStore.getAtMasked "t" (intKey i) [||] None refreshed)).IsSome)
+                Assert.True((ok (RowStoreScan.getAtMasked "t" (intKey i) [||] None refreshed)).IsSome)
 
-            ok (RowStore.close reopened) |> ignore
+            ok (RowStoreOpen.close reopened) |> ignore
         finally
-            RowStore.close store |> ignore)
+            RowStoreOpen.close store |> ignore)
 
 [<Fact>]
 let ``background compaction: closeは進行中のcompactionを停止して再オープンできる`` () =
@@ -433,17 +440,17 @@ let ``background compaction: closeは進行中のcompactionを停止して再オ
                 current <- writeOne current i
 
             Assert.True(started.Wait 5000, "compaction が開始されません")
-            let closing = System.Threading.Tasks.Task.Run(fun () -> RowStore.close current)
+            let closing = System.Threading.Tasks.Task.Run(fun () -> RowStoreOpen.close current)
             release.Set()
             Assert.True(closing.Wait 10000, "close が完了しません")
 
             // 停止したcompactionの入力ハンドル解放は CompactionTests / StorageEngineTests で検証する。
-            let reopened = ok (RowStore.openStore dir)
-            Assert.True((ok (RowStore.getAtMasked "t" (intKey 1) [||] None reopened)).IsSome)
-            ok (RowStore.close reopened) |> ignore
+            let reopened = ok (RowStoreOpen.openStore dir)
+            Assert.True((ok (RowStoreScan.getAtMasked "t" (intKey 1) [||] None reopened)).IsSome)
+            ok (RowStoreOpen.close reopened) |> ignore
         finally
             release.Set()
-            RowStore.close store |> ignore)
+            RowStoreOpen.close store |> ignore)
 
 [<Fact>]
 let ``background compaction: 開始後に古いsnapshotが現れたら境界を下げてやり直す`` () =
@@ -473,7 +480,8 @@ let ``background compaction: 開始後に古いsnapshotが現れたら境界を�
             for i in 1..4 do
                 current <-
                     ok (
-                        RowStore.writeBatchesWithSnapshotWith
+                        RowStoreWrite.writeBatchesWithCommitSeqWith
+                            0UL
                             false
                             6UL
                             [ ("t", [| Entry.put (intKey i) (uint64 i) (intRow i) |]) ]
@@ -507,12 +515,12 @@ let ``background compaction: 開始後に古いsnapshotが現れたら境界を�
             let refreshed = refresh current
 
             for i in 1..4 do
-                Assert.True((ok (RowStore.getAtMasked "t" (intKey i) [||] None refreshed)).IsSome)
+                Assert.True((ok (RowStoreScan.getAtMasked "t" (intKey i) [||] None refreshed)).IsSome)
 
             store.Runtime.Unregister registration
         finally
             release.Set()
-            RowStore.close store |> ignore)
+            RowStoreOpen.close store |> ignore)
 
 [<Fact>]
 let ``background compaction: Closeしなくてもinstall済みの行は再オープンで残る`` () =
@@ -528,14 +536,14 @@ let ``background compaction: Closeしなくてもinstall済みの行は再オー
 
             waitIdle host
             // Closeせずに開き直す（クラッシュ相当）。
-            let reopened = ok (RowStore.openStoreTakingOver dir)
+            let reopened = ok (RowStoreOpen.openStoreTakingOver dir)
 
             for i in 1..10 do
-                Assert.True((ok (RowStore.getAtMasked "t" (intKey i) [||] None reopened)).IsSome)
+                Assert.True((ok (RowStoreScan.getAtMasked "t" (intKey i) [||] None reopened)).IsSome)
 
-            ok (RowStore.close reopened) |> ignore
+            ok (RowStoreOpen.close reopened) |> ignore
         finally
-            RowStore.close store |> ignore)
+            RowStoreOpen.close store |> ignore)
 
 [<Fact>]
 let ``background compaction: flushとinstallが競合してもファイル番号が重複しない`` () =
@@ -554,13 +562,13 @@ let ``background compaction: flushとinstallが競合してもファイル番号
             let files = Version.allFiles state.Version
             Assert.Equal(files.Length, (files |> List.map _.FileNumber |> List.distinct).Length)
 
-            // ファイルの実在は、最後の RowStore.getAtMasked で確認する。
+            // ファイルの実在は、最後の RowStoreScan.getAtMasked で確認する。
             let refreshed = refresh current
 
             for i in 1..60 do
-                Assert.True((ok (RowStore.getAtMasked "t" (intKey i) [||] None refreshed)).IsSome)
+                Assert.True((ok (RowStoreScan.getAtMasked "t" (intKey i) [||] None refreshed)).IsSome)
         finally
-            RowStore.close store |> ignore)
+            RowStoreOpen.close store |> ignore)
 
 [<Fact>]
 let ``background compaction: DBを開いた時点で未compactionのL0を解消する`` () =
@@ -573,7 +581,7 @@ let ``background compaction: DBを開いた時点で未compactionのL0を解消�
             }
 
         let store =
-            RowStore.openStoreWithOptions
+            RowStoreOpen.openStoreWithOptions
                 { RowStoreOptions.Default with
                     EngineOptions = engineOptions (Some 1) quiet true
                 }
@@ -587,16 +595,16 @@ let ``background compaction: DBを開いた時点で未compactionのL0を解消�
                 current <- writeOne current i
 
             Assert.Equal(4, (Version.filesAt 0 current.Engine.PublishedState.Version).Length)
-            ok (RowStore.close current) |> ignore
+            ok (RowStoreOpen.close current) |> ignore
         with _ ->
-            RowStore.close current |> ignore
+            RowStoreOpen.close current |> ignore
 
         // 既定の設定でbackgroundモードで開き直すと、オープン時のシグナルでL0が畳まれる。
         let reopened =
             { RowStoreOptions.Background with
                 EngineOptions = engineOptions (Some 1) CompactionOptions.Defaults true
             }
-            |> fun options -> RowStore.openStoreWithOptions options dir
+            |> fun options -> RowStoreOpen.openStoreWithOptions options dir
             |> ok
 
         try
@@ -605,7 +613,7 @@ let ``background compaction: DBを開いた時点で未compactionのL0を解消�
             Assert.True((Version.filesAt 0 host.Current.Version).Length < 4)
             Assert.True((Version.filesAt 1 host.Current.Version).Length > 0)
         finally
-            RowStore.close reopened |> ignore)
+            RowStoreOpen.close reopened |> ignore)
 
 [<Fact>]
 let ``background compaction: 書き込み・読み取り・snapshot pinを並行に回しても壊れない`` () =
@@ -635,7 +643,7 @@ let ``background compaction: 書き込み・読み取り・snapshot pinを並行
 
                             let key = rnd.Next(1, writes + 1)
 
-                            match RowStore.getAtMasked "t" (intKey key) [| true |] None view |> ok with
+                            match RowStoreScan.getAtMasked "t" (intKey key) [| true |] None view |> ok with
                             // まだ書かれていないキーはNoneでよい（書き込みと競合する）
                             | Some row -> Assert.Equal<SqlValue>(SqlValue.Int(int64 key), row.[0])
                             | None -> ()
@@ -694,11 +702,11 @@ let ``background compaction: 書き込み・読み取り・snapshot pinを並行
             let refreshed = refresh current
 
             for i in 1..writes do
-                match RowStore.getAtMasked "t" (intKey i) [| true |] None refreshed |> ok with
+                match RowStoreScan.getAtMasked "t" (intKey i) [| true |] None refreshed |> ok with
                 | Some row -> Assert.Equal<SqlValue>(SqlValue.Int(int64 i), row.[0])
                 | None -> Assert.Fail(sprintf "キー %d が読めません" i)
         finally
-            RowStore.close current |> ignore)
+            RowStoreOpen.close current |> ignore)
 
 [<Fact>]
 let ``background compaction: ランダムな操作列でもVersionとrefcountの不変条件を保つ`` () =
@@ -758,7 +766,7 @@ let ``background compaction: ランダムな操作列でもVersionとrefcountの
                 if written > 0 then
                     let key = rnd.Next(1, written + 1)
 
-                    match RowStore.getAtMasked "t" (intKey key) [| true |] None view |> ok with
+                    match RowStoreScan.getAtMasked "t" (intKey key) [| true |] None view |> ok with
                     | Some row -> Assert.Equal<SqlValue>(SqlValue.Int(int64 key), row.[0])
                     | None -> Assert.False(requireHit, sprintf "キー %d が pin 済みの state から読めません" key)
 
@@ -812,14 +820,14 @@ let ``background compaction: ランダムな操作列でもVersionとrefcountの
             let refreshed = refresh current
 
             for i in 1..written do
-                match RowStore.getAtMasked "t" (intKey i) [| true |] None refreshed |> ok with
+                match RowStoreScan.getAtMasked "t" (intKey i) [| true |] None refreshed |> ok with
                 | Some row -> Assert.Equal<SqlValue>(SqlValue.Int(int64 i), row.[0])
                 | None -> Assert.Fail(sprintf "キー %d が読めません" i)
         finally
-            RowStore.close current |> ignore)
+            RowStoreOpen.close current |> ignore)
 
 [<Fact>]
-let ``RowStore.scanAtRawMasked: 正常終了でScanScopeの登録が外れる`` () =
+let ``RowStoreScan.scanAtRawMasked: 正常終了でScanScopeの登録が外れる`` () =
     withDir "bg-scan-scope" (fun dir ->
         let store = openBackground dir 1 None
 
@@ -832,15 +840,18 @@ let ``RowStore.scanAtRawMasked: 正常終了でScanScopeの登録が外れる`` 
             let host = expectSome "store.Host" store.Host
             waitIdle host
 
-            let snapStore, lease = RowStore.acquireSnapshot current
+            let snapStore, lease = RowStoreScan.acquireSnapshot current
             let scope = ScanScope()
-            let scan = ok (RowStore.scanAtRawMasked "t" [||] 0 [||] None (Some scope) snapStore)
+
+            let scan =
+                ok (RowStoreScan.scanAtRawMasked "t" [||] 0 [||] None (Some scope) snapStore)
+
             let rows = ok (SstScan.toArray scan)
             Assert.NotEmpty rows
             Assert.Equal(0, scope.ActiveCount)
             lease.Dispose()
         finally
-            RowStore.close store |> ignore)
+            RowStoreOpen.close store |> ignore)
 
 [<Fact>]
 let ``VersionCoordinator: compaction結果をMANIFESTへ反映してVersionを公開する（ストレージ非依存）`` () =
@@ -1230,14 +1241,15 @@ let ``RowStore: BackgroundFlushで凍結したmemtableをflushNowが書き出す
                     }
             }
 
-        let store = ok (RowStore.openStoreWithBackgroundOptions options dir)
+        let store = ok (RowStoreOpen.openStoreWithBackgroundOptions options dir)
 
         try
             let host = expectSome "store.Host" store.Host
 
             let store1 =
                 ok (
-                    RowStore.writeBatchesWithSnapshotWith
+                    RowStoreWrite.writeBatchesWithCommitSeqWith
+                        0UL
                         false
                         0UL
                         [ ("t", [| Entry.put (intKey 1) 1UL (intRow 1) |]) ]
@@ -1246,7 +1258,8 @@ let ``RowStore: BackgroundFlushで凍結したmemtableをflushNowが書き出す
 
             let store2 =
                 ok (
-                    RowStore.writeBatchesWithSnapshotWith
+                    RowStoreWrite.writeBatchesWithCommitSeqWith
+                        0UL
                         false
                         0UL
                         [ ("t", [| Entry.put (intKey 2) 2UL (intRow 2) |]) ]
@@ -1256,7 +1269,7 @@ let ``RowStore: BackgroundFlushで凍結したmemtableをflushNowが書き出す
             Assert.Equal(2, host.Current.Frozen.Length)
             Assert.Equal(0, (Version.filesAt 0 host.Current.Version).Length)
 
-            let flushed, error = ok (RowStore.flushNow store2)
+            let flushed, error = ok (RowStoreWrite.flushNow store2)
             Assert.True(error.IsNone, sprintf "flushNowがエラー: %A" error)
             Assert.Empty host.Current.Frozen
             Assert.Equal(2, (Version.filesAt 0 host.Current.Version).Length)
@@ -1266,10 +1279,10 @@ let ``RowStore: BackgroundFlushで凍結したmemtableをflushNowが書き出す
                     Engine = flushed.Engine.WithHostState host.Current
                 }
 
-            Assert.True((ok (RowStore.getAtMasked "t" (intKey 1) [||] None refreshed)).IsSome)
-            Assert.True((ok (RowStore.getAtMasked "t" (intKey 2) [||] None refreshed)).IsSome)
+            Assert.True((ok (RowStoreScan.getAtMasked "t" (intKey 1) [||] None refreshed)).IsSome)
+            Assert.True((ok (RowStoreScan.getAtMasked "t" (intKey 2) [||] None refreshed)).IsSome)
         finally
-            RowStore.close store |> ignore)
+            RowStoreOpen.close store |> ignore)
 
 [<Fact>]
 let ``VersionCoordinator: compaction失敗は周期的にbackoffして再試行する`` () =

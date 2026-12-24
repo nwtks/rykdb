@@ -91,15 +91,14 @@
     <Compile Include="Data/RowStoreOpen.fs" />
     <Compile Include="Data/RowStoreWrite.fs" />
     <Compile Include="Data/RowStoreScan.fs" />
-    <Compile Include="Data/RowStore.fs" />
     <Compile Include="Data/TableSchema.fs" />
     <Compile Include="Data/Schema.fs" />
     <Compile Include="Data/RowKey.fs" />
     <Compile Include="Data/CatalogTypes.fs" />
     <Compile Include="Data/CatalogSchemaCodec.fs" />
     <Compile Include="Data/CatalogStatsCodec.fs" />
-    <Compile Include="Data/CatalogSerialization.fs" />
     <Compile Include="Data/Catalog.fs" />
+    <Compile Include="Data/CatalogStore.fs" />
     <!-- L6 Eval: 式評価 -->
     <Compile Include="Eval/Scalar.fs" />
     <Compile Include="Eval/EvalPrepare.fs" />

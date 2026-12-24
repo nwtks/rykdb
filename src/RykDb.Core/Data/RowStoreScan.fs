@@ -98,9 +98,8 @@ module internal RowStoreScan =
     let private prefixResourceClose (state: obj) =
         let lifetime, scan = unbox<PrefixLifetime * SstScan> state
 
-        match lifetime.ScopeReg with
-        | Some(scope, scopeKey) -> scope.Forget scopeKey
-        | None -> ()
+        lifetime.ScopeReg
+        |> Option.iter (fun (scope, scopeKey) -> scope.Forget scopeKey)
 
         SstScan.dispose scan
         lifetime.Holder.Release lifetime.LeaseKey
@@ -178,41 +177,15 @@ module internal RowStoreScan =
             }
 
         match opened with
-        | Error e ->
-            lease.Dispose()
-            Error e
         | Ok scan ->
             let holder = ScanScope()
             let leaseKey = obj ()
             holder.Register(leaseKey, lease)
             let scopeReg = scope |> Option.map (fun s -> s, obj ())
-            Ok(scanWithinPrefixWithResource stripPrefix holder leaseKey prefix scopeReg scan)
-
-    /// keyspaceの走査を開き、接頭辞を外してleaseを保持させる。
-    let private scanKeyspaceWith
-        (keyspace: string)
-        (scope: ScanScope option)
-        (openScan: IStorageEngine -> Result<SstScan, DbError>)
-        (store: RowStore)
-        =
-        scanKeyspaceCore keyspace true scope openScan store
-
-    /// keyspaceをprefixで走査する（最新エントリ。値のfilterはしない）。
-    /// 返すキーは接頭辞を外した論理キー。
-    /// 1行要求されるまでSSTableのブロックを読まない。
-    let private scanAtRawValues
-        (keyspace: string)
-        (startKey: byte array)
-        (limit: int)
-        (visible: uint64 option)
-        (needsValues: bool)
-        (store: RowStore)
-        =
-        scanKeyspaceWith
-            keyspace
-            None
-            (fun e -> e.ScanAtValues (Keyspace.prefixedKey keyspace startKey) limit visible needsValues)
-            store
+            ret (scanWithinPrefixWithResource stripPrefix holder leaseKey prefix scopeReg scan)
+        | Error e ->
+            lease.Dispose()
+            err e
 
     /// keyspaceを列マスク付きで走査する（必要な列だけ復号する）。
     let scanAtRawMasked
@@ -224,8 +197,9 @@ module internal RowStoreScan =
         (scope: ScanScope option)
         (store: RowStore)
         =
-        scanKeyspaceWith
+        scanKeyspaceCore
             keyspace
+            true
             scope
             (fun e -> e.ScanAtMasked (Keyspace.prefixedKey keyspace startKey) limit mask visible)
             store
@@ -265,25 +239,44 @@ module internal RowStoreScan =
         result {
             let! start =
                 match startKey with
-                | None -> ret (Array.copy prefix)
                 | Some values ->
                     KeyBuilder.ofValues values
                     |> Result.map (fun logical -> Array.append prefix logical)
+                | None -> ret (Array.copy prefix)
 
             let! end' =
                 match endKey with
-                | None -> ret (KeyBuilder.equalityPrefixUpper prefix)
                 | Some values ->
                     KeyBuilder.ofValues values
-                    |> Result.map (fun logical -> KeyBuilder.equalityPrefixUpper (Array.append prefix logical))
+                    |> Result.map (fun logical -> Array.append prefix logical |> KeyBuilder.equalityPrefixUpper)
+                | None -> ret (KeyBuilder.equalityPrefixUpper prefix)
 
             return!
-                scanKeyspaceWith
+                scanKeyspaceCore
                     keyspace
+                    true
                     scope
                     (fun e -> e.ScanDescMasked (Some start) (Some end') limit mask visible)
                     store
         }
+
+    /// keyspaceをprefixで走査する（最新エントリ。値のfilterはしない）。
+    /// 返すキーは接頭辞を外した論理キー。
+    /// 1行要求されるまでSSTableのブロックを読まない。
+    let private scanAtRawValues
+        (keyspace: string)
+        (startKey: byte array)
+        (limit: int)
+        (visible: uint64 option)
+        (needsValues: bool)
+        (store: RowStore)
+        =
+        scanKeyspaceCore
+            keyspace
+            true
+            None
+            (fun e -> e.ScanAtValues (Keyspace.prefixedKey keyspace startKey) limit visible needsValues)
+            store
 
     /// 値があるエントリだけを通す。
     let private filterLive = SstScan.filter (fun e -> (SstEntry.value e).IsSome)
@@ -305,8 +298,8 @@ module internal RowStoreScan =
             ret (List.rev acc, scan)
         else
             match SstScan.next scan with
-            | Ok None -> ret (List.rev acc, SstScan.Empty)
             | Ok(Some(e, rest)) -> takeKeys (n - 1) (SstEntry.key e :: acc) rest
+            | Ok None -> ret (List.rev acc, SstScan.Empty)
             | Error e ->
                 SstScan.dispose scan
                 err e
@@ -318,21 +311,26 @@ module internal RowStoreScan =
         (currentStore: RowStore)
         (currentMgr: TransactionManager)
         =
-        TransactionManager.beginTxnCheckedWithLimit (System.Int64.MaxValue |> Some) currentMgr
-        >>= fun (mgr0, txn) ->
-            foldOk (fun t key -> ret (Transaction.remove space key t)) txn chunk
-            >>= fun txn2 ->
-                TransactionManager.commit txn2 mgr0
-                >>= fun (mgr1, _, batches) ->
-                    RowStoreWrite.writeBatchesWithCommitSeqWith mgr1.LastCommitSeqNo false 0UL batches currentStore
-                    |> Result.map (fun store1 -> store1, mgr1)
+        result {
+            let! mgr0, txn =
+                TransactionManager.beginTxnCheckedWithLimit (System.Int64.MaxValue |> Some) currentMgr
+
+            let! txn2 = foldOk (fun t key -> ret (Transaction.remove space key t)) txn chunk
+            let! mgr1, _, batches = TransactionManager.commit txn2 mgr0
+
+            let! store1 =
+                RowStoreWrite.writeBatchesWithCommitSeqWith mgr1.LastCommitSeqNo false 0UL batches currentStore
+
+            return store1, mgr1
+        }
 
     /// 1チャンクずつtombstoneを書き、次のキーから走査し直す（末尾再帰）。
     [<TailCall>]
     let rec private clearKeyspaceLoop
-        (space: string)
-        (currentStore: RowStore, currentMgr: TransactionManager)
         (startKey: byte array)
+        (currentMgr: TransactionManager)
+        (space: string)
+        (currentStore: RowStore)
         =
         match scanKeys space startKey 0 currentStore with
         | Ok stale ->
@@ -341,11 +339,11 @@ module internal RowStoreScan =
                 SstScan.dispose rest
 
                 match List.tryLast chunk with
-                | None -> ret (currentStore, currentMgr)
                 | Some lastKey ->
                     match commitRemovalChunk space chunk currentStore currentMgr with
-                    | Ok(store1, mgr1) -> clearKeyspaceLoop space (store1, mgr1) lastKey
+                    | Ok(store1, mgr1) -> clearKeyspaceLoop lastKey mgr1 space store1
                     | Error e -> err e
+                | None -> ret (currentStore, currentMgr)
             | Error e -> err e
         | Error e -> err e
 
@@ -359,4 +357,4 @@ module internal RowStoreScan =
     /// 両者は持つ状態（store+mgr / ExecState）が違うため、意図的に分けている。
     /// </remarks>
     let clearKeyspaceChunks (mgr: TransactionManager) (space: string) (store: RowStore) =
-        clearKeyspaceLoop space (store, mgr) [||]
+        clearKeyspaceLoop [||] mgr space store

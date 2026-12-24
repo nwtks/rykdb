@@ -15,7 +15,10 @@ let private ctxOf (store: RowStore) (txn: Transaction) =
 /// commitしてstoreへ流し込む。引き継いだTransactionManagerを返す。
 let private commitInto (store: RowStore) (mgr: TransactionManager) (txn: Transaction) =
     let mgr2, _, batches = ok (TransactionManager.commit txn mgr)
-    ok (RowStore.writeBatchesWithSnapshotWith false 0UL batches store) |> ignore
+
+    ok (RowStoreWrite.writeBatchesWithCommitSeqWith 0UL false 0UL batches store)
+    |> ignore
+
     mgr2
 
 let private col (name: string) =
@@ -27,7 +30,10 @@ let private scanByPrimaryKey (store: RowStore) (schema: TableSchema) (limit: int
 /// 指定のSeqNoでtransactionのバッファをDBに流し込む。
 let private commitAt (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
     let batches = Transaction.toEntries nextSeq txn |> fst
-    RowStore.writeBatchesWithSnapshotWith false 0UL batches store |> ok |> ignore
+
+    RowStoreWrite.writeBatchesWithCommitSeqWith 0UL false 0UL batches store
+    |> ok
+    |> ignore
 
 /// 索引付きの users スキーマ（索引エントリの検証用）。
 let private usersSchema =
@@ -198,7 +204,7 @@ let ``DmlOpsInsert.insert: 索引エントリの値は空になる`` () =
         commitAt store 1UL txn
 
         let entries =
-            RowStore.scan (Keyspace.index "users_email") [||] 0 store
+            RowStoreScan.scan (Keyspace.index "users_email") [||] 0 store
             |> ok
             |> SstScan.toArray
             |> ok

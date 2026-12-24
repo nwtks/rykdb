@@ -35,7 +35,7 @@ module internal TableSchema =
     /// 列名の重複を検証する（SQLの識別子は大文字小文字を区別しない）。
     let private validateColumnNames (columns: ColumnDefinition list) =
         match columns |> List.map _.Name |> SqlName.duplicate with
-        | Some name -> err (DbError.name (sprintf "列%sが重複しています" name))
+        | Some name -> sprintf "列%sが重複しています" name |> DbError.name |> err
         | None -> ret ()
 
     /// PRIMARY KEYの定義を1つだけ取り出す。
@@ -52,44 +52,49 @@ module internal TableSchema =
             c.Columns |> List.filter _.Constraint.PrimaryKey |> List.map _.Name
 
         match tableConstraints, columnNames with
-        | [], [] -> err (sprintf "テーブル%sに主キーがありません" c.Name |> DbError.constraintViolation)
-        | [ cols ], [] when cols.IsEmpty -> err (sprintf "テーブル%sの主キー列が空です" c.Name |> DbError.constraintViolation)
+        | [], [] -> sprintf "テーブル%sに主キーがありません" c.Name |> DbError.constraintViolation |> err
+        | [ cols ], [] when cols.IsEmpty -> sprintf "テーブル%sの主キー列が空です" c.Name |> DbError.constraintViolation |> err
         | [ cols ], [] -> ret cols
         | [], [ name ] -> ret [ name ]
-        | [], _ -> err (sprintf "テーブル%sのPRIMARY KEYが複数の列に指定されています" c.Name |> DbError.constraintViolation)
-        | _ :: _ :: _, _ -> err (sprintf "テーブル%sのPRIMARY KEYのテーブル制約が複数あります" c.Name |> DbError.constraintViolation)
+        | [], _ ->
+            sprintf "テーブル%sのPRIMARY KEYが複数の列に指定されています" c.Name
+            |> DbError.constraintViolation
+            |> err
+        | _ :: _ :: _, _ ->
+            sprintf "テーブル%sのPRIMARY KEYのテーブル制約が複数あります" c.Name
+            |> DbError.constraintViolation
+            |> err
         | [ _ ], _ :: _ ->
-            err (
-                sprintf "テーブル%sのPRIMARY KEYが列とテーブルの両方に指定されています" c.Name
-                |> DbError.constraintViolation
-            )
+            sprintf "テーブル%sのPRIMARY KEYが列とテーブルの両方に指定されています" c.Name
+            |> DbError.constraintViolation
+            |> err
 
     /// PRIMARY KEYの列が実在し、重複していないことを検証する。
     let private validatePrimaryKeyColumns (columns: ColumnDefinition list) (names: string list) =
         match SqlName.duplicate names with
-        | Some name -> err (DbError.name (sprintf "PRIMARY KEYの列%sが重複しています" name))
+        | Some name -> sprintf "PRIMARY KEYの列%sが重複しています" name |> DbError.name |> err
         | None ->
             names
             |> List.map (fun name ->
                 match columns |> List.tryFindIndex (fun col -> SqlName.equal col.Name name) with
                 | Some _ -> ret ()
-                | None -> err (DbError.name (sprintf "主キー列%sが定義されていません" name)))
+                | None -> sprintf "主キー列%sが定義されていません" name |> DbError.name |> err)
             |> all
             |> Result.map ignore
 
     /// テーブルレベルのUNIQUE制約の列が実在し、重複していないことを検証する。
     let private validateUniqueColumns (columns: ColumnDefinition list) (names: string list) =
         if List.isEmpty names then
-            err (DbError.constraintViolation "UNIQUE制約の列が空です")
+            DbError.constraintViolation "UNIQUE制約の列が空です" |> err
         else
             match SqlName.duplicate names with
-            | Some name -> err (DbError.name (sprintf "UNIQUE制約の列%sが重複しています" name))
+            | Some name -> sprintf "UNIQUE制約の列%sが重複しています" name |> DbError.name |> err
             | None ->
                 names
                 |> List.map (fun name ->
                     match columns |> List.tryFindIndex (fun col -> SqlName.equal col.Name name) with
                     | Some _ -> ret ()
-                    | None -> err (DbError.name (sprintf "UNIQUE制約の列%sが定義されていません" name)))
+                    | None -> sprintf "UNIQUE制約の列%sが定義されていません" name |> DbError.name |> err)
                 |> all
                 |> Result.map ignore
 
@@ -114,7 +119,7 @@ module internal TableSchema =
         result {
             do!
                 if c.Columns.IsEmpty then
-                    err (sprintf "テーブル%sに列がありません" c.Name |> DbError.constraintViolation)
+                    sprintf "テーブル%sに列がありません" c.Name |> DbError.constraintViolation |> err
                 else
                     ret ()
 
@@ -124,8 +129,7 @@ module internal TableSchema =
 
             let! () =
                 c.Constraints
-                |> List.choose (fun tc ->
-                    match tc with
+                |> List.choose (function
                     | TableConstraint.UniqueColumns cols -> Some cols
                     | _ -> None)
                 |> List.map (validateUniqueColumns c.Columns)
@@ -137,7 +141,7 @@ module internal TableSchema =
                 |> List.map (fun name ->
                     match c.Columns |> List.tryFindIndex (fun col -> SqlName.equal col.Name name) with
                     | Some i -> ret i
-                    | None -> err (sprintf "主キー列%sが定義されていません" name |> DbError.name))
+                    | None -> sprintf "主キー列%sが定義されていません" name |> DbError.name |> err)
                 |> all
                 |> Result.map List.sort
 
@@ -155,10 +159,9 @@ module internal TableSchema =
     /// NOT NULL制約と型を検証する。
     let validateRow (schema: TableSchema) (row: Row) =
         if row.Length <> schema.Columns.Length then
-            err (
-                sprintf "テーブル%sは%d列ですが%d個の値が渡されました" schema.Name schema.Columns.Length row.Length
-                |> DbError.constraintViolation
-            )
+            sprintf "テーブル%sは%d列ですが%d個の値が渡されました" schema.Name schema.Columns.Length row.Length
+            |> DbError.constraintViolation
+            |> err
         else
             schema.Columns
             |> List.mapi (fun i col -> i, col)
@@ -167,10 +170,9 @@ module internal TableSchema =
                     let isPrimaryKey = schema.PrimaryKey |> List.contains i
 
                     if row.[i] = SqlValue.Null && (col.Constraint.NotNull || isPrimaryKey) then
-                        err (
-                            sprintf "NOT NULL制約に違反: %s.%s" schema.Name col.Name
-                            |> DbError.constraintViolation
-                        )
+                        sprintf "NOT NULL制約に違反: %s.%s" schema.Name col.Name
+                        |> DbError.constraintViolation
+                        |> err
                     else
                         ret ())
                 ()
@@ -188,7 +190,7 @@ module internal TableSchema =
         else
             match col.TypeArguments with
             | [] -> ret ()
-            | [ ("n", p); ("n", s) ] ->
+            | [ "n", p; "n", s ] ->
                 if p < 1 || p > 28 then
                     sprintf "列%sのDECIMALの精度は1から28で指定してください" col.Name
                     |> DbError.constraintViolation
@@ -245,4 +247,4 @@ module internal TableSchema =
     let requireIndexOf (schema: TableSchema) (column: string) =
         match indexOf schema column with
         | Some i -> ret i
-        | None -> err (sprintf "テーブル%sに列%sがありません" schema.Name column |> DbError.name)
+        | None -> sprintf "テーブル%sに列%sがありません" schema.Name column |> DbError.name |> err

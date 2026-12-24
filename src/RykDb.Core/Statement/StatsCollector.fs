@@ -258,11 +258,11 @@ module internal StatsCollector =
         progress |> Option.iter (fun report -> report (defn.Name, 0L))
 
         result {
-            let! schema = Catalog.toSchema defn
+            let! schema = Catalog.toTableSchema defn
             let acc = createStatsAccumulators schema state
             let histogramSamples = HistogramSamples
             let histogramBuckets = HistogramBuckets
-            let! scan = RowStore.scan schema.Storage [||] 0 state.Store
+            let! scan = RowStoreScan.scan schema.Storage [||] 0 state.Store
             let accumulate = accumulateRow acc histogramSamples
             let initialPairState = initialPairReservoirState
 

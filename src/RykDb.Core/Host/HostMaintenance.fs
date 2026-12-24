@@ -9,7 +9,7 @@ module internal HostMaintenance =
     /// 確定状態のmemtableをflushし、ホストへ公開する。
     /// 失敗しても採番済みの状態を公開し、flushエラーを値として返す。
     let private flushResultOf (runtime: HostRuntime) (current: Committed) =
-        RowStore.flushNow current.Store
+        RowStoreWrite.flushNow current.Store
         >>= fun (store, flushError) ->
             let next = { current with Store = store }
             HostRuntime.publish next runtime
@@ -59,7 +59,7 @@ module internal HostMaintenance =
 
     /// flush後にcoordinatorの強制compactionを実行し、同期した状態を公開する。
     let private vacuumRunOf (runtime: HostRuntime) (current: Committed) =
-        RowStore.flushNow current.Store
+        RowStoreWrite.flushNow current.Store
         >>= fun (store, flushError) ->
             let next = { current with Store = store }
             HostRuntime.publish next runtime
@@ -146,10 +146,10 @@ module internal HostMaintenance =
         | HostLifecycle.Closed _ -> HostRuntime.closedError () |> err
         | HostLifecycle.Running current ->
             let current = HostRuntime.reclaimAbandoned current runtime
-            let store, lease = RowStore.acquireSnapshot current.Store
+            let store, lease = RowStoreScan.acquireSnapshot current.Store
 
             try
-                RowStore.flushNow store
+                RowStoreWrite.flushNow store
                 >>= fun (flushedStore, flushError) ->
                     let next = { current with Store = flushedStore }
                     HostRuntime.publish next runtime
@@ -249,7 +249,7 @@ module internal HostMaintenance =
             drainReaders runtime
             let syncError = syncWalOnClose runtime state
             let state = abortActiveTransactions state
-            let closeResult = RowStore.close state.Store
+            let closeResult = RowStoreOpen.close state.Store
 
             match syncError with
             | Some e -> err e

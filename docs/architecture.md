@@ -158,7 +158,7 @@ flowchart TB
 依存方向は`RowDml / RowStore -> TransactionManager -> Memtable.Entry`である。
 `RowDml`が行と索引を`Transaction`へ積み、
 `Engine`がコミット時に`TransactionManager.commit`の結果を
-`RowStore.commitToStoreWith`へ渡す。
+`RowStoreWrite.commitToStoreWith`へ渡す。
 
 ### 不変性の役割
 
@@ -262,7 +262,7 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 | `CoordinatorTypes` / `CoordinatorPins` / `CoordinatorInstall` / `CoordinatorCycle` / `CoordinatorWorkers` / `VersionCoordinator` | VersionCoordinatorの型、pin/採番、install、cycle実行、worker、公開状態 |
 | `RowStoreTypes` / `RowStoreOpen` / `RowStoreWrite` / `RowStoreScan` / `RowStore`                                                 | RowStoreの型、open/close、write/commit/flush、scan/clear、ファサード   |
 | `TableSchema` / `Schema` / `RowKey`                                                                                              | テーブル・索引スキーマ、出力スキーマ、主キー・索引キー                 |
-| `CatalogTypes` / `CatalogSchemaCodec` / `CatalogStatsCodec` / `CatalogSerialization` / `Catalog`                                 | カタログ型、定義・統計の符号化、保存・読み込み                         |
+| `CatalogTypes` / `CatalogSchemaCodec` / `CatalogStatsCodec` / `Catalog` / `CatalogStore`                                         | カタログ型、定義・統計の符号化、モデルとスキーマ変換、永続化           |
 
 #### L6 Eval（`Eval/`） — 式評価
 
@@ -910,7 +910,7 @@ ANALYZE開始時に捕捉した状態を書き戻すと、走査中に同じ接�
 - 実行中の行数増減と変更行数は`TxnState.StatsDeltas`（接続ローカル）に持ち、
   明示transactionでもCOMMITまで文を跨いで残る
   （INSERTは+行数、DELETEは−行数、UPDATEは0）。
-  `ExecState.commitTransaction`が同じtransactionに`Catalog.putStatsInTxn`で畳み込む。
+  `ExecState.commitTransaction`が同じtransactionに`CatalogStore.putStatsInTxn`で畳み込む。
   ROLLBACKした分は捨てる（統計の書き込みもロールバックされる）。
 - 統計の書き込みは`Transaction.putAdvisory`を使い、
   write-write競合と`LastCommitted`の対象外にする
@@ -1506,7 +1506,7 @@ COMMIT時にtransaction内の各エントリへ順番にSeqNoを割り当て、
 （`TransactionManager.synchronize`）。
 合わせないと次の採番が過去のSeqNoを再利用し、同じキーに同じSeqNoの版ができる。
 
-高水位は`RowStore.lastSeqNo`が求める。
+高水位は`RowStoreWrite.lastSeqNo`が求める。
 engineの`NextSeqNo`、`RootRuntime.SeqNoHighWater`（書込みに成功した最大SeqNo）、
 公開済みVersionのファイルが持つ`MaxSeqNo`の最大値を取る。
 失敗したDDLのチャンクはflushでディスクに書かれるが、ホストのManagerはtransactionの状態を保存しない。
@@ -1623,7 +1623,7 @@ fsync自体は`IStorageEngine.SyncWal`に委譲する。
 DDL（カタログ保存・backfill・DROP後の消去）もdeferred書き込みにし、
 `HostRuntime.serialized`がWAL位置ごとに1回だけfsyncする。
 カタログ保存が独自にfsyncすると同じ位置を再fsyncするため、
-`Catalog.saveWith`の`deferDurability`はホスト経由ではtrueにする。
+`CatalogStore.saveWith`の`deferDurability`はホスト経由ではtrueにする。
 
 複数の書き込みtransactionのCOMMITは`DatabaseHost`のcommit queueで待機し、
 leaderが最大`CommitGroupMax`（64）件をqueue順に検証・採番する。
@@ -1841,7 +1841,7 @@ RENAME COLUMNは行を書き換えないため対象外。
 マルチプロセスでの同時更新はサポートしない。
 1つのDBディレクトリを開けるプロセスは同時に1つだけとする。
 
-`RowStore.openStore`は`.rykdb.format`を`FileShare.None`で開いたまま保持する。
+`RowStoreOpen.openStore`は`.rykdb.format`を`FileShare.None`で開いたまま保持する。
 別プロセスから開く場合も同じプロセスから二重に開く場合も`IoError`になる。
 
 WALとMANIFESTはプロセス間排他を持たない。
@@ -1994,7 +1994,7 @@ limitの終端はマージの途中で打ち切るため、`EngineScan`がその
 （`ScanScope`を持たない呼び出しでもFileStreamを残さない）。
 
 走査はtombstoneを返さない。
-ポイント検索は最新版が削除なら`Value = None`を返し、`RowStore.getAtMasked`がNoneにする。
+ポイント検索は最新版が削除なら`Value = None`を返し、`RowStoreScan.getAtMasked`がNoneにする。
 
 ### 8.3 VersionSet
 
@@ -2168,7 +2168,7 @@ pinはVersion単位の参照数で管理し、最初のleaseはファイル数�
 正常終了時は`ScanScope`から登録が外れる。
 `SstScan.withResource`は返す継続すべてに同じ後始末を付け、
 自然終端・破棄・エラーのどこで止まってもleaseを1回だけ解放する。
-point lookupは`RowStore.getAtMasked`が短いVersion leaseを取り、ファイル削除と競合しない。
+point lookupは`RowStoreScan.getAtMasked`が短いVersion leaseを取り、ファイル削除と競合しない。
 
 leaseのpin / releaseはCASだけで完結し、MANIFEST追記の`installGate`を取らないため、
 index lookupが行ごとに走ってもロック競合しない。
@@ -2177,7 +2177,7 @@ SELECTバッチの`AcquireCall`も`installGate`を取らない。
 installは「publish → retire」の順なので、pin後に状態が変わらなければファイルは消えない。
 変わっていれば解放してやり直す（flushは`installGate`を保持するが、SELECTは待たない）。
 
-書き込み文（DML / DDL / BEGIN / COMMIT）も実行前に`RowStore.acquireSnapshot`で最新Versionへ載せ替え、
+書き込み文（DML / DDL / BEGIN / COMMIT）も実行前に`RowStoreScan.acquireSnapshot`で最新Versionへ載せ替え、
 文の実行中はleaseでpinする。
 `install`はcoordinatorのVersionだけを進め、確定状態の`RowStore`は最後のcommit時点のVersionを指したまま残る。
 載せ替えないと次のDMLの走査がcompactionの`retire`と`sweep`で削除済みのファイルを開いてしまう
@@ -2284,7 +2284,7 @@ memtableを保持して次回再試行するか、flush後のengineとcompaction
 ```text
 Session.OpenWith
 -> DatabaseHost.openWithBackgroundWithOptions
--> RowStore.openStoreWithBackground
+-> RowStoreOpen.openStoreWithBackgroundOptions
 -> ProcessLockを取得
 -> レイアウトマーカーを検証
 -> MANIFESTを復元

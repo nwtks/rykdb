@@ -15,7 +15,10 @@ let private ctxOf (store: RowStore) (txn: Transaction) =
 /// commitしてstoreへ流し込む。引き継いだTransactionManagerを返す。
 let private commitInto (store: RowStore) (mgr: TransactionManager) (txn: Transaction) =
     let mgr2, _, batches = ok (TransactionManager.commit txn mgr)
-    ok (RowStore.writeBatchesWithSnapshotWith false 0UL batches store) |> ignore
+
+    ok (RowStoreWrite.writeBatchesWithCommitSeqWith 0UL false 0UL batches store)
+    |> ignore
+
     mgr2
 
 /// alice(20) / bob(30) の2行を入れてcommitする（UPDATEの土台）。
@@ -58,7 +61,10 @@ let private scanByPrimaryKey (store: RowStore) (schema: TableSchema) (limit: int
 /// 指定のSeqNoでtransactionのバッファをDBに流し込む。
 let private commitAt (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
     let batches = Transaction.toEntries nextSeq txn |> fst
-    RowStore.writeBatchesWithSnapshotWith false 0UL batches store |> ok |> ignore
+
+    RowStoreWrite.writeBatchesWithCommitSeqWith 0UL false 0UL batches store
+    |> ok
+    |> ignore
 
 /// 索引付きの users スキーマ（索引エントリの検証用）。
 let private usersSchema =

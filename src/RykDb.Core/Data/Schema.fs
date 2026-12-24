@@ -127,21 +127,19 @@ module internal Schema =
 
     /// 一致する列位置を昇順に集める。
     [<TailCall>]
-    let rec private resolveCollect (r: ColumnRef) (schema: Schema) (i: int) (acc: int list) =
+    let rec private resolveCollect (i: int) (acc: int list) (r: ColumnRef) (schema: Schema) =
         if i >= schema.Columns.Length then
             List.rev acc
         elif columnMatchesRef r schema.Columns.[i] then
-            resolveCollect r schema (i + 1) (i :: acc)
+            resolveCollect (i + 1) (i :: acc) r schema
         else
-            resolveCollect r schema (i + 1) acc
+            resolveCollect (i + 1) acc r schema
 
     /// 列参照を解決する。見つからなければエラー、曖昧ならエラー。
     /// 大文字小文字を区別しない（`SqlName.equal` と同じ規則）。
     /// 行ごとに呼ばれるので、文字列の小文字化や一時配列を作らない。
     let resolve (r: ColumnRef) (schema: Schema) =
-        let hits = resolveCollect r schema 0 []
-
-        match hits with
+        match resolveCollect 0 [] r schema with
         | [ i ] -> ret i
         | [] ->
             sprintf
@@ -175,8 +173,9 @@ type internal SelectProjection =
 
 module internal SelectProjection =
     /// 射影項目を展開した列参照の式にする。
-    let private expressionsOf (schema: Schema) =
-        List.collect (fun item ->
+    let private expressionsOf (schema: Schema) (items: SelectItem list) =
+        items
+        |> List.collect (fun item ->
             match Schema.expandStar item.Expression schema with
             | Some(_, columns) ->
                 columns
@@ -190,20 +189,48 @@ module internal SelectProjection =
 
     /// 式が直接参照する出力列を返す。
     let private referencedColumn (schema: Schema) (e: Expr) =
-        match Schema.tryAsColumnRef e with
-        | Some c ->
+        Schema.tryAsColumnRef e
+        |> Option.bind (fun c ->
             match Schema.resolve c schema with
             | Ok i -> Some schema.Columns.[i]
-            | Error _ -> None
-        | None -> None
+            | Error _ -> None)
 
     /// 射影後の列1つを作る（型は直接参照からだけ引き継ぐ）。
     let private projectedColumn (schema: Schema) (name: string) (e: Expr) =
         {
             Name = name
             Qualifier = None
-            DataType = referencedColumn schema e |> Option.bind (fun c -> c.DataType)
+            DataType = referencedColumn schema e |> Option.bind _.DataType
         }
+
+    /// 別名の無い射影式から出力列1つを作る（参照用ヘッダでは直接参照の列名を残す）。
+    let private projectedColumnOfExpr (useDisplayName: bool) (schema: Schema) (e: Expr) =
+        let referenced = if useDisplayName then None else referencedColumn schema e
+
+        match referenced with
+        | Some c ->
+            {
+                Name = c.Name
+                Qualifier = None
+                DataType = c.DataType
+            }
+        | None -> projectedColumn schema (Expr.toDisplayString e) e
+
+    /// 射影項目1つから出力列を展開する。
+    let private projectedColumnsOfItem (useDisplayName: bool) (schema: Schema) (item: SelectItem) =
+        match Schema.expandStar item.Expression schema with
+        | Some(qualified, columns) ->
+            columns
+            |> List.map (fun c ->
+                {
+                    Name = if qualified then c.Display else c.Name
+                    Qualifier = None
+                    DataType = c.DataType
+                })
+        | None ->
+            match item.Alias with
+            | Some a -> [ projectedColumn schema a item.Expression ]
+            | None -> [ projectedColumnOfExpr useDisplayName schema item.Expression ]
 
     /// 射影後の列（名前・修飾子・型）を作る。
     /// `SELECT *` は入力の列名をそのまま、`t.*` は修飾つきの表示名にする（元の挙動）。
@@ -220,38 +247,7 @@ module internal SelectProjection =
         | [] -> schema.Columns
         | items ->
             items
-            |> List.collect (fun item ->
-                match Schema.expandStar item.Expression schema with
-                | Some(qualified, columns) ->
-                    columns
-                    |> List.map (fun c ->
-                        {
-                            Name = if qualified then c.Display else c.Name
-                            Qualifier = None
-                            DataType = c.DataType
-                        })
-                | None ->
-                    match item.Alias with
-                    | Some a -> [ projectedColumn schema a item.Expression ]
-                    | None ->
-                        match
-                            if useDisplayName then
-                                None
-                            else
-                                referencedColumn schema item.Expression
-                        with
-                        | Some c ->
-                            [
-                                {
-                                    Name = c.Name
-                                    Qualifier = None
-                                    DataType = c.DataType
-                                }
-                            ]
-                        | None ->
-                            [
-                                projectedColumn schema (Expr.toDisplayString item.Expression) item.Expression
-                            ])
+            |> List.collect (projectedColumnsOfItem useDisplayName schema)
             |> List.toArray
 
     /// 射影を組み立てる。

@@ -885,7 +885,7 @@ type IndexBenchmarks() =
     member _.InsertNoIndex100Rows() = exec plain insert100Sql
 
 /// ストレージ層のポイント検索マイクロベンチ。
-/// `RowStore.getAtMasked`（Version leaseあり）と `IStorageEngine.GetAtMasked`
+/// `RowStoreScan.getAtMasked`（Version leaseあり）と `IStorageEngine.GetAtMasked`
 /// （leaseなし）の差が、Version pinのオーバーヘッドになる。
 [<MemoryDiagnoser>]
 type StorageBenchmarks() =
@@ -907,15 +907,15 @@ type StorageBenchmarks() =
         root <- BenchEnv.newTempDir "storage"
 
         let opened =
-            RowStore.openStoreWithOptions RowStoreOptions.Background root |> Check.ok
+            RowStoreOpen.openStoreWithOptions RowStoreOptions.Background root |> Check.ok
 
         let opened =
-            RowStore.writeBatchesWithSnapshotWith false 0UL [ ("t", entries ()) ] opened
+            RowStoreWrite.writeBatchesWithCommitSeqWith 0UL false 0UL [ ("t", entries ()) ] opened
             |> Check.ok
 
-        RowStore.close opened |> Check.ok
-        store <- RowStore.openStoreWithOptions RowStoreOptions.Background root |> Check.ok
-        let byStore = RowStore.getAtMasked "t" key mask None store |> Check.ok
+        RowStoreOpen.close opened |> Check.ok
+        store <- RowStoreOpen.openStoreWithOptions RowStoreOptions.Background root |> Check.ok
+        let byStore = RowStoreScan.getAtMasked "t" key mask None store |> Check.ok
         let byEngine = store.Engine.GetAtMasked physicalKey mask None |> Check.ok
 
         if byStore.IsNone || byEngine.IsNone then
@@ -925,7 +925,7 @@ type StorageBenchmarks() =
     member _.Cleanup() =
         try
             if not (isNull (box store)) then
-                RowStore.close store |> Check.ok |> ignore
+                RowStoreOpen.close store |> Check.ok |> ignore
         with _ ->
             ()
 
@@ -934,7 +934,7 @@ type StorageBenchmarks() =
     /// 公開経路（`RowStore`）。Version leaseの取得と解放を含む。
     [<Benchmark>]
     member _.RowStorePointLookup() =
-        (RowStore.getAtMasked "t" key mask None store |> Check.ok).IsSome
+        (RowStoreScan.getAtMasked "t" key mask None store |> Check.ok).IsSome
 
     /// エンジン直（`IStorageEngine.GetAtMasked`）。Version leaseを含まない。
     [<Benchmark>]

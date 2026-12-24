@@ -216,7 +216,7 @@ type internal DatabaseHost
 module internal DatabaseHost =
     /// ストアの現在のseqNoでTransactionManagerを初期化する。
     let private seedManagerAt (store: RowStore) (mgr: TransactionManager) =
-        let lastSeq = RowStore.lastSeqNo store
+        let lastSeq = RowStoreWrite.lastSeqNo store
 
         { mgr with
             LastCommitSeqNo = lastSeq
@@ -266,15 +266,15 @@ module internal DatabaseHost =
         (commitBatchDelayMicros: int)
         (observability: Observability option)
         =
-        match Catalog.load store with
+        match CatalogStore.load store with
         | Error e ->
-            RowStore.close store |> ignore
+            RowStoreOpen.close store |> ignore
             err e
         | Ok catalog ->
             let seeded = seedManagerAt store (TransactionManager.create ())
             let store, mgr = recoverStore store catalog seeded
             let manager = seedManagerAt store mgr
-            RowStore.startBackground store
+            RowStoreOpen.startBackground store
 
             constructHost
                 root
@@ -303,7 +303,7 @@ module internal DatabaseHost =
                     EngineOptions = engineOptions
                 }
 
-            let! store = RowStore.openStoreWithBackgroundOptions storeOptions root
+            let! store = RowStoreOpen.openStoreWithBackgroundOptions storeOptions root
             return! openWithStoreWith root store commitDurability durabilityMode commitBatchDelayMicros observability
         }
 
@@ -323,6 +323,6 @@ module internal DatabaseHost =
                     EngineOptions = engineOptions
                 }
 
-            let! store = RowStore.openStoreWithBackgroundOptions storeOptions root
+            let! store = RowStoreOpen.openStoreWithBackgroundOptions storeOptions root
             return! openWithStore root store commitDurability
         }
