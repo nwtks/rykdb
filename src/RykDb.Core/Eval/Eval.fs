@@ -30,13 +30,13 @@ module internal Eval =
         | Joined(l, r) -> l.Length + r.Length
 
     /// 行から列値を引く（JOINは左右を連結せずに読む）。
-    let private rowValueAt (row: RowView) (i: int) =
-        match row with
+    let private rowValueAt (i: int) =
+        function
         | Single r -> DbOk r.[i]
         | Joined(l, r) -> if i < l.Length then DbOk l.[i] else DbOk r.[i - l.Length]
 
     /// 行の範囲外アクセスを安全なエラーにする。
-    let private valueAt (row: RowView) (i: int) (e: Expr) =
+    let private valueAt (i: int) (row: RowView) (e: Expr) =
         let length = rowLengthOf row
 
         if i < 0 || i >= length then
@@ -44,7 +44,7 @@ module internal Eval =
             |> DbError.internalError
             |> DbErr
         else
-            rowValueAt row i
+            rowValueAt i row
 
     /// 継続（評価待ちの処理）。
     /// CPSの継続はクロージャではなく値として持つ。
@@ -116,15 +116,15 @@ module internal Eval =
         | Expr.Value v -> step resolve row kont (Arrive v)
         | Expr.Subquery _
         | Expr.Exists _
-        | Expr.InSubquery _ -> DbErr(DbError.create ErrorKind.SyntaxError "サブクエリはここでは使えません")
+        | Expr.InSubquery _ -> DbError.create ErrorKind.SyntaxError "サブクエリはここでは使えません" |> DbErr
         | Expr.CorrelatedSubquery c ->
             match c.Run(row.ToArray()) with
-            | Error er -> DbErr er
             | Ok v -> step resolve row kont (Arrive v)
+            | Error er -> DbErr er
         | Expr.Column c as e -> descendColumn resolve row kont c e
         | Expr.Name n as e -> descendName resolve row kont n e
-        | Expr.Star -> DbErr(DbError.create ErrorKind.SyntaxError "'*' はここでは使えません")
-        | Expr.QualifiedStar q -> DbErr(sprintf "'%s.*' はここでは使えません" q |> DbError.name)
+        | Expr.Star -> DbError.create ErrorKind.SyntaxError "'*' はここでは使えません" |> DbErr
+        | Expr.QualifiedStar q -> sprintf "'%s.*' はここでは使えません" q |> DbError.name |> DbErr
         | Expr.Unary(op, x) -> step resolve row (KUnary op :: kont) (Descend x)
         | Expr.Binary(op, a, b) -> step resolve row (KBinaryL(op, b) :: kont) (Descend a)
         | Expr.IsNull(x, negated) -> step resolve row (KIsNull negated :: kont) (Descend x)
@@ -136,8 +136,8 @@ module internal Eval =
         | Expr.Case(branches, elseE) -> descendCase resolve row kont branches elseE
         | Expr.FuncCall(n, args) -> descendFuncCall resolve row kont n args
         | Expr.Cast(x, dt) -> step resolve row (KCast dt :: kont) (Descend x)
-        | Expr.Default -> DbErr(DbError.create ErrorKind.SyntaxError "DEFAULTはINSERTのVALUESでのみ使えます")
-        | Expr.AggCall(f, _, _) -> DbErr(sprintf "%sは集約なのでここでは評価できません" f.Name |> DbError.name)
+        | Expr.Default -> DbError.create ErrorKind.SyntaxError "DEFAULTはINSERTのVALUESでのみ使えます" |> DbErr
+        | Expr.AggCall(f, _, _) -> sprintf "%sは集約なのでここでは評価できません" f.Name |> DbError.name |> DbErr
 
     /// 列参照を解決し、値を1つ上げる（評価機のDescend側）。
     and [<TailCall>] private descendColumn
@@ -148,22 +148,22 @@ module internal Eval =
         (e: Expr)
         =
         match resolve.Resolve c with
-        | Error er -> DbErr er
         | Ok i ->
-            match valueAt row i e with
-            | DbErr er -> DbErr er
+            match valueAt i row e with
             | DbOk v -> step resolve row kont (Arrive v)
+            | DbErr er -> DbErr er
+        | Error er -> DbErr er
 
     /// 名前参照を列として解決し、値を1つ上げる（解決できなければNameError）。
     and [<TailCall>] private descendName (resolve: Prepared) (row: RowView) (kont: Kont list) (n: string) (e: Expr) =
         let probeRef = { Qualifier = None; Name = n }
 
         match resolve.Resolve probeRef with
-        | Error _ -> DbErr(sprintf "'%s' は列でも関数でもありません" n |> DbError.name)
         | Ok i ->
-            match valueAt row i e with
-            | DbErr er -> DbErr er
+            match valueAt i row e with
             | DbOk v -> step resolve row kont (Arrive v)
+            | DbErr er -> DbErr er
+        | Error _ -> sprintf "'%s' は列でも関数でもありません" n |> DbError.name |> DbErr
 
     /// CASEの最初のWHEN（無ければELSE）の評価を開始する。
     and [<TailCall>] private descendCase
@@ -174,11 +174,11 @@ module internal Eval =
         (elseExpr: Expr option)
         =
         match branches with
-        | (w, t) :: tail -> step resolve row (KCaseWhen((w, t), tail, elseExpr) :: kont) (Descend w)
         | [] ->
             match elseExpr with
             | Some elseTree -> step resolve row kont (Descend elseTree)
             | None -> step resolve row kont (Arrive SqlValue.Null)
+        | (w, t) :: tail -> step resolve row (KCaseWhen((w, t), tail, elseExpr) :: kont) (Descend w)
 
     /// 関数呼び出しの引数評価を開始する（COALESCEはNULLのときだけ次を評価する）。
     and [<TailCall>] private descendFuncCall
@@ -190,31 +190,31 @@ module internal Eval =
         =
         if SqlName.equal n "COALESCE" then
             match args with
-            | a :: tail -> step resolve row (KCoalesce tail :: kont) (Descend a)
             | [] -> step resolve row kont (Arrive SqlValue.Null)
+            | a :: tail -> step resolve row (KCoalesce tail :: kont) (Descend a)
         else
             match args with
-            | a :: tail -> step resolve row (KFuncArg(n, [], tail) :: kont) (Descend a)
             | [] ->
                 match Scalar.applyFunc n [||] with
-                | Error er -> DbErr er
                 | Ok v -> step resolve row kont (Arrive v)
+                | Error er -> DbErr er
+            | a :: tail -> step resolve row (KFuncArg(n, [], tail) :: kont) (Descend a)
 
     /// 値が1つ上がってきた（評価機のArrive側）。
     and [<TailCall>] private arrive (resolve: Prepared) (row: RowView) (rest: Kont list) (v: SqlValue) =
         function
         | KUnary op ->
             match EvalValue.unaryValueOf op v with
-            | DbErr er -> DbErr er
             | DbOk res -> step resolve row rest (Arrive res)
+            | DbErr er -> DbErr er
         | KBinaryL(op, b) ->
             match EvalValue.binaryShortOf op v with
             | Some res -> step resolve row rest (Arrive res)
             | None -> step resolve row (KBinaryR(op, v) :: rest) (Descend b)
         | KBinaryR(op, l) ->
             match EvalValue.binaryValueOf resolve op l v with
-            | DbErr er -> DbErr er
             | DbOk res -> step resolve row rest (Arrive res)
+            | DbErr er -> DbErr er
         | KIsNull negated ->
             let isNull = SqlValue.isNull v
             step resolve row rest (Arrive(SqlValue.ofBool (if negated then not isNull else isNull)))
@@ -223,14 +223,14 @@ module internal Eval =
             step resolve row rest (Arrive(SqlValue.ofBool (if negated then not result else result)))
         | KCast dt ->
             match SqlValue.cast dt v with
-            | Error er -> DbErr er
             | Ok res -> step resolve row rest (Arrive res)
+            | Error er -> DbErr er
         | KBetweenX(lo, hi, negated) -> step resolve row (KBetweenLo(v, hi, negated) :: rest) (Descend lo)
         | KBetweenLo(x, hi, negated) -> step resolve row (KBetweenHi(x, v, negated) :: rest) (Descend hi)
         | KBetweenHi(x, lov, negated) ->
             match EvalValue.betweenValueOf x lov v negated with
-            | DbErr er -> DbErr er
             | DbOk res -> step resolve row rest (Arrive res)
+            | DbErr er -> DbErr er
         | KInX(list, negated) ->
             match list with
             | [] -> step resolve row rest (Arrive(SqlValue.ofBool negated))
@@ -238,20 +238,20 @@ module internal Eval =
         | KInArg(x, negated, tail, sawUnknown) -> arriveInArg resolve row rest v x negated tail sawUnknown
         | KInSet(set, negated) ->
             match EvalValue.inSetValueOf set v negated with
-            | DbErr er -> DbErr er
             | DbOk res -> step resolve row rest (Arrive res)
+            | DbErr er -> DbErr er
         | KLikeX(p, negated, esc) -> step resolve row (KLikeP(v, negated, esc) :: rest) (Descend p)
         | KLikeP(x, negated, esc) ->
             match esc with
+            | Some escExpr -> step resolve row (KLikeE(x, v, negated) :: rest) (Descend escExpr)
             | None ->
                 match EvalValue.likeValueOf resolve x v negated with
-                | DbErr er -> DbErr er
                 | DbOk res -> step resolve row rest (Arrive res)
-            | Some escExpr -> step resolve row (KLikeE(x, v, negated) :: rest) (Descend escExpr)
+                | DbErr er -> DbErr er
         | KLikeE(x, pattern, negated) ->
             match EvalValue.likeWithEscapeValueOf resolve v x pattern negated with
-            | DbErr er -> DbErr er
             | DbOk res -> step resolve row rest (Arrive res)
+            | DbErr er -> DbErr er
         | KCaseWhen((_, t), tail, elseE) -> arriveCaseWhen resolve row rest v t tail elseE
         | KCoalesce remaining -> arriveCoalesce resolve row rest v remaining
         | KFuncArg(n, doneRev, tail) -> arriveFuncArg resolve row rest v n doneRev tail
@@ -268,7 +268,6 @@ module internal Eval =
         (sawUnknown: bool)
         =
         match EvalValue.truthOf CompareOp.Eq x v with
-        | DbErr er -> DbErr er
         | DbOk TruthValue.True -> step resolve row rest (Arrive(SqlValue.ofBool (not negated)))
         | DbOk tv ->
             let saw = sawUnknown || tv = TruthValue.Unknown
@@ -276,6 +275,7 @@ module internal Eval =
             match tail with
             | [] -> step resolve row rest (Arrive(EvalValue.inListFinalOf negated saw))
             | cand :: more -> step resolve row (KInArg(x, negated, more, saw) :: rest) (Descend cand)
+        | DbErr er -> DbErr er
 
     /// CASEのWHENが真だったときのTHEN評価と、残りのWHEN/ELSEへの継続。
     and [<TailCall>] private arriveCaseWhen
@@ -291,11 +291,11 @@ module internal Eval =
             step resolve row rest (Descend thenExpr)
         else
             match tail with
-            | (w2, t2) :: more -> step resolve row (KCaseWhen((w2, t2), more, elseExpr) :: rest) (Descend w2)
             | [] ->
                 match elseExpr with
                 | Some elseTree -> step resolve row rest (Descend elseTree)
                 | None -> step resolve row rest (Arrive SqlValue.Null)
+            | (w2, t2) :: more -> step resolve row (KCaseWhen((w2, t2), more, elseExpr) :: rest) (Descend w2)
 
     /// COALESCEの残り引数を評価する（NULLのときだけ次を評価する）。
     and [<TailCall>] private arriveCoalesce
@@ -309,8 +309,8 @@ module internal Eval =
             step resolve row rest (Arrive v)
         else
             match remaining with
-            | a :: tail -> step resolve row (KCoalesce tail :: rest) (Descend a)
             | [] -> step resolve row rest (Arrive SqlValue.Null)
+            | a :: tail -> step resolve row (KCoalesce tail :: rest) (Descend a)
 
     /// 関数引数の評価結果を集め、最後にスカラー関数を適用する。
     and [<TailCall>] private arriveFuncArg
@@ -327,8 +327,8 @@ module internal Eval =
         match tail with
         | [] ->
             match Scalar.applyFunc n (List.rev acc |> List.toArray) with
-            | Error er -> DbErr er
             | Ok res -> step resolve row rest (Arrive res)
+            | Error er -> DbErr er
         | a :: more -> step resolve row (KFuncArg(n, acc, more) :: rest) (Descend a)
 
     /// 計画時に作った評価準備で式を評価する（内部ホットパス用）。
@@ -343,15 +343,15 @@ module internal Eval =
 
     /// 式を評価する（評価準備を都度作る簡易版）。
     /// 行ごとに呼ぶホットパスでは `prepare` を1回だけ作って `evalWithV` に渡すこと。
-    let eval (schema: Schema) =
-        EvalPrepare.prepare schema [] |> evalWith
+    let eval (schema: Schema) (row: Row) (e: Expr) =
+        evalWith (EvalPrepare.prepare schema []) row e
 
     /// 評価結果をWHEREの真偽へ変換する（UNKNOWNは偽）。
     /// 真偽の解釈は `truthOfValue` に一本化する。
-    let private asMatchV (r: DbResult<SqlValue>) =
-        match r with
-        | DbErr e -> DbErr e
+    let private asMatchV =
+        function
         | DbOk v -> DbOk(EvalValue.truthOfValue v = TruthValue.True)
+        | DbErr e -> DbErr e
 
     /// WHEREの判定（内部ホットパス用）。
     /// UNKNOWNは偽（SQL標準）。

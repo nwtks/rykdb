@@ -183,12 +183,6 @@ module internal DbResult =
         | Ok v -> DbOk v
         | Error e -> DbErr e
 
-    /// 成功値だけを変換する。
-    let inline map (f: 'T -> 'U) (r: DbResult<'T>) =
-        match r with
-        | DbOk v -> DbOk(f v)
-        | DbErr e -> DbErr e
-
 /// Result<'T, DbError> の計算式ビルダ。
 /// let! で失敗の伝播、return! で早期脱出ができる。
 type internal DbResultBuilder() =

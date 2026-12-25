@@ -212,7 +212,8 @@ type QueryBenchmarks() =
             session.PrepareSelectWith(JoinOrderStrategy.Greedy, selectOf join4DenseSql)
             |> Check.ok
 
-        let rowCount (op: Op) = (Op.toArray op |> Check.ok).Length
+        let rowCount (op: Op) =
+            (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op |> Check.ok).Length
 
         let plannedRows =
             try
@@ -751,7 +752,10 @@ type OpBenchmarks() =
     /// 材料化だけ（`ofArray` → `toArray`）。
     [<Benchmark>]
     member _.OpMaterialize() =
-        Op.ofArray rows |> Op.toArray |> Check.ok |> ignore
+        Op.ofArray rows
+        |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
+        |> Check.ok
+        |> ignore
 
     /// filter → map → skip → takeのパイプライン（10,000行のうち1,000行を出す）。
     [<Benchmark>]
@@ -761,7 +765,7 @@ type OpBenchmarks() =
         |> Op.map mapper
         |> Op.skip 100
         |> Op.take 1000
-        |> Op.toArray
+        |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
         |> Check.ok
         |> ignore
 

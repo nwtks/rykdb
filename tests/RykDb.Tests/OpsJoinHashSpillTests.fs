@@ -14,8 +14,10 @@ let ``結合: 左buildのハッシュINNER JOINは左の退避時も結果が同
     withDir "join-hash-build-left-spill" (fun dir ->
         let baseline =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         UnlimitedOpsJoin.innerJoinHash
                             leftSchema
                             (dupLeft ())
@@ -24,14 +26,15 @@ let ``結合: 左buildのハッシュINNER JOINは左の退避時も結果が同
                             (dupRight ())
                             [| 0 |]
                             None
-                    )
-                )
+                    ))
             )
 
         let spilled =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinHash.innerJoinHashBuildLeft
                             {
                                 Budget = tightBudget dir 1L
@@ -46,8 +49,7 @@ let ``結合: 左buildのハッシュINNER JOINは左の退避時も結果が同
                                 FloatKeys = [| false |]
                                 Residual = None
                             }
-                    )
-                )
+                    ))
             )
 
         Assert.Equal<string>(rowsText baseline, rowsText spilled)
@@ -58,8 +60,10 @@ let ``結合: ハッシュ結合は右が上限を超えるとマージ結合へ
     withDir "join-hash-spill" (fun dir ->
         let baseline =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         UnlimitedOpsJoin.innerJoinHash
                             leftSchema
                             (dupLeft ())
@@ -68,14 +72,15 @@ let ``結合: ハッシュ結合は右が上限を超えるとマージ結合へ
                             (dupRight ())
                             [| 0 |]
                             None
-                    )
-                )
+                    ))
             )
 
         let spilled =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinHash.innerJoinHash
                             {
                                 Budget = tightBudget dir 1L
@@ -90,8 +95,7 @@ let ``結合: ハッシュ結合は右が上限を超えるとマージ結合へ
                                 FloatKeys = [| false |]
                                 Residual = None
                             }
-                    )
-                )
+                    ))
             )
 
         Assert.Equal<string>(rowsText baseline, rowsText spilled)
@@ -120,7 +124,7 @@ let ``結合: 深度上限のフォールバックでも未整列のキーを取
         // 深さ0..3の再分割で使うsaltは1..4。
         let partitions =
             bytes
-            |> Array.map (fun b -> [| for s in 1..4 -> SpillRun.partitionOfKey (uint64 s) b |])
+            |> Array.map (fun b -> [| for s in 1..4 -> SpillPartition.partitionOfKey (uint64 s) b |])
 
         let mutates a b =
             Array.forall2 (=) partitions.[a] partitions.[b]
@@ -144,8 +148,10 @@ let ``結合: 深度上限のフォールバックでも未整列のキーを取
 
         let inner =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinHash.innerJoinHash
                             {
                                 Budget = budget
@@ -160,8 +166,7 @@ let ``結合: 深度上限のフォールバックでも未整列のキーを取
                                 FloatKeys = [| false |]
                                 Residual = None
                             }
-                    )
-                )
+                    ))
             )
 
         Assert.Equal<int>(4, inner.Length)
@@ -176,8 +181,10 @@ let ``結合: 深度上限のフォールバックでも未整列のキーを取
 
         let leftRows =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinHash.leftJoinHash
                             {
                                 Budget = budget
@@ -192,8 +199,7 @@ let ``結合: 深度上限のフォールバックでも未整列のキーを取
                                 FloatKeys = [| false |]
                                 Residual = None
                             }
-                    )
-                )
+                    ))
             )
 
         Assert.Equal<int>(3, leftRows.Length)
@@ -206,8 +212,10 @@ let ``結合: ハッシュのLEFT JOINも退避すると結果が同じ`` () =
     withDir "join-hash-left-spill" (fun dir ->
         let baseline =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         UnlimitedOpsJoin.leftJoinHash
                             leftSchema
                             (dupLeft ())
@@ -216,14 +224,15 @@ let ``結合: ハッシュのLEFT JOINも退避すると結果が同じ`` () =
                             (dupRight ())
                             [| 0 |]
                             None
-                    )
-                )
+                    ))
             )
 
         let spilled =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinHash.leftJoinHash
                             {
                                 Budget = tightBudget dir 1L
@@ -238,8 +247,7 @@ let ``結合: ハッシュのLEFT JOINも退避すると結果が同じ`` () =
                                 FloatKeys = [| false |]
                                 Residual = None
                             }
-                    )
-                )
+                    ))
             )
 
         Assert.Equal<string>(rowsText baseline, rowsText spilled)
@@ -263,8 +271,10 @@ let ``結合: 左が小さく右が退避しても左はrunに書かない`` () 
 
         let rows =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinHash.leftJoinHash
                             {
                                 Budget = budget
@@ -279,8 +289,7 @@ let ``結合: 左が小さく右が退避しても左はrunに書かない`` () 
                                 FloatKeys = [| false |]
                                 Residual = None
                             }
-                    )
-                )
+                    ))
             )
 
         // キー1の左2行 × 右200行 + 一致しない左行1行。

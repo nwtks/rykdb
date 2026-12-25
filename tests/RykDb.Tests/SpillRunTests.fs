@@ -1,5 +1,5 @@
 // ===========================================================================
-// SpillRun.fs（退避runの読み書き・パーティション）
+// SpillRun.fs（退避runの読み書き）
 // ===========================================================================
 
 module RykDb.SpillRunTests
@@ -53,37 +53,4 @@ let ``SpillRun.openRun: 破損したrunはCorruptionError`` () =
         expectErrorKind ErrorKind.CorruptionError "壊れた run が CorruptionError になりません" (SpillRun.openRun path)
 
         // 破損を検出した時点でファイルは消える（開き直しても残骸が無い）。
-        Assert.Empty(System.IO.Directory.GetFiles dir))
-
-[<Fact>]
-let ``SpillRun.partitionOfKey: 同じキーは同じパーティション、saltを変えると分け方が変わる`` () =
-    let key = [| 1uy; 2uy; 3uy |]
-    Assert.Equal<int>(SpillRun.partitionOfKey 0UL key, SpillRun.partitionOfKey 0UL [| 1uy; 2uy; 3uy |])
-
-    let indices =
-        [ for salt in 0UL .. 7UL -> SpillRun.partitionOfKey salt key ] |> List.distinct
-
-    // 8種類のsaltで全部同じパーティションに落ちるのは極端に低確率。
-    Assert.True(indices.Length > 1, "salt を変えてもパーティションが変わっていません")
-
-[<Fact>]
-let ``SpillRun.repartitionRun: keyOfのエラーで入力runと書きかけのパーティションを残さない`` () =
-    withDir "spill-repartition-error" (fun dir ->
-        let rows = [| [| SqlValue.Int 1L |]; [| SqlValue.Int 2L |] |]
-
-        let cmp (a: Row) (b: Row) = compare (asInt a.[0]) (asInt b.[0])
-        let path = ok (SpillRun.writeRun (Some dir) "repartition" 0 cmp None rows)
-
-        let keyOf (row: Row) =
-            if asInt row.[0] = 2L then
-                err (DbError.io (System.IO.IOException "key failed"))
-            else
-                Ok [| 0uy |]
-
-        expectErrorKind
-            ErrorKind.IoError
-            "keyOfのエラーがIoErrorになりません"
-            (SpillRun.repartitionRun (Some dir) "repartition-out" 0 SpillRun.Partitions 0UL keyOf path)
-
-        // 入力runも途中まで書いたパーティションも残らない。
         Assert.Empty(System.IO.Directory.GetFiles dir))

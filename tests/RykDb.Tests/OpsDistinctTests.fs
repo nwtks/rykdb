@@ -22,7 +22,9 @@ let ``distinct: キー順入力のストリーミング重複除去は隣接す�
                 [| SqlValue.Int 3L |]
             |]
 
-    let rows = ok (Op.toArray (UnlimitedOps.distinctOrdered op))
+    let rows =
+        ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (UnlimitedOps.distinctOrdered op))
+
     Assert.Equal<int>(3, rows.Length)
     Assert.Equal<int64>(1L, asInt rows.[0].[0])
     Assert.Equal<int64>(2L, asInt rows.[1].[0])
@@ -39,7 +41,9 @@ let ``distinct: 最初に現れた順序を保つ`` () =
                 [| SqlValue.Int 1L |]
             |]
 
-    let rows = ok (Op.toArray (UnlimitedOps.distinct op))
+    let rows =
+        ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (UnlimitedOps.distinct op))
+
     Assert.Equal<int>(2, rows.Length)
     Assert.Equal<int64>(2L, asInt rows.[0].[0])
     Assert.Equal<int64>(1L, asInt rows.[1].[0])
@@ -57,7 +61,9 @@ let ``distinct: SQL等値で同じ値（INTEGER / DECIMAL / REAL）は1行にま
                 [| SqlValue.Int 2L |]
             |]
 
-    let rows = ok (Op.toArray (UnlimitedOps.distinct op))
+    let rows =
+        ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (UnlimitedOps.distinct op))
+
     Assert.Equal<int>(2, rows.Length)
     Assert.Equal(SqlValue.Int 1L, rows.[0].[0])
     Assert.Equal(SqlValue.Int 2L, rows.[1].[0])
@@ -72,13 +78,27 @@ let ``distinct: 上限を超えて退避しても結果と順序が変わらな�
                     for i in 0..299 -> row [ SqlValue.Int(int64 (i % 37)); SqlValue.Int(int64 (i % 37)) ]
                 ]
 
-        let baseline = ok (Op.toArray (UnlimitedOps.distinct (op ())))
+        let baseline =
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (UnlimitedOps.distinct (op ())))
 
         // 1行目から退避する極小バジェット。
-        let spilled = ok (Op.toArray (OpsDistinct.distinct (tightBudget dir 1L) (op ())))
+        let spilled =
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (OpsDistinct.distinct (tightBudget dir 1L) (op ()))
+            )
 
         // メモリと退避が混ざる中間のバジェット。
-        let mixed = ok (Op.toArray (OpsDistinct.distinct (tightBudget dir 2000L) (op ())))
+        let mixed =
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (OpsDistinct.distinct (tightBudget dir 2000L) (op ()))
+            )
+
         Assert.Equal<int>(37, baseline.Length)
         Assert.Equal<string>(rowsText baseline, rowsText spilled)
         Assert.Equal<string>(rowsText baseline, rowsText mixed)

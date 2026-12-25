@@ -68,7 +68,12 @@ let ``集約: キー順入力のストリーミング集約は同値グループ
     let aggs = [ (AggFunc.Count, true, false, Expr.Star) ]
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOps.aggregateOrdered schema2 [ col "a" ] aggs op)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOps.aggregateOrdered schema2 [ col "a" ] aggs op))
+        )
 
     Assert.Equal<int>(2, rows.Length)
     // グループ値は先頭出現の値（と型）を保つ
@@ -82,7 +87,12 @@ let ``集約: キー順入力のストリーミング集約は空入力をGROUP 
     let aggs = [ (AggFunc.Count, true, false, Expr.Star) ]
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOps.aggregateOrdered schema2 [] aggs Op.Empty)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOps.aggregateOrdered schema2 [] aggs Op.Empty))
+        )
 
     Assert.Equal<int>(1, rows.Length)
     Assert.Equal<int64>(0L, asInt rows.[0].[0])
@@ -93,7 +103,15 @@ let ``集約: INTEGERとDECIMALが等しいグループは1つにまとめ、先
         Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Decimal 1.0M |]; [| SqlValue.Int 2L |] |]
 
     let aggs = [ (AggFunc.Count, true, false, Expr.Star) ]
-    let rows = ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs op)))
+
+    let rows =
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs op))
+        )
+
     Assert.Equal<int>(2, rows.Length)
     // グループ値は先頭出現の値（と型）を保つ
     Assert.Equal(SqlValue.Int 1L, rows.[0].[0])
@@ -115,7 +133,12 @@ let ``集約: 入力行を抱えずにグループごとに集める`` () =
     let aggs = [ (AggFunc.Count, true, false, Expr.Literal Literal.Null) ]
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs (make 0))))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs (make 0)))
+        )
 
     Assert.Equal<int>(3, rows.Length)
     Assert.Equal<int64>(33_334L, asInt rows.[0].[1])
@@ -126,15 +149,16 @@ let ``集約: 入力行を抱えずにグループごとに集める`` () =
 let ``集約: 行が0でもCOUNT(*) は1行を返す`` () =
     let rows =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOps.aggregate
                         schema2
                         []
                         [ (AggFunc.Count, true, false, Expr.Literal Literal.Null) ]
                         Op.Empty
-                )
-            )
+                ))
         )
 
     // SQL標準どおり、GROUP BYなしの集約は入力0行でも1行 (0) を返す。
@@ -152,7 +176,14 @@ let ``集約: GROUP BYでグループごとに1行`` () =
             ]
 
     let aggs = [ (AggFunc.Sum, false, false, col "b") ]
-    let rows = ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs op)))
+
+    let rows =
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs op))
+        )
     // 2グループ
     Assert.Equal<int>(2, rows.Length)
 
@@ -168,7 +199,14 @@ let ``集約: GROUP BYのキーがNULLの行も1グループになる`` () =
         Op.ofArray [| [| SqlValue.Null; SqlValue.Int 1L |]; [| SqlValue.Null; SqlValue.Int 2L |] |]
 
     let aggs = [ (AggFunc.Count, true, false, Expr.Literal Literal.Null) ]
-    let rows = ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs op)))
+
+    let rows =
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs op))
+        )
 
     // SQLではNULLが別のグループになるが、本実装はNULL同士を等しい扱いにする。
     Assert.Equal<int>(1, rows.Length)
@@ -191,13 +229,28 @@ let ``集約: 上限を超えて退避しても結果と順序が変わらない
             ]
 
         let baseline =
-            ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs (op ()))))
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs (op ())))
+            )
 
         let spilled =
-            ok (Op.toArray (ok (OpsAggregate.aggregate (tightBudget dir 1L) schema2 [ col "a" ] aggs (op ()))))
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (OpsAggregate.aggregate (tightBudget dir 1L) schema2 [ col "a" ] aggs (op ())))
+            )
 
         let mixed =
-            ok (Op.toArray (ok (OpsAggregate.aggregate (tightBudget dir 3000L) schema2 [ col "a" ] aggs (op ()))))
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (OpsAggregate.aggregate (tightBudget dir 3000L) schema2 [ col "a" ] aggs (op ())))
+            )
 
         Assert.Equal<int>(53, baseline.Length)
         Assert.Equal<string>(rowsText baseline, rowsText spilled)
@@ -220,10 +273,20 @@ let ``集約: 退避したグループにもDISTINCT集約が効く`` () =
         let aggs = [ (AggFunc.Count, false, true, col "b") ]
 
         let baseline =
-            ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs (op ()))))
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs (op ())))
+            )
 
         let spilled =
-            ok (Op.toArray (ok (OpsAggregate.aggregate (tightBudget dir 1L) schema2 [ col "a" ] aggs (op ()))))
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (OpsAggregate.aggregate (tightBudget dir 1L) schema2 [ col "a" ] aggs (op ())))
+            )
 
         Assert.Equal<int>(7, baseline.Length)
         Assert.Equal<string>(rowsText baseline, rowsText spilled)
@@ -245,10 +308,20 @@ let ``集約: 退避してもDECIMALのスケール違いを同じグループ�
         let aggs = [ (AggFunc.Count, false, false, col "b") ]
 
         let baseline =
-            ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs (op ()))))
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs (op ())))
+            )
 
         let spilled =
-            ok (Op.toArray (ok (OpsAggregate.aggregate (tightBudget dir 1L) schema2 [ col "a" ] aggs (op ()))))
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (OpsAggregate.aggregate (tightBudget dir 1L) schema2 [ col "a" ] aggs (op ())))
+            )
 
         Assert.Equal<int>(2, baseline.Length)
         Assert.Equal<int>(2, spilled.Length)

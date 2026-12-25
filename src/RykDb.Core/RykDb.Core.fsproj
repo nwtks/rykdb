@@ -109,6 +109,7 @@
     <Compile Include="Exec/Op.fsi" />
     <Compile Include="Exec/Op.fs" />
     <Compile Include="Exec/SpillRun.fs" />
+    <Compile Include="Exec/SpillPartition.fs" />
     <Compile Include="Exec/Spill.fs" />
     <Compile Include="Exec/ExtSort.fs" />
     <Compile Include="Exec/ValueSetStorage.fs" />

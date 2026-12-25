@@ -142,7 +142,7 @@ module internal JoinOrder =
             0.0
         else
             spilled * SpillPenaltyPerRow
-            + float SpillRun.Partitions * SpillPenaltyPerPartition
+            + float SpillPartition.Partitions * SpillPenaltyPerPartition
 
     /// 推定行数からブロック数を求める。
     let blocksOf (rows: float) =

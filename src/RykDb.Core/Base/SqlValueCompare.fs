@@ -209,7 +209,10 @@ module internal SqlValueCompare =
             else
                 DbOk(compareFloat fa fb)
         | SqlValue.Real fa, _ -> compareRealValue fa b
-        | _, SqlValue.Real fb -> compareRealValue fb a |> DbResult.map negateInt
+        | _, SqlValue.Real fb ->
+            match compareRealValue fb a with
+            | DbOk v -> DbOk(negateInt v)
+            | DbErr e -> DbErr e
         | _ -> DbOk(System.Decimal.Compare(decimalOfValue a, decimalOfValue b))
 
     /// 値どうしの比較（内部ホットパス用）。

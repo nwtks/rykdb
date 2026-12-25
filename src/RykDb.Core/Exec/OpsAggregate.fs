@@ -70,11 +70,11 @@ module internal OpsAggregate =
     let private aggFrame (s: int64) = Array.append [| SqlValue.Int s |]
 
     /// グループ表をパーティションへ書き出す。
-    let private aggWriteExternal (ctx: AggContext) (writer: SpillRun.PartitionWriter) (startSeq: int64) (start: Op) =
+    let private aggWriteExternal (ctx: AggContext) (writer: PartitionWriter) (startSeq: int64) (start: Op) =
         Spill.fillPartitions writer (aggKeyOf ctx.Resolve ctx.GroupBy ctx.NormalizeKey) aggFrame startSeq start
 
     /// 退避ライターを閉じる（失敗時は破棄）。
-    let private aggCloseWriter (writer: SpillRun.PartitionWriter) =
+    let private aggCloseWriter (writer: PartitionWriter) =
         match writer.Close() with
         | Error e -> aggAbandon writer e
         | Ok() -> ret ()
@@ -169,7 +169,7 @@ module internal OpsAggregate =
         |> Result.map (fun finalAccs -> Some(aggGroupRowOf key first finalAccs))
 
     /// 退避パーティションを畳み込む。
-    let private aggGroupExternal (ctx: AggContext) (stamp: string) (writer: SpillRun.PartitionWriter) seeds =
+    let private aggGroupExternal (ctx: AggContext) (stamp: string) (writer: PartitionWriter) seeds =
         Spill.groupPartitions
             ctx.Budget
             stamp
@@ -193,7 +193,7 @@ module internal OpsAggregate =
         |> Result.map (Op.map (fun f -> DbOk(aggFrameRowOf f)))
 
     /// グループ表をパーティションへ書き出してライターを閉じる。
-    let private aggWriteAndCloseOf (ctx: AggContext) (writer: SpillRun.PartitionWriter) (startSeq: int64) (start: Op) =
+    let private aggWriteAndCloseOf (ctx: AggContext) (writer: PartitionWriter) (startSeq: int64) (start: Op) =
         match aggWriteExternal ctx writer startSeq start with
         | Error e -> aggAbandon writer e
         | Ok _ ->
@@ -205,7 +205,7 @@ module internal OpsAggregate =
     let private aggExternalize (ctx: AggContext) (startSeq: int64) (start: Op) =
         let stamp = System.Guid.NewGuid().ToString "N"
 
-        SpillRun.openPartitions ctx.Budget.Directory stamp 0 SpillRun.Partitions
+        SpillPartition.openPartitions ctx.Budget.Directory stamp 0 SpillPartition.Partitions
         >>= fun writer ->
             aggWriteAndCloseOf ctx writer startSeq start
             >>= fun () ->

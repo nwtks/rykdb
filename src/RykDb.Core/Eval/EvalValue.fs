@@ -8,20 +8,90 @@ namespace RykDb.Core
 /// スカラー値の演算・比較・3値論理。
 /// `Eval` のCPS評価機から呼ぶ値レベルのヘルパー。
 module internal EvalValue =
-    /// LIKE照合。コンパイル失敗は偽（ESCAPEなしの単純一致と同じ振る舞い）。
-    let private likeMatches (resolve: Prepared) (escape: int) (pattern: string) (text: string) =
-        match resolve.Like escape pattern with
-        | Ok compiled -> Scalar.matchLikeTokens compiled (System.MemoryExtensions.AsSpan text)
-        | Error _ -> false
+    /// SqlValueを3値に変換する。
+    /// BOOLはそのまま、NULLはUNKNOWN。
+    /// BOOLEAN以外はUNKNOWNだが、`WHERE` の互換のためINTEGERだけは
+    /// 0 = FALSE / 非0 = TRUEとする（AND / OR / NOT / CASE / IS TRUE / IS UNKNOWNも同じ規則）。
+    let truthOfValue =
+        function
+        | SqlValue.Bool b -> if b then TruthValue.True else TruthValue.False
+        | SqlValue.Int i -> if i <> 0L then TruthValue.True else TruthValue.False
+        | _ -> TruthValue.Unknown
 
-    /// LIKE照合。コンパイル失敗をエラーとして返す（ESCAPE付き）。
-    let private tryLikeMatches (resolve: Prepared) (escape: int) (pattern: string) (text: string) =
-        resolve.Like escape pattern
-        |> Result.map (fun compiled -> Scalar.matchLikeTokens compiled (System.MemoryExtensions.AsSpan text))
+    /// 2値（真偽を直接返す）の文脈用。
+    /// UNKNOWNはFalse（`WHERE` と同じ扱い）。
+    let boolOf (v: SqlValue) = truthOfValue v = TruthValue.True
+
+    /// AND / ORの短絡値。
+    let binaryShortOf (op: BinaryOp) (v: SqlValue) =
+        match op with
+        | BinaryOp.And when v = SqlValue.FalseValue -> Some SqlValue.FalseValue
+        | BinaryOp.Or when v = SqlValue.TrueValue -> Some SqlValue.TrueValue
+        | _ -> None
+
+    /// 比較演算子を適用して3値論理に変換する。
+    /// <remarks>
+    /// compare（SqlValueを返す文脈）とtruthOf（TruthValueを返す文脈）は
+    /// NULL判定と演算子の表だけが違うので、両方ここへ寄せる。
+    /// 演算子は文字列タグではなく `CompareOp` で受け、6演算子を漏れなく分岐する
+    /// （未知の演算子を黙ってUnknownへ寄せる既定分岐は持たない）。
+    /// </remarks>
+    /// 比較結果を3値論理へ変換する。
+    let private comparisonTruth (b: bool) =
+        if b then TruthValue.True else TruthValue.False
+
+    /// 比較結果の符号に演算子を適用する。
+    let private applyComparison (op: CompareOp) (c: int) =
+        match op with
+        | CompareOp.Eq -> comparisonTruth (c = 0)
+        | CompareOp.Ne -> comparisonTruth (c <> 0)
+        | CompareOp.Lt -> comparisonTruth (c < 0)
+        | CompareOp.Le -> comparisonTruth (c <= 0)
+        | CompareOp.Gt -> comparisonTruth (c > 0)
+        | CompareOp.Ge -> comparisonTruth (c >= 0)
+
+    /// WHERE用にTruthValueで判定する（UNKNOWNは偽）。
+    let truthOf (op: CompareOp) (a: SqlValue) (b: SqlValue) =
+        if SqlValue.isNull a || SqlValue.isNull b then
+            DbOk TruthValue.Unknown
+        else
+            match SqlValueCompare.compareValuesV a b with
+            | DbOk c -> applyComparison op c |> DbOk
+            | DbErr e -> DbErr e
+
+    /// NOTの結果。
+    let private notValueOf (v: SqlValue) =
+        match truthOfValue v with
+        | TruthValue.True -> SqlValue.FalseValue
+        | TruthValue.False -> SqlValue.TrueValue
+        | TruthValue.Unknown -> SqlValue.Null
+        |> DbOk
+
+    /// 符号反転の結果。
+    let private negValueOf (v: SqlValue) =
+        if SqlValue.isNull v then
+            DbOk SqlValue.Null
+        else
+            match v with
+            | SqlValue.Int i when i = System.Int64.MinValue -> DbError.constraintViolation "符号反転の結果が範囲を超えました" |> DbErr
+            | SqlValue.Int i -> DbOk(SqlValue.Int -i)
+            | SqlValue.Real f -> DbOk(SqlValue.vReal -f)
+            | SqlValue.Decimal d -> DbOk(SqlValue.Decimal -d)
+            | _ ->
+                sprintf "'-' は数値に適用できません: %s" (SqlLiteral.toSqlLiteral v)
+                |> DbError.typeError
+                |> DbErr
+
+    /// 単項演算子の結果。
+    let unaryValueOf (op: UnaryOp) (v: SqlValue) =
+        match op with
+        | UnaryOp.Not -> notValueOf v
+        | UnaryOp.Pos -> DbOk v
+        | UnaryOp.Neg -> negValueOf v
 
     /// 桁あふれのエラー。
     let private overflowError () =
-        DbErr(DbError.constraintViolation "数値演算の結果が表現可能な範囲を超えました")
+        DbError.constraintViolation "数値演算の結果が表現可能な範囲を超えました" |> DbErr
 
     /// 加算が桁あふれするか。
     let private addOverflows (a: int64) (b: int64) =
@@ -55,7 +125,7 @@ module internal EvalValue =
         | Mod
 
     /// 整数演算の結果（桁あふれを演算前に判定する）。
-    let private intArithResult (a: int64) (b: int64) =
+    let private intArith (a: int64) (b: int64) =
         function
         | Add ->
             if addOverflows a b then
@@ -82,9 +152,6 @@ module internal EvalValue =
                 DbOk(SqlValue.Int 0L)
             else
                 DbOk(SqlValue.Int(a % b))
-
-    /// 整数の四則演算。
-    let private intArith (a: int64) (b: int64) (op: ArithOp) = intArithResult a b op
 
     /// DECIMALの加算。
     let private decimalAdd (a: decimal) (b: decimal) =
@@ -158,23 +225,23 @@ module internal EvalValue =
             DbOk(SqlValue.vReal r)
 
     /// INTEGER / DECIMALをdecimalにする。
-    let private decimalOf (v: SqlValue) =
-        match v with
+    let private decimalOf =
+        function
         | SqlValue.Int i -> decimal i
         | SqlValue.Decimal d -> d
         | _ -> 0M
 
     /// 数値をfloatにする。
-    let private floatOf (v: SqlValue) =
-        match v with
+    let private floatOf =
+        function
         | SqlValue.Int i -> float i
         | SqlValue.Decimal d -> float d
         | SqlValue.Real f -> f
         | _ -> 0.0
 
     /// ゼロか（除算・剰余の前に見る）。
-    let private isZero (v: SqlValue) =
-        match v with
+    let private isZero =
+        function
         | SqlValue.Int 0L
         | SqlValue.Decimal 0M
         | SqlValue.Real 0.0 -> true
@@ -196,30 +263,31 @@ module internal EvalValue =
         if SqlValue.isNull a || SqlValue.isNull b then
             DbOk SqlValue.Null
         elif (op = Div || op = Mod) && isZero b then
-            DbErr(DbError.constraintViolation "0での除算は定義されていません")
+            DbError.constraintViolation "0での除算は定義されていません" |> DbErr
         else
             liftNumeric op a b
 
-    /// 比較演算子を適用して3値論理に変換する。
-    /// <remarks>
-    /// compare（SqlValueを返す文脈）とtruthOf（TruthValueを返す文脈）は
-    /// NULL判定と演算子の表だけが違うので、両方ここへ寄せる。
-    /// 演算子は文字列タグではなく `CompareOp` で受け、6演算子を漏れなく分岐する
-    /// （未知の演算子を黙ってUnknownへ寄せる既定分岐は持たない）。
-    /// </remarks>
-    /// 比較結果を3値論理へ変換する。
-    let private comparisonTruth (b: bool) =
-        if b then TruthValue.True else TruthValue.False
+    /// 文字列連結の結果。
+    let private concatValueOf (l: SqlValue) (r: SqlValue) =
+        if SqlValue.isNull l || SqlValue.isNull r then
+            DbOk SqlValue.Null
+        else
+            SqlValue.toDisplayString l + SqlValue.toDisplayString r |> SqlValue.Text |> DbOk
 
-    /// 比較結果の符号に演算子を適用する。
-    let private applyComparison (op: CompareOp) (c: int) =
-        match op with
-        | CompareOp.Eq -> comparisonTruth (c = 0)
-        | CompareOp.Ne -> comparisonTruth (c <> 0)
-        | CompareOp.Lt -> comparisonTruth (c < 0)
-        | CompareOp.Le -> comparisonTruth (c <= 0)
-        | CompareOp.Gt -> comparisonTruth (c > 0)
-        | CompareOp.Ge -> comparisonTruth (c >= 0)
+    /// LIKE照合。コンパイル失敗は偽（ESCAPEなしの単純一致と同じ振る舞い）。
+    let private likeMatches (resolve: Prepared) (escape: int) (pattern: string) (text: string) =
+        match resolve.Like escape pattern with
+        | Ok compiled -> Scalar.matchLikeTokens compiled (System.MemoryExtensions.AsSpan text)
+        | Error _ -> false
+
+    /// LIKE演算子の結果。
+    let private likeBinaryValueOf (resolve: Prepared) (l: SqlValue) (r: SqlValue) =
+        if SqlValue.isNull l || SqlValue.isNull r then
+            DbOk SqlValue.Null
+        else
+            likeMatches resolve Scalar.NoEscape (SqlValue.toDisplayString r) (SqlValue.toDisplayString l)
+            |> SqlValue.ofBool
+            |> DbOk
 
     /// 比較を3値論理に変換する。
     let private compare (op: CompareOp) (a: SqlValue) (b: SqlValue) =
@@ -227,101 +295,8 @@ module internal EvalValue =
             DbOk SqlValue.Null
         else
             match SqlValueCompare.compareValuesV a b with
+            | DbOk c -> applyComparison op c = TruthValue.True |> SqlValue.ofBool |> DbOk
             | DbErr e -> DbErr e
-            | DbOk c -> DbOk(SqlValue.ofBool (applyComparison op c = TruthValue.True))
-
-    /// WHERE用にTruthValueで判定する（UNKNOWNは偽）。
-    let truthOf (op: CompareOp) (a: SqlValue) (b: SqlValue) =
-        if SqlValue.isNull a || SqlValue.isNull b then
-            DbOk TruthValue.Unknown
-        else
-            match SqlValueCompare.compareValuesV a b with
-            | DbErr e -> DbErr e
-            | DbOk c -> DbOk(applyComparison op c)
-
-    /// SqlValueを3値に変換する。
-    /// BOOLはそのまま、NULLはUNKNOWN。
-    /// BOOLEAN以外はUNKNOWNだが、`WHERE` の互換のためINTEGERだけは
-    /// 0 = FALSE / 非0 = TRUEとする（AND / OR / NOT / CASE / IS TRUE / IS UNKNOWNも同じ規則）。
-    let truthOfValue =
-        function
-        | SqlValue.Bool b -> if b then TruthValue.True else TruthValue.False
-        | SqlValue.Int i -> if i <> 0L then TruthValue.True else TruthValue.False
-        | _ -> TruthValue.Unknown
-
-    /// 2値（真偽を直接返す）の文脈用。
-    /// UNKNOWNはFalse（`WHERE` と同じ扱い）。
-    let boolOf (v: SqlValue) = truthOfValue v = TruthValue.True
-
-    /// 3値の判定結果をSqlValueへ戻す（UNKNOWNはNULL）。
-    let private ofTruth =
-        function
-        | TruthValue.True -> SqlValue.TrueValue
-        | TruthValue.False -> SqlValue.FalseValue
-        | TruthValue.Unknown -> SqlValue.Null
-
-    /// ANDの3値結合（両辺は既に評価済み）。
-    /// FALSEでの短絡はKBinaryL側で先に済む。
-    let private andValue (l: SqlValue) (r: SqlValue) =
-        ofTruth (TruthValue.and2 (truthOfValue l) (truthOfValue r))
-
-    /// ORの3値結合（両辺は既に評価済み）。
-    /// TRUEでの短絡はKBinaryL側で先に済む。
-    let private orValue (l: SqlValue) (r: SqlValue) =
-        ofTruth (TruthValue.or2 (truthOfValue l) (truthOfValue r))
-
-    /// NOTの結果。
-    let private notValueOf (v: SqlValue) =
-        DbOk(
-            match truthOfValue v with
-            | TruthValue.True -> SqlValue.FalseValue
-            | TruthValue.False -> SqlValue.TrueValue
-            | TruthValue.Unknown -> SqlValue.Null
-        )
-
-    /// 符号反転の結果。
-    let private negValueOf (v: SqlValue) =
-        if SqlValue.isNull v then
-            DbOk SqlValue.Null
-        else
-            match v with
-            | SqlValue.Int i when i = System.Int64.MinValue -> DbErr(DbError.constraintViolation "符号反転の結果が範囲を超えました")
-            | SqlValue.Int i -> DbOk(SqlValue.Int -i)
-            | SqlValue.Real f -> DbOk(SqlValue.vReal -f)
-            | SqlValue.Decimal d -> DbOk(SqlValue.Decimal -d)
-            | _ -> DbErr(sprintf "'-' は数値に適用できません: %s" (SqlLiteral.toSqlLiteral v) |> DbError.typeError)
-
-    /// 単項演算子の結果。
-    let unaryValueOf (op: UnaryOp) (v: SqlValue) =
-        match op with
-        | UnaryOp.Not -> notValueOf v
-        | UnaryOp.Pos -> DbOk v
-        | UnaryOp.Neg -> negValueOf v
-
-    /// AND / ORの短絡値。
-    let binaryShortOf (op: BinaryOp) (v: SqlValue) =
-        match op with
-        | BinaryOp.And when v = SqlValue.FalseValue -> Some SqlValue.FalseValue
-        | BinaryOp.Or when v = SqlValue.TrueValue -> Some SqlValue.TrueValue
-        | _ -> None
-
-    /// 文字列連結の結果。
-    let private concatValueOf (l: SqlValue) (r: SqlValue) =
-        if SqlValue.isNull l || SqlValue.isNull r then
-            DbOk SqlValue.Null
-        else
-            DbOk(SqlValue.Text(SqlValue.toDisplayString l + SqlValue.toDisplayString r))
-
-    /// LIKE演算子の結果。
-    let private likeBinaryValueOf (resolve: Prepared) (l: SqlValue) (r: SqlValue) =
-        if SqlValue.isNull l || SqlValue.isNull r then
-            DbOk SqlValue.Null
-        else
-            DbOk(
-                SqlValue.ofBool (
-                    likeMatches resolve Scalar.NoEscape (SqlValue.toDisplayString r) (SqlValue.toDisplayString l)
-                )
-            )
 
     /// 比較演算子の結果。
     let private comparisonBinaryValueOf =
@@ -333,6 +308,23 @@ module internal EvalValue =
         | BinaryOp.Gt -> compare CompareOp.Gt
         | BinaryOp.Ge -> compare CompareOp.Ge
         | _ -> fun _ _ -> DbOk SqlValue.Null
+
+    /// 3値の判定結果をSqlValueへ戻す（UNKNOWNはNULL）。
+    let private ofTruth =
+        function
+        | TruthValue.True -> SqlValue.TrueValue
+        | TruthValue.False -> SqlValue.FalseValue
+        | TruthValue.Unknown -> SqlValue.Null
+
+    /// ANDの3値結合（両辺は既に評価済み）。
+    /// FALSEでの短絡はKBinaryL側で先に済む。
+    let private andValue (l: SqlValue) (r: SqlValue) =
+        TruthValue.and2 (truthOfValue l) (truthOfValue r) |> ofTruth
+
+    /// ORの3値結合（両辺は既に評価済み）。
+    /// TRUEでの短絡はKBinaryL側で先に済む。
+    let private orValue (l: SqlValue) (r: SqlValue) =
+        TruthValue.or2 (truthOfValue l) (truthOfValue r) |> ofTruth
 
     /// 論理演算子の結果。
     let private logicalBinaryValueOf =
@@ -360,18 +352,21 @@ module internal EvalValue =
         | BinaryOp.And
         | BinaryOp.Or -> logicalBinaryValueOf op l r
 
+    /// 3値の判定結果へ否定を適用してSqlValueへ戻す（UNKNOWNはNULL）。
+    let private negatedTruthValueOf (negated: bool) =
+        function
+        | TruthValue.True -> DbOk(SqlValue.ofBool (not negated))
+        | TruthValue.False -> DbOk(SqlValue.ofBool negated)
+        | TruthValue.Unknown -> DbOk SqlValue.Null
+
     /// BETWEENの3値結果。
     let betweenValueOf (x: SqlValue) (lo: SqlValue) (hi: SqlValue) (negated: bool) =
         match truthOf CompareOp.Ge x lo with
-        | DbErr e -> DbErr e
         | DbOk ge ->
             match truthOf CompareOp.Le x hi with
+            | DbOk le -> TruthValue.and2 ge le |> negatedTruthValueOf negated
             | DbErr e -> DbErr e
-            | DbOk le ->
-                match TruthValue.and2 ge le with
-                | TruthValue.True -> DbOk(SqlValue.ofBool (not negated))
-                | TruthValue.False -> DbOk(SqlValue.ofBool negated)
-                | TruthValue.Unknown -> DbOk SqlValue.Null
+        | DbErr e -> DbErr e
 
     /// INリストの最終結果。
     let inListFinalOf (negated: bool) (sawUnknown: bool) =
@@ -383,20 +378,25 @@ module internal EvalValue =
     /// IN集合の結果。
     let inSetValueOf (set: Membership) (v: SqlValue) (negated: bool) =
         match set.Contains v with
+        | DbOk t -> negatedTruthValueOf negated t
         | DbErr e -> DbErr e
-        | DbOk TruthValue.True -> DbOk(SqlValue.ofBool (not negated))
-        | DbOk TruthValue.False -> DbOk(SqlValue.ofBool negated)
-        | DbOk TruthValue.Unknown -> DbOk SqlValue.Null
+
+    /// 否定を考慮した真偽結果をSqlValueへ戻す。
+    let private negatedBoolValueOf (negated: bool) (m: bool) =
+        (if negated then not m else m) |> SqlValue.ofBool |> DbOk
 
     /// LIKE（ESCAPEなし）の結果。
     let likeValueOf (resolve: Prepared) (x: SqlValue) (pattern: SqlValue) (negated: bool) =
         if SqlValue.isNull x || SqlValue.isNull pattern then
             DbOk SqlValue.Null
         else
-            let m =
-                likeMatches resolve Scalar.NoEscape (SqlValue.toDisplayString pattern) (SqlValue.toDisplayString x)
+            likeMatches resolve Scalar.NoEscape (SqlValue.toDisplayString pattern) (SqlValue.toDisplayString x)
+            |> negatedBoolValueOf negated
 
-            DbOk(SqlValue.ofBool (if negated then not m else m))
+    /// LIKE照合。コンパイル失敗をエラーとして返す（ESCAPE付き）。
+    let private tryLikeMatches (resolve: Prepared) (escape: int) (pattern: string) (text: string) =
+        resolve.Like escape pattern
+        |> Result.map (fun compiled -> Scalar.matchLikeTokens compiled (System.MemoryExtensions.AsSpan text))
 
     /// LIKE（ESCAPE付き）の結果。
     let likeWithEscapeValueOf (resolve: Prepared) (escape: SqlValue) (x: SqlValue) (pattern: SqlValue) (negated: bool) =
@@ -404,8 +404,8 @@ module internal EvalValue =
             DbOk SqlValue.Null
         else
             match Scalar.escapeCodePoint (SqlValue.toDisplayString escape) with
-            | Error e -> DbErr e
             | Ok cp ->
                 match tryLikeMatches resolve cp (SqlValue.toDisplayString pattern) (SqlValue.toDisplayString x) with
+                | Ok m -> negatedBoolValueOf negated m
                 | Error e -> DbErr e
-                | Ok m -> DbOk(SqlValue.ofBool (if negated then not m else m))
+            | Error e -> DbErr e

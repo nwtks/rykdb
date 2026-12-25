@@ -75,7 +75,11 @@ let ``DmlOpsDelete.deleteWith: DELETEはWHEREに合う行を消す`` () =
 
         commitInto store mgr1 txn2 |> ignore
 
-        let rows = ok (scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
+        let rows =
+            ok (scanByPrimaryKey store plainPeopleSchema 0 None)
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
+            |> ok
+
         Assert.Equal<int>(1, rows.Length)
         Assert.Equal("bob", asText rows.[0].[1]))
 

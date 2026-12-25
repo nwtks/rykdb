@@ -6354,7 +6354,7 @@ let ``SqlReference: 貪欲な結合順でもDPと同じ結果になる`` () =
                 let op = ok (PlanExec.exec plan.Context plan.Tree plan.Input)
 
                 op
-                |> Op.toArray
+                |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
                 |> ok
                 |> Array.map (Array.map SqlLiteral.toSqlLiteral >> String.concat ",")
             finally
@@ -6391,7 +6391,7 @@ let ``SqlReference: bushy計画でもDPと同じ結果になる`` () =
                 let op = ok (PlanExec.exec plan.Context plan.Tree plan.Input)
 
                 op
-                |> Op.toArray
+                |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
                 |> ok
                 |> Array.map (Array.map SqlLiteral.toSqlLiteral >> String.concat ",")
                 |> Array.sort
@@ -6502,7 +6502,7 @@ let ``SqlReference: bushy計画でも区間外を参照するWHEREが使える``
             let op = ok (PlanExec.exec plan.Context plan.Tree plan.Input)
 
             let rows =
-                (op |> Op.toArray |> ok)
+                (op |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue |> ok)
                 |> Array.map (Array.map SqlLiteral.toSqlLiteral >> String.concat ",")
                 |> Array.sort
 

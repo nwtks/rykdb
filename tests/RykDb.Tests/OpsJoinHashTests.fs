@@ -17,7 +17,12 @@ let ``結合: ハッシュINNER JOIN`` () =
     let right = Op.ofArray [| [| SqlValue.Int 2L |]; [| SqlValue.Int 3L |] |]
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOpsJoin.innerJoinHash leftSchema left [| 0 |] rightSchema right [| 0 |] None)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.innerJoinHash leftSchema left [| 0 |] rightSchema right [| 0 |] None))
+        )
 
     Assert.Equal<int>(2, rows.Length)
     Assert.Equal<int64>(2L, asInt rows.[0].[0])
@@ -29,7 +34,12 @@ let ``結合: ハッシュLEFT JOINは一致が無ければNULL`` () =
     let right = Op.ofArray [| [| SqlValue.Int 2L |] |]
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOpsJoin.leftJoinHash leftSchema left [| 0 |] rightSchema right [| 0 |] None)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.leftJoinHash leftSchema left [| 0 |] rightSchema right [| 0 |] None))
+        )
 
     Assert.Equal<int>(2, rows.Length)
     Assert.True(SqlValue.isNull rows.[0].[1])
@@ -41,7 +51,12 @@ let ``結合: ハッシュ結合はNULLキーを一致させない`` () =
     let right = Op.ofArray [| [| SqlValue.Null |]; [| SqlValue.Int 2L |] |]
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOpsJoin.innerJoinHash leftSchema left [| 0 |] rightSchema right [| 0 |] None)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.innerJoinHash leftSchema left [| 0 |] rightSchema right [| 0 |] None))
+        )
 
     Assert.Equal<int>(1, rows.Length)
     Assert.Equal<int64>(2L, asInt rows.[0].[0])
@@ -55,7 +70,12 @@ let ``結合: ハッシュ結合はNaNと -0.0をSQLの比較どおりに一致�
     let right = Op.ofArray [| [| SqlValue.Real nan |]; [| SqlValue.Real 0.0 |] |]
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOpsJoin.innerJoinHash leftSchema left [| 0 |] rightSchema right [| 0 |] None)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.innerJoinHash leftSchema left [| 0 |] rightSchema right [| 0 |] None))
+        )
 
     Assert.Equal<int>(2, rows.Length)
 
@@ -90,9 +110,10 @@ let ``結合: ハッシュ結合は残りのON句を評価する`` () =
     // キーaだけでは2行候補。b > 15で1行に絞る。
     let rows =
         ok (
-            Op.toArray (
-                ok (UnlimitedOpsJoin.innerJoinHash leftSchema2 left [| 0 |] rightSchema2 right [| 0 |] (Some residual))
-            )
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.innerJoinHash leftSchema2 left [| 0 |] rightSchema2 right [| 0 |] (Some residual)))
         )
 
     Assert.Equal<int>(1, rows.Length)
@@ -102,8 +123,10 @@ let ``結合: ハッシュ結合は残りのON句を評価する`` () =
 let ``結合: 左buildのハッシュINNER JOINは右buildと同じ行を返す`` () =
     let baseline =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.innerJoinHash
                         leftSchema
                         (dupLeft ())
@@ -112,14 +135,15 @@ let ``結合: 左buildのハッシュINNER JOINは右buildと同じ行を返す`
                         (dupRight ())
                         [| 0 |]
                         None
-                )
-            )
+                ))
         )
 
     let buildLeft =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.innerJoinHashBuildLeft
                         leftSchema
                         (dupLeft ())
@@ -128,8 +152,7 @@ let ``結合: 左buildのハッシュINNER JOINは右buildと同じ行を返す`
                         (dupRight ())
                         [| 0 |]
                         None
-                )
-            )
+                ))
         )
 
     Assert.Equal<string>(rowsText baseline, rowsText buildLeft)
@@ -140,8 +163,10 @@ let ``結合: 左buildのハッシュINNER JOINは右buildと同じ行を返す`
 
     let nullRows =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.innerJoinHashBuildLeft
                         leftSchema
                         leftWithNull
@@ -150,8 +175,7 @@ let ``結合: 左buildのハッシュINNER JOINは右buildと同じ行を返す`
                         rightWithNull
                         [| 0 |]
                         None
-                )
-            )
+                ))
         )
 
     Assert.Equal<int>(1, nullRows.Length)
@@ -178,7 +202,12 @@ let ``結合: ハッシュ表のバケットは右入力の順序を保つ`` () 
             |]
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOpsJoin.innerJoinHash leftSchema left [| 0 |] rightSchema2 right [| 0 |] None)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.innerJoinHash leftSchema left [| 0 |] rightSchema2 right [| 0 |] None))
+        )
 
     Assert.Equal<int>(3, rows.Length)
     Assert.Equal<int64>(10L, asInt rows.[0].[2])

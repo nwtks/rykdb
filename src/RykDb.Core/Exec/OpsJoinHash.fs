@@ -407,7 +407,7 @@ module internal OpsJoinHash =
     let private hashJoinPartitioned (run: HashJoinRun) =
         hashPartitionLeft run run.Context.Left
         >>= fun lparts ->
-            hashPartitionSide run SpillRun.Partitions run.RightKey run.Context.Right
+            hashPartitionSide run SpillPartition.Partitions run.RightKey run.Context.Right
             >>= fun rparts ->
                 hashJoinWorkOp run 0 (initialWorkOf run.IsLeft lparts rparts)
                 |> onExhausted (cleanupSpoolsOf run)

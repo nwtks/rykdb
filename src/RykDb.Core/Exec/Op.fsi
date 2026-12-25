@@ -47,5 +47,3 @@ module internal Op =
     val cancellable: System.Threading.CancellationToken -> int -> Op -> Op
     /// 全行を上限つきで配列にmaterializeする。
     val toArrayLimited: int64 -> int64 -> Op -> Result<Row array, DbError>
-    /// 全行を配列にmaterializeする（無制限）。
-    val toArray: Op -> Result<Row array, DbError>

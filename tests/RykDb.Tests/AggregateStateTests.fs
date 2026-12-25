@@ -13,7 +13,15 @@ open RykDb.TestHelpers.OpsFixtures
 let ``集約: DISTINCT集約の等値もSQL等値（INTEGERとDECIMAL）で判定する`` () =
     let op: Op = Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Decimal 1.0M |] |]
     let aggs = [ (AggFunc.Count, false, true, col "a") ]
-    let rows = ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [] aggs op)))
+
+    let rows =
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOps.aggregate schema2 [] aggs op))
+        )
+
     Assert.Equal<int64>(1L, asInt rows.[0].[0])
 
 [<Fact>]
@@ -37,7 +45,14 @@ let ``集約: COUNT / SUM / AVG / MIN / MAX`` () =
             AggFunc.Max, false, false, col "a"
         ]
 
-    let rows = ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [] aggs op)))
+    let rows =
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOps.aggregate schema2 [] aggs op))
+        )
+
     Assert.Equal<int>(1, rows.Length)
 
     let r = rows.[0]
@@ -59,15 +74,16 @@ let ``集約: SUM / AVGのREALと非数値`` () =
 
     let rows =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOps.aggregate
                         schema2
                         []
                         [ AggFunc.Sum, false, false, col "a"; AggFunc.Avg, false, false, col "a" ]
                         reals
-                )
-            )
+                ))
         )
 
     Assert.Equal(4.0, asReal rows.[0].[0], 6)
@@ -85,7 +101,12 @@ let ``集約: SUM / AVGのREALと非数値`` () =
     let nulls = opOfRows [ row [ SqlValue.Null ] ]
 
     let rows3 =
-        ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [] [ (AggFunc.Avg, false, false, col "a") ] nulls)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOps.aggregate schema2 [] [ (AggFunc.Avg, false, false, col "a") ] nulls))
+        )
 
     Assert.True(SqlValue.isNull rows3.[0].[0])
 
@@ -106,10 +127,21 @@ let ``集約: DISTINCTの値が上限を超えても全集約関数が同じ結�
                 AggFunc.Max, false, true, col "a"
             ]
 
-        let baseline = ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [] aggs (op ()))))
+        let baseline =
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (UnlimitedOps.aggregate schema2 [] aggs (op ())))
+            )
 
         let spilled =
-            ok (Op.toArray (ok (OpsAggregate.aggregate (tightBudget dir 1L) schema2 [] aggs (op ()))))
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (OpsAggregate.aggregate (tightBudget dir 1L) schema2 [] aggs (op ())))
+            )
 
         Assert.Equal<int>(1, baseline.Length)
         Assert.Equal<string>(rowsText baseline, rowsText spilled)
@@ -135,7 +167,12 @@ let ``集約: 最後のスピル以降に溜まったDISTINCT値も結果に含�
             ]
 
         let spilled =
-            ok (Op.toArray (ok (OpsAggregate.aggregate (tightBudget dir 2048L) schema2 [] aggs (op ()))))
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (OpsAggregate.aggregate (tightBudget dir 2048L) schema2 [] aggs (op ())))
+            )
 
         Assert.Equal<int64>(100L, asInt spilled.[0].[0])
         Assert.Equal<decimal>(4950M, asDec spilled.[0].[1])
@@ -162,10 +199,21 @@ let ``集約: DISTINCTの退避はNULLとREALも正しく扱う`` () =
         let aggs =
             [ AggFunc.Count, false, true, col "a"; AggFunc.Sum, false, true, col "a" ]
 
-        let baseline = ok (Op.toArray (ok (UnlimitedOps.aggregate schema2 [] aggs (op ()))))
+        let baseline =
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (UnlimitedOps.aggregate schema2 [] aggs (op ())))
+            )
 
         let spilled =
-            ok (Op.toArray (ok (OpsAggregate.aggregate (tightBudget dir 1L) schema2 [] aggs (op ()))))
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (OpsAggregate.aggregate (tightBudget dir 1L) schema2 [] aggs (op ())))
+            )
 
         Assert.Equal<string>(rowsText baseline, rowsText spilled)
         assertNoLeftoversDetailed dir)
@@ -190,7 +238,7 @@ let ``集約: DISTINCTの退避ファイルは集約完了時点で消える`` (
         assertNoLeftoversDetailed dir
 
         // 出力を1行も読まずに打ち切っても（LIMIT 0相当）、残骸は出ない。
-        let rows = ok (Op.toArray result)
+        let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue result)
         Assert.Equal<int64>(50L, asInt rows.[0].[0])
         scope.DisposeAll()
         assertNoLeftoversDetailed dir)

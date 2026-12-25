@@ -154,7 +154,11 @@ let ``Op.cancellable: 間隔ごとに確認し、キャンセル済みならCanc
 
     let rows = [| [| SqlValue.Int 1L |]; [| SqlValue.Int 2L |]; [| SqlValue.Int 3L |] |]
     // キャンセルされていなければ全行返す
-    let all = ok (Op.toArray (Op.cancellable cts.Token 2 (Op.ofArray rows)))
+    let all =
+        ok (
+            Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (Op.cancellable cts.Token 2 (Op.ofArray rows))
+        )
+
     Assert.Equal<int>(3, all.Length)
 
     cts.Cancel()
@@ -170,7 +174,7 @@ let ``Op.cancellable: 間隔ごとに確認し、キャンセル済みならCanc
 
     // キャンセルできないトークンは元のOpをそのまま返す
     let same = Op.cancellable CancellationToken.None 1 (Op.ofArray rows)
-    Assert.Equal<int>(3, (ok (Op.toArray same)).Length)
+    Assert.Equal<int>(3, (ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue same)).Length)
 
 [<Fact>]
 let ``キャンセル: キャンセル済みトークンのDDLはCancelledを返す`` () =

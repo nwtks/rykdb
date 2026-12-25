@@ -117,8 +117,9 @@ module internal DmlOpsUpdate =
         (targets: int list)
         (row: Row)
         =
-        gatherWith schema assignExprs targets (Eval.evalWithV resolve row)
-        |> DbResult.map (fun filled -> DmlWriteGuards.scatter row.Length filled (fun i -> row.[i]))
+        match gatherWith schema assignExprs targets (Eval.evalWithV resolve row) with
+        | DbOk filled -> DmlWriteGuards.scatter row.Length filled (fun i -> row.[i]) |> DbOk
+        | DbErr e -> DbErr e
 
     /// 更新対象行の新しい行を作り、追加のバイト数を返す。
     let private updateRowWithBytes

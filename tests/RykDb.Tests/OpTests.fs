@@ -24,7 +24,7 @@ let ``Op: 次の行を引くまで計算しない`` () =
         Op.compute (fun () -> OpStep.OpRow([| SqlValue.Int(int64 n) |], infinite (n + 1)))
 
     let op = Op.take 3 (infinite 0)
-    let rows = ok (Op.toArray op)
+    let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op)
     Assert.Equal<int>(3, rows.Length)
     Assert.Equal<int64>(0L, asInt rows.[0].[0])
     Assert.Equal<int64>(2L, asInt rows.[2].[0])
@@ -32,14 +32,14 @@ let ``Op: 次の行を引くまで計算しない`` () =
 [<Fact>]
 let ``Op: 配列の演算子は1行ずつ返す`` () =
     let op: Op = Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Int 2L |] |]
-    let rows = ok (Op.toArray op)
+    let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op)
     Assert.Equal<int>(2, rows.Length)
     Assert.Equal<int64>(1L, asInt rows.[0].[0])
 
 [<Fact>]
 let ``Op: emit / ofRowは1行ずつ返す`` () =
     let op = Op.emit (row [ SqlValue.Int 7L ]) (Op.ofRow (row [ SqlValue.Int 8L ]))
-    let rows = ok (Op.toArray op)
+    let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op)
     Assert.Equal<int>(2, rows.Length)
     Assert.Equal<int64>(7L, asInt rows.[0].[0])
     Assert.Equal<int64>(8L, asInt rows.[1].[0])
@@ -55,7 +55,7 @@ let ``Op: 純粋なソースでも同じ値を2回nextすると先頭行が再�
         // 同じ値を2回nextすると先頭行が再び返る（one-shot違反）。
         Assert.Equal<Row>(f, a)
         // 継続を使えば残りは1行だけ。
-        Assert.Equal<int>(1, (ok (Op.toArray nxt)).Length)
+        Assert.Equal<int>(1, (ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue nxt)).Length)
     | _ -> Assert.Fail "2 行あるはず"
 
 [<Fact>]
@@ -86,7 +86,7 @@ let ``Op: filterとskip`` () =
         |> Op.skip 1
 
     // a > 2は3と4の2件。そこから1件読み飛ばすので1件残る。
-    let rows = ok (Op.toArray op)
+    let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op)
     Assert.Equal<int>(1, rows.Length)
     Assert.Equal<int64>(4L, asInt rows.[0].[0])
 
@@ -102,7 +102,7 @@ let ``Op: map / filter / take / skipは入力を1回だけ消費する`` () =
 
     let skipped = oneShot "skip" (Op.skip 1 filtered)
     let op = oneShot "take" (Op.take 1 skipped)
-    let rows = ok (Op.toArray op)
+    let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op)
     Assert.Equal<int>(1, rows.Length)
     Assert.Equal<int64>(3L, asInt rows.[0].[0])
 
@@ -112,7 +112,7 @@ let ``Op: pullはソースを1回だけ消費する`` () =
         oneShot "pull" (Op.ofArray [| row [ SqlValue.Int 1L ]; row [ SqlValue.Int 2L ] |])
 
     let out = Op.pull (fun r nxt -> OpStep.OpRow(r, nxt)) src
-    let rows = ok (Op.toArray out)
+    let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue out)
     Assert.Equal<int>(2, rows.Length)
     Assert.Equal<int64>(1L, asInt rows.[0].[0])
     Assert.Equal<int64>(2L, asInt rows.[1].[0])
@@ -128,7 +128,9 @@ let ``Op: 大きなOpでもtakeは早期に打ち切る`` () =
             else
                 OpStep.OpRow(row [ SqlValue.Int(int64 n) ], counter (n + 1)))
 
-    let rows = ok (Op.toArray (Op.take 3 (counter 0)))
+    let rows =
+        ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (Op.take 3 (counter 0)))
+
     Assert.Equal<int>(3, rows.Length)
     Assert.Equal<int64>(0L, asInt rows.[0].[0])
     Assert.Equal<int64>(2L, asInt rows.[2].[0])
@@ -156,8 +158,8 @@ let ``Op.toArrayLimited: バイト上限ちょうどは成功し、1バイト超
 let ``Op.toArray: 呼び出しごとに独立した配列を返す`` () =
     // 部分適用したtoArrayが行の受け皿を共有すると、2回目に前回の行が混ざる。
     let op = Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Int 2L |] |]
-    let first = ok (Op.toArray op)
-    let second = ok (Op.toArray op)
+    let first = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op)
+    let second = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op)
     Assert.Equal<int>(2, first.Length)
     Assert.Equal<int>(2, second.Length)
     Assert.NotSame(first, second)
@@ -192,5 +194,5 @@ let ``末尾再帰: Op.ofArrayを200000行組み立ててもスタックを食�
     // Computeラップで「次を要求されてから1行だけ」作ることを深い入力で検証する。
     let rows = Array.init 200_000 (fun i -> [| SqlValue.Int(int64 i) |])
     let op = Op.ofArray rows
-    let got = ok (Op.toArray op)
+    let got = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op)
     Assert.Equal<int>(200_000, got.Length)

@@ -12,7 +12,7 @@
 //
 // 開いたファイルは `ScanScope` に登録する。
 // 早期終了・エラーでも `Engine` の `Scope.DisposeAll()` が閉じる。
-// 依存: Cursor / DbError / Hashing / IoBuffer / ValueCodec / Writer
+// 依存: Cursor / DbError / IoBuffer / ValueCodec / Writer
 // ===========================================================================
 
 namespace RykDb.Core
@@ -45,7 +45,7 @@ type internal RunState =
         Head: Row option
     }
 
-/// runファイルの入出力と、キーによるパーティション振り分け。
+/// runファイルの入出力。
 module internal SpillRun =
     /// BufferedStreamのバッファサイズ（64 KiB）。
     [<Literal>]
@@ -54,7 +54,7 @@ module internal SpillRun =
     /// パーティションrun用のバッファサイズ（4 KiB）。
     /// パーティションは16本を同時に開くため、通常runより小さくして割当を抑える。
     [<Literal>]
-    let private PartitionBufferSize = 4 * 1024
+    let PartitionBufferSize = 4 * 1024
 
     /// 一時ファイルのプレフィックス（掃除の対象をこれで見分ける）。
     [<Literal>]
@@ -63,11 +63,6 @@ module internal SpillRun =
     /// 一時ファイルの拡張子。
     [<Literal>]
     let private RunExt = ".run"
-
-    /// パーティション分割の本数。
-    /// 同時に開くファイル数を固定するため、分割が足りないときは再分割する。
-    [<Literal>]
-    let Partitions = 16
 
     /// 一時ファイルの置き場所。
     let private directory =
@@ -109,7 +104,7 @@ module internal SpillRun =
         System.IO.Path.Combine(directory dir, sprintf "%s%s-%d%s" Prefix stamp serial RunExt)
 
     /// 指定バッファサイズでrunの書き込み口を開く（既存ファイルは作り直す）。
-    let private openSinkWithBuffer (bufferSize: int) (path: string) =
+    let openSinkWithBuffer (bufferSize: int) (path: string) =
         protect (fun () ->
             let fs =
                 new System.IO.FileStream(
@@ -123,7 +118,7 @@ module internal SpillRun =
             new Sink(new System.IO.BufferedStream(fs, bufferSize) :> System.IO.Stream))
 
     /// runの書き込み口を開く（既存ファイルは作り直す）。
-    let openSink path = openSinkWithBuffer BufferSize path
+    let openSink = openSinkWithBuffer BufferSize
 
     /// 書き込み口を閉じる（後始末用。失敗は握る）。
     let closeSink (sink: Sink) = (sink :> System.IDisposable).Dispose()
@@ -135,30 +130,6 @@ module internal SpillRun =
         let flushError = protect (fun () -> sink.Stream.Flush())
         let disposeError = protect (fun () -> (sink :> System.IDisposable).Dispose())
         flushError >>= fun () -> disposeError >>= fun () -> ret ()
-
-    /// 複数の書き込み口を閉じる（後始末用。失敗は握る）。
-    let private closeSinks = List.iter closeSink
-
-    /// 複数の書き込み口を閉じ、最初の失敗を返す（成功経路用）。
-    [<TailCall>]
-    let rec private closeSinksResultLoop (i: int) (firstError: DbError option) (sinks: Sink array) =
-        if i >= sinks.Length then
-            match firstError with
-            | Some e -> err e
-            | None -> ret ()
-        else
-            match closeSinkResult sinks.[i] with
-            | Ok() -> closeSinksResultLoop (i + 1) firstError sinks
-            | Error e ->
-                let next =
-                    match firstError with
-                    | Some _ -> firstError
-                    | None -> Some e
-
-                closeSinksResultLoop (i + 1) next sinks
-
-    /// 全ての書き込み口を閉じ、最初のエラーだけを返す。
-    let private closeSinksResult = closeSinksResultLoop 0 None
 
     /// 1行をrunへ書き出す。
     /// フレームをプール済みバッファへ直接符号化し、行ごとの配列・Writer連鎖を作らない。
@@ -300,9 +271,6 @@ module internal SpillRun =
                 readVarintFrom s (byte first) >>= decodeRowAt s)
         >>= id
 
-    /// 読み込み口を閉じる。
-    let closeSource (src: Source) = (src :> System.IDisposable).Dispose()
-
     /// 指定バッファサイズでrunファイルを開いて読み込み口を作る。
     let private openSourceWithBuffer (bufferSize: int) (path: string) =
         protect (fun () ->
@@ -324,6 +292,9 @@ module internal SpillRun =
 
             new Source(new System.IO.BufferedStream(fs, actualBufferSize) :> System.IO.Stream))
 
+    /// 読み込み口を閉じる。
+    let closeSource (src: Source) = (src :> System.IDisposable).Dispose()
+
     /// runファイルを開いて先頭1行を読む。
     let openRun (path: string) =
         openSourceWithBuffer BufferSize path
@@ -335,19 +306,13 @@ module internal SpillRun =
                 unlink path
                 err e
 
-    /// runを閉じてファイルを消す（尽きた・破棄するとき）。
-    /// ストリームを閉じずにファイルだけ消すとハンドルが洩れるので、必ず一緒に閉じる。
-    let private closeRun (state: RunState) =
-        closeSource state.Src
-        unlink state.Path
-
     /// ScanScopeに登録してrunを開く。
     /// 早期終了（`DisposeAll`）で閉じて消す後始末を一緒に登録する。
     let openTracked (scope: ScanScope option) (path: string) =
         openRun path
         >>= fun st ->
-            match scope with
-            | Some s ->
+            scope
+            |> Option.iter (
                 let cleanup =
                     { new System.IDisposable with
                         member _.Dispose() =
@@ -355,185 +320,33 @@ module internal SpillRun =
                             unlink path
                     }
 
-                s.Register(box st.Src, cleanup)
-            | None -> ()
+                _.Register(box st.Src, cleanup)
+            )
 
             ret st
 
+    /// runを閉じてファイルを消す（尽きた・破棄するとき）。
+    /// ストリームを閉じずにファイルだけ消すとハンドルが洩れるので、必ず一緒に閉じる。
+    let private closeRun (state: RunState) =
+        closeSource state.Src
+        unlink state.Path
+
     /// 通常終了: 登録を外してから閉じる（`deleteRun` なら消す）。
     let closeTracked (scope: ScanScope option) (deleteRun: bool) (st: RunState) =
-        match scope with
-        | Some s -> s.Forget(box st.Src)
-        | None -> ()
-
+        scope |> Option.iter _.Forget(box st.Src)
         if deleteRun then closeRun st else closeSource st.Src
-
-    /// 退避キーからパーティション番号を決める。
-    /// 再分割では `salt` を混ぜて分け方を変える（同じキー分布で同じ分割に戻らないようにする）。
-    /// 呼び出し側と再分割で同じ式を使うため、ここに一本化する。
-    let partitionOfKey (salt: uint64) (key: byte array) =
-        int (Hashing.hashUInt64LE (Hashing.hashBytes key ^^^ salt) % uint64 Partitions)
-
-    /// N本のパーティションへ行を振り分けて書き出す。
-    /// 書き込み口は構築時にすべて開く（本数は固定なのでfdは有界）。
-    [<Sealed>]
-    type internal PartitionWriter internal (sinks: Sink array, paths: string array) =
-        let bytes = Array.zeroCreate<int64> sinks.Length
-        let counts = Array.zeroCreate<int> sinks.Length
-
-        /// パーティションのパスの並び。
-        member _.Paths = paths
-
-        /// 各パーティションへ書き出した行の管理メモリ概算バイト数。
-        member _.BytesWritten = bytes
-
-        /// 各パーティションへ書き出した行数。
-        member _.Counts = counts
-
-        /// 指定したパーティションへ1行追記する。
-        member _.Write(index: int, row: Row) =
-            if index < 0 || index >= sinks.Length then
-                DbError.internalError "Spill: パーティション番号が範囲外です" |> err
-            else
-                match writeRow row sinks.[index] with
-                | Ok() ->
-                    bytes.[index] <-
-                        bytes.[index]
-                        + int64 (ValueCodec.managedRowBytes row)
-                        + ValueCodec.RowOverheadBytes
-
-                    counts.[index] <- counts.[index] + 1
-                    OkUnit
-                | Error e -> err e
-
-        /// すべて閉じる（成功経路用。失敗はResultで返す）。
-        member _.Close() = closeSinksResult sinks
-
-        /// すべて閉じてファイルを消す。
-        member _.Abandon() =
-            sinks |> Array.iter closeSink
-            paths |> Array.iter unlink
-
-    /// パーティション書き込みの口を開くループ本体。
-    [<TailCall>]
-    let rec private openPartitionsLoop
-        (dir: string option)
-        (stamp: string)
-        (serial: int)
-        (count: int)
-        (i: int)
-        (sinks: Sink list)
-        (paths: string list)
-        =
-        if i >= count then
-            ret (PartitionWriter(Array.ofList (List.rev sinks), Array.ofList (List.rev paths)))
-        else
-            let path = runPath dir stamp (serial + i)
-
-            match openSinkWithBuffer PartitionBufferSize path with
-            | Ok sink -> openPartitionsLoop dir stamp serial count (i + 1) (sink :: sinks) (path :: paths)
-            | Error e ->
-                closeSinks sinks
-                forget paths
-                err e
-
-    /// パーティション書き込みの口を開く。
-    let openPartitions (dir: string option) (stamp: string) (serial: int) (count: int) =
-        if count <= 0 then
-            DbError.internalError "Spill: パーティション数が0以下です" |> err
-        else
-            openPartitionsLoop dir stamp serial count 0 [] []
-
-    /// runを先頭から畳む本体（ファイルは消さない）。
-    [<TailCall>]
-    let rec private foldRunKeepLoop (step: 's -> Row -> Result<'s, DbError>) (acc: 's) (st: RunState) =
-        match st.Head with
-        | None ->
-            closeSource st.Src
-            ret acc
-        | Some row ->
-            match step acc row with
-            | Ok next ->
-                match readRow st.Src with
-                | Ok(Some head) -> foldRunKeepLoop step next { st with Head = Some head }
-                | Ok None ->
-                    closeSource st.Src
-                    ret next
-                | Error e ->
-                    closeSource st.Src
-                    err e
-            | Error e ->
-                closeSource st.Src
-                err e
-
-    /// 1本のrunを先頭から読み、行ごとに `step` を適用する。
-    /// 終端・エラーで閉じるが、ファイルは消さない（分割し直すときに使う）。
-    let private foldRunKeep (path: string) (init: 's) (step: 's -> Row -> Result<'s, DbError>) =
-        openRun path >>= foldRunKeepLoop step init
-
-    /// 行をキーから決めたパーティションへ書き出す。
-    let private writeToPartition
-        (writer: PartitionWriter)
-        (keyOf: Row -> Result<byte array, DbError>)
-        (salt: uint64)
-        (row: Row)
-        =
-        keyOf row >>= fun key -> writer.Write(partitionOfKey salt key, row)
-
-    /// 分割先の書き込み口を閉じ、出来上がったrunの(パス, バイト数)を返す。
-    let private finishRepartition (writer: PartitionWriter) (path: string) =
-        match writer.Close() with
-        | Ok() ->
-            unlink path
-
-            writer.Paths
-            |> Array.mapi (fun i p -> p, writer.Counts.[i], writer.BytesWritten.[i])
-            |> Array.toList
-            |> ret
-        | Error e ->
-            unlink path
-            writer.Paths |> Array.iter unlink
-            err e
-
-    /// 1本のrunをN本のパーティションへ分割し直す。
-    /// `salt` をキーに混ぜるので、同じキー分布でも分割のされ方が変わる
-    /// （1本が上限に収まらないときの再分割で無限に同じ分け方へ戻らないようにする）。
-    /// 元のrunは読み終えた時点で消す。
-    let repartitionRun
-        (dir: string option)
-        (stamp: string)
-        (serial: int)
-        (count: int)
-        (salt: uint64)
-        (keyOf: Row -> Result<byte array, DbError>)
-        (path: string)
-        =
-        match openPartitions dir stamp serial count with
-        | Ok writer ->
-            match foldRunKeep path () (fun () -> writeToPartition writer keyOf salt) with
-            | Ok() -> finishRepartition writer path
-            | Error e ->
-                writer.Abandon()
-                unlink path
-                err e
-        | Error e ->
-            unlink path
-            err e
 
     /// 1本のrunをScanScopeに登録する（早期終了・エラー時に削除する）。
     let registerRun (scope: ScanScope option) (path: string) =
-        match scope with
-        | Some s ->
+        scope
+        |> Option.iter (
             let cleanup =
                 { new System.IDisposable with
                     member _.Dispose() = unlink path
                 }
 
-            s.Register(box path, cleanup)
-        | None -> ()
+            _.Register(box path, cleanup)
+        )
 
     /// runの登録を外す（削除は読み取り側が行う）。
-    let forgetRun (scope: ScanScope option) (path: string) =
-        match scope with
-        | Some s -> s.Forget(box path)
-        | None -> ()
+    let forgetRun (scope: ScanScope option) (path: string) = scope |> Option.iter _.Forget(box path)

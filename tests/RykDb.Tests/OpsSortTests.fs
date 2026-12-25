@@ -23,7 +23,7 @@ let ``sortBy: 昇順と降順`` () =
         ]
 
     let sorted = ok (UnlimitedOps.sortBy schema2 keys op)
-    let rows = ok (Op.toArray sorted)
+    let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue sorted)
     Assert.Equal<int64>(1L, asInt rows.[0].[0])
     Assert.Equal<int64>(3L, asInt rows.[2].[0])
 
@@ -35,7 +35,9 @@ let ``sortBy: 昇順と降順`` () =
             }
         ]
 
-    let rows2 = ok (Op.toArray (ok (UnlimitedOps.sortBy schema2 desc op)))
+    let rows2 =
+        ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (UnlimitedOps.sortBy schema2 desc op)))
+
     Assert.Equal<int64>(3L, asInt rows2.[0].[0])
 
 [<Fact>]
@@ -58,7 +60,9 @@ let ``sortBy: NULLは昇順で先頭、降順で末尾`` () =
             }
         ]
 
-    let rows = ok (Op.toArray (ok (UnlimitedOps.sortBy schema2 ascKey op)))
+    let rows =
+        ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (UnlimitedOps.sortBy schema2 ascKey op)))
+
     Assert.True(SqlValue.isNull rows.[0].[0])
     Assert.True(SqlValue.isNull rows.[1].[0])
     Assert.Equal<int64 list>([ 1L; 2L; 3L ], [ for r in 2..4 -> asInt rows.[r].[0] ])
@@ -71,7 +75,9 @@ let ``sortBy: NULLは昇順で先頭、降順で末尾`` () =
             }
         ]
 
-    let rowsDesc = ok (Op.toArray (ok (UnlimitedOps.sortBy schema2 descKey op)))
+    let rowsDesc =
+        ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (UnlimitedOps.sortBy schema2 descKey op)))
+
     Assert.Equal<int64 list>([ 3L; 2L; 1L ], [ for r in 0..2 -> asInt rowsDesc.[r].[0] ])
     Assert.True(SqlValue.isNull rowsDesc.[3].[0])
     Assert.True(SqlValue.isNull rowsDesc.[4].[0])
@@ -98,7 +104,8 @@ let ``sortBy: 複数キーは左から優先`` () =
             }
         ]
 
-    let rows = ok (Op.toArray (ok (UnlimitedOps.sortBy schema2 keys op)))
+    let rows =
+        ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (UnlimitedOps.sortBy schema2 keys op)))
     // 0/99, 1/10, 1/20
     Assert.Equal<int64>(0L, asInt rows.[0].[0])
     Assert.Equal<int64>(10L, asInt rows.[1].[1])
@@ -107,7 +114,10 @@ let ``sortBy: 複数キーは左から優先`` () =
 [<Fact>]
 let ``sortBy: キーが空なら入力をそのまま返す`` () =
     let op = opOfRows [ row [ SqlValue.Int 2L ]; row [ SqlValue.Int 1L ] ]
-    let rows = ok (Op.toArray (ok (UnlimitedOps.sortBy schema2 [] op)))
+
+    let rows =
+        ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (UnlimitedOps.sortBy schema2 [] op)))
+
     Assert.Equal<int64>(2L, asInt rows.[0].[0])
     Assert.Equal<int64>(1L, asInt rows.[1].[0])
 
@@ -128,7 +138,9 @@ let ``sortBy: 式のキーで並べ替えられる`` () =
             }
         ]
 
-    let rows = ok (Op.toArray (ok (UnlimitedOps.sortBy schema2 keys op)))
+    let rows =
+        ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (UnlimitedOps.sortBy schema2 keys op)))
+
     Assert.Equal<int64>(1L, asInt rows.[0].[0])
     Assert.Equal<int64>(2L, asInt rows.[1].[0])
 
@@ -155,7 +167,9 @@ let ``sortBy: 同値のキーは次のキーで、比較不能なキーはError�
         ]
 
     // 1列目は同値（TEXT同士）→ 2列目で比較する
-    let rows = ok (Op.toArray (ok (UnlimitedOps.sortBy schema2 keys op)))
+    let rows =
+        ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (UnlimitedOps.sortBy schema2 keys op)))
+
     Assert.Equal<int>(2, rows.Length)
     Assert.Equal<int64>(1L, asInt rows.[0].[1])
     Assert.Equal<int64>(2L, asInt rows.[1].[1])
@@ -219,7 +233,12 @@ let ``sortBy: 集約後の行を集約呼び出し・GROUP BY式で並べ替え�
         ]
 
     let rows =
-        ok (Op.toArray (ok (OpsSort.sortBy MemoryBudget.Unlimited schema2 groupBy aggs byAgg None op)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (OpsSort.sortBy MemoryBudget.Unlimited schema2 groupBy aggs byAgg None op))
+        )
 
     Assert.Equal<int64>(2L, asInt rows.[0].[0])
     Assert.Equal<int64>(1L, asInt rows.[1].[0])
@@ -235,7 +254,12 @@ let ``sortBy: 集約後の行を集約呼び出し・GROUP BY式で並べ替え�
         ]
 
     let rows2 =
-        ok (Op.toArray (ok (OpsSort.sortBy MemoryBudget.Unlimited schema2 groupBy aggs byGroupExpr None op)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (OpsSort.sortBy MemoryBudget.Unlimited schema2 groupBy aggs byGroupExpr None op))
+        )
 
     Assert.Equal<int64>(3L, asInt rows2.[0].[0])
 

@@ -115,7 +115,11 @@ let ``DmlOpsInsert.insert: INSERTは行を追加する`` () =
 
         commitInto store mgr txn |> ignore
 
-        let rows = ok (scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
+        let rows =
+            ok (scanByPrimaryKey store plainPeopleSchema 0 None)
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
+            |> ok
+
         Assert.Equal<int>(1, rows.Length)
         Assert.Equal("alice", asText rows.[0].[1]))
 
@@ -138,7 +142,11 @@ let ``DmlOpsInsert.insert: INSERTは列順を明示できる`` () =
 
         commitInto store mgr txn |> ignore
 
-        let rows = ok (scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
+        let rows =
+            ok (scanByPrimaryKey store plainPeopleSchema 0 None)
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
+            |> ok
+
         Assert.Equal<int64>(7L, asInt rows.[0].[0])
         Assert.Equal("carol", asText rows.[0].[1])
         // 指定されなかった列はNULL
@@ -183,7 +191,12 @@ let ``DmlOpsInsert.insert: INSERTはDEFAULTで不足列を埋める`` () =
         Assert.Equal<int>(1, n)
 
         commitInto store mgr txn |> ignore
-        let rows = ok (scanByPrimaryKey store schema 0 None) |> Op.toArray |> ok
+
+        let rows =
+            ok (scanByPrimaryKey store schema 0 None)
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
+            |> ok
+
         Assert.Equal<int64>(42L, asInt rows.[0].[2]))
 
 [<Fact>]
@@ -266,7 +279,11 @@ let ``DmlOpsInsert.insert: 同じINSERT文で主キーが重複したらエラ�
             "同じ文の主キー重複が OK になっています"
             (DmlOpsInsert.insertWithConflict plainPeopleSchema None None duplicate (ctxOf store txn))
 
-        let rows = ok (scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
+        let rows =
+            ok (scanByPrimaryKey store plainPeopleSchema 0 None)
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
+            |> ok
+
         Assert.Empty rows)
 
 [<Fact>]
@@ -304,7 +321,11 @@ let ``DmlOpsInsert.insert: INSERTは評価できないDEFAULTをエラーにす�
                 [ [ Expr.Literal(Literal.Int 1L) ] ]
                 (ctxOf store txn))
 
-        let rows = ok (scanByPrimaryKey store schema 0 None) |> Op.toArray |> ok
+        let rows =
+            ok (scanByPrimaryKey store schema 0 None)
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
+            |> ok
+
         Assert.Empty rows)
 
 [<Fact>]
@@ -389,5 +410,9 @@ let ``DmlOpsInsert.insertSelect: 選択結果の主キーが重複したらエ�
             "INSERT ... SELECT の主キー重複が OK になっています"
             (DmlOpsInsert.insertSelectWithConflict plainPeopleSchema None None 3 source (ctxOf store txn))
 
-        let rows = ok (scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
+        let rows =
+            ok (scanByPrimaryKey store plainPeopleSchema 0 None)
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
+            |> ok
+
         Assert.Empty rows)

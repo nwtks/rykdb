@@ -242,7 +242,3 @@ module internal Op =
     /// 上限が負なら無制限（`SessionOptions` の `-1`、または `ResultLimits.Unlimited`）。
     let toArrayLimited (maxRows: int64) (maxBytes: int64) (op: Op) =
         drainRows (maxRows >= 0L) (maxBytes >= 0L) maxRows maxBytes [] 0L 0L op
-
-    /// 全行を配列にmaterializeする（無制限）。
-    let toArray (op: Op) =
-        toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op

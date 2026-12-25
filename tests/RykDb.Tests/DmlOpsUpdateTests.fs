@@ -183,7 +183,10 @@ let ``DmlOpsUpdate.updateWith: UPDATEはWHEREに合う行だけを変える`` ()
 
         commitInto store mgr1 txn1 |> ignore
 
-        let rows = ok (scanByPrimaryKey store plainPeopleSchema 0 None) |> Op.toArray |> ok
+        let rows =
+            ok (scanByPrimaryKey store plainPeopleSchema 0 None)
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
+            |> ok
         // 1行目はage 20（WHEREに合わないので変更なし）
         Assert.Equal<int64>(20L, asInt rows.[0].[2])
         // 2行目は30 -> 31

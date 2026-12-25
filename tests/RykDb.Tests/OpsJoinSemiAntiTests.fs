@@ -36,22 +36,24 @@ let ``結合: セミ結合は一致する左行だけを、アンチ結合は一
 
     let semi =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     OpsJoinSemiAnti.semiJoin (
                         semiArgs MemoryBudget.Unlimited false leftSchema left rightSchema right on
                     )
-                )
-            )
+                ))
         )
 
     let anti =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     OpsJoinSemiAnti.semiJoin (semiArgs MemoryBudget.Unlimited true leftSchema left rightSchema right on)
-                )
-            )
+                ))
         )
 
     assertSameRows "SemiJoin" [| [| SqlValue.Int 2L |] |] semi
@@ -67,8 +69,10 @@ let ``結合: セミ / アンチ結合のハッシュ版は入れ子ループ版
 
     let baseline isAnti =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     OpsJoinSemiAnti.semiJoin (
                         semiArgs
                             MemoryBudget.Unlimited
@@ -79,14 +83,15 @@ let ``結合: セミ / アンチ結合のハッシュ版は入れ子ループ版
                             (Op.ofArray rightRows)
                             on
                     )
-                )
-            )
+                ))
         )
 
     let hashed budget isAnti =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     OpsJoinSemiAnti.semiJoinHash
                         {
                             Budget = budget
@@ -100,8 +105,7 @@ let ``結合: セミ / アンチ結合のハッシュ版は入れ子ループ版
                             On = on
                             Residual = Some diffResidual
                         }
-                )
-            )
+                ))
         )
 
     for isAnti in [ false; true ] do
@@ -121,8 +125,10 @@ let ``結合: セミ / アンチ結合のインデックス版は入れ子ルー
 
     let baseline isAnti =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     OpsJoinSemiAnti.semiJoin (
                         semiArgs
                             MemoryBudget.Unlimited
@@ -133,14 +139,15 @@ let ``結合: セミ / アンチ結合のインデックス版は入れ子ルー
                             (Op.ofArray rightRows)
                             on
                     )
-                )
-            )
+                ))
         )
 
     let indexed isAnti =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     OpsJoinSemiAnti.semiJoinIndexed
                         {
                             IsAnti = isAnti
@@ -151,8 +158,7 @@ let ``結合: セミ / アンチ結合のインデックス版は入れ子ルー
                             Residual = Some diffResidual
                             LookupRows = diffLookup rightRows keys
                         }
-                )
-            )
+                ))
         )
 
     for isAnti in [ false; true ] do
@@ -166,8 +172,10 @@ let ``結合: キー無しセミ / アンチ結合は右が退避しても同じ
 
     let baseline isAnti =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     OpsJoinSemiAnti.semiJoin (
                         semiArgs
                             MemoryBudget.Unlimited
@@ -178,8 +186,7 @@ let ``結合: キー無しセミ / アンチ結合は右が退避しても同じ
                             (Op.ofArray rightRows)
                             on
                     )
-                )
-            )
+                ))
         )
 
     for isAnti in [ false; true ] do
@@ -188,8 +195,10 @@ let ``結合: キー無しセミ / アンチ結合は右が退避しても同じ
         withDir "semi-nested-spill" (fun dir ->
             let spilled =
                 ok (
-                    Op.toArray (
-                        ok (
+                    Op.toArrayLimited
+                        System.Int64.MaxValue
+                        System.Int64.MaxValue
+                        (ok (
                             OpsJoinSemiAnti.semiJoin (
                                 semiArgs
                                     (tightBudget dir 1L)
@@ -200,8 +209,7 @@ let ``結合: キー無しセミ / アンチ結合は右が退避しても同じ
                                     (Op.ofArray rightRows)
                                     on
                             )
-                        )
-                    )
+                        ))
                 )
 
             assertSameRows "SemiJoin(spill)" expected spilled

@@ -344,8 +344,8 @@ module internal EvalPrepare =
         | [] -> ret ()
         | node :: rest ->
             match comparableNodeCheck schema node with
-            | Error e -> err e
             | Ok() -> checkComparableLoop schema (List.append (Expr.children node) rest)
+            | Error e -> err e
 
     /// 比較の型を静的に検査する。
     /// 列参照・リテラル・値・CASTから型が決まる比較だけを見て、

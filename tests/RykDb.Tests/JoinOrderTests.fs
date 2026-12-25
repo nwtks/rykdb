@@ -213,7 +213,10 @@ let ``JoinOrder.selinger: 作業メモリを超えるとスピル分のコスト
     let spilled = CostModel.spilledBuildRows 1000.0 32.0 1024.0
     // unlimitedのコストには走査のI/Oが既に含まれる。スピル分のI/Oだけを足す。
     let io = JoinOrder.ioCostOf (JoinOrder.spillBlocksOf 1000.0 32.0 1024.0)
-    let expected = unlimited.Cost + spilled * 2.0 + float SpillRun.Partitions * 8.0 + io
+
+    let expected =
+        unlimited.Cost + spilled * 2.0 + float SpillPartition.Partitions * 8.0 + io
+
     Assert.Equal(expected, (plan 1024.0).Cost, 3)
 
 [<Fact>]

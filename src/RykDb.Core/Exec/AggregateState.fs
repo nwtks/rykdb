@@ -55,7 +55,7 @@ module internal AggregateState =
         }
 
     /// 集約の退避書き込み失敗時にライターを破棄する。
-    let aggAbandon (writer: SpillRun.PartitionWriter) (e: DbError) =
+    let aggAbandon (writer: PartitionWriter) (e: DbError) =
         writer.Abandon()
         err e
 
@@ -131,8 +131,11 @@ module internal AggregateState =
         let stamp = System.Guid.NewGuid().ToString "N"
 
         match aggSpillRowsOf acc with
+        | Ok rows ->
+            match aggSpillWrite budget stamp rows with
+            | DbOk path -> DbOk(aggSpillAccOf acc path)
+            | DbErr e -> DbErr e
         | Error e -> DbErr e
-        | Ok rows -> aggSpillWrite budget stamp rows |> DbResult.map (aggSpillAccOf acc)
 
     /// DISTINCTのSeenを更新し、上限を超えたら退避する。
     let private aggUpdateSeen
@@ -178,14 +181,16 @@ module internal AggregateState =
     let private aggAddReal (acc: Acc) (bump: Acc) (newSeen: Map<SqlValue, SqlValue>) (f: double) =
         let sum = acc.SumReal + float acc.SumDecimal + f
 
-        aggRealSumOf sum (System.Double.IsFinite acc.SumReal && System.Double.IsFinite f)
-        |> DbResult.map (fun sum ->
+        match aggRealSumOf sum (System.Double.IsFinite acc.SumReal && System.Double.IsFinite f) with
+        | DbOk sum ->
             { bump with
                 SawReal = true
                 SumReal = sum
                 SumDecimal = 0M
                 Seen = newSeen
-            })
+            }
+            |> DbOk
+        | DbErr e -> DbErr e
 
     /// DECIMALの加算（範囲超過を検査する）。
     let private aggAddDecimal (a: decimal) (b: decimal) =
@@ -202,19 +207,23 @@ module internal AggregateState =
         if acc.SawReal then
             let sum = acc.SumReal + float d
 
-            aggRealSumOf sum (System.Double.IsFinite acc.SumReal)
-            |> DbResult.map (fun sum ->
+            match aggRealSumOf sum (System.Double.IsFinite acc.SumReal) with
+            | DbOk sum ->
                 { bump with
                     SumReal = sum
                     Seen = newSeen
-                })
+                }
+                |> DbOk
+            | DbErr e -> DbErr e
         else
-            aggAddDecimal acc.SumDecimal d
-            |> DbResult.map (fun sum ->
+            match aggAddDecimal acc.SumDecimal d with
+            | DbOk sum ->
                 { bump with
                     SumDecimal = sum
                     Seen = newSeen
-                })
+                }
+                |> DbOk
+            | DbErr e -> DbErr e
 
     /// SUM / AVGの1値加算。
     /// REALは非有限、INTEGER / DECIMALは桁あふれを検査する。
@@ -241,15 +250,17 @@ module internal AggregateState =
     let private aggAddMin (bump: Acc) (newSeen: Map<SqlValue, SqlValue>) (cur: SqlValue option) (v: SqlValue) =
         let updated = { bump with Seen = newSeen }
 
-        aggBetterValueOf (fun x -> x < 0) cur v
-        |> DbResult.map (fun min -> { updated with Min = min })
+        match aggBetterValueOf (fun x -> x < 0) cur v with
+        | DbOk min -> DbOk { updated with Min = min }
+        | DbErr e -> DbErr e
 
     /// MAXを更新する。
     let private aggAddMax (bump: Acc) (newSeen: Map<SqlValue, SqlValue>) (cur: SqlValue option) (v: SqlValue) =
         let updated = { bump with Seen = newSeen }
 
-        aggBetterValueOf (fun x -> x > 0) cur v
-        |> DbResult.map (fun max -> { updated with Max = max })
+        match aggBetterValueOf (fun x -> x > 0) cur v with
+        | DbOk max -> DbOk { updated with Max = max }
+        | DbErr e -> DbErr e
 
     /// 1つの値をアキュムレータへ畳み込む。
     let private aggAddValue (acc: Acc) (bump: Acc) (v: SqlValue) (newSeen: Map<SqlValue, SqlValue>) =
@@ -401,7 +412,9 @@ module internal AggregateState =
                 let v = values.[0]
                 let bump = { a with Count = a.Count + 1L }
 
-                aggAddValue a bump v Map.empty |> DbResult.map (fun next -> next, Some key)
+                match aggAddValue a bump v Map.empty with
+                | DbOk next -> DbOk(next, Some key)
+                | DbErr e -> DbErr e
         | _ -> DbErr(DbError.internalError "DISTINCT集約の退避行が不正です")
 
     /// DISTINCT集約の退避行を1つのアキュムレータへ畳み込む再帰本体。
@@ -447,8 +460,9 @@ module internal AggregateState =
         | Ok sorted ->
             aggForgetRuns budget paths
 
-            aggFoldDistinct (aggEmptyAcc acc.Kind) None sorted
-            |> DbResult.map (fun final -> { final with SeenRuns = [] })
+            match aggFoldDistinct (aggEmptyAcc acc.Kind) None sorted with
+            | DbOk final -> DbOk { final with SeenRuns = [] }
+            | DbErr e -> DbErr e
 
     /// 退避済みDISTINCT値をマージして確定させる。
     let private aggFinalizeAcc (budget: MemoryBudget) (acc: Acc) =

@@ -12,7 +12,15 @@ open RykDb.TestHelpers.OpsFixtures
 [<Fact>]
 let ``project: 項目が空なら入力をそのまま返す`` () =
     let op = opOfRows [ row [ SqlValue.Int 1L ] ]
-    let rows = ok (Op.toArray (ok (OpsProject.project schema2 schema2 [] [] op)))
+
+    let rows =
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (OpsProject.project schema2 schema2 [] [] op))
+        )
+
     Assert.Equal<int>(1, rows.Length)
     Assert.Equal<int64>(1L, asInt rows.[0].[0])
 

@@ -178,7 +178,7 @@ let ``RowDml.scanByPrimaryKeyRange: 上限を超える行と範囲外の書き�
                 None
                 txn1
             |> ok
-            |> Op.toArray
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
             |> ok
 
         let ids = rows |> Array.toList |> List.map (fun r -> asInt r.[0])
@@ -210,7 +210,7 @@ let ``RowDml.scanByIndexPrefix: 索引キーから索引列と主キーを復元
                 None
                 emptyTxn
             |> ok
-            |> Op.toArray
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
             |> ok
 
         Assert.Equal(1, rows.Length)
@@ -238,7 +238,7 @@ let ``RowDml.scanByIndexPrefix: マスクした列はUnloadedになる`` () =
                 None
                 emptyTxn
             |> ok
-            |> Op.toArray
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
             |> ok
 
         Assert.Equal(1, rows.Length)
@@ -265,7 +265,7 @@ let ``RowDml.scanByIndexPrefix: transactionの索引書き込みもキーでover
                 None
                 txn
             |> ok
-            |> Op.toArray
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
             |> ok
 
         Assert.Equal(1, rows.Length)
@@ -301,7 +301,7 @@ let ``RowDml.scanByIndexPrefix: storeのキーより前の書き込みを先に�
                 None
                 txn1
             |> ok
-            |> Op.toArray
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
             |> ok
 
         let ids = rows |> Array.toList |> List.map (fun r -> asInt r.[0])
@@ -416,7 +416,7 @@ let ``RowDml.scanByIndexRange: transactionの索引書き込みをstoreのキー
                 None
                 txn1
             |> ok
-            |> Op.toArray
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
             |> ok
 
         let ages = rows |> Array.toList |> List.map (fun r -> asInt r.[2])
@@ -465,7 +465,7 @@ let ``RowDml.scanByIndexRange: 削除した行の索引エントリを残さず�
                 None
                 txn2
             |> ok
-            |> Op.toArray
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
             |> ok
 
         let ages = rows |> Array.toList |> List.map (fun r -> asInt r.[2])
@@ -521,7 +521,7 @@ let ``RowDml.scanByPrimaryKeyDesc: transactionの更新・削除・挿入をキ�
                 None
                 txn1
             |> ok
-            |> Op.toArray
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
             |> ok
             |> Array.toList
             |> List.map (fun r -> asInt r.[0], asInt r.[2])
@@ -560,7 +560,7 @@ let ``RowDml.scanByPrimaryKeyDesc: storeが空でもtransactionの書き込み�
                 None
                 txn
             |> ok
-            |> Op.toArray
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
             |> ok
 
         let ids = rows |> Array.toList |> List.map (fun r -> asInt r.[0])
@@ -610,7 +610,7 @@ let ``RowDml.scanByIndexDesc: transactionの索引書き込みもキー降順で
                 None
                 txn1
             |> ok
-            |> Op.toArray
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
             |> ok
             |> Array.toList
             |> List.map (fun r -> asInt r.[0], asInt r.[2])

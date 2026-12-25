@@ -50,7 +50,7 @@ let ``ExtSort.sortRows: バジェットが小さいと一時ファイルに溢�
         let sorted =
             ok (ExtSort.sortRows (sortBudget dir 1L) Map.empty (fun _ _ -> DbOk Map.empty) cmp (opOfRows shuffled))
 
-        let rows = ok (Op.toArray sorted)
+        let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue sorted)
         Assert.Equal<int>(n, rows.Length)
 
         for i in 1 .. n - 1 do
@@ -84,7 +84,7 @@ let ``ExtSort.sortRows: 50000行を小さなバジェットで溢らしても整
         let sorted =
             ok (ExtSort.sortRows (sortBudget dir 256L) Map.empty (fun _ _ -> DbOk Map.empty) cmp (make 0))
 
-        let rows = ok (Op.toArray sorted)
+        let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue sorted)
         Assert.Equal<int>(n, rows.Length)
 
         let ascending =
@@ -119,7 +119,7 @@ let ``ExtSort.sortRows: スピル先を指定しても一時ファイルが残�
         let sorted =
             ok (ExtSort.sortRows budget Map.empty (fun _ _ -> DbOk Map.empty) cmp (opOfRows shuffled))
 
-        let rows = ok (Op.toArray sorted)
+        let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue sorted)
         Assert.Equal<int>(100, rows.Length)
 
         let leftovers = System.IO.Directory.GetFiles dir
@@ -209,7 +209,7 @@ let ``ExtSort.sortRowsWithLimit: 先頭n行だけを昇順で返す`` () =
                 (opOfRows shuffled)
         )
 
-    let rows = ok (Op.toArray sorted)
+    let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue sorted)
     Assert.Equal<int>(5, rows.Length)
     Assert.Equal<int64 list>([ 0L; 1L; 2L; 3L; 4L ], [ for r in rows -> asInt r.[0] ])
 
@@ -238,7 +238,7 @@ let ``ExtSort.sortRowsWithLimit: スピルしても先頭n行を返す`` () =
                     (opOfRows shuffled)
             )
 
-        let rows = ok (Op.toArray sorted)
+        let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue sorted)
         Assert.Equal<int>(100, rows.Length)
 
         for i in 0 .. rows.Length - 1 do
@@ -279,7 +279,7 @@ let ``ExtSort.sortRowsWithLimit: 負のlimitは空を返し入力と検証のエ
 
     let memoryEmpty =
         ok (ExtSort.sortRowsWithLimit MemoryBudget.Unlimited () (fun () _ -> DbOk()) cmp (Some -1) memoryRows)
-        |> Op.toArray
+        |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
         |> ok
 
     Assert.Empty memoryEmpty
@@ -291,7 +291,7 @@ let ``ExtSort.sortRowsWithLimit: 負のlimitは空を返し入力と検証のエ
 
         let spilledEmpty =
             ok (ExtSort.sortRowsWithLimit (sortBudget dir 1L) () (fun () _ -> DbOk()) cmp (Some -1) spilledRows)
-            |> Op.toArray
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
             |> ok
 
         Assert.Empty spilledEmpty

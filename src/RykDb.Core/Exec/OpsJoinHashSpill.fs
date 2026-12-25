@@ -61,7 +61,7 @@ module internal OpsJoinHashSpill =
     let private MaxPartitionSplits = 128
 
     /// メモリ上のバケットをPartitionWriterへ書き出す。
-    let private writeBucketsOf (writer: SpillRun.PartitionWriter) (buckets: Row list array) =
+    let private writeBucketsOf (writer: PartitionWriter) (buckets: Row list array) =
         buckets
         |> Array.mapi (fun i rows ->
             rows
@@ -70,7 +70,7 @@ module internal OpsJoinHashSpill =
         |> Array.fold (fun acc step -> acc >>= fun () -> step) (ret ())
 
     /// PartitionWriterを閉じ、失敗時はabandonする。
-    let private closePartitionsOf (writer: SpillRun.PartitionWriter) =
+    let private closePartitionsOf (writer: PartitionWriter) =
         match writer.Close() with
         | Ok() -> ret ()
         | Error e ->
@@ -84,13 +84,13 @@ module internal OpsJoinHashSpill =
         spool
 
     /// 書き出したパーティションのspoolを作業スコープへ登録する。
-    let private registerPartitionSpools (run: HashJoinRun) (writer: SpillRun.PartitionWriter) =
+    let private registerPartitionSpools (run: HashJoinRun) (writer: PartitionWriter) =
         writer.Paths
         |> Array.mapi (fun i p -> hashRegister run (RowSpool.Disk([ p ], writer.Counts.[i], writer.BytesWritten.[i])))
 
     /// 作業メモリを超えた左のバケットをパーティションへ書き出し、残りを同じ分割へ流す。
     let private spillLeftBuckets (run: HashJoinRun) (buckets: Row list array) (row: Row) (nxt: Op) =
-        SpillRun.openPartitions run.Context.Budget.Directory run.Stamp 0 SpillRun.Partitions
+        SpillPartition.openPartitions run.Context.Budget.Directory run.Stamp 0 SpillPartition.Partitions
         >>= fun writer ->
             let written = writeBucketsOf writer buckets
 
@@ -135,7 +135,7 @@ module internal OpsJoinHashSpill =
                 if MemoryBudget.exceeded (run.Context.Budget.Work, used + size) then
                     spillLeftBuckets run buckets row nxt
                 else
-                    let p = SpillRun.partitionOfKey 0UL key
+                    let p = SpillPartition.partitionOfKey 0UL key
                     buckets.[p] <- row :: buckets.[p]
                     hashPartitionLeftGather run buckets (used + size) nxt
             | Error e -> err e
@@ -145,12 +145,12 @@ module internal OpsJoinHashSpill =
     /// 超えた時点で溜めた行を `PartitionWriter` へ書き出し、残りを既存経路で分割する
     /// （`Op` はone-shotなので、事前判定のために読み切ってからやり直すことはできない）。
     let hashPartitionLeft (run: HashJoinRun) (src: Op) =
-        let buckets = Array.init SpillRun.Partitions (fun _ -> [])
+        let buckets = Array.init SpillPartition.Partitions (fun _ -> [])
         hashPartitionLeftGather run buckets 0L src
 
     /// 片側をパーティションへ分割し、spoolとして登録する。
     let hashPartitionSide (run: HashJoinRun) (serial: int) (plan: JoinKeyPlan) (src: Op) =
-        SpillRun.openPartitions run.Context.Budget.Directory run.Stamp serial SpillRun.Partitions
+        SpillPartition.openPartitions run.Context.Budget.Directory run.Stamp serial SpillPartition.Partitions
         >>= fun writer ->
             match Spill.fillPartitions writer (JoinKeyCodec.encodePlanKey plan) (fun _ row -> row) 0L src with
             | Ok _ -> closePartitionsOf writer >>= fun () -> registerPartitionSpools run writer |> ret
@@ -184,7 +184,7 @@ module internal OpsJoinHashSpill =
         | row :: rest ->
             match JoinKeyCodec.encodePlanKey plan row with
             | Ok key ->
-                let p = SpillRun.partitionOfKey salt key
+                let p = SpillPartition.partitionOfKey salt key
                 buckets.[p] <- row :: buckets.[p]
                 splitMemory salt plan buckets rest
             | Error e -> err e
@@ -193,11 +193,11 @@ module internal OpsJoinHashSpill =
     let private repartitionDiskOf (run: HashJoinRun) (salt: uint64) (side: string) (plan: JoinKeyPlan) (path: string) =
         let callStamp = System.Guid.NewGuid().ToString "N"
 
-        SpillRun.repartitionRun
+        SpillPartition.repartitionRun
             run.Context.Budget.Directory
             (sprintf "%s-%s-%s" run.Stamp side callStamp)
             0
-            SpillRun.Partitions
+            SpillPartition.Partitions
             salt
             (JoinKeyCodec.encodePlanKey plan)
             path
@@ -210,7 +210,7 @@ module internal OpsJoinHashSpill =
     let private hashRepartitionOne (run: HashJoinRun) (salt: uint64) (side: string) (plan: JoinKeyPlan) =
         function
         | RowSpool.Memory rows ->
-            let buckets = Array.init SpillRun.Partitions (fun _ -> [])
+            let buckets = Array.init SpillPartition.Partitions (fun _ -> [])
             splitMemory salt plan buckets (rows |> Array.toList)
         | RowSpool.Disk([ path ], _, _) -> repartitionDiskOf run salt side plan path
         | RowSpool.Disk _ -> err (DbError.internalError "hash join: パーティションが複数のrunです")
@@ -363,7 +363,7 @@ module internal OpsJoinHashSpill =
 
             match Spill.reopen run.Context.Budget.Scope rspool with
             | Ok rightOp ->
-                match Op.toArray rightOp with
+                match Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue rightOp with
                 | Ok rightRows ->
                     match Spill.reopen run.Context.Budget.Scope lspool with
                     | Ok leftOp ->

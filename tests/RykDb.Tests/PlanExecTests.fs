@@ -52,7 +52,9 @@ let ``OptimizerExec.exec: 右が結合の部分木（bushy）でも実行でき�
         let rows =
             try
                 let op = ok (PlanExec.exec plan.Context tree plan.Input)
-                ok (Op.toArray op) |> Array.map (fun row -> asInt row.[0])
+
+                ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op)
+                |> Array.map (fun row -> asInt row.[0])
             finally
                 plan.Context.Scope.DisposeAll()
 
@@ -72,7 +74,9 @@ let ``OptimizerExec.exec: RangeScanは主キー範囲の走査として実行で
                 ScanMethod.RangeScan("ix_people_age", [| SqlValue.Int 1L |], Some [| SqlValue.Int 9L |])
             )
 
-        let rows = ok (Op.toArray (ok (PlanExec.exec ctx tree schema)))
+        let rows =
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (PlanExec.exec ctx tree schema)))
+
         Assert.Empty rows)
 
 [<Fact>]
@@ -91,7 +95,9 @@ let ``OptimizerExec.exec: Join右側のスキーマが引けなくても空ス�
                 Logical.Scan("people", ScanMethod.SeqScan)
             )
 
-        let rows = ok (Op.toArray (ok (PlanExec.exec ctx tree schema)))
+        let rows =
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (PlanExec.exec ctx tree schema)))
+
         Assert.Empty rows)
 
 [<Fact>]
@@ -121,7 +127,13 @@ let ``OptimizerExec.exec: Filterの下のラッパーを透過する`` () =
             ]
 
         for w in wrappers do
-            let rows = ok (Op.toArray (ok (PlanExec.exec ctx (Logical.Filter(p, w)) schema)))
+            let rows =
+                ok (
+                    Op.toArrayLimited
+                        System.Int64.MaxValue
+                        System.Int64.MaxValue
+                        (ok (PlanExec.exec ctx (Logical.Filter(p, w)) schema))
+                )
 
             Assert.Empty rows)
 
@@ -146,9 +158,21 @@ let ``OptimizerExec.exec: 列マスクを1回だけ求め、execは再利用す�
                 |> Array.map (fun r -> r |> Array.map SqlLiteral.toSqlLiteral |> String.concat ",")
                 |> String.concat "|"
 
-            let first = ok (Op.toArray (ok (PlanExec.exec plan.Context plan.Tree plan.Input)))
+            let first =
+                ok (
+                    Op.toArrayLimited
+                        System.Int64.MaxValue
+                        System.Int64.MaxValue
+                        (ok (PlanExec.exec plan.Context plan.Tree plan.Input))
+                )
 
-            let second = ok (Op.toArray (ok (PlanExec.exec plan.Context plan.Tree plan.Input)))
+            let second =
+                ok (
+                    Op.toArrayLimited
+                        System.Int64.MaxValue
+                        System.Int64.MaxValue
+                        (ok (PlanExec.exec plan.Context plan.Tree plan.Input))
+                )
 
             Assert.Equal<string>(textOf first, textOf second)
             Assert.Equal<int>(2, first.Length)
@@ -176,9 +200,21 @@ let ``OptimizerExec.exec: 結合プランも計画時に決めて再利用する
                 |> Array.map (fun r -> r |> Array.map SqlLiteral.toSqlLiteral |> String.concat ",")
                 |> String.concat "|"
 
-            let first = ok (Op.toArray (ok (PlanExec.exec plan.Context plan.Tree plan.Input)))
+            let first =
+                ok (
+                    Op.toArrayLimited
+                        System.Int64.MaxValue
+                        System.Int64.MaxValue
+                        (ok (PlanExec.exec plan.Context plan.Tree plan.Input))
+                )
 
-            let second = ok (Op.toArray (ok (PlanExec.exec plan.Context plan.Tree plan.Input)))
+            let second =
+                ok (
+                    Op.toArrayLimited
+                        System.Int64.MaxValue
+                        System.Int64.MaxValue
+                        (ok (PlanExec.exec plan.Context plan.Tree plan.Input))
+                )
 
             Assert.Equal<string>(textOf first, textOf second)
             Assert.Equal<int>(2, first.Length)

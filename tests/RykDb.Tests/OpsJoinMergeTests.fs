@@ -18,7 +18,12 @@ let ``結合: マージINNER JOINは重複キーを掛け合わせる`` () =
         Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Int 1L |]; [| SqlValue.Int 3L |] |]
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOpsJoin.innerJoinMerge leftSchema left [| 0 |] rightSchema right [| 0 |] None)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.innerJoinMerge leftSchema left [| 0 |] rightSchema right [| 0 |] None))
+        )
 
     // キー1の2×2。キー2 / 3は一致しない。
     Assert.Equal<int>(4, rows.Length)
@@ -30,7 +35,12 @@ let ``結合: マージLEFT JOINは一致が無ければNULL`` () =
     let right = Op.ofArray [| [| SqlValue.Int 2L |] |]
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOpsJoin.leftJoinMerge leftSchema left [| 0 |] rightSchema right [| 0 |] None)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.leftJoinMerge leftSchema left [| 0 |] rightSchema right [| 0 |] None))
+        )
 
     Assert.Equal<int>(2, rows.Length)
     Assert.True(SqlValue.isNull rows.[0].[1])
@@ -42,7 +52,12 @@ let ``結合: マージ結合はNULLキーを一致させない`` () =
     let right = Op.ofArray [| [| SqlValue.Null |]; [| SqlValue.Int 2L |] |]
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOpsJoin.innerJoinMerge leftSchema left [| 0 |] rightSchema right [| 0 |] None)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.innerJoinMerge leftSchema left [| 0 |] rightSchema right [| 0 |] None))
+        )
 
     Assert.Equal<int>(1, rows.Length)
     Assert.Equal<int64>(2L, asInt rows.[0].[0])
@@ -82,9 +97,10 @@ let ``結合: マージ結合は複合キーと残りのON句を評価する`` (
 
     let rows =
         ok (
-            Op.toArray (
-                ok (UnlimitedOpsJoin.innerJoinMerge leftSchema2 left [| 0; 1 |] rightSchema2 right [| 0; 1 |] None)
-            )
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.innerJoinMerge leftSchema2 left [| 0; 1 |] rightSchema2 right [| 0; 1 |] None))
         )
 
     Assert.Equal<int>(2, rows.Length)
@@ -99,9 +115,12 @@ let ``結合: マージ結合は複合キーと残りのON句を評価する`` (
 
     let rows2 =
         ok (
-            Op.toArray (
-                ok (UnlimitedOpsJoin.innerJoinMerge leftSchema2 left [| 0 |] rightSchema2 right [| 0 |] (Some residual))
-            )
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
+                    UnlimitedOpsJoin.innerJoinMerge leftSchema2 left [| 0 |] rightSchema2 right [| 0 |] (Some residual)
+                ))
         )
 
     Assert.Equal<int>(4, rows2.Length)
@@ -129,29 +148,33 @@ let ``結合: マージ結合はハッシュ結合と同じ行を返す`` () =
         let merged =
             if isLeft then
                 ok (
-                    Op.toArray (
-                        ok (UnlimitedOpsJoin.leftJoinMerge leftSchema left [| 0 |] rightSchema right [| 0 |] None)
-                    )
+                    Op.toArrayLimited
+                        System.Int64.MaxValue
+                        System.Int64.MaxValue
+                        (ok (UnlimitedOpsJoin.leftJoinMerge leftSchema left [| 0 |] rightSchema right [| 0 |] None))
                 )
             else
                 ok (
-                    Op.toArray (
-                        ok (UnlimitedOpsJoin.innerJoinMerge leftSchema left [| 0 |] rightSchema right [| 0 |] None)
-                    )
+                    Op.toArrayLimited
+                        System.Int64.MaxValue
+                        System.Int64.MaxValue
+                        (ok (UnlimitedOpsJoin.innerJoinMerge leftSchema left [| 0 |] rightSchema right [| 0 |] None))
                 )
 
         let hashed =
             if isLeft then
                 ok (
-                    Op.toArray (
-                        ok (UnlimitedOpsJoin.leftJoinHash leftSchema left [| 0 |] rightSchema right [| 0 |] None)
-                    )
+                    Op.toArrayLimited
+                        System.Int64.MaxValue
+                        System.Int64.MaxValue
+                        (ok (UnlimitedOpsJoin.leftJoinHash leftSchema left [| 0 |] rightSchema right [| 0 |] None))
                 )
             else
                 ok (
-                    Op.toArray (
-                        ok (UnlimitedOpsJoin.innerJoinHash leftSchema left [| 0 |] rightSchema right [| 0 |] None)
-                    )
+                    Op.toArrayLimited
+                        System.Int64.MaxValue
+                        System.Int64.MaxValue
+                        (ok (UnlimitedOpsJoin.innerJoinHash leftSchema left [| 0 |] rightSchema right [| 0 |] None))
                 )
 
         Assert.Equal<int>(hashed.Length, merged.Length)
@@ -169,7 +192,12 @@ let ``結合: マージLEFT JOINは右が先に尽きても左をNULL拡張す�
     let right = Op.ofArray [| [| SqlValue.Int 1L |] |]
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOpsJoin.leftJoinMerge leftSchema left [| 0 |] rightSchema right [| 0 |] None)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.leftJoinMerge leftSchema left [| 0 |] rightSchema right [| 0 |] None))
+        )
 
     Assert.Equal<int>(2, rows.Length)
     Assert.Equal<int64>(0L, asInt rows.[0].[0])
@@ -182,8 +210,10 @@ let ``結合: マージ結合は同一キーのグループを退避しても結
     withDir "join-merge-spill" (fun dir ->
         let baseline =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         UnlimitedOpsJoin.innerJoinMerge
                             leftSchema
                             (dupLeft ())
@@ -192,14 +222,15 @@ let ``結合: マージ結合は同一キーのグループを退避しても結
                             (dupRight ())
                             [| 0 |]
                             None
-                    )
-                )
+                    ))
             )
 
         let spilled =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinMerge.innerJoinMerge
                             {
                                 Budget = tightBudget dir 1L
@@ -211,8 +242,7 @@ let ``結合: マージ結合は同一キーのグループを退避しても結
                                 RightKeys = [| 0 |]
                                 Residual = None
                             }
-                    )
-                )
+                    ))
             )
 
         Assert.Equal<string>(rowsText baseline, rowsText spilled)
@@ -223,8 +253,10 @@ let ``結合: マージのLEFT JOINもグループを退避するとNULL拡張�
     withDir "join-merge-left-spill" (fun dir ->
         let baseline =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         UnlimitedOpsJoin.leftJoinMerge
                             leftSchema
                             (dupLeft ())
@@ -233,14 +265,15 @@ let ``結合: マージのLEFT JOINもグループを退避するとNULL拡張�
                             (dupRight ())
                             [| 0 |]
                             None
-                    )
-                )
+                    ))
             )
 
         let spilled =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinMerge.leftJoinMerge
                             {
                                 Budget = tightBudget dir 1L
@@ -252,8 +285,7 @@ let ``結合: マージのLEFT JOINもグループを退避するとNULL拡張�
                                 RightKeys = [| 0 |]
                                 Residual = None
                             }
-                    )
-                )
+                    ))
             )
 
         Assert.Equal<string>(rowsText baseline, rowsText spilled)
@@ -277,8 +309,10 @@ let ``結合: マージ結合は左がメモリ・右が退避でも結果が同
 
         let inner =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinMerge.innerJoinMerge
                             {
                                 Budget = budget
@@ -290,8 +324,7 @@ let ``結合: マージ結合は左がメモリ・右が退避でも結果が同
                                 RightKeys = [| 0 |]
                                 Residual = None
                             }
-                    )
-                )
+                    ))
             )
 
         // キー1の左2行 × 右200行。キー9は一致しない。
@@ -301,8 +334,10 @@ let ``結合: マージ結合は左がメモリ・右が退避でも結果が同
         // LEFTは一致しなかったキー9の左行をNULL拡張する。
         let leftOnly =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinMerge.leftJoinMerge
                             {
                                 Budget = budget
@@ -314,8 +349,7 @@ let ``結合: マージ結合は左がメモリ・右が退避でも結果が同
                                 RightKeys = [| 0 |]
                                 Residual = None
                             }
-                    )
-                )
+                    ))
             )
 
         Assert.Equal<int>(401, leftOnly.Length)
@@ -365,7 +399,7 @@ let ``結合: マージ結合のグループ退避は作成直後にScanScopeへ
                     }
             )
 
-        expectError "右入力のエラーが握り潰されています" (Op.toArray joined)
+        expectError "右入力のエラーが握り潰されています" (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue joined)
 
         // 消費側がエラーで止まったときのEngineのDisposeAll相当。
         scope.DisposeAll()
@@ -392,8 +426,10 @@ let ``結合: マージ結合は左が先に尽きても右を読み切る（退
 
     let rows =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     OpsJoinMerge.innerJoinMerge
                         {
                             Budget = MemoryBudget.Unlimited
@@ -405,8 +441,7 @@ let ``結合: マージ結合は左が先に尽きても右を読み切る（退
                             RightKeys = [| 0 |]
                             Residual = None
                         }
-                )
-            )
+                ))
         )
 
     Assert.Empty rows

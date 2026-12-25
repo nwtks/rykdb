@@ -14,34 +14,6 @@ module internal AggExpr =
     let private columnKey (qualifier: string option) (name: string) =
         "C" + identKey (defaultArg qualifier "") + identKey name
 
-    /// 実数の正規化キー（-0.0を0に、特殊値は名前で表す）。
-    let private canonicalReal (f: float) =
-        if System.Double.IsNaN f then
-            "NaN"
-        elif System.Double.IsPositiveInfinity f then
-            "Inf"
-        elif System.Double.IsNegativeInfinity f then
-            "-Inf"
-        elif f = 0.0 then
-            "0"
-        else
-            f.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
-
-    /// SQL値の正規化キー。型タグを必ず付け、表示が同じでも型が違う値を区別する。
-    let private valueKey =
-        function
-        | SqlValue.Null -> "0"
-        | SqlValue.Bool b -> if b then "1" else "2"
-        | SqlValue.Int i -> "3" + string i
-        | SqlValue.Real f -> "4" + canonicalReal f
-        | SqlValue.Decimal d -> "5" + d.ToString System.Globalization.CultureInfo.InvariantCulture
-        | SqlValue.Text s -> "6" + string s.Length + ":" + s
-        | SqlValue.Blob b -> "7" + System.Convert.ToHexString b
-        | SqlValue.Date d -> "8" + string d.DayNumber
-        | SqlValue.Timestamp t -> "9" + string t.UtcDateTime.Ticks
-        | SqlValue.Uuid g -> "A" + g.ToString "D"
-        | SqlValue.Unloaded -> "B"
-
     /// 子の並びを区切り文字で連結し、最後の項目に閉じ文字を付ける手順。
     /// 空なら閉じ文字だけを出す。
     let private separatedSubs (separator: string) (closer: string) =
@@ -105,6 +77,34 @@ module internal AggExpr =
             InSet = fun (neg, id, x) -> [ t ("P" + flag neg + identKey id + "("); sub x [ t ")" ] ]
             Opaque = fun e -> [ t ("Z" + sprintf "%A" e) ]
         }
+
+    /// 実数の正規化キー（-0.0を0に、特殊値は名前で表す）。
+    let private canonicalReal (f: float) =
+        if System.Double.IsNaN f then
+            "NaN"
+        elif System.Double.IsPositiveInfinity f then
+            "Inf"
+        elif System.Double.IsNegativeInfinity f then
+            "-Inf"
+        elif f = 0.0 then
+            "0"
+        else
+            f.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+
+    /// SQL値の正規化キー。型タグを必ず付け、表示が同じでも型が違う値を区別する。
+    let private valueKey =
+        function
+        | SqlValue.Null -> "0"
+        | SqlValue.Bool b -> if b then "1" else "2"
+        | SqlValue.Int i -> "3" + string i
+        | SqlValue.Real f -> "4" + canonicalReal f
+        | SqlValue.Decimal d -> "5" + d.ToString System.Globalization.CultureInfo.InvariantCulture
+        | SqlValue.Text s -> "6" + string s.Length + ":" + s
+        | SqlValue.Blob b -> "7" + System.Convert.ToHexString b
+        | SqlValue.Date d -> "8" + string d.DayNumber
+        | SqlValue.Timestamp t -> "9" + string t.UtcDateTime.Ticks
+        | SqlValue.Uuid g -> "A" + g.ToString "D"
+        | SqlValue.Unloaded -> "B"
 
     /// 式の正規化キー。
     /// 表示文字列は大小文字を区別し、リテラルの表示が衝突する（`1` と `1e0`）ため、意味キーには使わない。
@@ -186,19 +186,6 @@ module internal AggExpr =
     /// ソースに書けない制御文字から始め、ユーザーの識別子と衝突しないようにする。
     let private slotName (i: int) = "\u0001" + string i
 
-    /// スロット参照だけを列に持つスキーマ（列位置 = スロット番号）。
-    /// 置換後に残った列参照はここで解決できず、構築時の `checkPrepared` がNameErrorにする。
-    let private slotSchema (width: int) =
-        { Schema.Empty with
-            Columns =
-                Array.init width (fun i ->
-                    {
-                        Name = slotName i
-                        Qualifier = None
-                        DataType = None
-                    })
-        }
-
     /// 正規化キーから集約後行のスロット参照を作る。
     let private aggSlotOf (offsets: Map<string, int>) (key: string) =
         match offsets |> Map.tryFind key with
@@ -236,7 +223,6 @@ module internal AggExpr =
                 match aggSlotOf offsets (exprKey orig) with
                 | Some l -> l
                 | None ->
-                    // `HAVING "COUNT(*)"` のような既存の名前経路だけ表示キーで照合する。
                     match aggSlotOf displayOffsets n with
                     | Some l -> l
                     | None -> orig
@@ -251,6 +237,19 @@ module internal AggExpr =
         =
         aggRewriteLeaf offsets displayOffsets wholeOffsets |> Expr.rewrite
 
+    /// スロット参照だけを列に持つスキーマ（列位置 = スロット番号）。
+    /// 置換後に残った列参照はここで解決できず、構築時の `checkPrepared` がNameErrorにする。
+    let private slotSchema (width: int) =
+        { Schema.Empty with
+            Columns =
+                Array.init width (fun i ->
+                    {
+                        Name = slotName i
+                        Qualifier = None
+                        DataType = None
+                    })
+        }
+
     /// 集約後の行を読む式の一覧を、スロット参照の式と評価準備へ変換する。
     /// 幅は集約後の行幅（GROUP BY数 + 集約数）。
     /// 解決できない参照が残っていれば、行を1つも評価する前にNameErrorを返す。
@@ -259,17 +258,12 @@ module internal AggExpr =
         let wholeOffsets = wholeGroupOffsets groupBy
         let width = groupBy.Length + aggs.Length
 
-        let substituted =
-            all (List.map (substituteAggSlots offsets displayOffsets wholeOffsets) exprs)
-
-        match substituted with
-        | Error e -> err e
-        | Ok slotExprs ->
+        exprs
+        |> List.map (substituteAggSlots offsets displayOffsets wholeOffsets)
+        |> all
+        >>= fun slotExprs ->
             let resolve = EvalPrepare.prepare (slotSchema width) slotExprs
-
-            match EvalPrepare.checkPrepared resolve with
-            | Error e -> err e
-            | Ok() -> ret (resolve, slotExprs)
+            EvalPrepare.checkPrepared resolve >>= fun () -> ret (resolve, slotExprs)
 
     /// 集約の引数が `*` かどうか。
     let private aggIsStarArg =

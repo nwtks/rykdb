@@ -269,7 +269,7 @@ memtableやtransactionなど保持する側は、渡されたキーと行の複�
 
 `Spill`が作るrunファイルは、読み終わり・早期終了・エラーのどの経路でも開いたまま残らず、使い終わったら削除される。
 
-担保: `SpillRun.openSink` / `closeSink`、`SpillRun.foldRunKeep`、`Spill.reopen` / `reopenKeep`、`ScanScope`、`SpillRun.sweepStale`。上限超過・早期終了・残留を検査する回帰テスト。
+担保: `SpillRun.openSink` / `closeSink`、`SpillPartition.foldRunKeep`、`Spill.reopen` / `reopenKeep`、`ScanScope`、`SpillRun.sweepStale`。上限超過・早期終了・残留を検査する回帰テスト。
 
 ## トランザクションと整合性
 

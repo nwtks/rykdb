@@ -21,14 +21,11 @@ module internal OpsDistinct =
         [| SqlValue.Blob k; SqlValue.Int System.Int64.MinValue |]
 
     /// 退避済みキーのマーカー行を1つ書き出す。
-    let private distinctMarker (writer: SpillRun.PartitionWriter) (k: byte array) =
-        writer.Write(SpillRun.partitionOfKey 0UL k, distinctMarkerRowOf k)
+    let private distinctMarker (writer: PartitionWriter) (k: byte array) =
+        writer.Write(SpillPartition.partitionOfKey 0UL k, distinctMarkerRowOf k)
 
     /// 退避済みキーのマーカーをすべて書き出す。
-    let private distinctWriteMarkers
-        (writer: SpillRun.PartitionWriter)
-        (seen: System.Collections.Generic.HashSet<byte array>)
-        =
+    let private distinctWriteMarkers (writer: PartitionWriter) (seen: System.Collections.Generic.HashSet<byte array>) =
         (ret (), seen)
         ||> Seq.fold (fun acc k -> acc >>= fun () -> distinctMarker writer k)
 
@@ -37,7 +34,7 @@ module internal OpsDistinct =
 
     /// 現在行と残りをパーティションへ書き出す。
     let private distinctWriteExternal
-        (writer: SpillRun.PartitionWriter)
+        (writer: PartitionWriter)
         (seen: System.Collections.Generic.HashSet<byte array>)
         (seq: int64)
         (row: Row)
@@ -45,16 +42,16 @@ module internal OpsDistinct =
         (rest: Op)
         =
         distinctWriteMarkers writer seen
-        >>= fun () -> writer.Write(SpillRun.partitionOfKey 0UL key, distinctFrame seq row)
+        >>= fun () -> writer.Write(SpillPartition.partitionOfKey 0UL key, distinctFrame seq row)
         >>= fun () -> Spill.fillPartitions writer (distinctEncode >> DbResult.toResult) distinctFrame (seq + 1L) rest
 
     /// 書き込み失敗時に退避ライターを破棄する。
-    let private distinctAbandon (writer: SpillRun.PartitionWriter) (e: DbError) =
+    let private distinctAbandon (writer: PartitionWriter) (e: DbError) =
         writer.Abandon()
         err e
 
     /// 退避ライターを閉じる（失敗時は破棄）。
-    let private distinctCloseWriter (writer: SpillRun.PartitionWriter) =
+    let private distinctCloseWriter (writer: PartitionWriter) =
         match writer.Close() with
         | Error e -> distinctAbandon writer e
         | Ok() -> ret ()
@@ -109,7 +106,7 @@ module internal OpsDistinct =
         | _ -> 0
 
     /// 退避パーティションをキーごとに畳み込む。
-    let private distinctGroupExternal (budget: MemoryBudget) (stamp: string) (writer: SpillRun.PartitionWriter) =
+    let private distinctGroupExternal (budget: MemoryBudget) (stamp: string) (writer: PartitionWriter) =
         Spill.groupPartitions
             budget
             stamp
@@ -137,7 +134,7 @@ module internal OpsDistinct =
         =
         let stamp = System.Guid.NewGuid().ToString "N"
 
-        SpillRun.openPartitions budget.Directory stamp 0 SpillRun.Partitions
+        SpillPartition.openPartitions budget.Directory stamp 0 SpillPartition.Partitions
         >>= fun writer ->
             match distinctWriteExternal writer seen seq row key rest with
             | Error e -> distinctAbandon writer e

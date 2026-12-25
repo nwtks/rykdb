@@ -49,8 +49,10 @@ let ``結合: INのキーで引くマーク結合は3値のマーカーを返す
     let markers (budget: MemoryBudget) =
         let rows =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinMark.markJoinKeyed
                             {
                                 Budget = budget
@@ -64,8 +66,7 @@ let ``結合: INのキーで引くマーク結合は3値のマーカーを返す
                                 KeyOn = keyOn
                                 NullKey = nullKey
                             }
-                    )
-                )
+                    ))
             )
 
         Assert.Equal<int>(4, rows.Length)
@@ -98,8 +99,10 @@ let ``結合: キー無しマーク結合は右が退避しても同じマーカ
     let markers (budget: MemoryBudget) =
         let rows =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinMark.markJoin
                             {
                                 Budget = budget
@@ -111,8 +114,7 @@ let ``結合: キー無しマーク結合は右が退避しても同じマーカ
                                 KeyOn = None
                                 NullKey = None
                             }
-                    )
-                )
+                    ))
             )
 
         rows |> Array.map (fun row -> markerOf row.[1])

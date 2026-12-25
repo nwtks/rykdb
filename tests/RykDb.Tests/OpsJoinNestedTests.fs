@@ -28,7 +28,12 @@ let ``結合: INNER JOIN`` () =
     let on = Expr.Binary(BinaryOp.Eq, lcol, rcol)
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOpsJoin.innerJoin leftSchema left rightSchema right on)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.innerJoin leftSchema left rightSchema right on))
+        )
 
     Assert.Equal<int>(2, rows.Length)
     Assert.Equal<int64>(2L, asInt rows.[0].[0])
@@ -41,7 +46,12 @@ let ``結合: LEFT JOINは一致が無ければNULL`` () =
     let on = Expr.Binary(BinaryOp.Eq, lcol, rcol)
 
     let rows =
-        ok (Op.toArray (ok (UnlimitedOpsJoin.leftJoin leftSchema left rightSchema right on)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.leftJoin leftSchema left rightSchema right on))
+        )
 
     Assert.Equal<int>(2, rows.Length)
     // 1は一致が無いので右がNULL
@@ -61,7 +71,12 @@ let ``結合: インデックス入れ子ループ（INNER / LEFT）`` () =
         | _ -> Ok Op.Empty
 
     let inner =
-        ok (Op.toArray (ok (UnlimitedOpsJoin.innerJoinIndexed leftSchema left [| 0 |] rightSchema None lookup)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.innerJoinIndexed leftSchema left [| 0 |] rightSchema None lookup))
+        )
 
     Assert.Equal<int>(2, inner.Length)
     Assert.Equal<int64>(2L, asInt inner.[0].[0])
@@ -70,7 +85,12 @@ let ``結合: インデックス入れ子ループ（INNER / LEFT）`` () =
     let left2 = Op.ofArray [| [| SqlValue.Int 1L |]; [| SqlValue.Int 2L |] |]
 
     let leftRows =
-        ok (Op.toArray (ok (UnlimitedOpsJoin.leftJoinIndexed leftSchema left2 [| 0 |] rightSchema None lookup)))
+        ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (UnlimitedOpsJoin.leftJoinIndexed leftSchema left2 [| 0 |] rightSchema None lookup))
+        )
 
     Assert.Equal<int>(2, leftRows.Length)
     Assert.True(SqlValue.isNull leftRows.[0].[1])
@@ -87,7 +107,12 @@ let ``結合: INNER JOINのON評価失敗はErrorになる`` () =
     let on = Expr.Binary(BinaryOp.Eq, div0, Expr.Literal(Literal.Int 0L))
 
     // 黙って空結果にせず、エラーとして呼び出し元へ返す。
-    expectError "ON の評価失敗が握り潰されています" (Op.toArray (ok (UnlimitedOpsJoin.innerJoin leftSchema left rightSchema right on)))
+    expectError
+        "ON の評価失敗が握り潰されています"
+        (Op.toArrayLimited
+            System.Int64.MaxValue
+            System.Int64.MaxValue
+            (ok (UnlimitedOpsJoin.innerJoin leftSchema left rightSchema right on)))
 
 [<Fact>]
 let ``結合: LEFT JOINのON評価失敗もErrorになる`` () =
@@ -105,23 +130,34 @@ let ``結合: LEFT JOINのON評価失敗もErrorになる`` () =
             Expr.Binary(BinaryOp.Eq, div0, Expr.Literal(Literal.Int 0L))
         )
 
-    expectError "ON の評価失敗が握り潰されています" (Op.toArray (ok (UnlimitedOpsJoin.leftJoin leftSchema left rightSchema right on)))
+    expectError
+        "ON の評価失敗が握り潰されています"
+        (Op.toArrayLimited
+            System.Int64.MaxValue
+            System.Int64.MaxValue
+            (ok (UnlimitedOpsJoin.leftJoin leftSchema left rightSchema right on)))
 
 [<Fact>]
 let ``結合: 入れ子ループは右を退避しても結果が変わらない`` () =
     withDir "join-nested-spill" (fun dir ->
         let baseline =
-            ok (Op.toArray (ok (UnlimitedOpsJoin.innerJoin leftSchema (dupLeft ()) rightSchema (dupRight ()) onEq)))
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (UnlimitedOpsJoin.innerJoin leftSchema (dupLeft ()) rightSchema (dupRight ()) onEq))
+            )
 
         let spilled =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinNested.innerJoin (
                             nestedArgs (tightBudget dir 1L) leftSchema (dupLeft ()) rightSchema (dupRight ()) onEq
                         )
-                    )
-                )
+                    ))
             )
 
         Assert.Equal<int>(120, baseline.Length)
@@ -132,17 +168,23 @@ let ``結合: 入れ子ループは右を退避しても結果が変わらない
 let ``結合: 入れ子ループのLEFT JOINも右を退避するとNULL拡張が同じ`` () =
     withDir "join-nested-left-spill" (fun dir ->
         let baseline =
-            ok (Op.toArray (ok (UnlimitedOpsJoin.leftJoin leftSchema (dupLeft ()) rightSchema (dupRight ()) onEq)))
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (UnlimitedOpsJoin.leftJoin leftSchema (dupLeft ()) rightSchema (dupRight ()) onEq))
+            )
 
         let spilled =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinNested.leftJoin (
                             nestedArgs (tightBudget dir 1L) leftSchema (dupLeft ()) rightSchema (dupRight ()) onEq
                         )
-                    )
-                )
+                    ))
             )
 
         Assert.Equal<string>(rowsText baseline, rowsText spilled)
@@ -159,13 +201,14 @@ let ``結合: 退避入れ子ループは右行優先でブロックを流す`` 
 
         let rows =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinNested.innerJoin (
                             nestedArgs (tightBudget dir 1L) leftSchema left rightSchema right onEq
                         )
-                    )
-                )
+                    ))
             )
 
         let text =
@@ -185,13 +228,14 @@ let ``結合: 退避入れ子ループは複数ブロックでも全行を返す
 
         let rows =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinNested.innerJoin (
                             nestedArgs (tightBudget dir 1L) leftSchema left rightSchema right onEq
                         )
-                    )
-                )
+                    ))
             )
 
         Assert.Equal<int>(130, rows.Length)
@@ -217,8 +261,10 @@ let ``結合: バッチlookupはブロック境界をまたいでも同じ結果
 
     let perRow =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     OpsJoinNested.innerJoinIndexed
                         {
                             LeftSchema = diffLeftSchema
@@ -230,14 +276,15 @@ let ``結合: バッチlookupはブロック境界をまたいでも同じ結果
                             LookupBatch = None
                             BatchSize = 0
                         }
-                )
-            )
+                ))
         )
 
     let batched =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     OpsJoinNested.innerJoinIndexed
                         {
                             LeftSchema = diffLeftSchema
@@ -249,8 +296,7 @@ let ``結合: バッチlookupはブロック境界をまたいでも同じ結果
                             LookupBatch = Some lookupBatch
                             BatchSize = 64
                         }
-                )
-            )
+                ))
         )
 
     assertSameRows "BatchIndexNestedLoop" perRow batched
@@ -263,11 +309,12 @@ let ``結合: 退避入れ子ループのLEFT JOINはブロックごとに未一
 
         let rows =
             ok (
-                Op.toArray (
-                    ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
                         OpsJoinNested.leftJoin (nestedArgs (tightBudget dir 1L) leftSchema left rightSchema right onEq)
-                    )
-                )
+                    ))
             )
 
         Assert.Equal<int>(130, rows.Length)

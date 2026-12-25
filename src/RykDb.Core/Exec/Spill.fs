@@ -407,7 +407,7 @@ module internal Spill =
     /// 状態をsaltで分割先のパーティションへ振り分ける。
     let private carriedByPartition (salt: uint64) (entries: (byte array * 'A) list) =
         entries
-        |> List.groupBy (fun (k, _) -> SpillRun.partitionOfKey salt k)
+        |> List.groupBy (fun (k, _) -> SpillPartition.partitionOfKey salt k)
         |> Map.ofList
 
     /// 再分割で混ぜるsalt（深さごとに変える）。
@@ -423,11 +423,11 @@ module internal Spill =
         =
         let salt = saltAt depth
 
-        SpillRun.repartitionRun
+        SpillPartition.repartitionRun
             ctx.Budget.Directory
             (sprintf "%s-d%d" ctx.Stamp (depth + 1))
             0
-            SpillRun.Partitions
+            SpillPartition.Partitions
             salt
             ctx.KeyOf
             path
@@ -488,7 +488,9 @@ module internal Spill =
     let private initialPartitionWork (seeds: (byte array * 'A) list) (paths: string list) =
         paths
         |> List.mapi (fun i path ->
-            let carried = seeds |> List.filter (fun (k, _) -> SpillRun.partitionOfKey 0UL k = i)
+            let carried =
+                seeds |> List.filter (fun (k, _) -> SpillPartition.partitionOfKey 0UL k = i)
+
             0, carried, path)
 
     /// 退避した行をキーごとに畳み、結果行のOpを作る。
@@ -529,7 +531,7 @@ module internal Spill =
     /// 返り値は次に使える連番。
     [<TailCall>]
     let rec fillPartitions
-        (writer: SpillRun.PartitionWriter)
+        (writer: PartitionWriter)
         (keyOf: Row -> Result<byte array, DbError>)
         (frame: int64 -> Row -> Row)
         (seq: int64)
@@ -541,7 +543,7 @@ module internal Spill =
         | OpStep.OpRow(row, nxt) ->
             match keyOf row with
             | Ok key ->
-                match writer.Write(SpillRun.partitionOfKey 0UL key, frame seq row) with
+                match writer.Write(SpillPartition.partitionOfKey 0UL key, frame seq row) with
                 | Ok() -> fillPartitions writer keyOf frame (seq + 1L) nxt
                 | Error e -> err e
             | Error e -> err e

@@ -43,10 +43,10 @@ module internal Scalar =
     /// エスケープされた次の文字をトークンと消費幅にする。
     let private escapedTokenOf (pattern: string) (i: int) (w: int) : Result<LikeToken * int, DbError> =
         if i + w >= pattern.Length then
-            err (DbError.typeError "LIKEのESCAPEの後に文字がありません")
+            DbError.typeError "LIKEのESCAPEの後に文字がありません" |> err
         else
             let struct (nextCp, nextW) = codePointAt (patternSpanOf pattern) (i + w)
-            Ok(LiteralCodePoint nextCp, w + nextW)
+            ret (LiteralCodePoint nextCp, w + nextW)
 
     /// ワイルドカード文字ならトークンを返す。
     let private wildcardTokenOf =
@@ -173,7 +173,7 @@ module internal Scalar =
         elif s.Length = 2 && surrogatePairWidthAt s 0 = 2 then
             ret (System.Char.ConvertToUtf32(s, 0))
         else
-            err (DbError.typeError "LIKEのESCAPEは1文字で指定してください")
+            DbError.typeError "LIKEのESCAPEは1文字で指定してください" |> err
 
     /// 文字列のコードポイント数を先頭から数える再帰ループ。
     [<TailCall>]
@@ -200,7 +200,7 @@ module internal Scalar =
         if args.Length = n then
             OkUnit
         else
-            err (sprintf "%s関数は%d個の引数が必要ですが、%d個渡されました" upper n args.Length |> DbError.name)
+            sprintf "%s関数は%d個の引数が必要ですが、%d個渡されました" upper n args.Length |> DbError.name |> err
 
     /// 引数を文字列として扱う（NULL以外は表示形式に変換する）。
     let private asStr (v: SqlValue) =
@@ -241,7 +241,7 @@ module internal Scalar =
                 ret SqlValue.Null
             else
                 match args.[0] with
-                | SqlValue.Int i when i = System.Int64.MinValue -> err (DbError.constraintViolation "ABSの結果が範囲を超えました")
+                | SqlValue.Int i when i = System.Int64.MinValue -> DbError.constraintViolation "ABSの結果が範囲を超えました" |> err
                 | SqlValue.Int i -> ret (SqlValue.Int(abs i))
                 | SqlValue.Real f -> ret (SqlValue.vReal (abs f))
                 | SqlValue.Decimal d -> ret (SqlValue.Decimal(abs d))

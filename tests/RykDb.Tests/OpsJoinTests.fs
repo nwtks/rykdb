@@ -18,22 +18,25 @@ let ``結合: 4つのアルゴリズムはINNERで同じ行を返す`` () =
 
     let baseline =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.innerJoin
                         diffLeftSchema
                         (Op.ofArray leftRows)
                         diffRightSchema
                         (Op.ofArray rightRows)
                         on
-                )
-            )
+                ))
         )
 
     let hashed =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.innerJoinHash
                         diffLeftSchema
                         (Op.ofArray leftRows)
@@ -42,16 +45,17 @@ let ``結合: 4つのアルゴリズムはINNERで同じ行を返す`` () =
                         (Op.ofArray rightRows)
                         keys
                         (Some diffResidual)
-                )
-            )
+                ))
         )
 
     let sortedRows (rows: Row array) = rows |> Array.sortWith compareDiffKeys
 
     let merged =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.innerJoinMerge
                         diffLeftSchema
                         (Op.ofArray (sortedRows leftRows))
@@ -60,14 +64,15 @@ let ``結合: 4つのアルゴリズムはINNERで同じ行を返す`` () =
                         (Op.ofArray (sortedRows rightRows))
                         keys
                         (Some diffResidual)
-                )
-            )
+                ))
         )
 
     let indexed =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.innerJoinIndexed
                         diffLeftSchema
                         (Op.ofArray leftRows)
@@ -75,8 +80,7 @@ let ``結合: 4つのアルゴリズムはINNERで同じ行を返す`` () =
                         diffRightSchema
                         (Some diffResidual)
                         (diffLookup rightRows keys)
-                )
-            )
+                ))
         )
 
     assertSameRows "HashJoin" baseline hashed
@@ -91,22 +95,25 @@ let ``結合: 4つのアルゴリズムはLEFTで同じ行を返す`` () =
 
     let baseline =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.leftJoin
                         diffLeftSchema
                         (Op.ofArray leftRows)
                         diffRightSchema
                         (Op.ofArray rightRows)
                         diffKeyEq
-                )
-            )
+                ))
         )
 
     let hashed =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.leftJoinHash
                         diffLeftSchema
                         (Op.ofArray leftRows)
@@ -115,16 +122,17 @@ let ``結合: 4つのアルゴリズムはLEFTで同じ行を返す`` () =
                         (Op.ofArray rightRows)
                         keys
                         None
-                )
-            )
+                ))
         )
 
     let sortedRows (rows: Row array) = rows |> Array.sortWith compareDiffKeys
 
     let merged =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.leftJoinMerge
                         diffLeftSchema
                         (Op.ofArray (sortedRows leftRows))
@@ -133,14 +141,15 @@ let ``結合: 4つのアルゴリズムはLEFTで同じ行を返す`` () =
                         (Op.ofArray (sortedRows rightRows))
                         keys
                         None
-                )
-            )
+                ))
         )
 
     let indexed =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.leftJoinIndexed
                         diffLeftSchema
                         (Op.ofArray leftRows)
@@ -148,8 +157,7 @@ let ``結合: 4つのアルゴリズムはLEFTで同じ行を返す`` () =
                         diffRightSchema
                         None
                         (diffLookup rightRows keys)
-                )
-            )
+                ))
         )
 
     assertSameRows "HashJoin" baseline hashed
@@ -168,15 +176,20 @@ let ``結合: 4つのアルゴリズムはNaNと -0.0を同じ扱いにする`` 
 
     let baseline =
         ok (
-            Op.toArray (
-                ok (UnlimitedOpsJoin.innerJoin leftSchema (Op.ofArray leftRows) rightSchema (Op.ofArray rightRows) onEq)
-            )
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
+                    UnlimitedOpsJoin.innerJoin leftSchema (Op.ofArray leftRows) rightSchema (Op.ofArray rightRows) onEq
+                ))
         )
 
     let hashed =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.innerJoinHash
                         leftSchema
                         (Op.ofArray leftRows)
@@ -185,8 +198,7 @@ let ``結合: 4つのアルゴリズムはNaNと -0.0を同じ扱いにする`` 
                         (Op.ofArray rightRows)
                         keys
                         None
-                )
-            )
+                ))
         )
 
     let compareReal (a: Row) (b: Row) =
@@ -196,8 +208,10 @@ let ``結合: 4つのアルゴリズムはNaNと -0.0を同じ扱いにする`` 
 
     let merged =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.innerJoinMerge
                         leftSchema
                         (Op.ofArray (Array.sortWith compareReal leftRows))
@@ -206,14 +220,15 @@ let ``結合: 4つのアルゴリズムはNaNと -0.0を同じ扱いにする`` 
                         (Op.ofArray (Array.sortWith compareReal rightRows))
                         keys
                         None
-                )
-            )
+                ))
         )
 
     let indexed =
         ok (
-            Op.toArray (
-                ok (
+            Op.toArrayLimited
+                System.Int64.MaxValue
+                System.Int64.MaxValue
+                (ok (
                     UnlimitedOpsJoin.innerJoinIndexed
                         leftSchema
                         (Op.ofArray leftRows)
@@ -221,8 +236,7 @@ let ``結合: 4つのアルゴリズムはNaNと -0.0を同じ扱いにする`` 
                         rightSchema
                         None
                         (diffLookup rightRows keys)
-                )
-            )
+                ))
         )
 
     Assert.Equal<int>(3, baseline.Length)

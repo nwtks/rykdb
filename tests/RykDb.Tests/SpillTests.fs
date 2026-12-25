@@ -32,7 +32,9 @@ let ``Spill.reopen: 手で作ったrunを読める`` () =
         let spool = RowSpool.Disk([ path ], 3, -1L)
         Assert.True(Spill.isSpilled spool)
 
-        let rows = ok (Op.toArray (ok (Spill.reopen None spool)))
+        let rows =
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (Spill.reopen None spool)))
+
         Assert.Equal<int>(3, rows.Length)
         Assert.Equal<int64>(1L, asInt rows.[0].[0])
         assertNoLeftovers dir)
@@ -74,7 +76,9 @@ let ``Spill.spool: 上限内はメモリに収まる`` () =
         Assert.False(Spill.isSpilled spool)
         Assert.Equal<int>(3, Spill.spoolCount spool)
 
-        let rows = ok (Op.toArray (ok (Spill.reopen None spool)))
+        let rows =
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (Spill.reopen None spool)))
+
         Assert.Equal<int64 array>([| 1L; 2L; 3L |], intsOf rows)
         assertNoLeftovers dir)
 
@@ -89,7 +93,9 @@ let ``Spill.spool: 上限を超えると退避し、reopenで同じ順序で読�
         Assert.True(Spill.isSpilled spool)
         Assert.Equal<int>(100, Spill.spoolCount spool)
 
-        let rows = ok (Op.toArray (ok (Spill.reopen None spool)))
+        let rows =
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (Spill.reopen None spool)))
+
         Assert.Equal<int64 array>(values |> List.map int64 |> Array.ofList, intsOf rows)
 
         // reopenは尽きたrunを消すので、最後はディレクトリが空になる。
@@ -105,7 +111,9 @@ let ``Spill.spool: reopenKeepは何度でも読める`` () =
 
         // 3回読んでも毎回同じ行が返る（JOINの右側を左行ごとに走査する使い方）。
         for _ in 1..3 do
-            let rows = ok (Op.toArray (ok (Spill.reopenKeep None spool)))
+            let rows =
+                ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (Spill.reopenKeep None spool)))
+
             Assert.Equal<int64 array>(values |> List.map int64 |> Array.ofList, intsOf rows)
 
         // 明示的に消すまでファイルは残る。
@@ -121,7 +129,9 @@ let ``Spill.spool: 列マスクのUnloadedも往復する`` () =
         let spool = ok (Spill.spool (tightBudget dir 1L) (Op.ofArray rows))
         Assert.True(Spill.isSpilled spool)
 
-        let read = ok (Op.toArray (ok (Spill.reopen None spool)))
+        let read =
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (Spill.reopen None spool)))
+
         Assert.Equal<int>(10, read.Length)
         Assert.Equal<int64>(1L, asInt read.[0].[0])
 
