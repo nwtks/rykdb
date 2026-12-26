@@ -110,20 +110,28 @@ module internal DmlCandidateScan =
         =
         match method with
         | ScanMethod.SeqScan ->
-            RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
+            RowPrimary.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
         | ScanMethod.PkLookup values ->
             result {
                 let! row =
-                    RowDml.getByPrimaryKeyWithTxnMask ctx.Store schema values mask ctx.Visible ctx.Txn
+                    RowPrimary.getByPrimaryKeyWithTxnMask ctx.Store schema values mask ctx.Visible ctx.Txn
 
                 match row with
                 | Some r -> return Op.ofRow r
                 | None -> return Op.Empty
             }
         | ScanMethod.PkPrefixScan(_, prefix) ->
-            RowDml.scanByPrimaryKeyPrefixWithTxnMask ctx.Store schema prefix 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
+            RowPrimary.scanByPrimaryKeyPrefixWithTxnMask
+                ctx.Store
+                schema
+                prefix
+                0
+                mask
+                ctx.Visible
+                (Some ctx.Scope)
+                ctx.Txn
         | ScanMethod.PkPrefixRangeScan(_, lower, upper) ->
-            RowDml.scanByPrimaryKeyPrefixRangeWithTxnMask
+            RowPrimary.scanByPrimaryKeyPrefixRangeWithTxnMask
                 ctx.Store
                 schema
                 lower
@@ -136,7 +144,7 @@ module internal DmlCandidateScan =
         | ScanMethod.PkPrefixInLookup(_, keys) ->
             keys
             |> Seq.map (fun values ->
-                RowDml.scanByPrimaryKeyPrefixWithTxnMask
+                RowPrimary.scanByPrimaryKeyPrefixWithTxnMask
                     ctx.Store
                     schema
                     values
@@ -150,7 +158,7 @@ module internal DmlCandidateScan =
         | ScanMethod.PkInLookup keys ->
             keys
             |> Seq.map (fun values ->
-                RowDml.getByPrimaryKeyWithTxnMask ctx.Store schema values mask ctx.Visible ctx.Txn)
+                RowPrimary.getByPrimaryKeyWithTxnMask ctx.Store schema values mask ctx.Visible ctx.Txn)
             |> all
             |> Result.map (fun rows ->
                 rows
@@ -160,7 +168,7 @@ module internal DmlCandidateScan =
                     | None -> Op.Empty)
                 |> fun ops -> List.foldBack Op.append ops Op.Empty)
         | ScanMethod.RangeScanDesc(_, lower, upper) ->
-            RowDml.scanByPrimaryKeyDescWithTxnMask
+            RowPrimary.scanByPrimaryKeyDescWithTxnMask
                 ctx.Store
                 schema
                 lower
@@ -173,7 +181,7 @@ module internal DmlCandidateScan =
         | ScanMethod.IndexRangeScanDesc(indexName, lower, upper) ->
             match schema.Indexes |> List.tryFind (fun i -> SqlName.equal i.Name indexName) with
             | Some index ->
-                RowDml.scanByIndexDescWithTxnMask
+                RowIndex.scanByIndexDescWithTxnMask
                     ctx.Store
                     schema
                     index
@@ -186,7 +194,7 @@ module internal DmlCandidateScan =
                     ctx.Txn
             | None -> sprintf "索引 '%s' が存在しません" indexName |> DbError.name |> err
         | ScanMethod.RangeScan(_, startKey, endKey) ->
-            RowDml.scanByPrimaryKeyRangeWithTxnMask
+            RowPrimary.scanByPrimaryKeyRangeWithTxnMask
                 ctx.Store
                 schema
                 startKey

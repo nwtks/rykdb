@@ -150,12 +150,12 @@ module internal DmlWriteGuards =
     /// 索引キーを追加する。
     let private putIndexKeyOf (txn: Transaction) (access: IndexAccess) (row: Row) =
         indexKeyAt access row
-        |> Result.map (fun key -> Transaction.put (RowDml.indexSpace access.Index) key EmptyIndexValue txn)
+        |> Result.map (fun key -> Transaction.put (RowAccess.indexSpace access.Index) key EmptyIndexValue txn)
 
     /// 索引キーを削除する。
     let private removeIndexKeyOf (txn: Transaction) (access: IndexAccess) (row: Row) =
         indexKeyAt access row
-        |> Result.map (fun key -> Transaction.remove (RowDml.indexSpace access.Index) key txn)
+        |> Result.map (fun key -> Transaction.remove (RowAccess.indexSpace access.Index) key txn)
 
     /// キーが同じならtxnをそのまま返す。
     let private txnIfSameKeyOf (txn: Transaction) (space: string) (oldKey: byte array) (newKey: byte array) =
@@ -170,7 +170,7 @@ module internal DmlWriteGuards =
         indexKeyAt access oldRow
         >>= fun oldKey ->
             indexKeyAt access newRow
-            |> Result.map (fun newKey -> txnIfSameKeyOf txn (RowDml.indexSpace access.Index) oldKey newKey)
+            |> Result.map (fun newKey -> txnIfSameKeyOf txn (RowAccess.indexSpace access.Index) oldKey newKey)
 
     /// キー変更の4パターンを反映する。
     let private applyKeyChangeOf (txn: Transaction) (access: IndexAccess) (oldRow: Row option) (newRow: Row option) =

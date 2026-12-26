@@ -237,13 +237,13 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 `COUNT(DISTINCT) ... GROUP BY`の作業メモリ上限はグループごとではなく全体で計上される。
 
-担保: `seenBytes` / `bucketBytes` / `used`、`Spill.foldEntries`、`Acc.SeenCount`、`集約: DISTINCTの値が上限を超えても全集約関数が同じ結果`、`集約: 最後のスピル以降に溜まったDISTINCT値も結果に含める`。
+担保: `seenBytes` / `bucketBytes` / `used`、`SpillGroup.foldEntries`、`Acc.SeenCount`、`集約: DISTINCTの値が上限を超えても全集約関数が同じ結果`、`集約: 最後のスピル以降に溜まったDISTINCT値も結果に含める`。
 
 ### INV-42: 比較の型は計画時に判定する
 
 比較が型エラーになる組み合わせは、対象が0行でも計画時に`TypeError`になる。
 
-担保: `SqlValueCompare.typesComparable`、`EvalPrepare.checkComparableTypes`、`compareValuesV`、`Binder.qualify`、`DmlOps.updateWith` / `deleteWith`、`SqlReference: 比較できない型は行が0件でも計画時にTypeError`。
+担保: `SqlValueCompare.typesComparable`、`EvalPrepare.checkComparableTypes`、`compareValuesV`、`Binder.qualify`、`DmlUpdate.updateWith` / `DmlDelete.deleteWith`、`SqlReference: 比較できない型は行が0件でも計画時にTypeError`。
 
 ### INV-43: 修飾失敗でON述語を落とさない
 
@@ -267,9 +267,9 @@ memtableやtransactionなど保持する側は、渡されたキーと行の複�
 
 ### INV-29: spillファイルのライフサイクル
 
-`Spill`が作るrunファイルは、読み終わり・早期終了・エラーのどの経路でも開いたまま残らず、使い終わったら削除される。
+`SpillSpool`が作るrunファイルは、読み終わり・早期終了・エラーのどの経路でも開いたまま残らず、使い終わったら削除される。
 
-担保: `SpillRun.openSink` / `closeSink`、`SpillPartition.foldRunKeep`、`Spill.reopen` / `reopenKeep`、`ScanScope`、`SpillRun.sweepStale`。上限超過・早期終了・残留を検査する回帰テスト。
+担保: `SpillRun.openSink` / `closeSink`、`SpillPartition.foldRunKeep`、`SpillSpool.reopen` / `reopenKeep`、`ScanScope`、`SpillRun.sweepStale`。上限超過・早期終了・残留を検査する回帰テスト。
 
 ## トランザクションと整合性
 
@@ -349,7 +349,7 @@ COMMITが適用済みならfsyncが失敗しても結果を捨てず、適用済
 
 索引の等値検索は、等値でないNUL継続値のキーを一致として返さない。
 
-担保: `KeyBuilder.equalityPrefixUpper` / `inEqualityPrefix`、`RowDml.scanByIndexPrefixWithSlots`、`KeyBuilder.inEqualityPrefix: NUL継続値を等値から除外する`、`SqlReference: BLOB索引の等値検索はNUL継続値を返さない`、`SqlReference: BLOBのUNIQUEはNUL継続値を重複と見なさない`、`SqlReference: 外部キーの子行検索はNUL継続値を一致と見なさない`。
+担保: `KeyBuilder.equalityPrefixUpper` / `inEqualityPrefix`、`RowIndex.scanByIndexPrefixWithSlots`、`KeyBuilder.inEqualityPrefix: NUL継続値を等値から除外する`、`SqlReference: BLOB索引の等値検索はNUL継続値を返さない`、`SqlReference: BLOBのUNIQUEはNUL継続値を重複と見なさない`、`SqlReference: 外部キーの子行検索はNUL継続値を一致と見なさない`。
 
 ### INV-55: 相関サブクエリの外側参照はFROM順の列を指す
 
@@ -481,7 +481,7 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 外部キー検査が読んだ親キーと子の範囲への並行書き込みは、commit時に`ConflictError`になる。
 
-担保: `Transaction.addReadDependency` / `addReadRange`、`ForeignKeyCheck.addRestrictReadRanges` / `checkChildRow` / `checkRestrictParentDeletes` / `collectReferencingChildren`、`DmlOpsDelete.applyParentDeleteLoop`、`TransactionManager.findReadConflicts` / `findRangeConflicts`、`TransactionManager.commit: 外部キーで読んだ親キーの並行更新は競合する`、`SessionPool: 外部キーの読み取り依存は親キー単位で判定する`、`SessionPool: 外部キーの子索引参照は対象の外部キー値だけを競合にする`。
+担保: `Transaction.addReadDependency` / `addReadRange`、`ForeignKeyCheck.addRestrictReadRanges` / `checkChildRow` / `checkRestrictParentDeletes` / `collectReferencingChildren`、`DmlDelete.applyParentDeleteLoop`、`TransactionManager.findReadConflicts` / `findRangeConflicts`、`TransactionManager.commit: 外部キーで読んだ親キーの並行更新は競合する`、`SessionPool: 外部キーの読み取り依存は親キー単位で判定する`、`SessionPool: 外部キーの子索引参照は対象の外部キー値だけを競合にする`。
 
 ### INV-81: SERIALIZABLEは読み取り足跡をcommit時に検証する
 
@@ -577,7 +577,7 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 `ON DELETE CASCADE`と`SET NULL`の参照アクションは、参照する子行だけでなく子孫にも再帰的に適用される。
 
-担保: `ForeignKey.collectReferencingChildren` / `checkRestrictParentDeletes`、`DmlOpsDelete.applyParentDeleteLoop`、`ForeignKey.prepareParentDeleteChecks`、`ForeignKey: ON DELETE CASCADEは子と孫を削除する`、`ForeignKey: ON DELETE SET NULLは子の外部キーをNULLにする`。
+担保: `ForeignKey.collectReferencingChildren` / `checkRestrictParentDeletes`、`DmlDelete.applyParentDeleteLoop`、`ForeignKey.prepareParentDeleteChecks`、`ForeignKey: ON DELETE CASCADEは子と孫を削除する`、`ForeignKey: ON DELETE SET NULLは子の外部キーをNULLにする`。
 
 ### INV-97: background flushのcommitはMANIFEST適用を待たない
 

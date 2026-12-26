@@ -276,16 +276,16 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 
 #### L7 Exec（`Exec/`） — 実行演算子・実行状態
 
-| モジュール                                                                                                | 役割                                                                            |
-| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `Op`（`.fsi`） / `SpillRun` / `SpillPartition` / `Spill` / `ExtSort`                                      | pull演算子、退避run入出力、パーティション、作業メモリ予算、外部マージソート     |
-| `ValueSetStorage` / `ValueSet`                                                                            | IN値集合のストレージ（配列・ブロック索引・Bloom）と構築                         |
-| `RowDmlAccess` / `RowDmlPrimary` / `RowDmlIndex` / `RowDml`                                               | 行DMLの読み取り（索引アクセス・主キー・索引・公開ファサード）                   |
-| `JoinKeyCodec`                                                                                            | 結合キーの符号化・NULL判定・残差述語                                            |
-| `OpsJoinMerge` / `OpsJoinHashSpill` / `OpsJoinHash` / `OpsJoinNested` / `OpsJoinSemiAnti` / `OpsJoinMark` | 各結合演算子（ハッシュは退避と本体に分割。マーク結合は状態機械例外・800行以下） |
-| `OpsFilter` / `OpsProject` / `OpsSort` / `OpsDistinct` / `OpsSetOp`                                       | 葉演算子（`OpsFilter`/`OpsProject`は極小例外）・ソート・DISTINCT・集合演算      |
-| `AggregateState` / `OpsAggregate`                                                                         | 集約アキュムレータと退避、GROUP BY / HAVINGの実行                               |
-| `ExecContext`                                                                                             | 実行時の文脈（Catalog・Store・Transaction・統計・予算・scope）                  |
+| モジュール                                                                                                | 役割                                                                                                              |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `Op`（`.fsi`） / `SpillTypes` / `SpillRun` / `SpillPartition` / `SpillSpool` / `SpillGroup` / `ExtSort`   | pull演算子、退避の共有契約、退避run入出力、パーティション、行の退避・読み戻し、外部グルーピング、外部マージソート |
+| `ValueSetStorage` / `ValueSet`                                                                            | IN値集合のストレージ（配列・ブロック索引・Bloom）と構築                                                           |
+| `RowAccess` / `RowPrimary` / `RowIndex` / `RowDml`                                                        | 行DMLの読み取り（索引アクセス・主キー・索引・公開ファサード）                                                     |
+| `JoinKeyCodec`                                                                                            | 結合キーの符号化・NULL判定・残差述語                                                                              |
+| `OpsJoinMerge` / `OpsJoinHashSpill` / `OpsJoinHash` / `OpsJoinNested` / `OpsJoinSemiAnti` / `OpsJoinMark` | 各結合演算子（ハッシュは退避と本体に分割。マーク結合は状態機械例外・800行以下）                                   |
+| `OpsFilter` / `OpsProject` / `OpsSort` / `OpsDistinct` / `OpsSetOp`                                       | 葉演算子（`OpsFilter`/`OpsProject`は極小例外）・ソート・DISTINCT・集合演算                                        |
+| `AggregateState` / `OpsAggregate`                                                                         | 集約アキュムレータと退避、GROUP BY / HAVINGの実行                                                                 |
+| `ExecContext`                                                                                             | 実行時の文脈（Catalog・Store・Transaction・統計・予算・scope）                                                    |
 
 #### L8 Plan（`Plan/`） — 論理計画・計画構築・物理計画・実行
 
@@ -311,7 +311,7 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 | `TxnState` / `ExecState`                                                                     | 確定状態・接続ローカルtransaction、実行結果・上限・実行状態              |
 | `ForeignKeyDef` / `ForeignKeyCheck` / `ForeignKey`                                           | 外部キー定義、子行・親削除検査、公開ファサード                           |
 | `DmlWriteGuards` / `InsertValues` / `InsertUnique` / `InsertConflict` / `DmlOpsInsert`       | DML共通検査、INSERT準備、UNIQUE検査、ON CONFLICT、公開ファサード         |
-| `DmlOpsUpdate` / `DmlOpsDelete` / `DmlCandidateScan`                                         | UPDATE、DELETE、候補行選択                                               |
+| `DmlUpdate` / `DmlDelete` / `DmlCandidateScan`                                               | UPDATE、DELETE、候補行選択                                               |
 | `StatsMath` / `StatsSampling` / `StatsCollector` / `StatsApply` / `AnalyzeResult`            | 統計計算、ANALYZE標本、収集・集計、カタログ適用、表示行                  |
 | `DropCleanup` / `DdlDefault` / `DdlStorageName` / `DdlTable` / `DdlIndex`                    | DROP後始末、既定値、物理名、TABLE/INDEXのDDL                             |
 | `DdlAlterColumn` / `DdlAlterRename` / `DdlAlter`                                             | ALTER TABLEの列操作、RENAME、振り分け                                    |
@@ -968,7 +968,7 @@ ANALYZE開始時に捕捉した状態を書き戻すと、走査中に同じ接�
   統計が無いときは列の型別サイズで見積もる。
 - ハッシュ結合はbuild側の行数×行幅が作業メモリを超えると、
   `CostModel.spilledBuildRows`（はみ出した割合×build行数）を書き出し・読み直しの2回とし、
-  `Spill.Partitions`本のパーティション固定費を加えたスピルペナルティを加える。
+  `SpillPartition.Partitions`本のパーティション固定費を加えたスピルペナルティを加える。
   bushyの分割コストも同じ式を使う。
 - 複数索引の選択はprefix NDVが小さい索引を優先する。
 - `JoinBuildOrder`は左深木を基本に組み立てる（`Bushy`のときは1段の分割木）。
@@ -1147,7 +1147,7 @@ INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時�
   `BaseSlots`は文開始時の索引スロットを1回だけ`Transaction.slotsOf`で変換したもので、
   行ごとの`Map.toList`＋再ソート（`O(txn log txn)`）を避ける。
   `Added`は文内で確定した「UNIQUEキー→主キー」の不変`Map`で、後続行との重複を`O(log n)`で見つける。
-  ストア側のprefix走査は`RowDml.scanByIndexPrefixWithSlots`に`BaseSlots`を渡す。
+  ストア側のprefix走査は`RowIndex.scanByIndexPrefixWithSlots`に`BaseSlots`を渡す。
 - UPDATEのUNIQUE検査は「値が変わった行の新しい値」だけを索引prefixで引く。
   代入対象に索引列が無い索引は検査しない。
   同一文で同じ値になる行は、値が変わらない行も含めた集合で検出する。
@@ -1199,7 +1199,7 @@ INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時�
   （LIMITで残りを構築しない）。
   収容判定は`Op.toArrayLimited`で直接読み、収まらないときだけ再分割する
   （判定のためにspoolして捨てない）。
-  退避済みパーティションは書き出し時に記録した管理メモリ概算（`Spill.spoolBytes`）から読み切る前に再分割を決める
+  退避済みパーティションは書き出し時に記録した管理メモリ概算（`SpillSpool.spoolBytes`）から読み切る前に再分割を決める
   （スキュー時の読み2回を避ける）。
   ハッシュ表は`ResizeArray`のバケットを1段で構築し、probe時にコピーしない
   （`Op.ofResizeArray`）。
@@ -1425,7 +1425,7 @@ tag 1 = `StorageName`、tag 2 = 列の型引数、tag 3 = `CHECK`制約、tag 4 
 走査は接頭辞境界で停止し、論理キーだけを返す。
 
 索引キーの構築では列名から位置への解決を文単位で1回だけ行う
-（`RowDml.prepareIndexAccess`）。
+（`RowAccess.prepareIndexAccess`）。
 `INSERT` / `UPDATE` / `DELETE`は準備済み`IndexAccess`を共有し、
 行ごとの`TableSchema.requireIndexOf`を避ける。
 
@@ -1480,7 +1480,7 @@ commitされていれば`ConflictError`にする（`TransactionManager.findReadC
 （`ForeignKey.checkRestrictParentDeletes`）。
 索引を持たない子や16行超は、削除対象の親キーを集合にして子を1回だけ走査する。
 `CASCADE` / `SET NULL`は参照する子行を全走査で集め（`ForeignKey.collectReferencingChildren`）、
-親行の削除後に`DmlOpsDelete.applyParentDeleteLoop`がタスクをスタックで処理する。
+親行の削除後に`DmlDelete.applyParentDeleteLoop`がタスクをスタックで処理する。
 `CASCADE`は子行を先に削除してから子の参照アクションをタスクへ積むため、
 自己参照や循環していても削除済みの行を再び集めない。
 UNIQUEの更新後検査も、一致行を全件配列化せず先頭の更新対象外行で打ち切る。
@@ -1770,7 +1770,7 @@ DDLはDBごとの`RootRuntime`で排他する。
 3. 索引keyspaceを後始末ジャーナル（`.drop-cleanup`）へ書く。
 4. 古い索引エントリのtombstoneを作る。
 5. 8192行・目安8MiBずつbackfillをコミットする。
-   走査は索引列と主キーだけを復号する（`RowDml.scanByPrimaryKeyMasked`）。
+   走査は索引列と主キーだけを復号する（`RowPrimary.scanByPrimaryKeyMasked`）。
 6. カタログへ索引定義を保存し、ジャーナルから索引keyspaceを外す。
 7. `DdlPending`を下ろして待機者を起こす。
 

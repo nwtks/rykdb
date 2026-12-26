@@ -1,6 +1,6 @@
 // ===========================================================================
 // OpsDistinct — DISTINCT。
-// 依存: Bytes / DbError / DbResult / ExtSort / KeyBuilder / MemoryBudget / Op / Spill / SpillRun / SqlValue / SqlValueCompare / ValueCodec
+// 依存: Bytes / DbError / DbResult / ExtSort / KeyBuilder / MemoryBudget / Op / SpillGroup / SpillRun / SqlValue / SqlValueCompare / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core
@@ -43,7 +43,8 @@ module internal OpsDistinct =
         =
         distinctWriteMarkers writer seen
         >>= fun () -> writer.Write(SpillPartition.partitionOfKey 0UL key, distinctFrame seq row)
-        >>= fun () -> Spill.fillPartitions writer (distinctEncode >> DbResult.toResult) distinctFrame (seq + 1L) rest
+        >>= fun () ->
+            SpillPartition.fillPartitions writer (distinctEncode >> DbResult.toResult) distinctFrame (seq + 1L) rest
 
     /// 書き込み失敗時に退避ライターを破棄する。
     let private distinctAbandon (writer: PartitionWriter) (e: DbError) =
@@ -107,7 +108,7 @@ module internal OpsDistinct =
 
     /// 退避パーティションをキーごとに畳み込む。
     let private distinctGroupExternal (budget: MemoryBudget) (stamp: string) (writer: PartitionWriter) =
-        Spill.groupPartitions
+        SpillGroup.groupPartitions
             budget
             stamp
             distinctKeyOfFrame
@@ -120,7 +121,7 @@ module internal OpsDistinct =
 
     /// 畳み込んだ退避行を連番順へ並べ、連番列を落とす。
     let private distinctSortFrames (budget: MemoryBudget) (rows: Op) =
-        ExtSort.sortRows budget () (fun () _ -> DbOk()) compareDistinctSeq rows
+        ExtSort.sortRowsWithLimit budget () (fun () _ -> DbOk()) compareDistinctSeq None rows
         |> Result.map (Op.map (fun f -> DbOk(distinctRowOfFrame f)))
 
     /// メモリ上限を超えた分をパーティションへ退避してグループ化する。

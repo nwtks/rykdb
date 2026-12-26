@@ -27,7 +27,7 @@ module internal InsertUnique =
     let private checkPrimaryKey (schema: TableSchema) (pkBytes: byte array) (txn: Transaction) (ctx: ExecContext) =
         let existsMask = Array.create schema.Columns.Length false
 
-        match RowDml.getByPrimaryKeyBytesWithTxnMask ctx.Store schema pkBytes existsMask ctx.Visible txn with
+        match RowPrimary.getByPrimaryKeyBytesWithTxnMask ctx.Store schema pkBytes existsMask ctx.Visible txn with
         | Ok(Some _) -> err (sprintf "PRIMARY KEY制約に違反: %s" schema.Name |> DbError.constraintViolation)
         | Ok None -> ret ()
         | Error e -> err e
@@ -57,7 +57,7 @@ module internal InsertUnique =
         =
         result {
             let! scan =
-                RowDml.scanByIndexPrefixWithSlots
+                RowIndex.scanByIndexPrefixWithSlots
                     ctx.Store
                     schema
                     idx
@@ -182,7 +182,7 @@ module internal InsertUnique =
         =
         result {
             do! TableSchema.validateRow schema row
-            let next = Transaction.put (RowDml.tableSpace schema) key row txn
+            let next = Transaction.put (RowAccess.tableSpace schema) key row txn
             return! DmlWriteGuards.applyAndCheckOf next accesses None (Some row)
         }
 

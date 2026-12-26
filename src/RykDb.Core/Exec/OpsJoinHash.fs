@@ -1,6 +1,6 @@
 // ===========================================================================
 // OpsJoinHash — ハッシュ結合（メモリ上のprobe/buildと公開入口）。
-// 依存: EvalPrepare / JoinKeyCodec / MemoryBudget / Op / OpsJoinHashSpill / Schema / Spill / SpillRun
+// 依存: EvalPrepare / JoinKeyCodec / MemoryBudget / Op / OpsJoinHashSpill / Schema / SpillSpool / SpillRun
 // ===========================================================================
 
 namespace RykDb.Core
@@ -293,10 +293,10 @@ module internal OpsJoinHash =
     let private probeHashOf (run: HashJoinRun) (rightRows: Row array) (lspool: RowSpool) (rspool: RowSpool) =
         match buildHashTable run.RightKey rightRows with
         | Ok table ->
-            Spill.forgetSpool run.Context.Budget.Scope rspool
-            Spill.deleteSpool rspool
+            SpillSpool.forgetSpool run.Context.Budget.Scope rspool
+            SpillSpool.deleteSpool rspool
 
-            match Spill.reopen run.Context.Budget.Scope lspool with
+            match SpillSpool.reopen run.Context.Budget.Scope lspool with
             | Ok l ->
                 let leftKeyMaybeNull =
                     if run.LeftKey.HasExpressions then
@@ -333,18 +333,18 @@ module internal OpsJoinHash =
         (lspool: RowSpool)
         (rspool: RowSpool)
         =
-        let rightCount = Spill.spoolCount rspool
+        let rightCount = SpillSpool.spoolCount rspool
 
         if rightCount = 0 then
             probeHashOf run [||] lspool rspool
         elif
             canSplit
             && rightCount > 1
-            && MemoryBudget.exceeded (run.Context.Budget.Work, Spill.spoolBytes rspool)
+            && MemoryBudget.exceeded (run.Context.Budget.Work, SpillSpool.spoolBytes rspool)
         then
             hashSplitBoth run salt depth lspool rspool
         else
-            match Spill.loadSpoolLimited run.Context.Budget.Work rspool with
+            match SpillSpool.loadSpoolLimited run.Context.Budget.Work rspool with
             | Ok(Some rightRows) -> probeHashOf run rightRows lspool rspool
             | Ok None when canSplit -> hashSplitBoth run salt depth lspool rspool
             | Ok None -> mergeFallbackOf run lspool rspool
@@ -373,7 +373,7 @@ module internal OpsJoinHash =
     /// INNER結合では左右どちらかが空の対を、LEFT結合では左が空の対を落とす。
     let private initialWorkOf (isLeft: bool) (lparts: RowSpool array) (rparts: RowSpool array) =
         Array.map2 (fun l r -> 0, 1UL, l, r) lparts rparts
-        |> Array.filter (fun (_, _, l, r) -> Spill.spoolCount l > 0 && (isLeft || Spill.spoolCount r > 0))
+        |> Array.filter (fun (_, _, l, r) -> SpillSpool.spoolCount l > 0 && (isLeft || SpillSpool.spoolCount r > 0))
         |> Array.toList
 
     /// 結合結果が尽きたら `cleanup` を呼ぶ（退避したファイルを確実に消す）。
@@ -391,17 +391,17 @@ module internal OpsJoinHash =
     let private cleanupSpoolsOf (run: HashJoinRun) =
         fun () ->
             for sp in run.Spools do
-                Spill.forgetSpool run.Context.Budget.Scope sp
-                Spill.deleteSpool sp
+                SpillSpool.forgetSpool run.Context.Budget.Scope sp
+                SpillSpool.deleteSpool sp
 
     /// ハッシュ結合の外部版。
-    /// 両側を結合キーで `Spill.Partitions` 本に分割し、
+    /// 両側を結合キーで `SpillPartition.Partitions` 本に分割し、
     /// 各パーティションの右をハッシュ表にして左をprobeする。
     /// 上限を超えるパーティションはsaltを変えて再分割し、
     /// 深さ上限でマージ結合へフォールバックする。
     /// <remarks>
     /// 出力順はパーティション順（ORDER BYが無い限りSQLは順序を保証しない）。
-    /// 一時ファイルは `Spill.registerSpool` で `ScanScope` に登録する。
+    /// 一時ファイルは `SpillSpool.registerSpool` で `ScanScope` に登録する。
     /// `joinWork` は明示スタックで1パーティションずつ処理する。
     /// </remarks>
     let private hashJoinPartitioned (run: HashJoinRun) =
@@ -415,9 +415,9 @@ module internal OpsJoinHash =
 
     /// 退避した右行を外部ハッシュ結合で処理する。
     let private probeSpilledRightOf (run: HashJoinRun) (spool: RowSpool) =
-        Spill.forgetSpool run.Context.Budget.Scope spool
+        SpillSpool.forgetSpool run.Context.Budget.Scope spool
 
-        Spill.reopen run.Context.Budget.Scope spool
+        SpillSpool.reopen run.Context.Budget.Scope spool
         >>= fun rightRows ->
             hashJoinPartitioned
                 { run with
@@ -438,7 +438,7 @@ module internal OpsJoinHash =
                     Stamp = System.Guid.NewGuid().ToString "N"
                 }
 
-            Spill.spool ctx.Budget ctx.Right
+            SpillSpool.spool ctx.Budget ctx.Right
             >>= function
                 | RowSpool.Memory rightRows -> probeMemoryRightOf run rightRows
                 | spool -> probeSpilledRightOf run spool
@@ -528,14 +528,14 @@ module internal OpsJoinHash =
             let rightKey =
                 JoinKeyCodec.keyPlanOf ctx.RightSchema ctx.RightKeys ctx.RightExprs ctx.FloatKeys
 
-            Spill.spool ctx.Budget ctx.Left
+            SpillSpool.spool ctx.Budget ctx.Left
             >>= function
                 | RowSpool.Memory leftRows ->
                     buildHashTable leftKey leftRows
                     >>= fun table -> ret (joinProbeBuildLeft ctx rightKey table)
                 | spool ->
-                    Spill.forgetSpool ctx.Budget.Scope spool
+                    SpillSpool.forgetSpool ctx.Budget.Scope spool
 
-                    Spill.reopen ctx.Budget.Scope spool
+                    SpillSpool.reopen ctx.Budget.Scope spool
                     >>= fun leftRows -> innerJoinHash { ctx with Left = leftRows }
         | Error e -> err e

@@ -1,5 +1,5 @@
 // ===========================================================================
-// RowDmlAccess — 索引アクセス（IndexAccess・列マスク・復号）。
+// RowAccess — 索引アクセス（IndexAccess・列マスク・復号）。
 // 依存: Bytes / DbError / KeyBuilder / Op / SqlValue / SstEntry / SstScan / TableSchema
 // ===========================================================================
 
@@ -13,7 +13,7 @@ type internal IndexAccess =
         Primary: int list
     }
 
-module internal RowDmlAccess =
+module internal RowAccess =
     /// テーブルの物理keyspace名（RENAME後も変わらない）。
     let tableSpace (schema: TableSchema) = schema.Storage
 

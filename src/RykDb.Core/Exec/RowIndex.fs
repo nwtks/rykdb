@@ -1,11 +1,11 @@
 // ===========================================================================
-// RowDmlIndex — 索引を使った読み取り（prefix・範囲・降順）。
-// 依存: Bytes / Cursor / DbError / KeyBuilder / Op / OrderPreserving / RowDmlAccess / RowStore / SqlValue / SstEntry / SstScan / Transaction
+// RowIndex — 索引を使った読み取り（prefix・範囲・降順）。
+// 依存: Bytes / Cursor / DbError / KeyBuilder / Op / OrderPreserving / RowAccess / RowStore / SqlValue / SstEntry / SstScan / Transaction
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal RowDmlIndex =
+module internal RowIndex =
     /// 等値prefix内のキーかを判定する関数を作る。
     let private inEqualityPrefixOf (prefix: byte array) =
         let upper = KeyBuilder.equalityPrefixUpper prefix
@@ -209,13 +209,13 @@ module internal RowDmlIndex =
         (slots: (byte array * Row option) list)
         =
         result {
-            let! positions = RowDmlAccess.indexAndPrimaryIndices schema index
+            let! positions = RowAccess.indexAndPrimaryIndices schema index
 
             let! scan =
                 RowStoreScan.scanAtRawMasked
-                    (RowDmlAccess.indexSpace index)
+                    (RowAccess.indexSpace index)
                     startBytes
-                    (RowDmlAccess.storeLimitFor limit slots)
+                    (RowAccess.storeLimitFor limit slots)
                     [||]
                     visible
                     scope
@@ -264,7 +264,7 @@ module internal RowDmlIndex =
 
             Transaction.recordReadRange
                 {
-                    Keyspace = RowDmlAccess.indexSpace index
+                    Keyspace = RowAccess.indexSpace index
                     Lower = KeyBound.Inclusive prefix
                     Upper = KeyBound.Exclusive(KeyBuilder.equalityPrefixUpper prefix)
                 }
@@ -280,12 +280,12 @@ module internal RowDmlIndex =
                     mask
                     visible
                     scope
-                    (Transaction.slotsOf (RowDmlAccess.indexSpace index) txn)
+                    (Transaction.slotsOf (RowAccess.indexSpace index) txn)
         }
 
     /// 索引キーが範囲内か。
     let private inIndexRange (lowerBytes: byte array) (upperBytes: byte array option) (key: byte array) =
-        RowDmlAccess.inKeyRange lowerBytes upperBytes key
+        RowAccess.inKeyRange lowerBytes upperBytes key
         || match upperBytes with
            | Some hb -> KeyBuilder.startsWithPrefix key hb
            | None -> false
@@ -305,7 +305,7 @@ module internal RowDmlIndex =
         (upperBytes: byte array option)
         (txn: Transaction)
         =
-        slotsInIndexRangeOf lowerBytes upperBytes (Transaction.slotsOf (RowDmlAccess.indexSpace index) txn)
+        slotsInIndexRangeOf lowerBytes upperBytes (Transaction.slotsOf (RowAccess.indexSpace index) txn)
 
     /// 索引の値が範囲 [lower, upper] に入る行を引く（txnの書き込みを含む）。
     /// 返り値は遅延の `Op`。
@@ -327,7 +327,7 @@ module internal RowDmlIndex =
 
             Transaction.recordReadRange
                 {
-                    Keyspace = RowDmlAccess.indexSpace index
+                    Keyspace = RowAccess.indexSpace index
                     Lower = KeyBound.Inclusive lowerBytes
                     Upper =
                         upperBytes
@@ -365,18 +365,10 @@ module internal RowDmlIndex =
         (scope: ScanScope option)
         =
         result {
-            let! positions = RowDmlAccess.indexAndPrimaryIndices schema index
+            let! positions = RowAccess.indexAndPrimaryIndices schema index
 
             let! scan =
-                RowStoreScan.scanAtRawMaskedDesc
-                    (RowDmlAccess.indexSpace index)
-                    lower
-                    upper
-                    limit
-                    [||]
-                    visible
-                    scope
-                    store
+                RowStoreScan.scanAtRawMaskedDesc (RowAccess.indexSpace index) lower upper limit [||] visible scope store
 
             return indexRowsOf schema positions mask (fun _ -> true) [] scan limit
         }
@@ -395,9 +387,9 @@ module internal RowDmlIndex =
         (slots: (byte array * Row option) list)
         =
         result {
-            let! positions = RowDmlAccess.indexAndPrimaryIndices schema index
+            let! positions = RowAccess.indexAndPrimaryIndices schema index
             let rowOf = indexRowDecoder schema positions mask
-            let! lowerLogical, upperExclusive = RowDmlAccess.descBoundsOf lower upper
+            let! lowerLogical, upperExclusive = RowAccess.descBoundsOf lower upper
 
             let! slotRows =
                 slots
@@ -408,10 +400,10 @@ module internal RowDmlIndex =
                 |> all
 
             let! scan =
-                RowStoreScan.scanAtRawMaskedDesc (RowDmlAccess.indexSpace index) lower upper 0 [||] visible scope store
+                RowStoreScan.scanAtRawMaskedDesc (RowAccess.indexSpace index) lower upper 0 [||] visible scope store
 
             return
-                RowDmlAccess.mergeDescSlotsOp
+                RowAccess.mergeDescSlotsOp
                     lowerLogical
                     upperExclusive
                     limit
@@ -437,11 +429,11 @@ module internal RowDmlIndex =
         (txn: Transaction)
         =
         result {
-            let! lowerLogical, upperExclusive = RowDmlAccess.descBoundsOf lower upper
+            let! lowerLogical, upperExclusive = RowAccess.descBoundsOf lower upper
 
             Transaction.recordReadRange
                 {
-                    Keyspace = RowDmlAccess.indexSpace index
+                    Keyspace = RowAccess.indexSpace index
                     Lower =
                         lowerLogical
                         |> Option.map KeyBound.Inclusive
@@ -453,7 +445,7 @@ module internal RowDmlIndex =
                 }
                 txn
 
-            let slots = Transaction.slotsOf (RowDmlAccess.indexSpace index) txn
+            let slots = Transaction.slotsOf (RowAccess.indexSpace index) txn
 
             if List.isEmpty slots then
                 return! indexDescPlainOf store schema index lower upper limit mask visible scope

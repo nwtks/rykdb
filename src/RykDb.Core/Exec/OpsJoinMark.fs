@@ -1,6 +1,6 @@
 // ===========================================================================
 // OpsJoinMark — マーク結合（真偽値として使うEXISTS / IN）。
-// 依存: Eval / EvalPrepare / Expr / JoinKeyCodec / Op / OpsJoinSemiAnti / Schema / Spill / SqlValue
+// 依存: Eval / EvalPrepare / Expr / JoinKeyCodec / Op / OpsJoinSemiAnti / Schema / SpillSpool / SqlValue
 // 例外: マーク結合の状態機械は1ファイルに残す（<=800行）。
 // ===========================================================================
 
@@ -181,11 +181,12 @@ module internal OpsJoinMark =
 
     /// 退避spoolを忘れて削除する。
     let private markBlockForgetSpoolOf (budget: MemoryBudget) (spool: RowSpool) =
-        Spill.forgetSpool budget.Scope spool
-        Spill.deleteSpool spool
+        SpillSpool.forgetSpool budget.Scope spool
+        SpillSpool.deleteSpool spool
 
     /// 退避spoolを作業スコープで開き直す。
-    let private markBlockReopenRowsOf (budget: MemoryBudget) (spool: RowSpool) = Spill.reopenKeep budget.Scope spool
+    let private markBlockReopenRowsOf (budget: MemoryBudget) (spool: RowSpool) =
+        SpillSpool.reopenKeep budget.Scope spool
 
     /// 右行1つ分、左ブロックのフラグを立てる（退避版）。
     [<TailCall>]
@@ -355,7 +356,7 @@ module internal OpsJoinMark =
         match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema exprs with
         | Error e -> err e
         | Ok() ->
-            Spill.spool ctx.Budget ctx.Right
+            SpillSpool.spool ctx.Budget ctx.Right
             >>= function
                 | RowSpool.Memory rightRows -> markNestedMemory ctx rightRows
                 | spool -> markNestedSpilled ctx spool
@@ -489,7 +490,7 @@ module internal OpsJoinMark =
         match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema exprs with
         | Error e -> err e
         | Ok() ->
-            Spill.spool ctx.Budget ctx.Right
+            SpillSpool.spool ctx.Budget ctx.Right
             >>= function
                 | RowSpool.Memory rightRows -> markHashMemory ctx rightRows
                 | spool -> markHashSpilled ctx spool
@@ -608,7 +609,7 @@ module internal OpsJoinMark =
         match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.WhereOn; ctx.KeyOn; ctx.NullKey ] with
         | Error e -> err e
         | Ok() ->
-            Spill.spool ctx.Budget ctx.Right
+            SpillSpool.spool ctx.Budget ctx.Right
             >>= function
                 | RowSpool.Memory rightRows -> markKeyedMemory ctx rightRows
                 | spool -> markKeyedSpilled ctx spool

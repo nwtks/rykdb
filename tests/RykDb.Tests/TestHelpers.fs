@@ -154,7 +154,7 @@ let withDir (tag: string) (f: string -> unit) =
                 ()
 
 /// スピルを強制する小さな作業領域（一時ファイルもこのディレクトリへ）。
-/// OpsAggregateTests / AggregateStateTests / OpsDistinctTests / OpsJoin系 / OpsJoinHashSpillTests / SpillTestsで共有する。
+/// OpsAggregateTests / AggregateStateTests / OpsDistinctTests / OpsJoin系 / OpsJoinHashSpillTests / SpillSpoolTests / SpillGroupTestsで共有する。
 let tightBudget (dir: string) (bytes: int64) =
     { MemoryBudget.Default with
         Work = bytes
@@ -625,7 +625,7 @@ let peopleSchema: TableSchema =
 
 /// 索引なしのpeopleスキーマ（DML経路のテスト用）。
 /// `peopleSchema` は索引付きでNOT NULL検証が付くため、索引を触らない
-/// ExecContext / DmlOpsのテストではこちらを使う。
+/// ExecContext / DMLのテストではこちらを使う。
 let plainPeopleSchema: TableSchema =
     {
         Name = "people"

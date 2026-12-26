@@ -1,6 +1,6 @@
 // ===========================================================================
 // OpsJoinMerge — マージ結合。
-// 依存: DbError / EvalPrepare / JoinKeyCodec / MemoryBudget / Op / Schema / Spill / SpillRun / SqlValueCompare / ValueCodec
+// 依存: DbError / EvalPrepare / JoinKeyCodec / MemoryBudget / Op / Schema / SpillSpool / SpillRun / SqlValueCompare / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core
@@ -164,7 +164,7 @@ module internal OpsJoinMerge =
 
     /// 退避spoolを走査台帳へ登録する。
     let private registerSpoolOf (run: MergeJoinRun) (spool: RowSpool) =
-        Spill.registerSpool run.Context.Budget.Scope spool
+        SpillSpool.registerSpool run.Context.Budget.Scope spool
         ret spool
 
     /// 等値キーの行をまとめて取り出す（入力はキー昇順）。
@@ -267,10 +267,10 @@ module internal OpsJoinMerge =
 
     /// 両側のspoolを台帳から外して削除する。
     let private forgetSpoolsOf (run: MergeJoinRun) (lspool: RowSpool) (rspool: RowSpool) =
-        Spill.forgetSpool run.Context.Budget.Scope lspool
-        Spill.deleteSpool lspool
-        Spill.forgetSpool run.Context.Budget.Scope rspool
-        Spill.deleteSpool rspool
+        SpillSpool.forgetSpool run.Context.Budget.Scope lspool
+        SpillSpool.deleteSpool lspool
+        SpillSpool.forgetSpool run.Context.Budget.Scope rspool
+        SpillSpool.deleteSpool rspool
 
     /// マージ結合のメインループ。
     let rec private mergeJoinLoop (run: MergeJoinRun) (lside: MergeSide) (rside: MergeSide) =
@@ -311,7 +311,7 @@ module internal OpsJoinMerge =
         =
         match lspool, rspool with
         | RowSpool.Memory leftRows, RowSpool.Disk _ ->
-            match Spill.reopenKeep run.Context.Budget.Scope rspool with
+            match SpillSpool.reopenKeep run.Context.Budget.Scope rspool with
             | Error e -> errorOpOf e
             | Ok rrows ->
                 let matched =
@@ -322,7 +322,7 @@ module internal OpsJoinMerge =
 
                 mergeJoinRightOuter run leftRows matched lnext rnext lspool rspool rrows
         | _ ->
-            match Spill.reopenKeep run.Context.Budget.Scope lspool with
+            match SpillSpool.reopenKeep run.Context.Budget.Scope lspool with
             | Error e -> errorOpOf e
             | Ok lrows -> mergeJoinNextLeft run lspool rspool lnext rnext lrows
 
@@ -423,7 +423,7 @@ module internal OpsJoinMerge =
                 forgetSpoolsOf run lspool rspool
                 Op.next (mergeJoinLoop run lnext rnext)
             | OpStep.OpRow(lrow, lrest) ->
-                match Spill.reopenKeep run.Context.Budget.Scope rspool with
+                match SpillSpool.reopenKeep run.Context.Budget.Scope rspool with
                 | Error e -> OpStep.OpError e
                 | Ok rrows -> Op.next (mergeJoinNextRight run lspool rspool lnext rnext lrow lrest rrows false))
 

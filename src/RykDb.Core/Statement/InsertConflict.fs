@@ -12,7 +12,7 @@ module internal InsertConflict =
     /// INSERTの索引アクセス・FK検査・UNIQUEガードを準備する。
     let private prepareInsert (schema: TableSchema) (ctx: ExecContext) =
         result {
-            let! accesses = RowDml.prepareIndexAccess schema
+            let! accesses = RowAccess.prepareIndexAccess schema
             let! checks = ForeignKey.prepareChildChecks ctx.Catalog schema
             return accesses, checks, uniqueGuardOf accesses ctx
         }
@@ -101,7 +101,7 @@ module internal InsertConflict =
         =
         result {
             let! scan =
-                RowDml.scanByIndexPrefixWithTxnMask
+                RowIndex.scanByIndexPrefixWithTxnMask
                     ctx.Store
                     schema
                     idx
@@ -263,7 +263,7 @@ module internal InsertConflict =
                 do! DmlWriteGuards.checkConstraints checksExprs targetSchema newRow
                 do! checkConflictUpdateUnique ctx schema accesses newRow txn
                 let! key = RowKey.primary schema newRow
-                let afterMain = Transaction.put (RowDml.tableSpace schema) key newRow txn
+                let afterMain = Transaction.put (RowAccess.tableSpace schema) key newRow txn
 
                 let! afterIdx =
                     DmlWriteGuards.applyAndCheckOf afterMain accesses (Some existing) (Some newRow)
@@ -307,7 +307,7 @@ module internal InsertConflict =
             let fullMask = Array.create schema.Columns.Length true
 
             let! existingPk =
-                match RowDml.getByPrimaryKeyBytesWithTxnMask ctx.Store schema pkBytes fullMask ctx.Visible txn with
+                match RowPrimary.getByPrimaryKeyBytesWithTxnMask ctx.Store schema pkBytes fullMask ctx.Visible txn with
                 | Ok v -> ret v
                 | Error e -> err e
 

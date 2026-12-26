@@ -1,6 +1,6 @@
 // ===========================================================================
 // EngineDml — INSERT / UPDATE / DELETE / RETURNING の実行とDDL補助。
-// 依存: DbError / DmlCandidateScan / DmlOpsDelete / DmlOpsInsert / DmlOpsUpdate / EngineSelect / Eval / EvalPrepare / ExecContext / ExecState / Expr / KeyBuilder / Op / Plan / RowDml / Schema / StatementResult / TableSchema
+// 依存: DbError / DmlCandidateScan / DmlDelete / DmlOpsInsert / DmlUpdate / EngineSelect / Eval / EvalPrepare / ExecContext / ExecState / Expr / KeyBuilder / Op / Plan / RowDml / Schema / StatementResult / TableSchema
 // ===========================================================================
 
 namespace RykDb.Core
@@ -43,7 +43,7 @@ module internal EngineDml =
         =
         result {
             let! sourceColumns, op = Plan.runSelect sel ctx
-            return! DmlOpsInsert.insertSelectWithConflict schema columns conflict sourceColumns.Length op ctx
+            return! InsertConflict.insertSelectWithConflict schema columns conflict sourceColumns.Length op ctx
         }
 
     /// INSERTを実行する。
@@ -57,7 +57,7 @@ module internal EngineDml =
                 | InsertSource.Values rows ->
                     result {
                         let! resolved = resolveInsertValues rows ctx
-                        return! DmlOpsInsert.insertWithConflict schema stmt.Columns conflict resolved ctx
+                        return! InsertConflict.insertWithConflict schema stmt.Columns conflict resolved ctx
                     }
                 | InsertSource.Select sel -> insertSelectRows schema stmt.Columns conflict sel ctx
         }
@@ -76,7 +76,7 @@ module internal EngineDml =
             let! whereE, evalWhere, qualifiedWhere, scan =
                 DmlCandidateScan.prepare schema target stmt.Where ctx
 
-            return! DmlOpsUpdate.updateWith schema assignments whereE evalWhere qualifiedWhere ctx scan
+            return! DmlUpdate.updateWith schema assignments whereE evalWhere qualifiedWhere ctx scan
         }
 
     /// DELETEを実行する。
@@ -88,7 +88,7 @@ module internal EngineDml =
             let! whereE, evalWhere, qualifiedWhere, scan =
                 DmlCandidateScan.prepare schema target stmt.Where ctx
 
-            return! DmlOpsDelete.deleteWith schema whereE evalWhere qualifiedWhere ctx scan
+            return! DmlDelete.deleteWith schema whereE evalWhere qualifiedWhere ctx scan
         }
 
     /// DMLの共通部分: 文脈を作り、変更をpending transactionに畳んで影響行数を返す。
@@ -115,7 +115,7 @@ module internal EngineDml =
 
             let! rows =
                 match
-                    RowDml.scanByPrimaryKeyWithTxnMask
+                    RowPrimary.scanByPrimaryKeyWithTxnMask
                         ctx.Store
                         schema
                         -1

@@ -1,11 +1,11 @@
 // ===========================================================================
-// DmlOpsUpdate — UPDATEの実装。
+// DmlUpdate — UPDATEの実装。
 // 依存: Catalog / DbError / DbResult / DmlWriteGuards / Eval / EvalPrepare / ForeignKey / KeyBuilder / Op / RowDml / RowKey / Schema / SqlName / SqlValue / TableSchema / Transaction
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal DmlOpsUpdate =
+module internal DmlUpdate =
     /// 代入列の重複を検査する。
     let private checkDuplicateTargets (assignments: (string * Expr) list) =
         match assignments |> List.map fst |> SqlName.duplicate with
@@ -279,7 +279,7 @@ module internal DmlOpsUpdate =
         =
         result {
             let! scan =
-                RowDml.scanByIndexPrefixWithSlots
+                RowIndex.scanByIndexPrefixWithSlots
                     ctx.Store
                     schema
                     idx
@@ -381,7 +381,7 @@ module internal DmlOpsUpdate =
             do! TableSchema.validateRow schema newRow
             do! ensureSamePrimaryKey schema oldRow newRow
             let! key = RowKey.primary schema newRow
-            let afterMain = Transaction.put (RowDml.tableSpace schema) key newRow txn
+            let afterMain = Transaction.put (RowAccess.tableSpace schema) key newRow txn
             return! DmlWriteGuards.applyAndCheckOf afterMain accesses (Some oldRow) (Some newRow)
         }
 
@@ -426,7 +426,7 @@ module internal DmlOpsUpdate =
         =
         result {
             do! validateUniqueUpdates schema uniqueSlots targets updates ctx
-            let! accesses = RowDml.prepareIndexAccess schema
+            let! accesses = RowAccess.prepareIndexAccess schema
             let! checks = ForeignKey.prepareChildChecks ctx.Catalog schema
             let! txn2 = applyUpdates schema accesses checks updates ctx.Txn ctx
             return txn2

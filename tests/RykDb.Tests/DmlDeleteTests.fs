@@ -1,8 +1,8 @@
 // ===========================================================================
-// DmlOpsDelete.fs（DELETE文の行書き込み）
+// DmlDelete.fs（DELETE文の行書き込み）
 // ===========================================================================
 
-module RykDb.DmlOpsDeleteTests
+module RykDb.DmlDeleteTests
 
 open Xunit
 open RykDb.Core
@@ -27,7 +27,7 @@ let private seedPeople (store: RowStore) (mgr: TransactionManager) =
 
     let txn, _ =
         ok (
-            DmlOpsInsert.insertWithConflict
+            InsertConflict.insertWithConflict
                 plainPeopleSchema
                 None
                 None
@@ -52,14 +52,14 @@ let private col (name: string) =
     Expr.Column { Qualifier = None; Name = name }
 
 let private delete (ctx: ExecContext) (schema: TableSchema) (where: Expr option) =
-    DmlOpsDelete.deleteWith schema where where None ctx (fun mask ->
-        RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn)
+    DmlDelete.deleteWith schema where where None ctx (fun mask ->
+        RowPrimary.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn)
 
 let private scanByPrimaryKey (store: RowStore) (schema: TableSchema) (limit: int) (visible: uint64 option) =
-    RowDml.scanByPrimaryKeyMasked store schema limit (Array.create schema.Columns.Length true) visible
+    RowPrimary.scanByPrimaryKeyMasked store schema limit (Array.create schema.Columns.Length true) visible
 
 [<Fact>]
-let ``DmlOpsDelete.deleteWith: DELETEはWHEREに合う行を消す`` () =
+let ``DmlDelete.deleteWith: DELETEはWHEREに合う行を消す`` () =
     withStore "del" (fun store ->
 
         // seedのTransactionManagerを引き継ぐ
@@ -84,7 +84,7 @@ let ``DmlOpsDelete.deleteWith: DELETEはWHEREに合う行を消す`` () =
         Assert.Equal("bob", asText rows.[0].[1]))
 
 [<Fact>]
-let ``DmlOpsDelete.deleteWith: DELETE対象がtransaction上限を超えるとCapacityError`` () =
+let ``DmlDelete.deleteWith: DELETE対象がtransaction上限を超えるとCapacityError`` () =
     withStore "del-limit" (fun store ->
         let mgr = seedPeople store (TransactionManager.create ())
 

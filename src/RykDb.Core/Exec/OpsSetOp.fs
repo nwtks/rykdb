@@ -31,7 +31,7 @@ module internal OpsSetOp =
 
     /// キー列つきの行を符号化キー順に整列する。
     let private sortKeyedRows (budget: MemoryBudget) (src: Op) =
-        ExtSort.sortRows budget () (fun () _ -> DbOk()) compareKeyed (Op.map addKey src)
+        ExtSort.sortRowsWithLimit budget () (fun () _ -> DbOk()) compareKeyed None (Op.map addKey src)
 
     /// キー列（末尾のBLOB）を取り出す。
     let private keyOf (row: Row) =

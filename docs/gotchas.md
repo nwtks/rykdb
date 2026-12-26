@@ -317,8 +317,8 @@ INLを右が派生テーブルのときに選ぶと実行できなかった。
 右パーティションが作業メモリに収まるかを知るためにspoolすると、収まらない場合に作ったrunを捨てて再分割するため、右全体の読み書きが余分に発生する。
 
 - `Op.toArrayLimited -1 budget.Work`で直接読み込み、容量超過を表す`CapacityError`で判断する。
-- 既に退避済みなら`Spill.spoolBytes`（書き出し時に記録した管理メモリ概算）で、読み切る前に再分割を決める。
-- `Spill.spool`の戻り値で判定しない（収まる場合も収まらない場合もrunを作る）。
+- 既に退避済みなら`SpillSpool.spoolBytes`（書き出し時に記録した管理メモリ概算）で、読み切る前に再分割を決める。
+- `SpillSpool.spool`の戻り値で判定しない（収まる場合も収まらない場合もrunを作る）。
 
 ### 3.36 結合グループの退避でメモリ側を外側にするとO(左行数 × 右行数)のI/Oになる
 
@@ -355,11 +355,11 @@ Memory分岐も同じsaltで16本へ分ける。
 
 ### 3.40 UNIQUE検査で行ごとにtxnスロットを並べ替えると一括INSERTがO(n² log n)になる
 
-`RowDml.scanByIndexPrefixWithTxnMask`が行ごとに`Transaction.slotsOf`を呼ぶと、`Map.toList`と`Bytes.compare`による再ソートが行数分走り、一括INSERTがO(n² log n)になる。
+`RowIndex.scanByIndexPrefixWithTxnMask`が行ごとに`Transaction.slotsOf`を呼ぶと、`Map.toList`と`Bytes.compare`による再ソートが行数分走り、一括INSERTがO(n² log n)になる。
 
 - 文の開始時に`DmlWriteGuards.UniqueGuard`を作り、`BaseSlots`を1回だけ変換する。
 - 文内で確定したキーは不変Mapの`Added`へ積み、後続行はそこを先に見る。
-- ストア走査は`RowDml.scanByIndexPrefixWithSlots`に`BaseSlots`を渡す。
+- ストア走査は`RowIndex.scanByIndexPrefixWithSlots`に`BaseSlots`を渡す。
 - UPDATEのUNIQUE検査も`DmlWriteGuards.baseSlotsOf`で文開始時のスロットを1回だけ作り、変更行ごとの`Transaction.slotsOf`を避ける。索引列を代入しないUPDATEでは作らない。
 - 主キーの重複は`UniqueGuard`ではなく、同じ文の先行行を含む累積`Transaction`で検査する（`checkUnique`が`txn`を受け取る。ガードはUNIQUE索引だけを追跡する）。
 
@@ -837,11 +837,11 @@ SQL等値の全表現をキーにする。
 
 上限判定で開いたrunを容量超過時に捨てると、後で読む経路がハンドルを失った。
 
-`Spill.loadSpoolLimited`で同期読みし、超過しても`closeSource`する。
+`SpillSpool.loadSpoolLimited`で同期読みし、超過しても`closeSource`する。
 
-### 7.14 `Spill.spool`を`reopen`で読む経路で元の登録を残すとrunが二重に追跡される
+### 7.14 `SpillSpool.spool`を`reopen`で読む経路で元の登録を残すとrunが二重に追跡される
 
-`Spill.spool`を`reopen`で読む経路で元の登録を残すと、runが二重に追跡された。
+`SpillSpool.spool`を`reopen`で読む経路で元の登録を残すと、runが二重に追跡された。
 
 `forgetSpool`で外す。
 

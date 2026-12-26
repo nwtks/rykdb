@@ -65,7 +65,7 @@ let private ctxOf (store: RowStore) (txn: Transaction) =
 
 /// 主キー走査（DMLの候補行を開く）。
 let private scanPrimary (ctx: ExecContext) (schema: TableSchema) (mask: Mask) =
-    RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
+    RowPrimary.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
 
 /// 行の主キーが一致するWHERE式（複合主キーはANDで連結）。
 let private pkWhere (schema: TableSchema) (row: Row) =
@@ -84,7 +84,7 @@ let private pkWhere (schema: TableSchema) (row: Row) =
 
 /// 1行をtransactionに積む（まだDBには入らない）。
 let private insertRow (store: RowStore) (schema: TableSchema) (txn: Transaction) (row: Row) =
-    DmlOpsInsert.insertWithConflict schema None None [ rowExprs row ] (ctxOf store txn)
+    InsertConflict.insertWithConflict schema None None [ rowExprs row ] (ctxOf store txn)
     |> Result.map fst
 
 /// 旧行と新行の差をUPDATE文として適用する。
@@ -98,7 +98,7 @@ let private updateRow (store: RowStore) (schema: TableSchema) (txn: Transaction)
     let where = Some(pkWhere schema oldRow)
     let ctx = ctxOf store txn
 
-    DmlOpsUpdate.updateWith schema assignments where where None ctx (scanPrimary ctx schema)
+    DmlUpdate.updateWith schema assignments where where None ctx (scanPrimary ctx schema)
     |> Result.map fst
 
 /// 旧行の主キーをWHEREにして削除する。
@@ -106,7 +106,7 @@ let private deleteRow (store: RowStore) (schema: TableSchema) (txn: Transaction)
     let where = Some(pkWhere schema oldRow)
     let ctx = ctxOf store txn
 
-    DmlOpsDelete.deleteWith schema where where None ctx (scanPrimary ctx schema)
+    DmlDelete.deleteWith schema where where None ctx (scanPrimary ctx schema)
     |> Result.map fst
 
 /// transactionのバッファをDBに流し込む。
@@ -167,7 +167,7 @@ let ``RowDml.scanByPrimaryKeyRange: 上限を超える行と範囲外の書き�
             insertRow store usersWithEmailIndex txn1 (rowOf 6 "u6@example.com" 6) |> ok
 
         let rows =
-            RowDml.scanByPrimaryKeyRangeWithTxnMask
+            RowPrimary.scanByPrimaryKeyRangeWithTxnMask
                 store
                 usersWithEmailIndex
                 [| SqlValue.Int 2L |]
@@ -199,7 +199,7 @@ let ``RowDml.scanByIndexPrefix: 索引キーから索引列と主キーを復元
         commitInto store 1UL txn
 
         let rows =
-            RowDml.scanByIndexPrefixWithTxnMask
+            RowIndex.scanByIndexPrefixWithTxnMask
                 store
                 usersWithEmailIndex
                 emailIndex
@@ -227,7 +227,7 @@ let ``RowDml.scanByIndexPrefix: マスクした列はUnloadedになる`` () =
         commitInto store 1UL txn
 
         let rows =
-            RowDml.scanByIndexPrefixWithTxnMask
+            RowIndex.scanByIndexPrefixWithTxnMask
                 store
                 usersWithEmailIndex
                 emailIndex
@@ -254,7 +254,7 @@ let ``RowDml.scanByIndexPrefix: transactionの索引書き込みもキーでover
         let txn = insertRow store usersWithEmailIndex txn (rowOf 1 "a@example.com" 10) |> ok
 
         let rows =
-            RowDml.scanByIndexPrefixWithTxnMask
+            RowIndex.scanByIndexPrefixWithTxnMask
                 store
                 usersWithEmailIndex
                 emailIndex
@@ -290,7 +290,7 @@ let ``RowDml.scanByIndexPrefix: storeのキーより前の書き込みを先に�
             insertRow store usersWithAgeIndex txn1 (rowOf 1 "u1@example.com" 15) |> ok
 
         let rows =
-            RowDml.scanByIndexPrefixWithTxnMask
+            RowIndex.scanByIndexPrefixWithTxnMask
                 store
                 usersWithAgeIndex
                 ageIndex
@@ -356,7 +356,7 @@ let ``RowDml.scanByIndexPrefix: 索引キーの復号に失敗しても走査を
 
         let scan =
             ok (
-                RowDml.scanByIndexPrefixWithSlots
+                RowIndex.scanByIndexPrefixWithSlots
                     store
                     usersWithEmailIndex
                     index
@@ -404,7 +404,7 @@ let ``RowDml.scanByIndexRange: transactionの索引書き込みをstoreのキー
             insertRow store usersWithAgeIndex txn1 (rowOf 4 "u4@example.com" 15) |> ok
 
         let rows =
-            RowDml.scanByIndexRangeWithTxnMask
+            RowIndex.scanByIndexRangeWithTxnMask
                 store
                 usersWithAgeIndex
                 ageIndex
@@ -453,7 +453,7 @@ let ``RowDml.scanByIndexRange: 削除した行の索引エントリを残さず�
             insertRow store usersWithAgeIndex txn2 (rowOf 4 "u4@example.com" 25) |> ok
 
         let rows =
-            RowDml.scanByIndexRangeWithTxnMask
+            RowIndex.scanByIndexRangeWithTxnMask
                 store
                 usersWithAgeIndex
                 ageIndex
@@ -510,7 +510,7 @@ let ``RowDml.scanByPrimaryKeyDesc: transactionの更新・削除・挿入をキ�
         let txn1 = Transaction.remove usersWithEmailIndex.Storage (intKey 9) txn1
 
         let desc lower upper limit =
-            RowDml.scanByPrimaryKeyDescWithTxnMask
+            RowPrimary.scanByPrimaryKeyDescWithTxnMask
                 store
                 usersWithEmailIndex
                 lower
@@ -549,7 +549,7 @@ let ``RowDml.scanByPrimaryKeyDesc: storeが空でもtransactionの書き込み�
         let txn = Transaction.remove usersWithEmailIndex.Storage (intKey 2) txn
 
         let rows =
-            RowDml.scanByPrimaryKeyDescWithTxnMask
+            RowPrimary.scanByPrimaryKeyDescWithTxnMask
                 store
                 usersWithEmailIndex
                 None
@@ -598,7 +598,7 @@ let ``RowDml.scanByIndexDesc: transactionの索引書き込みもキー降順で
             insertRow store usersWithAgeIndex txn1 (rowOf 5 "u5@example.com" 20) |> ok
 
         let desc lower upper limit =
-            RowDml.scanByIndexDescWithTxnMask
+            RowIndex.scanByIndexDescWithTxnMask
                 store
                 usersWithAgeIndex
                 ageIndex

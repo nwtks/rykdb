@@ -1,6 +1,6 @@
 // ===========================================================================
 // ValueSet — `x [NOT] IN (SELECT ...)` の値集合（メモリ / 退避ファイルの保持と構築）。
-// 依存: BloomFilter / ExtSort / MemoryBudget / Op / Spill / SpillRun / SqlValue / SqlValueCompare / TruthValue / ValueCodec / ValueKey / ValueSetSearch / ValueSetStorage / Writer
+// 依存: BloomFilter / ExtSort / MemoryBudget / Op / SpillSpool / SpillRun / SqlValue / SqlValueCompare / TruthValue / ValueCodec / ValueKey / ValueSetSearch / ValueSetStorage / Writer
 //
 // 上限内はソート済み配列を二分探索する。
 // 超えたら符号化値を一時ファイルへ書き出し、ブロックごとの先頭値（疎な索引）で
@@ -259,16 +259,17 @@ module internal ValueSet =
         | Ok sink -> writeIndexedToSink budget path sink bloom initialHasNull sorted
 
     /// spoolを忘れる（成功時も失敗時も共通）。
-    let private forgetSpoolOf (budget: MemoryBudget) (spool: RowSpool) = Spill.forgetSpool budget.Scope spool
+    let private forgetSpoolOf (budget: MemoryBudget) (spool: RowSpool) =
+        SpillSpool.forgetSpool budget.Scope spool
 
     /// spoolを開いてソートする（失敗時は後始末する）。
     let private sortedSpoolOf (budget: MemoryBudget) (spool: RowSpool) =
         match
-            Spill.reopen budget.Scope spool
-            >>= ExtSort.sortRows budget [] checkComparable compareValues
+            SpillSpool.reopen budget.Scope spool
+            >>= ExtSort.sortRowsWithLimit budget [] checkComparable compareValues None
         with
         | Error e ->
-            Spill.deleteSpool spool
+            SpillSpool.deleteSpool spool
             forgetSpoolOf budget spool
             err e
         | Ok sorted ->
@@ -286,9 +287,9 @@ module internal ValueSet =
         (hasNull: bool)
         (rest: Op)
         =
-        Spill.spool budget (Op.append (chunkOpOf set) rest)
+        SpillSpool.spool budget (Op.append (chunkOpOf set) rest)
         >>= fun spool ->
-            let total = set.Count + Spill.spoolCount spool
+            let total = set.Count + SpillSpool.spoolCount spool
 
             sortedSpoolOf budget spool
             >>= fun sorted -> writeIndexed budget total hasNull sorted

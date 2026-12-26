@@ -1,6 +1,6 @@
 // ===========================================================================
 // OpsJoinHashSpill — ハッシュ結合の退避（パーティション分割・再分割・マージフォールバック）。
-// 依存: DbError / DbResult / ExtSort / JoinKeyCodec / MemoryBudget / Op / OpsJoinMerge / Spill / SpillRun / SqlValue / SqlValueCompare / ValueCodec
+// 依存: DbError / DbResult / ExtSort / JoinKeyCodec / MemoryBudget / Op / OpsJoinMerge / SpillSpool / SpillRun / SqlValue / SqlValueCompare / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core
@@ -79,7 +79,7 @@ module internal OpsJoinHashSpill =
 
     /// 退避したspoolをスコープへ登録して台帳に積む。
     let private hashRegister (run: HashJoinRun) (spool: RowSpool) =
-        Spill.registerSpool run.Context.Budget.Scope spool
+        SpillSpool.registerSpool run.Context.Budget.Scope spool
         run.Spools.Add spool
         spool
 
@@ -97,7 +97,7 @@ module internal OpsJoinHashSpill =
             match written with
             | Ok() ->
                 match
-                    Spill.fillPartitions
+                    SpillPartition.fillPartitions
                         writer
                         (JoinKeyCodec.encodePlanKey run.LeftKey)
                         (fun _ row -> row)
@@ -152,7 +152,7 @@ module internal OpsJoinHashSpill =
     let hashPartitionSide (run: HashJoinRun) (serial: int) (plan: JoinKeyPlan) (src: Op) =
         SpillPartition.openPartitions run.Context.Budget.Directory run.Stamp serial SpillPartition.Partitions
         >>= fun writer ->
-            match Spill.fillPartitions writer (JoinKeyCodec.encodePlanKey plan) (fun _ row -> row) 0L src with
+            match SpillPartition.fillPartitions writer (JoinKeyCodec.encodePlanKey plan) (fun _ row -> row) 0L src with
             | Ok _ -> closePartitionsOf writer >>= fun () -> registerPartitionSpools run writer |> ret
             | Error e ->
                 writer.Abandon()
@@ -168,7 +168,7 @@ module internal OpsJoinHashSpill =
         (rparts: RowSpool array)
         =
         Array.map2 (fun l r -> depth + 1, salt + 1UL, l, r) lparts rparts
-        |> Array.filter (fun (_, _, l, r) -> Spill.spoolCount l > 0 && (isLeft || Spill.spoolCount r > 0))
+        |> Array.filter (fun (_, _, l, r) -> SpillSpool.spoolCount l > 0 && (isLeft || SpillSpool.spoolCount r > 0))
         |> Array.toList
 
     /// さらに分割できるか。
@@ -228,8 +228,8 @@ module internal OpsJoinHashSpill =
 
     /// 左右のパーティションをsaltを変えて再分割する。
     let hashSplitBoth (run: HashJoinRun) (salt: uint64) (depth: int) lspool rspool =
-        let parentLeft = Spill.spoolCount lspool
-        let parentRight = Spill.spoolCount rspool
+        let parentLeft = SpillSpool.spoolCount lspool
+        let parentRight = SpillSpool.spoolCount rspool
 
         match hashRepartitionOne run salt "l" run.LeftKey lspool with
         | Ok lparts ->
@@ -239,7 +239,7 @@ module internal OpsJoinHashSpill =
 
                 let nextDepth =
                     match pairs with
-                    | [ _, _, l, r ] when Spill.spoolCount l = parentLeft && Spill.spoolCount r = parentRight ->
+                    | [ _, _, l, r ] when SpillSpool.spoolCount l = parentLeft && SpillSpool.spoolCount r = parentRight ->
                         MaxPartitionDepth
                     | _ -> depth + 1
 
@@ -297,7 +297,7 @@ module internal OpsJoinHashSpill =
     /// 退避に使うメモリは作業メモリを超えないようにする。
     /// 比較可能性は型クラスごとの代表値で事前検査し、比較関数の `DbErr` が出ないようにする。
     let private sortByJoinKey (budget: MemoryBudget) (keys: int array) (src: Op) =
-        ExtSort.sortRows (sortBudgetOf budget) [] (checkJoinKey keys) (compareKeyRows keys) src
+        ExtSort.sortRowsWithLimit (sortBudgetOf budget) [] (checkJoinKey keys) (compareKeyRows keys) None src
 
     /// 左行に対する右の一致行を集めるループ本体。
     [<TailCall>]
@@ -361,11 +361,11 @@ module internal OpsJoinHashSpill =
 
             let rightWidth = run.Context.RightSchema.Columns.Length
 
-            match Spill.reopen run.Context.Budget.Scope rspool with
+            match SpillSpool.reopen run.Context.Budget.Scope rspool with
             | Ok rightOp ->
                 match Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue rightOp with
                 | Ok rightRows ->
-                    match Spill.reopen run.Context.Budget.Scope lspool with
+                    match SpillSpool.reopen run.Context.Budget.Scope lspool with
                     | Ok leftOp ->
                         nestedFallbackRows run resolve on rightRows rightWidth leftOp
                         |> HashJoinNestedFallback
@@ -381,11 +381,11 @@ module internal OpsJoinHashSpill =
         if run.LeftKey.HasExpressions || run.RightKey.HasExpressions then
             nestedFallbackOf run lspool rspool
         else
-            match Spill.reopen run.Context.Budget.Scope lspool with
+            match SpillSpool.reopen run.Context.Budget.Scope lspool with
             | Ok l ->
                 match sortByJoinKey run.Context.Budget run.Context.LeftKeys l with
                 | Ok sortedLeft ->
-                    match Spill.reopen run.Context.Budget.Scope rspool with
+                    match SpillSpool.reopen run.Context.Budget.Scope rspool with
                     | Ok r ->
                         match sortByJoinKey run.Context.Budget run.Context.RightKeys r with
                         | Ok sortedRight ->

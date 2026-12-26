@@ -1,11 +1,11 @@
 // ===========================================================================
-// DmlOpsDelete — DELETEの実装（候補収集と親検査）。
+// DmlDelete — DELETEの実装（候補収集と親検査）。
 // 依存: Catalog / DmlWriteGuards / EvalPrepare / Expr / ForeignKey / Op / RowDml / RowKey / Schema / SqlValue / TableSchema / Transaction
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal DmlOpsDelete =
+module internal DmlDelete =
     /// DELETEのWHEREの比較型を検査する（修飾済みなら不要）。
     let private checkDeleteTypes (targetSchema: Schema) (where: Expr option) (qualifiedWhere: Expr option) =
         match qualifiedWhere with
@@ -110,7 +110,7 @@ module internal DmlOpsDelete =
             let resolve = EvalPrepare.prepare targetSchema (Option.toList evalWhere)
             do! EvalPrepare.checkPrepared resolve
             do! checkDeleteTypes targetSchema where qualifiedWhere
-            let! accesses = RowDml.prepareIndexAccess schema
+            let! accesses = RowAccess.prepareIndexAccess schema
             let! checks = ForeignKey.prepareParentDeleteChecks ctx.Catalog schema
             let mask = deleteMaskFor targetSchema schema where checks
             return resolve, accesses, checks, mask
@@ -156,7 +156,7 @@ module internal DmlOpsDelete =
 
     /// 主キーから行を削除する。
     let private removeMainRowOf (schema: TableSchema) (key: byte array) (txn: Transaction) =
-        Transaction.remove (RowDml.tableSpace schema) key txn
+        Transaction.remove (RowAccess.tableSpace schema) key txn
 
     /// 準備済み索引アクセスで走査済みの行を削除する（ホットパス用）。
     let private deleteRowPrepared (txn: Transaction) (schema: TableSchema) (accesses: IndexAccess list) (oldRow: Row) =
@@ -178,7 +178,7 @@ module internal DmlOpsDelete =
             (fun current row ->
                 result {
                     let! key = RowKey.primary child row
-                    let afterMain = Transaction.remove (RowDml.tableSpace child) key current
+                    let afterMain = Transaction.remove (RowAccess.tableSpace child) key current
                     return! DmlWriteGuards.applyAndCheckOf afterMain accesses (Some row) None
                 })
             txn
@@ -207,7 +207,7 @@ module internal DmlOpsDelete =
 
             do! DmlWriteGuards.checkConstraints checksExprs (Schema.ofTable child.Name None child) values
             let! key = RowKey.primary child values
-            let afterMain = Transaction.put (RowDml.tableSpace child) key values txn
+            let afterMain = Transaction.put (RowAccess.tableSpace child) key values txn
             return! DmlWriteGuards.applyAndCheckOf afterMain accesses (Some row) (Some values)
         }
 
@@ -222,7 +222,7 @@ module internal DmlOpsDelete =
                 if List.isEmpty children then
                     return txn, []
                 else
-                    let! accesses = RowDml.prepareIndexAccess check.Child
+                    let! accesses = RowAccess.prepareIndexAccess check.Child
                     let! afterDelete = deleteChildRows txn check.Child accesses children
                     let! childChecks = ForeignKey.prepareParentDeleteChecks ctx.Catalog check.Child
                     return afterDelete, [ (check.Child, childChecks, children) ]
@@ -230,7 +230,7 @@ module internal DmlOpsDelete =
                 if List.isEmpty children then
                     return txn, []
                 else
-                    let! accesses = RowDml.prepareIndexAccess check.Child
+                    let! accesses = RowAccess.prepareIndexAccess check.Child
 
                     let! after =
                         children

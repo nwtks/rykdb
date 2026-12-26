@@ -53,7 +53,7 @@ module internal InsertValues =
         let mask = Array.create schema.Columns.Length false
         mask.[i] <- true
 
-        RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema -1 mask ctx.Visible (Some ctx.Scope) txn
+        RowPrimary.scanByPrimaryKeyWithTxnMask ctx.Store schema -1 mask ctx.Visible (Some ctx.Scope) txn
         >>= Op.toArrayLimited -1L -1L
         |> Result.map (fun rows ->
             let maxValue =

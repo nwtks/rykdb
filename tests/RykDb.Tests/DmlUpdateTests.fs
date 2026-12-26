@@ -1,8 +1,8 @@
 // ===========================================================================
-// DmlOpsUpdate.fs（UPDATE文の行書き込み）
+// DmlUpdate.fs（UPDATE文の行書き込み）
 // ===========================================================================
 
-module RykDb.DmlOpsUpdateTests
+module RykDb.DmlUpdateTests
 
 open Xunit
 open RykDb.Core
@@ -27,7 +27,7 @@ let private seedPeople (store: RowStore) (mgr: TransactionManager) =
 
     let txn, _ =
         ok (
-            DmlOpsInsert.insertWithConflict
+            InsertConflict.insertWithConflict
                 plainPeopleSchema
                 None
                 None
@@ -52,11 +52,11 @@ let private col (name: string) =
     Expr.Column { Qualifier = None; Name = name }
 
 let private update (ctx: ExecContext) (schema: TableSchema) (assignments: (string * Expr) list) (where: Expr option) =
-    DmlOpsUpdate.updateWith schema assignments where where None ctx (fun mask ->
-        RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn)
+    DmlUpdate.updateWith schema assignments where where None ctx (fun mask ->
+        RowPrimary.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn)
 
 let private scanByPrimaryKey (store: RowStore) (schema: TableSchema) (limit: int) (visible: uint64 option) =
-    RowDml.scanByPrimaryKeyMasked store schema limit (Array.create schema.Columns.Length true) visible
+    RowPrimary.scanByPrimaryKeyMasked store schema limit (Array.create schema.Columns.Length true) visible
 
 /// 指定のSeqNoでtransactionのバッファをDBに流し込む。
 let private commitAt (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
@@ -123,7 +123,7 @@ let private rowOf (id: int) (email: string) (age: int) =
 
 /// 主キー走査（DMLの候補行を開く）。
 let private scanPrimary (ctx: ExecContext) (schema: TableSchema) (mask: Mask) =
-    RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
+    RowPrimary.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
 
 /// 行の主キーが一致するWHERE式（複合主キーはANDで連結）。
 let private pkWhere (schema: TableSchema) (row: Row) =
@@ -142,7 +142,7 @@ let private pkWhere (schema: TableSchema) (row: Row) =
 
 /// 1行をtransactionに積む（まだDBには入らない）。
 let private insertRow (store: RowStore) (schema: TableSchema) (txn: Transaction) (row: Row) =
-    DmlOpsInsert.insertWithConflict schema None None [ rowExprs row ] (ctxOf store txn)
+    InsertConflict.insertWithConflict schema None None [ rowExprs row ] (ctxOf store txn)
     |> Result.map fst
 
 /// 旧行と新行の差をUPDATE文として適用する。
@@ -156,11 +156,11 @@ let private updateRow (store: RowStore) (schema: TableSchema) (txn: Transaction)
     let where = Some(pkWhere schema oldRow)
     let ctx = ctxOf store txn
 
-    DmlOpsUpdate.updateWith schema assignments where where None ctx (scanPrimary ctx schema)
+    DmlUpdate.updateWith schema assignments where where None ctx (scanPrimary ctx schema)
     |> Result.map fst
 
 [<Fact>]
-let ``DmlOpsUpdate.updateWith: UPDATEはWHEREに合う行だけを変える`` () =
+let ``DmlUpdate.updateWith: UPDATEはWHEREに合う行だけを変える`` () =
     withStore "upd" (fun store ->
 
         // まず2行入れる
@@ -193,7 +193,7 @@ let ``DmlOpsUpdate.updateWith: UPDATEはWHEREに合う行だけを変える`` ()
         Assert.Equal<int64>(31L, asInt rows.[1].[2]))
 
 [<Fact>]
-let ``DmlOpsUpdate.updateWith: 索引列が変わらない更新では索引エントリを書かない`` () =
+let ``DmlUpdate.updateWith: 索引列が変わらない更新では索引エントリを書かない`` () =
     withStore "dml-index-skip" (fun store ->
         let mgr = TransactionManager.create ()
         let _, txn = ok (TransactionManager.beginTxnChecked mgr)
@@ -217,7 +217,7 @@ let ``DmlOpsUpdate.updateWith: 索引列が変わらない更新では索引エ�
         Assert.Equal(2, (Transaction.slotsOf (Keyspace.index "users_email") newKey).Length))
 
 [<Fact>]
-let ``DmlOpsUpdate.updateWith: UNIQUE検査は文開始時のスロットを1回だけ変換する`` () =
+let ``DmlUpdate.updateWith: UNIQUE検査は文開始時のスロットを1回だけ変換する`` () =
     // 行ごとに `Transaction.slotsOf`（Map.toList + Bytes.compareの再ソート）を
     // 呼ぶ実装へ戻すと、索引列を更新する行数ぶんだけtxnスロットのソートが走る。
     let schema =
@@ -247,7 +247,7 @@ let ``DmlOpsUpdate.updateWith: UNIQUE検査は文開始時のスロットを1回
                 ])
 
         let txn, _ =
-            ok (DmlOpsInsert.insertWithConflict schema None None rows (ctxOf store txn))
+            ok (InsertConflict.insertWithConflict schema None None rows (ctxOf store txn))
 
         let mgr = commitInto store mgr txn
         // transactionに大量の索引スロットを持たせる。
@@ -279,7 +279,7 @@ let ``DmlOpsUpdate.updateWith: UNIQUE検査は文開始時のスロットを1回
         Assert.True(allocated < 6_000_000L, sprintf "UNIQUE 検査の確保量が多すぎます（%d バイト）。行ごとに txn スロットを再ソートしていませんか" allocated))
 
 [<Fact>]
-let ``DmlOpsUpdate.updateWith: UPDATE対象がtransaction上限を超えるとCapacityError`` () =
+let ``DmlUpdate.updateWith: UPDATE対象がtransaction上限を超えるとCapacityError`` () =
     withStore "upd-limit" (fun store ->
         let mgr = seedPeople store (TransactionManager.create ())
 

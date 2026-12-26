@@ -204,7 +204,9 @@ module internal ExecContext =
     let tableMasked (ctx: ExecContext) (table: string) (limit: int) (mask: Mask) =
         result {
             let! schema = schemaOf table ctx
-            return! RowDml.scanByPrimaryKeyWithTxnMask ctx.Store schema limit mask ctx.Visible (Some ctx.Scope) ctx.Txn
+
+            return!
+                RowPrimary.scanByPrimaryKeyWithTxnMask ctx.Store schema limit mask ctx.Visible (Some ctx.Scope) ctx.Txn
         }
 
 
@@ -214,7 +216,7 @@ module internal ExecContext =
             let! schema = schemaOf table ctx
 
             return!
-                RowDml.scanByPrimaryKeyPrefixWithTxnMask
+                RowPrimary.scanByPrimaryKeyPrefixWithTxnMask
                     ctx.Store
                     schema
                     prefix
@@ -238,7 +240,7 @@ module internal ExecContext =
             let! schema = schemaOf table ctx
 
             return!
-                RowDml.scanByPrimaryKeyDescWithTxnMask
+                RowPrimary.scanByPrimaryKeyDescWithTxnMask
                     ctx.Store
                     schema
                     lower
@@ -263,7 +265,7 @@ module internal ExecContext =
             let! schema = schemaOf table ctx
 
             return!
-                RowDml.scanByPrimaryKeyRangeWithTxnMask
+                RowPrimary.scanByPrimaryKeyRangeWithTxnMask
                     ctx.Store
                     schema
                     startKey
@@ -289,7 +291,7 @@ module internal ExecContext =
             let! schema = schemaOf table ctx
 
             return!
-                RowDml.scanByPrimaryKeyPrefixRangeWithTxnMask
+                RowPrimary.scanByPrimaryKeyPrefixRangeWithTxnMask
                     ctx.Store
                     schema
                     startKey
@@ -321,7 +323,7 @@ module internal ExecContext =
             let! idx = indexByNameOf table schema indexName
 
             return!
-                RowDml.scanByIndexPrefixWithTxnMask
+                RowIndex.scanByIndexPrefixWithTxnMask
                     ctx.Store
                     schema
                     idx
@@ -349,7 +351,7 @@ module internal ExecContext =
             let! idx = indexByNameOf table schema indexName
 
             return!
-                RowDml.scanByIndexDescWithTxnMask
+                RowIndex.scanByIndexDescWithTxnMask
                     ctx.Store
                     schema
                     idx
@@ -376,7 +378,7 @@ module internal ExecContext =
             let! idx = indexByNameOf table schema indexName
 
             return!
-                RowDml.scanByIndexRangeWithTxnMask
+                RowIndex.scanByIndexRangeWithTxnMask
                     ctx.Store
                     schema
                     idx
@@ -395,7 +397,7 @@ module internal ExecContext =
         result {
             let! schema = schemaOf table ctx
             let! idx = indexByNameOf table schema indexName
-            return! RowDml.indexAccessMasks schema idx mask
+            return! RowAccess.indexAccessMasks schema idx mask
         }
 
     /// 索引行から主キー値を取り出す。
@@ -435,7 +437,7 @@ module internal ExecContext =
         =
         keyOfRow pkPositions row
         >>= fun keyBytes ->
-            RowDml.getByPrimaryKeyBytesWithTxnMask ctx.Store schema keyBytes fetchMask ctx.Visible ctx.Txn
+            RowPrimary.getByPrimaryKeyBytesWithTxnMask ctx.Store schema keyBytes fetchMask ctx.Visible ctx.Txn
             |> Result.map (Option.map (mergeFetchedRowOf schema.Columns.Length fetchMask row))
 
     /// 索引fetchの1ステップ結果。
@@ -553,7 +555,9 @@ module internal ExecContext =
         | FetchChunkDone -> OpStep.OpDone
         | FetchChunkError e -> OpStep.OpError e
         | FetchChunk(rows, keys, nextOp, pendingError) ->
-            match RowDml.getManyByPrimaryKeyBytesWithTxnMask ctx.Store schema keys fetchMask ctx.Visible ctx.Txn with
+            match
+                RowPrimary.getManyByPrimaryKeyBytesWithTxnMask ctx.Store schema keys fetchMask ctx.Visible ctx.Txn
+            with
             | Error _ ->
                 let fallback =
                     match pendingError with
@@ -607,7 +611,7 @@ module internal ExecContext =
             let! schema = schemaOf table ctx
 
             let! row =
-                RowDml.getByPrimaryKeyWithTxnMask ctx.Store schema key mask ctx.Visible ctx.Txn
+                RowPrimary.getByPrimaryKeyWithTxnMask ctx.Store schema key mask ctx.Visible ctx.Txn
 
             return rowOpOf row
         }
@@ -620,7 +624,7 @@ module internal ExecContext =
             let! encoded = keys |> Array.map KeyBuilder.ofValues |> all
 
             let! rows =
-                RowDml.getManyByPrimaryKeyBytesWithTxnMask
+                RowPrimary.getManyByPrimaryKeyBytesWithTxnMask
                     ctx.Store
                     schema
                     (encoded |> List.toArray)

@@ -1,6 +1,6 @@
 // ===========================================================================
 // AggregateState — 集約アキュムレータ（Acc/AggContext）の更新・DISTINCT退避・確定。
-// 依存: AggFunc / Bytes / Cursor / DbError / DbResult / Eval / ExtSort / Op / Spill / SpillRun / SqlLiteral / SqlValue / SqlValueCompare / ValueCodec / Writer
+// 依存: AggFunc / Bytes / Cursor / DbError / DbResult / Eval / ExtSort / Op / SpillSpool / SpillRun / SqlLiteral / SqlValue / SqlValueCompare / ValueCodec / Writer
 // ===========================================================================
 
 namespace RykDb.Core
@@ -393,9 +393,9 @@ module internal AggregateState =
 
     /// 退避済みSeenを開いてキー順に整列する。
     let private aggSortedSeenOf (budget: MemoryBudget) (paths: string list) =
-        match Spill.reopen budget.Scope (RowSpool.Disk(paths, 0, -1L)) with
+        match SpillSpool.reopen budget.Scope (RowSpool.Disk(paths, 0, -1L)) with
         | Error e -> Error e
-        | Ok src -> ExtSort.sortRows budget () (fun () _ -> DbOk()) aggCompareBlob src
+        | Ok src -> ExtSort.sortRowsWithLimit budget () (fun () _ -> DbOk()) aggCompareBlob None src
 
     /// 退避runを忘れる。
     let private aggForgetRuns (budget: MemoryBudget) (paths: string list) =

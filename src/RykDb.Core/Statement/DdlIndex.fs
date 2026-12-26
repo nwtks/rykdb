@@ -170,7 +170,7 @@ module internal DdlIndex =
                 let space = idx.Storage
                 let! cleared = ExecState.clearSpaceChunksResult space state
                 let! mask = indexScanMask schema idx
-                let! rows = RowDml.scanByPrimaryKeyMasked cleared.Store withIndex 0 mask None
+                let! rows = RowPrimary.scanByPrimaryKeyMasked cleared.Store withIndex 0 mask None
                 let! filled = writeIndexEntries space withIndex idx rows cleared
                 return! checkBackfillUnique idx filled
             }

@@ -191,3 +191,25 @@ module internal SpillPartition =
         | Error e ->
             SpillRun.unlink path
             err e
+
+    /// `src` の各行に連番を振ってパーティションへ書き出す。
+    /// 枠は `frame seq row` で作り、振り分けは `keyOf row` で決める。
+    /// 返り値は次に使える連番。
+    [<TailCall>]
+    let rec fillPartitions
+        (writer: PartitionWriter)
+        (keyOf: Row -> Result<byte array, DbError>)
+        (frame: int64 -> Row -> Row)
+        (seq: int64)
+        (cur: Op)
+        =
+        match Op.next cur with
+        | OpStep.OpError e -> err e
+        | OpStep.OpDone -> ret seq
+        | OpStep.OpRow(row, nxt) ->
+            match keyOf row with
+            | Ok key ->
+                match writer.Write(partitionOfKey 0UL key, frame seq row) with
+                | Ok() -> fillPartitions writer keyOf frame (seq + 1L) nxt
+                | Error e -> err e
+            | Error e -> err e

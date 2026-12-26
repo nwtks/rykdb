@@ -25,7 +25,7 @@ let private col (name: string) =
     Expr.Column { Qualifier = None; Name = name }
 
 let private scanByPrimaryKey (store: RowStore) (schema: TableSchema) (limit: int) (visible: uint64 option) =
-    RowDml.scanByPrimaryKeyMasked store schema limit (Array.create schema.Columns.Length true) visible
+    RowPrimary.scanByPrimaryKeyMasked store schema limit (Array.create schema.Columns.Length true) visible
 
 /// 指定のSeqNoでtransactionのバッファをDBに流し込む。
 let private commitAt (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
@@ -92,7 +92,7 @@ let private rowOf (id: int) (email: string) (age: int) =
 
 /// 1行をtransactionに積む（まだDBには入らない）。
 let private insertRow (store: RowStore) (schema: TableSchema) (txn: Transaction) (row: Row) =
-    DmlOpsInsert.insertWithConflict schema None None [ rowExprs row ] (ctxOf store txn)
+    InsertConflict.insertWithConflict schema None None [ rowExprs row ] (ctxOf store txn)
     |> Result.map fst
 
 [<Fact>]
@@ -103,7 +103,7 @@ let ``DmlOpsInsert.insert: INSERTは行を追加する`` () =
 
         let txn, n =
             ok (
-                DmlOpsInsert.insertWithConflict
+                InsertConflict.insertWithConflict
                     plainPeopleSchema
                     (Some [ "id"; "name" ])
                     None
@@ -132,7 +132,7 @@ let ``DmlOpsInsert.insert: INSERTは列順を明示できる`` () =
         // name, idの順で渡す
         let txn, _ =
             ok (
-                DmlOpsInsert.insertWithConflict
+                InsertConflict.insertWithConflict
                     plainPeopleSchema
                     (Some [ "name"; "id" ])
                     None
@@ -180,7 +180,7 @@ let ``DmlOpsInsert.insert: INSERTはDEFAULTで不足列を埋める`` () =
 
         let txn, n =
             ok (
-                DmlOpsInsert.insertWithConflict
+                InsertConflict.insertWithConflict
                     schema
                     (Some [ "id" ])
                     None
@@ -277,7 +277,7 @@ let ``DmlOpsInsert.insert: 同じINSERT文で主キーが重複したらエラ�
         expectErrorKind
             ErrorKind.ConstraintViolation
             "同じ文の主キー重複が OK になっています"
-            (DmlOpsInsert.insertWithConflict plainPeopleSchema None None duplicate (ctxOf store txn))
+            (InsertConflict.insertWithConflict plainPeopleSchema None None duplicate (ctxOf store txn))
 
         let rows =
             ok (scanByPrimaryKey store plainPeopleSchema 0 None)
@@ -314,7 +314,7 @@ let ``DmlOpsInsert.insert: INSERTは評価できないDEFAULTをエラーにす�
         // 値を渡していない列のDEFAULTは評価される。評価エラーはNULLで握り潰さない。
         expectError
             "評価できない DEFAULT はエラー"
-            (DmlOpsInsert.insertWithConflict
+            (InsertConflict.insertWithConflict
                 schema
                 (Some [ "id" ])
                 None
@@ -338,7 +338,7 @@ let ``DmlOpsInsert.insert: INSERTの列数不一致はエラー`` () =
 
         expectError
             "列数不一致が OK になっています"
-            (DmlOpsInsert.insertWithConflict plainPeopleSchema (Some [ "id" ]) None bad (ctxOf store txn)))
+            (InsertConflict.insertWithConflict plainPeopleSchema (Some [ "id" ]) None bad (ctxOf store txn)))
 
 [<Fact>]
 let ``DmlOpsInsert.insert: 列数が違う行は弾かれる`` () =
@@ -363,7 +363,7 @@ let ``DmlOpsInsert.insert: INSERTの値の評価失敗はエラー`` () =
 
         expectError
             "評価できない式が OK になっています"
-            (DmlOpsInsert.insertWithConflict plainPeopleSchema (Some [ "id" ]) None bad (ctxOf store txn)))
+            (InsertConflict.insertWithConflict plainPeopleSchema (Some [ "id" ]) None bad (ctxOf store txn)))
 
 [<Fact>]
 let ``DmlOpsInsert.insert: INSERTの型強制失敗はエラー`` () =
@@ -377,7 +377,7 @@ let ``DmlOpsInsert.insert: INSERTの型強制失敗はエラー`` () =
 
         expectError
             "型強制できない値が OK になっています"
-            (DmlOpsInsert.insertWithConflict plainPeopleSchema (Some [ "id" ]) None bad (ctxOf store txn)))
+            (InsertConflict.insertWithConflict plainPeopleSchema (Some [ "id" ]) None bad (ctxOf store txn)))
 
 [<Fact>]
 let ``DmlOpsInsert.insert: transaction上限を超えるとCapacityError`` () =
@@ -408,7 +408,7 @@ let ``DmlOpsInsert.insertSelect: 選択結果の主キーが重複したらエ�
         expectErrorKind
             ErrorKind.ConstraintViolation
             "INSERT ... SELECT の主キー重複が OK になっています"
-            (DmlOpsInsert.insertSelectWithConflict plainPeopleSchema None None 3 source (ctxOf store txn))
+            (InsertConflict.insertSelectWithConflict plainPeopleSchema None None 3 source (ctxOf store txn))
 
         let rows =
             ok (scanByPrimaryKey store plainPeopleSchema 0 None)

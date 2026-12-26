@@ -1,8 +1,8 @@
 // ===========================================================================
-// Spill.fsのテスト: 行の退避・読み戻し
+// SpillSpool.fsのテスト: 行の退避・読み戻し
 // ===========================================================================
 
-module RykDb.SpillTests
+module RykDb.SpillSpoolTests
 
 open Xunit
 open RykDb.Core
@@ -14,8 +14,14 @@ let private rowsOf (values: int list) =
 let private intsOf (rows: Row array) =
     rows |> Array.map (fun r -> asInt r.[0])
 
+/// ディスクへ退避したか。
+let private isSpilled =
+    function
+    | RowSpool.Memory _ -> false
+    | RowSpool.Disk _ -> true
+
 [<Fact>]
-let ``Spill.reopen: 手で作ったrunを読める`` () =
+let ``SpillSpool.reopen: 手で作ったrunを読める`` () =
     withDir "spill-reopen-manual" (fun dir ->
         let path = SpillRun.runPath (Some dir) "manual" 0
 
@@ -30,17 +36,17 @@ let ``Spill.reopen: 手で作ったrunを読める`` () =
             SpillRun.closeSink sink
 
         let spool = RowSpool.Disk([ path ], 3, -1L)
-        Assert.True(Spill.isSpilled spool)
+        Assert.True(isSpilled spool)
 
         let rows =
-            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (Spill.reopen None spool)))
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (SpillSpool.reopen None spool)))
 
         Assert.Equal<int>(3, rows.Length)
         Assert.Equal<int64>(1L, asInt rows.[0].[0])
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``Spill.reopen: ScanScopeの早期終了でファイルを消す`` () =
+let ``SpillSpool.reopen: ScanScopeの早期終了でファイルを消す`` () =
     withDir "spill-early-exit" (fun dir ->
         let scope = ScanScope()
 
@@ -49,12 +55,14 @@ let ``Spill.reopen: ScanScopeの早期終了でファイルを消す`` () =
                 Scope = Some scope
             }
 
-        let spool = ok (Spill.spool budget (Op.ofArray (rowsOf [ 1..20 ] |> Array.ofList)))
-        Assert.True(Spill.isSpilled spool)
+        let spool =
+            ok (SpillSpool.spool budget (Op.ofArray (rowsOf [ 1..20 ] |> Array.ofList)))
+
+        Assert.True(isSpilled spool)
         Assert.NotEmpty(System.IO.Directory.GetFiles dir)
 
         // 先頭1行だけ読んで打ち切る（LIMIT相当）。
-        let op = ok (Spill.reopen budget.Scope spool)
+        let op = ok (SpillSpool.reopen budget.Scope spool)
 
         match Op.next op with
         | OpStep.OpRow(row, _) -> Assert.Equal<int64>(1L, asInt row.[0])
@@ -68,33 +76,33 @@ let ``Spill.reopen: ScanScopeの早期終了でファイルを消す`` () =
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``Spill.spool: 上限内はメモリに収まる`` () =
+let ``SpillSpool.spool: 上限内はメモリに収まる`` () =
     withDir "spill-memory" (fun dir ->
         let spool =
-            ok (Spill.spool (tightBudget dir (1024L * 1024L)) (Op.ofArray (rowsOf [ 1; 2; 3 ] |> Array.ofList)))
+            ok (SpillSpool.spool (tightBudget dir (1024L * 1024L)) (Op.ofArray (rowsOf [ 1; 2; 3 ] |> Array.ofList)))
 
-        Assert.False(Spill.isSpilled spool)
-        Assert.Equal<int>(3, Spill.spoolCount spool)
+        Assert.False(isSpilled spool)
+        Assert.Equal<int>(3, SpillSpool.spoolCount spool)
 
         let rows =
-            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (Spill.reopen None spool)))
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (SpillSpool.reopen None spool)))
 
         Assert.Equal<int64 array>([| 1L; 2L; 3L |], intsOf rows)
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``Spill.spool: 上限を超えると退避し、reopenで同じ順序で読める`` () =
+let ``SpillSpool.spool: 上限を超えると退避し、reopenで同じ順序で読める`` () =
     withDir "spill-disk" (fun dir ->
         let values = [ 1..100 ]
 
         let spool =
-            ok (Spill.spool (tightBudget dir 1L) (Op.ofArray (rowsOf values |> Array.ofList)))
+            ok (SpillSpool.spool (tightBudget dir 1L) (Op.ofArray (rowsOf values |> Array.ofList)))
 
-        Assert.True(Spill.isSpilled spool)
-        Assert.Equal<int>(100, Spill.spoolCount spool)
+        Assert.True(isSpilled spool)
+        Assert.Equal<int>(100, SpillSpool.spoolCount spool)
 
         let rows =
-            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (Spill.reopen None spool)))
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (SpillSpool.reopen None spool)))
 
         Assert.Equal<int64 array>(values |> List.map int64 |> Array.ofList, intsOf rows)
 
@@ -102,35 +110,40 @@ let ``Spill.spool: 上限を超えると退避し、reopenで同じ順序で読�
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``Spill.spool: reopenKeepは何度でも読める`` () =
+let ``SpillSpool.spool: reopenKeepは何度でも読める`` () =
     withDir "spill-keep" (fun dir ->
         let values = [ 1..50 ]
 
         let spool =
-            ok (Spill.spool (tightBudget dir 1L) (Op.ofArray (rowsOf values |> Array.ofList)))
+            ok (SpillSpool.spool (tightBudget dir 1L) (Op.ofArray (rowsOf values |> Array.ofList)))
 
         // 3回読んでも毎回同じ行が返る（JOINの右側を左行ごとに走査する使い方）。
         for _ in 1..3 do
             let rows =
-                ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (Spill.reopenKeep None spool)))
+                ok (
+                    Op.toArrayLimited
+                        System.Int64.MaxValue
+                        System.Int64.MaxValue
+                        (ok (SpillSpool.reopenKeep None spool))
+                )
 
             Assert.Equal<int64 array>(values |> List.map int64 |> Array.ofList, intsOf rows)
 
         // 明示的に消すまでファイルは残る。
         Assert.NotEmpty(System.IO.Directory.GetFiles dir)
-        Spill.deleteSpool spool
+        SpillSpool.deleteSpool spool
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``Spill.spool: 列マスクのUnloadedも往復する`` () =
+let ``SpillSpool.spool: 列マスクのUnloadedも往復する`` () =
     withDir "spill-unloaded" (fun dir ->
         let rows = [| for i in 1..10 -> [| SqlValue.Int(int64 i); SqlValue.Unloaded |] |]
 
-        let spool = ok (Spill.spool (tightBudget dir 1L) (Op.ofArray rows))
-        Assert.True(Spill.isSpilled spool)
+        let spool = ok (SpillSpool.spool (tightBudget dir 1L) (Op.ofArray rows))
+        Assert.True(isSpilled spool)
 
         let read =
-            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (Spill.reopen None spool)))
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (ok (SpillSpool.reopen None spool)))
 
         Assert.Equal<int>(10, read.Length)
         Assert.Equal<int64>(1L, asInt read.[0].[0])
@@ -144,19 +157,19 @@ let ``Spill.spool: 列マスクのUnloadedも往復する`` () =
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``Spill.spool: 退避時に書き出しバイト数を記録する`` () =
+let ``SpillSpool.spool: 退避時に書き出しバイト数を記録する`` () =
     // ハッシュ結合の再分割前判定はこの値で「読み切らずに再分割する」を決める。
     withDir "spill-bytes" (fun dir ->
         let spool =
-            ok (Spill.spool (tightBudget dir 1L) (Op.ofArray (rowsOf [ 1..200 ] |> Array.ofList)))
+            ok (SpillSpool.spool (tightBudget dir 1L) (Op.ofArray (rowsOf [ 1..200 ] |> Array.ofList)))
 
-        Assert.True(Spill.isSpilled spool)
-        Assert.True(Spill.spoolBytes spool > 0L)
-        Spill.deleteSpool spool
+        Assert.True(isSpilled spool)
+        Assert.True(SpillSpool.spoolBytes spool > 0L)
+        SpillSpool.deleteSpool spool
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``Spill.spool: 存在しないディレクトリはIoError`` () =
+let ``SpillSpool.spool: 存在しないディレクトリはIoError`` () =
     let missing =
         System.IO.Path.Combine(
             System.IO.Path.GetTempPath(),
@@ -172,10 +185,10 @@ let ``Spill.spool: 存在しないディレクトリはIoError`` () =
     expectErrorKind
         ErrorKind.IoError
         "存在しない退避先が IoError になりません"
-        (Spill.spool budget (Op.ofArray (rowsOf [ 1; 2; 3 ] |> Array.ofList)))
+        (SpillSpool.spool budget (Op.ofArray (rowsOf [ 1; 2; 3 ] |> Array.ofList)))
 
 [<Fact>]
-let ``Spill.spool: 入力Opのエラーを伝播し書き出し済みrunを消す`` () =
+let ``SpillSpool.spool: 入力Opのエラーを伝播し書き出し済みrunを消す`` () =
     withDir "spill-source-error" (fun dir ->
         let item i = [| SqlValue.Int(int64 i) |]
 
@@ -186,12 +199,12 @@ let ``Spill.spool: 入力Opのエラーを伝播し書き出し済みrunを消�
                 Op.compute (fun () -> OpStep.OpError(DbError.io (System.IO.IOException "source failed")))
 
         // Work=1で1行目を書き出した後にOpErrorになる。
-        expectErrorKind ErrorKind.IoError "入力OpのエラーがIoErrorになりません" (Spill.spool (tightBudget dir 1L) (source 1))
+        expectErrorKind ErrorKind.IoError "入力OpのエラーがIoErrorになりません" (SpillSpool.spool (tightBudget dir 1L) (source 1))
 
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``Spill.spool: 退避先へ書き込めないときはIoErrorを返す`` () =
+let ``SpillSpool.spool: 退避先へ書き込めないときはIoErrorを返す`` () =
     withDir "spill-write-error" (fun dir ->
         let blocker = System.IO.Path.Combine(dir, "blocker")
         System.IO.File.WriteAllText(blocker, "x")
@@ -205,4 +218,4 @@ let ``Spill.spool: 退避先へ書き込めないときはIoErrorを返す`` () 
         expectErrorKind
             ErrorKind.IoError
             "退避先がファイルなら IoError"
-            (Spill.spool budget (Op.ofArray (rowsOf [ 1; 2; 3 ] |> Array.ofList))))
+            (SpillSpool.spool budget (Op.ofArray (rowsOf [ 1; 2; 3 ] |> Array.ofList))))

@@ -66,7 +66,7 @@ let private commitInto (store: RowStore) (nextSeq: uint64) (txn: Transaction) =
 
 /// 1行をtransactionに積む（まだDBには入らない）。
 let private insertRow (store: RowStore) (txn: Transaction) (schema: TableSchema) (row: Row) =
-    DmlOpsInsert.insertWithConflict
+    InsertConflict.insertWithConflict
         schema
         None
         None

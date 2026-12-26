@@ -33,7 +33,7 @@ let private sortBudget (dir: string) (bytes: int64) =
     }
 
 [<Fact>]
-let ``ExtSort.sortRows: バジェットが小さいと一時ファイルに溢らして整列できる`` () =
+let ``ExtSort.sortRowsWithLimit: バジェットが小さいと一時ファイルに溢らして整列できる`` () =
     withDir "extsort-budget" (fun dir ->
         // 1行 ≈ 数十バイト。バジェット1ならほぼ毎行がrunとして溢れる。
         let n = 500
@@ -48,7 +48,15 @@ let ``ExtSort.sortRows: バジェットが小さいと一時ファイルに溢�
             | Error _ -> 0
 
         let sorted =
-            ok (ExtSort.sortRows (sortBudget dir 1L) Map.empty (fun _ _ -> DbOk Map.empty) cmp (opOfRows shuffled))
+            ok (
+                ExtSort.sortRowsWithLimit
+                    (sortBudget dir 1L)
+                    Map.empty
+                    (fun _ _ -> DbOk Map.empty)
+                    cmp
+                    None
+                    (opOfRows shuffled)
+            )
 
         let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue sorted)
         Assert.Equal<int>(n, rows.Length)
@@ -60,7 +68,7 @@ let ``ExtSort.sortRows: バジェットが小さいと一時ファイルに溢�
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``ExtSort.sortRows: 50000行を小さなバジェットで溢らしても整列できる`` () =
+let ``ExtSort.sortRowsWithLimit: 50000行を小さなバジェットで溢らしても整列できる`` () =
     withDir "extsort-many-runs" (fun dir ->
         // 1行ずつrunに溢らしながら50000行を流す。
         // ingestが末尾再帰でなければスタックを積み上がる（数百runで枯渇する）。
@@ -82,7 +90,9 @@ let ``ExtSort.sortRows: 50000行を小さなバジェットで溢らしても整
         // バジェット256バイト → 数百個のrunが生まれる。
         // runはMaxFanIn（32）を超えるので、中間runへのmulti-pass mergeも通る。
         let sorted =
-            ok (ExtSort.sortRows (sortBudget dir 256L) Map.empty (fun _ _ -> DbOk Map.empty) cmp (make 0))
+            ok (
+                ExtSort.sortRowsWithLimit (sortBudget dir 256L) Map.empty (fun _ _ -> DbOk Map.empty) cmp None (make 0)
+            )
 
         let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue sorted)
         Assert.Equal<int>(n, rows.Length)
@@ -98,7 +108,7 @@ let ``ExtSort.sortRows: 50000行を小さなバジェットで溢らしても整
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``ExtSort.sortRows: スピル先を指定しても一時ファイルが残らない`` () =
+let ``ExtSort.sortRowsWithLimit: スピル先を指定しても一時ファイルが残らない`` () =
     withDir "extsort-spill-dir" (fun dir ->
         let budget =
             { MemoryBudget.Default with
@@ -117,7 +127,7 @@ let ``ExtSort.sortRows: スピル先を指定しても一時ファイルが残�
             | Error _ -> 0
 
         let sorted =
-            ok (ExtSort.sortRows budget Map.empty (fun _ _ -> DbOk Map.empty) cmp (opOfRows shuffled))
+            ok (ExtSort.sortRowsWithLimit budget Map.empty (fun _ _ -> DbOk Map.empty) cmp None (opOfRows shuffled))
 
         let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue sorted)
         Assert.Equal<int>(100, rows.Length)
@@ -128,7 +138,7 @@ let ``ExtSort.sortRows: スピル先を指定しても一時ファイルが残�
             Assert.Fail(sprintf "一時ファイルが残っています: %A" (leftovers |> Array.map System.IO.Path.GetFileName)))
 
 [<Fact>]
-let ``ExtSort.sortRows: 2本のスピル結果を交互に読める`` () =
+let ``ExtSort.sortRowsWithLimit: 2本のスピル結果を交互に読める`` () =
     // 結合の代替経路（両側を外部ソートしてマージ結合）と同じ使い方。
     withDir "extsort-two" (fun dir ->
         let budget =
@@ -145,8 +155,11 @@ let ``ExtSort.sortRows: 2本のスピル結果を交互に読める`` () =
             | Ok c -> c
             | Error _ -> 0
 
-        let a = ok (ExtSort.sortRows budget () (fun () _ -> DbOk()) cmp (make 50 7))
-        let b = ok (ExtSort.sortRows budget () (fun () _ -> DbOk()) cmp (make 40 3))
+        let a =
+            ok (ExtSort.sortRowsWithLimit budget () (fun () _ -> DbOk()) cmp None (make 50 7))
+
+        let b =
+            ok (ExtSort.sortRowsWithLimit budget () (fun () _ -> DbOk()) cmp None (make 40 3))
 
         // 2本を交互に進める（片方だけを読み切らない）。
         let rec interleave (x: Op) (y: Op) acc =
@@ -167,7 +180,7 @@ let ``ExtSort.sortRows: 2本のスピル結果を交互に読める`` () =
             Assert.Fail(sprintf "一時ファイルが残っています: %A" (leftovers |> Array.map System.IO.Path.GetFileName)))
 
 [<Fact>]
-let ``ExtSort.sortRows: 比較不能な型は呼び出し時にError`` () =
+let ``ExtSort.sortRowsWithLimit: 比較不能な型は呼び出し時にError`` () =
     let mixed =
         opOfRows
             [
@@ -247,7 +260,7 @@ let ``ExtSort.sortRowsWithLimit: スピルしても先頭n行を返す`` () =
         assertNoLeftovers dir)
 
 [<Fact>]
-let ``ExtSort.sortRows: 退避先へ書き込めないときはIoErrorを返す`` () =
+let ``ExtSort.sortRowsWithLimit: 退避先へ書き込めないときはIoErrorを返す`` () =
     withDir "extsort-spill-error" (fun dir ->
         let blocker = System.IO.Path.Combine(dir, "blocker")
         System.IO.File.WriteAllText(blocker, "x")
@@ -268,7 +281,7 @@ let ``ExtSort.sortRows: 退避先へ書き込めないときはIoErrorを返す`
         expectErrorKind
             ErrorKind.IoError
             "退避先がファイルなら IoError"
-            (ExtSort.sortRows budget Map.empty (fun _ _ -> DbOk Map.empty) cmp rows))
+            (ExtSort.sortRowsWithLimit budget Map.empty (fun _ _ -> DbOk Map.empty) cmp None rows))
 
 [<Fact>]
 let ``ExtSort.sortRowsWithLimit: 負のlimitは空を返し入力と検証のエラーを伝播する`` () =

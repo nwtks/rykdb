@@ -1,6 +1,6 @@
 // ===========================================================================
 // OpsJoinSemiAnti — セミ / アンチ結合（EXISTS / NOT EXISTSのdecorrelation）。
-// 依存: Eval / EvalPrepare / JoinKeyCodec / Op / Schema / Spill
+// 依存: Eval / EvalPrepare / JoinKeyCodec / Op / Schema / SpillSpool
 // ===========================================================================
 
 namespace RykDb.Core
@@ -91,12 +91,13 @@ module internal OpsJoinSemiAnti =
             | DbErr e -> DbErr e
 
     /// 退避spoolを作業スコープで開き直す。
-    let private semiReopenRowsOf (ctx: SemiJoinContext) (spool: RowSpool) = Spill.reopenKeep ctx.Budget.Scope spool
+    let private semiReopenRowsOf (ctx: SemiJoinContext) (spool: RowSpool) =
+        SpillSpool.reopenKeep ctx.Budget.Scope spool
 
     /// 退避spoolを忘れて削除する。
     let private semiForgetSpoolOf (ctx: SemiJoinContext) (spool: RowSpool) =
-        Spill.forgetSpool ctx.Budget.Scope spool
-        Spill.deleteSpool spool
+        SpillSpool.forgetSpool ctx.Budget.Scope spool
+        SpillSpool.deleteSpool spool
 
     /// 左ブロックを溜める（64行ごとに右を流す）。
     let rec private semiBlockLoad
@@ -502,7 +503,7 @@ module internal OpsJoinSemiAnti =
                 else
                     None
 
-            Spill.spool ctx.Budget ctx.Right
+            SpillSpool.spool ctx.Budget ctx.Right
             >>= function
                 | RowSpool.Memory rightRows ->
                     match nullAwarePlan with
@@ -595,7 +596,7 @@ module internal OpsJoinSemiAnti =
     let semiJoinHash (ctx: SemiHashContext) =
         match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema (JoinKeyCodec.residualExprs ctx.Residual) with
         | Ok() ->
-            Spill.spool ctx.Budget ctx.Right
+            SpillSpool.spool ctx.Budget ctx.Right
             >>= function
                 | RowSpool.Memory rightRows -> semiHashMemoryOf ctx rightRows
                 | spool -> semiHashSpilledOf ctx spool

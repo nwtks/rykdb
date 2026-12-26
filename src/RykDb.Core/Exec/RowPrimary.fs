@@ -1,11 +1,11 @@
 // ===========================================================================
-// RowDmlPrimary — 主キーを使った読み取り（点・範囲・降順）。
-// 依存: Bytes / DbError / KeyBuilder / Op / RowDmlAccess / RowKey / RowStore / SqlValue / SstEntry / Transaction
+// RowPrimary — 主キーを使った読み取り（点・範囲・降順）。
+// 依存: Bytes / DbError / KeyBuilder / Op / RowAccess / RowKey / RowStore / SqlValue / SstEntry / Transaction
 // ===========================================================================
 
 namespace RykDb.Core
 
-module internal RowDmlPrimary =
+module internal RowPrimary =
     /// 符号化済みの主キーで既存行を列マスク付きで取り出す。
     let getByPrimaryKeyBytesWithTxnMask
         (store: RowStore)
@@ -15,11 +15,11 @@ module internal RowDmlPrimary =
         (visible: uint64 option)
         (txn: Transaction)
         =
-        match Transaction.tryFind (RowDmlAccess.tableSpace schema) key txn with
-        | Some slot -> ret (RowDmlAccess.maskedSlotRowOf mask slot)
+        match Transaction.tryFind (RowAccess.tableSpace schema) key txn with
+        | Some slot -> ret (RowAccess.maskedSlotRowOf mask slot)
         | None ->
-            Transaction.recordReadKey (RowDmlAccess.tableSpace schema) key txn
-            RowStoreScan.getAtMasked (RowDmlAccess.tableSpace schema) key mask visible store
+            Transaction.recordReadKey (RowAccess.tableSpace schema) key txn
+            RowStoreScan.getAtMasked (RowAccess.tableSpace schema) key mask visible store
 
     /// 主キーで既存行を列マスク付きで取り出す。
     let getByPrimaryKeyWithTxnMask
@@ -43,7 +43,7 @@ module internal RowDmlPrimary =
         (visible: uint64 option)
         (txn: Transaction)
         =
-        let keyspace = RowDmlAccess.tableSpace schema
+        let keyspace = RowAccess.tableSpace schema
         let results = Array.zeroCreate<Row option> keys.Length
 
         let missing =
@@ -51,7 +51,7 @@ module internal RowDmlPrimary =
             |> Array.mapi (fun i key ->
                 match Transaction.tryFind keyspace key txn with
                 | Some slot ->
-                    results.[i] <- RowDmlAccess.maskedSlotRowOf mask slot
+                    results.[i] <- RowAccess.maskedSlotRowOf mask slot
                     None
                 | None ->
                     Transaction.recordReadKey keyspace key txn
@@ -70,7 +70,7 @@ module internal RowDmlPrimary =
 
     /// 主キー走査をOpへ変換する。
     let private primaryScanOpOf (schema: TableSchema) (scan: SstScan) =
-        RowDmlAccess.opOfScan schema.Columns.Length (fun _ -> true) scan
+        RowAccess.opOfScan schema.Columns.Length (fun _ -> true) scan
 
     /// 主キーでprefix走査する（キー昇順）。
     /// 返り値は遅延の `Op`（1行ずつ引くまでstoreを読まない）。
@@ -82,7 +82,7 @@ module internal RowDmlPrimary =
         (visible: uint64 option)
         (scope: ScanScope option)
         =
-        RowStoreScan.scanAtRawMaskedUnstripped (RowDmlAccess.tableSpace schema) [||] limit mask visible scope store
+        RowStoreScan.scanAtRawMaskedUnstripped (RowAccess.tableSpace schema) [||] limit mask visible scope store
         |> Result.map (primaryScanOpOf schema)
 
     /// 主キーでprefix走査する（列マスク付き、スコープなし・txnなし）。
@@ -193,16 +193,16 @@ module internal RowDmlPrimary =
         =
         Transaction.recordReadRange
             {
-                Keyspace = RowDmlAccess.tableSpace schema
+                Keyspace = RowAccess.tableSpace schema
                 Lower = KeyBound.Unbounded
                 Upper = KeyBound.Unbounded
             }
             txn
 
-        let slots = Transaction.slotsOf (RowDmlAccess.tableSpace schema) txn
-        let mask = RowDmlAccess.maskWithSlotsOf mask slots schema.PrimaryKey
+        let slots = Transaction.slotsOf (RowAccess.tableSpace schema) txn
+        let mask = RowAccess.maskWithSlotsOf mask slots schema.PrimaryKey
 
-        scanByPrimaryKeyScopedMask store schema (RowDmlAccess.storeLimitFor limit slots) mask visible scope
+        scanByPrimaryKeyScopedMask store schema (RowAccess.storeLimitFor limit slots) mask visible scope
         |> Result.map (overlayWithPk schema slots limit)
 
     /// 範囲内のtxnスロットだけを残す。
@@ -212,7 +212,7 @@ module internal RowDmlPrimary =
         (slots: (byte array * Row option) list)
         =
         slots
-        |> List.filter (fun (key, _) -> RowDmlAccess.inKeyRange lowerBytes upperBytes key)
+        |> List.filter (fun (key, _) -> RowAccess.inKeyRange lowerBytes upperBytes key)
 
     /// 範囲内のstore行をOpにする。
     let private rangeRowsOf
@@ -221,9 +221,9 @@ module internal RowDmlPrimary =
         (upperBytes: byte array option)
         (scan: SstScan)
         =
-        RowDmlAccess.opOfScan
+        RowAccess.opOfScan
             schema.Columns.Length
-            (fun e -> RowDmlAccess.inKeyRange lowerBytes upperBytes (SstEntry.key e))
+            (fun e -> RowAccess.inKeyRange lowerBytes upperBytes (SstEntry.key e))
             scan
 
     /// 範囲走査のOpを作る（LIMIT付き）。
@@ -247,7 +247,7 @@ module internal RowDmlPrimary =
         (upperBytes: byte array option)
         (limit: int)
         =
-        RowStoreScan.scanAtRawMasked (RowDmlAccess.tableSpace schema) lowerBytes limit mask visible scope store
+        RowStoreScan.scanAtRawMasked (RowAccess.tableSpace schema) lowerBytes limit mask visible scope store
         |> Result.map (rangeScanOpOf schema lowerBytes upperBytes limit)
 
     /// 符号化済みの主キー範囲を、txnのスロットを重ねて走査する。
@@ -263,11 +263,11 @@ module internal RowDmlPrimary =
         (txn: Transaction)
         =
         let slots =
-            slotsInPkRangeOf startBytes endBytes (Transaction.slotsOf (RowDmlAccess.tableSpace schema) txn)
+            slotsInPkRangeOf startBytes endBytes (Transaction.slotsOf (RowAccess.tableSpace schema) txn)
 
-        let mask = RowDmlAccess.maskWithSlotsOf mask slots schema.PrimaryKey
+        let mask = RowAccess.maskWithSlotsOf mask slots schema.PrimaryKey
 
-        scanPrimaryKeyRange store schema mask visible scope startBytes endBytes (RowDmlAccess.storeLimitFor limit slots)
+        scanPrimaryKeyRange store schema mask visible scope startBytes endBytes (RowAccess.storeLimitFor limit slots)
         |> Result.map (overlayWithPk schema slots limit)
 
     /// 主キーの範囲走査（txnの書き込みを含む）。
@@ -289,7 +289,7 @@ module internal RowDmlPrimary =
 
             Transaction.recordReadRange
                 {
-                    Keyspace = RowDmlAccess.tableSpace schema
+                    Keyspace = RowAccess.tableSpace schema
                     Lower = KeyBound.Inclusive startBytes
                     Upper =
                         endBytes
@@ -323,7 +323,7 @@ module internal RowDmlPrimary =
 
             Transaction.recordReadRange
                 {
-                    Keyspace = RowDmlAccess.tableSpace schema
+                    Keyspace = RowAccess.tableSpace schema
                     Lower = KeyBound.Inclusive startBytes
                     Upper =
                         endBytes
@@ -352,13 +352,13 @@ module internal RowDmlPrimary =
         (slots: (byte array * Row option) list)
         =
         result {
-            let! lowerLogical, upperExclusive = RowDmlAccess.descBoundsOf lower upper
+            let! lowerLogical, upperExclusive = RowAccess.descBoundsOf lower upper
 
             let! scan =
                 RowStoreScan.scanAtRawMaskedDesc keyspace lower upper 0 mask visible scope store
 
             return
-                RowDmlAccess.mergeDescSlotsOp
+                RowAccess.mergeDescSlotsOp
                     lowerLogical
                     upperExclusive
                     limit
@@ -385,10 +385,10 @@ module internal RowDmlPrimary =
         (scope: ScanScope option)
         (txn: Transaction)
         =
-        let keyspace = RowDmlAccess.tableSpace schema
+        let keyspace = RowAccess.tableSpace schema
 
         result {
-            let! lowerLogical, upperExclusive = RowDmlAccess.descBoundsOf lower upper
+            let! lowerLogical, upperExclusive = RowAccess.descBoundsOf lower upper
 
             Transaction.recordReadRange
                 {
@@ -416,7 +416,7 @@ module internal RowDmlPrimary =
 
     /// 主キー前置範囲の行をOpにする（上限は排他）。
     let private prefixRowsOf (schema: TableSchema) (prefix: byte array) (upper: byte array) (scan: SstScan) =
-        RowDmlAccess.opOfScan
+        RowAccess.opOfScan
             schema.Columns.Length
             (fun e -> KeyBuilder.inEqualityPrefix prefix upper (SstEntry.key e))
             scan
@@ -442,7 +442,7 @@ module internal RowDmlPrimary =
         (upper: byte array)
         (limit: int)
         =
-        RowStoreScan.scanAtRawMasked (RowDmlAccess.tableSpace schema) prefix limit mask visible scope store
+        RowStoreScan.scanAtRawMasked (RowAccess.tableSpace schema) prefix limit mask visible scope store
         |> Result.map (prefixScanOpOf schema prefix upper limit)
 
     /// 主キーの前置一致（複合主キーの先頭から連続する等値）を走査する（txnの書き込みを含む）。
@@ -464,17 +464,17 @@ module internal RowDmlPrimary =
 
             Transaction.recordReadRange
                 {
-                    Keyspace = RowDmlAccess.tableSpace schema
+                    Keyspace = RowAccess.tableSpace schema
                     Lower = KeyBound.Inclusive startBytes
                     Upper = KeyBound.Exclusive upper
                 }
                 txn
 
             let slots =
-                Transaction.slotsOf (RowDmlAccess.tableSpace schema) txn
+                Transaction.slotsOf (RowAccess.tableSpace schema) txn
                 |> List.filter (fun (key, _) -> inPrefix key)
 
-            let mask = RowDmlAccess.maskWithSlotsOf mask slots schema.PrimaryKey
+            let mask = RowAccess.maskWithSlotsOf mask slots schema.PrimaryKey
 
             let! rows =
                 scanPrimaryKeyPrefix
@@ -485,7 +485,7 @@ module internal RowDmlPrimary =
                     scope
                     startBytes
                     upper
-                    (RowDmlAccess.storeLimitFor limit slots)
+                    (RowAccess.storeLimitFor limit slots)
 
             return overlayWithPk schema slots limit rows
         }

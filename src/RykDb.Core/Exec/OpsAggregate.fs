@@ -1,6 +1,6 @@
 // ===========================================================================
 // OpsAggregate — GROUP BY / HAVING集約の実行、パーティション退避とストリーミング集約。
-// 依存: AggExpr / AggregateState / Bytes / DbError / Eval / EvalPrepare / ExtSort / KeyBuilder / MemoryBudget / Op / Spill / SpillRun / SqlValue / SqlValueCompare / ValueCodec
+// 依存: AggExpr / AggregateState / Bytes / DbError / Eval / EvalPrepare / ExtSort / KeyBuilder / MemoryBudget / Op / SpillGroup / SpillRun / SqlValue / SqlValueCompare / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core
@@ -71,7 +71,7 @@ module internal OpsAggregate =
 
     /// グループ表をパーティションへ書き出す。
     let private aggWriteExternal (ctx: AggContext) (writer: PartitionWriter) (startSeq: int64) (start: Op) =
-        Spill.fillPartitions writer (aggKeyOf ctx.Resolve ctx.GroupBy ctx.NormalizeKey) aggFrame startSeq start
+        SpillPartition.fillPartitions writer (aggKeyOf ctx.Resolve ctx.GroupBy ctx.NormalizeKey) aggFrame startSeq start
 
     /// 退避ライターを閉じる（失敗時は破棄）。
     let private aggCloseWriter (writer: PartitionWriter) =
@@ -170,7 +170,7 @@ module internal OpsAggregate =
 
     /// 退避パーティションを畳み込む。
     let private aggGroupExternal (ctx: AggContext) (stamp: string) (writer: PartitionWriter) seeds =
-        Spill.groupPartitions
+        SpillGroup.groupPartitions
             ctx.Budget
             stamp
             (aggKeyOfFrame ctx.Resolve ctx.GroupBy ctx.NormalizeKey)
@@ -189,7 +189,7 @@ module internal OpsAggregate =
 
     /// 退避結果を最初の出現順へ並べ、連番列を落とす。
     let private aggSortExternal (ctx: AggContext) (rows: Op) =
-        ExtSort.sortRows ctx.Budget () (fun () _ -> DbOk()) aggCompareFirst rows
+        ExtSort.sortRowsWithLimit ctx.Budget () (fun () _ -> DbOk()) aggCompareFirst None rows
         |> Result.map (Op.map (fun f -> DbOk(aggFrameRowOf f)))
 
     /// グループ表をパーティションへ書き出してライターを閉じる。

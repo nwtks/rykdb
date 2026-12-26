@@ -1,6 +1,6 @@
 // ===========================================================================
 // OpsJoinNested — 入れ子ループ / 索引入れ子ループのJOIN。
-// 依存: Eval / EvalPrepare / JoinKeyCodec / Op / OpsJoinHash / Schema / Spill
+// 依存: Eval / EvalPrepare / JoinKeyCodec / Op / OpsJoinHash / Schema / SpillSpool
 // ===========================================================================
 
 namespace RykDb.Core
@@ -103,11 +103,12 @@ module internal OpsJoinNested =
     /// </remarks>
     /// 退避spoolを忘れて削除する。
     let private spilledForgetSpoolOf (ctx: NestedJoinContext) (spool: RowSpool) =
-        Spill.forgetSpool ctx.Budget.Scope spool
-        Spill.deleteSpool spool
+        SpillSpool.forgetSpool ctx.Budget.Scope spool
+        SpillSpool.deleteSpool spool
 
     /// 退避spoolを作業スコープで開き直す。
-    let private spilledReopenRowsOf (ctx: NestedJoinContext) (spool: RowSpool) = Spill.reopenKeep ctx.Budget.Scope spool
+    let private spilledReopenRowsOf (ctx: NestedJoinContext) (spool: RowSpool) =
+        SpillSpool.reopenKeep ctx.Budget.Scope spool
 
     /// 左1行と右1行を照合し、一致ならフラグを立てる。
     let private spilledCompareOne
@@ -260,7 +261,7 @@ module internal OpsJoinNested =
         match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.On ] with
         | Error e -> err e
         | Ok() ->
-            Spill.spool ctx.Budget ctx.Right
+            SpillSpool.spool ctx.Budget ctx.Right
             >>= function
                 | RowSpool.Memory rightRows -> innerJoinMemoryOf ctx rightRows
                 | spool -> innerJoinSpilled ctx spool
@@ -314,7 +315,7 @@ module internal OpsJoinNested =
         match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.On ] with
         | Error e -> err e
         | Ok() ->
-            Spill.spool ctx.Budget ctx.Right
+            SpillSpool.spool ctx.Budget ctx.Right
             >>= function
                 | RowSpool.Memory rightRows -> leftJoinMemoryOf ctx rightRows
                 | spool -> leftJoinSpilled ctx spool

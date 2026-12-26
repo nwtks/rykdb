@@ -127,7 +127,7 @@ module internal ForeignKeyCheck =
                 let! key = KeyBuilder.ofValues values
 
                 let! found =
-                    RowDml.getByPrimaryKeyBytesWithTxnMask store check.Parent key check.ProbeMask visible txn
+                    RowPrimary.getByPrimaryKeyBytesWithTxnMask store check.Parent key check.ProbeMask visible txn
 
                 if found.IsSome then
                     return Transaction.addReadDependency check.Parent.Storage key txn
@@ -233,8 +233,8 @@ module internal ForeignKeyCheck =
         =
         match check.Index with
         | Some idx ->
-            RowDml.scanByIndexPrefixWithTxnMask store check.Child idx [||] 0 check.ScanMask visible (Some scope) txn
-        | None -> RowDml.scanByPrimaryKeyWithTxnMask store check.Child 0 check.ScanMask visible (Some scope) txn
+            RowIndex.scanByIndexPrefixWithTxnMask store check.Child idx [||] 0 check.ScanMask visible (Some scope) txn
+        | None -> RowPrimary.scanByPrimaryKeyWithTxnMask store check.Child 0 check.ScanMask visible (Some scope) txn
 
     /// 子行のキーが削除対象の親キー集合に含まれるか。
     let private childKeyInSet (check: ParentDeleteCheck) (keys: Set<byte array>) (row: Row) =
@@ -275,7 +275,7 @@ module internal ForeignKeyCheck =
         (txn: Transaction)
         (idx: IndexSchema)
         =
-        RowDml.scanByIndexPrefixWithTxnMask store check.Child idx values 1 check.ProbeMask visible (Some scope) txn
+        RowIndex.scanByIndexPrefixWithTxnMask store check.Child idx values 1 check.ProbeMask visible (Some scope) txn
         >>= anyRow (fun _ -> DbOk true)
 
     /// 子を主キー範囲で1行だけ引く。
@@ -287,7 +287,7 @@ module internal ForeignKeyCheck =
         (scope: ScanScope)
         (txn: Transaction)
         =
-        RowDml.scanByPrimaryKeyRangeWithTxnMask
+        RowPrimary.scanByPrimaryKeyRangeWithTxnMask
             store
             check.Child
             values
@@ -320,7 +320,7 @@ module internal ForeignKeyCheck =
         (scope: ScanScope)
         (txn: Transaction)
         =
-        RowDml.scanByPrimaryKeyWithTxnMask store check.Child 0 check.ScanMask visible (Some scope) txn
+        RowPrimary.scanByPrimaryKeyWithTxnMask store check.Child 0 check.ScanMask visible (Some scope) txn
         >>= anyRow (fun row -> DbOk(rowMatches check.ChildPositions values row))
 
     /// 子テーブルに、外部キー列が `values` と一致する行があるか。
@@ -456,7 +456,7 @@ module internal ForeignKeyCheck =
                                     |> Result.map (fun prefix ->
                                         Transaction.addReadRange
                                             {
-                                                Keyspace = RowDml.indexSpace idx
+                                                Keyspace = RowAccess.indexSpace idx
                                                 Lower = KeyBound.Inclusive prefix
                                                 Upper = KeyBound.Exclusive(KeyBuilder.equalityPrefixUpper prefix)
                                             }
@@ -485,7 +485,7 @@ module internal ForeignKeyCheck =
         else
             let space =
                 match check.Index with
-                | Some idx -> RowDml.indexSpace idx
+                | Some idx -> RowAccess.indexSpace idx
                 | None -> check.Child.Storage
 
             ret (
@@ -544,7 +544,7 @@ module internal ForeignKeyCheck =
                 return []
             else
                 let! op =
-                    RowDml.scanByPrimaryKeyWithTxnMask
+                    RowPrimary.scanByPrimaryKeyWithTxnMask
                         store
                         check.Child
                         -1

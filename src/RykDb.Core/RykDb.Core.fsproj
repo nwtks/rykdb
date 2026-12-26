@@ -108,16 +108,17 @@
     <!-- L7 Exec: 実行演算子・実行状態 -->
     <Compile Include="Exec/Op.fsi" />
     <Compile Include="Exec/Op.fs" />
+    <Compile Include="Exec/SpillTypes.fs" />
     <Compile Include="Exec/SpillRun.fs" />
     <Compile Include="Exec/SpillPartition.fs" />
-    <Compile Include="Exec/Spill.fs" />
+    <Compile Include="Exec/SpillSpool.fs" />
+    <Compile Include="Exec/SpillGroup.fs" />
     <Compile Include="Exec/ExtSort.fs" />
     <Compile Include="Exec/ValueSetStorage.fs" />
     <Compile Include="Exec/ValueSet.fs" />
-    <Compile Include="Exec/RowDmlAccess.fs" />
-    <Compile Include="Exec/RowDmlPrimary.fs" />
-    <Compile Include="Exec/RowDmlIndex.fs" />
-    <Compile Include="Exec/RowDml.fs" />
+    <Compile Include="Exec/RowAccess.fs" />
+    <Compile Include="Exec/RowPrimary.fs" />
+    <Compile Include="Exec/RowIndex.fs" />
     <Compile Include="Exec/JoinKeyCodec.fs" />
     <Compile Include="Exec/OpsJoinMerge.fs" />
     <Compile Include="Exec/OpsJoinHashSpill.fs" />
@@ -194,9 +195,8 @@
     <Compile Include="Statement/InsertValues.fs" />
     <Compile Include="Statement/InsertUnique.fs" />
     <Compile Include="Statement/InsertConflict.fs" />
-    <Compile Include="Statement/DmlOpsInsert.fs" />
-    <Compile Include="Statement/DmlOpsUpdate.fs" />
-    <Compile Include="Statement/DmlOpsDelete.fs" />
+    <Compile Include="Statement/DmlUpdate.fs" />
+    <Compile Include="Statement/DmlDelete.fs" />
     <Compile Include="Statement/DmlCandidateScan.fs" />
     <Compile Include="Statement/StatsMath.fs" />
     <Compile Include="Statement/StatsSampling.fs" />
