@@ -95,7 +95,7 @@ type internal SessionRuntime =
         /// ASTはスキーマに依存しないので、DDLの後も安全に再利用できる。
         ParseCache: System.Collections.Generic.Dictionary<obj, ParseCacheEntry>
         /// 単純なSELECTの計画キャッシュ。
-        SelectPlanCache: System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan>
+        SelectPlanCache: System.Collections.Concurrent.ConcurrentDictionary<obj, EnginePlanCache.CachedSelectPlan>
         /// `SessionOptions` を実行用の上限へ変換したもの。
         Limits: ResultLimits
         /// 1文ごとの結果上限（行・バイト）。

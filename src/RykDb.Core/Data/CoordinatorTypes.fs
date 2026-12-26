@@ -27,6 +27,7 @@ type internal CoordinatorSchedule =
     }
 
 module internal CoordinatorSchedule =
+    /// 既定のスケジュール設定。
     let Default =
         {
             WakeIntervalMs = 0

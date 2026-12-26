@@ -121,7 +121,7 @@ module internal JoinBuildOrder =
     let private joinItemsOf (input: SegmentInput) (inner: (int * JoinClause) list) =
         inner
         |> List.map (fun (i, _) ->
-            JoinBuild.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
+            JoinItem.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
 
     /// 戦略に応じた結合順を選ぶ。
     let private orderForStrategyOf input estimate initialRowBytes joined initialOrder workMemBytes edges items =

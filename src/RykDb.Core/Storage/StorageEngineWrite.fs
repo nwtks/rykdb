@@ -208,7 +208,11 @@ module internal StorageEngineWrite =
     let private nextFileNumberAfter (version: Version) (result: CompactionResult) =
         match result.Added with
         | [] -> version.NextFileNumber
-        | files -> max version.NextFileNumber ((files |> List.map _.FileNumber |> List.max) + 1L)
+        | first :: rest ->
+            let maxFileNumber =
+                rest |> List.fold (fun acc f -> max acc f.FileNumber) first.FileNumber
+
+            max version.NextFileNumber (maxFileNumber + 1L)
 
     /// compaction結果を反映したengineを組み立てる。
     let private buildCompacted
@@ -292,12 +296,12 @@ module internal StorageEngineWrite =
                 engine.Sync
                 (Some engine.Runtime.Cache)
         with
-        | Error e -> Error(engine, e)
-        | Ok(compactionResult, _) ->
+        | Ok compactionResult ->
             if List.isEmpty compactionResult.Added && List.isEmpty compactionResult.Removed then
                 Ok engine
             else
                 applyCompactionResult engine compactionResult
+        | Error e -> Error(engine, e)
 
     /// flushして続けてcompactionする（同期版）。
     let private flushAndCompact (engine: StorageEngine) =

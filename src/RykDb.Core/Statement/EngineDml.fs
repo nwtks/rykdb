@@ -1,6 +1,6 @@
 // ===========================================================================
 // EngineDml — INSERT / UPDATE / DELETE / RETURNING の実行とDDL補助。
-// 依存: DbError / DmlCandidateScan / DmlDelete / DmlOpsInsert / DmlUpdate / EngineSelect / Eval / EvalPrepare / ExecContext / ExecState / Expr / KeyBuilder / Op / Plan / RowDml / Schema / StatementResult / TableSchema
+// 依存: DbError / DmlCandidateScan / DmlDelete / DmlUpdate / EngineSelect / Eval / EvalPrepare / ExecContext / ExecState / Expr / InsertConflict / KeyBuilder / Op / Plan / RowPrimary / Schema / StatementResult / TableSchema
 // ===========================================================================
 
 namespace RykDb.Core
@@ -195,6 +195,7 @@ module internal EngineDml =
                     | None -> Some row)
         }
 
+    /// DMLの実行文脈を用意し、RETURNINGと統計差分を処理して(状態, 結果)を返す。
     let runDml
         (limits: ResultLimits)
         (table: string)
@@ -240,17 +241,3 @@ module internal EngineDml =
                 }
             finally
                 ctx.Scope.DisposeAll()
-
-    /// DDLを実行し、(状態, 結果) を返す。
-    let runDdlWithState (state: ExecState) (run: ExecState -> Result<ExecState * StatementResult, DbError>) =
-        if state.Active.IsSome then
-            DbError.create
-                ErrorKind.SyntaxError
-                "トランザクション中はDDL（CREATE / DROP / ALTER）を実行できません。COMMITまたはROLLBACKしてから実行してください"
-            |> err
-        else
-            run state
-
-    /// DDLを実行する（結果は空）。
-    let runDdl (state: ExecState) (run: ExecState -> Result<ExecState, DbError>) =
-        runDdlWithState state (run >> Result.map (fun next -> next, StatementResult.Empty))

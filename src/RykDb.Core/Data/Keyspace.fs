@@ -41,16 +41,46 @@ module internal Keyspace =
     /// インデックスのkeyspace名なら索引名を返す。
     let tryIndexName (space: string) = nameAfterPrefix IndexPrefix space
 
-    /// 物理キーのkeyspace接頭辞。
-    /// 長さを先頭に置くため、`t:a` と `t:ab` のような前方一致する名前でも別keyspaceのキーが混ざらない。
-    let prefix (keyspace: string) = Writer.build [ Writer.str keyspace ]
-
-    /// 論理キーを1本のLSM用の物理キーにする。
-    let prefixedKey (keyspace: string) (key: byte array) = Array.append (prefix keyspace) key
-
     /// 名前のUTF-8バイト長。
     let private utf8ByteCountOf (name: string) =
         System.Text.Encoding.UTF8.GetByteCount name
+
+    /// 接頭辞を出力配列へ書き、その長さを返す。
+    let private writePrefix (keyspace: string) (nameBytes: int) (out: byte array) =
+        let pos = Writer.writeVarintTo out 0 (uint64 nameBytes)
+
+        System.Text.Encoding.UTF8.GetBytes(keyspace, 0, keyspace.Length, out, pos)
+        |> ignore
+
+        pos + nameBytes
+
+    /// 物理キーのkeyspace接頭辞。
+    /// 長さを先頭に置くため、`t:a` と `t:ab` のような前方一致する名前でも別keyspaceのキーが混ざらない。
+    let prefix (keyspace: string) =
+        let nameBytes = utf8ByteCountOf keyspace
+        let out = Array.zeroCreate<byte>(Writer.varintLength (uint64 nameBytes) + nameBytes)
+        writePrefix keyspace nameBytes out |> ignore
+        out
+
+    /// 論理キーを1本のLSM用の物理キーにする。
+    /// 接頭辞とキーを1回の配列確保で組み立てる。
+    let prefixedKey (keyspace: string) (key: byte array) =
+        let nameBytes = utf8ByteCountOf keyspace
+
+        let out =
+            Array.zeroCreate<byte>(Writer.varintLength (uint64 nameBytes) + nameBytes + key.Length)
+
+        let head = writePrefix keyspace nameBytes out
+        Array.blit key 0 out head key.Length
+        out
+
+    /// 計算済みの接頭辞に論理キーを連結する。
+    /// 同じkeyspaceのキーを複数処理する走査・バッチでは、`prefix` を1回だけ作って渡す。
+    let prefixedKeyWith (prefix: byte array) (key: byte array) =
+        let out = Array.zeroCreate<byte>(prefix.Length + key.Length)
+        Array.blit prefix 0 out 0 prefix.Length
+        Array.blit key 0 out prefix.Length key.Length
+        out
 
     /// テーブル名・索引名の長さを検証する。
     let validateName (kind: string) (name: string) =

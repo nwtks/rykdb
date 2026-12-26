@@ -1,6 +1,6 @@
 // ===========================================================================
 // InsertUnique — 主キー・UNIQUE制約の重複検査と行の書き込み。
-// 依存: Catalog / DbError / DmlWriteGuards / ForeignKey / KeyBuilder / Op / RowDml / Schema / SqlValue / TableSchema / Transaction
+// 依存: Catalog / DbError / DmlWriteGuards / ForeignKey / KeyBuilder / Op / RowAccess / RowIndex / RowPrimary / Schema / SqlValue / TableSchema / Transaction
 // ===========================================================================
 
 namespace RykDb.Core
@@ -204,5 +204,5 @@ module internal InsertUnique =
 
             do! DmlWriteGuards.checkConstraints checksExprs (Schema.ofTable schema.Name None schema) row
             let! next = insertWithKeyPrepared pkBytes txn schema accesses row
-            return! ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks row
+            return! ForeignKeyCheck.checkChildRow ctx.Store ctx.Visible next schema checks row
         }

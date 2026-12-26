@@ -116,27 +116,30 @@ module internal ValueSetSearch =
                 else
                     searchRowsLoop rows v lo (mid - 1)
 
+/// 退避ファイルの読み取り状態。
+[<RequireQualifiedAccess; NoEquality; NoComparison>]
+type internal IndexedReaderState =
+    /// まだストリームを開いていない。
+    | Idle
+    /// ストリームを開き、直近のブロックをキャッシュしている。
+    | Open of reader: System.IO.Stream * cachedIndex: int * cachedRows: SqlValue array
+    /// 破棄済み（ストリームは閉じ、ファイルも削除済み）。
+    | Disposed
+
 /// ソート済みファイルに置いた値集合。
 /// <remarks>
 /// 読み取り用のストリームと直近1ブロックをキャッシュする。
 /// 1つのクエリの評価スレッドから順に呼ばれる前提（`RowReader` と同じ）。
+/// `Dispose` は別スレッドから来ても状態を壊さないよう、
+/// ブロック読み取りを含む操作をゲートで直列化する。
 /// </remarks>
 [<Sealed>]
 type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: BloomFilter, scope: ScanScope option) =
-    /// 直近ブロックのキャッシュを保護するロック。
+    /// 読み取り状態へのアクセスと `Dispose` を直列化するロック。
     let gate = obj ()
 
-    /// 読み取り用ストリーム（初回アクセスで開く）。
-    let mutable reader: System.IO.Stream option = None
-
-    /// 直近に読んだブロックの番号。
-    let mutable cachedIndex = -1
-
-    /// 直近に読んだブロックの行。
-    let mutable cachedRows: SqlValue array = [||]
-
-    /// 破棄済みか。
-    let mutable disposed = false
+    /// 読み取り用ストリーム・直近ブロックのキャッシュ・破棄状態。
+    let mutable state = IndexedReaderState.Idle
 
     /// 保持している値の個数（NULLを除く）。
     let totalCount = blocks |> Array.sumBy _.Count
@@ -180,19 +183,13 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
         | Error e -> Error e
         | Ok hashes -> Ok(hashes |> List.exists (BloomFilter.mightContain bloom))
 
-    /// ストリームを閉じる。
-    let closeReader () =
-        match reader with
-        | Some s ->
-            protect (fun () -> s.Dispose()) |> ignore
-            reader <- None
-        | None -> ()
+    /// 破棄済みの状態で参照されたときのエラー。
+    let disposedError () =
+        DbError.internalError "ValueSet: 破棄済みの集合を参照しました"
 
-    /// ストリームを開く（既に開いていれば再利用する）。
-    let openReader () =
-        match reader with
-        | Some s -> s
-        | None ->
+    /// ストリームを開く。
+    let openStream () =
+        protect (fun () ->
             let fs =
                 new System.IO.FileStream(
                     path,
@@ -201,37 +198,54 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
                     System.IO.FileShare.Read
                 )
 
-            let s = new System.IO.BufferedStream(fs, SpillRun.BufferSize)
-            reader <- Some s
-            s
+            new System.IO.BufferedStream(fs, SpillRun.BufferSize))
 
     /// ストリームをブロック先頭へ位置づける。
     let seekToBlock (s: System.IO.Stream) (block: ValueBlock) =
-        s.Seek(block.Offset, System.IO.SeekOrigin.Begin) |> ignore
-        new Source(s)
-
-    /// 指定ブロックがキャッシュに残っているか。
-    let isCachedBlock (index: int) =
-        cachedIndex = index && not (Array.isEmpty cachedRows)
+        protect (fun () -> s.Seek(block.Offset, System.IO.SeekOrigin.Begin) |> ignore)
 
     /// ブロックをファイルから読んで行配列にする。
-    let readBlockRows (block: ValueBlock) =
-        let s = openReader ()
-        let src = seekToBlock s block
-        let rows = Array.zeroCreate<SqlValue> block.Count
-        readBlockFill block src rows 0 |> Result.map (fun _ -> rows)
+    let readBlockRows (s: System.IO.Stream) (block: ValueBlock) =
+        match seekToBlock s block with
+        | Error e -> Error e
+        | Ok() ->
+            let src = new Source(s)
+            let rows = Array.zeroCreate<SqlValue> block.Count
+            readBlockFill block src rows 0 |> Result.map (fun _ -> rows)
 
     /// ブロックを読む（直近のブロックはキャッシュ）。
+    /// この呼び出しで開いたストリームの読み取りに失敗したら閉じる。
     let readBlock (index: int) =
-        if isCachedBlock index then
+        match state with
+        | IndexedReaderState.Disposed -> Error(disposedError ())
+        | IndexedReaderState.Open(_, cachedIndex, cachedRows) when cachedIndex = index && not (Array.isEmpty cachedRows) ->
             Ok cachedRows
-        else
-            match readBlockRows blocks.[index] with
+        | IndexedReaderState.Open(reader, _, _) ->
+            match readBlockRows reader blocks.[index] with
             | Error e -> Error e
             | Ok rows ->
-                cachedIndex <- index
-                cachedRows <- rows
+                state <- IndexedReaderState.Open(reader, index, rows)
                 Ok rows
+        | IndexedReaderState.Idle ->
+            match openStream () with
+            | Error e -> Error e
+            | Ok reader ->
+                match readBlockRows reader blocks.[index] with
+                | Error e ->
+                    protect (fun () -> reader.Dispose()) |> ignore
+                    Error e
+                | Ok rows ->
+                    state <- IndexedReaderState.Open(reader, index, rows)
+                    Ok rows
+
+    /// 破棄後の後始末（状態更新・ファイル削除・台帳解除）。
+    let finishDispose (key: obj) =
+        state <- IndexedReaderState.Disposed
+        SpillRun.unlink path
+
+        match scope with
+        | Some s -> s.Forget key
+        | None -> ()
 
     /// Bloomと先頭値の二分探索で候補ブロックを引く。
     let candidateBlockOf (v: SqlValue) =
@@ -247,27 +261,29 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
     member _.Count = totalCount
 
     /// 値を含むか（SQLの等値）。
+    /// 破棄済みなら `InternalError` を返す（破棄後の参照は利用側のバグ）。
     member _.Contains(v: SqlValue) =
         lock gate (fun () ->
-            match candidateBlockOf v with
-            | Error e -> Error e
-            | Ok None -> Ok false
-            | Ok(Some index) ->
-                match readBlock index with
+            match state with
+            | IndexedReaderState.Disposed -> Error(disposedError ())
+            | _ ->
+                match candidateBlockOf v with
                 | Error e -> Error e
-                | Ok rows -> searchIndexedRows rows v)
+                | Ok None -> Ok false
+                | Ok(Some index) ->
+                    match readBlock index with
+                    | Error e -> Error e
+                    | Ok rows -> searchIndexedRows rows v)
 
     interface System.IDisposable with
         member this.Dispose() =
             lock gate (fun () ->
-                if not disposed then
-                    disposed <- true
-                    closeReader ()
-                    SpillRun.unlink path
-
-                    match scope with
-                    | Some s -> s.Forget(box this)
-                    | None -> ())
+                match state with
+                | IndexedReaderState.Disposed -> ()
+                | IndexedReaderState.Idle -> finishDispose (box this)
+                | IndexedReaderState.Open(reader, _, _) ->
+                    protect (fun () -> reader.Dispose()) |> ignore
+                    finishDispose (box this))
 
 [<RequireQualifiedAccess; NoEquality; NoComparison>]
 type internal ValueSetStorage =

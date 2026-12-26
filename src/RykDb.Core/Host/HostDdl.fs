@@ -83,6 +83,7 @@ module internal HostDdl =
                         System.Threading.Monitor.Wait(runtime.StateGate, waitMs) |> ignore
                         DdlWaitStep.Wait)
 
+    /// DDLの受け入れ待ちをキャンセル・期限付きで繰り返す。
     [<TailCall>]
     let rec private awaitDrainDdl (runtime: HostRuntime) (limits: ResultLimits) (deadline: int64 option) =
         if limits.Cancel.IsCancellationRequested then

@@ -1,6 +1,6 @@
 // ===========================================================================
 // RowStoreWrite — WALバッチ・commit・flush・公開。
-// 依存: Engine / Entry / Keyspace / PublishedState / TransactionManager
+// 依存: Entry / IStorageEngine / Keyspace / PublishedState / TransactionManager
 // ===========================================================================
 
 namespace RykDb.Core
@@ -79,15 +79,19 @@ module internal RowStoreWrite =
             |> Result.map (fun (next, errorOpt) -> { store with Engine = next }, errorOpt)
 
     /// 1Entryへkeyspace接頭辞を付ける。
-    let private physicalEntryOf (keyspace: string) (e: Entry) =
+    let private physicalEntryOf (prefix: byte array) (e: Entry) =
         { e with
-            Key = Keyspace.prefixedKey keyspace e.Key
+            Key = Keyspace.prefixedKeyWith prefix e.Key
         }
 
     /// keyspace接頭辞を付けた物理Entry列にする。
-    let private physicalEntriesOf =
-        List.collect (fun (keyspace, entries) -> entries |> Array.toList |> List.map (physicalEntryOf keyspace))
-        >> Array.ofList
+    /// keyspaceごとに接頭辞を1回だけ作る。
+    let private physicalEntriesOf (batches: (string * Entry array) list) =
+        batches
+        |> List.collect (fun (keyspace, entries) ->
+            let prefix = Keyspace.prefix keyspace
+            entries |> Array.toList |> List.map (physicalEntryOf prefix))
+        |> Array.ofList
 
     /// 永続化の有無を選んでWALバッチを書く。
     let private writeEngineBatchOf (deferDurability: bool) (entries: Entry array) (engine: IStorageEngine) =

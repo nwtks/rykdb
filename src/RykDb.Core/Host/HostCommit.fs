@@ -13,6 +13,7 @@ module internal HostCommit =
             Conflicts: DbError list
         }
 
+    /// 観測イベントが無いときの値。
     let private noObservations = { Committed = 0L; Conflicts = [] }
 
     /// commitバッチの観測を記録する（CommitGate / ManagerGate の外で呼ぶ）。
@@ -101,9 +102,11 @@ module internal HostCommit =
         HostRuntime.releaseAndPublish local next runtime
         ret (next.Committed, (next.Txn, StatementResult.Empty))
 
+    /// commit要求へ結果を返す。
     let private completeCommitRequest (request: CommitRequest) (result: Result<CommitReply, DbError>) =
         request.Completion.TrySetResult result |> ignore
 
+    /// 取り消した要求のtransactionをmanagerからabortする。
     let private abortRequestTransactions (manager: TransactionManager) (locals: TxnState list) =
         locals
         |> List.fold
@@ -115,6 +118,7 @@ module internal HostCommit =
                 | None -> current)
             manager
 
+    /// 取り消した要求のうちwrite-write競合の件数を診断カウンタへ加算する。
     let private countConflictRollbacks (runtime: HostRuntime) (rolledBack: (CommitRequest * DbError) list) =
         let count =
             rolledBack
@@ -125,6 +129,7 @@ module internal HostCommit =
             System.Threading.Interlocked.Add(&runtime.CommitConflictCount, int64 count)
             |> ignore
 
+    /// 最大commitバッチサイズをCASで単調に引き上げる。
     [<TailCall>]
     let rec private raiseMaxCommitBatchSize (runtime: HostRuntime) (size: int64) (current: int64) =
         if size > current then
@@ -134,10 +139,12 @@ module internal HostCommit =
             if seen <> current then
                 raiseMaxCommitBatchSize runtime size seen
 
+    /// commitバッチ件数と最大サイズの診断を更新する。
     let private recordCommitBatchSize (runtime: HostRuntime) (size: int64) =
         System.Threading.Interlocked.Increment(&runtime.CommitBatches) |> ignore
         raiseMaxCommitBatchSize runtime size (System.Threading.Volatile.Read(&runtime.MaxCommitBatchSize))
 
+    /// 1つのcommit要求を検証し、書き込みバッチと採番を準備する。
     let private prepareCommitOf (runtime: HostRuntime) (current: Committed) (local: TxnState) =
         match local.Active with
         | Some active ->
@@ -150,6 +157,7 @@ module internal HostCommit =
                 manager, catalog, commitSeq, batches, snapshot)
         | None -> DbError.internalError "コミットするtransactionがありません" |> err
 
+    /// commit要求を順に検証してバッチ計画を組み立てる。
     [<TailCall>]
     let rec private planCommitRequests (runtime: HostRuntime) (plan: CommitBatchPlan) (requests: CommitRequest list) =
         match requests with
@@ -212,13 +220,13 @@ module internal HostCommit =
 
         current.Store.Runtime.WithShared(fun () ->
             let plan = planCommitRequests runtime initialPlan batch
-            let plans = List.rev plan.CommittedRequests
 
-            if List.isEmpty plans then
-                CommitBatchWritten(plan, current.Store, None)
-            else
-                let combinedBatches = plans |> List.collect (fun p -> p.Batches)
-                let last = List.last plans
+            // CommittedRequests は先頭に積むので、先頭が最後に計画した要求（最大 CommitSeq）。
+            match plan.CommittedRequests with
+            | [] -> CommitBatchWritten(plan, current.Store, None)
+            | last :: _ ->
+                let combinedBatches =
+                    plan.CommittedRequests |> List.rev |> List.collect (fun p -> p.Batches)
 
                 match
                     RowStoreWrite.writeBatchesWithCommitSeqWith
@@ -389,6 +397,7 @@ module internal HostCommit =
             Conflicts = rolledBack |> List.map snd
         }
 
+    /// CommitGateとManagerGateの下でcommitバッチをストアへ適用する。
     let private processCommitBatch (runtime: HostRuntime) (batch: CommitRequest list) =
         lock runtime.CommitGate (fun () ->
             lock runtime.ManagerGate (fun () ->
@@ -415,6 +424,7 @@ module internal HostCommit =
                     finally
                         lease.Dispose()))
 
+    /// commitバッチ処理の例外をInternalErrorへ変換して要求へ返す。
     let private safeProcessCommitBatch (runtime: HostRuntime) (batch: CommitRequest list) =
         let observations =
             try
@@ -435,6 +445,7 @@ module internal HostCommit =
 
         emitCommitObservations runtime observations
 
+    /// commitキューから上限件数まで要求を取り出す。
     [<TailCall>]
     let rec private drainCommitBatchLoop (remaining: int) (acc: CommitRequest list) (runtime: HostRuntime) =
         if remaining <= 0 then
@@ -444,8 +455,10 @@ module internal HostCommit =
             | true, request -> drainCommitBatchLoop (remaining - 1) (request :: acc) runtime
             | _ -> List.rev acc
 
+    /// 1バッチ分のcommit要求を取り出す。
     let private drainCommitBatch = drainCommitBatchLoop HostRuntime.CommitGroupMax []
 
+    /// commit leaderがキューが空になるまでバッチを処理する。
     [<TailCall>]
     let rec private runCommitLeaderLoop (runtime: HostRuntime) =
         let batch = drainCommitBatch runtime
@@ -467,6 +480,7 @@ module internal HostCommit =
         else
             beginRun runtime readOnly isolation current
 
+    /// DDL待機・実行中は暗黙transactionの開始を拒否する。
     let private guardedBeginImplicit (runtime: HostRuntime) (current: Committed) =
         if lock runtime.StateGate (fun () -> runtime.DdlPending) then
             HostRuntime.conflictDdlError () |> err

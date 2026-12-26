@@ -1,6 +1,6 @@
 // ===========================================================================
 // InsertValues — INSERT値の準備（既定値・IDENTITY・行の組み立て・幅検査）。
-// 依存: DbError / DmlWriteGuards / Eval / Expr / Op / RowDml / Schema / SqlName / SqlValue / TableSchema
+// 依存: DbError / DmlWriteGuards / Eval / Expr / Op / RowPrimary / Schema / SqlName / SqlValue / TableSchema
 // ===========================================================================
 
 namespace RykDb.Core

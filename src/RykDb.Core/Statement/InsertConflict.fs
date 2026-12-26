@@ -1,6 +1,6 @@
 // ===========================================================================
 // InsertConflict — ON CONFLICTを含むINSERT行ループとINSERT ... SELECT。
-// 依存: Catalog / DbError / DmlWriteGuards / Eval / EvalPrepare / Expr / ForeignKey / InsertUnique / InsertValues / KeyBuilder / Op / RowDml / RowKey / Schema / SqlName / SqlValue / TableSchema / Transaction
+// 依存: Catalog / DbError / DmlWriteGuards / Eval / EvalPrepare / Expr / ForeignKey / InsertUnique / InsertValues / KeyBuilder / Op / RowAccess / RowIndex / RowKey / RowPrimary / Schema / SqlName / SqlValue / TableSchema / Transaction
 // ===========================================================================
 
 namespace RykDb.Core
@@ -13,7 +13,7 @@ module internal InsertConflict =
     let private prepareInsert (schema: TableSchema) (ctx: ExecContext) =
         result {
             let! accesses = RowAccess.prepareIndexAccess schema
-            let! checks = ForeignKey.prepareChildChecks ctx.Catalog schema
+            let! checks = ForeignKeyCheck.prepareChildChecks ctx.Catalog schema
             return accesses, checks, uniqueGuardOf accesses ctx
         }
 
@@ -268,7 +268,7 @@ module internal InsertConflict =
                 let! afterIdx =
                     DmlWriteGuards.applyAndCheckOf afterMain accesses (Some existing) (Some newRow)
 
-                return! ForeignKey.checkChildRow ctx.Store ctx.Visible afterIdx schema checks newRow
+                return! ForeignKeyCheck.checkChildRow ctx.Store ctx.Visible afterIdx schema checks newRow
         }
 
     /// 衝突した行にON CONFLICTの動作を適用する。

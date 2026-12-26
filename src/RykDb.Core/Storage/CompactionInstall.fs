@@ -24,6 +24,7 @@ module internal CompactionInstall =
         /// [manifestNumber] は再オープンできたときの番号（以後の追記先に合わせる）。
         | Unknown of error: DbError * manifestNumber: ManifestNumber option
 
+    /// Versionが参照するファイル番号の集合を取り出す。
     let private numbersOf = Version.allFiles >> List.map _.FileNumber >> Set.ofList
 
     /// 2つのVersionが同じファイル集合か。

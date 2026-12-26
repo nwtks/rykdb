@@ -1070,8 +1070,8 @@ let ``StorageEngineRead.getManyMasked: 同じブロックの複数キーとブ�
                     Assert.Equal<uint64>(SstEntry.seqNo e, SstEntry.seqNo batch)
 
                     Assert.Equal<SqlValue array>(
-                        SstEntry.value e |> expectSome "value",
-                        SstEntry.value batch |> expectSome "value"
+                        SstEntry.value e |> expectValueSome "value",
+                        SstEntry.value batch |> expectValueSome "value"
                     )
                 | None, None -> ()
                 | single, batch ->

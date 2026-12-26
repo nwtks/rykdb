@@ -279,8 +279,8 @@ let ``Catalog.load: 未知のキーや不正な値は読み飛ばす`` () =
 
         let value =
             match SstEntry.value raw.[0] with
-            | Some v -> v
-            | None -> failwith "カタログの値がありません"
+            | ValueSome v -> v
+            | ValueNone -> failwith "カタログの値がありません"
 
         // Latin1は1バイト = 1文字なので、ASCIIの定義ならTEXTとして往復できる
         let asText =

@@ -79,7 +79,7 @@ let ``Recovery.recover: 参照されないSSTableを検疫し、保持期間を�
         let _ =
             ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
 
-        let entries = [| SstEntry.make (intKey 1) 1UL (Some(intRow 1)) |]
+        let entries = [| SstEntry.make (intKey 1) 1UL (ValueSome(intRow 1)) |]
         let _ = writeSstable dir 999L 0 0.01 entries.Length entries |> ok
         ok (recover dir) |> ignore
 

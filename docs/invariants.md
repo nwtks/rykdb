@@ -77,7 +77,7 @@ L1以上のファイルのキー範囲は互いに重ならず、各レベルの
 
 任意のsnapshotについて、compactionの前後で可視行の集合は変わらない。
 
-担保: `Compaction.gcGroup`。ランダムな版・snapshot・tombstoneで、`activeSnapshot`以降の全snapshotの可視行が変わらないことを検査するプロパティテスト。
+担保: `CompactionGC.gcGroup`。ランダムな版・snapshot・tombstoneで、`activeSnapshot`以降の全snapshotの可視行が変わらないことを検査するプロパティテスト。
 
 ### INV-08: MANIFESTは追記専用である
 
@@ -289,7 +289,7 @@ memtableやtransactionなど保持する側は、渡されたキーと行の複�
 
 子のINSERT/UPDATEは参照する親行が存在しなければ`ConstraintViolation`になり、外部キー列のNULLは参照を要求しない。
 
-担保: `ForeignKey.resolveCreatedTable` / `checkChildRow`、`prepareChildChecks`。参照先省略・NameError・主キー以外・型不一致・複合主キー・カタログ再オープンを検査する回帰テスト。
+担保: `ForeignKeyDef.resolveCreatedTable` / `checkChildRow`、`prepareChildChecks`。参照先省略・NameError・主キー以外・型不一致・複合主キー・カタログ再オープンを検査する回帰テスト。
 
 ### INV-44: 放棄されたtransactionの回収
 
@@ -577,7 +577,7 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 `ON DELETE CASCADE`と`SET NULL`の参照アクションは、参照する子行だけでなく子孫にも再帰的に適用される。
 
-担保: `ForeignKey.collectReferencingChildren` / `checkRestrictParentDeletes`、`DmlDelete.applyParentDeleteLoop`、`ForeignKey.prepareParentDeleteChecks`、`ForeignKey: ON DELETE CASCADEは子と孫を削除する`、`ForeignKey: ON DELETE SET NULLは子の外部キーをNULLにする`。
+担保: `ForeignKeyCheck.collectReferencingChildren` / `checkRestrictParentDeletes`、`DmlDelete.applyParentDeleteLoop`、`ForeignKeyCheck.prepareParentDeleteChecks`、`ForeignKey: ON DELETE CASCADEは子と孫を削除する`、`ForeignKey: ON DELETE SET NULLは子の外部キーをNULLにする`。
 
 ### INV-97: background flushのcommitはMANIFEST適用を待たない
 
@@ -619,4 +619,4 @@ L0のslowdownは待機するが、stopしきい値では待たずに`CapacityErr
 
 並列compactionの各workerは入力ファイルを予約して重複を避け、install時にも同レベルの既存ファイルと出力のキー範囲が重なる場合はinstallをスキップしてL1以降の非重複を守る。
 
-担保: `Compaction.chooseJob` / `compactJobWithConfig`、`VersionCoordinator.tryReserveInputs` / `releaseReservedInputs` / `outputsOverlap`、`CoordinatorStorage.CompactReserved`、`VersionCoordinator: CompactionWorkers=2は独立入力を並列にcompactionする（ストレージ非依存）`。
+担保: `CompactionPolicy.chooseJob` / `CompactionJobs.compactJobWithConfig`、`VersionCoordinator.tryReserveInputs` / `releaseReservedInputs` / `outputsOverlap`、`CoordinatorStorage.CompactReserved`、`VersionCoordinator: CompactionWorkers=2は独立入力を並列にcompactionする（ストレージ非依存）`。

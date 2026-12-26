@@ -359,11 +359,11 @@ module internal PlanBuilderEndpoint =
         (aggs: (AggFunc * bool * bool * Expr) list)
         (child: Logical)
         =
-        let predicates = JoinBuild.filterPredicatesOf child
+        let predicates = JoinBuildOrdered.filterPredicatesOf child
 
         let binding =
             match stmt.From with
-            | Some(TableSource.Named r) -> JoinBuild.tryBindingOf ctx r
+            | Some(TableSource.Named r) -> JoinBuildOrdered.tryBindingOf ctx r
             | _ -> None
 
         if List.length aggs < 2 then

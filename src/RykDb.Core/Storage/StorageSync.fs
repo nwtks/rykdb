@@ -70,6 +70,7 @@ module private NativeOs =
     [<System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)>]
     extern bool CloseHandle(System.IntPtr hObject)
 
+    /// Win32の最後のエラーからIoErrorを作る。
     let lastError (path: string) (operation: string) =
         let code = System.Runtime.InteropServices.Marshal.GetLastWin32Error()
         DbError.create ErrorKind.IoError (sprintf "%s: %s (error %d)" operation path code)

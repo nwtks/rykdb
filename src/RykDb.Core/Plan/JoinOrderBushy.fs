@@ -156,16 +156,21 @@ module internal JoinOrderBushy =
         |> Seq.sortBy (fun (cost, _, _) -> cost)
         |> Seq.tryHead
 
-    /// 左深の順序から木を組み立てる。
+    /// 左深の順序から木を組み立てる（順序が空なら木を作らない）。
     let treeOfOrder (itemArray: JoinOrderItem array) (order: int list) =
         order
         |> List.map (fun i -> JoinOrderTree.Leaf itemArray.[i].Name)
-        |> List.reduce (fun l r -> JoinOrderTree.Branch(l, r))
+        |> function
+            | [] -> None
+            | first :: rest ->
+                rest
+                |> List.fold (fun acc name -> JoinOrderTree.Branch(acc, name)) first
+                |> Some
 
     /// 最良状態から木を作る。
     let treeOfBestOf (itemArray: JoinOrderItem array) (perFirst: (int * Map<int, PlanState list>) array) (mask: int) =
         bestOf perFirst mask
-        |> Option.map (fun (_, state) -> treeOfOrder itemArray state.Order)
+        |> Option.bind (fun (_, state) -> treeOfOrder itemArray state.Order)
 
     /// 分割と左深のうち安い方の木を選ぶ。
     let chooseBushyTree
@@ -177,8 +182,11 @@ module internal JoinOrderBushy =
         | Some(splitCostValue, lState, rState) ->
             match bestOf perFirst full with
             | Some(leftDeepCost, leftDeepState) when leftDeepCost <= splitCostValue ->
-                Some(treeOfOrder itemArray leftDeepState.Order)
-            | _ -> Some(JoinOrderTree.Branch(treeOfOrder itemArray lState.Order, treeOfOrder itemArray rState.Order))
+                treeOfOrder itemArray leftDeepState.Order
+            | _ ->
+                match treeOfOrder itemArray lState.Order, treeOfOrder itemArray rState.Order with
+                | Some left, Some right -> Some(JoinOrderTree.Branch(left, right))
+                | _ -> None
         | None -> treeOfBestOf itemArray perFirst full
 
     /// bushy計画を使える条件を満たすか（件数・有限コスト）。

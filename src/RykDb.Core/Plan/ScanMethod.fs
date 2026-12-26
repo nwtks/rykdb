@@ -160,10 +160,9 @@ module internal ScanMethod =
 
     /// 単一主キーへのIN引き候補。
     let private pkInCandidatesOf (pkNames: string list) (name: string) (keys: SqlValue array array) =
-        if pkNames.Length = 1 && SqlName.equal pkNames.Head name then
-            [ ScanMethod.PkInLookup keys ]
-        else
-            []
+        match pkNames with
+        | [ pk ] when SqlName.equal pk name -> [ ScanMethod.PkInLookup keys ]
+        | _ -> []
 
     /// 先頭列がINの列と一致する索引の引き候補。
     let private indexInCandidatesOf (b: TableBinding) (catalog: Catalog) (name: string) (keys: SqlValue array array) =
@@ -328,10 +327,12 @@ module internal ScanMethod =
             | Some method -> yield method
             | None -> ()
 
-            if pkNames.Length = 1 then
-                match pkRangeOf b predicates tn pkNames.Head with
+            match pkNames with
+            | [ pk ] ->
+                match pkRangeOf b predicates tn pk with
                 | Some method -> yield method
                 | None -> ()
+            | _ -> ()
         ]
 
     /// 推定行数と同点時の優先順で最良の候補を選ぶ。
@@ -379,12 +380,12 @@ module internal ScanMethod =
         match inLookupCandidates b catalog predicates tn pkNames with
         | method :: _ -> ret method
         | [] ->
-            if pkNames.Length = 1 then
-                match pkRangeOf b predicates tn pkNames.Head with
+            match pkNames with
+            | [ pk ] ->
+                match pkRangeOf b predicates tn pk with
                 | Some m -> ret m
                 | None -> ret (indexOrSeqOf b catalog predicates tn)
-            else
-                ret (indexOrSeqOf b catalog predicates tn)
+            | _ -> ret (indexOrSeqOf b catalog predicates tn)
 
     /// 統計が無いときの従来の規則ベース選択。
     let private chooseScanMethodLegacy (b: TableBinding) (catalog: Catalog) (predicates: Expr list) =

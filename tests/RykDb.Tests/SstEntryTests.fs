@@ -10,8 +10,8 @@ open RykDb.TestHelpers
 
 [<Fact>]
 let ``SstEntry.make / compare: 同キーはSeqNo降順`` () =
-    let a = SstEntry.make (intKey 1) 1UL (Some [| SqlValue.Int 1L |])
-    let b = SstEntry.make (intKey 1) 2UL (Some [| SqlValue.Int 1L |])
+    let a = SstEntry.make (intKey 1) 1UL (ValueSome [| SqlValue.Int 1L |])
+    let b = SstEntry.make (intKey 1) 2UL (ValueSome [| SqlValue.Int 1L |])
     // 同キーはSeqNo降順（大きい方が先）
     Assert.True(SstEntry.compare b a < 0 || SstEntry.compare b a = 0)
 

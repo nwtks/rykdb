@@ -1,6 +1,6 @@
 // ===========================================================================
 // RowStoreScan — keyspaceの読み取り・走査・消去。
-// 依存: Engine / KeyBuilder / Keyspace / RowStoreTypes / RowStoreWrite / SstEntry / SstScan / Transaction / TransactionManager
+// 依存: IStorageEngine / KeyBuilder / Keyspace / RowStoreTypes / RowStoreWrite / SstEntry / SstScan / Transaction / TransactionManager
 // ===========================================================================
 
 namespace RykDb.Core
@@ -31,6 +31,12 @@ module internal RowStoreScan =
             lease
         | None -> store, emptyLease ()
 
+    /// SstEntryの値をAPIの `Row option` へ変換する（ValueNoneは削除済み）。
+    let private rowOptionOf =
+        function
+        | Some e -> SstEntry.value e |> ValueOption.toOption
+        | None -> None
+
     /// keyspaceから列マスク付きで読む（SeqNo制限つき）。
     let getAtMasked (keyspace: string) (key: byte array) (mask: Mask) (visible: uint64 option) (store: RowStore) =
         let store, lease = acquireSnapshot store
@@ -39,7 +45,7 @@ module internal RowStoreScan =
             result {
                 let! e = RowStoreTypes.ensure store
                 let! sst = e.GetAtMasked (Keyspace.prefixedKey keyspace key) mask visible
-                return Option.bind SstEntry.value sst
+                return rowOptionOf sst
             }
         finally
             lease.Dispose()
@@ -53,13 +59,14 @@ module internal RowStoreScan =
         (store: RowStore)
         =
         let store, lease = acquireSnapshot store
-        let physicalKeys = keys |> Array.map (Keyspace.prefixedKey keyspace)
+        let prefix = Keyspace.prefix keyspace
+        let physicalKeys = keys |> Array.map (Keyspace.prefixedKeyWith prefix)
 
         try
             result {
                 let! e = RowStoreTypes.ensure store
                 let! ssts = e.GetManyMasked physicalKeys mask visible
-                return ssts |> Array.map (Option.bind SstEntry.value)
+                return ssts |> Array.map rowOptionOf
             }
         finally
             lease.Dispose()
@@ -161,19 +168,18 @@ module internal RowStoreScan =
 
     /// keyspaceの走査を開き、必要なら接頭辞を外してleaseを保持させる。
     let private scanKeyspaceCore
-        (keyspace: string)
+        (prefix: byte array)
         (stripPrefix: bool)
         (scope: ScanScope option)
-        (openScan: IStorageEngine -> Result<SstScan, DbError>)
+        (openScan: IStorageEngine -> byte array -> Result<SstScan, DbError>)
         (store: RowStore)
         =
-        let prefix = Keyspace.prefix keyspace
         let store, lease = acquireSnapshot store
 
         let opened =
             result {
                 let! e = RowStoreTypes.ensure store
-                return! openScan e
+                return! openScan e prefix
             }
 
         match opened with
@@ -198,10 +204,10 @@ module internal RowStoreScan =
         (store: RowStore)
         =
         scanKeyspaceCore
-            keyspace
+            (Keyspace.prefix keyspace)
             true
             scope
-            (fun e -> e.ScanAtMasked (Keyspace.prefixedKey keyspace startKey) limit mask visible)
+            (fun e prefix -> e.ScanAtMasked (Keyspace.prefixedKeyWith prefix startKey) limit mask visible)
             store
 
     /// keyspaceを列マスク付きで走査するが、キーから接頭辞を外さない。
@@ -216,10 +222,10 @@ module internal RowStoreScan =
         (store: RowStore)
         =
         scanKeyspaceCore
-            keyspace
+            (Keyspace.prefix keyspace)
             false
             scope
-            (fun e -> e.ScanAtMasked (Keyspace.prefixedKey keyspace startKey) limit mask visible)
+            (fun e prefix -> e.ScanAtMasked (Keyspace.prefixedKeyWith prefix startKey) limit mask visible)
             store
 
     /// keyspaceを末尾からキー降順で走査する（列マスク付き）。
@@ -253,10 +259,10 @@ module internal RowStoreScan =
 
             return!
                 scanKeyspaceCore
-                    keyspace
+                    prefix
                     true
                     scope
-                    (fun e -> e.ScanDescMasked (Some start) (Some end') limit mask visible)
+                    (fun e _ -> e.ScanDescMasked (Some start) (Some end') limit mask visible)
                     store
         }
 
@@ -272,10 +278,10 @@ module internal RowStoreScan =
         (store: RowStore)
         =
         scanKeyspaceCore
-            keyspace
+            (Keyspace.prefix keyspace)
             true
             None
-            (fun e -> e.ScanAtValues (Keyspace.prefixedKey keyspace startKey) limit visible needsValues)
+            (fun e prefix -> e.ScanAtValues (Keyspace.prefixedKeyWith prefix startKey) limit visible needsValues)
             store
 
     /// 値があるエントリだけを通す。
@@ -353,7 +359,7 @@ module internal RowStoreScan =
     /// `lastKey` から走査し直す（走査中にcompactionがファイルを消しても安全）。
     /// 呼び出しは起動時のDROP後始末（`DropCleanupRecovery`）だけ。
     /// その時点には `ExecState` が無いので、自前の `TransactionManager` でcommitする。
-    /// DDLの文脈で消すときは `Engine.clearSpaceChunksResult`（`commitToStoreWith` 経由）を使う。
+    /// DDLの文脈で消すときは `ExecState.clearSpaceChunksResult`（`RowStoreWrite.commitToStoreWith` 経由）を使う。
     /// 両者は持つ状態（store+mgr / ExecState）が違うため、意図的に分けている。
     /// </remarks>
     let clearKeyspaceChunks (mgr: TransactionManager) (space: string) (store: RowStore) =

@@ -7,6 +7,7 @@ namespace RykDb.Core
 
 /// ファイル入出力の共通バッファサイズ（64 KiB）。
 module internal IoBuffer =
+    /// 共通バッファサイズ（バイト）。
     [<Literal>]
     let Bytes = 64 * 1024
 

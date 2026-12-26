@@ -107,8 +107,9 @@ module internal CostSelectivity =
         | [] -> 1.0
 
     /// 述語の選択性を明示スタックで畳み込む。
-    // 子の処理を呼び出しではなく作業項目にしたので自己再帰だけになり、
-    // すべての再帰呼び出しが末尾位置になる。
+    /// 子の処理を呼び出しではなく作業項目にしたので自己再帰だけになり、
+    /// すべての再帰呼び出しが末尾位置になる。
+    /// 述語の作業項目を末尾再帰で畳み、選択性を求める。
     [<TailCall>]
     let rec private selectivityLoop (statsOf: string -> TableStats option) (values: float list) =
         function
@@ -318,17 +319,16 @@ module internal CostSelectivity =
         groups
         |> List.fold
             (fun (matched: Set<int>, factors: float list) (_, items) ->
-                if List.length items < 2 then
-                    matched, factors
-                else
-                    let column = items |> List.head |> fun (_, c, _) -> c
+                match items with
+                | (_, column, _) :: _ :: _ ->
                     let bounds = items |> List.collect (fun (_, _, b) -> b)
 
                     match groupedRangeSelectivity statsOf (Expr.Column column) bounds with
                     | Some selectivity ->
                         let indices = items |> List.map (fun (i, _, _) -> i) |> Set.ofList
                         Set.union matched indices, selectivity :: factors
-                    | None -> matched, factors)
+                    | None -> matched, factors
+                | _ -> matched, factors)
             (matched, equalityFactors)
 
     /// 単一列の等値で固定された列の値（列キー → 等値の位置と値）。

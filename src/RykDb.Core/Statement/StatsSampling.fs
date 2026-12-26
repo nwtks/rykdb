@@ -289,8 +289,8 @@ module internal StatsSampling =
             | Ok(Some(entry, rest)) ->
                 let state, totalBytes =
                     match SstEntry.value entry with
-                    | Some row -> accumulate state row, totalBytes + float (ValueCodec.managedRowBytes row)
-                    | None -> state, totalBytes
+                    | ValueSome row -> accumulate state row, totalBytes + float (ValueCodec.managedRowBytes row)
+                    | ValueNone -> state, totalBytes
 
                 consumeScan cancel progress tableName accumulate totalBytes (count + 1L) state rest
 
@@ -321,8 +321,8 @@ module internal StatsSampling =
             | Ok None -> ret (count, sampleCount)
             | Ok(Some(entry, rest)) ->
                 match SstEntry.value entry with
-                | None -> sampleScan cancel progress tableName reservoir count sampleCount rng rest
-                | Some row ->
+                | ValueNone -> sampleScan cancel progress tableName reservoir count sampleCount rng rest
+                | ValueSome row ->
                     let rng = nextRandom rng
                     let count = count + 1L
                     let capacity = reservoir.Length

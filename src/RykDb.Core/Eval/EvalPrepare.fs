@@ -7,6 +7,7 @@ namespace RykDb.Core
 
 /// 演算子ごとのLIKEキャッシュの上限。
 module private EvalLimits =
+    /// 1オペレータあたりのLIKEキャッシュ上限件数。
     [<Literal>]
     let LikeCacheEntries = 1024
 

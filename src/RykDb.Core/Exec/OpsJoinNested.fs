@@ -133,6 +133,7 @@ module internal OpsJoinNested =
     let private spilledPaddedRowOf (ctx: NestedJoinContext) (leftRows: Row array) (i: int) =
         JoinKeyCodec.padWithNulls leftRows.[i] (nestedWidthOf ctx)
 
+    /// 退避した右入力を左ブロック分だけ読み込む本体。
     let rec private spilledBlockLoad
         (ctx: NestedJoinContext)
         (isLeft: bool)

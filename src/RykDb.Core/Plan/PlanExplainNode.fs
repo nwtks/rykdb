@@ -87,6 +87,7 @@ module internal PlanExplainNode =
     /// INリストのキー並びを表示する。
     let private explainKeyListText = Array.map explainValuesText >> String.concat "; "
 
+    /// 走査方法の説明文字列を作る。
     let private explainScanText (name: string) =
         function
         | ScanMethod.SeqScan -> sprintf "%s, SeqScan" name

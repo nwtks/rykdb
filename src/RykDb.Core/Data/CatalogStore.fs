@@ -259,7 +259,10 @@ module internal CatalogStore =
         result {
             let! scan = RowStoreScan.scan Keyspace.CatalogKeyspace [||] 0 store
             let! rows = SstScan.toArray scan
-            return rows |> Array.map (fun e -> SstEntry.key e, SstEntry.value e)
+
+            return
+                rows
+                |> Array.map (fun e -> SstEntry.key e, SstEntry.value e |> ValueOption.toOption)
         }
 
     /// カタログを読み込む。キーが無ければ空を返す。

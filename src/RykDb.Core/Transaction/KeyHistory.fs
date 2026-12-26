@@ -113,6 +113,7 @@ module internal KeyHistory =
                 down key oldSeq (r :: stack) r.Left
         | None -> unwind key oldSeq None None stack
 
+    /// 降りた経路を巻き戻して永続木を組み直す。
     [<TailCall>]
     let rec private rebuild (stack: (KeyHistory * bool) list) (node: KeyHistory option) =
         match stack with
@@ -124,6 +125,7 @@ module internal KeyHistory =
                 Some { r with Right = node }
             |> rebuild rest
 
+    /// 優先度に従って挿入位置を探し、ノードを組み込む。
     [<TailCall>]
     let rec private descend (p: uint64) (stack: (KeyHistory * bool) list) (key: byte array) (seq: SeqNo) =
         function

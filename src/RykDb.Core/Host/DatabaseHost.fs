@@ -126,7 +126,7 @@ type internal DatabaseHost
         (local: TxnState)
         (limits: ResultLimits)
         (stmt: Statement)
-        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan> option)
+        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, EnginePlanCache.CachedSelectPlan> option)
         =
         HostSnapshot.executeLocalWithPlanCache local limits stmt cache runtime
 

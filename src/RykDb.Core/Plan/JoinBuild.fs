@@ -6,20 +6,6 @@
 namespace RykDb.Core
 
 module internal JoinBuild =
-    // 分割したモジュールの公開窓口（実体は各モジュール）。
-    let bindingName = JoinItem.bindingName
-    let bindingSchema = JoinItem.bindingSchema
-    let joinItem = JoinItem.joinItem
-
-    let foldBushy env tree usedOn usedWhere k =
-        JoinItem.foldBushy env tree usedOn usedWhere k
-
-    let sortIsRedundant = JoinBuildSort.sortIsRedundant
-    let filterPredicatesOf = JoinBuildOrdered.filterPredicatesOf
-    let allowsOrderedScanWithoutLimit = JoinBuildOrdered.allowsOrderedScanWithoutLimit
-    let tryBindingOf = JoinBuildOrdered.tryBindingOf
-    let tryOrderedScan = JoinBuildOrdered.tryOrderedScan
-
     /// 実テーブル束縛のスキーマ（派生テーブルはNone）。
     let bindingTableSchema =
         function
@@ -55,10 +41,11 @@ module internal JoinBuild =
                 | _ -> sprintf "%sは0以上の整数で指定してください" what |> DbError.create ErrorKind.SyntaxError |> err
 
     /// 束縛の参照名（小文字）。
-    let lowerName (b: SourceBinding) = (bindingName b).ToLowerInvariant()
+    let lowerName (b: SourceBinding) =
+        (JoinItem.bindingName b).ToLowerInvariant()
 
     /// 全束縛の出力スキーマを左から連結する。
-    let concatSchemas = List.map bindingSchema >> Schema.concatAll
+    let concatSchemas = List.map JoinItem.bindingSchema >> Schema.concatAll
 
     /// 裸の列名があるか。
     let private hasBareNameOf =
@@ -168,7 +155,7 @@ module internal JoinBuild =
                 local
                 |> List.filter (fun p -> not (ScanPlanner.impliedByScan catalog tb method p))
 
-            return! withPredicates remaining (Logical.Scan(bindingName b, method))
+            return! withPredicates remaining (Logical.Scan(JoinItem.bindingName b, method))
         }
 
     /// 1つの束縛に対する走査を作り、走査で処理済みの述語を除いて残りを上に張る。
@@ -195,11 +182,17 @@ module internal JoinBuild =
         (on: Expr)
         =
         let right = bindings.[rightIndex]
-        let rightSchema = bindingSchema right
+        let rightSchema = JoinItem.bindingSchema right
 
         Binder.qualify (Schema.concat accSchema rightSchema) on
         |> Result.map (fun qualified ->
-            Logical.Join(kind, bindingName right, onWithPromotedOf qualified promoted, acc, scans.[rightIndex]),
+            Logical.Join(
+                kind,
+                JoinItem.bindingName right,
+                onWithPromotedOf qualified promoted,
+                acc,
+                scans.[rightIndex]
+            ),
             Schema.concat accSchema rightSchema)
 
     /// 式が列参照なら修飾子を返す。

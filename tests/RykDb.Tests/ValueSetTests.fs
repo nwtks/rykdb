@@ -100,6 +100,21 @@ let ``ValueSet: DisposeはScanScopeの登録を外す`` () =
         Assert.Equal<int>(0, scope.ActiveCount))
 
 [<Fact>]
+let ``ValueSet: 破棄済みの集合を参照するとInternalErrorになる`` () =
+    withDir "valueset-after-dispose" (fun dir ->
+        let set =
+            build (budgetIn dir 1L) [ for i in 0..199 -> SqlValue.Text(sprintf "v%03d" i) ]
+
+        dispose set
+
+        match set.Contains(SqlValue.Text "v123") with
+        | DbErr e -> Assert.Equal(ErrorKind.InternalError, e.Kind)
+        | DbOk v -> failActual "破棄後のContains" v
+
+        // 2回目のDisposeも安全。
+        dispose set)
+
+[<Fact>]
 let ``ValueSet: 比較できない型が混ざるとTypeError`` () =
     let mixed = [ SqlValue.Int 1L; SqlValue.Text "x" ]
     expectErrorKind ErrorKind.TypeError "比較できない型の集合が OK になっています" (ValueSet.build MemoryBudget.Unlimited (opOf mixed))

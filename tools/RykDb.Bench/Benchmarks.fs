@@ -599,7 +599,7 @@ type CompactionBenchmarks() =
                         SstEntry.make
                             (BenchKey.intKey id)
                             (uint64 (file + 1))
-                            (Some [| SqlValue.Int(int64 id); SqlValue.Text(BenchText.ofInt id) |])
+                            (ValueSome [| SqlValue.Int(int64 id); SqlValue.Text(BenchText.ofInt id) |])
                 |]
 
             let meta =
@@ -625,7 +625,7 @@ type CompactionBenchmarks() =
     /// L0の4ファイルを1回compactionする。
     [<Benchmark>]
     member this.CompactL0() =
-        let result, _ =
+        let result =
             Compaction.compactSyncWithConfig
                 dir
                 version

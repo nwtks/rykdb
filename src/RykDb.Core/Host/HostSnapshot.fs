@@ -182,7 +182,7 @@ module internal HostSnapshot =
     /// transaction内の文を読み取りsnapshot上で実行し、leaseを必ず解放する。
     /// `cache` があればSELECTの計画を再利用する（transaction中も有効）。
     let private executeLocalOnSnapshot
-        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan> option)
+        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, EnginePlanCache.CachedSelectPlan> option)
         (local: TxnState)
         (limits: ResultLimits)
         (stmt: Statement)
@@ -206,7 +206,7 @@ module internal HostSnapshot =
         (local: TxnState)
         (limits: ResultLimits)
         (stmt: Statement)
-        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan> option)
+        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, EnginePlanCache.CachedSelectPlan> option)
         (runtime: HostRuntime)
         =
         match local.Active with

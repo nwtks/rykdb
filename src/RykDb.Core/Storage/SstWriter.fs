@@ -105,6 +105,7 @@ module internal SstWriter =
                 block.[length + 3] <- byte (sum >>> 24 &&& 0xFFu)
                 block)
 
+    /// バイト列をストリームへ書き出して閉じる。
     let private writeWith (inner: byte array) (stream: System.IO.Stream) =
         stream.Write(inner, 0, inner.Length)
         stream.Dispose()

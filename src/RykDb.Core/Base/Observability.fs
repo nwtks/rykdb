@@ -61,11 +61,14 @@ module Observability =
     [<Literal>]
     let private MeterName = "RykDb"
 
+    /// メトリクス発行元。
     let private meter = new System.Diagnostics.Metrics.Meter(MeterName)
 
+    /// 操作名ごとのカウンタ表。
     let private operations =
         System.Collections.Concurrent.ConcurrentDictionary<string, System.Diagnostics.Metrics.Counter<int64>>()
 
+    /// 操作名ごとの実行時間ヒストグラム表。
     let private durations =
         System.Collections.Concurrent.ConcurrentDictionary<string, System.Diagnostics.Metrics.Histogram<double>>()
 

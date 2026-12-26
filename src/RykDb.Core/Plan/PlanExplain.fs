@@ -19,8 +19,9 @@ module internal PlanExplain =
         | FinishCost of ExplainItem * int
 
     /// 推定コストを明示スタックで畳み込む。
-    // 子の合計を呼び出しではなく作業項目で受けるので自己再帰だけになり、
-    // すべての再帰呼び出しが末尾位置になる。
+    /// 子の合計を呼び出しではなく作業項目で受けるので自己再帰だけになり、
+    /// すべての再帰呼び出しが末尾位置になる。
+    /// 作業項目を末尾再帰で畳み、ノードごとの推定コストを求める。
     [<TailCall>]
     let rec private estimatedCostLoop (cache: System.Collections.Generic.Dictionary<obj, float>) (values: float list) =
         function

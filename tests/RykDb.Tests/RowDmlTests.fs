@@ -333,8 +333,8 @@ let ``RowDml.scanByIndexPrefix: 索引キーの復号に失敗しても走査を
 
         let entries =
             [|
-                SstEntry.make physicalKey 1UL (Some [||])
-                SstEntry.make secondPhysical 2UL (Some [||])
+                SstEntry.make physicalKey 1UL (ValueSome [||])
+                SstEntry.make secondPhysical 2UL (ValueSome [||])
             |]
 
         let f = ok (writeSstable dir 10L 0 0.01 2 entries)

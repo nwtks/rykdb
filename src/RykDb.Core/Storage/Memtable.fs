@@ -1,6 +1,6 @@
 // ===========================================================================
 // Memtable — memtable（Entry・Treap・可視性つき探索）。
-// 依存: Bytes / Cursor / DbError / Hashing / KeyOrder / Reader / SqlValue / ValueCodec / Writer
+// 依存: Bytes / Cursor / DbError / Hashing / KeyOrder / LoadedRow / Reader / SqlValue / ValueCodec / Writer
 // ===========================================================================
 
 namespace RykDb.Core
@@ -12,8 +12,8 @@ type internal Entry =
         Key: byte array
         /// 書き込みの論理時計。大きいほど新しい
         SeqNo: SeqNo
-        /// Someが値、Noneが削除tombstone
-        Value: SqlValue array option
+        /// ValueSomeが値、ValueNoneが削除tombstone
+        Value: SqlValue array voption
     }
 
 module internal Entry =
@@ -22,7 +22,7 @@ module internal Entry =
         {
             Key = key
             SeqNo = seqNo
-            Value = Some value
+            Value = ValueSome value
         }
 
     /// 削除tombstoneのエントリを作る。
@@ -30,7 +30,7 @@ module internal Entry =
         {
             Key = key
             SeqNo = seqNo
-            Value = None
+            Value = ValueNone
         }
 
     /// エントリ列に含まれるSeqNoの最大値（空なら0）。
@@ -48,10 +48,10 @@ module internal Entry =
                 ]
 
         match e.Value with
-        | Some values when not e.Value.IsNone ->
+        | ValueSome values ->
             ValueCodec.writeValues values Writer.Empty
             |> Result.map (fun vw -> Writer.build [ Writer.writeBytes header; Writer.writeBytes (Writer.toArray vw) ])
-        | _ -> ret header
+        | ValueNone -> ret header
         |> Result.map (fun b -> Writer.build [ Writer.lengthPrefixed b ])
 
     /// 1エントリを復号する
@@ -63,11 +63,11 @@ module internal Entry =
             let! isDelete, c = Reader.readBool c
             let! key, c = Reader.readLengthPrefixed c
 
-            let! value =
+            let! value: SqlValue array voption =
                 if isDelete then
-                    ret None
+                    ret ValueNone
                 else
-                    ValueCodec.readValues c |> Result.map (fun (values, _) -> Some values)
+                    ValueCodec.readValues c |> Result.map (fun (values, _) -> ValueSome values)
 
             return
                 {
@@ -228,67 +228,102 @@ module internal Treap =
 
     /// 範囲走査の作業リスト。
     /// 探索中のノードと、「このエントリを結果に積む」という操作を交互に並べる。
-    type private Work =
+    type internal Work =
         /// 探索するノード。Noneは「ここより先には対象がない」を意味する。
         | Visit of Treap option
         /// 結果に積むエントリ。
         | Emit of Entry
 
-    /// 作業リストを1段進め、次のエントリと残りの作業を返す。
+    /// 逆順走査の作業リスト。
+    type internal DescWork =
+        | VisitDesc of Treap option
+        | EmitDesc of Entry
+
+    /// 昇順走査の作業リストを1段進める（割当なし）。
+    /// 見つかったエントリ・残りの作業・件数を返す。
     [<TailCall>]
-    let rec private rangeScanStep (startKey: byte array) (limit: int) struct (work: Work list, count: int) =
+    let rec ascStep (startKey: byte array) (limit: int) (work: Work list) (count: int) =
         match work with
-        | [] -> None
-        | _ when limit > 0 && count >= limit -> None
-        | Emit e :: rest -> Some(e, struct (rest, count + 1))
-        | Visit None :: rest -> rangeScanStep startKey limit struct (rest, count)
+        | [] -> struct (ValueNone, [], count)
+        | _ when limit > 0 && count >= limit -> struct (ValueNone, [], count)
+        | Emit e :: rest -> struct (ValueSome e, rest, count + 1)
+        | Visit None :: rest -> ascStep startKey limit rest count
         | Visit(Some r) :: rest ->
             if Bytes.compare r.Entry.Key startKey < 0 then
-                rangeScanStep startKey limit struct (Visit r.Right :: rest, count)
+                ascStep startKey limit (Visit r.Right :: rest) count
             else
-                rangeScanStep startKey limit struct (Visit r.Left :: Emit r.Entry :: Visit r.Right :: rest, count)
+                ascStep startKey limit (Visit r.Left :: Emit r.Entry :: Visit r.Right :: rest) count
+
+    /// 降順走査の作業リストを1段進める（割当なし）。
+    [<TailCall>]
+    let rec descStep
+        (startKey: byte array option)
+        (endKey: byte array option)
+        (limit: int)
+        (work: DescWork list)
+        (count: int)
+        =
+        match work with
+        | [] -> struct (ValueNone, [], count)
+        | _ when limit > 0 && count >= limit -> struct (ValueNone, [], count)
+        | EmitDesc e :: rest -> struct (ValueSome e, rest, count + 1)
+        | VisitDesc None :: rest -> descStep startKey endKey limit rest count
+        | VisitDesc(Some r) :: rest ->
+            match startKey with
+            | Some k when Bytes.compare r.Entry.Key k < 0 ->
+                descStep startKey endKey limit (VisitDesc r.Right :: rest) count
+            | _ ->
+                match endKey with
+                | Some k when Bytes.compare r.Entry.Key k > 0 ->
+                    descStep startKey endKey limit (VisitDesc r.Left :: rest) count
+                | _ ->
+                    descStep
+                        startKey
+                        endKey
+                        limit
+                        (VisitDesc r.Right :: EmitDesc r.Entry :: VisitDesc r.Left :: rest)
+                        count
 
     /// startKey以降をキー昇順（同一キーはSeqNo降順）で遅延生成する。
     /// 状態は作業リスト（木の高さ分）と件数だけで、結果を溜めない。
     /// limitが0以下のときは上限なし。
     let rangeScan (startKey: byte array) (limit: int) (root: Treap option) =
-        Seq.unfold (rangeScanStep startKey limit) struct ([ Visit root ], 0)
-
-    /// 逆順走査の作業リスト。
-    type private DescWork =
-        | VisitDesc of Treap option
-        | EmitDesc of Entry
-
-    /// 作業リストを1段進める（キー降順。同一キーのSeqNo順は問わない）。
-    [<TailCall>]
-    let rec private rangeScanDescStep
-        (startKey: byte array option)
-        (endKey: byte array option)
-        (limit: int)
-        struct (work: DescWork list, count: int)
-        =
-        match work with
-        | [] -> None
-        | _ when limit > 0 && count >= limit -> None
-        | EmitDesc e :: rest -> Some(e, struct (rest, count + 1))
-        | VisitDesc None :: rest -> rangeScanDescStep startKey endKey limit struct (rest, count)
-        | VisitDesc(Some r) :: rest ->
-            if Option.exists (fun k -> Bytes.compare r.Entry.Key k < 0) startKey then
-                rangeScanDescStep startKey endKey limit struct (VisitDesc r.Right :: rest, count)
-            elif Option.exists (fun k -> Bytes.compare r.Entry.Key k > 0) endKey then
-                rangeScanDescStep startKey endKey limit struct (VisitDesc r.Left :: rest, count)
-            else
-                rangeScanDescStep
-                    startKey
-                    endKey
-                    limit
-                    struct (VisitDesc r.Right :: EmitDesc r.Entry :: VisitDesc r.Left :: rest, count)
+        Seq.unfold
+            (fun (struct (work, count)) ->
+                match ascStep startKey limit work count with
+                | struct (ValueNone, _, _) -> None
+                | struct (ValueSome e, rest, count') -> Some(e, struct (rest, count')))
+            (struct ([ Visit root ], 0))
 
     /// [startKey, endKey] をキー降順で遅延生成する。
     /// 同一キーのSeqNo順は保証しない（結合側で同じキーをまとめて最新版を選ぶ）。
     /// limitが0以下のときは上限なし。
     let rangeScanDesc (startKey: byte array option) (endKey: byte array option) (limit: int) (root: Treap option) =
-        Seq.unfold (rangeScanDescStep startKey endKey limit) struct ([ VisitDesc root ], 0)
+        Seq.unfold
+            (fun (struct (work, count)) ->
+                match descStep startKey endKey limit work count with
+                | struct (ValueNone, _, _) -> None
+                | struct (ValueSome e, rest, count') -> Some(e, struct (rest, count')))
+            (struct ([ VisitDesc root ], 0))
+
+/// memtable走査の状態。
+/// 作業リスト（木の高さ分）と出力件数だけを持ち、結果を溜めない。
+/// `.fsi` で表現を隠す。
+type internal MemScanState =
+    | AscScan of startKey: byte array * limit: int * maskOpt: Mask option * work: Treap.Work list * count: int
+    | DescScan of
+        startKey: byte array option *
+        endKey: byte array option *
+        limit: int *
+        maskOpt: Mask option *
+        work: Treap.DescWork list *
+        count: int
+
+/// memtable走査の1ステップ（割当なしの構造体）。
+[<Struct; NoEquality; NoComparison>]
+type internal MemScanStep =
+    | MemScanDone
+    | MemScanEntry of entry: Entry * next: MemScanState
 
 /// memtable。
 /// 挿入は新しいmemtableを返す（破壊的変更をしない）。
@@ -317,7 +352,7 @@ module internal Memtable =
     let private takeOwnership (given: Entry) =
         { given with
             Key = Array.copy given.Key
-            Value = given.Value |> Option.map Row.copyRow
+            Value = given.Value |> ValueOption.map Row.copyRow
         }
 
     /// memtableが1エントリを保持するのに要するヒープ上の概算サイズ。
@@ -328,8 +363,8 @@ module internal Memtable =
     let private managedBytes (e: Entry) =
         let rowBytes =
             match e.Value with
-            | Some values -> ValueCodec.managedRowBytes values
-            | None -> 0
+            | ValueSome values -> ValueCodec.managedRowBytes values
+            | ValueNone -> 0
 
         48 + 40 + 24 + 24 + e.Key.Length + rowBytes
 
@@ -353,11 +388,69 @@ module internal Memtable =
         let bound = Option.defaultValue System.UInt64.MaxValue visible
         Treap.tryFindVisible key bound mem.Root
 
+    /// 列マスクを適用する（マスクなしなら同じEntryを返す）。
+    let private maskEntryOf (maskOpt: Mask option) (e: Entry) =
+        match maskOpt with
+        | Some mask ->
+            { e with
+                Value = e.Value |> ValueOption.map (Row.maskRow mask)
+            }
+        | None -> e
+
+    /// 昇順走査の作業リストを1段進め、走査状態へ包む。
+    let private ascStep
+        (startKey: byte array)
+        (limit: int)
+        (maskOpt: Mask option)
+        (work: Treap.Work list)
+        (count: int)
+        =
+        match Treap.ascStep startKey limit work count with
+        | struct (ValueNone, _, _) -> MemScanDone
+        | struct (ValueSome e, rest, count') ->
+            MemScanEntry(maskEntryOf maskOpt e, AscScan(startKey, limit, maskOpt, rest, count'))
+
+    /// 降順走査の作業リストを1段進め、走査状態へ包む。
+    let private descStep
+        (startKey: byte array option)
+        (endKey: byte array option)
+        (limit: int)
+        (maskOpt: Mask option)
+        (work: Treap.DescWork list)
+        (count: int)
+        =
+        match Treap.descStep startKey endKey limit work count with
+        | struct (ValueNone, _, _) -> MemScanDone
+        | struct (ValueSome e, rest, count') ->
+            MemScanEntry(maskEntryOf maskOpt e, DescScan(startKey, endKey, limit, maskOpt, rest, count'))
+
+    /// 昇順走査を開始する（startKey以降・limit件。limitが0以下なら無制限）。
+    let startRangeScan (startKey: byte array) (limit: int) (maskOpt: Mask option) (mem: Memtable) =
+        AscScan(startKey, limit, maskOpt, [ Treap.Visit mem.Root ], 0)
+
+    /// 降順走査を開始する。
+    let startRangeScanDesc
+        (startKey: byte array option)
+        (endKey: byte array option)
+        (limit: int)
+        (maskOpt: Mask option)
+        (mem: Memtable)
+        =
+        DescScan(startKey, endKey, limit, maskOpt, [ Treap.VisitDesc mem.Root ], 0)
+
+    /// 走査を1段進める。
+    let nextRangeScan (state: MemScanState) =
+        match state with
+        | AscScan(startKey, limit, maskOpt, work, count) -> ascStep startKey limit maskOpt work count
+        | DescScan(startKey, endKey, limit, maskOpt, work, count) -> descStep startKey endKey limit maskOpt work count
+
     /// startKey以降をキー昇順（同一キーはSeqNo降順）で遅延生成する。
     /// limitが0以下のときは上限なし。
     let rangeScan (startKey: byte array) (limit: int) (mem: Memtable) = Treap.rangeScan startKey limit mem.Root
 
     /// [startKey, endKey] をキー降順で遅延生成する。
+    /// 同一キーのSeqNo順は保証しない（結合側で同じキーをまとめて最新版を選ぶ）。
+    /// limitが0以下のときは上限なし。
     let rangeScanDesc (startKey: byte array option) (endKey: byte array option) (limit: int) (mem: Memtable) =
         Treap.rangeScanDesc startKey endKey limit mem.Root
 

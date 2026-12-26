@@ -1,6 +1,6 @@
 // ===========================================================================
 // CoordinatorStorage — VersionCoordinatorが使うストレージ操作の契約。
-// 依存: Compaction / FileMetaData / Manifest / StorageEngine
+// 依存: Compaction / CompactionJobs / FileMetaData / Manifest / StorageEngine
 // ===========================================================================
 
 namespace RykDb.Core
@@ -94,7 +94,6 @@ module internal CoordinatorStorage =
             engine.Compression
             engine.Sync
             (Some engine.Runtime.Cache)
-        |> Result.map fst
 
     /// 予約済み入力を除いてcompactionを1回実行する（並列compaction用）。
     let private compactReserved
@@ -109,7 +108,7 @@ module internal CoordinatorStorage =
         (tryReserve: FileMetaData list -> bool)
         (releaseReserved: FileMetaData list -> unit)
         =
-        Compaction.compactJobWithConfig
+        CompactionJobs.compactJobWithConfig
             dir
             engine.Compaction
             activeSnapshot
@@ -138,7 +137,7 @@ module internal CoordinatorStorage =
         (tryReserve: FileMetaData list -> bool)
         (releaseReserved: FileMetaData list -> unit)
         =
-        Compaction.compactForcedJobWithConfig
+        CompactionJobs.compactForcedJobWithConfig
             dir
             engine.Compaction
             activeSnapshot

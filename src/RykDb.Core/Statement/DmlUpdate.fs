@@ -1,6 +1,6 @@
 // ===========================================================================
 // DmlUpdate — UPDATEの実装。
-// 依存: Catalog / DbError / DbResult / DmlWriteGuards / Eval / EvalPrepare / ForeignKey / KeyBuilder / Op / RowDml / RowKey / Schema / SqlName / SqlValue / TableSchema / Transaction
+// 依存: Catalog / DbError / DbResult / DmlWriteGuards / Eval / EvalPrepare / ForeignKey / KeyBuilder / Op / RowAccess / RowIndex / RowKey / Schema / SqlName / SqlValue / TableSchema / Transaction
 // ===========================================================================
 
 namespace RykDb.Core
@@ -402,7 +402,7 @@ module internal DmlUpdate =
 
             do! DmlWriteGuards.checkConstraints checksExprs (Schema.ofTable schema.Name None schema) newRow
             let! next = updateRowPrepared current schema accesses oldRow newRow
-            return! ForeignKey.checkChildRow ctx.Store ctx.Visible next schema checks newRow
+            return! ForeignKeyCheck.checkChildRow ctx.Store ctx.Visible next schema checks newRow
         }
 
     /// 収集した更新をtransactionへ適用する（行ごとに外部キーを検査する）。
@@ -427,7 +427,7 @@ module internal DmlUpdate =
         result {
             do! validateUniqueUpdates schema uniqueSlots targets updates ctx
             let! accesses = RowAccess.prepareIndexAccess schema
-            let! checks = ForeignKey.prepareChildChecks ctx.Catalog schema
+            let! checks = ForeignKeyCheck.prepareChildChecks ctx.Catalog schema
             let! txn2 = applyUpdates schema accesses checks updates ctx.Txn ctx
             return txn2
         }

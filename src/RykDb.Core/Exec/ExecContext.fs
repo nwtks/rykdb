@@ -1,6 +1,6 @@
 // ===========================================================================
 // ExecContext — 実行時の文脈（Catalog・Store・Transaction・統計など）。
-// 依存: Catalog / DbError / KeyBuilder / MemoryBudget / Op / RowDml / SqlName / SqlValue / Transaction
+// 依存: Catalog / DbError / KeyBuilder / MemoryBudget / Op / RowAccess / RowIndex / RowPrimary / SqlName / SqlValue / Transaction
 // ===========================================================================
 
 namespace RykDb.Core
@@ -364,6 +364,7 @@ module internal ExecContext =
                     ctx.Txn
         }
 
+    /// 索引の範囲走査を列マスク付きで開く。
     let byIndexRangeMasked
         (ctx: ExecContext)
         (table: string)

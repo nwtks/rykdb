@@ -9,7 +9,7 @@ module internal JoinBuildPlan =
     /// 区間のスキーマを組み立てる。
     let private segmentSchemaOf (accSchema: Schema) (inner: (int * JoinClause) list) (input: SegmentInput) =
         inner
-        |> List.fold (fun s (i, _) -> Schema.concat s (JoinBuild.bindingSchema input.Bindings.[i])) accSchema
+        |> List.fold (fun s (i, _) -> Schema.concat s (JoinItem.bindingSchema input.Bindings.[i])) accSchema
 
     /// 作業メモリ上限（負なら無制限）。
     let private workMemBytesOf (ctx: ExecContext) =
@@ -54,10 +54,11 @@ module internal JoinBuildPlan =
     /// 緩和順の先頭テーブルから結合の初期状態を作る。
     let private firstStateOf (input: SegmentInput) (firstIndex: int) =
         input.Scans.[firstIndex],
-        JoinBuild.bindingSchema input.Bindings.[firstIndex],
+        JoinItem.bindingSchema input.Bindings.[firstIndex],
         Set.singleton (JoinBuild.lowerName input.Bindings.[firstIndex])
 
     /// 先頭テーブルを緩めた順で区間を積む。
+    /// `order` は先頭テーブルの名前を含む非空の列（`relaxedOrderOf` が保証する）。
     let private applyRelaxedOrder
         (plan: SegmentPlan)
         (input: SegmentInput)
@@ -66,16 +67,12 @@ module internal JoinBuildPlan =
         (byName: Map<string, int>)
         (used: Set<int>)
         =
-        let acc, accSchema, joined = firstStateOf input firstIndex
+        match order with
+        | _ :: rest ->
+            let acc, accSchema, joined = firstStateOf input firstIndex
 
-        JoinBuildStep.applyJoinOrder
-            (orderInput plan input byName)
-            acc
-            accSchema
-            joined
-            used
-            Set.empty
-            (List.tail order)
+            JoinBuildStep.applyJoinOrder (orderInput plan input byName) acc accSchema joined used Set.empty rest
+        | [] -> DbError.internalError "緩和結合順が空です" |> err
 
     /// FROM順（貪欲）で区間を積む。
     let private applyNormalOrder
@@ -245,7 +242,7 @@ module internal JoinBuildPlan =
 
     /// FROMの先頭から結合の初期状態を作る。
     let private initialJoinStateOf (scans: Logical array) (first: SourceBinding) =
-        scans.[0], JoinBuild.bindingSchema first, Set.singleton (JoinBuild.lowerName first)
+        scans.[0], JoinItem.bindingSchema first, Set.singleton (JoinBuild.lowerName first)
 
     /// FROMとJOINを結合して初期の木を作る。
     /// 戻り値は(木, 取り込んだWHERE述語の番号集合)。

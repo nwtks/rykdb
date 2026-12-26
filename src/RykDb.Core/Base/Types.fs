@@ -293,30 +293,39 @@ module internal DataType =
     [<Literal>]
     let private TagNull = 0uy
 
+    /// BOOLEANの型タグ。
     [<Literal>]
     let private TagBoolean = 1uy
 
+    /// INTEGERの型タグ。
     [<Literal>]
     let private TagInteger = 2uy
 
+    /// REALの型タグ。
     [<Literal>]
     let private TagReal = 3uy
 
+    /// DECIMALの型タグ。
     [<Literal>]
     let private TagDecimal = 4uy
 
+    /// DATEの型タグ。
     [<Literal>]
     let private TagDate = 5uy
 
+    /// TIMESTAMPの型タグ。
     [<Literal>]
     let private TagTimestamp = 6uy
 
+    /// TEXTの型タグ。
     [<Literal>]
     let private TagText = 7uy
 
+    /// BLOBの型タグ。
     [<Literal>]
     let private TagBlob = 8uy
 
+    /// UUIDの型タグ。
     [<Literal>]
     let private TagUuid = 9uy
 

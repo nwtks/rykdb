@@ -2,12 +2,7 @@
 
 .NET 10 / F# 10で書かれた、LSM-Treeストレージ + MVCC + WALを備えた組込みRDBMS。
 
-テーブル本体も索引もB-Treeではなく、DBごとの単一LSMツリーにkeyspace接頭辞付きで保持する。
 ライブラリAPI・SQL REPL・TCPサーバの3つのインターフェースを提供する。
-
-1つのDBディレクトリを開けるのは同時に1プロセスだけ。
-マルチプロセスでの同時更新は目標としない。
-DBを開いている間は`.rykdb.format`を`FileShare.None`でロックし、他プロセスからの更新を拒否する。
 
 ## クイックスタート
 
@@ -106,14 +101,20 @@ Ctrl+C / SIGTERMで終了します。
 
 待ち受けアドレスは`-a <アドレス>`で変更できる（既定は`127.0.0.1`）。
 `-a 0.0.0.0`は全インターフェースで待ち受ける。
+
 接続上限は`--max-connections N`で指定できる（既定は無制限）。
+
 設定ファイルは`--config <JSON>`、環境変数は`RYKDB_*`で指定する（CLIと同じ）。
+
 サーバコマンドとして`.ping`・`.tables`・`.stats`・`.verify`・`.connections`・`.disconnect <ID>`・`.stream <SQL>`・`.exit`を受け付ける。
+
 エラー応答は`ERR <コード> <メッセージ>`形式で、コードは`RYKDB_*`の安定コードである。
+
 複数のクライアントが同時に接続でき、SELECTは接続間で並行に実行される。
 明示transaction（`BEGIN` / `COMMIT` / `ROLLBACK`）は接続ごとに独立しており、他接続の未commitの行は見えない。
 切断時はその接続のtransactionだけがrollbackされる。
 commitの採番・競合検出（first-committer-wins）・WAL・memtableは全接続で共有される。
+
 大きなSELECTは`.stream <SQL>`で`STREAM`応答（`END`終端）を要求でき、
 `RykDb.Client`のクライアント型`RykDbClient`の`SendStream`で行ごとに受け取れる。
 

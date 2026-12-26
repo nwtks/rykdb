@@ -130,13 +130,13 @@ module internal RowAccess =
                 OpStep.OpDone
             else
                 match SstEntry.value e with
-                | Some row ->
+                | ValueSome row ->
                     match rowOfFixedWidth config.UnloadedRow config.Width row with
                     | Ok values -> OpStep.OpRow(values, Op.ofState configObj (box rest) opOfScanPullState)
                     | Error e ->
                         SstScan.dispose rest
                         OpStep.OpError e
-                | None -> opOfScanPullState configObj (box rest)
+                | ValueNone -> opOfScanPullState configObj (box rest)
 
     /// `SstScan` を `Op` に変換する。
     /// `take` がfalseになった時点で走査を打ち切る（キー昇順なので範囲の上限に使える）。

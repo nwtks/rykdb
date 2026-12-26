@@ -1,6 +1,6 @@
 // ===========================================================================
 // DmlDelete — DELETEの実装（候補収集と親検査）。
-// 依存: Catalog / DmlWriteGuards / EvalPrepare / Expr / ForeignKey / Op / RowDml / RowKey / Schema / SqlValue / TableSchema / Transaction
+// 依存: Catalog / DmlWriteGuards / EvalPrepare / Expr / ForeignKey / Op / RowAccess / RowKey / Schema / SqlValue / TableSchema / Transaction
 // ===========================================================================
 
 namespace RykDb.Core
@@ -111,7 +111,7 @@ module internal DmlDelete =
             do! EvalPrepare.checkPrepared resolve
             do! checkDeleteTypes targetSchema where qualifiedWhere
             let! accesses = RowAccess.prepareIndexAccess schema
-            let! checks = ForeignKey.prepareParentDeleteChecks ctx.Catalog schema
+            let! checks = ForeignKeyCheck.prepareParentDeleteChecks ctx.Catalog schema
             let mask = deleteMaskFor targetSchema schema where checks
             return resolve, accesses, checks, mask
         }
@@ -215,7 +215,7 @@ module internal DmlDelete =
     let private applyActionCheck (ctx: ExecContext) (txn: Transaction) (check: ParentDeleteCheck) (rows: Row list) =
         result {
             let! children =
-                ForeignKey.collectReferencingChildren ctx.Store ctx.Visible ctx.Scope txn check rows
+                ForeignKeyCheck.collectReferencingChildren ctx.Store ctx.Visible ctx.Scope txn check rows
 
             match check.Action with
             | ReferentialAction.Cascade ->
@@ -224,7 +224,7 @@ module internal DmlDelete =
                 else
                     let! accesses = RowAccess.prepareIndexAccess check.Child
                     let! afterDelete = deleteChildRows txn check.Child accesses children
-                    let! childChecks = ForeignKey.prepareParentDeleteChecks ctx.Catalog check.Child
+                    let! childChecks = ForeignKeyCheck.prepareParentDeleteChecks ctx.Catalog check.Child
                     return afterDelete, [ (check.Child, childChecks, children) ]
             | ReferentialAction.SetNull ->
                 if List.isEmpty children then
@@ -259,7 +259,14 @@ module internal DmlDelete =
 
             result {
                 let! txn1 =
-                    ForeignKey.checkRestrictParentDeletes ctx.Store ctx.Visible ctx.Scope txn schema restrictChecks rows
+                    ForeignKeyCheck.checkRestrictParentDeletes
+                        ctx.Store
+                        ctx.Visible
+                        ctx.Scope
+                        txn
+                        schema
+                        restrictChecks
+                        rows
 
                 let txnWithRanges =
                     actionChecks

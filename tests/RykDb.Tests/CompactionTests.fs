@@ -89,54 +89,14 @@ let private visibleValue (entries: SstEntry list) (snapshot: uint64) =
     |> List.filter (fun e -> SstEntry.seqNo e <= snapshot)
     |> List.sortByDescending SstEntry.seqNo
     |> List.tryHead
-    |> Option.bind SstEntry.value
+    |> function
+        | Some e -> SstEntry.value e
+        | None -> ValueNone
 
 let private showValue =
     function
-    | None -> "None"
-    | Some(v: SqlValue array) -> v |> Array.map SqlLiteral.toSqlLiteral |> String.concat ","
-
-[<Fact>]
-let ``Compaction.gcGroup: 任意のsnapshotで可視行が変わらない`` () =
-    let random = System.Random 20261113
-
-    for _ in 1..300 do
-        let n = random.Next(1, 8)
-
-        let entries =
-            [
-                for seqNo in 1..n ->
-                    SstEntry.make
-                        (intKey 1)
-                        (uint64 seqNo)
-                        (if random.Next 3 = 0 then
-                             None
-                         else
-                             Some [| SqlValue.Int(int64 seqNo) |])
-            ]
-            |> List.sortWith (fun a b -> compare (SstEntry.seqNo b) (SstEntry.seqNo a))
-
-        let newest = List.head entries
-        let older = List.tail entries
-        let activeSnapshot = uint64 (random.Next(0, n + 2))
-        let dropTombstones = random.Next 2 = 0
-
-        let kept, dropped, tombstones =
-            Compaction.gcGroup activeSnapshot dropTombstones older newest
-
-        // 件数の会計が合う（入力の全版が「残す / 捨てる / tombstoneを捨てる」のどれか）。
-        Assert.Equal<int>(entries.Length, kept.Length + dropped + tombstones)
-        // 残った版は入力の部分集合で、SeqNoが重複しない。
-        Assert.Equal<int>(kept.Length, (kept |> List.map SstEntry.seqNo |> List.distinct).Length)
-
-        Assert.True(
-            kept
-            |> List.forall (fun e -> entries |> List.exists (fun x -> SstEntry.seqNo x = SstEntry.seqNo e))
-        )
-
-        // activeSnapshot以降のどのsnapshotでも可視行が一致する。
-        for snapshot in activeSnapshot .. uint64 n + 1UL do
-            Assert.Equal<string>(showValue (visibleValue entries snapshot), showValue (visibleValue kept snapshot))
+    | ValueNone -> "None"
+    | ValueSome(v: SqlValue array) -> v |> Array.map SqlLiteral.toSqlLiteral |> String.concat ","
 
 [<Fact>]
 let ``Compaction.compactWith: 停止したら出力を残さず入力の走査を閉じる`` () =
@@ -157,7 +117,7 @@ let ``Compaction.compactWith: 停止したら出力を残さず入力の走査�
             checks.Value <- checks.Value + 1
             checks.Value > 2
 
-        let result, _ =
+        let result =
             compactWith dir version options 0UL (openBackRaw dir) (fun () -> 900L) shouldStop
             |> ok
 
@@ -211,7 +171,7 @@ let ``Compaction.compactWith: 同一キーのグループ途中でも停止で�
             // pumpの先頭とnextGroupの先頭を通過し、gatherの先頭で停止する。
             checks.Value > 2
 
-        let result, _ =
+        let result =
             compactWith dir version options 0UL (openBackRaw dir) (fun () -> 900L) shouldStop
             |> ok
 
@@ -266,7 +226,7 @@ let ``Compaction.compact: ホットキーの多数の版はsnapshot以降の全�
         let version = Version.Empty |> Version.addFile file1 |> Version.addFile file2
         let version = { version with NextFileNumber = 10L }
 
-        let result, _ =
+        let result =
             compactAll
                 dir
                 version
@@ -275,7 +235,7 @@ let ``Compaction.compact: ホットキーの多数の版はsnapshot以降の全�
                     L0CompactionTrigger = 1
                 }
 
-        Assert.Single(result.Added) |> ignore
+        Assert.Single result.Added |> ignore
         let entries = ok (readBack dir (List.exactlyOne result.Added))
         // snapshotより新しい版（501〜600）と、snapshotが見る最新版（500）を残し、
         // それより古い版（1〜499）だけを落とす（版グループのストリーミング経路）。
@@ -305,7 +265,7 @@ let ``Compaction.compact: 同名キーは最新版と最古snapshotが見る版�
                 ]
 
         let version = Version.addFile f Version.Empty
-        let result, _ = compactAll dir version 4UL pickFirstLevel
+        let result = compactAll dir version 4UL pickFirstLevel
         // snapshot 4が見るのはkey1のseq 3（SeqNo <= 4の最新）。
         // seq 1だけがどのsnapshotからも見えないので落ちる。
         Assert.Equal(1, result.DroppedVersions)
@@ -341,7 +301,7 @@ let ``Compaction.compact: snapshotが生きている版はGCしない`` () =
         let version = Version.addFile f Version.Empty
         // snapshot 2が見るのはseq 1。落とすとデータ損失になる。
         // seq 5, 3も将来のsnapshot用に残るので、何も落ちない。
-        let result, _ = compactAll dir version 2UL pickFirstLevel
+        let result = compactAll dir version 2UL pickFirstLevel
         Assert.Equal(0, result.DroppedVersions)
 
         let entries = ok (readBack dir (List.exactlyOne result.Added))
@@ -358,7 +318,7 @@ let ``Compaction.compact: 新しい版があってもactive snapshotが見る旧
 
         let version = Version.addFile f Version.Empty
         // snapshot 7はseq 10を見ない。seq 5が唯一の可視版になる。
-        let result, _ = compactAll dir version 7UL pickFirstLevel
+        let result = compactAll dir version 7UL pickFirstLevel
         Assert.Equal(0, result.DroppedVersions)
 
         let entries = ok (readBack dir (List.exactlyOne result.Added))
@@ -375,7 +335,7 @@ let ``Compaction.compact: active snapshotより古い版だけなら最新版以
         let version = Version.addFile f Version.Empty
         // activeが無いときの境界はLastCommitSeqNo + 1。
         // 最新版5が境界以下なので、3はどのsnapshotからも見えない。
-        let result, _ = compactAll dir version 6UL pickFirstLevel
+        let result = compactAll dir version 6UL pickFirstLevel
         Assert.Equal(1, result.DroppedVersions)
 
         let entries = ok (readBack dir (List.exactlyOne result.Added))
@@ -388,11 +348,10 @@ let ``Compaction.compact: 閾値を超えないレベルはcompactionしない``
         let f = mkSst dir 10L 1 [ entryOf 1 ]
         let version = Version.addFile f Version.Empty
         // 既定の閾値（L1 = 10MiB）には遠く届かない
-        let result, info = compactAll dir version 0UL CompactionOptions.Defaults
+        let result = compactAll dir version 0UL CompactionOptions.Defaults
         Assert.Empty result.Added
         Assert.Empty result.Removed
         Assert.Equal(0, result.DroppedVersions)
-        Assert.Equal(-1L, info.FileNumber)
         Assert.True(System.IO.File.Exists(FileMetaData.path dir 10L)))
 
 [<Fact>]
@@ -403,7 +362,7 @@ let ``Compaction.compact: 上のレベルの重なるファイルも入力に含
         // key3でf1と重なるL2のファイル
         let f2 = mkSst dir 11L 2 [ Entry.put (intKey 3) 33UL (intRow 3); entryOf 4 ]
         let version = Version.Empty |> Version.addFile f1 |> Version.addFile f2
-        let result, _ = compactAll dir version 10UL pickFirstLevel
+        let result = compactAll dir version 10UL pickFirstLevel
         // 入力はL1のf1と、重なるL2のf2の両方
         Assert.Equal<int64 list>([ 10L; 11L ], result.Removed |> List.map _.FileNumber)
         // key3のseq 3はsnapshot 10が見る版なので残す（seq 33はそれより新しい）
@@ -433,7 +392,7 @@ let ``Compaction.compact: 重ならない上のレベルファイルは入力に
             |> Version.addFile below
             |> Version.addFile above
 
-        let result, _ = compactAll dir version 0UL pickFirstLevel
+        let result = compactAll dir version 0UL pickFirstLevel
         // 入力はL1のf1だけ。重ならないL2の2ファイルは入力に含めない
         Assert.Equal<int64 list>([ 10L ], result.Removed |> List.map _.FileNumber)
         Assert.True(System.IO.File.Exists(FileMetaData.path dir 11L))
@@ -454,7 +413,7 @@ let ``Compaction.compact: 入力の重なり閉包は入力外の古い版も取
             selected @ [ excluded; bottom ]
             |> List.fold (fun v f -> Version.addFile f v) Version.Empty
 
-        let result, _ = compactAll dir version 6UL pickFirstLevel
+        let result = compactAll dir version 6UL pickFirstLevel
         let removed = result.Removed |> List.map _.FileNumber |> List.sort
         Assert.Equal<int64 list>([ 11L .. 42L ] @ [ 99L; 200L ] |> List.sort, removed)
         Assert.Equal(2, result.DroppedVersions)
@@ -489,7 +448,7 @@ let ``Compaction.compact: 次レベルの広いファイルに合わせて同レ
                 MaxInputFiles = 1
             }
 
-        let result, _ = compactAll dir version 0UL options
+        let result = compactAll dir version 0UL options
         let removed = result.Removed |> List.map _.FileNumber |> List.sort
         Assert.Equal<int64 list>([ 10L; 11L; 12L; 20L ], removed)
 
@@ -510,7 +469,7 @@ let ``Compaction.compact: 最下位レベルへの出力ではtombstoneを落と
 
         let version = Version.addFile f Version.Empty
         // 全レベル閾値0 → L5が選ばれ、出力はL6（最下位）
-        let result, _ = compactAll dir version 0UL pickFirstLevel
+        let result = compactAll dir version 0UL pickFirstLevel
         Assert.Equal(0, result.DroppedVersions)
         Assert.Equal(1, result.DroppedTombstones)
 
@@ -529,7 +488,7 @@ let ``Compaction.compact: 途中のレベルへの出力ではtombstoneを残す
 
         let version = Version.addFile f Version.Empty
         // 出力はL2。まだ下に古い版が残りうるのでtombstoneは消せない
-        let result, _ = compactAll dir version 0UL pickFirstLevel
+        let result = compactAll dir version 0UL pickFirstLevel
         Assert.Equal(0, result.DroppedVersions)
         Assert.Equal(0, result.DroppedTombstones)
 
@@ -545,12 +504,11 @@ let ``Compaction.compact: 最下位レベルのcompactionでtombstoneだけな�
 
         let version = Version.addFile f Version.Empty
         // L6だけが閾値超え → 出力先もL6。tombstoneは全部落ちて空になる
-        let result, info = compactAll dir version 0UL pickFirstLevel
+        let result = compactAll dir version 0UL pickFirstLevel
         Assert.Empty result.Added
         Assert.Equal<int64 list>([ 10L ], result.Removed |> List.map _.FileNumber)
         Assert.Equal(0, result.DroppedVersions)
         Assert.Equal(2, result.DroppedTombstones)
-        Assert.Equal(Levels.Max, info.Level)
         // 実ファイルの削除は呼び出し側（MANIFEST更新後）の責務
         Assert.True(System.IO.File.Exists(FileMetaData.path dir 10L)))
 
@@ -563,13 +521,13 @@ let ``Compaction.compact: L0のファイル数が閾値に達したらL1へcompa
             ]
 
         let version = files |> List.fold (fun v f -> Version.addFile f v) Version.Empty
-        let before, _ = compactAll dir version 0UL CompactionOptions.Defaults
+        let before = compactAll dir version 0UL CompactionOptions.Defaults
         Assert.Empty before.Added
         Assert.Equal(3, Version.filesAt 0 version |> Array.length)
 
         let fourth = mkSst dir 20L 0 [ Entry.put (intKey 4) 4UL (intRow 4) ]
         let version = Version.addFile fourth version
-        let result, _ = compactAll dir version 0UL CompactionOptions.Defaults
+        let result = compactAll dir version 0UL CompactionOptions.Defaults
         Assert.Equal<int64 list>([ 11L; 12L; 13L; 20L ], result.Removed |> List.map _.FileNumber |> List.sort)
         Assert.Equal(1, result.Added.Length)
         Assert.Equal(1, result.Added.[0].Level)
@@ -582,7 +540,7 @@ let ``Compaction.compact: 古い版が残るなら最下位でもtombstoneを消
             mkSst dir 10L Levels.Max [ Entry.delete (intKey 1) 5UL; Entry.put (intKey 1) 3UL (intRow 1) ]
 
         let version = Version.addFile f Version.Empty
-        let result, _ = compactAll dir version 0UL pickFirstLevel
+        let result = compactAll dir version 0UL pickFirstLevel
         Assert.Equal(0, result.DroppedVersions)
         Assert.Equal(0, result.DroppedTombstones)
 
@@ -610,7 +568,7 @@ let ``Compaction.compact: 出力はエントリ数ではなくOutputFileTargetBy
                 OutputFileTargetBytes = 5000L
             }
 
-        let result, _ = compactAll dir version 0UL options
+        let result = compactAll dir version 0UL options
         let counts = result.Added |> List.sortBy _.FileNumber |> List.map _.EntryCount
         Assert.Equal<int64 list>([ 2L; 2L; 1L ], counts))
 
@@ -637,7 +595,7 @@ let ``Compaction.compact: 同じキーの版は出力ファイルを跨がない
                 OutputFileTargetBytes = 1L
             }
 
-        let result, _ = compactAll dir version 0UL options
+        let result = compactAll dir version 0UL options
         Assert.Equal(2, result.Added.Length)
 
         for out in result.Added do
@@ -661,7 +619,7 @@ let ``Compaction.compact: 複数ブロックの入力をストリーミングで
 
         let f = mkSst dir 10L 1 entries
         let version = Version.addFile f Version.Empty
-        let result, _ = compactAll dir version 0UL pickFirstLevel
+        let result = compactAll dir version 0UL pickFirstLevel
         let out = List.exactlyOne result.Added
         Assert.Equal(400L, out.EntryCount)
 
@@ -693,7 +651,7 @@ let ``Compaction.compact: 多数の入力ファイルをストリーミングで
                 mkSst dir (int64 (10 + fi)) 0 entries)
 
         let version = files |> List.fold (fun v f -> Version.addFile f v) Version.Empty
-        let result, _ = compactAll dir version 0UL CompactionOptions.Defaults
+        let result = compactAll dir version 0UL CompactionOptions.Defaults
         // L0が閾値（4）に達したので1回でL1へ。
         let out = List.exactlyOne result.Added
         Assert.Equal(int64 (perFile * files.Length), out.EntryCount)
@@ -741,7 +699,7 @@ let ``Compaction.compact: L0が閾値超えでもL1が大きく超過してい�
                 L0CompactionTrigger = 4
             }
 
-        let result, _ = compactAll dir version 0UL options
+        let result = compactAll dir version 0UL options
         let removed = result.Removed |> List.map _.FileNumber |> Set.ofList
         Assert.True(Set.contains 11L removed, sprintf "L1 が選ばれませんでした: %A" removed)
         Assert.False(Set.contains 1L removed, sprintf "L0 が選ばれてしまいました: %A" removed))

@@ -12,7 +12,7 @@ open RykDb.TestHelpers
 let ``SstableWriter.writeTo: 入力のseqは1回だけ列挙する`` () =
     let items =
         [|
-            for i in 1..5 -> SstEntry.make (intKey i) (uint64 i) (Some [| SqlValue.Int(int64 i) |])
+            for i in 1..5 -> SstEntry.make (intKey i) (uint64 i) (ValueSome [| SqlValue.Int(int64 i) |])
         |]
 
     let mutable enumerations = 0
@@ -44,7 +44,7 @@ let ``SstableWriter.writeTo: 入力のseqは1回だけ列挙する`` () =
 let ``SstableWriter.writeTo: 見積りより実件数が多くてもBloomはfalse negativeを出さない`` () =
     let items =
         [|
-            for i in 1..200 -> SstEntry.make (intKey i) (uint64 i) (Some [| SqlValue.Int(int64 i) |])
+            for i in 1..200 -> SstEntry.make (intKey i) (uint64 i) (ValueSome [| SqlValue.Int(int64 i) |])
         |]
 
     use stream = new System.IO.MemoryStream()
@@ -64,7 +64,7 @@ let private compressibleEntries () =
         SstEntry.make
             (intKey i)
             (uint64 (i + 1))
-            (Some [| SqlValue.Int(int64 i); SqlValue.Text(System.String('a', 256)) |]))
+            (ValueSome [| SqlValue.Int(int64 i); SqlValue.Text(System.String('a', 256)) |]))
     |> Array.sortWith SstEntry.compare
 
 let private writeCompressedSst (dir: string) (name: string) (compression: BlockCompression) (entries: SstEntry array) =
@@ -115,8 +115,8 @@ let ``Sstable: DeflateとBrotliで往復でき圧縮される`` () =
             for i in 0 .. entries.Length - 1 do
                 Assert.Equal<byte array>(SstEntry.key entries.[i], SstEntry.key decoded.[i])
 
-                let expected = expectSome "元の値" (SstEntry.value entries.[i])
-                let actual = expectSome "復号した値" (SstEntry.value decoded.[i])
+                let expected = expectValueSome "元の値" (SstEntry.value entries.[i])
+                let actual = expectValueSome "復号した値" (SstEntry.value decoded.[i])
 
                 let toText row =
                     row |> Array.map SqlLiteral.toSqlLiteral |> String.concat ","

@@ -366,8 +366,8 @@ module internal RowPrimary =
                     SstEntry.key
                     (fun e ->
                         match SstEntry.value e with
-                        | Some row -> ret row
-                        | None -> err (DbError.internalError "主キー走査に値がありません"))
+                        | ValueSome row -> ret row
+                        | ValueNone -> err (DbError.internalError "主キー走査に値がありません"))
                     slots
                     scan
         }

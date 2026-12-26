@@ -74,6 +74,7 @@ module internal OpsJoinSemiAnti =
         | DbOk false -> DbOk()
         | DbErr e -> DbErr e
 
+    /// 左ブロックの各行に対する右行の一致を記録する。
     [<TailCall>]
     let rec private semiMarkBlock
         (ctx: SemiJoinContext)
@@ -212,6 +213,7 @@ module internal OpsJoinSemiAnti =
                 OkUnit
             | Error e -> err e
 
+    /// 右行からセミ/アンチ結合用のハッシュ表を組み立てる。
     let semiHashBuild
         (encode: Row -> int array -> Result<byte array, DbError>)
         (rightRows: Row array)

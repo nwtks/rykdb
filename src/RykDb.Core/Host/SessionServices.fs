@@ -243,8 +243,8 @@ module internal SessionServices =
     /// 書き込みを挟まない用途に限る（固定snapshotをActiveSnapshotに登録しない）。
     /// </remarks>
     let prepareSelect (stmt: SelectStatement) (runtime: SessionRuntime) =
-        Engine.prepareSelect stmt (ExecState.ofCommitted runtime.Host.Committed)
+        EnginePlanCache.prepareSelect stmt (ExecState.ofCommitted runtime.Host.Committed)
 
     /// 結合順の戦略を指定して SELECTの計画だけを組み立てる（テスト・ベンチ用）。
     let prepareSelectWith (strategy: JoinOrderStrategy) (stmt: SelectStatement) (runtime: SessionRuntime) =
-        Engine.prepareSelectWith strategy stmt (ExecState.ofCommitted runtime.Host.Committed)
+        EnginePlanCache.prepareSelectWith strategy stmt (ExecState.ofCommitted runtime.Host.Committed)

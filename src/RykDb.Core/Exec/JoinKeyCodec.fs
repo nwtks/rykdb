@@ -124,9 +124,13 @@ module internal JoinKeyCodec =
                     evalKeyValuesLoop plan row values resolve (i + 1)
 
     /// キーごとの値を評価する（式キー含む）。
+    /// 式キーがあるのに評価器が無いのは計画側の不整合なので内部エラーにする。
     let private evalKeyValues (plan: JoinKeyPlan) (row: Row) =
-        let values = Array.zeroCreate<SqlValue> plan.Indices.Length
-        evalKeyValuesLoop plan row values plan.Resolve.Value 0
+        match plan.Resolve with
+        | Some resolve ->
+            let values = Array.zeroCreate<SqlValue> plan.Indices.Length
+            evalKeyValuesLoop plan row values resolve 0
+        | None -> DbError.internalError "結合キーの評価器が準備されていません" |> err
 
     /// 式キーを含むプランのキーを符号化する（NULLも値として符号化する）。
     /// 退避のパーティション分割ではNULLキーも同じパーティションへ集める必要がある。

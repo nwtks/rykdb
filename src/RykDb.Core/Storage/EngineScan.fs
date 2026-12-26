@@ -32,8 +32,8 @@ module internal EngineScan =
             Pending: (int * byte array * FileMetaData) list
             /// 現在のk-way merge
             Merge: SstMerge
-            /// 直前に出力したキー（同じキーの古い版を読み飛ばす。未出力はnull）
-            EmittedKey: byte array
+            /// 直前に出力したキー（同じキーの古い版を読み飛ばす。未出力はValueNone）
+            EmittedKey: byte array voption
             /// 出力済みの件数（limit用。tombstoneは数えない）
             Count: int
         }
@@ -115,11 +115,10 @@ module internal EngineScan =
                 PrepareDone(merge, pending)
 
     /// 直前の出力と同じキーか。
-    let private sameKeyAsEmitted (e: SstEntry) (emitted: byte array) =
-        if obj.ReferenceEquals(emitted, null) then
-            false
-        else
-            Bytes.compare emitted (SstEntry.key e) = 0
+    let private sameKeyAsEmitted (e: SstEntry) (emitted: byte array voption) =
+        match emitted with
+        | ValueSome key -> Bytes.compare key (SstEntry.key e) = 0
+        | ValueNone -> false
 
     /// snapshotに対して可視かどうかを判定する。
     let private isVisibleEntry (e: SstEntry) =
@@ -128,7 +127,7 @@ module internal EngineScan =
         | None -> true
 
     /// 同じキーか不可視なら読み飛ばす。
-    let private shouldSkipOf (visible: uint64 option) (emitted: byte array) (e: SstEntry) =
+    let private shouldSkipOf (visible: uint64 option) (emitted: byte array voption) (e: SstEntry) =
         sameKeyAsEmitted e emitted || not (isVisibleEntry e visible)
 
     /// 読み飛ばした後の状態。
@@ -152,7 +151,7 @@ module internal EngineScan =
         { state with
             Pending = remaining
             Merge = merge
-            EmittedKey = key
+            EmittedKey = ValueSome key
             Count = if appended then state.Count + 1 else state.Count
         }
 
@@ -199,46 +198,34 @@ module internal EngineScan =
         |> List.sortWith (fun (a, _) (b, _) -> Bytes.compare a b)
         |> List.mapi (fun i (bound, f) -> i + firstSource, bound, f)
 
-    /// memtableのエントリをSstEntryへ変換する（列マスクを適用する場合がある）。
-    let private maskedEntryOf (maskOpt: Mask option) (e: Entry) =
-        let value =
-            match maskOpt with
-            | Some mask -> e.Value |> Option.map (Row.maskRow mask)
-            | None -> e.Value
+    /// memtable走査の終端処理（資源を持たない）。
+    let private memScanClose (_: obj) = ()
 
-        SstEntry.make e.Key e.SeqNo value
+    /// memtableの走査状態を1段進め、SstStepへ変換する。
+    /// 自分自身は継続の値として埋め込むだけで再帰呼び出ししない
+    /// （次行は次の `nextStep` 呼び出しで1段だけ進むためスタックは積まれない）。
+    let rec private memScanStep (stateObj: obj) : SstStep<SstScan> =
+        match Memtable.nextRangeScan (unbox<MemScanState> stateObj) with
+        | MemScanDone -> SstStepDone
+        | MemScanEntry(e, next) ->
+            SstStepEntry(SstEntry.make e.Key e.SeqNo e.Value, SstScan.ofObjState (box next) memScanStep memScanClose)
 
-    /// memtableの行へ列マスクを適用した列挙を作る。
-    let private maskedMemSeqOf (startKey: byte array) (maskOpt: Mask option) (mem: Memtable) =
-        Memtable.rangeScan startKey 0 mem |> Seq.map (maskedEntryOf maskOpt)
+    /// memtableの昇順走査をSstScanにする。
+    let private memScanOf (startKey: byte array) (maskOpt: Mask option) (mem: Memtable) =
+        SstScan.ofObjState (box (Memtable.startRangeScan startKey 0 maskOpt mem)) memScanStep memScanClose
 
-    /// memtableの行をキー降順で列挙する（列マスク適用）。
-    let private maskedMemSeqDescOf
+    /// memtableの降順走査をSstScanにする。
+    let private memScanDescOf
         (startKey: byte array option)
         (endKey: byte array option)
         (maskOpt: Mask option)
         (mem: Memtable)
         =
-        Memtable.rangeScanDesc startKey endKey 0 mem |> Seq.map (maskedEntryOf maskOpt)
-
-    /// 行の列挙子から遅延走査を作る（終端で列挙子を閉じる）。
-    [<TailCall>]
-    let rec private pullFromEnumerator (e: System.Collections.Generic.IEnumerator<SstEntry>) =
-        if e.MoveNext() then
-            SstScan.emit (fun () -> pullFromEnumerator e) e.Current
-        else
-            (e :> System.IDisposable).Dispose() |> ignore
-            SstScan.Empty
-
-    /// 行列をSstScanに変換する。
-    let private seqToScan (rows: SstEntry seq) =
-        rows.GetEnumerator() |> pullFromEnumerator
+        SstScan.ofObjState (box (Memtable.startRangeScanDesc startKey endKey 0 maskOpt mem)) memScanStep memScanClose
 
     /// 複数memtableの昇順走査ソースを作る。
     let private memScansAscOf (startKey: byte array) (maskOpt: Mask option) (mems: Memtable list) =
-        mems
-        |> List.map (fun mem -> maskedMemSeqOf startKey maskOpt mem |> seqToScan)
-        |> Array.ofList
+        mems |> List.map (fun mem -> memScanOf startKey maskOpt mem) |> Array.ofList
 
     /// 複数memtableの降順走査ソースを作る。
     let private memScansDescOf
@@ -247,8 +234,7 @@ module internal EngineScan =
         (maskOpt: Mask option)
         (mems: Memtable list)
         =
-        mems
-        |> List.map (fun mem -> maskedMemSeqDescOf startKey endKey maskOpt mem |> seqToScan)
+        mems |> List.map (fun mem -> memScanDescOf startKey endKey maskOpt mem)
 
     /// 走査の初期状態。
     let private initialScanStateOf
@@ -260,7 +246,7 @@ module internal EngineScan =
             Config = config
             Pending = pending
             Merge = merge
-            EmittedKey = Unchecked.defaultof<byte array>
+            EmittedKey = ValueNone
             Count = 0
         }
 

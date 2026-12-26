@@ -104,7 +104,7 @@ module internal JoinBuildBushy =
         =
         let env = bushyEnvOf input allByName onPredicatesArr
 
-        match JoinBuild.foldBushy env tree Set.empty Set.empty ret with
+        match JoinItem.foldBushy env tree Set.empty Set.empty ret with
         | Error e -> Some(Error e)
         | Ok node -> bushyNodeResultOf input allByName onPredicatesArr node
 

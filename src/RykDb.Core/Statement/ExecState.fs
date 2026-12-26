@@ -94,18 +94,20 @@ module internal ExecState =
     let private widenHistogram (histogram: float list) (lo: float) (hi: float) =
         match histogram with
         | [] -> []
-        | _ ->
-            let bounded =
-                (if lo < List.head histogram then
-                     lo :: histogram
-                 else
-                     histogram)
-                |> fun h -> if hi > List.last h then h @ [ hi ] else h
+        | first :: _ ->
+            let bounded = if lo < first then lo :: histogram else histogram
 
-            if List.length bounded <= 64 then
+            let bounded =
+                match List.tryLast bounded with
+                | Some last when hi > last -> bounded @ [ hi ]
+                | _ -> bounded
+
+            let count = List.length bounded
+
+            if count <= 64 then
                 bounded
             else
-                List.take 32 bounded @ (bounded |> List.skip (List.length bounded - 32))
+                List.take 32 bounded @ List.skip (count - 32) bounded
 
     /// コミットされた行で列統計を増分更新する。
     /// - 数値列の最小/最大とヒストグラム外側は広げる（INSERT/UPDATE どちらでも安全）。
@@ -135,9 +137,8 @@ module internal ExecState =
             let column =
                 match numeric with
                 | [] -> column
-                | _ ->
-                    let lo = List.min numeric
-                    let hi = List.max numeric
+                | first :: rest ->
+                    let lo, hi = rest |> List.fold (fun (lo, hi) v -> min lo v, max hi v) (first, first)
 
                     let minValue =
                         match column.Min with

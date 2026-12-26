@@ -46,7 +46,10 @@
     <Compile Include="Storage/Manifest.fs" />
     <Compile Include="Storage/PublishedState.fs" />
     <Compile Include="Storage/CompactionPolicy.fs" />
+    <Compile Include="Storage/CompactionGC.fs" />
+    <Compile Include="Storage/CompactionOutput.fs" />
     <Compile Include="Storage/Compaction.fs" />
+    <Compile Include="Storage/CompactionJobs.fs" />
     <Compile Include="Storage/CompactionInstall.fs" />
     <Compile Include="Storage/Flush.fs" />
     <Compile Include="Storage/Recovery.fs" />
@@ -190,7 +193,6 @@
     <Compile Include="Statement/ExecState.fs" />
     <Compile Include="Statement/ForeignKeyDef.fs" />
     <Compile Include="Statement/ForeignKeyCheck.fs" />
-    <Compile Include="Statement/ForeignKey.fs" />
     <Compile Include="Statement/DmlWriteGuards.fs" />
     <Compile Include="Statement/InsertValues.fs" />
     <Compile Include="Statement/InsertUnique.fs" />

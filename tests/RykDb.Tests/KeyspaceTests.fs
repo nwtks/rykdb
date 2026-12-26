@@ -55,3 +55,24 @@ let ``Keyspace: prefixedKeyは接頭辞を外すと元のキーに戻る`` () =
                     KeyBuilder.startsWithPrefix physical (Keyspace.prefix a),
                     sprintf "%s の物理キーが %s の範囲に入り込む" b a
                 )
+
+[<Fact>]
+let ``Keyspace: prefixとprefixedKeyWithは従来の符号化と同じバイト列になる`` () =
+    let keyspaces =
+        [
+            "t:people"
+            "i:x"
+            Keyspace.CatalogKeyspace
+            "t:" + string (char 0) + "q"
+            "t:" + System.String('x', 130)
+        ]
+
+    let keys = [ [||]; [| 0uy |]; [| 255uy |]; [| 1uy; 2uy; 3uy |] ]
+
+    for keyspace in keyspaces do
+        let prefix = Keyspace.prefix keyspace
+        // Writer.str（長さvarint + UTF-8）と同じ符号化であること。
+        Assert.Equal<byte array>(Writer.build [ Writer.str keyspace ], prefix)
+
+        for key in keys do
+            Assert.Equal<byte array>(Keyspace.prefixedKey keyspace key, Keyspace.prefixedKeyWith prefix key)

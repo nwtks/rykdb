@@ -35,8 +35,8 @@ let ``FileMetaData.writeSstable: キー順でない入力はエラー`` () =
     withDir "fmd-write-bad" (fun dir ->
         let bad =
             [|
-                SstEntry.make (intKey 5) 1UL (Some [| SqlValue.Int 5L |])
-                SstEntry.make (intKey 1) 2UL (Some [| SqlValue.Int 1L |])
+                SstEntry.make (intKey 5) 1UL (ValueSome [| SqlValue.Int 5L |])
+                SstEntry.make (intKey 1) 2UL (ValueSome [| SqlValue.Int 1L |])
             |]
 
         expectErrorKind ErrorKind.InternalError "キー順でない入力はエラーになるはず" (writeSstable dir 1L 0 0.01 bad.Length bad)

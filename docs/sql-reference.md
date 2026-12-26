@@ -27,7 +27,7 @@ RykDbが受け付けるSQLの文法と意味を示す。
 文は次の形式を受け付ける。
 
 ```ebnf
-statement ::= select | explain | insert | update | delete | ddl | transaction | show | describe
+statement ::= select | explain | insert | update | delete | ddl | transaction | show | describe | maintenance
 
 select_core ::= SELECT [DISTINCT | ALL] select_item { "," select_item }
                 [ FROM table_ref { join_clause } ]
@@ -97,7 +97,7 @@ maintenance ::= CHECKPOINT | VACUUM
 
 `Session.Execute`は複数文を順に実行する。
 
-- 結果を返す文（`SELECT` / `EXPLAIN` / `EXPLAIN ANALYZE`）が1つだけなら、その結果を返す。
+- 結果を返す文（`SELECT` / `EXPLAIN` / `EXPLAIN ANALYZE` / `SHOW` / `DESCRIBE` / `RETURNING`付きDML）が1つだけなら、その結果を返す。
 - 結果を返す文が複数、または0なら、`RowsAffected`の合計を返す。
 - 結果を返さない文では`Columns`と`Rows`が空になる。
 
@@ -210,6 +210,8 @@ x'0a1b'
 `p`は1から28、`s`は0から`p`の範囲。
 値が精度を超えるか、位取りより細かい桁を持つ場合は`ConstraintViolation`になる（丸めない）。
 `DECIMAL`以外に型引数を付けるとエラー。
+ただし`(`の直後が整数リテラルまたは識別子でない場合は型引数として読まず、`SyntaxError`になる。
+型引数として読まれた要素のうち整数リテラルでないもの（`DECIMAL(nope)`など）は無視される。
 
 ```sql
 CREATE TABLE t (v DECIMAL(3, 1));
@@ -228,7 +230,7 @@ INSERT INTO t VALUES (12345.6789); -- ConstraintViolation
 | `REAL`      | `REAL`、`INTEGER`、`BOOLEAN`、`DECIMAL`                          |
 | `DECIMAL`   | `DECIMAL`、`INTEGER`、`REAL`、`BOOLEAN`                          |
 | `BOOLEAN`   | `BOOLEAN`、0または1の`INTEGER` / `REAL`                          |
-| `TEXT`      | すべての値                                                       |
+| `TEXT`      | すべての値（`NULL`は`NULL`のまま）                               |
 | `BLOB`      | `BLOB`、UTF-8へ変換できる`TEXT`                                  |
 | `DATE`      | `DATE`、`TIMESTAMP`、`yyyy-MM-dd`形式の`TEXT`                    |
 | `TIMESTAMP` | `TIMESTAMP`、`DATE`、解析できる`TEXT`                            |
@@ -256,6 +258,8 @@ INSERT INTO t VALUES (1, '2024-01-15', '0f8fad5b-d9cb-469f-a165-70867728950e');
 
 `INTEGER` / `REAL` / `DECIMAL`をまたぐ比較は、値がdecimalで表せる範囲ならdecimalで比較し、
 範囲外の有限値はfloatで比較する。
+decimalで比較する場合、`REAL`は15桁のdecimalへ丸められる（例: `1.0000000000000002`は`DECIMAL 1`と等しい）。
+絶対値が`1e-28`未満の極小値（0を除く）はdecimalでは0に潰れるためfloatで比較する。
 異なる型の組み合わせ、`NaN`または`±Infinity`と整数・`DECIMAL`の比較は`TypeError`。
 `BOOLEAN`と`INTEGER`は比較できない。
 
@@ -309,6 +313,7 @@ session.Execute("SELECT id FROM people WHERE age >= :min", Map [ "min", SqlValue
 
 - `?`と`:name`は混在できない。
 - 値を渡さなかった名前は`SyntaxError`。
+- 名前付きパラメータの名前は大小文字を区別する（`:ID`と`"id"`は一致しない）。
 - 位置パラメータと同じく値は式として埋め込む。
 
 ### 文字数
@@ -330,8 +335,8 @@ SELECT people.id FROM people;
 SELECT "Order Id" FROM "My Table";
 ```
 
-- 修飾なしの列名は`FROM`に現れるテーブルの順に解決する。
-- 同名の列が複数ある場合は修飾が必要。
+- 修飾なしの列名は、一致する列が1つだけのとき解決する。
+- 同名の列が複数ある場合は曖昧として`NameError`になるため、修飾が必要。
 - 別名を付けた場合は別名で修飾する（実名では解決しない）。
 - 名前の比較は大小文字を区別しない。
 - 重複したテーブル名・別名は大小文字違いでも`NameError`
@@ -390,6 +395,8 @@ SELECT "Order Id" FROM "My Table";
 `REAL`が含まれれば結果は`REAL`。
 `INTEGER`同士は`INTEGER`、`DECIMAL`同士は`DECIMAL`、混合は`DECIMAL`。
 片方が`NULL`なら結果も`NULL`。
+数値以外（`TEXT` / `BOOLEAN` / `DATE`など）が混ざる場合もエラーにはならず`NULL`を返す。
+ただし`/`と`%`は0除算を先に検査するため、右辺が0なら他方が数値以外でも`ConstraintViolation`になる。
 実数除算には`10 / 4.0`のように小数を使う。
 
 ### 6.4述語
@@ -431,6 +438,7 @@ name LIKE 'a!%' ESCAPE '!'
   定数パターンの検証とコンパイルは計画時に行うため、対象が0行でもエラーになる。
 - `ILIKE`や既定の`\`エスケープはない。
 - `NULL`に対する`LIKE`の結果は`NULL`。
+  ただし`ESCAPE`付きの場合は、エスケープ文字だけが`NULL`検査の対象で、対象・パターンが`NULL`でも表示文字列として照合される。
 
 `IS TRUE` / `IS FALSE` / `IS UNKNOWN`は`WHERE`と同じ規則で真偽を判定する。
 `BOOLEAN`はそのまま、`INTEGER`は`0`が`FALSE`・非`0`が`TRUE`、それ以外は`UNKNOWN`。
@@ -567,7 +575,7 @@ CROSS JOIN table
 `CROSS JOIN`以外は`ON`を省略できない。
 `CROSS JOIN`は`INNER JOIN ... ON TRUE`と同じ直積で、`ON` / `USING`は書けない
 （`CROSS JOIN ... ON`は`SyntaxError`）。
-内部では`INNER JOIN ... ON TRUE`として計画するため、`EXPLAIN`では`INNER`と表示される。
+意味と計画は`INNER JOIN ... ON TRUE`と同じだが、`EXPLAIN`では`Join(CROSS, ...)`と表示される。
 `RIGHT` / `FULL` / `NATURAL` / `USING` / `LATERAL`、カンマ結合は未対応で、
 いずれも明示的な`SyntaxError`（`AS`を付ければ同じ語を別名として使える）。
 
@@ -620,8 +628,13 @@ FROM → JOIN → WHERE → GROUP BY → 集約 → HAVING → ORDER BY
 行本体の復号を省略したい場合は索引で絞る（`IndexLookup` / `IndexRangeScan`）形で使う。
 主キー列だけが必要な場合も`SeqScan`のまま。
 
-`ANALYZE`の統計があるテーブルでは、候補の索引ごとに推定行数を比べ、
-索引で十分に絞れない場合（既定では推定行数が表の1/4を超える場合）は`SeqScan`を選ぶ。
+`ANALYZE`の統計があるテーブルでは、候補ごとに推定行数を比べ、
+十分に絞れない場合（既定では推定行数が表の1/4を超える場合）は`SeqScan`を選ぶ。
+この判定は索引候補だけでなく主キー前置・範囲・`IN`候補にも適用される（`PkLookup`は対象外）。
+候補の推定行数は走査の種類で求め方が異なり、等値はMCV→索引prefix NDV→行数/10の順で、
+範囲・前置範囲・前置`IN`は`WHERE`全体の選択性から求める。
+`EXPLAIN`の`rows=`はこれとは別の式で見積もるため、選択時の推定と表示が食い違うことがある。
+統計が無いときの優先順は`PkLookup` > `PkPrefixInLookup` > `PkPrefixRangeScan` > `PkPrefixScan` > `IN`引き > 単一主キー範囲 > 索引等値/範囲。
 索引が複数ある場合はMCV（単一列）・索引prefix NDVの小さい候補を優先する。
 同じ列への範囲比較が2つ以上ある場合（`v >= 100 AND v < 200`）は、独立な積ではなく
 下限/上限の交差1回で選択性を見積もる。
@@ -651,18 +664,21 @@ SELECT * FROM t WHERE a = 1 AND b = 2; -- IndexLookup
 `<` / `<=`だけでも索引範囲になる。
 `LIKE`は最初のワイルドカード（`%` / `_`）の手前までを索引範囲へ変換する
 （例: `LIKE 'ab_c%'`は`['ab', 'ac')`、`LIKE 'abc%def'`は`['abc', 'abd')`）。
+上限は前置の末尾の文字を1つ進めたもので、末尾が`U+FFFF`の場合は上限なしになる。
+変換するのは正の`LIKE`（`ESCAPE`なし）だけであり、`NOT LIKE`は変換しない。
 先頭がワイルドカードのパターン（`LIKE '%abc'`）は`SeqScan`とFilterで評価する。
 `ESCAPE`付きの`LIKE`は索引範囲にしない。
 列参照を含まない定数式（`1 + 1`、`CAST(1 AS INTEGER)`など）も等値・範囲の値に使える。
 `IN`リストと、同じ列の等値だけを`OR`で並べた条件は、キーごとの等値引きを連結して読む。
-キーは`IN`の並び順に引く（`ORDER BY`が無ければ行順は保証されない）。
+キーは`IN`の並び順に引き、重複するキーは1回にまとめる（`ORDER BY`が無ければ行順は保証されない）。
 `IN`に`NULL`が含まれる場合や、列・型が合わない場合は`SeqScan`とFilterで評価する。
 複合主キーでは、等値前置の次の列の`IN` / 範囲も前置走査のまま読める。
 前置範囲の上限が無い場合も等値前置の外へはみ出さない。
 走査が保証する等値・`IN`リスト・同一列の等値`OR`は上の`Filter`から除く
 （走査が保証しない残りの述語だけを再評価する）。
 複合主キー前置の`BETWEEN`も除く。
-単一列の`RangeScan` / `IndexRangeScan`の`BETWEEN`は範囲選択性の見積りに使うため`Filter`に残す。
+単一列の`RangeScan` / `IndexRangeScan`は等値も`BETWEEN`も吸収せず`Filter`に残す
+（範囲選択性の見積りに使うため。`>= 5 AND <= 5`のような等値相当の範囲も残る）。
 
 ```sql
 SELECT * FROM t WHERE id IN (1, 3);    -- PkInLookup(1; 3)
@@ -688,7 +704,12 @@ SELECT * FROM t WHERE a IN (1, 3);     -- 索引があれば IndexInLookup
 | 等値結合キーがあるが上記でない                       | Hash Join         |
 | 等値結合キーがない                                   | Nested Loop       |
 
-`CROSS JOIN`は等値キーを持たないので`Nested Loop`（直積）になる。
+INLとマージ結合は、型が一致する列どうしの等値キーがある場合だけ候補になる（型が違う等値はハッシュ結合へ直行する）。
+マージ結合は結合キーの並びが両側で正確に揃う場合だけ選ぶ。
+INLは右部分木が`Scan`（または`Filter`越しの`Scan`）で、吸収した述語を再構成でき、引き方がキー集合をちょうど被覆する場合だけ選ぶ。
+
+`CROSS JOIN`は内部では`INNER JOIN ... ON TRUE`として計画するため、等値キーが無ければ`Nested Loop`（直積）になる。
+ただし`WHERE`の等値が`ON`へ昇格すると、ハッシュ結合・マージ結合・INLにもなり得る。
 結合順の並べ替えは`INNER JOIN`と同じ扱いで、`LEFT JOIN`を境界にした区間の内側でだけ動かす。
 
 相関`EXISTS` / `NOT EXISTS`は、書き換えられる形ならセミ結合 / アンチ結合として実行する。
@@ -703,9 +724,10 @@ SELECT * FROM t WHERE a IN (1, 3);     -- 索引があれば IndexInLookup
 `INTEGER`と`DECIMAL`、`DATE`と`TIMESTAMP`の等値は、`keyNormalize`で
 同じキーに寄せられるためハッシュ結合のキーにする
 （`1`と`1.0`、`DATE`列の`2024-01-01`とその日付の深夜UTCの`TIMESTAMP`が一致する）。
-`REAL`と`INTEGER` / `DECIMAL`の等値も、`REAL`を15桁のdecimalへ丸めたキーでハッシュ結合する。
+`REAL`と`INTEGER` / `DECIMAL`の等値も、decimalで表せる範囲の`REAL`を15桁のdecimalへ丸めたキーでハッシュ結合する。
+範囲外の`REAL`は丸めずそのままキーにする。
 丸めだけで一致した組は元の等値をresidualで再検査して除外する。
-`NaN` / `±Infinity`と整数・DECIMALの比較は従来どおり`TypeError`。
+`NaN` / `±Infinity`と整数・DECIMALの比較は従来どおり`TypeError`（ただし浮動小数キーを持つ行が実際に符号化される場合だけ）。
 
 等値キー以外のON句（residual）は、結合キーが一致した候補ペアにだけ評価する。
 そのため静的には型が決まらない比較（演算結果どうしなど）の型エラーは、
@@ -715,19 +737,24 @@ SELECT * FROM t WHERE a IN (1, 3);     -- 索引があれば IndexInLookup
 ONの等値は列参照どうしに限らず、片側または両側がそのテーブルの列だけを参照する式（数値演算・CASTなど）でも、
 型が静的に分かって比較可能ならハッシュ結合のキーにする
 （例: `c.v = b.v + 1000`）。
+ただし両側とも列を参照している必要があり、定数だけの側はキーにできない。
 式キーでは元のON全体を候補ごとに再評価し、正規化の丸めだけで一致した組を除く。
-式キーの型推論は列・リテラル・CAST・数値演算に限り、
+式キーの型推論は列・リテラル・CAST・数値演算に限り（深さ32まで）、
 関数呼び出しなど型が決まらない式は従来どおり入れ子ループで評価する。
 
 `NULL`は`=`で一致しない。
 `LEFT JOIN`では一致しない左行へ`NULL`を補う。
 
 ハッシュ結合は`INNER JOIN`では推定行数の小さい側をbuildする
-（`EXPLAIN`では`HashJoin(left)`と表示）。
+（左をbuildするときは`EXPLAIN`で`HashJoin(left)`と表示し、スピル見積りは付けない）。
+右をbuildするときだけ、作業メモリを超える見込みなら`HashJoin(spill=…KB)`と表示する。
+同点の場合は右をbuildする。
 `LEFT JOIN`は常に右をbuildする。
 
 結合順はSelinger DP（左深）で決める。
-コストはbuild行数 + probe行数 + 新しい行数 + build行数×0.1 + スピルペナルティ。
+ハッシュ結合のコストはbuild行数 + probe行数 + 新しい行数 + build行数×0.1 + スピルペナルティ
+（スピル1行あたり2 + パーティション1つあたり8）+ ブロック読み換算（0.5行訪問/ブロック）。
+マージ結合・INL・入れ子ループのコスト式はそれぞれ異なる（INLのprobe重みは一意索引0.5・非一意0.8など）。
 同点なら`FROM`で先に書かれたテーブルを優先し、同じ出力順の状態は最大16個残す。
 DPが使えない場合は貪欲法に落とす。
 12表を超える結合も貪欲法になり、`EXPLAIN`の末尾に`Join order: 13 tables, greedy fallback (DP limit 12)`と注記する。
@@ -735,6 +762,7 @@ DPが使えない場合は貪欲法に落とす。
 `LEFT JOIN`を境界にINNER区間だけを並べ替える。
 ただし`LEFT JOIN`より後ろに書いたINNERでも、ONの参照がそれより前の表だけで閉じているものは
 `LEFT JOIN`の前へ繰り上げる（結果は変わらない）。
+繰り上げの判定にはONの列参照がすべて修飾付きである必要があり、裸の列名や相関サブクエリを含むONは繰り上げない。
 先頭の`INNER JOIN`区間では、後ろに`LEFT JOIN`があっても`FROM`の先頭テーブルをDPで選ぶ
 （`LEFT JOIN`の左側は固定する）。
 このときON述語は参照先が揃った結合へ昇格して評価する。
@@ -787,10 +815,12 @@ LEFT JOIN depts d ON p.dept_id = d.id;
   等値前置に続く範囲列から始まる`ORDER BY`も対象
   （`WHERE a = 1 AND b BETWEEN 2 AND 5 ORDER BY b DESC`）。
   範囲（`a > 1`など）だけでは先頭が固定されないため対象外。
+  ただし索引の範囲走査で上限が無い場合（`WHERE a = 1 AND b > 2 ORDER BY b`など）は先頭固定とみなされず`Sort`が残る。
 - `DISTINCT` + `ORDER BY` + `LIMIT`も、射影が単純な列参照なら索引順のストリーミング重複除去で`Sort`を省く。
   `DISTINCT`だけ（`ORDER BY` / `LIMIT`なし）の場合は索引の全走査へは置き換えない。
+  ただし`ORDER BY`が射影列順に一致する場合や、参照列が被覆されて`WHERE`が絞らない場合は、`LIMIT`が無くても置き換える。
 - `MAX(主キー先頭列)`と`MAX(索引先頭列)`は逆順端点の先頭1行で求める。
-  `REAL`は`NaN`の順序があるため対象外。
+  対象は`INTEGER` / `DECIMAL` / `TEXT` / `DATE` / `TIMESTAMP`列だけであり、`REAL`（`NaN`の順序）・`BOOLEAN`・`BLOB`・`UUID`は対象外。
 - 同値行の順序は保証しない。
 - 列参照、式、序数（1始まり）を指定できる。
   序数として扱うのは1以上の整数リテラルだけ（`ORDER BY 2`）。
@@ -821,18 +851,23 @@ SELECT * FROM people ORDER BY age LIMIT 10; -- ix_people_age を先頭から10�
 ```
 
 `LIMIT`付きの`Sort`はtop-Nとして先頭n行だけを保持する。
-`LIMIT`が64を超える場合は通常の外部ソートを使う。
+`OFFSET + LIMIT`が64を超える場合は通常の外部ソートを使う。
+top-Nが効くのは`Sort`の直上（射影越しを含む）に`Limit`がある場合だけであり、`DISTINCT`や集約が間にあると効かない。
 別の索引で絞っている場合も、`ORDER BY`の列に索引があれば、LIMIT件に届くまでに
 読むと見積れる行数が元の索引引きより少ないときに限り索引順の走査へ差し替える
 （例: `w = 5`（2%）の400行をソートするより、`v`の索引順に読んで`w = 5`で絞る方が少ない）。
 昇順・降順とも同じ規則で、降順は既存の索引引きを境界付きの逆順走査へ変換する。
+この差し替えには`ANALYZE`の統計とリテラルの`LIMIT` / `OFFSET`が必要であり、統計が無いテーブルでは行わない。
 `LIMIT`が無い場合も、参照列（SELECT・WHERE・ORDER BY）が索引列 + 主キーで被覆され、
 かつWHEREが全体の1/4未満には絞らないときは、索引順に読んで`Sort`を省く
 （被覆されない列や選択的な索引引きがあるときは`Sort`を残す）。
+統計が無い場合は`WHERE`の選択性を0.1と見積もるため、通常は差し替えない。
 
 `GROUP BY`の列が`ORDER BY`の先頭（昇順）と一致し、`LIMIT`がある場合は、
 `GROUP BY`の列を先頭とする主キー/索引の全走査を選び、
 索引順のストリーミング集約で先頭のグループだけを計算する（`Sort`は省く）。
+`LIMIT`が無くても、被覆などの条件を満たせば同じ差し替えが起きる。
+実行時も、走査順が`GROUP BY`列の集合と一致すれば`ORDER BY` / `LIMIT`の有無にかかわらずストリーミング集約を使う。
 
 ```sql
 CREATE INDEX ix_g_v ON g (v);
@@ -847,6 +882,8 @@ MINは昇順走査の先頭1行、MAXは上限を引き継いだ降順走査の�
 `MIN(列), MAX(列)`のようにMIN/MAXだけを同時に集約する場合は、
 列（と方向）ごとの端点走査を`UnionAll`で1行ずつまとめ、その上で集約する
 （`WHERE`の範囲は端点走査の境界として引き継ぐ。`COUNT(*)`など他の集約が混ざると対象外）。
+このまとめ方は元の走査が`SeqScan`の場合だけであり、既に範囲走査が選ばれている場合は対象外。
+単一の端点最適化も`DISTINCT`付きの集約には使わない。
 `REAL`列は索引キーの順序と比較順が一致しない場合があるためどちらも対象外。
 
 ### 7.7 LIMITとOFFSET
@@ -857,7 +894,8 @@ MINは昇順走査の先頭1行、MAXは上限を引き継いだ降順走査の�
 - 負数、列参照、範囲外の値はエラー。
 - `OFFSET`単独、`LIMIT`単独を指定できる。
   `OFFSET`を先に、次に`LIMIT`を適用する。
-- `LIMIT 0`はスキャンを実行せず0行を返す。
+- `LIMIT 0`は、ヒントが走査まで届く形（`Limit` / 射影越しの単純な走査）ではスキャンを実行せず0行を返す。
+  `Filter` / 結合 / 集約 / `Sort` / `DISTINCT`が間にある場合はヒントが落ちて走査は実行される（結果は0行）。
 
 ```sql
 SELECT id FROM people ORDER BY id LIMIT 2;
@@ -865,8 +903,9 @@ SELECT id FROM people ORDER BY id LIMIT 2 OFFSET 1;
 ```
 
 単純な全走査では`OFFSET + LIMIT`をストレージへ渡せる。
-`WHERE` / `GROUP BY` / `DISTINCT` / 結合、または`ORDER BY`がソートを必要とする場合はヒントを使わない
+`GROUP BY` / `DISTINCT` / 結合、または`ORDER BY`がソートを必要とする場合はヒントを使わない
 （主キー/索引の走査順でソートを省略した場合は渡る）。
+`WHERE`が走査に完全に吸収されて`Filter`ノードが無い場合（`PkPrefixScan`など）はヒントが渡るが、実際の`Filter`ノードがある場合は落ちる。
 `ORDER BY ... LIMIT`では、先頭から読める索引/主キー走査を選び、
 `OFFSET + LIMIT`件だけを読む。
 
@@ -901,20 +940,25 @@ SELECT id FROM t WHERE EXISTS (
   内側キーの集合を1回だけ構築して評価する。
   `EXISTS`は集合の結果が`UNKNOWN`のとき`FALSE`として扱い、
   `NOT EXISTS`はその否定（`TRUE`）になる。
-- 深さ1の相関サブクエリは、外側行をキーに結果を最大1024件メモ化する。
+- 深さ1の相関`EXISTS`は、外側行をキーに結果を最大1024件メモ化する。
+  スカラー・`IN`の相関サブクエリは行ごとにキャッシュを作り直すため、行をまたいだメモ化は効かない。
   深さ2以上（外側の外側を参照する）は外側行だけでは結果が決まらないためメモ化しない。
 - `EXISTS` / `NOT EXISTS`は、`GROUP BY`・`HAVING`・`LIMIT`/`OFFSET`・集合演算を持たず、
   内側の木が相関参照を含まない（入れ子の相関が残らない）場合に限り、
   セミ結合 / アンチ結合（右は派生テーブル）として実行する。
   `EXPLAIN`では`SemiJoin(HashJoin, on=...)` / `AntiJoin(...)`として表示される。
+  書き換えの対象は深さ1の相関だけで、内側の木に派生テーブルや集合演算ノードを含む場合も対象外になる。
+  内側の`ORDER BY`は、ソートキーが内側の列で解決できる場合に限り剥がして無視する。
 - 単一の集約呼び出しを投影するスカラー相関サブクエリは、`Aggregate` + `LeftJoin`として実行する
   （`EXPLAIN`では`Join(LEFT, ...)` と `Aggregate` が出る）。
   一致するグループが無いとき、`COUNT`は`0`、`SUM`/`AVG`/`MIN`/`MAX`は`NULL`になる。
+  書き換えには相関等値がちょうど1つで、残りの述語と集約引数が内側だけで閉じる必要がある。
 - 正の相関`IN`はセミ結合として実行する。
   キーの等値は`DISTINCT`と同じ正規化（`INTEGER 1`と`DECIMAL 1.0`は一致）で、
   型が違ってもハッシュ結合になる。
   外側の推定行数が32行以下で内側の相関キーに索引があれば、索引で1行ずつ引く
   （`EXPLAIN`では`SemiJoin(IndexNestedLoop(ix_...), ...)`）。
+  ただし索引引きには型が一致するキーが必要であり、型が違う比較可能なキーはハッシュ結合のままになる。
 - 相関`NOT IN`はNULL-awareなアンチ結合として実行する。`ON`は
   `内側WHERE AND (左辺IS NULL OR内側列IS NULL OR左辺 = 内側列)`で、
   アンチ結合が「一致が1つも無い」行を残す性質で三値論理を再現する。
@@ -926,9 +970,9 @@ SELECT id FROM t WHERE EXISTS (
   - NULLを含まず一致しない: `TRUE`（残る）
   - 一致する: `FALSE`（落ちる）
 
-  相関が非等値でも、NULL-aware部分の左辺と内側列の等値が比較可能な式なら、
-  専用のハッシュ型アンチ結合で候補を絞る
-  （NULLキーと相関は候補ごとに評価する）。
+  相関が非等値でも、内側`WHERE`自体に比較可能な等値の連言があればハッシュ型アンチ結合で候補を絞る
+  （NULL-aware部分の左辺と内側列の等値はキーとして取り出さないため、それだけではハッシュ化しない）。
+  NULLキーと相関は候補ごとに評価する。
 
 - `WHERE`をセミ/アンチ結合へ潰せない位置（`SELECT`項目、`OR`配下、`CASE`の条件）の
   相関`EXISTS` / `IN`は、マーク結合として実行する。
@@ -1003,17 +1047,21 @@ plan
 `PkLookup`が吸収した等値述語は`Filter`に残らない。
 
 カタログに1つでも`ANALYZE`の統計があれば、各ノードの行末に推定行数`rows=`を付ける（未解析テーブルも対象）。
-結合ノードには等値結合の選択性`sel=`も付くが、両側に列統計がある場合だけ。
+結合ノードには等値結合の選択性`sel=`も付く。
+`sel=`は片側だけに列統計がある場合も出て、統計が欠けた等値は既定の0.1で穴埋めする。
+セミ/アンチ/マーク結合には`sel=`を付けない。
 統計が全く無いときは`rows=` / `sel=` / `cost=` / `io=`を表示しない。
 
-`cost=`はそのノード以下の推定行訪問数（子の出力行数と自身の出力行数の和。結合のbuild/probeやスピルは加味しない）。
+`cost=`はそのノード以下の推定行訪問数
+（子ノードの`cost=`の和と自身の推定行数の和。結合のbuild/probeやスピルは加味しない）。
 `Scan`でも子を持たないため、`cost=`はその走査の推定行数になる。
 `io=`はそのノード以下の推定ブロック読み数（SSTableの1ブロック128エントリ）。
 `Scan`は推定行数をブロック数へ換算し、`Join`は子の合計にアルゴリズムごとの繰り返しを加える
-（入れ子ループは左行数×右のブロック読み、INLは左行数回の点検索、ハッシュはスピルの書き出し・読み直し）。
-`io=`と同じブロック数は0.5行訪問/ブロックで結合順のコスト（`cost=`）にも反映する。
-`Limit`は子を`OFFSET + LIMIT`行までしか読まないものとして、子のコストをその行数で頭打ちにする。
-下のノードほど小さく、上へ行くほど大きくなる。
+（入れ子ループは`(左行数-1)×右のブロック読み`、INLは左行数回の点検索、ハッシュはスピルの書き出し・読み直し）。
+マージ結合とセミ/アンチ/マーク結合は繰り返しを加えない（子の合計だけ）。
+ブロック読みを0.5行訪問/ブロックで換算するのは結合順のDP内部コストであり、`EXPLAIN`の`cost=`には反映しない。
+`Limit`は子を`OFFSET + LIMIT`行までしか読まないものとして、子のコストをその行数で頭打ちにするため、
+親の`cost=`が子より小さくなることがある。
 
 ```text
   Join(INNER, HashJoin, right=u, on=(t.k = u.k)) rows=3 sel=0.3333 cost=9 io=1
@@ -1029,9 +1077,9 @@ plan
 
 12表を超える結合でSelinger DPを使えず貪欲法に落ちたときは、同じ位置に`Join order:`の注記を出す。
 
-ハッシュ結合のbuild側が推定で作業メモリを超えるときは`HashJoin(spill=…KB)`になる。
+右をbuildするとき、build側が推定で作業メモリを超えるときは`HashJoin(spill=…KB)`になる。
 数値は作業メモリを超えた分（退避する推定バイト数）で、結合順のコストと同じ式で出す。
-小さい側（左）をbuildするときは`HashJoin(left)`。
+左をbuildするときは常に`HashJoin(left)`であり、スピル見積りは付けない。
 
 `EXPLAIN ANALYZE`はクエリを実行し、走査と結合に実際の出力行数を`actual=`で添える。
 同じノードに`elapsed=`（ノードの実行時間）も添える。
@@ -1048,33 +1096,36 @@ plan
   Execution: rows=2 elapsed=0.412ms
 ```
 
-- 実測行数と実測時間は`Scan`と`Join`だけに付く（他のノードは推定`rows=`のみ）。
+- 実測行数と実測時間は`Scan`と`Join`（セミ/アンチ/マーク結合を含む）に付く。
+  `Aggregate`にも実測行数と時間が付く（他のノードは推定`rows=`のみ）。
 - `IndexNestedLoop`は右部分木を実行しないため、右の`Scan`に`actual=`は付かない。
 - `LIMIT`などで途中終了した場合は、実際に取り出された行数になる。
 - 書き換えで作ったノードには`[EXISTS->SEMI]` / `[IN->SEMI]` / `[NOT-IN->ANTI]` /
   `[NOT-EXISTS->ANTI]` / `[SCALAR->LEFT]` / `[EXISTS/IN->MARK]`を付ける（`EXPLAIN`でも同じ）。
+  相関`EXISTS`を取り出して値集合へ置き換えた`Filter`には`[EXISTS->IN-SET]`を付ける。
 - 結果はmaterializeするが返さず、件数だけを`Execution`行に出す。
   `SessionOptions`の結果上限は通常の`SELECT`と同じように効く。
 
 主なノードは次のとおり。
 
-| ノード      | 内容                                                                                                                                                                                               |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Scan`      | `SeqScan`、`PkLookup`、`PkPrefixScan`、`PkPrefixRangeScan`、`PkPrefixInLookup`、`PkInLookup`、`IndexLookup`、`IndexInLookup`、`RangeScan`、`RangeScanDesc`、`IndexRangeScan`、`IndexRangeScanDesc` |
-| `Filter`    | 検査条件                                                                                                                                                                                           |
-| `Project`   | 射影                                                                                                                                                                                               |
-| `Join`      | 結合種類とアルゴリズム                                                                                                                                                                             |
-| `Aggregate` | グループと集約                                                                                                                                                                                     |
-| `Having`    | 集約後の述語                                                                                                                                                                                       |
-| `Distinct`  | 重複除去                                                                                                                                                                                           |
-| `Sort`      | 並び替え                                                                                                                                                                                           |
-| `Limit`     | 件数制限                                                                                                                                                                                           |
-| `Values`    | `FROM`なしの入力                                                                                                                                                                                   |
-| `Derived`   | 派生テーブル                                                                                                                                                                                       |
-| `UnionAll`  | UNION ALL                                                                                                                                                                                          |
-| `Union`     | UNION                                                                                                                                                                                              |
-| `Intersect` | INTERSECT                                                                                                                                                                                          |
-| `Except`    | EXCEPT                                                                                                                                                                                             |
+| ノード                               | 内容                                                                                                                                                                                                                                                                          |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Scan`                               | `SeqScan`、`PkLookup`、`PkPrefixScan`、`PkPrefixRangeScan`、`PkPrefixInLookup`、`PkInLookup`、`IndexLookup`、`IndexInLookup`、`RangeScan`、`RangeScanDesc`、`IndexRangeScan`、`IndexRangeScanDesc`。主キーfetchが必要な索引走査には` + Fetch`を付ける（降順走査には付けない） |
+| `Filter`                             | 検査条件                                                                                                                                                                                                                                                                      |
+| `Project`                            | 射影                                                                                                                                                                                                                                                                          |
+| `Join`                               | 結合種類とアルゴリズム                                                                                                                                                                                                                                                        |
+| `SemiJoin` / `AntiJoin` / `MarkJoin` | 相関サブクエリの書き換えで作る結合                                                                                                                                                                                                                                            |
+| `Aggregate`                          | グループと集約                                                                                                                                                                                                                                                                |
+| `Having`                             | 集約後の述語                                                                                                                                                                                                                                                                  |
+| `Distinct`                           | 重複除去                                                                                                                                                                                                                                                                      |
+| `Sort`                               | 並び替え                                                                                                                                                                                                                                                                      |
+| `Limit`                              | 件数制限                                                                                                                                                                                                                                                                      |
+| `Values`                             | `FROM`なしの入力                                                                                                                                                                                                                                                              |
+| `Derived`                            | 派生テーブル                                                                                                                                                                                                                                                                  |
+| `UnionAll`                           | UNION ALL                                                                                                                                                                                                                                                                     |
+| `Union`                              | UNION                                                                                                                                                                                                                                                                         |
+| `Intersect`                          | INTERSECT                                                                                                                                                                                                                                                                     |
+| `Except`                             | EXCEPT                                                                                                                                                                                                                                                                        |
 
 ### 7.11集合演算（UNION / INTERSECT / EXCEPT）
 
@@ -1119,6 +1170,7 @@ SELECT id FROM a UNION SELECT id FROM b INTERSECT SELECT id FROM c;
 作業メモリを超えた整列は一時ファイルへ退避する。
 `EXPLAIN`の行数見積りは、各枝の出力列NDV（異なり行数の上限）で重複除去を見積もる
 （`UNION`は上限の合計、`INTERSECT`は最小、`EXCEPT`は左の異なり行数から右を引く）。
+ただし`UNION`は枝の行数合計との小さい方を取り、異なり上限を持たない枝（結合・集約・集合演算の枝や統計なし）は上限なしとして行数のまま扱う。
 
 ### 7.12 DISTINCT
 
@@ -1128,6 +1180,8 @@ SELECT id FROM a UNION SELECT id FROM b INTERSECT SELECT id FROM c;
 `COUNT(DISTINCT)` / `GROUP BY` / ハッシュ結合のキーも同じ等値を使う。
 単一テーブルで`DISTINCT`の射影が主キーまたは索引の先頭列に一致する場合、
 その順で走査して隣接する重複だけを捨てる（ハッシュ集合と退避を使わない）。
+実行時の判定は列の集合一致であり、射影の列順が走査順と違ってもよい（`SELECT DISTINCT b, a`でも索引`(a, b)`順で読める）。
+計画時の走査差し替えは列順の一致を要求し、降順走査ではストリーミング重複除去を使わない。
 複合索引が非UNIQUEなら主キー列をtie-breakerとして順序に含める。
 
 ```sql
@@ -1206,6 +1260,7 @@ INSERT INTO people VALUES (1, 'alice', 30) ON CONFLICT DO NOTHING;
 - 対象列を省略すると、主キーとすべての`UNIQUE`制約の衝突を扱う。
 - 対象列は主キーまたは`UNIQUE`制約の列と一致する必要がある
   （一致しなければ`ConstraintViolation`）。
+  複合主キーは`PRIMARY KEY (...)`の宣言順ではなく列定義順で指定する。
 - 衝突元が対象と一致しない場合は通常の制約違反になる（`PRIMARY KEY` / `UNIQUE`）。
 - `DO NOTHING`は衝突する行をスキップし、`RowsAffected`に数えない。
 - `DO UPDATE`は衝突した既存行を代入式で更新する。
@@ -1323,6 +1378,8 @@ CREATE TABLE people (
 `CAST('NaN' AS REAL)`のような式なら保存できる。
 `DEFAULT`は`CREATE TABLE` / `ALTER TABLE ... ADD COLUMN`の時点で一度評価し、
 評価エラー・列型へ変換できない値・`NOT NULL`列の`NULL`を拒否する。
+ただし`DECIMAL(p, s)`の精度・位取りはDDL時には検査せず、挿入時に検査する
+（`ADD COLUMN`は既存行へ範囲外の値を書き込むことがある）。
 実際の値は挿入時に再評価する。
 `NOT NULL`列（主キーを含む）の既定値が`NULL`になる場合は拒否する。
 
@@ -1336,7 +1393,8 @@ CREATE TABLE people (
 
 `CHECK (expr)`は列制約・テーブル制約のどちらにも書ける。
 `CONSTRAINT name CHECK (expr)`の名前付き制約は`CHECK`だけが対応する（名前は違反メッセージに使う）。
-式はサブクエリを含めず、列参照はテーブルの列に解決できる必要がある。
+式はサブクエリを含めない。
+列参照がテーブルの列に解決できるかは`CREATE TABLE`時点では検査せず、解決できない列や集約を含む式は作成できてしまう（エラーは後の`INSERT` / `UPDATE`の評価時に出る）。
 `CHECK`は`FALSE`のときだけ違反（`TRUE` / UNKNOWNは通過）。
 `INSERT`と`UPDATE`で行ごとに検査する。
 
@@ -1344,6 +1402,7 @@ CREATE TABLE people (
 `IDENTITY(seed, increment)`で初期値と増分を指定する（既定は`1, 1`）。
 値を省略した行は、その列の既存行の最大値に増分を足した値で採番する。
 増分に`0`は指定できない。
+初期値と増分は整数リテラルで書く必要があり、負数は`SyntaxError`になる。
 
 ```sql
 CREATE TABLE t (
@@ -1422,6 +1481,7 @@ ALTER TABLE table ALTER [COLUMN] column_name DROP NOT NULL;
 
 - 列名を変更し、主キー、索引、外部キーの定義へ反映する。
 - 統計の列名も追随する（行の形は変わらないため統計を捨てない）。
+  ただし永続化されるのは列名変更後の定義だけで、統計自体は書き戻されないため、再オープンすると統計は失われる。
 - 新しい名前が既存列と重複する場合はエラー。
 
 #### RENAME TO
@@ -1430,7 +1490,7 @@ ALTER TABLE table ALTER [COLUMN] column_name DROP NOT NULL;
 - 暗黙の`UNIQUE`索引は新しいテーブル名の連番へ改名する。
 - 外部キーの参照先と統計のキーが新しい名前に追随する。
 - 旧名は自由に再作成できる（物理keyspaceは衝突しない）。
-- 既存のテーブル名・索引名との重複はエラー。
+- 既存のテーブル名との重複はエラー（索引名とは別名前空間であり、索引名と重なってもよい）。
 
 #### ALTER COLUMN
 
@@ -1438,6 +1498,7 @@ ALTER TABLE table ALTER [COLUMN] column_name DROP NOT NULL;
 
 - `SET DEFAULT`は既定値を設定する。
   保存形・評価・型変換・`NOT NULL`を`CREATE TABLE`と同じ規則で検査する。
+  ただし`IDENTITY`列との併用は検査されず、採番では`IDENTITY`が優先されて`DEFAULT`は使われない。
 - `DROP DEFAULT`は既定値を外す（以後の省略値は`NULL`）。
 - `SET NOT NULL`は既存行に`NULL`が無いことを1列だけの走査で確かめる。
   `DEFAULT`が`NULL`になる列は拒否する。
@@ -1446,7 +1507,8 @@ ALTER TABLE table ALTER [COLUMN] column_name DROP NOT NULL;
 ALTER TABLEの行変更は1 transactionで行い、失敗時はカタログと行を巻き戻す。
 `ANALYZE`の統計から見積もった行数と行幅が1 transactionの上限（256MiB）以上なら、
 走査を始めずに`CapacityError`を返す。
-RENAME COLUMNとRENAME TOは行を書き換えないためこの判定の対象外。
+RENAME COLUMN / RENAME TOと、`SET` / `DROP DEFAULT`・`SET` / `DROP NOT NULL`は行を書き換えないためこの判定の対象外（`SET NOT NULL`の1列走査も事前判定しない）。
+判定の対象は`ADD COLUMN` / `DROP COLUMN`だけであり、統計がある場合に限る。
 明示transaction中はDDLを実行できない。
 列型の変更は未対応。
 
@@ -1458,7 +1520,7 @@ ALTER INDEX index_name RENAME TO new_index_name;
 
 索引の論理名だけを変更する。索引エントリは物理keyspaceごとそのまま使う。
 暗黙の`UNIQUE`索引は名前を変更できない。
-既存の索引名との重複はエラー。
+既存の索引名との重複はエラー（テーブル名とは別名前空間であり、テーブル名と重なってもよい）。
 
 ### 10.5 ANALYZE
 
@@ -1508,19 +1570,23 @@ ANALYZE [TABLE] [table_name] [SAMPLE n];
   結合順のコスト（スピル判定）はこの値を使う。
 - 進捗は`SessionOptions.OnAnalyzeProgress`、キャンセルは`SessionOptions.Cancel`（または`ANALYZE`を実行する呼び出しのトークン）で扱う。
   中断すると`Cancelled`を返し、統計は更新しない。
-  コールバックはテーブルごとに開始（0行）と終了（全行）で呼ばれ、8192行ごとにも中間通知する
-  （0行は2回呼ばれる）。
+  コールバックはテーブルごとに開始（0行）と終了（全行）で呼ばれ、8192行ごとにも中間通知する。
+  開始の0行は2回呼ばれ、空テーブルでは終了の0行も含めて3回呼ばれる。
+  行数が8192の倍数のときは、最終行数が走査中と終了時で2回呼ばれる。
 - 列統計（NDV・min/max・ヒストグラム・MCV）は原則として`ANALYZE`でしか作らない。
   DMLのCOMMIT時に次の範囲で増分更新する（`ROLLBACK`した分は数えない）。
   - 数値列のmin/maxは、コミットする行の値で外側へ広げる（`INSERT` / `UPDATE`どちらでも）。
     ヒストグラムの外側の境界も同じ値まで広げる（内側の等頻度境界はそのまま）。
   - 行数が増える`INSERT`だけは、`NULL`数と既存MCVの件数も加算する（新しい値はMCVに追加しない）。
+    ただし`ON CONFLICT DO UPDATE`の行も影響行数1として`RowCount`に加算されるため、衝突更新のたびに統計の行数が1ずつ増えてしまう。
+    また「行数が増える`INSERT`だけ」の判定はtransaction単位であり、同じtransactionに`UPDATE`が混ざると、その`INSERT`分の`NULL`数・MCV加算も行われない。
   - NDVは完全な値集合を持たないため更新しない（`ANALYZE`まで古いまま）。
     確定したINSERT/DELETEは`RowCount`を増減し、`Changes`に変更行数を積む。
     `EXPLAIN`は推定が古いテーブルを`Stats stale: t(+12)`のように示す。
     `ANALYZE`でそのテーブルの行数は0に戻る（収集開始後にcommitされた分だけは残る）。
-- `SessionOptions.AutoAnalyzeMinChanges`（既定1000、0で無効）を超える変更があり、
+- `SessionOptions.AutoAnalyzeMinChanges`（既定1000、0で無効）以上の変更があり、
   かつ行数の20%以上が変わったテーブルは、DML/COMMITの後に1テーブルだけ自動で`ANALYZE`する
+  （統計上の行数が0のテーブルは20%条件を満たしたものとして扱う）。
   （ライブラリAPIの`Session.Commit()`も同じ）。
   自動解析は`SAMPLE 10000`で行い、失敗（`OnAnalyzeProgress`の例外を含む）しても文の結果は変えない。
   自動解析の走査も全件を読むため、大きな表ではその文の応答時間が伸びる。
@@ -1532,6 +1598,7 @@ ANALYZE [TABLE] [table_name] [SAMPLE n];
   （古い列名の統計で最適化を誤らせない）。
 - `ALTER TABLE`の`ADD COLUMN` / `DROP COLUMN`は行の形が変わるため、対象テーブルの統計を削除する。
   `RENAME COLUMN`と`ALTER COLUMN`は行を書き換えないため統計を保持する（`RENAME`は列名を追随）。
+  ただし`RENAME COLUMN`の統計は永続化されず、再オープンすると失われる（§10.4）。
   明示transaction中は実行できない（DDLと同じ扱い）。
 
 統計が無いテーブルは、走査方法から得る粗い定数で見積もる。
@@ -1556,6 +1623,7 @@ CREATE TABLE order_lines (
 参照先は親テーブルの主キーだけ。
 親の列を省略すると主キー全列を参照する。
 列を指定する場合は主キーと同じ列数・列順で、子と親の列の型も一致させる（不一致は`TypeError`）。
+型の一致は型名だけで判定し、`DECIMAL`の型引数（精度・位取り）は比較しない（`DECIMAL(10, 2)`と`DECIMAL(5, 1)`でも一致する）。
 
 子の検査は即時に行う。
 
@@ -1623,9 +1691,11 @@ SHOW STATUS;
   列制約（`NOT NULL` / `PRIMARY KEY` / `UNIQUE` / `DEFAULT` / `REFERENCES` / `IDENTITY`）と
   テーブル制約（複合主キー・テーブル`UNIQUE`・`FOREIGN KEY`・`CHECK`）を含む。
   外部キーには`ON DELETE` / `ON UPDATE`の参照アクション（既定以外）も含む。
+  同じ列に列レベル`REFERENCES`とテーブルレベル`FOREIGN KEY`が両方ある場合は列レベルだけを出力し、テーブルレベルの参照アクションは落ちる。
   型引数（`DECIMAL(10, 2)`など）も含む。
   `IDENTITY`は初期値と増分が既定の`(1, 1)`なら`IDENTITY`、それ以外なら`IDENTITY(seed, increment)`と出力する。
-  出力したDDLは再実行でき、型引数とIDENTITYの指定もそのまま再現される。
+  出力したDDLは再実行でき、型引数とIDENTITYの指定もそのまま再現される
+  （列レベル`REFERENCES`とテーブルレベル`FOREIGN KEY`の併用、`IDENTITY`列への`SET DEFAULT`を除く）。
   ユーザが作った索引は含まない（`SHOW INDEXES`を使う）。
 
 ### 10.8運用文（CHECKPOINT / VACUUM）
@@ -1644,7 +1714,7 @@ VACUUM;
   最下位レベル（L6）に残ったファイルも自己compactionし、古い版とtombstoneを回収して削除済みの行の領域を空ける。
   保持期間を過ぎた検疫済みの孤児（`.orphans`）も削除する。
   background compactionと入力を予約で共有するため、workerの完了を待って続きを行う
-  （最大5秒待って打ち切る。workerが処理中の間は部分的に寄せた状態で返る）。
+  （競合時は1ミリ秒間隔で最大5000回待つが、この回数はinstallが成功するたびにリセットされるため、待ち時間の合計に上限はない。workerが処理中の間は部分的に寄せた状態で返る）。
   強制compactionのinstallに失敗した場合はエラーを返す
   （並行installとの競合によるスキップは再試行する）。
   VACUUMは実行中`WriteGate`を保持し、他の接続の書き込みをブロックする。
@@ -1776,7 +1846,9 @@ let result =
 
 破棄する場合は`Rollback()`を呼ぶ。
 
-- `Close()`後の操作は`InternalError`。
+- `Close()`後の`Execute` / `Begin` / `Commit` / `Rollback` / `TableNames` / `TryOpenReader` / `Flush` / `BackupTo` / `Verify` / `RecoverDurability`は`InternalError`になる。
+  `Diagnostics()` / `StorageDiagnostics()` / `DiagnosticsSnapshot()` / `InTransaction` / `LastFlushError` / `LastCompactionError`は閉じた後も読める（最後に確定した状態を返す）。
+  二重の`Close()`は成功する。
 - 読み取り専用transactionの`Commit()` / `Rollback()`もDBを閉じた後はエラーになる
   （接続ローカルは閉じる）。
 - `Close()`は進行中のtransactionをrollbackする。
@@ -1805,8 +1877,9 @@ let result =
   リストア先は存在してはならない。一時ディレクトリへコピーしてからDBを開き、
   全SSTableの全データブロックを検証してからrenameする。
   検証に失敗した場合はリストア先を公開せず、一時ディレクトリを削除する。
-- `Close()`せずに参照を失った`Session`のtransactionは、GC後の次の書き込み時に破棄される
+- `Close()`せずに参照を失った`Session`のtransactionは、GC後に破棄される
   （二度とcommitできない。放置すると古いsnapshotがGC境界を止め続けるため）。
+  snapshot登録の解除はGC時のfinalizerで行い、`TransactionManager.Active`からの除去は次の書き込み・snapshot取得・DDL待機のいずれかの機会に行う。
 - `Session`は`IDisposable`で、`Dispose()`と`Close()`は同じ経路。
 - 複数スレッドで同じtransactionを共有しない。
 
@@ -1858,10 +1931,9 @@ Snapshot Isolationの性質:
   接続は自動コミット状態へ戻る。
   同じsnapshotでは再試行しても永久に競合し、上限は減らないため、transaction全体を最初からやり直す。
 - 競合履歴（`LastCommitted`と`RangeHistory`）は上限（既定65,536キー）で有界にする。
-  上限を超えると古い履歴を捨て、その境界（`ConflictFloor`）より古いsnapshotの
-  書き込みtransactionは`ConflictError`になる。
-  長く開いたままの書き込みtransactionは、多くのcommitを挟むとcommitできなくなるので、
-  必要なら新しいtransactionでやり直す。
+  上限を超えると今回commitのキーだけを残して履歴を全て捨て、そのcommitのSeqNoを境界（`ConflictFloor`）とする。
+  その境界より古いsnapshotの書き込みtransactionは`ConflictError`になる。
+  長く開いたままの書き込みtransactionは、多くのcommitを挟むとcommitできなくなるので、必要なら新しいtransactionでやり直す。
   読み取り専用transactionは書き込まないので影響を受けない。
 
 Snapshot Isolationは直列化可能ではない。
@@ -1870,7 +1942,7 @@ Snapshot Isolationは直列化可能ではない。
 
 ### SERIALIZABLE
 
-`SERIALIZABLE`は読み取り足跡を記録し、commit時に後続の書き込みと交差しないことを検証する
+`SERIALIZABLE`は読み取り足跡を記録し、書き込みのあるtransactionのcommit時に後続の書き込みと交差しないことを検証する
 （楽観的直列化）。
 
 - 点読み（主キーlookup）は完全キー単位、表・索引の範囲走査・prefix走査・降順走査は
@@ -1880,7 +1952,7 @@ Snapshot Isolationは直列化可能ではない。
 - 自分のsnapshotより後に読み取り足跡のキー・範囲へ書き込みがcommitされていれば`ConflictError`
   （メッセージは「直列化の競合」）。
 - write skewとphantomを防ぐ。
-  読み取り専用transactionはcommitしないので検証しない。
+  書き込みが無いtransaction（`BEGIN READ ONLY`を含む）はcommit時に検証しない。
 - 範囲外への無関係な並行書き込みとは競合しない。
   範囲の競合判定は`RangeHistory`（`LastCommitted`をkeyspaceで分けた順序付き副索引・永続Treap）を
   読み取り足跡のkeyspaceについて境界付きで走査する
@@ -1955,7 +2027,7 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 字句・構文解析エラーには行・列の位置を付ける。
 
 ```text
-エラー: JOIN には FROM が必要です (位置 1行 10列)
+エラー: JOINにはFROMが必要です (位置 1行 10列)
 ```
 
 主なエラー例を示す。
@@ -1970,17 +2042,17 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 | 0除算                              | `0での除算は定義されていません`                                                                         |
 | BOOLEANとINTEGERの比較             | `型 'BOOLEAN' と 'INTEGER' は比較できません`                                                            |
 | スカラーサブクエリが複数行         | `スカラーサブクエリが2行以上を返しました`                                                               |
-| 列数の違う集合演算                 | `UNION ALLの列数が一致しません`（種類名が入る）                                                         |
+| 列数の違う集合演算                 | `UNION ALLの列数が一致しません（1番目: 2列、2番目: 1列）`（種類名と列数が入る）                         |
 | テーブル別名付きDML                | `INSERT / UPDATE / DELETEの対象テーブルに別名は使えません（別名を外してください）`                      |
 | 逆向きの`IF`句                     | `CREATE TABLEではIF NOT EXISTSを使ってください` / `DROP TABLEではIF EXISTSを使ってください`             |
 | 数値直後の識別子                   | `numeric literal is followed by an identifier: 0x`                                                      |
-| COUNT以外の集約の`*`               | `MINに * は使えません（* を使えるのはCOUNT(*) だけです）`                                               |
+| COUNT以外の集約の`*`               | `MINに '*' は使えません（'*' を使えるのはCOUNT(*)だけです）`                                            |
 | SAMPLEに整数以外                   | `SAMPLEには正の整数が必要です`                                                                          |
 | REALの結果が無限大                 | `数値演算の結果が表現可能な範囲を超えました` / `SUMの結果がREALの範囲を超えました`                      |
 | LATERAL                            | `LATERALは未対応です（LATERAL JOINは使えません。別名にする場合はASを付けてください）`                   |
 | CROSS JOINのON                     | `CROSS JOINにONは書けません（条件を付けるならINNER JOIN ... ONを使ってください）`                       |
 | カンマ結合                         | `カンマ結合は未対応です（JOIN ... ONまたはCROSS JOINを使ってください）`                                 |
-| 単純CASE                           | `単純CASE（CASE 式 WHEN ...）は未対応です（CASE WHEN 条件 THEN ... を使ってください）`                  |
+| 単純CASE                           | `単純CASE（CASE 式 WHEN ...）は未対応です（CASE WHEN 条件 THEN ...を使ってください）`                   |
 | 集約の引数が2個以上                | `SUMの引数は1個です（2個渡されました）`                                                                 |
 | 引用した`"cast"`                   | `未知のスカラー関数 'CAST' です`（引用識別子はCAST構文にならない）                                      |
 | 3部名（`a.b.c`）                   | `3部名（a.b.c）は未対応です（テーブル別名または列の別名を使ってください）`                              |
@@ -2004,7 +2076,7 @@ autocommitの文（DML / DDL）も同じ理由で「適用済みだがエラー�
 
 ### キャンセルとタイムアウト
 
-実行中のSELECT・`EXPLAIN ANALYZE`・`UPDATE` / `DELETE`の候補走査・`ANALYZE`は`CancellationToken`で中断できる。
+実行中のSELECT・`EXPLAIN ANALYZE`・`UPDATE` / `DELETE`の候補走査・`ANALYZE`・DDLは`CancellationToken`で中断できる。
 中断すると`Cancelled`を返し、部分結果は返さない。
 
 ```fsharp
@@ -2017,9 +2089,10 @@ match session.Execute("SELECT COUNT(*) FROM big_table", cts.Token) with
 
 - `Execute(sql, cancel)` / `Execute(sql, parameters, cancel)` /
   `TryOpenReader(sql, cancel)` は呼び出し単位のトークンを受け取る。
-  `SessionOptions.Cancel`のトークンより優先され、その呼び出しだけに効く。
+  キャンセル可能なトークンを渡した場合のみ`SessionOptions.Cancel`より優先され、その呼び出しだけに効く。
 - `SessionOptions.Cancel`はセッション全体の既定になる。
-  キャンセル後は同じトークンを使う限り、そのセッションの実行はすべて`Cancelled`になる。
+  キャンセル後は同じトークンを使う限り、上記の中断対象の実行は`Cancelled`になる。
+  `INSERT ... VALUES`やtransaction制御など、走査を伴わない文は中断されない。
 - 確認は走査が行を返す境界で行う。
   `UPDATE` / `DELETE`は候補を集めてから書き込むため、中断しても部分更新は残らない。
   構文解析と計画の途中では中断できない。
@@ -2047,6 +2120,7 @@ match session.Execute("SELECT COUNT(*) FROM big_table", cts.Token) with
   （`INSERT INTO t AS x` / `UPDATE t AS x` / `DELETE FROM t AS x`）
 - DMLの対象テーブルへのサブクエリ
 - `SET TRANSACTION`（分離レベルは`BEGIN`句で指定する）
+- `END TRANSACTION` / `END WORK`（`END`だけが受理される）
 - 列型の変更（`ALTER TABLE ... ALTER COLUMN ... TYPE`）
 - `TRUNCATE`
 - ユーザ定義関数、トリガー、ビュー、ストアドプロシージャ
@@ -2070,7 +2144,7 @@ match session.Execute("SELECT COUNT(*) FROM big_table", cts.Token) with
 
 ソート・DISTINCT・結合・GROUP BY・INサブクエリは作業メモリを超えると一時ファイルへ退避する。
 最終結果が上限を超えると`CapacityError`になる。
-上限の既定値と`SessionOptions`による変更方法は[`architecture.md`](architecture.md) §5.3を参照。
+上限の既定値と`SessionOptions`による変更方法は[`architecture.md`](architecture.md) §7.3を参照。
 
 ## 14. 例
 
@@ -2136,15 +2210,16 @@ DELETE FROM people WHERE id = 3;
 
 ```sql
 CREATE TABLE t (a INTEGER);
--- エラー: テーブル t に主キーがありません
+-- エラー: テーブルtに主キーがありません
 
 SELECT * FROM nosuch;
 -- エラー: テーブル 'nosuch' が存在しません
 
 CREATE TABLE u (id INTEGER PRIMARY KEY, n TEXT NOT NULL);
 INSERT INTO u VALUES (1, NULL);
--- エラー: NOT NULL 制約に違反: u.n
+-- エラー: NOT NULL制約に違反: u.n
 
+INSERT INTO u VALUES (1, 'x');
 SELECT (id) / 0 FROM u;
--- エラー: 0 での除算は定義されていません
+-- エラー: 0での除算は定義されていません
 ```

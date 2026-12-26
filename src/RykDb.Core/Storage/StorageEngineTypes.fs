@@ -175,6 +175,7 @@ type internal StorageEngineOpenOptions =
 
 [<RequireQualifiedAccess>]
 module internal StorageEngineOpenOptions =
+    /// 既定のストレージ起動オプション。
     let Default =
         {
             MemLimitBytes = None
@@ -230,7 +231,7 @@ type internal StorageEngine =
         /// 上限超過時にmemtableを凍結してbackground flushを任せるか。
         BackgroundFlush: bool
         /// 最古のactive snapshotのSeqNo。
-        /// GCは「これより新しい版」と「これ以下の最新1版」を残す（Compaction.gcGroup）。
+        /// GCは「これより新しい版」と「これ以下の最新1版」を残す（CompactionGC.gcGroup）。
         /// 0は「全版を残す」。
         ActiveSnapshot: uint64
         /// DBごとの実行時状態（書き込みGate・キャッシュ）。

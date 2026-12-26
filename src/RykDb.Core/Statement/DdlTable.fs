@@ -53,7 +53,7 @@ module internal DdlTable =
             do! Keyspace.validateName "テーブル" c.Name
             do! validateColumnDefaults schema
             let! checks = validateChecks c schema
-            let! foreignKeys = ForeignKey.resolveCreatedTable state.Catalog schema c
+            let! foreignKeys = ForeignKeyDef.resolveCreatedTable state.Catalog schema c
             return checks, foreignKeys
         }
 

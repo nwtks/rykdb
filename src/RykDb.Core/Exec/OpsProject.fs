@@ -23,6 +23,7 @@ module internal OpsProject =
         let values = Array.zeroCreate<SqlValue> exprs.Length
         projectFill resolve row values 0 exprs
 
+    /// 射影式に含まれる集約呼び出しを取り出す。
     let private aggCallsOf = List.map _.Expression >> AggExpr.aggCalls
 
     /// 射影。

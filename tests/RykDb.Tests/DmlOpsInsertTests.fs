@@ -224,8 +224,8 @@ let ``DmlOpsInsert.insert: 索引エントリの値は空になる`` () =
 
         for entry in entries do
             match SstEntry.value entry with
-            | Some values -> Assert.Empty values
-            | None -> failwith "永続化された索引エントリが tombstone です")
+            | ValueSome values -> Assert.Empty values
+            | ValueNone -> failwith "永続化された索引エントリが tombstone です")
 
 [<Fact>]
 let ``DmlOpsInsert.insert: NOT NULL制約違反は弾かれる`` () =

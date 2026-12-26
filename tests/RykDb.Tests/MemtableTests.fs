@@ -72,8 +72,8 @@ let ``Memtable: ランダム挿入でも件数は挿入回数と一致し、Appr
     match Memtable.getVisible (intKey 999) None mem3 with
     | Some stored ->
         match stored.Value with
-        | Some v -> Assert.Equal<int>(100, (asText v.[0]).Length)
-        | None -> Assert.Fail "格納された行が tombstone になった"
+        | ValueSome v -> Assert.Equal<int>(100, (asText v.[0]).Length)
+        | ValueNone -> Assert.Fail "格納された行が tombstone になった"
     | None -> Assert.Fail "挿入したキーが引けない"
 
 [<Fact>]
@@ -84,7 +84,7 @@ let ``Memtable: 挿入したキー配列を後から書き換えても木は保�
     key.[0] <- 0xFFuy
 
     match Memtable.getVisible (intKey 5) None mem with
-    | Some e -> Assert.Equal<int64>(5L, asInt (expectSome "行" e.Value).[0])
+    | Some e -> Assert.Equal<int64>(5L, asInt (expectValueSome "行" e.Value).[0])
     | None -> Assert.Fail "挿入したキーが引けなくなった（キー配列の変更で木が壊れた）"
 
 [<Fact>]
@@ -94,7 +94,7 @@ let ``Memtable: 挿入した行配列を後から書き換えても値は変わ�
     row.[0] <- SqlValue.Int 999L
 
     match Memtable.getVisible (intKey 5) None mem with
-    | Some e -> Assert.Equal<int64>(5L, asInt (expectSome "行" e.Value).[0])
+    | Some e -> Assert.Equal<int64>(5L, asInt (expectValueSome "行" e.Value).[0])
     | None -> Assert.Fail "挿入したキーが引けない"
 
     // 空へのapplyは何も変えない
@@ -117,17 +117,17 @@ let ``Memtable: applyしたエントリをgetVisibleで引ける`` () =
 
     Assert.Equal<SqlValue array>(
         [| SqlValue.Int 10L |],
-        expectSome "行" (entry (Memtable.getVisible (intKey 1) None mem)).Value
+        expectValueSome "行" (entry (Memtable.getVisible (intKey 1) None mem)).Value
     )
 
     Assert.Equal<SqlValue array>(
         [| SqlValue.Text "hello" |],
-        expectSome "行" (entry (Memtable.getVisible (intKey 2) None mem)).Value
+        expectValueSome "行" (entry (Memtable.getVisible (intKey 2) None mem)).Value
     )
 
     Assert.Equal<SqlValue array>(
         [| SqlValue.Blob [| 1uy; 2uy; 3uy |] |],
-        expectSome "行" (entry (Memtable.getVisible (intKey 3) None mem)).Value
+        expectValueSome "行" (entry (Memtable.getVisible (intKey 3) None mem)).Value
     )
 
     Assert.True((Memtable.getVisible (intKey 99) None mem).IsNone)
@@ -145,12 +145,12 @@ let ``Memtable: applyしても元のmemtableは変わらない`` () =
     // 変更していないキーの内容も変わらない
     Assert.Equal<SqlValue array>(
         [| SqlValue.Int 1L |],
-        expectSome "行" (entry (Memtable.getVisible (intKey 1) None before)).Value
+        expectValueSome "行" (entry (Memtable.getVisible (intKey 1) None before)).Value
     )
 
     Assert.Equal<SqlValue array>(
         [| SqlValue.Int 1L |],
-        expectSome "行" (entry (Memtable.getVisible (intKey 1) None after)).Value
+        expectValueSome "行" (entry (Memtable.getVisible (intKey 1) None after)).Value
     )
 
 [<Fact>]
@@ -199,7 +199,7 @@ let ``Memtable: 全キーを個別に引ける（探索方向の誤りを検出�
 
     for i in 0 .. n - 1 do
         let e = entry (Memtable.getVisible (intKey i) None mem)
-        Assert.Equal<int64>(int64 (i * 3), (expectSome "行" e.Value).[0] |> asInt)
+        Assert.Equal<int64>(int64 (i * 3), (expectValueSome "行" e.Value).[0] |> asInt)
 
     // 範囲外のキーはNone（境界の直前・直後）
     Assert.True((Memtable.getVisible (intKey -1) None mem).IsNone)

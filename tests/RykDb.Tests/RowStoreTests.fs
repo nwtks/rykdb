@@ -192,8 +192,8 @@ let ``RowStoreScan.scanKeys: 値を復号せずキーだけ返す`` () =
         Assert.Equal<byte array>(intKey 1, SstEntry.key rows.[0])
 
         match SstEntry.value rows.[0] with
-        | Some values -> Assert.Empty values
-        | None -> failwith "scanKeys が tombstone を返しました"
+        | ValueSome values -> Assert.Empty values
+        | ValueNone -> failwith "scanKeys が tombstone を返しました"
 
         ok (RowStoreOpen.close store))
 
@@ -300,8 +300,8 @@ let ``RowStore: 前方一致するkeyspace名でもキーが混ざらない`` ()
         let rowsB = ok (RowStoreScan.scan spaceB [||] 0 store) |> SstScan.toArray |> ok
         Assert.Equal(1, rowsA.Length)
         Assert.Equal(1, rowsB.Length)
-        Assert.Equal(Some(intRow 1), SstEntry.value rowsA.[0])
-        Assert.Equal(Some(intRow 2), SstEntry.value rowsB.[0]))
+        Assert.Equal(ValueSome(intRow 1), SstEntry.value rowsA.[0])
+        Assert.Equal(ValueSome(intRow 2), SstEntry.value rowsB.[0]))
 
 [<Fact>]
 let ``RowStore: 複数keyspaceの書き込みは1回のWALバッチで回復する`` () =

@@ -479,15 +479,21 @@ module internal CostRows =
         | values -> System.Double.PositiveInfinity :: values
 
     /// 集合演算の行数（枝の行数と異なり上限から）。
+    /// `effective` は呼び出し側で枝数ぶんに揃えている。空のときは0行とする。
     let private setOpRowsOf (kind: SetOperationKind) (n: int) (taken: float list) (effective: float list) =
         match kind with
         | SetOperationKind.UnionAll -> List.sum taken
         | SetOperationKind.Union -> min (List.sum taken) (List.sum effective)
-        | SetOperationKind.Intersect -> List.min effective
+        | SetOperationKind.Intersect ->
+            match effective with
+            | [] -> 0.0
+            | _ -> List.min effective
         | SetOperationKind.Except ->
-            let left = List.last effective
-            let right = effective |> List.take (n - 1) |> List.sum
-            max 0.0 (left - right)
+            match List.tryLast effective with
+            | None -> 0.0
+            | Some left ->
+                let right = effective |> List.take (n - 1) |> List.sum
+                max 0.0 (left - right)
 
     /// 集合演算の行数を値スタックへ適用する。
     /// UNION ALL は合計。UNION / INTERSECT / EXCEPT は枝ごとの異なり行数の上限で重複除去を見積る。
@@ -559,9 +565,10 @@ module internal CostRows =
     let private statsOfContext (ctx: ExecContext) (name: string) = ExecContext.statsOf name ctx
 
     /// 見積りの作業項目を末尾再帰で畳み込む。
-    // 派生テーブル・集合演算の枝は `VisitInContext` を積んで文脈を切り替える。
-    // 文脈の引き直しを呼び出しではなく作業項目にしたので自己再帰だけになり、
-    // すべての再帰呼び出しが末尾位置になる。
+    /// 派生テーブル・集合演算の枝は `VisitInContext` を積んで文脈を切り替える。
+    /// 文脈の引き直しを呼び出しではなく作業項目にしたので自己再帰だけになり、
+    /// すべての再帰呼び出しが末尾位置になる。
+    /// 作業項目を末尾再帰で畳み、論理木の推定行数を求める。
     [<TailCall>]
     let rec private estimateRowsLoop (statsOf: string -> TableStats option) (values: float list) =
         function

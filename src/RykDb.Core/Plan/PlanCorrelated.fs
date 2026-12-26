@@ -7,6 +7,7 @@ namespace RykDb.Core
 
 /// 相関サブクエリの結果キャッシュの上限。
 module private CorrelatedCacheLimits =
+    /// 相関サブクエリ結果キャッシュの上限件数。
     [<Literal>]
     let MaxEntries = 1024
 

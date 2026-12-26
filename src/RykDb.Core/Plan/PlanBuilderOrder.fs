@@ -72,7 +72,11 @@ module internal PlanBuilderOrder =
                                 Schema = table
                             }
 
-                        ScanPlanner.chooseOrderedScan ctx.Catalog binding (JoinBuild.filterPredicatesOf tree) names
+                        ScanPlanner.chooseOrderedScan
+                            ctx.Catalog
+                            binding
+                            (JoinBuildOrdered.filterPredicatesOf tree)
+                            names
                         |> Option.filter (fun scanMethod -> stmt.Limit.IsSome || allowWithoutLimit binding scanMethod))
                 |> Option.map (fun scanMethod ->
                     PlanBuilderEndpoint.replaceSeqScanWith scanName scanMethod tree, Some names)
@@ -92,7 +96,12 @@ module internal PlanBuilderOrder =
                 ctx
                 stmt
                 (fun binding method ->
-                    JoinBuild.allowsOrderedScanWithoutLimit ctx stmt binding method (JoinBuild.filterPredicatesOf tree))
+                    JoinBuildOrdered.allowsOrderedScanWithoutLimit
+                        ctx
+                        stmt
+                        binding
+                        method
+                        (JoinBuildOrdered.filterPredicatesOf tree))
                 names
                 tree
 
@@ -146,12 +155,12 @@ module internal PlanBuilderOrder =
 
                 let allowWithoutLimit binding method =
                     orderMatchesPrefix stmt names
-                    || JoinBuild.allowsOrderedScanWithoutLimit
+                    || JoinBuildOrdered.allowsOrderedScanWithoutLimit
                         ctx
                         stmt
                         binding
                         method
-                        (JoinBuild.filterPredicatesOf tree)
+                        (JoinBuildOrdered.filterPredicatesOf tree)
 
                 orderedScanWithOf ctx stmt allowWithoutLimit names tree
 
@@ -215,7 +224,7 @@ module internal PlanBuilderOrder =
 
     /// 走査順で間に合うなら並び替えを省略する。
     let private sortTreeOf (ctx: ExecContext) (stmt: SelectStatement) (schema: Schema) keys tree =
-        if JoinBuild.sortIsRedundant ctx stmt schema keys tree then
+        if JoinBuildSort.sortIsRedundant ctx stmt schema keys tree then
             tree
         else
             Logical.Sort(keys, tree)
@@ -244,7 +253,7 @@ module internal PlanBuilderOrder =
         else
             result {
                 let! keys = qualifiedSortKeysOf schema stmt
-                let orderedTree = JoinBuild.tryOrderedScan ctx stmt schema keys tree
+                let orderedTree = JoinBuildOrdered.tryOrderedScan ctx stmt schema keys tree
                 let streamOk = streamOrder |> Option.exists (orderMatchesPrefix stmt)
 
                 return

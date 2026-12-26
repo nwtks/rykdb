@@ -1,6 +1,6 @@
 // ===========================================================================
 // DmlCandidateScan — UPDATE / DELETEの候補行選択（走査と相関絞り込み）。
-// 依存: Binder / DbError / Decorrelate / ExecContext / Expr / JoinStrategy / Op / OpsFilter / OpsJoinSemiAnti / Plan / PlanExec / Predicate / RowDml / ScanMethod / ScanPlanner / Schema / SqlName / TableSchema
+// 依存: Binder / DbError / Decorrelate / ExecContext / Expr / JoinStrategy / Op / OpsFilter / OpsJoinSemiAnti / Plan / PlanExec / Predicate / RowIndex / RowPrimary / ScanMethod / ScanPlanner / Schema / SqlName / TableSchema
 // ===========================================================================
 
 namespace RykDb.Core

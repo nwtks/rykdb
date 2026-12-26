@@ -7,14 +7,10 @@ src/RykDb.Core/Exec/ExecContext.fs|fetchBatchGo/fetchBatchAdvance|fetchBatchGo|c
 src/RykDb.Core/Exec/ExecContext.fs|fetchGo/fetchAdvance|fetchAdvance|call
 src/RykDb.Core/Exec/ExecContext.fs|fetchGo/fetchAdvance|fetchGo|call
 src/RykDb.Core/Exec/ExtSort.fs|mergeRuns|mergeRuns|call
-src/RykDb.Core/Exec/Op.fs|append|append|call
-src/RykDb.Core/Exec/Op.fs|cancellableLoop|cancellableLoop|call
+src/RykDb.Core/Exec/Op.fs|appendStep|appendStep|bare
 src/RykDb.Core/Exec/Op.fs|filterStep|filterStep|bare
 src/RykDb.Core/Exec/Op.fs|mapStep|mapStep|bare
-src/RykDb.Core/Exec/Op.fs|rowsFromResize|rowsFromResize|call
-src/RykDb.Core/Exec/Op.fs|rowsFrom|rowsFrom|call
-src/RykDb.Core/Exec/Op.fs|skip|skip|call
-src/RykDb.Core/Exec/Op.fs|take|take|call
+src/RykDb.Core/Exec/Op.fs|takeStep|takeStep|bare
 src/RykDb.Core/Exec/OpsAggregate.fs|aggOrderedLoop|aggOrderedLoop|call
 src/RykDb.Core/Exec/OpsDistinct.fs|distinctOrderedLoop|distinctOrderedLoop|call
 src/RykDb.Core/Exec/OpsDistinct.fs|distinctProbe|distinctProbe|call
@@ -116,7 +112,7 @@ src/RykDb.Core/SqlSyntax/ParserExpr.fs|parseExprC/parseExprBpC/parsePrefixC/pars
 src/RykDb.Core/SqlSyntax/ParserExpr.fs|parseExprC/parseExprBpC/parsePrefixC/parseExprLoopC/parseIsPredicateC/parseInPredicateC/parseInPredicateBodyC/parseBetweenPredicateC/parseLikePredicateC/parsePrimaryC/parseCaseC/parseCaseBranchesC/parseExistsC/parseParenExprC/parseNamedPrimaryC/parseCastExprC/parseCallBodyC/parseExprListLoop/parseExprListC/parseSelectStatementC/parseSelectCoreC/parseSelectItemsLoop/parseSelectItemsC/parseSelectItemC/parseSourceC/parseSelectCoreTailC/parseJoinsLoop/parseJoinsC/parseWhereC/parseGroupByC/parseGroupByItemsLoop/parseGroupByItemsC/parseHavingC/parseSetOperationsC/parseOrderByC/parseOrderByItemsLoop/parseOrderByItemsC/parseLimitOffsetC|parseSetOperationsC|call
 src/RykDb.Core/SqlSyntax/ParserExpr.fs|parseExprC/parseExprBpC/parsePrefixC/parseExprLoopC/parseIsPredicateC/parseInPredicateC/parseInPredicateBodyC/parseBetweenPredicateC/parseLikePredicateC/parsePrimaryC/parseCaseC/parseCaseBranchesC/parseExistsC/parseParenExprC/parseNamedPrimaryC/parseCastExprC/parseCallBodyC/parseExprListLoop/parseExprListC/parseSelectStatementC/parseSelectCoreC/parseSelectItemsLoop/parseSelectItemsC/parseSelectItemC/parseSourceC/parseSelectCoreTailC/parseJoinsLoop/parseJoinsC/parseWhereC/parseGroupByC/parseGroupByItemsLoop/parseGroupByItemsC/parseHavingC/parseSetOperationsC/parseOrderByC/parseOrderByItemsLoop/parseOrderByItemsC/parseLimitOffsetC|parseSourceC|call
 src/RykDb.Core/SqlSyntax/ParserExpr.fs|parseExprC/parseExprBpC/parsePrefixC/parseExprLoopC/parseIsPredicateC/parseInPredicateC/parseInPredicateBodyC/parseBetweenPredicateC/parseLikePredicateC/parsePrimaryC/parseCaseC/parseCaseBranchesC/parseExistsC/parseParenExprC/parseNamedPrimaryC/parseCastExprC/parseCallBodyC/parseExprListLoop/parseExprListC/parseSelectStatementC/parseSelectCoreC/parseSelectItemsLoop/parseSelectItemsC/parseSelectItemC/parseSourceC/parseSelectCoreTailC/parseJoinsLoop/parseJoinsC/parseWhereC/parseGroupByC/parseGroupByItemsLoop/parseGroupByItemsC/parseHavingC/parseSetOperationsC/parseOrderByC/parseOrderByItemsLoop/parseOrderByItemsC/parseLimitOffsetC|parseWhereC|call
-src/RykDb.Core/Storage/EngineScan.fs|pullFromEnumerator|pullFromEnumerator|call
+src/RykDb.Core/Storage/EngineScan.fs|memScanStep|memScanStep|bare
 src/RykDb.Core/Storage/EngineScan.fs|stepScanDesc|stepScanDesc|call
 src/RykDb.Core/Storage/EngineScan.fs|stepScanState/stepScanStateObj|stepScanStateObj|bare
 src/RykDb.Core/Storage/SstRange.fs|descStep|descStep|call

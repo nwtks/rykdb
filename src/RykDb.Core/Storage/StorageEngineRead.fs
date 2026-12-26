@@ -48,7 +48,7 @@ module internal StorageEngineRead =
 
     /// memtableの行へ列マスクを適用する。
     let private maskedMemEntry (mask: Mask) (e: Entry) =
-        SstEntry.make e.Key e.SeqNo (e.Value |> Option.map (Row.maskRow mask))
+        SstEntry.make e.Key e.SeqNo (e.Value |> ValueOption.map (Row.maskRow mask))
 
     /// このengineが読むmemtable（active + 凍結、新しい順）。
     let private memsOf (engine: StorageEngine) =
@@ -88,28 +88,30 @@ module internal StorageEngineRead =
         (items: (FileMetaData * (int * byte array * FileMetaData list)) list)
         (work: (int * byte array * FileMetaData list) list)
         =
-        let f = items |> List.head |> fst
-        let entries = items |> List.map snd
-        let batchKeys = entries |> List.map (fun (_, key, _) -> key) |> List.toArray
+        match items with
+        | [] -> ret work
+        | (f, _) :: _ ->
+            let entries = items |> List.map snd
+            let batchKeys = entries |> List.map (fun (_, key, _) -> key) |> List.toArray
 
-        readInfoIn f engine
-        >>= fun info ->
-            SstLookup.lookupManyMasked batchKeys mask visible info
-            >>= fun found ->
-                List.zip entries (found |> Array.toList)
-                |> List.fold
-                    (fun acc2 ((i, key, rest), e) ->
-                        acc2
-                        >>= (fun acc3 ->
-                            match e with
-                            | Some entry ->
-                                results.[i] <- Some entry
-                                ret acc3
-                            | None ->
-                                match rest with
-                                | [] -> ret acc3
-                                | _ -> ret ((i, key, rest) :: acc3)))
-                    (ret work)
+            readInfoIn f engine
+            >>= fun info ->
+                SstLookup.lookupManyMasked batchKeys mask visible info
+                >>= fun found ->
+                    List.zip entries (found |> Array.toList)
+                    |> List.fold
+                        (fun acc2 ((i, key, rest), e) ->
+                            acc2
+                            >>= (fun acc3 ->
+                                match e with
+                                | Some entry ->
+                                    results.[i] <- Some entry
+                                    ret acc3
+                                | None ->
+                                    match rest with
+                                    | [] -> ret acc3
+                                    | _ -> ret ((i, key, rest) :: acc3)))
+                        (ret work)
 
     /// 1ラウンドのファイル走査（ミスしたキーを次の候補ファイルへ回す）。
     let private probeFilesMaskedRound

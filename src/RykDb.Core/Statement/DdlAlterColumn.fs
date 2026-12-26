@@ -44,8 +44,8 @@ module internal DdlAlterColumn =
             | Ok None -> ret txn
             | Ok(Some(e, rest)) ->
                 match SstEntry.value e with
-                | None -> rewriteSpaceLoop cancel space transform txn rest
-                | Some row ->
+                | ValueNone -> rewriteSpaceLoop cancel space transform txn rest
+                | ValueSome row ->
                     match transform row with
                     | Ok None -> rewriteSpaceLoop cancel space transform txn rest
                     | Ok(Some next) ->
@@ -399,7 +399,7 @@ module internal DdlAlterColumn =
             | Ok None -> ret ()
             | Ok(Some(e, rest)) ->
                 match SstEntry.value e with
-                | Some row when row.Length > pos && SqlValue.isNull row.[pos] ->
+                | ValueSome row when row.Length > pos && SqlValue.isNull row.[pos] ->
                     sprintf "列%sにNULLの行があるためNOT NULLにできません" name
                     |> DbError.constraintViolation
                     |> err

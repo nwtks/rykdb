@@ -54,7 +54,7 @@ let ``SstScan.empty: 次はNone`` () =
 
 [<Fact>]
 let ``SstScan.emit: 1件ずつ取り出せる`` () =
-    let e = SstEntry.make (intKey 1) 1UL (Some [| SqlValue.Int 1L |])
+    let e = SstEntry.make (intKey 1) 1UL (ValueSome [| SqlValue.Int 1L |])
     let scan = SstScan.emit (fun () -> SstScan.Empty) e
     let arr = ok (SstScan.toArray scan)
     Assert.Equal(1, arr.Length)
@@ -159,8 +159,18 @@ let ``SstScan: filter / toArrayはソースを1回だけ消費する`` () =
 
 [<Fact>]
 let ``SstMerge: ソート済みの列をまとめてマージできる`` () =
-    let a = [| SstEntry.make (intKey 1) 1UL None; SstEntry.make (intKey 3) 1UL None |]
-    let b = [| SstEntry.make (intKey 2) 1UL None; SstEntry.make (intKey 4) 1UL None |]
+    let a =
+        [|
+            SstEntry.make (intKey 1) 1UL ValueNone
+            SstEntry.make (intKey 3) 1UL ValueNone
+        |]
+
+    let b =
+        [|
+            SstEntry.make (intKey 2) 1UL ValueNone
+            SstEntry.make (intKey 4) 1UL ValueNone
+        |]
+
     let merge = ok (SstMerge.ofScans [| scanOfArray a; scanOfArray b |])
     let merged = drainMerge merge
     Assert.Equal<byte array array>([| intKey 1; intKey 2; intKey 3; intKey 4 |], merged |> Array.map SstEntry.key)
@@ -170,8 +180,13 @@ let ``SstMerge: ソート済みの列をまとめてマージできる`` () =
 
 [<Fact>]
 let ``SstMerge: 同一キーはSeqNo降順で、版が欠けない`` () =
-    let a = [| SstEntry.make (intKey 1) 5UL None; SstEntry.make (intKey 1) 1UL None |]
-    let b = [| SstEntry.make (intKey 1) 3UL None |]
+    let a =
+        [|
+            SstEntry.make (intKey 1) 5UL ValueNone
+            SstEntry.make (intKey 1) 1UL ValueNone
+        |]
+
+    let b = [| SstEntry.make (intKey 1) 3UL ValueNone |]
     let merge = ok (SstMerge.ofScans [| scanOfArray a; scanOfArray b |])
     let merged = drainMerge merge
     Assert.Equal<uint64 list>([ 5UL; 3UL; 1UL ], merged |> Array.map SstEntry.seqNo |> Array.toList)
@@ -184,8 +199,8 @@ let ``SstMerge: 多数のソースをまとめてマージできる`` () =
         [ 1..64 ]
         |> List.map (fun i ->
             [|
-                SstEntry.make (intKey (i * 2)) 1UL None
-                SstEntry.make (intKey (i * 2 + 128)) 1UL None
+                SstEntry.make (intKey (i * 2)) 1UL ValueNone
+                SstEntry.make (intKey (i * 2 + 128)) 1UL ValueNone
             |])
 
     let merge = ok (SstMerge.ofScans (sources |> List.map scanOfArray |> List.toArray))

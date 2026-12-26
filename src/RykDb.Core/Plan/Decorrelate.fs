@@ -10,18 +10,23 @@ module internal Decorrelate =
     [<Literal>]
     let ScalarLeftOrigin = "SCALAR->LEFT"
 
+    /// EXISTS/INをマーク結合へ置き換えたorigin。
     [<Literal>]
     let MarkJoinOrigin = "EXISTS/IN->MARK"
 
+    /// EXISTSをセミ結合へ置き換えたorigin。
     [<Literal>]
     let ExistsSemiOrigin = "EXISTS->SEMI"
 
+    /// INをセミ結合へ置き換えたorigin。
     [<Literal>]
     let InSemiOrigin = "IN->SEMI"
 
+    /// NOT EXISTSをアンチ結合へ置き換えたorigin。
     [<Literal>]
     let NotExistsAntiOrigin = "NOT-EXISTS->ANTI"
 
+    /// NOT INをアンチ結合へ置き換えたorigin。
     [<Literal>]
     let NotInAntiOrigin = "NOT-IN->ANTI"
 

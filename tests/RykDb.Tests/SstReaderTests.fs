@@ -94,14 +94,15 @@ let ``SstableReader: 構築と全件走査の往復`` () =
         Assert.Equal(SstEntry.seqNo entries.[i], SstEntry.seqNo all.[i])
 
         Assert.Equal<string>(
-            (expectSome "値" (SstEntry.value entries.[i])).[0] |> SqlLiteral.toSqlLiteral,
-            (expectSome "値" (SstEntry.value all.[i])).[0] |> SqlLiteral.toSqlLiteral
+            (expectValueSome "値" (SstEntry.value entries.[i])).[0]
+            |> SqlLiteral.toSqlLiteral,
+            (expectValueSome "値" (SstEntry.value all.[i])).[0] |> SqlLiteral.toSqlLiteral
         )
 
 [<Fact>]
 let ``SstableReader: rawスキャンは復号なしで同じ値・削除タグを返す`` () =
     let entries =
-        Array.append (sstEntries 300) [| SstEntry.make (intKey 10_000) 1UL None |]
+        Array.append (sstEntries 300) [| SstEntry.make (intKey 10_000) 1UL ValueNone |]
 
     let reader =
         ok (SstReader.openPartial (writeTempSst (ok (buildSstable 0.01 entries))))
@@ -129,7 +130,7 @@ let ``SstableReader: rawスキャンは復号なしで同じ値・削除タグ�
 let ``SstableReader: 列マスクで必要な列だけ復号する`` () =
     let entries =
         [|
-            SstEntry.make (intKey 1) 1UL (Some [| SqlValue.Int 10L; SqlValue.Text "skip-me"; SqlValue.Int 30L |])
+            SstEntry.make (intKey 1) 1UL (ValueSome [| SqlValue.Int 10L; SqlValue.Text "skip-me"; SqlValue.Int 30L |])
         |]
 
     let reader =
@@ -140,7 +141,7 @@ let ``SstableReader: 列マスクで必要な列だけ復号する`` () =
         |> SstScan.toArray
         |> ok
 
-    let values = SstEntry.value masked.[0] |> expectSome "値"
+    let values = SstEntry.value masked.[0] |> expectValueSome "値"
     Assert.Equal<SqlValue>(SqlValue.Int 10L, values.[0])
     Assert.Equal<SqlValue>(SqlValue.Unloaded, values.[1])
     Assert.Equal<SqlValue>(SqlValue.Int 30L, values.[2])
@@ -149,7 +150,7 @@ let ``SstableReader: 列マスクで必要な列だけ復号する`` () =
 let ``SstableReader: lookupMaskedは必要な列だけ復号する`` () =
     let entries =
         [|
-            SstEntry.make (intKey 1) 1UL (Some [| SqlValue.Int 10L; SqlValue.Text "skip-me"; SqlValue.Int 30L |])
+            SstEntry.make (intKey 1) 1UL (ValueSome [| SqlValue.Int 10L; SqlValue.Text "skip-me"; SqlValue.Int 30L |])
         |]
 
     let reader =
@@ -159,7 +160,7 @@ let ``SstableReader: lookupMaskedは必要な列だけ復号する`` () =
         ok (SstLookup.lookupMasked (intKey 1) [| true; false; true |] None reader)
 
     Assert.True found.IsSome
-    let values = SstEntry.value (expectSome "SstEntry" found) |> expectSome "値"
+    let values = SstEntry.value (expectSome "SstEntry" found) |> expectValueSome "値"
     Assert.Equal<SqlValue>(SqlValue.Int 10L, values.[0])
     Assert.Equal<SqlValue>(SqlValue.Unloaded, values.[1])
     Assert.Equal<SqlValue>(SqlValue.Int 30L, values.[2])
@@ -211,7 +212,8 @@ let ``SstableReader: 全10型の値を往復できる`` () =
 
     let entries =
         values
-        |> Array.mapi (fun i vs -> SstEntry.make (KeyBuilder.ofValues [ SqlValue.Int(int64 i) ] |> ok) 1UL (Some vs))
+        |> Array.mapi (fun i vs ->
+            SstEntry.make (KeyBuilder.ofValues [ SqlValue.Int(int64 i) ] |> ok) 1UL (ValueSome vs))
         |> Array.sortWith SstEntry.compare
 
     let reader =
@@ -220,7 +222,7 @@ let ``SstableReader: 全10型の値を往復できる`` () =
     let all = ok (readEntries reader) |> Seq.toArray
 
     for i in 0 .. values.Length - 1 do
-        let got = SstEntry.value all.[i] |> expectSome "値"
+        let got = SstEntry.value all.[i] |> expectValueSome "値"
         Assert.Equal(values.[i].Length, got.Length)
 
         for j in 0 .. values.[i].Length - 1 do
@@ -230,9 +232,9 @@ let ``SstableReader: 全10型の値を往復できる`` () =
 let ``SstableReader: maxSeqNoが保存・復元される`` () =
     let entries =
         [|
-            SstEntry.make (intKey 1) 7UL (Some [| SqlValue.Int 1L |])
-            SstEntry.make (intKey 2) 99UL (Some [| SqlValue.Int 2L |])
-            SstEntry.make (intKey 3) 42UL (Some [| SqlValue.Int 3L |])
+            SstEntry.make (intKey 1) 7UL (ValueSome [| SqlValue.Int 1L |])
+            SstEntry.make (intKey 2) 99UL (ValueSome [| SqlValue.Int 2L |])
+            SstEntry.make (intKey 3) 42UL (ValueSome [| SqlValue.Int 3L |])
         |]
 
     let bytes = ok (buildSstable 0.01 entries)
@@ -630,7 +632,7 @@ let ``SstableReader: キャッシュからファイル削除後もブロック�
 
         let toText entry =
             SstEntry.value entry
-            |> expectSome "値"
+            |> expectValueSome "値"
             |> Array.map SqlLiteral.toSqlLiteral
             |> String.concat ","
 
@@ -646,7 +648,7 @@ let ``SstableReader: 壊れた圧縮ブロックを拒否する`` () =
                 SstEntry.make
                     (intKey i)
                     (uint64 (i + 1))
-                    (Some [| SqlValue.Int(int64 i); SqlValue.Text(System.String('a', 256)) |]))
+                    (ValueSome [| SqlValue.Int(int64 i); SqlValue.Text(System.String('a', 256)) |]))
             |> Array.sortWith SstEntry.compare
 
         let path = System.IO.Path.Combine(dir, "1.sst")

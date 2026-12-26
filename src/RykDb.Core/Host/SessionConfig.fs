@@ -64,21 +64,25 @@ module SessionConfig =
     let private badValue (key: string) (text: string) =
         sprintf "設定 %s の値が不正です: %s" key text |> DbError.typeError
 
+    /// 整数設定値をパースする。
     let private parseInt (key: string) (text: string) =
         match System.Int32.TryParse text with
         | true, v -> ret v
         | _ -> err (badValue key text)
 
+    /// 64bit整数設定値をパースする。
     let private parseInt64 (key: string) (text: string) =
         match System.Int64.TryParse text with
         | true, v -> ret v
         | _ -> err (badValue key text)
 
+    /// 真偽設定値をパースする。
     let private parseBool (key: string) (text: string) =
         match System.Boolean.TryParse text with
         | true, v -> ret v
         | _ -> err (badValue key text)
 
+    /// レベルごとのバイト上限配列をパースする。
     let private parseLevelBytes (key: string) (text: string) =
         let parts = text.Split([| ','; ' ' |], System.StringSplitOptions.RemoveEmptyEntries)
 
@@ -94,6 +98,7 @@ module SessionConfig =
         |> Result.map List.rev
         |> Result.map List.toArray
 
+    /// 永続化モードをパースする。
     let private parseDurabilityMode (key: string) (text: string) =
         match text.Trim().ToLowerInvariant() with
         | "full" -> ret DurabilityMode.Full
@@ -101,6 +106,7 @@ module SessionConfig =
         | "off" -> ret DurabilityMode.Off
         | _ -> err (badValue key text)
 
+    /// ブロック圧縮方式をパースする。
     let private parseCompression (key: string) (text: string) =
         match text.Trim().ToLowerInvariant() with
         | "none" -> ret BlockCompression.None

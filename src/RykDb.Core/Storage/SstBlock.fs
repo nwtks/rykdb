@@ -251,7 +251,7 @@ module internal SstBlock =
                     DbError.corruption "Sstable: 値タグがありません" |> BlockEntryError
                 else
                     match data.[tagPos] with
-                    | SstValueTag.Tombstone -> BlockEntry(valuePos + valueLen, SstEntry.make key seqNo None, key)
+                    | SstValueTag.Tombstone -> BlockEntry(valuePos + valueLen, SstEntry.make key seqNo ValueNone, key)
                     | SstValueTag.Value ->
                         BlockEntry(valuePos + valueLen, SstEntry.make key seqNo SstEntry.emptyValueOption, key)
                     | tag -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> BlockEntryError

@@ -6,6 +6,7 @@
 namespace RykDb.Core
 
 module internal EngineSelect =
+    /// キャンセル・decorrelate・transactionを反映した実行文脈を作る。
     let private baseContextOf
         (cancel: System.Threading.CancellationToken)
         (decorrelate: bool)

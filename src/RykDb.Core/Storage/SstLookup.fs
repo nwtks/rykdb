@@ -88,7 +88,7 @@ module internal SstLookup =
             ret (entryKey, valuePos, valueLength)
 
     /// 可視ならエントリを返す。
-    let private visibleEntryOf (visible: uint64 option) (entryKey: byte array) (seqNo: uint64) (value: Row option) =
+    let private visibleEntryOf (visible: uint64 option) (entryKey: byte array) (seqNo: uint64) (value: Row voption) =
         let isVisible = visible |> Option.forall (fun s -> seqNo <= s)
 
         if isVisible then

@@ -63,7 +63,7 @@ module internal JoinBuildTypes =
     /// コスト見積もり用のJoinItemを並べる。
     let allItemsOf (input: SegmentInput) (allTables: int list) =
         allTables
-        |> List.map (fun i -> JoinBuild.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
+        |> List.map (fun i -> JoinItem.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
 
     /// スキーマから走査順を求める。
     let scanOrderOf (schema: TableSchema) (acc: Logical) =

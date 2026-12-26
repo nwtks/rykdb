@@ -21,6 +21,12 @@ let expectSome (label: string) (o: 'T option) =
     | Some v -> v
     | None -> failwithf "%s: None です" label
 
+/// voptionがValueSomeでなければテストを落とす。
+let expectValueSome (label: string) (o: 'T voption) =
+    match o with
+    | ValueSome v -> v
+    | ValueNone -> failwithf "%s: ValueNone です" label
+
 /// Versionの不変条件（レベル構成・番号の一意性・範囲の並び）を検査する。
 /// VersionSetTestsとVersionCoordinatorTests（並行ストレス）で共有する。
 let validateVersion (v: Version) =
@@ -241,7 +247,7 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
         member _.GetAtMasked key mask visible =
             Memtable.getVisible key visible state.Mem
             |> Option.map (fun e ->
-                let value = e.Value |> Option.map (Row.maskRow mask)
+                let value = e.Value |> ValueOption.map (Row.maskRow mask)
                 SstEntry.make e.Key e.SeqNo value)
             |> ret
 
@@ -269,7 +275,7 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
                         if needsValues || e.Value.IsNone then
                             e.Value
                         else
-                            Some Array.empty<SqlValue>
+                            ValueSome Array.empty<SqlValue>
 
                     SstEntry.make e.Key e.SeqNo value)
                 |> Seq.filter (fun e -> (SstEntry.value e).IsSome)
@@ -313,10 +319,10 @@ type private MemoryStorageEngine(state: MemoryEngineState) =
                 |> Seq.map (fun e ->
                     let value =
                         match e.Value with
-                        | None -> None
-                        | Some _ when mask.Length = 0 -> Some(Array.empty<SqlValue>)
-                        | Some row ->
-                            Some(
+                        | ValueNone -> ValueNone
+                        | ValueSome _ when mask.Length = 0 -> ValueSome(Array.empty<SqlValue>)
+                        | ValueSome row ->
+                            ValueSome(
                                 Array.mapi
                                     (fun i v ->
                                         if i < mask.Length && not mask.[i] then
@@ -919,7 +925,7 @@ let rowExprs (row: Row) =
 /// SSTable用の連番エントリ（キー昇順・同一キーなし。SeqNoは1..n）。
 /// `SstScanTests` と `SstableTests` の両方で使う。
 let sstEntries (n: int) =
-    Array.init n (fun i -> SstEntry.make (intKey i) (uint64 (i + 1)) (Some(intRow i)))
+    Array.init n (fun i -> SstEntry.make (intKey i) (uint64 (i + 1)) (ValueSome(intRow i)))
     |> Array.sortWith SstEntry.compare
 
 /// FileMetaDataのテスト用ビルダー（キーlo..hiの連番区間）。

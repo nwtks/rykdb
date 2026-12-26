@@ -38,6 +38,7 @@
     <Compile Include="VersionSetTests.fs" />
     <Compile Include="EngineScanTests.fs" />
     <Compile Include="ManifestTests.fs" />
+    <Compile Include="CompactionGCTests.fs" />
     <Compile Include="CompactionTests.fs" />
     <Compile Include="CompactionInstallTests.fs" />
     <Compile Include="FlushTests.fs" />

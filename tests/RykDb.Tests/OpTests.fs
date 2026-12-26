@@ -189,10 +189,85 @@ let ``Op.next: Stepからの取得でOk / Some / tupleを確保しない`` () =
 
 [<Fact>]
 let ``末尾再帰: Op.ofArrayを200000行組み立ててもスタックを食わない`` () =
-    // 「let rest = rowsFrom (i + 1) を先に評価する」実装だとコンストラクト時に
+    // 配列を先に走査して Op を組み立てる実装だとコンストラクト時に
     // 行数ぶんのスタックを積み、実測 約130000段（Debug）でStack overflowになる。
-    // Computeラップで「次を要求されてから1行だけ」作ることを深い入力で検証する。
+    // 位置だけを保持する ArrayState で「次を要求されてから1行だけ」返すことを深い入力で検証する。
     let rows = Array.init 200_000 (fun i -> [| SqlValue.Int(int64 i) |])
     let op = Op.ofArray rows
     let got = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op)
     Assert.Equal<int>(200_000, got.Length)
+
+[<Fact>]
+let ``末尾再帰: Op.pullとOp.cancellableを深く入れ子にしてもスタックを食わない`` () =
+    // Windowsのワーカースレッドは既定1MiBスタック。Linuxの8MiBでは
+    // 1段ごとにフレームが残る退行を見逃すため、同じ1MiBの専用スレッドで実行する。
+    let run () =
+        let src = Op.ofArray [| row [ SqlValue.Int 1L ]; row [ SqlValue.Int 2L ] |]
+        let mutable op = src
+
+        for _ in 1..50_000 do
+            op <- Op.pull (fun r nxt -> OpStep.OpRow(r, nxt)) op
+
+        use cts = new System.Threading.CancellationTokenSource()
+
+        for _ in 1..50_000 do
+            op <- Op.cancellable cts.Token 1000 op
+
+        let got = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op)
+        Assert.Equal<int64 array>([| 1L; 2L |], got |> Array.map (fun r -> asInt r.[0]))
+
+    let mutable failure: exn = null
+
+    let thread =
+        System.Threading.Thread(
+            System.Threading.ThreadStart(fun () ->
+                try
+                    run ()
+                with e ->
+                    failure <- e),
+            1024 * 1024
+        )
+
+    thread.Start()
+    Assert.True(thread.Join(System.TimeSpan.FromMinutes 2.0), "深いOpの実行が2分以内に終わりません")
+
+    if not (isNull failure) then
+        raise failure
+
+[<Fact>]
+let ``Op: appendは左をすべて返してから右を返す`` () =
+    let left = Op.ofArray [| row [ SqlValue.Int 1L ]; row [ SqlValue.Int 2L ] |]
+    let right = Op.ofArray [| row [ SqlValue.Int 3L ] |]
+
+    let got =
+        ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (Op.append left right))
+
+    Assert.Equal<int>(3, got.Length)
+    Assert.Equal<int64 array>([| 1L; 2L; 3L |], got |> Array.map (fun r -> asInt r.[0]))
+
+[<Fact>]
+let ``Op: take / skip / append / ofArrayは行ごとにクロージャを確保しない`` () =
+    let rows = Array.init 1_000 (fun i -> [| SqlValue.Int(int64 i) |])
+
+    let drain (op: Op) =
+        let rec loop count cur =
+            match Op.next cur with
+            | OpStep.OpRow(_, nxt) -> loop (count + 1) nxt
+            | OpStep.OpDone -> count
+            | OpStep.OpError _ -> failwith "OpError"
+
+        loop 0 op
+
+    let build () =
+        Op.append (Op.take 500 (Op.ofArray rows)) (Op.skip 500 (Op.ofArray rows))
+
+    // 予備実行でJITと型の初期化を済ませる。
+    Assert.Equal(1_000, drain (build ()))
+
+    let before = System.GC.GetAllocatedBytesForCurrentThread()
+    let count = drain (build ())
+    let allocated = System.GC.GetAllocatedBytesForCurrentThread() - before
+
+    Assert.Equal(1_000, count)
+    // 状態の判別共用体だけで済み、1行ごとのクロージャ（コンパイルで4〜5個）を確保しない。
+    Assert.True(allocated < 120_000L, sprintf "1000行で %d バイト確保しました" allocated)

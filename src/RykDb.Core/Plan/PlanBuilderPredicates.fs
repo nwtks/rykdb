@@ -91,11 +91,11 @@ module internal PlanBuilderPredicates =
         =
         bindings
         |> List.filter (fun b -> Set.contains (JoinBuild.lowerName b) leftRightTables)
-        |> List.collect (fun b -> JoinBuild.localPreds (JoinBuild.bindingName b) classified.All)
+        |> List.collect (fun b -> JoinBuild.localPreds (JoinItem.bindingName b) classified.All)
 
     /// 束縛に割り当てるローカル述語（先頭なら定数述語も）。
     let private localPredsForOf (classified: ClassifiedPredicates) (i: int) (b: SourceBinding) =
-        let local = JoinBuild.localPreds (JoinBuild.bindingName b) classified.All
+        let local = JoinBuild.localPreds (JoinItem.bindingName b) classified.All
         if i = 0 then local @ classified.ConstantPreds else local
 
     /// 各束縛の走査に割り当てる述語。
@@ -120,7 +120,7 @@ module internal PlanBuilderPredicates =
     /// 統計の参照（実テーブルだけ。派生テーブルはNone）。
     let private statsLookupFor (ctx: ExecContext) (bindings: SourceBinding list) (name: string) =
         bindings
-        |> List.tryFind (fun b -> SqlName.equal (JoinBuild.bindingName b) name)
+        |> List.tryFind (fun b -> SqlName.equal (JoinItem.bindingName b) name)
         |> Option.bind (statsOfBinding ctx)
 
     /// WHEREを修飾して連言へ分解する。

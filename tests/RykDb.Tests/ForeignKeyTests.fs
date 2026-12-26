@@ -20,7 +20,7 @@ let private withParentChild (tag: string) (f: Session -> unit) =
         f db2)
 
 [<Fact>]
-let ``ForeignKey.resolveCreatedTable: 参照先の列を省略すると親の主キーになる`` () =
+let ``ForeignKeyDef.resolveCreatedTable: 参照先の列を省略すると親の主キーになる`` () =
     withSession "fk-resolve" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE p (id INTEGER PRIMARY KEY, name TEXT)"
 
@@ -33,7 +33,7 @@ let ``ForeignKey.resolveCreatedTable: 参照先の列を省略すると親の主
         expectErrorKind ErrorKind.ConstraintViolation "親の無い値を挿入できました" (execSql db4 "INSERT INTO c VALUES (11, 2)"))
 
 [<Fact>]
-let ``ForeignKey.resolveCreatedTable: 参照先テーブルが無いとNameError`` () =
+let ``ForeignKeyDef.resolveCreatedTable: 参照先テーブルが無いとNameError`` () =
     withSession "fk-no-parent" (fun db0 ->
         expectErrorKind
             ErrorKind.NameError
@@ -41,7 +41,7 @@ let ``ForeignKey.resolveCreatedTable: 参照先テーブルが無いとNameError
             (execSql db0 "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES nope (id))"))
 
 [<Fact>]
-let ``ForeignKey.resolveCreatedTable: 主キー以外は参照できない`` () =
+let ``ForeignKeyDef.resolveCreatedTable: 主キー以外は参照できない`` () =
     withSession "fk-not-pk" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE p (id INTEGER PRIMARY KEY, u TEXT)"
 
@@ -51,7 +51,7 @@ let ``ForeignKey.resolveCreatedTable: 主キー以外は参照できない`` () 
             (execSql db1 "CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p (u))"))
 
 [<Fact>]
-let ``ForeignKey.resolveCreatedTable: 列の型が違うとTypeError`` () =
+let ``ForeignKeyDef.resolveCreatedTable: 列の型が違うとTypeError`` () =
     withSession "fk-type" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE p (id INTEGER PRIMARY KEY)"
 
@@ -61,7 +61,7 @@ let ``ForeignKey.resolveCreatedTable: 列の型が違うとTypeError`` () =
             (execSql db1 "CREATE TABLE c (id INTEGER PRIMARY KEY, pid TEXT REFERENCES p (id))"))
 
 [<Fact>]
-let ``ForeignKey.resolveCreatedTable: 子の列が無いとNameError`` () =
+let ``ForeignKeyDef.resolveCreatedTable: 子の列が無いとNameError`` () =
     withSession "fk-no-column" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE p (id INTEGER PRIMARY KEY)"
 
@@ -71,7 +71,7 @@ let ``ForeignKey.resolveCreatedTable: 子の列が無いとNameError`` () =
             (execSql db1 "CREATE TABLE c (id INTEGER PRIMARY KEY, FOREIGN KEY (nope) REFERENCES p (id))"))
 
 [<Fact>]
-let ``ForeignKey.resolveCreatedTable: 外部キーの列の重複はNameError`` () =
+let ``ForeignKeyDef.resolveCreatedTable: 外部キーの列の重複はNameError`` () =
     withSession "fk-dup-column" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE p (id INTEGER PRIMARY KEY)"
 
@@ -81,7 +81,7 @@ let ``ForeignKey.resolveCreatedTable: 外部キーの列の重複はNameError`` 
             (execSql db1 "CREATE TABLE c (id INTEGER PRIMARY KEY, x INTEGER, FOREIGN KEY (x, x) REFERENCES p (id))"))
 
 [<Fact>]
-let ``ForeignKey.resolveCreatedTable: 列数が合わないとConstraintViolation`` () =
+let ``ForeignKeyDef.resolveCreatedTable: 列数が合わないとConstraintViolation`` () =
     withSession "fk-width" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE p (a INTEGER, b INTEGER, PRIMARY KEY (a, b))"
 
@@ -91,7 +91,7 @@ let ``ForeignKey.resolveCreatedTable: 列数が合わないとConstraintViolatio
             (execSql db1 "CREATE TABLE c (id INTEGER PRIMARY KEY, x INTEGER, FOREIGN KEY (x) REFERENCES p)"))
 
 [<Fact>]
-let ``ForeignKey.resolveCreatedTable: 複合主キーを列の定義順で参照できる`` () =
+let ``ForeignKeyDef.resolveCreatedTable: 複合主キーを列の定義順で参照できる`` () =
     withSession "fk-composite" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE p (a INTEGER, b INTEGER, PRIMARY KEY (a, b))"
 
@@ -110,7 +110,7 @@ let ``ForeignKey.resolveCreatedTable: 複合主キーを列の定義順で参照
             (execSql db4 "INSERT INTO c VALUES (11, 1, 3)"))
 
 [<Fact>]
-let ``ForeignKey.checkChildRow: 親の行が無いINSERTは文全体を取り消す`` () =
+let ``ForeignKeyCheck.checkChildRow: 親の行が無いINSERTは文全体を取り消す`` () =
     withParentChild "fk-insert" (fun db0 ->
         let db1 = exec db0 "INSERT INTO p VALUES (1, 'a')"
 
@@ -122,13 +122,13 @@ let ``ForeignKey.checkChildRow: 親の行が無いINSERTは文全体を取り消
         Assert.Equal<int64>(0L, countOf db1 "c"))
 
 [<Fact>]
-let ``ForeignKey.checkChildRow: NULLを含む外部キーは親を要求しない`` () =
+let ``ForeignKeyCheck.checkChildRow: NULLを含む外部キーは親を要求しない`` () =
     withParentChild "fk-null" (fun db0 ->
         let db1 = exec db0 "INSERT INTO c VALUES (10, NULL)"
         Assert.Equal<int64>(1L, countOf db1 "c"))
 
 [<Fact>]
-let ``ForeignKey.checkChildRow: 自分自身を参照する行をINSERTできる`` () =
+let ``ForeignKeyCheck.checkChildRow: 自分自身を参照する行をINSERTできる`` () =
     withSession "fk-self-insert" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, mgr INTEGER REFERENCES emp (id))"
@@ -138,7 +138,7 @@ let ``ForeignKey.checkChildRow: 自分自身を参照する行をINSERTできる
         Assert.Equal<int64>(1L, countOf db2 "emp"))
 
 [<Fact>]
-let ``ForeignKey.checkChildRow: 同一文の先行行は参照できるが後続行は参照できない`` () =
+let ``ForeignKeyCheck.checkChildRow: 同一文の先行行は参照できるが後続行は参照できない`` () =
     withSession "fk-self-batch" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, mgr INTEGER REFERENCES emp (id))"
@@ -156,7 +156,7 @@ let ``ForeignKey.checkChildRow: 同一文の先行行は参照できるが後続
         Assert.Equal<int64>(2L, countOf db2 "emp"))
 
 [<Fact>]
-let ``ForeignKey.checkChildRow: UPDATEで自分自身を親にできる`` () =
+let ``ForeignKeyCheck.checkChildRow: UPDATEで自分自身を親にできる`` () =
     withSession "fk-self-update" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, mgr INTEGER REFERENCES emp (id))"
@@ -167,7 +167,7 @@ let ``ForeignKey.checkChildRow: UPDATEで自分自身を親にできる`` () =
         Assert.Equal<int64>(1L, asInt result.Rows.[0].[0]))
 
 [<Fact>]
-let ``ForeignKey.checkChildRow: INSERT ... SELECTでも検査する`` () =
+let ``ForeignKeyCheck.checkChildRow: INSERT ... SELECTでも検査する`` () =
     withParentChild "fk-insert-select" (fun db0 ->
         let db1 = exec db0 "INSERT INTO p VALUES (1, 'a')"
 
@@ -179,7 +179,7 @@ let ``ForeignKey.checkChildRow: INSERT ... SELECTでも検査する`` () =
         Assert.Equal<int64>(0L, countOf db1 "c"))
 
 [<Fact>]
-let ``ForeignKey.checkChildRow: UPDATEで親の無い値にできない`` () =
+let ``ForeignKeyCheck.checkChildRow: UPDATEで親の無い値にできない`` () =
     withParentChild "fk-update" (fun db0 ->
         let db1 = exec db0 "INSERT INTO p VALUES (1, 'a')"
         let db2 = exec db1 "INSERT INTO c VALUES (10, 1)"
@@ -189,7 +189,7 @@ let ``ForeignKey.checkChildRow: UPDATEで親の無い値にできない`` () =
         Assert.Equal<int64>(1L, asInt result.Rows.[0].[0]))
 
 [<Fact>]
-let ``ForeignKey.checkParentDelete: 参照している子があると親を削除できない`` () =
+let ``ForeignKeyCheck.checkRestrictParentDeletes: 参照している子があると親を削除できない`` () =
     withParentChild "fk-delete" (fun db0 ->
         let db1 = exec db0 "INSERT INTO p VALUES (1, 'a')"
         let db2 = exec db1 "INSERT INTO c VALUES (10, 1)"
@@ -199,7 +199,7 @@ let ``ForeignKey.checkParentDelete: 参照している子があると親を削�
         Assert.Equal<int64>(1L, countOf db2 "p"))
 
 [<Fact>]
-let ``ForeignKey.checkParentDelete: 子を削除すれば親を削除できる`` () =
+let ``ForeignKeyCheck.checkRestrictParentDeletes: 子を削除すれば親を削除できる`` () =
     withParentChild "fk-delete-child" (fun db0 ->
         let db1 = exec db0 "INSERT INTO p VALUES (1, 'a')"
         let db2 = exec db1 "INSERT INTO c VALUES (10, 1)"
@@ -208,7 +208,7 @@ let ``ForeignKey.checkParentDelete: 子を削除すれば親を削除できる``
         Assert.Equal<int64>(0L, countOf db4 "p"))
 
 [<Fact>]
-let ``ForeignKey.checkParentDelete: 自己参照の行は参照が残る間は削除できない`` () =
+let ``ForeignKeyCheck.checkRestrictParentDeletes: 自己参照の行は参照が残る間は削除できない`` () =
     withSession "fk-self" (fun db0 ->
         let db1 =
             exec db0 "CREATE TABLE emp (id INTEGER PRIMARY KEY, mgr INTEGER REFERENCES emp (id))"
@@ -222,7 +222,7 @@ let ``ForeignKey.checkParentDelete: 自己参照の行は参照が残る間は�
         Assert.Equal<int64>(0L, countOf db4 "emp"))
 
 [<Fact>]
-let ``ForeignKey.checkParentDelete: 子の索引があっても参照を検出する`` () =
+let ``ForeignKeyCheck.checkRestrictParentDeletes: 子の索引があっても参照を検出する`` () =
     withParentChild "fk-delete-index" (fun db0 ->
         let db1 = exec db0 "CREATE INDEX c_pid ON c (pid)"
         let db2 = exec db1 "INSERT INTO p VALUES (1, 'a')"
@@ -231,7 +231,7 @@ let ``ForeignKey.checkParentDelete: 子の索引があっても参照を検出�
         expectErrorKind ErrorKind.ConstraintViolation "索引経由の参照を検出できません" (execSql db3 "DELETE FROM p WHERE id = 1"))
 
 [<Fact>]
-let ``ForeignKey.checkParentDelete: 子の主キーが外部キーのときも参照を検出する`` () =
+let ``ForeignKeyCheck.checkRestrictParentDeletes: 子の主キーが外部キーのときも参照を検出する`` () =
     withSession "fk-delete-pk" (fun db0 ->
         let db1 = exec db0 "CREATE TABLE p (id INTEGER PRIMARY KEY)"
         let db2 = exec db1 "CREATE TABLE c (pid INTEGER PRIMARY KEY REFERENCES p (id))"
@@ -241,7 +241,7 @@ let ``ForeignKey.checkParentDelete: 子の主キーが外部キーのときも�
         expectErrorKind ErrorKind.ConstraintViolation "主キー経由の参照を検出できません" (execSql db4 "DELETE FROM p WHERE id = 1"))
 
 [<Fact>]
-let ``ForeignKey.checkParentDeletes: 複数行の親DELETEで子の参照を検出して1行も消さない`` () =
+let ``ForeignKeyCheck.checkRestrictParentDeletes: 複数行の親DELETEで子の参照を検出して1行も消さない`` () =
     withParentChild "fk-delete-batch" (fun db0 ->
         let db1 = exec db0 "INSERT INTO p VALUES (1, 'a'), (2, 'b'), (3, 'c')"
         let db2 = exec db1 "INSERT INTO c VALUES (10, 2)"
@@ -250,7 +250,7 @@ let ``ForeignKey.checkParentDeletes: 複数行の親DELETEで子の参照を検�
         Assert.Equal<int64>(3L, countOf db2 "p"))
 
 [<Fact>]
-let ``ForeignKey.checkParentDeletes: 参照が無ければ複数行の親を削除できる`` () =
+let ``ForeignKeyCheck.checkRestrictParentDeletes: 参照が無ければ複数行の親を削除できる`` () =
     withParentChild "fk-delete-batch-ok" (fun db0 ->
         let db1 = exec db0 "CREATE INDEX c_pid ON c (pid)"
         let db2 = exec db1 "INSERT INTO p VALUES (1, 'a'), (2, 'b')"
@@ -260,7 +260,7 @@ let ``ForeignKey.checkParentDeletes: 参照が無ければ複数行の親を削�
         Assert.Equal<int64>(0L, countOf db5 "p"))
 
 [<Fact>]
-let ``ForeignKey.checkParentDeletes: 行数が多くても索引付きの子の参照を検出する`` () =
+let ``ForeignKeyCheck.checkRestrictParentDeletes: 行数が多くても索引付きの子の参照を検出する`` () =
     withParentChild "fk-delete-batch-many" (fun db0 ->
         let db1 = exec db0 "CREATE INDEX c_pid ON c (pid)"
 
@@ -276,7 +276,7 @@ let ``ForeignKey.checkParentDeletes: 行数が多くても索引付きの子の�
         Assert.Equal<int64>(20L, countOf db3 "p"))
 
 [<Fact>]
-let ``ForeignKey.checkParentDeletes: 少行の親DELETEは子を全走査しない`` () =
+let ``ForeignKeyCheck.checkRestrictParentDeletes: 少行の親DELETEは子を全走査しない`` () =
     // 子を索引で引ける場合、親がMaxParentLookups（16）以下なら1行ずつprefix lookupする。
     // 全走査1回へ戻すと、子の行数に比例して確保量が増える。
     let allocateDelete (childRows: int) =

@@ -19,7 +19,7 @@ type internal FileMetaData =
         Size: int64
         /// このファイルに含まれるSeqNoの最大値。
         /// 起動時のNextSeqNo復元に使う
-        /// （GCは `Compaction.gcGroup` がactiveSnapshotと版ごとのSeqNoで判定する）。
+        /// （GCは `CompactionGC.gcGroup` がactiveSnapshotと版ごとのSeqNoで判定する）。
         MaxSeqNo: SeqNo
         /// 読み取り用のメタデータ（footer / index / Bloom / metaの解析結果）。
         /// MANIFESTには保存しない（ファイル内容から導出できる）。

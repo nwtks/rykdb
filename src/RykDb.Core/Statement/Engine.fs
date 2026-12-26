@@ -6,17 +6,6 @@
 namespace RykDb.Core
 
 module internal Engine =
-    open EngineSelect
-    open EnginePlanCache
-    open EngineDml
-    open EngineExplain
-
-    type CachedSelectPlan = EnginePlanCache.CachedSelectPlan
-
-    let openSelect = EngineSelect.openSelect
-    let prepareSelectWith = EnginePlanCache.prepareSelectWith
-    let prepareSelect = EnginePlanCache.prepareSelect
-
     /// 状態だけを返すDDL結果にする。
     let private noRows = Result.map (fun s -> s, StatementResult.Empty)
 
@@ -51,59 +40,73 @@ module internal Engine =
         |> List.map (fun (name, value) -> [| SqlValue.Text name; SqlValue.Text value |])
         |> Array.ofList
 
+    /// DDLを実行し、(状態, 結果) を返す。
+    let private runDdlWithState (state: ExecState) (run: ExecState -> Result<ExecState * StatementResult, DbError>) =
+        if state.Active.IsSome then
+            DbError.create
+                ErrorKind.SyntaxError
+                "トランザクション中はDDL（CREATE / DROP / ALTER）を実行できません。COMMITまたはROLLBACKしてから実行してください"
+            |> err
+        else
+            run state
+
+    /// DDLを実行する（結果は空）。
+    let private runDdl (state: ExecState) (run: ExecState -> Result<ExecState, DbError>) =
+        runDdlWithState state (run >> Result.map (fun next -> next, StatementResult.Empty))
+
     /// 1文をtransaction付きで実行する。
     let private runStatement (limits: ResultLimits) (txn: Transaction) (state: ExecState) =
         let state = { state with Cancel = limits.Cancel }
 
         function
-        | Statement.Select stmt -> runSelect limits stmt txn state
+        | Statement.Select stmt -> EngineSelect.runSelect limits stmt txn state
         | Statement.Insert stmt ->
-            runDml
+            EngineDml.runDml
                 limits
                 stmt.Table.Name
                 txn
                 state
                 id
                 stmt.Returning
-                ReturnInserted
+                EngineDml.ReturnInserted
                 (fun ctx ->
                     ExecContext.schemaOf stmt.Table.Name ctx
-                    >>= fun schema -> returningBeforeRows ctx schema None)
-                (runInsert stmt)
+                    >>= fun schema -> EngineDml.returningBeforeRows ctx schema None)
+                (EngineDml.runInsert stmt)
         | Statement.Update stmt ->
-            runDml
+            EngineDml.runDml
                 limits
                 stmt.Table.Name
                 txn
                 state
                 (fun _ -> 0)
                 stmt.Returning
-                ReturnUpdated
+                EngineDml.ReturnUpdated
                 (fun ctx ->
                     ExecContext.schemaOf stmt.Table.Name ctx
-                    >>= fun schema -> returningBeforeRows ctx schema stmt.Where)
-                (runUpdate stmt)
+                    >>= fun schema -> EngineDml.returningBeforeRows ctx schema stmt.Where)
+                (EngineDml.runUpdate stmt)
         | Statement.Delete stmt ->
-            runDml
+            EngineDml.runDml
                 limits
                 stmt.Table.Name
                 txn
                 state
                 (fun n -> -n)
                 stmt.Returning
-                ReturnDeleted
+                EngineDml.ReturnDeleted
                 (fun ctx ->
                     ExecContext.schemaOf stmt.Table.Name ctx
-                    >>= fun schema -> returningBeforeRows ctx schema stmt.Where)
-                (runDelete stmt)
+                    >>= fun schema -> EngineDml.returningBeforeRows ctx schema stmt.Where)
+                (EngineDml.runDelete stmt)
         | Statement.CreateTable c -> DdlTable.createTable c |> runDdl state
         | Statement.DropTable(n, ifE) -> DdlTable.dropTable n ifE |> runDdl state
         | Statement.AlterTable a -> DdlAlter.alterTable a |> runDdl state
         | Statement.CreateIndex ci -> DdlIndex.createIndex ci |> runDdl state
         | Statement.DropIndex(n, ifE) -> DdlIndex.dropIndex n ifE |> runDdl state
         | Statement.AlterIndex a -> DdlAlter.alterIndex a |> runDdl state
-        | Statement.Explain stmt -> runExplain limits stmt txn state
-        | Statement.ExplainAnalyze stmt -> runExplainAnalyze limits stmt txn state
+        | Statement.Explain stmt -> EngineExplain.runExplain limits stmt txn state
+        | Statement.ExplainAnalyze stmt -> EngineExplain.runExplainAnalyze limits stmt txn state
         | Statement.ShowTables -> EngineMeta.showTables state.Catalog |> Result.map (fun result -> state, result)
         | Statement.ShowIndexes table ->
             EngineMeta.showIndexes table state.Catalog
@@ -246,25 +249,27 @@ module internal Engine =
     /// transaction中やキャッシュ対象外は通常経路へ。
     let executeReadStatementWithPlanCache
         (limits: ResultLimits)
-        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, CachedSelectPlan>)
+        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, EnginePlanCache.CachedSelectPlan>)
         (stmt: Statement)
         (state: ExecState)
         =
         match stmt, state.Active with
-        | Statement.Select sel, Some activeTxn when cacheableSelect sel ->
+        | Statement.Select sel, Some activeTxn when EnginePlanCache.cacheableSelect sel ->
             let running = state.Pending |> Option.defaultValue activeTxn
-            runSelectWithCache limits (Some cache) (box stmt) sel running state
-        | Statement.Select sel, None when cacheableSelect sel ->
+            EnginePlanCache.runSelectWithCache limits (Some cache) (box stmt) sel running state
+        | Statement.Select sel, None when EnginePlanCache.cacheableSelect sel ->
             TransactionManager.beginTxnChecked state.Manager
             >>= fun (mgr, txn) ->
-                let registration, owns = selectRegistration txn state state.Registration
-                let startState = selectStartState mgr registration state
+                let registration, owns =
+                    EngineSelect.selectRegistration txn state state.Registration
+
+                let startState = EngineSelect.selectStartState mgr registration state
 
                 try
-                    runSelectWithCache limits (Some cache) (box stmt) sel txn startState
+                    EnginePlanCache.runSelectWithCache limits (Some cache) (box stmt) sel txn startState
                     |> Result.map (fun (_, result) -> state, result)
                 finally
-                    unregisterIfOwned registration owns state
+                    EngineSelect.unregisterIfOwned registration owns state
         | _ -> executeStatementWithLimits limits stmt state
 
     /// 接続のtransaction登録を解除する。

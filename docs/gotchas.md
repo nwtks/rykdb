@@ -374,7 +374,7 @@ Memory分岐も同じsaltで16本へ分ける。
 - 子を索引（または主キー）で引けるなら、親が`ForeignKey.MaxParentLookups`（16）以下は行ごとのprefix lookup + `LIMIT 1`で検査する。
 - 索引を持たない子と16行超は全走査1回にする（行ごとの全走査を繰り返さない）。
 
-回帰: `ForeignKey.checkParentDeletes: 少行の親DELETEは子を全走査しない`
+回帰: `ForeignKeyCheck.checkRestrictParentDeletes: 少行の親DELETEは子を全走査しない`
 （子20行と2000行の確保量差で経路を検査）。
 
 ### 3.42 数値リテラル直後の識別子を別名として扱うと`0x1F`などが通る

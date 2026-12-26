@@ -87,7 +87,7 @@ let ``EngineScan.scanAtWith: visibleで古い版を選び、tombstoneを返さ�
         Assert.Equal<byte array list>([ intKey 2 ], latest |> Array.map SstEntry.key |> Array.toList)
 
         match SstEntry.value latest.[0] with
-        | Some [| SqlValue.Int v |] -> Assert.Equal(22L, v)
+        | ValueSome [| SqlValue.Int v |] -> Assert.Equal(22L, v)
         | other -> failActual "value" other)
 
 [<Fact>]
@@ -187,7 +187,7 @@ let ``EngineScan.scanDescAtWith: memtableとSSTableをキー降順にマージ�
         let latest = scanDesc None None None 0 engine
 
         match SstEntry.value latest.[3] with
-        | Some [| SqlValue.Int v |] -> Assert.Equal(22L, v)
+        | ValueSome [| SqlValue.Int v |] -> Assert.Equal(22L, v)
         | other -> failActual "intRow 22" other
 
         // limit件を出した時点で閉じて終端する。
@@ -199,8 +199,61 @@ let ``EngineScan.scanDescAtWith: memtableとSSTableをキー降順にマージ�
             scanDesc None (Some(intKey 3)) None 0 engine |> keys
         )
 
+        // 上限で止まる（3以下）。
+        Assert.Equal<byte array list>(
+            [ intKey 3; intKey 2; intKey 1 ],
+            scanDesc None None (Some(intKey 3)) 0 engine |> keys
+        )
+
         // 可視性: visible 6 では tombstone(seq7) と更新(seq8)・追加(seq9) が見えない。
         Assert.Equal<byte array list>(
             [ intKey 5; intKey 4; intKey 3; intKey 2; intKey 1 ],
             scanDesc (Some 6UL) None None 0 engine |> keys
         ))
+
+[<Fact>]
+let ``EngineScan: memtableの走査に列マスクを適用する（昇順・降順）`` () =
+    withDir "engine-scan-mask" (fun dir ->
+        let engine =
+            ok (StorageEngine.openDatabaseWithOptions StorageEngineOpenOptions.Default dir)
+
+        let engine =
+            ok (
+                StorageEngineWrite.writeBatch
+                    [| Entry.put (intKey 1) 1UL [| SqlValue.Int 10L; SqlValue.Text "x" |] |]
+                    engine
+            )
+
+        let mask: Mask = [| true; false |]
+
+        let check (entries: SstEntry array) =
+            Assert.Equal(1, entries.Length)
+
+            match SstEntry.value entries.[0] with
+            | ValueSome values -> Assert.Equal<SqlValue array>([| SqlValue.Int 10L; SqlValue.Unloaded |], values)
+            | ValueNone -> failActual "値" ValueNone
+
+        let asc =
+            EngineScan.scanAtWithMemsWithCache engine.Dir engine.Version [ engine.Mem ] [||] 0 (Some mask) None None
+            |> ok
+            |> SstScan.toArray
+            |> ok
+
+        check asc
+
+        let desc =
+            EngineScan.scanDescAtWithMemsWithCache
+                engine.Dir
+                engine.Version
+                [ engine.Mem ]
+                None
+                None
+                0
+                (Some mask)
+                None
+                None
+            |> ok
+            |> SstScan.toArray
+            |> ok
+
+        check desc)

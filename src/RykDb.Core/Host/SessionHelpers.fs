@@ -47,7 +47,8 @@ module internal SessionHelpers =
             WriteGate = obj ()
             ParseCache = System.Collections.Generic.Dictionary<obj, ParseCacheEntry>()
             SelectPlanCache =
-                System.Collections.Concurrent.ConcurrentDictionary<obj, Engine.CachedSelectPlan> HashIdentity.Reference
+                System.Collections.Concurrent.ConcurrentDictionary<obj, EnginePlanCache.CachedSelectPlan>
+                    HashIdentity.Reference
             Limits = limits
             InitialBudget =
                 {

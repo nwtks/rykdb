@@ -225,6 +225,7 @@ module internal Transaction =
                 ApproxBytes = txn.ApproxBytes + stringKeyBytes k
             }
 
+    /// 2つの範囲境界が同じか。
     let private boundEquals (a: KeyBound) (b: KeyBound) =
         match a, b with
         | KeyBound.Unbounded, KeyBound.Unbounded -> true
@@ -238,12 +239,14 @@ module internal Transaction =
         && boundEquals a.Lower b.Lower
         && boundEquals a.Upper b.Upper
 
+    /// 境界キーの概算バイト数。
     let private boundBytes =
         function
         | KeyBound.Unbounded -> 0L
         | KeyBound.Inclusive b
         | KeyBound.Exclusive b -> int64 b.Length
 
+    /// 読み取り範囲1件の概算バイト数。
     let private rangeBytes (range: ReadRange) =
         stringKeyBytes range.Keyspace
         + MapNodeOverheadBytes

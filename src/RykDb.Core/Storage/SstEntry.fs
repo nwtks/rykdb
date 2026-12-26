@@ -35,20 +35,20 @@ type internal SstEntry =
     {
         Key: byte array
         SeqNo: SeqNo
-        /// Noneが削除tombstone（復号済みの値）
-        Value: SqlValue array option
+        /// ValueNoneが削除tombstone（復号済みの値）
+        Value: SqlValue array voption
         /// 符号化されたままの値（compaction用。`Value` とどちらか一方だけが有効）
-        RawValue: RawSstValue option
+        RawValue: RawSstValue voption
     }
 
 module internal SstEntry =
     /// 復号済みの値を持つエントリを作る。
-    let make (key: byte array) (seqNo: SeqNo) (value: SqlValue array option) =
+    let make (key: byte array) (seqNo: SeqNo) (value: SqlValue array voption) =
         {
             Key = key
             SeqNo = seqNo
             Value = value
-            RawValue = None
+            RawValue = ValueNone
         }
 
     /// 復号せずに値スライスを保持するエントリ（compaction用）。
@@ -56,8 +56,8 @@ module internal SstEntry =
         {
             Key = key
             SeqNo = seqNo
-            Value = None
-            RawValue = Some raw
+            Value = ValueNone
+            RawValue = ValueSome raw
         }
 
     /// キーを差し替えたエントリ（SeqNoと値はそのまま）。
@@ -69,7 +69,7 @@ module internal SstEntry =
     /// SeqNo。
     let seqNo (e: SstEntry) = e.SeqNo
 
-    /// 復号済みの値（Noneはtombstone）。
+    /// 復号済みの値（ValueNoneはtombstone）。
     let value (e: SstEntry) = e.Value
 
     /// 並び。
@@ -78,21 +78,22 @@ module internal SstEntry =
     let compare (a: SstEntry) (b: SstEntry) =
         KeyOrder.compare a.Key a.SeqNo b.Key b.SeqNo
 
+    /// 削除tombstoneか（rawスライスと復号済み値の両方に対応）。
     let isDelete (e: SstEntry) =
         match e.RawValue with
-        | Some raw -> raw.Length > 0 && raw.Buffer.[raw.Offset] = SstValueTag.Tombstone
-        | None -> e.Value.IsNone
+        | ValueSome raw -> raw.Length > 0 && raw.Buffer.[raw.Offset] = SstValueTag.Tombstone
+        | ValueNone -> e.Value.IsNone
 
     /// 値部分の正確な符号化長。
     let encodedValueLength (e: SstEntry) =
         let seqLength = Writer.varintLength e.SeqNo
 
         match e.RawValue with
-        | Some raw -> seqLength + raw.Length
-        | None ->
+        | ValueSome raw -> seqLength + raw.Length
+        | ValueNone ->
             match e.Value with
-            | None -> seqLength + SstValueTag.TagBytes + ValueCodec.encodedValuesLength [||]
-            | Some values -> seqLength + SstValueTag.TagBytes + ValueCodec.encodedValuesLength values
+            | ValueNone -> seqLength + SstValueTag.TagBytes + ValueCodec.encodedValuesLength [||]
+            | ValueSome values -> seqLength + SstValueTag.TagBytes + ValueCodec.encodedValuesLength values
 
     /// 値部分を出力配列へ直接書く。
     /// 次の位置を返す。
@@ -100,15 +101,15 @@ module internal SstEntry =
         let pos = Writer.writeVarintTo out pos e.SeqNo
 
         match e.RawValue with
-        | Some raw ->
+        | ValueSome raw ->
             Array.blit raw.Buffer raw.Offset out pos raw.Length
             ret (pos + raw.Length)
-        | None ->
+        | ValueNone ->
             match e.Value with
-            | None ->
+            | ValueNone ->
                 out.[pos] <- SstValueTag.Tombstone
                 ValueCodec.writeValuesTo out (pos + SstValueTag.TagBytes) [||]
-            | Some values ->
+            | ValueSome values ->
                 out.[pos] <- SstValueTag.Value
                 ValueCodec.writeValuesTo out (pos + SstValueTag.TagBytes) values
 
@@ -160,20 +161,20 @@ module internal SstEntry =
         |> err
 
     /// 削除タグと値本体を復号する。
-    let private decodePayload (tag: byte) (payload: Cursor) =
+    let private decodePayload (tag: byte) (payload: Cursor) : Result<SqlValue array voption, DbError> =
         match ValueCodec.readValues payload with
         | Ok(values, _) ->
             if tag = SstValueTag.Tombstone then
-                ret None
+                ret ValueNone
             elif tag = SstValueTag.Value then
-                ret (Some values)
+                ret (ValueSome values)
             else
                 sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
         | Error e -> err e
 
-    /// 列が必要ない走査で共有する空の値（`Some Array.empty`）。
-    /// 行ごとに `Some` を作らない。
-    let emptyValueOption = Some Array.empty<SqlValue>
+    /// 列が必要ない走査で共有する空の値（`ValueSome Array.empty`）。
+    /// 行ごとに `ValueSome` を作らない。
+    let emptyValueOption = ValueSome Array.empty<SqlValue>
 
     /// 値部分をカーソルから直接復元する。
     /// `length` バイトを消費した次のカーソルも返す。
@@ -198,7 +199,7 @@ module internal SstEntry =
         | ValueSome struct (value, rest) ->
             match headerOf value with
             | HeaderError e -> err e
-            | HeaderOk(seqNo, SstValueTag.Tombstone, _) -> ret (seqNo, None, rest)
+            | HeaderOk(seqNo, SstValueTag.Tombstone, _) -> ret (seqNo, ValueNone, rest)
             | HeaderOk(seqNo, SstValueTag.Value, _) -> ret (seqNo, emptyValueOption, rest)
             | HeaderOk(_, tag, _) -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
 
@@ -211,13 +212,13 @@ module internal SstEntry =
         | ValueSome struct (value, rest) ->
             match headerOf value with
             | HeaderError e -> err e
-            | HeaderOk(seqNo, SstValueTag.Tombstone, _) -> ret (seqNo, None, rest)
+            | HeaderOk(seqNo, SstValueTag.Tombstone, _) -> ret (seqNo, ValueNone, rest)
             | HeaderOk(seqNo, SstValueTag.Value, payload) ->
                 if keepsNothing then
-                    ret (seqNo, Some(Array.create mask.Length SqlValue.Unloaded), rest)
+                    ret (seqNo, ValueSome(Array.create mask.Length SqlValue.Unloaded), rest)
                 else
                     match ValueCodec.readValuesMasked mask payload with
-                    | Ok(values, _) -> ret (seqNo, Some values, rest)
+                    | Ok(values, _) -> ret (seqNo, ValueSome values, rest)
                     | Error e -> err e
             | HeaderOk(_, tag, _) -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
 
@@ -250,10 +251,10 @@ module internal SstEntry =
     let approximateBytes (e: SstEntry) =
         let valueTotal =
             match e.RawValue with
-            | Some raw -> Writer.varintLength e.SeqNo + raw.Length
-            | None ->
+            | ValueSome raw -> Writer.varintLength e.SeqNo + raw.Length
+            | ValueNone ->
                 match e.Value with
-                | None -> 2
-                | Some vs -> Array.sumBy ValueCodec.approximateBytes vs + 4
+                | ValueNone -> 2
+                | ValueSome vs -> Array.sumBy ValueCodec.approximateBytes vs + 4
 
         e.Key.Length + valueTotal
