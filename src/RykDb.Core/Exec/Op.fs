@@ -102,20 +102,33 @@ module internal Op =
         | OpStep.OpRow(row, nxt) ->
             match frames with
             | [] -> OpStep.OpRow(row, nxt)
+            | PullFrame cont :: [] -> cont row nxt
             | PullFrame cont :: rest -> applyFrames rest (cont row nxt)
             | CancelFrame(cancel, interval, count) :: rest ->
                 applyFrames rest (OpStep.OpRow(row, Op.Cancellable(cancel, interval, count, nxt)))
 
     /// `Op` を1段進め、継続が必要ならフレームを積んでからソースへ進む（末尾再帰）。
+    /// フレームが空のときは `Compute` / `State` / `StateOp` の本体を末尾呼び出しする。
+    /// `applyFrames` へ渡すと本体が戻るまでフレームが残り、
+    /// 本体が `Op.next` を自己再帰（`Op.compute` の継続内ループ）すると1行ごとに積まれる。
     [<TailCall>]
     let rec private drive (frames: NextFrame list) (op: Op) =
         match op with
         | Op.Done -> applyFrames frames OpStep.OpDone
         | Op.Step(row, nxt) -> applyFrames frames (OpStep.OpRow(row, nxt))
-        | Op.Compute f -> applyFrames frames (f ())
+        | Op.Compute f ->
+            match frames with
+            | [] -> f ()
+            | _ -> applyFrames frames (f ())
         | Op.Pull(cont, src) -> drive (PullFrame cont :: frames) src
-        | Op.State(state, extra, step) -> applyFrames frames (step state extra)
-        | Op.StateOp(cur, count, step) -> applyFrames frames (step cur count)
+        | Op.State(state, extra, step) ->
+            match frames with
+            | [] -> step state extra
+            | _ -> applyFrames frames (step state extra)
+        | Op.StateOp(cur, count, step) ->
+            match frames with
+            | [] -> step cur count
+            | _ -> applyFrames frames (step cur count)
         | Op.Cancellable(cancel, interval, count, cur) ->
             let nextCount = count + 1
             let checkDue = nextCount >= interval

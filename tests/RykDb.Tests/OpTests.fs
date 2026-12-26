@@ -235,6 +235,44 @@ let ``末尾再帰: Op.pullとOp.cancellableを深く入れ子にしてもスタ
         raise failure
 
 [<Fact>]
+let ``末尾再帰: Op.compute内のOp.next再帰を深く回してもスタックを食わない`` () =
+    // `Op.compute` の継続内で `Op.next` を再帰する形（`semiBlockScan` などと同じ）。
+    // `drive` が `Compute` の本体を `applyFrames` の引数として呼ぶと、
+    // 1行ごとに `drive` のフレームが残り、Windowsの1MiBスタックで落ちる。
+    let run () =
+        let rows = Array.init 100_000 (fun i -> row [ SqlValue.Int(int64 i) ])
+
+        let rec drain count cur =
+            Op.compute (fun () ->
+                match Op.next cur with
+                | OpStep.OpRow(_, nxt) -> Op.next (drain (count + 1) nxt)
+                | OpStep.OpDone -> OpStep.OpRow(row [ SqlValue.Int(int64 count) ], Op.Empty)
+                | OpStep.OpError e -> OpStep.OpError e)
+
+        let got =
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (drain 0 (Op.ofArray rows)))
+
+        Assert.Equal<int64>(100_000L, asInt got.[0].[0])
+
+    let mutable failure: exn = null
+
+    let thread =
+        System.Threading.Thread(
+            System.Threading.ThreadStart(fun () ->
+                try
+                    run ()
+                with e ->
+                    failure <- e),
+            1024 * 1024
+        )
+
+    thread.Start()
+    Assert.True(thread.Join(System.TimeSpan.FromMinutes 2.0), "深いOpの実行が2分以内に終わりません")
+
+    if not (isNull failure) then
+        raise failure
+
+[<Fact>]
 let ``Op: appendは左をすべて返してから右を返す`` () =
     let left = Op.ofArray [| row [ SqlValue.Int 1L ]; row [ SqlValue.Int 2L ] |]
     let right = Op.ofArray [| row [ SqlValue.Int 3L ] |]

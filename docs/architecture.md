@@ -1199,6 +1199,9 @@ I/Oコスト導入の根拠: 推定行数は正確なので、行数見積りで
 - `OpStep = OpDone | OpError | OpRow`
 - `OpRow`は計算済みの1行と続きの`Op`を持つ。
 - `Op.next`は上流の次の行を要求する。
+- `Op.drive`は`Pull` / `Cancellable`の継続をヒープ上のフレームへ積んで反復する。
+  フレームが空なら`Compute` / `State` / `StateOp`の本体を末尾呼び出しし、
+  `Op.compute`の継続内で`Op.next`を自己再帰する演算子が1行ごとにスタックを積まないようにする。
 
 push型ではLIMITやWHEREによる早期終了が効きにくい。
 pull型なら上流が要求された分だけ計算する。

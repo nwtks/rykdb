@@ -1149,9 +1149,15 @@ match substituted with
 ### 10.2 SIGABRTやexit code 139はスタックを疑う
 
 テストプロセスがSIGABRTや**exit code 139**（SIGSEGV）で落ちる場合は、件数ではなくスタックを疑う。
-`Op.compute (fun () -> ... Op.next (loop ...) ...)`の形の自己再帰は、`Op.next`が`Compute`をその場で呼ぶため、`loop`が引数位置にあると末尾呼び出しにならず1行ごとにフレームが積まれる（同値が長く続く集約・重複除去で起きやすい）。
+Windows CIでは **exit code -1073741819**（`0xC0000005`）として現れることもある。
+Windowsのワーカースレッドは既定1MiBスタックなので、Linuxの8MiBでは通る退行がWindows CIだけで落ちることがある。
+
+`Op.compute (fun () -> ... Op.next (loop ...) ...)`の形の自己再帰は、`Op.next`が`Compute`の本体を末尾呼び出しするときにスタックを積まない。
+`Op.drive`がフレームの有無にかかわらず`applyFrames frames (f ())`の形で本体を呼ぶと、フレームが空でも`drive`のフレームが1段残り、1行ごとに積まれて落ちる。
+フレームが空なら`f ()` / `step ...`を直接末尾呼び出しする（回帰: `OpTests` の `末尾再帰: Op.compute内のOp.next再帰を深く回してもスタックを食わない`）。
 
 末尾再帰、`>>=`、CPS、deep ASTの経路を確認する。
+1MiBの専用スレッドで回すテスト（`Op.pullとOp.cancellableを深く入れ子にしてもスタックを食わない` / `Op.compute内のOp.next再帰を深く回してもスタックを食わない` / `深いサブクエリの入れ子も実行できる`）で検出する。
 詳細ログは`dotnet test --logger "console;verbosity=detailed"`で見る。
 
 ### 10.3 SSTable走査を閉じないとWindowsではファイルを削除できない
