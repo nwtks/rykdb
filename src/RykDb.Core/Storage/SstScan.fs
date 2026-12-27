@@ -145,13 +145,6 @@ module internal SstScan =
     /// 次のエントリを返す（割当なしの構造体ステップ）。
     let nextStep (scan: SstScan) = nextStepWithFilters [] None scan
 
-    /// 次のエントリを返す（公開互換API。ホットパスは `nextStep` を使う）。
-    let next (scan: SstScan) =
-        match nextStep scan with
-        | SstStepDone -> ret None
-        | SstStepError e -> err e
-        | SstStepEntry(e, rest) -> ret (Some(e, rest))
-
     /// 明示的に資源を解放する（終端・エラー後の呼び出しも安全）。
     let dispose (scan: SstScan) = (scan :> System.IDisposable).Dispose()
 

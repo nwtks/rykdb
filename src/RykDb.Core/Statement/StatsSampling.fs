@@ -277,22 +277,22 @@ module internal StatsSampling =
         =
         if cancelledAt cancel count then
             SstScan.dispose scan
-            err (DbError.cancelled "ANALYZEはキャンセルされました")
+            DbError.cancelled "ANALYZEはキャンセルされました" |> err
         else
             reportProgress progress tableName count
 
-            match SstScan.next scan with
-            | Error e ->
-                SstScan.dispose scan
-                err e
-            | Ok None -> ret (count, totalBytes, state)
-            | Ok(Some(entry, rest)) ->
+            match SstScan.nextStep scan with
+            | SstStepEntry(entry, rest) ->
                 let state, totalBytes =
                     match SstEntry.value entry with
                     | ValueSome row -> accumulate state row, totalBytes + float (ValueCodec.managedRowBytes row)
                     | ValueNone -> state, totalBytes
 
                 consumeScan cancel progress tableName accumulate totalBytes (count + 1L) state rest
+            | SstStepDone -> ret (count, totalBytes, state)
+            | SstStepError e ->
+                SstScan.dispose scan
+                err e
 
     /// reservoir samplingで標本を集める（末尾再帰）。
     /// 標本は固定長配列に保持し、置換は O(1) で行う
@@ -310,16 +310,12 @@ module internal StatsSampling =
         =
         if cancelledAt cancel count then
             SstScan.dispose scan
-            err (DbError.cancelled "ANALYZEはキャンセルされました")
+            DbError.cancelled "ANALYZEはキャンセルされました" |> err
         else
             reportProgress progress tableName count
 
-            match SstScan.next scan with
-            | Error e ->
-                SstScan.dispose scan
-                err e
-            | Ok None -> ret (count, sampleCount)
-            | Ok(Some(entry, rest)) ->
+            match SstScan.nextStep scan with
+            | SstStepEntry(entry, rest) ->
                 match SstEntry.value entry with
                 | ValueNone -> sampleScan cancel progress tableName reservoir count sampleCount rng rest
                 | ValueSome row ->
@@ -337,6 +333,10 @@ module internal StatsSampling =
                             reservoir.[j] <- row
 
                         sampleScan cancel progress tableName reservoir count sampleCount rng rest
+            | SstStepDone -> ret (count, sampleCount)
+            | SstStepError e ->
+                SstScan.dispose scan
+                err e
 
     /// 標本走査から (全体行数, 標本数, 行バイト合計, reservoir状態) を求める。
     let private sampledTotalsOf

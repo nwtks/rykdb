@@ -23,7 +23,6 @@ module internal SstScan =
     val ofArray: SstEntry array -> int -> int -> int -> (int -> SstStep<SstScan>) -> (unit -> unit) -> SstScan
     val ofObjState: obj -> (obj -> SstStep<SstScan>) -> (obj -> unit) -> SstScan
     val nextStep: SstScan -> SstStep<SstScan>
-    val next: SstScan -> Result<(SstEntry * SstScan) option, DbError>
     val dispose: SstScan -> unit
     val withScan: (SstScan -> Result<'a, DbError>) -> SstScan -> Result<'a, DbError>
     val toArray: SstScan -> Result<SstEntry array, DbError>

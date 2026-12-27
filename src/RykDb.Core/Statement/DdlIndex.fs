@@ -112,11 +112,10 @@ module internal DdlIndex =
         (scan: SstScan)
         =
         if cancel.IsCancellationRequested then
-            err (DbError.cancelled "UNIQUE索引の検査はキャンセルされました")
+            DbError.cancelled "UNIQUE索引の検査はキャンセルされました" |> err
         else
-            match SstScan.next scan with
-            | Ok None -> ret ()
-            | Ok(Some(e, rest)) ->
+            match SstScan.nextStep scan with
+            | SstStepEntry(e, rest) ->
                 match OrderPreserving.readValues idx.Columns.Length (Cursor.create (SstEntry.key e)) with
                 | Ok(values, _) ->
                     if values |> Array.exists SqlValue.isNull then
@@ -126,11 +125,12 @@ module internal DdlIndex =
                         | Ok prefix ->
                             match previous with
                             | Some before when Bytes.compare before prefix = 0 ->
-                                err (DbError.constraintViolation (sprintf "UNIQUE制約に違反: %s" idx.Name))
+                                sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation |> err
                             | _ -> checkUniqueEntries cancel idx (Some prefix) rest
                         | Error e -> err e
                 | Error e -> err e
-            | Error e -> err e
+            | SstStepDone -> ret ()
+            | SstStepError e -> err e
 
     /// 索引keyspaceのUNIQUE制約を検査する。
     let private checkUniqueIndex (idx: IndexSchema) (store: RowStore) (cancel: System.Threading.CancellationToken) =

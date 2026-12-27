@@ -38,22 +38,22 @@ module internal DdlAlterColumn =
         (scan: SstScan)
         =
         if cancel.IsCancellationRequested then
-            err (DbError.cancelled "ALTER TABLEはキャンセルされました")
+            DbError.cancelled "ALTER TABLEはキャンセルされました" |> err
         else
-            match SstScan.next scan with
-            | Ok None -> ret txn
-            | Ok(Some(e, rest)) ->
+            match SstScan.nextStep scan with
+            | SstStepEntry(e, rest) ->
                 match SstEntry.value e with
                 | ValueNone -> rewriteSpaceLoop cancel space transform txn rest
                 | ValueSome row ->
                     match transform row with
-                    | Ok None -> rewriteSpaceLoop cancel space transform txn rest
                     | Ok(Some next) ->
                         match Transaction.put space (SstEntry.key e) next txn |> Transaction.checkLimit with
                         | Ok txn2 -> rewriteSpaceLoop cancel space transform txn2 rest
                         | Error e -> err e
+                    | Ok None -> rewriteSpaceLoop cancel space transform txn rest
                     | Error e -> err e
-            | Error e -> err e
+            | SstStepDone -> ret txn
+            | SstStepError e -> err e
 
     /// keyspaceの全行を変換してtransactionに積む。
     /// `transform` がNoneを返した行は書き換えない（対象外・変換済み）。
@@ -393,18 +393,18 @@ module internal DdlAlterColumn =
         (scan: SstScan)
         =
         if cancel.IsCancellationRequested then
-            err (DbError.cancelled "ALTER TABLEはキャンセルされました")
+            DbError.cancelled "ALTER TABLEはキャンセルされました" |> err
         else
-            match SstScan.next scan with
-            | Ok None -> ret ()
-            | Ok(Some(e, rest)) ->
+            match SstScan.nextStep scan with
+            | SstStepEntry(e, rest) ->
                 match SstEntry.value e with
                 | ValueSome row when row.Length > pos && SqlValue.isNull row.[pos] ->
                     sprintf "列%sにNULLの行があるためNOT NULLにできません" name
                     |> DbError.constraintViolation
                     |> err
                 | _ -> checkNoNullRows cancel pos name rest
-            | Error e -> err e
+            | SstStepDone -> ret ()
+            | SstStepError e -> err e
 
     /// 既存行の列位置 `pos` にNULLが無いことを確かめる（その列だけを復号する）。
     let private checkNoNulls (schema: TableSchema) (pos: int) (name: string) (state: ExecState) =

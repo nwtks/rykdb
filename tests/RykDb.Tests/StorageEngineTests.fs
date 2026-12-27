@@ -309,13 +309,13 @@ let ``StorageEngineRead.scanAtMasked: limitの終端で走査のファイルを�
             let scan = ok (StorageEngineRead.scanAtMasked [||] 1 [| true |] None engine)
 
             let rest =
-                match SstScan.next scan with
-                | Ok(Some(_, rest)) -> rest
+                match SstScan.nextStep scan with
+                | SstStepEntry(_, rest) -> rest
                 | _ -> failwith "1 行目が取れませんでした"
 
             // limitの終端。ScanScopeを持たない呼び出しでもここで閉じる。
-            match SstScan.next rest with
-            | Ok None -> ()
+            match SstScan.nextStep rest with
+            | SstStepDone -> ()
             | _ -> Assert.Fail "limit 1 の終端が None ではありませんでした"
 
             // SSTableのFileStreamが残っていないことを、FileShare.Noneで開き直して確かめる。

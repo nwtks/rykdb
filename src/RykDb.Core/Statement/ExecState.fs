@@ -363,11 +363,11 @@ module internal ExecState =
         if n <= 0 || bytes >= BackfillChunkBytes then
             ret (List.rev acc, scan)
         else
-            match SstScan.next scan with
-            | Ok None -> ret (List.rev acc, SstScan.Empty)
-            | Ok(Some(e, rest)) ->
+            match SstScan.nextStep scan with
+            | SstStepEntry(e, rest) ->
                 takeScanChunkLoop (e :: acc) (bytes + int64 (SstEntry.approximateBytes e)) (n - 1) rest
-            | Error e ->
+            | SstStepDone -> ret (List.rev acc, SstScan.Empty)
+            | SstStepError e ->
                 SstScan.dispose scan
                 err e
 

@@ -289,8 +289,8 @@ module internal RowAccess =
 
     /// ストア走査を1段進め、残るtxnスロットを出力する1ステップ。
     and private mergeDescScan (configObj: obj) (config: MergeDescConfig) (state: MergeDescState) =
-        match SstScan.next state.Scan with
-        | Ok(Some(e, rest)) ->
+        match SstScan.nextStep state.Scan with
+        | SstStepEntry(e, rest) ->
             mergeDescStep
                 configObj
                 (box
@@ -298,8 +298,8 @@ module internal RowAccess =
                         StoreHead = Some e
                         Scan = rest
                     })
-        | Ok None -> mergeDescRemainingSlots configObj config state
-        | Error e ->
+        | SstStepDone -> mergeDescRemainingSlots configObj config state
+        | SstStepError e ->
             SstScan.dispose state.Scan
             OpStep.OpError e
 

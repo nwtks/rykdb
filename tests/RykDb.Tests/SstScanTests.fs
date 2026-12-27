@@ -38,8 +38,8 @@ let private oneShotScan (label: string) (scan: SstScan) =
 
 [<Fact>]
 let ``SstScan.empty: 次はNone`` () =
-    match SstScan.next SstScan.Empty with
-    | Ok None -> ()
+    match SstScan.nextStep SstScan.Empty with
+    | SstStepDone -> ()
     | other -> failActual "empty は None を返すべき" other
 
 [<Fact>]
@@ -117,12 +117,15 @@ let ``SstScan.withScan: 成功・失敗のどちらでもDisposeする`` () =
 [<Fact>]
 let ``SstScan: one-shotガードは同じ値の2回目のnextを検出する`` () =
     let scan = oneShotScan "guard" (scanOfEntries (sstEntries 1))
-    Assert.True((ok (SstScan.next scan)).IsSome)
+
+    match SstScan.nextStep scan with
+    | SstStepEntry(_, _) -> ()
+    | _ -> failwith "1 行目が取れませんでした"
 
     let mutable detected = false
 
     try
-        SstScan.next scan |> ignore
+        SstScan.nextStep scan |> ignore
     with _ ->
         detected <- true
 

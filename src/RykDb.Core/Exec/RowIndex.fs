@@ -80,15 +80,15 @@ module internal RowIndex =
         if i >= slotCount then
             indexScanDrainStep rowOf inRange slotArr slotCount scan i
         else
-            match SstScan.next scan with
-            | Ok(Some(e, rest)) ->
+            match SstScan.nextStep scan with
+            | SstStepEntry(e, rest) ->
                 if not (inRange (SstEntry.key e)) then
                     SstScan.dispose rest
                     Op.next (indexScanEmitSlots rowOf slotArr slotCount i)
                 else
                     indexScanMergeEntryStep rowOf inRange slotArr slotCount e rest i
-            | Ok None -> Op.next (indexScanEmitSlots rowOf slotArr slotCount i)
-            | Error e ->
+            | SstStepDone -> Op.next (indexScanEmitSlots rowOf slotArr slotCount i)
+            | SstStepError e ->
                 SstScan.dispose scan
                 OpStep.OpError e
 
@@ -101,8 +101,8 @@ module internal RowIndex =
         (scan: SstScan)
         (i: int)
         =
-        match SstScan.next scan with
-        | Ok(Some(e, rest)) ->
+        match SstScan.nextStep scan with
+        | SstStepEntry(e, rest) ->
             if not (inRange (SstEntry.key e)) then
                 SstScan.dispose rest
                 OpStep.OpDone
@@ -110,8 +110,8 @@ module internal RowIndex =
                 indexScanAdvanceScan rowOf inRange slotArr slotCount rest i
             else
                 decodedIndexStep rowOf inRange slotArr slotCount rest (SstEntry.key e) i
-        | Ok None -> OpStep.OpDone
-        | Error e ->
+        | SstStepDone -> OpStep.OpDone
+        | SstStepError e ->
             SstScan.dispose scan
             OpStep.OpError e
 

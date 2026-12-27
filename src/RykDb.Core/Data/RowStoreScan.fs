@@ -302,10 +302,10 @@ module internal RowStoreScan =
         if n <= 0 then
             ret (List.rev acc, scan)
         else
-            match SstScan.next scan with
-            | Ok(Some(e, rest)) -> takeKeys (n - 1) (SstEntry.key e :: acc) rest
-            | Ok None -> ret (List.rev acc, SstScan.Empty)
-            | Error e ->
+            match SstScan.nextStep scan with
+            | SstStepEntry(e, rest) -> takeKeys (n - 1) (SstEntry.key e :: acc) rest
+            | SstStepDone -> ret (List.rev acc, SstScan.Empty)
+            | SstStepError e ->
                 SstScan.dispose scan
                 err e
 
