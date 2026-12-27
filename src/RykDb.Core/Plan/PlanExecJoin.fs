@@ -1,6 +1,6 @@
 // ===========================================================================
 // PlanExecJoin — 結合と索引走査の実行（Opの組み立て）。
-// 依存: DbError / ExecContext / Expr / Logical / OpsJoinHash / OpsJoinMark / OpsJoinMerge / OpsJoinNested / OpsJoinSemiAnti / PlanExecScan / ScanNeeds / Schema / SqlValue
+// 依存: DbError / ExecAccess / ExecContext / Expr / Logical / OpsJoinHash / OpsJoinMark / OpsJoinMerge / OpsJoinNested / OpsJoinSemiAnti / PlanExecScan / ScanNeeds / Schema / SqlValue
 // ===========================================================================
 
 namespace RykDb.Core
@@ -338,13 +338,13 @@ module internal PlanExecJoin =
         (rightMask: Mask)
         =
         let lookupBatch keys =
-            ExecContext.byPrimaryKeyManyMasked ctx frame.RightName keys rightMask
+            ExecAccess.byPrimaryKeyManyMasked ctx frame.RightName keys rightMask
 
         joinWithLookup
             frame
             left
             keys
-            (fun keyValues -> ExecContext.byPrimaryKeyMasked ctx frame.RightName keyValues rightMask)
+            (fun keyValues -> ExecAccess.byPrimaryKeyMasked ctx frame.RightName keyValues rightMask)
             (Some lookupBatch)
             LookupBatchSize
 
@@ -359,7 +359,7 @@ module internal PlanExecJoin =
         =
         result {
             let! scanMask, fetchMask =
-                ExecContext.indexAccessMasks ctx frame.RightName indexName rightMask
+                ExecAccess.indexAccessMasks ctx frame.RightName indexName rightMask
 
             return!
                 joinWithLookup frame left keys (lookupIndexRows ctx frame.RightName indexName scanMask fetchMask) None 0
@@ -416,7 +416,7 @@ module internal PlanExecJoin =
         let mask = semiRightMask ctx frame keys
 
         semiJoinWithLookup frame left keys (fun keyValues ->
-            ExecContext.byPrimaryKeyMasked rightCtx rightName keyValues mask)
+            ExecAccess.byPrimaryKeyMasked rightCtx rightName keyValues mask)
 
     /// 索引引きのセミ/アンチ結合。
     let private execSemiAntiByIndex
@@ -430,7 +430,7 @@ module internal PlanExecJoin =
         =
         let mask = semiRightMask ctx frame keys
 
-        match ExecContext.indexAccessMasks rightCtx rightName indexName mask with
+        match ExecAccess.indexAccessMasks rightCtx rightName indexName mask with
         | Error e -> err e
         | Ok(scanMask, fetchMask) ->
             semiJoinWithLookup frame left keys (lookupIndexRows rightCtx rightName indexName scanMask fetchMask)

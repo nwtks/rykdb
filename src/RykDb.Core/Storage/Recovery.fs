@@ -1,6 +1,6 @@
 // ===========================================================================
 // Recovery — 起動時にMANIFEST・SSTable・WALからLSMの状態を復元する。
-// 依存: FileMetaData / Manifest / Memtable / SstReader / Version / Wal
+// 依存: FileMetaData / ManifestGC / ManifestOpen / Memtable / SstReader / Version / Wal
 //
 // 順序: MANIFESTを開く -> MANIFEST GC -> 孤児を検疫 -> 期限切れの孤児を回収
 //       -> ReadInfoを復元 -> WALを再生 -> 不要なWALを回収 -> WAL状態を決める。
@@ -61,7 +61,9 @@ module internal Recovery =
 
     /// 現在のVersionと古いMANIFESTが参照するファイル番号。
     let private referencedFileNumbersOf (dir: string) (version: Version) =
-        Set.union (Version.allFiles version |> List.map _.FileNumber |> Set.ofList) (Manifest.referencedFileNumbers dir)
+        Set.union
+            (Version.allFiles version |> List.map _.FileNumber |> Set.ofList)
+            (ManifestGC.referencedFileNumbers dir)
 
     /// 検疫先のパス（同名ならタイムスタンプを付ける）。
     let private quarantineTargetOf (quarantine: string) (name: string) =
@@ -308,9 +310,9 @@ module internal Recovery =
     /// [hook] はテスト用で、復旧の各チェックポイントで呼ばれる（Noneなら何もしない）。
     let recoverWithSyncWithHook (dir: string) (sync: IStorageSync) (hook: (string -> unit) option) =
         result {
-            let! version, manifestNumber = Manifest.openVerifiedWithSync dir sync
+            let! version, manifestNumber = ManifestOpen.openVerifiedWithSync dir sync
             checkpoint hook "manifest-open"
-            Manifest.collectGarbageWithSync dir manifestNumber ManifestRetention sync
+            ManifestGC.collectGarbageWithSync dir manifestNumber ManifestRetention sync
             checkpoint hook "manifest-gc"
             do! quarantineOrphans dir version
             checkpoint hook "orphan-quarantine"

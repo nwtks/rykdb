@@ -1,6 +1,6 @@
 // ===========================================================================
 // DmlCandidateScan — UPDATE / DELETEの候補行選択（走査と相関絞り込み）。
-// 依存: Binder / DbError / Decorrelate / ExecContext / Expr / JoinStrategy / Op / OpsFilter / OpsJoinSemiAnti / Plan / PlanExec / Predicate / RowIndex / RowPrimary / ScanMethod / ScanPlanner / Schema / SqlName / TableSchema
+// 依存: Binder / DbError / Decorrelate / ExecAccess / ExecContext / ExecFetch / Expr / JoinStrategy / Op / OpsFilter / OpsJoinSemiAnti / Plan / PlanExec / Predicate / RowIndex / RowPrimary / ScanMethod / ScanPlanner / Schema / SqlName / TableSchema
 // ===========================================================================
 
 namespace RykDb.Core
@@ -79,7 +79,7 @@ module internal DmlCandidateScan =
     /// 必要なら主キーから足りない列を取り補う。
     let private fetchMissingIfNeeded (schemaName: string) (fetchMask: Mask) (op: Op) (ctx: ExecContext) =
         if fetchMask |> Array.exists id then
-            ExecContext.fetchMissing ctx schemaName fetchMask op
+            ExecFetch.fetchMissing ctx schemaName fetchMask op
         else
             ret op
 
@@ -94,7 +94,7 @@ module internal DmlCandidateScan =
         =
         result {
             let! table = ExecContext.schemaOf schemaName ctx
-            let! scanMask, fetchMask = ExecContext.indexAccessMasks ctx schemaName indexName mask
+            let! scanMask, fetchMask = ExecAccess.indexAccessMasks ctx schemaName indexName mask
             let! op = build scanMask
             let! op = applyIndexPreFilter table preFilter op
             return! fetchMissingIfNeeded schemaName fetchMask op ctx
@@ -206,17 +206,17 @@ module internal DmlCandidateScan =
                 ctx.Txn
         | ScanMethod.IndexLookup(indexName, values) ->
             indexCandidateScan schema.Name mask indexName (preFilterOf indexName) ctx (fun scanMask ->
-                ExecContext.byIndexMasked ctx schema.Name indexName values 0 scanMask)
+                ExecAccess.byIndexMasked ctx schema.Name indexName values 0 scanMask)
         | ScanMethod.IndexInLookup(indexName, keys) ->
             keys
             |> Seq.map (fun values ->
                 indexCandidateScan schema.Name mask indexName (preFilterOf indexName) ctx (fun scanMask ->
-                    ExecContext.byIndexMasked ctx schema.Name indexName values 0 scanMask))
+                    ExecAccess.byIndexMasked ctx schema.Name indexName values 0 scanMask))
             |> all
             |> Result.map (fun ops -> List.foldBack Op.append ops Op.Empty)
         | ScanMethod.IndexRangeScan(indexName, lower, upper) ->
             indexCandidateScan schema.Name mask indexName (preFilterOf indexName) ctx (fun scanMask ->
-                ExecContext.byIndexRangeMasked ctx schema.Name indexName lower upper 0 scanMask)
+                ExecAccess.byIndexRangeMasked ctx schema.Name indexName lower upper 0 scanMask)
 
     /// 1つの相関ソースで候補行を絞る。
     let private narrowOneCandidate

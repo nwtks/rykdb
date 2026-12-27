@@ -1,6 +1,6 @@
 // ===========================================================================
 // CoordinatorStorage — VersionCoordinatorが使うストレージ操作の契約。
-// 依存: Compaction / CompactionJobs / FileMetaData / Manifest / StorageEngine
+// 依存: Compaction / CompactionJobs / FileMetaData / Manifest / ManifestOpen / StorageEngine
 // ===========================================================================
 
 namespace RykDb.Core
@@ -66,7 +66,7 @@ module internal CoordinatorStorage =
 
     /// MANIFESTを検証付きで開き直す。
     let private openManifest (dir: string) (engine: StorageEngine) =
-        Manifest.openVerifiedWithSync dir engine.Sync
+        ManifestOpen.openVerifiedWithSync dir engine.Sync
 
     /// SSTableのスキャンを開く（テスト用フック付き）。
     let private openScanWithHook (dir: string) (scanHook: (FileMetaData -> unit) option) (f: FileMetaData) =

@@ -1,6 +1,6 @@
 // ===========================================================================
 // StorageEngineWrite — StorageEngineの書き込み経路。
-// 依存: Compaction / CompactionInstall / FileMetaData / Flush / Manifest / Memtable / SstReader / Version / Wal
+// 依存: Compaction / CompactionInstall / FileMetaData / Flush / Manifest / ManifestOpen / Memtable / SstReader / Version / Wal
 //
 // writeBatch、flush、freeze、compactionの適用を扱う。
 // ===========================================================================
@@ -254,7 +254,7 @@ module internal StorageEngineWrite =
             CompactionInstall.apply
                 (fun manifestNumber version edit ->
                     Manifest.logAndApplyWithSync engine.Dir manifestNumber version edit engine.Sync)
-                (fun () -> Manifest.openVerifiedWithSync engine.Dir engine.Sync)
+                (fun () -> ManifestOpen.openVerifiedWithSync engine.Dir engine.Sync)
                 (fun files -> FileMetaData.deleteObsolete engine.Dir files |> ignore)
                 engine.ManifestNumber
                 engine.Version

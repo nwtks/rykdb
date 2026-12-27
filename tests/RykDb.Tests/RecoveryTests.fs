@@ -61,7 +61,7 @@ let ``Recovery.recover: MANIFESTが参照するSSTableが無ければCorruptionE
         ensureDirectory dir
 
         let _ =
-            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+            ok (ManifestOpen.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
 
         let _ =
             Manifest.logAndApplyWithSync

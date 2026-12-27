@@ -1,48 +1,9 @@
 // ===========================================================================
 // OpsJoinSemiAnti — セミ / アンチ結合（EXISTS / NOT EXISTSのdecorrelation）。
-// 依存: Eval / EvalPrepare / JoinKeyCodec / Op / Schema / SpillSpool
+// 依存: Eval / EvalPrepare / JoinKeyCodec / Op / OpsJoinSemiNullAware / OpsJoinSemiTypes / Schema / SpillSpool
 // ===========================================================================
 
 namespace RykDb.Core
-
-/// 入れ子ループ版セミ/アンチ結合の共通引数。
-type internal SemiJoinContext =
-    {
-        Budget: MemoryBudget
-        IsAnti: bool
-        LeftSchema: Schema
-        Left: Op
-        RightSchema: Schema
-        Right: Op
-        On: Expr
-    }
-
-/// ハッシュ版セミ/アンチ結合の共通引数。
-type internal SemiHashContext =
-    {
-        Budget: MemoryBudget
-        IsAnti: bool
-        LeftSchema: Schema
-        Left: Op
-        LeftKeys: int array
-        RightSchema: Schema
-        Right: Op
-        RightKeys: int array
-        On: Expr
-        Residual: Expr option
-    }
-
-/// 索引セミ/アンチ結合の共通引数。
-type internal SemiIndexedContext =
-    {
-        IsAnti: bool
-        LeftSchema: Schema
-        Left: Op
-        LeftKeys: int array
-        RightSchema: Schema
-        Residual: Expr option
-        LookupRows: Row -> Result<Op, DbError>
-    }
 
 module internal OpsJoinSemiAnti =
     // -----------------------------------------------------------------------
@@ -53,9 +14,6 @@ module internal OpsJoinSemiAnti =
     // 右の行は出力しないが、ONの評価には右の列が要るため
     // `Schema.concat left right` の位置で評価する（`Eval.matchesJoinedV`）。
     // -----------------------------------------------------------------------
-
-    /// セミは一致行を、アンチは未一致行を残す。
-    let private keepOf (isAnti: bool) (matched: bool) = if isAnti then not matched else matched
 
     /// 1つの右行について、左ブロックの一致フラグを立てる。
     /// 左1行と右1行を照合し、一致ならフラグを立てる。
@@ -154,7 +112,7 @@ module internal OpsJoinSemiAnti =
         | Emit(leftRows, lnext, matched, i) ->
             if i >= leftRows.Length then
                 semiBlockStep configObj (box (Load([], lnext)))
-            elif keepOf ctx.IsAnti matched.[i] then
+            elif OpsJoinSemiTypes.keepOf ctx.IsAnti matched.[i] then
                 OpStep.OpRow(leftRows.[i], resume (Emit(leftRows, lnext, matched, i + 1)))
             else
                 semiBlockStep configObj (box (Emit(leftRows, lnext, matched, i + 1)))
@@ -233,255 +191,12 @@ module internal OpsJoinSemiAnti =
             (fun lrow lnext ->
                 match anyMatchGo resolve ctx.On lrow rightRows 0 with
                 | DbOk matched ->
-                    if keepOf ctx.IsAnti matched then
+                    if OpsJoinSemiTypes.keepOf ctx.IsAnti matched then
                         OpStep.OpRow(lrow, semiJoinRows ctx resolve rightRows lnext)
                     else
                         Op.next (semiJoinRows ctx resolve rightRows lnext)
                 | DbErr e -> OpStep.OpError e)
             cur
-
-    /// NOT IN のNULL-awareアンチ結合でハッシュするキー評価器。
-    type private NullAwareAntiPlan =
-        {
-            LeftKeyPlan: JoinKeyPlan
-            RightKeyPlan: JoinKeyPlan
-            /// 候補行に評価する述語（Noneなら相関なしで常に真）。
-            /// 数値正規化が粗いfloatキーでは元のON全体、それ以外は相関だけ。
-            MatchPredicate: Expr option
-        }
-
-    /// 連言へ分解する作業リストを回す。
-    [<TailCall>]
-    let rec private splitConjunctsLoop (acc: Expr list) =
-        function
-        | [] -> List.rev acc
-        | Expr.Binary(BinaryOp.And, a, b) :: rest -> splitConjunctsLoop acc (a :: b :: rest)
-        | x :: rest -> splitConjunctsLoop (x :: acc) rest
-
-    /// 連言へ分解する（`Predicate.splitConjuncts` のExec版）。
-    let private splitConjuncts (on: Expr) = splitConjunctsLoop [] [ on ]
-
-    /// NULL-aware述語 `(a IS NULL OR b IS NULL OR a = b)` を取り出す。
-    let private nullAwareConjunctOf =
-        function
-        | Expr.Binary(BinaryOp.Or,
-                      Expr.Binary(BinaryOp.Or, Expr.IsNull(a, false), Expr.IsNull(b, false)),
-                      Expr.Binary(BinaryOp.Eq, c, d)) when
-            Expr.toDisplayString a = Expr.toDisplayString c
-            && Expr.toDisplayString b = Expr.toDisplayString d
-            ->
-            Some(a, b)
-        | _ -> None
-
-    /// 連言リストを1つの式へ戻す（空ならNone）。
-    let private conjunctionOf =
-        function
-        | [] -> None
-        | x :: rest -> rest |> List.fold (fun acc e -> Expr.Binary(BinaryOp.And, acc, e)) x |> Some
-
-    /// 比較可能な型の左右式からNULL-awareアンチ結合のキー評価器を作る。
-    let private nullAwarePlanOf
-        (leftSchema: Schema)
-        (rightSchema: Schema)
-        (leftExpr: Expr)
-        (rightExpr: Expr)
-        (ta: DataType)
-        (tb: DataType)
-        (on: Expr)
-        (others: Expr list)
-        =
-        if ta = tb || JoinKeyCodec.hashComparableTypes ta tb then
-            let floatKey = JoinKeyCodec.hashFloatKey ta tb
-
-            let leftPlan =
-                JoinKeyCodec.keyPlanOf leftSchema [| -1 |] [| Some leftExpr |] [| floatKey |]
-
-            let rightPlan =
-                JoinKeyCodec.keyPlanOf rightSchema [| -1 |] [| Some rightExpr |] [| floatKey |]
-
-            let matchPredicate = if floatKey then Some on else conjunctionOf others
-
-            Some
-                {
-                    LeftKeyPlan = leftPlan
-                    RightKeyPlan = rightPlan
-                    MatchPredicate = matchPredicate
-                }
-        else
-            None
-
-    /// 連言を先頭から調べ、NULL-awareキー対を作る。
-    /// `othersRev` はNULL-aware以外の先行連言（逆順）。
-    [<TailCall>]
-    let rec private nullAwarePlanLoop (leftSchema: Schema) (rightSchema: Schema) (on: Expr) (othersRev: Expr list) =
-        function
-        | [] -> None
-        | conjunct :: rest ->
-            match nullAwareConjunctOf conjunct with
-            | Some(a, b) ->
-                let others = List.rev othersRev @ rest
-
-                match
-                    JoinKeyCodec.exprSideTypeOf leftSchema rightSchema a,
-                    JoinKeyCodec.exprSideTypeOf leftSchema rightSchema b
-                with
-                | Some(true, ta), Some(false, tb) -> nullAwarePlanOf leftSchema rightSchema a b ta tb on others
-                | Some(false, ta), Some(true, tb) -> nullAwarePlanOf leftSchema rightSchema b a tb ta on others
-                | _ -> None
-            | None -> nullAwarePlanLoop leftSchema rightSchema on (conjunct :: othersRev) rest
-
-    /// ONからNULL-awareアンチ結合のハッシュキー対を取り出す。
-    /// 型が静的に分かって比較可能な式だけをキーにし、意味は元のONの評価で保証する。
-    let private tryNullAwarePlan (leftSchema: Schema) (rightSchema: Schema) (on: Expr) =
-        nullAwarePlanLoop leftSchema rightSchema on [] (splitConjuncts on)
-
-    /// 右行をキーごとのバケットとNULL行へ振り分ける本体。
-    [<TailCall>]
-    let rec private nullAwareBuildLoop
-        (plan: NullAwareAntiPlan)
-        (rightRows: Row array)
-        (table: System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>)
-        (nullRows: ResizeArray<Row>)
-        (i: int)
-        =
-        if i >= rightRows.Length then
-            Ok(table, nullRows)
-        else
-            let rrow = rightRows.[i]
-
-            match JoinKeyCodec.encodeExprKey plan.RightKeyPlan rrow with
-            | Ok(Some key) ->
-                match table.TryGetValue key with
-                | true, bucket -> bucket.Add rrow
-                | _ ->
-                    let bucket = ResizeArray<Row>()
-                    bucket.Add rrow
-                    table.[key] <- bucket
-
-                nullAwareBuildLoop plan rightRows table nullRows (i + 1)
-            | Ok None ->
-                nullRows.Add rrow
-                nullAwareBuildLoop plan rightRows table nullRows (i + 1)
-            | Error e -> err e
-
-    /// NULL-awareアンチ結合の右をキーごとのバケットとNULL行へ分ける。
-    let private nullAwareBuild (plan: NullAwareAntiPlan) (rightRows: Row array) =
-        let table =
-            System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>> HashIdentity.Structural
-
-        let nullRows = ResizeArray<Row>()
-        nullAwareBuildLoop plan rightRows table nullRows 0
-
-    /// 候補行1つを述語で照合する（述語なしは常に一致）。
-    let private matchCandidate (resolve: Prepared) (predicate: Expr option) (lrow: Row) (rrow: Row) =
-        match predicate with
-        | Some on -> Eval.matchesJoinedV resolve lrow rrow on
-        | None -> DbOk true
-
-    /// 配列の右行を順に述語で照合する（左キーがNULLのとき全行が候補）。
-    [<TailCall>]
-    let rec private anyMatchArray (resolve: Prepared) (predicate: Expr option) (lrow: Row) (rows: Row array) (i: int) =
-        if i >= rows.Length then
-            DbOk false
-        else
-            match matchCandidate resolve predicate lrow rows.[i] with
-            | DbOk true -> DbOk true
-            | DbOk false -> anyMatchArray resolve predicate lrow rows (i + 1)
-            | DbErr e -> DbErr e
-
-    /// バケットの右行を順に述語で照合する。
-    [<TailCall>]
-    let rec private anyMatchBucket
-        (resolve: Prepared)
-        (predicate: Expr option)
-        (lrow: Row)
-        (rows: ResizeArray<Row>)
-        (i: int)
-        =
-        if i >= rows.Count then
-            DbOk false
-        else
-            match matchCandidate resolve predicate lrow rows.[i] with
-            | DbOk true -> DbOk true
-            | DbOk false -> anyMatchBucket resolve predicate lrow rows (i + 1)
-            | DbErr e -> DbErr e
-
-    /// 一致するバケットとNULL行を照合する（左キーが非NULLのとき）。
-    let private matchedCandidatesOf
-        (resolve: Prepared)
-        (predicate: Expr option)
-        (lrow: Row)
-        (table: System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>)
-        (key: byte array)
-        (nullRows: ResizeArray<Row>)
-        =
-        let bucketResult =
-            match table.TryGetValue key with
-            | true, bucket -> anyMatchBucket resolve predicate lrow bucket 0
-            | _ -> DbOk false
-
-        match bucketResult with
-        | DbOk true -> DbOk true
-        | DbOk false -> anyMatchBucket resolve predicate lrow nullRows 0
-        | DbErr e -> DbErr e
-
-    /// NULL-awareアンチ結合の1左行を判定し、結果のOpStepを返す。
-    /// 継続 `nextOp` は呼び出し側（`semiNullAwareRows`）が作る。
-    let private semiNullAwareStep
-        (ctx: SemiJoinContext)
-        (plan: NullAwareAntiPlan)
-        (resolve: Prepared)
-        (table: System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>)
-        (nullRows: ResizeArray<Row>)
-        (rightRows: Row array)
-        (lrow: Row)
-        (nextOp: Op)
-        =
-        let matchedResult =
-            match JoinKeyCodec.encodeExprKey plan.LeftKeyPlan lrow with
-            | Ok(Some key) -> matchedCandidatesOf resolve plan.MatchPredicate lrow table key nullRows
-            | Ok None -> anyMatchArray resolve plan.MatchPredicate lrow rightRows 0
-            | Error e -> DbErr e
-
-        match matchedResult with
-        | DbOk matched ->
-            if keepOf ctx.IsAnti matched then
-                OpStep.OpRow(lrow, nextOp)
-            else
-                Op.next nextOp
-        | DbErr e -> OpStep.OpError e
-
-    /// NULL-awareアンチ結合の本体（右はメモリ上の配列）。
-    let rec private semiNullAwareRows
-        (ctx: SemiJoinContext)
-        (plan: NullAwareAntiPlan)
-        (resolve: Prepared)
-        (table: System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>)
-        (nullRows: ResizeArray<Row>)
-        (rightRows: Row array)
-        (cur: Op)
-        =
-        Op.pull
-            (fun lrow lnext ->
-                semiNullAwareStep
-                    ctx
-                    plan
-                    resolve
-                    table
-                    nullRows
-                    rightRows
-                    lrow
-                    (semiNullAwareRows ctx plan resolve table nullRows rightRows lnext))
-            cur
-
-    /// メモリ上の右でNULL-awareアンチ結合を行う。
-    let private semiNullAwareMemoryOf (ctx: SemiJoinContext) (plan: NullAwareAntiPlan) (rightRows: Row array) =
-        nullAwareBuild plan rightRows
-        >>= fun (table, nullRows) ->
-            let resolve =
-                EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (Option.toList plan.MatchPredicate)
-
-            ret (semiNullAwareRows ctx plan resolve table nullRows rightRows ctx.Left)
 
     /// セミ/アンチ結合（入れ子ループ）。
     /// NULL-aware NOT INのアンチ結合は等値キーでハッシュ化する。
@@ -491,7 +206,7 @@ module internal OpsJoinSemiAnti =
         >>= fun () ->
             let nullAwarePlan =
                 if ctx.IsAnti then
-                    tryNullAwarePlan ctx.LeftSchema ctx.RightSchema ctx.On
+                    OpsJoinSemiNullAware.tryNullAwarePlan ctx.LeftSchema ctx.RightSchema ctx.On
                 else
                     None
 
@@ -499,7 +214,7 @@ module internal OpsJoinSemiAnti =
             >>= function
                 | RowSpool.Memory rightRows ->
                     match nullAwarePlan with
-                    | Some plan -> semiNullAwareMemoryOf ctx plan rightRows
+                    | Some plan -> OpsJoinSemiNullAware.semiNullAwareMemoryOf ctx plan rightRows
                     | None -> ret (semiJoinRows ctx (semiResolveOf ctx) rightRows ctx.Left)
                 | spool -> ret (semiBlockOp ctx spool (semiResolveOf ctx))
 
@@ -532,7 +247,7 @@ module internal OpsJoinSemiAnti =
         (lrow: Row)
         (lnext: Op)
         =
-        if keepOf ctx.IsAnti matched then
+        if OpsJoinSemiTypes.keepOf ctx.IsAnti matched then
             OpStep.OpRow(lrow, semiHashRows ctx table resolve lnext)
         else
             Op.next (semiHashRows ctx table resolve lnext)
@@ -608,7 +323,7 @@ module internal OpsJoinSemiAnti =
         (lrow: Row)
         (lnext: Op)
         =
-        if keepOf ctx.IsAnti matched then
+        if OpsJoinSemiTypes.keepOf ctx.IsAnti matched then
             OpStep.OpRow(lrow, semiIndexedLoop ctx resolve lnext)
         else
             Op.next (semiIndexedLoop ctx resolve lnext)

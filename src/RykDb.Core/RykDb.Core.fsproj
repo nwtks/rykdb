@@ -43,7 +43,10 @@
     <Compile Include="Storage/SstReader.fs" />
     <Compile Include="Storage/VersionSet.fs" />
     <Compile Include="Storage/ManifestCodec.fs" />
+    <Compile Include="Storage/ManifestSnapshot.fs" />
     <Compile Include="Storage/Manifest.fs" />
+    <Compile Include="Storage/ManifestOpen.fs" />
+    <Compile Include="Storage/ManifestGC.fs" />
     <Compile Include="Storage/PublishedState.fs" />
     <Compile Include="Storage/CompactionPolicy.fs" />
     <Compile Include="Storage/CompactionGC.fs" />
@@ -128,7 +131,10 @@
     <Compile Include="Exec/OpsJoinHashSpill.fs" />
     <Compile Include="Exec/OpsJoinHash.fs" />
     <Compile Include="Exec/OpsJoinNested.fs" />
+    <Compile Include="Exec/OpsJoinSemiTypes.fs" />
+    <Compile Include="Exec/OpsJoinSemiNullAware.fs" />
     <Compile Include="Exec/OpsJoinSemiAnti.fs" />
+    <Compile Include="Exec/OpsJoinMarkBlock.fs" />
     <Compile Include="Exec/OpsJoinMark.fs" />
     <Compile Include="Exec/OpsFilter.fs" />
     <Compile Include="Exec/OpsProject.fs" />
@@ -138,6 +144,8 @@
     <Compile Include="Exec/AggregateState.fs" />
     <Compile Include="Exec/OpsAggregate.fs" />
     <Compile Include="Exec/ExecContext.fs" />
+    <Compile Include="Exec/ExecAccess.fs" />
+    <Compile Include="Exec/ExecFetch.fs" />
     <!-- L8 Plan: 論理計画・計画構築・物理計画・実行 -->
     <Compile Include="Plan/Binder.fs" />
     <Compile Include="Plan/Alias.fs" />

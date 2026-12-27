@@ -838,7 +838,7 @@ let ``StorageEngine.openDatabaseWithOptions: MANIFESTが参照するSSTableが�
         ensureDirectory dir
 
         let _ =
-            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+            ok (ManifestOpen.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
 
         let _ =
             Manifest.logAndApplyWithSync
@@ -859,7 +859,7 @@ let ``StorageEngine.openDatabaseWithOptions: ディスク上の最大ファイ�
         ensureDirectory dir
 
         let _ =
-            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+            ok (ManifestOpen.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
 
         let f = mkSst dir 11L 0 [ Entry.put (intKey 1) 1UL (intRow 1) ]
 
@@ -883,7 +883,7 @@ let ``StorageEngine.openDatabaseWithOptions: 最大SeqNoはファイルの並び
         ensureDirectory dir
 
         let _ =
-            ok (Manifest.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
+            ok (ManifestOpen.openVerifiedWithSync dir (BclStorageSync.Instance :> IStorageSync))
         // SeqNoが「後のファイルで小さくなる」並び（キー順ではfA → fB）
         let fA = mkSst dir 10L 0 [ Entry.put (intKey 1) 5UL (intRow 1) ]
         let fB = mkSst dir 11L 0 [ Entry.put (intKey 2) 3UL (intRow 2) ]

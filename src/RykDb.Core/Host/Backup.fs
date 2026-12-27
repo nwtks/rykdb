@@ -1,6 +1,6 @@
 // ===========================================================================
 // Backup — DBスナップショットのバックアップと検証。
-// 依存: DbError / Engine / FileMetaData / IoBuffer / Manifest / ProcessLock / RowStore / SstReader / Version
+// 依存: DbError / Engine / FileMetaData / IoBuffer / ManifestSnapshot / ProcessLock / RowStore / SstReader / Version
 // ===========================================================================
 
 namespace RykDb.Core
@@ -106,7 +106,7 @@ module Backup =
                     let files = Version.allFiles version
 
                     let! copied, bytes = copyAllSstables root tmp files 0 0L
-                    let! _ = Manifest.writeSnapshotDatabase tmp version sync
+                    let! _ = ManifestSnapshot.writeSnapshotDatabase tmp version sync
                     ()
 
                     do!

@@ -1,6 +1,6 @@
 // ===========================================================================
 // PlanExplainNode — EXPLAINのノード表記・子項目展開・結合順注記。
-// 依存: CostModel / CostRows / ExecContext / Expr / JoinOrder / JoinPlan / JoinStrategy / Logical / OutputSchema / PlanCorrelated / ScanMethod / Schema / SqlLiteral
+// 依存: CostModel / CostRows / ExecAccess / ExecContext / Expr / JoinOrder / JoinPlan / JoinStrategy / Logical / OutputSchema / PlanCorrelated / ScanMethod / Schema / SqlLiteral
 // ===========================================================================
 
 namespace RykDb.Core
@@ -119,7 +119,7 @@ module internal PlanExplainNode =
     let private fetchMaskOf (item: ExplainItem) (name: string) (indexName: string) =
         match item.Context.ScanNeeds.TryGetValue(box item.Tree) with
         | true, mask ->
-            match ExecContext.indexAccessMasks item.Context name indexName mask with
+            match ExecAccess.indexAccessMasks item.Context name indexName mask with
             | Ok(_, fetchMask) when fetchMask |> Array.exists id -> Some fetchMask
             | _ -> None
         | _ -> None

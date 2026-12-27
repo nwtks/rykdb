@@ -227,7 +227,7 @@ type QueryBenchmarks() =
         let storageRows =
             try
                 let op =
-                    ExecContext.byPrimaryKeyMasked lookupPlan.Context "t" [| SqlValue.Int 50000L |] lookupMask
+                    ExecAccess.byPrimaryKeyMasked lookupPlan.Context "t" [| SqlValue.Int 50000L |] lookupMask
                     |> Check.ok
 
                 rowCount op
@@ -337,7 +337,7 @@ type QueryBenchmarks() =
 
         try
             let op =
-                ExecContext.byPrimaryKeyMasked ctx "t" [| SqlValue.Int 50000L |] lookupMask
+                ExecAccess.byPrimaryKeyMasked ctx "t" [| SqlValue.Int 50000L |] lookupMask
                 |> Check.ok
 
             (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue op |> Check.ok).Length

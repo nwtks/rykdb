@@ -1,6 +1,6 @@
 // ===========================================================================
 // PlanExecScan — 走査ノードのOp組み立て（索引アクセス・INリスト・件数ヒント・列マスク）。
-// 依存: ExecContext / Op / OpsFilter / OutputSchema / ScanMethod / ScanNeeds / Schema
+// 依存: ExecAccess / ExecContext / ExecFetch / Op / OpsFilter / OutputSchema / ScanMethod / ScanNeeds / Schema
 // ===========================================================================
 
 namespace RykDb.Core
@@ -15,7 +15,7 @@ module internal PlanExecScan =
     /// 必要なら非被覆列をfetchする。
     let private fetchIndexMissing (ctx: ExecContext) (name: string) (fetchMask: Mask) (op: Op) =
         if fetchMask |> Array.exists id then
-            ExecContext.fetchMissing ctx name fetchMask op
+            ExecFetch.fetchMissing ctx name fetchMask op
         else
             ret op
 
@@ -31,7 +31,7 @@ module internal PlanExecScan =
         (build: Mask -> Result<Op, DbError>)
         =
         result {
-            let! scanMask, fetchMask = ExecContext.indexAccessMasks ctx name indexName mask
+            let! scanMask, fetchMask = ExecAccess.indexAccessMasks ctx name indexName mask
             let! op = build scanMask
             let! op = applyIndexPreFilter ctx name preFilter op
             return! fetchIndexMissing ctx name fetchMask op
@@ -48,7 +48,7 @@ module internal PlanExecScan =
         (preFilter: Expr option)
         =
         execIndexScan ctx name indexName mask preFilter (fun scanMask ->
-            ExecContext.byIndexMasked ctx name indexName values limit scanMask)
+            ExecAccess.byIndexMasked ctx name indexName values limit scanMask)
 
     /// 索引範囲引きのOpを組み立てる。
     let private indexRangeOp
@@ -62,7 +62,7 @@ module internal PlanExecScan =
         (preFilter: Expr option)
         =
         execIndexScan ctx name indexName mask preFilter (fun scanMask ->
-            ExecContext.byIndexRangeMasked ctx name indexName lower upper limit scanMask)
+            ExecAccess.byIndexRangeMasked ctx name indexName lower upper limit scanMask)
 
     /// 索引のキー降順全走査。
     let private indexRangeDescOp
@@ -76,7 +76,7 @@ module internal PlanExecScan =
         (preFilter: Expr option)
         =
         execIndexScan ctx name indexName mask preFilter (fun scanMask ->
-            ExecContext.byIndexDescMasked ctx name indexName lower upper limit scanMask)
+            ExecAccess.byIndexDescMasked ctx name indexName lower upper limit scanMask)
 
     /// 複数の走査Opを連結し、件数ヒントがあれば全体へ適用する。
     /// 右結合で連結する（左結合だとINリストの個数だけ `next` の入れ子が深くなる）。
@@ -86,13 +86,13 @@ module internal PlanExecScan =
 
     /// 主キーINリストを1回のsnapshot leaseでまとめて引いて連結する。
     let private pkInOp (ctx: ExecContext) (name: string) (keys: SqlValue array array) (mask: Mask) (limit: int) =
-        ExecContext.byPrimaryKeyManyMasked ctx name keys mask
+        ExecAccess.byPrimaryKeyManyMasked ctx name keys mask
         |> Result.map (Array.toList >> appendOpsLimited limit)
 
     /// 主キー前置INリストを1つずつ引いて連結する。
     let private pkPrefixInOp (ctx: ExecContext) (name: string) (keys: SqlValue array array) (mask: Mask) (limit: int) =
         keys
-        |> Seq.map (fun values -> ExecContext.pkPrefixMasked ctx name values 0 mask)
+        |> Seq.map (fun values -> ExecAccess.pkPrefixMasked ctx name values 0 mask)
         |> all
         |> Result.map (appendOpsLimited limit)
 
@@ -114,17 +114,17 @@ module internal PlanExecScan =
     /// 走査方法ごとのOpを組み立てる。
     let private opOfScanMethod (ctx: ExecContext) (name: string) (mask: Mask) (limit: int) (preFilter: Expr option) =
         function
-        | ScanMethod.SeqScan -> ExecContext.tableMasked ctx name limit mask
-        | ScanMethod.PkLookup values -> ExecContext.byPrimaryKeyMasked ctx name values mask
-        | ScanMethod.PkPrefixScan(_, prefix) -> ExecContext.pkPrefixMasked ctx name prefix limit mask
+        | ScanMethod.SeqScan -> ExecAccess.tableMasked ctx name limit mask
+        | ScanMethod.PkLookup values -> ExecAccess.byPrimaryKeyMasked ctx name values mask
+        | ScanMethod.PkPrefixScan(_, prefix) -> ExecAccess.pkPrefixMasked ctx name prefix limit mask
         | ScanMethod.PkPrefixRangeScan(_, lower, upper) ->
-            ExecContext.pkPrefixRangeMasked ctx name lower upper limit mask
+            ExecAccess.pkPrefixRangeMasked ctx name lower upper limit mask
         | ScanMethod.PkPrefixInLookup(_, keys) -> pkPrefixInOp ctx name keys mask limit
         | ScanMethod.PkInLookup keys -> pkInOp ctx name keys mask limit
         | ScanMethod.IndexInLookup(indexName, keys) -> indexInOp ctx name indexName keys mask limit preFilter
         | ScanMethod.IndexLookup(indexName, values) -> indexLookupOp ctx name indexName values limit mask preFilter
-        | ScanMethod.RangeScan(_, startKey, endKey) -> ExecContext.rangeScanMasked ctx name startKey endKey limit mask
-        | ScanMethod.RangeScanDesc(_, lower, upper) -> ExecContext.pkDescMasked ctx name lower upper limit mask
+        | ScanMethod.RangeScan(_, startKey, endKey) -> ExecAccess.rangeScanMasked ctx name startKey endKey limit mask
+        | ScanMethod.RangeScanDesc(_, lower, upper) -> ExecAccess.pkDescMasked ctx name lower upper limit mask
         | ScanMethod.IndexRangeScanDesc(indexName, lower, upper) ->
             indexRangeDescOp ctx name indexName lower upper limit mask preFilter
         | ScanMethod.IndexRangeScan(indexName, lower, upper) ->
@@ -173,6 +173,6 @@ module internal PlanExecScan =
         (keyValues: SqlValue array)
         =
         result {
-            let! op = ExecContext.byIndexMasked ctx rightName indexName keyValues 0 scanMask
+            let! op = ExecAccess.byIndexMasked ctx rightName indexName keyValues 0 scanMask
             return! fetchIndexMissing ctx rightName fetchMask op
         }

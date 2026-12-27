@@ -59,7 +59,7 @@ RykDbの型だけでは表現できない不変条件と、その検証可能な
 
 値域が同じでも意味の違う番号（`ManifestNumber`と`FileNumber`、`TxnId`と`SeqNo`）は混用できず、直列化の境界でだけ素の値へ変換できる。
 
-担保: `Types.fs`のunits of measure（`manifestNo` / `txnId`）と`TxnId`、`Manifest.logAndApply`の`int64<manifestNo>`要求、直列化境界の変換。
+担保: `Types.fs`のunits of measure（`manifestNo` / `txnId`）と`TxnId`、`Manifest.logAndApplyWithSync`の`int64<manifestNo>`要求、直列化境界の変換。
 
 ### INV-05: 書き込みのSeqNoは単調に進む
 
@@ -83,7 +83,7 @@ L1以上のファイルのキー範囲は互いに重ならず、各レベルの
 
 MANIFESTは既存の内容を変更せず、新しい状態を追記だけする。
 
-担保: `VersionEdit.encode` / `decode`、`Manifest.logAndApplyWithOutcome`、`CompactionInstall.apply`、`VersionCoordinator.install`。追記と再オープン・ローテーション失敗時に追記前のMANIFESTが有効なまま残ることを検査する回帰テスト。
+担保: `VersionEdit.encode` / `decode`、`Manifest.logAndApplyWithSync`、`CompactionInstall.apply`、`VersionCoordinator.install`。追記と再オープン・ローテーション失敗時に追記前のMANIFESTが有効なまま残ることを検査する回帰テスト。
 
 ### INV-09: WALはcommit済みprefixを再生する
 
@@ -343,7 +343,7 @@ COMMITが適用済みならfsyncが失敗しても結果を捨てず、適用済
 
 クラッシュ復旧はCOMMIT済みのprefixを失わない。保証レベルは[`crash-consistency.md`](crash-consistency.md)に従う。
 
-担保: `CURRENT.A` / `CURRENT.B`、`Manifest.openOrCreateWith`、`Manifest.collectGarbage`、WAL v2のヘッダーCRC、`CrashConsistency: CURRENTの片方を壊しても再オープンできる`、`CrashConsistency: CURRENTの両スロットが失われてもMANIFESTから復旧する`、`CrashConsistency: compactionの出力名が失われても前のVersionと入力から復旧する`、`CrashConsistency: WAL v2のフレームヘッダー破損はCorruptionError`。
+担保: `CURRENT.A` / `CURRENT.B`、`ManifestOpen.openVerifiedWithSync`、`ManifestGC.collectGarbageWithSync`、WAL v2のヘッダーCRC、`CrashConsistency: CURRENTの片方を壊しても再オープンできる`、`CrashConsistency: CURRENTの両スロットが失われてもMANIFESTから復旧する`、`CrashConsistency: compactionの出力名が失われても前のVersionと入力から復旧する`、`CrashConsistency: WAL v2のフレームヘッダー破損はCorruptionError`。
 
 ### INV-54: 索引の等値検索はNUL継続値を一致とみなさない
 
@@ -403,7 +403,7 @@ COMMITが適用済みならfsyncが失敗しても結果を捨てず、適用済
 
 DROPの後始末対象は、後始末が完了するまで失われない。
 
-担保: `DropCleanup.remove`、`Manifest.collectGarbage` / `Recovery.recover`、`Session: カタログ保存に失敗したDROPは後始末ジャーナルを残す`、`DropCleanup: removeは完了したspaceだけを外す`、`DropCleanupRecovery: 後始末に失敗してもジャーナルを残して続行する`。
+担保: `DropCleanup.remove`、`ManifestGC.collectGarbageWithSync` / `Recovery.recover`、`Session: カタログ保存に失敗したDROPは後始末ジャーナルを残す`、`DropCleanup: removeは完了したspaceだけを外す`、`DropCleanupRecovery: 後始末に失敗してもジャーナルを残して続行する`。
 
 ### INV-67: EXISTSの等値相関はNULLを保つ
 
@@ -529,7 +529,7 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 バックアップとリストアは確定状態だけを扱い、壊れたバックアップを正常なDBとして公開しない。
 
-担保: `Session.BackupTo`、`Backup.copySstable` / `copyBackup` / `restoreFrom`、`Manifest.writeSnapshotDatabase`、`Session: BackupToは未commitを含めずRestoreFromで復元できる`。
+担保: `Session.BackupTo`、`Backup.copySstable` / `copyBackup` / `restoreFrom`、`ManifestSnapshot.writeSnapshotDatabase`、`Session: BackupToは未commitを含めずRestoreFromで復元できる`。
 
 ### INV-89: SSTable圧縮は不正な圧縮データをCorruptionErrorにする
 

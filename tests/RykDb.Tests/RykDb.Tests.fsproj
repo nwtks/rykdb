@@ -37,7 +37,10 @@
     <Compile Include="SstReaderTests.fs" />
     <Compile Include="VersionSetTests.fs" />
     <Compile Include="EngineScanTests.fs" />
+    <Compile Include="ManifestSnapshotTests.fs" />
     <Compile Include="ManifestTests.fs" />
+    <Compile Include="ManifestOpenTests.fs" />
+    <Compile Include="ManifestGCTests.fs" />
     <Compile Include="CompactionGCTests.fs" />
     <Compile Include="CompactionTests.fs" />
     <Compile Include="CompactionInstallTests.fs" />
