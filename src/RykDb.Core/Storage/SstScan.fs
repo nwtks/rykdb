@@ -46,6 +46,9 @@ module internal SstScan =
     /// ステップ関数から走査を作る（資源は持たない）。
     let private ofStep (step: unit -> SstStep<SstScan>) = SstScan(step, ignore)
 
+    /// 終端（これ以上要素は無い）。
+    let Empty = ofStep (fun () -> SstStepDone)
+
     /// ファイルなど資源を持つステップ走査を作る。
     /// `Dispose` で `close` を呼ぶので、途中で捨ててもハンドルが残らない。
     let ofStepWithClose (step: unit -> SstStep<SstScan>) (close: unit -> unit) = SstScan(step, close)
@@ -61,12 +64,6 @@ module internal SstScan =
         =
         ArrayScan(entries, pos, count, limit, loadNext, close)
 
-    /// 状態付き走査を作る。
-    /// `StateScan` は異なる状態型を1つの型で持つため内部では `obj` を使うが、
-    /// キャストはこの関数の中だけに閉じ込める（呼び出し側は型付きのまま書ける）。
-    let ofState<'s> (state: 's) (step: 's -> SstStep<SstScan>) (close: 's -> unit) =
-        StateScan(box state, (fun o -> step (unbox<'s> o)), (fun o -> close (unbox<'s> o)))
-
     /// `obj` 状態のまま渡す走査。
     /// 呼び出し側が型変換を関数内に閉じ込めることで、行ごとのアダプタクロージャを避ける。
     let ofObjState (state: obj) (step: obj -> SstStep<SstScan>) (close: obj -> unit) = StateScan(state, step, close)
@@ -76,9 +73,6 @@ module internal SstScan =
 
     /// スコープ登録された走査を作る。
     let private ofScoped (key: obj) (scope: ScanScope) (scan: SstScan) = ScopedScan(scan, scope, key)
-
-    /// 終端（これ以上要素は無い）。
-    let Empty = ofStep (fun () -> SstStepDone)
 
     /// 台帳から登録を外して閉じる。
     let private releaseScope =
@@ -161,38 +155,6 @@ module internal SstScan =
     /// 明示的に資源を解放する（終端・エラー後の呼び出しも安全）。
     let dispose (scan: SstScan) = (scan :> System.IDisposable).Dispose()
 
-    /// 資源付き走査の状態を閉じる（今の走査を捨ててから資源を解放）。
-    let private wrapWithResourceClose (state: obj) =
-        let pair = unbox<(unit -> unit) * SstScan> state
-        dispose (snd pair)
-        fst pair ()
-
-    /// 資源付き走査の1ステップ。
-    /// 自分自身を継続として渡すため `[<TailCall>]` にはできない（TailAudit 既知）。
-    let rec private wrapWithResourceStep (state: obj) =
-        let pair = unbox<(unit -> unit) * SstScan> state
-        let release = fst pair
-
-        match nextStep (snd pair) with
-        | SstStepDone ->
-            release ()
-            SstStepDone
-        | SstStepEntry(e, rest) ->
-            SstStepEntry(e, ofObjState (box (release, rest)) wrapWithResourceStep wrapWithResourceClose)
-        | SstStepError e ->
-            release ()
-            SstStepError e
-
-    /// 走査に追加の資源（Version pinのleaseなど）を結び付ける。
-    /// 資源はDispose・自然終端・エラーのいずれでも1回だけ解放する
-    /// （冪等な `ScanScope.Release` に任せる）。
-    /// 続きにも同じ後始末を付けるので、途中で捨てられた走査からも解放される。
-    let withResource (resource: System.IDisposable) (scan: SstScan) =
-        let holder = ScanScope()
-        let key = obj ()
-        holder.Register(key, resource)
-        ofObjState (box ((fun () -> holder.Release key), scan)) wrapWithResourceStep wrapWithResourceClose
-
     /// 走査を使い、成功・失敗・例外のいずれでもDisposeする。
     /// 開いた走査を全件読み切る用途で使う。
     let withScan (f: SstScan -> Result<'a, DbError>) (scan: SstScan) =
@@ -200,19 +162,6 @@ module internal SstScan =
             f scan
         finally
             dispose scan
-
-    /// 走査をScanScopeに登録する。
-    /// 途中で消費者が止まっても、ScanScope.DisposeAllが最新のcontinuationを閉じる。
-    let scoped (scope: ScanScope) (scan: SstScan) =
-        let key = obj ()
-        scope.Register(key, scan :> System.IDisposable)
-        ofScoped key scope scan
-
-    /// 1件を返す走査。
-    /// 続き（rest）は次を要求されるまで組み立てない
-    /// （ここで組み立てると1回のnextがブロック全体を辿ってしまい、遅延にならない）。
-    let emit (rest: unit -> SstScan) (e: SstEntry) =
-        ofStep (fun () -> SstStepEntry(e, rest ()))
 
     /// 残りを配列へ畳む本体（壊れたブロックに当たったらその場でError）。
     [<TailCall>]

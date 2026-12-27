@@ -39,10 +39,9 @@ module internal EngineScan =
         }
 
     /// 走査が持つマージのソースを閉じる。
-    let private closeScanState (state: ScanState) = SstMerge.dispose state.Merge
-
-    /// 走査が持つマージのソースを閉じる（obj版）。
-    let private closeScanStateObj (state: obj) = closeScanState (unbox<ScanState> state)
+    let private closeScanStateObj (stateObj: obj) =
+        let state = unbox<ScanState> stateObj
+        SstMerge.dispose state.Merge
 
     /// limitに達したか。
     let private limitReachedOf (state: ScanState) =
@@ -92,8 +91,8 @@ module internal EngineScan =
     /// ファイルを開く準備の結果（割当なしで返す）。
     [<Struct; NoEquality; NoComparison>]
     type private PrepareStep =
-        | PrepareDone of merge: SstMerge * remaining: (int * byte array * FileMetaData) list
-        | PrepareError of error: DbError
+        | PrepareDone of SstMerge * (int * byte array * FileMetaData) list
+        | PrepareError of DbError
 
     /// 現在の最上位より小さいキー範囲のファイルを先に開く。
     [<TailCall>]
@@ -156,11 +155,12 @@ module internal EngineScan =
         }
 
     /// マージから可視・最新・非tombstoneの1件を取り出す。
-    let rec private stepScanState (state: ScanState) =
+    let rec private stepScanState (stateObj: obj) =
+        let state = unbox<ScanState> stateObj
         let cfg = state.Config
 
         if limitReachedOf state then
-            closeScanState state
+            closeScanStateObj state
             SstStepDone
         else
             match prepareScan cfg.Dir cfg.Cache cfg.StartKey cfg.MaskOpt state.Merge state.Pending with
@@ -176,12 +176,10 @@ module internal EngineScan =
                         let advanced = advancedState remaining merge' (SstEntry.key e) appended state
 
                         if appended then
-                            SstStepEntry(e, SstScan.ofObjState (box advanced) stepScanStateObj closeScanStateObj)
+                            SstStepEntry(e, SstScan.ofObjState (box advanced) stepScanState closeScanStateObj)
                         else
                             stepScanState advanced
                 | SstStepError e -> SstStepError e
-
-    and [<TailCall>] private stepScanStateObj (state: obj) = stepScanState (unbox<ScanState> state)
 
     /// ファイルの走査開始キーを、要求キーとの大きい方に取る。
     let private sourceBound (startKey: byte array) (f: FileMetaData) =
@@ -204,7 +202,7 @@ module internal EngineScan =
     /// memtableの走査状態を1段進め、SstStepへ変換する。
     /// 自分自身は継続の値として埋め込むだけで再帰呼び出ししない
     /// （次行は次の `nextStep` 呼び出しで1段だけ進むためスタックは積まれない）。
-    let rec private memScanStep (stateObj: obj) : SstStep<SstScan> =
+    let rec private memScanStep (stateObj: obj) =
         match Memtable.nextRangeScan (unbox<MemScanState> stateObj) with
         | MemScanDone -> SstStepDone
         | MemScanEntry(e, next) ->
@@ -285,11 +283,24 @@ module internal EngineScan =
 
         SstMerge.ofScans memScans
         >>= fun merge ->
-            SstScan.ofObjState (box (initialScanStateOf config pendingFiles merge)) stepScanStateObj closeScanStateObj
+            SstScan.ofObjState (box (initialScanStateOf config pendingFiles merge)) stepScanState closeScanStateObj
             |> ret
 
+    /// 逆順走査の固定設定（走査中は不変）。
+    type private DescScanConfig =
+        {
+            StartKey: byte array option
+            Limit: int
+            Visible: uint64 option
+        }
+
     /// 逆順走査の状態。
-    type private DescScanState = { Merge: SstMerge; Count: int }
+    type private DescScanState =
+        {
+            Config: DescScanConfig
+            Merge: SstMerge
+            Count: int
+        }
 
     /// 逆順走査用にファイルを最大キーの降順で列挙する。
     let private pendingFilesDescOf (startKey: byte array option) (endKey: byte array option) (version: Version) =
@@ -359,28 +370,28 @@ module internal EngineScan =
         | _ -> ret (best, merge)
 
     /// 逆順マージを閉じる。
-    let private closeDescState (state: DescScanState) = SstMerge.dispose state.Merge
+    let private closeDescStateObj (stateObj: obj) =
+        let state = unbox<DescScanState> stateObj
+        SstMerge.dispose state.Merge
 
     /// 逆順の1件を取り出す。
-    let rec private stepScanDesc
-        (startKey: byte array option)
-        (limit: int)
-        (visible: uint64 option)
-        (state: DescScanState)
-        =
-        if limit > 0 && state.Count >= limit then
-            closeDescState state
+    let rec private stepScanDesc (stateObj: obj) =
+        let state = unbox<DescScanState> stateObj
+        let cfg = state.Config
+
+        if cfg.Limit > 0 && state.Count >= cfg.Limit then
+            closeDescStateObj state
             SstStepDone
         else
             match SstMerge.next state.Merge with
             | SstStepEntry(first, rest) ->
                 let key = SstEntry.key first
 
-                if startKey |> Option.exists (fun k -> Bytes.compare key k < 0) then
+                if cfg.StartKey |> Option.exists (fun k -> Bytes.compare key k < 0) then
                     SstMerge.dispose rest
                     SstStepDone
                 else
-                    match drainKey key visible (betterVisible visible None first) rest with
+                    match drainKey key cfg.Visible (betterVisible cfg.Visible None first) rest with
                     | Ok(best, merge') ->
                         let emitted =
                             match best with
@@ -391,15 +402,21 @@ module internal EngineScan =
                         | Some e ->
                             let advanced =
                                 {
+                                    Config = cfg
                                     Merge = merge'
                                     Count = state.Count + 1
                                 }
 
-                            SstStepEntry(
-                                e,
-                                SstScan.ofState advanced (stepScanDesc startKey limit visible) closeDescState
+                            SstStepEntry(e, SstScan.ofObjState (box advanced) stepScanDesc closeDescStateObj)
+                        | None ->
+                            stepScanDesc (
+                                box
+                                    {
+                                        Config = cfg
+                                        Merge = merge'
+                                        Count = state.Count
+                                    }
                             )
-                        | None -> stepScanDesc startKey limit visible { Merge = merge'; Count = state.Count }
                     | Error e -> SstStepError e
             | SstStepDone -> SstStepDone
             | SstStepError e -> SstStepError e
@@ -424,7 +441,21 @@ module internal EngineScan =
             >>= fun merge ->
                 match SstMerge.top merge with
                 | Some _ ->
-                    SstScan.ofState { Merge = merge; Count = 0 } (stepScanDesc startKey limit visible) (fun state ->
-                        SstMerge.dispose state.Merge)
+                    let config =
+                        {
+                            StartKey = startKey
+                            Limit = limit
+                            Visible = visible
+                        }
+
+                    SstScan.ofObjState
+                        (box
+                            {
+                                Config = config
+                                Merge = merge
+                                Count = 0
+                            })
+                        stepScanDesc
+                        closeDescStateObj
                     |> ret
                 | None -> ret SstScan.Empty

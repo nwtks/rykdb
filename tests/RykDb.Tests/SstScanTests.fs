@@ -8,16 +8,6 @@ open Xunit
 open RykDb.Core
 open RykDb.TestHelpers
 
-/// 配列を遅延スキャンにする（SstMergeの入力）。
-let private scanOfArray (items: SstEntry array) =
-    let rec from (i: int) =
-        if i >= items.Length then
-            SstScan.Empty
-        else
-            SstScan.emit (fun () -> from (i + 1)) items.[i]
-
-    from 0
-
 /// マージを最後まで読む。
 let private drainMerge (merge: SstMerge) =
     let rec loop (m: SstMerge) (acc: SstEntry list) =
@@ -33,14 +23,14 @@ let private drainMerge (merge: SstMerge) =
 let private oneShotScan (label: string) (scan: SstScan) =
     let used = ref false
 
-    let step (_: unit) =
+    let step _ =
         if used.Value then
             failwithf "SstScan を 2 回消費しました: %s" label
 
         used.Value <- true
         SstScan.nextStep scan
 
-    SstScan.ofState () step ignore
+    SstScan.ofObjState () step ignore
 
 // ---------------------------------------------------------------------------
 // SstScan
@@ -51,14 +41,6 @@ let ``SstScan.empty: 次はNone`` () =
     match SstScan.next SstScan.Empty with
     | Ok None -> ()
     | other -> failActual "empty は None を返すべき" other
-
-[<Fact>]
-let ``SstScan.emit: 1件ずつ取り出せる`` () =
-    let e = SstEntry.make (intKey 1) 1UL (ValueSome [| SqlValue.Int 1L |])
-    let scan = SstScan.emit (fun () -> SstScan.Empty) e
-    let arr = ok (SstScan.toArray scan)
-    Assert.Equal(1, arr.Length)
-    Assert.Equal(e, arr.[0])
 
 [<Fact>]
 let ``SstScan.toArray: emptyは空配列`` () =
@@ -123,7 +105,7 @@ let ``SstScan.withScan: 成功・失敗のどちらでもDisposeする`` () =
     let closed = ref 0
 
     let make () =
-        SstScan.ofState () (fun (_: unit) -> SstStepDone) (fun (_: unit) -> closed.Value <- closed.Value + 1)
+        SstScan.ofObjState () (fun _ -> SstStepDone) (fun _ -> closed.Value <- closed.Value + 1)
 
     let okResult = make () |> SstScan.withScan (fun _ -> ret 42)
     Assert.Equal<int>(42, ok okResult)
@@ -171,7 +153,7 @@ let ``SstMerge: ソート済みの列をまとめてマージできる`` () =
             SstEntry.make (intKey 4) 1UL ValueNone
         |]
 
-    let merge = ok (SstMerge.ofScans [| scanOfArray a; scanOfArray b |])
+    let merge = ok (SstMerge.ofScans [| scanOfEntries a; scanOfEntries b |])
     let merged = drainMerge merge
     Assert.Equal<byte array array>([| intKey 1; intKey 2; intKey 3; intKey 4 |], merged |> Array.map SstEntry.key)
 
@@ -187,7 +169,7 @@ let ``SstMerge: 同一キーはSeqNo降順で、版が欠けない`` () =
         |]
 
     let b = [| SstEntry.make (intKey 1) 3UL ValueNone |]
-    let merge = ok (SstMerge.ofScans [| scanOfArray a; scanOfArray b |])
+    let merge = ok (SstMerge.ofScans [| scanOfEntries a; scanOfEntries b |])
     let merged = drainMerge merge
     Assert.Equal<uint64 list>([ 5UL; 3UL; 1UL ], merged |> Array.map SstEntry.seqNo |> Array.toList)
 
@@ -203,7 +185,9 @@ let ``SstMerge: 多数のソースをまとめてマージできる`` () =
                 SstEntry.make (intKey (i * 2 + 128)) 1UL ValueNone
             |])
 
-    let merge = ok (SstMerge.ofScans (sources |> List.map scanOfArray |> List.toArray))
+    let merge =
+        ok (SstMerge.ofScans (sources |> List.map scanOfEntries |> List.toArray))
+
     let merged = drainMerge merge
     let expected = [ 2..2..128 ] @ [ 130..2..256 ]
     Assert.Equal(expected.Length, merged.Length)

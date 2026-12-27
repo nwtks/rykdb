@@ -179,13 +179,13 @@ let assertNoLeftovers (dir: string) =
 let scanOfEntries (items: seq<SstEntry>) =
     let e = items.GetEnumerator()
 
-    let rec step (_: unit) =
+    let rec step _ =
         if e.MoveNext() then
-            SstStepEntry(e.Current, SstScan.ofState () step ignore)
+            SstStepEntry(e.Current, SstScan.ofObjState () step ignore)
         else
             SstStepDone
 
-    SstScan.ofState () step (fun (_: unit) -> (e :> System.IDisposable).Dispose())
+    SstScan.ofObjState () step (fun _ -> (e :> System.IDisposable).Dispose())
 
 /// テスト用メモリエンジンのkeyspaceごとの永続状態。
 /// ディスクのWAL replay相当で、storeを作り直しても内容が見える。

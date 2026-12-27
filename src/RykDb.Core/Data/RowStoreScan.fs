@@ -113,7 +113,6 @@ module internal RowStoreScan =
 
     /// 接頭辞の境界で走査を止め、続きの走査を同じ寿命情報で包み直す1ステップ。
     /// スコープがある場合は最新のcontinuationを台帳へ登録し直す。
-    /// 自分自身を継続として渡す自己参照があるため `[<TailCall>]` にはできない（TailAudit 既知）。
     let rec private prefixResourceStep (state: obj) =
         let lifetime, scan = unbox<PrefixLifetime * SstScan> state
 

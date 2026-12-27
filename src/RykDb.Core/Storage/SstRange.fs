@@ -176,9 +176,19 @@ module internal SstRange =
     /// 値を復号しながら走査する（通常のクエリ・検証用）。
     let rangeScanPartial = rangeScanPartialWith DecodeValues
 
-    /// 逆順走査の位置（ブロック番号とブロック内の位置）。
-    type private DescReadState =
+    /// 逆順走査の固定設定（走査中は不変）。
+    type private DescScanConfig =
         {
+            Mode: ValueMode
+            StartKey: byte array option
+            EndKey: byte array option
+            Partial: SstReadInfo
+        }
+
+    /// 逆順走査の状態（固定設定とブロック番号・ブロック内の位置）。
+    type private DescScanState =
+        {
+            Config: DescScanConfig
             Block: int
             Entries: SstEntry array
             Pos: int
@@ -191,53 +201,39 @@ module internal SstRange =
     /// 逆順走査でエントリが範囲外か（上限超えは飛ばす、下限未満は終了）。
     let private descEntryRange (startKey: byte array option) (endKey: byte array option) (e: SstEntry) =
         let belowLower =
-            match startKey with
-            | Some k -> Bytes.compare (SstEntry.key e) k < 0
-            | None -> false
+            startKey |> Option.exists (fun k -> Bytes.compare (SstEntry.key e) k < 0)
 
         let tooHigh =
-            match endKey with
-            | Some k -> Bytes.compare (SstEntry.key e) k > 0
-            | None -> false
+            endKey |> Option.exists (fun k -> Bytes.compare (SstEntry.key e) k > 0)
 
         tooHigh, belowLower
 
     /// 逆順走査の次エントリ（キー降順。同一キーのSeqNo順は問わない）。
     /// ブロックは末尾から1つずつ読み、`endKey` より大きいキーは飛ばす。
     [<TailCall>]
-    let rec private descNext
-        (mode: ValueMode)
-        (startKey: byte array option)
-        (endKey: byte array option)
-        (partial: SstReadInfo)
-        (state: DescReadState)
-        =
+    let rec private descNext (state: DescScanState) =
+        let cfg = state.Config
+
         if state.Pos >= 0 then
             let e = state.Entries.[state.Pos]
             let nextState = { state with Pos = state.Pos - 1 }
-            let tooHigh, belowLower = descEntryRange startKey endKey e
+            let tooHigh, belowLower = descEntryRange cfg.StartKey cfg.EndKey e
 
-            if tooHigh then
-                descNext mode startKey endKey partial nextState
-            elif belowLower then
-                ret None
-            else
-                ret (Some(e, nextState))
+            if tooHigh then descNext nextState
+            elif belowLower then ret None
+            else ret (Some(e, nextState))
         elif state.Block <= 0 then
             ret None
         else
             let blockIndex = state.Block - 1
 
-            match readReverseBlock partial.Index.[blockIndex] partial with
+            match readReverseBlock cfg.Partial.Index.[blockIndex] cfg.Partial with
             | Ok raw ->
-                match SstBlock.parseBlockAt mode raw 0 raw.Length with
+                match SstBlock.parseBlockAt cfg.Mode raw 0 raw.Length with
                 | Ok entries ->
                     descNext
-                        mode
-                        startKey
-                        endKey
-                        partial
                         {
+                            Config = cfg
                             Block = blockIndex
                             Entries = entries
                             Pos = entries.Length - 1
@@ -245,19 +241,15 @@ module internal SstRange =
                 | Error e -> err e
             | Error e -> err e
 
+    /// 逆順走査はファイルハンドルを持たない。
+    let private descCloseObj (_: obj) = ()
+
     /// 逆順走査の1段（`rangeScanDescPartialWith` の走査関数）。
-    /// 継続そのものを `SstScan.ofState` へ渡すため自己参照が要り、
+    /// 継続そのものを `SstScan.ofObjState` へ渡すため自己参照が要り、
     /// 戻り値を組に詰めるので末尾呼び出しにはできない（他の走査継続と同じ形）。
-    let rec private descStep
-        (mode: ValueMode)
-        (startKey: byte array option)
-        (endKey: byte array option)
-        (partial: SstReadInfo)
-        (state: DescReadState)
-        =
-        match descNext mode startKey endKey partial state with
-        | Ok(Some(entry, nextState)) ->
-            SstStepEntry(entry, SstScan.ofState nextState (descStep mode startKey endKey partial) (fun _ -> ()))
+    let rec private descStepObj (stateObj: obj) =
+        match descNext (unbox<DescScanState> stateObj) with
+        | Ok(Some(entry, nextState)) -> SstStepEntry(entry, SstScan.ofObjState (box nextState) descStepObj descCloseObj)
         | Ok None -> SstStepDone
         | Error e -> SstStepError e
 
@@ -280,14 +272,24 @@ module internal SstRange =
                     let found = SstBlock.searchBlock key 0 blockCount partial
                     if found >= blockCount then blockCount - 1 else found
 
-            SstScan.ofState
+            let config =
                 {
-                    Block = startBlock + 1
-                    Entries = [||]
-                    Pos = -1
+                    Mode = mode
+                    StartKey = startKey
+                    EndKey = endKey
+                    Partial = partial
                 }
-                (descStep mode startKey endKey partial)
-                (fun _ -> ())
+
+            SstScan.ofObjState
+                (box
+                    {
+                        Config = config
+                        Block = startBlock + 1
+                        Entries = [||]
+                        Pos = -1
+                    })
+                descStepObj
+                descCloseObj
 
     /// 逆順走査（値なし）。
     let rangeScanDescPartialSkipped (startKey: byte array option) (endKey: byte array option) (partial: SstReadInfo) =

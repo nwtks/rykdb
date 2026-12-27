@@ -415,7 +415,6 @@ module internal OpsJoinHash =
     /// 左build版ハッシュ結合のステップ本体。
     /// 右行のキー評価と一致行の走査を1つの状態機械で回し、
     /// 行ごとに `Op.pull` / `Op.compute` のクロージャを作らない。
-    /// `resume` で自分自身をステップ関数として渡すため、その値参照はTailAudit既知（bare）。
     [<TailCall>]
     let rec private buildLeftStep (configObj: obj) (stateObj: obj) =
         let config = unbox<BuildLeftConfig> configObj

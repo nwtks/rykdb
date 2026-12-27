@@ -21,15 +21,11 @@ module internal SstScan =
     val Empty: SstScan
     val ofStepWithClose: (unit -> SstStep<SstScan>) -> (unit -> unit) -> SstScan
     val ofArray: SstEntry array -> int -> int -> int -> (int -> SstStep<SstScan>) -> (unit -> unit) -> SstScan
-    val ofState<'s> : 's -> ('s -> SstStep<SstScan>) -> ('s -> unit) -> SstScan
     val ofObjState: obj -> (obj -> SstStep<SstScan>) -> (obj -> unit) -> SstScan
     val nextStep: SstScan -> SstStep<SstScan>
     val next: SstScan -> Result<(SstEntry * SstScan) option, DbError>
     val dispose: SstScan -> unit
-    val withResource: System.IDisposable -> SstScan -> SstScan
     val withScan: (SstScan -> Result<'a, DbError>) -> SstScan -> Result<'a, DbError>
-    val scoped: ScanScope -> SstScan -> SstScan
-    val emit: (unit -> SstScan) -> SstEntry -> SstScan
     val toArray: SstScan -> Result<SstEntry array, DbError>
     val filter: (SstEntry -> bool) -> SstScan -> SstScan
 

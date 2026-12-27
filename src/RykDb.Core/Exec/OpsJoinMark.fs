@@ -95,7 +95,6 @@ module internal OpsJoinMark =
             | DbErr e -> DbErr e
 
     /// マーク結合の本体（右はメモリ上の配列）。
-    /// 自己再帰は `OpStep.OpRow` の引数なのでTailAuditは非末尾と数える（1行ずつ遅延される）。
     let rec private markJoinRows (probe: MarkProbe) (cur: Op) =
         Op.pull
             (fun lrow lnext ->

@@ -160,7 +160,6 @@ module internal Op =
     let pull (cont: Row -> Op -> OpStep) (src: Op) = Op.Pull(cont, src)
 
     /// 行を1つ変換するステップ本体。
-    /// 自分自身を継続として渡すため `[<TailCall>]` にはできない（TailAudit 既知）。
     let rec private mapStep (fObj: obj) (curObj: obj) =
         let f = unbox<Row -> DbResult<Row>> fObj
         let cur = unbox<Op> curObj
@@ -180,7 +179,6 @@ module internal Op =
     let map (f: Row -> DbResult<Row>) (src: Op) = Op.State(box f, box src, mapStep)
 
     /// 述語に合う行まで読み飛ばすステップ本体。
-    /// 自分自身を継続として渡すため `[<TailCall>]` にはできない（TailAudit 既知）。
     let rec private filterStep (pObj: obj) (curObj: obj) =
         let p = unbox<Row -> DbResult<bool>> pObj
         let cur = unbox<Op> curObj
