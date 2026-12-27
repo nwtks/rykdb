@@ -41,7 +41,7 @@ RykDbの型だけでは表現できない不変条件と、その検証可能な
 
 `Op`と`SstScan`は高々1回しか消費できず、成功・失敗・早期終了のどの経路でも保持する資源を1回だけ解放する。
 
-担保: `Op.fsi` / `SstScan.fsi`のcase隠蔽、`Op.emit` / `Op.compute` / `Op.ofArray`、`SstScan.ofStep` / `ofStepWithClose` / `ofArray` / `ofState` / `ofFilter` / `ofScoped`、`SstScan.withScan` / `withResource`、`ScanScope`。各経路で1回だけ消費されハンドルが残らないことを検査する回帰テスト。
+担保: `Op.fsi` / `SstScan.fsi`のcase隠蔽、`Op.emit` / `Op.compute` / `Op.ofArray`、`SstScan.ofObjState` / `SstScan.ofFilter`、`SstScan.withScan`。各経路で1回だけ消費されハンドルが残らないことを検査する回帰テスト。
 
 ### INV-02: 出力行は内部データと独立
 

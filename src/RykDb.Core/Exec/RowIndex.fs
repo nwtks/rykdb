@@ -52,9 +52,22 @@ module internal RowIndex =
                 | Error e -> OpStep.OpError e
             | None -> indexScanAdvanceSlots rowOf slotArr slotCount (j + 1)
 
+    /// 読み戻すエントリと残りの走査。
+    type private ReplayIndexState = { Entry: SstEntry; Rest: SstScan }
+
+    /// 読み戻したエントリを返す。
+    let private replayIndexEntryStep (stateObj: obj) =
+        let state = unbox<ReplayIndexState> stateObj
+        SstStepEntry(state.Entry, state.Rest)
+
+    /// 読み戻しの残りの走査を閉じる。
+    let private replayIndexEntryClose (stateObj: obj) =
+        let state = unbox<ReplayIndexState> stateObj
+        SstScan.dispose state.Rest
+
     /// スロットが先にあるとき、読んだ行を戻して再読めるようにする。
     let private replayIndexEntry (e: SstEntry) (rest: SstScan) =
-        SstScan.ofStepWithClose (fun () -> SstStepEntry(e, rest)) (fun () -> SstScan.dispose rest)
+        SstScan.ofObjState (box { Entry = e; Rest = rest }) replayIndexEntryStep replayIndexEntryClose
 
     /// 索引スキャンを1行ずつ引く。
     [<TailCall>]

@@ -11,130 +11,104 @@ module internal SstRange =
         if stream.IsValueCreated then
             stream.Value.Dispose()
 
-    /// 次のブロック（バッチ）を読み込む。
-    let rec private loadBlock
-        (stream: Lazy<System.IO.FileStream>)
-        (mode: ValueMode)
-        (startKey: byte array)
-        (limit: int)
-        (batchBlocks: int)
-        (raw: byte array)
-        (startOffset: int)
-        (batchEnd: int)
-        (count: int)
-        (i: int)
-        (partial: SstReadInfo)
-        =
-        if i >= partial.Index.Length || limit > 0 && count >= limit then
-            closeScanStream stream
-            SstScan.Empty
-        elif i < batchEnd then
-            SstScan.ofStepWithClose
-                (fun () ->
-                    match SstBlock.parseRawBlock mode raw startOffset i partial with
-                    | Error e ->
-                        closeScanStream stream
-                        SstStepError e
-                    | Ok entries ->
-                        scanEntries
-                            stream
-                            mode
-                            startKey
-                            limit
-                            batchBlocks
-                            raw
-                            startOffset
-                            batchEnd
-                            count
-                            (i + 1)
-                            partial
-                            0
-                            entries
-                        |> SstScan.nextStep)
-                (fun () -> closeScanStream stream)
-        else
-            SstScan.ofStepWithClose
-                (fun () ->
-                    match SstBlock.readRawBatch stream batchBlocks i partial with
-                    | Error e ->
-                        closeScanStream stream
-                        SstStepError e
-                    | Ok(raw, startOffset, batchEnd) ->
-                        loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd count i partial
-                        |> SstScan.nextStep)
-                (fun () -> closeScanStream stream)
+    /// 昇順走査の固定設定（走査中は不変）。
+    type private AscScanConfig =
+        {
+            Stream: Lazy<System.IO.FileStream>
+            Mode: ValueMode
+            StartKey: byte array
+            Limit: int
+            BatchBlocks: int
+            Partial: SstReadInfo
+        }
 
-    /// 読み込み済みブロックの残りエントリを走査する。
-    and private scanEntries
-        (stream: Lazy<System.IO.FileStream>)
-        (mode: ValueMode)
-        (startKey: byte array)
-        (limit: int)
-        (batchBlocks: int)
-        (raw: byte array)
-        (startOffset: int)
-        (batchEnd: int)
-        (count: int)
-        (i: int)
-        (partial: SstReadInfo)
-        (pos: int)
-        (entries: SstEntry array)
-        =
-        if pos >= entries.Length then
-            loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd count i partial
-        elif limit > 0 && count >= limit then
-            closeScanStream stream
-            SstScan.Empty
-        elif Bytes.compare (SstEntry.key entries.[pos]) startKey < 0 then
-            SstScan.ofStepWithClose
-                (fun () ->
-                    scanEntries
-                        stream
-                        mode
-                        startKey
-                        limit
-                        batchBlocks
-                        raw
-                        startOffset
-                        batchEnd
-                        count
-                        i
-                        partial
-                        (pos + 1)
-                        entries
-                    |> SstScan.nextStep)
-                (fun () -> closeScanStream stream)
-        else
-            SstScan.ofArray
-                entries
-                pos
-                count
-                limit
-                (fun nextCount ->
-                    loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd nextCount i partial
-                    |> SstScan.nextStep)
-                (fun () -> closeScanStream stream)
+    /// 昇順走査の現在のブロック位置（ブロック単位で更新する）。
+    type private AscBlockCursor =
+        {
+            Config: AscScanConfig
+            Block: int
+            Raw: byte array
+            StartOffset: int
+            BatchEnd: int
+        }
 
-    /// 最初のバッチを読んで走査を開始する。
-    let private startRangeScanOf
-        (stream: Lazy<System.IO.FileStream>)
-        (mode: ValueMode)
-        (startKey: byte array)
-        (limit: int)
-        (batchBlocks: int)
-        (startBlock: int)
-        (partial: SstReadInfo)
-        =
-        SstScan.ofStepWithClose
-            (fun () ->
-                match SstBlock.readRawBatch stream batchBlocks startBlock partial with
-                | Ok(raw, startOffset, batchEnd) ->
-                    loadBlock stream mode startKey limit batchBlocks raw startOffset batchEnd 0 startBlock partial
-                    |> SstScan.nextStep
+    /// 昇順走査の状態（ブロック内の位置と返した件数）。
+    type private AscScanState =
+        {
+            Cursor: AscBlockCursor
+            Entries: SstEntry array
+            Pos: int
+            Count: int
+        }
+
+    /// 昇順走査のストリームを閉じる。
+    let private closeAscScanObj (stateObj: obj) =
+        let state = unbox<AscScanState> stateObj
+        closeScanStream state.Cursor.Config.Stream
+
+    /// 昇順走査の1段。
+    /// ブロックの読み込み・解析・開始キー未満のスキップを末尾再帰で進め、
+    /// 返す行があるときだけ次の状態を継続へ埋め込む。
+    /// 継続そのものを `SstScan.ofObjState` へ渡すため自己参照が要る。
+    let rec private ascStepObj (stateObj: obj) =
+        let state = unbox<AscScanState> stateObj
+        let cursor = state.Cursor
+        let cfg = cursor.Config
+
+        if state.Pos >= state.Entries.Length then
+            if cfg.Limit > 0 && state.Count >= cfg.Limit then
+                closeScanStream cfg.Stream
+                SstStepDone
+            elif cursor.Block >= cfg.Partial.Index.Length then
+                closeScanStream cfg.Stream
+                SstStepDone
+            elif cursor.Block < cursor.BatchEnd then
+                match SstBlock.parseRawBlock cfg.Mode cursor.Raw cursor.StartOffset cursor.Block cfg.Partial with
+                | Ok entries ->
+                    ascStepObj (
+                        box
+                            {
+                                Cursor = { cursor with Block = cursor.Block + 1 }
+                                Entries = entries
+                                Pos = 0
+                                Count = state.Count
+                            }
+                    )
                 | Error e ->
-                    closeScanStream stream
-                    SstStepError e)
-            (fun () -> closeScanStream stream)
+                    closeScanStream cfg.Stream
+                    SstStepError e
+            else
+                match SstBlock.readRawBatch cfg.Stream cfg.BatchBlocks cursor.Block cfg.Partial with
+                | Ok(raw, startOffset, batchEnd) ->
+                    ascStepObj (
+                        box
+                            { state with
+                                Cursor =
+                                    { cursor with
+                                        Raw = raw
+                                        StartOffset = startOffset
+                                        BatchEnd = batchEnd
+                                    }
+                            }
+                    )
+                | Error e ->
+                    closeScanStream cfg.Stream
+                    SstStepError e
+        elif cfg.Limit > 0 && state.Count >= cfg.Limit then
+            closeScanStream cfg.Stream
+            SstStepDone
+        elif Bytes.compare (SstEntry.key state.Entries.[state.Pos]) cfg.StartKey < 0 then
+            ascStepObj (box { state with Pos = state.Pos + 1 })
+        else
+            let entry = state.Entries.[state.Pos]
+
+            let advanced =
+                { state with
+                    Pos = state.Pos + 1
+                    Count = state.Count + 1
+                }
+
+            SstStepEntry(entry, SstScan.ofObjState (box advanced) ascStepObj closeAscScanObj)
 
     /// 部分読みしたreaderからstartKey以降を遅延生成する。
     /// ブロックは最大8個まとめて1回のopenで読み、解析は必要になったときだけ行う。
@@ -159,7 +133,32 @@ module internal SstRange =
             closeScanStream stream
             SstScan.Empty
         else
-            startRangeScanOf stream mode startKey limit batchBlocks startBlock partial
+            let config =
+                {
+                    Stream = stream
+                    Mode = mode
+                    StartKey = startKey
+                    Limit = limit
+                    BatchBlocks = batchBlocks
+                    Partial = partial
+                }
+
+            let initial =
+                {
+                    Cursor =
+                        {
+                            Config = config
+                            Block = startBlock
+                            Raw = [||]
+                            StartOffset = 0
+                            BatchEnd = 0
+                        }
+                    Entries = [||]
+                    Pos = 0
+                    Count = 0
+                }
+
+            SstScan.ofObjState (box initial) ascStepObj closeAscScanObj
 
     /// 値を復号せずに走査する（compaction用）。
     let rangeScanPartialRaw = rangeScanPartialWith RawValues

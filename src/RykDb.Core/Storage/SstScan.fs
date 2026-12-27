@@ -21,9 +21,6 @@ type internal SstStep<'T> =
 type internal SstScan =
     /// ステップ関数と、途中で捨てられたときの後始末（ファイルを持つ走査だけが使う）。
     | SstScan of (unit -> SstStep<SstScan>) * (unit -> unit)
-    /// 配列内の次の1件を返す状態。
-    /// 1件ごとにクロージャを作らず、位置だけを進める。
-    | ArrayScan of SstEntry array * int * int * int * (int -> SstStep<SstScan>) * (unit -> unit)
     /// 呼び出し側の状態を共有ステップ関数で進める走査。
     /// 行ごとにクロージャを作らず、状態だけを差し替える。
     | StateScan of obj * (obj -> SstStep<SstScan>) * (obj -> unit)
@@ -36,7 +33,6 @@ type internal SstScan =
     interface System.IDisposable with
         member this.Dispose() =
             match this with
-            | ArrayScan(_, _, _, _, _, close) -> close ()
             | FilterScan(inner, _) -> (inner :> System.IDisposable).Dispose()
             | StateScan(state, _, close) -> close state
             | ScopedScan(_, scope, key) -> scope.Release key
@@ -48,21 +44,6 @@ module internal SstScan =
 
     /// 終端（これ以上要素は無い）。
     let Empty = ofStep (fun () -> SstStepDone)
-
-    /// ファイルなど資源を持つステップ走査を作る。
-    /// `Dispose` で `close` を呼ぶので、途中で捨ててもハンドルが残らない。
-    let ofStepWithClose (step: unit -> SstStep<SstScan>) (close: unit -> unit) = SstScan(step, close)
-
-    /// 配列走査を作る。
-    let ofArray
-        (entries: SstEntry array)
-        (pos: int)
-        (count: int)
-        (limit: int)
-        (loadNext: int -> SstStep<SstScan>)
-        (close: unit -> unit)
-        =
-        ArrayScan(entries, pos, count, limit, loadNext, close)
 
     /// `obj` 状態のまま渡す走査。
     /// 呼び出し側が型変換を関数内に閉じ込めることで、行ごとのアダプタクロージャを避ける。
@@ -105,18 +86,6 @@ module internal SstScan =
             | [] -> nextStepWithFilters predicates scope inner
             | _ -> nextStepWithFilters (predicates @ filters) scope inner
         | SstScan(step, _) -> continueWith filters scope (step ())
-        | ArrayScan(entries, pos, count, limit, loadNext, close) ->
-            if limit > 0 && count >= limit then
-                close ()
-                releaseScope scope
-                SstStepDone
-            elif pos < entries.Length then
-                continueWith
-                    filters
-                    scope
-                    (SstStepEntry(entries.[pos], ofArray entries (pos + 1) (count + 1) limit loadNext close))
-            else
-                continueWith filters scope (loadNext count)
         | StateScan(state, step, _) -> continueWith filters scope (step state)
         | ScopedScan(inner, scanScope, key) -> nextStepWithFilters filters (Some(scanScope, key)) inner
 

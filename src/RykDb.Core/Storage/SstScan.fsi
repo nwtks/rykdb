@@ -19,8 +19,6 @@ type internal SstScan =
 
 module internal SstScan =
     val Empty: SstScan
-    val ofStepWithClose: (unit -> SstStep<SstScan>) -> (unit -> unit) -> SstScan
-    val ofArray: SstEntry array -> int -> int -> int -> (int -> SstStep<SstScan>) -> (unit -> unit) -> SstScan
     val ofObjState: obj -> (obj -> SstStep<SstScan>) -> (obj -> unit) -> SstScan
     val nextStep: SstScan -> SstStep<SstScan>
     val dispose: SstScan -> unit
