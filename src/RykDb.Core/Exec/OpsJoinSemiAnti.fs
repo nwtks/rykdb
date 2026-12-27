@@ -91,98 +91,84 @@ module internal OpsJoinSemiAnti =
             | DbOk() -> semiMarkBlock ctx resolve leftRows matched rrow (i + 1)
             | DbErr e -> DbErr e
 
-    /// 退避spoolを作業スコープで開き直す。
-    let private semiReopenRowsOf (ctx: SemiJoinContext) (spool: RowSpool) =
-        SpillSpool.reopenKeep ctx.Budget.Scope spool
+    /// 退避版セミ/アンチ結合の不変設定。
+    type private SemiBlockConfig =
+        {
+            Context: SemiJoinContext
+            Spool: RowSpool
+            Resolve: Prepared
+        }
 
-    /// 退避spoolを忘れて削除する。
-    let private semiForgetSpoolOf (ctx: SemiJoinContext) (spool: RowSpool) =
-        SpillSpool.forgetSpool ctx.Budget.Scope spool
-        SpillSpool.deleteSpool spool
+    /// 退避版セミ/アンチ結合の状態。
+    type private SemiBlockState =
+        /// 左を64行ずつ溜める（蓄積行の逆順リストと残りの左Op）。
+        | Load of Row list * Op
+        /// 左ブロックを1つ取り、右の退避spoolを開き直す。
+        | StartBlock of Row array * Op
+        /// 右を先頭から1回だけ流して一致フラグを立てる。
+        | Scan of Row array * Op * bool array * Op
+        /// 左ブロックの順に出力する（セミは一致行、アンチは未一致行）。
+        | Emit of Row array * Op * bool array * int
 
-    /// 左ブロックを溜める（64行ごとに右を流す）。
-    let rec private semiBlockLoad
-        (ctx: SemiJoinContext)
-        (spool: RowSpool)
-        (resolve: Prepared)
-        (acc: Row list)
-        (cur: Op)
-        =
-        if acc.Length >= JoinKeyCodec.SpilledBlockRows then
-            semiBlockStart ctx spool resolve (List.rev acc |> List.toArray) cur
-        else
-            Op.compute (fun () ->
+    /// 退避版セミ/アンチ結合のステップ本体。
+    [<TailCall>]
+    let rec private semiBlockStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<SemiBlockConfig> configObj
+        let state = unbox<SemiBlockState> stateObj
+        let ctx = config.Context
+        let spool = config.Spool
+        let resolve = config.Resolve
+
+        let resume s =
+            Op.ofState configObj (box s) semiBlockStep
+
+        match state with
+        | Load(acc, cur) ->
+            if acc.Length >= JoinKeyCodec.SpilledBlockRows then
+                semiBlockStep configObj (box (StartBlock(List.rev acc |> List.toArray, cur)))
+            else
                 match Op.next cur with
                 | OpStep.OpError e -> OpStep.OpError e
                 | OpStep.OpDone ->
                     if acc.Length = 0 then
-                        semiForgetSpoolOf ctx spool
+                        SpillSpool.forgetSpool ctx.Budget.Scope spool
+                        SpillSpool.deleteSpool spool
                         OpStep.OpDone
                     else
-                        Op.next (semiBlockStart ctx spool resolve (List.rev acc |> List.toArray) cur)
-                | OpStep.OpRow(lrow, nxt) -> Op.next (semiBlockLoad ctx spool resolve (lrow :: acc) nxt))
-
-    /// 左ブロックを1つ取り、右を先頭から1回だけ流す。
-    and private semiBlockStart
-        (ctx: SemiJoinContext)
-        (spool: RowSpool)
-        (resolve: Prepared)
-        (leftRows: Row array)
-        (lnext: Op)
-        =
-        match semiReopenRowsOf ctx spool with
-        | Ok rows ->
-            let matched = Array.create leftRows.Length false
-            Op.compute (fun () -> Op.next (semiBlockScan ctx spool resolve leftRows lnext matched rows))
-        | Error e -> Op.compute (fun () -> OpStep.OpError e)
-
-    /// 右の1行を読む。
-    and private semiBlockScan
-        (ctx: SemiJoinContext)
-        (spool: RowSpool)
-        (resolve: Prepared)
-        (leftRows: Row array)
-        (lnext: Op)
-        (matched: bool array)
-        (rows: Op)
-        =
-        Op.compute (fun () ->
+                        semiBlockStep configObj (box (StartBlock(List.rev acc |> List.toArray, cur)))
+                | OpStep.OpRow(lrow, nxt) -> semiBlockStep configObj (box (Load(lrow :: acc, nxt)))
+        | StartBlock(leftRows, lnext) ->
+            match SpillSpool.reopenKeep ctx.Budget.Scope spool with
+            | Ok rows ->
+                let matched = Array.create leftRows.Length false
+                semiBlockStep configObj (box (Scan(leftRows, lnext, matched, rows)))
+            | Error e -> OpStep.OpError e
+        | Scan(leftRows, lnext, matched, rows) ->
             match Op.next rows with
             | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpDone -> semiBlockFinishLoad ctx spool resolve leftRows lnext matched
+            | OpStep.OpDone -> semiBlockStep configObj (box (Emit(leftRows, lnext, matched, 0)))
             | OpStep.OpRow(rrow, rest) ->
                 match semiMarkBlock ctx resolve leftRows matched rrow 0 with
-                | DbOk() -> Op.next (semiBlockScan ctx spool resolve leftRows lnext matched rest)
-                | DbErr e -> OpStep.OpError e)
+                | DbOk() -> semiBlockStep configObj (box (Scan(leftRows, lnext, matched, rest)))
+                | DbErr e -> OpStep.OpError e
+        | Emit(leftRows, lnext, matched, i) ->
+            if i >= leftRows.Length then
+                semiBlockStep configObj (box (Load([], lnext)))
+            elif keepOf ctx.IsAnti matched.[i] then
+                OpStep.OpRow(leftRows.[i], resume (Emit(leftRows, lnext, matched, i + 1)))
+            else
+                semiBlockStep configObj (box (Emit(leftRows, lnext, matched, i + 1)))
 
-    /// 左ブロックの走査が終わったら次のブロックへ。
-    and private semiBlockFinishLoad
-        (ctx: SemiJoinContext)
-        (spool: RowSpool)
-        (resolve: Prepared)
-        (leftRows: Row array)
-        (lnext: Op)
-        (matched: bool array)
-        =
-        Op.next (semiBlockEmit ctx spool resolve leftRows lnext matched 0)
+    /// 退避版セミ/アンチ結合のOpを作る（出力順は左ブロックの昇順）。
+    let private semiBlockOp (ctx: SemiJoinContext) (spool: RowSpool) (resolve: Prepared) =
+        let config =
+            {
+                Context = ctx
+                Spool = spool
+                Resolve = resolve
+            }
 
-    /// 退避した右の走査が終わったときの出力（左ブロックの順に出す）。
-    /// ブロック内の行数（64）だけ `Op.emit` を重ねるので、再帰の深さはブロック行数で頭打ちになる。
-    and private semiBlockEmit
-        (ctx: SemiJoinContext)
-        (spool: RowSpool)
-        (resolve: Prepared)
-        (leftRows: Row array)
-        (lnext: Op)
-        (matched: bool array)
-        (i: int)
-        =
-        if i >= leftRows.Length then
-            semiBlockLoad ctx spool resolve [] lnext
-        else if keepOf ctx.IsAnti matched.[i] then
-            Op.emit leftRows.[i] (semiBlockEmit ctx spool resolve leftRows lnext matched (i + 1))
-        else
-            semiBlockEmit ctx spool resolve leftRows lnext matched (i + 1)
+        Op.ofState (box config) (box (Load([], ctx.Left))) semiBlockStep
 
     /// セミ/アンチ結合のハッシュ表（キー → 右の一致行）。
     type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>
@@ -201,8 +187,8 @@ module internal OpsJoinSemiAnti =
         if JoinKeyCodec.hasNullKey rrow rightKeys then
             OkUnit
         else
-            match encode rrow rightKeys with
-            | Ok key ->
+            encode rrow rightKeys
+            >>= fun key ->
                 match table.TryGetValue key with
                 | true, bucket -> bucket.Add rrow
                 | _ ->
@@ -211,7 +197,6 @@ module internal OpsJoinSemiAnti =
                     table.[key] <- bucket
 
                 OkUnit
-            | Error e -> err e
 
     /// 右行からセミ/アンチ結合用のハッシュ表を組み立てる。
     let semiHashBuild
@@ -254,17 +239,6 @@ module internal OpsJoinSemiAnti =
                         Op.next (semiJoinRows ctx resolve rightRows lnext)
                 | DbErr e -> OpStep.OpError e)
             cur
-
-    /// セミ/アンチ結合（右をメモリ上の配列として持つ）。
-    let private semiJoinArrays (ctx: SemiJoinContext) (rightRows: Row array) =
-        semiJoinRows ctx (semiResolveOf ctx) rightRows ctx.Left
-
-    /// メモリ上の右で入れ子ループを回す。
-    let private semiJoinMemoryOf (ctx: SemiJoinContext) (rightRows: Row array) = ret (semiJoinArrays ctx rightRows)
-
-    /// 退避した右をブロック単位で流す。
-    let private semiJoinSpilledOf (ctx: SemiJoinContext) (spool: RowSpool) =
-        ret (semiBlockLoad ctx spool (semiResolveOf ctx) [] ctx.Left)
 
     /// NOT IN のNULL-awareアンチ結合でハッシュするキー評価器。
     type private NullAwareAntiPlan =
@@ -451,6 +425,32 @@ module internal OpsJoinSemiAnti =
         | DbOk false -> anyMatchBucket resolve predicate lrow nullRows 0
         | DbErr e -> DbErr e
 
+    /// NULL-awareアンチ結合の1左行を判定し、結果のOpStepを返す。
+    /// 継続 `nextOp` は呼び出し側（`semiNullAwareRows`）が作る。
+    let private semiNullAwareStep
+        (ctx: SemiJoinContext)
+        (plan: NullAwareAntiPlan)
+        (resolve: Prepared)
+        (table: System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>)
+        (nullRows: ResizeArray<Row>)
+        (rightRows: Row array)
+        (lrow: Row)
+        (nextOp: Op)
+        =
+        let matchedResult =
+            match JoinKeyCodec.encodeExprKey plan.LeftKeyPlan lrow with
+            | Ok(Some key) -> matchedCandidatesOf resolve plan.MatchPredicate lrow table key nullRows
+            | Ok None -> anyMatchArray resolve plan.MatchPredicate lrow rightRows 0
+            | Error e -> DbErr e
+
+        match matchedResult with
+        | DbOk matched ->
+            if keepOf ctx.IsAnti matched then
+                OpStep.OpRow(lrow, nextOp)
+            else
+                Op.next nextOp
+        | DbErr e -> OpStep.OpError e
+
     /// NULL-awareアンチ結合の本体（右はメモリ上の配列）。
     let rec private semiNullAwareRows
         (ctx: SemiJoinContext)
@@ -463,42 +463,32 @@ module internal OpsJoinSemiAnti =
         =
         Op.pull
             (fun lrow lnext ->
-                match JoinKeyCodec.encodeExprKey plan.LeftKeyPlan lrow with
-                | Ok None ->
-                    match anyMatchArray resolve plan.MatchPredicate lrow rightRows 0 with
-                    | DbOk matched ->
-                        if keepOf ctx.IsAnti matched then
-                            OpStep.OpRow(lrow, semiNullAwareRows ctx plan resolve table nullRows rightRows lnext)
-                        else
-                            Op.next (semiNullAwareRows ctx plan resolve table nullRows rightRows lnext)
-                    | DbErr e -> OpStep.OpError e
-                | Ok(Some key) ->
-                    match matchedCandidatesOf resolve plan.MatchPredicate lrow table key nullRows with
-                    | DbOk matched ->
-                        if keepOf ctx.IsAnti matched then
-                            OpStep.OpRow(lrow, semiNullAwareRows ctx plan resolve table nullRows rightRows lnext)
-                        else
-                            Op.next (semiNullAwareRows ctx plan resolve table nullRows rightRows lnext)
-                    | DbErr e -> OpStep.OpError e
-                | Error e -> OpStep.OpError e)
+                semiNullAwareStep
+                    ctx
+                    plan
+                    resolve
+                    table
+                    nullRows
+                    rightRows
+                    lrow
+                    (semiNullAwareRows ctx plan resolve table nullRows rightRows lnext))
             cur
 
     /// メモリ上の右でNULL-awareアンチ結合を行う。
     let private semiNullAwareMemoryOf (ctx: SemiJoinContext) (plan: NullAwareAntiPlan) (rightRows: Row array) =
-        match nullAwareBuild plan rightRows with
-        | Ok(table, nullRows) ->
+        nullAwareBuild plan rightRows
+        >>= fun (table, nullRows) ->
             let resolve =
                 EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (Option.toList plan.MatchPredicate)
 
             ret (semiNullAwareRows ctx plan resolve table nullRows rightRows ctx.Left)
-        | Error e -> err e
 
     /// セミ/アンチ結合（入れ子ループ）。
     /// NULL-aware NOT INのアンチ結合は等値キーでハッシュ化する。
     /// 右は先頭から引き直す。メモリに載らない右はブロック単位で流す。
     let semiJoin (ctx: SemiJoinContext) =
-        match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.On ] with
-        | Ok() ->
+        JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.On ]
+        >>= fun () ->
             let nullAwarePlan =
                 if ctx.IsAnti then
                     tryNullAwarePlan ctx.LeftSchema ctx.RightSchema ctx.On
@@ -510,13 +500,8 @@ module internal OpsJoinSemiAnti =
                 | RowSpool.Memory rightRows ->
                     match nullAwarePlan with
                     | Some plan -> semiNullAwareMemoryOf ctx plan rightRows
-                    | None -> semiJoinMemoryOf ctx rightRows
-                | spool -> semiJoinSpilledOf ctx spool
-        | Error e -> err e
-
-    /// ハッシュ候補の残差を評価する。
-    let private semiHashMatchOf (ctx: SemiHashContext) (resolve: Prepared) (lrow: Row) (rrow: Row) =
-        JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual
+                    | None -> ret (semiJoinRows ctx (semiResolveOf ctx) rightRows ctx.Left)
+                | spool -> ret (semiBlockOp ctx spool (semiResolveOf ctx))
 
     /// キー一致の候補を1つずつ残差で確かめる。
     /// 自己再帰は `Op.next` の引数なので末尾ではない（候補はバケット内だけ）。
@@ -533,7 +518,7 @@ module internal OpsJoinSemiAnti =
             if i >= bucket.Count then
                 semiHashResult ctx table resolve false lrow lnext
             else
-                match semiHashMatchOf ctx resolve lrow bucket.[i] with
+                match JoinKeyCodec.residualMatches resolve lrow bucket.[i] ctx.Residual with
                 | DbOk true -> semiHashResult ctx table resolve true lrow lnext
                 | DbOk false -> Op.next (semiHashProbe ctx table resolve lrow lnext bucket (i + 1))
                 | DbErr e -> OpStep.OpError e)
@@ -591,18 +576,17 @@ module internal OpsJoinSemiAnti =
     /// 退避した右はハッシュ表を作れないので入れ子ループへ落とす。
     let private semiHashSpilledOf (ctx: SemiHashContext) (spool: RowSpool) =
         let nested = nestedOfHash ctx
-        ret (semiBlockLoad nested spool (semiResolveOf nested) [] nested.Left)
+        ret (semiBlockOp nested spool (semiResolveOf nested))
 
     /// セミ/アンチ結合（ハッシュ結合。右をbuildする）。
     /// 右が退避した場合はハッシュ表を作れないので、ブロック単位の入れ子ループへ落とす。
     let semiJoinHash (ctx: SemiHashContext) =
-        match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema (JoinKeyCodec.residualExprs ctx.Residual) with
-        | Ok() ->
+        JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema (JoinKeyCodec.residualExprs ctx.Residual)
+        >>= fun () ->
             SpillSpool.spool ctx.Budget ctx.Right
             >>= function
                 | RowSpool.Memory rightRows -> semiHashMemoryOf ctx rightRows
                 | spool -> semiHashSpilledOf ctx spool
-        | Error e -> err e
 
     /// 一致が見つかった時点で打ち切るIndex Nested Loopのセミ/アンチ結合。
     let rec private semiIndexedProbe (ctx: SemiIndexedContext) (resolve: Prepared) (lrow: Row) (lnext: Op) (rows: Op) =
@@ -648,6 +632,5 @@ module internal OpsJoinSemiAnti =
     /// セミ/アンチ結合（インデックス入れ子ループ）。
     /// 右は索引 / 主キーで引き、一致が1行見つかった時点で残りを読まない。
     let semiJoinIndexed (ctx: SemiIndexedContext) =
-        match JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
-        | Ok() -> ret (semiIndexedLoop ctx (semiIndexedResolveOf ctx) ctx.Left)
-        | Error e -> err e
+        JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual
+        >>= fun () -> ret (semiIndexedLoop ctx (semiIndexedResolveOf ctx) ctx.Left)

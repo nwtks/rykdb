@@ -123,6 +123,7 @@
     <Compile Include="Exec/RowPrimary.fs" />
     <Compile Include="Exec/RowIndex.fs" />
     <Compile Include="Exec/JoinKeyCodec.fs" />
+    <Compile Include="Exec/OpsJoinMergeSpool.fs" />
     <Compile Include="Exec/OpsJoinMerge.fs" />
     <Compile Include="Exec/OpsJoinHashSpill.fs" />
     <Compile Include="Exec/OpsJoinHash.fs" />

@@ -46,11 +46,11 @@ module internal RowIndex =
             let key, value = slotArr.[j]
 
             match value with
-            | None -> indexScanAdvanceSlots rowOf slotArr slotCount (j + 1)
             | Some _ ->
                 match rowOf key with
-                | Error e -> OpStep.OpError e
                 | Ok row -> OpStep.OpRow(row, indexScanEmitSlots rowOf slotArr slotCount (j + 1))
+                | Error e -> OpStep.OpError e
+            | None -> indexScanAdvanceSlots rowOf slotArr slotCount (j + 1)
 
     /// スロットが先にあるとき、読んだ行を戻して再読めるようにする。
     let private replayIndexEntry (e: SstEntry) (rest: SstScan) =
@@ -78,48 +78,73 @@ module internal RowIndex =
         (i: int)
         =
         if i >= slotCount then
-            match SstScan.next scan with
-            | Error e ->
-                SstScan.dispose scan
-                OpStep.OpError e
-            | Ok None -> OpStep.OpDone
-            | Ok(Some(e, rest)) ->
-                if not (inRange (SstEntry.key e)) then
-                    SstScan.dispose rest
-                    OpStep.OpDone
-                elif (SstEntry.value e).IsNone then
-                    indexScanAdvanceScan rowOf inRange slotArr slotCount rest i
-                else
-                    decodedIndexStep rowOf inRange slotArr slotCount rest (SstEntry.key e) i
+            indexScanDrainStep rowOf inRange slotArr slotCount scan i
         else
             match SstScan.next scan with
-            | Error e ->
-                SstScan.dispose scan
-                OpStep.OpError e
-            | Ok None -> Op.next (indexScanEmitSlots rowOf slotArr slotCount i)
             | Ok(Some(e, rest)) ->
                 if not (inRange (SstEntry.key e)) then
                     SstScan.dispose rest
                     Op.next (indexScanEmitSlots rowOf slotArr slotCount i)
                 else
-                    let sk, sv = slotArr.[i]
+                    indexScanMergeEntryStep rowOf inRange slotArr slotCount e rest i
+            | Ok None -> Op.next (indexScanEmitSlots rowOf slotArr slotCount i)
+            | Error e ->
+                SstScan.dispose scan
+                OpStep.OpError e
 
-                    match Bytes.compare (SstEntry.key e) sk with
-                    | c when c < 0 ->
-                        if (SstEntry.value e).IsNone then
-                            indexScanAdvanceScan rowOf inRange slotArr slotCount rest i
-                        else
-                            decodedIndexStep rowOf inRange slotArr slotCount rest (SstEntry.key e) i
-                    | 0 ->
-                        match sv with
-                        | None -> indexScanAdvanceScan rowOf inRange slotArr slotCount rest (i + 1)
-                        | Some _ -> decodedIndexStep rowOf inRange slotArr slotCount rest sk (i + 1)
-                    | _ ->
-                        let replay = replayIndexEntry e rest
+    /// スロットが尽きたあとの索引スキャンの1ステップ。
+    and private indexScanDrainStep
+        (rowOf: byte array -> Result<Row, DbError>)
+        (inRange: byte array -> bool)
+        (slotArr: (byte array * Row option) array)
+        (slotCount: int)
+        (scan: SstScan)
+        (i: int)
+        =
+        match SstScan.next scan with
+        | Ok(Some(e, rest)) ->
+            if not (inRange (SstEntry.key e)) then
+                SstScan.dispose rest
+                OpStep.OpDone
+            elif (SstEntry.value e).IsNone then
+                indexScanAdvanceScan rowOf inRange slotArr slotCount rest i
+            else
+                decodedIndexStep rowOf inRange slotArr slotCount rest (SstEntry.key e) i
+        | Ok None -> OpStep.OpDone
+        | Error e ->
+            SstScan.dispose scan
+            OpStep.OpError e
 
-                        match sv with
-                        | None -> indexScanAdvanceScan rowOf inRange slotArr slotCount replay (i + 1)
-                        | Some _ -> decodedIndexStep rowOf inRange slotArr slotCount replay sk (i + 1)
+    /// ストア側エントリとスロットを突き合わせる1ステップ。
+    and private indexScanMergeEntryStep
+        (rowOf: byte array -> Result<Row, DbError>)
+        (inRange: byte array -> bool)
+        (slotArr: (byte array * Row option) array)
+        (slotCount: int)
+        (e: SstEntry)
+        (rest: SstScan)
+        (i: int)
+        =
+        let sk, sv = slotArr.[i]
+
+        match Bytes.compare (SstEntry.key e) sk with
+        | c when c < 0 ->
+            if (SstEntry.value e).IsNone then
+                indexScanAdvanceScan rowOf inRange slotArr slotCount rest i
+            else
+                decodedIndexStep rowOf inRange slotArr slotCount rest (SstEntry.key e) i
+        | 0 ->
+            if sv.IsNone then
+                indexScanAdvanceScan rowOf inRange slotArr slotCount rest (i + 1)
+            else
+                decodedIndexStep rowOf inRange slotArr slotCount rest sk (i + 1)
+        | _ ->
+            let replay = replayIndexEntry e rest
+
+            if sv.IsNone then
+                indexScanAdvanceScan rowOf inRange slotArr slotCount replay (i + 1)
+            else
+                decodedIndexStep rowOf inRange slotArr slotCount replay sk (i + 1)
 
     /// キーから行を復号してOpStepを作る（失敗時は走査を閉じる）。
     and private decodedIndexStep
@@ -132,10 +157,10 @@ module internal RowIndex =
         (i: int)
         =
         match rowOf key with
+        | Ok row -> OpStep.OpRow(row, indexScanPull rowOf inRange slotArr slotCount scan i)
         | Error e ->
             SstScan.dispose scan
             OpStep.OpError e
-        | Ok row -> OpStep.OpRow(row, indexScanPull rowOf inRange slotArr slotCount scan i)
 
     /// 索引スキャン。
     /// storeの走査とtransactionのスロットをキーでマージする。
@@ -158,7 +183,7 @@ module internal RowIndex =
         OrderPreserving.readValuesMasked mask count (Cursor.create key)
         >>= fun (values, rest) ->
             if not (Cursor.atEnd rest) then
-                err (DbError.corruption "索引キーに余分なバイトがあります")
+                DbError.corruption "索引キーに余分なバイトがあります" |> err
             else
                 ret values
 
@@ -286,17 +311,7 @@ module internal RowIndex =
     /// 索引キーが範囲内か。
     let private inIndexRange (lowerBytes: byte array) (upperBytes: byte array option) (key: byte array) =
         RowAccess.inKeyRange lowerBytes upperBytes key
-        || match upperBytes with
-           | Some hb -> KeyBuilder.startsWithPrefix key hb
-           | None -> false
-
-    /// 範囲内のtxnスロットだけを残す。
-    let private slotsInIndexRangeOf
-        (lowerBytes: byte array)
-        (upperBytes: byte array option)
-        (slots: (byte array * Row option) list)
-        =
-        slots |> List.filter (fun (key, _) -> inIndexRange lowerBytes upperBytes key)
+        || upperBytes |> Option.exists (fun hb -> KeyBuilder.startsWithPrefix key hb)
 
     /// 範囲内の索引スロットを引く。
     let private indexRangeSlotsOf
@@ -305,7 +320,8 @@ module internal RowIndex =
         (upperBytes: byte array option)
         (txn: Transaction)
         =
-        slotsInIndexRangeOf lowerBytes upperBytes (Transaction.slotsOf (RowAccess.indexSpace index) txn)
+        Transaction.slotsOf (RowAccess.indexSpace index) txn
+        |> List.filter (fun (key, _) -> inIndexRange lowerBytes upperBytes key)
 
     /// 索引の値が範囲 [lower, upper] に入る行を引く（txnの書き込みを含む）。
     /// 返り値は遅延の `Op`。
@@ -409,7 +425,7 @@ module internal RowIndex =
                     limit
                     id
                     SstEntry.key
-                    (fun e -> rowOf (SstEntry.key e))
+                    (SstEntry.key >> rowOf)
                     slotRows
                     scan
         }

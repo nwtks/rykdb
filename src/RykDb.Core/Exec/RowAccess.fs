@@ -99,11 +99,13 @@ module internal RowAccess =
     /// 空の行（列が不要な走査）は走査単位で共有する `unloadedRow` を使う。
     let private rowOfFixedWidth (unloadedRow: Row) (width: int) (row: Row) =
         if row.Length = width then
-            Ok row
+            ret row
         elif row.Length = 0 then
-            Ok unloadedRow
+            ret unloadedRow
         else
-            err (DbError.internalError (sprintf "行の幅が列数と一致しません（%d列、%d値）" width row.Length))
+            sprintf "行の幅が列数と一致しません（%d列、%d値）" width row.Length
+            |> DbError.internalError
+            |> err
 
     /// 走査Opの固定設定（走査中は不変）。
     type private ScanPullConfig =
@@ -114,7 +116,6 @@ module internal RowAccess =
         }
 
     /// 走査の1ステップを進め、不要な行はスキップする（pull側）。
-    /// 自分自身を継続として渡すため `[<TailCall>]` にはできない（TailAudit 既知）。
     let rec private opOfScanPullState (configObj: obj) (currentObj: obj) =
         let config = unbox<ScanPullConfig> configObj
         let current = unbox<SstScan> currentObj
@@ -179,9 +180,7 @@ module internal RowAccess =
 
     /// 上限が無いか、キーが上限以下か。
     let private withinUpper (upperBytes: byte array option) (key: byte array) =
-        match upperBytes with
-        | None -> true
-        | Some hb -> Bytes.compare key hb <= 0
+        upperBytes |> Option.forall (fun hb -> Bytes.compare key hb <= 0)
 
     /// 主キーのキーが範囲内か。
     let inKeyRange (lowerBytes: byte array) (upperBytes: byte array option) (key: byte array) =
@@ -189,16 +188,8 @@ module internal RowAccess =
 
     /// txnの論理キーが降順走査の範囲 [lower, upperExclusive) に入るか。
     let private inDescRangeOf (lower: byte array option) (upperExclusive: byte array option) (key: byte array) =
-        let aboveLower =
-            match lower with
-            | Some l -> Bytes.compare key l >= 0
-            | None -> true
-
-        let belowUpper =
-            match upperExclusive with
-            | Some u -> Bytes.compare key u < 0
-            | None -> true
-
+        let aboveLower = lower |> Option.forall (fun l -> Bytes.compare key l >= 0)
+        let belowUpper = upperExclusive |> Option.forall (fun u -> Bytes.compare key u < 0)
         aboveLower && belowUpper
 
     /// txnの論理キーが [lower, upper) に入るスロットだけをキー降順に残す。
@@ -212,91 +203,141 @@ module internal RowAccess =
         |> List.filter (fun (key, _) -> inDescRangeOf lower upperExclusive key)
         |> List.sortWith (fun (a, _) (b, _) -> Bytes.compare b a)
 
-    /// 逆順のストア走査と txn の書き込みをキー降順でマージするOp。
+    /// 降順マージの固定設定（走査中は不変）。
+    type private MergeDescConfig =
+        {
+            Limit: int
+            SlotRow: Row -> Row
+            StoreKeyOf: SstEntry -> byte array
+            EntryOf: SstEntry -> Result<Row, DbError>
+        }
+
+    /// 降順マージの1ステップ状態。
+    type private MergeDescState =
+        {
+            Count: int
+            Slots: (byte array * Row option) list
+            StoreHead: SstEntry option
+            Scan: SstScan
+        }
+
+    /// 逆順のストア走査と txn の書き込みをキー降順で1ステップずつマージする（pull側）。
     /// txnの行が同じキーにあればそちらを優先し、tombstone はストア行を抑止する。
-    /// <remarks>
-    /// 行を返したあとの継続は `Op.compute` のサンクに包む（1行ずつ進める遅延評価）。
-    /// そのため再帰呼び出しは末尾位置ではないが、サンク1つ分の深さでしか積まれない。
-    /// </remarks>
-    let rec private mergeDescGo
-        (limit: int)
-        (slotRow: Row -> Row)
-        (storeKeyOf: SstEntry -> byte array)
-        (entryOf: SstEntry -> Result<Row, DbError>)
+    /// 行を返すときは状態だけを差し替えた `Op` を継続にする（行ごとのクロージャを避ける）。
+    let rec private mergeDescStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<MergeDescConfig> configObj
+        let state = unbox<MergeDescState> stateObj
+
+        if config.Limit > 0 && state.Count >= config.Limit then
+            SstScan.dispose state.Scan
+            OpStep.OpDone
+        else
+            match state.StoreHead with
+            | Some e -> mergeDescStoreHead configObj config state e
+            | None -> mergeDescScan configObj config state
+
+    /// ストア側の先頭エントリとtxnスロットをマージする1ステップ。
+    and private mergeDescStoreHead (configObj: obj) (config: MergeDescConfig) (state: MergeDescState) (e: SstEntry) =
+        match state.Slots with
+        | [] -> mergeDescStoreRow configObj config state e [] None
+        | (slotKey, slotValue) :: rest ->
+            let storeKey = config.StoreKeyOf e
+            let order = Bytes.compare slotKey storeKey
+
+            if order > 0 then
+                mergeDescSlotValue configObj config state slotValue rest (Some e)
+            elif order < 0 then
+                mergeDescStoreRow configObj config state e state.Slots None
+            else
+                mergeDescSlotValue configObj config state slotValue rest None
+
+    /// ストア側エントリを復号して1行を返す（失敗時は走査を閉じる）。
+    and private mergeDescStoreRow
+        (configObj: obj)
+        (config: MergeDescConfig)
+        (state: MergeDescState)
+        (e: SstEntry)
+        (slots: (byte array * Row option) list)
+        (storeHead: SstEntry option)
+        =
+        match config.EntryOf e with
+        | Ok row -> OpStep.OpRow(row, mergeDescNext configObj (state.Count + 1) slots storeHead state.Scan)
+        | Error err ->
+            SstScan.dispose state.Scan
+            OpStep.OpError err
+
+    /// txnスロットの値を出力するか、削除なら次へ進む。
+    and private mergeDescSlotValue
+        (configObj: obj)
+        (config: MergeDescConfig)
+        (state: MergeDescState)
+        (slotValue: Row option)
+        (rest: (byte array * Row option) list)
+        (storeHead: SstEntry option)
+        =
+        match slotValue with
+        | Some row ->
+            OpStep.OpRow(config.SlotRow row, mergeDescNext configObj (state.Count + 1) rest storeHead state.Scan)
+        | None ->
+            mergeDescStep
+                configObj
+                (box
+                    { state with
+                        Slots = rest
+                        StoreHead = storeHead
+                    })
+
+    /// ストア走査を1段進め、残るtxnスロットを出力する1ステップ。
+    and private mergeDescScan (configObj: obj) (config: MergeDescConfig) (state: MergeDescState) =
+        match SstScan.next state.Scan with
+        | Ok(Some(e, rest)) ->
+            mergeDescStep
+                configObj
+                (box
+                    { state with
+                        StoreHead = Some e
+                        Scan = rest
+                    })
+        | Ok None -> mergeDescRemainingSlots configObj config state
+        | Error e ->
+            SstScan.dispose state.Scan
+            OpStep.OpError e
+
+    /// ストア走査が終わったあと、残るtxnスロットをキー降順に出力する1ステップ。
+    and private mergeDescRemainingSlots (configObj: obj) (config: MergeDescConfig) (state: MergeDescState) =
+        match state.Slots with
+        | [] ->
+            SstScan.dispose state.Scan
+            OpStep.OpDone
+        | (_, None) :: rest ->
+            mergeDescStep
+                configObj
+                (box
+                    { state with
+                        Slots = rest
+                        StoreHead = None
+                    })
+        | (_, Some row) :: rest ->
+            OpStep.OpRow(config.SlotRow row, mergeDescNext configObj (state.Count + 1) rest None state.Scan)
+
+    /// 降順マージの継続Opを作る（状態だけを差し替える）。
+    and private mergeDescNext
+        (configObj: obj)
         (count: int)
         (slots: (byte array * Row option) list)
         (storeHead: SstEntry option)
         (scan: SstScan)
         =
-        if limit > 0 && count >= limit then
-            SstScan.dispose scan
-            OpStep.OpDone
-        else
-            match storeHead with
-            | None ->
-                match SstScan.next scan with
-                | Error e ->
-                    SstScan.dispose scan
-                    OpStep.OpError e
-                | Ok None ->
-                    match slots with
-                    | [] ->
-                        SstScan.dispose scan
-                        OpStep.OpDone
-                    | (_, None) :: rest -> mergeDescGo limit slotRow storeKeyOf entryOf count rest None scan
-                    | (_, Some row) :: rest ->
-                        OpStep.OpRow(
-                            slotRow row,
-                            Op.compute (fun () ->
-                                mergeDescGo limit slotRow storeKeyOf entryOf (count + 1) rest None scan)
-                        )
-                | Ok(Some(e, rest)) -> mergeDescGo limit slotRow storeKeyOf entryOf count slots (Some e) rest
-            | Some e ->
-                let storeKey = storeKeyOf e
-
-                match slots with
-                | [] ->
-                    match entryOf e with
-                    | Error err ->
-                        SstScan.dispose scan
-                        OpStep.OpError err
-                    | Ok row ->
-                        OpStep.OpRow(
-                            row,
-                            Op.compute (fun () -> mergeDescGo limit slotRow storeKeyOf entryOf (count + 1) [] None scan)
-                        )
-                | (slotKey, slotValue) :: rest ->
-                    let order = Bytes.compare slotKey storeKey
-
-                    if order > 0 then
-                        match slotValue with
-                        | None -> mergeDescGo limit slotRow storeKeyOf entryOf count rest (Some e) scan
-                        | Some row ->
-                            OpStep.OpRow(
-                                slotRow row,
-                                Op.compute (fun () ->
-                                    mergeDescGo limit slotRow storeKeyOf entryOf (count + 1) rest (Some e) scan)
-                            )
-                    elif order < 0 then
-                        match entryOf e with
-                        | Error err ->
-                            SstScan.dispose scan
-                            OpStep.OpError err
-                        | Ok row ->
-                            OpStep.OpRow(
-                                row,
-                                Op.compute (fun () ->
-                                    mergeDescGo limit slotRow storeKeyOf entryOf (count + 1) slots None scan)
-                            )
-                    else
-                        match slotValue with
-                        | None -> mergeDescGo limit slotRow storeKeyOf entryOf count rest None scan
-                        | Some row ->
-                            OpStep.OpRow(
-                                slotRow row,
-                                Op.compute (fun () ->
-                                    mergeDescGo limit slotRow storeKeyOf entryOf (count + 1) rest None scan)
-                            )
+        Op.ofState
+            configObj
+            (box
+                {
+                    Count = count
+                    Slots = slots
+                    StoreHead = storeHead
+                    Scan = scan
+                })
+            mergeDescStep
 
     /// 逆順のストア走査と txn の書き込みをマージするOpを作る。
     let mergeDescSlotsOp
@@ -310,22 +351,39 @@ module internal RowAccess =
         (scan: SstScan)
         =
         let slots = slotsInDescRangeOf lower upperExclusive slots
-        Op.compute (fun () -> mergeDescGo limit slotRow storeKeyOf entryOf 0 slots None scan)
+
+        let config =
+            {
+                Limit = limit
+                SlotRow = slotRow
+                StoreKeyOf = storeKeyOf
+                EntryOf = entryOf
+            }
+
+        let state =
+            {
+                Count = 0
+                Slots = slots
+                StoreHead = None
+                Scan = scan
+            }
+
+        Op.ofState (box config) (box state) mergeDescStep
 
     /// 降順走査の境界を符号化する（lowerはそのまま、upperは等値prefixの排他境界）。
     let descBoundsOf (lower: SqlValue array option) (upper: SqlValue array option) =
         result {
             let! lowerLogical =
                 match lower with
-                | None -> ret None
                 | Some values -> KeyBuilder.ofValues values |> Result.map Some
+                | None -> ret None
 
             let! upperExclusive =
                 match upper with
-                | None -> ret None
                 | Some values ->
                     KeyBuilder.ofValues values
                     |> Result.map (KeyBuilder.equalityPrefixUpper >> Some)
+                | None -> ret None
 
             return lowerLogical, upperExclusive
         }

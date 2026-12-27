@@ -64,8 +64,8 @@ module internal ValueKey =
     /// 数値として等値になり得る他の型・スケールの表現。
     let private numericEquivalents (v: SqlValue) =
         match asDecimalOf v with
-        | None -> []
         | Some d -> SqlValue.Decimal(normalizeDecimal d) :: realEquivalentOf d @ intEquivalentOf d
+        | None -> []
 
     /// DATEとTIMESTAMP（同日00:00 UTC）は等値なので、両方の表現を候補にする。
     let private temporalEquivalents =
@@ -103,18 +103,18 @@ module internal ValueSetSearch =
     [<TailCall>]
     let rec searchRowsLoop (rows: SqlValue array) (v: SqlValue) (lo: int) (hi: int) =
         if lo > hi then
-            Ok false
+            ret false
         else
             let mid = (lo + hi) / 2
 
             match SqlValueCompare.compareValuesV rows.[mid] v with
-            | DbErr e -> Error e
-            | DbOk 0 -> Ok true
+            | DbOk 0 -> ret true
             | DbOk c ->
                 if c < 0 then
                     searchRowsLoop rows v (mid + 1) hi
                 else
                     searchRowsLoop rows v lo (mid - 1)
+            | DbErr e -> err e
 
 /// 退避ファイルの読み取り状態。
 [<RequireQualifiedAccess; NoEquality; NoComparison>]
@@ -148,14 +148,14 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
     [<TailCall>]
     let rec readBlockFill (block: ValueBlock) (src: Source) (rows: SqlValue array) (i: int) =
         if i >= block.Count then
-            Ok rows
+            ret rows
         else
             match SpillRun.readRow src with
-            | Error e -> Error e
-            | Ok None -> Error(DbError.corruption "ValueSet: 退避したブロックが途中で終わりました")
             | Ok(Some row) ->
                 rows.[i] <- row.[0]
                 readBlockFill block src rows (i + 1)
+            | Ok None -> DbError.corruption "ValueSet: 退避したブロックが途中で終わりました" |> err
+            | Error e -> err e
 
     /// 退避ブロックの行を二分探索する。
     let searchIndexedRows (rows: SqlValue array) (v: SqlValue) =
@@ -165,23 +165,22 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
     [<TailCall>]
     let rec findBlockIndex (blocks: ValueBlock array) (v: SqlValue) (lo: int) (hi: int) (best: int option) =
         if lo > hi then
-            Ok best
+            ret best
         else
             let mid = (lo + hi) / 2
 
             match SqlValueCompare.compareValuesV blocks.[mid].First v with
-            | DbErr e -> Error e
             | DbOk c ->
                 if c <= 0 then
                     findBlockIndex blocks v (mid + 1) hi (Some mid)
                 else
                     findBlockIndex blocks v lo (mid - 1) best
+            | DbErr e -> err e
 
     /// Bloomが値を含み得るか（候補ハッシュのいずれかがヒット）。
     let bloomMayContain (bloom: BloomFilter) (v: SqlValue) =
-        match ValueKey.hashes v with
-        | Error e -> Error e
-        | Ok hashes -> Ok(hashes |> List.exists (BloomFilter.mightContain bloom))
+        ValueKey.hashes v
+        >>= fun hashes -> hashes |> List.exists (BloomFilter.mightContain bloom) |> ret
 
     /// 破棄済みの状態で参照されたときのエラー。
     let disposedError () =
@@ -206,9 +205,8 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
 
     /// ブロックをファイルから読んで行配列にする。
     let readBlockRows (s: System.IO.Stream) (block: ValueBlock) =
-        match seekToBlock s block with
-        | Error e -> Error e
-        | Ok() ->
+        seekToBlock s block
+        >>= fun () ->
             let src = new Source(s)
             let rows = Array.zeroCreate<SqlValue> block.Count
             readBlockFill block src rows 0 |> Result.map (fun _ -> rows)
@@ -217,42 +215,37 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
     /// この呼び出しで開いたストリームの読み取りに失敗したら閉じる。
     let readBlock (index: int) =
         match state with
-        | IndexedReaderState.Disposed -> Error(disposedError ())
+        | IndexedReaderState.Disposed -> err (disposedError ())
         | IndexedReaderState.Open(_, cachedIndex, cachedRows) when cachedIndex = index && not (Array.isEmpty cachedRows) ->
-            Ok cachedRows
+            ret cachedRows
         | IndexedReaderState.Open(reader, _, _) ->
-            match readBlockRows reader blocks.[index] with
-            | Error e -> Error e
-            | Ok rows ->
+            readBlockRows reader blocks.[index]
+            >>= fun rows ->
                 state <- IndexedReaderState.Open(reader, index, rows)
-                Ok rows
+                ret rows
         | IndexedReaderState.Idle ->
-            match openStream () with
-            | Error e -> Error e
-            | Ok reader ->
+            openStream ()
+            >>= fun reader ->
                 match readBlockRows reader blocks.[index] with
-                | Error e ->
-                    protect (fun () -> reader.Dispose()) |> ignore
-                    Error e
                 | Ok rows ->
                     state <- IndexedReaderState.Open(reader, index, rows)
-                    Ok rows
+                    ret rows
+                | Error e ->
+                    protect (fun () -> reader.Dispose()) |> ignore
+                    err e
 
     /// 破棄後の後始末（状態更新・ファイル削除・台帳解除）。
     let finishDispose (key: obj) =
         state <- IndexedReaderState.Disposed
         SpillRun.unlink path
-
-        match scope with
-        | Some s -> s.Forget key
-        | None -> ()
+        scope |> Option.iter (fun s -> s.Forget key)
 
     /// Bloomと先頭値の二分探索で候補ブロックを引く。
     let candidateBlockOf (v: SqlValue) =
-        match bloomMayContain bloom v with
-        | Error e -> Error e
-        | Ok false -> Ok None
-        | Ok true -> findBlockIndex blocks v 0 (blocks.Length - 1) None
+        bloomMayContain bloom v
+        >>= function
+            | true -> findBlockIndex blocks v 0 (blocks.Length - 1) None
+            | false -> ret None
 
     /// 空か（NULLだけの集合は空だが、`ValueSet` 側が `HasNull` で区別する）。
     member _.IsEmpty = blocks.Length = 0
@@ -265,15 +258,12 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
     member _.Contains(v: SqlValue) =
         lock gate (fun () ->
             match state with
-            | IndexedReaderState.Disposed -> Error(disposedError ())
+            | IndexedReaderState.Disposed -> err (disposedError ())
             | _ ->
-                match candidateBlockOf v with
-                | Error e -> Error e
-                | Ok None -> Ok false
-                | Ok(Some index) ->
-                    match readBlock index with
-                    | Error e -> Error e
-                    | Ok rows -> searchIndexedRows rows v)
+                candidateBlockOf v
+                >>= function
+                    | Some index -> readBlock index >>= fun rows -> searchIndexedRows rows v
+                    | None -> ret false)
 
     interface System.IDisposable with
         member this.Dispose() =

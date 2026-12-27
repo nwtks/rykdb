@@ -1,7 +1,6 @@
 // ===========================================================================
 // OpsJoinMark — マーク結合（真偽値として使うEXISTS / IN）。
 // 依存: Eval / EvalPrepare / Expr / JoinKeyCodec / Op / OpsJoinSemiAnti / Schema / SpillSpool / SqlValue
-// 例外: マーク結合の状態機械は1ファイルに残す（<=800行）。
 // ===========================================================================
 
 namespace RykDb.Core
@@ -99,17 +98,17 @@ module internal OpsJoinMark =
         (rrow: Row)
         =
         match Eval.matchesJoinedV whereResolve lrow rrow whereOn with
-        | DbErr e -> DbErr e
-        | DbOk false -> DbOk MarkMiss
         | DbOk true ->
             match markKeyHitOf keyResolve keyOn lrow rrow with
-            | DbErr e -> DbErr e
             | DbOk true -> DbOk MarkMatched
             | DbOk false ->
                 match markNullHitOf nullResolve nullKey lrow rrow with
-                | DbErr e -> DbErr e
                 | DbOk true -> DbOk MarkUnknown
                 | DbOk false -> DbOk MarkMiss
+                | DbErr e -> DbErr e
+            | DbErr e -> DbErr e
+        | DbOk false -> DbOk MarkMiss
+        | DbErr e -> DbErr e
 
     /// 退避版マーク結合のブロック走査で共通して回す値。
     type private MarkBlockRun =
@@ -166,7 +165,6 @@ module internal OpsJoinMark =
                 leftRows.[i]
                 rrow
         with
-        | DbErr e -> DbErr e
         | DbOk hit ->
             match hit with
             | MarkMiss -> ()
@@ -174,6 +172,7 @@ module internal OpsJoinMark =
             | MarkUnknown -> hasUnknown.[i] <- true
 
             DbOk hit
+        | DbErr e -> DbErr e
 
     /// 退避版の1行をマーカー付きで作る。
     let private markBlockRowOf (leftRows: Row array) (matched: bool array) (hasUnknown: bool array) (i: int) =
@@ -202,15 +201,33 @@ module internal OpsJoinMark =
             DbOk()
         else
             match markBlockMarkOne run leftRows matched hasUnknown rrow i with
-            | DbErr e -> DbErr e
             | DbOk _ -> markMarkBlock run leftRows matched hasUnknown rrow (i + 1)
+            | DbErr e -> DbErr e
 
-    /// 退避版: 左を64行ずつのブロックに溜める。
-    let rec private markBlockLoad (run: MarkBlockRun) (acc: Row list) (cur: Op) =
-        if acc.Length >= JoinKeyCodec.SpilledBlockRows then
-            markBlockStart run (List.rev acc |> List.toArray) cur
-        else
-            Op.compute (fun () ->
+    /// 退避版マーク結合の状態。
+    /// `Op.ofState` のステップ関数で1行ずつ進め、行ごとにクロージャを作らない。
+    type private MarkBlockState =
+        /// 左を64行ずつ溜める（蓄積行の逆順リストと残りの左Op）。
+        | Load of Row list * Op
+        /// 左ブロックを1つ取り、右の退避spoolを開き直す。
+        | StartBlock of Row array * Op
+        /// 右を先頭から1回だけ流してフラグを立てる。
+        | Scan of Row array * Op * bool array * bool array * Op
+        /// 左ブロックの出力（マーカー付き）。
+        | Emit of Row array * Op * bool array * bool array * int
+
+    /// 退避版マーク結合のステップ本体。
+    [<TailCall>]
+    let rec private markBlockStep (runObj: obj) (stateObj: obj) =
+        let run = unbox<MarkBlockRun> runObj
+        let state = unbox<MarkBlockState> stateObj
+        let resume s = Op.ofState runObj (box s) markBlockStep
+
+        match state with
+        | Load(acc, cur) ->
+            if acc.Length >= JoinKeyCodec.SpilledBlockRows then
+                markBlockStep runObj (box (StartBlock(List.rev acc |> List.toArray, cur)))
+            else
                 match Op.next cur with
                 | OpStep.OpError e -> OpStep.OpError e
                 | OpStep.OpDone ->
@@ -218,51 +235,35 @@ module internal OpsJoinMark =
                         markBlockForgetSpoolOf run.Budget run.Spool
                         OpStep.OpDone
                     else
-                        Op.next (markBlockStart run (List.rev acc |> List.toArray) cur)
-                | OpStep.OpRow(lrow, nxt) -> Op.next (markBlockLoad run (lrow :: acc) nxt))
-
-    /// 退避版: 左ブロックを1つ取り、右を先頭から1回だけ流す。
-    and private markBlockStart (run: MarkBlockRun) (leftRows: Row array) (lnext: Op) =
-        match markBlockReopenRowsOf run.Budget run.Spool with
-        | Error e -> Op.compute (fun () -> OpStep.OpError e)
-        | Ok rows ->
-            let matched = Array.create leftRows.Length false
-            let hasUnknown = Array.create leftRows.Length false
-            Op.compute (fun () -> Op.next (markBlockScan run leftRows lnext matched hasUnknown rows))
-
-    /// 退避版: 右の1行を読む。
-    and private markBlockScan
-        (run: MarkBlockRun)
-        (leftRows: Row array)
-        (lnext: Op)
-        (matched: bool array)
-        (hasUnknown: bool array)
-        (rows: Op)
-        =
-        Op.compute (fun () ->
+                        markBlockStep runObj (box (StartBlock(List.rev acc |> List.toArray, cur)))
+                | OpStep.OpRow(lrow, nxt) -> markBlockStep runObj (box (Load(lrow :: acc, nxt)))
+        | StartBlock(leftRows, lnext) ->
+            match markBlockReopenRowsOf run.Budget run.Spool with
+            | Ok rows ->
+                let matched = Array.create leftRows.Length false
+                let hasUnknown = Array.create leftRows.Length false
+                markBlockStep runObj (box (Scan(leftRows, lnext, matched, hasUnknown, rows)))
+            | Error e -> OpStep.OpError e
+        | Scan(leftRows, lnext, matched, hasUnknown, rows) ->
             match Op.next rows with
             | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpDone -> Op.next (markBlockEmit run leftRows lnext matched hasUnknown 0)
+            | OpStep.OpDone -> markBlockStep runObj (box (Emit(leftRows, lnext, matched, hasUnknown, 0)))
             | OpStep.OpRow(rrow, rest) ->
                 match markMarkBlock run leftRows matched hasUnknown rrow 0 with
+                | DbOk() -> markBlockStep runObj (box (Scan(leftRows, lnext, matched, hasUnknown, rest)))
                 | DbErr e -> OpStep.OpError e
-                | DbOk() -> Op.next (markBlockScan run leftRows lnext matched hasUnknown rest))
+        | Emit(leftRows, lnext, matched, hasUnknown, i) ->
+            if i >= leftRows.Length then
+                markBlockStep runObj (box (Load([], lnext)))
+            else
+                OpStep.OpRow(
+                    markBlockRowOf leftRows matched hasUnknown i,
+                    resume (Emit(leftRows, lnext, matched, hasUnknown, i + 1))
+                )
 
-    /// 退避版: 左ブロックの出力（マーカー付き）。
-    and private markBlockEmit
-        (run: MarkBlockRun)
-        (leftRows: Row array)
-        (lnext: Op)
-        (matched: bool array)
-        (hasUnknown: bool array)
-        (i: int)
-        =
-        if i >= leftRows.Length then
-            markBlockLoad run [] lnext
-        else
-            Op.emit
-                (markBlockRowOf leftRows matched hasUnknown i)
-                (markBlockEmit run leftRows lnext matched hasUnknown (i + 1))
+    /// 退避版マーク結合のOpを作る。
+    let private markBlockOp (run: MarkBlockRun) (left: Op) =
+        Op.ofState (box run) (box (Load([], left))) markBlockStep
 
     /// 左ブロック1行分のマーカーを求める素材。
     type private MarkProbe =
@@ -295,10 +296,10 @@ module internal OpsJoinMark =
                     lrow
                     probe.RightRows.[i]
             with
-            | DbErr e -> DbErr e
             | DbOk MarkMiss -> markScanRow probe lrow (i + 1) matched hasUnknown
             | DbOk MarkMatched -> markScanRow probe lrow (i + 1) true hasUnknown
             | DbOk MarkUnknown -> markScanRow probe lrow (i + 1) matched true
+            | DbErr e -> DbErr e
 
     /// マーク結合の本体（右はメモリ上の配列）。
     /// 自己再帰は `OpStep.OpRow` の引数なのでTailAuditは非末尾と数える（1行ずつ遅延される）。
@@ -306,9 +307,9 @@ module internal OpsJoinMark =
         Op.pull
             (fun lrow lnext ->
                 match markScanRow probe lrow 0 false false with
-                | DbErr e -> OpStep.OpError e
                 | DbOk(matched, hasUnknown) ->
-                    OpStep.OpRow(Array.append lrow [| markValue matched hasUnknown |], markJoinRows probe lnext))
+                    OpStep.OpRow(Array.append lrow [| markValue matched hasUnknown |], markJoinRows probe lnext)
+                | DbErr e -> OpStep.OpError e)
             cur
 
     /// マーク結合で使う3つの評価器をまとめて準備する。
@@ -347,15 +348,14 @@ module internal OpsJoinMark =
         let run =
             markBlockRunOf ctx.Budget spool whereResolve ctx.WhereOn keyResolve ctx.KeyOn nullResolve ctx.NullKey
 
-        ret (markBlockLoad run [] ctx.Left)
+        ret (markBlockOp run ctx.Left)
 
     /// マーク結合（入れ子ループ。右が退避したらブロック単位で流す）。
     let markJoin (ctx: MarkNestedContext) =
         let exprs = ctx.WhereOn :: (Option.toList ctx.KeyOn @ Option.toList ctx.NullKey)
 
-        match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema exprs with
-        | Error e -> err e
-        | Ok() ->
+        JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema exprs
+        >>= fun () ->
             SpillSpool.spool ctx.Budget ctx.Right
             >>= function
                 | RowSpool.Memory rightRows -> markNestedMemory ctx rightRows
@@ -368,12 +368,12 @@ module internal OpsJoinMark =
     /// ハッシュ版の述語を評価する（`Literal` は「条件なし」）。
     let private markHashEvalOf (resolve: Prepared) (lrow: Row) (rrow: Row) (pred: Expr option) =
         match pred with
-        | None -> Ok false
-        | Some(Expr.Literal _) -> Ok false
+        | Some(Expr.Literal _) -> ret false
         | Some p ->
             match Eval.matchesJoinedV resolve lrow rrow p with
-            | DbErr e -> Error e
-            | DbOk b -> Ok b
+            | DbOk b -> ret b
+            | DbErr e -> err e
+        | None -> ret false
 
     /// ハッシュ版の候補1行を、マーカーの観点で分類する。
     /// `keyOn` / `nullKey` が `Literal` のときは「条件なし」を表す（`markJoinHash` の呼び出し規約）。
@@ -387,22 +387,19 @@ module internal OpsJoinMark =
         =
         let evaluate = markHashEvalOf resolve lrow rrow
 
-        let keyHit =
-            match keyOn with
-            | None -> Ok true
-            | Some _ -> evaluate keyOn
-
-        match keyHit with
-        | Error e -> Error e
-        | Ok true -> Ok MarkMatched
-        | Ok false ->
-            if hasUnknown then
-                Ok MarkMiss
-            else
-                match evaluate nullKey with
-                | Error e -> Error e
-                | Ok true -> Ok MarkUnknown
-                | Ok false -> Ok MarkMiss
+        match keyOn with
+        | Some _ -> evaluate keyOn
+        | None -> ret true
+        >>= function
+            | true -> ret MarkMatched
+            | false ->
+                if hasUnknown then
+                    ret MarkMiss
+                else
+                    evaluate nullKey
+                    >>= function
+                        | true -> ret MarkUnknown
+                        | false -> ret MarkMiss
 
     /// 候補の分類結果から次のフラグを決める。
     let private markHashNextOf (hit: MarkRowHit) (matched: bool) (hasUnknown: bool) =
@@ -421,11 +418,11 @@ module internal OpsJoinMark =
                     OpStep.OpRow(markFalseRowOf lrow, markHashRows ctx table resolve lnext)
                 else
                     match JoinKeyCodec.encodeNormalizedKey lrow ctx.LeftKeys with
-                    | Error e -> OpStep.OpError e
                     | Ok key ->
                         match table.TryGetValue key with
                         | true, bucket -> Op.next (markHashProbe ctx table resolve lrow lnext bucket 0 false false)
-                        | _ -> OpStep.OpRow(markFalseRowOf lrow, markHashRows ctx table resolve lnext))
+                        | _ -> OpStep.OpRow(markFalseRowOf lrow, markHashRows ctx table resolve lnext)
+                    | Error e -> OpStep.OpError e)
             cur
 
     /// ハッシュ表から候補を引き、残差（WHEREの残り）で一致を確かめる。
@@ -450,14 +447,14 @@ module internal OpsJoinMark =
                 let rrow = bucket.[i]
 
                 match JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual with
-                | DbErr e -> OpStep.OpError e
-                | DbOk false -> Op.next (markHashProbe ctx table resolve lrow lnext bucket (i + 1) matched hasUnknown)
                 | DbOk true ->
                     match classifyHashCandidate resolve ctx.KeyOn ctx.NullKey lrow rrow hasUnknown with
-                    | Error e -> OpStep.OpError e
                     | Ok hit ->
                         let nextMatched, nextUnknown = markHashNextOf hit matched hasUnknown
-                        Op.next (markHashProbe ctx table resolve lrow lnext bucket (i + 1) nextMatched nextUnknown))
+                        Op.next (markHashProbe ctx table resolve lrow lnext bucket (i + 1) nextMatched nextUnknown)
+                    | Error e -> OpStep.OpError e
+                | DbOk false -> Op.next (markHashProbe ctx table resolve lrow lnext bucket (i + 1) matched hasUnknown)
+                | DbErr e -> OpStep.OpError e)
 
     /// ハッシュ版の残差評価器を準備する。
     let private markHashResolveOf (ctx: MarkHashContext) =
@@ -480,16 +477,14 @@ module internal OpsJoinMark =
         let run =
             markBlockRunOf ctx.Budget spool whereResolve ctx.WhereOn keyResolve ctx.KeyOn nullResolve ctx.NullKey
 
-        ret (markBlockLoad run [] ctx.Left)
+        ret (markBlockOp run ctx.Left)
 
     /// マーク結合（ハッシュ。右をbuildし、相関キーで引く）。
     /// `whereOn` は分割前の内側WHEREで、右が退避したときの入れ子ループに使う。
     let markJoinHash (ctx: MarkHashContext) =
-        let exprs = ctx.WhereOn :: (Option.toList ctx.KeyOn @ Option.toList ctx.NullKey)
-
-        match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema exprs with
-        | Error e -> err e
-        | Ok() ->
+        ctx.WhereOn :: (Option.toList ctx.KeyOn @ Option.toList ctx.NullKey)
+        |> JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema
+        >>= fun () ->
             SpillSpool.spool ctx.Budget ctx.Right
             >>= function
                 | RowSpool.Memory rightRows -> markHashMemory ctx rightRows
@@ -503,9 +498,9 @@ module internal OpsJoinMark =
             DbOk false
         else
             match Eval.matchesJoinedV resolve lrow rows.[i] whereOn with
-            | DbErr e -> DbErr e
             | DbOk true -> DbOk true
             | DbOk false -> markAnyRow resolve whereOn lrow rows (i + 1)
+            | DbErr e -> DbErr e
 
     /// バケットの中に `whereOn` を通る行があるかを調べる。
     [<TailCall>]
@@ -514,9 +509,9 @@ module internal OpsJoinMark =
             DbOk false
         else
             match Eval.matchesJoinedV resolve lrow bucket.[i] whereOn with
-            | DbErr e -> DbErr e
             | DbOk true -> DbOk true
             | DbOk false -> markAnyBucket resolve whereOn lrow bucket (i + 1)
+            | DbErr e -> DbErr e
 
     /// 左1行のマーカーを決める。
     let private markKeyedDecideOf
@@ -529,24 +524,23 @@ module internal OpsJoinMark =
         =
         if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
             match markAnyRow resolve ctx.WhereOn lrow allRows 0 with
-            | DbErr e -> Error e
-            | DbOk hit -> Ok(markValue false hit)
+            | DbOk hit -> ret (markValue false hit)
+            | DbErr e -> err e
         else
-            match JoinKeyCodec.encodeNormalizedKey lrow ctx.LeftKeys with
-            | Error e -> Error e
-            | Ok key ->
+            JoinKeyCodec.encodeNormalizedKey lrow ctx.LeftKeys
+            >>= fun key ->
                 let matched =
                     match table.TryGetValue key with
                     | true, bucket -> markAnyBucket resolve ctx.WhereOn lrow bucket 0
                     | _ -> DbOk false
 
                 match matched with
-                | DbErr e -> Error e
-                | DbOk true -> Ok(markValue true false)
+                | DbOk true -> ret (markValue true false)
                 | DbOk false ->
                     match markAnyRow resolve ctx.WhereOn lrow nullRows 0 with
-                    | DbErr e -> Error e
-                    | DbOk hit -> Ok(markValue false hit)
+                    | DbOk hit -> ret (markValue false hit)
+                    | DbErr e -> err e
+                | DbErr e -> err e
 
     /// キーで引くマーク結合の本体。
     /// 一致は「同じキーで `whereOn` を通る行がある」こと、`NULL` は
@@ -562,9 +556,9 @@ module internal OpsJoinMark =
         Op.pull
             (fun lrow lnext ->
                 match markKeyedDecideOf ctx table nullRows allRows resolve lrow with
-                | Error e -> OpStep.OpError e
                 | Ok marker ->
-                    OpStep.OpRow(markJoinedRowOf lrow marker, markKeyedRows ctx table nullRows allRows resolve lnext))
+                    OpStep.OpRow(markJoinedRowOf lrow marker, markKeyedRows ctx table nullRows allRows resolve lnext)
+                | Error e -> OpStep.OpError e)
             cur
 
     /// キー引き版のWHERE評価器を準備する。
@@ -600,15 +594,14 @@ module internal OpsJoinMark =
                 (Some nullResolve)
                 (Some ctx.NullKey)
 
-        ret (markBlockLoad run [] ctx.Left)
+        ret (markBlockOp run ctx.Left)
 
     /// マーク結合（`IN` のキーでハッシュ。相関に等値キーが無いときの経路）。
     /// 左右のキー列の型が同じときだけ選ばれる（符号化の等値がSQLの等値と一致するため）。
     /// 右が作業メモリを超えたら、`markJoin` と同じブロック単位の入れ子ループへ落とす。
     let markJoinKeyed (ctx: MarkKeyedContext) =
-        match JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.WhereOn; ctx.KeyOn; ctx.NullKey ] with
-        | Error e -> err e
-        | Ok() ->
+        JoinKeyCodec.checkExprs ctx.LeftSchema ctx.RightSchema [ ctx.WhereOn; ctx.KeyOn; ctx.NullKey ]
+        >>= fun () ->
             SpillSpool.spool ctx.Budget ctx.Right
             >>= function
                 | RowSpool.Memory rightRows -> markKeyedMemory ctx rightRows

@@ -361,6 +361,96 @@ let ``結合: マージ結合は左がメモリ・右が退避でも結果が同
         assertNoLeftovers dir)
 
 [<Fact>]
+let ``結合: マージ結合は両側が退避してもブロック単位で結果が同じ`` () =
+    // 両側が退避し、右が作業メモリに収まらないときは左を64行ブロックに溜めて右を1回流す。
+    withDir "join-merge-both-spill" (fun dir ->
+        let leftRows =
+            [| for _ in 1..100 -> [| SqlValue.Int 1L |] |]
+            |> Array.append [| [| SqlValue.Int 9L |] |]
+
+        let rightRows = [| for _ in 1..100 -> [| SqlValue.Int 1L |] |]
+        let budget = tightBudget dir 1L
+
+        let baselineInner =
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
+                        UnlimitedOpsJoin.innerJoinMerge
+                            leftSchema
+                            (Op.ofArray leftRows)
+                            [| 0 |]
+                            rightSchema
+                            (Op.ofArray rightRows)
+                            [| 0 |]
+                            None
+                    ))
+            )
+
+        let spilledInner =
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
+                        OpsJoinMerge.innerJoinMerge
+                            {
+                                Budget = budget
+                                LeftSchema = leftSchema
+                                Left = Op.ofArray leftRows
+                                LeftKeys = [| 0 |]
+                                RightSchema = rightSchema
+                                Right = Op.ofArray rightRows
+                                RightKeys = [| 0 |]
+                                Residual = None
+                            }
+                    ))
+            )
+
+        Assert.Equal<string>(rowsText baselineInner, rowsText spilledInner)
+
+        let baselineLeft =
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
+                        UnlimitedOpsJoin.leftJoinMerge
+                            leftSchema
+                            (Op.ofArray leftRows)
+                            [| 0 |]
+                            rightSchema
+                            (Op.ofArray rightRows)
+                            [| 0 |]
+                            None
+                    ))
+            )
+
+        let spilledLeft =
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (
+                        OpsJoinMerge.leftJoinMerge
+                            {
+                                Budget = budget
+                                LeftSchema = leftSchema
+                                Left = Op.ofArray leftRows
+                                LeftKeys = [| 0 |]
+                                RightSchema = rightSchema
+                                Right = Op.ofArray rightRows
+                                RightKeys = [| 0 |]
+                                Residual = None
+                            }
+                    ))
+            )
+
+        Assert.Equal<string>(rowsText baselineLeft, rowsText spilledLeft)
+        assertNoLeftovers dir)
+
+[<Fact>]
 let ``結合: マージ結合のグループ退避は作成直後にScanScopeへ登録する`` () =
     withDir "join-merge-group-scope" (fun dir ->
         let scope = ScanScope()

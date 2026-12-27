@@ -15,223 +15,124 @@ module internal OpsJoinHash =
     let rec private attachProbeBatchRows (acc: (Row * Op) list) (entries: (Row * 'Key option) list) (ops: Op list) =
         match entries, ops with
         | [], _ -> List.rev acc
-        | (lrow, None) :: rest, _ -> attachProbeBatchRows ((lrow, Op.Empty) :: acc) rest ops
-        | (lrow, Some _) :: rest, op :: restOps -> attachProbeBatchRows ((lrow, op) :: acc) rest restOps
         | (lrow, Some _) :: rest, [] -> attachProbeBatchRows ((lrow, Op.Empty) :: acc) rest []
+        | (lrow, Some _) :: rest, op :: restOps -> attachProbeBatchRows ((lrow, op) :: acc) rest restOps
+        | (lrow, None) :: rest, _ -> attachProbeBatchRows ((lrow, Op.Empty) :: acc) rest ops
 
-    /// 結合キーで右側を引く走査（`joinProbe` の左行側）。
-    /// バッチlookupが指定されれば左行をブロック単位で集めて1回で引く。
-    let rec private joinProbeLoop (ctx: JoinProbeContext<'Key>) (rightWidth: int) (resolve: Prepared) (cur: Op) =
-        match ctx.LookupBatch with
-        | Some lookupBatch -> joinProbeBatch lookupBatch ctx rightWidth resolve ctx.BatchSize [] cur
+    /// 左行からルックアップキーを作る（NULLキーはNone）。
+    let private probeKey (ctx: JoinProbeContext<'Key>) (lrow: Row) =
+        match ctx.LeftKeyMaybeNull with
+        | Some keyOf -> keyOf lrow
         | None ->
-            Op.pull
-                (fun lrow lnext ->
-                    match ctx.LeftKeyMaybeNull with
-                    | Some keyOf ->
-                        match keyOf lrow with
-                        | Ok None -> joinProbeNull ctx rightWidth resolve lrow lnext
-                        | Ok(Some key) -> joinProbeLookup ctx rightWidth resolve lrow lnext key
-                        | Error e -> OpStep.OpError e
-                    | None ->
-                        if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
-                            joinProbeNull ctx rightWidth resolve lrow lnext
-                        else
-                            match ctx.KeyFor lrow with
-                            | Ok key -> joinProbeLookup ctx rightWidth resolve lrow lnext key
-                            | Error e -> OpStep.OpError e)
-                cur
+            if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
+                ret None
+            else
+                ctx.KeyFor lrow |> Result.map Some
 
-    /// NULLキーの左行を扱う（INNERは空、LEFTはNULL拡張）。
-    and private joinProbeNull
-        (ctx: JoinProbeContext<'Key>)
-        (rightWidth: int)
-        (resolve: Prepared)
-        (lrow: Row)
-        (lnext: Op)
-        =
-        if ctx.IsLeft then
-            OpStep.OpRow(joinPadded rightWidth lrow, joinProbeLoop ctx rightWidth resolve lnext)
-        else
-            Op.next (joinProbeLoop ctx rightWidth resolve lnext)
+    /// 右側probeの不変設定。
+    type private JoinProbeConfig<'Key> =
+        {
+            Context: JoinProbeContext<'Key>
+            RightWidth: int
+            Resolve: Prepared
+        }
 
-    /// キーが決まった左行で右を引いてemitする。
-    and private joinProbeLookup
-        (ctx: JoinProbeContext<'Key>)
-        (rightWidth: int)
-        (resolve: Prepared)
-        (lrow: Row)
-        (lnext: Op)
-        (key: 'Key)
-        =
-        match ctx.LookupRows key with
-        | Ok rows ->
-            Op.next (
-                joinProbeEmit
-                    ctx
-                    rightWidth
-                    resolve
-                    lrow
-                    (fun () -> joinProbeLoop ctx rightWidth resolve lnext)
-                    rows
-                    false
-            )
-        | Error e -> OpStep.OpError e
+    /// 右側probeの状態。
+    /// `Emit` の `next` は継続Opではなくこの状態そのものなので、行ごとにクロージャを作らない。
+    /// バッチのキーは `obj` で保持する（`'Key` を使わない `Probe` ケースで型引数が消去され、
+    /// `unbox` が失敗するのを避けるため）。
+    type private JoinProbeState =
+        /// 左行を1件ずつ引く（バッチlookupなし）。
+        | Probe of Op
+        /// 1左行に対する右候補を評価する。
+        | Emit of Row * JoinProbeState * Op * bool
+        /// バッチlookup用に左行を集める（キーは `obj`）。
+        | Batch of int * (Row * obj option) list * Op
+        /// 集めたブロックを1回のバッチlookupで引く。
+        | Flush of (Row * obj option) list * Op
+        /// バッチの残り左行へ進む。
+        | BatchContinue of (Row * Op) list * JoinProbeState
 
-    /// バッチ結果を左行順にemitする。
-    and private joinProbeBatchEmit
-        (ctx: JoinProbeContext<'Key>)
-        (rightWidth: int)
-        (resolve: Prepared)
-        (pending: (Row * Op) list)
-        (finalNext: Op)
-        (lrow: Row)
-        (rows: Op)
-        =
-        joinProbeEmit
-            ctx
-            rightWidth
-            resolve
-            lrow
-            (fun () -> joinProbeBatchContinue ctx rightWidth resolve pending finalNext)
-            rows
-            false
+    /// 右側probeのステップ本体。
+    /// 1行ごとに `Op.pull` / `Op.compute` のクロージャを作らず、状態を差し替えて末尾再帰で進む。
+    [<TailCall>]
+    let rec private joinProbeStep<'Key> (configObj: obj) (stateObj: obj) =
+        let config = unbox<JoinProbeConfig<'Key>> configObj
+        let state = unbox<JoinProbeState> stateObj
+        let ctx = config.Context
+        let rightWidth = config.RightWidth
+        let resolve = config.Resolve
 
-    /// ブロックの残りを順にemitする。
-    and private joinProbeBatchContinue
-        (ctx: JoinProbeContext<'Key>)
-        (rightWidth: int)
-        (resolve: Prepared)
-        (pending: (Row * Op) list)
-        (finalNext: Op)
-        =
-        Op.compute (fun () ->
-            match pending with
-            | [] -> Op.next (joinProbeLoop ctx rightWidth resolve finalNext)
-            | (lrow, rows) :: rest -> Op.next (joinProbeBatchEmit ctx rightWidth resolve rest finalNext lrow rows))
+        let resume s =
+            Op.ofState configObj (box s) joinProbeStep<'Key>
 
-    /// 集めたブロックを1回のバッチlookupで引いて左行順にemitする。
-    and private flushProbeBatch
-        (lookupBatch: 'Key array -> Result<Op array, DbError>)
-        (ctx: JoinProbeContext<'Key>)
-        (rightWidth: int)
-        (resolve: Prepared)
-        (acc: (Row * 'Key option) list)
-        (cur: Op)
-        =
-        let entries = acc |> List.rev
-        let keys = entries |> List.choose snd |> List.toArray
-
-        match lookupBatch keys with
-        | Ok ops ->
-            Op.compute (fun () ->
-                match attachProbeBatchRows [] entries (ops |> Array.toList) with
-                | [] -> Op.next cur
-                | (lrow, rows) :: rest -> Op.next (joinProbeBatchEmit ctx rightWidth resolve rest cur lrow rows))
-        | Error e -> Op.compute (fun () -> OpStep.OpError e)
-
-    /// 左行をブロック単位で集めてバッチlookupする。
-    and private joinProbeBatch
-        (lookupBatch: 'Key array -> Result<Op array, DbError>)
-        (ctx: JoinProbeContext<'Key>)
-        (rightWidth: int)
-        (resolve: Prepared)
-        (remaining: int)
-        (acc: (Row * 'Key option) list)
-        (cur: Op)
-        =
-        if remaining <= 0 then
-            flushProbeBatch lookupBatch ctx rightWidth resolve acc cur
-        else
-            Op.compute (fun () ->
-                match Op.next cur with
-                | OpStep.OpDone -> Op.next (flushProbeBatch lookupBatch ctx rightWidth resolve acc cur)
-                | OpStep.OpError e -> OpStep.OpError e
-                | OpStep.OpRow(lrow, lnext) ->
-                    match ctx.LeftKeyMaybeNull with
-                    | Some keyOf ->
-                        match keyOf lrow with
-                        | Ok(Some key) ->
-                            Op.next (
-                                joinProbeBatch
-                                    lookupBatch
-                                    ctx
-                                    rightWidth
-                                    resolve
-                                    (remaining - 1)
-                                    ((lrow, Some key) :: acc)
-                                    lnext
-                            )
-                        | Ok None ->
-                            Op.next (
-                                joinProbeBatch
-                                    lookupBatch
-                                    ctx
-                                    rightWidth
-                                    resolve
-                                    (remaining - 1)
-                                    ((lrow, None) :: acc)
-                                    lnext
-                            )
-                        | Error e -> OpStep.OpError e
-                    | None ->
-                        if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
-                            Op.next (
-                                joinProbeBatch
-                                    lookupBatch
-                                    ctx
-                                    rightWidth
-                                    resolve
-                                    (remaining - 1)
-                                    ((lrow, None) :: acc)
-                                    lnext
-                            )
-                        else
-                            match ctx.KeyFor lrow with
-                            | Ok key ->
-                                Op.next (
-                                    joinProbeBatch
-                                        lookupBatch
-                                        ctx
-                                        rightWidth
-                                        resolve
-                                        (remaining - 1)
-                                        ((lrow, Some key) :: acc)
-                                        lnext
-                                )
-                            | Error e -> OpStep.OpError e)
-
-    /// 結合キーで引いた右行を評価する（`joinProbe` の右行側）。
-    and private joinProbeEmit
-        (ctx: JoinProbeContext<'Key>)
-        (rightWidth: int)
-        (resolve: Prepared)
-        (lrow: Row)
-        (next: unit -> Op)
-        (rows: Op)
-        (matched: bool)
-        =
-        Op.compute (fun () ->
+        match state with
+        | Probe cur ->
+            match Op.next cur with
+            | OpStep.OpDone -> OpStep.OpDone
+            | OpStep.OpError e -> OpStep.OpError e
+            | OpStep.OpRow(lrow, lnext) ->
+                match probeKey ctx lrow with
+                | Ok(Some key) ->
+                    match ctx.LookupRows key with
+                    | Ok rows -> joinProbeStep<'Key> configObj (box (Emit(lrow, Probe lnext, rows, false)))
+                    | Error e -> OpStep.OpError e
+                | Ok None ->
+                    if ctx.IsLeft then
+                        OpStep.OpRow(joinPadded rightWidth lrow, resume (Probe lnext))
+                    else
+                        joinProbeStep<'Key> configObj (box (Probe lnext))
+                | Error e -> OpStep.OpError e
+        | Emit(lrow, next, rows, matched) ->
             match Op.next rows with
             | OpStep.OpError e -> OpStep.OpError e
             | OpStep.OpDone ->
                 if ctx.IsLeft && not matched then
-                    OpStep.OpRow(joinPadded rightWidth lrow, next ())
+                    OpStep.OpRow(joinPadded rightWidth lrow, resume next)
                 else
-                    Op.next (next ())
+                    joinProbeStep<'Key> configObj (box next)
             | OpStep.OpRow(rrow, rest) ->
                 match JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual with
-                | DbOk true ->
-                    OpStep.OpRow(Array.append lrow rrow, joinProbeEmit ctx rightWidth resolve lrow next rest true)
-                | DbOk false -> Op.next (joinProbeEmit ctx rightWidth resolve lrow next rest matched)
-                | DbErr e -> OpStep.OpError e)
+                | DbOk true -> OpStep.OpRow(Array.append lrow rrow, resume (Emit(lrow, next, rest, true)))
+                | DbOk false -> joinProbeStep<'Key> configObj (box (Emit(lrow, next, rest, matched)))
+                | DbErr e -> OpStep.OpError e
+        | Batch(remaining, acc, cur) ->
+            if remaining <= 0 then
+                joinProbeStep<'Key> configObj (box (Flush(acc, cur)))
+            else
+                match Op.next cur with
+                | OpStep.OpDone -> joinProbeStep<'Key> configObj (box (Flush(acc, cur)))
+                | OpStep.OpError e -> OpStep.OpError e
+                | OpStep.OpRow(lrow, lnext) ->
+                    match probeKey ctx lrow with
+                    | Ok key ->
+                        joinProbeStep<'Key>
+                            configObj
+                            (box (Batch(remaining - 1, (lrow, Option.map box key) :: acc, lnext)))
+                    | Error e -> OpStep.OpError e
+        | Flush(acc, cur) ->
+            let entries = acc |> List.rev
+            let keys = entries |> List.choose snd |> List.map unbox<'Key> |> List.toArray
+
+            match ctx.LookupBatch.Value keys with
+            | Ok ops ->
+                match attachProbeBatchRows [] entries (ops |> Array.toList) with
+                | [] -> joinProbeStep<'Key> configObj (box (Probe cur))
+                | (lrow, rows) :: rest ->
+                    joinProbeStep<'Key> configObj (box (Emit(lrow, BatchContinue(rest, Probe cur), rows, false)))
+            | Error e -> OpStep.OpError e
+        | BatchContinue(pending, finalNext) ->
+            match pending with
+            | [] -> joinProbeStep<'Key> configObj (box finalNext)
+            | (lrow, rows) :: rest ->
+                joinProbeStep<'Key> configObj (box (Emit(lrow, BatchContinue(rest, finalNext), rows, false)))
 
     /// ハッシュ結合 / インデックス入れ子ループの共通ループ。
     /// `keyFor` は左行からルックアップ用のキーを作る
     /// （ハッシュ結合は符号化したバイト列、インデックス探索は索引列の値）。
     /// lookupRowsは左キーから右の行を返す（空のOpでもよい）。
     /// <remarks>
-    /// Op.computeの継続内の相互再帰は「次の行を要求されたとき」に1段ずつ進むので、スタックは積み上がらない。
+    /// 状態機械は `Op.ofState` のステップ関数として1行ずつ進むので、スタックは積み上がらない。
     /// </remarks>
     let joinProbe (ctx: JoinProbeContext<'Key>) =
         let rightWidth = ctx.RightSchema.Columns.Length
@@ -239,16 +140,34 @@ module internal OpsJoinHash =
         let resolve =
             EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (JoinKeyCodec.residualExprs ctx.Residual)
 
-        joinProbeLoop ctx rightWidth resolve ctx.Left
+        let config =
+            {
+                Context = ctx
+                RightWidth = rightWidth
+                Resolve = resolve
+            }
+
+        let initial =
+            match ctx.LookupBatch with
+            | Some _ -> Batch(ctx.BatchSize, [], ctx.Left)
+            | None -> Probe ctx.Left
+
+        Op.ofState (box config) (box initial) joinProbeStep<'Key>
 
     /// ハッシュ表（キー → 一致行）。1段構築のためResizeArrayをそのまま保持する。
     type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>
 
-    /// ハッシュ表からキーの行を引く。
+    /// ハッシュ表からキーのバケットを引く（無ければNone）。
     let private lookupHash (table: HashTable) (key: byte array) =
         match table.TryGetValue key with
-        | true, bucket -> ret (Op.ofResizeArray bucket)
-        | _ -> ret Op.Empty
+        | true, bucket -> Some bucket
+        | _ -> None
+
+    /// ハッシュ表からキーの行を遅延Opとして引く（失敗しない）。
+    let private lookupHashOp (table: HashTable) (key: byte array) =
+        match lookupHash table key with
+        | Some bucket -> Op.ofResizeArray bucket
+        | None -> Op.Empty
 
     /// ハッシュ表の1バケットへ行を追加する。
     let private hashAdd (table: HashTable) (key: byte array) (rrow: Row) =
@@ -261,21 +180,12 @@ module internal OpsJoinHash =
 
     /// 右行1つをハッシュ表へ登録する（NULLキーは登録しない）。
     let private addRightRowOf (table: HashTable) (plan: JoinKeyPlan) (rrow: Row) =
-        if plan.HasExpressions then
-            match JoinKeyCodec.encodeExprKey plan rrow with
-            | Ok(Some key) ->
-                hashAdd table key rrow
-                OkUnit
-            | Ok None -> OkUnit
-            | Error e -> err e
-        elif JoinKeyCodec.hasNullKey rrow plan.Indices then
+        match JoinKeyCodec.encodeHashKeyOrNone plan rrow with
+        | Ok(Some key) ->
+            hashAdd table key rrow
             OkUnit
-        else
-            match JoinKeyCodec.encodeHashKey rrow plan.Indices plan.FloatKeys with
-            | Ok key ->
-                hashAdd table key rrow
-                OkUnit
-            | Error e -> err e
+        | Ok None -> OkUnit
+        | Error e -> err e
 
     /// 右側のハッシュ表を作る（NULLキーは登録しない）。
     /// キーは順序保持符号化のバイト列（`JoinKeyCodec.encodeHashKey` / `encodeExprKey`）なので、
@@ -308,7 +218,7 @@ module internal OpsJoinHash =
                     RightSchema = run.Context.RightSchema
                     Residual = run.Context.Residual
                     KeyFor = fun row -> JoinKeyCodec.encodeHashKey row run.Context.LeftKeys run.Context.FloatKeys
-                    LookupRows = lookupHash table
+                    LookupRows = fun key -> ret (lookupHashOp table key)
                     LookupBatch = None
                     BatchSize = 0
                     LeftKeyMaybeNull = leftKeyMaybeNull
@@ -344,7 +254,7 @@ module internal OpsJoinHash =
                         RightSchema = run.Context.RightSchema
                         Residual = run.Context.Residual
                         KeyFor = fun row -> JoinKeyCodec.encodeHashKey row run.Context.LeftKeys run.Context.FloatKeys
-                        LookupRows = lookupHash table
+                        LookupRows = fun key -> ret (lookupHashOp table key)
                         LookupBatch = None
                         BatchSize = 0
                         LeftKeyMaybeNull = leftKeyMaybeNull
@@ -488,63 +398,61 @@ module internal OpsJoinHash =
     /// LEFT JOIN（ハッシュ結合）。
     let leftJoinHash = hashJoinWith true
 
-    /// 左build版ハッシュ結合のprobe（右行を1つずつ進める）。
-    let rec private buildLeftProbe
-        (ctx: HashJoinContext)
-        (rightKey: JoinKeyPlan)
-        (table: HashTable)
-        (resolve: Prepared)
-        (cur: Op)
-        =
-        Op.pull
-            (fun rrow rnext ->
-                if rightKey.HasExpressions then
-                    match JoinKeyCodec.encodeExprKey rightKey rrow with
-                    | Ok None -> Op.next (buildLeftProbe ctx rightKey table resolve rnext)
-                    | Ok(Some key) -> buildLeftLookup ctx rightKey table resolve rrow rnext key
-                    | Error e -> OpStep.OpError e
-                elif JoinKeyCodec.hasNullKey rrow rightKey.Indices then
-                    Op.next (buildLeftProbe ctx rightKey table resolve rnext)
-                else
-                    match JoinKeyCodec.encodeHashKey rrow rightKey.Indices rightKey.FloatKeys with
-                    | Ok key -> buildLeftLookup ctx rightKey table resolve rrow rnext key
-                    | Error e -> OpStep.OpError e)
-            cur
+    /// 左build版ハッシュ結合の不変設定。
+    type private BuildLeftConfig =
+        {
+            Context: HashJoinContext
+            RightKey: JoinKeyPlan
+            Table: HashTable
+            Resolve: Prepared
+        }
 
-    /// 左build版の右行キーで左の一致行を引く。
-    and private buildLeftLookup
-        (ctx: HashJoinContext)
-        (rightKey: JoinKeyPlan)
-        (table: HashTable)
-        (resolve: Prepared)
-        (rrow: Row)
-        (rnext: Op)
-        (key: byte array)
-        =
-        match lookupHash table key with
-        | Ok rows -> Op.next (buildLeftEmit ctx rightKey table resolve rrow rnext rows)
-        | Error e -> OpStep.OpError e
+    /// 左build版ハッシュ結合の状態（右入力の残り / 1右行の一致候補の残り）。
+    type private BuildLeftState =
+        | Probe of Op
+        | Emit of Row * Op * Op
 
-    /// 左build版ハッシュ結合の一致行を出す。
-    and private buildLeftEmit
-        (ctx: HashJoinContext)
-        (rightKey: JoinKeyPlan)
-        (table: HashTable)
-        (resolve: Prepared)
-        (rrow: Row)
-        (rnext: Op)
-        (rows: Op)
-        =
-        Op.compute (fun () ->
+    /// 左build版ハッシュ結合のステップ本体。
+    /// 右行のキー評価と一致行の走査を1つの状態機械で回し、
+    /// 行ごとに `Op.pull` / `Op.compute` のクロージャを作らない。
+    /// `resume` で自分自身をステップ関数として渡すため、その値参照はTailAudit既知（bare）。
+    [<TailCall>]
+    let rec private buildLeftStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<BuildLeftConfig> configObj
+        let state = unbox<BuildLeftState> stateObj
+        let ctx = config.Context
+        let table = config.Table
+        let resolve = config.Resolve
+
+        let resume s =
+            Op.ofState configObj (box s) buildLeftStep
+
+        match state with
+        | Probe cur ->
+            match Op.next cur with
+            | OpStep.OpDone -> OpStep.OpDone
+            | OpStep.OpError e -> OpStep.OpError e
+            | OpStep.OpRow(rrow, rnext) ->
+                match JoinKeyCodec.encodeHashKeyOrNone config.RightKey rrow with
+                | Ok(Some key) ->
+                    match lookupHash table key with
+                    | Some bucket ->
+                        if bucket.Count = 0 then
+                            buildLeftStep configObj (box (Probe rnext))
+                        else
+                            buildLeftStep configObj (box (Emit(rrow, rnext, Op.ofResizeArray bucket)))
+                    | None -> buildLeftStep configObj (box (Probe rnext))
+                | Ok None -> buildLeftStep configObj (box (Probe rnext))
+                | Error e -> OpStep.OpError e
+        | Emit(rrow, rnext, rows) ->
             match Op.next rows with
             | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpDone -> Op.next (buildLeftProbe ctx rightKey table resolve rnext)
+            | OpStep.OpDone -> buildLeftStep configObj (box (Probe rnext))
             | OpStep.OpRow(lrow, rest) ->
                 match JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual with
-                | DbOk true ->
-                    OpStep.OpRow(Array.append lrow rrow, buildLeftEmit ctx rightKey table resolve rrow rnext rest)
-                | DbOk false -> Op.next (buildLeftEmit ctx rightKey table resolve rrow rnext rest)
-                | DbErr e -> OpStep.OpError e)
+                | DbOk true -> OpStep.OpRow(Array.append lrow rrow, resume (Emit(rrow, rnext, rest)))
+                | DbOk false -> buildLeftStep configObj (box (Emit(rrow, rnext, rest)))
+                | DbErr e -> OpStep.OpError e
 
     /// 左をハッシュ表にしたINNERハッシュ結合のprobe。
     /// 右行ごとに左の一致行を引き、`左行 ++ 右行` の順で返す（列順は通常のJOINと同じ）。
@@ -552,7 +460,15 @@ module internal OpsJoinHash =
         let resolve =
             EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (JoinKeyCodec.residualExprs ctx.Residual)
 
-        buildLeftProbe ctx rightKey table resolve ctx.Right
+        let config =
+            {
+                Context = ctx
+                RightKey = rightKey
+                Table = table
+                Resolve = resolve
+            }
+
+        Op.ofState (box config) (box (Probe ctx.Right)) buildLeftStep
 
     /// INNER JOIN（ハッシュ結合）。左側をハッシュ表にし、右を1回だけ流す。
     /// 左が小さい場合のメモリ使用量を右のサイズから切り離す。

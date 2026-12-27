@@ -1,299 +1,94 @@
 // ===========================================================================
-// OpsJoinMerge — マージ結合。
-// 依存: DbError / EvalPrepare / JoinKeyCodec / MemoryBudget / Op / Schema / SpillSpool / SpillRun / SqlValueCompare / ValueCodec
+// OpsJoinMerge — マージ結合のメインループと一致グループの交叉結合。
+// 依存: DbError / EvalPrepare / JoinKeyCodec / Op / OpsJoinMergeSpool / Schema / SpillSpool
 // ===========================================================================
 
 namespace RykDb.Core
 
-/// マージ結合の共通引数。
-type internal MergeJoinContext =
-    {
-        Budget: MemoryBudget
-        LeftSchema: Schema
-        Left: Op
-        LeftKeys: int array
-        RightSchema: Schema
-        Right: Op
-        RightKeys: int array
-        Residual: Expr option
-    }
-
-/// マージ結合の実行中にモジュール内で回す値。
-type private MergeJoinRun =
-    {
-        IsLeft: bool
-        Context: MergeJoinContext
-        RightWidth: int
-        Resolve: Prepared
-    }
-
 module internal OpsJoinMerge =
-    /// マージ結合の入力側の状態。
-    /// `MergeStart` はまだ1行も取り出していない入力、`MergeAt` は現在行と続き。
-    type private MergeSide =
-        | MergeStart of Op
-        | MergeAt of Row * Op
-        | MergeDone
+    /// 右を外側・左を内側に流すときの固定設定。
+    type private MergeRightOuterConfig =
+        {
+            Run: MergeJoinRun
+            LSpool: RowSpool
+            RSpool: RowSpool
+            LNext: OpsJoinMergeSpool.MergeSide
+            RNext: OpsJoinMergeSpool.MergeSide
+            LeftRows: Row array
+            Matched: bool array
+        }
 
-    /// Opから次の1行を先読みする。
-    let private mergeSideFromOp (op: Op) =
-        match Op.next op with
-        | OpStep.OpError e -> DbErr e
-        | OpStep.OpDone -> DbOk MergeDone
-        | OpStep.OpRow(row, rest) -> DbOk(MergeAt(row, rest))
+    /// 右を外側・左を内側に流すときの状態。
+    type private MergeRightOuterState =
+        | RightRows of Op
+        | LeftRow of Row * Op * int
+        | UnmatchedLeft of int
 
-    /// 次の1行を先読みした状態にする。
-    let private pullMergeSide =
-        function
-        | MergeStart op
-        | MergeAt(_, op) -> mergeSideFromOp op
-        | MergeDone -> DbOk MergeDone
+    /// 左を外側・右を内側に流すときの固定設定（右がメモリ上の配列）。
+    type private MergeLeftOuterConfig =
+        {
+            Run: MergeJoinRun
+            LSpool: RowSpool
+            RSpool: RowSpool
+            LNext: OpsJoinMergeSpool.MergeSide
+            RNext: OpsJoinMergeSpool.MergeSide
+            RightRows: Row array
+        }
 
-    /// 左側を1行進める（LEFT JOINなら現在行をNULL拡張して出す）。
-    let private advanceMergeLeft
-        (isLeft: bool)
-        (padded: Row -> Row)
-        (loop: MergeSide -> MergeSide -> Op)
-        (lside: MergeSide)
-        (rside: MergeSide)
-        (lrow: Row)
-        =
-        Op.compute (fun () ->
-            match pullMergeSide lside with
-            | DbErr e -> OpStep.OpError e
-            | DbOk lnext ->
-                if isLeft then
-                    OpStep.OpRow(padded lrow, loop lnext rside)
-                else
-                    Op.next (loop lnext rside))
+    /// 左を外側・右を内側に流すときの状態。
+    type private MergeLeftOuterState =
+        | LeftRows of Op
+        | RightRow of Row * Op * int * bool
 
-    /// 右側を1行進める。
-    let private advanceMergeRight (loop: MergeSide -> MergeSide -> Op) (lside: MergeSide) (rside: MergeSide) =
-        Op.compute (fun () ->
-            match pullMergeSide rside with
-            | DbErr e -> OpStep.OpError e
-            | DbOk rnext -> Op.next (loop lside rnext))
+    /// 両側退避で左をブロック単位に溜めるときの固定設定。
+    type private MergeBlockedConfig =
+        {
+            Run: MergeJoinRun
+            LSpool: RowSpool
+            RSpool: RowSpool
+            LNext: OpsJoinMergeSpool.MergeSide
+            RNext: OpsJoinMergeSpool.MergeSide
+            BlockSize: int
+        }
 
-    /// 先頭行の概算バイト数。
-    let private firstRowBytesOf (first: Row) =
-        int64 (ValueCodec.managedRowBytes first) + ValueCodec.RowOverheadBytes
-
-    /// 結合キーの比較（NULLは呼び出し側で除く）。
-    /// キー配列を作らずに、行とキー列位置から直接比較する。
-    [<TailCall>]
-    let rec private compareKeyVectors (i: int) (leftKeys: int array) (left: Row) (rightKeys: int array) (right: Row) =
-        if i >= leftKeys.Length then
-            DbOk 0
-        else
-            match SqlValueCompare.compareValuesV left.[leftKeys.[i]] right.[rightKeys.[i]] with
-            | DbErr e -> DbErr e
-            | DbOk 0 -> compareKeyVectors (i + 1) leftKeys left rightKeys right
-            | DbOk c -> DbOk c
-
-    /// 先頭行と同じ結合キーかどうかを比較する。
-    let private mergeSameKey (keys: int array) (first: Row) (row: Row) =
-        match compareKeyVectors 0 keys first keys row with
-        | DbErr e -> err e
-        | DbOk 0 -> ret true
-        | DbOk _ -> ret false
-
-    /// メモリ内に同じキーの行を集める。
-    [<TailCall>]
-    let rec private mergeFill
-        (run: MergeJoinRun)
-        (keys: int array)
-        (first: Row)
-        (buf: Row list)
-        (bufBytes: int64)
-        (current: MergeSide)
-        =
-        match pullMergeSide current with
-        | DbErr e -> err e
-        | DbOk MergeDone -> ret (List.rev buf, None, MergeDone)
-        | DbOk(MergeStart _) -> err (DbError.internalError "merge join: 入力状態が不正です")
-        | DbOk(MergeAt(row, _) as next) ->
-            match mergeSameKey keys first row with
-            | Ok false -> ret (List.rev buf, None, next)
-            | Ok true ->
-                let size = int64 (ValueCodec.managedRowBytes row) + ValueCodec.RowOverheadBytes
-
-                if MemoryBudget.exceeded (run.Context.Budget.Work, bufBytes + size) then
-                    ret (List.rev buf, Some row, next)
-                else
-                    mergeFill run keys first (row :: buf) (bufBytes + size) next
-            | Error e -> err e
-
-    /// 退避先のrun path。
-    let private spillPathOf (run: MergeJoinRun) =
-        SpillRun.runPath run.Context.Budget.Directory (System.Guid.NewGuid().ToString "N") 0
-
-    /// 退避ファイルへ行をすべて書き出す。
-    [<TailCall>]
-    let rec private mergeWriteAll (sink: Sink) (rest: Row list) =
-        match rest with
-        | [] -> ret ()
-        | r :: tail ->
-            match SpillRun.writeRow r sink with
-            | Ok() -> mergeWriteAll sink tail
-            | x -> x
-
-    /// バッファと残りを退避ファイルへ流す。
-    let private writeSpilledGroupOf (sink: Sink) (path: string) (rows: Row list) =
-        match mergeWriteAll sink rows with
-        | Error e ->
-            SpillRun.closeSink sink
-            SpillRun.unlink path
-            err e
-        | Ok() -> ret ()
-
-    /// 残りの同じキー行を退避ファイルへ流す。
-    [<TailCall>]
-    let rec private mergeDrain (keys: int array) (sink: Sink) (first: Row) (count: int) (current: MergeSide) =
-        match pullMergeSide current with
-        | DbErr e -> err e
-        | DbOk MergeDone -> ret (count, MergeDone)
-        | DbOk(MergeStart _) -> err (DbError.internalError "merge join: 入力状態が不正です")
-        | DbOk(MergeAt(row, _) as next) ->
-            match mergeSameKey keys first row with
-            | Ok false -> ret (count, next)
-            | Ok true ->
-                match SpillRun.writeRow row sink with
-                | Ok() -> mergeDrain keys sink first (count + 1) next
-                | Error e -> err e
-            | Error e -> err e
-
-    /// 退避spoolを走査台帳へ登録する。
-    let private registerSpoolOf (run: MergeJoinRun) (spool: RowSpool) =
-        SpillSpool.registerSpool run.Context.Budget.Scope spool
-        ret spool
-
-    /// 等値キーの行をまとめて取り出す（入力はキー昇順）。
-    /// 返り値は (グループの行, グループの次の行を含む状態)。
-    /// グループも上限つきで退避する（`RowSpool`）。
-    let private takeMergeGroup (run: MergeJoinRun) (keys: int array) =
-        function
-        | MergeStart _
-        | MergeDone as side -> ret (RowSpool.Memory [||], side)
-        | MergeAt(first, _) as side ->
-            match mergeFill run keys first [ first ] (firstRowBytesOf first) side with
-            | Ok(rows, None, next) -> ret (RowSpool.Memory(List.toArray rows), next)
-            | Ok(rows, Some pending, next) ->
-                let path = spillPathOf run
-
-                SpillRun.openSink path
-                >>= fun sink ->
-                    let buffered = rows @ [ pending ]
-
-                    writeSpilledGroupOf sink path buffered
-                    >>= fun () ->
-                        match mergeDrain keys sink first buffered.Length next with
-                        | Error e ->
-                            SpillRun.closeSink sink
-                            SpillRun.unlink path
-                            err e
-                        | Ok(count, next') ->
-                            match SpillRun.closeSinkResult sink with
-                            | Error e ->
-                                SpillRun.unlink path
-                                err e
-                            | Ok() ->
-                                RowSpool.Disk([ path ], count, -1L)
-                                |> registerSpoolOf run
-                                |> Result.map (fun spool -> spool, next')
-            | Error e -> err e
-
-    /// エラーをOpStepとして返す。
-    let private errorOpOf (e: DbError) = Op.compute (fun () -> OpStep.OpError e)
-
-    /// キーが等しい行のグループを両側から取り出して交叉結合へ渡す。
-    let private emitMergeGroup
-        (run: MergeJoinRun)
-        (emitGroup: RowSpool -> RowSpool -> MergeSide -> MergeSide -> Op)
-        (lside: MergeSide)
-        (rside: MergeSide)
-        =
-        match takeMergeGroup run run.Context.LeftKeys lside with
-        | Error e -> errorOpOf e
-        | Ok(lgroup, lnext) ->
-            match takeMergeGroup run run.Context.RightKeys rside with
-            | Error e -> errorOpOf e
-            | Ok(rgroup, rnext) -> emitGroup lgroup rgroup lnext rnext
-
-    /// 両側に現在行があるときの1ステップ（NULLキー・大小・等値を振り分ける）。
-    let private stepMerge
-        (run: MergeJoinRun)
-        (padded: Row -> Row)
-        (emitGroup: RowSpool -> RowSpool -> MergeSide -> MergeSide -> Op)
-        (loop: MergeSide -> MergeSide -> Op)
-        (lside: MergeSide)
-        (rside: MergeSide)
-        (lrow: Row)
-        (rrow: Row)
-        =
-        if JoinKeyCodec.hasNullKey lrow run.Context.LeftKeys then
-            advanceMergeLeft run.IsLeft padded loop lside rside lrow
-        elif JoinKeyCodec.hasNullKey rrow run.Context.RightKeys then
-            advanceMergeRight loop lside rside
-        else
-            match compareKeyVectors 0 run.Context.LeftKeys lrow run.Context.RightKeys rrow with
-            | DbErr e -> Op.compute (fun () -> OpStep.OpError e)
-            | DbOk c when c < 0 -> advanceMergeLeft run.IsLeft padded loop lside rside lrow
-            | DbOk c when c > 0 -> advanceMergeRight loop lside rside
-            | DbOk _ -> emitMergeGroup run emitGroup lside rside
-
-    /// まだ1行も取り出していなければ、先頭行を先読みする。
-    let private ensureMergeSide (side: MergeSide) =
-        match side with
-        | MergeStart _ -> pullMergeSide side
-        | _ -> DbOk side
-
-    /// 開始状態の側を1行先読みして次へ進む。
-    let private advanceMergeSide (next: MergeSide -> Op) (side: MergeSide) =
-        Op.compute (fun () ->
-            match ensureMergeSide side with
-            | DbErr e -> OpStep.OpError e
-            | DbOk advanced -> Op.next (next advanced))
-
-    /// マージ結合で左行を右幅までNULLで埋める。
-    let private mergePadded (rightWidth: int) (lrow: Row) =
-        JoinKeyCodec.padWithNulls lrow rightWidth
-
-    /// マージ結合で残った入力を捨てるOp。
-    let private mergeDrainOp =
-        function
-        | MergeStart op
-        | MergeAt(_, op) -> Op.filter (fun _ -> DbOk false) op
-        | MergeDone -> Op.Empty
-
-    /// 両側のspoolを台帳から外して削除する。
-    let private forgetSpoolsOf (run: MergeJoinRun) (lspool: RowSpool) (rspool: RowSpool) =
-        SpillSpool.forgetSpool run.Context.Budget.Scope lspool
-        SpillSpool.deleteSpool lspool
-        SpillSpool.forgetSpool run.Context.Budget.Scope rspool
-        SpillSpool.deleteSpool rspool
+    /// 両側退避のブロック処理の状態。
+    type private MergeBlockedState =
+        | BlockLoadLeft of Op * Row list
+        | BlockOpenRight of Op * Row array * bool array
+        | BlockRightRow of Op * Row array * bool array * Op
+        | BlockLeftInBlock of Op * Row array * bool array * Row * Op * int
+        | BlockUnmatched of Op * Row array * bool array * int
 
     /// マージ結合のメインループ。
-    let rec private mergeJoinLoop (run: MergeJoinRun) (lside: MergeSide) (rside: MergeSide) =
+    let rec private mergeJoinLoop
+        (run: MergeJoinRun)
+        (lside: OpsJoinMergeSpool.MergeSide)
+        (rside: OpsJoinMergeSpool.MergeSide)
+        =
         match lside, rside with
-        | MergeStart _, _ -> advanceMergeSide (fun lnext -> mergeJoinLoop run lnext rside) lside
-        | _, MergeStart _ -> advanceMergeSide (fun rnext -> mergeJoinLoop run lside rnext) rside
-        | MergeDone, _ -> mergeDrainOp rside
-        | _, MergeDone ->
+        | OpsJoinMergeSpool.MergeStart _, _ ->
+            OpsJoinMergeSpool.advanceMergeSide (fun lnext -> mergeJoinLoop run lnext rside) lside
+        | _, OpsJoinMergeSpool.MergeStart _ ->
+            OpsJoinMergeSpool.advanceMergeSide (fun rnext -> mergeJoinLoop run lside rnext) rside
+        | OpsJoinMergeSpool.MergeDone, _ -> OpsJoinMergeSpool.mergeDrainOp rside
+        | _, OpsJoinMergeSpool.MergeDone ->
             if not run.IsLeft then
-                mergeDrainOp lside
+                OpsJoinMergeSpool.mergeDrainOp lside
             else
                 match lside with
-                | MergeAt(lrow, _) ->
-                    Op.compute (fun () ->
-                        match pullMergeSide lside with
-                        | DbErr e -> OpStep.OpError e
-                        | DbOk lnext ->
-                            OpStep.OpRow(mergePadded run.RightWidth lrow, mergeJoinLoop run lnext MergeDone))
+                | OpsJoinMergeSpool.MergeAt(lrow, _) ->
+                    OpsJoinMergeSpool.advanceMergeLeft
+                        true
+                        (OpsJoinMergeSpool.mergeJoinPaddedOf run)
+                        (fun lnext _ -> mergeJoinLoop run lnext OpsJoinMergeSpool.MergeDone)
+                        lside
+                        OpsJoinMergeSpool.MergeDone
+                        lrow
                 | _ -> Op.Empty
-        | MergeAt(lrow, _), MergeAt(rrow, _) ->
-            stepMerge
+        | OpsJoinMergeSpool.MergeAt(lrow, _), OpsJoinMergeSpool.MergeAt(rrow, _) ->
+            OpsJoinMergeSpool.stepMerge
                 run
-                (mergePadded run.RightWidth)
+                (OpsJoinMergeSpool.mergeJoinPaddedOf run)
                 (mergeJoinEmitGroup run)
                 (mergeJoinLoop run)
                 lside
@@ -306,13 +101,12 @@ module internal OpsJoinMerge =
         (run: MergeJoinRun)
         (lspool: RowSpool)
         (rspool: RowSpool)
-        (lnext: MergeSide)
-        (rnext: MergeSide)
+        (lnext: OpsJoinMergeSpool.MergeSide)
+        (rnext: OpsJoinMergeSpool.MergeSide)
         =
         match lspool, rspool with
         | RowSpool.Memory leftRows, RowSpool.Disk _ ->
             match SpillSpool.reopenKeep run.Context.Budget.Scope rspool with
-            | Error e -> errorOpOf e
             | Ok rrows ->
                 let matched =
                     if run.IsLeft then
@@ -320,145 +114,219 @@ module internal OpsJoinMerge =
                     else
                         [||]
 
-                mergeJoinRightOuter run leftRows matched lnext rnext lspool rspool rrows
-        | _ ->
-            match SpillSpool.reopenKeep run.Context.Budget.Scope lspool with
-            | Error e -> errorOpOf e
-            | Ok lrows -> mergeJoinNextLeft run lspool rspool lnext rnext lrows
+                let config =
+                    {
+                        Run = run
+                        LSpool = lspool
+                        RSpool = rspool
+                        LNext = lnext
+                        RNext = rnext
+                        LeftRows = leftRows
+                        Matched = matched
+                    }
 
-    /// メモリ上の左グループを内側にして、退避した右グループを外側に流す。
+                Op.ofState (box config) (box (RightRows rrows)) mergeJoinRightOuterStep
+            | Error e -> OpsJoinMergeSpool.errorOpOf e
+        | _, RowSpool.Memory rightRows ->
+            match SpillSpool.reopenKeep run.Context.Budget.Scope lspool with
+            | Ok lrows ->
+                let config =
+                    {
+                        Run = run
+                        LSpool = lspool
+                        RSpool = rspool
+                        LNext = lnext
+                        RNext = rnext
+                        RightRows = rightRows
+                    }
+
+                Op.ofState (box config) (box (LeftRows lrows)) mergeJoinLeftOuterStep
+            | Error e -> OpsJoinMergeSpool.errorOpOf e
+        | RowSpool.Disk _, RowSpool.Disk _ ->
+            match SpillSpool.loadSpoolLimited run.Context.Budget.Work rspool with
+            | Ok(Some rightRows) ->
+                match SpillSpool.reopenKeep run.Context.Budget.Scope lspool with
+                | Ok lrows ->
+                    let config =
+                        {
+                            Run = run
+                            LSpool = lspool
+                            RSpool = rspool
+                            LNext = lnext
+                            RNext = rnext
+                            RightRows = rightRows
+                        }
+
+                    Op.ofState (box config) (box (LeftRows lrows)) mergeJoinLeftOuterStep
+                | Error e -> OpsJoinMergeSpool.errorOpOf e
+            | Ok None ->
+                match SpillSpool.reopenKeep run.Context.Budget.Scope lspool with
+                | Ok lrows ->
+                    let config =
+                        {
+                            Run = run
+                            LSpool = lspool
+                            RSpool = rspool
+                            LNext = lnext
+                            RNext = rnext
+                            BlockSize = 64
+                        }
+
+                    Op.ofState (box config) (box (BlockLoadLeft(lrows, []))) mergeJoinBlockedStep
+                | Error e -> OpsJoinMergeSpool.errorOpOf e
+            | Error e -> OpsJoinMergeSpool.errorOpOf e
+
+    /// 右を外側に1回流し、メモリ上の左行を内側で突き合わせるステップ本体。
     /// `LEFT` では一致しなかった左行を最後にNULL拡張する。
-    and private mergeJoinRightOuter
-        (run: MergeJoinRun)
-        (leftRows: Row array)
-        (matched: bool array)
-        (lnext: MergeSide)
-        (rnext: MergeSide)
-        (lspool: RowSpool)
-        (rspool: RowSpool)
-        (rrows: Op)
-        =
-        Op.compute (fun () ->
+    and private mergeJoinRightOuterStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<MergeRightOuterConfig> configObj
+        let state = unbox<MergeRightOuterState> stateObj
+        let run = config.Run
+
+        let resume s =
+            Op.ofState configObj (box s) mergeJoinRightOuterStep
+
+        match state with
+        | RightRows rrows ->
             match Op.next rrows with
-            | OpStep.OpError e -> OpStep.OpError e
+            | OpStep.OpError e ->
+                OpsJoinMergeSpool.forgetSpoolsOf run config.LSpool config.RSpool
+                OpStep.OpError e
             | OpStep.OpDone ->
-                forgetSpoolsOf run lspool rspool
+                OpsJoinMergeSpool.forgetSpoolsOf run config.LSpool config.RSpool
 
                 if run.IsLeft then
-                    Op.next (mergeJoinUnmatchedLeft run leftRows matched 0 lnext rnext)
+                    Op.next (resume (UnmatchedLeft 0))
                 else
-                    Op.next (mergeJoinLoop run lnext rnext)
-            | OpStep.OpRow(rrow, rrest) ->
-                Op.next (
-                    mergeJoinRightRow
-                        run
-                        leftRows
-                        matched
-                        0
-                        rrow
-                        (mergeJoinRightOuter run leftRows matched lnext rnext lspool rspool rrest)
-                ))
-
-    /// 1右行とメモリ上の全左行を突き合わせる。
-    and private mergeJoinRightRow
-        (run: MergeJoinRun)
-        (leftRows: Row array)
-        (matched: bool array)
-        (rowIndex: int)
-        (rrow: Row)
-        (rest: Op)
-        =
-        if rowIndex >= leftRows.Length then
-            rest
-        else
-            Op.compute (fun () ->
-                let lrow = leftRows.[rowIndex]
-
-                match JoinKeyCodec.residualMatches run.Resolve lrow rrow run.Context.Residual with
-                | DbErr e -> OpStep.OpError e
-                | DbOk false -> Op.next (mergeJoinRightRow run leftRows matched (rowIndex + 1) rrow rest)
-                | DbOk true ->
+                    Op.next (mergeJoinLoop run config.LNext config.RNext)
+            | OpStep.OpRow(rrow, rrest) -> Op.next (resume (LeftRow(rrow, rrest, 0)))
+        | LeftRow(rrow, rrest, i) ->
+            if i >= config.LeftRows.Length then
+                Op.next (resume (RightRows rrest))
+            else
+                match OpsJoinMergeSpool.mergeJoinPairOf run config.LeftRows.[i] rrow with
+                | DbOk(Some joined) ->
                     if run.IsLeft then
-                        matched.[rowIndex] <- true
+                        config.Matched.[i] <- true
 
-                    OpStep.OpRow(
-                        Array.append lrow rrow,
-                        mergeJoinRightRow run leftRows matched (rowIndex + 1) rrow rest
-                    ))
-
-    /// 右グループを流し終えたあと、`LEFT` で一致しなかった左行をNULL拡張して出す。
-    and private mergeJoinUnmatchedLeft
-        (run: MergeJoinRun)
-        (leftRows: Row array)
-        (matched: bool array)
-        (rowIndex: int)
-        (lnext: MergeSide)
-        (rnext: MergeSide)
-        =
-        if rowIndex >= leftRows.Length then
-            mergeJoinLoop run lnext rnext
-        else
-            Op.compute (fun () ->
-                if matched.[rowIndex] then
-                    Op.next (mergeJoinUnmatchedLeft run leftRows matched (rowIndex + 1) lnext rnext)
-                else
-                    OpStep.OpRow(
-                        mergePadded run.RightWidth leftRows.[rowIndex],
-                        mergeJoinUnmatchedLeft run leftRows matched (rowIndex + 1) lnext rnext
-                    ))
-
-    /// 一致グループの左行を順に出力する。
-    and private mergeJoinNextLeft
-        (run: MergeJoinRun)
-        (lspool: RowSpool)
-        (rspool: RowSpool)
-        (lnext: MergeSide)
-        (rnext: MergeSide)
-        (lrows: Op)
-        =
-        Op.compute (fun () ->
-            match Op.next lrows with
-            | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpDone ->
-                forgetSpoolsOf run lspool rspool
-                Op.next (mergeJoinLoop run lnext rnext)
-            | OpStep.OpRow(lrow, lrest) ->
-                match SpillSpool.reopenKeep run.Context.Budget.Scope rspool with
-                | Error e -> OpStep.OpError e
-                | Ok rrows -> Op.next (mergeJoinNextRight run lspool rspool lnext rnext lrow lrest rrows false))
-
-    /// 一致グループの右行を評価する。
-    and private mergeJoinNextRight
-        (run: MergeJoinRun)
-        (lspool: RowSpool)
-        (rspool: RowSpool)
-        (lnext: MergeSide)
-        (rnext: MergeSide)
-        (lrow: Row)
-        (lrest: Op)
-        (rrows: Op)
-        (matched: bool)
-        =
-        Op.compute (fun () ->
-            match Op.next rrows with
-            | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpDone ->
-                if run.IsLeft && not matched then
-                    OpStep.OpRow(
-                        mergePadded run.RightWidth lrow,
-                        mergeJoinNextLeft run lspool rspool lnext rnext lrest
-                    )
-                else
-                    Op.next (mergeJoinNextLeft run lspool rspool lnext rnext lrest)
-            | OpStep.OpRow(rrow, rrest) ->
-                match JoinKeyCodec.residualMatches run.Resolve lrow rrow run.Context.Residual with
+                    OpStep.OpRow(joined, resume (LeftRow(rrow, rrest, i + 1)))
+                | DbOk None -> mergeJoinRightOuterStep configObj (box (LeftRow(rrow, rrest, i + 1)))
                 | DbErr e -> OpStep.OpError e
-                | DbOk false -> Op.next (mergeJoinNextRight run lspool rspool lnext rnext lrow lrest rrest matched)
-                | DbOk true ->
-                    OpStep.OpRow(
-                        Array.append lrow rrow,
-                        mergeJoinNextRight run lspool rspool lnext rnext lrow lrest rrest true
-                    ))
+        | UnmatchedLeft i ->
+            if i >= config.LeftRows.Length then
+                Op.next (mergeJoinLoop run config.LNext config.RNext)
+            elif config.Matched.[i] then
+                mergeJoinRightOuterStep configObj (box (UnmatchedLeft(i + 1)))
+            else
+                OpStep.OpRow(OpsJoinMergeSpool.mergeJoinPaddedOf run config.LeftRows.[i], resume (UnmatchedLeft(i + 1)))
+
+    /// 左を1回流し、右の配列を内側で突き合わせるステップ本体。
+    and private mergeJoinLeftOuterStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<MergeLeftOuterConfig> configObj
+        let state = unbox<MergeLeftOuterState> stateObj
+        let run = config.Run
+
+        let resume s =
+            Op.ofState configObj (box s) mergeJoinLeftOuterStep
+
+        match state with
+        | LeftRows lrows ->
+            match Op.next lrows with
+            | OpStep.OpError e ->
+                OpsJoinMergeSpool.forgetSpoolsOf run config.LSpool config.RSpool
+                OpStep.OpError e
+            | OpStep.OpDone ->
+                OpsJoinMergeSpool.forgetSpoolsOf run config.LSpool config.RSpool
+                Op.next (mergeJoinLoop run config.LNext config.RNext)
+            | OpStep.OpRow(lrow, lrest) -> Op.next (resume (RightRow(lrow, lrest, 0, false)))
+        | RightRow(lrow, lrest, j, rmatched) ->
+            if j >= config.RightRows.Length then
+                if run.IsLeft && not rmatched then
+                    OpStep.OpRow(OpsJoinMergeSpool.mergeJoinPaddedOf run lrow, resume (LeftRows lrest))
+                else
+                    mergeJoinLeftOuterStep configObj (box (LeftRows lrest))
+            else
+                match OpsJoinMergeSpool.mergeJoinPairOf run lrow config.RightRows.[j] with
+                | DbOk(Some joined) -> OpStep.OpRow(joined, resume (RightRow(lrow, lrest, j + 1, true)))
+                | DbOk None -> mergeJoinLeftOuterStep configObj (box (RightRow(lrow, lrest, j + 1, rmatched)))
+                | DbErr e -> OpStep.OpError e
+
+    /// 両側が退避したとき、左をブロックに溜め右をブロックごとに1回流すステップ本体。
+    /// I/OはO((左行数 / ブロック行数) × 右行数)に減る。
+    /// 出力順は右行優先で、`LEFT` の未一致左行はブロック末尾でNULL拡張する。
+    and private mergeJoinBlockedStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<MergeBlockedConfig> configObj
+        let state = unbox<MergeBlockedState> stateObj
+        let run = config.Run
+
+        let resume s =
+            Op.ofState configObj (box s) mergeJoinBlockedStep
+
+        let blockOf acc =
+            let lblock = List.rev acc |> List.toArray
+
+            let matched =
+                if run.IsLeft then
+                    Array.create lblock.Length false
+                else
+                    [||]
+
+            lblock, matched
+
+        match state with
+        | BlockLoadLeft(lrows, acc) ->
+            if acc.Length >= config.BlockSize then
+                let lblock, matched = blockOf acc
+                Op.next (resume (BlockOpenRight(lrows, lblock, matched)))
+            else
+                match Op.next lrows with
+                | OpStep.OpError e ->
+                    OpsJoinMergeSpool.forgetSpoolsOf run config.LSpool config.RSpool
+                    OpStep.OpError e
+                | OpStep.OpDone ->
+                    if List.isEmpty acc then
+                        OpsJoinMergeSpool.forgetSpoolsOf run config.LSpool config.RSpool
+                        Op.next (mergeJoinLoop run config.LNext config.RNext)
+                    else
+                        let lblock, matched = blockOf acc
+                        Op.next (resume (BlockOpenRight(lrows, lblock, matched)))
+                | OpStep.OpRow(lrow, lrest) -> mergeJoinBlockedStep configObj (box (BlockLoadLeft(lrest, lrow :: acc)))
+        | BlockOpenRight(lrows, lblock, matched) ->
+            match SpillSpool.reopenKeep run.Context.Budget.Scope config.RSpool with
+            | Ok rrows -> Op.next (resume (BlockRightRow(lrows, lblock, matched, rrows)))
+            | Error e ->
+                OpsJoinMergeSpool.forgetSpoolsOf run config.LSpool config.RSpool
+                OpStep.OpError e
+        | BlockRightRow(lrows, lblock, matched, rrows) ->
+            match Op.next rrows with
+            | OpStep.OpError e ->
+                OpsJoinMergeSpool.forgetSpoolsOf run config.LSpool config.RSpool
+                OpStep.OpError e
+            | OpStep.OpDone -> Op.next (resume (BlockUnmatched(lrows, lblock, matched, 0)))
+            | OpStep.OpRow(rrow, rrest) -> Op.next (resume (BlockLeftInBlock(lrows, lblock, matched, rrow, rrest, 0)))
+        | BlockLeftInBlock(lrows, lblock, matched, rrow, rrest, i) ->
+            if i >= lblock.Length then
+                Op.next (resume (BlockRightRow(lrows, lblock, matched, rrest)))
+            else
+                match OpsJoinMergeSpool.mergeJoinPairOf run lblock.[i] rrow with
+                | DbOk(Some joined) ->
+                    if run.IsLeft then
+                        matched.[i] <- true
+
+                    OpStep.OpRow(joined, resume (BlockLeftInBlock(lrows, lblock, matched, rrow, rrest, i + 1)))
+                | DbOk None ->
+                    mergeJoinBlockedStep configObj (box (BlockLeftInBlock(lrows, lblock, matched, rrow, rrest, i + 1)))
+                | DbErr e -> OpStep.OpError e
+        | BlockUnmatched(lrows, lblock, matched, i) ->
+            if i >= lblock.Length then
+                Op.next (resume (BlockLoadLeft(lrows, [])))
+            elif run.IsLeft && not matched.[i] then
+                OpStep.OpRow(
+                    OpsJoinMergeSpool.mergeJoinPaddedOf run lblock.[i],
+                    resume (BlockUnmatched(lrows, lblock, matched, i + 1))
+                )
+            else
+                mergeJoinBlockedStep configObj (box (BlockUnmatched(lrows, lblock, matched, i + 1)))
 
     /// 残差述語を評価するための準備を作る。
     let private resolveOf (leftSchema: Schema) (rightSchema: Schema) (residual: Expr option) =
@@ -479,13 +347,12 @@ module internal OpsJoinMerge =
                 Resolve = resolveOf ctx.LeftSchema ctx.RightSchema ctx.Residual
             }
 
-        mergeJoinLoop run (MergeStart ctx.Left) (MergeStart ctx.Right)
+        mergeJoinLoop run (OpsJoinMergeSpool.MergeStart ctx.Left) (OpsJoinMergeSpool.MergeStart ctx.Right)
 
     /// 残差を検査してマージ結合を組み立てる。
     let private checkedMergeJoinWithOf (isLeft: bool) (ctx: MergeJoinContext) =
-        match JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
-        | Error e -> err e
-        | Ok() -> ret (mergeJoinWith isLeft ctx)
+        JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual
+        |> Result.map (fun () -> mergeJoinWith isLeft ctx)
 
     /// INNER JOIN（マージ結合）。両入力は結合キーで昇順であること。
     let innerJoinMerge = checkedMergeJoinWithOf false

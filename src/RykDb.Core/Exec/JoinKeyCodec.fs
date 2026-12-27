@@ -103,7 +103,7 @@ module internal JoinKeyCodec =
         (i: int)
         =
         if i >= plan.Indices.Length then
-            Ok values
+            ret values
         else
             let exprOpt = if i < plan.Exprs.Length then plan.Exprs.[i] else None
 
@@ -136,7 +136,7 @@ module internal JoinKeyCodec =
     /// 退避のパーティション分割ではNULLキーも同じパーティションへ集める必要がある。
     let encodePlanKey (plan: JoinKeyPlan) (row: Row) =
         if plan.HasExpressions then
-            evalKeyValues plan row |> Result.bind (encodeHashValues plan.FloatKeys)
+            evalKeyValues plan row >>= encodeHashValues plan.FloatKeys
         else
             encodeHashKey row plan.Indices plan.FloatKeys
 
@@ -144,11 +144,11 @@ module internal JoinKeyCodec =
     /// NULLキーは `None`（ハッシュ表へは登録せず、探索もしない）。
     let encodeExprKey (plan: JoinKeyPlan) (row: Row) =
         evalKeyValues plan row
-        |> Result.bind (fun values ->
+        >>= fun values ->
             if values |> Array.exists SqlValue.isNull then
                 ret None
             else
-                encodeHashValues plan.FloatKeys values |> Result.map Some)
+                encodeHashValues plan.FloatKeys values |> Result.map Some
 
     /// 型の対が正規化ハッシュキーで比較可能か。
     let hashComparableTypes (lt: DataType) (rt: DataType) =
@@ -275,6 +275,16 @@ module internal JoinKeyCodec =
     let hasNullKey (row: Row) (keys: int array) =
         Array.exists (fun i -> SqlValue.isNull row.[i]) keys
 
+    /// ハッシュ表の登録・probe共通のキー符号化。
+    /// 式キーは式を評価し、列キーはNULLを検査する。NULLキーは `None`（登録も探索もしない）。
+    let encodeHashKeyOrNone (plan: JoinKeyPlan) (row: Row) =
+        if plan.HasExpressions then
+            encodeExprKey plan row
+        elif hasNullKey row plan.Indices then
+            ret None
+        else
+            encodeHashKey row plan.Indices plan.FloatKeys |> Result.map Some
+
     /// residualのON表現をリストにする。
     let residualExprs =
         function
@@ -298,4 +308,4 @@ module internal JoinKeyCodec =
     let checkResidual (leftSchema: Schema) (rightSchema: Schema) =
         function
         | Some p -> checkExprs leftSchema rightSchema [ p ]
-        | None -> Ok()
+        | None -> ret ()

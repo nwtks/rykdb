@@ -213,3 +213,90 @@ let ``結合: ハッシュ表のバケットは右入力の順序を保つ`` () 
     Assert.Equal<int64>(10L, asInt rows.[0].[2])
     Assert.Equal<int64>(20L, asInt rows.[1].[2])
     Assert.Equal<int64>(30L, asInt rows.[2].[2])
+
+[<Fact>]
+let ``末尾再帰: 左buildのハッシュINNER JOINは1MiBスタックで深く回してもスタックを食わない`` () =
+    // 右行と一致候補が多いときに状態機械が1行ごとにフレームを積まないことを固定する。
+    let run () =
+        let left = Op.ofArray [| [| SqlValue.Int 1L |] |]
+        let right = Op.ofArray (Array.init 100_000 (fun _ -> [| SqlValue.Int 1L |]))
+
+        let rows =
+            ok (
+                Op.toArrayLimited
+                    System.Int64.MaxValue
+                    System.Int64.MaxValue
+                    (ok (UnlimitedOpsJoin.innerJoinHashBuildLeft leftSchema left [| 0 |] rightSchema right [| 0 |] None))
+            )
+
+        Assert.Equal<int>(100_000, rows.Length)
+
+    let mutable failure: exn = null
+
+    let thread =
+        System.Threading.Thread(
+            System.Threading.ThreadStart(fun () ->
+                try
+                    run ()
+                with e ->
+                    failure <- e),
+            1024 * 1024
+        )
+
+    thread.Start()
+    Assert.True(thread.Join(System.TimeSpan.FromMinutes 2.0), "深い左buildハッシュ結合が2分以内に終わりません")
+
+    if not (isNull failure) then
+        raise failure
+
+[<Fact>]
+let ``末尾再帰: 右probeの状態機械は1MiBスタックでバッチ有無ともに深く回してもスタックを食わない`` () =
+    let run (useBatch: bool) (batchSize: int) =
+        let left = Op.ofArray (Array.init 100_000 (fun _ -> [| SqlValue.Int 1L |]))
+        let rightRow = [| SqlValue.Int 1L |]
+        let lookupRows (_: SqlValue array) = ret (Op.ofRow rightRow)
+
+        let lookupBatch (keys: SqlValue array array) =
+            ret (Array.map (fun _ -> Op.ofRow rightRow) keys)
+
+        let ctx: JoinProbeContext<SqlValue array> =
+            {
+                IsLeft = false
+                LeftSchema = leftSchema
+                Left = left
+                LeftKeys = [| 0 |]
+                RightSchema = rightSchema
+                Residual = None
+                KeyFor = fun row -> ret [| row.[0] |]
+                LookupRows = lookupRows
+                LookupBatch = if useBatch then Some lookupBatch else None
+                BatchSize = batchSize
+                LeftKeyMaybeNull = None
+            }
+
+        let rows =
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (OpsJoinHash.joinProbe ctx))
+
+        Assert.Equal<int>(100_000, rows.Length)
+
+    let runAll () =
+        run false 0
+        run true 64
+
+    let mutable failure: exn = null
+
+    let thread =
+        System.Threading.Thread(
+            System.Threading.ThreadStart(fun () ->
+                try
+                    runAll ()
+                with e ->
+                    failure <- e),
+            1024 * 1024
+        )
+
+    thread.Start()
+    Assert.True(thread.Join(System.TimeSpan.FromMinutes 2.0), "深い右probeが2分以内に終わりません")
+
+    if not (isNull failure) then
+        raise failure

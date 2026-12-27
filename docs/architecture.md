@@ -279,16 +279,16 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 
 #### L7 Exec（`Exec/`） — 実行演算子・実行状態
 
-| モジュール                                                                                                | 役割                                                                                                              |
-| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `Op`（`.fsi`） / `SpillTypes` / `SpillRun` / `SpillPartition` / `SpillSpool` / `SpillGroup` / `ExtSort`   | pull演算子、退避の共有契約、退避run入出力、パーティション、行の退避・読み戻し、外部グルーピング、外部マージソート |
-| `ValueSetStorage` / `ValueSet`                                                                            | IN値集合のストレージ（配列・ブロック索引・Bloom）と構築                                                           |
-| `RowAccess` / `RowPrimary` / `RowIndex`                                                                   | 行DMLの読み取り（索引アクセス・主キー・索引）                                                                     |
-| `JoinKeyCodec`                                                                                            | 結合キーの符号化・NULL判定・残差述語                                                                              |
-| `OpsJoinMerge` / `OpsJoinHashSpill` / `OpsJoinHash` / `OpsJoinNested` / `OpsJoinSemiAnti` / `OpsJoinMark` | 各結合演算子（ハッシュは退避と本体に分割。マーク結合は状態機械例外・800行以下）                                   |
-| `OpsFilter` / `OpsProject` / `OpsSort` / `OpsDistinct` / `OpsSetOp`                                       | 葉演算子（`OpsFilter`/`OpsProject`は極小例外）・ソート・DISTINCT・集合演算                                        |
-| `AggregateState` / `OpsAggregate`                                                                         | 集約アキュムレータと退避、GROUP BY / HAVINGの実行                                                                 |
-| `ExecContext`                                                                                             | 実行時の文脈（Catalog・Store・Transaction・統計・予算・scope）                                                    |
+| モジュール                                                                                                                      | 役割                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `Op`（`.fsi`） / `SpillTypes` / `SpillRun` / `SpillPartition` / `SpillSpool` / `SpillGroup` / `ExtSort`                         | pull演算子、退避の共有契約、退避run入出力、パーティション、行の退避・読み戻し、外部グルーピング、外部マージソート |
+| `ValueSetStorage` / `ValueSet`                                                                                                  | IN値集合のストレージ（配列・ブロック索引・Bloom）と構築                                                           |
+| `RowAccess` / `RowPrimary` / `RowIndex`                                                                                         | 行DMLの読み取り（索引アクセス・主キー・索引）                                                                     |
+| `JoinKeyCodec`                                                                                                                  | 結合キーの符号化・NULL判定・残差述語                                                                              |
+| `OpsJoinMergeSpool` / `OpsJoinMerge` / `OpsJoinHashSpill` / `OpsJoinHash` / `OpsJoinNested` / `OpsJoinSemiAnti` / `OpsJoinMark` | 各結合演算子（マージ・ハッシュは退避と本体に分割。マーク結合は状態機械例外・800行以下）                           |
+| `OpsFilter` / `OpsProject` / `OpsSort` / `OpsDistinct` / `OpsSetOp`                                                             | 葉演算子（`OpsFilter`/`OpsProject`は極小例外）・ソート・DISTINCT・集合演算                                        |
+| `AggregateState` / `OpsAggregate`                                                                                               | 集約アキュムレータと退避、GROUP BY / HAVINGの実行                                                                 |
+| `ExecContext`                                                                                                                   | 実行時の文脈（Catalog・Store・Transaction・統計・予算・scope）                                                    |
 
 #### L8 Plan（`Plan/`） — 論理計画・計画構築・物理計画・実行
 
@@ -1281,7 +1281,10 @@ F#の`seq { }`は列挙子を内部状態として持つため使わず、
   再分割では左右とも同じsaltで16本に分け、`Array.map2`の対応を保つ。
 - マージ結合は両側を行単位で流し、同じキーのグループだけ保持する。
   左がメモリ・右が退避の組み合わせでは右を1回だけ流し、左行ごとの一致フラグで未一致行をNULL拡張する。
-  その他の組み合わせでは左を1回流し、右を左行ごとに開き直して探す。
+  右がメモリなら左を1回流して右の配列を内側で走査する。
+  両側が退避したときは右を作業メモリへ昇格できれば配列走査にし、収まらないときは左を64行のブロックに溜め、
+  右をブロックごとに1回だけ流す（`mergeJoinBlockedStep`）。
+  I/OはO((左行数 / 64) × 右行数)に減り、出力順は右行優先で`LEFT`の未一致行はブロック末尾でNULL拡張する。
 - 右が退避した入れ子ループは左を64行のブロックに溜め、右をブロックごとに1回だけ流す（`spilledBlockLoad`）。
   I/OはO((左行数 / 64) × 右行数)に減る。
   1右行に対してブロック内の左を回すため出力順は右行優先で、

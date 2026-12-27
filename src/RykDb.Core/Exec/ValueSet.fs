@@ -31,7 +31,7 @@ type internal ValueSet internal (storage: ValueSetStorage, hasNull: bool) =
         | ValueSetStorage.OnDisk store -> store.IsEmpty
 
     /// ストレージから検索結果を得る。
-    let foundIn (storage: ValueSetStorage) (v: SqlValue) =
+    let foundIn (v: SqlValue) (storage: ValueSetStorage) =
         match storage with
         | ValueSetStorage.InMemory rows -> searchArrayRows rows v
         | ValueSetStorage.OnDisk store -> store.Contains v
@@ -39,9 +39,9 @@ type internal ValueSet internal (storage: ValueSetStorage, hasNull: bool) =
     /// 検索結果をSQLの3値論理へ変換する。
     let truthOfFound (hasNull: bool) =
         function
-        | Error e -> DbErr e
         | Ok true -> DbOk TruthValue.True
         | Ok false -> DbOk(if hasNull then TruthValue.Unknown else TruthValue.False)
+        | Error e -> DbErr e
 
     /// 値を含むか（SQLの3値論理）。
     /// 空集合はFALSE、要素にNULLがあって見つからない場合はUNKNOWN。
@@ -51,7 +51,7 @@ type internal ValueSet internal (storage: ValueSetStorage, hasNull: bool) =
         elif SqlValue.isNull v then
             DbOk TruthValue.Unknown
         else
-            foundIn storage v |> truthOfFound hasNull
+            foundIn v storage |> truthOfFound hasNull
 
     /// 集合の値の個数（NULLを除く）。
     member _.Count =
@@ -92,15 +92,14 @@ module internal ValueSet =
 
     /// 代表値の集合へ1値を追加する。
     let private addComparableRepOf (acc: Result<(int * SqlValue) list, DbError>) (v: SqlValue) =
-        match acc with
-        | Error e -> Error e
-        | Ok reps ->
+        acc
+        >>= fun reps ->
             match SqlValueCompare.checkComparabilityRep reps v with
-            | DbErr e -> Error e
-            | DbOk reps' -> Ok reps'
+            | DbOk reps' -> ret reps'
+            | DbErr e -> err e
 
     /// 全値の比較可能性を検査する。
-    let private checkAllComparable = Array.fold addComparableRepOf (Ok [])
+    let private checkAllComparable = Array.fold addComparableRepOf (ret [])
 
     /// 値配列を比較順に整列する。
     let private sortValuesOf = Array.sortWith (fun a b -> compareValues [| a |] [| b |])
@@ -110,11 +109,8 @@ module internal ValueSet =
         let values = set |> Seq.toArray
 
         match values with
-        | [||] -> Ok values
-        | _ ->
-            match checkAllComparable values with
-            | Error e -> Error e
-            | Ok _ -> Ok(sortValuesOf values)
+        | [||] -> ret values
+        | _ -> checkAllComparable values >>= fun _ -> ret (sortValuesOf values)
 
     /// 1値のフレーム長（varint長 + 符号化）。
     let private frameLength (v: SqlValue) =
@@ -125,11 +121,11 @@ module internal ValueSet =
     [<TailCall>]
     let rec private writeIndexedRows (sink: Sink) (rows: SqlValue array) (i: int) (pos: int64) =
         if i >= rows.Length then
-            Ok pos
+            ret pos
         else
             match SpillRun.writeRow [| rows.[i] |] sink with
-            | Error e -> Error e
             | Ok() -> writeIndexedRows sink rows (i + 1) (pos + frameLength rows.[i])
+            | Error e -> err e
 
     /// 書き出した行からブロック索引を作る。
     let private blockOf (rows: SqlValue array) (offset: int64) =
@@ -141,9 +137,8 @@ module internal ValueSet =
 
     /// 1ブロックを書き出し、ブロック一覧と次のオフセットを返す。
     let private writeIndexedBlock (sink: Sink) (blocks: ValueBlock list) (rows: SqlValue array) (offset: int64) =
-        match writeIndexedRows sink rows 0 offset with
-        | Error e -> Error e
-        | Ok pos -> Ok(blockOf rows offset :: blocks, pos)
+        writeIndexedRows sink rows 0 offset
+        >>= fun pos -> ret (blockOf rows offset :: blocks, pos)
 
     /// Bloomに1値を追加する（符号化できない値は無視）。
     let private addIndexedBloom (bloom: BloomFilter.BloomBuilder) (v: SqlValue) =
@@ -164,7 +159,7 @@ module internal ValueSet =
         (hasNull: bool)
         =
         if n = 0 then
-            Ok(List.rev blocks, hasNull)
+            ret (List.rev blocks, hasNull)
         else
             writeIndexedBlock sink blocks (Array.sub buf 0 n) offset
             |> Result.map (fun (blocks', _) -> blocks', hasNull)
@@ -182,7 +177,7 @@ module internal ValueSet =
         (cur: Op)
         =
         match Op.next cur with
-        | OpStep.OpError e -> Error e
+        | OpStep.OpError e -> err e
         | OpStep.OpDone -> finishWriteLoopOf sink blocks buf n offset hasNull
         | OpStep.OpRow(row, nxt) ->
             if SqlValue.isNull row.[0] then
@@ -193,9 +188,9 @@ module internal ValueSet =
 
                 if blockFullOf n then
                     match writeIndexedBlock sink blocks buf offset with
-                    | Error e -> Error e
                     | Ok(blocks', offset') ->
                         writeIndexedLoop sink bloom hasNull blocks' (Array.zeroCreate BlockRows) 0 offset' nxt
+                    | Error e -> err e
                 else
                     writeIndexedLoop sink bloom hasNull blocks buf (n + 1) offset nxt
 
@@ -224,13 +219,13 @@ module internal ValueSet =
         (hasNull: bool)
         =
         match SpillRun.closeSinkResult sink with
-        | Error e ->
-            SpillRun.unlink path
-            err e
         | Ok() ->
             let store = indexedStoreOf budget path blocks bloom
             registerStoreOf budget store
-            Ok(new ValueSet(ValueSetStorage.OnDisk store, hasNull))
+            ret (new ValueSet(ValueSetStorage.OnDisk store, hasNull))
+        | Error e ->
+            SpillRun.unlink path
+            err e
 
     /// 索引付きファイルへの書き出しを実行する。
     let private writeIndexedToSink
@@ -242,11 +237,11 @@ module internal ValueSet =
         (sorted: Op)
         =
         match writeIndexedLoop sink bloom initialHasNull [] (Array.zeroCreate BlockRows) 0 0L sorted with
+        | Ok(blocks, hasNull) -> finishIndexedWrite budget path sink blocks bloom hasNull
         | Error e ->
             SpillRun.closeSink sink
             SpillRun.unlink path
             err e
-        | Ok(blocks, hasNull) -> finishIndexedWrite budget path sink blocks bloom hasNull
 
     /// ソート済みの行を索引付きファイルへ書き出す。
     /// NULLは書き出さず、`HasNull` だけを立てる（比較不能な値を二分探索に混ぜない）。
@@ -254,9 +249,8 @@ module internal ValueSet =
         let path = SpillRun.runPath budget.Directory (System.Guid.NewGuid().ToString "N") 0
         let bloom = BloomFilter.BloomBuilder(total, BloomFilter.DefaultFalsePositiveRate)
 
-        match SpillRun.openSink path with
-        | Error e -> err e
-        | Ok sink -> writeIndexedToSink budget path sink bloom initialHasNull sorted
+        SpillRun.openSink path
+        >>= fun sink -> writeIndexedToSink budget path sink bloom initialHasNull sorted
 
     /// spoolを忘れる（成功時も失敗時も共通）。
     let private forgetSpoolOf (budget: MemoryBudget) (spool: RowSpool) =
@@ -268,13 +262,13 @@ module internal ValueSet =
             SpillSpool.reopen budget.Scope spool
             >>= ExtSort.sortRowsWithLimit budget [] checkComparable compareValues None
         with
+        | Ok sorted ->
+            forgetSpoolOf budget spool
+            ret sorted
         | Error e ->
             SpillSpool.deleteSpool spool
             forgetSpoolOf budget spool
             err e
-        | Ok sorted ->
-            forgetSpoolOf budget spool
-            ret sorted
 
     /// ここまでの集合を1列のOpにする。
     let private chunkOpOf (set: System.Collections.Generic.HashSet<SqlValue>) =
@@ -305,14 +299,14 @@ module internal ValueSet =
     /// 入力を走査して値集合を溜める本体。
     [<TailCall>]
     let rec private scanValues
-        (budget: MemoryBudget)
         (set: System.Collections.Generic.HashSet<SqlValue>)
         (used: int64)
         (hasNull: bool)
+        (budget: MemoryBudget)
         (cur: Op)
         =
         match Op.next cur with
-        | OpStep.OpError e -> Error e
+        | OpStep.OpError e -> err e
         | OpStep.OpDone ->
             sortedArray set
             |> Result.map (fun rows -> new ValueSet(ValueSetStorage.InMemory rows, hasNull))
@@ -320,7 +314,7 @@ module internal ValueSet =
             let v = row.[0]
 
             if SqlValue.isNull v then
-                scanValues budget set used true nxt
+                scanValues set used true budget nxt
             else
                 let key = SqlValueCompare.keyNormalize v
 
@@ -330,12 +324,12 @@ module internal ValueSet =
                     if workExceededOf budget used size then
                         spillToDisk budget set hasNull nxt
                     else
-                        scanValues budget set (used + size) hasNull nxt
+                        scanValues set (used + size) hasNull budget nxt
                 else
-                    scanValues budget set used hasNull nxt
+                    scanValues set used hasNull budget nxt
 
     /// `src`（1列の行）から値集合を作る。
     /// 作業メモリを超えたら一時ファイルへ退避する。
     let build (budget: MemoryBudget) (src: Op) =
         let set = System.Collections.Generic.HashSet<SqlValue>()
-        scanValues budget set 0L false src
+        scanValues set 0L false budget src
