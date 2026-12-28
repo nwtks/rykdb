@@ -465,14 +465,7 @@ let ``結合: マージ結合のグループ退避は作成直後にScanScopeへ
         // 1行目だけ返してからErrorになる右入力。
         // 右グループの取り出しで失敗するため、左グループのrunはまだ開かれない。
         let right =
-            let rec rowsFrom i =
-                Op.compute (fun () ->
-                    if i = 0 then
-                        OpStep.OpRow([| SqlValue.Int 1L |], rowsFrom 1)
-                    else
-                        OpStep.OpError(DbError.internalError "right error"))
-
-            rowsFrom 0
+            Op.emit [| SqlValue.Int 1L |] (Op.error (DbError.internalError "right error"))
 
         let joined =
             ok (
@@ -499,17 +492,7 @@ let ``結合: マージ結合のグループ退避は作成直後にScanScopeへ
 let ``結合: マージ結合は左が先に尽きても右を読み切る（退避ファイルの後始末）`` () =
     let drained = ref false
     let rightRows = [| for i in 1..20 -> [| SqlValue.Int(int64 i) |] |]
-
-    let right =
-        let rec rowsFrom i =
-            Op.compute (fun () ->
-                if i >= rightRows.Length then
-                    drained.Value <- true
-                    OpStep.OpDone
-                else
-                    OpStep.OpRow(rightRows.[i], rowsFrom (i + 1)))
-
-        rowsFrom 0
+    let right = opOfRowsOnDone rightRows (fun () -> drained.Value <- true)
 
     // 左のキー0は右の全キーより小さいので、左が先に尽きる。
     let left = Op.ofArray [| [| SqlValue.Int 0L |] |]

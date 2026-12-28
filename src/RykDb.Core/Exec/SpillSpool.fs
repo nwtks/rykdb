@@ -42,42 +42,71 @@ module internal SpillSpool =
     let forgetSpool (scope: ScanScope option) (spool: RowSpool) =
         scope |> Option.iter _.Forget(box spool)
 
-    /// 退避したrunを順に開く。
-    [<TailCall>]
-    let rec private reopenOpenNext (scope: ScanScope option) (deleteRun: bool) =
-        function
-        | [] -> Op.Empty
-        | path :: tail ->
-            match SpillRun.openTracked scope path with
-            | Ok st -> reopenStream scope deleteRun tail st
-            | Error e -> Op.compute (fun () -> OpStep.OpError e)
+    /// 退避run読み出しの固定設定（走査中は不変）。
+    type private ReopenConfig =
+        {
+            Scope: ScanScope option
+            DeleteRun: bool
+        }
+
+    /// 退避run読み出しの状態。
+    type private ReopenState =
+        /// 現在のrunの先頭行と、続きのrunのパス。
+        | Stream of string list * RunState * Row
+        /// 現在のrunを閉じたあと、次のrunを開いてから `emit` を返す。
+        | OpenAfter of Row * string list
 
     /// 退避した行を1行ずつ遅延して返す。
-    and private reopenStream (scope: ScanScope option) (deleteRun: bool) (rest: string list) (st: RunState) =
-        match st.Head with
-        | Some row ->
-            Op.compute (fun () ->
-                match SpillRun.readRow st.Src with
-                | Ok(Some head) -> OpStep.OpRow(row, reopenStream scope deleteRun rest { st with Head = Some head })
-                | Ok None ->
-                    SpillRun.closeTracked scope deleteRun st
-                    OpStep.OpRow(row, reopenOpenNext scope deleteRun rest)
-                | Error e ->
-                    SpillRun.closeTracked scope deleteRun st
-                    OpStep.OpError e)
-        | None ->
-            SpillRun.closeTracked scope deleteRun st
-            reopenOpenNext scope deleteRun rest
+    let rec private reopenStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<ReopenConfig> configObj
+
+        match unbox<ReopenState> stateObj with
+        | Stream(rest, st, head) ->
+            match SpillRun.readRow st.Src with
+            | Ok(Some next) -> OpStep.OpRow(head, Op.ofState configObj (box (Stream(rest, st, next))) reopenStep)
+            | Ok None ->
+                SpillRun.closeTracked config.Scope config.DeleteRun st
+                reopenStep configObj (box (OpenAfter(head, rest)))
+            | Error e ->
+                SpillRun.closeTracked config.Scope config.DeleteRun st
+                OpStep.OpError e
+        | OpenAfter(emit, rest) ->
+            match rest with
+            | [] -> OpStep.OpRow(emit, Op.Empty)
+            | path :: tail ->
+                match SpillRun.openTracked config.Scope path with
+                | Ok st ->
+                    match st.Head with
+                    | Some head -> OpStep.OpRow(emit, Op.ofState configObj (box (Stream(tail, st, head))) reopenStep)
+                    | None ->
+                        SpillRun.closeTracked config.Scope config.DeleteRun st
+                        reopenStep configObj (box (OpenAfter(emit, tail)))
+                | Error e -> OpStep.OpRow(emit, Op.error e)
+
+    /// 最初の非空runを開いて読み出しOpを作る。
+    [<TailCall>]
+    let rec private reopenFirst (config: ReopenConfig) (configObj: obj) =
+        function
+        | [] -> Op.Empty
+        | path :: rest ->
+            match SpillRun.openTracked config.Scope path with
+            | Ok st ->
+                match st.Head with
+                | Some head -> Op.ofState configObj (box (Stream(rest, st, head))) reopenStep
+                | None ->
+                    SpillRun.closeTracked config.Scope config.DeleteRun st
+                    reopenFirst config configObj rest
+            | Error e -> Op.error e
 
     /// 退避した行を先頭から読むOpを作る（`deleteRun` なら尽きたrunを消す）。
-    /// <remarks>
-    /// `reopenOpenNext` / `reopenStream` は `Op.compute` の継続の中で呼ぶので、
-    /// 1行ごとに1段だけ進み、スタックは積み上がらない。
-    /// </remarks>
+    /// 行ごとにクロージャを作らず、状態だけを差し替えて進む。
     let private reopenWith (deleteRun: bool) (scope: ScanScope option) =
         function
         | RowSpool.Memory rows -> ret (Op.ofArray rows)
-        | RowSpool.Disk(paths, _, _) -> ret (reopenOpenNext scope deleteRun paths)
+        | RowSpool.Disk(paths, _, _) ->
+            let config = { Scope = scope; DeleteRun = deleteRun }
+            let configObj = box config
+            ret (reopenFirst config configObj paths)
 
     /// 退避した行を先頭から読むOpを作る。
     /// `scope` を渡すと、途中で捨てられても開いたファイルを閉じられる。

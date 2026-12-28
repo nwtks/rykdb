@@ -187,9 +187,42 @@ module internal ExtSort =
                     err e
             | None -> ret None
 
+    /// マージOpの固定設定。
+    type private MergeConfig =
+        {
+            Budget: MemoryBudget
+            CompareRows: Row -> Row -> int
+        }
+
+    /// マージOpの状態（run配列は要素の先頭行だけを差し替える）。
+    type private MergeState =
+        {
+            Limit: int option
+            States: RunState array
+        }
+
+    /// マージ済みのrunから行を順に返すOpの1ステップ（`Op.ofState` 用）。
+    let rec private mergeRunsStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<MergeConfig> configObj
+        let state = unbox<MergeState> stateObj
+
+        match pull config.Budget config.CompareRows state.States with
+        | Ok(Some(row, rest)) ->
+            match state.Limit with
+            | Some 1 ->
+                closeAll config.Budget rest
+                OpStep.OpRow(row, Op.Empty)
+            | _ ->
+                let nextLimit = state.Limit |> Option.map (fun n -> n - 1)
+                let nextState = { Limit = nextLimit; States = rest }
+                OpStep.OpRow(row, Op.ofState configObj (box nextState) mergeRunsStep)
+        | Ok None -> OpStep.OpDone
+        | Error e -> OpStep.OpError e
+
     /// マージ済みのrunから行を順に返すOpを組み立てる。
     /// `limit` に達したら残りのrunを閉じ、一時ファイルを残さずに終了する。
-    let rec private mergeRuns
+    /// 行ごとにクロージャを作らず、状態だけを差し替えて進む。
+    let private mergeRuns
         (budget: MemoryBudget)
         (compareRows: Row -> Row -> int)
         (limit: int option)
@@ -200,18 +233,14 @@ module internal ExtSort =
             closeAll budget states
             Op.Empty
         | _ ->
-            Op.compute (fun () ->
-                match pull budget compareRows states with
-                | Ok(Some(row, rest)) ->
-                    match limit with
-                    | Some 1 ->
-                        closeAll budget rest
-                        OpStep.OpRow(row, Op.Empty)
-                    | _ ->
-                        let nextLimit = limit |> Option.map (fun n -> n - 1)
-                        OpStep.OpRow(row, mergeRuns budget compareRows nextLimit rest)
-                | Ok None -> OpStep.OpDone
-                | Error e -> OpStep.OpError e)
+            let config =
+                {
+                    Budget = budget
+                    CompareRows = compareRows
+                }
+
+            let state = { Limit = limit; States = states }
+            Op.ofState (box config) (box state) mergeRunsStep
 
     /// 受け皿をメモリ上で整列する（top-Nなら先頭だけを返す）。
     let private inMemory (compareRows: Row -> Row -> int) (limit: int option) (buf: Row list) =

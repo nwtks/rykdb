@@ -64,26 +64,39 @@ module internal PlanExec =
 
         times.[key] <- current + ticks
 
+    /// 時間計測の設定（呼び出し中は不変）。
+    type private TimeOutputConfig =
+        {
+            Times: System.Collections.Generic.Dictionary<obj, int64>
+            Key: obj
+        }
+
+    /// ノードの `Op.next` 1回分の時間を積む共有ステップ。
+    /// <remarks>
+    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
+    /// </remarks>
+    let rec private timeOutputStep (configObj: obj) (curObj: obj) =
+        let config = unbox<TimeOutputConfig> configObj
+        let cur = unbox<Op> curObj
+        let start = System.Diagnostics.Stopwatch.GetTimestamp()
+        let step = Op.next cur
+        bumpRowTime config.Times config.Key (System.Diagnostics.Stopwatch.GetTimestamp() - start)
+
+        match step with
+        | OpStep.OpRow(row, next) -> OpStep.OpRow(row, Op.ofState configObj (box next) timeOutputStep)
+        | OpStep.OpDone -> OpStep.OpDone
+        | OpStep.OpError e -> OpStep.OpError e
+
     /// ノードの `Op.next` 1回分の時間を積むOpで包む。
     /// 親の時間は子の時間を含む（包括時間）。
-    /// `OpStep.OpRow` の継続へ自分を積むのはOpの共通パターンで、末尾位置にはできない
-    /// （行を返した後、次を要求されたときに続きを進める）。
-    let rec private timeOutput (times: System.Collections.Generic.Dictionary<obj, int64>) (key: obj) (op: Op) =
-        Op.compute (fun () ->
-            let start = System.Diagnostics.Stopwatch.GetTimestamp()
-            let step = Op.next op
-            bumpRowTime times key (System.Diagnostics.Stopwatch.GetTimestamp() - start)
-
-            match step with
-            | OpStep.OpRow(row, next) -> OpStep.OpRow(row, timeOutput times key next)
-            | OpStep.OpDone -> OpStep.OpDone
-            | OpStep.OpError e -> OpStep.OpError e)
+    let private timeOutput (times: System.Collections.Generic.Dictionary<obj, int64>) (key: obj) (op: Op) =
+        let config = { Times = times; Key = key }
+        Op.ofState (box config) (box op) timeOutputStep
 
     /// EXPLAIN ANALYZE用に、ノードの出力行数と実測時間を数える。
     /// 計測しない設定（`RowCounts = None`）ではOpをそのまま返す。
     let private countOutput (ctx: ExecContext) (node: Logical) (op: Op) =
         match ctx.RowCounts with
-        | None -> op
         | Some counts ->
             let key = box node
 
@@ -97,6 +110,7 @@ module internal PlanExec =
             match ctx.RowTimes with
             | Some times -> timeOutput times key counted
             | None -> counted
+        | None -> op
 
     /// 集約ノードのGROUP BY式を拾う。
     let private groupByOf (tree: Logical) =
@@ -151,7 +165,6 @@ module internal PlanExec =
             false
         else
             match ScanPlanner.scanOrder (tableOfContext ctx) child with
-            | None -> false
             | Some order ->
                 let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
                 let names = groupBy |> List.map (columnNameOf childSchema)
@@ -160,6 +173,7 @@ module internal PlanExec =
                     false
                 else
                     leadingSetMatches (names |> List.choose id) order
+            | None -> false
 
     /// DISTINCTの射影列が走査順の先頭で揃うか。
     let private distinctOrderCovers (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) =
@@ -172,8 +186,8 @@ module internal PlanExec =
                 false
             else
                 match ScanPlanner.scanOrder (tableOfContext ctx) inner with
-                | None -> false
                 | Some order -> leadingSetMatches (names |> List.choose id) order
+                | None -> false
         | _ -> false
 
     /// 子（ラッパ越し）が集約ならGROUP BYと集約の一覧を返す。
@@ -187,13 +201,13 @@ module internal PlanExec =
     /// `RowAccess.indexAccessMasks` と同じ「索引列 + 主キー」の規則を使う。
     let private coveredColumns (ctx: ExecContext) (name: string) (indexName: string) =
         match ExecContext.schemaOf name ctx with
-        | Error _ -> Set.empty
         | Ok schema ->
             match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
-            | None -> Set.empty
             | Some idx ->
                 (idx.Columns |> List.choose (TableSchema.indexOf schema)) @ schema.PrimaryKey
                 |> Set.ofList
+            | None -> Set.empty
+        | Error _ -> Set.empty
 
     /// オフセットと件数をInt32の範囲へクランプして足す。
     let private addClamp (a: int) (b: int) =
@@ -459,8 +473,8 @@ module internal PlanExec =
             | Error e -> err e
         | HavingFrame(h, aggs, groupBy) ->
             match OpsAggregate.havingFilter groupBy aggs h with
-            | Error e -> err e
             | Ok p -> run ctx root memo rest (ApplyOp(Op.filter p op))
+            | Error e -> err e
         | DistinctFrame ordered ->
             if ordered then
                 run ctx root memo rest (ApplyOp(OpsDistinct.distinctOrdered op))
@@ -538,8 +552,8 @@ module internal PlanExec =
         | PutJoinPlan of Logical * Schema
 
     /// 子を1つだけ辿るノード（ラッパ・セミ/アンチ・マーク）の子を返す。
-    let private singleChildOf (baseCtx: ExecContext) (memo: OutputSchemaMemo) (inSchema: Schema) (node: Logical) =
-        match node with
+    let private singleChildOf (baseCtx: ExecContext) (memo: OutputSchemaMemo) (inSchema: Schema) =
+        function
         | Logical.Filter(_, child)
         | Logical.Sort(_, child)
         | Logical.Limit(_, _, child)

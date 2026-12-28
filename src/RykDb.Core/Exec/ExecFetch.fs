@@ -130,7 +130,7 @@ module internal ExecFetch =
             | FetchChunk(rows, keys, next, pendingError) ->
                 let rest =
                     match pendingError with
-                    | Some e -> Op.compute (fun () -> OpStep.OpError e)
+                    | Some e -> Op.error e
                     | None -> resume (Batch next)
 
                 match

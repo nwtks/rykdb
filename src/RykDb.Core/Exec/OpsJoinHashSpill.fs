@@ -323,9 +323,61 @@ module internal OpsJoinHashSpill =
     let private matchingRowsOf resolve on lrow rightRows =
         matchingRowsLoop 0 (ResizeArray<Row>()) resolve on lrow rightRows
 
+    /// 入れ子ループのフォールバックの固定設定。
+    type private NestedFallbackConfig =
+        {
+            IsLeft: bool
+            Resolve: Prepared
+            On: Expr
+            RightRows: Row array
+            RightWidth: int
+        }
+
+    /// 入れ子ループのフォールバックの状態。
+    type private NestedFallbackState =
+        /// 次の左行を読む。
+        | ReadLeft of Op
+        /// 左1行の一致行を順に返す（残りの左Opも持つ）。
+        | EmitMatches of ResizeArray<Row> * int * Op
+
+    /// 入れ子ループのフォールバックの1ステップ（`Op.ofState` 用）。
+    /// <remarks>
+    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
+    /// 左行の読み飛ばしと一致行の切り替えは末尾再帰で行う。
+    /// </remarks>
+    let rec private nestedFallbackStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<NestedFallbackConfig> configObj
+        let state = unbox<NestedFallbackState> stateObj
+
+        match state with
+        | ReadLeft cur ->
+            match Op.next cur with
+            | OpStep.OpDone -> OpStep.OpDone
+            | OpStep.OpError e -> OpStep.OpError e
+            | OpStep.OpRow(lrow, lnext) ->
+                match matchingRowsOf config.Resolve config.On lrow config.RightRows with
+                | Ok matches ->
+                    if matches.Count = 0 then
+                        if config.IsLeft then
+                            let padded = JoinKeyCodec.padWithNulls lrow config.RightWidth
+
+                            OpStep.OpRow(padded, Op.ofState configObj (box (ReadLeft lnext)) nestedFallbackStep)
+                        else
+                            nestedFallbackStep configObj (box (ReadLeft lnext))
+                    else
+                        nestedFallbackStep configObj (box (EmitMatches(matches, 0, lnext)))
+                | Error e -> OpStep.OpError e
+        | EmitMatches(matches, i, lnext) ->
+            let nextState =
+                if i + 1 >= matches.Count then
+                    ReadLeft lnext
+                else
+                    EmitMatches(matches, i + 1, lnext)
+
+            OpStep.OpRow(matches.[i], Op.ofState configObj (box nextState) nestedFallbackStep)
+
     /// 入れ子ループのフォールバックで左行を1つずつ進める。
-    /// 自己再帰は `Op.pull` の継続内（`OpStep.OpRow` の構築引数）なので末尾ではない。
-    let rec private nestedFallbackRows
+    let private nestedFallbackRows
         (run: HashJoinRun)
         (resolve: Prepared)
         (on: Expr)
@@ -333,24 +385,16 @@ module internal OpsJoinHashSpill =
         (rightWidth: int)
         (cur: Op)
         =
-        Op.pull
-            (fun lrow lnext ->
-                match matchingRowsOf resolve on lrow rightRows with
-                | Ok matches ->
-                    if matches.Count = 0 then
-                        if run.IsLeft then
-                            let padded = JoinKeyCodec.padWithNulls lrow rightWidth
-                            OpStep.OpRow(padded, nestedFallbackRows run resolve on rightRows rightWidth lnext)
-                        else
-                            Op.next (nestedFallbackRows run resolve on rightRows rightWidth lnext)
-                    else
-                        Op.next (
-                            Op.append
-                                (Op.ofResizeArray matches)
-                                (nestedFallbackRows run resolve on rightRows rightWidth lnext)
-                        )
-                | Error e -> OpStep.OpError e)
-            cur
+        let config =
+            {
+                IsLeft = run.IsLeft
+                Resolve = resolve
+                On = on
+                RightRows = rightRows
+                RightWidth = rightWidth
+            }
+
+        Op.ofState (box config) (box (ReadLeft cur)) nestedFallbackStep
 
     /// 深さ上限で入れ子ループへフォールバックする（式キー用。residualはON全体）。
     let private nestedFallbackOf (run: HashJoinRun) (lspool: RowSpool) (rspool: RowSpool) =

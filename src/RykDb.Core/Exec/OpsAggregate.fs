@@ -12,9 +12,9 @@ module internal OpsAggregate =
     /// 置換後に残った列参照はスロットのスキーマで解決できずNameErrorになる。
     let havingFilter (groupBy: Expr list) (aggs: (AggFunc * bool * bool * Expr) list) (predicate: Expr) =
         match AggExpr.prepareAggExprs groupBy aggs [ predicate ] with
-        | Error e -> err e
         | Ok(resolve, [ p ]) -> ret (fun row -> Eval.matchesWithV resolve row p)
         | Ok _ -> err (DbError.internalError "HAVINGの置換結果が不正です")
+        | Error e -> err e
 
     /// 既存バケットの増分バイト数。
     let private aggGrownBytesOf
@@ -43,8 +43,8 @@ module internal OpsAggregate =
         | [] -> DbOk keys
         | e :: tail ->
             match aggFillOne resolve row keys i e with
-            | DbErr er -> DbErr er
             | DbOk() -> aggFillKeys resolve row keys (i + 1) tail
+            | DbErr er -> DbErr er
 
     /// 入力行からGROUP BYキーを作る。
     let private aggKeyOfRow (resolve: Prepared) (groupBy: Expr list) (row: Row) =
@@ -132,11 +132,11 @@ module internal OpsAggregate =
         (r: SqlValue array)
         =
         match aggKeyOfRow resolve groupBy r with
-        | DbErr e -> err e
         | DbOk k ->
             match AggregateState.aggAddToBucket aggs resolve budget accs r with
-            | DbErr e -> err e
             | DbOk next -> ret struct (k, next, min first s)
+            | DbErr e -> err e
+        | DbErr e -> err e
 
     /// 退避行をパーティション状態へ畳み込む。
     let private aggAddFrame
@@ -216,11 +216,11 @@ module internal OpsAggregate =
         (start: Op)
         =
         match aggWriteExternal ctx writer startSeq start with
-        | Error e -> AggregateState.aggAbandon writer e
         | Ok _ ->
             match aggCloseWriter writer with
-            | Error e -> err e
             | Ok() -> ret ()
+            | Error e -> err e
+        | Error e -> AggregateState.aggAbandon writer e
 
     /// グループ表をパーティションへ退避し、マージ済みの遅延Opを返す。
     let private aggExternalize (ctx: AggregateState.AggContext) (startSeq: int64) (start: Op) =
@@ -257,14 +257,12 @@ module internal OpsAggregate =
         | OpStep.OpDone -> AggregateState.aggFinish ctx order
         | OpStep.OpRow(row, nxt) ->
             match aggKeyOfRow ctx.Resolve ctx.GroupBy row with
-            | DbErr e -> err e
             | DbOk k ->
                 let key = ctx.NormalizeKey k
 
                 match ctx.Buckets.TryGetValue key with
                 | true, bucket ->
                     match aggAddExistingOf ctx bucket row with
-                    | DbErr e -> err e
                     | DbOk next ->
                         ctx.Buckets.[key] <- next
                         let grown = aggGrownBytesOf ctx bucket next
@@ -273,6 +271,7 @@ module internal OpsAggregate =
                             aggExternalize ctx (seq + 1L) nxt
                         else
                             aggConsume ctx order (used + grown) (seq + 1L) nxt
+                    | DbErr e -> err e
                 | _ ->
                     let size = aggBucketBytes ctx.SeenBytes key (aggNewBucket ctx.Aggs)
 
@@ -282,10 +281,11 @@ module internal OpsAggregate =
                         let bucket = aggNewBucket ctx.Aggs
 
                         match aggAddExistingOf ctx bucket row with
-                        | DbErr e -> err e
                         | DbOk next ->
                             aggRegisterNewOf ctx key k next seq
                             aggConsume ctx (key :: order) (used + size) (seq + 1L) nxt
+                        | DbErr e -> err e
+            | DbErr e -> err e
 
     /// 準備済みの評価器を検査してから入力を畳み込む。
     let private aggRun (ctx: AggregateState.AggContext) (src: Op) =
@@ -331,17 +331,20 @@ module internal OpsAggregate =
     [<TailCall>]
     let rec private countStarLoop (cur: Op) (count: int64) =
         match Op.next cur with
-        | OpStep.OpDone -> ret count
-        | OpStep.OpError e -> err e
+        | OpStep.OpDone -> DbOk count
+        | OpStep.OpError e -> DbErr e
         | OpStep.OpRow(_, nxt) -> countStarLoop nxt (count + 1L)
+
+    /// GROUP BYなしのCOUNT(*)集約の1ステップ（`Op.ofState` 用）。
+    let private countStarStep (_: obj) (srcObj: obj) =
+        match countStarLoop (unbox<Op> srcObj) 0L with
+        | DbOk count -> OpStep.OpRow([| SqlValue.Int count |], Op.Empty)
+        | DbErr e -> OpStep.OpError e
 
     /// GROUP BYなしのCOUNT(*)だけをストリーミングで数える。
     /// 行ごとのグループ表・アキュムレータ更新を行わない。
     let private countStarStream (src: Op) =
-        Op.compute (fun () ->
-            match countStarLoop src 0L with
-            | Ok count -> OpStep.OpRow([| SqlValue.Int count |], Op.Empty)
-            | Error e -> OpStep.OpError e)
+        Op.ofState (box ()) (box src) countStarStep
 
     /// GROUP BY + 集約。
     /// groupByが空でも集約があれば1グループだけ出す
@@ -373,58 +376,93 @@ module internal OpsAggregate =
         |> Result.map (fun finalAccs ->
             Array.append outKey (finalAccs |> List.map AggregateState.aggFinishAcc |> List.toArray))
 
-    /// 入力がグループキー順に並んでいるときのストリーミング集約。
-    /// 隣接行の符号化キーが変わったら前のグループを確定して出す。
-    let rec private aggOrderedLoop
-        (ctx: AggregateState.AggContext)
+    /// 順序付き集約の固定設定。
+    type private AggOrderedConfig = { Context: AggregateState.AggContext }
+
+    /// 順序付き集約の状態。
+    type private AggOrderedState =
+        {
+            Previous: byte array option
+            OutKey: SqlValue array
+            Bucket: AggregateState.Acc list
+            Cur: Op
+        }
+
+    /// 順序付き集約の状態を作る。
+    let private aggOrderedStateOf
         (previous: byte array option)
         (outKey: SqlValue array)
         (bucket: AggregateState.Acc list)
         (cur: Op)
         =
-        Op.compute (fun () ->
-            match Op.next cur with
-            | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpDone ->
-                match previous with
-                | None ->
-                    if List.isEmpty ctx.GroupBy then
-                        OpStep.OpRow(AggregateState.aggEmptyResult ctx.Aggs, Op.Empty)
-                    else
-                        OpStep.OpDone
-                | Some _ ->
-                    match aggOrderedOutputOf ctx outKey bucket with
-                    | Error e -> OpStep.OpError e
-                    | Ok outRow -> OpStep.OpRow(outRow, Op.Empty)
-            | OpStep.OpRow(row, nxt) ->
-                match aggKeyOfRow ctx.Resolve ctx.GroupBy row with
-                | DbErr e -> OpStep.OpError e
-                | DbOk k ->
-                    let normalized = ctx.NormalizeKey k
+        {
+            Previous = previous
+            OutKey = outKey
+            Bucket = bucket
+            Cur = cur
+        }
 
-                    match KeyBuilder.ofValues normalized with
-                    | Error e -> OpStep.OpError e
-                    | Ok bytes ->
-                        match previous with
-                        | Some p when Bytes.compare p bytes = 0 ->
-                            match aggAddExistingOf ctx bucket row with
+    /// 入力がグループキー順に並んでいるときのストリーミング集約1ステップ。
+    /// 隣接行の符号化キーが変わったら前のグループを確定して出す。
+    /// <remarks>
+    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
+    /// 同じグループの行の読み飛ばしは末尾再帰で行う。
+    /// </remarks>
+    let rec private aggOrderedStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<AggOrderedConfig> configObj
+        let state = unbox<AggOrderedState> stateObj
+        let ctx = config.Context
+
+        match Op.next state.Cur with
+        | OpStep.OpError e -> OpStep.OpError e
+        | OpStep.OpDone ->
+            match state.Previous with
+            | Some _ ->
+                match aggOrderedOutputOf ctx state.OutKey state.Bucket with
+                | Ok outRow -> OpStep.OpRow(outRow, Op.Empty)
+                | Error e -> OpStep.OpError e
+            | None ->
+                if List.isEmpty ctx.GroupBy then
+                    OpStep.OpRow(AggregateState.aggEmptyResult ctx.Aggs, Op.Empty)
+                else
+                    OpStep.OpDone
+        | OpStep.OpRow(row, nxt) ->
+            match aggKeyOfRow ctx.Resolve ctx.GroupBy row with
+            | DbOk k ->
+                let normalized = ctx.NormalizeKey k
+
+                match KeyBuilder.ofValues normalized with
+                | Ok bytes ->
+                    match state.Previous with
+                    | Some p when Bytes.compare p bytes = 0 ->
+                        match aggAddExistingOf ctx state.Bucket row with
+                        | DbOk next ->
+                            aggOrderedStep configObj (box (aggOrderedStateOf (Some bytes) state.OutKey next nxt))
+                        | DbErr e -> OpStep.OpError e
+                    | Some _ ->
+                        match aggOrderedOutputOf ctx state.OutKey state.Bucket with
+                        | Ok outRow ->
+                            let nextBucket = aggNewBucket ctx.Aggs
+
+                            match aggAddExistingOf ctx nextBucket row with
+                            | DbOk next ->
+                                OpStep.OpRow(
+                                    outRow,
+                                    Op.ofState
+                                        configObj
+                                        (box (aggOrderedStateOf (Some bytes) k next nxt))
+                                        aggOrderedStep
+                                )
                             | DbErr e -> OpStep.OpError e
-                            | DbOk next -> Op.next (aggOrderedLoop ctx (Some bytes) outKey next nxt)
-                        | Some _ ->
-                            match aggOrderedOutputOf ctx outKey bucket with
-                            | Error e -> OpStep.OpError e
-                            | Ok outRow ->
-                                let nextBucket = aggNewBucket ctx.Aggs
+                        | Error e -> OpStep.OpError e
+                    | None ->
+                        let firstBucket = aggNewBucket ctx.Aggs
 
-                                match aggAddExistingOf ctx nextBucket row with
-                                | DbErr e -> OpStep.OpError e
-                                | DbOk next -> OpStep.OpRow(outRow, aggOrderedLoop ctx (Some bytes) k next nxt)
-                        | None ->
-                            let firstBucket = aggNewBucket ctx.Aggs
-
-                            match aggAddExistingOf ctx firstBucket row with
-                            | DbErr e -> OpStep.OpError e
-                            | DbOk next -> Op.next (aggOrderedLoop ctx (Some bytes) k next nxt))
+                        match aggAddExistingOf ctx firstBucket row with
+                        | DbOk next -> aggOrderedStep configObj (box (aggOrderedStateOf (Some bytes) k next nxt))
+                        | DbErr e -> OpStep.OpError e
+                | Error e -> OpStep.OpError e
+            | DbErr e -> OpStep.OpError e
 
     /// 入力がグループキー順に並んでいるときの集約（GROUP BYの索引順利用）。
     /// キー順が崩れているとグループが分かれるため、呼び出し側が順序を保証すること。
@@ -438,4 +476,7 @@ module internal OpsAggregate =
         let ctx = aggContextOf budget schema groupBy aggs
 
         EvalPrepare.checkPrepared ctx.Resolve
-        |> Result.map (fun () -> aggOrderedLoop ctx None [||] [] src)
+        |> Result.map (fun () ->
+            let config: AggOrderedConfig = { Context = ctx }
+            let state = aggOrderedStateOf None [||] [] src
+            Op.ofState (box config) (box state) aggOrderedStep)

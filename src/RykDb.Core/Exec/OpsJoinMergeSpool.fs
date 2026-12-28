@@ -49,6 +49,29 @@ module internal OpsJoinMergeSpool =
         | MergeAt(_, op) -> mergeSideFromOp op
         | MergeDone -> DbOk MergeDone
 
+    /// 左側を1行進める固定設定。
+    type private AdvanceMergeLeftConfig =
+        {
+            IsLeft: bool
+            Padded: Row -> Row
+            Loop: MergeSide -> MergeSide -> Op
+            LSide: MergeSide
+            RSide: MergeSide
+        }
+
+    /// 左側を1行進めるステップ（`Op.ofState` 用）。
+    let private advanceMergeLeftStep (configObj: obj) (lrowObj: obj) =
+        let config = unbox<AdvanceMergeLeftConfig> configObj
+        let lrow = unbox<Row> lrowObj
+
+        match pullMergeSide config.LSide with
+        | DbOk lnext ->
+            if config.IsLeft then
+                OpStep.OpRow(config.Padded lrow, config.Loop lnext config.RSide)
+            else
+                Op.next (config.Loop lnext config.RSide)
+        | DbErr e -> OpStep.OpError e
+
     /// 左側を1行進める（LEFT JOINなら現在行をNULL拡張して出す）。
     let advanceMergeLeft
         (isLeft: bool)
@@ -58,21 +81,37 @@ module internal OpsJoinMergeSpool =
         (rside: MergeSide)
         (lrow: Row)
         =
-        Op.compute (fun () ->
-            match pullMergeSide lside with
-            | DbOk lnext ->
-                if isLeft then
-                    OpStep.OpRow(padded lrow, loop lnext rside)
-                else
-                    Op.next (loop lnext rside)
-            | DbErr e -> OpStep.OpError e)
+        let config =
+            {
+                IsLeft = isLeft
+                Padded = padded
+                Loop = loop
+                LSide = lside
+                RSide = rside
+            }
+
+        Op.ofState (box config) (box lrow) advanceMergeLeftStep
+
+    /// 右側を1行進める固定設定。
+    type private AdvanceMergeRightConfig =
+        {
+            Loop: MergeSide -> MergeSide -> Op
+            LSide: MergeSide
+        }
+
+    /// 右側を1行進めるステップ（`Op.ofState` 用）。
+    let private advanceMergeRightStep (configObj: obj) (rsideObj: obj) =
+        let config = unbox<AdvanceMergeRightConfig> configObj
+        let rside = unbox<MergeSide> rsideObj
+
+        match pullMergeSide rside with
+        | DbOk rnext -> Op.next (config.Loop config.LSide rnext)
+        | DbErr e -> OpStep.OpError e
 
     /// 右側を1行進める。
     let private advanceMergeRight (loop: MergeSide -> MergeSide -> Op) (lside: MergeSide) (rside: MergeSide) =
-        Op.compute (fun () ->
-            match pullMergeSide rside with
-            | DbOk rnext -> Op.next (loop lside rnext)
-            | DbErr e -> OpStep.OpError e)
+        let config = { Loop = loop; LSide = lside }
+        Op.ofState (box config) (box rside) advanceMergeRightStep
 
     /// 先頭行の概算バイト数。
     let private firstRowBytesOf (first: Row) =
@@ -209,9 +248,6 @@ module internal OpsJoinMergeSpool =
                         >>= fun written -> finishSpilledGroupOf run keys sink path first written next
                 | None -> ret (RowSpool.Memory(List.toArray rows), next)
 
-    /// エラーをOpStepとして返す。
-    let errorOpOf (e: DbError) = Op.compute (fun () -> OpStep.OpError e)
-
     /// キーが等しい行のグループを両側から取り出して交叉結合へ渡す。
     let private emitMergeGroup
         (run: MergeJoinRun)
@@ -223,8 +259,8 @@ module internal OpsJoinMergeSpool =
         | Ok(lgroup, lnext) ->
             match takeMergeGroup run run.Context.RightKeys rside with
             | Ok(rgroup, rnext) -> emitGroup lgroup rgroup lnext rnext
-            | Error e -> errorOpOf e
-        | Error e -> errorOpOf e
+            | Error e -> Op.error e
+        | Error e -> Op.error e
 
     /// 両側に現在行があるときの1ステップ（NULLキー・大小・等値を振り分ける）。
     let stepMerge
@@ -246,7 +282,7 @@ module internal OpsJoinMergeSpool =
             | DbOk c when c < 0 -> advanceMergeLeft run.IsLeft padded loop lside rside lrow
             | DbOk c when c > 0 -> advanceMergeRight loop lside rside
             | DbOk _ -> emitMergeGroup run emitGroup lside rside
-            | DbErr e -> Op.compute (fun () -> OpStep.OpError e)
+            | DbErr e -> Op.error e
 
     /// まだ1行も取り出していなければ、先頭行を先読みする。
     let private ensureMergeSide (side: MergeSide) =
@@ -254,12 +290,21 @@ module internal OpsJoinMergeSpool =
         | MergeStart _ -> pullMergeSide side
         | _ -> DbOk side
 
+    /// 開始状態の側を1行先読みする固定設定。
+    type private AdvanceMergeSideConfig = { Next: MergeSide -> Op }
+
+    /// 開始状態の側を1行先読みして次へ進むステップ（`Op.ofState` 用）。
+    let private advanceMergeSideStep (configObj: obj) (sideObj: obj) =
+        let config = unbox<AdvanceMergeSideConfig> configObj
+        let side = unbox<MergeSide> sideObj
+
+        match ensureMergeSide side with
+        | DbOk advanced -> Op.next (config.Next advanced)
+        | DbErr e -> OpStep.OpError e
+
     /// 開始状態の側を1行先読みして次へ進む。
     let advanceMergeSide (next: MergeSide -> Op) (side: MergeSide) =
-        Op.compute (fun () ->
-            match ensureMergeSide side with
-            | DbOk advanced -> Op.next (next advanced)
-            | DbErr e -> OpStep.OpError e)
+        Op.ofState (box { Next = next }) (box side) advanceMergeSideStep
 
     /// マージ結合で残った入力を捨てるOp。
     let mergeDrainOp =

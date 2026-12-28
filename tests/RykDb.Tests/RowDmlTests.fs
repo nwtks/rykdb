@@ -185,6 +185,58 @@ let ``RowDml.scanByPrimaryKeyRange: 上限を超える行と範囲外の書き�
         Assert.Equal<int64 list>([ 2L; 3L; 4L ], ids))
 
 [<Fact>]
+let ``RowDml.scanByPrimaryKey: transactionの更新・削除・挿入をキー昇順でマージする`` () =
+    withStore "dml-primary-merge" (fun store ->
+        let mgr = TransactionManager.create ()
+        let _, txn0 = ok (TransactionManager.beginTxnChecked mgr)
+
+        let txn0 =
+            [ 2; 4; 6 ]
+            |> List.fold
+                (fun t i ->
+                    insertRow store usersWithEmailIndex t (rowOf i (sprintf "u%d@example.com" i) i)
+                    |> ok)
+                txn0
+
+        commitInto store 1UL txn0
+
+        let _, txn1 = ok (TransactionManager.beginTxnChecked mgr)
+
+        let txn1 =
+            updateRow store usersWithEmailIndex txn1 (rowOf 4 "u4@example.com" 4) (rowOf 4 "u4@example.com" 44)
+            |> ok
+
+        let txn1 = Transaction.remove usersWithEmailIndex.Storage (intKey 2) txn1
+        let txn1 = Transaction.remove usersWithEmailIndex.Storage (intKey 8) txn1
+
+        let txn1 =
+            [ 1; 3; 5; 7 ]
+            |> List.fold
+                (fun t i ->
+                    insertRow store usersWithEmailIndex t (rowOf i (sprintf "u%d@example.com" i) i)
+                    |> ok)
+                txn1
+
+        let scan limit =
+            RowPrimary.scanByPrimaryKeyWithTxnMask
+                store
+                usersWithEmailIndex
+                limit
+                (allTrue usersWithEmailIndex)
+                None
+                None
+                txn1
+            |> ok
+            |> Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue
+            |> ok
+            |> Array.toList
+            |> List.map (fun r -> asInt r.[0], asInt r.[2])
+
+        Assert.Equal<(int64 * int64) list>([ (1L, 1L); (3L, 3L); (4L, 44L); (5L, 5L); (6L, 6L); (7L, 7L) ], scan 0)
+
+        Assert.Equal<(int64 * int64) list>([ (1L, 1L); (3L, 3L); (4L, 44L); (5L, 5L) ], scan 4))
+
+[<Fact>]
 let ``RowDml.scanByIndexPrefix: 索引キーから索引列と主キーを復元する`` () =
     withStore "dml-index-row" (fun store ->
         let mgr = TransactionManager.create ()

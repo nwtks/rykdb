@@ -291,29 +291,53 @@ module internal OpsJoinHash =
             | Ok None -> OpsJoinHashSpill.mergeFallbackOf run lspool rspool
             | Error e -> err e
 
-    /// パーティションを1つずつ遅延処理する。
-    /// 先頭の1行を返す前に全パーティションのハッシュ表を作らない
-    /// （LIMITや早期終了で残りを構築しない）。
-    /// 再帰は `Op.compute` の継続内で1パーティションずつ進む（スタックは積まれない）。
-    let rec private hashJoinWorkOp
-        (run: OpsJoinHashSpill.HashJoinRun)
-        (splits: int)
-        (work: (int * uint64 * RowSpool * RowSpool) list)
-        =
-        Op.compute (fun () ->
+    /// パーティション処理の固定設定。
+    type private HashJoinWorkConfig = { Run: OpsJoinHashSpill.HashJoinRun }
+
+    /// パーティション処理の状態。
+    type private HashJoinWorkState =
+        /// 次に処理するパーティション対（分割回数付き）。
+        | Work of int * (int * uint64 * RowSpool * RowSpool) list
+        /// 1パーティションの結果Opを流し終えたら残りの作業へ進む。
+        | Emit of int * (int * uint64 * RowSpool * RowSpool) list * Op
+
+    /// パーティションを1つずつ遅延処理するステップ本体。
+    let rec private hashJoinWorkStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<HashJoinWorkConfig> configObj
+        let state = unbox<HashJoinWorkState> stateObj
+
+        match state with
+        | Emit(splits, rest, cur) ->
+            match Op.next cur with
+            | OpStep.OpDone -> hashJoinWorkStep configObj (box (Work(splits, rest)))
+            | OpStep.OpError e -> OpStep.OpError e
+            | OpStep.OpRow(row, nxt) ->
+                OpStep.OpRow(row, Op.ofState configObj (box (Emit(splits, rest, nxt))) hashJoinWorkStep)
+        | Work(splits, work) ->
             match work with
             | [] -> OpStep.OpDone
             | (depth, salt, lspool, rspool) :: rest ->
                 let canSplit = OpsJoinHashSpill.canSplitOf depth splits
 
-                match hashJoinStep run depth salt canSplit lspool rspool with
-                | Ok(OpsJoinHashSpill.HashJoinEmit op) -> Op.next (Op.append op (hashJoinWorkOp run splits rest))
-                | Ok(OpsJoinHashSpill.HashJoinSplit next) -> Op.next (hashJoinWorkOp run (splits + 1) (next @ rest))
-                | Ok(OpsJoinHashSpill.HashJoinMergeFallback op) ->
-                    Op.next (Op.append op (hashJoinWorkOp run splits rest))
+                match hashJoinStep config.Run depth salt canSplit lspool rspool with
+                | Ok(OpsJoinHashSpill.HashJoinEmit op)
+                | Ok(OpsJoinHashSpill.HashJoinMergeFallback op)
                 | Ok(OpsJoinHashSpill.HashJoinNestedFallback op) ->
-                    Op.next (Op.append op (hashJoinWorkOp run splits rest))
-                | Error e -> OpStep.OpError e)
+                    hashJoinWorkStep configObj (box (Emit(splits, rest, op)))
+                | Ok(OpsJoinHashSpill.HashJoinSplit children) ->
+                    hashJoinWorkStep configObj (box (Work(splits + 1, children @ rest)))
+                | Error e -> OpStep.OpError e
+
+    /// パーティションを1つずつ遅延処理するOpを作る。
+    /// 先頭の1行を返す前に全パーティションのハッシュ表を作らない
+    /// （LIMITや早期終了で残りを構築しない）。
+    let private hashJoinWorkOp
+        (run: OpsJoinHashSpill.HashJoinRun)
+        (splits: int)
+        (work: (int * uint64 * RowSpool * RowSpool) list)
+        =
+        let config = { Run = run }
+        Op.ofState (box config) (box (Work(splits, work))) hashJoinWorkStep
 
     /// 退避spoolをすべて忘れて削除する。
     /// 初期パーティション対を作る。
@@ -323,17 +347,28 @@ module internal OpsJoinHash =
         |> Array.filter (fun (_, _, l, r) -> SpillSpool.spoolCount l > 0 && (isLeft || SpillSpool.spoolCount r > 0))
         |> Array.toList
 
+    /// 終端時に後始末を呼ぶOpの固定設定。
+    type private ExhaustedConfig = { Cleanup: unit -> unit }
+
+    /// 終端時に後始末を呼ぶOpの1ステップ（`Op.ofState` 用）。
+    let rec private onExhaustedStep (configObj: obj) (curObj: obj) =
+        let config = unbox<ExhaustedConfig> configObj
+        let cur = unbox<Op> curObj
+
+        match Op.next cur with
+        | OpStep.OpDone ->
+            config.Cleanup()
+            OpStep.OpDone
+        | OpStep.OpError e ->
+            config.Cleanup()
+            OpStep.OpError e
+        | OpStep.OpRow(row, nxt) -> OpStep.OpRow(row, Op.ofState configObj (box nxt) onExhaustedStep)
+
     /// 結合結果が尽きたら `cleanup` を呼ぶ（退避したファイルを確実に消す）。
-    let rec private onExhausted (cleanup: unit -> unit) (cur: Op) =
-        Op.compute (fun () ->
-            match Op.next cur with
-            | OpStep.OpDone ->
-                cleanup ()
-                OpStep.OpDone
-            | OpStep.OpError e ->
-                cleanup ()
-                OpStep.OpError e
-            | OpStep.OpRow(row, nxt) -> OpStep.OpRow(row, onExhausted cleanup nxt))
+    /// 行ごとにクロージャを作らず、状態だけを差し替えて進む。
+    let private onExhausted (cleanup: unit -> unit) (cur: Op) =
+        let config = { Cleanup = cleanup }
+        Op.ofState (box config) (box cur) onExhaustedStep
 
     /// 実行中に作った退避spoolを台帳から外して削除する後始末を作る。
     let private cleanupSpoolsOf (run: OpsJoinHashSpill.HashJoinRun) =

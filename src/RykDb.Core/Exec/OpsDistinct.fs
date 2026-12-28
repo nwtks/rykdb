@@ -13,8 +13,8 @@ module internal OpsDistinct =
     /// DISTINCTの符号化キー。
     let private distinctEncode (row: Row) =
         match KeyBuilder.ofValues (Array.map SqlValueCompare.keyNormalize row) with
-        | Error e -> DbErr e
         | Ok key -> DbOk key
+        | Error e -> DbErr e
 
     /// 退避済みキーのマーカー行を作る。
     let private distinctMarkerRowOf (k: byte array) =
@@ -54,8 +54,8 @@ module internal OpsDistinct =
     /// 退避ライターを閉じる（失敗時は破棄）。
     let private distinctCloseWriter (writer: PartitionWriter) =
         match writer.Close() with
-        | Error e -> distinctAbandon writer e
         | Ok() -> ret ()
+        | Error e -> distinctAbandon writer e
 
     /// DISTINCTの退避行から本体の行を取り出す。
     let private distinctRowOfFrame (f: Row) = Array.sub f 1 (f.Length - 1)
@@ -64,8 +64,8 @@ module internal OpsDistinct =
     let private distinctKeyOfFrame (f: Row) =
         match f.[0] with
         | SqlValue.Blob b -> ret b
-        | SqlValue.Int _ -> distinctEncode (distinctRowOfFrame f) |> DbResult.toResult
-        | _ -> err (DbError.internalError "DISTINCTの退避行が不正です")
+        | SqlValue.Int _ -> distinctRowOfFrame f |> distinctEncode |> DbResult.toResult
+        | _ -> DbError.internalError "DISTINCTの退避行が不正です" |> err
 
     /// DISTINCTのパーティション状態の初期値。
     let private distinctSeed () =
@@ -87,7 +87,7 @@ module internal OpsDistinct =
         match f.[0] with
         | SqlValue.Blob _ -> distinctAddMarker ()
         | SqlValue.Int s -> distinctAddFrame struct (best, bestRow) s (distinctRowOfFrame f)
-        | _ -> err (DbError.internalError "DISTINCTの退避行が不正です")
+        | _ -> DbError.internalError "DISTINCTの退避行が不正です" |> err
 
     /// DISTINCTのパーティション状態のバイト数。
     let private distinctStateBytes struct (_, r: Row) =
@@ -138,11 +138,11 @@ module internal OpsDistinct =
         SpillPartition.openPartitions budget.Directory stamp 0 SpillPartition.Partitions
         >>= fun writer ->
             match distinctWriteExternal writer seen seq row key rest with
-            | Error e -> distinctAbandon writer e
             | Ok _ ->
                 match distinctCloseWriter writer with
-                | Error e -> err e
                 | Ok() -> distinctGroupExternal budget stamp writer >>= distinctSortFrames budget
+                | Error e -> err e
+            | Error e -> distinctAbandon writer e
 
     /// 行の概算バイト数。
     let private distinctRowSizeOf (row: Row) =
@@ -163,34 +163,50 @@ module internal OpsDistinct =
         seen.Add key |> ignore
         used + size, seq + 1L
 
-    /// DISTINCTのストリーミング本体（使用バイト数と連番を明示する）。
-    let rec private distinctProbe
-        (budget: MemoryBudget)
-        (seen: System.Collections.Generic.HashSet<byte array>)
-        (used: int64)
-        (seq: int64)
-        (cur: Op)
-        =
-        Op.compute (fun () ->
-            match Op.next cur with
-            | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpDone -> OpStep.OpDone
-            | OpStep.OpRow(row, nxt) ->
-                match distinctEncode row with
-                | DbErr e -> OpStep.OpError e
-                | DbOk key ->
-                    if seen.Contains key then
-                        Op.next (distinctProbe budget seen used seq nxt)
-                    else
-                        let size = distinctRowSizeOf row
+    /// DISTINCTのプローブ設定（呼び出し中は不変）。
+    type private DistinctProbeConfig =
+        {
+            Budget: MemoryBudget
+            Seen: System.Collections.Generic.HashSet<byte array>
+        }
 
-                        if distinctExceeded budget used size then
-                            match distinctExternalize budget seen seq row key nxt with
-                            | Error e -> OpStep.OpError e
-                            | Ok op -> Op.next op
-                        else
-                            let used', seq' = distinctAdvance seen key used seq size
-                            OpStep.OpRow(row, distinctProbe budget seen used' seq' nxt))
+    /// DISTINCTのプローブ状態。
+    type private DistinctProbeState = { Used: int64; Seq: int64; Cur: Op }
+
+    /// DISTINCTのプローブ1ステップ（`Op.ofState` 用）。
+    /// <remarks>
+    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
+    /// 重複行の読み飛ばしは末尾再帰で行う。
+    /// </remarks>
+    let rec private distinctProbeStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<DistinctProbeConfig> configObj
+        let state = unbox<DistinctProbeState> stateObj
+        let budget = config.Budget
+        let seen = config.Seen
+
+        match Op.next state.Cur with
+        | OpStep.OpError e -> OpStep.OpError e
+        | OpStep.OpDone -> OpStep.OpDone
+        | OpStep.OpRow(row, nxt) ->
+            match distinctEncode row with
+            | DbOk key ->
+                if seen.Contains key then
+                    distinctProbeStep configObj (box { state with Cur = nxt })
+                else
+                    let size = distinctRowSizeOf row
+
+                    if distinctExceeded budget state.Used size then
+                        match distinctExternalize budget seen state.Seq row key nxt with
+                        | Ok op -> Op.next op
+                        | Error e -> OpStep.OpError e
+                    else
+                        let used', seq' = distinctAdvance seen key state.Used state.Seq size
+
+                        OpStep.OpRow(
+                            row,
+                            Op.ofState configObj (box { Used = used'; Seq = seq'; Cur = nxt }) distinctProbeStep
+                        )
+            | DbErr e -> OpStep.OpError e
 
     /// 呼び出しごとの新規キー集合を作る。
     let private distinctNewSeen () =
@@ -204,26 +220,42 @@ module internal OpsDistinct =
     /// キーごとに最小連番の行だけを残して連番順に並べ直す（出現順を保つ）。
     /// 既に出した行はマーカー（`Blob` キー + `Int64.MinValue`）で伝える。
     /// `seen` は呼び出しごとに作る（クエリ間で共有すると後続クエリの行まで重複扱いになる）。
-    /// `probe` は `Op.compute` の継続内の再帰で1行ごとに1段だけ進む。
+    /// 状態は `Op.ofState` の共有ステップで1行ずつ進む。
     /// </remarks>
     let distinct (budget: MemoryBudget) (src: Op) =
-        distinctProbe budget (distinctNewSeen ()) 0L 0L src
+        let config =
+            {
+                Budget = budget
+                Seen = distinctNewSeen ()
+            }
 
-    /// 入力が全列昇順に並んでいるときの重複除去。
-    /// 隣接行の符号化キーを比べるだけでよいので、HashSetと退避を使わない。
-    /// キー順が崩れていると重複が残るため、呼び出し側が順序を保証すること。
-    let rec private distinctOrderedLoop (previous: byte array option) (cur: Op) =
-        Op.compute (fun () ->
-            match Op.next cur with
-            | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpDone -> OpStep.OpDone
-            | OpStep.OpRow(row, nxt) ->
-                match distinctEncode row with
-                | DbErr e -> OpStep.OpError e
-                | DbOk key ->
-                    match previous with
-                    | Some p when Bytes.compare p key = 0 -> Op.next (distinctOrderedLoop (Some key) nxt)
-                    | _ -> OpStep.OpRow(row, distinctOrderedLoop (Some key) nxt))
+        Op.ofState (box config) (box { Used = 0L; Seq = 0L; Cur = src }) distinctProbeStep
+
+    /// 順序付き入力の状態。
+    type private DistinctOrderedState =
+        { Previous: byte array option; Cur: Op }
+
+    /// 順序付き入力の1ステップ（`Op.ofState` 用）。
+    /// <remarks>
+    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
+    /// 重複行の読み飛ばしは末尾再帰で行う。
+    /// </remarks>
+    let rec private distinctOrderedStep (_: obj) (stateObj: obj) =
+        let state = unbox<DistinctOrderedState> stateObj
+
+        match Op.next state.Cur with
+        | OpStep.OpError e -> OpStep.OpError e
+        | OpStep.OpDone -> OpStep.OpDone
+        | OpStep.OpRow(row, nxt) ->
+            match distinctEncode row with
+            | DbOk key ->
+                let nextState = { Previous = Some key; Cur = nxt }
+
+                match state.Previous with
+                | Some p when Bytes.compare p key = 0 -> distinctOrderedStep (box ()) (box nextState)
+                | _ -> OpStep.OpRow(row, Op.ofState (box ()) (box nextState) distinctOrderedStep)
+            | DbErr e -> OpStep.OpError e
 
     /// 順序付き入力の重複除去。
-    let distinctOrdered = distinctOrderedLoop None
+    let distinctOrdered (src: Op) =
+        Op.ofState (box ()) (box { Previous = None; Cur = src }) distinctOrderedStep

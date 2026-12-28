@@ -184,19 +184,41 @@ module internal OpsJoinSemiAnti =
             | DbOk false -> anyMatchGo resolve on lrow rightRows (i + 1)
             | DbErr e -> DbErr e
 
+    /// メモリ版セミ/アンチ結合の固定設定。
+    type private SemiJoinConfig =
+        {
+            Context: SemiJoinContext
+            Resolve: Prepared
+            RightRows: Row array
+        }
+
+    /// メモリ版セミ/アンチ結合の1ステップ（`Op.ofState` 用）。
+    let rec private semiJoinStep (configObj: obj) (curObj: obj) =
+        let config = unbox<SemiJoinConfig> configObj
+        let cur = unbox<Op> curObj
+
+        match Op.next cur with
+        | OpStep.OpDone -> OpStep.OpDone
+        | OpStep.OpError e -> OpStep.OpError e
+        | OpStep.OpRow(lrow, lnext) ->
+            match anyMatchGo config.Resolve config.Context.On lrow config.RightRows 0 with
+            | DbOk matched ->
+                if OpsJoinSemiTypes.keepOf config.Context.IsAnti matched then
+                    OpStep.OpRow(lrow, Op.ofState configObj (box lnext) semiJoinStep)
+                else
+                    semiJoinStep configObj (box lnext)
+            | DbErr e -> OpStep.OpError e
+
     /// セミ/アンチ結合の本体（右はメモリ上の配列）。
-    /// 自己再帰は `OpStep.OpRow` の構築引数なので末尾ではない（1行ずつ遅延される）。
-    let rec private semiJoinRows (ctx: SemiJoinContext) (resolve: Prepared) (rightRows: Row array) (cur: Op) =
-        Op.pull
-            (fun lrow lnext ->
-                match anyMatchGo resolve ctx.On lrow rightRows 0 with
-                | DbOk matched ->
-                    if OpsJoinSemiTypes.keepOf ctx.IsAnti matched then
-                        OpStep.OpRow(lrow, semiJoinRows ctx resolve rightRows lnext)
-                    else
-                        Op.next (semiJoinRows ctx resolve rightRows lnext)
-                | DbErr e -> OpStep.OpError e)
-            cur
+    let private semiJoinRows (ctx: SemiJoinContext) (resolve: Prepared) (rightRows: Row array) (cur: Op) =
+        let config =
+            {
+                Context = ctx
+                Resolve = resolve
+                RightRows = rightRows
+            }
+
+        Op.ofState (box config) (box cur) semiJoinStep
 
     /// セミ/アンチ結合（入れ子ループ）。
     /// NULL-aware NOT INのアンチ結合は等値キーでハッシュ化する。
@@ -218,54 +240,67 @@ module internal OpsJoinSemiAnti =
                     | None -> ret (semiJoinRows ctx (semiResolveOf ctx) rightRows ctx.Left)
                 | spool -> ret (semiBlockOp ctx spool (semiResolveOf ctx))
 
-    /// キー一致の候補を1つずつ残差で確かめる。
-    /// 自己再帰は `Op.next` の引数なので末尾ではない（候補はバケット内だけ）。
-    let rec private semiHashProbe
-        (ctx: SemiHashContext)
-        (table: HashTable)
-        (resolve: Prepared)
-        (lrow: Row)
-        (lnext: Op)
-        (bucket: ResizeArray<Row>)
-        (i: int)
-        =
-        Op.compute (fun () ->
-            if i >= bucket.Count then
-                semiHashResult ctx table resolve false lrow lnext
-            else
-                match JoinKeyCodec.residualMatches resolve lrow bucket.[i] ctx.Residual with
-                | DbOk true -> semiHashResult ctx table resolve true lrow lnext
-                | DbOk false -> Op.next (semiHashProbe ctx table resolve lrow lnext bucket (i + 1))
-                | DbErr e -> OpStep.OpError e)
+    /// ハッシュ版セミ/アンチ結合の固定設定。
+    type private SemiHashConfig =
+        {
+            Context: SemiHashContext
+            Table: HashTable
+            Resolve: Prepared
+        }
 
-    /// 一致の有無から左行を残すかを決める。
-    and private semiHashResult
-        (ctx: SemiHashContext)
-        (table: HashTable)
-        (resolve: Prepared)
-        (matched: bool)
-        (lrow: Row)
-        (lnext: Op)
-        =
-        if OpsJoinSemiTypes.keepOf ctx.IsAnti matched then
-            OpStep.OpRow(lrow, semiHashRows ctx table resolve lnext)
-        else
-            Op.next (semiHashRows ctx table resolve lnext)
+    /// ハッシュ版セミ/アンチ結合の状態。
+    type private SemiHashState =
+        /// 左の次の行を読む。
+        | ReadLeft of Op
+        /// 候補バケットを残差で確かめる。
+        | ProbeBucket of Row * Op * ResizeArray<Row> * int
+        /// 一致の有無から左行を残すか決める。
+        | DecideHash of Row * Op * bool
+
+    /// ハッシュ版セミ/アンチ結合のステップ本体（`Op.ofState` 用）。
+    let rec private semiHashStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<SemiHashConfig> configObj
+        let state = unbox<SemiHashState> stateObj
+
+        match state with
+        | ReadLeft cur ->
+            match Op.next cur with
+            | OpStep.OpDone -> OpStep.OpDone
+            | OpStep.OpError e -> OpStep.OpError e
+            | OpStep.OpRow(lrow, lnext) ->
+                if JoinKeyCodec.hasNullKey lrow config.Context.LeftKeys then
+                    semiHashStep configObj (box (DecideHash(lrow, lnext, false)))
+                else
+                    match JoinKeyCodec.encodeNormalizedKey lrow config.Context.LeftKeys with
+                    | Ok key ->
+                        match config.Table.TryGetValue key with
+                        | true, bucket -> semiHashStep configObj (box (ProbeBucket(lrow, lnext, bucket, 0)))
+                        | _ -> semiHashStep configObj (box (DecideHash(lrow, lnext, false)))
+                    | Error e -> OpStep.OpError e
+        | ProbeBucket(lrow, lnext, bucket, i) ->
+            if i >= bucket.Count then
+                semiHashStep configObj (box (DecideHash(lrow, lnext, false)))
+            else
+                match JoinKeyCodec.residualMatches config.Resolve lrow bucket.[i] config.Context.Residual with
+                | DbOk true -> semiHashStep configObj (box (DecideHash(lrow, lnext, true)))
+                | DbOk false -> semiHashStep configObj (box (ProbeBucket(lrow, lnext, bucket, i + 1)))
+                | DbErr e -> OpStep.OpError e
+        | DecideHash(lrow, lnext, matched) ->
+            if OpsJoinSemiTypes.keepOf config.Context.IsAnti matched then
+                OpStep.OpRow(lrow, Op.ofState configObj (box (ReadLeft lnext)) semiHashStep)
+            else
+                semiHashStep configObj (box (ReadLeft lnext))
 
     /// セミ/アンチ結合のハッシュprobe（左行を1つずつ進める）。
-    and private semiHashRows (ctx: SemiHashContext) (table: HashTable) (resolve: Prepared) (cur: Op) =
-        Op.pull
-            (fun lrow lnext ->
-                if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
-                    semiHashResult ctx table resolve false lrow lnext
-                else
-                    match JoinKeyCodec.encodeNormalizedKey lrow ctx.LeftKeys with
-                    | Ok key ->
-                        match table.TryGetValue key with
-                        | true, bucket -> Op.next (semiHashProbe ctx table resolve lrow lnext bucket 0)
-                        | _ -> semiHashResult ctx table resolve false lrow lnext
-                    | Error e -> OpStep.OpError e)
-            cur
+    let private semiHashRows (ctx: SemiHashContext) (table: HashTable) (resolve: Prepared) (cur: Op) =
+        let config =
+            {
+                Context = ctx
+                Table = table
+                Resolve = resolve
+            }
+
+        Op.ofState (box config) (box (ReadLeft cur)) semiHashStep
 
     /// ハッシュ版の残差評価器を準備する。
     let private semiHashResolveOf (ctx: SemiHashContext) =
@@ -303,42 +338,58 @@ module internal OpsJoinSemiAnti =
                 | RowSpool.Memory rightRows -> semiHashMemoryOf ctx rightRows
                 | spool -> semiHashSpilledOf ctx spool
 
-    /// 一致が見つかった時点で打ち切るIndex Nested Loopのセミ/アンチ結合。
-    let rec private semiIndexedProbe (ctx: SemiIndexedContext) (resolve: Prepared) (lrow: Row) (lnext: Op) (rows: Op) =
-        Op.compute (fun () ->
+    /// 索引版セミ/アンチ結合の固定設定。
+    type private SemiIndexedConfig =
+        {
+            Context: SemiIndexedContext
+            Resolve: Prepared
+        }
+
+    /// 索引版セミ/アンチ結合の状態。
+    type private SemiIndexedState =
+        /// 左の次の行を読む。
+        | ReadIndexed of Op
+        /// 索引で引いた候補を残差で確かめる。
+        | ProbeIndexed of Row * Op * Op
+        /// 一致の有無から左行を残すか決める。
+        | DecideIndexed of Row * Op * bool
+
+    /// 一致が見つかった時点で打ち切るIndex Nested Loopのセミ/アンチ結合のステップ本体（`Op.ofState` 用）。
+    let rec private semiIndexedStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<SemiIndexedConfig> configObj
+        let state = unbox<SemiIndexedState> stateObj
+
+        match state with
+        | ReadIndexed cur ->
+            match Op.next cur with
+            | OpStep.OpDone -> OpStep.OpDone
+            | OpStep.OpError e -> OpStep.OpError e
+            | OpStep.OpRow(lrow, lnext) ->
+                if JoinKeyCodec.hasNullKey lrow config.Context.LeftKeys then
+                    semiIndexedStep configObj (box (DecideIndexed(lrow, lnext, false)))
+                else
+                    match config.Context.LookupRows(JoinKeyCodec.keyOf lrow config.Context.LeftKeys) with
+                    | Ok rows -> semiIndexedStep configObj (box (ProbeIndexed(lrow, lnext, rows)))
+                    | Error e -> OpStep.OpError e
+        | ProbeIndexed(lrow, lnext, rows) ->
             match Op.next rows with
             | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpDone -> semiIndexedResult ctx resolve false lrow lnext
+            | OpStep.OpDone -> semiIndexedStep configObj (box (DecideIndexed(lrow, lnext, false)))
             | OpStep.OpRow(rrow, rest) ->
-                match JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual with
-                | DbOk true -> semiIndexedResult ctx resolve true lrow lnext
-                | DbOk false -> Op.next (semiIndexedProbe ctx resolve lrow lnext rest)
-                | DbErr e -> OpStep.OpError e)
-
-    /// 一致の有無から左行を残すかを決める。
-    and private semiIndexedResult
-        (ctx: SemiIndexedContext)
-        (resolve: Prepared)
-        (matched: bool)
-        (lrow: Row)
-        (lnext: Op)
-        =
-        if OpsJoinSemiTypes.keepOf ctx.IsAnti matched then
-            OpStep.OpRow(lrow, semiIndexedLoop ctx resolve lnext)
-        else
-            Op.next (semiIndexedLoop ctx resolve lnext)
+                match JoinKeyCodec.residualMatches config.Resolve lrow rrow config.Context.Residual with
+                | DbOk true -> semiIndexedStep configObj (box (DecideIndexed(lrow, lnext, true)))
+                | DbOk false -> semiIndexedStep configObj (box (ProbeIndexed(lrow, lnext, rest)))
+                | DbErr e -> OpStep.OpError e
+        | DecideIndexed(lrow, lnext, matched) ->
+            if OpsJoinSemiTypes.keepOf config.Context.IsAnti matched then
+                OpStep.OpRow(lrow, Op.ofState configObj (box (ReadIndexed lnext)) semiIndexedStep)
+            else
+                semiIndexedStep configObj (box (ReadIndexed lnext))
 
     /// 左行を1つずつ進める。
-    and private semiIndexedLoop (ctx: SemiIndexedContext) (resolve: Prepared) (cur: Op) =
-        Op.pull
-            (fun lrow lnext ->
-                if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
-                    semiIndexedResult ctx resolve false lrow lnext
-                else
-                    match ctx.LookupRows(JoinKeyCodec.keyOf lrow ctx.LeftKeys) with
-                    | Ok rows -> Op.next (semiIndexedProbe ctx resolve lrow lnext rows)
-                    | Error e -> OpStep.OpError e)
-            cur
+    let private semiIndexedLoop (ctx: SemiIndexedContext) (resolve: Prepared) (cur: Op) =
+        let config = { Context = ctx; Resolve = resolve }
+        Op.ofState (box config) (box (ReadIndexed cur)) semiIndexedStep
 
     /// 索引版の残差評価器を準備する。
     let private semiIndexedResolveOf (ctx: SemiIndexedContext) =

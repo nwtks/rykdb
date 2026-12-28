@@ -234,8 +234,9 @@ module internal AggExpr =
         (offsets: Map<string, int>)
         (displayOffsets: Map<string, int>)
         (wholeOffsets: Map<string, int>)
+        (e: Expr)
         =
-        aggRewriteLeaf offsets displayOffsets wholeOffsets |> Expr.rewrite
+        Expr.rewrite (aggRewriteLeaf offsets displayOffsets wholeOffsets) e
 
     /// スロット参照だけを列に持つスキーマ（列位置 = スロット番号）。
     /// 置換後に残った列参照はここで解決できず、構築時の `checkPrepared` がNameErrorにする。

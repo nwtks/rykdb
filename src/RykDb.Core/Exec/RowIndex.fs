@@ -20,160 +20,141 @@ module internal RowIndex =
         let arr = List.toArray slots
         arr, arr.Length
 
-    /// 索引スロットだけを残り出力する。
-    [<TailCall>]
-    let rec private indexScanEmitSlots
-        (rowOf: byte array -> Result<Row, DbError>)
-        (slotArr: (byte array * Row option) array)
-        (slotCount: int)
-        (i: int)
-        =
-        if i >= slotCount then
-            Op.Empty
-        else
-            Op.compute (fun () -> indexScanAdvanceSlots rowOf slotArr slotCount i)
+    /// 索引スキャンの固定設定（走査中は不変）。
+    type private IndexScanConfig =
+        {
+            RowOf: byte array -> Result<Row, DbError>
+            InRange: byte array -> bool
+            SlotArr: (byte array * Row option) array
+            SlotCount: int
+        }
 
-    /// 索引スロットの1ステップを進める。
-    and private indexScanAdvanceSlots
-        (rowOf: byte array -> Result<Row, DbError>)
-        (slotArr: (byte array * Row option) array)
-        (slotCount: int)
-        (j: int)
-        =
-        if j >= slotCount then
+    /// 索引スキャンのマージ状態。
+    type private IndexScanState =
+        {
+            SlotIndex: int
+            Scan: SstScan
+            StoreHead: SstEntry voption
+        }
+
+    /// 残りスロットだけを出力する状態。
+    type private IndexSlotState = { SlotIndex: int }
+
+    /// 残りスロットを出力する1ステップ（storeは尽きている）。
+    [<TailCall>]
+    let rec private indexSlotLoop (configObj: obj) (config: IndexScanConfig) (slotIndex: int) =
+        if slotIndex >= config.SlotCount then
             OpStep.OpDone
         else
-            let key, value = slotArr.[j]
+            let sk, sv = config.SlotArr.[slotIndex]
 
-            match value with
+            match sv with
             | Some _ ->
-                match rowOf key with
-                | Ok row -> OpStep.OpRow(row, indexScanEmitSlots rowOf slotArr slotCount (j + 1))
+                match config.RowOf sk with
+                | Ok row -> OpStep.OpRow(row, Op.ofState configObj (box { SlotIndex = slotIndex + 1 }) indexSlotStep)
                 | Error e -> OpStep.OpError e
-            | None -> indexScanAdvanceSlots rowOf slotArr slotCount (j + 1)
+            | None -> indexSlotLoop configObj config (slotIndex + 1)
 
-    /// 読み戻すエントリと残りの走査。
-    type private ReplayIndexState = { Entry: SstEntry; Rest: SstScan }
+    /// 残りスロット出力の1ステップ（`Op.ofState` 用）。
+    and private indexSlotStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<IndexScanConfig> configObj
+        let state = unbox<IndexSlotState> stateObj
+        indexSlotLoop configObj config state.SlotIndex
 
-    /// 読み戻したエントリを返す。
-    let private replayIndexEntryStep (stateObj: obj) =
-        let state = unbox<ReplayIndexState> stateObj
-        SstStepEntry(state.Entry, state.Rest)
-
-    /// 読み戻しの残りの走査を閉じる。
-    let private replayIndexEntryClose (stateObj: obj) =
-        let state = unbox<ReplayIndexState> stateObj
-        SstScan.dispose state.Rest
-
-    /// スロットが先にあるとき、読んだ行を戻して再読めるようにする。
-    let private replayIndexEntry (e: SstEntry) (rest: SstScan) =
-        SstScan.ofObjState (box { Entry = e; Rest = rest }) replayIndexEntryStep replayIndexEntryClose
-
-    /// 索引スキャンを1行ずつ引く。
+    /// storeの走査とスロットをキー順にマージして1ステップ進める。
+    /// 先読みしたstoreエントリは `storeHead` に保持し、スロットが先にあるときも走査を読み戻さない。
     [<TailCall>]
-    let rec private indexScanPull
-        (rowOf: byte array -> Result<Row, DbError>)
-        (inRange: byte array -> bool)
-        (slotArr: (byte array * Row option) array)
-        (slotCount: int)
+    let rec private indexMergeLoop
+        (configObj: obj)
+        (config: IndexScanConfig)
+        (slotIndex: int)
         (scan: SstScan)
-        (i: int)
+        (storeHead: SstEntry voption)
         =
-        Op.compute (fun () -> indexScanAdvanceScan rowOf inRange slotArr slotCount scan i)
+        match storeHead with
+        | ValueSome e ->
+            if slotIndex >= config.SlotCount then
+                if (SstEntry.value e).IsNone then
+                    indexMergeLoop configObj config slotIndex scan ValueNone
+                else
+                    let nextState =
+                        {
+                            SlotIndex = slotIndex
+                            Scan = scan
+                            StoreHead = ValueNone
+                        }
 
-    /// 索引スキャンの1ステップを進め、スロットとマージする。
-    and [<TailCall>] private indexScanAdvanceScan
-        (rowOf: byte array -> Result<Row, DbError>)
-        (inRange: byte array -> bool)
-        (slotArr: (byte array * Row option) array)
-        (slotCount: int)
-        (scan: SstScan)
-        (i: int)
-        =
-        if i >= slotCount then
-            indexScanDrainStep rowOf inRange slotArr slotCount scan i
-        else
+                    emitIndexRow configObj config nextState (SstEntry.key e)
+            else
+                let sk, sv = config.SlotArr.[slotIndex]
+
+                match Bytes.compare (SstEntry.key e) sk with
+                | c when c < 0 ->
+                    if (SstEntry.value e).IsNone then
+                        indexMergeLoop configObj config slotIndex scan ValueNone
+                    else
+                        let nextState =
+                            {
+                                SlotIndex = slotIndex
+                                Scan = scan
+                                StoreHead = ValueNone
+                            }
+
+                        emitIndexRow configObj config nextState (SstEntry.key e)
+                | 0 ->
+                    let nextSlotIndex = slotIndex + 1
+
+                    if sv.IsNone then
+                        indexMergeLoop configObj config nextSlotIndex scan ValueNone
+                    else
+                        let nextState =
+                            {
+                                SlotIndex = nextSlotIndex
+                                Scan = scan
+                                StoreHead = ValueNone
+                            }
+
+                        emitIndexRow configObj config nextState sk
+                | _ ->
+                    let nextSlotIndex = slotIndex + 1
+
+                    if sv.IsNone then
+                        indexMergeLoop configObj config nextSlotIndex scan storeHead
+                    else
+                        let nextState =
+                            {
+                                SlotIndex = nextSlotIndex
+                                Scan = scan
+                                StoreHead = storeHead
+                            }
+
+                        emitIndexRow configObj config nextState sk
+        | ValueNone ->
             match SstScan.nextStep scan with
             | SstStepEntry(e, rest) ->
-                if not (inRange (SstEntry.key e)) then
-                    SstScan.dispose rest
-                    Op.next (indexScanEmitSlots rowOf slotArr slotCount i)
+                if config.InRange(SstEntry.key e) then
+                    indexMergeLoop configObj config slotIndex rest (ValueSome e)
                 else
-                    indexScanMergeEntryStep rowOf inRange slotArr slotCount e rest i
-            | SstStepDone -> Op.next (indexScanEmitSlots rowOf slotArr slotCount i)
+                    SstScan.dispose rest
+                    indexSlotLoop configObj config slotIndex
+            | SstStepDone -> indexSlotLoop configObj config slotIndex
             | SstStepError e ->
                 SstScan.dispose scan
                 OpStep.OpError e
 
-    /// スロットが尽きたあとの索引スキャンの1ステップ。
-    and private indexScanDrainStep
-        (rowOf: byte array -> Result<Row, DbError>)
-        (inRange: byte array -> bool)
-        (slotArr: (byte array * Row option) array)
-        (slotCount: int)
-        (scan: SstScan)
-        (i: int)
-        =
-        match SstScan.nextStep scan with
-        | SstStepEntry(e, rest) ->
-            if not (inRange (SstEntry.key e)) then
-                SstScan.dispose rest
-                OpStep.OpDone
-            elif (SstEntry.value e).IsNone then
-                indexScanAdvanceScan rowOf inRange slotArr slotCount rest i
-            else
-                decodedIndexStep rowOf inRange slotArr slotCount rest (SstEntry.key e) i
-        | SstStepDone -> OpStep.OpDone
-        | SstStepError e ->
-            SstScan.dispose scan
-            OpStep.OpError e
-
-    /// ストア側エントリとスロットを突き合わせる1ステップ。
-    and private indexScanMergeEntryStep
-        (rowOf: byte array -> Result<Row, DbError>)
-        (inRange: byte array -> bool)
-        (slotArr: (byte array * Row option) array)
-        (slotCount: int)
-        (e: SstEntry)
-        (rest: SstScan)
-        (i: int)
-        =
-        let sk, sv = slotArr.[i]
-
-        match Bytes.compare (SstEntry.key e) sk with
-        | c when c < 0 ->
-            if (SstEntry.value e).IsNone then
-                indexScanAdvanceScan rowOf inRange slotArr slotCount rest i
-            else
-                decodedIndexStep rowOf inRange slotArr slotCount rest (SstEntry.key e) i
-        | 0 ->
-            if sv.IsNone then
-                indexScanAdvanceScan rowOf inRange slotArr slotCount rest (i + 1)
-            else
-                decodedIndexStep rowOf inRange slotArr slotCount rest sk (i + 1)
-        | _ ->
-            let replay = replayIndexEntry e rest
-
-            if sv.IsNone then
-                indexScanAdvanceScan rowOf inRange slotArr slotCount replay (i + 1)
-            else
-                decodedIndexStep rowOf inRange slotArr slotCount replay sk (i + 1)
-
-    /// キーから行を復号してOpStepを作る（失敗時は走査を閉じる）。
-    and private decodedIndexStep
-        (rowOf: byte array -> Result<Row, DbError>)
-        (inRange: byte array -> bool)
-        (slotArr: (byte array * Row option) array)
-        (slotCount: int)
-        (scan: SstScan)
-        (key: byte array)
-        (i: int)
-        =
-        match rowOf key with
-        | Ok row -> OpStep.OpRow(row, indexScanPull rowOf inRange slotArr slotCount scan i)
+    /// 索引キーから行を復号して1行返す（失敗時は走査を閉じる）。
+    and private emitIndexRow (configObj: obj) (config: IndexScanConfig) (nextState: IndexScanState) (key: byte array) =
+        match config.RowOf key with
+        | Ok row -> OpStep.OpRow(row, Op.ofState configObj (box nextState) indexMergeStep)
         | Error e ->
-            SstScan.dispose scan
+            SstScan.dispose nextState.Scan
             OpStep.OpError e
+
+    /// 索引スキャンの1ステップ（`Op.ofState` 用）。
+    and private indexMergeStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<IndexScanConfig> configObj
+        let state = unbox<IndexScanState> stateObj
+        indexMergeLoop configObj config state.SlotIndex state.Scan state.StoreHead
 
     /// 索引スキャン。
     /// storeの走査とtransactionのスロットをキーでマージする。
@@ -189,7 +170,23 @@ module internal RowIndex =
         (scan: SstScan)
         =
         let slotArr, slotCount = slotArrayWithCountOf slots
-        indexScanPull rowOf inRange slotArr slotCount scan 0
+
+        let config =
+            {
+                RowOf = rowOf
+                InRange = inRange
+                SlotArr = slotArr
+                SlotCount = slotCount
+            }
+
+        let state =
+            {
+                SlotIndex = 0
+                Scan = scan
+                StoreHead = ValueNone
+            }
+
+        Op.ofState (box config) (box state) indexMergeStep
 
     /// 索引キーから値を復号する（余分なバイトはCorruptionError）。
     let private decodeIndexKeyOf (mask: Mask) (count: int) (key: byte array) =

@@ -125,15 +125,53 @@ let expectErrorV message (r: DbResult<'T>) =
 
 /// テスト専用: 同じOp値を2回 `Op.next` すると失敗させる包み。
 /// `Op` のone-shot不変条件（元の値を再利用せず、返された継続だけを使う）を機械的に検査する。
+type private OneShotConfig = { Label: string; Used: bool ref }
+
+let private oneShotStep (configObj: obj) (curObj: obj) =
+    let config = unbox<OneShotConfig> configObj
+
+    if config.Used.Value then
+        failwithf "Op を 2 回消費しました: %s" config.Label
+
+    config.Used.Value <- true
+    Op.next (unbox<Op> curObj)
+
 let oneShot (label: string) (op: Op) =
-    let used = ref false
+    let config = { Label = label; Used = ref false }
+    Op.ofState (box config) (box op) oneShotStep
 
-    Op.compute (fun () ->
-        if used.Value then
-            failwithf "Op を 2 回消費しました: %s" label
+/// 0..count-1 を `rowAt` で生成するテスト用Op（尽きたら `onDone` を呼ぶ）。
+type private IndexedRowsConfig =
+    {
+        Count: int
+        RowAt: int -> Row
+        OnDone: unit -> unit
+    }
 
-        used.Value <- true
-        Op.next op)
+let rec private indexedRowsStep (configObj: obj) (indexObj: obj) =
+    let config = unbox<IndexedRowsConfig> configObj
+    let i = unbox<int> indexObj
+
+    if i >= config.Count then
+        config.OnDone()
+        OpStep.OpDone
+    else
+        OpStep.OpRow(config.RowAt i, Op.ofState configObj (box (i + 1)) indexedRowsStep)
+
+/// `count` 行を `rowAt 0..count-1` で生成するテスト用Op。
+let opOfIndexedRows (count: int) (rowAt: int -> Row) (onDone: unit -> unit) =
+    let config =
+        {
+            Count = count
+            RowAt = rowAt
+            OnDone = onDone
+        }
+
+    Op.ofState (box config) (box 0) indexedRowsStep
+
+/// 配列を順に返し、尽きたら `onDone` を呼ぶテスト用Op。
+let opOfRowsOnDone (rows: Row array) (onDone: unit -> unit) =
+    opOfIndexedRows rows.Length (fun i -> rows.[i]) onDone
 
 /// 一意な一時ディレクトリを作る。
 let newDir (tag: string) =

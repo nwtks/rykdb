@@ -126,7 +126,7 @@ module internal OpsJoinMerge =
                     }
 
                 Op.ofState (box config) (box (RightRows rrows)) mergeJoinRightOuterStep
-            | Error e -> OpsJoinMergeSpool.errorOpOf e
+            | Error e -> Op.error e
         | _, RowSpool.Memory rightRows ->
             match SpillSpool.reopenKeep run.Context.Budget.Scope lspool with
             | Ok lrows ->
@@ -141,7 +141,7 @@ module internal OpsJoinMerge =
                     }
 
                 Op.ofState (box config) (box (LeftRows lrows)) mergeJoinLeftOuterStep
-            | Error e -> OpsJoinMergeSpool.errorOpOf e
+            | Error e -> Op.error e
         | RowSpool.Disk _, RowSpool.Disk _ ->
             match SpillSpool.loadSpoolLimited run.Context.Budget.Work rspool with
             | Ok(Some rightRows) ->
@@ -158,7 +158,7 @@ module internal OpsJoinMerge =
                         }
 
                     Op.ofState (box config) (box (LeftRows lrows)) mergeJoinLeftOuterStep
-                | Error e -> OpsJoinMergeSpool.errorOpOf e
+                | Error e -> Op.error e
             | Ok None ->
                 match SpillSpool.reopenKeep run.Context.Budget.Scope lspool with
                 | Ok lrows ->
@@ -173,8 +173,8 @@ module internal OpsJoinMerge =
                         }
 
                     Op.ofState (box config) (box (BlockLoadLeft(lrows, []))) mergeJoinBlockedStep
-                | Error e -> OpsJoinMergeSpool.errorOpOf e
-            | Error e -> OpsJoinMergeSpool.errorOpOf e
+                | Error e -> Op.error e
+            | Error e -> Op.error e
 
     /// 右を外側に1回流し、メモリ上の左行を内側で突き合わせるステップ本体。
     /// `LEFT` では一致しなかった左行を最後にNULL拡張する。

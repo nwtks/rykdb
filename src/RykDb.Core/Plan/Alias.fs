@@ -76,8 +76,8 @@ module internal Alias =
     /// 入力のスキーマに同名の列があれば列を優先する（曖昧を避ける）。
     /// 差し替えた式の中の名前も差し替え対象になる（別名の連鎖を解決する）。
     /// （`Expr.rewrite` はplugChildrenの失敗を返すのでResultになる）
-    let substitute (schema: Schema) (aliases: Map<string, Expr>) =
-        Expr.rewrite (substituteRewriteLeaf schema (dropCyclic aliases))
+    let substitute (schema: Schema) (aliases: Map<string, Expr>) (e: Expr) =
+        Expr.rewrite (substituteRewriteLeaf schema (dropCyclic aliases)) e
 
     /// 集計を含む別名は差し替えない表（GROUP BY用）。
     /// 集計をグループキーにすると意味が壊れるため。

@@ -192,14 +192,11 @@ let ``SpillSpool.spool: 入力Opのエラーを伝播し書き出し済みrunを
     withDir "spill-source-error" (fun dir ->
         let item i = [| SqlValue.Int(int64 i) |]
 
-        let rec source i =
-            if i <= 2 then
-                Op.compute (fun () -> OpStep.OpRow(item i, source (i + 1)))
-            else
-                Op.compute (fun () -> OpStep.OpError(DbError.io (System.IO.IOException "source failed")))
+        let source =
+            Op.emit (item 1) (Op.emit (item 2) (Op.error (DbError.io (System.IO.IOException "source failed"))))
 
         // Work=1で1行目を書き出した後にOpErrorになる。
-        expectErrorKind ErrorKind.IoError "入力OpのエラーがIoErrorになりません" (SpillSpool.spool (tightBudget dir 1L) (source 1))
+        expectErrorKind ErrorKind.IoError "入力OpのエラーがIoErrorになりません" (SpillSpool.spool (tightBudget dir 1L) source)
 
         assertNoLeftovers dir)
 

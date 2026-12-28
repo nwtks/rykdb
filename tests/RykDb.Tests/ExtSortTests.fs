@@ -74,13 +74,13 @@ let ``ExtSort.sortRowsWithLimit: 50000行を小さなバジェットで溢らし
         // ingestが末尾再帰でなければスタックを積み上がる（数百runで枯渇する）。
         let n = 50_000
 
-        let rec make (i: int) : Op =
-            if i >= n then
-                Op.Empty
-            else
-                Op.compute (fun () ->
+        let rowsOp =
+            opOfIndexedRows
+                n
+                (fun i ->
                     let v = int64 ((i * 7919 + 13) % n)
-                    OpStep.OpRow(row [ SqlValue.Int v; SqlValue.Int(int64 i) ], make (i + 1)))
+                    row [ SqlValue.Int v; SqlValue.Int(int64 i) ])
+                ignore
 
         let cmp (a: Row) (b: Row) =
             match compareValues a.[0] b.[0] with
@@ -90,9 +90,7 @@ let ``ExtSort.sortRowsWithLimit: 50000行を小さなバジェットで溢らし
         // バジェット256バイト → 数百個のrunが生まれる。
         // runはMaxFanIn（32）を超えるので、中間runへのmulti-pass mergeも通る。
         let sorted =
-            ok (
-                ExtSort.sortRowsWithLimit (sortBudget dir 256L) Map.empty (fun _ _ -> DbOk Map.empty) cmp None (make 0)
-            )
+            ok (ExtSort.sortRowsWithLimit (sortBudget dir 256L) Map.empty (fun _ _ -> DbOk Map.empty) cmp None rowsOp)
 
         let rows = ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue sorted)
         Assert.Equal<int>(n, rows.Length)
@@ -311,8 +309,7 @@ let ``ExtSort.sortRowsWithLimit: 負のlimitは空を返し入力と検証のエ
         assertNoLeftovers dir)
 
     // 入力Opのエラー。
-    let failing =
-        Op.compute (fun () -> OpStep.OpError(DbError.io (System.IO.IOException "source failed")))
+    let failing = Op.error (DbError.io (System.IO.IOException "source failed"))
 
     expectErrorKind
         ErrorKind.IoError

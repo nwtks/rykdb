@@ -21,18 +21,16 @@ module internal Op =
     val ofRow: Row -> Op
     /// 1行と「その次」を返す。
     val emit: Row -> Op -> Op
-    /// 「次に1行を返す関数」から演算子を作る。
-    val compute: (unit -> OpStep) -> Op
     /// 状態と共有ステップ関数から演算子を作る。
     val ofState: obj -> obj -> (obj -> obj -> OpStep) -> Op
+    /// 取得時に必ずエラーを返す演算子。
+    val error: DbError -> Op
     /// 配列を順に返す演算子。
     val ofArray: Row array -> Op
     /// ResizeArrayをコピーせず順に返す演算子。
     val ofResizeArray: ResizeArray<Row> -> Op
     /// 1行取り出す。
     val next: Op -> OpStep
-    /// ソースの次の1行を引き出して継続に渡す。
-    val pull: (Row -> Op -> OpStep) -> Op -> Op
     /// 行を1つ変換する。
     val map: (Row -> DbResult<Row>) -> Op -> Op
     /// 述語で弾く。

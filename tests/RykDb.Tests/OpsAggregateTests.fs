@@ -122,13 +122,13 @@ let ``集約: INTEGERとDECIMALが等しいグループは1つにまとめ、先
 [<Fact>]
 let ``集約: 入力行を抱えずにグループごとに集める`` () =
     // 10万行を3グループに振り、行を全部保持しない実装でも結果が同じであること。
-    let rec make (i: int) : Op =
-        if i >= 100_000 then
-            Op.Empty
-        else
-            Op.compute (fun () ->
+    let rowsOp =
+        opOfIndexedRows
+            100_000
+            (fun i ->
                 let grp = int64 (i % 3)
-                OpStep.OpRow(row [ SqlValue.Int grp; SqlValue.Int(int64 i) ], make (i + 1)))
+                row [ SqlValue.Int grp; SqlValue.Int(int64 i) ])
+            ignore
 
     let aggs = [ (AggFunc.Count, true, false, Expr.Literal Literal.Null) ]
 
@@ -137,7 +137,7 @@ let ``集約: 入力行を抱えずにグループごとに集める`` () =
             Op.toArrayLimited
                 System.Int64.MaxValue
                 System.Int64.MaxValue
-                (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs (make 0)))
+                (ok (UnlimitedOps.aggregate schema2 [ col "a" ] aggs rowsOp))
         )
 
     Assert.Equal<int>(3, rows.Length)

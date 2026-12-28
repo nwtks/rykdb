@@ -135,11 +135,13 @@ module internal PlanScope =
             substituteOuterLoop r scopes scopes
 
     /// 外側の列参照を値に置き換える。
-    let private substituteOuter (inner: Schema) (scopes: OuterScope list) =
-        Expr.rewrite (function
+    let private substituteOuter (inner: Schema) (scopes: OuterScope list) (e: Expr) =
+        Expr.rewrite
+            (function
             | Expr.Column c as x -> defaultArg (substituteOuterRef inner scopes c) x
             | Expr.Name n as x -> defaultArg (substituteOuterRef inner scopes { Qualifier = None; Name = n }) x
             | x -> x)
+            e
 
     /// 集合演算の枝を置換するときの作業フレーム。
     /// 枝は必ずコア（`SetOperations` を持たない）だが、

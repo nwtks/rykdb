@@ -31,17 +31,10 @@ type internal Op =
     /// nextは評価されるので長い連鎖を組むには向かない
     /// （遅延が必要なときはcomputeを使う）。
     | Step of Row * Op
-    /// 「次に1行を返す関数」。
-    /// 引数はunitなので遅延評価される。
-    /// ソース側が「まだ計算していない」長い系列を表すときは必ずこれを使う。
-    | Compute of (unit -> OpStep)
     /// 状態と共有ステップ関数を持つ遅延演算。
     /// 行ごとにクロージャを作らず、状態だけを差し替える。
     /// 2つの状態を直接持つことで、組の確保を避ける。
     | State of obj * obj * (obj -> obj -> OpStep)
-    /// ソースの次の1行を継続へ渡す遅延演算。
-    /// `compute` で包むと行ごとにクロージャを確保するため、専用のケースを持つ。
-    | Pull of cont: (Row -> Op -> OpStep) * src: Op
     /// ソースのOpと整数カウンタを持つ遅延演算（take / skip）。
     /// 行ごとにクロージャも箱も作らず、状態だけを差し替える。
     | StateOp of cur: Op * count: int * step: (Op -> int -> OpStep)
@@ -69,13 +62,14 @@ module internal Op =
     /// `nxt` には `next` が返した継続をそのまま渡す（one-shot）。
     let emit (row: Row) (nxt: Op) = Op.Step(row, nxt)
 
-    /// 「次に1行を返す関数」から演算子を作る。
-    /// 関数は1回だけ呼ばれる想定（one-shot）。
-    /// 返す値は `OpStep`（成功値は構造体なので `Ok` を確保しない）。
-    let compute (f: unit -> OpStep) = Op.Compute f
-
     /// 状態と共有ステップ関数から演算子を作る。
     let ofState (state: obj) (extra: obj) (step: obj -> obj -> OpStep) = Op.State(state, extra, step)
+
+    /// エラーだけを返すステップ本体。
+    let private errorStep (errorObj: obj) (_: obj) = OpStep.OpError(unbox<DbError> errorObj)
+
+    /// 取得時に必ずエラーを返す演算子。
+    let error (e: DbError) = ofState (box e) (box ()) errorStep
 
     /// 配列を順に返す演算子。
     let ofArray (rows: Row array) =
@@ -116,11 +110,6 @@ module internal Op =
         match op with
         | Op.Done -> applyFrames frames OpStep.OpDone
         | Op.Step(row, nxt) -> applyFrames frames (OpStep.OpRow(row, nxt))
-        | Op.Compute f ->
-            match frames with
-            | [] -> f ()
-            | _ -> applyFrames frames (f ())
-        | Op.Pull(cont, src) -> drive (PullFrame cont :: frames) src
         | Op.State(state, extra, step) ->
             match frames with
             | [] -> step state extra
@@ -153,11 +142,6 @@ module internal Op =
     /// `Pull` / `Cancellable` の継続はヒープ上のフレームへ退避し、
     /// `drive` / `applyFrames` はともに末尾再帰でスタックを積まない。
     let next (op: Op) = drive [] op
-
-    /// ソースの次の1行を引き出して継続に渡す。
-    /// 継続は「行と残りのOp」を受け取り、返した `OpStep` をそのまま返す。
-    /// 返した「その行の次」のOpが演算子の残りになる。
-    let pull (cont: Row -> Op -> OpStep) (src: Op) = Op.Pull(cont, src)
 
     /// 行を1つ変換するステップ本体。
     let rec private mapStep (fObj: obj) (curObj: obj) =

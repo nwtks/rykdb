@@ -94,18 +94,26 @@ module internal OpsJoinMark =
             | DbOk OpsJoinMarkBlock.MarkUnknown -> markScanRow probe lrow (i + 1) matched true
             | DbErr e -> DbErr e
 
+    /// マーク結合の本体の1ステップ（右はメモリ上の配列、`Op.ofState` 用）。
+    let rec private markJoinStep (probeObj: obj) (curObj: obj) =
+        let probe = unbox<MarkProbe> probeObj
+        let cur = unbox<Op> curObj
+
+        match Op.next cur with
+        | OpStep.OpDone -> OpStep.OpDone
+        | OpStep.OpError e -> OpStep.OpError e
+        | OpStep.OpRow(lrow, lnext) ->
+            match markScanRow probe lrow 0 false false with
+            | DbOk(matched, hasUnknown) ->
+                OpStep.OpRow(
+                    Array.append lrow [| OpsJoinMarkBlock.markValue matched hasUnknown |],
+                    Op.ofState probeObj (box lnext) markJoinStep
+                )
+            | DbErr e -> OpStep.OpError e
+
     /// マーク結合の本体（右はメモリ上の配列）。
-    let rec private markJoinRows (probe: MarkProbe) (cur: Op) =
-        Op.pull
-            (fun lrow lnext ->
-                match markScanRow probe lrow 0 false false with
-                | DbOk(matched, hasUnknown) ->
-                    OpStep.OpRow(
-                        Array.append lrow [| OpsJoinMarkBlock.markValue matched hasUnknown |],
-                        markJoinRows probe lnext
-                    )
-                | DbErr e -> OpStep.OpError e)
-            cur
+    let private markJoinRows (probe: MarkProbe) (cur: Op) =
+        Op.ofState (box probe) (box cur) markJoinStep
 
     /// マーク結合で使う3つの評価器をまとめて準備する。
     let private markResolves (ctx: MarkNestedContext) =
@@ -209,51 +217,85 @@ module internal OpsJoinMark =
 
     type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>
 
-    /// ハッシュ版の本体。
-    let rec private markHashRows (ctx: MarkHashContext) (table: HashTable) (resolve: Prepared) (cur: Op) =
-        Op.pull
-            (fun lrow lnext ->
-                if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
-                    OpStep.OpRow(OpsJoinMarkBlock.markFalseRowOf lrow, markHashRows ctx table resolve lnext)
-                else
-                    match JoinKeyCodec.encodeNormalizedKey lrow ctx.LeftKeys with
-                    | Ok key ->
-                        match table.TryGetValue key with
-                        | true, bucket -> Op.next (markHashProbe ctx table resolve lrow lnext bucket 0 false false)
-                        | _ -> OpStep.OpRow(OpsJoinMarkBlock.markFalseRowOf lrow, markHashRows ctx table resolve lnext)
-                    | Error e -> OpStep.OpError e)
-            cur
+    /// ハッシュ版の走査設定。
+    type private MarkHashConfig =
+        {
+            Context: MarkHashContext
+            Table: HashTable
+            Resolve: Prepared
+        }
 
-    /// ハッシュ表から候補を引き、残差（WHEREの残り）で一致を確かめる。
-    and private markHashProbe
-        (ctx: MarkHashContext)
-        (table: HashTable)
-        (resolve: Prepared)
-        (lrow: Row)
-        (lnext: Op)
-        (bucket: ResizeArray<Row>)
-        (i: int)
-        (matched: bool)
-        (hasUnknown: bool)
-        =
-        Op.compute (fun () ->
+    /// ハッシュ版の走査状態。
+    type private MarkHashState =
+        /// 左の次の行を読む。
+        | Scan of Op
+        /// 候補バケットを走査してマーカーを決める。
+        | Probe of Row * Op * ResizeArray<Row> * int * bool * bool
+
+    /// ハッシュ版の走査ステップ本体（`Op.ofState` 用）。
+    let rec private markHashStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<MarkHashConfig> configObj
+        let state = unbox<MarkHashState> stateObj
+
+        match state with
+        | Scan cur ->
+            match Op.next cur with
+            | OpStep.OpDone -> OpStep.OpDone
+            | OpStep.OpError e -> OpStep.OpError e
+            | OpStep.OpRow(lrow, lnext) ->
+                if JoinKeyCodec.hasNullKey lrow config.Context.LeftKeys then
+                    OpStep.OpRow(
+                        OpsJoinMarkBlock.markFalseRowOf lrow,
+                        Op.ofState configObj (box (Scan lnext)) markHashStep
+                    )
+                else
+                    match JoinKeyCodec.encodeNormalizedKey lrow config.Context.LeftKeys with
+                    | Ok key ->
+                        match config.Table.TryGetValue key with
+                        | true, bucket -> markHashStep configObj (box (Probe(lrow, lnext, bucket, 0, false, false)))
+                        | _ ->
+                            OpStep.OpRow(
+                                OpsJoinMarkBlock.markFalseRowOf lrow,
+                                Op.ofState configObj (box (Scan lnext)) markHashStep
+                            )
+                    | Error e -> OpStep.OpError e
+        | Probe(lrow, lnext, bucket, i, matched, hasUnknown) ->
             if matched || i >= bucket.Count then
                 OpStep.OpRow(
                     Array.append lrow [| OpsJoinMarkBlock.markValue matched hasUnknown |],
-                    markHashRows ctx table resolve lnext
+                    Op.ofState configObj (box (Scan lnext)) markHashStep
                 )
             else
                 let rrow = bucket.[i]
 
-                match JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual with
+                match JoinKeyCodec.residualMatches config.Resolve lrow rrow config.Context.Residual with
                 | DbOk true ->
-                    match classifyHashCandidate resolve ctx.KeyOn ctx.NullKey lrow rrow hasUnknown with
+                    match
+                        classifyHashCandidate
+                            config.Resolve
+                            config.Context.KeyOn
+                            config.Context.NullKey
+                            lrow
+                            rrow
+                            hasUnknown
+                    with
                     | Ok hit ->
                         let nextMatched, nextUnknown = markHashNextOf matched hasUnknown hit
-                        Op.next (markHashProbe ctx table resolve lrow lnext bucket (i + 1) nextMatched nextUnknown)
+                        markHashStep configObj (box (Probe(lrow, lnext, bucket, i + 1, nextMatched, nextUnknown)))
                     | Error e -> OpStep.OpError e
-                | DbOk false -> Op.next (markHashProbe ctx table resolve lrow lnext bucket (i + 1) matched hasUnknown)
-                | DbErr e -> OpStep.OpError e)
+                | DbOk false -> markHashStep configObj (box (Probe(lrow, lnext, bucket, i + 1, matched, hasUnknown)))
+                | DbErr e -> OpStep.OpError e
+
+    /// ハッシュ版の本体。
+    let private markHashRows (ctx: MarkHashContext) (table: HashTable) (resolve: Prepared) (cur: Op) =
+        let config =
+            {
+                Context = ctx
+                Table = table
+                Resolve = resolve
+            }
+
+        Op.ofState (box config) (box (Scan cur)) markHashStep
 
     /// ハッシュ版の残差評価器を準備する。
     let private markHashResolveOf (ctx: MarkHashContext) =
@@ -349,10 +391,37 @@ module internal OpsJoinMark =
                     | DbErr e -> err e
                 | DbErr e -> err e
 
+    /// キーで引くマーク結合の走査設定。
+    type private MarkKeyedConfig =
+        {
+            Context: MarkKeyedContext
+            Table: HashTable
+            NullRows: Row array
+            AllRows: Row array
+            Resolve: Prepared
+        }
+
+    /// キーで引くマーク結合の1ステップ（`Op.ofState` 用）。
+    let rec private markKeyedStep (configObj: obj) (curObj: obj) =
+        let config = unbox<MarkKeyedConfig> configObj
+        let cur = unbox<Op> curObj
+
+        match Op.next cur with
+        | OpStep.OpDone -> OpStep.OpDone
+        | OpStep.OpError e -> OpStep.OpError e
+        | OpStep.OpRow(lrow, lnext) ->
+            match markKeyedDecideOf config.Context config.Table config.NullRows config.AllRows config.Resolve lrow with
+            | Ok marker ->
+                OpStep.OpRow(
+                    OpsJoinMarkBlock.markJoinedRowOf lrow marker,
+                    Op.ofState configObj (box lnext) markKeyedStep
+                )
+            | Error e -> OpStep.OpError e
+
     /// キーで引くマーク結合の本体。
     /// 一致は「同じキーで `whereOn` を通る行がある」こと、`NULL` は
     /// 「一致せず、キーがNULLの行が `whereOn` を通る」こと（左辺がNULLなら全行が対象）。
-    let rec private markKeyedRows
+    let private markKeyedRows
         (ctx: MarkKeyedContext)
         (table: HashTable)
         (nullRows: Row array)
@@ -360,16 +429,16 @@ module internal OpsJoinMark =
         (resolve: Prepared)
         (cur: Op)
         =
-        Op.pull
-            (fun lrow lnext ->
-                match markKeyedDecideOf ctx table nullRows allRows resolve lrow with
-                | Ok marker ->
-                    OpStep.OpRow(
-                        OpsJoinMarkBlock.markJoinedRowOf lrow marker,
-                        markKeyedRows ctx table nullRows allRows resolve lnext
-                    )
-                | Error e -> OpStep.OpError e)
-            cur
+        let config =
+            {
+                Context = ctx
+                Table = table
+                NullRows = nullRows
+                AllRows = allRows
+                Resolve = resolve
+            }
+
+        Op.ofState (box config) (box cur) markKeyedStep
 
     /// キー引き版のWHERE評価器を準備する。
     let private markKeyedResolveOf (ctx: MarkKeyedContext) =

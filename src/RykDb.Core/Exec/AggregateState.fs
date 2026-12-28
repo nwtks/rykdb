@@ -111,10 +111,10 @@ module internal AggregateState =
     /// 退避行をファイルへ書き、runを登録する。
     let private aggSpillWrite (budget: MemoryBudget) (stamp: string) (rows: SqlValue array list) =
         match SpillRun.writeChunk budget.Directory stamp 0 (List.toArray rows) with
-        | Error e -> DbErr e
         | Ok path ->
             SpillRun.registerRun budget.Scope path
             DbOk path
+        | Error e -> DbErr e
 
     /// 退避後のアキュムレータを作る。
     let private aggSpillAccOf (acc: Acc) (path: string) =
@@ -240,11 +240,11 @@ module internal AggregateState =
     /// 比較結果が更新条件なら新しい値を採用する（MIN/MAXで共有）。
     let private aggBetterValueOf (better: int -> bool) (cur: SqlValue option) (v: SqlValue) =
         match cur with
-        | None -> DbOk(Some v)
         | Some c ->
             match SqlValueCompare.compareValuesV v c with
-            | DbErr e -> DbErr e
             | DbOk x -> if better x then DbOk(Some v) else DbOk cur
+            | DbErr e -> DbErr e
+        | None -> DbOk(Some v)
 
     /// MINを更新する。
     let private aggAddMin (bump: Acc) (newSeen: Map<SqlValue, SqlValue>) (cur: SqlValue option) (v: SqlValue) =
@@ -282,16 +282,16 @@ module internal AggregateState =
                 DbOk acc
             else
                 match aggUpdateSeen budget acc distinct seenKey value with
-                | DbErr e -> DbErr e
                 | DbOk a ->
                     match aggCountedValue isStar value with
-                    | None -> DbOk a
                     | Some v ->
                         let bump = { a with Count = a.Count + 1L }
 
                         match a.Kind with
                         | AggFunc.Count -> DbOk bump
                         | _ -> aggAddValue a bump v a.Seen
+                    | None -> DbOk a
+                | DbErr e -> DbErr e
 
     /// 集約引数を評価して1項目を更新する。
     let private aggAdd
@@ -307,8 +307,8 @@ module internal AggregateState =
             aggAddAcc budget acc None true distinct
         else
             match Eval.evalWithV resolve row arg with
-            | DbErr e -> DbErr e
             | DbOk v -> aggAddAcc budget acc (Some v) false distinct
+            | DbErr e -> DbErr e
 
     /// 1行をバケットの全アキュムレータへ畳み込む再帰本体。
     [<TailCall>]
@@ -325,8 +325,8 @@ module internal AggregateState =
         | [], [] -> DbOk(List.rev out)
         | (_, star, distinct, arg) :: defsTail, acc :: accsTail ->
             match aggAdd resolve budget star distinct arg acc row with
-            | DbErr e -> DbErr e
             | DbOk next -> aggAddStep aggs resolve budget row defsTail accsTail (next :: out)
+            | DbErr e -> DbErr e
         | _ -> DbErr(DbError.internalError "集約の状態数が一致しません（内部不整合）")
 
     /// 1行をバケットの全アキュムレータへ畳み込む。
@@ -338,10 +338,10 @@ module internal AggregateState =
         (row: Row)
         =
         match aggs, bucket with
-        | [ (_, star, distinct, arg) ], [ acc ] ->
+        | [ _, star, distinct, arg ], [ acc ] ->
             match aggAdd resolve budget star distinct arg acc row with
-            | DbErr e -> DbErr e
             | DbOk next -> DbOk [ next ]
+            | DbErr e -> DbErr e
         | _ -> aggAddStep aggs resolve budget row aggs bucket []
 
     /// アキュムレータをSQL値へ変換する。
@@ -366,17 +366,44 @@ module internal AggregateState =
     let private aggRowOf (key: SqlValue array) (bucket: Acc list) =
         bucket |> List.map aggFinishAcc |> List.toArray |> Array.append key
 
+    /// グループ出力の固定設定。
+    type private AggEmitGroupsConfig =
+        {
+            OutputKeys: System.Collections.Generic.Dictionary<SqlValue array, SqlValue array>
+            Buckets: System.Collections.Generic.Dictionary<SqlValue array, Acc list>
+        }
+
+    /// 最初の出現順にグループ行を出す1ステップ。
+    /// <remarks>
+    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
+    /// </remarks>
+    let rec private aggEmitGroupsStep (configObj: obj) (keysObj: obj) =
+        match unbox<SqlValue array list> keysObj with
+        | [] -> OpStep.OpDone
+        | key :: rest ->
+            let config = unbox<AggEmitGroupsConfig> configObj
+
+            OpStep.OpRow(
+                aggRowOf config.OutputKeys.[key] config.Buckets.[key],
+                Op.ofState configObj (box rest) aggEmitGroupsStep
+            )
+
     /// 最初の出現順にグループ行を出す。
-    [<TailCall>]
-    let rec private aggEmitGroups
+    let private aggEmitGroups
         (outputKeys: System.Collections.Generic.Dictionary<SqlValue array, SqlValue array>)
         (buckets: System.Collections.Generic.Dictionary<SqlValue array, Acc list>)
+        (keys: SqlValue array list)
         =
-        function
+        match keys with
         | [] -> Op.Empty
-        | key :: rest ->
-            Op.compute (fun () ->
-                OpStep.OpRow(aggRowOf outputKeys.[key] buckets.[key], aggEmitGroups outputKeys buckets rest))
+        | _ ->
+            let config =
+                {
+                    OutputKeys = outputKeys
+                    Buckets = buckets
+                }
+
+            Op.ofState (box config) (box keys) aggEmitGroupsStep
 
     /// 残っているSeenを退避する。
     let private aggFlushSeen (budget: MemoryBudget) (acc: Acc) =
@@ -394,8 +421,8 @@ module internal AggregateState =
     /// 退避済みSeenを開いてキー順に整列する。
     let private aggSortedSeenOf (budget: MemoryBudget) (paths: string list) =
         match SpillSpool.reopen budget.Scope (RowSpool.Disk(paths, 0, -1L)) with
-        | Error e -> Error e
         | Ok src -> ExtSort.sortRowsWithLimit budget () (fun () _ -> DbOk()) aggCompareBlob None src
+        | Error e -> Error e
 
     /// 退避runを忘れる。
     let private aggForgetRuns (budget: MemoryBudget) (paths: string list) =
@@ -407,7 +434,6 @@ module internal AggregateState =
         match row.[0], row.[1] with
         | SqlValue.Blob key, SqlValue.Blob value ->
             match ValueCodec.readValues (Cursor.create value) with
-            | Error e -> DbErr e
             | Ok(values, _) ->
                 let v = values.[0]
                 let bump = { a with Count = a.Count + 1L }
@@ -415,6 +441,7 @@ module internal AggregateState =
                 match aggAddValue a bump v Map.empty with
                 | DbOk next -> DbOk(next, Some key)
                 | DbErr e -> DbErr e
+            | Error e -> DbErr e
         | _ -> DbErr(DbError.internalError "DISTINCT集約の退避行が不正です")
 
     /// DISTINCT集約の退避行を1つのアキュムレータへ畳み込む再帰本体。
@@ -430,8 +457,8 @@ module internal AggregateState =
             | SqlValue.Blob key when previous = Some key -> aggFoldDistinct a previous nxt
             | SqlValue.Blob _ ->
                 match aggFoldDistinctOne a row with
-                | DbErr e -> DbErr e
                 | DbOk(next, key) -> aggFoldDistinct next key nxt
+                | DbErr e -> DbErr e
             | _ -> DbErr(DbError.internalError "DISTINCT集約の退避行が不正です")
 
     /// 空のアキュムレータを作る。
@@ -454,15 +481,15 @@ module internal AggregateState =
         let paths = acc.SeenRuns
 
         match aggSortedSeenOf budget paths with
-        | Error e ->
-            aggForgetRuns budget paths
-            DbErr e
         | Ok sorted ->
             aggForgetRuns budget paths
 
             match aggFoldDistinct (aggEmptyAcc acc.Kind) None sorted with
             | DbOk final -> DbOk { final with SeenRuns = [] }
             | DbErr e -> DbErr e
+        | Error e ->
+            aggForgetRuns budget paths
+            DbErr e
 
     /// 退避済みDISTINCT値をマージして確定させる。
     let private aggFinalizeAcc (budget: MemoryBudget) (acc: Acc) =
@@ -470,8 +497,8 @@ module internal AggregateState =
             DbOk acc
         else
             match aggFlushSeen budget acc with
-            | DbErr e -> DbErr e
             | DbOk acc -> aggMergeSpilledSeenOf budget acc
+            | DbErr e -> DbErr e
 
     /// バケットのアキュムレータを確定する。
     let aggFinalizeBucket (budget: MemoryBudget) (bucket: Acc list) =

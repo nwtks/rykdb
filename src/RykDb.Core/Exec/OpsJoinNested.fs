@@ -35,49 +35,54 @@ module internal OpsJoinNested =
     /// 右側の列数（NULL埋めの幅）。
     let private nestedWidthOf (ctx: NestedJoinContext) = ctx.RightSchema.Columns.Length
 
-    /// nested loopの1ステップを遅延して作る。
-    [<TailCall>]
-    let rec private joinLoopGo
-        (ctx: NestedJoinContext)
-        (onExhausted: bool -> Op)
-        (lrow: Row)
-        (rightRows: Row array)
-        (resolve: Prepared)
-        (matched: bool)
-        (i: int)
-        =
-        Op.compute (fun () -> joinLoopAdvance ctx onExhausted lrow rightRows resolve matched i)
+    /// メモリ版入れ子ループの固定設定。
+    type private NestedMemoryConfig =
+        {
+            Context: NestedJoinContext
+            Resolve: Prepared
+            RightRows: Row array
+            IsLeft: bool
+            Width: int
+        }
 
-    /// nested loopの内側を1行進める。
-    and private joinLoopAdvance
-        (ctx: NestedJoinContext)
-        (onExhausted: bool -> Op)
-        (lrow: Row)
-        (rightRows: Row array)
-        (resolve: Prepared)
-        (matched: bool)
-        (j: int)
-        =
-        if j >= rightRows.Length then
-            Op.next (onExhausted matched)
-        else
-            let rrow = rightRows.[j]
+    /// メモリ版入れ子ループの状態。
+    type private NestedMemoryState =
+        /// 次の左行を読む。
+        | NextLeft of Op
+        /// 左1行と右配列のindex番目を照合する（一致済みかも持つ）。
+        | Probe of Row * Op * int * bool
 
-            match Eval.matchesJoinedV resolve lrow rrow ctx.On with
-            | DbOk true ->
-                OpStep.OpRow(Array.append lrow rrow, joinLoopGo ctx onExhausted lrow rightRows resolve true (j + 1))
-            | DbOk false -> joinLoopAdvance ctx onExhausted lrow rightRows resolve matched (j + 1)
-            | DbErr e -> OpStep.OpError e
+    /// メモリ版入れ子ループのステップ本体。
+    let rec private nestedMemoryStep (configObj: obj) (stateObj: obj) =
+        let config = unbox<NestedMemoryConfig> configObj
+        let state = unbox<NestedMemoryState> stateObj
 
-    /// 入れ子ループの本体（一致ごとにemitする）。
-    let private joinLoop
-        (ctx: NestedJoinContext)
-        (onExhausted: bool -> Op)
-        (lrow: Row)
-        (rightRows: Row array)
-        (resolve: Prepared)
-        =
-        joinLoopGo ctx onExhausted lrow rightRows resolve false 0
+        match state with
+        | NextLeft cur ->
+            match Op.next cur with
+            | OpStep.OpDone -> OpStep.OpDone
+            | OpStep.OpError e -> OpStep.OpError e
+            | OpStep.OpRow(lrow, lnext) -> nestedMemoryStep configObj (box (Probe(lrow, lnext, 0, false)))
+        | Probe(lrow, lnext, i, matched) ->
+            if i >= config.RightRows.Length then
+                if config.IsLeft && not matched then
+                    OpStep.OpRow(
+                        JoinKeyCodec.padWithNulls lrow config.Width,
+                        Op.ofState configObj (box (NextLeft lnext)) nestedMemoryStep
+                    )
+                else
+                    nestedMemoryStep configObj (box (NextLeft lnext))
+            else
+                let rrow = config.RightRows.[i]
+
+                match Eval.matchesJoinedV config.Resolve lrow rrow config.Context.On with
+                | DbOk true ->
+                    OpStep.OpRow(
+                        Array.append lrow rrow,
+                        Op.ofState configObj (box (Probe(lrow, lnext, i + 1, true))) nestedMemoryStep
+                    )
+                | DbOk false -> nestedMemoryStep configObj (box (Probe(lrow, lnext, i + 1, matched)))
+                | DbErr e -> OpStep.OpError e
 
     /// 左1行と右1行を照合し、一致ならフラグを立てる。
     let private spilledCompareOne
@@ -196,12 +201,26 @@ module internal OpsJoinNested =
     let private nestedResolveOf (ctx: NestedJoinContext) =
         EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) [ ctx.On ]
 
+    /// メモリ版入れ子ループの設定を作る。
+    let private nestedMemoryConfigOf
+        (ctx: NestedJoinContext)
+        (resolve: Prepared)
+        (rightRows: Row array)
+        (isLeft: bool)
+        (width: int)
+        =
+        {
+            Context = ctx
+            Resolve = resolve
+            RightRows = rightRows
+            IsLeft = isLeft
+            Width = width
+        }
+
     /// INNERの内側ループ（左行を1つずつ進める）。
-    let rec private innerJoinRows (ctx: NestedJoinContext) (resolve: Prepared) (rightRows: Row array) (cur: Op) =
-        Op.pull
-            (fun lrow lnext ->
-                Op.next (joinLoop ctx (fun _ -> innerJoinRows ctx resolve rightRows lnext) lrow rightRows resolve))
-            cur
+    let private innerJoinRows (ctx: NestedJoinContext) (resolve: Prepared) (rightRows: Row array) (cur: Op) =
+        let config = nestedMemoryConfigOf ctx resolve rightRows false (nestedWidthOf ctx)
+        Op.ofState (box config) (box (NextLeft cur)) nestedMemoryStep
 
     /// INNER JOIN（nested loop）。
     /// 右側は内側ループごとに先頭から引き直す。
@@ -215,35 +234,15 @@ module internal OpsJoinNested =
                 | spool -> ret (spilledBlockOp ctx false spool (nestedResolveOf ctx))
 
     /// LEFT JOINの内側ループ（左行を1つずつ進める）。
-    [<TailCall>]
-    let rec private leftJoinRows
+    let private leftJoinRows
         (ctx: NestedJoinContext)
         (resolve: Prepared)
         (rightRows: Row array)
         (width: int)
         (cur: Op)
         =
-        Op.pull
-            (fun lrow lnext ->
-                Op.next (
-                    joinLoop ctx (leftJoinOnExhausted ctx resolve rightRows width lrow lnext) lrow rightRows resolve
-                ))
-            cur
-
-    /// 右が尽きたときのNULL拡張と継続を作る。
-    and private leftJoinOnExhausted
-        (ctx: NestedJoinContext)
-        (resolve: Prepared)
-        (rightRows: Row array)
-        (width: int)
-        (lrow: Row)
-        (lnext: Op)
-        (matched: bool)
-        =
-        if matched then
-            leftJoinRows ctx resolve rightRows width lnext
-        else
-            Op.emit (JoinKeyCodec.padWithNulls lrow width) (leftJoinRows ctx resolve rightRows width lnext)
+        let config = nestedMemoryConfigOf ctx resolve rightRows true width
+        Op.ofState (box config) (box (NextLeft cur)) nestedMemoryStep
 
     /// LEFT JOIN。
     /// 左の行に右が1行も無ければNULLで埋める。

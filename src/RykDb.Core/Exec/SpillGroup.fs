@@ -158,9 +158,6 @@ module internal SpillGroup =
                 let carried = byPartition |> Map.tryFind i |> Option.defaultValue []
                 depth + 1, carried, sub))
 
-    /// `groupPartitions` の畳み込み（パーティションを1本ずつ遅延処理する）。
-    /// 全グループをメモリに集めず、畳んだパーティションの出力行を順に返す。
-    /// 再分割もここで行う。再帰は `Op.compute` の継続内で1パーティションずつ進む
     /// 深さ上限に達したら上限を無視する（best effort）。
     let private effectiveBudget (ctx: FoldPartitionContext<'A>) (depth: int) =
         if depth >= MaxGroupDepth then
@@ -172,36 +169,46 @@ module internal SpillGroup =
     let private abandonPaths (paths: ('a * 'b * string) list) =
         paths |> List.iter (fun (_, _, path) -> SpillRun.unlink path)
 
-    /// パーティションの作業項目を1つずつ畳み、Opとして遅延出力する。
-    let rec private foldPartitionOp
-        (ctx: FoldPartitionContext<'A>)
-        (work: (int * (byte array * 'A) list * string) list)
-        =
-        Op.compute (fun () ->
-            match work with
-            | [] -> OpStep.OpDone
-            | (depth, entries, path) :: rest ->
-                let effective = effectiveBudget ctx depth
+    /// `groupPartitions` の畳み込み（パーティションを1本ずつ遅延処理する）。
+    /// 全グループをメモリに集めず、畳んだパーティションの出力行を順に返す。
+    /// 再分割もここで行い、深さ上限に達したら上限を無視する（best effort）。
+    /// 状態は残りの作業項目列で、行ごとにクロージャを作らず末尾再帰で進む。
+    [<TailCall>]
+    let rec private foldPartitionStep<'A> (ctxObj: obj) (workObj: obj) =
+        let ctx = unbox<FoldPartitionContext<'A>> ctxObj
+        let work = unbox<(int * (byte array * 'A) list * string) list> workObj
 
-                match foldEntries effective ctx.KeyOf ctx.Seed ctx.Add ctx.StateBytes entries path with
-                | Ok(Some folded) ->
-                    SpillRun.unlink path
+        let resume rest =
+            Op.ofState ctxObj (box rest) foldPartitionStep<'A>
 
-                    match emitFoldedStates ctx folded with
-                    | Ok rows -> Op.next (Op.append (Op.ofArray rows) (foldPartitionOp ctx rest))
-                    | Error e ->
-                        abandonPaths rest
-                        OpStep.OpError e
-                | Ok None ->
-                    match repartitionChildren ctx depth entries path with
-                    | Ok children -> Op.next (foldPartitionOp ctx (children @ rest))
-                    | Error e ->
-                        abandonPaths rest
-                        OpStep.OpError e
+        match work with
+        | [] -> OpStep.OpDone
+        | (depth, entries, path) :: rest ->
+            let effective = effectiveBudget ctx depth
+
+            match foldEntries effective ctx.KeyOf ctx.Seed ctx.Add ctx.StateBytes entries path with
+            | Ok(Some folded) ->
+                SpillRun.unlink path
+
+                match emitFoldedStates ctx folded with
+                | Ok rows when Array.isEmpty rows -> foldPartitionStep<'A> ctxObj (box rest)
+                | Ok rows ->
+                    match rest with
+                    | [] -> Op.next (Op.ofArray rows)
+                    | _ -> Op.next (Op.append (Op.ofArray rows) (resume rest))
                 | Error e ->
-                    SpillRun.unlink path
                     abandonPaths rest
-                    OpStep.OpError e)
+                    OpStep.OpError e
+            | Ok None ->
+                match repartitionChildren ctx depth entries path with
+                | Ok children -> foldPartitionStep<'A> ctxObj (box (children @ rest))
+                | Error e ->
+                    abandonPaths rest
+                    OpStep.OpError e
+            | Error e ->
+                SpillRun.unlink path
+                abandonPaths rest
+                OpStep.OpError e
 
     /// 初期状態をパーティションごとに振り分けて作業項目を作る。
     let private initialPartitionWork (seeds: (byte array * 'A) list) (paths: string list) =
@@ -243,4 +250,5 @@ module internal SpillGroup =
                 Emit = emit
             }
 
-        ret (foldPartitionOp ctx (initialPartitionWork seeds paths))
+        let work = initialPartitionWork seeds paths
+        ret (Op.ofState (box ctx) (box work) foldPartitionStep<'A>)

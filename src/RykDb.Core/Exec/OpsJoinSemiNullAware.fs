@@ -191,34 +191,47 @@ module internal OpsJoinSemiNullAware =
         | DbOk false -> anyMatchBucket resolve predicate lrow nullRows 0
         | DbErr e -> DbErr e
 
-    /// NULL-awareアンチ結合の1左行を判定し、結果のOpStepを返す。
-    /// 継続 `nextOp` は呼び出し側（`semiNullAwareRows`）が作る。
-    let private semiNullAwareStep
-        (ctx: SemiJoinContext)
-        (plan: NullAwareAntiPlan)
-        (resolve: Prepared)
-        (table: System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>)
-        (nullRows: ResizeArray<Row>)
-        (rightRows: Row array)
-        (lrow: Row)
-        (nextOp: Op)
-        =
-        let matchedResult =
-            match JoinKeyCodec.encodeExprKey plan.LeftKeyPlan lrow with
-            | Ok(Some key) -> matchedCandidatesOf resolve plan.MatchPredicate lrow table key nullRows
-            | Ok None -> anyMatchArray resolve plan.MatchPredicate lrow rightRows 0
-            | Error e -> DbErr e
+    /// NULL-awareアンチ結合の固定設定。
+    type private SemiNullAwareConfig =
+        {
+            Context: SemiJoinContext
+            Plan: NullAwareAntiPlan
+            Resolve: Prepared
+            Table: System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>
+            NullRows: ResizeArray<Row>
+            RightRows: Row array
+        }
 
-        match matchedResult with
-        | DbOk matched ->
-            if OpsJoinSemiTypes.keepOf ctx.IsAnti matched then
-                OpStep.OpRow(lrow, nextOp)
-            else
-                Op.next nextOp
-        | DbErr e -> OpStep.OpError e
+    /// NULL-awareアンチ結合の1ステップ（`Op.ofState` 用）。
+    /// <remarks>
+    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
+    /// 除外行の読み飛ばしは末尾再帰で行う。
+    /// </remarks>
+    let rec private semiNullAwareStep (configObj: obj) (curObj: obj) =
+        let config = unbox<SemiNullAwareConfig> configObj
+        let cur = unbox<Op> curObj
+
+        match Op.next cur with
+        | OpStep.OpError e -> OpStep.OpError e
+        | OpStep.OpDone -> OpStep.OpDone
+        | OpStep.OpRow(lrow, lnext) ->
+            let matchedResult =
+                match JoinKeyCodec.encodeExprKey config.Plan.LeftKeyPlan lrow with
+                | Ok(Some key) ->
+                    matchedCandidatesOf config.Resolve config.Plan.MatchPredicate lrow config.Table key config.NullRows
+                | Ok None -> anyMatchArray config.Resolve config.Plan.MatchPredicate lrow config.RightRows 0
+                | Error e -> DbErr e
+
+            match matchedResult with
+            | DbOk matched ->
+                if OpsJoinSemiTypes.keepOf config.Context.IsAnti matched then
+                    OpStep.OpRow(lrow, Op.ofState configObj (box lnext) semiNullAwareStep)
+                else
+                    semiNullAwareStep configObj (box lnext)
+            | DbErr e -> OpStep.OpError e
 
     /// NULL-awareアンチ結合の本体（右はメモリ上の配列）。
-    let rec private semiNullAwareRows
+    let private semiNullAwareRows
         (ctx: SemiJoinContext)
         (plan: NullAwareAntiPlan)
         (resolve: Prepared)
@@ -227,18 +240,17 @@ module internal OpsJoinSemiNullAware =
         (rightRows: Row array)
         (cur: Op)
         =
-        Op.pull
-            (fun lrow lnext ->
-                semiNullAwareStep
-                    ctx
-                    plan
-                    resolve
-                    table
-                    nullRows
-                    rightRows
-                    lrow
-                    (semiNullAwareRows ctx plan resolve table nullRows rightRows lnext))
-            cur
+        let config =
+            {
+                Context = ctx
+                Plan = plan
+                Resolve = resolve
+                Table = table
+                NullRows = nullRows
+                RightRows = rightRows
+            }
+
+        Op.ofState (box config) (box cur) semiNullAwareStep
 
     /// メモリ上の右でNULL-awareアンチ結合を行う。
     let semiNullAwareMemoryOf (ctx: SemiJoinContext) (plan: NullAwareAntiPlan) (rightRows: Row array) =
