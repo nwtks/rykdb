@@ -354,9 +354,8 @@ module internal Decorrelate =
 
     /// 連言1つから結合素材を取り出す。
     let private collectOne (ctx: ExecContext) (leftSchema: Schema) (c: Expr) =
-        match conjunctJoin ctx leftSchema c with
-        | Some(isAnti, on, right, _) -> Some(isAnti, on, right)
-        | None -> None
+        conjunctJoin ctx leftSchema c
+        |> Option.map (fun (isAnti, on, right, _) -> isAnti, on, right)
 
     /// 連言1つを結合素材へ振り分ける。
     let private collectOneStep (ctx: ExecContext) (leftSchema: Schema) (sources, remaining) (c: Expr) =

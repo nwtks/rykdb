@@ -197,9 +197,7 @@ module internal JoinBuild =
 
     /// 式が列参照なら修飾子を返す。
     let private qualifierOfColumn (e: Expr) =
-        match Schema.tryAsColumnRef e with
-        | Some(r: ColumnRef) -> r.Qualifier
-        | None -> None
+        Schema.tryAsColumnRef e |> Option.bind _.Qualifier
 
     /// 等値連言1つを結合リンクへ分解する。
     let private equiLinkOf (schema: Schema) =

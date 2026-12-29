@@ -126,8 +126,7 @@ module internal JoinBuildBushy =
             let allByName = JoinBuildTypes.allByNameOf input allTables
             let allItems = JoinBuildTypes.allItemsOf input allTables
 
-            match JoinOrderBushy.bushyPlan workMemBytes edges allItems with
-            | None -> None
-            | Some tree -> bushyFoldOf input allByName (onPredicates |> Array.ofList) tree
+            JoinOrderBushy.bushyPlan workMemBytes edges allItems
+            |> Option.bind (bushyFoldOf input allByName (onPredicates |> Array.ofList))
         else
             None

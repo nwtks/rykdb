@@ -192,12 +192,11 @@ module internal DecorrelateScalar =
 
         let conjuncts =
             match whereOpt with
-            | None -> []
             | Some w -> Predicate.splitConjuncts w
+            | None -> []
 
-        match scalarCorrelationOf childSchema leftSchema conjuncts with
-        | None -> None
-        | Some(innerKey, outerKey, others) ->
+        scalarCorrelationOf childSchema leftSchema conjuncts
+        |> Option.bind (fun (innerKey, outerKey, others) ->
             if not (scalarCorrelationValid childSchema leftSchema child arg outerKey others) then
                 None
             else
@@ -205,7 +204,7 @@ module internal DecorrelateScalar =
                     scalarAggregateRight plan slot childSchema child innerKey others (f, star, distinct, arg)
 
                 let on, valueRef = scalarRefsOf slot outerKey
-                Some(on, right, scalarReplacement f valueRef)
+                Some(on, right, scalarReplacement f valueRef))
 
     /// スカラー相関集約の計画から置換素材を作る。
     let private scalarSourceFromPlan (leftSchema: Schema) (slot: int) (plan: PlannedQuery) =

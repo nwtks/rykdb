@@ -190,13 +190,12 @@ module internal JoinBuildOrder =
 
     /// 緩和候補から最良の順序を選ぶ。
     let private relaxedResultOf (candidates: ('a * 'b list) list) (allByName: Map<'b, 'c>) =
-        match bestOrderOf candidates with
-        | None -> None
-        | Some order ->
+        bestOrderOf candidates
+        |> Option.bind (fun order ->
             order
             |> List.tryHead
             |> Option.bind (fun first -> allByName |> Map.tryFind first)
-            |> Option.map (fun firstIndex -> firstIndex, order, allByName)
+            |> Option.map (fun firstIndex -> firstIndex, order, allByName))
 
     /// DPの先頭テーブル固定を外した緩和計画（全てINNERのときだけ試す）。
     /// 返すのは(先頭のFROM位置, 順序, 名前 -> FROM位置)。

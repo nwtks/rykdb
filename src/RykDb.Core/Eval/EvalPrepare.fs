@@ -91,7 +91,7 @@ module internal EvalPrepare =
     /// 列参照を解決する（名前として拾う場合はNameErrorにする）。
     let private resolvedColumnOf (schema: Schema) (asName: bool) (c: ColumnRef) =
         match Schema.resolve c schema with
-        | Error _ when asName -> Error(DbError.name (sprintf "'%s' は列でも関数でもありません" c.Name))
+        | Error _ when asName -> sprintf "'%s' は列でも関数でもありません" c.Name |> DbError.name |> err
         | other -> other
 
     /// 列解決辞書。
@@ -162,8 +162,8 @@ module internal EvalPrepare =
         (firstError: DbError option)
         =
         match compiled with
-        | Error e -> dict.Add(key, compiled), remember e firstError
         | Ok _ -> dict.Add(key, compiled), firstError
+        | Error e -> dict.Add(key, compiled), remember e firstError
 
     /// リテラルLIKEパターンを1つコンパイルして辞書へ加える。
     /// ESCAPEの検証エラーやパターンのコンパイルエラーは、行が1つも流れなくても

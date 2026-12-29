@@ -119,9 +119,8 @@ module internal PlanBuilderAggregate =
 
     /// 集約もGROUP BYもないときのHAVINGエラー。
     let private havingOnlyErrorOf (parts: AggParts) =
-        match parts.Having with
-        | Some _ -> "HAVINGにはGROUP BYか集約関数が必要です" |> DbError.create ErrorKind.SyntaxError |> Some
-        | None -> None
+        parts.Having
+        |> Option.map (fun _ -> "HAVINGにはGROUP BYか集約関数が必要です" |> DbError.create ErrorKind.SyntaxError)
 
     /// 集約クエリの静的な検査エラー（相関サブクエリ・SELECT *・HAVING単独）。
     let private aggQueryErrorOf (stmt: SelectStatement) (parts: AggParts) =

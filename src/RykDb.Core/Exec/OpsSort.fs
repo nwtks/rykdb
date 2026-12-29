@@ -10,23 +10,21 @@ module internal OpsSort =
     let private unresolvedSortColumn (schema: Schema) (keys: SortKey list) =
         keys
         |> List.tryPick (fun k ->
-            match Schema.tryAsColumnRef k.Expression with
-            | Some c ->
+            Schema.tryAsColumnRef k.Expression
+            |> Option.bind (fun c ->
                 match Schema.resolve c schema with
                 | Ok _ -> None
-                | Error e -> Some e
-            | None -> None)
+                | Error e -> Some e))
 
     /// ORDER BY式を列位置へ解決する。
     /// 修飾子の付いた参照を裸の名前に落とさない
     /// （`ORDER BY u.v` でuはあるがu.vが無いときに、別テーブルのvで並べない）。
     let private sortResolveColumn (resolve: Prepared) (k: SortKey) =
-        match Schema.tryAsColumnRef k.Expression with
-        | Some c ->
+        Schema.tryAsColumnRef k.Expression
+        |> Option.bind (fun c ->
             match resolve.Resolve c with
             | Ok i -> Some(i, k.Direction)
-            | Error _ -> None
-        | None -> None
+            | Error _ -> None)
 
     /// 列位置へ解決できたキーだけをソート計画へまとめる。
     let private sortResolvedPlanOf (resolve: Prepared) (keys: SortKey list) =

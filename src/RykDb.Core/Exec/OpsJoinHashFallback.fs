@@ -74,7 +74,7 @@ module internal OpsJoinHashFallback =
                 acc.Add(Array.append lrow rightRows.[i])
                 matchingRowsLoop (i + 1) acc resolve on lrow rightRows
             | DbOk false -> matchingRowsLoop (i + 1) acc resolve on lrow rightRows
-            | DbErr e -> Error e
+            | DbErr e -> err e
 
     /// 左行に対する右の一致行を集める（フォールバックの入れ子ループ用）。
     let private matchingRowsOf resolve on lrow rightRows =

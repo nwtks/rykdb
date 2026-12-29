@@ -130,12 +130,11 @@ module internal PlanExec =
 
     /// 列参照をスキーマの列名へ解決する（式ならNone）。
     let private columnNameOf (schema: Schema) (e: Expr) =
-        match Schema.tryAsColumnRef e with
-        | Some c ->
+        Schema.tryAsColumnRef e
+        |> Option.bind (fun c ->
             match Schema.resolve c schema with
             | Ok i -> Some schema.Columns.[i].Name
-            | Error _ -> None
-        | None -> None
+            | Error _ -> None)
 
     /// 名前の集合が走査順の先頭と一致するか（大小文字無視）。
     let private leadingSetMatches (names: string list) (order: string list) =

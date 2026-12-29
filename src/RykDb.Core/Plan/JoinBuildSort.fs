@@ -36,12 +36,11 @@ module internal JoinBuildSort =
     let private resolveSortKeys (schema: Schema) (keys: SortKey list) =
         keys
         |> List.map (fun k ->
-            match Schema.tryAsColumnRef k.Expression with
-            | Some c ->
+            Schema.tryAsColumnRef k.Expression
+            |> Option.bind (fun c ->
                 match Schema.resolve c schema with
                 | Ok i -> Some(i, k.Direction)
-                | Error _ -> None
-            | None -> None)
+                | Error _ -> None))
 
     /// 2つのキー配列の先頭から一致する要素数（末尾再帰）。
     [<TailCall>]
@@ -190,12 +189,11 @@ module internal JoinBuildSort =
                 if k.Direction <> direction then
                     None
                 else
-                    match Schema.tryAsColumnRef k.Expression with
-                    | Some c ->
+                    Schema.tryAsColumnRef k.Expression
+                    |> Option.bind (fun c ->
                         match Schema.resolve c schema with
                         | Ok i -> Some schema.Columns.[i].Name
-                        | Error _ -> None
-                    | None -> None)
+                        | Error _ -> None))
 
         if names |> List.exists Option.isNone then
             None

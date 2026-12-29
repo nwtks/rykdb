@@ -127,10 +127,9 @@ module internal DecorrelateTypes =
 
     /// プランから `Project` / `Sort` / `Distinct` を剥がし、子とその出力スキーマを返す。
     let peeledPlanOf (plan: PlannedQuery) =
-        match peelNode [] plan.Tree with
-        | Some(whereOpt, child, wrappers) ->
-            Some(whereOpt, child, wrappers, OutputSchema.outputOf plan.Context plan.Input child)
-        | None -> None
+        peelNode [] plan.Tree
+        |> Option.map (fun (whereOpt, child, wrappers) ->
+            whereOpt, child, wrappers, OutputSchema.outputOf plan.Context plan.Input child)
 
     /// 列参照が内側スキーマで解決できるか。
     let private innerHitOf (inner: Schema) (r: ColumnRef) = Schema.resolve r inner |> Result.isOk

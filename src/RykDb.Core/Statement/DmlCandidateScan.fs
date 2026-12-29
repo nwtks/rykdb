@@ -9,20 +9,19 @@ module internal DmlCandidateScan =
     /// WHEREの式を対象schemaで解決する。
     let private resolveWhere (target: Schema) (ctx: ExecContext) =
         function
-        | None -> ret None
         | Some e -> Plan.resolveDmlExprWith target ctx e |> Result.map Some
+        | None -> ret None
 
     /// `WHERE` から絞り込みに使う連言を取り出し、残りの `WHERE` と対にする。
     /// 絞り込みに使った連言は再評価しない（セミ/アンチ結合と同じ判定になるため）。
     let private dmlDecorrelate (schema: TableSchema) (ctx: ExecContext) =
         function
-        | None -> None, []
         | Some w -> Decorrelate.candidateSourcesFor ctx (Schema.ofTable schema.Name None schema) w
+        | None -> None, []
 
     /// WHEREを修飾し、走査方法と修飾済みWHEREを選ぶ。
     let private chooseDmlScanMethod (schema: TableSchema) (ctx: ExecContext) =
         function
-        | None -> ScanMethod.SeqScan, None
         | Some w ->
             let binding: TableBinding =
                 {
@@ -32,13 +31,14 @@ module internal DmlCandidateScan =
                 }
 
             match Binder.qualify (Schema.ofTable schema.Name None schema) w with
-            | Error _ -> ScanMethod.SeqScan, None
             | Ok qualified ->
                 let statsOf name = ExecContext.statsOf name ctx
 
                 match ScanMethod.chooseScanMethod statsOf binding ctx.Catalog [ qualified ] with
                 | Ok method -> method, Some qualified
                 | Error _ -> ScanMethod.SeqScan, None
+            | Error _ -> ScanMethod.SeqScan, None
+        | None -> ScanMethod.SeqScan, None
 
     /// conjunctが参照する列位置を求める（解決不能は無視）。
     let private conjunctColumns (target: Schema) (conjunct: Expr) =
@@ -56,9 +56,9 @@ module internal DmlCandidateScan =
     /// 索引走査で被覆列だけを参照するconjunctを求める。
     /// 修飾済みWHEREを分割し、索引列 + 主キーだけを見る述語をfetchの前に回す。
     let private coveredPreFilter (schema: TableSchema) (indexName: string) (where: Expr) =
-        match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
-        | None -> None
-        | Some idx ->
+        schema.Indexes
+        |> List.tryFind (fun i -> i.Name = indexName)
+        |> Option.bind (fun idx ->
             let covered =
                 (idx.Columns |> List.choose (TableSchema.indexOf schema)) @ schema.PrimaryKey
                 |> Set.ofList
@@ -68,13 +68,13 @@ module internal DmlCandidateScan =
             Predicate.splitConjuncts where
             |> List.filter (fun conjunct ->
                 conjunctColumns target conjunct |> Set.forall (fun i -> Set.contains i covered))
-            |> Predicate.joinConjuncts
+            |> Predicate.joinConjuncts)
 
     /// 被覆列だけを見る述語をfetchの前に適用する。
     let private applyIndexPreFilter (table: TableSchema) (preFilter: Expr option) (op: Op) =
         match preFilter with
-        | None -> ret op
         | Some p -> OpsFilter.filter (Schema.ofTable table.Name None table) p op
+        | None -> ret op
 
     /// 必要なら主キーから足りない列を取り補う。
     let private fetchMissingIfNeeded (schemaName: string) (fetchMask: Mask) (op: Op) (ctx: ExecContext) =

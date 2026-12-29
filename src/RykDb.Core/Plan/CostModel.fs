@@ -22,8 +22,8 @@ module internal CostModel =
     /// 統計が無い・未修飾ならNone。
     /// 列参照から "テーブル統計 × 列統計" を引く。
     let columnWithStatsOf (statsOf: string -> TableStats option) (expr: Expr) =
-        match Schema.tryAsColumnRef expr with
-        | Some r ->
+        Schema.tryAsColumnRef expr
+        |> Option.bind (fun r ->
             r.Qualifier
             |> Option.bind (
                 statsOf
@@ -31,8 +31,7 @@ module internal CostModel =
                     stats.Columns
                     |> List.tryFind (fun c -> SqlName.equal c.Name r.Name)
                     |> Option.map (fun c -> stats, c))
-            )
-        | None -> None
+            ))
 
     /// リテラル（負号付きを含む）の値。
     let literalOf =

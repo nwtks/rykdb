@@ -70,13 +70,13 @@ module internal DmlUpdateUnique =
     [<TailCall>]
     let rec private existsOutsidePks (schema: TableSchema) (updatedPks: Set<SqlValue array>) (cur: Op) =
         match Op.next cur with
-        | OpStep.OpError e -> Error e
-        | OpStep.OpDone -> Ok false
+        | OpStep.OpError e -> err e
+        | OpStep.OpDone -> ret false
         | OpStep.OpRow(row, next) ->
             if Set.contains (TableSchema.primaryKeyOf schema row) updatedPks then
                 existsOutsidePks schema updatedPks next
             else
-                Ok true
+                ret true
 
     /// 更新後のUNIQUE索引に他行が残っていないか検査する。
     /// `slots` は文開始時に1回だけ変換したtransactionのスロット。

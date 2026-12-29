@@ -95,8 +95,8 @@ module internal ScanMethodCandidates =
     let inValuesCandidateOf (tn: string) =
         function
         | Expr.InList(x, values, false) ->
-            match ScanBounds.colOf tn x with
-            | Some n ->
+            ScanBounds.colOf tn x
+            |> Option.bind (fun n ->
                 let vs =
                     values
                     |> List.choose ScanBounds.constantOf
@@ -105,8 +105,7 @@ module internal ScanMethodCandidates =
                 if vs.Length = values.Length && not (List.isEmpty vs) then
                     Some(n, vs)
                 else
-                    None
-            | None -> None
+                    None)
         | Expr.Binary(BinaryOp.Or, _, _) as e -> orEqualityValuesOf tn e
         | _ -> None
 
@@ -132,8 +131,9 @@ module internal ScanMethodCandidates =
                 not (List.isEmpty values)
                 && values |> List.forall (ScanBounds.scanTypeMatches b.Schema name)
                 ->
-                match pkNames |> List.tryFindIndex (fun pk -> SqlName.equal pk name) with
-                | Some index ->
+                pkNames
+                |> List.tryFindIndex (fun pk -> SqlName.equal pk name)
+                |> Option.bind (fun index ->
                     let prefixValues =
                         pkNames
                         |> List.take index
@@ -147,8 +147,7 @@ module internal ScanMethodCandidates =
 
                         Some(ScanMethod.PkPrefixInLookup(List.take (index + 1) pkNames, keys))
                     else
-                        None
-                | None -> None
+                        None)
             | _ -> None
 
     /// 単一主キーへのIN引き候補。

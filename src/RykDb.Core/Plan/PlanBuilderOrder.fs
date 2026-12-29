@@ -8,12 +8,11 @@ namespace RykDb.Core
 module internal PlanBuilderOrder =
     /// 列参照をスキーマの列名へ解決する。
     let private columnNameOfInput (schema: Schema) (e: Expr) =
-        match Schema.tryAsColumnRef e with
-        | Some c ->
+        Schema.tryAsColumnRef e
+        |> Option.bind (fun c ->
             match Schema.resolve c schema with
             | Ok i -> Some schema.Columns.[i].Name
-            | Error _ -> None
-        | None -> None
+            | Error _ -> None)
 
     /// 式の並びをスキーマの列名へ解決する（列参照でない・解決できない場合はNone）。
     let private simpleColumnNamesOf (schema: Schema) (exprs: Expr list) =

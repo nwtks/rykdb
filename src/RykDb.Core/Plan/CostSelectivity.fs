@@ -212,22 +212,21 @@ module internal CostSelectivity =
 
     /// 現在の下限/上限へ新しい境界を畳み込む（比較不能ならNone）。
     let private tightenRangeBoundOf (acc: (SqlValue option * SqlValue option) option) (bound: ColumnRangeBound) =
-        match acc with
-        | Some(lo, hi) ->
+        acc
+        |> Option.bind (fun (lo, hi) ->
             match bound with
             | RangeLower(value, _) ->
                 match lo with
-                | None -> Some(Some value, hi)
                 | Some current ->
                     compareRangeValues value current
                     |> Option.map (fun n -> Some(if n > 0 then value else current), hi)
+                | None -> Some(Some value, hi)
             | RangeUpper(value, _) ->
                 match hi with
-                | None -> Some(lo, Some value)
                 | Some current ->
                     compareRangeValues value current
                     |> Option.map (fun n -> lo, Some(if n < 0 then value else current))
-        | None -> None
+                | None -> Some(lo, Some value))
 
     /// 同一列の複数の範囲比較を、最も狭い下限/上限の交差1回で見積る。
     /// 下限が上限を超えるなら0。比較できない値はNone（連言の積に任せる）。

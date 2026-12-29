@@ -228,8 +228,8 @@ module internal JoinKeyCodec =
             |> inferExprFinish depth rest schema
         | InferBinaryLeft right :: rest ->
             match value with
-            | None -> None |> inferExprFinish depth rest schema
             | Some _ -> inferExprLoop depth (InferBinaryRight value :: rest) schema right
+            | None -> None |> inferExprFinish depth rest schema
         | InferBinaryRight left :: rest ->
             match left, value with
             | Some(DataType.Integer | DataType.Real | DataType.Decimal as ta),
@@ -247,10 +247,7 @@ module internal JoinKeyCodec =
     let private exprTypeOf = inferExprLoop 32 []
 
     /// 列参照がスキーマで解決できるか。
-    let private resolvesInSchema (schema: Schema) (r: ColumnRef) =
-        match Schema.resolve r schema with
-        | Ok _ -> true
-        | Error _ -> false
+    let private resolvesInSchema (schema: Schema) (r: ColumnRef) = Schema.resolve r schema |> Result.isOk
 
     /// 式が左右どちらか一方のスキーマだけに属するか（属する側, 型）。
     /// 先頭のboolは左スキーマならtrue。曖昧な列参照や両側参照はNone。

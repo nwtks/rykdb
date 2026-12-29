@@ -248,8 +248,8 @@ module internal ScanBounds =
         match i.Columns with
         | [] -> None
         | cols ->
-            match rangeColIndexOf b predicates tn cols with
-            | Some idx ->
+            rangeColIndexOf b predicates tn cols
+            |> Option.bind (fun idx ->
                 let rangeCol = cols.[idx]
                 let lo, hi = rangeBounds (tn.ToLowerInvariant()) rangeCol predicates
                 let lower = lo |> Option.filter (fun v -> scanTypeMatches b.Schema rangeCol v)
@@ -260,8 +260,7 @@ module internal ScanBounds =
                 else
                     indexRangeKeyOf b predicates tn cols idx lower upper
                     |> Option.map (fun (lowerKey, upperKey) ->
-                        ScanMethod.IndexRangeScan(i.IndexName, lowerKey, upperKey))
-            | None -> None
+                        ScanMethod.IndexRangeScan(i.IndexName, lowerKey, upperKey)))
 
     /// 主キー全列の等値からPkLookupを作る。
     let pkLookupOf (b: TableBinding) (predicates: Expr list) (tn: string) (pkNames: string list) =
@@ -326,7 +325,9 @@ module internal ScanBounds =
                     None
                 else
                     let lower =
-                        (lo |> Option.map (fun v -> prefix @ [ v ]) |> Option.defaultValue prefix)
+                        lo
+                        |> Option.map (fun v -> prefix @ [ v ])
+                        |> Option.defaultValue prefix
                         |> Array.ofList
 
                     let upper =

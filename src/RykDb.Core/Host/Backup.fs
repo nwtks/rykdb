@@ -202,7 +202,6 @@ module Backup =
                     let closed = RowStoreOpen.close store
 
                     match verified with
-                    | Error e -> return! err e
                     | Ok _ ->
                         do! closed
 
@@ -214,6 +213,7 @@ module Backup =
                                 })
 
                         return ()
+                    | Error e -> return! err e
                 }
 
             match attempt with

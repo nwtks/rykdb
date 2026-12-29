@@ -17,7 +17,7 @@ module internal HostSnapshot =
     let private enterRead (runtime: HostRuntime) =
         lock runtime.StateGate (fun () ->
             match runtime.Lifecycle with
-            | HostLifecycle.Closed _ -> Error(HostRuntime.closedError ())
+            | HostLifecycle.Closed _ -> err (HostRuntime.closedError ())
             | HostLifecycle.Running state ->
                 let state =
                     match HostRuntime.reclaimAbandonedManager state.Manager runtime with
@@ -35,7 +35,7 @@ module internal HostSnapshot =
                     )
 
                 runtime.Readers <- runtime.Readers + 1
-                Ok(state, registration, runtime.PublishGeneration))
+                ret (state, registration, runtime.PublishGeneration))
 
     /// 読み取りの終了を記録し、0になったら `Close` のdrainを起こす。
     let private releaseRead (runtime: HostRuntime) =
@@ -149,7 +149,7 @@ module internal HostSnapshot =
         let entered =
             lock runtime.StateGate (fun () ->
                 match runtime.Lifecycle with
-                | HostLifecycle.Closed _ -> Error(HostRuntime.closedError ())
+                | HostLifecycle.Closed _ -> err (HostRuntime.closedError ())
                 | HostLifecycle.Running state ->
                     let state =
                         match HostRuntime.reclaimAbandonedManager state.Manager runtime with
@@ -160,7 +160,7 @@ module internal HostSnapshot =
                         | None -> state
 
                     runtime.Readers <- runtime.Readers + 1
-                    Ok state)
+                    ret state)
 
         entered
         >>= fun state ->

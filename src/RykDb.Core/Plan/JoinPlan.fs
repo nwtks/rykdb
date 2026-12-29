@@ -138,8 +138,8 @@ module internal JoinPlan =
         =
         match right, keys with
         | Logical.Derived plan, Some _ ->
-            match JoinStrategy.joinKeyPairs leftSchema rightSchema on with
-            | Some strict ->
+            JoinStrategy.joinKeyPairs leftSchema rightSchema on
+            |> Option.bind (fun strict ->
                 let stats = statsOfContext ctx
                 let leftRows = CostRows.estimateRowsWith stats left
 
@@ -149,12 +149,10 @@ module internal JoinPlan =
                     let innerStats = statsOfContext plan.Context
                     let innerTable = OutputSchema.tableOf plan.Context
 
-                    match JoinStrategy.joinRightLookupFor innerStats innerTable rightSchema plan.Tree strict with
-                    | Some(rightName, lookup, lefts, extra) ->
+                    JoinStrategy.joinRightLookupFor innerStats innerTable rightSchema plan.Tree strict
+                    |> Option.map (fun (rightName, lookup, lefts, extra) ->
                         let residual = Option.toList strict.Residual @ extra |> Predicate.joinConjuncts
-                        Some(plan.Context, rightName, lookup, lefts, strict, residual)
-                    | None -> None
-            | None -> None
+                        plan.Context, rightName, lookup, lefts, strict, residual))
         | _ -> None
 
     /// セミ/アンチ結合の実行方法（アルゴリズム・キー・索引引きの素材）。

@@ -178,16 +178,13 @@ module internal PlanBuilderEndpoint =
             && qualifierMatches column r
             && not (hasOuterRefs schema stmt)
             ->
-            match baseScanNodeOf child with
-            | None -> None
-            | Some(scanName, method) ->
-                match endpointTableOf ctx r with
-                | None -> None
-                | Some table ->
+            baseScanNodeOf child
+            |> Option.bind (fun (scanName, method) ->
+                endpointTableOf ctx r
+                |> Option.bind (fun table ->
                     let displaySchema = Schema.ofTable r.Name r.Alias table
 
                     match Schema.resolve column displaySchema with
-                    | Error _ -> None
                     | Ok index ->
                         let col = table.Columns.[index]
 
@@ -195,6 +192,7 @@ module internal PlanBuilderEndpoint =
                             None
                         else
                             Some(table, displaySchema, col, scanName, method, Expr.IsNull(Expr.Column column, true))
+                    | Error _ -> None))
         | _ -> None
 
     /// MIN(列) を索引端点（先頭1行）で求める子木を作る。

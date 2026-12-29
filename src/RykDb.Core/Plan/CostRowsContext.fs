@@ -26,9 +26,8 @@ module internal CostRowsContext =
         match ExecContext.statsOf name plan.Context with
         | Some stats -> Some stats
         | None ->
-            match baseScanTableOf plan.Tree with
-            | Some baseName -> ExecContext.statsOf baseName plan.Context
-            | None -> None
+            baseScanTableOf plan.Tree
+            |> Option.bind (fun baseName -> ExecContext.statsOf baseName plan.Context)
 
     /// ONを評価する統計取得関数（内側Derivedの文脈をfallbackに）。
     /// ONは外側の列と内側の列を参照するが、内側の別名は右部分木の文脈でしか

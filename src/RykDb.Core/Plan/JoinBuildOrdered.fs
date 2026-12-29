@@ -255,13 +255,12 @@ module internal JoinBuildOrdered =
         match chosen with
         | Some method -> Some(method, names, true, binding)
         | None ->
-            match baseScanNodeOf tree with
-            | Some(scanName, existing) ->
+            baseScanNodeOf tree
+            |> Option.bind (fun (scanName, existing) ->
                 match descScanOfExisting scanName existing with
                 | Some method when JoinBuildSort.descScanFixedPrefixLength method |> Option.exists (fun n -> n > 0) ->
                     Some(method, names, true, binding)
-                | _ -> None
-            | None -> None
+                | _ -> None)
 
     /// 定数式が非負の整数リテラルなら値を返す。
     let private intLiteralOf =
@@ -274,12 +273,11 @@ module internal JoinBuildOrdered =
 
     /// 定数のLIMITとOFFSETの合計（読む必要がある行数）を取り出す。
     let private pageSizeOf (stmt: SelectStatement) =
-        match stmt.Limit with
-        | None -> None
-        | Some _ ->
+        stmt.Limit
+        |> Option.bind (fun _ ->
             match intLiteralOf stmt.Limit, intLiteralOf stmt.Offset with
             | Some limit, Some offset -> Some(limit + offset)
-            | _ -> None
+            | _ -> None)
 
     /// 既存の索引/範囲走査がORDER BYの自然順と違うとき、索引順の走査へ差し替える。
     /// 既存走査が吸収した等値はFilterへ戻して再評価し、結果を変えない。
@@ -301,9 +299,8 @@ module internal JoinBuildOrdered =
                 if not (SqlName.equal scanName binding.RealName) then
                     None
                 else
-                    match JoinStrategy.absorbedPredicates binding.Schema binding.RealName existing with
-                    | None -> None
-                    | Some absorbed ->
+                    JoinStrategy.absorbedPredicates binding.Schema binding.RealName existing
+                    |> Option.bind (fun absorbed ->
                         let predicates = filterPredicatesOf tree @ absorbed
                         let statsOf name = ExecContext.statsOf name ctx
 
@@ -326,7 +323,7 @@ module internal JoinBuildOrdered =
                             if expectedRows >= baseRows then
                                 None
                             else
-                                choose binding predicates names |> Option.map (fun method -> method, absorbed))
+                                choose binding predicates names |> Option.map (fun method -> method, absorbed)))
             |> Option.map (fun (method, absorbed) -> replaceScanMethodWith absorbed scanName method tree)
             |> Option.defaultValue tree
         | _ -> tree
@@ -376,9 +373,8 @@ module internal JoinBuildOrdered =
                             ScanPlanner.chooseOrderedScan ctx.Catalog binding (filterPredicatesOf tree) names
                             |> Option.map (fun method -> method, names, false, binding)
                         | None ->
-                            match JoinBuildSort.orderNamesDescOf schema keys with
-                            | Some names -> descendingCandidateOf ctx binding names tree
-                            | None -> None)
+                            JoinBuildSort.orderNamesDescOf schema keys
+                            |> Option.bind (fun names -> descendingCandidateOf ctx binding names tree))
                 | _ -> None
 
             match ordered with

@@ -218,9 +218,7 @@ module internal HostMaintenance =
 
     /// Close前のWALを同期し、失敗を返す。
     let private syncWalOnClose (runtime: HostRuntime) (state: Committed) =
-        match state.Store.Engine.WalState with
-        | Some pos -> runtime.Durability.SyncOnClose pos
-        | None -> None
+        state.Store.Engine.WalState |> Option.bind runtime.Durability.SyncOnClose
 
     /// 残っているtransactionをmanagerから外す。
     let private abortActiveTransactions (state: Committed) =

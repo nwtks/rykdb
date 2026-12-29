@@ -226,12 +226,11 @@ module internal CostJoin =
 
     /// 列の数値範囲と非NULL率（統計が無い・数値でなければNone）。
     let private rangeOfExpr (statsOf: string -> TableStats option) (expr: Expr) =
-        match CostModel.columnWithStatsOf statsOf expr with
-        | Some(stats, column) ->
+        CostModel.columnWithStatsOf statsOf expr
+        |> Option.bind (fun (stats, column) ->
             match column.Min, column.Max with
             | Some lo, Some hi -> Some(1.0 - CostModel.nullRate stats column, lo, hi)
-            | _ -> None
-        | None -> None
+            | _ -> None)
 
     /// 2つの一様分布の範囲が重なるときの A > B 確率。
     let private overlappingGreaterProbability

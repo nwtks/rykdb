@@ -43,17 +43,17 @@ module internal ForeignKeyCheckScan =
     /// 1行の一致判定を結果へ変換する（Some trueで打ち切り）。
     let private anyRowStep (matches: Row -> DbResult<bool>) (row: Row) =
         match matches row with
-        | DbOk true -> Ok(Some true)
-        | DbOk false -> Ok None
-        | DbErr e -> Error e
+        | DbOk true -> ret (Some true)
+        | DbOk false -> ret None
+        | DbErr e -> err e
 
     /// Opの行を先頭から調べ、`matches` が真になった時点で打ち切る。
     /// Opはone-shotなので途中で捨てた走査はScopeのDisposeAllで閉じる。
     [<TailCall>]
     let rec anyRow (matches: Row -> DbResult<bool>) (current: Op) =
         match Op.next current with
-        | OpStep.OpError e -> Error e
-        | OpStep.OpDone -> Ok false
+        | OpStep.OpError e -> err e
+        | OpStep.OpDone -> ret false
         | OpStep.OpRow(row, next) ->
             match anyRowStep matches row with
             | Ok(Some _) -> ret true

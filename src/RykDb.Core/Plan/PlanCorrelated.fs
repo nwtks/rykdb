@@ -182,14 +182,12 @@ module internal PlanCorrelated =
         if not (existsCorrelationSupported decorrelate inner scopes sel) then
             None
         else
-            match sel.Where with
-            | None -> None
-            | Some w ->
+            sel.Where
+            |> Option.bind (fun w ->
                 let conjuncts = Predicate.splitConjuncts w
 
-                match singleEqualityCorrelation inner scopes conjuncts with
-                | None -> None
-                | Some(i, outerExpr, innerExpr) ->
+                singleEqualityCorrelation inner scopes conjuncts
+                |> Option.bind (fun (i, outerExpr, innerExpr) ->
                     let remaining = remainingConjunctsOf i conjuncts
 
                     if not (exprUsesOnlyFirstTable outerExpr scopes) then
@@ -199,7 +197,7 @@ module internal PlanCorrelated =
                     elif sel.Joins |> List.exists (fun j -> hasOuterRef inner scopes j.On) then
                         None
                     else
-                        Some(outerExpr, innerExpr, Predicate.joinConjuncts remaining)
+                        Some(outerExpr, innerExpr, Predicate.joinConjuncts remaining)))
 
     /// 現在のクエリの行を先頭に差し込んだスコープ列。
     let private withCurrentRow (row: Row) =

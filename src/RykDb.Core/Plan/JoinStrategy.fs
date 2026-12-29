@@ -58,8 +58,8 @@ module internal JoinStrategy =
 
     /// 列参照が一意に指す列位置を返す。
     let private joinColumnIndex (schema: Schema) (expr: Expr) =
-        match Schema.tryAsColumnRef expr with
-        | Some r ->
+        Schema.tryAsColumnRef expr
+        |> Option.bind (fun r ->
             let hits =
                 schema.Columns
                 |> Array.indexed
@@ -67,8 +67,7 @@ module internal JoinStrategy =
 
             match hits with
             | [| i, _ |] -> Some i
-            | _ -> None
-        | None -> None
+            | _ -> None)
 
     /// 左右の列参照を結合キー位置の対にする。
     /// `mixed` がfalseなら型が一致するときだけ、trueなら比較できる型ならキーにする。
@@ -646,12 +645,12 @@ module internal JoinStrategy =
         (rightTree: Logical)
         (keys: JoinKeys)
         =
-        match scanOfRight rightTree with
-        | Some(rightName, method, rightPreds) ->
+        scanOfRight rightTree
+        |> Option.bind (fun (rightName, method, rightPreds) ->
             tableOf rightName
             |> Option.bind (fun table ->
                 absorbedPredicates table rightName method
                 |> Option.bind (fun absorbed ->
                     joinRightLookup statsOf rightName rightSchema table keys
-                    |> Option.map (fun (target, leftIndices) -> rightName, target, leftIndices, rightPreds @ absorbed)))
-        | None -> None
+                    |> Option.map (fun (target, leftIndices) ->
+                        rightName, target, leftIndices, rightPreds @ absorbed))))
