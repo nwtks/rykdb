@@ -1,13 +1,11 @@
 // ===========================================================================
 // PlanExecJoin — 結合と索引走査の実行（Opの組み立て）。
-// 依存: DbError / ExecAccess / ExecContext / Expr / Logical / OpsJoinHash / OpsJoinMark / OpsJoinMerge / OpsJoinNested / OpsJoinSemiAnti / PlanExecScan / ScanNeeds / Schema / SqlValue
+// 依存: DbError / ExecAccess / ExecContext / Expr / Logical / OpsJoinHash / OpsJoinMerge / OpsJoinNested / OpsJoinSemiAnti / PlanExecScan / ScanNeeds / Schema / SqlValue
 // ===========================================================================
 
 namespace RykDb.Core
 
 module internal PlanExecJoin =
-    open PlanExecScan
-
     /// 1バッチでまとめて引く左行数。
     [<Literal>]
     let private LookupBatchSize = 64
@@ -362,7 +360,13 @@ module internal PlanExecJoin =
                 ExecAccess.indexAccessMasks ctx frame.RightName indexName rightMask
 
             return!
-                joinWithLookup frame left keys (lookupIndexRows ctx frame.RightName indexName scanMask fetchMask) None 0
+                joinWithLookup
+                    frame
+                    left
+                    keys
+                    (PlanExecScan.lookupIndexRows ctx frame.RightName indexName scanMask fetchMask)
+                    None
+                    0
         }
 
     /// 結合キーが確定したインデックス入れ子ループをアルゴリズム別に実行する。
@@ -430,10 +434,13 @@ module internal PlanExecJoin =
         =
         let mask = semiRightMask ctx frame keys
 
-        match ExecAccess.indexAccessMasks rightCtx rightName indexName mask with
-        | Error e -> err e
-        | Ok(scanMask, fetchMask) ->
-            semiJoinWithLookup frame left keys (lookupIndexRows rightCtx rightName indexName scanMask fetchMask)
+        ExecAccess.indexAccessMasks rightCtx rightName indexName mask
+        >>= fun (scanMask, fetchMask) ->
+            semiJoinWithLookup
+                frame
+                left
+                keys
+                (PlanExecScan.lookupIndexRows rightCtx rightName indexName scanMask fetchMask)
 
     /// ハッシュセミ/アンチ結合。
     let private execSemiAntiHash (ctx: ExecContext) (frame: SemiAntiFrame) (left: Op) (right: Op) (keys: JoinKeys) =
@@ -498,7 +505,7 @@ module internal PlanExecJoin =
 
     /// ハッシュマーク結合を実行する。
     let private execMarkHash (ctx: ExecContext) (frame: MarkJoinFrame) (left: Op) (right: Op) (keys: JoinKeys) =
-        OpsJoinMark.markJoinHash
+        OpsJoinMarkHash.markJoinHash
             {
                 Budget = ctx.Budget
                 LeftSchema = frame.LeftSchema
@@ -523,7 +530,7 @@ module internal PlanExecJoin =
         (keyOn: Expr)
         (nullKey: Expr)
         =
-        OpsJoinMark.markJoinKeyed
+        OpsJoinMarkKeyed.markJoinKeyed
             {
                 Budget = ctx.Budget
                 LeftSchema = frame.LeftSchema
@@ -539,7 +546,7 @@ module internal PlanExecJoin =
 
     /// 入れ子ループのマーク結合を実行する。
     let private execMarkNested (ctx: ExecContext) (frame: MarkJoinFrame) (left: Op) (right: Op) =
-        OpsJoinMark.markJoin
+        OpsJoinMarkNested.markJoin
             {
                 Budget = ctx.Budget
                 LeftSchema = frame.LeftSchema

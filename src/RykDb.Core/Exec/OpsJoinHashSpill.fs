@@ -1,57 +1,11 @@
 // ===========================================================================
-// OpsJoinHashSpill — ハッシュ結合の退避（パーティション分割・再分割・マージフォールバック）。
-// 依存: DbError / DbResult / ExtSort / JoinKeyCodec / MemoryBudget / Op / OpsJoinMerge / SpillSpool / SpillRun / SqlValue / SqlValueCompare / ValueCodec
+// OpsJoinHashSpill — ハッシュ結合の退避（初期パーティション分割・spool登録・salt付き再分割）。
+// 依存: DbError / JoinKeyCodec / MemoryBudget / Op / OpsJoinHashTypes / SpillPartition / SpillSpool / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core
 
-/// ハッシュprobe / 索引入れ子ループで共通の走査引数。
-type internal JoinProbeContext<'Key> =
-    {
-        IsLeft: bool
-        LeftSchema: Schema
-        Left: Op
-        LeftKeys: int array
-        RightSchema: Schema
-        Residual: Expr option
-        KeyFor: Row -> Result<'Key, DbError>
-        LookupRows: 'Key -> Result<Op, DbError>
-        /// バッチ版のlookup（指定時は左行をブロック単位でまとめて引く）。
-        LookupBatch: ('Key array -> Result<Op array, DbError>) option
-        /// 1バッチの左行数（0ならLookupRowsを1件ずつ呼ぶ）。
-        BatchSize: int
-        /// 式キーのprobe用（Noneなら `LeftKeys` と `KeyFor` を使う）。
-        LeftKeyMaybeNull: (Row -> Result<'Key option, DbError>) option
-    }
-
-/// ハッシュ結合の共通引数。
-type internal HashJoinContext =
-    {
-        Budget: MemoryBudget
-        LeftSchema: Schema
-        Left: Op
-        LeftKeys: int array
-        LeftExprs: Expr option array
-        RightSchema: Schema
-        Right: Op
-        RightKeys: int array
-        RightExprs: Expr option array
-        FloatKeys: bool array
-        Residual: Expr option
-    }
-
 module internal OpsJoinHashSpill =
-    /// ハッシュ結合の実行中にモジュール内で回す値。
-    type HashJoinRun =
-        {
-            IsLeft: bool
-            Context: HashJoinContext
-            LeftKey: JoinKeyPlan
-            RightKey: JoinKeyPlan
-            Spools: System.Collections.Generic.List<RowSpool>
-            Stamp: string
-        }
-
     /// 再分割の深さ上限。
     [<Literal>]
     let private MaxPartitionDepth = 4
@@ -215,26 +169,15 @@ module internal OpsJoinHashSpill =
         | RowSpool.Disk([ path ], _, _) -> repartitionDiskOf run salt side plan path
         | RowSpool.Disk _ -> err (DbError.internalError "hash join: パーティションが複数のrunです")
 
-    /// パーティション1組の処理結果。
-    type HashJoinStep =
-        /// ハッシュ結合のOpを作れた。
-        | HashJoinEmit of Op
-        /// 再分割したパーティション（深さ, salt, 左, 右）。
-        | HashJoinSplit of (int * uint64 * RowSpool * RowSpool) list
-        /// 深さ上限に達したのでマージ結合へフォールバックした。
-        | HashJoinMergeFallback of Op
-        /// 式キーのためマージ結合できず入れ子ループへフォールバックした。
-        | HashJoinNestedFallback of Op
-
     /// 左右のパーティションをsaltを変えて再分割する。
     let hashSplitBoth (run: HashJoinRun) (salt: uint64) (depth: int) lspool rspool =
         let parentLeft = SpillSpool.spoolCount lspool
         let parentRight = SpillSpool.spoolCount rspool
 
-        match hashRepartitionOne run salt "l" run.LeftKey lspool with
-        | Ok lparts ->
-            match hashRepartitionOne run salt "r" run.RightKey rspool with
-            | Ok rparts ->
+        hashRepartitionOne run salt "l" run.LeftKey lspool
+        >>= fun lparts ->
+            hashRepartitionOne run salt "r" run.RightKey rspool
+            >>= fun rparts ->
                 let pairs = splitPairsOf run.IsLeft depth salt lparts rparts
 
                 let nextDepth =
@@ -245,209 +188,3 @@ module internal OpsJoinHashSpill =
 
                 let pairs = pairs |> List.map (fun (_, s, l, r) -> nextDepth, s, l, r)
                 ret (HashJoinSplit pairs)
-            | Error e -> err e
-        | Error e -> err e
-
-    /// 結合キーでの行の比較（外部ソート用）。
-    /// NULLは最小として並べる（NULLキーは結合しないので順序は任意）。
-    /// 比較できない値（Unloaded・型不一致）は0を返して並びを保つ。
-    /// エラー自体はマージ結合の `compareKeyVectors` が返す。
-    /// 結合キーを位置から順に比較する本体。
-    [<TailCall>]
-    let rec private compareKeyRowsAt (i: int) (keys: int array) (a: Row) (b: Row) =
-        if i >= keys.Length then
-            0
-        else
-            match a.[keys.[i]], b.[keys.[i]] with
-            | SqlValue.Null, SqlValue.Null -> compareKeyRowsAt (i + 1) keys a b
-            | SqlValue.Null, _ -> -1
-            | _, SqlValue.Null -> 1
-            | x, y ->
-                match SqlValueCompare.compareValuesV x y with
-                | DbOk 0 -> compareKeyRowsAt (i + 1) keys a b
-                | DbOk c -> c
-                | DbErr _ -> 0
-
-    /// 結合キー列だけで2行を比較する。
-    let private compareKeyRows = compareKeyRowsAt 0
-
-    /// 代表値へ1行の結合キーを追加する。
-    let private checkOneJoinKeyOf (row: Row) (acc: Result<(int * SqlValue) list, DbError>) (i: int) =
-        match acc with
-        | Ok rs ->
-            match SqlValueCompare.checkComparabilityRep rs row.[i] with
-            | DbOk rs' -> ret rs'
-            | DbErr e -> err e
-        | Error e -> err e
-
-    /// 結合キーの代表値で比較可能性を検査する（マージフォールバック用）。
-    let private checkJoinKey (keys: int array) (reps: (int * SqlValue) list) (row: Row) =
-        keys |> Array.fold (checkOneJoinKeyOf row) (Ok reps) |> DbResult.ofResult
-
-    /// 外部ソート用のメモリ上限（作業メモリを超えないようにする）。
-    let private sortBudgetOf (budget: MemoryBudget) =
-        { budget with
-            Sort =
-                if budget.Work < 0L then budget.Sort
-                elif budget.Sort < 0L then budget.Work
-                else min budget.Sort budget.Work
-        }
-
-    /// マージ結合フォールバック用に、パーティションのrunをキー順に外部ソートする。
-    /// 退避に使うメモリは作業メモリを超えないようにする。
-    /// 比較可能性は型クラスごとの代表値で事前検査し、比較関数の `DbErr` が出ないようにする。
-    let private sortByJoinKey (budget: MemoryBudget) (keys: int array) (src: Op) =
-        ExtSort.sortRowsWithLimit (sortBudgetOf budget) [] (checkJoinKey keys) (compareKeyRows keys) None src
-
-    /// 左行に対する右の一致行を集めるループ本体。
-    [<TailCall>]
-    let rec private matchingRowsLoop
-        (i: int)
-        (acc: ResizeArray<Row>)
-        (resolve: Prepared)
-        (on: Expr)
-        (lrow: Row)
-        (rightRows: Row array)
-        =
-        if i >= rightRows.Length then
-            Ok acc
-        else
-            match Eval.matchesJoinedV resolve lrow rightRows.[i] on with
-            | DbOk true ->
-                acc.Add(Array.append lrow rightRows.[i])
-                matchingRowsLoop (i + 1) acc resolve on lrow rightRows
-            | DbOk false -> matchingRowsLoop (i + 1) acc resolve on lrow rightRows
-            | DbErr e -> Error e
-
-    /// 左行に対する右の一致行を集める（フォールバックの入れ子ループ用）。
-    let private matchingRowsOf resolve on lrow rightRows =
-        matchingRowsLoop 0 (ResizeArray<Row>()) resolve on lrow rightRows
-
-    /// 入れ子ループのフォールバックの固定設定。
-    type private NestedFallbackConfig =
-        {
-            IsLeft: bool
-            Resolve: Prepared
-            On: Expr
-            RightRows: Row array
-            RightWidth: int
-        }
-
-    /// 入れ子ループのフォールバックの状態。
-    type private NestedFallbackState =
-        /// 次の左行を読む。
-        | ReadLeft of Op
-        /// 左1行の一致行を順に返す（残りの左Opも持つ）。
-        | EmitMatches of ResizeArray<Row> * int * Op
-
-    /// 入れ子ループのフォールバックの1ステップ（`Op.ofState` 用）。
-    /// <remarks>
-    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
-    /// 左行の読み飛ばしと一致行の切り替えは末尾再帰で行う。
-    /// </remarks>
-    let rec private nestedFallbackStep (configObj: obj) (stateObj: obj) =
-        let config = unbox<NestedFallbackConfig> configObj
-        let state = unbox<NestedFallbackState> stateObj
-
-        match state with
-        | ReadLeft cur ->
-            match Op.next cur with
-            | OpStep.OpDone -> OpStep.OpDone
-            | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpRow(lrow, lnext) ->
-                match matchingRowsOf config.Resolve config.On lrow config.RightRows with
-                | Ok matches ->
-                    if matches.Count = 0 then
-                        if config.IsLeft then
-                            let padded = JoinKeyCodec.padWithNulls lrow config.RightWidth
-
-                            OpStep.OpRow(padded, Op.ofState configObj (box (ReadLeft lnext)) nestedFallbackStep)
-                        else
-                            nestedFallbackStep configObj (box (ReadLeft lnext))
-                    else
-                        nestedFallbackStep configObj (box (EmitMatches(matches, 0, lnext)))
-                | Error e -> OpStep.OpError e
-        | EmitMatches(matches, i, lnext) ->
-            let nextState =
-                if i + 1 >= matches.Count then
-                    ReadLeft lnext
-                else
-                    EmitMatches(matches, i + 1, lnext)
-
-            OpStep.OpRow(matches.[i], Op.ofState configObj (box nextState) nestedFallbackStep)
-
-    /// 入れ子ループのフォールバックで左行を1つずつ進める。
-    let private nestedFallbackRows
-        (run: HashJoinRun)
-        (resolve: Prepared)
-        (on: Expr)
-        (rightRows: Row array)
-        (rightWidth: int)
-        (cur: Op)
-        =
-        let config =
-            {
-                IsLeft = run.IsLeft
-                Resolve = resolve
-                On = on
-                RightRows = rightRows
-                RightWidth = rightWidth
-            }
-
-        Op.ofState (box config) (box (ReadLeft cur)) nestedFallbackStep
-
-    /// 深さ上限で入れ子ループへフォールバックする（式キー用。residualはON全体）。
-    let private nestedFallbackOf (run: HashJoinRun) (lspool: RowSpool) (rspool: RowSpool) =
-        match run.Context.Residual with
-        | Some on ->
-            let resolve =
-                EvalPrepare.prepare (Schema.concat run.Context.LeftSchema run.Context.RightSchema) [ on ]
-
-            let rightWidth = run.Context.RightSchema.Columns.Length
-
-            match SpillSpool.reopen run.Context.Budget.Scope rspool with
-            | Ok rightOp ->
-                match Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue rightOp with
-                | Ok rightRows ->
-                    match SpillSpool.reopen run.Context.Budget.Scope lspool with
-                    | Ok leftOp ->
-                        nestedFallbackRows run resolve on rightRows rightWidth leftOp
-                        |> HashJoinNestedFallback
-                        |> ret
-                    | Error e -> err e
-                | Error e -> err e
-            | Error e -> err e
-        | None -> DbError.internalError "式キーのフォールバックにON句がありません" |> err
-
-    /// 深さ上限でマージ結合へフォールバックする。
-    /// 式キーは列位置の比較でソートできないため入れ子ループへ落とす。
-    let mergeFallbackOf (run: HashJoinRun) (lspool: RowSpool) (rspool: RowSpool) =
-        if run.LeftKey.HasExpressions || run.RightKey.HasExpressions then
-            nestedFallbackOf run lspool rspool
-        else
-            match SpillSpool.reopen run.Context.Budget.Scope lspool with
-            | Ok l ->
-                match sortByJoinKey run.Context.Budget run.Context.LeftKeys l with
-                | Ok sortedLeft ->
-                    match SpillSpool.reopen run.Context.Budget.Scope rspool with
-                    | Ok r ->
-                        match sortByJoinKey run.Context.Budget run.Context.RightKeys r with
-                        | Ok sortedRight ->
-                            OpsJoinMerge.mergeJoinWith
-                                run.IsLeft
-                                {
-                                    Budget = run.Context.Budget
-                                    LeftSchema = run.Context.LeftSchema
-                                    Left = sortedLeft
-                                    LeftKeys = run.Context.LeftKeys
-                                    RightSchema = run.Context.RightSchema
-                                    Right = sortedRight
-                                    RightKeys = run.Context.RightKeys
-                                    Residual = run.Context.Residual
-                                }
-                            |> HashJoinMergeFallback
-                            |> ret
-                        | Error e -> err e
-                    | Error e -> err e
-                | Error e -> err e
-            | Error e -> err e

@@ -6,8 +6,6 @@
 namespace RykDb.Core
 
 module internal CostJoin =
-    open CostPredicate
-
     /// 修飾名からテーブル統計と列統計を引く。
     let joinStatsFor (statsOf: string -> TableStats option) (table: string) (name: string) =
         statsOf table
@@ -25,13 +23,15 @@ module internal CostJoin =
         =
         let factors =
             (leftNames
-             |> List.choose (fun name ->
-                 joinStatsFor statsOf leftTable name
-                 |> Option.map (fun (stats, column) -> 1.0 - CostModel.nullRate stats column)))
+             |> List.choose (
+                 joinStatsFor statsOf leftTable
+                 >> Option.map (fun (stats, column) -> 1.0 - CostModel.nullRate stats column)
+             ))
             @ (rightNames
-               |> List.choose (fun name ->
-                   joinStatsFor statsOf rightTable name
-                   |> Option.map (fun (stats, column) -> 1.0 - CostModel.nullRate stats column)))
+               |> List.choose (
+                   joinStatsFor statsOf rightTable
+                   >> Option.map (fun (stats, column) -> 1.0 - CostModel.nullRate stats column)
+               ))
 
         if List.length factors = List.length leftNames + List.length rightNames then
             Some(factors |> List.fold (*) 1.0)
@@ -94,12 +94,17 @@ module internal CostJoin =
         =
         match joinStatsFor statsOf leftTable leftName, joinStatsFor statsOf rightTable rightName with
         | Some(sa, ca), Some(sb, cb) when ca.NDV > 0L && cb.NDV > 0L ->
-            Some(
-                (1.0 - CostModel.nullRate sa ca) * (1.0 - CostModel.nullRate sb cb)
-                / float (max ca.NDV cb.NDV)
-            )
-        | Some(sa, ca), _ when ca.NDV > 0L -> Some((1.0 - CostModel.nullRate sa ca) / float ca.NDV * DefaultSelectivity)
-        | _, Some(sb, cb) when cb.NDV > 0L -> Some((1.0 - CostModel.nullRate sb cb) / float cb.NDV * DefaultSelectivity)
+            (1.0 - CostModel.nullRate sa ca) * (1.0 - CostModel.nullRate sb cb)
+            / float (max ca.NDV cb.NDV)
+            |> Some
+        | Some(sa, ca), _ when ca.NDV > 0L ->
+            (1.0 - CostModel.nullRate sa ca) / float ca.NDV
+            * CostPredicate.DefaultSelectivity
+            |> Some
+        | _, Some(sb, cb) when cb.NDV > 0L ->
+            (1.0 - CostModel.nullRate sb cb) / float cb.NDV
+            * CostPredicate.DefaultSelectivity
+            |> Some
         | _ -> None
 
     /// 列ごとのNDVから選択性を求め、統計が欠けた列は0.1で穴埋めする。
@@ -123,7 +128,7 @@ module internal CostJoin =
             if List.isEmpty known then
                 None
             else
-                Some((known |> List.fold (*) 1.0) * DefaultSelectivity ** float unknown)
+                Some((known |> List.fold (*) 1.0) * CostPredicate.DefaultSelectivity ** float unknown)
 
     /// 複合等値（2列）の列ペアNDV（左右のうち大きい方）。
     let private groupPairNdvOf
@@ -173,7 +178,7 @@ module internal CostJoin =
             None
         else
             estimated
-            |> List.map (Option.defaultValue DefaultSelectivity)
+            |> List.map (Option.defaultValue CostPredicate.DefaultSelectivity)
             |> List.fold (*) 1.0
             |> Some
 
@@ -274,7 +279,7 @@ module internal CostJoin =
                 | BinaryOp.Ge -> greaterProbability aMin aMax bMin bMax
                 | BinaryOp.Lt
                 | BinaryOp.Le -> 1.0 - greaterProbability bMin bMax aMin aMax
-                | _ -> DefaultSelectivity
+                | _ -> CostPredicate.DefaultSelectivity
 
             Some(nullA * nullB * probability)
         | _ -> None
@@ -290,13 +295,21 @@ module internal CostJoin =
                 | Expr.Binary(BinaryOp.Gt | BinaryOp.Ge | BinaryOp.Lt | BinaryOp.Le as op, a, b) ->
                     match CostModel.qualifierOf a, CostModel.qualifierOf b with
                     | Some qa, Some qb when not (SqlName.equal qa qb) -> rangePairProbability statsOf op a b
-                    | _ -> Some(rangeComparisonSelectivity statsOf RangeSelectivity DefaultSelectivity op a b)
+                    | _ ->
+                        CostPredicate.rangeComparisonSelectivity
+                            statsOf
+                            CostPredicate.RangeSelectivity
+                            CostPredicate.DefaultSelectivity
+                            op
+                            a
+                            b
+                        |> Some
                 | _ -> None)
 
         if estimates |> List.forall Option.isNone then
             None
         else
             estimates
-            |> List.map (Option.defaultValue DefaultSelectivity)
+            |> List.map (Option.defaultValue CostPredicate.DefaultSelectivity)
             |> List.fold (*) 1.0
             |> Some

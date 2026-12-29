@@ -29,10 +29,6 @@ module internal OpsSetOp =
         | Ok key -> DbOk(Array.append row [| SqlValue.Blob key |])
         | Error e -> DbErr e
 
-    /// キー列つきの行を符号化キー順に整列する。
-    let private sortKeyedRows (budget: MemoryBudget) (src: Op) =
-        ExtSort.sortRowsWithLimit budget () (fun () _ -> DbOk()) compareKeyed None (Op.map addKey src)
-
     /// キー列（末尾のBLOB）を取り出す。
     let private keyOf (row: Row) =
         match row.[row.Length - 1] with
@@ -51,10 +47,6 @@ module internal OpsSetOp =
 
     /// キー順のストリームから同じキーの重複を落とす1ステップ（キー列は残す）。
     /// 整列済みなので隣接する同じキーだけを見ればよい。
-    /// <remarks>
-    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
-    /// 重複行の読み飛ばしは末尾再帰で行う。
-    /// </remarks>
     let rec private dedupeKeyedStep (_: obj) (stateObj: obj) =
         let state = unbox<DedupeKeyedState> stateObj
 
@@ -78,10 +70,8 @@ module internal OpsSetOp =
     /// 入力を符号化キー順に整列して重複を落とす（キー列つき）。
     /// `ExtSort` が作業メモリの上限を超えた分を一時ファイルへ退避する。
     let private sortDistinctKeyed (budget: MemoryBudget) (src: Op) =
-        sortKeyedRows budget src |> Result.map dedupeSorted
-
-    /// キー列を除いた行。
-    let private rowOf (row: Row) = Array.sub row 0 (row.Length - 1)
+        ExtSort.sortRowsWithLimit budget () (fun () _ -> DbOk()) compareKeyed None (Op.map addKey src)
+        |> Result.map dedupeSorted
 
     /// 突き合わせの現在行。
     type private Peeked =
@@ -94,17 +84,15 @@ module internal OpsSetOp =
 
     /// キー列つきの1行を保留行へ変換する。
     let private peekedOf (row: Row) (rest: Op) =
-        match keyOf row with
-        | Ok key ->
-            ret (
-                Some
-                    {
-                        Row = rowOf row
-                        Key = key
-                        Rest = rest
-                    }
-            )
-        | Error e -> err e
+        keyOf row
+        >>= fun key ->
+            Some
+                {
+                    Row = Array.sub row 0 (row.Length - 1)
+                    Key = key
+                    Rest = rest
+                }
+            |> ret
 
     /// 1行読む（キー列は取り出して保持する）。
     let private peek (src: Op) =
@@ -115,10 +103,10 @@ module internal OpsSetOp =
 
     /// 保留行が無いときに次を読む。
     let private ensureFromRest (rest: Op) =
-        match peek rest with
-        | Ok(Some p) -> ret (Some p, p.Rest)
-        | Ok None -> ret (None, Op.Empty)
-        | Error e -> err e
+        peek rest
+        >>= function
+            | Some p -> ret (Some p, p.Rest)
+            | None -> ret (None, Op.Empty)
 
     /// 現在行を用意する。
     /// `rest` は「保留行の次」を指す（保留行を消費したらそのまま次へ進めばよい）。
@@ -179,10 +167,6 @@ module internal OpsSetOp =
     /// INTERSECT / EXCEPTの突き合わせ本体。
     /// `matches` は「一致した行を出す」= INTERSECT、「一致しない行を出す」= EXCEPT。
     /// 両入力はキー順に整列済みで、同じキーの行は1つだけである。
-    /// <remarks>
-    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
-    /// 一致しない行の読み飛ばしは末尾再帰で行う。
-    /// </remarks>
     let rec private mergeStep (configObj: obj) (stateObj: obj) =
         let config = unbox<MergeConfig> configObj
         let state = unbox<MergeState> stateObj
@@ -190,14 +174,8 @@ module internal OpsSetOp =
         match ensure state.LeftPending state.LeftRest with
         | Ok(Some left, nextLeft) ->
             match ensure state.RightPending state.RightRest with
-            | Ok(Some right, nextRight) ->
-                match mergeActionOf config.Matches left nextLeft (Some right) nextRight with
-                | MergeDone -> OpStep.OpDone
-                | MergeEmit(row, lp, lr, rp, rr) ->
-                    OpStep.OpRow(row, Op.ofState configObj (box (mergeStateOf lp lr rp rr)) mergeStep)
-                | MergeSkip(lp, lr, rp, rr) -> mergeStep configObj (box (mergeStateOf lp lr rp rr))
-            | Ok(None, _) ->
-                match mergeActionOf config.Matches left nextLeft None Op.Empty with
+            | Ok(right, nextRight) ->
+                match mergeActionOf config.Matches left nextLeft right nextRight with
                 | MergeDone -> OpStep.OpDone
                 | MergeEmit(row, lp, lr, rp, rr) ->
                     OpStep.OpRow(row, Op.ofState configObj (box (mergeStateOf lp lr rp rr)) mergeStep)

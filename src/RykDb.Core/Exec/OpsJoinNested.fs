@@ -275,7 +275,7 @@ module internal OpsJoinNested =
     /// 索引入れ子ループの共通本体。
     let private indexedJoinWith (isLeft: bool) (ctx: IndexedJoinContext) =
         JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual
-        >>= fun () -> ret (OpsJoinHash.joinProbe (indexedProbeOf isLeft ctx))
+        >>= fun () -> ret (OpsJoinProbe.joinProbe (indexedProbeOf isLeft ctx))
 
     /// INNER JOIN（インデックス入れ子ループ）。
     /// 索引検索の結果はmaterializeせず1行ずつ流す。

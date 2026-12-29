@@ -162,8 +162,8 @@ module internal HostSnapshot =
                     runtime.Readers <- runtime.Readers + 1
                     Ok state)
 
-        match entered with
-        | Ok state ->
+        entered
+        >>= fun state ->
             try
                 let store, versionLease = RowStoreScan.acquireSnapshot state.Store
                 let readState = readStateOf state store
@@ -177,7 +177,6 @@ module internal HostSnapshot =
             with _ ->
                 releaseRead runtime
                 reraise ()
-        | Error e -> err e
 
     /// transaction内の文を読み取りsnapshot上で実行し、leaseを必ず解放する。
     /// `cache` があればSELECTの計画を再利用する（transaction中も有効）。

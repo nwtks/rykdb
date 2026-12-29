@@ -54,9 +54,8 @@ module internal DmlWriteGuards =
         checks
         |> foldOk
             (fun () (name, expr) ->
-                match Eval.eval schema row expr with
-                | Error e -> err e
-                | Ok value ->
+                Eval.eval schema row expr
+                >>= fun value ->
                     if EvalValue.truthOfValue value = TruthValue.False then
                         let label = name |> Option.defaultWith (fun () -> Expr.toDisplayString expr)
                         sprintf "CHECK制約に違反: %s" label |> DbError.constraintViolation |> err
@@ -102,8 +101,8 @@ module internal DmlWriteGuards =
     /// UNIQUE予約キーを作る。
     let private reservationKeyOf (access: IndexAccess) (values: Row) =
         match uniqueKeyOf access values with
-        | None -> Ok None
         | Some keyValues -> KeyBuilder.ofValues keyValues |> Result.map Some
+        | None -> Ok None
 
     /// UNIQUE索引値の予約を増減する（NULLは予約しない）。
     let private changeUniqueReservationAt
@@ -112,12 +111,12 @@ module internal DmlWriteGuards =
         (access: IndexAccess)
         =
         function
-        | None -> ret txn
         | Some(values: Row) ->
-            match reservationKeyOf access values with
-            | Error e -> err e
-            | Ok None -> ret txn
-            | Ok(Some key) -> ret (change access.Index.Name key txn)
+            reservationKeyOf access values
+            >>= function
+                | Some key -> ret (change access.Index.Name key txn)
+                | None -> ret txn
+        | None -> ret txn
 
     /// txn内で消えたUNIQUE値の予約を解放する（最終状態に残らない値は競合しない）。
     let private releaseUniqueValuesAt =

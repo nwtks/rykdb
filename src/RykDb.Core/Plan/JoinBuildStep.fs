@@ -95,12 +95,12 @@ module internal JoinBuildStep =
         | [] -> ret (withLeftoverOnFilter env usedOns acc, accSchema, used)
         | next :: tail ->
             match env.ByName |> Map.tryFind next with
-            | None -> err (DbError.internalError "結合順の候補がFROM / JOINの別名に対応しません")
             | Some index ->
                 match buildInnerStep env acc accSchema joined used usedOns next index with
                 | Ok(node, schema, used', usedOns') ->
                     applyJoinOrder env node schema (Set.add next joined) used' usedOns' tail
                 | Error e -> err e
+            | None -> DbError.internalError "結合順の候補がFROM / JOINの別名に対応しません" |> err
 
     /// 依存が満たされた結合か。
     let private fitsReady (nameOf: 'a -> 'b) (ready: Set<'b>) ((i, _), refs) =

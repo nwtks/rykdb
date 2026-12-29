@@ -27,10 +27,10 @@ module internal InsertUnique =
     let private checkPrimaryKey (schema: TableSchema) (pkBytes: byte array) (txn: Transaction) (ctx: ExecContext) =
         let existsMask = Array.create schema.Columns.Length false
 
-        match RowPrimary.getByPrimaryKeyBytesWithTxnMask ctx.Store schema pkBytes existsMask ctx.Visible txn with
-        | Ok(Some _) -> err (sprintf "PRIMARY KEY制約に違反: %s" schema.Name |> DbError.constraintViolation)
-        | Ok None -> ret ()
-        | Error e -> err e
+        RowPrimary.getByPrimaryKeyBytesWithTxnMask ctx.Store schema pkBytes existsMask ctx.Visible txn
+        >>= function
+            | Some _ -> sprintf "PRIMARY KEY制約に違反: %s" schema.Name |> DbError.constraintViolation |> err
+            | None -> ret ()
 
     /// 文内で確定したキーとの重複を検査する。
     /// `Some true` はスキャンが必要、`Some false` は確定済み、`None` はエラー。
@@ -148,8 +148,8 @@ module internal InsertUnique =
         | [] -> ret (pkBytes, added)
         | access :: rest ->
             match checkOneUniqueIndex schema row guard ctx added pkMask pk access with
-            | Error e -> err e
             | Ok added -> checkUniqueIndexes schema row guard ctx added pkMask pk pkBytes rest
+            | Error e -> err e
 
     /// 主キーとUNIQUE索引の重複を検査し、確定した主キーのバイト列と更新済みガードを返す。
     /// 主キーは同じ文の先行行も含む累積のtransactionで検査する
@@ -204,5 +204,5 @@ module internal InsertUnique =
 
             do! DmlWriteGuards.checkConstraints checksExprs (Schema.ofTable schema.Name None schema) row
             let! next = insertWithKeyPrepared pkBytes txn schema accesses row
-            return! ForeignKeyCheck.checkChildRow ctx.Store ctx.Visible next schema checks row
+            return! ForeignKeyCheckChild.checkChildRow ctx.Store ctx.Visible next schema checks row
         }

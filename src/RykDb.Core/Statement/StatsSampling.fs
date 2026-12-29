@@ -6,13 +6,9 @@
 namespace RykDb.Core
 
 module internal StatsSampling =
-    open StatsMath
-
     /// 走査の進捗報告とキャンセル確認の間隔（行数）。
     [<Literal>]
     let private ProgressIntervalRows = 8192L
-
-    // 標本・NDV・ヒストグラムの数値計算は StatsMath.fs。
 
     /// 列ペアreservoirの状態（reservoir内件数・走査件数・乱数状態）。
     /// 走査ループから値として引き回す（共有の可変状態を持たない）。
@@ -89,7 +85,7 @@ module internal StatsSampling =
 
         preferred @ rest
         |> List.distinct
-        |> List.truncate PairMaxColumns
+        |> List.truncate StatsMath.PairMaxColumns
         |> Array.ofList
 
     /// テーブルの列と索引からアキュムレータを作る。
@@ -108,7 +104,7 @@ module internal StatsSampling =
             Indexes = indexes
             PrimaryKey = primaryKeyAccumulatorOf schemaColumns schema
             PairPositions = pairPositionsOf schemaColumns schema state
-            PairSamples = Array.zeroCreate PairSampleRows
+            PairSamples = Array.zeroCreate StatsMath.PairSampleRows
         }
 
     /// 文字列キーの出現数を1増やす（なければ1）。
@@ -167,9 +163,9 @@ module internal StatsSampling =
         if List.length current < limit then
             samples.[position] <- v :: current
         else
-            let state = nextRandom (sampleStateOf rng position)
+            let state = StatsMath.nextRandom (sampleStateOf rng position)
             rng.[position] <- state
-            let j = randomIndex state seen
+            let j = StatsMath.randomIndex state seen
 
             if j < limit then
                 replaceSample samples position j v
@@ -231,8 +227,8 @@ module internal StatsSampling =
                 Seen = seen
             }
         else
-            let rng = nextRandom state.Rng
-            let j = randomIndex rng seen
+            let rng = StatsMath.nextRandom state.Rng
+            let j = StatsMath.randomIndex rng seen
 
             if j < samples.Length then
                 samples.[j] <- row
@@ -319,7 +315,7 @@ module internal StatsSampling =
                 match SstEntry.value entry with
                 | ValueNone -> sampleScan cancel progress tableName reservoir count sampleCount rng rest
                 | ValueSome row ->
-                    let rng = nextRandom rng
+                    let rng = StatsMath.nextRandom rng
                     let count = count + 1L
                     let capacity = reservoir.Length
 
@@ -327,7 +323,7 @@ module internal StatsSampling =
                         reservoir.[sampleCount] <- row
                         sampleScan cancel progress tableName reservoir count (sampleCount + 1) rng rest
                     else
-                        let j = randomIndex rng count
+                        let j = StatsMath.randomIndex rng count
 
                         if j < capacity then
                             reservoir.[j] <- row
@@ -372,7 +368,7 @@ module internal StatsSampling =
         (initialState: PairReservoirState)
         (scan: SstScan)
         =
-        match sample |> Option.map (min MaxSampleRows) with
+        match sample |> Option.map (min StatsMath.MaxSampleRows) with
         | None ->
             result {
                 let! count, bytes, state =

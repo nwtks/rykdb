@@ -139,9 +139,9 @@ module internal StorageEngineRead =
         (work: (int * byte array * FileMetaData list) list)
         =
         match probeFilesMaskedRound results mask visible engine work with
-        | Error e -> err e
         | Ok [] -> ret results
         | Ok nextWork -> probeFilesMasked results mask visible engine nextWork
+        | Error e -> err e
 
     /// 複数キーのポイントルックアップ。
     /// まず全キーをmemtableで引き、残りは候補ファイルごとにまとめてブロック単位で引く

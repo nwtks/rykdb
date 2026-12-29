@@ -314,10 +314,7 @@ module internal HostRuntime =
     /// </remarks>
     let serialized (run: Committed -> Result<Committed * 'a, DbError>) (runtime: HostRuntime) =
         let outcome, position = runUnderWriteGate runtime run
-
-        match outcome with
-        | Ok value -> awaitDurability runtime value position
-        | Error e -> err e
+        outcome >>= fun value -> awaitDurability runtime value position
 
     /// 1回限りの解放を記録するキー。
     let private onceGuardKey = "done"

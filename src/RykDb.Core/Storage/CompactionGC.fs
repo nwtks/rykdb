@@ -94,10 +94,10 @@ module internal CompactionGC =
             match SstMerge.next merge with
             | SstStepDone -> ret NextGroupDone
             | SstStepEntry(newest, afterNewest) ->
-                match gatherGroup shouldStop activeSnapshot newest afterNewest struct ([], 0, false) with
-                | Ok GatherStopped -> ret NextGroupStopped
-                | Ok(Gathered(rest, keptOlder, dropped)) ->
-                    let kept, droppedTombstones = keptGroupOf dropTombstones keptOlder newest
-                    ret (NextGroup(kept, dropped, droppedTombstones, rest))
-                | Error e -> err e
+                gatherGroup shouldStop activeSnapshot newest afterNewest struct ([], 0, false)
+                >>= function
+                    | GatherStopped -> ret NextGroupStopped
+                    | Gathered(rest, keptOlder, dropped) ->
+                        let kept, droppedTombstones = keptGroupOf dropTombstones keptOlder newest
+                        ret (NextGroup(kept, dropped, droppedTombstones, rest))
             | SstStepError e -> err e

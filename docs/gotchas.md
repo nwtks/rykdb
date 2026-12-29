@@ -93,7 +93,7 @@ WHERE pushdownで右部分木の`Filter`を実行せずスキャンへ直接入�
 
 INNER JOINだけを安全にpushdownする。
 LEFT JOINの右側述語は結合後に置く。
-`ScanPlanner.impliedByScan`が走査で保証済みの等値述語を`Filter`から除く。
+`ScanMethodImplication.impliedByScan`が走査で保証済みの等値述語を`Filter`から除く。
 
 ### 3.3 INLで吸収済みの等値を戻さないと結果を誤る
 
@@ -371,10 +371,10 @@ Memory分岐も同じsaltで16本へ分ける。
 
 複数行の親DELETEを常に「親キーの集合 + 子の全走査1回」で検査すると、索引付きの子でも2行の削除で子の索引全体を読む。
 
-- 子を索引（または主キー）で引けるなら、親が`ForeignKey.MaxParentLookups`（16）以下は行ごとのprefix lookup + `LIMIT 1`で検査する。
+- 子を索引（または主キー）で引けるなら、親が`ForeignKeyCheckParent.MaxParentLookups`（16）以下は行ごとのprefix lookup + `LIMIT 1`で検査する。
 - 索引を持たない子と16行超は全走査1回にする（行ごとの全走査を繰り返さない）。
 
-回帰: `ForeignKeyCheck.checkRestrictParentDeletes: 少行の親DELETEは子を全走査しない`
+回帰: `ForeignKeyCheckParent.checkRestrictParentDeletes: 少行の親DELETEは子を全走査しない`
 （子20行と2000行の確保量差で経路を検査）。
 
 ### 3.42 数値リテラル直後の識別子を別名として扱うと`0x1F`などが通る

@@ -275,7 +275,7 @@ let ``末尾再帰: 右probeの状態機械は1MiBスタックでバッチ有無
             }
 
         let rows =
-            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (OpsJoinHash.joinProbe ctx))
+            ok (Op.toArrayLimited System.Int64.MaxValue System.Int64.MaxValue (OpsJoinProbe.joinProbe ctx))
 
         Assert.Equal<int>(100_000, rows.Length)
 

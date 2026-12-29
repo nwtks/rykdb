@@ -6,16 +6,13 @@
 namespace RykDb.Core
 
 module internal StatsCollector =
-    open StatsMath
-    open StatsSampling
-
     /// 1列の統計を組み立てる。
     let private columnStatsOf
         (histogramBuckets: int)
         (mcvLimit: int)
         (totalRows: int64)
         (sampleSize: int64)
-        (acc: StatsAccumulators)
+        (acc: StatsSampling.StatsAccumulators)
         (i: int)
         (col: ColumnDefinition)
         =
@@ -31,23 +28,23 @@ module internal StatsCollector =
 
         let histogram =
             match acc.NumericSamples.TryGetValue i with
-            | true, samples -> equiDepthHistogram histogramBuckets samples
+            | true, samples -> StatsMath.equiDepthHistogram histogramBuckets samples
             | _ -> []
 
         {
             Name = col.Name
-            NDV = estimateNdv totalRows sampleSize acc.ColumnSets.[i]
-            Nulls = scaleNulls totalRows sampleSize nulls
+            NDV = StatsMath.estimateNdv totalRows sampleSize acc.ColumnSets.[i]
+            Nulls = StatsMath.scaleNulls totalRows sampleSize nulls
             Min = minValue
             Max = maxValue
             Histogram = histogram
-            Mcv = frequentValues mcvLimit totalRows sampleSize acc.ColumnSets.[i]
+            Mcv = StatsMath.frequentValues mcvLimit totalRows sampleSize acc.ColumnSets.[i]
         }
 
     /// 列ごとの統計を組み立てる。
     let private buildColumnStats
         (schemaColumns: ColumnDefinition array)
-        (acc: StatsAccumulators)
+        (acc: StatsSampling.StatsAccumulators)
         (totalRows: int64)
         (sampleSize: int64)
         (histogramBuckets: int)
@@ -70,7 +67,7 @@ module internal StatsCollector =
             Columns = index.Columns
             PrefixNDV =
                 sets
-                |> Array.map (fun set -> estimateNdv totalRows sampleSize set)
+                |> Array.map (fun set -> StatsMath.estimateNdv totalRows sampleSize set)
                 |> List.ofArray
         }
 
@@ -108,7 +105,7 @@ module internal StatsCollector =
                 let right = row.[rightPos]
 
                 if not (SqlValue.isNull left) && not (SqlValue.isNull right) then
-                    bumpCount counts (pairKeyOf left right)
+                    StatsSampling.bumpCount counts (pairKeyOf left right)
 
         counts
 
@@ -133,7 +130,7 @@ module internal StatsCollector =
                         * (1.0 - nullRateOf columnArray totalRows rightPos)
                     ))
 
-            let ndv = estimateNdv nonNullRows nonNull counts
+            let ndv = StatsMath.estimateNdv nonNullRows nonNull counts
 
             if ndv > 1L then
                 Some
@@ -156,7 +153,7 @@ module internal StatsCollector =
 
     /// テキスト列の前方一致見積り用に、異なる値を並び順のまま等間隔で間引く。
     /// 列の集合キーはSQLリテラル表記（`'...'`）なので、引用符を外して保存する。
-    let private buildTextSamples (schemaColumns: ColumnDefinition array) (acc: StatsAccumulators) =
+    let private buildTextSamples (schemaColumns: ColumnDefinition array) (acc: StatsSampling.StatsAccumulators) =
         schemaColumns
         |> Array.indexed
         |> Array.choose (fun (i, col) ->
@@ -168,7 +165,7 @@ module internal StatsCollector =
                 if values.Length = 0 then
                     None
                 else
-                    let take = min TextSampleLimit values.Length
+                    let take = min StatsMath.TextSampleLimit values.Length
                     let step = max 1 (values.Length / take)
 
                     let samples =
@@ -184,7 +181,7 @@ module internal StatsCollector =
         (schemaColumns: ColumnDefinition array)
         (columns: ColumnStats list)
         (totalRows: int64)
-        (acc: StatsAccumulators)
+        (acc: StatsSampling.StatsAccumulators)
         (pairCount: int)
         =
         let positions = acc.PairPositions
@@ -243,7 +240,7 @@ module internal StatsCollector =
     /// 主キーprefixごとのNDV。
     let private primaryKeyPrefixNdvOf (totalRows: int64) (sampleSize: int64) =
         function
-        | Some(_, sets) -> sets |> Array.map (estimateNdv totalRows sampleSize) |> List.ofArray
+        | Some(_, sets) -> sets |> Array.map (StatsMath.estimateNdv totalRows sampleSize) |> List.ofArray
         | None -> []
 
     /// テーブルの行数、列NDV・NULL数・数値範囲、索引prefix NDVを収集する。
@@ -259,15 +256,15 @@ module internal StatsCollector =
 
         result {
             let! schema = Catalog.toTableSchema defn
-            let acc = createStatsAccumulators schema state
-            let histogramSamples = HistogramSamples
-            let histogramBuckets = HistogramBuckets
+            let acc = StatsSampling.createStatsAccumulators schema state
+            let histogramSamples = StatsMath.HistogramSamples
+            let histogramBuckets = StatsMath.HistogramBuckets
             let! scan = RowStoreScan.scan schema.Storage [||] 0 state.Store
-            let accumulate = accumulateRow acc histogramSamples
-            let initialPairState = initialPairReservoirState
+            let accumulate = StatsSampling.accumulateRow acc histogramSamples
+            let initialPairState = StatsSampling.initialPairReservoirState
 
             let! totalRows, sampleSize, rowBytesTotal, pairState =
-                collectScanTotals defn.Name cancel progress sample accumulate initialPairState scan
+                StatsSampling.collectScanTotals defn.Name cancel progress sample accumulate initialPairState scan
 
             let rowBytes = sampleRowBytesOf sampleSize rowBytesTotal
 

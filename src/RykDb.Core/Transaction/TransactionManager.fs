@@ -1,6 +1,6 @@
 // ===========================================================================
 // TransactionManager — commit順序・履歴GC・commit/abort（競合検出はTransactionConflict）。
-// 依存: DbError / KeyHistory / Snapshot / Transaction / TransactionConflict
+// 依存: DbError / KeyHistory / Snapshot / Transaction / TransactionConflict / TransactionHistory
 // ===========================================================================
 
 namespace RykDb.Core
@@ -248,60 +248,6 @@ module internal TransactionManager =
             HistoryGcThreshold = manager.HistoryGcThreshold
         }
 
-    /// 競合キー文字列からkeyspaceとbase64キー部分に分ける。
-    let private splitConflictKey (key: string) =
-        match key.LastIndexOf ':' with
-        | -1 -> None
-        | i -> Some(key.Substring(0, i), key.Substring(i + 1))
-
-    /// 既存より新しいSeqNoだけを履歴へ記録する。
-    let private keepNewestSeqOf (seq: SeqNo) (acc: Map<string, SeqNo>) (k: string) =
-        match acc |> Map.tryFind k with
-        | Some old when old >= seq -> acc
-        | _ -> Map.add k seq acc
-
-    /// フラット履歴とkeyspace別順序履歴の組。
-    type private HistoryPair = Map<string, SeqNo> * Map<string, KeyHistory option>
-
-    /// 1エントリのSeqNoを両方の履歴へ記録する（助言は除外）。
-    let private recordEntrySeqBoth (ks: string) (txn: Transaction) ((flat, byKs): HistoryPair) (e: Entry) =
-        let k = Transaction.conflictKey ks e.Key
-
-        if Set.contains k txn.AdvisoryKeys then
-            flat, byKs
-        else
-            let byKs' =
-                byKs
-                |> Map.change ks (function
-                    | Some tree -> Some(KeyHistory.add e.Key e.SeqNo tree)
-                    | None -> Some(KeyHistory.add e.Key e.SeqNo None))
-
-            keepNewestSeqOf e.SeqNo flat k, byKs'
-
-    /// 1予約のSeqNoを両方の履歴へ記録する。
-    let private recordReservationSeqBoth (commitSeq: SeqNo) ((flat, byKs): HistoryPair) (k: string) =
-        let ks, encoded =
-            match splitConflictKey k with
-            | Some pair -> pair
-            | None -> k, ""
-
-        let byKs' =
-            let decoded =
-                try
-                    Some(System.Convert.FromBase64String encoded)
-                with _ ->
-                    None
-
-            match decoded with
-            | Some keyBytes ->
-                byKs
-                |> Map.change ks (function
-                    | Some tree -> Some(KeyHistory.add keyBytes commitSeq tree)
-                    | None -> Some(KeyHistory.add keyBytes commitSeq None))
-            | None -> byKs
-
-        keepNewestSeqOf commitSeq flat k, byKs'
-
     /// バッファに積まれたエントリ数。
     let private bufferedEntryCount (txn: Transaction) =
         txn.Buffers |> Map.fold (fun acc _ entries -> acc + uint64 entries.Count) 0UL
@@ -365,85 +311,12 @@ module internal TransactionManager =
             ActiveSnapshotCounts = removeSnapshotCount txn.Snapshot.SeqNo manager.ActiveSnapshotCounts
         }
 
-    /// 境界より古い履歴を両方から捨てたもの。
-    let private filterOldHistoryBoth ((flat, byKs): HistoryPair) (gcThreshold: SeqNo) =
-        let flat' = flat |> Map.filter (fun _ seq -> seq >= gcThreshold)
-
-        let byKs' =
-            byKs
-            |> Map.map (fun _ tree -> KeyHistory.filterSeq gcThreshold tree)
-            |> Map.filter (fun _ tree -> tree.IsSome)
-
-        flat', byKs'
-
-    /// 今回のcommitのキーを両方の履歴へ記録する（UNIQUE予約を含む）。
-    /// 助言の書き込み（`AdvisoryKeys`）は履歴に残さない（競合判定に使わないため）。
-    let private historyWithOf
-        (txn: Transaction)
-        (batches: (string * Entry array) list)
-        (commitSeq: SeqNo)
-        ((flat, byKs): HistoryPair)
-        =
-        let flat', byKs' =
-            batches
-            |> List.fold (fun acc (ks, entries) -> entries |> Array.fold (recordEntrySeqBoth ks txn) acc) (flat, byKs)
-
-        txn.Reservations
-        |> Map.fold (fun acc k _ -> recordReservationSeqBoth commitSeq acc k) (flat', byKs')
-
-    /// 今回のcommitより後に必要な履歴だけを残す。
-    /// `HistoryGcThreshold` が変わらない間は、前回のfilterで境界より古いキーが
-    /// 残っていないため全件filterを省略する。
-    let private boundedHistory
-        (txn: Transaction)
-        (manager: TransactionManager)
-        (batches: (string * Entry array) list)
-        (commitSeq: SeqNo)
-        (gcThreshold: SeqNo)
-        =
-        if gcThreshold > commitSeq then
-            (Map.empty, Map.empty), gcThreshold
-        elif gcThreshold <= manager.HistoryGcThreshold then
-            historyWithOf txn batches commitSeq (manager.LastCommitted, manager.RangeHistory),
-            manager.HistoryGcThreshold
-        else
-            let updated =
-                historyWithOf txn batches commitSeq (manager.LastCommitted, manager.RangeHistory)
-
-            filterOldHistoryBoth updated gcThreshold, gcThreshold
-
-    /// 上限超過時に今回分だけ残した履歴とConflictFloor。
-    let private capHistory
-        (txn: Transaction)
-        (manager: TransactionManager)
-        (batches: (string * Entry array) list)
-        (commitSeq: SeqNo)
-        =
-        historyWithOf txn batches commitSeq (Map.empty, Map.empty), max manager.ConflictFloor commitSeq
-
     /// 今回のcommit後のGC境界。
     let private gcThresholdOf (manager: TransactionManager) (commitSeq: SeqNo) =
         activeSnapshot
             { manager with
                 LastCommitSeqNo = commitSeq
             }
-
-    /// 今回のcommitの履歴・ConflictFloor・適用したGC境界。
-    let private historyOf
-        (txn: Transaction)
-        (manager: TransactionManager)
-        (batches: (string * Entry array) list)
-        (commitSeq: SeqNo)
-        (gcThreshold: SeqNo)
-        =
-        let unbounded, thresholdAfter =
-            boundedHistory txn manager batches commitSeq gcThreshold
-
-        if (fst unbounded).Count > manager.MaxLastCommittedKeys then
-            let capped, conflictFloor = capHistory txn manager batches commitSeq
-            capped, conflictFloor, commitSeq
-        else
-            unbounded, manager.ConflictFloor, thresholdAfter
 
     /// commit後のmanagerを組み立てる。
     let private stagedManagerOf
@@ -453,16 +326,27 @@ module internal TransactionManager =
         (commitSeq: SeqNo)
         (gcThreshold: SeqNo)
         =
-        let (lastCommitted, rangeHistory), conflictFloor, historyGc =
-            historyOf txn manager batches commitSeq gcThreshold
+        let history =
+            TransactionHistory.updateAfterCommit
+                txn
+                batches
+                commitSeq
+                gcThreshold
+                {
+                    LastCommitted = manager.LastCommitted
+                    RangeHistory = manager.RangeHistory
+                    ConflictFloor = manager.ConflictFloor
+                    HistoryGcThreshold = manager.HistoryGcThreshold
+                }
+                manager.MaxLastCommittedKeys
 
         { manager with
             NextSeqNo = commitSeq + 1UL
-            LastCommitted = lastCommitted
-            RangeHistory = rangeHistory
+            LastCommitted = history.LastCommitted
+            RangeHistory = history.RangeHistory
             LastCommitSeqNo = commitSeq
-            ConflictFloor = conflictFloor
-            HistoryGcThreshold = historyGc
+            ConflictFloor = history.ConflictFloor
+            HistoryGcThreshold = history.HistoryGcThreshold
         }
 
     /// 検査済みのcommitを適用して(manager, commitSeq, batches)を返す。

@@ -166,9 +166,8 @@ module internal HostDdl =
 
         let result =
             lock runtime.DdlGate (fun () ->
-                match admitDdl runtime timeoutMs with
-                | Ok willWait -> runAdmittedDdl local limits stmt timeoutMs willWait runtime
-                | Error e -> err e)
+                admitDdl runtime timeoutMs
+                >>= fun willWait -> runAdmittedDdl local limits stmt timeoutMs willWait runtime)
 
         observeStatement runtime OperationKind.Ddl "DDLを実行しました" "DDLに失敗しました" started.Elapsed.TotalMilliseconds result
         result

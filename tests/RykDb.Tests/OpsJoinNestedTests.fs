@@ -254,7 +254,7 @@ let ``結合: バッチlookupはブロック境界をまたいでも同じ結果
             | [] -> Ok(acc |> List.rev |> List.toArray)
             | key :: tail ->
                 match diffLookup rightRows keys key with
-                | Error e -> Error e
+                | Error e -> err e
                 | Ok op -> go (op :: acc) tail
 
         go [] (keyList |> Array.toList)

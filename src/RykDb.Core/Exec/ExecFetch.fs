@@ -10,10 +10,6 @@ module internal ExecFetch =
     [<Literal>]
     let private FetchBatchSize = 64
 
-    /// 索引行から主キー値を取り出す。
-    let private primaryKeyValuesOf (pkPositions: int array) (row: Row) =
-        pkPositions |> Array.map (fun i -> row.[i])
-
     /// 復号されていない主キーがあるか。
     let private hasUnloadedPk =
         Array.exists (function
@@ -30,7 +26,7 @@ module internal ExecFetch =
 
     /// 索引行から主キーの符号化バイト列を作る。
     let private keyOfRow (pkPositions: int array) (row: Row) =
-        let pk = primaryKeyValuesOf pkPositions row
+        let pk = pkPositions |> Array.map (fun i -> row.[i])
 
         if hasUnloadedPk pk then
             DbError.internalError "索引fetch: 主キーが復号されていません" |> err

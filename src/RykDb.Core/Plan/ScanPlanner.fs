@@ -6,8 +6,6 @@
 namespace RykDb.Core
 
 module internal ScanPlanner =
-    open ScanBounds
-
     /// テーブル参照を解決してバインディングを作る。
     let bindTable (ctx: ExecContext) (r: TableRef) =
         let realName = r.Name
@@ -43,7 +41,7 @@ module internal ScanPlanner =
     [<TailCall>]
     let rec scanOrder (tableOf: string -> TableSchema option) =
         function
-        | Logical.Scan(name, method) -> scanOrderOfScan tableOf name method
+        | Logical.Scan(name, method) -> ScanBounds.scanOrderOfScan tableOf name method
         | Logical.Filter(_, child)
         | Logical.Limit(_, _, child) -> scanOrder tableOf child
         | Logical.Values _ -> Some []
@@ -53,8 +51,9 @@ module internal ScanPlanner =
     [<TailCall>]
     let rec scanOrderDesc (tableOf: string -> TableSchema option) =
         function
-        | Logical.Scan(name, ScanMethod.RangeScanDesc _) -> tableOf name |> Option.bind primaryKeyOrder
-        | Logical.Scan(name, ScanMethod.IndexRangeScanDesc(indexName, _, _)) -> indexOrderOf tableOf name indexName
+        | Logical.Scan(name, ScanMethod.RangeScanDesc _) -> tableOf name |> Option.bind ScanBounds.primaryKeyOrder
+        | Logical.Scan(name, ScanMethod.IndexRangeScanDesc(indexName, _, _)) ->
+            ScanBounds.indexOrderOf tableOf name indexName
         | Logical.Filter(_, child)
         | Logical.Limit(_, _, child) -> scanOrderDesc tableOf child
         | _ -> None
@@ -69,12 +68,13 @@ module internal ScanPlanner =
         (orderNames: string list)
         =
         Catalog.indexesOf b.RealName catalog
-        |> List.filter (fun index -> prefixMatches orderNames (indexDefOrderColumns pkNames index))
-        |> List.sortByDescending (fun index -> List.length (indexDefOrderColumns pkNames index))
+        |> List.filter (fun index ->
+            ScanBounds.prefixMatches orderNames (ScanBounds.indexDefOrderColumns pkNames index))
+        |> List.sortByDescending (fun index -> List.length (ScanBounds.indexDefOrderColumns pkNames index))
         |> List.tryHead
         |> Option.map (fun index ->
             let lower, upper =
-                orderedKeysOf b predicates tn (indexDefOrderColumns pkNames index)
+                ScanBounds.orderedKeysOf b predicates tn (ScanBounds.indexDefOrderColumns pkNames index)
 
             ScanMethod.IndexRangeScan(index.IndexName, Option.defaultValue [||] lower, upper))
 
@@ -88,8 +88,8 @@ module internal ScanPlanner =
             let tn = refName b
             let pkNames = b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)
 
-            if not (List.isEmpty pkNames) && prefixMatches orderNames pkNames then
-                let lower, upper = orderedKeysOf b predicates tn pkNames
+            if not (List.isEmpty pkNames) && ScanBounds.prefixMatches orderNames pkNames then
+                let lower, upper = ScanBounds.orderedKeysOf b predicates tn pkNames
                 Some(ScanMethod.RangeScan(tn, Option.defaultValue [||] lower, upper))
             else
                 orderedIndexScanOf catalog b predicates tn pkNames orderNames
@@ -105,10 +105,10 @@ module internal ScanPlanner =
         =
         Catalog.indexSchemasOf b.RealName catalog
         |> List.tryPick (fun idx ->
-            let columns = indexOrderColumns pkNames idx
+            let columns = ScanBounds.indexOrderColumns pkNames idx
 
-            if prefixMatches orderNames columns then
-                let lower, upper = orderedKeysOf b predicates tn columns
+            if ScanBounds.prefixMatches orderNames columns then
+                let lower, upper = ScanBounds.orderedKeysOf b predicates tn columns
                 Some(ScanMethod.IndexRangeScanDesc(idx.Name, lower, upper))
             else
                 None)
@@ -122,25 +122,8 @@ module internal ScanPlanner =
             let tn = refName b
             let pkNames = b.Schema.PrimaryKey |> List.map (fun i -> b.Schema.Columns.[i].Name)
 
-            if not (List.isEmpty pkNames) && prefixMatches orderNames pkNames then
-                let lower, upper = orderedKeysOf b predicates tn pkNames
+            if not (List.isEmpty pkNames) && ScanBounds.prefixMatches orderNames pkNames then
+                let lower, upper = ScanBounds.orderedKeysOf b predicates tn pkNames
                 Some(ScanMethod.RangeScanDesc(tn, lower, upper))
             else
                 orderedIndexScanDescOf catalog b predicates tn pkNames orderNames
-
-    /// WHEREから等価条件を探して走査方法を決める。
-    /// 統計があるときは索引候補の推定行数と表の行数を比較し、
-    /// 索引が十分に絞れない場合は全走査を選ぶ。
-    let chooseScanMethod
-        (statsOf: string -> TableStats option)
-        (b: TableBinding)
-        (catalog: Catalog)
-        (predicates: Expr list)
-        =
-        ScanMethod.chooseScanMethod statsOf b catalog predicates
-
-    /// 走査方法が同じ等値条件を保証するか。
-    /// `PkLookup` / `IndexLookup` が吸収済みの `col = 定数` をFilterから落とすために使う
-    /// （残しても結果は変わらないが、行ごとに二重評価になる）。
-    let impliedByScan (catalog: Catalog) (b: TableBinding) (method: ScanMethod) (predicate: Expr) =
-        ScanMethod.impliedByScan catalog b method predicate

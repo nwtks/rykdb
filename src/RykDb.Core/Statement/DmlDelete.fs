@@ -111,7 +111,7 @@ module internal DmlDelete =
             do! EvalPrepare.checkPrepared resolve
             do! checkDeleteTypes targetSchema where qualifiedWhere
             let! accesses = RowAccess.prepareIndexAccess schema
-            let! checks = ForeignKeyCheck.prepareParentDeleteChecks ctx.Catalog schema
+            let! checks = ForeignKeyCheckParent.prepareParentDeleteChecks ctx.Catalog schema
             let mask = deleteMaskFor targetSchema schema where checks
             return resolve, accesses, checks, mask
         }
@@ -139,8 +139,8 @@ module internal DmlDelete =
                     bytes + DmlWriteGuards.rowByteCount row + DmlWriteGuards.RowOverheadBytes
 
                 match DmlWriteGuards.checkRowLimit "DELETE" limitBytes bytes with
-                | Error e -> err e
                 | Ok() -> collectDeleteRow (row :: acc) bytes next limitBytes matched
+                | Error e -> err e
 
     /// DELETEの候補行を開いて集める。
     let private collectDeleteRows
@@ -215,7 +215,7 @@ module internal DmlDelete =
     let private applyActionCheck (ctx: ExecContext) (txn: Transaction) (check: ParentDeleteCheck) (rows: Row list) =
         result {
             let! children =
-                ForeignKeyCheck.collectReferencingChildren ctx.Store ctx.Visible ctx.Scope txn check rows
+                ForeignKeyCheckParent.collectReferencingChildren ctx.Store ctx.Visible ctx.Scope txn check rows
 
             match check.Action with
             | ReferentialAction.Cascade ->
@@ -224,7 +224,10 @@ module internal DmlDelete =
                 else
                     let! accesses = RowAccess.prepareIndexAccess check.Child
                     let! afterDelete = deleteChildRows txn check.Child accesses children
-                    let! childChecks = ForeignKeyCheck.prepareParentDeleteChecks ctx.Catalog check.Child
+
+                    let! childChecks =
+                        ForeignKeyCheckParent.prepareParentDeleteChecks ctx.Catalog check.Child
+
                     return afterDelete, [ (check.Child, childChecks, children) ]
             | ReferentialAction.SetNull ->
                 if List.isEmpty children then
@@ -259,7 +262,7 @@ module internal DmlDelete =
 
             result {
                 let! txn1 =
-                    ForeignKeyCheck.checkRestrictParentDeletes
+                    ForeignKeyCheckParent.checkRestrictParentDeletes
                         ctx.Store
                         ctx.Visible
                         ctx.Scope
@@ -299,8 +302,8 @@ module internal DmlDelete =
         | [] -> ret txn
         | task :: rest ->
             match processParentDeleteTask ctx txn task with
-            | Error e -> err e
             | Ok(txn2, added) -> applyParentDeleteLoop ctx txn2 (added @ rest)
+            | Error e -> err e
 
     /// 親行を削除してから参照アクション（RESTRICT / CASCADE / SET NULL）を適用する。
     let private finishDelete

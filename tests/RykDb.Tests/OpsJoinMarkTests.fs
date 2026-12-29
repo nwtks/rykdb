@@ -53,7 +53,7 @@ let ``結合: INのキーで引くマーク結合は3値のマーカーを返す
                     System.Int64.MaxValue
                     System.Int64.MaxValue
                     (ok (
-                        OpsJoinMark.markJoinKeyed
+                        OpsJoinMarkKeyed.markJoinKeyed
                             {
                                 Budget = budget
                                 LeftSchema = diffLeftSchema
@@ -103,7 +103,7 @@ let ``結合: キー無しマーク結合は右が退避しても同じマーカ
                     System.Int64.MaxValue
                     System.Int64.MaxValue
                     (ok (
-                        OpsJoinMark.markJoin
+                        OpsJoinMarkNested.markJoin
                             {
                                 Budget = budget
                                 LeftSchema = leftSchema

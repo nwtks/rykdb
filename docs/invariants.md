@@ -177,7 +177,7 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 索引引きで右部分木を実行しない経路でも、右走査が吸収した制約と同じ意味が結果に残る。
 
-担保: `ScanPlanner.impliedByScan`、`JoinStrategy.absorbedPredicates` / `JoinStrategy.chooseJoinAlgorithmWith`、`PlanExecJoin.execIndexJoin`。右のpk lookup / index lookupが残存述語を保存することを検査する回帰テスト。
+担保: `ScanMethodImplication.impliedByScan`、`JoinStrategy.absorbedPredicates` / `JoinStrategy.chooseJoinAlgorithmWith`、`PlanExecJoin.execIndexJoin`。右のpk lookup / index lookupが残存述語を保存することを検査する回帰テスト。
 
 ### INV-32: 射影の`*`は論理スキーマ順である
 
@@ -385,7 +385,7 @@ COMMITが適用済みならfsyncが失敗しても結果を捨てず、適用済
 
 読み取り専用バッチは開始時のcommitted状態を固定して実行し、文と文の間のcommitやcompactionでそのsnapshotを失わない。
 
-担保: `DatabaseHost.AcquireReadSnapshotWith`の`Statement`種別、`SessionExec.exitRead`、`DatabaseHost: AcquireReadSnapshotWithはバッチのsnapshotをGC境界に固定する`。
+担保: `DatabaseHost.AcquireReadSnapshotWith`の`Statement`種別、`SessionExecRead.exitRead`、`DatabaseHost: AcquireReadSnapshotWithはバッチのsnapshotをGC境界に固定する`。
 
 ### INV-64: 細工されたSSTableは構造不整合をCorruptionErrorにする
 
@@ -481,7 +481,7 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 外部キー検査が読んだ親キーと子の範囲への並行書き込みは、commit時に`ConflictError`になる。
 
-担保: `Transaction.addReadDependency` / `addReadRange`、`ForeignKeyCheck.addRestrictReadRanges` / `checkChildRow` / `checkRestrictParentDeletes` / `collectReferencingChildren`、`DmlDelete.applyParentDeleteLoop`、`TransactionManager.findReadConflicts` / `findRangeConflicts`、`TransactionManager.commit: 外部キーで読んだ親キーの並行更新は競合する`、`SessionPool: 外部キーの読み取り依存は親キー単位で判定する`、`SessionPool: 外部キーの子索引参照は対象の外部キー値だけを競合にする`。
+担保: `Transaction.addReadDependency` / `addReadRange`、`ForeignKeyCheckParent.addRestrictReadRanges` / `checkChildRow` / `checkRestrictParentDeletes` / `collectReferencingChildren`、`DmlDelete.applyParentDeleteLoop`、`TransactionManager.findReadConflicts` / `findRangeConflicts`、`TransactionManager.commit: 外部キーで読んだ親キーの並行更新は競合する`、`SessionPool: 外部キーの読み取り依存は親キー単位で判定する`、`SessionPool: 外部キーの子索引参照は対象の外部キー値だけを競合にする`。
 
 ### INV-81: SERIALIZABLEは読み取り足跡をcommit時に検証する
 
@@ -499,7 +499,7 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 autocommitのDMLは、文全体が確定するかまったく適用されないかのどちらかで、部分変更を残さない。
 
-担保: `SessionExec.attemptAutoCommitDml`、`HostCommit.beginTxn` / `beginImplicit` / `beginRun`、`CommitOutcome`、`SessionOptions.MaxAutoRetries`、`Session: WithTransactionは競合したtransactionを再試行する`。
+担保: `SessionExecExclusive.attemptAutoCommitDml`、`HostCommit.beginTxn` / `beginImplicit` / `beginRun`、`CommitOutcome`、`SessionOptions.MaxAutoRetries`、`Session: WithTransactionは競合したtransactionを再試行する`。
 
 ### INV-84: DDLは実行中の書き込みtransactionと排他する
 
@@ -571,13 +571,13 @@ DDLは実行中の書き込みtransactionが終わるまで待つか、待てな
 
 `ON CONFLICT`は対象に指定した主キーまたは`UNIQUE`制約の衝突だけを扱い、一致しない制約の衝突は通常の制約違反になる。
 
-担保: `InsertConflict.validateConflictTarget` / `insertRowConflict` / `applyConflictUpdate`、`ParserDml.parseConflictClause`、`SqlReference: ON CONFLICT DO NOTHINGは衝突行をスキップする`、`SqlReference: ON CONFLICT DO UPDATEは既存行を更新する`。
+担保: `InsertConflictTarget.validateConflictTarget` / `InsertConflictResolve.insertRowConflict` / `InsertConflictResolve.applyConflictUpdate`、`ParserDml.parseConflictClause`、`SqlReference: ON CONFLICT DO NOTHINGは衝突行をスキップする`、`SqlReference: ON CONFLICT DO UPDATEは既存行を更新する`。
 
 ### INV-96: 外部キーのON DELETE参照アクションは子孫にも適用する
 
 `ON DELETE CASCADE`と`SET NULL`の参照アクションは、参照する子行だけでなく子孫にも再帰的に適用される。
 
-担保: `ForeignKeyCheck.collectReferencingChildren` / `checkRestrictParentDeletes`、`DmlDelete.applyParentDeleteLoop`、`ForeignKeyCheck.prepareParentDeleteChecks`、`ForeignKey: ON DELETE CASCADEは子と孫を削除する`、`ForeignKey: ON DELETE SET NULLは子の外部キーをNULLにする`。
+担保: `ForeignKeyCheckParent.collectReferencingChildren` / `checkRestrictParentDeletes`、`DmlDelete.applyParentDeleteLoop`、`ForeignKeyCheckParent.prepareParentDeleteChecks`、`ForeignKey: ON DELETE CASCADEは子と孫を削除する`、`ForeignKey: ON DELETE SET NULLは子の外部キーをNULLにする`。
 
 ### INV-97: background flushのcommitはMANIFEST適用を待たない
 
@@ -595,7 +595,7 @@ L0のslowdownは待機するが、stopしきい値では待たずに`CapacityErr
 
 待機中の書き込みCOMMITは1回のWALバッチで原子的に適用される。
 
-担保: `HostRuntime.CommitQueue` / `HostCommit.drainCommitBatch` / `planCommitRequests` / `processCommitBatch` / `runCommitLeaderLoop`、`RowStoreWrite.writeBatchesWithCommitSeqWith`、`DatabaseHost: 待機中のcommitは1回のWALバッチにまとめて適用される`。
+担保: `HostRuntime.CommitQueue` / `HostCommit.drainCommitBatch` / `HostCommitBatch.planCommitRequests` / `HostCommitBatch.processCommitBatch` / `HostCommit.runCommitLeaderLoop`、`RowStoreWrite.writeBatchesWithCommitSeqWith`、`DatabaseHost: 待機中のcommitは1回のWALバッチにまとめて適用される`。
 
 ### INV-100: 範囲依存は境界内の書き込みだけを競合にする
 
@@ -607,7 +607,7 @@ L0のslowdownは待機するが、stopしきい値では待たずに`CapacityErr
 
 `SERIALIZABLE`の範囲競合検査は、読み取り足跡が持つkeyspaceのうち記録した境界内のキーだけを走査し、範囲外・別keyspaceのキーを走査しない。
 
-担保: `KeyHistory.rangeScan` / `add` / `filterSeq`、`TransactionManager.RangeHistory` / `updateHistoryBoth` / `filterOldHistoryBoth` / `findRangeConflicts`、`TransactionManager.status` / `Session.Diagnostics().RangeConflictScannedKeys`、`TransactionManager.commit: 範囲競合検査は対象keyspaceのキーだけを走査する`、`TransactionManager.commit: 範囲境界内のキーだけを走査する`。
+担保: `KeyHistory.rangeScan` / `add` / `filterSeq`、`TransactionManager.RangeHistory` / `TransactionHistory.updateAfterCommit` / `filterOldHistoryBoth` / `findRangeConflicts`、`TransactionManager.status` / `Session.Diagnostics().RangeConflictScannedKeys`、`TransactionManager.commit: 範囲競合検査は対象keyspaceのキーだけを走査する`、`TransactionManager.commit: 範囲境界内のキーだけを走査する`。
 
 ### INV-102: 凍結memtableの上限は書き込みを止める
 

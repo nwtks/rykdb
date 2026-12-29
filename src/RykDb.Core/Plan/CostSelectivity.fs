@@ -6,43 +6,6 @@
 namespace RykDb.Core
 
 module internal CostSelectivity =
-    open CostPredicate
-    open CostJoin
-
-    /// 統計が無いときの既定の選択性。
-    [<Literal>]
-    let DefaultSelectivity = CostPredicate.DefaultSelectivity
-
-    /// 範囲比較の既定の選択性（1/3）。
-    [<Literal>]
-    let RangeSelectivity = CostPredicate.RangeSelectivity
-
-    /// WHEREからテーブル対ごとの等値列対を集める。
-    let joinGroupsOf = CostJoin.joinGroupsOf
-
-    /// 等値結合の選択性。
-    /// 統計が欠けている等値は既定の0.1で穴埋めする。
-    /// 同じテーブル対の複合等値は、索引prefix NDVがあればそれを使う。
-    /// `Some` は「その結合でどれだけ行が減るか」、`None` は統計なし。
-    let joinSelectivity = CostJoin.joinSelectivity
-
-    /// ヒストグラムの累積分布を返す（未収集ならNone）。
-    /// 等頻度ヒストグラムの境界は `バケット数 + 1` 個ある。
-    /// 境界の間は線形補間する（区分一定だと狭い範囲が同じバケットに落ちたとき0になり、
-    /// 0行の推定が結合全体へ伝播する）。
-    /// 標本の最小/最大は真の最小/最大より内側にあるため、最初と最後のバケットは
-    /// 列のMin/Maxを錨にして線形に割り当てる（`v < 100`が1行になるのを防ぐ）。
-    /// 標本統計では最小/最大の外側を完全な0/1にしない。
-    let histogramCdf = CostPredicate.histogramCdf
-
-    /// 結合のONが1組の行ペアで成立する確率。
-    /// 等値はNDV、異なるテーブルの範囲比較はmin/maxの一様分布、リテラル比較は範囲選択性で見積る。
-    /// 見積れない連言は既定の0.1で穴埋めする（全部見積れなければNone）。
-    let pairSelectivityOf = CostJoin.pairSelectivityOf
-
-    /// 真偽値のリテラルから選択性を求める（真=1、偽/NULL=0）。
-    let constantTruthSelectivity = CostPredicate.constantTruthSelectivity
-
     /// 選択性の作業項目（明示スタック。「述語木の後置評価」を末尾再帰で回す）。
     type private SelectivityWork =
         | VisitConjunct of Expr
@@ -73,32 +36,61 @@ module internal CostSelectivity =
 
     /// 述語1本を展開し、更新後の値スタックと追加する作業項目を返す。
     /// AND / OR / NOTは子を `VisitConjunct` として積み、呼び出しでは再帰しない。
-    let private visitConjunct (statsOf: string -> TableStats option) (acc: float list) (e: Expr) =
-        match constantTruthSelectivity e with
-        | Some selectivity -> selectivity :: acc, []
+    let private visitConjunct (statsOf: string -> TableStats option) (values: float list) (e: Expr) =
+        match CostPredicate.constantTruthSelectivity e with
+        | Some selectivity -> selectivity :: values, []
         | None ->
             match e with
-            | Expr.Binary(BinaryOp.Eq, a, b) -> equalityPredicateSelectivity statsOf DefaultSelectivity a b :: acc, []
+            | Expr.Binary(BinaryOp.Eq, a, b) ->
+                CostPredicate.equalityPredicateSelectivity statsOf CostPredicate.DefaultSelectivity a b
+                :: values,
+                []
             | Expr.Binary(BinaryOp.Ne, a, b) ->
-                max 0.0 (1.0 - equalityPredicateSelectivity statsOf DefaultSelectivity a b)
-                :: acc,
+                max
+                    0.0
+                    (1.0
+                     - CostPredicate.equalityPredicateSelectivity statsOf CostPredicate.DefaultSelectivity a b)
+                :: values,
                 []
             | Expr.Binary(BinaryOp.Gt | BinaryOp.Ge | BinaryOp.Lt | BinaryOp.Le as op, a, b) ->
-                rangeComparisonSelectivity statsOf RangeSelectivity DefaultSelectivity op a b
-                :: acc,
+                CostPredicate.rangeComparisonSelectivity
+                    statsOf
+                    CostPredicate.RangeSelectivity
+                    CostPredicate.DefaultSelectivity
+                    op
+                    a
+                    b
+                :: values,
                 []
-            | Expr.Binary(BinaryOp.And, a, b) -> acc, [ VisitConjunct a; VisitConjunct b; ApplyAnd ]
-            | Expr.Binary(BinaryOp.Or, a, b) -> acc, [ VisitConjunct a; VisitConjunct b; ApplyOr ]
-            | Expr.Unary(UnaryOp.Not, x) -> acc, [ VisitConjunct x; ApplyNot ]
-            | Expr.Between(x, low, high, neg) -> betweenSelectivity statsOf RangeSelectivity x low high neg :: acc, []
-            | Expr.InList(x, items, neg) -> inListSelectivity statsOf DefaultSelectivity x items neg :: acc, []
-            | Expr.InSet(x, set, neg) -> inSetSelectivity statsOf DefaultSelectivity x set neg :: acc, []
-            | Expr.Like(x, pattern, neg, _) -> likeSelectivity statsOf DefaultSelectivity x pattern neg :: acc, []
-            | Expr.IsNull(x, neg) -> isNullSelectivity statsOf DefaultSelectivity x neg :: acc, []
+            | Expr.Binary(BinaryOp.And, a, b) -> values, [ VisitConjunct a; VisitConjunct b; ApplyAnd ]
+            | Expr.Binary(BinaryOp.Or, a, b) -> values, [ VisitConjunct a; VisitConjunct b; ApplyOr ]
+            | Expr.Unary(UnaryOp.Not, x) -> values, [ VisitConjunct x; ApplyNot ]
+            | Expr.Between(x, low, high, neg) ->
+                CostPredicate.betweenSelectivity statsOf CostPredicate.RangeSelectivity x low high neg
+                :: values,
+                []
+            | Expr.InList(x, items, neg) ->
+                CostPredicate.inListSelectivity statsOf CostPredicate.DefaultSelectivity x items neg
+                :: values,
+                []
+            | Expr.InSet(x, set, neg) ->
+                CostPredicate.inSetSelectivity statsOf CostPredicate.DefaultSelectivity x set neg
+                :: values,
+                []
+            | Expr.Like(x, pattern, neg, _) ->
+                CostPredicate.likeSelectivity statsOf CostPredicate.DefaultSelectivity x pattern neg
+                :: values,
+                []
+            | Expr.IsNull(x, neg) ->
+                CostPredicate.isNullSelectivity statsOf CostPredicate.DefaultSelectivity x neg
+                :: values,
+                []
             | Expr.FuncCall("COALESCE", [ Expr.InSet(x, set, neg); Expr.Literal(Literal.Bool false) ])
             | Expr.FuncCall("COALESCE", [ Expr.Literal(Literal.Bool false); Expr.InSet(x, set, neg) ]) ->
-                inSetSelectivity statsOf DefaultSelectivity x set neg :: acc, []
-            | _ -> DefaultSelectivity :: acc, []
+                CostPredicate.inSetSelectivity statsOf CostPredicate.DefaultSelectivity x set neg
+                :: values,
+                []
+            | _ -> CostPredicate.DefaultSelectivity :: values, []
 
     /// 値スタックの先頭を最終選択性とする（空なら空積の1）。
     let private finalSelectivityOf =
@@ -155,7 +147,7 @@ module internal CostSelectivity =
             let nullFactors =
                 items
                 |> List.map (fun (c, _) ->
-                    joinStatsFor statsOf table c.Name
+                    CostJoin.joinStatsFor statsOf table c.Name
                     |> Option.map (fun (stats, column) -> 1.0 - CostModel.nullRate stats column))
 
             let nullFactor =
@@ -170,24 +162,23 @@ module internal CostSelectivity =
                     stats.Indexes
                     |> List.filter (fun index ->
                         index.Columns.Length = distinctNames.Length
-                        && sameNameSet index.Columns distinctNames)
+                        && CostJoin.sameNameSet index.Columns distinctNames)
                     |> List.choose (fun index -> index.PrefixNDV |> List.tryItem (distinctNames.Length - 1))
                     |> List.sortDescending
                     |> List.tryHead)
+                |> Option.orElseWith (fun () ->
+                    match distinctNames with
+                    | [ left; right ] -> CostJoin.pairNdvOf statsOf table left right
+                    | _ -> None)
 
-            let pairNdv =
-                match distinctNames with
-                | [ left; right ] -> pairNdvOf statsOf table left right
-                | _ -> None
-
-            match nullFactor, indexNdv |> Option.orElse pairNdv with
+            match nullFactor, indexNdv with
             | Some nullFactor, Some ndv when ndv > 0L -> Some(nullFactor / float ndv)
             | _ -> None
 
     /// 同一列への範囲比較の下限/上限。`strict`は `<` / `>` の境界を表す。
     type private ColumnRangeBound =
-        | RangeLower of value: SqlValue * strict: bool
-        | RangeUpper of value: SqlValue * strict: bool
+        | RangeLower of SqlValue * bool
+        | RangeUpper of SqlValue * bool
 
     /// 比較演算子と値から範囲境界を作る（Gt/Geは下限、Lt/Leは上限）。
     let private boundOf (op: BinaryOp) (value: SqlValue) =
@@ -205,7 +196,7 @@ module internal CostSelectivity =
             | Some column, Some value -> Some(column, [ boundOf op value ])
             | _ ->
                 match CostModel.literalOf a, Schema.tryAsColumnRef b with
-                | Some value, Some column -> Some(column, [ boundOf (flipComparison op) value ])
+                | Some value, Some column -> Some(column, [ boundOf (CostPredicate.flipComparison op) value ])
                 | _ -> None
         | Expr.Between(x, low, high, false) ->
             match Schema.tryAsColumnRef x, CostModel.literalOf low, CostModel.literalOf high with
@@ -222,7 +213,6 @@ module internal CostSelectivity =
     /// 現在の下限/上限へ新しい境界を畳み込む（比較不能ならNone）。
     let private tightenRangeBoundOf (acc: (SqlValue option * SqlValue option) option) (bound: ColumnRangeBound) =
         match acc with
-        | None -> None
         | Some(lo, hi) ->
             match bound with
             | RangeLower(value, _) ->
@@ -237,6 +227,7 @@ module internal CostSelectivity =
                 | Some current ->
                     compareRangeValues value current
                     |> Option.map (fun n -> lo, Some(if n < 0 then value else current))
+        | None -> None
 
     /// 同一列の複数の範囲比較を、最も狭い下限/上限の交差1回で見積る。
     /// 下限が上限を超えるなら0。比較できない値はNone（連言の積に任せる）。
@@ -248,28 +239,35 @@ module internal CostSelectivity =
         let tightened = bounds |> List.fold tightenRangeBoundOf (Some(None, None))
 
         match tightened with
-        | None -> None
         | Some(Some lo, Some hi) ->
             match compareRangeValues lo hi with
             | Some n when n > 0 -> Some 0.0
             | Some _ ->
-                Some(betweenSelectivity statsOf RangeSelectivity columnExpr (Expr.Value lo) (Expr.Value hi) false)
+                Some(
+                    CostPredicate.betweenSelectivity
+                        statsOf
+                        CostPredicate.RangeSelectivity
+                        columnExpr
+                        (Expr.Value lo)
+                        (Expr.Value hi)
+                        false
+                )
             | None -> None
-        | Some(Some lo, None) -> Some(rangeToLiteralWithStats statsOf RangeSelectivity columnExpr lo BinaryOp.Ge)
-        | Some(None, Some hi) -> Some(rangeToLiteralWithStats statsOf RangeSelectivity columnExpr hi BinaryOp.Le)
-        | Some(None, None) -> None
+        | Some(Some lo, None) ->
+            Some(CostPredicate.rangeToLiteralWithStats statsOf CostPredicate.RangeSelectivity columnExpr lo BinaryOp.Ge)
+        | Some(None, Some hi) ->
+            Some(CostPredicate.rangeToLiteralWithStats statsOf CostPredicate.RangeSelectivity columnExpr hi BinaryOp.Le)
+        | _ -> None
 
     /// 連言の選択性を左から順に掛ける（明示スタックの後置評価）。
     let private computeConjunctSelectivity (statsOf: string -> TableStats option) =
         function
         | [] -> 1.0
         | first :: rest ->
-            let work =
-                rest
-                |> List.fold (fun acc conjunct -> ApplyAnd :: VisitConjunct conjunct :: acc) [ VisitConjunct first ]
-                |> List.rev
-
-            selectivityLoop statsOf [] work
+            rest
+            |> List.fold (fun acc conjunct -> ApplyAnd :: VisitConjunct conjunct :: acc) [ VisitConjunct first ]
+            |> List.rev
+            |> selectivityLoop statsOf []
 
     /// 同一テーブルの等値リテラルを（位置, テーブル, 列, 値）で集める。
     let private equalityGroupsOf (conjuncts: Expr list) =
@@ -362,7 +360,7 @@ module internal CostSelectivity =
         =
         groups
         |> List.fold
-            (fun (conflict: bool, absorbed: Set<int>, remaining) ((key, items) as group) ->
+            (fun (conflict: bool, absorbed: Set<int>, remaining) (key, items as group) ->
                 match equalities.TryFind key with
                 | None -> conflict, absorbed, group :: remaining
                 | Some(_, value) ->

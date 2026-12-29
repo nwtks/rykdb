@@ -9,7 +9,7 @@ open RykDb.Core
 open RykDb.TestHelpers
 
 [<Fact>]
-let ``CostSelectivity.histogramCdf: 標本の端の外側はMin/Maxを錣に補間する`` () =
+let ``CostPredicate.histogramCdf: 標本の端の外側はMin/Maxを錣に補間する`` () =
     // ヒストグラムの境界は標本の分位点で、真のMin/Maxより内側にある。
     let stats =
         tableStats
@@ -31,7 +31,7 @@ let ``CostSelectivity.histogramCdf: 標本の端の外側はMin/Maxを錣に補�
     Assert.Equal(1.0, CostPredicate.histogramCdf stats column 4000.0 |> Option.defaultValue -1.0, 9)
 
 [<Fact>]
-let ``CostSelectivity.constantTruthSelectivity: リテラルとValueの真偽`` () =
+let ``CostPredicate.constantTruthSelectivity: リテラルとValueの真偽`` () =
     let check expected e =
         match CostPredicate.constantTruthSelectivity e with
         | Some v -> Assert.Equal(expected, v)
@@ -51,7 +51,7 @@ let ``CostSelectivity.constantTruthSelectivity: リテラルとValueの真偽`` 
     Assert.True((CostPredicate.constantTruthSelectivity (Expr.Literal(Literal.String "x"))).IsNone)
 
 [<Fact>]
-let ``CostSelectivity.histogramCdf: 空・単一・端の境界の分岐`` () =
+let ``CostPredicate.histogramCdf: 空・単一・端の境界の分岐`` () =
     let column hist minV maxV =
         colStatsHist "v" 1000L 0L minV maxV hist
 

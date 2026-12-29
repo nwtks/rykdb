@@ -12,7 +12,7 @@ let private valueStats =
     tableStats "t" 500L [ colStats "id" 500L 0L None None; colStats "v" 5L 0L None None ] []
 
 [<Fact>]
-let ``CostSelectivity.joinSelectivity: 片側だけ統計がある等値でも既定の0.1で穴埋めする`` () =
+let ``CostJoin.joinSelectivity: 片側だけ統計がある等値でも既定の0.1で穴埋めする`` () =
     let statsOf name =
         if name = "t" then Some valueStats else None
 

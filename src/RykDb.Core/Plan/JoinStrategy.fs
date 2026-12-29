@@ -408,7 +408,7 @@ module internal JoinStrategy =
                 None)
 
     /// 走査方法が吸収した等値述語を `Expr` に再構成する。
-    /// `ScanPlanner.impliedByScan` は `PkLookup` / `IndexLookup` が保証する等値を`Filter` から除くため、
+    /// `ScanMethodImplication.impliedByScan` は `PkLookup` / `IndexLookup` が保証する等値を`Filter` から除くため、
     /// INLではresidualに戻さないと結果が変わる。
     /// 索引が見つからない・値の数が合わないなど再構成できないときはNoneを返し、INLにしない。
     let absorbedPredicates (rightTable: TableSchema) (rightName: string) =

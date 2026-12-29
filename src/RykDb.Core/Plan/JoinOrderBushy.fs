@@ -6,10 +6,8 @@
 namespace RykDb.Core
 
 module internal JoinOrderBushy =
-    open JoinOrder
-
     /// 先頭テーブルから初期状態を作る。
-    let firstStateOf (f: int) (item: JoinOrderItem) =
+    let firstStateOf (f: int) (item: JoinOrderItem) : JoinOrder.PlanState =
         {
             Cost = 0.0
             Rows = item.Rows
@@ -23,7 +21,7 @@ module internal JoinOrderBushy =
     let leftDeepByFirst (itemArray: JoinOrderItem array) (edges: JoinOrderEdge list) (workMemBytes: float) =
         itemArray
         |> Array.mapi (fun f item ->
-            f, dpCore itemArray edges workMemBytes (Set.singleton item.Name) (1 <<< f) (firstStateOf f item))
+            f, JoinOrder.dpCore itemArray edges workMemBytes (Set.singleton item.Name) (1 <<< f) (firstStateOf f item))
 
     /// 左右にまたがる結合辺。
     let crossingEdgesOf (edges: JoinOrderEdge list) (leftNames: Set<string>) (rightNames: Set<string>) =
@@ -35,7 +33,7 @@ module internal JoinOrderBushy =
 
     /// 分割後の行数を求める。
     let splitRowsOf (crossing: JoinOrderEdge list) (lRows: float) (rRows: float) =
-        rowsAfterSelectivity (lRows * rRows) crossing
+        JoinOrder.rowsAfterSelectivity (lRows * rRows) crossing
 
     /// ハッシュ結合の追加コスト。
     let splitHashDeltaOf
@@ -52,12 +50,12 @@ module internal JoinOrderBushy =
         buildRows
         + max lRows rRows
         + newRows
-        + BuildProbeCostFactor * buildRows
-        + spillPenaltyOf buildRows buildRowBytes workMemBytes
-        + ioCostOf (
-            blocksOf buildRows
-            + blocksOf (max lRows rRows)
-            + spillBlocksOf buildRows buildRowBytes workMemBytes
+        + JoinOrder.BuildProbeCostFactor * buildRows
+        + JoinOrder.spillPenaltyOf buildRows buildRowBytes workMemBytes
+        + JoinOrder.ioCostOf (
+            JoinOrder.blocksOf buildRows
+            + JoinOrder.blocksOf (max lRows rRows)
+            + JoinOrder.spillBlocksOf buildRows buildRowBytes workMemBytes
         )
 
     /// 左右の部分木を結合したときの追加コストと行数を返す。
@@ -97,8 +95,8 @@ module internal JoinOrderBushy =
         (workMemBytes: float)
         (l: int)
         (r: int)
-        (lBest: float * PlanState)
-        (rBest: float * PlanState)
+        (lBest: float * JoinOrder.PlanState)
+        (rBest: float * JoinOrder.PlanState)
         =
         let lCost, lState = lBest
         let rCost, rState = rBest
@@ -115,13 +113,13 @@ module internal JoinOrderBushy =
         |> Option.map (fun (joinDelta, _) -> lCost + rCost + joinDelta, lState, rState)
 
     /// `mask` の最良状態（コスト最小）。
-    let bestState (mask: int) (states: Map<int, PlanState list>) =
+    let bestState (mask: int) (states: Map<int, JoinOrder.PlanState list>) =
         states
         |> Map.tryFind mask
         |> Option.bind (fun list -> list |> List.sortBy (fun s -> s.Cost) |> List.tryHead)
 
     /// 全開始点からmaskの最良状態を選ぶ。
-    let bestOf (perFirst: (int * Map<int, PlanState list>) array) (mask: int) =
+    let bestOf (perFirst: (int * Map<int, JoinOrder.PlanState list>) array) (mask: int) =
         perFirst
         |> Array.choose (fun (_, states) -> bestState mask states |> Option.map (fun s -> s.Cost, s))
         |> Array.sortBy fst
@@ -132,7 +130,7 @@ module internal JoinOrderBushy =
         (itemArray: JoinOrderItem array)
         (edges: JoinOrderEdge list)
         (workMemBytes: float)
-        (perFirst: (int * Map<int, PlanState list>) array)
+        (perFirst: (int * Map<int, JoinOrder.PlanState list>) array)
         (l: int)
         (full: int)
         =
@@ -147,7 +145,7 @@ module internal JoinOrderBushy =
         (itemArray: JoinOrderItem array)
         (edges: JoinOrderEdge list)
         (workMemBytes: float)
-        (perFirst: (int * Map<int, PlanState list>) array)
+        (perFirst: (int * Map<int, JoinOrder.PlanState list>) array)
         (full: int)
         =
         seq { 1 .. full - 1 }
@@ -168,17 +166,22 @@ module internal JoinOrderBushy =
                 |> Some
 
     /// 最良状態から木を作る。
-    let treeOfBestOf (itemArray: JoinOrderItem array) (perFirst: (int * Map<int, PlanState list>) array) (mask: int) =
+    let treeOfBestOf
+        (itemArray: JoinOrderItem array)
+        (perFirst: (int * Map<int, JoinOrder.PlanState list>) array)
+        (mask: int)
+        =
         bestOf perFirst mask
         |> Option.bind (fun (_, state) -> treeOfOrder itemArray state.Order)
 
     /// 分割と左深のうち安い方の木を選ぶ。
     let chooseBushyTree
         (itemArray: JoinOrderItem array)
-        (perFirst: (int * Map<int, PlanState list>) array)
+        (perFirst: (int * Map<int, JoinOrder.PlanState list>) array)
         (full: int)
+        (split: (float * JoinOrder.PlanState * JoinOrder.PlanState) option)
         =
-        function
+        match split with
         | Some(splitCostValue, lState, rState) ->
             match bestOf perFirst full with
             | Some(leftDeepCost, leftDeepState) when leftDeepCost <= splitCostValue ->
@@ -193,8 +196,8 @@ module internal JoinOrderBushy =
     let canUseBushy (itemArray: JoinOrderItem array) =
         let count = itemArray.Length
 
-        count >= BushyMinTables
-        && count <= BushyMaxTables
+        count >= JoinOrder.BushyMinTables
+        && count <= JoinOrder.BushyMaxTables
         && not (itemArray |> Array.exists (fun item -> not (System.Double.IsFinite item.Rows)))
 
     /// bushy計画（1段の分割。両側は左深）。

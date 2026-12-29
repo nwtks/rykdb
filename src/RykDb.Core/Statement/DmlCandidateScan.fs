@@ -36,7 +36,7 @@ module internal DmlCandidateScan =
             | Ok qualified ->
                 let statsOf name = ExecContext.statsOf name ctx
 
-                match ScanPlanner.chooseScanMethod statsOf binding ctx.Catalog [ qualified ] with
+                match ScanMethod.chooseScanMethod statsOf binding ctx.Catalog [ qualified ] with
                 | Ok method -> method, Some qualified
                 | Error _ -> ScanMethod.SeqScan, None
 

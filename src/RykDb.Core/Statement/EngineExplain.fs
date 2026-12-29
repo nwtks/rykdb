@@ -6,8 +6,6 @@
 namespace RykDb.Core
 
 module internal EngineExplain =
-    open EngineSelect
-
     /// 推定の元になった統計が古いときの1行（無ければNone）。
     /// `ANALYZE` 以降にコミットされたDMLの行数を出す。
     let private staleStatsLine (state: ExecState) =
@@ -31,7 +29,7 @@ module internal EngineExplain =
     /// EXPLAIN: 実行計画を組み立て、木を1行1ノードの文字列にして返す。
     /// クエリ本体は実行しない（ただしサブクエリは計画時に評価される）。
     let runExplain (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
+        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
         >>= fun ctx ->
             try
                 Plan.explainSelect stmt ctx
@@ -40,7 +38,7 @@ module internal EngineExplain =
 
                     let notes =
                         [
-                            PlanExplain.joinOrderNote plan.Context.JoinOrder plan.Tree
+                            PlanExplainNode.joinOrderNote plan.Context.JoinOrder plan.Tree
                             staleStatsLine state
                         ]
                         |> List.choose id
@@ -75,7 +73,7 @@ module internal EngineExplain =
 
         let notes =
             [
-                PlanExplain.joinOrderNote plan.Context.JoinOrder plan.Tree
+                PlanExplainNode.joinOrderNote plan.Context.JoinOrder plan.Tree
                 staleStatsLine state
             ]
             |> List.choose id
@@ -88,7 +86,7 @@ module internal EngineExplain =
     /// EXPLAIN ANALYZE: クエリを実行し、走査と結合の実測行数を推定に添える。
     /// 結果はmaterializeするが返さない（末尾に件数と経過時間の1行を足す）。
     let runExplainAnalyze (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
+        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
         >>= fun ctx ->
             try
                 Plan.explainSelect stmt ctx
@@ -105,8 +103,7 @@ module internal EngineExplain =
 
                     clock.Stop()
 
-                    match executed with
-                    | Error e -> Error e
-                    | Ok rows -> explainAnalyzeResult counts times plan rows clock.Elapsed state
+                    executed
+                    >>= fun rows -> explainAnalyzeResult counts times plan rows clock.Elapsed state
             finally
                 ctx.Scope.DisposeAll()

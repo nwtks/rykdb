@@ -7,38 +7,35 @@ namespace RykDb.Core
 
 module internal OpsSort =
     /// ORDER BYの式が列参照なのに解決できないときのエラーを返す。
-    let private unresolvedSortColumn (schema: Schema) (keys: RykDb.Core.SortKey list) =
+    let private unresolvedSortColumn (schema: Schema) (keys: SortKey list) =
         keys
         |> List.tryPick (fun k ->
             match Schema.tryAsColumnRef k.Expression with
-            | None -> None
             | Some c ->
                 match Schema.resolve c schema with
                 | Ok _ -> None
-                | Error e -> Some e)
+                | Error e -> Some e
+            | None -> None)
 
     /// ORDER BY式を列位置へ解決する。
     /// 修飾子の付いた参照を裸の名前に落とさない
     /// （`ORDER BY u.v` でuはあるがu.vが無いときに、別テーブルのvで並べない）。
     let private sortResolveColumn (resolve: Prepared) (k: SortKey) =
         match Schema.tryAsColumnRef k.Expression with
-        | None -> None
         | Some c ->
             match resolve.Resolve c with
             | Ok i -> Some(i, k.Direction)
             | Error _ -> None
+        | None -> None
 
     /// 列位置へ解決できたキーだけをソート計画へまとめる。
-    let private sortResolvedPlanOf (resolve: Prepared) (keys: RykDb.Core.SortKey list) =
+    let private sortResolvedPlanOf (resolve: Prepared) (keys: SortKey list) =
         let columns = keys |> List.map (sortResolveColumn resolve)
 
         if List.forall Option.isSome columns then
             Some(columns |> List.choose id)
         else
             None
-
-    /// ORDER BYキーから式列を取り出す。
-    let private sortKeyExprsOf (keys: RykDb.Core.SortKey list) = keys |> List.map _.Expression
 
     /// キー式の評価器を準備する（通常は列参照、集約後はスロット参照）。
     let private sortPrepareKeys
@@ -49,24 +46,21 @@ module internal OpsSort =
         =
         if List.isEmpty groupBy && List.isEmpty aggs then
             let resolve = EvalPrepare.prepare schema exprs
-
-            match EvalPrepare.checkPrepared resolve with
-            | Error e -> err e
-            | Ok() -> ret (resolve, exprs)
+            EvalPrepare.checkPrepared resolve >>= fun () -> ret (resolve, exprs)
         else
             AggExpr.prepareAggExprs groupBy aggs exprs
 
     /// 行末に足したキーの列位置を計算する。
-    let private sortPlanOf (width: int) (keys: RykDb.Core.SortKey list) =
+    let private sortPlanOf (width: int) (keys: SortKey list) =
         keys |> List.mapi (fun i k -> width + i, k.Direction)
 
     /// キー式1つを評価して一時配列へ詰める。
     let private sortFillOne (resolve: Prepared) (row: Row) (keyValues: SqlValue array) (i: int) (e: Expr) =
         match Eval.evalWithV resolve row e with
-        | DbErr er -> DbErr er
         | DbOk v ->
             keyValues.[i] <- v
             DbOk()
+        | DbErr er -> DbErr er
 
     /// 評価したキー値を一時配列へ詰める再帰本体。
     [<TailCall>]
@@ -75,8 +69,8 @@ module internal OpsSort =
         | [] -> DbOk(Array.append row keyValues)
         | e :: tail ->
             match sortFillOne resolve row keyValues i e with
-            | DbErr er -> DbErr er
             | DbOk() -> sortFillKeys resolve row keyValues (i + 1) tail
+            | DbErr er -> DbErr er
 
     /// キー式を評価して行末へ足すOpを作る。
     let private sortProjectKeys (resolveKeys: Prepared) (slotExprs: Expr list) (src: Op) =
@@ -92,43 +86,38 @@ module internal OpsSort =
 
     /// 1列の代表値を検査してaccを更新する。
     let private sortCheckRepOf (i: int) (acc: Map<int, (int * SqlValue) list>) (v: SqlValue) =
-        match Map.tryFind i acc with
-        | None ->
-            match SqlValueCompare.checkComparabilityRep [] v with
-            | DbErr e -> DbErr e
-            | DbOk reps -> DbOk(Map.add i reps acc)
-        | Some reps ->
-            match SqlValueCompare.checkComparabilityRep reps v with
-            | DbErr e -> DbErr e
-            | DbOk reps' -> DbOk(Map.add i reps' acc)
+        let reps = Map.tryFind i acc |> Option.defaultValue []
+
+        match SqlValueCompare.checkComparabilityRep reps v with
+        | DbOk reps' -> DbOk(Map.add i reps' acc)
+        | DbErr e -> DbErr e
 
     /// キー1つの代表値検査を行う（NULLはスキップ）。
-    let private sortCheckOne (row: Row) (acc: Map<int, (int * SqlValue) list>) (i: int) =
+    let private sortCheckOne (row: Row) (reps: Map<int, (int * SqlValue) list>) (i: int) =
         let v = row.[i]
 
         if SqlValue.isNull v then
-            DbOk acc
+            DbOk reps
         else
-            sortCheckRepOf i acc v
-
-    /// 外部ソートの代表値検査を回す本体。
-    [<TailCall>]
-    let rec private sortCheckLoop (row: Row) (acc: Map<int, (int * SqlValue) list>) =
-        function
-        | [] -> DbOk acc
-        | (i, _) :: tail ->
-            match sortCheckOne row acc i with
-            | DbErr e -> DbErr e
-            | DbOk acc' -> sortCheckLoop row acc' tail
+            sortCheckRepOf i reps v
 
     /// キー列の代表値を集めて比較不能な値を検出する。
-    let private sortCheckNulls (plan: (int * SortDirection) list) (reps: Map<int, (int * SqlValue) list>) (row: Row) =
-        sortCheckLoop row reps plan
+    [<TailCall>]
+    let rec private sortCheckNulls
+        (plan: (int * SortDirection) list)
+        (reps: Map<int, (int * SqlValue) list>)
+        (row: Row)
+        =
+        match plan with
+        | [] -> DbOk reps
+        | (i, _) :: tail ->
+            match sortCheckOne row reps i with
+            | DbOk acc -> sortCheckNulls tail acc row
+            | DbErr e -> DbErr e
 
     /// ソートキー1つを比較する（0は「次のキーへ」を表す）。
     let private sortCompareOne (i: int) (dir: SortDirection) (a: Row) (b: Row) =
         match SqlValueCompare.compareValuesForSortV a.[i] b.[i] with
-        | DbErr _ -> 0
         | DbOk c ->
             if c = 0 then
                 0
@@ -136,6 +125,7 @@ module internal OpsSort =
                 match dir with
                 | SortDirection.Ascending -> c
                 | SortDirection.Descending -> -c
+        | DbErr _ -> 0
 
     /// ソートキーを順に比較する（比較不能な値は飛ばす）。
     [<TailCall>]
@@ -156,15 +146,14 @@ module internal OpsSort =
         (schema: Schema)
         (groupBy: Expr list)
         (aggs: (AggFunc * bool * bool * Expr) list)
-        (keys: RykDb.Core.SortKey list)
+        (keys: SortKey list)
         (limit: int option)
         (src: Op)
         =
-        let exprs = sortKeyExprsOf keys
+        let exprs = keys |> List.map _.Expression
 
-        match sortPrepareKeys schema groupBy aggs exprs with
-        | Error e -> err e
-        | Ok(resolveKeys, slotExprs) ->
+        sortPrepareKeys schema groupBy aggs exprs
+        >>= fun (resolveKeys, slotExprs) ->
             let width = schema.Columns.Length
             let plan = sortPlanOf width keys
             let projected = sortProjectKeys resolveKeys slotExprs src
@@ -180,11 +169,11 @@ module internal OpsSort =
         (schema: Schema)
         (groupBy: Expr list)
         (aggs: (AggFunc * bool * bool * Expr) list)
-        (keys: RykDb.Core.SortKey list)
+        (keys: SortKey list)
         (limit: int option)
         (src: Op)
         =
-        let exprs = sortKeyExprsOf keys
+        let exprs = keys |> List.map _.Expression
         let resolve = EvalPrepare.prepare schema exprs
 
         match unresolvedSortColumn schema keys with

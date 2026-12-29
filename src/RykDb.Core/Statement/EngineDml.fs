@@ -6,8 +6,6 @@
 namespace RykDb.Core
 
 module internal EngineDml =
-    open EngineSelect
-
     /// VALUESの式を解決する。
     let private resolveInsertValues (rows: Expr list list) (ctx: ExecContext) =
         rows
@@ -113,19 +111,17 @@ module internal EngineDml =
             let target = Schema.ofTable schema.Name None schema
             let prepared = EvalPrepare.prepare target items
 
-            let! rows =
-                match
-                    RowPrimary.scanByPrimaryKeyWithTxnMask
-                        ctx.Store
-                        schema
-                        -1
-                        (Array.create schema.Columns.Length true)
-                        ctx.Visible
-                        (Some ctx.Scope)
-                        txn
-                with
-                | Error e -> Error e
-                | Ok op -> Op.toArrayLimited -1L -1L op
+            let! op =
+                RowPrimary.scanByPrimaryKeyWithTxnMask
+                    ctx.Store
+                    schema
+                    -1
+                    (Array.create schema.Columns.Length true)
+                    ctx.Visible
+                    (Some ctx.Scope)
+                    txn
+
+            let! rows = Op.toArrayLimited -1L -1L op
 
             let beforeKeys =
                 beforeRows
@@ -207,7 +203,7 @@ module internal EngineDml =
         (returningRows: ExecContext -> Result<Row array, DbError>)
         (run: ExecContext -> Result<(Transaction * int), DbError>)
         =
-        contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
+        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
         >>= fun ctx ->
             try
                 result {
@@ -232,11 +228,8 @@ module internal EngineDml =
                                 Txn = { state.Txn with Pending = Some txn2 }
                             }
 
-                        let! result =
-                            match ExecContext.schemaOf table ctx with
-                            | Error e -> Error e
-                            | Ok schema -> returningResult ctx schema items returningMode beforeRows txn2
-
+                        let! schema = ExecContext.schemaOf table ctx
+                        let! result = returningResult ctx schema items returningMode beforeRows txn2
                         return ExecState.addStatsDelta table n (rowDeltaOf n) next, result
                 }
             finally

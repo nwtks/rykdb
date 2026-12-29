@@ -248,12 +248,10 @@ module internal SpillRun =
             let buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(max 1 n)
 
             try
-                match fillRunBuffer s buffer n 0 with
-                | Ok() ->
-                    match ValueCodec.readValuesSparse (Cursor.ofRange buffer 0 n) with
-                    | Ok(values, _) -> ret (Some values)
-                    | Error e -> err e
-                | Error e -> err e
+                fillRunBuffer s buffer n 0
+                >>= fun () ->
+                    ValueCodec.readValuesSparse (Cursor.ofRange buffer 0 n)
+                    >>= fun (values, _) -> ret (Some values)
             finally
                 System.Buffers.ArrayPool<byte>.Shared.Return buffer
 

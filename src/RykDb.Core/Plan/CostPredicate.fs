@@ -37,10 +37,9 @@ module internal CostPredicate =
     let private columnPairSelectivityOf (statsOf: string -> TableStats option) (a: Expr) (b: Expr) =
         match CostModel.columnWithStatsOf statsOf a, CostModel.columnWithStatsOf statsOf b with
         | Some(sa, ca), Some(sb, cb) when ca.NDV > 0L && cb.NDV > 0L ->
-            Some(
-                (1.0 - CostModel.nullRate sa ca) * (1.0 - CostModel.nullRate sb cb)
-                / float (max ca.NDV cb.NDV)
-            )
+            (1.0 - CostModel.nullRate sa ca) * (1.0 - CostModel.nullRate sb cb)
+            / float (max ca.NDV cb.NDV)
+            |> Some
         | _ -> None
 
     /// MCVに載っていない値の選択性（NULLとMCVの分を除いた残りをNDVで割る）。
@@ -278,12 +277,10 @@ module internal CostPredicate =
                 value, sampledTailOf stats
             | _ -> rangeSelectivity, None
 
-        let selectivity =
-            match tail with
-            | Some tail when selectivity <= 0.0 -> tail
-            | _ -> selectivity
-
-        selectivityWithNegation neg selectivity
+        match tail with
+        | Some tail when selectivity <= 0.0 -> tail
+        | _ -> selectivity
+        |> selectivityWithNegation neg
 
     /// INリストの選択性（各値の等値選択性の和）。
     /// 先頭の値だけを見ると、MCVが先頭に来たときに過大評価するため、全値を足す。
@@ -299,10 +296,10 @@ module internal CostPredicate =
         else
             let total =
                 values
-                |> List.sumBy (fun v ->
-                    CostModel.literalOf v
-                    |> Option.map (eqToLiteralWithStats statsOf defaultSelectivity x)
-                    |> Option.defaultValue defaultSelectivity)
+                |> List.sumBy (fun e ->
+                    match CostModel.literalOf e with
+                    | Some v -> eqToLiteralWithStats statsOf defaultSelectivity x v
+                    | None -> defaultSelectivity)
 
             selectivityWithNegation neg (min 1.0 total)
 
@@ -341,7 +338,7 @@ module internal CostPredicate =
         |> Option.map (fun (_, values) ->
             let matches =
                 values
-                |> List.filter (fun v -> v.StartsWith(prefix, System.StringComparison.Ordinal))
+                |> List.filter _.StartsWith(prefix, System.StringComparison.Ordinal)
                 |> List.length
 
             max (1.0 / float (values.Length + 1)) (float matches / float values.Length))
@@ -356,13 +353,13 @@ module internal CostPredicate =
         =
         let selectivity =
             match CostModel.literalOf pattern with
-            | Some(SqlValue.Text text) when text.IndexOf('%') < 0 && text.IndexOf('_') < 0 ->
+            | Some(SqlValue.Text text) when text.IndexOf '%' < 0 && text.IndexOf '_' < 0 ->
                 eqToLiteralWithStats statsOf defaultSelectivity x (SqlValue.Text text)
             | Some(SqlValue.Text text) when
                 text.Length > 1
                 && text.EndsWith("%", System.StringComparison.Ordinal)
-                && text.IndexOf('%') = text.Length - 1
-                && text.IndexOf('_') < 0
+                && text.IndexOf '%' = text.Length - 1
+                && text.IndexOf '_' < 0
                 ->
                 let prefix = text.Substring(0, text.Length - 1)
 
@@ -390,12 +387,10 @@ module internal CostPredicate =
 
     /// IS [NOT] NULLの選択性（NULL率）。
     let isNullSelectivity (statsOf: string -> TableStats option) (defaultSelectivity: float) (x: Expr) (neg: bool) =
-        let selectivity =
-            match CostModel.columnWithStatsOf statsOf x with
-            | Some(stats, column) -> CostModel.nullRate stats column
-            | None -> defaultSelectivity
-
-        selectivityWithNegation neg selectivity
+        match CostModel.columnWithStatsOf statsOf x with
+        | Some(stats, column) -> CostModel.nullRate stats column
+        | None -> defaultSelectivity
+        |> selectivityWithNegation neg
 
     /// 真偽値のリテラルから選択性を求める（真=1、偽/NULL=0）。
     let constantTruthSelectivity =

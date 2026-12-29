@@ -16,13 +16,9 @@ module internal OpsDistinct =
         | Ok key -> DbOk key
         | Error e -> DbErr e
 
-    /// 退避済みキーのマーカー行を作る。
-    let private distinctMarkerRowOf (k: byte array) =
-        [| SqlValue.Blob k; SqlValue.Int System.Int64.MinValue |]
-
     /// 退避済みキーのマーカー行を1つ書き出す。
     let private distinctMarker (writer: PartitionWriter) (k: byte array) =
-        writer.Write(SpillPartition.partitionOfKey 0UL k, distinctMarkerRowOf k)
+        writer.Write(SpillPartition.partitionOfKey 0UL k, [| SqlValue.Blob k; SqlValue.Int System.Int64.MinValue |])
 
     /// 退避済みキーのマーカーをすべて書き出す。
     let private distinctWriteMarkers (writer: PartitionWriter) (seen: System.Collections.Generic.HashSet<byte array>) =
@@ -71,10 +67,6 @@ module internal OpsDistinct =
     let private distinctSeed () =
         struct (System.Int64.MaxValue, Array.empty<SqlValue>)
 
-    /// 退避済みキーのマーカーを畳み込む。
-    let private distinctAddMarker () =
-        ret struct (System.Int64.MinValue, [||])
-
     /// 連番付きの行を畳み込み、最小連番だけを残す。
     let private distinctAddFrame struct (best: int64, bestRow: Row) (s: int64) (r: Row) =
         if s < best then
@@ -85,7 +77,7 @@ module internal OpsDistinct =
     /// DISTINCTのパーティション状態に1行を畳み込む。
     let private distinctAddOne struct (best: int64, bestRow: Row) (f: Row) =
         match f.[0] with
-        | SqlValue.Blob _ -> distinctAddMarker ()
+        | SqlValue.Blob _ -> ret struct (System.Int64.MinValue, [||])
         | SqlValue.Int s -> distinctAddFrame struct (best, bestRow) s (distinctRowOfFrame f)
         | _ -> DbError.internalError "DISTINCTの退避行が不正です" |> err
 
@@ -139,18 +131,9 @@ module internal OpsDistinct =
         >>= fun writer ->
             match distinctWriteExternal writer seen seq row key rest with
             | Ok _ ->
-                match distinctCloseWriter writer with
-                | Ok() -> distinctGroupExternal budget stamp writer >>= distinctSortFrames budget
-                | Error e -> err e
+                distinctCloseWriter writer
+                >>= fun () -> distinctGroupExternal budget stamp writer >>= distinctSortFrames budget
             | Error e -> distinctAbandon writer e
-
-    /// 行の概算バイト数。
-    let private distinctRowSizeOf (row: Row) =
-        int64 (ValueCodec.managedRowBytes row) + ValueCodec.RowOverheadBytes
-
-    /// 使用バイト数が上限を超えるか。
-    let private distinctExceeded (budget: MemoryBudget) (used: int64) (size: int64) =
-        MemoryBudget.exceeded (budget.Work, used + size)
 
     /// 新規キーを登録して使用量と連番を進める。
     let private distinctAdvance
@@ -193,9 +176,9 @@ module internal OpsDistinct =
                 if seen.Contains key then
                     distinctProbeStep configObj (box { state with Cur = nxt })
                 else
-                    let size = distinctRowSizeOf row
+                    let size = int64 (ValueCodec.managedRowBytes row) + ValueCodec.RowOverheadBytes
 
-                    if distinctExceeded budget state.Used size then
+                    if MemoryBudget.exceeded (budget.Work, state.Used + size) then
                         match distinctExternalize budget seen state.Seq row key nxt with
                         | Ok op -> Op.next op
                         | Error e -> OpStep.OpError e

@@ -101,7 +101,7 @@ module internal PlanSubquery =
         (plan: PlannedQuery)
         =
         if plan.Header.Columns.Length <> 1 then
-            err (singleColumnSubqueryMessage plan.Header.Columns.Length)
+            singleColumnSubqueryMessage plan.Header.Columns.Length |> err
         else
             match PlanScope.outerRefs plan.Input scopes plan.Tree with
             | [] ->
@@ -116,16 +116,14 @@ module internal PlanSubquery =
                 let resolve = EvalPrepare.prepare currentSchema [ left ]
                 let run = runInCorrelated runner scopes ctx sel plan left negated resolve refs
 
-                match EvalPrepare.checkPrepared resolve with
-                | Error e -> err e
-                | Ok() ->
-                    ret (
-                        PlanCorrelated.registerCorrelatedPlan
-                            ctx
-                            sel
-                            plan
-                            (CorrelatedKind.InSubquery negated)
-                            (Some left)
-                            refs
-                            run
-                    )
+                EvalPrepare.checkPrepared resolve
+                >>= fun () ->
+                    PlanCorrelated.registerCorrelatedPlan
+                        ctx
+                        sel
+                        plan
+                        (CorrelatedKind.InSubquery negated)
+                        (Some left)
+                        refs
+                        run
+                    |> ret

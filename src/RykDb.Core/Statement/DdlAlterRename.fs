@@ -6,8 +6,6 @@
 namespace RykDb.Core
 
 module internal DdlAlterRename =
-    open DdlAlterColumn
-
     /// 他テーブルのFK定義を書き換える（変更が無ければ除外）。
     let private referencingTablesOf
         (selfName: string)
@@ -147,7 +145,7 @@ module internal DdlAlterRename =
             let! pos = TableSchema.requireIndexOf schema oldName
 
             do!
-                rejectIfWith
+                DdlAlterShared.rejectIfWith
                     (fun () -> DbError.name (sprintf "列%sは既に存在します" newName))
                     (duplicateColumnNameOf schema pos newName)
 
@@ -160,7 +158,7 @@ module internal DdlAlterRename =
                 catalogAfterColumnRename defn oldName newName nextDefn nextIndexes referencing state
 
             let build = renameColumnBuild defn.Name nextDefn nextIndexes referencing
-            return! commitRewrite nextCatalog build state
+            return! DdlAlterShared.commitRewrite nextCatalog build state
         }
 
     /// 暗黙UNIQUE索引の連番（名前の末尾）を取り出す。
@@ -266,7 +264,7 @@ module internal DdlAlterRename =
             do! Keyspace.validateName "索引" newName
 
             do!
-                rejectIfWith
+                DdlAlterShared.rejectIfWith
                     (fun () -> DbError.name (sprintf "索引名%sは予約されています" newName))
                     (Catalog.isReservedIndexName newName)
 

@@ -10,66 +10,13 @@
 // 書き込みはバッファに貯め、commit時に一度だけengineへ流す
 // （read-your-writes・abort残留なし・commit order一意）。
 // keyspace単位の並列性はRowStoreが持つ。
-// 依存: Bytes / ConflictKeys / DbError / Entry / SqlName / SqlValue / ValueCodec
+// 依存: Bytes / ConflictKeys / DbError / Entry / SqlValue / TransactionSavepoint / TransactionTypes / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core
 
-/// 読み取りの可視性境界。
-/// これより大きいSeqNoの書き込みは見えない。
-type internal Snapshot = { SeqNo: SeqNo }
-
-module internal Snapshot =
-    /// このsnapshotから見えるSeqNoか（Optionで「制限なし」を表す）。
-    let toVisible (snap: Snapshot) = Some snap.SeqNo
-
-/// SAVEPOINT時点のtransaction状態。
-/// 読み取り足跡とsavepoint自身は含めない
-/// （読み取りはROLLBACK TO後も「観測した」ままにする）。
-type internal SavepointState =
-    {
-        Buffers: Map<string, Map<byte array, SqlValue array option>>
-        ApproxBytes: int64
-        Reservations: Map<string, int>
-        AdvisoryKeys: Set<string>
-        ReadDependencies: Set<string>
-        ReadRanges: ReadRange list
-    }
-
 /// 書き込み中のtransaction。
-/// commitまでDBから見えない。
-type internal Transaction =
-    {
-        TxnId: TxnId
-        /// transaction開始時点の可視性境界
-        Snapshot: Snapshot
-        /// keyspace -> (キー -> 値)。
-        /// 同一キーは最後の書き込みが勝つ。
-        Buffers: Map<string, Map<byte array, SqlValue array option>>
-        /// バッファの概算バイト数。
-        ApproxBytes: int64
-        /// UNIQUE索引値の論理予約キー → 参照カウント。
-        /// 物理エントリは書かない。
-        /// txn内で値が消えたら解放し、最終状態に残る値だけをcommitの競合検査へ入れる。
-        Reservations: Map<string, int>
-        /// 競合検査をしない「助言」の書き込みキー（統計の鮮度など）。
-        /// 物理エントリはcommitで書くが、write-write競合の判定と `LastCommitted` には入れない
-        /// （commitは `WriteGate` で直列なので、統計は最新カタログから畳み込めば正しい）。
-        AdvisoryKeys: Set<string>
-        /// 外部キー検査が読んだ親キー（`conflictKey`）。
-        /// commit時に、snapshotより後に同じキーへの書き込みが無いことを検査する。
-        ReadDependencies: Set<string>
-        /// 外部キー検査が読んだ範囲（キー範囲指定・索引前置など）。
-        ReadRanges: ReadRange list
-        /// 分離レベル。
-        Isolation: IsolationLevel
-        /// SERIALIZABLEの読み取り足跡（SnapshotではNone）。
-        Reads: ReadTracker option
-        /// SAVEPOINTのスタック（新しい順）。
-        Savepoints: (string * SavepointState) list
-        /// このtransactionが保持できるバッファの上限。
-        LimitBytes: int64
-    }
+type internal Transaction = TransactionState
 
 module internal Transaction =
     /// 既定のtransactionバッファ上限（256MiB）。
@@ -290,61 +237,16 @@ module internal Transaction =
         | Some reads -> txn.ReadRanges @ (reads.Ranges |> Seq.toList)
         | None -> txn.ReadRanges
 
-    /// SAVEPOINT時点の状態を作る。
-    let private savepointStateOf (txn: Transaction) =
-        {
-            Buffers = txn.Buffers
-            ApproxBytes = txn.ApproxBytes
-            Reservations = txn.Reservations
-            AdvisoryKeys = txn.AdvisoryKeys
-            ReadDependencies = txn.ReadDependencies
-            ReadRanges = txn.ReadRanges
-        }
-
     /// SAVEPOINTを積む（同名は新しい方が優先される）。
-    let savepoint (name: string) (txn: Transaction) =
-        { txn with
-            Savepoints = (name, savepointStateOf txn) :: txn.Savepoints
-        }
-
-    /// 名前でsavepointの位置を探す（新しい順）。
-    let private findSavepoint (name: string) (txn: Transaction) =
-        txn.Savepoints
-        |> List.tryFindIndex (fun (candidate, _) -> SqlName.equal candidate name)
-
-    /// セーブポイント名が存在しないエラー。
-    let private missingSavepointError (name: string) =
-        sprintf "セーブポイント '%s' が存在しません" name |> DbError.name |> err
+    let savepoint (name: string) (txn: Transaction) = TransactionSavepoint.savepoint name txn
 
     /// SAVEPOINTまでロールバックする。
-    /// バッファ・予約・外部キー依存を戻し、より新しいsavepointを捨てる。
-    /// 読み取り足跡（SERIALIZABLE）は観測済みなので戻さない。
     let rollbackTo (name: string) (txn: Transaction) =
-        match findSavepoint name txn with
-        | Some index ->
-            let _, state = txn.Savepoints.[index]
-
-            ret
-                { txn with
-                    Buffers = state.Buffers
-                    ApproxBytes = state.ApproxBytes
-                    Reservations = state.Reservations
-                    AdvisoryKeys = state.AdvisoryKeys
-                    ReadDependencies = state.ReadDependencies
-                    ReadRanges = state.ReadRanges
-                    Savepoints = List.skip index txn.Savepoints
-                }
-        | None -> missingSavepointError name
+        TransactionSavepoint.rollbackTo name txn
 
     /// SAVEPOINTを解放する（そのsavepointと後から作ったものを捨てる）。
     let releaseSavepoint (name: string) (txn: Transaction) =
-        match findSavepoint name txn with
-        | Some index ->
-            ret
-                { txn with
-                    Savepoints = List.skip (index + 1) txn.Savepoints
-                }
-        | None -> missingSavepointError name
+        TransactionSavepoint.releaseSavepoint name txn
 
     /// 助言キーを登録したtransaction（既存ならそのまま）。
     let private addAdvisoryKey (advisoryKey: string) (txn: Transaction) =

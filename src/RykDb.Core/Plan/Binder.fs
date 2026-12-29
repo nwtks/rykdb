@@ -13,8 +13,8 @@ module internal Binder =
         let hits =
             schema.Columns
             |> Array.toList
-            |> List.filter (fun (oc: OutputColumn) -> oc.Name.ToLowerInvariant() = lower)
-            |> List.choose (fun (oc: OutputColumn) -> oc.Qualifier)
+            |> List.filter (fun oc -> oc.Name.ToLowerInvariant() = lower)
+            |> List.choose _.Qualifier
 
         match hits with
         | [ q ] -> Some q
@@ -44,9 +44,8 @@ module internal Binder =
     /// `Expr.plugChildren` で組み直す（`Expr.rewrite` の評価機）。
     /// </remarks>
     let qualify (schema: Schema) (e: Expr) =
-        match Expr.rewrite (qualifyRewriteLeaf schema) e with
-        | Error err -> Error err
-        | Ok qualified ->
+        Expr.rewrite (qualifyRewriteLeaf schema) e
+        >>= fun qualified ->
             EvalPrepare.checkComparableTypes schema qualified
             |> Result.map (fun () -> qualified)
 

@@ -295,9 +295,9 @@ module internal SessionHelpers =
     /// rollbackとhost closeの結果を最初のエラーだけ返す。
     let closeOutcome (rollback: Result<unit, DbError>) (closeResult: Result<unit, DbError>) =
         match rollback, closeResult with
-        | Error e, _ -> err e
-        | Ok(), Error e -> err e
         | Ok(), Ok() -> ret ()
+        | Ok(), Error e
+        | Error e, _ -> err e
 
     /// Close時に接続状態をClosedへ遷移させ、旧状態を返す（二重CloseはNone）。
     let captureForClose (runtime: SessionRuntime) =

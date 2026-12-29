@@ -9,7 +9,7 @@ module internal InsertValues =
     /// 列リストの重複を検査する。
     let private checkDuplicateInsertColumns (names: string list) =
         match SqlName.duplicate names with
-        | Some name -> err (DbError.name (sprintf "INSERTの列%sが重複しています" name))
+        | Some name -> DbError.name (sprintf "INSERTの列%sが重複しています" name) |> err
         | None -> ret ()
 
     /// 列リストを列位置へ解決する。
@@ -20,12 +20,12 @@ module internal InsertValues =
     /// 列リストが無ければテーブル定義の順に並べる。
     let insertTargets (schema: TableSchema) =
         function
-        | None -> schema.Columns |> List.mapi (fun i _ -> i) |> ret
         | Some names ->
             result {
                 do! checkDuplicateInsertColumns names
                 return! resolveInsertPositions schema names
             }
+        | None -> schema.Columns |> List.mapi (fun i _ -> i) |> ret
 
     /// 列の既定値（DEFAULTが無ければNULL）。
     let private evalDefaultValue (schema: TableSchema) (i: int) =
@@ -124,12 +124,12 @@ module internal InsertValues =
                 | Ok() -> assembleGather schema idxs values ((i, coerced) :: acc) rest restIdx
                 | Error e -> err e
             | Error e -> err e
-        | _ -> err (insertWidthMismatch idxs values)
+        | _ -> insertWidthMismatch idxs values |> err
 
     /// 提供された値（`idxs` の順）を列の型へ強制し、省略列を `defaults` で埋めて列順の行にする。
     let assembleRow (schema: TableSchema) (idxs: int list) (defaults: SqlValue array) (values: SqlValue array) =
         if values.Length <> List.length idxs then
-            err (insertWidthMismatch idxs values)
+            insertWidthMismatch idxs values |> err
         else
             assembleGather schema idxs values [] (List.ofArray values) idxs
             |> Result.map (fun filled -> DmlWriteGuards.scatter schema.Columns.Length filled (fun i -> defaults.[i]))
@@ -156,7 +156,7 @@ module internal InsertValues =
             match evaluated with
             | Ok value -> insertGather schema idxs values evalConstant (value :: acc) rest restIdx
             | Error e -> err e
-        | _ -> err (insertWidthMismatchOf (List.length idxs) (List.length values))
+        | _ -> insertWidthMismatchOf (List.length idxs) (List.length values) |> err
 
     /// INSERTの値式を評価して列順の配列にする。
     let insertEvalValues
@@ -166,13 +166,13 @@ module internal InsertValues =
         (evalConstant: Expr -> Result<SqlValue, DbError>)
         =
         if List.length values <> List.length idxs then
-            err (insertWidthMismatchOf (List.length idxs) (List.length values))
+            insertWidthMismatchOf (List.length idxs) (List.length values) |> err
         else
             insertGather schema idxs values evalConstant [] values idxs
 
     /// 選択結果の列数がINSERTの列数と合うことを検査する。
     let checkInsertSelectWidth (idxs: int list) (sourceWidth: int) =
         if sourceWidth <> List.length idxs then
-            err (insertWidthMismatchOf (List.length idxs) sourceWidth)
+            insertWidthMismatchOf (List.length idxs) sourceWidth |> err
         else
             ret ()

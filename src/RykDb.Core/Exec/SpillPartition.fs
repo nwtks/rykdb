@@ -17,8 +17,8 @@ type internal PartitionWriter internal (sinks: Sink array, paths: string array) 
     let counts = Array.zeroCreate<int> sinks.Length
 
     let writeRow (index: int) (row: Row) =
-        match SpillRun.writeRow row sinks.[index] with
-        | Ok() ->
+        SpillRun.writeRow row sinks.[index]
+        >>= fun () ->
             bytes.[index] <-
                 bytes.[index]
                 + int64 (ValueCodec.managedRowBytes row)
@@ -26,7 +26,6 @@ type internal PartitionWriter internal (sinks: Sink array, paths: string array) 
 
             counts.[index] <- counts.[index] + 1
             OkUnit
-        | Error e -> err e
 
     /// 複数の書き込み口を閉じ、最初の失敗を返す（成功経路用）。
     [<TailCall>]

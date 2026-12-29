@@ -92,8 +92,8 @@ module internal SstEntry =
         | ValueSome raw -> seqLength + raw.Length
         | ValueNone ->
             match e.Value with
-            | ValueNone -> seqLength + SstValueTag.TagBytes + ValueCodec.encodedValuesLength [||]
             | ValueSome values -> seqLength + SstValueTag.TagBytes + ValueCodec.encodedValuesLength values
+            | ValueNone -> seqLength + SstValueTag.TagBytes + ValueCodec.encodedValuesLength [||]
 
     /// 値部分を出力配列へ直接書く。
     /// 次の位置を返す。
@@ -106,12 +106,12 @@ module internal SstEntry =
             ret (pos + raw.Length)
         | ValueNone ->
             match e.Value with
-            | ValueNone ->
-                out.[pos] <- SstValueTag.Tombstone
-                ValueCodec.writeValuesTo out (pos + SstValueTag.TagBytes) [||]
             | ValueSome values ->
                 out.[pos] <- SstValueTag.Value
                 ValueCodec.writeValuesTo out (pos + SstValueTag.TagBytes) values
+            | ValueNone ->
+                out.[pos] <- SstValueTag.Tombstone
+                ValueCodec.writeValuesTo out (pos + SstValueTag.TagBytes) [||]
 
     /// SeqNoのvarintをデコードする本体。
     [<TailCall>]
@@ -146,13 +146,13 @@ module internal SstEntry =
     /// エントリのヘッダ（SeqNoと削除タグ）を読む。
     let private headerOf (c: Cursor) =
         match readSeqNo c with
-        | ValueNone -> DbError.corruption "Sstable: SeqNoのvarintが不正です" |> HeaderError
         | ValueSome struct (seqNo, afterSeq) ->
             if Cursor.pos afterSeq >= Cursor.endPos afterSeq then
                 DbError.corruption "Sstable: 値タグがありません" |> HeaderError
             else
                 let tag = (Cursor.data afterSeq).[Cursor.pos afterSeq]
                 HeaderOk(seqNo, tag, Cursor.advance 1 afterSeq)
+        | ValueNone -> DbError.corruption "Sstable: SeqNoのvarintが不正です" |> HeaderError
 
     /// 不正な長さの切り出しエラー。
     let private sliceError (length: int) (c: Cursor) =
@@ -162,15 +162,14 @@ module internal SstEntry =
 
     /// 削除タグと値本体を復号する。
     let private decodePayload (tag: byte) (payload: Cursor) : Result<SqlValue array voption, DbError> =
-        match ValueCodec.readValues payload with
-        | Ok(values, _) ->
+        ValueCodec.readValues payload
+        >>= fun (values, _) ->
             if tag = SstValueTag.Tombstone then
                 ret ValueNone
             elif tag = SstValueTag.Value then
                 ret (ValueSome values)
             else
                 sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
-        | Error e -> err e
 
     /// 列が必要ない走査で共有する空の値（`ValueSome Array.empty`）。
     /// 行ごとに `ValueSome` を作らない。
@@ -181,55 +180,49 @@ module internal SstEntry =
     /// 値の一時配列を作らずにブロックを読み進められる。
     let decodeValueAt (length: int) (c: Cursor) =
         match Cursor.trySliceAt length c with
-        | ValueNone -> sliceError length c
         | ValueSome struct (value, rest) ->
             match headerOf value with
+            | HeaderOk(seqNo, tag, payload) -> decodePayload tag payload >>= fun decoded -> ret (seqNo, decoded, rest)
             | HeaderError e -> err e
-            | HeaderOk(seqNo, tag, payload) ->
-                match decodePayload tag payload with
-                | Ok decoded -> ret (seqNo, decoded, rest)
-                | Error e -> err e
+        | ValueNone -> sliceError length c
 
     /// 値を復号せず、削除タグだけ見て空の行を返す。
     /// 列が1つも不要なクエリ（COUNT(*) など）用。
     /// `length` バイトを消費した次のカーソルも返す。
     let decodeSkippedValueAt (length: int) (c: Cursor) =
         match Cursor.trySliceAt length c with
-        | ValueNone -> sliceError length c
         | ValueSome struct (value, rest) ->
             match headerOf value with
-            | HeaderError e -> err e
             | HeaderOk(seqNo, SstValueTag.Tombstone, _) -> ret (seqNo, ValueNone, rest)
             | HeaderOk(seqNo, SstValueTag.Value, _) -> ret (seqNo, emptyValueOption, rest)
             | HeaderOk(_, tag, _) -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
+            | HeaderError e -> err e
+        | ValueNone -> sliceError length c
 
     /// 列マスクに従って値を復号する。
     /// `mask` がfalseの列は `SqlValue.Unloaded` を置き、値本体を読み飛ばす。
     /// `keepsNothing` は「どの列も必要ない」の事前計算（行ごとにforallしない）。
     let decodeMaskedValueAt (mask: Mask) (keepsNothing: bool) (length: int) (c: Cursor) =
         match Cursor.trySliceAt length c with
-        | ValueNone -> sliceError length c
         | ValueSome struct (value, rest) ->
             match headerOf value with
-            | HeaderError e -> err e
             | HeaderOk(seqNo, SstValueTag.Tombstone, _) -> ret (seqNo, ValueNone, rest)
             | HeaderOk(seqNo, SstValueTag.Value, payload) ->
                 if keepsNothing then
                     ret (seqNo, ValueSome(Array.create mask.Length SqlValue.Unloaded), rest)
                 else
-                    match ValueCodec.readValuesMasked mask payload with
-                    | Ok(values, _) -> ret (seqNo, ValueSome values, rest)
-                    | Error e -> err e
+                    ValueCodec.readValuesMasked mask payload
+                    >>= fun (values, _) -> ret (seqNo, ValueSome values, rest)
             | HeaderOk(_, tag, _) -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
+            | HeaderError e -> err e
+        | ValueNone -> sliceError length c
 
     /// 符号化された値の位置を返す（復号しない）。
     /// `length` バイトを消費した次のカーソルも返す。
     let decodeRawValueAt (length: int) (c: Cursor) =
         match Cursor.trySliceAt length c with
-        | ValueNone -> sliceError length c
         | ValueSome struct (value, rest) ->
             match headerOf value with
-            | HeaderError e -> err e
             | HeaderOk(seqNo, tag, payload) ->
                 if tag <> SstValueTag.Tombstone && tag <> SstValueTag.Value then
                     sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
@@ -245,6 +238,8 @@ module internal SstEntry =
                         },
                         rest
                     )
+            | HeaderError e -> err e
+        | ValueNone -> sliceError length c
 
     /// 1エントリの符号化後のおおよそのバイト数。
     /// compactionの出力をバイト幅で分けるための見積りで、実際のSSTableサイズとは厳密には一致しない。
@@ -254,7 +249,7 @@ module internal SstEntry =
             | ValueSome raw -> Writer.varintLength e.SeqNo + raw.Length
             | ValueNone ->
                 match e.Value with
-                | ValueNone -> 2
                 | ValueSome vs -> Array.sumBy ValueCodec.approximateBytes vs + 4
+                | ValueNone -> 2
 
         e.Key.Length + valueTotal

@@ -1,6 +1,6 @@
 // ===========================================================================
-// OpsAggregate — GROUP BY / HAVING集約の実行、パーティション退避とストリーミング集約。
-// 依存: AggExpr / AggregateState / Bytes / DbError / Eval / EvalPrepare / ExtSort / KeyBuilder / MemoryBudget / Op / SpillGroup / SpillRun / SqlValue / SqlValueCompare / ValueCodec
+// OpsAggregate — GROUP BY / HAVING集約の公開入口、メモリ内集約、ストリーミング集約。
+// 依存: AggExpr / AggregateBucket / AggregateState / Bytes / DbError / DbResult / Eval / EvalPrepare / KeyBuilder / MemoryBudget / OpsAggregateSpill / Op / SqlValue / SqlValueCompare / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core
@@ -11,231 +11,14 @@ module internal OpsAggregate =
     /// 行ごとの評価では列位置を引くだけにする。
     /// 置換後に残った列参照はスロットのスキーマで解決できずNameErrorになる。
     let havingFilter (groupBy: Expr list) (aggs: (AggFunc * bool * bool * Expr) list) (predicate: Expr) =
-        match AggExpr.prepareAggExprs groupBy aggs [ predicate ] with
-        | Ok(resolve, [ p ]) -> ret (fun row -> Eval.matchesWithV resolve row p)
-        | Ok _ -> err (DbError.internalError "HAVINGの置換結果が不正です")
-        | Error e -> err e
-
-    /// 既存バケットの増分バイト数。
-    let private aggGrownBytesOf
-        (ctx: AggregateState.AggContext)
-        (bucket: AggregateState.Acc list)
-        (next: AggregateState.Acc list)
-        =
-        max 0L (ctx.SeenBytes next - ctx.SeenBytes bucket)
-
-    /// 使用量が上限を超えるか。
-    let private aggExceededOf (ctx: AggregateState.AggContext) (used: int64) (size: int64) =
-        MemoryBudget.exceeded (ctx.Budget.Work, used + size)
-
-    /// GROUP BY式1つを評価してキー配列へ詰める。
-    let private aggFillOne (resolve: Prepared) (row: Row) (keys: SqlValue array) (i: int) (e: Expr) =
-        match Eval.evalWithV resolve row e with
-        | DbErr er -> DbErr er
-        | DbOk v ->
-            keys.[i] <- v
-            DbOk()
-
-    /// GROUP BY式を評価してキー配列へ詰める再帰本体。
-    [<TailCall>]
-    let rec private aggFillKeys (resolve: Prepared) (row: Row) (keys: SqlValue array) (i: int) =
-        function
-        | [] -> DbOk keys
-        | e :: tail ->
-            match aggFillOne resolve row keys i e with
-            | DbOk() -> aggFillKeys resolve row keys (i + 1) tail
-            | DbErr er -> DbErr er
-
-    /// 入力行からGROUP BYキーを作る。
-    let private aggKeyOfRow (resolve: Prepared) (groupBy: Expr list) (row: Row) =
-        match groupBy with
-        | [] -> DbOk Array.empty<SqlValue>
-        | _ ->
-            let keys = Array.zeroCreate<SqlValue> groupBy.Length
-            aggFillKeys resolve row keys 0 groupBy
-
-    /// GROUP BYキーを符号化する。
-    let private aggKeyOf
-        (resolve: Prepared)
-        (groupBy: Expr list)
-        (normalizeKey: SqlValue array -> SqlValue array)
-        (r: SqlValue array)
-        =
-        match groupBy with
-        | [] -> ret Array.empty<byte>
-        | _ ->
-            match aggKeyOfRow resolve groupBy r with
-            | DbOk k -> KeyBuilder.ofValues (normalizeKey k)
-            | DbErr e -> err e
-
-    /// 退避行に連番を付ける。
-    let private aggFrame (s: int64) = Array.append [| SqlValue.Int s |]
-
-    /// グループ表をパーティションへ書き出す。
-    let private aggWriteExternal
-        (ctx: AggregateState.AggContext)
-        (writer: PartitionWriter)
-        (startSeq: int64)
-        (start: Op)
-        =
-        SpillPartition.fillPartitions writer (aggKeyOf ctx.Resolve ctx.GroupBy ctx.NormalizeKey) aggFrame startSeq start
-
-    /// 退避ライターを閉じる（失敗時は破棄）。
-    let private aggCloseWriter (writer: PartitionWriter) =
-        match writer.Close() with
-        | Ok() -> ret ()
-        | Error e -> AggregateState.aggAbandon writer e
-
-    /// 既存バケットをパーティションの初期状態へ変換する。
-    let private aggSeedsOf (ctx: AggregateState.AggContext) =
-        ctx.Buckets
-        |> Seq.map (fun kv ->
-            KeyBuilder.ofValues kv.Key
-            |> Result.map (fun encoded -> encoded, struct (ctx.OutputKeys.[kv.Key], kv.Value, ctx.FirstSeen.[kv.Key])))
-        |> all
-
-    /// 退避行からGROUP BYキー部分を取り出す。
-    let private aggFrameRowOf (f: SqlValue array) = Array.sub f 1 (f.Length - 1)
-
-    /// 退避行から連番とGROUP BYキー部分を取り出す。
-    let private aggFramePartsOf (f: Row) =
-        match f.[0] with
-        | SqlValue.Int s -> Ok(s, aggFrameRowOf f)
-        | _ -> err (DbError.internalError "GROUP BYの退避行が不正です")
-
-    /// 退避行からGROUP BYキーを復元する。
-    let private aggKeyOfFrame
-        (resolve: Prepared)
-        (groupBy: Expr list)
-        (normalizeKey: SqlValue array -> SqlValue array)
-        (f: SqlValue array)
-        =
-        aggFramePartsOf f >>= fun (_, row) -> aggKeyOf resolve groupBy normalizeKey row
-
-    /// 空のバケットを作る。
-    let private aggNewBucket =
-        List.map (fun (f, _, _, _) -> AggregateState.aggEmptyAcc f)
-
-    /// パーティション畳み込みの初期状態を作る。
-    let private aggSeed (aggs: (AggFunc * bool * bool * Expr) list) =
-        struct (Array.empty<SqlValue>, aggNewBucket aggs, System.Int64.MaxValue)
-
-    /// 退避行1つをパーティション状態へ畳み込む。
-    let private aggAddFrameRow
-        (resolve: Prepared)
-        (groupBy: Expr list)
-        (aggs: (AggFunc * bool * bool * Expr) list)
-        (budget: MemoryBudget)
-        (accs: AggregateState.Acc list)
-        (first: int64)
-        (s: int64)
-        (r: SqlValue array)
-        =
-        match aggKeyOfRow resolve groupBy r with
-        | DbOk k ->
-            match AggregateState.aggAddToBucket aggs resolve budget accs r with
-            | DbOk next -> ret struct (k, next, min first s)
-            | DbErr e -> err e
-        | DbErr e -> err e
-
-    /// 退避行をパーティション状態へ畳み込む。
-    let private aggAddFrame
-        (resolve: Prepared)
-        (groupBy: Expr list)
-        (aggs: (AggFunc * bool * bool * Expr) list)
-        (budget: MemoryBudget)
-        struct (_, accs: AggregateState.Acc list, first: int64)
-        (f: Row)
-        =
-        aggFramePartsOf f
-        >>= fun (s, row) -> aggAddFrameRow resolve groupBy aggs budget accs first s row
-
-    /// SeenRunsのバイト数を見積もる。
-    let private aggSeenRunBytes (bucket: AggregateState.Acc list) =
-        bucket
-        |> List.sumBy (fun a -> int64 (List.length a.SeenRuns) * AggregateState.SeenRunOverheadBytes)
-
-    /// バケットの使用バイト数を見積もる。
-    let private aggBucketBytes seenBytes (key: SqlValue array) (bucket: AggregateState.Acc list) =
-        int64 (ValueCodec.managedRowBytes key)
-        + AggregateState.AccOverheadBytes * int64 bucket.Length
-        + seenBytes bucket
-        + aggSeenRunBytes bucket
-        + AggregateState.BucketEntryOverheadBytes
-
-    /// パーティション状態のバイト数。
-    let private aggStateBytes
-        (seenBytes: AggregateState.Acc list -> int64)
-        struct (key: SqlValue array, accs: AggregateState.Acc list, _)
-        =
-        aggBucketBytes seenBytes key accs
-
-    /// 退避グループの出力行を作る。
-    let private aggGroupRowOf (key: SqlValue array) (first: int64) (finalAccs: AggregateState.Acc list) =
-        Array.append
-            [| SqlValue.Int first |]
-            (Array.append key (finalAccs |> List.map AggregateState.aggFinishAcc |> List.toArray))
-
-    /// パーティション状態を出力行へ変換する。
-    let private aggEmitGroup
-        (budget: MemoryBudget)
-        struct (key: SqlValue array, accs: AggregateState.Acc list, first: int64)
-        =
-        AggregateState.aggFinalizeBucket budget accs
-        |> Result.map (fun finalAccs -> Some(aggGroupRowOf key first finalAccs))
-
-    /// 退避パーティションを畳み込む。
-    let private aggGroupExternal (ctx: AggregateState.AggContext) (stamp: string) (writer: PartitionWriter) seeds =
-        SpillGroup.groupPartitions
-            ctx.Budget
-            stamp
-            (aggKeyOfFrame ctx.Resolve ctx.GroupBy ctx.NormalizeKey)
-            (fun () -> aggSeed ctx.Aggs)
-            (aggAddFrame ctx.Resolve ctx.GroupBy ctx.Aggs ctx.Budget)
-            (aggStateBytes ctx.SeenBytes)
-            (aggEmitGroup ctx.Budget)
-            seeds
-            (writer.Paths |> Array.toList)
-
-    /// 退避行の連番を比較する。
-    let private aggCompareFirst (a: SqlValue array) (b: SqlValue array) =
-        match a.[0], b.[0] with
-        | SqlValue.Int x, SqlValue.Int y -> compare x y
-        | _ -> 0
-
-    /// 退避結果を最初の出現順へ並べ、連番列を落とす。
-    let private aggSortExternal (ctx: AggregateState.AggContext) (rows: Op) =
-        ExtSort.sortRowsWithLimit ctx.Budget () (fun () _ -> DbOk()) aggCompareFirst None rows
-        |> Result.map (Op.map (fun f -> DbOk(aggFrameRowOf f)))
-
-    /// グループ表をパーティションへ書き出してライターを閉じる。
-    let private aggWriteAndCloseOf
-        (ctx: AggregateState.AggContext)
-        (writer: PartitionWriter)
-        (startSeq: int64)
-        (start: Op)
-        =
-        match aggWriteExternal ctx writer startSeq start with
-        | Ok _ ->
-            match aggCloseWriter writer with
-            | Ok() -> ret ()
-            | Error e -> err e
-        | Error e -> AggregateState.aggAbandon writer e
-
-    /// グループ表をパーティションへ退避し、マージ済みの遅延Opを返す。
-    let private aggExternalize (ctx: AggregateState.AggContext) (startSeq: int64) (start: Op) =
-        let stamp = System.Guid.NewGuid().ToString "N"
-
-        SpillPartition.openPartitions ctx.Budget.Directory stamp 0 SpillPartition.Partitions
-        >>= fun writer ->
-            aggWriteAndCloseOf ctx writer startSeq start
-            >>= fun () ->
-                aggSeedsOf ctx
-                >>= fun seeds -> aggGroupExternal ctx stamp writer seeds >>= aggSortExternal ctx
+        AggExpr.prepareAggExprs groupBy aggs [ predicate ]
+        >>= function
+            | resolve, [ p ] -> ret (fun row -> Eval.matchesWithV resolve row p)
+            | _ -> DbError.internalError "HAVINGの置換結果が不正です" |> err
 
     /// 既存バケットへ1行を畳み込む。
     let private aggAddExistingOf (ctx: AggregateState.AggContext) (bucket: AggregateState.Acc list) (row: Row) =
-        AggregateState.aggAddToBucket ctx.Aggs ctx.Resolve ctx.Budget bucket row
+        AggregateBucket.aggAddToBucket ctx.Aggs ctx.Resolve ctx.Budget bucket row
 
     /// 新規バケットを登録する。
     let private aggRegisterNewOf
@@ -254,9 +37,9 @@ module internal OpsAggregate =
     let rec private aggConsume (ctx: AggregateState.AggContext) (order: Row list) (used: int64) (seq: int64) (cur: Op) =
         match Op.next cur with
         | OpStep.OpError e -> err e
-        | OpStep.OpDone -> AggregateState.aggFinish ctx order
+        | OpStep.OpDone -> AggregateBucket.aggFinish ctx order
         | OpStep.OpRow(row, nxt) ->
-            match aggKeyOfRow ctx.Resolve ctx.GroupBy row with
+            match AggregateBucket.aggKeyOfRow ctx.Resolve ctx.GroupBy row with
             | DbOk k ->
                 let key = ctx.NormalizeKey k
 
@@ -265,20 +48,21 @@ module internal OpsAggregate =
                     match aggAddExistingOf ctx bucket row with
                     | DbOk next ->
                         ctx.Buckets.[key] <- next
-                        let grown = aggGrownBytesOf ctx bucket next
+                        let grown = OpsAggregateSpill.aggGrownBytesOf ctx bucket next
 
-                        if aggExceededOf ctx used grown then
-                            aggExternalize ctx (seq + 1L) nxt
+                        if MemoryBudget.exceeded (ctx.Budget.Work, used + grown) then
+                            OpsAggregateSpill.aggExternalize ctx (seq + 1L) nxt
                         else
                             aggConsume ctx order (used + grown) (seq + 1L) nxt
                     | DbErr e -> err e
                 | _ ->
-                    let size = aggBucketBytes ctx.SeenBytes key (aggNewBucket ctx.Aggs)
+                    let size =
+                        OpsAggregateSpill.aggBucketBytes ctx.SeenBytes key (AggregateBucket.aggNewBucket ctx.Aggs)
 
-                    if aggExceededOf ctx used size then
-                        aggExternalize ctx seq (Op.emit row nxt)
+                    if MemoryBudget.exceeded (ctx.Budget.Work, used + size) then
+                        OpsAggregateSpill.aggExternalize ctx seq (Op.emit row nxt)
                     else
-                        let bucket = aggNewBucket ctx.Aggs
+                        let bucket = AggregateBucket.aggNewBucket ctx.Aggs
 
                         match aggAddExistingOf ctx bucket row with
                         | DbOk next ->
@@ -372,7 +156,7 @@ module internal OpsAggregate =
         (outKey: SqlValue array)
         (bucket: AggregateState.Acc list)
         =
-        AggregateState.aggFinalizeBucket ctx.Budget bucket
+        AggregateBucket.aggFinalizeBucket ctx.Budget bucket
         |> Result.map (fun finalAccs ->
             Array.append outKey (finalAccs |> List.map AggregateState.aggFinishAcc |> List.toArray))
 
@@ -427,7 +211,7 @@ module internal OpsAggregate =
                 else
                     OpStep.OpDone
         | OpStep.OpRow(row, nxt) ->
-            match aggKeyOfRow ctx.Resolve ctx.GroupBy row with
+            match AggregateBucket.aggKeyOfRow ctx.Resolve ctx.GroupBy row with
             | DbOk k ->
                 let normalized = ctx.NormalizeKey k
 
@@ -442,7 +226,7 @@ module internal OpsAggregate =
                     | Some _ ->
                         match aggOrderedOutputOf ctx state.OutKey state.Bucket with
                         | Ok outRow ->
-                            let nextBucket = aggNewBucket ctx.Aggs
+                            let nextBucket = AggregateBucket.aggNewBucket ctx.Aggs
 
                             match aggAddExistingOf ctx nextBucket row with
                             | DbOk next ->
@@ -456,7 +240,7 @@ module internal OpsAggregate =
                             | DbErr e -> OpStep.OpError e
                         | Error e -> OpStep.OpError e
                     | None ->
-                        let firstBucket = aggNewBucket ctx.Aggs
+                        let firstBucket = AggregateBucket.aggNewBucket ctx.Aggs
 
                         match aggAddExistingOf ctx firstBucket row with
                         | DbOk next -> aggOrderedStep configObj (box (aggOrderedStateOf (Some bytes) k next nxt))

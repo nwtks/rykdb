@@ -1,159 +1,11 @@
 // ===========================================================================
-// OpsJoinHash — ハッシュ結合（メモリ上のprobe/buildと公開入口）。
-// 依存: EvalPrepare / JoinKeyCodec / MemoryBudget / Op / OpsJoinHashSpill / Schema / SpillSpool / SpillRun
+// OpsJoinHash — ハッシュ結合（ハッシュ表・メモリprobe・公開入口と左build）。
+// 依存: EvalPrepare / JoinKeyCodec / MemoryBudget / Op / OpsJoinHashFallback / OpsJoinHashSpill / OpsJoinHashTypes / OpsJoinProbe / Schema / SpillSpool / SpillRun
 // ===========================================================================
 
 namespace RykDb.Core
 
 module internal OpsJoinHash =
-    /// 左行を右幅までNULLで埋める。
-    let private joinPadded (rightWidth: int) (lrow: Row) =
-        JoinKeyCodec.padWithNulls lrow rightWidth
-
-    /// バッチlookupの結果を左行へ対応付ける（NULLキーや結果不足は空Op）。
-    [<TailCall>]
-    let rec private attachProbeBatchRows (acc: (Row * Op) list) (entries: (Row * 'Key option) list) (ops: Op list) =
-        match entries, ops with
-        | [], _ -> List.rev acc
-        | (lrow, Some _) :: rest, [] -> attachProbeBatchRows ((lrow, Op.Empty) :: acc) rest []
-        | (lrow, Some _) :: rest, op :: restOps -> attachProbeBatchRows ((lrow, op) :: acc) rest restOps
-        | (lrow, None) :: rest, _ -> attachProbeBatchRows ((lrow, Op.Empty) :: acc) rest ops
-
-    /// 左行からルックアップキーを作る（NULLキーはNone）。
-    let private probeKey (ctx: JoinProbeContext<'Key>) (lrow: Row) =
-        match ctx.LeftKeyMaybeNull with
-        | Some keyOf -> keyOf lrow
-        | None ->
-            if JoinKeyCodec.hasNullKey lrow ctx.LeftKeys then
-                ret None
-            else
-                ctx.KeyFor lrow |> Result.map Some
-
-    /// 右側probeの不変設定。
-    type private JoinProbeConfig<'Key> =
-        {
-            Context: JoinProbeContext<'Key>
-            RightWidth: int
-            Resolve: Prepared
-        }
-
-    /// 右側probeの状態。
-    /// `Emit` の `next` は継続Opではなくこの状態そのものなので、行ごとにクロージャを作らない。
-    /// バッチのキーは `obj` で保持する（`'Key` を使わない `Probe` ケースで型引数が消去され、
-    /// `unbox` が失敗するのを避けるため）。
-    type private JoinProbeState =
-        /// 左行を1件ずつ引く（バッチlookupなし）。
-        | Probe of Op
-        /// 1左行に対する右候補を評価する。
-        | Emit of Row * JoinProbeState * Op * bool
-        /// バッチlookup用に左行を集める（キーは `obj`）。
-        | Batch of int * (Row * obj option) list * Op
-        /// 集めたブロックを1回のバッチlookupで引く。
-        | Flush of (Row * obj option) list * Op
-        /// バッチの残り左行へ進む。
-        | BatchContinue of (Row * Op) list * JoinProbeState
-
-    /// 右側probeのステップ本体。
-    /// 1行ごとに `Op.pull` / `Op.compute` のクロージャを作らず、状態を差し替えて末尾再帰で進む。
-    [<TailCall>]
-    let rec private joinProbeStep<'Key> (configObj: obj) (stateObj: obj) =
-        let config = unbox<JoinProbeConfig<'Key>> configObj
-        let state = unbox<JoinProbeState> stateObj
-        let ctx = config.Context
-        let rightWidth = config.RightWidth
-        let resolve = config.Resolve
-
-        let resume s =
-            Op.ofState configObj (box s) joinProbeStep<'Key>
-
-        match state with
-        | Probe cur ->
-            match Op.next cur with
-            | OpStep.OpDone -> OpStep.OpDone
-            | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpRow(lrow, lnext) ->
-                match probeKey ctx lrow with
-                | Ok(Some key) ->
-                    match ctx.LookupRows key with
-                    | Ok rows -> joinProbeStep<'Key> configObj (box (Emit(lrow, Probe lnext, rows, false)))
-                    | Error e -> OpStep.OpError e
-                | Ok None ->
-                    if ctx.IsLeft then
-                        OpStep.OpRow(joinPadded rightWidth lrow, resume (Probe lnext))
-                    else
-                        joinProbeStep<'Key> configObj (box (Probe lnext))
-                | Error e -> OpStep.OpError e
-        | Emit(lrow, next, rows, matched) ->
-            match Op.next rows with
-            | OpStep.OpError e -> OpStep.OpError e
-            | OpStep.OpDone ->
-                if ctx.IsLeft && not matched then
-                    OpStep.OpRow(joinPadded rightWidth lrow, resume next)
-                else
-                    joinProbeStep<'Key> configObj (box next)
-            | OpStep.OpRow(rrow, rest) ->
-                match JoinKeyCodec.residualMatches resolve lrow rrow ctx.Residual with
-                | DbOk true -> OpStep.OpRow(Array.append lrow rrow, resume (Emit(lrow, next, rest, true)))
-                | DbOk false -> joinProbeStep<'Key> configObj (box (Emit(lrow, next, rest, matched)))
-                | DbErr e -> OpStep.OpError e
-        | Batch(remaining, acc, cur) ->
-            if remaining <= 0 then
-                joinProbeStep<'Key> configObj (box (Flush(acc, cur)))
-            else
-                match Op.next cur with
-                | OpStep.OpDone -> joinProbeStep<'Key> configObj (box (Flush(acc, cur)))
-                | OpStep.OpError e -> OpStep.OpError e
-                | OpStep.OpRow(lrow, lnext) ->
-                    match probeKey ctx lrow with
-                    | Ok key ->
-                        joinProbeStep<'Key>
-                            configObj
-                            (box (Batch(remaining - 1, (lrow, Option.map box key) :: acc, lnext)))
-                    | Error e -> OpStep.OpError e
-        | Flush(acc, cur) ->
-            let entries = acc |> List.rev
-            let keys = entries |> List.choose snd |> List.map unbox<'Key> |> List.toArray
-
-            match ctx.LookupBatch.Value keys with
-            | Ok ops ->
-                match attachProbeBatchRows [] entries (ops |> Array.toList) with
-                | [] -> joinProbeStep<'Key> configObj (box (Probe cur))
-                | (lrow, rows) :: rest ->
-                    joinProbeStep<'Key> configObj (box (Emit(lrow, BatchContinue(rest, Probe cur), rows, false)))
-            | Error e -> OpStep.OpError e
-        | BatchContinue(pending, finalNext) ->
-            match pending with
-            | [] -> joinProbeStep<'Key> configObj (box finalNext)
-            | (lrow, rows) :: rest ->
-                joinProbeStep<'Key> configObj (box (Emit(lrow, BatchContinue(rest, finalNext), rows, false)))
-
-    /// ハッシュ結合 / インデックス入れ子ループの共通ループ。
-    /// `keyFor` は左行からルックアップ用のキーを作る
-    /// （ハッシュ結合は符号化したバイト列、インデックス探索は索引列の値）。
-    /// lookupRowsは左キーから右の行を返す（空のOpでもよい）。
-    /// <remarks>
-    /// 状態機械は `Op.ofState` のステップ関数として1行ずつ進むので、スタックは積み上がらない。
-    /// </remarks>
-    let joinProbe (ctx: JoinProbeContext<'Key>) =
-        let rightWidth = ctx.RightSchema.Columns.Length
-
-        let resolve =
-            EvalPrepare.prepare (Schema.concat ctx.LeftSchema ctx.RightSchema) (JoinKeyCodec.residualExprs ctx.Residual)
-
-        let config =
-            {
-                Context = ctx
-                RightWidth = rightWidth
-                Resolve = resolve
-            }
-
-        let initial =
-            match ctx.LookupBatch with
-            | Some _ -> Batch(ctx.BatchSize, [], ctx.Left)
-            | None -> Probe ctx.Left
-
-        Op.ofState (box config) (box initial) joinProbeStep<'Key>
-
     /// ハッシュ表（キー → 一致行）。1段構築のためResizeArrayをそのまま保持する。
     type private HashTable = System.Collections.Generic.Dictionary<byte array, ResizeArray<Row>>
 
@@ -180,12 +32,12 @@ module internal OpsJoinHash =
 
     /// 右行1つをハッシュ表へ登録する（NULLキーは登録しない）。
     let private addRightRowOf (table: HashTable) (plan: JoinKeyPlan) (rrow: Row) =
-        match JoinKeyCodec.encodeHashKeyOrNone plan rrow with
-        | Ok(Some key) ->
-            hashAdd table key rrow
-            OkUnit
-        | Ok None -> OkUnit
-        | Error e -> err e
+        JoinKeyCodec.encodeHashKeyOrNone plan rrow
+        >>= function
+            | Some key ->
+                hashAdd table key rrow
+                OkUnit
+            | None -> OkUnit
 
     /// 右側のハッシュ表を作る（NULLキーは登録しない）。
     /// キーは順序保持符号化のバイト列（`JoinKeyCodec.encodeHashKey` / `encodeExprKey`）なので、
@@ -200,7 +52,7 @@ module internal OpsJoinHash =
         |> Result.map (fun () -> table)
 
     /// メモリ上の右行でハッシュprobeする。
-    let private probeMemoryRightOf (run: OpsJoinHashSpill.HashJoinRun) (rightRows: Row array) =
+    let private probeMemoryRightOf (run: HashJoinRun) (rightRows: Row array) =
         buildHashTable run.RightKey rightRows
         >>= fun table ->
             let leftKeyMaybeNull =
@@ -209,7 +61,7 @@ module internal OpsJoinHash =
                 else
                     None
 
-            joinProbe
+            OpsJoinProbe.joinProbe
                 {
                     IsLeft = run.IsLeft
                     LeftSchema = run.Context.LeftSchema
@@ -226,26 +78,21 @@ module internal OpsJoinHash =
             |> ret
 
     /// 右をハッシュ表にして左をprobeする。
-    let private probeHashOf
-        (run: OpsJoinHashSpill.HashJoinRun)
-        (rightRows: Row array)
-        (lspool: RowSpool)
-        (rspool: RowSpool)
-        =
-        match buildHashTable run.RightKey rightRows with
-        | Ok table ->
+    let private probeHashOf (run: HashJoinRun) (rightRows: Row array) (lspool: RowSpool) (rspool: RowSpool) =
+        buildHashTable run.RightKey rightRows
+        >>= fun table ->
             SpillSpool.forgetSpool run.Context.Budget.Scope rspool
             SpillSpool.deleteSpool rspool
 
-            match SpillSpool.reopen run.Context.Budget.Scope lspool with
-            | Ok l ->
+            SpillSpool.reopen run.Context.Budget.Scope lspool
+            >>= fun l ->
                 let leftKeyMaybeNull =
                     if run.LeftKey.HasExpressions then
                         Some(fun row -> JoinKeyCodec.encodeExprKey run.LeftKey row)
                     else
                         None
 
-                joinProbe
+                OpsJoinProbe.joinProbe
                     {
                         IsLeft = run.IsLeft
                         LeftSchema = run.Context.LeftSchema
@@ -259,15 +106,13 @@ module internal OpsJoinHash =
                         BatchSize = 0
                         LeftKeyMaybeNull = leftKeyMaybeNull
                     }
-                |> OpsJoinHashSpill.HashJoinEmit
+                |> HashJoinEmit
                 |> ret
-            | Error e -> err e
-        | Error e -> err e
 
     /// パーティション1組を処理する。
     /// メモリに載ればハッシュ表を作ってprobeし、超過なら再分割、深さ上限ならマージ結合へ落とす。
     let private hashJoinStep
-        (run: OpsJoinHashSpill.HashJoinRun)
+        (run: HashJoinRun)
         (depth: int)
         (salt: uint64)
         (canSplit: bool)
@@ -285,14 +130,14 @@ module internal OpsJoinHash =
         then
             OpsJoinHashSpill.hashSplitBoth run salt depth lspool rspool
         else
-            match SpillSpool.loadSpoolLimited run.Context.Budget.Work rspool with
-            | Ok(Some rightRows) -> probeHashOf run rightRows lspool rspool
-            | Ok None when canSplit -> OpsJoinHashSpill.hashSplitBoth run salt depth lspool rspool
-            | Ok None -> OpsJoinHashSpill.mergeFallbackOf run lspool rspool
-            | Error e -> err e
+            SpillSpool.loadSpoolLimited run.Context.Budget.Work rspool
+            >>= function
+                | Some rightRows -> probeHashOf run rightRows lspool rspool
+                | None when canSplit -> OpsJoinHashSpill.hashSplitBoth run salt depth lspool rspool
+                | None -> OpsJoinHashFallback.mergeFallbackOf run lspool rspool
 
     /// パーティション処理の固定設定。
-    type private HashJoinWorkConfig = { Run: OpsJoinHashSpill.HashJoinRun }
+    type private HashJoinWorkConfig = { Run: HashJoinRun }
 
     /// パーティション処理の状態。
     type private HashJoinWorkState =
@@ -320,22 +165,16 @@ module internal OpsJoinHash =
                 let canSplit = OpsJoinHashSpill.canSplitOf depth splits
 
                 match hashJoinStep config.Run depth salt canSplit lspool rspool with
-                | Ok(OpsJoinHashSpill.HashJoinEmit op)
-                | Ok(OpsJoinHashSpill.HashJoinMergeFallback op)
-                | Ok(OpsJoinHashSpill.HashJoinNestedFallback op) ->
-                    hashJoinWorkStep configObj (box (Emit(splits, rest, op)))
-                | Ok(OpsJoinHashSpill.HashJoinSplit children) ->
-                    hashJoinWorkStep configObj (box (Work(splits + 1, children @ rest)))
+                | Ok(HashJoinEmit op)
+                | Ok(HashJoinMergeFallback op)
+                | Ok(HashJoinNestedFallback op) -> hashJoinWorkStep configObj (box (Emit(splits, rest, op)))
+                | Ok(HashJoinSplit children) -> hashJoinWorkStep configObj (box (Work(splits + 1, children @ rest)))
                 | Error e -> OpStep.OpError e
 
     /// パーティションを1つずつ遅延処理するOpを作る。
     /// 先頭の1行を返す前に全パーティションのハッシュ表を作らない
     /// （LIMITや早期終了で残りを構築しない）。
-    let private hashJoinWorkOp
-        (run: OpsJoinHashSpill.HashJoinRun)
-        (splits: int)
-        (work: (int * uint64 * RowSpool * RowSpool) list)
-        =
+    let private hashJoinWorkOp (run: HashJoinRun) (splits: int) (work: (int * uint64 * RowSpool * RowSpool) list) =
         let config = { Run = run }
         Op.ofState (box config) (box (Work(splits, work))) hashJoinWorkStep
 
@@ -371,7 +210,7 @@ module internal OpsJoinHash =
         Op.ofState (box config) (box cur) onExhaustedStep
 
     /// 実行中に作った退避spoolを台帳から外して削除する後始末を作る。
-    let private cleanupSpoolsOf (run: OpsJoinHashSpill.HashJoinRun) =
+    let private cleanupSpoolsOf (run: HashJoinRun) =
         fun () ->
             for sp in run.Spools do
                 SpillSpool.forgetSpool run.Context.Budget.Scope sp
@@ -387,7 +226,7 @@ module internal OpsJoinHash =
     /// 一時ファイルは `SpillSpool.registerSpool` で `ScanScope` に登録する。
     /// `joinWork` は明示スタックで1パーティションずつ処理する。
     /// </remarks>
-    let private hashJoinPartitioned (run: OpsJoinHashSpill.HashJoinRun) =
+    let private hashJoinPartitioned (run: HashJoinRun) =
         OpsJoinHashSpill.hashPartitionLeft run run.Context.Left
         >>= fun lparts ->
             OpsJoinHashSpill.hashPartitionSide run SpillPartition.Partitions run.RightKey run.Context.Right
@@ -397,7 +236,7 @@ module internal OpsJoinHash =
                 |> ret
 
     /// 退避した右行を外部ハッシュ結合で処理する。
-    let private probeSpilledRightOf (run: OpsJoinHashSpill.HashJoinRun) (spool: RowSpool) =
+    let private probeSpilledRightOf (run: HashJoinRun) (spool: RowSpool) =
         SpillSpool.forgetSpool run.Context.Budget.Scope spool
 
         SpillSpool.reopen run.Context.Budget.Scope spool
@@ -409,9 +248,9 @@ module internal OpsJoinHash =
 
     /// ハッシュ結合の共通本体。`isLeft` だけがINNER / LEFTの差。
     let private hashJoinWith (isLeft: bool) (ctx: HashJoinContext) =
-        match JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
-        | Ok() ->
-            let run: OpsJoinHashSpill.HashJoinRun =
+        JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual
+        >>= fun () ->
+            let run: HashJoinRun =
                 {
                     IsLeft = isLeft
                     Context = ctx
@@ -425,7 +264,6 @@ module internal OpsJoinHash =
             >>= function
                 | RowSpool.Memory rightRows -> probeMemoryRightOf run rightRows
                 | spool -> probeSpilledRightOf run spool
-        | Error e -> err e
 
     /// INNER JOIN（ハッシュ結合）。右側をハッシュ表にする。
     let innerJoinHash = hashJoinWith false
@@ -508,8 +346,8 @@ module internal OpsJoinHash =
     /// 左が小さい場合のメモリ使用量を右のサイズから切り離す。
     /// 左が上限を超えて退避したときは、右をbuildする通常の経路へフォールバックする。
     let innerJoinHashBuildLeft (ctx: HashJoinContext) =
-        match JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual with
-        | Ok() ->
+        JoinKeyCodec.checkResidual ctx.LeftSchema ctx.RightSchema ctx.Residual
+        >>= fun () ->
             let leftKey =
                 JoinKeyCodec.keyPlanOf ctx.LeftSchema ctx.LeftKeys ctx.LeftExprs ctx.FloatKeys
 
@@ -526,4 +364,3 @@ module internal OpsJoinHash =
 
                     SpillSpool.reopen ctx.Budget.Scope spool
                     >>= fun leftRows -> innerJoinHash { ctx with Left = leftRows }
-        | Error e -> err e

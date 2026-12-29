@@ -6,9 +6,6 @@
 namespace RykDb.Core
 
 module internal Plan =
-    open PlanSubquery
-    open PlanSources
-
     /// CPSのリスト走査。
     /// 1件ずつ `f` に渡し、書き換え結果を積み直して最後に継続 `k` へ渡す。
     /// 継続呼び出しが末尾になるので、リスト長に依存せずスタックは積み上がらない。
@@ -61,14 +58,14 @@ module internal Plan =
         (plans: Map<string, PlannedQuery>)
         =
         match pending with
-        | [] -> k (rewriteResolvedSources stmt (List.rev done')) plans
+        | [] -> k (PlanSources.rewriteResolvedSources stmt (List.rev done')) plans
         | TableSource.Named r :: rest -> resolveSourcesLoop runner k ctx stmt rest (TableSource.Named r :: done') plans
         | TableSource.Derived(sel, alias) :: rest ->
             planCoreCWith
                 runner
                 []
                 (fun plan ->
-                    let plan = qualifyDerivedPlan alias plan
+                    let plan = PlanSources.qualifyDerivedPlan alias plan
 
                     resolveSourcesLoop
                         runner
@@ -90,7 +87,7 @@ module internal Plan =
         (ctx: ExecContext)
         (stmt: SelectStatement)
         =
-        if not (hasDerivedSource stmt) then
+        if not (PlanSources.hasDerivedSource stmt) then
             k stmt Map.empty
         else
             let sources = (stmt.From |> Option.toList) @ (stmt.Joins |> List.map _.Table)
@@ -107,10 +104,7 @@ module internal Plan =
         planCoreCWith
             runner
             scopes
-            (fun plan ->
-                match scalarSubqueryResult runner scopes ctx sel plan with
-                | Ok e -> k e
-                | Error e -> err e)
+            (fun plan -> PlanSubquery.scalarSubqueryResult runner scopes ctx sel plan >>= fun e -> k e)
             ctx
             sel
 
@@ -127,15 +121,15 @@ module internal Plan =
         (fallback: unit -> Expr)
         (k: Expr -> Result<'r, DbError>)
         =
-        extractedInnerSelect sel innerExpr remainingWhere
+        PlanSubquery.extractedInnerSelect sel innerExpr remainingWhere
         |> planCoreCWith
             runner
             scopes
             (fun innerPlan ->
-                match extractedExistsResult scopes sel outerExpr innerPlan with
-                | Ok(Some e) -> k e
-                | Ok None -> k (fallback ())
-                | Error e -> err e)
+                PlanSubquery.extractedExistsResult scopes sel outerExpr innerPlan
+                >>= function
+                    | Some e -> k e
+                    | None -> k (fallback ()))
             ctx
 
     /// EXISTSサブクエリ1つを解決する（CPS）。
@@ -154,16 +148,16 @@ module internal Plan =
                 match PlanScope.outerRefs plan.Input scopes plan.Tree with
                 | [] ->
                     match PlanCorrelated.runExistsSubqueryFirstRow plan with
-                    | Error e -> err e
                     | Ok exists -> k (Expr.Literal(Literal.Bool exists))
+                    | Error e -> err e
                 | refs ->
                     let correlated () =
                         PlanCorrelated.registerExistsCorrelated runner ctx scopes sel plan refs
 
                     match PlanCorrelated.tryExtractExistsCorrelation ctx.Decorrelate plan.Input scopes sel with
-                    | None -> k (correlated ())
                     | Some(outerExpr, innerExpr, remainingWhere) ->
-                        resolveExtractedExistsC runner scopes ctx sel outerExpr innerExpr remainingWhere correlated k)
+                        resolveExtractedExistsC runner scopes ctx sel outerExpr innerExpr remainingWhere correlated k
+                    | None -> k (correlated ()))
             ctx
             sel
 
@@ -181,9 +175,8 @@ module internal Plan =
             runner
             scopes
             (fun plan ->
-                match inSubqueryResult runner scopes ctx left sel negated plan with
-                | Ok e -> k e
-                | Error e -> err e)
+                PlanSubquery.inSubqueryResult runner scopes ctx left sel negated plan
+                >>= fun e -> k e)
             ctx
             sel
 
@@ -273,7 +266,7 @@ module internal Plan =
                                 resolveSorts stmt.OrderBy [] (fun orderBy ->
                                     resolveOptionC runner scopes ctx stmt.Limit (fun limit ->
                                         resolveOptionC runner scopes ctx stmt.Offset (fun offset ->
-                                            finishResolvedSelect
+                                            PlanSources.finishResolvedSelect
                                                 k
                                                 items
                                                 joins
@@ -301,12 +294,12 @@ module internal Plan =
         resolveSourcesC
             runner
             (fun rewritten derived ->
-                let sources = sourceRefsOf rewritten
+                let sources = PlanSources.sourceRefsOf rewritten
 
-                match duplicateSourceName sources with
+                match PlanSources.duplicateSourceName sources with
                 | Some name -> sprintf "テーブル%sが重複しています（エイリアスを付けてください）" name |> DbError.name |> err
                 | None ->
-                    registerSources ctx derived sources
+                    PlanSources.registerSources ctx derived sources
                     >>= fun (ctx2, inputSchema) ->
                         let scopes =
                             {
@@ -320,9 +313,8 @@ module internal Plan =
                             runner
                             scopes
                             (fun resolved ->
-                                match buildPlanFromResolved ctx2 inputSchema originalItems derived resolved with
-                                | Ok plan -> k plan
-                                | Error e -> err e)
+                                PlanSources.buildPlanFromResolved ctx2 inputSchema originalItems derived resolved
+                                >>= fun plan -> k plan)
                             ctx
                             rewritten)
             ctx
@@ -354,16 +346,13 @@ module internal Plan =
         (stmt: SelectStatement)
         (combined: PlannedQuery)
         =
-        let tailStmt = compoundTailStmt stmt
-        let scopes = compoundScopes combined outer
+        let tailStmt = PlanSources.compoundTailStmt stmt
+        let scopes = PlanSources.compoundScopes combined outer
 
         resolveSelectC
             runner
             scopes
-            (fun tail ->
-                match applySetTail combined tail with
-                | Ok plan -> k plan
-                | Error e -> err e)
+            (fun tail -> PlanSources.applySetTail combined tail >>= fun plan -> k plan)
             ctx
             tailStmt
 
@@ -385,7 +374,7 @@ module internal Plan =
             (PlanSetOp.groupSetTerms stmt)
             []
             (fun planned ->
-                combineSetBranches ctx planned
+                PlanSources.combineSetBranches ctx planned
                 >>= fun combined -> finishCompound runner outer k ctx stmt combined)
 
     /// 外側スコープ付きでSELECTを計画する（CPS）。
@@ -418,15 +407,7 @@ module internal Plan =
         (stmt: SelectStatement)
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)
         =
-        planCoreCWith
-            runner
-            outer
-            (fun plan ->
-                match executePlan plan with
-                | Ok result -> k result
-                | Error e -> err e)
-            ctx
-            stmt
+        planCoreCWith runner outer (fun plan -> executePlan plan >>= fun result -> k result) ctx stmt
 
     /// 相関サブクエリを外側行ごとに再計画して実行する。
     /// 外側参照を値へ置換した文を渡すので、ここから先は通常のサブクエリ解決と同じ経路を通る。

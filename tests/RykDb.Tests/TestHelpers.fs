@@ -798,7 +798,7 @@ let whereOf (sql: string) : Expr =
 /// 複数文は公開APIの `Session.Execute` で扱う。
 let execSql (session: Session) (sql: string) : Result<Session * StatementResult, DbError> =
     match Parser.parseStatementsWith [||] sql with
-    | Error e -> Error e
+    | Error e -> err e
     | Ok [] -> Ok(session, StatementResult.Empty)
     | Ok [ stmt ] -> session.ExecuteStatement stmt |> Result.map (fun result -> session, result)
     | Ok _ -> failwithf "テストヘルパー execSql は 1文だけ受け付けます: %s" sql
@@ -1002,7 +1002,7 @@ let buildSstable (bloomFalsePositiveRate: float) (entries: SstEntry array) =
 
     match protect build with
     | Ok result -> result
-    | Error e -> Error e
+    | Error e -> err e
 
 /// OpsJoinのテスト用フィクスチャ（OpsJoinTests / OpsJoinHashTests / OpsJoinHashSpillTests / OpsJoinMergeTestsで共有）。
 module OpsJoinFixtures =

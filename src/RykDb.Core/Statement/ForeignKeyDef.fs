@@ -1,6 +1,6 @@
 // ===========================================================================
 // ForeignKeyDef — CREATE TABLEの外部キー定義の検証と保存形への解決。
-// 依存: Catalog / DataType / DbError / SqlName / TableSchema
+// 依存: Catalog / DataType / DbError / ForeignKeyShared / SqlName / TableSchema
 // ===========================================================================
 
 namespace RykDb.Core
@@ -52,21 +52,13 @@ module internal ForeignKeyDef =
             (System.String.Join(", ", parentKey))
         |> DbError.constraintViolation
 
-    /// 主キー列名（キーの符号化順 = 列の定義順）。
-    let primaryKeyNames (schema: TableSchema) =
-        TableSchema.primaryKeyColumns schema |> List.ofArray
-
-    /// 大文字小文字を無視した列名リストの一致。
-    let sameNames (a: string list) (b: string list) =
-        a.Length = b.Length && List.forall2 SqlName.equal a b
-
     /// 参照先の列名を解決する（省略時は親の主キー。指定時も主キーと同順を要求）。
     let private resolveParentKey (parent: TableSchema) (r: ForeignKeyRef) =
-        let parentKey = primaryKeyNames parent
+        let parentKey = ForeignKeyShared.primaryKeyNames parent
 
         match r.ParentColumns with
         | None -> ret parentKey
-        | Some names when sameNames names parentKey -> ret parentKey
+        | Some names when ForeignKeyShared.sameNames names parentKey -> ret parentKey
         | Some names -> err (parentKeyMismatchOf parent names parentKey)
 
     /// 子の列数と参照先の主キー列数の一致を検証する。

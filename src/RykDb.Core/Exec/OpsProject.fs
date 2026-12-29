@@ -23,9 +23,6 @@ module internal OpsProject =
         let values = Array.zeroCreate<SqlValue> exprs.Length
         projectFill resolve row values 0 exprs
 
-    /// 射影式に含まれる集約呼び出しを取り出す。
-    let private aggCallsOf = List.map _.Expression >> AggExpr.aggCalls
-
     /// 射影。
     /// `SELECT` の項目順に値を並べる。
     /// `*` / `t.*` は `expandSchema`（論理的な入力スキーマ = FROM順）で展開する。
@@ -43,7 +40,7 @@ module internal OpsProject =
         else
             let projection = SelectProjection.create expandSchema items
             let allExprs = projection.Expressions
-            let foundAggs = aggCallsOf projection.SelectItems
+            let foundAggs = projection.SelectItems |> List.map _.Expression |> AggExpr.aggCalls
 
             if List.isEmpty foundAggs && List.isEmpty groupBy then
                 let resolve = EvalPrepare.prepare evalSchema allExprs

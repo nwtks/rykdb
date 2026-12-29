@@ -6,11 +6,9 @@
 namespace RykDb.Core
 
 module internal EnginePlanCache =
-    open EngineSelect
-
     /// 読み取り経路のSELECT計画キャッシュの1エントリ。
     /// カタログ参照が変わったら捨てる（DDL・統計更新の両方で無効になる）。
-    type CachedSelectPlan =
+    type internal CachedSelectPlan =
         {
             Catalog: Catalog
             Plan: PlannedQuery
@@ -87,7 +85,7 @@ module internal EnginePlanCache =
             }
 
         Transaction.create 0UL<txnId> snapshot
-        |> contextOf MemoryBudget.Default System.Threading.CancellationToken.None true state
+        |> EngineSelect.contextOf MemoryBudget.Default System.Threading.CancellationToken.None true state
         |> Result.map (ExecContext.withJoinOrder strategy)
 
     /// 計画を組み立て、実行前に必要な文脈を準備する。
@@ -115,7 +113,7 @@ module internal EnginePlanCache =
     let private execPlan (limits: ResultLimits) (plan: PlannedQuery) (execCtx: ExecContext) (state: ExecState) =
         PlanExec.exec execCtx plan.Tree plan.Input
         |> Result.map (fun op -> plan.Header.Columns |> Array.map _.Name, op)
-        >>= fun (columns, op) -> materializeSelect limits columns op state
+        >>= fun (columns, op) -> EngineSelect.materializeSelect limits columns op state
 
     /// キャッシュから有効な計画を引く（LRU時刻を更新する）。
     let private cachedPlanOf (key: obj) (stmt: SelectStatement) (state: ExecState) =
@@ -149,7 +147,7 @@ module internal EnginePlanCache =
     let private planAndCache (key: obj) (stmt: SelectStatement) (ctx: ExecContext) (state: ExecState) =
         function
         | Some c when cacheableSelect stmt ->
-            withTableSchemas state ctx
+            EngineSelect.withTableSchemas state ctx
             >>= fun fullCtx ->
                 Plan.explainSelect stmt fullCtx
                 >>= fun plan ->
@@ -160,7 +158,9 @@ module internal EnginePlanCache =
 
                     putPlan c key state.Catalog plan
                     ret plan
-        | _ -> withTableSchemas state ctx >>= fun fullCtx -> Plan.explainSelect stmt fullCtx
+        | _ ->
+            EngineSelect.withTableSchemas state ctx
+            >>= fun fullCtx -> Plan.explainSelect stmt fullCtx
 
     /// 計画テンプレートから実行用文脈を作る。
     let private execContextOfTemplate (ctx: ExecContext) (template: ExecContext) =
@@ -200,5 +200,7 @@ module internal EnginePlanCache =
         match cachedPlanOf key stmt state cache with
         | Some plan -> execCachedPlan limits plan txn state
         | None ->
-            let ctx = contextBaseOf limits.Budget limits.Cancel limits.Decorrelate state txn
+            let ctx =
+                EngineSelect.contextBaseOf limits.Budget limits.Cancel limits.Decorrelate state txn
+
             planAndExec limits cache key stmt ctx state

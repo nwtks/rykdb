@@ -131,23 +131,23 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 返した `RowReader` は使い終わったら `Dispose` すること。
     /// </remarks>
     member _.TryOpenReader(sql: string) =
-        SessionExec.tryOpenReader runtime runtime.Limits sql [||]
+        SessionExecRead.tryOpenReader runtime runtime.Limits sql [||]
 
     /// キャンセルトークンを指定して単一SELECTをストリーミング用に開く。
     /// トークンは `SessionOptions.Cancel` より優先される。
     member _.TryOpenReader(sql: string, cancel: System.Threading.CancellationToken) =
-        SessionExec.tryOpenReader runtime (SessionHelpers.limitsWithCancel runtime cancel) sql [||]
+        SessionExecRead.tryOpenReader runtime (SessionHelpers.limitsWithCancel runtime cancel) sql [||]
 
     /// パラメータ付きで単一SELECTをストリーミング用に開く。
     /// SQL中の `?` の扱いは `Execute(sql, parameters)` と同じ。
     /// 値はSQL文字列へ連結せず `Expr.Value` として埋め込むため、
     /// 値の内容でSQLの構文が変わることはない。
     member _.TryOpenReader(sql: string, parameters: SqlValue array) =
-        SessionExec.tryOpenReader runtime runtime.Limits sql parameters
+        SessionExecRead.tryOpenReader runtime runtime.Limits sql parameters
 
     /// パラメータとキャンセルトークンを指定して単一SELECTをストリーミング用に開く。
     member _.TryOpenReader(sql: string, parameters: SqlValue array, cancel: System.Threading.CancellationToken) =
-        SessionExec.tryOpenReader runtime (SessionHelpers.limitsWithCancel runtime cancel) sql parameters
+        SessionExecRead.tryOpenReader runtime (SessionHelpers.limitsWithCancel runtime cancel) sql parameters
 
     /// 単一文または複数文を実行する。
     /// <remarks>

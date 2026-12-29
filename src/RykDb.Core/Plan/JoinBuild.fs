@@ -149,11 +149,11 @@ module internal JoinBuild =
         (tb: TableBinding)
         =
         result {
-            let! method = ScanPlanner.chooseScanMethod statsOf tb catalog local
+            let! method = ScanMethod.chooseScanMethod statsOf tb catalog local
 
             let remaining =
                 local
-                |> List.filter (fun p -> not (ScanPlanner.impliedByScan catalog tb method p))
+                |> List.filter (fun p -> not (ScanMethodImplication.impliedByScan catalog tb method p))
 
             return! withPredicates remaining (Logical.Scan(JoinItem.bindingName b, method))
         }

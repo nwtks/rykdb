@@ -92,9 +92,8 @@ module internal Compaction =
             | Ok CompactionGC.NextGroupDone ->
                 let fileNumber, _ = CompactionOutput.takeFileNumber supply
 
-                match CompactionOutput.flushAndAdd dir options write plan fileNumber chunk added with
-                | Ok added' -> ret (finish plan allInputs added' droppedVersions droppedTombstones)
-                | Error e -> err e
+                CompactionOutput.flushAndAdd dir options write plan fileNumber chunk added
+                >>= fun added' -> ret (finish plan allInputs added' droppedVersions droppedTombstones)
             | Ok(CompactionGC.NextGroup(kept, dropped, tombstones, rest)) ->
                 let keptBytes = CompactionOutput.keptBytesOf kept
                 let chunk' = CompactionOutput.prependKept chunk kept

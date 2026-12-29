@@ -1,7 +1,7 @@
 # RykDb tail 監査ベースライン（dotnet run --project tools/TailAudit -- --update で再生成）
 # 形式: ファイル相対|グループ|呼出先|種別 — 行番号は含めない（行が動いても一致する）
 src/RykDb.Core/Data/RowStoreScan.fs|prefixResourceStep|prefixResourceStep|bare
-src/RykDb.Core/Exec/AggregateState.fs|aggEmitGroupsStep|aggEmitGroupsStep|bare
+src/RykDb.Core/Exec/AggregateBucket.fs|aggEmitGroupsStep|aggEmitGroupsStep|bare
 src/RykDb.Core/Exec/ExecFetch.fs|fetchStep|fetchStep|bare
 src/RykDb.Core/Exec/ExtSort.fs|mergeRunsStep|mergeRunsStep|bare
 src/RykDb.Core/Exec/Op.fs|appendStep|appendStep|bare
@@ -14,11 +14,11 @@ src/RykDb.Core/Exec/OpsDistinct.fs|distinctProbeStep|distinctProbeStep|bare
 src/RykDb.Core/Exec/OpsJoinHash.fs|buildLeftStep|buildLeftStep|bare
 src/RykDb.Core/Exec/OpsJoinHash.fs|hashJoinWorkStep|hashJoinWorkStep|bare
 src/RykDb.Core/Exec/OpsJoinHash.fs|onExhaustedStep|onExhaustedStep|bare
-src/RykDb.Core/Exec/OpsJoinHashSpill.fs|nestedFallbackStep|nestedFallbackStep|bare
-src/RykDb.Core/Exec/OpsJoinMark.fs|markHashStep|markHashStep|bare
-src/RykDb.Core/Exec/OpsJoinMark.fs|markJoinStep|markJoinStep|bare
-src/RykDb.Core/Exec/OpsJoinMark.fs|markKeyedStep|markKeyedStep|bare
+src/RykDb.Core/Exec/OpsJoinHashFallback.fs|nestedFallbackStep|nestedFallbackStep|bare
 src/RykDb.Core/Exec/OpsJoinMarkBlock.fs|markBlockStep|markBlockStep|bare
+src/RykDb.Core/Exec/OpsJoinMarkHash.fs|markHashStep|markHashStep|bare
+src/RykDb.Core/Exec/OpsJoinMarkKeyed.fs|markKeyedStep|markKeyedStep|bare
+src/RykDb.Core/Exec/OpsJoinMarkNested.fs|markJoinStep|markJoinStep|bare
 src/RykDb.Core/Exec/OpsJoinMerge.fs|mergeJoinLoop/mergeJoinEmitGroup/mergeJoinRightOuterStep/mergeJoinLeftOuterStep/mergeJoinBlockedStep|mergeJoinBlockedStep|bare
 src/RykDb.Core/Exec/OpsJoinMerge.fs|mergeJoinLoop/mergeJoinEmitGroup/mergeJoinRightOuterStep/mergeJoinLeftOuterStep/mergeJoinBlockedStep|mergeJoinEmitGroup|call
 src/RykDb.Core/Exec/OpsJoinMerge.fs|mergeJoinLoop/mergeJoinEmitGroup/mergeJoinRightOuterStep/mergeJoinLeftOuterStep/mergeJoinBlockedStep|mergeJoinLeftOuterStep|bare
@@ -36,10 +36,10 @@ src/RykDb.Core/Exec/OpsSetOp.fs|mergeStep|mergeStep|bare
 src/RykDb.Core/Exec/RowAccess.fs|mergeDescStep/mergeDescStoreHead/mergeDescStoreRow/mergeDescSlotValue/mergeDescScan/mergeDescRemainingSlots/mergeDescNext|mergeDescNext|call
 src/RykDb.Core/Exec/RowAccess.fs|mergeDescStep/mergeDescStoreHead/mergeDescStoreRow/mergeDescSlotValue/mergeDescScan/mergeDescRemainingSlots/mergeDescNext|mergeDescStep|bare
 src/RykDb.Core/Exec/RowAccess.fs|opOfScanPullState|opOfScanPullState|bare
-src/RykDb.Core/Exec/RowIndex.fs|indexMergeLoop/emitIndexRow/indexMergeStep|indexMergeStep|bare
-src/RykDb.Core/Exec/RowIndex.fs|indexSlotLoop/indexSlotStep|indexSlotStep|bare
-src/RykDb.Core/Exec/RowPrimary.fs|overlayMergeLoop/emitOverlayRow/overlayMergeStep|overlayMergeStep|bare
-src/RykDb.Core/Exec/RowPrimary.fs|overlaySlotLoop/overlaySlotStep|overlaySlotStep|bare
+src/RykDb.Core/Exec/RowIndexScan.fs|indexMergeLoop/emitIndexRow/indexMergeStep|indexMergeStep|bare
+src/RykDb.Core/Exec/RowIndexScan.fs|indexSlotLoop/indexSlotStep|indexSlotStep|bare
+src/RykDb.Core/Exec/RowPrimaryOverlay.fs|overlayMergeLoop/emitOverlayRow/overlayMergeStep|overlayMergeStep|bare
+src/RykDb.Core/Exec/RowPrimaryOverlay.fs|overlaySlotLoop/overlaySlotStep|overlaySlotStep|bare
 src/RykDb.Core/Exec/SpillSpool.fs|reopenStep|reopenStep|bare
 src/RykDb.Core/Plan/Decorrelate.fs|rewriteNode|rewriteNode|call
 src/RykDb.Core/Plan/JoinItem.fs|foldBushy|foldBushy|call

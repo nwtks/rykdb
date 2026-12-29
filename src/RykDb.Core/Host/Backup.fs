@@ -82,8 +82,8 @@ module Backup =
         | [] -> ret (copied, bytes)
         | f :: rest ->
             match copySstable (FileMetaData.path root f.FileNumber) (FileMetaData.path tmp f.FileNumber) f.Size with
-            | Error e -> err e
             | Ok size -> copyAllSstables root tmp rest (copied + 1) (bytes + size)
+            | Error e -> err e
 
     /// バックアップディレクトリを組み立てる。
     let private copyBackup

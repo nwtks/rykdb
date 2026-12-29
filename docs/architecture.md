@@ -53,12 +53,12 @@ flowchart TB
     end
 
     subgraph PLAN["計画・最適化"]
-        BINDER["Binder / ScanPlanner / JoinStrategy / CostModel / CostRows / JoinOrder / PlanBuilder / Plan"]
+        BINDER["Binder / ScanPlanner / JoinStrategy / CostModel / CostRows* / JoinOrder / PlanBuilder / Plan"]
         PLANEXEC["PlanExec / Decorrelate"]
     end
 
     subgraph EXEC["実行"]
-        OPS["Op / OpsFilter / OpsAggregate / OpsJoin* / RowAccess / RowPrimary / RowIndex"]
+        OPS["Op / OpsFilter / OpsAggregate / OpsJoin* / RowAccess / RowPrimaryOverlay / RowPrimaryScan / RowPrimary / RowIndexScan / RowIndex"]
     end
 
     subgraph STMT["文実行"]
@@ -75,7 +75,7 @@ flowchart TB
     end
 
     subgraph TXN["トランザクション"]
-        TRANS["Transaction / TransactionManager / TransactionConflict / ReadTracker / KeyHistory"]
+        TRANS["TransactionTypes / TransactionSavepoint / Transaction / TransactionConflict / TransactionHistory / TransactionManager / ReadTracker / KeyHistory"]
     end
 
     subgraph ST["ストレージ層"]
@@ -231,9 +231,12 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 | ------------------------- | ------------------------------------------------------------------------------- |
 | `ReadTracker`             | 読み取り足跡・競合キー・範囲境界                                                |
 | `KeyHistory`              | keyspace内のキー履歴（永続Treap）                                               |
-| `Transaction`             | 接続ローカルのtransaction（snapshot・バッファ・予約・savepoint）                |
+| `TransactionTypes`        | `Snapshot`・`SavepointState`・`TransactionState`（`Transaction`の実体型）       |
+| `TransactionSavepoint`    | SAVEPOINTの保存・ロールバック・解放                                             |
+| `Transaction`             | 接続ローカルのtransaction操作（バッファ・予約・読み取り依存・採番）             |
 | `TransactionConflict`     | commit時の競合検出（write-write・範囲・読み取り依存・SERIALIZABLE）とエラー生成 |
-| `TransactionManager`      | commit順序・履歴GC・commit/abort                                                |
+| `TransactionHistory`      | commit履歴の更新・GC・上限超過時の破棄                                          |
+| `TransactionManager`      | commit順序・採番・commit/abort                                                  |
 | `TransactionRegistration` | snapshot登録の種別とリースの生存管理                                            |
 
 #### L3 Runtime（`Runtime/`） — DBロック
@@ -279,62 +282,63 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 
 #### L7 Exec（`Exec/`） — 実行演算子・実行状態
 
-| モジュール                                                                                                                                                                                         | 役割                                                                                                              |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `Op`（`.fsi`） / `SpillTypes` / `SpillRun` / `SpillPartition` / `SpillSpool` / `SpillGroup` / `ExtSort`                                                                                            | pull演算子、退避の共有契約、退避run入出力、パーティション、行の退避・読み戻し、外部グルーピング、外部マージソート |
-| `ValueSetStorage` / `ValueSet`                                                                                                                                                                     | IN値集合のストレージ（配列・ブロック索引・Bloom）と構築                                                           |
-| `RowAccess` / `RowPrimary` / `RowIndex`                                                                                                                                                            | 行の読み取り（索引アクセス・主キー・索引）                                                                        |
-| `JoinKeyCodec`                                                                                                                                                                                     | 結合キーの符号化・NULL判定・残差述語                                                                              |
-| `OpsJoinMergeSpool` / `OpsJoinMerge` / `OpsJoinHashSpill` / `OpsJoinHash` / `OpsJoinNested` / `OpsJoinSemiTypes` / `OpsJoinSemiNullAware` / `OpsJoinSemiAnti` / `OpsJoinMarkBlock` / `OpsJoinMark` | 各結合演算子                                                                                                      |
-| `OpsFilter` / `OpsProject` / `OpsSort` / `OpsDistinct` / `OpsSetOp`                                                                                                                                | 葉演算子・ソート・DISTINCT・集合演算                                                                              |
-| `AggregateState` / `OpsAggregate`                                                                                                                                                                  | 集約アキュムレータと退避、GROUP BY / HAVINGの実行                                                                 |
-| `ExecContext` / `ExecAccess` / `ExecFetch`                                                                                                                                                         | 実行時の文脈（Catalog・Store・Transaction・統計・予算・scope）、主キー・索引アクセス、被覆フェッチ                |
+| モジュール                                                                                                                                                                                                                                                                                                                           | 役割                                                                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `Op`（`.fsi`） / `SpillTypes` / `SpillRun` / `SpillPartition` / `SpillSpool` / `SpillGroup` / `ExtSort`                                                                                                                                                                                                                              | pull演算子、退避の共有契約、退避run入出力、パーティション、行の退避・読み戻し、外部グルーピング、外部マージソート |
+| `ValueSetStorage` / `ValueSet`                                                                                                                                                                                                                                                                                                       | IN値集合のストレージ（配列・ブロック索引・Bloom）と構築                                                           |
+| `RowAccess` / `RowPrimaryOverlay` / `RowPrimaryScan` / `RowPrimary` / `RowIndexScan` / `RowIndex`                                                                                                                                                                                                                                    | 行の読み取り（索引アクセス・主キーoverlay・主キー走査・主キー・索引スキャン状態機械・索引）                       |
+| `JoinKeyCodec`                                                                                                                                                                                                                                                                                                                       | 結合キーの符号化・NULL判定・残差述語                                                                              |
+| `OpsJoinMergeSpool` / `OpsJoinMerge` / `OpsJoinHashTypes` / `OpsJoinProbe` / `OpsJoinHashSpill` / `OpsJoinHashFallback` / `OpsJoinHash` / `OpsJoinNested` / `OpsJoinSemiTypes` / `OpsJoinSemiNullAware` / `OpsJoinSemiAnti` / `OpsJoinMarkBlock` / `OpsJoinMarkTypes` / `OpsJoinMarkNested` / `OpsJoinMarkHash` / `OpsJoinMarkKeyed` | 各結合演算子                                                                                                      |
+| `OpsFilter` / `OpsProject` / `OpsSort` / `OpsDistinct` / `OpsSetOp`                                                                                                                                                                                                                                                                  | 葉演算子・ソート・DISTINCT・集合演算                                                                              |
+| `AggregateState` / `AggregateDistinct` / `AggregateBucket` / `OpsAggregateSpill` / `OpsAggregate`                                                                                                                                                                                                                                    | 集約アキュムレータ、DISTINCT退避、グループバケット、グループ退避、GROUP BY / HAVINGの実行                         |
+| `ExecContext` / `ExecAccess` / `ExecFetch`                                                                                                                                                                                                                                                                                           | 実行時の文脈（Catalog・Store・Transaction・統計・予算・scope）、主キー・索引アクセス、被覆フェッチ                |
 
 #### L8 Plan（`Plan/`） — 論理計画・計画構築・物理計画・実行
 
-| モジュール                                                                                                                                                   | 役割                                                                  |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
-| `Binder` / `Alias` / `Predicate`                                                                                                                             | 列参照の修飾、別名解決、述語の平坦化                                  |
-| `Logical`                                                                                                                                                    | 論理代数のノードと計画情報                                            |
-| `CostModel` / `CostPredicate` / `CostJoin` / `CostSelectivity` / `CostRows`                                                                                  | 見積りの共有部品、述語・結合・WHERE選択性、行数見積り                 |
-| `ScanBounds` / `ScanMethod` / `ScanPlanner`                                                                                                                  | 走査境界・索引キー、走査方法の選択、テーブル束縛                      |
-| `JoinStrategy` / `JoinOrder` / `JoinOrderBushy`                                                                                                              | 結合アルゴリズム、貪欲法とSelinger DP、bushy結合順                    |
-| `JoinBuildSort` / `JoinBuildOrdered` / `JoinItem` / `JoinBuild` / `JoinBuildTypes` / `JoinBuildStep` / `JoinBuildOrder` / `JoinBuildBushy` / `JoinBuildPlan` | 結合計画の材料、順序走査・ON昇格・区間計画・bushy・統合               |
-| `PlanBuilderPredicates` / `PlanBuilderAggregate` / `PlanBuilderEndpoint` / `PlanBuilderOrder` / `PlanBuilderSelect` / `PlanBuilder`                          | 述語・集約・端点走査・並び・SELECT句の構築と入口                      |
-| `OutputSchema` / `ScanNeeds` / `JoinPlan`                                                                                                                    | 出力スキーマ、列マスクの後方伝播、結合実行計画                        |
-| `DecorrelateTypes` / `DecorrelateSemi` / `DecorrelateScalar` / `DecorrelateMark` / `Decorrelate`                                                             | 相関サブクエリのメタデータと結合への書き換え                          |
-| `PlanExecScan` / `PlanExecJoin` / `PlanExecJoinFrames` / `PlanExec`                                                                                          | 走査・結合のOp組み立て、実行フレーム、実行状態機械                    |
-| `PlanScope` / `PlanCorrelated` / `PlanSetOp` / `PlanSubquery` / `PlanSources` / `Plan`                                                                       | 外側スコープ、相関実行、集合演算、サブクエリ、FROM/JOIN解決、計画入口 |
-| `PlanExplainNode` / `PlanExplain`                                                                                                                            | EXPLAINのノード表記と、コスト・実測値の付加                           |
+| モジュール                                                                                                                                                   | 役割                                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `Binder` / `Alias` / `Predicate`                                                                                                                             | 列参照の修飾、別名解決、述語の平坦化                                                               |
+| `Logical`                                                                                                                                                    | 論理代数のノードと計画情報                                                                         |
+| `CostModel` / `CostPredicate` / `CostJoin` / `CostSelectivity` / `CostRowsScan` / `CostRowsContext` / `CostRows`                                             | 見積りの共有部品、述語・結合・WHERE選択性、走査行数見積り、統計取得文脈、論理木の行数見積り        |
+| `ScanBounds` / `ScanMethodCandidates` / `ScanMethodStats` / `ScanMethodImplication` / `ScanMethod` / `ScanPlanner`                                           | 走査境界・索引キー、走査候補生成、候補行数見積り、走査による述語含意、走査方法の選択、テーブル束縛 |
+| `JoinStrategy` / `JoinOrder` / `JoinOrderBushy`                                                                                                              | 結合アルゴリズム、貪欲法とSelinger DP、bushy結合順                                                 |
+| `JoinBuildSort` / `JoinBuildOrdered` / `JoinItem` / `JoinBuild` / `JoinBuildTypes` / `JoinBuildStep` / `JoinBuildOrder` / `JoinBuildBushy` / `JoinBuildPlan` | 結合計画の材料、順序走査・ON昇格・区間計画・bushy・統合                                            |
+| `PlanBuilderPredicates` / `PlanBuilderAggregate` / `PlanBuilderEndpoint` / `PlanBuilderOrder` / `PlanBuilderSelect` / `PlanBuilder`                          | 述語・集約・端点走査・並び・SELECT句の構築と入口                                                   |
+| `OutputSchema` / `ScanNeeds` / `JoinPlan`                                                                                                                    | 出力スキーマ、列マスクの後方伝播、結合実行計画                                                     |
+| `DecorrelateTypes` / `DecorrelateSemi` / `DecorrelateScalar` / `DecorrelateMark` / `Decorrelate`                                                             | 相関サブクエリのメタデータと結合への書き換え                                                       |
+| `PlanExecScan` / `PlanExecJoin` / `PlanExecJoinFrames` / `PlanExec`                                                                                          | 走査・結合のOp組み立て、実行フレーム、実行状態機械                                                 |
+| `PlanScope` / `PlanCorrelated` / `PlanSetOp` / `PlanSubquery` / `PlanSources` / `Plan`                                                                       | 外側スコープ、相関実行、集合演算、サブクエリ、FROM/JOIN解決、計画入口                              |
+| `PlanExplainNode` / `PlanExplain`                                                                                                                            | EXPLAINのノード表記と、コスト・実測値の付加                                                        |
 
 #### L9 Statement（`Statement/`） — 文実行・統計・DML・DDL・エンジン
 
-| モジュール                                                                                   | 役割                                                                     |
-| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `TxnState` / `ExecState`                                                                     | 確定状態・接続ローカルtransaction、実行結果・上限・実行状態              |
-| `ForeignKeyDef` / `ForeignKeyCheck`                                                          | 外部キー定義、子行・親削除検査、公開ファサード                           |
-| `DmlWriteGuards` / `InsertValues` / `InsertUnique` / `InsertConflict`                        | DML共通検査、INSERT準備、UNIQUE検査、ON CONFLICT                         |
-| `DmlUpdate` / `DmlDelete` / `DmlCandidateScan`                                               | UPDATE、DELETE、候補行選択                                               |
-| `StatsMath` / `StatsSampling` / `StatsCollector` / `StatsApply` / `AnalyzeResult`            | 統計計算、ANALYZE標本、収集・集計、カタログ適用、表示行                  |
-| `DropCleanup` / `DdlDefault` / `DdlStorageName` / `DdlTable` / `DdlIndex`                    | DROP後始末、既定値、物理名、TABLE/INDEXのDDL                             |
-| `DdlAlterColumn` / `DdlAlterRename` / `DdlAlter`                                             | ALTER TABLEの列操作、RENAME、振り分け                                    |
-| `EngineMeta` / `EngineSelect` / `EnginePlanCache` / `EngineDml` / `EngineExplain` / `Engine` | メタデータ、SELECT実行と計画、計画キャッシュ、DML、EXPLAIN、文実行の入口 |
+| モジュール                                                                                                               | 役割                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `TxnState` / `ExecState`                                                                                                 | 確定状態・接続ローカルtransaction、実行結果・上限・実行状態                                                    |
+| `ForeignKeyShared` / `ForeignKeyDef` / `ForeignKeyCheckChild` / `ForeignKeyCheckScan` / `ForeignKeyCheckParent`          | 外部キーの共有型・列ヘルパー、定義検証、子行検査、スキャン補助、親削除検査、公開ファサード                     |
+| `DmlWriteGuards` / `InsertValues` / `InsertUnique` / `InsertConflictTarget` / `InsertConflictResolve` / `InsertConflict` | DML共通検査、INSERT準備、UNIQUE検査、ON CONFLICT対象の照合・検証、衝突行の検索と動作適用、INSERT実行と公開入口 |
+| `DmlUpdateRows` / `DmlUpdateUnique` / `DmlUpdate` / `DmlDelete` / `DmlCandidateScan`                                     | UPDATEの行評価・収集、UPDATEのUNIQUE検査、UPDATEの準備・適用・公開入口、DELETE、候補行選択                     |
+| `StatsMath` / `StatsSampling` / `StatsCollector` / `StatsApply` / `AnalyzeResult`                                        | 統計計算、ANALYZE標本、収集・集計、カタログ適用、表示行                                                        |
+| `DropCleanup` / `DdlDefault` / `DdlStorageName` / `DdlTable` / `DdlIndex`                                                | DROP後始末、既定値、物理名、TABLE/INDEXのDDL                                                                   |
+| `DdlAlterShared` / `DdlAlterConstraint` / `DdlAlterColumn` / `DdlAlterRename` / `DdlAlter`                               | ALTER TABLEの行書き換え・commitと共通検査、列制約、列の追加・削除、RENAME、振り分け                            |
+| `EngineMeta` / `EngineSelect` / `EnginePlanCache` / `EngineDml` / `EngineExplain` / `Engine`                             | メタデータ、SELECT実行と計画、計画キャッシュ、DML、EXPLAIN、文実行の入口                                       |
 
 #### L10 Host（`Host/`） — 接続・ホスト
 
-| モジュール                                                            | 役割                                                                                                      |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `CommitDurability` / `Backup`                                         | グループfsync、オンラインバックアップ                                                                     |
-| `HostTypes`                                                           | ライフサイクル・commit結果・commit要求・診断型                                                            |
-| `HostRuntime`                                                         | ゲート・ライフサイクル・queue・カウンタ・WALグループfsyncの共有状態と低層操作                             |
-| `HostSnapshot`                                                        | 読み取りsnapshot・Version pin・lease・再試行                                                              |
-| `HostCommit`                                                          | BEGIN / COMMIT / ROLLBACKとgroup commit（キュー・leader・batch適用）                                      |
-| `HostDdl`                                                             | DDLの待機バリア・実行とANALYZEの二相実行                                                                  |
-| `HostMaintenance`                                                     | flush・backup・closeとWAL同期・transaction中断・回復                                                      |
-| `DatabaseHost`                                                        | クラス殻と公開メンバの委譲、開くための静的関数                                                            |
-| `SessionOptions` / `SessionConfig` / `RowReader`                      | 接続設定、設定ファイル・環境変数の読み込み、結果リーダー（公開型）                                        |
-| `SessionTypes` / `SessionHelpers` / `SessionExec` / `SessionServices` | 接続の実行状態、接続状態の読み書き・予算・パラメータ検証・解析キャッシュ、実行ループ、診断・flush・verify |
-| `Session`（`.fsi`） / `SessionPool`                                   | 公開エントリポイント（クラス殻と委譲）、接続プール                                                        |
+| モジュール                                                                                                         | 役割                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CommitDurability` / `Backup`                                                                                      | グループfsync、オンラインバックアップ                                                                                                                 |
+| `HostTypes`                                                                                                        | ライフサイクル・commit結果・commit要求・診断型                                                                                                        |
+| `HostRuntime`                                                                                                      | ゲート・ライフサイクル・queue・カウンタ・WALグループfsyncの共有状態と低層操作                                                                         |
+| `HostSnapshot`                                                                                                     | 読み取りsnapshot・Version pin・lease・再試行                                                                                                          |
+| `HostCommitBatch`                                                                                                  | group commitのbatch計画・書込み・結果確定                                                                                                             |
+| `HostCommit`                                                                                                       | BEGIN / COMMIT / ROLLBACKとgroup commitのキュー・leader                                                                                               |
+| `HostDdl`                                                                                                          | DDLの待機バリア・実行とANALYZEの二相実行                                                                                                              |
+| `HostMaintenance`                                                                                                  | flush・backup・closeとWAL同期・transaction中断・回復                                                                                                  |
+| `DatabaseHost`                                                                                                     | クラス殻と公開メンバの委譲、開くための静的関数                                                                                                        |
+| `SessionOptions` / `SessionConfig` / `RowReader`                                                                   | 接続設定、設定ファイル・環境変数の読み込み、結果リーダー（公開型）                                                                                    |
+| `SessionTypes` / `SessionHelpers` / `SessionExecExclusive` / `SessionExecRead` / `SessionExec` / `SessionServices` | 接続の実行状態、接続状態の読み書き・予算・パラメータ検証・解析キャッシュ、排他経路、読み取り経路、実行入口とトランザクション操作、診断・flush・verify |
+| `Session`（`.fsi`） / `SessionPool`                                                                                | 公開エントリポイント（クラス殻と委譲）、接続プール                                                                                                    |
 
 `DatabaseHost`の可変状態は`HostRuntime`、`Session`の接続ローカル状態は`SessionRuntime`に集約する。
 ゲートの取得順は経路ごとに決まる。DDLは`DdlGate`を最外に取り、その内側で
@@ -537,7 +541,7 @@ flowchart LR
 
 1. `buildLogicalWith`がFROM/JOINのテーブルを束縛し（`bindTables`）、
    `Binder.qualify`で列参照を解決し、WHEREを`Predicate.splitConjuncts`でANDごとに分解する。
-2. `ScanPlanner.chooseScanMethod`が主キー・索引・範囲走査を選択する（結合順より先）。
+2. `ScanMethod.chooseScanMethod`が主キー・索引・範囲走査を選択する（結合順より先）。
 3. `buildLogicalWith`が論理代数を組み立て、INNER区間は`JoinOrder`が並べ替える。
 4. `Decorrelate.rewrite`が相関サブクエリを結合へ書き換える（`PlanSources.buildPlanFromResolved`）。
 5. `PlanExec.exec`が論理代数を`Op`へ変換する。
@@ -1061,7 +1065,7 @@ ANALYZE開始時に捕捉した状態を書き戻すと、走査中に同じ接�
 - 派生テーブルは内側の文脈（別名ごとの統計）で内側の木を見積る。
   外側の統計関数では内側の別名を引けないので、文脈を切り替えて引き直す。
   結合のONにある内側の別名（例: `d`）はどの文脈にも登録されないため、
-  派生計画の走査元テーブルの統計で代用する（`CostRows.statsOfWithDerived`）。
+  派生計画の走査元テーブルの統計で代用する（`CostRowsContext.statsOfWithDerived`）。
 - 集合演算は種類ごとに見積る。`UNION ALL`は枝の合計。
   `UNION` / `INTERSECT` / `EXCEPT`は枝ごとの出力列NDV（異なり行数の上限）で重複除去を見積る
   （`UNION`は上限の合計、`INTERSECT`は最小、`EXCEPT`は左の異なり行数から右を引く）。
@@ -1320,10 +1324,10 @@ runのk-way mergeは開いたrunを配列で持ち、選んだrunの先頭行だ
 INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時にまとめて反映する。
 制約検査は文単位で準備し、行ごとにカタログを引き直さない。
 
-- 外部キーの子側検査は`ForeignKeyCheck.prepareChildChecks`で子スキーマ・列位置・maskを1回だけ作る。
+- 外部キーの子側検査は`ForeignKeyCheckChild.prepareChildChecks`で子スキーマ・列位置・maskを1回だけ作る。
   検査は行を書いた後の状態で行うので、自分自身を参照する行を挿入できる
   （同一文の後続行はまだ見えない）。
-- 親の削除検査は`ForeignKeyCheck.prepareParentDeleteChecks`で準備する。
+- 親の削除検査は`ForeignKeyCheckParent.prepareParentDeleteChecks`で準備する。
 - INSERTのUNIQUE検査は文の開始時に`DmlWriteGuards.UniqueGuard`を1つ作る。
   `BaseSlots`は文開始時の索引スロットを1回だけ`Transaction.slotsOf`で変換したもので、
   行ごとの`Map.toList`＋再ソート（`O(txn log txn)`）を避ける。
@@ -1352,7 +1356,7 @@ INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時�
   INSERTは新しい主キーまたは内容が変わった行、UPDATEは更新後も残る変更対象の主キー（更新後行）、DELETEは実行前の行を評価する。
   式はINSERT / UPDATEでは変更後の行、DELETEでは実行前の行に対して`Eval.evalWith`で評価する。
   `RETURNING`が無い文では事前走査をしない。
-- `ON CONFLICT`付きのINSERTは衝突有無をtxnの状態から調べる（`InsertConflict.insertRowConflict`）。
+- `ON CONFLICT`付きのINSERTは衝突有無をtxnの状態から調べる（`InsertConflictResolve.insertRowConflict`）。
   主キー・UNIQUE索引の順に衝突行を探し、`DO NOTHING`は行をスキップ（影響行数0）、
   `DO UPDATE`は衝突した既存行を代入式で更新する（影響行数1）。
   対象列を指定した場合はその主キー/UNIQUE制約の衝突だけを扱い、他の制約の衝突は通常の違反になる。
@@ -1514,7 +1518,7 @@ compactionはtombstoneを既定で最下位レベルで回収する（`DropTombs
 検査は行を書いた後のtransaction状態で行う。
 自身の主キーを参照する行を挿入でき、同一文の先行行は参照できるが、
 後続行はまだ書かれていないので参照できない。
-子スキーマ・列位置・maskは文単位で1回だけ準備する（`ForeignKeyCheck.prepareChildChecks`）。
+子スキーマ・列位置・maskは文単位で1回だけ準備する（`ForeignKeyCheckChild.prepareChildChecks`）。
 
 外部キー検査は読み取り依存としてcommit時に検証する。
 子INSERT / UPDATEは親行の完全キー（`Transaction.ReadDependencies`）を、
@@ -1531,10 +1535,10 @@ commitされていれば`ConflictError`にする（`TransactionConflict.findRead
 `ReadDependencies`と`ReadRanges`はsavepointのROLLBACK TOで戻る。戻らないのはSERIALIZABLEの読み取り足跡（`Reads`）だけである。
 
 親の`DELETE`が複数行に渡るときは、子を索引（または主キー）で引ける場合に限り、
-親が16行（`ForeignKeyCheck.MaxParentLookups`）以下なら1行ずつ索引prefix + `LIMIT 1`で検査する
-（`ForeignKeyCheck.checkRestrictParentDeletes`）。
+親が16行（`ForeignKeyCheckParent.MaxParentLookups`）以下なら1行ずつ索引prefix + `LIMIT 1`で検査する
+（`ForeignKeyCheckParent.checkRestrictParentDeletes`）。
 索引を持たない子や16行超は、削除対象の親キーを集合にして子を1回だけ走査する。
-`CASCADE` / `SET NULL`は参照する子行を全走査で集め（`ForeignKeyCheck.collectReferencingChildren`）、
+`CASCADE` / `SET NULL`は参照する子行を全走査で集め（`ForeignKeyCheckParent.collectReferencingChildren`）、
 親行の削除後に`DmlDelete.applyParentDeleteLoop`がタスクをスタックで処理する。
 `CASCADE`は子行を先に削除してから子の参照アクションをタスクへ積むため、
 自己参照や循環していても削除済みの行を再び集めない。
@@ -1735,7 +1739,7 @@ BEGIN / ROLLBACK・失敗した文はWALを進めないためfsyncを待たな�
 - `SessionOptions.MaxSnapshotAge`が0以上なら、明示transactionの
   `LastCommitSeqNo - Snapshot.SeqNo`が上限を超えたとき、
   閉じる文（COMMIT / ROLLBACK）以外は`CapacityError`になる。
-  検査は`SessionExec.runExclusiveLoop`の文境界で行い、`ROLLBACK`は常に受け付ける。
+  検査は`SessionExecExclusive.runExclusiveLoop`の文境界で行い、`ROLLBACK`は常に受け付ける。
 - BEGIN以降のSELECT / DMLは接続ローカルの`TxnState`だけを更新し、
   ホストの`WriteGate`を取らない（他の接続の書き込みを待たない）。
 - autocommit DMLは暗黙transactionで文全体を実行し、競合時は文全体を再試行する。
@@ -1851,7 +1855,7 @@ DDLが不要にした版は`SnapshotRegistry`のGC境界が残す。
 GC境界は種別を問わずすべての登録の最小snapshotを使う。
 
 SELECTのみのバッチは`HostSnapshot`（`AcquireReadSnapshotWith`）がバッチのsnapshotも`Statement`種別で登録し、
-`SessionExec.exitRead`まで維持する。
+`SessionExecRead.exitRead`まで維持する。
 文ごとの登録はその文の実行中しかないため、
 文と文の間にcommit + compactionが入るとバッチ開始時の版がGCされ得る。
 バッチの登録は`Statement`種別なので、DDLは拒否せず、読み取りもDDLを待たない。

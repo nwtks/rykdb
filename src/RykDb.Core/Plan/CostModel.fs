@@ -23,7 +23,7 @@ module internal CostModel =
     /// 列参照から "テーブル統計 × 列統計" を引く。
     let columnWithStatsOf (statsOf: string -> TableStats option) (expr: Expr) =
         match Schema.tryAsColumnRef expr with
-        | Some(r: ColumnRef) ->
+        | Some r ->
             r.Qualifier
             |> Option.bind (
                 statsOf
@@ -90,15 +90,12 @@ module internal CostModel =
                 | _ -> None
             | _ -> None
 
-    /// 列参照と単純な算術式のNDV（統計が無ければNone）。
-    let private ndvOfExpr = ndvBoundLoop None
-
     /// 式の並びが作る組の異なり数（全列にNDVがあるときだけ）。
     let ndvProductOfExprs (statsOf: string -> TableStats option) (exprs: Expr list) =
         if List.isEmpty exprs then
             None
         else
-            let ndvs = exprs |> List.map (ndvOfExpr statsOf)
+            let ndvs = exprs |> List.map (ndvBoundLoop None statsOf)
 
             if ndvs |> List.exists Option.isNone then
                 None
@@ -147,8 +144,7 @@ module internal CostModel =
                     match schema.Columns.[ia].DataType, schema.Columns.[ib].DataType with
                     | Some lt, Some rt -> lt = rt
                     | _ -> false
-                | Error _, _
-                | _, Error _ -> false
+                | _ -> false
             | _ -> false
         | _ -> false
 
@@ -165,10 +161,7 @@ module internal CostModel =
             buildRows * (1.0 - workMemBytes / buildBytes)
 
     /// 式の修飾子（列参照でなければNone）。
-    let qualifierOf (expr: Expr) =
-        match Schema.tryAsColumnRef expr with
-        | Some(r: ColumnRef) -> r.Qualifier
-        | None -> None
+    let qualifierOf = Schema.tryAsColumnRef >> Option.bind _.Qualifier
 
     /// NULLの割合。
     let nullRate (stats: TableStats) (column: ColumnStats) =
@@ -210,4 +203,4 @@ module internal CostModel =
     let rowBytesOfTypes (types: DataType option seq) =
         RowHeaderBytes
         + (types
-           |> Seq.sumBy (fun dt -> float (dt |> Option.map dataTypeBytes |> Option.defaultValue UnknownTypeBytes)))
+           |> Seq.sumBy (Option.map dataTypeBytes >> Option.defaultValue UnknownTypeBytes >> float))
