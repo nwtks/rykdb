@@ -39,7 +39,7 @@ type internal ExecContext =
         ScanNeeds: System.Collections.Immutable.ImmutableDictionary<obj, Mask>
         /// 結合ノード（`Logical.Join`）の実行プラン（`JoinPlan.JoinFrame`）。
         /// 型をこのファイルより前には置けないので `obj` で包む。
-        /// `PlanExec.prepareContext` が計画時に埋め、`buildJoinFrame` が再利用する。
+        /// `PlanExecPrepare.prepareContext` が計画時に埋め、`buildJoinFrame` が再利用する。
         JoinPlans: System.Collections.Immutable.ImmutableDictionary<obj, obj>
         /// 演算子が使ってよいメモリ作業領域とスピル先。
         /// クエリ開始時に1回だけ決まる。

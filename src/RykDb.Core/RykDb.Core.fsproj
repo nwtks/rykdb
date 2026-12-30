@@ -217,6 +217,9 @@
     <Compile Include="Plan/PlanExecJoinIndexed.fs" />
     <Compile Include="Plan/PlanExecJoinSemiMark.fs" />
     <Compile Include="Plan/PlanExecJoinFrames.fs" />
+    <Compile Include="Plan/PlanExecMetrics.fs" />
+    <Compile Include="Plan/PlanExecOrder.fs" />
+    <Compile Include="Plan/PlanExecPrepare.fs" />
     <Compile Include="Plan/PlanExec.fs" />
     <Compile Include="Plan/PlanScope.fs" />
     <Compile Include="Plan/PlanCorrelated.fs" />

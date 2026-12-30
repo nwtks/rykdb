@@ -1,11 +1,48 @@
 // ===========================================================================
 // PlanExecScan — 走査ノードのOp組み立て（索引アクセス・INリスト・件数ヒント・列マスク）。
-// 依存: ExecAccess / ExecContext / ExecFetch / Op / OpsFilter / OutputSchema / ScanMethod / ScanNeeds / Schema
+// 依存: ExecAccess / ExecContext / ExecFetch / Logical / Op / OpsFilter / OutputSchema / Predicate / ScanMethod / ScanNeeds / Schema / TableSchema
 // ===========================================================================
 
 namespace RykDb.Core
 
 module internal PlanExecScan =
+    /// 索引スキャンで追加の主キーlookupなしに読める列位置。
+    /// `RowAccess.indexAccessMasks` と同じ「索引列 + 主キー」の規則を使う。
+    let private coveredColumns (ctx: ExecContext) (name: string) (indexName: string) =
+        match ExecContext.schemaOf name ctx with
+        | Ok schema ->
+            match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
+            | Some idx ->
+                (idx.Columns |> List.choose (TableSchema.indexOf schema)) @ schema.PrimaryKey
+                |> Set.ofList
+            | None -> Set.empty
+        | Error _ -> Set.empty
+
+    /// 子が索引走査なら、被覆列を求めるための表名と索引名を返す。
+    let private coveredIndexNameOf =
+        function
+        | Logical.Scan(name, ScanMethod.IndexLookup(indexName, _))
+        | Logical.Scan(name, ScanMethod.IndexInLookup(indexName, _))
+        | Logical.Scan(name, ScanMethod.IndexRangeScan(indexName, _, _)) -> Some(name, indexName)
+        | _ -> None
+
+    /// 被覆列だけで評価できる述語と残りへ分割する。
+    let private preFilterSplitOf (ctx: ExecContext) (childSchema: Schema) (child: Logical) (p: Expr) =
+        match coveredIndexNameOf child with
+        | Some(name, indexName) ->
+            let covered = coveredColumns ctx name indexName
+
+            Predicate.splitConjuncts p
+            |> List.partition (fun conjunct ->
+                ScanNeeds.scanRefsOf childSchema conjunct
+                |> Set.forall (fun i -> Set.contains i covered))
+        | None -> [], Predicate.splitConjuncts p
+
+    /// 子へ渡す事前フィルタと、親で残す述語を求める。
+    let filterInputsOf (ctx: ExecContext) (childSchema: Schema) (child: Logical) (p: Expr) =
+        let preConjuncts, remaining = preFilterSplitOf ctx childSchema child p
+        Predicate.joinConjuncts preConjuncts, Predicate.joinConjuncts remaining
+
     /// 被覆列だけで評価できる述語を主キーfetchの前に適用する。
     let private applyIndexPreFilter (ctx: ExecContext) (name: string) (preFilter: Expr option) (op: Op) =
         match preFilter with

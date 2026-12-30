@@ -331,7 +331,7 @@ COMMITが適用済みならfsyncが失敗しても結果を捨てず、適用済
 
 実測行数は`EXPLAIN ANALYZE`の結果にだけ現れ、通常の結果を変えない。
 
-担保: `ExecContext.RowCounts`、`PlanExec.execWithCounts` / `countOutput`、`SqlReference: EXPLAIN ANALYZEは走査と結合の実測行数を返す`。
+担保: `ExecContext.RowCounts`、`PlanExec.execWithCounts` / `PlanExecMetrics.countOutput`、`SqlReference: EXPLAIN ANALYZEは走査と結合の実測行数を返す`。
 
 ### INV-52: 統計の鮮度はCOMMITしたDMLだけで進む
 
@@ -463,7 +463,7 @@ ANALYZEの全表走査中も、他の接続の書き込みとDDLを止めない�
 
 集約と重複除去の結果は、入力の順序についての推測に依存しない。
 
-担保: `ScanPlanner.scanOrder` / `scanOrderOfScan`、`PlanExec.groupOrderCovers` / `distinctOrderCovers`、`OpsAggregate.aggregateOrdered` / `OpsDistinct.distinctOrdered`、`ScanOptimization: GROUP BY + ORDER BY + LIMITは索引順でSortを省く`、`ScanOptimization: ORDER BYがGROUP BYと違えばSortは残る`、`集約: キー順入力のストリーミング集約は同値グループを1行にまとめる`、`distinct: キー順入力のストリーミング重複除去は隣接する重複を落とす`。
+担保: `ScanPlanner.scanOrder` / `scanOrderOfScan`、`PlanExecOrder.groupOrderCovers` / `distinctOrderCovers`、`OpsAggregate.aggregateOrdered` / `OpsDistinct.distinctOrdered`、`ScanOptimization: GROUP BY + ORDER BY + LIMITは索引順でSortを省く`、`ScanOptimization: ORDER BYがGROUP BYと違えばSortは残る`、`集約: キー順入力のストリーミング集約は同値グループを1行にまとめる`、`distinct: キー順入力のストリーミング重複除去は隣接する重複を落とす`。
 
 ### INV-78: キャンセルは部分結果を返さない
 

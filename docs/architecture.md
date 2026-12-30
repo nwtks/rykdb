@@ -295,20 +295,20 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 
 #### L8 Plan（`Plan/`） — 論理計画・計画構築・物理計画・実行
 
-| モジュール                                                                                                                                                                 | 役割                                                                                                                                               |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Binder` / `Alias` / `Predicate`                                                                                                                                           | 列参照の修飾、別名解決、述語の平坦化                                                                                                               |
-| `Logical`                                                                                                                                                                  | 論理代数のノードと計画情報                                                                                                                         |
-| `CostModel` / `CostPredicate` / `CostJoin` / `CostSelectivity` / `CostRowsScan` / `CostRowsContext` / `CostRows`                                                           | 見積りの共有部品、述語・結合・WHERE選択性、走査行数見積り、統計取得文脈、論理木の行数見積り                                                        |
-| `ScanBounds` / `ScanMethodCandidates` / `ScanMethodStats` / `ScanMethodImplication` / `ScanMethod` / `ScanPlanner`                                                         | 走査境界・索引キー、走査候補生成、候補行数見積り、走査による述語含意、走査方法の選択、テーブル束縛                                                 |
-| `JoinStrategyKeys` / `JoinStrategyLookup` / `JoinStrategyMerge` / `JoinStrategyInl` / `JoinStrategy` / `JoinOrderTypes` / `JoinOrderCost` / `JoinOrder` / `JoinOrderBushy` | 結合キー抽出、Lookup選択、マージキー整列、右走査・INL、結合アルゴリズム選択、結合順データ型、遷移コスト・行数見積り、DP・貪欲法・入口、bushy結合順 |
-| `JoinBuildSort` / `JoinBuildOrdered` / `JoinItem` / `JoinBuild` / `JoinBuildTypes` / `JoinBuildStep` / `JoinBuildOrder` / `JoinBuildBushy` / `JoinBuildPlan`               | 結合計画の材料、順序走査・ON昇格・区間計画・bushy・統合                                                                                            |
-| `PlanBuilderPredicates` / `PlanBuilderAggregate` / `PlanBuilderEndpoint` / `PlanBuilderOrder` / `PlanBuilderSelect` / `PlanBuilder`                                        | 述語・集約・端点走査・並び・SELECT句の構築と入口                                                                                                   |
-| `OutputSchema` / `ScanNeeds` / `JoinPlan`                                                                                                                                  | 出力スキーマ、列マスクの後方伝播、結合実行計画                                                                                                     |
-| `DecorrelateTypes` / `DecorrelateSemi` / `DecorrelateScalar` / `DecorrelateMark` / `Decorrelate`                                                                           | 相関サブクエリのメタデータと結合への書き換え                                                                                                       |
-| `PlanExecScan` / `PlanExecJoinCorrelated` / `PlanExecJoinBasic` / `PlanExecJoinIndexed` / `PlanExecJoinSemiMark` / `PlanExecJoinFrames` / `PlanExec`                       | 走査・結合のOp組み立て、相関向け行写像、通常結合、索引引き、セミ/マーク結合、実行フレーム、実行状態機械                                            |
-| `PlanScope` / `PlanCorrelated` / `PlanSetOp` / `PlanSubquery` / `PlanSources` / `PlanCps` / `PlanResolve` / `Plan`                                                         | 外側スコープ、相関実行、集合演算、サブクエリ、FROM/JOIN解決、CPS走査、計画解決、計画入口                                                           |
-| `PlanExplainNodeTypes` / `PlanExplainNodeText` / `PlanExplainNodeJoin` / `PlanExplainNode` / `PlanExplain`                                                                 | EXPLAINの作業項目、一般表記、結合表記、振り分け、コスト・実測値の付加                                                                              |
+| モジュール                                                                                                                                                                                                     | 役割                                                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Binder` / `Alias` / `Predicate`                                                                                                                                                                               | 列参照の修飾、別名解決、述語の平坦化                                                                                                               |
+| `Logical`                                                                                                                                                                                                      | 論理代数のノードと計画情報                                                                                                                         |
+| `CostModel` / `CostPredicate` / `CostJoin` / `CostSelectivity` / `CostRowsScan` / `CostRowsContext` / `CostRows`                                                                                               | 見積りの共有部品、述語・結合・WHERE選択性、走査行数見積り、統計取得文脈、論理木の行数見積り                                                        |
+| `ScanBounds` / `ScanMethodCandidates` / `ScanMethodStats` / `ScanMethodImplication` / `ScanMethod` / `ScanPlanner`                                                                                             | 走査境界・索引キー、走査候補生成、候補行数見積り、走査による述語含意、走査方法の選択、テーブル束縛                                                 |
+| `JoinStrategyKeys` / `JoinStrategyLookup` / `JoinStrategyMerge` / `JoinStrategyInl` / `JoinStrategy` / `JoinOrderTypes` / `JoinOrderCost` / `JoinOrder` / `JoinOrderBushy`                                     | 結合キー抽出、Lookup選択、マージキー整列、右走査・INL、結合アルゴリズム選択、結合順データ型、遷移コスト・行数見積り、DP・貪欲法・入口、bushy結合順 |
+| `JoinBuildSort` / `JoinBuildOrdered` / `JoinItem` / `JoinBuild` / `JoinBuildTypes` / `JoinBuildStep` / `JoinBuildOrder` / `JoinBuildBushy` / `JoinBuildPlan`                                                   | 結合計画の材料、順序走査・ON昇格・区間計画・bushy・統合                                                                                            |
+| `PlanBuilderPredicates` / `PlanBuilderAggregate` / `PlanBuilderEndpoint` / `PlanBuilderOrder` / `PlanBuilderSelect` / `PlanBuilder`                                                                            | 述語・集約・端点走査・並び・SELECT句の構築と入口                                                                                                   |
+| `OutputSchema` / `ScanNeeds` / `JoinPlan`                                                                                                                                                                      | 出力スキーマ、列マスクの後方伝播、結合実行計画                                                                                                     |
+| `DecorrelateTypes` / `DecorrelateSemi` / `DecorrelateScalar` / `DecorrelateMark` / `Decorrelate`                                                                                                               | 相関サブクエリのメタデータと結合への書き換え                                                                                                       |
+| `PlanExecScan` / `PlanExecJoinCorrelated` / `PlanExecJoinBasic` / `PlanExecJoinIndexed` / `PlanExecJoinSemiMark` / `PlanExecJoinFrames` / `PlanExecMetrics` / `PlanExecOrder` / `PlanExecPrepare` / `PlanExec` | 走査・結合のOp組み立て、相関向け行写像、通常結合、索引引き、セミ/マーク結合、実行フレーム、実測計測、走査順解析、実行前準備、実行状態機械          |
+| `PlanScope` / `PlanCorrelated` / `PlanSetOp` / `PlanSubquery` / `PlanSources` / `PlanCps` / `PlanResolve` / `Plan`                                                                                             | 外側スコープ、相関実行、集合演算、サブクエリ、FROM/JOIN解決、CPS走査、計画解決、計画入口                                                           |
+| `PlanExplainNodeTypes` / `PlanExplainNodeText` / `PlanExplainNodeJoin` / `PlanExplainNode` / `PlanExplain`                                                                                                     | EXPLAINの作業項目、一般表記、結合表記、振り分け、コスト・実測値の付加                                                                              |
 
 #### L9 Statement（`Statement/`） — 文実行・統計・DML・DDL・エンジン
 
@@ -699,7 +699,7 @@ DMLの候補走査（`DmlCandidateScan.indexCandidateScan`）も同じ規則を�
 `GROUP BY`の列が`ORDER BY`の先頭（昇順）と一致するときは、
 `PlanBuilderOrder.orderedScanFor`が`GROUP BY`列を先頭とする主キー/索引の全走査へ差し替え、`Sort`を省略する。
 `LIMIT`が無くても`allowsOrderedScanWithoutLimit`を満たせば差し替える。
-実行側の`PlanExec`は子の走査順がグループキー順なら
+実行側は`PlanExecOrder.groupOrderCovers`で子の走査順がグループキー順と判定したら
 `OpsAggregate.aggregateOrdered`（隣接キーの比較だけでストリーミング集約）を選ぶ。
 同一キーの行は`Op.compute` / `Op.next`の継続で畳み込み、再帰でスタックを伸ばさない。
 `DISTINCT`も子の走査順が全列順なら`OpsDistinct.distinctOrdered`を使う。
@@ -894,7 +894,7 @@ NULLキーは一致しない（ハッシュ結合のキーから外す）ので�
 
 `EXPLAIN ANALYZE`は`ExecContext.RowCounts`（ノード参照→出力行数）と
 `ExecContext.RowTimes`（ノード参照→`Stopwatch`のタイマー値）を有効にし、
-`PlanExec.countOutput`が`Scan`・`Join`・`Aggregate`・`SemiJoin`・`AntiJoin`・`MarkJoin`の`Op`を数える・計時する。
+`PlanExecMetrics.countOutput`が`Scan`・`Join`・`Aggregate`・`SemiJoin`・`AntiJoin`・`MarkJoin`の`Op`を数える・計時する。
 `RowTimes`は`Op.next`1回分の時間をノードごとに積む包括時間で、
 `EXPLAIN ANALYZE`の`elapsed=`として出る。
 通常の実行では`RowCounts = None`なので包まない。
@@ -937,7 +937,7 @@ JOINを並べ替えても`SELECT *`の列順はFROM順を保つ。
 
 - `ScanNeeds`（各`Logical.Scan`の列マスク）と
   `JoinPlans`（各`Logical.Join`のアルゴリズム・結合キー・build側）を
-  `PlanExec.prepareContext`が計画時に1回だけ求める。
+  `PlanExecPrepare.prepareContext`が計画時に1回だけ求める。
 - `PlanExec.exec`は両辞書が空なら求める（通常の1回実行の経路）。
   `EnginePlanCache.prepareSelect`は計画時に埋める。走査も結合も無いクエリでは毎回求める。
 - `JoinPlans`は`Logical`ノードの参照をキーにした`obj`辞書として持つ

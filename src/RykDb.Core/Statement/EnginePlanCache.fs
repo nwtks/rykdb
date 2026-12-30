@@ -1,6 +1,6 @@
 // ===========================================================================
 // EnginePlanCache — SELECT計画キャッシュと計画準備（prepareSelect）。
-// 依存: EngineSelect / ExecContext / Expr / MemoryBudget / Plan / PlanExec / Transaction
+// 依存: EngineSelect / ExecContext / Expr / MemoryBudget / Plan / PlanExec / PlanExecPrepare / Transaction
 // ===========================================================================
 
 namespace RykDb.Core
@@ -98,7 +98,7 @@ module internal EnginePlanCache =
         | Ok plan ->
             ret
                 { plan with
-                    Context = PlanExec.prepareContext plan.Context plan.Input plan.Tree
+                    Context = PlanExecPrepare.prepareContext plan.Context plan.Input plan.Tree
                 }
         | Error e ->
             ctx.Scope.DisposeAll()
@@ -154,7 +154,7 @@ module internal EnginePlanCache =
                 >>= fun plan ->
                     let plan =
                         { plan with
-                            Context = PlanExec.prepareContext plan.Context plan.Input plan.Tree
+                            Context = PlanExecPrepare.prepareContext plan.Context plan.Input plan.Tree
                         }
 
                     putPlan c key state.Catalog plan

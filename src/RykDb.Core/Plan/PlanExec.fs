@@ -1,212 +1,41 @@
 // ===========================================================================
 // PlanExec — 論理代数をpull演算子へ変換して実行する。
-// 依存: Catalog / ExecContext / Logical / Op / OpsAggregate / OpsDistinct / OpsFilter / OpsProject / OpsSetOp / OpsSort / OutputSchema / PlanExecJoinFrames / PlanExecScan / Predicate / ScanMethod / ScanNeeds / ScanPlanner / Schema / TableSchema
-// 例外: 論理木の評価フレームと実行ディスパッチを単一ファイルに残す（<=800行）。
+// 依存: ExecContext / Logical / Op / OpsAggregate / OpsDistinct / OpsFilter / OpsProject / OpsSetOp / OpsSort / OutputSchema / PlanExecJoinBasic / PlanExecJoinCorrelated / PlanExecJoinFrames / PlanExecJoinIndexed / PlanExecJoinSemiMark / PlanExecMetrics / PlanExecOrder / PlanExecPrepare / PlanExecScan / Schema
 // ===========================================================================
 
 namespace RykDb.Core
 
-/// 評価待ちの処理。
-/// Resultを消費してから次へ進む処理をクロージャではなく値として積む。
-type internal ExecFrame =
-    | FilterFrame of Expr * Schema
-    /// 集約。`Logical` はEXPLAIN ANALYZEの実測行数（グループ数）のキー。
-    | AggregateFrame of Logical * Expr list * (AggFunc * bool * bool * Expr) list * Schema * bool
-    | HavingFrame of Expr * (AggFunc * bool * bool * Expr) list * Expr list
-    | DistinctFrame of bool
-    | SortFrame of SortKey list * Schema * Expr list * (AggFunc * bool * bool * Expr) list * int option
-    | LimitFrame of int * int
-    /// 射影。第2・3要素は `*` の展開用（論理 = FROM順）と評価用（実際の行レイアウト）のスキーマ。
-    | ProjectFrame of SelectItem list * Schema * Schema * Expr list
-    /// 派生テーブルの内側を評価し終えた。外側の実行文脈へ戻す。
-    | DerivedFrame of ExecContext * Schema
-    /// 左部分木を評価し終えたJoin。次に右部分木を評価する。
-    | JoinRightFrame of JoinFrame
-    /// 左部分木を評価し終えたIndex Nested Loop。右部分木は評価しない。
-    | JoinIndexLeftFrame of JoinFrame
-    /// 右部分木も評価し終えたJoin。左Opを保持している。
-    | JoinApplyFrame of JoinFrame * Op
-    /// セミ/アンチ結合の左部分木を評価し終えた（右を評価する）。
-    | SemiJoinRightFrame of SemiAntiFrame
-    /// セミ/アンチ結合の右部分木も評価し終えた。左Opを保持している。
-    | SemiJoinApplyFrame of SemiAntiFrame * Op
-    /// マーク結合の左部分木を評価し終えた（右を評価する）。
-    | MarkJoinRightFrame of MarkJoinFrame
-    /// マーク結合の右部分木も評価し終えた。左Opを保持している。
-    | MarkJoinApplyFrame of MarkJoinFrame * Op
-    /// 集合演算の枝を評価中（演算の種類・外側の文脈・外側の入力スキーマ・完了した枝のOp（逆順）・残りの枝）。
-    | SetOpFrame of SetOperationKind * ExecContext * Schema * Op list * PlannedQuery list
-
-/// 評価機の状態。
-/// 木を1つ降りるか、Opが上がってきたか。
-type internal ExecStep =
-    /// 第3要素はストレージへ降ろせる件数ヒント（Some 0は「0行」）。
-    /// 第4要素は索引fetchの前に評価する述語（被覆列だけを参照）。
-    | EvalNode of Logical * Schema * int option * Expr option
-    | ApplyOp of Op
-
 module internal PlanExec =
-    /// ノードの出力行数を1増やす。
-    let private bumpRowCount (counts: System.Collections.Generic.Dictionary<obj, int64>) (key: obj) =
-        let current =
-            match counts.TryGetValue key with
-            | true, n -> n
-            | false, _ -> 0L
-
-        counts.[key] <- current + 1L
-
-    /// ノードの実測時間を加算する。
-    let private bumpRowTime (times: System.Collections.Generic.Dictionary<obj, int64>) (key: obj) (ticks: int64) =
-        let current =
-            match times.TryGetValue key with
-            | true, n -> n
-            | false, _ -> 0L
-
-        times.[key] <- current + ticks
-
-    /// 時間計測の設定（呼び出し中は不変）。
-    type private TimeOutputConfig =
-        {
-            Times: System.Collections.Generic.Dictionary<obj, int64>
-            Key: obj
-        }
-
-    /// ノードの `Op.next` 1回分の時間を積む共有ステップ。
-    /// <remarks>
-    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
-    /// </remarks>
-    let rec private timeOutputStep (configObj: obj) (curObj: obj) =
-        let config = unbox<TimeOutputConfig> configObj
-        let cur = unbox<Op> curObj
-        let start = System.Diagnostics.Stopwatch.GetTimestamp()
-        let step = Op.next cur
-        bumpRowTime config.Times config.Key (System.Diagnostics.Stopwatch.GetTimestamp() - start)
-
-        match step with
-        | OpStep.OpRow(row, next) -> OpStep.OpRow(row, Op.ofState configObj (box next) timeOutputStep)
-        | OpStep.OpDone -> OpStep.OpDone
-        | OpStep.OpError e -> OpStep.OpError e
-
-    /// ノードの `Op.next` 1回分の時間を積むOpで包む。
-    /// 親の時間は子の時間を含む（包括時間）。
-    let private timeOutput (times: System.Collections.Generic.Dictionary<obj, int64>) (key: obj) (op: Op) =
-        let config = { Times = times; Key = key }
-        Op.ofState (box config) (box op) timeOutputStep
-
-    /// EXPLAIN ANALYZE用に、ノードの出力行数と実測時間を数える。
-    /// 計測しない設定（`RowCounts = None`）ではOpをそのまま返す。
-    let private countOutput (ctx: ExecContext) (node: Logical) (op: Op) =
-        match ctx.RowCounts with
-        | Some counts ->
-            let key = box node
-
-            let counted =
-                Op.map
-                    (fun row ->
-                        bumpRowCount counts key
-                        DbOk row)
-                    op
-
-            match ctx.RowTimes with
-            | Some times -> timeOutput times key counted
-            | None -> counted
-        | None -> op
-
-    /// 集約ノードのGROUP BY式を拾う。
-    let private groupByOf (tree: Logical) =
-        match OutputSchema.stripWrappers tree with
-        | Logical.Aggregate(groupBy, _, _) -> groupBy
-        | _ -> []
-
-    /// テーブル名からスキーマを引く（見つからなければNone）。
-    let private tableOfContext (ctx: ExecContext) (name: string) =
-        match ExecContext.schemaOf name ctx with
-        | Ok schema ->
-            Some
-                { schema with
-                    Indexes = Catalog.indexSchemasOf schema.Name ctx.Catalog
-                }
-        | Error _ -> None
-
-    /// 列参照をスキーマの列名へ解決する（式ならNone）。
-    let private columnNameOf (schema: Schema) (e: Expr) =
-        Schema.tryAsColumnRef e
-        |> Option.bind (fun c ->
-            match Schema.resolve c schema with
-            | Ok i -> Some schema.Columns.[i].Name
-            | Error _ -> None)
-
-    /// 名前の集合が走査順の先頭と一致するか（大小文字無視）。
-    let private leadingSetMatches (names: string list) (order: string list) =
-        let distinctNames = names |> List.distinctBy (fun n -> n.ToLowerInvariant())
-
-        if List.isEmpty distinctNames || List.length order < List.length distinctNames then
-            false
-        else
-            let lead =
-                order
-                |> List.truncate distinctNames.Length
-                |> List.map (fun n -> n.ToLowerInvariant())
-                |> List.sort
-
-            let wanted = distinctNames |> List.map (fun n -> n.ToLowerInvariant()) |> List.sort
-            lead = wanted
-
-    /// GROUP BY列が走査順の先頭で揃うか。
-    let private groupOrderCovers
-        (ctx: ExecContext)
-        (inSchema: Schema)
-        (memo: OutputSchemaMemo)
-        (child: Logical)
-        (groupBy: Expr list)
-        =
-        if List.isEmpty groupBy then
-            false
-        else
-            match ScanPlanner.scanOrder (tableOfContext ctx) child with
-            | Some order ->
-                let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
-                let names = groupBy |> List.map (columnNameOf childSchema)
-
-                if names |> List.exists Option.isNone then
-                    false
-                else
-                    leadingSetMatches (names |> List.choose id) order
-            | None -> false
-
-    /// DISTINCTの射影列が走査順の先頭で揃うか。
-    let private distinctOrderCovers (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) =
-        function
-        | Logical.Project(items, inner) ->
-            let innerSchema = OutputSchema.outputOfMemo ctx inSchema memo inner
-            let names = items |> List.map (fun item -> columnNameOf innerSchema item.Expression)
-
-            if names |> List.exists Option.isNone then
-                false
-            else
-                match ScanPlanner.scanOrder (tableOfContext ctx) inner with
-                | Some order -> leadingSetMatches (names |> List.choose id) order
-                | None -> false
-        | _ -> false
-
-    /// 子（ラッパ越し）が集約ならGROUP BYと集約の一覧を返す。
-    /// 集約後のORDER BYを、グループ値・集約値のスロット参照へ置き換えるために使う。
-    let private aggregateOf (tree: Logical) =
-        match OutputSchema.stripWrappers tree with
-        | Logical.Aggregate(groupBy, aggs, _) -> Some(groupBy, aggs)
-        | _ -> None
-
-    /// 索引スキャンで追加の主キーlookupなしに読める列位置。
-    /// `RowAccess.indexAccessMasks` と同じ「索引列 + 主キー」の規則を使う。
-    let private coveredColumns (ctx: ExecContext) (name: string) (indexName: string) =
-        match ExecContext.schemaOf name ctx with
-        | Ok schema ->
-            match schema.Indexes |> List.tryFind (fun i -> i.Name = indexName) with
-            | Some idx ->
-                (idx.Columns |> List.choose (TableSchema.indexOf schema)) @ schema.PrimaryKey
-                |> Set.ofList
-            | None -> Set.empty
-        | Error _ -> Set.empty
+    /// 評価待ちの処理。
+    /// Resultを消費してから次へ進む処理をクロージャではなく値として積む。
+    type private ExecFrame =
+        | FilterFrame of Expr * Schema
+        /// 集約。`Logical` はEXPLAIN ANALYZEの実測行数（グループ数）のキー。
+        | AggregateFrame of Logical * Expr list * (AggFunc * bool * bool * Expr) list * Schema * bool
+        | HavingFrame of Expr * (AggFunc * bool * bool * Expr) list * Expr list
+        | DistinctFrame of bool
+        | SortFrame of SortKey list * Schema * Expr list * (AggFunc * bool * bool * Expr) list * int option
+        | LimitFrame of int * int
+        /// 射影。第2・3要素は `*` の展開用（論理 = FROM順）と評価用（実際の行レイアウト）のスキーマ。
+        | ProjectFrame of SelectItem list * Schema * Schema * Expr list
+        /// 派生テーブルの内側を評価し終えた。外側の実行文脈へ戻す。
+        | DerivedFrame of ExecContext * Schema
+        /// 左部分木を評価し終えたJoin。次に右部分木を評価する。
+        | JoinRightFrame of JoinFrame
+        /// 左部分木を評価し終えたIndex Nested Loop。右部分木は評価しない。
+        | JoinIndexLeftFrame of JoinFrame
+        /// 右部分木も評価し終えたJoin。左Opを保持している。
+        | JoinApplyFrame of JoinFrame * Op
+        /// セミ/アンチ結合の左部分木を評価し終えた（右を評価する）。
+        | SemiJoinRightFrame of SemiAntiFrame
+        /// セミ/アンチ結合の右部分木も評価し終えた。左Opを保持している。
+        | SemiJoinApplyFrame of SemiAntiFrame * Op
+        /// マーク結合の左部分木を評価し終えた（右を評価する）。
+        | MarkJoinRightFrame of MarkJoinFrame
+        /// マーク結合の右部分木も評価し終えた。左Opを保持している。
+        | MarkJoinApplyFrame of MarkJoinFrame * Op
+        /// 集合演算の枝を評価中（演算の種類・外側の文脈・外側の入力スキーマ・完了した枝のOp（逆順）・残りの枝）。
+        | SetOpFrame of SetOperationKind * ExecContext * Schema * Op list * PlannedQuery list
 
     /// オフセットと件数をInt32の範囲へクランプして足す。
     let private addClamp (a: int) (b: int) =
@@ -260,31 +89,6 @@ module internal PlanExec =
             RowTimes = ctx.RowTimes
         }
 
-    /// 子が索引走査なら、被覆列を求めるための表名と索引名を返す。
-    let private coveredIndexNameOf =
-        function
-        | Logical.Scan(name, ScanMethod.IndexLookup(indexName, _))
-        | Logical.Scan(name, ScanMethod.IndexInLookup(indexName, _))
-        | Logical.Scan(name, ScanMethod.IndexRangeScan(indexName, _, _)) -> Some(name, indexName)
-        | _ -> None
-
-    /// 被覆列だけで評価できる述語と残りへ分割する。
-    let private preFilterSplitOf (ctx: ExecContext) (childSchema: Schema) (child: Logical) (p: Expr) =
-        match coveredIndexNameOf child with
-        | Some(name, indexName) ->
-            let covered = coveredColumns ctx name indexName
-
-            Predicate.splitConjuncts p
-            |> List.partition (fun conjunct ->
-                ScanNeeds.scanRefsOf childSchema conjunct
-                |> Set.forall (fun i -> Set.contains i covered))
-        | None -> [], Predicate.splitConjuncts p
-
-    /// 子へ渡す事前フィルタと、親で残す述語を求める。
-    let private filterInputsOf (ctx: ExecContext) (childSchema: Schema) (child: Logical) (p: Expr) =
-        let preConjuncts, remaining = preFilterSplitOf ctx childSchema child p
-        Predicate.joinConjuncts preConjuncts, Predicate.joinConjuncts remaining
-
     /// ソートキーの相関サブクエリへ行の写しを挟む。
     let private adaptSortKeysOf (root: Schema) (childSchema: Schema) (keys: SortKey list) =
         keys
@@ -309,6 +113,14 @@ module internal PlanExec =
     /// 完了した集合演算の枝を実行順へ戻す。
     let private completedBranchesOf (op: Op) (doneOps: Op list) = List.rev (op :: doneOps)
 
+    /// 評価機の状態。
+    /// 木を1つ降りるか、Opが上がってきたか。
+    type private ExecStep =
+        /// 第3要素はストレージへ降ろせる件数ヒント（Some 0は「0行」）。
+        /// 第4要素は索引fetchの前に評価する述語（被覆列だけを参照）。
+        | EvalNode of Logical * Schema * int option * Expr option
+        | ApplyOp of Op
+
     /// 評価ステップを実行する（EvalNode / ApplyOp の振り分けだけ）。
     /// `root` は実行するクエリの入力スキーマ（FROM順）で、
     /// 相関サブクエリの外側行を詰め替えるときに使う。
@@ -316,7 +128,7 @@ module internal PlanExec =
     [<TailCall>]
     let rec private run (ctx: ExecContext) (root: Schema) (memo: OutputSchemaMemo) (frames: ExecFrame list) =
         function
-        | EvalNode(node, inSchema, hint, preFilter) -> evalNode ctx root memo frames node inSchema hint preFilter
+        | EvalNode(node, inSchema, hint, preFilter) -> evalNode ctx root memo frames inSchema hint preFilter node
         | ApplyOp op ->
             match frames with
             | [] -> ret op
@@ -328,10 +140,10 @@ module internal PlanExec =
         (root: Schema)
         (memo: OutputSchemaMemo)
         (frames: ExecFrame list)
-        (node: Logical)
         (inSchema: Schema)
         (hint: int option)
         (preFilter: Expr option)
+        (node: Logical)
         =
         match node with
         | Logical.Join(kind, name, on, lTree, rTree) ->
@@ -381,11 +193,11 @@ module internal PlanExec =
                 (EvalNode(plan.Tree, plan.Input, None, None))
         | Logical.Scan(name, method) ->
             match PlanExecScan.execScan node ctx name method preFilter hint with
-            | Ok op -> run ctx root memo frames (ApplyOp(countOutput ctx node op))
+            | Ok op -> run ctx root memo frames (ApplyOp(PlanExecMetrics.countOutput ctx node op))
             | Error e -> err e
         | Logical.Filter(p, child) ->
             let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
-            let preFilter, remainingExpr = filterInputsOf ctx childSchema child p
+            let preFilter, remainingExpr = PlanExecScan.filterInputsOf ctx childSchema child p
 
             match remainingExpr with
             | Some rest ->
@@ -400,7 +212,7 @@ module internal PlanExec =
             | None -> run ctx root memo frames (EvalNode(child, inSchema, None, preFilter))
         | Logical.Aggregate(groupBy, aggs, child) ->
             let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
-            let ordered = groupOrderCovers ctx inSchema memo child groupBy
+            let ordered = PlanExecOrder.groupOrderCovers ctx inSchema memo child groupBy
 
             run
                 ctx
@@ -411,13 +223,13 @@ module internal PlanExec =
         | Logical.Having(h, aggs, groupBy, child) ->
             run ctx root memo (HavingFrame(h, aggs, groupBy) :: frames) (EvalNode(child, inSchema, None, None))
         | Logical.Distinct child ->
-            let ordered = distinctOrderCovers ctx inSchema memo child
+            let ordered = PlanExecOrder.distinctOrderCovers ctx inSchema memo child
             run ctx root memo (DistinctFrame ordered :: frames) (EvalNode(child, inSchema, None, None))
         | Logical.Sort(keys, child) ->
             let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
 
             let groupBy, aggs =
-                match aggregateOf child with
+                match PlanExecOrder.aggregateOf child with
                 | Some(groupBy, aggs) -> groupBy, aggs
                 | None -> [], []
 
@@ -435,7 +247,7 @@ module internal PlanExec =
             run ctx root memo (LimitFrame(offset, limit) :: frames) (EvalNode(child, inSchema, childHint, None))
         | Logical.Project(items, child) ->
             let childSchema = OutputSchema.outputOfMemo ctx inSchema memo child
-            let groupBy = groupByOf child
+            let groupBy = PlanExecOrder.groupByOf child
             let items = adaptProjectItemsOf root childSchema items
 
             run
@@ -468,7 +280,7 @@ module internal PlanExec =
                     OpsAggregate.aggregate ctx.Budget inSchema groupBy aggs op
 
             match aggregated with
-            | Ok aggregated -> run ctx root memo rest (ApplyOp(countOutput ctx node aggregated))
+            | Ok aggregated -> run ctx root memo rest (ApplyOp(PlanExecMetrics.countOutput ctx node aggregated))
             | Error e -> err e
         | HavingFrame(h, aggs, groupBy) ->
             match OpsAggregate.havingFilter groupBy aggs h with
@@ -490,13 +302,13 @@ module internal PlanExec =
             | Error e -> err e
         | JoinIndexLeftFrame frame ->
             match PlanExecJoinIndexed.execIndexJoin ctx frame op with
-            | Ok joined -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node joined))
+            | Ok joined -> run ctx root memo rest (ApplyOp(PlanExecMetrics.countOutput ctx frame.Node joined))
             | Error e -> err e
         | JoinRightFrame frame ->
             run ctx root memo (JoinApplyFrame(frame, op) :: rest) (EvalNode(frame.Right, frame.RightSchema, None, None))
         | JoinApplyFrame(frame, leftOp) ->
             match PlanExecJoinBasic.execJoin ctx frame leftOp op with
-            | Ok joined -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node joined))
+            | Ok joined -> run ctx root memo rest (ApplyOp(PlanExecMetrics.countOutput ctx frame.Node joined))
             | Error e -> err e
         | SemiJoinRightFrame frame ->
             run
@@ -507,7 +319,7 @@ module internal PlanExec =
                 (EvalNode(frame.Right, frame.RightSchema, None, None))
         | SemiJoinApplyFrame(frame, leftOp) ->
             match PlanExecJoinSemiMark.execSemiAntiJoin ctx frame leftOp op with
-            | Ok filtered -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node filtered))
+            | Ok filtered -> run ctx root memo rest (ApplyOp(PlanExecMetrics.countOutput ctx frame.Node filtered))
             | Error e -> err e
         | MarkJoinRightFrame frame ->
             run
@@ -518,7 +330,7 @@ module internal PlanExec =
                 (EvalNode(frame.Right, frame.RightSchema, None, None))
         | MarkJoinApplyFrame(frame, leftOp) ->
             match PlanExecJoinSemiMark.execMarkJoin ctx frame leftOp op with
-            | Ok marked -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node marked))
+            | Ok marked -> run ctx root memo rest (ApplyOp(PlanExecMetrics.countOutput ctx frame.Node marked))
             | Error e -> err e
         | SetOpFrame(kind, outerCtx, outerRoot, doneOps, []) ->
             let branches = completedBranchesOf op doneOps
@@ -534,126 +346,10 @@ module internal PlanExec =
                 (SetOpFrame(kind, outer, outerRoot, op :: doneOps, plans) :: rest)
                 (EvalNode(plan.Tree, plan.Input, None, None))
 
-    /// 論理代数をOpに変換する。
-    /// 結合ノードを後順で集める作業項目。
-    /// <remarks>
-    /// 下へ渡すスキーマは常に「入力スキーマ」schemaのまま。
-    /// outputOf child schemaは「childの出力スキーマ」であって、
-    /// childを実行するときの入力スキーマではない。
-    /// ここを間違えると、`SELECT SUM(age) FROM t` で
-    /// 集約ノードが「集約後のヘッダ（`SUM(t.age)`）」を入力として受け取るため、
-    /// 引数の `t.age` を評価できず `SUM` がNullになり、
-    /// `GROUP BY` も別の列でグループ化してしまう。
-    /// childSchemaは「そのノードが結果を読む側」だけが使う。
-    /// </remarks>
-    type private JoinPlanJob =
-        | VisitNode of Logical * Schema
-        | PutJoinPlan of Logical * Schema
-
-    /// 子を1つだけ辿るノード（ラッパ・セミ/アンチ・マーク）の子を返す。
-    let private singleChildOf (baseCtx: ExecContext) (memo: OutputSchemaMemo) (inSchema: Schema) =
-        function
-        | Logical.Filter(_, child)
-        | Logical.Sort(_, child)
-        | Logical.Limit(_, _, child)
-        | Logical.Distinct child
-        | Logical.Having(_, _, _, child)
-        | Logical.Project(_, child)
-        | Logical.Aggregate(_, _, child) -> Some(child, inSchema)
-        | Logical.SemiJoin(_, left, _)
-        | Logical.AntiJoin(_, left, _)
-        | Logical.MarkJoin(_, _, _, _, left, _) -> Some(left, OutputSchema.outputOfMemo baseCtx inSchema memo left)
-        | _ -> None
-
-    /// 結合ノード1つ分の辞書エントリを作る。
-    let private joinPlanEntryOf
-        (baseCtx: ExecContext)
-        (root: Schema)
-        (memo: OutputSchemaMemo)
-        (inSchema: Schema)
-        (node: Logical)
-        (kind: JoinKind)
-        (name: string)
-        (on: Expr)
-        (left: Logical)
-        (right: Logical)
-        =
-        let frame, _ =
-            PlanExecJoinFrames.buildJoinFrame baseCtx root memo inSchema node kind name on left right
-
-        box node, box frame
-
-    /// 結合ノード1つ分の実行プランを求めて辞書へ積む。
-    /// `root` は実行するクエリの入力スキーマ（FROM順）。
-    let private processJoinPlanJob
-        (baseCtx: ExecContext)
-        (root: Schema)
-        (memo: OutputSchemaMemo)
-        (acc: (obj * obj) list)
-        (frames: JoinPlanJob list)
-        =
-        function
-        | VisitNode(Logical.Join(_, _, _, left, right) as node, inSchema) ->
-            let leftSchema = OutputSchema.outputOfMemo baseCtx inSchema memo left
-            let rightSchema = OutputSchema.outputOfMemo baseCtx inSchema memo right
-
-            acc,
-            VisitNode(left, leftSchema)
-            :: VisitNode(right, rightSchema)
-            :: PutJoinPlan(node, inSchema)
-            :: frames
-        | VisitNode(node, inSchema) ->
-            match singleChildOf baseCtx memo inSchema node with
-            | Some(child, childSchema) -> acc, VisitNode(child, childSchema) :: frames
-            | None -> acc, frames
-        | PutJoinPlan(Logical.Join(kind, name, on, left, right) as node, inSchema) ->
-            joinPlanEntryOf baseCtx root memo inSchema node kind name on left right :: acc, frames
-        | PutJoinPlan(_, _) -> acc, frames
-
-    /// 参照等価のキーで結合プラン辞書を作る。
-    let private joinPlanDictionaryOf (acc: (obj * obj) list) =
-        acc
-        |> List.map (fun (k, v) -> System.Collections.Generic.KeyValuePair<obj, obj>(k, v))
-        |> fun entries ->
-            System.Collections.Immutable.ImmutableDictionary.CreateRange<obj, obj>(HashIdentity.Reference, entries)
-
-    /// 結合ノードのプランを後順で集め、参照等価の辞書を作る。
-    [<TailCall>]
-    let rec private collectJoinPlan (ctx: ExecContext) (root: Schema) (memo: OutputSchemaMemo) (acc: (obj * obj) list) =
-        function
-        | [] -> joinPlanDictionaryOf acc
-        | job :: rest ->
-            let acc, next = processJoinPlanJob ctx root memo acc rest job
-            collectJoinPlan ctx root memo acc next
-
-    /// 結合ノードの実行プランを1パスで求める。
-    let private collectJoinPlans (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) (tree: Logical) =
-        collectJoinPlan ctx inSchema memo [] [ VisitNode(tree, inSchema) ]
-
-    /// 結合プランを再計算するための空の文脈を作る。
-    let private baseContextOf (ctx: ExecContext) =
-        { ctx with
-            JoinPlans = System.Collections.Immutable.ImmutableDictionary.Create()
-        }
-
-    /// 実行に必要なプラン情報（列マスクと結合プラン）を文脈へ埋める。
-    /// 既に埋まっていれば再計算しない（計画時の1回分を再利用する）。
-    let prepareContext (ctx: ExecContext) (inSchema: Schema) (tree: Logical) =
-        if not ctx.ScanNeeds.IsEmpty && not ctx.JoinPlans.IsEmpty then
-            ctx
-        else
-            let memo = OutputSchemaMemo()
-            let baseCtx = baseContextOf ctx
-
-            { ctx with
-                ScanNeeds = ScanNeeds.scanNeedsMasks ctx inSchema memo tree
-                JoinPlans = collectJoinPlans baseCtx inSchema memo tree
-            }
-
     /// 論理木を実行してOpを返す（計画時に列マスクと結合プランを準備する）。
     let exec (ctx: ExecContext) (tree: Logical) (schema: Schema) =
         let memo = OutputSchemaMemo()
-        let ctx = prepareContext ctx schema tree
+        let ctx = PlanExecPrepare.prepareContext ctx schema tree
         run ctx schema memo [] (EvalNode(tree, schema, None, None))
 
     /// 実行しながら、走査と結合の出力行数と実測時間を `counts` / `times` に数える。
