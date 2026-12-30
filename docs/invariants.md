@@ -177,7 +177,7 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 索引引きで右部分木を実行しない経路でも、右走査が吸収した制約と同じ意味が結果に残る。
 
-担保: `ScanMethodImplication.impliedByScan`、`JoinStrategy.absorbedPredicates` / `JoinStrategy.chooseJoinAlgorithmWith`、`PlanExecJoin.execIndexJoin`。右のpk lookup / index lookupが残存述語を保存することを検査する回帰テスト。
+担保: `ScanMethodImplication.impliedByScan`、`JoinStrategyInl.absorbedPredicates` / `JoinStrategy.chooseJoinAlgorithmWith`、`PlanExecJoin.execIndexJoin`。右のpk lookup / index lookupが残存述語を保存することを検査する回帰テスト。
 
 ### INV-32: 射影の`*`は論理スキーマ順である
 
@@ -213,7 +213,7 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 マージ結合の等値キーのペアはONの連言の位置で決まり、列名の一致から推測しない。対応が崩れる場合はマージ結合を選ばない。
 
-担保: `JoinStrategy.mergeKeyOrderFor` / `JoinStrategy.chooseJoinAlgorithmWith`、`JoinStrategy.chooseJoinAlgorithm: クロス名の等値でも列の対応を保つ`、`SqlReference: クロス名の等値結合は行を取りこぼさない`。
+担保: `JoinStrategyMerge.mergeKeyOrderFor` / `JoinStrategy.chooseJoinAlgorithmWith`、`JoinStrategy.chooseJoinAlgorithm: クロス名の等値でも列の対応を保つ`、`SqlReference: クロス名の等値結合は行を取りこぼさない`。
 
 ### INV-38: 退避した値集合のBloomは偽陰性を出さない
 

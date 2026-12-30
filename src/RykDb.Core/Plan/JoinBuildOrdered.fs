@@ -299,7 +299,7 @@ module internal JoinBuildOrdered =
                 if not (SqlName.equal scanName binding.RealName) then
                     None
                 else
-                    JoinStrategy.absorbedPredicates binding.Schema binding.RealName existing
+                    JoinStrategyInl.absorbedPredicates binding.Schema binding.RealName existing
                     |> Option.bind (fun absorbed ->
                         let predicates = filterPredicatesOf tree @ absorbed
                         let statsOf name = ExecContext.statsOf name ctx

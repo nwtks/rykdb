@@ -52,7 +52,7 @@ module internal JoinItem =
         else
             [
                 {
-                    IndexName = JoinOrder.PrimaryKeyIndexName
+                    IndexName = JoinOrderCost.PrimaryKeyIndexName
                     IndexColumns = pkColumns
                     PrefixNDV = []
                     Unique = true
@@ -106,7 +106,7 @@ module internal JoinItem =
             Indexes = joinItemIndexes stats tb
             RowBytes = joinItemRowBytes stats tb
             NaturalOrder = ScanPlanner.scanOrder (fun _ -> Some tb.Schema) scan
-            Lookupable = JoinStrategy.canScanJoinRight scan
+            Lookupable = JoinStrategyInl.canScanJoinRight scan
         }
 
     /// 派生テーブルの結合順候補を作る。

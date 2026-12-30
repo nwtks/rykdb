@@ -65,7 +65,7 @@ module internal JoinBuildOrder =
                 Refs = refs
                 Selectivity = edgeSelectivity p
                 KeyColumns = keyColumnsOf keySchema p
-                Hashable = JoinStrategy.isHashableEquality keySchema p
+                Hashable = JoinStrategyKeys.isHashableEquality keySchema p
             })
 
     /// 区間の結合辺。

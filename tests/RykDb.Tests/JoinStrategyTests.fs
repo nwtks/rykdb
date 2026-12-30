@@ -12,8 +12,8 @@ let private chooseJoinAlgorithm =
     JoinStrategy.chooseJoinAlgorithmWith (fun _ -> None)
 
 [<Fact>]
-let ``JoinStrategy.joinLookupFor: 主キーが被覆すればprefix NDVの小さい索引より優先する`` () =
-    // 実行側 (chooseJoinAlgorithmWith) と計画側 (JoinOrder.bestIndexFor) が同じ判定を使う。
+let ``JoinStrategyLookup.joinLookupFor: 主キーが被覆すればprefix NDVの小さい索引より優先する`` () =
+    // 実行側 (chooseJoinAlgorithmWith) と計画側 (JoinOrderCost.bestIndexFor) が同じ判定を使う。
     let pk: JoinLookupCandidate =
         {
             Lookup = JoinLookup.PrimaryKey
@@ -28,12 +28,12 @@ let ``JoinStrategy.joinLookupFor: 主キーが被覆すればprefix NDVの小さ
             PrefixNDV = [ 1L ]
         }
 
-    match JoinStrategy.joinLookupFor [ pk; ix ] [ "k" ] with
+    match JoinStrategyLookup.joinLookupFor [ pk; ix ] [ "k" ] with
     | Some(JoinLookup.PrimaryKey, [ "k" ]) -> ()
     | other -> failActual "主キー" other
 
 [<Fact>]
-let ``JoinStrategy.joinLookupFor: 結合キーを被覆しない索引は候補にしない`` () =
+let ``JoinStrategyLookup.joinLookupFor: 結合キーを被覆しない索引は候補にしない`` () =
     let ix: JoinLookupCandidate =
         {
             Lookup = JoinLookup.Index "ix_ab"
@@ -41,10 +41,10 @@ let ``JoinStrategy.joinLookupFor: 結合キーを被覆しない索引は候補�
             PrefixNDV = [ 10L; 5L ]
         }
 
-    Assert.True((JoinStrategy.joinLookupFor [ ix ] [ "b" ]).IsNone)
+    Assert.True((JoinStrategyLookup.joinLookupFor [ ix ] [ "b" ]).IsNone)
 
 [<Fact>]
-let ``JoinStrategy.joinLookupFor: prefix NDVが小さい索引を選ぶ`` () =
+let ``JoinStrategyLookup.joinLookupFor: prefix NDVが小さい索引を選ぶ`` () =
     let large: JoinLookupCandidate =
         {
             Lookup = JoinLookup.Index "ix_large"
@@ -59,14 +59,14 @@ let ``JoinStrategy.joinLookupFor: prefix NDVが小さい索引を選ぶ`` () =
             PrefixNDV = [ 2L ]
         }
 
-    match JoinStrategy.joinLookupFor [ large; small ] [ "k" ] with
+    match JoinStrategyLookup.joinLookupFor [ large; small ] [ "k" ] with
     | Some(JoinLookup.Index "ix_small", _) -> ()
     | other -> failActual "ix_small" other
 
 [<Fact>]
-let ``JoinStrategy.mergeKeyOrderFor: 走査順の先頭が結合キーなら対応を返す`` () =
+let ``JoinStrategyMerge.mergeKeyOrderFor: 走査順の先頭が結合キーなら対応を返す`` () =
     let aligned =
-        JoinStrategy.mergeKeyOrderFor (Some [ "k"; "x" ]) (Some [ "k"; "y" ]) [ ("k", "k") ]
+        JoinStrategyMerge.mergeKeyOrderFor (Some [ "k"; "x" ]) (Some [ "k"; "y" ]) [ ("k", "k") ]
 
     let expected: MergeKeyOrder =
         {
@@ -77,14 +77,14 @@ let ``JoinStrategy.mergeKeyOrderFor: 走査順の先頭が結合キーなら対�
     Assert.Equal<MergeKeyOrder option>(Some expected, aligned)
 
 [<Fact>]
-let ``JoinStrategy.mergeKeyOrderFor: 走査順の先頭が結合キーでなければマージしない`` () =
+let ``JoinStrategyMerge.mergeKeyOrderFor: 走査順の先頭が結合キーでなければマージしない`` () =
     // キーでない列が先頭にあると、その走査はキー順にならない。
-    Assert.True((JoinStrategy.mergeKeyOrderFor (Some [ "x"; "k" ]) (Some [ "k"; "y" ]) [ ("k", "k") ]).IsNone)
+    Assert.True((JoinStrategyMerge.mergeKeyOrderFor (Some [ "x"; "k" ]) (Some [ "k"; "y" ]) [ ("k", "k") ]).IsNone)
 
 [<Fact>]
-let ``JoinStrategy.mergeKeyOrderFor: 片側が単一行走査ならもう片側のキー順に合わせる`` () =
+let ``JoinStrategyMerge.mergeKeyOrderFor: 片側が単一行走査ならもう片側のキー順に合わせる`` () =
     let aligned =
-        JoinStrategy.mergeKeyOrderFor (Some []) (Some [ "j"; "x" ]) [ ("k", "j") ]
+        JoinStrategyMerge.mergeKeyOrderFor (Some []) (Some [ "j"; "x" ]) [ ("k", "j") ]
 
     let expected: MergeKeyOrder =
         {
@@ -95,8 +95,8 @@ let ``JoinStrategy.mergeKeyOrderFor: 片側が単一行走査ならもう片側�
     Assert.Equal<MergeKeyOrder option>(Some expected, aligned)
 
 [<Fact>]
-let ``JoinStrategy.mergeKeyOrderFor: 走査順が不明ならマージしない`` () =
-    Assert.True((JoinStrategy.mergeKeyOrderFor None (Some [ "k" ]) [ ("k", "k") ]).IsNone)
+let ``JoinStrategyMerge.mergeKeyOrderFor: 走査順が不明ならマージしない`` () =
+    Assert.True((JoinStrategyMerge.mergeKeyOrderFor None (Some [ "k" ]) [ ("k", "k") ]).IsNone)
 
 [<Fact>]
 let ``JoinStrategy.chooseJoinAlgorithm: 左が小さく右を引けるならIndexNestedLoop`` () =
@@ -616,7 +616,7 @@ let ``JoinStrategy.chooseJoinAlgorithm: テーブルスキーマが無い右はI
     | _ -> ()
 
 [<Fact>]
-let ``JoinStrategy.isHashableEquality: 型違いの数値等値もハッシュ辺にする`` () =
+let ``JoinStrategyKeys.isHashableEquality: 型違いの数値等値もハッシュ辺にする`` () =
     let schema =
         outSchema
             [
@@ -648,7 +648,7 @@ let ``JoinStrategy.isHashableEquality: 型違いの数値等値もハッシュ�
             Expr.Column { Qualifier = Some "b"; Name = "d" }
         )
 
-    Assert.True(JoinStrategy.isHashableEquality schema numeric)
+    Assert.True(JoinStrategyKeys.isHashableEquality schema numeric)
     Assert.False(CostModel.isJoinKeyEquality schema numeric)
 
     match JoinBuild.equiLinks schema numeric with
@@ -657,8 +657,8 @@ let ``JoinStrategy.isHashableEquality: 型違いの数値等値もハッシュ�
         Assert.Empty columns
     | other -> Assert.Fail(sprintf "結合辺が1つではありません: %A" other)
 
-    Assert.True(JoinStrategy.isHashableEquality schema (eq "i" "r"))
-    Assert.False(JoinStrategy.isHashableEquality schema (eq "i" "t"))
+    Assert.True(JoinStrategyKeys.isHashableEquality schema (eq "i" "r"))
+    Assert.False(JoinStrategyKeys.isHashableEquality schema (eq "i" "t"))
 
     match JoinBuild.equiLinks schema (eq "i" "t") with
     | [ _, _, _, hashable ] -> Assert.False(hashable)

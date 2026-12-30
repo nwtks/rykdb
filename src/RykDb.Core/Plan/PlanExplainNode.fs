@@ -338,7 +338,7 @@ module internal PlanExplainNode =
     /// キー引きになるマーク結合か（表示用）。
     let private markIsKeyed (algorithm: JoinAlgorithm) (leftSchema: Schema) (rightSchema: Schema) (keyOn: Expr option) =
         match algorithm, keyOn with
-        | JoinAlgorithm.NestedLoop, Some k -> (JoinStrategy.joinKeyPairsComparable leftSchema rightSchema k).IsSome
+        | JoinAlgorithm.NestedLoop, Some k -> (JoinStrategyKeys.joinKeyPairsComparable leftSchema rightSchema k).IsSome
         | _ -> false
 
     /// マーク結合のアルゴリズム表示を作る。

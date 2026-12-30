@@ -295,20 +295,20 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 
 #### L8 Plan（`Plan/`） — 論理計画・計画構築・物理計画・実行
 
-| モジュール                                                                                                                                                   | 役割                                                                                               |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `Binder` / `Alias` / `Predicate`                                                                                                                             | 列参照の修飾、別名解決、述語の平坦化                                                               |
-| `Logical`                                                                                                                                                    | 論理代数のノードと計画情報                                                                         |
-| `CostModel` / `CostPredicate` / `CostJoin` / `CostSelectivity` / `CostRowsScan` / `CostRowsContext` / `CostRows`                                             | 見積りの共有部品、述語・結合・WHERE選択性、走査行数見積り、統計取得文脈、論理木の行数見積り        |
-| `ScanBounds` / `ScanMethodCandidates` / `ScanMethodStats` / `ScanMethodImplication` / `ScanMethod` / `ScanPlanner`                                           | 走査境界・索引キー、走査候補生成、候補行数見積り、走査による述語含意、走査方法の選択、テーブル束縛 |
-| `JoinStrategy` / `JoinOrder` / `JoinOrderBushy`                                                                                                              | 結合アルゴリズム、貪欲法とSelinger DP、bushy結合順                                                 |
-| `JoinBuildSort` / `JoinBuildOrdered` / `JoinItem` / `JoinBuild` / `JoinBuildTypes` / `JoinBuildStep` / `JoinBuildOrder` / `JoinBuildBushy` / `JoinBuildPlan` | 結合計画の材料、順序走査・ON昇格・区間計画・bushy・統合                                            |
-| `PlanBuilderPredicates` / `PlanBuilderAggregate` / `PlanBuilderEndpoint` / `PlanBuilderOrder` / `PlanBuilderSelect` / `PlanBuilder`                          | 述語・集約・端点走査・並び・SELECT句の構築と入口                                                   |
-| `OutputSchema` / `ScanNeeds` / `JoinPlan`                                                                                                                    | 出力スキーマ、列マスクの後方伝播、結合実行計画                                                     |
-| `DecorrelateTypes` / `DecorrelateSemi` / `DecorrelateScalar` / `DecorrelateMark` / `Decorrelate`                                                             | 相関サブクエリのメタデータと結合への書き換え                                                       |
-| `PlanExecScan` / `PlanExecJoin` / `PlanExecJoinFrames` / `PlanExec`                                                                                          | 走査・結合のOp組み立て、実行フレーム、実行状態機械                                                 |
-| `PlanScope` / `PlanCorrelated` / `PlanSetOp` / `PlanSubquery` / `PlanSources` / `Plan`                                                                       | 外側スコープ、相関実行、集合演算、サブクエリ、FROM/JOIN解決、計画入口                              |
-| `PlanExplainNode` / `PlanExplain`                                                                                                                            | EXPLAINのノード表記と、コスト・実測値の付加                                                        |
+| モジュール                                                                                                                                                                 | 役割                                                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Binder` / `Alias` / `Predicate`                                                                                                                                           | 列参照の修飾、別名解決、述語の平坦化                                                                                                               |
+| `Logical`                                                                                                                                                                  | 論理代数のノードと計画情報                                                                                                                         |
+| `CostModel` / `CostPredicate` / `CostJoin` / `CostSelectivity` / `CostRowsScan` / `CostRowsContext` / `CostRows`                                                           | 見積りの共有部品、述語・結合・WHERE選択性、走査行数見積り、統計取得文脈、論理木の行数見積り                                                        |
+| `ScanBounds` / `ScanMethodCandidates` / `ScanMethodStats` / `ScanMethodImplication` / `ScanMethod` / `ScanPlanner`                                                         | 走査境界・索引キー、走査候補生成、候補行数見積り、走査による述語含意、走査方法の選択、テーブル束縛                                                 |
+| `JoinStrategyKeys` / `JoinStrategyLookup` / `JoinStrategyMerge` / `JoinStrategyInl` / `JoinStrategy` / `JoinOrderTypes` / `JoinOrderCost` / `JoinOrder` / `JoinOrderBushy` | 結合キー抽出、Lookup選択、マージキー整列、右走査・INL、結合アルゴリズム選択、結合順データ型、遷移コスト・行数見積り、DP・貪欲法・入口、bushy結合順 |
+| `JoinBuildSort` / `JoinBuildOrdered` / `JoinItem` / `JoinBuild` / `JoinBuildTypes` / `JoinBuildStep` / `JoinBuildOrder` / `JoinBuildBushy` / `JoinBuildPlan`               | 結合計画の材料、順序走査・ON昇格・区間計画・bushy・統合                                                                                            |
+| `PlanBuilderPredicates` / `PlanBuilderAggregate` / `PlanBuilderEndpoint` / `PlanBuilderOrder` / `PlanBuilderSelect` / `PlanBuilder`                                        | 述語・集約・端点走査・並び・SELECT句の構築と入口                                                                                                   |
+| `OutputSchema` / `ScanNeeds` / `JoinPlan`                                                                                                                                  | 出力スキーマ、列マスクの後方伝播、結合実行計画                                                                                                     |
+| `DecorrelateTypes` / `DecorrelateSemi` / `DecorrelateScalar` / `DecorrelateMark` / `Decorrelate`                                                                           | 相関サブクエリのメタデータと結合への書き換え                                                                                                       |
+| `PlanExecScan` / `PlanExecJoin` / `PlanExecJoinFrames` / `PlanExec`                                                                                                        | 走査・結合のOp組み立て、実行フレーム、実行状態機械                                                                                                 |
+| `PlanScope` / `PlanCorrelated` / `PlanSetOp` / `PlanSubquery` / `PlanSources` / `Plan`                                                                                     | 外側スコープ、相関実行、集合演算、サブクエリ、FROM/JOIN解決、計画入口                                                                              |
+| `PlanExplainNode` / `PlanExplain`                                                                                                                                          | EXPLAINのノード表記と、コスト・実測値の付加                                                                                                        |
 
 #### L9 Statement（`Statement/`） — 文実行・統計・DML・DDL・エンジン
 
@@ -798,11 +798,11 @@ NULL-aware NOT INのアンチ結合は、相関が非等値でもNULL-aware部�
 整数値の`DECIMAL` / `REAL`は`INTEGER`へ、深夜UTCの`TIMESTAMP`は`DATE`へ寄る。
 型違いの等値キーは`INTEGER`/`DECIMAL`、`DATE`/`TIMESTAMP`、
 および`REAL`と数値型の組み合わせをハッシュ結合のキーにする
-（`JoinStrategy.joinKeyPairsHashNormalized`）。
+（`JoinStrategyKeys.joinKeyPairsHashNormalized`）。
 `REAL`が絡むキーは`keyNormalizeNumeric`でREALを15桁のdecimalへ寄せ、
 元の等値をresidualで再検査して丸めだけの一致を除外する。
 `NaN`/`±Infinity`と整数・DECIMALの比較は`TypeError`のまま。`FloatKeys`でキーごとに切り替える。
-結合順の辺も`JoinStrategy.isHashableEquality`で同じ「ハッシュ可能」判定を使い、
+結合順の辺も`JoinStrategyKeys.isHashableEquality`で同じ「ハッシュ可能」判定を使い、
 型違いの数値等値を直積ではなくハッシュコストで見積る（`KeyColumns`はマージ/INL専用）。
 INNERでは推定行数の小さい側をbuildし、大きい側を1回だけ流す。
 左をbuildしたときに左が退避した場合は右をbuildする通常の経路へフォールバックする。
@@ -1164,7 +1164,7 @@ I/Oコスト導入の根拠: 推定行数は正確なので、行数見積りで
   - `INL`は左の走査順を保ち、`マージ結合`は結合キー順に揃え、
     `ハッシュ結合`は順序を保証しない。
   - 後続のマージ結合のために一時的に高い計画を残せる。
-  - 上限は`JoinOrder.MaxOrdersPerMask`（2^12集合×16件を上限に抑える）。
+  - 上限は`JoinOrderCost.MaxOrdersPerMask`（2^12集合×16件を上限に抑える）。
 - 同点はFROMで先に現れたテーブルを優先する。
 
 診断・A/B用に`ExecContext.JoinOrder`（`Dp` / `Greedy` / `Bushy`）で戦略を切り替えられる。

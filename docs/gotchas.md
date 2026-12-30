@@ -99,7 +99,7 @@ LEFT JOINの右側述語は結合後に置く。
 
 INLでは右部分木を実行しないため、吸収済みの等値をresidualへ戻さず、再構成した列を右の列マスクにも含めないと、`Unloaded`と比較して結果を誤る。
 
-`JoinStrategy.absorbedPredicates`で吸収済みの等値を`Expr`へ再構成してresidualへ戻し、再構成した列を右の列マスクへ含める。
+`JoinStrategyInl.absorbedPredicates`で吸収済みの等値を`Expr`へ再構成してresidualへ戻し、再構成した列を右の列マスクへ含める。
 再構成できない場合はINLを選ばない。
 
 ### 3.4 ORDER BYの修飾名フォールバックで別の列を指す

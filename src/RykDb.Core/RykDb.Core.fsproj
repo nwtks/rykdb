@@ -179,7 +179,13 @@
     <Compile Include="Plan/ScanMethodImplication.fs" />
     <Compile Include="Plan/ScanMethod.fs" />
     <Compile Include="Plan/ScanPlanner.fs" />
+    <Compile Include="Plan/JoinStrategyKeys.fs" />
+    <Compile Include="Plan/JoinStrategyLookup.fs" />
+    <Compile Include="Plan/JoinStrategyMerge.fs" />
+    <Compile Include="Plan/JoinStrategyInl.fs" />
     <Compile Include="Plan/JoinStrategy.fs" />
+    <Compile Include="Plan/JoinOrderTypes.fs" />
+    <Compile Include="Plan/JoinOrderCost.fs" />
     <Compile Include="Plan/JoinOrder.fs" />
     <Compile Include="Plan/JoinOrderBushy.fs" />
     <Compile Include="Plan/JoinBuildSort.fs" />

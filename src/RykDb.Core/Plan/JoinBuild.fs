@@ -212,7 +212,7 @@ module internal JoinBuild =
                         Map.empty
 
                 let hashable =
-                    not (Map.isEmpty columns) || JoinStrategy.isHashableEquality schema conjunct
+                    not (Map.isEmpty columns) || JoinStrategyKeys.isHashableEquality schema conjunct
 
                 Some(Set.ofList [ qa.ToLowerInvariant(); qb.ToLowerInvariant() ], conjunct, columns, hashable)
             | _ -> None

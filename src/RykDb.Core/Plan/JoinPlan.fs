@@ -138,7 +138,7 @@ module internal JoinPlan =
         =
         match right, keys with
         | Logical.Derived plan, Some _ ->
-            JoinStrategy.joinKeyPairs leftSchema rightSchema on
+            JoinStrategyKeys.joinKeyPairs leftSchema rightSchema on
             |> Option.bind (fun strict ->
                 let stats = statsOfContext ctx
                 let leftRows = CostRows.estimateRowsWith stats left
@@ -149,7 +149,7 @@ module internal JoinPlan =
                     let innerStats = statsOfContext plan.Context
                     let innerTable = OutputSchema.tableOf plan.Context
 
-                    JoinStrategy.joinRightLookupFor innerStats innerTable rightSchema plan.Tree strict
+                    JoinStrategyInl.joinRightLookupFor innerStats innerTable rightSchema plan.Tree strict
                     |> Option.map (fun (rightName, lookup, lefts, extra) ->
                         let residual = Option.toList strict.Residual @ extra |> Predicate.joinConjuncts
                         plan.Context, rightName, lookup, lefts, strict, residual))

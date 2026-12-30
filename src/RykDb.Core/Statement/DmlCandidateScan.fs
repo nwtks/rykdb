@@ -231,7 +231,7 @@ module internal DmlCandidateScan =
         >>= fun rightOp ->
             let rightSchema = right.Output
 
-            match JoinStrategy.joinKeyPairsComparable leftSchema rightSchema on with
+            match JoinStrategyKeys.joinKeyPairsComparable leftSchema rightSchema on with
             | Some keys ->
                 OpsJoinSemiAnti.semiJoinHash
                     {

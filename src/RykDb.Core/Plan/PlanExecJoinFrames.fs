@@ -136,7 +136,7 @@ module internal PlanExecJoinFrames =
     /// INキーからハッシュ引き用のキー対を作る（キー残差が無いときだけ）。
     let private markInKeysOf (leftSchema: Schema) (rightSchema: Schema) (keys: JoinKeys option) (keyOn: Expr option) =
         match keys, keyOn with
-        | None, Some k -> JoinStrategy.joinKeyPairsComparable leftSchema rightSchema k
+        | None, Some k -> JoinStrategyKeys.joinKeyPairsComparable leftSchema rightSchema k
         | _ -> None
 
     /// マーク結合の実行フレームのレコードを組み立てる。

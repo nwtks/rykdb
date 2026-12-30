@@ -212,7 +212,7 @@ let ``JoinOrder.selinger: 作業メモリを超えるとスピル分のコスト
     let unlimited = plan -1.0
     let spilled = CostModel.spilledBuildRows 1000.0 32.0 1024.0
     // unlimitedのコストには走査のI/Oが既に含まれる。スピル分のI/Oだけを足す。
-    let io = JoinOrder.ioCostOf (JoinOrder.spillBlocksOf 1000.0 32.0 1024.0)
+    let io = JoinOrderCost.ioCostOf (JoinOrderCost.spillBlocksOf 1000.0 32.0 1024.0)
 
     let expected =
         unlimited.Cost + spilled * 2.0 + float SpillPartition.Partitions * 8.0 + io
@@ -227,7 +227,7 @@ let ``JoinOrder.selinger: 主キーと索引の両方があるとき主キーの
 
     let indexes =
         [
-            index JoinOrder.PrimaryKeyIndexName [ "k" ] [] true
+            index JoinOrderCost.PrimaryKeyIndexName [ "k" ] [] true
             index "ix_k" [ "k" ] [ 1L ] false
         ]
 
