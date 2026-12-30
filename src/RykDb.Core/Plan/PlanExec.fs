@@ -1,6 +1,6 @@
 // ===========================================================================
 // PlanExec — 論理代数をpull演算子へ変換して実行する。
-// 依存: Catalog / ExecContext / Logical / Op / OpsAggregate / OpsDistinct / OpsFilter / OpsProject / OpsSetOp / OpsSort / OutputSchema / PlanExecJoin / PlanExecJoinFrames / PlanExecScan / Predicate / ScanMethod / ScanNeeds / ScanPlanner / Schema / TableSchema
+// 依存: Catalog / ExecContext / Logical / Op / OpsAggregate / OpsDistinct / OpsFilter / OpsProject / OpsSetOp / OpsSort / OutputSchema / PlanExecJoinFrames / PlanExecScan / Predicate / ScanMethod / ScanNeeds / ScanPlanner / Schema / TableSchema
 // 例外: 論理木の評価フレームと実行ディスパッチを単一ファイルに残す（<=800行）。
 // ===========================================================================
 
@@ -290,7 +290,7 @@ module internal PlanExec =
         keys
         |> List.map (fun k ->
             { k with
-                Expression = PlanExecJoin.adaptCorrelated root childSchema k.Expression
+                Expression = PlanExecJoinCorrelated.adaptCorrelated root childSchema k.Expression
             })
 
     /// 射影項目の相関サブクエリへ行の写しを挟む。
@@ -298,7 +298,7 @@ module internal PlanExec =
         items
         |> List.map (fun i ->
             { i with
-                Expression = PlanExecJoin.adaptCorrelated root childSchema i.Expression
+                Expression = PlanExecJoinCorrelated.adaptCorrelated root childSchema i.Expression
             })
 
     /// OFFSET / LIMIT をOpへ適用する。
@@ -389,7 +389,7 @@ module internal PlanExec =
 
             match remainingExpr with
             | Some rest ->
-                let rest = PlanExecJoin.adaptCorrelated root childSchema rest
+                let rest = PlanExecJoinCorrelated.adaptCorrelated root childSchema rest
 
                 run
                     ctx
@@ -489,13 +489,13 @@ module internal PlanExec =
             | Ok projected -> run ctx root memo rest (ApplyOp projected)
             | Error e -> err e
         | JoinIndexLeftFrame frame ->
-            match PlanExecJoin.execIndexJoin ctx frame op with
+            match PlanExecJoinIndexed.execIndexJoin ctx frame op with
             | Ok joined -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node joined))
             | Error e -> err e
         | JoinRightFrame frame ->
             run ctx root memo (JoinApplyFrame(frame, op) :: rest) (EvalNode(frame.Right, frame.RightSchema, None, None))
         | JoinApplyFrame(frame, leftOp) ->
-            match PlanExecJoin.execJoin ctx frame leftOp op with
+            match PlanExecJoinBasic.execJoin ctx frame leftOp op with
             | Ok joined -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node joined))
             | Error e -> err e
         | SemiJoinRightFrame frame ->
@@ -506,7 +506,7 @@ module internal PlanExec =
                 (SemiJoinApplyFrame(frame, op) :: rest)
                 (EvalNode(frame.Right, frame.RightSchema, None, None))
         | SemiJoinApplyFrame(frame, leftOp) ->
-            match PlanExecJoin.execSemiAntiJoin ctx frame leftOp op with
+            match PlanExecJoinSemiMark.execSemiAntiJoin ctx frame leftOp op with
             | Ok filtered -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node filtered))
             | Error e -> err e
         | MarkJoinRightFrame frame ->
@@ -517,7 +517,7 @@ module internal PlanExec =
                 (MarkJoinApplyFrame(frame, op) :: rest)
                 (EvalNode(frame.Right, frame.RightSchema, None, None))
         | MarkJoinApplyFrame(frame, leftOp) ->
-            match PlanExecJoin.execMarkJoin ctx frame leftOp op with
+            match PlanExecJoinSemiMark.execMarkJoin ctx frame leftOp op with
             | Ok marked -> run ctx root memo rest (ApplyOp(countOutput ctx frame.Node marked))
             | Error e -> err e
         | SetOpFrame(kind, outerCtx, outerRoot, doneOps, []) ->

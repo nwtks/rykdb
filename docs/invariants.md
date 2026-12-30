@@ -177,7 +177,7 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 索引引きで右部分木を実行しない経路でも、右走査が吸収した制約と同じ意味が結果に残る。
 
-担保: `ScanMethodImplication.impliedByScan`、`JoinStrategyInl.absorbedPredicates` / `JoinStrategy.chooseJoinAlgorithmWith`、`PlanExecJoin.execIndexJoin`。右のpk lookup / index lookupが残存述語を保存することを検査する回帰テスト。
+担保: `ScanMethodImplication.impliedByScan`、`JoinStrategyInl.absorbedPredicates` / `JoinStrategy.chooseJoinAlgorithmWith`、`PlanExecJoinIndexed.execIndexJoin`。右のpk lookup / index lookupが残存述語を保存することを検査する回帰テスト。
 
 ### INV-32: 射影の`*`は論理スキーマ順である
 
@@ -355,7 +355,7 @@ COMMITが適用済みならfsyncが失敗しても結果を捨てず、適用済
 
 相関サブクエリの外側参照はクエリ入力（FROM順）の列を指し、結合順を並べ替えても別の列を取り違えない。
 
-担保: `PlanExecJoin.rowRemap` / `adaptCorrelated`、`PlanScope.substituteOuterGo`、`SqlReference: 相関サブクエリは結合順を並べ替えても外側行を取り違えない`、`SqlReference: 相関サブクエリの未対応形`。
+担保: `PlanExecJoinCorrelated.rowRemap` / `adaptCorrelated`、`PlanScope.substituteOuterGo`、`SqlReference: 相関サブクエリは結合順を並べ替えても外側行を取り違えない`、`SqlReference: 相関サブクエリの未対応形`。
 
 ### INV-57: 集約呼び出しは集約を置ける位置でのみ評価する
 

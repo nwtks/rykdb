@@ -295,8 +295,8 @@ module internal Expr =
     /// 組み立ては `plugChildren`（`children` の逆変換）に任せる。
     /// </remarks>
     let rewriteWithC
-        (rewriteLeaf: Expr -> (Expr -> Result<'r, DbError>) -> Result<'r, DbError>)
         (k: Expr -> Result<'r, DbError>)
+        (rewriteLeaf: Expr -> (Expr -> Result<'r, DbError>) -> Result<'r, DbError>)
         (root: Expr)
         =
         rewriteLoop rewriteLeaf k [] (Visit root)
@@ -304,7 +304,7 @@ module internal Expr =
     /// 葉の書き換え関数で式を組み直す（末尾再帰。式の深さに依存せずスタックは一定）。
     /// 葉の書き換えが失敗する版（束縛・集約の読み替えなど）。
     let private rewriteWith (rewriteLeaf: Expr -> Result<Expr, DbError>) (e: Expr) =
-        rewriteWithC (fun e k -> rewriteLeaf e >>= k) ret e
+        rewriteWithC ret (fun e k -> rewriteLeaf e >>= k) e
 
     /// 葉の書き換え関数で式を組み直す。
     let rewrite (rewriteLeaf: Expr -> Expr) (e: Expr) = rewriteWith (rewriteLeaf >> ret) e

@@ -6,6 +6,42 @@
 namespace RykDb.Core
 
 module internal EngineExplain =
+    /// 論理木の結合項目数を明示的な待ち行列で数える（末尾再帰）。
+    /// 派生テーブルは外側の結合項目1つとして数える（内側は別の計画）。
+    [<TailCall>]
+    let rec private countJoinTablesLoop (count: int) =
+        function
+        | [] -> count
+        | node :: rest ->
+            match node with
+            | Logical.Join(_, _, _, left, right)
+            | Logical.SemiJoin(_, left, right)
+            | Logical.AntiJoin(_, left, right)
+            | Logical.MarkJoin(_, _, _, _, left, right) -> countJoinTablesLoop count (left :: right :: rest)
+            | Logical.Filter(_, inner)
+            | Logical.Project(_, inner)
+            | Logical.Distinct inner
+            | Logical.Sort(_, inner)
+            | Logical.Limit(_, _, inner)
+            | Logical.Aggregate(_, _, inner)
+            | Logical.Having(_, _, _, inner) -> countJoinTablesLoop count (inner :: rest)
+            | Logical.Scan _ -> countJoinTablesLoop (count + 1) rest
+            | Logical.Derived _ -> countJoinTablesLoop (count + 1) rest
+            | _ -> countJoinTablesLoop count rest
+
+    /// 結合順がDPを使わず貪欲法へ落ちたときの注記（無ければNone）。
+    /// EXPLAINの末尾に出す。
+    /// <remarks>
+    /// 深い結合木でもスタックを消費しないよう、明示的な待ち行列で数える。
+    /// </remarks>
+    let private joinOrderNote (strategy: JoinOrderStrategy) (tree: Logical) =
+        let tableCount = countJoinTablesLoop 0 [ tree ]
+
+        if strategy = JoinOrderStrategy.Dp && tableCount > JoinOrder.SelingerMaxTables then
+            Some(sprintf "Join order: %d tables, greedy fallback (DP limit %d)" tableCount JoinOrder.SelingerMaxTables)
+        else
+            None
+
     /// 推定の元になった統計が古いときの1行（無ければNone）。
     /// `ANALYZE` 以降にコミットされたDMLの行数を出す。
     let private staleStatsLine (state: ExecState) =
@@ -37,10 +73,7 @@ module internal EngineExplain =
                     let lines = PlanExplain.explain plan.Tree plan.Input plan.Context
 
                     let notes =
-                        [
-                            PlanExplainNode.joinOrderNote plan.Context.JoinOrder plan.Tree
-                            staleStatsLine state
-                        ]
+                        [ joinOrderNote plan.Context.JoinOrder plan.Tree; staleStatsLine state ]
                         |> List.choose id
 
                     planResult (lines @ notes) state
@@ -72,10 +105,7 @@ module internal EngineExplain =
             PlanExplain.explainWithCounts (actualCountOf counts) (actualTimeOf times) plan.Tree plan.Input plan.Context
 
         let notes =
-            [
-                PlanExplainNode.joinOrderNote plan.Context.JoinOrder plan.Tree
-                staleStatsLine state
-            ]
+            [ joinOrderNote plan.Context.JoinOrder plan.Tree; staleStatsLine state ]
             |> List.choose id
 
         let summary =

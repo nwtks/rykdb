@@ -9,9 +9,9 @@ module internal PlanExplain =
     /// 推定コストの作業項目（明示スタック。「子を先に畳む後行評価」を末尾再帰で回す）。
     type private CostWork =
         /// ノードを展開する（キャッシュ済みなら値を積む）。
-        | VisitCost of PlanExplainNode.ExplainItem
+        | VisitCost of ExplainItem
         /// 子のコストと自身の行数を合計し、キャッシュへ入れる（子の個数）。
-        | FinishCost of PlanExplainNode.ExplainItem * int
+        | FinishCost of ExplainItem * int
 
     /// 推定コストを明示スタックで畳み込む。
     /// 子の合計を呼び出しではなく作業項目で受けるので自己再帰だけになり、
@@ -52,16 +52,13 @@ module internal PlanExplain =
     /// サブツリーの推定コスト（子の出力行と自身の出力行の和）を求める。
     /// 結合順のDPと同じ「行訪問数」の考え方だが、表示用の単純な近似で、
     /// 結合のbuild/probeやスピルは加味しない。
-    let private estimatedCostOf
-        (cache: System.Collections.Generic.Dictionary<obj, float>)
-        (item: PlanExplainNode.ExplainItem)
-        =
+    let private estimatedCostOf (cache: System.Collections.Generic.Dictionary<obj, float>) (item: ExplainItem) =
         estimatedCostLoop cache [] [ VisitCost item ]
 
     /// 推定I/Oの作業項目（子を先に畳む後行評価）。
     type private IoWork =
-        | VisitIo of PlanExplainNode.ExplainItem
-        | FinishIo of PlanExplainNode.ExplainItem * PlanExplainNode.ExplainItem list
+        | VisitIo of ExplainItem
+        | FinishIo of ExplainItem * ExplainItem list
 
     /// 推定行数からブロック読み数を求める。
     let private blocksOf (rows: float) =
@@ -77,8 +74,8 @@ module internal PlanExplain =
     /// ノード固有のI/O（子のI/Oは既に合計済み）。
     let private ioOfNode
         (statsOf: string -> TableStats option)
-        (item: PlanExplainNode.ExplainItem)
-        (children: PlanExplainNode.ExplainItem list)
+        (item: ExplainItem)
+        (children: ExplainItem list)
         (childIo: float list)
         =
         match item.Tree with
@@ -153,10 +150,7 @@ module internal PlanExplain =
             estimatedIoLoop cache (total :: remaining) rest
 
     /// サブツリーの推定ブロック読み数。
-    let private estimatedIoOf
-        (cache: System.Collections.Generic.Dictionary<obj, float>)
-        (item: PlanExplainNode.ExplainItem)
-        =
+    let private estimatedIoOf (cache: System.Collections.Generic.Dictionary<obj, float>) (item: ExplainItem) =
         estimatedIoLoop cache [] [ VisitIo item ]
 
     /// 推定行数の表示を作る。
@@ -181,7 +175,7 @@ module internal PlanExplain =
         | _ -> ""
 
     /// 統計があるノードの推定行数・選択性の表示を組み立てる。
-    let private explainRowSuffix (item: PlanExplainNode.ExplainItem) =
+    let private explainRowSuffix (item: ExplainItem) =
         if List.isEmpty item.Context.Catalog.Stats then
             ""
         else
@@ -202,7 +196,7 @@ module internal PlanExplain =
         (elapsed: Logical -> int64 option)
         (costCache: System.Collections.Generic.Dictionary<obj, float>)
         (ioCache: System.Collections.Generic.Dictionary<obj, float>)
-        (item: PlanExplainNode.ExplainItem)
+        (item: ExplainItem)
         (text: string)
         =
         let actualSuffix =
@@ -283,7 +277,7 @@ module internal PlanExplain =
         let ioCache =
             System.Collections.Generic.Dictionary<obj, float> HashIdentity.Reference
 
-        explainEmit actual elapsed costCache ioCache memo [] [ PlanExplainNode.explainChildItem 0 tree schema ctx ]
+        explainEmit actual elapsed costCache ioCache memo [] [ PlanExplainNodeTypes.explainChildItem 0 tree schema ctx ]
 
     /// 論理木をEXPLAIN用の行にする（実行しない。実測行数は添えない）。
     let explain = explainWithCounts (fun _ -> None) (fun _ -> None)

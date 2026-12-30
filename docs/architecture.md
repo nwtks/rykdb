@@ -306,9 +306,9 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 | `PlanBuilderPredicates` / `PlanBuilderAggregate` / `PlanBuilderEndpoint` / `PlanBuilderOrder` / `PlanBuilderSelect` / `PlanBuilder`                                        | 述語・集約・端点走査・並び・SELECT句の構築と入口                                                                                                   |
 | `OutputSchema` / `ScanNeeds` / `JoinPlan`                                                                                                                                  | 出力スキーマ、列マスクの後方伝播、結合実行計画                                                                                                     |
 | `DecorrelateTypes` / `DecorrelateSemi` / `DecorrelateScalar` / `DecorrelateMark` / `Decorrelate`                                                                           | 相関サブクエリのメタデータと結合への書き換え                                                                                                       |
-| `PlanExecScan` / `PlanExecJoin` / `PlanExecJoinFrames` / `PlanExec`                                                                                                        | 走査・結合のOp組み立て、実行フレーム、実行状態機械                                                                                                 |
-| `PlanScope` / `PlanCorrelated` / `PlanSetOp` / `PlanSubquery` / `PlanSources` / `Plan`                                                                                     | 外側スコープ、相関実行、集合演算、サブクエリ、FROM/JOIN解決、計画入口                                                                              |
-| `PlanExplainNode` / `PlanExplain`                                                                                                                                          | EXPLAINのノード表記と、コスト・実測値の付加                                                                                                        |
+| `PlanExecScan` / `PlanExecJoinCorrelated` / `PlanExecJoinBasic` / `PlanExecJoinIndexed` / `PlanExecJoinSemiMark` / `PlanExecJoinFrames` / `PlanExec`                       | 走査・結合のOp組み立て、相関向け行写像、通常結合、索引引き、セミ/マーク結合、実行フレーム、実行状態機械                                            |
+| `PlanScope` / `PlanCorrelated` / `PlanSetOp` / `PlanSubquery` / `PlanSources` / `PlanCps` / `PlanResolve` / `Plan`                                                         | 外側スコープ、相関実行、集合演算、サブクエリ、FROM/JOIN解決、CPS走査、計画解決、計画入口                                                           |
+| `PlanExplainNodeTypes` / `PlanExplainNodeText` / `PlanExplainNodeJoin` / `PlanExplainNode` / `PlanExplain`                                                                 | EXPLAINの作業項目、一般表記、結合表記、振り分け、コスト・実測値の付加                                                                              |
 
 #### L9 Statement（`Statement/`） — 文実行・統計・DML・DDL・エンジン
 
@@ -812,7 +812,7 @@ LEFTは左行を保存するため常に右をbuildする。
 
 相関サブクエリの外側行は、式を評価する演算子の行（結合順を並べ替えた物理順）ではなく
 クエリの入力スキーマ（FROM順）へ詰め替えて渡す
-（`PlanExecJoin.rowRemap` / `adaptCorrelated`）。
+（`PlanExecJoinCorrelated.rowRemap` / `adaptCorrelated`）。
 結合順を変えても外側参照が別の列を読まない。
 詰め替えは相関サブクエリを含む式にだけ行い、含まない式では行を複製しない。
 外側行に存在しない列（結合途中の行から後続テーブルを参照した場合）は`SqlValue.Unloaded`で埋め、

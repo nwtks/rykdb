@@ -1,6 +1,6 @@
 // ===========================================================================
 // PlanExecJoinFrames — 結合の実行フレーム（JoinFrame / SemiAntiFrame / MarkJoinFrame）の組み立て。
-// 依存: JoinPlan / JoinStrategy / Logical / OutputSchema / PlanExecJoin / Schema
+// 依存: JoinPlan / JoinStrategy / Logical / OutputSchema / Schema
 // ===========================================================================
 
 namespace RykDb.Core
@@ -43,7 +43,7 @@ module internal PlanExecJoinFrames =
 
     /// ONの相関サブクエリを結合後スキーマへ詰め替える。
     let private adaptedOnOf (root: Schema) (leftSchema: Schema) (rightSchema: Schema) (on: Expr) =
-        PlanExecJoin.adaptCorrelated root (Schema.concat leftSchema rightSchema) on
+        PlanExecJoinCorrelated.adaptCorrelated root (Schema.concat leftSchema rightSchema) on
 
     /// セミ/アンチ結合の実行フレームを組み立てる。
     /// 右は派生テーブル（decorrelationが作る）を想定し、マージ結合はハッシュ結合へ落とす。
@@ -65,7 +65,7 @@ module internal PlanExecJoinFrames =
 
     /// Expr option の相関サブクエリへ行の写しを挟む。
     let private adaptExprOption (root: Schema) (joined: Schema) (e: Expr option) =
-        e |> Option.map (PlanExecJoin.adaptCorrelated root joined)
+        e |> Option.map (PlanExecJoinCorrelated.adaptCorrelated root joined)
 
     /// JoinKeysの残差を実行時の列並びへ詰め替える。
     let private adaptJoinKeys (root: Schema) (joined: Schema) (keys: JoinKeys option) =
@@ -84,7 +84,7 @@ module internal PlanExecJoinFrames =
         (nullKey: Expr option)
         (keys: JoinKeys option)
         =
-        let whereOn = PlanExecJoin.adaptCorrelated root joined whereOn
+        let whereOn = PlanExecJoinCorrelated.adaptCorrelated root joined whereOn
         let keyOn = adaptExprOption root joined keyOn
         let nullKey = adaptExprOption root joined nullKey
         let keys = adaptJoinKeys root joined keys
@@ -227,7 +227,7 @@ module internal PlanExecJoinFrames =
 
     /// 結合のONとキー残差を、実行時の列並びへ詰め替える。
     let private adaptJoinInputs (root: Schema) (evalSchema: Schema) (on: Expr) (keys: JoinKeys option) =
-        let on = PlanExecJoin.adaptCorrelated root evalSchema on
+        let on = PlanExecJoinCorrelated.adaptCorrelated root evalSchema on
         let keys = adaptJoinKeys root evalSchema keys
         on, keys
 

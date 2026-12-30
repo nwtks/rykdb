@@ -212,7 +212,10 @@
     <Compile Include="Plan/DecorrelateMark.fs" />
     <Compile Include="Plan/Decorrelate.fs" />
     <Compile Include="Plan/PlanExecScan.fs" />
-    <Compile Include="Plan/PlanExecJoin.fs" />
+    <Compile Include="Plan/PlanExecJoinCorrelated.fs" />
+    <Compile Include="Plan/PlanExecJoinBasic.fs" />
+    <Compile Include="Plan/PlanExecJoinIndexed.fs" />
+    <Compile Include="Plan/PlanExecJoinSemiMark.fs" />
     <Compile Include="Plan/PlanExecJoinFrames.fs" />
     <Compile Include="Plan/PlanExec.fs" />
     <Compile Include="Plan/PlanScope.fs" />
@@ -220,7 +223,12 @@
     <Compile Include="Plan/PlanSetOp.fs" />
     <Compile Include="Plan/PlanSubquery.fs" />
     <Compile Include="Plan/PlanSources.fs" />
+    <Compile Include="Plan/PlanCps.fs" />
+    <Compile Include="Plan/PlanResolve.fs" />
     <Compile Include="Plan/Plan.fs" />
+    <Compile Include="Plan/PlanExplainNodeTypes.fs" />
+    <Compile Include="Plan/PlanExplainNodeText.fs" />
+    <Compile Include="Plan/PlanExplainNodeJoin.fs" />
     <Compile Include="Plan/PlanExplainNode.fs" />
     <Compile Include="Plan/PlanExplain.fs" />
     <!-- L9 Statement: DML・DDL・統計・エンジン -->
