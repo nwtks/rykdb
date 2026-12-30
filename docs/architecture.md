@@ -2434,7 +2434,8 @@ CLI、TCPサーバ、ライブラリは原則として`Session`または`Session
   優先順位は環境変数 > 設定ファイル > 既定値。
 - `Execute(sql, cancel)` / `TryOpenReader(sql, cancel)`は呼び出し単位のキャンセルトークンを受け取る
   （キャンセル可能な場合にだけ`SessionOptions.Cancel`より優先。§7.2「キャンセルとタイムアウト」）。
-  パラメータ付きの`Execute(sql, parameters[, cancel])` / `TryOpenReader(sql, parameters[, cancel])`もある。
+  パラメータ付きの`Execute(sql, parameters[, cancel])` / `TryOpenReader(sql, parameters[, cancel])`もある
+  （`parameters`は`SqlValue array`と名前付きの`Map<string, SqlValue>`の両方、どちらも`cancel`付き版がある）。
 - `TryOpenReader`は単一SELECTを1行ずつ読み、結果上限を適用しない。
   複数文・非SELECT・空SQL・明示transaction中ではリーダーを作らず`Ok None`を返す（呼び出し側は`Execute`へフォールバックする）。
 - `Execute`は複数文を順に実行する。結果を返す文が1つだけならその結果、それ以外は`RowsAffected`の合計を返す。

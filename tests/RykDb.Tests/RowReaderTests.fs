@@ -254,3 +254,72 @@ let ``RowReader: パラメータのBLOBを後から書き換えても結果は�
             let rows = drainReader reader
             Assert.Equal<int>(1, rows.Length)
             Assert.Equal<int64>(1L, asInt rows.[0].[0]))
+
+[<Fact>]
+let ``RowReader: 名前付きパラメータ付きSELECTをストリーミングできる`` () =
+    withDiskSession "session-reader-named-params" (fun session ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)") |> ignore
+
+        ok (session.Execute "INSERT INTO t VALUES (1, 'a'), (2, 'b'), (3, 'a')")
+        |> ignore
+
+        match
+            ok (
+                session.TryOpenReader(
+                    "SELECT id FROM t WHERE v = :v ORDER BY id",
+                    Map.ofList [ ("v", SqlValue.Text "a") ]
+                )
+            )
+        with
+        | None -> Assert.Fail "名前付きパラメータ付き SELECT が RowReader になりませんでした"
+        | Some reader ->
+            use reader = reader
+            let rows = drainReader reader
+            Assert.Equal<int>(2, rows.Length)
+            Assert.Equal<int64>(1L, asInt rows.[0].[0])
+            Assert.Equal<int64>(3L, asInt rows.[1].[0])
+
+        expectErrorKind
+            ErrorKind.SyntaxError
+            "未指定の名前付きパラメータ"
+            (session.TryOpenReader("SELECT id FROM t WHERE v = :missing", Map.empty))
+
+        expectErrorKind
+            ErrorKind.TypeError
+            "Unloaded"
+            (session.TryOpenReader("SELECT :v", Map.ofList [ ("v", SqlValue.Unloaded) ]))
+
+        let write =
+            ok (
+                session.TryOpenReader(
+                    "INSERT INTO t VALUES (:id, :v)",
+                    Map.ofList [ ("id", SqlValue.Int 4L); ("v", SqlValue.Text "c") ]
+                )
+            )
+
+        Assert.True(Option.isNone write))
+
+[<Fact>]
+let ``RowReader: 名前付きパラメータのBLOBを後から書き換えても結果は変わらない`` () =
+    withDiskSession "session-reader-named-param-copy" (fun session ->
+        ok (session.Execute "CREATE TABLE t (id INTEGER PRIMARY KEY, b BLOB)") |> ignore
+        ok (session.Execute "INSERT INTO t VALUES (1, X'01'), (2, X'02')") |> ignore
+
+        let key = [| 1uy |]
+
+        match
+            ok (
+                session.TryOpenReader(
+                    "SELECT id FROM t WHERE b = :b ORDER BY id",
+                    Map.ofList [ ("b", SqlValue.Blob key) ]
+                )
+            )
+        with
+        | None -> Assert.Fail "名前付きパラメータ付き SELECT が RowReader になりませんでした"
+        | Some reader ->
+            use reader = reader
+            // 読み始める前に呼び出し側の配列を書き換える。
+            key.[0] <- 2uy
+            let rows = drainReader reader
+            Assert.Equal<int>(1, rows.Length)
+            Assert.Equal<int64>(1L, asInt rows.[0].[0]))

@@ -56,11 +56,13 @@ module internal SessionExec =
         if SessionHelpers.isClosed runtime then
             SessionHelpers.closedError () |> err
         else
-            SessionHelpers.parseStatementsForNamed named sql runtime
-            >>= fun statements ->
-                match runtime.Host.DurabilityFailure with
-                | Some e when not (List.forall SessionHelpers.isClosingStatement statements) -> err e
-                | _ -> executeStatements true baseLimits statements runtime
+            SessionHelpers.prepareNamedParameters named
+            >>= fun named ->
+                SessionHelpers.parseStatementsForNamed named sql runtime
+                >>= fun statements ->
+                    match runtime.Host.DurabilityFailure with
+                    | Some e when not (List.forall SessionHelpers.isClosingStatement statements) -> err e
+                    | _ -> executeStatements true baseLimits statements runtime
 
     /// トランザクションを始める（読み取り専用かどうかと分離レベルを指定する）。
     let beginTransaction (readOnly: bool) (isolation: IsolationLevel) (runtime: SessionRuntime) =

@@ -149,6 +149,18 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     member _.TryOpenReader(sql: string, parameters: SqlValue array, cancel: System.Threading.CancellationToken) =
         SessionExecRead.tryOpenReader (SessionHelpers.limitsWithCancel cancel runtime) sql parameters runtime
 
+    /// 名前付きパラメータ付きで単一SELECTをストリーミング用に開く。
+    /// SQL中の `:name` の扱いは `Execute(sql, parameters)` と同じ。
+    /// 値はSQL文字列へ連結せず `Expr.Value` として埋め込むため、
+    /// 値の内容でSQLの構文が変わることはない。
+    member _.TryOpenReader(sql: string, parameters: Map<string, SqlValue>) =
+        SessionExecRead.tryOpenReaderNamed runtime.Limits sql parameters runtime
+
+    /// 名前付きパラメータとキャンセルトークンを指定して単一SELECTをストリーミング用に開く。
+    /// トークンは `SessionOptions.Cancel` より優先される。
+    member _.TryOpenReader(sql: string, parameters: Map<string, SqlValue>, cancel: System.Threading.CancellationToken) =
+        SessionExecRead.tryOpenReaderNamed (SessionHelpers.limitsWithCancel cancel runtime) sql parameters runtime
+
     /// 単一文または複数文を実行する。
     /// <remarks>
     /// 文は順に実行され、成功するたびに接続ローカルの状態とcommitted stateが更新される。
@@ -196,6 +208,12 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// </remarks>
     member _.Execute(sql: string, parameters: Map<string, SqlValue>) =
         SessionExec.executeNamed runtime.Limits sql parameters runtime |> Result.map fst
+
+    /// 名前付きパラメータとキャンセルトークンを指定して単一文または複数文を実行する。
+    /// トークンは `SessionOptions.Cancel` より優先され、この呼び出しだけに効く。
+    member _.Execute(sql: string, parameters: Map<string, SqlValue>, cancel: System.Threading.CancellationToken) =
+        SessionExec.executeNamed (SessionHelpers.limitsWithCancel cancel runtime) sql parameters runtime
+        |> Result.map fst
 
     /// トランザクションを始める。
     member _.Begin() =

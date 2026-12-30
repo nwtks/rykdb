@@ -58,6 +58,14 @@ type Session =
         sql: string * parameters: SqlValue array * cancel: System.Threading.CancellationToken ->
             Result<RowReader option, DbError>
 
+    /// 名前付きパラメータ付きで単一SELECTをストリーミング用に開く。
+    member TryOpenReader: sql: string * parameters: Map<string, SqlValue> -> Result<RowReader option, DbError>
+
+    /// 名前付きパラメータとキャンセルトークンを指定して単一SELECTをストリーミング用に開く。
+    member TryOpenReader:
+        sql: string * parameters: Map<string, SqlValue> * cancel: System.Threading.CancellationToken ->
+            Result<RowReader option, DbError>
+
     /// 単一文または複数文を実行する。
     member Execute: sql: string -> Result<StatementResult, DbError>
     /// キャンセルトークンを指定して単一文または複数文を実行する。
@@ -72,6 +80,12 @@ type Session =
 
     /// 名前付きパラメータ付きで単一文または複数文を実行する。
     member Execute: sql: string * parameters: Map<string, SqlValue> -> Result<StatementResult, DbError>
+
+    /// 名前付きパラメータとキャンセルトークンを指定して単一文または複数文を実行する。
+    member Execute:
+        sql: string * parameters: Map<string, SqlValue> * cancel: System.Threading.CancellationToken ->
+            Result<StatementResult, DbError>
+
     /// トランザクションを始める。
     member Begin: unit -> Result<unit, DbError>
     /// トランザクションを始める（読み取り専用を指定）。

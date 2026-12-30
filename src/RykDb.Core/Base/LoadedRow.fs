@@ -15,12 +15,7 @@ type Row = SqlValue array
 module internal Row =
     /// 行を結果として返すときに内部の配列と切り離す（Blobも複製する）。
     /// 結果の境界（`StatementResult` / `RowReader`）は必ずここを通る。
-    let inline copyRow (row: Row) =
-        Array.map
-            (function
-            | SqlValue.Blob b -> SqlValue.Blob(Array.copy b)
-            | other -> other)
-            row
+    let inline copyRow (row: Row) = Array.map SqlValue.copyValue row
 
     /// 行の不要列を `Unloaded` に置き換える（復号済みの行にマスクを適用する）。
     let inline maskRow (mask: Mask) (row: Row) =

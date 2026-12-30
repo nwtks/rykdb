@@ -305,7 +305,7 @@ session.Execute(sql, parameters)
 ### 名前付きパラメータ
 
 `:name`は名前付きパラメータ。
-`Session.Execute(sql, Map<string, SqlValue>)`で値を渡す。
+`Session.Execute(sql, Map<string, SqlValue>)`と`Session.TryOpenReader(sql, Map<string, SqlValue>)`で値を渡す。
 
 ```fsharp
 session.Execute("SELECT id FROM people WHERE age >= :min", Map [ "min", SqlValue.Int 20L ])

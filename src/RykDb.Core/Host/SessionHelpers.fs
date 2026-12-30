@@ -159,6 +159,27 @@ module internal SessionHelpers =
             let key = ParameterizedParseKey(sql, parameters) :> obj
             parseCached runtime key (fun () -> Parser.parseStatementsWith parameters sql)
 
+    [<TailCall>]
+    let rec private validateNamedParameter =
+        function
+        | [] -> OkUnit
+        | (_, SqlValue.Unloaded) :: _ -> DbError.typeError "パラメータにSqlValue.Unloadedは指定できません" |> err
+        | (_, SqlValue.Text s) :: _ when isNull s -> DbError.typeError "パラメータのTEXTにnullは指定できません" |> err
+        | (_, SqlValue.Blob b) :: _ when isNull b -> DbError.typeError "パラメータのBLOBにnull配列は指定できません" |> err
+        | _ :: rest -> validateNamedParameter rest
+
+    /// 名前付きパラメータを検査し、Blobの配列を呼び出し側と切り離す。
+    let prepareNamedParameters (named: Map<string, SqlValue>) =
+        if obj.ReferenceEquals(named, null) then
+            DbError.typeError "parametersにnullは指定できません" |> err
+        else
+            validateNamedParameter (Map.toList named)
+            |> Result.map (fun () ->
+                if Map.isEmpty named then
+                    named
+                else
+                    Map.map (fun _ value -> SqlValue.copyValue value) named)
+
     /// 名前付きパラメータSQLを解析する（同じSQL・同じ値なら解析結果を再利用する）。
     let parseStatementsForNamed (named: Map<string, SqlValue>) (sql: string) (runtime: SessionRuntime) =
         let key = NamedParseKey(sql, named) :> obj

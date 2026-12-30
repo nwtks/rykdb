@@ -257,7 +257,7 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 memtableやtransactionなど保持する側は、渡されたキーと行の複製を所有し、呼び出し側の変更で内容と順序が変わらない。
 
-担保: `Entry.takeOwnership`、`Memtable.insert`、`Transaction.setSlot`、`Session.Execute` / `TryOpenReader`、`Row.copyRow`。キー配列・行配列・BLOBを挿入後に変更しても結果が変わらないことを検査する回帰テスト。
+担保: `Entry.takeOwnership`、`Memtable.insert`、`Transaction.setSlot`、`Session.Execute` / `TryOpenReader`（位置・名前付きパラメータ）、`Row.copyRow`。キー配列・行配列・BLOBを挿入後に変更しても結果が変わらないことを検査する回帰テスト。
 
 ### INV-20: Writerのチャンク順
 

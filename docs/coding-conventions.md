@@ -244,7 +244,7 @@ Linux、Windows、macOSのCIが成功することをクロスプラットフォ�
 - `Memtable.insert`は`Entry.takeOwnership`でキーと行を複製する。
 - `Transaction.put` / `remove`は`setSlot`でキーと行を複製する。
 - `Session.Execute(sql, parameters)` / `TryOpenReader(sql, parameters)`は、
-  パラメータ配列とBlobを複製してASTに埋め込む。
+  パラメータ配列とBlobを複製してASTに埋め込む（名前付きパラメータのMapも同様）。
 
 保持してはいけない参照ビューは所有権を持たない。
 `SstEntry`はSSTable読取り中の参照ビューとして扱う。

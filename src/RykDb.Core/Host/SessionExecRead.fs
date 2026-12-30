@@ -86,6 +86,26 @@ module internal SessionExecRead =
                         | [ Statement.Select stmt ] -> openReaderOnSnapshot runtime baseLimits stmt
                         | _ -> ret None
 
+    /// 名前付きパラメータ付きで単一SELECTを開く。
+    let tryOpenReaderNamed
+        (baseLimits: ResultLimits)
+        (sql: string)
+        (named: Map<string, SqlValue>)
+        (runtime: SessionRuntime)
+        =
+        if SessionHelpers.isClosed runtime then
+            SessionHelpers.closedError () |> err
+        else
+            match runtime.Host.DurabilityFailure with
+            | Some e -> err e
+            | None ->
+                SessionHelpers.prepareNamedParameters named
+                >>= fun named ->
+                    SessionHelpers.parseStatementsForNamed named sql runtime
+                    >>= function
+                        | [ Statement.Select stmt ] -> openReaderOnSnapshot runtime baseLimits stmt
+                        | _ -> ret None
+
     /// 読み取り経路の文を順に実行する。
     /// バッチの登録を渡して、文ごとの登録を作らない。
     [<TailCall>]

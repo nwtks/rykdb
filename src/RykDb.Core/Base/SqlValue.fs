@@ -276,3 +276,9 @@ module internal SqlValue =
             match v with
             | SqlValue.Text s -> castText target v s
             | _ -> coerce target v
+
+    /// 値を呼び出し側と切り離す（Blobの配列を複製する）。
+    let inline copyValue (value: SqlValue) =
+        match value with
+        | SqlValue.Blob b -> SqlValue.Blob(Array.copy b)
+        | other -> other

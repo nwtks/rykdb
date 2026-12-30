@@ -151,7 +151,7 @@ let named = ok (session.Execute("SELECT id, v FROM t WHERE v > :min", Map [ "min
 printfn "%A" named.Rows           // [|[|Int 2L; Int 20L|]|]
 
 // 単一SELECTを1行ずつ読む場合はTryOpenReaderを使う（結果上限の対象外）。
-// TryOpenReader(sql, parameters)も同じように?を使える。
+// TryOpenReader(sql, parameters)も同じように?を、名前付きパラメータのMapなら:nameを使える。
 // 複数文・非SELECT・transaction中はNoneが返る。
 match ok (session.TryOpenReader "SELECT id, v FROM t ORDER BY id") with
 | Some reader ->

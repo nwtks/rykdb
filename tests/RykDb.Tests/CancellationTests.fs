@@ -112,6 +112,20 @@ let ``キャンセル: UPDATEの候補走査を中断しても行は書き換わ
         Assert.Equal<int64>(0L, countOf db "SELECT COUNT(*) FROM t WHERE v = -1")
 
 [<Fact>]
+let ``キャンセル: 名前付きパラメータのSELECTもキャンセルできる`` () =
+    withSession "cancel-named-param"
+    <| fun db0 ->
+        let db = seed db0 5000
+        use cts = new CancellationTokenSource()
+        cts.Cancel()
+
+        match
+            db.Execute("SELECT COUNT(*) FROM t WHERE v > :min", Map.ofList [ ("min", SqlValue.Int 0L) ], cts.Token)
+        with
+        | Ok _ -> Assert.Fail "キャンセルされずに完了しました"
+        | Error e -> Assert.Equal(ErrorKind.Cancelled, e.Kind)
+
+[<Fact>]
 let ``キャンセル: SessionOptionsのトークンはSELECTにも効く`` () =
     withDir "cancel-options"
     <| fun dir ->
