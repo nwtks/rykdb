@@ -51,7 +51,7 @@ module internal OpsAggregateSpill =
     /// 退避ライターを閉じる（失敗時は破棄）。
     let private aggCloseWriter (writer: PartitionWriter) =
         match writer.Close() with
-        | Ok() -> ret ()
+        | Ok() -> OkUnit
         | Error e -> aggAbandon writer e
 
     /// 既存バケットをパーティションの初期状態へ変換する。

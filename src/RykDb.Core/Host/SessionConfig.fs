@@ -68,19 +68,19 @@ module SessionConfig =
     let private parseInt (key: string) (text: string) =
         match System.Int32.TryParse text with
         | true, v -> ret v
-        | _ -> err (badValue key text)
+        | _ -> badValue key text |> err
 
     /// 64bit整数設定値をパースする。
     let private parseInt64 (key: string) (text: string) =
         match System.Int64.TryParse text with
         | true, v -> ret v
-        | _ -> err (badValue key text)
+        | _ -> badValue key text |> err
 
     /// 真偽設定値をパースする。
     let private parseBool (key: string) (text: string) =
         match System.Boolean.TryParse text with
         | true, v -> ret v
-        | _ -> err (badValue key text)
+        | _ -> badValue key text |> err
 
     /// レベルごとのバイト上限配列をパースする。
     let private parseLevelBytes (key: string) (text: string) =
@@ -93,7 +93,7 @@ module SessionConfig =
                 >>= fun values ->
                     match System.Int64.TryParse(p.Trim()) with
                     | true, v -> ret (v :: values)
-                    | _ -> err (badValue key text))
+                    | _ -> badValue key text |> err)
             (ret [])
         |> Result.map List.rev
         |> Result.map List.toArray
@@ -104,7 +104,7 @@ module SessionConfig =
         | "full" -> ret DurabilityMode.Full
         | "normal" -> ret DurabilityMode.Normal
         | "off" -> ret DurabilityMode.Off
-        | _ -> err (badValue key text)
+        | _ -> badValue key text |> err
 
     /// ブロック圧縮方式をパースする。
     let private parseCompression (key: string) (text: string) =
@@ -112,7 +112,7 @@ module SessionConfig =
         | "none" -> ret BlockCompression.None
         | "deflate" -> ret BlockCompression.Deflate
         | "brotli" -> ret BlockCompression.Brotli
-        | _ -> err (badValue key text)
+        | _ -> badValue key text |> err
 
     /// 1項目を適用する。
     let private applySetting (options: SessionOptions) (key: string) (text: string) =
@@ -268,7 +268,7 @@ module SessionConfig =
                 >>= fun options ->
                     match value with
                     | Some text -> applySetting options key text
-                    | None -> err (badValue key "<unsupported>"))
+                    | None -> badValue key "<unsupported>" |> err)
             (ret baseOptions)
 
     /// 設定ファイルを読んで、各項目を順に適用する。

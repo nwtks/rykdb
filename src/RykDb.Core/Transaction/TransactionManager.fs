@@ -171,7 +171,7 @@ module internal TransactionManager =
         if uint64 manager.NextTxnId = System.UInt64.MaxValue then
             txnIdExhaustedError ()
         else
-            ret ()
+            OkUnit
 
     /// TxnIdの飽和を検査してtransactionを始める。
     /// <remarks>
@@ -289,7 +289,7 @@ module internal TransactionManager =
         elif seqNoOverflow manager txn then
             seqNoOverflowError ()
         else
-            ret ()
+            OkUnit
 
     /// このcommitに割り当てるSeqNo。
     /// <remarks>

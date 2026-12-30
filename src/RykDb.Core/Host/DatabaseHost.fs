@@ -126,7 +126,7 @@ type internal DatabaseHost
         (local: TxnState)
         (limits: ResultLimits)
         (stmt: Statement)
-        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, EnginePlanCache.CachedSelectPlan> option)
+        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, CachedSelectPlan> option)
         =
         HostSnapshot.executeLocalWithPlanCache local limits stmt cache runtime
 
@@ -224,8 +224,8 @@ module internal DatabaseHost =
         }
 
     /// DROP後始末を試み、失敗したら元のストアとmanagerを使う。
-    let private recoverStore (store: RowStore) (catalog: Catalog) (seeded: TransactionManager) =
-        match DropCleanupRecovery.recover store seeded catalog with
+    let private recoverStore (seeded: TransactionManager) (store: RowStore) (catalog: Catalog) =
+        match DropCleanupRecovery.recover seeded store catalog with
         | Ok ready -> ready
         | Error _ -> store, seeded
 
@@ -267,12 +267,9 @@ module internal DatabaseHost =
         (observability: Observability option)
         =
         match CatalogStore.load store with
-        | Error e ->
-            RowStoreOpen.close store |> ignore
-            err e
         | Ok catalog ->
             let seeded = seedManagerAt store (TransactionManager.create ())
-            let store, mgr = recoverStore store catalog seeded
+            let store, mgr = recoverStore seeded store catalog
             let manager = seedManagerAt store mgr
             RowStoreOpen.startBackground store
 
@@ -286,6 +283,9 @@ module internal DatabaseHost =
                 commitBatchDelayMicros
                 observability
             |> ret
+        | Error e ->
+            RowStoreOpen.close store |> ignore
+            err e
 
     /// background compactionを有効にして開く（永続化設定とエンジン設定を指定）。
     /// 同じrootはプロセス内で1つしか開けない。

@@ -270,7 +270,7 @@ module internal ParserDml =
         if isIdentName "USING" st then
             fail "DELETE ... USINGは未対応です" st
         else
-            ret ()
+            OkUnit
 
     /// DELETE文を読む。
     let parseDelete (st: PState) =

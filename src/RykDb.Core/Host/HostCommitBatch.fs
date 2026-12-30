@@ -156,7 +156,6 @@ module internal HostCommitBatch =
         current.Store.Runtime.WithShared(fun () ->
             let plan = planCommitRequests runtime initialPlan batch
 
-            // CommittedRequests は先頭に積むので、先頭が最後に計画した要求（最大 CommitSeq）。
             match plan.CommittedRequests with
             | [] -> CommitBatchWritten(plan, current.Store, None)
             | last :: _ ->
@@ -337,13 +336,6 @@ module internal HostCommitBatch =
         lock runtime.CommitGate (fun () ->
             lock runtime.ManagerGate (fun () ->
                 match HostRuntime.snapshot runtime with
-                | HostLifecycle.Closed _ ->
-                    let e = HostRuntime.closedError ()
-
-                    for request in batch do
-                        completeCommitRequest request (err e)
-
-                    noObservations
                 | HostLifecycle.Running current ->
                     let current = HostRuntime.reclaimAbandoned current runtime
                     let store, lease = RowStoreScan.acquireSnapshot current.Store
@@ -357,7 +349,14 @@ module internal HostCommitBatch =
                             finishCommitBatchCapacityFailed runtime current plan e
                         | CommitBatchFailed(plan, e) -> finishCommitBatchFailed runtime current plan e
                     finally
-                        lease.Dispose()))
+                        lease.Dispose()
+                | HostLifecycle.Closed _ ->
+                    let e = HostRuntime.closedError ()
+
+                    for request in batch do
+                        completeCommitRequest request (err e)
+
+                    noObservations))
 
     /// commitバッチ処理の例外をInternalErrorへ変換して要求へ返す。
     let safeProcessCommitBatch (runtime: HostRuntime) (batch: CommitRequest list) =

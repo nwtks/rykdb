@@ -5,6 +5,14 @@
 
 namespace RykDb.Core
 
+/// DMLの共通部分: 文脈を作り、変更をpending transactionに畳んで影響行数を返す。
+/// RETURNINGの対象行をどう選ぶか。
+[<RequireQualifiedAccess>]
+type internal ReturningMode =
+    | ReturnInserted
+    | ReturnUpdated
+    | ReturnDeleted
+
 module internal EngineDml =
     /// VALUESの式を解決する。
     let private resolveInsertValues (rows: Expr list list) (ctx: ExecContext) =
@@ -31,19 +39,6 @@ module internal EngineDml =
                             Action = ConflictAction.DoUpdate resolved
                         })
 
-    /// INSERT ... SELECTの入力を開いて挿入する。
-    let private insertSelectRows
-        (schema: TableSchema)
-        (columns: string list option)
-        (conflict: ConflictClause option)
-        (sel: SelectStatement)
-        (ctx: ExecContext)
-        =
-        result {
-            let! sourceColumns, op = Plan.runSelect sel ctx
-            return! InsertConflict.insertSelectWithConflict schema columns conflict sourceColumns.Length op ctx
-        }
-
     /// INSERTを実行する。
     let runInsert (stmt: InsertStatement) (ctx: ExecContext) =
         result {
@@ -57,7 +52,19 @@ module internal EngineDml =
                         let! resolved = resolveInsertValues rows ctx
                         return! InsertConflict.insertWithConflict schema stmt.Columns conflict resolved ctx
                     }
-                | InsertSource.Select sel -> insertSelectRows schema stmt.Columns conflict sel ctx
+                | InsertSource.Select sel ->
+                    result {
+                        let! sourceColumns, op = Plan.runSelect sel ctx
+
+                        return!
+                            InsertConflict.insertSelectWithConflict
+                                schema
+                                stmt.Columns
+                                conflict
+                                sourceColumns.Length
+                                op
+                                ctx
+                    }
         }
 
     /// UPDATEを実行する。
@@ -88,13 +95,6 @@ module internal EngineDml =
 
             return! DmlDelete.deleteWith schema whereE evalWhere qualifiedWhere ctx scan
         }
-
-    /// DMLの共通部分: 文脈を作り、変更をpending transactionに畳んで影響行数を返す。
-    /// RETURNINGの対象行をどう選ぶか。
-    type ReturningMode =
-        | ReturnInserted
-        | ReturnUpdated
-        | ReturnDeleted
 
     /// RETURNINGの式を、変更後の行を走査して評価する。
     /// INSERTは before に無い主キー、UPDATEは before にある主キー、
@@ -141,8 +141,7 @@ module internal EngineDml =
 
             let rows =
                 match mode with
-                | ReturnDeleted -> beforeRows
-                | ReturnInserted ->
+                | ReturningMode.ReturnInserted ->
                     rows
                     |> Array.filter (fun row ->
                         match KeyBuilder.ofValues (TableSchema.primaryKeyOf schema row) with
@@ -151,12 +150,13 @@ module internal EngineDml =
                             | None -> true
                             | Some beforeRow -> not (Array.forall2 (=) beforeRow row)
                         | Error _ -> false)
-                | ReturnUpdated ->
+                | ReturningMode.ReturnUpdated ->
                     rows
                     |> Array.filter (fun row ->
                         match KeyBuilder.ofValues (TableSchema.primaryKeyOf schema row) with
                         | Ok k -> Set.contains k beforeKeys
                         | Error _ -> false)
+                | ReturningMode.ReturnDeleted -> beforeRows
 
             let evaluated =
                 rows
@@ -172,7 +172,7 @@ module internal EngineDml =
         }
 
     /// RETURNING用に、文の実行前の行を走査する。
-    let returningBeforeRows (ctx: ExecContext) (schema: TableSchema) (where: Expr option) =
+    let returningBeforeRows (ctx: ExecContext) (where: Expr option) (schema: TableSchema) =
         result {
             let target = Schema.ofTable schema.Name None schema
             let! whereE, evalWhere, _, scan = DmlCandidateScan.prepare schema target where ctx
@@ -193,31 +193,21 @@ module internal EngineDml =
 
     /// DMLの実行文脈を用意し、RETURNINGと統計差分を処理して(状態, 結果)を返す。
     let runDml
-        (limits: ResultLimits)
-        (table: string)
-        (txn: Transaction)
-        (state: ExecState)
-        (rowDeltaOf: int -> int)
         (returning: Expr list option)
         (returningMode: ReturningMode)
         (returningRows: ExecContext -> Result<Row array, DbError>)
         (run: ExecContext -> Result<(Transaction * int), DbError>)
+        (rowDeltaOf: int -> int)
+        (limits: ResultLimits)
+        (table: string)
+        (txn: Transaction)
+        (state: ExecState)
         =
-        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
+        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
         >>= fun ctx ->
             try
                 result {
                     match returning with
-                    | None ->
-                        let! outcome = run ctx
-                        let txn2, n = outcome
-
-                        let next =
-                            { state with
-                                Txn = { state.Txn with Pending = Some txn2 }
-                            }
-
-                        return ExecState.addStatsDelta table n (rowDeltaOf n) next, StatementResult.affected n
                     | Some items ->
                         let! beforeRows = returningRows ctx
                         let! outcome = run ctx
@@ -231,6 +221,16 @@ module internal EngineDml =
                         let! schema = ExecContext.schemaOf table ctx
                         let! result = returningResult ctx schema items returningMode beforeRows txn2
                         return ExecState.addStatsDelta table n (rowDeltaOf n) next, result
+                    | None ->
+                        let! outcome = run ctx
+                        let txn2, n = outcome
+
+                        let next =
+                            { state with
+                                Txn = { state.Txn with Pending = Some txn2 }
+                            }
+
+                        return ExecState.addStatsDelta table n (rowDeltaOf n) next, StatementResult.affected n
                 }
             finally
                 ctx.Scope.DisposeAll()

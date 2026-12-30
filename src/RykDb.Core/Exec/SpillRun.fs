@@ -129,7 +129,7 @@ module internal SpillRun =
     let closeSinkResult (sink: Sink) =
         let flushError = protect (fun () -> sink.Stream.Flush())
         let disposeError = protect (fun () -> (sink :> System.IDisposable).Dispose())
-        flushError >>= fun () -> disposeError >>= fun () -> ret ()
+        flushError >>= fun () -> disposeError >>= fun () -> OkUnit
 
     /// 1行をrunへ書き出す。
     /// フレームをプール済みバッファへ直接符号化し、行ごとの配列・Writer連鎖を作らない。
@@ -149,7 +149,7 @@ module internal SpillRun =
     [<TailCall>]
     let rec private writeAllRows (rows: Row array) (i: int) (sink: Sink) =
         if i >= rows.Length then
-            ret ()
+            OkUnit
         else
             match writeRow rows.[i] sink with
             | Ok() -> writeAllRows rows (i + 1) sink
@@ -224,7 +224,7 @@ module internal SpillRun =
     [<TailCall>]
     let rec private fillRunBuffer (s: System.IO.Stream) (buffer: byte array) (n: int) (pos: int) =
         if pos >= n then
-            ret ()
+            OkUnit
         else
             let got = s.Read(buffer, pos, n - pos)
 

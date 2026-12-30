@@ -305,4 +305,4 @@ module internal JoinKeyCodec =
     let checkResidual (leftSchema: Schema) (rightSchema: Schema) =
         function
         | Some p -> checkExprs leftSchema rightSchema [ p ]
-        | None -> ret ()
+        | None -> OkUnit

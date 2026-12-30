@@ -9,8 +9,8 @@ module internal InsertValues =
     /// 列リストの重複を検査する。
     let private checkDuplicateInsertColumns (names: string list) =
         match SqlName.duplicate names with
-        | Some name -> DbError.name (sprintf "INSERTの列%sが重複しています" name) |> err
-        | None -> ret ()
+        | Some name -> sprintf "INSERTの列%sが重複しています" name |> DbError.name |> err
+        | None -> OkUnit
 
     /// 列リストを列位置へ解決する。
     let private resolveInsertPositions (schema: TableSchema) (names: string list) =
@@ -175,4 +175,4 @@ module internal InsertValues =
         if sourceWidth <> List.length idxs then
             insertWidthMismatchOf (List.length idxs) sourceWidth |> err
         else
-            ret ()
+            OkUnit

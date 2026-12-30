@@ -9,13 +9,13 @@ module internal SessionExecExclusive =
     /// autocommit DMLを競合時は指数バックオフで再試行する。
     [<TailCall>]
     let rec private attemptAutoCommitDml
+        (attempts: int)
         (runtime: SessionRuntime)
         (setState: TxnState -> unit)
         (stmt: Statement)
         (limits: ResultLimits)
-        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, EnginePlanCache.CachedSelectPlan> option)
+        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, CachedSelectPlan> option)
         (current: TxnState)
-        (attempts: int)
         =
         match runtime.Host.BeginImplicit current with
         | Ok local ->
@@ -33,7 +33,7 @@ module internal SessionExecExclusive =
 
                         if e.Kind = ErrorKind.ConflictError && attempts < runtime.Options.MaxAutoRetries then
                             SessionHelpers.backoffForRetry attempts
-                            attemptAutoCommitDml runtime setState stmt limits cache next (attempts + 1)
+                            attemptAutoCommitDml (attempts + 1) runtime setState stmt limits cache next
                         else
                             err e
                 | Error e ->
@@ -44,7 +44,7 @@ module internal SessionExecExclusive =
                 err e
         | Error e when e.Kind = ErrorKind.ConflictError && attempts < runtime.Options.MaxAutoRetries ->
             SessionHelpers.backoffForRetry attempts
-            attemptAutoCommitDml runtime setState stmt limits cache current (attempts + 1)
+            attemptAutoCommitDml (attempts + 1) runtime setState stmt limits cache current
         | Error e -> err e
 
     /// autocommit DMLを暗黙transactionで実行し、競合時は文全体を再試行する。
@@ -60,7 +60,7 @@ module internal SessionExecExclusive =
         =
         let limits = SessionHelpers.limitsOfBudget baseLimits budget
         let cache = if usePlanCache then Some runtime.SelectPlanCache else None
-        attemptAutoCommitDml runtime setState stmt limits cache state 0
+        attemptAutoCommitDml 0 runtime setState stmt limits cache state
 
     /// 1文をホストへ振り分けて実行する。
     let private executeExclusiveStatement
@@ -136,7 +136,7 @@ module internal SessionExecExclusive =
                 | Statement.Rollback -> true
                 | _ -> false
 
-            if not isClosing && SessionHelpers.snapshotAgeExceeded runtime state then
+            if not isClosing && SessionHelpers.snapshotAgeExceeded state runtime then
                 sprintf
                     "transactionのsnapshotが古すぎます（上限 %d commit）。ROLLBACKして新しいtransactionでやり直してください"
                     runtime.Options.MaxSnapshotAge
@@ -172,13 +172,13 @@ module internal SessionExecExclusive =
     /// 走査中に同じ接続で始まったBEGINやCOMMIT、Closeを上書きしてしまう
     /// （自動ANALYZEは `Session.WriteGate` の外で走る）。
     /// </remarks>
-    let autoAnalyzeIfNeeded (runtime: SessionRuntime) (baseLimits: ResultLimits) =
+    let autoAnalyzeIfNeeded (baseLimits: ResultLimits) (runtime: SessionRuntime) =
         if System.Threading.Interlocked.CompareExchange(&runtime.AutoAnalyzeRunning, 1, 0) = 0 then
             try
                 protect (fun () ->
                     match SessionHelpers.currentLocal runtime with
                     | Ok state when not (TxnState.inTransaction state) ->
-                        match SessionHelpers.staleTableOfAutoAnalyze runtime runtime.Host.Committed.Catalog with
+                        match SessionHelpers.staleTableOfAutoAnalyze runtime.Host.Committed.Catalog runtime with
                         | Some table ->
                             runtime.Host.Analyze
                                 state
@@ -197,10 +197,10 @@ module internal SessionExecExclusive =
     /// transaction中のSELECT / DMLはホストのWriteGateを取らない。
     /// WALのfsync待ちはホストがWriteGateの外で行う。
     let runExclusive
-        (runtime: SessionRuntime)
-        (baseLimits: ResultLimits)
         (usePlanCache: bool)
+        (baseLimits: ResultLimits)
         (statements: Statement list)
+        (runtime: SessionRuntime)
         =
         let executed =
             lock runtime.WriteGate (fun () ->
@@ -235,6 +235,6 @@ module internal SessionExecExclusive =
         executed
         >>= fun result ->
             if mayChangeStats then
-                autoAnalyzeIfNeeded runtime baseLimits
+                autoAnalyzeIfNeeded baseLimits runtime
 
             ret result

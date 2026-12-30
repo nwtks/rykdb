@@ -40,9 +40,9 @@ module internal DropCleanup =
     /// 後始末対象を書く（カタログ削除より前）。
     let private write (root: string) (spaces: string list) =
         if System.String.IsNullOrEmpty root then
-            ret ()
+            OkUnit
         elif List.isEmpty spaces then
-            ret ()
+            OkUnit
         else
             protect (fun () ->
                 let p = path root
@@ -75,7 +75,7 @@ module internal DropCleanup =
     /// 後始末が完了したらジャーナルを消す。
     let private clear (root: string) =
         if System.String.IsNullOrEmpty root then
-            ret ()
+            OkUnit
         else
             protect (fun () ->
                 let p = path root
@@ -91,7 +91,7 @@ module internal DropCleanup =
     /// 空になったらジャーナル自体を消す。
     let remove (root: string) (spaces: string list) =
         if System.String.IsNullOrEmpty root || List.isEmpty spaces then
-            ret ()
+            OkUnit
         else
             pending root
             >>= fun existing ->
@@ -130,7 +130,7 @@ module internal DropCleanupRecovery =
     /// 完了したkeyspaceは、その場でジャーナルから外す。
     /// ジャーナル自体を読めないときだけErrorを返す（呼び出し側は無視してよい）。
     /// </remarks>
-    let recover (store: RowStore) (mgr: TransactionManager) (catalog: Catalog) =
+    let recover (mgr: TransactionManager) (store: RowStore) (catalog: Catalog) =
         DropCleanup.pending store.Root
         >>= fun spaces ->
             let targets = spaces |> List.filter (shouldClean catalog)

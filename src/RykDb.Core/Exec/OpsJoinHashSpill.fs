@@ -20,13 +20,13 @@ module internal OpsJoinHashSpill =
         |> Array.mapi (fun i rows ->
             rows
             |> List.rev
-            |> List.fold (fun acc r -> acc >>= fun () -> writer.Write(i, r)) (ret ()))
-        |> Array.fold (fun acc step -> acc >>= fun () -> step) (ret ())
+            |> List.fold (fun acc r -> acc >>= fun () -> writer.Write(i, r)) (OkUnit))
+        |> Array.fold (fun acc step -> acc >>= fun () -> step) (OkUnit)
 
     /// PartitionWriterを閉じ、失敗時はabandonする。
     let private closePartitionsOf (writer: PartitionWriter) =
         match writer.Close() with
-        | Ok() -> ret ()
+        | Ok() -> OkUnit
         | Error e ->
             writer.Abandon()
             err e
@@ -167,7 +167,7 @@ module internal OpsJoinHashSpill =
             let buckets = Array.init SpillPartition.Partitions (fun _ -> [])
             splitMemory salt plan buckets (rows |> Array.toList)
         | RowSpool.Disk([ path ], _, _) -> repartitionDiskOf run salt side plan path
-        | RowSpool.Disk _ -> err (DbError.internalError "hash join: パーティションが複数のrunです")
+        | RowSpool.Disk _ -> DbError.internalError "hash join: パーティションが複数のrunです" |> err
 
     /// 左右のパーティションをsaltを変えて再分割する。
     let hashSplitBoth (run: HashJoinRun) (salt: uint64) (depth: int) lspool rspool =

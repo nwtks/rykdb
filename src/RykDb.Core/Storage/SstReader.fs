@@ -84,7 +84,7 @@ module internal SstReader =
     [<TailCall>]
     let rec private validateIndex (footerStart: int64) (prev: SstIndexEntry option) =
         function
-        | [] -> ret ()
+        | [] -> OkUnit
         | entry :: rest ->
             let endPos = int64 entry.Offset + int64 entry.Length
 

@@ -182,7 +182,7 @@ module internal SessionOptions =
         then
             DbError.typeError "DurabilityProfile.PowerLossにはディレクトリ同期対応のバックエンドが必要です" |> err
         else
-            ret ()
+            OkUnit
 
     /// SessionOptionsからStorageEngineの起動設定を作る。
     let engineOptionsOf (options: SessionOptions) =

@@ -193,8 +193,8 @@ module internal PlanBuilderOrder =
             ordinalErrorOf n
         else
             match List.tryItem (int n - 1) outputExprs with
-            | None -> err (DbError.internalError "ORDER BYの列番号が解決できません")
             | Some item -> ret item
+            | None -> DbError.internalError "ORDER BYの列番号が解決できません" |> err
 
     /// ORDER BYの序数（`ORDER BY 2`）を出力式へ解決する。
     let private ordinalExpr (outputExprs: Expr list) (itemCount: int) =

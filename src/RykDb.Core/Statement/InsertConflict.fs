@@ -151,7 +151,7 @@ module internal InsertConflict =
 
                 let! () =
                     match conflict.Action with
-                    | ConflictAction.DoNothing -> ret ()
+                    | ConflictAction.DoNothing -> OkUnit
                     | ConflictAction.DoUpdate assignments ->
                         InsertConflictResolve.conflictAssignmentTargets schema assignments
                         |> Result.map ignore
@@ -263,7 +263,7 @@ module internal InsertConflict =
 
                 let! () =
                     match conflict.Action with
-                    | ConflictAction.DoNothing -> ret ()
+                    | ConflictAction.DoNothing -> OkUnit
                     | ConflictAction.DoUpdate assignments ->
                         InsertConflictResolve.conflictAssignmentTargets schema assignments
                         |> Result.map ignore

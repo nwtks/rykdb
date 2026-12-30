@@ -192,7 +192,7 @@ type internal VersionCoordinator
         then
             CoordinatorWorkers.waitSlowdown stateCell stateKey scheduleOptions.L0SlowdownThreshold
         else
-            ret ()
+            OkUnit
 
     /// 書き込み操作の前に、writeGateの外でL0・凍結memtableのslowdownを待つ。
     /// stopしきい値の拒否は `CheckWritePressureNonBlocking` に残す
@@ -201,7 +201,7 @@ type internal VersionCoordinator
         let l0 = stateCell.[stateKey].Version.Files.[0].Length
 
         if scheduleOptions.L0StopThreshold > 0 && l0 >= scheduleOptions.L0StopThreshold then
-            ret ()
+            OkUnit
         elif
             CoordinatorWorkers.frozenOverLimit
                 scheduleOptions.MaxFrozenCount
@@ -220,7 +220,7 @@ type internal VersionCoordinator
         then
             CoordinatorWorkers.waitSlowdown stateCell stateKey scheduleOptions.L0SlowdownThreshold
         else
-            ret ()
+            OkUnit
 
     /// L0・凍結memtableのstopしきい値だけを検査する（待たない。commitのgateの内側で呼ぶ）。
     member _.CheckWritePressureNonBlocking() =
@@ -238,7 +238,7 @@ type internal VersionCoordinator
             let count, bytes = CoordinatorWorkers.frozenPressure stateKey stateCell
             sprintf "凍結memtableが上限に達しました（%d件, %dバイト）" count bytes |> DbError.capacity |> err
         else
-            ret ()
+            OkUnit
 
     /// 現在Versionのスナップショットと、そのVersionをpinしたleaseを返す。
     /// 同じVersionへの複数leaseはファイル数に比例しない（初回だけ全ファイルをpinする）。

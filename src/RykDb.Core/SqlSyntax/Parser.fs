@@ -70,7 +70,7 @@ module internal Parser =
             }
             |> err
         else
-            ret ()
+            OkUnit
 
     /// トークン列を1文以上へ分解し、`?` を `parameters` の順に値へ置き換える。
     /// トークン列を文へ分解し、区切りを検査する。
@@ -121,7 +121,7 @@ module internal Parser =
     /// 式の後に余分なトークンが無いことを検査する。
     let private checkExpressionEnd (st: PState) =
         if st.Pos >= st.Tokens.Length - 1 then
-            ret ()
+            OkUnit
         else
             fail "式の後に余分なトークンがあります" st
 

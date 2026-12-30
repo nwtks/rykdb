@@ -9,7 +9,7 @@ module internal DmlDelete =
     /// DELETEのWHEREの比較型を検査する（修飾済みなら不要）。
     let private checkDeleteTypes (targetSchema: Schema) (where: Expr option) (qualifiedWhere: Expr option) =
         match qualifiedWhere with
-        | Some _ -> ret ()
+        | Some _ -> OkUnit
         | None ->
             where
             |> Option.toList

@@ -29,7 +29,7 @@ module internal EngineExplain =
     /// EXPLAIN: 実行計画を組み立て、木を1行1ノードの文字列にして返す。
     /// クエリ本体は実行しない（ただしサブクエリは計画時に評価される）。
     let runExplain (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
+        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
         >>= fun ctx ->
             try
                 Plan.explainSelect stmt ctx
@@ -86,7 +86,7 @@ module internal EngineExplain =
     /// EXPLAIN ANALYZE: クエリを実行し、走査と結合の実測行数を推定に添える。
     /// 結果はmaterializeするが返さない（末尾に件数と経過時間の1行を足す）。
     let runExplainAnalyze (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
+        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
         >>= fun ctx ->
             try
                 Plan.explainSelect stmt ctx

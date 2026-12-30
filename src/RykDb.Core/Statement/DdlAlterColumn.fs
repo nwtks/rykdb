@@ -59,7 +59,6 @@ module internal DdlAlterColumn =
             >>= fun value -> SqlValue.coerce col.DataType value
         | None -> ret SqlValue.Null
 
-
     /// 列追加時に既存行へ既定値を付ける。
     let private addColumnTransform (schema: TableSchema) (oldWidth: int) (newWidth: int) (pad: SqlValue) =
         DdlAlterShared.widthCheckedTransformOf schema oldWidth newWidth (fun row -> Array.append row [| pad |])
@@ -73,7 +72,7 @@ module internal DdlAlterColumn =
         (state: ExecState)
         (txn: Transaction)
         =
-        DdlAlterShared.rewriteBuildOf tableName withIndexes nextDefn.Columns nextDefn transform state txn
+        DdlAlterShared.rewriteBuildOf tableName withIndexes nextDefn.Columns nextDefn transform txn state
 
     /// 列を追加し、既存行へ既定値を付ける。
     let alterAddColumn
@@ -131,9 +130,14 @@ module internal DdlAlterColumn =
             |> List.tryFind (fun idx -> idx.Columns |> List.exists (SqlName.equal name))
         with
         | Some idx when Catalog.isReservedIndexName idx.Name ->
-            err (DbError.constraintViolation (sprintf "列%sはUNIQUE制約で使われているため削除できません" name))
-        | Some idx -> err (DbError.constraintViolation (sprintf "列%sは索引%sで使われているため削除できません" name idx.Name))
-        | None -> ret ()
+            sprintf "列%sはUNIQUE制約で使われているため削除できません" name
+            |> DbError.constraintViolation
+            |> err
+        | Some idx ->
+            sprintf "列%sは索引%sで使われているため削除できません" name idx.Name
+            |> DbError.constraintViolation
+            |> err
+        | None -> OkUnit
 
     /// DROP COLUMNの制約を検証する。
     let private validateDropColumn
@@ -169,7 +173,7 @@ module internal DdlAlterColumn =
         (state: ExecState)
         (txn: Transaction)
         =
-        DdlAlterShared.rewriteBuildOf tableName withIndexes newColumns nextDefn transform state txn
+        DdlAlterShared.rewriteBuildOf tableName withIndexes newColumns nextDefn transform txn state
 
     /// 列を削除し、既存行から値を取り除く。
     let alterDropColumn
@@ -198,7 +202,7 @@ module internal DdlAlterColumn =
 
             return!
                 DdlAlterShared.commitRewrite
-                    (Catalog.addTable nextDefn (Catalog.removeStats defn.Name state.Catalog))
+                    (Catalog.removeStats defn.Name state.Catalog |> Catalog.addTable nextDefn)
                     build
                     state
         }

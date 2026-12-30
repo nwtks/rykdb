@@ -9,12 +9,12 @@ module internal OpsJoinMarkHash =
     /// ハッシュ版の述語を評価する（`Literal` は「条件なし」）。
     let private markHashEvalOf (resolve: Prepared) (lrow: Row) (rrow: Row) (pred: Expr option) =
         match pred with
-        | Some(Expr.Literal _) -> ret false
+        | Some(Expr.Literal _) -> OkFalse
         | Some p ->
             match Eval.matchesJoinedV resolve lrow rrow p with
             | DbOk b -> ret b
             | DbErr e -> err e
-        | None -> ret false
+        | None -> OkFalse
 
     /// ハッシュ版の候補1行を、マーカーの観点で分類する。
     /// `keyOn` / `nullKey` が `Literal` のときは「条件なし」を表す（`markJoinHash` の呼び出し規約）。
@@ -30,7 +30,7 @@ module internal OpsJoinMarkHash =
 
         match keyOn with
         | Some _ -> evaluate keyOn
-        | None -> ret true
+        | None -> OkTrue
         >>= function
             | true -> ret OpsJoinMarkBlock.MarkMatched
             | false ->

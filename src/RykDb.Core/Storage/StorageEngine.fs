@@ -93,7 +93,7 @@ module internal StorageEngine =
     /// </remarks>
     let close (engine: StorageEngine) =
         StorageEngineWrite.withRuntimeGate engine (fun () ->
-            if isLatestWriterOf engine then closeCore engine else ret ())
+            if isLatestWriterOf engine then closeCore engine else OkUnit)
 
     /// エンジンが保持する最大SeqNo。
     let lastSeqNoOf (engine: StorageEngine) =

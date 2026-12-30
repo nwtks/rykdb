@@ -459,7 +459,7 @@ module internal CatalogStatsCodec =
     /// 統計の拡張タグが既知か検査する。
     let private checkStatsTag (tag: byte) =
         if isKnownStatsTag tag then
-            ret ()
+            OkUnit
         else
             sprintf "統計の形式が不明です: %d" tag |> DbError.corruption |> err
 
@@ -495,7 +495,7 @@ module internal CatalogStatsCodec =
     /// カーソルが末尾にあることを検査する。
     let private ensureCursorEnd (cur: Cursor) =
         if Cursor.atEnd cur then
-            ret ()
+            OkUnit
         else
             DbError.corruption "統計の末尾に余分なデータがあります" |> err
 

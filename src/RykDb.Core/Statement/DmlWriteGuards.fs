@@ -60,7 +60,7 @@ module internal DmlWriteGuards =
                         let label = name |> Option.defaultWith (fun () -> Expr.toDisplayString expr)
                         sprintf "CHECK制約に違反: %s" label |> DbError.constraintViolation |> err
                     else
-                        ret ())
+                        OkUnit)
             ()
 
     /// 行のバイト数を見積もる。
@@ -84,7 +84,7 @@ module internal DmlWriteGuards =
             |> DbError.capacity
             |> err
         else
-            ret ()
+            OkUnit
 
     /// 指定位置の値を取り出す。
     let private valuesAt (positions: int list) (row: SqlValue array) =

@@ -138,7 +138,7 @@ module internal JoinBuild =
             | _ -> None)
         |> function
             | Some e -> err e
-            | None -> ret ()
+            | None -> OkUnit
 
     /// 実テーブルの走査を作る（吸収済み述語を除く）。
     let private baseScanOf

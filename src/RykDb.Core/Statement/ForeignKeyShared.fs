@@ -66,6 +66,6 @@ module internal ForeignKeyShared =
         let values = positions |> List.map (fun i -> row.[i]) |> List.toArray
 
         if hasUnloaded values then
-            err (DbError.internalError "外部キーの列が復号されていません")
+            DbError.internalError "外部キーの列が復号されていません" |> err
         else
             ret values

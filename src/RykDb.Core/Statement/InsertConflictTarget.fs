@@ -27,13 +27,13 @@ module internal InsertConflictTarget =
     /// ON CONFLICTの対象列を検証する（行を処理する前に呼ぶ）。
     let validateConflictTarget (schema: TableSchema) (conflict: ConflictClause) =
         match conflict.Target with
-        | None -> ret ()
+        | None -> OkUnit
         | Some cols ->
             result {
                 do!
                     match SqlName.duplicate cols with
-                    | Some name -> err (DbError.name (sprintf "ON CONFLICTの列%sが重複しています" name))
-                    | None -> ret ()
+                    | Some name -> sprintf "ON CONFLICTの列%sが重複しています" name |> DbError.name |> err
+                    | None -> OkUnit
 
                 do! cols |> List.map (TableSchema.requireIndexOf schema) |> all |> Result.map ignore
 

@@ -6,6 +6,10 @@
 namespace RykDb.Core
 
 module internal HostCommit =
+    /// Group commitで1回にまとめる要求数。
+    [<Literal>]
+    let private CommitGroupMax = 64
+
     /// transactionとsnapshot登録を作る（読み取り専用はActiveに入れない）。
     let private beginTransaction (root: string) (readOnly: bool) (isolation: IsolationLevel) (current: Committed) =
         let begun =
@@ -53,52 +57,6 @@ module internal HostCommit =
                 let nextLocal = beginLocalState current.Catalog txn lease readOnly
                 ret (next, (nextLocal, StatementResult.Empty)))
 
-    /// fsync失敗をCommitOutcome.CommittedUnsyncedへ変換する。
-    let private commitDurabilityError (e: DbError) (result: StatementResult) =
-        function
-        | CommitOutcome.Committed next ->
-            let unsynced =
-                sprintf "COMMITは適用されましたが、WALのfsyncに失敗しました（再起動すると失われる可能性があります）: %s" e.Message
-                |> DbError.create e.Kind
-
-            ret (CommitOutcome.CommittedUnsynced(next, unsynced), result)
-        | CommitOutcome.CommittedUnsynced _
-        | CommitOutcome.RolledBack _ as outcome -> ret (outcome, result)
-
-    /// ROLLBACKの本体（共有状態を戻し、接続ローカルをtransaction外へする）。
-    let private rollbackResultOf (runtime: HostRuntime) (local: TxnState) (current: Committed) =
-        let next = Engine.executeRollback (HostRuntime.execStateOf current local)
-        HostRuntime.releaseAndPublish local next runtime
-        ret (next.Committed, (next.Txn, StatementResult.Empty))
-
-    /// commitキューから上限件数まで要求を取り出す。
-    [<TailCall>]
-    let rec private drainCommitBatchLoop (remaining: int) (acc: CommitRequest list) (runtime: HostRuntime) =
-        if remaining <= 0 then
-            List.rev acc
-        else
-            match runtime.CommitQueue.TryDequeue() with
-            | true, request -> drainCommitBatchLoop (remaining - 1) (request :: acc) runtime
-            | _ -> List.rev acc
-
-    /// 1バッチ分のcommit要求を取り出す。
-    let private drainCommitBatch = drainCommitBatchLoop HostRuntime.CommitGroupMax []
-
-    /// commit leaderがキューが空になるまでバッチを処理する。
-    [<TailCall>]
-    let rec private runCommitLeaderLoop (runtime: HostRuntime) =
-        let batch = drainCommitBatch runtime
-
-        if List.isEmpty batch then
-            System.Threading.Interlocked.Exchange(&runtime.CommitLeader, 0) |> ignore
-
-            if not runtime.CommitQueue.IsEmpty then
-                if System.Threading.Interlocked.CompareExchange(&runtime.CommitLeader, 1, 0) = 0 then
-                    runCommitLeaderLoop runtime
-        else
-            HostCommitBatch.safeProcessCommitBatch runtime batch
-            runCommitLeaderLoop runtime
-
     /// 実行中の書き込みtransactionがあるDDLのエラー。
     let private guardedBegin (runtime: HostRuntime) (readOnly: bool) (isolation: IsolationLevel) (current: Committed) =
         if not readOnly && lock runtime.StateGate (fun () -> runtime.DdlPending) then
@@ -121,7 +79,7 @@ module internal HostCommit =
             ret local
         else
             HostRuntime.withManagerGate (guardedBegin runtime readOnly isolation) runtime
-            |> Result.map (fun (_, (nextLocal, _)) -> nextLocal)
+            |> Result.map (snd >> fst)
 
     /// 暗黙transaction（autocommit DML）を始める。
     /// カタログは確定状態のものをそのまま使う（DBからの読み直しは行わない）。
@@ -131,7 +89,47 @@ module internal HostCommit =
             ret local
         else
             HostRuntime.withManagerGate (guardedBeginImplicit runtime) runtime
-            |> Result.map (fun (_, (nextLocal, _)) -> nextLocal)
+            |> Result.map (snd >> fst)
+
+    /// commitキューから上限件数まで要求を取り出す。
+    [<TailCall>]
+    let rec private drainCommitBatchLoop (remaining: int) (acc: CommitRequest list) (runtime: HostRuntime) =
+        if remaining <= 0 then
+            List.rev acc
+        else
+            match runtime.CommitQueue.TryDequeue() with
+            | true, request -> drainCommitBatchLoop (remaining - 1) (request :: acc) runtime
+            | _ -> List.rev acc
+
+    /// 1バッチ分のcommit要求を取り出す。
+    let private drainCommitBatch = drainCommitBatchLoop CommitGroupMax []
+
+    /// commit leaderがキューが空になるまでバッチを処理する。
+    [<TailCall>]
+    let rec private runCommitLeaderLoop (runtime: HostRuntime) =
+        let batch = drainCommitBatch runtime
+
+        if List.isEmpty batch then
+            System.Threading.Interlocked.Exchange(&runtime.CommitLeader, 0) |> ignore
+
+            if not runtime.CommitQueue.IsEmpty then
+                if System.Threading.Interlocked.CompareExchange(&runtime.CommitLeader, 1, 0) = 0 then
+                    runCommitLeaderLoop runtime
+        else
+            HostCommitBatch.safeProcessCommitBatch runtime batch
+            runCommitLeaderLoop runtime
+
+    /// fsync失敗をCommitOutcome.CommittedUnsyncedへ変換する。
+    let private commitDurabilityError (e: DbError) (result: StatementResult) =
+        function
+        | CommitOutcome.Committed next ->
+            let unsynced =
+                sprintf "COMMITは適用されましたが、WALのfsyncに失敗しました（再起動すると失われる可能性があります）: %s" e.Message
+                |> DbError.create e.Kind
+
+            ret (CommitOutcome.CommittedUnsynced(next, unsynced), result)
+        | CommitOutcome.CommittedUnsynced _
+        | CommitOutcome.RolledBack _ as outcome -> ret (outcome, result)
 
     /// COMMIT。
     /// 接続のtransactionを共有のManagerで確定する。
@@ -151,9 +149,9 @@ module internal HostCommit =
             local.Lease |> Option.iter _.Release()
 
             match HostRuntime.snapshot runtime with
+            | HostLifecycle.Running _ -> ret (CommitOutcome.Committed TxnState.None, StatementResult.Empty)
             | HostLifecycle.Closed _ ->
                 ret (CommitOutcome.RolledBack(TxnState.None, HostRuntime.closedError ()), StatementResult.Empty)
-            | HostLifecycle.Running _ -> ret (CommitOutcome.Committed TxnState.None, StatementResult.Empty)
         | Some _ ->
             HostRuntime.waitForWritePressure runtime
 
@@ -178,6 +176,12 @@ module internal HostCommit =
                 | None -> ret (reply.Outcome, reply.Result)
         | None -> DbError.internalError "コミットするtransactionがありません" |> err
 
+    /// ROLLBACKの本体（共有状態を戻し、接続ローカルをtransaction外へする）。
+    let private rollbackResultOf (runtime: HostRuntime) (local: TxnState) (current: Committed) =
+        let next = Engine.executeRollback (HostRuntime.execStateOf current local)
+        HostRuntime.releaseAndPublish local next runtime
+        ret (next.Committed, (next.Txn, StatementResult.Empty))
+
     /// ROLLBACK。
     /// 接続のtransactionを捨てる。
     /// <remarks>
@@ -190,16 +194,14 @@ module internal HostCommit =
             local.Lease |> Option.iter _.Release()
 
             match HostRuntime.snapshot runtime with
-            | HostLifecycle.Closed _ -> err (HostRuntime.closedError ())
             | HostLifecycle.Running _ -> ret (TxnState.None, StatementResult.Empty)
+            | HostLifecycle.Closed _ -> HostRuntime.closedError () |> err
         | Some _ ->
             HostRuntime.withManagerGate (rollbackResultOf runtime local) runtime
-            |> Result.map (fun (_, result) -> result)
+            |> Result.map snd
         | None -> ret (local, StatementResult.Empty)
 
     /// transaction以外の文（SELECT / DML / DDL）を実行する。
     let executeNonTransaction (local: TxnState) (limits: ResultLimits) (stmt: Statement) (runtime: HostRuntime) =
-        HostRuntime.serialized
-            (fun current -> HostRuntime.executeStatementResultOf local limits stmt current runtime)
-            runtime
+        HostRuntime.serialized (HostRuntime.executeStatementResultOf local limits stmt runtime) runtime
         >>= HostRuntime.failOnDurability

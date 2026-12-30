@@ -195,7 +195,7 @@ module Backup =
                                             System.IO.Path.Combine(tmp, System.IO.Path.GetFileName src),
                                             false
                                         )))
-                            (ret ())
+                            OkUnit
 
                     let! store = RowStoreOpen.openStore tmp
                     let verified = store.Engine.Verify()
@@ -217,7 +217,7 @@ module Backup =
                 }
 
             match attempt with
-            | Ok() -> ret ()
+            | Ok() -> OkUnit
             | Error e ->
                 deleteTemp tmp
                 err e

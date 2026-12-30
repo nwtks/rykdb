@@ -157,13 +157,13 @@ module internal CoordinatorCycle =
         (installCtx: InstallContext)
         =
         match vacuumStep ctx installCtx produced with
-        | Ok VacuumOutcome.Done -> ret ()
+        | Ok VacuumOutcome.Done -> OkUnit
         | Ok(VacuumOutcome.Installed added) ->
             let produced' = Set.union produced (Set.ofList added)
             vacuumLoopBusy VacuumBusyRetries produced' ctx installCtx
         | Ok VacuumOutcome.Busy ->
             if remainingBusy <= 0 then
-                ret ()
+                OkUnit
             else
                 System.Threading.Thread.Sleep 1
                 vacuumLoopBusy (remainingBusy - 1) produced ctx installCtx
@@ -212,7 +212,7 @@ module internal CoordinatorCycle =
         with
         | ManifestApplyResult.Applied(version, manifestNumber) ->
             publishFrozenState ctx batchId version manifestNumber
-            ret ()
+            OkUnit
         | ManifestApplyResult.NotApplied e ->
             ctx.Storage.DeleteOutputs [ meta ]
             CoordinatorInstall.publishErrorOf ctx.StateCell ctx.StateKey (Some e)
@@ -224,7 +224,7 @@ module internal CoordinatorCycle =
                 |> List.exists (fun f -> f.FileNumber = meta.FileNumber)
                 ->
                 publishFrozenState ctx batchId version manifestNumber
-                ret ()
+                OkUnit
             | _ ->
                 CoordinatorInstall.publishErrorOf ctx.StateCell ctx.StateKey (Some e)
                 err e

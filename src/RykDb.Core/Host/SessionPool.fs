@@ -50,26 +50,26 @@ type SessionPool private (host: DatabaseHost, options: SessionOptions) =
     member _.CreateSession(?cancel: System.Threading.CancellationToken) =
         lock gate (fun () ->
             match lifecycle with
-            | PoolLifecycle.Closed -> err (DbError.internalError "SessionPoolは閉じられています")
             | PoolLifecycle.Open ->
                 let sessionOptions =
                     match cancel with
                     | Some token when token.CanBeCanceled -> { options with Cancel = token }
                     | _ -> options
 
-                ret (Session.Create(host, sessionOptions, false)))
+                Session.Create(host, sessionOptions, false) |> ret
+            | PoolLifecycle.Closed -> DbError.internalError "SessionPoolは閉じられています" |> err)
 
     /// DB全体を閉じる（接続中のSessionは以後エラーになる）。
     member _.Close() =
         let shouldClose =
             lock gate (fun () ->
                 match lifecycle with
-                | PoolLifecycle.Closed -> false
                 | PoolLifecycle.Open ->
                     lifecycle <- PoolLifecycle.Closed
-                    true)
+                    true
+                | PoolLifecycle.Closed -> false)
 
-        if shouldClose then host.Close() else ret ()
+        if shouldClose then host.Close() else OkUnit
 
     interface System.IDisposable with
         member this.Dispose() = this.Close() |> ignore

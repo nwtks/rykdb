@@ -103,12 +103,12 @@ module internal ValueSetSearch =
     [<TailCall>]
     let rec searchRowsLoop (rows: SqlValue array) (v: SqlValue) (lo: int) (hi: int) =
         if lo > hi then
-            ret false
+            OkFalse
         else
             let mid = (lo + hi) / 2
 
             match SqlValueCompare.compareValuesV rows.[mid] v with
-            | DbOk 0 -> ret true
+            | DbOk 0 -> OkTrue
             | DbOk c ->
                 if c < 0 then
                     searchRowsLoop rows v (mid + 1) hi
@@ -215,7 +215,7 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
     /// この呼び出しで開いたストリームの読み取りに失敗したら閉じる。
     let readBlock (index: int) =
         match state with
-        | IndexedReaderState.Disposed -> err (disposedError ())
+        | IndexedReaderState.Disposed -> disposedError () |> err
         | IndexedReaderState.Open(_, cachedIndex, cachedRows) when cachedIndex = index && not (Array.isEmpty cachedRows) ->
             ret cachedRows
         | IndexedReaderState.Open(reader, _, _) ->
@@ -258,12 +258,12 @@ type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: Bloom
     member _.Contains(v: SqlValue) =
         lock gate (fun () ->
             match state with
-            | IndexedReaderState.Disposed -> err (disposedError ())
+            | IndexedReaderState.Disposed -> disposedError () |> err
             | _ ->
                 candidateBlockOf v
                 >>= function
                     | Some index -> readBlock index >>= fun rows -> searchIndexedRows rows v
-                    | None -> ret false)
+                    | None -> OkFalse)
 
     interface System.IDisposable with
         member this.Dispose() =

@@ -203,7 +203,7 @@ module internal CoordinatorWorkers =
             System.Threading.Thread.Sleep 1
             waitSlowdown stateCell stateKey threshold
         else
-            ret ()
+            OkUnit
 
     /// 起動予約の状態。
     let private startingState = WorkerState.Starting false
@@ -365,4 +365,4 @@ module internal CoordinatorWorkers =
             System.Threading.Thread.Sleep 1
             waitFrozen maxFrozenCount maxFrozenBytes stateKey stateCell
         else
-            ret ()
+            OkUnit

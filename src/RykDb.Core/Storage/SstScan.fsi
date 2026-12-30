@@ -8,9 +8,9 @@ namespace RykDb.Core
 /// 走査の1ステップ（行ごとの Result・Some・組を作らない）。
 [<Struct; NoEquality; NoComparison>]
 type internal SstStep<'T> =
+    | SstStepEntry of entry: SstEntry * next: 'T
     | SstStepDone
     | SstStepError of error: DbError
-    | SstStepEntry of entry: SstEntry * next: 'T
 
 /// SSTableの遅延走査（one-shot）。
 [<Sealed>]

@@ -132,8 +132,8 @@ module internal OpsJoinMergeSpool =
     /// 先頭行と同じ結合キーかどうかを比較する。
     let private mergeSameKey (keys: int array) (first: Row) (row: Row) =
         match compareKeyVectors 0 keys first keys row with
-        | DbOk 0 -> ret true
-        | DbOk _ -> ret false
+        | DbOk 0 -> OkTrue
+        | DbOk _ -> OkFalse
         | DbErr e -> err e
 
     /// メモリ内に同じキーの行を集める。
@@ -170,7 +170,7 @@ module internal OpsJoinMergeSpool =
     [<TailCall>]
     let rec private mergeWriteAll (sink: Sink) (rest: Row list) =
         match rest with
-        | [] -> ret ()
+        | [] -> OkUnit
         | r :: tail ->
             match SpillRun.writeRow r sink with
             | Ok() -> mergeWriteAll sink tail

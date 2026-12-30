@@ -24,7 +24,7 @@ module internal PlanBuilderAggregate =
 
             match hs with
             | [ hv ] -> return Some hv, AggExpr.aggCalls [ hv ]
-            | _ -> return! err (DbError.internalError "HAVINGの修飾に失敗")
+            | _ -> return! DbError.internalError "HAVINGの修飾に失敗" |> err
         }
 
     /// HAVINGを別名・修飾し、集約呼び出しも集める。
@@ -144,7 +144,7 @@ module internal PlanBuilderAggregate =
     let private checkAggQuery (stmt: SelectStatement) (parts: AggParts) =
         match aggQueryErrorOf stmt parts with
         | Some e -> err e
-        | None -> ret ()
+        | None -> OkUnit
 
     /// 集約ノード（とHAVING）を作る。
     let private aggNodeOf (parts: AggParts) (tree: Logical) =

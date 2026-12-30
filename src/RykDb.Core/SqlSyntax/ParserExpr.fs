@@ -15,7 +15,7 @@ module internal ParserExpr =
         match peek st with
         | Token.Ident s when Set.contains (s.ToUpperInvariant()) SetOperationWords ->
             fail "UNION / INTERSECT / EXCEPTはORDER BY / LIMITより前に書いてください" st
-        | _ -> ret ()
+        | _ -> OkUnit
 
     /// JOINの位置に未対応構文が来たら、別名や別のJOINとして解釈せず明示エラーにする。
     /// テーブルに `AS` で別名を付けた場合（`FROM t AS x RIGHT JOIN u`）もここで拾う。
@@ -24,7 +24,7 @@ module internal ParserExpr =
         | Token.Symbol "," -> fail "カンマ結合は未対応です（JOIN ... ONまたはCROSS JOINを使ってください）" st
         | Token.Ident s when Set.contains (s.ToUpperInvariant()) UnsupportedJoinWords ->
             fail (unsupportedAliasMessage (s.ToUpperInvariant())) st
-        | _ -> ret ()
+        | _ -> OkUnit
 
     /// 列の別名を読む。
     /// 未対応のSQL語（UNION / RIGHTなど）は裸の別名として飲み込まない

@@ -48,24 +48,24 @@ type RowReader internal (columns: string array, op: Op, release: unit -> unit) =
     /// 明示的に `Dispose` した後に呼ぶとエラーになる。
     member _.TryRead() =
         match state with
-        | Exhausted -> ret None
-        | Closed -> err (DbError.internalError "RowReaderは閉じられています")
         | Reading current ->
             match Op.next current with
-            | OpStep.OpError e ->
-                releaseTo Closed
-                err e
-            | OpStep.OpDone ->
-                releaseTo Exhausted
-                ret None
             | OpStep.OpRow(row, nxt) ->
                 match LoadedRow.create (Row.copyRow row) with
-                | Error e ->
-                    releaseTo Closed
-                    err e
                 | Ok loaded ->
                     state <- Reading nxt
                     ret (Some loaded)
+                | Error e ->
+                    releaseTo Closed
+                    err e
+            | OpStep.OpDone ->
+                releaseTo Exhausted
+                ret None
+            | OpStep.OpError e ->
+                releaseTo Closed
+                err e
+        | Exhausted -> ret None
+        | Closed -> DbError.internalError "RowReaderは閉じられています" |> err
 
     /// ファイナライザ（リソースを解放する）。
     override _.Finalize() =

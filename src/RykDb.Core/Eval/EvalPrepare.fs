@@ -277,7 +277,7 @@ module internal EvalPrepare =
     let checkPrepared (resolve: Prepared) =
         match resolve.TryError with
         | Some e -> err e
-        | None -> ret ()
+        | None -> OkUnit
 
     /// 列参照の宣言型を解決する（修飾子なしも試す）。
     let private comparableColumnType (schema: Schema) (c: ColumnRef) =
@@ -305,7 +305,7 @@ module internal EvalPrepare =
             sprintf "型 '%s' と '%s' は比較できません" (DataType.toSqlName ta) (DataType.toSqlName tb)
             |> DbError.typeError
             |> err
-        | _ -> ret ()
+        | _ -> OkUnit
 
     /// 比較演算子のノードを検査する。
     let private comparisonNodeCheck (schema: Schema) =
@@ -336,13 +336,13 @@ module internal EvalPrepare =
         | Some result, _, _
         | _, Some result, _
         | _, _, Some result -> result
-        | _ -> ret ()
+        | _ -> OkUnit
 
     /// 明示スタックで全ノードを検査する。
     [<TailCall>]
     let rec private checkComparableLoop (schema: Schema) =
         function
-        | [] -> ret ()
+        | [] -> OkUnit
         | node :: rest ->
             match comparableNodeCheck schema node with
             | Ok() -> checkComparableLoop schema (List.append (Expr.children node) rest)

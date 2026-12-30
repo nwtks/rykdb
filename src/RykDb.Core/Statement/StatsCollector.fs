@@ -290,7 +290,7 @@ module internal StatsCollector =
         | Some name ->
             match Catalog.findTable name state.Catalog with
             | Some defn -> ret [ defn ]
-            | None -> err (sprintf "テーブル%sが存在しません" name |> DbError.notFound)
+            | None -> sprintf "テーブル%sが存在しません" name |> DbError.notFound |> err
         | None -> ret state.Catalog.Tables
 
     /// 統計を収集する（保存しない）。名前がNoneなら全テーブル。

@@ -138,7 +138,7 @@ module internal Transaction =
     /// 上限内ならtransactionを返し、超えていればCapacityError。
     let checkLimit (txn: Transaction) =
         if isOverLimit txn then
-            err (overLimitError txn)
+            overLimitError txn |> err
         else
             ret txn
 

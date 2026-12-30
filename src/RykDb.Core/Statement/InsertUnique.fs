@@ -8,7 +8,7 @@ namespace RykDb.Core
 module internal InsertUnique =
     /// UNIQUE制約違反のエラーを作る。
     let private uniqueViolation (idx: IndexSchema) =
-        err (sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation)
+        sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation |> err
 
     /// UNIQUE索引だけを抽出する。
     let uniqueAccesses = List.filter (fun (a: IndexAccess) -> a.Index.Unique)
@@ -30,7 +30,7 @@ module internal InsertUnique =
         RowPrimary.getByPrimaryKeyBytesWithTxnMask ctx.Store schema pkBytes existsMask ctx.Visible txn
         >>= function
             | Some _ -> sprintf "PRIMARY KEY制約に違反: %s" schema.Name |> DbError.constraintViolation |> err
-            | None -> ret ()
+            | None -> OkUnit
 
     /// 文内で確定したキーとの重複を検査する。
     /// `Some true` はスキャンが必要、`Some false` は確定済み、`None` はエラー。
@@ -83,9 +83,9 @@ module internal InsertUnique =
         (noConflict: bool)
         =
         if noConflict then
-            ret (added |> Map.add idx.Name (Map.add key pk added.[idx.Name]))
+            added |> Map.add idx.Name (Map.add key pk added.[idx.Name]) |> ret
         else
-            err (sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation)
+            sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation |> err
 
     /// 索引アクセスから検査対象の値を取り出す。
     let uniqueValuesOf (row: Row) (access: IndexAccess) =

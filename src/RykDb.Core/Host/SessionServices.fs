@@ -235,16 +235,15 @@ module internal SessionServices =
     let tableNames (runtime: SessionRuntime) =
         lock runtime.StateGate (fun () ->
             match runtime.Local with
-            | LocalSession.Closed -> SessionHelpers.closedError () |> err
-            | LocalSession.Open _ -> ret (runtime.Host.Committed.Catalog.Tables |> List.map _.Name))
+            | LocalSession.Open _ -> runtime.Host.Committed.Catalog.Tables |> List.map _.Name |> ret
+            | LocalSession.Closed -> SessionHelpers.closedError () |> err)
+
+    /// 結合順の戦略を指定して SELECTの計画だけを組み立てる（テスト・ベンチ用）。
+    let internal prepareSelectWith (strategy: JoinOrderStrategy) (stmt: SelectStatement) (runtime: SessionRuntime) =
+        EnginePlanCache.prepareSelectWith strategy stmt (ExecState.ofCommitted runtime.Host.Committed)
 
     /// SELECTの計画だけを組み立てる（テスト・ベンチ用）。
     /// <remarks>
     /// 書き込みを挟まない用途に限る（固定snapshotをActiveSnapshotに登録しない）。
     /// </remarks>
-    let prepareSelect (stmt: SelectStatement) (runtime: SessionRuntime) =
-        EnginePlanCache.prepareSelect stmt (ExecState.ofCommitted runtime.Host.Committed)
-
-    /// 結合順の戦略を指定して SELECTの計画だけを組み立てる（テスト・ベンチ用）。
-    let prepareSelectWith (strategy: JoinOrderStrategy) (stmt: SelectStatement) (runtime: SessionRuntime) =
-        EnginePlanCache.prepareSelectWith strategy stmt (ExecState.ofCommitted runtime.Host.Committed)
+    let internal prepareSelect = prepareSelectWith JoinOrderStrategy.Dp

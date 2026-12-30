@@ -16,16 +16,6 @@ module internal DdlAlterConstraint =
     let private saveColumnDefinition (next: TableDefinition) (state: ExecState) =
         ExecState.saved (Catalog.addTable next state.Catalog) state
 
-    /// 列の制約だけを差し替えたテーブル定義を作る。
-    let private columnWithConstraintOf name update (defn: TableDefinition) =
-        mapColumnDefinition
-            name
-            (fun c ->
-                { c with
-                    Constraint = update c.Constraint
-                })
-            defn
-
     /// `ALTER [COLUMN] 列SET DEFAULT式`。
     let alterSetDefault (defn: TableDefinition) (schema: TableSchema) (name: string) (value: Expr) (state: ExecState) =
         result {
@@ -43,6 +33,16 @@ module internal DdlAlterConstraint =
             do! DdlDefault.validateColumnDefault next
             return! saveColumnDefinition (mapColumnDefinition name (fun _ -> next) defn) state
         }
+
+    /// 列の制約だけを差し替えたテーブル定義を作る。
+    let private columnWithConstraintOf name update (defn: TableDefinition) =
+        mapColumnDefinition
+            name
+            (fun c ->
+                { c with
+                    Constraint = update c.Constraint
+                })
+            defn
 
     /// `ALTER [COLUMN] 列DROP DEFAULT`。
     let alterDropDefault (defn: TableDefinition) (schema: TableSchema) (name: string) (state: ExecState) =
@@ -71,7 +71,7 @@ module internal DdlAlterConstraint =
                     |> DbError.constraintViolation
                     |> err
                 | _ -> checkNoNullRows cancel pos name rest
-            | SstStepDone -> ret ()
+            | SstStepDone -> OkUnit
             | SstStepError e -> err e
 
     /// 既存行の列位置 `pos` にNULLが無いことを確かめる（その列だけを復号する）。
@@ -96,7 +96,7 @@ module internal DdlAlterConstraint =
 
             do!
                 if col.Constraint.NotNull then
-                    ret ()
+                    OkUnit
                 else
                     checkNoNulls schema pos name state
 
@@ -110,9 +110,9 @@ module internal DdlAlterConstraint =
 
             do!
                 if schema.PrimaryKey |> List.contains pos then
-                    err (DbError.constraintViolation (sprintf "主キー列%sのNOT NULLは外せません" name))
+                    sprintf "主キー列%sのNOT NULLは外せません" name |> DbError.constraintViolation |> err
                 else
-                    ret ()
+                    OkUnit
 
             let next = columnWithConstraintOf name (fun c -> { c with NotNull = false }) defn
             return! saveColumnDefinition next state

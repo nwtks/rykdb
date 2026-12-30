@@ -245,8 +245,8 @@ module internal DdlAlterRename =
             do!
                 match Catalog.findTable newName state.Catalog with
                 | Some other when not (SqlName.equal other.Name defn.Name) ->
-                    err (sprintf "テーブル%sは既に存在します" newName |> DbError.alreadyExists)
-                | _ -> ret ()
+                    sprintf "テーブル%sは既に存在します" newName |> DbError.alreadyExists |> err
+                | _ -> OkUnit
 
             let oldName = defn.Name
 
@@ -265,14 +265,14 @@ module internal DdlAlterRename =
 
             do!
                 DdlAlterShared.rejectIfWith
-                    (fun () -> DbError.name (sprintf "索引名%sは予約されています" newName))
+                    (fun () -> sprintf "索引名%sは予約されています" newName |> DbError.name)
                     (Catalog.isReservedIndexName newName)
 
             do!
                 match Catalog.findIndex newName state.Catalog with
                 | Some other when not (SqlName.equal other.IndexName defn.IndexName) ->
-                    err (sprintf "索引%sは既に存在します" newName |> DbError.alreadyExists)
-                | _ -> ret ()
+                    sprintf "索引%sは既に存在します" newName |> DbError.alreadyExists |> err
+                | _ -> OkUnit
         }
 
     /// 改名後の索引カタログ。
@@ -291,11 +291,13 @@ module internal DdlAlterRename =
     /// 索引名を変更する（索引エントリは物理keyspaceごとそのまま）。
     let alterRenameIndex (a: AlterIndex) (state: ExecState) =
         match Catalog.findIndex a.Name state.Catalog with
-        | None -> err (sprintf "索引%sが存在しません" a.Name |> DbError.notFound)
         | Some defn when Catalog.isReservedIndexName defn.IndexName ->
-            err (DbError.constraintViolation (sprintf "索引%sはUNIQUE制約用のため名前を変更できません" defn.IndexName))
+            sprintf "索引%sはUNIQUE制約用のため名前を変更できません" defn.IndexName
+            |> DbError.constraintViolation
+            |> err
         | Some defn ->
             result {
                 do! validateIndexRename defn a.NewName state
                 return! ExecState.saved (indexAfterRename defn a.NewName state) state
             }
+        | None -> sprintf "索引%sが存在しません" a.Name |> DbError.notFound |> err

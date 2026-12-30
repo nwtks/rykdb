@@ -9,8 +9,8 @@ module internal DmlUpdate =
     /// 代入列の重複を検査する。
     let private checkDuplicateTargets (assignments: (string * Expr) list) =
         match assignments |> List.map fst |> SqlName.duplicate with
-        | Some name -> err (DbError.name (sprintf "UPDATEの列%sが重複しています" name))
-        | None -> ret ()
+        | Some name -> sprintf "UPDATEの列%sが重複しています" name |> DbError.name |> err
+        | None -> OkUnit
 
     /// 代入列を列位置へ解決する。
     let private resolveTargetPositions (schema: TableSchema) (assignments: (string * Expr) list) =
@@ -34,7 +34,7 @@ module internal DmlUpdate =
         (qualifiedWhere: Expr option)
         =
         match qualifiedWhere with
-        | Some _ -> ret ()
+        | Some _ -> OkUnit
         | None ->
             assignExprs @ Option.toList where
             |> foldOk (fun () e -> EvalPrepare.checkComparableTypes targetSchema e) ()

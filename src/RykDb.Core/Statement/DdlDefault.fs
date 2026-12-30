@@ -36,7 +36,7 @@ module internal DdlDefault =
     /// 既定値が永続化できることを確かめる。
     let private validateDefaultPersistable (col: ColumnDefinition) =
         match col.Constraint.Default with
-        | None -> ret ()
+        | None -> OkUnit
         | Some d ->
             if hasNonFiniteRealDefault col then
                 sprintf "列%sのDEFAULTに非有限のREALは指定できません" col.Name
@@ -56,7 +56,7 @@ module internal DdlDefault =
                     |> err
                 | Ok reparsed ->
                     if Expr.toPersistentString reparsed = text then
-                        ret ()
+                        OkUnit
                     else
                         sprintf "列%sのDEFAULTを保存できません（式が往復しません）" col.Name
                         |> DbError.constraintViolation
@@ -66,7 +66,7 @@ module internal DdlDefault =
     /// 評価結果は保存せず、実際の値はINSERT / ALTERの行埋めで再評価する。
     let validateDefaultValue (col: ColumnDefinition) =
         match col.Constraint.Default with
-        | None -> ret ()
+        | None -> OkUnit
         | Some d ->
             result {
                 let! value = Eval.eval Schema.Empty [||] d
@@ -74,9 +74,11 @@ module internal DdlDefault =
 
                 do!
                     if col.Constraint.NotNull && SqlValue.isNull coerced then
-                        err (DbError.constraintViolation (sprintf "NOT NULL列%sのDEFAULTがNULLです" col.Name))
+                        sprintf "NOT NULL列%sのDEFAULTがNULLです" col.Name
+                        |> DbError.constraintViolation
+                        |> err
                     else
-                        ret ()
+                        OkUnit
 
                 return ()
             }

@@ -13,7 +13,7 @@ module internal SessionExecRead =
     let private tryEnterRead (runtime: SessionRuntime) =
         lock runtime.StateGate (fun () ->
             match runtime.Local with
-            | LocalSession.Closed -> err (SessionHelpers.closedError ())
+            | LocalSession.Closed -> SessionHelpers.closedError () |> err
             | LocalSession.Open state when TxnState.inTransaction state -> ret None
             | LocalSession.Open _ ->
                 runtime.Host.AcquireReadSnapshotWith()
@@ -57,14 +57,16 @@ module internal SessionExecRead =
 
                 match opened with
                 | Ok stream ->
-                    ret (Some(new RowReader(stream.Columns, stream.Op, fun () -> readerRelease runtime stream lease)))
+                    new RowReader(stream.Columns, stream.Op, fun () -> readerRelease runtime stream lease)
+                    |> Some
+                    |> ret
                 | Error e ->
                     exitRead runtime lease
                     err e
             | None -> ret None
 
     /// ゲート・解析・スナップショット取得をまとめる。
-    let tryOpenReader (runtime: SessionRuntime) (baseLimits: ResultLimits) (sql: string) (parameters: SqlValue array) =
+    let tryOpenReader (baseLimits: ResultLimits) (sql: string) (parameters: SqlValue array) (runtime: SessionRuntime) =
         if SessionHelpers.isClosed runtime then
             SessionHelpers.closedError () |> err
         else
@@ -79,7 +81,7 @@ module internal SessionExecRead =
                         else
                             Row.copyRow parameters
 
-                    SessionHelpers.parseStatementsFor runtime parameters sql
+                    SessionHelpers.parseStatementsFor parameters sql runtime
                     >>= function
                         | [ Statement.Select stmt ] -> openReaderOnSnapshot runtime baseLimits stmt
                         | _ -> ret None
@@ -127,7 +129,7 @@ module internal SessionExecRead =
 
     /// 読み取り経路。
     /// SELECT / EXPLAINだけを、捕捉したスナップショットに対してロックなしで実行する。
-    let runRead (runtime: SessionRuntime) (baseLimits: ResultLimits) (usePlanCache: bool) (statements: Statement list) =
+    let runRead (usePlanCache: bool) (baseLimits: ResultLimits) (statements: Statement list) (runtime: SessionRuntime) =
         tryEnterRead runtime
         >>= function
             | Some(readState, registration, lease) ->
@@ -144,4 +146,4 @@ module internal SessionExecRead =
                     >>= fun results -> ret (SessionHelpers.summarize results, SessionTransactionChange.NoChange)
                 finally
                     exitRead runtime lease
-            | None -> SessionExecExclusive.runExclusive runtime baseLimits usePlanCache statements
+            | None -> SessionExecExclusive.runExclusive usePlanCache baseLimits statements runtime

@@ -62,43 +62,43 @@ module internal Engine =
         | Statement.Select stmt -> EngineSelect.runSelect limits stmt txn state
         | Statement.Insert stmt ->
             EngineDml.runDml
+                stmt.Returning
+                ReturningMode.ReturnInserted
+                (fun ctx ->
+                    ExecContext.schemaOf stmt.Table.Name ctx
+                    >>= EngineDml.returningBeforeRows ctx None)
+                (EngineDml.runInsert stmt)
+                id
                 limits
                 stmt.Table.Name
                 txn
                 state
-                id
-                stmt.Returning
-                EngineDml.ReturnInserted
-                (fun ctx ->
-                    ExecContext.schemaOf stmt.Table.Name ctx
-                    >>= fun schema -> EngineDml.returningBeforeRows ctx schema None)
-                (EngineDml.runInsert stmt)
         | Statement.Update stmt ->
             EngineDml.runDml
+                stmt.Returning
+                ReturningMode.ReturnUpdated
+                (fun ctx ->
+                    ExecContext.schemaOf stmt.Table.Name ctx
+                    >>= EngineDml.returningBeforeRows ctx stmt.Where)
+                (EngineDml.runUpdate stmt)
+                (fun _ -> 0)
                 limits
                 stmt.Table.Name
                 txn
                 state
-                (fun _ -> 0)
-                stmt.Returning
-                EngineDml.ReturnUpdated
-                (fun ctx ->
-                    ExecContext.schemaOf stmt.Table.Name ctx
-                    >>= fun schema -> EngineDml.returningBeforeRows ctx schema stmt.Where)
-                (EngineDml.runUpdate stmt)
         | Statement.Delete stmt ->
             EngineDml.runDml
+                stmt.Returning
+                ReturningMode.ReturnDeleted
+                (fun ctx ->
+                    ExecContext.schemaOf stmt.Table.Name ctx
+                    >>= EngineDml.returningBeforeRows ctx stmt.Where)
+                (EngineDml.runDelete stmt)
+                (fun n -> -n)
                 limits
                 stmt.Table.Name
                 txn
                 state
-                (fun n -> -n)
-                stmt.Returning
-                EngineDml.ReturnDeleted
-                (fun ctx ->
-                    ExecContext.schemaOf stmt.Table.Name ctx
-                    >>= fun schema -> EngineDml.returningBeforeRows ctx schema stmt.Where)
-                (EngineDml.runDelete stmt)
         | Statement.CreateTable c -> DdlTable.createTable c |> runDdl state
         | Statement.DropTable(n, ifE) -> DdlTable.dropTable n ifE |> runDdl state
         | Statement.AlterTable a -> DdlAlter.alterTable a |> runDdl state
@@ -249,7 +249,7 @@ module internal Engine =
     /// transaction中やキャッシュ対象外は通常経路へ。
     let executeReadStatementWithPlanCache
         (limits: ResultLimits)
-        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, EnginePlanCache.CachedSelectPlan>)
+        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, CachedSelectPlan>)
         (stmt: Statement)
         (state: ExecState)
         =
@@ -276,23 +276,11 @@ module internal Engine =
     let private unregisterActive (state: ExecState) =
         state.ActiveRegistration |> Option.iter state.Store.Runtime.Unregister
 
-    /// 接続のtransactionをcommitし、接続ローカルを確定状態へ進める。
-    let executeCommit (state: ExecState) =
-        match state.Active with
-        | None -> ret state
-        | Some activeTxn ->
-            let txn = state.Pending |> Option.defaultValue activeTxn
-
-            ExecState.commitTransaction txn state
-            |> Result.map (fun committed ->
-                unregisterActive state
-                ExecState.ofCommitted committed)
-
     /// 接続のtransactionをabortし、接続ローカルを確定状態へ戻す。
     let executeRollback (state: ExecState) =
         match state.Active with
-        | None -> state
         | Some txn ->
             let mgr = TransactionManager.abort txn state.Manager
             unregisterActive state
             ExecState.ofCommitted { state.Committed with Manager = mgr }
+        | None -> state

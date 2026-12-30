@@ -157,7 +157,7 @@ module internal ManifestOpen =
         let missing = missingFilesOf dir version
 
         if List.isEmpty missing then
-            ret ()
+            OkUnit
         else
             let names =
                 missing

@@ -149,14 +149,14 @@ module internal Wal =
         fs.Position <- original
 
         if headerBytes < magicBytes.Length then
-            ret false
+            OkFalse
         else
             let prefix = Array.sub header 0 magicBytes.Length
 
             if prefix <> magicBytes then
                 DbError.corruption "Wal: 不明な形式です（v1のWALは読み取れません）" |> err
             elif headerBytes < HeaderLength then
-                ret false
+                OkFalse
             else
                 let version = Bytes.readLE32 header 8
                 let checksum = Bytes.readLE32 header 12
@@ -164,7 +164,7 @@ module internal Wal =
                 if version <> FormatVersion || Hashing.checksumRange header 0 12 <> checksum then
                     DbError.corruption "Wal: ファイルヘッダーのチェックサム不一致" |> err
                 else
-                    ret true
+                    OkTrue
 
     /// フレームヘッダ（長さ + payload CRC + ヘッダCRC）を符号化する。
     let private frameHeader (payload: byte array) =
@@ -200,7 +200,7 @@ module internal Wal =
                 fs.SetLength expected
                 fs.Flush true
 
-            ret ()
+            OkUnit
 
     /// ファイル先頭のヘッダーを用意し、追記で読み飛ばすヘッダー長を返す。
     let private ensureWalHeader (fs: System.IO.FileStream) (expected: int64) =
@@ -264,10 +264,10 @@ module internal Wal =
         let walPath = path dir state.FileNumber
 
         if not (System.IO.File.Exists walPath) then
-            ret ()
+            OkUnit
         else
             match backend.SyncFile walPath with
-            | Error _ when not (System.IO.File.Exists walPath) -> ret ()
+            | Error _ when not (System.IO.File.Exists walPath) -> OkUnit
             | result -> result
 
     /// バッファが埋まるかEOFまで読み、読み込んだバイト数を返す。

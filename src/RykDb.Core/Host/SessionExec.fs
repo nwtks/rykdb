@@ -12,19 +12,19 @@ module internal SessionExec =
     /// `Close` が永久に待つなど後続の操作が壊れる。
     /// `Session` の境界で `InternalError` に変換し、例外を送らない契約にする。
     /// </remarks>
-    let executeStatements
-        (runtime: SessionRuntime)
-        (baseLimits: ResultLimits)
+    let private executeStatements
         (usePlanCache: bool)
+        (baseLimits: ResultLimits)
         (statements: Statement list)
+        (runtime: SessionRuntime)
         =
         try
             if SessionHelpers.isReadOnlyBatch statements then
-                SessionExecRead.runRead runtime baseLimits usePlanCache statements
+                SessionExecRead.runRead usePlanCache baseLimits statements runtime
             else
-                SessionExecExclusive.runExclusive runtime baseLimits usePlanCache statements
+                SessionExecExclusive.runExclusive usePlanCache baseLimits statements runtime
         with ex ->
-            err (DbError.internalError ex.Message)
+            DbError.internalError ex.Message |> err
 
     /// 解析済みの文を実行する（ゲート＝closed / durabilityを確認した後）。
     /// <remarks>
@@ -33,9 +33,9 @@ module internal SessionExec =
     /// ROLLBACKはWALを書かないので安全に通せる。
     /// それ以外の文は従来どおり同じエラーで失敗する。
     /// </remarks>
-    let execute (runtime: SessionRuntime) (baseLimits: ResultLimits) (sql: string) (parameters: SqlValue array) =
+    let execute (baseLimits: ResultLimits) (sql: string) (parameters: SqlValue array) (runtime: SessionRuntime) =
         if SessionHelpers.isClosed runtime then
-            err (SessionHelpers.closedError ())
+            SessionHelpers.closedError () |> err
         else
             SessionHelpers.validateParameters parameters
             >>= fun () ->
@@ -45,32 +45,30 @@ module internal SessionExec =
                     else
                         Row.copyRow parameters
 
-                SessionHelpers.parseStatementsFor runtime parameters sql
+                SessionHelpers.parseStatementsFor parameters sql runtime
                 >>= fun statements ->
                     match runtime.Host.DurabilityFailure with
                     | Some e when not (List.forall SessionHelpers.isClosingStatement statements) -> err e
-                    | _ -> executeStatements runtime baseLimits true statements
+                    | _ -> executeStatements true baseLimits statements runtime
 
     /// 名前付きパラメータ（`:name`）付きで文を実行する。
-    let executeNamed (runtime: SessionRuntime) (baseLimits: ResultLimits) (sql: string) (named: Map<string, SqlValue>) =
+    let executeNamed (baseLimits: ResultLimits) (sql: string) (named: Map<string, SqlValue>) (runtime: SessionRuntime) =
         if SessionHelpers.isClosed runtime then
-            err (SessionHelpers.closedError ())
+            SessionHelpers.closedError () |> err
         else
-            SessionHelpers.parseStatementsForNamed runtime named sql
+            SessionHelpers.parseStatementsForNamed named sql runtime
             >>= fun statements ->
                 match runtime.Host.DurabilityFailure with
                 | Some e when not (List.forall SessionHelpers.isClosingStatement statements) -> err e
-                | _ -> executeStatements runtime baseLimits true statements
+                | _ -> executeStatements true baseLimits statements runtime
 
     /// トランザクションを始める（読み取り専用かどうかと分離レベルを指定する）。
-    let beginTransaction (runtime: SessionRuntime) (readOnly: bool) (isolation: IsolationLevel) =
+    let beginTransaction (readOnly: bool) (isolation: IsolationLevel) (runtime: SessionRuntime) =
         lock runtime.WriteGate (fun () ->
             SessionHelpers.currentLocal runtime
             >>= fun state ->
                 runtime.Host.Begin(state, readOnly, isolation)
-                |> Result.map (fun next ->
-                    SessionHelpers.setLocalTxn runtime next
-                    ()))
+                |> Result.map (SessionHelpers.setLocalTxn runtime))
 
     /// COMMIT。
     /// <remarks>
@@ -85,8 +83,8 @@ module internal SessionExec =
                 runtime.Host.Commit state
                 >>= fun (outcome, _) -> SessionHelpers.applyCommitOutcome runtime outcome)
         >>= fun () ->
-            SessionExecExclusive.autoAnalyzeIfNeeded runtime runtime.Limits
-            ret ()
+            SessionExecExclusive.autoAnalyzeIfNeeded runtime.Limits runtime
+            OkUnit
 
     /// ROLLBACK。
     /// <remarks>
@@ -100,7 +98,7 @@ module internal SessionExec =
                 match runtime.Host.Rollback state with
                 | Ok(next, _) ->
                     SessionHelpers.setLocalTxn runtime next
-                    ret ()
+                    OkUnit
                 | Error e ->
                     if state.ReadOnly then
                         SessionHelpers.setLocalTxn runtime TxnState.None
@@ -110,13 +108,13 @@ module internal SessionExec =
     /// transactionを開始し、競合時にbodyを再試行する（末尾再帰）。
     [<TailCall>]
     let rec withTransactionRetry
-        (runtime: SessionRuntime)
+        (attempt: int)
         (isolation: IsolationLevel)
         (maxRetries: int)
-        (attempt: int)
         (body: unit -> Result<'T, DbError>)
+        (runtime: SessionRuntime)
         =
-        match beginTransaction runtime false isolation with
+        match beginTransaction false isolation runtime with
         | Ok() ->
             match body () with
             | Ok value ->
@@ -127,7 +125,7 @@ module internal SessionExec =
 
                     if e.Kind = ErrorKind.ConflictError && attempt < maxRetries then
                         SessionHelpers.backoffForRetry attempt
-                        withTransactionRetry runtime isolation maxRetries (attempt + 1) body
+                        withTransactionRetry (attempt + 1) isolation maxRetries body runtime
                     else
                         err e
             | Error e ->
@@ -135,7 +133,7 @@ module internal SessionExec =
 
                 if e.Kind = ErrorKind.ConflictError && attempt < maxRetries then
                     SessionHelpers.backoffForRetry attempt
-                    withTransactionRetry runtime isolation maxRetries (attempt + 1) body
+                    withTransactionRetry (attempt + 1) isolation maxRetries body runtime
                 else
                     err e
         | Error e -> err e
@@ -152,28 +150,28 @@ module internal SessionExec =
     let close (runtime: SessionRuntime) =
         lock runtime.WriteGate (fun () ->
             match SessionHelpers.captureForClose runtime with
-            | None -> ret ()
             | Some state ->
                 SessionHelpers.drainReaders runtime
 
                 let rollback =
                     if TxnState.inTransaction state then
                         match runtime.Host.Rollback state with
-                        | Ok _ -> ret ()
-                        | Error _ when runtime.Host.IsClosed -> ret ()
+                        | Ok _ -> OkUnit
+                        | Error _ when runtime.Host.IsClosed -> OkUnit
                         | Error e -> err e
                     else
-                        ret ()
+                        OkUnit
 
                 state.Lease |> Option.iter _.Release()
-                let closeResult = if runtime.OwnsHost then runtime.Host.Close() else ret ()
-                SessionHelpers.closeOutcome rollback closeResult)
+                let closeResult = if runtime.OwnsHost then runtime.Host.Close() else OkUnit
+                SessionHelpers.closeOutcome rollback closeResult
+            | None -> OkUnit)
 
     /// 解析済みの1文を実行する（テスト・ベンチ用。`Execute` と同じゲートを通る）。
-    let executeStatement (runtime: SessionRuntime) (stmt: Statement) =
+    let internal executeStatement (stmt: Statement) (runtime: SessionRuntime) =
         if SessionHelpers.isClosed runtime then
-            err (SessionHelpers.closedError ())
+            SessionHelpers.closedError () |> err
         else
             match runtime.Host.DurabilityFailure with
             | Some e when not (SessionHelpers.isClosingStatement stmt) -> err e
-            | _ -> executeStatements runtime runtime.Limits false [ stmt ] |> Result.map fst
+            | _ -> executeStatements false runtime.Limits [ stmt ] runtime

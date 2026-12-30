@@ -33,7 +33,7 @@ type internal PartitionWriter internal (sinks: Sink array, paths: string array) 
         if i >= sinks.Length then
             match firstError with
             | Some e -> err e
-            | None -> ret ()
+            | None -> OkUnit
         else
             match SpillRun.closeSinkResult sinks.[i] with
             | Ok() -> closeSinksResultLoop (i + 1) firstError sinks

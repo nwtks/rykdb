@@ -10,7 +10,7 @@ module internal ForeignKeyCheckChild =
     let private parentSchemaOf (catalog: Catalog) (table: string) =
         match Catalog.findTable table catalog with
         | Some defn -> Catalog.toTableSchema defn
-        | None -> err (DbError.name (sprintf "参照先テーブル%sが存在しません" table))
+        | None -> sprintf "参照先テーブル%sが存在しません" table |> DbError.name |> err
 
     /// 1つの外部キー定義から子行の検査を準備する。
     let private childCheckOf (catalog: Catalog) (schema: TableSchema) (fk: ForeignKeyDefinition) =

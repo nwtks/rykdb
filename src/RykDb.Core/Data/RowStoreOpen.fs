@@ -75,7 +75,7 @@ module internal RowStoreOpen =
     /// format検証に失敗したらロックを解放する。
     let private ensureFormatOrRelease (root: string) (format: System.IO.FileStream) (lease: ProcessLockLease) =
         match ensureFormat root format with
-        | Ok() -> ret ()
+        | Ok() -> OkUnit
         | Error e ->
             lease.ForceRelease()
             err e

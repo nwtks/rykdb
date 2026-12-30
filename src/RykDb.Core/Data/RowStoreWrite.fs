@@ -222,14 +222,14 @@ module internal RowStoreWrite =
         else
             match store.Host with
             | Some host -> host.CheckWritePressureNonBlocking()
-            | None -> ret ()
+            | None -> OkUnit
             >>= fun () ->
                 let engine = store.Engine.WithActiveSnapshot activeSnapshot
 
                 writeEngineBatchOf deferDurability physicalEntries engine
                 >>= fun updated ->
                     let bumped = bumpEngineSeqNo physicalEntries updated store
-                    ret (afterWrite lastCommitSeqNo activeSnapshot bumped store)
+                    afterWrite lastCommitSeqNo activeSnapshot bumped store |> ret
 
     /// 自分のactive snapshotと他storeの最古snapshotの小さい方をGC境界にする。
     let private commitSnapshotOf

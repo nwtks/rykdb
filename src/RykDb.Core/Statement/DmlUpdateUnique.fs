@@ -43,14 +43,14 @@ module internal DmlUpdateUnique =
             let! newKey = encodeKeyValues positions newRow
 
             match newKey with
-            | None -> return seen, changed
             | Some key ->
                 if Set.contains key seen then
-                    return! err (DbError.constraintViolation (sprintf "UNIQUE制約に違反: %s" idx.Name))
+                    return! sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation |> err
                 else
                     let! oldKey = encodeKeyValues positions oldRow
                     let changed = if oldKey = newKey then changed else newRow :: changed
                     return Set.add key seen, changed
+            | None -> return seen, changed
         }
 
     /// 更新後のキー集合に重複が無いか検査し、値が変わった行を集める。
@@ -64,19 +64,19 @@ module internal DmlUpdateUnique =
     let private baseSlotsFor (baseSlots: Map<string, (byte array * Row option) list>) (idx: IndexSchema) =
         match Map.tryFind idx.Name baseSlots with
         | Some slots -> ret slots
-        | None -> err (DbError.internalError (sprintf "UNIQUE索引%sの文開始スロットがありません" idx.Name))
+        | None -> sprintf "UNIQUE索引%sの文開始スロットがありません" idx.Name |> DbError.internalError |> err
 
     /// 更新対象外の主キーが1行でもあればtrue（先頭で打ち切る）。
     [<TailCall>]
     let rec private existsOutsidePks (schema: TableSchema) (updatedPks: Set<SqlValue array>) (cur: Op) =
         match Op.next cur with
         | OpStep.OpError e -> err e
-        | OpStep.OpDone -> ret false
+        | OpStep.OpDone -> OkFalse
         | OpStep.OpRow(row, next) ->
             if Set.contains (TableSchema.primaryKeyOf schema row) updatedPks then
                 existsOutsidePks schema updatedPks next
             else
-                ret true
+                OkTrue
 
     /// 更新後のUNIQUE索引に他行が残っていないか検査する。
     /// `slots` は文開始時に1回だけ変換したtransactionのスロット。
@@ -103,9 +103,9 @@ module internal DmlUpdateUnique =
                     slots
 
             match existsOutsidePks schema updatedPks scan with
-            | Error e -> return! err e
-            | Ok true -> return! err (DbError.constraintViolation (sprintf "UNIQUE制約に違反: %s" idx.Name))
+            | Ok true -> return! sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation |> err
             | Ok false -> return ()
+            | Error e -> return! err e
         }
 
     /// 値が変わった行の既存キーを検査する。
@@ -126,7 +126,7 @@ module internal DmlUpdateUnique =
                 >>= fun () ->
                     let values = positions |> List.map (fun i -> newRow.[i]) |> List.toArray
                     checkExistingUpdated schema updatedPks slots pkMask idx values ctx)
-            (ret ())
+            OkUnit
 
     /// 1つのUNIQUE索引について更新前後のキーを検査する。
     /// `baseSlots` は文開始時のtransactionスロット（索引名 -> スロット）。

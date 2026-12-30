@@ -8,7 +8,7 @@ namespace RykDb.Core
 module internal SessionHelpers =
     /// 解析結果キャッシュの上限（超えたら最古の1件を追い出す）。
     [<Literal>]
-    let ParseCacheCapacity = 512
+    let private ParseCacheCapacity = 512
 
     /// `SessionOptions` から実行用の上限を作る。
     let private limitsOfOptions (options: SessionOptions) : ResultLimits =
@@ -47,8 +47,7 @@ module internal SessionHelpers =
             WriteGate = obj ()
             ParseCache = System.Collections.Generic.Dictionary<obj, ParseCacheEntry>()
             SelectPlanCache =
-                System.Collections.Concurrent.ConcurrentDictionary<obj, EnginePlanCache.CachedSelectPlan>
-                    HashIdentity.Reference
+                System.Collections.Concurrent.ConcurrentDictionary<obj, CachedSelectPlan> HashIdentity.Reference
             Limits = limits
             InitialBudget =
                 {
@@ -81,7 +80,7 @@ module internal SessionHelpers =
     /// WriteGate内で現在の接続状態を読む（Closedならエラー）。
     let currentLocal (runtime: SessionRuntime) =
         match lock runtime.StateGate (fun () -> runtime.Local) with
-        | LocalSession.Closed -> err (closedError ())
+        | LocalSession.Closed -> closedError () |> err
         | LocalSession.Open state -> ret state
 
     /// 接続ローカルのtransaction状態を更新する。
@@ -111,14 +110,14 @@ module internal SessionHelpers =
 
     /// パラメータ配列を先頭から検査する。
     [<TailCall>]
-    let rec validateParameter (parameters: SqlValue array) (i: int) =
+    let rec private validateParameter (parameters: SqlValue array) (i: int) =
         if i >= parameters.Length then
-            ret ()
+            OkUnit
         else
             match parameters.[i] with
-            | SqlValue.Unloaded -> err (DbError.typeError "パラメータにSqlValue.Unloadedは指定できません")
-            | SqlValue.Text s when isNull s -> err (DbError.typeError "パラメータのTEXTにnullは指定できません")
-            | SqlValue.Blob b when isNull b -> err (DbError.typeError "パラメータのBLOBにnull配列は指定できません")
+            | SqlValue.Unloaded -> DbError.typeError "パラメータにSqlValue.Unloadedは指定できません" |> err
+            | SqlValue.Text s when isNull s -> DbError.typeError "パラメータのTEXTにnullは指定できません" |> err
+            | SqlValue.Blob b when isNull b -> DbError.typeError "パラメータのBLOBにnull配列は指定できません" |> err
             | _ -> validateParameter parameters (i + 1)
 
     /// パラメータに `SqlValue.Unloaded`（内部専用の未復号マーカー）が含まれていないか検査する。
@@ -126,7 +125,7 @@ module internal SessionHelpers =
     /// `Blob` の配列は呼び出し側と共有しない（`Row.copyRow` で複製する）。
     let validateParameters (parameters: SqlValue array) =
         if isNull parameters then
-            err (DbError.typeError "parametersにnullは指定できません")
+            DbError.typeError "parametersにnullは指定できません" |> err
         elif parameters.Length = 0 then
             OkUnit
         else
@@ -153,7 +152,7 @@ module internal SessionHelpers =
                     ret statements)
 
     /// 位置パラメータ付きSQLを解析する（同じSQL・同じ値なら解析結果を再利用する）。
-    let parseStatementsFor (runtime: SessionRuntime) (parameters: SqlValue array) (sql: string) =
+    let parseStatementsFor (parameters: SqlValue array) (sql: string) (runtime: SessionRuntime) =
         if parameters.Length = 0 then
             parseCached runtime (box sql) (fun () -> Parser.parseStatementsWith [||] sql)
         else
@@ -161,7 +160,7 @@ module internal SessionHelpers =
             parseCached runtime key (fun () -> Parser.parseStatementsWith parameters sql)
 
     /// 名前付きパラメータSQLを解析する（同じSQL・同じ値なら解析結果を再利用する）。
-    let parseStatementsForNamed (runtime: SessionRuntime) (named: Map<string, SqlValue>) (sql: string) =
+    let parseStatementsForNamed (named: Map<string, SqlValue>) (sql: string) (runtime: SessionRuntime) =
         let key = NamedParseKey(sql, named) :> obj
         parseCached runtime key (fun () -> Parser.parseStatementsWithNamed [||] named sql)
 
@@ -178,7 +177,7 @@ module internal SessionHelpers =
 
     /// 呼び出し単位のキャンセルトークンを反映した実行用制限。
     /// トークンが有効なら `SessionOptions.Cancel` より優先する。
-    let limitsWithCancel (runtime: SessionRuntime) (cancel: System.Threading.CancellationToken) =
+    let limitsWithCancel (cancel: System.Threading.CancellationToken) (runtime: SessionRuntime) =
         if cancel.CanBeCanceled then
             { runtime.Limits with Cancel = cancel }
         else
@@ -198,7 +197,7 @@ module internal SessionHelpers =
         function
         | CommitOutcome.Committed next ->
             setLocalTxn runtime next
-            ret ()
+            OkUnit
         | CommitOutcome.CommittedUnsynced(next, e)
         | CommitOutcome.RolledBack(next, e) ->
             setLocalTxn runtime next
@@ -241,7 +240,7 @@ module internal SessionHelpers =
         System.Threading.Thread.Sleep(1 <<< shift)
 
     /// snapshot age の上限を超えているか。
-    let snapshotAgeExceeded (runtime: SessionRuntime) (state: TxnState) =
+    let snapshotAgeExceeded (state: TxnState) (runtime: SessionRuntime) =
         if runtime.Options.MaxSnapshotAge < 0L then
             false
         else
@@ -260,7 +259,7 @@ module internal SessionHelpers =
 
     /// 統計が古くなったテーブル（無ければNone）。
     /// 変更行数が下限以上で、行数の20%以上が変わったものを変更行数の多い順に選ぶ。
-    let staleTableOfAutoAnalyze (runtime: SessionRuntime) (catalog: Catalog) =
+    let staleTableOfAutoAnalyze (catalog: Catalog) (runtime: SessionRuntime) =
         let minChanges = runtime.Options.AutoAnalyzeMinChanges
 
         if minChanges <= 0L then
@@ -268,7 +267,7 @@ module internal SessionHelpers =
         else
             catalog.Stats
             |> List.filter (fun s -> s.Changes >= minChanges && (s.RowCount <= 0L || s.Changes * 5L >= s.RowCount))
-            |> List.sortByDescending (fun s -> s.Changes)
+            |> List.sortByDescending _.Changes
             |> List.tryHead
             |> Option.map _.Table
 
@@ -295,7 +294,7 @@ module internal SessionHelpers =
     /// rollbackとhost closeの結果を最初のエラーだけ返す。
     let closeOutcome (rollback: Result<unit, DbError>) (closeResult: Result<unit, DbError>) =
         match rollback, closeResult with
-        | Ok(), Ok() -> ret ()
+        | Ok(), Ok() -> OkUnit
         | Ok(), Error e
         | Error e, _ -> err e
 

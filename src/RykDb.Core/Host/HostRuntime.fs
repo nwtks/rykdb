@@ -59,18 +59,9 @@ type internal HostRuntime =
     }
 
 module internal HostRuntime =
-    /// 捕捉→pinの再試行回数の上限。
-    /// 超えたら公開状態の変化を待ってから再捕捉する（WriteGate / CommitGateは取らない）。
-    [<Literal>]
-    let SnapshotRetryLimit = 8
-
     /// 再試行の上限後、公開状態の変化を待つ最大時間（ミリ秒）。
     [<Literal>]
     let private SnapshotRetryWaitMs = 50
-
-    /// Group commitで1回にまとめる要求数。
-    [<Literal>]
-    let CommitGroupMax = 64
 
     /// 初期状態からホストの共有状態を作る。
     let create
@@ -170,8 +161,8 @@ module internal HostRuntime =
     let isClosed (runtime: HostRuntime) =
         lock runtime.StateGate (fun () ->
             match runtime.Lifecycle with
-            | HostLifecycle.Closed _ -> true
-            | HostLifecycle.Running _ -> false)
+            | HostLifecycle.Running _ -> false
+            | HostLifecycle.Closed _ -> true)
 
     /// DDLが待機中または実行中か。
     let ddlPending (runtime: HostRuntime) =
@@ -187,7 +178,6 @@ module internal HostRuntime =
             ()
         else
             match runtime.Lifecycle with
-            | HostLifecycle.Closed _ -> ()
             | HostLifecycle.Running _ ->
                 let remaining = deadline - System.Diagnostics.Stopwatch.GetTimestamp()
 
@@ -202,6 +192,7 @@ module internal HostRuntime =
 
                     System.Threading.Monitor.Wait(runtime.StateGate, ms) |> ignore
                     waitForPublishChangeLoop runtime since deadline
+            | HostLifecycle.Closed _ -> ()
 
     /// 再試行の上限後、公開状態の変化を待つ（WriteGate / CommitGateは取らない）。
     let waitForPublishChange (since: int64) (runtime: HostRuntime) =
@@ -250,22 +241,12 @@ module internal HostRuntime =
         else
             after.Store.Engine.WalState
 
-    /// gate外でfsyncを待ち、失敗を永続化エラーとして返す。
-    let private awaitDurability (runtime: HostRuntime) (value: 'a) (position: WalState option) =
-        match position with
-        | Some pos ->
-            match runtime.Durability.Await pos with
-            | Ok() -> ret (value, None)
-            | Error e -> ret (value, Some e)
-        | None -> ret (value, None)
-
     /// 保守操作のgateの内側でrunを実行し、WAL位置を記録する。
     let private runUnderWriteGate (runtime: HostRuntime) (run: Committed -> Result<Committed * 'a, DbError>) =
         lock runtime.WriteGate (fun () ->
             lock runtime.CommitGate (fun () ->
                 lock runtime.ManagerGate (fun () ->
                     match snapshot runtime with
-                    | HostLifecycle.Closed _ -> closedError () |> err, None
                     | HostLifecycle.Running current ->
                         let current = reclaimAbandoned current runtime
                         let store, lease = RowStoreScan.acquireSnapshot current.Store
@@ -301,7 +282,17 @@ module internal HostRuntime =
 
                                 err e, None
                         finally
-                            lease.Dispose())))
+                            lease.Dispose()
+                    | HostLifecycle.Closed _ -> closedError () |> err, None)))
+
+    /// gate外でfsyncを待ち、失敗を永続化エラーとして返す。
+    let private awaitDurability (runtime: HostRuntime) (value: 'a) (position: WalState option) =
+        match position with
+        | Some pos ->
+            match runtime.Durability.Await pos with
+            | Ok() -> ret (value, None)
+            | Error e -> ret (value, Some e)
+        | None -> ret (value, None)
 
     /// WriteGateの内側で実行し、WALを進めたときだけfsyncをgateの外で待つ。
     /// <remarks>
@@ -333,19 +324,19 @@ module internal HostRuntime =
     let withManagerGate (run: Committed -> Result<Committed * 'a, DbError>) (runtime: HostRuntime) =
         lock runtime.ManagerGate (fun () ->
             match snapshot runtime with
-            | HostLifecycle.Closed _ -> closedError () |> err
             | HostLifecycle.Running current ->
                 let current = reclaimAbandoned current runtime
-                run current)
+                run current
+            | HostLifecycle.Closed _ -> closedError () |> err)
 
     /// WriteGateの外でL0のslowdownを待つ（stopしきい値の拒否は書き込み時に判定する）。
     let waitForWritePressure (runtime: HostRuntime) =
         match snapshot runtime with
-        | HostLifecycle.Closed _ -> ()
         | HostLifecycle.Running current ->
             match current.Store.Host with
             | Some host -> host.WaitForWritePressure() |> ignore
             | None -> ()
+        | HostLifecycle.Closed _ -> ()
 
     /// 文の実行結果から、次回の接続ローカル状態を作る。
     let private nextLocalOf (local: TxnState) (next: ExecState) =
@@ -374,8 +365,8 @@ module internal HostRuntime =
         (local: TxnState)
         (limits: ResultLimits)
         (stmt: Statement)
-        (current: Committed)
         (runtime: HostRuntime)
+        (current: Committed)
         =
         Engine.executeStatementWithLimits limits stmt (execStateOf current local)
         >>= fun (next, result) -> publishStatement runtime current next (nextLocalOf local next) result

@@ -186,7 +186,6 @@ module internal JoinItem =
     /// bushy木の葉から部分木ノードを作る。
     let private leafNodeOf (env: BushyEnv) (name: string) (usedOn: Set<int>) (usedWhere: Set<int>) =
         match env.ByName |> Map.tryFind name with
-        | None -> err (DbError.internalError "bushy計画の葉がFROM / JOINの別名に対応しません")
         | Some index ->
             ret
                 {
@@ -196,6 +195,7 @@ module internal JoinItem =
                     UsedOn = usedOn
                     UsedWhere = usedWhere
                 }
+        | None -> DbError.internalError "bushy計画の葉がFROM / JOINの別名に対応しません" |> err
 
     /// 右部分木の参照名（葉なら別名、節なら空）。
     let private rightNameOf =

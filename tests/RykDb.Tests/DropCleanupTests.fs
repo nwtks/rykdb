@@ -21,7 +21,7 @@ type private FailingScanEngine(inner: IStorageEngine) =
 
         member _.FlushNow allocate =
             inner.FlushNow allocate
-            |> Result.map (fun (next, error) -> FailingScanEngine(next) :> IStorageEngine, error)
+            |> Result.map (fun (next, error) -> FailingScanEngine next :> IStorageEngine, error)
 
         member _.GetAtMasked key mask visible = inner.GetAtMasked key mask visible
         member _.GetManyMasked keys mask visible = inner.GetManyMasked keys mask visible
@@ -40,11 +40,11 @@ type private FailingScanEngine(inner: IStorageEngine) =
 
         member _.WriteBatch entries =
             inner.WriteBatch entries
-            |> Result.map (fun next -> FailingScanEngine(next) :> IStorageEngine)
+            |> Result.map (fun next -> FailingScanEngine next :> IStorageEngine)
 
         member _.WriteBatchDeferred entries =
             inner.WriteBatchDeferred entries
-            |> Result.map (fun next -> FailingScanEngine(next) :> IStorageEngine)
+            |> Result.map (fun next -> FailingScanEngine next :> IStorageEngine)
 
         member _.WithNextSeqNo next =
             FailingScanEngine(inner.WithNextSeqNo next) :> IStorageEngine
@@ -57,7 +57,7 @@ type private FailingScanEngine(inner: IStorageEngine) =
 
         member _.FlushIfNeeded allocate =
             inner.FlushIfNeeded allocate
-            |> Result.map (fun (next, flushed) -> FailingScanEngine(next) :> IStorageEngine, flushed)
+            |> Result.map (fun (next, flushed) -> FailingScanEngine next :> IStorageEngine, flushed)
 
         member _.FreezeIfNeeded() = inner.FreezeIfNeeded()
         member _.Close() = inner.Close()
@@ -88,7 +88,7 @@ let ``DropCleanupRecovery: 後始末に失敗してもジャーナルを残し�
             }
 
         let recovered =
-            match DropCleanupRecovery.recover failing (TransactionManager.create ()) catalog with
+            match DropCleanupRecovery.recover (TransactionManager.create ()) failing catalog with
             | Ok ready -> ready
             | Error e -> failwithf "後始末の失敗で recover が Error になりました: %s" (DbError.toDisplayString e)
 
@@ -117,7 +117,7 @@ let ``DropCleanupRecovery: カタログに現れたspaceは掃除せずジャー
         ok (DropCleanup.add store.Root [ "t:kept" ])
 
         let recovered =
-            DropCleanupRecovery.recover store (TransactionManager.create ()) catalog |> ok
+            DropCleanupRecovery.recover (TransactionManager.create ()) store catalog |> ok
 
         // カタログにあるので掃除せず、ジャーナルからだけ外す。
         Assert.Empty(ok (DropCleanup.pending dir))

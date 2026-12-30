@@ -27,7 +27,7 @@ module internal PlanSubquery =
         (plan: PlannedQuery)
         =
         if plan.Header.Columns.Length <> 1 then
-            err (singleColumnSubqueryMessage plan.Header.Columns.Length)
+            singleColumnSubqueryMessage plan.Header.Columns.Length |> err
         else
             let refs = PlanScope.outerRefs plan.Input scopes plan.Tree
 

@@ -130,7 +130,7 @@ module internal DdlTable =
 
         match existing, c.IfNotExists with
         | Some _, true -> ret state
-        | Some _, false -> err (sprintf "テーブル%sは既に存在します" c.Name |> DbError.alreadyExists)
+        | Some _, false -> sprintf "テーブル%sは既に存在します" c.Name |> DbError.alreadyExists |> err
         | None, _ ->
             result {
                 let! schema = TableSchema.ofCreateTable c
@@ -168,7 +168,7 @@ module internal DdlTable =
             sprintf "テーブル%sは%sの外部キーから参照されているため削除できません" defn.Name child.Name
             |> DbError.constraintViolation
             |> err
-        | None -> ret ()
+        | None -> OkUnit
 
     /// 削除対象のテーブルと索引のkeyspaceを列挙する。
     let private spacesOfDroppedTable (defn: TableDefinition) (state: ExecState) =
@@ -197,11 +197,6 @@ module internal DdlTable =
     /// 後始末が中断しても、次回のCREATE TABLEが同名keyspaceを空にしてから作る。
     let private dropTableCore (name: string) (ifExists: bool) (state: ExecState) =
         match Catalog.findTable name state.Catalog with
-        | None ->
-            if ifExists then
-                ret state
-            else
-                err (sprintf "テーブル%sが存在しません" name |> DbError.notFound)
         | Some defn ->
             result {
                 do! checkNoReferencingTables defn state
@@ -210,6 +205,11 @@ module internal DdlTable =
                 let! next = ExecState.saved (Catalog.removeTable name state.Catalog) state
                 return finishDrop spaces next state
             }
+        | None ->
+            if ifExists then
+                ret state
+            else
+                sprintf "テーブル%sが存在しません" name |> DbError.notFound |> err
 
     /// DROP TABLE
     /// （後始末をジャーナルに書いてからカタログを削除する）。

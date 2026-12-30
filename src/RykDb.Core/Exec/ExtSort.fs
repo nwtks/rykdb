@@ -109,7 +109,7 @@ module internal ExtSort =
 
         if idx < 0 then
             closeAll budget states
-            ret ()
+            OkUnit
         else
             let chosen = states.[idx]
 
@@ -129,7 +129,7 @@ module internal ExtSort =
                     err e
             | None ->
                 closeAll budget states
-                ret ()
+                OkUnit
 
     /// マージ済みsinkを閉じてrun pathを確定する。
     let private finishMergedSink (sink: Sink) (path: string) =

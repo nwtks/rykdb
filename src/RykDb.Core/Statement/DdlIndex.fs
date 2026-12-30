@@ -13,14 +13,14 @@ module internal DdlIndex =
 
             do!
                 if Catalog.isReservedIndexName ci.Name then
-                    err (DbError.name (sprintf "索引名%sは予約されています" ci.Name))
+                    sprintf "索引名%sは予約されています" ci.Name |> DbError.name |> err
                 else
-                    ret ()
+                    OkUnit
 
             do!
                 match Catalog.findIndex ci.Name state.Catalog with
-                | Some _ -> err (sprintf "索引%sは既に存在します" ci.Name |> DbError.alreadyExists)
-                | None -> ret ()
+                | Some _ -> sprintf "索引%sは既に存在します" ci.Name |> DbError.alreadyExists |> err
+                | None -> OkUnit
         }
 
     /// 索引列の名前検査（空でなく、重複しないこと）。
@@ -28,14 +28,14 @@ module internal DdlIndex =
         result {
             do!
                 if List.isEmpty ci.Columns then
-                    err (DbError.constraintViolation (sprintf "索引%sの列が空です" ci.Name))
+                    sprintf "索引%sの列が空です" ci.Name |> DbError.constraintViolation |> err
                 else
-                    ret ()
+                    OkUnit
 
             do!
                 match SqlName.duplicate ci.Columns with
-                | Some name -> err (DbError.name (sprintf "索引%sの列%sが重複しています" ci.Name name))
-                | None -> ret ()
+                | Some name -> sprintf "索引%sの列%sが重複しています" ci.Name name |> DbError.name |> err
+                | None -> OkUnit
         }
 
     /// 索引列がテーブルに存在することを検査する。
@@ -45,12 +45,11 @@ module internal DdlIndex =
             |> List.filter (fun n -> tableDef.Columns |> List.exists (fun c -> SqlName.equal n c.Name) |> not)
 
         if not (List.isEmpty missing) then
-            err (
-                sprintf "テーブル%sに列%sがありません" ci.Table (System.String.Join(", ", missing))
-                |> DbError.notFound
-            )
+            sprintf "テーブル%sに列%sがありません" ci.Table (System.String.Join(", ", missing))
+            |> DbError.notFound
+            |> err
         else
-            ret ()
+            OkUnit
 
     /// 索引列の検証（空でなく、重複せず、テーブルに存在すること）。
     let private validateIndexColumns (ci: CreateIndex) (tableDef: TableDefinition) =
@@ -129,7 +128,7 @@ module internal DdlIndex =
                             | _ -> checkUniqueEntries cancel idx (Some prefix) rest
                         | Error e -> err e
                 | Error e -> err e
-            | SstStepDone -> ret ()
+            | SstStepDone -> OkUnit
             | SstStepError e -> err e
 
     /// 索引keyspaceのUNIQUE制約を検査する。
@@ -157,7 +156,6 @@ module internal DdlIndex =
     /// 索引keyspaceに全行の索引エントリを書き込む。
     let private backfillIndex (tableName: string) (idx: IndexSchema) (state: ExecState) =
         match Catalog.findTable tableName state.Catalog with
-        | None -> ret state
         | Some defn ->
             result {
                 let! schema = Catalog.toTableSchema defn
@@ -174,6 +172,7 @@ module internal DdlIndex =
                 let! filled = writeIndexEntries space withIndex idx rows cleared
                 return! checkBackfillUnique idx filled
             }
+        | None -> ret state
 
     /// backfill後にカタログを保存し、ジャーナルを取り消す。
     let private finishIndexCreation (space: string) (next: Catalog) (filled: ExecState) (state: ExecState) =
@@ -186,7 +185,6 @@ module internal DdlIndex =
     /// CREATE INDEX本体（排他は呼び出し側で取る）。
     let private createIndexCore (ci: CreateIndex) (state: ExecState) =
         match Catalog.findTable ci.Table state.Catalog with
-        | None -> err (sprintf "テーブル%sが存在しません" ci.Table |> DbError.notFound)
         | Some tableDef ->
             result {
                 do! validateIndexName ci state
@@ -195,6 +193,7 @@ module internal DdlIndex =
                 let! filled = backfillIndex ci.Table idxSchema state
                 return! finishIndexCreation space next filled state
             }
+        | None -> sprintf "テーブル%sが存在しません" ci.Table |> DbError.notFound |> err
 
     /// CREATE INDEX
     /// （索引keyspaceを空にしてからbackfillする）。
@@ -217,13 +216,10 @@ module internal DdlIndex =
     /// 後始末が中断しても、次回のCREATE INDEXが同名keyspaceを空にしてから作る。
     let private dropIndexCore (name: string) (ifExists: bool) (state: ExecState) =
         match Catalog.findIndex name state.Catalog with
-        | None ->
-            if ifExists then
-                ret state
-            else
-                err (sprintf "索引%sが存在しません" name |> DbError.notFound)
         | Some defn when Catalog.isReservedIndexName defn.IndexName ->
-            err (DbError.constraintViolation (sprintf "索引%sはUNIQUE制約用のためDROPできません" defn.IndexName))
+            sprintf "索引%sはUNIQUE制約用のためDROPできません" defn.IndexName
+            |> DbError.constraintViolation
+            |> err
         | Some defn ->
             result {
                 let space = Catalog.indexStorage defn
@@ -231,6 +227,11 @@ module internal DdlIndex =
                 let! next = ExecState.saved (Catalog.removeIndex name state.Catalog) state
                 return clearIndexSpace space next
             }
+        | None ->
+            if ifExists then
+                ret state
+            else
+                sprintf "索引%sが存在しません" name |> DbError.notFound |> err
 
     /// DROP INDEX。
     /// `IF EXISTS` で対象が無ければ排他を取る前に返す。

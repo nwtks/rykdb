@@ -36,7 +36,7 @@ module internal TableSchema =
     let private validateColumnNames (columns: ColumnDefinition list) =
         match columns |> List.map _.Name |> SqlName.duplicate with
         | Some name -> sprintf "列%sが重複しています" name |> DbError.name |> err
-        | None -> ret ()
+        | None -> OkUnit
 
     /// PRIMARY KEYの定義を1つだけ取り出す。
     /// 列レベルとテーブルレベルの両方、複数のテーブル制約はエラーにする。
@@ -77,7 +77,7 @@ module internal TableSchema =
             names
             |> List.map (fun name ->
                 match columns |> List.tryFindIndex (fun col -> SqlName.equal col.Name name) with
-                | Some _ -> ret ()
+                | Some _ -> OkUnit
                 | None -> sprintf "主キー列%sが定義されていません" name |> DbError.name |> err)
             |> all
             |> Result.map ignore
@@ -93,7 +93,7 @@ module internal TableSchema =
                 names
                 |> List.map (fun name ->
                     match columns |> List.tryFindIndex (fun col -> SqlName.equal col.Name name) with
-                    | Some _ -> ret ()
+                    | Some _ -> OkUnit
                     | None -> sprintf "UNIQUE制約の列%sが定義されていません" name |> DbError.name |> err)
                 |> all
                 |> Result.map ignore
@@ -121,7 +121,7 @@ module internal TableSchema =
                 if c.Columns.IsEmpty then
                     sprintf "テーブル%sに列がありません" c.Name |> DbError.constraintViolation |> err
                 else
-                    ret ()
+                    OkUnit
 
             do! validateColumnNames c.Columns
             let! pkNames = primaryKeyNames c
@@ -174,7 +174,7 @@ module internal TableSchema =
                         |> DbError.constraintViolation
                         |> err
                     else
-                        ret ())
+                        OkUnit)
                 ()
 
     /// DECIMAL(p, s) の引数を検証する。
@@ -182,14 +182,14 @@ module internal TableSchema =
     let validateTypeArguments (col: ColumnDefinition) =
         if col.DataType <> DataType.Decimal then
             if col.TypeArguments.IsEmpty then
-                ret ()
+                OkUnit
             else
                 sprintf "%s以外に型引数は指定できません" (DataType.toSqlName col.DataType)
                 |> DbError.constraintViolation
                 |> err
         else
             match col.TypeArguments with
-            | [] -> ret ()
+            | [] -> OkUnit
             | [ "n", p; "n", s ] ->
                 if p < 1 || p > 28 then
                     sprintf "列%sのDECIMALの精度は1から28で指定してください" col.Name
@@ -200,7 +200,7 @@ module internal TableSchema =
                     |> DbError.constraintViolation
                     |> err
                 else
-                    ret ()
+                    OkUnit
             | _ ->
                 sprintf "列%sのDECIMALの型引数は(精度, 位取り)で指定してください" col.Name
                 |> DbError.constraintViolation
@@ -227,8 +227,8 @@ module internal TableSchema =
                     |> DbError.constraintViolation
                     |> err
                 else
-                    ret ()
-        | _ -> ret ()
+                    OkUnit
+        | _ -> OkUnit
 
     /// 主キー部分だけ取り出す。
     let primaryKeyOf (schema: TableSchema) (row: Row) =

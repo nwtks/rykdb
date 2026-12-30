@@ -182,8 +182,8 @@ module internal PlanExecJoin =
     /// ハッシュ結合を実行する（結合キーの確認と種類別の振り分け）。
     let private execHashJoin (ctx: ExecContext) (frame: JoinFrame) (left: Op) (right: Op) =
         match frame.Keys with
-        | None -> err (DbError.internalError "ハッシュ結合に結合キーがありません")
         | Some keys -> hashJoinOfKeys ctx frame keys left right
+        | None -> DbError.internalError "ハッシュ結合に結合キーがありません" |> err
 
     /// INNERマージ結合を実行する。
     let private execInnerMergeJoin (ctx: ExecContext) (frame: JoinFrame) (keys: JoinKeys) (left: Op) (right: Op) =
@@ -223,8 +223,8 @@ module internal PlanExecJoin =
     /// マージ結合を実行する（結合キーの確認と種類別の振り分け）。
     let private execMergeJoin (ctx: ExecContext) (frame: JoinFrame) (left: Op) (right: Op) =
         match frame.Keys with
-        | None -> err (DbError.internalError "マージ結合に結合キーがありません")
         | Some keys -> mergeJoinOfKeys ctx frame keys left right
+        | None -> DbError.internalError "マージ結合に結合キーがありません" |> err
 
     /// 結合アルゴリズムを選んで実行する。
     let execJoin (ctx: ExecContext) (frame: JoinFrame) (left: Op) (right: Op) =
@@ -378,13 +378,13 @@ module internal PlanExecJoin =
         | JoinAlgorithm.IndexNestedLoop JoinLookup.PrimaryKey -> execIndexJoinByPrimaryKey ctx frame left keys rightMask
         | JoinAlgorithm.IndexNestedLoop(JoinLookup.Index indexName) ->
             execIndexJoinByIndex ctx frame left keys rightMask indexName
-        | _ -> err (DbError.internalError "index nested loopではありません")
+        | _ -> DbError.internalError "index nested loopではありません" |> err
 
     /// インデックス入れ子ループを実行する（結合キーの確認とアルゴリズム別の振り分け）。
     let execIndexJoin (ctx: ExecContext) (frame: JoinFrame) (left: Op) =
         match frame.Keys with
-        | None -> err (DbError.internalError "index nested loopに結合キーがありません")
         | Some keys -> indexJoinOfKeys ctx frame left keys
+        | None -> DbError.internalError "index nested loopに結合キーがありません" |> err
 
     /// 索引引きで右へ要求する列マスク（走査のマスク + residualの参照列）。
     let private semiRightMask (ctx: ExecContext) (frame: SemiAntiFrame) (keys: JoinKeys) =

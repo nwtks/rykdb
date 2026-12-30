@@ -55,7 +55,7 @@ module internal HostMaintenance =
                     [ ("elapsedMs", box started.Elapsed.TotalMilliseconds) ]
                     runtime.Observability
 
-                ret ()
+                OkUnit
 
     /// flush後にcoordinatorの強制compactionを実行し、同期した状態を公開する。
     let private vacuumRunOf (runtime: HostRuntime) (current: Committed) =
@@ -92,7 +92,7 @@ module internal HostMaintenance =
             >>= fun ((), durabilityError) ->
                 match durabilityError with
                 | Some e -> err e
-                | None -> ret ()
+                | None -> OkUnit
 
         match result with
         | Ok() ->
@@ -106,7 +106,7 @@ module internal HostMaintenance =
                 [ ("elapsedMs", box started.Elapsed.TotalMilliseconds) ]
                 runtime.Observability
 
-            ret ()
+            OkUnit
         | Error e ->
             Observability.error
                 OperationKind.Compaction
@@ -143,7 +143,6 @@ module internal HostMaintenance =
     /// バックアップの本体（保守gateの内側で実行する）。
     let private backupLockedOf (targetDir: string) (runtime: HostRuntime) =
         match HostRuntime.snapshot runtime with
-        | HostLifecycle.Closed _ -> HostRuntime.closedError () |> err
         | HostLifecycle.Running current ->
             let current = HostRuntime.reclaimAbandoned current runtime
             let store, lease = RowStoreScan.acquireSnapshot current.Store
@@ -159,6 +158,7 @@ module internal HostMaintenance =
                     | None -> backupPinnedVersion targetDir runtime next flushedStore
             finally
                 lease.Dispose()
+        | HostLifecycle.Closed _ -> HostRuntime.closedError () |> err
 
     /// 保守gateを順に取得してバックアップを実行する。
     let private backupToLocked (targetDir: string) (runtime: HostRuntime) =
@@ -197,13 +197,13 @@ module internal HostMaintenance =
     /// lifecycleをClosedへ遷移させ、旧stateを返す（二重CloseはNone）。
     let private transitionToClosed (runtime: HostRuntime) =
         match HostRuntime.snapshot runtime with
-        | HostLifecycle.Closed _ -> None
         | HostLifecycle.Running current ->
             lock runtime.StateGate (fun () ->
                 runtime.Lifecycle <- HostLifecycle.Closed current
                 System.Threading.Monitor.PulseAll runtime.StateGate)
 
             Some current
+        | HostLifecycle.Closed _ -> None
 
     /// Close時にlifecycleをClosedへ遷移させ、旧stateを返す（二重CloseはNone）。
     let private captureForClose (runtime: HostRuntime) =
@@ -242,7 +242,6 @@ module internal HostMaintenance =
     /// </remarks>
     let close (runtime: HostRuntime) =
         match captureForClose runtime with
-        | None -> ret ()
         | Some state ->
             drainReaders runtime
             let syncError = syncWalOnClose runtime state
@@ -252,6 +251,7 @@ module internal HostMaintenance =
             match syncError with
             | Some e -> err e
             | None -> closeResult
+        | None -> OkUnit
 
     /// fsyncの失敗を回復する（最後に失敗したWAL位置を同じ手順で同期し直す）。
     /// 成功すると以後の書き込みが再び受け付けられる。Close後はエラー。

@@ -9,15 +9,15 @@ module internal ForeignKeyDef =
     /// 外部キー列が空でないことを検証する。
     let private checkForeignKeyColumnsNotEmpty (columns: string list) =
         if List.isEmpty columns then
-            err (DbError.constraintViolation "FOREIGN KEYの列が空です")
+            DbError.constraintViolation "FOREIGN KEYの列が空です" |> err
         else
-            ret ()
+            OkUnit
 
     /// 外部キー列に重複がないことを検証する。
     let private checkForeignKeyColumnsUnique (columns: string list) =
         match SqlName.duplicate columns with
-        | Some name -> err (DbError.name (sprintf "FOREIGN KEYの列%sが重複しています" name))
-        | None -> ret ()
+        | Some name -> sprintf "FOREIGN KEYの列%sが重複しています" name |> DbError.name |> err
+        | None -> OkUnit
 
     /// 子の外部キー列の指定（空・重複）を検証する。
     let private checkForeignKeyColumns (columns: string list) =
@@ -28,7 +28,7 @@ module internal ForeignKeyDef =
     let private columnOf (columns: ColumnDefinition list) (name: string) =
         match columns |> List.tryFind (fun col -> SqlName.equal col.Name name) with
         | Some col -> ret col
-        | None -> err (DbError.name (sprintf "列%sが定義されていません" name))
+        | None -> sprintf "列%sが定義されていません" name |> DbError.name |> err
 
     /// 列名のリストを列定義へ解決する（上から順）。
     let private columnsOf (columns: ColumnDefinition list) (names: string list) =
@@ -41,7 +41,7 @@ module internal ForeignKeyDef =
         else
             match Catalog.findTable r.ParentTable catalog with
             | Some defn -> Catalog.toTableSchema defn
-            | None -> err (DbError.name (sprintf "参照先テーブル%sが存在しません" r.ParentTable))
+            | None -> sprintf "参照先テーブル%sが存在しません" r.ParentTable |> DbError.name |> err
 
     /// 参照先の列が主キーと同順でないときのエラー。
     let private parentKeyMismatchOf (parent: TableSchema) (names: string list) (parentKey: string list) =
@@ -57,14 +57,14 @@ module internal ForeignKeyDef =
         let parentKey = ForeignKeyShared.primaryKeyNames parent
 
         match r.ParentColumns with
-        | None -> ret parentKey
         | Some names when ForeignKeyShared.sameNames names parentKey -> ret parentKey
-        | Some names -> err (parentKeyMismatchOf parent names parentKey)
+        | Some names -> parentKeyMismatchOf parent names parentKey |> err
+        | None -> ret parentKey
 
     /// 子の列数と参照先の主キー列数の一致を検証する。
     let private checkForeignKeyArity (columns: string list) (resolvedKey: string list) =
         if columns.Length = resolvedKey.Length then
-            ret ()
+            OkUnit
         else
             sprintf "FOREIGN KEYの列数(%d)と参照先の主キー列数(%d)が一致しません" columns.Length resolvedKey.Length
             |> DbError.constraintViolation
@@ -73,7 +73,7 @@ module internal ForeignKeyDef =
     /// 子と親の列型1組を検証する。
     let private checkForeignKeyTypeOne (parentName: string) (childCol: ColumnDefinition) (parentCol: ColumnDefinition) =
         if childCol.DataType = parentCol.DataType then
-            ret ()
+            OkUnit
         else
             sprintf
                 "外部キーの列%sの型%sが参照先%s.%sの型%sと一致しません"

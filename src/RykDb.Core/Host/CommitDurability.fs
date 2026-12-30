@@ -82,7 +82,6 @@ type internal CommitDurability
         let step =
             lock gate (fun () ->
                 match state with
-                | SyncState.Failed(e, _) -> SyncStep.SyncFail e
                 | SyncState.Idle(synced, _) when covers pos synced -> SyncStep.SyncDone
                 | SyncState.Idle(synced, pending) ->
                     let target = laterOr pos pending
@@ -90,12 +89,12 @@ type internal CommitDurability
                     SyncStep.SyncLead target
                 | SyncState.Leading _ ->
                     System.Threading.Monitor.Wait gate |> ignore
-                    SyncStep.SyncWait)
+                    SyncStep.SyncWait
+                | SyncState.Failed(e, _) -> SyncStep.SyncFail e)
 
         match step with
-        | SyncStep.SyncDone -> ret ()
-        | SyncStep.SyncFail e -> err e
         | SyncStep.SyncWait -> awaitLoop pos
+        | SyncStep.SyncDone -> OkUnit
         | SyncStep.SyncLead target ->
             let target =
                 if batchDelayMicros > 0 then
@@ -138,6 +137,7 @@ type internal CommitDurability
                 System.Threading.Monitor.PulseAll gate)
 
             result
+        | SyncStep.SyncFail e -> err e
 
     /// 失敗していればそのエラーを返す。
     member _.Failure =
@@ -146,9 +146,9 @@ type internal CommitDurability
         else
             lock gate (fun () ->
                 match state with
-                | SyncState.Failed(e, _) -> Some e
                 | SyncState.Idle _
-                | SyncState.Leading _ -> None)
+                | SyncState.Leading _ -> None
+                | SyncState.Failed(e, _) -> Some e)
 
     /// 登録済みの最大WAL位置（テスト・診断用）。
     member internal _.Pending =
@@ -180,21 +180,20 @@ type internal CommitDurability
     /// </remarks>
     member _.Recover() =
         if mode <> DurabilityMode.Full then
-            ret ()
+            OkUnit
         else
             let step =
                 lock gate (fun () ->
                     match state with
+                    | SyncState.Idle _
+                    | SyncState.Leading _ -> RecoverStep.RecoverNotNeeded
                     | SyncState.Failed(_, Some pos) ->
                         state <- SyncState.Leading(None, pos, None)
                         RecoverStep.RecoverLead pos
-                    | SyncState.Failed(e, None) -> RecoverStep.RecoverFail e
-                    | SyncState.Idle _
-                    | SyncState.Leading _ -> RecoverStep.RecoverNotNeeded)
+                    | SyncState.Failed(e, None) -> RecoverStep.RecoverFail e)
 
             match step with
-            | RecoverStep.RecoverNotNeeded -> ret ()
-            | RecoverStep.RecoverFail e -> err e
+            | RecoverStep.RecoverNotNeeded -> OkUnit
             | RecoverStep.RecoverLead pos ->
                 let result = protect (fun () -> sync pos) >>= id
 
@@ -213,17 +212,17 @@ type internal CommitDurability
                     System.Threading.Monitor.PulseAll gate)
 
                 result
+            | RecoverStep.RecoverFail e -> err e
 
     /// 指定位置まで同期済みになるまで待つ。
     /// 最初の待機者がリーダーとなり、登録済みの最大位置まで同期する。
     member _.Await(pos: WalState) =
-        if mode = DurabilityMode.Full then awaitLoop pos else ret ()
+        if mode = DurabilityMode.Full then awaitLoop pos else OkUnit
 
     /// Close時の同期。
     /// Fullは通常のグループコミット、Normalはその場で1回fsync、Offは何もしない。
     member this.SyncOnClose(pos: WalState) =
         match mode with
-        | DurabilityMode.Off -> None
         | DurabilityMode.Full ->
             this.Register pos
 
@@ -234,3 +233,4 @@ type internal CommitDurability
             match protect (fun () -> sync pos) >>= id with
             | Ok() -> None
             | Error e -> Some e
+        | DurabilityMode.Off -> None

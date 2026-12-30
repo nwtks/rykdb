@@ -131,23 +131,23 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 返した `RowReader` は使い終わったら `Dispose` すること。
     /// </remarks>
     member _.TryOpenReader(sql: string) =
-        SessionExecRead.tryOpenReader runtime runtime.Limits sql [||]
+        SessionExecRead.tryOpenReader runtime.Limits sql [||] runtime
 
     /// キャンセルトークンを指定して単一SELECTをストリーミング用に開く。
     /// トークンは `SessionOptions.Cancel` より優先される。
     member _.TryOpenReader(sql: string, cancel: System.Threading.CancellationToken) =
-        SessionExecRead.tryOpenReader runtime (SessionHelpers.limitsWithCancel runtime cancel) sql [||]
+        SessionExecRead.tryOpenReader (SessionHelpers.limitsWithCancel cancel runtime) sql [||] runtime
 
     /// パラメータ付きで単一SELECTをストリーミング用に開く。
     /// SQL中の `?` の扱いは `Execute(sql, parameters)` と同じ。
     /// 値はSQL文字列へ連結せず `Expr.Value` として埋め込むため、
     /// 値の内容でSQLの構文が変わることはない。
     member _.TryOpenReader(sql: string, parameters: SqlValue array) =
-        SessionExecRead.tryOpenReader runtime runtime.Limits sql parameters
+        SessionExecRead.tryOpenReader runtime.Limits sql parameters runtime
 
     /// パラメータとキャンセルトークンを指定して単一SELECTをストリーミング用に開く。
     member _.TryOpenReader(sql: string, parameters: SqlValue array, cancel: System.Threading.CancellationToken) =
-        SessionExecRead.tryOpenReader runtime (SessionHelpers.limitsWithCancel runtime cancel) sql parameters
+        SessionExecRead.tryOpenReader (SessionHelpers.limitsWithCancel cancel runtime) sql parameters runtime
 
     /// 単一文または複数文を実行する。
     /// <remarks>
@@ -158,7 +158,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// SELECTだけのバッチは、実行中の書き込みと並行して実行される。
     /// </remarks>
     member _.Execute(sql: string) =
-        SessionExec.execute runtime runtime.Limits sql [||] |> Result.map fst
+        SessionExec.execute runtime.Limits sql [||] runtime |> Result.map fst
 
     /// キャンセルトークンを指定して単一文または複数文を実行する。
     /// <remarks>
@@ -167,7 +167,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// キャンセル時は `Cancelled` を返し、部分結果は返さない。
     /// </remarks>
     member _.Execute(sql: string, cancel: System.Threading.CancellationToken) =
-        SessionExec.execute runtime (SessionHelpers.limitsWithCancel runtime cancel) sql [||]
+        SessionExec.execute (SessionHelpers.limitsWithCancel cancel runtime) sql [||] runtime
         |> Result.map fst
 
     /// パラメータ付きで単一文または複数文を実行する。
@@ -180,12 +180,12 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// 値の内容でSQLの構文が変わることはない。
     /// </remarks>
     member _.Execute(sql: string, parameters: SqlValue array) =
-        SessionExec.execute runtime runtime.Limits sql parameters |> Result.map fst
+        SessionExec.execute runtime.Limits sql parameters runtime |> Result.map fst
 
     /// パラメータとキャンセルトークンを指定して単一文または複数文を実行する。
     /// トークンは `SessionOptions.Cancel` より優先され、この呼び出しだけに効く。
     member _.Execute(sql: string, parameters: SqlValue array, cancel: System.Threading.CancellationToken) =
-        SessionExec.execute runtime (SessionHelpers.limitsWithCancel runtime cancel) sql parameters
+        SessionExec.execute (SessionHelpers.limitsWithCancel cancel runtime) sql parameters runtime
         |> Result.map fst
 
     /// 名前付きパラメータ付きで単一文または複数文を実行する。
@@ -195,24 +195,24 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
     /// `?` と `:name` の混在はできない。
     /// </remarks>
     member _.Execute(sql: string, parameters: Map<string, SqlValue>) =
-        SessionExec.executeNamed runtime runtime.Limits sql parameters |> Result.map fst
+        SessionExec.executeNamed runtime.Limits sql parameters runtime |> Result.map fst
 
     /// トランザクションを始める。
     member _.Begin() =
-        SessionExec.beginTransaction runtime false IsolationLevel.Snapshot
+        SessionExec.beginTransaction false IsolationLevel.Snapshot runtime
 
     /// トランザクションを始める。
     /// `readOnly` がtrueならDMLとDDLを拒否し、DDLの可否判定でも数えない。
     member _.Begin(readOnly: bool) =
-        SessionExec.beginTransaction runtime readOnly IsolationLevel.Snapshot
+        SessionExec.beginTransaction readOnly IsolationLevel.Snapshot runtime
 
     /// トランザクションを始める（分離レベルを指定する）。
     member _.Begin(isolation: IsolationLevel) =
-        SessionExec.beginTransaction runtime false isolation
+        SessionExec.beginTransaction false isolation runtime
 
     /// トランザクションを始める（読み取り専用と分離レベルを指定する）。
     member _.Begin(readOnly: bool, isolation: IsolationLevel) =
-        SessionExec.beginTransaction runtime readOnly isolation
+        SessionExec.beginTransaction readOnly isolation runtime
 
     /// transactionを開始し、競合時は全体を再試行する。
     /// `body` は同じ接続で文を実行し、DB外の副作用を持たないこと
@@ -221,7 +221,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
         if maxRetries < 0 then
             DbError.capacity "maxRetriesは0以上でなければなりません" |> err
         else
-            SessionExec.withTransactionRetry runtime isolation maxRetries 0 body
+            SessionExec.withTransactionRetry 0 isolation maxRetries body runtime
 
     /// Snapshot Isolationでtransactionを開始し、競合時は最大3回まで再試行する。
     member this.WithTransaction<'T>(body: unit -> Result<'T, DbError>) : Result<'T, DbError> =
@@ -258,7 +258,7 @@ type Session private (host: DatabaseHost, options: SessionOptions, ownsHost: boo
 
     /// 解析済みの1文を実行する（テスト・ベンチ用。`Execute` と同じゲートを通る）。
     member internal _.ExecuteStatement(stmt: Statement) =
-        SessionExec.executeStatement runtime stmt
+        SessionExec.executeStatement stmt runtime |> Result.map fst
 
     /// SELECTの計画だけを組み立てる（テスト・ベンチ用）。
     /// <remarks>

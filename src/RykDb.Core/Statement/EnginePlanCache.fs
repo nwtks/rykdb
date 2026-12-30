@@ -5,16 +5,16 @@
 
 namespace RykDb.Core
 
-module internal EnginePlanCache =
-    /// 読み取り経路のSELECT計画キャッシュの1エントリ。
-    /// カタログ参照が変わったら捨てる（DDL・統計更新の両方で無効になる）。
-    type internal CachedSelectPlan =
-        {
-            Catalog: Catalog
-            Plan: PlannedQuery
-            mutable LastUsed: int64
-        }
+/// 読み取り経路のSELECT計画キャッシュの1エントリ。
+/// カタログ参照が変わったら捨てる（DDL・統計更新の両方で無効になる）。
+type internal CachedSelectPlan =
+    {
+        Catalog: Catalog
+        Plan: PlannedQuery
+        mutable LastUsed: int64
+    }
 
+module internal EnginePlanCache =
     /// 計画キャッシュの上限（超えたら最も古い1件を追い出す）。
     [<Literal>]
     let private PlanCacheCapacity = 512
@@ -84,8 +84,12 @@ module internal EnginePlanCache =
                 SeqNo = state.Manager.LastCommitSeqNo
             }
 
-        Transaction.create 0UL<txnId> snapshot
-        |> EngineSelect.contextOf MemoryBudget.Default System.Threading.CancellationToken.None true state
+        EngineSelect.contextOf
+            MemoryBudget.Default
+            System.Threading.CancellationToken.None
+            true
+            (Transaction.create 0UL<txnId> snapshot)
+            state
         |> Result.map (ExecContext.withJoinOrder strategy)
 
     /// 計画を組み立て、実行前に必要な文脈を準備する。
@@ -101,11 +105,8 @@ module internal EnginePlanCache =
             err e
 
     /// 指定の結合順戦略でSELECTの計画だけを組み立てる（実行しない）。
-    let prepareSelectWith (strategy: JoinOrderStrategy) (stmt: SelectStatement) (state: ExecState) =
+    let internal prepareSelectWith (strategy: JoinOrderStrategy) (stmt: SelectStatement) (state: ExecState) =
         preparePlanContext strategy state >>= preparedPlan stmt
-
-    /// SELECTの計画だけを組み立てる（既定の結合順戦略）。
-    let prepareSelect = prepareSelectWith JoinOrderStrategy.Dp
 
     /// SELECTを実行する。`cache` があれば単純なSELECTの計画を再利用する。
     /// キャッシュはカタログ参照が同じ間だけ有効（DDL・統計更新で無効）。
@@ -147,7 +148,7 @@ module internal EnginePlanCache =
     let private planAndCache (key: obj) (stmt: SelectStatement) (ctx: ExecContext) (state: ExecState) =
         function
         | Some c when cacheableSelect stmt ->
-            EngineSelect.withTableSchemas state ctx
+            EngineSelect.withTableSchemas ctx state
             >>= fun fullCtx ->
                 Plan.explainSelect stmt fullCtx
                 >>= fun plan ->
@@ -159,7 +160,7 @@ module internal EnginePlanCache =
                     putPlan c key state.Catalog plan
                     ret plan
         | _ ->
-            EngineSelect.withTableSchemas state ctx
+            EngineSelect.withTableSchemas ctx state
             >>= fun fullCtx -> Plan.explainSelect stmt fullCtx
 
     /// 計画テンプレートから実行用文脈を作る。
@@ -201,6 +202,6 @@ module internal EnginePlanCache =
         | Some plan -> execCachedPlan limits plan txn state
         | None ->
             let ctx =
-                EngineSelect.contextBaseOf limits.Budget limits.Cancel limits.Decorrelate state txn
+                EngineSelect.contextBaseOf limits.Budget limits.Cancel limits.Decorrelate txn state
 
             planAndExec limits cache key stmt ctx state

@@ -40,13 +40,13 @@ module internal EngineSelect =
         (budget: MemoryBudget)
         (cancel: System.Threading.CancellationToken)
         (decorrelate: bool)
-        (state: ExecState)
         (txn: Transaction)
+        (state: ExecState)
         =
         baseContextOf cancel decorrelate txn state |> budgetContextOf budget
 
     /// 確定カタログの全テーブルを実行文脈へ登録する。
-    let withTableSchemas (state: ExecState) (ctx: ExecContext) =
+    let withTableSchemas (ctx: ExecContext) (state: ExecState) =
         state.Catalog.Tables |> foldOk (addTable state) ctx
 
     /// 確定カタログの全テーブルを登録した実行文脈を作る。
@@ -54,11 +54,11 @@ module internal EngineSelect =
         (budget: MemoryBudget)
         (cancel: System.Threading.CancellationToken)
         (decorrelate: bool)
-        (state: ExecState)
         (txn: Transaction)
+        (state: ExecState)
         =
-        let ctx = contextBaseOf budget cancel decorrelate state txn
-        withTableSchemas state ctx
+        let ctx = contextBaseOf budget cancel decorrelate txn state
+        withTableSchemas ctx state
 
     /// 自前で作ったsnapshot登録だけを解除する。
     let unregisterIfOwned (registration: ActiveRegistration) (owns: bool) (state: ExecState) =
@@ -100,16 +100,16 @@ module internal EngineSelect =
         (stmt: SelectStatement)
         (state: ExecState)
         =
-        match contextOf budget cancel decorrelate startState txn with
-        | Error e ->
-            unregisterIfOwned registration ownsRegistration state
-            err e
+        match contextOf budget cancel decorrelate txn startState with
         | Ok ctx ->
             match Plan.runSelect stmt ctx with
+            | Ok(columns, op) -> selectRunResult registration ownsRegistration columns op ctx state
             | Error e ->
                 cleanupSelectRun registration ownsRegistration ctx state
                 err e
-            | Ok(columns, op) -> selectRunResult registration ownsRegistration columns op ctx state
+        | Error e ->
+            unregisterIfOwned registration ownsRegistration state
+            err e
 
     /// バッチ登録を再利用するか、文専用の登録を作る。
     let selectRegistration (txn: Transaction) (state: ExecState) =
@@ -136,7 +136,7 @@ module internal EngineSelect =
         (state: ExecState)
         =
         if state.Active.IsSome then
-            err (DbError.internalError "transaction中のSELECTはRowReaderで開けません")
+            DbError.internalError "transaction中のSELECTはRowReaderで開けません" |> err
         else
             TransactionManager.beginTxnChecked state.Manager
             >>= fun (mgr, txn) ->
@@ -177,7 +177,7 @@ module internal EngineSelect =
 
     /// SELECTを実行して結果をmaterializeする。
     let runSelect (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        contextOf limits.Budget limits.Cancel limits.Decorrelate state txn
+        contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
         >>= fun ctx ->
             try
                 Plan.runSelect stmt ctx

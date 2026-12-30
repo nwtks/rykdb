@@ -53,10 +53,10 @@ module internal ForeignKeyCheckScan =
     let rec anyRow (matches: Row -> DbResult<bool>) (current: Op) =
         match Op.next current with
         | OpStep.OpError e -> err e
-        | OpStep.OpDone -> ret false
+        | OpStep.OpDone -> OkFalse
         | OpStep.OpRow(row, next) ->
             match anyRowStep matches row with
-            | Ok(Some _) -> ret true
+            | Ok(Some _) -> OkTrue
             | Ok None -> anyRow matches next
             | Error e -> err e
 

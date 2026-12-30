@@ -337,8 +337,8 @@ module internal PlanCorrelated =
         >>= fun op ->
             match Op.next op with
             | OpStep.OpError er -> err er
-            | OpStep.OpDone -> ret false
-            | OpStep.OpRow _ -> ret true
+            | OpStep.OpDone -> OkFalse
+            | OpStep.OpRow _ -> OkTrue
 
     /// サブクエリの結果を `IN` の候補集合にする。
     let withMembership (id: string) (plan: PlannedQuery) =

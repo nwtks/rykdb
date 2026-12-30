@@ -91,4 +91,4 @@ module internal Keyspace =
             |> DbError.name
             |> err
         else
-            ret ()
+            OkUnit

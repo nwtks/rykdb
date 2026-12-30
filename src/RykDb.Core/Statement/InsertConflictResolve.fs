@@ -86,7 +86,7 @@ module internal InsertConflictResolve =
             do!
                 match assignments |> List.map fst |> SqlName.duplicate with
                 | Some name -> sprintf "ON CONFLICT DO UPDATEの列%sが重複しています" name |> DbError.name |> err
-                | None -> ret ()
+                | None -> OkUnit
 
             return!
                 assignments
@@ -119,7 +119,7 @@ module internal InsertConflictResolve =
             let values = InsertUnique.uniqueValuesOf newRow access
 
             if values |> Array.exists SqlValue.isNull then
-                ret ()
+                OkUnit
             else
                 result {
                     let! rows = indexRowsByPrefix ctx schema access.Index values 2 txn
@@ -130,7 +130,10 @@ module internal InsertConflictResolve =
                             not (Array.forall2 (=) (TableSchema.primaryKeyOf schema other) newPk))
 
                     if conflict then
-                        return! err (DbError.constraintViolation (sprintf "UNIQUE制約に違反: %s" access.Index.Name))
+                        return!
+                            sprintf "UNIQUE制約に違反: %s" access.Index.Name
+                            |> DbError.constraintViolation
+                            |> err
                     else
                         return ()
                 })

@@ -34,41 +34,33 @@ type BclStorageSync private () =
 
                 fs.Flush true)
 
-        member _.SyncDirectory _ = ret ()
+        member _.SyncDirectory _ = OkUnit
         member _.SupportsDirectorySync = false
 
 /// CRASH CONSISTENCY: NativeOsのP/Invokeはこのオプトイン実装だけに閉じ込める。
 module private NativeOs =
     [<System.Runtime.InteropServices.DllImport("libc", EntryPoint = "open", SetLastError = true)>]
-    extern int unixOpen(string path, int flags)
+    extern int unixOpen(string, int)
 
     [<System.Runtime.InteropServices.DllImport("libc", EntryPoint = "close", SetLastError = true)>]
-    extern int close(int fd)
+    extern int close(int)
 
     [<System.Runtime.InteropServices.DllImport("libc", EntryPoint = "fsync", SetLastError = true)>]
-    extern int fsync(int fd)
+    extern int fsync(int)
 
     [<System.Runtime.InteropServices.DllImport("libc", EntryPoint = "fcntl", SetLastError = true)>]
-    extern int fcntl(int fd, int cmd, int arg)
+    extern int fcntl(int, int, int)
 
     [<System.Runtime.InteropServices.DllImport("kernel32.dll",
                                                CharSet = System.Runtime.InteropServices.CharSet.Unicode,
                                                SetLastError = true)>]
-    extern System.IntPtr CreateFileW(
-        string lpFileName,
-        uint dwDesiredAccess,
-        uint dwShareMode,
-        System.IntPtr lpSecurityAttributes,
-        uint dwCreationDisposition,
-        uint dwFlagsAndAttributes,
-        System.IntPtr hTemplateFile
-    )
+    extern System.IntPtr CreateFileW(string, uint, uint, System.IntPtr, uint, uint, System.IntPtr)
 
     [<System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)>]
-    extern bool FlushFileBuffers(System.IntPtr hFile)
+    extern bool FlushFileBuffers(System.IntPtr)
 
     [<System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)>]
-    extern bool CloseHandle(System.IntPtr hObject)
+    extern bool CloseHandle(System.IntPtr)
 
     /// Win32の最後のエラーからIoErrorを作る。
     let lastError (path: string) (operation: string) =
@@ -88,15 +80,15 @@ type NativeStorageSync() =
                 let fd = NativeOs.unixOpen (path, 0)
 
                 if fd < 0 then
-                    err (NativeOs.lastError path "open")
+                    NativeOs.lastError path "open" |> err
                 else
                     let result = NativeOs.fcntl (fd, 51, 0)
                     NativeOs.close fd |> ignore
 
                     if result < 0 then
-                        err (NativeOs.lastError path "fcntl(F_FULLFSYNC)")
+                        NativeOs.lastError path "fcntl(F_FULLFSYNC)" |> err
                     else
-                        ret ()
+                        OkUnit
 
             else
                 (BclStorageSync.Instance :> IStorageSync).SyncFile path
@@ -118,15 +110,15 @@ type NativeStorageSync() =
                     )
 
                 if handle.ToInt64() = -1L then
-                    err (NativeOs.lastError path "CreateFileW")
+                    NativeOs.lastError path "CreateFileW" |> err
                 else
                     let flushed = NativeOs.FlushFileBuffers handle
                     NativeOs.CloseHandle handle |> ignore
 
                     if not flushed then
-                        err (NativeOs.lastError path "FlushFileBuffers")
+                        NativeOs.lastError path "FlushFileBuffers" |> err
                     else
-                        ret ()
+                        OkUnit
             elif
                 System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform
                     System.Runtime.InteropServices.OSPlatform.Linux
@@ -136,19 +128,19 @@ type NativeStorageSync() =
                 let fd = NativeOs.unixOpen (path, 0)
 
                 if fd < 0 then
-                    err (NativeOs.lastError path "open")
+                    NativeOs.lastError path "open" |> err
                 else
                     let result = NativeOs.fsync fd
                     let closeResult = NativeOs.close fd
 
                     if result <> 0 then
-                        err (NativeOs.lastError path "fsync")
+                        NativeOs.lastError path "fsync" |> err
                     elif closeResult <> 0 then
-                        err (NativeOs.lastError path "close")
+                        NativeOs.lastError path "close" |> err
                     else
-                        ret ()
+                        OkUnit
             else
-                err (DbError.create ErrorKind.IoError "NativeStorageSync: 未対応のOSです")
+                DbError.create ErrorKind.IoError "NativeStorageSync: 未対応のOSです" |> err
 
         member _.SupportsDirectorySync =
             System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform

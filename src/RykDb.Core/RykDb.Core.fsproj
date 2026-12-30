@@ -242,10 +242,10 @@
     <Compile Include="Statement/StatsApply.fs" />
     <Compile Include="Statement/AnalyzeResult.fs" />
     <Compile Include="Statement/DropCleanup.fs" />
-    <Compile Include="Statement/DdlDefault.fs" />
     <Compile Include="Statement/DdlStorageName.fs" />
-    <Compile Include="Statement/DdlTable.fs" />
     <Compile Include="Statement/DdlIndex.fs" />
+    <Compile Include="Statement/DdlDefault.fs" />
+    <Compile Include="Statement/DdlTable.fs" />
     <Compile Include="Statement/DdlAlterShared.fs" />
     <Compile Include="Statement/DdlAlterConstraint.fs" />
     <Compile Include="Statement/DdlAlterColumn.fs" />

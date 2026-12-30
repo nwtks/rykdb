@@ -22,7 +22,7 @@ module internal OpsDistinct =
 
     /// 退避済みキーのマーカーをすべて書き出す。
     let private distinctWriteMarkers (writer: PartitionWriter) (seen: System.Collections.Generic.HashSet<byte array>) =
-        (ret (), seen)
+        (OkUnit, seen)
         ||> Seq.fold (fun acc k -> acc >>= fun () -> distinctMarker writer k)
 
     /// DISTINCTの退避行に連番を付ける。
@@ -50,7 +50,7 @@ module internal OpsDistinct =
     /// 退避ライターを閉じる（失敗時は破棄）。
     let private distinctCloseWriter (writer: PartitionWriter) =
         match writer.Close() with
-        | Ok() -> ret ()
+        | Ok() -> OkUnit
         | Error e -> distinctAbandon writer e
 
     /// DISTINCTの退避行から本体の行を取り出す。

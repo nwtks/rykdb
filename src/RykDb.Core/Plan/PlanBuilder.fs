@@ -9,9 +9,9 @@ module internal PlanBuilder =
     /// FROMなしのJOINを検査する。
     let private validateFromOf (stmt: SelectStatement) =
         if stmt.From.IsNone && not (List.isEmpty stmt.Joins) then
-            err (DbError.create ErrorKind.SyntaxError "JOINにはFROMが必要です")
+            DbError.create ErrorKind.SyntaxError "JOINにはFROMが必要です" |> err
         else
-            ret ()
+            OkUnit
 
     /// SELECT文を論理代数に変換する。
     /// `derived` は計画済みの派生テーブル（別名の小文字 -> 計画）。

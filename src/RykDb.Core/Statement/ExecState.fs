@@ -393,7 +393,7 @@ module internal ExecState =
     [<TailCall>]
     let rec applyOpChunks (apply: Transaction -> Row -> Result<Transaction, DbError>) (op: Op) (state: ExecState) =
         if state.Cancel.IsCancellationRequested then
-            err (DbError.cancelled "DDLはキャンセルされました")
+            DbError.cancelled "DDLはキャンセルされました" |> err
         else
             match takeOpChunk BackfillChunkRows op with
             | Ok([], _) -> ret state
@@ -413,7 +413,7 @@ module internal ExecState =
     [<TailCall>]
     let rec private clearSpaceChunksLoop (startKey: byte array) (space: string) (state: ExecState) =
         if state.Cancel.IsCancellationRequested then
-            err (DbError.cancelled "keyspaceの消去はキャンセルされました")
+            DbError.cancelled "keyspaceの消去はキャンセルされました" |> err
         else
             match RowStoreScan.scanKeys space startKey 0 state.Store with
             | Ok scan ->
