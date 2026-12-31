@@ -158,5 +158,4 @@ module internal PlanExplainNodeText =
     /// SetOpノードの子項目を作る。
     let setOpChildrenOf (item: ExplainItem) (plans: PlannedQuery list) =
         plans
-        |> List.map (fun plan ->
-            PlanExplainNodeTypes.explainChildItem (item.Indent + 1) plan.Tree plan.Input plan.Context)
+        |> List.map (fun plan -> ExplainItem.explainChildItem (item.Indent + 1) plan.Tree plan.Input plan.Context)

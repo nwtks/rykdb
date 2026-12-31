@@ -52,8 +52,15 @@ let private col (name: string) =
     Expr.Column { Qualifier = None; Name = name }
 
 let private update (ctx: ExecContext) (schema: TableSchema) (assignments: (string * Expr) list) (where: Expr option) =
-    DmlUpdate.updateWith schema assignments where where None ctx (fun mask ->
-        RowPrimary.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn)
+    DmlUpdate.updateWith
+        schema
+        assignments
+        where
+        where
+        None
+        (fun mask ->
+            RowPrimary.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn)
+        ctx
 
 let private scanByPrimaryKey (store: RowStore) (schema: TableSchema) (limit: int) (visible: uint64 option) =
     RowPrimary.scanByPrimaryKeyMasked store schema limit (Array.create schema.Columns.Length true) visible
@@ -156,7 +163,7 @@ let private updateRow (store: RowStore) (schema: TableSchema) (txn: Transaction)
     let where = Some(pkWhere schema oldRow)
     let ctx = ctxOf store txn
 
-    DmlUpdate.updateWith schema assignments where where None ctx (scanPrimary ctx schema)
+    DmlUpdate.updateWith schema assignments where where None (scanPrimary ctx schema) ctx
     |> Result.map fst
 
 [<Fact>]

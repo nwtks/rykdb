@@ -5,12 +5,13 @@
 
 namespace RykDb.Core
 
-module internal InsertConflictTarget =
-    /// ON CONFLICTが扱う衝突元。
-    type ConflictSource =
-        | ConflictPk
-        | ConflictIndex of IndexSchema
+/// ON CONFLICTが扱う衝突元。
+[<RequireQualifiedAccess>]
+type internal ConflictSource =
+    | ConflictPk
+    | ConflictIndex of IndexSchema
 
+module internal InsertConflictTarget =
     /// 列名リストの一致（大文字小文字を無視）。
     let private sameColumnNames (a: string list) (b: string list) =
         a.Length = b.Length && List.forall2 SqlName.equal a b
@@ -18,16 +19,15 @@ module internal InsertConflictTarget =
     /// ON CONFLICTの対象が衝突元に一致するか。
     let conflictTargetMatches (schema: TableSchema) (target: string list option) (source: ConflictSource) =
         match target with
-        | None -> true
         | Some cols ->
             match source with
-            | ConflictPk -> sameColumnNames cols (TableSchema.primaryKeyColumns schema |> List.ofArray)
-            | ConflictIndex idx -> sameColumnNames cols idx.Columns
+            | ConflictSource.ConflictPk -> sameColumnNames cols (TableSchema.primaryKeyColumns schema |> List.ofArray)
+            | ConflictSource.ConflictIndex idx -> sameColumnNames cols idx.Columns
+        | None -> true
 
     /// ON CONFLICTの対象列を検証する（行を処理する前に呼ぶ）。
     let validateConflictTarget (schema: TableSchema) (conflict: ConflictClause) =
         match conflict.Target with
-        | None -> OkUnit
         | Some cols ->
             result {
                 do!
@@ -52,9 +52,10 @@ module internal InsertConflictTarget =
                         |> DbError.constraintViolation
                         |> err
             }
+        | None -> OkUnit
 
     /// 衝突した制約の違反エラー。
     let conflictViolation (schema: TableSchema) =
         function
-        | ConflictPk -> sprintf "PRIMARY KEY制約に違反: %s" schema.Name |> DbError.constraintViolation
-        | ConflictIndex idx -> sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation
+        | ConflictSource.ConflictPk -> sprintf "PRIMARY KEY制約に違反: %s" schema.Name |> DbError.constraintViolation
+        | ConflictSource.ConflictIndex idx -> sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation

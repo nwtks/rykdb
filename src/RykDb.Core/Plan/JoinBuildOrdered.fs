@@ -56,15 +56,10 @@ module internal JoinBuildOrdered =
         | _ -> None
 
     /// 既存走査を降順へ差し替えるべきか（SeqScanは常に、範囲/索引は自然順が一致するときだけ）。
-    let private shouldReplaceOrderedScanOf
-        (orderNames: string list)
-        (table: TableSchema)
-        (name: string)
-        (existing: ScanMethod)
-        =
-        match existing with
+    let private shouldReplaceOrderedScanOf (orderNames: string list) (table: TableSchema) (name: string) =
+        function
         | ScanMethod.SeqScan -> true
-        | _ ->
+        | existing ->
             match ScanPlanner.scanOrder (fun _ -> Some table) (Logical.Scan(name, existing)) with
             | Some order ->
                 let fixedCount = JoinBuildSort.scanFixedPrefixLength existing
@@ -185,7 +180,6 @@ module internal JoinBuildOrdered =
         (needed: Set<string>)
         =
         match indexNameOf method with
-        | None -> true
         | Some indexName ->
             Catalog.indexSchemasOf binding.RealName ctx.Catalog
             |> List.tryFind (fun idx -> SqlName.equal idx.Name indexName)
@@ -197,6 +191,7 @@ module internal JoinBuildOrdered =
                 let available = idx.Columns @ pkNames |> List.map _.ToLowerInvariant() |> Set.ofList
                 Set.isSubset needed available)
             |> Option.defaultValue false
+        | None -> true
 
     /// LIMITが無くても索引順の走査へ差し替えてよいか。
     /// 参照列が索引 + 主キーで被覆され、かつWHEREが全走査の1/4未満には絞らないときだけ許す
@@ -209,9 +204,8 @@ module internal JoinBuildOrdered =
         (predicates: Expr list)
         =
         let covered =
-            match neededColumnNamesOf binding.Schema stmt with
-            | Some needed -> scanCoversColumnsOf ctx binding method needed
-            | None -> false
+            neededColumnNamesOf binding.Schema stmt
+            |> Option.exists (scanCoversColumnsOf ctx binding method)
 
         if not covered then
             false
@@ -231,21 +225,21 @@ module internal JoinBuildOrdered =
     /// 索引も添える（吸収済み述語の再構成と走査順の判定に使う）。
     let tryBindingOf (ctx: ExecContext) (r: TableRef) =
         Catalog.findTable r.Name ctx.Catalog
-        |> Option.bind (fun defn ->
-            match Catalog.toTableSchema defn with
-            | Error _ -> None
-            | Ok table ->
-                let schema: TableSchema =
+        |> Option.bind (
+            Catalog.toTableSchema
+            >> Result.toOption
+            >> Option.map (fun table ->
+                let schema =
                     { table with
                         Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
                     }
 
-                Some
-                    {
-                        Ref = r
-                        RealName = r.Name
-                        Schema = schema
-                    })
+                {
+                    Ref = r
+                    RealName = r.Name
+                    Schema = schema
+                })
+        )
 
     /// 降順のORDER BYに対する走査候補を選ぶ（索引順が無ければ既存走査の境界を引き継ぐ）。
     let private descendingCandidateOf (ctx: ExecContext) (binding: TableBinding) (names: string list) (tree: Logical) =

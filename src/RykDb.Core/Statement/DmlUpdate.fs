@@ -27,13 +27,8 @@ module internal DmlUpdate =
 
     /// UPDATEの代入式とWHEREの型を検査する
     /// （WHEREが修飾済みなら比較型の検査はそこで済んでいる）。
-    let private checkUpdateTypes
-        (targetSchema: Schema)
-        (assignExprs: Expr list)
-        (where: Expr option)
-        (qualifiedWhere: Expr option)
-        =
-        match qualifiedWhere with
+    let private checkUpdateTypes (targetSchema: Schema) (assignExprs: Expr list) (where: Expr option) =
+        function
         | Some _ -> OkUnit
         | None ->
             assignExprs @ Option.toList where
@@ -163,8 +158,8 @@ module internal DmlUpdate =
         (evalWhere: Expr option)
         (targets: int list)
         (uniqueSlots: Map<string, (byte array * Row option) list>)
-        (ctx: ExecContext)
         (scan: Mask -> Result<Op, DbError>)
+        (ctx: ExecContext)
         =
         result {
             let! updates =
@@ -187,12 +182,12 @@ module internal DmlUpdate =
         (where: Expr option)
         (evalWhere: Expr option)
         (qualifiedWhere: Expr option)
-        (ctx: ExecContext)
         (scan: Mask -> Result<Op, DbError>)
+        (ctx: ExecContext)
         =
         result {
             let! assignExprs, resolve, targets, uniqueSlots =
                 prepareUpdate schema assignments where evalWhere qualifiedWhere ctx
 
-            return! finishUpdate schema assignExprs resolve evalWhere targets uniqueSlots ctx scan
+            return! finishUpdate schema assignExprs resolve evalWhere targets uniqueSlots scan ctx
         }

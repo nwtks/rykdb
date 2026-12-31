@@ -211,7 +211,7 @@ module internal HostRuntime =
         (manager: TransactionManager)
         =
         match abandoned.TryDequeue() with
-        | true, txnId -> drainAbandoned abandoned true (TransactionManager.abortId txnId manager)
+        | true, txnId -> TransactionManager.abortId txnId manager |> drainAbandoned abandoned true
         | _ -> manager, changed
 
     /// 放棄されたtransactionをmanagerから外す（無ければNone）。
@@ -308,6 +308,7 @@ module internal HostRuntime =
         outcome >>= fun value -> awaitDurability runtime value position
 
     /// 1回限りの解放を記録するキー。
+    [<Literal>]
     let private onceGuardKey = "done"
 
     /// 二重Disposeで読み取り数を2回減らさないための1回限りの解放。
@@ -368,7 +369,8 @@ module internal HostRuntime =
         (runtime: HostRuntime)
         (current: Committed)
         =
-        Engine.executeStatementWithLimits limits stmt (execStateOf current local)
+        execStateOf current local
+        |> Engine.executeStatementWithLimits limits stmt
         >>= fun (next, result) -> publishStatement runtime current next (nextLocalOf local next) result
 
     /// 永続化失敗をエラーに変換する（適用済みの文は取り消さない）。

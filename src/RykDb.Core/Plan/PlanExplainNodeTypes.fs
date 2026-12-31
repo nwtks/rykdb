@@ -16,7 +16,7 @@ type internal ExplainItem =
         Context: ExecContext
     }
 
-module internal PlanExplainNodeTypes =
+module internal ExplainItem =
     /// EXPLAINの作業項目を作る。
     let explainChildItem (indent: int) (tree: Logical) (schema: Schema) (context: ExecContext) =
         {

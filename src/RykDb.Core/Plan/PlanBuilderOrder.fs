@@ -6,6 +6,14 @@
 namespace RykDb.Core
 
 module internal PlanBuilderOrder =
+    /// Filterを剥がしてSeqScanを探す。
+    [<TailCall>]
+    let rec private baseSeqScanOf =
+        function
+        | Logical.Filter(_, child) -> baseSeqScanOf child
+        | Logical.Scan(name, ScanMethod.SeqScan) -> Some name
+        | _ -> None
+
     /// 列参照をスキーマの列名へ解決する。
     let private columnNameOfInput (schema: Schema) (e: Expr) =
         Schema.tryAsColumnRef e
@@ -44,20 +52,19 @@ module internal PlanBuilderOrder =
     /// 単一テーブルのSeqScanを、namesの順を満たす索引走査へ差し替える。
     /// LIMITが無いときは `allowWithoutLimit` が許す走査（参照列が被覆される等）だけ選ぶ。
     let private orderedScanWithOf
+        (allowWithoutLimit: TableBinding -> ScanMethod -> bool)
         (ctx: ExecContext)
         (stmt: SelectStatement)
-        (allowWithoutLimit: TableBinding -> ScanMethod -> bool)
         (names: string list)
         (tree: Logical)
         =
         match stmt.From with
         | Some(TableSource.Named r) when List.isEmpty stmt.Joins ->
-            match PlanBuilderEndpoint.baseSeqScanOf tree with
+            match baseSeqScanOf tree with
             | Some scanName ->
                 Catalog.findTable r.Name ctx.Catalog
                 |> Option.bind (fun defn ->
                     match Catalog.toTableSchema defn with
-                    | Error _ -> None
                     | Ok table ->
                         let table =
                             { table with
@@ -76,7 +83,8 @@ module internal PlanBuilderOrder =
                             binding
                             (JoinBuildOrdered.filterPredicatesOf tree)
                             names
-                        |> Option.filter (fun scanMethod -> stmt.Limit.IsSome || allowWithoutLimit binding scanMethod))
+                        |> Option.filter (fun scanMethod -> stmt.Limit.IsSome || allowWithoutLimit binding scanMethod)
+                    | Error _ -> None)
                 |> Option.map (fun scanMethod ->
                     PlanBuilderEndpoint.replaceSeqScanWith scanName scanMethod tree, Some names)
                 |> Option.defaultValue (tree, None)
@@ -91,28 +99,20 @@ module internal PlanBuilderOrder =
         if not (orderMatchesPrefix stmt names) then
             tree, None
         else
-            orderedScanWithOf
-                ctx
-                stmt
-                (fun binding method ->
-                    JoinBuildOrdered.allowsOrderedScanWithoutLimit
-                        ctx
-                        stmt
-                        binding
-                        method
-                        (JoinBuildOrdered.filterPredicatesOf tree))
-                names
-                tree
+            let allowWithoutLimit binding method =
+                JoinBuildOrdered.allowsOrderedScanWithoutLimit
+                    ctx
+                    stmt
+                    binding
+                    method
+                    (JoinBuildOrdered.filterPredicatesOf tree)
+
+            orderedScanWithOf allowWithoutLimit ctx stmt names tree
 
     /// Havingの外側の部品を、内側の木へ内側から順に包み直す。並び順の保証はそのまま引き継ぐ。
-    let private rewrapHaving
-        (having: (Expr * (AggFunc * bool * bool * Expr) list * Expr list) list)
-        (inner: Logical)
-        (order: string list option)
-        =
+    let private rewrapHaving (having: (Expr * (AggFunc * bool * bool * Expr) list * Expr list) list) (inner: Logical) =
         having
-        |> List.fold (fun acc (h, aggs, groupBy) -> Logical.Having(h, aggs, groupBy, acc)) inner,
-        order
+        |> List.fold (fun acc (h, aggs, groupBy) -> Logical.Having(h, aggs, groupBy, acc)) inner
 
     /// GROUP BYを索引順で読むように走査を差し替える。
     /// Havingの入れ子を辿るときは外側の部品を明示スタックへ積み、内側から包み直す（末尾再帰）。
@@ -128,11 +128,11 @@ module internal PlanBuilderOrder =
             match simpleColumnNamesOf schema groupBy with
             | Some names ->
                 let child, order = orderedScanFor ctx stmt names child
-                rewrapHaving having (Logical.Aggregate(groupBy, aggs, child)) order
-            | None -> rewrapHaving having node None
+                rewrapHaving having (Logical.Aggregate(groupBy, aggs, child)), order
+            | None -> rewrapHaving having node, None
         | Logical.Having(h, aggs, groupBy, inner) ->
             groupOrderedTreeLoop ((h, aggs, groupBy) :: having) ctx stmt schema inner
-        | other -> rewrapHaving having other None
+        | other -> rewrapHaving having other, None
 
     /// GROUP BYを索引順で読むように走査を差し替える。
     let groupOrderedTreeOf = groupOrderedTreeLoop []
@@ -161,7 +161,7 @@ module internal PlanBuilderOrder =
                         method
                         (JoinBuildOrdered.filterPredicatesOf tree)
 
-                orderedScanWithOf ctx stmt allowWithoutLimit names tree
+                orderedScanWithOf allowWithoutLimit ctx stmt names tree
 
     /// 星をスキーマの列式へ展開する（失敗したら元の式）。
     let private starColumnsOf (schema: Schema) (e: Expr) =

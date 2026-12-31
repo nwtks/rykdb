@@ -95,11 +95,10 @@ module internal PlanExplainNodeJoin =
         =
         let leftSchema = OutputSchema.outputOfMemo item.Context item.Schema memo left
         let rightSchema, rightTable = rightSchemaOf memo item name right
-        let statsOf = JoinPlan.statsOfContext item.Context
 
         let algorithm, _, _ =
             JoinStrategy.chooseJoinAlgorithmWith
-                statsOf
+                (JoinPlan.statsOfContext item.Context)
                 (OutputSchema.tableOf item.Context)
                 leftSchema
                 rightSchema
@@ -110,15 +109,23 @@ module internal PlanExplainNodeJoin =
 
         let algorithmTextValue =
             match algorithm with
-            | JoinAlgorithm.HashJoin -> explainHashJoinText statsOf item.Context kind left right leftSchema rightSchema
+            | JoinAlgorithm.HashJoin ->
+                explainHashJoinText
+                    (JoinPlan.statsOfContext item.Context)
+                    item.Context
+                    kind
+                    left
+                    right
+                    leftSchema
+                    rightSchema
             | _ -> explainAlgorithmText algorithm
 
         let text = joinTextOf kind algorithmTextValue name on
 
         text,
         [
-            PlanExplainNodeTypes.explainChildOf left leftSchema item
-            PlanExplainNodeTypes.explainChildOf right rightSchema item
+            ExplainItem.explainChildOf left leftSchema item
+            ExplainItem.explainChildOf right rightSchema item
         ]
 
     /// セミ / アンチ結合のEXPLAIN表示と子項目を作る。
@@ -137,8 +144,8 @@ module internal PlanExplainNodeJoin =
 
         text,
         [
-            PlanExplainNodeTypes.explainChildOf left leftSchema item
-            PlanExplainNodeTypes.explainChildOf right rightSchema item
+            ExplainItem.explainChildOf left leftSchema item
+            ExplainItem.explainChildOf right rightSchema item
         ]
 
     /// マーク結合の表示用アルゴリズム（マージはハッシュ、INLは入れ子ループとして扱う）。
@@ -227,6 +234,6 @@ module internal PlanExplainNodeJoin =
 
         text,
         [
-            PlanExplainNodeTypes.explainChildOf left leftSchema item
-            PlanExplainNodeTypes.explainChildOf right rightSchema item
+            ExplainItem.explainChildOf left leftSchema item
+            ExplainItem.explainChildOf right rightSchema item
         ]

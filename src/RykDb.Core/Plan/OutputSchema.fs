@@ -234,7 +234,9 @@ module internal OutputSchema =
     let rec private fillOutputSchemasLoop (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) =
         function
         | [] -> ()
-        | job :: rest -> fillOutputSchemasLoop ctx inSchema memo (processOutputJob ctx inSchema memo rest job)
+        | job :: rest ->
+            processOutputJob ctx inSchema memo rest job
+            |> fillOutputSchemasLoop ctx inSchema memo
 
     /// 部分木の全ノードの出力スキーマを後順で求め、メモに入れる。
     /// 明示スタックなので木の形に依存せずスタックは一定。

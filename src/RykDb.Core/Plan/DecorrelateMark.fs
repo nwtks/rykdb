@@ -20,8 +20,8 @@ module internal DecorrelateMark =
     /// マーク結合のWHERE述語（Filterが無ければTRUE）。
     let private markWhereOnOf =
         function
-        | None -> Expr.Literal(Literal.Bool true)
         | Some w -> w
+        | None -> Expr.Literal(Literal.Bool true)
 
     /// `EXISTS` のマーク結合素材。
     /// EXISTSのマーク結合素材が安全か。
@@ -48,11 +48,6 @@ module internal DecorrelateMark =
             else
                 None
         | _ -> None
-
-    /// `IN` のマーク結合述語（キー等値とNULL条件）。
-    let private markInPredicatesOf (leftExpr: Expr) (innerKey: Expr) =
-        Expr.Binary(BinaryOp.Eq, leftExpr, innerKey),
-        Expr.Binary(BinaryOp.Or, Expr.IsNull(innerKey, false), Expr.IsNull(leftExpr, false))
 
     /// INのマーク結合素材が安全か。
     let private markInValid
@@ -92,10 +87,13 @@ module internal DecorrelateMark =
 
         let whereConjuncts =
             match whereOpt with
-            | None -> []
             | Some w -> Predicate.splitConjuncts w
+            | None -> []
 
-        let keyOn, nullKey = markInPredicatesOf leftExpr innerKey
+        let keyOn = Expr.Binary(BinaryOp.Eq, leftExpr, innerKey)
+
+        let nullKey =
+            Expr.Binary(BinaryOp.Or, Expr.IsNull(innerKey, false), Expr.IsNull(leftExpr, false))
 
         if markInValid leftSchema childSchema child innerKey leftExpr whereConjuncts whereOn keyOn nullKey then
             Some(markColumnName slot, whereOn, keyOn |> Some, nullKey |> Some, markRightOf info child childSchema)
@@ -114,10 +112,10 @@ module internal DecorrelateMark =
     /// `EXISTS` はキー等値とNULL条件を持たない（2値）、`IN` は持つ（3値）。
     let markSourceOf (ctx: ExecContext) (leftSchema: Schema) (slot: int) (id: string) =
         match ctx.CorrelatedPlans.TryGetValue id with
-        | false, _ -> None
         | true, (:? CorrelatedPlanInfo as info) ->
             match info.Kind, info.Depths with
             | CorrelatedKind.Exists, [ 1 ] -> markExistsSourceOf leftSchema slot info
             | CorrelatedKind.InSubquery _, [ 1 ] -> markInSourceOf leftSchema slot info
             | _ -> None
+        | false, _ -> None
         | _ -> None

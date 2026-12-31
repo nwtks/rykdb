@@ -13,6 +13,12 @@ module internal PlanBuilder =
         else
             OkUnit
 
+    /// WHEREを修飾して連言へ分解する。
+    let private qualifiedPredicatesOf (allSchema: Schema) (stmt: SelectStatement) =
+        match stmt.Where with
+        | Some w -> Binder.qualify allSchema w |> Result.map Predicate.splitConjuncts
+        | None -> ret []
+
     /// SELECT文を論理代数に変換する。
     /// `derived` は計画済みの派生テーブル（別名の小文字 -> 計画）。
     let buildLogicalWith (ctx: ExecContext) (stmt: SelectStatement) (derived: Map<string, PlannedQuery>) =
@@ -21,12 +27,12 @@ module internal PlanBuilder =
             let! () = validateFromOf stmt
             let allSchema = JoinBuild.concatSchemas bindings
             let! () = JoinBuild.validateStars stmt allSchema
-            let! predicates = PlanBuilderPredicates.qualifiedPredicatesOf allSchema stmt
+            let! predicates = qualifiedPredicatesOf allSchema stmt
             let setup = PlanBuilderPredicates.bindingSetupOf ctx bindings predicates stmt
             let! scans', estimates = PlanBuilderPredicates.scansAndEstimatesOf ctx setup bindings
 
             let! joined, usedJoinPredicates =
-                JoinBuildPlan.joinTree ctx stmt scans' estimates setup.StatsOf setup.JoinPredicates bindings
+                JoinBuildPlan.joinTree setup.StatsOf ctx stmt scans' estimates setup.JoinPredicates bindings
 
             let remaining =
                 PlanBuilderPredicates.remainingPredicatesOf setup bindings usedJoinPredicates

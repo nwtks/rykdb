@@ -6,6 +6,35 @@
 namespace RykDb.Core
 
 module internal DecorrelateScalar =
+    /// 式の列参照のスコープ（decorrelation用）。
+    type private ExprSide =
+        | ExprInner
+        | ExprOuter
+
+    /// 列参照が内側スキーマで解決できるか。
+    let private innerHitOf (inner: Schema) (r: ColumnRef) = Schema.resolve r inner |> Result.isOk
+
+    /// 列参照が外側スキーマだけで解決できるか。
+    let private outerHitOf (inner: Schema) (outer: Schema) (r: ColumnRef) =
+        not (innerHitOf inner r) && Schema.resolve r outer |> Result.isOk
+
+    /// 列参照の集合から内側 / 外側を判定する。
+    let private sideOfRefs (inner: Schema) (outer: Schema) =
+        function
+        | [] -> Some ExprInner
+        | refs when refs |> List.forall (innerHitOf inner) -> Some ExprInner
+        | refs when refs |> List.forall (outerHitOf inner outer) -> Some ExprOuter
+        | _ -> None
+
+    /// 式が内側だけ / 外側だけを参照するかを判定する。
+    /// 定数式は内側（内側のFilterに残してよい）。
+    /// サブクエリを含む式と混在する式は対象外。
+    let private sideOf (inner: Schema) (outer: Schema) (e: Expr) =
+        if Expr.hasAnySubquery e then
+            None
+        else
+            sideOfRefs inner outer (Expr.columnRefsWithNames e)
+
     /// SUMの結果型。
     let private sumResultType =
         function
@@ -47,11 +76,9 @@ module internal DecorrelateScalar =
     let private correlationPairOf (childSchema: Schema) (leftSchema: Schema) =
         function
         | Expr.Binary(BinaryOp.Eq, a, b) ->
-            match
-                DecorrelateTypes.sideOf childSchema leftSchema a, DecorrelateTypes.sideOf childSchema leftSchema b
-            with
-            | Some ExprSide.ExprInner, Some ExprSide.ExprOuter -> Some(a, b)
-            | Some ExprSide.ExprOuter, Some ExprSide.ExprInner -> Some(b, a)
+            match sideOf childSchema leftSchema a, sideOf childSchema leftSchema b with
+            | Some ExprInner, Some ExprOuter -> Some(a, b)
+            | Some ExprOuter, Some ExprInner -> Some(b, a)
             | _ -> None
         | _ -> None
 
@@ -135,13 +162,13 @@ module internal DecorrelateScalar =
     /// 残り述語がすべて内側か。
     let private othersInnerOf (childSchema: Schema) (leftSchema: Schema) (others: Expr list) =
         others
-        |> List.forall (fun c -> DecorrelateTypes.sideOf childSchema leftSchema c = Some ExprSide.ExprInner)
+        |> List.forall (fun c -> sideOf childSchema leftSchema c = Some ExprInner)
 
     /// 集約引数の側（STARは内側）。
     let private argSideOf (childSchema: Schema) (leftSchema: Schema) =
         function
-        | Expr.Star -> Some ExprSide.ExprInner
-        | arg -> DecorrelateTypes.sideOf childSchema leftSchema arg
+        | Expr.Star -> Some ExprInner
+        | arg -> sideOf childSchema leftSchema arg
 
     /// スカラー相関集約の置換が安全か
     /// （残り述語・集約引数・木・外側キーが解決できるか）。
@@ -154,7 +181,7 @@ module internal DecorrelateScalar =
         (others: Expr list)
         =
         othersInnerOf childSchema leftSchema others
-        && argSideOf childSchema leftSchema arg = Some ExprSide.ExprInner
+        && argSideOf childSchema leftSchema arg = Some ExprInner
         && DecorrelateTypes.treeResolvable childSchema child
         && DecorrelateTypes.exprResolvable leftSchema outerKey
 
@@ -223,10 +250,10 @@ module internal DecorrelateScalar =
     /// （スカラーサブクエリの「2行以上でエラー」は起こらない）。
     let scalarSourceOf (ctx: ExecContext) (leftSchema: Schema) (id: string) (slot: int) =
         match ctx.CorrelatedPlans.TryGetValue id with
-        | false, _ -> None
         | true, (:? CorrelatedPlanInfo as info) ->
             match info.Kind, info.Depths with
             | CorrelatedKind.Scalar, [ 1 ] when isPlainScalarAggregate info.Statement ->
                 scalarSourceFromPlan leftSchema slot info.Plan
             | _ -> None
+        | false, _ -> None
         | _ -> None

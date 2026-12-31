@@ -8,39 +8,14 @@ namespace RykDb.Core
 module internal StatsMath =
     /// 線形合同法の乗数（reservoir sampling用）。
     [<Literal>]
-    let LcgMultiplier = 6364136223846793005L
+    let private LcgMultiplier = 6364136223846793005L
 
     /// 線形合同法の加数。
     [<Literal>]
-    let LcgIncrement = 1442695040888963407L
-
-    /// ANALYZEの標本数の上限。
-    [<Literal>]
-    let MaxSampleRows = 100_000
-
-    /// 列ペアNDV用の行reservoir（全体の先頭ではなく一様標本）。
-    /// ANALYZEの所要時間を抑えるため、列NDVの標本より小さくする。
-    [<Literal>]
-    let PairSampleRows = 4096
-
-    /// 列ペアNDVを取る列数の上限（8列なら28組）。
-    [<Literal>]
-    let PairMaxColumns = 8
-
-    /// ヒストグラムの標本数。
-    [<Literal>]
-    let HistogramSamples = 1024
-
-    /// ヒストグラムのバケット数。
-    [<Literal>]
-    let HistogramBuckets = 32
-
-    /// テキスト標本の最大件数。
-    [<Literal>]
-    let TextSampleLimit = 128
+    let private LcgIncrement = 1442695040888963407L
 
     /// 等頻度の境界位置を選ぶ。
-    let histogramBoundaries (buckets: int) (values: float array) =
+    let private histogramBoundaries (buckets: int) (values: float array) =
         let last = values.Length - 1
 
         [
@@ -65,7 +40,7 @@ module internal StatsMath =
     let nextRandom (state: int64) = state * LcgMultiplier + LcgIncrement
 
     /// 標本の件数を全体の件数へスケールする。
-    let scaleCount (sampleSize: int64) (totalRows: int64) (n: int64) =
+    let private scaleCount (sampleSize: int64) (totalRows: int64) (n: int64) =
         if sampleSize <= 0L then
             n
         else
@@ -100,7 +75,7 @@ module internal StatsMath =
             (nulls * totalRows + sampleSize / 2L) / sampleSize
 
     /// 標本の1回値・2回値の数を数える。
-    let singletonDoubletonOf (counts: System.Collections.Generic.Dictionary<string, int64>) =
+    let private singletonDoubletonOf (counts: System.Collections.Generic.Dictionary<string, int64>) =
         counts
         |> Seq.fold
             (fun (f1: int64, f2: int64) kv ->
@@ -110,7 +85,13 @@ module internal StatsMath =
             (0L, 0L)
 
     /// Chao1推定量（重複があれば補正、全値が1回なら線形スケール）。
-    let ndvEstimateOf (sampled: int64) (singletons: int64) (doubletons: int64) (totalRows: int64) (sampleSize: int64) =
+    let private ndvEstimateOf
+        (sampled: int64)
+        (singletons: int64)
+        (doubletons: int64)
+        (totalRows: int64)
+        (sampleSize: int64)
+        =
         if doubletons > 0L then
             float sampled + float singletons * float singletons / (2.0 * float doubletons)
         elif singletons = sampled then

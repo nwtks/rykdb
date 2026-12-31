@@ -194,9 +194,9 @@ module internal ExecState =
                 Columns = widenColumnStats allInserts rows stats.Columns
             }
 
-    /// 統計の更新行数をtransactionに積む（COMMITと同じatomicallyに反映する）。
-    /// 統計の無いテーブルは対象外（鮮度を示す相手が無い）。
-    let private applyStatsDeltas (txn: Transaction) (state: ExecState) =
+    /// commit前にstats差分をtransactionとカタログへ適用する。
+    /// Group commitのleaderが複数transactionを順に準備するために使う。
+    let prepareCommitStats (txn: Transaction) (state: ExecState) =
         state.StatsDeltas
         |> Map.fold
             (fun (txn, catalog) table delta ->
@@ -250,10 +250,6 @@ module internal ExecState =
                         StatsDeltas = state.Txn.StatsDeltas |> Map.filter (fun k _ -> not (Set.contains k cleared))
                     }
             }
-
-    /// commit前にstats差分をtransactionとカタログへ適用する。
-    /// Group commitのleaderが複数transactionを順に準備するために使う。
-    let prepareCommitStats (txn: Transaction) (state: ExecState) = applyStatsDeltas txn state
 
     /// transactionをmanagerで確定し、確定状態を返す。
     let commitTransaction (txn: Transaction) (state: ExecState) =
@@ -314,22 +310,20 @@ module internal ExecState =
     ///   （判定は登録の種別。GC境界は種別を問わない `OldestExcept`）。
     /// - 新しいtransactionの開始と文の実行は排他の間ブロックされる（実行後は新しいカタログを見る）。
     /// </remarks>
-    let private exclusiveDdlWith (state: ExecState) (run: ExecState -> Result<'a, DbError>) =
+    let exclusiveDdl (state: ExecState) (run: ExecState -> Result<ExecState, DbError>) =
         state.Store.Runtime.WithExclusive(fun () ->
             if state.Store.Runtime.TransactionExists(state.Root, state.ActiveRegistration) then
                 DbError.conflict "実行中のtransactionがあります。COMMITまたはROLLBACKしてからDDLを実行してください" |> err
             else
                 run state)
 
-    /// DDLを排他の下で実行する
-    /// （文を跨ぐ明示transactionがあれば待たずにConflictError）。
-    let exclusiveDdl (state: ExecState) (run: ExecState -> Result<ExecState, DbError>) = exclusiveDdlWith state run
-
     /// backfillをcommitする1チャンクの行数。
+    [<Literal>]
     let private BackfillChunkRows = 8192
 
     /// 1チャンクの目安バイト数（行数上限と併用する）。
     /// 巨大なBLOB行が8192件集まっても一度に溜め込まない。
+    [<Literal>]
     let private BackfillChunkBytes = 8L * 1024L * 1024L
 
     /// 1チャンク分をtransactionにしてcommitする。
@@ -381,10 +375,10 @@ module internal ExecState =
             ret (List.rev acc, op)
         else
             match Op.next op with
-            | OpStep.OpError e -> err e
-            | OpStep.OpDone -> ret (List.rev acc, Op.Empty)
             | OpStep.OpRow(row, rest) ->
                 takeOpChunkLoop (row :: acc) (bytes + int64 (ValueCodec.managedRowBytes row)) (n - 1) rest
+            | OpStep.OpDone -> ret (List.rev acc, Op.Empty)
+            | OpStep.OpError e -> err e
 
     /// Opから最大n行・目安バイト数までを取り出す。
     let private takeOpChunk = takeOpChunkLoop [] 0L

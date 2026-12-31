@@ -93,24 +93,6 @@ module internal PlanBuilderPredicates =
         |> List.filter (fun b -> Set.contains (JoinBuild.lowerName b) leftRightTables)
         |> List.collect (fun b -> JoinBuild.localPreds (JoinItem.bindingName b) classified.All)
 
-    /// 束縛に割り当てるローカル述語（先頭なら定数述語も）。
-    let private localPredsForOf (classified: ClassifiedPredicates) (i: int) (b: SourceBinding) =
-        let local = JoinBuild.localPreds (JoinItem.bindingName b) classified.All
-        if i = 0 then local @ classified.ConstantPreds else local
-
-    /// 各束縛の走査に割り当てる述語。
-    /// 先頭の束縛には定数述語も割り当てる（それ以外の置き場が無いため）。
-    let private scanPredicates
-        (classified: ClassifiedPredicates)
-        (leftRightTables: Set<string>)
-        (i: int)
-        (b: SourceBinding)
-        =
-        if Set.contains (JoinBuild.lowerName b) leftRightTables then
-            []
-        else
-            localPredsForOf classified i b
-
     /// 束縛から統計を引く（実テーブルだけ）。
     let private statsOfBinding (ctx: ExecContext) =
         function
@@ -122,44 +104,6 @@ module internal PlanBuilderPredicates =
         bindings
         |> List.tryFind (fun b -> SqlName.equal (JoinItem.bindingName b) name)
         |> Option.bind (statsOfBinding ctx)
-
-    /// WHEREを修飾して連言へ分解する。
-    let qualifiedPredicatesOf (allSchema: Schema) (stmt: SelectStatement) =
-        match stmt.Where with
-        | None -> ret []
-        | Some w -> Binder.qualify allSchema w |> Result.map Predicate.splitConjuncts
-
-    /// 束縛から走査を組み立てる。
-    let private scansOf
-        (ctx: ExecContext)
-        (classified: ClassifiedPredicates)
-        (leftRightTables: Set<string>)
-        (bindings: SourceBinding list)
-        =
-        let statsOf name = ExecContext.statsOf name ctx
-
-        bindings
-        |> List.mapi (fun i b ->
-            JoinBuild.buildScan statsOf ctx.Catalog (scanPredicates classified leftRightTables i b) b)
-        |> all
-
-    /// 結合に取り込まれなかったWHERE述語。
-    let private unusedJoinPredsOf (joinPredicates: (Set<string> * Expr) array) (usedJoinPredicates: Set<int>) =
-        joinPredicates
-        |> Array.indexed
-        |> Array.choose (fun (k, (_, p)) -> if Set.contains k usedJoinPredicates then None else Some p)
-        |> Array.toList
-
-    /// 結合で取り込めなかった述語を集める（最後に1つのFilterにまとめる）。
-    let private leftoverPredicates
-        (classified: ClassifiedPredicates)
-        (leftRightPreds: Expr list)
-        (joinPredicates: (Set<string> * Expr) array)
-        (usedJoinPredicates: Set<int>)
-        =
-        classified.UnmovablePreds
-        @ leftRightPreds
-        @ unusedJoinPredsOf joinPredicates usedJoinPredicates
 
     /// 束縛の参照名集合。
     let private bindingNamesOf = List.map JoinBuild.lowerName >> Set.ofList
@@ -186,9 +130,23 @@ module internal PlanBuilderPredicates =
             JoinPredicates = joinPredicates
         }
 
-    /// 走査の推定行数を並べる。
-    let private estimatesOf (scans: Logical array) (statsOf: string -> TableStats option) =
-        scans |> Array.map (CostRows.estimateRowsWith statsOf)
+    /// 結合に取り込まれなかったWHERE述語。
+    let private unusedJoinPredsOf (joinPredicates: (Set<string> * Expr) array) (usedJoinPredicates: Set<int>) =
+        joinPredicates
+        |> Array.indexed
+        |> Array.choose (fun (k, (_, p)) -> if Set.contains k usedJoinPredicates then None else Some p)
+        |> Array.toList
+
+    /// 結合で取り込めなかった述語を集める（最後に1つのFilterにまとめる）。
+    let private leftoverPredicates
+        (classified: ClassifiedPredicates)
+        (leftRightPreds: Expr list)
+        (joinPredicates: (Set<string> * Expr) array)
+        (usedJoinPredicates: Set<int>)
+        =
+        classified.UnmovablePreds
+        @ leftRightPreds
+        @ unusedJoinPredsOf joinPredicates usedJoinPredicates
 
     /// FROMがないときだけ定数述語を残す。
     let private constantPredsFor
@@ -205,6 +163,42 @@ module internal PlanBuilderPredicates =
     let remainingPredicatesOf (setup: BindingSetup) (bindings: SourceBinding list) (used: Set<int>) =
         leftoverPredicates setup.Classified setup.LeftRightPreds setup.JoinPredicates used
         |> constantPredsFor bindings setup.Classified
+
+    /// 束縛に割り当てるローカル述語（先頭なら定数述語も）。
+    let private localPredsForOf (classified: ClassifiedPredicates) (i: int) (b: SourceBinding) =
+        let local = JoinBuild.localPreds (JoinItem.bindingName b) classified.All
+        if i = 0 then local @ classified.ConstantPreds else local
+
+    /// 各束縛の走査に割り当てる述語。
+    /// 先頭の束縛には定数述語も割り当てる（それ以外の置き場が無いため）。
+    let private scanPredicates
+        (classified: ClassifiedPredicates)
+        (leftRightTables: Set<string>)
+        (i: int)
+        (b: SourceBinding)
+        =
+        if Set.contains (JoinBuild.lowerName b) leftRightTables then
+            []
+        else
+            localPredsForOf classified i b
+
+    /// 束縛から走査を組み立てる。
+    let private scansOf
+        (ctx: ExecContext)
+        (classified: ClassifiedPredicates)
+        (leftRightTables: Set<string>)
+        (bindings: SourceBinding list)
+        =
+        let statsOf name = ExecContext.statsOf name ctx
+
+        bindings
+        |> List.mapi (fun i b ->
+            JoinBuild.buildScan statsOf ctx.Catalog (scanPredicates classified leftRightTables i b) b)
+        |> all
+
+    /// 走査の推定行数を並べる。
+    let private estimatesOf (scans: Logical array) (statsOf: string -> TableStats option) =
+        scans |> Array.map (CostRows.estimateRowsWith statsOf)
 
     /// 走査と推定行数を組み立てる。
     let scansAndEstimatesOf (ctx: ExecContext) (setup: BindingSetup) (bindings: SourceBinding list) =

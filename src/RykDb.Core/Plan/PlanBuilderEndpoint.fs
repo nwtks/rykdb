@@ -6,25 +6,6 @@
 namespace RykDb.Core
 
 module internal PlanBuilderEndpoint =
-    /// 索引順で先頭から読める型か。
-    /// REALは索引キーの順序が `compareValuesV`（NaN・±0.0）と一致しない場合があるため除く。
-    let private minEndpointTypeOk =
-        function
-        | DataType.Integer
-        | DataType.Decimal
-        | DataType.Text
-        | DataType.Date
-        | DataType.Timestamp -> true
-        | _ -> false
-
-    /// Filterを剥がしてSeqScanを探す。
-    [<TailCall>]
-    let rec baseSeqScanOf =
-        function
-        | Logical.Filter(_, child) -> baseSeqScanOf child
-        | Logical.Scan(name, ScanMethod.SeqScan) -> Some name
-        | _ -> None
-
     /// 積んだ述語を内側から順にFilterで包む。
     let private wrapWithPredicates (predicates: Expr list) (node: Logical) =
         predicates
@@ -33,118 +14,15 @@ module internal PlanBuilderEndpoint =
     /// SeqScanを指定の走査方法へ置き換える（Filterの下まで辿る）。
     /// 述語は明示スタックに積み、戻りで組み直す（末尾再帰）。
     [<TailCall>]
-    let rec private replaceSeqScanLoop (name: string) (method: ScanMethod) (predicates: Expr list) =
+    let rec private replaceSeqScanLoop (predicates: Expr list) (name: string) (method: ScanMethod) =
         function
         | Logical.Scan(n, ScanMethod.SeqScan) when SqlName.equal n name ->
             wrapWithPredicates predicates (Logical.Scan(n, method))
-        | Logical.Filter(p, child) -> replaceSeqScanLoop name method (p :: predicates) child
+        | Logical.Filter(p, child) -> replaceSeqScanLoop (p :: predicates) name method child
         | other -> wrapWithPredicates predicates other
 
     /// Filterを保ったままSeqScanの走査方法を差し替える。
-    let replaceSeqScanWith (name: string) (method: ScanMethod) (tree: Logical) = replaceSeqScanLoop name method [] tree
-
-    /// Filterを剥がして走査ノード（名前と方法）を探す。
-    [<TailCall>]
-    let rec private baseScanNodeOf =
-        function
-        | Logical.Filter(_, child) -> baseScanNodeOf child
-        | Logical.Scan(name, method) -> Some(name, method)
-        | _ -> None
-
-    /// 走査ノードの走査方法を差し替える（Filterは保つ）。
-    [<TailCall>]
-    let rec private replaceScanMethodLoop (predicates: Expr list) (name: string) (method: ScanMethod) =
-        function
-        | Logical.Scan(n, _) when SqlName.equal n name -> wrapWithPredicates predicates (Logical.Scan(n, method))
-        | Logical.Filter(p, child) -> replaceScanMethodLoop (p :: predicates) name method child
-        | other -> wrapWithPredicates predicates other
-
-    /// Filterを保ったまま走査方法を差し替える。
-    let private replaceScanMethodWith = replaceScanMethodLoop []
-
-    /// 索引名から先頭列を引く。
-    let private indexLeadingColumnOf (table: TableSchema) (indexName: string) =
-        table.Indexes
-        |> List.tryFind (fun idx -> SqlName.equal idx.Name indexName)
-        |> Option.bind (fun idx -> List.tryHead idx.Columns)
-
-    /// 昇順の走査方法が先頭に返す列（主キー先頭 / 索引先頭）。
-    let private ascendingLeadingColumnOf (table: TableSchema) =
-        function
-        | ScanMethod.RangeScan _
-        | ScanMethod.PkPrefixScan _
-        | ScanMethod.PkPrefixRangeScan _ -> TableSchema.primaryKeyColumns table |> Array.tryHead
-        | ScanMethod.IndexRangeScan(indexName, _, _) -> indexLeadingColumnOf table indexName
-        | _ -> None
-
-    /// 昇順の範囲走査を降順の走査へ変換する（既に降順ならそのまま）。
-    /// 境界は両端包含のまま引き継ぐ（厳密な比較はFilterが担う）。
-    let private descendingOf =
-        function
-        | ScanMethod.RangeScan(name, lower, upper) ->
-            Some(ScanMethod.RangeScanDesc(name, (if lower.Length = 0 then None else Some lower), upper))
-        | ScanMethod.IndexRangeScan(indexName, lower, upper) ->
-            Some(ScanMethod.IndexRangeScanDesc(indexName, (if lower.Length = 0 then None else Some lower), upper))
-        | ScanMethod.RangeScanDesc _
-        | ScanMethod.IndexRangeScanDesc _ as method -> Some method
-        | _ -> None
-
-    /// 降順の走査方法が先頭に返す列（主キー先頭 / 索引先頭）。
-    let private descendingLeadingColumnOf (table: TableSchema) =
-        function
-        | ScanMethod.RangeScanDesc _ -> TableSchema.primaryKeyColumns table |> Array.tryHead
-        | ScanMethod.IndexRangeScanDesc(indexName, _, _) -> indexLeadingColumnOf table indexName
-        | _ -> None
-
-    /// 端点最適化で使うテーブル定義（索引込み）。
-    let private endpointTableOf (ctx: ExecContext) (r: TableRef) =
-        Catalog.findTable r.Name ctx.Catalog
-        |> Option.bind (fun defn ->
-            match Catalog.toTableSchema defn with
-            | Error _ -> None
-            | Ok table ->
-                Some
-                    { table with
-                        Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
-                    })
-
-    /// 端点走査の走査方法を作る（主キー先頭ならpkScan、先頭列の索引ならindexScan）。
-    let private endpointScanOf
-        (displaySchema: Schema)
-        (table: TableSchema)
-        (column: ColumnRef)
-        (scanName: string)
-        (pkScan: string -> ScanMethod)
-        (indexScan: string -> ScanMethod)
-        =
-        match Schema.resolve column displaySchema with
-        | Error _ -> None
-        | Ok index ->
-            let col = table.Columns.[index]
-
-            if not (minEndpointTypeOk col.DataType) then
-                None
-            else
-                let pkColumns = TableSchema.primaryKeyColumns table
-
-                if pkColumns.Length > 0 && SqlName.equal pkColumns.[0] col.Name then
-                    Some(pkScan scanName)
-                else
-                    table.Indexes
-                    |> List.tryPick (fun idx ->
-                        match idx.Columns with
-                        | first :: _ when SqlName.equal first col.Name -> Some(indexScan idx.Name)
-                        | _ -> None)
-
-    /// MINの引数の列を、主キー先頭または索引先頭の昇順で先頭から読める走査方法へ変換する。
-    let private minEndpointScanOf (displaySchema: Schema) (table: TableSchema) (column: ColumnRef) (scanName: string) =
-        endpointScanOf
-            displaySchema
-            table
-            column
-            scanName
-            (fun name -> ScanMethod.RangeScan(name, [||], None))
-            (fun name -> ScanMethod.IndexRangeScan(name, [||], None))
+    let replaceSeqScanWith = replaceSeqScanLoop []
 
     /// 列参照の修飾子がテーブル参照の名前（別名または実表名）と一致するか。
     let private qualifierMatches (column: ColumnRef) (r: TableRef) =
@@ -162,6 +40,37 @@ module internal PlanBuilderEndpoint =
         |> List.exists (fun e ->
             Expr.columnRefs e
             |> List.exists (fun c -> Schema.resolve c schema |> Result.isError))
+
+    /// Filterを剥がして走査ノード（名前と方法）を探す。
+    [<TailCall>]
+    let rec private baseScanNodeOf =
+        function
+        | Logical.Filter(_, child) -> baseScanNodeOf child
+        | Logical.Scan(name, method) -> Some(name, method)
+        | _ -> None
+
+    /// 端点最適化で使うテーブル定義（索引込み）。
+    let private endpointTableOf (ctx: ExecContext) (r: TableRef) =
+        Catalog.findTable r.Name ctx.Catalog
+        |> Option.bind (fun defn ->
+            match Catalog.toTableSchema defn with
+            | Error _ -> None
+            | Ok table ->
+                Some
+                    { table with
+                        Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
+                    })
+
+    /// 索引順で先頭から読める型か。
+    /// REALは索引キーの順序が `compareValuesV`（NaN・±0.0）と一致しない場合があるため除く。
+    let private minEndpointTypeOk =
+        function
+        | DataType.Integer
+        | DataType.Decimal
+        | DataType.Text
+        | DataType.Date
+        | DataType.Timestamp -> true
+        | _ -> false
 
     /// 端点最適化の対象（テーブル・列・走査名・走査方法・NOT NULL述語）を求める。
     let private endpointTargetOf
@@ -195,44 +104,33 @@ module internal PlanBuilderEndpoint =
                     | Error _ -> None))
         | _ -> None
 
-    /// MIN(列) を索引端点（先頭1行）で求める子木を作る。
-    /// 単一テーブル・GROUP BYなし・MINが1つだけのときに限る。
-    /// 主キー先頭列なら主キー順、そうでなければ列が先頭の索引を使う。
-    /// 既に昇順の索引走査が選ばれている場合は先頭1行で打ち切るだけでよい。
-    let private minEndpointChildOf
-        (ctx: ExecContext)
-        (stmt: SelectStatement)
-        (schema: Schema)
+    /// 端点走査の走査方法を作る（主キー先頭ならpkScan、先頭列の索引ならindexScan）。
+    let private endpointScanOf
+        (displaySchema: Schema)
+        (table: TableSchema)
         (column: ColumnRef)
-        (child: Logical)
+        (scanName: string)
+        (pkScan: string -> ScanMethod)
+        (indexScan: string -> ScanMethod)
         =
-        match endpointTargetOf ctx stmt schema column child with
-        | None -> child
-        | Some(table, displaySchema, col, scanName, method, notNull) ->
-            match method with
-            | ScanMethod.SeqScan ->
-                match minEndpointScanOf displaySchema table column scanName with
-                | Some scanMethod ->
-                    let scan = replaceSeqScanWith scanName scanMethod child
-                    Logical.Limit(0, 1, Logical.Filter(notNull, scan))
-                | None -> child
-            | _ ->
-                match ascendingLeadingColumnOf table method with
-                | Some leading when SqlName.equal leading col.Name ->
-                    Logical.Limit(0, 1, Logical.Filter(notNull, child))
-                | _ -> child
+        match Schema.resolve column displaySchema with
+        | Error _ -> None
+        | Ok index ->
+            let col = table.Columns.[index]
 
-    /// MINが1つだけで、引数が単純な列参照ならその列を返す。
-    let private minColumnOf =
-        function
-        | [ AggFunc.Min, false, false, Expr.Column column ] -> Some column
-        | _ -> None
+            if not (minEndpointTypeOk col.DataType) then
+                None
+            else
+                let pkColumns = TableSchema.primaryKeyColumns table
 
-    /// MAXが1つだけで、引数が単純な列参照ならその列を返す。
-    let private maxColumnOf =
-        function
-        | [ AggFunc.Max, false, false, Expr.Column column ] -> Some column
-        | _ -> None
+                if pkColumns.Length > 0 && SqlName.equal pkColumns.[0] col.Name then
+                    Some(pkScan scanName)
+                else
+                    table.Indexes
+                    |> List.tryPick (fun idx ->
+                        match idx.Columns with
+                        | first :: _ when SqlName.equal first col.Name -> Some(indexScan idx.Name)
+                        | _ -> None)
 
     /// MAXの引数の列を、主キー先頭または索引先頭の降順で先頭から読める走査方法へ変換する。
     let private maxEndpointScanOf (displaySchema: Schema) (table: TableSchema) (column: ColumnRef) (scanName: string) =
@@ -243,6 +141,52 @@ module internal PlanBuilderEndpoint =
             scanName
             (fun name -> ScanMethod.RangeScanDesc(name, None, None))
             (fun name -> ScanMethod.IndexRangeScanDesc(name, None, None))
+
+    /// MINの引数の列を、主キー先頭または索引先頭の昇順で先頭から読める走査方法へ変換する。
+    let private minEndpointScanOf (displaySchema: Schema) (table: TableSchema) (column: ColumnRef) (scanName: string) =
+        endpointScanOf
+            displaySchema
+            table
+            column
+            scanName
+            (fun name -> ScanMethod.RangeScan(name, [||], None))
+            (fun name -> ScanMethod.IndexRangeScan(name, [||], None))
+
+    /// 昇順の範囲走査を降順の走査へ変換する（既に降順ならそのまま）。
+    /// 境界は両端包含のまま引き継ぐ（厳密な比較はFilterが担う）。
+    let private descendingOf =
+        function
+        | ScanMethod.RangeScan(name, lower, upper) ->
+            Some(ScanMethod.RangeScanDesc(name, (if lower.Length = 0 then None else Some lower), upper))
+        | ScanMethod.IndexRangeScan(indexName, lower, upper) ->
+            Some(ScanMethod.IndexRangeScanDesc(indexName, (if lower.Length = 0 then None else Some lower), upper))
+        | ScanMethod.RangeScanDesc _
+        | ScanMethod.IndexRangeScanDesc _ as method -> Some method
+        | _ -> None
+
+    /// 索引名から先頭列を引く。
+    let private indexLeadingColumnOf (table: TableSchema) (indexName: string) =
+        table.Indexes
+        |> List.tryFind (fun idx -> SqlName.equal idx.Name indexName)
+        |> Option.bind (fun idx -> List.tryHead idx.Columns)
+
+    /// 降順の走査方法が先頭に返す列（主キー先頭 / 索引先頭）。
+    let private descendingLeadingColumnOf (table: TableSchema) =
+        function
+        | ScanMethod.RangeScanDesc _ -> TableSchema.primaryKeyColumns table |> Array.tryHead
+        | ScanMethod.IndexRangeScanDesc(indexName, _, _) -> indexLeadingColumnOf table indexName
+        | _ -> None
+
+    /// 走査ノードの走査方法を差し替える（Filterは保つ）。
+    [<TailCall>]
+    let rec private replaceScanMethodLoop (predicates: Expr list) (name: string) (method: ScanMethod) =
+        function
+        | Logical.Scan(n, _) when SqlName.equal n name -> wrapWithPredicates predicates (Logical.Scan(n, method))
+        | Logical.Filter(p, child) -> replaceScanMethodLoop (p :: predicates) name method child
+        | other -> wrapWithPredicates predicates other
+
+    /// Filterを保ったまま走査方法を差し替える。
+    let private replaceScanMethodWith = replaceScanMethodLoop []
 
     /// MAX(列) を主キー先頭または索引先頭の逆順端点（先頭1行）で求める子木を作る。
     /// 既に昇順の範囲走査が選ばれている場合は境界を引き継いで降順走査へ変換する。
@@ -272,6 +216,42 @@ module internal PlanBuilderEndpoint =
                     Logical.Limit(0, 1, Logical.Filter(notNull, scan))
                 | _ -> child
 
+    /// 昇順の走査方法が先頭に返す列（主キー先頭 / 索引先頭）。
+    let private ascendingLeadingColumnOf (table: TableSchema) =
+        function
+        | ScanMethod.RangeScan _
+        | ScanMethod.PkPrefixScan _
+        | ScanMethod.PkPrefixRangeScan _ -> TableSchema.primaryKeyColumns table |> Array.tryHead
+        | ScanMethod.IndexRangeScan(indexName, _, _) -> indexLeadingColumnOf table indexName
+        | _ -> None
+
+    /// MIN(列) を索引端点（先頭1行）で求める子木を作る。
+    /// 単一テーブル・GROUP BYなし・MINが1つだけのときに限る。
+    /// 主キー先頭列なら主キー順、そうでなければ列が先頭の索引を使う。
+    /// 既に昇順の索引走査が選ばれている場合は先頭1行で打ち切るだけでよい。
+    let private minEndpointChildOf
+        (ctx: ExecContext)
+        (stmt: SelectStatement)
+        (schema: Schema)
+        (column: ColumnRef)
+        (child: Logical)
+        =
+        match endpointTargetOf ctx stmt schema column child with
+        | None -> child
+        | Some(table, displaySchema, col, scanName, method, notNull) ->
+            match method with
+            | ScanMethod.SeqScan ->
+                match minEndpointScanOf displaySchema table column scanName with
+                | Some scanMethod ->
+                    let scan = replaceSeqScanWith scanName scanMethod child
+                    Logical.Limit(0, 1, Logical.Filter(notNull, scan))
+                | None -> child
+            | _ ->
+                match ascendingLeadingColumnOf table method with
+                | Some leading when SqlName.equal leading col.Name ->
+                    Logical.Limit(0, 1, Logical.Filter(notNull, child))
+                | _ -> child
+
     /// 集約ノードの子を端点走査へ置き換える（MIN/MAXで共有）。
     let private endpointTreeOf
         (columnOf: (AggFunc * bool * bool * Expr) list -> ColumnRef option)
@@ -291,6 +271,18 @@ module internal PlanBuilderEndpoint =
                 Logical.Having(h, aggs, groupBy, Logical.Aggregate([], innerAggs, childOf ctx stmt schema column child))
             | None -> tree
         | tree -> tree
+
+    /// MAXが1つだけで、引数が単純な列参照ならその列を返す。
+    let private maxColumnOf =
+        function
+        | [ AggFunc.Max, false, false, Expr.Column column ] -> Some column
+        | _ -> None
+
+    /// MINが1つだけで、引数が単純な列参照ならその列を返す。
+    let private minColumnOf =
+        function
+        | [ AggFunc.Min, false, false, Expr.Column column ] -> Some column
+        | _ -> None
 
     /// 集約ノードの子をMAXの逆順端点走査へ置き換える。
     let maxEndpointTreeOf = endpointTreeOf maxColumnOf maxEndpointChildOf

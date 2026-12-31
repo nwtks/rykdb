@@ -5,12 +5,18 @@
 
 namespace RykDb.Core
 
-module internal JoinBuildStep =
-    /// 未使用のON述語。
-    let private leftoverOnsOf (env: JoinOrderInput) (usedOns: Set<int>) =
-        env.OnPredicates
-        |> List.choose (fun (i, _, e) -> if Set.contains i usedOns then None else Some e)
+/// 結合順に従って結合を積むときの静的な入力。
+type internal JoinOrderInput =
+    {
+        Bindings: SourceBinding list
+        Scans: Logical array
+        JoinPredicates: (Set<string> * Expr) array
+        OnPredicates: (int * Set<string> * Expr) list
+        UnmovableOns: (int * Expr) list
+        ByName: Map<string, int>
+    }
 
+module internal JoinBuildStep =
     /// ON述語を昇格できるか。
     let private promotableOnAt (joined: Set<string>) (next: string) (used: Set<int>) (i, refs, _) =
         not (Set.contains i used) && Set.isSubset refs (Set.add next joined)
@@ -26,18 +32,6 @@ module internal JoinBuildStep =
                     take, used)
             ([], usedOns)
 
-    /// その結合に固定されたON述語。
-    let private ownOnOf (env: JoinOrderInput) (index: int) =
-        env.UnmovableOns
-        |> List.tryFind (fun (i, _) -> i = index)
-        |> Option.map snd
-        |> Option.toList
-
-    /// 昇格した述語から結合条件のON式を作る。
-    let private joinOnOf (promotedOns: Expr list) (promotedWhere: Expr list) (ownOn: Expr list) =
-        Predicate.joinConjuncts (List.rev promotedOns @ promotedWhere @ ownOn)
-        |> Option.defaultValue (Expr.Literal(Literal.Bool true))
-
     /// 昇格できるWHERE/ON述語と使用済み番号を求める。
     let private promotionsOf
         (env: JoinOrderInput)
@@ -50,6 +44,18 @@ module internal JoinBuildStep =
 
         let promotedOns, usedOns' = promotedOnsAt env joined next usedOns
         promotedWhere, used', promotedOns, usedOns'
+
+    /// その結合に固定されたON述語。
+    let private ownOnOf (env: JoinOrderInput) (index: int) =
+        env.UnmovableOns
+        |> List.tryFind (fun (i, _) -> i = index)
+        |> Option.map snd
+        |> Option.toList
+
+    /// 昇格した述語から結合条件のON式を作る。
+    let private joinOnOf (promotedOns: Expr list) (promotedWhere: Expr list) (ownOn: Expr list) =
+        Predicate.joinConjuncts (List.rev promotedOns @ promotedWhere @ ownOn)
+        |> Option.defaultValue (Expr.Literal(Literal.Bool true))
 
     /// 1つのINNER JOINを積み、更新後の状態を返す。
     let private buildInnerStep
@@ -70,6 +76,11 @@ module internal JoinBuildStep =
 
         JoinBuild.buildJoin env.Bindings env.Scans acc accSchema JoinKind.Inner index [] on
         |> Result.map (fun (node, schema) -> node, schema, used', usedOns')
+
+    /// 未使用のON述語。
+    let private leftoverOnsOf (env: JoinOrderInput) (usedOns: Set<int>) =
+        env.OnPredicates
+        |> List.choose (fun (i, _, e) -> if Set.contains i usedOns then None else Some e)
 
     /// 残ったON述語をFilterにまとめる。
     let private withLeftoverOnFilter (env: JoinOrderInput) (usedOns: Set<int>) (acc: Logical) =
@@ -103,44 +114,36 @@ module internal JoinBuildStep =
             | None -> DbError.internalError "結合順の候補がFROM / JOINの別名に対応しません" |> err
 
     /// 依存が満たされた結合か。
-    let private fitsReady (nameOf: 'a -> 'b) (ready: Set<'b>) ((i, _), refs) =
+    let private fitsReady (nameOf: int -> string) (ready: Set<string>) ((i, _), refs) =
         Set.isSubset refs (Set.add (nameOf i) ready)
         && not (Set.isEmpty (Set.intersect refs ready))
-
-    /// 取り込んだ結合をreadyに追加する。
-    let private readyWith (nameOf: 'a -> 'b) (ready: Set<'b>) (fits: (('a * 'c) * Set<'b>) list) =
-        fits |> List.fold (fun s ((i, _), _) -> Set.add (nameOf i) s) ready
-
-    /// 取り込んだ項目だけを返す。
-    let private acceptedItemsOf (fits: (('a * 'c) * Set<'b>) list) = fits |> List.map fst
 
     /// 述語の依存が満たされた結合を繰り返し取り込む（LEFT JOIN越しの前倒し用）。
     [<TailCall>]
     let rec private growAccepted
-        (nameOf: 'a -> 'b)
-        (ready: Set<'b>)
-        (accepted: ('a * 'c) list)
-        (pending: (('a * 'c) * Set<'b>) list)
+        (nameOf: int -> string)
+        (ready: Set<string>)
+        (accepted: (int * JoinClause) list)
+        (pending: ((int * JoinClause) * Set<string>) list)
         =
         let fits, waiting = pending |> List.partition (fitsReady nameOf ready)
 
         match fits with
         | [] -> accepted
         | _ ->
-            let ready' = readyWith nameOf ready fits
-            growAccepted nameOf ready' (accepted @ acceptedItemsOf fits) waiting
+            let ready' = fits |> List.fold (fun s ((i, _), _) -> Set.add (nameOf i) s) ready
+            growAccepted nameOf ready' (accepted @ (fits |> List.map fst)) waiting
 
     /// 前倒しの出発点となるテーブル名集合。
     let private readyNamesOf (bindings: SourceBinding list) (leading: (int * JoinClause) list) =
-        Set.ofList (
-            JoinBuildTypes.nameOfBinding bindings 0
-            :: (leading |> List.map (fun (i, _) -> JoinBuildTypes.nameOfBinding bindings i))
-        )
+        JoinBuild.nameOfBinding bindings 0
+        :: (leading |> List.map (fun (i, _) -> JoinBuild.nameOfBinding bindings i))
+        |> Set.ofList
 
     /// 前倒し対象のON述語の参照テーブル集合。
     let private promotableOnOf (j: JoinClause) =
         match JoinBuild.referencedTables j.On with
-        | Some refs when JoinBuildTypes.isReorderableJoin j.Kind -> Some refs
+        | Some refs when JoinBuild.isReorderableJoin j.Kind -> Some refs
         | _ -> None
 
     /// 前倒しできるON述語を集める。
@@ -151,12 +154,12 @@ module internal JoinBuildStep =
         =
         rest
         |> List.choose (fun (i, j) -> promotableOnOf j |> Option.map (fun refs -> (i, j), refs))
-        |> growAccepted (JoinBuildTypes.nameOfBinding bindings) (readyNamesOf bindings leading) []
+        |> growAccepted (JoinBuild.nameOfBinding bindings) (readyNamesOf bindings leading) []
 
     /// 並べ替え可能な先頭区間とそれ以降に分ける。
     let private leadingAndRestOf (steps: (int * JoinClause) list) =
-        steps |> List.takeWhile (fun (_, j) -> JoinBuildTypes.isReorderableJoin j.Kind),
-        steps |> List.skipWhile (fun (_, j) -> JoinBuildTypes.isReorderableJoin j.Kind)
+        steps |> List.takeWhile (fun (_, j) -> JoinBuild.isReorderableJoin j.Kind),
+        steps |> List.skipWhile (fun (_, j) -> JoinBuild.isReorderableJoin j.Kind)
 
     /// 前倒しした述語を反映した手順を作る。
     let private hoistedStepsOf leading accepted rest =

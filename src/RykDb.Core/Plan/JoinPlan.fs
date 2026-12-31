@@ -140,16 +140,17 @@ module internal JoinPlan =
         | Logical.Derived plan, Some _ ->
             JoinStrategyKeys.joinKeyPairs leftSchema rightSchema on
             |> Option.bind (fun strict ->
-                let stats = statsOfContext ctx
-                let leftRows = CostRows.estimateRowsWith stats left
+                let leftRows = CostRows.estimateRowsWith (statsOfContext ctx) left
 
                 if leftRows > JoinStrategy.InlMaxOuterRows then
                     None
                 else
-                    let innerStats = statsOfContext plan.Context
-                    let innerTable = OutputSchema.tableOf plan.Context
-
-                    JoinStrategyInl.joinRightLookupFor innerStats innerTable rightSchema plan.Tree strict
+                    JoinStrategyInl.joinRightLookupFor
+                        (statsOfContext plan.Context)
+                        (OutputSchema.tableOf plan.Context)
+                        rightSchema
+                        plan.Tree
+                        strict
                     |> Option.map (fun (rightName, lookup, lefts, extra) ->
                         let residual = Option.toList strict.Residual @ extra |> Predicate.joinConjuncts
                         plan.Context, rightName, lookup, lefts, strict, residual))
@@ -164,11 +165,16 @@ module internal JoinPlan =
         (right: Logical)
         (on: Expr)
         =
-        let stats = statsOfContext ctx
-        let tables = OutputSchema.tableOf ctx
-
         let algorithm, keys, leftKeyIndices =
-            JoinStrategy.chooseSemiAntiAlgorithmWith stats tables leftSchema rightSchema None left right on
+            JoinStrategy.chooseSemiAntiAlgorithmWith
+                (statsOfContext ctx)
+                (OutputSchema.tableOf ctx)
+                leftSchema
+                rightSchema
+                None
+                left
+                right
+                on
 
         let indexed = semiAntiIndexedPlan ctx leftSchema rightSchema left right on keys
 

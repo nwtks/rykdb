@@ -9,8 +9,8 @@ module internal JoinBuildBushy =
     /// bushy計画を使う条件を満たすか。
     let private bushyApplies
         (input: SegmentInput)
-        (inner: (int * JoinClause) list)
         (joined: Set<string>)
+        (inner: (int * JoinClause) list)
         (unmovableOns: (int * Expr) list)
         (canReorder: bool)
         =
@@ -36,8 +36,8 @@ module internal JoinBuildBushy =
 
     /// bushy木に取り込まれなかったWHERE述語。
     let private leftoverWhereOf
-        (joinPredicates: (Set<string> * Expr) array)
         (node: BushyNode)
+        (joinPredicates: (Set<string> * Expr) array)
         (segmentNames: Set<string>)
         =
         joinPredicates
@@ -51,18 +51,34 @@ module internal JoinBuildBushy =
     /// bushy木に取り込まれなかったON / WHERE述語のうち、区間内のテーブルだけを参照するもの。
     let private bushyLeftoverPredicates
         (onPredicates: (int * Set<string> * Expr) array)
-        (joinPredicates: (Set<string> * Expr) array)
         (node: BushyNode)
+        (joinPredicates: (Set<string> * Expr) array)
         (segmentNames: Set<string>)
         =
         leftoverOnOf onPredicates node segmentNames
-        @ leftoverWhereOf joinPredicates node segmentNames
+        @ leftoverWhereOf node joinPredicates segmentNames
 
     /// 取りこぼした述語を木の上の `Filter` にまとめる。
     let private withLeftoverFilter (leftover: Expr list) (tree: Logical) =
         match Predicate.joinConjuncts leftover with
-        | None -> tree
         | Some p -> Logical.Filter(p, tree)
+        | None -> tree
+
+    /// 区間に含まれるテーブル名集合。
+    let private segmentNamesOf = Map.toList >> List.map fst >> Set.ofList
+
+    /// bushy折り込み結果から論理木の組を作る。
+    let private bushyNodeResultOf
+        (input: SegmentInput)
+        (allByName: Map<string, int>)
+        (onPredicatesArr: (int * Set<string> * Expr) array)
+        (node: BushyNode)
+        =
+        let leftover =
+            segmentNamesOf allByName
+            |> bushyLeftoverPredicates onPredicatesArr node input.JoinPredicates
+
+        withLeftoverFilter leftover node.Tree, node.Schema, node.UsedWhere
 
     /// bushy折り込み用の環境を作る。
     let private bushyEnvOf
@@ -78,23 +94,6 @@ module internal JoinBuildBushy =
             JoinPredicates = input.JoinPredicates
         }
 
-    /// 区間に含まれるテーブル名集合。
-    let private segmentNamesOf = Map.toList >> List.map fst >> Set.ofList
-
-    /// bushy折り込み結果から論理木の組を作る。
-    let private bushyNodeResultOf
-        (input: SegmentInput)
-        (allByName: Map<string, int>)
-        (onPredicatesArr: (int * Set<string> * Expr) array)
-        (node: BushyNode)
-        =
-        let segmentNames = segmentNamesOf allByName
-
-        let leftover =
-            bushyLeftoverPredicates onPredicatesArr input.JoinPredicates node segmentNames
-
-        Some(Ok(withLeftoverFilter leftover node.Tree, node.Schema, node.UsedWhere))
-
     /// bushy木を折り込んでleftoverを付けた結果を作る。
     let private bushyFoldOf
         (input: SegmentInput)
@@ -102,31 +101,28 @@ module internal JoinBuildBushy =
         (onPredicatesArr: (int * Set<string> * Expr) array)
         (tree: JoinOrderTree)
         =
-        let env = bushyEnvOf input allByName onPredicatesArr
-
-        match JoinItem.foldBushy env tree Set.empty Set.empty ret with
-        | Error e -> Some(Error e)
-        | Ok node -> bushyNodeResultOf input allByName onPredicatesArr node
+        JoinItem.foldBushy ret Set.empty Set.empty (bushyEnvOf input allByName onPredicatesArr) tree
+        |> Result.map (bushyNodeResultOf input allByName onPredicatesArr)
 
     /// bushy計画の試行。
     /// 適用条件を満たすときだけ結果を返す。
     /// 戻り値は(木, スキーマ, 取り込んだWHERE述語の番号集合)。
     let bushyResultOf
-        (inner: (int * JoinClause) list)
+        (input: SegmentInput)
         (joined: Set<string>)
+        (inner: (int * JoinClause) list)
         (unmovableOns: (int * Expr) list)
         (canReorder: bool)
         (edges: JoinOrderEdge list)
         (onPredicates: (int * Set<string> * Expr) list)
         (workMemBytes: float)
-        (input: SegmentInput)
         =
-        if bushyApplies input inner joined unmovableOns canReorder then
-            let allTables = JoinBuildTypes.allTablesOf inner
-            let allByName = JoinBuildTypes.allByNameOf input allTables
-            let allItems = JoinBuildTypes.allItemsOf input allTables
+        if bushyApplies input joined inner unmovableOns canReorder then
+            let allTables = JoinBuild.allTablesOf inner
+            let allByName = JoinBuild.allByNameOf input allTables
+            let allItems = JoinBuild.allItemsOf input allTables
 
             JoinOrderBushy.bushyPlan workMemBytes edges allItems
-            |> Option.bind (bushyFoldOf input allByName (onPredicates |> Array.ofList))
+            |> Option.map (onPredicates |> Array.ofList |> bushyFoldOf input allByName)
         else
             None

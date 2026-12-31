@@ -22,9 +22,8 @@ module internal PlanScope =
     /// 修飾子が内側スコープのテーブルを指しているか。
     /// 内側に同名のテーブルがあるなら、列が無くても外側へはフォールバックしない（SQLのスコープ規則）。
     let shadowedByInner (inner: Schema) (r: ColumnRef) =
-        match r.Qualifier with
-        | None -> false
-        | Some q -> inner.Tables |> List.exists (SqlName.equal q)
+        r.Qualifier
+        |> Option.exists (fun q -> inner.Tables |> List.exists (SqlName.equal q))
 
     /// 内側で解決できず、外側スコープに一致する列参照の位置（0 = 直近）を返す。
     /// 外側スコープを先頭から走査して一致位置を返す。
@@ -171,8 +170,8 @@ module internal PlanScope =
     /// 省略可能な式へ置換を適用する。
     let private substituteOpt (sub: 'a -> Result<'b, 'c>) =
         function
-        | None -> ret None
         | Some e -> sub e |> Result.map Some
+        | None -> ret None
 
     /// SELECT項目の式へ置換を適用する。
     let private substituteItemsOf (sub: Expr -> Result<Expr, DbError>) (items: SelectItem list) =
@@ -225,8 +224,8 @@ module internal PlanScope =
     /// 枝の入力スキーマを取り出す（無ければFallback）。
     let private schemaAndRestOf (fallback: Schema) =
         function
-        | schema :: tail -> schema, tail
         | [] -> fallback, []
+        | schema :: tail -> schema, tail
 
     /// 置換済みの枝から文を組み直す（`done'` は直近の枝を先頭に積んだリスト）。
     let private completedStatementOf (frame: SubstituteFrame) (done': SetOperation list) =
@@ -292,8 +291,8 @@ module internal PlanScope =
     /// 枝スキーマからコアと集合演算のスキーマを分ける。
     let private coreAndSetOpSchemas (branchSchemas: Schema list) =
         match branchSchemas with
-        | schema :: rest -> schema, rest
         | [] -> Schema.Empty, []
+        | schema :: rest -> schema, rest
 
     /// SELECT文の各式へ外側参照の置換を適用する（入れ子の文には入らない）。
     let private substituteFields (scopes: OuterScope list) (inner: Schema) (s: SelectStatement) =

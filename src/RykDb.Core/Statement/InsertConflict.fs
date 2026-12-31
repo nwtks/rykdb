@@ -142,10 +142,6 @@ module internal InsertConflict =
             let! idxs, defaults, accesses, checks, guard = prepareInsertValues schema columns ctx
 
             match conflict with
-            | None ->
-                match columns, rows with
-                | None, [ [] ] -> return! insertDefaultRow schema accesses checks guard ctx
-                | _ -> return! insertRows schema idxs defaults accesses checks guard rows ctx
             | Some conflict ->
                 do! InsertConflictTarget.validateConflictTarget schema conflict
 
@@ -162,6 +158,10 @@ module internal InsertConflict =
                     let! row = InsertValues.fillIdentityValues ctx ctx.Txn schema Set.empty row
                     return! InsertConflictResolve.insertRowConflict ctx schema accesses checks conflict ctx.Txn row
                 | _ -> return! insertRowsConflict schema idxs defaults accesses checks conflict rows ctx
+            | None ->
+                match columns, rows with
+                | None, [ [] ] -> return! insertDefaultRow schema accesses checks guard ctx
+                | _ -> return! insertRows schema idxs defaults accesses checks guard rows ctx
         }
 
     /// INSERT ... SELECTの1行を組立・挿入する。
@@ -197,12 +197,12 @@ module internal InsertConflict =
         (count: int)
         =
         match Op.next cur with
-        | OpStep.OpError e -> err e
-        | OpStep.OpDone -> ret (txn, count)
         | OpStep.OpRow(row, nxt) ->
             match insertSelectOne schema idxs defaults accesses checks txn guard row ctx with
             | Ok(next, guard') -> insertSelectLoop schema ctx idxs defaults accesses checks nxt next guard' (count + 1)
             | Error e -> err e
+        | OpStep.OpDone -> ret (txn, count)
+        | OpStep.OpError e -> err e
 
     /// ON CONFLICT付きでINSERT ... SELECTの1行を挿入する再帰本体。
     [<TailCall>]
@@ -219,8 +219,6 @@ module internal InsertConflict =
         (count: int)
         =
         match Op.next cur with
-        | OpStep.OpError e -> err e
-        | OpStep.OpDone -> ret (txn, count)
         | OpStep.OpRow(row, nxt) ->
             let inserted =
                 result {
@@ -239,6 +237,8 @@ module internal InsertConflict =
             | Ok(next, added) ->
                 insertSelectLoopConflict schema ctx idxs defaults accesses checks conflict nxt next (count + added)
             | Error e -> err e
+        | OpStep.OpDone -> ret (txn, count)
+        | OpStep.OpError e -> err e
 
     /// INSERT ... SELECT。
     /// 選択結果のOpを行ごとに変換して挿入する。
@@ -257,7 +257,6 @@ module internal InsertConflict =
             do! InsertValues.checkInsertSelectWidth idxs sourceWidth
 
             match conflict with
-            | None -> return! insertSelectLoop schema ctx idxs defaults accesses checks source ctx.Txn guard 0
             | Some conflict ->
                 do! InsertConflictTarget.validateConflictTarget schema conflict
 
@@ -269,4 +268,5 @@ module internal InsertConflict =
                         |> Result.map ignore
 
                 return! insertSelectLoopConflict schema ctx idxs defaults accesses checks conflict source ctx.Txn 0
+            | None -> return! insertSelectLoop schema ctx idxs defaults accesses checks source ctx.Txn guard 0
         }

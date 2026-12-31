@@ -28,12 +28,6 @@ type internal CorrelatedPlanInfo =
         Depths: int list
     }
 
-/// 式の列参照のスコープ（decorrelation用）。
-[<RequireQualifiedAccess>]
-type internal ExprSide =
-    | ExprInner
-    | ExprOuter
-
 module internal DecorrelateTypes =
     /// スカラー相関のLEFT JOIN別名と生成列名の接頭辞。
     [<Literal>]
@@ -130,27 +124,3 @@ module internal DecorrelateTypes =
         peelNode [] plan.Tree
         |> Option.map (fun (whereOpt, child, wrappers) ->
             whereOpt, child, wrappers, OutputSchema.outputOf plan.Context plan.Input child)
-
-    /// 列参照が内側スキーマで解決できるか。
-    let private innerHitOf (inner: Schema) (r: ColumnRef) = Schema.resolve r inner |> Result.isOk
-
-    /// 列参照が外側スキーマだけで解決できるか。
-    let private outerHitOf (inner: Schema) (outer: Schema) (r: ColumnRef) =
-        not (innerHitOf inner r) && Schema.resolve r outer |> Result.isOk
-
-    /// 列参照の集合から内側 / 外側を判定する。
-    let private sideOfRefs (inner: Schema) (outer: Schema) =
-        function
-        | [] -> Some ExprSide.ExprInner
-        | refs when refs |> List.forall (innerHitOf inner) -> Some ExprSide.ExprInner
-        | refs when refs |> List.forall (outerHitOf inner outer) -> Some ExprSide.ExprOuter
-        | _ -> None
-
-    /// 式が内側だけ / 外側だけを参照するかを判定する。
-    /// 定数式は内側（内側のFilterに残してよい）。
-    /// サブクエリを含む式と混在する式は対象外。
-    let sideOf (inner: Schema) (outer: Schema) (e: Expr) =
-        if Expr.hasAnySubquery e then
-            None
-        else
-            sideOfRefs inner outer (Expr.columnRefsWithNames e)

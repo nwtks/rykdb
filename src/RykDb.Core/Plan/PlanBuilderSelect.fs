@@ -16,8 +16,8 @@ module internal PlanBuilderSelect =
     /// LIMIT / OFFSETの値を評価する。
     let private countOf (label: string) (defaultValue: int) =
         function
-        | None -> ret defaultValue
         | Some e -> JoinBuild.evalCount label e
+        | None -> ret defaultValue
 
     /// LIMIT / OFFSETを張る。
     let private applyLimit (stmt: SelectStatement) (tree: Logical) =

@@ -22,10 +22,6 @@ module internal ScanNeeds =
             | Ok i -> Some i
             | Error _ -> None
 
-    /// 列参照の位置を求める（解決不能はNone）。
-    let private resolvedRefsOf (schema: Schema) (refs: ColumnRef list) =
-        refs |> List.map (scanResolveRef schema)
-
     /// 解決結果を列位置の集合へまとめる（解決不能なら全列）。
     let private resolvedSetOf (schema: Schema) (resolved: int option list) =
         if List.exists Option.isNone resolved then
@@ -38,7 +34,9 @@ module internal ScanNeeds =
         if Expr.hasAnySubquery e then
             scanAllColumns schema
         else
-            resolvedSetOf schema (resolvedRefsOf schema (Expr.columnRefsWithNames e))
+            Expr.columnRefsWithNames e
+            |> List.map (scanResolveRef schema)
+            |> resolvedSetOf schema
 
     /// 複数の式が参照する列位置を合わせる。
     let private scanRefsOfAll (schema: Schema) (exprs: Expr list) =
@@ -152,7 +150,9 @@ module internal ScanNeeds =
             {
                 Context = plan.Context
                 Input = plan.Input
-                Needed = scanAllColumns (OutputSchema.outputOfMemo plan.Context plan.Input memo plan.Tree)
+                Needed =
+                    OutputSchema.outputOfMemo plan.Context plan.Input memo plan.Tree
+                    |> scanAllColumns
                 Tree = plan.Tree
             })
 
@@ -249,7 +249,7 @@ module internal ScanNeeds =
         {
             Context = ctx
             Input = inSchema
-            Needed = scanAllColumns (OutputSchema.outputOfMemo ctx inSchema memo tree)
+            Needed = OutputSchema.outputOfMemo ctx inSchema memo tree |> scanAllColumns
             Tree = tree
         }
 

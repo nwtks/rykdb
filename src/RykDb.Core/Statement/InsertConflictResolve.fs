@@ -13,9 +13,9 @@ module internal InsertConflictResolve =
             ret (List.rev acc)
         else
             match Op.next op with
-            | OpStep.OpError e -> err e
-            | OpStep.OpDone -> ret (List.rev acc)
             | OpStep.OpRow(row, next) -> takeOpRows (limit - 1) (row :: acc) next
+            | OpStep.OpDone -> ret (List.rev acc)
+            | OpStep.OpError e -> err e
 
     /// 索引prefixに一致する行を最大 limit 件読む（txnの書き込みを含む）。
     let private indexRowsByPrefix
@@ -61,7 +61,7 @@ module internal InsertConflictResolve =
             else
                 match indexRowsByPrefix ctx schema access.Index values 1 txn with
                 | Ok [] -> findUniqueConflict ctx schema rest txn row
-                | Ok(existing :: _) -> ret (Some(InsertConflictTarget.ConflictIndex access.Index, existing))
+                | Ok(existing :: _) -> ret (Some(ConflictSource.ConflictIndex access.Index, existing))
                 | Error e -> err e
 
     /// `excluded.列` を挿入予定行の値へ置き換える。
@@ -208,7 +208,7 @@ module internal InsertConflictResolve =
         (accesses: IndexAccess list)
         (checks: ChildCheck list)
         (conflict: ConflictClause)
-        (source: InsertConflictTarget.ConflictSource)
+        (source: ConflictSource)
         (existing: Row)
         (txn: Transaction)
         (excludedRow: Row)
@@ -241,8 +241,7 @@ module internal InsertConflictResolve =
 
             match existingPk with
             | Some existing ->
-                return!
-                    handleConflict ctx schema accesses checks conflict InsertConflictTarget.ConflictPk existing txn row
+                return! handleConflict ctx schema accesses checks conflict ConflictSource.ConflictPk existing txn row
             | None ->
                 let! conflict' =
                     findUniqueConflict ctx schema (InsertUnique.uniqueAccesses accesses) txn row

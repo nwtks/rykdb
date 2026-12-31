@@ -7,15 +7,13 @@ namespace RykDb.Core
 
 module internal PlanSubquery =
     /// サブクエリの列数が1でないときのエラー。
-    let singleColumnSubqueryMessage (count: int) =
+    let private singleColumnSubqueryMessage (count: int) =
         sprintf "サブクエリは1列だけを返す必要があります（%d列）" count |> DbError.typeError
 
     /// 相関スカラーサブクエリをキャッシュ付きで実行する。
-    let runScalarCorrelated runner scopes ctx sel plan refs row =
+    let private runScalarCorrelated runner scopes ctx sel plan refs row =
         PlanCorrelated.correlatedCacheFor ctx scopes refs
-        |> PlanCorrelated.memoizeCorrelated
-            (fun row -> PlanCorrelated.runScalarCorrelatedSubquery runner ctx scopes sel plan row)
-            row
+        |> PlanCorrelated.memoizeCorrelated (PlanCorrelated.runScalarCorrelatedSubquery runner ctx scopes sel plan) row
 
     /// スカラーサブクエリの計画結果を式へ変換する。
     /// 継続は受け取らない。
@@ -34,8 +32,8 @@ module internal PlanSubquery =
             if List.isEmpty refs then
                 PlanCorrelated.runScalarSubqueryFirstRow plan
                 |> Result.map (function
-                    | None -> Expr.Literal Literal.Null
-                    | Some value -> Expr.Value value)
+                    | Some value -> Expr.Value value
+                    | None -> Expr.Literal Literal.Null)
             else
                 let run = runScalarCorrelated runner scopes ctx sel plan refs
                 ret (PlanCorrelated.registerCorrelatedPlan ctx sel plan CorrelatedKind.Scalar None refs run)
@@ -73,20 +71,18 @@ module internal PlanSubquery =
         | _ -> ret None
 
     /// 相関INサブクエリをキャッシュ付きで実行する。
-    let runInCorrelated runner scopes ctx sel plan left negated resolve refs row =
+    let private runInCorrelated runner scopes ctx sel plan left negated resolve refs row =
         PlanCorrelated.correlatedCacheFor ctx scopes refs
         |> PlanCorrelated.memoizeCorrelated
-            (fun row ->
-                PlanCorrelated.runInCorrelatedSubquery
-                    runner
-                    ctx
-                    scopes
-                    sel
-                    plan
-                    (fun expr currentRow -> Eval.evalWith resolve currentRow expr)
-                    left
-                    negated
-                    row)
+            (PlanCorrelated.runInCorrelatedSubquery
+                runner
+                ctx
+                scopes
+                sel
+                plan
+                (fun expr currentRow -> Eval.evalWith resolve currentRow expr)
+                left
+                negated)
             row
 
     /// INサブクエリの計画結果を式へ変換する。
@@ -110,8 +106,8 @@ module internal PlanSubquery =
             | refs ->
                 let currentSchema =
                     match scopes with
-                    | s :: _ -> s.Schema
                     | [] -> Schema.Empty
+                    | s :: _ -> s.Schema
 
                 let resolve = EvalPrepare.prepare currentSchema [ left ]
                 let run = runInCorrelated runner scopes ctx sel plan left negated resolve refs

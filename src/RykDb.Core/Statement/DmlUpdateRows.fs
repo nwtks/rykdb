@@ -19,16 +19,16 @@ module internal DmlUpdateRows =
         | [], [] -> DbOk acc
         | v :: rest, i :: restIdx ->
             match evalOne v with
-            | DbErr e -> DbErr e
             | DbOk value ->
                 let colDef = schema.Columns.[i]
 
                 match SqlValue.coerce colDef.DataType value with
-                | Error e -> DbErr e
                 | Ok coerced ->
                     match TableSchema.checkTypeArguments colDef coerced with
-                    | Error e -> DbErr e
                     | Ok() -> gatherWithLoop ((i, coerced) :: acc) schema rest restIdx evalOne
+                    | Error e -> DbErr e
+                | Error e -> DbErr e
+            | DbErr e -> DbErr e
         | _ -> DbOk acc
 
     /// 値式を列位置に対応付け、型強制して(位置, 値)のリストにする。
@@ -57,7 +57,6 @@ module internal DmlUpdateRows =
         (row: Row)
         =
         match updateAssign resolve schema assignExprs targets row with
-        | DbErr e -> DbErr e
         | DbOk newRow ->
             DbOk(
                 newRow,
@@ -65,6 +64,7 @@ module internal DmlUpdateRows =
                 + DmlWriteGuards.rowByteCount newRow
                 + DmlWriteGuards.RowOverheadBytes
             )
+        | DbErr e -> DbErr e
 
     /// UPDATEの対象行を走査して収集する（末尾再帰）。
     [<TailCall>]
@@ -80,8 +80,6 @@ module internal DmlUpdateRows =
         (cur: Op)
         =
         match Op.next cur with
-        | OpStep.OpError e -> err e
-        | OpStep.OpDone -> ret (List.rev acc)
         | OpStep.OpRow(row, next) ->
             match DmlWriteGuards.matchesWhere resolve row where with
             | DbOk true ->
@@ -90,7 +88,7 @@ module internal DmlUpdateRows =
                     let bytes = bytes + addedBytes
 
                     match DmlWriteGuards.checkRowLimit "UPDATE" limitBytes bytes with
-                    | Ok() ->
+                    | DbOk() ->
                         collectUpdateRow
                             schema
                             resolve
@@ -101,10 +99,12 @@ module internal DmlUpdateRows =
                             ((row, newRow) :: acc)
                             bytes
                             next
-                    | Error e -> err e
+                    | DbErr e -> err e
                 | DbErr e -> err e
             | DbOk false -> collectUpdateRow schema resolve assignExprs where targets limitBytes acc bytes next
             | DbErr e -> err e
+        | OpStep.OpDone -> ret (List.rev acc)
+        | OpStep.OpError e -> err e
 
     /// UPDATEの対象行を開いて収集する。
     let collectUpdates

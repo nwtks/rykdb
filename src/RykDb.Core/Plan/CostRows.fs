@@ -89,7 +89,7 @@ module internal CostRows =
         let bounds =
             branches
             |> List.map (fun (branch: PlannedQuery) ->
-                CostModel.distinctBoundOf (fun name -> ExecContext.statsOf name branch.Context) branch.Tree)
+                CostModel.distinctBoundOf (CostRowsContext.statsOfContext branch.Context) branch.Tree)
 
         branches
         |> List.map (fun (branch: PlannedQuery) -> VisitInContext(branch.Context, branch.Tree))

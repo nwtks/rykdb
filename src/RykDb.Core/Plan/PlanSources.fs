@@ -6,29 +6,14 @@
 namespace RykDb.Core
 
 module internal PlanSources =
-    /// FROM / JOINの入力を `TableRef` に読み替える。
-    /// `resolveSourcesC` が派生テーブルを実テーブル参照（別名）へ書き換えるので、
-    /// ここに来る `Derived` は解決漏れ。
-    let sourceRef =
-        function
-        | TableSource.Named r -> r
-        | TableSource.Derived(_, alias) -> { Name = alias; Alias = None }
-
-    /// 派生テーブルの出力スキーマへ別名の修飾を付ける。
-    let withQualifier (alias: string) (schema: Schema) =
-        {
-            Columns = schema.Columns |> Array.map (fun c -> { c with Qualifier = Some alias })
-            Tables = [ alias ]
-        }
-
     /// 別名を実行文脈へ登録する（無ければそのまま）。
-    let withSourceAlias (schema: TableSchema) (alias: string option) (c: ExecContext) =
+    let private withSourceAlias (schema: TableSchema) (alias: string option) (c: ExecContext) =
         match alias with
-        | None -> c
         | Some a -> ExecContext.withSchema a schema c
+        | None -> c
 
     /// 1つのテーブル参照を実行文脈と入力スキーマへ登録する。
-    let registerOneSource (derived: Map<string, PlannedQuery>) (c: ExecContext, acc: Schema) (r: TableRef) =
+    let private registerOneSource (derived: Map<string, PlannedQuery>) (c: ExecContext, acc: Schema) (r: TableRef) =
         match derived |> Map.tryFind ((defaultArg r.Alias r.Name).ToLowerInvariant()) with
         | Some plan -> ret (c, Schema.concat acc plan.Output)
         | None ->
@@ -47,16 +32,12 @@ module internal PlanSources =
     let registerSources (ctx: ExecContext) (derived: Map<string, PlannedQuery>) =
         foldOk (registerOneSource derived) (ctx, Schema.Empty)
 
-    /// テーブル参照の重複判定に使う名前。
-    let sourceNameKey (r: TableRef) =
-        (defaultArg r.Alias r.Name).ToLowerInvariant()
-
     /// 解決済みのソースをFROMとJOINに分ける。
-    let splitFromAndJoins (stmt: SelectStatement) (rewritten: TableSource list) =
+    let private splitFromAndJoins (stmt: SelectStatement) (rewritten: TableSource list) =
         if Option.isSome stmt.From then
             match rewritten with
-            | first :: rest -> Some first, rest
             | [] -> None, []
+            | first :: rest -> Some first, rest
         else
             None, rewritten
 
@@ -73,7 +54,11 @@ module internal PlanSources =
         }
 
     /// 集合演算の1枝を結合する。
-    let appendSetBranch (ctx: ExecContext) (acc: PlannedQuery) (kind: SetOperationKind option, plan: PlannedQuery) =
+    let private appendSetBranch
+        (ctx: ExecContext)
+        (acc: PlannedQuery)
+        (kind: SetOperationKind option, plan: PlannedQuery)
+        =
         match kind with
         | Some kind -> PlanSetOp.appendSetBranch kind ctx acc plan
         | None -> ret acc
@@ -105,6 +90,10 @@ module internal PlanSources =
         }
         :: outer
 
+    /// テーブル参照の重複判定に使う名前。
+    let private sourceNameKey (r: TableRef) =
+        (defaultArg r.Alias r.Name).ToLowerInvariant()
+
     /// 重複するテーブル参照の表示名を返す。
     let duplicateSourceName (sources: TableRef list) =
         sources
@@ -115,8 +104,47 @@ module internal PlanSources =
             |> List.tryFind (fun r -> sourceNameKey r = key)
             |> Option.map (fun r -> defaultArg r.Alias r.Name))
 
+    /// FROM / JOINに派生テーブルがあるか。
+    let hasDerivedSource (stmt: SelectStatement) =
+        (match stmt.From with
+         | Some(TableSource.Derived _) -> true
+         | _ -> false)
+        || stmt.Joins
+           |> List.exists (fun j ->
+               match j.Table with
+               | TableSource.Derived _ -> true
+               | _ -> false)
+
+    /// 派生テーブルの出力スキーマへ別名の修飾を付ける。
+    let private withQualifier (alias: string) (schema: Schema) =
+        {
+            Columns = schema.Columns |> Array.map (fun c -> { c with Qualifier = Some alias })
+            Tables = [ alias ]
+        }
+
+    /// 派生テーブルの計画へ別名の修飾を付ける。
+    let qualifyDerivedPlan (alias: string) (plan: PlannedQuery) =
+        { plan with
+            Output = withQualifier alias plan.Output
+        }
+
+    /// FROM / JOINの入力を `TableRef` に読み替える。
+    /// `resolveSourcesC` が派生テーブルを実テーブル参照（別名）へ書き換えるので、
+    /// ここに来る `Derived` は解決漏れ。
+    let private sourceRef =
+        function
+        | TableSource.Named r -> r
+        | TableSource.Derived(_, alias) -> { Name = alias; Alias = None }
+
+    /// 文のFROM / JOINからテーブル参照を列挙する。
+    let sourceRefsOf (stmt: SelectStatement) =
+        (match stmt.From with
+         | Some r -> [ sourceRef r ]
+         | None -> [])
+        @ (stmt.Joins |> List.map (fun j -> sourceRef j.Table))
+
     /// 計画結果のレコードを組み立てる。
-    let plannedQueryOf inputSchema ctx2 tree projection =
+    let private plannedQueryOf inputSchema ctx2 tree projection =
         {
             Output =
                 {
@@ -132,30 +160,6 @@ module internal PlanSources =
             Context = ctx2
             Tree = tree
         }
-
-    /// FROM / JOINに派生テーブルがあるか。
-    let hasDerivedSource (stmt: SelectStatement) =
-        (match stmt.From with
-         | Some(TableSource.Derived _) -> true
-         | _ -> false)
-        || stmt.Joins
-           |> List.exists (fun j ->
-               match j.Table with
-               | TableSource.Derived _ -> true
-               | _ -> false)
-
-    /// 派生テーブルの計画へ別名の修飾を付ける。
-    let qualifyDerivedPlan (alias: string) (plan: PlannedQuery) =
-        { plan with
-            Output = withQualifier alias plan.Output
-        }
-
-    /// 文のFROM / JOINからテーブル参照を列挙する。
-    let sourceRefsOf (stmt: SelectStatement) =
-        (match stmt.From with
-         | None -> []
-         | Some r -> [ sourceRef r ])
-        @ (stmt.Joins |> List.map (fun j -> sourceRef j.Table))
 
     /// 解決済みのSELECTから論理木を組み、計画レコードを返す。
     /// 継続は受け取らない。

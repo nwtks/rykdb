@@ -5,15 +5,13 @@
 
 namespace RykDb.Core
 
-/// 相関サブクエリの結果キャッシュの上限。
-module private CorrelatedCacheLimits =
+/// 相関サブクエリの結果キャッシュ。
+/// 直近の外側行だけに依存するサブクエリで、同じ外側行が繰り返し現れる場合に再利用する。
+type internal CorrelatedResultCache() =
     /// 相関サブクエリ結果キャッシュの上限件数。
     [<Literal>]
     let MaxEntries = 1024
 
-/// 相関サブクエリの結果キャッシュ。
-/// 直近の外側行だけに依存するサブクエリで、同じ外側行が繰り返し現れる場合に再利用する。
-type internal CorrelatedResultCache() =
     let table =
         System.Collections.Generic.Dictionary<byte array, Result<SqlValue, DbError>> HashIdentity.Structural
 
@@ -23,7 +21,7 @@ type internal CorrelatedResultCache() =
         | false, _ -> None
 
     member _.Add(key: byte array, value: Result<SqlValue, DbError>) =
-        if table.Count < CorrelatedCacheLimits.MaxEntries then
+        if table.Count < MaxEntries then
             table.[key] <- value
 
 module internal PlanCorrelated =
@@ -202,8 +200,8 @@ module internal PlanCorrelated =
     /// 現在のクエリの行を先頭に差し込んだスコープ列。
     let private withCurrentRow (row: Row) =
         function
-        | s :: rest -> { s with Row = Some row } :: rest
         | [] -> []
+        | s :: rest -> { s with Row = Some row } :: rest
 
     /// 複合計画の枝（PlannedQuery）を左から順に集める。
     /// 集合演算は優先順位で入れ子になるので、葉を平坦化する。
@@ -244,13 +242,13 @@ module internal PlanCorrelated =
     /// Opの先頭行を値として返す（0行はNone、2行以上はエラー）。
     let private scalarFirstRow (op: Op) =
         match Op.next op with
-        | OpStep.OpError er -> err er
-        | OpStep.OpDone -> ret None
         | OpStep.OpRow(row, rest) ->
             match Op.next rest with
-            | OpStep.OpError er -> err er
-            | OpStep.OpDone -> ret (Some row.[0])
             | OpStep.OpRow _ -> DbError.constraintViolation "スカラーサブクエリが2行以上を返しました" |> err
+            | OpStep.OpDone -> ret (Some row.[0])
+            | OpStep.OpError er -> err er
+        | OpStep.OpDone -> ret None
+        | OpStep.OpError er -> err er
 
     /// スカラー相関サブクエリの実行関数。
     let runScalarCorrelatedSubquery
@@ -267,9 +265,9 @@ module internal PlanCorrelated =
     /// Opに1行でもあればTRUEを返す。
     let private existsOfOp (op: Op) =
         match Op.next op with
+        | OpStep.OpRow _ -> ret SqlValue.TrueValue
+        | OpStep.OpDone -> ret SqlValue.FalseValue
         | OpStep.OpError er -> err er
-        | OpStep.OpDone -> ret (SqlValue.ofBool false)
-        | OpStep.OpRow _ -> ret (SqlValue.ofBool true)
 
     /// EXISTS相関サブクエリの実行関数。
     let private runExistsCorrelatedSubquery
@@ -336,9 +334,9 @@ module internal PlanCorrelated =
         execPlanOp plan
         >>= fun op ->
             match Op.next op with
-            | OpStep.OpError er -> err er
-            | OpStep.OpDone -> OkFalse
             | OpStep.OpRow _ -> OkTrue
+            | OpStep.OpDone -> OkFalse
+            | OpStep.OpError er -> err er
 
     /// サブクエリの結果を `IN` の候補集合にする。
     let withMembership (id: string) (plan: PlannedQuery) =
@@ -394,7 +392,6 @@ module internal PlanCorrelated =
     /// キャッシュを引く（無ければ実行して登録する）。
     let private cachedResultOf (run: Row -> Result<SqlValue, DbError>) (row: Row) (c: CorrelatedResultCache) =
         match KeyBuilder.ofValues row with
-        | Error _ -> run row
         | Ok key ->
             match c.TryGet key with
             | Some value -> value
@@ -402,12 +399,13 @@ module internal PlanCorrelated =
                 let value = run row
                 c.Add(key, value)
                 value
+        | Error _ -> run row
 
     /// 外側行の全体をキーにして相関サブクエリの結果を再利用する。
     let memoizeCorrelated (run: Row -> Result<SqlValue, DbError>) (row: Row) =
         function
-        | None -> run row
         | Some(c: CorrelatedResultCache) -> cachedResultOf run row c
+        | None -> run row
 
     /// EXISTSの相関サブクエリを登録する
     /// （結果は外側行ごとに `runExistsCorrelatedSubquery` が求める）。

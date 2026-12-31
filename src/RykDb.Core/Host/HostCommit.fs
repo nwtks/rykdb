@@ -178,7 +178,7 @@ module internal HostCommit =
 
     /// ROLLBACKの本体（共有状態を戻し、接続ローカルをtransaction外へする）。
     let private rollbackResultOf (runtime: HostRuntime) (local: TxnState) (current: Committed) =
-        let next = Engine.executeRollback (HostRuntime.execStateOf current local)
+        let next = HostRuntime.execStateOf current local |> Engine.executeRollback
         HostRuntime.releaseAndPublish local next runtime
         ret (next.Committed, (next.Txn, StatementResult.Empty))
 

@@ -207,15 +207,19 @@ module internal JoinItem =
     /// 自己再帰は継続の末尾呼び出しだけなので、木の深さにスタックは依存しない。
     /// 右部分木への再帰は継続ラムダの中で、監査上は非末尾として扱われる。
     [<TailCall>]
-    let rec foldBushy
-        (env: BushyEnv)
-        (tree: JoinOrderTree)
-        (usedOn: Set<int>)
-        (usedWhere: Set<int>)
-        (k: BushyNode -> Result<'r, DbError>)
-        =
-        match tree with
+    let rec foldBushy (k: BushyNode -> Result<'r, DbError>) (usedOn: Set<int>) (usedWhere: Set<int>) (env: BushyEnv) =
+        function
         | JoinOrderTree.Leaf name -> leafNodeOf env name usedOn usedWhere >>= k
         | JoinOrderTree.Branch(l, r) ->
-            foldBushy env l usedOn usedWhere (fun left ->
-                foldBushy env r left.UsedOn left.UsedWhere (fun right -> joinBushy env left right (rightNameOf r) |> k))
+            foldBushy
+                (fun left ->
+                    foldBushy
+                        (fun right -> joinBushy env left right (rightNameOf r) |> k)
+                        left.UsedOn
+                        left.UsedWhere
+                        env
+                        r)
+                usedOn
+                usedWhere
+                env
+                l

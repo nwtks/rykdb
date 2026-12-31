@@ -26,33 +26,6 @@ module internal HostDdl =
                 [ "code", box e.Code; "message", box e.Message ]
                 runtime.Observability
 
-    /// 読み取りsnapshot上で統計を収集し、leaseを必ず解放する。
-    let private collectStatsOnSnapshot
-        (table: string option)
-        (sample: int option)
-        (limits: ResultLimits)
-        (readState: Committed)
-        (lease: System.IDisposable)
-        =
-        try
-            StatsCollector.collect table sample limits.Cancel limits.Progress (ExecState.ofCommitted readState)
-        finally
-            lease.Dispose()
-
-    /// 収集した統計を最新カタログへ適用し、確定状態を公開する。
-    let private applyStatsResult
-        (runtime: HostRuntime)
-        (readState: Committed)
-        (local: TxnState)
-        (stats: TableStats list)
-        (result: StatementResult)
-        (current: Committed)
-        =
-        StatsApply.apply readState.Catalog stats (HostRuntime.execStateOf current local)
-        >>= fun next ->
-            HostRuntime.publish next.Committed runtime
-            ret (next.Committed, (next.Txn, result))
-
     /// StateGate内でDDL待機の次のステップを判定する（必要なら待機する）。
     let private ddlWaitStepOf (runtime: HostRuntime) (deadline: int64 option) =
         lock runtime.StateGate (fun () ->
@@ -165,6 +138,35 @@ module internal HostDdl =
 
         observeStatement runtime OperationKind.Ddl "DDLを実行しました" "DDLに失敗しました" started.Elapsed.TotalMilliseconds result
         result
+
+    /// 読み取りsnapshot上で統計を収集し、leaseを必ず解放する。
+    let private collectStatsOnSnapshot
+        (table: string option)
+        (sample: int option)
+        (limits: ResultLimits)
+        (readState: Committed)
+        (lease: System.IDisposable)
+        =
+        try
+            ExecState.ofCommitted readState
+            |> StatsCollector.collect table sample limits.Cancel limits.Progress
+        finally
+            lease.Dispose()
+
+    /// 収集した統計を最新カタログへ適用し、確定状態を公開する。
+    let private applyStatsResult
+        (runtime: HostRuntime)
+        (readState: Committed)
+        (local: TxnState)
+        (stats: TableStats list)
+        (result: StatementResult)
+        (current: Committed)
+        =
+        HostRuntime.execStateOf current local
+        |> StatsApply.apply readState.Catalog stats
+        >>= fun next ->
+            HostRuntime.publish next.Committed runtime
+            ret (next.Committed, (next.Txn, result))
 
     /// 読み取りsnapshot上で統計を収集し、最新カタログへ適用する。
     let private analyzeOnSnapshot

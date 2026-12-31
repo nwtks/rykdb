@@ -11,14 +11,14 @@ module internal JoinBuildSort =
         match stmt.From with
         | Some(TableSource.Named r) when List.isEmpty stmt.Joins && not stmt.Distinct ->
             Catalog.findTable r.Name ctx.Catalog
-            |> Option.bind (fun defn ->
-                match Catalog.toTableSchema defn with
-                | Ok table ->
-                    Some
-                        { table with
-                            Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
-                        }
-                | Error _ -> None)
+            |> Option.bind (
+                Catalog.toTableSchema
+                >> Result.toOption
+                >> Option.map (fun table ->
+                    { table with
+                        Indexes = Catalog.indexSchemasOf r.Name ctx.Catalog
+                    })
+            )
         | _ -> None
 
     /// 単一テーブル走査の自然順（主キーまたは索引の列順）を引く。
@@ -38,9 +38,9 @@ module internal JoinBuildSort =
         |> List.map (fun k ->
             Schema.tryAsColumnRef k.Expression
             |> Option.bind (fun c ->
-                match Schema.resolve c schema with
-                | Ok i -> Some(i, k.Direction)
-                | Error _ -> None))
+                Schema.resolve c schema
+                |> Result.toOption
+                |> Option.map (fun i -> i, k.Direction)))
 
     /// 2つのキー配列の先頭から一致する要素数（末尾再帰）。
     [<TailCall>]
@@ -52,9 +52,9 @@ module internal JoinBuildSort =
 
     /// 下限・上限の先頭から一致する列数（共通プレフィックスは等値で固定）。
     let private commonPrefixLength (lower: SqlValue array) (upper: SqlValue array option) =
-        match upper with
-        | None -> 0
-        | Some u -> commonPrefixCount lower 0 (min lower.Length u.Length) u
+        upper
+        |> Option.map (fun u -> commonPrefixCount lower 0 (min lower.Length u.Length) u)
+        |> Option.defaultValue 0
 
     /// 走査が先頭から等値で固定している列数（Sort省略の判定に使う）。
     let scanFixedPrefixLength =
@@ -138,9 +138,8 @@ module internal JoinBuildSort =
         | Some order when List.isEmpty order -> true
         | Some order ->
             matchesAscendingOrder schema resolved order
-            || match scanOrderAfterFixedOfSingleTable ctx stmt tree with
-               | Some dropped -> matchesAscendingOrder schema resolved dropped
-               | None -> false
+            || scanOrderAfterFixedOfSingleTable ctx stmt tree
+               |> Option.exists (matchesAscendingOrder schema resolved)
         | None -> false
 
     /// 降順の走査順がORDER BYを満たすか（等値固定列のドロップを含む）。

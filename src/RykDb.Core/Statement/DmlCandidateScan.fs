@@ -104,8 +104,8 @@ module internal DmlCandidateScan =
     let private dmlCandidateScanMasked
         (schema: TableSchema)
         (method: ScanMethod)
-        (ctx: ExecContext)
         (preFilterOf: string -> Expr option)
+        (ctx: ExecContext)
         (mask: Mask)
         =
         match method with
@@ -288,13 +288,12 @@ module internal DmlCandidateScan =
         let preFilterOf indexName =
             qualifiedWhere |> Option.bind (coveredPreFilter schema indexName)
 
-        let scan = dmlCandidateScanMasked schema method ctx preFilterOf
-
-        (fun mask ->
-            scan mask
+        let scan mask =
+            dmlCandidateScanMasked schema method preFilterOf ctx mask
             >>= narrowDmlCandidates schema sources ctx
-            |> Result.map (ExecContext.cancellable ctx)),
-        qualifiedWhere
+            |> Result.map (ExecContext.cancellable ctx)
+
+        scan, qualifiedWhere
 
     /// WHEREを解決し、絞り込み用の走査と残りのWHEREを作る。
     let prepare (schema: TableSchema) (target: Schema) (where: Expr option) (ctx: ExecContext) =

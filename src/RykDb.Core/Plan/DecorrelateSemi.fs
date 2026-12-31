@@ -38,8 +38,8 @@ module internal DecorrelateSemi =
     /// 内側の木から最上位のFilterを剥がし、その述語を結合述語にする。
     let semiExistsSourceOf (ctx: ExecContext) (leftSchema: Schema) (id: string) =
         match ctx.CorrelatedPlans.TryGetValue id with
-        | false, _ -> None
         | true, (:? CorrelatedPlanInfo as info) -> existsSourceFromInfo leftSchema info
+        | false, _ -> None
         | _ -> None
 
     /// 相関INのONが解決できるか。
@@ -65,10 +65,6 @@ module internal DecorrelateSemi =
         && DecorrelateTypes.exprResolvable leftSchema leftExpr
         && inOnResolvable leftSchema childSchema on
 
-    /// 相関INの結合述語（内側WHERE + 左辺 = 内側キー）。
-    let private inOnOf (leftExpr: Expr) (innerKey: Expr) (whereConjuncts: Expr list) =
-        Predicate.joinConjuncts (whereConjuncts @ [ Expr.Binary(BinaryOp.Eq, leftExpr, innerKey) ])
-
     /// 剥がした計画から正の相関INの結合素材を作る。
     let private inSourceFromPeeled
         (leftSchema: Schema)
@@ -81,10 +77,11 @@ module internal DecorrelateSemi =
         =
         let whereConjuncts =
             match whereOpt with
-            | None -> []
             | Some w -> Predicate.splitConjuncts w
+            | None -> []
 
-        let on = inOnOf leftExpr innerKey whereConjuncts
+        let on =
+            Predicate.joinConjuncts (whereConjuncts @ [ Expr.Binary(BinaryOp.Eq, leftExpr, innerKey) ])
 
         if inCorrelationValid childSchema leftSchema child innerKey leftExpr whereConjuncts on then
             on
@@ -109,8 +106,8 @@ module internal DecorrelateSemi =
     /// `NOT IN` はNULLの三値論理が変わるので対象外（Applyに残す）。
     let semiInSourceOf (ctx: ExecContext) (leftSchema: Schema) (id: string) =
         match ctx.CorrelatedPlans.TryGetValue id with
-        | false, _ -> None
         | true, (:? CorrelatedPlanInfo as info) -> inSourceFromInfo leftSchema info
+        | false, _ -> None
         | _ -> None
 
     /// NOT INのNULL-aware結合述語（v IS NULL OR u.x IS NULL OR v = u.x）。
@@ -146,8 +143,8 @@ module internal DecorrelateSemi =
         =
         let whereConjuncts =
             match whereOpt with
-            | None -> []
             | Some w -> Predicate.splitConjuncts w
+            | None -> []
 
         let nullAware = nullAwareOnOf leftExpr innerExpr
         let on = Predicate.joinConjuncts (whereConjuncts @ [ nullAware ])
@@ -173,6 +170,6 @@ module internal DecorrelateSemi =
     /// 相関NOT INのアンチ結合材料をidから取り出す（否定形はnegatedで指定）。
     let antiInSourceOf (ctx: ExecContext) (leftSchema: Schema) (negated: bool) (id: string) =
         match ctx.CorrelatedPlans.TryGetValue id with
-        | false, _ -> None
         | true, (:? CorrelatedPlanInfo as info) -> antiInSourceFromInfo leftSchema negated info
+        | false, _ -> None
         | _ -> None

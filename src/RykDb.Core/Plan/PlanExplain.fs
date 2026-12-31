@@ -37,8 +37,9 @@ module internal PlanExplain =
                 estimatedCostLoop cache values work
         | FinishCost(item, count) :: rest ->
             let taken, remaining = List.splitAt count values
-            let statsOf = JoinPlan.statsOfContext item.Context
-            let rows = CostRows.estimateRowsWith statsOf item.Tree
+
+            let rows =
+                CostRows.estimateRowsWith (JoinPlan.statsOfContext item.Context) item.Tree
 
             let childRows =
                 match item.Tree with
@@ -144,8 +145,11 @@ module internal PlanExplain =
                 estimatedIoLoop cache values work
         | FinishIo(item, children) :: rest ->
             let taken, remaining = List.splitAt children.Length values
-            let statsOf = JoinPlan.statsOfContext item.Context
-            let total = List.sum taken + ioOfNode statsOf item children taken
+
+            let total =
+                List.sum taken
+                + ioOfNode (JoinPlan.statsOfContext item.Context) item children taken
+
             cache.[box item.Tree] <- total
             estimatedIoLoop cache (total :: remaining) rest
 
@@ -179,9 +183,11 @@ module internal PlanExplain =
         if List.isEmpty item.Context.Catalog.Stats then
             ""
         else
-            let statsOf = JoinPlan.statsOfContext item.Context
-            let rows = CostRows.estimateRowsWith statsOf item.Tree
-            rowsTextOf rows + selectivityTextOf statsOf item.Tree
+            let rows =
+                CostRows.estimateRowsWith (JoinPlan.statsOfContext item.Context) item.Tree
+
+            rowsTextOf rows
+            + selectivityTextOf (JoinPlan.statsOfContext item.Context) item.Tree
 
     /// `Stopwatch` のタイマー値をミリ秒の表示へ変換する。
     let private elapsedTextOf (ticks: int64) =
@@ -277,7 +283,7 @@ module internal PlanExplain =
         let ioCache =
             System.Collections.Generic.Dictionary<obj, float> HashIdentity.Reference
 
-        explainEmit actual elapsed costCache ioCache memo [] [ PlanExplainNodeTypes.explainChildItem 0 tree schema ctx ]
+        explainEmit actual elapsed costCache ioCache memo [] [ ExplainItem.explainChildItem 0 tree schema ctx ]
 
     /// 論理木をEXPLAIN用の行にする（実行しない。実測行数は添えない）。
     let explain = explainWithCounts (fun _ -> None) (fun _ -> None)

@@ -82,9 +82,9 @@ module internal DmlWriteGuards =
         if bytes > limitBytes then
             sprintf "%sの対象行がtransactionの上限（%dバイト）を超えました" kind limitBytes
             |> DbError.capacity
-            |> err
+            |> DbErr
         else
-            OkUnit
+            DbOk()
 
     /// 指定位置の値を取り出す。
     let private valuesAt (positions: int list) (row: SqlValue array) =
@@ -174,10 +174,10 @@ module internal DmlWriteGuards =
     /// キー変更の4パターンを反映する。
     let private applyKeyChangeOf (txn: Transaction) (access: IndexAccess) (oldRow: Row option) (newRow: Row option) =
         match oldRow, newRow with
-        | None, None -> ret txn
-        | None, Some row -> putIndexKeyOf txn access row
-        | Some row, None -> removeIndexKeyOf txn access row
         | Some oldValue, Some newValue -> replaceIndexKeyOf txn access oldValue newValue
+        | Some row, None -> removeIndexKeyOf txn access row
+        | None, Some row -> putIndexKeyOf txn access row
+        | None, None -> ret txn
 
     /// 1つの索引について旧行→新行の差分を反映する。
     let private applyOneIndexChange (txn: Transaction) (access: IndexAccess) (oldRow: Row option) (newRow: Row option) =

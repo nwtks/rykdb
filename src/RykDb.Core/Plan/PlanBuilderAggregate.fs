@@ -16,6 +16,35 @@ module internal PlanBuilderAggregate =
             AllAggs: (AggFunc * bool * bool * Expr) list
         }
 
+    /// SELECT項から星を除いた式を取り出す。
+    let private selectExprsOf (stmt: SelectStatement) =
+        stmt.Items
+        |> List.map (fun item -> item.Expression)
+        |> List.filter (function
+            | Expr.Star -> false
+            | Expr.QualifiedStar _ -> false
+            | _ -> true)
+
+    /// ORDER BYの式を別名置換して修飾する。
+    let private qualifiedOrderExprsOf (schema: Schema) (aliases: Map<string, Expr>) (stmt: SelectStatement) =
+        stmt.OrderBy
+        |> List.map (fun k -> Alias.substitute schema aliases k.Expression)
+        |> all
+
+    /// 修飾済み式からSELECT / ORDER BYの集約呼び出しを集める。
+    let private aggCallsOf (qs: Expr list) (selectCount: int) =
+        AggExpr.aggCalls (qs |> List.take selectCount), qs |> List.skip selectCount |> AggExpr.aggCalls
+
+    /// SELECT / ORDER BYを修飾して集約呼び出しを集める。
+    let private qualifiedSelectOrderAggsOf (schema: Schema) (aliases: Map<string, Expr>) (stmt: SelectStatement) =
+        result {
+            let selectExprs = selectExprsOf stmt
+            let! orderExprs = qualifiedOrderExprsOf schema aliases stmt
+            let! qs = Binder.qualifyMany schema (selectExprs @ orderExprs)
+            let selectAggs, orderAggs = aggCallsOf qs (List.length selectExprs)
+            return selectExprs, orderExprs, selectAggs, orderAggs
+        }
+
     /// HAVING 1式を修飾して集約呼び出しを集める。
     let private qualifyHavingOne (schema: Schema) (aliases: Map<string, Expr>) (h: Expr) =
         result {
@@ -30,8 +59,8 @@ module internal PlanBuilderAggregate =
     /// HAVINGを別名・修飾し、集約呼び出しも集める。
     let private qualifyHaving (schema: Schema) (aliases: Map<string, Expr>) =
         function
-        | None -> ret (None, [])
         | Some h -> qualifyHavingOne schema aliases h
+        | None -> ret (None, [])
 
     /// GROUP BYを別名（集約を除く）・修飾する。
     let private qualifyGroupBy (schema: Schema) (aliases: Map<string, Expr>) (groups: Expr list) =
@@ -42,25 +71,6 @@ module internal PlanBuilderAggregate =
         |> all
         >>= Binder.qualifyMany schema
 
-    /// SELECT項から星を除いた式を取り出す。
-    let private selectExprsOf (stmt: SelectStatement) =
-        stmt.Items
-        |> List.map (fun item -> item.Expression)
-        |> List.filter (function
-            | Expr.Star -> false
-            | Expr.QualifiedStar _ -> false
-            | _ -> true)
-
-    /// 修飾済み式からSELECT / ORDER BYの集約呼び出しを集める。
-    let private aggCallsOf (qs: Expr list) (selectCount: int) =
-        AggExpr.aggCalls (qs |> List.take selectCount), qs |> List.skip selectCount |> AggExpr.aggCalls
-
-    /// ORDER BYの式を別名置換して修飾する。
-    let private qualifiedOrderExprsOf (schema: Schema) (aliases: Map<string, Expr>) (stmt: SelectStatement) =
-        stmt.OrderBy
-        |> List.map (fun k -> Alias.substitute schema aliases k.Expression)
-        |> all
-
     /// 修飾結果から集約クエリの部品を組み立てる。
     let private aggPartsOf selectExprs orderExprs having groupBy selectAggs orderAggs havingAggs =
         {
@@ -69,16 +79,6 @@ module internal PlanBuilderAggregate =
             Having = having
             GroupBy = groupBy
             AllAggs = selectAggs @ orderAggs @ havingAggs
-        }
-
-    /// SELECT / ORDER BYを修飾して集約呼び出しを集める。
-    let private qualifiedSelectOrderAggsOf (schema: Schema) (aliases: Map<string, Expr>) (stmt: SelectStatement) =
-        result {
-            let selectExprs = selectExprsOf stmt
-            let! orderExprs = qualifiedOrderExprsOf schema aliases stmt
-            let! qs = Binder.qualifyMany schema (selectExprs @ orderExprs)
-            let selectAggs, orderAggs = aggCallsOf qs (List.length selectExprs)
-            return selectExprs, orderExprs, selectAggs, orderAggs
         }
 
     /// SELECT / ORDER BY / HAVING / GROUP BYを修飾し、集約呼び出しを集める。
@@ -117,11 +117,6 @@ module internal PlanBuilderAggregate =
         || parts.GroupBy |> List.exists Expr.hasCorrelated
         || havingCorrelatedOf parts
 
-    /// 集約もGROUP BYもないときのHAVINGエラー。
-    let private havingOnlyErrorOf (parts: AggParts) =
-        parts.Having
-        |> Option.map (fun _ -> "HAVINGにはGROUP BYか集約関数が必要です" |> DbError.create ErrorKind.SyntaxError)
-
     /// 集約クエリの静的な検査エラー（相関サブクエリ・SELECT *・HAVING単独）。
     let private aggQueryErrorOf (stmt: SelectStatement) (parts: AggParts) =
         let hasAgg = not (List.isEmpty parts.AllAggs)
@@ -136,7 +131,8 @@ module internal PlanBuilderAggregate =
             |> DbError.create ErrorKind.SyntaxError
             |> Some
         elif not (hasAgg || hasGroupBy) then
-            havingOnlyErrorOf parts
+            parts.Having
+            |> Option.map (fun _ -> "HAVINGにはGROUP BYか集約関数が必要です" |> DbError.create ErrorKind.SyntaxError)
         else
             None
 

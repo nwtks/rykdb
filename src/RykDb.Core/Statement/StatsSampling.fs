@@ -5,44 +5,57 @@
 
 namespace RykDb.Core
 
+/// 列ペアreservoirの状態（reservoir内件数・走査件数・乱数状態）。
+/// 走査ループから値として引き回す（共有の可変状態を持たない）。
+[<Struct>]
+type internal PairReservoirState = { Count: int; Seen: int64; Rng: int64 }
+
+/// 統計収集で共有する可変のアキュムレータ一式。
+/// 1回のANALYZEの間だけ使う（モジュールスコープには置かない）。
+type internal StatsAccumulators =
+    {
+        /// 列ごとの値（SQLリテラル表記）と出現数。
+        ColumnSets: System.Collections.Generic.Dictionary<string, int64> array
+        /// 列位置ごとのNULL数。
+        NullCounts: System.Collections.Generic.Dictionary<int, int64>
+        /// 列位置ごとの数値の最小・最大。
+        MinMax: System.Collections.Generic.Dictionary<int, struct (float * float)>
+        /// ヒストグラム用のreservoir標本。
+        NumericSamples: System.Collections.Generic.Dictionary<int, float list>
+        /// 標本に数えた数値の件数。
+        NumericSeen: System.Collections.Generic.Dictionary<int, int64>
+        /// reservoirの乱数状態。
+        NumericRng: System.Collections.Generic.Dictionary<int, int64>
+        /// 索引・索引列の位置・prefixごとのキー集合。
+        Indexes: (IndexDefinition * int array * System.Collections.Generic.Dictionary<string, int64> array) list
+        /// 主キー列の位置とprefixごとのキー集合。
+        PrimaryKey: (int array * System.Collections.Generic.Dictionary<string, int64> array) option
+        /// 列ペアNDV用に選んだ列位置（最大8列）。
+        PairPositions: int array
+        /// 列ペアNDV用の行reservoir。
+        PairSamples: Row array
+    }
+
 module internal StatsSampling =
     /// 走査の進捗報告とキャンセル確認の間隔（行数）。
     [<Literal>]
     let private ProgressIntervalRows = 8192L
 
-    /// 列ペアreservoirの状態（reservoir内件数・走査件数・乱数状態）。
-    /// 走査ループから値として引き回す（共有の可変状態を持たない）。
-    [<Struct>]
-    type PairReservoirState = { Count: int; Seen: int64; Rng: int64 }
+    /// ANALYZEの標本数の上限。
+    [<Literal>]
+    let private MaxSampleRows = 100_000
+
+    /// 列ペアNDV用の行reservoir（全体の先頭ではなく一様標本）。
+    /// ANALYZEの所要時間を抑えるため、列NDVの標本より小さくする。
+    [<Literal>]
+    let private PairSampleRows = 4096
+
+    /// 列ペアNDVを取る列数の上限（8列なら28組）。
+    [<Literal>]
+    let private PairMaxColumns = 8
 
     /// 列ペアreservoirの初期状態。
-    let initialPairReservoirState = { Count = 0; Seen = 0L; Rng = 1L }
-
-    /// 統計収集で共有する可変のアキュムレータ一式。
-    /// 1回のANALYZEの間だけ使う（モジュールスコープには置かない）。
-    type StatsAccumulators =
-        {
-            /// 列ごとの値（SQLリテラル表記）と出現数。
-            ColumnSets: System.Collections.Generic.Dictionary<string, int64> array
-            /// 列位置ごとのNULL数。
-            NullCounts: System.Collections.Generic.Dictionary<int, int64>
-            /// 列位置ごとの数値の最小・最大。
-            MinMax: System.Collections.Generic.Dictionary<int, struct (float * float)>
-            /// ヒストグラム用のreservoir標本。
-            NumericSamples: System.Collections.Generic.Dictionary<int, float list>
-            /// 標本に数えた数値の件数。
-            NumericSeen: System.Collections.Generic.Dictionary<int, int64>
-            /// reservoirの乱数状態。
-            NumericRng: System.Collections.Generic.Dictionary<int, int64>
-            /// 索引・索引列の位置・prefixごとのキー集合。
-            Indexes: (IndexDefinition * int array * System.Collections.Generic.Dictionary<string, int64> array) list
-            /// 主キー列の位置とprefixごとのキー集合。
-            PrimaryKey: (int array * System.Collections.Generic.Dictionary<string, int64> array) option
-            /// 列ペアNDV用に選んだ列位置（最大8列）。
-            PairPositions: int array
-            /// 列ペアNDV用の行reservoir。
-            PairSamples: Row array
-        }
+    let InitialPairReservoirState = { Count = 0; Seen = 0L; Rng = 1L }
 
     /// 索引ごとの列位置とprefixキー集合を作る（解決できない索引は除外）。
     let private indexAccumulatorsOf (schemaColumns: ColumnDefinition array) (schema: TableSchema) (state: ExecState) =
@@ -85,7 +98,7 @@ module internal StatsSampling =
 
         preferred @ rest
         |> List.distinct
-        |> List.truncate StatsMath.PairMaxColumns
+        |> List.truncate PairMaxColumns
         |> Array.ofList
 
     /// テーブルの列と索引からアキュムレータを作る。
@@ -104,7 +117,7 @@ module internal StatsSampling =
             Indexes = indexes
             PrimaryKey = primaryKeyAccumulatorOf schemaColumns schema
             PairPositions = pairPositionsOf schemaColumns schema state
-            PairSamples = Array.zeroCreate StatsMath.PairSampleRows
+            PairSamples = Array.zeroCreate PairSampleRows
         }
 
     /// 文字列キーの出現数を1増やす（なければ1）。
@@ -268,8 +281,8 @@ module internal StatsSampling =
         (accumulate: PairReservoirState -> Row -> PairReservoirState)
         (totalBytes: float)
         (count: int64)
-        (state: PairReservoirState)
         (scan: SstScan)
+        (state: PairReservoirState)
         =
         if cancelledAt cancel count then
             SstScan.dispose scan
@@ -284,7 +297,7 @@ module internal StatsSampling =
                     | ValueSome row -> accumulate state row, totalBytes + float (ValueCodec.managedRowBytes row)
                     | ValueNone -> state, totalBytes
 
-                consumeScan cancel progress tableName accumulate totalBytes (count + 1L) state rest
+                consumeScan cancel progress tableName accumulate totalBytes (count + 1L) rest state
             | SstStepDone -> ret (count, totalBytes, state)
             | SstStepError e ->
                 SstScan.dispose scan
@@ -313,7 +326,6 @@ module internal StatsSampling =
             match SstScan.nextStep scan with
             | SstStepEntry(entry, rest) ->
                 match SstEntry.value entry with
-                | ValueNone -> sampleScan cancel progress tableName reservoir count sampleCount rng rest
                 | ValueSome row ->
                     let rng = StatsMath.nextRandom rng
                     let count = count + 1L
@@ -329,6 +341,7 @@ module internal StatsSampling =
                             reservoir.[j] <- row
 
                         sampleScan cancel progress tableName reservoir count sampleCount rng rest
+                | ValueNone -> sampleScan cancel progress tableName reservoir count sampleCount rng rest
             | SstStepDone -> ret (count, sampleCount)
             | SstStepError e ->
                 SstScan.dispose scan
@@ -341,8 +354,8 @@ module internal StatsSampling =
         (progress: (string * int64 -> unit) option)
         (n: int)
         (accumulate: PairReservoirState -> Row -> PairReservoirState)
-        (initialState: PairReservoirState)
         (scan: SstScan)
+        (initialState: PairReservoirState)
         =
         let reservoir: Row array = Array.zeroCreate n
 
@@ -365,15 +378,15 @@ module internal StatsSampling =
         (progress: (string * int64 -> unit) option)
         (sample: int option)
         (accumulate: PairReservoirState -> Row -> PairReservoirState)
-        (initialState: PairReservoirState)
         (scan: SstScan)
+        (initialState: PairReservoirState)
         =
-        match sample |> Option.map (min StatsMath.MaxSampleRows) with
+        match sample |> Option.map (min MaxSampleRows) with
+        | Some n -> sampledTotalsOf tableName cancel progress n accumulate scan initialState
         | None ->
             result {
                 let! count, bytes, state =
-                    consumeScan cancel progress tableName accumulate 0.0 0L initialState scan
+                    consumeScan cancel progress tableName accumulate 0.0 0L scan initialState
 
                 return count, count, bytes, state
             }
-        | Some n -> sampledTotalsOf tableName cancel progress n accumulate initialState scan

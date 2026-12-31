@@ -13,8 +13,8 @@ module internal JoinBuildOrder =
         | Error _ -> i, j, Some j.On
 
     /// INNER JOIN区間のONを区間スキーマで修飾する（失敗したら元の式のまま使う）。
-    let qualifyOns (segmentSchema: Schema) =
-        List.map (fun (i, j) -> qualifyOnOf segmentSchema i j)
+    let qualifyOns (segmentSchema: Schema) (inner: (int * JoinClause) list) =
+        List.map (fun (i, j) -> qualifyOnOf segmentSchema i j) inner
 
     /// 等値述語から結合辺を作る。
     /// 結合キーに使えない等値（型違いなど）は選択性も既定値に任せる。
@@ -35,9 +35,9 @@ module internal JoinBuildOrder =
 
     /// ONの等値述語から結合辺を作る。
     let private onEdgesOf
+        (edgeSelectivity: Expr -> float option)
         (segmentSchema: Schema)
         (qualifiedOns: (int * JoinClause * Expr option) list)
-        (edgeSelectivity: Expr -> float option)
         =
         qualifiedOns
         |> List.collect (fun (_, _, q) ->
@@ -54,9 +54,9 @@ module internal JoinBuildOrder =
 
     /// 複数テーブルを参照するWHERE述語から結合辺を作る。
     let private whereEdgesOf
+        (edgeSelectivity: Expr -> float option)
         (keySchema: Schema)
         (joinPredicates: (Set<string> * Expr) array)
-        (edgeSelectivity: Expr -> float option)
         =
         joinPredicates
         |> Array.toList
@@ -71,14 +71,14 @@ module internal JoinBuildOrder =
     /// 区間の結合辺。
     /// ONの等値述語と、2つ以上のテーブルを参照するWHERE述語。
     let segmentEdges
+        (edgeSelectivity: Expr -> float option)
         (segmentSchema: Schema)
         (keySchema: Schema)
         (qualifiedOns: (int * JoinClause * Expr option) list)
         (joinPredicates: (Set<string> * Expr) array)
-        (edgeSelectivity: Expr -> float option)
         =
-        onEdgesOf segmentSchema qualifiedOns edgeSelectivity
-        @ whereEdgesOf keySchema joinPredicates edgeSelectivity
+        onEdgesOf edgeSelectivity segmentSchema qualifiedOns
+        @ whereEdgesOf edgeSelectivity keySchema joinPredicates
 
     /// 昇格できるON述語を取り出す。
     let private movableOnOf (i: int) (q: Expr option) =
@@ -114,7 +114,7 @@ module internal JoinBuildOrder =
         match input.Bindings with
         | first :: _ ->
             JoinBuild.bindingTableSchema first
-            |> Option.bind (fun schema -> JoinBuildTypes.scanOrderOf schema acc)
+            |> Option.bind (fun schema -> JoinBuild.scanOrderOf schema acc)
         | [] -> None
 
     /// 区間の結合項目を作る。
@@ -124,7 +124,16 @@ module internal JoinBuildOrder =
             JoinItem.joinItem input.StatsOf i input.Scans.[i] input.Estimates.[i] input.Bindings.[i])
 
     /// 戦略に応じた結合順を選ぶ。
-    let private orderForStrategyOf input estimate initialRowBytes joined initialOrder workMemBytes edges items =
+    let private orderForStrategyOf
+        (input: SegmentInput)
+        (joined: Set<string>)
+        (edges: JoinOrderEdge list)
+        (workMemBytes: float)
+        (estimate: float)
+        (initialRowBytes: float)
+        (initialOrder: string list option)
+        (items: JoinOrderItem list)
+        =
         match input.Ctx.JoinOrder with
         | JoinOrderStrategy.Dp -> JoinOrder.choose estimate initialRowBytes joined initialOrder workMemBytes edges items
         | JoinOrderStrategy.Greedy -> JoinOrder.greedy estimate joined edges items
@@ -133,39 +142,39 @@ module internal JoinBuildOrder =
 
     /// JoinOrder戦略に従って順序を選ぶ。
     let private chooseOrderOf
+        (input: SegmentInput)
         (acc: Logical)
         (accSchema: Schema)
         (joined: Set<string>)
+        (inner: (int * JoinClause) list)
         (edges: JoinOrderEdge list)
         (workMemBytes: float)
-        (input: SegmentInput)
-        (inner: (int * JoinClause) list)
         =
-        let initialOrder = initialOrderOf input acc
-        let initialRowBytes = JoinBuildTypes.initialRowBytesOf accSchema
-        let items = joinItemsOf input inner
         let estimate = input.Estimate acc
-        orderForStrategyOf input estimate initialRowBytes joined initialOrder workMemBytes edges items
+        let initialRowBytes = JoinBuild.initialRowBytesOf accSchema
+        let initialOrder = initialOrderOf input acc
+        let items = joinItemsOf input inner
+        orderForStrategyOf input joined edges workMemBytes estimate initialRowBytes initialOrder items
 
     /// 既定の結合順。
     /// ONを昇格できるときはJoinOrder戦略に従い、それ以外はFROM順。
     let normalOrderOf
-        (inner: (int * JoinClause) list)
+        (input: SegmentInput)
         (acc: Logical)
         (accSchema: Schema)
         (joined: Set<string>)
+        (inner: (int * JoinClause) list)
         (canReorder: bool)
         (edges: JoinOrderEdge list)
         (workMemBytes: float)
-        (input: SegmentInput)
         =
         if canReorder then
-            chooseOrderOf acc accSchema joined edges workMemBytes input inner
+            chooseOrderOf input acc accSchema joined inner edges workMemBytes
         else
             inner |> List.map (fun (i, _) -> JoinBuild.lowerName input.Bindings.[i])
 
     /// 先頭テーブルを固定した緩和計画の候補を求める。
-    let private candidateOf allItems (workMemBytes: float) (edges: JoinOrderEdge list) firstItem =
+    let private candidateOf allItems (workMemBytes: float) (edges: JoinOrderEdge list) (firstItem: JoinOrderItem) =
         let rest = allItems |> List.filter (fun item -> item.Name <> firstItem.Name)
 
         JoinOrder.selingerPlan
@@ -189,7 +198,7 @@ module internal JoinBuildOrder =
         | candidates -> candidates |> List.minBy fst |> snd |> Some
 
     /// 緩和候補から最良の順序を選ぶ。
-    let private relaxedResultOf (candidates: ('a * 'b list) list) (allByName: Map<'b, 'c>) =
+    let private relaxedResultOf (candidates: (float * string list) list) (allByName: Map<string, int>) =
         bestOrderOf candidates
         |> Option.bind (fun order ->
             order
@@ -200,17 +209,17 @@ module internal JoinBuildOrder =
     /// DPの先頭テーブル固定を外した緩和計画（全てINNERのときだけ試す）。
     /// 返すのは(先頭のFROM位置, 順序, 名前 -> FROM位置)。
     let relaxedOrderOf
+        (input: SegmentInput)
+        (allowFirstRelax: bool)
         (inner: (int * JoinClause) list)
         (canReorder: bool)
         (edges: JoinOrderEdge list)
         (workMemBytes: float)
-        (allowFirstRelax: bool)
-        (input: SegmentInput)
         =
         if allowFirstRelax && input.Ctx.JoinOrder = JoinOrderStrategy.Dp && canReorder then
-            let allTables = JoinBuildTypes.allTablesOf inner
-            let allByName = JoinBuildTypes.allByNameOf input allTables
-            let allItems = JoinBuildTypes.allItemsOf input allTables
+            let allTables = JoinBuild.allTablesOf inner
+            let allByName = JoinBuild.allByNameOf input allTables
+            let allItems = JoinBuild.allItemsOf input allTables
             let candidates = relaxedCandidatesOf allItems workMemBytes edges
             relaxedResultOf candidates allByName
         else

@@ -81,7 +81,7 @@ module internal EngineDml =
             let! whereE, evalWhere, qualifiedWhere, scan =
                 DmlCandidateScan.prepare schema target stmt.Where ctx
 
-            return! DmlUpdate.updateWith schema assignments whereE evalWhere qualifiedWhere ctx scan
+            return! DmlUpdate.updateWith schema assignments whereE evalWhere qualifiedWhere scan ctx
         }
 
     /// DELETEを実行する。
@@ -93,7 +93,7 @@ module internal EngineDml =
             let! whereE, evalWhere, qualifiedWhere, scan =
                 DmlCandidateScan.prepare schema target stmt.Where ctx
 
-            return! DmlDelete.deleteWith schema whereE evalWhere qualifiedWhere ctx scan
+            return! DmlDelete.deleteWith schema whereE evalWhere qualifiedWhere scan ctx
         }
 
     /// RETURNINGの式を、変更後の行を走査して評価する。

@@ -6,6 +6,9 @@
 namespace RykDb.Core
 
 module internal CostRowsContext =
+    /// 実行文脈から統計取得関数を作る。
+    let statsOfContext (ctx: ExecContext) (name: string) = ExecContext.statsOf name ctx
+
     /// 実行に影響しないラッパを剥がして走査元テーブルを探す（末尾再帰）。
     [<TailCall>]
     let rec private baseScanTableOf =
@@ -25,9 +28,7 @@ module internal CostRowsContext =
     let private derivedStatsOf (plan: PlannedQuery) (name: string) =
         match ExecContext.statsOf name plan.Context with
         | Some stats -> Some stats
-        | None ->
-            baseScanTableOf plan.Tree
-            |> Option.bind (fun baseName -> ExecContext.statsOf baseName plan.Context)
+        | None -> baseScanTableOf plan.Tree |> Option.bind (statsOfContext plan.Context)
 
     /// ONを評価する統計取得関数（内側Derivedの文脈をfallbackに）。
     /// ONは外側の列と内側の列を参照するが、内側の別名は右部分木の文脈でしか
@@ -40,6 +41,3 @@ module internal CostRowsContext =
                 | Some stats -> Some stats
                 | None -> derivedStatsOf plan name
         | _ -> statsOf
-
-    /// 実行文脈から統計取得関数を作る。
-    let statsOfContext (ctx: ExecContext) (name: string) = ExecContext.statsOf name ctx

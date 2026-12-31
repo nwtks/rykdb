@@ -7,8 +7,8 @@ namespace RykDb.Core
 
 module internal DmlDelete =
     /// DELETEのWHEREの比較型を検査する（修飾済みなら不要）。
-    let private checkDeleteTypes (targetSchema: Schema) (where: Expr option) (qualifiedWhere: Expr option) =
-        match qualifiedWhere with
+    let private checkDeleteTypes (targetSchema: Schema) (where: Expr option) =
+        function
         | Some _ -> OkUnit
         | None ->
             where
@@ -43,7 +43,6 @@ module internal DmlDelete =
         let allColumns = Array.create width true
 
         match where with
-        | None -> Array.create width false
         | Some w when Expr.hasAnySubquery w -> allColumns
         | Some w ->
             let resolved = resolveWhereRefs targetSchema w
@@ -52,6 +51,7 @@ module internal DmlDelete =
                 allColumns
             else
                 resolvedColumnsMask width resolved
+        | None -> Array.create width false
 
     /// 主キー列をマスクへ含める。
     let private markPrimaryKeyColumns (schema: TableSchema) (mask: Mask) =
@@ -128,19 +128,19 @@ module internal DmlDelete =
         (matched: Row -> DbResult<bool>)
         =
         match Op.next cur with
-        | OpStep.OpError e -> err e
-        | OpStep.OpDone -> ret (List.rev acc)
         | OpStep.OpRow(row, next) ->
             match matched row with
-            | DbErr e -> err e
-            | DbOk false -> collectDeleteRow acc bytes next limitBytes matched
             | DbOk true ->
                 let bytes =
                     bytes + DmlWriteGuards.rowByteCount row + DmlWriteGuards.RowOverheadBytes
 
                 match DmlWriteGuards.checkRowLimit "DELETE" limitBytes bytes with
-                | Ok() -> collectDeleteRow (row :: acc) bytes next limitBytes matched
-                | Error e -> err e
+                | DbOk() -> collectDeleteRow (row :: acc) bytes next limitBytes matched
+                | DbErr e -> err e
+            | DbOk false -> collectDeleteRow acc bytes next limitBytes matched
+            | DbErr e -> err e
+        | OpStep.OpDone -> ret (List.rev acc)
+        | OpStep.OpError e -> err e
 
     /// DELETEの候補行を開いて集める。
     let private collectDeleteRows
@@ -154,15 +154,11 @@ module internal DmlDelete =
             return! collectDeleteRow [] 0L scanOp limitBytes matched
         }
 
-    /// 主キーから行を削除する。
-    let private removeMainRowOf (schema: TableSchema) (key: byte array) (txn: Transaction) =
-        Transaction.remove (RowAccess.tableSpace schema) key txn
-
     /// 準備済み索引アクセスで走査済みの行を削除する（ホットパス用）。
     let private deleteRowPrepared (txn: Transaction) (schema: TableSchema) (accesses: IndexAccess list) (oldRow: Row) =
         result {
             let! key = RowKey.primary schema oldRow
-            let next = removeMainRowOf schema key txn
+            let next = Transaction.remove (RowAccess.tableSpace schema) key txn
             return! DmlWriteGuards.applyAndCheckOf next accesses (Some oldRow) None
         }
 
@@ -328,8 +324,8 @@ module internal DmlDelete =
         (where: Expr option)
         (evalWhere: Expr option)
         (qualifiedWhere: Expr option)
-        (ctx: ExecContext)
         (scan: Mask -> Result<Op, DbError>)
+        (ctx: ExecContext)
         =
         result {
             let! resolve, accesses, checks, mask =

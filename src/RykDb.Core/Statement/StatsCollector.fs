@@ -6,13 +6,25 @@
 namespace RykDb.Core
 
 module internal StatsCollector =
+    /// ヒストグラムの標本数。
+    [<Literal>]
+    let private HistogramSamples = 1024
+
+    /// ヒストグラムのバケット数。
+    [<Literal>]
+    let private HistogramBuckets = 32
+
+    /// テキスト標本の最大件数。
+    [<Literal>]
+    let private TextSampleLimit = 128
+
     /// 1列の統計を組み立てる。
     let private columnStatsOf
         (histogramBuckets: int)
         (mcvLimit: int)
         (totalRows: int64)
         (sampleSize: int64)
-        (acc: StatsSampling.StatsAccumulators)
+        (acc: StatsAccumulators)
         (i: int)
         (col: ColumnDefinition)
         =
@@ -44,7 +56,7 @@ module internal StatsCollector =
     /// 列ごとの統計を組み立てる。
     let private buildColumnStats
         (schemaColumns: ColumnDefinition array)
-        (acc: StatsSampling.StatsAccumulators)
+        (acc: StatsAccumulators)
         (totalRows: int64)
         (sampleSize: int64)
         (histogramBuckets: int)
@@ -153,7 +165,7 @@ module internal StatsCollector =
 
     /// テキスト列の前方一致見積り用に、異なる値を並び順のまま等間隔で間引く。
     /// 列の集合キーはSQLリテラル表記（`'...'`）なので、引用符を外して保存する。
-    let private buildTextSamples (schemaColumns: ColumnDefinition array) (acc: StatsSampling.StatsAccumulators) =
+    let private buildTextSamples (schemaColumns: ColumnDefinition array) (acc: StatsAccumulators) =
         schemaColumns
         |> Array.indexed
         |> Array.choose (fun (i, col) ->
@@ -165,7 +177,7 @@ module internal StatsCollector =
                 if values.Length = 0 then
                     None
                 else
-                    let take = min StatsMath.TextSampleLimit values.Length
+                    let take = min TextSampleLimit values.Length
                     let step = max 1 (values.Length / take)
 
                     let samples =
@@ -181,7 +193,7 @@ module internal StatsCollector =
         (schemaColumns: ColumnDefinition array)
         (columns: ColumnStats list)
         (totalRows: int64)
-        (acc: StatsSampling.StatsAccumulators)
+        (acc: StatsAccumulators)
         (pairCount: int)
         =
         let positions = acc.PairPositions
@@ -257,14 +269,14 @@ module internal StatsCollector =
         result {
             let! schema = Catalog.toTableSchema defn
             let acc = StatsSampling.createStatsAccumulators schema state
-            let histogramSamples = StatsMath.HistogramSamples
-            let histogramBuckets = StatsMath.HistogramBuckets
+            let histogramSamples = HistogramSamples
+            let histogramBuckets = HistogramBuckets
             let! scan = RowStoreScan.scan schema.Storage [||] 0 state.Store
             let accumulate = StatsSampling.accumulateRow acc histogramSamples
-            let initialPairState = StatsSampling.initialPairReservoirState
+            let initialPairState = StatsSampling.InitialPairReservoirState
 
             let! totalRows, sampleSize, rowBytesTotal, pairState =
-                StatsSampling.collectScanTotals defn.Name cancel progress sample accumulate initialPairState scan
+                StatsSampling.collectScanTotals defn.Name cancel progress sample accumulate scan initialPairState
 
             let rowBytes = sampleRowBytesOf sampleSize rowBytesTotal
 

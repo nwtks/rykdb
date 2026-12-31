@@ -34,8 +34,8 @@ module internal ForeignKeyCheckChild =
     /// 親テーブルや列が欠けたカタログは、行を読む前に `NameError` にする（fail fast）。
     let prepareChildChecks (catalog: Catalog) (schema: TableSchema) =
         match Catalog.findTable schema.Name catalog with
-        | None -> ret []
         | Some defn -> defn.ForeignKeys |> List.map (childCheckOf catalog schema) |> all
+        | None -> ret []
 
     /// 子行の外部キー違反エラー。
     let private childViolationOf (schema: TableSchema) (fk: ForeignKeyDefinition) =
