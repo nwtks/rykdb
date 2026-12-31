@@ -6,6 +6,20 @@
 namespace RykDb.Core
 
 module internal InsertConflictResolve =
+    /// DO UPDATEの代入列を検証し、位置へ解決する。
+    let conflictAssignmentTargets (schema: TableSchema) (assignments: (string * Expr) list) =
+        result {
+            do!
+                match assignments |> List.map fst |> SqlName.duplicate with
+                | Some name -> sprintf "ON CONFLICT DO UPDATEの列%sが重複しています" name |> DbError.name |> err
+                | None -> OkUnit
+
+            return!
+                assignments
+                |> List.map (fun (name, _) -> TableSchema.requireIndexOf schema name)
+                |> all
+        }
+
     /// Opから先頭 limit 行を取る（limitを超える行は読まない）。
     [<TailCall>]
     let rec private takeOpRows (limit: int) (acc: Row list) (op: Op) =
@@ -64,34 +78,47 @@ module internal InsertConflictResolve =
                 | Ok(existing :: _) -> ret (Some(ConflictSource.ConflictIndex access.Index, existing))
                 | Error e -> err e
 
+    /// `excluded.列` の列参照を挿入予定行の値へ置き換える。
+    let private substituteExcludedColumn (schema: TableSchema) (excludedRow: Row) (node: Expr) =
+        match node with
+        | Expr.Column c when
+            (match c.Qualifier with
+             | Some q -> SqlName.equal q "excluded"
+             | None -> false)
+            ->
+            match TableSchema.indexOf schema c.Name with
+            | Some i -> Expr.Value excludedRow.[i]
+            | None -> node
+        | _ -> node
+
     /// `excluded.列` を挿入予定行の値へ置き換える。
     let private substituteExcluded (schema: TableSchema) (excludedRow: Row) (e: Expr) =
-        Expr.rewrite
-            (fun node ->
-                match node with
-                | Expr.Column c when
-                    (match c.Qualifier with
-                     | Some q -> SqlName.equal q "excluded"
-                     | None -> false)
-                    ->
-                    match TableSchema.indexOf schema c.Name with
-                    | Some i -> Expr.Value excludedRow.[i]
-                    | None -> node
-                | _ -> node)
-            e
+        Expr.rewrite (substituteExcludedColumn schema excludedRow) e
 
-    /// DO UPDATEの代入列を検証し、位置へ解決する。
-    let conflictAssignmentTargets (schema: TableSchema) (assignments: (string * Expr) list) =
+    /// DO UPDATEの代入式を解決し、評価対象の (列位置, 式) を返す。
+    let private resolveConflictAssignments
+        (schema: TableSchema)
+        (excludedRow: Row)
+        (assignments: (string * Expr) list)
+        =
         result {
-            do!
-                match assignments |> List.map fst |> SqlName.duplicate with
-                | Some name -> sprintf "ON CONFLICT DO UPDATEの列%sが重複しています" name |> DbError.name |> err
-                | None -> OkUnit
+            let! targets = conflictAssignmentTargets schema assignments
 
-            return!
+            let! substituted =
                 assignments
-                |> List.map (fun (name, _) -> TableSchema.requireIndexOf schema name)
+                |> List.map (fun (_, e) -> substituteExcluded schema excludedRow e)
                 |> all
+
+            return List.zip targets substituted
+        }
+
+    /// DO UPDATEの式を計画し、評価可能であることを検査する。
+    let private prepareConflictUpdate (schema: TableSchema) (assignments: (int * Expr) list) =
+        result {
+            let targetSchema = Schema.ofTable schema.Name None schema
+            let prepared = EvalPrepare.prepare targetSchema (assignments |> List.map snd)
+            do! EvalPrepare.checkPrepared prepared
+            return targetSchema, prepared
         }
 
     /// DO UPDATEの値式を1つ評価し、列型と型引数へ検査する。
@@ -104,6 +131,65 @@ module internal InsertConflictResolve =
             return coerced
         }
 
+    /// DO UPDATEの式を評価し、検証済みの更新後の行を組み立てる。
+    let private evalConflictRow
+        (schema: TableSchema)
+        (prepared: Prepared)
+        (existing: Row)
+        (assignments: (int * Expr) list)
+        =
+        result {
+            let! filled =
+                assignments
+                |> List.map (fun (i, e) ->
+                    result {
+                        let! v = evalConflictValue schema prepared existing i e
+                        return i, v
+                    })
+                |> all
+
+            let newRow = DmlWriteGuards.scatter existing.Length filled (fun i -> existing.[i])
+            do! TableSchema.validateRow schema newRow
+            return newRow
+        }
+
+    /// 主キーを変更しないことを確認する。
+    let private checkPrimaryKeyUnchanged (schema: TableSchema) (existing: Row) (newRow: Row) =
+        let changedPk =
+            not (Array.forall2 (=) (TableSchema.primaryKeyOf schema existing) (TableSchema.primaryKeyOf schema newRow))
+
+        if changedPk then
+            sprintf "テーブル%sの主キー列は更新できません（DELETE + INSERTを使ってください）" schema.Name
+            |> DbError.constraintViolation
+            |> err
+        else
+            OkUnit
+
+    /// 索引prefixに一致する他行があればUNIQUE違反にする。
+    let private checkConflictUpdateAccess
+        (ctx: ExecContext)
+        (schema: TableSchema)
+        (access: IndexAccess)
+        (values: SqlValue array)
+        (newPk: Row)
+        (txn: Transaction)
+        =
+        result {
+            let! rows = indexRowsByPrefix ctx schema access.Index values 2 txn
+
+            let conflict =
+                rows
+                |> List.exists (fun other -> not (Array.forall2 (=) (TableSchema.primaryKeyOf schema other) newPk))
+
+            if conflict then
+                return!
+                    sprintf "UNIQUE制約に違反: %s" access.Index.Name
+                    |> DbError.constraintViolation
+                    |> err
+            else
+                return ()
+        }
+
     /// DO UPDATE後の行が他の行とUNIQUEで競合しないか検査する。
     let private checkConflictUpdateUnique
         (ctx: ExecContext)
@@ -112,33 +198,50 @@ module internal InsertConflictResolve =
         (newRow: Row)
         (txn: Transaction)
         =
-        let newPk = TableSchema.primaryKeyOf schema newRow
+        result {
+            let newPk = TableSchema.primaryKeyOf schema newRow
 
-        InsertUnique.uniqueAccesses accesses
-        |> List.map (fun access ->
-            let values = InsertUnique.uniqueValuesOf newRow access
+            let! _ =
+                InsertUnique.uniqueAccesses accesses
+                |> List.map (fun access ->
+                    let values = InsertUnique.uniqueValuesOf newRow access
 
-            if values |> Array.exists SqlValue.isNull then
-                OkUnit
-            else
-                result {
-                    let! rows = indexRowsByPrefix ctx schema access.Index values 2 txn
-
-                    let conflict =
-                        rows
-                        |> List.exists (fun other ->
-                            not (Array.forall2 (=) (TableSchema.primaryKeyOf schema other) newPk))
-
-                    if conflict then
-                        return!
-                            sprintf "UNIQUE制約に違反: %s" access.Index.Name
-                            |> DbError.constraintViolation
-                            |> err
+                    if values |> Array.exists SqlValue.isNull then
+                        OkUnit
                     else
-                        return ()
-                })
-        |> all
-        |> Result.map ignore
+                        checkConflictUpdateAccess ctx schema access values newPk txn)
+                |> all
+
+            return ()
+        }
+
+    /// 主キー不変の更新を制約・UNIQUE・外部キーまで適用する。
+    let private applyConflictRowChange
+        (ctx: ExecContext)
+        (schema: TableSchema)
+        (accesses: IndexAccess list)
+        (checks: ChildCheck list)
+        (targetSchema: Schema)
+        (existing: Row)
+        (newRow: Row)
+        (txn: Transaction)
+        =
+        result {
+            let checksExprs =
+                Catalog.findTable schema.Name ctx.Catalog
+                |> Option.map (fun defn -> defn.Checks)
+                |> Option.defaultValue []
+
+            do! DmlWriteGuards.checkConstraints checksExprs targetSchema newRow
+            do! checkConflictUpdateUnique ctx schema accesses newRow txn
+            let! key = RowKey.primary schema newRow
+            let afterMain = Transaction.put (RowAccess.tableSpace schema) key newRow txn
+
+            let! afterIdx =
+                DmlWriteGuards.applyAndCheckOf afterMain accesses (Some existing) (Some newRow)
+
+            return! ForeignKeyCheckChild.checkChildRow ctx.Store ctx.Visible afterIdx schema checks newRow
+        }
 
     /// ON CONFLICT DO UPDATEの1行を既存行へ適用する。
     let private applyConflictUpdate
@@ -152,53 +255,11 @@ module internal InsertConflictResolve =
         (txn: Transaction)
         =
         result {
-            let! targets = conflictAssignmentTargets schema assignments
-
-            let! substituted =
-                assignments
-                |> List.map (fun (_, e) -> substituteExcluded schema excludedRow e)
-                |> all
-
-            let targetSchema = Schema.ofTable schema.Name None schema
-            let prepared = EvalPrepare.prepare targetSchema substituted
-            do! EvalPrepare.checkPrepared prepared
-
-            let! filled =
-                List.zip targets substituted
-                |> List.map (fun (i, e) -> evalConflictValue schema prepared existing i e |> Result.map (fun v -> i, v))
-                |> all
-
-            let newRow = DmlWriteGuards.scatter existing.Length filled (fun i -> existing.[i])
-            do! TableSchema.validateRow schema newRow
-
-            let changedPk =
-                not (
-                    Array.forall2
-                        (=)
-                        (TableSchema.primaryKeyOf schema existing)
-                        (TableSchema.primaryKeyOf schema newRow)
-                )
-
-            if changedPk then
-                return!
-                    sprintf "テーブル%sの主キー列は更新できません（DELETE + INSERTを使ってください）" schema.Name
-                    |> DbError.constraintViolation
-                    |> err
-            else
-                let checksExprs =
-                    Catalog.findTable schema.Name ctx.Catalog
-                    |> Option.map (fun defn -> defn.Checks)
-                    |> Option.defaultValue []
-
-                do! DmlWriteGuards.checkConstraints checksExprs targetSchema newRow
-                do! checkConflictUpdateUnique ctx schema accesses newRow txn
-                let! key = RowKey.primary schema newRow
-                let afterMain = Transaction.put (RowAccess.tableSpace schema) key newRow txn
-
-                let! afterIdx =
-                    DmlWriteGuards.applyAndCheckOf afterMain accesses (Some existing) (Some newRow)
-
-                return! ForeignKeyCheckChild.checkChildRow ctx.Store ctx.Visible afterIdx schema checks newRow
+            let! resolved = resolveConflictAssignments schema excludedRow assignments
+            let! targetSchema, prepared = prepareConflictUpdate schema resolved
+            let! newRow = evalConflictRow schema prepared existing resolved
+            do! checkPrimaryKeyUnchanged schema existing newRow
+            return! applyConflictRowChange ctx schema accesses checks targetSchema existing newRow txn
         }
 
     /// 衝突した行にON CONFLICTの動作を適用する。
@@ -213,14 +274,18 @@ module internal InsertConflictResolve =
         (txn: Transaction)
         (excludedRow: Row)
         =
-        if not (InsertConflictTarget.conflictTargetMatches schema conflict.Target source) then
-            InsertConflictTarget.conflictViolation schema source |> err
-        else
-            match conflict.Action with
-            | ConflictAction.DoNothing -> ret (txn, 0)
-            | ConflictAction.DoUpdate assignments ->
-                applyConflictUpdate ctx schema accesses checks assignments existing excludedRow txn
-                |> Result.map (fun next -> next, 1)
+        result {
+            if not (InsertConflictTarget.conflictTargetMatches schema conflict.Target source) then
+                return! InsertConflictTarget.conflictViolation schema source |> err
+            else
+                match conflict.Action with
+                | ConflictAction.DoNothing -> return txn, 0
+                | ConflictAction.DoUpdate assignments ->
+                    let! next =
+                        applyConflictUpdate ctx schema accesses checks assignments existing excludedRow txn
+
+                    return next, 1
+        }
 
     /// ON CONFLICT付きで1行を挿入する（衝突すればDO NOTHING / DO UPDATE）。
     let insertRowConflict

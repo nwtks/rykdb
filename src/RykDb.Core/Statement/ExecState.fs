@@ -45,11 +45,6 @@ type internal SelectStream =
     }
 
 /// 1回の文実行の入力（確定状態 + 接続ローカルのtransaction + 実行中の登録）。
-/// <remarks>
-/// `Registration` は実行中の文（暗黙transactionを含む）の一時的な登録で、確定状態には載らない。
-/// 読み取りは既存の名前（`Store` / `Catalog` / `Active` など）をそのまま使える。
-/// 更新は `Committed` / `Txn` を組み直す。
-/// </remarks>
 type internal ExecState =
     {
         Committed: Committed
@@ -89,6 +84,25 @@ module internal ExecState =
             Cancel = System.Threading.CancellationToken.None
         }
 
+    /// 行から列iの値数と非NULL値を取り出す。
+    let private columnValuesOf (i: int) (rows: Row list) =
+        let values =
+            rows |> List.choose (fun row -> if i < row.Length then Some row.[i] else None)
+
+        let nonNull =
+            values |> List.choose (fun v -> if SqlValue.isNull v then None else Some v)
+
+        values.Length, nonNull
+
+    /// INSERTのみのときにNULL数を加算する。
+    let private addInsertNulls (allInserts: bool) (nulls: int64) (column: ColumnStats) =
+        if allInserts && nulls > 0L then
+            { column with
+                Nulls = column.Nulls + nulls
+            }
+        else
+            column
+
     /// ヒストグラムの外側の境界を新しい最小/最大へ広げる（上限64個）。
     /// 内側の境界は等頻度のまま使う。
     let private widenHistogram (histogram: float list) (lo: float) (hi: float) =
@@ -109,6 +123,56 @@ module internal ExecState =
             else
                 List.take 32 bounded @ List.skip (count - 32) bounded
 
+    /// 非NULLの数値から最小・最大・ヒストグラムを広げる。
+    let private widenColumnRange (nonNull: SqlValue list) (column: ColumnStats) =
+        let numeric = nonNull |> List.choose (SqlValueCompare.asNumeric >> Option.map float)
+
+        match numeric with
+        | [] -> column
+        | first :: rest ->
+            let lo, hi = rest |> List.fold (fun (lo, hi) v -> min lo v, max hi v) (first, first)
+
+            let minValue =
+                match column.Min with
+                | Some m -> min m lo
+                | None -> lo
+
+            let maxValue =
+                match column.Max with
+                | Some m -> max m hi
+                | None -> hi
+
+            { column with
+                Min = Some minValue
+                Max = Some maxValue
+                Histogram = widenHistogram column.Histogram minValue maxValue
+            }
+
+    /// INSERTのみのときに既存MCVの件数を加算する。
+    let private addInsertMcvCounts (allInserts: bool) (nonNull: SqlValue list) (column: ColumnStats) =
+        if allInserts && not (List.isEmpty column.Mcv) then
+            let counts = System.Collections.Generic.Dictionary<string, int64>()
+
+            for v in nonNull do
+                let key = SqlLiteral.toSqlLiteral v
+
+                counts.[key] <-
+                    (match counts.TryGetValue key with
+                     | true, n -> n
+                     | _ -> 0L)
+                    + 1L
+
+            { column with
+                Mcv =
+                    column.Mcv
+                    |> List.map (fun (value, count) ->
+                        match counts.TryGetValue value with
+                        | true, n -> value, count + n
+                        | _ -> value, count)
+            }
+        else
+            column
+
     /// コミットされた行で列統計を増分更新する。
     /// - 数値列の最小/最大とヒストグラム外側は広げる（INSERT/UPDATE どちらでも安全）。
     /// - 純粋なINSERT（変更行数 = 行数増）なら NULL数と既存MCVの件数も加算する。
@@ -116,74 +180,16 @@ module internal ExecState =
     let private widenColumnStats (allInserts: bool) (rows: Row list) (columns: ColumnStats list) =
         columns
         |> List.mapi (fun i column ->
-            let values =
-                rows |> List.choose (fun row -> if i < row.Length then Some row.[i] else None)
+            let valueCount, nonNull = columnValuesOf i rows
+            let nulls = int64 valueCount - int64 nonNull.Length
 
-            let nonNull =
-                values |> List.choose (fun v -> if SqlValue.isNull v then None else Some v)
-
-            let nulls = int64 values.Length - int64 nonNull.Length
-
-            let column =
-                if allInserts && nulls > 0L then
-                    { column with
-                        Nulls = column.Nulls + nulls
-                    }
-                else
-                    column
-
-            let numeric = nonNull |> List.choose (SqlValueCompare.asNumeric >> Option.map float)
-
-            let column =
-                match numeric with
-                | [] -> column
-                | first :: rest ->
-                    let lo, hi = rest |> List.fold (fun (lo, hi) v -> min lo v, max hi v) (first, first)
-
-                    let minValue =
-                        match column.Min with
-                        | Some m -> min m lo
-                        | None -> lo
-
-                    let maxValue =
-                        match column.Max with
-                        | Some m -> max m hi
-                        | None -> hi
-
-                    { column with
-                        Min = Some minValue
-                        Max = Some maxValue
-                        Histogram = widenHistogram column.Histogram minValue maxValue
-                    }
-
-            let column =
-                if allInserts && not (List.isEmpty column.Mcv) then
-                    let counts = System.Collections.Generic.Dictionary<string, int64>()
-
-                    for v in nonNull do
-                        let key = SqlLiteral.toSqlLiteral v
-
-                        counts.[key] <-
-                            (match counts.TryGetValue key with
-                             | true, n -> n
-                             | _ -> 0L)
-                            + 1L
-
-                    { column with
-                        Mcv =
-                            column.Mcv
-                            |> List.map (fun (value, count) ->
-                                match counts.TryGetValue value with
-                                | true, n -> value, count + n
-                                | _ -> value, count)
-                    }
-                else
-                    column
-
-            column)
+            column
+            |> addInsertNulls allInserts nulls
+            |> widenColumnRange nonNull
+            |> addInsertMcvCounts allInserts nonNull)
 
     /// transactionの書き込み行で列統計を広げる（新しい行の値だけを使う）。
-    let private widenedStatsOf (txn: Transaction) (defn: TableDefinition) (allInserts: bool) (stats: TableStats) =
+    let private widenedTableStatsOf (txn: Transaction) (defn: TableDefinition) (allInserts: bool) (stats: TableStats) =
         let keyspace = Catalog.tableStorage defn
         let rows = Transaction.slotsOf keyspace txn |> List.choose (fun (_, row) -> row)
 
@@ -194,6 +200,22 @@ module internal ExecState =
                 Columns = widenColumnStats allInserts rows stats.Columns
             }
 
+    /// 統計の変更行数と行数増減を反映する。
+    let private updatedTableStatsOf
+        (txn: Transaction)
+        (defn: TableDefinition)
+        (stats: TableStats)
+        (rowsChanged: int64)
+        (rowDelta: int64)
+        =
+        let allInserts = rowDelta > 0L && rowsChanged = rowDelta
+        let stats = widenedTableStatsOf txn defn allInserts stats
+
+        { stats with
+            Changes = stats.Changes + rowsChanged
+            RowCount = max 0L (stats.RowCount + rowDelta)
+        }
+
     /// commit前にstats差分をtransactionとカタログへ適用する。
     /// Group commitのleaderが複数transactionを順に準備するために使う。
     let prepareCommitStats (txn: Transaction) (state: ExecState) =
@@ -203,21 +225,13 @@ module internal ExecState =
                 match Catalog.findStats table catalog, Catalog.findTable table catalog with
                 | Some stats, Some defn ->
                     let rowsChanged, rowDelta = delta
-                    let rowsChanged = int64 rowsChanged
-                    let allInserts = rowDelta > 0L && rowsChanged = rowDelta
-                    let stats = widenedStatsOf txn defn allInserts stats
-
-                    let next =
-                        { stats with
-                            Changes = stats.Changes + rowsChanged
-                            RowCount = max 0L (stats.RowCount + rowDelta)
-                        }
-
+                    let next = updatedTableStatsOf txn defn stats rowsChanged rowDelta
                     CatalogStore.putStatsInTxn next txn, Catalog.addStats next catalog
                 | _ -> txn, catalog)
             (txn, state.Committed.Catalog)
 
-    /// DMLが触った行数と行数増減を積む（COMMITまで接続ローカルに持つ）。
+    /// DMLが触った行数と行数増減を積む。
+    /// COMMITまで接続ローカルに持つ。
     /// `rows` は影響行数、`rowDelta` はINSERTなら+行数、DELETEなら-行数、UPDATEなら0。
     let addStatsDelta (table: string) (rows: int) (rowDelta: int) (state: ExecState) =
         if rows <= 0 || Option.isNone (Catalog.findStats table state.Catalog) then
@@ -274,14 +288,7 @@ module internal ExecState =
         }
 
     /// カタログを保存し、保存後のStoreと新しいCatalogでstateを作り直す。
-    /// （CREATE / DROPすべてが使う「保存 → state更新」の定型）
-    /// <remarks>
-    /// カタログのエントリはTransactionを介さず `Catalog.save` がengineの `NextSeqNo` から採番する。
-    /// そのままではManagerの採番がカタログより前を指し、データとカタログでSeqNoが重複する。
-    /// 保存後にManagerをengineの高水位まで進め、snapshotもそれに追随させる。
-    /// 書き込みはstateの `DeferDurability` に従う
-    /// （ホスト経由ならfsyncはグループコミットの1回にまとまる）。
-    /// </remarks>
+    /// CREATE / DROPすべてが使う「保存 → state更新」の定型。
     let saved (next: Catalog) (state: ExecState) =
         result {
             let! store =
@@ -300,16 +307,6 @@ module internal ExecState =
         }
 
     /// DDLを排他の内側で実行する。
-    /// <remarks>
-    /// - 書き込み中の文があれば、それが終わるまで待つ（`RootRuntime` の共有ロック）。
-    /// - 文を跨いで残っている明示transaction（BEGINのまま）があれば 待たずにConflictError にする。
-    ///   古いスキーマで計算した索引エントリをcommitされると、索引に載らない行ができるため。
-    ///   待つと、commitされないまま残ったtransactionで永久に止まるので失敗側に倒す。
-    /// - 文の実行中だけの登録（読み取り・暗黙transaction）は拒否しない。
-    ///   共有ロックを保持しているので、この排他ロックが完了を待てる
-    ///   （判定は登録の種別。GC境界は種別を問わない `OldestExcept`）。
-    /// - 新しいtransactionの開始と文の実行は排他の間ブロックされる（実行後は新しいカタログを見る）。
-    /// </remarks>
     let exclusiveDdl (state: ExecState) (run: ExecState -> Result<ExecState, DbError>) =
         state.Store.Runtime.WithExclusive(fun () ->
             if state.Store.Runtime.TransactionExists(state.Root, state.ActiveRegistration) then
@@ -330,43 +327,32 @@ module internal ExecState =
     let private commitChunk
         (apply: Transaction -> 'a -> Result<Transaction, DbError>)
         (chunk: 'a list)
-        (st: ExecState)
+        (state: ExecState)
         =
         result {
             let! mgr, txn =
-                TransactionManager.beginTxnCheckedWithLimit (System.Int64.MaxValue |> Some) st.Manager
+                TransactionManager.beginTxnCheckedWithLimit (System.Int64.MaxValue |> Some) state.Manager
 
             let! txn2 = foldOk apply txn chunk
 
             let! store, mgr2 =
-                RowStoreWrite.commitToStoreWith st.DeferDurability st.Root st.ActiveRegistration mgr txn2 st.Store
+                RowStoreWrite.commitToStoreWith
+                    state.DeferDurability
+                    state.Root
+                    state.ActiveRegistration
+                    mgr
+                    txn2
+                    state.Store
 
             return
-                { st with
+                { state with
                     Committed =
-                        { st.Committed with
+                        { state.Committed with
                             Store = store
                             Manager = mgr2
                         }
                 }
         }
-
-    /// 走査から最大n件・目安バイト数までを取り出す（エラー時は走査を解放する）。
-    [<TailCall>]
-    let rec private takeScanChunkLoop (acc: SstEntry list) (bytes: int64) (n: int) (scan: SstScan) =
-        if n <= 0 || bytes >= BackfillChunkBytes then
-            ret (List.rev acc, scan)
-        else
-            match SstScan.nextStep scan with
-            | SstStepEntry(e, rest) ->
-                takeScanChunkLoop (e :: acc) (bytes + int64 (SstEntry.approximateBytes e)) (n - 1) rest
-            | SstStepDone -> ret (List.rev acc, SstScan.Empty)
-            | SstStepError e ->
-                SstScan.dispose scan
-                err e
-
-    /// 走査から最大n件・目安バイト数までを取り出す。
-    let private takeScanChunk = takeScanChunkLoop [] 0L
 
     /// Opから最大n行・目安バイト数までを取り出す。
     [<TailCall>]
@@ -393,17 +379,29 @@ module internal ExecState =
             | Ok([], _) -> ret state
             | Ok(chunk, rest) ->
                 match commitChunk apply chunk state with
-                | Ok st' -> applyOpChunks apply rest st'
+                | Ok st -> applyOpChunks apply rest st
                 | Error e -> err e
             | Error e -> err e
 
+    /// 走査から最大n件・目安バイト数までを取り出す。
+    /// エラー時は走査を解放する。
+    [<TailCall>]
+    let rec private takeScanChunkLoop (acc: SstEntry list) (bytes: int64) (n: int) (scan: SstScan) =
+        if n <= 0 || bytes >= BackfillChunkBytes then
+            ret (List.rev acc, scan)
+        else
+            match SstScan.nextStep scan with
+            | SstStepEntry(e, rest) ->
+                takeScanChunkLoop (e :: acc) (bytes + int64 (SstEntry.approximateBytes e)) (n - 1) rest
+            | SstStepDone -> ret (List.rev acc, SstScan.Empty)
+            | SstStepError e ->
+                SstScan.dispose scan
+                err e
+
+    /// 走査から最大n件・目安バイト数までを取り出す。
+    let private takeScanChunk = takeScanChunkLoop [] 0L
+
     /// keyspaceの全エントリをチャンク単位でtombstone消去する。
-    /// <remarks>
-    /// 同じkeyspaceを走査しながら書くため、1チャンク書くたびに新しいstoreで `lastKey` から走査し直す。
-    /// 走査中にcompactionがファイルを消しても、古いスナップショットのファイルを開き続けない。
-    /// 起動時の後始末は `RowStoreScan.clearKeyspaceChunks` を使う
-    /// （その時点には `ExecState` が無い）。
-    /// </remarks>
     [<TailCall>]
     let rec private clearSpaceChunksLoop (startKey: byte array) (space: string) (state: ExecState) =
         if state.Cancel.IsCancellationRequested then
@@ -416,7 +414,6 @@ module internal ExecState =
                     SstScan.dispose rest
 
                     match List.tryLast chunk with
-                    | None -> ret state
                     | Some lastEntry ->
                         let lastKey = SstEntry.key lastEntry
 
@@ -426,8 +423,9 @@ module internal ExecState =
                                 (chunk |> List.map SstEntry.key)
                                 state
                         with
-                        | Ok st' -> clearSpaceChunksLoop lastKey space st'
+                        | Ok st -> clearSpaceChunksLoop lastKey space st
                         | Error e -> err e
+                    | None -> ret state
                 | Error e -> err e
             | Error e -> err e
 

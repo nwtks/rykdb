@@ -6,7 +6,7 @@
 namespace RykDb.Core
 
 module internal EngineExplain =
-    /// 論理木の結合項目数を明示的な待ち行列で数える（末尾再帰）。
+    /// 論理木の結合項目数を明示的な待ち行列で数える。
     /// 派生テーブルは外側の結合項目1つとして数える（内側は別の計画）。
     [<TailCall>]
     let rec private countJoinTablesLoop (count: int) =
@@ -31,9 +31,6 @@ module internal EngineExplain =
 
     /// 結合順がDPを使わず貪欲法へ落ちたときの注記（無ければNone）。
     /// EXPLAINの末尾に出す。
-    /// <remarks>
-    /// 深い結合木でもスタックを消費しないよう、明示的な待ち行列で数える。
-    /// </remarks>
     let private joinOrderNote (strategy: JoinOrderStrategy) (tree: Logical) =
         let tableCount = countJoinTablesLoop 0 [ tree ]
 
@@ -57,28 +54,37 @@ module internal EngineExplain =
 
     /// 行の文字列をEXPLAINの結果にする。
     let private planResult (lines: string list) (state: ExecState) =
-        lines
-        |> List.map (fun line -> LoadedRow.create [| SqlValue.Text line |])
-        |> all
-        |> Result.map (fun loaded -> state, StatementResult.create loaded.Length [| "plan" |] (List.toArray loaded))
+        result {
+            let! loaded =
+                lines |> List.map (fun line -> LoadedRow.create [| SqlValue.Text line |]) |> all
+
+            return state, StatementResult.create loaded.Length [| "plan" |] (List.toArray loaded)
+        }
+
+    let private runExplainWithContext (stmt: SelectStatement) (state: ExecState) (ctx: ExecContext) =
+        try
+            result {
+                let! plan = Plan.explainSelect stmt ctx
+                let lines = PlanExplain.explain plan.Tree plan.Input plan.Context
+
+                let notes =
+                    [ joinOrderNote plan.Context.JoinOrder plan.Tree; staleStatsLine state ]
+                    |> List.choose id
+
+                return! planResult (lines @ notes) state
+            }
+        finally
+            ctx.Scope.DisposeAll()
 
     /// EXPLAIN: 実行計画を組み立て、木を1行1ノードの文字列にして返す。
     /// クエリ本体は実行しない（ただしサブクエリは計画時に評価される）。
     let runExplain (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
-        >>= fun ctx ->
-            try
-                Plan.explainSelect stmt ctx
-                >>= fun plan ->
-                    let lines = PlanExplain.explain plan.Tree plan.Input plan.Context
+        result {
+            let! ctx =
+                EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
 
-                    let notes =
-                        [ joinOrderNote plan.Context.JoinOrder plan.Tree; staleStatsLine state ]
-                        |> List.choose id
-
-                    planResult (lines @ notes) state
-            finally
-                ctx.Scope.DisposeAll()
+            return! runExplainWithContext stmt state ctx
+        }
 
     /// 実測行数表からノードの行数を引く。
     let private actualCountOf (counts: System.Collections.Generic.Dictionary<obj, int64>) (tree: Logical) =
@@ -113,27 +119,47 @@ module internal EngineExplain =
 
         planResult (lines @ notes @ [ summary ]) state
 
+    /// EXPLAIN ANALYZE用の実測カウンタと時計を用意する。
+    let private measurementCounters () =
+        let counts =
+            System.Collections.Generic.Dictionary<obj, int64> HashIdentity.Reference
+
+        let times = System.Collections.Generic.Dictionary<obj, int64> HashIdentity.Reference
+        counts, times, System.Diagnostics.Stopwatch.StartNew()
+
+    /// 実測を記録しながらクエリを実行し、経過時間を止める。
+    let private executeMeasured
+        (limits: ResultLimits)
+        (plan: PlannedQuery)
+        (counts: System.Collections.Generic.Dictionary<obj, int64>)
+        (times: System.Collections.Generic.Dictionary<obj, int64>)
+        (clock: System.Diagnostics.Stopwatch)
+        =
+        result {
+            let! op = PlanExec.execWithCounts plan.Context counts times plan.Tree plan.Input
+            let! executed = Op.toArrayLimited limits.MaxRows limits.MaxBytes op
+            clock.Stop()
+            return executed
+        }
+
+    let private runExplainAnalyzeWithContext (limits: ResultLimits) (stmt: SelectStatement) (state: ExecState) ctx =
+        try
+            result {
+                let! plan = Plan.explainSelect stmt ctx
+                let counts, times, clock = measurementCounters ()
+                let executed = executeMeasured limits plan counts times clock
+                let! rows = executed
+                return! explainAnalyzeResult counts times plan rows clock.Elapsed state
+            }
+        finally
+            ctx.Scope.DisposeAll()
+
     /// EXPLAIN ANALYZE: クエリを実行し、走査と結合の実測行数を推定に添える。
     /// 結果はmaterializeするが返さない（末尾に件数と経過時間の1行を足す）。
     let runExplainAnalyze (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
-        >>= fun ctx ->
-            try
-                Plan.explainSelect stmt ctx
-                >>= fun plan ->
-                    let counts =
-                        System.Collections.Generic.Dictionary<obj, int64> HashIdentity.Reference
+        result {
+            let! ctx =
+                EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
 
-                    let times = System.Collections.Generic.Dictionary<obj, int64> HashIdentity.Reference
-                    let clock = System.Diagnostics.Stopwatch.StartNew()
-
-                    let executed =
-                        PlanExec.execWithCounts plan.Context counts times plan.Tree plan.Input
-                        >>= Op.toArrayLimited limits.MaxRows limits.MaxBytes
-
-                    clock.Stop()
-
-                    executed
-                    >>= fun rows -> explainAnalyzeResult counts times plan rows clock.Elapsed state
-            finally
-                ctx.Scope.DisposeAll()
+            return! runExplainAnalyzeWithContext limits stmt state ctx
+        }

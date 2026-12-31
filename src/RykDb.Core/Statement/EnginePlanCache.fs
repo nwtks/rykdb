@@ -19,32 +19,6 @@ module internal EnginePlanCache =
     [<Literal>]
     let private PlanCacheCapacity = 512
 
-    /// LRU更新用の単調時刻。
-    let private nowStamp () =
-        System.Diagnostics.Stopwatch.GetTimestamp()
-
-    /// 新規キーの追加で上限を超えるなら、最も古い1件を追い出す（全消ししない）。
-    let private makeRoom (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, CachedSelectPlan>) (key: obj) =
-        if not (cache.ContainsKey key) && cache.Count >= PlanCacheCapacity then
-            let victim = cache |> Seq.minBy (fun kv -> kv.Value.LastUsed)
-            cache.TryRemove victim.Key |> ignore
-
-    /// 計画をキャッシュへ入れる。
-    let private putPlan
-        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, CachedSelectPlan>)
-        (key: obj)
-        (catalog: Catalog)
-        (plan: PlannedQuery)
-        =
-        makeRoom cache key
-
-        cache.[key] <-
-            {
-                Catalog = catalog
-                Plan = plan
-                LastUsed = nowStamp ()
-            }
-
     /// 式にサブクエリが無いか（計画キャッシュ対象の判定用）。
     let private exprOk (e: Expr) = not (Expr.hasAnySubquery e)
 
@@ -70,27 +44,23 @@ module internal EnginePlanCache =
 
     /// SELECTの計画だけを組み立てる（実行しない）。
     /// 計画用の固定snapshot文脈を作る。
-    /// <remarks>
-    /// ベンチ・診断用の入口。
-    /// 返した計画の `Context` はsnapshotを固定したまま再利用できるので、
-    /// `PlanExec.exec` + `Op.toArrayLimited` を繰り返せば
-    /// 「parse / planを除いた実行」だけを測れる。
-    /// 実行のたびに `plan.Context.Scope.DisposeAll()` を呼ぶこと。
-    /// snapshotを登録しないため、読み取りの間に書き込みが入る用途には使わない。
-    /// </remarks>
     let private preparePlanContext (strategy: JoinOrderStrategy) (state: ExecState) =
-        let snapshot =
-            {
-                SeqNo = state.Manager.LastCommitSeqNo
-            }
+        result {
+            let snapshot =
+                {
+                    SeqNo = state.Manager.LastCommitSeqNo
+                }
 
-        EngineSelect.contextOf
-            MemoryBudget.Default
-            System.Threading.CancellationToken.None
-            true
-            (Transaction.create 0UL<txnId> snapshot)
-            state
-        |> Result.map (ExecContext.withJoinOrder strategy)
+            let! ctx =
+                EngineSelect.contextOf
+                    MemoryBudget.Default
+                    System.Threading.CancellationToken.None
+                    true
+                    (Transaction.create 0UL<txnId> snapshot)
+                    state
+
+            return ExecContext.withJoinOrder strategy ctx
+        }
 
     /// 計画を組み立て、実行前に必要な文脈を準備する。
     let private preparedPlan (stmt: SelectStatement) (ctx: ExecContext) =
@@ -105,16 +75,16 @@ module internal EnginePlanCache =
             err e
 
     /// 指定の結合順戦略でSELECTの計画だけを組み立てる（実行しない）。
+    /// （テスト・ベンチ用）。
     let internal prepareSelectWith (strategy: JoinOrderStrategy) (stmt: SelectStatement) (state: ExecState) =
-        preparePlanContext strategy state >>= preparedPlan stmt
+        result {
+            let! ctx = preparePlanContext strategy state
+            return! preparedPlan stmt ctx
+        }
 
-    /// SELECTを実行する。`cache` があれば単純なSELECTの計画を再利用する。
-    /// キャッシュはカタログ参照が同じ間だけ有効（DDL・統計更新で無効）。
-    /// 計画済みの木を実行し、結果をmaterializeする。Scopeの破棄は呼び出し側が行う。
-    let private execPlan (limits: ResultLimits) (plan: PlannedQuery) (execCtx: ExecContext) (state: ExecState) =
-        PlanExec.exec execCtx plan.Tree plan.Input
-        |> Result.map (fun op -> plan.Header.Columns |> Array.map _.Name, op)
-        >>= fun (columns, op) -> EngineSelect.materializeSelect limits columns op state
+    /// LRU更新用の単調時刻。
+    let private nowStamp () =
+        System.Diagnostics.Stopwatch.GetTimestamp()
 
     /// キャッシュから有効な計画を引く（LRU時刻を更新する）。
     let private cachedPlanOf (key: obj) (stmt: SelectStatement) (state: ExecState) =
@@ -126,6 +96,16 @@ module internal EnginePlanCache =
                 Some entry.Plan
             | _ -> None
         | _ -> None
+
+    /// SELECTを実行する。`cache` があれば単純なSELECTの計画を再利用する。
+    /// キャッシュはカタログ参照が同じ間だけ有効（DDL・統計更新で無効）。
+    /// 計画済みの木を実行し、結果をmaterializeする。Scopeの破棄は呼び出し側が行う。
+    let private execPlan (limits: ResultLimits) (plan: PlannedQuery) (execCtx: ExecContext) (state: ExecState) =
+        result {
+            let! op = PlanExec.exec execCtx plan.Tree plan.Input
+            let columns = plan.Header.Columns |> Array.map _.Name
+            return! EngineSelect.materializeSelect limits columns op state
+        }
 
     /// キャッシュ済み計画を、テンプレートから作った文脈で実行する。
     let private execCachedPlan (limits: ResultLimits) (plan: PlannedQuery) (txn: Transaction) (state: ExecState) =
@@ -144,24 +124,58 @@ module internal EnginePlanCache =
         finally
             execCtx.Scope.DisposeAll()
 
-    /// 計画を組み立ててキャッシュへ入れる（キャッシュ対象のときだけ）。
-    let private planAndCache (key: obj) (stmt: SelectStatement) (ctx: ExecContext) (state: ExecState) =
-        function
-        | Some c when cacheableSelect stmt ->
-            EngineSelect.withTableSchemas ctx state
-            >>= fun fullCtx ->
-                Plan.explainSelect stmt fullCtx
-                >>= fun plan ->
-                    let plan =
-                        { plan with
-                            Context = PlanExecPrepare.prepareContext plan.Context plan.Input plan.Tree
-                        }
+    /// スキーマを補った文脈でSELECT計画を組み立てる。
+    let private explainWithTableSchemas (stmt: SelectStatement) (ctx: ExecContext) (state: ExecState) =
+        result {
+            let! fullCtx = EngineSelect.withTableSchemas ctx state
+            return! Plan.explainSelect stmt fullCtx
+        }
 
-                    putPlan c key state.Catalog plan
-                    ret plan
-        | _ ->
-            EngineSelect.withTableSchemas ctx state
-            >>= fun fullCtx -> Plan.explainSelect stmt fullCtx
+    /// キャッシュ用に実行文脈を準備した計画を作る。
+    let private prepareCachedPlan (plan: PlannedQuery) =
+        { plan with
+            Context = PlanExecPrepare.prepareContext plan.Context plan.Input plan.Tree
+        }
+
+    /// 新規キーの追加で上限を超えるなら、最も古い1件を追い出す（全消ししない）。
+    let private makeRoom (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, CachedSelectPlan>) (key: obj) =
+        if not (cache.ContainsKey key) && cache.Count >= PlanCacheCapacity then
+            let victim = cache |> Seq.minBy (fun kv -> kv.Value.LastUsed)
+            cache.TryRemove victim.Key |> ignore
+
+    /// 計画をキャッシュへ入れる。
+    let private putPlan
+        (cache: System.Collections.Concurrent.ConcurrentDictionary<obj, CachedSelectPlan>)
+        (key: obj)
+        (catalog: Catalog)
+        (plan: PlannedQuery)
+        =
+        makeRoom cache key
+
+        cache.[key] <-
+            {
+                Catalog = catalog
+                Plan = plan
+                LastUsed = nowStamp ()
+            }
+
+    /// 計画を組み立ててキャッシュへ入れる（キャッシュ対象のときだけ）。
+    let private planAndCache
+        (key: obj)
+        (stmt: SelectStatement)
+        (ctx: ExecContext)
+        (state: ExecState)
+        (cache: 'a option)
+        =
+        result {
+            match cache with
+            | Some c when cacheableSelect stmt ->
+                let! plan = explainWithTableSchemas stmt ctx state
+                let plan = prepareCachedPlan plan
+                putPlan c key state.Catalog plan
+                return plan
+            | _ -> return! explainWithTableSchemas stmt ctx state
+        }
 
     /// 計画テンプレートから実行用文脈を作る。
     let private execContextOfTemplate (ctx: ExecContext) (template: ExecContext) =
@@ -184,8 +198,10 @@ module internal EnginePlanCache =
         (state: ExecState)
         =
         try
-            planAndCache key stmt ctx state cache
-            >>= fun plan -> execPlan limits plan (execContextOfTemplate ctx plan.Context) state
+            result {
+                let! plan = planAndCache key stmt ctx state cache
+                return! execPlan limits plan (execContextOfTemplate ctx plan.Context) state
+            }
         finally
             ctx.Scope.DisposeAll()
 

@@ -122,10 +122,11 @@ module internal DmlUpdateUnique =
         changed
         |> List.fold
             (fun acc newRow ->
-                acc
-                >>= fun () ->
+                result {
+                    do! acc
                     let values = positions |> List.map (fun i -> newRow.[i]) |> List.toArray
-                    checkExistingUpdated schema updatedPks slots pkMask idx values ctx)
+                    return! checkExistingUpdated schema updatedPks slots pkMask idx values ctx
+                })
             OkUnit
 
     /// 1つのUNIQUE索引について更新前後のキーを検査する。

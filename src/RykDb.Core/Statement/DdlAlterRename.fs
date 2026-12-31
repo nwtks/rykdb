@@ -6,34 +6,11 @@
 namespace RykDb.Core
 
 module internal DdlAlterRename =
-    /// 他テーブルのFK定義を書き換える（変更が無ければ除外）。
-    let private referencingTablesOf
-        (selfName: string)
-        (rewrite: ForeignKeyDefinition -> ForeignKeyDefinition)
-        (catalog: Catalog)
-        =
-        catalog.Tables
-        |> List.filter (fun t -> not (SqlName.equal t.Name selfName))
-        |> List.choose (fun t ->
-            let fks = t.ForeignKeys |> List.map rewrite
-
-            if fks = t.ForeignKeys then
-                None
-            else
-                Some { t with ForeignKeys = fks })
-
-    /// 列名の変更を、その列を参照する子テーブルの外部キーへ伝播させる。
-    let private renameReferencingTables (tableName: string) (rename: string -> string) (catalog: Catalog) =
-        referencingTablesOf
-            tableName
-            (fun fk ->
-                if SqlName.equal fk.ParentTable tableName then
-                    { fk with
-                        ParentColumns = fk.ParentColumns |> List.map rename
-                    }
-                else
-                    fk)
-            catalog
+    /// 新しい列名が別の列と衝突するか。
+    let private duplicateColumnNameOf (schema: TableSchema) (pos: int) (newName: string) =
+        schema.Columns
+        |> List.indexed
+        |> List.exists (fun (i, c) -> i <> pos && SqlName.equal c.Name newName)
 
     /// 列名の変更を1列へ適用する。
     let private renameColumn (oldName: string) (newName: string) (column: string) =
@@ -81,6 +58,35 @@ module internal DdlAlterRename =
 
         nextDefn, nextIndexes
 
+    /// 他テーブルのFK定義を書き換える（変更が無ければ除外）。
+    let private referencingTablesOf
+        (selfName: string)
+        (rewrite: ForeignKeyDefinition -> ForeignKeyDefinition)
+        (catalog: Catalog)
+        =
+        catalog.Tables
+        |> List.filter (fun t -> not (SqlName.equal t.Name selfName))
+        |> List.choose (fun t ->
+            let fks = t.ForeignKeys |> List.map rewrite
+
+            if fks = t.ForeignKeys then
+                None
+            else
+                Some { t with ForeignKeys = fks })
+
+    /// 列名の変更を、その列を参照する子テーブルの外部キーへ伝播させる。
+    let private renameReferencingTables (tableName: string) (rename: string -> string) (catalog: Catalog) =
+        referencingTablesOf
+            tableName
+            (fun fk ->
+                if SqlName.equal fk.ParentTable tableName then
+                    { fk with
+                        ParentColumns = fk.ParentColumns |> List.map rename
+                    }
+                else
+                    fk)
+            catalog
+
     /// カタログ/transactionへ索引と参照テーブルを順に畳み込む。
     let private foldIndexesAndTablesOf
         (addIndex: IndexDefinition -> 'c -> 'c)
@@ -91,24 +97,6 @@ module internal DdlAlterRename =
         =
         tables
         |> List.fold (fun acc t -> addTable t acc) (indexes |> List.fold (fun acc i -> addIndex i acc) initial)
-
-    /// 列名変更のtransactionを組み立てる。
-    let private renameColumnBuild
-        (selfName: string)
-        (nextDefn: TableDefinition)
-        (nextIndexes: IndexDefinition list)
-        (referencing: TableDefinition list)
-        (txn: Transaction)
-        =
-        foldIndexesAndTablesOf
-            CatalogStore.putIndexInTxn
-            CatalogStore.putTableInTxn
-            (txn
-             |> CatalogStore.putTableInTxn nextDefn
-             |> CatalogStore.removeStatsInTxn selfName)
-            nextIndexes
-            referencing
-        |> ret
 
     /// 列名変更後のカタログを組み直す。
     let private catalogAfterColumnRename
@@ -127,11 +115,23 @@ module internal DdlAlterRename =
             nextIndexes
             referencing
 
-    /// 新しい列名が別の列と衝突するか。
-    let private duplicateColumnNameOf (schema: TableSchema) (pos: int) (newName: string) =
-        schema.Columns
-        |> List.indexed
-        |> List.exists (fun (i, c) -> i <> pos && SqlName.equal c.Name newName)
+    /// 列名変更のtransactionを組み立てる。
+    let private renameColumnBuild
+        (selfName: string)
+        (nextDefn: TableDefinition)
+        (nextIndexes: IndexDefinition list)
+        (referencing: TableDefinition list)
+        (txn: Transaction)
+        =
+        foldIndexesAndTablesOf
+            CatalogStore.putIndexInTxn
+            CatalogStore.putTableInTxn
+            (txn
+             |> CatalogStore.putTableInTxn nextDefn
+             |> CatalogStore.removeStatsInTxn selfName)
+            nextIndexes
+            referencing
+        |> ret
 
     /// 列名を変更する（行は書き換えない）。
     let alterRenameColumn
@@ -161,17 +161,6 @@ module internal DdlAlterRename =
             return! DdlAlterShared.commitRewrite nextCatalog build state
         }
 
-    /// 暗黙UNIQUE索引の連番（名前の末尾）を取り出す。
-    let private implicitOrdinal (indexName: string) =
-        let i = indexName.LastIndexOf '_'
-
-        if i < 0 then
-            None
-        else
-            match System.Int32.TryParse(indexName.Substring(i + 1)) with
-            | true, n -> Some n
-            | _ -> None
-
     /// テーブル名の変更に合わせて定義を書き換える（自己参照FKと物理名を含む）。
     let private renamedTableDefinition (oldName: string) (newName: string) (storage: string) (defn: TableDefinition) =
         { defn with
@@ -185,6 +174,17 @@ module internal DdlAlterRename =
                     else
                         fk)
         }
+
+    /// 暗黙UNIQUE索引の連番（名前の末尾）を取り出す。
+    let private implicitOrdinal (indexName: string) =
+        let i = indexName.LastIndexOf '_'
+
+        if i < 0 then
+            None
+        else
+            match System.Int32.TryParse(indexName.Substring(i + 1)) with
+            | true, n -> Some n
+            | _ -> None
 
     /// テーブル名の変更に合わせて索引名を書き換える（暗黙UNIQUE索引は連番を振り直す）。
     let private renamedIndexes (oldName: string) (newName: string) (state: ExecState) =

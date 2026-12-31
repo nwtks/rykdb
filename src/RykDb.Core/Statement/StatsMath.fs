@@ -47,8 +47,8 @@ module internal StatsMath =
             (n * totalRows + sampleSize / 2L) / sampleSize
 
     /// reservoirの置換位置を求める。
-    /// LCGの状態をそのまま `% bound` に使うと下位ビットの周期が短く、
-    /// 置換されるスロットが偏る（昇順の主キーでヒストグラムが低値側に寄る）。
+    /// LCGの状態をそのまま `% bound` に使うと下位ビットの周期が短く、置換されるスロットが偏る
+    /// （昇順の主キーでヒストグラムが低値側に寄る）。
     /// `Hashing.mix` で攪拌してから剰余を取る。
     let randomIndex (state: int64) (bound: int64) =
         int (Hashing.mix (uint64 state) % uint64 bound)

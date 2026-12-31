@@ -6,9 +6,9 @@
 namespace RykDb.Core
 
 module internal InsertUnique =
-    /// UNIQUE制約違反のエラーを作る。
-    let private uniqueViolation (idx: IndexSchema) =
-        sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation |> err
+    /// 索引アクセスから検査対象の値を取り出す。
+    let uniqueValuesOf (row: Row) (access: IndexAccess) =
+        access.Columns |> List.map (fun i -> row.[i]) |> List.toArray
 
     /// UNIQUE索引だけを抽出する。
     let uniqueAccesses = List.filter (fun (a: IndexAccess) -> a.Index.Unique)
@@ -25,12 +25,16 @@ module internal InsertUnique =
 
     /// 主キーの重複を検査する（存在確認だけなので全列falseのマスク）。
     let private checkPrimaryKey (schema: TableSchema) (pkBytes: byte array) (txn: Transaction) (ctx: ExecContext) =
-        let existsMask = Array.create schema.Columns.Length false
+        result {
+            let existsMask = Array.create schema.Columns.Length false
 
-        RowPrimary.getByPrimaryKeyBytesWithTxnMask ctx.Store schema pkBytes existsMask ctx.Visible txn
-        >>= function
-            | Some _ -> sprintf "PRIMARY KEY制約に違反: %s" schema.Name |> DbError.constraintViolation |> err
-            | None -> OkUnit
+            let! existing =
+                RowPrimary.getByPrimaryKeyBytesWithTxnMask ctx.Store schema pkBytes existsMask ctx.Visible txn
+
+            match existing with
+            | Some _ -> return! sprintf "PRIMARY KEY制約に違反: %s" schema.Name |> DbError.constraintViolation |> err
+            | None -> return ()
+        }
 
     /// 文内で確定したキーとの重複を検査する。
     /// `Some true` はスキャンが必要、`Some false` は確定済み、`None` はエラー。
@@ -74,6 +78,10 @@ module internal InsertUnique =
             | OpStep.OpRow(existing, _) -> return Array.forall2 (=) (TableSchema.primaryKeyOf schema existing) pk
         }
 
+    /// UNIQUE制約違反のエラーを作る。
+    let private uniqueViolation (idx: IndexSchema) =
+        sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation |> err
+
     /// キーを確定して `added` へ記録する（競合していればエラー）。
     let private rememberUniqueKey
         (idx: IndexSchema)
@@ -85,11 +93,7 @@ module internal InsertUnique =
         if noConflict then
             added |> Map.add idx.Name (Map.add key pk added.[idx.Name]) |> ret
         else
-            sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation |> err
-
-    /// 索引アクセスから検査対象の値を取り出す。
-    let uniqueValuesOf (row: Row) (access: IndexAccess) =
-        access.Columns |> List.map (fun i -> row.[i]) |> List.toArray
+            uniqueViolation idx
 
     /// 確定キーの重複を検査して `added` へ記録する。
     let private checkAndRememberKey
@@ -103,12 +107,16 @@ module internal InsertUnique =
         (values: SqlValue array)
         (key: byte array)
         =
-        match checkAddedKey idx key pk added with
-        | None -> uniqueViolation idx
-        | Some false -> ret added
-        | Some true ->
-            checkUniqueScan schema ctx idx values pkMask pk guard.BaseSlots.[idx.Name]
-            >>= rememberUniqueKey idx key pk added
+        result {
+            match checkAddedKey idx key pk added with
+            | Some true ->
+                let! noConflict =
+                    checkUniqueScan schema ctx idx values pkMask pk guard.BaseSlots.[idx.Name]
+
+                return! rememberUniqueKey idx key pk added noConflict
+            | Some false -> return added
+            | None -> return! uniqueViolation idx
+        }
 
     /// 1つのUNIQUE索引について重複を検査し、更新済みの `added` を返す。
     /// NULLを含む行は検査しない（SQLのUNIQUEはNULLを許す）。
@@ -122,14 +130,16 @@ module internal InsertUnique =
         (pk: SqlValue array)
         (access: IndexAccess)
         =
-        let idx = access.Index
-        let values = uniqueValuesOf row access
+        result {
+            let idx = access.Index
+            let values = uniqueValuesOf row access
 
-        if values |> Array.exists SqlValue.isNull then
-            ret added
-        else
-            KeyBuilder.ofValues values
-            >>= checkAndRememberKey schema ctx guard added pkMask pk idx values
+            if values |> Array.exists SqlValue.isNull then
+                return added
+            else
+                let! key = KeyBuilder.ofValues values
+                return! checkAndRememberKey schema ctx guard added pkMask pk idx values key
+        }
 
     /// UNIQUE索引の重複を検査する本体。
     /// `added` は文内で確定したキー → PK（不変Mapをアキュムレータとして引き回す）。
@@ -162,15 +172,17 @@ module internal InsertUnique =
         (txn: Transaction)
         (ctx: ExecContext)
         =
-        let pkMask = DmlWriteGuards.primaryKeyMask schema
-        let pk = TableSchema.primaryKeyOf schema row
+        result {
+            let pkMask = DmlWriteGuards.primaryKeyMask schema
+            let pk = TableSchema.primaryKeyOf schema row
+            let! pkBytes = KeyBuilder.ofValues pk
+            do! checkPrimaryKey schema pkBytes txn ctx
 
-        KeyBuilder.ofValues pk
-        >>= fun pkBytes ->
-            checkPrimaryKey schema pkBytes txn ctx
-            >>= fun () ->
+            let! checkedPkBytes, added =
                 checkUniqueIndexes schema row guard ctx guard.Added pkMask pk pkBytes (uniqueAccesses accesses)
-                |> Result.map (fun (pkBytes, added) -> pkBytes, { guard with Added = added })
+
+            return checkedPkBytes, { guard with Added = added }
+        }
 
     /// 準備済み索引アクセスで1行をtransactionに積む（ホットパス用）。
     let private insertWithKeyPrepared

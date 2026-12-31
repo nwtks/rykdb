@@ -28,7 +28,7 @@ module SessionConfig =
         sb.ToString()
 
     /// 対応する設定キー（JSON名）。未知キーはエラーにする。
-    let private knownKeys =
+    let private KnownKeys =
         [
             "maxResultRows"
             "maxResultBytes"
@@ -84,19 +84,22 @@ module SessionConfig =
 
     /// レベルごとのバイト上限配列をパースする。
     let private parseLevelBytes (key: string) (text: string) =
-        let parts = text.Split([| ','; ' ' |], System.StringSplitOptions.RemoveEmptyEntries)
+        result {
+            let! values =
+                text.Split([| ','; ' ' |], System.StringSplitOptions.RemoveEmptyEntries)
+                |> Array.fold
+                    (fun acc p ->
+                        result {
+                            let! values = acc
 
-        parts
-        |> Array.fold
-            (fun acc p ->
-                acc
-                >>= fun values ->
-                    match System.Int64.TryParse(p.Trim()) with
-                    | true, v -> ret (v :: values)
-                    | _ -> badValue key text |> err)
-            (ret [])
-        |> Result.map List.rev
-        |> Result.map List.toArray
+                            match System.Int64.TryParse(p.Trim()) with
+                            | true, v -> return v :: values
+                            | _ -> return! badValue key text |> err
+                        })
+                    (ret [])
+
+            return values |> List.rev |> List.toArray
+        }
 
     /// 永続化モードをパースする。
     let private parseDurabilityMode (key: string) (text: string) =
@@ -116,144 +119,191 @@ module SessionConfig =
 
     /// 1項目を適用する。
     let private applySetting (options: SessionOptions) (key: string) (text: string) =
-        match key with
-        | "maxResultRows" -> parseInt64 key text |> Result.map (fun v -> { options with MaxResultRows = v })
-        | "maxResultBytes" -> parseInt64 key text |> Result.map (fun v -> { options with MaxResultBytes = v })
-        | "workMemBytes" -> parseInt64 key text |> Result.map (fun v -> { options with WorkMemBytes = v })
-        | "sortBufferBytes" ->
-            parseInt64 key text
-            |> Result.map (fun v -> { options with SortBufferBytes = v })
-        | "spillDirectory" ->
-            ret
-                { options with
-                    SpillDirectory = Some text
-                }
-        | "decorrelate" -> parseBool key text |> Result.map (fun v -> { options with Decorrelate = v })
-        | "autoAnalyzeMinChanges" ->
-            parseInt64 key text
-            |> Result.map (fun v ->
-                { options with
-                    AutoAnalyzeMinChanges = v
+        result {
+            match key with
+            | "maxResultRows" ->
+                let! v = parseInt64 key text
+                return { options with MaxResultRows = v }
+            | "maxResultBytes" ->
+                let! v = parseInt64 key text
+                return { options with MaxResultBytes = v }
+            | "workMemBytes" ->
+                let! v = parseInt64 key text
+                return { options with WorkMemBytes = v }
+            | "sortBufferBytes" ->
+                let! v = parseInt64 key text
+                return { options with SortBufferBytes = v }
+            | "spillDirectory" ->
+                return
+                    { options with
+                        SpillDirectory = Some text
+                    }
+            | "decorrelate" ->
+                let! v = parseBool key text
+                return { options with Decorrelate = v }
+            | "autoAnalyzeMinChanges" ->
+                let! v = parseInt64 key text
+
+                return
+                    { options with
+                        AutoAnalyzeMinChanges = v
+                    }
+            | "maxSnapshotAge" ->
+                let! v = parseInt64 key text
+                return { options with MaxSnapshotAge = v }
+            | "maxAutoRetries" ->
+                let! v = parseInt key text
+                return { options with MaxAutoRetries = v }
+            | "ddlWaitTimeoutMs" ->
+                let! v = parseInt64 key text
+                return { options with DdlWaitTimeoutMs = v }
+            | "durabilityMode" ->
+                let! v = parseDurabilityMode key text
+                return { options with DurabilityMode = v }
+            | "commitBatchDelayMicros" ->
+                let! v = parseInt key text
+
+                return
+                    { options with
+                        CommitBatchDelayMicros = v
+                    }
+            | "blockCompression" ->
+                let! v = parseCompression key text
+                return { options with BlockCompression = v }
+            | "blockCacheBytes" ->
+                let! v = parseInt64 key text
+                return { options with BlockCacheBytes = v }
+            | "backgroundFlush" ->
+                let! v = parseBool key text
+                return { options with BackgroundFlush = v }
+            | "compactionIntervalMs" ->
+                let! v = parseInt key text
+
+                return
+                    { options with
+                        CompactionIntervalMs = v
+                    }
+            | "compactionMaxBackoffMs" ->
+                let! v = parseInt key text
+
+                return
+                    { options with
+                        CompactionMaxBackoffMs = v
+                    }
+            | "compactionBytesPerSecond" ->
+                let! v = parseInt64 key text
+
+                return
+                    { options with
+                        CompactionBytesPerSecond = v
+                    }
+            | "l0SlowdownThreshold" ->
+                let! v = parseInt key text
+                return { options with L0SlowdownThreshold = v }
+            | "l0StopThreshold" ->
+                let! v = parseInt key text
+                return { options with L0StopThreshold = v }
+            | "maxFrozenCount" ->
+                let! v = parseInt key text
+                return { options with MaxFrozenCount = v }
+            | "maxFrozenBytes" ->
+                let! v = parseInt64 key text
+                return { options with MaxFrozenBytes = v }
+            | "compactionWorkers" ->
+                let! v = parseInt key text
+                return { options with CompactionWorkers = v }
+            | "memLimitBytes" ->
+                let! v = parseInt key text
+                return { options with MemLimitBytes = v }
+            | "l0CompactionTrigger" ->
+                let! v = parseInt key text
+                return { options with L0CompactionTrigger = v }
+            | "maxLevelBytes" ->
+                let! v = parseLevelBytes key text
+                return { options with MaxLevelBytes = v }
+            | "outputFileTargetBytes" ->
+                let! v = parseInt64 key text
+
+                return
+                    { options with
+                        OutputFileTargetBytes = v
+                    }
+            | "maxCompactionInputFiles" ->
+                let! v = parseInt key text
+
+                return
+                    { options with
+                        MaxCompactionInputFiles = v
+                    }
+            | _ -> return! sprintf "不明な設定キーです: %s" key |> DbError.name |> err
+        }
+
+    /// JSON配列の要素を文字列へ直す（数値と文字列だけを許す）。
+    let private jsonArrayTexts (key: string) (e: System.Text.Json.JsonElement) =
+        e.EnumerateArray()
+        |> Seq.fold
+            (fun acc x ->
+                result {
+                    let! parts = acc
+
+                    match x.ValueKind with
+                    | System.Text.Json.JsonValueKind.Number -> return x.GetRawText() :: parts
+                    | System.Text.Json.JsonValueKind.String -> return x.GetString() :: parts
+                    | _ -> return! sprintf "設定 %s の配列要素は数値または文字列でなければなりません" key |> DbError.typeError |> err
                 })
-        | "maxSnapshotAge" -> parseInt64 key text |> Result.map (fun v -> { options with MaxSnapshotAge = v })
-        | "maxAutoRetries" -> parseInt key text |> Result.map (fun v -> { options with MaxAutoRetries = v })
-        | "ddlWaitTimeoutMs" ->
-            parseInt64 key text
-            |> Result.map (fun v -> { options with DdlWaitTimeoutMs = v })
-        | "durabilityMode" ->
-            parseDurabilityMode key text
-            |> Result.map (fun v -> { options with DurabilityMode = v })
-        | "commitBatchDelayMicros" ->
-            parseInt key text
-            |> Result.map (fun v ->
-                { options with
-                    CommitBatchDelayMicros = v
-                })
-        | "blockCompression" ->
-            parseCompression key text
-            |> Result.map (fun v -> { options with BlockCompression = v })
-        | "blockCacheBytes" ->
-            parseInt64 key text
-            |> Result.map (fun v -> { options with BlockCacheBytes = v })
-        | "backgroundFlush" -> parseBool key text |> Result.map (fun v -> { options with BackgroundFlush = v })
-        | "compactionIntervalMs" ->
-            parseInt key text
-            |> Result.map (fun v ->
-                { options with
-                    CompactionIntervalMs = v
-                })
-        | "compactionMaxBackoffMs" ->
-            parseInt key text
-            |> Result.map (fun v ->
-                { options with
-                    CompactionMaxBackoffMs = v
-                })
-        | "compactionBytesPerSecond" ->
-            parseInt64 key text
-            |> Result.map (fun v ->
-                { options with
-                    CompactionBytesPerSecond = v
-                })
-        | "l0SlowdownThreshold" ->
-            parseInt key text
-            |> Result.map (fun v -> { options with L0SlowdownThreshold = v })
-        | "l0StopThreshold" -> parseInt key text |> Result.map (fun v -> { options with L0StopThreshold = v })
-        | "maxFrozenCount" -> parseInt key text |> Result.map (fun v -> { options with MaxFrozenCount = v })
-        | "maxFrozenBytes" -> parseInt64 key text |> Result.map (fun v -> { options with MaxFrozenBytes = v })
-        | "compactionWorkers" ->
-            parseInt key text
-            |> Result.map (fun v -> { options with CompactionWorkers = v })
-        | "memLimitBytes" -> parseInt key text |> Result.map (fun v -> { options with MemLimitBytes = v })
-        | "l0CompactionTrigger" ->
-            parseInt key text
-            |> Result.map (fun v -> { options with L0CompactionTrigger = v })
-        | "maxLevelBytes" ->
-            parseLevelBytes key text
-            |> Result.map (fun v -> { options with MaxLevelBytes = v })
-        | "outputFileTargetBytes" ->
-            parseInt64 key text
-            |> Result.map (fun v ->
-                { options with
-                    OutputFileTargetBytes = v
-                })
-        | "maxCompactionInputFiles" ->
-            parseInt key text
-            |> Result.map (fun v ->
-                { options with
-                    MaxCompactionInputFiles = v
-                })
-        | _ -> sprintf "不明な設定キーです: %s" key |> DbError.name |> err
+            (ret [])
 
     /// JSONの値1つを文字列へ直す（数値は生テキスト、真偽は true/false、配列はカンマ区切り）。
     let private jsonValueText (key: string) (e: System.Text.Json.JsonElement) =
-        match e.ValueKind with
-        | System.Text.Json.JsonValueKind.Number -> ret (Some(e.GetRawText()))
-        | System.Text.Json.JsonValueKind.String -> ret (Some(e.GetString()))
-        | System.Text.Json.JsonValueKind.True -> ret (Some "true")
-        | System.Text.Json.JsonValueKind.False -> ret (Some "false")
-        | System.Text.Json.JsonValueKind.Array ->
-            e.EnumerateArray()
-            |> Seq.fold
-                (fun acc x ->
-                    acc
-                    >>= fun parts ->
-                        match x.ValueKind with
-                        | System.Text.Json.JsonValueKind.Number -> ret (x.GetRawText() :: parts)
-                        | System.Text.Json.JsonValueKind.String -> ret (x.GetString() :: parts)
-                        | _ -> sprintf "設定 %s の配列要素は数値または文字列でなければなりません" key |> DbError.typeError |> err)
-                (ret [])
-            |> Result.map (fun parts -> Some(System.String.Join(",", List.rev parts)))
-        | _ -> ret None
+        result {
+            match e.ValueKind with
+            | System.Text.Json.JsonValueKind.Number -> return Some(e.GetRawText())
+            | System.Text.Json.JsonValueKind.String -> return Some(e.GetString())
+            | System.Text.Json.JsonValueKind.True -> return Some "true"
+            | System.Text.Json.JsonValueKind.False -> return Some "false"
+            | System.Text.Json.JsonValueKind.Array ->
+                let! parts = jsonArrayTexts key e
+                return Some(System.String.Join(",", List.rev parts))
+            | _ -> return None
+        }
+
+    /// JSONオブジェクトのプロパティを (キー, 値) の列へ解析する。
+    let private jsonPropertyEntries (root: System.Text.Json.JsonElement) =
+        root.EnumerateObject()
+        |> Seq.fold
+            (fun acc p ->
+                result {
+                    let! entries = acc
+                    let! value = jsonValueText p.Name p.Value
+                    return (p.Name, value) :: entries
+                })
+            (ret [])
 
     /// 設定ファイルのJSONテキストを (キー, 値) の列へ解析する（未知キーはエラー）。
     let private parseConfigJson (text: string) =
         try
             use doc = System.Text.Json.JsonDocument.Parse text
 
-            if doc.RootElement.ValueKind <> System.Text.Json.JsonValueKind.Object then
-                DbError.typeError "設定ファイルはJSONオブジェクトでなければなりません" |> err
-            else
-                doc.RootElement.EnumerateObject()
-                |> Seq.fold
-                    (fun acc p ->
-                        acc
-                        >>= fun entries ->
-                            jsonValueText p.Name p.Value
-                            |> Result.map (fun value -> (p.Name, value) :: entries))
-                    (ret [])
-                |> Result.map List.rev
-                >>= fun entries ->
+            result {
+                if doc.RootElement.ValueKind <> System.Text.Json.JsonValueKind.Object then
+                    return! DbError.typeError "設定ファイルはJSONオブジェクトでなければなりません" |> err
+                else
+                    let! entries = jsonPropertyEntries doc.RootElement
+                    let entries = List.rev entries
+
                     let unknown =
                         entries
                         |> List.map fst
-                        |> List.filter (fun k -> not (List.contains k knownKeys))
+                        |> List.filter (fun k -> not (List.contains k KnownKeys))
 
                     if not (List.isEmpty unknown) then
-                        sprintf "不明な設定キーです: %s" (System.String.Join(", ", unknown))
-                        |> DbError.name
-                        |> err
+                        return!
+                            sprintf "不明な設定キーです: %s" (System.String.Join(", ", unknown))
+                            |> DbError.name
+                            |> err
                     else
-                        ret entries
+                        return entries
+            }
         with :? System.Text.Json.JsonException as e ->
             sprintf "設定ファイルのJSONが不正です: %s" e.Message
             |> DbError.create ErrorKind.TypeError
@@ -264,37 +314,47 @@ module SessionConfig =
         entries
         |> List.fold
             (fun acc (key, value) ->
-                acc
-                >>= fun options ->
+                result {
+                    let! options = acc
+
                     match value with
-                    | Some text -> applySetting options key text
-                    | None -> badValue key "<unsupported>" |> err)
+                    | Some text -> return! applySetting options key text
+                    | None -> return! badValue key "<unsupported>" |> err
+                })
             (ret baseOptions)
 
     /// 設定ファイルを読んで、各項目を順に適用する。
     let internal fromFile (baseOptions: SessionOptions) (path: string) =
-        protect (fun () -> System.IO.File.ReadAllText path)
-        >>= parseConfigJson
-        >>= applyConfigEntries baseOptions
+        result {
+            let! text = protect (fun () -> System.IO.File.ReadAllText path)
+            let! entries = parseConfigJson text
+            return! applyConfigEntries baseOptions entries
+        }
 
     /// 環境変数（`RYKDB_*`）で設定を上書きする。
     /// 既定では `System.Environment.GetEnvironmentVariable` を読む。
     let private applyEnvironmentWith (getEnv: string -> string option) (options: SessionOptions) =
-        knownKeys
+        KnownKeys
         |> List.fold
             (fun acc key ->
-                acc
-                >>= fun options ->
+                result {
+                    let! options = acc
+
                     match getEnv (envKeyOf key) with
                     | Some text when not (System.String.IsNullOrWhiteSpace text) ->
-                        applySetting options key (text.Trim())
-                    | _ -> ret options)
+                        return! applySetting options key (text.Trim())
+                    | _ -> return options
+                })
             (ret options)
 
     /// 設定ファイルと環境変数から SessionOptions を作る。
     /// 優先順位は 環境変数 > 設定ファイル > `baseOptions`。
     let load (baseOptions: SessionOptions) (configPath: string option) (getEnv: string -> string option) =
-        match configPath with
-        | Some path -> fromFile baseOptions path
-        | None -> ret baseOptions
-        >>= applyEnvironmentWith getEnv
+        result {
+            let! options =
+                match configPath with
+                | Some path -> fromFile baseOptions path
+                | None -> ret baseOptions
+
+            return! applyEnvironmentWith getEnv options
+        }

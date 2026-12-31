@@ -146,24 +146,23 @@ module internal DmlUpdate =
             do! DmlUpdateUnique.validateUniqueUpdates schema uniqueSlots targets updates ctx
             let! accesses = RowAccess.prepareIndexAccess schema
             let! checks = ForeignKeyCheckChild.prepareChildChecks ctx.Catalog schema
-            let! txn2 = applyUpdates schema accesses checks updates ctx.Txn ctx
-            return txn2
+            return! applyUpdates schema accesses checks updates ctx.Txn ctx
         }
 
     /// 収集・検査・適用して影響行数を返す。
     let private finishUpdate
+        (scan: Mask -> Result<Op, DbError>)
         (schema: TableSchema)
         (assignExprs: Expr list)
         (resolve: Prepared)
         (evalWhere: Expr option)
         (targets: int list)
         (uniqueSlots: Map<string, (byte array * Row option) list>)
-        (scan: Mask -> Result<Op, DbError>)
         (ctx: ExecContext)
         =
         result {
             let! updates =
-                DmlUpdateRows.collectUpdates schema resolve assignExprs evalWhere targets ctx scan
+                DmlUpdateRows.collectUpdates scan schema resolve assignExprs evalWhere targets ctx
 
             let! txn2 = validateAndApplyUpdates schema uniqueSlots targets updates ctx
             return txn2, List.length updates
@@ -177,17 +176,17 @@ module internal DmlUpdate =
     /// `scan` は候補行を開く関数（列マスクを受ける）。
     /// WHEREは行ごとに再評価するので、候補が広めでも正しさは変わらない。
     let updateWith
+        (scan: Mask -> Result<Op, DbError>)
         (schema: TableSchema)
         (assignments: (string * Expr) list)
         (where: Expr option)
         (evalWhere: Expr option)
         (qualifiedWhere: Expr option)
-        (scan: Mask -> Result<Op, DbError>)
         (ctx: ExecContext)
         =
         result {
             let! assignExprs, resolve, targets, uniqueSlots =
                 prepareUpdate schema assignments where evalWhere qualifiedWhere ctx
 
-            return! finishUpdate schema assignExprs resolve evalWhere targets uniqueSlots scan ctx
+            return! finishUpdate scan schema assignExprs resolve evalWhere targets uniqueSlots ctx
         }

@@ -22,37 +22,33 @@ module internal StatsApply =
         let before = changesAtCollect table baseline
         if now < before then now else now - before
 
+    /// 現行のテーブル定義に合わせて統計1件を調整する（適用できなければNone）。
+    let private applicableStatsOfTable (baseline: Catalog) (state: ExecState) (s: TableStats) =
+        match Catalog.findTable s.Table state.Catalog with
+        | Some defn when sameColumns s defn ->
+            let liveIndexes =
+                Catalog.indexesOf s.Table state.Catalog |> List.map _.IndexName |> Set.ofList
+
+            Some
+                { s with
+                    Changes = changesSinceCollectOf s.Table baseline state.Catalog
+                    Indexes = s.Indexes |> List.filter (fun i -> Set.contains i.Name liveIndexes)
+                }
+        | _ -> None
+
     /// 現在のカタログに適用できる統計だけを残す。
     let private applicableStatsOf (baseline: Catalog) (stats: TableStats list) (state: ExecState) =
-        stats
-        |> List.choose (fun s ->
-            match Catalog.findTable s.Table state.Catalog with
-            | Some defn when sameColumns s defn ->
-                let liveIndexes =
-                    Catalog.indexesOf s.Table state.Catalog |> List.map _.IndexName |> Set.ofList
-
-                Some
-                    { s with
-                        Changes = changesSinceCollectOf s.Table baseline state.Catalog
-                        Indexes = s.Indexes |> List.filter (fun i -> Set.contains i.Name liveIndexes)
-                    }
-            | _ -> None)
+        stats |> List.choose (applicableStatsOfTable baseline state)
 
     /// 適用可能な統計をカタログへ畳み込む。
     let private catalogWithStats (stats: TableStats list) (catalog: Catalog) =
         stats |> List.fold (fun c s -> Catalog.addStats s c) catalog
 
     /// 収集済みの統計を最新のカタログへ適用して保存する（短いwriteGateの内側で実行する）。
-    /// <remarks>
-    /// 収集のあいだにDDLが入り得る。テーブルが消えた場合と、
-    /// 列が変わった場合（ALTER）は、その統計を破棄する
-    /// （古い列名の統計を残すと、最適化が誤った列を参照する）。
-    /// `Changes` は収集開始後のcommit分だけを残す
-    /// （`baseline` は収集を始めた時点のカタログ。収集前の古い行数は0に戻る）。
-    /// </remarks>
     let apply (baseline: Catalog) (stats: TableStats list) (state: ExecState) =
-        let applicable = applicableStatsOf baseline stats state
-        let nextCatalog = catalogWithStats applicable state.Catalog
-
-        ExecState.saved nextCatalog state
-        |> Result.map (ExecState.clearStatsDeltas (applicable |> List.map _.Table))
+        result {
+            let applicable = applicableStatsOf baseline stats state
+            let nextCatalog = catalogWithStats applicable state.Catalog
+            let! next = ExecState.saved nextCatalog state
+            return ExecState.clearStatsDeltas (applicable |> List.map _.Table) next
+        }

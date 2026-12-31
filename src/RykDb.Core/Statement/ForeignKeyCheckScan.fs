@@ -11,12 +11,13 @@ module internal ForeignKeyCheckScan =
 
     /// 親キー（NULLを含む行は対象外）を集合にする。
     let parentKeySet (check: ParentDeleteCheck) (rows: Row list) =
-        rows
-        |> List.map (ForeignKeyShared.valuesAt check.ParentPositions)
-        |> all
-        |> Result.map nonNullKeys
-        >>= (List.map KeyBuilder.ofValues >> all)
-        |> Result.map Set.ofList
+        result {
+            let! values =
+                rows |> List.map (ForeignKeyShared.valuesAt check.ParentPositions) |> all
+
+            let! keys = values |> nonNullKeys |> List.map KeyBuilder.ofValues |> all
+            return Set.ofList keys
+        }
 
     /// 子を1回だけ走査するOpを作る。
     let childScanOpOf
@@ -52,13 +53,13 @@ module internal ForeignKeyCheckScan =
     [<TailCall>]
     let rec anyRow (matches: Row -> DbResult<bool>) (current: Op) =
         match Op.next current with
-        | OpStep.OpError e -> err e
-        | OpStep.OpDone -> OkFalse
         | OpStep.OpRow(row, next) ->
             match anyRowStep matches row with
             | Ok(Some _) -> OkTrue
             | Ok None -> anyRow matches next
             | Error e -> err e
+        | OpStep.OpDone -> OkFalse
+        | OpStep.OpError e -> err e
 
     /// 子を索引prefixで1行だけ引く。
     let private childRowExistsByIndex
@@ -70,8 +71,21 @@ module internal ForeignKeyCheckScan =
         (txn: Transaction)
         (idx: IndexSchema)
         =
-        RowIndex.scanByIndexPrefixWithTxnMask store check.Child idx values 1 check.ProbeMask visible (Some scope) txn
-        >>= anyRow (fun _ -> DbOk true)
+        result {
+            let! op =
+                RowIndex.scanByIndexPrefixWithTxnMask
+                    store
+                    check.Child
+                    idx
+                    values
+                    1
+                    check.ProbeMask
+                    visible
+                    (Some scope)
+                    txn
+
+            return! anyRow (fun _ -> DbOk true) op
+        }
 
     /// 子を主キー範囲で1行だけ引く。
     let private childRowExistsByPrimaryKey
@@ -82,17 +96,21 @@ module internal ForeignKeyCheckScan =
         (scope: ScanScope)
         (txn: Transaction)
         =
-        RowPrimary.scanByPrimaryKeyRangeWithTxnMask
-            store
-            check.Child
-            values
-            (Some values)
-            1
-            check.ProbeMask
-            visible
-            (Some scope)
-            txn
-        >>= anyRow (fun _ -> DbOk true)
+        result {
+            let! op =
+                RowPrimary.scanByPrimaryKeyRangeWithTxnMask
+                    store
+                    check.Child
+                    values
+                    (Some values)
+                    1
+                    check.ProbeMask
+                    visible
+                    (Some scope)
+                    txn
+
+            return! anyRow (fun _ -> DbOk true) op
+        }
 
     /// 2つの値がSQLの等値か。
     let private sameValue (a: SqlValue) (b: SqlValue) =
@@ -115,8 +133,12 @@ module internal ForeignKeyCheckScan =
         (scope: ScanScope)
         (txn: Transaction)
         =
-        RowPrimary.scanByPrimaryKeyWithTxnMask store check.Child 0 check.ScanMask visible (Some scope) txn
-        >>= anyRow (fun row -> DbOk(rowMatches check.ChildPositions values row))
+        result {
+            let! op =
+                RowPrimary.scanByPrimaryKeyWithTxnMask store check.Child 0 check.ScanMask visible (Some scope) txn
+
+            return! anyRow (fun row -> DbOk(rowMatches check.ChildPositions values row)) op
+        }
 
     /// 子テーブルに、外部キー列が `values` と一致する行があるか。
     let childRowExists

@@ -8,44 +8,54 @@ namespace RykDb.Core
 module internal DdlTable =
     /// 全列のDEFAULT・型引数・IDENTITYを検証する。
     let private validateColumnDefaults (schema: TableSchema) =
-        schema.Columns
-        |> List.map (fun col ->
-            result {
-                do! TableSchema.validateTypeArguments col
+        result {
+            let! _ =
+                schema.Columns
+                |> List.map (fun col ->
+                    result {
+                        do! TableSchema.validateTypeArguments col
 
-                match col.Constraint.Identity with
-                | Some _ when col.DataType <> DataType.Integer ->
-                    return! sprintf "IDENTITYはINTEGER列にだけ指定できます" |> DbError.constraintViolation |> err
-                | Some _ when col.Constraint.Default.IsSome ->
-                    return! sprintf "IDENTITYとDEFAULTは同時に指定できません" |> DbError.constraintViolation |> err
-                | Some spec when spec.Increment = 0L ->
-                    return! sprintf "IDENTITYの増分に0は指定できません" |> DbError.constraintViolation |> err
-                | _ ->
-                    do! DdlDefault.validateColumnDefault col
-                    return ()
-            })
-        |> all
-        |> Result.map ignore
+                        match col.Constraint.Identity with
+                        | Some _ when col.DataType <> DataType.Integer ->
+                            return! sprintf "IDENTITYはINTEGER列にだけ指定できます" |> DbError.constraintViolation |> err
+                        | Some _ when col.Constraint.Default.IsSome ->
+                            return! sprintf "IDENTITYとDEFAULTは同時に指定できません" |> DbError.constraintViolation |> err
+                        | Some spec when spec.Increment = 0L ->
+                            return! sprintf "IDENTITYの増分に0は指定できません" |> DbError.constraintViolation |> err
+                        | _ ->
+                            do! DdlDefault.validateColumnDefault col
+                            return ()
+                    })
+                |> all
+
+            return ()
+        }
 
     /// CHECK制約を検証してカタログ用の形へ集める。
     let private validateChecks (c: CreateTable) (schema: TableSchema) =
-        let columnChecks =
-            schema.Columns
-            |> List.choose (fun col -> col.Constraint.Check |> Option.map (fun e -> None, e))
+        result {
+            let columnChecks =
+                schema.Columns
+                |> List.choose (fun col -> col.Constraint.Check |> Option.map (fun e -> None, e))
 
-        let tableChecks =
-            c.Constraints
-            |> List.choose (function
-                | TableConstraint.Check(name, expr) -> Some(name, expr)
-                | _ -> None)
+            let tableChecks =
+                c.Constraints
+                |> List.choose (function
+                    | TableConstraint.Check(name, expr) -> Some(name, expr)
+                    | _ -> None)
 
-        columnChecks @ tableChecks
-        |> List.map (fun (name, expr) ->
-            let label = name |> Option.defaultWith (fun () -> Expr.toDisplayString expr)
+            let! checks =
+                columnChecks @ tableChecks
+                |> List.map (fun (name, expr) ->
+                    result {
+                        let label = name |> Option.defaultWith (fun () -> Expr.toDisplayString expr)
+                        do! DdlDefault.validateCheck (sprintf "CHECK制約%s" label) expr schema
+                        return name, expr
+                    })
+                |> all
 
-            DdlDefault.validateCheck (sprintf "CHECK制約%s" label) expr schema
-            |> Result.map (fun () -> name, expr))
-        |> all
+            return checks
+        }
 
     /// CREATE TABLEの名前・既定値・型引数・CHECK・外部キーを検証する。
     let private validateCreateTable (c: CreateTable) (schema: TableSchema) (state: ExecState) =
@@ -122,17 +132,20 @@ module internal DdlTable =
 
     /// カタログを保存し、古いkeyspaceを空にしてから確定させる。
     let private saveCreatedTable (catalog: Catalog) (spaces: string list) (state: ExecState) =
-        clearSpaces spaces state >>= ExecState.saved catalog
+        result {
+            let! cleared = clearSpaces spaces state
+            return! ExecState.saved catalog cleared
+        }
 
     /// CREATE TABLE本体（排他は呼び出し側で取る）。
     let private createTableCore (c: CreateTable) (state: ExecState) =
-        let existing = Catalog.findTable c.Name state.Catalog
+        result {
+            let existing = Catalog.findTable c.Name state.Catalog
 
-        match existing, c.IfNotExists with
-        | Some _, true -> ret state
-        | Some _, false -> sprintf "テーブル%sは既に存在します" c.Name |> DbError.alreadyExists |> err
-        | None, _ ->
-            result {
+            match existing, c.IfNotExists with
+            | Some _, true -> return state
+            | Some _, false -> return! sprintf "テーブル%sは既に存在します" c.Name |> DbError.alreadyExists |> err
+            | None, _ ->
                 let! schema = TableSchema.ofCreateTable c
                 let! checks, foreignKeys = validateCreateTable c schema state
 
@@ -147,7 +160,7 @@ module internal DdlTable =
                 let catalog2 = catalogAfterCreate tableDefn implicitIndexes state.Catalog
                 let spaces = spacesOfCreatedTable tableDefn implicitIndexes
                 return! saveCreatedTable catalog2 spaces state
-            }
+        }
 
     /// CREATE TABLE。
     /// カタログ更新と後始末を排他で行う。
@@ -172,15 +185,27 @@ module internal DdlTable =
 
     /// 削除対象のテーブルと索引のkeyspaceを列挙する。
     let private spacesOfDroppedTable (defn: TableDefinition) (state: ExecState) =
-        Catalog.toTableSchema defn
-        |> Result.map (fun schema ->
+        result {
+            let! schema = Catalog.toTableSchema defn
+
             let withIndexes =
                 { schema with
                     Indexes = Catalog.indexSchemasOf schema.Name state.Catalog
                 }
 
-            Catalog.tableStorage defn
-            :: (withIndexes.Indexes |> List.map (fun index -> index.Storage)))
+            return
+                Catalog.tableStorage defn
+                :: (withIndexes.Indexes |> List.map (fun index -> index.Storage))
+        }
+
+    /// DROP前の参照検査を行い、対象keyspaceを後始末ジャーナルへ登録する。
+    let private prepareDropTable (defn: TableDefinition) (state: ExecState) =
+        result {
+            do! checkNoReferencingTables defn state
+            let! spaces = spacesOfDroppedTable defn state
+            do! DropCleanup.add state.Store.Root spaces
+            return spaces
+        }
 
     /// カタログ保存後の後始末（成功したらジャーナルを外す）。
     let private finishDrop (spaces: string list) (next: ExecState) (state: ExecState) =
@@ -190,26 +215,30 @@ module internal DdlTable =
             cleaned
         | Error _ -> next
 
+    /// カタログからテーブルを外して保存し、後始末を実行する。
+    let private saveDroppedTable (name: string) (spaces: string list) (state: ExecState) =
+        result {
+            let! next = ExecState.saved (Catalog.removeTable name state.Catalog) state
+            return finishDrop spaces next state
+        }
+
     /// DROP TABLE。
     /// 手順:
     ///   1. 先にカタログから定義を外してテーブルを見えなくする
     ///   2. テーブルと全索引keyspaceの全エントリをチャンク単位でtombstone消去する
     /// 後始末が中断しても、次回のCREATE TABLEが同名keyspaceを空にしてから作る。
     let private dropTableCore (name: string) (ifExists: bool) (state: ExecState) =
-        match Catalog.findTable name state.Catalog with
-        | Some defn ->
-            result {
-                do! checkNoReferencingTables defn state
-                let! spaces = spacesOfDroppedTable defn state
-                let! () = DropCleanup.add state.Store.Root spaces
-                let! next = ExecState.saved (Catalog.removeTable name state.Catalog) state
-                return finishDrop spaces next state
-            }
-        | None ->
-            if ifExists then
-                ret state
-            else
-                sprintf "テーブル%sが存在しません" name |> DbError.notFound |> err
+        result {
+            match Catalog.findTable name state.Catalog with
+            | Some defn ->
+                let! spaces = prepareDropTable defn state
+                return! saveDroppedTable name spaces state
+            | None ->
+                if ifExists then
+                    return state
+                else
+                    return! sprintf "テーブル%sが存在しません" name |> DbError.notFound |> err
+        }
 
     /// DROP TABLE
     /// （後始末をジャーナルに書いてからカタログを削除する）。

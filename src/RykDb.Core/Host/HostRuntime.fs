@@ -6,10 +6,6 @@
 namespace RykDb.Core
 
 /// `DatabaseHost` が共有する可変状態とロック。
-/// <remarks>
-/// ゲートの取得順は `WriteGate` → `CommitGate` → `ManagerGate` → `RootRuntime` → `StateGate` に固定する
-/// （commit leaderは`CommitGate` → `ManagerGate` → `RootRuntime` → `StateGate`）。
-/// </remarks>
 type internal HostRuntime =
     {
         /// DBのルートディレクトリ（snapshot登録に使う）。
@@ -221,11 +217,6 @@ module internal HostRuntime =
         | _, false -> None
 
     /// 放棄された接続のtransactionをmanagerから外す（`WriteGate` の内側で呼ぶ）。
-    /// <remarks>
-    /// 接続がCloseされずにGCされるとそのtransactionは二度とcommitできない。
-    /// `Active` に残すと `activeSnapshot` が下がらず、`LastCommitted` がキーを保持し続ける。
-    /// finalizerはキューに積むだけなのでgateで止まらない。`abortId` は冪等。
-    /// </remarks>
     let reclaimAbandoned (current: Committed) (runtime: HostRuntime) =
         match reclaimAbandonedManager current.Manager runtime with
         | Some manager ->
@@ -241,48 +232,61 @@ module internal HostRuntime =
         else
             after.Store.Engine.WalState
 
+    /// 成功したrunのWAL位置を登録し、結果と位置を返す。
+    let private completeSuccessfulRun (runtime: HostRuntime) (current: Committed) (next: Committed) (value: 'a) =
+        let position = walPositionOf current next
+        position |> Option.iter runtime.Durability.Register
+        ret value, position
+
+    /// 失敗したrunに合わせてManagerの採番を同期し、必要なら公開し直す。
+    let private synchronizeAfterWriteFailure (runtime: HostRuntime) (current: Committed) =
+        let lastSeq =
+            max current.Manager.LastCommitSeqNo current.Store.Runtime.SeqNoHighWater
+
+        let synced = TransactionManager.synchronize lastSeq current.Manager
+
+        if
+            synced.NextSeqNo <> current.Manager.NextSeqNo
+            || synced.LastCommitSeqNo <> current.Manager.LastCommitSeqNo
+        then
+            let store, rebindLease = RowStoreScan.acquireSnapshot current.Store
+
+            try
+                publish
+                    { current with
+                        Store = store
+                        Manager = synced
+                    }
+                    runtime
+            finally
+                rebindLease.Dispose()
+
+    /// 実行中のホストでsnapshotを取得してrunを実行する。
+    let private runUnderRunningWriteGate
+        (runtime: HostRuntime)
+        (run: Committed -> Result<Committed * 'a, DbError>)
+        (initial: Committed)
+        =
+        let current = reclaimAbandoned initial runtime
+        let store, lease = RowStoreScan.acquireSnapshot current.Store
+        let current = { current with Store = store }
+
+        try
+            match run current with
+            | Ok(next, value) -> completeSuccessfulRun runtime current next value
+            | Error e ->
+                synchronizeAfterWriteFailure runtime current
+                err e, None
+        finally
+            lease.Dispose()
+
     /// 保守操作のgateの内側でrunを実行し、WAL位置を記録する。
     let private runUnderWriteGate (runtime: HostRuntime) (run: Committed -> Result<Committed * 'a, DbError>) =
         lock runtime.WriteGate (fun () ->
             lock runtime.CommitGate (fun () ->
                 lock runtime.ManagerGate (fun () ->
                     match snapshot runtime with
-                    | HostLifecycle.Running current ->
-                        let current = reclaimAbandoned current runtime
-                        let store, lease = RowStoreScan.acquireSnapshot current.Store
-                        let current = { current with Store = store }
-
-                        try
-                            match run current with
-                            | Ok(next, value) ->
-                                let position = walPositionOf current next
-                                position |> Option.iter runtime.Durability.Register
-                                ret value, position
-                            | Error e ->
-                                let lastSeq =
-                                    max current.Manager.LastCommitSeqNo current.Store.Runtime.SeqNoHighWater
-
-                                let synced = TransactionManager.synchronize lastSeq current.Manager
-
-                                if
-                                    synced.NextSeqNo <> current.Manager.NextSeqNo
-                                    || synced.LastCommitSeqNo <> current.Manager.LastCommitSeqNo
-                                then
-                                    let store, rebindLease = RowStoreScan.acquireSnapshot current.Store
-
-                                    try
-                                        publish
-                                            { current with
-                                                Store = store
-                                                Manager = synced
-                                            }
-                                            runtime
-                                    finally
-                                        rebindLease.Dispose()
-
-                                err e, None
-                        finally
-                            lease.Dispose()
+                    | HostLifecycle.Running current -> runUnderRunningWriteGate runtime run current
                     | HostLifecycle.Closed _ -> closedError () |> err, None)))
 
     /// gate外でfsyncを待ち、失敗を永続化エラーとして返す。
@@ -295,21 +299,16 @@ module internal HostRuntime =
         | None -> ret (value, None)
 
     /// WriteGateの内側で実行し、WALを進めたときだけfsyncをgateの外で待つ。
-    /// <remarks>
-    /// 戻り値は(runの値, 永続化エラー)。
-    /// Someならrunの変更は適用済みでfsyncだけが失敗している
-    /// （以後の操作は `CommitDurability` の失敗状態でエラーになる）。
-    /// runの結果を捨ててErrorだけ返すと、接続状態がhostと分断する
-    /// （COMMIT済みなのに「transaction中」のまま残る）。
-    /// BEGIN / ROLLBACKと失敗した文はWALを進めないので待たない。
-    /// </remarks>
     let serialized (run: Committed -> Result<Committed * 'a, DbError>) (runtime: HostRuntime) =
-        let outcome, position = runUnderWriteGate runtime run
-        outcome >>= fun value -> awaitDurability runtime value position
+        result {
+            let outcome, position = runUnderWriteGate runtime run
+            let! value = outcome
+            return! awaitDurability runtime value position
+        }
 
     /// 1回限りの解放を記録するキー。
     [<Literal>]
-    let private onceGuardKey = "done"
+    let private OnceGuardKey = "done"
 
     /// 二重Disposeで読み取り数を2回減らさないための1回限りの解放。
     let once (release: unit -> unit) =
@@ -317,7 +316,7 @@ module internal HostRuntime =
 
         { new System.IDisposable with
             member _.Dispose() =
-                if guard.TryAdd(onceGuardKey, true) then
+                if guard.TryAdd(OnceGuardKey, true) then
                     release ()
         }
 
@@ -330,7 +329,8 @@ module internal HostRuntime =
                 run current
             | HostLifecycle.Closed _ -> closedError () |> err)
 
-    /// WriteGateの外でL0のslowdownを待つ（stopしきい値の拒否は書き込み時に判定する）。
+    /// WriteGateの外でL0のslowdownを待つ。
+    /// stopしきい値の拒否は書き込み時に判定する。
     let waitForWritePressure (runtime: HostRuntime) =
         match snapshot runtime with
         | HostLifecycle.Running current ->
@@ -345,7 +345,8 @@ module internal HostRuntime =
             Lease = if next.Registration.IsSome then local.Lease else None
         }
 
-    /// 文の実行結果を確定状態へ反映する（transactionが残る場合はManagerだけ）。
+    /// 文の実行結果を確定状態へ反映する。
+    /// transactionが残る場合はManagerだけ。
     let private publishStatement
         (runtime: HostRuntime)
         (current: Committed)
@@ -369,11 +370,15 @@ module internal HostRuntime =
         (runtime: HostRuntime)
         (current: Committed)
         =
-        execStateOf current local
-        |> Engine.executeStatementWithLimits limits stmt
-        >>= fun (next, result) -> publishStatement runtime current next (nextLocalOf local next) result
+        result {
+            let! next, statementResult =
+                execStateOf current local |> Engine.executeStatementWithLimits limits stmt
 
-    /// 永続化失敗をエラーに変換する（適用済みの文は取り消さない）。
+            return! publishStatement runtime current next (nextLocalOf local next) statementResult
+        }
+
+    /// 永続化失敗をエラーに変換する。
+    /// 適用済みの文は取り消さない。
     let failOnDurability (value: 'a, durability: DbError option) =
         match durability with
         | Some e -> err e

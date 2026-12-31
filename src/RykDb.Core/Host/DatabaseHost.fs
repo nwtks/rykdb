@@ -6,19 +6,6 @@
 namespace RykDb.Core
 
 /// 同一DBを共有する複数の `Session`（接続）のコミット状態。
-/// <remarks>
-/// 1つの `RowStore` と `TransactionManager` を全接続で共有し、
-/// 各 `Session` は自分だけのtransactionを持つ。
-/// - 確定状態（`Committed`）はここが唯一の持ち主。
-/// - COMMITは`CommitQueue`で待機し、leaderが最大`CommitGroupMax`件をまとめて`CommitGate`と`ManagerGate`で適用する。
-/// - BEGIN / ROLLBACKは`ManagerGate`、DDL / Close / Backup / Flushは`WriteGate`と`CommitGate`で直列化する。
-/// - 明示transaction内のSELECT / DMLと暗黙DMLの文実行は、いずれのgateも取らない。
-/// - 読み取りはgateを取らず、`StateGate`でsnapshot登録してからVersion pinを取る。
-/// - WALのfsyncはホスト単位で1回にまとめる（`CommitDurability`）。
-/// - ストアを開くのも閉じるのもこの型（`OpenWithBackground` / `Close`）。
-/// - 閉じるのは所有者だけ（`SessionPool.Close` / 単独の `Session.Close`）。
-/// - `Close` は他接続の読み取りが終わるまで待ってからストアを閉じる。
-/// </remarks>
 type internal DatabaseHost
     (
         root: string,
@@ -94,34 +81,18 @@ type internal DatabaseHost
         System.Threading.Interlocked.Exchange(&runtime.LastCompactionSucceededTicks, System.DateTimeOffset.UtcNow.Ticks)
         |> ignore
 
-    /// fsyncの失敗を回復する（最後に失敗したWAL位置を同じ手順で同期し直す）。
-    /// 成功すると以後の書き込みが再び受け付けられる。Close後はエラー。
+    /// fsyncの失敗を回復する。
+    /// 最後に失敗したWAL位置を同じ手順で同期し直す。
+    /// 成功すると以後の書き込みが再び受け付けられる。
+    /// Close後はエラー。
     member _.RecoverDurability() =
         HostMaintenance.recoverDurability runtime
 
-    /// 読み取り用のcommitted stateとVersion全ファイルのpinを1回で返す
-    /// （返したleaseをDisposeするまでGCから守る）。
-    /// <remarks>
-    /// バッチのsnapshotもStatement種別で登録する。
-    /// 文ごとの登録（`Engine`）はその文の実行中しか無いため、
-    /// 文と文の間にcommit + compactionが入ると、
-    /// バッチ開始時に固定したsnapshotの版がGCされ得る。
-    /// 登録はVersionのpinと同じleaseで解放する。
-    /// またstateの捕捉とpinの間にcommitが入ると、
-    /// pinしたVersionは捕捉時のsnapshotより後のGC境界を持つ。
-    /// その場合は新しいcommitted stateを取り直す。
-    /// </remarks>
+    /// 読み取り用のcommitted stateとVersion全ファイルのpinを1回で返す。
+    /// 返したleaseをDisposeするまでGCから守る。
     member _.AcquireReadSnapshotWith(?beforePin: unit -> unit) = HostSnapshot.acquire beforePin runtime
 
     /// 明示transactionの中の文（SELECT / DML）を、ホストの `WriteGate` を取らずに実行する。
-    /// <remarks>
-    /// transactionの変更は接続ローカルの `TxnState` にしかなく、共有するManagerを進めない。
-    /// そのため他の接続の書き込みを待つ必要がない。
-    /// 読み取りは `AcquireReadSnapshot` のsnapshotとVersion pinで一貫性を保ち、
-    /// transactionのsnapshotと未commitのバッファは `local` から与える。
-    /// DDLはEngineがtransaction中として拒否する。
-    /// 文を跨ぐtransactionがある間は、他の接続のDDLも `TransactionExists` で拒否される。
-    /// </remarks>
     member _.ExecuteLocalWithPlanCache
         (local: TxnState)
         (limits: ResultLimits)
@@ -149,24 +120,10 @@ type internal DatabaseHost
         HostMaintenance.backupTo targetDir runtime
 
     /// DDLを待機バリア付きで実行する。
-    /// <remarks>
-    /// - `timeoutMs = 0` なら、書き込みtransactionが残っているときは待たずに`ConflictError`。
-    /// - 正なら、残っている書き込みtransactionが終わるまで最大`timeoutMs`ミリ秒待つ。
-    /// - 負なら、キャンセルされるまで待つ。
-    /// 待機はホストの`WriteGate`を取る前に行う（書き込みtransactionのcommitを止めないため）。
-    /// `DdlPending`中は新しい書き込みtransactionの開始を拒否し、既存transactionのdrain後に
-    /// `WriteGate`を取ってDDLを実行する。
-    /// </remarks>
     member _.ExecuteDdl (local: TxnState) (limits: ResultLimits) (stmt: Statement) (timeoutMs: int64) =
         HostDdl.executeDdl local limits stmt timeoutMs runtime
 
     /// ANALYZEを二相で実行する。
-    /// <remarks>
-    /// 1. 読み取りsnapshot上で統計を収集する（ホストの `WriteGate` を取らない）。
-    ///    書き込みとDDLは並行できる。
-    /// 2. 最新のカタログへ統計を適用する（短い `WriteGate`）。
-    ///    収集の間にテーブルが消えた、または列が変わった統計は適用しない。
-    /// </remarks>
     member _.Analyze (local: TxnState) (limits: ResultLimits) (table: string option) (sample: int option) =
         HostDdl.analyze local limits table sample runtime
 
@@ -183,34 +140,14 @@ type internal DatabaseHost
 
     /// COMMIT。
     /// 接続のtransactionを共有のManagerで確定する。
-    /// <remarks>
-    /// write-write競合やバッファ上限超過で失敗した場合、
-    /// そのtransactionは再試行してもcommitできない
-    /// （競合は同じsnapshotのままでは永久に競合し、上限は減らない）。
-    /// そのためtransactionをabortして接続をtransaction外へ戻し、
-    /// エラーを `CommitOutcome.RolledBack` として返す。
-    /// WALのfsyncに失敗した場合、commitは適用済みだが永続化は保証されない。
-    /// 接続をtransaction外へ戻し、`CommitOutcome.CommittedUnsynced` として返す。
-    /// それ以外の失敗（WALのI/Oなど）ではtransactionを残す。
-    /// </remarks>
     member _.Commit(local: TxnState) = HostCommit.commit local runtime
 
     /// ROLLBACK。
     /// 接続のtransactionを捨てる。
-    /// <remarks>
-    /// transactionが無い場合は何もしない（成功）。
-    /// COMMITの競合で自動rollback済みでも、後始末のROLLBACKを失敗させない。
-    /// </remarks>
     member _.Rollback(local: TxnState) = HostCommit.rollback local runtime
 
     /// DB全体を閉じる
     /// （memtableをflushし、WALを削除し、プロセスロックを解放する）。
-    /// <remarks>
-    /// 他接続の読み取りが終わるまで待ってからストアを閉じる
-    /// （閉じたストアを読み続けると、走査中のSSTableが消え得る）。
-    /// 残っているtransactionはmanagerから外してから閉じる
-    /// （正常経路では `Session.Close` が先にrollbackしている）。
-    /// </remarks>
     member _.Close() = HostMaintenance.close runtime
 
 module internal DatabaseHost =
@@ -308,10 +245,12 @@ module internal DatabaseHost =
         }
 
     /// 与えたストアでDBを開く（既定の永続化設定）。
+    /// （テスト・ベンチ用）。
     let internal openWithStore (root: string) (store: RowStore) (commitDurability: CommitDurability option) =
         openWithStoreWith root store commitDurability DurabilityMode.Full 0 None
 
-    /// background compactionを無効にして、指定したエンジン設定で開く（同期flush）。
+    /// background compactionを無効にして、指定したエンジン設定で開く。
+    /// （テスト・ベンチ用）。
     let internal openWithOptions
         (root: string)
         (commitDurability: CommitDurability option)

@@ -12,14 +12,15 @@ module internal SessionExecRead =
     /// （間にcommit + flush + compactionが入ると、古いsnapshotに必要な版が消え得るため）。
     let private tryEnterRead (runtime: SessionRuntime) =
         lock runtime.StateGate (fun () ->
-            match runtime.Local with
-            | LocalSession.Closed -> SessionHelpers.closedError () |> err
-            | LocalSession.Open state when TxnState.inTransaction state -> ret None
-            | LocalSession.Open _ ->
-                runtime.Host.AcquireReadSnapshotWith()
-                >>= fun (readState, registration, lease) ->
+            result {
+                match runtime.Local with
+                | LocalSession.Closed -> return! SessionHelpers.closedError () |> err
+                | LocalSession.Open state when TxnState.inTransaction state -> return None
+                | LocalSession.Open _ ->
+                    let! readState, registration, lease = runtime.Host.AcquireReadSnapshotWith()
                     runtime.Readers <- runtime.Readers + 1
-                    ret (Some(readState, registration, lease)))
+                    return Some(readState, registration, lease)
+            })
 
     /// 読み取りの出口。
     /// leaseを返してreadersを減らす。
@@ -41,50 +42,58 @@ module internal SessionExecRead =
 
     /// 捕捉したスナップショットに対してSELECTを開き、RowReaderを作る。
     let private openReaderOnSnapshot (runtime: SessionRuntime) (limits: ResultLimits) (stmt: SelectStatement) =
-        tryEnterRead runtime
-        >>= function
+        result {
+            let! entered = tryEnterRead runtime
+
+            match entered with
             | Some(readState, registration, lease) ->
                 let opened =
-                    protect (fun () ->
-                        EngineSelect.openSelect
-                            limits.Budget
-                            limits.Cancel
-                            limits.Decorrelate
-                            stmt
-                            (Some registration)
-                            (ExecState.ofCommitted readState))
-                    >>= id
+                    result {
+                        let! opened =
+                            protect (fun () ->
+                                EngineSelect.openSelect
+                                    limits.Budget
+                                    limits.Cancel
+                                    limits.Decorrelate
+                                    stmt
+                                    (Some registration)
+                                    (ExecState.ofCommitted readState))
+
+                        return! opened
+                    }
 
                 match opened with
                 | Ok stream ->
-                    new RowReader(stream.Columns, stream.Op, fun () -> readerRelease runtime stream lease)
-                    |> Some
-                    |> ret
+                    return Some(new RowReader(stream.Columns, stream.Op, fun () -> readerRelease runtime stream lease))
                 | Error e ->
                     exitRead runtime lease
-                    err e
-            | None -> ret None
+                    return! err e
+            | None -> return None
+        }
 
     /// ゲート・解析・スナップショット取得をまとめる。
     let tryOpenReader (baseLimits: ResultLimits) (sql: string) (parameters: SqlValue array) (runtime: SessionRuntime) =
-        if SessionHelpers.isClosed runtime then
-            SessionHelpers.closedError () |> err
-        else
-            match runtime.Host.DurabilityFailure with
-            | Some e -> err e
-            | None ->
-                SessionHelpers.validateParameters parameters
-                >>= fun () ->
+        result {
+            if SessionHelpers.isClosed runtime then
+                return! SessionHelpers.closedError () |> err
+            else
+                match runtime.Host.DurabilityFailure with
+                | Some e -> return! err e
+                | None ->
+                    do! SessionHelpers.validateParameters parameters
+
                     let parameters =
                         if parameters.Length = 0 then
                             parameters
                         else
                             Row.copyRow parameters
 
-                    SessionHelpers.parseStatementsFor parameters sql runtime
-                    >>= function
-                        | [ Statement.Select stmt ] -> openReaderOnSnapshot runtime baseLimits stmt
-                        | _ -> ret None
+                    let! statements = SessionHelpers.parseStatementsFor parameters sql runtime
+
+                    match statements with
+                    | [ Statement.Select stmt ] -> return! openReaderOnSnapshot runtime baseLimits stmt
+                    | _ -> return None
+        }
 
     /// 名前付きパラメータ付きで単一SELECTを開く。
     let tryOpenReaderNamed
@@ -93,18 +102,20 @@ module internal SessionExecRead =
         (named: Map<string, SqlValue>)
         (runtime: SessionRuntime)
         =
-        if SessionHelpers.isClosed runtime then
-            SessionHelpers.closedError () |> err
-        else
-            match runtime.Host.DurabilityFailure with
-            | Some e -> err e
-            | None ->
-                SessionHelpers.prepareNamedParameters named
-                >>= fun named ->
-                    SessionHelpers.parseStatementsForNamed named sql runtime
-                    >>= function
-                        | [ Statement.Select stmt ] -> openReaderOnSnapshot runtime baseLimits stmt
-                        | _ -> ret None
+        result {
+            if SessionHelpers.isClosed runtime then
+                return! SessionHelpers.closedError () |> err
+            else
+                match runtime.Host.DurabilityFailure with
+                | Some e -> return! err e
+                | None ->
+                    let! named = SessionHelpers.prepareNamedParameters named
+                    let! statements = SessionHelpers.parseStatementsForNamed named sql runtime
+
+                    match statements with
+                    | [ Statement.Select stmt ] -> return! openReaderOnSnapshot runtime baseLimits stmt
+                    | _ -> return None
+        }
 
     /// 読み取り経路の文を順に実行する。
     /// バッチの登録を渡して、文ごとの登録を作らない。
@@ -147,13 +158,18 @@ module internal SessionExecRead =
                     tail
             | Error e -> err e
 
-    /// 読み取り経路。
-    /// SELECT / EXPLAINだけを、捕捉したスナップショットに対してロックなしで実行する。
-    let runRead (usePlanCache: bool) (baseLimits: ResultLimits) (statements: Statement list) (runtime: SessionRuntime) =
-        tryEnterRead runtime
-        >>= function
-            | Some(readState, registration, lease) ->
-                try
+    let private runOnSnapshot
+        (usePlanCache: bool)
+        (baseLimits: ResultLimits)
+        (statements: Statement list)
+        (runtime: SessionRuntime)
+        (readState: Committed)
+        (registration: ActiveRegistration)
+        (lease: System.IDisposable)
+        =
+        try
+            result {
+                let! results =
                     runReadLoop
                         runtime
                         baseLimits
@@ -163,7 +179,21 @@ module internal SessionExecRead =
                         runtime.InitialBudget
                         []
                         statements
-                    >>= fun results -> ret (SessionHelpers.summarize results, SessionTransactionChange.NoChange)
-                finally
-                    exitRead runtime lease
-            | None -> SessionExecExclusive.runExclusive usePlanCache baseLimits statements runtime
+
+                return SessionHelpers.summarize results, SessionTransactionChange.NoChange
+            }
+        finally
+            exitRead runtime lease
+
+    /// 読み取り経路。
+    /// SELECT / EXPLAINだけを、捕捉したスナップショットに対してロックなしで実行する。
+    let runRead (usePlanCache: bool) (baseLimits: ResultLimits) (statements: Statement list) (runtime: SessionRuntime) =
+        result {
+            let! entered = tryEnterRead runtime
+
+            return!
+                match entered with
+                | Some(readState, registration, lease) ->
+                    runOnSnapshot usePlanCache baseLimits statements runtime readState registration lease
+                | None -> SessionExecExclusive.runExclusive usePlanCache baseLimits statements runtime
+        }

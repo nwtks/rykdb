@@ -9,10 +9,6 @@ namespace RykDb.Core
 type internal ResultBudget = { RowsLeft: int64; BytesLeft: int64 }
 
 /// `Execute` の前後でtransactionの状態がどう変わったか。
-/// <remarks>
-/// `Execute` の内部でtransactionの遷移を判定するために使う
-/// （公開APIには出さない）。
-/// </remarks>
 [<RequireQualifiedAccess>]
 type internal SessionTransactionChange =
     /// transactionの状態は変わっていない。
@@ -23,11 +19,6 @@ type internal SessionTransactionChange =
     | Ended
 
 /// `Session` の接続ローカル状態。
-/// <remarks>
-/// `Closed` は終端で、以後の操作はすべてエラーになる。
-/// 「閉じたか」と `TxnState` を別々に持つと、閉じた後も `Local` を読めてしまう。
-/// 実行中の読み取り数（`Readers`）はカウンタなので `SessionRuntime` 側で別に持つ。
-/// </remarks>
 [<RequireQualifiedAccess>]
 type internal LocalSession =
     | Open of TxnState
@@ -72,11 +63,6 @@ type internal NamedParseKey(sql: string, parameters: Map<string, SqlValue>) =
         System.HashCode.Combine(sql.GetHashCode(), hash parameters)
 
 /// 接続が持つ可変状態・ゲート・キャッシュ・実行上限。
-/// <remarks>
-/// 接続ローカル（`Local` / `Readers`）の保護は `StateGate`、
-/// 書き込み・transaction操作・Closeの直列化は `WriteGate`。
-/// 実行中の読み取りは入口と出口でしか `StateGate` を取らないので、実行中の書き込みに待たされない。
-/// </remarks>
 type internal SessionRuntime =
     {
         /// 共有するホスト。

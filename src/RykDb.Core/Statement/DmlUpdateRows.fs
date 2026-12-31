@@ -108,13 +108,13 @@ module internal DmlUpdateRows =
 
     /// UPDATEの対象行を開いて収集する。
     let collectUpdates
+        (scan: Mask -> Result<Op, DbError>)
         (schema: TableSchema)
         (resolve: Prepared)
         (assignExprs: Expr list)
         (where: Expr option)
         (targets: int list)
         (ctx: ExecContext)
-        (scan: Mask -> Result<Op, DbError>)
         =
         result {
             let! scan = scan (Array.create schema.Columns.Length true)

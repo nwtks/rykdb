@@ -6,11 +6,6 @@
 namespace RykDb.Core
 
 /// 確定済み（commit済み）のDB状態。
-/// <remarks>
-/// 接続ローカルのtransactionを持たない。
-/// 「確定状態にtransactionが載っている」状態を型で作れないようにするため、
-/// transactionは `TxnState`、実行時の合成は `ExecState` に分ける。
-/// </remarks>
 type internal Committed =
     {
         Root: string
@@ -22,11 +17,6 @@ type internal Committed =
     }
 
 /// 接続ローカルのtransaction状態。
-/// <remarks>
-/// 確定状態（`Committed`）は `DatabaseHost` が共有し、ここには接続だけが持つ transactionを置く。
-///`Snapshot.SeqNo` はBEGIN時に固定されるので、実行のたびに最新のStoreへ載せ替えても
-/// 可視性（repeatable read）は変わらない。
-/// </remarks>
 type internal TxnState =
     {
         /// BEGIN時点のカタログ。transaction中はDDLが拒否されるので変化しない。

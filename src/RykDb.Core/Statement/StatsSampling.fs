@@ -57,22 +57,31 @@ module internal StatsSampling =
     /// 列ペアreservoirの初期状態。
     let InitialPairReservoirState = { Count = 0; Seen = 0L; Rng = 1L }
 
+    /// 文字列キーの出現数を1増やす（なければ1）。
+    let bumpCount (counts: System.Collections.Generic.Dictionary<string, int64>) (key: string) =
+        match counts.TryGetValue key with
+        | true, n -> counts.[key] <- n + 1L
+        | _ -> counts.[key] <- 1L
+
+    /// 索引1件の列位置とprefixキー集合を作る（列を解決できなければNone）。
+    let private indexAccumulatorOf (schemaColumns: ColumnDefinition array) (index: IndexDefinition) =
+        let positions =
+            index.Columns
+            |> List.map (fun name -> schemaColumns |> Array.tryFindIndex (fun col -> SqlName.equal col.Name name))
+
+        if positions |> List.exists Option.isNone then
+            None
+        else
+            Some(
+                index,
+                positions |> List.choose id |> Array.ofList,
+                Array.init index.Columns.Length (fun _ -> System.Collections.Generic.Dictionary<string, int64>())
+            )
+
     /// 索引ごとの列位置とprefixキー集合を作る（解決できない索引は除外）。
     let private indexAccumulatorsOf (schemaColumns: ColumnDefinition array) (schema: TableSchema) (state: ExecState) =
         Catalog.indexesOf schema.Name state.Catalog
-        |> List.choose (fun index ->
-            let positions =
-                index.Columns
-                |> List.map (fun name -> schemaColumns |> Array.tryFindIndex (fun col -> SqlName.equal col.Name name))
-
-            if positions |> List.exists Option.isNone then
-                None
-            else
-                Some(
-                    index,
-                    positions |> List.choose id |> Array.ofList,
-                    Array.init index.Columns.Length (fun _ -> System.Collections.Generic.Dictionary<string, int64>())
-                ))
+        |> List.choose (indexAccumulatorOf schemaColumns)
 
     /// 主キー列の位置とprefixキー集合を作る。
     let private primaryKeyAccumulatorOf (schemaColumns: ColumnDefinition array) (schema: TableSchema) =
@@ -120,18 +129,6 @@ module internal StatsSampling =
             PairSamples = Array.zeroCreate PairSampleRows
         }
 
-    /// 文字列キーの出現数を1増やす（なければ1）。
-    let bumpCount (counts: System.Collections.Generic.Dictionary<string, int64>) (key: string) =
-        match counts.TryGetValue key with
-        | true, n -> counts.[key] <- n + 1L
-        | _ -> counts.[key] <- 1L
-
-    /// 列位置ごとの件数を1増やす（なければ1）。
-    let private bumpPosition (counts: System.Collections.Generic.Dictionary<int, int64>) (position: int) =
-        match counts.TryGetValue position with
-        | true, n -> counts.[position] <- n + 1L
-        | _ -> counts.[position] <- 1L
-
     /// 数値列の最小・最大を更新する。
     let private updateMinMax
         (minMax: System.Collections.Generic.Dictionary<int, struct (float * float)>)
@@ -141,6 +138,12 @@ module internal StatsSampling =
         match minMax.TryGetValue position with
         | true, struct (lo, hi) -> minMax.[position] <- struct (min lo v, max hi v)
         | _ -> minMax.[position] <- struct (v, v)
+
+    /// 列位置ごとの件数を1増やす（なければ1）。
+    let private bumpPosition (counts: System.Collections.Generic.Dictionary<int, int64>) (position: int) =
+        match counts.TryGetValue position with
+        | true, n -> counts.[position] <- n + 1L
+        | _ -> counts.[position] <- 1L
 
     /// reservoirの乱数状態を取り出す（無ければ1）。
     let private sampleStateOf (rng: System.Collections.Generic.Dictionary<int, int64>) (position: int) =
@@ -195,29 +198,6 @@ module internal StatsSampling =
             addSample acc.NumericSamples acc.NumericRng histogramSamples position acc.NumericSeen.[position] v
         | None -> ()
 
-    /// 索引キーの1列分を集合へ加え、アキュムレータを進める。
-    let private addIndexKeyPart
-        (sets: System.Collections.Generic.Dictionary<string, int64> array)
-        (row: Row)
-        (key: string, k: int)
-        (pos: int)
-        =
-        if pos < row.Length then
-            let part = SqlLiteral.toSqlLiteral row.[pos]
-            let next = key + string part.Length + ":" + part
-            bumpCount sets.[k] next
-            next, k + 1
-        else
-            key, k + 1
-
-    /// 索引1本分のキー集合へ行の値を加える。
-    let private accumulateIndexKeys
-        (positions: int array)
-        (sets: System.Collections.Generic.Dictionary<string, int64> array)
-        (row: Row)
-        =
-        positions |> Array.fold (addIndexKeyPart sets row) ("", 0) |> ignore
-
     /// 行の各列を統計へ加算する。
     let private accumulateColumns (acc: StatsAccumulators) (histogramSamples: int) (row: Row) =
         row
@@ -248,6 +228,29 @@ module internal StatsSampling =
 
             { state with Seen = seen; Rng = rng }
 
+    /// 索引キーの1列分を集合へ加え、アキュムレータを進める。
+    let private addIndexKeyPart
+        (sets: System.Collections.Generic.Dictionary<string, int64> array)
+        (row: Row)
+        (key: string, k: int)
+        (pos: int)
+        =
+        if pos < row.Length then
+            let part = SqlLiteral.toSqlLiteral row.[pos]
+            let next = key + string part.Length + ":" + part
+            bumpCount sets.[k] next
+            next, k + 1
+        else
+            key, k + 1
+
+    /// 索引1本分のキー集合へ行の値を加える。
+    let private accumulateIndexKeys
+        (positions: int array)
+        (sets: System.Collections.Generic.Dictionary<string, int64> array)
+        (row: Row)
+        =
+        positions |> Array.fold (addIndexKeyPart sets row) ("", 0) |> ignore
+
     /// 1行を統計の辞書へ加算する（列ペアreservoirの状態を更新して返す）。
     let accumulateRow (acc: StatsAccumulators) (histogramSamples: int) (state: PairReservoirState) (row: Row) =
         accumulateColumns acc histogramSamples row
@@ -271,51 +274,39 @@ module internal StatsSampling =
         if count % ProgressIntervalRows = 0L then
             progress |> Option.iter (fun report -> report (tableName, count))
 
-    /// 走査を全件消費して統計を加算する（末尾再帰）。
-    /// reservoirの状態は引数と戻り値で引き回す（共有の可変状態を使わない）。
-    [<TailCall>]
-    let rec private consumeScan
-        (cancel: System.Threading.CancellationToken)
-        (progress: (string * int64 -> unit) option)
-        (tableName: string)
-        (accumulate: PairReservoirState -> Row -> PairReservoirState)
-        (totalBytes: float)
-        (count: int64)
-        (scan: SstScan)
-        (state: PairReservoirState)
-        =
-        if cancelledAt cancel count then
-            SstScan.dispose scan
-            DbError.cancelled "ANALYZEはキャンセルされました" |> err
-        else
-            reportProgress progress tableName count
+    /// 1エントリをreservoirへ取り込み、更新後の行数・標本数・乱数状態を返す。
+    let private sampleEntry (reservoir: Row array) (count: int64) (sampleCount: int) (rng: int64) (entry: SstEntry) =
+        match SstEntry.value entry with
+        | ValueSome row ->
+            let rng = StatsMath.nextRandom rng
+            let count = count + 1L
+            let capacity = reservoir.Length
 
-            match SstScan.nextStep scan with
-            | SstStepEntry(entry, rest) ->
-                let state, totalBytes =
-                    match SstEntry.value entry with
-                    | ValueSome row -> accumulate state row, totalBytes + float (ValueCodec.managedRowBytes row)
-                    | ValueNone -> state, totalBytes
+            if sampleCount < capacity then
+                reservoir.[sampleCount] <- row
+                count, sampleCount + 1, rng
+            else
+                let j = StatsMath.randomIndex rng count
 
-                consumeScan cancel progress tableName accumulate totalBytes (count + 1L) rest state
-            | SstStepDone -> ret (count, totalBytes, state)
-            | SstStepError e ->
-                SstScan.dispose scan
-                err e
+                if j < capacity then
+                    reservoir.[j] <- row
 
-    /// reservoir samplingで標本を集める（末尾再帰）。
+                count, sampleCount, rng
+        | ValueNone -> count, sampleCount, rng
+
+    /// reservoir samplingで標本を集める。
     /// 標本は固定長配列に保持し、置換は O(1) で行う
     /// （リストの作り直しは標本数に比例するため、大きな `SAMPLE n` で O(N×n) になる）。
     [<TailCall>]
     let rec private sampleScan
+        (tableName: string)
         (cancel: System.Threading.CancellationToken)
         (progress: (string * int64 -> unit) option)
-        (tableName: string)
         (reservoir: Row array)
+        (scan: SstScan)
         (count: int64)
         (sampleCount: int)
         (rng: int64)
-        (scan: SstScan)
         =
         if cancelledAt cancel count then
             SstScan.dispose scan
@@ -325,68 +316,102 @@ module internal StatsSampling =
 
             match SstScan.nextStep scan with
             | SstStepEntry(entry, rest) ->
-                match SstEntry.value entry with
-                | ValueSome row ->
-                    let rng = StatsMath.nextRandom rng
-                    let count = count + 1L
-                    let capacity = reservoir.Length
-
-                    if sampleCount < capacity then
-                        reservoir.[sampleCount] <- row
-                        sampleScan cancel progress tableName reservoir count (sampleCount + 1) rng rest
-                    else
-                        let j = StatsMath.randomIndex rng count
-
-                        if j < capacity then
-                            reservoir.[j] <- row
-
-                        sampleScan cancel progress tableName reservoir count sampleCount rng rest
-                | ValueNone -> sampleScan cancel progress tableName reservoir count sampleCount rng rest
+                let count, sampleCount, rng = sampleEntry reservoir count sampleCount rng entry
+                sampleScan tableName cancel progress reservoir rest count sampleCount rng
             | SstStepDone -> ret (count, sampleCount)
             | SstStepError e ->
                 SstScan.dispose scan
                 err e
 
+    /// reservoirの標本から行バイト合計と集計状態を求める。
+    let private reservoirSummary
+        (accumulate: PairReservoirState -> Row -> PairReservoirState)
+        (initialState: PairReservoirState)
+        (reservoir: Row array)
+        (sampleCount: int)
+        =
+        let state =
+            Seq.init sampleCount (fun i -> reservoir.[i])
+            |> Seq.fold accumulate initialState
+
+        let bytes =
+            Seq.init sampleCount (fun i -> reservoir.[i])
+            |> Seq.sumBy (fun row -> float (ValueCodec.managedRowBytes row))
+
+        bytes, state
+
     /// 標本走査から (全体行数, 標本数, 行バイト合計, reservoir状態) を求める。
     let private sampledTotalsOf
+        (accumulate: PairReservoirState -> Row -> PairReservoirState)
+        (scan: SstScan)
         (tableName: string)
         (cancel: System.Threading.CancellationToken)
         (progress: (string * int64 -> unit) option)
-        (n: int)
-        (accumulate: PairReservoirState -> Row -> PairReservoirState)
-        (scan: SstScan)
         (initialState: PairReservoirState)
+        (n: int)
         =
-        let reservoir: Row array = Array.zeroCreate n
+        result {
+            let reservoir: Row array = Array.zeroCreate n
+            let! count, sampleCount = sampleScan tableName cancel progress reservoir scan 0L 0 1L
+            let bytes, state = reservoirSummary accumulate initialState reservoir sampleCount
+            return count, int64 sampleCount, bytes, state
+        }
 
-        sampleScan cancel progress tableName reservoir 0L 0 1L scan
-        |> Result.map (fun (count, sampleCount) ->
-            let state =
-                Seq.init sampleCount (fun i -> reservoir.[i])
-                |> Seq.fold accumulate initialState
+    /// 1エントリの行をアキュムレータへ加算し、消費バイトを更新する。
+    let private consumeEntry
+        (accumulate: PairReservoirState -> Row -> PairReservoirState)
+        (totalBytes: float)
+        (state: PairReservoirState)
+        (entry: SstEntry)
+        =
+        match SstEntry.value entry with
+        | ValueSome row -> accumulate state row, totalBytes + float (ValueCodec.managedRowBytes row)
+        | ValueNone -> state, totalBytes
 
-            let bytes =
-                Seq.init sampleCount (fun i -> reservoir.[i])
-                |> Seq.sumBy (fun row -> float (ValueCodec.managedRowBytes row))
+    /// 走査を全件消費して統計を加算する。
+    /// reservoirの状態は引数と戻り値で引き回す（共有の可変状態を使わない）。
+    [<TailCall>]
+    let rec private consumeScan
+        (accumulate: PairReservoirState -> Row -> PairReservoirState)
+        (tableName: string)
+        (cancel: System.Threading.CancellationToken)
+        (progress: (string * int64 -> unit) option)
+        (scan: SstScan)
+        (state: PairReservoirState)
+        (totalBytes: float)
+        (count: int64)
+        =
+        if cancelledAt cancel count then
+            SstScan.dispose scan
+            DbError.cancelled "ANALYZEはキャンセルされました" |> err
+        else
+            reportProgress progress tableName count
 
-            count, int64 sampleCount, bytes, state)
+            match SstScan.nextStep scan with
+            | SstStepEntry(entry, rest) ->
+                let state, totalBytes = consumeEntry accumulate totalBytes state entry
+                consumeScan accumulate tableName cancel progress rest state totalBytes (count + 1L)
+            | SstStepDone -> ret (count, totalBytes, state)
+            | SstStepError e ->
+                SstScan.dispose scan
+                err e
 
     /// サンプルの有無に応じて走査を回し、(全体行数, 標本数, 行バイト合計, reservoir状態) を返す。
     let collectScanTotals
+        (accumulate: PairReservoirState -> Row -> PairReservoirState)
+        (scan: SstScan)
         (tableName: string)
         (cancel: System.Threading.CancellationToken)
         (progress: (string * int64 -> unit) option)
         (sample: int option)
-        (accumulate: PairReservoirState -> Row -> PairReservoirState)
-        (scan: SstScan)
         (initialState: PairReservoirState)
         =
-        match sample |> Option.map (min MaxSampleRows) with
-        | Some n -> sampledTotalsOf tableName cancel progress n accumulate scan initialState
-        | None ->
-            result {
+        result {
+            match sample |> Option.map (min MaxSampleRows) with
+            | Some n -> return! sampledTotalsOf accumulate scan tableName cancel progress initialState n
+            | None ->
                 let! count, bytes, state =
-                    consumeScan cancel progress tableName accumulate 0.0 0L scan initialState
+                    consumeScan accumulate tableName cancel progress scan initialState 0.0 0L
 
                 return count, count, bytes, state
-            }
+        }

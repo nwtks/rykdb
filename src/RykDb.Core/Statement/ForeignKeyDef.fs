@@ -21,8 +21,10 @@ module internal ForeignKeyDef =
 
     /// 子の外部キー列の指定（空・重複）を検証する。
     let private checkForeignKeyColumns (columns: string list) =
-        checkForeignKeyColumnsNotEmpty columns
-        >>= fun () -> checkForeignKeyColumnsUnique columns
+        result {
+            do! checkForeignKeyColumnsNotEmpty columns
+            return! checkForeignKeyColumnsUnique columns
+        }
 
     /// 列名1つを列定義へ解決する。
     let private columnOf (columns: ColumnDefinition list) (name: string) =
@@ -34,7 +36,8 @@ module internal ForeignKeyDef =
     let private columnsOf (columns: ColumnDefinition list) (names: string list) =
         names |> List.map (columnOf columns) |> all
 
-    /// 参照先テーブルのスキーマを解決する（自テーブルならそのまま）。
+    /// 参照先テーブルのスキーマを解決する。
+    /// 自テーブルならそのまま。
     let private resolveParentSchema (catalog: Catalog) (schema: TableSchema) (r: ForeignKeyRef) =
         if SqlName.equal r.ParentTable schema.Name then
             ret schema
@@ -52,7 +55,8 @@ module internal ForeignKeyDef =
             (System.String.Join(", ", parentKey))
         |> DbError.constraintViolation
 
-    /// 参照先の列名を解決する（省略時は親の主キー。指定時も主キーと同順を要求）。
+    /// 参照先の列名を解決する。
+    /// 省略時は親の主キー。指定時も主キーと同順を要求。
     let private resolveParentKey (parent: TableSchema) (r: ForeignKeyRef) =
         let parentKey = ForeignKeyShared.primaryKeyNames parent
 
@@ -91,10 +95,14 @@ module internal ForeignKeyDef =
         (childColumns: ColumnDefinition list)
         (parentColumns: ColumnDefinition list)
         =
-        List.zip childColumns parentColumns
-        |> List.map (fun (childCol, parentCol) -> checkForeignKeyTypeOne parentName childCol parentCol)
-        |> all
-        |> Result.map ignore
+        result {
+            let! _ =
+                List.zip childColumns parentColumns
+                |> List.map (fun (childCol, parentCol) -> checkForeignKeyTypeOne parentName childCol parentCol)
+                |> all
+
+            return ()
+        }
 
     /// 検証済みの値から保存形の外部キー定義を作る。
     let private foreignKeyDefinitionOf (columns: string list) (r: ForeignKeyRef) (resolvedKey: string list) =

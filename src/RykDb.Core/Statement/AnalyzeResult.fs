@@ -7,7 +7,7 @@ namespace RykDb.Core
 
 module internal AnalyzeResult =
     /// ANALYZEの結果の見出し。
-    let private columns =
+    let private Columns =
         [|
             "table"
             "rows"
@@ -98,4 +98,4 @@ module internal AnalyzeResult =
         |]
 
     /// ANALYZEの結果（見出しと1テーブル1行）を作る。
-    let rows = List.map row >> Array.ofList >> StatementResult.ofRows 0 columns
+    let rows = List.map row >> Array.ofList >> StatementResult.ofRows 0 Columns

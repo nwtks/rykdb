@@ -98,7 +98,7 @@ let private updateRow (store: RowStore) (schema: TableSchema) (txn: Transaction)
     let where = Some(pkWhere schema oldRow)
     let ctx = ctxOf store txn
 
-    DmlUpdate.updateWith schema assignments where where None (scanPrimary ctx schema) ctx
+    DmlUpdate.updateWith (scanPrimary ctx schema) schema assignments where where None ctx
     |> Result.map fst
 
 /// 旧行の主キーをWHEREにして削除する。
@@ -106,7 +106,7 @@ let private deleteRow (store: RowStore) (schema: TableSchema) (txn: Transaction)
     let where = Some(pkWhere schema oldRow)
     let ctx = ctxOf store txn
 
-    DmlDelete.deleteWith schema where where None (scanPrimary ctx schema) ctx
+    DmlDelete.deleteWith (scanPrimary ctx schema) schema where where None ctx
     |> Result.map fst
 
 /// transactionのバッファをDBに流し込む。

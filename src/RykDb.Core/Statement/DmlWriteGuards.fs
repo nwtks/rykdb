@@ -54,13 +54,15 @@ module internal DmlWriteGuards =
         checks
         |> foldOk
             (fun () (name, expr) ->
-                Eval.eval schema row expr
-                >>= fun value ->
+                result {
+                    let! value = Eval.eval schema row expr
+
                     if EvalValue.truthOfValue value = TruthValue.False then
                         let label = name |> Option.defaultWith (fun () -> Expr.toDisplayString expr)
-                        sprintf "CHECK制約に違反: %s" label |> DbError.constraintViolation |> err
+                        return! sprintf "CHECK制約に違反: %s" label |> DbError.constraintViolation |> err
                     else
-                        OkUnit)
+                        return ()
+                })
             ()
 
     /// 行のバイト数を見積もる。
@@ -109,14 +111,18 @@ module internal DmlWriteGuards =
         (change: string -> byte array -> Transaction -> Transaction)
         (txn: Transaction)
         (access: IndexAccess)
+        (value: Row option)
         =
-        function
-        | Some(values: Row) ->
-            reservationKeyOf access values
-            >>= function
-                | Some key -> ret (change access.Index.Name key txn)
-                | None -> ret txn
-        | None -> ret txn
+        result {
+            match value with
+            | Some(values: Row) ->
+                let! key = reservationKeyOf access values
+
+                match key with
+                | Some key -> return change access.Index.Name key txn
+                | None -> return txn
+            | None -> return txn
+        }
 
     /// txn内で消えたUNIQUE値の予約を解放する（最終状態に残らない値は競合しない）。
     let private releaseUniqueValuesAt =
@@ -128,11 +134,13 @@ module internal DmlWriteGuards =
 
     /// UNIQUE値の予約を入れ替える。
     let private reserveUniqueOf (txn: Transaction) (access: IndexAccess) (oldRow: Row option) (newRow: Row option) =
-        if access.Index.Unique then
-            releaseUniqueValuesAt txn access oldRow
-            >>= fun afterOld -> reserveUniqueValuesAt afterOld access newRow
-        else
-            ret txn
+        result {
+            if access.Index.Unique then
+                let! afterOld = releaseUniqueValuesAt txn access oldRow
+                return! reserveUniqueValuesAt afterOld access newRow
+            else
+                return txn
+        }
 
     /// 索引列の値を取り出す。
     let private indexValuesOf (access: IndexAccess) (row: Row) =
@@ -146,16 +154,6 @@ module internal DmlWriteGuards =
     let private indexKeyAt (access: IndexAccess) (row: Row) =
         KeyBuilder.ofIndexAndPrimary (indexValuesOf access row) (primaryValuesOf access row)
 
-    /// 索引キーを追加する。
-    let private putIndexKeyOf (txn: Transaction) (access: IndexAccess) (row: Row) =
-        indexKeyAt access row
-        |> Result.map (fun key -> Transaction.put (RowAccess.indexSpace access.Index) key EmptyIndexValue txn)
-
-    /// 索引キーを削除する。
-    let private removeIndexKeyOf (txn: Transaction) (access: IndexAccess) (row: Row) =
-        indexKeyAt access row
-        |> Result.map (fun key -> Transaction.remove (RowAccess.indexSpace access.Index) key txn)
-
     /// キーが同じならtxnをそのまま返す。
     let private txnIfSameKeyOf (txn: Transaction) (space: string) (oldKey: byte array) (newKey: byte array) =
         if Bytes.compare oldKey newKey = 0 then
@@ -166,10 +164,21 @@ module internal DmlWriteGuards =
 
     /// 索引キーが変わったときだけ削除して追加する。
     let private replaceIndexKeyOf (txn: Transaction) (access: IndexAccess) (oldRow: Row) (newRow: Row) =
-        indexKeyAt access oldRow
-        >>= fun oldKey ->
-            indexKeyAt access newRow
-            |> Result.map (fun newKey -> txnIfSameKeyOf txn (RowAccess.indexSpace access.Index) oldKey newKey)
+        result {
+            let! oldKey = indexKeyAt access oldRow
+            let! newKey = indexKeyAt access newRow
+            return txnIfSameKeyOf txn (RowAccess.indexSpace access.Index) oldKey newKey
+        }
+
+    /// 索引キーを削除する。
+    let private removeIndexKeyOf (txn: Transaction) (access: IndexAccess) (row: Row) =
+        indexKeyAt access row
+        |> Result.map (fun key -> Transaction.remove (RowAccess.indexSpace access.Index) key txn)
+
+    /// 索引キーを追加する。
+    let private putIndexKeyOf (txn: Transaction) (access: IndexAccess) (row: Row) =
+        indexKeyAt access row
+        |> Result.map (fun key -> Transaction.put (RowAccess.indexSpace access.Index) key EmptyIndexValue txn)
 
     /// キー変更の4パターンを反映する。
     let private applyKeyChangeOf (txn: Transaction) (access: IndexAccess) (oldRow: Row option) (newRow: Row option) =
@@ -181,8 +190,10 @@ module internal DmlWriteGuards =
 
     /// 1つの索引について旧行→新行の差分を反映する。
     let private applyOneIndexChange (txn: Transaction) (access: IndexAccess) (oldRow: Row option) (newRow: Row option) =
-        reserveUniqueOf txn access oldRow newRow
-        >>= fun reserved -> applyKeyChangeOf reserved access oldRow newRow
+        result {
+            let! reserved = reserveUniqueOf txn access oldRow newRow
+            return! applyKeyChangeOf reserved access oldRow newRow
+        }
 
     /// 旧行と新行の差分を索引へ反映する。
     /// 同じ索引キーなら上書きだけ行い、キーが変わった場合だけ旧キーを削除する。
@@ -197,4 +208,7 @@ module internal DmlWriteGuards =
 
     /// 索引差分を反映して上限を検査する。
     let applyAndCheckOf (txn: Transaction) (accesses: IndexAccess list) (oldRow: Row option) (newRow: Row option) =
-        applyIndexChange txn accesses oldRow newRow >>= Transaction.checkLimit
+        result {
+            let! changed = applyIndexChange txn accesses oldRow newRow
+            return! Transaction.checkLimit changed
+        }

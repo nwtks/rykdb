@@ -23,17 +23,6 @@ module internal EngineSelect =
     let private budgetContextOf (budget: MemoryBudget) (ctx: ExecContext) =
         ExecContext.withBudget { budget with Scope = Some ctx.Scope } ctx
 
-    /// テーブルのschemaを実行文脈へ登録する。
-    let private addTable (state: ExecState) (ctx: ExecContext) (t: TableDefinition) =
-        Catalog.toTableSchema t
-        >>= fun schema ->
-            let withIndexes =
-                { schema with
-                    Indexes = Catalog.indexSchemasOf t.Name state.Catalog
-                }
-
-            ret (ExecContext.withSchema t.Name withIndexes ctx)
-
     /// カタログ・transaction・予算を反映した基本文脈を作る（テーブルスキーマはまだ登録しない）。
     /// 計画キャッシュが命中したときはスキーマ再構築を省き、キャッシュ済みの文脈を使える。
     let contextBaseOf
@@ -44,6 +33,19 @@ module internal EngineSelect =
         (state: ExecState)
         =
         baseContextOf cancel decorrelate txn state |> budgetContextOf budget
+
+    /// テーブルのschemaを実行文脈へ登録する。
+    let private addTable (state: ExecState) (ctx: ExecContext) (t: TableDefinition) =
+        result {
+            let! schema = Catalog.toTableSchema t
+
+            let withIndexes =
+                { schema with
+                    Indexes = Catalog.indexSchemasOf t.Name state.Catalog
+                }
+
+            return ExecContext.withSchema t.Name withIndexes ctx
+        }
 
     /// 確定カタログの全テーブルを実行文脈へ登録する。
     let withTableSchemas (ctx: ExecContext) (state: ExecState) =
@@ -64,6 +66,19 @@ module internal EngineSelect =
     let unregisterIfOwned (registration: ActiveRegistration) (owns: bool) (state: ExecState) =
         if owns then
             state.Store.Runtime.Unregister registration
+
+    /// バッチ登録を再利用するか、文専用の登録を作る。
+    let selectRegistration (txn: Transaction) (state: ExecState) =
+        function
+        | Some r -> r, false
+        | None -> state.Store.Runtime.Register(state.Root, txn.Snapshot.SeqNo, ActiveRegistrationKind.Statement), true
+
+    /// 開始transactionと登録を反映した実行状態を作る。
+    let selectStartState (mgr: TransactionManager) (registration: ActiveRegistration) (state: ExecState) =
+        { state with
+            Committed = { state.Committed with Manager = mgr }
+            Registration = Some registration
+        }
 
     /// 走査のScopeと自前登録を解放する。
     let private cleanupSelectRun (registration: ActiveRegistration) (owns: bool) (ctx: ExecContext) (state: ExecState) =
@@ -111,18 +126,25 @@ module internal EngineSelect =
             unregisterIfOwned registration ownsRegistration state
             err e
 
-    /// バッチ登録を再利用するか、文専用の登録を作る。
-    let selectRegistration (txn: Transaction) (state: ExecState) =
-        function
-        | Some r -> r, false
-        | None -> state.Store.Runtime.Register(state.Root, txn.Snapshot.SeqNo, ActiveRegistrationKind.Statement), true
+    /// 登録と開始状態を用意してSELECTを開き、失敗時は登録を解放する。
+    let private openSelectAfterBegin
+        (budget: MemoryBudget)
+        (cancel: System.Threading.CancellationToken)
+        (decorrelate: bool)
+        (stmt: SelectStatement)
+        (existing: ActiveRegistration option)
+        (state: ExecState)
+        (mgr: TransactionManager)
+        (txn: Transaction)
+        =
+        let registration, owns = selectRegistration txn state existing
+        let startState = selectStartState mgr registration state
 
-    /// 開始transactionと登録を反映した実行状態を作る。
-    let selectStartState (mgr: TransactionManager) (registration: ActiveRegistration) (state: ExecState) =
-        { state with
-            Committed = { state.Committed with Manager = mgr }
-            Registration = Some registration
-        }
+        try
+            openSelectRun budget cancel decorrelate startState txn registration owns stmt state
+        with _ ->
+            unregisterIfOwned registration owns state
+            reraise ()
 
     /// SELECTをmaterializeせずにストリーミング用のOpとして開く。
     /// 呼び出し側は返された `Cleanup` を必ず呼び、snapshot登録と走査を解放する。
@@ -135,19 +157,13 @@ module internal EngineSelect =
         (existing: ActiveRegistration option)
         (state: ExecState)
         =
-        if state.Active.IsSome then
-            DbError.internalError "transaction中のSELECTはRowReaderで開けません" |> err
-        else
-            TransactionManager.beginTxnChecked state.Manager
-            >>= fun (mgr, txn) ->
-                let registration, owns = selectRegistration txn state existing
-                let startState = selectStartState mgr registration state
-
-                try
-                    openSelectRun budget cancel decorrelate startState txn registration owns stmt state
-                with _ ->
-                    unregisterIfOwned registration owns state
-                    reraise ()
+        result {
+            if state.Active.IsSome then
+                return! DbError.internalError "transaction中のSELECTはRowReaderで開けません" |> err
+            else
+                let! mgr, txn = TransactionManager.beginTxnChecked state.Manager
+                return! openSelectAfterBegin budget cancel decorrelate stmt existing state mgr txn
+        }
 
     /// 結果行を境界用にコピーし、復号済みであることを検査して配列へ入れる。
     [<TailCall>]
@@ -170,17 +186,27 @@ module internal EngineSelect =
 
     /// Opの結果を上限付きで材料化し、出力境界の行を作る。
     let materializeSelect (limits: ResultLimits) (columns: string array) (op: Op) (state: ExecState) =
-        Op.toArrayLimited limits.MaxRows limits.MaxBytes op
-        >>= fun rows ->
-            copyCheckedRowsInto rows (Array.zeroCreate<LoadedRow> rows.Length) 0
-            |> Result.map (fun checkedRows -> state, StatementResult.create rows.Length columns checkedRows)
+        result {
+            let! rows = Op.toArrayLimited limits.MaxRows limits.MaxBytes op
+
+            let! checkedRows =
+                copyCheckedRowsInto rows (Array.zeroCreate<LoadedRow> rows.Length) 0
+
+            return state, StatementResult.create rows.Length columns checkedRows
+        }
+
+    let private runWithContext (limits: ResultLimits) (stmt: SelectStatement) (state: ExecState) (ctx: ExecContext) =
+        try
+            result {
+                let! columns, op = Plan.runSelect stmt ctx
+                return! materializeSelect limits columns op state
+            }
+        finally
+            ctx.Scope.DisposeAll()
 
     /// SELECTを実行して結果をmaterializeする。
     let runSelect (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
-        >>= fun ctx ->
-            try
-                Plan.runSelect stmt ctx
-                >>= fun (columns, op) -> materializeSelect limits columns op state
-            finally
-                ctx.Scope.DisposeAll()
+        result {
+            let! ctx = contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
+            return! runWithContext limits stmt state ctx
+        }

@@ -86,5 +86,9 @@ module internal ForeignKeyCheckChild =
         =
         checks
         |> List.fold
-            (fun acc check -> acc >>= fun current -> checkChildOne store visible current schema check row)
+            (fun acc check ->
+                result {
+                    let! current = acc
+                    return! checkChildOne store visible current schema check row
+                })
             (ret txn)

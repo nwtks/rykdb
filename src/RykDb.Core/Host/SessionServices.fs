@@ -15,7 +15,8 @@ module internal SessionServices =
     let lastCompactionError (runtime: SessionRuntime) =
         runtime.Host.Committed.Store.Host |> Option.bind _.LastCompactionError
 
-    /// DBディレクトリの合計バイト数（best effort。読めないファイルは0として数える）。
+    /// DBディレクトリの合計バイト数（best effort）。
+    /// 読めないファイルは0として数える。
     let private diskBytesOf (root: string) =
         match protect (fun () -> System.IO.Directory.Exists root) with
         | Ok true ->
@@ -115,7 +116,8 @@ module internal SessionServices =
     let storageDiagnostics (runtime: SessionRuntime) =
         storageDiagnosticsOf runtime.Host.Committed
 
-    /// 直近のcompaction成功時刻を求める（coordinatorの記録が無ければホスト側の記録を使う）。
+    /// 直近のcompaction成功時刻を求める。
+    /// coordinatorの記録が無ければホスト側の記録を使う。
     let private lastCompactionSucceededOf (state: Committed) (host: DatabaseHost) =
         match state.Store.Host with
         | Some coordinator ->
@@ -127,11 +129,8 @@ module internal SessionServices =
                 Some(System.DateTimeOffset(ticks, System.TimeSpan.Zero))
         | None -> host.LastCompactionSucceededAtUtc
 
-    /// 診断スナップショット（トランザクション診断とストレージ診断を1つの取得時刻でまとめる）。
-    /// <remarks>
-    /// `Committed` を1回だけ捕捉して両診断を作るため、取得中にcommitが入っても
-    /// 世代は混ざらない。カウンタとディスク使用量は取得順のbest effort。
-    /// </remarks>
+    /// 診断スナップショット。
+    /// トランザクション診断とストレージ診断を1つの取得時刻でまとめる。
     let diagnosticsSnapshot (runtime: SessionRuntime) =
         let capturedAt = System.DateTimeOffset.UtcNow
         let state = runtime.Host.Committed
@@ -151,52 +150,65 @@ module internal SessionServices =
     /// 失敗時は直近の失敗を `LastFlushError` に残してエラーを返す。
     let flush (runtime: SessionRuntime) =
         lock runtime.WriteGate (fun () ->
-            SessionHelpers.currentLocal runtime
-            >>= fun _ ->
-                match runtime.Host.DurabilityFailure with
-                | Some e -> err e
-                | None -> runtime.Host.Flush())
+            result {
+                let! _ = SessionHelpers.currentLocal runtime
+
+                return!
+                    match runtime.Host.DurabilityFailure with
+                    | Some e -> err e
+                    | None -> runtime.Host.Flush()
+            })
 
     /// 確定済み内容を新しいディレクトリへオンラインバックアップする。
     /// 接続の未commit transactionは含めない。
     let backupTo (targetDir: string) (runtime: SessionRuntime) =
         lock runtime.WriteGate (fun () ->
-            SessionHelpers.currentLocal runtime
-            >>= fun _ ->
-                match runtime.Host.DurabilityFailure with
-                | Some e -> err e
-                | None -> runtime.Host.BackupTo targetDir)
+            result {
+                let! _ = SessionHelpers.currentLocal runtime
+
+                return!
+                    match runtime.Host.DurabilityFailure with
+                    | Some e -> err e
+                    | None -> runtime.Host.BackupTo targetDir
+            })
 
     /// 取得したread snapshotのVersionをpinしたままSSTableを検証する。
     let private verifyWithLease (readState: Committed) (lease: System.IDisposable) =
         try
-            readState.Store.Engine.Verify()
-            |> Result.map (fun stats ->
-                {
-                    FilesChecked = stats.FilesChecked
-                    BlocksChecked = stats.BlocksChecked
-                    EntriesChecked = stats.EntriesChecked
-                    OrphanFileCount = readState.Store.Engine.Diagnostics.OrphanFileCount
-                })
+            result {
+                let! stats = readState.Store.Engine.Verify()
+
+                return
+                    {
+                        FilesChecked = stats.FilesChecked
+                        BlocksChecked = stats.BlocksChecked
+                        EntriesChecked = stats.EntriesChecked
+                        OrphanFileCount = readState.Store.Engine.Diagnostics.OrphanFileCount
+                    }
+            }
         finally
             lease.Dispose()
 
-    /// 現在のVersionが参照するすべてのSSTableの全データブロックを検証する。
-    /// 読み取り専用で、破損を検出しても修復はしない。
-    /// 実行中はsnapshotのVersionをpinし、検証中にcompactionがファイルを削除しないようにする。
-    let verify (runtime: SessionRuntime) =
-        let started = System.Diagnostics.Stopwatch.StartNew()
-
-        let result =
+    /// 現在のsnapshot上でSSTableを検証する。
+    /// Close後はエラー。
+    let private verifySnapshot (runtime: SessionRuntime) =
+        result {
             if SessionHelpers.isClosed runtime then
-                SessionHelpers.closedError () |> err
+                return! SessionHelpers.closedError () |> err
             else
-                runtime.Host.AcquireReadSnapshotWith()
-                >>= fun (readState, _, lease) -> verifyWithLease readState lease
+                let! readState, _, lease = runtime.Host.AcquireReadSnapshotWith()
+                return! verifyWithLease readState lease
+        }
 
+    /// 検証結果を観測へ記録する。
+    let private observeVerify
+        (runtime: SessionRuntime)
+        (elapsedMs: float)
+        (result: Result<StorageVerifyReport, DbError>)
+        =
         match result with
         | Ok report ->
-            Observability.recordDuration OperationKind.Verify started.Elapsed.TotalMilliseconds
+            Observability.recordDuration OperationKind.Verify elapsedMs
 
             Observability.info
                 OperationKind.Verify
@@ -205,11 +217,10 @@ module internal SessionServices =
                     "files", box report.FilesChecked
                     "blocks", box report.BlocksChecked
                     "entries", box report.EntriesChecked
-                    "elapsedMs", box started.Elapsed.TotalMilliseconds
+                    "elapsedMs", box elapsedMs
                 ]
                 runtime.Options.Observability
 
-            result
         | Error e ->
             Observability.error
                 OperationKind.Verify
@@ -217,14 +228,16 @@ module internal SessionServices =
                 [ "code", box e.Code; "message", box e.Message ]
                 runtime.Options.Observability
 
-            result
+    /// 現在のVersionが参照するすべてのSSTableの全データブロックを検証する。
+    /// 読み取り専用で、破損を検出しても修復はしない。
+    /// 実行中はsnapshotのVersionをpinし、検証中にcompactionがファイルを削除しないようにする。
+    let verify (runtime: SessionRuntime) =
+        let started = System.Diagnostics.Stopwatch.StartNew()
+        let result = verifySnapshot runtime
+        observeVerify runtime started.Elapsed.TotalMilliseconds result
+        result
 
     /// fsync失敗からの回復を試みる。
-    /// <remarks>
-    /// fsync失敗後は `Execute` / `TryOpenReader` が同じエラーで拒否される。
-    /// この呼び出しが成功すると、失敗時点のWAL位置を同期し直して通常の書き込みへ戻る。
-    /// 失敗位置が不明な場合とClose後はエラーを返す。
-    /// </remarks>
     let recoverDurability (runtime: SessionRuntime) =
         if SessionHelpers.isClosed runtime then
             SessionHelpers.closedError () |> err
@@ -238,12 +251,11 @@ module internal SessionServices =
             | LocalSession.Open _ -> runtime.Host.Committed.Catalog.Tables |> List.map _.Name |> ret
             | LocalSession.Closed -> SessionHelpers.closedError () |> err)
 
-    /// 結合順の戦略を指定して SELECTの計画だけを組み立てる（テスト・ベンチ用）。
+    /// 結合順の戦略を指定して SELECTの計画だけを組み立てる
+    /// （テスト・ベンチ用）。
     let internal prepareSelectWith (strategy: JoinOrderStrategy) (stmt: SelectStatement) (runtime: SessionRuntime) =
         EnginePlanCache.prepareSelectWith strategy stmt (ExecState.ofCommitted runtime.Host.Committed)
 
-    /// SELECTの計画だけを組み立てる（テスト・ベンチ用）。
-    /// <remarks>
-    /// 書き込みを挟まない用途に限る（固定snapshotをActiveSnapshotに登録しない）。
-    /// </remarks>
+    /// SELECTの計画だけを組み立てる
+    /// （テスト・ベンチ用）。
     let internal prepareSelect = prepareSelectWith JoinOrderStrategy.Dp

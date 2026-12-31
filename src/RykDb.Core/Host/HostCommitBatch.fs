@@ -14,32 +14,36 @@ module internal HostCommitBatch =
         }
 
     /// 観測イベントが無いときの値。
-    let private noObservations = { Committed = 0L; Conflicts = [] }
-
-    /// commitバッチの観測を記録する（CommitGate / ManagerGate の外で呼ぶ）。
-    let private emitCommitObservations (runtime: HostRuntime) (observations: CommitObservations) =
-        if observations.Committed > 0L then
-            Observability.recordCount OperationKind.Commit observations.Committed
-
-            Observability.info
-                OperationKind.Commit
-                "commitを適用しました"
-                [ ("count", box observations.Committed) ]
-                runtime.Observability
-
-        if not (List.isEmpty observations.Conflicts) then
-            Observability.recordCount OperationKind.CommitConflict (int64 observations.Conflicts.Length)
-
-            for e in observations.Conflicts do
-                Observability.warn
-                    OperationKind.CommitConflict
-                    "commitが競合でrollbackされました"
-                    [ "code", box e.Code; "message", box e.Message ]
-                    runtime.Observability
+    let private NoObservations = { Committed = 0L; Conflicts = [] }
 
     /// commit要求へ結果を返す。
     let private completeCommitRequest (request: CommitRequest) (result: Result<CommitReply, DbError>) =
         request.Completion.TrySetResult result |> ignore
+
+    /// commit成功結果を要求へ返す。
+    let private completeCommittedRequest (request: CommitRequest) (position: WalState option) =
+        completeCommitRequest
+            request
+            (ret
+                {
+                    Outcome = CommitOutcome.Committed TxnState.None
+                    Result = StatementResult.Empty
+                    Position = position
+                })
+
+    /// rollback結果を要求へ返す。
+    let private completeRolledBackRequest (request: CommitRequest) (e: DbError) =
+        completeCommitRequest
+            request
+            (ret
+                {
+                    Outcome = CommitOutcome.RolledBack(TxnState.None, e)
+                    Result = StatementResult.Empty
+                    Position = None
+                })
+
+    /// 失敗結果を要求へ返す。
+    let private completeFailedRequest (request: CommitRequest) (e: DbError) = completeCommitRequest request (err e)
 
     /// 取り消した要求のtransactionをmanagerからabortする。
     let private abortRequestTransactions (manager: TransactionManager) (locals: TxnState list) =
@@ -53,6 +57,27 @@ module internal HostCommitBatch =
                 | None -> current)
             manager
 
+    /// 計画に含まれる要求のローカル状態を集める。
+    let private localsOfPlans (plans: PreparedCommit list) = plans |> List.map (fun p -> p.Local)
+
+    /// 取り消した要求のローカル状態を集める。
+    let private localsOfRolledBack (rolledBack: (CommitRequest * DbError) list) =
+        rolledBack |> List.map (fun (r, _) -> r.Local)
+
+    /// 取り消した要求のtransactionをabortし、managerを更新した状態を返す。
+    let private abortRolledBack (current: Committed) (locals: TxnState list) =
+        { current with
+            Manager = abortRequestTransactions current.Manager locals
+        }
+
+    /// 結果を返す要求が保持するleaseを解放する。
+    let private releaseRequestLeases (plans: PreparedCommit list) (rolledBack: (CommitRequest * DbError) list) =
+        for prepared in plans do
+            prepared.Local.Lease |> Option.iter _.Release()
+
+        for request, _ in rolledBack do
+            request.Local.Lease |> Option.iter _.Release()
+
     /// 取り消した要求のうちwrite-write競合の件数を診断カウンタへ加算する。
     let private countConflictRollbacks (runtime: HostRuntime) (rolledBack: (CommitRequest * DbError) list) =
         let count =
@@ -64,33 +89,26 @@ module internal HostCommitBatch =
             System.Threading.Interlocked.Add(&runtime.CommitConflictCount, int64 count)
             |> ignore
 
-    /// 最大commitバッチサイズをCASで単調に引き上げる。
-    [<TailCall>]
-    let rec private raiseMaxCommitBatchSize (runtime: HostRuntime) (size: int64) (current: int64) =
-        if size > current then
-            let seen =
-                System.Threading.Interlocked.CompareExchange(&runtime.MaxCommitBatchSize, size, current)
-
-            if seen <> current then
-                raiseMaxCommitBatchSize runtime size seen
-
-    /// commitバッチ件数と最大サイズの診断を更新する。
-    let private recordCommitBatchSize (runtime: HostRuntime) (size: int64) =
-        System.Threading.Interlocked.Increment(&runtime.CommitBatches) |> ignore
-        raiseMaxCommitBatchSize runtime size (System.Threading.Volatile.Read(&runtime.MaxCommitBatchSize))
-
     /// 1つのcommit要求を検証し、書き込みバッチと採番を準備する。
     let private prepareCommitOf (runtime: HostRuntime) (current: Committed) (local: TxnState) =
-        match local.Active with
-        | Some active ->
-            let txn = local.Pending |> Option.defaultValue active
-            let execState = HostRuntime.execStateOf current local
-            let txn, catalog = ExecState.prepareCommitStats txn execState
+        result {
+            match local.Active with
+            | Some active ->
+                let txn = local.Pending |> Option.defaultValue active
+                let execState = HostRuntime.execStateOf current local
+                let txn, catalog = ExecState.prepareCommitStats txn execState
 
-            RowStoreWrite.prepareCommitToStore runtime.Root execState.Registration current.Manager txn current.Store
-            |> Result.map (fun (manager, commitSeq, batches, snapshot) ->
-                manager, catalog, commitSeq, batches, snapshot)
-        | None -> DbError.internalError "コミットするtransactionがありません" |> err
+                let! manager, commitSeq, batches, snapshot =
+                    RowStoreWrite.prepareCommitToStore
+                        runtime.Root
+                        execState.Registration
+                        current.Manager
+                        txn
+                        current.Store
+
+                return manager, catalog, commitSeq, batches, snapshot
+            | None -> return! DbError.internalError "コミットするtransactionがありません" |> err
+        }
 
     /// commit要求を順に検証してバッチ計画を組み立てる。
     [<TailCall>]
@@ -175,6 +193,52 @@ module internal HostCommitBatch =
                     CommitBatchWritten(plan, nextStore, position)
                 | Error e -> CommitBatchFailed(plan, e))
 
+    /// 計画に積まれた要求を元の順へ戻す。
+    let private splitCommitPlan (plan: CommitBatchPlan) =
+        List.rev plan.CommittedRequests, List.rev plan.RolledBackRequests, List.rev plan.FailedRequests
+
+    /// 適用済みcommit要求へ成功結果を返す。
+    let private completeCommittedRequests (position: WalState option) (plans: PreparedCommit list) =
+        for prepared in plans do
+            completeCommittedRequest prepared.Request position
+
+    /// 書き込みに失敗した適用予定の要求へrollback結果を返す。
+    let private completeRolledBackPlans (e: DbError) (plans: PreparedCommit list) =
+        for prepared in plans do
+            completeRolledBackRequest prepared.Request e
+
+    /// 競合で取り消した要求へrollback結果を返す。
+    let private completeRolledBackRequests (rolledBack: (CommitRequest * DbError) list) =
+        for request, rollbackError in rolledBack do
+            completeRolledBackRequest request rollbackError
+
+    /// 失敗した要求へエラーを返す。
+    let private completeFailedRequests (failed: (CommitRequest * DbError) list) =
+        for request, requestError in failed do
+            completeFailedRequest request requestError
+
+    /// 要求の結果から観測イベントの材料を作る。
+    let private commitObservationsOf (committed: int64) (rolledBack: (CommitRequest * DbError) list) =
+        {
+            Committed = committed
+            Conflicts = rolledBack |> List.map snd
+        }
+
+    /// 最大commitバッチサイズをCASで単調に引き上げる。
+    [<TailCall>]
+    let rec private raiseMaxCommitBatchSize (runtime: HostRuntime) (size: int64) (current: int64) =
+        if size > current then
+            let seen =
+                System.Threading.Interlocked.CompareExchange(&runtime.MaxCommitBatchSize, size, current)
+
+            if seen <> current then
+                raiseMaxCommitBatchSize runtime size seen
+
+    /// commitバッチ件数と最大サイズの診断を更新する。
+    let private recordCommitBatchSize (runtime: HostRuntime) (size: int64) =
+        System.Threading.Interlocked.Increment(&runtime.CommitBatches) |> ignore
+        raiseMaxCommitBatchSize runtime size (System.Threading.Volatile.Read(&runtime.MaxCommitBatchSize))
+
     /// commit適用後の公開・診断・要求完了を処理する。
     let private finishCommitBatchWritten
         (runtime: HostRuntime)
@@ -182,16 +246,8 @@ module internal HostCommitBatch =
         (nextStore: RowStore)
         (position: WalState option)
         =
-        let plans = List.rev plan.CommittedRequests
-        let rolledBack = List.rev plan.RolledBackRequests
-        let failed = List.rev plan.FailedRequests
-
-        for prepared in plans do
-            prepared.Local.Lease |> Option.iter _.Release()
-
-        for request, _ in rolledBack do
-            request.Local.Lease |> Option.iter _.Release()
-
+        let plans, rolledBack, failed = splitCommitPlan plan
+        releaseRequestLeases plans rolledBack
         position |> Option.iter runtime.Durability.Register
 
         if not (List.isEmpty plans) || not (List.isEmpty rolledBack) then
@@ -204,34 +260,10 @@ module internal HostCommitBatch =
             recordCommitBatchSize runtime (int64 plans.Length)
 
         countConflictRollbacks runtime rolledBack
-
-        for prepared in plans do
-            completeCommitRequest
-                prepared.Request
-                (ret
-                    {
-                        Outcome = CommitOutcome.Committed TxnState.None
-                        Result = StatementResult.Empty
-                        Position = position
-                    })
-
-        for request, e in rolledBack do
-            completeCommitRequest
-                request
-                (ret
-                    {
-                        Outcome = CommitOutcome.RolledBack(TxnState.None, e)
-                        Result = StatementResult.Empty
-                        Position = None
-                    })
-
-        for request, e in failed do
-            completeCommitRequest request (err e)
-
-        {
-            Committed = int64 plans.Length
-            Conflicts = rolledBack |> List.map snd
-        }
+        completeCommittedRequests position plans
+        completeRolledBackRequests rolledBack
+        completeFailedRequests failed
+        commitObservationsOf (int64 plans.Length) rolledBack
 
     /// バッファ上限超過で書き込みに失敗したときの後始末と要求完了。
     let private finishCommitBatchCapacityFailed
@@ -240,54 +272,21 @@ module internal HostCommitBatch =
         (plan: CommitBatchPlan)
         (e: DbError)
         =
-        let plans = List.rev plan.CommittedRequests
-        let rolledBack = List.rev plan.RolledBackRequests
-        let failed = List.rev plan.FailedRequests
+        let plans, rolledBack, failed = splitCommitPlan plan
 
-        let consumedLocals =
-            (plans |> List.map (fun p -> p.Local))
-            @ (rolledBack |> List.map (fun (r, _) -> r.Local))
+        let nextCurrent =
+            abortRolledBack current (localsOfPlans plans @ localsOfRolledBack rolledBack)
 
-        let manager = abortRequestTransactions current.Manager consumedLocals
-
-        for prepared in plans do
-            prepared.Local.Lease |> Option.iter _.Release()
-
-        for request, _ in rolledBack do
-            request.Local.Lease |> Option.iter _.Release()
+        releaseRequestLeases plans rolledBack
 
         if not (List.isEmpty plans) || not (List.isEmpty rolledBack) then
-            HostRuntime.publish { current with Manager = manager } runtime
+            HostRuntime.publish nextCurrent runtime
 
         countConflictRollbacks runtime rolledBack
-
-        for prepared in plans do
-            completeCommitRequest
-                prepared.Request
-                (ret
-                    {
-                        Outcome = CommitOutcome.RolledBack(TxnState.None, e)
-                        Result = StatementResult.Empty
-                        Position = None
-                    })
-
-        for request, rollbackError in rolledBack do
-            completeCommitRequest
-                request
-                (ret
-                    {
-                        Outcome = CommitOutcome.RolledBack(TxnState.None, rollbackError)
-                        Result = StatementResult.Empty
-                        Position = None
-                    })
-
-        for request, requestError in failed do
-            completeCommitRequest request (err requestError)
-
-        {
-            Committed = 0L
-            Conflicts = rolledBack |> List.map snd
-        }
+        completeRolledBackPlans e plans
+        completeRolledBackRequests rolledBack
+        completeFailedRequests failed
+        commitObservationsOf 0L rolledBack
 
     /// その他の書き込み失敗時の後始末と要求完了。
     let private finishCommitBatchFailed
@@ -296,40 +295,21 @@ module internal HostCommitBatch =
         (plan: CommitBatchPlan)
         (e: DbError)
         =
-        let plans = List.rev plan.CommittedRequests
-        let rolledBack = List.rev plan.RolledBackRequests
-        let failed = List.rev plan.FailedRequests
-        let rolledBackLocals = rolledBack |> List.map (fun (r, _) -> r.Local)
-        let manager = abortRequestTransactions current.Manager rolledBackLocals
-
-        for request, _ in rolledBack do
-            request.Local.Lease |> Option.iter _.Release()
+        let plans, rolledBack, failed = splitCommitPlan plan
+        let nextCurrent = abortRolledBack current (localsOfRolledBack rolledBack)
+        releaseRequestLeases [] rolledBack
 
         if not (List.isEmpty rolledBack) then
-            HostRuntime.publish { current with Manager = manager } runtime
+            HostRuntime.publish nextCurrent runtime
 
         countConflictRollbacks runtime rolledBack
-
-        for request, rollbackError in rolledBack do
-            completeCommitRequest
-                request
-                (ret
-                    {
-                        Outcome = CommitOutcome.RolledBack(TxnState.None, rollbackError)
-                        Result = StatementResult.Empty
-                        Position = None
-                    })
+        completeRolledBackRequests rolledBack
 
         for prepared in plans do
-            completeCommitRequest prepared.Request (err e)
+            completeFailedRequest prepared.Request e
 
-        for request, requestError in failed do
-            completeCommitRequest request (err requestError)
-
-        {
-            Committed = 0L
-            Conflicts = rolledBack |> List.map snd
-        }
+        completeFailedRequests failed
+        commitObservationsOf 0L rolledBack
 
     /// CommitGateとManagerGateの下でcommitバッチをストアへ適用する。
     let private processCommitBatch (runtime: HostRuntime) (batch: CommitRequest list) =
@@ -356,7 +336,28 @@ module internal HostCommitBatch =
                     for request in batch do
                         completeCommitRequest request (err e)
 
-                    noObservations))
+                    NoObservations))
+
+    /// commitバッチの観測を記録する（CommitGate / ManagerGate の外で呼ぶ）。
+    let private emitCommitObservations (runtime: HostRuntime) (observations: CommitObservations) =
+        if observations.Committed > 0L then
+            Observability.recordCount OperationKind.Commit observations.Committed
+
+            Observability.info
+                OperationKind.Commit
+                "commitを適用しました"
+                [ ("count", box observations.Committed) ]
+                runtime.Observability
+
+        if not (List.isEmpty observations.Conflicts) then
+            Observability.recordCount OperationKind.CommitConflict (int64 observations.Conflicts.Length)
+
+            for e in observations.Conflicts do
+                Observability.warn
+                    OperationKind.CommitConflict
+                    "commitが競合でrollbackされました"
+                    [ "code", box e.Code; "message", box e.Message ]
+                    runtime.Observability
 
     /// commitバッチ処理の例外をInternalErrorへ変換して要求へ返す。
     let safeProcessCommitBatch (runtime: HostRuntime) (batch: CommitRequest list) =
@@ -375,6 +376,6 @@ module internal HostCommitBatch =
                     [ ("message", box e.Message) ]
                     runtime.Observability
 
-                noObservations
+                NoObservations
 
         emitCommitObservations runtime observations

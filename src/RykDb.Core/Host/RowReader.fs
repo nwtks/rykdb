@@ -6,10 +6,6 @@
 namespace RykDb.Core
 
 /// `RowReader` の読み取り状態。
-/// <remarks>
-/// 「読んでいる / 読み終えた / 閉じた」を1つの値で表す。
-/// `Reading` だけが走査とsnapshotを保持している（他2状態は解放済み）。
-/// </remarks>
 [<NoEquality; NoComparison>]
 type private RowReaderState =
     /// 読み取り中。
@@ -20,18 +16,12 @@ type private RowReaderState =
     | Closed
 
 /// SELECT結果を1行ずつ読むリーダー。
-/// <remarks>
-/// `Session.TryOpenReader` が返す。
-/// 読み終わるか `Dispose` するまでsnapshotと走査リソースを保持する。
-/// 1つのインスタンスを複数スレッドから同時に使ってはならない。
-/// </remarks>
 type RowReader internal (columns: string array, op: Op, release: unit -> unit) =
     /// リーダーの状態（Reading / Exhausted / Closed）。
     let mutable state = Reading op
 
     /// リソースを解放して次の状態にする。
-    /// `Reading` 以外（既に解放済み）なら何もしないので、
-    /// `release` は1回しか呼ばれない。
+    /// `Reading` 以外（既に解放済み）なら何もしないので、`release` は1回しか呼ばれない。
     let releaseTo (next: RowReaderState) =
         match state with
         | Reading _ ->

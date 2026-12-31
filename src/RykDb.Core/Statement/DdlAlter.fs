@@ -7,12 +7,6 @@ namespace RykDb.Core
 
 module internal DdlAlter =
     /// `ALTER TABLE`。
-    /// <remarks>
-    /// 行の書き換え（列の追加・削除）とカタログ更新を 1つのtransaction でcommitする。
-    /// 途中で失敗しても何も変わらない（行とカタログがずれた状態を残さない）。
-    /// そのため1 transactionのバッファ上限（256MiB）を超えるテーブルは `CapacityError` になる。
-    /// 主キーはLSMのキーなので、主キー列の追加・削除は許可しない。
-    /// </remarks>
     let private alterTableCore (a: AlterTable) (state: ExecState) =
         match Catalog.findTable a.Table state.Catalog with
         | Some defn ->

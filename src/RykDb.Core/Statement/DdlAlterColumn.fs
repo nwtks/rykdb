@@ -54,25 +54,12 @@ module internal DdlAlterColumn =
     /// DEFAULTを評価して列の型へ強制する（無ければNULL）。
     let private addedColumnValue (col: ColumnDefinition) =
         match col.Constraint.Default with
-        | Some d ->
-            Eval.eval Schema.Empty [||] d
-            >>= fun value -> SqlValue.coerce col.DataType value
+        | Some d -> Eval.eval Schema.Empty [||] d >>= SqlValue.coerce col.DataType
         | None -> ret SqlValue.Null
 
     /// 列追加時に既存行へ既定値を付ける。
-    let private addColumnTransform (schema: TableSchema) (oldWidth: int) (newWidth: int) (pad: SqlValue) =
-        DdlAlterShared.widthCheckedTransformOf schema oldWidth newWidth (fun row -> Array.append row [| pad |])
-
-    /// 列追加の行書き換えtransactionを組み立てる。
-    let private addColumnBuild
-        (tableName: string)
-        (withIndexes: TableSchema)
-        (nextDefn: TableDefinition)
-        (transform: Row -> Result<Row option, DbError>)
-        (state: ExecState)
-        (txn: Transaction)
-        =
-        DdlAlterShared.rewriteBuildOf tableName withIndexes nextDefn.Columns nextDefn transform txn state
+    let private addColumnTransform (schema: TableSchema) (oldWidth: int) (newWidth: int) (pad: SqlValue) (row: Row) =
+        DdlAlterShared.widthCheckedTransformOf schema oldWidth newWidth (fun row -> Array.append row [| pad |]) row
 
     /// 列を追加し、既存行へ既定値を付ける。
     let alterAddColumn
@@ -94,7 +81,9 @@ module internal DdlAlterColumn =
                 }
 
             let transform = addColumnTransform schema oldWidth newWidth pad
-            let build = addColumnBuild defn.Name withIndexes nextDefn transform state
+
+            let build =
+                DdlAlterShared.rewriteBuildOf defn.Name withIndexes nextDefn.Columns nextDefn transform state
 
             return!
                 DdlAlterShared.commitRewrite
@@ -159,21 +148,13 @@ module internal DdlAlterColumn =
         }
 
     /// 列削除時に既存行から1列を除く。
-    let private dropColumnTransform (schema: TableSchema) (oldWidth: int) (newWidth: int) (pos: int) =
-        DdlAlterShared.widthCheckedTransformOf schema oldWidth newWidth (fun row ->
-            Array.init newWidth (fun i -> row.[if i < pos then i else i + 1]))
-
-    /// 列削除の行書き換えtransactionを組み立てる。
-    let private dropColumnBuild
-        (tableName: string)
-        (withIndexes: TableSchema)
-        (newColumns: ColumnDefinition list)
-        (nextDefn: TableDefinition)
-        (transform: Row -> Result<Row option, DbError>)
-        (state: ExecState)
-        (txn: Transaction)
-        =
-        DdlAlterShared.rewriteBuildOf tableName withIndexes newColumns nextDefn transform txn state
+    let private dropColumnTransform (schema: TableSchema) (oldWidth: int) (newWidth: int) (pos: int) (row: Row) =
+        DdlAlterShared.widthCheckedTransformOf
+            schema
+            oldWidth
+            newWidth
+            (fun row -> Array.init newWidth (fun i -> row.[if i < pos then i else i + 1]))
+            row
 
     /// 列を削除し、既存行から値を取り除く。
     let alterDropColumn
@@ -198,7 +179,7 @@ module internal DdlAlterColumn =
             let transform = dropColumnTransform schema oldWidth newWidth pos
 
             let build =
-                dropColumnBuild defn.Name withIndexes newColumns nextDefn transform state
+                DdlAlterShared.rewriteBuildOf defn.Name withIndexes newColumns nextDefn transform state
 
             return!
                 DdlAlterShared.commitRewrite

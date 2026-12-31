@@ -53,12 +53,12 @@ let private col (name: string) =
 
 let private delete (ctx: ExecContext) (schema: TableSchema) (where: Expr option) =
     DmlDelete.deleteWith
+        (fun mask ->
+            RowPrimary.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn)
         schema
         where
         where
         None
-        (fun mask ->
-            RowPrimary.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn)
         ctx
 
 let private scanByPrimaryKey (store: RowStore) (schema: TableSchema) (limit: int) (visible: uint64 option) =

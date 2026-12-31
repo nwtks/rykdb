@@ -18,6 +18,13 @@ module internal StatsCollector =
     [<Literal>]
     let private TextSampleLimit = 128
 
+    /// 標本1行あたりの管理メモリ（標本が無ければ0）。
+    let private sampleRowBytesOf (sampleSize: int64) (rowBytesTotal: float) =
+        if sampleSize <= 0L then
+            0.0
+        else
+            rowBytesTotal / float sampleSize
+
     /// 1列の統計を組み立てる。
     let private columnStatsOf
         (histogramBuckets: int)
@@ -87,13 +94,6 @@ module internal StatsCollector =
     let private buildIndexStats (totalRows: int64) (sampleSize: int64) =
         List.map (indexStatsOf totalRows sampleSize)
 
-    /// 列位置のNULL率（範囲外なら0）。
-    let private nullRateOf (columns: ColumnStats array) (totalRows: int64) (position: int) =
-        if position < columns.Length && totalRows > 0L then
-            float columns.[position].Nulls / float totalRows
-        else
-            0.0
-
     /// 列ペアのキー（長さ付きの2値を連結）。
     let private pairKeyOf (left: SqlValue) (right: SqlValue) =
         let leftText = SqlLiteral.toSqlLiteral left
@@ -120,6 +120,13 @@ module internal StatsCollector =
                     StatsSampling.bumpCount counts (pairKeyOf left right)
 
         counts
+
+    /// 列位置のNULL率（範囲外なら0）。
+    let private nullRateOf (columns: ColumnStats array) (totalRows: int64) (position: int) =
+        if position < columns.Length && totalRows > 0L then
+            float columns.[position].Nulls / float totalRows
+        else
+            0.0
 
     /// 1組の列ペア統計を組み立てる（NDVが1以下ならNone）。
     let private columnPairOf
@@ -156,6 +163,40 @@ module internal StatsCollector =
         else
             None
 
+    /// 列ペアNDVを組み立てる（reservoir標本から全体へスケールする）。
+    let private buildColumnPairs
+        (schemaColumns: ColumnDefinition array)
+        (columns: ColumnStats list)
+        (totalRows: int64)
+        (acc: StatsAccumulators)
+        (pairCount: int)
+        =
+        let positions = acc.PairPositions
+
+        if pairCount < 2 || positions.Length < 2 || totalRows <= 0L then
+            []
+        else
+            let rows = Array.sub acc.PairSamples 0 pairCount
+            let columnArray = Array.ofList columns
+
+            [
+                for a in 0 .. positions.Length - 2 do
+                    for b in a + 1 .. positions.Length - 1 do
+                        let leftPos = positions.[a]
+                        let rightPos = positions.[b]
+                        let counts = pairCountsOf rows leftPos rightPos
+
+                        match columnPairOf schemaColumns columnArray totalRows leftPos rightPos counts with
+                        | Some pair -> yield pair
+                        | None -> ()
+            ]
+
+    /// 主キーprefixごとのNDV。
+    let private primaryKeyPrefixNdvOf (totalRows: int64) (sampleSize: int64) =
+        function
+        | Some(_, sets) -> sets |> Array.map (StatsMath.estimateNdv totalRows sampleSize) |> List.ofArray
+        | None -> []
+
     /// SQLリテラル表記の引用符を外す（'' は ' に戻す）。
     let private unquoteLiteral (literal: string) =
         if literal.Length >= 2 && literal.[0] = '\'' && literal.[literal.Length - 1] = '\'' then
@@ -188,34 +229,6 @@ module internal StatsCollector =
                     Some(col.Name, samples))
         |> List.ofArray
 
-    /// 列ペアNDVを組み立てる（reservoir標本から全体へスケールする）。
-    let private buildColumnPairs
-        (schemaColumns: ColumnDefinition array)
-        (columns: ColumnStats list)
-        (totalRows: int64)
-        (acc: StatsAccumulators)
-        (pairCount: int)
-        =
-        let positions = acc.PairPositions
-
-        if pairCount < 2 || positions.Length < 2 || totalRows <= 0L then
-            []
-        else
-            let rows = Array.sub acc.PairSamples 0 pairCount
-            let columnArray = Array.ofList columns
-
-            [
-                for a in 0 .. positions.Length - 2 do
-                    for b in a + 1 .. positions.Length - 1 do
-                        let leftPos = positions.[a]
-                        let rightPos = positions.[b]
-                        let counts = pairCountsOf rows leftPos rightPos
-
-                        match columnPairOf schemaColumns columnArray totalRows leftPos rightPos counts with
-                        | Some pair -> yield pair
-                        | None -> ()
-            ]
-
     /// 収集結果のレコードを組み立てる。
     let private statsOf
         (schema: TableSchema)
@@ -242,19 +255,6 @@ module internal StatsCollector =
             RowBytes = rowBytes
         }
 
-    /// 標本1行あたりの管理メモリ（標本が無ければ0）。
-    let private sampleRowBytesOf (sampleSize: int64) (rowBytesTotal: float) =
-        if sampleSize <= 0L then
-            0.0
-        else
-            rowBytesTotal / float sampleSize
-
-    /// 主キーprefixごとのNDV。
-    let private primaryKeyPrefixNdvOf (totalRows: int64) (sampleSize: int64) =
-        function
-        | Some(_, sets) -> sets |> Array.map (StatsMath.estimateNdv totalRows sampleSize) |> List.ofArray
-        | None -> []
-
     /// テーブルの行数、列NDV・NULL数・数値範囲、索引prefix NDVを収集する。
     /// `sample` がSome nならreservoir samplingでn行だけを標本にする。
     let private collectStats
@@ -276,7 +276,7 @@ module internal StatsCollector =
             let initialPairState = StatsSampling.InitialPairReservoirState
 
             let! totalRows, sampleSize, rowBytesTotal, pairState =
-                StatsSampling.collectScanTotals defn.Name cancel progress sample accumulate scan initialPairState
+                StatsSampling.collectScanTotals accumulate scan defn.Name cancel progress sample initialPairState
 
             let rowBytes = sampleRowBytesOf sampleSize rowBytesTotal
 
@@ -305,7 +305,8 @@ module internal StatsCollector =
             | None -> sprintf "テーブル%sが存在しません" name |> DbError.notFound |> err
         | None -> ret state.Catalog.Tables
 
-    /// 統計を収集する（保存しない）。名前がNoneなら全テーブル。
+    /// 統計を収集する（保存しない）。
+    /// 名前がNoneなら全テーブル。
     let collect
         (table: string option)
         (sample: int option)
@@ -313,8 +314,11 @@ module internal StatsCollector =
         (progress: (string * int64 -> unit) option)
         (state: ExecState)
         =
-        tablesToCollect table state
-        >>= fun defns ->
-            defns
-            |> List.map (fun defn -> collectStats defn state sample cancel progress)
-            |> all
+        result {
+            let! defns = tablesToCollect table state
+
+            return!
+                defns
+                |> List.map (fun defn -> collectStats defn state sample cancel progress)
+                |> all
+        }

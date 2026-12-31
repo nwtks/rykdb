@@ -23,15 +23,15 @@ module internal DmlCandidateScan =
     let private chooseDmlScanMethod (schema: TableSchema) (ctx: ExecContext) =
         function
         | Some w ->
-            let binding: TableBinding =
-                {
-                    Ref = { Name = schema.Name; Alias = None }
-                    RealName = schema.Name
-                    Schema = schema
-                }
-
             match Binder.qualify (Schema.ofTable schema.Name None schema) w with
             | Ok qualified ->
+                let binding: TableBinding =
+                    {
+                        Ref = { Name = schema.Name; Alias = None }
+                        RealName = schema.Name
+                        Schema = schema
+                    }
+
                 let statsOf name = ExecContext.statsOf name ctx
 
                 match ScanMethod.chooseScanMethod statsOf binding ctx.Catalog [ qualified ] with
@@ -70,6 +70,15 @@ module internal DmlCandidateScan =
                 conjunctColumns target conjunct |> Set.forall (fun i -> Set.contains i covered))
             |> Predicate.joinConjuncts)
 
+    /// 取得した行を候補Opへ変換する。
+    let private rowOptionToOp =
+        function
+        | Some r -> Op.ofRow r
+        | None -> Op.Empty
+
+    /// 複数のOpを順に連結する。
+    let private appendOps (ops: Op list) = List.foldBack Op.append ops Op.Empty
+
     /// 被覆列だけを見る述語をfetchの前に適用する。
     let private applyIndexPreFilter (table: TableSchema) (preFilter: Expr option) (op: Op) =
         match preFilter with
@@ -100,6 +109,101 @@ module internal DmlCandidateScan =
             return! fetchMissingIfNeeded schemaName fetchMask op ctx
         }
 
+    /// 主キー点引きの候補行を開く。
+    let private pkLookupCandidate (ctx: ExecContext) (schema: TableSchema) (values: SqlValue array) (mask: Mask) =
+        result {
+            let! row =
+                RowPrimary.getByPrimaryKeyWithTxnMask ctx.Store schema values mask ctx.Visible ctx.Txn
+
+            return rowOptionToOp row
+        }
+
+    /// 主キー前置一致のIN候補を開く。
+    let private pkPrefixInLookupCandidates
+        (ctx: ExecContext)
+        (schema: TableSchema)
+        (keys: SqlValue array array)
+        (mask: Mask)
+        =
+        result {
+            let! ops =
+                keys
+                |> Seq.map (fun values ->
+                    RowPrimary.scanByPrimaryKeyPrefixWithTxnMask
+                        ctx.Store
+                        schema
+                        values
+                        0
+                        mask
+                        ctx.Visible
+                        (Some ctx.Scope)
+                        ctx.Txn)
+                |> all
+
+            return appendOps ops
+        }
+
+    /// 主キー点引きのIN候補を開く。
+    let private pkInLookupCandidates
+        (ctx: ExecContext)
+        (schema: TableSchema)
+        (keys: SqlValue array array)
+        (mask: Mask)
+        =
+        result {
+            let! rows =
+                keys
+                |> Seq.map (fun values ->
+                    RowPrimary.getByPrimaryKeyWithTxnMask ctx.Store schema values mask ctx.Visible ctx.Txn)
+                |> all
+
+            return rows |> List.map rowOptionToOp |> appendOps
+        }
+
+    /// 索引範囲の降順候補を開く。
+    let private indexRangeScanDescCandidate
+        (ctx: ExecContext)
+        (schema: TableSchema)
+        (indexName: string)
+        (lower: SqlValue array option)
+        (upper: SqlValue array option)
+        (mask: Mask)
+        =
+        match schema.Indexes |> List.tryFind (fun i -> SqlName.equal i.Name indexName) with
+        | Some index ->
+            RowIndex.scanByIndexDescWithTxnMask
+                ctx.Store
+                schema
+                index
+                lower
+                upper
+                0
+                mask
+                ctx.Visible
+                (Some ctx.Scope)
+                ctx.Txn
+        | None -> sprintf "索引 '%s' が存在しません" indexName |> DbError.name |> err
+
+    /// 索引IN検索の候補を開く。
+    let private indexInLookupCandidates
+        (schema: TableSchema)
+        (indexName: string)
+        (keys: SqlValue array array)
+        (preFilterOf: string -> Expr option)
+        (ctx: ExecContext)
+        (mask: Mask)
+        =
+        result {
+            let! ops =
+                keys
+                |> Seq.map (fun values ->
+                    indexCandidateScan schema.Name mask indexName (preFilterOf indexName) ctx (fun scanMask ->
+                        ExecAccess.byIndexMasked ctx schema.Name indexName values 0 scanMask))
+                |> all
+
+            return appendOps ops
+        }
+
     /// DMLの候補走査を列マスク付きで組み立てる（走査方法ごとの分岐を共有）。
     let private dmlCandidateScanMasked
         (schema: TableSchema)
@@ -111,15 +215,7 @@ module internal DmlCandidateScan =
         match method with
         | ScanMethod.SeqScan ->
             RowPrimary.scanByPrimaryKeyWithTxnMask ctx.Store schema 0 mask ctx.Visible (Some ctx.Scope) ctx.Txn
-        | ScanMethod.PkLookup values ->
-            result {
-                let! row =
-                    RowPrimary.getByPrimaryKeyWithTxnMask ctx.Store schema values mask ctx.Visible ctx.Txn
-
-                match row with
-                | Some r -> return Op.ofRow r
-                | None -> return Op.Empty
-            }
+        | ScanMethod.PkLookup values -> pkLookupCandidate ctx schema values mask
         | ScanMethod.PkPrefixScan(_, prefix) ->
             RowPrimary.scanByPrimaryKeyPrefixWithTxnMask
                 ctx.Store
@@ -141,32 +237,8 @@ module internal DmlCandidateScan =
                 ctx.Visible
                 (Some ctx.Scope)
                 ctx.Txn
-        | ScanMethod.PkPrefixInLookup(_, keys) ->
-            keys
-            |> Seq.map (fun values ->
-                RowPrimary.scanByPrimaryKeyPrefixWithTxnMask
-                    ctx.Store
-                    schema
-                    values
-                    0
-                    mask
-                    ctx.Visible
-                    (Some ctx.Scope)
-                    ctx.Txn)
-            |> all
-            |> Result.map (fun ops -> List.foldBack Op.append ops Op.Empty)
-        | ScanMethod.PkInLookup keys ->
-            keys
-            |> Seq.map (fun values ->
-                RowPrimary.getByPrimaryKeyWithTxnMask ctx.Store schema values mask ctx.Visible ctx.Txn)
-            |> all
-            |> Result.map (fun rows ->
-                rows
-                |> List.map (fun row ->
-                    match row with
-                    | Some r -> Op.ofRow r
-                    | None -> Op.Empty)
-                |> fun ops -> List.foldBack Op.append ops Op.Empty)
+        | ScanMethod.PkPrefixInLookup(_, keys) -> pkPrefixInLookupCandidates ctx schema keys mask
+        | ScanMethod.PkInLookup keys -> pkInLookupCandidates ctx schema keys mask
         | ScanMethod.RangeScanDesc(_, lower, upper) ->
             RowPrimary.scanByPrimaryKeyDescWithTxnMask
                 ctx.Store
@@ -179,20 +251,7 @@ module internal DmlCandidateScan =
                 (Some ctx.Scope)
                 ctx.Txn
         | ScanMethod.IndexRangeScanDesc(indexName, lower, upper) ->
-            match schema.Indexes |> List.tryFind (fun i -> SqlName.equal i.Name indexName) with
-            | Some index ->
-                RowIndex.scanByIndexDescWithTxnMask
-                    ctx.Store
-                    schema
-                    index
-                    lower
-                    upper
-                    0
-                    mask
-                    ctx.Visible
-                    (Some ctx.Scope)
-                    ctx.Txn
-            | None -> sprintf "索引 '%s' が存在しません" indexName |> DbError.name |> err
+            indexRangeScanDescCandidate ctx schema indexName lower upper mask
         | ScanMethod.RangeScan(_, startKey, endKey) ->
             RowPrimary.scanByPrimaryKeyRangeWithTxnMask
                 ctx.Store
@@ -208,12 +267,7 @@ module internal DmlCandidateScan =
             indexCandidateScan schema.Name mask indexName (preFilterOf indexName) ctx (fun scanMask ->
                 ExecAccess.byIndexMasked ctx schema.Name indexName values 0 scanMask)
         | ScanMethod.IndexInLookup(indexName, keys) ->
-            keys
-            |> Seq.map (fun values ->
-                indexCandidateScan schema.Name mask indexName (preFilterOf indexName) ctx (fun scanMask ->
-                    ExecAccess.byIndexMasked ctx schema.Name indexName values 0 scanMask))
-            |> all
-            |> Result.map (fun ops -> List.foldBack Op.append ops Op.Empty)
+            indexInLookupCandidates schema indexName keys preFilterOf ctx mask
         | ScanMethod.IndexRangeScan(indexName, lower, upper) ->
             indexCandidateScan schema.Name mask indexName (preFilterOf indexName) ctx (fun scanMask ->
                 ExecAccess.byIndexRangeMasked ctx schema.Name indexName lower upper 0 scanMask)
@@ -227,36 +281,39 @@ module internal DmlCandidateScan =
         (right: PlannedQuery)
         (ctx: ExecContext)
         =
-        PlanExec.exec right.Context right.Tree right.Input
-        >>= fun rightOp ->
+        result {
+            let! rightOp = PlanExec.exec right.Context right.Tree right.Input
             let rightSchema = right.Output
 
             match JoinStrategyKeys.joinKeyPairsComparable leftSchema rightSchema on with
             | Some keys ->
-                OpsJoinSemiAnti.semiJoinHash
-                    {
-                        Budget = ctx.Budget
-                        IsAnti = isAnti
-                        LeftSchema = leftSchema
-                        Left = left
-                        LeftKeys = keys.LeftIndices
-                        RightSchema = rightSchema
-                        Right = rightOp
-                        RightKeys = keys.RightIndices
-                        On = on
-                        Residual = keys.Residual
-                    }
+                return!
+                    OpsJoinSemiAnti.semiJoinHash
+                        {
+                            Budget = ctx.Budget
+                            IsAnti = isAnti
+                            LeftSchema = leftSchema
+                            Left = left
+                            LeftKeys = keys.LeftIndices
+                            RightSchema = rightSchema
+                            Right = rightOp
+                            RightKeys = keys.RightIndices
+                            On = on
+                            Residual = keys.Residual
+                        }
             | None ->
-                OpsJoinSemiAnti.semiJoin
-                    {
-                        Budget = ctx.Budget
-                        IsAnti = isAnti
-                        LeftSchema = leftSchema
-                        Left = left
-                        RightSchema = rightSchema
-                        Right = rightOp
-                        On = on
-                    }
+                return!
+                    OpsJoinSemiAnti.semiJoin
+                        {
+                            Budget = ctx.Budget
+                            IsAnti = isAnti
+                            LeftSchema = leftSchema
+                            Left = left
+                            RightSchema = rightSchema
+                            Right = rightOp
+                            On = on
+                        }
+        }
 
     /// 相関EXISTS / INをセミ/アンチ結合で評価し、DMLの候補行を絞る。
     /// 結合の結果は元の連言と厳密に一致するので、呼び出し側はその連言を
@@ -271,7 +328,11 @@ module internal DmlCandidateScan =
 
         sources
         |> List.fold
-            (fun acc (isAnti, on, right) -> acc >>= fun left -> narrowOneCandidate leftSchema left isAnti on right ctx)
+            (fun acc (isAnti, on, right) ->
+                result {
+                    let! left = acc
+                    return! narrowOneCandidate leftSchema left isAnti on right ctx
+                })
             (ret scan)
 
     /// UPDATE / DELETEの候補行を、WHEREから選んだ走査方法で開く。
@@ -289,9 +350,11 @@ module internal DmlCandidateScan =
             qualifiedWhere |> Option.bind (coveredPreFilter schema indexName)
 
         let scan mask =
-            dmlCandidateScanMasked schema method preFilterOf ctx mask
-            >>= narrowDmlCandidates schema sources ctx
-            |> Result.map (ExecContext.cancellable ctx)
+            result {
+                let! masked = dmlCandidateScanMasked schema method preFilterOf ctx mask
+                let! narrowed = narrowDmlCandidates schema sources ctx masked
+                return ExecContext.cancellable ctx narrowed
+            }
 
         scan, qualifiedWhere
 

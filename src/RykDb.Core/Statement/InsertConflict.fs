@@ -25,11 +25,6 @@ module internal InsertConflict =
 
     /// 1行を制約検査してtransactionへ積む。
     /// 外部キーの検査は `insert` / `insertSelect` が文単位で準備したものを使う。
-    /// <remarks>
-    /// 外部キーは行を積んだ後の状態で検査する。
-    /// 先に検査すると、自分自身を参照する行（例 `(1, 1)`）を入れられない。
-    /// 失敗したら文全体がErrorになり、バッファごと捨てられるので残留しない。
-    /// </remarks>
     let private insertRow
         (ctx: ExecContext)
         (schema: TableSchema)
@@ -39,10 +34,14 @@ module internal InsertConflict =
         (guard: UniqueGuard)
         (row: Row)
         =
-        InsertUnique.checkUnique schema row guard accesses txn ctx
-        >>= fun (pkBytes, guard') ->
-            InsertUnique.insertWithKeyAndFk ctx schema accesses checks txn pkBytes row
-            |> Result.map (fun next -> next, guard')
+        result {
+            let! pkBytes, guard' = InsertUnique.checkUnique schema row guard accesses txn ctx
+
+            let! next =
+                InsertUnique.insertWithKeyAndFk ctx schema accesses checks txn pkBytes row
+
+            return next, guard'
+        }
 
     /// `INSERT ... DEFAULT VALUES` の1行を挿入する。
     let private insertDefaultRow
@@ -61,6 +60,7 @@ module internal InsertConflict =
 
     /// INSERTの1行を評価・組立・挿入する。
     let private insertOneRow
+        (evalConstant: Expr -> Result<SqlValue, DbError>)
         (schema: TableSchema)
         (idxs: int list)
         (defaults: SqlValue array)
@@ -68,12 +68,11 @@ module internal InsertConflict =
         (checks: ChildCheck list)
         (guard: UniqueGuard)
         (values: Expr list)
-        (evalConstant: Expr -> Result<SqlValue, DbError>)
         (txn: Transaction)
         (ctx: ExecContext)
         =
         result {
-            let! provided = InsertValues.insertEvalValues schema idxs values evalConstant
+            let! provided = InsertValues.insertEvalValues evalConstant schema idxs values
             let! row = InsertValues.assembleRow schema idxs defaults provided
             let! row = InsertValues.fillIdentityValues ctx txn schema (Set.ofList idxs) row
             let! txn2, guard2 = insertRow ctx schema accesses checks txn guard row
@@ -91,15 +90,33 @@ module internal InsertConflict =
         (rows: Expr list list)
         (ctx: ExecContext)
         =
-        let evalConstant = Eval.eval Schema.Empty [||]
+        result {
+            let evalConstant = Eval.eval Schema.Empty [||]
 
-        rows
-        |> foldOk
-            (fun (txnAcc, guardAcc, count) values ->
-                insertOneRow schema idxs defaults accesses checks guardAcc values evalConstant txnAcc ctx
-                |> Result.map (fun (txn2, guard2) -> txn2, guard2, count + 1))
-            (ctx.Txn, guard, 0)
-        |> Result.map (fun (txn, _, count) -> txn, count)
+            let! txn, _, count =
+                rows
+                |> foldOk
+                    (fun (txnAcc, guardAcc, count) values ->
+                        result {
+                            let! txn2, guard2 =
+                                insertOneRow
+                                    evalConstant
+                                    schema
+                                    idxs
+                                    defaults
+                                    accesses
+                                    checks
+                                    guardAcc
+                                    values
+                                    txnAcc
+                                    ctx
+
+                            return txn2, guard2, count + 1
+                        })
+                    (ctx.Txn, guard, 0)
+
+            return txn, count
+        }
 
     /// ON CONFLICT付きでINSERTの複数行を衝突処理しながら挿入する。
     let private insertRowsConflict
@@ -118,7 +135,7 @@ module internal InsertConflict =
         |> foldOk
             (fun (txnAcc, count) values ->
                 result {
-                    let! provided = InsertValues.insertEvalValues schema idxs values evalConstant
+                    let! provided = InsertValues.insertEvalValues evalConstant schema idxs values
                     let! row = InsertValues.assembleRow schema idxs defaults provided
                     let! row = InsertValues.fillIdentityValues ctx txnAcc schema (Set.ofList idxs) row
 
@@ -164,6 +181,53 @@ module internal InsertConflict =
                 | _ -> return! insertRows schema idxs defaults accesses checks guard rows ctx
         }
 
+    /// ON CONFLICT付きでINSERT ... SELECTの1行を組立・挿入する。
+    let private insertSelectConflictOne
+        (schema: TableSchema)
+        (idxs: int list)
+        (defaults: SqlValue array)
+        (accesses: IndexAccess list)
+        (checks: ChildCheck list)
+        (conflict: ConflictClause)
+        (txn: Transaction)
+        (row: Row)
+        (ctx: ExecContext)
+        =
+        result {
+            let! assembled = InsertValues.assembleRow schema idxs defaults row
+
+            let! assembled =
+                InsertValues.fillIdentityValues ctx txn schema (Set.ofList idxs) assembled
+
+            return! InsertConflictResolve.insertRowConflict ctx schema accesses checks conflict txn assembled
+        }
+
+    /// ON CONFLICT付きでINSERT ... SELECTの1行を挿入する再帰本体。
+    [<TailCall>]
+    let rec private insertSelectLoopConflict
+        (schema: TableSchema)
+        (ctx: ExecContext)
+        (idxs: int list)
+        (defaults: SqlValue array)
+        (accesses: IndexAccess list)
+        (checks: ChildCheck list)
+        (conflict: ConflictClause)
+        (cur: Op)
+        (txn: Transaction)
+        (count: int)
+        =
+        match Op.next cur with
+        | OpStep.OpRow(row, nxt) ->
+            let inserted =
+                insertSelectConflictOne schema idxs defaults accesses checks conflict txn row ctx
+
+            match inserted with
+            | Ok(next, added) ->
+                insertSelectLoopConflict schema ctx idxs defaults accesses checks conflict nxt next (count + added)
+            | Error e -> err e
+        | OpStep.OpDone -> ret (txn, count)
+        | OpStep.OpError e -> err e
+
     /// INSERT ... SELECTの1行を組立・挿入する。
     let private insertSelectOne
         (schema: TableSchema)
@@ -200,42 +264,6 @@ module internal InsertConflict =
         | OpStep.OpRow(row, nxt) ->
             match insertSelectOne schema idxs defaults accesses checks txn guard row ctx with
             | Ok(next, guard') -> insertSelectLoop schema ctx idxs defaults accesses checks nxt next guard' (count + 1)
-            | Error e -> err e
-        | OpStep.OpDone -> ret (txn, count)
-        | OpStep.OpError e -> err e
-
-    /// ON CONFLICT付きでINSERT ... SELECTの1行を挿入する再帰本体。
-    [<TailCall>]
-    let rec private insertSelectLoopConflict
-        (schema: TableSchema)
-        (ctx: ExecContext)
-        (idxs: int list)
-        (defaults: SqlValue array)
-        (accesses: IndexAccess list)
-        (checks: ChildCheck list)
-        (conflict: ConflictClause)
-        (cur: Op)
-        (txn: Transaction)
-        (count: int)
-        =
-        match Op.next cur with
-        | OpStep.OpRow(row, nxt) ->
-            let inserted =
-                result {
-                    let! assembled = InsertValues.assembleRow schema idxs defaults row
-
-                    let! assembled =
-                        InsertValues.fillIdentityValues ctx txn schema (Set.ofList idxs) assembled
-
-                    let! txn2, added =
-                        InsertConflictResolve.insertRowConflict ctx schema accesses checks conflict txn assembled
-
-                    return txn2, added
-                }
-
-            match inserted with
-            | Ok(next, added) ->
-                insertSelectLoopConflict schema ctx idxs defaults accesses checks conflict nxt next (count + added)
             | Error e -> err e
         | OpStep.OpDone -> ret (txn, count)
         | OpStep.OpError e -> err e

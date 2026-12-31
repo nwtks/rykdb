@@ -6,25 +6,12 @@
 namespace RykDb.Core
 
 /// `DatabaseHost` のライフサイクル。
-/// <remarks>
-/// `Closed` は終端で、`Close` を実行するときに最後のstateを読めるよう `Committed` を保持する。
-/// 「閉じたか」と確定状態を別々のmutableにすると、Close後のpublishを作れてしまう。
-/// </remarks>
 [<RequireQualifiedAccess>]
 type internal HostLifecycle =
     | Running of Committed
     | Closed of Committed
 
 /// COMMITの結果。
-/// <remarks>
-/// write-write競合や書き込みバッファの上限超過は、再試行してもcommitできない。
-/// `DatabaseHost.Commit` はその場合、その場でtransactionをabortし、
-/// 接続をtransaction外へ戻す。
-/// エラーは値として返し、呼び出し側（`Session`）が接続状態を更新してからエラーとして返す。
-/// WALのfsyncに失敗した場合もcommitは適用済み（永続化だけ保証されない）。
-/// その場合も接続をtransaction外へ戻し、`CommittedUnsynced` で適用済みであることを伝える。
-/// 結果を捨ててErrorだけ返すと、接続ローカルが「transaction中」のままhostと分断する。
-/// </remarks>
 [<RequireQualifiedAccess>]
 type internal CommitOutcome =
     | Committed of TxnState
@@ -157,12 +144,8 @@ type StorageDiagnostics =
         CacheCapacityBytes: int64
     }
 
-/// 診断スナップショット（トランザクション診断とストレージ診断を1つの取得時刻でまとめたもの）。
-/// <remarks>
-/// `CapturedAtUtc` は取得開始時刻（UTC）。
-/// `Transaction` と `Storage` は同じ `Committed` から取得するため、
-/// 取得中にcommitが入っても世代は混ざらない（カウンタは取得順のbest effort）。
-/// </remarks>
+/// 診断スナップショット。
+/// トランザクション診断とストレージ診断を1つの取得時刻でまとめたもの。
 type DiagnosticsSnapshot =
     {
         /// 取得開始時刻（UTC）。

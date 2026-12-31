@@ -20,11 +20,6 @@ type private RecoverStep =
     | RecoverFail of DbError
 
 /// グループコミットの進行状態。
-/// <remarks>
-/// `gate` の内側だけで遷移する。
-/// 「同期中なのに失敗している」のような組み合わせを作れないよう、
-/// 同期済み・登録済みの位置も同じDUにまとめる。
-/// </remarks>
 [<RequireQualifiedAccess>]
 type private SyncState =
     /// 誰もfsyncしていない。`synced` は到達済みの位置、`pending` は登録済みの最大位置。
@@ -51,12 +46,6 @@ type internal CommitDurability
     /// グループコミットの進行状態。
     let mutable state = SyncState.Idle(None, None)
 
-    /// 到達済みの位置がposを包含するか。
-    let covers (pos: WalState) =
-        function
-        | Some(current: WalState) -> (current.FileNumber, current.Size) >= (pos.FileNumber, pos.Size)
-        | None -> false
-
     /// 2つのWAL位置のうち後ろを返す。
     let later (a: WalState) (b: WalState) =
         if (a.FileNumber, a.Size) >= (b.FileNumber, b.Size) then
@@ -76,68 +65,121 @@ type internal CommitDurability
             System.Threading.Thread.SpinWait 50
             spin deadline
 
-    /// posがfsync済みになるまで待つ（先頭の待機者がリーダーとして同期する）。
+    /// リーダーがfsyncを始める前のバッチ待機時間だけ待つ。
+    let waitForBatch () =
+        if batchDelayMicros >= 1000 then
+            System.Threading.Thread.Sleep(batchDelayMicros / 1000)
+        else
+            let deadline =
+                System.Diagnostics.Stopwatch.GetTimestamp()
+                + int64 batchDelayMicros * System.Diagnostics.Stopwatch.Frequency / 1_000_000L
+
+            spin deadline
+
+    /// バッチ待機中に登録された位置まで同期対象を広げる。
+    let extendTarget (target: WalState) =
+        lock gate (fun () ->
+            match state with
+            | SyncState.Leading(synced, _, pending) ->
+                let t = laterOr target pending
+                state <- SyncState.Leading(synced, t, pending)
+                t
+            | _ -> target)
+
+    /// リーダーの同期結果を状態へ反映し、待機者を起こす。
+    let completeLead (target: WalState) (result: Result<unit, DbError>) =
+        lock gate (fun () ->
+            state <-
+                match result with
+                | Ok() ->
+                    match state with
+                    | SyncState.Leading(synced, _, pending) -> SyncState.Idle(Some(laterOr target synced), pending)
+                    | current -> current
+                | Error e ->
+                    let failed =
+                        match state with
+                        | SyncState.Leading(_, _, pending) -> laterOr target pending
+                        | _ -> target
+
+                    SyncState.Failed(e, Some failed)
+
+            System.Threading.Monitor.PulseAll gate)
+
+    /// リーダーとして指定位置を同期し、結果を状態へ反映する。
+    let syncAsLeader (target: WalState) =
+        let target =
+            if batchDelayMicros > 0 then
+                waitForBatch ()
+                extendTarget target
+            else
+                target
+
+        let result = protect (fun () -> sync target) >>= id
+        completeLead target result
+        result
+
+    /// 到達済みの位置がposを包含するか。
+    let covers (pos: WalState) =
+        function
+        | Some(current: WalState) -> (current.FileNumber, current.Size) >= (pos.FileNumber, pos.Size)
+        | None -> false
+
+    /// 待機位置に応じた次の同期手順を決める。
+    let awaitStepOf (pos: WalState) =
+        lock gate (fun () ->
+            match state with
+            | SyncState.Idle(synced, _) when covers pos synced -> SyncStep.SyncDone
+            | SyncState.Idle(synced, pending) ->
+                let target = laterOr pos pending
+                state <- SyncState.Leading(synced, target, pending)
+                SyncStep.SyncLead target
+            | SyncState.Leading _ ->
+                System.Threading.Monitor.Wait gate |> ignore
+                SyncStep.SyncWait
+            | SyncState.Failed(e, _) -> SyncStep.SyncFail e)
+
+    /// posがfsync済みになるまで待つ。
+    /// 先頭の待機者がリーダーとして同期する。
     [<TailCall>]
     let rec awaitLoop (pos: WalState) =
-        let step =
-            lock gate (fun () ->
-                match state with
-                | SyncState.Idle(synced, _) when covers pos synced -> SyncStep.SyncDone
-                | SyncState.Idle(synced, pending) ->
-                    let target = laterOr pos pending
-                    state <- SyncState.Leading(synced, target, pending)
-                    SyncStep.SyncLead target
-                | SyncState.Leading _ ->
-                    System.Threading.Monitor.Wait gate |> ignore
-                    SyncStep.SyncWait
-                | SyncState.Failed(e, _) -> SyncStep.SyncFail e)
-
-        match step with
+        match awaitStepOf pos with
         | SyncStep.SyncWait -> awaitLoop pos
         | SyncStep.SyncDone -> OkUnit
-        | SyncStep.SyncLead target ->
-            let target =
-                if batchDelayMicros > 0 then
-                    if batchDelayMicros >= 1000 then
-                        System.Threading.Thread.Sleep(batchDelayMicros / 1000)
-                    else
-                        let deadline =
-                            System.Diagnostics.Stopwatch.GetTimestamp()
-                            + int64 batchDelayMicros * System.Diagnostics.Stopwatch.Frequency / 1_000_000L
-
-                        spin deadline
-
-                    lock gate (fun () ->
-                        match state with
-                        | SyncState.Leading(synced, _, pending) ->
-                            let t = laterOr target pending
-                            state <- SyncState.Leading(synced, t, pending)
-                            t
-                        | _ -> target)
-                else
-                    target
-
-            let result = protect (fun () -> sync target) >>= id
-
-            lock gate (fun () ->
-                state <-
-                    match result with
-                    | Ok() ->
-                        match state with
-                        | SyncState.Leading(synced, _, pending) -> SyncState.Idle(Some(laterOr target synced), pending)
-                        | current -> current
-                    | Error e ->
-                        let failed =
-                            match state with
-                            | SyncState.Leading(_, _, pending) -> laterOr target pending
-                            | _ -> target
-
-                        SyncState.Failed(e, Some failed)
-
-                System.Threading.Monitor.PulseAll gate)
-
-            result
+        | SyncStep.SyncLead target -> syncAsLeader target
         | SyncStep.SyncFail e -> err e
+
+    /// 失敗状態に応じた回復手順を決め、リード開始時は状態を遷移する。
+    let recoverStepOf () =
+        lock gate (fun () ->
+            match state with
+            | SyncState.Idle _
+            | SyncState.Leading _ -> RecoverStep.RecoverNotNeeded
+            | SyncState.Failed(_, Some pos) ->
+                state <- SyncState.Leading(None, pos, None)
+                RecoverStep.RecoverLead pos
+            | SyncState.Failed(e, None) -> RecoverStep.RecoverFail e)
+
+    /// 回復の同期結果を状態へ反映し、待機者を起こす。
+    let completeRecover (pos: WalState) (result: Result<unit, DbError>) =
+        lock gate (fun () ->
+            state <-
+                match result with
+                | Ok() -> SyncState.Idle(Some pos, None)
+                | Error e ->
+                    let failed =
+                        match state with
+                        | SyncState.Leading(_, _, pending) -> laterOr pos pending
+                        | _ -> pos
+
+                    SyncState.Failed(e, Some failed)
+
+            System.Threading.Monitor.PulseAll gate)
+
+    /// 最後に失敗した位置を同期し直して回復する。
+    let recoverAsLeader (pos: WalState) =
+        let result = protect (fun () -> sync pos) >>= id
+        completeRecover pos result
+        result
 
     /// 失敗していればそのエラーを返す。
     member _.Failure =
@@ -172,46 +214,13 @@ type internal CommitDurability
                 | SyncState.Failed _ -> ())
 
     /// 指定位置を同期し直して失敗状態を解除する。
-    /// <remarks>
-    /// 失敗状態では書き込みを受け付けないので、WALは失敗時から変わらない。
-    /// 最後に失敗した位置を同じ手順でfsyncし直せれば、永続化は回復する。
-    /// 失敗位置が不明（登録前の失敗）なら回復できない。
-    /// 既に失敗状態でなければ何もしない。
-    /// </remarks>
     member _.Recover() =
         if mode <> DurabilityMode.Full then
             OkUnit
         else
-            let step =
-                lock gate (fun () ->
-                    match state with
-                    | SyncState.Idle _
-                    | SyncState.Leading _ -> RecoverStep.RecoverNotNeeded
-                    | SyncState.Failed(_, Some pos) ->
-                        state <- SyncState.Leading(None, pos, None)
-                        RecoverStep.RecoverLead pos
-                    | SyncState.Failed(e, None) -> RecoverStep.RecoverFail e)
-
-            match step with
+            match recoverStepOf () with
             | RecoverStep.RecoverNotNeeded -> OkUnit
-            | RecoverStep.RecoverLead pos ->
-                let result = protect (fun () -> sync pos) >>= id
-
-                lock gate (fun () ->
-                    state <-
-                        match result with
-                        | Ok() -> SyncState.Idle(Some pos, None)
-                        | Error e ->
-                            let failed =
-                                match state with
-                                | SyncState.Leading(_, _, pending) -> laterOr pos pending
-                                | _ -> pos
-
-                            SyncState.Failed(e, Some failed)
-
-                    System.Threading.Monitor.PulseAll gate)
-
-                result
+            | RecoverStep.RecoverLead pos -> recoverAsLeader pos
             | RecoverStep.RecoverFail e -> err e
 
     /// 指定位置まで同期済みになるまで待つ。

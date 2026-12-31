@@ -55,7 +55,12 @@ module internal DdlAlterShared =
 
     /// 条件が真なら制約違反エラーを返す。
     let rejectIf (message: string) (condition: bool) =
-        rejectIfWith (fun () -> DbError.constraintViolation message) condition
+        result {
+            if condition then
+                return! DbError.constraintViolation message |> err
+            else
+                return ()
+        }
 
     /// ALTERで行数を合わせるときの、想定外の列数のエラー。
     let private widthError (schema: TableSchema) (row: Row) (expected: int) =
@@ -111,12 +116,10 @@ module internal DdlAlterShared =
         (txn: Transaction)
         (store: RowStore)
         =
-        RowStoreScan.scan space [||] 0 store
-        >>= SstScan.withScan (rewriteSpaceLoop cancel space transform txn)
-
-    /// テーブルkeyspaceの行変換器を作る。
-    let private rewriteTableOf (cancel: System.Threading.CancellationToken) (schema: TableSchema) =
-        rewriteSpace cancel schema.Storage
+        result {
+            let! scan = RowStoreScan.scan space [||] 0 store
+            return! SstScan.withScan (rewriteSpaceLoop cancel space transform txn) scan
+        }
 
     /// 行を書き換えてカタログと統計をtransactionへ記録する。
     let private rewriteAndRecord
@@ -124,14 +127,17 @@ module internal DdlAlterShared =
         (schema: TableSchema)
         (nextDefn: TableDefinition)
         (transform: Row -> Result<Row option, DbError>)
-        (txn: Transaction)
         (state: ExecState)
+        (txn: Transaction)
         =
-        rewriteTableOf state.Cancel schema transform txn state.Store
-        |> Result.map (fun txn ->
-            txn
-            |> CatalogStore.putTableInTxn nextDefn
-            |> CatalogStore.removeStatsInTxn tableName)
+        result {
+            let! rewritten = rewriteSpace state.Cancel schema.Storage transform txn state.Store
+
+            return
+                rewritten
+                |> CatalogStore.putTableInTxn nextDefn
+                |> CatalogStore.removeStatsInTxn tableName
+        }
 
     /// 行書き換えtransactionを組み立てる（ADD / DROP COLUMNで共有）。
     let rewriteBuildOf
@@ -140,11 +146,11 @@ module internal DdlAlterShared =
         (columns: ColumnDefinition list)
         (nextDefn: TableDefinition)
         (transform: Row -> Result<Row option, DbError>)
-        (txn: Transaction)
         (state: ExecState)
+        (txn: Transaction)
         =
         let nextSchema = { withIndexes with Columns = columns }
-        rewriteAndRecord tableName nextSchema nextDefn transform txn state
+        rewriteAndRecord tableName nextSchema nextDefn transform state txn
 
     /// ALTERの行書き換えが1transactionの上限を超える見込みか。
     /// 統計（ANALYZE）があるときだけ判定する。

@@ -39,14 +39,6 @@ module internal EngineMeta =
     /// 列のSQL型名。
     let private typeOf (col: ColumnDefinition) = DataType.toSqlName col.DataType
 
-    /// 列のSQL型名（DECIMAL(p, s)の型引数を含む）。
-    let private typeSql (col: ColumnDefinition) =
-        match col.TypeArguments with
-        | [] -> typeOf col
-        | args ->
-            let values = args |> List.map (fun (_, n) -> string n)
-            sprintf "%s(%s)" (typeOf col) (System.String.Join(", ", values))
-
     let private isPk (defn: TableDefinition) (col: ColumnDefinition) =
         defn.PrimaryKeyColumns |> List.exists (SqlName.equal col.Name)
 
@@ -70,6 +62,14 @@ module internal EngineMeta =
             |> StatementResult.ofRows 0 [| "column"; "type"; "nullable"; "primary_key"; "unique"; "default" |]
         | None -> sprintf "テーブル%sが存在しません" table |> DbError.notFound |> err
 
+    /// 列のSQL型名（DECIMAL(p, s)の型引数を含む）。
+    let private typeSql (col: ColumnDefinition) =
+        match col.TypeArguments with
+        | [] -> typeOf col
+        | args ->
+            let values = args |> List.map (fun (_, n) -> string n)
+            sprintf "%s(%s)" (typeOf col) (System.String.Join(", ", values))
+
     /// 参照アクションのSQL断片（既定のNO ACTIONは省略）。
     let private referentialActionSql (event: string) =
         function
@@ -90,11 +90,6 @@ module internal EngineMeta =
             | None -> r.ParentTable
 
         target + referenceActionsSql r.OnDelete r.OnUpdate
-
-    /// テーブルレベルの外部キーの参照先を `表(列, ...)` にする。
-    let private referencesOf (fk: ForeignKeyDefinition) =
-        sprintf "%s(%s)" fk.ParentTable (System.String.Join(", ", fk.ParentColumns))
-        + referenceActionsSql fk.OnDelete fk.OnUpdate
 
     /// 列定義1行分のSQLを組み立てる。
     let private columnSql (defn: TableDefinition) (col: ColumnDefinition) =
@@ -135,6 +130,11 @@ module internal EngineMeta =
                    | Some r -> SqlName.equal r.ParentTable fk.ParentTable
                    | None -> false)
         | _ -> false
+
+    /// テーブルレベルの外部キーの参照先を `表(列, ...)` にする。
+    let private referencesOf (fk: ForeignKeyDefinition) =
+        sprintf "%s(%s)" fk.ParentTable (System.String.Join(", ", fk.ParentColumns))
+        + referenceActionsSql fk.OnDelete fk.OnUpdate
 
     /// テーブルレベルの制約（複合主キー・テーブルUNIQUE・外部キー）のSQL。
     let private tableConstraintSql (defn: TableDefinition) (catalog: Catalog) =

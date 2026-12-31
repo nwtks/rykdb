@@ -70,7 +70,10 @@ module internal DropCleanup =
 
     /// 既存の未完了対象を残したまま、新しい後始末対象を追加する。
     let add (root: string) (spaces: string list) =
-        pending root >>= fun existing -> write root (List.distinct (existing @ spaces))
+        result {
+            let! existing = pending root
+            return! write root (List.distinct (existing @ spaces))
+        }
 
     /// 後始末が完了したらジャーナルを消す。
     let private clear (root: string) =
@@ -90,14 +93,19 @@ module internal DropCleanup =
     /// 完了した対象だけをジャーナルから外す（別の未完了のDROPを残す）。
     /// 空になったらジャーナル自体を消す。
     let remove (root: string) (spaces: string list) =
-        if System.String.IsNullOrEmpty root || List.isEmpty spaces then
-            OkUnit
-        else
-            pending root
-            >>= fun existing ->
+        result {
+            if System.String.IsNullOrEmpty root || List.isEmpty spaces then
+                return ()
+            else
+                let! existing = pending root
                 let drop = Set.ofList spaces
                 let kept = existing |> List.filter (fun space -> not (Set.contains space drop))
-                if List.isEmpty kept then clear root else write root kept
+
+                if List.isEmpty kept then
+                    return! clear root
+                else
+                    return! write root kept
+        }
 
 /// 中断したDROPのkeyspace後始末をopen時に再開する。
 module internal DropCleanupRecovery =
@@ -122,26 +130,17 @@ module internal DropCleanupRecovery =
             | Error _ -> ret (current, List.length remaining)
 
     /// 未完了の後始末を再開する（起動時に呼ぶ）。
-    /// <remarks>
-    /// 後始末の失敗でopenを止めない。
-    /// 対象は既にカタログから消えたkeyspaceで、読めなくても他のデータは使える。
-    /// 失敗したら失敗分だけジャーナルに残し、次のopenで再試行する。
-    /// カタログに現れたkeyspace（CREATE INDEXのジャーナルの取り消し）と
-    /// 完了したkeyspaceは、その場でジャーナルから外す。
-    /// ジャーナル自体を読めないときだけErrorを返す（呼び出し側は無視してよい）。
-    /// </remarks>
     let recover (mgr: TransactionManager) (store: RowStore) (catalog: Catalog) =
-        DropCleanup.pending store.Root
-        >>= fun spaces ->
+        result {
+            let! spaces = DropCleanup.pending store.Root
             let targets = spaces |> List.filter (shouldClean catalog)
             let settled = spaces |> List.filter (fun space -> not (shouldClean catalog space))
+            let! ready, remaining = clear (store, mgr) targets
+            let processed = List.length targets - remaining
+            let finished = settled @ (targets |> List.take processed)
 
-            clear (store, mgr) targets
-            >>= fun (ready, remaining) ->
-                let processed = List.length targets - remaining
-                let finished = settled @ (targets |> List.take processed)
+            if not (List.isEmpty finished) then
+                DropCleanup.remove store.Root finished |> ignore
 
-                if not (List.isEmpty finished) then
-                    DropCleanup.remove store.Root finished |> ignore
-
-                ret ready
+            return ready
+        }

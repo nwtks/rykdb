@@ -77,7 +77,8 @@ module internal SessionHelpers =
             | LocalSession.Closed -> true
             | LocalSession.Open _ -> false)
 
-    /// WriteGate内で現在の接続状態を読む（Closedならエラー）。
+    /// WriteGate内で現在の接続状態を読む。
+    /// Closedならエラー。
     let currentLocal (runtime: SessionRuntime) =
         match lock runtime.StateGate (fun () -> runtime.Local) with
         | LocalSession.Closed -> closedError () |> err
@@ -131,17 +132,19 @@ module internal SessionHelpers =
         else
             validateParameter parameters 0
 
-    /// SQLを解析する（解析結果は接続内の上限付きLRUキャッシュから再利用する）。
+    /// SQLを解析する。
+    /// 解析結果は接続内の上限付きLRUキャッシュから再利用する。
     /// キャッシュするのはASTだけで、計画は毎回現在のカタログ・統計から組み立てる。
     let private parseCached (runtime: SessionRuntime) (key: obj) (parse: unit -> Result<Statement list, DbError>) =
         lock runtime.StateGate (fun () ->
-            match runtime.ParseCache.TryGetValue key with
-            | true, entry ->
-                entry.LastUsed <- System.Diagnostics.Stopwatch.GetTimestamp()
-                ret entry.Statements
-            | false, _ ->
-                parse ()
-                >>= fun statements ->
+            result {
+                match runtime.ParseCache.TryGetValue key with
+                | true, entry ->
+                    entry.LastUsed <- System.Diagnostics.Stopwatch.GetTimestamp()
+                    return entry.Statements
+                | false, _ ->
+                    let! statements = parse ()
+
                     if runtime.ParseCache.Count >= ParseCacheCapacity then
                         let victim = runtime.ParseCache |> Seq.minBy (fun kv -> kv.Value.LastUsed)
                         runtime.ParseCache.Remove victim.Key |> ignore
@@ -149,9 +152,11 @@ module internal SessionHelpers =
                     runtime.ParseCache.[key] <-
                         ParseCacheEntry(statements, System.Diagnostics.Stopwatch.GetTimestamp())
 
-                    ret statements)
+                    return statements
+            })
 
-    /// 位置パラメータ付きSQLを解析する（同じSQL・同じ値なら解析結果を再利用する）。
+    /// 位置パラメータ付きSQLを解析する。
+    /// 同じSQL・同じ値なら解析結果を再利用する。
     let parseStatementsFor (parameters: SqlValue array) (sql: string) (runtime: SessionRuntime) =
         if parameters.Length = 0 then
             parseCached runtime (box sql) (fun () -> Parser.parseStatementsWith [||] sql)
@@ -170,22 +175,26 @@ module internal SessionHelpers =
 
     /// 名前付きパラメータを検査し、Blobの配列を呼び出し側と切り離す。
     let prepareNamedParameters (named: Map<string, SqlValue>) =
-        if obj.ReferenceEquals(named, null) then
-            DbError.typeError "parametersにnullは指定できません" |> err
-        else
-            validateNamedParameter (Map.toList named)
-            |> Result.map (fun () ->
-                if Map.isEmpty named then
-                    named
-                else
-                    Map.map (fun _ value -> SqlValue.copyValue value) named)
+        result {
+            if obj.ReferenceEquals(named, null) then
+                return! DbError.typeError "parametersにnullは指定できません" |> err
+            else
+                do! validateNamedParameter (Map.toList named)
 
-    /// 名前付きパラメータSQLを解析する（同じSQL・同じ値なら解析結果を再利用する）。
+                if Map.isEmpty named then
+                    return named
+                else
+                    return Map.map (fun _ value -> SqlValue.copyValue value) named
+        }
+
+    /// 名前付きパラメータSQLを解析する。
+    /// 同じSQL・同じ値なら解析結果を再利用する。
     let parseStatementsForNamed (named: Map<string, SqlValue>) (sql: string) (runtime: SessionRuntime) =
         let key = NamedParseKey(sql, named) :> obj
         parseCached runtime key (fun () -> Parser.parseStatementsWithNamed [||] named sql)
 
-    /// 上限から実行用の制限を作る（残予算を反映する）。
+    /// 上限から実行用の制限を作る。
+    /// 残予算を反映する。
     let limitsOfBudget (limits: ResultLimits) (budget: ResultBudget) =
         {
             MaxRows = max 0L budget.RowsLeft
@@ -226,14 +235,16 @@ module internal SessionHelpers =
 
     /// セーブポイント操作を接続ローカルのtransactionへ適用する。
     let runSavepoint (state: TxnState) (op: Transaction -> Result<Transaction, DbError>) =
-        if state.ReadOnly then
-            DbError.create ErrorKind.SyntaxError "読み取り専用transactionではセーブポイントを使えません" |> err
-        else
-            match TxnState.currentTxn state with
-            | Some txn ->
-                op txn
-                |> Result.map (fun next -> { state with Pending = Some next }, StatementResult.Empty)
-            | None -> DbError.create ErrorKind.SyntaxError "transactionの外ではセーブポイントを使えません" |> err
+        result {
+            if state.ReadOnly then
+                return! DbError.create ErrorKind.SyntaxError "読み取り専用transactionではセーブポイントを使えません" |> err
+            else
+                match TxnState.currentTxn state with
+                | Some txn ->
+                    let! next = op txn
+                    return { state with Pending = Some next }, StatementResult.Empty
+                | None -> return! DbError.create ErrorKind.SyntaxError "transactionの外ではセーブポイントを使えません" |> err
+        }
 
     /// 書き込み先のデータを読む文か。
     let isDmlStatement =
