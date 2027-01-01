@@ -20,6 +20,7 @@
     <Compile Include="CorrelatedBenchmarks.fs" />
     <Compile Include="ScalingBenchmarks.fs" />
     <Compile Include="ConcurrencyBenchmarks.fs" />
+    <Compile Include="Compare.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>
 

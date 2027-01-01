@@ -142,6 +142,16 @@ type ConcurrencyBenchmarks() =
         System.Threading.Tasks.Task.WaitAll tasks
         sessions.Length * QueriesPerSession
 
+    /// 1接続で `count` 回SELECTを実行する（並行時の伸び率の基準）。
+    let runSerial (session: Session) (sql: string) (count: int) =
+        let mutable rows = 0L
+
+        for _ in 1..count do
+            let result = ConcurrencyCheck.ok (session.Execute sql)
+            rows <- rows + int64 (Array.length result.Rows)
+
+        rows
+
     [<GlobalSetup>]
     member _.Setup() =
         templateDir <- ConcurrencyEnv.newDir "concurrency-template"
@@ -358,3 +368,16 @@ type ConcurrencyBenchmarks() =
 
         ddlTask.Wait()
         sessions.Length * QueriesPerSession
+
+    /// 1接続で `SessionCount * QueriesPerSession` 回の `SELECT COUNT(*) FROM t`。
+    /// `ParallelSelect` と同じ総クエリ数で、並行時の伸び率の基準にする。
+    [<Benchmark>]
+    member _.SingleSelect() =
+        runSerial sessions.[0] "SELECT COUNT(*) FROM t" (SessionCount * QueriesPerSession)
+
+    /// 1接続で `SessionCount * QueriesPerSession` 回の `SELECT 1`。
+    /// `ParallelConstantSelect` と同じ総クエリ数で、固定費の伸び率の基準にする。
+    [<Benchmark>]
+    [<InvocationCount(16)>]
+    member _.SingleConstantSelect() =
+        runSerial sessions.[0] "SELECT 1" (SessionCount * QueriesPerSession)

@@ -67,9 +67,12 @@ type QueryBenchmarks() =
     let mutable root = ""
     /// `pointSql` をparseした文。parseを除いた実行を測るために1回だけ作る。
     let mutable parsedLookup = Unchecked.defaultof<Statement>
+    /// `pointSql` のSELECT文。計画だけの計測で使う。
+    let mutable lookupSelect = Unchecked.defaultof<SelectStatement>
     /// `pointSql` の計画。parseとplanを除いた実行を測るために1回だけ作る。
     let mutable lookupPlan = Unchecked.defaultof<PlannedQuery>
     /// 4テーブル結合のDP / 貪欲計画（A/B用）。
+    let mutable join4SparseSelect = Unchecked.defaultof<SelectStatement>
     let mutable join4SparseDp = Unchecked.defaultof<PlannedQuery>
     let mutable join4SparseGreedy = Unchecked.defaultof<PlannedQuery>
     let mutable join4DenseDp = Unchecked.defaultof<PlannedQuery>
@@ -85,6 +88,10 @@ type QueryBenchmarks() =
     let filterSql = "SELECT COUNT(*) FROM t WHERE a < 50"
     let constantSql = "SELECT 1 FROM t"
     let constantCountSql = "SELECT COUNT(*) FROM t WHERE 1 = 1"
+    let literalSql = "SELECT 1"
+    let groupBySql = "SELECT a, COUNT(*) FROM t GROUP BY a"
+    let distinctSql = "SELECT DISTINCT a FROM t"
+    let orderBySql = "SELECT a FROM t ORDER BY a LIMIT 10"
     let joinSql = "SELECT COUNT(*) FROM a JOIN b ON a.id = b.id JOIN c ON b.id = c.id"
     let mergeJoinSql = "SELECT COUNT(*) FROM a JOIN b ON a.id = b.id"
     // 左を主キー1行に絞るので右を主キーで引く（IndexNestedLoop(pk)）。
@@ -192,6 +199,7 @@ type QueryBenchmarks() =
             | Error e -> failwith (DbError.toDisplayString e)
 
         parsedLookup <- Statement.Select select
+        lookupSelect <- select
         lookupPlan <- session.PrepareSelect select |> Check.ok
 
         let selectOf sql =
@@ -200,12 +208,10 @@ type QueryBenchmarks() =
             | Ok _ -> failwithf "1文の SELECT である必要があります: %s" sql
             | Error e -> failwith (DbError.toDisplayString e)
 
-        join4SparseDp <- session.PrepareSelect(selectOf join4SparseSql) |> Check.ok
-
-        join4SparseGreedy <-
-            session.PrepareSelectWith(JoinOrderStrategy.Greedy, selectOf join4SparseSql)
-            |> Check.ok
-
+        let join4SparseStmt = selectOf join4SparseSql
+        join4SparseSelect <- join4SparseStmt
+        join4SparseDp <- session.PrepareSelect join4SparseStmt |> Check.ok
+        join4SparseGreedy <- session.PrepareSelectWith(JoinOrderStrategy.Greedy, join4SparseStmt) |> Check.ok
         join4DenseDp <- session.PrepareSelect(selectOf join4DenseSql) |> Check.ok
 
         join4DenseGreedy <-
@@ -344,6 +350,38 @@ type QueryBenchmarks() =
         finally
             ctx.Scope.DisposeAll()
 
+    /// parse済みの文から計画だけを組み立てる（計画キャッシュなし）。
+    [<Benchmark>]
+    member _.PlanPoint() =
+        let plan = session.PrepareSelect lookupSelect |> Check.ok
+
+        try
+            plan.Input.Columns.Length
+        finally
+            plan.Context.Scope.DisposeAll()
+
+    /// 疎な4テーブルJOINの計画だけを組み立てる（DP）。
+    [<Benchmark>]
+    member _.PlanJoin4SparseDp() =
+        let plan = session.PrepareSelect join4SparseSelect |> Check.ok
+
+        try
+            plan.Input.Columns.Length
+        finally
+            plan.Context.Scope.DisposeAll()
+
+    /// 疎な4テーブルJOINの計画だけを組み立てる（貪欲法）。
+    [<Benchmark>]
+    member _.PlanJoin4SparseGreedy() =
+        let plan =
+            session.PrepareSelectWith(JoinOrderStrategy.Greedy, join4SparseSelect)
+            |> Check.ok
+
+        try
+            plan.Input.Columns.Length
+        finally
+            plan.Context.Scope.DisposeAll()
+
     /// 全件のCOUNT(*)。
     /// 現状は値もデコードするため、値の遅延デコードの効果を測る基準になる。
     [<Benchmark>]
@@ -364,6 +402,22 @@ type QueryBenchmarks() =
     /// 定数述語のCOUNT(*)（行の値を一切読まない）。
     [<Benchmark>]
     member this.CountConstantWhere() = this.Exec constantCountSql
+
+    /// 定数 SELECT 1（行を一切読まないクエリの固定費）。
+    [<Benchmark>]
+    member this.SelectLiteral() = this.Exec literalSql
+
+    /// 全件の GROUP BY（通常経路の集約。スピル強制版は SpillBenchmarks）。
+    [<Benchmark>]
+    member this.GroupByA() = this.Exec groupBySql
+
+    /// 全件の DISTINCT（通常経路の重複除去）。
+    [<Benchmark>]
+    member this.DistinctA() = this.Exec distinctSql
+
+    /// 全件の ORDER BY ... LIMIT 10（通常経路のソート）。
+    [<Benchmark>]
+    member this.OrderByLimit10() = this.Exec orderBySql
 
     /// 3テーブルJOIN（主キー同士の等値結合）。
     [<Benchmark>]
@@ -482,6 +536,10 @@ type SpillBenchmarks() =
     member private _.Exec(sql: string) =
         session.Execute sql |> Check.ok |> ignore
 
+    /// 通常経路（スピルなし）で同じSQLを実行する。`*Spill` との比較基準。
+    member private _.ExecNoSpill(sql: string) =
+        baseline.Execute sql |> Check.ok |> ignore
+
     /// 結果を順序非依存の文字列にする（退避経路と通常経路の比較用）。
     member private _.RowsText(s: Session, sql: string) =
         let res = s.Execute sql |> Check.ok
@@ -570,13 +628,37 @@ type SpillBenchmarks() =
     [<Benchmark>]
     member this.SortSpill() = this.Exec sortSql
 
+    /// スピルなしの基準（`DistinctSpill` と同じSQLを通常経路で実行する）。
+    [<Benchmark>]
+    member this.DistinctNoSpill() = this.ExecNoSpill distinctSql
+
+    /// スピルなしの基準（`GroupBySpill` と同じSQL）。
+    [<Benchmark>]
+    member this.GroupByNoSpill() = this.ExecNoSpill groupBySql
+
+    /// スピルなしの基準（`Join3TablesSpill` と同じSQL）。
+    [<Benchmark>]
+    member this.Join3TablesNoSpill() = this.ExecNoSpill joinSql
+
+    /// スピルなしの基準（`JoinByValueSpill` と同じSQL）。
+    [<Benchmark>]
+    member this.JoinByValueNoSpill() = this.ExecNoSpill joinByValueSql
+
+    /// スピルなしの基準（`SortSpill` と同じSQL）。
+    [<Benchmark>]
+    member this.SortNoSpill() = this.ExecNoSpill sortSql
+
 /// compactionのベンチマーク。
-/// L0に4ファイル（各25,000件）を作り、1回のL0 → L1 compactionを測る。
+/// L0に `RowsPerFile` 件のファイルを4本作り、1回のL0 → L1 compactionを測る。
 [<MemoryDiagnoser>]
 type CompactionBenchmarks() =
     let mutable dir = ""
     let mutable version = Version.Empty
     let mutable added: FileMetaData list = []
+
+    /// 1ファイルあたりの行数（L0ファイルは4本）。
+    [<Params(25_000, 100_000)>]
+    member val RowsPerFile = 0 with get, set
 
     member private _.OpenScan(f: FileMetaData) =
         match SstReader.openPartial (FileMetaData.path dir f.FileNumber) with
@@ -584,10 +666,10 @@ type CompactionBenchmarks() =
         | Ok partial -> Ok(SstRange.rangeScanPartialRaw [||] 0 partial)
 
     [<GlobalSetup>]
-    member _.Setup() =
+    member this.Setup() =
         dir <- BenchEnv.newTempDir "compaction"
         let fileCount = 4
-        let rowsPerFile = 25_000
+        let rowsPerFile = this.RowsPerFile
         let mutable current = Version.Empty
 
         for file in 0 .. fileCount - 1 do
@@ -836,9 +918,10 @@ type IndexBenchmarks() =
         let covered = rowsOf indexed "SELECT a FROM t WHERE a = 500"
         let fetched = rowsOf indexed "SELECT b FROM t WHERE a = 500"
         let counted = rowsOf indexed "SELECT COUNT(*) FROM t WHERE a = 500"
+        let ranged = rowsOf indexed "SELECT a FROM t WHERE a BETWEEN 100 AND 199"
 
-        if covered <> 20 || fetched <> 20 || counted <> 1 then
-            failwithf "索引ベンチの前提が崩れています（covered=%d, fetched=%d, counted=%d）" covered fetched counted
+        if covered <> 20 || fetched <> 20 || counted <> 1 || ranged <> 2000 then
+            failwithf "索引ベンチの前提が崩れています（covered=%d, fetched=%d, counted=%d, ranged=%d）" covered fetched counted ranged
 
         printfn
             "索引のストレージ: 索引あり=%d バイト / 索引なし=%d バイト（差 %d バイト）"
@@ -874,6 +957,11 @@ type IndexBenchmarks() =
     [<Benchmark>]
     member _.IndexCoveredCount() =
         rowsOf indexed "SELECT COUNT(*) FROM t WHERE a = 500"
+
+    /// 被覆の範囲読み（索引列 + 主キーだけで完結する）。
+    [<Benchmark>]
+    member _.IndexCoveredRange() =
+        rowsOf indexed "SELECT a FROM t WHERE a BETWEEN 100 AND 199"
 
     /// 非被覆の範囲読み。
     [<Benchmark>]

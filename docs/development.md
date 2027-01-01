@@ -311,6 +311,12 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class op
 dotnet run -c Release --project tools/RykDb.Bench -- --class storage
 dotnet run -c Release --project tools/RykDb.Bench -- --class concurrency
 
+# storage / concurrency を含む全クラス
+dotnet run -c Release --project tools/RykDb.Bench -- --class all
+
+# 前後比較用の短いシナリオ集（既定ジョブのまま）
+dotnet run -c Release --project tools/RykDb.Bench -- --profile smoke
+
 # 短いジョブ
 dotnet run -c Release --project tools/RykDb.Bench -- --quick
 
@@ -320,18 +326,31 @@ dotnet run -c Release --project tools/RykDb.Bench -- --dry
 # シナリオを絞る
 dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
   --filter "*QueryBenchmarks.PointLookup" --filter "*PointLookupParsed*"
+
+# 変更前後の比較（ベンチマークは実行しない）
+dotnet run -c Release --project tools/RykDb.Bench -- \
+  --compare /path/to/before/results BenchmarkDotNet.Artifacts/results
 ```
 
 出力は実行時のカレントディレクトリにある`BenchmarkDotNet.Artifacts/`に保存される。
+ベンチマークの結果と基準はマシン依存なので、リポジトリには保存しない。
+前後比較は、変更前に`BenchmarkDotNet.Artifacts/results/`を任意の場所へ退避し、
+変更後に`--compare`で基準と現行のパスを指定する。
+パスには`*-report-full.json`を含むディレクトリか、レポート1ファイルを渡す。
+`--compare`はベンチマークを実行せず、`--class` / `--profile` / `--filter`とは併用できない。
+MeanまたはAllocの比が±10%を超えた行に`*`が付く。
 
 主なシナリオは次のとおり。
 
 - クエリ:
   `PointLookup`、`PointLookup500`、`CountStar`、`RangeScan`、
-  `FilterSeqScan`、`SelectConstant`、`CountConstantWhere`
+  `FilterSeqScan`、`SelectConstant`、`CountConstantWhere`、
+  `SelectLiteral`、`GroupByA`、`DistinctA`、`OrderByLimit10`
 - 構文解析・計画・実行:
   `ParsePoint`、`PointLookupParsed`、`PointLookupPlanned`、
-  `PointLookupStorage`
+  `PointLookupStorage`、`PlanPoint`、`PlanJoin4SparseDp`、
+  `PlanJoin4SparseGreedy`
+  （`PlanPoint` 以降は計画だけを組み立て、実行を含まない）
 - DML・結合:
   `Insert100Rows`、`Insert10kRows`、`Join3Tables`、
   `MergeJoin2Tables`、`IndexNestedLoop2Tables`、
@@ -349,7 +368,8 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
   `InMarkJoin`、`InMarkJoinNested`
   （`InnerRows` = 1000 / 10000と `Indexed` = false / trueの直積。
   外側1000行の固定で、内側の行数と索引の有無による伸び方を見る。
-  `InMarkJoinNested` は相関が非等値のマーク結合で、`IN`のキーで内側を引く経路）
+  `InMarkJoinNested` は相関が非等値のマーク結合で、`IN`のキーで内側を引く経路。
+  `Indexed` = trueのときは`Setup`で`EXPLAIN`を取り、索引を使わない計画なら警告を出す）
 - 結合順と統計:
   `Join4TablesSparse` / `Dense`、
   `Join4TablesSparseDp` / `DenseDp`、
@@ -357,25 +377,31 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
   `Join4TablesSparseNoStats` / `DenseNoStats`
 - スピル:
   `DistinctSpill`、`GroupBySpill`、`Join3TablesSpill`、
-  `JoinByValueSpill`、`SortSpill`
+  `JoinByValueSpill`、`SortSpill`、
+  `DistinctNoSpill`、`GroupByNoSpill`、`Join3TablesNoSpill`、
+  `JoinByValueNoSpill`、`SortNoSpill`
+  （後半5本は同じSQLを通常経路で実行する比較基準）
 - 並行性（`ConcurrencyBenchmarks`）:
   `ParallelConstantSelect`、`ParallelSelect`、`ReadOnlyTxnSelect`、
   `CommitWithoutLongTxn`、`CommitWithLongReadOnlyTxn`、`CommitWithManyActive`、
   `ParallelCommitsSameTable`、`ParallelCommitsDisjointTables`、
-  `SerializableRangeConflict`、`ReadersDuringCommits`、`DdlDuringWrites`
+  `SerializableRangeConflict`、`ReadersDuringCommits`、`DdlDuringWrites`、
+  `SingleSelect`、`SingleConstantSelect`
   （4接続の並行SELECT、長い読み取り専用transaction下のcommit、active 64件下のcommit、
-  同一表・別表への並行commit、SERIALIZABLEの範囲競合、commit中の読み取り、DDL待機中の書き込み）
+  同一表・別表への並行commit、SERIALIZABLEの範囲競合、commit中の読み取り、DDL待機中の書き込み。
+  `SingleSelect` / `SingleConstantSelect` は1接続で同じ総クエリ数を実行する伸び率の基準）
 - 式評価・演算子:
   `MatchesLiteralV`、`MatchesColumnV`、`MatchesBinaryV`、
   `MatchesComplexV`、`MatchesComplexJoinedV`、
   `CompareValuesV`、`OpMaterialize`、`OpFilterMapTake`、`NextStep`
 - 索引・ストレージ:
   `IndexCoveredLookup`、`IndexFetchLookup`、
-  `IndexCoveredCount`、`IndexFetchRange`、
+  `IndexCoveredCount`、`IndexCoveredRange`、`IndexFetchRange`、
   `InsertWithIndex100Rows`、`InsertNoIndex100Rows`、
   `RowStorePointLookup`、`EnginePointLookup`
 - compaction:
   `CompactL0`
+  （`RowsPerFile` = 25000 / 100000で、L0ファイル4本を1回compactする）
 
 クエリ系ベンチマークは`Session.OpenWithSync`で初期化する。
 データ投入後にCloseして再度開き、stored SSTableを含む状態で計測する。
@@ -388,6 +414,8 @@ dotnet run -c Release --project tools/RykDb.Bench -- --class query --quick \
 計画と実行を分けるシナリオでは、`Session.PrepareSelect`（internal）で計画だけを作り、
 `PlanExec.exec`と`Op.toArrayLimited`を繰り返す。
 実行ごとに`Scope.DisposeAll()`を呼ぶ。
+`PlanPoint`、`PlanJoin4SparseDp`、`PlanJoin4SparseGreedy`は計画だけを組み立て、
+`Session.PrepareSelect` / `PrepareSelectWith`の時間を測る。
 
 `PointLookup`は`Session.Execute`（計画キャッシュあり）、
 `PointLookupParsed`は`Session.ExecuteStatement`（キャッシュなし）を使う。
