@@ -12,8 +12,7 @@ namespace RykDb.Core
 /// Subのcloserには呼び出し側のnextを含めない（writerが連結するため）。
 module internal ExprSteps =
     /// 式1つ分の手順。
-    /// Subのcloserを先に与えておくことで、式の出力が終わってから閉じ括弧などを出す順序を、
-    /// 末尾再帰のまま表現できる。
+    /// Subのcloserを先に与えておくことで、式の出力が終わってから閉じ括弧などを出す順序を、末尾再帰のまま表現できる。
     type internal Step =
         /// そのまま出力する文字列
         | Text of string
@@ -220,10 +219,6 @@ module internal Expr =
 
     /// `children` の逆変換。子の列を親ノードへ戻して式を組み直す。
     /// 自分では再帰しない（再帰は `rewriteWithC` / `rewrite` が行う）。
-    /// <remarks>
-    /// 子の個数が `children` と食い違うと `InternalError` で返す
-    /// （arityがずれるとここが最初に落ちる。`AstTests` が全ノード種で検査する）。
-    /// </remarks>
     let internal plugChildren (kids: Expr list) (e: Expr) =
         let (leftover, complete), parent = mapChildrenState plugChildrenStep (kids, true) e
 
@@ -236,11 +231,6 @@ module internal Expr =
 
     /// 書き換え待ちの親ノード。
     /// 子を1つずつ加工してから `plugChildren` で組み立てる。
-    /// <remarks>
-    /// 継続はラムダではなく値として持つ（`Eval.Kont` / `ExecFrame` と同じ方針）。
-    /// `Parent` は子が加工される前の式、`Done` は加工済みの子（`children` の逆順）。
-    /// `Rest` が尽きたら `Done` を `plugChildren` に渡して親を組み直す。
-    /// </remarks>
     type private RewriteFrame =
         {
             /// 組み立ての雛形（子はまだ加工前）
@@ -288,12 +278,6 @@ module internal Expr =
                     | Error e -> err e
 
     /// 葉の書き換え関数で式を組み直す（CPS版）。
-    /// <remarks>
-    /// `rewriteLeaf` は「書き換えた式を受け取る継続」を取る。
-    /// サブクエリの実行のように、葉の書き換えが別の相互再帰を経て値を返す場合でも、
-    /// 継続を末尾で呼ぶ限りスタックは式の深さに依存しない。
-    /// 組み立ては `plugChildren`（`children` の逆変換）に任せる。
-    /// </remarks>
     let rewriteWithC
         (k: Expr -> Result<'r, DbError>)
         (rewriteLeaf: Expr -> (Expr -> Result<'r, DbError>) -> Result<'r, DbError>)
@@ -301,7 +285,7 @@ module internal Expr =
         =
         rewriteLoop rewriteLeaf k [] (Visit root)
 
-    /// 葉の書き換え関数で式を組み直す（末尾再帰。式の深さに依存せずスタックは一定）。
+    /// 葉の書き換え関数で式を組み直す。
     /// 葉の書き換えが失敗する版（束縛・集約の読み替えなど）。
     let private rewriteWith (rewriteLeaf: Expr -> Result<Expr, DbError>) (e: Expr) =
         rewriteWithC ret (fun e k -> rewriteLeaf e >>= k) e
@@ -340,7 +324,6 @@ module internal Expr =
 
     /// 式中のすべての列参照を列挙する。
     /// 束縛と空き列判定に使う。
-    /// 末尾再帰の明示スタック走査。
     let columnRefs =
         fold
             (fun acc e ->
@@ -491,7 +474,7 @@ module internal Expr =
         }
 
     /// 式をテキストへ戻す（EXPLAINやエラーメッセージ用）。
-    /// 「式」と「その式を出したあとに吐く文字列」を1本のスタックで表現し、末尾再帰で処理する。
+    /// 「式」と「その式を出したあとに吐く文字列」を1本のスタックで表現する。
     let toDisplayString (e: Expr) =
         let sb = System.Text.StringBuilder()
         ExprSteps.writeWith (displayPut sb) SqlLiteral.toSqlLiteral SqlLiteral.toSqlLiteral displayDialect e

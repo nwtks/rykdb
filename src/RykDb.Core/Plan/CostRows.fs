@@ -272,11 +272,10 @@ module internal CostRows =
         | v :: _ -> v
         | [] -> System.Double.PositiveInfinity
 
-    /// 見積りの作業項目を末尾再帰で畳み込む。
+    /// 見積りの作業項目を畳み込む。
     /// 派生テーブル・集合演算の枝は `VisitInContext` を積んで文脈を切り替える。
     /// 文脈の引き直しを呼び出しではなく作業項目にしたので自己再帰だけになり、
     /// すべての再帰呼び出しが末尾位置になる。
-    /// 作業項目を末尾再帰で畳み、論理木の推定行数を求める。
     [<TailCall>]
     let rec private estimateRowsLoop (statsOf: string -> TableStats option) (values: float list) =
         function

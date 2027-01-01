@@ -158,13 +158,6 @@ type internal MergeNode =
     | MergeNode of int * MergeHead * MergeNode * MergeNode
 
 /// 開いたソースのk-way merge。
-/// <remarks>
-/// 値として持ち回れる（1件読むたびに新しい `SstMerge` を返す）。
-/// ヒープは左偏木で、`descend` を明示スタックにして自己再帰を消す。
-/// 比較は `SstEntry.compare`（キー昇順・同一キーはSeqNo降順）。
-/// 完全に同じエントリが複数ソースにある場合はソース順で安定させる。
-/// 壊れたブロックは「そのソースの次を読む」時点でErrorになる。
-/// </remarks>
 type internal SstMerge = private SstMerge of bool * MergeNode
 
 module internal SstMerge =

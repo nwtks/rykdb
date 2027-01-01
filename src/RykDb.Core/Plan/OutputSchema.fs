@@ -229,7 +229,7 @@ module internal OutputSchema =
             addMarkSchema memo parent left name
             rest
 
-    /// 出力スキーマの作業項目を末尾再帰で処理する。
+    /// 出力スキーマの作業項目を処理する。
     [<TailCall>]
     let rec private fillOutputSchemasLoop (ctx: ExecContext) (inSchema: Schema) (memo: OutputSchemaMemo) =
         function

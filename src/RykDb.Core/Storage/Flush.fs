@@ -72,11 +72,6 @@ module internal Flush =
         }
 
     /// memtableをSSTableにしてMANIFESTへ反映し、WALを切り替える。
-    /// <remarks>
-    /// 失敗時は「次に採番するファイル番号を進めたVersion」とエラーを返す。
-    /// MANIFESTの反映結果が不明な場合でも、同じファイル番号を再利用して
-    /// MANIFESTが参照するSSTableを上書きしないため。
-    /// </remarks>
     let flushWithOptions
         (dir: string)
         (manifestNumber: ManifestNumber)

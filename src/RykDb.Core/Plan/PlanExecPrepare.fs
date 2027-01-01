@@ -7,16 +7,6 @@ namespace RykDb.Core
 
 module internal PlanExecPrepare =
     /// 結合ノードを後順で集める作業項目。
-    /// <remarks>
-    /// 下へ渡すスキーマは常に「入力スキーマ」schemaのまま。
-    /// outputOf child schemaは「childの出力スキーマ」であって、
-    /// childを実行するときの入力スキーマではない。
-    /// ここを間違えると、`SELECT SUM(age) FROM t` で
-    /// 集約ノードが「集約後のヘッダ（`SUM(t.age)`）」を入力として受け取るため、
-    /// 引数の `t.age` を評価できず `SUM` がNullになり、
-    /// `GROUP BY` も別の列でグループ化してしまう。
-    /// childSchemaは「そのノードが結果を読む側」だけが使う。
-    /// </remarks>
     type private JoinPlanJob =
         | VisitNode of Logical * Schema
         | PutJoinPlan of Logical * Schema

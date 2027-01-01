@@ -16,14 +16,6 @@
 namespace RykDb.Core
 
 /// 1行取り出すpull演算子。
-/// <remarks>
-/// one-shot: 値は1回だけ消費する。
-/// `next` が返した継続（組の2番目）だけを次の行に使い、
-/// 元の `Op` をもう一度 `next` してはいけない
-/// （`Step` は同じ行を再び返し、`Compute` は継続を巻き戻す）。
-/// 構築はこのモジュールの関数に限る
-/// （`.fsi` でケースを隠して守る）。
-/// </remarks>
 [<RequireQualifiedAccess>]
 type internal Op =
     | Done
@@ -87,7 +79,7 @@ module internal Op =
         | PullFrame of (Row -> Op -> OpStep)
         | CancelFrame of System.Threading.CancellationToken * int * int
 
-    /// 返ってきた `OpStep` へ、積んだフレームを内側から順に適用する（末尾再帰）。
+    /// 返ってきた `OpStep` へ、積んだフレームを内側から順に適用する。
     [<TailCall>]
     let rec private applyFrames (frames: NextFrame list) (step: OpStep) =
         match step with
@@ -101,7 +93,7 @@ module internal Op =
             | CancelFrame(cancel, interval, count) :: rest ->
                 applyFrames rest (OpStep.OpRow(row, Op.Cancellable(cancel, interval, count, nxt)))
 
-    /// `Op` を1段進め、継続が必要ならフレームを積んでからソースへ進む（末尾再帰）。
+    /// `Op` を1段進め、継続が必要ならフレームを積んでからソースへ進む。
     /// フレームが空のときは `Compute` / `State` / `StateOp` の本体を末尾呼び出しする。
     /// `applyFrames` へ渡すと本体が戻るまでフレームが残り、
     /// 本体が `Op.next` を自己再帰（`Op.compute` の継続内ループ）すると1行ごとに積まれる。
@@ -249,7 +241,7 @@ module internal Op =
         |> DbError.capacity
         |> err
 
-    /// 上限つきmaterializeの走査本体（末尾再帰）。
+    /// 上限つきmaterializeの走査本体。
     [<TailCall>]
     let rec private drainRows
         (rowLimit: bool)

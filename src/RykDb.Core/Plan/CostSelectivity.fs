@@ -101,7 +101,6 @@ module internal CostSelectivity =
     /// 述語の選択性を明示スタックで畳み込む。
     /// 子の処理を呼び出しではなく作業項目にしたので自己再帰だけになり、
     /// すべての再帰呼び出しが末尾位置になる。
-    /// 述語の作業項目を末尾再帰で畳み、選択性を求める。
     [<TailCall>]
     let rec private selectivityLoop (statsOf: string -> TableStats option) (values: float list) =
         function

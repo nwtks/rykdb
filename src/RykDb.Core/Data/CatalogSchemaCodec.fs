@@ -314,7 +314,7 @@ module internal CatalogSchemaCodec =
             FkActions: (ReferentialAction * ReferentialAction) list
         }
 
-    /// 型引数の並びを末尾再帰で読む。
+    /// 型引数の並びを読む。
     [<TailCall>]
     let rec private readTypeArgsLoop (n: uint64) (acc: (string * int) list) (cur: Cursor) =
         if n = 0UL then
@@ -384,7 +384,7 @@ module internal CatalogSchemaCodec =
             FkActions = []
         }
 
-    /// テーブル拡張suffixを末尾まで末尾再帰で読む。
+    /// テーブル拡張suffixを末尾まで読む。
     [<TailCall>]
     let rec private readTableSuffixesLoop (acc: TableSuffixes) (cur: Cursor) =
         if Cursor.atEnd cur then

@@ -6,9 +6,6 @@
 namespace RykDb.Core
 
 /// クエリが使ってよいメモリ作業領域とスピル先。
-/// <remarks>
-/// バイト数は管理メモリの概算で、負値は「無制限（スピルしない）」を意味する。
-/// </remarks>
 type internal MemoryBudget =
     {
         /// 演算子が作業用に保持してよい量（`ValueCodec.managedRowBytes` の合計）。

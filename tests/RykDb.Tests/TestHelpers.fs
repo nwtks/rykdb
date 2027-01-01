@@ -489,12 +489,6 @@ let withStore (_tag: string) (f: RowStore -> unit) = f (openStoreWith "" (memory
 
 /// メモリ上のDBを開いてテストし、最後に閉じる（ディスクI/Oなし）。
 /// `Session` は同じインスタンスを使い続ける（`exec` は同じSessionを返す）。
-/// <remarks>
-/// rootはテストごとに一意にする。
-/// rootはDBごとのRootRuntime / active snapshot登録のキーなので、
-/// 空文字を共有すると並行する他のテストのtransactionがDDLの排他判定に引っかかる。
-/// store側のrootは空のまま（commit intentをディスクに書かない）。
-/// </remarks>
 let withSession (_tag: string) (f: Session -> unit) =
     let root = "mem:" + System.Guid.NewGuid().ToString "N"
     let store = openStoreWith "" (memoryEngine ())
@@ -531,10 +525,6 @@ let expectErrorKind (kind: ErrorKind) (message: string) (r: Result<'a, DbError>)
     | Ok _ -> Assert.Fail message
 
 /// 「<ラベル>: <実際の値（%A）>」でテストを落とす。
-/// <remarks>
-/// variant不一致・想定外の形の定型（`| other -> failActual "Xではない" other`）。
-/// 実際の値を必ず表示するので、原因の切り分けに失敗メッセージだけが使える。
-/// </remarks>
 let failActual (label: string) (actual: 'a) =
     Assert.Fail(sprintf "%s: %A" label actual)
 

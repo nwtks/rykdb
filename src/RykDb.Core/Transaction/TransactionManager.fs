@@ -6,11 +6,6 @@
 namespace RykDb.Core
 
 /// transaction managerの診断用スナップショット（テスト・診断用。挙動には影響しない）。
-/// <remarks>
-/// 放棄されたtransactionが `Active` に残ると `OldestActiveSnapshot` が下がり、
-/// `LastCommittedKeys` が以後のcommitのキーを保持し続ける。
-/// その状態を外から観測できるようにする。
-/// </remarks>
 type internal TransactionStatus =
     {
         NextSeqNo: SeqNo
@@ -108,11 +103,6 @@ module internal TransactionManager =
             lastSeq + 1UL
 
     /// engineの高水位（最後に採番されたSeqNo）にManagerを合わせる。
-    /// <remarks>
-    /// 失敗したDDLの後始末のように、Managerを経由せずengineへ書かれたSeqNoがあっても
-    /// 次の採番がそれを巻き戻さないようにする
-    /// （巻き戻すと同じキーに同じSeqNoの版ができ、可視性とGCが曖昧になる）。
-    /// </remarks>
     let synchronize (lastSeq: SeqNo) (manager: TransactionManager) =
         let next = nextSeqAfter lastSeq
 
@@ -174,10 +164,6 @@ module internal TransactionManager =
             OkUnit
 
     /// TxnIdの飽和を検査してtransactionを始める。
-    /// <remarks>
-    /// `TxnId` は `Active` のキーなので、`UInt64.MaxValue` から回り込むと
-    /// 進行中のtransactionと衝突し得る。本番経路はこちらを使う。
-    /// </remarks>
     let private beginTxnCheckedWithLimitAndIsolation
         (isolation: IsolationLevel)
         (limit: int64 option)
@@ -198,11 +184,6 @@ module internal TransactionManager =
     let beginTxnChecked = beginTxnCheckedWithLimit None
 
     /// 読み取り専用transactionを始める（`BEGIN READ ONLY`）。
-    /// <remarks>
-    /// `Active` には入れない（書き込みもしないのでcommitの競合検査・採番の対象外）。
-    /// repeatable readはsnapshot登録が保つ（`ActiveRegistrationKind.ReadOnlyTransaction`）。
-    /// TxnIdだけは消費する（診断とリースの識別用）。
-    /// </remarks>
     let private beginReadOnlyWithIsolation (isolation: IsolationLevel) (manager: TransactionManager) =
         let snap = snapshotOfManager manager
         let txn = Transaction.createWithIsolation isolation manager.NextTxnId snap
@@ -230,12 +211,6 @@ module internal TransactionManager =
         | None -> manager.LastCommitSeqNo + 1UL
 
     /// 診断用のスナップショット（テスト・診断用。挙動には影響しない）。
-    /// <remarks>
-    /// `OldestActiveSnapshot` はGC境界に使う値（`activeSnapshot` と同じ）。
-    /// 放棄されたtransactionが `Active` に残っていると
-    /// `LastCommittedKeys` が以後のcommitのキーを保持し続けるため、
-    /// その状態を外から観測できるようにする。
-    /// </remarks>
     let status (manager: TransactionManager) =
         {
             NextSeqNo = manager.NextSeqNo
@@ -292,12 +267,6 @@ module internal TransactionManager =
             OkUnit
 
     /// このcommitに割り当てるSeqNo。
-    /// <remarks>
-    /// 予約のみのcommitは物理エントリを持たない（`allocatedNext`が進まない）が、
-    /// 1つSeqNoを消費する。
-    /// 採番が進まないと、同じsnapshotの別transactionが後から予約しても
-    /// `LastCommitted`のSeqNoが「snapshotより後」にならず、同時予約を検出できない。
-    /// </remarks>
     let private allocateCommitSeq (txn: Transaction) (manager: TransactionManager) (allocatedNext: SeqNo) =
         if Map.isEmpty txn.Reservations then
             allocatedNext - 1UL
@@ -390,11 +359,6 @@ module internal TransactionManager =
         | None -> manager
 
     /// TxnIdだけでactiveから外す。
-    /// <remarks>
-    /// 接続がCloseされずに捨てられた場合、finalizerはTxnIdしか分からない
-    /// （`Transaction` は接続側にあり、もう触れない）。
-    /// 存在しないTxnIdは何もしない（既にcommit / abort済みでも安全）。
-    /// </remarks>
     let abortId (txnId: TxnId) (manager: TransactionManager) = withoutTxnId txnId manager
 
     /// transactionを破棄する（abort）。

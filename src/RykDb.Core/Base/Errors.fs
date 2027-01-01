@@ -158,12 +158,6 @@ module DbError =
         | None, None -> e.Message
 
 /// 成功値の確保を避ける内部専用Result。
-/// <remarks>
-/// 参照DUの `Result` は成功パスでも `Ok` を確保するため、行ごとのホットパスではこちらを使い、
-/// 公開境界（`Session` / `Op.toArrayLimited`）で `Result` に戻す。
-/// struct DUなのでケースにフィールド名が必要（FS3585）。
-/// `Unchecked.defaultof` で作らず、コレクションの要素にもしない（既定値が `DbOk`、セルも大きくなる）。
-/// </remarks>
 [<Struct>]
 type internal DbResult<'T> =
     | DbOk of value: 'T

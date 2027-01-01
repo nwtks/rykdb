@@ -157,10 +157,6 @@ module internal OpsDistinct =
     type private DistinctProbeState = { Used: int64; Seq: int64; Cur: Op }
 
     /// DISTINCTのプローブ1ステップ（`Op.ofState` 用）。
-    /// <remarks>
-    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
-    /// 重複行の読み飛ばしは末尾再帰で行う。
-    /// </remarks>
     let rec private distinctProbeStep (configObj: obj) (stateObj: obj) =
         let config = unbox<DistinctProbeConfig> configObj
         let state = unbox<DistinctProbeState> stateObj
@@ -197,14 +193,6 @@ module internal OpsDistinct =
 
     /// 重複除去。
     /// 最初に現れた順序を保つ（SQLのDISTINCT）。
-    /// <remarks>
-    /// 上限内は符号化キーの `HashSet` でストリーミングし、
-    /// 超えたら (連番, 行) をパーティションへ退避し、
-    /// キーごとに最小連番の行だけを残して連番順に並べ直す（出現順を保つ）。
-    /// 既に出した行はマーカー（`Blob` キー + `Int64.MinValue`）で伝える。
-    /// `seen` は呼び出しごとに作る（クエリ間で共有すると後続クエリの行まで重複扱いになる）。
-    /// 状態は `Op.ofState` の共有ステップで1行ずつ進む。
-    /// </remarks>
     let distinct (budget: MemoryBudget) (src: Op) =
         let config =
             {
@@ -219,10 +207,6 @@ module internal OpsDistinct =
         { Previous: byte array option; Cur: Op }
 
     /// 順序付き入力の1ステップ（`Op.ofState` 用）。
-    /// <remarks>
-    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
-    /// 重複行の読み飛ばしは末尾再帰で行う。
-    /// </remarks>
     let rec private distinctOrderedStep (_: obj) (stateObj: obj) =
         let state = unbox<DistinctOrderedState> stateObj
 

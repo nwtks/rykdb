@@ -128,12 +128,6 @@ module internal Manifest =
             | Error _ -> Error(AppendUncertain e)
 
     /// MANIFESTに1レコード追記する。
-    /// <remarks>
-    /// 末尾が改行で終わっていなければ、前回の書き込みが途中で失敗したとみなして
-    /// 最後の完全な行まで切り詰めてから追記する。
-    /// 書き込み中に失敗した場合は、追記前の長さまで戻す。
-    /// それにも失敗した場合だけ `AppendUncertain` を返す。
-    /// </remarks>
     let private append (dir: string) (manifestNumber: ManifestNumber) (edit: VersionEdit) =
         let path = ManifestCodec.manifestPath dir manifestNumber
 
@@ -198,10 +192,6 @@ module internal Manifest =
         | Error(AppendUncertain e) -> ManifestApplyResult.Unknown e
 
     /// .VersionEditを反映し、結果を「反映済み / 未反映 / 不明」で返す。
-    /// <remarks>
-    /// ローテーションが必要な場合は、追記ではなく新しいMANIFESTへVersion全体を書いてCURRENTを切り替える。
-    /// CURRENTの切り替えに失敗した場合は旧MANIFESTがそのまま残る。
-    /// </remarks>
     let logAndApplyWithSync
         (dir: string)
         (manifestNumber: ManifestNumber)

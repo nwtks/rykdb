@@ -7,11 +7,6 @@ namespace RykDb.Core
 
 /// 読み取り位置を持つ不変のカーソル。
 /// 前進は新しいCursorを返し、読み取りは例外ではなく `Result` を返す。
-/// <remarks>
-/// 行ごとの復号で `advance` が大量に呼ばれるため、値型にして割当を避ける。
-/// レコードは `Cursor.fsi` で隠す。
-/// 構築は `create` / `createSlice`、前進は `advance` に限る。
-/// </remarks>
 [<Struct>]
 type internal Cursor =
     { Data: byte array; Pos: int; End: int }
@@ -27,11 +22,6 @@ module internal Cursor =
 
     /// 配列の一部を読むカーソル。
     /// 範囲は構築時に検証する（範囲外は `CorruptionError`）。
-    /// <remarks>
-    /// 検証せずに作ると `Pos` / `End` が配列外になり、`Reader.readByte` が
-    /// `IndexOutOfRangeException` を投げて壊れたSSTableが未処理例外になる。
-    /// 判定は `data.Length - length` で行うため、`length` が巨大でもオーバーフローしない。
-    /// </remarks>
     let createSlice (data: byte array) (offset: int) (length: int) =
         if offset < 0 || length < 0 || offset > data.Length - length then
             sprintf "Cursor: スライス範囲が不正です（offset=%d length=%d / 配列%dバイト）" offset length data.Length

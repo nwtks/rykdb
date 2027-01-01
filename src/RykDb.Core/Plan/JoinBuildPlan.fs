@@ -193,7 +193,7 @@ module internal JoinBuildPlan =
         |> List.map (fun (i, _) -> JoinBuild.lowerName input.Bindings.[i])
         |> Set.ofList
 
-    /// FROMとJOINを左から順に積む（末尾再帰）。
+    /// FROMとJOINを左から順に積む。
     /// LEFT JOINは1つずつ、INNER JOINは区間ごとに結合順を解析して積む。
     [<TailCall>]
     let rec private buildSteps

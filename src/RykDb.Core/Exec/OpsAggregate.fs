@@ -32,7 +32,8 @@ module internal OpsAggregate =
         ctx.OutputKeys.[key] <- k
         ctx.FirstSeen.[key] <- seq
 
-    /// 入力行をグループ表へ畳み込む（末尾再帰）。上限超過時は退避する。
+    /// 入力行をグループ表へ畳み込む。
+    /// 上限超過時は退避する。
     [<TailCall>]
     let rec private aggConsume (ctx: AggregateState.AggContext) (order: Row list) (used: int64) (seq: int64) (cur: Op) =
         match Op.next cur with
@@ -111,7 +112,7 @@ module internal OpsAggregate =
             FirstSeen = aggDictionaryOf<int64>()
         }
 
-    /// GROUP BYなしのCOUNT(*)用の行数カウント（末尾再帰）。
+    /// GROUP BYなしのCOUNT(*)用の行数カウント。
     [<TailCall>]
     let rec private countStarLoop (cur: Op) (count: int64) =
         match Op.next cur with
@@ -133,12 +134,6 @@ module internal OpsAggregate =
     /// GROUP BY + 集約。
     /// groupByが空でも集約があれば1グループだけ出す
     /// （`SELECT COUNT(*) FROM空のテーブル` が1行を返すSQLの挙動）。
-    /// <remarks>
-    /// 入力行は抱え込まない。
-    /// メモリは「グループ数 × アキュムレータ」に比例し、行数には比例しない。
-    /// グループ数が上限を超えたら以降の行をグループキーでパーティションへ退避し、
-    /// パーティションごとに畳み込んでから最初の出現順に並べ直す（`CapacityError` にせず完走する）。
-    /// </remarks>
     let aggregate
         (budget: MemoryBudget)
         (schema: Schema)
@@ -188,10 +183,6 @@ module internal OpsAggregate =
 
     /// 入力がグループキー順に並んでいるときのストリーミング集約1ステップ。
     /// 隣接行の符号化キーが変わったら前のグループを確定して出す。
-    /// <remarks>
-    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
-    /// 同じグループの行の読み飛ばしは末尾再帰で行う。
-    /// </remarks>
     let rec private aggOrderedStep (configObj: obj) (stateObj: obj) =
         let config = unbox<AggOrderedConfig> configObj
         let state = unbox<AggOrderedState> stateObj

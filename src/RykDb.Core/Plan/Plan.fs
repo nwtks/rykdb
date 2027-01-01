@@ -24,11 +24,6 @@ module internal Plan =
 
     /// 相関サブクエリを外側行ごとに再計画して実行する。
     /// 外側参照を値へ置換した文を渡すので、ここから先は通常のサブクエリ解決と同じ経路を通る。
-    /// <remarks>
-    /// 入れ子の相関サブクエリも同じ手順で実行するため、自分自身をrunnerとして
-    /// 計画関数 `planSelectCWith` に渡す必要があり `let rec` にしている。
-    /// 実際の再帰呼び出しは `Run` の末尾位置で起きるので、外側行が増えてもフレームは積み上がらない。
-    /// </remarks>
     let rec private runSubquery (outer: OuterScope list) (ctx: ExecContext) (stmt: SelectStatement) =
         planSelectCWith ret runSubquery outer ctx stmt
 

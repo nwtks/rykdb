@@ -32,9 +32,6 @@ module internal PlanExecMetrics =
         }
 
     /// ノードの `Op.next` 1回分の時間を積む共有ステップ。
-    /// <remarks>
-    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
-    /// </remarks>
     let rec private timeOutputStep (configObj: obj) (curObj: obj) =
         let config = unbox<TimeOutputConfig> configObj
         let cur = unbox<Op> curObj

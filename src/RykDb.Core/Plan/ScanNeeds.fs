@@ -234,7 +234,7 @@ module internal ScanNeeds =
         | Logical.SetOp(_, plans) -> masks, scanNeedsSetOpJobs memo plans @ rest
         | Logical.Values _ -> masks, rest
 
-    /// 必要列を後方伝播する作業を末尾再帰で処理する。
+    /// 必要列を後方伝播する作業を処理する。
     /// 明示スタックなので木の形に依存せずスタックは一定。
     [<TailCall>]
     let rec private scanNeedsLoop (memo: OutputSchemaMemo) (masks: (obj * Mask) list) =

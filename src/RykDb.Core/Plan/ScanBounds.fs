@@ -343,7 +343,7 @@ module internal ScanBounds =
         List.length columns >= List.length wanted
         && List.forall2 (fun w c -> SqlName.equal w c) wanted (List.truncate wanted.Length columns)
 
-    /// 先頭列から順にWHEREの等値・範囲を辿り、走査の (下限, 上限) キーを左から積み上げる（末尾再帰）。
+    /// 先頭列から順にWHEREの等値・範囲を辿り、走査の (下限, 上限) キーを左から積み上げる。
     /// 等値が続く限り両方のキーを伸ばし、範囲に当たったら上限と下限をそれぞれ採用する。
     /// 昇順は下限から、降順は上限から読むので、両方向で同じキーを使う。
     [<TailCall>]

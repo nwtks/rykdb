@@ -67,12 +67,6 @@ module internal Schema =
 
     /// `*` / `t.*` が表す出力列を展開する。
     /// どちらもなければNone。
-    /// <remarks>
-    /// ヘッダ行（projectColumns）と射影の式（OpsProject.project）が同じ列を共有する。
-    /// どちらかが先に変わると `SELECT *` の列数とヘッダがずれる（実際にずれた）。
-    /// Exprは `[<NoComparison>]` なので「どちらのstarだったか」は別のフラグで返す
-    /// （qualified = `t.*` ならtrue）。
-    /// </remarks>
     let expandStar (e: Expr) (schema: Schema) =
         match e with
         | Expr.Star -> Some(false, schema.Columns |> Array.toList)
@@ -235,13 +229,6 @@ module internal SelectProjection =
     /// 射影後の列（名前・修飾子・型）を作る。
     /// `SELECT *` は入力の列名をそのまま、`t.*` は修飾つきの表示名にする（元の挙動）。
     /// `SELECT id` は式を表示し、別名があればそれを使う。
-    /// <remarks>
-    /// 入力スキーマのヘッダをそのまま返すと `SELECT id` が `people.id` になるので、
-    /// 射影後の名前を組み立て直す必要がある。
-    /// 型は「直接の列参照」だけ引き継ぐ（式の型推論はしない）。
-    /// 派生テーブル（FROMのサブクエリ）の列型がNoneだとハッシュ結合のキーにできないため、
-    /// `SELECT id, v AS x FROM t` や `SELECT *` のような形では型を残す。
-    /// </remarks>
     let private projectedColumns (useDisplayName: bool) (schema: Schema) =
         function
         | [] -> schema.Columns

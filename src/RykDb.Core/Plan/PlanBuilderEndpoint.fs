@@ -12,7 +12,7 @@ module internal PlanBuilderEndpoint =
         |> List.fold (fun acc predicate -> Logical.Filter(predicate, acc)) node
 
     /// SeqScanを指定の走査方法へ置き換える（Filterの下まで辿る）。
-    /// 述語は明示スタックに積み、戻りで組み直す（末尾再帰）。
+    /// 述語は明示スタックに積み、戻りで組み直す。
     [<TailCall>]
     let rec private replaceSeqScanLoop (predicates: Expr list) (name: string) (method: ScanMethod) =
         function

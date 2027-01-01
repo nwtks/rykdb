@@ -95,7 +95,7 @@ module Protocol =
 
         sb.ToString()
 
-    /// エスケープを1文字ずつ元へ戻してsbへ積む（末尾再帰）。
+    /// エスケープを1文字ずつ元へ戻してsbへ積む。
     [<TailCall>]
     let rec private unescapeLineLoop (sb: System.Text.StringBuilder) (s: string) (i: int) =
         if i >= s.Length then

@@ -58,11 +58,6 @@ let private patchSstable (dir: string) (fileNumber: FileNumber) (patch: byte arr
 
 /// キー1..2のファイル（10）とキー3..4のファイル（11）を作り、11のマジックを
 /// 壊す（`Sstable.openPartial` が失敗する＝開封時に検出される壊れたファイル）。
-/// <remarks>
-/// `writeSstable` は書き込み時に `ReadInfo` を作るので、書き込み後にファイルを壊しても
-/// そのままでは気付かない。ここでは「MANIFESTから復元したファイル」と同じ状態
-/// （`ReadInfo = None`）にして、必要なときに開く経路を検査する。
-/// </remarks>
 let private twoFilesWithBrokenSecond (dir: string) =
     let f1 =
         mkSst dir 10L 0 [ Entry.put (intKey 1) 1UL (intRow 1); Entry.put (intKey 2) 2UL (intRow 2) ]
@@ -92,13 +87,6 @@ let ``StorageEngineRead.getAtMasked: 古いsnapshotはSSTable内の見える版�
             | Some e -> Assert.Equal<uint64>(3UL, SstEntry.seqNo e)
             | None -> Assert.Fail "seq3 が見えるはず"))
 
-/// 走査はtombstoneを結果に含めず、ポイント検索は「削除」をValue = Noneで返す。
-/// <remarks>
-/// `Dml` のoverlayは「走査はtombstoneを返さない」ことを前提にしている
-/// （返ってきたら捨てる防御分岐はあるが、通常経路では通らない）。
-/// ポイント検索は最新版が削除なら `Value = None` を返し、`RowStoreScan.getAtMasked` がNoneにする。
-/// memtableとSSTableの両方で、その契約を固定する。
-/// </remarks>
 [<Fact>]
 let ``StorageEngine: 走査はtombstoneを返さず、ポイント検索は削除をValue = Noneで返す`` () =
     withDir "se-tombstone" (fun dir ->

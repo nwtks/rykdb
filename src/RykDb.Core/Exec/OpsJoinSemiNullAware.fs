@@ -203,10 +203,6 @@ module internal OpsJoinSemiNullAware =
         }
 
     /// NULL-awareアンチ結合の1ステップ（`Op.ofState` 用）。
-    /// <remarks>
-    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
-    /// 除外行の読み飛ばしは末尾再帰で行う。
-    /// </remarks>
     let rec private semiNullAwareStep (configObj: obj) (curObj: obj) =
         let config = unbox<SemiNullAwareConfig> configObj
         let cur = unbox<Op> curObj

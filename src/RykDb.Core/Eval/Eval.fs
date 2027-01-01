@@ -333,7 +333,7 @@ module internal Eval =
 
     /// 計画時に作った評価準備で式を評価する（内部ホットパス用）。
     /// 集約呼び出しはここでエラーになる。
-    /// 評価機stepを空の継続スタックで始める（末尾再帰のまま深さ・候補数に依存しない）。
+    /// 評価機stepを空の継続スタックで始める。
     let evalWithV (resolve: Prepared) (row: Row) (e: Expr) =
         step resolve (Single row) [] (Descend e)
 

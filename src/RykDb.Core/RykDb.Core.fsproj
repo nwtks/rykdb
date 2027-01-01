@@ -23,7 +23,8 @@
     <Compile Include="Base/Reader.fs" />
     <Compile Include="Base/OrderPreserving.fs" />
     <Compile Include="Base/Hashing.fs" />
-    <Compile Include="Base/KeyCodec.fs" />
+    <Compile Include="Base/KeyBuilder.fs" />
+    <Compile Include="Base/ValueCodec.fs" />
     <!-- L1 Storage: ストレージ -->
     <Compile Include="Storage/BlockCache.fs" />
     <Compile Include="Storage/StorageSync.fs" />

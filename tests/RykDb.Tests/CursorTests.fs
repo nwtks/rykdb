@@ -9,11 +9,6 @@ open RykDb.Core
 open RykDb.TestHelpers
 
 /// 不変条件 `0 <= Pos <= End <= Data.Length` の検査。
-/// <remarks>
-/// 本番経路では呼ばない。テストで各操作の後に呼ぶ。
-/// `create` / `createSlice` が構築時にこれを満たし、
-/// 各読み取りが `Pos < End` を確認してから進むので帰納的に保たれる。
-/// </remarks>
 let private validate (c: Cursor) =
     let p = Cursor.pos c
     let e = Cursor.endPos c

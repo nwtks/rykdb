@@ -131,9 +131,6 @@ module internal OpsJoinProbe =
     /// `keyFor` は左行からルックアップ用のキーを作る
     /// （ハッシュ結合は符号化したバイト列、インデックス探索は索引列の値）。
     /// lookupRowsは左キーから右の行を返す（空のOpでもよい）。
-    /// <remarks>
-    /// 状態機械は `Op.ofState` のステップ関数として1行ずつ進むので、スタックは積み上がらない。
-    /// </remarks>
     let joinProbe (ctx: JoinProbeContext<'Key>) =
         let rightWidth = ctx.RightSchema.Columns.Length
 

@@ -79,11 +79,6 @@ module internal RowAccess =
         if needsFetch then widenMask mask primaryKey else mask
 
     /// 索引スキャンで使うmaskと、本体からfetchする列のmaskを返す。
-    /// <remarks>
-    /// 索引キーには索引列 + 主キーが入っているので、その範囲内だけなら索引スキャンで完結する。
-    /// 被覆外の列が必要な場合は、スキャン時に主キーを復号できるようscanMaskにPKを足し、
-    /// fetchMaskに「必要かつ被覆外」の列を立てる。
-    /// </remarks>
     let indexAccessMasks (schema: TableSchema) (index: IndexSchema) (mask: Mask) =
         indexAndPrimaryIndices schema index
         |> Result.map (fun positions ->
@@ -141,12 +136,6 @@ module internal RowAccess =
 
     /// `SstScan` を `Op` に変換する。
     /// `take` がfalseになった時点で走査を打ち切る（キー昇順なので範囲の上限に使える）。
-    /// <remarks>
-    /// engineの走査はtombstoneを返さない契約（`StorageEngine.scanAtWith` が除外する。
-    /// 回帰: `StorageEngine: 走査とポイント検索はtombstoneを返さない`）。
-    /// 防御として `Value = None` は読み飛ばし、想定外の行幅は `InternalError` にする。
-    /// 列が不要な走査の空行は、行ごとに配列を作らずこの走査で共有する読み取り専用の配列を返す。
-    /// </remarks>
     let opOfScan (width: int) (take: SstEntry -> bool) (scan: SstScan) =
         let unloadedRow = Array.create width SqlValue.Unloaded
 

@@ -6,15 +6,6 @@
 namespace RykDb.Core
 
 /// 同じDBを二重に開かないようにする（`.rykdb.format`）。
-/// <remarks>
-/// 別プロセスの同時オープンはWAL / MANIFESTを壊すので `FileShare.None` で拒否する。
-/// 排他のための専用ファイルは作らず、レイアウトのformatマーカーを開いたままロックを兼ねる。
-/// 同じプロセスでも既に開いているrootは二度開けない。
-/// `Session.OpenWith` のたびに別の `RowStore`（別memtable / WALビュー）ができ、
-/// 一方のcommitが他方から見えない（古い行を読んでしまう）ため。
-/// クラッシュ再現テストだけは `takeOver = true` で意図的に二重オープンする。
-/// 最後のハンドルをCloseするとファイルロックも解放される。
-/// </remarks>
 module internal ProcessLock =
     /// rootに置くformatマーカー名。
     /// 開いたまま保持して、レイアウト検証とプロセス間ロックを兼ねる。
@@ -99,11 +90,6 @@ module internal ProcessLock =
             Gate.Release() |> ignore
 
 /// プロセスロックを保持する1本分の寿命。
-/// <remarks>
-/// ロックの解放は `ForceRelease` だけ（`RowStoreOpen.close` とエラー経路が呼ぶ）。
-/// 二重解放は `ProcessLock.release` の台帳で無害になる。
-/// DBを開閉する所有者は `DatabaseHost` 1つなので、接続ごとの所有者トークンは持たない。
-/// </remarks>
 type internal ProcessLockLease internal (root: string, token: obj) =
     /// 強制的にロックを解放する（RowStoreを直接閉じるテスト・エラー経路用）。
     member _.ForceRelease() = ProcessLock.release root token

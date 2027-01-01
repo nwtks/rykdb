@@ -271,11 +271,6 @@ module internal Transaction =
         | i -> key.Substring(0, i)
 
     /// 競合メッセージ用に `conflictKey` を人が読める形へ縮める。
-    /// <remarks>
-    /// `conflictKey` は `keyspace + ":" + base64` で、base64は `:` を含まないため、
-    /// 最後の `:` より前がkeyspaceである。
-    /// UNIQUEの予約は `@unique:<索引名>` をkeyspaceに持つので `UNIQUE <索引名>` と表示する。
-    /// </remarks>
     let describeConflictKey (key: string) =
         let space = keyspaceOfConflictKey key
 

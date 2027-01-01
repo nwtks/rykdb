@@ -14,10 +14,6 @@
 namespace RykDb.Core
 
 /// INサブクエリの値集合。
-/// <remarks>
-/// 作業メモリに収まる間はソート済み配列、超えたら一時ファイル + 疎な索引で保持する。
-/// NULLは保存せず `HasNull` だけを持つ（SQLの `IN` ではNULLは一致しない）。
-/// </remarks>
 [<Sealed>]
 type internal ValueSet internal (storage: ValueSetStorage, hasNull: bool) =
     /// メモリ上のソート済み配列を二分探索する。

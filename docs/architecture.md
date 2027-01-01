@@ -199,7 +199,8 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 | `Reader`                                | カーソルからのプリミティブ読み取りと共通I/Oバッファ                            |
 | `OrderPreserving`                       | 順序保持符号化（SQL比較順 = バイト順）                                         |
 | `Hashing`                               | FNV-1a 64bit・splitmix64・CRC32C                                               |
-| `KeyCodec`                              | `KeyBuilder`、`ValueCodec`（キー・行値符号化）                                 |
+| `KeyBuilder`                            | 複合キーの符号化・接頭辞判定                                                   |
+| `ValueCodec`                            | 行ペイロードのコンパクト符号化                                                 |
 
 #### L1 Storage（`Storage/`） — ストレージ
 

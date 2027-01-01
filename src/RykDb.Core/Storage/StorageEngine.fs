@@ -83,14 +83,6 @@ module internal StorageEngine =
         }
 
     /// データベースを閉じる（memtableをflushしてWALをfsyncする）。
-    /// <remarks>
-    /// WALは削除しない。削除は次の起動時の復旧検証後に回す
-    /// （SSTableやMANIFESTの名前が失われたときの復旧元として残す）。
-    /// ハンドルは不変なので、古いハンドルでも `Close` を呼べる。
-    /// 古いハンドルのWALは新しいハンドルが既に書き進めているため、
-    /// WALの実サイズがハンドルの記録と一致しないときはflushもしない
-    /// （古いmemtableをflushすると新しいハンドルの書き込みを消してしまう）。
-    /// </remarks>
     let close (engine: StorageEngine) =
         StorageEngineWrite.withRuntimeGate engine (fun () ->
             if isLatestWriterOf engine then closeCore engine else OkUnit)

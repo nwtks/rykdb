@@ -321,7 +321,7 @@ module internal SstWriter =
                         Bloom = tail.BloomFilter
                     })
 
-    /// エントリをブロック単位で書き出す（末尾再帰）。
+    /// エントリをブロック単位で書き出す。
     [<TailCall>]
     let rec private writeLoop
         (stream: System.IO.Stream)
@@ -375,14 +375,6 @@ module internal SstWriter =
             finishWrite stream compression bloom firstKey lastKey maxSeqNo count offset indexEntries entries
 
     /// エントリ列をSSTable v7としてstreamに書き出し、書き込んだ結果を返す。
-    /// <remarks>
-    /// 入力は `seq` で1回だけ列挙する（memtableのflushが全件を配列にしないため）。
-    /// キー順であることの検証は書き込みと同時に行う（失敗時は呼び出し側が部分ファイルを消す）。
-    /// ブロックとBloom filterは書き出しと同時に構築するので、ファイル全体分のメモリを持たない。
-    /// `expectedEntries` はBloom filterのビット数を決める見積り。
-    /// 実件数がこれを超えてもfalse negativeは出ない（誤検出率が上がるだけ）。
-    /// I/O例外は呼び出し側の `protect` が処理する。
-    /// </remarks>
     let writeToWithCompression
         (stream: System.IO.Stream)
         (blockCompression: BlockCompression)

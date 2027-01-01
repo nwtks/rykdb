@@ -54,11 +54,6 @@ module internal Row =
 
 /// 復号済みの行。
 /// `SqlValue.Unloaded` を含まないことが構築時に保証される。
-/// <remarks>
-/// ケースは非公開で、構築は `LoadedRow.create` だけ。
-/// 結果の境界はこの型を経由するので、復号していない行が公開APIへ漏れる経路は型で塞がれている。
-/// `toArray` の配列は内部で共有する（書き換えないこと）。
-/// </remarks>
 [<Struct>]
 type LoadedRow =
     private

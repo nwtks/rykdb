@@ -242,7 +242,7 @@ module internal CatalogStore =
             | None -> ret c
         | None -> ret c
 
-    /// 読み出したカタログ行を末尾再帰で畳み込む。
+    /// 読み出したカタログ行を畳み込む。
     [<TailCall>]
     let rec private decodeCatalogRows (rows: (byte array * SqlValue array option) array) (i: int) (c: Catalog) =
         if i >= rows.Length then

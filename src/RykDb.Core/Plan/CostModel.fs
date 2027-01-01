@@ -61,7 +61,7 @@ module internal CostModel =
         | None -> value
         |> Some
 
-    /// 算術式を剥がしながらNDVの上限を積む（末尾再帰）。
+    /// 算術式を剥がしながらNDVの上限を積む。
     /// `x % k` は k 以下、`x + c` / `x - c` / `x * c` / `x / k` は x のNDV以下。
     [<TailCall>]
     let rec private ndvBoundLoop (bound: float option) (statsOf: string -> TableStats option) (expr: Expr) =

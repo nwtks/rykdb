@@ -9,7 +9,7 @@ module internal CostRowsContext =
     /// 実行文脈から統計取得関数を作る。
     let statsOfContext (ctx: ExecContext) (name: string) = ExecContext.statsOf name ctx
 
-    /// 実行に影響しないラッパを剥がして走査元テーブルを探す（末尾再帰）。
+    /// 実行に影響しないラッパを剥がして走査元テーブルを探す。
     [<TailCall>]
     let rec private baseScanTableOf =
         function

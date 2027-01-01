@@ -66,7 +66,7 @@ module internal DmlUpdateRows =
             )
         | DbErr e -> DbErr e
 
-    /// UPDATEの対象行を走査して収集する（末尾再帰）。
+    /// UPDATEの対象行を走査して収集する。
     [<TailCall>]
     let rec private collectUpdateRow
         (schema: TableSchema)

@@ -1,6 +1,6 @@
 // ===========================================================================
 // SessionHelpers — 接続状態の読み書き・予算・パラメータ検証・解析キャッシュ・純粋ヘルパー。
-// 依存: SessionTypes / SessionOptions / DatabaseHost / DbError / Engine / Parser / StatementResult / Transaction
+// 依存: SessionTypes / SessionOptions / DatabaseHost / DbError / Engine / Parser / StatementResult / Transaction / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core

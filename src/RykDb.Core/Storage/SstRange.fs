@@ -47,7 +47,7 @@ module internal SstRange =
         closeScanStream state.Cursor.Config.Stream
 
     /// 昇順走査の1段。
-    /// ブロックの読み込み・解析・開始キー未満のスキップを末尾再帰で進め、
+    /// ブロックの読み込み・解析・開始キー未満のスキップを進め、
     /// 返す行があるときだけ次の状態を継続へ埋め込む。
     /// 継続そのものを `SstScan.ofObjState` へ渡すため自己参照が要る。
     let rec private ascStepObj (stateObj: obj) =

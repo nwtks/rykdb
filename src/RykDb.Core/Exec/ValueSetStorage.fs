@@ -127,12 +127,6 @@ type internal IndexedReaderState =
     | Disposed
 
 /// ソート済みファイルに置いた値集合。
-/// <remarks>
-/// 読み取り用のストリームと直近1ブロックをキャッシュする。
-/// 1つのクエリの評価スレッドから順に呼ばれる前提（`RowReader` と同じ）。
-/// `Dispose` は別スレッドから来ても状態を壊さないよう、
-/// ブロック読み取りを含む操作をゲートで直列化する。
-/// </remarks>
 [<Sealed>]
 type internal IndexedValues(path: string, blocks: ValueBlock array, bloom: BloomFilter, scope: ScanScope option) =
     /// 読み取り状態へのアクセスと `Dispose` を直列化するロック。

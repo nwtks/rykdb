@@ -1,70 +1,15 @@
 // ===========================================================================
-// KeyCodec — キー符号化・行値符号化。
-// 依存: Bytes / Cursor / DbError / OrderPreserving / Reader / SqlValue / SqlValueCompare / Writer
+// ValueCodec — 行ペイロード用のコンパクト符号化。
+// 依存: Cursor / DbError / LoadedRow / Reader / SqlValue / SqlValueCompare / Writer
 // ===========================================================================
 
 namespace RykDb.Core
-
-/// 複合キーのビルダ。
-/// フィールドを順に足して1本のバイト列キーにする。
-module internal KeyBuilder =
-    /// 値の並びを1本のキーに符号化する。
-    /// `SqlValue.Unloaded` が混ざっている場合は `InternalError`。
-    let inline ofValues (values: SqlValue seq) =
-        values
-        |> foldOk (fun w v -> OrderPreserving.writeValue v w) Writer.Empty
-        |> Result.map Writer.toArray
-
-    /// 省略可能な値の並びを符号化する（`None` はそのまま `None`）。
-    let inline ofOptionalValues (values: SqlValue array option) =
-        match values with
-        | Some vs -> ofValues vs |> Result.map Some
-        | None -> ret None
-
-    /// 索引キー（索引列 + 主キー列）。
-    /// 主キーは行を一意に特定するために末尾へ追加する。
-    let inline ofIndexAndPrimary (indexCols: SqlValue seq) (primaryCols: SqlValue seq) =
-        foldOk (fun w v -> OrderPreserving.writeValue v w) Writer.Empty indexCols
-        >>= fun withIndex ->
-            foldOk (fun w v -> OrderPreserving.writeValue v w) withIndex primaryCols
-            |> Result.map Writer.toArray
-
-    /// プレフィックス一致を先頭から辿る。
-    [<TailCall>]
-    let rec private matchPrefix (i: int) (key: byte array) (prefix: byte array) =
-        if i >= prefix.Length then
-            true
-        elif key.[i] = prefix.[i] then
-            matchPrefix (i + 1) key prefix
-        else
-            false
-
-    /// バイト列keyがprefixで始まるか。
-    let startsWithPrefix (key: byte array) (prefix: byte array) =
-        if key.Length < prefix.Length then
-            false
-        else
-            matchPrefix 0 key prefix
-
-    /// 索引の等値検索で使う接頭辞範囲 `[prefix, prefix ++ 0xFF)` の上限。
-    /// <remarks>
-    /// TEXT/BLOBは埋め込みの0x00を0x00 0xFFへエスケープするので、
-    /// `encode(v)` は `encode(v ++ NUL ++ rest)` のバイト接頭辞になる。
-    /// 索引キーは `prefix` の後ろに主キーの型タグ（すべて0xFF未満）が続くため、
-    /// 次のバイトが0xFFのキーだけを等値検索から除外すればよい。
-    /// </remarks>
-    let inline equalityPrefixUpper (prefix: byte array) = Array.append prefix [| 0xFFuy |]
-
-    /// キーが等値接頭辞の範囲 `[prefix, upper)` に入るか。
-    /// `upper` は `equalityPrefixUpper prefix` で作る。
-    let inline inEqualityPrefix (prefix: byte array) (upper: byte array) (key: byte array) =
-        Bytes.compare key prefix >= 0 && Bytes.compare key upper < 0
 
 /// 行ペイロード用のコンパクト符号化。
 /// キーと異なり、行値には順序保持が不要なのでvarintで詰めて小さくする。
 module internal ValueCodec =
     /// 演算子の退避・ハッシュ表のエントリ1件あたりの管理メモリ上乗せ（バイト）。
-    /// DMLの書き換えバッファは `DmlWriteGuards.RowOverheadBytes`（24L）を使う。
+    /// DMLの書き換えバッファは `DmlWriteGuards.RowOverheadBytes`を使う。
     [<Literal>]
     let RowOverheadBytes = 32L
 
@@ -184,7 +129,8 @@ module internal ValueCodec =
         | SqlValue.Uuid g -> writeTagged TagUuid w |> Writer.writeBytes (g.ToByteArray()) |> ret
         | SqlValue.Unloaded -> DbError.internalError "SqlValue.Unloadedは符号化できません" |> err
 
-    /// DECIMALの32バイトを復号する（スケールとflagsを検証する）。
+    /// DECIMALの32バイトを復号する。
+    /// スケールとflagsを検証する。
     let private readDecimalValue (c: Cursor) =
         Reader.readBytes 32 c
         >>= fun (bs, c) ->
@@ -202,7 +148,8 @@ module internal ValueCodec =
             else
                 ret (System.Decimal bits |> SqlValue.Decimal, c)
 
-    /// DATEのティック数を復号する（DayNumberの範囲を検証する）。
+    /// DATEのティック数を復号する。
+    /// DayNumberの範囲を検証する。
     let private readDateValue (c: Cursor) =
         Reader.readInt64LE c
         >>= fun (ticks, c) ->
@@ -216,7 +163,8 @@ module internal ValueCodec =
             else
                 ret (SqlValue.Date(System.DateOnly.FromDayNumber(int days)), c)
 
-    /// TIMESTAMPのティック数を復号する（範囲を検証する）。
+    /// TIMESTAMPのティック数を復号する。
+    /// 範囲を検証する。
     let private readTimestampValue (c: Cursor) =
         Reader.readInt64LE c
         >>= fun (ticks, c) ->
@@ -265,18 +213,14 @@ module internal ValueCodec =
         let withCount = w |> Writer.varint (uint64 arr.Length)
         foldOk writeValue withCount arr
 
-    /// 1値を書き出す（`Unloaded` はタグ10のプレースホルダにする）。
+    /// 1値を書き出す。
+    /// `Unloaded` はタグ10のプレースホルダにする。
     let private writeSparse (w: Writer) =
         function
         | SqlValue.Unloaded -> ret (w |> Writer.writeByte TagUnloaded)
         | v -> writeValue w v
 
     /// 一時ファイル（スピル）用: `SqlValue.Unloaded` を含む行も書き出す。
-    /// <remarks>
-    /// 列マスクで不要とされた列は `Unloaded` のまま行に残る。
-    /// 読み戻したときに列位置がずれないよう、タグ10のプレースホルダとして往復させる。
-    /// 永続化（WAL / SSTable）には使わない。
-    /// </remarks>
     let writeValuesSparse (values: SqlValue seq) (w: Writer) =
         let arr = Seq.toArray values
         let withCount = w |> Writer.varint (uint64 arr.Length)
@@ -291,7 +235,8 @@ module internal ValueCodec =
 
         pos + 8
 
-    /// 1値を出力配列へ直接書く（`Unloaded` はタグ10のプレースホルダ）。
+    /// 1値を出力配列へ直接書く。
+    /// `Unloaded` はタグ10のプレースホルダ。
     /// 成功値だけを返し、値ごとの `Result` を作らない。
     let private writeSparseValueTo (out: byte array) (pos: int) =
         function
@@ -344,13 +289,14 @@ module internal ValueCodec =
             pos + 1
 
     /// 1値を出力配列へ直接書く（`Unloaded` は拒否）。
-    /// エラー時は `out` の内容が不定になる（呼び出し側はバッファを破棄する）。
+    /// エラー時は `out` の内容が不定になる。
+    /// 呼び出し側はバッファを破棄する。
     let private writeValueTo (out: byte array) (pos: int) =
         function
         | SqlValue.Unloaded -> DbError.internalError "SqlValue.Unloadedは符号化できません" |> err
         | v -> ret (writeSparseValueTo out pos v)
 
-    /// スピル行用に、値の並びを出力配列へ直接書く本体（末尾再帰）。
+    /// スピル行用に、値の並びを出力配列へ直接書く本体。
     [<TailCall>]
     let rec private writeSparseValuesLoop (out: byte array) (values: Row) (i: int) (pos: int) =
         if i >= values.Length then
@@ -442,8 +388,7 @@ module internal ValueCodec =
             ValueSome(Cursor.advance (1 + n) c)
 
     /// 1値を読み飛ばす（マスク復号用・割当なし）。
-    /// 長さを先に確かめずに `Cursor.advance` すると、切り詰められたブロックを
-    /// 黙って読み飛ばしてしまう。
+    /// 長さを先に確かめずに `Cursor.advance` すると、切り詰められたブロックを黙って読み飛ばしてしまう。
     let private skipValueV (c: Cursor) =
         let d = Cursor.data c
         let p = Cursor.pos c
@@ -471,7 +416,8 @@ module internal ValueCodec =
             | TagUuid -> skipFixedV 16 c
             | _ -> ValueNone
 
-    /// マスク付きで配列へ値を読み込む本体（falseの列は読み飛ばす）。
+    /// マスク付きで配列へ値を読み込む本体。
+    /// falseの列は読み飛ばす。
     [<TailCall>]
     let rec private fillReadValuesMasked (mask: Mask) (values: SqlValue array) (count: int) (i: int) (c: Cursor) =
         if i >= count then
@@ -549,13 +495,6 @@ module internal ValueCodec =
             | _ -> 1
 
     /// 値1つのヒープ上の概算サイズ（メモリ上限の判定用）。
-    /// <remarks>
-    /// `SqlValue` は参照型のDUなので、
-    /// 1値ごとにオブジェクト ヘッダ（16バイト）とペイロードを持つ。
-    /// TEXTは `SqlValue` 本体（24）+ string（24 + UTF-16で2バイト/文字）、
-    /// BLOBは `SqlValue` 本体（24）+ byte配列（24 + 長さ）。
-    /// 64bitの .NETを前提にした概算で、厳密なサイズではない。
-    /// </remarks>
     let managedBytes =
         function
         | SqlValue.Null -> 0

@@ -6,10 +6,6 @@
 namespace RykDb.Core
 
 /// 文の実行結果。
-/// <remarks>
-/// コンストラクタは非公開。構築は `Empty` / `Create` / `Affected` / `OfRows` だけ。
-/// `Create` は復号済みの `LoadedRow` だけを受け取るので、 `SqlValue.Unloaded` を含む結果は型として作れない。
-/// </remarks>
 [<Sealed>]
 type StatementResult internal (rowsAffected: int, columns: string array, rows: Row array) =
     static member Empty = StatementResult(0, [||], [||])

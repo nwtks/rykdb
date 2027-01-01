@@ -115,7 +115,7 @@ module internal PlanBuilderOrder =
         |> List.fold (fun acc (h, aggs, groupBy) -> Logical.Having(h, aggs, groupBy, acc)) inner
 
     /// GROUP BYを索引順で読むように走査を差し替える。
-    /// Havingの入れ子を辿るときは外側の部品を明示スタックへ積み、内側から包み直す（末尾再帰）。
+    /// Havingの入れ子を辿るときは外側の部品を明示スタックへ積み、内側から包み直す。
     [<TailCall>]
     let rec private groupOrderedTreeLoop
         (having: (Expr * (AggFunc * bool * bool * Expr) list * Expr list) list)

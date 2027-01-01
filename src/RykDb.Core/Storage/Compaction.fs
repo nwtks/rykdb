@@ -65,7 +65,7 @@ module internal Compaction =
         CompactionOutput.deleteCompactOutputs dir added
         ret EmptyCompactResult
 
-    /// グループを出力ファイルへ書き出す（末尾再帰）。
+    /// グループを出力ファイルへ書き出す。
     [<TailCall>]
     let rec private pump
         (dir: string)
@@ -235,13 +235,6 @@ module internal Compaction =
         }
 
     /// 1回のLeveled compactionを行う（ストリーミング）。
-    /// <remarks>
-    /// 入力は全読みしない。各ファイルを `SstScan` で開き、`SstMerge` で1件ずつマージしながら
-    /// キー単位でGCし、出力ファイル1本分（`OutputFileTargetBytes` 相当）だけをメモリに持つ。
-    /// 出力ファイルはキーの切れ目で切り替えるので、1つのキーの版が複数ファイルに跨らない。
-    /// `openScan` はファイルの先頭から読むスキャンを返す（部分読みリーダーを使えばブロック単位で読む）。
-    /// MANIFESTの更新と実ファイルの削除は呼び出し側が行う。
-    /// </remarks>
     let private runCompact
         (dir: string)
         (version: Version)

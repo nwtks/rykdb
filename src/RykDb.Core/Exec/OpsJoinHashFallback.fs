@@ -98,10 +98,6 @@ module internal OpsJoinHashFallback =
         | EmitMatches of ResizeArray<Row> * int * Op
 
     /// 入れ子ループのフォールバックの1ステップ（`Op.ofState` 用）。
-    /// <remarks>
-    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
-    /// 左行の読み飛ばしと一致行の切り替えは末尾再帰で行う。
-    /// </remarks>
     let rec private nestedFallbackStep (configObj: obj) (stateObj: obj) =
         let config = unbox<NestedFallbackConfig> configObj
         let state = unbox<NestedFallbackState> stateObj

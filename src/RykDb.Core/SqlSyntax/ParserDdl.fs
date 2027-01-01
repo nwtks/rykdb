@@ -418,11 +418,6 @@ module internal ParserDdl =
             fail "ALTER TABLEではADD COLUMN / DROP COLUMN / RENAME COLUMN / ALTER COLUMNを指定してください" st
 
     /// `ALTER TABLE`。
-    /// <remarks>
-    /// `ALTER` / `ADD` / `COLUMN` / `RENAME` / `TO` は予約語にしない
-    /// （`EXPLAIN` と同じく、識別子として使える語を増やさないため）。
-    /// 未対応の操作（型変更・テーブル名の変更など）は黙って無視せずSyntaxErrorにする。
-    /// </remarks>
     let private parseAlterTable (st: PState) =
         result {
             let! _, st = expectKeyword "TABLE" st

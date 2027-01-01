@@ -8,24 +8,17 @@
 //   2. バジェットを超えたら「今の受け皿を整列して1本のrunファイルへ吐く」
 //   3. 全部読み終えたらrunをk-way mergeして1本の有序列を得る
 //
-// メモリ使用量は「受け皿1枚 + runごとの先頭1行」に比例し、
-// 入力全体のサイズには比例しない。
+// メモリ使用量は「受け皿1枚 + runごとの先頭1行」に比例し、入力全体のサイズには比例しない。
 // 依存: MemoryBudget / Op / SpillRun / ValueCodec
 // ===========================================================================
 
 namespace RykDb.Core
 
 /// 外部マージソート。
-/// <remarks>
-/// 入力を1行ずつ受け、バジェットを超えるとrunとして溢らし、最後にk-way mergeする。
-/// 比較関数は呼び出し側（`OpsSort.sortBy`）が渡す。
-/// `check` は「これまでの代表値 → 行 → 次の代表値」を返す不変のfoldで、
-/// 比較不能な型などを早い段階でErrorにする（状態は値として持ち回る）。
-/// </remarks>
 module internal ExtSort =
     /// 同時に開くrun数の上限。
-    /// runが多い場合は最大fan-in本ずつ中間runにマージし、
-    /// 最後に最大fan-in本をk-way mergeする（file descriptorの枯渇防止）。
+    /// runが多い場合は最大fan-in本ずつ中間runにマージし、最後に最大fan-in本をk-way mergeする
+    /// （file descriptorの枯渇防止）。
     [<Literal>]
     let private MaxFanIn = 32
 
@@ -362,7 +355,7 @@ module internal ExtSort =
         |> List.toArray
         |> SpillRun.writeRun budget.Directory stamp written compareRows limit
 
-    /// 入力を1行ずつ受け、バジェット超過時にrunを書き出す（末尾再帰）。
+    /// 入力を1行ずつ受け、バジェット超過時にrunを書き出す。
     [<TailCall>]
     let rec private ingest
         (buf: Row list)

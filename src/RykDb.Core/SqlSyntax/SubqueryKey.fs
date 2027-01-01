@@ -13,8 +13,7 @@ namespace RykDb.Core
 /// （照合では一致せず `NameError` になり、静かな誤答にしない）。
 module internal SubqueryKey =
     /// 文の構文キーが使う出力項目。
-    /// `Stmt` として入れ子の文を積むことで、文の出力順（前 → 入れ子 → 後続）を
-    /// 手順のリストとして表し、末尾再帰で書き出す（`Expr.PrintStep` と同じ形）。
+    /// `Stmt` として入れ子の文を積むことで、文の出力順（前 → 入れ子 → 後続）を手順のリストとして表し、末尾再帰で書き出す。
     type private KeyStep =
         /// そのまま出力する文字列
         | Text of string

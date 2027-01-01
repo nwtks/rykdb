@@ -221,11 +221,6 @@ module internal OpsJoinHash =
     /// 各パーティションの右をハッシュ表にして左をprobeする。
     /// 上限を超えるパーティションはsaltを変えて再分割し、
     /// 深さ上限でマージ結合へフォールバックする。
-    /// <remarks>
-    /// 出力順はパーティション順（ORDER BYが無い限りSQLは順序を保証しない）。
-    /// 一時ファイルは `SpillSpool.registerSpool` で `ScanScope` に登録する。
-    /// `joinWork` は明示スタックで1パーティションずつ処理する。
-    /// </remarks>
     let private hashJoinPartitioned (run: HashJoinRun) =
         OpsJoinHashSpill.hashPartitionLeft run run.Context.Left
         >>= fun lparts ->

@@ -23,7 +23,8 @@
     <Compile Include="ReaderTests.fs" />
     <Compile Include="OrderPreservingTests.fs" />
     <Compile Include="HashingTests.fs" />
-    <Compile Include="KeyCodecTests.fs" />
+    <Compile Include="KeyBuilderTests.fs" />
+    <Compile Include="ValueCodecTests.fs" />
     <Compile Include="KeyEncodingTests.fs" />
     <Compile Include="BlockCacheTests.fs" />
     <Compile Include="StorageSyncTests.fs" />

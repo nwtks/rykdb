@@ -242,12 +242,6 @@ type internal VersionCoordinator
 
     /// 現在Versionのスナップショットと、そのVersionをpinしたleaseを返す。
     /// 同じVersionへの複数leaseはファイル数に比例しない（初回だけ全ファイルをpinする）。
-    /// <remarks>
-    /// installは「publish -> retire」の順に行うので、
-    /// pinしてから状態が変わっていないことを確かめれば、
-    /// installGateを取らずに「ファイルが消えないVersion」を掴める
-    /// （SELECTがflushを待たない）。
-    /// </remarks>
     member _.AcquireCall() =
         CoordinatorPins.acquireCall storage.DeleteFile stateCell stateKey versionPins fileRefs
 

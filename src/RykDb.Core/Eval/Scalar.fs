@@ -55,7 +55,7 @@ module internal Scalar =
         | '_' -> Some AnyOne
         | _ -> None
 
-    /// ESCAPEの解釈ループ（末尾再帰）。
+    /// ESCAPEの解釈ループ。
     [<TailCall>]
     let rec private compileTokensLoop (i: int) (acc: LikeToken list) (escape: int option) (pattern: string) =
         if i >= pattern.Length then

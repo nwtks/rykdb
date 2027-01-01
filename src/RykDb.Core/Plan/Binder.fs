@@ -37,12 +37,6 @@ module internal Binder =
         | e -> e
 
     /// 修飾子無しの列名を「修飾名」にする。
-    /// <remarks>
-    /// 修飾子なしで一意に決まる場合にだけ修飾名を付ける。
-    /// 曖昧なら付けない（実行時のSchema.resolveがエラーにする）。
-    /// 葉だけを直し、非葉ノードは形を保ったまま子を1つずつ加工してから
-    /// `Expr.plugChildren` で組み直す（`Expr.rewrite` の評価機）。
-    /// </remarks>
     let qualify (schema: Schema) (e: Expr) =
         Expr.rewrite (qualifyRewriteLeaf schema) e
         >>= fun qualified ->

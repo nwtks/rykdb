@@ -30,13 +30,6 @@ module internal EvalValue =
         | _ -> None
 
     /// 比較演算子を適用して3値論理に変換する。
-    /// <remarks>
-    /// compare（SqlValueを返す文脈）とtruthOf（TruthValueを返す文脈）は
-    /// NULL判定と演算子の表だけが違うので、両方ここへ寄せる。
-    /// 演算子は文字列タグではなく `CompareOp` で受け、6演算子を漏れなく分岐する
-    /// （未知の演算子を黙ってUnknownへ寄せる既定分岐は持たない）。
-    /// </remarks>
-    /// 比較結果を3値論理へ変換する。
     let private comparisonTruth (b: bool) =
         if b then TruthValue.True else TruthValue.False
 

@@ -31,10 +31,6 @@ let private emptySelect =
     }
 
 /// `children` / `plugChildren` のarity検査に使う全ノード種のサンプル。
-/// <remarks>
-/// `Expr` のケースを増やしたらここにも足す
-/// （ここに無いノードはarityのずれを検出できない）。
-/// </remarks>
 let private allNodeKinds =
     let l = literal (Literal.Int 1L)
     let l2 = literal (Literal.Int 2L)

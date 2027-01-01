@@ -216,11 +216,6 @@ module internal Treap =
         | None -> best
 
     /// 可視な最新版を返す（ポイントルックアップ）。
-    /// <remarks>
-    /// 木はキー昇順・同一キーはSeqNo降順。
-    /// `(キー, bound)` 以上で最小のノードを探し、見つかったノードのキーが一致すれば、
-    /// それが可視な最新版である（対数時間）。
-    /// </remarks>
     let tryFindVisible (key: byte array) (bound: uint64) (root: Treap option) =
         match ceiling key bound None root with
         | Some r when Bytes.compare r.Entry.Key key = 0 -> Some r.Entry
@@ -346,9 +341,6 @@ module internal Memtable =
         }
 
     /// 所有権を移す: キーと行を複製する。
-    /// <remarks>
-    /// 木の探索は配列の中身に依存するので、挿入後に呼び出し側が書き換えると壊れる。
-    /// </remarks>
     let private takeOwnership (given: Entry) =
         { given with
             Key = Array.copy given.Key
@@ -356,10 +348,6 @@ module internal Memtable =
         }
 
     /// memtableが1エントリを保持するのに要するヒープ上の概算サイズ。
-    /// <remarks>
-    /// Treapノード + Entry + キー配列 + 行配列と値の合計（64bit .NET前提の概算）。
-    /// ファイルサイズの見積り（`SstEntry.approximateBytes`）とは別物。
-    /// </remarks>
     let private managedBytes (e: Entry) =
         let rowBytes =
             match e.Value with

@@ -119,19 +119,6 @@ module internal DecorrelateSemi =
         )
 
     /// 相関NOT INのメタデータから、NULL-awareアンチ結合の(述語, 右の計画)を作る。
-    /// <remarks>
-    /// 外側行t・左辺v・内側の集合S = { u.x : 内側WHERE(t) } に対して、
-    /// `v NOT IN S` がTRUE（行を残す）になるのは
-    /// 「tはNULLではなく、Sが空」または「tはNULLではなく、SにNULLが無く、vがSに無い」とき。
-    /// アンチ結合は「ONがTRUEになる内側行が1つも無い」ときに行を残すので、
-    /// ONを `内側WHERE AND (v IS NULL OR u.x IS NULL OR v = u.x)` にすると意味が一致する。
-    ///   * vがNULLでSが空でない → 先頭の内側行でONがTRUEになり落ちる（UNKNOWN）。
-    ///   * SにNULLがある → その行でONがTRUEになり落ちる（UNKNOWNまたはFALSE）。
-    ///   * vがSにある → 一致で落ちる（FALSE）。
-    /// 内側の相関がNULLのときは内側WHEREがUNKNOWNになりSが空になるので、
-    /// ハッシュ結合がNULLキーを一致させない性質とそのまま揃う。
-    /// </remarks>
-    /// 剥がした計画から相関NOT INの結合素材を作る。
     let private antiInSourceFromPeeled
         (leftSchema: Schema)
         (leftExpr: Expr)

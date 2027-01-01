@@ -48,7 +48,7 @@ let private failureOfErrLine (line: string) =
     else
         FailureWithCode(code, DbError.kindOfCode code, message)
 
-/// STREAM応答の行をonRowへ渡しながらENDまで読む（末尾再帰）。
+/// STREAM応答の行をonRowへ渡しながらENDまで読む。
 [<TailCall>]
 let rec private readStreamRows
     (tryReadLine: unit -> string option)
@@ -64,7 +64,7 @@ let rec private readStreamRows
         readStreamRows tryReadLine columns onRow (count + 1)
     | None -> Failure TruncatedMessage
 
-/// 通常OKにフォールバックした場合の行をonRowへ渡しながら読む（末尾再帰）。
+/// 通常OKにフォールバックした場合の行をonRowへ渡しながら読む。
 [<TailCall>]
 let rec private readFallbackRows
     (tryReadLine: unit -> string option)

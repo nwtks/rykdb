@@ -6,11 +6,6 @@
 namespace RykDb.Core
 
 /// SSTableの部分読み取りに必要なメタデータ（不変）。
-/// <remarks>
-/// footer / index / Bloom / metaを1回解析した結果で、ファイル内容だけで決まる純粋な値。
-/// `FileMetaData.ReadInfo` に載せ、読み取りのたびに開き直さない。
-/// DB・プロセスの寿命にわたるキャッシュではない（不変のVersionに付随する）。
-/// </remarks>
 type internal SstReadInfo =
     {
         Path: string
@@ -334,7 +329,7 @@ module internal SstBlock =
                                             else
                                                 decodeEntryValue mode data valuePos valueLen key
 
-    /// ブロックの全エントリを配列へ復元する（末尾再帰）。
+    /// ブロックの全エントリを配列へ復元する。
     [<TailCall>]
     let rec private parseBlockEntries
         (mode: ValueMode)

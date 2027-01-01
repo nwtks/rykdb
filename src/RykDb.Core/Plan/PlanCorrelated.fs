@@ -318,18 +318,9 @@ module internal PlanCorrelated =
 
     /// スカラーサブクエリの非相関実行に使う先頭行。
     /// 0行は `None`、2行以上は `ConstraintViolation`。
-    /// <remarks>
-    /// 継続を受け取らず値だけ返す。
-    /// `k` をこの関数の内側で呼ぶと、共有ジェネリックで引数個数の違うtail callがportable tailcallヘルパー経由になり、
-    /// 入れ子1段ごとにスタックフレームが残る（Windowsの1MiBスタックで落ちる）。
-    /// 呼び出し側の継続から `k` を末尾呼び出しする。
-    /// </remarks>
     let runScalarSubqueryFirstRow (plan: PlannedQuery) = execPlanOp plan >>= scalarFirstRow
 
     /// EXISTSサブクエリの非相関実行。行が1つでもあればTRUE。
-    /// <remarks>
-    /// スカラーの版と同じ理由で継続を受け取らず、呼び出し側が `k` を末尾呼び出しする。
-    /// </remarks>
     let runExistsSubqueryFirstRow (plan: PlannedQuery) =
         execPlanOp plan
         >>= fun op ->

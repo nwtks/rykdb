@@ -148,9 +148,6 @@ module internal AggregateBucket =
         }
 
     /// 最初の出現順にグループ行を出す1ステップ。
-    /// <remarks>
-    /// 継続として自分自身を `Op.ofState` に渡すため `[<TailCall>]` は付けられない。
-    /// </remarks>
     let rec private aggEmitGroupsStep (configObj: obj) (keysObj: obj) =
         match unbox<SqlValue array list> keysObj with
         | [] -> OpStep.OpDone

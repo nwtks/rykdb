@@ -54,11 +54,6 @@ module internal CostRowsScan =
     /// 統計が無ければ従来の定数だけを使う。
     /// 結合順の決定（`PlanBuilder`）とインデックス入れ子ループの判断（`chooseJoinAlgorithm`）で同じ値を使う。
     /// 上限なし・未知は `infinity`。
-    /// <remarks>
-    /// 基本値は走査方法だけで決め、`Filter` は述語の選択性、`Limit` は件数で見積もる。
-    /// 統計があるときは走査の基数を実測行数にし、等値結合を `1 / max(NDV_l, NDV_r)` で見積もる。
-    /// 等値選択性が不明な等値結合は左右の小さい方、等値キーが無い結合は直積として見積もる。
-    /// </remarks>
     let private scaledRows (rows: float) (selectivity: float) =
         if rows <= 0.0 then 0.0 else max 1.0 (rows * selectivity)
 

@@ -12,15 +12,6 @@ module private EvalLimits =
     let LikeCacheEntries = 1024
 
 /// 1オペレータ分の評価準備。
-/// <remarks>
-/// 演算子が評価する式から、列参照の解決とリテラルLIKEパターンのコンパイルを
-/// 計画時に1回だけ行って保持する。
-/// 行ごとの `Schema.resolve` とLIKEの再コンパイルを繰り返さないための前計算である。
-/// `Schema` が変わるところ（JOINの出力、集約後など）では新しい `Prepared` を作る。
-/// 列パターン（`a LIKE b`）は計画時に決まらないので、評価中に見たパターンを
-/// 演算子1つ分のスクラッチ（`LikeCache`、上限付き）に覚えて再利用する。
-/// このキャッシュは `Prepared` の外へ出さず、DB / プロセス寿命のものではない。
-/// </remarks>
 [<NoEquality; NoComparison>]
 type internal Prepared =
     private
@@ -47,10 +38,6 @@ type internal Prepared =
 
     /// 列参照を列位置へ解決する。
     /// 計画時に拾えなかった参照だけ `Schema.resolve` に落ちる。
-    /// <remarks>
-    /// `TryGetValue` はF# では `bool * 'T` のタプルを返すため行ごとに確保する。
-    /// ホットパスなので `ContainsKey` + インデクサで引く（参照の割当なし）。
-    /// </remarks>
     member this.Resolve(r: ColumnRef) =
         let key = struct (r.Qualifier, r.Name)
 

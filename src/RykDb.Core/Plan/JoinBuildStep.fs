@@ -90,7 +90,7 @@ module internal JoinBuildStep =
         | None -> acc
         | Some p -> Logical.Filter(p, acc)
 
-    /// 結合順に従って1つずつ結合を積む（末尾再帰）。
+    /// 結合順に従って1つずつ結合を積む。
     /// `order` はテーブル名（小文字）の列。
     /// 残ったON述語は最後にFilterにまとめる。
     [<TailCall>]

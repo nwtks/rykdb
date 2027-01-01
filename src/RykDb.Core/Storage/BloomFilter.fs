@@ -44,10 +44,6 @@ module internal BloomFilter =
 
     /// double hashingの起点とステップ。
     /// 起点はハッシュ上位32bit、ステップは下位32bitを1..2^32-1に正規化した奇数。
-    /// <remarks>
-    /// 読み取り側と構築側で `% n` と偶数 +1の順序が違っても、ビット数が必ず8の倍数（= 偶数）なので同値になる。
-    /// 2つに分けると片方の変更でfalse negativeが出るため1つに畳んでいる。
-    /// </remarks>
     let private firstAndStep (bitCount: int) (hash: uint64) =
         let n = uint64 bitCount
         let h1 = (hash >>> 32) % n

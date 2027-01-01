@@ -7,11 +7,6 @@ namespace RykDb.Core
 
 /// 書き出し: Writer
 /// 不変のチャンク列で書き出し手順を保持し、最後に一度だけバイト列へ平坦化する。
-/// <remarks>
-/// `Chunks` は逆順（先頭が最後に書いたチャンク）。
-/// `add` が先頭へ積み、`toArray` が末尾から埋める。
-/// 外でレコードを組むと順序が反転して静かに壊れるため、構築はこのモジュールの関数に限る。
-/// </remarks>
 type internal WriterChunk =
     | Bytes of byte array
     | Slice of byte array * int * int

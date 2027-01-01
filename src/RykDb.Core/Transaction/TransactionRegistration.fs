@@ -31,13 +31,6 @@ module internal RootKey =
                 key
 
 /// snapshot登録の種別。
-/// <remarks>
-/// GCの境界（`OldestExcept`）にはすべての登録を使う。
-/// 一方、DDLの実行可否は文を跨いで残る書き込み可能な明示transactionだけで判定する（`TransactionExists`）。
-/// 読み取り専用transactionは書き込まないのでDDLを拒否しない（長いレポートがDDLを止めない）。
-/// 文の実行中の登録は `RootRuntime` の共有ロックを保持しているので、
-/// DDLの排他（書き込みロック）はその完了を待てる。
-/// </remarks>
 [<RequireQualifiedAccess>]
 type internal ActiveRegistrationKind =
     /// BEGINからCOMMIT / ROLLBACKまで続く明示transaction。
@@ -49,13 +42,6 @@ type internal ActiveRegistrationKind =
     | Statement
 
 /// 進行中transactionのsnapshot登録1件。
-/// <remarks>
-/// 1つの登録に対して、それを参照するリース（`RegistrationLease`）が複数存在しうる。
-/// リースが1つでも残っていればtransactionは利用中なので、そのsnapshotの登録を維持する。
-/// リースごとに生存トークンを付け、最後のトークンがGCで回収されたときに登録を解除する。
-/// 登録を解除しないと、使われていないsnapshotが残り、同じrootのDDLが `ConflictError` で拒否され続ける。
-/// トークンは `obj()` の参照等価。
-/// </remarks>
 type internal ActiveRegistration
     internal (root: string, kind: ActiveRegistrationKind, unregister: ActiveRegistration -> unit) =
     /// 生存しているリースのトークン。
@@ -83,14 +69,6 @@ type internal ActiveRegistration
     member this.Unregister() = unregister this
 
 /// DBごとのactive transactionのsnapshotを集約する。
-/// <remarks>
-/// GCの境界は「最古のactive snapshot」なので、
-/// 同じrootに複数のstore / 接続があり、その1つで長いtransactionを走らせている場合も、
-/// そのsnapshotを考慮しないとcompactionがまだ必要な版を捨ててしまう
-/// （`TransactionManager` は接続側の状態だけでは分からない）。
-/// 複数プロセスからの同時アクセスは非対応なので、DBごとの表で十分。
-/// 永続化もしない（再オープン後のtransactionは存在しない）。
-/// </remarks>
 type internal SnapshotRegistry() =
     /// 正規化したroot -> (登録 -> snapshot)。
     /// 空になったbucketも残す（削除との競合で登録が消えるのを避ける。
@@ -131,10 +109,6 @@ type internal SnapshotRegistry() =
             None
 
     /// snapshotを登録し、解除に使う登録を返す。
-    /// <remarks>
-    /// bucketを削除しないのでgateは不要である（登録・解除はConcurrentDictionaryで競合しない）。
-    /// 列挙中に見落とした登録は自分より新しいsnapshotなので、GC境界は古い側（安全側）に倒れる。
-    /// </remarks>
     member this.Register(root: string, snapshot: uint64, kind: ActiveRegistrationKind) =
         let key = RootKey.normalize root
         let registration = ActiveRegistration(key, kind, fun reg -> this.Unregister reg)
@@ -157,13 +131,6 @@ type internal SnapshotRegistry() =
 
     /// そのrootに明示transactionの登録が残っているか（DDLの可否判定）。
     /// registrationに自分の登録を渡すと除外できる。
-    /// <remarks>
-    /// GC境界の `OldestExcept` と違い、文の実行中だけの登録（読み取り・暗黙transaction）と
-    /// 読み取り専用transaction（`ReadOnlyTransaction`）は数えない。
-    /// それらは書き込まないか `RootRuntime` の共有ロックを保持しているので、
-    /// DDLが完了を待つか、読み取りはDDLと交差しない。
-    /// 文を跨いで残る書き込み可能な明示transactionだけは待つと止まるため、拒否する対象にする。
-    /// </remarks>
     member _.TransactionExists(root: string, registration: ActiveRegistration option) =
         match RootKey.normalize root |> byRoot.TryGetValue with
         | true, inner ->
@@ -180,16 +147,6 @@ type internal SnapshotRegistry() =
         | _ -> 0
 
 /// 進行中transactionの登録の生存に結び付いたリース。
-/// <remarks>
-/// `TxnState.Lease` が持ち、接続（`Session`）がCloseされずに捨てられても、
-/// GCされた時点で（その登録のリースが最後の1本なら）登録を外す。
-/// finalizerが走るのは「その接続がもう使えない」状態なので、
-/// まだcommitできるtransactionを誤って解放することはない。
-/// 明示的に終わらせた場合は登録が先に外れているので何もしない（解除は冪等）。
-/// 未解放のままGCされた場合は、二度とcommitできないtransactionが
-/// `TransactionManager.Active` に残るため、`onAbandon` で通知する。
-/// 通知側（`DatabaseHost`）はロックを取らずにキューへ積み、次の書き込みで回収する。
-/// </remarks>
 type internal RegistrationLease(registration: ActiveRegistration, ?onAbandon: unit -> unit) =
     /// このリースの生存トークン。
     let token = registration.Attach()

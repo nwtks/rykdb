@@ -99,7 +99,7 @@ let private sendStatementResult (writer: System.IO.StreamWriter) (result: Statem
 let private sendError (writer: System.IO.StreamWriter) (e: DbError) =
     errLine e.Code (DbError.toDisplayString e) |> sendLine writer
 
-/// STREAMのデータ行をENDまで送る（末尾再帰）。
+/// STREAMのデータ行をENDまで送る。
 [<TailCall>]
 let rec private streamRows (writer: System.IO.StreamWriter) (rowReader: RowReader) =
     match rowReader.TryRead() with
@@ -280,11 +280,6 @@ let private handleClientSession
         | Error e -> sprintf "接続終了時のロールバックに失敗しました: %s" (DbError.toDisplayString e) |> onLog
 
 /// 接続ごとに独立したSessionを発行して処理する。
-/// <remarks>
-/// Sessionは1接続 = 1論理接続なので、未commitのtransactionは接続ごとに閉じ込められる。
-/// 切断時は `Session.Close` がその接続のtransactionをrollbackするので、
-/// 他接続のtransactionを巻き戻すことはない。
-/// </remarks>
 let private handleClient
     (onLog: string -> unit)
     (pool: SessionPool)

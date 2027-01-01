@@ -197,12 +197,6 @@ module internal PlanResolve =
     /// 文の各フィールドを継続の連鎖で解決する。
     /// フィールドの数は固定なので、この関数自身は再帰しない。
     /// `scopes` の先頭はこのクエリの入力スキーマ（行は実行時に確定するのでNone）。
-    /// <remarks>
-    /// `planCoreCWith` / `resolveSourcesC` / `resolveSelectC` / `resolveExprC` / `resolveLeafC` は相互再帰する。
-    /// どれも「残りの処理」を継続として受け取り、末尾で呼ぶので、
-    /// サブクエリ・派生テーブルの入れ子段数に依存せずスタックは積み上がらない
-    /// （Parserの式・SELECTと同じ方針）。
-    /// </remarks>
     and private resolveSelectC
         (k: SelectStatement -> Result<'r, DbError>)
         (runner: OuterScope list -> ExecContext -> SelectStatement -> Result<Schema * Op, DbError>)

@@ -16,7 +16,6 @@ module internal PlanExplain =
     /// 推定コストを明示スタックで畳み込む。
     /// 子の合計を呼び出しではなく作業項目で受けるので自己再帰だけになり、
     /// すべての再帰呼び出しが末尾位置になる。
-    /// 作業項目を末尾再帰で畳み、ノードごとの推定コストを求める。
     [<TailCall>]
     let rec private estimatedCostLoop (cache: System.Collections.Generic.Dictionary<obj, float>) (values: float list) =
         function
@@ -128,7 +127,7 @@ module internal PlanExplain =
             | JoinAlgorithm.MergeJoin -> 0.0
         | _ -> 0.0
 
-    /// 推定I/Oを明示スタックで畳み込む（末尾再帰）。
+    /// 推定I/Oを明示スタックで畳み込む。
     [<TailCall>]
     let rec private estimatedIoLoop (cache: System.Collections.Generic.Dictionary<obj, float>) (values: float list) =
         function
@@ -241,7 +240,7 @@ module internal PlanExplain =
         + actualSuffix
         + elapsedSuffix
 
-    /// EXPLAINの行を末尾再帰で組み立てる。
+    /// EXPLAINの行を組み立てる。
     [<TailCall>]
     let rec private explainEmit
         (actual: Logical -> int64 option)

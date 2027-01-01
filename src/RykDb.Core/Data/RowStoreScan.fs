@@ -296,7 +296,7 @@ module internal RowStoreScan =
         scanAtRawMasked keyspace startKey limit [||] None None store
         |> Result.map filterLive
 
-    /// 走査から最大n個のキーを集める（末尾再帰）。
+    /// 走査から最大n個のキーを集める。
     [<TailCall>]
     let rec private takeKeys (n: int) (acc: byte array list) (scan: SstScan) =
         if n <= 0 then
@@ -329,7 +329,7 @@ module internal RowStoreScan =
             return store1, mgr1
         }
 
-    /// 1チャンクずつtombstoneを書き、次のキーから走査し直す（末尾再帰）。
+    /// 1チャンクずつtombstoneを書き、次のキーから走査し直す。
     [<TailCall>]
     let rec private clearKeyspaceLoop
         (startKey: byte array)
@@ -353,13 +353,5 @@ module internal RowStoreScan =
         | Error e -> err e
 
     /// keyspaceの全エントリをチャンク単位でtombstone消去する。
-    /// <remarks>
-    /// 同じkeyspaceを走査しながら書くため、1チャンク書くたびに新しいstoreで
-    /// `lastKey` から走査し直す（走査中にcompactionがファイルを消しても安全）。
-    /// 呼び出しは起動時のDROP後始末（`DropCleanupRecovery`）だけ。
-    /// その時点には `ExecState` が無いので、自前の `TransactionManager` でcommitする。
-    /// DDLの文脈で消すときは `ExecState.clearSpaceChunksResult`（`RowStoreWrite.commitToStoreWith` 経由）を使う。
-    /// 両者は持つ状態（store+mgr / ExecState）が違うため、意図的に分けている。
-    /// </remarks>
     let clearKeyspaceChunks (mgr: TransactionManager) (space: string) (store: RowStore) =
         clearKeyspaceLoop [||] mgr space store

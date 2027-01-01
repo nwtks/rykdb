@@ -86,11 +86,6 @@ type internal IndexStats =
     }
 
 /// `ANALYZE` が収集するテーブル統計。
-/// <remarks>
-/// 統計の基本は `ANALYZE` で取る。DMLのCOMMITではmin/maxなどの限られた増分更新だけを行い、
-/// コミットしたDMLが触った行数を `Changes` に積む。
-/// `Changes` は `EXPLAIN` の「推定が古い」表示と、自動ANALYZEの判定に使う（`ANALYZE` で0に戻る）。
-/// </remarks>
 type internal TableStats =
     {
         Table: string

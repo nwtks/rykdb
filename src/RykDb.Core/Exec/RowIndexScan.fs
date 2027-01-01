@@ -149,11 +149,6 @@ module internal RowIndexScan =
 
     /// 索引スキャン。
     /// storeの走査とtransactionのスロットをキーでマージする。
-    /// <remarks>
-    /// 索引値は空なので、行はキーから復号する。
-    /// `slots` の値（`Some` / `None`）は存在・削除の区別にだけ使い、中身は読まない。
-    /// engineはtombstoneを返さない契約なので、`e.Value.IsNone` は防御分岐。
-    /// </remarks>
     let opOfIndexScan
         (rowOf: byte array -> Result<Row, DbError>)
         (inRange: byte array -> bool)

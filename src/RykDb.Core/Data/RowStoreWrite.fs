@@ -14,13 +14,6 @@ module internal RowStoreWrite =
             engine.NextSeqNo - 1UL
 
     /// 保存済みのSeqNo（= 次に採番する値 - 1）。
-    /// <remarks>
-    /// engineのNextSeqNoだけでなく、書込みに成功したSeqNoの高水位
-    /// （`RootRuntime.SeqNoHighWater`）と、engineが保存済みの最大SeqNo（`IStorageEngine.LastSeqNo`）も含める。
-    /// 失敗したDDLのチャンクflushはVersionを進めるが、Managerは進まない。
-    /// engineの値だけを見ると、次のcommitが既にディスクに書かれたSeqNoを再利用し、
-    /// 同じキーの索引エントリやtombstoneが新しい書き込みに勝ってしまう。
-    /// </remarks>
     let lastSeqNo (store: RowStore) =
         max (max store.Engine.LastSeqNo store.Runtime.SeqNoHighWater) (ownSeqNoOf store.Engine)
 

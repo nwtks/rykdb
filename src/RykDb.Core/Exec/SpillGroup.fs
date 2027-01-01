@@ -220,14 +220,6 @@ module internal SpillGroup =
             0, carried, path)
 
     /// 退避した行をキーごとに畳み、結果行のOpを作る。
-    /// <remarks>
-    /// パーティションを1本ずつ読み、上限に収まる範囲で辞書に畳み込む。
-    /// 収まらないパーティションはsaltを変えて分割し直し、子を作業リストへ積む。
-    /// `seeds` は上限内で先に作られていた状態で、該当するパーティションへ引き継ぐ
-    /// （`PART` を超えない限り、上限内の状態と退避した行がここで合流する）。
-    /// 出力順はパーティション順（呼び出し側が必要ならseqで並べ直す）。
-    /// 再分割の深さは `MaxGroupDepth` で有界で、そこから先は上限を無視して畳む（best effort）。
-    /// </remarks>
     let groupPartitions
         (budget: MemoryBudget)
         (stamp: string)

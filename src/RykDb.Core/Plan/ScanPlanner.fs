@@ -33,11 +33,6 @@ module internal ScanPlanner =
     /// 走査結果が昇順で並ぶ列名（主キー / 索引の列）。
     /// 単一行しか返さない走査は空リスト（任意の順序でよい）。
     /// 並び順が保証されない木はNone。
-    /// <remarks>
-    /// マージ結合は「両入力が結合キーで昇順」の場合にだけ使える。
-    /// LSMの走査はキーのバイト順 = 主キー / 索引列のSQL順なので、主キー走査・索引走査はこの並びを返す。
-    /// `Filter` / `Limit` は順序を変えない。
-    /// </remarks>
     [<TailCall>]
     let rec scanOrder (tableOf: string -> TableSchema option) =
         function

@@ -42,7 +42,7 @@ module internal JoinBuildSort =
                 |> Result.toOption
                 |> Option.map (fun i -> i, k.Direction)))
 
-    /// 2つのキー配列の先頭から一致する要素数（末尾再帰）。
+    /// 2つのキー配列の先頭から一致する要素数。
     [<TailCall>]
     let rec private commonPrefixCount (lower: SqlValue array) (i: int) (n: int) (u: SqlValue array) =
         if i < n && lower.[i] = u.[i] then
