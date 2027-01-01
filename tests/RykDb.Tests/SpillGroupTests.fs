@@ -105,6 +105,34 @@ let ``SpillGroup.groupPartitions: 上限超過で再分割しても全キーが1
         assertNoLeftovers dir)
 
 [<Fact>]
+let ``SpillGroup.groupPartitions: 書き込みのないパーティションのpathは空として扱う`` () =
+    withDir "spill-group-missing" (fun dir ->
+        let key = [| 7uy |]
+
+        // パーティションのrunは作らず、seedsだけがメモリ上にある状態。
+        let paths =
+            [
+                for i in 0 .. SpillPartition.Partitions - 1 -> SpillRun.runPath (Some dir) "missing" i
+            ]
+
+        let emitted =
+            SpillGroup.groupPartitions
+                MemoryBudget.Unlimited
+                "missing"
+                keyOfInt
+                (fun () -> 0L)
+                (fun acc row -> ret (acc + asInt row.[1]))
+                (fun _ -> 8L)
+                (fun acc -> ret (Some [| SqlValue.Int acc |]))
+                [ (key, 100L) ]
+                paths
+            |> ok
+            |> drain
+
+        Assert.Equal<int64 array>([| 100L |], sumsOf emitted)
+        assertNoLeftovers dir)
+
+[<Fact>]
 let ``SpillGroup.groupPartitions: keyOfのエラーで残りのrunを消す`` () =
     withDir "spill-group-error" (fun dir ->
         let path0 =

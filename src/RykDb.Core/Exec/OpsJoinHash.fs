@@ -125,7 +125,7 @@ module internal OpsJoinHash =
             probeHashOf run [||] lspool rspool
         elif
             canSplit
-            && rightCount > 1
+            && OpsJoinHashSpill.worthSplitting rightCount
             && MemoryBudget.exceeded (run.Context.Budget.Work, SpillSpool.spoolBytes rspool)
         then
             OpsJoinHashSpill.hashSplitBoth run salt depth lspool rspool
@@ -133,7 +133,8 @@ module internal OpsJoinHash =
             SpillSpool.loadSpoolLimited run.Context.Budget.Work rspool
             >>= function
                 | Some rightRows -> probeHashOf run rightRows lspool rspool
-                | None when canSplit -> OpsJoinHashSpill.hashSplitBoth run salt depth lspool rspool
+                | None when canSplit && OpsJoinHashSpill.worthSplitting rightCount ->
+                    OpsJoinHashSpill.hashSplitBoth run salt depth lspool rspool
                 | None -> OpsJoinHashFallback.mergeFallbackOf run lspool rspool
 
     /// パーティション処理の固定設定。

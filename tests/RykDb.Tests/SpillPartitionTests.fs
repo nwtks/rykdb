@@ -41,3 +41,23 @@ let ``SpillPartition.repartitionRun: keyOfのエラーで入力runと書きか�
 
         // 入力runも途中まで書いたパーティションも残らない。
         Assert.Empty(System.IO.Directory.GetFiles dir))
+
+[<Fact>]
+let ``SpillPartition.openPartitions: 書き込みのないパーティションのrunファイルを作らない`` () =
+    withDir "spill-partition-lazy" (fun dir ->
+        let writer =
+            ok (SpillPartition.openPartitions (Some dir) "lazy" 0 SpillPartition.Partitions)
+
+        let index = SpillPartition.partitionOfKey 0UL [| 1uy; 2uy; 3uy |]
+        ok (writer.Write(index, [| SqlValue.Int 1L |]))
+        ok (writer.Close())
+
+        Assert.Equal<int>(1, writer.Counts |> Array.sum)
+        Assert.True(writer.BytesWritten.[index] > 0L)
+        Assert.True(System.IO.File.Exists writer.Paths.[index])
+        Assert.False(System.IO.File.Exists writer.Paths.[(index + 1) % SpillPartition.Partitions])
+        Assert.Equal<int>(1, (System.IO.Directory.GetFiles dir).Length)
+
+        // 書き込みのないパスは存在しなくても Abandon で失敗しない。
+        writer.Abandon()
+        Assert.Empty(System.IO.Directory.GetFiles dir))

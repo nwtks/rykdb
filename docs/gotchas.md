@@ -845,6 +845,20 @@ SQL等値の全表現をキーにする。
 
 `forgetSpool`で外す。
 
+### 7.15 空のパーティションのrunを作ると小さい再分割でファイル生成が支配的になる
+
+`PartitionWriter`が16本すべての書き込み口を開くと、書き込みのないパーティションにも空のrunファイルを作る。
+小さい作業メモリでは小さなパーティションの再分割が深さ・回数上限まで連鎖し、ファイル生成と削除が固定費の支配要因になる。
+
+- `PartitionWriter`は最初の書き込みでrunを開き、空のパーティションのファイルを作らない。
+- 読み側（`SpillGroup.foldEntries`、`SpillPartition.foldRunKeep`）は存在しないrunを空として扱う。
+- 右パーティションが`SpillPartition.Partitions`（16）行以下なら再分割せずマージ結合へフォールバックする
+  （`OpsJoinHashSpill.worthSplitting`。16分割で子がほぼ1行になるため、子runの生成・削除のほうが高くつく）。
+
+回帰: `SpillPartition.openPartitions: 書き込みのないパーティションのrunファイルを作らない` /
+`SpillGroup.groupPartitions: 書き込みのないパーティションのpathは空として扱う` /
+`結合: 再分割は右パーティションが16行を超えるときだけ行う`。
+
 ## 8. 並行実行・接続・通信
 
 ### 8.1 SessionごとにRowStoreを開くと二重オープンやcommitの非可視が起きる

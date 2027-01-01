@@ -1284,6 +1284,10 @@ F#の`seq { }`は列挙子を内部状態として持つため使わず、
   `hashPartitionLeft`）。
   溢れた時点で溜めた行を書き出して既存のディスク分割へ合流する。
   再分割では左右とも同じsaltで16本に分け、`Array.map2`の対応を保つ。
+  パーティションのrunは書き込みのあるパーティションだけが作る（`PartitionWriter`は最初の書き込みで開く）。
+  読み側（`SpillGroup.foldEntries`、`SpillPartition.foldRunKeep`）は存在しないrunを空として扱う。
+  右パーティションが`SpillPartition.Partitions`（16）行以下のときは再分割せずマージ結合へフォールバックする
+  （`OpsJoinHashSpill.worthSplitting`。16分割で子がほぼ1行になり、子runの生成・削除のほうが高くつく）。
 - マージ結合は両側を行単位で流し、同じキーのグループだけ保持する。
   左がメモリ・右が退避の組み合わせでは右を1回だけ流し、左行ごとの一致フラグで未一致行をNULL拡張する。
   右がメモリなら左を1回流して右の配列を内側で走査する。

@@ -3,6 +3,7 @@
 //
 // 退避キーのハッシュで行を固定数のパーティションへ振り分ける。
 // 1本のパーティションが上限に収まらないときは salt を変えて再分割する。
+// 書き込みのないパーティションのrunファイルは作らない（読み側は存在しないrunを空として扱う）。
 // 確定したパーティションのrunは、呼び出し側が1本ずつ処理して削除する。
 // 依存: DbError / Hashing / SpillRun / ValueCodec
 // ===========================================================================
@@ -10,14 +11,18 @@
 namespace RykDb.Core
 
 /// N本のパーティションへ行を振り分けて書き出す。
-/// 書き込み口は構築時にすべて開く（本数は固定なのでfdは有界）。
+/// 書き込み口はパーティションへ最初の行を書くときに開く。
+/// 書き込みのないパーティションのrunファイルは作らない（小さい分割で空ファイルを量産しない）。
+/// 同時に開く本数は `count` 以下なのでfdは有界。
 [<Sealed>]
-type internal PartitionWriter internal (sinks: Sink array, paths: string array) =
-    let bytes = Array.zeroCreate<int64> sinks.Length
-    let counts = Array.zeroCreate<int> sinks.Length
+type internal PartitionWriter internal (dir: string option, stamp: string, serial: int, count: int) =
+    let paths = Array.init count (fun i -> SpillRun.runPath dir stamp (serial + i))
+    let sinks: Sink option array = Array.create count None
+    let bytes = Array.zeroCreate<int64> count
+    let counts = Array.zeroCreate<int> count
 
-    let writeRow (index: int) (row: Row) =
-        SpillRun.writeRow row sinks.[index]
+    let writeTo (index: int) (sink: Sink) (row: Row) =
+        SpillRun.writeRow row sink
         >>= fun () ->
             bytes.[index] <-
                 bytes.[index]
@@ -27,25 +32,39 @@ type internal PartitionWriter internal (sinks: Sink array, paths: string array) 
             counts.[index] <- counts.[index] + 1
             OkUnit
 
-    /// 複数の書き込み口を閉じ、最初の失敗を返す（成功経路用）。
+    let writeRow (index: int) (row: Row) =
+        match sinks.[index] with
+        | Some sink -> writeTo index sink row
+        | None ->
+            match SpillRun.openSinkWithBuffer SpillRun.PartitionBufferSize paths.[index] with
+            | Ok sink ->
+                sinks.[index] <- Some sink
+                writeTo index sink row
+            | Error e -> err e
+
+    /// 開いている書き込み口を閉じ、最初の失敗を返す（成功経路用）。
     [<TailCall>]
-    let rec closeSinksResultLoop (i: int) (firstError: DbError option) (sinks: Sink array) =
+    let rec closeSinksResultLoop (i: int) (firstError: DbError option) =
         if i >= sinks.Length then
             match firstError with
             | Some e -> err e
             | None -> OkUnit
         else
-            match SpillRun.closeSinkResult sinks.[i] with
-            | Ok() -> closeSinksResultLoop (i + 1) firstError sinks
-            | Error e ->
-                let next =
-                    match firstError with
-                    | Some _ -> firstError
-                    | None -> Some e
+            match sinks.[i] with
+            | Some sink ->
+                match SpillRun.closeSinkResult sink with
+                | Ok() -> closeSinksResultLoop (i + 1) firstError
+                | Error e ->
+                    let next =
+                        match firstError with
+                        | Some _ -> firstError
+                        | None -> Some e
 
-                closeSinksResultLoop (i + 1) next sinks
+                    closeSinksResultLoop (i + 1) next
+            | None -> closeSinksResultLoop (i + 1) firstError
 
     /// パーティションのパスの並び。
+    /// 書き込みのないパーティションのパスはファイルとして存在しない（空として扱う）。
     member _.Paths = paths
 
     /// 各パーティションへ書き出した行の管理メモリ概算バイト数。
@@ -56,17 +75,17 @@ type internal PartitionWriter internal (sinks: Sink array, paths: string array) 
 
     /// 指定したパーティションへ1行追記する。
     member _.Write(index: int, row: Row) =
-        if index < 0 || index >= sinks.Length then
+        if index < 0 || index >= count then
             DbError.internalError "Spill: パーティション番号が範囲外です" |> err
         else
             writeRow index row
 
     /// すべて閉じる（成功経路用。失敗はResultで返す）。
-    member _.Close() = closeSinksResultLoop 0 None sinks
+    member _.Close() = closeSinksResultLoop 0 None
 
     /// すべて閉じてファイルを消す。
     member _.Abandon() =
-        sinks |> Array.iter SpillRun.closeSink
+        sinks |> Array.iter (Option.iter SpillRun.closeSink)
         paths |> Array.iter SpillRun.unlink
 
 /// 退避キーによるパーティション振り分けと再分割。
@@ -82,38 +101,13 @@ module internal SpillPartition =
     let partitionOfKey (salt: uint64) (key: byte array) =
         int (Hashing.hashUInt64LE (Hashing.hashBytes key ^^^ salt) % uint64 Partitions)
 
-    /// 複数の書き込み口を閉じる（後始末用。失敗は握る）。
-    let private closeSinks = List.iter SpillRun.closeSink
-
-    /// パーティション書き込みの口を開くループ本体。
-    [<TailCall>]
-    let rec private openPartitionsLoop
-        (dir: string option)
-        (stamp: string)
-        (serial: int)
-        (count: int)
-        (i: int)
-        (sinks: Sink list)
-        (paths: string list)
-        =
-        if i >= count then
-            ret (PartitionWriter(Array.ofList (List.rev sinks), Array.ofList (List.rev paths)))
-        else
-            let path = SpillRun.runPath dir stamp (serial + i)
-
-            match SpillRun.openSinkWithBuffer SpillRun.PartitionBufferSize path with
-            | Ok sink -> openPartitionsLoop dir stamp serial count (i + 1) (sink :: sinks) (path :: paths)
-            | Error e ->
-                closeSinks sinks
-                SpillRun.forget paths
-                err e
-
-    /// パーティション書き込みの口を開く。
+    /// パーティション書き込みの口を作る。
+    /// ファイルはパーティションへ最初の行を書くときに開く（空のパーティションはファイルを作らない）。
     let openPartitions (dir: string option) (stamp: string) (serial: int) (count: int) =
         if count <= 0 then
             DbError.internalError "Spill: パーティション数が0以下です" |> err
         else
-            openPartitionsLoop dir stamp serial count 0 [] []
+            ret (PartitionWriter(dir, stamp, serial, count))
 
     /// runを先頭から畳む本体（ファイルは消さない）。
     [<TailCall>]
@@ -139,8 +133,12 @@ module internal SpillPartition =
 
     /// 1本のrunを先頭から読み、行ごとに `step` を適用する。
     /// 終端・エラーで閉じるが、ファイルは消さない（分割し直すときに使う）。
+    /// 書き込みのないパーティションのrunは存在しないので、無いrunは空として扱う。
     let private foldRunKeep (path: string) (init: 's) (step: 's -> Row -> Result<'s, DbError>) =
-        SpillRun.openRun path >>= foldRunKeepLoop step init
+        if System.IO.File.Exists path then
+            SpillRun.openRun path >>= foldRunKeepLoop step init
+        else
+            ret init
 
     /// 行をキーから決めたパーティションへ書き出す。
     let private writeToPartition

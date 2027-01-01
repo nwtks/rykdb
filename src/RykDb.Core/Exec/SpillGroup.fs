@@ -87,6 +87,7 @@ module internal SpillGroup =
     /// パーティション1本をキーごとに畳む。
     /// 状態の合計が上限を超えたら `None` を返す（呼び出し側が分割し直す）。
     /// `seeds` は先に作られていた状態（引き継ぐ）。
+    /// 書き込みのないパーティションのrunは存在しないので、無いrunは空として扱う。
     let private foldEntries
         (budget: MemoryBudget)
         (keyOf: Row -> Result<byte array, DbError>)
@@ -101,8 +102,13 @@ module internal SpillGroup =
 
         seeds |> List.iter (fun (k, v) -> dict.[k] <- v)
 
-        SpillRun.openRun path
-        >>= foldEntriesLoop budget keyOf seed add stateBytes dict (seeds |> List.sumBy (snd >> stateBytes))
+        let used = seeds |> List.sumBy (snd >> stateBytes)
+
+        if System.IO.File.Exists path then
+            SpillRun.openRun path
+            >>= foldEntriesLoop budget keyOf seed add stateBytes dict used
+        else
+            ret (Some(dict |> Seq.map (fun kv -> kv.Key, kv.Value) |> List.ofSeq))
 
     /// パーティション畳み込みのパラメータ。
     type private FoldPartitionContext<'A> =

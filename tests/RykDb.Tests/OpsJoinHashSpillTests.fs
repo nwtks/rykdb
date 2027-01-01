@@ -302,6 +302,14 @@ let ``結合: 左が小さく右が退避しても左はrunに書かない`` () 
         assertNoLeftovers dir)
 
 [<Fact>]
+let ``結合: 再分割は右パーティションが16行を超えるときだけ行う`` () =
+    // 16分割で子がほぼ1行になる行数では、子runの生成・削除のほうが
+    // マージ結合へのフォールバックより高くつく。
+    Assert.False(OpsJoinHashSpill.worthSplitting 1)
+    Assert.False(OpsJoinHashSpill.worthSplitting SpillPartition.Partitions)
+    Assert.True(OpsJoinHashSpill.worthSplitting (SpillPartition.Partitions + 1))
+
+[<Fact>]
 let ``結合: ハッシュ結合のパーティションは早期終了でも残らない`` () =
     withDir "join-hash-partition-scope" (fun dir ->
         let scope = ScanScope()

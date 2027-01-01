@@ -129,6 +129,11 @@ module internal OpsJoinHashSpill =
     let canSplitOf (depth: int) (splits: int) =
         depth < MaxPartitionDepth && splits < MaxPartitionSplits
 
+    /// 右パーティションをさらに分割する価値があるか。
+    /// 16分割で子がほぼ1行になる行数では、子のrunファイル生成と削除のほうが
+    /// マージ結合へのフォールバックより高くつくので分割しない。
+    let worthSplitting (rightCount: int) = rightCount > SpillPartition.Partitions
+
     /// バケットをMemory spool列へ変換する。
     /// メモリ上の行をsalt付きパーティションへ振り分ける。
     [<TailCall>]
