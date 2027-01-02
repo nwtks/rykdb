@@ -9,11 +9,20 @@ namespace RykDb.Core
 [<Struct>]
 type internal BlockCacheKey = { Path: string; Offset: int }
 
+/// キャッシュに保持する展開済みブロック。
+/// 展開したバイト列は差し替えないので、チェックサムの検証結果を1回だけ持てば足りる。
+type internal BlockCacheEntry(data: byte array) =
+    /// 展開済み（圧縮を解いた）ブロックのバイト列。
+    member _.Data = data
+    /// チェックサムを検証済みか。
+    member val Verified = false with get, set
+
 /// ブロックキャッシュの1シャード（FIFOで近似LRU）。
 type private BlockCacheShard(maxBytes: int64) =
     let gate = obj ()
 
-    let entries = System.Collections.Generic.Dictionary<BlockCacheKey, byte array>()
+    let entries =
+        System.Collections.Generic.Dictionary<BlockCacheKey, BlockCacheEntry>()
 
     let order = System.Collections.Generic.Queue<BlockCacheKey * int64>()
 
@@ -28,7 +37,7 @@ type private BlockCacheShard(maxBytes: int64) =
     let rec evictUntilFits
         (maxBytes: int64)
         (size: int64)
-        (entries: System.Collections.Generic.Dictionary<BlockCacheKey, byte array>)
+        (entries: System.Collections.Generic.Dictionary<BlockCacheKey, BlockCacheEntry>)
         (order: System.Collections.Generic.Queue<BlockCacheKey * int64>)
         (bytes: int64)
         (evictions: int64)
@@ -51,30 +60,41 @@ type private BlockCacheShard(maxBytes: int64) =
     member _.Contains(key: BlockCacheKey) =
         lock gate (fun () -> entries.ContainsKey key)
 
-    member _.TryGet(key: BlockCacheKey) =
+    member _.TryGetEntry(key: BlockCacheKey) =
         lock gate (fun () ->
             match entries.TryGetValue key with
-            | true, data ->
+            | true, entry ->
                 hits <- hits + 1L
-                Some data
+                Some entry
             | _ ->
                 misses <- misses + 1L
                 None)
 
-    member _.Add(key: BlockCacheKey, data: byte array) =
-        if maxBytes > 0L && data.Length > 0 && int64 data.Length <= maxBytes then
+    member this.TryGet(key: BlockCacheKey) =
+        this.TryGetEntry key |> Option.map (fun entry -> entry.Data)
+
+    member _.AddEntry(key: BlockCacheKey, entry: BlockCacheEntry) =
+        if maxBytes > 0L && entry.Data.Length > 0 && int64 entry.Data.Length <= maxBytes then
             lock gate (fun () ->
-                if not (entries.ContainsKey key) then
-                    let size = int64 data.Length
+                match entries.TryGetValue key with
+                | true, existing -> existing
+                | _ ->
+                    let size = int64 entry.Data.Length
 
                     let newBytes, newEvictions =
                         evictUntilFits maxBytes size entries order bytes evictions
 
                     bytes <- newBytes
                     evictions <- newEvictions
-                    entries.[key] <- data
+                    entries.[key] <- entry
                     order.Enqueue((key, size))
-                    bytes <- bytes + size)
+                    bytes <- bytes + size
+                    entry)
+        else
+            entry
+
+    member this.Add(key: BlockCacheKey, data: byte array) =
+        this.AddEntry(key, BlockCacheEntry data) |> ignore
 
     member _.RemovePath(path: string) =
         lock gate (fun () ->
@@ -90,7 +110,7 @@ type private BlockCacheShard(maxBytes: int64) =
                 let total =
                     entries
                     |> Seq.sumBy (fun kv ->
-                        let size = int64 kv.Value.Length
+                        let size = int64 kv.Value.Data.Length
                         order.Enqueue((kv.Key, size))
                         size)
 
@@ -117,6 +137,10 @@ type internal BlockCache(maxBytes: int64) =
         let key = { Path = path; Offset = offset }
         shards.[shardOf path offset].TryGet key
 
+    member _.TryGetEntry(path: string, offset: int) =
+        let key = { Path = path; Offset = offset }
+        shards.[shardOf path offset].TryGetEntry key
+
     member _.Contains(path: string, offset: int) =
         let key = { Path = path; Offset = offset }
         shards.[shardOf path offset].Contains key
@@ -125,6 +149,15 @@ type internal BlockCache(maxBytes: int64) =
         if maxBytes > 0L then
             let key = { Path = path; Offset = offset }
             shards.[shardOf path offset].Add(key, data)
+
+    /// ブロックをキャッシュへ入れる。
+    /// 同じキーが既にあればそのエントリを返す（キャッシュ無効ならそのまま返す）。
+    member _.AddEntry(path: string, offset: int, entry: BlockCacheEntry) =
+        if maxBytes > 0L then
+            let key = { Path = path; Offset = offset }
+            shards.[shardOf path offset].AddEntry(key, entry)
+        else
+            entry
 
     /// 指定パスのキャッシュを捨てる（SSTableが同じ番号で上書きされたとき用）。
     member _.InvalidatePath(path: string) =

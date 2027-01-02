@@ -199,23 +199,28 @@ module internal SstEntry =
             | HeaderError e -> err e
         | ValueNone -> sliceError length c
 
-    /// 列マスクに従って値を復号する。
+    /// 列マスクに従って値を復号する（カーソルは返さない）。
     /// `mask` がfalseの列は `SqlValue.Unloaded` を置き、値本体を読み飛ばす。
     /// `keepsNothing` は「どの列も必要ない」の事前計算（行ごとにforallしない）。
+    /// 行ごとの `Result` と組を作らないよう構造体の `DbResult` で返す。
     let decodeMaskedValueAt (mask: Mask) (keepsNothing: bool) (length: int) (c: Cursor) =
         match Cursor.trySliceAt length c with
-        | ValueSome struct (value, rest) ->
+        | ValueSome struct (value, _) ->
             match headerOf value with
-            | HeaderOk(seqNo, SstValueTag.Tombstone, _) -> ret (seqNo, ValueNone, rest)
+            | HeaderOk(seqNo, SstValueTag.Tombstone, _) -> DbOk struct (seqNo, ValueNone)
             | HeaderOk(seqNo, SstValueTag.Value, payload) ->
                 if keepsNothing then
-                    ret (seqNo, ValueSome(Array.create mask.Length SqlValue.Unloaded), rest)
+                    DbOk struct (seqNo, ValueSome(Array.create mask.Length SqlValue.Unloaded))
                 else
-                    ValueCodec.readValuesMasked mask payload
-                    >>= fun (values, _) -> ret (seqNo, ValueSome values, rest)
-            | HeaderOk(_, tag, _) -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> err
-            | HeaderError e -> err e
-        | ValueNone -> sliceError length c
+                    match ValueCodec.readValuesMaskedArray mask payload with
+                    | DbOk values -> DbOk struct (seqNo, ValueSome values)
+                    | DbErr e -> DbErr e
+            | HeaderOk(_, tag, _) -> sprintf "Sstable: 不明な値タグ%d" (int tag) |> DbError.corruption |> DbErr
+            | HeaderError e -> DbErr e
+        | ValueNone ->
+            sprintf "Cursor: %dバイトを切り出せません（残り%dバイト）" length (Cursor.remaining c)
+            |> DbError.corruption
+            |> DbErr
 
     /// 符号化された値の位置を返す（復号しない）。
     /// `length` バイトを消費した次のカーソルも返す。

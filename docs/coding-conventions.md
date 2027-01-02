@@ -179,8 +179,8 @@ fsync待ちやL0 backpressure待ちはgateの外で行う。
 - 式とSELECTはCPS（継続渡し）で実装し、継続は末尾位置で呼ぶ。
 - Pratt parserの中置演算子はループで処理し、右結合が必要な右辺だけ再帰する。
 - 式の書き換えは再帰でなく、`RewriteFrame`を積む反復処理にする。
-- 式評価はタグ付きの`Kont`継続を使い、自己再帰だけを末尾再帰にする。
-- `Eval.step`はホットパスで`DbResult`を返し、公開境界で`Result`に変換する。
+- 式評価はタグ付きの`Kont`継続を使い、自己再帰だけを末尾再帰にする（`EvalCps`）。浅い式は`EvalCompile`が式ごとのクロージャに組む。
+- `EvalCps.step`と`EvalCompile.evaluatorOf`はホットパスで`DbResult`を返し、`Eval`の公開入口で`Result`に変換する。
 
 走査と演算子
 

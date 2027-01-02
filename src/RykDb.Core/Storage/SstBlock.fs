@@ -167,25 +167,26 @@ module internal SstBlock =
             stream.ReadExactly(buffer, 0, buffer.Length)
             buffer)
 
-    /// キャッシュにあれば展開済みブロックを返す。
-    let private cachedBlockOf (partial: SstReadInfo) (indexEntry: SstIndexEntry) =
-        partial.Cache |> Option.bind _.TryGet(partial.Path, indexEntry.Offset)
+    /// キャッシュにあれば展開済みブロックのエントリを返す。
+    let private cachedEntryOf (partial: SstReadInfo) (indexEntry: SstIndexEntry) =
+        partial.Cache |> Option.bind _.TryGetEntry(partial.Path, indexEntry.Offset)
 
     /// 展開済みブロックをキャッシュへ入れる。
-    let private cacheBlockOf (partial: SstReadInfo) (indexEntry: SstIndexEntry) (data: byte array) =
-        partial.Cache |> Option.iter _.Add(partial.Path, indexEntry.Offset, data)
+    /// キャッシュが有効なら収めたエントリを返す（検証済みの印を付けるため）。
+    let private cacheEntryOf (partial: SstReadInfo) (indexEntry: SstIndexEntry) (data: byte array) =
+        match partial.Cache with
+        | Some cache -> Some(cache.AddEntry(partial.Path, indexEntry.Offset, BlockCacheEntry data))
+        | None -> None
 
-    /// ブロックを読み、圧縮を解き、キャッシュを使って返す。
-    let readDecodedBlock (partial: SstReadInfo) (indexEntry: SstIndexEntry) =
-        match cachedBlockOf partial indexEntry with
-        | Some data -> ret data
+    /// ブロックを読み、圧縮を解き、キャッシュのエントリ（無効ならNone）とデータを返す。
+    let readDecodedBlockEntry (partial: SstReadInfo) (indexEntry: SstIndexEntry) =
+        match cachedEntryOf partial indexEntry with
+        | Some entry -> ret (Some entry, entry.Data)
         | None ->
             readBlockOf partial.Path indexEntry
             >>= fun stored ->
                 decodeStoredBlock partial.FormatVersion stored 0 stored.Length
-                >>= fun data ->
-                    cacheBlockOf partial indexEntry data
-                    ret data
+                >>= fun data -> ret (cacheEntryOf partial indexEntry data, data)
 
     /// 索引上でstartKey以上になる最初のブロックを二分探索する。
     [<TailCall>]
@@ -266,8 +267,8 @@ module internal SstBlock =
             let c = Cursor.ofRange data valuePos valueLen
 
             match SstEntry.decodeMaskedValueAt mask false valueLen c with
-            | Ok(seqNo, value, _) -> BlockEntry(valuePos + valueLen, SstEntry.make key seqNo value, key)
-            | Error e -> BlockEntryError e
+            | DbOk struct (seqNo, value) -> BlockEntry(valuePos + valueLen, SstEntry.make key seqNo value, key)
+            | DbErr e -> BlockEntryError e
 
     /// ブロック内の1エントリを復号する（値の扱いはmodeで決める）。
     /// 行ごとの `Result` / `Cursor` の生成を避け、配列の位置で直接読む。
@@ -353,18 +354,36 @@ module internal SstBlock =
                 items.[count] <- entry
                 parseBlockEntries mode data endPos nextPos key items (count + 1)
 
-
     /// バッファ内の範囲にある1ブロックをエントリ列へ復元する。
     /// 末尾4バイトのチェックサムを検証する。
-    let parseBlockAt (mode: ValueMode) (data: byte array) (offset: int) (length: int) =
+    /// `entry` はキャッシュ済みブロックのエントリ（キャッシュ無効ならNone）。
+    /// 検証済みの印が立っていれば再検証しない（キャッシュ内のバイト列は変わらないため）。
+    let parseBlockAtEntry
+        (mode: ValueMode)
+        (entry: BlockCacheEntry option)
+        (data: byte array)
+        (offset: int)
+        (length: int)
+        =
         if offset < 0 || length < 4 || offset > data.Length - length then
             DbError.corruption "Sstable: ブロック範囲が不正です" |> err
         else
             let payloadLen = length - 4
             let payloadStart = offset
-            let stored = Bytes.readLE32 data (payloadStart + payloadLen)
 
-            if Hashing.checksumRange data payloadStart payloadLen <> stored then
+            let verified =
+                match entry with
+                | Some e when e.Verified -> true
+                | _ ->
+                    let stored = Bytes.readLE32 data (payloadStart + payloadLen)
+
+                    if Hashing.checksumRange data payloadStart payloadLen <> stored then
+                        false
+                    else
+                        entry |> Option.iter (fun e -> e.Verified <- true)
+                        true
+
+            if not verified then
                 DbError.corruption "Sstable: ブロックのチェックサム不一致" |> err
             else
                 parseBlockEntries
@@ -375,6 +394,10 @@ module internal SstBlock =
                     [||]
                     (Array.zeroCreate<SstEntry> 128)
                     0
+
+    /// バッファ内の範囲にある1ブロックをエントリ列へ復元する（キャッシュ経由でないデータ）。
+    let parseBlockAt (mode: ValueMode) (data: byte array) (offset: int) (length: int) =
+        parseBlockAtEntry mode None data offset length
 
     /// 解析したブロックが索引のLastKeyと前ブロックの範囲と整合するか。
     let validateParsedBlock (i: int) (partial: SstReadInfo) (entries: SstEntry array) =
@@ -396,12 +419,16 @@ module internal SstBlock =
     let parseRawBlock (mode: ValueMode) (raw: byte array) (startOffset: int) (i: int) (partial: SstReadInfo) =
         let ie = partial.Index.[i]
 
-        match cachedBlockOf partial ie with
-        | Some inner -> parseBlockAt mode inner 0 inner.Length >>= validateParsedBlock i partial
+        match cachedEntryOf partial ie with
+        | Some entry ->
+            parseBlockAtEntry mode (Some entry) entry.Data 0 entry.Data.Length
+            >>= validateParsedBlock i partial
         | None ->
             if raw.Length = 0 then
-                readDecodedBlock partial ie
-                >>= fun inner -> parseBlockAt mode inner 0 inner.Length >>= validateParsedBlock i partial
+                readDecodedBlockEntry partial ie
+                >>= fun (entry, inner) ->
+                    parseBlockAtEntry mode entry inner 0 inner.Length
+                    >>= validateParsedBlock i partial
             else
                 let relativeOffset = ie.Offset - startOffset
 
@@ -410,8 +437,10 @@ module internal SstBlock =
                 else
                     decodeStoredBlock partial.FormatVersion raw relativeOffset ie.Length
                     >>= fun inner ->
-                        cacheBlockOf partial ie inner
-                        parseBlockAt mode inner 0 inner.Length >>= validateParsedBlock i partial
+                        let entry = cacheEntryOf partial ie inner
+
+                        parseBlockAtEntry mode entry inner 0 inner.Length
+                        >>= validateParsedBlock i partial
 
     /// 最大batchBlocks個分の生バイトをまとめて読む。
     let readRawBatch (stream: Lazy<System.IO.FileStream>) (batchBlocks: int) (i: int) (partial: SstReadInfo) =

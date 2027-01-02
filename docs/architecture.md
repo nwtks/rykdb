@@ -66,7 +66,7 @@ flowchart TB
     end
 
     subgraph EVAL["式評価"]
-        EVALMOD["Eval / EvalPrepare / EvalValue / Scalar / AggExpr"]
+        EVALMOD["Eval / EvalCompile / EvalCps / EvalPrepare / EvalValue / Scalar / AggExpr"]
     end
 
     subgraph ROW["行ストア層"]
@@ -159,7 +159,7 @@ flowchart TB
 | 結合                 | インデックス入れ子ループ、マージ、ハッシュ、入れ子ループ、セミ/アンチ     |
 | ソート               | 外部マージソート。runへの退避とfan-in 32のmulti-pass k-way merge          |
 | 外部処理             | JOIN・DISTINCT・GROUP BY・IN・INTERSECT / EXCEPTをSpillとValueSetへ退避   |
-| 式評価               | 3値論理、計画時の準備値、CPS、手書きLIKE照合                              |
+| 式評価               | 3値論理、計画時の準備値、コンパイル済み評価器とCPS、手書きLIKE照合        |
 | 構文解析             | 手書きLexerと再帰下降Parser。式はPratt、SELECTはCPS                       |
 | エラー処理           | `Result`／`DbResult`と`protect`。失敗を値として扱う                       |
 
@@ -204,24 +204,24 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 
 #### L1 Storage（`Storage/`） — ストレージ
 
-| モジュール                                                                                                       | 役割                                                                                  |
-| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `BlockCache` / `StorageSync`                                                                                     | ブロックキャッシュ、ファイル・ディレクトリ同期バックエンド                            |
-| `Memtable`（`.fsi`）                                                                                             | memtable（Entry・Treap・可視性探索）                                                  |
-| `Wal`                                                                                                            | 論理WAL v2（フレームCRC・torn tail）                                                  |
-| `BloomFilter`                                                                                                    | Bloom filterの構築・判定・直列化                                                      |
-| `SstEntry`（`.fsi`）                                                                                             | SSTableエントリ（値スライス・復号・比較）                                             |
-| `SstScan`（`.fsi`）                                                                                              | SSTableの遅延走査と`SstMerge`（k-way merge）                                          |
-| `SstFormat` / `SstWriter` / `SstBlock`                                                                           | SSTable形式、書き出し、ブロック復号（圧縮・検証）                                     |
-| `SstRange` / `SstLookup` / `SstReader`                                                                           | 範囲走査、点検索、開梱・Footer/索引解析・公開ファサード                               |
-| `VersionSet`                                                                                                     | レベル構成・`VersionEdit`                                                             |
-| `ManifestCodec` / `ManifestSnapshot` / `Manifest` / `ManifestOpen` / `ManifestGC`                                | MANIFEST符号化・CURRENT、スナップショット作成、オープン・復旧、追記・ロールバック、GC |
-| `PublishedState`                                                                                                 | 公開状態と凍結memtable                                                                |
-| `CompactionPolicy` / `CompactionGC` / `CompactionOutput` / `Compaction` / `CompactionJobs` / `CompactionInstall` | 入力選択、GC、出力書き出し、leveled compaction、予約ジョブ実行、MANIFEST反映          |
-| `Flush` / `Recovery`                                                                                             | memtableのSSTable化、起動時の復元                                                     |
-| `EngineScan`                                                                                                     | memtableとSSTableのキー順マージ走査                                                   |
-| `StorageEngineTypes` / `StorageEngineRead` / `StorageEngineWrite` / `StorageEngine`                              | LSMツリー公開層の型・読み・書き・開閉と検証                                           |
-| `CoordinatorStorage`                                                                                             | background compactionのストレージ操作契約                                             |
+| モジュール                                                                                                       | 役割                                                                                                  |
+| ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `BlockCache` / `StorageSync`                                                                                     | ブロックキャッシュ、ファイル・ディレクトリ同期バックエンド                                            |
+| `Memtable`（`.fsi`）                                                                                             | memtable（Entry・Treap・可視性探索）                                                                  |
+| `Wal`                                                                                                            | 論理WAL v2（フレームCRC・torn tail）                                                                  |
+| `BloomFilter`                                                                                                    | Bloom filterの構築・判定・直列化                                                                      |
+| `SstEntry`（`.fsi`）                                                                                             | SSTableエントリ（値スライス・復号・比較）                                                             |
+| `SstScan`（`.fsi`）                                                                                              | SSTableの遅延走査と`SstMerge`（k-way merge）                                                          |
+| `SstFormat` / `SstWriter` / `SstBlock`                                                                           | SSTable形式、書き出し、ブロック復号（圧縮・検証）                                                     |
+| `SstRange` / `SstLookupBlock` / `SstLookup` / `SstLookupMany` / `SstReader`                                      | 範囲走査、点検索のブロック解析、単一キー点検索、複数キー点検索、開梱・Footer/索引解析・公開ファサード |
+| `VersionSet`                                                                                                     | レベル構成・`VersionEdit`                                                                             |
+| `ManifestCodec` / `ManifestSnapshot` / `Manifest` / `ManifestOpen` / `ManifestGC`                                | MANIFEST符号化・CURRENT、スナップショット作成、オープン・復旧、追記・ロールバック、GC                 |
+| `PublishedState`                                                                                                 | 公開状態と凍結memtable                                                                                |
+| `CompactionPolicy` / `CompactionGC` / `CompactionOutput` / `Compaction` / `CompactionJobs` / `CompactionInstall` | 入力選択、GC、出力書き出し、leveled compaction、予約ジョブ実行、MANIFEST反映                          |
+| `Flush` / `Recovery`                                                                                             | memtableのSSTable化、起動時の復元                                                                     |
+| `EngineScan`                                                                                                     | memtableとSSTableのキー順マージ走査                                                                   |
+| `StorageEngineTypes` / `StorageEngineRead` / `StorageEngineWrite` / `StorageEngine`                              | LSMツリー公開層の型・読み・書き・開閉と検証                                                           |
+| `CoordinatorStorage`                                                                                             | background compactionのストレージ操作契約                                                             |
 
 `StorageEngineOpenOptions`はmemtable上限・compaction設定・削除延期に加え、圧縮方式・ブロックキャッシュ上限・同期バックエンド・background flush・compaction worker・L0 slowdown/stopしきい値をまとめる。
 `RowStoreOptions.EngineOptions`として`StorageEngine.openDatabaseWithOptions`へ渡す。
@@ -273,13 +273,15 @@ namespaceは`RykDb.Core`のままで、ディレクトリだけで領域を表�
 
 #### L6 Eval（`Eval/`） — 式評価
 
-| モジュール    | 役割                                                     |
-| ------------- | -------------------------------------------------------- |
-| `Scalar`      | LIKE照合、スカラー関数、型変換                           |
-| `EvalPrepare` | `Prepared`、列解決・LIKEコンパイル・比較可能性の静的検査 |
-| `EvalValue`   | スカラー値の演算・比較・3値論理                          |
-| `Eval`        | CPS評価機と公開入口                                      |
-| `AggExpr`     | 集約式のスロット置換と正規化                             |
+| モジュール    | 役割                                                                |
+| ------------- | ------------------------------------------------------------------- |
+| `Scalar`      | LIKE照合、スカラー関数、型変換                                      |
+| `EvalPrepare` | `Prepared`、`RowView`、列解決・LIKEコンパイル・比較可能性の静的検査 |
+| `EvalValue`   | スカラー値の演算・比較・3値論理                                     |
+| `EvalCps`     | CPS評価機（継続スタック上の相互再帰）                               |
+| `EvalCompile` | コンパイル済み評価器（式ごとのクロージャと深さ判定）                |
+| `Eval`        | 公開入口（式・WHERE・JOINの判定）                                   |
+| `AggExpr`     | 集約式のスロット置換と正規化                                        |
 
 #### L7 Exec（`Exec/`） — 実行演算子・実行状態
 
@@ -1372,8 +1374,12 @@ INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時�
 
 ### 8.1評価機と準備値
 
-`Eval`はCPS評価機で算術・比較・CASE・CAST・スカラー関数を評価する。
-値レベルの演算は`EvalValue`、評価準備は`EvalPrepare`が担い、`Eval`は評価入口（`evalWithV` / `evalWith` / `eval` / `matchesWithV` / `matchesJoinedV`）だけを公開する。
+式評価は`Eval`（公開入口）、`EvalCompile`（コンパイル済み評価器）、`EvalCps`（CPS評価機）に分ける。
+値レベルの演算は`EvalValue`、評価準備は`EvalPrepare`が担い、`Eval`は評価入口（`evalWithV` / `evalFn` / `evalWith` / `eval` / `matchesWithV` / `matchFn` / `matchesJoinedV`）だけを公開する。
+`EvalCompile.evaluatorOf`は式ごとに評価器を1回だけ組み、`Prepared.CompiledEvaluators`に覚える。
+深さが64以内の式は子の評価器をクロージャとして組む評価器へコンパイルし、行ごとの継続スタック確保をなくす。
+64を超える式は`EvalCps.evalV`へ回す。
+式の種別を追加するときは`EvalCompile.compileEval`と`EvalCps.step`（`descend` / `arrive`）の両方を更新する。
 集約呼び出しは`OpsAggregate.aggregate`が計算し、集約後の行ではスロット参照（`Expr.Column`）として読み替える。
 
 列参照は演算子の構築時に`EvalPrepare.prepare`で解決する。
@@ -1384,7 +1390,7 @@ INSERT/UPDATE/DELETEは行を`Transaction`のバッファへ積み、commit時�
 スロット参照へ置き換えた後の式で検査・評価する。
 置換は計画時に1回だけで、評価は行の列位置を引くだけである。
 
-評価機は継続を明示的なスタックとして保持する。
+CPS評価機は継続を明示的なスタックとして保持する（`Kont`のリストとstruct DUの`Step`）。
 状態にはstruct DU、ホットパスには`DbResult<'T>`を使い、
 公開境界で`Result<'T, DbError>`へ変換する。
 
@@ -2042,7 +2048,7 @@ open時に「各ブロックの範囲がfooterStart以内・重なりなし・`L
 3. 該当ブロックを読み、可視版を探す。
 4. 可視版がブロック末尾にない場合のみ、同じキーを含む次のブロックを読む。
 
-複数キーのポイント検索（`StorageEngineRead.getManyMasked` / `SstLookup.lookupManyMasked`）は、
+複数キーのポイント検索（`StorageEngineRead.getManyMasked` / `SstLookupMany.lookupManyMasked`）は、
 キーを開始ブロックでグループ化し、同じブロックに入るキーをブロック1回の読みで解決する。
 ミスしたキーは候補ファイルの順に次のファイルへ進める。
 

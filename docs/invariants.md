@@ -207,7 +207,7 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 `WHERE` / `HAVING` / `ON`、`NOT`、`AND` / `OR`、`CASE WHEN`、`IS [NOT] TRUE/FALSE/UNKNOWN`は同じ真偽規則を使う。`BOOLEAN`はそのまま、`INTEGER`は0をFALSE・非0をTRUE、それ以外の型はUNKNOWNとし、`NOT`はUNKNOWNをNULLへ戻し、`WHERE`はUNKNOWNを偽として扱う。
 
-担保: `Eval.truthOfValue`、`Eval.matchesWithV`、`Eval.eval: 真偽の解釈はWHERE / NOT / CASE / IS UNKNOWNで一致する`、`SqlReference: WHEREの真偽とNOT / CASE WHEN / IS UNKNOWNが一致する`。
+担保: `EvalValue.truthOfValue`、`Eval.matchesWithV`、`Eval.eval: 真偽の解釈はWHERE / NOT / CASE / IS UNKNOWNで一致する`、`SqlReference: WHEREの真偽とNOT / CASE WHEN / IS UNKNOWNが一致する`。
 
 ### INV-37: マージ結合のキーはONの位置に対応する
 
@@ -231,7 +231,7 @@ fsyncを待っているすべてのcommitのWAL位置は、最後のfsyncで永�
 
 有限の入力から`NaN` / `±Infinity`を作らず、そうなる演算は`ConstraintViolation`にする。
 
-担保: `Eval.realArith`、`SUM` / `AVG`の`SumReal`、`SqlReference: REALの演算が無限大になる場合はエラー`。
+担保: `EvalValue.binaryValueOf`、`SUM` / `AVG`の`SumReal`、`SqlReference: REALの演算が無限大になる場合はエラー`。
 
 ### INV-41: 集約の作業メモリは全体で計上する
 

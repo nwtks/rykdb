@@ -451,6 +451,40 @@ module internal ValueCodec =
                 let values = Array.create count SqlValue.Unloaded
                 fillReadValuesMasked mask values count 0 c1
 
+    /// マスク付きで配列へ値を読み込む本体（構造体の結果を返し、行ごとの `Result` を作らない）。
+    [<TailCall>]
+    let rec private fillReadValuesMaskedV (mask: Mask) (values: SqlValue array) (count: int) (i: int) (c: Cursor) =
+        if i >= count then
+            DbOk values
+        else if i < mask.Length && not mask.[i] then
+            match skipValueV c with
+            | ValueSome c' -> fillReadValuesMaskedV mask values count (i + 1) c'
+            | ValueNone -> DbError.corruption "ValueCodec: マスク列の値を読み飛ばせません" |> DbErr
+        else
+            match readInt c with
+            | ValueSome struct (v, c') ->
+                values.[i] <- v
+                fillReadValuesMaskedV mask values count (i + 1) c'
+            | ValueNone ->
+                match readValue false c with
+                | Ok(v, c') ->
+                    values.[i] <- v
+                    fillReadValuesMaskedV mask values count (i + 1) c'
+                | Error e -> DbErr e
+
+    /// 列マスクに従って値の並びを復号する（カーソルを進めない版）。
+    /// `readValuesMasked` と同じ結果を返すが、行ごとの `Result` と組を作らない。
+    let readValuesMaskedArray (mask: Mask) (c: Cursor) =
+        match Reader.tryReadVarint c with
+        | ValueSome struct (n, c1) ->
+            if n > uint64 System.Int32.MaxValue || n > uint64 (Cursor.remaining c1) then
+                sprintf "ValueCodec: 要素数が大きすぎます(%d)" n |> DbError.corruption |> DbErr
+            else
+                let count = int n
+                let values = Array.create count SqlValue.Unloaded
+                fillReadValuesMaskedV mask values count 0 c1
+        | ValueNone -> DbError.corruption "Reader: varintが不正です（長すぎるか末尾を超えました）" |> DbErr
+
     /// 固定長の値の符号化サイズ（型タグ込み）。
     /// TEXT / BLOBは長さ依存なので `None`。
     let private fixedEncodedBytes =

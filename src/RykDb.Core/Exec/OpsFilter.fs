@@ -13,4 +13,4 @@ module internal OpsFilter =
         let resolve = EvalPrepare.prepare schema [ predicate ]
 
         EvalPrepare.checkPrepared resolve
-        |> Result.map (fun () -> Op.filter (fun row -> Eval.matchesWithV resolve row predicate) src)
+        |> Result.map (fun () -> Op.filter (Eval.matchFn resolve predicate) src)

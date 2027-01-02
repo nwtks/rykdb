@@ -37,6 +37,6 @@ module internal SstEntry =
     val emptyValueOption: SqlValue array voption
     val decodeValueAt: int -> Cursor -> Result<SeqNo * SqlValue array voption * Cursor, DbError>
     val decodeSkippedValueAt: int -> Cursor -> Result<SeqNo * SqlValue array voption * Cursor, DbError>
-    val decodeMaskedValueAt: Mask -> bool -> int -> Cursor -> Result<SeqNo * SqlValue array voption * Cursor, DbError>
+    val decodeMaskedValueAt: Mask -> bool -> int -> Cursor -> DbResult<struct (SeqNo * SqlValue array voption)>
     val decodeRawValueAt: int -> Cursor -> Result<SeqNo * RawSstValue * Cursor, DbError>
     val approximateBytes: SstEntry -> int

@@ -6,22 +6,26 @@
 namespace RykDb.Core
 
 module internal OpsProject =
-    /// 射影式の評価結果を一時配列へ詰める再帰本体。
+    /// 射影式を評価器の配列へコンパイルする（行ごとに組み直さない）。
+    let private projectCompile (resolve: Prepared) (exprs: Expr list) =
+        exprs |> List.toArray |> Array.map (Eval.evalFn resolve)
+
+    /// 射影式の評価器を順に適用し、結果を配列へ詰める。
     [<TailCall>]
-    let rec private projectFill (resolve: Prepared) (row: Row) (values: Row) (i: int) =
-        function
-        | [] -> DbOk values
-        | e :: tail ->
-            match Eval.evalWithV resolve row e with
-            | DbErr er -> DbErr er
+    let rec private projectFill (evaluators: (Row -> DbResult<SqlValue>) array) (row: Row) (values: Row) (i: int) =
+        if i >= evaluators.Length then
+            DbOk values
+        else
+            match evaluators.[i]row with
             | DbOk v ->
                 values.[i] <- v
-                projectFill resolve row values (i + 1) tail
+                projectFill evaluators row values (i + 1)
+            | DbErr er -> DbErr er
 
-    /// 射影式を1行分まとめて評価する。
-    let private projectEvalItems (resolve: Prepared) (exprs: Expr list) (row: Row) =
-        let values = Array.zeroCreate<SqlValue> exprs.Length
-        projectFill resolve row values 0 exprs
+    /// 射影式の評価器を1行分まとめて適用する。
+    let private projectEvalItems (evaluators: (Row -> DbResult<SqlValue>) array) (row: Row) =
+        let values = Array.zeroCreate<SqlValue> evaluators.Length
+        projectFill evaluators row values 0
 
     /// 射影。
     /// `SELECT` の項目順に値を並べる。
@@ -46,7 +50,8 @@ module internal OpsProject =
                 let resolve = EvalPrepare.prepare evalSchema allExprs
 
                 EvalPrepare.checkPrepared resolve
-                |> Result.map (fun () -> Op.map (projectEvalItems resolve allExprs) src)
+                |> Result.map (fun () -> Op.map (projectEvalItems (projectCompile resolve allExprs)) src)
             else
                 AggExpr.prepareAggExprs groupBy foundAggs allExprs
-                |> Result.map (fun (resolveAgg, slotExprs) -> Op.map (projectEvalItems resolveAgg slotExprs) src)
+                |> Result.map (fun (resolveAgg, slotExprs) ->
+                    Op.map (projectEvalItems (projectCompile resolveAgg slotExprs)) src)

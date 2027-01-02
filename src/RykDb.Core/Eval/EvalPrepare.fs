@@ -5,11 +5,49 @@
 
 namespace RykDb.Core
 
-/// 演算子ごとのLIKEキャッシュの上限。
-module private EvalLimits =
+/// 式評価の作業領域の上限。
+module internal EvalLimits =
     /// 1オペレータあたりのLIKEキャッシュ上限件数。
     [<Literal>]
     let LikeCacheEntries = 1024
+
+    /// 1つの評価準備が覚えるコンパイル済み評価器の上限件数。
+    [<Literal>]
+    let CompiledEvalEntries = 4096
+
+/// 評価対象の行の参照。
+/// JOINのON句では左右の行を連結せずに参照する（構造体なのでヒープ割当なし）。
+[<Struct>]
+type internal RowView =
+    | Single of Row
+    | Joined of Row * Row
+
+    /// 相関サブクエリのrunnerへ渡す実際の行。
+    /// JOINのON句で相関サブクエリがある場合だけ連結する（通常は分配なし）。
+    member this.ToArray() =
+        match this with
+        | Single row -> row
+        | Joined(l, r) -> Array.append l r
+
+    /// 行の列数。
+    member this.Length =
+        match this with
+        | Single r -> r.Length
+        | Joined(l, r) -> l.Length + r.Length
+
+    /// 行から列値を引く（JOINは左右を連結せずに読む）。
+    /// 範囲外は診断用に式 `e` を添えたInternalErrorにする。
+    member this.ValueAt(i: int, e: Expr) =
+        let length = this.Length
+
+        if i < 0 || i >= length then
+            sprintf "列インデックス%dが範囲外です（%d列中）: %s" i length (Expr.toDisplayString e)
+            |> DbError.internalError
+            |> DbErr
+        else
+            match this with
+            | Single r -> DbOk r.[i]
+            | Joined(l, r) -> if i < l.Length then DbOk l.[i] else DbOk r.[i - l.Length]
 
 /// 1オペレータ分の評価準備。
 [<NoEquality; NoComparison>]
@@ -27,6 +65,9 @@ type internal Prepared =
             /// 列パターンLIKEのコンパイル結果（演算子ごとのスクラッチ）。
             /// 上限を超えたら追加しない（高カーディナリティのパターンでメモリを食わない）。
             LikeCache: System.Collections.Generic.Dictionary<struct (int * string), Result<Scalar.LikePattern, DbError>>
+            /// 式ごとのコンパイル済み評価器（参照等価のキャッシュ）。
+            /// 上限を超えたら追加しない（行ごとに式を作る呼び出しで増え続けないように）。
+            CompiledCache: System.Collections.Generic.Dictionary<Expr, RowView -> DbResult<SqlValue>>
             /// 計画時に解決できなかった列参照の最初のエラー。
             /// 評価は行ごとなので、入力が0行だとこのエラーが表に出ない。
             /// 演算子は `EvalPrepare.checkPrepared` で構築時に検査する。
@@ -35,6 +76,9 @@ type internal Prepared =
 
     /// 解決できなかった列参照の最初のエラー（無ければNone）。
     member this.TryError = this.FirstError
+
+    /// コンパイル済み評価器のキャッシュ（式は参照等価で引く）。
+    member this.CompiledEvaluators = this.CompiledCache
 
     /// 列参照を列位置へ解決する。
     /// 計画時に拾えなかった参照だけ `Schema.resolve` に落ちる。
@@ -256,6 +300,8 @@ module internal EvalPrepare =
             Patterns = likes
             LikeCache =
                 System.Collections.Generic.Dictionary<struct (int * string), Result<Scalar.LikePattern, DbError>>()
+            CompiledCache =
+                System.Collections.Generic.Dictionary<Expr, RowView -> DbResult<SqlValue>> HashIdentity.Reference
             FirstError = firstError |> Option.orElse likeError
         }
 

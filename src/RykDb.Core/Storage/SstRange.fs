@@ -195,7 +195,7 @@ module internal SstRange =
 
     /// 逆順走査用に索引が指すブロックを読む。
     let private readReverseBlock (indexEntry: SstIndexEntry) (partial: SstReadInfo) =
-        SstBlock.readDecodedBlock partial indexEntry
+        SstBlock.readDecodedBlockEntry partial indexEntry
 
     /// 逆順走査でエントリが範囲外か（上限超えは飛ばす、下限未満は終了）。
     let private descEntryRange (startKey: byte array option) (endKey: byte array option) (e: SstEntry) =
@@ -227,8 +227,8 @@ module internal SstRange =
             let blockIndex = state.Block - 1
 
             match readReverseBlock cfg.Partial.Index.[blockIndex] cfg.Partial with
-            | Ok raw ->
-                match SstBlock.parseBlockAt cfg.Mode raw 0 raw.Length with
+            | Ok(entry, raw) ->
+                match SstBlock.parseBlockAtEntry cfg.Mode entry raw 0 raw.Length with
                 | Ok entries ->
                     descNext
                         {

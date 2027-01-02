@@ -40,7 +40,9 @@
     <Compile Include="Storage/SstWriter.fs" />
     <Compile Include="Storage/SstBlock.fs" />
     <Compile Include="Storage/SstRange.fs" />
+    <Compile Include="Storage/SstLookupBlock.fs" />
     <Compile Include="Storage/SstLookup.fs" />
+    <Compile Include="Storage/SstLookupMany.fs" />
     <Compile Include="Storage/SstReader.fs" />
     <Compile Include="Storage/VersionSet.fs" />
     <Compile Include="Storage/ManifestCodec.fs" />
@@ -113,6 +115,8 @@
     <Compile Include="Eval/Scalar.fs" />
     <Compile Include="Eval/EvalPrepare.fs" />
     <Compile Include="Eval/EvalValue.fs" />
+    <Compile Include="Eval/EvalCps.fs" />
+    <Compile Include="Eval/EvalCompile.fs" />
     <Compile Include="Eval/Eval.fs" />
     <Compile Include="Eval/AggExpr.fs" />
     <!-- L7 Exec: 実行演算子・実行状態 -->

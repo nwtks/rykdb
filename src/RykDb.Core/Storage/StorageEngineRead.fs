@@ -96,7 +96,7 @@ module internal StorageEngineRead =
 
             readInfoIn f engine
             >>= fun info ->
-                SstLookup.lookupManyMasked batchKeys mask visible info
+                SstLookupMany.lookupManyMasked batchKeys mask visible info
                 >>= fun found ->
                     List.zip entries (found |> Array.toList)
                     |> List.fold
@@ -145,7 +145,7 @@ module internal StorageEngineRead =
 
     /// 複数キーのポイントルックアップ。
     /// まず全キーをmemtableで引き、残りは候補ファイルごとにまとめてブロック単位で引く
-    /// （同じファイルに入るキーは `SstLookup.lookupManyMasked` で1回のブロック読みへ集約する）。
+    /// （同じファイルに入るキーは `SstLookupMany.lookupManyMasked` で1回のブロック読みへ集約する）。
     let getManyMasked (keys: byte array array) (mask: Mask) (visible: uint64 option) (engine: StorageEngine) =
         let results = Array.zeroCreate<SstEntry option> keys.Length
 
