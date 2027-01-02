@@ -300,27 +300,34 @@ module internal SqlValueCompare =
             | DbOk _ -> checkRepsAgainst v reps tail
 
     /// NULLかどうか（比較側のローカル判定）。
-    let private isNullValue (v: SqlValue) =
-        match v with
+    let private isNullValue =
+        function
         | SqlValue.Null -> true
         | _ -> false
 
+    /// 同じクラスの代表値があれば比較して結果を返し、無ければ全クラスとの比較へ落とす。
+    [<TailCall>]
+    let rec private addComparabilityRep (cls: int) (v: SqlValue) (original: (int * SqlValue) list) =
+        function
+        | [] ->
+            match checkRepsAgainst v original original with
+            | DbOk _ -> DbOk((cls, v) :: original)
+            | DbErr e -> DbErr e
+        | (c, representative) :: tail ->
+            if c = cls then
+                match compareValuesV representative v with
+                | DbOk _ -> DbOk original
+                | DbErr e -> DbErr e
+            else
+                addComparabilityRep cls v original tail
+
     /// 比較可能性の代表値表へ1値を足す。比較不能なら最初のエラーを返す。
+    /// `List.tryFind` の `Some` 割当を避けるため、クラスの探索と比較を一度の走査で行う。
     let checkComparabilityRep (reps: (int * SqlValue) list) (v: SqlValue) =
         if isNullValue v then
             DbOk reps
         else
-            let cls = comparabilityClass v
-
-            match reps |> List.tryFind (fun (c, _) -> c = cls) with
-            | Some(_, representative) ->
-                match compareValuesV representative v with
-                | DbErr e -> DbErr e
-                | DbOk _ -> DbOk reps
-            | None ->
-                match checkRepsAgainst v reps reps with
-                | DbErr e -> DbErr e
-                | DbOk _ -> DbOk((cls, v) :: reps)
+            addComparabilityRep (comparabilityClass v) v reps reps
 
     /// ORDER BY用の全順序比較（内部ホットパス用）。
     /// NULLは他のすべての値より小さいものとして扱う（ASCの先頭、DESCの末尾）。

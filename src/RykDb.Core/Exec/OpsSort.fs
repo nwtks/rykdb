@@ -82,16 +82,33 @@ module internal OpsSort =
     let private sortStripKeys (width: int) =
         Op.map (fun row -> DbOk(Array.sub row 0 width))
 
+    /// キー位置ごとの比較可能性代表値表。
+    /// キー数は少ない前提の連想リストで持ち、毎行の `Map.tryFind`/`Some` 確保を避ける。
+    /// 同じキー位置の更新は先頭へ積み、参照は先頭から引く（古い項目は影になる）。
+    type private SortCheckReps = (int * (int * SqlValue) list) list
+
+    /// キー位置の代表値表を引く（無ければ空）。
+    [<TailCall>]
+    let rec private sortRepsOf (i: int) =
+        function
+        | [] -> []
+        | (k, values) :: rest -> if k = i then values else sortRepsOf i rest
+
     /// 1列の代表値を検査してaccを更新する。
-    let private sortCheckRepOf (i: int) (acc: Map<int, (int * SqlValue) list>) (v: SqlValue) =
-        let reps = Map.tryFind i acc |> Option.defaultValue []
+    /// 比較可能なら同じ代表値表への参照が返るので、変化したときだけ状態を更新する。
+    let private sortCheckRepOf (i: int) (acc: SortCheckReps) (v: SqlValue) =
+        let reps = sortRepsOf i acc
 
         match SqlValueCompare.checkComparabilityRep reps v with
-        | DbOk reps' -> DbOk(Map.add i reps' acc)
+        | DbOk reps' ->
+            if obj.ReferenceEquals(reps', reps) then
+                DbOk acc
+            else
+                DbOk((i, reps') :: acc)
         | DbErr e -> DbErr e
 
     /// キー1つの代表値検査を行う（NULLはスキップ）。
-    let private sortCheckOne (row: Row) (reps: Map<int, (int * SqlValue) list>) (i: int) =
+    let private sortCheckOne (row: Row) (reps: SortCheckReps) (i: int) =
         let v = row.[i]
 
         if SqlValue.isNull v then
@@ -101,11 +118,7 @@ module internal OpsSort =
 
     /// キー列の代表値を集めて比較不能な値を検出する。
     [<TailCall>]
-    let rec private sortCheckNulls
-        (plan: (int * SortDirection) list)
-        (reps: Map<int, (int * SqlValue) list>)
-        (row: Row)
-        =
+    let rec private sortCheckNulls (plan: (int * SortDirection) list) (reps: SortCheckReps) (row: Row) =
         match plan with
         | [] -> DbOk reps
         | (i, _) :: tail ->
@@ -136,7 +149,7 @@ module internal OpsSort =
 
     /// 外部ソートへ渡す検査・比較関数を組み立てて実行する。
     let private sortExtSortOf (budget: MemoryBudget) (plan: (int * SortDirection) list) (limit: int option) (src: Op) =
-        ExtSort.sortRowsWithLimit budget Map.empty (sortCheckNulls plan) (sortCompareKeys plan) limit src
+        ExtSort.sortRowsWithLimit budget [] (sortCheckNulls plan) (sortCompareKeys plan) limit src
 
     /// キー式を評価して行末へ足してからソートする。
     let private sortByExpressions

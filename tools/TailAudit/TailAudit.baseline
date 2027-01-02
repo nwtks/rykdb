@@ -78,5 +78,6 @@ src/RykDb.Core/SqlSyntax/ParserExpr.fs|parseExprC/parseExprBpC/parsePrefixC/pars
 src/RykDb.Core/Storage/EngineScan.fs|memScanStep|memScanStep|bare
 src/RykDb.Core/Storage/EngineScan.fs|stepScanDesc|stepScanDesc|bare
 src/RykDb.Core/Storage/EngineScan.fs|stepScanState|stepScanState|bare
+src/RykDb.Core/Storage/EngineScan.fs|stepSingleScanState|stepSingleScanState|bare
 src/RykDb.Core/Storage/SstRange.fs|ascStepObj|ascStepObj|bare
 src/RykDb.Core/Storage/SstRange.fs|descStepObj|descStepObj|bare

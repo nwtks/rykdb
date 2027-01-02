@@ -154,6 +154,53 @@ module internal EngineScan =
             Count = if appended then state.Count + 1 else state.Count
         }
 
+    /// 単一ソース走査の状態。
+    /// メモリテーブルが空でファイルが1本のときはk-way mergeを使わず直接引く。
+    type private SingleScanState =
+        /// まだファイルを開いていない（最初のnextで開く）。
+        | SinglePending of ScanConfig * FileMetaData
+        /// ファイルを開き、先頭から読んでいる状態。
+        | SingleActive of ScanConfig * SstScan * byte array voption * int
+
+    /// 単一ソース走査のストリームを閉じる。
+    let private closeSingleScanStateObj (stateObj: obj) =
+        match unbox<SingleScanState> stateObj with
+        | SinglePending _ -> ()
+        | SingleActive(_, scan, _, _) -> SstScan.dispose scan
+
+    /// 単一ソース走査から可視・最新・非tombstoneの1件を取り出す。
+    let rec private stepSingleScanState (stateObj: obj) =
+        match unbox<SingleScanState> stateObj with
+        | SinglePending(cfg, f) ->
+            match FileMetaData.readInfo cfg.Dir f with
+            | Ok info ->
+                let scan = scanOfPending cfg.StartKey cfg.MaskOpt (attachCache cfg.Cache info)
+                stepSingleScanState (box (SingleActive(cfg, scan, ValueNone, 0)))
+            | Error e -> SstStepError e
+        | SingleActive(cfg, scan, emittedKey, count) ->
+            if cfg.Limit > 0 && count >= cfg.Limit then
+                SstScan.dispose scan
+                SstStepDone
+            else
+                match SstScan.nextStep scan with
+                | SstStepEntry(e, rest) ->
+                    if shouldSkipOf cfg.Visible emittedKey e then
+                        stepSingleScanState (box (SingleActive(cfg, rest, emittedKey, count)))
+                    else
+                        let appended = appendedOf e
+                        let nextCount = if appended then count + 1 else count
+                        let advanced = SingleActive(cfg, rest, ValueSome(SstEntry.key e), nextCount)
+
+                        if appended then
+                            SstStepEntry(
+                                e,
+                                SstScan.ofObjState (box advanced) stepSingleScanState closeSingleScanStateObj
+                            )
+                        else
+                            stepSingleScanState (box advanced)
+                | SstStepDone -> SstStepDone
+                | SstStepError e -> SstStepError e
+
     /// マージから可視・最新・非tombstoneの1件を取り出す。
     let rec private stepScanState (stateObj: obj) =
         let state = unbox<ScanState> stateObj
@@ -268,8 +315,8 @@ module internal EngineScan =
         (visible: uint64 option)
         (cache: BlockCache option)
         =
-        let memScans = memScansAscOf startKey maskOpt mems
-        let pendingFiles = pendingFilesOf startKey version memScans.Length
+        let memEmpty = List.forall Memtable.isEmpty mems
+        let pendingFiles = pendingFilesOf startKey version (List.length mems)
 
         let config =
             {
@@ -281,10 +328,16 @@ module internal EngineScan =
                 Visible = visible
             }
 
-        SstMerge.ofScans memScans
-        >>= fun merge ->
-            SstScan.ofObjState (box (initialScanStateOf config pendingFiles merge)) stepScanState closeScanStateObj
+        match memEmpty, pendingFiles with
+        | true, [ _, _, f ] ->
+            SstScan.ofObjState (box (SinglePending(config, f))) stepSingleScanState closeSingleScanStateObj
             |> ret
+        | _ ->
+            memScansAscOf startKey maskOpt mems
+            |> SstMerge.ofScans
+            >>= fun merge ->
+                SstScan.ofObjState (box (initialScanStateOf config pendingFiles merge)) stepScanState closeScanStateObj
+                |> ret
 
     /// 逆順走査の固定設定（走査中は不変）。
     type private DescScanConfig =

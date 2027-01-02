@@ -404,16 +404,35 @@ module internal ExtSort =
                 SpillRun.forget paths
                 err e
 
-    /// 昇順の先頭リストへ1行を挿入し、上限を超えた末尾を落とす。
+    /// 昇順の先頭配列へ挿入する位置を求める（等しい行は後ろへ入れる）。
     [<TailCall>]
-    let rec private insertBest (compareRows: Row -> Row -> int) (row: Row) (acc: Row list) (rest: Row list) =
-        match rest with
-        | [] -> List.rev (row :: acc)
-        | head :: tail ->
-            if compareRows row head < 0 then
-                List.rev acc @ row :: rest
-            else
-                insertBest compareRows row (head :: acc) tail
+    let rec private topNPositionOf (compareRows: Row -> Row -> int) (row: Row) (best: Row array) (i: int) =
+        if i >= best.Length then i
+        elif compareRows row best.[i] < 0 then i
+        else topNPositionOf compareRows row best (i + 1)
+
+    /// 昇順の先頭配列へ1行を挿入する。
+    /// 上限に達していて入らない行は同じ配列を返す（割当なし）。
+    let private insertTopN (compareRows: Row -> Row -> int) (limit: int) (best: Row array) (row: Row) =
+        let count = best.Length
+        let pos = topNPositionOf compareRows row best 0
+
+        if pos >= count && count >= limit then
+            best
+        else
+            let nextCount = min limit (count + 1)
+            let next = Array.zeroCreate<Row> nextCount
+
+            if pos > 0 then
+                Array.blit best 0 next 0 pos
+
+            next.[pos] <- row
+            let tailCount = nextCount - pos - 1
+
+            if tailCount > 0 then
+                Array.blit best pos next (pos + 1) tailCount
+
+            next
 
     /// 入力を1回走査し、先頭n行だけをメモリに保持する。
     [<TailCall>]
@@ -422,25 +441,16 @@ module internal ExtSort =
         (compareRows: Row -> Row -> int)
         (limit: int)
         (state: 'S)
-        (best: Row list)
+        (best: Row array)
         (next: Op)
         =
         match Op.next next with
-        | OpStep.OpError e -> err e
-        | OpStep.OpDone -> ret (Op.ofArray (Array.ofList best))
         | OpStep.OpRow(row, tail) ->
             match check state row with
-            | DbOk state' ->
-                let inserted = insertBest compareRows row [] best
-
-                let limited =
-                    if List.length inserted > limit then
-                        List.truncate limit inserted
-                    else
-                        inserted
-
-                topNLoop check compareRows limit state' limited tail
+            | DbOk state' -> topNLoop check compareRows limit state' (insertTopN compareRows limit best row) tail
             | DbErr e -> err e
+        | OpStep.OpDone -> ret (Op.ofArray best)
+        | OpStep.OpError e -> err e
 
     /// 入力を整列して返す。
     /// `budget.Sort` が負ならスピルせずメモリだけで整列する。
@@ -454,7 +464,7 @@ module internal ExtSort =
         (src: Op)
         =
         match limit with
-        | Some n when n >= 0 && n <= TopNMaxLimit -> topNLoop check compareRows n init [] src
+        | Some n when n >= 0 && n <= TopNMaxLimit -> topNLoop check compareRows n init [||] src
         | _ ->
             let stamp = System.Guid.NewGuid().ToString "N"
             ingest [] 0L 0 [] stamp budget check compareRows limit init src
