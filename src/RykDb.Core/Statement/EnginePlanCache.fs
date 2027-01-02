@@ -45,22 +45,18 @@ module internal EnginePlanCache =
     /// SELECTの計画だけを組み立てる（実行しない）。
     /// 計画用の固定snapshot文脈を作る。
     let private preparePlanContext (strategy: JoinOrderStrategy) (state: ExecState) =
-        result {
-            let snapshot =
-                {
-                    SeqNo = state.Manager.LastCommitSeqNo
-                }
+        let snapshot =
+            {
+                SeqNo = state.Manager.LastCommitSeqNo
+            }
 
-            let! ctx =
-                EngineSelect.contextOf
-                    MemoryBudget.Default
-                    System.Threading.CancellationToken.None
-                    true
-                    (Transaction.create 0UL<txnId> snapshot)
-                    state
-
-            return ExecContext.withJoinOrder strategy ctx
-        }
+        EngineSelect.contextOf
+            MemoryBudget.Default
+            System.Threading.CancellationToken.None
+            true
+            (Transaction.create 0UL<txnId> snapshot)
+            state
+        |> ExecContext.withJoinOrder strategy
 
     /// 計画を組み立て、実行前に必要な文脈を準備する。
     let private preparedPlan (stmt: SelectStatement) (ctx: ExecContext) =
@@ -77,10 +73,7 @@ module internal EnginePlanCache =
     /// 指定の結合順戦略でSELECTの計画だけを組み立てる（実行しない）。
     /// （テスト・ベンチ用）。
     let internal prepareSelectWith (strategy: JoinOrderStrategy) (stmt: SelectStatement) (state: ExecState) =
-        result {
-            let! ctx = preparePlanContext strategy state
-            return! preparedPlan stmt ctx
-        }
+        preparePlanContext strategy state |> preparedPlan stmt
 
     /// LRU更新用の単調時刻。
     let private nowStamp () =
@@ -124,13 +117,6 @@ module internal EnginePlanCache =
         finally
             execCtx.Scope.DisposeAll()
 
-    /// スキーマを補った文脈でSELECT計画を組み立てる。
-    let private explainWithTableSchemas (stmt: SelectStatement) (ctx: ExecContext) (state: ExecState) =
-        result {
-            let! fullCtx = EngineSelect.withTableSchemas ctx state
-            return! Plan.explainSelect stmt fullCtx
-        }
-
     /// キャッシュ用に実行文脈を準備した計画を作る。
     let private prepareCachedPlan (plan: PlannedQuery) =
         { plan with
@@ -170,11 +156,11 @@ module internal EnginePlanCache =
         result {
             match cache with
             | Some c when cacheableSelect stmt ->
-                let! plan = explainWithTableSchemas stmt ctx state
-                let plan = prepareCachedPlan plan
-                putPlan c key state.Catalog plan
-                return plan
-            | _ -> return! explainWithTableSchemas stmt ctx state
+                let! plan = Plan.explainSelect stmt ctx
+                let plan' = prepareCachedPlan plan
+                putPlan c key state.Catalog plan'
+                return plan'
+            | _ -> return! Plan.explainSelect stmt ctx
         }
 
     /// 計画テンプレートから実行用文脈を作る。
@@ -218,6 +204,6 @@ module internal EnginePlanCache =
         | Some plan -> execCachedPlan limits plan txn state
         | None ->
             let ctx =
-                EngineSelect.contextBaseOf limits.Budget limits.Cancel limits.Decorrelate txn state
+                EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
 
             planAndExec limits cache key stmt ctx state

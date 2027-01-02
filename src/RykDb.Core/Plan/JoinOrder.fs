@@ -18,33 +18,50 @@ module internal JoinOrder =
     [<Literal>]
     let private MaxOrdersPerMask = 16
 
+    /// maskのビットを高い位置から辿ってテーブル名を集める。
+    [<TailCall>]
+    let rec private maskNamesLoop (itemArray: JoinOrderItem array) (mask: int) (i: int) (acc: string list) =
+        if i < 0 then
+            acc
+        else
+            if mask &&& (1 <<< i) <> 0 then
+                itemArray.[i].Name :: acc
+            else
+                acc
+            |> maskNamesLoop itemArray mask (i - 1)
+
     /// maskに含まれるテーブル名と初期集合の和集合を返す。
     let private joinedOf (itemArray: JoinOrderItem array) (initialJoined: Set<string>) (mask: int) =
-        let names =
-            itemArray
-            |> Array.indexed
-            |> Array.choose (fun (i, item) -> if mask &&& (1 <<< i) <> 0 then Some item.Name else None)
-            |> Array.toList
-
+        let names = maskNamesLoop itemArray mask (itemArray.Length - 1) []
         Set.union initialJoined (Set.ofList names)
 
     /// 出力順の同一性（列名の大文字小文字は区別しない）。
     let private sameOrder (a: string list option) (b: string list option) =
         match a, b with
-        | None, None -> true
         | Some x, Some y -> List.length x = List.length y && List.forall2 SqlName.equal x y
+        | None, None -> true
         | _ -> false
 
-    /// 状態の順序をFROM内の位置列へ変換する。
-    let private positions (items: JoinOrderItem array) (state: PlanState) =
-        state.Order |> List.map (fun i -> items.[i].Position)
+    /// 2つの順序をFROM内の位置列として辞書式比較する（リストを作らない）。
+    [<TailCall>]
+    let rec private compareOrderPositions (items: JoinOrderItem array) (a: int list) (b: int list) =
+        match a, b with
+        | [], [] -> 0
+        | [], _ -> -1
+        | _, [] -> 1
+        | x :: xs, y :: ys ->
+            let c = compare items.[x].Position items.[y].Position
+            if c <> 0 then c else compareOrderPositions items xs ys
 
     /// 同じ出力順の状態として候補を採用するか。
     /// コストが同じならFROMの位置順（辞書式）で決める。
     let private isBetter (items: JoinOrderItem array) (candidate: PlanState) =
         function
+        | Some old ->
+            candidate.Cost < old.Cost
+            || candidate.Cost = old.Cost
+               && compareOrderPositions items candidate.Order old.Order < 0
         | None -> true
-        | Some old -> (candidate.Cost, positions items candidate) < (old.Cost, positions items old)
 
     /// 同一出力順の状態のうち最良を選ぶ。
     let private bestSameOrderOf (items: JoinOrderItem array) (candidate: PlanState) =
@@ -58,31 +75,23 @@ module internal JoinOrder =
 
     /// 同一maskの状態リストへ候補を追加する。
     /// 出力順ごとに最良の1件を残し、コスト順に `maxOrders` 件まで保持する。
-    let private insertState
-        (items: JoinOrderItem array)
-        (maxOrders: int)
-        (candidate: PlanState)
-        (current: PlanState list)
-        =
+    let private insertState (items: JoinOrderItem array) (candidate: PlanState) (current: PlanState list) =
         let replaced, others =
             current |> List.partition (fun s -> sameOrder s.Ordered candidate.Ordered)
 
         bestSameOrderOf items candidate replaced :: others
-        |> List.sortBy (fun s -> s.Cost)
-        |> List.truncate maxOrders
+        |> List.sortBy _.Cost
+        |> List.truncate MaxOrdersPerMask
 
     /// 遷移先を状態表へ追加する。
     let private addCandidate
         (itemArray: JoinOrderItem array)
-        (maxOrdersPerMask: int)
         (newMask: int)
         (candidate: PlanState)
         (states: Map<int, PlanState list>)
         =
-        let current = states |> Map.tryFind newMask |> Option.defaultValue []
-
         states
-        |> Map.add newMask (insertState itemArray maxOrdersPerMask candidate current)
+        |> Map.change newMask (Option.defaultValue [] >> insertState itemArray candidate >> Some)
 
     /// 追加テーブルから遷移先の状態を作る。
     let private candidateStateOf
@@ -105,26 +114,24 @@ module internal JoinOrder =
     /// 1つの遷移候補を状態表へ追加する。
     let private addTransitionOf
         (itemArray: JoinOrderItem array)
-        (maxOrdersPerMask: int)
         (newMask: int)
         (state: PlanState)
-        (newRows: float)
         (i: int)
         (item: JoinOrderItem)
+        (newRows: float)
         (states: Map<int, PlanState list>)
         (delta: float, outOrder: string list option)
         =
-        addCandidate itemArray maxOrdersPerMask newMask (candidateStateOf state newRows i item delta outOrder) states
+        addCandidate itemArray newMask (candidateStateOf state newRows i item delta outOrder) states
 
     /// 状態1つにテーブル1つを足した遷移を、状態表へ追加する。
     let private extendState
         (itemArray: JoinOrderItem array)
         (edges: JoinOrderEdge list)
         (workMemBytes: float)
-        (joined: Set<string>)
-        (maxOrdersPerMask: int)
-        (states: Map<int, PlanState list>)
         (mask: int)
+        (joined: Set<string>)
+        (states: Map<int, PlanState list>)
         (state: PlanState)
         (i: int)
         (item: JoinOrderItem)
@@ -147,25 +154,37 @@ module internal JoinOrder =
                 applicable
                 item
                 newRows
-            |> List.fold (addTransitionOf itemArray maxOrdersPerMask newMask state newRows i item) states
+            |> List.fold (addTransitionOf itemArray newMask state i item newRows) states
+
+    /// 1つの状態へ全テーブルを足す本体（添字で辿る）。
+    [<TailCall>]
+    let rec private expandStateLoop
+        (i: int)
+        (itemArray: JoinOrderItem array)
+        (edges: JoinOrderEdge list)
+        (workMemBytes: float)
+        (mask: int)
+        (joined: Set<string>)
+        (state: PlanState)
+        (states: Map<int, PlanState list>)
+        =
+        if i >= itemArray.Length then
+            states
+        else
+            extendState itemArray edges workMemBytes mask joined states state i itemArray.[i]
+            |> expandStateLoop (i + 1) itemArray edges workMemBytes mask joined state
 
     /// 1つの状態へ全テーブルを足す。
     let private expandStateOf
         (itemArray: JoinOrderItem array)
         (edges: JoinOrderEdge list)
         (workMemBytes: float)
-        (joined: Set<string>)
-        (maxOrdersPerMask: int)
-        (states: Map<int, PlanState list>)
         (mask: int)
+        (joined: Set<string>)
+        (states: Map<int, PlanState list>)
         (state: PlanState)
         =
-        itemArray
-        |> Array.indexed
-        |> Array.fold
-            (fun states (i, item) ->
-                extendState itemArray edges workMemBytes joined maxOrdersPerMask states mask state i item)
-            states
+        expandStateLoop 0 itemArray edges workMemBytes mask joined state states
 
     /// 1つのmaskの状態リストから全テーブルを足して状態表を更新する。
     let private expandMask
@@ -173,17 +192,14 @@ module internal JoinOrder =
         (edges: JoinOrderEdge list)
         (workMemBytes: float)
         (initialJoined: Set<string>)
-        (maxOrdersPerMask: int)
-        (states: Map<int, PlanState list>)
         (mask: int)
+        (states: Map<int, PlanState list>)
         (stateList: PlanState list)
         =
         let joined = joinedOf itemArray initialJoined mask
 
         stateList
-        |> List.fold
-            (fun states state -> expandStateOf itemArray edges workMemBytes joined maxOrdersPerMask states mask state)
-            states
+        |> List.fold (expandStateOf itemArray edges workMemBytes mask joined) states
 
     /// maskの状態があれば展開する。
     let private expandMaskIfPresent
@@ -191,13 +207,29 @@ module internal JoinOrder =
         (edges: JoinOrderEdge list)
         (workMemBytes: float)
         (initialJoined: Set<string>)
-        (maxOrdersPerMask: int)
-        (states: Map<int, PlanState list>)
         (mask: int)
+        (states: Map<int, PlanState list>)
         =
         match states |> Map.tryFind mask with
+        | Some stateList -> expandMask itemArray edges workMemBytes initialJoined mask states stateList
         | None -> states
-        | Some stateList -> expandMask itemArray edges workMemBytes initialJoined maxOrdersPerMask states mask stateList
+
+    /// 先頭から最後のmaskまで展開するループ本体。
+    [<TailCall>]
+    let rec private dpMasksLoop
+        (itemArray: JoinOrderItem array)
+        (edges: JoinOrderEdge list)
+        (workMemBytes: float)
+        (initialJoined: Set<string>)
+        (fullMask: int)
+        (mask: int)
+        (states: Map<int, PlanState list>)
+        =
+        if mask > fullMask then
+            states
+        else
+            expandMaskIfPresent itemArray edges workMemBytes initialJoined mask states
+            |> dpMasksLoop itemArray edges workMemBytes initialJoined fullMask (mask + 1)
 
     /// 初期状態から部分集合ごとの状態リストを埋める（左深DPの本体）。
     let dpCore
@@ -209,11 +241,7 @@ module internal JoinOrder =
         (initial: PlanState)
         =
         let fullMask = (1 <<< itemArray.Length) - 1
-
-        seq { 0..fullMask }
-        |> Seq.fold
-            (expandMaskIfPresent itemArray edges workMemBytes initialJoined MaxOrdersPerMask)
-            (Map.ofList [ (startMask, [ initial ]) ])
+        dpMasksLoop itemArray edges workMemBytes initialJoined fullMask 0 (Map.ofList [ (startMask, [ initial ]) ])
 
     /// Selinger DPを適用できるか。
     let private canUseSelinger (initialRows: float) (itemArray: JoinOrderItem array) =

@@ -284,9 +284,5 @@ module internal EngineDml =
         (txn: Transaction)
         (state: ExecState)
         =
-        result {
-            let! ctx =
-                EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
-
-            return! runWithContext returning returningMode returningRows run rowDeltaOf table state ctx
-        }
+        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
+        |> runWithContext returning returningMode returningRows run rowDeltaOf table state

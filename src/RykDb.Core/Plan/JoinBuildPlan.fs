@@ -84,29 +84,6 @@ module internal JoinBuildPlan =
             JoinBuildStep.applyJoinOrder (orderInput input plan byName) acc accSchema joined used Set.empty rest
         | [] -> DbError.internalError "緩和結合順が空です" |> err
 
-    /// 緩和順序を優先して適用する。
-    let private applyPreferredOrder
-        (acc: Logical)
-        (accSchema: Schema)
-        (joined: Set<string>)
-        (used: Set<int>)
-        (input: SegmentInput)
-        (plan: SegmentPlan)
-        (normalByName: Map<string, int>)
-        (normalOrder: string list)
-        =
-        function
-        | Some(firstIndex, order, byName) -> applyRelaxedOrder used input plan firstIndex order byName
-        | None ->
-            JoinBuildStep.applyJoinOrder
-                (orderInput input plan normalByName)
-                acc
-                accSchema
-                joined
-                used
-                Set.empty
-                normalOrder
-
     /// 区間の名前 -> FROM位置。
     let private normalByNameOf (input: SegmentInput) (inner: (int * JoinClause) list) =
         inner
@@ -124,13 +101,19 @@ module internal JoinBuildPlan =
         (inner: (int * JoinClause) list)
         (plan: SegmentPlan)
         =
-        let normalOrder =
+        match
+            JoinBuildOrder.relaxedOrderOf input allowFirstRelax inner plan.CanReorder plan.Edges plan.WorkMemBytes
+        with
+        | Some(firstIndex, order, byName) -> applyRelaxedOrder used input plan firstIndex order byName
+        | None ->
             JoinBuildOrder.normalOrderOf input acc accSchema joined inner plan.CanReorder plan.Edges plan.WorkMemBytes
-
-        let normalByName = normalByNameOf input inner
-
-        JoinBuildOrder.relaxedOrderOf input allowFirstRelax inner plan.CanReorder plan.Edges plan.WorkMemBytes
-        |> applyPreferredOrder acc accSchema joined used input plan normalByName normalOrder
+            |> JoinBuildStep.applyJoinOrder
+                (normalByNameOf input inner |> orderInput input plan)
+                acc
+                accSchema
+                joined
+                used
+                Set.empty
 
     /// bushy結果がなければ選択順序を適用する。
     let private segmentResultOf

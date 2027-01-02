@@ -79,12 +79,8 @@ module internal EngineExplain =
     /// EXPLAIN: 実行計画を組み立て、木を1行1ノードの文字列にして返す。
     /// クエリ本体は実行しない（ただしサブクエリは計画時に評価される）。
     let runExplain (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        result {
-            let! ctx =
-                EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
-
-            return! runExplainWithContext stmt state ctx
-        }
+        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
+        |> runExplainWithContext stmt state
 
     /// 実測行数表からノードの行数を引く。
     let private actualCountOf (counts: System.Collections.Generic.Dictionary<obj, int64>) (tree: Logical) =
@@ -157,9 +153,5 @@ module internal EngineExplain =
     /// EXPLAIN ANALYZE: クエリを実行し、走査と結合の実測行数を推定に添える。
     /// 結果はmaterializeするが返さない（末尾に件数と経過時間の1行を足す）。
     let runExplainAnalyze (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        result {
-            let! ctx =
-                EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
-
-            return! runExplainAnalyzeWithContext limits stmt state ctx
-        }
+        EngineSelect.contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
+        |> runExplainAnalyzeWithContext limits stmt state

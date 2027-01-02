@@ -173,12 +173,11 @@ module internal ExecContext =
 
     /// 大文字小文字を無視して別名を引く。
     let private aliasKeyOf (name: string) (ctx: ExecContext) =
-        ctx.Schemas
-        |> Map.toList
-        |> List.tryPick (fun (alias, _) -> if SqlName.equal alias name then Some alias else None)
+        ctx.Schemas |> Map.tryFindKey (fun alias _ -> SqlName.equal alias name)
 
     /// テーブルのスキーマを引く。
     /// 別名で登録されていればそれを、無ければ実テーブル名で探す。
+    /// 事前登録の無いテーブルはカタログから索引付きで組み立てる。
     let schemaOf (name: string) (ctx: ExecContext) =
         match ctx.Schemas |> Map.tryFind name with
         | Some s -> ret s
@@ -187,7 +186,12 @@ module internal ExecContext =
             | Some key -> ret ctx.Schemas.[key]
             | None ->
                 match Catalog.findTable name ctx.Catalog with
-                | Some t -> Catalog.toTableSchema t
+                | Some t ->
+                    Catalog.toTableSchema t
+                    |> Result.map (fun s ->
+                        { s with
+                            Indexes = Catalog.indexSchemasOf s.Name ctx.Catalog
+                        })
                 | None -> sprintf "テーブル '%s' が存在しません" name |> DbError.name |> err
 
     /// テーブルの統計を引く（別名はスキーマ経由で実テーブル名へ解決する）。

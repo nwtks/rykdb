@@ -23,35 +23,9 @@ module internal EngineSelect =
     let private budgetContextOf (budget: MemoryBudget) (ctx: ExecContext) =
         ExecContext.withBudget { budget with Scope = Some ctx.Scope } ctx
 
-    /// カタログ・transaction・予算を反映した基本文脈を作る（テーブルスキーマはまだ登録しない）。
-    /// 計画キャッシュが命中したときはスキーマ再構築を省き、キャッシュ済みの文脈を使える。
-    let contextBaseOf
-        (budget: MemoryBudget)
-        (cancel: System.Threading.CancellationToken)
-        (decorrelate: bool)
-        (txn: Transaction)
-        (state: ExecState)
-        =
-        baseContextOf cancel decorrelate txn state |> budgetContextOf budget
-
-    /// テーブルのschemaを実行文脈へ登録する。
-    let private addTable (state: ExecState) (ctx: ExecContext) (t: TableDefinition) =
-        result {
-            let! schema = Catalog.toTableSchema t
-
-            let withIndexes =
-                { schema with
-                    Indexes = Catalog.indexSchemasOf t.Name state.Catalog
-                }
-
-            return ExecContext.withSchema t.Name withIndexes ctx
-        }
-
-    /// 確定カタログの全テーブルを実行文脈へ登録する。
-    let withTableSchemas (ctx: ExecContext) (state: ExecState) =
-        state.Catalog.Tables |> foldOk (addTable state) ctx
-
-    /// 確定カタログの全テーブルを登録した実行文脈を作る。
+    /// 実行文脈を作る。
+    /// テーブルのスキーマは事前に全件登録せず、参照時に `ExecContext.schemaOf`が
+    /// カタログから索引付きで組み立てる（使用するテーブルだけ登録される）。
     let contextOf
         (budget: MemoryBudget)
         (cancel: System.Threading.CancellationToken)
@@ -59,8 +33,7 @@ module internal EngineSelect =
         (txn: Transaction)
         (state: ExecState)
         =
-        let ctx = contextBaseOf budget cancel decorrelate txn state
-        withTableSchemas ctx state
+        baseContextOf cancel decorrelate txn state |> budgetContextOf budget
 
     /// 自前で作ったsnapshot登録だけを解除する。
     let unregisterIfOwned (registration: ActiveRegistration) (owns: bool) (state: ExecState) =
@@ -115,15 +88,12 @@ module internal EngineSelect =
         (stmt: SelectStatement)
         (state: ExecState)
         =
-        match contextOf budget cancel decorrelate txn startState with
-        | Ok ctx ->
-            match Plan.runSelect stmt ctx with
-            | Ok(columns, op) -> selectRunResult registration ownsRegistration columns op ctx state
-            | Error e ->
-                cleanupSelectRun registration ownsRegistration ctx state
-                err e
+        let ctx = contextOf budget cancel decorrelate txn startState
+
+        match Plan.runSelect stmt ctx with
+        | Ok(columns, op) -> selectRunResult registration ownsRegistration columns op ctx state
         | Error e ->
-            unregisterIfOwned registration ownsRegistration state
+            cleanupSelectRun registration ownsRegistration ctx state
             err e
 
     /// 登録と開始状態を用意してSELECTを開き、失敗時は登録を解放する。
@@ -206,7 +176,5 @@ module internal EngineSelect =
 
     /// SELECTを実行して結果をmaterializeする。
     let runSelect (limits: ResultLimits) (stmt: SelectStatement) (txn: Transaction) (state: ExecState) =
-        result {
-            let! ctx = contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
-            return! runWithContext limits stmt state ctx
-        }
+        contextOf limits.Budget limits.Cancel limits.Decorrelate txn state
+        |> runWithContext limits stmt state
