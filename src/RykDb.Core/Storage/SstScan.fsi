@@ -5,10 +5,11 @@
 
 namespace RykDb.Core
 
-/// 走査の1ステップ（行ごとの Result・Some・組を作らない）。
+/// 走査の1ステップ。チャンク（配列の `[start, stop)` 区間）をまとめて返す。
+/// 継続はチャンクごとに1回だけ作る。`start < stop` を満たす。
 [<Struct; NoEquality; NoComparison>]
 type internal SstStep<'T> =
-    | SstStepEntry of entry: SstEntry * next: 'T
+    | SstStepEntries of entries: SstEntry array * start: int * stop: int * next: 'T
     | SstStepDone
     | SstStepError of error: DbError
 
@@ -29,11 +30,18 @@ module internal SstScan =
 /// 開いたソースのk-way merge。
 type internal SstMerge
 
+/// k-way mergeの1ステップ（1件ずつ）。
+[<Struct; NoEquality; NoComparison>]
+type internal SstMergeStep =
+    | SstMergeEntry of entry: SstEntry * next: SstMerge
+    | SstMergeDone
+    | SstMergeError of error: DbError
+
 module internal SstMerge =
     val EmptyDesc: SstMerge
-    val insert: int -> SstEntry -> SstScan -> SstMerge -> SstMerge
+    val insertScan: int -> SstScan -> SstMerge -> Result<SstMerge, DbError>
     val ofScans: SstScan array -> Result<SstMerge, DbError>
     val ofScansDesc: SstScan array -> Result<SstMerge, DbError>
     val top: SstMerge -> SstEntry option
-    val next: SstMerge -> SstStep<SstMerge>
+    val next: SstMerge -> SstMergeStep
     val dispose: SstMerge -> unit

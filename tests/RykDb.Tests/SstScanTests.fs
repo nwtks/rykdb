@@ -12,9 +12,9 @@ open RykDb.TestHelpers
 let private drainMerge (merge: SstMerge) =
     let rec loop (m: SstMerge) (acc: SstEntry list) =
         match SstMerge.next m with
-        | SstStepError e -> failwithf "マージでエラー: %s" (DbError.toDisplayString e)
-        | SstStepDone -> List.rev acc |> List.toArray
-        | SstStepEntry(e, rest) -> loop rest (e :: acc)
+        | SstMergeError e -> failwithf "マージでエラー: %s" (DbError.toDisplayString e)
+        | SstMergeDone -> List.rev acc |> List.toArray
+        | SstMergeEntry(e, rest) -> loop rest (e :: acc)
 
     loop merge []
 
@@ -119,7 +119,7 @@ let ``SstScan: one-shotガードは同じ値の2回目のnextを検出する`` (
     let scan = oneShotScan "guard" (scanOfEntries (sstEntries 1))
 
     match SstScan.nextStep scan with
-    | SstStepEntry(_, _) -> ()
+    | SstStepEntries(_, _, _, _) -> ()
     | _ -> failwith "1 行目が取れませんでした"
 
     let mutable detected = false

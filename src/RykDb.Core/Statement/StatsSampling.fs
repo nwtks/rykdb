@@ -294,6 +294,32 @@ module internal StatsSampling =
                 count, sampleCount, rng
         | ValueNone -> count, sampleCount, rng
 
+    /// チャンクのエントリを標本へ取り込む。
+    [<TailCall>]
+    let rec private sampleChunk
+        (tableName: string)
+        (cancel: System.Threading.CancellationToken)
+        (progress: (string * int64 -> unit) option)
+        (reservoir: Row array)
+        (entries: SstEntry array)
+        (i: int)
+        (stop: int)
+        (count: int64)
+        (sampleCount: int)
+        (rng: int64)
+        =
+        if i >= stop then
+            ret (count, sampleCount, rng)
+        elif cancelledAt cancel count then
+            DbError.cancelled "ANALYZEはキャンセルされました" |> err
+        else
+            reportProgress progress tableName count
+
+            let count, sampleCount, rng =
+                sampleEntry reservoir count sampleCount rng entries.[i]
+
+            sampleChunk tableName cancel progress reservoir entries (i + 1) stop count sampleCount rng
+
     /// reservoir samplingで標本を集める。
     /// 標本は固定長配列に保持し、置換は O(1) で行う
     /// （リストの作り直しは標本数に比例するため、大きな `SAMPLE n` で O(N×n) になる）。
@@ -315,9 +341,13 @@ module internal StatsSampling =
             reportProgress progress tableName count
 
             match SstScan.nextStep scan with
-            | SstStepEntry(entry, rest) ->
-                let count, sampleCount, rng = sampleEntry reservoir count sampleCount rng entry
-                sampleScan tableName cancel progress reservoir rest count sampleCount rng
+            | SstStepEntries(entries, start, stop, rest) ->
+                match sampleChunk tableName cancel progress reservoir entries start stop count sampleCount rng with
+                | Ok(count2, sampleCount2, rng2) ->
+                    sampleScan tableName cancel progress reservoir rest count2 sampleCount2 rng2
+                | Error e ->
+                    SstScan.dispose scan
+                    err e
             | SstStepDone -> ret (count, sampleCount)
             | SstStepError e ->
                 SstScan.dispose scan
@@ -368,6 +398,29 @@ module internal StatsSampling =
         | ValueSome row -> accumulate state row, totalBytes + float (ValueCodec.managedRowBytes row)
         | ValueNone -> state, totalBytes
 
+    /// チャンクのエントリを統計へ加算する。
+    [<TailCall>]
+    let rec private consumeChunk
+        (accumulate: PairReservoirState -> Row -> PairReservoirState)
+        (tableName: string)
+        (cancel: System.Threading.CancellationToken)
+        (progress: (string * int64 -> unit) option)
+        (entries: SstEntry array)
+        (i: int)
+        (stop: int)
+        (state: PairReservoirState)
+        (totalBytes: float)
+        (count: int64)
+        =
+        if i >= stop then
+            ret (state, totalBytes, count)
+        elif cancelledAt cancel count then
+            DbError.cancelled "ANALYZEはキャンセルされました" |> err
+        else
+            reportProgress progress tableName count
+            let state, totalBytes = consumeEntry accumulate totalBytes state entries.[i]
+            consumeChunk accumulate tableName cancel progress entries (i + 1) stop state totalBytes (count + 1L)
+
     /// 走査を全件消費して統計を加算する。
     /// reservoirの状態は引数と戻り値で引き回す（共有の可変状態を使わない）。
     [<TailCall>]
@@ -388,9 +441,13 @@ module internal StatsSampling =
             reportProgress progress tableName count
 
             match SstScan.nextStep scan with
-            | SstStepEntry(entry, rest) ->
-                let state, totalBytes = consumeEntry accumulate totalBytes state entry
-                consumeScan accumulate tableName cancel progress rest state totalBytes (count + 1L)
+            | SstStepEntries(entries, start, stop, rest) ->
+                match consumeChunk accumulate tableName cancel progress entries start stop state totalBytes count with
+                | Ok(state2, totalBytes2, count2) ->
+                    consumeScan accumulate tableName cancel progress rest state2 totalBytes2 count2
+                | Error e ->
+                    SstScan.dispose scan
+                    err e
             | SstStepDone -> ret (count, totalBytes, state)
             | SstStepError e ->
                 SstScan.dispose scan

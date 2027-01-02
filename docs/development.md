@@ -425,6 +425,9 @@ parse単体の比較には`ParsePoint`を使い、4段階の差はコストの�
 `PlanExec.execWithCounts`と`PlanExplain.explainWithCounts`で`rows=` / `actual=` / `elapsed=`を並べる。
 CLIの`EXPLAIN ANALYZE`はDP固定なので、貪欲とのA/Bはテストまたはベンチから内部APIで行う。
 同じ計画でも初回と2回目で差が出るため、戦略を交互に複数回測る。
+ベンチでは`PlanJoin4SparseDp` / `PlanJoin4SparseGreedy`（計画のみ）と
+`Join4TablesSparseDp` / `Join4TablesSparseGreedy`、`Join4TablesDenseDp` / `Join4TablesDenseGreedy`で
+同じA/Bを測る。4表の較正シナリオでは両戦略が同じ結合順を選び、計画時間はDPが貪欲法の約1.5倍だった（理由は`architecture.md`の6.4）。
 
 割当値はReleaseビルドの最適化と割当除去の影響を受ける。
 たとえば`EvalBenchmarks`の`Allocated`は構造体化された`Result`の`Ok`を反映しない場合がある。

@@ -46,10 +46,19 @@ module internal SstRange =
         let state = unbox<AscScanState> stateObj
         closeScanStream state.Cursor.Config.Stream
 
+    /// 開始キー未満のエントリを飛ばした、最初の位置。
+    [<TailCall>]
+    let rec private firstAtOrAfterStart (entries: SstEntry array) (i: int) (startKey: byte array) =
+        if i >= entries.Length then
+            entries.Length
+        elif Bytes.compare (SstEntry.key entries.[i]) startKey < 0 then
+            firstAtOrAfterStart entries (i + 1) startKey
+        else
+            i
+
     /// 昇順走査の1段。
-    /// ブロックの読み込み・解析・開始キー未満のスキップを進め、
-    /// 返す行があるときだけ次の状態を継続へ埋め込む。
-    /// 継続そのものを `SstScan.ofObjState` へ渡すため自己参照が要る。
+    /// ブロックの読み込み・解析を進め、返すエントリがあるときはブロックの残りを
+    /// 1つのチャンクとして返す（継続はブロック終端で1回だけ作る）。
     let rec private ascStepObj (stateObj: obj) =
         let state = unbox<AscScanState> stateObj
         let cursor = state.Cursor
@@ -97,18 +106,30 @@ module internal SstRange =
         elif cfg.Limit > 0 && state.Count >= cfg.Limit then
             closeScanStream cfg.Stream
             SstStepDone
-        elif Bytes.compare (SstEntry.key state.Entries.[state.Pos]) cfg.StartKey < 0 then
-            ascStepObj (box { state with Pos = state.Pos + 1 })
         else
-            let entry = state.Entries.[state.Pos]
+            let start = firstAtOrAfterStart state.Entries state.Pos cfg.StartKey
 
-            let advanced =
-                { state with
-                    Pos = state.Pos + 1
-                    Count = state.Count + 1
-                }
+            if start >= state.Entries.Length then
+                ascStepObj (
+                    box
+                        { state with
+                            Pos = state.Entries.Length
+                        }
+                )
+            else
+                let stop =
+                    if cfg.Limit > 0 then
+                        min state.Entries.Length (start + (cfg.Limit - state.Count))
+                    else
+                        state.Entries.Length
 
-            SstStepEntry(entry, SstScan.ofObjState (box advanced) ascStepObj closeAscScanObj)
+                let advanced =
+                    { state with
+                        Pos = stop
+                        Count = state.Count + (stop - start)
+                    }
+
+                SstStepEntries(state.Entries, start, stop, SstScan.ofObjState (box advanced) ascStepObj closeAscScanObj)
 
     /// 部分読みしたreaderからstartKey以降を遅延生成する。
     /// ブロックは最大8個まとめて1回のopenで読み、解析は必要になったときだけ行う。
@@ -197,60 +218,77 @@ module internal SstRange =
     let private readReverseBlock (indexEntry: SstIndexEntry) (partial: SstReadInfo) =
         SstBlock.readDecodedBlockEntry partial indexEntry
 
-    /// 逆順走査でエントリが範囲外か（上限超えは飛ばす、下限未満は終了）。
-    let private descEntryRange (startKey: byte array option) (endKey: byte array option) (e: SstEntry) =
-        let belowLower =
-            startKey |> Option.exists (fun k -> Bytes.compare (SstEntry.key e) k < 0)
-
-        let tooHigh =
-            endKey |> Option.exists (fun k -> Bytes.compare (SstEntry.key e) k > 0)
-
-        tooHigh, belowLower
-
-    /// 逆順走査の次エントリ（キー降順。同一キーのSeqNo順は問わない）。
-    /// ブロックは末尾から1つずつ読み、`endKey` より大きいキーは飛ばす。
+    /// 上限キーを超えるエントリを飛ばした、処理対象の最大インデックス（無ければ-1）。
     [<TailCall>]
-    let rec private descNext (state: DescScanState) =
-        let cfg = state.Config
-
-        if state.Pos >= 0 then
-            let e = state.Entries.[state.Pos]
-            let nextState = { state with Pos = state.Pos - 1 }
-            let tooHigh, belowLower = descEntryRange cfg.StartKey cfg.EndKey e
-
-            if tooHigh then descNext nextState
-            elif belowLower then ret None
-            else ret (Some(e, nextState))
-        elif state.Block <= 0 then
-            ret None
+    let rec private skipAboveEnd (entries: SstEntry array) (i: int) (endKey: byte array option) =
+        if i < 0 then
+            -1
         else
-            let blockIndex = state.Block - 1
+            match endKey with
+            | Some k when Bytes.compare (SstEntry.key entries.[i]) k > 0 -> skipAboveEnd entries (i - 1) endKey
+            | _ -> i
 
-            match readReverseBlock cfg.Partial.Index.[blockIndex] cfg.Partial with
-            | Ok(entry, raw) ->
-                match SstBlock.parseBlockAtEntry cfg.Mode entry raw 0 raw.Length with
-                | Ok entries ->
-                    descNext
-                        {
-                            Config = cfg
-                            Block = blockIndex
-                            Entries = entries
-                            Pos = entries.Length - 1
-                        }
-                | Error e -> err e
-            | Error e -> err e
+    /// 下限キー未満のエントリに当たる直前の、処理対象の最小インデックス。
+    [<TailCall>]
+    let rec private belowStartOf (entries: SstEntry array) (i: int) (startKey: byte array option) =
+        if i < 0 then
+            0
+        else
+            let below =
+                startKey
+                |> Option.exists (fun k -> Bytes.compare (SstEntry.key entries.[i]) k < 0)
+
+            if below then
+                i + 1
+            else
+                belowStartOf entries (i - 1) startKey
 
     /// 逆順走査はファイルハンドルを持たない。
     let private descCloseObj (_: obj) = ()
 
-    /// 逆順走査の1段（`rangeScanDescPartialWith` の走査関数）。
-    /// 継続そのものを `SstScan.ofObjState` へ渡すため自己参照が要り、
-    /// 戻り値を組に詰めるので末尾呼び出しにはできない（他の走査継続と同じ形）。
+    /// 逆順走査の1段。
+    /// ブロックを末尾から読み、範囲内の残りをキー降順（逆順配列）の1チャンクとして返す。
     let rec private descStepObj (stateObj: obj) =
-        match descNext (unbox<DescScanState> stateObj) with
-        | Ok(Some(entry, nextState)) -> SstStepEntry(entry, SstScan.ofObjState (box nextState) descStepObj descCloseObj)
-        | Ok None -> SstStepDone
-        | Error e -> SstStepError e
+        let state = unbox<DescScanState> stateObj
+        let cfg = state.Config
+
+        if state.Pos < 0 then
+            if state.Block <= 0 then
+                SstStepDone
+            else
+                let blockIndex = state.Block - 1
+
+                match readReverseBlock cfg.Partial.Index.[blockIndex] cfg.Partial with
+                | Ok(entry, raw) ->
+                    match SstBlock.parseBlockAtEntry cfg.Mode entry raw 0 raw.Length with
+                    | Ok entries ->
+                        descStepObj (
+                            box
+                                {
+                                    Config = cfg
+                                    Block = blockIndex
+                                    Entries = entries
+                                    Pos = entries.Length - 1
+                                }
+                        )
+                    | Error e -> SstStepError e
+                | Error e -> SstStepError e
+        else
+            let entries = state.Entries
+            let hi = skipAboveEnd entries state.Pos cfg.EndKey
+
+            if hi < 0 then
+                descStepObj (box { state with Pos = -1 })
+            else
+                let lo = belowStartOf entries hi cfg.StartKey
+
+                if lo > hi then
+                    SstStepDone
+                else
+                    let len = hi - lo + 1
+                    let reversed = Array.init len (fun i -> entries.[hi - i])
+                    let nextState = { state with Pos = lo - 1 }
+                    SstStepEntries(reversed, 0, len, SstScan.ofObjState (box nextState) descStepObj descCloseObj)
 
     /// `[startKey, endKey]` をキー降順で走査する（値を復号する）。
     let private rangeScanDescPartialWith

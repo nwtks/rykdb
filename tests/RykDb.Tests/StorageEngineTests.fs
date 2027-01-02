@@ -298,7 +298,7 @@ let ``StorageEngineRead.scanAtMasked: limitの終端で走査のファイルを�
 
             let rest =
                 match SstScan.nextStep scan with
-                | SstStepEntry(_, rest) -> rest
+                | SstStepEntries(_, _, _, rest) -> rest
                 | _ -> failwith "1 行目が取れませんでした"
 
             // limitの終端。ScanScopeを持たない呼び出しでもここで閉じる。

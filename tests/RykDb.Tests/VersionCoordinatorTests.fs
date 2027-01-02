@@ -268,7 +268,7 @@ let ``background compaction: 途中で捨てた走査があってもcompaction�
 
             let rest =
                 match SstScan.nextStep scan with
-                | SstStepEntry(_, rest) -> rest
+                | SstStepEntries(_, _, _, rest) -> rest
                 | _ -> failwith "走査が空です"
 
             SstScan.dispose rest

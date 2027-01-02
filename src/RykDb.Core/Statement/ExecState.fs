@@ -383,16 +383,34 @@ module internal ExecState =
                 | Error e -> err e
             | Error e -> err e
 
+    /// チャンクから最大n件・目安バイト数までを逆順リストへ積む。
+    [<TailCall>]
+    let rec private takeScanEntries
+        (acc: SstEntry list)
+        (bytes: int64)
+        (n: int)
+        (entries: SstEntry array)
+        (i: int)
+        (stop: int)
+        =
+        if i >= stop || n <= 0 || bytes >= BackfillChunkBytes then
+            acc, bytes, n
+        else
+            let e = entries.[i]
+            takeScanEntries (e :: acc) (bytes + int64 (SstEntry.approximateBytes e)) (n - 1) entries (i + 1) stop
+
     /// 走査から最大n件・目安バイト数までを取り出す。
     /// エラー時は走査を解放する。
+    /// チャンクの途中で止まったときは、そのチャンクの先の継続を返す。
     [<TailCall>]
     let rec private takeScanChunkLoop (acc: SstEntry list) (bytes: int64) (n: int) (scan: SstScan) =
         if n <= 0 || bytes >= BackfillChunkBytes then
             ret (List.rev acc, scan)
         else
             match SstScan.nextStep scan with
-            | SstStepEntry(e, rest) ->
-                takeScanChunkLoop (e :: acc) (bytes + int64 (SstEntry.approximateBytes e)) (n - 1) rest
+            | SstStepEntries(entries, start, stop, rest) ->
+                let acc', bytes', n' = takeScanEntries acc bytes n entries start stop
+                takeScanChunkLoop acc' bytes' n' rest
             | SstStepDone -> ret (List.rev acc, SstScan.Empty)
             | SstStepError e ->
                 SstScan.dispose scan

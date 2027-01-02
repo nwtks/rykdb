@@ -111,29 +111,55 @@ module internal RowStoreScan =
         SstScan.dispose scan
         lifetime.Holder.Release lifetime.LeaseKey
 
+    /// チャンク内で接頭辞から外れる最初の位置（全部接頭辞内ならstop）。
+    [<TailCall>]
+    let rec private prefixBoundary (prefix: byte array) (entries: SstEntry array) (i: int) (stop: int) =
+        if i >= stop then
+            stop
+        elif entryWithinPrefixOf prefix entries.[i] then
+            prefixBoundary prefix entries (i + 1) stop
+        else
+            i
+
     /// 接頭辞の境界で走査を止め、続きの走査を同じ寿命情報で包み直す1ステップ。
-    /// スコープがある場合は最新のcontinuationを台帳へ登録し直す。
+    /// スコープがある場合は最新のcontinuationを台帳へ登録し直す（チャンクごとに1回）。
     let rec private prefixResourceStep (state: obj) =
         let lifetime, scan = unbox<PrefixLifetime * SstScan> state
 
         match SstScan.nextStep scan with
-        | SstStepDone ->
-            releasePrefixState lifetime
-            SstStepDone
-        | SstStepEntry(e, rest) ->
-            if not (entryWithinPrefixOf lifetime.Prefix e) then
+        | SstStepEntries(entries, start, stop, rest) ->
+            let boundary = prefixBoundary lifetime.Prefix entries start stop
+
+            if boundary <= start then
                 SstScan.dispose rest
                 releasePrefixState lifetime
                 SstStepDone
             else
-                let nextScan =
-                    SstScan.ofObjState (box (lifetime, rest)) prefixResourceStep prefixResourceClose
+                let output =
+                    if lifetime.StripKeys then
+                        Array.init (boundary - start) (fun i -> entryKeyFor true lifetime.Prefix entries.[start + i])
+                    else
+                        entries
 
-                match lifetime.ScopeReg with
-                | Some(scope, scopeKey) -> scope.Register(scopeKey, nextScan :> System.IDisposable)
-                | None -> ()
+                let outStart = if lifetime.StripKeys then 0 else start
+                let outStop = if lifetime.StripKeys then output.Length else boundary
 
-                SstStepEntry(entryKeyFor lifetime.StripKeys lifetime.Prefix e, nextScan)
+                if boundary < stop then
+                    SstScan.dispose rest
+                    releasePrefixState lifetime
+                    SstStepEntries(output, outStart, outStop, SstScan.Empty)
+                else
+                    let nextScan =
+                        SstScan.ofObjState (box (lifetime, rest)) prefixResourceStep prefixResourceClose
+
+                    match lifetime.ScopeReg with
+                    | Some(scope, scopeKey) -> scope.Register(scopeKey, nextScan :> System.IDisposable)
+                    | None -> ()
+
+                    SstStepEntries(output, outStart, outStop, nextScan)
+        | SstStepDone ->
+            releasePrefixState lifetime
+            SstStepDone
         | SstStepError e ->
             releasePrefixState lifetime
             SstStepError e
@@ -296,6 +322,15 @@ module internal RowStoreScan =
         scanAtRawMasked keyspace startKey limit [||] None None store
         |> Result.map filterLive
 
+    /// チャンクから最大n個のキーを逆順リストへ積む。
+    /// 戻り値は（積んだ後の逆順リスト, 残り件数）。
+    [<TailCall>]
+    let rec private takeChunkKeys (entries: SstEntry array) (i: int) (stop: int) (n: int) (acc: byte array list) =
+        if i >= stop || n <= 0 then
+            acc, n
+        else
+            takeChunkKeys entries (i + 1) stop (n - 1) (SstEntry.key entries.[i] :: acc)
+
     /// 走査から最大n個のキーを集める。
     [<TailCall>]
     let rec private takeKeys (n: int) (acc: byte array list) (scan: SstScan) =
@@ -303,7 +338,9 @@ module internal RowStoreScan =
             ret (List.rev acc, scan)
         else
             match SstScan.nextStep scan with
-            | SstStepEntry(e, rest) -> takeKeys (n - 1) (SstEntry.key e :: acc) rest
+            | SstStepEntries(entries, start, stop, rest) ->
+                let acc', n' = takeChunkKeys entries start stop n acc
+                takeKeys n' acc' rest
             | SstStepDone -> ret (List.rev acc, SstScan.Empty)
             | SstStepError e ->
                 SstScan.dispose scan

@@ -213,13 +213,16 @@ let assertNoLeftovers (dir: string) =
     if files.Length > 0 then
         Assert.Fail(sprintf "一時ファイルが残っています: %A" (files |> Array.map System.IO.Path.GetFileName))
 
-/// 純粋なseqをSstScanに変換する。
+/// 純粋なseqをSstScanに変換する（遅延して最大64件ずつのチャンクで返す）。
+/// 全件を1チャンクにすると、keyspaceの境界で止まる走査が不要な末尾まで配列化する。
 let scanOfEntries (items: seq<SstEntry>) =
-    let e = items.GetEnumerator()
+    let chunkSize = 64
+    let e = (items |> Seq.chunkBySize chunkSize).GetEnumerator()
 
     let rec step _ =
         if e.MoveNext() then
-            SstStepEntry(e.Current, SstScan.ofObjState () step ignore)
+            let chunk = e.Current
+            SstStepEntries(chunk, 0, chunk.Length, SstScan.ofObjState () step ignore)
         else
             SstStepDone
 

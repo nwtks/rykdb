@@ -97,6 +97,35 @@ module internal DdlIndex =
             state
 
     /// 索引キーの重複を走査して検査する。
+    /// チャンク内の索引キーを検査する（previousは最後に検査した非NULLキー）。
+    [<TailCall>]
+    let rec private checkUniqueChunk
+        (cancel: System.Threading.CancellationToken)
+        (idx: IndexSchema)
+        (previous: byte array option)
+        (entries: SstEntry array)
+        (i: int)
+        (stop: int)
+        =
+        if cancel.IsCancellationRequested then
+            DbError.cancelled "UNIQUE索引の検査はキャンセルされました" |> err
+        elif i >= stop then
+            ret previous
+        else
+            match OrderPreserving.readValues idx.Columns.Length (Cursor.create (SstEntry.key entries.[i])) with
+            | Ok(values, _) ->
+                if values |> Array.exists SqlValue.isNull then
+                    checkUniqueChunk cancel idx previous entries (i + 1) stop
+                else
+                    match KeyBuilder.ofValues values with
+                    | Ok prefix ->
+                        match previous with
+                        | Some before when Bytes.compare before prefix = 0 ->
+                            sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation |> err
+                        | _ -> checkUniqueChunk cancel idx (Some prefix) entries (i + 1) stop
+                    | Error e -> err e
+            | Error e -> err e
+
     [<TailCall>]
     let rec private checkUniqueEntries
         (cancel: System.Threading.CancellationToken)
@@ -108,19 +137,9 @@ module internal DdlIndex =
             DbError.cancelled "UNIQUE索引の検査はキャンセルされました" |> err
         else
             match SstScan.nextStep scan with
-            | SstStepEntry(e, rest) ->
-                match OrderPreserving.readValues idx.Columns.Length (Cursor.create (SstEntry.key e)) with
-                | Ok(values, _) ->
-                    if values |> Array.exists SqlValue.isNull then
-                        checkUniqueEntries cancel idx previous rest
-                    else
-                        match KeyBuilder.ofValues values with
-                        | Ok prefix ->
-                            match previous with
-                            | Some before when Bytes.compare before prefix = 0 ->
-                                sprintf "UNIQUE制約に違反: %s" idx.Name |> DbError.constraintViolation |> err
-                            | _ -> checkUniqueEntries cancel idx (Some prefix) rest
-                        | Error e -> err e
+            | SstStepEntries(entries, start, stop, rest) ->
+                match checkUniqueChunk cancel idx previous entries start stop with
+                | Ok previous2 -> checkUniqueEntries cancel idx previous2 rest
                 | Error e -> err e
             | SstStepDone -> OkUnit
             | SstStepError e -> err e

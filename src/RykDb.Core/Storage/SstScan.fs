@@ -5,10 +5,12 @@
 
 namespace RykDb.Core
 
-/// 走査の1ステップ（行ごとの `Result`・`Some`・組を作らない）。
+/// 走査の1ステップ。
+/// チャンク（配列の `[start, stop)` 区間）をまとめて返す。
+/// 継続はチャンクごとに1回だけ作る。`start < stop` を満たす。
 [<Struct; NoEquality; NoComparison>]
 type internal SstStep<'T> =
-    | SstStepEntry of entry: SstEntry * next: 'T
+    | SstStepEntries of entries: SstEntry array * start: int * stop: int * next: 'T
     | SstStepDone
     | SstStepError of error: DbError
 
@@ -61,13 +63,13 @@ module internal SstScan =
         | Some(scope: ScanScope, key: obj) -> scope.Release key
         | None -> ()
 
-    /// 残りの走査を台帳の最新版へ差し替える。
-    let private finishScoped (e: SstEntry) (scope: (ScanScope * obj) option) (scan: SstScan) =
+    /// 残りの走査を台帳の最新版へ差し替え、スコープ付きの継続を作る（チャンクごとに1回）。
+    let private scopedContinuation (scope: (ScanScope * obj) option) (scan: SstScan) =
         match scope with
-        | None -> SstStepEntry(e, scan)
         | Some(scope, key) ->
             scope.Register(key, scan :> System.IDisposable)
-            SstStepEntry(e, ofScoped key scope scan)
+            ofScoped key scope scan
+        | None -> scan
 
     /// 述語をすべて満たすか（行ごとのクロージャを作らない）。
     [<TailCall>]
@@ -76,7 +78,28 @@ module internal SstScan =
         | [] -> true
         | predicate :: rest -> if predicate e then allPass rest e else false
 
-    /// 次の1件（割当なしの構造体ステップ）。
+    /// チャンクの全エントリが述語を満たすか。
+    [<TailCall>]
+    let rec private chunkAllPass (predicates: (SstEntry -> bool) list) (entries: SstEntry array) (i: int) (stop: int) =
+        if i >= stop then
+            true
+        elif allPass predicates entries.[i] then
+            chunkAllPass predicates entries (i + 1) stop
+        else
+            false
+
+    /// チャンクから述語を満たすエントリだけを取り出す（一部だけ通るときだけ使う）。
+    let private filterChunk (predicates: (SstEntry -> bool) list) (entries: SstEntry array) (start: int) (stop: int) =
+        [
+            for i in start .. stop - 1 do
+                let e = entries.[i]
+
+                if allPass predicates e then
+                    yield e
+        ]
+        |> List.toArray
+
+    /// 次のチャンク（割当なしの構造体ステップ）。
     /// フィルタの継続は述語リストとして持ち、すべての再帰呼び出しを末尾に置く。
     [<TailCall>]
     let rec private nextStepWithFilters (filters: (SstEntry -> bool) list) (scope: (ScanScope * obj) option) =
@@ -93,25 +116,28 @@ module internal SstScan =
     /// すべて通れば、残りの走査にも同じ述語を付け直して返す。
     and [<TailCall>] private continueWith (filters: (SstEntry -> bool) list) (scope: (ScanScope * obj) option) =
         function
-        | SstStepError e ->
-            releaseScope scope
-            SstStepError e
+        | SstStepEntries(entries, start, stop, rest) ->
+            if start >= stop then
+                nextStepWithFilters filters scope rest
+            elif List.isEmpty filters then
+                SstStepEntries(entries, start, stop, scopedContinuation scope rest)
+            elif chunkAllPass filters entries start stop then
+                SstStepEntries(entries, start, stop, scopedContinuation scope (FilterScan(rest, filters)))
+            else
+                let filtered = filterChunk filters entries start stop
+
+                if filtered.Length = 0 then
+                    nextStepWithFilters filters scope rest
+                else
+                    SstStepEntries(filtered, 0, filtered.Length, scopedContinuation scope (FilterScan(rest, filters)))
         | SstStepDone ->
             releaseScope scope
             SstStepDone
-        | SstStepEntry(e, rest) as result ->
-            match filters with
-            | [] ->
-                match scope with
-                | None -> result
-                | Some _ -> finishScoped e scope rest
-            | _ ->
-                if allPass filters e then
-                    finishScoped e scope (FilterScan(rest, filters))
-                else
-                    nextStepWithFilters filters scope rest
+        | SstStepError e ->
+            releaseScope scope
+            SstStepError e
 
-    /// 次のエントリを返す（割当なしの構造体ステップ）。
+    /// 次のチャンクを返す（割当なしの構造体ステップ）。
     let nextStep (scan: SstScan) = nextStepWithFilters [] None scan
 
     /// 明示的に資源を解放する（終端・エラー後の呼び出しも安全）。
@@ -125,12 +151,20 @@ module internal SstScan =
         finally
             dispose scan
 
+    /// チャンクのエントリを逆順リストへ積む（最後に `List.rev` で順序を戻す）。
+    [<TailCall>]
+    let rec private pushChunk (entries: SstEntry array) (i: int) (stop: int) (acc: SstEntry list) =
+        if i >= stop then
+            acc
+        else
+            pushChunk entries (i + 1) stop (entries.[i] :: acc)
+
     /// 残りを配列へ畳む本体（壊れたブロックに当たったらその場でError）。
     [<TailCall>]
     let rec private drainToArray (acc: SstEntry list) (cur: SstScan) =
         match nextStep cur with
+        | SstStepEntries(entries, start, stop, nxt) -> drainToArray (pushChunk entries start stop acc) nxt
         | SstStepDone -> List.rev acc |> Array.ofList |> ret
-        | SstStepEntry(e, nxt) -> drainToArray (e :: acc) nxt
         | SstStepError e -> err e
 
     /// 残りを配列に畳む（壊れたブロックに当たったらその場でError）。
@@ -141,13 +175,21 @@ module internal SstScan =
     let filter (predicate: SstEntry -> bool) (scan: SstScan) = ofFilter predicate scan
 
 /// k-way mergeの1ソース。
-/// 先頭を1件読んだ状態を表す。
+/// 先頭を1件読んだ状態と、そのソースの現在のチャンク位置を表す。
 [<Struct>]
 type internal MergeHead =
     {
         /// ソースの識別子（完全に同じエントリが複数あるときの順序を安定させる）。
         Source: int
+        /// 現在の先頭エントリ（`Chunk.[Pos]`）。
         Entry: SstEntry
+        /// 現在のチャンク。
+        Chunk: SstEntry array
+        /// チャンク内の現在位置。
+        Pos: int
+        /// チャンクの終端（exclusive）。
+        Stop: int
+        /// チャンクの先の継続。
         Scan: SstScan
     }
 
@@ -159,6 +201,13 @@ type internal MergeNode =
 
 /// 開いたソースのk-way merge。
 type internal SstMerge = private SstMerge of bool * MergeNode
+
+/// k-way mergeの1ステップ（1件ずつ）。
+[<Struct; NoEquality; NoComparison>]
+type internal SstMergeStep =
+    | SstMergeEntry of entry: SstEntry * next: SstMerge
+    | SstMergeDone
+    | SstMergeError of error: DbError
 
 module internal SstMerge =
     /// 空のマージ（すぐ終端）。
@@ -202,8 +251,8 @@ module internal SstMerge =
     /// 左偏木のrank（右スパインの長さ）。
     let private rank =
         function
-        | MergeEmpty -> 0
         | MergeNode(r, _, _, _) -> r
+        | MergeEmpty -> 0
 
     /// rankの小さい側を右に置いてノードを作る。
     let private node (head: MergeHead) (left: MergeNode) (right: MergeNode) =
@@ -219,38 +268,65 @@ module internal SstMerge =
     [<TailCall>]
     let rec private descendPush (picked: (MergeHead * MergeNode) list) (descending: bool) (head: MergeHead) =
         function
-        | MergeEmpty -> rebuildHeap (MergeNode(1, head, MergeEmpty, MergeEmpty)) picked
         | MergeNode(_, h, left, right) as current ->
             if compareHead descending head h > 0 then
                 descendPush ((h, left) :: picked) descending head right
             else
                 rebuildHeap (node head MergeEmpty current) picked
+        | MergeEmpty -> rebuildHeap (MergeNode(1, head, MergeEmpty, MergeEmpty)) picked
 
     /// 単一のヘッドをヒープへ追加する。
     /// singletonを作って汎用mergeに通すより、右スパインの更新1回で済む。
     let private push = descendPush []
 
-    /// 先頭を1件読んだソースを登録する。
-    let private insertWith (descending: bool) (source: int) (entry: SstEntry) (scan: SstScan) (SstMerge(_, heap)) =
-        let head =
-            {
-                Source = source
-                Entry = entry
-                Scan = scan
-            }
-
-        SstMerge(descending, push descending head heap)
-
-    /// 先頭を1件読んだソースを登録する（昇順）。
-    let insert (source: int) (entry: SstEntry) (scan: SstScan) (merge: SstMerge) =
-        insertWith false source entry scan merge
-
-    /// 走査の先頭1件をマージのソースとして登録する。
-    let private ofScanEntry (descending: bool) (source: int) (scan: SstScan) =
+    /// ソースの次のチャンクからヘッドを作る（空チャンクは読み飛ばす）。
+    [<TailCall>]
+    let rec private nextHeadAfter (source: int) (scan: SstScan) =
         match SstScan.nextStep scan with
-        | SstStepDone -> ret (SstMerge(descending, MergeEmpty))
-        | SstStepError e -> err e
-        | SstStepEntry(entry, rest) -> ret (insertWith descending source entry rest (SstMerge(descending, MergeEmpty)))
+        | SstStepEntries(chunk, start, stop, rest) ->
+            if start < stop then
+                ret (
+                    Some
+                        {
+                            Source = source
+                            Entry = chunk.[start]
+                            Chunk = chunk
+                            Pos = start
+                            Stop = stop
+                            Scan = rest
+                        }
+                )
+            else
+                nextHeadAfter source rest
+        | SstStepDone -> ret None
+        | SstStepError e -> Error e
+
+    /// ヘッドを1エントリ進める（チャンク内は位置だけ進め、チャンク終端で次のチャンクを読む）。
+    let private advanceHead (head: MergeHead) =
+        if head.Pos + 1 < head.Stop then
+            ret (
+                Some
+                    { head with
+                        Pos = head.Pos + 1
+                        Entry = head.Chunk.[head.Pos + 1]
+                    }
+            )
+        else
+            nextHeadAfter head.Source head.Scan
+
+    /// 先頭チャンクを読んだソースを登録する（空のソースならヒープに追加しない）。
+    let insertScan (source: int) (scan: SstScan) (SstMerge(_, heap)) =
+        match nextHeadAfter source scan with
+        | Ok(Some head) -> ret (SstMerge(false, push false head heap))
+        | Ok None -> ret (SstMerge(false, heap))
+        | Error e -> err e
+
+    /// 走査の先頭チャンクをマージのソースとして登録する。
+    let private ofScanEntry (descending: bool) (source: int) (scan: SstScan) =
+        match nextHeadAfter source scan with
+        | Ok(Some head) -> ret (SstMerge(descending, push descending head MergeEmpty))
+        | Ok None -> ret (SstMerge(descending, MergeEmpty))
+        | Error e -> err e
 
     /// 2つの左偏ヒープを合成する。
     let private mergeHeaps (descending: bool) (first: MergeNode) (second: MergeNode) =
@@ -286,10 +362,10 @@ module internal SstMerge =
     let rec private disposeMergeNodes =
         function
         | [] -> ()
-        | MergeEmpty :: rest -> disposeMergeNodes rest
         | MergeNode(_, head, left, right) :: rest ->
             SstScan.dispose head.Scan
             disposeMergeNodes (left :: right :: rest)
+        | MergeEmpty :: rest -> disposeMergeNodes rest
 
     /// ヒープが持つソースをすべて閉じる。
     let dispose (SstMerge(_, heap)) = disposeMergeNodes [ heap ]
@@ -298,28 +374,21 @@ module internal SstMerge =
     /// 空ならNone。
     let top (SstMerge(_, heap)) =
         match heap with
-        | MergeEmpty -> None
         | MergeNode(_, head, _, _) -> Some head.Entry
+        | MergeEmpty -> None
 
     /// 先頭を取り出し、そのソースを1件進める。
     /// 進めた先が壊れていればError（取り出したエントリは捨てる）。
     /// ヒープはもう使えないので、残りのソースも閉じる。
     let next (SstMerge(descending, heap)) =
         match heap with
-        | MergeEmpty -> SstStepDone
         | MergeNode(_, head, left, right) ->
-            match SstScan.nextStep head.Scan with
-            | SstStepError e ->
-                dispose (SstMerge(descending, heap))
-                SstStepError e
-            | SstStepDone -> SstStepEntry(head.Entry, SstMerge(descending, mergeHeaps descending left right))
-            | SstStepEntry(entry, rest) ->
-                let advanced =
-                    {
-                        Source = head.Source
-                        Entry = entry
-                        Scan = rest
-                    }
-
+            match advanceHead head with
+            | Ok(Some advanced) ->
                 let restHeap = mergeHeaps descending left right |> push descending advanced
-                SstStepEntry(head.Entry, SstMerge(descending, restHeap))
+                SstMergeEntry(head.Entry, SstMerge(descending, restHeap))
+            | Ok None -> SstMergeEntry(head.Entry, SstMerge(descending, mergeHeaps descending left right))
+            | Error e ->
+                dispose (SstMerge(descending, heap))
+                SstMergeError e
+        | MergeEmpty -> SstMergeDone

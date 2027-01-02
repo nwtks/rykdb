@@ -57,6 +57,28 @@ module internal DdlAlterConstraint =
             return! saveColumnDefinition next state
         }
 
+    /// チャンク内の行を検査し、位置 `pos` の列値がNULLならエラーにする。
+    [<TailCall>]
+    let rec private checkNoNullChunk
+        (cancel: System.Threading.CancellationToken)
+        (pos: int)
+        (name: string)
+        (entries: SstEntry array)
+        (i: int)
+        (stop: int)
+        =
+        if cancel.IsCancellationRequested then
+            DbError.cancelled "ALTER TABLEはキャンセルされました" |> err
+        elif i >= stop then
+            OkUnit
+        else
+            match SstEntry.value entries.[i] with
+            | ValueSome row when row.Length > pos && SqlValue.isNull row.[pos] ->
+                sprintf "列%sにNULLの行があるためNOT NULLにできません" name
+                |> DbError.constraintViolation
+                |> err
+            | _ -> checkNoNullChunk cancel pos name entries (i + 1) stop
+
     /// 走査で位置 `pos` の列値がNULLの行を見つけたらエラーにする。
     [<TailCall>]
     let rec private checkNoNullRows
@@ -69,13 +91,10 @@ module internal DdlAlterConstraint =
             DbError.cancelled "ALTER TABLEはキャンセルされました" |> err
         else
             match SstScan.nextStep scan with
-            | SstStepEntry(e, rest) ->
-                match SstEntry.value e with
-                | ValueSome row when row.Length > pos && SqlValue.isNull row.[pos] ->
-                    sprintf "列%sにNULLの行があるためNOT NULLにできません" name
-                    |> DbError.constraintViolation
-                    |> err
-                | _ -> checkNoNullRows cancel pos name rest
+            | SstStepEntries(entries, start, stop, rest) ->
+                match checkNoNullChunk cancel pos name entries start stop with
+                | Ok() -> checkNoNullRows cancel pos name rest
+                | Error e -> err e
             | SstStepDone -> OkUnit
             | SstStepError e -> err e
 

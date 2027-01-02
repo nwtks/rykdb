@@ -80,6 +80,36 @@ module internal DdlAlterShared =
         elif row.Length = oldWidth then ret (Some(transform row))
         else widthError schema row oldWidth
 
+    /// チャンク内のエントリを進めてtransactionに積む。
+    [<TailCall>]
+    let rec private rewriteSpaceChunk
+        (cancel: System.Threading.CancellationToken)
+        (space: string)
+        (transform: Row -> Result<Row option, DbError>)
+        (entries: SstEntry array)
+        (i: int)
+        (stop: int)
+        (txn: Transaction)
+        =
+        if cancel.IsCancellationRequested then
+            DbError.cancelled "ALTER TABLEはキャンセルされました" |> err
+        elif i >= stop then
+            ret txn
+        else
+            match SstEntry.value entries.[i] with
+            | ValueSome row ->
+                match transform row with
+                | Ok(Some next) ->
+                    match
+                        Transaction.put space (SstEntry.key entries.[i]) next txn
+                        |> Transaction.checkLimit
+                    with
+                    | Ok txn2 -> rewriteSpaceChunk cancel space transform entries (i + 1) stop txn2
+                    | Error e -> err e
+                | Ok None -> rewriteSpaceChunk cancel space transform entries (i + 1) stop txn
+                | Error e -> err e
+            | ValueNone -> rewriteSpaceChunk cancel space transform entries (i + 1) stop txn
+
     /// keyspaceの走査を畳み込んでtransactionに積む。
     [<TailCall>]
     let rec private rewriteSpaceLoop
@@ -93,17 +123,10 @@ module internal DdlAlterShared =
             DbError.cancelled "ALTER TABLEはキャンセルされました" |> err
         else
             match SstScan.nextStep scan with
-            | SstStepEntry(e, rest) ->
-                match SstEntry.value e with
-                | ValueNone -> rewriteSpaceLoop cancel space transform txn rest
-                | ValueSome row ->
-                    match transform row with
-                    | Ok(Some next) ->
-                        match Transaction.put space (SstEntry.key e) next txn |> Transaction.checkLimit with
-                        | Ok txn2 -> rewriteSpaceLoop cancel space transform txn2 rest
-                        | Error e -> err e
-                    | Ok None -> rewriteSpaceLoop cancel space transform txn rest
-                    | Error e -> err e
+            | SstStepEntries(entries, start, stop, rest) ->
+                match rewriteSpaceChunk cancel space transform entries start stop txn with
+                | Ok txn2 -> rewriteSpaceLoop cancel space transform txn2 rest
+                | Error e -> err e
             | SstStepDone -> ret txn
             | SstStepError e -> err e
 

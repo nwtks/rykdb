@@ -60,12 +60,8 @@ module internal EngineScan =
         | Some mask -> SstRange.rangeScanPartialMasked mask startKey 0 info
         | None -> SstRange.rangeScanPartial startKey 0 info
 
-    /// 走査の先頭1件をマージへ登録する。
-    let private insertFirstOf (index: int) (merge: SstMerge) (scan: SstScan) =
-        match SstScan.nextStep scan with
-        | SstStepEntry(e, nxt) -> ret (SstMerge.insert index e nxt merge)
-        | SstStepDone -> ret merge
-        | SstStepError e -> err e
+    /// 走査の先頭チャンクをマージへ登録する。
+    let private insertFirstOf (index: int) (merge: SstMerge) (scan: SstScan) = SstMerge.insertScan index scan merge
 
     /// 読み取り情報にブロックキャッシュを紐づける。
     let private attachCache (cache: BlockCache option) (info: SstReadInfo) =
@@ -129,30 +125,8 @@ module internal EngineScan =
     let private shouldSkipOf (visible: uint64 option) (emitted: byte array voption) (e: SstEntry) =
         sameKeyAsEmitted e emitted || not (isVisibleEntry e visible)
 
-    /// 読み飛ばした後の状態。
-    let private skippedState (remaining: (int * byte array * FileMetaData) list) (merge: SstMerge) (state: ScanState) =
-        { state with
-            Pending = remaining
-            Merge = merge
-        }
-
     /// 値があれば出力件数に数える。
     let private appendedOf (e: SstEntry) = (SstEntry.value e).IsSome
-
-    /// 1件出力した後の状態。
-    let private advancedState
-        (remaining: (int * byte array * FileMetaData) list)
-        (merge: SstMerge)
-        (key: byte array)
-        (appended: bool)
-        (state: ScanState)
-        =
-        { state with
-            Pending = remaining
-            Merge = merge
-            EmittedKey = ValueSome key
-            Count = if appended then state.Count + 1 else state.Count
-        }
 
     /// 単一ソース走査の状態。
     /// メモリテーブルが空でファイルが1本のときはk-way mergeを使わず直接引く。
@@ -168,7 +142,55 @@ module internal EngineScan =
         | SinglePending _ -> ()
         | SingleActive(_, scan, _, _) -> SstScan.dispose scan
 
-    /// 単一ソース走査から可視・最新・非tombstoneの1件を取り出す。
+    /// チャンクの全エントリがそのまま出力できるか（重複・不可視・tombstoneが無い）。
+    [<TailCall>]
+    let rec private singleChunkAllEmitted
+        (visible: uint64 option)
+        (emittedKey: byte array voption)
+        (entries: SstEntry array)
+        (i: int)
+        (stop: int)
+        =
+        if i >= stop then
+            true
+        else
+            let e = entries.[i]
+
+            if shouldSkipOf visible emittedKey e || not (appendedOf e) then
+                false
+            else
+                singleChunkAllEmitted visible (ValueSome(SstEntry.key e)) entries (i + 1) stop
+
+    /// チャンクから出力するエントリを順に選ぶ（フィルタが必要なときだけ使う）。
+    /// 戻り値は（新しいemittedKey, 新しいcount, 出力エントリの逆順リスト）。
+    [<TailCall>]
+    let rec private collectSingleChunk
+        (visible: uint64 option)
+        (limit: int)
+        (entries: SstEntry array)
+        (i: int)
+        (stop: int)
+        (emittedKey: byte array voption)
+        (count: int)
+        (acc: SstEntry list)
+        =
+        if i >= stop || limit > 0 && count >= limit then
+            emittedKey, count, acc
+        else
+            let e = entries.[i]
+            let next = i + 1
+
+            if shouldSkipOf visible emittedKey e then
+                collectSingleChunk visible limit entries next stop emittedKey count acc
+            else
+                let key = ValueSome(SstEntry.key e)
+
+                if appendedOf e then
+                    collectSingleChunk visible limit entries next stop key (count + 1) (e :: acc)
+                else
+                    collectSingleChunk visible limit entries next stop key count acc
+
+    /// 単一ソース走査から可視・最新・非tombstoneのチャンクを取り出す。
     let rec private stepSingleScanState (stateObj: obj) =
         match unbox<SingleScanState> stateObj with
         | SinglePending(cfg, f) ->
@@ -183,25 +205,83 @@ module internal EngineScan =
                 SstStepDone
             else
                 match SstScan.nextStep scan with
-                | SstStepEntry(e, rest) ->
-                    if shouldSkipOf cfg.Visible emittedKey e then
-                        stepSingleScanState (box (SingleActive(cfg, rest, emittedKey, count)))
-                    else
-                        let appended = appendedOf e
-                        let nextCount = if appended then count + 1 else count
-                        let advanced = SingleActive(cfg, rest, ValueSome(SstEntry.key e), nextCount)
+                | SstStepEntries(entries, start, stop0, rest) ->
+                    let stop =
+                        if cfg.Limit > 0 then
+                            min stop0 (start + (cfg.Limit - count))
+                        else
+                            stop0
 
-                        if appended then
-                            SstStepEntry(
-                                e,
+                    if start >= stop then
+                        SstScan.dispose rest
+                        SstStepDone
+                    elif singleChunkAllEmitted cfg.Visible emittedKey entries start stop then
+                        let advanced =
+                            SingleActive(cfg, rest, ValueSome(SstEntry.key entries.[stop - 1]), count + (stop - start))
+
+                        SstStepEntries(
+                            entries,
+                            start,
+                            stop,
+                            SstScan.ofObjState (box advanced) stepSingleScanState closeSingleScanStateObj
+                        )
+                    else
+                        let key2, count2, acc =
+                            collectSingleChunk cfg.Visible cfg.Limit entries start stop emittedKey count []
+
+                        let advanced = SingleActive(cfg, rest, key2, count2)
+
+                        if List.isEmpty acc then
+                            stepSingleScanState (box advanced)
+                        else
+                            let out = acc |> List.rev |> List.toArray
+
+                            SstStepEntries(
+                                out,
+                                0,
+                                out.Length,
                                 SstScan.ofObjState (box advanced) stepSingleScanState closeSingleScanStateObj
                             )
-                        else
-                            stepSingleScanState (box advanced)
                 | SstStepDone -> SstStepDone
                 | SstStepError e -> SstStepError e
 
-    /// マージから可視・最新・非tombstoneの1件を取り出す。
+    /// マージ経路で1チャンクに溜める最大件数。
+    [<Literal>]
+    let private MergeChunkEntries = 32
+
+    /// マージから次のチャンクを作る。
+    /// 出力できるエントリが溜まるか、終端・limitに達するまで `SstMerge.next` を引く。
+    [<TailCall>]
+    let rec private buildMergeChunk
+        (cfg: ScanConfig)
+        (merge: SstMerge)
+        (pending: (int * byte array * FileMetaData) list)
+        (emittedKey: byte array voption)
+        (count: int)
+        (acc: SstEntry list)
+        (room: int)
+        =
+        if room <= 0 || cfg.Limit > 0 && count >= cfg.Limit then
+            ret (merge, pending, emittedKey, count, acc)
+        else
+            match prepareScan cfg.Dir cfg.Cache cfg.StartKey cfg.MaskOpt merge pending with
+            | PrepareDone(ready, remaining) ->
+                match SstMerge.next ready with
+                | SstMergeEntry(e, merge') ->
+                    if shouldSkipOf cfg.Visible emittedKey e then
+                        buildMergeChunk cfg merge' remaining emittedKey count acc room
+                    else
+                        let key = ValueSome(SstEntry.key e)
+
+                        if appendedOf e then
+                            buildMergeChunk cfg merge' remaining key (count + 1) (e :: acc) (room - 1)
+                        else
+                            buildMergeChunk cfg merge' remaining key count acc room
+                | SstMergeDone -> ret (ready, remaining, emittedKey, count, acc)
+                | SstMergeError e -> err e
+            | PrepareError e -> err e
+
+    /// マージから可視・最新・非tombstoneのチャンクを取り出す。
     let rec private stepScanState (stateObj: obj) =
         let state = unbox<ScanState> stateObj
         let cfg = state.Config
@@ -210,23 +290,28 @@ module internal EngineScan =
             closeScanStateObj state
             SstStepDone
         else
-            match prepareScan cfg.Dir cfg.Cache cfg.StartKey cfg.MaskOpt state.Merge state.Pending with
-            | PrepareError e -> SstStepError e
-            | PrepareDone(ready, remaining) ->
-                match SstMerge.next ready with
-                | SstStepDone -> SstStepDone
-                | SstStepEntry(e, merge') ->
-                    if shouldSkipOf cfg.Visible state.EmittedKey e then
-                        skippedState remaining merge' state |> stepScanState
-                    else
-                        let appended = appendedOf e
-                        let advanced = advancedState remaining merge' (SstEntry.key e) appended state
+            match buildMergeChunk cfg state.Merge state.Pending state.EmittedKey state.Count [] MergeChunkEntries with
+            | Ok(merge', pending, emittedKey, count, acc) ->
+                if List.isEmpty acc then
+                    SstStepDone
+                else
+                    let out = acc |> List.rev |> List.toArray
 
-                        if appended then
-                            SstStepEntry(e, SstScan.ofObjState (box advanced) stepScanState closeScanStateObj)
-                        else
-                            stepScanState advanced
-                | SstStepError e -> SstStepError e
+                    let advanced =
+                        { state with
+                            Pending = pending
+                            Merge = merge'
+                            EmittedKey = emittedKey
+                            Count = count
+                        }
+
+                    SstStepEntries(
+                        out,
+                        0,
+                        out.Length,
+                        SstScan.ofObjState (box advanced) stepScanState closeScanStateObj
+                    )
+            | Error e -> SstStepError e
 
     /// ファイルの走査開始キーを、要求キーとの大きい方に取る。
     let private sourceBound (startKey: byte array) (f: FileMetaData) =
@@ -251,9 +336,14 @@ module internal EngineScan =
     /// （次行は次の `nextStep` 呼び出しで1段だけ進むためスタックは積まれない）。
     let rec private memScanStep (stateObj: obj) =
         match Memtable.nextRangeScan (unbox<MemScanState> stateObj) with
-        | MemScanDone -> SstStepDone
         | MemScanEntry(e, next) ->
-            SstStepEntry(SstEntry.make e.Key e.SeqNo e.Value, SstScan.ofObjState (box next) memScanStep memScanClose)
+            SstStepEntries(
+                [| SstEntry.make e.Key e.SeqNo e.Value |],
+                0,
+                1,
+                SstScan.ofObjState (box next) memScanStep memScanClose
+            )
+        | MemScanDone -> SstStepDone
 
     /// memtableの昇順走査をSstScanにする。
     let private memScanOf (startKey: byte array) (maskOpt: Mask option) (mem: Memtable) =
@@ -417,9 +507,9 @@ module internal EngineScan =
         match SstMerge.top merge with
         | Some top when Bytes.compare (SstEntry.key top) key = 0 ->
             match SstMerge.next merge with
-            | SstStepEntry(entry, rest) -> drainKey key visible (betterVisible visible best entry) rest
-            | SstStepDone -> ret (best, SstMerge.EmptyDesc)
-            | SstStepError e -> err e
+            | SstMergeEntry(entry, rest) -> drainKey key visible (betterVisible visible best entry) rest
+            | SstMergeDone -> ret (best, SstMerge.EmptyDesc)
+            | SstMergeError e -> err e
         | _ -> ret (best, merge)
 
     /// 逆順マージを閉じる。
@@ -437,7 +527,7 @@ module internal EngineScan =
             SstStepDone
         else
             match SstMerge.next state.Merge with
-            | SstStepEntry(first, rest) ->
+            | SstMergeEntry(first, rest) ->
                 let key = SstEntry.key first
 
                 if cfg.StartKey |> Option.exists (fun k -> Bytes.compare key k < 0) then
@@ -460,7 +550,12 @@ module internal EngineScan =
                                     Count = state.Count + 1
                                 }
 
-                            SstStepEntry(e, SstScan.ofObjState (box advanced) stepScanDesc closeDescStateObj)
+                            SstStepEntries(
+                                [| e |],
+                                0,
+                                1,
+                                SstScan.ofObjState (box advanced) stepScanDesc closeDescStateObj
+                            )
                         | None ->
                             stepScanDesc (
                                 box
@@ -471,8 +566,8 @@ module internal EngineScan =
                                     }
                             )
                     | Error e -> SstStepError e
-            | SstStepDone -> SstStepDone
-            | SstStepError e -> SstStepError e
+            | SstMergeDone -> SstStepDone
+            | SstMergeError e -> SstStepError e
 
     /// `[startKey, endKey]` をキー降順に走査する。
     /// 同一キーは1行にまとめ、可視な最新版がtombstoneならそのキーを出さない。

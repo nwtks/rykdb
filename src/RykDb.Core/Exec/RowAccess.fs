@@ -110,29 +110,77 @@ module internal RowAccess =
             Take: SstEntry -> bool
         }
 
+    /// チャンク内で `take` が偽になる最初の位置（無ければ stop）。
+    [<TailCall>]
+    let rec private takeBoundary (take: SstEntry -> bool) (entries: SstEntry array) (i: int) (stop: int) =
+        if i >= stop then
+            stop
+        elif take entries.[i] then
+            takeBoundary take entries (i + 1) stop
+        else
+            i
+
+    /// チャンクのエントリを `Op.Step` の連鎖へ組む（末尾にコンティニュエーション `acc`）。
+    /// 戻り値は（組み立てたOp, 行を1つ以上組んだか）。
+    [<TailCall>]
+    let rec private chainRows
+        (config: ScanPullConfig)
+        (entries: SstEntry array)
+        (i: int)
+        (start: int)
+        (acc: Op)
+        (hasRow: bool)
+        =
+        if i < start then
+            ret (acc, hasRow)
+        else
+            match SstEntry.value entries.[i] with
+            | ValueSome row ->
+                match rowOfFixedWidth config.UnloadedRow config.Width row with
+                | Ok values -> chainRows config entries (i - 1) start (Op.emit values acc) true
+                | Error e -> err e
+            | ValueNone -> chainRows config entries (i - 1) start acc hasRow
+
     /// 走査の1ステップを進め、不要な行はスキップする（pull側）。
+    /// チャンク内の行は `Op.emit` の連鎖にして返す（行ごとの状態生成を避ける）。
     let rec private opOfScanPullState (configObj: obj) (currentObj: obj) =
         let config = unbox<ScanPullConfig> configObj
         let current = unbox<SstScan> currentObj
 
         match SstScan.nextStep current with
+        | SstStepEntries(entries, start, stop, rest) ->
+            if start >= stop then
+                opOfScanPullState configObj (box rest)
+            else
+                let boundary = takeBoundary config.Take entries start stop
+
+                if boundary <= start then
+                    SstScan.dispose rest
+                    OpStep.OpDone
+                else
+                    let tail =
+                        if boundary < stop then
+                            SstScan.dispose rest
+                            Op.Empty
+                        else
+                            Op.ofState configObj (box rest) opOfScanPullState
+
+                    match chainRows config entries (boundary - 1) start tail false with
+                    | Ok(op, true) ->
+                        match Op.next op with
+                        | OpStep.OpRow(row, nxt) -> OpStep.OpRow(row, nxt)
+                        | OpStep.OpDone -> OpStep.OpDone
+                        | OpStep.OpError e -> OpStep.OpError e
+                    | Ok(_, false) ->
+                        if boundary < stop then
+                            OpStep.OpDone
+                        else
+                            opOfScanPullState configObj (box rest)
+                    | Error e -> OpStep.OpError e
+        | SstStepDone -> OpStep.OpDone
         | SstStepError e ->
             SstScan.dispose current
             OpStep.OpError e
-        | SstStepDone -> OpStep.OpDone
-        | SstStepEntry(e, rest) ->
-            if not (config.Take e) then
-                SstScan.dispose rest
-                OpStep.OpDone
-            else
-                match SstEntry.value e with
-                | ValueSome row ->
-                    match rowOfFixedWidth config.UnloadedRow config.Width row with
-                    | Ok values -> OpStep.OpRow(values, Op.ofState configObj (box rest) opOfScanPullState)
-                    | Error e ->
-                        SstScan.dispose rest
-                        OpStep.OpError e
-                | ValueNone -> opOfScanPullState configObj (box rest)
 
     /// `SstScan` を `Op` に変換する。
     /// `take` がfalseになった時点で走査を打ち切る（キー昇順なので範囲の上限に使える）。
@@ -207,8 +255,41 @@ module internal RowAccess =
             Count: int
             Slots: (byte array * Row option) list
             StoreHead: SstEntry option
+            Chunk: SstEntry array
+            ChunkPos: int
+            ChunkStop: int
             Scan: SstScan
         }
+
+    /// ストア走査の次のエントリを状態へ読み込む（チャンク内は位置だけ進める）。
+    [<TailCall>]
+    let rec private mergeDescLoadNext (state: MergeDescState) =
+        if state.ChunkPos < state.ChunkStop then
+            ret (
+                Some
+                    { state with
+                        StoreHead = Some state.Chunk.[state.ChunkPos]
+                        ChunkPos = state.ChunkPos + 1
+                    }
+            )
+        else
+            match SstScan.nextStep state.Scan with
+            | SstStepEntries(entries, start, stop, rest) ->
+                if start < stop then
+                    ret (
+                        Some
+                            { state with
+                                StoreHead = Some entries.[start]
+                                Chunk = entries
+                                ChunkPos = start + 1
+                                ChunkStop = stop
+                                Scan = rest
+                            }
+                    )
+                else
+                    mergeDescLoadNext { state with Scan = rest }
+            | SstStepDone -> ret None
+            | SstStepError e -> err e
 
     /// 逆順のストア走査と txn の書き込みをキー降順で1ステップずつマージする（pull側）。
     /// txnの行が同じキーにあればそちらを優先し、tombstone はストア行を抑止する。
@@ -250,7 +331,17 @@ module internal RowAccess =
         (storeHead: SstEntry option)
         =
         match config.EntryOf e with
-        | Ok row -> OpStep.OpRow(row, mergeDescNext configObj (state.Count + 1) slots storeHead state.Scan)
+        | Ok row ->
+            OpStep.OpRow(
+                row,
+                mergeDescNext
+                    configObj
+                    { state with
+                        Count = state.Count + 1
+                        Slots = slots
+                        StoreHead = storeHead
+                    }
+            )
         | Error err ->
             SstScan.dispose state.Scan
             OpStep.OpError err
@@ -266,7 +357,16 @@ module internal RowAccess =
         =
         match slotValue with
         | Some row ->
-            OpStep.OpRow(config.SlotRow row, mergeDescNext configObj (state.Count + 1) rest storeHead state.Scan)
+            OpStep.OpRow(
+                config.SlotRow row,
+                mergeDescNext
+                    configObj
+                    { state with
+                        Count = state.Count + 1
+                        Slots = rest
+                        StoreHead = storeHead
+                    }
+            )
         | None ->
             mergeDescStep
                 configObj
@@ -278,17 +378,10 @@ module internal RowAccess =
 
     /// ストア走査を1段進め、残るtxnスロットを出力する1ステップ。
     and private mergeDescScan (configObj: obj) (config: MergeDescConfig) (state: MergeDescState) =
-        match SstScan.nextStep state.Scan with
-        | SstStepEntry(e, rest) ->
-            mergeDescStep
-                configObj
-                (box
-                    { state with
-                        StoreHead = Some e
-                        Scan = rest
-                    })
-        | SstStepDone -> mergeDescRemainingSlots configObj config state
-        | SstStepError e ->
+        match mergeDescLoadNext state with
+        | Ok(Some next) -> mergeDescStep configObj (box next)
+        | Ok None -> mergeDescRemainingSlots configObj config state
+        | Error e ->
             SstScan.dispose state.Scan
             OpStep.OpError e
 
@@ -298,6 +391,17 @@ module internal RowAccess =
         | [] ->
             SstScan.dispose state.Scan
             OpStep.OpDone
+        | (_, Some row) :: rest ->
+            OpStep.OpRow(
+                config.SlotRow row,
+                mergeDescNext
+                    configObj
+                    { state with
+                        Count = state.Count + 1
+                        Slots = rest
+                        StoreHead = None
+                    }
+            )
         | (_, None) :: rest ->
             mergeDescStep
                 configObj
@@ -306,27 +410,10 @@ module internal RowAccess =
                         Slots = rest
                         StoreHead = None
                     })
-        | (_, Some row) :: rest ->
-            OpStep.OpRow(config.SlotRow row, mergeDescNext configObj (state.Count + 1) rest None state.Scan)
 
     /// 降順マージの継続Opを作る（状態だけを差し替える）。
-    and private mergeDescNext
-        (configObj: obj)
-        (count: int)
-        (slots: (byte array * Row option) list)
-        (storeHead: SstEntry option)
-        (scan: SstScan)
-        =
-        Op.ofState
-            configObj
-            (box
-                {
-                    Count = count
-                    Slots = slots
-                    StoreHead = storeHead
-                    Scan = scan
-                })
-            mergeDescStep
+    and private mergeDescNext (configObj: obj) (state: MergeDescState) =
+        Op.ofState configObj (box state) mergeDescStep
 
     /// 逆順のストア走査と txn の書き込みをマージするOpを作る。
     let mergeDescSlotsOp
@@ -354,6 +441,9 @@ module internal RowAccess =
                 Count = 0
                 Slots = slots
                 StoreHead = None
+                Chunk = [||]
+                ChunkPos = 0
+                ChunkStop = 0
                 Scan = scan
             }
 
