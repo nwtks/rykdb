@@ -3,7 +3,8 @@
 //
 // 外側1,000行 × 内側1,000 / 10,000行で、
 // セミ結合・アンチ結合（NOT IN）・スカラー集約・マーク結合の伸びを見る。
-// 内側の相関キーに索引を張る場合 / 張らない場合を `Indexed` で切り替える。
+// 外側1,000行ではセミ/アンチ結合はハッシュ結合になり（`JoinStrategy.InlMaxOuterRows` = 32）、
+// マーク結合にも索引引きの経路が無いため、内側索引の有無は切り替えない。
 //
 // 実行例:
 //   dotnet run -c Release --project tools/RykDb.Bench -- --class query --filter "*ScalingBenchmarks*"
@@ -44,10 +45,6 @@ type ScalingBenchmarks() =
     /// 内側テーブルの行数。
     [<Params(1_000, 10_000)>]
     member val InnerRows = 0 with get, set
-
-    /// 内側の相関キー（`si.k`）に索引を張るか。
-    [<Params(false, true)>]
-    member val Indexed = false with get, set
 
     /// 外側テーブルの行数（固定）。
     member val OuterRows = 1_000 with get, set
@@ -102,9 +99,6 @@ type ScalingBenchmarks() =
         // 外側の相関キーは一意（1,000通り）、内側は同じキーが複数行になるようにする。
         this.Seed("st", this.OuterRows, fun i -> sprintf "(%d, %d, %d)" i (i % 1_000) (i % 64))
         this.Seed("si", this.InnerRows, fun i -> sprintf "(%d, %d, %d)" i (i % 1_000) (i % 64))
-
-        if this.Indexed then
-            this.Exec "CREATE INDEX ix_si_k ON si (k)"
 
         // 統計を入れておく（運用時の状態。結合アルゴリズムの選択が統計に依存する）。
         this.Exec "ANALYZE"

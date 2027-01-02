@@ -278,9 +278,9 @@ module internal EvalCompile =
     let evaluatorOf (resolve: Prepared) (e: Expr) : RowView -> DbResult<SqlValue> =
         let cache = resolve.CompiledEvaluators
 
-        match cache.TryGetValue e with
-        | true, compiled -> compiled
-        | _ ->
+        if cache.ContainsKey e then
+            cache.[e]
+        else
             let built =
                 if depthLoop [ (e, 0) ] 0 <= MaxCompileDepth then
                     compileEval resolve e

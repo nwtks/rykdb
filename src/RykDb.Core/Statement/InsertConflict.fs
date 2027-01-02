@@ -91,7 +91,8 @@ module internal InsertConflict =
         (ctx: ExecContext)
         =
         result {
-            let evalConstant = Eval.eval Schema.Empty [||]
+            let resolve = EvalPrepare.prepare Schema.Empty []
+            let evalConstant = Eval.evalWith resolve [||]
 
             let! txn, _, count =
                 rows
@@ -129,7 +130,8 @@ module internal InsertConflict =
         (rows: Expr list list)
         (ctx: ExecContext)
         =
-        let evalConstant = Eval.eval Schema.Empty [||]
+        let resolve = EvalPrepare.prepare Schema.Empty []
+        let evalConstant = Eval.evalWith resolve [||]
 
         rows
         |> foldOk

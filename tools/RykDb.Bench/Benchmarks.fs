@@ -531,7 +531,9 @@ type SpillBenchmarks() =
     let joinByValueSql =
         "SELECT COUNT(*) FROM a JOIN b ON a.v = b.v JOIN c ON b.v = c.v"
 
-    let sortSql = "SELECT v FROM t ORDER BY v LIMIT 10"
+    // `LIMIT` を付けると `ExtSort` のtop-N経路（`TopNMaxLimit`以下）に入ってスピルしないため、
+    // 外部マージソートを通すここではLIMITを付けない。
+    let sortSql = "SELECT v FROM t ORDER BY v"
 
     member private _.Exec(sql: string) =
         session.Execute sql |> Check.ok |> ignore
@@ -755,6 +757,10 @@ type EvalBenchmarks() =
     let col name =
         Expr.Column { Qualifier = Some "t"; Name = name }
 
+    // 評価器キャッシュは式の参照等価で引くため、リテラルと列の式も使い回す。
+    let literalExpr = Expr.Literal(Literal.Int 1L)
+    let columnA = col "a"
+
     // a = b + 1000（二項2つ + 列2つ + リテラル1つ）
     let binary =
         Expr.Binary(BinaryOp.Eq, col "a", Expr.Binary(BinaryOp.Add, col "b", Expr.Literal(Literal.Int 1000L)))
@@ -772,15 +778,15 @@ type EvalBenchmarks() =
         )
 
     // 式はすべて計画時に列解決済み（ベンチは評価だけを見る）。
-    let resolver = EvalPrepare.prepare schema [ binary; complex ]
+    let resolver = EvalPrepare.prepare schema [ literalExpr; columnA; binary; complex ]
 
     [<Benchmark>]
     member _.MatchesLiteralV() =
-        Eval.matchesWithV resolver row (Expr.Literal(Literal.Int 1L)) |> ignore
+        Eval.matchesWithV resolver row literalExpr |> ignore
 
     [<Benchmark>]
     member _.MatchesColumnV() =
-        Eval.matchesWithV resolver row (col "a") |> ignore
+        Eval.matchesWithV resolver row columnA |> ignore
 
     [<Benchmark>]
     member _.MatchesBinaryV() =

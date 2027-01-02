@@ -232,9 +232,10 @@ type ConcurrencyBenchmarks() =
     [<IterationCleanup>]
     member this.CleanupIterationState() = this.CloseIteration()
 
-    /// 1回の計測が数msと短いため、複数回呼んで1反復あたりの時間を稼ぐ。
+    /// 1回の計測が数msと短く、IterationSetup直後の冷えた1回の比重も大きいため、
+    /// 多数回呼んで1反復あたりの時間を稼ぎ、冷えたぶんを薄める。
     [<Benchmark>]
-    [<InvocationCount(16)>]
+    [<InvocationCount(128)>]
     member _.ParallelConstantSelect() = runParallel "SELECT 1"
 
     [<Benchmark>]
@@ -378,6 +379,6 @@ type ConcurrencyBenchmarks() =
     /// 1接続で `SessionCount * QueriesPerSession` 回の `SELECT 1`。
     /// `ParallelConstantSelect` と同じ総クエリ数で、固定費の伸び率の基準にする。
     [<Benchmark>]
-    [<InvocationCount(16)>]
+    [<InvocationCount(128)>]
     member _.SingleConstantSelect() =
         runSerial sessions.[0] "SELECT 1" (SessionCount * QueriesPerSession)

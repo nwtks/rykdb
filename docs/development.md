@@ -366,10 +366,9 @@ MeanまたはAllocの比が±10%を超えた行に`*`が付く。
 - 相関サブクエリのスケール（`ScalingBenchmarks`）:
   `ExistsSemiJoin`、`InSemiJoin`、`NotInAntiJoin`、`ScalarMaxJoin`、
   `InMarkJoin`、`InMarkJoinNested`
-  （`InnerRows` = 1000 / 10000と `Indexed` = false / trueの直積。
-  外側1000行の固定で、内側の行数と索引の有無による伸び方を見る。
+  （`InnerRows` = 1000 / 10000の直積。外側1000行の固定で、内側の行数の伸び方を見る。
   `InMarkJoinNested` は相関が非等値のマーク結合で、`IN`のキーで内側を引く経路。
-  `Indexed` = trueのときは`Setup`で`EXPLAIN`を取り、索引を使わない計画なら警告を出す）
+  外側1000行ではセミ/アンチ結合はハッシュ結合になり、マーク結合にも索引引きが無いため、内側の相関キーへの索引は張らない）
 - 結合順と統計:
   `Join4TablesSparse` / `Dense`、
   `Join4TablesSparseDp` / `DenseDp`、
